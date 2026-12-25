@@ -18,6 +18,10 @@ CASES = [
     "place: no device",
     "place: two devices",
     "place: a link in another namespace",
+    "place: a device with another address than the endpoint's",
+    "place: a device with another port than the endpoint's",
+    "place: a device whose port was not read",
+    "place: the endpoint's device",
     "place: the device is down",
     "place: no bridge",
     "place: the VLAN is blocked",
@@ -47,6 +51,8 @@ CASES = [
     "place: L2, a single device needs it",
     "claims: with each word that frames pass with",
     "place: every combination of the facts",
+    "place: every endpoint against every device",
+    "place: the source that bgpd may be told with an endpoint",
     "place: every pair of MAC-VLANs",
     "words: each has a name of its own, up has none",
     "told: the same content again is told on request alone",
@@ -89,6 +95,12 @@ CASES = [
     "fault: the rows at the old place are not looked at",
     "fault: the next hops are not looked at with the router MACs",
     "fault: a move empties the tables of routes",
+    "fault: a look runs before a message is applied to its end",
+    "fault: the source that waits for the bridge is told with an endpoint",
+    "fault: a device that is not the endpoint's is none",
+    "fault: a device with its link in another namespace is none",
+    "fault: rows are written on a device that may not be used",
+    "fault: nobody is looked at behind another endpoint",
 ]
 
 for case in CASES:

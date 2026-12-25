@@ -3,7 +3,7 @@
  * Where an L3 instance stands and what bgpd is told of it. The three
  * functions are asked with every combination of their facts. Then a model of
  * a node (two VXLAN devices, two bridges, SVIs, MAC-VLANs, two tenants with
- * an L3VNI each, bgpd and the kernel's rows) runs every sequence of three
+ * an L3VNI and an endpoint each, bgpd and the kernel's rows) runs every sequence of three
  * events through them, and what has to be true behind each event is checked.
  * Each fault planted in the model has to be found.
  *
@@ -53,18 +53,43 @@ static bool same_if(struct zevpn_if_id a, struct zevpn_if_id b)
 
 /* an instance that serves: its device in a bridge that filters, its SVI in its VRF */
 static const struct zevpn_place_vlan one_svi[] = { { V1, VID, true, A } };
-static const struct zevpn_place_facts serving = {
+static struct zevpn_place_facts serving = {
 	.kind = ZEVPN_INST_L3,
 	.evpn = true,
 	.transport = true,
 	.tenant = A,
 	.carriers = 1,
-	.vxlan = { .id = VX, .up = true, .vlan = VID, .stay = 5 },
+	.vxlan = { .id = VX,
+		   .up = true,
+		   .vlan = VID,
+		   .stay = 5,
+		   .source_fact = ZEVPN_FACT_VALUE,
+		   .udp_port_fact = ZEVPN_FACT_VALUE,
+		   .udp_port = 4789 },
 	.bridge = { .id = BR, .filters = true, .up = true },
 	.vlan_ifs = one_svi,
 	.n_vlan_ifs = 1,
 	.default_vrf = D,
 };
+
+static struct ipaddr address(const char *text)
+{
+	struct ipaddr ip;
+
+	assert(!str2ipaddr(text, &ip));
+	return ip;
+}
+
+/* None, that of the device above, one that differs in the port alone, and an IPv6 one */
+static struct zevpn_inst_endpoint endpoints[4];
+
+static void addresses_make(void)
+{
+	serving.vxlan.source = address("192.0.2.11");
+	endpoints[1] = (struct zevpn_inst_endpoint){ "a", address("192.0.2.11"), 4789 };
+	endpoints[2] = (struct zevpn_inst_endpoint){ "b", address("192.0.2.11"), 8472 };
+	endpoints[3] = (struct zevpn_inst_endpoint){ "c", address("2001:db8::1"), 4789 };
+}
 
 /* "vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 up" */
 static void decides(const char *name, const struct zevpn_place_facts *f, const char *want)
@@ -121,8 +146,19 @@ static void places(void)
 		f.carriers = 0);
 	DECIDES("two devices", "vxlan 0 bridge 0 vlan 0 svi 0 macvlan 0 ambiguous", f.carriers = 2);
 	DECIDES("a link in another namespace",
-		"vxlan 0 bridge 0 vlan 0 svi 0 macvlan 0 link-other-namespace",
+		"vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 link-other-namespace",
 		f.vxlan.link_other_ns = true);
+	DECIDES("a device with another address than the endpoint's",
+		"vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 endpoint-address",
+		f.endpoint = endpoints[1], f.vxlan.source = address("192.0.2.12"));
+	DECIDES("a device with another port than the endpoint's",
+		"vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 endpoint-port",
+		f.endpoint = endpoints[2]);
+	DECIDES("a device whose port was not read",
+		"vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 endpoint-unread",
+		f.endpoint = endpoints[1], f.vxlan.udp_port_fact = ZEVPN_FACT_UNKNOWN);
+	DECIDES("the endpoint's device", "vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 up",
+		f.endpoint = endpoints[1]);
 	DECIDES("the device is down",
 		"vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 vxlan-device-down",
 		f.vxlan.up = false);
@@ -244,6 +280,9 @@ static enum zevpn_word word_of(const struct zevpn_place_facts *f,
 			       const struct zevpn_place_vlan *svi)
 {
 	const bool l2 = f->kind == ZEVPN_INST_L2;
+	const typeof(f->vxlan) *v = &f->vxlan;
+	const bool wanted = f->endpoint.name[0];
+	const bool same_source = !ipaddr_cmp(&v->source, &f->endpoint.source);
 	const struct {
 		enum zevpn_word word;
 		bool holds;
@@ -254,6 +293,14 @@ static enum zevpn_word word_of(const struct zevpn_place_facts *f,
 		{ ZEVPN_PLACE_AMBIGUOUS, f->carriers > 1 },
 		{ ZEVPN_PLACE_NO_VXLAN_DEVICE, !f->carriers },
 		{ ZEVPN_PLACE_LINK_OTHER_NAMESPACE, f->vxlan.link_other_ns },
+		{ ZEVPN_PLACE_ENDPOINT_ADDRESS, wanted && v->source_fact == ZEVPN_FACT_NONE },
+		{ ZEVPN_PLACE_ENDPOINT_ADDRESS,
+		  wanted && v->source_fact == ZEVPN_FACT_VALUE && !same_source },
+		{ ZEVPN_PLACE_ENDPOINT_PORT, wanted && v->udp_port_fact == ZEVPN_FACT_NONE },
+		{ ZEVPN_PLACE_ENDPOINT_PORT, wanted && v->udp_port_fact == ZEVPN_FACT_VALUE &&
+						     v->udp_port != f->endpoint.udp_port },
+		{ ZEVPN_PLACE_ENDPOINT_UNREAD, wanted && v->source_fact == ZEVPN_FACT_UNKNOWN },
+		{ ZEVPN_PLACE_ENDPOINT_UNREAD, wanted && v->udp_port_fact == ZEVPN_FACT_UNKNOWN },
 		{ ZEVPN_PLACE_VXLAN_DEVICE_DOWN, !f->vxlan.up },
 		{ ZEVPN_PLACE_NO_BRIDGE, !f->bridge.id.ifindex },
 		{ ZEVPN_PLACE_VLAN_BLOCKED, f->vxlan.blocked },
@@ -303,15 +350,20 @@ static bool decided_well(const struct zevpn_place_facts *f)
 {
 	const struct zevpn_place_vlan bridge = { f->bridge.id, 0, f->bridge.up, f->bridge.vrf,
 						 f->bridge.vrf_found };
-	const bool device = (f->tenant || f->kind == ZEVPN_INST_L2) && f->carriers == 1 &&
-			    !f->vxlan.link_other_ns;
+	const bool device = (f->tenant || f->kind == ZEVPN_INST_L2) && f->carriers == 1;
 	const bool port = device && f->bridge.id.ifindex;
 	const struct zevpn_place_vlan *svi = device ? svi_wanted(f, &bridge) : NULL;
 	const struct zevpn_if_id none = {};
 	const struct zevpn_place p = zevpn_place_decide(f);
-	/* frames pass there, and nobody else has the VLAN */
-	const bool has = f->evpn && (f->tenant || f->kind == ZEVPN_INST_L2) && port &&
-			 f->vxlan.up && !f->vxlan.blocked &&
+	const bool endpoint = !f->endpoint.name[0] ||
+			      (f->vxlan.source_fact == ZEVPN_FACT_VALUE &&
+			       f->vxlan.udp_port_fact == ZEVPN_FACT_VALUE &&
+			       !ipaddr_cmp(&f->vxlan.source, &f->endpoint.source) &&
+			       f->vxlan.udp_port == f->endpoint.udp_port);
+	/* frames pass there from the endpoint, and nobody else has the VLAN */
+	const bool has = endpoint && !f->vxlan.link_other_ns && f->evpn &&
+			 (f->tenant || f->kind == ZEVPN_INST_L2) && port && f->vxlan.up &&
+			 !f->vxlan.blocked &&
 			 (f->bridge.filters ? f->vxlan.vlan != 0 : !f->vxlan.single) &&
 			 !f->vlan_taken;
 
@@ -366,6 +418,60 @@ static void every_place(void)
 			}
 	printf("%u of %u combinations wrong\n", wrong, n);
 	result("place: every combination of the facts", !wrong);
+}
+
+/* Every endpoint against every device, with each other reason beside it or without */
+static void every_endpoint(void)
+{
+	const struct ipaddr sources[] = { address("0.0.0.0"),	  address("0.0.0.0"),
+					  address("192.0.2.11"),  address("192.0.2.12"),
+					  address("2001:db8::1"), address("2001:db8::2") };
+	unsigned int wrong = 0, n = 0, up = 0;
+
+	for (unsigned int form = 0; form < 4 * 6 * 4; form++)
+		for (unsigned int bits = 0; bits < 1 << 9; bits++)
+			for (unsigned int carriers = 0; carriers < 3; carriers++) {
+				const unsigned int source = form / 4 % 6, port = form / 24;
+				struct zevpn_place_facts f = serving;
+
+				f.endpoint = endpoints[form % 4];
+				f.vxlan.source_fact = MIN(source, ZEVPN_FACT_VALUE);
+				f.vxlan.source = sources[source];
+				f.vxlan.udp_port_fact = MIN(port, ZEVPN_FACT_VALUE);
+				f.vxlan.udp_port = port == 2 ? 4789 : port == 3 ? 8472 : 0;
+				f.kind = bits & 1 ? ZEVPN_INST_L2 : ZEVPN_INST_L3;
+				f.evpn = !(bits & 2);
+				f.tenant = bits & 4 ? NULL : A;
+				f.carriers = carriers;
+				f.vxlan.link_other_ns = bits & 8;
+				f.vxlan.up = !(bits & 16);
+				if (bits & 32)
+					f.bridge.id = (struct zevpn_if_id){};
+				f.vxlan.blocked = bits & 64;
+				f.vlan_taken = bits & 128;
+				f.n_vlan_ifs = bits & 256 ? 0 : 1;
+				n++;
+				wrong += !decided_well(&f);
+				up += zevpn_place_decide(&f).word == ZEVPN_PLACE_UP;
+			}
+	/* 24 devices without an endpoint, one with each: L3, and L2 with and without its tenant */
+	printf("%u of %u combinations wrong, %u serve\n", wrong, n, up);
+	result("place: every endpoint against every device", !wrong && up == (24 + 3) * 3);
+}
+
+/* Which source bgpd may be told: that of the endpoint, any without one */
+static void every_source(void)
+{
+	const struct ipaddr sources[] = {
+		address("192.0.2.11"), address("192.0.2.12"), address("2001:db8::1"), {}
+	};
+	bool ok = true;
+
+	for (unsigned int e = 0; e < 4; e++)
+		for (unsigned int s = 0; s < 4; s++)
+			ok &= zevpn_endpoint_has_source(&endpoints[e], &sources[s]) ==
+			      (!e || (e == 3 ? s == 2 : s == 0));
+	result("place: the source that bgpd may be told with an endpoint", ok);
 }
 
 /* Two MAC-VLANs: absent, down, up in the SVI's VRF, up in another one, up on another interface */
@@ -821,6 +927,12 @@ enum fault {
 	FAULT_OLD_ROWS_STAY,
 	FAULT_NEXT_HOPS_LEFT,
 	FAULT_MOVE_EMPTIES,
+	FAULT_LOOK_INSIDE_MESSAGE,
+	FAULT_OLD_SOURCE_TOLD,
+	FAULT_REFUSED_IS_NONE,
+	FAULT_AWAY_IS_NONE,
+	FAULT_REFUSED_IS_WRITTEN,
+	FAULT_COMMIT_MARKS_NONE,
 	FAULTS,
 };
 
@@ -839,6 +951,13 @@ static const char *const fault_names[] = {
 	[FAULT_OLD_ROWS_STAY] = "fault: the rows at the old place are not looked at",
 	[FAULT_NEXT_HOPS_LEFT] = "fault: the next hops are not looked at with the router MACs",
 	[FAULT_MOVE_EMPTIES] = "fault: a move empties the tables of routes",
+	[FAULT_LOOK_INSIDE_MESSAGE] = "fault: a look runs before a message is applied to its end",
+	[FAULT_OLD_SOURCE_TOLD] =
+		"fault: the source that waits for the bridge is told with an endpoint",
+	[FAULT_REFUSED_IS_NONE] = "fault: a device that is not the endpoint's is none",
+	[FAULT_AWAY_IS_NONE] = "fault: a device with its link in another namespace is none",
+	[FAULT_REFUSED_IS_WRITTEN] = "fault: rows are written on a device that may not be used",
+	[FAULT_COMMIT_MARKS_NONE] = "fault: nobody is looked at behind another endpoint",
 };
 
 static enum fault fault;
@@ -868,19 +987,28 @@ struct dev {
 	bool away;
 	bool no_source;
 	uint8_t source;
+	/* its address could not be read, nor its port, which is 0, 1 or none */
+	bool unread;
+	bool port_unread;
+	uint8_t port;
+	/* the interface does not have the bridge of its record yet: the pair waits */
+	bool unsettled;
 	bool blocked;
 	uint8_t vlans[2];
 };
 
 /* zebra's, the kernel's and bgpd's side of one instance */
 struct inst {
-	/* the declaration */
+	/* the declaration, the endpoint by its place in wanted[] */
 	uint8_t tenant;
+	uint8_t endpoint;
 	/* zebra */
 	struct zevpn_stand held;
 	/* the life of the device the endpoint has a pair on, and its source */
 	struct zevpn_if_id pair;
 	uint8_t source;
+	/* where rows of an earlier zebra were looked for last */
+	struct zevpn_if_id looked;
 	struct zevpn_told told;
 	/* a route's next hop and router MAC are in the tables */
 	bool entry;
@@ -935,6 +1063,18 @@ static bool carries(const struct node *n, unsigned int device, unsigned int i)
 	return vx->there && (device ? vx->vlans[i] != 0 : i == 0);
 }
 
+static struct ipaddr source_of(uint8_t source)
+{
+	return (struct ipaddr){ .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = source };
+}
+
+/* The endpoints of the instances: none, two addresses, and another port at the first */
+static const struct {
+	uint8_t source;
+	uint8_t port;
+} wanted[] = { {}, { 0x41, 0 }, { 1, 0 }, { 1, 1 } };
+#define PORT(port) (4789 + (port))
+
 /* what zebra gathers */
 static struct zevpn_place_facts facts_of(const struct node *n, unsigned int i,
 					 struct zevpn_place_vlan vlan_ifs[3],
@@ -956,9 +1096,21 @@ static struct zevpn_place_facts facts_of(const struct node *n, unsigned int i,
 			f.carriers++;
 			vxlan = VXLAN(device);
 		}
+	if (n->inst[i].endpoint) {
+		f.endpoint.source = source_of(wanted[n->inst[i].endpoint].source);
+		f.endpoint.udp_port = PORT(wanted[n->inst[i].endpoint].port);
+	}
 	if (f.carriers != 1)
 		return f;
 	vx = &n->ifs[vxlan];
+	f.vxlan.source_fact = vx->unread      ? ZEVPN_FACT_UNKNOWN
+			      : vx->no_source ? ZEVPN_FACT_NONE
+					      : ZEVPN_FACT_VALUE;
+	f.vxlan.source = source_of(vx->source);
+	f.vxlan.udp_port_fact = vx->port_unread ? ZEVPN_FACT_UNKNOWN
+				: vx->port == 2 ? ZEVPN_FACT_NONE
+						: ZEVPN_FACT_VALUE;
+	f.vxlan.udp_port = PORT(vx->port);
 	f.vxlan.id = if_id(n, vxlan);
 	f.vxlan.up = vx->up;
 	f.vxlan.single = vxlan == VXLAN(1);
@@ -1017,7 +1169,7 @@ static struct zevpn_content content_now(const struct node *n, unsigned int i)
 		.svi = p->svi.ifindex,
 		.svi_mac.octet[5] = n->ifs[p->svi.ifindex].mac,
 		.is_anycast = p->macvlan != 0,
-		.source = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = n->inst[i].source },
+		.source = source_of(n->inst[i].source),
 	};
 
 	c.anycast_mac.octet[5] = n->ifs[p->macvlan ? p->macvlan : p->svi.ifindex].mac;
@@ -1114,6 +1266,8 @@ static struct was {
 	uint8_t source;
 } was[2];
 static bool ended[2];
+/* bgpd was told a start behind the event */
+static bool started[2];
 
 static void bgpd_gets(struct node *n, unsigned int i, enum zevpn_tell what, bool requested)
 {
@@ -1123,6 +1277,8 @@ static void bgpd_gets(struct node *n, unsigned int i, enum zevpn_tell what, bool
 	if (what == ZEVPN_TELL_DEL) {
 		if (!it->has)
 			breaks("an end that nobody was told the start of");
+		if (started[i])
+			breaks("bgpd is told a start that the same event ends");
 		it->has = false;
 		ended[i] = true;
 		it->told.there = false;
@@ -1134,6 +1290,7 @@ static void bgpd_gets(struct node *n, unsigned int i, enum zevpn_tell what, bool
 		breaks("a new tenant without an end of the old one");
 	if (other->has && other->content.vrf_id == now.vrf_id)
 		breaks("two L3VNIs of one tenant");
+	started[i] = true;
 	it->has = true;
 	it->content = now;
 	it->told = (struct zevpn_told){ true, n->session, now };
@@ -1210,8 +1367,54 @@ static void fields_alone(struct inst *it)
 	to->svi_vrf = from.svi_vrf;
 	to->svi_mac = from.svi_mac;
 	it->pair = if_alone(it->pair);
+	it->looked = if_alone(it->looked);
 	content_alone(&it->content);
 	content_alone(&it->told.content);
+}
+
+/*
+ * The pair is that of the device. What is not read stays, and all of it does while the
+ * bridge is not settled. Another device or another source is another pair. A device with
+ * its link in another namespace has none: its source is an address there.
+ */
+static void pair_follows(struct node *n, unsigned int i, struct zevpn_if_id vxlan)
+{
+	const struct dev *vx = &n->ifs[vxlan.ifindex];
+	struct inst *it = &n->inst[i];
+	struct zevpn_if_id pair = {};
+	uint8_t source = 0;
+
+	if (vxlan.ifindex && same_if(it->pair, vxlan) && (vx->unsettled || vx->unread))
+		return;
+	if (vxlan.ifindex && !vx->unsettled && (vx->unread || !vx->no_source)) {
+		pair = vxlan;
+		source = vx->unread ? 0 : vx->source;
+	}
+	if (same_if(it->pair, pair) && it->source == source)
+		return;
+	if (it->pair.ifindex)
+		tell(n, i, false, false);
+	it->pair = pair;
+	it->source = source;
+}
+
+/* It has a pair, and with an endpoint that has the endpoint's source */
+static bool pair_serves(const struct inst *it)
+{
+	const struct ipaddr source = source_of(it->source);
+	struct zevpn_inst_endpoint endpoint = {};
+
+	if (it->endpoint)
+		endpoint.source = source_of(wanted[it->endpoint].source);
+	return it->pair.ifindex &&
+	       (fault == FAULT_OLD_SOURCE_TOLD || zevpn_endpoint_has_source(&endpoint, &source));
+}
+
+/* The device is the instance's, and zebra may not use it */
+static bool refused(enum zevpn_word word)
+{
+	return word == ZEVPN_PLACE_LINK_OTHER_NAMESPACE || word == ZEVPN_PLACE_ENDPOINT_ADDRESS ||
+	       word == ZEVPN_PLACE_ENDPOINT_PORT || word == ZEVPN_PLACE_ENDPOINT_UNREAD;
 }
 
 static void look(struct node *n, unsigned int i, bool requested)
@@ -1219,8 +1422,6 @@ static void look(struct node *n, unsigned int i, bool requested)
 	struct inst *it = &n->inst[i];
 	const struct zevpn_stand held = it->held;
 	struct zevpn_stand now = stand_now(n, i);
-	const struct zevpn_if_id none = {};
-	const struct dev *vx = &n->ifs[now.place.vxlan.ifindex];
 	struct zevpn_l3_moves m;
 
 	if (fault == FAULT_OLD_SVI_KEPT && held.place.svi.ifindex && now.place.svi.ifindex &&
@@ -1233,6 +1434,14 @@ static void look(struct node *n, unsigned int i, bool requested)
 		if (held.place.svi.ifindex == now.place.svi.ifindex)
 			now.place.svi = held.place.svi;
 	}
+
+	if (fault == FAULT_REFUSED_IS_NONE && now.place.word >= ZEVPN_PLACE_ENDPOINT_ADDRESS &&
+	    now.place.word <= ZEVPN_PLACE_ENDPOINT_UNREAD)
+		now = (struct zevpn_stand){ .place.word = now.place.word };
+	if (fault == FAULT_AWAY_IS_NONE && now.place.word == ZEVPN_PLACE_LINK_OTHER_NAMESPACE)
+		now = (struct zevpn_stand){ .place.word = now.place.word };
+	if (fault == FAULT_REFUSED_IS_WRITTEN && refused(now.place.word))
+		now.place.has = true;
 
 	m = zevpn_l3_moves(&held, &now);
 	if (now.place.word != ZEVPN_PLACE_UP)
@@ -1248,6 +1457,8 @@ static void look(struct node *n, unsigned int i, bool requested)
 		ref(n, i, false);
 	if (m.leftovers || !now.place.vxlan.ifindex || !now.place.has)
 		it->was_up = false;
+	if (m.leftovers)
+		it->looked = now.place.vxlan;
 	if (m.macs && fault == FAULT_MOVE_EMPTIES)
 		entry_set(n, i, false);
 	if (m.macs)
@@ -1256,14 +1467,10 @@ static void look(struct node *n, unsigned int i, bool requested)
 	if (m.macs && fault != FAULT_NEXT_HOPS_LEFT)
 		it->hops = hop_bit(n, i);
 
-	/* the endpoint: another device or another source is another pair */
-	if (!same_if(it->pair, now.place.vxlan) || it->source != (vx->no_source ? 0 : vx->source)) {
-		if (it->pair.ifindex)
-			tell(n, i, false, false);
-		it->pair = now.place.vxlan.ifindex && !vx->no_source ? now.place.vxlan : none;
-		it->source = it->pair.ifindex ? vx->source : 0;
-	}
-	if (now.place.word == ZEVPN_PLACE_UP && !it->pair.ifindex &&
+	pair_follows(n, i,
+		     n->ifs[now.place.vxlan.ifindex].away ? (struct zevpn_if_id){}
+							  : now.place.vxlan);
+	if (now.place.word == ZEVPN_PLACE_UP && !pair_serves(it) &&
 	    fault != FAULT_WORD_BEFORE_ENDPOINT) {
 		now.place.word = it->held.place.word = ZEVPN_PLACE_BRIDGE_UNSETTLED;
 		tell(n, i, false, false);
@@ -1328,11 +1535,20 @@ enum change {
 	AWAY,
 	OTHER_SOURCE,
 	NO_SOURCE,
+	SOURCE_READ,
+	OTHER_PORT,
+	PORT_READ,
+	/* one message with both */
+	SOURCE_AND_BRIDGE,
+	SETTLED,
 	BLOCKED,
 	NOTHING_NEW,
 	/* these are of no interface */
 	TENANT,
 	TENANTS_CHANGE,
+	/* one instance has another endpoint, or each of them in one commit */
+	ENDPOINT,
+	ENDPOINTS,
 	EVPN_SWITCHED,
 	PEER_ROUTE,
 	LATE_ROUTE,
@@ -1406,11 +1622,14 @@ static void one_change(struct node *n, const struct happening *e)
 		dev->filters = !dev->filters;
 		return;
 	case BRIDGE_AND_VLAN:
+	case SOURCE_AND_BRIDGE:
 	case OTHER_BRIDGE:
 		dev->lower = (dev->lower + 1) % 3;
 		rows_go(n, e->of, true, false);
 		if (e->change == BRIDGE_AND_VLAN)
 			dev->vlans[0] = (dev->vlans[0] + 1) % 3;
+		if (e->change == SOURCE_AND_BRIDGE && fault != FAULT_LOOK_INSIDE_MESSAGE)
+			dev->source ^= 0x40;
 		return;
 	case FIRST_VLAN:
 		dev->vlans[0] = (dev->vlans[0] + 1) % 3;
@@ -1432,12 +1651,26 @@ static void one_change(struct node *n, const struct happening *e)
 	case NO_SOURCE:
 		dev->no_source = !dev->no_source;
 		return;
+	case SOURCE_READ:
+		dev->unread = !dev->unread;
+		return;
+	case OTHER_PORT:
+		dev->port = (dev->port + 1) % 3;
+		return;
+	case PORT_READ:
+		dev->port_unread = !dev->port_unread;
+		return;
+	case SETTLED:
+		dev->unsettled = !dev->unsettled;
+		return;
 	case BLOCKED:
 		dev->blocked = !dev->blocked;
 		return;
 	case NOTHING_NEW:
 	case TENANT:
 	case TENANTS_CHANGE:
+	case ENDPOINT:
+	case ENDPOINTS:
 	case EVPN_SWITCHED:
 	case PEER_ROUTE:
 	case LATE_ROUTE:
@@ -1484,6 +1717,16 @@ static void tenants(struct node *n, const struct happening *e)
 	look(n, 1, false);
 }
 
+/* The values are compared, so a commit marks each instance and asks nobody which one changed */
+static void endpoints_change(struct node *n, const struct happening *e)
+{
+	for (unsigned int i = 0; i < 2; i++)
+		if (e->change == ENDPOINTS || e->of == i)
+			n->inst[i].endpoint = (n->inst[i].endpoint + 1) % array_size(wanted);
+	for (unsigned int i = 0; i < 2 && fault != FAULT_COMMIT_MARKS_NONE; i++)
+		look(n, i, false);
+}
+
 static void of_bgpd(struct node *n, const struct happening *e)
 {
 	if (e->change == PEER_ROUTE) {
@@ -1515,15 +1758,27 @@ static void event_runs(struct node *n, const struct happening *e)
 
 		was[i] = (struct was){ it->held.place.word == ZEVPN_PLACE_UP, it->tenant,
 				       it->held.place.vxlan, it->source };
-		ended[i] = false;
+		ended[i] = started[i] = false;
 	}
 	if (e->change == TENANT || e->change == TENANTS_CHANGE) {
 		tenants(n, e);
 		return;
 	}
+	if (e->change == ENDPOINT || e->change == ENDPOINTS) {
+		endpoints_change(n, e);
+		return;
+	}
 	if (e->change > EVPN_SWITCHED) {
 		of_bgpd(n, e);
 		return;
+	}
+	if (fault == FAULT_LOOK_INSIDE_MESSAGE && e->change == SOURCE_AND_BRIDGE &&
+	    n->ifs[e->of].there) {
+		n->ifs[e->of].source ^= 0x40;
+		due = touched(n, e->of);
+		for (unsigned int i = 0; i < 2; i++)
+			if (due & 1 << i)
+				look(n, i, false);
 	}
 	if (e->change == EVPN_SWITCHED) {
 		n->evpn = !n->evpn;
@@ -1569,8 +1824,24 @@ static void holds(const struct node *n)
 		const struct zevpn_content told = content_now(n, i);
 		const bool up = p->word == ZEVPN_PLACE_UP;
 
-		if (now.place.word == ZEVPN_PLACE_UP && vx->no_source)
+		if (now.place.word == ZEVPN_PLACE_UP &&
+		    (!it->pair.ifindex ||
+		     (it->endpoint && it->source != wanted[it->endpoint].source)))
 			now.place.word = ZEVPN_PLACE_BRIDGE_UNSETTLED;
+		if (now.place.vxlan.ifindex && vx->away && it->pair.ifindex)
+			breaks("a pair of another namespace");
+		if (!vx->unsettled && !vx->unread && !vx->away && now.place.vxlan.ifindex &&
+		    (vx->no_source
+			     ? it->pair.ifindex != 0
+			     : !same_if(it->pair, now.place.vxlan) || it->source != vx->source))
+			breaks("the pair is not that of the device");
+		if (now.place.vxlan.ifindex && !same_if(it->looked, now.place.vxlan))
+			breaks("rows of an earlier zebra stay on its device");
+		if (refused(now.place.word) && (it->macs || it->hops || it->counted))
+			breaks("rows on a device that may not be used");
+		if (n->session && it->has && it->endpoint &&
+		    it->content.source.ipaddr_v4.s_addr != wanted[it->endpoint].source)
+			breaks("bgpd has another address than the endpoint's");
 		if (!same_if(p->vxlan, now.place.vxlan) || !same_if(p->bridge, now.place.bridge) ||
 		    !same_if(p->svi, now.place.svi) || p->vlan != now.place.vlan ||
 		    p->macvlan != now.place.macvlan || p->word != now.place.word)
@@ -1771,11 +2042,14 @@ static void model(void)
 {
 	static struct happening all[128];
 	static const enum change of_any[] = { COMES_OR_GOES, UP_OR_DOWN, RENAMED, NOTHING_NEW };
-	static const enum change of_vxlan[] = { OTHER_BRIDGE, FIRST_VLAN,   BRIDGE_AND_VLAN,
-						AWAY,	      OTHER_SOURCE, NO_SOURCE,
-						BLOCKED,      OTHER_MAC };
-	static const enum change of_none[] = { TENANTS_CHANGE, EVPN_SWITCHED, BGPD_ANSWERS,
-					       BGPD_ENDS,      BGPD_COMES,    BGPD_ASKS };
+	static const enum change of_vxlan[] = {
+		OTHER_BRIDGE, FIRST_VLAN,  BRIDGE_AND_VLAN,  AWAY,	OTHER_SOURCE,
+		NO_SOURCE,    SOURCE_READ, OTHER_PORT,	     PORT_READ, SETTLED,
+		BLOCKED,      OTHER_MAC,   SOURCE_AND_BRIDGE
+	};
+	static const enum change of_none[] = { TENANTS_CHANGE, ENDPOINTS, EVPN_SWITCHED,
+					       BGPD_ANSWERS,   BGPD_ENDS, BGPD_COMES,
+					       BGPD_ASKS };
 
 	for (uint8_t k = 1; k < IFS; k++) {
 		for (size_t c = 0; c < array_size(of_any); c++)
@@ -1793,6 +2067,7 @@ static void model(void)
 	all[n_events++] = (struct happening){ EXCHANGE, VXLAN(1) };
 	for (uint8_t i = 0; i < 2; i++) {
 		all[n_events++] = (struct happening){ TENANT, i };
+		all[n_events++] = (struct happening){ ENDPOINT, i };
 		all[n_events++] = (struct happening){ PEER_ROUTE, i };
 		all[n_events++] = (struct happening){ LATE_ROUTE, i };
 	}
@@ -1812,10 +2087,13 @@ static void model(void)
 
 int main(int argc, char **argv)
 {
+	addresses_make();
 	places();
 	places_l2();
 	claim_words();
 	every_place();
+	every_endpoint();
+	every_source();
 	every_macvlan();
 	every_word();
 	every_tell();

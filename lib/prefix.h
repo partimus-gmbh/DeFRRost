@@ -617,6 +617,31 @@ static inline bool ipv4_mcast_ssm(const struct in_addr *addr)
 	return (bits & 0xff000000) == 0xe8000000;
 }
 
+/*
+ * Whether remote VTEPs can encapsulate towards ip. The limited broadcast address
+ * reaches no single one (RFC 919), and the kernel keeps an IPv4-mapped source as
+ * IPv6, which reaches no IPv4 one.
+ */
+static inline bool ipaddr_can_be_vtep(const struct ipaddr *ip)
+{
+	const struct in6_addr *v6 = &ip->ipaddr_v6;
+	in_addr_t v4;
+
+	switch (ip->ipa_type) {
+	case IPADDR_V4:
+		v4 = ntohl(ip->ipaddr_v4.s_addr);
+		return v4 != INADDR_ANY && v4 != INADDR_BROADCAST && !IPV4_NET127(v4) &&
+		       !IPV4_CLASS_D(v4) && !IPV4_LINKLOCAL(v4);
+	case IPADDR_V6:
+		return !IN6_IS_ADDR_UNSPECIFIED(v6) && !IN6_IS_ADDR_LOOPBACK(v6) &&
+		       !IN6_IS_ADDR_MULTICAST(v6) && !IN6_IS_ADDR_LINKLOCAL(v6) &&
+		       !IN6_IS_ADDR_V4MAPPED(v6);
+	case IPADDR_NONE:
+		break;
+	}
+	return false;
+}
+
 #ifdef _FRR_ATTRIBUTE_PRINTFRR
 #pragma FRR printfrr_ext "%pEA"  (struct ethaddr *)
 

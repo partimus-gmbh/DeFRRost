@@ -346,6 +346,7 @@ tests/bgpd/test_bgp_evpn_type5_step.c
 tests/bgpd/test_bgp_evpn_vrf_import.c
 tests/bgpd/test_bgp_evpn_withdraw_ahead.c
 tests/bgpd/test_bgp_evpn_withdraw_ahead.h
+tests/bgpd/test_bgp_evpn_vtep_address.c
 tests/bgpd/test_bgp_exact_match_tables.c
 tests/bgpd/test_bgp_gr_deferred.c
 tests/bgpd/test_bgp_gr_evpn_wait.c

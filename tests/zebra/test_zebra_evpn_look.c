@@ -14,6 +14,7 @@
 #include <sys/wait.h>
 #include <linux/if.h>
 #include <linux/if_bridge.h>
+#include <linux/neighbour.h>
 #include <linux/rtnetlink.h>
 
 #include "lib/buffer.h"
@@ -502,7 +503,26 @@ struct says {
 	/* its lower link is in another namespace */
 	bool link_away;
 	bool down;
+	/* its local address, NULL: 192.0.2.1, "": it has none, "?": it cannot be read */
+	const char *source;
+	/* its port, 0: 4789 */
+	uint16_t port;
 };
+
+static void vxlan_facts(const struct says *s, struct zevpn_link_facts *f)
+{
+	f->vxlan_mode = s->vni ? ZEVPN_VXLAN_MODE_PER_VNI : ZEVPN_VXLAN_MODE_SINGLE;
+	f->vni_fact = s->vni ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE;
+	f->remote_fact = ZEVPN_FACT_NONE;
+	f->udp_port_fact = ZEVPN_FACT_VALUE;
+	f->udp_port = s->port ? s->port : 4789;
+	if (s->source && !s->source[0]) {
+		f->source_fact = ZEVPN_FACT_NONE;
+	} else if (!s->source || !strmatch(s->source, "?")) {
+		f->source_fact = ZEVPN_FACT_VALUE;
+		assert(!str2ipaddr(s->source ? s->source : "192.0.2.1", &f->source));
+	}
+}
 
 /* the last byte of the MAC each device has */
 static uint8_t mac_of[256];
@@ -568,15 +588,10 @@ static void says(const struct says *s)
 		dplane_ctx_set_ifp_typed_link_read(ctx, true);
 		dplane_ctx_set_ifp_link_ifindex(ctx, s->link);
 	} else if (s->kind == ZEBRA_IF_VXLAN) {
-		assert(str2ipaddr("192.0.2.1", &vxlan.vtep_ip) == 0);
+		vxlan_facts(s, &f);
+		vxlan.vtep_ip = f.source;
 		vxlan.ifindex_link = s->link;
 		vxlan.vni_info.vni.vni = s->vni;
-		f.vxlan_mode = s->vni ? ZEVPN_VXLAN_MODE_PER_VNI : ZEVPN_VXLAN_MODE_SINGLE;
-		f.vni_fact = s->vni ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE;
-		f.source_fact = ZEVPN_FACT_VALUE;
-		f.source = vxlan.vtep_ip;
-		f.udp_port_fact = ZEVPN_FACT_VALUE;
-		f.remote_fact = ZEVPN_FACT_NONE;
 		dplane_ctx_set_ifp_vxlan_info(ctx, &vxlan);
 		dplane_ctx_set_ifp_typed_link_read(ctx, true);
 		dplane_ctx_set_ifp_link_other_ns(ctx, s->link_away);
@@ -903,14 +918,10 @@ static void link_in_another_namespace(void)
 	check_told("link in another namespace: the end is told", "del 4001");
 	check("link in another namespace: that is the reason", reason(L3VNI),
 	      "link-other-namespace");
-	check("link in another namespace: no instance may have the device",
-	      zebra_vxlan_vni_device(L3VNI, NULL) ? "it may" : "none", "none");
 	start_over();
 	vx.link_away = false;
 	says(&vx);
 	check_told("link in another namespace: it is back", "add 4001 on svi");
-	check("link in another namespace: and the device may be had",
-	      zebra_vxlan_vni_device(L3VNI, NULL) ? "it may" : "none", "it may");
 }
 
 static void ptm_fails_without_link_detection(void)
@@ -1048,6 +1059,7 @@ static void one_of_many(void)
 }
 
 static void bds_declared(void);
+static const char *shown(const char *cmd, const char *key);
 
 static void check_looks(const char *name, unsigned int want)
 {
@@ -1689,6 +1701,8 @@ static void record_told(const struct says *s, enum dplane_op_e op)
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 	struct zevpn_link_facts f = { .filtering = ZEVPN_FILTERING_ON };
 
+	if (s->kind == ZEBRA_IF_VXLAN)
+		vxlan_facts(s, &f);
 	dplane_ctx_set_op(ctx, op);
 	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
 	dplane_ctx_set_ifname(ctx, s->name);
@@ -1720,12 +1734,12 @@ static void l2_bridge_made_anew(void)
 	      zfdb_br_speakers(if_now(BR), VLAN).l2 ? "it" : "nobody", "nobody");
 }
 
-/* What "show evpn domain" gives as the reason of the VNI's entry */
-static const char *domain_reason(vni_t vni)
+/* What "show evpn domain" gives as key of the VNI's entry, "none": nothing */
+static const char *domain_said(vni_t vni, const char *key)
 {
 	json_object *json, *list = NULL, *value;
 	struct vty *vty = vty_new();
-	static char said[64];
+	static char said[128];
 	char *out;
 
 	vty->type = VTY_TERM;
@@ -1740,12 +1754,22 @@ static const char *domain_reason(vni_t vni)
 
 		if (json_object_object_get_ex(e, "vni", &value) &&
 		    json_object_get_int64(value) == vni &&
-		    json_object_object_get_ex(e, "reason", &value))
-			strlcpy(said, json_object_get_string(value), sizeof(said));
+		    json_object_object_get_ex(e, key, &value))
+			strlcpy(said,
+				json_object_is_type(value, json_type_string)
+					? json_object_get_string(value)
+					: json_object_to_json_string_ext(value,
+									 JSON_C_TO_STRING_PLAIN),
+				sizeof(said));
 	}
 	json_object_put(json);
 	vty_close(vty);
 	return said;
+}
+
+static const char *domain_reason(vni_t vni)
+{
+	return domain_said(vni, "reason");
 }
 
 /* A second device gets the VNI, and the instance had no look since: both shows have the word of the last one */
@@ -1763,6 +1787,26 @@ static void l2_one_reason(void)
 	zebra_vxlan_if_vni_written(if_now(VX2)->info, vnip);
 	check("L2 one reason: a second carrier, the VNI's show", reason(L2VNI), "Up");
 	check("L2 one reason: and the domain's", domain_reason(L2VNI), "none");
+}
+
+/* A bridge domain without an instance: its VNI is none of zebra's, the domain says why */
+static void l2_without_instance(void)
+{
+	bds_declared();
+	settle();
+	check("L2 without instance: no device has the VNI, its show",
+	      shown("show evpn vni 101 json", "vni"), "none");
+	check("L2 without instance: and the domain's", domain_reason(L2VNI), "no carrier");
+	says(&br);
+	vx.vni = L2VNI;
+	says(&vx);
+	settle();
+	check("L2 without instance: a device comes, the VNI's show",
+	      shown("show evpn vni 101 json", "vni"), "101");
+	gone(&vx);
+	settle();
+	check("L2 without instance: it goes", shown("show evpn vni 101 json", "vni"), "none");
+	check("L2 without instance: and the domain says so", domain_reason(L2VNI), "no carrier");
 }
 
 /* zebra's record of the device has another bridge than the interface: the endpoint has no pair */
@@ -1784,6 +1828,608 @@ static void l2_unsettled(void)
 	zevpn_due(zebra_evpn_lookup(L2VNI)->binding);
 	zevpn_look_due();
 	check("L2 unsettled: another look writes nothing", binds ? "again" : "nothing", "nothing");
+}
+
+/* ---- the endpoints ---- */
+
+#define ENDPOINT_JSON(name, address) "{\"name\":\"" name "\",\"source-address\":\"" address "\"}"
+#define HERE_JSON		     ENDPOINT_JSON("default", "192.0.2.1")
+#define ELSEWHERE_JSON		     ENDPOINT_JSON("default", "192.0.2.9")
+#define NAMES_B_JSON		     ",\"endpoint\":\"b\""
+
+#define VXLAN_OF_JSON "{\"vxlan\":{\"endpoint\":[%s]}}"
+#define DOMAIN_OF_JSON                                                                            \
+	"{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":" VXLAN_OF_JSON "}"
+#define L3_OF_JSON    "{\"domain\":[{\"name\":\"dc\"%s,\"evpn\":{\"l3vni\":4001}}]}"
+#define RED_OF_JSON   "{\"name\":\"RED\",\"type\":\"tenant\",\"frr-services:l3vpn\":" L3_OF_JSON "}"
+#define L2_OF_JSON    "[{\"name\":\"dc\"%s,\"evpn\":{\"vni\":101}}]"
+#define BD101_OF_JSON "{\"name\":\"bd101\",\"vrf\":\"RED\",\"domain\":" L2_OF_JSON "}"
+#define VRFS_OF_JSON  DEFAULT_JSON "," RED_OF_JSON "," TENANT_JSON("BLUE", "4002")
+#define BDS_OF_JSON   BD101_OF_JSON "," BD_JSON("102")
+#define SVC_OF_JSON   "{\"domain\":[" DOMAIN_OF_JSON "],\"vpls\":[" BDS_OF_JSON "]}"
+
+/* The endpoints of the domain, and what RED's L3VNI and the bridge domain of L2VNI name */
+static void endpoints_declared(const char *endpoints, const char *l3, const char *l2)
+{
+	static const char form[] = "{\"frr-vrf:vrf\":[" VRFS_OF_JSON
+				   "],\"frr-services:services\":" SVC_OF_JSON "}";
+	char json[2048];
+
+	snprintfrr(json, sizeof(json), form, l3, endpoints, l2);
+	declared(json);
+}
+
+/* What is told, and the reason or "Up" */
+static void check_endpoint(const char *form, const char *text, vni_t vni, const char *told_want,
+			   const char *reason_want)
+{
+	char name[128];
+
+	snprintfrr(name, sizeof(name), "endpoint, %s: %s: told", form, text);
+	check_told(name, told_want);
+	snprintfrr(name, sizeof(name), "endpoint, %s: %s: the reason", form, text);
+	check(name, reason(vni), reason_want);
+	l2_start_over();
+}
+
+static void endpoint_of(const char *form, bool l2, bool single)
+{
+	const vni_t vni = l2 ? L2VNI : L3VNI;
+	const char *end = l2 ? "del 101" : "del 4001";
+	const char *start = l2 ? "add 101 on svi" : "add 4001 on svi";
+
+	if (l2)
+		l2_is_up(single);
+	else
+		red_is_up(single);
+	endpoints_declared(HERE_JSON, "", "");
+	check_endpoint(form, "the device has it", vni, "nothing", "Up");
+
+	vx.source = "192.0.2.9";
+	says(&vx);
+	check_endpoint(form, "the device gets another address", vni, end, "endpoint-address");
+	says(&vx);
+	check_endpoint(form, "the same message again", vni, "nothing", "endpoint-address");
+	vx.source = NULL;
+	says(&vx);
+	check_endpoint(form, "the device gets it back", vni, start, "Up");
+	vx.source = "";
+	says(&vx);
+	check_endpoint(form, "the device has no address", vni, end, "endpoint-address");
+	vx.source = "?";
+	says(&vx);
+	check_endpoint(form, "its address cannot be read", vni, "nothing", "endpoint-unread");
+	vx.source = NULL;
+	says(&vx);
+	check_endpoint(form, "it is read again", vni, start, "Up");
+	vx.port = 8472;
+	says(&vx);
+	check_endpoint(form, "the device has another port", vni, end, "endpoint-port");
+	vx.port = 0;
+	says(&vx);
+	check_endpoint(form, "it has the port again", vni, start, "Up");
+
+	endpoints_declared(ELSEWHERE_JSON, "", "");
+	check_endpoint(form, "the endpoint gets another address", vni, end, "endpoint-address");
+	endpoints_declared("", "", "");
+	check_endpoint(form, "the endpoint is deleted", vni, start, "Up");
+	endpoints_declared(ELSEWHERE_JSON, "", "");
+	check_endpoint(form, "one comes that the device does not have", vni, end,
+		       "endpoint-address");
+	endpoints_declared(HERE_JSON, "", "");
+	check_endpoint(form, "the endpoint gets the device's address", vni, start, "Up");
+	endpoints_declared(ELSEWHERE_JSON "," ENDPOINT_JSON("b", "192.0.2.1"), NAMES_B_JSON,
+			   NAMES_B_JSON);
+	check_endpoint(form, "another name with the same address", vni, "nothing", "Up");
+}
+
+static void endpoint_of_l3(void)
+{
+	endpoint_of("L3", false, false);
+}
+
+static void endpoint_of_l3_single(void)
+{
+	endpoint_of("L3 single", false, true);
+}
+
+static void endpoint_of_l2(void)
+{
+	endpoint_of("L2", true, false);
+}
+
+static void endpoint_of_l2_single(void)
+{
+	endpoint_of("L2 single", true, true);
+}
+
+/* ---- the link in another namespace ---- */
+
+/* The device that the instance has, and whether the endpoint has a pair on it */
+static const char *had_by(vni_t vni)
+{
+	const struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+	const struct zebra_l3vni *zl3vni = zl3vni_lookup(vni);
+	const struct zevpn_binding *b = zevpn ? zevpn->binding : zl3vni ? zl3vni->binding : NULL;
+	const struct zevpn_ep_pair *pair = zevpn ? &zevpn->pair : zl3vni ? &zl3vni->pair : NULL;
+	static char said[64];
+
+	if (!b)
+		return "no instance";
+	snprintfrr(said, sizeof(said), "%s, %s pair%s", b->vxlan_if ? b->vxlan_if->name : "none",
+		   pair->held ? "a" : "no", b->has ? ", the VLAN" : "");
+	return said;
+}
+
+static void check_away(const char *form, const char *text, vni_t vni, const char *told_want,
+		       const char *had)
+{
+	char name[160];
+
+	snprintfrr(name, sizeof(name), "away, %s: %s: told", form, text);
+	check_told(name, told_want);
+	snprintfrr(name, sizeof(name), "away, %s: %s: the reason", form, text);
+	check(name, reason(vni), "link-other-namespace");
+	snprintfrr(name, sizeof(name), "away, %s: %s: the device", form, text);
+	check(name, had_by(vni), had);
+	start_over();
+}
+
+/*
+ * The device is the instance's as one that is down, and zebra has nothing there. No
+ * event makes a difference before the link is back.
+ */
+static void away_of(const char *form, bool l2, bool single)
+{
+	const vni_t vni = l2 ? L2VNI : L3VNI;
+	const char *end = l2 ? "del 101" : "del 4001";
+	const char *start = l2 ? "add 101 on svi" : "add 4001 on svi";
+	const char *had = "vx, no pair";
+	char name[160];
+
+	if (l2)
+		l2_is_up(single);
+	else
+		red_is_up(single);
+	vx.link_away = true;
+	says(&vx);
+	check_away(form, "the link goes", vni, end, had);
+	says(&vx);
+	check_away(form, "the same message again", vni, "nothing", had);
+
+	vx.source = "192.0.2.9";
+	says(&vx);
+	check_away(form, "another address", vni, "nothing", had);
+	vx.source = NULL;
+	vx.port = 8472;
+	says(&vx);
+	check_away(form, "another port", vni, "nothing", had);
+	vx.port = 0;
+	vx.down = true;
+	says(&vx);
+	check_away(form, "the device is down", vni, "nothing", had);
+	vx.down = false;
+	says(&vx);
+	check_away(form, "it is up", vni, "nothing", had);
+
+	one_vlan(&vx, VLAN + 1, single ? vni : 0);
+	check_away(form, "another VLAN", vni, "nothing", had);
+	one_vlan(&vx, VLAN, single ? vni : 0);
+	check_away(form, "the VLAN of before", vni, "nothing", had);
+	svi.down = true;
+	says(&svi);
+	check_away(form, "the SVI is down", vni, "nothing", had);
+	svi.down = false;
+	says(&svi);
+	check_away(form, "the SVI is up", vni, "nothing", had);
+
+	endpoints_declared(ELSEWHERE_JSON, "", "");
+	check_away(form, "an endpoint that it does not have", vni, "nothing", had);
+	endpoints_declared(HERE_JSON, "", "");
+	check_away(form, "one that it has", vni, "nothing", had);
+	endpoints_declared("", "", "");
+	check_away(form, "none", vni, "nothing", had);
+
+	vx2.vni = vni;
+	says(&vx2);
+	settle();
+	snprintfrr(name, sizeof(name), "away, %s: a second device: the reason", form);
+	check(name, reason(vni), "ambiguous");
+	gone(&vx2);
+	check_away(form, "the second one goes", vni, "nothing", had);
+
+	vx.link_away = false;
+	says(&vx);
+	snprintfrr(name, sizeof(name), "away, %s: the link is back: told", form);
+	check_told(name, start);
+	snprintfrr(name, sizeof(name), "away, %s: the link is back: the device", form);
+	check(name, had_by(vni), "vx, a pair, the VLAN");
+}
+
+static void away_of_l3(void)
+{
+	away_of("L3", false, false);
+}
+
+static void away_of_l3_single(void)
+{
+	away_of("L3 single", false, true);
+}
+
+static void away_of_l2(void)
+{
+	away_of("L2", true, false);
+}
+
+static void away_of_l2_single(void)
+{
+	away_of("L2 single", true, true);
+}
+
+static void away_rows(void)
+{
+	red_is_up(false);
+	vx.link_away = true;
+	says(&vx);
+	check_rows("away rows: none is there", "- -");
+	route();
+	check_rows("away rows: a route writes none", "- -");
+	vx.link_away = false;
+	says(&vx);
+	check_rows("away rows: the link is back", "99 svi");
+}
+
+static void away_rows_l2(void)
+{
+	l2_is_up(false);
+	vx.link_away = true;
+	says(&vx);
+	check("away rows, L2: the remote host has none", rows_of(FAR), "none");
+	check("away rows, L2: nor is the local one known", mac_kind(L2VNI, NEAR), "none");
+	check_reads("away rows, L2: nothing is read of the hosts", 0, 0);
+	local_mac(VLAN, NEAR);
+	check("away rows, L2: a host that comes is not known", mac_kind(L2VNI, NEAR), "none");
+	l2_start_over();
+	vx.link_away = false;
+	says(&vx);
+	check_reads("away rows, L2: the hosts are read when the link is back", 1, 1);
+}
+
+/* The configuration is there first, then the device, whose link is elsewhere from the start */
+static void away_before_the_link(void)
+{
+	bds_declared();
+	says(&br);
+	says(&svi);
+	start_over();
+	vx.vni = L2VNI;
+	vx.link_away = true;
+	says(&vx);
+	one_vlan(&vx, VLAN, 0);
+	check_away("a new device", "it comes", L2VNI, "nothing", "vx, no pair");
+	check("away, a new device: the domain's reason", domain_reason(L2VNI),
+	      "sole carrier linked in another namespace");
+	gone(&vx);
+	check_told("away, a new device: it goes", "nothing");
+	check("away, a new device: and the instance with it", had_by(L2VNI), "no instance");
+	vx.link_away = false;
+	says(&vx);
+	one_vlan(&vx, VLAN, 0);
+	check_told("away, a new device: one with its link here", "add 101 on svi");
+}
+
+/* ---- the flood entries of an earlier zebra ---- */
+
+#define OLD_VTEP "192.0.2.7"
+
+/* what zebra writes of them: + and - */
+static char floods[64];
+
+static enum zebra_dplane_result flood_write(char what, const struct ipaddr *vtep)
+{
+	size_t len = strlen(floods);
+
+	snprintfrr(floods + len, sizeof(floods) - len, "%c%pIA", what, vtep);
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+__typeof__(dplane_vtep_add) __wrap_dplane_vtep_add;
+__typeof__(dplane_vtep_delete) __wrap_dplane_vtep_delete;
+
+enum zebra_dplane_result __wrap_dplane_vtep_add(const struct interface *ifp,
+						const struct ipaddr *ip, vni_t vni)
+{
+	return flood_write('+', ip);
+}
+
+enum zebra_dplane_result __wrap_dplane_vtep_delete(const struct interface *ifp,
+						   const struct ipaddr *ip, vni_t vni)
+{
+	return flood_write('-', ip);
+}
+
+/* A flood entry of vx to OLD_VTEP, of a read or as the kernel tells it */
+static void flood_entry(bool there, bool read, bool permanent)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	const struct ethaddr zero = {};
+	struct ipaddr vtep;
+
+	assert(str2ipaddr(OLD_VTEP, &vtep) == 0);
+	dplane_ctx_set_op(ctx, there ? DPLANE_OP_NEIGH_INSTALL : DPLANE_OP_NEIGH_DELETE);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifindex(ctx, VX);
+	dplane_ctx_mac_set_addr(ctx, &zero);
+	dplane_ctx_mac_set_ndm_state(ctx, permanent ? NUD_PERMANENT : 0);
+	dplane_ctx_mac_set_ndm_flags(ctx, NTF_SELF);
+	dplane_ctx_mac_set_dst_present(ctx, true);
+	dplane_ctx_mac_set_vtep_ip(ctx, &vtep);
+	dplane_ctx_mac_set_of_read(ctx, read);
+	zebra_neigh_dplane_update(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+static const char *flood_known(void)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(L2VNI);
+	struct ipaddr vtep;
+
+	assert(str2ipaddr(OLD_VTEP, &vtep) == 0);
+	return !zevpn ? "no instance" : zebra_evpn_vtep_find(zevpn, &vtep) ? "taken" : "not taken";
+}
+
+/* The entry comes, and the stale sweep runs */
+static void check_flood(const char *form, const char *text, const char *known, const char *swept)
+{
+	char name[160];
+
+	snprintfrr(name, sizeof(name), "flood, %s: %s", form, text);
+	check(name, flood_known(), known);
+	floods[0] = '\0';
+	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
+	snprintfrr(name, sizeof(name), "flood, %s: %s: what the sweep does", form, text);
+	check(name, floods, swept);
+}
+
+/*
+ * zebra started gracefully, with a device that it may use or not. refused: how the
+ * device is refused, NULL: it is not
+ */
+static void flood_of(const char *form, void (*refuse)(void))
+{
+	char name[160];
+
+	l2_is_up(false);
+	if (refuse)
+		refuse();
+	settle();
+	flood_entry(true, true, true);
+	check_flood(form, "one of a read, without a graceful start", "not taken", "");
+	zrouter.graceful_restart = true;
+	flood_entry(true, true, false);
+	check_flood(form, "one of a read that is not permanent", "not taken", "");
+	flood_entry(true, true, true);
+	floods[0] = '\0';
+	flood_entry(false, false, true);
+	snprintfrr(name, sizeof(name), "flood, %s: one of a read goes", form);
+	check(name, floods, refuse ? "" : "+" OLD_VTEP);
+	check_flood(form, "one of a read", "taken", "-" OLD_VTEP);
+	/* zebra writes none where it may not use the device: this one is somebody else's */
+	flood_entry(true, false, true);
+	check_flood(form, "one that the kernel tells of", refuse ? "not taken" : "taken",
+		    refuse ? "" : "-" OLD_VTEP);
+}
+
+static void refuse_away(void)
+{
+	vx.link_away = true;
+	says(&vx);
+}
+
+static void refuse_endpoint(void)
+{
+	endpoints_declared(ELSEWHERE_JSON, "", "");
+}
+
+static void flood_serves(void)
+{
+	flood_of("it serves", NULL);
+}
+
+static void flood_away(void)
+{
+	flood_of("away", refuse_away);
+}
+
+static void flood_endpoint(void)
+{
+	flood_of("not the endpoint's", refuse_endpoint);
+}
+
+/* The rows of the hosts and of the next hops go with the endpoint, those of a route come back */
+static void endpoint_rows(void)
+{
+	red_is_up(false);
+	endpoints_declared(ELSEWHERE_JSON, "", "");
+	check_rows("endpoint rows: a device that is not the endpoint's has none", "- -");
+	endpoints_declared(HERE_JSON, "", "");
+	check_rows("endpoint rows: it is the endpoint's again", "99 svi");
+}
+
+static void endpoint_rows_l2(void)
+{
+	l2_is_up(false);
+	endpoints_declared(ELSEWHERE_JSON, "", "");
+	check("endpoint rows, L2: the remote host has none", rows_of(FAR), "none");
+	check("endpoint rows, L2: nor is the local one known", mac_kind(L2VNI, NEAR), "none");
+	l2_start_over();
+	endpoints_declared(HERE_JSON, "", "");
+	check_reads("endpoint rows, L2: the hosts are read when it serves again", 1, 1);
+}
+
+/* One message has the endpoint's address and another bridge */
+static void endpoint_and_bridge(void)
+{
+	l2_is_up(false);
+	says(&br_two);
+	says(&svi_two);
+	endpoints_declared(ELSEWHERE_JSON, "", "");
+	l2_start_over();
+	vx.source = "192.0.2.9";
+	vx.in = BR_TWO;
+	says(&vx);
+	one_vlan(&vx, VLAN, 0);
+	check_told("endpoint and bridge: one start, in the new bridge", "add 101 on svi-two");
+	check("endpoint and bridge: the VLAN of before is nobody's", vlan_named("br", VLAN),
+	      "0 of 0");
+}
+
+/* The record has the endpoint's address and a bridge that the interface does not have yet */
+static void endpoint_before_the_bridge(void)
+{
+	struct says other;
+
+	l2_is_up(false);
+	other = vx;
+	other.in = BR_TWO;
+	other.source = "192.0.2.9";
+	record_told(&other, DPLANE_OP_INTF_INSTALL);
+	endpoints_declared(ELSEWHERE_JSON, "", "");
+	check_told("endpoint before the bridge: the old address is told no more", "del 101");
+	check("endpoint before the bridge: that is the reason", reason(L2VNI), "bridge-unsettled");
+}
+
+/* A second device with the VNI has the endpoint's address, then it is alone */
+static void endpoint_second_device(void)
+{
+	l2_is_up(false);
+	vx.source = "192.0.2.9";
+	endpoints_declared(HERE_JSON, "", "");
+	says(&vx);
+	l2_start_over();
+	vx2.vni = L2VNI;
+	says(&vx2);
+	one_vlan(&vx2, VLAN, 0);
+	check_told("endpoint, two devices: none is chosen", "nothing");
+	l2_start_over();
+	gone(&vx);
+	check_told("endpoint, two devices: the one that is left has it", "add 101 on svi");
+}
+
+/* The endpoint is there first, a device that does not have it comes and goes */
+static void endpoint_before_the_device(void)
+{
+	endpoints_declared(HERE_JSON, "", "");
+	says(&br);
+	says(&svi);
+	l2_start_over();
+	vx.vni = L2VNI;
+	vx.source = "192.0.2.9";
+	says(&vx);
+	one_vlan(&vx, VLAN, 0);
+	check_endpoint("the device last", "it has another address", L2VNI, "nothing",
+		       "endpoint-address");
+	gone(&vx);
+	check_told("endpoint, the device last: it goes", "nothing");
+	vx.source = NULL;
+	says(&vx);
+	one_vlan(&vx, VLAN, 0);
+	l2_serves(L2VNI);
+	check("endpoint, the device last: it comes with the address", reason(L2VNI), "Up");
+}
+
+/* A bridge domain and its tenant on one device, each with an endpoint of its own */
+static void endpoint_of_each(void)
+{
+	const struct port_vlan vlans[] = { { VLAN, L2VNI }, { OTHER_VID, L3VNI } };
+
+	bds_declared();
+	vx.vni = 0;
+	svi2.vlan = OTHER_VID;
+	says(&br);
+	says(&svi);
+	says(&svi2);
+	says(&vx);
+	vlans_say(&vx, vlans, array_size(vlans));
+	serves(L3VNI);
+	l2_serves(L2VNI);
+	l2_start_over();
+	endpoints_declared(HERE_JSON "," ENDPOINT_JSON("b", "192.0.2.9"), NAMES_B_JSON, "");
+	check("endpoint of each: the tenant does not serve", reason(L3VNI), "endpoint-address");
+	check("endpoint of each: the bridge domain does", reason(L2VNI), "Up");
+	endpoints_declared(HERE_JSON "," ENDPOINT_JSON("b", "192.0.2.9"), "", NAMES_B_JSON);
+	check("endpoint of each: now the tenant does", reason(L3VNI), "Up");
+	check("endpoint of each: the domain shows that of the tenant",
+	      domain_said(L3VNI, "endpoint"),
+	      "{\"name\":\"default\",\"sourceAddress\":\"192.0.2.1\",\"udpPort\":4789}");
+	check("endpoint of each: and that of the bridge domain", domain_said(L2VNI, "endpoint"),
+	      "{\"name\":\"b\",\"sourceAddress\":\"192.0.2.9\",\"udpPort\":4789}");
+	check("endpoint of each: with the reason of it", domain_reason(L2VNI), "endpoint-address");
+	check("endpoint of each: and not the bridge domain", reason(L2VNI), "endpoint-address");
+	endpoints_declared("", "", "");
+	check("endpoint of each: without one nothing is shown", domain_said(L2VNI, "endpoint"),
+	      "none");
+}
+
+/* A commit writes the endpoint default alone: who names none follows, who names b does not */
+static void endpoint_default(bool l2_follows)
+{
+	const struct port_vlan vlans[] = { { VLAN, L2VNI }, { OTHER_VID, L3VNI } };
+	const char *l3 = l2_follows ? NAMES_B_JSON : "", *l2 = l2_follows ? "" : NAMES_B_JSON;
+	const char *form = l2_follows ? "default, L2 follows" : "default, L3 follows";
+	const vni_t follows = l2_follows ? L2VNI : L3VNI, own = l2_follows ? L3VNI : L2VNI;
+	const char *end = l2_follows ? "del 101" : "del 4001";
+	const char *start = l2_follows ? "add 101 on svi" : "add 4001 on svi2";
+	static const struct {
+		const char *text;
+		const char *endpoints;
+		bool serves;
+	} changes[] = {
+		{ "there is none", "", true },
+		{ "it comes with another address", "," ELSEWHERE_JSON, false },
+		{ "it gets the device's", "," HERE_JSON, true },
+		{ "it gets another one again", "," ELSEWHERE_JSON, false },
+		{ "it is deleted", "", true },
+	};
+	bool served = true;
+
+	bds_declared();
+	vx.vni = 0;
+	svi2.vlan = OTHER_VID;
+	says(&br);
+	says(&svi);
+	says(&svi2);
+	says(&vx);
+	vlans_say(&vx, vlans, array_size(vlans));
+	serves(L3VNI);
+	l2_serves(L2VNI);
+	l2_start_over();
+	for (size_t i = 0; i < array_size(changes); i++) {
+		char endpoints[256], name[128];
+
+		snprintfrr(endpoints, sizeof(endpoints), "%s%s", ENDPOINT_JSON("b", "192.0.2.1"),
+			   changes[i].endpoints);
+		endpoints_declared(endpoints, l3, l2);
+		snprintfrr(name, sizeof(name), "endpoint, %s: %s: the other one", form,
+			   changes[i].text);
+		check(name, reason(own), "Up");
+		check_endpoint(form, changes[i].text, follows,
+			       changes[i].serves == served ? "nothing"
+			       : changes[i].serves	   ? start
+							   : end,
+			       changes[i].serves ? "Up" : "endpoint-address");
+		served = changes[i].serves;
+	}
+}
+
+static void endpoint_default_l3(void)
+{
+	endpoint_default(false);
+}
+
+static void endpoint_default_l2(void)
+{
+	endpoint_default(true);
 }
 
 /* The VRF of the tenant comes last, the instance and the SVI are there */
@@ -3794,7 +4440,31 @@ int main(int argc, char **argv)
 	in_child("L2 other bridge at once: the case ran to its end", l2_other_bridge_at_once);
 	in_child("L2 bridge made anew: the case ran to its end", l2_bridge_made_anew);
 	in_child("L2 one reason: the case ran to its end", l2_one_reason);
+	in_child("L2 without instance: the case ran to its end", l2_without_instance);
 	in_child("L2 unsettled: the case ran to its end", l2_unsettled);
+	in_child("endpoint, L3: the case ran to its end", endpoint_of_l3);
+	in_child("endpoint, L3 single: the case ran to its end", endpoint_of_l3_single);
+	in_child("endpoint, L2: the case ran to its end", endpoint_of_l2);
+	in_child("endpoint, L2 single: the case ran to its end", endpoint_of_l2_single);
+	in_child("away, L3: the case ran to its end", away_of_l3);
+	in_child("away, L3 single: the case ran to its end", away_of_l3_single);
+	in_child("away, L2: the case ran to its end", away_of_l2);
+	in_child("away, L2 single: the case ran to its end", away_of_l2_single);
+	in_child("away rows: the case ran to its end", away_rows);
+	in_child("away rows, L2: the case ran to its end", away_rows_l2);
+	in_child("away, a new device: the case ran to its end", away_before_the_link);
+	in_child("flood, it serves: the case ran to its end", flood_serves);
+	in_child("flood, away: the case ran to its end", flood_away);
+	in_child("flood, not the endpoint's: the case ran to its end", flood_endpoint);
+	in_child("endpoint rows: the case ran to its end", endpoint_rows);
+	in_child("endpoint rows, L2: the case ran to its end", endpoint_rows_l2);
+	in_child("endpoint and bridge: the case ran to its end", endpoint_and_bridge);
+	in_child("endpoint before the bridge: the case ran to its end", endpoint_before_the_bridge);
+	in_child("endpoint, two devices: the case ran to its end", endpoint_second_device);
+	in_child("endpoint, the device last: the case ran to its end", endpoint_before_the_device);
+	in_child("endpoint of each: the case ran to its end", endpoint_of_each);
+	in_child("endpoint, default, L3 follows: the case ran to its end", endpoint_default_l3);
+	in_child("endpoint, default, L2 follows: the case ran to its end", endpoint_default_l2);
 	in_child("L2 tenant comes last: the case ran to its end", l2_tenant_comes_last);
 	in_child("L2 exchange: the case ran to its end", l2_exchange);
 	in_child("L2 takes the VLAN another one leaves: the case ran to its end",

@@ -24,6 +24,7 @@
 #include "lib/vlan.h"
 #include "lib/vrf.h"
 
+#include "zebra/zebra_evpn_device.h"
 #include "zebra/zebra_evpn_inst.h"
 
 #ifdef __cplusplus
@@ -42,6 +43,11 @@ enum zevpn_word {
 	ZEVPN_PLACE_AMBIGUOUS,
 	ZEVPN_PLACE_NO_VXLAN_DEVICE,
 	ZEVPN_PLACE_LINK_OTHER_NAMESPACE,
+	/* the device does not have the address or the port of the instance's endpoint */
+	ZEVPN_PLACE_ENDPOINT_ADDRESS,
+	ZEVPN_PLACE_ENDPOINT_PORT,
+	/* one of the two could not be read, and nothing that was read differs */
+	ZEVPN_PLACE_ENDPOINT_UNREAD,
 	ZEVPN_PLACE_VXLAN_DEVICE_DOWN,
 	ZEVPN_PLACE_NO_BRIDGE,
 	ZEVPN_PLACE_VLAN_BLOCKED,
@@ -64,6 +70,12 @@ extern const char *zevpn_word_name(enum zevpn_word word);
  * one of its kind can be there: it claims the VLAN, or the bridge without filtering.
  */
 extern bool zevpn_place_claims(enum zevpn_word word);
+
+/*
+ * The device is the instance's, and zebra may not use it: it writes nothing there, and
+ * takes away what an earlier zebra wrote.
+ */
+extern bool zevpn_place_refuses(enum zevpn_word word);
 
 /*
  * An interface of the kernel in one of its lives, ifindex 0: none. A rename is the
@@ -106,6 +118,8 @@ struct zevpn_place_facts {
 	const struct vrf *tenant;
 	/* where an SVI is that has no VRF of its own */
 	const struct vrf *default_vrf;
+	/* what the device has to have */
+	struct zevpn_inst_endpoint endpoint;
 	/* how many VXLAN devices have the VNI, and the one if it is alone */
 	unsigned int carriers;
 	struct {
@@ -113,6 +127,11 @@ struct zevpn_place_facts {
 		bool up;
 		bool single;
 		bool link_other_ns;
+		/* its local address and its port, as its record has them. No record: unknown */
+		enum zevpn_fact source_fact;
+		struct ipaddr source;
+		enum zevpn_fact udp_port_fact;
+		uint16_t udp_port;
 		/* of the VNI in zebra's table, 0: none */
 		vlanid_t vlan;
 		bool blocked;
@@ -156,8 +175,18 @@ struct zevpn_place {
 	enum zevpn_word word;
 };
 
-/* Each field is decided whatever the word is: down and up is no move. */
+/*
+ * Each field is decided whatever the word is: down and up is no move. So a device that
+ * zebra may not use is the instance's (zevpn_place_refuses()), which has nothing there.
+ */
 extern struct zevpn_place zevpn_place_decide(const struct zevpn_place_facts *f);
+
+/*
+ * Whether bgpd may be told source for an instance that has the endpoint. The pair that
+ * is told can be older than the device: it waits while the device's bridge is not settled.
+ */
+extern bool zevpn_endpoint_has_source(const struct zevpn_inst_endpoint *endpoint,
+				      const struct ipaddr *source);
 
 /* What a VNI_ADD or an L3VNI_ADD says, as it is encoded: a field that it does not have is zero */
 struct zevpn_content {

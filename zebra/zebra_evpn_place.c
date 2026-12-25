@@ -17,6 +17,9 @@ static const char *const names[ZEVPN_PLACE_WORDS] = {
 	[ZEVPN_PLACE_AMBIGUOUS] = "ambiguous",
 	[ZEVPN_PLACE_NO_VXLAN_DEVICE] = "no-vxlan-device",
 	[ZEVPN_PLACE_LINK_OTHER_NAMESPACE] = "link-other-namespace",
+	[ZEVPN_PLACE_ENDPOINT_ADDRESS] = "endpoint-address",
+	[ZEVPN_PLACE_ENDPOINT_PORT] = "endpoint-port",
+	[ZEVPN_PLACE_ENDPOINT_UNREAD] = "endpoint-unread",
 	[ZEVPN_PLACE_VXLAN_DEVICE_DOWN] = "vxlan-device-down",
 	[ZEVPN_PLACE_NO_BRIDGE] = "no-bridge",
 	[ZEVPN_PLACE_VLAN_BLOCKED] = "vlan-blocked",
@@ -31,6 +34,12 @@ static const char *const names[ZEVPN_PLACE_WORDS] = {
 const char *zevpn_word_name(enum zevpn_word word)
 {
 	return names[word];
+}
+
+bool zevpn_place_refuses(enum zevpn_word word)
+{
+	return word == ZEVPN_PLACE_LINK_OTHER_NAMESPACE || word == ZEVPN_PLACE_ENDPOINT_ADDRESS ||
+	       word == ZEVPN_PLACE_ENDPOINT_PORT || word == ZEVPN_PLACE_ENDPOINT_UNREAD;
 }
 
 bool zevpn_place_claims(enum zevpn_word word)
@@ -49,6 +58,9 @@ bool zevpn_place_claims(enum zevpn_word word)
 	case ZEVPN_PLACE_AMBIGUOUS:
 	case ZEVPN_PLACE_NO_VXLAN_DEVICE:
 	case ZEVPN_PLACE_LINK_OTHER_NAMESPACE:
+	case ZEVPN_PLACE_ENDPOINT_ADDRESS:
+	case ZEVPN_PLACE_ENDPOINT_PORT:
+	case ZEVPN_PLACE_ENDPOINT_UNREAD:
 	case ZEVPN_PLACE_VXLAN_DEVICE_DOWN:
 	case ZEVPN_PLACE_NO_BRIDGE:
 	case ZEVPN_PLACE_VLAN_BLOCKED:
@@ -120,8 +132,31 @@ static enum zevpn_word l2_svi_word(const struct zevpn_place_facts *f, const stru
 	return ZEVPN_PLACE_VRF_MISMATCH;
 }
 
+/*
+ * Whether the device is the one of the endpoint. A difference that was read comes
+ * first, so the word is that of what has to be changed. A device without a local
+ * address does not have the endpoint's: the kernel picks one for each packet.
+ */
+static enum zevpn_word endpoint_word(const struct zevpn_place_facts *f)
+{
+	const struct zevpn_inst_endpoint *want = &f->endpoint;
+	const bool source_read = f->vxlan.source_fact != ZEVPN_FACT_UNKNOWN;
+	const bool port_read = f->vxlan.udp_port_fact != ZEVPN_FACT_UNKNOWN;
+
+	if (IS_IPADDR_NONE(&want->source))
+		return ZEVPN_PLACE_UP;
+	if (source_read && (f->vxlan.source_fact == ZEVPN_FACT_NONE ||
+			    !ipaddr_is_same(&f->vxlan.source, &want->source)))
+		return ZEVPN_PLACE_ENDPOINT_ADDRESS;
+	if (port_read &&
+	    (f->vxlan.udp_port_fact == ZEVPN_FACT_NONE || f->vxlan.udp_port != want->udp_port))
+		return ZEVPN_PLACE_ENDPOINT_PORT;
+	return source_read && port_read ? ZEVPN_PLACE_UP : ZEVPN_PLACE_ENDPOINT_UNREAD;
+}
+
 static enum zevpn_word word_of(const struct zevpn_place_facts *f, const struct svi *svi)
 {
+	const enum zevpn_word endpoint = endpoint_word(f);
 	bool l2 = f->kind == ZEVPN_INST_L2;
 
 	if (!f->evpn)
@@ -132,6 +167,8 @@ static enum zevpn_word word_of(const struct zevpn_place_facts *f, const struct s
 		return f->carriers ? ZEVPN_PLACE_AMBIGUOUS : ZEVPN_PLACE_NO_VXLAN_DEVICE;
 	if (f->vxlan.link_other_ns)
 		return ZEVPN_PLACE_LINK_OTHER_NAMESPACE;
+	if (endpoint != ZEVPN_PLACE_UP)
+		return endpoint;
 	if (!f->vxlan.up)
 		return ZEVPN_PLACE_VXLAN_DEVICE_DOWN;
 	if (!f->bridge.id.ifindex)
@@ -159,8 +196,8 @@ struct zevpn_place zevpn_place_decide(const struct zevpn_place_facts *f)
 	struct zevpn_place place = {};
 	struct svi svi = {};
 
-	/* only one device that EVPN may use gives the rest */
-	if ((f->tenant || f->kind == ZEVPN_INST_L2) && f->carriers == 1 && !f->vxlan.link_other_ns) {
+	/* only one device gives the rest */
+	if ((f->tenant || f->kind == ZEVPN_INST_L2) && f->carriers == 1) {
 		place.vxlan = f->vxlan.id;
 		place.vlan = f->vxlan.vlan;
 		place.bridge = f->bridge.id;
@@ -183,6 +220,12 @@ struct zevpn_place zevpn_place_decide(const struct zevpn_place_facts *f)
 	place.word = word_of(f, &svi);
 	place.has = zevpn_place_claims(place.word) && !f->vlan_taken;
 	return place;
+}
+
+bool zevpn_endpoint_has_source(const struct zevpn_inst_endpoint *endpoint,
+			       const struct ipaddr *source)
+{
+	return IS_IPADDR_NONE(&endpoint->source) || ipaddr_is_same(&endpoint->source, source);
 }
 
 static bool same_content(const struct zevpn_content *a, const struct zevpn_content *b)

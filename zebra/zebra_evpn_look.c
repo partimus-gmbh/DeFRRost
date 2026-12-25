@@ -105,14 +105,27 @@ static const struct vrf *tenant_of(const struct zevpn_binding *b)
 	return e && e->linux_vrf[0] ? vrf_lookup_by_name(e->linux_vrf) : NULL;
 }
 
+static vni_t vni_of(const struct zevpn_binding *b)
+{
+	return b->kind == ZEVPN_INST_L2 ? b->inst.l2->vni : b->inst.l3->vni;
+}
+
+/* The endpoint that the configuration gives the instance now, source none: it has none */
+static struct zevpn_inst_endpoint endpoint_now(const struct zevpn_binding *b)
+{
+	const struct zevpn_inst_entry *e = zevpn_entry_applied(b->kind, vni_of(b));
+
+	return e ? e->endpoint : (struct zevpn_inst_endpoint){};
+}
+
 /*
  * All but what can be its SVI. The VNI has several carriers, or none, or one, which
  * gives the rest: its bridge is given back.
  */
 static struct interface *facts_of_device(const struct zevpn_binding *b, struct zevpn_place_facts *f)
 {
-	const vni_t vni = b->kind == ZEVPN_INST_L2 ? b->inst.l2->vni : b->inst.l3->vni;
 	struct zebra_vni_carriers carriers;
+	const struct zevpn_dev_record *record;
 	const struct zebra_vxlan_vni *vnip;
 	struct interface *vxlan, *bridge;
 	const struct zebra_if *zif;
@@ -123,10 +136,11 @@ static struct interface *facts_of_device(const struct zevpn_binding *b, struct z
 		.transport = zevpn_domain_transport(),
 		.tenant = tenant_of(b),
 		.default_vrf = vrf_lookup_by_id(VRF_DEFAULT),
+		.endpoint = endpoint_now(b),
 	};
 	if (b->kind == ZEVPN_INST_L3 && !f->tenant)
 		return NULL;
-	zebra_vxlan_vni_carriers(vni, NULL, &carriers);
+	zebra_vxlan_vni_carriers(vni_of(b), NULL, &carriers);
 	f->carriers = carriers.count;
 	if (carriers.count != 1)
 		return NULL;
@@ -139,6 +153,13 @@ static struct interface *facts_of_device(const struct zevpn_binding *b, struct z
 	f->vxlan.link_other_ns = zevpn_dev_link_is_away(vxlan);
 	f->vxlan.single = IS_ZEBRA_VXLAN_IF_SVD(zif);
 	f->vxlan.vlan = vnip->access_vlan;
+	record = zevpn_dev_record_of(vxlan->ifindex);
+	if (record) {
+		f->vxlan.source_fact = record->facts.source_fact;
+		f->vxlan.source = record->facts.source;
+		f->vxlan.udp_port_fact = record->facts.udp_port_fact;
+		f->vxlan.udp_port = record->facts.udp_port;
+	}
 	bridge = zebra_vxlan_if_bridge(zif);
 	/* a bridge that is about to be none has no place for anybody */
 	if (!bridge || !zevpn_vlan_at(bridge, 0))
@@ -167,6 +188,13 @@ struct zevpn_vlan *zevpn_claim_now(const struct zevpn_binding *b)
 	if (!f.bridge.filters)
 		return zevpn_vlan_at(bridge, 0);
 	return &zebra_evpn_acc_vl_get(f.vxlan.vlan, bridge)->place;
+}
+
+bool zevpn_pair_serves(const struct zevpn_binding *b, const struct zevpn_ep_pair *pair)
+{
+	const struct zevpn_inst_endpoint endpoint = endpoint_now(b);
+
+	return pair->held && zevpn_endpoint_has_source(&endpoint, &pair->source);
 }
 
 static struct zevpn_place_facts facts_now(const struct zevpn_binding *b, struct svis *svis)

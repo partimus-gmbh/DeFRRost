@@ -22,6 +22,10 @@ extern struct zevpn_stand zevpn_stand_now(const struct zevpn_binding *binding,
 /* The VLAN that the instance claims now, or the bridge without filtering, NULL: none */
 extern struct zevpn_vlan *zevpn_claim_now(const struct zevpn_binding *binding);
 
+/* Whether the instance can be told with the pair it holds */
+extern bool zevpn_pair_serves(const struct zevpn_binding *binding,
+			      const struct zevpn_ep_pair *pair);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1521,7 +1521,6 @@ enum l2_carried {
 	BY_NONE,
 	BY_DEVICE_1,
 	BY_DEVICE_2,
-	BY_FOREIGN,
 	BY_SEVERAL,
 };
 
@@ -1536,7 +1535,7 @@ struct l2_space {
 	struct numbered second[50][50];
 };
 
-static struct l2_space l2_identity = { .name = "identity", .n_carried = 5 };
+static struct l2_space l2_identity = { .name = "identity", .n_carried = 4 };
 static struct l2_space l2_realization = { .name = "realization", .n_carried = 3 };
 
 struct l2_world {
@@ -1679,7 +1678,7 @@ static void l2_spaces_init(void)
 	}
 	check("L2: a Linux VRF alone keeps an incarnation, a fixed value and a key do not",
 	      !violated && l2_identity.n_invs == 33 && l2_realization.n_invs == 49 &&
-		      l2_identity.n_worlds == 4950 && l2_realization.n_worlds == 2646);
+		      l2_identity.n_worlds == 3168 && l2_realization.n_worlds == 2646);
 }
 
 /* The key whose instance VNI v (its index) should have in w, -1 for none, and its device. */
@@ -1746,7 +1745,6 @@ static void l2_plan(const struct l2_state *z, const struct l2_world *w,
 	static const enum zevpn_l2_carrier_kind kinds[] = {
 		[BY_DEVICE_1] = ZEVPN_L2_CARRIER_ONE,
 		[BY_DEVICE_2] = ZEVPN_L2_CARRIER_ONE,
-		[BY_FOREIGN] = ZEVPN_L2_CARRIER_FOREIGN,
 		[BY_SEVERAL] = ZEVPN_L2_CARRIER_SEVERAL,
 	};
 	struct zevpn_l2_carrier carriers[2];
@@ -1950,7 +1948,7 @@ static void l2_pairs(const struct l2_space *space, const char *name, unsigned lo
 	int per_inv = space->n_worlds / space->n_invs, i, j, a, b;
 	struct l2_call call = { .run = ZEVPN_L2_RUN_PASS };
 	struct zevpn_inst_entry entries[2];
-	struct l2_place seen[150];
+	struct l2_place seen[96];
 	unsigned long long pairs = 0;
 	struct zevpn_l2_plan plan;
 	struct l2_state z0, z1;
@@ -2064,7 +2062,7 @@ static void l2_alone(void)
 		}
 	}
 	check("L2: a carrier is another one, its VNI's run and the run of all, any selection asked for",
-	      !violated && changes == 118800 && unchanged == 14850);
+	      !violated && changes == 57024 && unchanged == 9504);
 }
 
 /*
@@ -2152,10 +2150,10 @@ static void l2_missing(void)
 			}
 		}
 	}
-	if (parts != 18114)
+	if (parts != 12192)
 		fprintf(stderr, "%llu parts\n", parts);
 	check("L2: missing instances start under the selection held, by the run of all and of their VNI",
-	      !violated && parts == 18114);
+	      !violated && parts == 12192);
 }
 
 /* No selection counts: a pass that is asked for none, and every run while zebra ends. */
@@ -2243,7 +2241,7 @@ static void l2_one_value(void)
 		ok = l2_plan_is(&plan, z.n_set, z.n_set) && ok;
 	}
 	check("L2: another incarnation, selection or device alone is another instance",
-	      ok && cases == 3 * 960);
+	      ok && cases == 3 * 768);
 }
 
 /* A setting changes: the same incarnations, and no action. */
@@ -2364,7 +2362,7 @@ int main(int argc, char **argv)
 	l3_pairs();
 	l3_domain_renamed();
 	l2_spaces_init();
-	l2_pairs(&l2_identity, "L2: every world to every world in one run", 24502500);
+	l2_pairs(&l2_identity, "L2: every world to every world in one run", 10036224);
 	l2_pairs(&l2_realization,
 		 "L2: every world to every world, no tenant and Linux VRFs among them", 7001316);
 	l2_alone();
