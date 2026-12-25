@@ -1764,7 +1764,7 @@ static enum zapi_nht_source mark_behind_an_echo(devices_t by)
 	daemon_marks(by, RIB_SESSION_KERNEL, ZEBRA_FLAG_SELFROUTE | ZEBRA_FLAG_OFFLOADED);
 	assert(rest() && entry());
 	zrouter.zav.asic_offloaded = false;
-	source = zebra_rnh_source(entry());
+	source = zebra_rnh_source(node(), entry());
 	route_goes(ZEBRA_ROUTE_BGP);
 	return source;
 }

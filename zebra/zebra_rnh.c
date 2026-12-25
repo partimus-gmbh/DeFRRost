@@ -1002,13 +1002,17 @@ static enum zebra_rnh_entry_word rnh_entry_word(const struct route_node *rn,
 	return zebra_rnh_entry_word(&entry);
 }
 
-enum zapi_nht_source zebra_rnh_source(const struct route_entry *re)
+/*
+ * What an entry says of itself is what its owner wants. The kernel can have the
+ * route of before: then the answer is of that, and so is the word.
+ */
+enum zapi_nht_source zebra_rnh_source(const struct route_node *rn, const struct route_entry *re)
 {
-	if (re->type == ZEBRA_ROUTE_BGP && (re->session == RIB_SESSION_KERNEL ||
-					    CHECK_FLAG(re->status, ROUTE_ENTRY_SOURCE_UNKNOWN)))
+	if (re->type != ZEBRA_ROUTE_BGP)
+		return ZAPI_NHT_SOURCE_NO;
+	if (re->session == RIB_SESSION_KERNEL)
 		return ZAPI_NHT_SOURCE_UNKNOWN;
-	return CHECK_FLAG(re->flags, ZEBRA_FLAG_GATEWAY_SOURCE) ? ZAPI_NHT_SOURCE_YES
-								: ZAPI_NHT_SOURCE_NO;
+	return rib_dest_from_rnode(rn)->kernel_source ? ZAPI_NHT_SOURCE_YES : ZAPI_NHT_SOURCE_NO;
 }
 
 /*
@@ -1154,6 +1158,7 @@ static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 	/* the last number that an answer was given */
 	static uint32_t changes;
 	const struct prefix *resolving = prn ? &prn->p : NULL;
+	const enum zapi_nht_source source = re ? zebra_rnh_source(prn, re) : ZAPI_NHT_SOURCE_NO;
 	int state_changed = 0;
 
 	/* If we're resolving over a different route, resolution has changed or
@@ -1178,13 +1183,14 @@ static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 		rnh->change = ++changes;
 		copy_state(rnh, re, nrn);
 		state_changed = 1;
-	} else if (compare_state(re, rnh->state)) {
+	} else if (compare_state(re, rnh->state) || source != rnh->source) {
 		/* the metric, for one, is the client's to compare */
 		if (!re || !rnh->state || !compare_valid_nexthops(re, rnh->state))
 			rnh->change = ++changes;
 		copy_state(rnh, re, nrn);
 		state_changed = 1;
 	}
+	rnh->source = source;
 	zebra_rnh_store_in_routing_table(rnh);
 
 	if (state_changed || force ||
@@ -1461,8 +1467,6 @@ static void copy_state(struct rnh *rnh, const struct route_entry *re,
 	state->metric = re->metric;
 	state->vrf_id = re->vrf_id;
 	state->status = re->status;
-	state->session = re->session;
-	state->flags = CHECK_FLAG(re->flags, ZEBRA_FLAG_GATEWAY_SOURCE);
 
 	state->nhe = zebra_nhe_copy(re->nhe, 0);
 	if (re->nhe->kept) {
@@ -1571,9 +1575,6 @@ static bool compare_state(struct route_entry *r1,
 	if (r1->metric != r2->metric)
 		return true;
 
-	if (zebra_rnh_source(r1) != zebra_rnh_source(r2))
-		return true;
-
 	if (!compare_valid_nexthops(r1, r2))
 		return true;
 
@@ -1591,7 +1592,7 @@ void zebra_rnh_answer_header(struct stream *s, const struct rnh *rnh,
 		.change = rnh->change,
 		/* a policy is no route of the tenant */
 		.source = rnh->state && producer != ZAPI_NHT_PRODUCER_POLICY_UP
-				  ? zebra_rnh_source(rnh->state)
+				  ? rnh->source
 				  : ZAPI_NHT_SOURCE_NO,
 	};
 
@@ -1857,10 +1858,9 @@ static void print_rnh(struct route_node *rn, struct vty *vty, json_object *json)
 						       zebra_route_string(rnh->state->type));
 				json_object_string_addf(json_resolution, "prefix", "%pFX",
 							&rnh->resolved_route);
-				if (zebra_rnh_source(rnh->state) != ZAPI_NHT_SOURCE_NO)
+				if (rnh->source != ZAPI_NHT_SOURCE_NO)
 					json_object_string_add(json_resolution, "gatewaySource",
-							       zapi_nht_source_str(zebra_rnh_source(
-								       rnh->state)));
+							       zapi_nht_source_str(rnh->source));
 			} else {
 				if (!first_resolution)
 					vty_out(vty, "\n");

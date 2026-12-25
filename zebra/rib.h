@@ -62,6 +62,8 @@ struct rnh {
 	struct prefix resolved_route;
 	/* the count of state and resolved_route, see struct zapi_nht_answer */
 	uint32_t change;
+	/* whether that route may lead to a gateway */
+	uint8_t source; /* enum zapi_nht_source */
 
 	/* Single client that owns this rnh */
 	struct zserv *client;
@@ -187,11 +189,6 @@ struct route_entry {
  * decides again when their device or a subnet of that comes.
  */
 #define ROUTE_ENTRY_NO_WAY 0x400
-/*
- * It came in place of an entry that had other next hops, as an echo of the
- * kernel: nobody knows whether it may lead to a gateway.
- */
-#define ROUTE_ENTRY_SOURCE_UNKNOWN 0x800
 
 	/* Sequence value incremented for each dataplane operation */
 	uint64_t dplane_sequence;
@@ -304,6 +301,7 @@ typedef struct rib_dest_t_ {
 	/* The results of the requests for a route, written by rib_node_result() */
 	struct zebra_rnh_node kernel;
 	uint32_t kernel_nhe_id; /* the group of the route that it took last */
+	bool kernel_source;	/* that may lead to a gateway, said its owner */
 } rib_dest_t;
 
 DECLARE_LIST(rnh_list, struct rnh, rnh_list_item);

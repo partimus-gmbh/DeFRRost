@@ -307,7 +307,7 @@ static void rib_answers(void)
 	re.metric = 20;
 	re.nhe = &nhe;
 	SET_FLAG(re.status, ROUTE_ENTRY_INSTALLED);
-	SET_FLAG(re.flags, ZEBRA_FLAG_GATEWAY_SOURCE);
+	rnh.source = ZAPI_NHT_SOURCE_YES;
 	rnh.node = rn;
 	rnh.safi = SAFI_UNICAST;
 	rnh.resolved_route = resolved;
@@ -341,6 +341,7 @@ static void rib_answers(void)
 
 	/* no resolving route: the empty answer, with the registration's header */
 	rnh.state = NULL;
+	rnh.source = ZAPI_NHT_SOURCE_NO;
 	{
 		struct zapi_nht_answer want = { .flags = ZAPI_NHT_CONNECTED,
 						.id = rnh.id,
