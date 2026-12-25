@@ -120,6 +120,12 @@ struct zserv {
 	uint32_t number;
 
 	/*
+	 * The seconds for which bgpd lets a word of this session be kept behind its end
+	 * (EVPN_DF_WORD_ALONE), 0: it said none.
+	 */
+	uint16_t evpn_df_keep_sec;
+
+	/*
 	 * The name of the daemon's life the session is of. The sessions of one
 	 * life (its ordinary session, its label manager session) share fate, the
 	 * close of one closes the others (zserv_close_client()). Given at the

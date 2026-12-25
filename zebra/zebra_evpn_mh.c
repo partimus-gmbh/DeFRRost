@@ -203,7 +203,7 @@ void zebra_evpn_es_role_zapi(ZAPI_HANDLER_ARGS)
 			  zebra_route_string(client->proto), client->instance);
 		return;
 	}
-	zmh_info->df_keep_sec = MIN(keep_sec, EVPN_DF_KEEP_SEC);
+	client->evpn_df_keep_sec = MIN(keep_sec, EVPN_DF_KEEP_SEC);
 	for (; count; count--) {
 		if (!zapi_evpn_es_role_decode(msg, &role)) {
 			zlog_warn("EVPN_ES_ROLE from %s: %u words cannot be read",
@@ -319,10 +319,17 @@ static bool zebra_evpn_es_other_known(const struct zebra_evpn_es *es, uint32_t s
 	return false;
 }
 
+/*
+ * Two sessions can overlap, and the newer one can end first. What the older one said is
+ * nothing to keep then: the newer one may have known better. So the words that are kept
+ * are those of the session that ended last, and it alone starts their time.
+ */
 void zebra_evpn_es_roles_session_ends(struct zserv *client, bool held)
 {
 	const uint32_t session = zserv_client_number(client);
-	const bool unread = zserv_client_left_unread(client, zebra_evpn_es_other_said_by);
+	const bool replaced = session < zmh_info->df_ended;
+	const bool none = replaced || !client->evpn_df_keep_sec ||
+			  zserv_client_left_unread(client, zebra_evpn_es_other_said_by);
 	struct listnode *node, *evi_node;
 	struct zebra_evpn_es_evi *es_evi;
 	struct zebra_evpn_es *es;
@@ -332,28 +339,29 @@ void zebra_evpn_es_roles_session_ends(struct zserv *client, bool held)
 		const struct evpn_df_end end = {
 			.session = session,
 			.held = held,
-			.other = unread || !zmh_info->df_keep_sec ||
-				 zebra_evpn_es_other_known(es, session),
+			.other = none || zebra_evpn_es_other_known(es, session),
 		};
 		unsigned int kept = 0;
 
 		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, evi_node, es_evi)) {
 			evpn_df_session_ends(&es_evi->df_said, &end);
 			zebra_evpn_es_evi_count(es_evi);
-			kept += es_evi->df_said.kept;
+			kept += es_evi->df_said.kept && es_evi->df_said.session == session;
 		}
 		if (kept)
 			zlog_info("es %s: bgpd ended, and no other node was at the segment: this node forwards on for %u EVIs, for %u s at most",
-				  es->esi_str, kept, zmh_info->df_keep_sec);
+				  es->esi_str, kept, client->evpn_df_keep_sec);
 		any |= !!kept;
 		if (es->df_moved)
 			zebra_evpn_es_role_eval(es, __func__);
 	}
+	zmh_info->df_ended = MAX(zmh_info->df_ended, session);
 	if (!any)
 		return;
+	/* the words that a session before left are gone, or said anew by this one */
 	event_cancel(&zmh_info->t_df_kept);
-	event_add_timer(zrouter.master, zebra_evpn_es_roles_kept_end, NULL, zmh_info->df_keep_sec,
-			&zmh_info->t_df_kept);
+	event_add_timer(zrouter.master, zebra_evpn_es_roles_kept_end, NULL,
+			client->evpn_df_keep_sec, &zmh_info->t_df_kept);
 }
 
 /* remove the ES-EVI from the per-L2-VNI and per-ES tables and free

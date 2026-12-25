@@ -544,29 +544,16 @@ static void restart_rows(void)
 }
 
 /* The kernel replaced the bond and zebra did not hear of the old one's end */
-/* The session of now ends, without graceful restart. It left a message that nobody read, 0: none. */
-static bool graceful;
-
-static void session_ends(uint16_t unread, bool read_to_end)
+/* The seconds until the kept words end. A second can be over. */
+static void check_time(const char *name, unsigned long seconds)
 {
-	struct zserv client = {
-		.proto = ZEBRA_ROUTE_BGP,
-		.number = session,
-		.read_to_end = read_to_end,
-		.ibuf_fifo = stream_fifo_new(),
-	};
-	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	const unsigned long rest = event_timer_remain_second(zmh_info->t_df_kept);
+	const bool right = rest && rest <= seconds && rest + 2 > seconds;
 
-	pthread_mutex_init(&client.ibuf_mtx, NULL);
-	zclient_create_header(s, unread, VRF_DEFAULT);
-	if (unread)
-		stream_fifo_push(client.ibuf_fifo, s);
-	else
-		stream_free(s);
-	zebra_evpn_es_roles_session_ends(&client, graceful);
-	stream_fifo_free(client.ibuf_fifo);
-	pthread_mutex_destroy(&client.ibuf_mtx);
-	session++;
+	if (!right)
+		printf("%lu s and not %lu\n", rest, seconds);
+	printf("%s: %s\n", name, right ? "OK" : "failed");
+	failed |= !right;
 }
 
 static void kept_time_ends(void)
@@ -582,12 +569,120 @@ static void kept_time_ends(void)
 	func(&over);
 }
 
+static bool graceful;
+
+static struct zserv bgpd_new(uint32_t number)
+{
+	return (struct zserv){ .proto = ZEBRA_ROUTE_BGP, .number = number, .read_to_end = true };
+}
+
+/* bgpd says for how long its words can be kept. The message has no word. */
+static void keep_told(struct zserv *client, uint16_t seconds)
+{
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	struct zmsghdr hdr;
+
+	zclient_create_header(s, ZEBRA_EVPN_ES_ROLE, VRF_DEFAULT);
+	stream_put(s, &esi, sizeof(esi));
+	stream_putw(s, seconds);
+	stream_putw(s, 0);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	assert(zapi_parse_header(s, &hdr));
+	zserv_client_list_add_tail(&zrouter.client_list, client);
+	zebra_evpn_es_role_zapi(client, &hdr, s, zebra_vrf_lookup_by_id(VRF_DEFAULT));
+	zserv_client_list_del(&zrouter.client_list, client);
+	stream_free(s);
+}
+
+/* It ends, and left a message that nobody read, 0: none. */
+static void bgpd_ends(struct zserv *client, uint16_t unread)
+{
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+
+	client->ibuf_fifo = stream_fifo_new();
+	pthread_mutex_init(&client->ibuf_mtx, NULL);
+	zclient_create_header(s, unread, VRF_DEFAULT);
+	if (unread)
+		stream_fifo_push(client->ibuf_fifo, s);
+	else
+		stream_free(s);
+	zebra_evpn_es_roles_session_ends(client, graceful);
+	stream_fifo_free(client->ibuf_fifo);
+	pthread_mutex_destroy(&client->ibuf_mtx);
+}
+
+/* The session of now ends, without graceful restart, and the next one is that of now. */
+static void session_ends(uint16_t unread, bool read_to_end)
+{
+	struct zserv client = bgpd_new(session);
+
+	client.read_to_end = read_to_end;
+	keep_told(&client, EVPN_DF_KEEP_SEC);
+	bgpd_ends(&client, unread);
+	session++;
+}
+
+/* Two sessions overlap: the new one is there before the old one's end is read. */
+static void overlap_rows(void)
+{
+	struct zserv old = bgpd_new(session), new = bgpd_new(session + 1);
+	unsigned long rest;
+
+	keep_told(&old, 10);
+	word(VNI_10, EVPN_DF_WORD_ALONE);
+	told[0] = '\0';
+	keep_told(&new, EVPN_DF_KEEP_SEC);
+	bgpd_ends(&old, 0);
+	check("overlap: the new session said nothing yet, the word is kept", "");
+	check_time("overlap: for the time of the session that said it", 10);
+	session++;
+	word(VNI_10, EVPN_DF_WORD_ALONE);
+	bgpd_ends(&new, 0);
+	check("overlap: the new one said it too, and ends", "");
+	check_time("overlap: that is a time of its own", EVPN_DF_KEEP_SEC);
+	kept_time_ends();
+	check("overlap: it ends the word", "closed, 0 peers");
+
+	old = bgpd_new(session + 1);
+	new = bgpd_new(session + 2);
+	keep_told(&old, EVPN_DF_KEEP_SEC);
+	keep_told(&new, 30);
+	session += 2;
+	word(VNI_10, EVPN_DF_WORD_ALONE);
+	told[0] = '\0';
+	bgpd_ends(&new, 0);
+	check_time("overlap: the new one ends first", 30);
+	rest = event_timer_remain_msec(zmh_info->t_df_kept);
+	usleep(20 * 1000);
+	bgpd_ends(&old, 0);
+	check("overlap: the old one ends behind it, the word stands", "");
+	if (event_timer_remain_msec(zmh_info->t_df_kept) + 20 > rest)
+		snprintfrr(told, sizeof(told), "%lu ms, and %lu ms before",
+			   event_timer_remain_msec(zmh_info->t_df_kept), rest);
+	check("overlap: and its time goes on", "");
+	kept_time_ends();
+	told[0] = '\0';
+
+	old = bgpd_new(session + 1);
+	new = bgpd_new(session + 2);
+	keep_told(&old, EVPN_DF_KEEP_SEC);
+	session++;
+	word(VNI_10, EVPN_DF_WORD_ALONE);
+	told[0] = '\0';
+	bgpd_ends(&new, 0);
+	check("overlap: the new one ends without a word", "closed, 0 peers");
+	word(VNI_10, EVPN_DF_WORD_ALONE);
+	told[0] = '\0';
+	bgpd_ends(&old, 0);
+	check("overlap: the old one said it once more, and nothing is kept", "closed, 0 peers");
+	session += 2;
+}
+
 /* bgpd ends without graceful restart */
 static void alone_rows(void)
 {
 	peer(7, false);
 	told[0] = '\0';
-	zmh_info->df_keep_sec = EVPN_DF_KEEP_SEC;
 
 	word(VNI_10, EVPN_DF_WORD_ALONE);
 	check("alone: this node forwards", "open, 0 peers");
@@ -636,6 +731,7 @@ static void alone_rows(void)
 	session_ends(0, false);
 	check("alone: the socket was not read to its end", "closed, 0 peers");
 
+	overlap_rows();
 	word(VNI_10, EVPN_DF_WORD_FORWARDER);
 	told[0] = '\0';
 	session_ends(0, true);

@@ -308,9 +308,10 @@ struct zebra_evpn_mh_info {
 	bool es_overlay;
 	/* the last number of a segment or of an EVI at one (evpn_df_life()) */
 	uint64_t df_numbers;
-	/* how long bgpd lets its word for a node that is alone be kept, and the end of that */
-	uint16_t df_keep_sec;
+	/* the end of the words that are kept, which are all of one session */
 	struct event *t_df_kept;
+	/* the last session of bgpd that ended, of all that did the one that came last */
+	uint32_t df_ended;
 	/*
 	 * above 0: elections tell no port, and a base that is lost keeps its
 	 * address, zebra_evpn_es_ports_release() makes up for both
