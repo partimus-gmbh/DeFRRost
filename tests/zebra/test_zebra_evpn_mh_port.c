@@ -327,9 +327,7 @@ static bool shows_closed(const struct world *w)
 
 /*
  * The frames that a message may let pass that is sent now. In all-active what a
- * peer sent holds nothing back, but where a filter of a closed port is shown. Nor
- * does anything there while one answer counts for all: what goes, goes beside what
- * comes, so what the overlay sent can pass between two messages of a pass.
+ * peer sent holds nothing back, but where a filter of a closed port is shown.
  */
 static uint32_t may_open(const struct world *w)
 {
@@ -340,8 +338,7 @@ static uint32_t may_open(const struct world *w)
 		return 0;
 	if (!w->wish.there || w->wish.closed || shows_closed(w))
 		return may;
-	may |= frames_of(OF_PEER);
-	return w->wish.evis ? may : may | frames_of(OF_OVERLAY);
+	return may | frames_of(OF_PEER);
 }
 
 static struct zebra_tc_vlans vlans_of(uint8_t bits)

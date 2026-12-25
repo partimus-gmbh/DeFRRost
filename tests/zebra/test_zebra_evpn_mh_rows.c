@@ -106,6 +106,8 @@ enum row {
 #define HOOK_IN	  (BIT(OUT_N) - 1)
 #define HOOK_OUT  ((BIT(MARKER) - 1) & ~HOOK_IN)
 #define CHAIN0	  (BIT(JUMP) - 1)
+/* only where the answers of the VLANs differ */
+#define SPLIT	  (BIT(CHAIN_N) | BIT(CHAIN_V) | BIT(CHAIN_TAGGED))
 #define PATH	  (BIT(JUMP) | BIT(INDEX_DROP) | BIT(MARKER) | BIT(PEER_MARKER))
 #define ONLY_TAGS (ACCEPTS | BIT(IN_TAGGED) | BIT(OUT_TAGGED) | BIT(CHAIN_TAGGED))
 
@@ -670,6 +672,12 @@ static bool as_one(const struct world *w)
 	return w->form == ALL_ACTIVE && !w->evis;
 }
 
+/* A row is left of the time when they had different ones. */
+static bool shows_split(const struct world *w)
+{
+	return (w->k.rows | w->k.changed) & SPLIT;
+}
+
 /*
  * An all-active port without a row of the time when its VLANs were closed. What
  * its peers sent holds nothing back there.
@@ -725,14 +733,14 @@ static bool messages_right(const struct world *w, const struct pass *pass, uint8
 	if (peers_hold_nothing(w)) {
 		/* the filters for its peers can be missing for good */
 		shut &= ~echo(shut);
-		if (as_one(w) && !held(w) &&
+		if (as_one(w) && (w->forwards || !shows_split(w)) && !held(w) &&
 		    w->k.rows & ~pass->want & ~pass->del & (w->unread & 2 ? ~HOOK_OUT : ~0u))
 			return broken(w, pass, "a row nobody wants waits for something");
 		if (pass->want & ACCEPTS & ~there & ~pass->put && !(w->unread & 2) &&
 		    !(w->k.changed & ACCEPTS))
 			return broken(w, pass, "an accept waits for something");
 	}
-	if (shut & ~before & opened && !(peers_hold_nothing(w) && as_one(w)))
+	if (shut & ~before & opened && !(peers_hold_nothing(w) && as_one(w) && !shows_split(w)))
 		return broken(w, pass, "lets pass what has to stay stopped");
 
 	/* and what stops the most: all that closes */
