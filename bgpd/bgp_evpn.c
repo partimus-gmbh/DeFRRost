@@ -8388,10 +8388,6 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	 */
 	bgp_evpn_handle_tunnel_ip_change(bgp_vrf, bgp_evpn, vpn, originator_ip);
 
-	/* the groups, next hops and routes in zebra name the SVI of the add before */
-	if (bgp_vrf->l3vni == l3vni && bgp_vrf->l3vni_svi_ifindex != svi_ifindex)
-		SET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
-
 	/* associate the vrf with l3vni and related parameters */
 	bgp_vrf->l3vni = l3vni;
 	bgp_vrf->l3vni_svi_ifindex = svi_ifindex;
@@ -8452,8 +8448,9 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	bgp_evpn_nh_l3vni_changed(bgp_vrf);
 
 	/*
-	 * A new zebra or another SVI: what the import skipped as unchanged, and
-	 * the routes of other instances that forward by the SVI
+	 * A new zebra: what the import skipped as unchanged, and the routes of
+	 * other instances that forward by the L3VNI. Another SVI changes nothing
+	 * that zebra was told: next hops name the L3VNI.
 	 */
 	if (CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC)) {
 		UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC);

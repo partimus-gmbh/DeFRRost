@@ -3249,14 +3249,19 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 static bool route_goes_to_leaf_only(const struct route_entry *re, const struct nexthop *leaf)
 {
 	const struct nexthop *nh = re->nhe->nhg.nexthop;
+	const struct interface *svi;
 	struct nexthop *said;
 	bool same;
 
 	if (!nh || nh->next)
 		return false;
 	/* the kernel tells no VNI: by a tenant's SVI it is the tenant's own */
-	if (re->session == RIB_SESSION_KERNEL)
-		return !leaf->nh_label && nexthop_same_no_labels(nh, leaf);
+	if (re->session == RIB_SESSION_KERNEL) {
+		svi = zebra_vxlan_l3vni_svi(leaf->named_vrf_id, leaf->named_own.vni);
+		return svi && !leaf->nh_label && nh->ifindex == svi->ifindex &&
+		       nh->vrf_id == svi->vrf->vrf_id && nh->type == leaf->type &&
+		       !nexthop_g_addr_cmp(nh->type, &nh->gate, &leaf->gate);
+	}
 	if (!CHECK_FLAG(nh->flags, NEXTHOP_FLAG_EVPN))
 		return false;
 

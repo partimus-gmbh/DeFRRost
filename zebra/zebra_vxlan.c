@@ -2275,6 +2275,13 @@ void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_i
 		zl3vni_route_del(zl3vni, vtep_ip, holder);
 }
 
+const struct interface *zebra_vxlan_l3vni_svi(vrf_id_t tenant, vni_t l3vni)
+{
+	const struct zebra_l3vni *zl3vni = zl3vni_from_vrf(tenant);
+
+	return zl3vni && zl3vni->vni == l3vni ? zl3vni->binding->svi_if : NULL;
+}
+
 uint64_t zebra_vxlan_l3vni_tenancy(vni_t l3vni, uint64_t incarnation)
 {
 	const struct zebra_l3vni *zl3vni = zl3vni_lookup(l3vni);

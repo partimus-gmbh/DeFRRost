@@ -3092,10 +3092,6 @@ void bgp_evpn_es_show_esi(struct vty *vty, esi_t *esi, bool uj)
  * instead of updating all the dependent routes the NHG's contents are updated.
  * This reduces the amount of datplane updates (nhg updates vs. route updates)
  * allowing for a faster failover.
- *
- * XXX - can the L3 SVI index change without change in vpn->bgp_vrf
- * association? If yes we need to handle that by updating all the L3 NHGs
- * in that VRF.
  */
 /******************************** L3 NHG management *************************/
 /*
@@ -3125,7 +3121,6 @@ static void bgp_evpn_l3nhg_nexthop(const struct bgp *bgp_vrf, const struct ipadd
 	struct nexthop nh = {
 		.vrf_id = bgp_vrf->vrf_id,
 		.flags = NEXTHOP_FLAG_ONLINK,
-		.ifindex = bgp_vrf->l3vni_svi_ifindex,
 		.weight = 1,
 	};
 
