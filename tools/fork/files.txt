@@ -72,6 +72,8 @@ bgpd/bgp_evpn_es_want.c
 bgpd/bgp_evpn_es_want.h
 bgpd/bgp_evpn_es_word.c
 bgpd/bgp_evpn_es_word.h
+bgpd/bgp_evpn_first_routes.c
+bgpd/bgp_evpn_first_routes.h
 bgpd/bgp_evpn_hold.c
 bgpd/bgp_evpn_hold.h
 bgpd/bgp_evpn_immutable.c
@@ -330,6 +332,7 @@ tests/bgpd/test_bgp_evpn_es_settle.c
 tests/bgpd/test_bgp_evpn_es_told.c
 tests/bgpd/test_bgp_evpn_es_want.c
 tests/bgpd/test_bgp_evpn_es_word.c
+tests/bgpd/test_bgp_evpn_first_routes.c
 tests/bgpd/test_bgp_evpn_imet_receive.c
 tests/bgpd/test_bgp_evpn_immutable.c
 tests/bgpd/test_bgp_evpn_immutable.h
@@ -621,7 +624,6 @@ tests/zebra/test_evpn_fdb_gw_row.c
 tests/zebra/test_evpn_fdb_heard.c
 tests/zebra/test_evpn_fdb_look.c
 tests/zebra/test_evpn_fdb_turns.c
-tests/zebra/test_evpn_place.c
 tests/zebra/test_evpn_l3_place.h
 tests/zebra/test_evpn_mac_owner.c
 tests/zebra/test_evpn_neigh_row.c
@@ -630,6 +632,7 @@ tests/zebra/test_evpn_nhg.c
 tests/zebra/test_evpn_nhg_number.c
 tests/zebra/test_evpn_own.c
 tests/zebra/test_evpn_own_ask.c
+tests/zebra/test_evpn_place.c
 tests/zebra/test_evpn_vlan.c
 tests/zebra/test_fec_label.c
 tests/zebra/test_label_chunks.c
@@ -802,8 +805,6 @@ zebra/zebra_evpn_l2.c
 zebra/zebra_evpn_l2.h
 zebra/zebra_evpn_l3.c
 zebra/zebra_evpn_l3.h
-zebra/zebra_evpn_place.c
-zebra/zebra_evpn_place.h
 zebra/zebra_evpn_look.c
 zebra/zebra_evpn_look.h
 zebra/zebra_evpn_mac_owner.c
@@ -831,6 +832,8 @@ zebra/zebra_evpn_own_wire.c
 zebra/zebra_evpn_own_wire.h
 zebra/zebra_evpn_pace.c
 zebra/zebra_evpn_pace.h
+zebra/zebra_evpn_place.c
+zebra/zebra_evpn_place.h
 zebra/zebra_evpn_port.c
 zebra/zebra_evpn_port.h
 zebra/zebra_evpn_rcv.c

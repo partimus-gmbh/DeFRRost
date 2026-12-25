@@ -20,6 +20,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_df.h"
+#include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_gr_words.h"
@@ -911,6 +912,7 @@ void bgp_evpn_df_neighbors_look(void)
 	const struct bgp *bgp = bgp_get_evpn();
 	const bool told = bgp && df_neighbors_have_told(bgp);
 
+	bgp_evpn_first_routes_heed();
 	if (told == df_neighbors_told)
 		return;
 	df_neighbors_told = told;
@@ -992,6 +994,7 @@ void bgp_evpn_df_evi_end(struct bgp_evpn_es_evi *es_evi)
 void bgp_evpn_df_finish(void)
 {
 	event_cancel(&t_df_pass);
+	bgp_evpn_first_routes_finish();
 	df_neighbors_told = false;
 	df_confs_free(df_confs);
 	df_confs = NULL;
@@ -1171,6 +1174,8 @@ static unsigned long df_table_rest(const struct bgp_evpn_es *es)
 		   event_timer_remain_second(gr_info->t_select_deferral_tier2));
 }
 
+#define FIRST_ROUTES_WHY_LEN 80
+
 /* The wait of its EVIs in one: the longest one that runs, and the ms left of it. */
 static enum evpn_df_wait df_wait_of(const struct bgp_evpn_es *es, unsigned int *rest)
 {
@@ -1188,8 +1193,13 @@ static enum evpn_df_wait df_wait_of(const struct bgp_evpn_es *es, unsigned int *
 
 static void df_wait_json(const struct bgp_evpn_es *es, json_object *json)
 {
+	char why[FIRST_ROUTES_WHY_LEN];
 	unsigned int rest;
 
+	json_object_boolean_add(json, "firstRoutesIn", bgp_evpn_first_routes_in());
+	bgp_evpn_first_routes_why(why, sizeof(why));
+	if (why[0])
+		json_object_string_add(json, "firstRoutesWait", why);
 	json_object_string_add(json, "wait", df_wait_text(df_wait_of(es, &rest)));
 	if (rest)
 		json_object_int_add(json, "waitRemainingSec", (rest + 999) / 1000);
@@ -1200,8 +1210,11 @@ static void df_wait_json(const struct bgp_evpn_es *es, json_object *json)
 
 static void df_wait_show(struct vty *vty, const struct bgp_evpn_es *es)
 {
+	char why[FIRST_ROUTES_WHY_LEN];
 	unsigned int rest;
 
+	bgp_evpn_first_routes_why(why, sizeof(why));
+	vty_out(vty, " First routes of the neighbors: %s\n", why[0] ? why : "in");
 	vty_out(vty, " Wait for the other nodes: %s", df_wait_text(df_wait_of(es, &rest)));
 	if (rest)
 		vty_out(vty, ", %u s left", (rest + 999) / 1000);
