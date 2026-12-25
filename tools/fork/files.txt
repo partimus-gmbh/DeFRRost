@@ -32,6 +32,8 @@ bfdd/ptm_msg.c
 bfdd/ptm_msg.h
 bfdd/sbfd_reflector_range.c
 bfdd/sbfd_reflector_range.h
+bgpd/bgp_accept_decide.c
+bgpd/bgp_accept_decide.h
 bgpd/bgp_af_cfg.c
 bgpd/bgp_af_cfg.h
 bgpd/bgp_bmp_fanq.c
