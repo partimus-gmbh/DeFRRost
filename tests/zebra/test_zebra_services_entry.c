@@ -547,7 +547,7 @@ static void row_answers(int error, bool lost)
 	case ZFDB_GW_ASK_OFF:
 		if (*entry && error)
 			result.own_err = error;
-		else if (*entry)
+		else if (*entry || !row->key.vlan)
 			kernel_entry(row->key.vlan, false);
 		break;
 	case ZFDB_GW_ASK_LEAVE:
@@ -1898,6 +1898,67 @@ static void one_svi(void)
 	say("two sets with one MAC on one SVI", ok);
 }
 
+/*
+ * A set goes together with the switch of the bridge, passes before zebra has seen
+ * its new place there or behind it, and then the bridge filters once more. The
+ * kernel had put the entry of the bridge into each VLAN, and one of a VLAN stays
+ * there while the bridge does not filter
+ */
+static bool gone_at_switch(const struct start *s, unsigned int passes, unsigned int answers)
+{
+	begin(s);
+	(void)settle(s);
+	if (s->back) {
+		filtering(true);
+		for (unsigned int n = 0; n < 8; n++) {
+			pass_later();
+			while (kernel_answers(0))
+				;
+		}
+	}
+	filtering(!s->back);
+	for (unsigned int n = 0; n < passes; n++) {
+		pass_later();
+		for (unsigned int i = 0; i < answers; i++)
+			(void)kernel_answers(0);
+	}
+	bds[0].vpls->external_sets = bds[0].vpls->vrrp_sets = 0;
+	for (unsigned int n = 0; n < 24; n++) {
+		if (n == 12)
+			filtering(true);
+		pass_later();
+		while (kernel_answers(0))
+			;
+	}
+	vrrp_serves();
+	return !kernel.entries[1] && !kernel_drops(bds[0].svi) && !kernel_drops(bridge) &&
+	       (s->n < N_BDS || kernel.entries[2] == kernel.serves[1]);
+}
+
+static void sets_gone_at_switch(bool vrrp, bool back, const char *name)
+{
+	bool ok = true;
+
+	for (unsigned int n = 1; n <= N_BDS; n++)
+		for (unsigned int serving = 0; serving < 1u << n; serving++)
+			for (unsigned int k = 0; k < 9; k++) {
+				const struct start s = {
+					.mac = &addr,
+					.n = n,
+					.serving = serving,
+					.vrrp = vrrp,
+					.back = back,
+				};
+
+				if (gone_at_switch(&s, k / 3, k % 3))
+					continue;
+				printf("%u bridge domains, serving 0x%x, %u passes of %u answers: left\n",
+				       n, serving, k / 3, k % 3);
+				ok = false;
+			}
+	say(name, ok);
+}
+
 /* Every order of steps from there. False if something is wrong */
 static bool walk(const struct start *s, unsigned long *n_walks)
 {
@@ -2647,6 +2708,10 @@ int main(int argc, char **argv)
 	zlog_startup_end();
 	addresses_change_hands();
 	one_svi();
+	sets_gone_at_switch(false, false, "a set goes as the bridge begins to filter by VLAN");
+	sets_gone_at_switch(true, false, "a vrrp set goes as the bridge begins to filter by VLAN");
+	sets_gone_at_switch(false, true, "a set goes as the bridge ends to filter by VLAN");
+	sets_gone_at_switch(true, true, "a vrrp set goes as the bridge ends to filter by VLAN");
 	filtering_changes(false, false, false, false, "the bridge begins to filter by VLAN");
 	filtering_changes(true, false, false, false,
 			  "the bridge began to filter while zebra was away");
