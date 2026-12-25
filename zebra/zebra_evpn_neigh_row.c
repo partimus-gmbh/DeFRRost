@@ -216,14 +216,31 @@ static bool zebra_wrote(const struct ethaddr *mac, const struct zneigh_obj *obj)
 }
 
 /*
- * A host has put this MAC into a synchronized row. It has not if the row had
- * the MAC before, or if nothing is known of the row yet: then it is an earlier
+ * Somebody has put this MAC into a row of zebra's. Nobody has if the row had the
+ * MAC before, or if nothing is known of the row yet: then it is an earlier
  * zebra's, and the tables have what is newer.
  */
+static bool mac_is_new(const struct ethaddr *mac, const struct zneigh_obj *obj)
+{
+	return obj && !is_zero_mac(&obj->shown) && !mac_same(mac, &obj->shown);
+}
+
+/* A host has put this MAC into a synchronized row */
 static bool host_said(const struct ethaddr *mac, const struct zneigh_obj *obj)
 {
-	return obj && !is_zero_mac(&obj->shown) && !mac_same(mac, &obj->shown) &&
-	       !zebra_wrote(mac, obj);
+	return mac_is_new(mac, obj) && !zebra_wrote(mac, obj);
+}
+
+/*
+ * A host here has put its MAC into the row of one elsewhere. That zebra once
+ * wrote the MAC says nothing: a host comes back from another node with it.
+ */
+static bool host_has_come(const struct zneigh_facts *facts, const struct zneigh_row *row,
+			  const struct zneigh_obj *obj)
+{
+	return facts->kind == ZNEIGH_KIND_REMOTE && facts->said_here &&
+	       CHECK_FLAG(row->state, STATES_KEPT) && !mac_same(&row->mac, &facts->mac) &&
+	       mac_is_new(&row->mac, obj);
 }
 
 /*
@@ -252,6 +269,9 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 		return !facts->segments || host_answers(facts, row) ? ZNEIGH_NEWS_ANSWERED
 								    : ZNEIGH_NEWS_NOT_ACTIVE;
 	case ZNEIGH_REMOTE:
+		if (host_has_come(facts, row, obj))
+			return host_answers(facts, row) ? ZNEIGH_NEWS_ANSWERED
+							: ZNEIGH_NEWS_NOT_ACTIVE;
 		break;
 	case ZNEIGH_SYNC:
 		if (host_answers(facts, row))

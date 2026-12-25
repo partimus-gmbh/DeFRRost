@@ -502,6 +502,14 @@ void zebra_evpn_rcv_owners_changed(struct zebra_evpn *zevpn, const struct zown_n
 	zebra_evpn_rcv_judge(zevpn, noted.rs);
 }
 
+void zebra_evpn_rcv_address_let_go(struct zebra_evpn *zevpn, const struct ipaddr *ip)
+{
+	struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_route_find(zevpn, NULL, ip);
+
+	if (r && r->applied != ZEBRA_EVPN_RCV_NONE && !zebra_evpn_neigh_lookup(zevpn, ip))
+		zebra_evpn_rcv_route_install(zevpn, r);
+}
+
 void zebra_evpn_rcv_place_changed(struct zebra_evpn *zevpn)
 {
 	struct zebra_evpn_rcv_route **rs = NULL, *r;

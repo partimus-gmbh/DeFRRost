@@ -81,6 +81,7 @@ enum fault {
 	FAULT_STEP_BRINGS_OLD_MAC,
 	FAULT_ANSWER_HIDES_WHAT_WAS_TOLD,
 	FAULT_HOST_IS_NOT_HEARD,
+	FAULT_ANY_NODES_HOST,
 	FAULT_REFUSED_UNMARK_DELETES,
 	FAULT_REFUSED_PUT_DELETES_HOST,
 	FAULT_REFUSAL_AT_THE_KICK,
@@ -465,6 +466,8 @@ static enum zneigh_news news_of(const struct zneigh_facts *facts, const struct z
 
 	if (fault == FAULT_PROBE_TAKES_REMOTE && seen.kind == ZNEIGH_KIND_REMOTE)
 		seen.kind = ZNEIGH_KIND_LOCAL;
+	if (fault == FAULT_ANY_NODES_HOST)
+		seen.said_here = true;
 	if (fault == FAULT_PROBE_TAKES_REMOTE || fault == FAULT_PROBE_BRINGS_OLD_MAC)
 		memset(known.wrote, 0, sizeof(known.wrote));
 	/* the row is taken for one that had another MAC before */
@@ -481,7 +484,8 @@ enum entry_name { E_NONE, E_LOCAL, E_SYNC, E_REMOTE, E_NEXT_HOP, E_NO_L2, E_MAX 
 /*
  * The entry has MAC A. zebra wrote A last and B before, C is new.
  * answers: the state of the row says so, or the kernel asks a host that did
- * newer: the row has the entry's MAC, or one that a host has put into it
+ * newer: the row has the entry's MAC, or one that a host has put into it. That of
+ * a host elsewhere: one that a host here has put into it, also one that zebra wrote
  */
 static const struct news_line {
 	enum zneigh_whose whose;
@@ -491,6 +495,8 @@ static const struct news_line {
 	{ ZNEIGH_NOBODYS, X, X, X, ZNEIGH_NEWS_GONE },
 	{ ZNEIGH_HOSTS, 1, X, X, ZNEIGH_NEWS_ANSWERED },
 	{ ZNEIGH_HOSTS, 0, X, X, ZNEIGH_NEWS_NOT_ACTIVE },
+	{ ZNEIGH_REMOTE, 1, X, 1, ZNEIGH_NEWS_ANSWERED },
+	{ ZNEIGH_REMOTE, 0, X, 1, ZNEIGH_NEWS_NOT_ACTIVE },
 	{ ZNEIGH_REMOTE, X, X, X, ZNEIGH_NEWS_NONE },
 	{ ZNEIGH_SYNC, 1, X, X, ZNEIGH_NEWS_ANSWERED },
 	{ ZNEIGH_SYNC, 0, 1, 1, ZNEIGH_NEWS_NOT_ACTIVE },
@@ -523,9 +529,10 @@ static bool host_answers(const struct krow *k, enum zneigh_whose whose, bool loc
  * wrote_a: zebra has written the entry's MAC. If not, the entry is newer than the operation
  * segments: the node announces the hosts that answer alone
  * active: the entry's host did
+ * here: the MAC of the row is at a port here
  */
 static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum entry_name entry,
-			    bool wrote_a, int knows, bool segments, bool active)
+			    bool wrote_a, int knows, bool segments, bool active, bool here)
 {
 	const int had = knows >= KNOWS_A ? knows - KNOWS_A + A : NO_MAC;
 	const struct zneigh_obj obj = {
@@ -544,10 +551,15 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 		.active = active,
 		.segments = segments,
 		.mac = mac_of(entry == E_NONE ? NO_MAC : A),
+		.said_here = here,
 	};
 	struct zneigh_row row = read_row(k);
 	enum zneigh_news news = news_of(&facts, &row, knows == KNOWS_NO_OBJECT ? NULL : &obj);
-	bool newer = k->mac == A || (k->mac == C && had != NO_MAC && had != C);
+	bool had_other = had != NO_MAC && had != k->mac;
+	bool kept = k->state != NUD_NOARP && k->state != NUD_PERMANENT;
+	bool newer = whose == ZNEIGH_REMOTE
+			     ? entry == E_REMOTE && here && kept && k->mac != A && had_other
+			     : k->mac == A || (k->mac == C && had_other);
 	bool local = entry == E_LOCAL || entry == E_SYNC;
 	bool answers = host_answers(k, whose, local, segments, active);
 	const struct news_line *line = news_lines;
@@ -566,7 +578,7 @@ static bool news_right(void)
 	for (unsigned int m = 0; m < array_size(marks); m++)
 		for (unsigned int s = 0; s < array_size(states); s++)
 			for (int mac = A; mac <= C; mac++)
-				for (int entry = 0; entry < 8 * E_MAX * KNOWS_MAX; entry++) {
+				for (int entry = 0; entry < 16 * E_MAX * KNOWS_MAX; entry++) {
 					struct krow k = { .there = true,
 							  .learned = marks[m].learned,
 							  .synced = marks[m].synced,
@@ -579,9 +591,9 @@ static bool news_right(void)
 							     state_has_mac(states[s])
 								     ? marks[m].whose
 								     : ZNEIGH_NOBODYS,
-							     entry / 8 % E_MAX, entry % 2,
-							     entry / (8 * E_MAX), entry & 2,
-							     entry & 4))
+							     entry / 16 % E_MAX, entry % 2,
+							     entry / (16 * E_MAX), entry & 2,
+							     entry & 4, entry & 8))
 						return false;
 				}
 	return true;
@@ -2394,6 +2406,8 @@ static const struct {
 	{ FAULT_HOST_IS_NOT_HEARD, "a host with a new MAC is not heard", news_right },
 	{ FAULT_HOST_IS_NOT_HEARD, "a host with a new MAC is not heard, in every order",
 	  sayings_right },
+	{ FAULT_ANY_NODES_HOST, "a host that was heard over the overlay is taken for one here",
+	  news_right },
 	{ FAULT_EXISTS_IS_DONE, "a row that is there already is taken for the wished one",
 	  operations_right },
 	{ FAULT_ALWAYS_REACHABLE, "each synchronized row is written as one that answers",
@@ -2438,7 +2452,7 @@ int main(int argc, char **argv)
 	       walked_facts, walked_news, walked_starts, walked_paths, walked_writers,
 	       walked_orders, walked_states, walked_sayings);
 	check("the walks have the size they were written for",
-	      walked_facts == 61440 && walked_news == 77760 && walked_starts == 459 &&
+	      walked_facts == 61440 && walked_news == 155520 && walked_starts == 459 &&
 		      walked_paths == 11191 && walked_writers == 235296 &&
 		      walked_states == 322447 && walked_sayings == 111010);
 

@@ -453,6 +453,13 @@ void zneigh_show(struct vty *vty, struct json_object *json, const struct zevpn_b
 
 /* ---- the messages ---- */
 
+static bool mac_is_here(struct zebra_evpn *zevpn, const struct ethaddr *mac)
+{
+	const struct zebra_mac *zmac = zebra_evpn_mac_lookup(zevpn, mac);
+
+	return zmac && CHECK_FLAG(zmac->flags, ZEBRA_MAC_LOCAL);
+}
+
 /* What the L2 instance makes of the row */
 static void news(struct zebra_evpn *zevpn, struct interface *ifp, const struct ipaddr *ip,
 		 const struct zneigh_row *row, enum zneigh_news what)
@@ -468,6 +475,7 @@ static void news(struct zebra_evpn *zevpn, struct interface *ifp, const struct i
 		break;
 	case ZNEIGH_NEWS_GONE:
 		zebra_evpn_neigh_del_ip(zevpn, ip);
+		zebra_evpn_rcv_address_let_go(zevpn, ip);
 		break;
 	}
 }
@@ -505,8 +513,13 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 			zebra_evpn_adv_settle(zevpn);
 		facts_l2(&facts, zevpn, ip, &none);
 		facts.segments = zebra_evpn_mh_do_adv_reachable_neigh_only();
-		/* what is known of the row matters for a synchronized one alone */
-		obj = row->whose == ZNEIGH_SYNC ? zneigh_table_find(table, &key) : NULL;
+		/* the bridge tells of the host's MAC before the SVI hears the host */
+		if (row->whose == ZNEIGH_REMOTE && facts.kind == ZNEIGH_KIND_REMOTE &&
+		    memcmp(&row->mac, &facts.mac, ETH_ALEN))
+			facts.said_here = mac_is_here(zevpn, &row->mac);
+		/* what is known of the row matters for one of zebra's alone */
+		obj = row->whose == ZNEIGH_SYNC || facts.said_here ? zneigh_table_find(table, &key)
+								   : NULL;
 		what = zneigh_news(&facts, row, obj);
 		news(zevpn, ifp, ip, row, what);
 	}
