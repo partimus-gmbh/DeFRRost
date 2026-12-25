@@ -175,9 +175,20 @@ struct wq_nhg_wrapper {
 #define WQ_NHG_WRAPPER_TYPE_CTX  0x01
 #define WQ_NHG_WRAPPER_TYPE_NHG  0x02
 
+/* What an item of the EVPN subqueue is. */
+enum wq_evpn_type {
+	WQ_EVPN_WRAPPER_TYPE_VRFROUTE,
+	WQ_EVPN_WRAPPER_TYPE_REM_ES,
+	WQ_EVPN_WRAPPER_TYPE_REM_MACIP,
+	WQ_EVPN_WRAPPER_TYPE_REM_VTEP,
+	WQ_EVPN_WRAPPER_TYPE_NEXT_HOP,
+	WQ_EVPN_WRAPPER_TYPE_LEAF,
+	WQ_EVPN_WRAPPER_TYPE_REMOTE_END,
+};
+
 /* Wrapper structs for evpn/vxlan workqueue items. */
 struct wq_evpn_wrapper {
-	int type;
+	enum wq_evpn_type type;
 	bool add_p;
 	vrf_id_t vrf_id;
 	uint8_t df_alg;
@@ -207,14 +218,6 @@ struct wq_evpn_wrapper {
 	/* the number of the session that said it, RIB_SESSION_KERNEL for NEXT_HOP */
 	uint32_t session;
 };
-
-#define WQ_EVPN_WRAPPER_TYPE_VRFROUTE     0x01
-#define WQ_EVPN_WRAPPER_TYPE_REM_ES       0x02
-#define WQ_EVPN_WRAPPER_TYPE_REM_MACIP    0x03
-#define WQ_EVPN_WRAPPER_TYPE_REM_VTEP	  0x04
-#define WQ_EVPN_WRAPPER_TYPE_NEXT_HOP	  0x05
-#define WQ_EVPN_WRAPPER_TYPE_LEAF	  0x06
-#define WQ_EVPN_WRAPPER_TYPE_REMOTE_END	  0x07
 
 enum wq_label_types {
 	WQ_LABEL_FTN_UNINSTALL,
