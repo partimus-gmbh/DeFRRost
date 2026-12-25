@@ -48,6 +48,7 @@
 #include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_evpn_own_wire.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
 #include "zebra/zebra_evpn_vxlan.h"
@@ -5402,8 +5403,6 @@ void zebra_vxlan_init(void)
 	/* the pulls answer from "none, off" */
 	zevpn_source_settle();
 	zebra_evpn_mh_init();
-	/* before the interfaces come, it counts their MACs */
-	zebra_evpn_rcv_global_init();
 }
 
 void zebra_vxlan_terminate(void)
@@ -5414,7 +5413,7 @@ void zebra_vxlan_terminate(void)
 		svd_nh_del_terminate(n);
 
 	zebra_neigh_db_fini(svd_nh_table);
-	zebra_evpn_rcv_global_terminate();
+	zevpn_own_terminate();
 	zevpn_book_fini(&zevpn_full);
 	zevpn_adapter_terminate();
 }

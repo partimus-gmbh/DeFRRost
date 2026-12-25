@@ -49,6 +49,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh.h"
+#include "zebra/zebra_evpn_own_wire.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_l2.h"
@@ -2680,12 +2681,14 @@ static void br_gateway(void)
 	check_br("a local row is in the way", "dev .7, br net", "remote", "hold");
 	memcpy(br->hw_addr, &addr, ETH_ALEN);
 	br->hw_addr_len = ETH_ALEN;
+	zevpn_own_look(br->ifindex);
 	route(8, 0, zero_esi);
 	zfdb_br_kick_mac(evpn->binding, &addr, 0, true);
 	while (!strstr(ops, "br"))
 		work();
 	check_br("it is the bridge's own", "dev .8, br net", "remote", "hold");
 	br->hw_addr_len = 0;
+	zevpn_own_look(br->ifindex);
 	while (!strstr(ops, "br"))
 		work();
 	local_row = false;

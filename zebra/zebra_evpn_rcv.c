@@ -23,6 +23,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
+#include "zebra/zebra_evpn_own_wire.h"
 #include "zebra/rib.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_adv.h"
@@ -36,8 +37,6 @@
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_RCV_MAC, "EVPN IRB MAC peer paths");
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_RCV_ROUTE, "EVPN kept peer route");
-DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_RCV_DEVMAC, "EVPN local device MAC");
-DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_RCV_DEVIF, "EVPN local device");
 
 static int zebra_evpn_rcv_mac_cmp(const struct zebra_evpn_rcv_mac *a,
 				  const struct zebra_evpn_rcv_mac *b)
@@ -93,61 +92,6 @@ static int zebra_evpn_rcv_bymac_cmp(const struct zebra_evpn_rcv_route *a,
 
 DECLARE_RBTREE_UNIQ(zebra_evpn_rcv_bymac, struct zebra_evpn_rcv_route, mitem,
 		    zebra_evpn_rcv_bymac_cmp);
-
-/*
- * The MACs of the local devices, in any VRF, counted: a peer route for one
- * would move the bridge's local FDB entry to the VXLAN port. Kept by the
- * interface hooks, so a route lookup does not walk the interfaces.
- */
-PREDECL_HASH(zebra_evpn_rcv_devmacs);
-struct zebra_evpn_rcv_devmac {
-	struct zebra_evpn_rcv_devmacs_item item;
-	struct ethaddr mac;
-	uint32_t count;
-	ifindex_t ifindex; /* one of the devices, to name it */
-};
-
-static int zebra_evpn_rcv_devmac_cmp(const struct zebra_evpn_rcv_devmac *a,
-				     const struct zebra_evpn_rcv_devmac *b)
-{
-	return memcmp(&a->mac, &b->mac, ETH_ALEN);
-}
-
-static uint32_t zebra_evpn_rcv_devmac_hash(const struct zebra_evpn_rcv_devmac *d)
-{
-	return jhash(&d->mac, ETH_ALEN, 0xde7ace5);
-}
-
-DECLARE_HASH(zebra_evpn_rcv_devmacs, struct zebra_evpn_rcv_devmac, item, zebra_evpn_rcv_devmac_cmp,
-	     zebra_evpn_rcv_devmac_hash);
-
-static struct zebra_evpn_rcv_devmacs_head zebra_evpn_rcv_devmacs;
-
-/* The MAC each device counts in the index, while the kernel has it. */
-PREDECL_HASH(zebra_evpn_rcv_devifs);
-struct zebra_evpn_rcv_devif {
-	struct zebra_evpn_rcv_devifs_item item;
-	const struct interface *ifp;
-	struct ethaddr mac;
-};
-
-static int zebra_evpn_rcv_devif_cmp(const struct zebra_evpn_rcv_devif *a,
-				    const struct zebra_evpn_rcv_devif *b)
-{
-	return numcmp((uintptr_t)a->ifp, (uintptr_t)b->ifp);
-}
-
-static uint32_t zebra_evpn_rcv_devif_hash(const struct zebra_evpn_rcv_devif *d)
-{
-	uintptr_t v = (uintptr_t)d->ifp;
-
-	return jhash(&v, sizeof(v), 0x1fde71f);
-}
-
-DECLARE_HASH(zebra_evpn_rcv_devifs, struct zebra_evpn_rcv_devif, item, zebra_evpn_rcv_devif_cmp,
-	     zebra_evpn_rcv_devif_hash);
-
-static struct zebra_evpn_rcv_devifs_head zebra_evpn_rcv_devifs;
 
 static const char *const zebra_evpn_rcv_reason_names[] = {
 	[ZEBRA_EVPN_RCV_UNIQUE_MAC] = "unique-mac",
@@ -217,134 +161,6 @@ static void zebra_evpn_rcv_refuse(struct zebra_evpn *zevpn, enum zebra_evpn_rcv_
 			  rcv->refused[reason]);
 }
 
-/* Whether a local device has the MAC, in any VRF, and the name of one. */
-static bool zebra_evpn_rcv_device(const struct ethaddr *mac, const char **ifname)
-{
-	struct zebra_evpn_rcv_devmac ref = { .mac = *mac }, *d;
-	struct interface *ifp;
-
-	d = zebra_evpn_rcv_devmacs_find(&zebra_evpn_rcv_devmacs, &ref);
-	if (!d)
-		return false;
-	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), d->ifindex);
-	*ifname = ifp ? ifp->name : NULL;
-	return true;
-}
-
-static void zebra_evpn_rcv_owner_changed_all(const struct ethaddr *mac);
-
-static void zebra_evpn_rcv_devmac_ref(const struct ethaddr *mac, const struct interface *ifp)
-{
-	struct zebra_evpn_rcv_devmac ref = { .mac = *mac }, *d;
-
-	if (is_zero_mac(mac))
-		return;
-	d = zebra_evpn_rcv_devmacs_find(&zebra_evpn_rcv_devmacs, &ref);
-	if (!d) {
-		d = XCALLOC(MTYPE_ZEVPN_RCV_DEVMAC, sizeof(*d));
-		d->mac = *mac;
-		zebra_evpn_rcv_devmacs_add(&zebra_evpn_rcv_devmacs, d);
-	}
-	d->ifindex = ifp->ifindex;
-	if (d->count++ == 0)
-		zebra_evpn_rcv_owner_changed_all(mac);
-}
-
-static void zebra_evpn_rcv_devmac_unref(const struct ethaddr *mac)
-{
-	struct zebra_evpn_rcv_devmac ref = { .mac = *mac }, *d;
-
-	d = zebra_evpn_rcv_devmacs_find(&zebra_evpn_rcv_devmacs, &ref);
-	if (!d || --d->count)
-		return;
-	zebra_evpn_rcv_devmacs_del(&zebra_evpn_rcv_devmacs, d);
-	XFREE(MTYPE_ZEVPN_RCV_DEVMAC, d);
-	zebra_evpn_rcv_owner_changed_all(mac);
-}
-
-/* Drop what ifp counts in the index. */
-static void zebra_evpn_rcv_if_drop(const struct interface *ifp)
-{
-	struct zebra_evpn_rcv_devif ref = { .ifp = ifp }, *d;
-	struct ethaddr mac;
-
-	d = zebra_evpn_rcv_devifs_find(&zebra_evpn_rcv_devifs, &ref);
-	if (!d)
-		return;
-	mac = d->mac;
-	zebra_evpn_rcv_devifs_del(&zebra_evpn_rcv_devifs, d);
-	XFREE(MTYPE_ZEVPN_RCV_DEVIF, d);
-	zebra_evpn_rcv_devmac_unref(&mac);
-}
-
-void zebra_evpn_rcv_if_update(struct interface *ifp)
-{
-	struct zebra_evpn_rcv_devif ref = { .ifp = ifp }, *d;
-	const struct ethaddr *mac = (const struct ethaddr *)ifp->hw_addr;
-	bool want = CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE) &&
-		    ifp->hw_addr_len == ETH_ALEN && !is_zero_mac(mac);
-
-	d = zebra_evpn_rcv_devifs_find(&zebra_evpn_rcv_devifs, &ref);
-	if (d && want && !memcmp(&d->mac, mac, ETH_ALEN))
-		return;
-	if (d)
-		zebra_evpn_rcv_if_drop(ifp);
-	if (!want)
-		return;
-	d = XCALLOC(MTYPE_ZEVPN_RCV_DEVIF, sizeof(*d));
-	d->ifp = ifp;
-	d->mac = *mac;
-	zebra_evpn_rcv_devifs_add(&zebra_evpn_rcv_devifs, d);
-	zebra_evpn_rcv_devmac_ref(mac, ifp);
-}
-
-static int zebra_evpn_rcv_if_hw_addr(struct interface *ifp, const uint8_t *old_addr, uint old_len)
-{
-	zebra_evpn_rcv_if_update(ifp);
-	return 0;
-}
-
-static int zebra_evpn_rcv_if_del(struct interface *ifp)
-{
-	zebra_evpn_rcv_if_drop(ifp);
-	return 0;
-}
-
-void zebra_evpn_rcv_global_init(void)
-{
-	zebra_evpn_rcv_devmacs_init(&zebra_evpn_rcv_devmacs);
-	zebra_evpn_rcv_devifs_init(&zebra_evpn_rcv_devifs);
-	hook_register(if_hw_addr, zebra_evpn_rcv_if_hw_addr);
-	hook_register(if_del, zebra_evpn_rcv_if_del);
-}
-
-void zebra_evpn_rcv_global_terminate(void)
-{
-	struct zebra_evpn_rcv_devmac *d;
-	struct zebra_evpn_rcv_devif *i;
-
-	hook_unregister(if_hw_addr, zebra_evpn_rcv_if_hw_addr);
-	hook_unregister(if_del, zebra_evpn_rcv_if_del);
-	while ((i = zebra_evpn_rcv_devifs_pop(&zebra_evpn_rcv_devifs)))
-		XFREE(MTYPE_ZEVPN_RCV_DEVIF, i);
-	zebra_evpn_rcv_devifs_fini(&zebra_evpn_rcv_devifs);
-	while ((d = zebra_evpn_rcv_devmacs_pop(&zebra_evpn_rcv_devmacs)))
-		XFREE(MTYPE_ZEVPN_RCV_DEVMAC, d);
-	zebra_evpn_rcv_devmacs_fini(&zebra_evpn_rcv_devmacs);
-}
-
-static bool zebra_evpn_rcv_irb_mac(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
-				   bool *anycast)
-{
-	struct zebra_mac *mac = zebra_evpn_mac_lookup(zevpn, macaddr);
-
-	if (!mac || !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ||
-	    !CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
-		return false;
-	*anycast = !!CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_ANYCAST);
-	return true;
-}
-
 static bool zebra_evpn_rcv_irb_neigh(const struct zebra_neigh *n)
 {
 	return n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) &&
@@ -361,33 +177,27 @@ static enum zebra_evpn_rcv_reason zebra_evpn_rcv_classify(struct zebra_evpn *zev
 							  const struct ipaddr *ip, bool *quiet,
 							  const char **ifname)
 {
-	enum zsvc_mac_delivery delivery = zsvc_vni_mac_delivery(zevpn->vni, mac);
-	bool anycast;
+	ifindex_t device;
+	const enum zown_owner owner = zevpn_own_mac(zevpn, mac, &device);
+	const struct interface *ifp;
 
-	*quiet = false;
 	*ifname = NULL;
 	/*
 	 * A MAC that this node announces for a set: the peer serves the same
 	 * set. Up to then the peer's route is let in. Its row waits beneath the
 	 * bridge's own entry, and is at hand when the set gives the MAC up.
 	 */
-	if (delivery == ZSVC_MAC_READY) {
-		*quiet = true;
+	*quiet = owner == ZOWN_SET_SERVED || owner == ZOWN_SET_ANYCAST;
+	if (*quiet || owner == ZOWN_SET_UNIQUE)
 		return ZEBRA_EVPN_RCV_UNIQUE_MAC;
-	}
-	if (zebra_evpn_rcv_irb_mac(zevpn, mac, &anycast)) {
-		*quiet = anycast;
-		return ZEBRA_EVPN_RCV_UNIQUE_MAC;
-	}
 	if (ip && zebra_evpn_rcv_irb_neigh(zebra_evpn_neigh_lookup(zevpn, ip)))
 		return ZEBRA_EVPN_RCV_IRB_ADDRESS;
-	/*
-	 * A device with the MAC that no set delivers holds nothing off. One a
-	 * set delivers holds no entry here: the peer's route installs.
-	 */
-	if (delivery == ZSVC_MAC_NOT_DELIVERED && zebra_evpn_rcv_device(mac, ifname))
-		return ZEBRA_EVPN_RCV_DEVICE_MAC;
-	return ZEBRA_EVPN_RCV_REASONS;
+	/* one that a set delivers holds no entry here: the peer's route installs */
+	if (owner != ZOWN_DEVICE)
+		return ZEBRA_EVPN_RCV_REASONS;
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), device);
+	*ifname = ifp ? ifp->name : NULL;
+	return ZEBRA_EVPN_RCV_DEVICE_MAC;
 }
 
 static uint16_t zebra_evpn_rcv_ipa_len(const struct ipaddr *ip)
@@ -650,10 +460,10 @@ void zebra_evpn_rcv_owner_taking(struct zebra_evpn *zevpn, const struct ethaddr 
 	darr_free(rs);
 }
 
-void zebra_evpn_rcv_owner_changed(struct zebra_evpn *zevpn, const struct ethaddr *mac,
-				  const struct ipaddr *ip)
+/* Judge the routes anew, and free the darr of them */
+static void zebra_evpn_rcv_judge(struct zebra_evpn *zevpn, struct zebra_evpn_rcv_route **rs)
 {
-	struct zebra_evpn_rcv_route **rs = zebra_evpn_rcv_routes_of(zevpn, mac, ip), **rp;
+	struct zebra_evpn_rcv_route **rp;
 
 	darr_foreach_p (rs, rp) {
 		struct zebra_evpn_rcv_route *r = *rp;
@@ -674,14 +484,19 @@ void zebra_evpn_rcv_owner_changed(struct zebra_evpn *zevpn, const struct ethaddr
 	darr_free(rs);
 }
 
-static void zebra_evpn_rcv_owner_changed_evpn(struct zebra_evpn *zevpn, void *arg)
+void zebra_evpn_rcv_owner_changed(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+				  const struct ipaddr *ip)
 {
-	zebra_evpn_rcv_owner_changed(zevpn, arg, NULL);
+	zebra_evpn_rcv_judge(zevpn, zebra_evpn_rcv_routes_of(zevpn, mac, ip));
 }
 
-static void zebra_evpn_rcv_owner_changed_all(const struct ethaddr *mac)
+void zebra_evpn_rcv_place_changed(struct zebra_evpn *zevpn)
 {
-	zevpn_l2_walk(zebra_evpn_rcv_owner_changed_evpn, (void *)mac);
+	struct zebra_evpn_rcv_route **rs = NULL, *r;
+
+	frr_each (zebra_evpn_rcv_bymac, &zevpn->rcv.bymac, r)
+		*darr_append(rs) = r;
+	zebra_evpn_rcv_judge(zevpn, rs);
 }
 
 /*
@@ -708,12 +523,10 @@ static enum zebra_evpn_rcv_reason zebra_evpn_rcv_local_neigh_reason(struct zebra
 								    const struct ipaddr *ip,
 								    const struct ethaddr *mac)
 {
-	bool anycast;
-
 	if (zebra_evpn_rcv_irb_neigh(n))
 		return ZEBRA_EVPN_RCV_LOCAL_IRB_ADDRESS;
 	/* the MAC of an IRB device: no host has it, whatever the address */
-	if (zebra_evpn_rcv_irb_mac(zevpn, mac, &anycast))
+	if (zevpn_own_mark(zevpn, mac) != ZOWN_MARK_NONE)
 		return ZEBRA_EVPN_RCV_LOCAL_IRB_MAC;
 	/* a peer's static address: the kernel learned a host for it anyway */
 	if (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) && n->mac &&

@@ -224,6 +224,8 @@ struct zevpn_facts {
 extern struct zevpn_facts zevpn_dev_facts(struct interface *ifp, vni_t vni);
 /* zevpn_dev_facts() over the instance's VXLAN device and VNI */
 extern struct zevpn_facts zevpn_l2_dev_facts(const struct zebra_evpn *zevpn);
+/* Whether an L2 instance came to another bridge or VLAN since this was asked last */
+extern bool zevpn_moved_take(const struct zevpn_binding *binding);
 
 /*
  * The pulls. zevpn_l2_target(): the facts of the VNI's current instance

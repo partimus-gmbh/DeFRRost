@@ -24,6 +24,7 @@
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_l3.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_own_wire.h"
 #include "zebra/zebra_evpn_req.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
 #include "zebra/zebra_nhg.h"
@@ -112,6 +113,7 @@ static void l2_settle(struct zevpn_binding *b)
 {
 	struct zevpn_mark_event settle = { .kind = ZEVPN_MARK_SETTLE };
 	struct zevpn_mark_answer ans;
+	struct zown_place place;
 	struct zevpn_facts f;
 
 	if (b->kind != ZEVPN_INST_L2 || !b->inst.l2)
@@ -125,6 +127,22 @@ static void l2_settle(struct zevpn_binding *b)
 	if (ans.take)
 		b->mark = ans.value;
 	b->answered = settle.value_now;
+
+	/* the devices there are others, whose MACs are this node's */
+	place = zevpn_own_place(&f);
+	if (zown_same_place(&b->place, &place))
+		return;
+	b->place = place;
+	b->moved = true;
+	zevpn_own_ask();
+}
+
+bool zevpn_moved_take(const struct zevpn_binding *binding)
+{
+	bool moved = binding->moved;
+
+	writable(binding)->moved = false;
+	return moved;
 }
 
 /* A field write: its mark through zevpn_mark_step() */

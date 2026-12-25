@@ -742,6 +742,8 @@ zebra/zebra_evpn_neigh_wire.c
 zebra/zebra_evpn_neigh_wire.h
 zebra/zebra_evpn_own.c
 zebra/zebra_evpn_own.h
+zebra/zebra_evpn_own_wire.c
+zebra/zebra_evpn_own_wire.h
 zebra/zebra_evpn_pace.c
 zebra/zebra_evpn_pace.h
 zebra/zebra_evpn_port.c
