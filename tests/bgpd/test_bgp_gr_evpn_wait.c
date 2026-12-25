@@ -40,6 +40,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
+#include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_gr_evpn_wait.h"
 
@@ -1045,6 +1046,74 @@ static void every_hold(void)
 	}
 }
 
+/* what bgpd told zebra of routes */
+static struct {
+	unsigned int adds, deletes;
+} told;
+
+enum zclient_send_status __wrap_zclient_route_send(uint8_t cmd, struct zclient *zclient,
+						   struct zapi_route *api)
+{
+	if (cmd == ZEBRA_ROUTE_ADD)
+		told.adds++;
+	else
+		told.deletes++;
+	return ZCLIENT_SEND_SUCCESS;
+}
+
+/* the tables of the configured distances are not made here */
+uint8_t __wrap_bgp_distance_apply(const struct prefix *p, struct bgp_path_info *path, afi_t afi,
+				  safi_t safi, struct bgp *bgp)
+{
+	return 0;
+}
+
+/*
+ * A table that waits for zebra's answers serves the change of its only route.
+ * zebra answers for a route it gets. It does not for one that the table map
+ * keeps from it, whatever it had of the route before.
+ */
+static void table_map_and_answers(bool denied, bool had)
+{
+	struct graceful_restart_info *gr_info = &blue.gr_info[AFI_IP][SAFI_UNICAST];
+	struct bgp_rmap *map = &blue.table_map[AFI_IP][SAFI_UNICAST];
+	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
+	struct peer peer = { .bgp = &blue, .sort = BGP_PEER_EBGP, .ttl = BGP_DEFAULT_TTL };
+	struct attr attr = { .nexthop.s_addr = htonl(0x0a000001) };
+	struct bgp_path_info path = { .type = ZEBRA_ROUTE_BGP, .peer = &peer, .attr = &attr };
+	struct bgp_dest *dest;
+
+	reset();
+	memset(&told, 0, sizeof(told));
+	SET_FLAG(blue.flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+	dest = bgp_node_get(blue.rib[AFI_IP][SAFI_UNICAST], &p);
+	path.net = dest;
+	dest->za_told = had;
+
+	wait_done(&blue, AFI_IP, SAFI_UNICAST);
+	bgp_zebra_update_fib_install_pending(dest, &blue, true);
+	bgp_process_gr_deferral_complete(&blue, AFI_IP, SAFI_UNICAST);
+	due("complete before zebra was told", completed(&blue, AFI_IP, SAFI_UNICAST), false);
+
+	/* a name without a route map denies every route */
+	if (denied)
+		map->name = XSTRDUP(MTYPE_TMP, "absent");
+	bgp_zebra_announce_actual(dest, &path, &blue);
+	XFREE(MTYPE_TMP, map->name);
+
+	due("zebra got the route", told.adds == 1, !denied);
+	due("zebra lost the route", told.deletes == 1, denied);
+	due("the table waits for an answer", gr_info->gr_route_fib_install_pending_cnt, !denied);
+	due("the timer of the answers runs", event_is_scheduled(gr_info->t_fib_install), !denied);
+	due("complete", completed(&blue, AFI_IP, SAFI_UNICAST), denied);
+
+	bgp_zebra_update_fib_install_pending(dest, &blue, false);
+	dest->za_told = false;
+	bgp_dest_unlock_node(dest);
+	bgp_table_finish(&blue.rib[AFI_IP][SAFI_UNICAST]);
+	blue.rib[AFI_IP][SAFI_UNICAST] = bgp_table_init(&blue, AFI_IP, SAFI_UNICAST);
+}
+
 int main(void)
 {
 	master = event_master_create(NULL);
@@ -1246,6 +1315,16 @@ int main(void)
 
 	begin("the end of the EVPN wait leaves a tenant being deleted");
 	evpn_wait_end_leaves(true);
+	end();
+
+	begin("a table waits for the answer for a route zebra got");
+	table_map_and_answers(false, false);
+	table_map_and_answers(false, true);
+	end();
+
+	begin("a table waits for no answer for a route its table map denies");
+	table_map_and_answers(true, false);
+	table_map_and_answers(true, true);
 	end();
 
 	begin("a table is complete when nothing holds it");

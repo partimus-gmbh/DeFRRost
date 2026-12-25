@@ -1774,8 +1774,13 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 	 * zebra rejects such an ADD, logs a warning and keeps the previously
 	 * installed route, which then stays stale in the RIB/FIB.
 	 */
-	if (!valid_nh_count && !nhg_id)
-		return bgp_zebra_withdraw_actual(dest, info, bgp);
+	if (!valid_nh_count && !nhg_id) {
+		enum zclient_send_status status = bgp_zebra_withdraw_actual(dest, info, bgp);
+
+		/* zebra answers for a route it gets: there is no installation to wait for */
+		bgp_zebra_update_fib_install_pending(dest, bgp, false);
+		return status;
+	}
 
 	/* the colors go with the nexthops where one of them has one */
 	for (i = 0; i < valid_nh_count; i++)
@@ -2028,7 +2033,8 @@ static void bgp_zebra_announce_inode_free(struct bgp_bp_install_node *inode)
 	bgp_path_info_unlock(inode->path);
 	if (inode->first)
 		bgp_path_info_unlock(inode->first);
-	dest->za_inode = NULL;
+	if (dest->za_inode == inode)
+		dest->za_inode = NULL;
 	bgp_dest_unlock_node(dest);
 	XFREE(MTYPE_BGP_BP_INSTALL_NODE, inode);
 }
@@ -2129,6 +2135,8 @@ static void bgp_handle_route_announcements_to_zebra(struct event *e)
 			count++;
 			continue;
 		}
+		/* a change that comes while it is served gets an entry of its own */
+		((struct bgp_dest *)inode->ptr)->za_inode = NULL;
 		status = bgp_zebra_announce_serve(inode);
 		bgp_zebra_announce_inode_free(inode);
 
