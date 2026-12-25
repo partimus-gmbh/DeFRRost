@@ -100,14 +100,27 @@ enum zebra_dplane_result __wrap_dplane_tc_qdisc_install(struct zebra_tc_qdisc *q
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
+/* what the dataplane has of the last request for a filter, for a case that wants to have it */
+static bool carry;
+static struct zreq_track *carried;
+
+static enum zebra_dplane_result filter_queued(const struct zebra_tc_filter *filter)
+{
+	if (carry) {
+		assert(!carried);
+		carried = zreq_track_carry(filter->track);
+	}
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
 enum zebra_dplane_result __wrap_dplane_tc_filter_add(struct zebra_tc_filter *filter)
 {
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
+	return filter_queued(filter);
 }
 
 enum zebra_dplane_result __wrap_dplane_tc_filter_delete(struct zebra_tc_filter *filter)
 {
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
+	return filter_queued(filter);
 }
 
 /* how often zebra has asked for the filters of a device, which it does when it lost track */
@@ -1116,6 +1129,194 @@ static void queue_is_long(void)
 	services_reset();
 }
 
+static bool shows(const char *what)
+{
+	char why[256] = "";
+
+	return zsvc_delivery_detail(bds[0].vpls, &bds[0].vpls->anycasts[0], why, sizeof(why)) &&
+	       strstr(why, what);
+}
+
+/* A set serves but for its filter, whose delete the dataplane has */
+static const struct zsvc_kobj *delete_out(void)
+{
+	begin(&one_serves);
+	filter_reads = 0;
+	pass();
+	while (!n_rows && kernel_answers(0))
+		pass();
+	carry = true;
+	row_answers(0, false);
+	pass();
+	carry = false;
+	assert(carried && request_out() && request_out()->kind == ZSVC_KF);
+	return request_out();
+}
+
+/*
+ * The kernel has a request, and there is no answer for long. That is told of
+ * from the time on that it got it, and the answer counts all the same.
+ */
+static void answer_is_late(void)
+{
+	const struct zsvc_kobj *o = delete_out();
+	uint32_t request = o->req.op;
+
+	clock_ahead += 11;
+	pass();
+	say("an answer is late: the queue is shown", shows("is queued behind other work"));
+	zreq_track_sent(carried);
+	pass();
+	say("an answer is late: nothing is shown at first", !shows("queued") && !shows("answered"));
+	clock_ahead += 9;
+	pass();
+	say("an answer is late: the kernel had 9 s", !o->req.late && !shows("answered"));
+	clock_ahead += 2;
+	pass();
+	say("an answer is late: it is shown",
+	    o->req.late && shows("the kernel has not answered for 11 s about the drop filter"));
+	clock_ahead += 100;
+	pass();
+	say("an answer is late: the same request is waited for",
+	    o->req.op == request && !o->error && !filter_reads && !advertised(0));
+	kernel_answers(0);
+	zreq_track_dropped(&carried);
+	pass();
+	say("an answer is late: it counts", advertised(0) && !shows("answered"));
+	services_reset();
+}
+
+/* The dataplane ends a request without an answer: it is asked again */
+static void request_is_lost(void)
+{
+	const struct zsvc_kobj *o = delete_out();
+
+	zreq_track_dropped(&carried);
+	pass();
+	say("a request is lost: what the kernel has is read", !o->req.op && filter_reads == 1);
+	say("a request is lost: nothing is announced", !advertised(0));
+	pass_later();
+	say("a request is lost: it is sent again", o->req.op && filter_reads == 1);
+	kernel_answers(0);
+	pass();
+	say("a request is lost: the answer counts", advertised(0));
+	services_reset();
+}
+
+/* The oldest operation on a row goes to the kernel, and the next pass sees it */
+static void row_sent(void)
+{
+	assert(n_rows == 1);
+	dplane_ctx_to_kernel(rows[0].ctx);
+	pass();
+}
+
+/*
+ * The set stood by with its filter in and is on its way to serve, the put of
+ * its entry has been out for 11 s
+ */
+static const struct zsvc_delivery *entry_late(void)
+{
+	const struct start stands_by = { &addr, 1, 0 };
+
+	begin(&stands_by);
+	(void)settle(&stands_by);
+	serves(0, true);
+	pass();
+	row_sent();
+	clock_ahead += 11;
+	pass();
+	return delivery_of(0);
+}
+
+/*
+ * The time for the bridge's own entry runs from the first request that the
+ * kernel gets about it, over answers that are not clear. No pass need see the
+ * first one: here the second is out when the next pass runs.
+ */
+static void entry_unclear(void)
+{
+	const struct zsvc_delivery *d;
+
+	begin(&one_serves);
+	pass();
+	while (!n_rows && kernel_answers(0))
+		pass();
+	dplane_ctx_to_kernel(rows[0].ctx);
+	clock_ahead += 4;
+	row_answers(0, true);
+	rows_now += 60 * 1000000;
+	zfdb_table_turn(zfdb_br_table());
+	zfdb_table_send_due(zfdb_br_table());
+	row_sent();
+	d = delivery_of(0);
+	say("no clear answer about the entry: not late after 4 s", !d->cur.entry_late);
+	clock_ahead += 7;
+	pass();
+	say("no clear answer about the entry: late 11 s after the first request",
+	    d->cur.entry_late);
+	row_answers(0, false);
+	pass();
+	say("no clear answer about the entry: a clear one ends the wait",
+	    !d->cur.entry_late && !entry_had());
+	services_reset();
+}
+
+/*
+ * The kernel is late with the put of the entry, and the set does not serve any
+ * more. What was said of the put says nothing of the delete behind it.
+ */
+static void entry_other_way(void)
+{
+	const struct zsvc_delivery *d = entry_late();
+
+	say("the entry is to go while its put is late: that was said", d->cur.entry_late);
+	serves(0, false);
+	pass();
+	say("the entry is to go while its put is late: the delete is not out",
+	    n_rows == 1 && !d->cur.entry_late && !entry_had());
+	row_answers(0, false);
+	zfdb_table_send_due(zfdb_br_table());
+	pass();
+	row_sent();
+	clock_ahead += 9;
+	pass();
+	say("the entry is to go while its put is late: the kernel had the delete for 9 s",
+	    !d->cur.entry_late);
+	clock_ahead += 2;
+	pass();
+	say("the entry is to go while its put is late: the delete is late too", d->cur.entry_late);
+	row_answers(0, false);
+	pass();
+	state_is("the entry is to go while its put is late: it has gone", ZSVC_MAC_HELD);
+	services_reset();
+}
+
+/*
+ * The kernel tells that the filter is there. What it told before it had the
+ * delete is older than that, and what it tells then can be newer.
+ */
+static void message_beside_request(void)
+{
+	const struct zsvc_kobj *o = delete_out();
+
+	filter_found(bridge, o->handle, &kernel.mac);
+	kernel_answers(0);
+	zreq_track_dropped(&carried);
+	say("a message from before the request: the answer counts", o->seen == ZSVC_K_OUT);
+	services_reset();
+
+	o = delete_out();
+	zreq_track_sent(carried);
+	filter_found(bridge, o->handle, &kernel.mac);
+	kernel_answers(0);
+	zreq_track_dropped(&carried);
+	say("a message beside the request: nothing is known", o->seen == ZSVC_K_UNKNOWN);
+	pass();
+	say("a message beside the request: it is asked again", o->req.op && !advertised(0));
+	services_reset();
+}
+
 /*
  * The kernel tells of a filter at a key of zebra's that is not one that zebra
  * writes: another version or somebody else did, and it may drop frames. mac:
@@ -1692,6 +1893,11 @@ int main(int argc, char **argv)
 	entry_steps();
 	advertised_last();
 	queue_is_long();
+	answer_is_late();
+	request_is_lost();
+	message_beside_request();
+	entry_unclear();
+	entry_other_way();
 	filter_of_unknown_match(false);
 	filter_of_unknown_match(true);
 	filter_left_and_served("a left filter and a set that serves", false, false);

@@ -183,6 +183,37 @@ TestZebraServicesEntry.okfail("a long queue: nothing is said to be refused")
 TestZebraServicesEntry.okfail("a long queue: the step behind it waits")
 TestZebraServicesEntry.okfail("a long queue: the answer counts")
 TestZebraServicesEntry.okfail("a long queue: nothing is asked again")
+TestZebraServicesEntry.okfail("an answer is late: the queue is shown")
+TestZebraServicesEntry.okfail("an answer is late: nothing is shown at first")
+TestZebraServicesEntry.okfail("an answer is late: the kernel had 9 s")
+TestZebraServicesEntry.okfail("an answer is late: it is shown")
+TestZebraServicesEntry.okfail("an answer is late: the same request is waited for")
+TestZebraServicesEntry.okfail("an answer is late: it counts")
+TestZebraServicesEntry.okfail("a request is lost: what the kernel has is read")
+TestZebraServicesEntry.okfail("a request is lost: nothing is announced")
+TestZebraServicesEntry.okfail("a request is lost: it is sent again")
+TestZebraServicesEntry.okfail("a request is lost: the answer counts")
+TestZebraServicesEntry.okfail("a message from before the request: the answer counts")
+TestZebraServicesEntry.okfail("a message beside the request: nothing is known")
+TestZebraServicesEntry.okfail("a message beside the request: it is asked again")
+TestZebraServicesEntry.okfail("no clear answer about the entry: not late after 4 s")
+TestZebraServicesEntry.okfail(
+    "no clear answer about the entry: late 11 s after the first request"
+)
+TestZebraServicesEntry.okfail(
+    "no clear answer about the entry: a clear one ends the wait"
+)
+TestZebraServicesEntry.okfail("the entry is to go while its put is late: that was said")
+TestZebraServicesEntry.okfail(
+    "the entry is to go while its put is late: the delete is not out"
+)
+TestZebraServicesEntry.okfail(
+    "the entry is to go while its put is late: the kernel had the delete for 9 s"
+)
+TestZebraServicesEntry.okfail(
+    "the entry is to go while its put is late: the delete is late too"
+)
+TestZebraServicesEntry.okfail("the entry is to go while its put is late: it has gone")
 TestZebraServicesEntry.okfail("a filter that drops some frames: the node was ready")
 TestZebraServicesEntry.okfail(
     "a filter that drops some frames: the node waits if it may drop"
