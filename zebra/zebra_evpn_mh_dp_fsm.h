@@ -250,6 +250,8 @@ struct zevpn_dp_evidence_dev {
 	bool old_bias_drop;
 	/* the same of a row that only a port has whose VLANs are closed */
 	bool old_closed;
+	/* this run put such a row before it had a good look: what is there then is its own */
+	bool closed_unseen;
 
 	/* write the mark's byte */
 	bool mark;
@@ -334,7 +336,10 @@ extern void zevpn_dp_evidence_step(struct zevpn_dp_evidence *evidence,
 extern const struct zevpn_dp_evidence_dev *
 zevpn_dp_evidence_find(const struct zevpn_dp_evidence *evidence, ifindex_t ifindex);
 
-/* The port has rows of an earlier zebra that only a closed port has. */
+/*
+ * The port has rows of an earlier zebra that only a closed port has. It is what the
+ * first look at the port showed, whenever that came: the start can be over.
+ */
 extern bool zevpn_dp_was_closed(const struct zevpn_dp_evidence *evidence, ifindex_t ifindex);
 
 /*

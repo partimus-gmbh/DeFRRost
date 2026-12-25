@@ -388,7 +388,7 @@ bool zevpn_dp_was_closed(const struct zevpn_dp_evidence *evidence, ifindex_t ifi
 {
 	const struct zevpn_dp_evidence_dev *dev = zevpn_dp_evidence_find(evidence, ifindex);
 
-	return !evidence->start_over && dev && dev->old_closed;
+	return dev && dev->old_closed;
 }
 
 static void evidence_look(struct zevpn_dp_evidence_dev *dev, const struct zebra_tc_look *look,
@@ -419,7 +419,7 @@ static void evidence_look(struct zevpn_dp_evidence_dev *dev, const struct zebra_
 	}
 	dev->old_drop = drop && (dev->old_drop || !dev->looked);
 	dev->old_bias_drop = bias_drop && (dev->old_bias_drop || !dev->looked);
-	dev->old_closed = closes && (dev->old_closed || !dev->looked);
+	dev->old_closed = closes && (dev->old_closed || (!dev->looked && !dev->closed_unseen));
 	dev->seen = true;
 	dev->looked = true;
 }
@@ -454,12 +454,18 @@ static void evidence_dev_step(struct zevpn_dp_evidence *evidence,
 	}
 	if (another) {
 		dev->seen = false;
+		dev->closed_unseen = false;
 		can_everything(dev);
 	}
 	dev->record = ended ? 0 : event->record;
 
-	if (event->kind == ZEVPN_DP_EVIDENCE_PUT)
-		can_row(dev, zebra_tc_row_of(&event->own->key, event->own->kind, false, &hook));
+	if (event->kind == ZEVPN_DP_EVIDENCE_PUT) {
+		struct zebra_tc_row_id id = zebra_tc_row_of(&event->own->key, event->own->kind,
+							    false, &hook);
+
+		can_row(dev, id);
+		dev->closed_unseen |= !dev->looked && row_closes(id.row);
+	}
 	if (good)
 		evidence_look(dev, event->look, event->bridge && event->record);
 	if (evidence->start_over && dev_left(dev))
