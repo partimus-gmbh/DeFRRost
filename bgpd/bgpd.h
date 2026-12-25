@@ -19,6 +19,7 @@
 #include "iana_afi.h"
 #include "asn.h"
 #include "bgpd/bgp_gr_table.h"
+#include "bgpd/bgp_ra.h"
 #include "bgpd/bgp_zebra_slot.h"
 
 PREDECL_LIST(zebra_announce);
@@ -1337,6 +1338,13 @@ struct bgp_interface {
 /* L3VPN multi domain switching */
 #define BGP_INTERFACE_MPLS_L3VPN_SWITCHING (1 << 1)
 	uint32_t flags;
+
+	/*
+	 * Router advertisements: what this connection to zebra was told, and
+	 * the need, which only the pass over the neighbors writes and reads
+	 */
+	enum bgp_ra_told ra_told;
+	bool ra_needed;
 };
 
 DECLARE_HOOK(bgp_inst_delete, (struct bgp *bgp), (bgp));

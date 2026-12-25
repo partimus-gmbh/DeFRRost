@@ -39,6 +39,7 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_ra_pass.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
@@ -661,6 +662,24 @@ static void labelled_case(void)
 	end();
 }
 
+static void mark_reached(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/* the events that are queued now have run */
+static void events_run(void)
+{
+	struct event event;
+	bool reached = false;
+
+	event_add_event(bm->master, mark_reached, &reached, 0, NULL);
+	while (!reached) {
+		assert(event_fetch(bm->master, &event));
+		event_call(&event);
+	}
+}
+
 static void late_neighbor_case(void)
 {
 	struct reply reply = { .address = PEER_V6, .via = { ON_X } };
@@ -670,13 +689,19 @@ static void late_neighbor_case(void)
 	neighbor_asks(PEER_V6, false);
 	answer(&reply);
 	device(to_x, false);
-	/* IPv4 routes over IPv6 next hops need advertisements on the device */
+	/*
+	 * IPv4 routes over IPv6 next hops need advertisements on the device.
+	 * zebra keeps the request while it is down, and sends once it is up.
+	 */
+	bgp_ra_interface_reported(to_x);
 	SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE);
 	neighbor_asks(PEER_V6, false);
-	check("nothing is advertised on a device that is down", advertisements == 0);
+	events_run();
+	check("its advertisements are asked for", advertisements == 1);
 	device(to_x, true);
+	events_run();
 	check("the neighbor is told once the device is back", told_reachable);
-	check("and its advertisements start", advertisements == 1);
+	check("and they are not asked for again", advertisements == 1);
 	end();
 }
 

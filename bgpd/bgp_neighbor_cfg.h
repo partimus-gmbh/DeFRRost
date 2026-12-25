@@ -482,9 +482,8 @@ extern enum bgp_cfg_result bgp_neighbor_remote_as_name_set(struct bgp *bgp, cons
  * AS that the classic helper could not parse is given as AS_UNSPECIFIED).
  * When it is not there, peer_create() with as and as_type and the
  * instance's defaults (peer_defaults_apply()), the flag
- * PEER_FLAG_IFPEER_V6ONLY when v6only, and bgp_zebra_initiate_radv() when
- * the interface exists. Then, when the flag differs from v6only, the flag
- * is set or removed, the reset cause written, and
+ * PEER_FLAG_IFPEER_V6ONLY when v6only. Then, when the flag differs from
+ * v6only, the flag is set or removed, the reset cause written, and
  * peer_notify_config_change() called and, when it answers false,
  * bgp_session_reset(). Extended next-hop is set as a default the neighbor
  * did not configure, unless it was configured. When group_name is given
@@ -530,9 +529,8 @@ extern bool bgp_config_inprocess(void);
 
 /* CLI: no neighbor <WORD|<A.B.C.D|X:X::X:X> [remote-as <ASNUM|internal|external|auto>]> */
 /*
- * The neighbor of that address, when there is one: when it has extended
- * next-hop (PEER_FLAG_CAPABILITY_ENHE), bgp_zebra_terminate_radv(), then
- * the removal with its doppelganger. Then, also when there was no neighbor
+ * The neighbor of that address, when there is one: the removal with its
+ * doppelganger. Then, also when there was no neighbor
  * (kept), the stop of the listening. A dynamic neighbor gives the text of
  * the dynamic rule and BGP_CFG_REFUSED, which the check asked before.
  */
@@ -543,8 +541,7 @@ extern enum bgp_cfg_result bgp_neighbor_address_unset(struct bgp *bgp, union soc
 /* Rule: a neighbor on an interface of that name is there. found: it is. */
 extern enum bgp_cfg_result bgp_neighbor_interface_unset_rule(bool found, struct bgp_cfg_out *out);
 /*
- * bgp_zebra_terminate_radv() when the neighbor has its interface, then the
- * removal with its doppelganger. Kept: no stop of the listening. A name
+ * The removal with its doppelganger. Kept: no stop of the listening. A name
  * without a neighbor gives the text of the rule and BGP_CFG_REFUSED, which
  * the check asked before.
  */
