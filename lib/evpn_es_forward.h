@@ -132,7 +132,7 @@ struct evpn_es_seen {
 	/* the two names of the way are among them */
 	bool to;
 	bool then;
-	/* the ones beside "to", and the last of these that was seen */
+	/* the ones that are neither, and the last of these that was seen */
 	unsigned int others;
 	const struct ipaddr *other;
 };

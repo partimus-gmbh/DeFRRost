@@ -169,8 +169,10 @@ void evpn_es_see(struct evpn_es_seen *seen, const struct evpn_es_way *way,
 		seen->to = true;
 		return;
 	}
-	if (ipaddr_is_same(&way->then, member))
+	if (ipaddr_is_same(&way->then, member)) {
 		seen->then = true;
+		return;
+	}
 	seen->others++;
 	seen->other = member;
 }
@@ -178,7 +180,7 @@ void evpn_es_see(struct evpn_es_seen *seen, const struct evpn_es_way *way,
 enum evpn_es_answer evpn_es_forward(enum evpn_es_mode mode, const struct evpn_es_seen *seen)
 {
 	if (mode == EVPN_ES_ALL_ACTIVE)
-		return seen->to || seen->others ? EVPN_ES_TO_ALL : EVPN_ES_TO_NONE;
+		return seen->to || seen->then || seen->others ? EVPN_ES_TO_ALL : EVPN_ES_TO_NONE;
 	if (seen->to)
 		return EVPN_ES_TO_FIRST;
 	if (seen->then)
