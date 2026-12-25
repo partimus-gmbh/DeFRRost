@@ -172,6 +172,11 @@ static void call_forget(void *arg, uint32_t request)
 	zevpn_req_forget(dev_rows.req_class, request);
 }
 
+static void call_withdraw(void *arg, uint32_t request)
+{
+	zevpn_req_withdraw(dev_rows.req_class, request);
+}
+
 static void take_turn(struct event *event)
 {
 	zfdb_table_turn(&dev_rows.table);
@@ -211,6 +216,7 @@ static const struct zfdb_dev_calls calls = {
 	.wish = call_wish,
 	.send = call_send,
 	.forget = call_forget,
+	.withdraw = call_withdraw,
 	.wake = zfdb_rows_look,
 	.wake_at = call_wake_at,
 	.refused = call_refused,

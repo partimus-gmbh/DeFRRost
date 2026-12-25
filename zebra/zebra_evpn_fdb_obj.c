@@ -144,7 +144,7 @@ struct zfdb_do zfdb_step(struct zfdb_obj *obj, const struct zfdb_event *ev)
 		break;
 
 	case ZFDB_EV_DEVICE_ENDED:
-		todo.forget = obj_forget(obj);
+		todo.withdraw = obj_forget(obj);
 		obj->state = ZFDB_NONE;
 		break;
 
@@ -232,6 +232,8 @@ bool zfdb_table_step(struct zfdb_table *table, struct zfdb_entry *entry, struct 
 	table->kind->step(entry, ev, todo);
 	if (todo->forget)
 		table->calls->forget(table->arg, todo->forget);
+	if (todo->withdraw)
+		table->calls->withdraw(table->arg, todo->withdraw);
 
 	state = entry->obj->state;
 	if (state == ZFDB_NONE) {

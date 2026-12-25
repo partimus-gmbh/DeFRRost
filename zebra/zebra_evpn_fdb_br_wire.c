@@ -395,6 +395,11 @@ static void call_forget(void *arg, uint32_t request)
 	zevpn_req_forget(br_rows.req_class, request);
 }
 
+static void call_withdraw(void *arg, uint32_t request)
+{
+	zevpn_req_withdraw(br_rows.req_class, request);
+}
+
 void zfdb_br_round(bool begins)
 {
 	br_rows.round = begins ? ++br_rows.rounds : 0;
@@ -453,6 +458,7 @@ static const struct zfdb_br_calls calls = {
 	.device_lives = call_device_lives,
 	.holds = call_holds,
 	.forget = call_forget,
+	.withdraw = call_withdraw,
 	.wake = zfdb_rows_look,
 	.wake_at = call_wake_at,
 	.wish = call_wish,

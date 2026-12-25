@@ -120,6 +120,7 @@ static const struct zneigh_calls calls = {
 	.now = call_now,
 	.device_lives = call_lives,
 	.forget = call_forget,
+	.withdraw = call_forget,
 	.wake = call_wake,
 	.wake_at = call_wake_at,
 	.facts = call_facts,

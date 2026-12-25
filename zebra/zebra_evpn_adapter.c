@@ -874,7 +874,7 @@ struct req_id {
 	uint8_t cls;
 	uint32_t id;
 	enum zevpn_req_slot slot;
-	/* NULL but for one that somebody asks for where it is */
+	/* of a request for a row: where it is, and that it is taken back */
 	struct zreq_track *track;
 };
 
@@ -1008,6 +1008,16 @@ uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex
 	return ans.id;
 }
 
+/* A row's device is named by its index, which the next device can have */
+static void req_row_send(uint8_t cls, uint32_t id, struct zebra_dplane_ctx *ctx)
+{
+	struct req_id *held = req_id_find(cls, id);
+
+	held->track = zreq_track_new();
+	dplane_ctx_set_track(ctx, held->track);
+	dplane_tagged_enqueue(&ctx);
+}
+
 uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_key *key,
 			   const struct zfdb_dev_wish *wish, bool ours)
 {
@@ -1018,7 +1028,7 @@ uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_key *key,
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_fdb_dev_ctx(key, wish, ours, cls, ans.id);
-	dplane_tagged_enqueue(&ctx);
+	req_row_send(cls, ans.id, ctx);
 	return ans.id;
 }
 
@@ -1033,14 +1043,7 @@ uint32_t zevpn_req_fdb_br(uint8_t cls, const struct zfdb_key *key,
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_fdb_br_ctx(key, op, say, n_say, cls, ans.id);
-	/* a gateway waits for these */
-	if (op->gateway == ZFDB_GW_ASK_ON || op->gateway == ZFDB_GW_ASK_OFF) {
-		struct req_id *held = req_id_find(cls, ans.id);
-
-		held->track = zreq_track_new();
-		dplane_ctx_set_track(ctx, held->track);
-	}
-	dplane_tagged_enqueue(&ctx);
+	req_row_send(cls, ans.id, ctx);
 	return ans.id;
 }
 
@@ -1060,13 +1063,22 @@ uint32_t zevpn_req_neigh(uint8_t cls, const struct zfdb_key *key, const struct z
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_neigh_set_ctx(key, wish, cls, ans.id);
-	dplane_tagged_enqueue(&ctx);
+	req_row_send(cls, ans.id, ctx);
 	return ans.id;
 }
 
 void zevpn_req_forget(uint8_t cls, uint32_t id)
 {
 	req_step(ZEVPN_REQ_FORGET, cls, id);
+}
+
+void zevpn_req_withdraw(uint8_t cls, uint32_t id)
+{
+	struct req_id *held = req_id_find(cls, id);
+
+	if (held)
+		zreq_track_withdraw(&held->track);
+	zevpn_req_forget(cls, id);
 }
 
 bool zevpn_req_route(struct zebra_dplane_ctx *ctx)
