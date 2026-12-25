@@ -203,6 +203,9 @@ static void sigint(void)
 
 	rib_update_finish();
 
+	/* EVPN of all tenants at once, while their VRFs, devices and segments are there */
+	zebra_evpn_stop();
+
 	/*
 	 * Besides other clean-ups zebra's vrf_disable() also enqueues installed
 	 * routes for removal from the kernel, unless ZEBRA_VRF_RETAIN is set.

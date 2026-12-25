@@ -132,8 +132,18 @@ extern void zebra_evpn_dad_applied_check(void);
  */
 extern bool zebra_evpn_l3vni_admitted(vni_t vni);
 
-/* A VRF became active or inactive: the EVPN VRF and the L3 instances follow. */
+/*
+ * A VRF became active or inactive: the EVPN VRF and the L3 instances follow. While
+ * zebra ends it is zebra_evpn_stop().
+ */
 extern void zebra_evpn_vrf_state_changed(void);
+
+/*
+ * zebra ends: EVPN goes off with everything in it, planned once for all tenants.
+ * In front of the first VRF's end, while every VRF, device and segment is there.
+ * Nothing happens at a second call.
+ */
+extern void zebra_evpn_stop(void);
 
 /*
  * The declared settings of a new zevpn: flooding, subnet advertisement.

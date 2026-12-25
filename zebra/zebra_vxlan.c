@@ -5109,8 +5109,8 @@ static void zevpn_subnets_end_undue(void)
 }
 
 /*
- * The pass at zebra's start, after a change of what is declared or of a VRF, and
- * for a request for everything:
+ * The pass at zebra's start and at its end, after a change of what is declared or
+ * of a VRF, and for a request for everything:
  * the EVPN VRF, the L3 instances and the L2 instances as the declaration
  * and the VRFs of now ask for them. The EVPN VRF that is selected goes off
  * with all it holds where it is not the one asked for, and the one asked
@@ -5294,6 +5294,18 @@ void zebra_evpn_services_declare(struct zebra_evpn_decl *decl)
 	zevpn_domain_settle();
 }
 
+void zebra_evpn_stop(void)
+{
+	static bool stopped;
+
+	assert(zebra_router_in_shutdown());
+	if (!zevpn_started || stopped)
+		return;
+	stopped = true;
+	zebra_evpn_model_change(false);
+	zevpn_full_next();
+}
+
 void zebra_evpn_vrf_state_changed(void)
 {
 	struct zebra_vrf *held = zebra_vrf_get_evpn(), *asked = zevpn_underlay_zvrf();
@@ -5301,6 +5313,10 @@ void zebra_evpn_vrf_state_changed(void)
 
 	if (!zevpn_started)
 		return;
+	if (zebra_router_in_shutdown()) {
+		zebra_evpn_stop();
+		return;
+	}
 	/* whichever VRF it is: the kernel may have renamed another one before */
 	if (held != asked) {
 		zebra_evpn_model_change(false);
