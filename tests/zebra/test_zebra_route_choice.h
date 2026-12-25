@@ -24,6 +24,8 @@ extern __typeof__(zebra_dplane_init) __wrap_zebra_dplane_init;
 extern __typeof__(zebra_route_map_check) __wrap_zebra_route_map_check;
 extern __typeof__(nexthop_active_update) __real_nexthop_active_update;
 extern __typeof__(nexthop_active_update) __wrap_nexthop_active_update;
+extern __typeof__(zebra_nhg_way_may_be_back) __real_zebra_nhg_way_may_be_back;
+extern __typeof__(zebra_nhg_way_may_be_back) __wrap_zebra_nhg_way_may_be_back;
 extern __typeof__(dplane_nexthop_add) __wrap_dplane_nexthop_add;
 extern __typeof__(dplane_nexthop_delete) __wrap_dplane_nexthop_delete;
 extern __typeof__(dplane_intf_speed_get) __wrap_dplane_intf_speed_get;

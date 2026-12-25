@@ -6,6 +6,8 @@
  *
  * - A next hop that a route map denies stays denied when its device or an
  *   address of that comes back.
+ * - A device that is new and up already, or moves to another VRF while it is up,
+ *   brings back what waits for it as one does whose link comes up.
  * - An answer has a prefix looked at only when that changes something, for
  *   every pair of entries.
  * - The kernel's own route is there when the kernel has it, also where the last
@@ -97,6 +99,12 @@ static afi_t afi;
 static struct prefix subject;
 #define V6 (afi == AFI_IP6)
 
+/* a second VRF, its device has the same number, as its table has */
+#define RED 100
+/* where the route of the subject is */
+static vrf_id_t subject_vrf = VRF_DEFAULT;
+#define SUBJECT_TABLE (subject_vrf == VRF_DEFAULT ? RT_TABLE_MAIN : RED)
+
 /* what the route map of the protocol denies */
 static devices_t denied;
 
@@ -149,6 +157,15 @@ void __wrap_zebra_dplane_init(int (*results_fp)(struct dplane_ctx_list_head *))
 
 /* how often zebra looked for the next hops of the daemon's route */
 static unsigned int decisions;
+/* how often a walk came to it while it waited for a next hop */
+static unsigned int walks;
+
+bool __wrap_zebra_nhg_way_may_be_back(struct nhg_walk *walk, const struct nhg_hash_entry *nhe,
+				      uint64_t since)
+{
+	walks++;
+	return __real_zebra_nhg_way_may_be_back(walk, nhe, since);
+}
 
 int __wrap_nexthop_active_update(struct route_node *rn, struct route_entry *re,
 				 struct route_entry *old_re)
@@ -210,7 +227,7 @@ static devices_t up_of(devices_t by)
 	enum device device;
 
 	for (device = 0; device < DEVICES; device++)
-		if (!if_is_operative(devices[device]))
+		if (!devices[device] || !if_is_operative(devices[device]))
 			UNSET_FLAG(by, DEVICE_BIT(device));
 	return by;
 }
@@ -421,10 +438,10 @@ static struct nexthop *gateway_on(enum device device)
 	assert(str2ipaddr(addresses[V6][device], &addr) == 0);
 	if (V6) {
 		addr.ipaddr_v6.s6_addr[15]++;
-		nexthop = nexthop_from_ipv6(&addr.ipaddr_v6, VRF_DEFAULT);
+		nexthop = nexthop_from_ipv6(&addr.ipaddr_v6, subject_vrf);
 	} else {
 		addr.ipaddr_v4.s_addr = htonl(ntohl(addr.ipaddr_v4.s_addr) + 1);
-		nexthop = nexthop_from_ipv4(&addr.ipaddr_v4, NULL, VRF_DEFAULT);
+		nexthop = nexthop_from_ipv4(&addr.ipaddr_v4, NULL, subject_vrf);
 	}
 	if (!gateways_alone) {
 		nexthop->type = V6 ? NEXTHOP_TYPE_IPV6_IFINDEX : NEXTHOP_TYPE_IPV4_IFINDEX;
@@ -444,7 +461,7 @@ static void gateways_on(struct nexthop_group *nhg, devices_t by)
 
 static struct route_node *node(void)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(subject_vrf);
 	struct route_node *rn;
 
 	rn = srcdest_rnode_lookup(zvrf->table[afi][SAFI_UNICAST], &subject, NULL);
@@ -468,7 +485,7 @@ static void daemon_sends(devices_t by, uint32_t group)
 	struct nexthop_group nhg = {};
 	struct route_entry *re;
 
-	re = zebra_rib_route_entry_new(VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 0, group, RT_TABLE_MAIN, 0,
+	re = zebra_rib_route_entry_new(subject_vrf, ZEBRA_ROUTE_BGP, 0, 0, group, SUBJECT_TABLE, 0,
 				       0, 20, 0);
 	gateways_on(&nhg, by);
 	rib_add_multipath(afi, SAFI_UNICAST, &subject, NULL, re, &nhg, false, false);
@@ -490,8 +507,8 @@ static void route_goes(int type)
 
 	/* one that zebra keeps wrongly can stand beside the one given again */
 	for (times = 0; entry() && times < 10; times++) {
-		rib_delete(afi, SAFI_UNICAST, VRF_DEFAULT, type, 0, 0, &subject, NULL, NULL, 0,
-			   RT_TABLE_MAIN, 0, 0, type == ZEBRA_ROUTE_KERNEL);
+		rib_delete(afi, SAFI_UNICAST, subject_vrf, type, 0, 0, &subject, NULL, NULL, 0,
+			   SUBJECT_TABLE, 0, 0, type == ZEBRA_ROUTE_KERNEL);
 		assert(rest());
 	}
 	assert(!entry());
@@ -779,6 +796,218 @@ static bool own_subnet_goes(enum own_gateway where)
 }
 
 /* It sends the route again after the map changed, zebra has not looked at the old one since. */
+/* The kernel says something of a device. */
+static void kernel_says(enum dplane_op_e op, const char *name, ifindex_t ifindex,
+			enum zebra_iftype type, vrf_id_t vrf_id, uint64_t flags)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	uint8_t mac[ETH_ALEN] = { 0x02, 0, 0, 0, ifindex >> 8, ifindex };
+
+	dplane_ctx_set_op(ctx, op);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, name);
+	dplane_ctx_set_ifindex(ctx, ifindex);
+	dplane_ctx_set_ifp_vrf_id(ctx, vrf_id);
+	if (type == ZEBRA_IF_VRF)
+		dplane_ctx_set_ifp_table_id(ctx, vrf_id);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_hw_addr(ctx, ETH_ALEN, mac);
+	dplane_ctx_set_ifp_flags(ctx, flags);
+	dplane_ctx_set_ifp_zif_type(ctx, type);
+	dplane_ctx_set_ifp_zif_slave_type(ctx, vrf_id != VRF_DEFAULT && type != ZEBRA_IF_VRF
+						       ? ZEBRA_IF_SLAVE_VRF
+						       : ZEBRA_IF_SLAVE_NONE);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+static const char *const device_names[DEVICES] = { "a", "b" };
+
+static void device_says(enum device device, vrf_id_t vrf_id, bool up)
+{
+	if (up)
+		UNSET_FLAG(kernel.route.dead, DEVICE_BIT(device));
+	else
+		kernel_loses(device);
+	kernel_says(DPLANE_OP_INTF_INSTALL, device_names[device], IFINDEX(device), ZEBRA_IF_DUMMY,
+		    vrf_id, up ? DEVICE_UP : 0);
+	devices[device] = if_lookup_by_index(IFINDEX(device), vrf_id);
+	assert(devices[device]);
+}
+
+static void device_goes(enum device device)
+{
+	kernel_loses(device);
+	kernel_says(DPLANE_OP_INTF_DELETE, device_names[device], IFINDEX(device), ZEBRA_IF_DUMMY,
+		    VRF_DEFAULT, 0);
+	devices[device] = NULL;
+}
+
+/* A daemon sends the route once, over B and by a gateway that is on link there. */
+static void daemon_sends_on_link(void)
+{
+	struct nexthop_group nhg = {};
+	struct nexthop *nexthop = gateway_on(B);
+	struct route_entry *re;
+
+	SET_FLAG(nexthop->flags, NEXTHOP_FLAG_ONLINK);
+	nexthop_group_add_sorted(&nhg, nexthop);
+	re = zebra_rib_route_entry_new(subject_vrf, ZEBRA_ROUTE_BGP, 0, 0, 0, SUBJECT_TABLE, 0, 0,
+				       20, 0);
+	rib_add_multipath(afi, SAFI_UNICAST, &subject, NULL, re, &nhg, false, false);
+	nexthops_free(nhg.nexthop);
+	assert(rest());
+}
+
+/* How a new device comes, and what happens then */
+enum arrives { UP_ALONE, UP_THEN_A_LINK, UP_THEN_ADDRESS, DOWN_THEN_UP, ARRIVES };
+static const char *const arrives_names[ARRIVES] = {
+	"up already",
+	"up already, then another link flaps",
+	"up already, then it gets an address",
+	"down, then its link comes",
+};
+
+static void device_arrives(enum arrives how)
+{
+	device_says(B, VRF_DEFAULT, how != DOWN_THEN_UP);
+	assert(rest());
+	switch (how) {
+	case UP_THEN_A_LINK:
+		link_changes(A, false);
+		assert(rest());
+		link_changes(A, true);
+		break;
+	case UP_THEN_ADDRESS:
+		address(B, addresses[V6][B], true);
+		break;
+	case DOWN_THEN_UP:
+		device_says(B, VRF_DEFAULT, true);
+		break;
+	case UP_ALONE:
+	case ARRIVES:
+		break;
+	}
+	assert(rest());
+}
+
+/* the addresses of B in both families, a case begins without them and ends with them */
+static void device_addressed(bool comes)
+{
+	afi_t family = afi;
+
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++)
+		address(B, addresses[V6][B], comes);
+	afi = family;
+	assert(rest());
+}
+
+/*
+ * The device is gone and another one has its index and its name. configured:
+ * zebra keeps the interface for its configuration, and the route was there in
+ * front of that. Otherwise it is sent while there is no device.
+ */
+static bool device_is_new(enum arrives how, bool configured)
+{
+	bool good;
+
+	device_addressed(false);
+	devices[B]->configured = configured;
+	if (configured) {
+		daemon_sends_on_link();
+		assert(goes_by(DEVICE_BIT(B)));
+	}
+	device_goes(B);
+	assert(rest());
+	if (!configured)
+		daemon_sends_on_link();
+	assert(goes_by(0));
+	device_arrives(how);
+	good = goes_by(DEVICE_BIT(B));
+
+	route_goes(ZEBRA_ROUTE_BGP);
+	devices[B]->configured = false;
+	if (how == UP_THEN_ADDRESS)
+		address(B, addresses[V6][B], false);
+	device_addressed(true);
+	return good;
+}
+
+/*
+ * The device comes up in the default VRF and moves to that of the route then:
+ * its link brings back the next hops of its own VRF only. kernels: the device
+ * goes down and comes up in the new VRF, as the kernel does with it, else it is
+ * up all the time.
+ */
+static bool device_moves(bool by_group, bool kernels)
+{
+	bool good;
+
+	device_addressed(false);
+	subject_vrf = RED;
+	if (by_group) {
+		daemon_has_group(DEVICE_BIT(B));
+		daemon_sends(DEVICE_BIT(B), GROUP_ID);
+	} else
+		daemon_sends_on_link();
+	assert(rest() && goes_by(DEVICE_BIT(B)));
+	device_says(B, VRF_DEFAULT, false);
+	assert(rest() && goes_by(0));
+	device_says(B, VRF_DEFAULT, true);
+	assert(rest());
+	device_says(B, RED, true);
+	if (kernels) {
+		device_says(B, RED, false);
+		device_says(B, RED, true);
+	}
+	good = rest() && goes_by(DEVICE_BIT(B));
+
+	route_goes(ZEBRA_ROUTE_BGP);
+	if (by_group)
+		zebra_nhg_proto_del(GROUP_ID, ZEBRA_ROUTE_BGP);
+	subject_vrf = VRF_DEFAULT;
+	device_says(B, VRF_DEFAULT, true);
+	device_addressed(true);
+	return good;
+}
+
+/*
+ * Many devices are new and up, as when zebra reads what is there: the routes
+ * are walked for all of them at once, and none is decided that waits for
+ * another device.
+ */
+#define MANY 4000
+static bool many_devices_are_new(void)
+{
+	unsigned int i;
+	char name[16];
+	bool good;
+
+	device_addressed(false);
+	device_goes(B);
+	assert(rest());
+	daemon_sends_on_link();
+	decisions = walks = 0;
+	for (i = 0; i < MANY; i++) {
+		snprintfrr(name, sizeof(name), "many%u", i);
+		kernel_says(DPLANE_OP_INTF_INSTALL, name, 1000 + i, ZEBRA_IF_DUMMY, VRF_DEFAULT,
+			    DEVICE_UP);
+	}
+	assert(rest());
+	good = walks == 1 && !decisions;
+	if (!good)
+		printf("  %u walks, decided %u times\n", walks, decisions);
+	for (i = 0; i < MANY; i++) {
+		snprintfrr(name, sizeof(name), "many%u", i);
+		kernel_says(DPLANE_OP_INTF_DELETE, name, 1000 + i, ZEBRA_IF_DUMMY, VRF_DEFAULT, 0);
+	}
+	assert(rest());
+	route_goes(ZEBRA_ROUTE_BGP);
+	device_says(B, VRF_DEFAULT, true);
+	device_addressed(true);
+	return good;
+}
+
 static bool sent_again_when_denied(void)
 {
 	bool good;
@@ -1425,6 +1654,7 @@ static void says(const char *mode, const char *what, bool good)
 static void every_case(const char *mode)
 {
 	enum own_gateway where;
+	enum arrives arrives;
 	enum comes comes;
 	char what[128];
 
@@ -1460,6 +1690,16 @@ static void every_case(const char *mode)
 			   own_gateways[where]);
 		says(mode, what, own_subnet_goes(where));
 	}
+	for (arrives = 0; arrives < ARRIVES; arrives++) {
+		snprintfrr(what, sizeof(what), "its device is new, %s", arrives_names[arrives]);
+		says(mode, what, device_is_new(arrives, false));
+		snprintfrr(what, sizeof(what), "its device is new and configured, %s",
+			   arrives_names[arrives]);
+		says(mode, what, device_is_new(arrives, true));
+	}
+	says(mode, "its device moves to its VRF, up all the time", device_moves(false, false));
+	says(mode, "its device moves to its VRF, down and up", device_moves(false, true));
+	says(mode, "many devices are new, one walk", many_devices_are_new());
 	says(mode, "lost in the kernel, then a better one", lost_and_replaced(0));
 	says(mode, "lost in the kernel, then one for the FIB and a better one",
 	     lost_and_replaced(1));
@@ -1472,6 +1712,10 @@ static void every_case(const char *mode)
 	/* a daemon's group is an object */
 	if (!kernel.objects)
 		return;
+	says(mode, "the device of its group moves to its VRF, up all the time",
+	     device_moves(true, false));
+	says(mode, "the device of its group moves to its VRF, down and up",
+	     device_moves(true, true));
 	says(mode, "objects of another program, the link flaps", objects_of_others());
 	says(mode, "a group replaced before the answer", group_replaced_before_the_answer());
 	says(mode, "a group replaced after a refusal", group_replaced_after_a_refusal());
@@ -1504,7 +1748,6 @@ static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES
 
 static void setup(void)
 {
-	static const char *const names[DEVICES] = { "a", "b" };
 	struct zebra_vrf *zvrf;
 	enum device device;
 	struct vrf *def;
@@ -1544,11 +1787,8 @@ static void setup(void)
 	dplane_set_in_queue_limit(UINT32_MAX, true);
 	zrouter.ribq->spec.hold = 0;
 
-	for (device = 0; device < DEVICES; device++) {
-		devices[device] = if_get_by_name(names[device], VRF_DEFAULT, VRF_DEFAULT_NAME);
-		if_set_index(devices[device], IFINDEX(device));
-		SET_FLAG(devices[device]->status, ZEBRA_INTERFACE_ACTIVE);
-	}
+	for (device = 0; device < DEVICES; device++)
+		device_says(device, VRF_DEFAULT, false);
 }
 
 static const struct mode {
@@ -1559,6 +1799,7 @@ static const struct mode {
 	{ "IPv4, objects", AFI_IP, true },
 	{ "IPv6, objects", AFI_IP6, true },
 	{ "IPv4, next hops in the routes", AFI_IP, false },
+	{ "IPv6, next hops in the routes", AFI_IP6, false },
 };
 
 static void look_at(const struct mode *mode)
@@ -1577,6 +1818,8 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	setup();
 	start_devices();
+	kernel_says(DPLANE_OP_INTF_INSTALL, "red", RED, ZEBRA_IF_VRF, RED, DEVICE_UP);
+	assert(rest());
 
 	for (mode = 0; mode < array_size(modes); mode++) {
 		look_at(&modes[mode]);
