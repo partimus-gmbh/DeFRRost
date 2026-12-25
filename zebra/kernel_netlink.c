@@ -2004,6 +2004,13 @@ void kernel_update_multi(struct dplane_ctx_list_head *ctx_list)
 			continue;
 		}
 
+		/* in its place, so what is behind it stays in order */
+		if (dplane_ctx_is_withdrawn(ctx)) {
+			dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
+			dplane_ctx_enqueue_tail(&(batch.ctx_list), ctx);
+			continue;
+		}
+
 		/*
 		 * Assume all messages will succeed and then mark only the ones
 		 * that failed.

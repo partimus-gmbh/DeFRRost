@@ -20,6 +20,8 @@ struct zreq_track {
 	_Atomic uint32_t refs;
 	/* enum zreq_place, only goes forward. The context alone writes it */
 	_Atomic uint32_t place;
+	/* the requester alone writes it, as the last thing it does */
+	_Atomic bool withdrawn;
 	/* monotonic ms, written once, in front of the place */
 	int64_t sent;
 };
@@ -78,6 +80,19 @@ void zreq_track_leave(struct zreq_track **track)
 {
 	if (*track)
 		track_unref(track);
+}
+
+void zreq_track_withdraw(struct zreq_track **track)
+{
+	if (!*track)
+		return;
+	atomic_store_explicit(&(*track)->withdrawn, true, memory_order_release);
+	track_unref(track);
+}
+
+bool zreq_track_withdrawn(const struct zreq_track *track)
+{
+	return track && atomic_load_explicit(&track->withdrawn, memory_order_acquire);
 }
 
 struct zreq_look zreq_track_look(const struct zreq_track *track)

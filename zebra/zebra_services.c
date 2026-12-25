@@ -3055,6 +3055,16 @@ static void zsvc_kobj_free(uint idx)
 	darr_remove(zsvc_kobjs, idx);
 }
 
+/*
+ * The object's device has gone, and all that the kernel had on it. A request
+ * that is queued names the device by its number, which the next one can have.
+ */
+static void zsvc_kobj_device_gone(uint idx)
+{
+	zreq_track_withdraw(&zsvc_kobjs[idx]->track);
+	zsvc_kobj_free(idx);
+}
+
 /* The outstanding operation of kind with identity req, NULL if none. */
 static struct zsvc_kobj *zsvc_kobj_of_req(enum zsvc_kind kind, uint32_t req)
 {
@@ -4732,7 +4742,11 @@ static void zsvc_kobj_sweep(void)
 		bool asked = o->asked;
 
 		o->asked = false;
-		if (!ifp || (!asked && !zsvc_kobj_release(o, ifp))) {
+		if (!ifp) {
+			zsvc_kobj_device_gone(i);
+			continue;
+		}
+		if (!asked && !zsvc_kobj_release(o, ifp)) {
 			zsvc_kobj_free(i);
 			continue;
 		}
@@ -4985,7 +4999,7 @@ void zebra_services_if_gone(struct interface *ifp)
 		}
 	for (uint k = 0; k < darr_len(zsvc_kobjs);)
 		if (zsvc_kobjs[k]->ifindex == ifindex)
-			zsvc_kobj_free(k);
+			zsvc_kobj_device_gone(k);
 		else
 			k++;
 	for (uint k = 0; k < darr_len(zsvc_dev_wishes);)
