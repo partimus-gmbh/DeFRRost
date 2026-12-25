@@ -474,9 +474,32 @@ void bgp_peers_nexthop_refresh(struct bgp *bgp)
 	}
 }
 
+/*
+ * The addresses of this node on one prefix of the connected table. The object
+ * holds one lock of its destination from bgp_connected_ref_new() to
+ * bgp_connected_ref_free(), however many addresses it counts, and nothing else
+ * keeps a lock there: a prefix is in the table as long as it has an object.
+ */
 struct bgp_connected_ref {
 	unsigned int refcnt;
 };
+
+/* The object of dest, which has none. It takes over the caller's lock. */
+static struct bgp_connected_ref *bgp_connected_ref_new(struct bgp_dest *dest)
+{
+	struct bgp_connected_ref *bc = XCALLOC(MTYPE_BGP_CONN, sizeof(*bc));
+
+	bgp_dest_set_bgp_connected_ref_info(dest, bc);
+	return bc;
+}
+
+/* The object goes with its lock. The caller has a lock of dest of its own. */
+static void bgp_connected_ref_free(struct bgp_dest *dest, struct bgp_connected_ref *bc)
+{
+	XFREE(MTYPE_BGP_CONN, bc);
+	bgp_dest_set_bgp_connected_ref_info(dest, NULL);
+	bgp_dest_unlock_node(dest);
+}
 
 /*
  * The addresses of ifc's interface changed: its neighbors that are not up
@@ -527,12 +550,10 @@ void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 	dest = bgp_node_get(bgp->connected_table[family2afi(p.family)], &p);
 	bc = bgp_dest_get_bgp_connected_ref_info(dest);
 	if (bc)
-		bc->refcnt++;
-	else {
-		bc = XCALLOC(MTYPE_BGP_CONN, sizeof(struct bgp_connected_ref));
-		bc->refcnt = 1;
-		bgp_dest_set_bgp_connected_ref_info(dest, bc);
-	}
+		bgp_dest_unlock_node(dest);
+	else
+		bc = bgp_connected_ref_new(dest);
+	bc->refcnt++;
 
 	/* If it's a BGP unnumbered get her flowing if necessary. */
 	bgp_connected_peers_start(bgp, ifc);
@@ -559,13 +580,10 @@ void bgp_connected_delete(struct bgp *bgp, struct connected *ifc)
 
 	bc = bgp_dest_get_bgp_connected_ref_info(dest);
 	bc->refcnt--;
-	if (bc->refcnt == 0) {
-		XFREE(MTYPE_BGP_CONN, bc);
-		bgp_dest_set_bgp_connected_ref_info(dest, NULL);
-	}
+	if (bc->refcnt == 0)
+		bgp_connected_ref_free(dest, bc);
 
-	dest = bgp_dest_unlock_node(dest);
-	assert(dest);
+	/* the lock of the lookup */
 	bgp_dest_unlock_node(dest);
 }
 
@@ -585,18 +603,19 @@ void bgp_connected_drop(struct bgp *bgp)
 		for (dest = bgp_table_top(bgp->connected_table[afi]); dest;
 		     dest = bgp_route_next(dest)) {
 			bc = bgp_dest_get_bgp_connected_ref_info(dest);
-			if (!bc)
-				continue;
-			XFREE(MTYPE_BGP_CONN, bc);
-			bgp_dest_set_bgp_connected_ref_info(dest, NULL);
-			/* the lock of bgp_connected_add(), the walk has its own */
-			bgp_dest_unlock_node(dest);
+			/* the walk has a lock of its own */
+			if (bc)
+				bgp_connected_ref_free(dest, bc);
 		}
 	}
 
 	hash_clean(bgp->address_hash, bgp_address_hash_free);
 }
 
+/*
+ * The table ends, and its nodes go with it whatever locks they have: the
+ * object is freed, its lock is not given back.
+ */
 static void bgp_connected_cleanup(struct route_table *table,
 				  struct route_node *rn)
 {
