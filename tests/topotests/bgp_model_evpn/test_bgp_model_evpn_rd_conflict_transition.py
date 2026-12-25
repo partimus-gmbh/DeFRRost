@@ -11,7 +11,7 @@ RD it had, its EAD per EVI route included, and it keeps what it imported
 and goes on importing, seen at the peer r2 and in r1's zebra.
 
 r1 has the tenant RED with bd100 (VNI 100, br100 in VRF RED) and
-hostbond1 in br100, the Ethernet segment es-id 1: r1 sends an EAD per EVI
+hostbond1 in br100, an Ethernet segment: r1 sends an EAD per EVI
 route of the segment for VNI 100 under bd100's RD 10.0.0.1:100. r2 is a
 VTEP of VNI 100 whose bridge holds static entries of two hosts
 (dummy devices in br100): r2's RT-2 routes, which r1 imports into its
@@ -36,7 +36,8 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import config, edits_ok
+from lib.evpn_segment import no_segment_ok
+from lib.mgmt_edit import edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -52,7 +53,7 @@ MODULE = "frr-services:services"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 VNI = 100
 BD_RD = "10.0.0.1:100"
-# the segment of r1's hostbond1: type 3, es-sys-mac and es-id of r1's frr.conf
+# the segment of r1's hostbond1, as its frr.conf has it
 ESI = "03:44:38:39:ff:ff:01:00:00:01"
 EAD_EVI_TAG = "[1]:[0]:"
 EAD_ES_TAG = "[1]:[4294967295]:"
@@ -414,7 +415,7 @@ def test_segment_removed(tgen):
     """The segment is removed: bd100 keeps its number, r2 has its RT-3 under
     it and no EAD route of r1; both MACs stay."""
     r1 = tgen.gears["r1"]
-    config(r1, "configure terminal\ninterface hostbond1\nno evpn mh es-id 1\n")
+    no_segment_ok(r1, "hostbond1")
     for what, get in (("EAD-EVI", ead_evi_rds), ("EAD per ES", ead_es_rds)):
         expect(
             rds_are("%s of r1" % what, lambda get=get: get(tgen), []),

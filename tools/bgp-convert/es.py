@@ -19,7 +19,10 @@ and the nodes of a segment can be converted one after the other.
 The three lines leave the interface blocks, every other line stays. Each
 line that does not come back in an entry has a note that says why. A line
 is refused that zebra refused too, and entries of the section that
-contradict the lines: no release had both.
+contradict the lines: no release had both. A segment zebra had and no
+entry can hold refuses the file as well: without it the node would come
+back with one segment less. Only who asks for it gets the rest of the file
+converted, with a note on each line of such a segment.
 """
 
 import re
@@ -55,6 +58,10 @@ WHY_NO_ID = "it has no es-id"
 WHY_IFNAME = "no device can have the interface's name"
 WHY_ASCII = "an entry names a device in ASCII only, rename the bond"
 WHY_ONES = "this ESI is reserved, take another one on all nodes of the segment"
+INVALID = (
+    "no entry can hold the segment of interface %s: %s, or convert the file"
+    " without the segment with --skip-invalid-segments"
+)
 
 
 class _Port:
@@ -88,13 +95,14 @@ class _Port:
 class Lines:
     """The lines of segments in the classic text of a file. taken: their
     line numbers. notes: [(line number, note)]. refusals: [(line number,
-    line, reason)]."""
+    line, reason)]. skipped: the number of segments left out."""
 
     def __init__(self):
         self.ports = {}
         self.taken = {}
         self.notes = []
         self.refusals = []
+        self.skipped = 0
 
     def _drop(self, port, setting, by):
         "The line of setting, if there is one, has no effect any more."
@@ -189,23 +197,30 @@ def _entry_name(ifname, taken):
     return name
 
 
-def _why_no_entry(port, esi):
-    "The note on a port that makes no entry, or None."
+def _is_device(name):
+    "Whether a device can have the name, in whatever characters."
+    if IFNAME.fullmatch(name):
+        return True
+    ascii_only = all("!" <= c <= "~" for c in name)
+    size = len(name.encode("utf-8", "surrogateescape"))
+    return not (ascii_only or size > 15 or re.search(r"[/:]", name))
+
+
+def _why_invalid(port, esi):
+    """(why no entry can hold the segment of a port, the line to change),
+    or None."""
     if not IFNAME.fullmatch(port.name):
-        ascii_only = all("!" <= c <= "~" for c in port.name)
-        size = len(port.name.encode("utf-8", "surrogateescape"))
-        if ascii_only or size > 15 or re.search(r"[/:]", port.name):
-            return NO_SEGMENT % WHY_IFNAME
-        return HAD_SEGMENT % WHY_ASCII
+        return WHY_ASCII, port.lines()[0]
     if esi == ONES:
-        return HAD_SEGMENT % WHY_ONES
+        return WHY_ONES, port.set["esi"][1]
     return None
 
 
-def join(res, section):
+def join(res, section, skip_invalid=False):
     """The entries of the lines read, joined to those of the section's
     document: the list or None when the lines make no new entry. Adds to
-    the notes and the refusals of res."""
+    the notes and the refusals of res. With skip_invalid, a segment that no
+    entry can hold is left out and counted, without it it is refused."""
     services = section.get(TOP, {})
     held = _get(services, LIST) if isinstance(services, dict) else None
     if held is None and isinstance(services, dict):
@@ -219,8 +234,19 @@ def join(res, section):
     new, by_esi = [], {}
     for port in res.ports.values():
         esi, why = port.esi()
+        if esi is not None and not _is_device(port.name):
+            esi, why = None, WHY_IFNAME
         if esi is None:
             res.notes += [(n, NO_SEGMENT % why) for n in port.lines()]
+            continue
+        invalid = _why_invalid(port, esi)
+        if invalid and skip_invalid:
+            res.notes += [(n, HAD_SEGMENT % invalid[0]) for n in port.lines()]
+            res.skipped += 1
+            continue
+        if invalid:
+            why, n = invalid
+            res.refusals.append((n, res.taken[n].strip(), INVALID % (port.name, why)))
             continue
         if esi in by_esi:
             other = by_esi[esi]
@@ -230,10 +256,6 @@ def join(res, section):
                 res.refusals.append((n, res.taken[n].strip(), reason))
             continue
         by_esi[esi] = port
-        why = _why_no_entry(port, esi)
-        if why:
-            res.notes += [(n, why) for n in port.lines()]
-            continue
         same = False
         for entry in held:
             entry_esi = str(_get(entry, "esi")).lower() == esi

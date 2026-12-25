@@ -18,6 +18,7 @@ import json
 import os
 
 from lib import topotest
+from lib.evpn_segment import beside_segments
 from lib.vrf_types import typed
 from lib.mgmt_edit import (
     VRF_LIST,
@@ -68,17 +69,15 @@ def services_beside_bgp(router, op, data, bgp):
     """Replace (op "replace", data a document of vrf entries and services as
     services() gives) or remove (op "remove", data None) router's services
     and its vrf entries but default in one commit that keeps the BGP of vrf
-    default as bgp ({"frr-bgp:bgp": ...}): every service changes but the
-    instance of the default VRF. It must succeed."""
+    default as bgp ({"frr-bgp:bgp": ...}) and the segments: every service
+    changes but the instance of the default VRF. It must succeed."""
     data = data or {}
     old = [e for e in vrf_entries(router) if e["name"] != "default"]
     new = [e for e in data.get(VRF_LIST, []) if e["name"] != "default"]
     edits = vrf_list_edits(old, new)
     default = [e for e in data.get(VRF_LIST, []) if e["name"] == "default"]
-    if op == "replace":
-        edits.append((op, ROOT, {MODULE: data[MODULE]}))
-    else:
-        edits.append((op, ROOT, None))
+    assert op in ("replace", "remove"), op
+    edits.append(beside_segments(router, data if op == "replace" else None))
     edits.append(default_entry(bgp, default[0] if default else None))
     edits_ok(router, edits)
 

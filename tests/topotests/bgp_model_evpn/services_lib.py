@@ -12,6 +12,7 @@ vrf default as it wrote it last.
 import copy
 
 from lib import static_model
+from lib.evpn_segment import beside_segments
 from lib.mgmt_edit import (
     VRF_LIST,
     edits_ok,
@@ -100,8 +101,8 @@ def with_base(tree, base):
     but default those of tree ({VRF_LIST: [...], MODULE: {...}}, None for
     none), and vrf default's BGP base ({"frr-bgp:bgp": ...}, as the test
     wrote it last) with the l3vpn block of tree's entry default, if any.
-    Every service changes but the instance of the default VRF and r1's
-    static routes. The types are those the content asks."""
+    Every service changes but the instance of the default VRF, r1's segments
+    and its static routes. The types are those the content asks."""
     r1 = get_topogen().gears["r1"]
     tree = copy.deepcopy(tree) if tree else {}
     entries = list(tree.get(VRF_LIST, []))
@@ -129,5 +130,5 @@ def with_base(tree, base):
         edits.append(("replace", block, {L3VPN_BLOCK: default[L3VPN_BLOCK]}))
     elif L3VPN_BLOCK in vrf_entry(r1, "default"):
         edits.append(("remove", block, None))
-    edits.append(("replace", ROOT, {MODULE: doc[MODULE]}))
+    edits.append(beside_segments(r1, {MODULE: doc[MODULE]}))
     return edits

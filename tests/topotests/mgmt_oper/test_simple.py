@@ -13,6 +13,7 @@ Test static route functionality
 """
 
 import pytest
+from lib.mgmt_edit import native_edit_ok
 from lib.topogen import Topogen
 from oper import check_kernel_32, do_oper_test
 from lib.topotest import platform_has_vrf
@@ -44,6 +45,11 @@ def tgen(request):
         router.load_frr_config("frr-simple.conf")
 
     tgen.start_router()
+    # a leaf that is configured and has its default value
+    container = '/frr-interface:lib/interface[name="r1-eth0"]/frr-zebra:zebra/evpn-mh'
+    native_edit_ok(
+        tgen.gears["r1"], "merge", container, {"frr-zebra:evpn-mh": {"bypass": False}}
+    )
     yield tgen
     tgen.stop_topology()
 

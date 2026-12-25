@@ -229,7 +229,9 @@ static void not_built(const char *name, const char *json, const char *xpath)
 		 "}}],"                                                                                         \
 		 "\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"t1\",\"domain\":[{"                                   \
 		 "\"name\":\"dc\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
-		 "}}]}]")
+		 "}}]}],"                                                                                       \
+		 "\"ethernet-segment\":[" SEG("s1", "01",                                                       \
+					      SEG_AT("bond1") ",\"df-election\":{\"preference\":5}") "]")
 /* Every row that is built, written with a value. */
 #define BUILT_TREE                                                                                \
 	BUILT_TREE_WITH(",\"rt2-irb-model\":{\"send\":\"asymmetric-only\","                       \
@@ -245,24 +247,16 @@ static void not_built(const char *name, const char *json, const char *xpath)
 	"{\"name\":\"" name "\",\"esi\":\"00:11:22:33:44:55:66:77:88:" last "\"" body "}"
 #define SEG_AT(port)	  ",\"interface\":\"" port "\""
 #define SEGMENTS(entries) SVC("\"ethernet-segment\":[" entries "]")
-#define X_SEG(name)	  X_SVC "/ethernet-segment[name='" name "']"
 
 /*
  * Of each row that is not built: a tree that writes it, the path of the
- * refusal. A segment always has its ESI, so that is the first setting of it.
+ * refusal.
  */
 static const struct {
 	const char *row;
 	const char *json;
 	const char *xpath;
 } not_built_cases[] = {
-	{ "ethernet-segment", SEGMENTS(SEG("s1", "01", "")), X_SEG("s1") "/esi" },
-	{ "ethernet-segment/esi", SEGMENTS(SEG("s1", "01", "") "," SEG("s2", "02", "")),
-	  X_SEG("s1") "/esi" },
-	{ "ethernet-segment/interface", SEGMENTS(SEG("s1", "01", SEG_AT("bond1"))),
-	  X_SEG("s1") "/esi" },
-	{ "ethernet-segment/df-election/preference",
-	  SEGMENTS(SEG("s1", "01", ",\"df-election\":{\"preference\":5}")), X_SEG("s1") "/esi" },
 	{ NULL },
 };
 
@@ -599,14 +593,8 @@ static void rule_cases(void)
 }
 
 /*
- * The Ethernet segments. No daemon applies them yet: what every rule takes is
- * refused as not built.
+ * The Ethernet segments
  */
-static void segment_taken(const char *name, const char *json)
-{
-	not_built(name, json, X_SEG("s1") "/esi");
-}
-
 static void segment_esi(const char *name, const char *esi)
 {
 	char json[1024];
@@ -617,16 +605,16 @@ static void segment_esi(const char *name, const char *esi)
 
 static void segment_cases(void)
 {
-	segment_taken("segment: an interface that is not named as the entry",
-		      SEGMENTS(SEG("s1", "01", SEG_AT("bond1"))));
-	segment_taken("segment: a name of 15 characters, no device of it has to be there",
-		      SEGMENTS(SEG("s1", "01", SEG_AT("bond56789012345"))));
-	segment_taken("segment: a device can have a name that no entry can",
-		      SEGMENTS(SEG("s1", "01", SEG_AT("_bond@1+"))));
-	segment_taken("segment: two entries without an interface",
-		      SEGMENTS(SEG("s1", "01", "") "," SEG("s2", "02", "")));
-	segment_taken("segment: two entries, each named as the interface of the other",
-		      SEGMENTS(SEG("s1", "01", SEG_AT("s2")) "," SEG("s2", "02", SEG_AT("s1"))));
+	accepted("segment: an interface that is not named as the entry",
+		 SEGMENTS(SEG("s1", "01", SEG_AT("bond1"))));
+	accepted("segment: a name of 15 characters, no device of it has to be there",
+		 SEGMENTS(SEG("s1", "01", SEG_AT("bond56789012345"))));
+	accepted("segment: a device can have a name that no entry can",
+		 SEGMENTS(SEG("s1", "01", SEG_AT("_bond@1+"))));
+	accepted("segment: two entries without an interface",
+		 SEGMENTS(SEG("s1", "01", "") "," SEG("s2", "02", "")));
+	accepted("segment: two entries, each named as the interface of the other",
+		 SEGMENTS(SEG("s1", "01", SEG_AT("s2")) "," SEG("s2", "02", SEG_AT("s1"))));
 
 	unparsed("segment: one without its ESI", SEGMENTS("{\"name\":\"s1\"}"));
 	segment_esi("segment: the ESI of zeros", "00:00:00:00:00:00:00:00:00:00");

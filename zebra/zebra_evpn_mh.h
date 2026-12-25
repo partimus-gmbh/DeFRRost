@@ -63,6 +63,8 @@ struct zebra_evpn_es {
 
 	/* [EVPNES_LOCAL] corresponding interface */
 	struct zebra_if *zif;
+	/* [EVPNES_LOCAL] its index when the ES was attached */
+	ifindex_t attached_ifindex;
 
 	/* list of ES-EVIs associated with the ES */
 	struct list *es_evi_list;
@@ -363,8 +365,6 @@ extern void zebra_evpn_mh_reserve_stale_nhid(uint32_t nh_id);
 extern void zebra_evpn_mh_release_stale_nhid(uint32_t nh_id);
 extern void zebra_evpn_l2_nh_dplane_result(struct zebra_dplane_ctx *ctx);
 extern bool zebra_evpn_is_if_es_capable(struct zebra_if *zif);
-/* The interface has an ESI, or an ID and a system MAC to make one of */
-extern bool zebra_evpn_if_has_es_config(const struct zebra_if *zif);
 extern void zebra_evpn_if_init(struct zebra_if *zif);
 extern void zebra_evpn_if_cleanup(struct zebra_if *zif);
 extern void zebra_evpn_if_renamed(struct zebra_if *zif);
@@ -454,18 +454,13 @@ extern void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,
 extern void zebra_evpn_proc_remote_nh(ZAPI_HANDLER_ARGS);
 extern struct zebra_evpn_es_evi *
 zebra_evpn_es_evi_find(struct zebra_evpn_es *es, struct zebra_evpn *zevpn);
-extern int zebra_evpn_vl_vxl_bridge_lookup(uint16_t vid,
-					   struct zebra_if *vxlan_zif);
-void zebra_build_type3_esi(uint32_t lid, struct ethaddr *mac, esi_t *esi);
+extern int zebra_evpn_vl_vxl_bridge_lookup(uint16_t vid, struct zebra_if *vxlan_zif);
 
-void zebra_evpn_es_sys_mac_update(struct zebra_if *zif, struct ethaddr *sysmac);
-void zebra_evpn_es_lid_update(struct zebra_if *zif, uint32_t lid);
-void zebra_evpn_es_type0_esi_update(struct zebra_if *zif, esi_t *esi);
-
-void zebra_evpn_es_df_pref_update(struct zebra_if *zif, uint16_t df_pref);
+/* The steps of zebra_evpn_es_plan.h, taken by zebra_evpn_es_conf.c */
+void zebra_evpn_es_attach(struct zebra_if *zif, const esi_t *esi, uint16_t df_pref);
+void zebra_evpn_es_detach(struct zebra_evpn_es *es);
+void zebra_evpn_es_df_pref_update(struct zebra_evpn_es *es, uint16_t df_pref);
 void zebra_evpn_es_bypass_cfg_update(struct zebra_if *zif, bool bypass);
 void zebra_evpn_mh_uplink_cfg_update(struct zebra_if *zif, bool set);
-
-void zebra_evpn_mh_if_init(struct zebra_if *zif);
 
 #endif /* _ZEBRA_EVPN_MH_H */

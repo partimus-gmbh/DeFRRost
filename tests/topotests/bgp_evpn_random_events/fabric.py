@@ -23,6 +23,7 @@ import json
 import os
 
 from lib import evpn_state, topotest
+from lib.evpn_segment import segment_entry, segment_path, type3
 from lib.mgmt_edit import SERVICES, VRF_LIST, edits_ok, vrf_xpath
 from lib.topolog import logger
 
@@ -157,7 +158,11 @@ class Leaf:
             "underlay-vrf": self.cfg["underlay"],
             "evpn": {"duplicate-address-detection": {"detect": "disable"}},
         }
-        return {"domain": [domain], "vpls": vpls}
+        out = {"domain": [domain], "vpls": vpls}
+        if self.cfg["es"] is not None:
+            entries = self._segment()["frr-services:ethernet-segment"]
+            out["ethernet-segment"] = entries
+        return out
 
     def tenant(self, name):
         "The entry of a tenant in /frr-vrf:vrf, None for a tenant that is gone."
@@ -246,17 +251,16 @@ class Leaf:
             ("replace", vrf_xpath(SPARE), {VRF_LIST: [spare]}),
         ]
 
-    def segment_lines(self):
-        "The lines of the segment's interface."
-        lines = ["interface %s" % SEGMENT]
+    def _segment(self):
+        "The document of the entry of the leaf's segment."
+        return segment_entry(SEGMENT, type3(SYSMAC[self.cfg["es"]], 1))
+
+    def segment_edit(self):
+        "The edit that gives the leaf its segment, or none, and nothing else."
+        path = segment_path(SEGMENT)
         if self.cfg["es"] is None:
-            lines += ["no evpn mh es-id", "no evpn mh es-sys-mac"]
-        else:
-            lines += [
-                "evpn mh es-id 1",
-                "evpn mh es-sys-mac %s" % SYSMAC[self.cfg["es"]],
-            ]
-        return "configure terminal\n%s\n" % "\n".join(lines)
+            return [("remove", path, None)]
+        return [("replace", path, self._segment())]
 
     #
     # devices: each function answers the commands of one change

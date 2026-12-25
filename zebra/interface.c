@@ -36,6 +36,7 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_adapter.h"
@@ -171,8 +172,6 @@ static int if_zebra_new_hook(struct interface *ifp)
 	ifp->ptm_enable = zebra_ptm_get_enable_state();
 
 	rtadv_if_init(zebra_if);
-
-	zebra_evpn_mh_if_init(zebra_if);
 
 	memset(&zebra_if->neigh_mac[0], 0, 6);
 
@@ -2882,9 +2881,11 @@ void zebra_if_dplane_result(struct zebra_dplane_ctx *ctx)
 		 * that we need to handle( create/delete the
 		 * interface as needed )
 		 */
-		if (dp_res == ZEBRA_DPLANE_REQUEST_QUEUED)
+		if (dp_res == ZEBRA_DPLANE_REQUEST_QUEUED) {
 			zebra_if_dplane_ifp_handling(ctx);
-		else
+			/* behind it the kind, the state and the bridge are known */
+			zebra_evpn_es_conf_device(dplane_ctx_get_ifname(ctx));
+		} else
 			zebra_if_update_ctx(ctx, ifp);
 	} else if (op == DPLANE_OP_INTF_NETCONFIG) {
 		zebra_if_netconf_update_ctx(ctx, ifp, ifindex);

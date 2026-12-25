@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import classic  # noqa: E402
 import conffile  # noqa: E402
+import convert as program  # noqa: E402
 import es  # noqa: E402
 
 MAC = "44:38:39:ff:ff:01"
@@ -204,8 +205,6 @@ def test_the_lines_in_their_order(lines, esi, notes):
         ("..", PAIR, es.NO_SEGMENT % es.WHY_IFNAME),
         ("bond567890123456", PAIR, es.NO_SEGMENT % es.WHY_IFNAME),
         ("bönd567890123456", PAIR, es.NO_SEGMENT % es.WHY_IFNAME),
-        ("bönd1", PAIR, es.HAD_SEGMENT % es.WHY_ASCII),
-        ("bond1", [" evpn mh es-id " + es.ONES.upper()], es.HAD_SEGMENT % es.WHY_ONES),
     ],
 )
 def test_lines_that_make_no_entry_are_dropped_with_a_note(name, lines, note):
@@ -221,6 +220,135 @@ def test_lines_that_make_no_entry_are_dropped_with_a_note(name, lines, note):
 def test_fifteen_characters_are_a_device():
     (entry,) = entries(block("bond56789012345", *PAIR))
     assert entry["interface"] == "bond56789012345"
+
+
+# --------------------------------------------- a segment that cannot be carried
+
+ALL_ONES = " evpn mh es-id " + es.ONES.upper()
+INVALID = [
+    pytest.param("bönd1", PAIR, 2, es.WHY_ASCII, id="name"),
+    pytest.param(
+        "bond1", [" evpn mh es-df-pref 5", ALL_ONES], 3, es.WHY_ONES, id="esi"
+    ),
+]
+OPTION = "--skip-invalid-segments"
+VALID = block("bond7", " evpn mh es-id " + TYPE0)
+
+
+def run_file(monkeypatch, capsys, path, *options):
+    "(exit status, standard output, lines of standard error) of convert.py file."
+    monkeypatch.setattr(sys, "argv", ["convert.py", "file", *options, str(path)])
+    status = program.main()
+    out, err = capsys.readouterr()
+    return status, out, err.splitlines()
+
+
+@pytest.mark.parametrize("name, lines, at, why", INVALID)
+def test_an_invalid_segment_refuses_the_file(name, lines, at, why):
+    ((lineno, reason),) = refused(block(name, *lines))
+    assert lineno == at
+    for word in ("interface " + name, why, OPTION):
+        assert word in reason
+    # a valid one beside it changes nothing
+    assert refused(VALID + block(name, *lines)) == [(at + 4, reason)]
+
+
+@pytest.mark.parametrize("name, lines, at, why", INVALID)
+def test_the_file_command_says_what_to_do_and_prints_no_file(
+    name, lines, at, why, tmp_path, monkeypatch, capsys
+):
+    path = tmp_path / "frr.conf"
+    path.write_text(VALID + block(name, *lines), encoding="utf-8")
+    status, out, err = run_file(monkeypatch, capsys, path)
+    assert status == 1
+    assert out == ""
+    (line,) = err
+    assert line.startswith("%s:%d: %s: " % (path, at + 4, lines[at - 2].strip()))
+    for word in ("interface " + name, why, OPTION):
+        assert word in line
+
+
+@pytest.mark.parametrize("name, lines, at, why", INVALID)
+def test_an_invalid_segment_is_skipped_on_request(
+    name, lines, at, why, tmp_path, monkeypatch, capsys
+):
+    path = tmp_path / "frr.conf"
+    path.write_text(VALID + block(name, *lines), encoding="utf-8")
+    status, out, err = run_file(monkeypatch, capsys, path, OPTION)
+    assert status == 0
+    head, section = conffile.split_section(out)
+    assert head == block("bond7") + block(name)
+    assert section == {
+        es.TOP: {es.LIST: [{"name": "bond7", "esi": TYPE0, "interface": "bond7"}]}
+    }
+    assert err == [
+        "%s:%d: %s: %s" % (path, n, line.strip(), es.HAD_SEGMENT % why)
+        for n, line in enumerate(lines, 6)
+    ] + ["%s: segments skipped: 1" % path]
+
+
+def test_every_invalid_segment_is_refused_and_counted(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "frr.conf"
+    # one ESI at two interfaces is no conflict when it is none
+    path.write_text(
+        block("bond1", ALL_ONES) + block("bond2", ALL_ONES) + block("bönd3", *PAIR),
+        encoding="utf-8",
+    )
+    status, out, err = run_file(monkeypatch, capsys, path)
+    assert (status, out) == (1, "")
+    assert [line.split(":")[1] for line in err] == ["2", "6", "10"]
+    status, out, err = run_file(monkeypatch, capsys, path, OPTION)
+    assert status == 0
+    assert out == block("bond1") + block("bond2") + block("bönd3")
+    assert err[-1] == "%s: segments skipped: 3" % path
+
+
+def test_a_valid_segment_with_the_esi_of_a_skipped_one_is_kept(
+    tmp_path, monkeypatch, capsys
+):
+    path = tmp_path / "frr.conf"
+    path.write_text(block("bönd1", *PAIR) + block("bond1", *PAIR), encoding="utf-8")
+    status, out, err = run_file(monkeypatch, capsys, path, OPTION)
+    assert status == 0
+    assert conffile.split_section(out)[1][es.TOP][es.LIST] == [
+        {"name": "bond1", "esi": ESI, "interface": "bond1"}
+    ]
+    assert err[-1] == "%s: segments skipped: 1" % path
+
+
+@pytest.mark.parametrize("options", [[], [OPTION]])
+def test_lines_that_made_no_segment_are_notes_with_and_without_the_option(
+    options, tmp_path, monkeypatch, capsys
+):
+    path = tmp_path / "frr.conf"
+    path.write_text(block("bond1", PAIR[0]) + block("a/b", *PAIR))
+    status, out, err = run_file(monkeypatch, capsys, path, *options)
+    assert status == 0
+    assert out == block("bond1") + block("a/b")
+    assert err[0] == "%s:2: evpn mh es-id 1: %s" % (path, es.NO_SEGMENT % es.WHY_HALF)
+    assert err[3:] == (["%s: segments skipped: 0" % path] if options else [])
+
+
+@pytest.mark.parametrize("options", [[], [OPTION]])
+def test_another_refusal_stays_one_with_the_option(
+    options, tmp_path, monkeypatch, capsys
+):
+    path = tmp_path / "frr.conf"
+    path.write_text(block("bond1", ALL_ONES) + block("bond2", " evpn mh es-id 0"))
+    status, out, err = run_file(monkeypatch, capsys, path, *options)
+    assert (status, out) == (1, "")
+    assert err[-1] == "%s:6: evpn mh es-id 0: %s" % (path, es.NO_VALUE)
+    assert len(err) == (1 if options else 2)
+
+
+def test_a_file_that_is_not_utf_8_is_refused_with_the_line(
+    tmp_path, monkeypatch, capsys
+):
+    path = tmp_path / "frr.conf"
+    path.write_bytes(block("bönd1", *PAIR).encode("latin-1"))
+    status, out, err = run_file(monkeypatch, capsys, path)
+    assert (status, out) == (1, "")
+    assert err == ["%s:1: a line that is not UTF-8" % path]
 
 
 # ------------------------------------------------------------------- refusals

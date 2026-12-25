@@ -638,7 +638,7 @@ static void own_segment(void)
 	esi_t mine = own;
 
 	zebra_evpn_if_init(zif);
-	zebra_evpn_es_type0_esi_update(zif, &mine);
+	zebra_evpn_es_attach(zif, &mine, EVPN_MH_DF_PREF_DEFAULT);
 	segment_vtep(&own, 7, true);
 	route(7, 0, zero_esi);
 	check("a MAC of a VTEP", "dev .7, br net", ".7", "settled");
@@ -754,9 +754,9 @@ static void static_by_a_peer(void)
 	check("a peer has a MAC of the segment that is up", "dev group, br net", "group",
 	      "settled");
 	/* the port is in no bridge: nobody flushes the MAC */
-	zebra_evpn_es_type0_esi_update(zif, NULL);
+	zebra_evpn_es_detach(zif->es_info.es);
 	check("the segment has no port any more", "dev group, br net", "group", "settled");
-	zebra_evpn_es_type0_esi_update(zif, &mine);
+	zebra_evpn_es_attach(zif, &mine, EVPN_MH_DF_PREF_DEFAULT);
 	check("the segment has a port that is up", "dev group, br net", "group", "settled");
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	check("the segment is empty", "br none, dev none", "none", "none");
@@ -1460,7 +1460,7 @@ static void br_out(void)
 /* The MAC of a host on the own segment, whose port is in the bridge */
 static void br_segment(void)
 {
-	esi_t second = { { 0x00, 8, 8, 8, 8, 8, 8, 8, 8, 8 } }, none = {};
+	esi_t second = { { 0x00, 8, 8, 8, 8, 8, 8, 8, 8, 8 } };
 	struct zebra_if *zif = bond->info;
 
 	peer_has_mac(0);
@@ -1559,7 +1559,7 @@ static void br_segment(void)
 	bond2 = dev_new("bond2", ZEBRA_IF_BOND);
 	port_in(bond2);
 	zebra_evpn_if_init(bond2->info);
-	zebra_evpn_es_type0_esi_update(bond2->info, &second);
+	zebra_evpn_es_attach(bond2->info, &second, EVPN_MH_DF_PREF_DEFAULT);
 	zebra_evpn_vl_mbr_ref(10, bond2->info);
 	row_told(bond, "learned");
 	peer_has_mac(0);
@@ -1571,7 +1571,7 @@ static void br_segment(void)
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	check_br("the second segment has no MAC", "br none", "none", "none");
 	zebra_evpn_vl_mbr_deref(10, bond2->info);
-	zebra_evpn_es_type0_esi_update(bond2->info, &none);
+	zebra_evpn_es_detach(((struct zebra_if *)bond2->info)->es_info.es);
 
 	/* a neighbor alone makes a MAC of a port without a segment static */
 	row_told(access_port, "learned");

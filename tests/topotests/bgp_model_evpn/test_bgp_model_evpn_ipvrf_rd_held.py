@@ -14,7 +14,7 @@ rdConflict with the RD and its holder).
 
 r1 has the tenant RED with its L3VNI 4001 (vxlan4001 in br4001, the subnet
 10.10.1.0/24 on red1) and bd100 (VNI 100, br100 in VRF RED) with
-hostbond1, the Ethernet segment es-id 1: the segment has a fragment with
+hostbond1, an Ethernet segment: the segment has a fragment with
 an automatic RD of r1's router ID. r2 is a VTEP of RED that
 redistributes its connected subnets of RED into EVPN, which r1 imports.
 
