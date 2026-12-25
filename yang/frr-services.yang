@@ -83,7 +83,7 @@ module frr-services {
     description
       "ethernet-segment: the Ethernet segments of this node, each with
        its ESI, the interface it is attached to and its preference in
-       the election. No daemon applies them yet, so an entry is refused.";
+       the election, and whether it is attached.";
   }
   revision 2026-12-23 {
     description
@@ -1256,6 +1256,30 @@ module frr-services {
                attached.";
           }
         }
+      }
+
+      leaf attachment-state {
+        type enumeration {
+          enum attached {
+            description
+              "The segment is at its interface.";
+          }
+          enum no-attachment {
+            description
+              "The entry names no interface.";
+          }
+          enum interface-missing {
+            description
+              "No device has the name of the interface.";
+          }
+          enum not-a-bond {
+            description
+              "The device of that name is no bond.";
+          }
+        }
+        config false;
+        description
+          "Whether the segment is attached, and why it is not.";
       }
 
       container df-election {

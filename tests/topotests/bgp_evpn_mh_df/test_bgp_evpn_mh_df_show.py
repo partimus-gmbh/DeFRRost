@@ -30,6 +30,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.evpn_segment import no_segment_ok, segment_ok
 from lib.mgmt_edit import config
 from lib.topogen import get_topogen
 
@@ -272,12 +273,8 @@ def test_a_port_in_bypass():
 def test_an_interface_that_is_no_bond():
     "It has no segment. The list names it and says why."
     leaf = _tgen().gears["leaf2"]
-    text = (
-        "configure terminal\ninterface nobond\n%s evpn mh es-id%s\n"
-        "%s evpn mh es-sys-mac%s\n"
-    )
     leaf.cmd_raises("ip link add nobond type dummy")
-    config(leaf, text % ("", " 9", "", " 44:38:39:ff:ff:09"))
+    segment_ok(leaf, "nobond", "03:44:38:39:ff:ff:09:00:00:09")
     try:
         topotest.expect_within(
             lambda: es_filter(leaf)["noSegment"],
@@ -286,7 +283,7 @@ def test_an_interface_that_is_no_bond():
             "leaf2: the interface without a segment",
         )
     finally:
-        config(leaf, text % (" no", "", " no", ""))
+        no_segment_ok(leaf, "nobond")
         leaf.cmd_raises("ip link del nobond")
     topotest.expect_within(
         lambda: es_filter(leaf)["noSegment"], [], SOON, "leaf2: no interface"

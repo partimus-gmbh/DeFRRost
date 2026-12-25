@@ -39,14 +39,14 @@ import sys
 
 import pytest
 from lib import topotest
+from lib.evpn_segment import segment_ok
 from lib.mgmt_edit import (
-    config,
+    VRF_LIST,
     config_loads_ok,
     edit_ok,
     edit_refused,
     edits_ok,
     vrf_edits,
-    VRF_LIST,
 )
 from lib.topogen import Topogen
 
@@ -607,11 +607,7 @@ def test_multihoming_ead_per_evi_send(tgen):
     # zebra turns duplicate address detection off for good with its first
     # local segment (zebra_evpn_mh_dup_addr_detect_off()): the segment
     # comes after the test of the detection
-    config(
-        r1,
-        "configure terminal\ninterface hostbond1\n"
-        " evpn mh es-id 1\n evpn mh es-sys-mac 44:38:39:ff:ff:01\n",
-    )
+    segment_ok(r1, "hostbond1", "03:44:38:39:ff:ff:01:00:00:01")
 
     def evi(present):
         def check():

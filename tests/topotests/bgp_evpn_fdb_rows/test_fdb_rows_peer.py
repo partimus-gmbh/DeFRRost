@@ -21,7 +21,8 @@ import sys
 
 import pytest
 from lib import exabgp6_peer, topotest
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.evpn_segment import no_segment_ok, segment_path
+from lib.mgmt_edit import datastore, edit_ok, edits_ok
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
@@ -337,8 +338,8 @@ def test_a_frozen_duplicate_has_no_row(leaves, device, peer):
     leaf1 = leaves[0]
     mac = "00:00:5e:00:53:43"
     # zebra detects none on a node with a segment
-    own = "configure terminal\ninterface es1\n%sevpn mh es-id 1"
-    leaf1.vtysh_cmd(own % "no ")
+    own = datastore(leaf1, "running", segment_path("es1"))
+    no_segment_ok(leaf1, "es1")
     detection(leaf1, True)
     try:
         peer.says(mac_route(mac))
@@ -362,7 +363,7 @@ def test_a_frozen_duplicate_has_no_row(leaves, device, peer):
         )
     finally:
         edit_ok(leaf1, "remove", DAD)
-        leaf1.vtysh_cmd(own % "")
+        edit_ok(leaf1, "replace", segment_path("es1"), own)
     peer.says()
     soon(device_has(leaf1, mac, device), "no row", 60)
 

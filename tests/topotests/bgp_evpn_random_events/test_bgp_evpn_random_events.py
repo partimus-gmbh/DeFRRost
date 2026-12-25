@@ -38,7 +38,7 @@ import re
 import pytest
 
 from lib import topotest
-from lib.mgmt_edit import config, config_loads_ok, edit_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen
 from lib.topolog import logger
 from munet.base import CalledProcessError
@@ -47,7 +47,6 @@ from . import compare, events
 from .fabric import (
     CWD,
     LEAVES,
-    ON_SEGMENT,
     SYSCTLS,
     TEAR_DOWN,
     UPLINK,
@@ -168,8 +167,6 @@ class Fabric:
         self.kill(name, ["staticd", "bgpd", "zebra"])
         if old is not None:
             push(router, leaf, old)
-            if leaf.cfg["es"] != old.cfg["es"]:
-                config(router, leaf.segment_lines())
         router.cmd(TEAR_DOWN)
         shell_all(router, leaf.build())
         self.start(name, ["zebra", "bgpd", "staticd"])
@@ -240,8 +237,6 @@ def fabric(request):
         config_loads_ok(router)
     for name, router in fab.leaves.items():
         push(router, fab.have[name])
-        if name in ON_SEGMENT:
-            config(router, fab.have[name].segment_lines())
     fab.wait_sessions()
     yield fab
     tgen.stop_topology()

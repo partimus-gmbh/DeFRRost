@@ -37,6 +37,7 @@ sys.path.append(CWD)
 from lib import topotest
 from lib.common_config import kill_router_daemons
 from lib.evpn import evpn_zebra_es
+from lib.evpn_segment import no_segment_ok, segment_ok
 from lib.held_zebra import SlowDataplane
 from lib.mgmt_edit import edits_ok
 from lib.topogen import get_topogen
@@ -395,8 +396,7 @@ def test_evpn_moves_in_the_first_election():
     leaf2 = tgen.gears["leaf2"]
     expect(check_es, leaf2, True, True, False, count=60)
     add_moved(leaf2)
-    text = "configure terminal\ninterface hostbond1\n%s evpn mh es-id%s\n"
-    config(leaf2, text % (" no", ""))
+    no_segment_ok(leaf2, "hostbond1")
     expect(
         lambda: "still there" if evpn_zebra_es(leaf2, ESI).get("bumFilter") else None
     )
@@ -407,7 +407,7 @@ def test_evpn_moves_in_the_first_election():
         text=True,
     )
     try:
-        config(leaf2, text % ("", " 1"))
+        segment_ok(leaf2, "hostbond1", ESI)
         underlay(leaf2, "moved")
         # with no other node in the new VRF it is the forwarder at the end
         expect(check_es, leaf2, True, False, True, count=30)
@@ -440,21 +440,15 @@ def test_bypass_configured_first():
         return "segment of bond23: %s, flags %s, expected %s" % (got, flags, want)
 
     try:
-        config(
-            leaf,
-            "configure terminal\ninterface bond23\n evpn mh es-id 23\n"
-            " evpn mh es-sys-mac 44:38:39:ff:ff:23\n evpn mh bypass\n",
-        )
+        segment_ok(leaf, "bond23", esi)
+        config(leaf, "configure terminal\ninterface bond23\n evpn mh bypass\n")
         leaf.cmd_raises("ip link add bond23 type bond mode 802.3ad")
         expect(lambda: reason("bypass"))
         config(leaf, "configure terminal\ninterface bond23\n no evpn mh bypass\n")
         expect(lambda: reason("down"))
     finally:
-        config(
-            leaf,
-            "configure terminal\ninterface bond23\n no evpn mh bypass\n"
-            " no evpn mh es-id\n no evpn mh es-sys-mac\n",
-        )
+        config(leaf, "configure terminal\ninterface bond23\n no evpn mh bypass\n")
+        no_segment_ok(leaf, "bond23")
         leaf.cmd("ip link del bond23")
 
 
@@ -462,20 +456,16 @@ def test_segment_on_no_bond():
     """The same configuration on an interface that is no bond gives the same
     answer, whether the kernel or the configuration was first."""
     leaf = get_topogen().gears["leaf1"]
-    text = (
-        "configure terminal\ninterface %s\n evpn mh es-id %d\n"
-        " evpn mh es-sys-mac 44:38:39:ff:ff:%02d\n"
-    )
     seen = {}
     for n, dev, first in ((21, "nb1", True), (22, "nb2", False)):
         if first:
             leaf.cmd_raises("ip link add %s type dummy" % dev)
             expect(lambda d=dev: None if known(leaf, d) else "no %s" % d)
-        config(leaf, text % (dev, n, n))
+        esi = "03:44:38:39:ff:ff:%02d:00:00:%02x" % (n, n)
+        segment_ok(leaf, dev, esi)
         if not first:
             leaf.cmd_raises("ip link add %s type dummy" % dev)
             expect(lambda d=dev: None if known(leaf, d) else "no %s" % d)
-        esi = "03:44:38:39:ff:ff:%02d:00:00:%02x" % (n, n)
         topotest.run_and_expect(
             lambda e=esi: bool(evpn_zebra_es(leaf, e)), True, count=5, wait=1
         )
@@ -489,11 +479,7 @@ def test_segment_on_no_bond():
         )
     finally:
         for dev in seen:
-            config(
-                leaf,
-                "configure terminal\ninterface %s\n no evpn mh es-id\n"
-                " no evpn mh es-sys-mac\n" % dev,
-            )
+            no_segment_ok(leaf, dev)
             leaf.cmd_raises("ip link del %s" % dev)
 
 

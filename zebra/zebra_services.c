@@ -38,6 +38,7 @@
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
@@ -700,6 +701,7 @@ void zebra_services_terminate(void)
 		XFREE(MTYPE_ZSVC_DOMAIN, dom);
 	zevpn_undeclared_terminate();
 	zevpn_domain_terminate();
+	zebra_evpn_es_conf_terminate();
 	while (darr_len(zsvc_vrrp_insts))
 		zsvc_vrrp_inst_free(0);
 	darr_free(zsvc_vrrp_insts);
@@ -6325,9 +6327,51 @@ const struct frr_yang_module_info frr_vrf_zebra_info = {
 	},
 };
 
-/* no part of an Ethernet segment is built: an entry does not pass the check of the candidate */
+/*
+ * /frr-services:services/ethernet-segment. The first finish of a transaction
+ * takes all entries from the whole tree, so that a swap or a move is seen as
+ * one change. It runs inside the commit: at a start the segments are there
+ * before the configuration is reported as complete.
+ */
 static void zsvc_segment_finish(struct nb_cb_apply_finish_args *args)
 {
+	static uint64_t done;
+	uint64_t transaction = nb_transaction_open();
+
+	if (transaction && transaction == done)
+		return;
+	done = transaction;
+	zebra_evpn_es_conf_commit(args->tree);
+}
+
+static const void *zsvc_segment_get_next(struct nb_cb_get_next_args *args)
+{
+	const struct zebra_es_conf *entry = args->list_entry, *entries;
+	size_t n = zebra_evpn_es_conf_entries(&entries);
+
+	entry = entry ? entry + 1 : entries;
+	return n && entry < entries + n ? entry : NULL;
+}
+
+static int zsvc_segment_get_keys(struct nb_cb_get_keys_args *args)
+{
+	const struct zebra_es_conf *entry = args->list_entry;
+
+	args->keys->num = 1;
+	strlcpy(args->keys->key[0], entry->name, sizeof(args->keys->key[0]));
+	return NB_OK;
+}
+
+static const void *zsvc_segment_lookup_entry(struct nb_cb_lookup_entry_args *args)
+{
+	return zebra_evpn_es_conf_find_name(args->keys->key[0]);
+}
+
+static struct yang_data *zsvc_segment_state_get_elem(struct nb_cb_get_elem_args *args)
+{
+	enum zebra_es_attachment_state state = zebra_evpn_es_conf_state(args->list_entry);
+
+	return yang_data_new_string(args->xpath, zebra_evpn_es_conf_state2str(state));
 }
 
 const struct frr_yang_module_info frr_services_info = {
@@ -6351,6 +6395,13 @@ const struct frr_yang_module_info frr_services_info = {
 			.xpath = SVC "/ethernet-segment",
 			.cbs.apply_finish = zsvc_segment_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+			.cbs.get_next = zsvc_segment_get_next,
+			.cbs.get_keys = zsvc_segment_get_keys,
+			.cbs.lookup_entry = zsvc_segment_lookup_entry,
+		},
+		{
+			.xpath = SVC "/ethernet-segment/attachment-state",
+			.cbs.get_elem = zsvc_segment_state_get_elem,
 		},
 		{
 			.xpath = SVC "/vpls",

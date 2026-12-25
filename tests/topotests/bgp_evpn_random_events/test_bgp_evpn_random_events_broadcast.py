@@ -20,7 +20,8 @@ import time
 
 import pytest
 from lib import evpn_state, topotest
-from lib.mgmt_edit import config, edit_ok
+from lib.evpn_segment import preference_ok
+from lib.mgmt_edit import edit_ok
 from lib.topolog import logger
 
 from . import compare, events
@@ -102,8 +103,7 @@ def counted(fab, leaf, daemons, seconds, host, link, links):
 
 def prefer(fab, leaf, preference):
     "The preference of leaf in the election of the segment, and its role then."
-    command = "configure terminal\ninterface %s\nevpn mh es-df-pref %d\n"
-    config(fab.gears[leaf], command % (SEGMENT, preference))
+    preference_ok(fab.gears[leaf], SEGMENT, preference)
 
 
 def is_df(fab, leaf):

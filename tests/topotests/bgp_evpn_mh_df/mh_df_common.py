@@ -9,9 +9,8 @@ Shared topology, dataplane and frame counts of the bgp_evpn_mh_df modules.
 An all-active Ethernet segment on a VXLAN fabric: which leaf puts BUM on
 the segment, as the host on it sees it. The leaves leaf1, leaf2 and (in
 the 3-node module) leaf3 share the segment ESI 03:44:38:39:ff:ff:01:00:00:01
-(es-id 1, es-sys-mac 44:38:39:ff:ff:01) on their hostbond1, with the DF
-preferences 50000, 40000 and 30000: leaf1 is the DF. leaf4 is a VTEP
-without the segment. The spine reflects the EVPN routes and has no VNI.
+on their hostbond1, with the DF preferences 50000, 40000 and 30000: leaf1 is
+the DF. leaf4 is a VTEP without the segment. The spine reflects the EVPN routes and has no VNI.
 All of them are on the underlay segment s1 (10.0.0.0/24, leafN is
 10.0.0.N and the spine 10.0.0.254; with an IPv6 underlay fd00::/64,
 fd00::N and fd00::254, and the frr.conf files of the directory v6), the
@@ -51,7 +50,8 @@ sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.evpn import evpn_zebra_es
-from lib.mgmt_edit import config, config_loads_ok
+from lib.evpn_segment import preference_ok
+from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -372,10 +372,7 @@ def case_convergence(tgen, es_leaves):
 def set_pref(tgen, leaf, pref):
     """leaf's DF preference of the segment. frr-interface:lib is not
     model-driven, the interface configuration takes it."""
-    config(
-        tgen.gears[leaf],
-        "configure terminal\ninterface %s\nevpn mh es-df-pref %d\n" % (ES_IF, pref),
-    )
+    preference_ok(tgen.gears[leaf], ES_IF, pref)
 
     def _check():
         got = evpn_zebra_es(tgen.gears[leaf], ESI).get("dfPreference")

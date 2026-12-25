@@ -45,6 +45,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_nhg.h"
 
@@ -61,7 +62,6 @@ static void zebra_evpn_es_get_one_base_evpn(void);
 static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
 					    struct zebra_evpn *zevpn, bool add);
 static void zebra_evpn_local_es_del(struct zebra_evpn_es **esp);
-static void zebra_evpn_local_es_update(struct zebra_if *zif);
 static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller);
 static void zebra_evpn_mh_update_protodown_es(struct zebra_evpn_es *es,
 					      bool resync_dplane);
@@ -1297,11 +1297,6 @@ void zebra_evpn_if_init(struct zebra_if *zif)
 
 	if (!bf_is_inited(zif->vlan_bitmap))
 		bf_init(zif->vlan_bitmap, IF_VLAN_BITMAP_MAX);
-
-	/* if an es_id and sysmac are already present against the interface
-	 * activate it
-	 */
-	zebra_evpn_local_es_update(zif);
 }
 
 static void zebra_evpn_acc_vl_ref_cleanup_cb(struct hash_bucket *bucket, void *arg)
@@ -2676,19 +2671,20 @@ static bool zebra_evpn_if_bypass(const struct zebra_if *zif)
 }
 
 /*
- * A new local segment takes all that is configured for it on its interface:
- * the configuration can be there long before the bond. A further setting has
- * its place here. The segment's id is what made it.
+ * A new local segment takes all that is configured for it, at its entry and at
+ * its interface: both can be there long before the bond. A further setting has
+ * its place here.
  */
-static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zebra_if *zif)
+static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zebra_if *zif,
+				      uint16_t df_pref)
 {
-	es->df_pref = zif->es_info.df_pref;
+	es->df_pref = df_pref;
 	if (zebra_evpn_if_bypass(zif))
 		SET_FLAG(es->flags, ZEBRA_EVPNES_BYPASS);
 }
 
-static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
-		struct zebra_if *zif)
+static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_if *zif,
+					 uint16_t df_pref)
 {
 	struct zebra_evpn_es_vtep *zvtep;
 	struct listnode *node;
@@ -2708,10 +2704,11 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
 
 	/* attach es to interface */
 	zif->es_info.es = es;
-	zebra_evpn_es_take_config(es, zif);
+	zebra_evpn_es_take_config(es, zif, df_pref);
 
 	/* attach interface to es */
 	es->zif = zif;
+	es->attached_ifindex = zif->ifp->ifindex;
 	if (if_is_operative(zif->ifp))
 		es->flags |= ZEBRA_EVPNES_OPER_UP;
 	zfdb_dev_kick_es(es);
@@ -2789,6 +2786,7 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	/* clear the es from the parent interface */
 	zif->es_info.es = NULL;
 	es->zif = NULL;
+	es->attached_ifindex = IFINDEX_INTERNAL;
 
 	/* clear all local flags associated with the ES */
 	es->flags &= ~(ZEBRA_EVPNES_OPER_UP | ZEBRA_EVPNES_BR_PORT
@@ -2858,72 +2856,21 @@ static void zebra_evpn_es_remote_info_re_eval(struct zebra_evpn_es **esp)
 	}
 }
 
-bool zebra_evpn_if_has_es_config(const struct zebra_if *zif)
+/* The entry of the segment names the bond of zif: the segment is local from now on */
+void zebra_evpn_es_attach(struct zebra_if *zif, const esi_t *esi, uint16_t df_pref)
 {
-	return memcmp(&zif->es_info.esi, zero_esi, sizeof(*zero_esi)) ||
-	       (zif->es_info.lid && !is_zero_mac(&zif->es_info.sysmac));
-}
+	struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
 
-void zebra_build_type3_esi(uint32_t lid, struct ethaddr *mac, esi_t *esi)
-{
-	int offset = 0;
-	int field_bytes = 0;
-
-	/* build 10-byte type-3-ESI -
-	 * Type(1-byte), MAC(6-bytes), ES-LID (3-bytes)
-	 */
-	field_bytes = 1;
-	esi->val[offset] = ESI_TYPE_MAC;
-	offset += field_bytes;
-
-	field_bytes = ETH_ALEN;
-	memcpy(&esi->val[offset], (uint8_t *)mac, field_bytes);
-	offset += field_bytes;
-
-	esi->val[offset++] = (uint8_t)(lid >> 16);
-	esi->val[offset++] = (uint8_t)(lid >> 8);
-	esi->val[offset++] = (uint8_t)lid;
-}
-
-/* A new local es is created when a local-es-id and sysmac is configured
- * against an interface.
- */
-static void zebra_evpn_local_es_update(struct zebra_if *zif)
-{
-	struct zebra_evpn_es *old_es = zif->es_info.es;
-	struct zebra_evpn_es *es;
-	esi_t _esi, *esi;
-
-	if (!zebra_evpn_is_if_es_capable(zif))
-		return;
-	/* the configuration came first: zebra_evpn_if_init() follows when it is a bond */
-	if (!old_es && zif->zif_type != ZEBRA_IF_BOND)
-		return;
-
-	if (memcmp(&zif->es_info.esi, zero_esi, sizeof(*zero_esi))) {
-		esi = &zif->es_info.esi;
-	} else if (zif->es_info.lid && !is_zero_mac(&zif->es_info.sysmac)) {
-		zebra_build_type3_esi(zif->es_info.lid, &zif->es_info.sysmac,
-				      &_esi);
-		esi = &_esi;
-	} else {
-		esi = zero_esi;
-	}
-
-	if (old_es && !memcmp(&old_es->esi, esi, sizeof(*esi)))
-		/* dup - nothing to be done */
-		return;
-
-	/* release the old_es against the zif */
-	if (old_es)
-		zebra_evpn_local_es_del(&old_es);
-
-	es = zebra_evpn_es_find(esi);
 	if (!es)
 		es = zebra_evpn_es_new(esi);
-
 	if (es)
-		zebra_evpn_es_local_info_set(es, zif);
+		zebra_evpn_es_local_info_set(es, zif, df_pref);
+}
+
+/* The segment leaves its bond. It is freed unless a peer has it. */
+void zebra_evpn_es_detach(struct zebra_evpn_es *es)
+{
+	zebra_evpn_local_es_del(&es);
 }
 
 /* force delete a remote ES on the way down */
@@ -3143,36 +3090,6 @@ static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
 	return zserv_send_message(client, s);
 }
 
-/* sysmac part of a local ESI has changed */
-void zebra_evpn_es_sys_mac_update(struct zebra_if *zif, struct ethaddr *sysmac)
-{
-	if (sysmac)
-		memcpy(&zif->es_info.sysmac, sysmac, sizeof(struct ethaddr));
-	else
-		memset(&zif->es_info.sysmac, 0, sizeof(struct ethaddr));
-
-	zebra_evpn_local_es_update(zif);
-}
-
-/* local-ID part of ESI has changed */
-void zebra_evpn_es_lid_update(struct zebra_if *zif, uint32_t lid)
-{
-	zif->es_info.lid = lid;
-
-	zebra_evpn_local_es_update(zif);
-}
-
-/* type-0 esi has changed */
-void zebra_evpn_es_type0_esi_update(struct zebra_if *zif, esi_t *esi)
-{
-	if (esi)
-		memcpy(&zif->es_info.esi, esi, sizeof(*esi));
-	else
-		memset(&zif->es_info.esi, 0, sizeof(*esi));
-
-	zebra_evpn_local_es_update(zif);
-}
-
 void zebra_evpn_es_cleanup(void)
 {
 	struct zebra_evpn_es *es;
@@ -3243,23 +3160,13 @@ void zebra_evpn_remote_es_cleanup(int64_t cut, unsigned int *left)
 		zlog_debug("%s: remote es cleanup count %u", __func__, es_cnt);
 }
 
-void zebra_evpn_es_df_pref_update(struct zebra_if *zif, uint16_t df_pref)
+/* The segment stays at its bond and has another preference */
+void zebra_evpn_es_df_pref_update(struct zebra_evpn_es *es, uint16_t df_pref)
 {
-	struct zebra_evpn_es *es;
-
-	if (zif->es_info.df_pref == df_pref)
+	if (!es || es->df_pref == df_pref)
 		return;
 
-	zif->es_info.df_pref = df_pref;
-	es = zif->es_info.es;
-
-	if (!es)
-		return;
-
-	if (es->df_pref == zif->es_info.df_pref)
-		return;
-
-	es->df_pref = zif->es_info.df_pref;
+	es->df_pref = df_pref;
 	/* run df election */
 	zebra_evpn_es_role_eval(es, __func__);
 	/* notify bgp */
@@ -3330,23 +3237,13 @@ void zebra_evpn_es_bypass_cfg_update(struct zebra_if *zif, bool bypass)
 /* Only certain types of access ports can be setup as an Ethernet Segment */
 bool zebra_evpn_is_if_es_capable(struct zebra_if *zif)
 {
-	if (zif->zif_type == ZEBRA_IF_BOND)
-		return true;
-
-	/* relax the checks to allow config to be applied in zebra
-	 * before interface is rxed from the kernel
-	 */
-	if (zif->ifp->ifindex == IFINDEX_INTERNAL)
-		return true;
-
-	/* XXX: allow swpX i.e. a regular ethernet port to be an ES link too */
-	return false;
+	return zif->zif_type == ZEBRA_IF_BOND;
 }
 
 void zebra_evpn_if_es_print(struct vty *vty, json_object *json,
 			    struct zebra_if *zif)
 {
-	char buf[ETHER_ADDR_STRLEN];
+	const struct zebra_es_conf *entry = zebra_evpn_es_conf_at(zif->ifp->name);
 	char esi_buf[ESI_STR_LEN];
 
 	if (json) {
@@ -3355,19 +3252,10 @@ void zebra_evpn_if_es_print(struct vty *vty, json_object *json,
 		json_evpn = json_object_new_object();
 		json_object_object_add(json, "evpnMh", json_evpn);
 
-		if (zif->es_info.lid || !is_zero_mac(&zif->es_info.sysmac)) {
-			json_object_int_add(json_evpn, "esId",
-					    zif->es_info.lid);
-			json_object_string_add(
-				json_evpn, "esSysmac",
-				prefix_mac2str(&zif->es_info.sysmac, buf,
-					       sizeof(buf)));
-		} else if (memcmp(&zif->es_info.esi, zero_esi,
-				  sizeof(*zero_esi))) {
+		if (entry) {
+			json_object_string_add(json_evpn, "esName", entry->name);
 			json_object_string_add(json_evpn, "esId",
-					       esi_to_str(&zif->es_info.esi,
-							  esi_buf,
-							  sizeof(esi_buf)));
+					       esi_to_str(&entry->esi, esi_buf, sizeof(esi_buf)));
 		}
 
 		if (zif->flags & ZIF_FLAG_EVPN_MH_UPLINK)
@@ -3378,27 +3266,16 @@ void zebra_evpn_if_es_print(struct vty *vty, json_object *json,
 					? "up"
 					: "down");
 	} else {
-		char mh_buf[80];
+		char mh_buf[160];
 		bool vty_print = false;
 
 		mh_buf[0] = '\0';
 		strlcat(mh_buf, "  EVPN-MH:", sizeof(mh_buf));
-		if (zif->es_info.lid || !is_zero_mac(&zif->es_info.sysmac)) {
+		if (entry) {
 			vty_print = true;
-			snprintf(mh_buf + strlen(mh_buf),
-				 sizeof(mh_buf) - strlen(mh_buf),
-				 " ES id %u ES sysmac %s", zif->es_info.lid,
-				 prefix_mac2str(&zif->es_info.sysmac, buf,
-						sizeof(buf)));
-		} else if (memcmp(&zif->es_info.esi, zero_esi,
-				  sizeof(*zero_esi))) {
-			vty_print = true;
-			snprintf(mh_buf + strnlen(mh_buf, sizeof(mh_buf)),
-				 sizeof(mh_buf)
-					 - strnlen(mh_buf, sizeof(mh_buf)),
-				 " ES id %s",
-				 esi_to_str(&zif->es_info.esi, esi_buf,
-					    sizeof(esi_buf)));
+			snprintf(mh_buf + strlen(mh_buf), sizeof(mh_buf) - strlen(mh_buf),
+				 " ES %s ESI %s", entry->name,
+				 esi_to_str(&entry->esi, esi_buf, sizeof(esi_buf)));
 		}
 
 		if (zif->flags & ZIF_FLAG_EVPN_MH_UPLINK) {
@@ -3541,10 +3418,54 @@ static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_ev
 		json_object_object_add(json, "forwarders", json_fwds);
 }
 
+/* What the configuration says of a segment and why it is attached or is not */
+static void zebra_evpn_es_conf_json(json_object *json, const struct zebra_es_conf *entry)
+{
+	if (!entry)
+		return;
+	json_object_string_add(json, "name", entry->name);
+	json_object_string_add(json, "attachmentState",
+			       zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry)));
+}
+
+/*
+ * The entries of the configuration that no segment stands for: not attached,
+ * and no peer has them. With json each is an object of the array json.
+ */
+static void zebra_evpn_es_show_unattached(struct vty *vty, json_object *json, bool detail)
+{
+	const struct zebra_es_conf *entries;
+	size_t n = zebra_evpn_es_conf_entries(&entries);
+	char esi_buf[ESI_STR_LEN];
+
+	for (size_t i = 0; i < n; i++) {
+		const struct zebra_es_conf *entry = &entries[i];
+		const char *state = zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry));
+		json_object *row;
+
+		if (zebra_evpn_es_find(&entry->esi))
+			continue;
+		esi_to_str(&entry->esi, esi_buf, sizeof(esi_buf));
+		if (json) {
+			row = json_object_new_object();
+			json_object_string_add(row, "esi", esi_buf);
+			zebra_evpn_es_conf_json(row, entry);
+			json_object_array_add(json, row);
+		} else if (detail) {
+			vty_out(vty, "ESI: %s\n Name: %s\n Attachment: %s\n\n", esi_buf,
+				entry->name, state);
+		} else {
+			vty_out(vty, "%-30s %-4s %-21s %-17s %s\n", esi_buf, "-",
+				entry->ifname[0] ? entry->ifname : "-", state, entry->name);
+		}
+	}
+}
+
 static void zebra_evpn_es_show_entry(struct vty *vty, struct zebra_evpn_es *es,
 				     json_object *json_array)
 {
 	const struct zevpn_role_answer *role = zebra_evpn_es_role(es, NULL);
+	const struct zebra_es_conf *entry = zebra_evpn_es_conf_find(&es->esi);
 	char type_str[5];
 	char vtep_str[ES_VTEP_LIST_STR_SZ];
 	const char *state_str;
@@ -3556,6 +3477,7 @@ static void zebra_evpn_es_show_entry(struct vty *vty, struct zebra_evpn_es *es,
 
 		json = json_object_new_object();
 		json_object_string_add(json, "esi", es->esi_str);
+		zebra_evpn_es_conf_json(json, entry);
 
 		if (es->flags & (ZEBRA_EVPNES_LOCAL | ZEBRA_EVPNES_REMOTE)) {
 			json_flags = json_object_new_array();
@@ -3604,8 +3526,9 @@ static void zebra_evpn_es_show_entry(struct vty *vty, struct zebra_evpn_es *es,
 
 		zebra_evpn_es_vtep_str(vtep_str, es, sizeof(vtep_str));
 
-		vty_out(vty, "%-30s %-4s %-21s %-5s %s\n", es->esi_str, type_str,
-			es->zif ? es->zif->ifp->name : "-", state_str, vtep_str);
+		vty_out(vty, "%-30s %-4s %-21s %-17s %-16s %s\n", es->esi_str, type_str,
+			es->zif ? es->zif->ifp->name : "-", state_str, entry ? entry->name : "-",
+			vtep_str);
 	}
 }
 
@@ -3613,6 +3536,7 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		struct zebra_evpn_es *es, json_object *json)
 {
 	const struct zevpn_role_answer *role = zebra_evpn_es_role(es, NULL);
+	const struct zebra_es_conf *entry = zebra_evpn_es_conf_find(&es->esi);
 	char type_str[80];
 	char alg_buf[EVPN_DF_ALG_STR_LEN];
 	struct zebra_evpn_es_vtep *es_vtep;
@@ -3624,6 +3548,7 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		json_object *json_flags;
 
 		json_object_string_add(json, "esi", es->esi_str);
+		zebra_evpn_es_conf_json(json, entry);
 		if (es->zif)
 			json_object_string_add(json, "accessPort",
 					       es->zif->ifp->name);
@@ -3687,6 +3612,9 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		}
 
 		vty_out(vty, "ESI: %s\n", es->esi_str);
+		if (entry)
+			vty_out(vty, " Name: %s\n Attachment: %s\n", entry->name,
+				zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry)));
 		vty_out(vty, " Type: %s\n", type_str);
 		vty_out(vty, " Interface: %s\n",
 				(es->zif) ?
@@ -3781,12 +3709,13 @@ void zebra_evpn_es_show(struct vty *vty, bool uj)
 		json_array = json_object_new_array();
 	} else {
 		vty_out(vty, "Type: B bypass, L local, R remote, N non-DF\n");
-		vty_out(vty, "%-30s %-4s %-21s %-5s %s\n", "ESI", "Type", "ES-IF", "State",
-			"VTEPs");
+		vty_out(vty, "%-30s %-4s %-21s %-17s %-16s %s\n", "ESI", "Type", "ES-IF", "State",
+			"Name", "VTEPs");
 	}
 
 	RB_FOREACH(es, zebra_es_rb_head, &zmh_info->es_rb_tree)
 		zebra_evpn_es_show_entry(vty, es, json_array);
+	zebra_evpn_es_show_unattached(vty, json_array, false);
 
 	if (uj)
 		vty_json(vty, json_array);
@@ -3809,6 +3738,7 @@ void zebra_evpn_es_show_detail(struct vty *vty, bool uj)
 		if (uj)
 			json_object_array_add(json_array, json);
 	}
+	zebra_evpn_es_show_unattached(vty, json_array, true);
 
 	if (uj)
 		vty_json(vty, json_array);
@@ -3827,20 +3757,15 @@ void zebra_evpn_es_show_esi(struct vty *vty, bool uj, esi_t *esi)
 
 	if (es) {
 		zebra_evpn_es_show_entry_detail(vty, es, json);
+	} else if (uj) {
+		zebra_evpn_es_conf_json(json, zebra_evpn_es_conf_find(esi));
 	} else {
-		if (!uj) {
-			esi_to_str(esi, esi_str, sizeof(esi_str));
-			vty_out(vty, "ESI %s does not exist\n", esi_str);
-		}
+		esi_to_str(esi, esi_str, sizeof(esi_str));
+		vty_out(vty, "ESI %s does not exist\n", esi_str);
 	}
 
 	if (uj)
 		vty_json(vty, json);
-}
-
-void zebra_evpn_mh_if_init(struct zebra_if *zif)
-{
-	zif->es_info.df_pref = EVPN_MH_DF_PREF_DEFAULT;
 }
 
 void zebra_evpn_mh_json(json_object *json)

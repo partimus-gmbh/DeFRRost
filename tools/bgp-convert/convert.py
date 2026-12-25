@@ -11,7 +11,8 @@ is what is committed and reviewed. Nothing of it runs in a test. A line it
 cannot map refuses the whole file, with the line and the reason, and a
 suite with a refused file is left as it is.
 
-  convert.py file FILE                print FILE converted, its BGP and its
+  convert.py file [--skip-invalid-segments] FILE
+                                      print FILE converted, its BGP and its
                                       Ethernet segments, and on standard
                                       error what was dropped
   convert.py bfd [--write] [--report FILE] [--validate YANGDIR[:YANGDIR...]]
@@ -28,6 +29,11 @@ every section with yanglint against the YANG modules in the given
 directories (the modules the section names and what they import). --black BLACK
 formats the test programs written with that black (the edits the
 run-time stage writes are one line each).
+
+file refuses a file with an Ethernet segment that no entry of the services
+can hold: its ESI is all ones, or its interface has a name that is not
+ASCII. With --skip-invalid-segments it leaves such a segment out, says so
+for each of its lines, and prints how many it left out.
 """
 
 import argparse
@@ -46,12 +52,19 @@ import model  # noqa: E402
 import suite  # noqa: E402
 
 SECTION_SPLIT = "\n" + conffile.DIVIDER + "\n"
+NOT_UTF_8 = "a line that is not UTF-8"
+SKIPPED = "segments skipped: %d"
 
 
 def cmd_file(args):
-    with open(args.file) as f:
-        text = f.read()
-    new, fres = conffile.convert_text(text, args.file)
+    try:
+        with open(args.file, encoding="utf-8") as f:
+            text = f.read()
+    except UnicodeDecodeError as err:
+        lineno = err.object.count(b"\n", 0, err.start) + 1
+        print("%s:%d: %s" % (args.file, lineno, NOT_UTF_8), file=sys.stderr)
+        return 1
+    new, fres = conffile.convert_text(text, args.file, args.skip_invalid_segments)
     for lineno, line, reason, follows in fres.refusals:
         if not follows:
             print("%s:%d: %s: %s" % (args.file, lineno, line, reason), file=sys.stderr)
@@ -59,6 +72,8 @@ def cmd_file(args):
         return 1
     for note in fres.notes:
         print("%s:%s" % (args.file, note), file=sys.stderr)
+    if args.skip_invalid_segments:
+        print("%s: %s" % (args.file, SKIPPED % fres.skipped_segments), file=sys.stderr)
     sys.stdout.write(new if new is not None else text)
     return 0
 
@@ -326,6 +341,11 @@ def main():
     )
     sub = parser.add_subparsers(dest="cmd")
     p = sub.add_parser("file")
+    p.add_argument(
+        "--skip-invalid-segments",
+        action="store_true",
+        help="leave out Ethernet segments that no entry can hold",
+    )
     p.add_argument("file")
     p = sub.add_parser("suites")
     p.add_argument("topotests")

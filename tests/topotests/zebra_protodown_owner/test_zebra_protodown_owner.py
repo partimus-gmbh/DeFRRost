@@ -39,6 +39,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.evpn_segment import no_segment_ok, segment_ok
 from lib.link_watch import LinkWatch, brief, let_go, with_carrier
 from lib.mgmt_edit import config, edit_ok
 from lib.topogen import Topogen, get_topogen
@@ -49,7 +50,7 @@ pytestmark = [pytest.mark.mgmtd]
 ROUTER = "/frr-router:router"
 DEFAULT_BIT, OTHER_BIT = 7, 9
 MACVLAN, DUMMY, VXLAN, BOND, PORT = "mv0", "d0", "vx0", "bond0", "p1"
-SEGMENT = ("evpn mh es-id 1", "evpn mh es-sys-mac 44:38:39:ff:ff:01")
+ESI = "03:44:38:39:ff:ff:01:00:00:01"
 
 
 def setup_module(mod):
@@ -229,8 +230,10 @@ def test_hold_of_sharpd_stays_when_it_goes(r1, end):
 
 
 def segment(node, add):
-    lines = SEGMENT if add else ["no " + c.rsplit(" ", 1)[0] for c in SEGMENT]
-    config(node, "configure terminal\ninterface %s\n %s\n" % (BOND, "\n ".join(lines)))
+    if add:
+        segment_ok(node, BOND, ESI)
+    else:
+        no_segment_ok(node, BOND)
 
 
 def check_segment(node, there):
