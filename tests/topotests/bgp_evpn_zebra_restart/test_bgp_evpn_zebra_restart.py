@@ -28,6 +28,7 @@ shows that the grace is over: its end removes the route.
 
 import json
 import os
+import sys
 
 import pytest
 from lib import topotest
@@ -37,6 +38,11 @@ from lib.topogen import Topogen
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../bgp_evpn_neigh_rows"))
+
+# pylint: disable=C0413
+from neigh_rows_common import put_row
+
 SERVICES = "/frr-services:services"
 L3VNI = 4001
 LIVE = "10.0.0.2"
@@ -198,6 +204,12 @@ def write_dead_neigh(router, dev, address, mac):
     )
 
 
+def write_dead_host(router, dev, address, mac):
+    "The row of a host has the mark with which the kernel keeps it, and is heard."
+    row = {"state": "STALE", "mac": mac, "learned": True, "valid": True, "proto": 11}
+    put_row(router, dev, address, row)
+
+
 def write_dead_flood(router, vni):
     router.cmd_raises(
         "bridge fdb append %s dev vxlan%d dst %s self permanent" % (ZERO, vni, DEAD)
@@ -216,7 +228,7 @@ def write_dead_rows(router, vni, zebra_runs=False):
     mac, address = host(vni, DEAD)
     write_dead_flood(router, vni)
     write_dead_mac(router, "vxlan%d" % vni, mac)
-    write_dead_neigh(router, "br%d" % vni, address, mac)
+    write_dead_host(router, "br%d" % vni, address, mac)
     if vni == 100:
         write_dead_mac(router, "vxlan%d" % L3VNI, DEAD_RMAC)
         write_dead_neigh(router, "br%d" % L3VNI, DEAD, DEAD_RMAC)

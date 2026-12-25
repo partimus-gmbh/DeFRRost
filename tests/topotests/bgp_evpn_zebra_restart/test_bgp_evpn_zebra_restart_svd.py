@@ -46,6 +46,7 @@ from test_bgp_evpn_zebra_restart import (
     host,
     neigh_rows,
     shape,
+    write_dead_host,
     write_dead_neigh,
     zebra_view,
 )
@@ -201,7 +202,7 @@ def write_dead_rows(router, vni, zebra_runs=False):
         % (ZERO, DEAD, vni)
     )
     write_dead_mac(router, vni, mac)
-    write_dead_neigh(router, "vlan%d" % vni, address, mac)
+    write_dead_host(router, "vlan%d" % vni, address, mac)
     if vni == 100:
         write_dead_mac(router, L3VNI, DEAD_RMAC)
         write_dead_neigh(router, "vlan%d" % L3VNI, DEAD, DEAD_RMAC)
