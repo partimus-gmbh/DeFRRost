@@ -34,6 +34,8 @@ BDS = tuple(range(1, 11))
 TENANTS = ("red", "blue", "green")
 VID = dict({n: 10 + n for n in BDS}, red=901, blue=902, green=903)
 TABLE = {"red": 1001, "blue": 1002, "green": 1003}
+# a VRF the domain moves to in some seeds
+SPARE, SPARE_TABLE = "spare", 1009
 SYSMAC = ("44:38:39:ff:ff:01", "44:38:39:ff:ff:02")
 UPLINK = "%s-eth0"
 PORT = "%s-eth1"
@@ -79,6 +81,11 @@ class Leaf:
             "l3vni": {t: vni_of(t) for t in TENANTS},
             "net": {t: 1 for t in TENANTS},
             "es": 0 if name in ON_SEGMENT else None,
+            # whether a tenant is there, its mode of graceful restart, and
+            # the VRF of the domain: default, or one without a neighbor
+            "tenant": {t: True for t in TENANTS},
+            "mode": {t: None for t in TENANTS},
+            "underlay": "default",
         }
         segs = list(BDS) + list(TENANTS)
         self.dev = {
@@ -93,6 +100,8 @@ class Leaf:
             "second": {n: False for n in (1, 2, 3, 4)},
             "es": "up" if name in ON_SEGMENT else None,
             "local": False,
+            "port": "up",
+            "spare": False,
         }
         self.dev["master"].update({t: t for t in TENANTS})
 
@@ -121,9 +130,10 @@ class Leaf:
                 "name": "bd%d" % n,
                 "domain": [{"name": "dc", "evpn": {"vni": bd["vni"]}}],
             }
-            if bd["vrf"]:
+            served = bd["vrf"] and self.cfg["tenant"][bd["vrf"]]
+            if served:
                 entry["vrf"] = bd["vrf"]
-            if bd["irb"]:
+            if served and bd["irb"]:
                 sets = [gateways(n)] + ([gateways(n, True)] if bd["second"] else [])
                 entry["irb"] = {
                     "unsolicited-neighbor-learning": "enable",
@@ -143,13 +153,15 @@ class Leaf:
         domain = {
             "name": "dc",
             "transport": {"vxlan": {}},
-            "underlay-vrf": "default",
+            "underlay-vrf": self.cfg["underlay"],
             "evpn": {"duplicate-address-detection": {"detect": "disable"}},
         }
         return {"domain": [domain], "vpls": vpls}
 
     def tenant(self, name):
-        "The entry of a tenant in /frr-vrf:vrf."
+        "The entry of a tenant in /frr-vrf:vrf, None for a tenant that is gone."
+        if not self.cfg["tenant"][name]:
+            return None
         number = NUMBER[self.name]
         nets = [
             "10.2%d.%d.%d/32" % (TENANTS.index(name), number, i + 1)
@@ -163,10 +175,9 @@ class Leaf:
                 }
             }
         if name == "green":
-            unicast["vpn-leaking"] = {
-                "evpn-route-next-hop": "direct",
-                "import-from-instance": [{"instance": "red"}],
-            }
+            unicast["vpn-leaking"] = {"evpn-route-next-hop": "direct"}
+            if self.cfg["tenant"]["red"]:
+                unicast["vpn-leaking"]["import-from-instance"] = [{"instance": "red"}]
         entry = {
             "name": name,
             "type": "tenant",
@@ -177,6 +188,9 @@ class Leaf:
                 "address-family": {"ipv4-unicast": unicast},
             },
         }
+        if self.cfg["mode"][name]:
+            mode = {"mode": self.cfg["mode"][name]}
+            entry["frr-bgp:bgp"]["graceful-restart"] = mode
         if self.cfg["l3vni"][name]:
             entry["frr-services:l3vpn"] = {
                 "domain": [
@@ -194,15 +208,42 @@ class Leaf:
     def edits(self, old=None):
         """The edits of one commit that make the configuration old (a Leaf,
         None for any) into this one."""
-        out = [
-            ("replace", vrf_xpath(t), {VRF_LIST: [self.tenant(t)]})
-            for t in TENANTS
-            if old is None or old.tenant(t) != self.tenant(t)
-        ]
+        out = []
+        for name in TENANTS:
+            entry = self.tenant(name)
+            if old is not None and old.tenant(name) == entry:
+                continue
+            document = {VRF_LIST: [entry]} if entry else None
+            out.append(("replace" if entry else "remove", vrf_xpath(name), document))
+        before = old.cfg["underlay"] if old else "default"
+        if before != self.cfg["underlay"]:
+            out += self.underlay_edits()
         if old is None or old.services() != self.services():
             document = {"frr-services:services": self.services()}
             out.append(("replace", SERVICES, document))
         return out
+
+    def underlay_edits(self):
+        "The edits, beside the domain's own, that move the domain between VRFs."
+        family = vrf_xpath(
+            "default",
+            "/frr-bgp:bgp/neighbor[address='10.255.0.9']/address-family/l2vpn-evpn",
+        )
+        if self.cfg["underlay"] == "default":
+            enable = {"frr-bgp:l2vpn-evpn": {"admin-state": "enable"}}
+            return [("replace", family, enable), ("remove", vrf_xpath(SPARE), None)]
+        spare = {
+            "name": SPARE,
+            "type": "underlay",
+            "frr-bgp:bgp": {
+                "autonomous-system": 65000,
+                "router-id": loopback(self.name),
+            },
+        }
+        return [
+            ("remove", family, None),
+            ("replace", vrf_xpath(SPARE), {VRF_LIST: [spare]}),
+        ]
 
     def segment_lines(self):
         "The lines of the segment's interface."
@@ -379,6 +420,7 @@ class Leaf:
             "bridge vlan add vid %d-%d dev %s" % (VID[1], VID[10], port),
             "ip link set %s up" % port,
         ]
+        out += self.spare_add() if self.dev["spare"] else []
         for vid in VID.values():
             out.append("bridge vlan add vid %d dev br0 self" % vid)
         for tenant, there in self.dev["vrf"].items():
@@ -388,6 +430,13 @@ class Leaf:
         for seg in self.dev["svi"]:
             out += self.svi_add(seg)
         return out + self.segment_add()
+
+    @staticmethod
+    def spare_add():
+        return [
+            "ip link add %s type vrf table %d" % (SPARE, SPARE_TABLE),
+            "ip link set %s up" % SPARE,
+        ]
 
     @staticmethod
     def vrf_add_bare(tenant):
