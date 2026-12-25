@@ -1300,6 +1300,7 @@ tests_bgpd_test_bgp_vpn_leak_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_model_instance_rules \
 	-Wl,--wrap=event_cancel \
 	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_num_connects \
 	-Wl,--wrap=bgp_zebra_send_capabilities \
 	-Wl,--wrap=vpn_leak_to_vrf_withdraw_all \
 	-Wl,--wrap=vpn_leak_to_vrf_update_all \

@@ -176,6 +176,14 @@ static struct interface vrf_device[] = {
 	{ .name = "vrf-dev3", .ifindex = 103, .flags = IFF_UP },
 };
 
+/* zebra was connected: until then every next hop counts as reachable */
+static bool zebra_seen;
+
+int __wrap_bgp_zebra_num_connects(void)
+{
+	return zebra_seen;
+}
+
 struct interface *__wrap_if_get_vrf_loopback(vrf_id_t vrf_id)
 {
 	if (vrf_id == VRF_UNKNOWN || vrf_id < FAKE_VRF_ID ||
@@ -3992,9 +4000,10 @@ static struct bgp_path_info *red_path_of(const char *prefix, struct peer *from, 
 	return found;
 }
 
-/* prefix as from, a neighbor of RED, sends it: itself the next hop, the communities given. */
-static struct bgp_path_info *red_receive_from(struct peer *from, const char *prefix,
-					      struct community *com, struct ecommunity *ecom)
+/* prefix as from, a neighbor of RED, sends it: hop the next hop, the communities given. */
+static struct bgp_path_info *red_receive_by(struct peer *from, const char *prefix,
+					    struct in_addr hop, struct community *com,
+					    struct ecommunity *ecom)
 {
 	struct attr attr;
 	struct bgp_attr_section section;
@@ -4002,7 +4011,7 @@ static struct bgp_path_info *red_receive_from(struct peer *from, const char *pre
 
 	assert(str2prefix(prefix, &p));
 	bgp_attr_default_set(&attr, red, BGP_ORIGIN_IGP);
-	attr.nexthop = from->connection->su.sin.sin_addr;
+	attr.nexthop = hop;
 	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
 	attr.mp_nexthop_len = 0;
 	if (com)
@@ -4015,6 +4024,13 @@ static struct bgp_path_info *red_receive_from(struct peer *from, const char *pre
 	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 	return red_path_of(prefix, from, 0);
+}
+
+/* The same with itself the next hop. */
+static struct bgp_path_info *red_receive_from(struct peer *from, const char *prefix,
+					      struct community *com, struct ecommunity *ecom)
+{
+	return red_receive_by(from, prefix, from->connection->su.sin.sin_addr, com, ecom);
 }
 
 /* prefix from RED's neighbor, with the communities given (NULL: none); its path. */
@@ -4807,6 +4823,261 @@ static void next_hop_answered_away_case(void)
 	red_end();
 }
 
+#define BLUE_LEAKS                                                                                \
+	RD(8)                                                                                     \
+	"," EXPORT_RT(RT(1)) ",\"export-label\":108," EXPORT_ON "," IMPORT_RT(RT(9)) "," IMPORT_ON
+
+/*
+ * The next-hop entries of a route, its VPN copy and the import of that in BLUE,
+ * under every sequence of a few events. The entries, the leak and the selection
+ * are bgpd's own; an answer is written into the entry by hand. What is due is
+ * worked out from the events alone.
+ */
+#define NHE_PREFIX "10.25.9.1/32"
+
+enum nhe_event {
+	NHE_FIRST = 0, /* received by a next hop */
+	NHE_SECOND,    /* by another one */
+	NHE_ITSELF,    /* by its own address, which is not tracked */
+	NHE_WITHDRAWN,
+	NHE_SETTLED, /* the selections run, removed paths leave their tables */
+	NHE_RULE,    /* the neighbor's single-hop rule turns, nobody is asked */
+	NHE_DEVICE,  /* RED's device turns, with the walk of its event */
+	NHE_REACHED, /* an answer to the entry of the route */
+	NHE_UNREACHED,
+	NHE_EVENTS,
+};
+
+#define NHE_LENGTH 4
+
+static const char *const nhe_hops[] = { "192.0.2.9", "192.0.2.10", "10.25.9.1" };
+
+/* the route as the events say it is */
+static struct {
+	int hop; /* of nhe_hops, -1: it is withdrawn */
+	bool need;
+	bool rule;
+	bool device;
+	/*
+	 * the last answer to each next hop, by its need: an entry keeps it as
+	 * long as a path holds it, one that is removed and not settled too
+	 */
+	bool reached[2][2];
+} nhe;
+
+/* The route goes from its next hop. Its copies, if it had any, still hold the entry. */
+static void nhe_leaves(void)
+{
+	if (nhe.hop >= 0 && nhe.hop != NHE_ITSELF && !nhe.device)
+		nhe.reached[nhe.hop][nhe.need] = false;
+}
+
+static struct bgp_path_info *nhe_route(void)
+{
+	return red_path_of(NHE_PREFIX, red_peer, 0);
+}
+
+static void nhe_answer(bool reached)
+{
+	struct bgp_path_info *pi = nhe_route();
+
+	if (!pi || !pi->nexthop)
+		return;
+	nhe.reached[nhe.hop][nhe.need] = reached;
+	if (reached) {
+		next_hop_answer(pi->nexthop, 10, BGP_NEXTHOP_CHANGED);
+		return;
+	}
+	UNSET_FLAG(pi->nexthop->flags, BGP_NEXTHOP_VALID);
+	pi->nexthop->nexthop_num = 0;
+	pi->nexthop->change_flags = BGP_NEXTHOP_CHANGED;
+	evaluate_paths(pi->nexthop);
+}
+
+static void nhe_happens(enum nhe_event event)
+{
+	struct bgp_path_info *pi;
+	struct in_addr hop;
+
+	switch (event) {
+	case NHE_FIRST:
+	case NHE_SECOND:
+	case NHE_ITSELF:
+		/* the same route again changes nothing */
+		if (nhe.hop != (int)event) {
+			nhe_leaves();
+			nhe.need = nhe.rule;
+		}
+		nhe.hop = event;
+		assert(inet_pton(AF_INET, nhe_hops[event], &hop) == 1);
+		red_receive_by(red_peer, NHE_PREFIX, hop, NULL, NULL);
+		return;
+	case NHE_WITHDRAWN:
+		nhe.hop = -1;
+		if (nhe_route())
+			red_withdraw(NHE_PREFIX);
+		return;
+	case NHE_SETTLED:
+		run_queues();
+		for (int i = 0; i < 4; i++)
+			if (i / 2 != nhe.hop || i % 2 != nhe.need)
+				nhe.reached[i / 2][i % 2] = false;
+		return;
+	case NHE_RULE:
+		nhe.rule = !nhe.rule;
+		COND_FLAG(red_peer->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK, !nhe.rule);
+		return;
+	case NHE_DEVICE:
+		nhe.device = !nhe.device;
+		COND_FLAG(vrf_device[0].flags, IFF_UP, nhe.device);
+		pi = nhe_route();
+		if (pi)
+			vpn_leak_from_vrf_update(def, red, pi);
+		return;
+	case NHE_REACHED:
+	case NHE_UNREACHED:
+		nhe_answer(event == NHE_REACHED);
+		return;
+	case NHE_EVENTS:
+		return;
+	}
+}
+
+/* An entry without a user is one that a path did not let go. */
+static bool nhe_entries_used(void)
+{
+	struct bgp_nexthop_cache *bnc;
+
+	frr_each (bgp_nexthop_cache, &red->nexthop_cache_table[AFI_IP], bnc)
+		if (LIST_EMPTY(&bnc->paths) && LIST_EMPTY(&bnc->peers))
+			return false;
+	return true;
+}
+
+/* A copy is on the entry of its source, or on none where it forwards nowhere. */
+static const char *nhe_copy_wrong(const struct bgp_path_info *pi, const struct bgp_path_info *copy)
+{
+	if (!nhe.device)
+		return copy->nexthop || CHECK_FLAG(copy->flags, BGP_PATH_VALID)
+			       ? "a copy without a device is on no entry and not valid"
+			       : NULL;
+	if (copy->nexthop != pi->nexthop)
+		return "a copy is on the entry of its source";
+	return !CHECK_FLAG(copy->flags, BGP_PATH_VALID) ? "a copy is valid as its source" : NULL;
+}
+
+static const char *nhe_wrong(void)
+{
+	const struct bgp_path_info *pi = nhe_route(), *copy, *import;
+	struct prefix p;
+
+	if (!nhe_entries_used())
+		return "an entry has a user";
+	if (!pi != (nhe.hop < 0))
+		return "the route is there";
+	if (!pi)
+		return NULL;
+	if (nhe.hop == NHE_ITSELF)
+		return pi->nexthop || CHECK_FLAG(pi->flags, BGP_PATH_VALID)
+			       ? "a route by its own address is on no entry and not valid"
+			       : NULL;
+	assert(str2prefix(nhe_hops[nhe.hop], &p));
+	if (!pi->nexthop || !prefix_same(&pi->nexthop->prefix, &p))
+		return "the route is on the entry of its next hop";
+	if (pi->nexthop->must_be_connected != nhe.need)
+		return "it is on the one of its neighbor's rule";
+	if (!!CHECK_FLAG(pi->flags, BGP_PATH_VALID) != nhe.reached[nhe.hop][nhe.need])
+		return "it is valid as the last answer says";
+	copy = the_copy(pi);
+	if (copy && nhe_copy_wrong(pi, copy))
+		return nhe_copy_wrong(pi, copy);
+	import = copy ? path_in(blue, NHE_PREFIX, BGP_ROUTE_IMPORTED) : NULL;
+	return import ? nhe_copy_wrong(pi, import) : NULL;
+}
+
+/* A new start: no route, no entry, the rule and the device there. */
+static void nhe_begin(void)
+{
+	if (nhe_route())
+		red_withdraw(NHE_PREFIX);
+	run_queues();
+	UNSET_FLAG(red_peer->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK);
+	SET_FLAG(vrf_device[0].flags, IFF_UP);
+	nhe.hop = -1;
+	nhe.need = false;
+	memset(nhe.reached, 0, sizeof(nhe.reached));
+	nhe.rule = nhe.device = true;
+	assert(bgp_nexthop_cache_count(&red->nexthop_cache_table[AFI_IP]) == 0);
+}
+
+static void next_hop_entries_case(void)
+{
+	unsigned int sequences = 1, wrong = 0, copies = 0, imports = 0;
+	struct bgp_path_info *pi;
+
+	leak[I_RED] = RED_LEAKS;
+	leak[I_BLUE] = BLUE_LEAKS;
+	more[I_RED] = RED_EBGP_NEIGHBOR;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	blue->vrf_id = FAKE_VRF_ID + 1;
+	red_peer = lookup(red, "192.0.2.9");
+	/* with it a route that is its own next hop is refused */
+	SET_FLAG(red->flags, BGP_FLAG_IMPORT_CHECK);
+	zebra_seen = true;
+
+	probe_call("the neighbor's single-hop rule off, its route exported again");
+	nhe_begin();
+	nhe_happens(NHE_FIRST);
+	nhe_happens(NHE_REACHED);
+	run_queues();
+	nhe_happens(NHE_RULE);
+	pi = nhe_route();
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+	probe_due("after it", "the copy", !!the_copy(pi), true);
+	probe_due("after it", "the copy on the entry of the route",
+		  the_copy(pi) && the_copy(pi)->nexthop == pi->nexthop, true);
+	probe_due("after it", "the copy valid",
+		  the_copy(pi) && CHECK_FLAG(the_copy(pi)->flags, BGP_PATH_VALID), true);
+	probe_end_case("the next-hop entry of a copy",
+		       "a setting of the source's neighbor changed");
+
+	probe_call("every sequence of events");
+	for (unsigned int i = 0; i < NHE_LENGTH; i++)
+		sequences *= NHE_EVENTS;
+	for (unsigned int sequence = 0; sequence < sequences; sequence++) {
+		unsigned int rest = sequence;
+
+		nhe_begin();
+		for (unsigned int i = 0; i < NHE_LENGTH; i++, rest /= NHE_EVENTS) {
+			const char *what;
+
+			nhe_happens(rest % NHE_EVENTS);
+			what = nhe_wrong();
+			if (what) {
+				if (wrong++ < 5)
+					printf("  not as due: %s, sequence %u after event %u\n",
+					       what, sequence, i);
+				break;
+			}
+			pi = nhe_route();
+			copies += pi && the_copy(pi) && the_copy(pi)->nexthop;
+			pi = path_in(blue, NHE_PREFIX, BGP_ROUTE_IMPORTED);
+			imports += pi && pi->nexthop;
+		}
+	}
+	nhe_begin();
+	probe_due("after all", "sequences with something not as due", wrong, 0);
+	probe_due("after all", "copies and imports seen on an entry", copies && imports, true);
+	probe_end_case("the next-hop entry of a copy", "every sequence of 4 events");
+
+	zebra_seen = false;
+	UNSET_FLAG(red->flags, BGP_FLAG_IMPORT_CHECK);
+	blue->vrf_id = VRF_UNKNOWN;
+	red_end();
+}
+
 /*
  * An export route-map reads the RPKI answer of the validator of the
  * instance the source's peer belongs to: for RED's import of a type-5 route
@@ -5285,9 +5556,6 @@ static void export_selection_unchanged_case(void)
  * 65001:1 under 65001:8 and imports 65001:9. Both export maps permit all.
  */
 #define RECIPROCAL_PREFIX "10.26.8.0/24"
-#define BLUE_LEAKS                                                                                \
-	RD(8)                                                                                     \
-	"," EXPORT_RT(RT(1)) ",\"export-label\":108," EXPORT_ON "," IMPORT_RT(RT(9)) "," IMPORT_ON
 /* more queue runs than any sequence that ends takes */
 #define RUNS_LIMIT 40
 
@@ -8057,6 +8325,8 @@ int main(void)
 	copy_audit("the metric of a next hop");
 	next_hop_answered_away_case();
 	copy_audit("a path back from its withdrawal");
+	next_hop_entries_case();
+	copy_audit("the next-hop entry of a copy");
 	rpki_answer_case();
 	copy_audit("an RPKI answer");
 	neighbors_there(false);
