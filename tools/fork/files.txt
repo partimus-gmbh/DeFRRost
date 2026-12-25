@@ -574,6 +574,8 @@ tests/zebra/test_evpn_l3_bind.c
 tests/zebra/test_evpn_l3_place.h
 tests/zebra/test_evpn_neigh_row.c
 tests/zebra/test_evpn_neigh_table.c
+tests/zebra/test_evpn_own.c
+tests/zebra/test_evpn_own_ask.c
 tests/zebra/test_fec_label.c
 tests/zebra/test_label_chunks.c
 tests/zebra/test_netlink_dplane.c
@@ -646,6 +648,7 @@ tests/zebra/test_zebra_route_device.c
 tests/zebra/test_zebra_route_device.h
 tests/zebra/test_zebra_router_rules.c
 tests/zebra/test_zebra_services_commit.c
+tests/zebra/test_zebra_services_deliveries.c
 tests/zebra/test_zebra_services_entry.c
 tests/zebra/test_zebra_services_resolve.c
 tests/zebra/test_zebra_services_rules.c
@@ -738,6 +741,10 @@ zebra/zebra_evpn_neigh_row.c
 zebra/zebra_evpn_neigh_row.h
 zebra/zebra_evpn_neigh_wire.c
 zebra/zebra_evpn_neigh_wire.h
+zebra/zebra_evpn_own.c
+zebra/zebra_evpn_own.h
+zebra/zebra_evpn_own_wire.c
+zebra/zebra_evpn_own_wire.h
 zebra/zebra_evpn_pace.c
 zebra/zebra_evpn_pace.h
 zebra/zebra_evpn_port.c

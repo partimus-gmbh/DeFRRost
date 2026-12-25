@@ -383,14 +383,22 @@ unsigned int zfdb_table_open(struct zfdb_table *table, ifindex_t ifindex, int64_
 	return n;
 }
 
-void zfdb_table_kick_device(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation)
+void zfdb_table_kick_macs(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation,
+			  bool (*wanted)(const struct ethaddr *mac, const void *arg),
+			  const void *arg)
 {
 	struct zfdb_entry *entry;
 
 	/* a kick frees and makes no entry here */
 	for (entry = entry_find_from(table, ifindex, incarnation, 0);
 	     entry_of(entry, ifindex, incarnation); entry = zfdb_rows_next(&table->rows, entry))
-		zfdb_table_kick(table, &entry->key);
+		if (!wanted || wanted(&entry->key.mac, arg))
+			zfdb_table_kick(table, &entry->key);
+}
+
+void zfdb_table_kick_device(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation)
+{
+	zfdb_table_kick_macs(table, ifindex, incarnation, NULL, NULL);
 }
 
 void zfdb_table_kick_vni(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation,
