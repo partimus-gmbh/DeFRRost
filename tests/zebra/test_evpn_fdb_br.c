@@ -68,6 +68,8 @@ enum fault {
 	FAULT_READ_IS_NOT_WAITED_FOR,
 	FAULT_SECOND_READ_IS_NOT_WAITED_FOR,
 	FAULT_LET_GO_IS_NOT_READ,
+	FAULT_HELD_IS_KNOWN,
+	FAULT_PEER_SPEAKS_FOR_THE_HOST,
 	FAULT_READ_THAT_IS_ASKED_IS_ENDED,
 	/* the operation */
 	FAULT_ACCESS_FOLLOWS_THE_HOST,
@@ -411,6 +413,8 @@ static const struct zfdb_br_wish wishes[] = {
 	{ .want = ZFDB_BR_HOST, .port = PORT_A },
 	{ .want = ZFDB_BR_HOST, .port = PORT_A, .inactive = true },
 	{ .want = ZFDB_BR_HOST, .port = PORT_B },
+	{ .want = ZFDB_BR_ACCESS, .port = PORT_A, .inactive = true, .unread = true },
+	{ .want = ZFDB_BR_HOST, .port = PORT_A, .inactive = true, .unread = true },
 };
 
 struct op_run {
@@ -452,6 +456,7 @@ static const char *op_result_wrong(const struct op_run *r)
 	enum zfdb_br_want want = op->wish.want;
 	bool there = r->k.there[1];
 	bool ages = want == ZFDB_BR_HOST || want == ZFDB_BR_RELEASE;
+	bool active = !op->wish.inactive || op->wish.unread;
 	bool right = false;
 
 	switch (op->result.outcome) {
@@ -462,12 +467,11 @@ static const char *op_result_wrong(const struct op_run *r)
 				 row->sticky == op->wish.sticky &&
 				 row->extern_learn == !op->wish.sticky;
 		else if (want == ZFDB_BR_ACCESS)
-			right &= row->state == STA && row->watched &&
-				 (row->inactive || !op->wish.inactive) &&
+			right &= row->state == STA && row->watched && (row->inactive || active) &&
 				 op->result.inactive == row->inactive;
 		else
 			right &= want == ZFDB_BR_HOST && row->state == DYN && row->watched &&
-				 (row->inactive || !op->wish.inactive);
+				 (row->inactive || active);
 		return right ? NULL : "a row is said to stand that does not";
 	case ZFDB_BR_REFUSED:
 	case ZFDB_BR_NO_PLACE:
@@ -512,6 +516,12 @@ static const char *op_wrong(const struct op_run *r)
 		return "the row of a host was deleted";
 	if (r->learned_put_over && want != ZFDB_BR_NET && want != ZFDB_BR_ACCESS && !r->blind)
 		return "a row was written over that of a host";
+	/* a host is active behind it only if it was in front of it, and its row was not unlearned */
+	if (!op_acts && !(r->was_there && was->port == op->unlearn) && op->wish.unread &&
+	    op->result.outcome == ZFDB_BR_STANDS &&
+	    row->inactive == (r->was_there && was->port == op->wish.port && was->state != LOC &&
+			      !(was->watched && was->inactive)))
+		return "a peer's word about the host is written over its own";
 	return r->blind ? NULL : op_result_wrong(r);
 }
 
@@ -713,6 +723,8 @@ static struct zfdb_br_wish wish_ref(const struct zfdb_br_facts *f, bool *asleep)
 	bool local = l2->there && l2->place == ZFDB_DEV_PLACE_LOCAL;
 	bool lacks = !l2->there || l2->place == ZFDB_DEV_PLACE_NONE;
 	bool shared = local && l2->peer_static && !l2->gateway;
+	/* zebra has read the row since the instance serves */
+	bool read = l2->known && !l2->reads;
 
 	*asleep = f->no_vlan;
 	if (*asleep || f->stopping || (!l2->there && !l3->there) || (local && l2->gateway) ||
@@ -726,7 +738,8 @@ static struct zfdb_br_wish wish_ref(const struct zfdb_br_facts *f, bool *asleep)
 	if (local && !(shared && l2->goes.at == ZFDB_PLACE_NETWORK))
 		return (struct zfdb_br_wish){ .want = shared ? ZFDB_BR_ACCESS : ZFDB_BR_HOST,
 					      .port = l2->port,
-					      .inactive = l2->inactive };
+					      .inactive = l2->inactive,
+					      .unread = l2->inactive && !read };
 	if ((shared || (l2->there && l2->place == ZFDB_DEV_PLACE_REMOTE && !l2->frozen)) &&
 	    l2->to.to != ZFDB_DEV_TO_NONE && !l2->to_refused)
 		net = l2;
@@ -738,7 +751,7 @@ static struct zfdb_br_wish wish_ref(const struct zfdb_br_facts *f, bool *asleep)
 		wish.at = net->vxlan;
 		wish.sticky = net->is_static;
 		wish.vni = net->vni;
-	} else if (lacks && !(l2->there && l2->ended && !l2->reads) &&
+	} else if (lacks && !(l2->there && read) &&
 		   !(l3->there && l3->place == ZFDB_DEV_PLACE_REMOTE)) {
 		/* nobody has the MAC, and nobody knows that its host is gone */
 		wish.want = ZFDB_BR_RELEASE;
@@ -787,7 +800,7 @@ static const char *check_wishes(void)
 		f.no_vlan = n & 2;
 		if (n & 4)
 			f.l2.port = 0;
-		f.l2.ended = n & 8;
+		f.l2.known = n & 8;
 		f.l2.reads = n & 16;
 
 		wish_starts++;
@@ -814,7 +827,12 @@ static bool wish_writes(const struct zfdb_br_wish *wish, const struct zfdb_br_wo
 	/* a put takes "inactive" from no row */
 	return (wish->want == ZFDB_BR_ACCESS || wish->want == ZFDB_BR_HOST) &&
 	       word->port == wish->port && word->is_static == (wish->want == ZFDB_BR_ACCESS) &&
-	       (word->inactive || !wish->inactive);
+	       (word->inactive || !wish->inactive || wish->unread);
+}
+
+static bool writes_either(const struct zfdb_br_wish *wish)
+{
+	return wish->want == ZFDB_BR_RELEASE || wish->unread;
 }
 
 static const char *word_wrong(const struct zfdb_br_word *word, const struct zfdb_br_known *known,
@@ -824,8 +842,9 @@ static const char *word_wrong(const struct zfdb_br_word *word, const struct zfdb
 	bool open = known->out || known->out_vlan0;
 	bool at_home = has->local && word->port == has->port;
 	bool may_be_own = wish_writes(known->out, word) || wish_writes(known->out_vlan0, word);
-	bool released = (known->out && known->out->want == ZFDB_BR_RELEASE) ||
-			(known->out_vlan0 && known->out_vlan0->want == ZFDB_BR_RELEASE);
+	/* it leaves the row active or not, as it finds it */
+	bool either = (known->out && writes_either(known->out)) ||
+		      (known->out_vlan0 && writes_either(known->out_vlan0));
 
 	if (word->read) {
 		if (open || known->unsettled)
@@ -834,9 +853,9 @@ static const char *word_wrong(const struct zfdb_br_word *word, const struct zfdb
 			return heard == ZFDB_BR_HEARD_KICK ? NULL : "a read moves a remote MAC";
 		return heard == ZFDB_BR_HEARD_HOST ? NULL : "a read finds no host";
 	}
-	/* a release does not say where it writes: the row tells once it is over */
+	/* the operation does not say what it writes: the row tells once it is over */
 	if (heard == ZFDB_BR_HEARD_AGAIN)
-		return released && may_be_own && !at_home && !word->inactive
+		return either && may_be_own && !at_home && !word->inactive
 			       ? NULL
 			       : "a message is read again";
 	if (!word->watched)
@@ -849,7 +868,7 @@ static const char *word_wrong(const struct zfdb_br_word *word, const struct zfdb
 		return "a host where nobody has spoken";
 	if (heard == ZFDB_BR_HEARD_KICK && (at_home || (!word->inactive && !may_be_own)))
 		return "the word of a host is a kick alone";
-	if (heard == ZFDB_BR_HEARD_KICK && !word->inactive && !word->is_static && released)
+	if (heard == ZFDB_BR_HEARD_KICK && !word->inactive && either && may_be_own)
 		return "what may be a host's word while a row is released is not read again";
 	return NULL;
 }
@@ -858,8 +877,11 @@ static unsigned long word_starts;
 
 static const char *check_heard(void)
 {
+	const unsigned int outs = array_size(wishes) + 1;
+
+	word_starts = 0;
 	/* and the end of a row on the port of the word */
-	for (unsigned int at = 0; at < 2 * 2 * 3 * 2 * 2 * 10 * 10 * 6 * 3; at++) {
+	for (unsigned int at = 0; at < 48 * outs * outs * 6 * 3; at++) {
 		unsigned int n = at, out, out_vlan0, mac;
 		struct zfdb_br_word word;
 		struct zfdb_br_known known = {};
@@ -874,10 +896,10 @@ static const char *check_heard(void)
 		n /= 16;
 		word.port = PORT_A + n % 3;
 		n /= 3;
-		out = n % 10;
-		n /= 10;
-		out_vlan0 = n % 10;
-		n /= 10;
+		out = n % outs;
+		n /= outs;
+		out_vlan0 = n % outs;
+		n /= outs;
 		mac = n % 6;
 		n /= 6;
 		if (out)
@@ -1116,6 +1138,8 @@ struct world {
 	bool unmapped;
 
 	struct zfdb_br_obj obj[2];
+	/* the service in which an operation with a row in its wish was sent last */
+	uint32_t wrote_in[2];
 	int n_item;
 	struct item item[ITEMS];
 	int n_work;
@@ -1230,7 +1254,7 @@ static bool place_holds(void *arg, const struct zfdb_br_place *place)
 	       (!w->left[place->port] && w->entered[place->port] == place->entered);
 }
 
-static bool host_ended(const struct world *w, int key)
+static bool known_here(const struct world *w, int key)
 {
 	struct zfdb_br_obj obj = w->obj[key];
 
@@ -1240,7 +1264,7 @@ static bool host_ended(const struct world *w, int key)
 		return false;
 	if (fault == FAULT_SECOND_READ_IS_NOT_WAITED_FOR)
 		obj.read_again = false;
-	return zfdb_br_host_ended(&obj, w->service);
+	return zfdb_br_known_here(&obj, w->service);
 }
 
 static struct zfdb_br_wish wish_now(const struct world *w, int key, bool *asleep)
@@ -1271,7 +1295,7 @@ static struct zfdb_br_wish wish_now(const struct world *w, int key, bool *asleep
 		f.l2.is_static = remote(w) && w->route == ROUTE_STICKY;
 		f.l2.inactive = w->inactive;
 		f.l2.to_refused = w->refused;
-		f.l2.ended = host_ended(w, key);
+		f.l2.known = known_here(w, key);
 		f.l2.reads = w->reads && fault != FAULT_READ_IS_NOT_WAITED_FOR;
 		f.l3 = claim_make(w->router ? ZFDB_DEV_PLACE_REMOTE : ZFDB_DEV_PLACE_NONE);
 		f.l3.vxlan.port = NET2;
@@ -1279,6 +1303,8 @@ static struct zfdb_br_wish wish_now(const struct world *w, int key, bool *asleep
 	}
 	wish = the_wish(&f, asleep);
 	if (fault == FAULT_LET_GO_IS_NOT_READ)
+		wish.unread = false;
+	if (fault == FAULT_PEER_SPEAKS_FOR_THE_HOST && wish.inactive)
 		wish.unread = false;
 	if (fault == FAULT_STOP_WANTS_NONE && w->stopping)
 		wish.want = ZFDB_BR_NONE;
@@ -1346,6 +1372,8 @@ static void step(struct world *w, int key, struct zfdb_br_event *ev)
 	struct zfdb_br_obj *obj = &w->obj[key];
 	struct zfdb_br_told told = obj->told;
 	struct zfdb_br_do todo;
+	bool row = ev->wish.want == ZFDB_BR_ACCESS || ev->wish.want == ZFDB_BR_HOST ||
+		   ev->wish.want == ZFDB_BR_NET;
 	uint32_t service;
 
 	if (ev->kind == ZFDB_EV_KICK && fault == FAULT_KICK_DROPS_THE_REQUEST &&
@@ -1356,11 +1384,12 @@ static void step(struct world *w, int key, struct zfdb_br_event *ev)
 	if (ev->kind == ZFDB_EV_SEND && fault == FAULT_AGAIN_IS_TOLD && obj->pause)
 		memset(&obj->told, 0, sizeof(obj->told));
 	ev->keep = w->router && !w->stopping && fault != FAULT_ROUTER_KEEPS_NOTHING;
-	service = ev->wish.want == ZFDB_BR_ACCESS || ev->wish.want == ZFDB_BR_HOST ||
-				  ev->wish.want == ZFDB_BR_NET
-			  ? ev->service
-			  : obj->service;
+	service = row ? ev->service : obj->service;
 	todo = zfdb_br_step(obj, ev);
+	if (row && todo.send)
+		w->wrote_in[key] = service;
+	if (row && fault == FAULT_HELD_IS_KNOWN && ev->kind == ZFDB_EV_SEND)
+		obj->service = service;
 	if (todo.read && fault == FAULT_READ_THAT_IS_ASKED_IS_ENDED)
 		obj->service = service;
 	if (todo.forget)
@@ -1628,7 +1657,8 @@ static bool work_one(struct world *w, int passes)
 	case W_READ:
 		if (work.vlan && w->read_fails) {
 			/* everything is read behind it. The limit of set_route() */
-			w->k.unread &= w->obj[work.key].service != w->service;
+			w->k.unread &= w->obj[work.key].service != w->service ||
+				       w->wrote_in[work.key] != w->service;
 			w->read_fails = false;
 			push(w, (struct item){ .kind = I_READ_END });
 			work_push(w, (struct work){ .kind = W_READ, .key = work.key });
@@ -2355,7 +2385,8 @@ static void pack_row(struct packed *p, const struct zfdb_br_row *row)
 
 static void pack_wish(struct packed *p, const struct zfdb_br_wish *wish)
 {
-	pack(p, wish->want | BITS(wish->sticky, wish->inactive, wish->host_gone, false) << 4);
+	pack(p, wish->want | BITS(wish->sticky, wish->inactive, wish->host_gone, wish->unread)
+				     << 4);
 	pack_port(p, wish->port);
 }
 
@@ -2372,7 +2403,8 @@ static void pack_obj(struct packed *p, const struct world *w, const struct zfdb_
 		return;
 	if (obj->state == ZFDB_OUT || obj->pause)
 		pack_wish(p, &obj->sent);
-	pack(p, BITS(obj->next_try > 0, obj->service == w->service, false, false));
+	pack(p, BITS(obj->next_try > 0, obj->service == w->service, obj->sent.unread,
+		     w->wrote_in[obj - w->obj] == w->service));
 	pack(p, obj->own.port);
 	pack(p, obj->before[0].port | obj->before[1].port << 4);
 	pack_place(p, w, &obj->unlearn);
@@ -2432,6 +2464,7 @@ static void pack_world(struct packed *p, const struct world *w)
 							    item->result.err == ENOMEM,
 							    item->forgotten)
 							       << 4);
+			pack(p, item->result.inactive);
 			continue;
 		}
 		pack(p, BITS(item->msg.vlan, item->msg.gone, item->msg.own, item->key));
@@ -2598,40 +2631,50 @@ static const struct walk_of {
 	int outside;
 	bool copies;
 	unsigned long states;
+	/* and what was before: one more than the event, 0 ends it */
+	int first[16];
 } walks[] = {
 	{ "all: three segments, a host and a flush",
 	  EVENTS | PORTS(E_ROUTE_A) | PORTS(E_HOST_A) | EVENT(E_AGE) | EVENT(E_FLUSH), 6, false,
-	  937619 },
+	  1061390 },
 	{ "all: a port that goes down or leaves the bridge",
 	  EVENTS | PORTS(E_HOST_A) | EVENT(E_LINK_A) | EVENT(E_LEAVE_A) | EVENT(E_FLUSH) |
 		  EVENT(E_AGE),
-	  6, false, 3018260 },
+	  6, false, 3365171 },
 	{ "all: a segment without its port, and without a group",
 	  EVENTS | EVENT(E_LINK_A) | EVENT(E_LEAVE_A) | EVENT(E_GROUP) | EVENT(E_REFUSED), 6,
-	  false, 923713 },
+	  false, 1038261 },
 	{ "all: a gateway and the stop",
 	  EVENTS | EVENT(E_GATEWAY) | EVENT(E_NO_MEMORY) | EVENT(E_REFUSED) | EVENT(E_STOP), 6,
-	  false, 478399 },
+	  false, 518779 },
 	{ "all: the MAC of a router, a sticky one and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_ROUTER) | EVENT(E_NO_MEMORY) |
 		  EVENT(E_REFUSED) | EVENT(E_STOP),
-	  6, false, 1578134 },
+	  6, false, 1667394 },
 	{ "all: answers that do not come",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_HOST_B) | EVENT(E_FLUSH) | EVENT(E_ROUTER) |
 		  EVENT(E_LOST) | EVENT(E_LOST_DONE),
-	  6, false, 2967568 },
+	  6, false, 3233502 },
 	{ "all: bgpd is away, a VNI without a VLAN, a restart",
 	  EVENTS | EVENT(E_AGE) | EVENT(E_BGPD) | EVENT(E_UNMAP) | EVENT(E_RESTART), 5, false,
-	  59490 },
+	  64442 },
 	{ "all: an instance that serves again, and a read that is refused",
 	  EVENTS | EVENT(E_AGE) | EVENT(E_SERVE) | EVENT(E_READ_FAILS) | EVENT(E_NO_MEMORY) |
 		  EVENT(E_BGPD),
-	  5, false, 594852 },
+	  5, false, 655512 },
+	/* an answer was lost, and the next try is behind the pause when all of that comes */
+	{ "all: the same while an operation waits for its next try",
+	  EVENTS | EVENT(E_SERVE) | EVENT(E_READ_FAILS) | EVENT(E_NO_MEMORY),
+	  5,
+	  false,
+	  2071651,
+	  { E_ROUTE_B + 1, E_SEND + 1, E_WORK + 1, E_READ_ONE + 1, E_READ_ONE + 1, E_ROUTE_A + 1,
+	    E_LOST + 1, E_SEND + 1, E_WORK + 1, E_READ_ONE + 1, E_HOST_A + 1, E_READ_ONE + 1 } },
 	/* two keys of the MAC, and copies */
 	{ "all: filtering, a refresh and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_FLUSH) | EVENT(E_FILTER) |
 		  EVENT(E_REFRESH) | EVENT(E_NO_MEMORY) | EVENT(E_STOP),
-	  5, true, 2702550 },
+	  5, true, 2932291 },
 };
 
 static bool walk_all(const struct walk_of *of)
@@ -2645,6 +2688,8 @@ static bool walk_all(const struct walk_of *of)
 	walk_wrong = NULL;
 	walk_sends = 0;
 	path_len = 0;
+	for (int i = 0; of->first[i]; i++)
+		assert(world_event(&w, of->first[i] - 1));
 	walk(&w, 0, of->outside, false);
 	free(seen);
 	return !walk_wrong;
@@ -2839,6 +2884,9 @@ static const struct {
 	ORDER("a peer's host comes and goes while the VLAN is read", FAULT_READ_IS_NOT_WAITED_FOR,
 	      "the row of a host that nobody has read was deleted", DONE(E_ROUTE_A), E_SERVE,
 	      E_ROUTE_A, E_SEND, E_WORK, E_READ_ONE, DONE(E_ROUTE_NONE)),
+	ORDER("a peer's route comes before the VLAN is read", FAULT_PEER_SPEAKS_FOR_THE_HOST,
+	      "a host that nobody has read was written as not active", DONE(E_ROUTE_A),
+	      DONE(E_HOST_A), E_SERVE, DONE(E_ROUTE_A)),
 	ORDER("the same behind the read, whose row came too early",
 	      FAULT_SECOND_READ_IS_NOT_WAITED_FOR,
 	      "the row of a host that nobody has read was deleted", DONE(E_ROUTE_A), E_SERVE,
@@ -2850,6 +2898,11 @@ static const struct {
 	      E_READ_ONE, E_WORK, E_READ_ONE, E_SEND, E_WORK, E_ROUTE_A, E_READ_ONE, E_SEND,
 	      E_WORK, E_READ_ONE, E_READ_ONE, E_WORK, E_ROUTE_NONE, E_SEND, E_READ_ONE, E_WORK,
 	      E_READ_ONE, E_WORK),
+	ORDER("a wish is held by the pause of a service before", FAULT_HELD_IS_KNOWN,
+	      "the row of a host that nobody has read was deleted", E_ROUTE_B, E_SEND, E_WORK,
+	      E_READ_ONE, E_READ_ONE, E_ROUTE_A, E_LOST, E_SEND, E_WORK, E_READ_ONE, E_HOST_A,
+	      E_READ_ONE, E_READ_FAILS, E_SERVE, E_ROUTE_A, E_SEND, E_BEGIN, E_WORK, E_READ_ONE,
+	      E_ROUTE_NONE, E_SEND, E_WORK),
 	ORDER("a row that is let go, and nothing is read any more", FAULT_LET_GO_IS_NOT_READ,
 	      "a host spoke and was not heard", E_ROUTE_REMOTE, E_SEND, E_WORK, E_WORK, E_READ_ONE,
 	      E_ROUTE_NONE, E_SEND, E_WORK, E_HOST_A, E_READ_ONE, E_WORK, E_READ_ONE, E_SEND,
@@ -3341,9 +3394,9 @@ static void walk_print(void)
 int main(int argc, char **argv)
 {
 	check_alone("operation: every found row, wish, hint and fate of each message",
-		    check_operations, &op_starts, 6750);
+		    check_operations, &op_starts, 8250);
 	check_alone("operation: something happens between two of its messages", check_acts,
-		    &op_starts, 6750);
+		    &op_starts, 8250);
 	test_limit();
 	test_overlap();
 	test_table();
@@ -3351,7 +3404,7 @@ int main(int argc, char **argv)
 	test_table_changed();
 	check_alone("wish: every value of what it is made of", check_wishes, &wish_starts, 491520);
 	check_alone("message: every one, operation that is out and place of the MAC", check_heard,
-		    &word_starts, 86400);
+		    &word_starts, 124416);
 	check_alone("words: three wishes in any order, a FIB has the last one", check_words,
 		    &words_starts, 6000);
 	check("ends: a host that is gone and one that is silent", !check_ends());
