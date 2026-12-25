@@ -103,6 +103,8 @@ struct evpn_port_evi_facts {
 	bool differs;
 	/* the peers have sent what they had. An all-active segment does not ask for it */
 	bool first_routes;
+	/* it was so when the EVI opened, and only a peer that is new has not sent it */
+	bool open;
 };
 
 /* The word for an EVI once nothing holds it back (evpn_df_hold()). */

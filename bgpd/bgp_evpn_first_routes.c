@@ -68,6 +68,11 @@ bool bgp_evpn_first_routes_in(void)
 	return first_routes.in;
 }
 
+bool bgp_evpn_first_routes_heard(void)
+{
+	return first_routes.heard;
+}
+
 void bgp_evpn_first_routes_why(char *buf, size_t len)
 {
 	if (first_routes.in)

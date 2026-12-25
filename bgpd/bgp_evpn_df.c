@@ -918,6 +918,7 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 	struct evpn_port_evi_facts facts = {
 		.entry = bgp_evpn_df_entry(&es_evi->es->esi),
 		.first_routes = df_first_routes_in(es_evi->es),
+		.open = es_evi->df.told == EVPN_DF_WORD_OPEN && bgp_evpn_first_routes_heard(),
 	};
 	struct df_finding found = {};
 	struct evpn_df_answer answer;

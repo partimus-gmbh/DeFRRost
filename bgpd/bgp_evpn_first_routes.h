@@ -59,6 +59,8 @@ bgp_evpn_first_routes_look(const struct bgp_evpn_session *sessions, unsigned int
 
 /* The answer of the last look. It stays as it is within a pass of the election. */
 extern bool bgp_evpn_first_routes_in(void);
+/* It was in, and at most neighbors that are new are waited for: somebody is still heard. */
+extern bool bgp_evpn_first_routes_heard(void);
 /* What is waited for, "" where nothing is. */
 extern void bgp_evpn_first_routes_why(char *buf, size_t len);
 /* A session came up or went down, or gave its End-of-RIB, or a neighbor came or went. */
