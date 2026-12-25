@@ -318,7 +318,9 @@ static struct {
 	struct event *t_retry;
 	/*
 	 * The full replay asked again after one whose kernel reads failed,
-	 * and the interval before it (0: the last full replay was complete).
+	 * and the interval before it. From the DONE of the incomplete one to
+	 * that of a complete one it is not 0: what zebra owes is open while
+	 * the retry waits, and while it is asked.
 	 */
 	struct event *t_replay_again;
 	uint32_t replay_again_ms;
@@ -3340,5 +3342,6 @@ bool bgp_model_evpn_replay_open(void)
 {
 	const struct bgp *base = mevpn.on ? mevpn_base() : NULL;
 
-	return base && (mevpn.replay_all || (base->evpn_info && base->evpn_info->zebra_sync_id));
+	return base && (mevpn.replay_all || mevpn.replay_again_ms ||
+			(base->evpn_info && base->evpn_info->zebra_sync_id));
 }
