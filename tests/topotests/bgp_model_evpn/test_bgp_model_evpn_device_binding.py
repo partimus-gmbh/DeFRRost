@@ -891,7 +891,7 @@ def test_second_device_while_zebra_is_away(tgen):
             assert rmac_gone(r1, rmac)() is not None, "the kernel lost r2's MAC"
             add_bridge(r1, "br4001b", "RED")
             add_vxlan(r1, "vxlan4001b", 4001, 4790, "br4001b")
-            r1.net.daemons_options["zebra"] = (options + " -K 60").strip()
+            r1.net.daemons_options["zebra"] = (options + " -K60").strip()
             error = r1.net.startRouterDaemons(["zebra"])
             assert error == "", "starting zebra: %s" % error
             expect(lambda: l3vni_ambiguous(r1), "L3VNI ambiguous after the restart")
@@ -999,7 +999,7 @@ def test_graceful_start_cleans_only_its_own_rows(tgen):
             )
         bridge, own = svd_rows(r1)
         assert bridge and own, "vxsvd's entries not made: %s %s" % (bridge, own)
-        r1.net.daemons_options["zebra"] = (options + " -K 60").strip()
+        r1.net.daemons_options["zebra"] = (options + " -K60").strip()
         error = r1.net.startRouterDaemons(["zebra"])
         assert error == "", "starting zebra: %s" % error
         # The removal of the entries of 110 shows that zebra has read the

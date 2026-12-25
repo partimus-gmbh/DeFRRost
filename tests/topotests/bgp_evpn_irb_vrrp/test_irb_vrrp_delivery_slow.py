@@ -265,6 +265,8 @@ def holds_dataplane(test):
             ]
             if not lost:
                 raise
+            # a test that ends early leaves gw2 at the priority it gave it
+            configure(tgen, "gw2")
             expect(check_gw, tgen, "gw1", count=90)
             pytest.skip(
                 "zebra of %s counted a bridge entry request as lost while held"
