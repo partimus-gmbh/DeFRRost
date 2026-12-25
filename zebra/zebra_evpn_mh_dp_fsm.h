@@ -130,7 +130,8 @@ extern bool zevpn_es_port_step(struct zevpn_es_port *told, const struct zevpn_ro
  *   Each answer: the evidence event LOOK, then the loop event LOOKED.
  *   zevpn_dp_loop_step() says DECIDE: zevpn_dp_index_step(),
  *   zevpn_dp_decide(), the evidence event PUT for each put, the loop event
- *   DECIDED, then the writes of the plan. Each answer: the loop event WRITTEN.
+ *   DECIDED, then zevpn_dp_sending_next() until it has nothing more: what it
+ *   says goes out. Each answer: the loop event WRITTEN, once for each write.
  *
  * Times are monotonic and in microseconds, 0 is none. Arrays of devices are
  * sorted by ifindex, each device once.
@@ -416,6 +417,59 @@ struct zevpn_dp_tried_for {
 	uint64_t es_changes;
 };
 
+/* What a write was decided from: its device, and the segments there. */
+struct zevpn_dp_stand {
+	struct zevpn_dp_tried_for dev;
+	/* the segment whose port it is, those of the bridge it serves: how many, the newest change */
+	unsigned int es_count;
+	uint64_t es_newest;
+};
+
+/*
+ * A plan on its way out, in its order. Its accepts go in parts, each behind the
+ * answer to the one before it, and what comes behind them in the plan waits. A
+ * write that opens is not sent any more when what it was decided from changed.
+ */
+struct zevpn_dp_sending {
+	struct zevpn_dp_plan plan;
+	/* a darr as plan.writes */
+	struct zevpn_dp_stand *stands;
+	unsigned int at;
+	/* of the accepts at `at': a part is out, and the first error */
+	bool out;
+	int error;
+};
+
+enum zevpn_dp_send {
+	/* an answer comes first, or nothing is left */
+	ZEVPN_DP_SEND_NONE,
+	/* the write, as it is */
+	ZEVPN_DP_SEND_WRITE,
+	/* the sets, for the device of the write */
+	ZEVPN_DP_SEND_PART,
+	/* nothing (more) of the write: error is the answer to it */
+	ZEVPN_DP_SEND_DONE,
+};
+
+struct zevpn_dp_send_next {
+	enum zevpn_dp_send what;
+	/* without its sets */
+	struct zevpn_dp_write write;
+	struct zebra_tc_vlans_write part[ZEBRA_TC_VLANS_PLACES];
+	int error;
+};
+
+/* The sending is empty, or its plan is done. It takes *plan over. */
+extern void zevpn_dp_sending_begin(struct zevpn_dp_sending *sending, struct zevpn_dp_plan *plan,
+				   const struct zevpn_dp_facts *facts);
+/* Asked until it says NONE, and again behind the answer to a part. facts are those of now. */
+extern void zevpn_dp_sending_next(struct zevpn_dp_sending *sending,
+				  const struct zevpn_dp_facts *facts, unsigned int max,
+				  struct zevpn_dp_send_next *next);
+/* The part that is out has answered: 0 or an errno, ENODATA if it could not be queued. */
+extern void zevpn_dp_sending_answered(struct zevpn_dp_sending *sending, int error);
+extern void zevpn_dp_sending_fini(struct zevpn_dp_sending *sending);
+
 /* A device the loop has a wait or a count for. */
 struct zevpn_dp_loop_dev {
 	ifindex_t ifindex;
@@ -564,6 +618,9 @@ enum zevpn_dp_todo {
 
 extern void zevpn_dp_loop_init(struct zevpn_dp_loop *loop, int64_t now);
 extern void zevpn_dp_loop_fini(struct zevpn_dp_loop *loop);
+
+/* Accepts of VLANs were written to the device, and what came of it is not settled. */
+extern bool zevpn_dp_accepts_sent(const struct zevpn_dp_loop *loop, ifindex_t ifindex);
 
 /* No look goes out while a write is, and no write while a look is. */
 extern enum zevpn_dp_todo zevpn_dp_loop_step(struct zevpn_dp_loop *loop,

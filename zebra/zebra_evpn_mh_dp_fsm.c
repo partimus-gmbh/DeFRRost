@@ -181,6 +181,17 @@ static ifindex_t dev_bridge(const struct zevpn_dp_dev *dev)
 	return dev && dev->bridge_known ? dev->bridge : IFINDEX_INTERNAL;
 }
 
+/*
+ * The bridge at whose ports the filters of the device take part: it is that, with
+ * the clears, or a VXLAN device there, with the markers. IFINDEX_INTERNAL: none.
+ */
+static ifindex_t dev_serves(const struct zevpn_dp_dev *dev)
+{
+	if (dev && dev->kind == ZEVPN_DP_KIND_BRIDGE)
+		return dev->ifindex;
+	return dev && dev_vxlan(dev) ? dev_bridge(dev) : IFINDEX_INTERNAL;
+}
+
 /* The bridge of the segment's port, IFINDEX_INTERNAL as above. */
 static ifindex_t es_bridge(const struct zevpn_dp_facts *facts, const struct zevpn_dp_es *es)
 {
@@ -1810,13 +1821,8 @@ void zevpn_dp_plan_fini(struct zevpn_dp_plan *plan)
 /* What is written there closes a port: it is that, its bridge or a VXLAN device there. */
 static bool dev_closes(const struct dp_ctx *ctx, const struct dp_dev *dev)
 {
-	ifindex_t at = IFINDEX_INTERNAL;
+	ifindex_t at = dev ? dev_serves(dev->dev) : IFINDEX_INTERNAL;
 
-	/* a bridge is in none, and has the clears that the markers wait for */
-	if (dev && dev->dev->kind == ZEVPN_DP_KIND_BRIDGE)
-		at = dev->dev->ifindex;
-	else if (dev && dev_vxlan(dev->dev))
-		at = dev_bridge(dev->dev);
 	for (unsigned int i = 0; dev && i < darr_len(ctx->ports); i++) {
 		const struct dp_port *port = &ctx->ports[i];
 		bool there = at != IFINDEX_INTERNAL && port->bridge == at;
@@ -1903,6 +1909,111 @@ void zevpn_dp_decide(struct zevpn_dp_plan *plan, const struct zevpn_dp_view *vie
 	plan_devs(plan, &ctx, true, now);
 	list_unique(&plan->needing);
 	ctx_fini(&ctx);
+}
+
+/* ---- what is sent of a plan ---- */
+
+static struct zevpn_dp_stand stand_of(const struct zevpn_dp_facts *facts, ifindex_t ifindex)
+{
+	struct zevpn_dp_stand stand = { .dev = tried_for(facts, ifindex) };
+	ifindex_t bridge = dev_serves(facts_dev(facts, ifindex));
+
+	for (unsigned int i = 0; i < facts->es_count; i++) {
+		const struct zevpn_dp_es *es = &facts->ess[i];
+
+		if (es->port != ifindex &&
+		    (bridge == IFINDEX_INTERNAL || es_bridge(facts, es) != bridge))
+			continue;
+		stand.es_count++;
+		stand.es_newest = MAX(stand.es_newest, es->changes);
+	}
+	return stand;
+}
+
+static bool stand_same(const struct zevpn_dp_stand *a, const struct zevpn_dp_stand *b)
+{
+	return tried_for_same(&a->dev, &b->dev) && a->es_count == b->es_count &&
+	       a->es_newest == b->es_newest;
+}
+
+/* The device the write was decided for is gone: nothing of it is there to be closed. */
+static bool stand_gone(const struct zevpn_dp_stand *then, const struct zevpn_dp_stand *now)
+{
+	return then->dev.dev.record && then->dev.dev.record != now->dev.dev.record;
+}
+
+void zevpn_dp_sending_begin(struct zevpn_dp_sending *sending, struct zevpn_dp_plan *plan,
+			    const struct zevpn_dp_facts *facts)
+{
+	zevpn_dp_sending_fini(sending);
+	sending->plan = *plan;
+	memset(plan, 0, sizeof(*plan));
+	for (unsigned int i = 0; i < darr_len(sending->plan.writes); i++)
+		darr_push(sending->stands, stand_of(facts, sending->plan.writes[i].ifindex));
+}
+
+/* Takes out of the write what must not be sent any more. false: nothing is left of it. */
+static bool sending_keeps(struct zevpn_dp_write *write, const struct zevpn_dp_stand *then,
+			  const struct zevpn_dp_facts *facts)
+{
+	struct zevpn_dp_stand now = stand_of(facts, write->ifindex);
+
+	if (stand_same(then, &now))
+		return true;
+	if (stand_gone(then, &now))
+		return false;
+	if (write->op != ZEVPN_DP_VLANS)
+		return write->op != ZEVPN_DP_DELETE;
+	/* an accept that goes closes */
+	for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++)
+		memset(&write->vlans[p].put, 0, sizeof(write->vlans[p].put));
+	return zebra_tc_vlans_count(write->vlans);
+}
+
+void zevpn_dp_sending_next(struct zevpn_dp_sending *sending, const struct zevpn_dp_facts *facts,
+			   unsigned int max, struct zevpn_dp_send_next *next)
+{
+	struct zevpn_dp_write *write;
+	bool vlans, left;
+
+	memset(next, 0, sizeof(*next));
+	if (sending->out || sending->at >= darr_len(sending->plan.writes))
+		return;
+	write = &sending->plan.writes[sending->at];
+	vlans = write->op == ZEVPN_DP_VLANS;
+	/* all of it was sent */
+	left = !vlans || zebra_tc_vlans_count(write->vlans);
+	if (left && !sending_keeps(write, &sending->stands[sending->at], facts)) {
+		left = false;
+		if (!sending->error)
+			sending->error = ENODATA;
+	}
+	next->write = *write;
+	next->write.vlans = NULL;
+	if (left && vlans) {
+		next->what = ZEVPN_DP_SEND_PART;
+		zebra_tc_vlans_take(next->part, write->vlans, max);
+		sending->out = true;
+		return;
+	}
+	next->what = left ? ZEVPN_DP_SEND_WRITE : ZEVPN_DP_SEND_DONE;
+	next->error = sending->error;
+	sending->error = 0;
+	sending->at++;
+}
+
+void zevpn_dp_sending_answered(struct zevpn_dp_sending *sending, int error)
+{
+	sending->out = false;
+	if (!sending->error)
+		sending->error = error;
+}
+
+void zevpn_dp_sending_fini(struct zevpn_dp_sending *sending)
+{
+	zevpn_dp_plan_fini(&sending->plan);
+	darr_free(sending->stands);
+	memset(sending, 0, sizeof(*sending));
 }
 
 /* ---- the loop ---- */
@@ -2155,6 +2266,13 @@ static struct zevpn_dp_sent *sent_find(const struct zevpn_dp_loop *loop,
 		if (write_same(&loop->sent[i].write, write))
 			return &loop->sent[i];
 	return NULL;
+}
+
+bool zevpn_dp_accepts_sent(const struct zevpn_dp_loop *loop, ifindex_t ifindex)
+{
+	const struct zevpn_dp_write accepts = { .ifindex = ifindex, .op = ZEVPN_DP_VLANS };
+
+	return sent_find(loop, &accepts);
 }
 
 /* The look showed what the write was to bring about. */
