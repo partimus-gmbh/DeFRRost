@@ -44,6 +44,7 @@
 
 #include <zebra.h>
 
+#include "darr.h"
 #include "ipaddr.h"
 #include "log.h"
 #include "mpls.h"
@@ -317,22 +318,56 @@ void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst,
 	}
 }
 
-/* The entry of vpn that names the instance of the VRF vrf, NULL where none. */
-static const struct lyd_node *vpn_import_entry(const struct lyd_node *vpn, const char *vrf)
-{
+/* An entry of import-from-instance and the VRF of the instance it names. */
+struct vpn_import {
+	const char *vrf;
 	const struct lyd_node *entry;
-	const char *named;
+};
+
+static int vpn_import_cmp(const void *a, const void *b)
+{
+	const struct vpn_import *x = a, *y = b;
+
+	return strcmp(x->vrf, y->vrf);
+}
+
+/*
+ * The entries of vpn (NULL: none) that name an instance with BGP, sorted by
+ * its VRF (a darr, NULL where none): for a pass over the names bgpd holds,
+ * which asks for each of them. It ends with the pass, before the tree.
+ */
+static struct vpn_import *vpn_imports_of(const struct lyd_node *vpn)
+{
+	struct vpn_import *imports = NULL, *import;
+	const struct lyd_node *entry;
+	const char *vrf;
 
 	if (!vpn)
 		return NULL;
 	LY_LIST_FOR (lyd_child(vpn), entry) {
 		if (strcmp(entry->schema->name, "import-from-instance"))
 			continue;
-		named = bgp_model_vpn_import_vrf(entry);
-		if (named && !strcmp(named, vrf))
-			return entry;
+		vrf = bgp_model_vpn_import_vrf(entry);
+		if (!vrf)
+			continue;
+		import = darr_append(imports);
+		import->vrf = vrf;
+		import->entry = entry;
 	}
-	return NULL;
+	if (imports)
+		qsort(imports, darr_len(imports), sizeof(*imports), vpn_import_cmp);
+	return imports;
+}
+
+/* The entry of imports that names the instance of the VRF vrf, NULL where none. */
+static const struct lyd_node *vpn_import_entry(const struct vpn_import *imports, const char *vrf)
+{
+	const struct vpn_import key = { .vrf = vrf }, *import;
+
+	if (!imports)
+		return NULL;
+	import = bsearch(&key, imports, darr_len(imports), sizeof(*imports), vpn_import_cmp);
+	return import ? import->entry : NULL;
 }
 
 /* name is on list (of VRF names). */
@@ -370,14 +405,16 @@ static bool vpn_import_bound(struct bgp *bgp, afi_t afi, const char *vrf)
 
 void bgp_model_vpn_unimports_apply(struct bgp *bgp, const struct lyd_node *inst)
 {
+	struct vpn_import *imports;
 	struct listnode *node, *nnode;
 	char name[VRF_NAMSIZ + 1];
 	const char *vname;
 	afi_t afi;
 
-	for (afi = AFI_IP; afi <= AFI_IP6; afi++)
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		imports = vpn_imports_of(vpn_of(inst, afi));
 		for (ALL_LIST_ELEMENTS(bgp->vpn_policy[afi].import_vrf, node, nnode, vname)) {
-			if (vpn_import_entry(vpn_of(inst, afi), vname))
+			if (vpn_import_entry(imports, vname))
 				continue;
 			/* the unimport frees the list's copy of the name */
 			strlcpy(name, vname, sizeof(name));
@@ -385,6 +422,8 @@ void bgp_model_vpn_unimports_apply(struct bgp *bgp, const struct lyd_node *inst)
 				  name, afi2str(afi));
 			bgp_vrf_import_unset(bgp, afi, name);
 		}
+		darr_free(imports);
+	}
 }
 
 /*
@@ -397,6 +436,7 @@ void bgp_model_vpn_unimports_apply(struct bgp *bgp, const struct lyd_node *inst)
 static void vpn_evpn_next_hop_apply(struct bgp *bgp, afi_t afi, const struct lyd_node *vpn)
 {
 	struct list *direct = bgp->vpn_policy[afi].import_vrf_evpn_direct;
+	struct vpn_import *imports = direct ? vpn_imports_of(vpn) : NULL;
 	struct listnode *node, *nnode;
 	const struct lyd_node *entry;
 	char name[VRF_NAMSIZ + 1];
@@ -406,7 +446,7 @@ static void vpn_evpn_next_hop_apply(struct bgp *bgp, afi_t afi, const struct lyd
 
 	if (direct)
 		for (ALL_LIST_ELEMENTS(direct, node, nnode, vname)) {
-			entry = vpn_import_entry(vpn, vname);
+			entry = vpn_import_entry(imports, vname);
 			if (entry && bgp_model_vpn_evpn_nh(entry) == BGP_MODEL_EVPN_NH_DIRECT)
 				continue;
 			/* the set frees the list's copy of the name */
@@ -415,6 +455,7 @@ static void vpn_evpn_next_hop_apply(struct bgp *bgp, afi_t afi, const struct lyd
 			zlog_info("BGP model: %s leaks the EVPN routes of %s in %s through its VRF device",
 				  bgp->name_pretty, name, afi2str(afi));
 		}
+	darr_free(imports);
 	family_direct = vpn && bgp_model_vpn_family_evpn_nh(vpn) == BGP_MODEL_EVPN_NH_DIRECT;
 	if (bgp_vpn_import_evpn_direct_set(bgp, afi, family_direct))
 		zlog_info("BGP model: %s leaks the EVPN routes it imports by route target in %s %s",
