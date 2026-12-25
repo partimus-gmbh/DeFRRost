@@ -1473,6 +1473,15 @@ replaces the information sent in the first message.
 If the connection to the FPM goes down for some reason, zebra sends
 the FPM a complete copy of the forwarding table(s) when it reconnects.
 
+The FPM hears what zebra asks of the dataplane, not what the kernel has: no
+message says whether the kernel took the change. With EVPN the order can differ
+from the kernel's for a short time. When a MAC address leaves a next hop group
+that ends, the FPM can hear of the end of the group first and of the new
+destination of the MAC only when the kernel has answered zebra's last request
+for it. An FPM server has to accept a MAC whose group is gone, and must not
+lead it to another group that gets the same number before the new destination
+comes.
+
 For more details on the implementation, please read the developer's manual FPM
 section.
 
