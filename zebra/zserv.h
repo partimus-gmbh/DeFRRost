@@ -102,6 +102,11 @@ struct zserv {
 	 * Main pthread only.
 	 */
 	bool ended;
+	/*
+	 * The socket was read up to its end, so ibuf_fifo has all that was not looked at.
+	 * Written by the client's pthread before it tells of the end.
+	 */
+	bool read_to_end;
 	bool released;
 	bool gr_stale;
 	bool delete_pending;
@@ -455,6 +460,12 @@ extern void zserv_release_client(struct zserv *client);
  *    the client to close
  */
 extern void zserv_close_client(struct zserv *client);
+
+/*
+ * At the end of the session: whether client said something that nobody acts on any more
+ * and that asks for, by its command. Also true where its socket was not read to the end.
+ */
+extern bool zserv_client_left_unread(struct zserv *client, bool (*asks)(uint16_t command));
 
 /*
  * A session is there: its daemon connected. It gets its number and is the last
