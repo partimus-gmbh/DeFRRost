@@ -581,7 +581,6 @@ static bool yang_dnode_find_children(const struct lyd_node *parent,
 	if (!own || others || CHECK_FLAG(own->nodetype, LYS_RPC | LYS_ACTION | LYS_NOTIF))
 		return false;
 
-	hits->looked_at++;
 	if (lyd_find_sibling_val(children, own, NULL, 0, &node))
 		return true;
 	/* the entries of a list stand side by side */
@@ -622,6 +621,10 @@ bool yang_dnode_find_by_names(const struct lyd_node *dnode, const char *path, ui
 				return false;
 		}
 	}
+	/* the path can end at a node that no search was made for */
+	hits->count = MIN(hits->count, limit);
+	if (!hits->count)
+		hits->first = NULL;
 	return true;
 }
 
@@ -705,7 +708,7 @@ void yang_dnode_iterate(yang_dnode_iter_cb cb, void *arg,
 	va_list ap;
 	char xpath[XPATH_MAXLEN];
 	struct yang_dnode_hits hits;
-	struct ly_set *set;
+	struct ly_set *set = NULL;
 	LY_ERR err;
 
 	va_start(ap, xpath_fmt);
@@ -722,6 +725,7 @@ void yang_dnode_iterate(yang_dnode_iter_cb cb, void *arg,
 	}
 	if (err) {
 		assert(0); /* XXX libyang2: ly1 code asserted success */
+		ly_set_free(set, NULL);
 		return;
 	}
 	for (unsigned int i = 0; i < set->count; i++) {
