@@ -1895,6 +1895,14 @@ static void tables_end_in_every_order(void)
 	evpn.select_defer_time = red.select_defer_time = 3600;
 }
 
+/* a load of the configuration runs */
+static bool loading;
+
+bool __wrap_bgp_config_inprocess(void)
+{
+	return loading;
+}
+
 static bool restart_runs(void)
 {
 	return bgp_gr_restart_look() && bgp_in_graceful_restart();
@@ -1922,6 +1930,20 @@ static void restart_of_bgpd(void)
 	reset();
 	SET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
 	due("runs without a table", restart_runs(), false);
+	end();
+
+	begin("the restart of bgpd waits for a second load too");
+	reset();
+	bgp_gr_start_all_deferral_timers(&red);
+	SET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
+	due("runs while RED waits", restart_runs(), true);
+	loading = true;
+	SET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	due("runs behind the end of RED, in the load", restart_runs(), true);
+	due("over", bgp_is_graceful_restart_complete(), false);
+	loading = false;
+	due("runs behind the load", restart_runs(), false);
+	UNSET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
 	end();
 
 	begin("the restart of bgpd looks again by itself");
