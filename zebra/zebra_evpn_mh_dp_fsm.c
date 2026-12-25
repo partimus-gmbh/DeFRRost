@@ -830,16 +830,25 @@ static bool dp_dev_unknown(const struct dp_dev *dev)
 /* The kernel lets no more devices stand on one another (MAX_NEST_DEV) */
 #define DP_ON_TOP_MAX 8
 
-/* The device takes frames that come to the port, by way of other devices or not. */
-static bool dev_on_top(const struct zevpn_dp_facts *facts, const struct zevpn_dp_dev *dev,
-		       ifindex_t port)
+enum dp_on_top {
+	DP_NOT_ON_TOP,
+	DP_IS_ON_TOP,
+	/* one of those beneath the device is not known */
+	DP_ON_TOP_UNKNOWN,
+};
+
+/* Whether the device takes frames that come to the port, by way of other devices or not. */
+static enum dp_on_top dev_on_top(const struct zevpn_dp_facts *facts,
+				 const struct zevpn_dp_dev *dev, ifindex_t port)
 {
-	for (unsigned int i = 0; i < DP_ON_TOP_MAX && dev && dev->lower != IFINDEX_INTERNAL; i++) {
+	for (unsigned int i = 0; i < DP_ON_TOP_MAX && dev->lower != IFINDEX_INTERNAL; i++) {
 		if (dev->lower == port)
-			return true;
+			return DP_IS_ON_TOP;
 		dev = facts_dev(facts, dev->lower);
+		if (!dev)
+			return DP_ON_TOP_UNKNOWN;
 	}
-	return false;
+	return DP_NOT_ON_TOP;
 }
 
 static void first_is(ifindex_t *first, ifindex_t ifindex)
@@ -860,6 +869,7 @@ static struct dp_uncovered es_uncovered(const struct dp_ctx *ctx, const struct z
 		un.unknown = es->port;
 	for (unsigned int i = 0; port && i < facts->dev_count; i++) {
 		const struct zevpn_dp_dev *dev = &facts->devs[i];
+		enum dp_on_top on_top;
 		const struct dp_dev *in;
 
 		if (dev_vxlan(dev)) {
@@ -873,12 +883,13 @@ static struct dp_uncovered es_uncovered(const struct dp_ctx *ctx, const struct z
 				first_is(&un.unknown, dev->ifindex);
 			continue;
 		}
-		if (!dev_on_top(facts, dev, es->port))
+		on_top = dev_on_top(facts, dev, es->port);
+		if (on_top == DP_NOT_ON_TOP)
 			continue;
-		if (!dev->bridge_known)
-			first_is(&un.unknown, dev->ifindex);
 		in = ctx_bridge(ctx, dev);
-		if (!in || un.on_top != IFINDEX_INTERNAL)
+		if (!dev->bridge_known || (in && on_top == DP_ON_TOP_UNKNOWN))
+			first_is(&un.unknown, dev->ifindex);
+		if (!in || on_top == DP_ON_TOP_UNKNOWN || un.on_top != IFINDEX_INTERNAL)
 			continue;
 		if (in->vxlan)
 			un.on_top = dev->ifindex;
@@ -2473,9 +2484,9 @@ enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind)
 		return ZEVPN_DP_UNKNOWN;
 	case ZEVPN_DP_REASON_NOT_BRIDGED:
 	case ZEVPN_DP_REASON_NO_VXLAN:
-	case ZEVPN_DP_REASON_BYPASS:
 		return ZEVPN_DP_NONE;
 	case ZEVPN_DP_REASON_STRAY:
+	case ZEVPN_DP_REASON_BYPASS:
 	case ZEVPN_DP_REASON_NO_BOND:
 	case ZEVPN_DP_REASON_PER_VNI:
 	case ZEVPN_DP_REASON_ON_TOP:
@@ -2806,9 +2817,13 @@ static void judge_known(struct judge *j)
 	}
 	if (j->un.unknown != IFINDEX_INTERNAL)
 		judge_say(j, ZEVPN_DP_REASON_NOT_KNOWN, j->un.unknown);
+	/* it could be the only one that the frames reach */
+	if (j->un.unplaced != IFINDEX_INTERNAL && j->un.on_top == IFINDEX_INTERNAL &&
+	    (!j->bridge || !j->bridge->vxlan))
+		judge_say(j, ZEVPN_DP_REASON_NOT_KNOWN, j->un.unplaced);
 }
 
-/* true: the segment needs no filter */
+/* true: no filter is wanted for the segment. One in bypass can need them all the same */
 static bool judge_none(struct judge *j)
 {
 	unsigned int before = j->verdict->reason_count;

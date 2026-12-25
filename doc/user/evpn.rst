@@ -4044,9 +4044,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    - ``state``: ``enforced`` when the last look at each device of the segment
      showed exactly the filters it needs, ``none`` when it needs none because its
      frames reach no VXLAN device, by the port or by a sub-interface of it,
-     ``in progress`` when something has changed or was not looked at yet,
-     ``not enforced``, and ``unknown``, when a device cannot be read or a filter
-     of somebody else is at one of the hooks.
+     ``in progress`` when something has changed, is not known or was not looked at
+     yet, ``not enforced``, also for a port in bypass whose frames reach a VXLAN
+     device, and ``unknown``, when a device cannot be read or a filter of
+     somebody else is at one of the hooks.
    - ``reason``: null for ``enforced``, else why, the one that gives the state
      first.
    - ``seenFrom`` and ``seenTo``: when the last look at the devices began and
