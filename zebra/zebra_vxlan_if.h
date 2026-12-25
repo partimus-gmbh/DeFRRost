@@ -60,8 +60,6 @@ extern bool zebra_vxlan_if_vlan_unmapped(const struct zebra_if *zif, vni_t vni);
 extern struct interface *zebra_vxlan_if_bridge(const struct zebra_if *zif);
 extern vlanid_t zebra_vxlan_if_fdb_vid(const struct zebra_if *zif,
 				       const struct zebra_vxlan_vni *vni);
-extern struct zebra_vxlan_vni *
-zebra_vxlan_if_vlanid_vni_find(struct zebra_if *zif, vlanid_t vni);
 extern void zebra_vxlan_if_vni_iterate(struct zebra_if *zif,
 				       int (*func)(struct zebra_if *zif,
 						   struct zebra_vxlan_vni *,

@@ -351,10 +351,13 @@ extern bool zevpn_dev_take_down(ifindex_t ifindex);
  * zevpn_port_view_of(): the VXLAN device ifindex as a reader sees it, false
  * if the record of that index is none. The view is good until the next
  * message or answer is handled.
+ * zevpn_port_blocked(): the VLAN is blocked there by the last answer. A port or
+ * a VLAN without one counts as forwarding, as the kernel begins with it.
  */
 extern void zevpn_port_bell(ifindex_t ifindex);
 extern void zevpn_port_answer(struct zebra_dplane_ctx *ctx);
 extern bool zevpn_port_view_of(ifindex_t ifindex, struct zevpn_port_view *view);
+extern bool zevpn_port_blocked(ifindex_t ifindex, vlanid_t vlan);
 
 /*
  * Tagged dataplane requests. A requester class registers once, at start,

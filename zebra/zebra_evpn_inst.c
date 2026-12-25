@@ -550,21 +550,6 @@ void zevpn_l2_plan_free(struct zevpn_l2_plan *plan)
 	darr_free(plan->starts);
 }
 
-bool zevpn_vlan_blocked(bool blocked, enum zevpn_vlan_told told)
-{
-	switch (told) {
-	case ZEVPN_VLAN_TOLD_BLOCKING:
-		return true;
-	case ZEVPN_VLAN_TOLD_FORWARDING:
-	case ZEVPN_VLAN_TOLD_ANOTHER:
-		return false;
-	case ZEVPN_VLAN_TOLD_OTHER:
-	case ZEVPN_VLAN_TOLD_SAME:
-		break;
-	}
-	return blocked;
-}
-
 uint64_t zevpn_msg_entry(const struct zevpn_inst_entry *entry, const struct zapi_evpn_name *name)
 {
 	struct zapi_evpn_name own;

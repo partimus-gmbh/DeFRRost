@@ -139,7 +139,6 @@ static struct interface *facts_of_device(const struct zevpn_binding *b, struct z
 	f->vxlan.link_other_ns = zevpn_dev_link_is_away(vxlan);
 	f->vxlan.single = IS_ZEBRA_VXLAN_IF_SVD(zif);
 	f->vxlan.vlan = vnip->access_vlan;
-	f->vxlan.blocked = vnip->vlan_blocked;
 	bridge = zebra_vxlan_if_bridge(zif);
 	/* a bridge that is about to be none has no place for anybody */
 	if (!bridge || !zevpn_vlan_at(bridge, 0))
@@ -148,6 +147,9 @@ static struct interface *facts_of_device(const struct zevpn_binding *b, struct z
 	f->vxlan.stay = zif->brslave_info.entered;
 	f->bridge.id = if_id(bridge);
 	f->bridge.filters = IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)bridge->info);
+	/* the kernel asks for no state while the bridge does not filter */
+	f->vxlan.blocked = f->bridge.filters &&
+			   zevpn_port_blocked(vxlan->ifindex, vnip->access_vlan);
 	f->bridge.up = if_is_operative(bridge);
 	f->bridge.vrf = bridge->vrf;
 	f->bridge.vrf_found = vrf_found(bridge);

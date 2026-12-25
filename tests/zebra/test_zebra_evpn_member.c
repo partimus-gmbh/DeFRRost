@@ -2127,24 +2127,6 @@ static void domain_removed_rows(void)
 	      vnis_in(zvrf_default()) ? "an instance" : "nothing", "nothing");
 }
 
-/* The kernel tells the state of the VLANs first to last on a bridge port. */
-static void vlans_told(struct interface *port, vlanid_t first, vlanid_t last, uint8_t state)
-{
-	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
-	struct zebra_vxlan_vlan_array *vlans;
-
-	vlans = XCALLOC(MTYPE_VLAN_CHANGE_ARR, sizeof(*vlans) + sizeof(vlans->vlans[0]));
-	vlans->count = 1;
-	vlans->vlans[0].vid = first;
-	vlans->vlans[0].vrange = first == last ? 0 : last;
-	vlans->vlans[0].state = state;
-	dplane_ctx_set_op(ctx, DPLANE_OP_VLAN_INSTALL);
-	dplane_ctx_set_vlan_ifindex(ctx, port->ifindex);
-	dplane_ctx_set_vxlan_vlan_array(ctx, vlans);
-	zebra_vlan_dplane_result(ctx);
-	dplane_ctx_fini(&ctx);
-}
-
 /* The same map with vni on vid alone */
 static void vni_map_told(struct interface *vx, vni_t vni, vlanid_t vid)
 {
@@ -2242,7 +2224,10 @@ static void vlan_blocked_l3_rows(void)
 	check_count("blocked: another VLAN is not", first, ZEBRA_L3VNI_ADD, 1);
 	first = sent_count();
 	vni_map_told(vx, RED_L3VNI, L3_VLAN);
-	check_count("blocked: and the VLAN made again is not", first, ZEBRA_L3VNI_ADD, 1);
+	check_count("blocked: the VLAN made again is, as it was seen last", first, ZEBRA_L3VNI_ADD,
+		    0);
+	vlans_told(vx, L3_VLAN, L3_VLAN, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	check_count("blocked: until the kernel's answer has it anew", first, ZEBRA_L3VNI_ADD, 1);
 	vlans_told(vx, L3_VLAN, L3_VLAN, ZEBRA_DPLANE_BR_STATE_BLOCKING);
 	vxlan_free(vx);
 	first = sent_count();

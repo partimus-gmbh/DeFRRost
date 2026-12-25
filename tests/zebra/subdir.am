@@ -1261,6 +1261,7 @@ endif
 tests_zebra_test_zebra_evpn_l2_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_l2_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_l2_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=zevpn_port_blocked \
 	-Wl,--wrap=zebra_evpn_add -Wl,--wrap=zebra_evpn_del \
 	-Wl,--wrap=dplane_tagged_enqueue -Wl,--wrap=dplane_rem_mac_net_del \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
@@ -1290,6 +1291,7 @@ endif
 tests_zebra_test_zebra_evpn_member_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_member_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_member_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=zevpn_port_blocked \
 	-Wl,--wrap=dplane_vtep_add -Wl,--wrap=dplane_vtep_delete \
 	-Wl,--wrap=dplane_rem_mac_net_del -Wl,--wrap=_event_add_timer \
 	-Wl,--wrap=_event_add_event -Wl,--wrap=zebra_evpn_sweep_rows \

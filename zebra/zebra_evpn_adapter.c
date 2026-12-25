@@ -1400,6 +1400,32 @@ static struct zevpn_port_read port_read(ifindex_t ifindex, const struct dplane_p
 	return read;
 }
 
+/* The states of the VLANs on a VXLAN device's port, as it was seen and as it is */
+struct port_states {
+	const struct zevpn_port_facts *before, *now;
+};
+
+static int due_of_state(struct zebra_if *zif, struct zebra_vxlan_vni *vnip, void *arg)
+{
+	const struct port_states *s = arg;
+
+	if (vnip && zevpn_port_blocks(s->before, vnip->access_vlan) !=
+			    zevpn_port_blocks(s->now, vnip->access_vlan))
+		zevpn_due_vni(vnip->vni);
+	return 0;
+}
+
+/* An answer is about to be taken: whose VLAN is blocked now, or is no longer, has a look */
+static void states_applied(ifindex_t ifindex, const struct port_states *states)
+{
+	struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
+	struct zebra_if *zif = ifp ? ifp->info : NULL;
+
+	if (zif && zif->zif_type == ZEBRA_IF_VXLAN &&
+	    (!IS_ZEBRA_VXLAN_IF_SVD(zif) || VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table))
+		zebra_vxlan_if_vni_iterate(zif, due_of_state, (void *)states);
+}
+
 /* What the question that was sent at that time brought for one of its ports */
 static void port_answered(const struct dplane_port_vlan *answer, bool any_reached, int64_t sent,
 			  int64_t now)
@@ -1425,6 +1451,8 @@ static void port_answered(const struct dplane_port_vlan *answer, bool any_reache
 	if (event.type == ZEVPN_PORT_EV_TAKEN) {
 		event.facts = first.facts;
 		memset(&first.facts, 0, sizeof(first.facts));
+		states_applied(id.ifindex, &(struct port_states){ .before = &dev->port->facts,
+								  .now = &event.facts });
 	}
 	out = zevpn_port_step(dev->port, &event, sent, now);
 	zevpn_port_facts_free(&first.facts);
@@ -1449,6 +1477,7 @@ static void question_back(const struct dplane_port_vlan *answers, unsigned int c
 	for (unsigned int i = 0; i < count; i++)
 		port_answered(&answers[i], any_reached, sent, now);
 	ports_wake();
+	zevpn_look_due();
 }
 
 void zevpn_port_answer(struct zebra_dplane_ctx *ctx)
@@ -1510,6 +1539,13 @@ bool zevpn_port_view_of(ifindex_t ifindex, struct zevpn_port_view *view)
 		.refused = dev->port_refused,
 	};
 	return true;
+}
+
+bool zevpn_port_blocked(ifindex_t ifindex, vlanid_t vlan)
+{
+	const struct zevpn_dev *dev = dev_find(ifindex);
+
+	return dev && dev->port && zevpn_port_blocks(&dev->port->facts, vlan);
 }
 
 static void devs_clear(void)

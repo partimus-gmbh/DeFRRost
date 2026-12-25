@@ -430,6 +430,11 @@ static bool facts_are(const struct zevpn_port_facts *f, const struct plain *p)
 
 		if (!row != !p->vlan[v].there)
 			return false;
+		/* no frame passes in a state that the port says and that is another one */
+		if (zevpn_port_blocks(f, some_vlans[v]) !=
+		    (row && state_for(p->vlan[v].state) != ZEVPN_VLAN_UNKNOWN &&
+		     p->vlan[v].state != BR_STATE_FORWARDING))
+			return false;
 		if (!row)
 			continue;
 		there++;
@@ -442,9 +447,9 @@ static bool facts_are(const struct zevpn_port_facts *f, const struct plain *p)
 	}
 	for (uint32_t i = 0; i < f->count; i++)
 		vlans += f->rows[i].end - f->rows[i].vlan + 1;
-	return vlans == there && !zevpn_port_find_vlan(f, 0) && !zevpn_port_find_vlan(f, 5) &&
-	       !zevpn_port_find_vlan(f, 4095) && !zevpn_port_find_vni(f, 9, &vlan) &&
-	       !zevpn_port_find_vni(f, 14, &vlan);
+	return vlans == there && !zevpn_port_blocks(f, 5) && !zevpn_port_find_vlan(f, 0) &&
+	       !zevpn_port_find_vlan(f, 5) && !zevpn_port_find_vlan(f, 4095) &&
+	       !zevpn_port_find_vni(f, 9, &vlan) && !zevpn_port_find_vni(f, 14, &vlan);
 }
 
 static void entry_lists(void)

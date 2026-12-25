@@ -349,6 +349,13 @@ const struct zevpn_port_row *zevpn_port_find_vlan(const struct zevpn_port_facts 
 	return NULL;
 }
 
+bool zevpn_port_blocks(const struct zevpn_port_facts *facts, vlanid_t vlan)
+{
+	const struct zevpn_port_row *row = zevpn_port_find_vlan(facts, vlan);
+
+	return row && row->state != ZEVPN_VLAN_UNKNOWN && row->state != ZEVPN_VLAN_FORWARDING;
+}
+
 const struct zevpn_port_row *zevpn_port_find_vni(const struct zevpn_port_facts *facts, vni_t vni,
 						 vlanid_t *vlan)
 {

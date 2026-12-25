@@ -106,7 +106,7 @@ CASES = [
     "rename: a nexthop over the device stays with it",
     "rename: a nexthop over the device is lost when it is down with it",
     "port: the state of the VNIs before the rename",
-    "port: renamed it has the state of each VNI, blocked too",
+    "port: renamed it has the state of each VNI",
     "port: renamed and deleted it leaves nothing",
     "port: from bridge to bridge it keeps the state of its VNIs",
     "port: until zebra knows the next bridge it is in the one it had",

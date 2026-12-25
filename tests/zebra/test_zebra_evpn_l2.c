@@ -897,21 +897,10 @@ static void device_underlay_renamed_rows(void)
 	check_held("underlay renamed: beside the others", BOTH_NEW);
 }
 
-/* The kernel tells the state of a VLAN on a bridge port. */
+/* The kernel has the VLAN of a port in this state. */
 static void vlan_told(struct interface *port, vlanid_t vid, uint8_t state)
 {
-	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
-	struct zebra_vxlan_vlan_array *vlans;
-
-	vlans = XCALLOC(MTYPE_VLAN_CHANGE_ARR, sizeof(*vlans) + sizeof(vlans->vlans[0]));
-	vlans->count = 1;
-	vlans->vlans[0].vid = vid;
-	vlans->vlans[0].state = state;
-	dplane_ctx_set_op(ctx, DPLANE_OP_VLAN_INSTALL);
-	dplane_ctx_set_vlan_ifindex(ctx, port->ifindex);
-	dplane_ctx_set_vxlan_vlan_array(ctx, vlans);
-	zebra_vlan_dplane_result(ctx);
-	dplane_ctx_fini(&ctx);
+	vlans_told(port, vid, vid, state);
 }
 
 /* An instance made again over a VLAN the kernel blocks is not announced until it forwards. */

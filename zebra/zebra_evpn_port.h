@@ -269,6 +269,11 @@ extern const struct zevpn_port_row *zevpn_port_find_vlan(const struct zevpn_port
 							 vlanid_t vlan);
 extern const struct zevpn_port_row *zevpn_port_find_vni(const struct zevpn_port_facts *facts,
 							vni_t vni, vlanid_t *vlan);
+/*
+ * The kernel lets no frame of the VLAN through: its state is known and is not
+ * "forwarding". A VLAN that the port does not have, or not yet, is none of those.
+ */
+extern bool zevpn_port_blocks(const struct zevpn_port_facts *facts, vlanid_t vlan);
 
 /* What the two reads give. The reads keep their facts */
 extern struct zevpn_port_verdict zevpn_port_pair(const struct zevpn_port_read *first,

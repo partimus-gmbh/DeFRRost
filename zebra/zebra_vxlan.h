@@ -313,7 +313,6 @@ extern int zebra_vxlan_clear_dup_detect_vni(struct zebra_vrf *zvrf, vni_t vni);
 
 extern void zebra_evpn_init(void);
 extern int vni_list_cmp(void *p1, void *p2);
-extern void zebra_vlan_dplane_result(struct zebra_dplane_ctx *ctx);
 extern void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx);
 /*
  * Graceful restart: restore a flood entry zebra finds on the VXLAN device ifp

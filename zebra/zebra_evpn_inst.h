@@ -410,34 +410,6 @@ extern void zevpn_l2_plan(const struct zevpn_l2_elem *set, unsigned int n_set,
 extern void zevpn_l2_plan_free(struct zevpn_l2_plan *plan);
 
 /*
- * The VLAN of a VNI on the VXLAN device that carries the VNI. Two facts of
- * it are kept with the VNI of the device, by nothing else: whether the
- * kernel blocks the VLAN, and whether the device's reference on it is given
- * back. A VNI that starts, and one that gets another VLAN, has neither.
- */
-
-/* What the kernel tells of the VLAN */
-enum zevpn_vlan_told {
-	/* its state on the device's port */
-	ZEVPN_VLAN_TOLD_FORWARDING,
-	ZEVPN_VLAN_TOLD_BLOCKING,
-	/* disabled, listening or learning */
-	ZEVPN_VLAN_TOLD_OTHER,
-	/* the VLAN of the VNI: the one it has, or another one */
-	ZEVPN_VLAN_TOLD_SAME,
-	ZEVPN_VLAN_TOLD_ANOTHER,
-};
-
-/*
- * Whether the VLAN is blocked after the kernel's message. A VLAN no message
- * told of forwards: that is the kernel's default for a VLAN that joins a
- * port, and zebra reads the states of those that are there when it starts.
- * Only blocking blocks, only forwarding ends it.
- */
-extern bool zevpn_vlan_blocked(bool blocked, enum zevpn_vlan_told told);
-
-
-/*
  * The life of an instance that a message of bgpd is for: the incarnation of
  * entry, the inventory's of the VNI in name, if name is the name of entry. 0
  * if it is not in one part, or entry is NULL: the message is for an instance

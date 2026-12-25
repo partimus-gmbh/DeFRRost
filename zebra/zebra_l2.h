@@ -134,12 +134,6 @@ struct zebra_vxlan_vni {
 	struct in_addr mcast_grp;
 	uint16_t flags;
 	/*
-	 * The kernel blocks the access VLAN on the device's port, moved by its
-	 * messages alone (zevpn_vlan_blocked()), whether EVPN is on or not. A
-	 * device per VNI is told of no state of its VLAN and has none.
-	 */
-	bool vlan_blocked;
-	/*
 	 * The device carries the VNI no more, and what hangs on it is about to
 	 * end. Until that is through the entry is in the device's table: who has
 	 * its VNI finds it (zebra_vxlan_if_vni_find()), for the VLAN that it had.
@@ -156,11 +150,6 @@ struct zebra_vxlan_vni_array {
 enum {
 	ZEBRA_VXLAN_IF_VNI = 0, /* per vni vxlan if */
 	ZEBRA_VXLAN_IF_SVD	/* single vxlan device */
-};
-
-struct zebra_vxlan_if_vlan_ctx {
-	vlanid_t vid;
-	struct zebra_vxlan_vni *vni;
 };
 
 struct zebra_vxlan_if_ctx {

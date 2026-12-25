@@ -55,8 +55,6 @@ CASES = [
     "L2: another incarnation, selection or device alone is another instance",
     "L2: flooding or the subnets alone change no instance",
     "L2: of two entries with one VNI the first by its key has it, an L3 entry none",
-    "VLAN: every message on a VLAN that is blocked and one that is not",
-    "VLAN: every sequence of six messages, the last that says it counts",
     "message: a name is of the entry that has all its parts, and of no other",
 ]
 

@@ -476,11 +476,6 @@ static void zebra_vxlan_if_add_update_vni(struct zebra_if *zif, struct zebra_vxl
 
 	/* copy mcast group from old_vni as that's not being changed here */
 	vni->mcast_grp = old_vni->mcast_grp;
-	/* the map says nothing of the state of a VLAN that stays */
-	vni->vlan_blocked = zevpn_vlan_blocked(old_vni->vlan_blocked,
-					       old_vni->access_vlan == vni->access_vlan
-						       ? ZEVPN_VLAN_TOLD_SAME
-						       : ZEVPN_VLAN_TOLD_ANOTHER);
 
 	/* every notification of a bridge port brings the whole map, also for one VLAN of it */
 	if (old_vni->access_vlan != vni->access_vlan) {
@@ -624,36 +619,6 @@ struct zebra_vxlan_vni *zebra_vxlan_if_vni_find(const struct zebra_if *zif,
 		assert(vnip->vni == vni);
 
 	return vnip;
-}
-
-static int zif_vlanid_vni_walker(struct zebra_if *zif,
-				 struct zebra_vxlan_vni *vnip, void *arg)
-{
-	struct zebra_vxlan_if_vlan_ctx *ctx;
-
-	ctx = (struct zebra_vxlan_if_vlan_ctx *)arg;
-
-	if (vnip->access_vlan == ctx->vid) {
-		ctx->vni = vnip;
-		return HASHWALK_ABORT;
-	}
-
-	return HASHWALK_CONTINUE;
-}
-
-struct zebra_vxlan_vni *zebra_vxlan_if_vlanid_vni_find(struct zebra_if *zif,
-						       vlanid_t vid)
-{
-	struct zebra_vxlan_if_vlan_ctx ctx = {};
-
-	if (!IS_ZEBRA_VXLAN_IF_SVD(zif))
-		return NULL;
-
-	ctx.vid = vid;
-
-	zebra_vxlan_if_vni_walk(zif, zif_vlanid_vni_walker, &ctx);
-
-	return ctx.vni;
 }
 
 void zebra_vxlan_if_vni_iterate(struct zebra_if *zif,

@@ -3649,8 +3649,7 @@ static struct zebra_if *port_svd(const char *name, ifindex_t master)
 }
 
 /*
- * The device in a bridge with three VLANs: one with a group, one that the kernel
- * blocks, one as the bridge port said it.
+ * The device in a bridge with three VLANs, one with a group.
  */
 static struct zebra_if *port_svd_mapped(void)
 {
@@ -3666,7 +3665,6 @@ static struct zebra_if *port_svd_mapped(void)
 	}
 	zebra_vxlan_if_vni_table_add_update(zif->ifp, vnis);
 	zebra_vxlan_if_vni_find(zif, SVD_FIRST)->mcast_grp.s_addr = htonl(0xe0000101);
-	zebra_vxlan_if_vni_find(zif, SVD_FIRST + 1)->vlan_blocked = true;
 	return zif;
 }
 
@@ -3677,8 +3675,7 @@ static bool port_vnis_kept(const struct zebra_if *zif)
 
 	for (int i = 0; i < 3; i++) {
 		vni[i] = zebra_vxlan_if_vni_find(zif, SVD_FIRST + i);
-		if (!vni[i] || vni[i]->access_vlan != 10 * (i + 1) ||
-		    vni[i]->vlan_blocked != (i == 1))
+		if (!vni[i] || vni[i]->access_vlan != 10 * (i + 1))
 			return false;
 	}
 	return vni[0]->mcast_grp.s_addr == htonl(0xe0000101);
@@ -3697,7 +3694,7 @@ static void port_renamed(void)
 
 	check("port: the state of the VNIs before the rename", port_vnis_kept(zif));
 	zif = port_svd("ptnew", SVD_BR);
-	check("port: renamed it has the state of each VNI, blocked too",
+	check("port: renamed it has the state of each VNI",
 	      zif && !zif_of("ptold") && port_vnis_kept(zif));
 	port_ends("ptnew");
 	check("port: renamed and deleted it leaves nothing", tables_live() == tables);
