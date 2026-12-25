@@ -65,6 +65,7 @@ enum fault {
 	SOURCE_UNSEEN,
 	KEEPS_ROWS,
 	NOT_SETTLED,
+	NOT_HEARD,
 	FAULTS,
 };
 
@@ -76,6 +77,7 @@ static const char *const fault_names[FAULTS] = {
 	[SOURCE_UNSEEN] = "another address of the device is no reason to look",
 	[KEEPS_ROWS] = "a device that is left keeps its neighbors",
 	[NOT_SETTLED] = "routes in front of the VRF's number hold nothing",
+	[NOT_HEARD] = "nobody hears that the kernel dropped a neighbor",
 };
 
 static enum fault fault;
@@ -216,6 +218,17 @@ static void rows_drop(struct device *d)
 	memset(d->rows, 0, sizeof(d->rows));
 }
 
+/*
+ * The kernel tells of each neighbor that it dropped, and the row's owner writes the
+ * one that is held. No look has a part in it: the device can be what it was.
+ */
+static void rows_told(struct world *w)
+{
+	for (unsigned int i = 0; i < ROUTES; i++)
+		if (fault != NOT_HEARD && w->hops[i].holds)
+			row_write(w, i, w->hops[i].mac);
+}
+
 static const char *const event_names[] = {
 	"device 1 comes",
 	"device 1 goes",
@@ -239,6 +252,7 @@ static const char *const event_names[] = {
 	"route 1 with another router mac",
 	"route 1 goes",
 	"route 2",
+	"device 1 loses its neighbors and is as before",
 };
 
 static struct device device_new(struct world *w, uint8_t source)
@@ -350,6 +364,12 @@ static bool event_do(struct world *w, unsigned int event)
 	case 21:
 		route_is(w, 1, 1);
 		return true;
+	case 22:
+		if (!d->up)
+			return false;
+		rows_drop(d);
+		rows_told(w);
+		break;
 	}
 	look(w);
 	return true;
@@ -488,6 +508,29 @@ static bool words(void)
 	return true;
 }
 
+/* What was another one between two looks and is as before: no pass over the routes for it. */
+static bool nothing_asked(void)
+{
+	static const struct zevpn_consumer_moves none;
+
+	for (unsigned int i = 0; i < SHAPES * 4; i++) {
+		const struct zevpn_consumer_device device = device_as(i / 4, 1);
+		const struct zevpn_consumer_facts facts = {
+			.evpn = i & 1,
+			.transport = true,
+			.vrf_id = i & 2 ? 5 : VRF_UNKNOWN,
+			.devices = &device,
+			.n_devices = i / 4 != ABSENT,
+		};
+		const struct zevpn_consumer_stand stand = zevpn_consumer_decide(&facts);
+		const struct zevpn_consumer_moves moves = zevpn_consumer_moves(&stand, &stand);
+
+		if (memcmp(&moves, &none, sizeof(none)))
+			return false;
+	}
+	return true;
+}
+
 static bool say(const char *what, bool ok)
 {
 	printf("%s: %s\n", what, ok ? "OK" : "failed");
@@ -500,6 +543,7 @@ int main(int argc, char **argv)
 	struct world start = { .evpn = true, .vrf = 1, .table = 1, .lives = 1 };
 	bool ok = say("the word of every node with two devices", words());
 
+	ok = say("a device and a vrf that are as before ask for nothing", nothing_asked()) && ok;
 	start.devices[0] =
 		(struct device){ .there = true, .up = true, .life = 1, .mac = 1, .source = 1 };
 	start.held.vrf_id = VRF_UNKNOWN;

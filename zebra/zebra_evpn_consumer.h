@@ -66,6 +66,10 @@ extern struct zevpn_consumer_stand zevpn_consumer_decide(const struct zevpn_cons
 /*
  * What follows from a change, in this order. A device is another one in another
  * life too: its neighbors went with the one before, and no route tells.
+ *
+ * Only what is before and what is now are compared. A neighbor that the kernel
+ * dropped in between, on a device that is again as it was, is no matter of this:
+ * the kernel tells of it, and the row's owner writes it (zneigh_row_heard()).
  */
 struct zevpn_consumer_moves {
 	/* the next hops give back their neighbors on the device of before */
