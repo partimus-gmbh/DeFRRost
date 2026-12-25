@@ -1852,13 +1852,14 @@ void bgp_nht_entry_release(struct bgp_nexthop_cache *bnc)
  * GR helper context and the caller should continue with normal
  * NH-unreachable handling.
  */
-static bool bgp_nht_handle_gr_stale_nh_unreach(struct bgp_path_info *path,
-					       struct bgp_nexthop_cache *bnc,
-					       struct bgp_dest *dest,
-					       const struct prefix *p,
-					       struct bgp *bgp_path, afi_t afi,
-					       safi_t safi)
+static bool bgp_nht_handle_gr_stale_nh_unreach(struct bgp_path_info *path)
 {
+	struct bgp_dest *dest = path->net;
+	const struct prefix *p = bgp_dest_get_prefix(dest);
+	struct bgp *bgp_path = bgp_dest_table(dest)->bgp;
+	afi_t afi = family2afi(p->family);
+	safi_t safi = bgp_dest_table(dest)->safi;
+
 	if (!CHECK_FLAG(path->flags, BGP_PATH_STALE))
 		return false;
 	if (!CHECK_FLAG(path->peer->sflags, PEER_STATUS_NSF_WAIT))
@@ -1868,20 +1869,68 @@ static bool bgp_nht_handle_gr_stale_nh_unreach(struct bgp_path_info *path,
 
 	if (safi == SAFI_UNREACH) {
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("%pBP NH %pFX unreachable.  Retaining stale path for %pFX in %s",
-				   path->peer, &bnc->prefix, p,
-				   get_afi_safi_str(afi, safi, false));
+			zlog_debug("%pBP NH unreachable.  Retaining stale path for %pFX in %s",
+				   path->peer, p, get_afi_safi_str(afi, safi, false));
 		return true;
 	}
 
 	if (bgp_debug_neighbor_events(path->peer))
-		zlog_debug("%pBP NH %pFX unreachable and path stale (GR helper), deleting %pFX",
-			   path->peer, &bnc->prefix, p);
+		zlog_debug("%pBP NH unreachable and path stale (GR helper), deleting %pFX",
+			   path->peer, p);
 	if (safi == SAFI_UNICAST &&
 	    bgp_path->inst_type != BGP_INSTANCE_TYPE_VIEW)
 		vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp_path, path);
 	bgp_rib_remove(dest, path, path->peer, afi, safi);
 	return true;
+}
+
+/*
+ * Whether path is valid through its entry bnc for all who ask: by the rule of
+ * the entry, by the check for addresses of this router, and by what a leaked
+ * copy forwards through, of which the next hop says nothing.
+ */
+static bool bgp_path_nht_usable(struct bgp_nexthop_cache *bnc, struct bgp_path_info *path)
+{
+	struct bgp_dest *dest = path->net;
+	const struct bgp_table *table = bgp_dest_table(dest);
+	afi_t afi = family2afi(bgp_dest_get_prefix(dest)->family);
+
+	if (bgp_path_nexthop_plain(path, table->safi) &&
+	    bgp_update_martian_nexthop(bnc->bgp, afi, table->safi, path->type, path->sub_type,
+				       path->attr, dest)) {
+		if (BGP_DEBUG(nht, NHT)) {
+			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
+
+			zlog_debug("%s: prefix (%s:%u:%u)%pBD (vrf %s), ignoring path due to martian or self-next-hop",
+				   __func__, dv.name, dv.id, dv.table_id, dest, table->bgp->name);
+		}
+		return false;
+	}
+	return bgp_path_nexthop_valid(bnc, path, table->safi) && vpn_leak_copy_forwards(path);
+}
+
+/*
+ * The path starts or stops being valid by what is known of its next hop: for
+ * its imports, its export to the VPN and who listens. The caller selects.
+ */
+static void bgp_path_nht_publish(struct bgp_path_info *path, bool valid)
+{
+	const struct bgp_table *table = bgp_dest_table(path->net);
+
+	if (valid)
+		bgp_path_info_set_flag(path->net, path, BGP_PATH_VALID);
+	else
+		bgp_path_info_unset_flag(path->net, path, BGP_PATH_VALID);
+
+	if (table->safi == SAFI_EVPN)
+		bgp_evpn_import_pass(path, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
+	if (table->safi == SAFI_UNICAST && table->bgp->inst_type != BGP_INSTANCE_TYPE_VIEW) {
+		if (valid)
+			vpn_leak_from_vrf_update(bgp_get_default(), table->bgp, path);
+		else
+			vpn_leak_from_vrf_withdraw(bgp_get_default(), table->bgp, path);
+	}
+	hook_call(bgp_nht_path_update, table->bgp, path, valid);
 }
 
 /**
@@ -1977,22 +2026,9 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		 * nexthops with labels
 		 */
 
-		bool bnc_is_valid_nexthop = false;
+		bool bnc_is_valid_nexthop;
 		bool old_path_valid = false;
 		bool exported_again;
-
-		if (bgp_path_nexthop_plain(path, safi) &&
-		    bgp_update_martian_nexthop(bnc->bgp, afi, safi, path->type, path->sub_type,
-					       path->attr, dest)) {
-			if (BGP_DEBUG(nht, NHT)) {
-				struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
-
-				zlog_debug("%s: prefix (%s:%u:%u)%pBD (vrf %s), ignoring path due to martian or self-next-hop",
-					   __func__, dv.name, dv.id, dv.table_id, dest,
-					   bgp_path->name);
-			}
-		} else
-			bnc_is_valid_nexthop = bgp_path_nexthop_valid(bnc, path, safi);
 
 		if (BGP_DEBUG(nht, NHT)) {
 			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
@@ -2018,8 +2054,7 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		    || CHECK_FLAG(path->flags, BGP_PATH_HISTORY))
 			continue;
 
-		/* the next hop says nothing about what a leaked copy forwards through */
-		bnc_is_valid_nexthop = bnc_is_valid_nexthop && vpn_leak_copy_forwards(path);
+		bnc_is_valid_nexthop = bgp_path_nht_usable(bnc, path);
 
 		/* Copy the metric to the path. Will be used for bestpath
 		 * computation */
@@ -2052,40 +2087,9 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 						 path);
 			exported_again = true;
 		} else if (old_path_valid != bnc_is_valid_nexthop) {
-			if (old_path_valid) {
-				if (bgp_nht_handle_gr_stale_nh_unreach(path, bnc, dest, p,
-								       bgp_path, afi, safi))
-					continue;
-
-				/* No longer valid, clear flag; also for EVPN
-				 * routes, unimport from VRFs if needed.
-				 */
-				bgp_path_info_unset_flag(dest, path,
-							 BGP_PATH_VALID);
-				if (safi == SAFI_EVPN)
-					bgp_evpn_import_pass(path, EVPN_IMPORT_UPDATE,
-							     evpn_import_everywhere);
-				if (safi == SAFI_UNICAST &&
-				    (bgp_path->inst_type !=
-				     BGP_INSTANCE_TYPE_VIEW))
-					vpn_leak_from_vrf_withdraw(
-						bgp_get_default(), bgp_path,
-						path);
-			} else {
-				/* Path becomes valid, set flag; also for EVPN
-				 * routes, import from VRFs if needed.
-				 */
-				bgp_path_info_set_flag(dest, path, BGP_PATH_VALID);
-				if (safi == SAFI_EVPN)
-					bgp_evpn_import_pass(path, EVPN_IMPORT_UPDATE,
-							     evpn_import_everywhere);
-				if (safi == SAFI_UNICAST &&
-				    (bgp_path->inst_type !=
-				     BGP_INSTANCE_TYPE_VIEW))
-					vpn_leak_from_vrf_update(
-						bgp_get_default(), bgp_path,
-						path);
-			}
+			if (old_path_valid && bgp_nht_handle_gr_stale_nh_unreach(path))
+				continue;
+			bgp_path_nht_publish(path, bnc_is_valid_nexthop);
 		}
 
 		/*
@@ -2097,9 +2101,6 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		 */
 		if (old_path_valid && bnc_is_valid_nexthop && !exported_again)
 			bgp_mplsvpn_path_nh_answered(path, bnc);
-
-		if (old_path_valid != bnc_is_valid_nexthop)
-			hook_call(bgp_nht_path_update, bgp_path, path, bnc_is_valid_nexthop);
 
 		if (old_path_valid != bnc_is_valid_nexthop ||
 		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED) ||
