@@ -52,11 +52,6 @@ enum zebra_gr_event {
 	/* the session that has the record ends, the next one takes the record over */
 	ZEBRA_GR_SESSION_ENDS,
 	ZEBRA_GR_SESSION_BACK,
-	/*
-	 * An older session of the client ends behind the one that has the record,
-	 * and what it said is stale from now on too.
-	 */
-	ZEBRA_GR_OLDER_SESSION_ENDS,
 	/* the stale time is over, zebra's queue comes to the end of it */
 	ZEBRA_GR_TIME_OVER,
 	ZEBRA_GR_END_DUE,
@@ -67,7 +62,10 @@ enum zebra_gr_event {
 struct zebra_gr_todo {
 	/* a bit for each family to sweep, behind all that waits in the queue */
 	uint8_t sweep;
+	/* all of the stale time from now on */
 	bool timer_starts;
+	/* what is left of that of the older session's record, in place of an own one */
+	bool timer_taken;
 	bool timer_stops;
 	/* ZEBRA_GR_END_DUE goes into the queue */
 	bool end_waits;
@@ -82,6 +80,17 @@ struct zebra_gr_todo {
 extern struct zebra_gr_todo zebra_gr_record_step(struct zebra_gr_record *record,
 						 enum zebra_gr_event event,
 						 enum zebra_gr_family family, bool evpn);
+
+/*
+ * An older session of the client ends behind the one that has the record. older
+ * is its own record of the VRF: what it said there is stale from now on too.
+ * Without one (NULL) nothing of it was kept there. The older record is over
+ * with this. older_first: the stale time of both runs, and that of the older
+ * record is over before the other one: what it guards does not get more time.
+ */
+extern struct zebra_gr_todo zebra_gr_record_older_ends(struct zebra_gr_record *record,
+						       const struct zebra_gr_record *older,
+						       bool older_first, bool evpn);
 
 /* the numbers of sessions, first to last */
 struct zebra_gr_sessions {

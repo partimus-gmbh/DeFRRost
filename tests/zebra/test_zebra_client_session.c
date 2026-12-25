@@ -184,12 +184,11 @@ static void gr_to_the_next_asynchronous_session(void)
 
 /*
  * bgpd's session sent remote EVPN state (a MAC/IP route, a VTEP, an ES)
- * that waits in the meta queue when the session closes with graceful
- * restart. Its close keeps what it installed, and the successor's refresh
- * sweeps what it does not send again. An add still queued would be
- * applied after the close and outlive the session: it goes with it. A
- * delete still queued is a withdrawal the session made: nothing would
- * send it again, it stays. What the next session queued stays.
+ * that waits in the meta queue when the session closes, and no graceful
+ * restart keeps it. An add still queued would be applied after the close
+ * and outlive the session: it goes with it. A delete still queued is a
+ * withdrawal the session made: it is done. What the next session queued
+ * stays.
  */
 /*
  * A session's close hooks, called as zserv.c calls them: hook_call() is
@@ -244,8 +243,8 @@ static void queue_remote(enum queued_kind kind, bool add, struct zserv *client)
 	}
 }
 
-/* the close with graceful restart, as zserv_close_client() runs it */
-static void close_with_gr(struct zserv *client)
+/* the close with no record of graceful restart, as zserv_close_client() runs it */
+static void close_without_gr(struct zserv *client)
 {
 	client->gr_instance_count = 1;
 	unlist(client);
@@ -264,13 +263,13 @@ static void queued_remote_work_of_a_closed_session(void)
 		old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 		before = zebra_rib_meta_queue_size();
 		queue_remote(kind, true, old);
-		close_with_gr(old);
+		close_without_gr(old);
 		adds_go = adds_go && zebra_rib_meta_queue_size() == before;
 
 		old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 		before = zebra_rib_meta_queue_size();
 		queue_remote(kind, false, old);
-		close_with_gr(old);
+		close_without_gr(old);
 		deletes_stay = deletes_stay && zebra_rib_meta_queue_size() == before + 1;
 	}
 	check("the remote EVPN adds a session queued go with its close", adds_go);
@@ -282,9 +281,9 @@ static void queued_remote_work_of_a_closed_session(void)
 	before = zebra_rib_meta_queue_size();
 	queue_remote(QUEUED_MACIP, true, old);
 	queue_remote(QUEUED_MACIP, true, new);
-	close_with_gr(old);
+	close_without_gr(old);
 	next_stays = zebra_rib_meta_queue_size() == before + 1;
-	close_with_gr(new);
+	close_without_gr(new);
 	next_stays = next_stays && zebra_rib_meta_queue_size() == before;
 	check("the next session's queued EVPN work stays at the old one's close", next_stays);
 }
@@ -1208,6 +1207,13 @@ static struct stream *message(uint16_t command)
 		if (command == ZEBRA_EVPN_REMOTE_NH_ADD)
 			stream_put(s, &mac, sizeof(mac));
 		break;
+	case ZEBRA_CLIENT_CAPABILITIES:
+		stream_putl(s, ZEBRA_CLIENT_GR_DISABLE);
+		stream_putl(s, VRF_DEFAULT);
+		break;
+	case ZEBRA_ROUTER_ID_DELETE:
+		stream_putw(s, AFI_IP);
+		break;
 	case ZEBRA_INTERFACE_SET_PROTODOWN:
 		stream_putl(s, PD_IFINDEX);
 		stream_putc(s, protodown_says);
@@ -1281,6 +1287,37 @@ static void protodown_of_an_older_vrrpd(void)
 }
 
 /*
+ * That holds for whatever a session says, not for what bears its number alone:
+ * an older one that is not heard about its routes has nothing to say about the
+ * end of a restart either.
+ */
+static void an_older_session_says_nothing(void)
+{
+	struct zserv *old = connection(), *new = connection();
+
+	default_vrf();
+	vrf_bitmap_init(&old->ridinfo[AFI_IP]);
+	hello(old, ZEBRA_ROUTE_BGP, 0, 0, false);
+	gr_capable(old);
+	vrf_bitmap_set(&old->ridinfo[AFI_IP], VRF_DEFAULT);
+	hello(new, ZEBRA_ROUTE_BGP, 0, 0, false);
+	gr_capable(new);
+
+	(void)heard(old, ZEBRA_CLIENT_CAPABILITIES);
+	check("an older session does not end the wait of a restart",
+	      !TAILQ_EMPTY(&old->gr_info_queue));
+	(void)heard(old, ZEBRA_ROUTER_ID_DELETE);
+	check("an older session asks for nothing and takes nothing back",
+	      vrf_bitmap_check(&old->ridinfo[AFI_IP], VRF_DEFAULT));
+	(void)heard(new, ZEBRA_CLIENT_CAPABILITIES);
+	check("the newest session gives graceful restart up", TAILQ_EMPTY(&new->gr_info_queue));
+	vrf_bitmap_free(&old->ridinfo[AFI_IP]);
+	unlist(new);
+	unlist(old);
+	meta_queue_free(zrouter.mq, zebra_vrf_lookup_by_id(VRF_DEFAULT));
+}
+
+/*
  * Of the sessions of a daemon zebra hears the last one that connected and
  * said HELLO about routes, next-hop groups and EVPN. The older one is at its
  * end: its late words are about the life before, and would replace or take
@@ -1293,7 +1330,7 @@ static void an_older_session_is_not_heard(void)
 		ZEBRA_REMOTE_VTEP_ADD,	  ZEBRA_REMOTE_VTEP_DEL,    ZEBRA_REMOTE_ES_VTEP_ADD,
 		ZEBRA_REMOTE_ES_VTEP_DEL, ZEBRA_EVPN_REMOTE_NH_ADD, ZEBRA_EVPN_REMOTE_NH_DEL,
 	};
-	bool alone = true, late = true, newest = true, again = true;
+	bool alone = true, late = true, newest = true, over = true;
 	struct zserv *old, *new;
 
 	default_vrf();
@@ -1314,14 +1351,14 @@ static void an_older_session_is_not_heard(void)
 			late = late && !heard(old, words[i]);
 			newest = newest && heard(new, words[i]);
 			unlist(new);
-			again = again && heard(old, words[i]);
+			over = over && !heard(old, words[i]);
 			unlist(old);
 		}
 	}
 	check("a session is heard until its successor says HELLO", alone);
 	check("an older session is not heard about routes, groups and EVPN", late);
 	check("the newest session is heard", newest);
-	check("a session without a successor is heard", again);
+	check("a session is not heard again when its successor is gone", over);
 
 	/* the newer one ended first, and zebra keeps what it said for its restart */
 	for (unsigned int old_first = 0; old_first < 2; old_first++) {
@@ -1453,6 +1490,7 @@ int main(int argc, char **argv)
 	old_life_closes_alone();
 	vrf_label_goes_with_its_session();
 	an_older_session_is_not_heard();
+	an_older_session_says_nothing();
 	protodown_of_an_older_vrrpd();
 
 	printf("end.\n");

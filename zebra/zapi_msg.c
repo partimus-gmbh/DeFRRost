@@ -4279,36 +4279,6 @@ void (*const zserv_handlers[])(ZAPI_HANDLER_ARGS) = {
 };
 
 /*
- * Whether command is about what a daemon has zebra hold for it that is marked
- * with the number of its session: routes, next-hop groups, remote EVPN state,
- * a device's protodown, who gets the bindings of the vrrp sets.
- */
-static bool zapi_is_marked_state(uint16_t command)
-{
-	switch (command) {
-	case ZEBRA_ROUTE_ADD:
-	case ZEBRA_ROUTE_DELETE:
-	case ZEBRA_NHG_ADD:
-	case ZEBRA_NHG_DEL:
-	case ZEBRA_REMOTE_ES_VTEP_ADD:
-	case ZEBRA_REMOTE_ES_VTEP_DEL:
-	case ZEBRA_REMOTE_VTEP_ADD:
-	case ZEBRA_REMOTE_VTEP_DEL:
-	case ZEBRA_REMOTE_MACIP_ADD:
-	case ZEBRA_REMOTE_MACIP_PEERS:
-	case ZEBRA_REMOTE_MACIP_DEL:
-	case ZEBRA_EVPN_REMOTE_NH_ADD:
-	case ZEBRA_EVPN_REMOTE_NH_DEL:
-	case ZEBRA_EVPN_REMOTE_END:
-	case ZEBRA_INTERFACE_SET_PROTODOWN:
-	case ZEBRA_SVC_VRRP_SUBSCRIBE:
-		return true;
-	default:
-		return false;
-	}
-}
-
-/*
  * Process a batch of zapi messages.
  */
 void zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo)
@@ -4340,6 +4310,20 @@ void zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo)
 
 		hdr.length -= ZEBRA_HEADER_SIZE;
 
+		/*
+		 * The daemon is there again and this session is at its end: the
+		 * new one says all anew. What it takes back goes with its close.
+		 * That holds for every message: a session that is not heard about
+		 * its routes cannot say that they are complete.
+		 */
+		if (!zserv_client_is_newest(client)) {
+			if (IS_ZEBRA_DEBUG_PACKET && IS_ZEBRA_DEBUG_RECV)
+				zlog_debug("%s of an older session of %s dropped",
+					   zserv_command_string(hdr.command),
+					   zebra_route_string(client->proto));
+			goto continue_loop;
+		}
+
 		/* Before checking for a handler function, check for
 		 * special messages that are handled the 'opaque zapi' module.
 		 */
@@ -4364,18 +4348,6 @@ void zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo)
 		if (hdr.command >= array_size(zserv_handlers)
 		    || zserv_handlers[hdr.command] == NULL) {
 			zserv_error_invalid_msg_type(client, &hdr, msg, zvrf);
-			goto continue_loop;
-		}
-
-		/*
-		 * The daemon is there again and this session is at its end: the
-		 * new one says all anew. What it takes back goes with its close.
-		 */
-		if (zapi_is_marked_state(hdr.command) && !zserv_client_is_newest(client)) {
-			if (IS_ZEBRA_DEBUG_PACKET && IS_ZEBRA_DEBUG_RECV)
-				zlog_debug("%s of an older session of %s dropped",
-					   zserv_command_string(hdr.command),
-					   zebra_route_string(client->proto));
 			goto continue_loop;
 		}
 

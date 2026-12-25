@@ -5084,7 +5084,7 @@ void zebra_vxlan_remote_end_zapi(ZAPI_HANDLER_ARGS)
 
 	zevpn = zebra_evpn_lookup(vni);
 	if (zevpn)
-		zebra_evpn_rcv_peers_end(zevpn, zserv_client_number(client));
+		zebra_evpn_rcv_peers_end(zevpn, zserv_client_number(client), NULL);
 	zebra_rib_queue_evpn_remote_end(vni, client);
 
 stream_failure:
@@ -6890,15 +6890,18 @@ static int zebra_evpn_bgp_cfg_clean_up(struct zserv *client)
 static int zebra_evpn_cfg_clean_up(struct zserv *client)
 {
 	if (client->proto == ZEBRA_ROUTE_BGP) {
+		bool kept = zebra_gr_keeps_evpn_state(client);
+
 		/*
-		 * The remote state the session added that zebra did not apply
-		 * yet goes with it: the state it installed is cleaned up
-		 * below, or kept for graceful restart, where the next
-		 * session's refresh sweeps what it does not send again.
-		 * Applied after this, it would outlive both. Its queued
-		 * deletes are applied.
+		 * What the session added and zebra did not apply yet shares
+		 * the fate of what it applied. Kept, it is applied in its turn
+		 * with the number of the session, and the end of the restart
+		 * takes it like the rest: a route that is kept can need the
+		 * next hop that waits here. Not kept, it would come behind the
+		 * cleanup below and nobody would end it.
 		 */
-		zebra_rib_queue_evpn_client_gone(client);
+		if (!kept)
+			zebra_rib_queue_evpn_client_gone(client);
 		/*
 		 * The EVPN state belongs to bgpd's asynchronous session: it
 		 * sends the remote MACs and VTEPs. The synchronous one (the
@@ -6914,7 +6917,7 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 			return 0;
 		/* what it asked for and did not get yet goes with it, nothing of another session */
 		zevpn_book_client_gone(&zevpn_full, client);
-		if (!zebra_gr_keeps_evpn_state(client)) {
+		if (!kept) {
 			if (IS_ZEBRA_DEBUG_EVENT)
 				zlog_debug(
 					"EVPN-GR: client bgp has GR disabled in the EVPN VRF. Cleaning up EVPN entries");
