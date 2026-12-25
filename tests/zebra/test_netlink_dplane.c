@@ -131,6 +131,9 @@ static bool fk_gate_closed, fk_at_gate;
 /* how long gate_hold() waits before it looks for the dplane pthread at the gate */
 static useconds_t gate_delay;
 
+/* the datagrams sent since zebra last got an answer, and the most of them */
+static int unanswered, unanswered_max;
+
 #define SEG6_ID	   30
 #define ETHTOOL_ID 31
 #define GATE	   99 /* a TC filter handle: its sendmsg() waits for the gate */
@@ -378,6 +381,7 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
 				pthread_cond_wait(&fk_cond, &fk_mtx);
 			}
 	f->sends++;
+	unanswered++;
 	if (f == &fk[FK_OUT]) {
 		if (events.run > events.run_max)
 			events.run_max = events.run;
@@ -575,8 +579,11 @@ static int results_cb(struct dplane_ctx_list_head *q)
 	struct zebra_dplane_ctx *ctx;
 
 	pthread_mutex_lock(&fk_mtx);
-	if (dplane_ctx_get_head(q))
+	if (dplane_ctx_get_head(q)) {
 		events.waiting_at_answer = MAX(events.waiting_at_answer, events.waiting);
+		unanswered_max = MAX(unanswered_max, unanswered);
+		unanswered = 0;
+	}
 	pthread_mutex_unlock(&fk_mtx);
 	pthread_mutex_lock(&res_mtx);
 	while ((ctx = dplane_ctx_dequeue(q))) {
@@ -6778,7 +6785,39 @@ static void fdb_dev_other_providers(void)
 	front = FRONT_PASS;
 }
 
-/* What is done is answered in its own pass, also when each pass is a slow one. */
+/* The kernel takes a second for each read of filters */
+static void second_for_each(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	if (h->nlmsg_type == RTM_GETTFILTER)
+		clock_move(1000000);
+	fk_default(f, h);
+}
+
+/*
+ * A queue of messages of which the kernel takes long for each: zebra has the
+ * answer to one before the next but one is sent, not with the last of them.
+ */
+static void slow_messages_answer(void)
+{
+	struct zebra_dplane_ctx *r[21];
+
+	fk_clear(second_for_each);
+	clock_hold();
+	gate_hold();
+	for (int i = 0; i < 20; i++)
+		dplane_tc_filter_read(10 + i);
+	unanswered_max = 0;
+	gate_open();
+	take_results(r, 21);
+	clock_release();
+	for (int i = 0; i < 20; i++) {
+		assert(dplane_ctx_get_op(r[1 + i]) == DPLANE_OP_TC_FILTER_READ);
+		assert(dplane_ctx_get_ifindex(r[1 + i]) == 10 + i);
+	}
+	assert(unanswered_max <= 2);
+	free_results(r, 21);
+}
+
 /* A provider in front of the kernel's skips it or fails, one behind it sees nothing */
 static void neigh_other_providers(void)
 {
@@ -6798,6 +6837,7 @@ static void neigh_other_providers(void)
 	front = FRONT_PASS;
 }
 
+/* What is done is answered in its own pass, also when each pass is a slow one. */
 static void slow_passes_answer(void)
 {
 	static const struct fdb_word taken[] = { { 0 } };
@@ -7956,6 +7996,7 @@ static const struct {
 	{ "fdb_dev_other_providers", fdb_dev_other_providers },
 	{ "neigh_other_providers", neigh_other_providers },
 	{ "slow_passes_answer", slow_passes_answer },
+	{ "slow_messages_answer", slow_messages_answer },
 	{ "fdb_dev_skipped_order", fdb_dev_skipped_order },
 	{ "fdb_br_other_providers", fdb_br_other_providers },
 	{ "others_during_table_read", others_during_table_read },
