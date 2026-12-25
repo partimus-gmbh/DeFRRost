@@ -15,6 +15,7 @@ import time
 
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.mgmt_edit import edit_ok
 
 from downstream import ES_PORT, TRUNK, Ruler, check_sound, run
 from mode_drivers import BOTH
@@ -22,10 +23,12 @@ from mode_lab import (
     LO,
     PEER,
     VLANS,
+    bgp_segment,
     closed,
     end_of_rib,
     end_the_loops,
     known_unicast_passes,
+    log_lines,
     no_segment,
     one_forwarder,
     openings,
@@ -35,6 +38,7 @@ from mode_lab import (
 )
 
 DAEMONS = ["mgmtd", "zebra", "bgpd", "staticd"]
+DEFAULT_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def start(tgen, driver, mode=None):
@@ -358,6 +362,17 @@ def disable_then_delete(tgen, driver):
     within(15, ordinary, "an ordinary port")
 
 
+def opened(tgen, name):
+    "A check: the port of the leaf passes all frames of each VLAN."
+
+    def check():
+        got = openings(tgen, (name,))
+        good = all(w["in"] and w["out"] for w in got[name].values())
+        return None if good else text(got)
+
+    return check
+
+
 def start_waits_for_first_routes(tgen, driver, owed):
     """bgpd of leaf1 starts with the cable of leaf2 out. Its VLANs stay closed
     until the first routes are in: a neighbor owes its End-of-RIB, a neighbor
@@ -387,20 +402,78 @@ def start_waits_for_first_routes(tgen, driver, owed):
             within(30, sessions(tgen, "leaf1"), "all sessions")
             end_of_rib(tgen, "leaf1")
         driver.event("leaf1", "starts first routes")
-
-        def opened():
-            got = openings(tgen, ("leaf1",))
-            good = all(w["in"] and w["out"] for w in got["leaf1"].values())
-            return None if good else text(got)
-
         # the wait of the election, and 10 s for a neighbor that does not come
-        within(20, opened, "leaf1 opens")
+        within(20, opened(tgen, "leaf1"), "leaf1 opens")
     finally:
         run(leaf1, "ip link set leaf1-eth0 up")
         if tgen.exabgp.running():
             tgen.exabgp.start()
         within(60, sessions(tgen, "leaf1"), "all sessions")
         end_of_rib(tgen, "leaf1")
+
+
+def start_is_over(leaf):
+    """bgpd of the leaf says no more in an OPEN that it has just started itself. It
+    does for its restart time, and nobody waits for the End-of-RIB of such a one."""
+    ended = "VRF default: Startup timer expired"
+    window = {"admin-state": "disable", "graceful-restart": {"restart-time": 5}}
+    leaf.vtysh_cmd("debug bgp graceful-restart")
+    before = len(log_lines(leaf, ended))
+    edit_ok(leaf, "merge", DEFAULT_BGP, {"frr-bgp:bgp": window})
+    edit_ok(leaf, "remove", DEFAULT_BGP + "/admin-state")
+    within(
+        15,
+        lambda: None if len(log_lines(leaf, ended)) > before else "not yet",
+        "the end of the start of " + leaf.name,
+    )
+    edit_ok(leaf, "remove", DEFAULT_BGP + "/graceful-restart/restart-time")
+
+
+def graceful_restart_waits_for_the_table(tgen, driver):
+    """zebra and bgpd of the standby start again, bgpd gracefully, and leaf3 owes
+    its End-of-RIB: until then bgpd has the ES route of the forwarder and not what
+    it serves. The standby stays closed, and opens when the forwarder goes."""
+    leaf2, leaf3 = tgen.gears["leaf2"], tgen.gears["leaf3"]
+    restarter = {"mode": "restarter", "preserve-forwarding-state": True}
+
+    def waits():
+        waiting = bgp_segment(leaf2).get("election", {}).get("tableWaits")
+        return None if waiting is True else "tableWaits is %s" % waiting
+
+    for name in ("leaf1", "leaf3"):
+        start_is_over(tgen.gears[name])
+    start(tgen, driver, "single-active")
+    edit_ok(
+        leaf2,
+        "merge",
+        "/frr-bgp:bgp",
+        {"frr-bgp:bgp": {"all-instances": {"graceful-restart": restarter}}},
+    )
+    held = {"graceful-restart": {"send-end-of-rib": False}}
+    edit_ok(leaf3, "merge", DEFAULT_BGP, {"frr-bgp:bgp": held})
+    try:
+        # the mode resets the sessions
+        within(60, sessions(tgen, "leaf2"), "the sessions of leaf2")
+        within(30, one_forwarder(tgen, "leaf1"), "leaf1 has the higher preference")
+        end_daemons(tgen, "leaf2", ["zebra", "bgpd"])
+        start_daemons(tgen, "leaf2", ["zebra", "bgpd"])
+        within(60, sessions(tgen, "leaf2"), "the sessions of leaf2 again")
+        within(10, waits, "leaf2 waits for leaf3")
+        began = time.monotonic()
+        while time.monotonic() - began < 15:
+            result = one_forwarder(tgen, "leaf1")()
+            assert result is None, "open before the table: %s" % result
+        assert waits() is None, waits()
+    finally:
+        edit_ok(leaf3, "remove", DEFAULT_BGP + "/graceful-restart/send-end-of-rib")
+        for key in restarter:
+            path = "/frr-bgp:bgp/all-instances/graceful-restart/" + key
+            edit_ok(leaf2, "remove", path)
+        within(60, sessions(tgen, "leaf2"), "the sessions of leaf2 at the end")
+    link(tgen, driver, "leaf1", "down")
+    within(30, opened(tgen, "leaf2"), "leaf2 takes over")
+    link(tgen, driver, "leaf1", "up")
+    within(30, one_forwarder(tgen, "leaf1"), "leaf1 is back")
 
 
 def with_other_settings(tgen, driver, change):

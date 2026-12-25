@@ -1596,6 +1596,7 @@ static bool words_heard(const char *want)
 
 	while ((peer = strstr(told_zebra, "peer | ")))
 		memmove(peer, peer + 7, strlen(peer + 7) + 1);
+	/* and the last message */
 	if (strmatch(told_zebra, "peer"))
 		told_zebra[0] = '\0';
 	return zebra_heard(want);
@@ -2846,6 +2847,34 @@ static bool said_is_shown(void)
 	return right && evi_shows(0, true, true, "\"told\":\"not forwarder\"");
 }
 
+/*
+ * Behind a restart the A-D routes of the others are in no bridge domain before the
+ * selection of the table has ended. A node that is there with its ES route alone is
+ * not one that serves nothing, so no EVI of a single-active segment opens by that.
+ */
+static bool single_active_waits_for_the_table(void)
+{
+	struct event **table = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
+	bool right;
+
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	event_add_timer(bm->master, no_time_is_up, NULL, 100, table);
+	node_says(ABOVE, &above_us, 1, false);
+	segment_comes(false);
+	right = words_heard("100 not 6, 200 not 7") && !waits();
+	says_single_active = true;
+	node_route(ABOVE, PER_ES, true);
+	node_route(ABOVE, 1, true);
+	right &= words_heard("");
+	event_cancel(table);
+	bgp_evpn_df_table_look(false);
+	settled();
+	/* this node's own routes leave now: the others have the time to hear them */
+	right &= words_heard("") && waits();
+	return wait_ends() && right && words_heard("100 open 6");
+}
+
 static void process_start(void)
 {
 	union sockunion su;
@@ -3009,6 +3038,8 @@ int main(int argc, char **argv)
 		{ "the port of an all-active segment is free behind the wait", port_is_free },
 		{ "a node with the other mode shuts it until it goes", port_is_shut },
 		{ "single-active opens behind a wait each time", single_active_opens },
+		{ "a single-active EVI waits for the table behind a restart",
+		  single_active_waits_for_the_table, true },
 		{ "a disabled segment is shut and begins anew", disabled_is_shut },
 	};
 

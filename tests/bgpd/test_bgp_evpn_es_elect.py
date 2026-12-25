@@ -109,6 +109,7 @@ for case in [
     "the port of an all-active segment is free behind the wait",
     "a node with the other mode shuts it until it goes",
     "single-active opens behind a wait each time",
+    "a single-active EVI waits for the table behind a restart",
     "a disabled segment is shut and begins anew",
 ]:
     TestBgpEvpnEsElect.okfail(case)

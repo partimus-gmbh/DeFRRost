@@ -44,3 +44,7 @@ def fixture_driver(tgen):
 @pytest.mark.parametrize("owed", ("End-of-RIB", "neighbor", "session"))
 def test_start_waits_for_first_routes(tgen, driver, owed):
     cases.start_waits_for_first_routes(tgen, driver, owed)
+
+
+def test_graceful_restart_waits_for_the_table(tgen, driver):
+    cases.graceful_restart_waits_for_the_table(tgen, driver)
