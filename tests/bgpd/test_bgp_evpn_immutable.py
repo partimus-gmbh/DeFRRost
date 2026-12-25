@@ -77,6 +77,14 @@ CASES = [
     "a conflict in a wait and ignore, the wait ends, lines",
     "a conflict that comes in a wait, lines",
     "a conflict that comes in a wait, the wait ends, lines",
+    "a conflict under another Ethernet tag, lines",
+    "a conflict under another Ethernet tag, the show",
+    "the conflict under the own Ethernet tag as well, lines",
+    "the routes under the own Ethernet tag go, lines",
+    "the conflict under the other Ethernet tag stays, the show",
+    "the routes under the other Ethernet tag go, lines",
+    "the own gateway beside two bindings with I, a static one wins",
+    "the own gateway beside two bindings with I, the show",
 ]
 
 for family in ["IPv4", "IPv6"]:

@@ -184,6 +184,9 @@ static void turn(void)
 
 /* The wire. */
 
+/* the Ethernet tag of the routes and of the address, 0 is the bridge domain's own */
+static uint32_t tag;
+
 static void put_nlri(struct stream *s, const struct route *r)
 {
 	struct ipaddr ip = the_address();
@@ -196,7 +199,7 @@ static void put_nlri(struct stream *s, const struct route *r)
 	stream_putw(s, 65002);
 	stream_putl(s, r->leaf);
 	stream_put(s, zero_esi, ESI_BYTES);
-	stream_putl(s, 0);
+	stream_putl(s, tag);
 	stream_putc(s, 48);
 	stream_put(s, &mac, ETH_ALEN);
 	stream_putc(s, bytes * 8);
@@ -314,7 +317,7 @@ static struct bgp_dest *the_entry(void)
 	struct prefix_evpn p;
 	struct bgp_dest *dest;
 
-	build_evpn_type2_prefix(&p, 0, &no_mac, &ip);
+	build_evpn_type2_prefix(&p, tag, &no_mac, &ip);
 	dest = evpn_bd_node_lookup(bd100, &p, NULL);
 	if (dest)
 		bgp_dest_unlock_node(dest);
@@ -815,12 +818,48 @@ static const char *lines(void)
 	return text;
 }
 
+static const char *json_text(json_object *json, const char *key)
+{
+	json_object *value;
+
+	given("a field in the show", json_object_object_get_ex(json, key, &value));
+	return json_object_get_string(value);
+}
+
+/* The conflict of the address as it is shown: "MAC of VTEP" of each, + before the one in use. */
+static const char *shown(void)
+{
+	static char text[128];
+	json_object *json = json_object_new_object(), *all, *one, *bindings = NULL, *mac;
+	size_t len = 0;
+
+	bgp_evpn_immutable_show(NULL, json, bd100);
+	json_object_object_get_ex(json, "immutableConflicts", &all);
+	for (size_t i = 0; i < json_object_array_length(all); i++) {
+		one = json_object_array_get_idx(all, i);
+		if (strmatch(json_text(one, "ip"), address))
+			json_object_object_get_ex(one, "bindings", &bindings);
+	}
+	snprintfrr(text, sizeof(text), "nothing");
+	for (size_t i = 0; bindings && i < json_object_array_length(bindings); i++) {
+		mac = json_object_array_get_idx(bindings, i);
+		len += snprintfrr(text + len, sizeof(text) - len, "%s%s%s of %s", i ? ", " : "",
+				  strmatch(json_text(mac, "selected"), "true") ? "+" : "",
+				  strrchr(json_text(mac, "mac"), ':') + 2,
+				  strrchr(json_text(mac, "vtep"), '.') + 1);
+	}
+	json_object_free(json);
+	return text;
+}
+
 static void conflict_cases(void)
 {
 	static const struct route second = { .leaf = 3, .mac = 2, .immutable = true, .number = 1 };
 	static const struct route again = { .leaf = 3, .mac = 2, .immutable = true, .number = 4 };
 	static const struct route third = { .leaf = 4, .mac = 3, .immutable = true };
 	static const struct route weaker = { .leaf = 3, .mac = 2, .number = 1 };
+	static const struct route fixed = { 2, 1, true, 5, true };
+	static const struct route behind = { .leaf = 4, .mac = 2, .immutable = true };
 
 	lines();
 	receive(&binding);
@@ -868,6 +907,36 @@ static void conflict_cases(void)
 	check("a conflict that comes in a wait, lines", lines(), "0");
 	wait_end();
 	check("a conflict that comes in a wait, the wait ends, lines", lines(), "1");
+	clean_up();
+	lines();
+
+	/* each Ethernet tag has its own entry in the table of the bridge domain */
+	tag = 7;
+	receive(&binding);
+	receive(&second);
+	check("a conflict under another Ethernet tag, lines", lines(), "1");
+	check("a conflict under another Ethernet tag, the show", shown(), "+2 of 3, 1 of 2");
+	tag = 0;
+	receive(&binding);
+	receive(&second);
+	check("the conflict under the own Ethernet tag as well, lines", lines(), "1");
+	clean_up();
+	check("the routes under the own Ethernet tag go, lines", lines(), "1");
+	tag = 7;
+	check("the conflict under the other Ethernet tag stays, the show", shown(),
+	      "+2 of 3, 1 of 2");
+	clean_up();
+	check("the routes under the other Ethernet tag go, lines", lines(), "1");
+	tag = 0;
+
+	/* the own gateway has its address beside a binding with I, and loses to a static one */
+	is_here(3, 0, ZEBRA_MACIP_TYPE_STICKY | ZEBRA_MACIP_TYPE_IRB);
+	receive(&fixed);
+	receive(&behind);
+	lines();
+	check("the own gateway beside two bindings with I, a static one wins", owner(), "1 of 2");
+	check("the own gateway beside two bindings with I, the show", shown(),
+	      "+1 of 2, 3 of 1, 2 of 4");
 	clean_up();
 	lines();
 }
