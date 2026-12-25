@@ -2315,7 +2315,8 @@ entry stays and no filter comes, so the hosts behind it are routed all the time.
 
 The node is closed as any backup, and its frames go to the master, while it is
 neither master nor backup (no vrrpd, for example), while the device is down or in
-another VRF, while another bridge domain has the MAC on the same SVI, and while
+another VRF, while another bridge domain has the MAC on the same SVI, while the
+reverse path filter would drop its IPv4 packets (:ref:`evpn-irb-rp-filter`), and while
 another drop filter of zebra's may be in front of the SVI, as for a moment after
 the bridge began to filter by VLAN. If the kernel refuses the local entry the
 filter comes in. If it refuses to take the filter out, or to put it in where the
@@ -2504,12 +2505,21 @@ does not heal this: by its one rule a device with the addresses serves.
 Stop keepalived instead (SIGTERM): it removes its vmacs, and the other node
 takes over.
 
+.. _evpn-irb-rp-filter:
+
 ``rp_filter`` on a standby
 """"""""""""""""""""""""""
 
 On a keepalived standby the vmac has no address. ``rp_filter`` 1 or 2 on such
 a device stops IPv4 forwarding through it by accident. zebra does not check
-``rp_filter``, and its drop filter does not depend on it.
+``rp_filter`` there, and its drop filter does not depend on it.
+
+A vrrp backup with ``standby-forwarding`` has no address on its device either,
+so the kernel would drop the IPv4 packets it is to route. The higher one of
+``net.ipv4.conf.all.rp_filter`` and that of the device counts, and with any value
+but 0 the backup stays closed for the MAC of the IPv4 addresses: the frames go to
+the master. zebra writes neither of the two. It reads them again when the kernel
+tells that one has changed, and after 10 s if one could not be read.
 
 Received routes
 ^^^^^^^^^^^^^^^

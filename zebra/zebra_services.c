@@ -2075,23 +2075,36 @@ static void zsvc_warn(const struct zsvc_vpls *vpls, const char *set_name, struct
 		  set_name, ZSVC_WARN_HOLD_SECS, zsvc_adv_state_names[state], why[0] ? why : "-");
 }
 
+/* Read a per-device sysctl. The errno if it cannot be */
+static int zsvc_sysctl_get(const char *af, const char *ifname, const char *knob, int *value)
+{
+	char path[128];
+	int error = 0;
+	FILE *f;
+
+	snprintfrr(path, sizeof(path), "/proc/sys/net/%s/conf/%s/%s", af, ifname, knob);
+	f = fopen(path, "r");
+	if (!f)
+		return errno;
+	errno = 0;
+	if (fscanf(f, "%d", value) != 1)
+		error = errno ?: EINVAL;
+	fclose(f);
+	return error;
+}
+
 extern struct zebra_privs_t zserv_privs;
 
 /* Set a per-device sysctl (net.<af>.conf.<ifname>.<knob>) if it differs. */
 static void zsvc_sysctl_set(const char *af, const char *ifname, const char *knob, int value)
 {
-	char path[128], cur[16] = "";
+	char path[128];
 	FILE *f;
+	int cur;
 
+	if (!zsvc_sysctl_get(af, ifname, knob, &cur) && cur == value)
+		return;
 	snprintfrr(path, sizeof(path), "/proc/sys/net/%s/conf/%s/%s", af, ifname, knob);
-	f = fopen(path, "r");
-	if (f) {
-		if (!fgets(cur, sizeof(cur), f))
-			cur[0] = '\0';
-		fclose(f);
-		if (atoi(cur) == value && cur[0])
-			return;
-	}
 	frr_with_privs (&zserv_privs) {
 		f = fopen(path, "w");
 		if (!f || fprintf(f, "%d\n", value) < 0) {
@@ -3398,8 +3411,8 @@ struct zsvc_delivery {
 	/* what this node is for it, and whether the device can be the gateway's */
 	enum zsvc_vrrp_state pass_role;
 	bool pass_device;
-	/* its set lets a backup route for the MAC */
-	bool pass_standby;
+	/* its set lets a backup route for the MAC, and has IPv4 addresses with it */
+	bool pass_standby, pass_ipv4;
 	ifindex_t pass_dev;
 	/* the parts' addresses on the device, length 0 where no subnet holds one */
 	struct prefix *pass_addrs; /* darr */
@@ -4113,6 +4126,7 @@ static void zsvc_delivery_want(struct zsvc_delivery *d, struct interface *dev, b
 {
 	if (!d->seen) {
 		d->pass_routes = d->pass_vrrp = d->pass_device = d->pass_standby = false;
+		d->pass_ipv4 = false;
 		d->pass_role = ZSVC_VRRP_INITIALIZE;
 		d->pass_dev = 0;
 		darr_reset(d->pass_addrs);
@@ -4317,9 +4331,11 @@ static void zsvc_delivery_vrrp(const struct zsvc_vpls *vpls, struct interface *s
 			zsvc_delivery_want(d, dev, part, true, role,
 					   if_is_up(dev) && dev->vrf == svi->vrf);
 			d->pass_standby = d->pass_standby || set->standby_forwarding;
-			if (set->has4 && !memcmp(mac, &set->mac4, ETH_ALEN))
+			if (set->has4 && !memcmp(mac, &set->mac4, ETH_ALEN)) {
+				d->pass_ipv4 = true;
 				for (uint k = 0; k < darr_len(set->addr4); k++)
 					zsvc_delivery_addr(d, vpls, svi, AF_INET, &set->addr4[k]);
+			}
 			if (set->has6 && !memcmp(mac, &set->mac6, ETH_ALEN)) {
 				for (uint k = 0; k < darr_len(set->addr6); k++)
 					zsvc_delivery_addr(d, vpls, svi, AF_INET6, &set->addr6[k]);
@@ -4948,6 +4964,34 @@ static bool zsvc_tc_other_drops(const struct zsvc_delivery *d, ifindex_t ifindex
 	return false;
 }
 
+/*
+ * Whether the kernel's reverse path filter lets IPv4 packets in on the device,
+ * which has no address: any value but 0 drops them all, and the higher one of the
+ * device's and of "all" counts. If it does not, why.
+ */
+static enum zsvc_rpf zsvc_rpf_read(ifindex_t ifindex, char *why, size_t whylen)
+{
+	const struct interface *dev = zsvc_if_lookup(ifindex);
+	const char *const names[] = { "all", dev ? dev->name : "" };
+	enum zsvc_rpf rpf = ZSVC_RPF_PASSES;
+
+	for (uint i = 0; i < array_size(names); i++) {
+		int value = 0, error = zsvc_sysctl_get("ipv4", names[i], "rp_filter", &value);
+
+		if (error && rpf == ZSVC_RPF_PASSES) {
+			snprintfrr(why, whylen, "net.ipv4.conf.%s.rp_filter cannot be read (%s)",
+				   names[i], safe_strerror(error));
+			rpf = ZSVC_RPF_UNKNOWN;
+		} else if (!error && value) {
+			snprintfrr(why, whylen,
+				   "net.ipv4.conf.%s.rp_filter is %d: a device without an address drops IPv4",
+				   names[i], value);
+			return ZSVC_RPF_DROPS;
+		}
+	}
+	return rpf;
+}
+
 /* What d's current realization is to be in the pass, once all are bound */
 static void zsvc_delivery_goal(struct zsvc_delivery *d)
 {
@@ -4958,6 +5002,7 @@ static void zsvc_delivery_goal(struct zsvc_delivery *d)
 		.handle = d->cur.handle != 0,
 	};
 	enum zsvc_goal goal = ZSVC_GOAL_CLOSED;
+	char why[160];
 
 	/* what only a backup that forwards has to know */
 	if (d->bound && zsvc_delivery_backup(d)) {
@@ -4966,6 +5011,12 @@ static void zsvc_delivery_goal(struct zsvc_delivery *d)
 		facts.other_filter = zsvc_tc_other_drops(d, d->cur.svi) ||
 				     (zsvc_above(d, d->cur.br) &&
 				      zsvc_tc_other_drops(d, d->cur.br));
+		facts.ipv4 = d->pass_ipv4;
+		if (facts.ipv4)
+			facts.rpf = zsvc_rpf_read(d->cur.dev, why, sizeof(why));
+		/* the kernel tells of a change, but not that a file can be read again */
+		if (facts.rpf == ZSVC_RPF_UNKNOWN)
+			zsvc_retry_arm(zreq_now_ms() + ZSVC_RETRY_MAX_MS);
 	}
 	d->why = ZSVC_WHY_NO_BACKUP;
 	if (d->bound)
@@ -5558,6 +5609,22 @@ bool zebra_services_pass_due(void)
 static void zsvc_irb_devices_schedule_run(void)
 {
 	event_add_event(zrouter.master, zsvc_irb_devices_run, NULL, 0, &zsvc_irb_devices_ev);
+}
+
+/*
+ * The kernel has told of a reverse path filter, that of a device or of all. A pass
+ * reads it, if a backup goes by it.
+ */
+void zebra_services_rp_filter_told(ifindex_t ifindex)
+{
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		if ((*i)->bound && (*i)->pass_standby && (*i)->pass_ipv4 &&
+		    (ifindex == DPLANE_NETCONF_IFINDEX_ALL || (*i)->cur.dev == ifindex)) {
+			zsvc_irb_devices_schedule();
+			return;
+		}
 }
 
 void zsvc_irb_devices_sync(void)
