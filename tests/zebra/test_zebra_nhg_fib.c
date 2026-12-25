@@ -900,6 +900,22 @@ static bool refused_replacement(void)
 	return release_all() && ok;
 }
 
+/* the kernel took the first members and refuses the next ones: it has a group, which goes */
+static bool refused_behind_one_on_its_way(void)
+{
+	bool ok;
+
+	start(true, true);
+	group_add(GROUP_ID, ALL);
+	while (kernel.waiting)
+		kernel_step();
+	group_add(GROUP_ID, 1U << GW_A);
+	assert(kernel.waiting == 1);
+	kernel.refuse_next = true;
+	ok = settle() && kernel_has(GROUP_ID, ALL);
+	return release_all() && ok;
+}
+
 /* a refused replacement nobody asks for again is still deleted in the end */
 static bool refused_replacement_is_deleted(void)
 {
@@ -975,6 +991,37 @@ static void group_route_del(void)
 	route.rn = NULL;
 }
 
+/*
+ * A daemon says a group again whose members name no L3 instance: it stays the
+ * entry that it is, and is sent each time, since the daemon waits to hear of it.
+ */
+static bool said_again(void)
+{
+	const struct nhg_hash_entry *nhe;
+	unsigned int sent;
+	bool ok;
+
+	start(true, true);
+	nhe = group_add(GROUP_ID, ALL);
+	group_route_add(GROUP_ID);
+	ok = settle();
+	sent = kernel.total;
+	group_add(GROUP_ID, ALL);
+	ok = settle() && ok;
+	ok = expect(kernel.total == sent + 1, "one request for the same members, not %u",
+		    kernel.total - sent) &&
+	     ok;
+	group_add(GROUP_ID, 1U << GW_A);
+	ok = settle() && ok;
+	ok = expect(kernel.total == sent + 2, "one more for other members, not %u in all",
+		    kernel.total - sent) &&
+	     ok;
+	ok = kernel_has(GROUP_ID, 1U << GW_A) && zebra_says_installed(GROUP_ID) && ok;
+	ok = expect(zebra_nhg_lookup_id(GROUP_ID) == nhe, "the group is the same entry") && ok;
+	group_route_del();
+	return release_all() && ok;
+}
+
 /* the daemon sends the group's delete, as process_subq_nhg() takes it */
 static bool daemon_deletes(uint32_t id)
 {
@@ -1015,6 +1062,58 @@ static void read_from_kernel(uint32_t id)
 	memcpy(obj->members, grp, sizeof(grp));
 	zebra_nhg_kernel_find(id, NULL, grp, array_size(grp), VRF_DEFAULT, AFI_UNSPEC,
 			      ZEBRA_ROUTE_SHARP, true, NULL);
+}
+
+/*
+ * Another program replaces a nexthop of its own in the kernel. A route and a
+ * group of that program have it: both stay on it, by its new device.
+ */
+static bool kernel_replaces_its_own(void)
+{
+	const uint32_t id = 5000001, group_id = 5000002;
+	struct nh_grp grp[] = { { .id = id, .weight = 1 } };
+	struct nexthop_group *before = nexthops(1U << GW_A), *after = nexthops(1U << GW_B1);
+	const struct nhg_hash_entry *nhe, *group;
+	struct nhg_connected lookup;
+	bool ok;
+
+	start(true, true);
+	zebra_nhg_kernel_find(id, before->nexthop, NULL, 0, VRF_DEFAULT, AFI_IP,
+			      ZEBRA_ROUTE_KERNEL, true, NULL);
+	zebra_nhg_kernel_find(group_id, NULL, grp, 1, VRF_DEFAULT, AFI_UNSPEC, ZEBRA_ROUTE_KERNEL,
+			      true, NULL);
+	nhe = zebra_nhg_lookup_id(id);
+	group = zebra_nhg_lookup_id(group_id);
+	lookup.nhe = zebra_nhg_lookup_id(id);
+	group_route_add(id);
+
+	zebra_nhg_kernel_find(id, after->nexthop, NULL, 0, VRF_DEFAULT, AFI_IP, ZEBRA_ROUTE_KERNEL,
+			      false, NULL);
+	zrouter.ribq->spec.workfunc(zrouter.ribq, zrouter.mq);
+	ok = expect(zebra_nhg_lookup_id(id) == nhe && route.re->nhe == nhe,
+		    "the nexthop is the same entry") &&
+	     expect(nhe->nhg.nexthop->gate.ipv4.s_addr == after->nexthop->gate.ipv4.s_addr,
+		    "it has the new gateway") &&
+	     expect(zebra_nhg_depends_count(group) == 1 &&
+			    CHECK_FLAG(group->flags, NEXTHOP_GROUP_VALID),
+		    "the group has it still") &&
+	     expect(nhe->refcnt == 3, "two references of the route, one of the group, not %u",
+		    nhe->refcnt) &&
+	     expect(nhe->ifp == links[LINK_B] &&
+			    !nhg_connected_tree_find(&zifs[LINK_A].nhg_dependents, &lookup) &&
+			    nhg_connected_tree_find(&zifs[LINK_B].nhg_dependents, &lookup),
+		    "it goes with its new device");
+	if (!ok)
+		return false;
+
+	group_route_del();
+	zebra_nhg_kernel_del(group_id, VRF_DEFAULT);
+	zebra_nhg_kernel_del(id, VRF_DEFAULT);
+	while (zrouter.mq->size)
+		zrouter.ribq->spec.workfunc(zrouter.ribq, zrouter.mq);
+	nexthop_group_delete(&before);
+	nexthop_group_delete(&after);
+	return expect(hashcount(zrouter.nhgs_id) == 0, "zebra has no entry left");
 }
 
 static void last_timer(struct event *event)
@@ -1940,6 +2039,10 @@ static const struct {
 	{ "what is refused for good is sent once for each who wants it", refused_for_good },
 	{ "a refused replacement is sent again", refused_replacement },
 	{ "a refused replacement is deleted in the end", refused_replacement_is_deleted },
+	{ "members refused behind a request on its way leave the group before to delete",
+	  refused_behind_one_on_its_way },
+	{ "a group said again is the same entry and is sent again", said_again },
+	{ "a nexthop that another program replaces is the same entry", kernel_replaces_its_own },
 	{ "every order of events ends with the group as it is", every_order },
 	{ "a group read from the kernel and added again stays", taken_back_after_a_restart },
 	{ "a group added again after its session's end stays", taken_back_after_a_session },
