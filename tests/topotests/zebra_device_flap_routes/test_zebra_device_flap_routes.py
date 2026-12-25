@@ -28,6 +28,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import kill_router_daemons
+from lib.kernel_nexthop import gone, kernel_nexthop
 from lib.route_watch import RouteWatch
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
@@ -241,19 +242,12 @@ def _kernel_devices(router, prefix):
         return json.loads(router.cmd_raises("ip -j " + what))
 
     def devices_of(ident):
-        return [
-            device
-            for shown in show("nexthop show id %d" % ident)
-            for device in (
-                [
-                    found
-                    for member in shown["group"]
-                    for found in devices_of(member["id"])
-                ]
-                if "group" in shown
-                else [shown["dev"]]
-            )
-        ]
+        shown = kernel_nexthop(router, ident)
+        if shown is None:
+            return [gone(ident)]
+        if "group" in shown:
+            return [dev for m in shown["group"] for dev in devices_of(m["id"])]
+        return [shown["dev"]]
 
     devices = []
     option = "-6" if _family(prefix) == "ipv6" else "-4"

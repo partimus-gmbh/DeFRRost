@@ -129,6 +129,8 @@ def test_vtysh_prompt_shows_the_hostname_of_mgmtd(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
+    # the peer keeps the name of the OPEN: the session is up before the name changes
+    wait_names(tgen.gears["r2"], R1, "rcv", ("edge1", "example.net"), "start")
     lines = ["configure terminal", "end"]
     shown = prompts(r1, lines)
     want = ["edge1#", "edge1(config)#"]

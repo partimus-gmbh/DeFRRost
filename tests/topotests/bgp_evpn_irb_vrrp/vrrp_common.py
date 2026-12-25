@@ -786,8 +786,8 @@ class VrrpCapture:
 def capture_adverts(tgen, families=FAMILIES, count=4, node="h1", iface="h1-eth0"):
     """The advertisements on h1 while the gateways send count more of each
     family of families (by their counters, no fixed wait)."""
-    before = {fam: adver_tx(tgen, fam) for fam in families}
     cap = VrrpCapture(tgen.gears[node], iface)
+    before = {}
 
     def sent():
         for fam in families:
@@ -799,6 +799,8 @@ def capture_adverts(tgen, families=FAMILIES, count=4, node="h1", iface="h1-eth0"
         return None
 
     try:
+        # counted once the capture is open, not before: opening it takes time
+        before.update({fam: adver_tx(tgen, fam) for fam in families})
         expect(sent, count=count * 5 + 10)
     finally:
         adverts = cap.stop()
