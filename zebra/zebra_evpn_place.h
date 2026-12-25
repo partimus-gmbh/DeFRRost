@@ -46,6 +46,8 @@ enum zevpn_word {
 	ZEVPN_PLACE_NO_BRIDGE,
 	ZEVPN_PLACE_VLAN_BLOCKED,
 	ZEVPN_PLACE_NO_VLAN,
+	/* several of its kind are on the VLAN, or on the bridge without filtering */
+	ZEVPN_PLACE_VLAN_CLAIMED_TWICE,
 	ZEVPN_PLACE_NO_SVI,
 	ZEVPN_PLACE_SVI_DOWN,
 	ZEVPN_PLACE_VRF_MISMATCH,
@@ -117,6 +119,8 @@ struct zevpn_place_facts {
 		/* the number of the port's stay in its bridge */
 		uint32_t stay;
 	} vxlan;
+	/* others of its kind claim the VLAN too, and it is not the one that has it */
+	bool vlan_taken;
 	/* its bridge, none too if zebra does not know the one the device names */
 	struct {
 		struct zevpn_if_id id;
@@ -147,6 +151,8 @@ struct zevpn_place {
 	bool svi_up;
 	/* of an L3 instance */
 	ifindex_t macvlan;
+	/* it claims the VLAN and has it: the rows of the kernel there are its own */
+	bool has;
 	enum zevpn_word word;
 };
 
@@ -202,7 +208,7 @@ struct zevpn_stand {
  */
 struct zevpn_l3_moves {
 	/* the place: in this order */
-	bool release; /* the references on the neighbor of the single device that is left */
+	bool release; /* the references on the neighbor of the single device, also at a loss */
 	bool write;   /* the fields or the word */
 	bool macs;    /* the bridge's rows of the router MACs, at the old place and the new one */
 	bool hops;    /* the next hops on the SVI */

@@ -54,6 +54,7 @@
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_evpn_full.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_claim.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_trace.h"
@@ -867,6 +868,7 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 				zevpn_word_name(zl3vni_down_reason(zl3vni)));
 		if (zl3vni_down_reason(zl3vni) == ZEVPN_PLACE_AMBIGUOUS)
 			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, vty, NULL);
+		zevpn_vlan_claims_show(zl3vni->binding, vty, NULL);
 		vty_out(vty, "  System MAC: %s\n",
 			zl3vni_sysmac2str(zl3vni, buf, sizeof(buf)));
 		vty_out(vty, "  Router MAC: %s\n",
@@ -902,6 +904,7 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 					       zevpn_word_name(zl3vni_down_reason(zl3vni)));
 		if (zl3vni_down_reason(zl3vni) == ZEVPN_PLACE_AMBIGUOUS)
 			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, NULL, json);
+		zevpn_vlan_claims_show(zl3vni->binding, NULL, json);
 		json_object_string_add(
 			json, "sysMac",
 			zl3vni_sysmac2str(zl3vni, buf, sizeof(buf)));
@@ -2721,6 +2724,7 @@ void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 					       zevpn_word_name(zl3vni_down_reason(zl3vni)));
 		if (zl3vni_down_reason(zl3vni) == ZEVPN_PLACE_AMBIGUOUS)
 			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, NULL, json_vrf);
+		zevpn_vlan_claims_show(zl3vni->binding, NULL, json_vrf);
 		json_object_string_add(
 			json_vrf, "routerMac",
 			zl3vni_rmac2str(zl3vni, buf, sizeof(buf)));
@@ -4491,17 +4495,9 @@ stream_failure:
 }
 
 /* The rows of the neighbors on the SVI went when it was down, or with its MAC */
-void zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
+void zebra_vxlan_svi_up(struct interface *ifp)
 {
 	zneigh_svi_changed(ifp);
-	/* Link the SVI from the access VLAN */
-	zebra_evpn_acc_bd_svi_set(ifp->info, link_if->info, true);
-}
-
-void zebra_vxlan_svi_down(struct interface *ifp, struct interface *link_if)
-{
-	/* Unlink the SVI from the access VLAN */
-	zebra_evpn_acc_bd_svi_set(ifp->info, link_if->info, false);
 }
 
 /* The kernel drops the rows of an SVI that gets another VRF */
@@ -4961,8 +4957,10 @@ static void zevpn_replay_ipvrf(const struct zapi_evpn_name *name)
 {
 	struct zebra_l3vni *zl3vni = zl3vni_of_name(name);
 
-	if (zl3vni)
-		zevpn_l3_look(zl3vni, true);
+	if (zl3vni) {
+		zevpn_due_asked(zl3vni->binding);
+		zevpn_look_due();
+	}
 }
 
 /*
@@ -5970,129 +5968,6 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 extern void zebra_evpn_init(void)
 {
 	hook_register(zserv_client_close, zebra_evpn_cfg_clean_up);
-}
-
-static const char *port_state2str(uint8_t state)
-{
-	switch (state) {
-	case ZEBRA_DPLANE_BR_STATE_DISABLED:
-		return "DISABLED";
-	case ZEBRA_DPLANE_BR_STATE_LISTENING:
-		return "LISTENING";
-	case ZEBRA_DPLANE_BR_STATE_LEARNING:
-		return "LEARNING";
-	case ZEBRA_DPLANE_BR_STATE_FORWARDING:
-		return "FORWARDING";
-	case ZEBRA_DPLANE_BR_STATE_BLOCKING:
-		return "BLOCKING";
-	}
-
-	return "UNKNOWN";
-}
-
-static void vxlan_vni_state_change(struct zebra_if *zif, uint16_t id,
-				   uint8_t state)
-{
-	struct zebra_vxlan_vni *vnip;
-
-	vnip = zebra_vxlan_if_vlanid_vni_find(zif, id);
-
-	if (!vnip) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("Cannot find VNI for VID (%u) IF %s for vlan state update",
-				   id, zif->ifp->name);
-
-		frrtrace(3, frr_zebra, netlink_intf_err, zif->ifp->name, zif->ifp->ifindex, 3);
-
-		return;
-	}
-
-	frrtrace(4, frr_zebra, vxlan_vni_state_change, id, zif, vnip->vni, state);
-
-	zevpn_due_vni(vnip->vni);
-	switch (state) {
-	case ZEBRA_DPLANE_BR_STATE_FORWARDING:
-		vnip->vlan_blocked = zevpn_vlan_blocked(vnip->vlan_blocked,
-							ZEVPN_VLAN_TOLD_FORWARDING);
-		break;
-	case ZEBRA_DPLANE_BR_STATE_BLOCKING:
-		vnip->vlan_blocked = zevpn_vlan_blocked(vnip->vlan_blocked,
-							ZEVPN_VLAN_TOLD_BLOCKING);
-		break;
-	case ZEBRA_DPLANE_BR_STATE_DISABLED:
-	case ZEBRA_DPLANE_BR_STATE_LISTENING:
-	case ZEBRA_DPLANE_BR_STATE_LEARNING:
-	default:
-		vnip->vlan_blocked = zevpn_vlan_blocked(vnip->vlan_blocked, ZEVPN_VLAN_TOLD_OTHER);
-		break;
-	}
-}
-
-static void vlan_id_range_state_change(struct interface *ifp, uint16_t id_start,
-				       uint16_t id_end, uint8_t state)
-{
-	struct zebra_if *zif;
-
-	zif = (struct zebra_if *)ifp->info;
-
-	if (!zif)
-		return;
-
-	for (uint16_t i = id_start; i <= id_end; i++)
-		vxlan_vni_state_change(zif, i, state);
-}
-
-void zebra_vlan_dplane_result(struct zebra_dplane_ctx *ctx)
-{
-	int i;
-	struct interface *ifp = NULL;
-	enum dplane_op_e op = dplane_ctx_get_op(ctx);
-	const struct zebra_vxlan_vlan_array *vlan_array =
-		dplane_ctx_get_vxlan_vlan_array(ctx);
-	ifindex_t ifindex = dplane_ctx_get_vlan_ifindex(ctx);
-
-	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
-	if (!ifp) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("Cannot find bridge-vlan IF (%u) for vlan update", ifindex);
-
-		frrtrace(3, frr_zebra, netlink_intf_err, INTF_INVALID_NAME, INTF_INVALID_INDEX, 4);
-
-		return;
-	}
-
-	if (!IS_ZEBRA_IF_VXLAN(ifp)) {
-		if (IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("Ignoring non-vxlan IF (%s) for vlan update",
-				   ifp->name);
-
-		frrtrace(3, frr_zebra, netlink_intf_err, ifp->name, ifp->ifindex, 5);
-
-		return;
-	}
-
-	if (IS_ZEBRA_DEBUG_KERNEL || IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Dequeuing in zebra main..%s IF %s ifindex %u", dplane_op2str(op),
-			   ifp->name, ifindex);
-
-	for (i = 0; i < vlan_array->count; i++) {
-		vlanid_t vid = vlan_array->vlans[i].vid;
-		uint8_t state = vlan_array->vlans[i].state;
-		uint32_t vrange = vlan_array->vlans[i].vrange;
-
-		if (IS_ZEBRA_DEBUG_KERNEL || IS_ZEBRA_DEBUG_VXLAN) {
-			if (vrange)
-				zlog_debug("VLANDB_ENTRY: VID (%u-%u) state=%s",
-					   vid, vrange, port_state2str(state));
-			else
-				zlog_debug("VLANDB_ENTRY: VID (%u) state=%s",
-					   vid, port_state2str(state));
-		}
-
-		vlan_id_range_state_change(ifp, vid, (vrange ? vrange : vid),
-					   state);
-	}
-	zevpn_look_due();
 }
 
 /*

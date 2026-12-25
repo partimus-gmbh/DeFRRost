@@ -41,7 +41,7 @@ for case in [
 ]:
     TestZebraEvpnFdbWire.okfail(case)
 
-# once with a VLAN and once without, where only the device's row is written
+# once on a bridge that does not filter and once on one that does
 TABLES = [
     "a route comes",
     "from another VTEP",
@@ -124,7 +124,7 @@ TABLES = [
     "the gateway goes with its route",
 ]
 
-for case in TABLES + ["without a VLAN, " + case for case in TABLES]:
+for case in TABLES + ["a bridge that filters, " + case for case in TABLES]:
     TestZebraEvpnFdbWire.okfail(case)
 
 for case in [
@@ -134,6 +134,12 @@ for case in [
     "another message of it",
     "the device's bridge ends alone",
     "it has a bridge again",
+    "a bridge that filters, the rows are at the VLAN",
+    "a bridge that filters, its VNI has no VLAN any more",
+    "a bridge that filters, the VNI has its VLAN again",
+    "a bridge that filters, no VNI has the VLAN, there are two",
+    "a bridge that filters, one alone is left on the VLAN",
+    "the rows are at the bridge again",
     "the instance has no device",
     "it has the device again",
     "it has another device",
@@ -148,6 +154,8 @@ for case in [
     "a route gives a router MAC",
     "the route takes it back",
     "a route gives one again",
+    "no L3VNI has the VLAN, there are two",
+    "one L3VNI alone is left on it",
     "the L3 instance forgets its router MACs",
     "a route gives one once more",
     "its device ends with its instance",

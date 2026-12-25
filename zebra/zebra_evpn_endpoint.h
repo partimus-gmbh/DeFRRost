@@ -238,7 +238,7 @@ struct zevpn_ep_base_facts {
 	/* the instance is the base, or another one is */
 	bool is_base;
 	bool other_base;
-	/* its tunnel's end works, whether its tenant lets it serve or not (zevpn_place_claims()) */
+	/* its tunnel's end works, whether its tenant lets it serve or not (struct zevpn_place, has) */
 	bool serves;
 	const struct zevpn_ep_pair *held;
 	/* the source of its endpoint of now, and whether its bridge is settled */

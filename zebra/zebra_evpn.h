@@ -158,7 +158,6 @@ void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn);
  * and neighbors, its IRB routes and holds (scheduled).
  */
 void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn);
-struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp, struct interface *br_if);
 int zebra_evpn_list_cmp(void *p1, void *p2);
 struct zebra_evpn *zebra_evpn_lookup(vni_t vni);
 struct zebra_evpn *zebra_evpn_add(vni_t vni);

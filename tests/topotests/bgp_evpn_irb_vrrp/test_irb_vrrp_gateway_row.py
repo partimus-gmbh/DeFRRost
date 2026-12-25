@@ -499,15 +499,19 @@ def check_svi_filters(node, there):
     return None
 
 
-def check_plain_announced(tgen):
-    "The sets of both bridge domains are advertised, and gw1 has the routes."
+def check_plain_announced(tgen, filtering):
+    """The sets of both bridge domains are advertised, and gw1 has the routes. While
+    PLAIN does not filter it is one VLAN, and two VNIs on it have none: neither set
+    is advertised, and gw1 has no route."""
     gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    state = "advertised" if filtering else "evpn-not-ready"
     for vni in PLAIN_VNIS:
-        r = check_set_state(gw2, vni, "advertised", "anycast", "own")
+        r = check_set_state(gw2, vni, state, "anycast", "own")
         if r:
             return r
-        if (PLAIN_MAC, vip(vni)) not in (type2(gw1, gw2, vni) or {}):
-            return "gw1: no route of gw2 for %s %s" % (PLAIN_MAC, vip(vni))
+        there = (PLAIN_MAC, vip(vni)) in (type2(gw1, gw2, vni) or {})
+        if there != filtering:
+            return "gw1: a route of gw2 for %s %s: %s" % (PLAIN_MAC, vip(vni), there)
     return None
 
 
@@ -581,7 +585,7 @@ def plain_moves(tgen, filtering, serves, without_zebra):
             assert check_ping(host, ip) is not None, "a standby answered h5"
         else:
             expect(check_plain_moved, gw2, offset, old)
-            expect(check_plain_announced, tgen, count=60)
+            expect(check_plain_announced, tgen, filtering, count=60)
             expect(check_ping, host, ip)
             holds(check_ping, host, ip, seconds=8)
     finally:
@@ -605,7 +609,7 @@ def plain_moves(tgen, filtering, serves, without_zebra):
                     old_out,
                 )
         plain_serves(gw2, filtering, True)
-        expect(check_plain_announced, tgen, count=60)
+        expect(check_plain_announced, tgen, filtering, count=60)
         holds(check_ping, host, ip, seconds=8)
     assert check_plain_filter(gw2, False) is None
     if filtering:
@@ -617,7 +621,8 @@ def test_gateway_answers_after_filtering(node_is):
     """br250 on gw2 is the SVI of two bridge domains whose sets have one MAC,
     h5 is in the first VLAN. br250 begins to filter by VLAN, then it ends
     that again. gw2 serves both sets or stands by for both at each change,
-    also with zebra stopped meanwhile."""
+    also with zebra stopped meanwhile. The VNIs of the two are up only while
+    br250 filters, the hosts behind gw2 have their gateway all the time."""
     tgen = _tgen()
     gw2, host = tgen.gears["gw2"], tgen.gears["h5"]
     serves = node_is == "serving"
@@ -635,7 +640,7 @@ def test_gateway_answers_after_filtering(node_is):
         host.cmd_raises("ip neigh replace %s lladdr %s dev h5-eth0" % (ip, PLAIN_MAC))
         expect(check_plain_filter, gw2, not serves)
         if serves:
-            expect(check_plain_announced, tgen, count=60)
+            expect(check_plain_announced, tgen, False, count=60)
             expect(check_ping, host, ip)
         else:
             assert check_ping(host, ip) is not None, "a standby answered h5"
