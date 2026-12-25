@@ -2480,10 +2480,48 @@ list of remote PEs/VTEPs.
 BUM handling
 """"""""""""
 Type-4 (ESR) routes are used for Designated Forwarder (DF) election. DFs
-forward BUM traffic received via the overlay network. This implementation
-uses a preference based DF election specified by draft-ietf-bess-evpn-pref-df.
-The DF preference is the leaf ``df-election/preference`` of the segment's entry,
-0 to 65535. The PE with the highest one is the DF. The default is 32767.
+forward BUM traffic received via the overlay network. The settings are in
+``df-election`` of the segment's entry:
+
+``algorithm``
+   How the DF of each EVI is elected, ``preference`` by default. All PEs of the
+   segment have to say the same one, else all of them use ``modulo``.
+
+   - ``preference``: the highest preference (RFC 9785). Among equal ones a PE
+     that says "do not preempt" goes first, then the lower address.
+   - ``lowest-preference``: the same with the lowest one.
+   - ``modulo``: the number of the EVI modulo the number of PEs, in the order of
+     their addresses (RFC 7432, the default of other vendors).
+   - ``hrw``: the highest random weight (RFC 8584). The capabilities have to be
+     the same too. A PE that leaves moves only the EVIs it was the DF of. Two PEs
+     whose addresses have the same last 31 bits have the same weight, the lower
+     one is the DF of all EVIs then.
+
+``preference``
+   0 to 65535, 32767 by default. Without effect with ``modulo`` and ``hrw``.
+
+``evi-range``
+   With the algorithm ``preference``: a list of ranges of EVIs, ``start`` to
+   ``end``, for which the lowest preference is the DF. Two PEs with one range
+   for half of the EVIs share the traffic.
+
+The number of an EVI in the election is the leaf ``evi`` in
+``services/vpls/domain/evpn``, by default the VLAN ID of the bridge domain. With
+SR OS on the segment it is the EVI of SR OS.
+
+The ranges and the numbers are not in any route. PEs that have other ones elect
+two DFs or none for the EVIs in question, and none of them can see it. Change
+them while the segment has one PE. The algorithm is in the ES route: while two PEs
+say another one, all use ``modulo``.
+
+``show bgp l2vpn evpn es ESI`` has what is configured, the algorithm in use and
+why, and what each PE says. If they do not say the same algorithm or the same
+capabilities (``AC-DF`` for AC-influenced election, ``DP`` for "do not preempt",
+others by their bit), a line ``Mismatch`` names who says what and whether the
+algorithm is kept or not, in JSON ``mismatch``. The list of all segments marks
+such a one with ``M``. bgpd logs a warning when a mismatch comes or changes and a
+line when it is over. ``show bgp l2vpn evpn es-evi detail`` has the primary (the
+DF) and the backup of each EVI.
 
 BUM traffic is rxed via the overlay by all PEs attached to a server but
 only the DF can forward the de-capsulated traffic to the access port. To
