@@ -1524,7 +1524,6 @@ struct stream *zebra_rnh_answer_encode(const struct rnh *rnh, vrf_id_t vrf_id, u
 	struct route_node *rn;
 	int ret;
 	uint32_t message = 0;
-	size_t before;
 	bool shortened = false;
 
 	rn = rnh->node;
@@ -1600,13 +1599,12 @@ struct stream *zebra_rnh_answer_encode(const struct rnh *rnh, vrf_id_t vrf_id, u
 		for (ALL_NEXTHOPS_PTR(nhg, nh)) {
 			if (!rnh_nexthop_valid(re, nh))
 				continue;
-			before = stream_get_endp(s);
+			stream_bound_begin(s, ZAPI_MESSAGE_MAX);
 			zapi_nexthop_from_nexthop(&znh, nh);
 			ret = zapi_nexthop_encode(s, &znh, 0, message);
 			if (ret < 0)
 				goto failure;
-			if (stream_get_endp(s) > UINT16_MAX) {
-				stream_set_endp(s, before);
+			if (!stream_bound_end(s)) {
 				shortened = true;
 				break;
 			}
