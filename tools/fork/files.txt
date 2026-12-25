@@ -258,6 +258,7 @@ tests/bgpd/test_bgp_evpn_nexthop.c
 tests/bgpd/test_bgp_evpn_nlri_label.c
 tests/bgpd/test_bgp_evpn_policy.c
 tests/bgpd/test_bgp_evpn_policy.h
+tests/bgpd/test_bgp_evpn_rt2_mac.c
 tests/bgpd/test_bgp_evpn_rt2_receive.c
 tests/bgpd/test_bgp_evpn_rt2_receive.h
 tests/bgpd/test_bgp_evpn_stored_routes.c
@@ -355,13 +356,13 @@ tests/fuzz/fuzz.h
 tests/fuzz/replay.c
 tests/fuzz/test_fuzz_bfdd_packet.c
 tests/fuzz/test_fuzz_bfdd_packet.h
-tests/fuzz/test_fuzz_isisd_pdu.c
-tests/fuzz/test_fuzz_isisd_pdu.h
-tests/fuzz/test_fuzz_isisd_tlvs.c
 tests/fuzz/test_fuzz_bgp_attr.c
 tests/fuzz/test_fuzz_bgp_nlri.c
 tests/fuzz/test_fuzz_bgp_open.c
 tests/fuzz/test_fuzz_bgp_update.c
+tests/fuzz/test_fuzz_isisd_pdu.c
+tests/fuzz/test_fuzz_isisd_pdu.h
+tests/fuzz/test_fuzz_isisd_tlvs.c
 tests/fuzz/test_fuzz_prefix.c
 tests/fuzz/test_fuzz_vrrp.c
 tests/helpers/c/root_list_module.h

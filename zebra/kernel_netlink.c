@@ -439,37 +439,6 @@ static int dplane_netlink_information_fetch(struct nlmsghdr *h, int startup, voi
 	return 0;
 }
 
-static int netlink_parse(netlink_parse_filter_t filter, struct nlsock *nl,
-			 const struct zebra_dplane_info *zns, int count, bool startup, void *arg,
-			 int *nl_err, struct netlink_read *rd, int *sock_err);
-
-/*
- * Called by the dplane pthread to read incoming OS messages and dispatch them.
- */
-int kernel_dplane_read(struct zebra_dplane_info *info)
-{
-	struct nlsock *nl = kernel_netlink_nlsock_lookup(info->sock);
-
-	int sock_err = 0;
-
-	netlink_parse(dplane_netlink_information_fetch, nl, info, 5, false, NULL, NULL, NULL,
-		      &sock_err);
-	/*
-	 * The kernel sends its events once and unasked. After an error of the
-	 * socket (ENOBUFS: its buffer overran, events were dropped) zebra
-	 * cannot tell what it missed and has no request to repeat: it stops,
-	 * and reads the kernel's state again when it is started again.
-	 */
-	if (sock_err) {
-		flog_err(EC_ZEBRA_RECVMSG_OVERRUN,
-			 "%s: lost events of the kernel (%s), zebra stops to read its state again",
-			 nl->name, safe_strerror(sock_err));
-		frr_exit_with_buffer_flush(1);
-	}
-
-	return 0;
-}
-
 /*
  * Filter out messages from self that occur on listener socket,
  * caused by our actions on the command socket(s)
@@ -760,7 +729,7 @@ static ssize_t netlink_send_msg(const struct nlsock *nl, void *buf,
  * with errno for an error of the socket. The kernel reports a pending
  * socket error once, to the call that comes first: the size probe's error
  * is the read's error (ENOBUFS: messages were dropped). Whoever asked for
- * the read decides what the error means, see netlink_parse().
+ * the read decides what the error means, see netlink_parse_read().
  */
 static int netlink_recv_msg(struct nlsock *nl, struct msghdr *msg)
 {
@@ -1022,7 +991,65 @@ static int netlink_reply_error(void *arg, struct nlmsghdr *h, bool startup, int 
 }
 
 /*
- * netlink_parse_info
+ * Take the next datagram off nl and process it as a part of r. The result
+ * is netlink_recv_msg()'s: 0 if none waits, -1 with errno for an error of
+ * the socket. After a datagram *done and *ret are those of
+ * netlink_reply_datagram().
+ */
+static int netlink_read_datagram(struct nlsock *nl, struct netlink_reply *r, bool *done, int *ret)
+{
+	struct sockaddr_nl snl;
+	struct msghdr msg = { .msg_name = (void *)&snl, .msg_namelen = sizeof(snl) };
+	int status = netlink_recv_msg(nl, &msg);
+
+	if (status > 0)
+		*ret = netlink_reply_datagram(r, (struct nlmsghdr *)nl->buf, status, snl.nl_pid,
+					      !!(msg.msg_flags & MSG_TRUNC), done);
+	return status;
+}
+
+int kernel_dplane_read(struct zebra_dplane_info *info)
+{
+	struct nlsock *nl = kernel_netlink_nlsock_lookup(info->sock);
+	struct netlink_parse_error_arg earg = { .nl = nl, .is_cmd = info->is_cmd };
+	struct netlink_reply r = {
+		.name = nl->name,
+		.proto = nl->proto,
+		.filter = dplane_netlink_information_fetch,
+		.error = netlink_reply_error,
+		.error_arg = &earg,
+	};
+
+	for (int n = 0; n < NETLINK_EVENTS_MAX; n++) {
+		bool done;
+		int ret;
+		int status = netlink_read_datagram(nl, &r, &done, &ret);
+
+		if (status == 0)
+			return 0;
+		/*
+		 * Each datagram stands for itself: one that zebra cannot read
+		 * (logged) does not end the reading of those behind it.
+		 */
+		if (status > 0)
+			continue;
+		/*
+		 * The kernel sends its events once and unasked. After an error
+		 * of the socket (ENOBUFS: its buffer overran, events were
+		 * dropped) zebra cannot tell what it missed and has no request
+		 * to repeat: it stops, and reads the kernel's state again when
+		 * it is started again.
+		 */
+		flog_err(EC_ZEBRA_RECVMSG_OVERRUN,
+			 "%s: lost events of the kernel (%s), zebra stops to read its state again",
+			 nl->name, safe_strerror(errno));
+		frr_exit_with_buffer_flush(1);
+	}
+	return 1;
+}
+
+/*
+ * netlink_parse_read
  *
  * Receive message from netlink interface and pass those information
  *  to the given function.
@@ -1030,21 +1057,19 @@ static int netlink_reply_error(void *arg, struct nlmsghdr *h, bool startup, int 
  * filter  -> Function to call to read the results
  * nl      -> netlink socket information
  * zns     -> The zebra namespace data
- * count   -> How many we should read in, 0 means as much as possible
  * startup -> Are we reading in under startup conditions? passed to
  *            the filter.
+ * rd      -> The request whose reply is read, NULL: none
  *
- * netlink_parse() is it with rd for a request's reply (NULL: none).
- *
- * An error of the socket fails the read (-1) and *sock_err (NULL: not
- * wanted) is its errno. The reply to a request then counts as not read,
- * with that errno as the read's error (netlink_read_result()): its owner
- * decides on it as on an error the kernel answered with. The reader of
- * the kernel's events decides for itself (kernel_dplane_read()).
+ * An error of the socket fails the read (-1). The reply to a request then
+ * counts as not read, with the socket's errno as the read's error
+ * (netlink_read_result()): its owner decides on it as on an error the
+ * kernel answered with. The kernel's events have a reader of their own
+ * (kernel_dplane_read()).
  */
-static int netlink_parse(netlink_parse_filter_t filter, struct nlsock *nl,
-			 const struct zebra_dplane_info *zns, int count, bool startup, void *arg,
-			 int *nl_err, struct netlink_read *rd, int *sock_err)
+int netlink_parse_read(netlink_parse_filter_t filter, struct nlsock *nl,
+		       const struct zebra_dplane_info *zns, struct netlink_read *rd, bool startup,
+		       void *arg, int *nl_err)
 {
 	struct netlink_parse_error_arg earg = { .nl = nl, .is_cmd = zns->is_cmd };
 	struct netlink_reply r = {
@@ -1058,43 +1083,22 @@ static int netlink_parse(netlink_parse_filter_t filter, struct nlsock *nl,
 		.nl_err = nl_err,
 		.rd = rd,
 	};
-	int read_in = 0;
 	int status, ret;
 	bool done;
 
 	while (1) {
-		struct sockaddr_nl snl;
-		struct msghdr msg = { .msg_name = (void *)&snl, .msg_namelen = sizeof(snl) };
-
-		if (count && read_in >= count)
-			return 0;
-
-		status = netlink_recv_msg(nl, &msg);
+		status = netlink_read_datagram(nl, &r, &done, &ret);
 		if (status == -1) {
-			int err = errno;
-
-			if (sock_err)
-				*sock_err = err;
 			if (rd)
-				rd->sock_err = err;
+				rd->sock_err = errno;
 			return netlink_reply_finish(&r, -1);
 		} else if (status == 0)
 			break;
 
-		read_in++;
-		ret = netlink_reply_datagram(&r, (struct nlmsghdr *)nl->buf, status, snl.nl_pid,
-					     !!(msg.msg_flags & MSG_TRUNC), &done);
 		if (done)
 			return ret;
 	}
 	return netlink_reply_finish(&r, r.ret);
-}
-
-int netlink_parse_read(netlink_parse_filter_t filter, struct nlsock *nl,
-		       const struct zebra_dplane_info *zns, struct netlink_read *rd, bool startup,
-		       void *arg, int *nl_err)
-{
-	return netlink_parse(filter, nl, zns, 0, startup, arg, nl_err, rd, NULL);
 }
 
 /*
@@ -1276,7 +1280,7 @@ struct netlink_read netlink_read_reserved(const struct zebra_dplane_info *dp_inf
  * netlink_talk_info
  *
  * sendmsg() to netlink socket then recvmsg().
- * Calls netlink_parse_info to parse returned data
+ * Calls netlink_parse_read to parse returned data
  *
  * filter   -> The filter to read final results from kernel
  * nlmsghdr -> The data to send to the kernel

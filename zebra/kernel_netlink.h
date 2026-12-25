@@ -253,6 +253,17 @@ extern bool netlink_startup_table(struct zebra_ns *zns, const struct netlink_tab
 extern void netlink_startup_stop(const char *what, int err) __attribute__((noreturn));
 
 /*
+ * The most datagrams of the kernel's events that kernel_dplane_read() takes
+ * in one call, so that a sender that never stops does not hold the dplane
+ * pthread. It is well above what the writes of one dplane_thread_loop()
+ * usually bring back, up to three events for each of 100 contexts.
+ *
+ * kernel_dplane_read() reads until none waits (0) or until this bound (1:
+ * more may wait). A lost event ends zebra in it.
+ */
+#define NETLINK_EVENTS_MAX 1000
+
+/*
  * A reply being read, one datagram at a time (zebra/netlink_reply.c):
  * netlink_reply_datagram() for each, netlink_reply_finish() once the
  * socket has no more.
