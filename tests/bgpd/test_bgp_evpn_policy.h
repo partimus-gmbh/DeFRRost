@@ -16,7 +16,7 @@
  *   bgp_evpn_install_routes, bgp_evpn_uninstall_routes,
  *   bgp_evpn_handle_export_rt_change, bgp_evpn_flood_control_change,
  *   bgp_evpn_handle_vrf_rd_change (withdraw and advertise apart),
- *   update_advertise_vrf_routes, update_routes_for_vni,
+ *   bgp_evpn_type5_vrf_pass, update_routes_for_vni,
  *   bgp_evpn_switch_ead_evi_rx, bgp_evpn_switch_ead_evi_tx,
  *   bgp_evpn_handle_global_macvrf_soo_change.
  * The real function runs behind the count (it writes the setting):
@@ -43,7 +43,7 @@ extern int __wrap_bgp_evpn_uninstall_routes(struct bgp *bgp, struct evpn_bd *vpn
 extern int __wrap_bgp_evpn_handle_export_rt_change(struct bgp *bgp, struct evpn_bd *vpn);
 extern void __wrap_bgp_evpn_flood_control_change(struct bgp *bgp);
 extern void __wrap_bgp_evpn_handle_vrf_rd_change(struct bgp *bgp_vrf, int withdraw);
-extern void __wrap_update_advertise_vrf_routes(struct bgp *bgp_vrf);
+extern void __wrap_bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf);
 extern int __wrap_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn);
 extern void __wrap_bgp_evpn_switch_ead_evi_rx(void);
 extern void __wrap_bgp_evpn_switch_ead_evi_tx(void);

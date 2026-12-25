@@ -209,6 +209,17 @@ static inline bool bgp_evpn_publisher_same(struct bgp_evpn_publisher a, struct b
 	return a.kind == b.kind && a.number == b.number;
 }
 
+/*
+ * What a tenant made an IP prefix route from: a path of its unicast table
+ * (from_path), or a prefix zebra gave it or default-originate, which have no
+ * path. Of the first, link is on the record of that path (bgp_copy.h) while
+ * both are in their tables.
+ */
+struct bgp_path_info_extra_type5 {
+	struct bgp_copy_link link;
+	bool from_path;
+};
+
 /* new structure for EVPN */
 struct bgp_path_info_extra_evpn {
 #define BGP_EVPN_MACIP_TYPE_SVI_IP (1 << 0)
@@ -223,13 +234,16 @@ struct bgp_path_info_extra_evpn {
 	/* Destination Ethernet Segment links for EVPN MH */
 	struct bgp_path_mh_info *mh_info;
 
+	/* a VPN path projected from an IP prefix route: that route */
 	struct bgp_path_info *type5_originator;
+	/* an IP prefix route of a tenant (else NULL): what it was made from */
+	struct bgp_path_info_extra_type5 *type5;
 	/*
 	 * the object that published this local route (bgp_evpn.c,
 	 * bgp_evpn_mh.c): the L2VNI (struct evpn_bd) of a MAC/IP, IMET or
 	 * EAD per EVI route, the Ethernet segment (struct bgp_evpn_es) of an
 	 * ES or EAD per ES route, the VRF instance (struct bgp) of an IP
-	 * prefix route, with type5_originator. A withdrawal or an update
+	 * prefix route, with type5. A withdrawal or an update
 	 * takes only the path its object published, never one another object
 	 * published under the same RD and prefix, nor one an earlier object
 	 * published at the same address. Kind none: no publisher.
@@ -1050,6 +1064,9 @@ extern void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_p
 extern struct bgp_path_info_extra *
 bgp_path_info_extra_get(struct bgp_path_info *path);
 extern struct bgp_path_info_extra *bgp_evpn_path_info_extra_get(struct bgp_path_info *path);
+/* path, which has no EVPN extra yet, is an IP prefix route of a tenant. */
+extern struct bgp_path_info_extra_type5 *bgp_path_info_type5_new(struct bgp_path_info *path,
+								 bool from_path);
 extern bool bgp_path_info_has_valid_label(const struct bgp_path_info *path);
 struct bgp_attr_srv6_service;
 extern void bgp_path_info_srv6_sid_transposed(const struct prefix *p, struct bgp_path_info *pi,
@@ -1129,9 +1146,14 @@ extern void bgp_update_check_valid_flags(struct bgp *bgp, struct peer *peer, str
  *
  * The route is queued on the instance that owns the table of dest, not
  * on bgp.
+ *
+ * pi is the path of dest that has changed, one call for each of several, or
+ * NULL where no path has. While the selection of dest is deferred only pi is
+ * asked for its IP prefix route (bgp_evpn_type5_dest_deferred()): another path
+ * that changed would keep an old one until the deferral ends.
  */
-extern void bgp_process(struct bgp *bgp, struct bgp_dest *dest,
-			struct bgp_path_info *pi, afi_t afi, safi_t safi);
+extern void bgp_process(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
+			afi_t afi, safi_t safi);
 /* the labeled-unicast labels of afi after a change of what decides them */
 extern void bgp_lu_labels_update(struct bgp *bgp, afi_t afi);
 

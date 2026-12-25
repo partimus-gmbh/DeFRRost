@@ -3278,7 +3278,6 @@ static bool imp_updates_only(unsigned int ev)
 struct import_acts {
 	unsigned int flagged;
 	unsigned int restored;
-	unsigned int type5_withdrawn;
 };
 static const struct bgp_path_info *acts_source;
 static struct import_acts acts[IMP_TARGETS];
@@ -3322,16 +3321,6 @@ void __wrap_bgp_path_info_restore(struct bgp_dest *dest, struct bgp_path_info *p
 	if (a)
 		a->restored++;
 	__real_bgp_path_info_restore(dest, pi);
-}
-
-void __wrap_bgp_evpn_unexport_type5_route(struct bgp *bgp, struct bgp_dest *dest,
-					  struct bgp_path_info *pi, afi_t afi, safi_t safi)
-{
-	struct import_acts *a = acts_of(dest, pi);
-
-	if (a)
-		a->type5_withdrawn++;
-	__real_bgp_evpn_unexport_type5_route(bgp, dest, pi, afi, safi);
 }
 
 /*
@@ -5688,7 +5677,6 @@ static void import_kept_case(void)
 		  true);
 	probe_due("after it", "RED's import flagged removed", acts[1].flagged, 0);
 	probe_due("after it", "RED's import taken back", acts[1].restored, 0);
-	probe_due("after it", "its IP prefix route withdrawn", acts[1].type5_withdrawn, 0);
 	probe_due("after it", "BLUE's import flagged removed", acts[2].flagged, 0);
 	probe_end_case("an import that stays wanted", "another route target beside");
 
@@ -5696,7 +5684,6 @@ static void import_kept_case(void)
 	receive_rts(peer2, "65001:2");
 	probe_due("without it", "RED's live import", !!import_of(red, pi), false);
 	probe_due("without it", "RED's import flagged removed", acts[1].flagged, 1);
-	probe_due("without it", "its IP prefix route withdrawn", acts[1].type5_withdrawn, 1);
 	probe_due("without it", "BLUE's import flagged removed", acts[2].flagged, 1);
 	receive_rts(peer2, "65001:1");
 	probe_due("with it again", "RED's import the same path",

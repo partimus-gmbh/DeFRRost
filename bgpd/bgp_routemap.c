@@ -5379,7 +5379,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 					 bool route_update)
 {
 	int i;
-	bool matched;
+	bool matched, type5 = false;
 	afi_t afi;
 	safi_t safi;
 	struct peer *peer;
@@ -5533,12 +5533,10 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 				"Processing route_map %s(%s:%s) update on advertise type5 route command",
 				rmap_name, afi2str(afi), safi2str(safi));
 
-		if (route_update && (advertise_type5_routes_bestpath(bgp, afi, safi) ||
-				     advertise_type5_routes_multipath(bgp, afi, safi))) {
-			bgp_evpn_withdraw_type5_routes(bgp, afi, safi);
-			bgp_evpn_advertise_type5_routes(bgp, afi, safi);
-		}
+		type5 = route_update;
 	}
+	if (type5)
+		bgp_evpn_type5_vrf_pass(bgp);
 }
 
 /*

@@ -178,10 +178,19 @@ extern bool bgp_path_labels_set(struct bgp_dest *dest, struct bgp_path_info *pi,
 				const struct bgp_labels *labels);
 
 /*
+ * The path id of pi, a path in the table of dest, becomes id. The
+ * destination is marked for selection where it changes.
+ */
+extern void bgp_path_rx_id_set(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t id);
+
+/*
  * Give pi, a path in no table, its attribute: a path being built before
  * its add, or a path on the stack that a route map or zebra reads.
  */
 extern void bgp_path_info_attr_init(struct bgp_path_info *pi, struct attr *attr);
+
+/* The same for its labels: pi takes a reference of its own. */
+extern void bgp_path_info_labels_init(struct bgp_path_info *pi, const struct bgp_labels *labels);
 
 /* Give back the attribute of pi at its end (bgp_path_info_free()). */
 extern void bgp_path_info_attr_release(struct bgp_path_info *pi);
