@@ -213,6 +213,14 @@ const struct evpn_es_word *bgp_evpn_es_word_kept(const struct evpn_bd *vpn, cons
 	return word && !evpn_es_word_is_none(&word->kept) ? &word->kept : NULL;
 }
 
+bool bgp_evpn_es_word_is_due(const struct bgp_evpn_es_evi *es_evi)
+{
+	const struct bgp_evpn_es_word *word = word_find(es_evi->vpn, &es_evi->es->esi);
+
+	return bgp_evpn_es_words_segments_anywhere(es_evi->es) ||
+	       (word && bgp_evpn_es_words_due_anywhere(word));
+}
+
 bool bgp_evpn_es_word_is_new(const struct evpn_bd *vpn, const esi_t *esi)
 {
 	const struct bgp_evpn_es_word *word = word_find(vpn, esi);

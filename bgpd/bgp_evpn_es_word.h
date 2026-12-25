@@ -79,6 +79,12 @@ extern void bgp_evpn_es_words_replay(struct evpn_bd *vpn);
 /* The kept word, NULL for none. */
 extern const struct evpn_es_word *bgp_evpn_es_word_kept(const struct evpn_bd *vpn,
 							const esi_t *esi);
+/*
+ * What the word of the EVI is made of has changed since, and the turn that makes
+ * it again is still to come. Without that the kept word, or that there is none, is
+ * what the inputs of now make.
+ */
+extern bool bgp_evpn_es_word_is_due(const struct bgp_evpn_es_evi *es_evi);
 /* Within the turn, for ask_hosts(): the kept word is a new one. */
 extern bool bgp_evpn_es_word_is_new(const struct evpn_bd *vpn, const esi_t *esi);
 

@@ -4994,6 +4994,8 @@ enum es_evi_reason {
 	ES_EVI_BY_LOWEST_PRIMARY,
 	ES_EVI_BY_BACKUP,
 	ES_EVI_MIXED_FAMILIES,
+	/* the inputs of now are not those the word was made of */
+	ES_EVI_DUE,
 };
 
 static enum es_evi_reason bgp_evpn_es_evi_reason(const struct bgp_evpn_es_evi *es_evi,
@@ -5006,6 +5008,8 @@ static enum es_evi_reason bgp_evpn_es_evi_reason(const struct bgp_evpn_es_evi *e
 	bool v4 = false, v6 = false;
 
 	*primaries = 0;
+	if (bgp_evpn_es_word_is_due(es_evi))
+		return ES_EVI_DUE;
 	for (ALL_LIST_ELEMENTS_RO(es_evi->es_evi_vtep_list, node, evi_vtep))
 		*primaries += evi_vtep->active && evi_vtep->said.p;
 	for (ALL_LIST_ELEMENTS_RO(es_evi->es->es_vtep_list, node, es_vtep)) {
@@ -5029,6 +5033,7 @@ static void bgp_evpn_es_evi_show_forwarding(struct vty *vty, const struct bgp_ev
 		[ES_EVI_BY_LOWEST_PRIMARY] = "lowest-primary",
 		[ES_EVI_BY_BACKUP] = "backup",
 		[ES_EVI_MIXED_FAMILIES] = "mixed-families",
+		[ES_EVI_DUE] = "due",
 	};
 	const struct evpn_es_word *word = bgp_evpn_es_word_kept(es_evi->vpn, &es_evi->es->esi);
 	unsigned int primaries;
@@ -5068,10 +5073,19 @@ static void bgp_evpn_es_evi_show_forwarding(struct vty *vty, const struct bgp_ev
 		vty_out(vty,
 			"the node that reports a host (the nodes have IPv4 and IPv6 addresses)");
 		break;
+	case ES_EVI_DUE:
+		if (word)
+			vty_out(vty, "%pIA",
+				IS_IPADDR_NONE(&word->first) ? &word->second : &word->first);
+		else
+			vty_out(vty, "no node");
+		break;
 	}
 	if (word && !IS_IPADDR_NONE(&word->first) && !IS_IPADDR_NONE(&word->second))
-		vty_out(vty, ", then %pIA (says it is backup)", &word->second);
-	vty_out(vty, "\n");
+		vty_out(vty, ", then %pIA%s", &word->second,
+			reason == ES_EVI_DUE ? "" : " (says it is backup)");
+	vty_out(vty, "%s\n",
+		reason == ES_EVI_DUE ? ", as before a change that waits for its turn" : "");
 }
 
 /* What a node says in the L2 attributes of its A-D per EVI route. */
