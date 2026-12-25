@@ -14,6 +14,7 @@ CASES = [
     "rows: each protocol, mark and state has the owner of the list",
     "tables: each value of what two instances know has the wish of the list",
     "news: each message about a row says what the list has",
+    "rows: each one is compared with each wish as the list of rows has it",
     "operation: the messages of each answer are those of the list",
     "operation: every found row, wish and fate of each message",
     "operation: another writer in it, the next one brings the row there",

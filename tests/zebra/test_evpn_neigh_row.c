@@ -275,6 +275,12 @@ static bool krow_zebras(const struct krow *k)
 	       (k->learned || k->synced);
 }
 
+/* The same whether there is somebody at the address or not */
+static bool krow_marked(const struct krow *k)
+{
+	return k->there && k->protocol == RTPROT_ZEBRA && (k->learned || k->synced);
+}
+
 static bool krow_hosts(const struct krow *k)
 {
 	return k->there && state_has_mac(k->state) && !krow_zebras(k);
@@ -290,10 +296,10 @@ static bool row_right(const struct krow *k, enum wish_name name)
 		return krow_zebras(k) && !k->learned && k->synced && k->state != NUD_NOARP &&
 		       k->state != NUD_PERMANENT && k->mac == wish_mac(name) &&
 		       (name >= W_SYNC_A_ACTIVE || k->router == wish_router(name));
-	if (krow_zebras(k))
+	if (krow_marked(k))
 		return false;
 	if (name == W_EMPTY)
-		return !krow_hosts(k);
+		return !k->there;
 	if (name == W_NONE_NOT_A || name == W_KERNEL_NOT_A)
 		return !krow_hosts(k) || k->mac != A;
 	return true;
@@ -728,6 +734,11 @@ static const struct krow found_rows[] = {
 	{ true, false, true, false, RTPROT_ZEBRA, B, NUD_STALE },
 	{ true, false, true, true, RTPROT_ZEBRA, A, NUD_STALE },
 	{ true, false, true, true, RTPROT_ZEBRA, B, NUD_STALE },
+	/* nobody has answered, the marks of the row stay */
+	{ true, false, false, false, RTPROT_UNSPEC, A, NUD_FAILED },
+	{ true, true, false, false, RTPROT_ZEBRA, A, NUD_FAILED },
+	{ true, false, true, false, RTPROT_ZEBRA, A, NUD_FAILED },
+	{ true, true, false, false, OTHER_PROTOCOL, A, NUD_FAILED },
 };
 
 static bool wants_row(enum wish_name name)
@@ -786,7 +797,7 @@ static bool operation_right(const struct krow *found, const struct krow *k, enum
 		/* the mark could not be taken off */
 		if (!wants_row(name))
 			return krow_same(found, k);
-		return !krow_zebras(k);
+		return !krow_marked(k);
 	case ZFDB_DEV_NOT_KNOWN:
 		return lost || no;
 	case ZFDB_DEV_OUTCOME_NONE:
@@ -935,7 +946,16 @@ static const struct {
 	{ 2, W_KERNEL_NOT_A, "", "LD", ZFDB_DEV_NO_ROW },
 	{ 14, W_KERNEL_NOT_A, "", "LD", ZFDB_DEV_NO_ROW },
 	{ 15, W_KERNEL_NOT_A, "", "LP", ZFDB_DEV_LEFT },
-	{ 1, W_EMPTY, "", "L", ZFDB_DEV_LEFT },
+	{ 1, W_EMPTY, "", "LD", ZFDB_DEV_NO_ROW },
+	{ 18, W_EMPTY, "", "LD", ZFDB_DEV_NO_ROW },
+	{ 1, W_NONE, "", "L", ZFDB_DEV_LEFT },
+	{ 18, W_NONE_NOT_A, "", "L", ZFDB_DEV_LEFT },
+	{ 19, W_NONE, "", "LD", ZFDB_DEV_NO_ROW },
+	{ 20, W_NONE, "", "LD", ZFDB_DEV_NO_ROW },
+	{ 20, W_KERNEL, "", "LD", ZFDB_DEV_NO_ROW },
+	{ 21, W_NONE, "", "L", ZFDB_DEV_LEFT },
+	{ 20, W_REMOTE_A, "R", "CLD", ZFDB_DEV_REFUSED },
+	{ 18, W_REMOTE_A, "R", "CL", ZFDB_DEV_REFUSED },
 	{ 4, W_EMPTY, "", "LD", ZFDB_DEV_NO_ROW },
 	{ 5, W_NONE, "", "LD", ZFDB_DEV_NO_ROW, .goes_at = 1 },
 	{ 5, W_NONE, ".R", "LD", ZFDB_DEV_NOT_KNOWN },
@@ -974,6 +994,23 @@ static bool plains_right(void)
 			return false;
 		}
 	}
+	return true;
+}
+
+/* A message about a row is compared as an operation compares what it finds */
+static bool compared_right(void)
+{
+	for (unsigned int found = 0; found < array_size(found_rows); found++)
+		for (int name = 0; name < W_MAX; name++) {
+			struct zneigh_row row = read_row(&found_rows[found]);
+			struct zneigh_wish wish = wish_of(name);
+
+			if (zneigh_as_wished(&row, &wish) != row_right(&found_rows[found], name)) {
+				if (!quiet)
+					printf("  row %u, wish %d\n", found, name);
+				return false;
+			}
+		}
 	return true;
 }
 
@@ -1847,6 +1884,7 @@ static const struct {
 	{ "rows: each protocol, mark and state has the owner of the list", rows_right },
 	{ "tables: each value of what two instances know has the wish of the list", wishes_right },
 	{ "news: each message about a row says what the list has", news_right },
+	{ "rows: each one is compared with each wish as the list of rows has it", compared_right },
 	{ "operation: the messages of each answer are those of the list", plains_right },
 	{ "operation: every found row, wish and fate of each message", operations_right },
 	{ "operation: another writer in it, the next one brings the row there", writers_right },
@@ -1925,8 +1963,8 @@ int main(int argc, char **argv)
 	       walked_facts, walked_news, walked_starts, walked_paths, walked_writers,
 	       walked_orders, walked_states);
 	check("the walks have the size they were written for",
-	      walked_facts == 15360 && walked_news == 3888 && walked_starts == 270 &&
-		      walked_paths == 6958 && walked_writers == 147312 && walked_states == 322447);
+	      walked_facts == 15360 && walked_news == 3888 && walked_starts == 330 &&
+		      walked_paths == 8510 && walked_writers == 180212 && walked_states == 322447);
 
 	quiet = true;
 	for (unsigned int i = 0; i < array_size(faults); i++) {
