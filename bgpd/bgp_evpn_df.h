@@ -18,6 +18,7 @@
 
 #include "lib/evpn_df_election.h"
 #include "lib/evpn_df_own.h"
+#include "lib/evpn_port_step.h"
 #include "lib/json.h"
 #include "lib/typesafe.h"
 
@@ -48,6 +49,7 @@ struct bgp_evpn_df_conf {
 	bool non_revertive;
 	/* darr, in the order of their starts, no two overlap */
 	struct bgp_evpn_df_range *ranges;
+	enum evpn_es_entry entry;
 };
 
 /*

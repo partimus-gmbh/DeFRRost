@@ -2586,11 +2586,34 @@ entries with one ESI or with one interface are refused.
 ``attachment-state`` of the entry and ``show evpn es`` say whether the segment
 is attached: ``attached``, ``no-attachment`` (the entry names no interface),
 ``interface-missing`` or ``not-a-bond``. A segment that is not attached is not
-announced.
+announced. ``show evpn es`` has the configured ``mode`` and ``adminState`` too.
 
 When an entry is removed its port becomes an ordinary port: the routes of the
 segment and its filters go, and the port stays open. Shut the interface first if
 the host behind it must not reach the network through this PE alone.
+
+``mode`` says how many PEs forward at once. All PEs of the segment have to say the
+same:
+
+- ``all-active``, the default: all of them (RFC 7432 section 14.1.2). The device
+  below has one bundle to all PEs.
+- ``single-active``: one PE for each VLAN, the others drop each frame of the VLAN
+  in both directions (RFC 7432 section 14.1.1). For a switch, or a network of
+  switches, with a separate port to each PE. Never for a bundle: it would go on
+  sending a part of its flows to the PE that drops them.
+
+``admin-state disable`` closes the port for every VLAN and announces nothing of the
+segment, so the other PEs serve it. The link stays up. Where the device below has a
+bundle, shut its port first. To take a segment away for good, disable it, pull the
+cable and delete the entry.
+
+A port that was closed as single-active or disabled opens as all-active only when
+bgpd has heard the other PEs. A node without any EVPN session that is up never hears
+them: there one commit is enough to close the port, and it opens when a session is
+up or when the entry is deleted.
+
+LACP bypass has no effect on the port of a segment that is single-active or
+disabled.
 
 Type-1 (EAD-per-ES and EAD-per-EVI) routes are used to advertise the locally
 attached ESs and to learn off remote ESs in the network. Local Type-2/MAC-IP

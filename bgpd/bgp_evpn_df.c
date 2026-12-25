@@ -68,7 +68,7 @@ static bool df_conf_same(const struct bgp_evpn_df_conf *one, const struct bgp_ev
 	const size_t ranges = darr_len(one->ranges);
 
 	return df_conf_same_say(one, two) && one->ac_influenced == two->ac_influenced &&
-	       ranges == darr_len(two->ranges) &&
+	       one->entry == two->entry && ranges == darr_len(two->ranges) &&
 	       (!ranges || !memcmp(one->ranges, two->ranges, ranges * sizeof(*one->ranges)));
 }
 

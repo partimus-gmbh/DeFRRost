@@ -103,6 +103,8 @@ struct zebra_evpn_es {
 	 * goes down.
 	 */
 	uint64_t df_number;
+	/* [EVPNES_LOCAL] what its entry says */
+	enum evpn_es_entry entry;
 
 	/*
 	 * The EVIs at the port, those that bgpd was told of, those it has said a
@@ -535,6 +537,8 @@ extern struct zebra_evpn_es_evi *zebra_evpn_es_evi_find(struct zebra_evpn_es *es
 
 /* The steps of zebra_evpn_es_plan.h, taken by zebra_evpn_es_conf.c */
 void zebra_evpn_es_attach(struct zebra_if *zif, const esi_t *esi);
+/* The segment stays at its port, and its entry has another mode or administrative state */
+void zebra_evpn_es_settings(struct zebra_evpn_es *es);
 void zebra_evpn_es_detach(struct zebra_evpn_es *es);
 void zebra_evpn_es_bypass_cfg_update(struct zebra_if *zif, bool bypass);
 void zebra_evpn_mh_uplink_cfg_update(struct zebra_if *zif, bool set);

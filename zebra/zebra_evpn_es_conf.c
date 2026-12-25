@@ -82,6 +82,7 @@ static void es_conf_pass(void)
 		*darr_append(walk.entries) = (struct zebra_es_plan_entry){
 			.esi = es_confs[e].esi,
 			.names_interface = es_confs[e].ifname[0] != '\0',
+			.kind = zebra_es_conf_kind(&es_confs[e]),
 		};
 		*darr_append(walk.zifs) = NULL;
 	}
@@ -95,6 +96,7 @@ static void es_conf_pass(void)
 		*darr_append(attached) = (struct zebra_es_plan_attached){
 			.esi = es->esi,
 			.ifindex = es->attached_ifindex,
+			.kind = es->entry,
 		};
 		*darr_append(segments) = es;
 	}
@@ -111,6 +113,9 @@ static void es_conf_pass(void)
 			break;
 		case ZEBRA_ES_PLAN_ATTACH:
 			zebra_evpn_es_attach(walk.zifs[steps[s].at], &entry->esi);
+			break;
+		case ZEBRA_ES_PLAN_SETTINGS:
+			zebra_evpn_es_settings(zebra_evpn_es_find(&entry->esi));
 			break;
 		}
 	}
@@ -133,6 +138,8 @@ static int es_conf_load(const struct lyd_node *dnode, void *arg)
 	if (yang_dnode_exists(dnode, "interface"))
 		strlcpy(entry->ifname, yang_dnode_get_string(dnode, "interface"),
 			sizeof(entry->ifname));
+	entry->single_active = yang_dnode_get_enum(dnode, "mode");
+	entry->disabled = !strcmp(yang_dnode_get_string(dnode, "admin-state"), "disable");
 	return YANG_ITER_CONTINUE;
 }
 

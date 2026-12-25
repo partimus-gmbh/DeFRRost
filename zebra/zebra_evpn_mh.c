@@ -2235,8 +2235,11 @@ static void zebra_evpn_mh_on_first_local_es(void)
 }
 
 /* The configuration asks for bypass, or a member of the bond is in it: neither ends the other */
-static bool zebra_evpn_if_bypass(const struct zebra_if *zif)
+static bool zebra_evpn_if_bypass(const struct zebra_if *zif, enum evpn_es_entry entry)
 {
+	/* a port of a segment that is not all-active is closed whatever LACP says */
+	if (entry != EVPN_ES_ENTRY_ALL_ACTIVE)
+		return false;
 	return CHECK_FLAG(zif->es_info.flags, ZIF_CFG_ES_FLAG_BYPASS) ||
 	       CHECK_FLAG(zif->flags, ZIF_FLAG_LACP_BYPASS);
 }
@@ -2248,7 +2251,8 @@ static bool zebra_evpn_if_bypass(const struct zebra_if *zif)
  */
 static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zebra_if *zif)
 {
-	if (zebra_evpn_if_bypass(zif))
+	es->entry = zebra_es_conf_kind(zebra_evpn_es_conf_find(&es->esi));
+	if (zebra_evpn_if_bypass(zif, es->entry))
 		SET_FLAG(es->flags, ZEBRA_EVPNES_BYPASS);
 }
 
@@ -2748,7 +2752,6 @@ void zebra_evpn_remote_es_cleanup(int64_t cut, unsigned int *left)
 		zlog_debug("%s: remote es cleanup count %u", __func__, es_cnt);
 }
 
-/* The segment stays at its bond and has another preference */
 /* If bypass mode on an es changed we set all local macs to
  * inactive and drop the sync info
  */
@@ -2767,7 +2770,8 @@ void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,
 {
 	bool old_bypass;
 
-	bypass = bypass || zebra_evpn_if_bypass(ifp->info);
+	bypass = zebra_evpn_if_bypass(ifp->info, es->entry) ||
+		 (bypass && es->entry == EVPN_ES_ENTRY_ALL_ACTIVE);
 	old_bypass = !!(es->flags & ZEBRA_EVPNES_BYPASS);
 	if (old_bypass == bypass)
 		return;
@@ -2789,6 +2793,21 @@ void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,
 
 	/* re-run DF election, bypass has no SPH filter */
 	zebra_evpn_es_role_eval(es, __func__);
+}
+
+void zebra_evpn_es_settings(struct zebra_evpn_es *es)
+{
+	const enum evpn_es_entry entry = zebra_es_conf_kind(zebra_evpn_es_conf_find(&es->esi));
+
+	if (es->entry == entry)
+		return;
+	es->entry = entry;
+	/* what bgpd said was said to the entry as it was */
+	zebra_evpn_es_df_life_begins(es);
+	zebra_evpn_es_role_eval(es, __func__);
+	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
+		zebra_evpn_es_send_add_to_client(es);
+	zebra_evpn_es_bypass_update(es, es->zif->ifp, false);
 }
 
 void zebra_evpn_es_bypass_cfg_update(struct zebra_if *zif, bool bypass)
@@ -3009,6 +3028,17 @@ static void zebra_evpn_es_conf_json(json_object *json, const struct zebra_es_con
 	json_object_string_add(json, "name", entry->name);
 	json_object_string_add(json, "attachmentState",
 			       zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry)));
+	json_object_string_add(json, "mode", entry->single_active ? "single-active" : "all-active");
+	json_object_string_add(json, "adminState", entry->disabled ? "disable" : "enable");
+}
+
+static void zebra_evpn_es_conf_show(struct vty *vty, const struct zebra_es_conf *entry)
+{
+	if (entry)
+		vty_out(vty, " Name: %s\n Attachment: %s\n Mode: %s%s\n", entry->name,
+			zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry)),
+			entry->single_active ? "single-active" : "all-active",
+			entry->disabled ? ", disabled" : "");
 }
 
 /*
@@ -3025,8 +3055,9 @@ static void zebra_evpn_es_show_conf(struct vty *vty, json_object *json,
 		json_object_string_add(json, "esi", esi_buf);
 		zebra_evpn_es_conf_json(json, entry);
 	} else {
-		vty_out(vty, "ESI: %s\n Name: %s\n Attachment: %s\n\n", esi_buf, entry->name,
-			zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry)));
+		vty_out(vty, "ESI: %s\n", esi_buf);
+		zebra_evpn_es_conf_show(vty, entry);
+		vty_out(vty, "\n");
 	}
 }
 
@@ -3216,9 +3247,7 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		}
 
 		vty_out(vty, "ESI: %s\n", es->esi_str);
-		if (entry)
-			vty_out(vty, " Name: %s\n Attachment: %s\n", entry->name,
-				zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry)));
+		zebra_evpn_es_conf_show(vty, entry);
 		vty_out(vty, " Type: %s\n", type_str);
 		vty_out(vty, " Interface: %s\n",
 				(es->zif) ?

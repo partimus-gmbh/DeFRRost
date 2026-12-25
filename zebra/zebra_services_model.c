@@ -709,6 +709,8 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	/* an Ethernet segment */
 	{ "ethernet-segment", SVC_Z | SVC_B },
 	{ "ethernet-segment/esi", SVC_Z | SVC_B },
+	{ "ethernet-segment/mode", SVC_Z | SVC_B },
+	{ "ethernet-segment/admin-state", SVC_Z | SVC_B },
 	{ "ethernet-segment/interface", SVC_Z },
 	{ "ethernet-segment/df-election/preference", SVC_B },
 	{ "ethernet-segment/df-election/algorithm", SVC_B },

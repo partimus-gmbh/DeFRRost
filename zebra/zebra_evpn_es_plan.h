@@ -21,6 +21,7 @@
 #ifndef _ZEBRA_EVPN_ES_PLAN_H
 #define _ZEBRA_EVPN_ES_PLAN_H
 
+#include "lib/evpn_port_step.h"
 #include "lib/if.h"
 #include "lib/prefix.h"
 
@@ -42,6 +43,7 @@ struct zebra_es_plan_entry {
 	/* without one the segment has no port */
 	bool names_interface;
 	struct zebra_es_plan_port port;
+	enum evpn_es_entry kind;
 };
 
 /* One segment that is attached */
@@ -49,6 +51,7 @@ struct zebra_es_plan_attached {
 	esi_t esi;
 	/* the index the segment was attached with */
 	ifindex_t ifindex;
+	enum evpn_es_entry kind;
 };
 
 enum zebra_es_plan_op {
@@ -56,11 +59,13 @@ enum zebra_es_plan_op {
 	ZEBRA_ES_PLAN_DETACH = 1,
 	/* it comes to the device of its entry */
 	ZEBRA_ES_PLAN_ATTACH,
+	/* it stays where it is and has another mode, or another administrative state */
+	ZEBRA_ES_PLAN_SETTINGS,
 };
 
 struct zebra_es_plan_step {
 	enum zebra_es_plan_op op;
-	/* detach: of the attached segments. attach: of the entries */
+	/* detach: of the attached segments. attach, settings: of the entries */
 	size_t at;
 };
 

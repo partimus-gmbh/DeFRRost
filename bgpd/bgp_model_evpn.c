@@ -2268,6 +2268,9 @@ static void mevpn_segments_apply(const struct lyd_node *new)
 								     "df-election/ac-influenced"),
 				.non_revertive = yang_dnode_get_bool(child,
 								     "df-election/non-revertive"),
+				.entry = evpn_es_entry(yang_dnode_get_enum(child, "mode"),
+						       bgp_model_value_is(child, "admin-state",
+									  "disable")),
 			};
 			str_to_esi(yang_dnode_get_string(child, "esi"), &conf->esi);
 			election = yang_dnode_get(child, "df-election");
