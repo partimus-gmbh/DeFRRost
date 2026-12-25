@@ -312,6 +312,11 @@ write the settings whose old value you rely on into the configuration.  For
 generated configurations, write every setting the deployment relies on
 rather than relying on its default.
 
+A stored file with the line ``evpn mh redirect-off`` goes through
+``tools/bgp-convert/convert.py file FILE`` of the FRR source before the
+upgrade, which prints it without the line: no daemon knows the line, and for
+an unknown line ``vtysh`` hands *mgmtd* nothing of the whole file.
+
 
 .. _terminal-mode-commands:
 

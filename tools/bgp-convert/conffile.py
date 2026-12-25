@@ -241,7 +241,7 @@ def split_section(text):
 
 
 def frr_lines(text):
-    """The frr version and frr defaults lines of a file's classic text:
+    """The lines of a file's classic text no daemon takes:
     [(lineno, text, the profile it chooses or None, note, refusal)]
     (classic.frr_line())."""
     out = []

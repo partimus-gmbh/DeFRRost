@@ -190,13 +190,43 @@ bool zebra_evpn_mac_frozen(const struct zebra_mac *mac)
 	return zvrf && zvrf->dad_freeze && mac->dad_duplicate;
 }
 
-/* The MAC is behind the network, or on a segment that is down here */
-static bool zebra_evpn_mac_by_device(const struct zebra_mac *mac)
+/* The port is in the bridge of the instance's VXLAN device */
+static bool zebra_evpn_port_in_bridge(const struct zebra_evpn *zevpn, const struct interface *port)
+{
+	const struct interface *vxlan_if = zevpn->binding ? zevpn->binding->vxlan_if : NULL;
+	const struct interface *br_if;
+
+	if (!port || !vxlan_if)
+		return false;
+	br_if = ((const struct zebra_if *)port->info)->brslave_info.br_if;
+	return br_if && br_if == ((const struct zebra_if *)vxlan_if->info)->brslave_info.br_if;
+}
+
+struct zfdb_place zebra_evpn_mac_place(struct zebra_mac *mac)
+{
+	struct zfdb_place_facts facts = { .remote = !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) };
+	const struct zebra_evpn_es *es = mac->es;
+
+	if (es) {
+		facts.has_segment = true;
+		facts.port_up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP);
+		facts.group_active = CHECK_FLAG(es->flags, ZEBRA_EVPNES_NHG_ACTIVE);
+		facts.group = es->nhg_id;
+	}
+	if (!facts.remote)
+		facts.port_in_bridge =
+			zebra_evpn_port_in_bridge(mac->zevpn, zebra_evpn_mac_access_port(mac)) &&
+			(!es || zebra_evpn_es_evi_find(mac->es, mac->zevpn));
+	return zfdb_place(&facts);
+}
+
+/* The MAC is behind the network, or on a segment whose port cannot have it here */
+static bool zebra_evpn_mac_by_device(struct zebra_mac *mac)
 {
 	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
 		return CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
-	return mac->es && zebra_evpn_es_local_mac_via_network_port(mac->es) &&
-	       zebra_evpn_mac_is_static(mac);
+	return !CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB) && zebra_evpn_mac_is_static(mac) &&
+	       zebra_evpn_mac_place(mac).at == ZFDB_PLACE_NETWORK;
 }
 
 /* The row of a host whose MAC zebra only learned is the kernel's own matter */
@@ -232,13 +262,29 @@ void zebra_evpn_mac_unlearn(struct zebra_mac *mac, const struct interface *port)
 		zfdb_br_kick_mac(mac->zevpn->binding, &mac->macaddr, port->ifindex, true);
 }
 
+void zebra_evpn_mac_not_here(struct zebra_mac *mac)
+{
+	bool was_ready;
+
+	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ||
+	    CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE) || !zebra_evpn_mac_by_device(mac))
+		return;
+	was_ready = zebra_evpn_mac_is_ready_for_bgp(mac->flags);
+	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
+	zebra_evpn_mac_send_add_del_to_client(mac, was_ready,
+					      zebra_evpn_mac_is_ready_for_bgp(mac->flags));
+}
+
 void zebra_evpn_mac_port_changed(const struct zebra_if *zif)
 {
 	struct listnode *node;
 	struct zebra_mac *mac;
 
-	if (zif->es_info.es)
+	if (zif->es_info.es) {
 		zfdb_dev_kick_es(zif->es_info.es);
+		for (ALL_LIST_ELEMENTS_RO(zif->es_info.es->mac_list, node, mac))
+			zebra_evpn_mac_not_here(mac);
+	}
 	if (!zif->mac_list)
 		return;
 	for (ALL_LIST_ELEMENTS_RO(zif->mac_list, node, mac))
@@ -1719,7 +1765,13 @@ struct zebra_mac *zebra_evpn_proc_sync_mac_update(struct zebra_evpn *zevpn,
 			SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
 			inform_bgp = true;
 		}
-		if (es_change || old_flags != new_flags)
+		/* nor does a host speak at a port that is away: one message for both */
+		if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE) &&
+		    zebra_evpn_mac_by_device(mac)) {
+			SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
+			inform_bgp = true;
+		}
+		if (es_change || old_flags != mac->flags)
 			zebra_evpn_mac_fwd_changed(mac);
 
 		old_bgp_ready = zebra_evpn_mac_is_ready_for_bgp(old_flags);
@@ -2272,8 +2324,12 @@ int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 							      new_bgp_ready);
 		}
 
-		/* the entry is put back, inactive */
-		zebra_evpn_mac_fwd_changed(mac);
+		/*
+		 * The entry is put back, inactive. While the network has the
+		 * MAC the port's row was to go, and nothing else has changed.
+		 */
+		if (zebra_evpn_mac_place(mac).at != ZFDB_PLACE_NETWORK)
+			zebra_evpn_mac_fwd_changed(mac);
 
 		return 0;
 	}

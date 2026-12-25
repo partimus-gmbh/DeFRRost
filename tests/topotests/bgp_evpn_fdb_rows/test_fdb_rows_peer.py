@@ -403,10 +403,8 @@ def test_a_route_with_a_flood_address(leaves, device, peer):
 
 @pytest.fixture
 def down_segment(leaves, peer):
-    """leaf1's zebra moves the MACs of a segment that is down, and es1 is down at
-    leaf1 and at leaf2. The VTEP is on it."""
+    "es1 is down at leaf1 and at leaf2. The VTEP is on it."
     leaf1, leaf2, _ = leaves
-    leaf1.vtysh_cmd("configure terminal\nevpn mh redirect-off")
     carrier(leaf2, "es1", False)
     carrier(leaf1, "es1", False)
     peer.says(*segment_routes("es1"))
@@ -426,7 +424,6 @@ def down_segment(leaves, peer):
         peer.says()
         carrier(leaf1, "es1", True)
         carrier(leaf2, "es1", True)
-        leaf1.vtysh_cmd("configure terminal\nno evpn mh redirect-off")
 
 
 def test_a_peers_neighbor_makes_a_mac_static(leaves, device, peer, down_segment):

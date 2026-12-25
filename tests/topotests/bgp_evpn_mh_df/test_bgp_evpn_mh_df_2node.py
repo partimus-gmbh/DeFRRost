@@ -17,13 +17,12 @@ without the segment (mh_df_common.py has the topology).
   it entered at.
 - The DF follows the preference: leaf2 at 60000 is the DF, at 50000
   (equal to leaf1) leaf1 is, by the lower address, and BUM follows it.
-- leaf1 losing its segment port (its member or its bond down), without
-  redirect-off: leaf2 is the DF and BUM from h4 and from h1 reaches hm
+- leaf1 losing its segment port (its member or its bond down): leaf2 is
+  the DF and BUM from h4 and from h1 reaches hm
   once through it, h4 and h1 still reach hm.
 
-The test marked mh_df_dataplane needs a redirect at port loss, and is
-collected only with -m mh_df_dataplane. Each test checks the state it starts from and restores what it changes,
-so one that fails does not decide the ones after it.
+Each test checks the state it starts from and restores what it changes, so one
+that fails does not decide the ones after it.
 """
 
 import os
@@ -164,10 +163,9 @@ def test_port_down_once(how):
     case_port_down_once(_tgen(), ES_LEAVES, how)
 
 
-@pytest.mark.mh_df_dataplane
 @pytest.mark.parametrize("how", PORT_DOWN)
 def test_port_down_unicast(how):
-    "leaf1's segment port down without redirect-off: h1 still reaches hm."
+    "leaf1's segment port down: h1 still reaches hm."
     case_port_down_unicast(_tgen(), ES_LEAVES, how)
 
 

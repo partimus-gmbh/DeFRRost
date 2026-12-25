@@ -216,8 +216,10 @@ static void zebra_evpn_local_es_evi_do_del(struct zebra_evpn_es_evi *es_evi)
 	zebra_evpn_es_evi_free(es_evi);
 	/* the segment's port has no rows of the VLAN any more */
 	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
-		if (mac->zevpn == zevpn)
+		if (mac->zevpn == zevpn) {
+			zebra_evpn_mac_not_here(mac);
 			zebra_evpn_mac_fwd_changed(mac);
+		}
 }
 static void zebra_evpn_local_es_evi_del(struct zebra_evpn_es *es,
 					struct zebra_evpn *zevpn)
@@ -1485,22 +1487,6 @@ static struct zebra_evpn_es *zebra_evpn_nhg_find(uint32_t nhg_id)
 	es = hash_lookup(zmh_info->nhg_table, &tmp);
 
 	return es;
-}
-
-/* Returns TRUE if the NHG is associated with a local ES */
-bool zebra_evpn_nhg_is_local_es(uint32_t nhg_id,
-				struct zebra_evpn_es **local_es)
-{
-	struct zebra_evpn_es *es;
-
-	es = zebra_evpn_nhg_find(nhg_id);
-	if (es && (es->flags & ZEBRA_EVPNES_LOCAL)) {
-		*local_es = es;
-		return true;
-	}
-
-	*local_es = NULL;
-	return false;
 }
 
 /* update remote macs associated with the ES */
@@ -3299,6 +3285,8 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 {
 	struct zebra_evpn_es *es = zif->es_info.es;
 	bool old_up = !!(es->flags & ZEBRA_EVPNES_OPER_UP);
+	struct zebra_mac *mac;
+	struct listnode *node;
 
 	if (old_up == up)
 		return;
@@ -3311,7 +3299,7 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 		es->flags |= ZEBRA_EVPNES_OPER_UP;
 	else
 		es->flags &= ~ZEBRA_EVPNES_OPER_UP;
-	/* the port takes rows again, or none. By the switch they go to the network */
+	/* the port takes rows again, or none: then they go to the network */
 	zfdb_dev_kick_es(es);
 
 	zebra_evpn_es_role_eval(es, __func__);
@@ -3319,6 +3307,9 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 	/* inform BGP of the ES oper state change */
 	if (es->flags & ZEBRA_EVPNES_READY_FOR_BGP)
 		zebra_evpn_es_send_add_to_client(es);
+	/* behind the segment's own message, which moves all of its hosts at once */
+	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
+		zebra_evpn_mac_not_here(mac);
 }
 
 static char *zebra_evpn_es_vtep_str(char *vtep_str, struct zebra_evpn_es *es,
@@ -4194,11 +4185,7 @@ void zebra_evpn_mh_config_write(struct vty *vty)
 			zmh_info->neigh_hold_time);
 
 	if (zmh_info->startup_delay_time != ZEBRA_EVPN_MH_STARTUP_DELAY_DEF)
-		vty_out(vty, "evpn mh startup-delay %d\n",
-			zmh_info->startup_delay_time);
-
-	if (zmh_info->flags & ZEBRA_EVPN_MH_REDIRECT_OFF)
-		vty_out(vty, "evpn mh redirect-off\n");
+		vty_out(vty, "evpn mh startup-delay %d\n", zmh_info->startup_delay_time);
 }
 
 int zebra_evpn_mh_neigh_holdtime_update(struct vty *vty,
@@ -4236,19 +4223,6 @@ int zebra_evpn_mh_startup_delay_update(struct vty *vty, uint32_t duration,
 	 */
 	if (event_is_scheduled(zmh_info->startup_delay_timer))
 		zebra_evpn_mh_startup_delay_timer_start("config");
-
-	return 0;
-}
-
-int zebra_evpn_mh_redirect_off(struct vty *vty, bool redirect_off)
-{
-	/* This knob needs to be set before ESs are configured
-	 * i.e. cannot be changed on the fly
-	 */
-	if (redirect_off)
-		zmh_info->flags |= ZEBRA_EVPN_MH_REDIRECT_OFF;
-	else
-		zmh_info->flags &= ~ZEBRA_EVPN_MH_REDIRECT_OFF;
 
 	return 0;
 }

@@ -75,14 +75,19 @@ FRR_TRADITIONAL_NOTE = (
     "dropped, traditional is the profile of a configuration that does not set it"
 )
 FRR_PROFILE_UNKNOWN = "a profile of defaults the model does not know"
+REDIRECT_OFF_NOTE = (
+    "dropped, zebra always moves the MACs of a segment whose port is down"
+)
 
 
 def frr_line(text):
-    """A line frr version or frr defaults, which no daemon takes: (the
-    profile it chooses, datacenter, traditional or None, the note on what
-    is dropped or None, the reason it is refused or None). None for every
-    other line."""
+    """A line no daemon takes, frr version, frr defaults or evpn mh
+    redirect-off: (the profile it chooses, datacenter, traditional or None,
+    the note on what is dropped or None, the reason it is refused or None).
+    None for every other line."""
     words = text.split()
+    if words[words[:1] == ["no"] :] == ["evpn", "mh", "redirect-off"]:
+        return None, REDIRECT_OFF_NOTE, None
     if words[:2] == ["frr", "version"]:
         return None, FRR_VERSION_NOTE, None
     if words[:2] != ["frr", "defaults"]:
@@ -1470,9 +1475,9 @@ class Reader:
     # ----------------------------------------------------------- top level
 
     def _frr(self, lineno, text):
-        """The lines frr defaults and frr version (frr_line()): the profile
-        becomes the leaf of frr-defaults, the rest is dropped with a note.
-        False for another frr line."""
+        """The lines no daemon takes (frr_line()): the profile becomes the
+        leaf of frr-defaults, the rest is dropped with a note. False for
+        every other line."""
         line = frr_line(text)
         if line is None:
             return False
@@ -1492,7 +1497,7 @@ class Reader:
 
     def _top(self, lineno, raw, text):
         words = text.split()
-        if words[:1] == ["frr"] and self._frr(lineno, text):
+        if self._frr(lineno, text):
             return
         if words[:2] == ["router", "bgp"]:
             self.res.bgp_lines += 1

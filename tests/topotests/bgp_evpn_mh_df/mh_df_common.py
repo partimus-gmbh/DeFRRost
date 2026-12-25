@@ -980,9 +980,8 @@ def case_port_down_once(tgen, es_leaves, how):
 
 
 def case_port_down_unicast(tgen, es_leaves, how):
-    """leaf1, the DF, loses its segment port (how) without redirect-off: h1,
-    single-homed on leaf1, still reaches hm, over the segment's other
-    leaves."""
+    """leaf1, the DF, loses its segment port (how): h1, single-homed on leaf1,
+    still reaches hm, over the segment's other leaves."""
     ready(tgen, es_leaves)
     h1 = tgen.gears[HOST["leaf1"]]
     expect(ping, h1, HM_IP)

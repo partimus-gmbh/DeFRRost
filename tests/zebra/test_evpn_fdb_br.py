@@ -28,6 +28,7 @@ CASES = [
     "faults: each is found, by the check it is meant for",
     "all: three segments, a host and a flush",
     "all: a port that goes down or leaves the bridge",
+    "all: a segment without its port, and without a group",
     "all: a gateway and the stop",
     "all: the MAC of a router, a sticky one and the stop",
     "all: answers that do not come",

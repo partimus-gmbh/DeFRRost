@@ -1145,8 +1145,8 @@ static void zebra_evpn_process_sync_macip_add(struct zebra_evpn *zevpn,
 
 	if (!ipa_len) {
 		/* MAC update */
-		(void)zebra_evpn_proc_sync_mac_update(zevpn, macaddr, ipa_len,
-						      ipaddr, flags, seq, esi);
+		mac = zebra_evpn_proc_sync_mac_update(zevpn, macaddr, ipa_len, ipaddr, flags, seq,
+						      esi);
 	} else {
 		/* MAC-IP update */
 		mac = zebra_evpn_mac_lookup(zevpn, macaddr);
@@ -1164,6 +1164,9 @@ static void zebra_evpn_process_sync_macip_add(struct zebra_evpn *zevpn,
 		zebra_evpn_proc_sync_neigh_update(zevpn, n, ipa_len, ipaddr, flags, arp_nd, seq,
 						  esi, mac);
 	}
+	/* a host that was learned here is static now, its port may be away since */
+	if (mac)
+		zebra_evpn_mac_not_here(mac);
 }
 
 /************************** remote mac-ip handling **************************/
