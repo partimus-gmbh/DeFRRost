@@ -1655,6 +1655,7 @@ int zebra_send_rnh_update(struct rnh *rnh, struct zserv *client, vrf_id_t vrf_id
 void show_nexthop_json_helper(json_object *json_nexthop, const struct nexthop *nexthop,
 			      const struct route_node *rn, const struct route_entry *re, bool brief)
 {
+	const char *no_way = rn && re ? zebra_nhg_evpn_no_way(nexthop, rn) : NULL;
 	bool display_vrfid = false;
 	uint8_t rn_family;
 
@@ -1667,6 +1668,8 @@ void show_nexthop_json_helper(json_object *json_nexthop, const struct nexthop *n
 		rn_family = AF_UNSPEC;
 
 	nexthop_json_helper(json_nexthop, nexthop, display_vrfid, rn_family, brief);
+	if (no_way)
+		json_object_string_add(json_nexthop, "evpnInactiveReason", no_way);
 }
 
 /*
@@ -1676,6 +1679,7 @@ void show_route_nexthop_helper(struct vty *vty, const struct route_node *rn,
 			       const struct route_entry *re,
 			       const struct nexthop *nexthop)
 {
+	const char *no_way = rn && re ? zebra_nhg_evpn_no_way(nexthop, rn) : NULL;
 	bool display_vrfid = false;
 	uint8_t rn_family;
 
@@ -1688,6 +1692,8 @@ void show_route_nexthop_helper(struct vty *vty, const struct route_node *rn,
 		rn_family = AF_UNSPEC;
 
 	nexthop_vty_helper(vty, nexthop, display_vrfid, rn_family);
+	if (no_way)
+		vty_out(vty, ", no way out: %s", no_way);
 }
 
 static void print_rnh(struct route_node *rn, struct vty *vty, json_object *json)

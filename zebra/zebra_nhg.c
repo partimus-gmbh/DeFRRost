@@ -2380,6 +2380,37 @@ static enum evpn_way nexthop_evpn_way(const struct nexthop *nexthop, vrf_id_t ta
 	return way;
 }
 
+const char *zebra_nhg_evpn_no_way(const struct nexthop *nexthop, const struct route_node *rn)
+{
+	const struct rib_table_info *info = srcdest_rnode_table_info(rn);
+	const struct zebra_l3vni *by;
+
+	/* one that a route map or the limit of paths took out has an interface */
+	if (!CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_EVPN_NAMED) ||
+	    CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE) || nexthop->ifindex)
+		return NULL;
+
+	switch (nexthop_evpn_way(nexthop, info->zvrf ? zvrf_id(info->zvrf) : VRF_UNKNOWN, &by)) {
+	case EVPN_WAY_NO_VRF:
+		return "no-vrf";
+	case EVPN_WAY_NO_L3VNI:
+		return "no-l3vni";
+	case EVPN_WAY_VNI_MISMATCH:
+		return "vni-mismatch";
+	case EVPN_WAY_L3VNI_DOWN:
+		return zevpn_word_name(zl3vni_down_reason(zl3vni_from_vrf(nexthop->named_vrf_id)));
+	case EVPN_WAY_NO_DEVICE:
+		return "no-device";
+	case EVPN_WAY_SVI:
+	case EVPN_WAY_NAMED_DEVICE:
+	case EVPN_WAY_TABLE_DEVICE:
+	case EVPN_WAY_TARGET_DEVICE:
+		/* it has one since, the look at the route is still to come */
+		break;
+	}
+	return NULL;
+}
+
 /*
  * Resolve a next hop that names its L3 instance. The interface, the VRF that
  * is in, and the tunnel source of a downstream VNI are written here and are

@@ -493,6 +493,14 @@ extern void zebra_nhg_mark_keep(void);
 struct route_entry; /* Forward ref to avoid circular includes */
 extern void nexthop_vrf_update(struct route_node *rn, struct route_entry *re, vrf_id_t vrf_id);
 
+/*
+ * Why the EVPN next hop of a route at rn has no way out, as a word for the
+ * show and from the state of now. NULL for one that has one, or that is not
+ * active for another reason.
+ */
+extern const char *zebra_nhg_evpn_no_way(const struct nexthop *nexthop,
+					 const struct route_node *rn);
+
 struct zebra_sr_policy;
 
 /*
