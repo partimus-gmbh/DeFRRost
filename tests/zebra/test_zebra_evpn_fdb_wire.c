@@ -381,7 +381,7 @@ static void segment_vtep(const esi_t *esi, uint8_t last, bool there)
 	if (there)
 		zebra_evpn_remote_es_add(esi, &ip, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 0, 0, 1);
 	else
-		zebra_evpn_remote_es_del(esi, &ip);
+		zebra_evpn_remote_es_del(esi, &ip, 1);
 }
 
 static void places(void)
