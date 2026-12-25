@@ -1825,6 +1825,31 @@ nodist_tests_bgpd_test_bgp_evpn_rt2_receive_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_rt2_receive.py
 
+# the receipt of type 3 routes by their originating router's IP address
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_imet_receive
+endif
+tests_bgpd_test_bgp_evpn_imet_receive_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_imet_receive_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_imet_receive_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_imet_receive_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_find_or_add_nexthop \
+	# end
+tests_bgpd_test_bgp_evpn_imet_receive_SOURCES = \
+	tests/bgpd/test_bgp_evpn_imet_receive.c \
+	tests/bgpd/test_bgp_evpn_rt2_receive.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_evpn_imet_receive_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_imet_receive.py
+
 # the replay of a neighbor's stored IP prefix routes with a gateway IP
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_stored_routes

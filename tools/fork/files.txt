@@ -250,6 +250,7 @@ tests/bgpd/test_bgp_copy_link.h
 tests/bgpd/test_bgp_evpn_bd_bind.c
 tests/bgpd/test_bgp_evpn_domain.c
 tests/bgpd/test_bgp_evpn_domain_status.c
+tests/bgpd/test_bgp_evpn_imet_receive.c
 tests/bgpd/test_bgp_evpn_link_bind.c
 tests/bgpd/test_bgp_evpn_local_macip.c
 tests/bgpd/test_bgp_evpn_nexthop.c
