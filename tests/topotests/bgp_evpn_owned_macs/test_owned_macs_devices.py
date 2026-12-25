@@ -122,6 +122,60 @@ def test_port_enters_and_leaves():
         leaf2.run("ip link del devp1")
 
 
+def test_port_counts_in_every_vlan():
+    """A port is in VLAN 100 alone and has the MAC of a peer's host of 100 and
+    of one of 200. Both routes are refused: a port counts in each VLAN of its
+    bridge, also where the kernel has no local entry for it."""
+    tgen = running()
+    leaf2 = tgen.gears["leaf2"]
+    mac = "02:aa:00:00:01:06"
+    try:
+        add_dummy(leaf2, "devv1", mac)
+        enter_bridge(leaf2, "devv1", vids=(100,))
+        expect(check_link, leaf2, "devv1", mac, "bridge")
+        before = {vni: refused(leaf2, vni) for vni in (100, 200)}
+        inject(tgen, [route(mac, vni=v, static=False) for v in (100, 200)])
+        for vni in (100, 200):
+            expect(check_refused_more, leaf2, vni, before[vni])
+            holds(check_out, leaf2, vni, mac, seconds=2)
+        expect(check_fdb_local, leaf2, mac, 100)
+        assert check_fdb_local(leaf2, mac, 200) is not None
+    finally:
+        stop_injector()
+        leaf2.run("ip link del devv1")
+
+
+def test_lower_device_renamed():
+    """The SVI below a macvlan gets another name, and nothing is said of the
+    macvlan: its MAC stays this node's in the SVI's VLAN. The peer's route for
+    it is refused as before, and so is the next one."""
+    tgen = running()
+    leaf2 = tgen.gears["leaf2"]
+    mac = "02:aa:00:00:01:07"
+    before = refused(leaf2, 100)
+    try:
+        add_svi(leaf2, 100, SVI_MAC)
+        add_macvlan(leaf2, "mv100", "vlan100", mac)
+        expect(check_link, leaf2, "mv100", mac)
+        inject(tgen, [route(mac, static=False)])
+        expect(check_refused_more, leaf2, 100, before)
+        leaf2.cmd_raises("ip link set vlan100 down")
+        leaf2.cmd_raises("ip link set vlan100 name svi100")
+        expect(check_link, leaf2, "svi100", SVI_MAC)
+        holds(check_out, leaf2, 100, mac, seconds=3)
+        before = refused(leaf2, 100)
+        reload_injector(tgen, [route(mac, static=False, seq=1)])
+        expect(check_refused_more, leaf2, 100, before)
+        assert check_out(leaf2, 100, mac) is None
+        leaf2.cmd_raises("ip link del mv100")
+        expect(check_installed, leaf2, 100, mac)
+    finally:
+        stop_injector()
+        leaf2.run("ip link del mv100")
+        leaf2.run("ip link del svi100")
+        leaf2.run("ip link del vlan100")
+
+
 def port_in_and_out(leaf, dev, mac, before):
     "dev, whose MAC peers have in both bridge domains, enters the bridge and leaves."
     enter_bridge(leaf, dev)
