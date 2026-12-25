@@ -1074,6 +1074,57 @@ static bool forwarder_with_lasting(void)
 	return ok;
 }
 
+/*
+ * The limit: VLAN N leaves without a tag, V has another answer and leaves with
+ * one. The drop of all has to go for N, and it may only where the drop of what is
+ * tagged is known to stop V. Where that is not known for good, or not which VLANs
+ * have a tag, N stays dark. Only answers that differ lead here.
+ */
+static bool untagged_beside_closed(void)
+{
+	static const struct {
+		const char *what;
+		struct lasting lasting;
+		enum zevpn_rows_doubt doubt;
+		bool dark;
+	} states[] = {
+		{ "nothing lasts", { NULL } },
+		{ "the drop of the peer is refused", { .refused = BIT(INDEX_DROP) } },
+		{ "a filter of an operator marks, or can", { .dev_unknown = true }, .dark = true },
+		{ "a filter of an operator among the drops", { .foreign = true }, .dark = true },
+		{ "an attribute is new", { .attribute = true }, .dark = true },
+		{ "the question for the VLANs failed", { NULL }, ZEVPN_ROWS_DOUBT_FAILED, true },
+	};
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(states); i++) {
+		struct world w = {
+			.form = ALL_ACTIVE,
+			.answers = BIT(N),
+			.evis = BIT(N) | BIT(V),
+			.untagged = BIT(N),
+			.pvid = N,
+			.port_seen = true,
+			.doubt = states[i].doubt,
+			.start_over = true,
+			.peer = PEER_INDEXED,
+			.k = { .rows = PATH | BIT(CHAIN_ALL), .foreign = -1 },
+		};
+		struct pass pass;
+
+		lasts = &states[i].lasting;
+		for (int n = 0; n < 4; n++) {
+			pass_make(&pass, &w);
+			pass.put &= ~lasts->refused;
+			arrive(&w.k, pass.put, pass.del);
+		}
+		if (!(w.k.rows & BIT(CHAIN_N)) || !!(w.k.rows & BIT(CHAIN_ALL)) != states[i].dark)
+			ok = broken(&w, &pass, states[i].what);
+	}
+	lasts = NULL;
+	return ok;
+}
+
 /* A wish of a port that was looked at. The number, below WISHES, tells it. */
 #define WISHES 64
 static bool wish_make(struct world *w, unsigned int i)
@@ -1173,6 +1224,8 @@ int main(int argc, char **argv)
 	check("rows: a hook that cannot be read", unread_hook());
 	check("rows: the forwarder's drop goes, whatever stays in the way of a peer's",
 	      forwarder_with_lasting());
+	check("rows: what leaves untagged beside a closed VLAN, and what keeps it dark",
+	      untagged_beside_closed());
 	check("rows: every two changes, any part of the messages", every_two_changes());
 
 	check_fault("fault: an accept does not ask", FAULT_ACCEPT_AT_ONCE, all_active_every_state);

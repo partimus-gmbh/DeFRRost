@@ -19,6 +19,7 @@ CASES = [
     "rows: a filter of somebody else",
     "rows: a hook that cannot be read",
     "rows: the forwarder's drop goes, whatever stays in the way of a peer's",
+    "rows: what leaves untagged beside a closed VLAN, and what keeps it dark",
     "rows: every two changes, any part of the messages",
     "fault: an accept does not ask",
     "fault: a delete does not ask",
