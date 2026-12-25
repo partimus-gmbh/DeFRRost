@@ -1574,7 +1574,8 @@ void ospf_zebra_import_default_route(struct ospf *ospf, bool unreg)
 }
 
 static void ospf_zebra_import_check_update(struct vrf *vrf, struct prefix *match,
-					   struct zapi_route *nhr)
+					   struct zapi_route *nhr,
+					   const struct zapi_nht_answer *answer)
 {
 	struct ospf *ospf = vrf->info;
 

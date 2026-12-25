@@ -39,6 +39,11 @@
 #include "zebra/interface.h"
 #include "zebra/zebra_errors.h"
 
+/* an answer carries a registration's flags with zebra's values */
+static_assert(ZEBRA_NHT_CONNECTED == ZAPI_NHT_CONNECTED, "connected flag of an answer");
+static_assert(ZEBRA_NHT_RESOLVE_VIA_DEFAULT == ZAPI_NHT_RESOLVE_VIA_DEFAULT,
+	      "resolve-via-default flag of an answer");
+
 DEFINE_MTYPE_STATIC(ZEBRA, RNH, "Nexthop tracking object");
 DEFINE_MTYPE_STATIC(ZEBRA, RNH_CONTAINER, "RNH per-client");
 
@@ -416,6 +421,30 @@ static void zebra_delete_rnh(struct rnh *rnh)
 }
 
 /*
+ * A register's flags and lifetime id, stored in the registration whether
+ * it is new or not. Returns whether the flags changed; the id is not part
+ * of the comparison.
+ */
+bool zebra_rnh_register_set(struct rnh *rnh, bool connected, bool resolve_via_default, uint64_t id)
+{
+	uint8_t orig_flags = rnh->flags;
+
+	if (connected)
+		SET_FLAG(rnh->flags, ZEBRA_NHT_CONNECTED);
+	else
+		UNSET_FLAG(rnh->flags, ZEBRA_NHT_CONNECTED);
+
+	if (resolve_via_default)
+		SET_FLAG(rnh->flags, ZEBRA_NHT_RESOLVE_VIA_DEFAULT);
+	else
+		UNSET_FLAG(rnh->flags, ZEBRA_NHT_RESOLVE_VIA_DEFAULT);
+
+	rnh->id = id;
+
+	return orig_flags != rnh->flags;
+}
+
+/*
  * This code will send to the registering client
  * the looked up rnh.
  * For a rnh that was created, there is no data
@@ -442,7 +471,7 @@ void zebra_add_rnh_client(struct rnh *rnh, struct zserv *client,
 	 * We always need to respond with known information,
 	 * currently multiple daemons expect this behavior
 	 */
-	zebra_send_rnh_update(rnh, client, vrf_id, 0);
+	zebra_send_rnh_update(rnh, client, vrf_id, 0, ZAPI_NHT_PRODUCER_RIB);
 }
 
 void zebra_remove_rnh_client(struct rnh *rnh, struct zserv *client)
@@ -667,7 +696,7 @@ static void zebra_rnh_notify_protocol_clients(struct zebra_vrf *zvrf, afi_t afi,
 				   zebra_route_string(client->proto));
 	}
 
-	zebra_send_rnh_update(rnh, client, zvrf->vrf->vrf_id, 0);
+	zebra_send_rnh_update(rnh, client, zvrf->vrf->vrf_id, 0, ZAPI_NHT_PRODUCER_RIB);
 
 	if (re)
 		zebra_rnh_clear_nexthop_rnh_filters(re);
@@ -1296,8 +1325,26 @@ static bool compare_state(struct route_entry *r1,
 	return false;
 }
 
-int zebra_send_rnh_update(struct rnh *rnh, struct zserv *client,
-			  vrf_id_t vrf_id, uint32_t srte_color)
+/* the header of an answer made from a registration */
+void zebra_rnh_answer_header(struct stream *s, const struct rnh *rnh,
+			     enum zapi_nht_producer producer)
+{
+	struct zapi_nht_answer answer = {
+		.flags = rnh->flags & (ZEBRA_NHT_CONNECTED | ZEBRA_NHT_RESOLVE_VIA_DEFAULT),
+		.id = rnh->id,
+		.producer = producer,
+	};
+
+	zapi_nht_answer_header_encode(s, &answer);
+}
+
+/*
+ * The answer of the RIB for a registration. Its length is 16 bits: a
+ * next hop that would pass it is left out with the ones after it, and
+ * the count says how many were written.
+ */
+struct stream *zebra_rnh_answer_encode(const struct rnh *rnh, vrf_id_t vrf_id, uint32_t srte_color,
+				       enum zapi_nht_producer producer)
 {
 	struct stream *s = NULL;
 	struct route_entry *re;
@@ -1307,6 +1354,8 @@ int zebra_send_rnh_update(struct rnh *rnh, struct zserv *client,
 	struct route_node *rn;
 	int ret;
 	uint32_t message = 0;
+	size_t before;
+	bool shortened = false;
 
 	rn = rnh->node;
 	re = rnh->state;
@@ -1360,6 +1409,8 @@ int zebra_send_rnh_update(struct rnh *rnh, struct zserv *client,
 		goto failure;
 	}
 
+	zebra_rnh_answer_header(s, rnh, producer);
+
 	if (srte_color)
 		stream_putl(s, srte_color);
 
@@ -1376,17 +1427,27 @@ int zebra_send_rnh_update(struct rnh *rnh, struct zserv *client,
 		stream_putw(s, 0);
 
 		nhg = rib_get_fib_nhg(re);
-		for (ALL_NEXTHOPS_PTR(nhg, nh))
-			if (rnh_nexthop_valid(re, nh)) {
-				zapi_nexthop_from_nexthop(&znh, nh);
-				ret = zapi_nexthop_encode(s, &znh, 0, message);
-				if (ret < 0)
-					goto failure;
-
-				num++;
+		for (ALL_NEXTHOPS_PTR(nhg, nh)) {
+			if (!rnh_nexthop_valid(re, nh))
+				continue;
+			before = stream_get_endp(s);
+			zapi_nexthop_from_nexthop(&znh, nh);
+			ret = zapi_nexthop_encode(s, &znh, 0, message);
+			if (ret < 0)
+				goto failure;
+			if (stream_get_endp(s) > UINT16_MAX) {
+				stream_set_endp(s, before);
+				shortened = true;
+				break;
 			}
 
+			num++;
+		}
+
 		stream_putw_at(s, nump, num);
+		if (shortened)
+			zlog_warn("%s: the answer for %pRN ends at %u next hops, the length of a message",
+				  __func__, rn, num);
 	} else {
 		stream_putc(s, 0); // type
 		stream_putw(s, 0); // instance
@@ -1396,13 +1457,24 @@ int zebra_send_rnh_update(struct rnh *rnh, struct zserv *client,
 	}
 	stream_putw_at(s, 0, stream_get_endp(s));
 
-	client->nh_last_upd_time = monotime(NULL);
-	return zserv_send_message(client, s);
+	return s;
 
 failure:
 
 	stream_free(s);
-	return -1;
+	return NULL;
+}
+
+int zebra_send_rnh_update(struct rnh *rnh, struct zserv *client, vrf_id_t vrf_id,
+			  uint32_t srte_color, enum zapi_nht_producer producer)
+{
+	struct stream *s = zebra_rnh_answer_encode(rnh, vrf_id, srte_color, producer);
+
+	if (!s)
+		return -1;
+
+	client->nh_last_upd_time = monotime(NULL);
+	return zserv_send_message(client, s);
 }
 
 
@@ -1592,6 +1664,8 @@ static void print_rnh(struct route_node *rn, struct vty *vty, json_object *json)
 					json_object_boolean_add(json_client, "nhtResolveViaDefault",
 								CHECK_FLAG(compare_rnh->flags,
 									   ZEBRA_NHT_RESOLVE_VIA_DEFAULT));
+					json_object_int_add(json_client, "registrationId",
+							    compare_rnh->id);
 				}
 			} else {
 				if (client) {

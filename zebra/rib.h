@@ -50,6 +50,9 @@ struct rnh {
 
 	uint32_t seqno;
 
+	/* the lifetime id of the client's last register, echoed in every answer */
+	uint64_t id;
+
 	struct route_entry *state;
 	struct prefix resolved_route;
 

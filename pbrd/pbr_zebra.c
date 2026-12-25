@@ -377,7 +377,7 @@ void route_delete(struct pbr_nexthop_group_cache *pnhgc, afi_t afi)
 }
 
 static void pbr_zebra_nexthop_update(struct vrf *vrf, struct prefix *matched,
-				     struct zapi_route *nhr)
+				     struct zapi_route *nhr, const struct zapi_nht_answer *answer)
 {
 	uint32_t i;
 

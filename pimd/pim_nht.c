@@ -1829,7 +1829,8 @@ int pim_nht_lookup_ecmp_if_vif_index(struct pim_instance *pim, pim_addr src, str
 
 /* This API is used to parse Registered address nexthop update coming from Zebra
  */
-void pim_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route *nhr)
+void pim_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route *nhr,
+			const struct zapi_nht_answer *answer)
 {
 	struct nexthop *nhlist_head = NULL;
 	struct nexthop *nhlist_tail = NULL;

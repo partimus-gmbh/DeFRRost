@@ -247,7 +247,8 @@ static_nexthop_is_local(vrf_id_t vrfid, struct prefix *addr, int family)
 }
 
 static void static_zebra_nexthop_update(struct vrf *vrf, struct prefix *matched,
-					struct zapi_route *nhr)
+					struct zapi_route *nhr,
+					const struct zapi_nht_answer *answer)
 {
 	struct static_nht_data *nhtd, lookup;
 

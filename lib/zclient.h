@@ -49,6 +49,34 @@ typedef uint16_t zebra_size_t;
 /* Zebra header size. */
 #define ZEBRA_HEADER_SIZE             10
 
+/*
+ * The header of a next-hop answer, after its two prefixes: the answered
+ * registration's flags (1 byte), its id (8 bytes) and the producer (1 byte).
+ */
+#define ZAPI_NHT_ANSWER_HEADER_SIZE 10U
+/* the policy answer's fixed stream: today's room for next hops, and the header */
+#define ZEBRA_NHT_POLICY_PACKET_SIZE (ZEBRA_MAX_PACKET_SIZ + ZAPI_NHT_ANSWER_HEADER_SIZE)
+
+/* a registration's flags in the answer header, zebra's values */
+#define ZAPI_NHT_CONNECTED	     0x01
+#define ZAPI_NHT_RESOLVE_VIA_DEFAULT 0x04
+
+/* what made an answer */
+enum zapi_nht_producer {
+	ZAPI_NHT_PRODUCER_RIB = 0,
+	/* the policy's next hops */
+	ZAPI_NHT_PRODUCER_POLICY_UP = 1,
+	/* the policy is down: the colored fallback to the shortest path */
+	ZAPI_NHT_PRODUCER_POLICY_DOWN = 2,
+};
+
+struct zapi_nht_answer {
+	uint8_t flags;
+	/* the answered registration's lifetime id, 0 for a client that sends none */
+	uint64_t id;
+	uint8_t producer;
+};
+
 /* special socket path name to use TCP
  * @ is used as first character because that's abstract socket names on Linux
  */
@@ -484,8 +512,8 @@ struct zclient {
 	 * covering route.  This way the upper level protocol can make a
 	 * decision point about whether or not it wants to use the match or not.
 	 */
-	void (*nexthop_update)(struct vrf *vrf, struct prefix *match,
-			       struct zapi_route *nhr);
+	void (*nexthop_update)(struct vrf *vrf, struct prefix *match, struct zapi_route *nhr,
+			       const struct zapi_nht_answer *answer);
 
 	int (*handle_error)(enum zebra_error_types error);
 
@@ -535,7 +563,7 @@ extern int zclient_bfd_session_update(ZAPI_CALLBACK_ARGS);
 #define ZAPI_MESSAGE_SRTE 0x0200
 #define ZAPI_MESSAGE_OPAQUE 0x0400
 
-#define ZSERV_VERSION 7
+#define ZSERV_VERSION 8
 /* Zserv protocol message header */
 struct zmsghdr {
 	uint16_t length;
@@ -1406,6 +1434,16 @@ extern enum zclient_send_status
 zclient_send_rnh(struct zclient *zclient, int command, const struct prefix *p,
 		 safi_t safi, bool connected, bool resolve_via_default,
 		 vrf_id_t vrf_id);
+/* a register or unregister of one prefix with the registration's lifetime id */
+extern enum zclient_send_status zclient_send_rnh_id(struct zclient *zclient, int command,
+						    const struct prefix *p, safi_t safi,
+						    bool connected, bool resolve_via_default,
+						    vrf_id_t vrf_id, uint64_t id);
+extern void zapi_rnh_encode(struct stream *s, int command, const struct prefix *p, safi_t safi,
+			    bool connected, bool resolve_via_default, vrf_id_t vrf_id, uint64_t id);
+extern void zapi_nht_answer_header_encode(struct stream *s, const struct zapi_nht_answer *answer);
+extern bool zapi_nexthop_update_decode(struct stream *s, struct prefix *match,
+				       struct zapi_route *nhr, struct zapi_nht_answer *answer);
 int zapi_nexthop_encode(struct stream *s, const struct zapi_nexthop *api_nh,
 			uint32_t api_flags, uint32_t api_message);
 

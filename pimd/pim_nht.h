@@ -151,7 +151,8 @@ bool pim_bgp_nht_lookup(struct pim_instance *pim, struct pim_nexthop *nexthop, p
 int pim_nht_lookup_ecmp_if_vif_index(struct pim_instance *pim, pim_addr src, struct prefix *grp);
 
 /* Tracked nexthop update from zebra */
-void pim_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route *nhr);
+void pim_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route *nhr,
+			const struct zapi_nht_answer *answer);
 
 /* NHT init and finish functions */
 void pim_nht_init(struct pim_instance *pim);

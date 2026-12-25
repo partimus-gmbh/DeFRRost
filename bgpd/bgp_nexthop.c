@@ -1059,6 +1059,9 @@ static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nextho
 		else
 			vty_out(vty, " SR-TE color %u -", bnc->srte_color);
 	}
+	if (uj)
+		json_object_int_add(json_nexthop, "zebraRegistrationId",
+				    (int64_t)bgp_nht_registration_id(bnc));
 	inet_ntop(bnc->prefix.family, &bnc->prefix.u.prefix, buf, sizeof(buf));
 	if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID)) {
 		if (uj) {

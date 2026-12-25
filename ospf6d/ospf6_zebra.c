@@ -175,9 +175,9 @@ void ospf6_zebra_import_default_route(struct ospf6 *ospf6, bool unreg)
 			 __func__);
 }
 
-static void ospf6_zebra_import_check_update(struct vrf *vrf,
-					    struct prefix *matched,
-					    struct zapi_route *nhr)
+static void ospf6_zebra_import_check_update(struct vrf *vrf, struct prefix *matched,
+					    struct zapi_route *nhr,
+					    const struct zapi_nht_answer *answer)
 {
 	struct ospf6 *ospf6;
 
