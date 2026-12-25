@@ -164,7 +164,7 @@ struct bgp_evpn_es {
 	 * The EAD-per-ES routes that the VNIs have imported, and those among them
 	 * that say single-active: the mode of the ES (evpn_es_mode()). Both counts
 	 * are of the entries in es_evi_vtep_list, written by
-	 * bgp_evpn_es_evi_vtep_ead_set() alone.
+	 * bgp_evpn_es_evi_vtep_ead_count() alone.
 	 */
 	unsigned int ead_es_cnt;
 	unsigned int single_active_cnt;

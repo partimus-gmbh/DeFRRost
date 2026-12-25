@@ -4571,19 +4571,15 @@ bgp_evpn_es_evi_vtep_re_eval_active(struct bgp *bgp,
 
 /*
  * The EAD routes the VNI has of the VTEP are those of ead now, single_active is
- * what the one per ES says of the ES. One that says so is enough, also of a
- * VTEP that is not active (RFC 7432 section 14.1.1).
+ * what the one per ES says of the ES: write it to the entry and to the counts of
+ * the ES. True if the first or the last one says single-active with it.
  */
-static enum zclient_send_status bgp_evpn_es_evi_vtep_ead_set(struct bgp *bgp,
-							     struct bgp_evpn_es_evi_vtep *evi_vtep,
-							     uint32_t ead, bool single_active)
+static bool bgp_evpn_es_evi_vtep_ead_count(struct bgp_evpn_es_evi_vtep *evi_vtep, uint32_t ead,
+					   bool single_active)
 {
 	bool had = CHECK_FLAG(evi_vtep->flags, BGP_EVPN_EVI_VTEP_EAD_PER_ES);
 	bool has = CHECK_FLAG(ead, BGP_EVPN_EVI_VTEP_EAD_PER_ES);
 	struct bgp_evpn_es *es = evi_vtep->es_evi->es;
-	bool mismatch = bgp_evpn_es_mode_mismatch(es);
-	enum zclient_send_status ret, told;
-	bool changed;
 
 	UNSET_FLAG(evi_vtep->flags, BGP_EVPN_EVI_VTEP_EAD);
 	SET_FLAG(evi_vtep->flags, ead);
@@ -4591,8 +4587,23 @@ static enum zclient_send_status bgp_evpn_es_evi_vtep_ead_set(struct bgp *bgp,
 		es->ead_es_cnt++;
 	else if (had && !has)
 		es->ead_es_cnt--;
-	changed = evpn_es_say(&es->single_active_cnt, &evi_vtep->single_active,
-			      has && single_active);
+	return evpn_es_say(&es->single_active_cnt, &evi_vtep->single_active, has && single_active);
+}
+
+/*
+ * The same with what follows from it. One route that says single-active is
+ * enough, also of a VTEP that is not active (RFC 7432 section 14.1.1).
+ */
+static enum zclient_send_status bgp_evpn_es_evi_vtep_ead_set(struct bgp *bgp,
+							     struct bgp_evpn_es_evi_vtep *evi_vtep,
+							     uint32_t ead, bool single_active)
+{
+	struct bgp_evpn_es *es = evi_vtep->es_evi->es;
+	bool mismatch = bgp_evpn_es_mode_mismatch(es);
+	enum zclient_send_status ret, told;
+	bool changed;
+
+	changed = bgp_evpn_es_evi_vtep_ead_count(evi_vtep, ead, single_active);
 	if (!mismatch && bgp_evpn_es_mode_mismatch(es))
 		zlog_warn("es %s: only some of its nodes say that it is single-active, it is used as single-active",
 			  es->esi_str);
@@ -4750,7 +4761,7 @@ static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_
 
 	/* free the VTEP list with its members (node memory by app); only a
 	 * forced free finds any, and drops the EVI reference each one held on
-	 * its ES VTEP
+	 * its ES VTEP and what the ES counts of it. Nobody is told.
 	 */
 	{
 		struct listnode *node, *next;
@@ -4759,6 +4770,7 @@ static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_
 		for (ALL_LIST_ELEMENTS(es_evi->es_evi_vtep_list, node, next, evi_vtep)) {
 			if (evi_vtep->es_vtep && evi_vtep->es_vtep->evi_cnt)
 				--evi_vtep->es_vtep->evi_cnt;
+			bgp_evpn_es_evi_vtep_ead_count(evi_vtep, 0, false);
 			list_delete_node(es_evi->es_evi_vtep_list, &evi_vtep->es_evi_listnode);
 			XFREE(MTYPE_BGP_EVPN_ES_EVI_VTEP, evi_vtep);
 		}
