@@ -913,7 +913,10 @@ ifindex_t dplane_ctx_mac_get_br_ifindex(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_mac_get_dst_present(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_mac_get_local_inactive(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_mac_get_dp_static(const struct zebra_dplane_ctx *ctx);
-/* the kernel tells of the row's activity, and the row came in a read and in no message */
+/*
+ * The kernel tells of the row's activity. And the row came in a read, or stands
+ * for one of a read: told in a message meanwhile, but nobody has spoken there.
+ */
 bool dplane_ctx_mac_get_dp_watched(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_mac_get_of_read(const struct zebra_dplane_ctx *ctx);
 const struct dplane_fdb_row *dplane_ctx_mac_get_row(const struct zebra_dplane_ctx *ctx);
