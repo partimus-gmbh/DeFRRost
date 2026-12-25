@@ -1753,6 +1753,7 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 	uint32_t metric;
 	route_tag_t tag;
 	uint32_t nhg_id = 0;
+	enum zclient_send_status status;
 	struct bgp_table *table = bgp_dest_table(dest);
 	const struct prefix *p = bgp_dest_get_prefix(dest);
 	enum bgp_wecmp_behavior do_wt_ecmp = BGP_WECMP_BEHAVIOR_NONE;
@@ -1912,9 +1913,15 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 	/* a route of another table is another route to zebra */
 	if (dest->za_told && dest->za_table != api.tableid)
 		bgp_zebra_send_withdraw(dest, bgp, dest->za_table, NULL);
-	dest->za_told = true;
-	dest->za_table = api.tableid;
-	return zclient_route_send(ZEBRA_ROUTE_ADD, bgp_zclient, &api);
+	status = zclient_route_send(ZEBRA_ROUTE_ADD, bgp_zclient, &api);
+	if (status != ZCLIENT_SEND_FAILURE) {
+		dest->za_told = true;
+		dest->za_table = api.tableid;
+	} else if (dest->za_told) {
+		/* zebra would go on with the route before, which is not the selected one */
+		bgp_zebra_send_withdraw(dest, bgp, dest->za_table, NULL);
+	}
+	return status;
 }
 
 
