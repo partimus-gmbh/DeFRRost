@@ -751,9 +751,8 @@ static void static_by_a_peer(void)
 	peer_has_mac(0);
 	peer_has_address(1, 0);
 	check("a peer has the MAC with an address", "dev group, br net", "group", "settled");
-	/* a row without a mark of zebra: the host has moved */
-	zebra_vxlan_dp_network_mac_add(vx, br, &mac()->macaddr, 0, evpn->vni, false, false, NULL);
-	check("the kernel has it behind the network", "br none, dev none", "none", "none");
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	check("the host is not here any more", "br none, dev none", "none", "none");
 	zebra_evpn_neigh_del(evpn, neighbor(1));
 	zebra_evpn_mac_del(evpn, mac());
 	check("its neighbor goes", "", "none", "none");
@@ -887,31 +886,6 @@ static void default_gateway(void)
 	check("the gateway goes with its route", "br none, dev none", "none", "none");
 }
 
-/* Rows of the kernel that zebra reads */
-static void kernel_says(void)
-{
-	struct ethaddr read = addr;
-
-	learned(access_port);
-	zebra_vxlan_leftover_of_local_mac(vx, evpn->vni, &addr, NULL);
-	check("an own row of a MAC that is here", "dev none", "none", "none");
-	zebra_evpn_del_local_mac(evpn, mac(), true);
-	check("the MAC here goes", "", "none", "none");
-
-	zebra_vxlan_stale_remote_mac_add(vx, &read, vtep(7), false, evpn->vni);
-	check("the start finds the row of a MAC", "", "none", "none");
-	route_goes();
-	check("no route comes for it", "br none, dev none", "none", "none");
-
-	route(7, 0, zero_esi);
-	check("a route before the late message", "dev .7, br net", ".7", "settled");
-	route_goes();
-	zebra_vxlan_stale_remote_mac_add(vx, &read, vtep(7), false, evpn->vni);
-	if (mac())
-		op("the MAC is back");
-	check("zebra reads its own write late", "br none, dev none", "none", "none");
-}
-
 static void device_changes(void)
 {
 	struct zebra_if *zif = vx->info;
@@ -966,27 +940,41 @@ static void device_changes(void)
 	check("the route goes, a new device has the index", "br none, dev none", "none", "none");
 }
 
+/* A route of the VTEP's gives its router MAC to the L3 instance, or takes it back */
+static void router_mac_told(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac, uint8_t last,
+			    bool there)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	struct evpn_nh_holder holder = { .vrf_id = VRF_DEFAULT };
+	const struct ipaddr ip = vtep(last);
+
+	str2prefix("10.9.0.0/24", &holder.p);
+	zvrf->l3vni = zl3vni->vni;
+	if (there)
+		zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, rmac, &ip, &holder, 1);
+	else
+		zebra_vxlan_evpn_vrf_route_del(VRF_DEFAULT, &ip, &holder);
+	zvrf->l3vni = 0;
+}
+
 static void router_mac(void)
 {
 	struct zebra_l3vni *zl3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 },
 						evpn->vni);
-	struct ipaddr ip = vtep(7);
-	struct ethaddr rmac = addr;
 
 	zevpn_set_vxlan(evpn->binding, NULL);
 	zevpn_set_vxlan(zl3vni->binding, vx);
 	check("an L3 instance without a router MAC", "", "none", "none");
-	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
-	check("the start finds the row of a router MAC", "", "none", "none");
+	router_mac_told(zl3vni, &addr, 7, true);
+	check("a route gives a router MAC", "dev .7, br net", ".7", "none");
+	router_mac_told(zl3vni, &addr, 7, false);
+	check("the route takes it back", "br none, dev none", "none", "none");
+	router_mac_told(zl3vni, &addr, 7, true);
+	check("a route gives one again", "dev .7, br net", ".7", "none");
 	zl3vni_remote_flush(zl3vni);
 	check("the L3 instance forgets its router MACs", "br none, dev none", "none", "none");
-	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
-	zl3vni_remote_flush(zl3vni);
-	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
-	if (zl3vni_rmac_lookup(zl3vni, &rmac))
-		op("the router MAC is back");
-	check("zebra reads its own write of it late", "br none, dev none", "none", "none");
-	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
+	router_mac_told(zl3vni, &addr, 7, true);
+	check("a route gives one once more", "dev .7, br net", ".7", "none");
 	zevpn_set_vxlan(zl3vni->binding, NULL);
 	zevpn_set_vxlan(evpn->binding, vx);
 	check("its device ends with its instance", "br none, dev none", "none", "none");
@@ -1356,6 +1344,18 @@ static const char *place(void)
 /* The kernel has a row of the MAC on the VXLAN device, to a group */
 static void device_row_told(uint32_t group, uint8_t marks, uint16_t state)
 {
+	const struct dplane_fdb_row told = {
+		.of = DPLANE_FDB_ROW_OF_DEVICE,
+		.dev = {
+			.extern_learn = marks & NTF_EXT_LEARNED,
+			.sticky = marks & NTF_STICKY,
+			.state = state & NUD_PERMANENT ? ZFDB_DEV_ROW_OTHER
+				 : state & NUD_NOARP   ? ZFDB_DEV_ROW_STATIC
+						       : ZFDB_DEV_ROW_DYNAMIC,
+			.to = ZFDB_DEV_TO_GROUP,
+			.group = group,
+		},
+	};
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 
 	dplane_ctx_set_op(ctx, DPLANE_OP_NEIGH_INSTALL);
@@ -1365,8 +1365,9 @@ static void device_row_told(uint32_t group, uint8_t marks, uint16_t state)
 	dplane_ctx_mac_set_vni(ctx, evpn->vni);
 	dplane_ctx_mac_set_nhg_id(ctx, group);
 	dplane_ctx_mac_set_is_sticky(ctx, marks & NTF_STICKY);
-	dplane_ctx_mac_set_ndm_flags(ctx, marks);
+	dplane_ctx_mac_set_ndm_flags(ctx, NTF_SELF | marks);
 	dplane_ctx_mac_set_ndm_state(ctx, state);
+	dplane_ctx_mac_set_row(ctx, &told);
 	zebra_neigh_dplane_update(ctx);
 	dplane_ctx_fini(&ctx);
 }
@@ -2314,8 +2315,6 @@ static void vni_has_vlan(vlanid_t vlan)
 /* What a remote FIB hears: its row of the device has no VLAN, that of a port ages or goes */
 static void br_words(void)
 {
-	struct ethaddr found = addr;
-
 	words[0] = '\0';
 	row_told(access_port, "learned");
 	SET_FLAG(mac()->flags, ZEBRA_MAC_ES_PEER_PROXY);
@@ -2338,13 +2337,6 @@ static void br_words(void)
 	zebra_l2_port_bridge_set(access_port->info, br);
 	br_ends();
 	words[0] = '\0';
-
-	zebra_vxlan_stale_remote_mac_add(vx, &found, vtep(7), false, evpn->vni);
-	check_br("the start finds a peer's MAC", "", "remote", "settled");
-	check_words("nothing about a row that was found", "");
-	route_goes();
-	check_br("no route claims it", "br none, dev none", "none", "none");
-	check_words("the found row goes", "delete .7 device bridge VLAN 10");
 
 	route(7, 0, zero_esi);
 	check_br("a peer has it before the VLAN changes", "dev .7, br net", "remote", "settled");
@@ -2633,19 +2625,11 @@ static void br_stopping(void)
 static void br_router_mac(void)
 {
 	struct zebra_l3vni *zl3vni;
-	struct ipaddr ip = vtep(9);
-	struct ethaddr rmac = addr;
-	struct zebra_mac *zrmac;
 
 	vx3 = vxlan_new("vx3", 300);
 	zl3vni = l3_new(300, vx3);
-	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
-	check_br("the start finds a router MAC", "", "none", "settled");
-	zrmac = zl3vni_rmac_lookup(zl3vni, &rmac);
-	SET_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE | ZEBRA_MAC_REMOTE_RMAC);
-	zfdb_dev_kick(vx3, 300, &rmac);
-	zfdb_br_kick_mac(zl3vni->binding, &rmac, 0, true);
-	check_br("a route claims it", "dev .9, br net", "none", "settled");
+	router_mac_told(zl3vni, &addr, 9, true);
+	check_br("a route gives a router MAC", "dev .9, br net", "none", "settled");
 	check_ports("bridge, a place of two instances", vx, vx3);
 	set_takes_mac(true);
 	check_br("a set has the router MAC", "br release", "br", "settled");
@@ -2838,8 +2822,6 @@ static void answer_shown(const char *name, enum zfdb_br_outcome word, int err, c
 
 static void br_shown(void)
 {
-	struct ethaddr left = addr;
-
 	route(7, 0, zero_esi);
 	check_shown("a route before its writes", "waiting unasked", "waiting unasked");
 	work();
@@ -2878,10 +2860,6 @@ static void br_shown(void)
 	answer_shown("a row that is not zebra's", ZFDB_BR_LEFT, 0, "left");
 	answer_shown("another dataplane", ZFDB_BR_NO_KERNEL, 0, "noKernel");
 
-	zebra_vxlan_stale_remote_mac_add(vx, &left, vtep(7), false, evpn->vni);
-	work();
-	check_shown("the start finds a row", "none unasked", "stands unasked");
-	br_ends();
 	row_told(access_port, "learned");
 	work();
 	check_shown("a host that the bridge has learned", "none unasked", "none unasked");
@@ -2949,6 +2927,413 @@ static void br_goes(void)
 	words[0] = '\0';
 }
 
+/* ---- rows of a VXLAN device that the kernel tells of ---- */
+
+__typeof__(zebra_evpn_vni_admitted) __wrap_zebra_evpn_vni_admitted;
+
+/* The VNIs that the model has here, for what is asked about a row of nobody */
+bool __wrap_zebra_evpn_vni_admitted(vni_t vni)
+{
+	return vni == 100 || vni == 500 || vni == 501;
+}
+
+/* The device's row to a VTEP, and the bridge's on a port, as zebra writes them */
+static struct dplane_fdb_row to_vtep(uint8_t last)
+{
+	return (struct dplane_fdb_row){
+		.of = DPLANE_FDB_ROW_OF_DEVICE,
+		.dev = { .extern_learn = true, .to = ZFDB_DEV_TO_ADDRESS, .vtep = vtep(last) },
+	};
+}
+
+static struct dplane_fdb_row on_port(const struct interface *port)
+{
+	return (struct dplane_fdb_row){
+		.of = DPLANE_FDB_ROW_OF_BRIDGE,
+		.br = { .port = port->ifindex, .extern_learn = true },
+	};
+}
+
+/* The kernel tells of a row of the MAC, that it is there or that it has gone */
+static void told_in(const struct interface *vxlan_if, vni_t vni, vlanid_t vlan,
+		    const struct dplane_fdb_row *of, bool there)
+{
+	bool device = of->of == DPLANE_FDB_ROW_OF_DEVICE;
+	bool sticky = device ? of->dev.sticky : of->br.sticky;
+	bool learned = device ? of->dev.extern_learn : of->br.extern_learn;
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, there ? DPLANE_OP_NEIGH_INSTALL : DPLANE_OP_NEIGH_DELETE);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifindex(ctx, vxlan_if->ifindex);
+	dplane_ctx_mac_set_addr(ctx, &addr);
+	dplane_ctx_mac_set_vni(ctx, device ? vni : 0);
+	dplane_ctx_mac_set_vid(ctx, device ? 0 : vlan);
+	dplane_ctx_mac_set_ndm_state(ctx, sticky ? NUD_NOARP : NUD_REACHABLE);
+	dplane_ctx_mac_set_ndm_flags(ctx, (device ? NTF_SELF : 0) |
+						  (learned ? NTF_EXT_LEARNED : 0) |
+						  (sticky ? NTF_STICKY : 0));
+	dplane_ctx_mac_set_is_sticky(ctx, sticky);
+	if (device && of->dev.to == ZFDB_DEV_TO_ADDRESS) {
+		dplane_ctx_mac_set_dst_present(ctx, true);
+		dplane_ctx_mac_set_vtep_ip(ctx, &of->dev.vtep);
+	} else if (device)
+		dplane_ctx_mac_set_nhg_id(ctx, of->dev.group);
+	dplane_ctx_mac_set_row(ctx, of);
+	zebra_neigh_dplane_update(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+static void told_of(struct dplane_fdb_row of)
+{
+	told_in(vx, evpn->vni, br_vlan, &of, true);
+}
+
+static void told_gone(struct dplane_fdb_row of)
+{
+	told_in(vx, evpn->vni, br_vlan, &of, false);
+}
+
+/* Whoever wrote it: no MAC comes, moves or goes by it, and zebra's row is put back */
+static void br_net_told(void)
+{
+	bool was = zrouter.graceful_restart;
+	struct dplane_fdb_row of;
+
+	zrouter.graceful_restart = true;
+	route(7, 0, zero_esi);
+	check_br("a peer's MAC, its rows are told", "dev .7, br net", "remote", "settled");
+	told_of(to_vtep(7));
+	told_of(on_port(vx));
+	check_br("both as zebra wrote them", "", "remote", "settled");
+	told_of(to_vtep(8));
+	check_br("the device's leads to another VTEP", "dev .7", "remote", "settled");
+	of = to_vtep(7);
+	of.dev.own_path = true;
+	told_of(of);
+	check_br("the device's has a path of its own", "dev .7", "remote", "settled");
+	of = to_vtep(7);
+	of.dev.extern_learn = false;
+	told_of(of);
+	check_br("the device's has no mark", "dev .7", "remote", "settled");
+	told_gone(to_vtep(7));
+	check_br("the device's is deleted", "dev .7", "remote", "settled");
+	told_gone(to_vtep(7));
+	told_of(to_vtep(8));
+	check_br("the device's goes and another one comes", "dev .7", "remote", "settled");
+	told_of(on_port(vx2));
+	check_br("the bridge's is on another VXLAN port", "br net", "remote", "settled");
+	of = on_port(vx);
+	of.br.sticky = true;
+	of.br.state = ZFDB_BR_ROW_STATIC;
+	told_of(of);
+	check_br("the bridge's is static", "br net", "remote", "settled");
+	told_gone(on_port(vx));
+	check_br("the bridge's is deleted", "br net", "remote", "settled");
+	br_ends();
+
+	row_told(access_port, "learned");
+	of = to_vtep(7);
+	of.dev.extern_learn = false;
+	told_of(of);
+	of = on_port(vx);
+	of.br.extern_learn = false;
+	told_of(of);
+	check_br("a host is here, rows without a mark are told", "", "p1", "none");
+	told_gone(on_port(vx));
+	check_br("a host is here, such a row goes", "", "p1", "none");
+	told_of(to_vtep(7));
+	check_br("a host is here, the device has a leftover", "br host p1, dev none", "p1", "none");
+	br_ends();
+
+	route(7, 0, zero_esi);
+	work();
+	answer();
+	route_goes();
+	told_of(to_vtep(7));
+	told_of(on_port(vx));
+	check_br("zebra's own write is told late", "dev .7, br net, br none, dev none", "none",
+		 "none");
+
+	told_of(to_vtep(7));
+	check_br("nobody has the MAC of a device's row", "", "none", "none");
+	told_of(on_port(vx));
+	check_br("nobody has the MAC of a bridge's row", "", "none", "none");
+	zrouter.graceful_restart = was;
+}
+
+/* ---- the look for rows of nobody ---- */
+
+/* the timer of the look, once there is one */
+static struct event **look_timer;
+/* the next read cannot be queued */
+static bool no_read;
+
+__typeof__(dplane_fdb_read) __wrap_dplane_fdb_read;
+__typeof__(_event_add_timer) __real__event_add_timer;
+__typeof__(_event_add_timer) __wrap__event_add_timer;
+
+enum zebra_dplane_result __wrap_dplane_fdb_read(struct zebra_ns *zns, uint32_t read)
+{
+	bool refused = no_read;
+
+	no_read = false;
+	op("read all%s", read ? " with a number" : "");
+	return refused ? ZEBRA_DPLANE_REQUEST_FAILURE : ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+/* A time of the look is written down, and over at once or not at all */
+static bool time_stands;
+
+void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_loop *master,
+			     void (*fn)(struct event *), void *arg, long t, struct event **tref)
+{
+	bool start = strmatch(xref->funcname, "look_start_ends");
+
+	if (start || strmatch(xref->funcname, "look_pause_ends")) {
+		op("%s %ld", start ? "start" : "pause", t);
+		look_timer = tref;
+		if (!time_stands)
+			t = 0;
+	}
+	__real__event_add_timer(xref, master, fn, arg, t, tref);
+}
+
+static void time_is_over(void)
+{
+	while (event_is_scheduled(*look_timer))
+		work();
+}
+
+static uint32_t read_number;
+
+__typeof__(dplane_ctx_get_evpn_replay_read) __wrap_dplane_ctx_get_evpn_replay_read;
+
+uint32_t __wrap_dplane_ctx_get_evpn_replay_read(const struct zebra_dplane_ctx *ctx)
+{
+	return read_number;
+}
+
+/* The end of a read of all rows */
+static void read_ends(uint32_t number, bool whole)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, DPLANE_OP_FDB_READ);
+	dplane_ctx_set_status(ctx,
+			      whole ? ZEBRA_DPLANE_REQUEST_SUCCESS : ZEBRA_DPLANE_REQUEST_FAILURE);
+	read_number = number;
+	zebra_vxlan_evpn_replay_read_done(ctx);
+	read_number = 0;
+	dplane_ctx_fini(&ctx);
+}
+
+/* Somebody has asked, and nothing is found */
+static void look_ends(void)
+{
+	time_is_over();
+	read_ends(0, true);
+	time_is_over();
+	read_ends(0, true);
+	ops[0] = '\0';
+}
+
+/* What the operator sees of it */
+static void look_shown(const char *name, const char *want)
+{
+	struct json_object *json = json_object_new_object(), *look = NULL;
+	const char *got;
+
+	zfdb_look_show(NULL, json);
+	json_object_object_get_ex(json, "leftoverRows", &look);
+	got = json_object_to_json_string_ext(look, JSON_C_TO_STRING_PLAIN);
+	if (!strmatch(got, want))
+		printf("%s: got %s\n", name, got);
+	result(name, strmatch(got, want));
+	json_object_free(json);
+}
+
+static void look_runs(const char *who)
+{
+	char name[128];
+
+	time_is_over();
+	read_ends(0, true);
+	time_is_over();
+	read_ends(0, true);
+	snprintfrr(name, sizeof(name), "the look: %s", who);
+	check_br(name, "pause 1, read all, pause 2, read all", "none", "none");
+}
+
+/* One device with the VNIs 500 and 666, in the VLANs 50 and 66 */
+static struct interface *single_new(void)
+{
+	struct zebra_vxlan_vni vnis[] = { { .vni = 500, .access_vlan = 50 },
+					  { .vni = 666, .access_vlan = 66 } };
+	struct interface *ifp = dev_new("vxs", ZEBRA_IF_VXLAN);
+	struct zebra_if *zif = ifp->info;
+	struct hash *table = zebra_vxlan_vni_table_create();
+
+	for (unsigned int i = 0; i < array_size(vnis); i++)
+		(void)hash_get(table, &vnis[i], zebra_vxlan_vni_alloc);
+	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_SVD;
+	zif->l2info.vxl.vni_info.vni_table = table;
+	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
+	zif->brslave_info.bridge_ifindex = br->ifindex;
+	zebra_l2_port_bridge_set(zif, br);
+	says(ifp, true);
+	return ifp;
+}
+
+/* Which rows of nobody are zebra's to take away, once the start is over */
+static void leftovers(void)
+{
+	struct interface *single = single_new();
+	struct interface *alone = vxlan_new("vxa", 501);
+	const struct dplane_fdb_row dev = to_vtep(7), bridge = on_port(single);
+	const struct dplane_fdb_row unfiltered = on_port(vx);
+	struct dplane_fdb_row of;
+
+	told_in(single, 500, 0, &dev, true);
+	check_br("the look: a device's row of nobody", "br release, dev none", "none", "none");
+	told_in(single, 0, 50, &bridge, true);
+	check_br("the look: a bridge's row of nobody", "br release, dev none", "none", "none");
+	told_in(single, 666, 0, &dev, true);
+	told_in(single, 0, 66, &bridge, true);
+	told_in(single, 0, 77, &bridge, true);
+	check_br("the look: rows of a VNI that is not EVPN's", "", "none", "none");
+	told_in(single, 500, 0, &dev, false);
+	told_in(single, 0, 50, &bridge, false);
+	check_br("the look: nobody's rows go by themselves", "", "none", "none");
+	of = dev;
+	of.dev.extern_learn = false;
+	told_in(single, 500, 0, &of, true);
+	of = bridge;
+	of.br.extern_learn = false;
+	told_in(single, 0, 50, &of, true);
+	check_br("the look: nobody's rows without a mark", "", "none", "none");
+	of.br.sticky = true;
+	told_in(single, 0, 50, &of, true);
+	check_br("the look: a static row without the other mark", "br release, dev none", "none",
+		 "none");
+	zebra_l2_port_bridge_set(alone->info, NULL);
+	told_in(alone, 0, 0, &dev, true);
+	check_br("the look: a device without a bridge has one row", "dev none", "none", "none");
+
+	br_filters(false);
+	look_ends();
+	told_in(vx, 0, 10, &unfiltered, true);
+	check_br("the look: without filtering a row with a VLAN is a copy", "", "none", "none");
+	told_in(vx, 0, 0, &unfiltered, true);
+	check_br("the look: and the one without is the key's", "br none, dev none", "none", "none");
+	br_filters(true);
+	look_ends();
+	zebra_l2_port_bridge_set(single->info, NULL);
+}
+
+static void looks(void)
+{
+	struct zebra_l3vni *zl3vni;
+	struct interface *vxl3;
+
+	br_filters(true);
+	told_of(to_vtep(7));
+	told_of(on_port(vx));
+	zevpn_set_vxlan(evpn->binding, NULL);
+	zevpn_set_vxlan(evpn->binding, vx);
+	read_ends(0, true);
+	check_br("the look: nothing within the start", "", "none", "none");
+	zfdb_look_start(ZFDB_START_SEC);
+	check_br("the look: the start has its time", "start 120", "none", "none");
+	look_shown("the look: shown in the start",
+		   "{\"startOver\":false,\"startEndsInSeconds\":0,\"look\":\"waits\","
+		   "\"wholeReads\":0,\"found\":1}");
+	time_is_over();
+	check_br("the look: the start is over", "read all", "none", "none");
+	told_of(to_vtep(7));
+	told_of(to_vtep(7));
+	check_br("the look: a row that it finds", "br none, dev none", "none", "none");
+	read_ends(77, true);
+	check_br("the look: another read ends", "", "none", "none");
+	look_shown("the look: shown while it reads",
+		   "{\"startOver\":true,\"look\":\"reads\",\"wholeReads\":0,\"found\":2}");
+	read_ends(0, false);
+	check_br("the look: the read fails", "pause 1", "none", "none");
+	look_shown("the look: shown in a pause",
+		   "{\"startOver\":true,\"look\":\"pauses\",\"wholeReads\":0,\"found\":2}");
+	time_is_over();
+	told_of(on_port(vx));
+	read_ends(0, true);
+	check_br("the look: the other half is found by the next one",
+		 "read all, pause 2, br none, dev none, read all", "none", "none");
+	time_is_over();
+	told_of(on_port(vx));
+	read_ends(0, true);
+	time_is_over();
+	read_ends(0, true);
+	check_br("the look: it reads until nothing is found",
+		 "pause 4, br none, dev none, read all", "none", "none");
+	read_ends(0, true);
+	check_br("the look: it is over", "", "none", "none");
+	look_shown("the look: shown when it is over",
+		   "{\"startOver\":true,\"look\":\"over\",\"wholeReads\":3,\"found\":4}");
+
+	no_read = true;
+	zevpn_set_vxlan(evpn->binding, NULL);
+	check_br("the look: an instance loses its device", "", "none", "none");
+	zevpn_set_vxlan(evpn->binding, vx);
+	time_is_over();
+	check_br("the look: a read cannot be queued", "pause 1, read all, pause 2, read all",
+		 "none", "none");
+	read_ends(0, true);
+	time_is_over();
+	read_ends(0, true);
+	check_br("the look: two others are whole", "pause 4, read all", "none", "none");
+	zevpn_set_vxlan(evpn->binding, vx);
+	check_br("the look: the device it has", "", "none", "none");
+	zevpn_set_vid(evpn->binding, 20);
+	time_is_over();
+	read_ends(0, false);
+	time_is_over();
+	read_ends(0, true);
+	time_is_over();
+	check_br("the look: a read that failed is none of the two",
+		 "pause 1, read all, pause 2, read all, pause 4, read all", "none", "none");
+	read_ends(0, true);
+	zevpn_set_vid(evpn->binding, 10);
+	look_ends();
+	zevpn_set_vid(evpn->binding, 20);
+	look_runs("an instance has another VLAN");
+	zevpn_set_vid(evpn->binding, 10);
+	look_runs("and its own again");
+	vxl3 = vxlan_new("vxl3", 302);
+	zl3vni = l3_new(302, vxl3);
+	look_runs("an L3 instance has a device");
+	zevpn_set_vxlan(zl3vni->binding, NULL);
+	zebra_l2_port_bridge_set(vxl3->info, NULL);
+	br_filters(false);
+	look_runs("the bridge filters no more");
+	br_filters(true);
+	look_runs("the bridge filters");
+	leftovers();
+
+	time_stands = true;
+	zevpn_set_vxlan(evpn->binding, NULL);
+	zevpn_set_vxlan(evpn->binding, vx);
+	check_br("the look: zebra stops in a pause", "pause 1", "none", "none");
+}
+
+/* Behind the stop: neither the pause nor who asks leads to a read */
+static void looks_no_more(void)
+{
+	result("the look: no pause is left", !event_is_scheduled(*look_timer));
+	atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
+	zevpn_set_vxlan(evpn->binding, NULL);
+	zevpn_set_vxlan(evpn->binding, vx);
+	result("the look: nobody is heard any more", !event_is_scheduled(*look_timer));
+	atomic_store_explicit(&zrouter.in_shutdown, false, memory_order_relaxed);
+}
+
 static void bridge_rows(void)
 {
 	struct zebra_if *zif = bond->info;
@@ -2970,6 +3355,7 @@ static void bridge_rows(void)
 	br_words();
 	br_told_end();
 	br_says();
+	br_net_told();
 	br_gateway();
 	br_stopping();
 	br_shown();
@@ -3004,7 +3390,6 @@ static void tables(void)
 	kept_by_a_neighbor();
 	one_change();
 	default_gateway();
-	kernel_says();
 }
 
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
@@ -3069,7 +3454,9 @@ int main(int argc, char **argv)
 	own_segment_all_active();
 	bridge_rows();
 	both_in_turns();
+	looks();
 	zebra_stops();
+	looks_no_more();
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

@@ -25,6 +25,7 @@
 extern "C" {
 #endif
 
+struct dplane_fdb_row;
 struct json_object;
 struct vty;
 struct zebra_evpn_es;
@@ -148,10 +149,10 @@ extern unsigned int zfdb_gw_count(void);
 /* The kernel told of such an entry, or that it has gone */
 extern void zfdb_gw_entry_heard(const struct interface *br_if, vlanid_t vlan,
 				const struct ethaddr *mac, bool there);
-/* A row on the VXLAN port that an earlier zebra wrote was read: a remote FIB was told of it */
-extern void zfdb_br_take_in(const struct interface *br_if, vlanid_t vlan,
-			    const struct ethaddr *mac, const struct interface *vxlan_if, vni_t vni,
-			    const struct ipaddr *vtep, bool sticky);
+/* The object of the row, NULL if there is none, and zfdb_table_heard() for it */
+extern const struct zfdb_br_obj *zfdb_br_find_in(const struct interface *br_if, vlanid_t vlan,
+						 const struct ethaddr *mac);
+extern void zfdb_br_ring(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac);
 /* A kick, and the operation is sent at once, behind that of the device's row */
 extern void zfdb_br_write(const struct zevpn_binding *binding, const struct ethaddr *mac);
 /* The device's row of the MAC is about to go: what of the bridge leads there goes in front */
@@ -174,6 +175,28 @@ extern void zfdb_br_round(bool begins);
 extern void zfdb_br_device_ended(ifindex_t ifindex, int64_t incarnation);
 extern void zfdb_br_stop(void);
 extern void zfdb_br_terminate(void);
+
+/* ---- what the kernel says of both ---- */
+
+/*
+ * A message or a read has told of a station's row on the VXLAN device, or in
+ * its bridge on its port, or that it has gone. No entry of zebra follows from
+ * it, the key can ring. vni and vlan are those of the message, 0 for none.
+ */
+extern void zfdb_row_heard(struct interface *vxlan_if, vni_t vni, vlanid_t vlan,
+			   const struct ethaddr *mac, const struct dplane_fdb_row *row, bool there);
+
+/* seconds until zebra's start is over, without a graceful one */
+#define ZFDB_START_SEC 120
+
+/* zebra starts: what nobody has named by the end of that time goes */
+extern void zfdb_look_start(unsigned int seconds);
+/* Something became EVPN's whose rows nobody has looked at: all rows are read, behind the start */
+extern void zfdb_look_ask(void);
+/* A read of all rows that has no number has ended, behind its rows */
+extern void zfdb_look_read_done(bool whole);
+/* What came of it, "leftoverRows" */
+extern void zfdb_look_show(struct vty *vty, struct json_object *json);
 
 /* ---- the ends of both ---- */
 

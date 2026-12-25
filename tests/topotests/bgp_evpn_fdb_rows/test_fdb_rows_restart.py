@@ -39,7 +39,6 @@ from fdb_rows_common import (  # noqa: E402
     expect,
     fdb,
     forget,
-    is_behind,
     is_gone,
     remote_rows,
     rows,
@@ -79,6 +78,17 @@ def zebra_knows(leaf, name):
     def check():
         known = leaf.vtysh_cmd("show interface brief json", isjson=True) or {}
         return None if name in known else "zebra has %s" % sorted(known)
+
+    return check
+
+
+def instance_is_on(leaf, vni, name):
+    "A check: zebra has the EVPN instance of the VNI on this device."
+
+    def check():
+        got = leaf.vtysh_cmd("show evpn vni %d json" % vni, isjson=True) or {}
+        found = got.get("vxlanInterface")
+        return None if found == name else "zebra has %s" % json.dumps(got)
 
     return check
 
@@ -155,8 +165,7 @@ def test_an_ordinary_message_after_a_graceful_start(tgen, leaves, device):
     run(leaf1, "ip link set leaf1-eth0 down")
     try:
         start_router_daemons(tgen, "leaf1", ["zebra", "bgpd"])
-        for mac in macs:
-            expect(is_behind(leaf1, mac, 100), "zebra read the row of %s" % mac)
+        expect(instance_is_on(leaf1, 100, device), "zebra has the instance")
         run(leaf1, "ip link set %s mtu 1400" % device)
         for mac, target in macs.items():
             stays(
@@ -164,6 +173,8 @@ def test_an_ordinary_message_after_a_graceful_start(tgen, leaves, device):
                 "the rows of %s" % mac,
                 3,
             )
+            entry = zebra_mac(leaf1, mac, 100)
+            assert not entry, "zebra has a MAC by its row: %s" % json.dumps(entry)
     finally:
         leaf1.net.daemons_options["zebra"] = options
         run(leaf1, "ip link set leaf1-eth0 up", "ip link set %s mtu 1450" % device)
@@ -174,14 +185,15 @@ def test_an_ordinary_message_after_a_graceful_start(tgen, leaves, device):
 
 def test_a_restart_with_an_ambiguous_vni(tgen, leaves, device):
     """zebra is killed and starts gracefully with a second device of the VNI 100.
-    No EVPN instance has the VNI then, and the row from before goes."""
+    No EVPN instance has the VNI then, and the row from before goes at the end of
+    the start."""
     leaf1, leaf2, _ = leaves
     mac = "00:00:5e:00:53:37"
     write_static(leaf2, mac)
     behind(leaf1, mac, 100, device, leaf2, static=True)
     options = leaf1.net.daemons_options.get("zebra", "")
     kill_router_daemons(tgen, "leaf1", ["zebra"], save_config=False)
-    leaf1.net.daemons_options["zebra"] = (options + " -K60").strip()
+    leaf1.net.daemons_options["zebra"] = (options + " -K20").strip()
     run(
         leaf1,
         "ip link add second type vxlan id 100 dstport 4791 local %s nolearning"
@@ -193,7 +205,7 @@ def test_a_restart_with_an_ambiguous_vni(tgen, leaves, device):
     try:
         start_router_daemons(tgen, "leaf1", ["zebra"])
         topotest.expect_within(
-            device_has_none(leaf1, {mac}, device), None, 30, "the row goes"
+            device_has_none(leaf1, {mac}, device), None, 40, "the row goes"
         )
         stays(device_has_none(leaf1, {mac}, device), "the device without it", 3)
     finally:

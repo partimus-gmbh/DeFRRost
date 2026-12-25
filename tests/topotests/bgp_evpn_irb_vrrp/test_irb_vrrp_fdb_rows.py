@@ -161,16 +161,20 @@ def log_since(node, offset):
         return log.read().decode(errors="replace")
 
 
-def entry_requests(node, mac, offset):
-    """The ids of zebra's requests for the bridge's own entry of mac, after
-    the first offset bytes of its log."""
-    return [
-        int(i)
-        for i in re.findall(
-            r"request (\d+): the bridge's own entry for %s onto" % mac,
-            log_since(node, offset),
-        )
-    ]
+def entry_asked(node, mac, offset, word):
+    """Whether zebra sent a request about the bridge's row of mac that puts
+    (word "on") or takes away ("off") the bridge's own entry, after the first
+    offset bytes of its log. None if not, for first_value()."""
+    sent = r"bridge row of MAC %s VLAN \d+ on \d+: [^\n]*, gateway %s\b" % (mac, word)
+    return True if re.search(sent, log_since(node, offset)) else None
+
+
+def entry_overdue(node, mac, offset):
+    """Whether zebra waited longer than its deadline for the kernel's answer
+    about the bridge's own entry of mac: it says so once and goes on
+    waiting."""
+    late = r"no clear answer for \d+ s about the bridge's own entry for %s onto" % mac
+    return bool(re.search(late, log_since(node, offset)))
 
 
 def filter_requests(node, mac, offset):
@@ -358,11 +362,7 @@ def test_peer_route_during_entry(delay):
         try:
             addr(gw2, EXC_DEV, EXC_IP + "/32")
 
-            def asked():
-                ids = entry_requests(gw2, EXC_MAC, offset)
-                return ids[0] if ids else None
-
-            request = first_value(asked, count=120)
+            first_value(lambda: entry_asked(gw2, EXC_MAC, offset, "on"), count=120)
             addr(gw1, EXC_DEV, EXC_IP + "/32")
             configure(tgen, "gw1", exc=True)
 
@@ -385,9 +385,8 @@ def test_peer_route_during_entry(delay):
             watch.stop()
         if "route" not in seen:
             pytest.skip("inconclusive: gw1's route came after gw2's entry")
-        what = "the bridge's own entry for %s onto" % EXC_MAC
-        if delay > HELD and not past_deadline(gw2, request, what, offset):
-            pytest.skip("inconclusive: request %d was never overdue" % request)
+        if delay > HELD and not entry_overdue(gw2, EXC_MAC, offset):
+            pytest.skip("inconclusive: the answer about the entry was never overdue")
         installed = peer_rows_installed(watch, EXC_MAC)
         assert not installed, "gw2: gw1's row of %s installed at %s: %s" % (
             EXC_MAC,
@@ -454,17 +453,9 @@ def test_takeover_given_back_while_it_waits():
         slow = SlowDataplane(gw2, HELD)
         try:
             addr(gw2, EXC_DEV, EXC_IP + "/32")
-            first_value(
-                lambda: (entry_requests(gw2, EXC_MAC, offset) or [None])[0], count=120
-            )
+            first_value(lambda: entry_asked(gw2, EXC_MAC, offset, "on"), count=120)
             addr(gw2, EXC_DEV, EXC_IP + "/32", add=False)
-            first_value(
-                lambda: re.search(
-                    r"request \d+: the bridge's own entry for %s off" % EXC_MAC,
-                    log_since(gw2, offset),
-                ),
-                count=120,
-            )
+            first_value(lambda: entry_asked(gw2, EXC_MAC, offset, "off"), count=120)
         finally:
             slow.stop()
         expect(check_delivery, gw2, EXC_MAC, False, count=30)

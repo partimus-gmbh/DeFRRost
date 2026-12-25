@@ -104,9 +104,6 @@ for device in ["own device", "svd"]:
         "router MAC: the one of this life leaves, the late one is left",
         "router MAC: the late one leaves, the row goes",
         "router MAC: no source and no router MAC, nothing is written",
-        "router MAC: one read from the kernel, its next hop comes: written as IPv4",
-        "router MAC: it leaves, the row goes",
-        "router MAC: one read from the kernel goes in the form it had",
         "the cases of a router MAC ran to their end",
     ]:
         TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
@@ -186,32 +183,31 @@ for device in ["own device", "svd"]:
 
 for device in ["own device", "svd"]:
     for family in ["IPv4", "IPv6", "mapped IPv4"]:
-        for order in ["the row first", "the row between", "the row last"]:
-            for case in [
-                "both are behind it",
-                "a route has the first",
-                "then it is withdrawn",
-                "the device was down, no route has the second",
-                "the device was down, a route has the second",
-                "then that is withdrawn too",
-                "the first has another router MAC",
-                "the first is named with another router MAC",
-                "the first leaves, no route had it",
-                "then the second",
-                "the row goes to one that a route has",
-                "the device was down, no route has any",
-                "the device was down, a route has the first",
-                "a second route has the first",
-            ]:
-                TestZebraEvpnNextHop.okfail(
-                    "%s: from the kernel, %s, %s: %s" % (device, family, order, case)
-                )
+        for case in [
+            "no route names it",
+            "a route has the first",
+            "then it is withdrawn",
+            "the device was down, no route has the second",
+            "the device was down, a route has the second",
+            "then that is withdrawn too",
+            "the first has another router MAC",
+            "the first is named with another router MAC",
+            "the first leaves, no route had it",
+            "then the second",
+            "the row goes to one that a route has",
+            "the device was down, no route has any",
+            "the device was down, a route has the first",
+            "a second route has the first",
+        ]:
+            TestZebraEvpnNextHop.okfail(
+                "%s: from the kernel, %s: %s" % (device, family, case)
+            )
     for family in ["IPv4", "IPv6", "mapped IPv4"]:
         for case in [
             "two next hops",
             "a route has the first",
             "then it is withdrawn",
-            "one ended and one moved before the row is read",
+            "one ended and one moved, a row of nobody",
             "a second route without a router MAC",
             "then both are withdrawn",
             "the router MAC comes with the second route",
