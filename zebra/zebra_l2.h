@@ -67,6 +67,9 @@ struct zebra_l2info_bridge {
 	struct zebra_l2_bridge_if bridge;
 };
 
+/* the devices whose link is one device (zebra_if_link_set()) */
+PREDECL_DLIST(zif_link_users);
+
 PREDECL_RBTREE_UNIQ(zif_uppers);
 
 /* A VLAN or MAC-VLAN device among those on its lower link (zebra_l2_uppers_walk()) */

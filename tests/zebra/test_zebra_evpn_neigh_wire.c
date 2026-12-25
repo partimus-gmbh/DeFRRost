@@ -697,7 +697,7 @@ static struct interface *svi_new(const char *name, vlanid_t vlan)
 	struct interface *ifp = dev_new(name, ZEBRA_IF_VLAN);
 	struct zebra_if *zif = ifp->info;
 
-	zif->link = br;
+	zebra_if_link_set(zif, br);
 	zif->link_ifindex = br->ifindex;
 	zif->l2info.vl.vid = vlan;
 	zebra_l2_upper_set(zif);

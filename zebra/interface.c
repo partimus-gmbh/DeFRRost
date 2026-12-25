@@ -156,6 +156,8 @@ route_table_delegate_t zebra_if_table_delegate = {
 	.create_node = route_node_create,
 	.destroy_node = zebra_if_node_destroy};
 
+DECLARE_DLIST(zif_link_users, struct zebra_if, link_item);
+
 /* Called when new interface is added. */
 static int if_zebra_new_hook(struct interface *ifp)
 {
@@ -169,6 +171,7 @@ static int if_zebra_new_hook(struct interface *ifp)
 	zebra_if->shutdown = IF_ZEBRA_DATA_UNSPEC;
 
 	nhg_connected_tree_init(&zebra_if->nhg_dependents);
+	zif_link_users_init(&zebra_if->link_users);
 
 	zebra_ptm_if_init(zebra_if);
 
@@ -251,35 +254,53 @@ static void zebra_if_kind_release(struct zebra_if *zif)
 	zebra_l2_upper_drop(zif);
 }
 
-/*
- * ifp has no device any more. What the others know of theirs is an index, the
- * pointer to its interface is a cache: the index stays, and with it the link
- * is there again as soon as the index has an interface.
- */
-static void if_links_forget(const struct interface *ifp)
+void zebra_if_link_set(struct zebra_if *zif, struct interface *link)
 {
-	struct vrf *vrf;
-	struct interface *other;
-	struct zebra_if *zif;
+	struct zebra_if *link_zif;
 
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		FOR_ALL_INTERFACES (vrf, other) {
-			zif = other->info;
-			if (!zif)
-				continue;
-			if (zif->link == ifp)
-				zif->link = NULL;
-			if (zif->bondslave_info.bond_if == ifp)
-				zif->bondslave_info.bond_if = NULL;
-		}
+	if (zif->link == link)
+		return;
+	if (zif->link) {
+		link_zif = zif->link->info;
+		zif_link_users_del(&link_zif->link_users, zif);
 	}
+	zif->link = link;
+	if (link) {
+		link_zif = link->info;
+		zif_link_users_add_tail(&link_zif->link_users, zif);
+	}
+}
+
+/*
+ * The interface has no device any more. What the others know of theirs is an
+ * index, the pointer to its interface is a cache: the index stays, and with it
+ * the link is there again as soon as the index has an interface.
+ */
+static void if_links_forget(struct zebra_if *zif)
+{
+	struct zebra_if *other;
+
+	while ((other = zif_link_users_first(&zif->link_users)))
+		zebra_if_link_set(other, NULL);
+}
+
+/* The same for a bond and its members */
+static void if_bond_members_forget(struct zebra_if *zif)
+{
+	struct zebra_if *member;
+	struct listnode *node;
+
+	if (!zif->bond_info.mbr_zifs)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(zif->bond_info.mbr_zifs, node, member))
+		member->bondslave_info.bond_if = NULL;
+	list_delete(&zif->bond_info.mbr_zifs);
 }
 
 /* Called when interface is deleted. */
 static int if_zebra_delete_hook(struct interface *ifp)
 {
 	struct zebra_if *zebra_if;
-	struct zebra_l2info_bond *bond;
 
 	if (ifp->info) {
 		zebra_if = ifp->info;
@@ -297,9 +318,7 @@ static int if_zebra_delete_hook(struct interface *ifp)
 
 		rtadv_if_fini(zebra_if);
 
-		bond = &zebra_if->bond_info;
-		if (bond && bond->mbr_zifs)
-			list_delete(&bond->mbr_zifs);
+		if_bond_members_forget(zebra_if);
 
 		zebra_l2_bridge_if_cleanup(ifp);
 		/*
@@ -330,11 +349,12 @@ static int if_zebra_delete_hook(struct interface *ifp)
 		event_cancel(&zebra_if->speed_update);
 		event_cancel(&zebra_if->pd_timer);
 
+		if_links_forget(zebra_if);
+		zebra_if_link_set(zebra_if, NULL);
 		XFREE(MTYPE_ZINFO, zebra_if);
 	}
 
 	zebra_vxlan_if_ref_cleanup(ifp);
-	if_links_forget(ifp);
 	return 0;
 }
 
@@ -800,8 +820,10 @@ void if_delete_update(struct interface **pifp)
 			zlog_debug("interface %s is being deleted from the system",
 				   ifp->name);
 		if_delete(pifp);
-	} else
-		if_links_forget(ifp);
+	} else {
+		if_bond_members_forget(ifp->info);
+		if_links_forget(ifp->info);
+	}
 }
 
 /* VRF change for an interface */
@@ -1118,7 +1140,7 @@ void zebra_if_update_link(struct interface *ifp, ifindex_t link_ifindex)
 
 	zif = (struct zebra_if *)ifp->info;
 	zif->link_ifindex = link_ifindex;
-	zif->link = if_lookup_by_index_per_ns(zebra_ns_get(), link_ifindex);
+	zebra_if_link_set(zif, if_lookup_by_index_per_ns(zebra_ns_get(), link_ifindex));
 	zebra_l2_upper_set(zif);
 }
 
@@ -1132,7 +1154,8 @@ static int zif_link_fixup_cb(struct interface *ifp, void *arg)
 	zif = ifp->info;
 	/* update SVI linkages */
 	if ((zif->link_ifindex != IFINDEX_INTERNAL) && !zif->link) {
-		zif->link = if_lookup_by_index_per_ns(zebra_ns_get(), zif->link_ifindex);
+		zebra_if_link_set(zif,
+				  if_lookup_by_index_per_ns(zebra_ns_get(), zif->link_ifindex));
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug("interface %s/%d's lower fixup to %s/%d",
 				   ifp->name, ifp->ifindex,
