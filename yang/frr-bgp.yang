@@ -650,8 +650,11 @@ module frr-bgp {
     leaf connected-check {
       type boolean;
       description
-        "A single-hop eBGP peer must be on a connected subnet for the
-         session to come up and for its routes to be used. Unset: true.";
+        "Whether bgpd opens a session to a single-hop eBGP peer only when
+         a connected or a static route leads to its address, and uses
+         its routes only when such a route leads to their next hop. A
+         session that the peer opens is accepted without this check, and
+         EVPN routes are used without it. Unset: true.";
     }
 
     leaf enforce-first-as {
@@ -3234,10 +3237,9 @@ module frr-bgp {
       type boolean;
       default "true";
       description
-        "Routes from single-hop eBGP peers are used only when their next
-         hop is on a connected subnet. false: the check is skipped for
-         all peers, the per neighbor connected-check governs only the
-         session.";
+        "Whether the connected-check of the neighbors applies. false: it
+         is skipped for all peers of the instance, for the session and
+         for the next hops of the routes.";
     }
 
     leaf use-underlay-next-hop-weight {
