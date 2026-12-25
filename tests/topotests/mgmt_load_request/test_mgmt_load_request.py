@@ -14,7 +14,8 @@ come before it as "% ..." lines. Each case checks the answer, the code of
 the command and what running and the candidate hold afterwards: a replace,
 a merge (with a leaf mgmtd applies itself), a load that changes nothing,
 a refused line, a dirty candidate, a session in a mode of the MD-CLI, a
-frame that is bare or piped, a busy load, a sender that goes after
+frame that is bare or piped, lines that only look like frames, a busy
+load, a sender that goes after
 its submit, the direct lines run, skipped and failing, a YANG section that
 replaces the model-driven part in a merge and one that merges, and mgmtd
 ending inside the commit of a load.
@@ -46,8 +47,10 @@ RELEASE_VALIDATE = "mgmt backend test release-validate"
 
 # The client inside the router's namespaces. argv[1]: the frames as JSON,
 # argv[2]: "read" to read every answer, "close" to close after the last
-# frame, "wait" to read every answer and close only when stdin ends. Prints
-# a JSON list of [frame, code, output] per answered frame.
+# frame, "wait" to read every answer and close only when stdin ends,
+# argv[3]: "enable" to send the frames in the enable node, "view" to stay
+# in the view node. Prints a JSON list of [frame, code, output] per
+# answered frame.
 CLIENT = r"""
 import json, socket, sys
 
@@ -64,8 +67,9 @@ def answer(sock):
 frames = json.loads(sys.argv[1])
 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 sock.connect("/var/run/frr/mgmtd.vty")
-sock.sendall(b"enable\0")
-answer(sock)
+if sys.argv[3] == "enable":
+    sock.sendall(b"enable\0")
+    answer(sock)
 out = []
 for i, frame in enumerate(frames):
     sock.sendall(frame.encode() + b"\0")
@@ -126,19 +130,23 @@ def frames(data, mode="replace", direct="direct-skip"):
     return out
 
 
-def client_cmd(node, frame_list, how="read"):
+def client_cmd(node, frame_list, how="read", cli_node="enable"):
     return [
         "python3",
         os.path.join(node.gearlogdir, "load_client.py"),
         json.dumps(frame_list),
         how,
+        cli_node,
     ]
 
 
-def send(node, frame_list):
+def send(node, frame_list, cli_node="enable"):
     "Send frame_list on one connection: [frame, code, output] per frame."
     out = node.net.cmd_raises(
-        " ".join("'%s'" % a.replace("'", "'\\''") for a in client_cmd(node, frame_list))
+        " ".join(
+            "'%s'" % a.replace("'", "'\\''")
+            for a in client_cmd(node, frame_list, cli_node=cli_node)
+        )
     )
     logger.info("load client: %s", out)
     return json.loads(out)
@@ -343,8 +351,9 @@ def test_mdcli_mode_refuses_a_load(tgen, mode):
 
 def test_frame_not_whole(tgen):
     """A bare chunk word and a submit with a pipe action are frames the
-    CLI would not hand over as sent: each refuses its request, its answer
-    is not filtered, the submit after a refused chunk commits nothing."""
+    codec reads as malformed: each refuses its request, its answer is not
+    filtered. The frames after a refused chunk find no request and are
+    refused, the submit commits nothing."""
     r1 = tgen.gears["r1"]
     before = descriptions(r1)
     frame_list = frames(payload(replace_text("bare")))
@@ -352,6 +361,9 @@ def test_frame_not_whole(tgen):
     frame, code, text = replies[1]
     assert frame == "XFRR_load_chunk", replies
     assert text.splitlines()[-1:] == ["load-answer refused reason=request"], replies
+    # the status of every refusal of a request
+    assert code == 13, replies
+    refused_without_request(replies[2])
     _, answer, text = submit_answer(replies)
     assert answer.startswith("load-answer refused"), text
     assert descriptions(r1) == before
@@ -360,9 +372,89 @@ def test_frame_not_whole(tgen):
     frame_list[-1] += " | include nothing-matches-this"
     code, answer, text = submit_answer(send(r1, frame_list))
     assert answer == "load-answer refused reason=request", text
-    assert code != 0, text
+    assert code == 13, text
     assert descriptions(r1) == before
     same_candidate(r1)
+
+
+ENDED = re.compile(
+    r"Configuration load of session-id \d+ txn-id \d+ ended: (load-answer .*)$", re.M
+)
+EMPTY_SUBMIT = (
+    "XFRR_load_submit 0 "
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+)
+NO_REQUEST = "% No load request is begun on this connection: the frame is refused"
+
+
+def ended(node):
+    "The requests mgmtd's log says ended, in their order."
+    return ENDED.findall(mgmtd_log(node))
+
+
+def refused_without_request(reply):
+    "A frame answered refused that found no request."
+    frame, code, text = reply
+    lines = text.splitlines()
+    assert lines[-2:] == [NO_REQUEST, "load-answer refused reason=request"], reply
+    assert code == 13, reply
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["XFRR_load_chunk\t\r", "XFRR_load_ch 0 QUFB", "XFRR_load_chunk\t0\tQUFB"],
+    ids=["tab-cr", "abbreviated", "tabs"],
+)
+def test_no_frame_ends_the_request_once(tgen, line):
+    """A line the codec does not read as a frame, behind a begin, ends the
+    request once, with one answer in the log, and the CLI, which has no
+    frame command, does not run it. An empty submit after it finds no
+    request: nothing is committed."""
+    r1 = tgen.gears["r1"]
+    before_desc = descriptions(r1)
+    before = len(ended(r1))
+    replies = send(r1, ["XFRR_load_begin replace direct-skip", line, EMPTY_SUBMIT])
+    frame, code, text = replies[1]
+    assert code != 0 and "Unknown command" in text, replies
+    assert "load-answer" not in text, replies
+    refused_without_request(replies[2])
+    wait(lambda: None if len(ended(r1)) > before else "no end logged", "no end")
+    got = ended(r1)[before:]
+    assert len(got) == 1 and got[0].startswith("load-answer refused"), got
+    assert descriptions(r1) == before_desc
+    same_candidate(r1)
+
+
+def test_do_piped_begin_is_no_request(tgen):
+    """`do` with a begin and a pipe action is a line for the CLI, which
+    knows no frame: no request begins, the chunk after it finds none."""
+    r1 = tgen.gears["r1"]
+    before = len(ended(r1))
+    replies = send(
+        r1,
+        [
+            "do XFRR_load_begin replace direct-skip | include x",
+            "XFRR_load_chunk 0 QUFB",
+        ],
+    )
+    frame, code, text = replies[0]
+    assert code != 0 and "load-answer" not in text, replies
+    refused_without_request(replies[1])
+    assert len(ended(r1)) == before
+
+
+def test_frames_in_the_view_node(tgen):
+    """Outside the enable node a frame word is a line for the CLI: a bare
+    chunk word, a begin and a submit make no request, end none and are
+    not answered as a load."""
+    r1 = tgen.gears["r1"]
+    before = len(ended(r1))
+    frame_list = frames(payload(replace_text("view")))
+    replies = send(r1, ["XFRR_load_chunk"] + frame_list, cli_node="view")
+    for frame, code, text in replies:
+        assert code != 0 and "load-answer" not in text, replies
+    assert len(ended(r1)) == before
+    assert "view" not in descriptions(r1).values()
 
 
 def test_busy(tgen):

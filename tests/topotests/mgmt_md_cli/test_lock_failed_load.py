@@ -108,9 +108,9 @@ def isis_full_batch():
     )
 
 
-def test_copy_skips_section_after_failed_daemon_batch(tgen):
-    """copy FILE running-config of a file whose isisd text fails in a full
-    batch and whose section adds T74: the copy fails, T74 is in neither
+def test_load_skips_section_after_failed_daemon_batch(tgen):
+    """vtysh -f FILE of a file whose isisd text fails in a full batch and
+    whose section adds T74: the load fails, T74 is in neither
     datastore, no copy of the section is written, isisd has no instance
     T74."""
     r1 = tgen.gears["r1"]
@@ -120,7 +120,7 @@ def test_copy_skips_section_after_failed_daemon_batch(tgen):
     r1.cmd("rm -f " + REJECTED)
     try:
         status, out, err = r1.net.cmd_status(
-            "timeout 300 vtysh -c 'copy %s running-config'" % FILE, warn=False
+            "timeout 300 vtysh --no-fork -f %s" % FILE, warn=False
         )
         out += err
         assert "System ID must not change" in out, out[-4000:]

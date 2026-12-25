@@ -367,14 +367,16 @@ Each loader treats the section as it treats the text:
    so into a daemon they start alone. ``vtysh -d mgmtd`` loads the section.
 
 vtysh hands mgmtd its share of a file, the lines mgmtd takes and the
-section, as one load request: ``vtysh -b``, ``vtysh -f``, ``copy FILE
-running-config`` and ``vtysh --load-mgmtd-replace -f FILE`` all do so. mgmtd
+section, as one load request: ``vtysh -b``, ``vtysh -f`` and ``vtysh
+--load-mgmtd-replace -f FILE`` all do so. mgmtd
 builds the configuration of the request apart from the candidate and commits
 it in one transaction, or refuses it whole: a line it does not take, a
 section that does not parse or names a module that is not model-driven, a
 commit that fails. A refused request changes neither datastore, and vtysh
 prints mgmtd's answer, one line with ``load-answer`` in it, and exits with
-an error. Half of mgmtd's share never takes effect.
+an error. Half of mgmtd's share never takes effect. A file that holds a NUL
+byte is not loaded at all: vtysh says so and exits as for a file it cannot
+read.
 
 A load commits the whole model-driven part of the candidate. While a global
 MD-CLI session has changes in the candidate that are not committed, the

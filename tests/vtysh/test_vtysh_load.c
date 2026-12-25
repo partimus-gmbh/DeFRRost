@@ -16,16 +16,25 @@
  * (a request or none, another half or none), over every event with
  * payloads around the chunk size and the cap, every answer's result and
  * the other half's statuses; every state meets every event. Checked: the
- * frames, the retry, the other daemons' lines after the request's end,
- * the exit of the two halves.
+ * frames, the retry, the close of mgmtd's connection at the request's end
+ * (after the last busy answer too), no frame after one mgmtd did not
+ * take, the other daemons' lines after the request's end, the exit of the
+ * two halves. Frame: the event of every write result and status of a
+ * frame, with and without an answer line.
  *
  * Reader: every sequence of up to five lines as the file reader takes
- * them, over an alphabet of eleven (a comment, another daemon's node,
+ * them, over an alphabet of twelve (a comment, another daemon's node,
  * mgmtd's lines entering, staying in and leaving nodes, a last line
- * without its LF, an unmatched line, a line that cannot be captured),
+ * without its LF, an unmatched line, a line whose handler of vtysh's own
+ * failed, a line that cannot be captured),
  * ended at the text's end, by a section or by a read that stopped early;
  * the payload is compared with the one fed line by line and replayed
- * against vtysh's node after each line.
+ * against vtysh's node after each line, and a capture counts as complete
+ * only after its end.
+ *
+ * Preliminary: every command the file reader writes before the file's
+ * lines, with and without a dry run, stopped or not, by each status, and
+ * every run of them from enable.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -448,6 +457,7 @@ static const struct read_event reads[] = {
 	{ "key chain B\n", VTYSH_LOAD_LINE_MGMTD, KEYCHAIN_KEY_NODE, KEYCHAIN_NODE },
 	{ "vni 100", VTYSH_LOAD_LINE_MGMTD, CONFIG_NODE, CONFIG_NODE },
 	{ "frobnicate\n", VTYSH_LOAD_LINE_UNMATCHED, CONFIG_NODE, CONFIG_NODE },
+	{ "banner motd file /x\n", VTYSH_LOAD_LINE_FAILED, CONFIG_NODE, CONFIG_NODE },
 	{ "a\nb\n", VTYSH_LOAD_LINE_MGMTD, CONFIG_NODE, CONFIG_NODE },
 };
 
@@ -465,14 +475,16 @@ enum rcheck {
 	R_FOLLOWS,
 	R_REFUSED,
 	R_SECTION,
+	R_COMPLETE,
 	R_COUNT,
 };
 
 static const char *const rcheck_names[R_COUNT] = {
 	"the payload is mgmtd's lines alone, each without the LF it was read with",
 	"replayed, each of mgmtd's lines comes in its match node, then mgmtd is in vtysh's node after it, at the end in CONFIG_NODE",
-	"an unmatched line, a line that cannot be captured or a read that stopped early refuses for good",
+	"an unmatched line, a line whose handler failed, a line that cannot be captured or a read that stopped early refuses for good",
 	"the divider goes in without its LF, the section's bytes as given",
+	"a capture is complete only once its end was taken and nothing refused it",
 };
 
 static unsigned long rhits[R_COUNT];
@@ -509,7 +521,7 @@ static void read_reference(struct vtysh_load_capture *ref, const int *seq, int n
 		char text[32];
 
 		vtysh_load_capture_read(ref, i + 1);
-		if (e->kind == VTYSH_LOAD_LINE_UNMATCHED)
+		if (e->kind == VTYSH_LOAD_LINE_UNMATCHED || e->kind == VTYSH_LOAD_LINE_FAILED)
 			ref->refused = true;
 		if (e->kind != VTYSH_LOAD_LINE_MGMTD)
 			continue;
@@ -605,10 +617,15 @@ static void run_read(const int *seq, int n, enum read_end end)
 	}
 	if (end == READ_INCOMPLETE)
 		vtysh_load_capture_incomplete(&c);
+	/* a read that never got to its end, as after a stop */
+	if (vtysh_load_capture_complete(&c))
+		rhit(R_COMPLETE, seq, n, end);
 	vtysh_load_capture_end(&c, parent);
 	if (end == READ_SECTION && vtysh_load_capture_file_section(&c, n + 1, "!! YANG\n", section,
 								   strlen(section)) == c.refused)
 		rhit(R_REFUSED, seq, n, end);
+	if (vtysh_load_capture_complete(&c) != !ref.refused)
+		rhit(R_COMPLETE, seq, n, end);
 
 	if (c.refused != ref.refused)
 		rhit(R_REFUSED, seq, n, end);
@@ -675,7 +692,7 @@ static const int run_statuses[] = {
 static const int run_reads[] = { CMD_SUCCESS, CMD_ERR_NO_FILE, CMD_WARNING_CONFIG_FAILED };
 
 #define RUN_EVENTS                                                                                \
-	(array_size(run_lens) + array_size(run_reads) + 6 + VTYSH_LOAD_RESULT_COUNT +             \
+	(array_size(run_lens) + array_size(run_reads) + 7 + VTYSH_LOAD_RESULT_COUNT +             \
 	 array_size(run_statuses))
 #define RUN_DEPTH 14
 
@@ -697,6 +714,7 @@ static void run_events_make(void)
 	run_events[run_nevents++].kind = VTYSH_LOAD_EV_CONNECTED;
 	run_events[run_nevents++].kind = VTYSH_LOAD_EV_UNSENT;
 	run_events[run_nevents++].kind = VTYSH_LOAD_EV_TAKEN;
+	run_events[run_nevents++].kind = VTYSH_LOAD_EV_REFUSED;
 	run_events[run_nevents++].kind = VTYSH_LOAD_EV_GONE;
 	run_events[run_nevents++].kind = VTYSH_LOAD_EV_WAITED;
 	run_events[run_nevents++].kind = VTYSH_LOAD_EV_CLOSED;
@@ -715,7 +733,8 @@ static void run_events_make(void)
 enum rncheck {
 	N_FRAMES,
 	N_NOTHING_REFUSED,
-	N_DROP,
+	N_CLOSE,
+	N_NOT_TAKEN,
 	N_LINES_AFTER,
 	N_RETRY,
 	N_TELL,
@@ -729,7 +748,8 @@ enum rncheck {
 static const char *const rncheck_names[N_COUNT] = {
 	"the frames are begin, each chunk in order, submit, and submit again only after busy",
 	"a refused capture or one over the cap writes the begin alone, never a chunk or a submit",
-	"a refused capture's request ends by closing mgmtd's connection once its begin is taken, and only then",
+	"every request ends by closing mgmtd's connection once, after its last frame, before the lines and the exit",
+	"a begin or chunk mgmtd did not take, refused, answered, not written or gone, is followed by the close",
 	"the other daemons' lines come once, after the request's end, and only with another half",
 	"only a busy answer is sent again, after a wait, an unknown outcome never",
 	"the first busy answer is shown at its wait, no other one",
@@ -810,6 +830,7 @@ static bool predict_run(const struct run_trace *t, enum vtysh_load_result *resul
 				*unread = e->status;
 			break;
 		case VTYSH_LOAD_EV_UNSENT:
+		case VTYSH_LOAD_EV_REFUSED:
 			*result = VTYSH_LOAD_NOT_SUBMITTED;
 			break;
 		case VTYSH_LOAD_EV_GONE:
@@ -859,7 +880,7 @@ static void run_check_end(const struct run_trace *t, const struct vtysh_load_run
 {
 	enum vtysh_load_result result;
 	unsigned int retries;
-	int other_status, nlines = 0, frames = 0, want, unread;
+	int other_status, nlines = 0, frames = 0, want, unread, closes = 0;
 	bool lines, ended = false;
 	size_t chunk = 0, chunks = 0, len = 0;
 	bool refused = false;
@@ -879,7 +900,7 @@ static void run_check_end(const struct run_trace *t, const struct vtysh_load_run
 		bool frame = a == VTYSH_LOAD_DO_BEGIN || a == VTYSH_LOAD_DO_CHUNK ||
 			     a == VTYSH_LOAD_DO_SUBMIT || a == VTYSH_LOAD_DO_CONNECT ||
 			     a == VTYSH_LOAD_DO_WAIT || a == VTYSH_LOAD_DO_CAPTURE ||
-			     a == VTYSH_LOAD_DO_DROP;
+			     a == VTYSH_LOAD_DO_CLOSE;
 
 		if (frame && (ended || !t->request))
 			rnhit(N_LINES_AFTER, t);
@@ -893,14 +914,24 @@ static void run_check_end(const struct run_trace *t, const struct vtysh_load_run
 		if (refused && (a == VTYSH_LOAD_DO_CHUNK || a == VTYSH_LOAD_DO_SUBMIT ||
 				a == VTYSH_LOAD_DO_WAIT))
 			rnhit(N_NOTHING_REFUSED, t);
-		/* closed right after its begin was taken, and only for a refused capture */
-		if (a == VTYSH_LOAD_DO_DROP &&
-		    (!refused || i != 3 || t->act[2] != VTYSH_LOAD_DO_BEGIN ||
-		     t->ev[2].kind != VTYSH_LOAD_EV_TAKEN))
-			rnhit(N_DROP, t);
-		if (refused && i == 3 && t->act[2] == VTYSH_LOAD_DO_BEGIN &&
-		    t->ev[2].kind == VTYSH_LOAD_EV_TAKEN && a != VTYSH_LOAD_DO_DROP)
-			rnhit(N_DROP, t);
+		/* the close: once, right after a frame, then only the lines or the exit */
+		if (a == VTYSH_LOAD_DO_CLOSE) {
+			enum vtysh_load_action before = i ? t->act[i - 1] : VTYSH_LOAD_DO_NONE;
+
+			if (closes++ ||
+			    (before != VTYSH_LOAD_DO_CONNECT && before != VTYSH_LOAD_DO_BEGIN &&
+			     before != VTYSH_LOAD_DO_CHUNK && before != VTYSH_LOAD_DO_SUBMIT))
+				rnhit(N_CLOSE, t);
+		}
+		if ((a == VTYSH_LOAD_DO_LINES || a == VTYSH_LOAD_DO_EXIT) && t->request && !closes)
+			rnhit(N_CLOSE, t);
+		if (closes && a != VTYSH_LOAD_DO_CLOSE && a != VTYSH_LOAD_DO_LINES &&
+		    a != VTYSH_LOAD_DO_EXIT)
+			rnhit(N_CLOSE, t);
+		/* a frame not taken: the close comes next */
+		if ((a == VTYSH_LOAD_DO_BEGIN || a == VTYSH_LOAD_DO_CHUNK) && i < t->n &&
+		    t->ev[i].kind != VTYSH_LOAD_EV_TAKEN && t->act[i + 1] != VTYSH_LOAD_DO_CLOSE)
+			rnhit(N_NOT_TAKEN, t);
 		if (a == VTYSH_LOAD_DO_CAPTURE && i != 0)
 			rnhit(N_FRAMES, t);
 		if (a == VTYSH_LOAD_DO_CONNECT && (i != 1 || t->act[0] != VTYSH_LOAD_DO_CAPTURE))
@@ -1010,7 +1041,7 @@ static void run_busy_bound(void)
 		struct vtysh_load_run run;
 		struct vtysh_load_ev ev = { .kind = VTYSH_LOAD_EV_CAPTURED, .len = 5 };
 		enum vtysh_load_action a;
-		unsigned int waits = 0, steps = 0, tells = 0;
+		unsigned int waits = 0, steps = 0, tells = 0, closes = 0;
 		struct run_trace t = { .request = true, .other = other };
 
 		vtysh_load_run_init(&run, true, other);
@@ -1034,10 +1065,14 @@ static void run_busy_bound(void)
 				ev.kind = VTYSH_LOAD_EV_WAITED;
 				break;
 			case VTYSH_LOAD_DO_LINES:
+				if (closes != 1)
+					rnhit(N_CLOSE, &t);
 				ev.kind = VTYSH_LOAD_EV_DELIVERED;
 				ev.status = CMD_SUCCESS;
 				break;
-			case VTYSH_LOAD_DO_DROP:
+			case VTYSH_LOAD_DO_CLOSE:
+				/* closed before the lines and the exit */
+				closes++;
 				ev.kind = VTYSH_LOAD_EV_CLOSED;
 				break;
 			case VTYSH_LOAD_DO_NONE:
@@ -1051,6 +1086,8 @@ static void run_busy_bound(void)
 		}
 		if (tells != 1)
 			rnhit(N_TELL, &t);
+		if (closes != 1)
+			rnhit(N_CLOSE, &t);
 		if (a != VTYSH_LOAD_DO_EXIT || waits != VTYSH_LOAD_BUSY_BOUND || run.exit != 1 ||
 		    run.result != VTYSH_LOAD_BUSY)
 			rnhit(N_RETRY, &t);
@@ -1075,7 +1112,6 @@ static bool refused_capture_bad(const struct vtysh_load_ev *refusal, int connect
 		.status = CMD_SUCCESS,
 	};
 	int unread = other ? refusal->status : 0;
-	bool taken = begin->kind == VTYSH_LOAD_EV_TAKEN;
 	struct vtysh_load_run run;
 	enum vtysh_load_action a;
 	bool bad = false;
@@ -1086,11 +1122,10 @@ static bool refused_capture_bad(const struct vtysh_load_ev *refusal, int connect
 	if (connected) {
 		bad |= a != VTYSH_LOAD_DO_BEGIN;
 		a = vtysh_load_step(&run, begin);
-		if (taken) {
-			bad |= a != VTYSH_LOAD_DO_DROP;
-			a = vtysh_load_step(&run, &closed);
-		}
 	}
+	/* whatever came of the begin, or without a connection: the close */
+	bad |= a != VTYSH_LOAD_DO_CLOSE;
+	a = vtysh_load_step(&run, &closed);
 	if (other && !unread) {
 		bad |= a != VTYSH_LOAD_DO_LINES;
 		a = vtysh_load_step(&run, &delivered);
@@ -1104,10 +1139,10 @@ static bool refused_capture_bad(const struct vtysh_load_ev *refusal, int connect
 /*
  * A refused capture, one case at a time: refused by a line, by the read
  * (the file does not open, a read error) or by the cap, x mgmtd connected
- * or not x the begin taken, refused, answered otherwise, not written or
- * lost, x the two halves. Only a begin that was taken is followed by the
- * close; the request is never submitted, and its exit is 1, or the
- * read's status with another half, which then gets no line.
+ * or not x the begin taken, refused with or without an answer, answered
+ * otherwise, not written or lost, x the two halves. The request is
+ * closed, never submitted, and its exit is 1, or the read's status with
+ * another half, which then gets no line.
  */
 static bool check_refused_capture(void)
 {
@@ -1120,6 +1155,7 @@ static bool check_refused_capture(void)
 	static const struct vtysh_load_ev begins[] = {
 		{ .kind = VTYSH_LOAD_EV_TAKEN },
 		{ .kind = VTYSH_LOAD_EV_ANSWER, .result = VTYSH_LOAD_REFUSED },
+		{ .kind = VTYSH_LOAD_EV_REFUSED },
 		{ .kind = VTYSH_LOAD_EV_ANSWER, .result = VTYSH_LOAD_COMMITTED },
 		{ .kind = VTYSH_LOAD_EV_UNSENT },
 		{ .kind = VTYSH_LOAD_EV_GONE },
@@ -1143,7 +1179,42 @@ static bool check_refused_capture(void)
 	if (hits)
 		printf("  broken %lu times, first: %s\n", hits, first);
 	return report("run",
-		      "a refused capture is begun and closed when its begin is taken, never submitted, its exit 1 or the read's",
+		      "a refused capture is begun and closed, never submitted, its exit 1 or the read's",
+		      hits);
+}
+
+/* The event of a frame, written from the contract */
+static enum vtysh_load_ev_kind predict_frame_event(enum vtysh_send_result sent, bool answer)
+{
+	switch (sent) {
+	case VTYSH_SENT_NOTHING:
+	case VTYSH_SENT_PART:
+		return VTYSH_LOAD_EV_UNSENT;
+	case VTYSH_SENT_ANSWER_LOST:
+	case VTYSH_SENT_RESULT_COUNT:
+		return answer ? VTYSH_LOAD_EV_ANSWER : VTYSH_LOAD_EV_GONE;
+	case VTYSH_SENT_TAKEN:
+		return answer ? VTYSH_LOAD_EV_ANSWER : VTYSH_LOAD_EV_TAKEN;
+	case VTYSH_SENT_WARNING:
+	case VTYSH_SENT_REFUSED:
+	case VTYSH_SENT_OTHER_INSTANCE:
+		break;
+	}
+	return answer ? VTYSH_LOAD_EV_ANSWER : VTYSH_LOAD_EV_REFUSED;
+}
+
+/* Every result of a frame's write and status, with and without an answer line */
+static bool check_frame_event(void)
+{
+	unsigned long hits = 0;
+
+	for (int sent = 0; sent <= VTYSH_SENT_RESULT_COUNT; sent++)
+		for (int answer = 0; answer < 2; answer++)
+			if (vtysh_load_frame_event(sent, answer) !=
+			    predict_frame_event(sent, answer))
+				hits++;
+	return report("frame",
+		      "a frame not written whole is unsent, a status other than success without an answer line refuses it, only a whole write whose answer broke off is gone",
 		      hits);
 }
 
@@ -1198,6 +1269,142 @@ static bool walk_run(void)
 	return ok;
 }
 
+/* An input that holds a NUL byte anywhere is not loaded */
+static bool check_input_whole(void)
+{
+	static const struct {
+		const char *data;
+		size_t len;
+		bool whole;
+	} cases[] = {
+		{ "", 0, true },
+		{ "interface lo\n description x\nexit\n", 33, true },
+		{ "yang-config json\n{}\n", 20, true },
+		{ "yang-config json\0GARBAGE\n", 25, false },
+		{ "\0interface lo\n", 14, false },
+		{ "interface lo\n\0", 14, false },
+		{ "yang-config json\n{\0}\n", 21, false },
+		{ "\0", 1, false },
+	};
+	unsigned long hits = 0;
+
+	for (size_t i = 0; i < array_size(cases); i++)
+		if (vtysh_load_input_whole(cases[i].data, cases[i].len) != cases[i].whole) {
+			if (!hits)
+				printf("  first: case %zu\n", i);
+			hits++;
+		}
+	return report("input", "one that holds a NUL byte is not loaded, any other is", hits);
+}
+
+/* ------------------------------------------------------------------ */
+/* The commands before the file's lines                                */
+/* ------------------------------------------------------------------ */
+
+static const int pre_statuses[] = { CMD_SUCCESS, CMD_WARNING, CMD_WARNING_CONFIG_FAILED };
+
+enum pcheck {
+	P_ORDER,
+	P_STOP,
+	P_CONFIGURE,
+	P_ENDS,
+	P_COUNT,
+};
+
+static const char *const pcheck_names[P_COUNT] = {
+	"without a stop: enable, the await marker, configure, the start marker, the lines, a dry run without the markers",
+	"after a stop at any command, enable included, nothing more is written: no marker, no configure, no line",
+	"a configure not taken begins nothing",
+	"the lines and a load not begun are ends, every run gets to one",
+};
+
+static unsigned long phits[P_COUNT];
+
+/* The contract, written here: the command after pre */
+static enum vtysh_load_pre predict_pre(enum vtysh_load_pre pre, bool dry_run, bool stopped,
+				       int status, enum pcheck *rule)
+{
+	*rule = P_ENDS;
+	if (pre == VTYSH_LOAD_PRE_LINES || pre == VTYSH_LOAD_PRE_NOT_BEGUN)
+		return pre;
+	*rule = P_STOP;
+	if (stopped)
+		return VTYSH_LOAD_PRE_NOT_BEGUN;
+	*rule = P_ORDER;
+	switch (pre) {
+	case VTYSH_LOAD_PRE_ENABLE:
+		return dry_run ? VTYSH_LOAD_PRE_CONFIGURE : VTYSH_LOAD_PRE_AWAIT;
+	case VTYSH_LOAD_PRE_AWAIT:
+		return VTYSH_LOAD_PRE_CONFIGURE;
+	case VTYSH_LOAD_PRE_CONFIGURE:
+		if (status != CMD_SUCCESS) {
+			*rule = P_CONFIGURE;
+			return VTYSH_LOAD_PRE_NOT_BEGUN;
+		}
+		return dry_run ? VTYSH_LOAD_PRE_LINES : VTYSH_LOAD_PRE_START;
+	case VTYSH_LOAD_PRE_START:
+		return VTYSH_LOAD_PRE_LINES;
+	case VTYSH_LOAD_PRE_LINES:
+	case VTYSH_LOAD_PRE_NOT_BEGUN:
+	case VTYSH_LOAD_PRE_COUNT:
+		break;
+	}
+	return VTYSH_LOAD_PRE_COUNT;
+}
+
+/*
+ * Every run from enable: at each command the load stops or not (once
+ * stopped it stays so) and the command answers with each status. Nothing
+ * is written after the command at which it stopped.
+ */
+static void walk_pre_from(enum vtysh_load_pre pre, bool dry_run, bool stopped, int depth)
+{
+	if (pre == VTYSH_LOAD_PRE_LINES || pre == VTYSH_LOAD_PRE_NOT_BEGUN)
+		return;
+	if (depth > VTYSH_LOAD_PRE_LINES) {
+		phits[P_ENDS]++;
+		return;
+	}
+	for (int stop = stopped; stop < 2; stop++)
+		for (size_t s = 0; s < array_size(pre_statuses); s++) {
+			enum vtysh_load_pre next = vtysh_load_pre_next(pre, dry_run, stop,
+								       pre_statuses[s]);
+
+			if (stop && next != VTYSH_LOAD_PRE_NOT_BEGUN)
+				phits[P_STOP]++;
+			if (dry_run &&
+			    (next == VTYSH_LOAD_PRE_AWAIT || next == VTYSH_LOAD_PRE_START))
+				phits[P_ORDER]++;
+			walk_pre_from(next, dry_run, stop, depth + 1);
+		}
+}
+
+static bool check_pre(void)
+{
+	unsigned long cases = 0;
+	bool ok = true;
+
+	for (int pre = 0; pre < VTYSH_LOAD_PRE_COUNT; pre++)
+		for (int dry = 0; dry < 2; dry++)
+			for (int stop = 0; stop < 2; stop++)
+				for (size_t s = 0; s < array_size(pre_statuses); s++) {
+					enum pcheck rule;
+					enum vtysh_load_pre want =
+						predict_pre(pre, dry, stop, pre_statuses[s], &rule);
+
+					cases++;
+					if (vtysh_load_pre_next(pre, dry, stop, pre_statuses[s]) !=
+					    want)
+						phits[rule]++;
+				}
+	for (int dry = 0; dry < 2; dry++)
+		walk_pre_from(VTYSH_LOAD_PRE_ENABLE, dry, false, 0);
+	printf("preliminary commands: %lu cases\n", cases);
+	for (int c = 0; c < P_COUNT; c++)
+		ok &= report("preliminary", pcheck_names[c], phits[c]);
+	return ok;
+}
+
 int main(void)
 {
 	bool ok = true;
@@ -1207,9 +1414,12 @@ int main(void)
 	ok &= check_result();
 	ok &= walk_run();
 	ok &= check_refused_capture();
+	ok &= check_frame_event();
 	ok &= walk_capture();
 	ok &= check_vrf_then_vni();
 	ok &= check_order();
 	ok &= walk_read();
+	ok &= check_input_whole();
+	ok &= check_pre();
 	return ok ? 0 : 1;
 }

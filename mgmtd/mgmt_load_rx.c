@@ -604,22 +604,18 @@ static struct mgmt_load_req *req_new(struct vty *vty, enum mgmt_load_mode mode, 
 	return req;
 }
 
-/* A frame: the codec takes it, the run steps. The answer is its output. */
-static int load_frame(struct vty *vty, enum mgmt_load_run_event taken, int argc,
-		      struct cmd_token *argv[])
+/*
+ * A frame of the request, its bytes as they arrived: the codec takes it,
+ * the run steps. The answer is its output, the frame's status the
+ * answer's (answer_code()).
+ */
+static int load_frame(struct mgmt_load_req *req, enum mgmt_load_run_event taken, const char *line)
 {
-	struct mgmt_load_req *req = vty->mgmt_load_req;
+	struct vty *vty = req->vty;
 	enum config_load_rx_event rx;
 	int code = CMD_SUCCESS;
-	char *rest = argv_concat(argv, argc, 1);
-	char *line = asprintfrr(MTYPE_TMP, "%s %s", argv[0]->arg, rest);
 
-	XFREE(MTYPE_TMP, rest);
-	if (!req)
-		/* the mode is the begin's: the run reads it at staging */
-		req = req_new(vty, MGMT_LOAD_REPLACE, false);
 	rx = config_load_rx_frame(&req->rx, line);
-	XFREE(MTYPE_TMP, line);
 	/* the session's workflow admits the request at its begin word */
 	if (rx == CONFIG_LOAD_RX_TAKEN && taken == MGMT_LOAD_EV_BEGIN) {
 		const char *why = vty_mgmt_workflow_refusal(vty, MGMT_WORKFLOW_REQUEST);
@@ -650,76 +646,67 @@ static int load_frame(struct vty *vty, enum mgmt_load_run_event taken, int argc,
 	return code;
 }
 
-DEFUN_HIDDEN(load_begin, load_begin_cmd, CONFIG_LOAD_WORD_BEGIN " LINE...",
-	     "Begin a configuration load request\n"
-	     "The mode and whether its direct lines run\n")
+/* A chunk or a submit without a request: refused, no request is made */
+static int load_frame_refused(struct vty *vty)
 {
-	return load_frame(vty, MGMT_LOAD_EV_BEGIN, argc, argv);
-}
+	struct config_load_answer a = {
+		.kind = CONFIG_LOAD_ANSWER_REFUSED,
+		.reason = CONFIG_LOAD_REASON_REQUEST,
+	};
+	char line[CONFIG_LOAD_ANSWER_MAX];
 
-DEFUN_HIDDEN(load_chunk, load_chunk_cmd, CONFIG_LOAD_WORD_CHUNK " LINE...",
-	     "A chunk of a configuration load request\n"
-	     "Its number and its data\n")
-{
-	return load_frame(vty, MGMT_LOAD_EV_CHUNK, argc, argv);
-}
-
-DEFUN_HIDDEN(load_submit, load_submit_cmd, CONFIG_LOAD_WORD_SUBMIT " LINE...",
-	     "Submit a configuration load request\n"
-	     "Its length and digest\n")
-{
-	return load_frame(vty, MGMT_LOAD_EV_SUBMIT, argc, argv);
+	if (!config_load_answer_encode(&a, line))
+		strlcpy(line, CONFIG_LOAD_WORD_ANSWER " refused reason=request", sizeof(line));
+	vty_out(vty, "%% No load request is begun on this connection: the frame is refused\n");
+	vty_out(vty, "%s\n", line);
+	return answer_code(&a);
 }
 
 /*
- * A frame the CLI would not hand over as sent (mgmt_load_frame_line()):
- * the request, or a new one, ends refused as malformed, answered here.
+ * Every line of mgmtd's vty, as it arrived, before the CLI. The receiver
+ * is the only reader of a frame (mgmt_load_line_decide()). true: the line
+ * is taken here, *ret its status (CMD_SUSPEND: the answer comes later).
+ * false: the CLI runs it.
  */
-static void load_frame_refused(struct vty *vty)
+static bool load_line(struct vty *vty, const char *line, int *ret)
 {
 	struct mgmt_load_req *req = vty->mgmt_load_req;
-	int code = CMD_SUCCESS;
+	enum mgmt_load_vty_req state = !req		? MGMT_LOAD_VTY_NONE
+				       : req->suspended ? MGMT_LOAD_VTY_WAITING
+							: MGMT_LOAD_VTY_OPEN;
+	enum mgmt_load_line_class cls = mgmt_load_line_class(line);
+	enum mgmt_load_run_event taken = cls == MGMT_LOAD_LINE_BEGIN   ? MGMT_LOAD_EV_BEGIN
+					 : cls == MGMT_LOAD_LINE_CHUNK ? MGMT_LOAD_EV_CHUNK
+								       : MGMT_LOAD_EV_SUBMIT;
 
-	if (!req)
-		req = req_new(vty, MGMT_LOAD_REPLACE, false);
-	req_why(req, "a frame of a load request is sent whole, without a pipe action");
-	req_push(req, MGMT_LOAD_EV_MALFORMED);
-	req->frame_code = &code;
-	req_drive(req);
-	assert(vty->mgmt_load_req != req);
-}
-
-/*
- * Every line of mgmtd's vty. A frame that is not whole refuses its
- * request and does not run. With a request: a frame goes to its word,
- * another command drops a request that is not submitted and runs. While
- * the sender waits for the answer nothing runs.
- */
-static bool load_line(struct vty *vty, const char *line)
-{
-	struct mgmt_load_req *req = vty->mgmt_load_req;
-	bool frame, whole;
-
-	if (req && req->suspended) {
+	switch (mgmt_load_line_decide(vty->node == ENABLE_NODE, state, cls)) {
+	case MGMT_LOAD_TO_CLI:
+		return false;
+	case MGMT_LOAD_TO_DROP_CLI:
+		config_load_rx_other(&req->rx);
+		req_push(req, MGMT_LOAD_EV_OTHER);
+		req_drive(req);
+		return false;
+	case MGMT_LOAD_TO_HOLD:
 		vty_out(vty,
 			"%% A configuration load waits for its answer: this command did not run\n");
-		return false;
-	}
-	frame = mgmt_load_frame_line(line, &whole);
-	if (frame && !whole) {
-		load_frame_refused(vty);
-		return false;
-	}
-	if (!req)
+		*ret = CMD_WARNING;
 		return true;
-	while (isspace((unsigned char)*line))
-		line++;
-	if (!*line || frame)
+	case MGMT_LOAD_TO_REFUSE:
+		*ret = load_frame_refused(vty);
 		return true;
-	config_load_rx_other(&req->rx);
-	req_push(req, MGMT_LOAD_EV_OTHER);
-	req_drive(req);
-	return true;
+	case MGMT_LOAD_TO_NEW_REQUEST:
+		/* the mode is the begin's: the run reads it at staging */
+		req = req_new(vty, MGMT_LOAD_REPLACE, false);
+		*ret = load_frame(req, taken, line);
+		return true;
+	case MGMT_LOAD_TO_REQUEST:
+		*ret = load_frame(req, taken, line);
+		return true;
+	case MGMT_LOAD_TO_COUNT:
+		break;
+	}
+	return false;
 }
 
 void mgmt_load_rx_vty_gone(struct vty *vty)
@@ -747,8 +734,5 @@ void mgmt_load_rx_terminate(void)
 
 void mgmt_load_rx_init(void)
 {
-	install_element(ENABLE_NODE, &load_begin_cmd);
-	install_element(ENABLE_NODE, &load_chunk_cmd);
-	install_element(ENABLE_NODE, &load_submit_cmd);
 	vty_load_line_mgmt_cb = load_line;
 }

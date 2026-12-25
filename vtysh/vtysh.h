@@ -124,9 +124,14 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, struct vtysh_load_capture 
 /*
  * A load of a file: its recipients are the connections open at
  * vtysh_load_begin(). A recipient lost stops it (vtysh_load_stopped():
- * nothing more of it is sent). vtysh_load_finish() leaves no daemon
- * holding state of a load that did not end with its end marker and end.
+ * nothing more of it is sent). vtysh_load_finish() forgets them. A load
+ * is one vtysh process (-b, -f): its end closes what a load left armed.
  */
+/* Whether the parse that captures mgmtd's share runs vtysh's own handler of el */
+extern bool vtysh_local_capture_runs(const struct cmd_element *el);
+/* Every command of vtysh's own at a configuration node is classified for it */
+extern void vtysh_local_check(void);
+
 extern void vtysh_load_begin(void);
 extern void vtysh_load_finish(void);
 extern bool vtysh_load_stopped(void);
@@ -176,13 +181,14 @@ void vtysh_config_dump_yang_section(void);
 void vtysh_config_discard(void);
 /*
  * Hold mgmtd's connection for a load request in the node that takes its
- * words (false: there is none, or it was lost), or let it go.
+ * words (false: there is none, or it was lost); vtysh_load_close() lets
+ * it go.
  */
-bool vtysh_load_hold(bool hold);
+bool vtysh_load_hold(void);
 /* A frame of a load request on mgmtd's held connection; answer: CONFIG_LOAD_ANSWER_MAX bytes */
 enum vtysh_load_ev_kind vtysh_load_frame(const char *frame, char *answer);
-/* Close mgmtd's held connection: a request not submitted ends there */
-void vtysh_load_drop(void);
+/* Close mgmtd's held connection: mgmtd holds nothing of the request then */
+void vtysh_load_close(void);
 
 void vtysh_config_init(void);
 

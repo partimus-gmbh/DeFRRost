@@ -13,7 +13,10 @@ sender reads the answer. Then mgmtd restarts alone under zebra, which
 holds configuration: a refused load completes the startup configuration
 but does not make running whole, nor does a merge; a replace that changes
 nothing does. After another restart a replace committed with problems (a
-direct line fails) does too. The helpers are those of
+direct line fails) does too. After a last restart, while a load has begun and not
+submitted, frame words outside the enable node and a chunk without a
+request on another connection end no request: the startup configuration
+stays incomplete until that load ends. The helpers are those of
 test_mgmt_load_request.py.
 """
 
@@ -37,12 +40,15 @@ from test_mgmt_load_request import (  # pylint: disable=unused-import
     CLIENT,
     client_cmd,
     descriptions,
+    ended,
     frames,
     hold,
     load,
     payload,
     release,
+    refused_without_request,
     replace_text,
+    send,
     skip_on_failure,
     submit_answer,
     zebra_holds,
@@ -221,6 +227,43 @@ def test_with_problems_replace_makes_whole(tgen):
     gate_ok(r1, LOADED, "whole")
     wait_zebra(r1, "sent")
     assert descriptions(r1) == {"r1-eth0": "problems"}
+
+
+def test_frames_beside_a_begun_load_end_nothing(tgen):
+    """mgmtd restarts under zebra and a load begins and sends its first
+    chunk, not its submit. A bare chunk word and a whole load from a
+    connection in the view node, and a chunk from another connection in
+    the enable node that has no request, end no request: the startup
+    configuration stays incomplete and zebra held. It completes when the
+    begun load ends."""
+    r1 = tgen.gears["r1"]
+    restart_mgmtd(r1)
+    wait_zebra(r1, "held")
+    gate_ok(r1, WAITING, "not whole")
+    begun = r1.net.popen(
+        client_cmd(r1, frames(payload(replace_text("begun")))[:2], "wait"),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        out = json.loads(begun.stdout.readline())
+        assert [code for _, code, _ in out] == [0, 0], out
+        before = len(ended(r1))
+        view = frames(payload(replace_text("view")))
+        replies = send(r1, ["XFRR_load_chunk"] + view, cli_node="view")
+        for frame, code, text in replies:
+            assert code != 0 and "load-answer" not in text, replies
+        refused_without_request(send(r1, ["XFRR_load_chunk 1 QUFB"])[0])
+        assert len(ended(r1)) == before
+        gate_ok(r1, WAITING, "not whole")
+        assert zebra_initial(r1) == "held", adapters_text(r1)
+    finally:
+        begun.stdin.close()
+        begun.wait(timeout=30)
+    wait(lambda: None if len(ended(r1)) > before else "no end", "the load did not end")
+    gate_ok(r1, LOADED, "not whole")
 
 
 if __name__ == "__main__":

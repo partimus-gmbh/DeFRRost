@@ -10,8 +10,9 @@ session holds an engine:
 - a file of text only, loaded while an exclusive MD-CLI session holds the
   model-driven candidate, waits for that session and names it, and loads
   once the session leaves;
-- `copy FILE running-config` from the vtysh whose own MD-CLI session is in
-  the exclusive mode is refused: the load would wait for that session;
+- the vtysh whose own MD-CLI session is in the exclusive mode loads no
+  file from its legacy CLI, a load would wait for that session: a load is
+  one vtysh process of its own, `copy FILE running-config` is no command;
 - a file of a YANG section only, and one whose text part has no
   configuration line, load their section.
 """
@@ -137,10 +138,10 @@ def test_text_file_waits_for_exclusive_md_session(tgen):
         reset(r1, [sid])
 
 
-def test_copy_refused_from_own_exclusive_session(tgen):
+def test_no_load_from_own_exclusive_session(tgen):
     """A vtysh in the exclusive mode of the MD-CLI switches to the legacy
-    CLI and copies a file of text to running: refused, the load would wait
-    for this vtysh's own session. The SID stays out."""
+    CLI and asks to copy a file of text to running: no such command, a
+    load in this vtysh would wait for its own session. The SID stays out."""
     r1 = tgen.gears["r1"]
     sid = "fcbb:bbbb:1:fe43::/64"
     write_daemon_file(r1, FILE, sid_text(sid))
@@ -161,6 +162,7 @@ def test_copy_refused_from_own_exclusive_session(tgen):
             "copy from the vtysh of an exclusive MD-CLI session loaded:\n" + res[3]
         )
         assert rejections(res[3]), "the copy was not refused:\n" + res[3]
+        assert "Unknown command" in res[3], res[3]
     finally:
         r1.cmd("rm -f " + FILE)
         reset(r1, [sid])

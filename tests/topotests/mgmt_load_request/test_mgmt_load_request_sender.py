@@ -169,6 +169,47 @@ def test_busy_retried_to_its_bound(tgen):
     assert descriptions(r1).get("lo") == "third", descriptions(r1)
 
 
+def test_busy_past_the_bound_ends_before_the_lines(tgen):
+    """A load busy past its bound ends at mgmtd before the other daemons
+    get their lines: vtysh closes its connection, mgmtd ends the request
+    it kept for another submit and logs it. vtysh runs under gdb and stops
+    where the other daemons' lines of the file begin (not those of its own
+    vtysh.conf, read first: 't' at 1 is /tmp); the busy answer is what it
+    reports, status 1."""
+    r1 = tgen.gears["r1"]
+    # the first load is held: the only request that can end meanwhile
+    gone = "Configuration load of session-id [0-9]* txn-id [0-9]* ended: "
+    log = os.path.join(r1.gearlogdir, "mgmtd.log")
+    hold(r1)
+    first = popen_vtysh(r1, ["-f", write_file(r1, "b4.conf", lo_text("first"))])
+    try:
+        wait(lambda: zebra_holds(r1), "the first load's commit did not reach zebra")
+        before = len(re.findall(gone, mgmtd_log(r1)))
+        path = write_file(r1, "b5.conf", lo_text("second"))
+        out = r1.cmd(
+            "gdb -q -batch -ex 'handle SIGPIPE nostop noprint pass'"
+            " -ex 'break vtysh_apply_lines if config_file_path[1] == 116' -ex run"
+            " -ex 'shell for i in $(seq 50); do"
+            ' [ $(grep -c "%s" %s) -gt %d ] && break; sleep 0.2; done;'
+            ' echo "ended at the lines: $(grep -c "%s" %s)"\''
+            " -ex continue -ex 'print $_exitcode' --args vtysh --no-fork -f %s 2>&1"
+            % (gone, log, before, gone, log, path)
+        )
+        logger.info("vtysh under gdb:\n%s", out)
+    finally:
+        release(r1)
+    rc, first_out = ended(first, "first load")
+    assert rc == 0 and answers(first_out) == ["load-answer committed"], first_out
+    got = answers(out)
+    assert len(got) == 1 and got[0].startswith("load-answer busy holder=load:"), out
+    assert re.search(r"^\$1 = 1$", out, re.M), out
+    at_lines = re.search(r"^ended at the lines: (\d+)$", out, re.M)
+    assert at_lines, "vtysh never got to the other daemons' lines:\n" + out
+    assert int(at_lines.group(1)) == before + 1, (
+        "mgmtd still held the busy request when the lines began:\n" + out
+    )
+
+
 def test_sender_killed_after_submit(tgen):
     """vtysh killed while its submitted load commits: the load commits,
     its answer is in mgmtd's log."""

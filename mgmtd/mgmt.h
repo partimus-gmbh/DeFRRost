@@ -92,7 +92,6 @@ extern void mgmt_reset(void);
 extern time_t mgmt_clock(void);
 
 extern int mgmt_config_write(struct vty *vty);
-extern struct vty *mgmt_vty_read_config(const char *config_file, char *config_default_dir);
 extern void mgmt_master_init(struct event_loop *master, const int buffer_size);
 
 extern void mgmt_init(void);

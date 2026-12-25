@@ -52,6 +52,10 @@ CHECKS = [
     "a section of a form feed is refused",
     "a section with a NUL byte is refused",
     "a section of an open object is refused",
+    "a section with a trailing comma is refused before libyang",
+    "a section of strict JSON libyang refuses is refused",
+    "a section nested as deep as the bound passes the strict check",
+    "a section nested one deeper than the bound is refused before libyang",
 ]
 
 for check in CHECKS:

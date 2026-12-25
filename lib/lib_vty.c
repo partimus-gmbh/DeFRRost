@@ -331,8 +331,6 @@ DEFUN_NOSH(end_config, end_config_cmd, "XFRR_end_configuration",
 	ret = nb_cli_pending_commit_check(vty);
 
 	zlog_info("Configuration Read in Took: %pTVI", &readin_time);
-	zlog_debug("%s: VTY:%p, pending SET-CFG: %u", __func__, vty,
-		   (uint32_t)vty->mgmt_num_pending_setcfg);
 
 	vty->config_load = false;
 	if (callback.end_config)

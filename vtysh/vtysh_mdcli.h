@@ -55,8 +55,6 @@ extern bool vtysh_mdcli_dispatch(const char *line, int pager, int *ret);
 extern void vtysh_mdcli_session_start(void);
 
 extern bool vtysh_mdcli_active(void);
-/* Whether this vtysh's MD-CLI session is in the exclusive mode. */
-extern bool vtysh_mdcli_exclusive(void);
 extern char *vtysh_mdcli_prompt(void);
 extern char **vtysh_mdcli_completion(const char *text);
 extern int vtysh_mdcli_describe(const char *line, int len);
