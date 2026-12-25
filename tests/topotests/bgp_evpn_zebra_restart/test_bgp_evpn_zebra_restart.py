@@ -347,7 +347,6 @@ def restart(router, grace, bgpd_late=False, vni=None):
         for kind in kinds(vni):
             assert shape(live[kind]) == shape(dead[kind]), kind
     grace_marker(router)
-    # no space: zebra reads "-K 30" as -K without a time, which is 500 seconds
     router.net.daemons_options["zebra"] = "-K%d" % grace
     start(router, "zebra")
     if bgpd_late:

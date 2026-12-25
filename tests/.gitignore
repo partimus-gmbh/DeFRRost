@@ -170,6 +170,7 @@ frr_northbound*
 /lib/test_bfd_timer
 /lib/test_buffer
 /lib/test_checksum
+/lib/test_frr_getopt
 /lib/test_frrscript
 /lib/test_darr
 /lib/test_event_execute_threads
