@@ -159,6 +159,7 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, ip);
 
 	facts->has_l2 = true;
+	facts->service = zevpn->service;
 	if (!is_zero_mac(noted)) {
 		facts->refused = zebra_evpn_rcv_local_neigh_refusal(zevpn, n, ip, noted);
 		facts->refused_mac = *noted;
@@ -184,7 +185,7 @@ static struct zneigh_facts call_facts(void *arg, const struct zfdb_key *key,
 				      const struct ethaddr *noted)
 {
 	const struct interface *svi = if_lookup_by_index_per_ns(zebra_ns_get(), key->ifindex);
-	struct zneigh_facts facts = {};
+	struct zneigh_facts facts = { .stopping = zebra_router_in_shutdown() };
 	struct zebra_evpn *zevpn;
 
 	/* another device can have the index by now */

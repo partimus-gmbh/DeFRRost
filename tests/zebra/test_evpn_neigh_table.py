@@ -30,6 +30,9 @@ CASES = [
     "refused: it is tried again behind the pause",
     "refused: one that cannot be queued is tried again too",
     "svi: a late answer says nothing of the next one with its number",
+    "services: only the host that ended in this one loses its row",
+    "services: the orders of the events send for the row",
+    "services: a number that is always the same, or never, is found",
 ]
 
 for case in CASES:
