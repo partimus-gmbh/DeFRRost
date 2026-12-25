@@ -2725,6 +2725,22 @@ static void claim_l3_moves(void)
 	check_rows("L3 moves to a VLAN that another one has: it gets it, and its rows", "98 svi2");
 }
 
+/* The bridge ends under a single device, which stays: no next hop is on that without a bgpd either */
+static void l3_single_bridge_ends(void)
+{
+	red_is_up(true);
+	bgpd_close(bgpd, true);
+	gone(&svi);
+	check_rows("L3 single, the bridge ends: the SVI went first, the next hop with it", "99 -");
+	gone(&br);
+	check_rows("L3 single, the bridge ends: no row is left", "- -");
+	says(&br);
+	says(&svi);
+	says(&vx);
+	one_vlan(&vx, VLAN, L3VNI);
+	check_rows("L3 single, the bridge ends: another one comes, the rows are back", "99 svi,vx");
+}
+
 /* The two kinds on one VLAN have a time each */
 static void claim_both_kinds(void)
 {
@@ -3819,6 +3835,7 @@ int main(int argc, char **argv)
 	in_child("shown: the case ran to its end", claim_shown);
 	in_child("two L3, own: the case ran to its end", claim_l3_own);
 	in_child("two L3, single: the case ran to its end", claim_l3_single);
+	in_child("L3 single, the bridge ends: the case ran to its end", l3_single_bridge_ends);
 	in_child("L3 moves to a VLAN that another one has: the case ran to its end",
 		 claim_l3_moves);
 	in_child("both kinds: the case ran to its end", claim_both_kinds);
