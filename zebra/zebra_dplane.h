@@ -289,8 +289,7 @@ enum dplane_op_e {
 #define DPLANE_MAC_SELF_ONLY (1 << 1)
 
 /* Neigh update flags - dplane_neigh_info.update_flags */
-#define DPLANE_NEIGH_REMOTE       (1 << 0)
-#define DPLANE_NEIGH_WAS_STATIC   (1 << 1)
+#define DPLANE_NEIGH_REMOTE	  (1 << 0)
 #define DPLANE_NEIGH_SET_STATIC   (1 << 2)
 #define DPLANE_NEIGH_SET_INACTIVE (1 << 3)
 #define DPLANE_NEIGH_NO_EXTENSION (1 << 4)
@@ -1394,10 +1393,6 @@ enum zebra_dplane_result dplane_nh_fdb_del(uint32_t id);
 /*
  * Enqueue evpn neighbor updates for the dataplane.
  */
-enum zebra_dplane_result dplane_rem_neigh_add(const struct interface *ifp,
-					  const struct ipaddr *ip,
-					  const struct ethaddr *mac,
-					  uint32_t flags, bool was_static);
 enum zebra_dplane_result dplane_local_neigh_add(const struct interface *ifp,
 					  const struct ipaddr *ip,
 					  const struct ethaddr *mac,

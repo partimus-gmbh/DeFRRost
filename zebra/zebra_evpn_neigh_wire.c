@@ -158,6 +158,19 @@ static void facts_l3(struct zneigh_facts *facts, const struct interface *svi,
 	facts->next_hop_mac = nh->emac;
 }
 
+/* A single VXLAN device has the next hops of all its L3 instances as neighbors */
+static void facts_single(struct zneigh_facts *facts, const struct interface *vxlan,
+			 const struct ipaddr *ip)
+{
+	const struct ethaddr *mac = zebra_vxlan_svd_nh_mac(vxlan, ip);
+
+	facts->has_l3 = true;
+	if (!mac)
+		return;
+	facts->next_hop = true;
+	facts->next_hop_mac = *mac;
+}
+
 static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const struct ipaddr *ip,
 		     const struct ethaddr *noted)
 {
@@ -196,6 +209,10 @@ static struct zneigh_facts call_facts(void *arg, const struct zfdb_key *key,
 	/* another device can have the index by now */
 	if (!svi || zevpn_dev_live_incarnation(key->ifindex) != key->incarnation)
 		return facts;
+	if (IS_ZEBRA_IF_VXLAN(svi)) {
+		facts_single(&facts, svi, &key->ip);
+		return facts;
+	}
 	facts_l3(&facts, svi, &key->ip);
 	zevpn = zneigh_claim(&facts) == ZNEIGH_OWNER_L3 ? NULL : l2_on(svi);
 	if (zevpn)

@@ -401,22 +401,8 @@ static void pause_over(void)
 
 /* ---- the writes of single callers ---- */
 
-__typeof__(dplane_rem_neigh_add) __wrap_dplane_rem_neigh_add;
 __typeof__(dplane_local_neigh_add) __wrap_dplane_local_neigh_add;
 __typeof__(dplane_rem_neigh_delete) __wrap_dplane_rem_neigh_delete;
-
-enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
-						     const struct ipaddr *addr,
-						     const struct ethaddr *mac, uint32_t flags,
-						     bool was_static)
-{
-	kernel_put(ifp->ifindex, addr,
-		   (struct zneigh_row){ .whose = ZNEIGH_REMOTE,
-					.router = !!CHECK_FLAG(flags, DPLANE_NTF_ROUTER),
-					.state = NUD_NOARP,
-					.mac = *mac });
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
 
 enum zebra_dplane_result __wrap_dplane_local_neigh_add(const struct interface *ifp,
 						       const struct ipaddr *addr,

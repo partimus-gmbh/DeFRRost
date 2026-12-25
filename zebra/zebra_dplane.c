@@ -6784,29 +6784,6 @@ mac_update_common(enum dplane_op_e op, const struct interface *ifp, const struct
 }
 
 /*
- * Enqueue evpn neighbor add for the dataplane.
- */
-enum zebra_dplane_result dplane_rem_neigh_add(const struct interface *ifp,
-					  const struct ipaddr *ip,
-					  const struct ethaddr *mac,
-					  uint32_t flags, bool was_static)
-{
-	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
-	uint32_t update_flags = 0;
-
-	update_flags |= DPLANE_NEIGH_REMOTE;
-
-	if (was_static)
-		update_flags |= DPLANE_NEIGH_WAS_STATIC;
-
-	result = neigh_update_internal(
-		DPLANE_OP_NEIGH_INSTALL, ifp, (const void *)mac, AF_ETHERNET,
-		ip, 0, flags, DPLANE_NUD_NOARP, update_flags, 0);
-
-	return result;
-}
-
-/*
  * Enqueue local neighbor add for the dataplane.
  */
 enum zebra_dplane_result dplane_local_neigh_add(const struct interface *ifp,

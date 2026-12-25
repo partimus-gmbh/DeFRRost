@@ -1659,16 +1659,6 @@ def parse_frr_zebra_zebra_vxlan_remote_vtep_del(event):
     parse_event(event, field_parsers)
 
 
-def parse_frr_zebra_evpn_dplane_remote_nh_add(event):
-    field_parsers = {"nh_ip": print_ip_addr, "rmac": print_mac}
-    parse_event(event, field_parsers)
-
-
-def parse_frr_zebra_evpn_dplane_remote_nh_del(event):
-    field_parsers = {"nh_ip": print_ip_addr, "rmac": print_mac}
-    parse_event(event, field_parsers)
-
-
 def parse_frr_zebra_evpn_dplane_remote_rmac_add(event):
     field_parsers = {"rmac": print_mac, "vtep_ip": print_ip_addr}
     parse_event(event, field_parsers)
@@ -1947,8 +1937,6 @@ def main():
         "frr_zebra:zebra_vxlan_remote_macip_del": parse_frr_zebra_zebra_vxlan_remote_macip_del,
         "frr_zebra:zebra_vxlan_remote_vtep_add": parse_frr_zebra_zebra_vxlan_remote_vtep_add,
         "frr_zebra:zebra_vxlan_remote_vtep_del": parse_frr_zebra_zebra_vxlan_remote_vtep_del,
-        "frr_zebra:evpn_dplane_remote_nh_add": parse_frr_zebra_evpn_dplane_remote_nh_add,
-        "frr_zebra:evpn_dplane_remote_nh_del": parse_frr_zebra_evpn_dplane_remote_nh_del,
         "frr_zebra:evpn_dplane_remote_rmac_add": parse_frr_zebra_evpn_dplane_remote_rmac_add,
         "frr_zebra:evpn_dplane_remote_rmac_del": parse_frr_zebra_evpn_dplane_remote_rmac_del,
         "frr_zebra:l3vni_remote_rmac": parse_frr_zebra_l3vni_remote_rmac,

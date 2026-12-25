@@ -4837,7 +4837,7 @@ static void fdb_many_neigh(uint8_t mac)
 	struct ethaddr addr = fdb_key.mac;
 
 	addr.octet[5] = mac;
-	assert(dplane_rem_neigh_add(&tag_br, &tag_vtep, &addr, DPLANE_NTF_EXT_LEARNED, false) ==
+	assert(dplane_local_neigh_add(&tag_br, &tag_vtep, &addr, false, true, false) ==
 	       ZEBRA_DPLANE_REQUEST_QUEUED);
 }
 

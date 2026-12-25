@@ -30,14 +30,6 @@ extern enum zebra_dplane_result __wrap_dplane_rem_mac_net_del(const struct inter
 							      const struct interface *bridge_ifp,
 							      const struct ethaddr *mac, vni_t vni,
 							      const struct ipaddr *vtep_ip);
-extern enum zebra_dplane_result __real_dplane_rem_neigh_add(const struct interface *ifp,
-							    const struct ipaddr *ip,
-							    const struct ethaddr *mac,
-							    uint32_t flags, bool was_static);
-extern enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
-							    const struct ipaddr *ip,
-							    const struct ethaddr *mac,
-							    uint32_t flags, bool was_static);
 extern enum zebra_dplane_result __real_dplane_rem_neigh_delete(const struct interface *ifp,
 							       const struct ipaddr *ip);
 extern enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *ifp,

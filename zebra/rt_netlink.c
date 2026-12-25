@@ -5001,11 +5001,6 @@ static ssize_t netlink_neigh_update_ctx(const struct zebra_dplane_ctx *ctx,
 
 	if (update_flags & DPLANE_NEIGH_REMOTE) {
 		flags |= NTF_EXT_LEARNED;
-		/* if it was static-local previously we need to clear the
-		 * ext flags on replace with remote
-		 */
-		if (update_flags & DPLANE_NEIGH_WAS_STATIC)
-			ext = true;
 	} else if (!(update_flags & DPLANE_NEIGH_NO_EXTENSION)) {
 		ext = true;
 		/* local neigh */
