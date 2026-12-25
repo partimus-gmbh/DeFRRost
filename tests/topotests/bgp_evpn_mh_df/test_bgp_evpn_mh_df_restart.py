@@ -477,18 +477,19 @@ def test_a_neighbor_that_is_late(name, own):
     state_is(leaf, ENFORCED)
 
 
+@pytest.mark.parametrize("name", ES_LEAVES)
 @pytest.mark.parametrize("graceful", (False, True), ids=("plain", "graceful"))
-def test_bgpd_alone(graceful):
+def test_bgpd_alone(graceful, name):
     """Without graceful restart zebra loses the other node with bgpd, and what bgpd
-    said of the DF: leaf2 lets nothing of the overlay out until it is back, while
-    leaf1 forwards. With it leaf2 keeps both."""
+    said of the DF: the leaf lets nothing of the overlay out until it is back, and
+    the other one forwards. With it the leaf keeps both."""
     tgen = _whole()
-    leaf = tgen.gears["leaf2"]
+    leaf = tgen.gears[name]
     if graceful:
         _restarter(tgen, leaf)
     stream = Stream(tgen, ES_LEAVES)
     try:
-        kill_router_daemons(tgen, "leaf2", ["bgpd"], save_config=False)
+        kill_router_daemons(tgen, name, ["bgpd"], save_config=False)
         try:
             if not graceful:
                 filters_are(leaf, OF_LONE_CLOSED)
@@ -496,7 +497,7 @@ def test_bgpd_alone(graceful):
                 assert peers == []
         finally:
             # the cases behind this one need it
-            start_router_daemons(tgen, "leaf2", ["bgpd"])
+            start_router_daemons(tgen, name, ["bgpd"])
         settled(tgen)
         state_is(leaf, ENFORCED)
     finally:
@@ -505,14 +506,20 @@ def test_bgpd_alone(graceful):
             _no_restarter(tgen, leaf)
     lost, doubled = stream.lost_and_doubled()
     logger.info(
-        "bgpd of leaf2 starts again, %s: %.2f s lost, %.2f s doubled",
+        "bgpd of %s starts again, %s: %.2f s lost, %.2f s doubled",
+        name,
         "graceful" if graceful else "plain",
         lost,
         doubled,
     )
-    # leaf1 is the DF all the time, and no other one opens beside it
-    assert lost == 0
     assert doubled == 0
+    if graceful or name == "leaf2":
+        # leaf1 is the DF all the time
+        assert lost == 0
+    else:
+        # leaf2 is asked at once. When leaf1 is back leaf2 yields to its route,
+        # and leaf1 waits for those of others before it opens
+        assert lost < DF_DELAY + 2
 
 
 def _the_other_node(leaf):
