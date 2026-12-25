@@ -260,7 +260,8 @@ def test_b_index_reused_by_another_tenant():
     expect(partial(registered, "green", [X]), "green's registration of X only")
 
     def unresolved():
-        entry = bgp_entries("green").get(("nexthop", X), {})
+        # a single-hop neighbor's address has to be connected, its key says so
+        entry = bgp_entries("green").get(("nexthop", X + " connected"), {})
         return None if entry.get("valid") is False else entry
 
     expect(unresolved, "green's entry for X without a next hop")

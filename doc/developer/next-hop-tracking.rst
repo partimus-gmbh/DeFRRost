@@ -109,7 +109,9 @@ provides the following APIs:
 +----------------------------+--------------------------------------------------+
 | Function                   | Action                                           |
 +============================+==================================================+
-| bgp_find_or_add_nexthop()  | find or add a nexthop in BGP nexthop table       |
+| bgp_path_nht_sync()        | compare what a path asks with the entry it holds |
++----------------------------+--------------------------------------------------+
+| bgp_nht_peer_ask()         | ask for the address of a neighbor                |
 +----------------------------+--------------------------------------------------+
 | bgp_parse_nexthop_update() | parse a nexthop update message coming from zebra |
 +----------------------------+--------------------------------------------------+

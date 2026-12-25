@@ -1261,90 +1261,18 @@ bool vpn_leak_copy_forwards(struct bgp_path_info *copy)
  * Whether the copy bpi is valid: by what it forwards through
  * (vpn_leak_copy_forwards(), which every later answer about its next hop asks
  * too), then by its next hop, which is tracked from here on. Its source, the
- * instance of it and its attribute are in bpi.
+ * instance of it and its attribute are in bpi. moved: it is on another next-hop
+ * entry than before.
  */
-static bool leak_update_nexthop_valid(struct bgp *to_bgp, struct bgp_dest *bn,
-				      struct attr *new_attr, afi_t afi,
-				      safi_t safi,
-				      struct bgp_path_info *source_bpi,
-				      struct bgp_path_info *bpi,
-				      struct bgp *bgp_orig,
-				      const struct prefix *p, int debug)
+static bool leak_nexthop_valid(struct bgp_path_info *bpi, bool *moved, int debug)
 {
-	struct bgp_path_info *bpi_ultimate;
-	struct bgp *bgp_nexthop;
-	struct bgp_table *table;
-	bool nh_valid;
-	char buff[10] = {};
+	const struct bgp_path_nht_result nht = bgp_path_nht_sync(bpi);
 
-	bpi_ultimate = bgp_get_imported_bpi_ultimate(source_bpi);
-	table = bgp_dest_table(bpi_ultimate->net);
-
-	/*
-	 * the source this install decided, not the one
-	 * an existing bpi kept from its first install (leak_write() takes
-	 * it over)
-	 */
-	bgp_nexthop = bgp_orig;
-
-	if (!vpn_leak_copy_forwards(bpi))
-		return false;
-
-	/*
-	 * No nexthop tracking for redistributed routes, for routes leaked
-	 * between VRFs with accept-own community, or for a path descended from
-	 * an EVPN route that does not forward by a VPN label: its VPN copy and
-	 * a leak that keeps the EVPN forwarding are as valid as the EVPN
-	 * import made the route. A unicast copy whose label is an MPLS label
-	 * forwards by that label to its next hop and is checked as every VPN
-	 * path.
-	 */
-	if (bpi_ultimate->sub_type == BGP_ROUTE_REDISTRIBUTE ||
-	    (is_pi_family_evpn(bpi_ultimate) &&
-	     !(safi == SAFI_UNICAST && bgp_path_has_l3vpn_labels(bpi))) ||
-	    CHECK_FLAG(bpi_ultimate->flags, BGP_PATH_ACCEPT_OWN))
-		nh_valid = true;
-	else if (bpi_ultimate->type == ZEBRA_ROUTE_BGP &&
-		 bpi_ultimate->sub_type == BGP_ROUTE_STATIC && table &&
-		 (table->safi == SAFI_UNICAST ||
-		  table->safi == SAFI_LABELED_UNICAST)) {
-		/* the route is defined with the "network <prefix>" command */
-
-		if (CHECK_FLAG(bgp_nexthop->flags, BGP_FLAG_IMPORT_CHECK))
-			nh_valid = bgp_find_or_add_nexthop(to_bgp, bgp_nexthop, afi, SAFI_UNICAST,
-							   bpi_ultimate, NULL, 0, p, bpi_ultimate);
-		else
-			/* if "no bgp network import-check" is set,
-			 * then mark the nexthop as valid.
-			 */
-			nh_valid = true;
-	} else if (bpi_ultimate->type == ZEBRA_ROUTE_BGP &&
-		   bpi_ultimate->sub_type == BGP_ROUTE_AGGREGATE) {
-		nh_valid = true;
-	} else
-		/*
-		 * TBD do we need to do anything about the
-		 * 'connected' parameter?
-		 */
-		/* VPN paths: the new bpi may be altered like
-		 * with 'nexthop vpn export' command. Use the bpi_ultimate
-		 * to find the original nexthop
-		 */
-		nh_valid = bgp_find_or_add_nexthop(to_bgp, bgp_nexthop, afi, safi, bpi, NULL, 0, p,
-						   bpi_ultimate);
-
-	if (debug) {
-		if (bgp_attr_get_srv6_l3service(bpi->attr) || bgp_attr_get_srv6_vpn(bpi->attr))
-			snprintfrr(buff, sizeof(buff), " srv6");
-		else if (!bgp_attr_get_srv6_l3service(bpi->attr) &&
-			 BGP_PATH_INFO_NUM_LABELS(bpi) == 1 &&
-			 decode_label(&bpi->extra->labels->label[0]) != MPLS_LABEL_NONE)
-			snprintfrr(buff, sizeof(buff), " mpls");
-
-		zlog_debug("%s: %pFX nexthop%s is %svalid (in %s)", __func__, p, buff,
-			   (nh_valid ? "" : "not "), bgp_nexthop->name_pretty);
-	}
-	return nh_valid;
+	*moved = nht.moved;
+	if (debug)
+		zlog_debug("%s: %pBD nexthop is %svalid (in %s)", __func__, bpi->net,
+			   nht.valid ? "" : "not ", bpi->extra->vrfleak->bgp_orig->name_pretty);
+	return nht.valid;
 }
 
 /*
@@ -1397,7 +1325,7 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 	struct attr *new_attr;
 	struct bgp_labels bgp_labels = {};
 	struct bgp *bgp_nexthop;
-	bool labelssame;
+	bool labelssame, moved;
 	uint32_t derived = leak_derived_flags(source_bpi, nexthop_self_flag);
 	bool origsame;
 	struct prefix nh_orig;
@@ -1498,9 +1426,10 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 		if (labelssame && origsame && !CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED) &&
 		    (bpi->flags & LEAK_DERIVED_FLAGS) == derived && bpi->attr == new_attr &&
 		    bgp_path_info_extra_same(bpi, rmap_bpi ? rmap_bpi : source_bpi) &&
-		    leak_update_nexthop_valid(to_bgp, bn, new_attr, afi, safi, source_bpi, bpi,
-					      bgp_orig, p,
-					      debug) == !!CHECK_FLAG(bpi->flags, BGP_PATH_VALID)) {
+		    leak_nexthop_valid(bpi, &moved, debug) ==
+			    !!CHECK_FLAG(bpi->flags, BGP_PATH_VALID) &&
+		    /* the metric of another entry decides the selection anew */
+		    !moved) {
 			bgp_attr_unintern(&new_attr);
 			if (debug)
 				zlog_debug("%s: ->%s: (%s:%u:%u)%pBD: Found route, no change",
@@ -1544,9 +1473,7 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 		bpi->extra->vrfleak->nexthop_orig = nh_orig;
 		bpi->extra->vrfleak->evpn_forwarding = evpn_forwarding;
 
-		if (leak_update_nexthop_valid(to_bgp, bn, new_attr, afi, safi,
-					      source_bpi, bpi, bgp_orig, p,
-					      debug))
+		if (leak_nexthop_valid(bpi, &moved, debug))
 			bgp_path_info_set_flag(bn, bpi, BGP_PATH_VALID);
 		else
 			bgp_path_info_unset_flag(bn, bpi, BGP_PATH_VALID);
@@ -1618,8 +1545,7 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 	 */
 	bgp_path_info_extra_propagate(new, rmap_bpi ? rmap_bpi : source_bpi);
 
-	if (leak_update_nexthop_valid(to_bgp, bn, static_attr, afi, safi, source_bpi, new,
-				      bgp_orig, p, debug))
+	if (leak_nexthop_valid(new, &moved, debug))
 		bgp_path_info_set_flag(bn, new, BGP_PATH_VALID);
 	else
 		bgp_path_info_unset_flag(bn, new, BGP_PATH_VALID);
@@ -1986,9 +1912,7 @@ static mpls_label_t vpn_leak_from_vrf_get_per_nexthop_label(afi_t afi, struct bg
 							    enum bgp_vpn_label_wait *why)
 {
 	struct bgp_path_info *bpi_ultimate = bgp_get_imported_bpi_ultimate(pi);
-	struct bgp *bgp_nexthop = NULL;
 	bool nh_valid;
-	afi_t nh_afi;
 	bool is_bgp_static_route;
 
 	is_bgp_static_route = bpi_ultimate->sub_type == BGP_ROUTE_STATIC &&
@@ -2033,28 +1957,8 @@ static mpls_label_t vpn_leak_from_vrf_get_per_nexthop_label(afi_t afi, struct bg
 		return bgp_mplsvpn_get_vpn_label(&from_bgp->vpn_policy[afi]);
 	}
 
-	/*
-	 * Not valid and without a next hop that is tracked: it was refused as
-	 * the path's own prefix (bgp_find_or_add_nexthop()). The question below
-	 * does not name the prefix and would track it all the same.
-	 */
-	if (!pi->nexthop && !CHECK_FLAG(pi->flags, BGP_PATH_VALID)) {
-		bgp_mplsvpn_path_nh_label_unlink(pi);
-		*why = BGP_VPN_LABEL_WAIT_NEXTHOP;
-		return MPLS_INVALID_LABEL;
-	}
-
-	/* Check the next-hop reachability.
-	 * Get the bgp instance where the bgp_path_info originates.
-	 */
-	if (pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->bgp_orig)
-		bgp_nexthop = pi->extra->vrfleak->bgp_orig;
-	else
-		bgp_nexthop = from_bgp;
-
-	nh_afi = BGP_ATTR_NH_AFI(afi, pi->attr);
-	nh_valid = bgp_find_or_add_nexthop(from_bgp, bgp_nexthop, nh_afi, SAFI_UNICAST, pi, NULL, 0,
-					   NULL, NULL);
+	/* by the entry the path holds: whoever wrote the path asked for it */
+	nh_valid = bgp_path_nht_reachable(pi);
 
 	if (!nh_valid && is_bgp_static_route &&
 	    !CHECK_FLAG(from_bgp->flags, BGP_FLAG_IMPORT_CHECK)) {
@@ -3785,7 +3689,6 @@ static void vpn_leak_received_recheck(struct bgp *bgp_vpn, afi_t afi, bool all)
 				      vpn_leak_retain_unwanted(bgp_vpn, bpi->attr, afi, safi)))
 					continue;
 				vpn_leak_to_vrf_withdraw(bpi);
-				bgp_unlink_nexthop(bpi);
 				bgp_rib_remove(bn, bpi, bpi->peer, afi, safi);
 			}
 		}

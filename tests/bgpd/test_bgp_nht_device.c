@@ -309,6 +309,20 @@ static bool now_connected(void)
 	return CHECK_FLAG(path(ROUTE)->nexthop->flags, BGP_NEXTHOP_CONNECTED);
 }
 
+/* the neighbor asks by another rule, and its route is written again */
+static void both_ask(bool connected)
+{
+	struct peer *peer = neighbor(PEER);
+	int ttl = peer->ttl;
+
+	neighbor_asks(PEER, connected);
+	if (connected)
+		peer->ttl = BGP_DEFAULT_TTL;
+	bgp_path_nht_sync(path(ROUTE));
+	peer->ttl = ttl;
+	check("the neighbor and its route have one entry", peer->nht_entry == path(ROUTE)->nexthop);
+}
+
 /* the answer to what the neighbor's address asks now */
 static void peer_answer(ifindex_t one, ifindex_t two)
 {
@@ -521,7 +535,7 @@ static void happen(enum happens what, struct due *due)
 		due->answered = false;
 		due->lost = false;
 		due->asked = true;
-		neighbor_asks(PEER, !now_connected());
+		both_ask(!now_connected());
 		break;
 	case HAPPENS_MAX:
 		break;
@@ -561,7 +575,7 @@ static void every_order_case(void)
 
 		/* each order starts reachable through x, a not connected question */
 		if (now_connected())
-			neighbor_asks(PEER, false);
+			both_ask(false);
 		happen(SAID_NONE, &due);
 		happen(SAID_X, &due);
 		assert(as_due(&due));
@@ -585,7 +599,7 @@ static void every_order_case(void)
 	printf("  %u orders of %d events, %u not as due\n", orders, LENGTH, wrong);
 	check("every order", wrong == 0);
 	if (now_connected())
-		neighbor_asks(PEER, false);
+		both_ask(false);
 	end();
 }
 
@@ -705,6 +719,36 @@ static void late_neighbor_case(void)
 	end();
 }
 
+/*
+ * Whether the next hop must be connected tells the entries of an address
+ * apart. A neighbor and a route through its address have one entry only as
+ * long as both need the same, else each has its own question and answer.
+ */
+static void own_needs_case(void)
+{
+	struct reply reply = { .address = PEER, .flags = ZAPI_NHT_CONNECTED, .via = { ON_X } };
+	struct peer *peer = neighbor(PEER);
+
+	begin("a neighbor that needs a connected route, its route that does not");
+	/* an answer passes over the routes of a session that is down */
+	assert(peer_established(peer->connection));
+	check("one entry while neither needs it", peer->nht_entry == path(ROUTE)->nexthop);
+	peer_answer(0, 0);
+	neighbor_asks(PEER, true);
+	check("two entries", peer->nht_entry && peer->nht_entry != path(ROUTE)->nexthop);
+	check("the neighbor's must be connected, the route's not",
+	      peer->nht_entry->must_be_connected && !now_connected());
+	answer(&reply);
+	check("the answer for a connected route is the neighbor's alone",
+	      told_reachable && !valid(path(ROUTE)));
+	neighbor_asks(PEER, false);
+	check("one entry again", peer->nht_entry == path(ROUTE)->nexthop);
+	peer_answer(ON_X, 0);
+	check("one answer for both, the neighbor told", told_reachable);
+	check("and the route valid", valid(path(ROUTE)));
+	end();
+}
+
 int main(void)
 {
 	every_step_case();
@@ -729,7 +773,10 @@ int main(void)
 	gone_case();
 	network_case();
 	labelled_case();
+	own_needs_case();
+	/* its events end the session of the neighbor */
 	late_neighbor_case();
+	assert(!peer_established(neighbor(PEER)->connection));
 
 	neighbor(PEER)->connection->status = Idle;
 	model_process_shutdown();

@@ -1263,7 +1263,7 @@ static void matrix_cases(void)
 		{ MARK_IMPORTS, 0, "the stale mark, the imports not asked" },
 		{ SOURCE_VRF, 0, "the VRF of a source, its accept-own routes not asked" },
 		{ DEVICE, 0, "a device of the exports, nobody asked" },
-		{ ANSWER, 0, "an answer of a next hop, the device not asked" },
+		{ ANSWER, 0, "a next hop is asked or answers, the device not asked" },
 		{ CALLED_MAP, 0, "a called map reads nothing" },
 		{ PATHS_OWN_PEER, 0, "the validator of the path's own peer" },
 	};

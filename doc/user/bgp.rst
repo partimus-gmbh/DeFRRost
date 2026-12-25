@@ -3834,6 +3834,11 @@ Displaying Nexthop Information
    specified, also provides information about paths associated with the nexthop.
    With detail option provides information about gates of each nexthop.
 
+   In the JSON output, the key of a next hop that has to be connected has the
+   word ``connected`` behind the address, as in ``"10.0.1.2 connected"``: an
+   address can have one entry with this need and one without. Each entry says so
+   in ``mustBeConnected``, true or false. There is no ``isConnected``.
+
 .. clicmd:: show [ip] bgp [<view|vrf> VIEWVRFNAME] import-check-table [detail] [json]
 
    Display information about nexthops from table that is used to check network's

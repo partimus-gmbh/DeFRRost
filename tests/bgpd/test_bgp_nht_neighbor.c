@@ -499,11 +499,74 @@ static struct bgp_path_info *path(const char *prefix)
 	return pi;
 }
 
+static bool path_is(const char *prefix, bool valid)
+{
+	struct bgp_path_info *pi = path(prefix);
+
+	return pi && !!CHECK_FLAG(pi->flags, BGP_PATH_VALID) == valid;
+}
+
 /* ------------------------------------------------------------------ */
 /* two users of one address                                           */
 /* ------------------------------------------------------------------ */
 
 #define PREFIX "172.16.1.0/24"
+
+static void other_route_case(void)
+{
+	struct peer *peer, *single;
+
+	begin("a single-hop neighbor's route through a multihop neighbor");
+	fixture(MULTIHOP);
+	peer = neighbor(NEIGHBOR);
+	single = neighbor(EXTERNAL);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	starts(peer);
+	check("the neighbor dials", dials(peer) == 1);
+	session_up(peer);
+	session_up(single);
+	route(single, PREFIX, NEIGHBOR, 1);
+	check("the route needs a connected next hop", path_is(PREFIX, false));
+	check("the neighbor lost no next hop", told_of(peer, false) == 0);
+	end();
+}
+
+static void other_start_case(void)
+{
+	struct peer *peer, *single;
+
+	begin("a multihop neighbor starts beside a single-hop neighbor's route");
+	fixture(MULTIHOP);
+	peer = neighbor(NEIGHBOR);
+	single = neighbor(EXTERNAL);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	session_up(single);
+	route(single, PREFIX, NEIGHBOR, 1);
+	check("the route needs a connected next hop", path_is(PREFIX, false));
+	starts(peer);
+	check("the neighbor dials", dials(peer) == 1);
+	check("the route still needs a connected next hop", path_is(PREFIX, false));
+	end();
+}
+
+static void internal_route_case(void)
+{
+	struct peer *peer, *internal;
+
+	begin("an internal route through a single-hop neighbor");
+	fixture("");
+	peer = neighbor(NEIGHBOR);
+	internal = neighbor(INTERNAL);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	starts(peer);
+	check("the neighbor waits for a connected route", dials(peer) == 0);
+	session_up(internal);
+	route(internal, PREFIX, NEIGHBOR, 1);
+	check("the route takes any next hop that resolves", path_is(PREFIX, true));
+	events_run();
+	check("the neighbor still waits", dials(peer) == 0);
+	end();
+}
 
 static void copy_case(void)
 {
@@ -689,6 +752,39 @@ static void rules_on_session_case(void)
 	end();
 }
 
+/*
+ * The same next hop by another rule: the attempt under way goes on, and its
+ * failure waits for the connect timer. Only another address owes it a new one
+ * at once.
+ */
+static void rule_in_attempt_case(void)
+{
+	struct peer_connection *connection;
+	struct peer *peer;
+
+	begin("the instance's connected check ends in an attempt");
+	fixture("");
+	peer = neighbor(NEIGHBOR);
+	connection = peer->connection;
+	starts(peer);
+	check("the neighbor dials, and no other attempt is owed",
+	      dials(peer) == 1 && !connection->nht_ask_again);
+	/* the attempt is under way, by its state only */
+	event_cancel(&connection->t_connect);
+	connection->status = Connect;
+	configured(NO_CHECK, AS_65002);
+	events_run();
+	zebra_answers();
+	events_run();
+	check("it asks for any route", asked(NEIGHBOR, false) && !asked(NEIGHBOR, true));
+	check("the attempt goes on, no other one is made",
+	      dials(peer) == 1 && connection->status == Connect);
+	bgp_event_update(connection, TCP_connection_open_failed);
+	check("its failure is followed by no attempt at once",
+	      !event_is_scheduled(connection->t_nht_retry));
+	end();
+}
+
 #define MANY 100
 
 /* neighbors 192.0.3.1 on, from to MANY */
@@ -741,6 +837,34 @@ static void instance_many_case(void)
 	changed(NO_CHECK, AS_65002, many(1));
 	start_timers_off();
 	check("all ask for any route", many_asked(false) == MANY && many_asked(true) == 0);
+	end();
+}
+
+/*
+ * The routes of a neighbor that is deleted go behind it, and their peer is
+ * read until then. Its interface can go first: it is not in the list any more
+ * by which bgp_ifp_destroy() finds who points to one.
+ */
+static void deleted_neighbor_case(void)
+{
+	struct interface *ifp;
+	struct peer *peer;
+
+	begin("a deleted neighbor points to no interface");
+	fixture("");
+	peer = peer_lock(neighbor(NEIGHBOR));
+	ifp = if_get_by_name("eth8", RED_ID, "RED");
+	if_set_index(ifp, 88);
+	peer->ifp = ifp;
+	peer->nexthop.ifp = ifp;
+	peer->nexthop.link_ifp = ifp;
+	committed("", "");
+	check("the interface of its configuration", !peer->ifp);
+	check("that of its session", !peer->nexthop.ifp);
+	check("that of its link", !peer->nexthop.link_ifp);
+	peer_unlock(peer);
+	if_set_index(ifp, IFINDEX_INTERNAL);
+	if_delete(&ifp);
 	end();
 }
 
@@ -1468,13 +1592,18 @@ int main(void)
 	bgp_zclient->sock = sv[0];
 	vrf_get(RED_ID, "RED");
 
+	other_route_case();
+	other_start_case();
+	internal_route_case();
 	copy_case();
 	unchecked_case();
 	instance_check_case();
 	rules_case();
 	rules_on_session_case();
+	rule_in_attempt_case();
 	instance_many_case();
 	instance_delete_case();
+	deleted_neighbor_case();
 	loss_beside_change_case();
 	learned_case(65001, false, "a neighbor with automatic AS that is internal");
 	learned_case(65009, true, "a neighbor with automatic AS that is external");

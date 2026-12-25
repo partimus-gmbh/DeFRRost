@@ -17,6 +17,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_mpath.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_path.h"
@@ -140,6 +141,9 @@ struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest, struct bgp_path_info 
 	if (!bgp_dest_get_bgp_path_info(dest))
 		bgp_path_dest_selection_taken(dest);
 	bgp_damp_path_reaped(pi);
+	/* a copy that still keeps pi holds the entry itself */
+	assert(!pi->nexthop || pi->nexthop->in_hand != pi);
+	bgp_unlink_nexthop(pi);
 	bgp_path_info_unlock(pi);
 	return bgp_dest_unlock_node(dest);
 }
@@ -163,6 +167,9 @@ struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest, struct bgp_p
 		pi->peer->stat_pfx_loc_rib--;
 	hook_call(bgp_snmp_update_stats, dest, pi, false);
 	bgp_damp_path_reaped(pi);
+	/* a copy that still keeps pi holds the entry itself */
+	assert(!pi->nexthop || pi->nexthop->in_hand != pi);
+	bgp_unlink_nexthop(pi);
 	bgp_path_info_unlock(pi);
 
 	return bgp_dest_unlock_node(dest);

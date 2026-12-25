@@ -119,7 +119,7 @@ def test_bgp_vpn_5549():
         output = json.loads(tgen.gears["cpe1"].vtysh_cmd("show bgp nexthop json"))
         expected = {
             "ipv4": {
-                "192.168.1.2": {
+                "192.168.1.2 connected": {
                     "valid": True,
                     "complete": True,
                     "igpMetric": 0,

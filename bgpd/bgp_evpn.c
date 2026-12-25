@@ -4310,7 +4310,7 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 	if (gateway_ip) {
 		/* the note of a route without GW IP, see below */
 		bgp_path_info_note_unset(pi, BGP_PATH_ANNC_NH_SELF);
-		if (bgp_find_or_add_nexthop(bgp_vrf, bgp_vrf, afi, safi, pi, NULL, 0, NULL, NULL))
+		if (bgp_path_nht_sync(pi).valid)
 			bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
 		else {
 			if (BGP_DEBUG(nht, NHT)) {
@@ -4344,19 +4344,11 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 		 *
 		 * The VRF path is only imported while its parent EVPN path is
 		 * valid, and the parent tracks the VTEP in the underlay. So the
-		 * VRF path needs no nexthop tracking of its own and is valid,
-		 * as bgp_create_evpn_bgp_path_info() makes a new one. Only the
-		 * GW IP branch above links a VRF path to nexthop tracking, and
-		 * only it and that tracking clear BGP_PATH_VALID. A linked path
-		 * therefore had a GW IP before, so unlink it. Marking the path
-		 * valid repairs a GW IP that did not resolve, and changes
-		 * nothing on any other update.
+		 * VRF path needs no nexthop tracking of its own and is valid.
+		 * One that had a GW IP before leaves its next hop here.
 		 */
-		if (!new_pi) {
-			if (pi->nexthop)
-				bgp_unlink_nexthop(pi);
+		if (bgp_path_nht_sync(pi).valid)
 			bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
-		}
 		/*
 		 * The nexthop of this route is a VTEP and thus only meaningful
 		 * within EVPN. When the VRF re-advertises this route to a

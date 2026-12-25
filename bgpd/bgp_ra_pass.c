@@ -44,9 +44,9 @@ static void bgp_ra_peer_mark(const struct peer *peer)
 	const struct bgp *bgp = peer->bgp;
 	const struct bgp_nexthop_cache *bnc = peer->nht_entry;
 	/*
-	 * By name, never by peer->ifp: that is cleared through the instance of
-	 * the interface's VRF only, and can point to a freed one once the VRF
-	 * is gone.
+	 * By name, never by peer->ifp: that is set through the instance of the
+	 * interface's VRF, and can be of another VRF once the instance has left
+	 * it.
 	 */
 	struct interface *ifp = peer->conf_if && bgp->vrf_id != VRF_UNKNOWN
 					? if_lookup_by_name(peer->conf_if, bgp->vrf_id)

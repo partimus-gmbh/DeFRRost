@@ -666,7 +666,7 @@ def test_bgp_global_peer_ll_nexthop_nht_wrong_interface():
     """
     Bug: When a BGP peer is configured with a global IPv6 address
     (e.g. IXIA/traffic-generator) and advertises routes with a
-    link-local nexthop, bgp_find_or_add_nexthop() registers the
+    link-local nexthop, bgp_path_nht_sync() registers the
     NHT with ifindex=0 (no interface scope) because conf_if is NULL.
     Zebra resolves the LL nexthop against fe80::/64 on an arbitrary
     interface. If that interface goes down, the nexthop is falsely
