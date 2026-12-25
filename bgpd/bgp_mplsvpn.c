@@ -3785,7 +3785,6 @@ static void vpn_leak_received_recheck(struct bgp *bgp_vpn, afi_t afi, bool all)
 				      vpn_leak_retain_unwanted(bgp_vpn, bpi->attr, afi, safi)))
 					continue;
 				vpn_leak_to_vrf_withdraw(bpi);
-				bgp_unlink_nexthop(bpi);
 				bgp_rib_remove(bn, bpi, bpi->peer, afi, safi);
 			}
 		}

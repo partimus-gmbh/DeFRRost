@@ -40,6 +40,7 @@
 #include "sockunion.h"
 #include "vrf.h"
 #include "zclient.h"
+#include "workqueue.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
@@ -587,6 +588,21 @@ static void neighbor_and_network_case(void)
 	end();
 }
 
+/* what waits for its selection has it, and removed paths leave their tables */
+static void selections_run(void)
+{
+	struct event ev = { .master = bm->master, .yield = ULONG_MAX };
+	struct listnode *node;
+	struct bgp *bgp;
+
+	monotime(&ev.real);
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		ev.arg = bgp->process_queue;
+		while (bgp->process_queue && !work_queue_empty(bgp->process_queue))
+			work_queue_run(&ev);
+	}
+}
+
 static void network_goes_case(void)
 {
 	begin("a network goes beside a colored next hop");
@@ -600,6 +616,9 @@ static void network_goes_case(void)
 
 	nsent = 0;
 	networks_are("");
+	check("the network keeps its entry until it is out of its table",
+	      nsent == 0 && network_entry(HOP_HOST));
+	selections_run();
 	check("the network's entry is gone", !network_entry(HOP_HOST));
 	check("one unregister, of the network's question",
 	      nsent == 1 && unregisters(0, HOP_HOST, VIA_DEFAULT));

@@ -586,11 +586,11 @@ void bgp_path_info_free_with_caller(const char *name,
 	frrtrace(2, frr_bgp, bgp_path_info_free, path, name);
 	bgp_path_info_attr_release(path);
 
-	bgp_unlink_nexthop(path);
+	/* it let go when it left its table */
+	assert(!path->nexthop);
 	bgp_path_info_extra_free(&path->extra);
 	if (path->net)
-		bgp_addpath_free_info_data(&path->tx_addpath,
-					   &path->net->tx_addpath);
+		bgp_addpath_free_info_data(&path->tx_addpath, &path->net->tx_addpath);
 
 	peer_unlock(path->peer); /* bgp_path_info peer reference */
 
@@ -9499,7 +9499,6 @@ void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p, afi_t afi, saf
 
 		bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
 
-		bgp_unlink_nexthop(pi);
 		bgp_path_info_mark_for_delete(dest, pi);
 		bgp_process(bgp, dest, pi, afi, safi);
 	}
@@ -9637,7 +9636,6 @@ static void bgp_purge_af_static_redist_routes(struct bgp *bgp, afi_t afi,
 			    ((pi->type == ZEBRA_ROUTE_BGP && pi->sub_type == BGP_ROUTE_STATIC) ||
 			     (pi->type != ZEBRA_ROUTE_BGP &&
 			      pi->sub_type == BGP_ROUTE_REDISTRIBUTE))) {
-				bgp_unlink_nexthop(pi);
 				bgp_path_info_mark_for_delete(dest, pi);
 				bgp_process(bgp, dest, pi, afi, safi);
 			}
