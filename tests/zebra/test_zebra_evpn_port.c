@@ -220,8 +220,8 @@ static void kernel_answers(void)
 {
 #if __BYTE_ORDER == __LITTLE_ENDIAN
 	static const struct zevpn_port_row mixed[] = {
-		{ 1, 1, 0, ZEVPN_VLAN_FORWARDING },    { 10, 11, 1010, ZEVPN_VLAN_FORWARDING },
-		{ 12, 12, 1012, ZEVPN_VLAN_BLOCKING }, { 13, 13, 5013, ZEVPN_VLAN_FORWARDING },
+		{ 1, 1, 0, ZEVPN_VLAN_FORWARDING, true }, { 10, 11, 1010, ZEVPN_VLAN_FORWARDING },
+		{ 12, 12, 1012, ZEVPN_VLAN_BLOCKING },	  { 13, 13, 5013, ZEVPN_VLAN_FORWARDING },
 		{ 20, 22, 0, ZEVPN_VLAN_FORWARDING },
 	};
 	static const struct zevpn_port_row alone[] = {
