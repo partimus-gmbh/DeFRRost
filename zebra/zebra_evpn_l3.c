@@ -442,7 +442,7 @@ void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 
 	/* being up needs the pair of the endpoint, which withdraws if that is another one */
 	zevpn_ep_look(b);
-	if (*word == ZEVPN_PLACE_UP && !zl3vni->pair.held) {
+	if (*word == ZEVPN_PLACE_UP && !zevpn_pair_serves(b, &zl3vni->pair)) {
 		*word = ZEVPN_PLACE_BRIDGE_UNSETTLED;
 		zl3vni_withdraw(zl3vni);
 	}

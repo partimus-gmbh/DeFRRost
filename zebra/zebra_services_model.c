@@ -687,6 +687,9 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	/* a domain */
 	{ "domain", SVC_Z | SVC_B },
 	{ "domain/transport/vxlan/admin-state", SVC_Z },
+	{ "domain/transport/vxlan/endpoint", SVC_Z },
+	{ "domain/transport/vxlan/endpoint/source-address", SVC_Z },
+	{ "domain/transport/vxlan/endpoint/udp-port", SVC_Z },
 	{ "domain/underlay-vrf", SVC_Z | SVC_B },
 	{ "domain/evpn/default-gateway-community/receive", SVC_Z },
 	{ "domain/evpn/arp-nd-community/send", SVC_Z },
@@ -712,6 +715,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "l3vpn/evpn/rt2-irb-model/send", SVC_B },
 	{ "l3vpn/evpn/rt2-irb-model/receive", SVC_B },
 	{ "l3vpn/domain", SVC_Z | SVC_B },
+	{ "l3vpn/domain/endpoint", SVC_Z },
 	{ "l3vpn/domain/evpn/l3vni", SVC_Z | SVC_B },
 	{ "l3vpn/domain/evpn/rd", SVC_B, .below = true },
 	{ "l3vpn/domain/evpn/route-target", SVC_B, .below = true },
@@ -731,6 +735,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 
 	/* a bridge domain in a domain */
 	{ "vpls/domain", SVC_Z },
+	{ "vpls/domain/endpoint", SVC_Z },
 	{ "vpls/domain/evpn/vni", SVC_Z | SVC_B },
 	{ "vpls/domain/evpn/mac-ip/advertise", SVC_Z },
 	{ "vpls/domain/evpn/default-gateway-community/receive", SVC_Z },

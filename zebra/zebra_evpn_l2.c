@@ -292,7 +292,7 @@ void zevpn_l2_look(struct zebra_evpn *zevpn, bool asked)
 	/* serving needs the pair of the endpoint */
 	zevpn_ep_look(b);
 	*word = now.word;
-	if (now.word == ZEVPN_PLACE_UP && !zevpn->pair.held) {
+	if (now.word == ZEVPN_PLACE_UP && !zevpn_pair_serves(b, &zevpn->pair)) {
 		*word = ZEVPN_PLACE_BRIDGE_UNSETTLED;
 		if (was)
 			l2_withdraw(zevpn, true);
