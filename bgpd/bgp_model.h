@@ -945,21 +945,18 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
 #define BGP_MODEL_EVPN_NO_BASE                                                                    \
 	"bgpd applies this EVPN setting in the EVPN of the domain's underlay-vrf: write its BGP with an autonomous-system"
 /*
- * An l3vni of the underlay vrf or of vrf default while the domain's
+ * An IP-VRF of the underlay vrf or of vrf default while the domain's
  * underlay-vrf names another vrf entry than default: an IP-VRF beside an
  * underlay VRF is not built.
  */
 #define BGP_MODEL_EVPN_UNDERLAY_L3VNI                                                             \
 	"an IP-VRF in the underlay vrf or in vrf default is not built while underlay-vrf names another vrf than default"
-/* a setting of an IP-VRF (vrf/l3vpn/domain/evpn) without the l3vni of the entry */
-#define BGP_MODEL_EVPN_NO_L3VNI                                                                   \
-	"an IP-VRF exists only with an L3VNI: write l3vni in the same domain entry"
-/* vrf/l3vpn/evpn/rt2-irb-model without an l3vni in any domain entry of the l3vpn block */
-#define BGP_MODEL_EVPN_RT2_NO_L3VNI                                                               \
-	"the IRB model of a tenant needs its IP-VRF: write l3vni in a domain entry of the l3vpn block of its vrf"
-/* a bridge domain's subnet routes without the tenant's L3VNI in its domain */
-#define BGP_MODEL_EVPN_SUBNET_NO_L3VNI                                                            \
-	"subnet routes are IP prefix routes of the tenant's IP-VRF: write l3vni in the entry of this domain of the l3vpn block of the vpls's vrf"
+/* vrf/l3vpn/evpn/rt2-irb-model without a domain entry in the l3vpn block */
+#define BGP_MODEL_EVPN_RT2_NO_DOMAIN                                                              \
+	"the IRB model of a tenant needs its IP-VRF: write a domain entry in the l3vpn block of its vrf"
+/* a bridge domain's subnet routes without the tenant's entry in its domain */
+#define BGP_MODEL_EVPN_SUBNET_NO_DOMAIN                                                           \
+	"subnet routes are IP prefix routes of the tenant's IP-VRF: write an entry of this domain in the l3vpn block of the vpls's vrf"
 /* gateway-ip, readvertise-evpn-routes or export-route-map written while advertise is not enable */
 #define BGP_MODEL_EVPN_NO_ADVERTISE                                                               \
 	"this setting shapes the advertised IP prefix routes: write advertise enable in the family"

@@ -606,7 +606,7 @@ static void endpoint_cases(void)
 	unparsed("endpoint: a tenant names one that is not there",
 		 ENDPOINT_USERS(ENDPOINT("a", SOURCE("192.0.2.11")), L3VNI_4001, NAMES("b"),
 				NAMES("a")));
-	unparsed("endpoint: a tenant without an L3VNI names one",
+	accepted("endpoint: a tenant without an L3VNI names one",
 		 ENDPOINT_USERS(ENDPOINT("a", SOURCE("192.0.2.11")), "", NAMES("a"), NAMES("a")));
 	unparsed("endpoint: one without an address",
 		 SVC(DOM_ENDPOINTS(ENDPOINT("a", "\"udp-port\":4789"))));

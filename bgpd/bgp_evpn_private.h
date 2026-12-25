@@ -580,6 +580,11 @@ struct bgp_evpn_info {
 	 * route is imported (bgp_evpn_vrf_rt2_strip_symmetric_set())
 	 */
 	bool rt2_strip_symmetric;
+	/*
+	 * A tenant without an L3VNI: its import runs. Only bgp_evpn_consumer_start()
+	 * and bgp_evpn_consumer_end() write it (bgp_evpn_consumer.h).
+	 */
+	bool consumer;
 	/* a tenant: the walk that is on its way is for it (evpn_vrfs_import()), else false */
 	bool import_marked;
 
@@ -737,6 +742,12 @@ static inline int evpn_bd_is_live(struct evpn_bd *vpn)
 static inline int is_l3vni_live(struct bgp *bgp_vrf)
 {
 	return (bgp_vrf->l3vni && bgp_vrf->l3vni_svi_ifindex);
+}
+
+/* A tenant without an L3VNI that imports. All else that an L3VNI gives it has not. */
+static inline bool bgp_evpn_is_consumer(const struct bgp *bgp_vrf)
+{
+	return bgp_vrf->evpn_info && bgp_vrf->evpn_info->consumer;
 }
 
 static inline int evpn_bd_is_rd_configured(struct evpn_bd *vpn)

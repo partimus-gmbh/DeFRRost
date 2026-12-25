@@ -4828,8 +4828,8 @@ static bool evpn_vrf_copy_is_live(struct bgp *bgp_vrf, const struct bgp_path_inf
 
 /*
  * What the import says of a received route in one IP-VRF now, for a show.
- * false: the IP-VRF holds no L3VNI or does not import by the route targets of
- * the route.
+ * false: the IP-VRF holds no L3VNI and does not import without one, or not by
+ * the route targets of the route.
  */
 bool bgp_evpn_vrf_import_ask(struct bgp *bgp_vrf, struct bgp_path_info *pi,
 			     enum evpn_vrf_import_answer *answer, struct ethaddr *rmac, bool *copy)
@@ -4837,7 +4837,8 @@ bool bgp_evpn_vrf_import_ask(struct bgp *bgp_vrf, struct bgp_path_info *pi,
 	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(pi->net);
 	struct evpn_vrf_import_facts facts;
 
-	if (!bgp_vrf->l3vni || !evpn_route_names_vrf(bgp_vrf, pi))
+	if ((!bgp_vrf->l3vni && !bgp_evpn_is_consumer(bgp_vrf)) ||
+	    !evpn_route_names_vrf(bgp_vrf, pi))
 		return false;
 
 	evpn_vrf_import_facts_get(bgp_vrf, evp, pi, &facts);
@@ -5084,8 +5085,8 @@ void bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf)
 	/* held, the release acts by the final value and the final route targets */
 	if (bgp_evpn_hold_note(bgp_vrf, NULL, BGP_EVPN_HOLD_VRF_RT2_RECEIVE))
 		return;
-	/* without an L3VNI it has no copies and takes none */
-	if (bgp_vrf->l3vni)
+	/* else it has no copies and takes none */
+	if (bgp_vrf->l3vni || bgp_evpn_is_consumer(bgp_vrf))
 		evpn_vrf_import(bgp_vrf, EVPN_IMPORT_UPDATE, false);
 }
 
@@ -6527,7 +6528,7 @@ void bgp_evpn_vrf_rt_policy_apply(struct bgp *bgp_vrf, struct bgp_evpn_rt_config
 		bgp_vrf->autort_rfc8365_import = rfc8365_import;
 		vrf_rt_list_take(&cfg->cfgd_import, &want->cfgd_import);
 		bgp_evpn_vrf_regenerate_effective_import_rts(bgp_vrf);
-		if (import_moves && is_l3vni_live(bgp_vrf)) {
+		if (import_moves && (is_l3vni_live(bgp_vrf) || bgp_evpn_is_consumer(bgp_vrf))) {
 			bgp_evpn_map_vrf_to_its_rts(bgp_vrf);
 			bgp_evpn_vrf_install_routes(bgp_vrf);
 		}
@@ -8597,6 +8598,35 @@ int bgp_evpn_local_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 }
 
 /*
+ * The import of a tenant without an L3VNI starts, by its written route targets:
+ * the automatic one is made of the L3VNI. The instance has the number of its VRF.
+ */
+void bgp_evpn_consumer_start(struct bgp *bgp_vrf)
+{
+	bgp_vrf->evpn_info->consumer = true;
+	bgp_evpn_vrf_regenerate_effective_import_rts(bgp_vrf);
+	bgp_evpn_map_vrf_to_its_rts(bgp_vrf);
+	bgp_evpn_vrf_install_routes(bgp_vrf);
+}
+
+/* It ends, while the instance still has the number: zebra is told of each route that goes. */
+void bgp_evpn_consumer_end(struct bgp *bgp_vrf)
+{
+	evpn_vrf_import(bgp_vrf, EVPN_IMPORT_END, true);
+	bgp_vrf->evpn_info->consumer = false;
+	bgp_evpn_unmap_vrf_from_its_rts(bgp_vrf);
+}
+
+/* A new zebra has none of its routes, and no word about an L3VNI will come. */
+static void bgp_evpn_consumer_replay(struct bgp *bgp_vrf)
+{
+	bgp_zebra_announce_table(bgp_vrf, AFI_IP, SAFI_UNICAST);
+	bgp_zebra_announce_table(bgp_vrf, AFI_IP6, SAFI_UNICAST);
+	vpn_leak_evpn_forwarding_announce(bgp_vrf, AFI_IP);
+	vpn_leak_evpn_forwarding_announce(bgp_vrf, AFI_IP6);
+}
+
+/*
  * When bgp instance goes down also clean up what might have been left over
  * from evpn.
  */
@@ -8811,6 +8841,8 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 		UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
 		if (bgp_vrf->l3vni)
 			bgp_model_evpn_ipvrf_synced(bgp_vrf);
+		else if (bgp_evpn_is_consumer(bgp_vrf))
+			bgp_evpn_consumer_replay(bgp_vrf);
 	}
 
 	bgp_evpn_mh_zebra_sweep_stale(bgp);
