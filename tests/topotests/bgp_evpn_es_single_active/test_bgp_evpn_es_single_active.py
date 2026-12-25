@@ -182,7 +182,7 @@ def forwarder(leaf, host):
     return {
         "mode": es.get("redundancyMode"),
         "ways": [
-            (f["reporter"], f["answer"], f.get("vtep"), f["macCount"])
+            (f["to"], f["answer"], f.get("vtep"), f["macCount"])
             for f in es.get("forwarders", [])
         ],
         "to": shown.get(mac, shown).get("forwardingVtep"),
@@ -205,17 +205,17 @@ def test_forwarder_shown(tgen):
 
         return check
 
-    expect(shows([(V, "reporter", V, 1)], V), "the reporter")
+    expect(shows([(V, "to", V, 1)], V), "the reporter")
     rows = json.loads(leaf.run("bridge -j fdb show dev vxlan%d" % H1[2]))
     group = [r["nhid"] for r in rows if r.get("mac") == H1[0] and "nhid" in r]
 
     announce(tgen, nodes[1], report(V, H1))
-    expect(shows([(V, "backup", W, 1)], W), "the reporter has left the segment")
+    expect(shows([(V, "only-other", W, 1)], W), "the reporter has left the segment")
     rows = json.loads(leaf.run("bridge -j fdb show dev vxlan%d" % H1[2]))
     assert group == [r["nhid"] for r in rows if r.get("mac") == H1[0] and "nhid" in r]
 
     announce(tgen, *nodes, member(X, True), report(V, H1))
-    expect(shows([(V, "reporter", V, 1)], V), "it is back, and there is a third node")
+    expect(shows([(V, "to", V, 1)], V), "it is back, and there is a third node")
     announce(tgen, nodes[1], member(X, True), report(V, H1))
     expect(shows([(V, "none", None, 1)], None), "it leaves two others")
 

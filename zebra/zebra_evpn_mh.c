@@ -3118,14 +3118,16 @@ static void zebra_evpn_es_json_vtep_fill(struct zebra_evpn_es *es,
 	}
 }
 
-/* Of a single-active ES: for each node that reports MACs the one that frames for them go to */
+/* Of a single-active ES: the ways its MACs go, and the node of each that frames go to now */
 static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_evpn_es *es,
 					  json_object *json)
 {
 	static const char *const answers[] = {
-		[EVPN_ES_TO_NONE] = "none",	    [EVPN_ES_TO_ALL] = "all",
-		[EVPN_ES_TO_FIRST] = "reporter",    [EVPN_ES_TO_SECOND] = "backup",
-		[EVPN_ES_TO_ONLY_OTHER] = "backup",
+		[EVPN_ES_TO_NONE] = "none",
+		[EVPN_ES_TO_ALL] = "all",
+		[EVPN_ES_TO_FIRST] = "to",
+		[EVPN_ES_TO_SECOND] = "then",
+		[EVPN_ES_TO_ONLY_OTHER] = "only-other",
 	};
 	json_object *json_fwds = json ? json_object_new_array() : NULL;
 	const struct zebra_evpn_es_fwd *fwd;
@@ -3139,16 +3141,21 @@ static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_ev
 			continue;
 		zebra_evpn_es_fwd_to(fwd, &answer);
 		if (!json) {
-			vty_out(vty, " MACs of %pIA: %u, to ", &fwd->way.to, fwd->mac_cnt);
+			vty_out(vty, " MACs to %pIA", &fwd->way.to);
+			if (!IS_IPADDR_NONE(&fwd->way.then))
+				vty_out(vty, ", then %pIA", &fwd->way.then);
+			vty_out(vty, ": %u, now ", fwd->mac_cnt);
 			if (fwd->nh)
-				vty_out(vty, "%pIA (%s)", &fwd->nh->vtep_ip, answers[answer]);
+				vty_out(vty, "%pIA", &fwd->nh->vtep_ip);
 			else
 				vty_out(vty, "none");
 			vty_out(vty, ", nexthop group %u\n", fwd->nhg_id);
 			continue;
 		}
 		json_fwd = json_object_new_object();
-		json_object_string_addf(json_fwd, "reporter", "%pIA", &fwd->way.to);
+		json_object_string_addf(json_fwd, "to", "%pIA", &fwd->way.to);
+		if (!IS_IPADDR_NONE(&fwd->way.then))
+			json_object_string_addf(json_fwd, "then", "%pIA", &fwd->way.then);
 		json_object_string_add(json_fwd, "answer", answers[answer]);
 		if (fwd->nh)
 			json_object_string_addf(json_fwd, "vtep", "%pIA", &fwd->nh->vtep_ip);
