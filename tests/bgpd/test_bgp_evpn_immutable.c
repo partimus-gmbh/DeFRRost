@@ -523,6 +523,12 @@ static const struct {
 		"2 of 3",
 		"2 of 3",
 	},
+	{
+		"a stale binding with I, its MAC without at another leaf, another MAC with the highest",
+		{ { 2, 1, true, 0, false, true }, { 3, 1, false, 2 }, { 4, 2, false, 3 } },
+		"2 of 4",
+		"2 of 4",
+	},
 };
 
 static void choice_cases(void)
@@ -791,6 +797,81 @@ static void wait_cases(void)
 	clean_up();
 }
 
+/* The lines of conflicts that bd100 has written since the last question. */
+static const char *lines(void)
+{
+	static char text[16];
+
+	turn();
+	if (bd100->immutable.t_look) {
+		void (*look)(struct event *event) = bd100->immutable.t_look->func;
+		struct event now = { .arg = bd100 };
+
+		event_cancel(&bd100->immutable.t_look);
+		look(&now);
+	}
+	snprintfrr(text, sizeof(text), "%u", bd100->immutable.log.lines);
+	bd100->immutable.log = (struct bgp_evpn_binding_log){};
+	return text;
+}
+
+static void conflict_cases(void)
+{
+	static const struct route second = { .leaf = 3, .mac = 2, .immutable = true, .number = 1 };
+	static const struct route again = { .leaf = 3, .mac = 2, .immutable = true, .number = 4 };
+	static const struct route third = { .leaf = 4, .mac = 3, .immutable = true };
+	static const struct route weaker = { .leaf = 3, .mac = 2, .number = 1 };
+
+	lines();
+	receive(&binding);
+	check("one MAC with I, lines", lines(), "0");
+	receive(&second);
+	check("a second MAC with I, lines", lines(), "1");
+	receive(&again);
+	receive(&third);
+	withdraw(&binding);
+	check("other routes with I in a conflict, lines", lines(), "0");
+	withdraw(&third);
+	check("the second MAC with I goes, lines", lines(), "1");
+	receive(&binding);
+	withdraw(&binding);
+	check("a conflict that is over in the same turn, lines", lines(), "0");
+	receive(&binding);
+	check("the conflict again, lines", lines(), "1");
+	receive(&weaker);
+	check("an update without I ends the conflict, lines", lines(), "1");
+	receive(&second);
+	lines();
+	commit("ignore");
+	check("ignore ends the conflict, lines", lines(), "1");
+	commit("honor");
+	check("honor begins it, lines", lines(), "1");
+	clean_up();
+	check("the routes go, lines", lines(), "1");
+
+	/* a conflict that was noted and not looked at when the wait begins */
+	receive(&binding);
+	receive(&second);
+	wait_open();
+	receive(&third);
+	given_a_wait();
+	commit("ignore");
+	check("a conflict in a wait and ignore, lines", lines(), "0");
+	wait_end();
+	check("a conflict in a wait and ignore, the wait ends, lines", lines(), "0");
+	clean_up();
+
+	receive(&binding);
+	wait_open();
+	receive(&second);
+	given_a_wait();
+	check("a conflict that comes in a wait, lines", lines(), "0");
+	wait_end();
+	check("a conflict that comes in a wait, the wait ends, lines", lines(), "1");
+	clean_up();
+	lines();
+}
+
 static struct peer *neighbor(const char *text)
 {
 	union sockunion su;
@@ -854,6 +935,7 @@ int main(int argc, char **argv)
 		moment_cases();
 		setting_cases();
 		wait_cases();
+		conflict_cases();
 	}
 
 	for (size_t leaf = 4; leaf < LEAVES; leaf++) {

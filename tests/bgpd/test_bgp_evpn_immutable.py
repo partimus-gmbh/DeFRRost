@@ -24,6 +24,11 @@ CHOICES = [
     ("two MACs with I, one number and one next hop", 2),
     ("two MACs without I, one number and one next hop", 2),
     ("a stale binding with I and one without", 2),
+    (
+        "a stale binding with I, its MAC without at another leaf, "
+        "another MAC with the highest",
+        6,
+    ),
 ]
 
 # The other cases in the order the program prints them.
@@ -58,6 +63,20 @@ CASES = [
     "a commit of ignore in the wait, the wait ends",
     "a commit of honor in the wait says nothing yet",
     "a commit of honor in the wait, the wait ends",
+    "one MAC with I, lines",
+    "a second MAC with I, lines",
+    "other routes with I in a conflict, lines",
+    "the second MAC with I goes, lines",
+    "a conflict that is over in the same turn, lines",
+    "the conflict again, lines",
+    "an update without I ends the conflict, lines",
+    "ignore ends the conflict, lines",
+    "honor begins it, lines",
+    "the routes go, lines",
+    "a conflict in a wait and ignore, lines",
+    "a conflict in a wait and ignore, the wait ends, lines",
+    "a conflict that comes in a wait, lines",
+    "a conflict that comes in a wait, the wait ends, lines",
 ]
 
 for family in ["IPv4", "IPv6"]:
