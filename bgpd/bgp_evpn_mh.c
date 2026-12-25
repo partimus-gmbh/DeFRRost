@@ -948,6 +948,9 @@ static void bgp_evpn_type1_evi_route_extcomm_build(struct bgp_evpn_es *es, struc
 	bgp_encap_types tnl_type;
 	struct ecommunity *ecom;
 	struct bgp_evpn_effective_fq_rt *fq_rt;
+	const struct bgp_evpn_es_evi *es_evi = bgp_evpn_es_evi_find(es, vpn);
+	uint8_t said[EVPN_HO_WIRE_OCTETS];
+	size_t octets;
 
 	ecom = ecommunity_new();
 
@@ -959,6 +962,13 @@ static void bgp_evpn_type1_evi_route_extcomm_build(struct bgp_evpn_es *es, struc
 	/* Add export RTs for the L2-VNI. */
 	frr_each (bgp_evpn_effective_fq_rt_slu, &vpn->evi->effective_fq_export_rts, fq_rt)
 		ecommunity_append_val_unchecked(ecom, &fq_rt->ecom_val);
+
+	/* What this node says of the EVI, on a single-active segment alone. */
+	octets = es_evi ? bgp_evpn_handover_said(es_evi, said) : 0;
+	for (size_t i = 0; i < octets; i += ECOMMUNITY_SIZE) {
+		memcpy(eval_tmp.val, said + i, ECOMMUNITY_SIZE);
+		ecommunity_append_val_unchecked(ecom, &eval_tmp);
+	}
 
 	/* Attach the extended community last: bgp_attr_set_ecommunity()
 	 * derives the EXT_COMMUNITIES attribute flag from the community size,

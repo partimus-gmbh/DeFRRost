@@ -942,8 +942,11 @@ static bool df_say(struct bgp_evpn_es *es, struct df_word *words)
 					     &t_df_buffer);
 		}
 		for (; from < at; from++)
-			if (words[from].encoded)
+			if (words[from].encoded) {
 				evpn_df_teller_told(&words[from].es_evi->df, words[from].word);
+				bgp_evpn_handover_told(words[from].es_evi,
+						       evpn_df_opens(words[from].word));
+			}
 	}
 	return all;
 }
@@ -957,8 +960,9 @@ struct df_finding {
 	bool differs;
 	/* the next hop of another node that forwards, NULL without one */
 	const struct ipaddr *other;
-	/* the number it was elected by */
+	/* the number it was elected by, and that this node is the backup */
 	uint32_t number;
+	bool backup;
 };
 
 /* What this node does for the EVI by the members m. */
@@ -987,6 +991,7 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 		found.other = &m->next_hops[answer.forwarder];
 	if (m->own != EVPN_DF_NONE) {
 		facts.elected = answer.forwarder == m->own;
+		found.backup = answer.backup == m->own;
 		found.stands = m->members[m->own].routes;
 		/* its wait begins with the last of what the others have to hear, and to say */
 		if (facts.entry == EVPN_ES_ENTRY_SINGLE_ACTIVE)
@@ -1334,7 +1339,7 @@ static void df_evi_look(struct df_look *look, struct bgp_evpn_es_evi *es_evi)
 	/* an all-active one waits for it in the beginning of its segment alone */
 	if (look->segment.single_active)
 		df_received_look(look->received, &es_evi->df_wait);
-	bgp_evpn_handover_elected(es_evi, found.number);
+	bgp_evpn_handover_elected(es_evi, found.number, found.backup);
 	evpn_df_wait_look(&es_evi->df_wait, &look->es->df_first, look->segment.single_active,
 			  found.stands, df_other_left(es_evi, look->m), &look->received->what,
 			  look->now);

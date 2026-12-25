@@ -4,11 +4,18 @@
  * Ethernet A-D per EVI routes, for the handover of the EVI between them
  * (lib/evpn_handover.h).
  *
- * Each local EVI of a local single-active segment has a record of what the others
- * say: the members by their next hop, and under each one contribution for each
- * path of an Ethernet A-D per EVI route that is in the global table, of any peer,
- * AddPath id and RD, whether its next hop resolves or not. The import pass alone
- * writes and ends contributions (EVPN_IMPORT_MEMBER).
+ * Each local EVI of a local single-active segment has a record. It has two
+ * halves:
+ * - What this node says. The pass of the election writes it, and the route is
+ *   sent anew behind that pass. It says what stands: that this node is open
+ *   (its last word to zebra), that it is the elected backup, and the number of
+ *   the EVI. Nobody may take "not open" for a closed port: the word is on its
+ *   way to zebra, no more.
+ * - What the others say: the members by their next hop, and under each one
+ *   contribution for each path of an Ethernet A-D per EVI route that is in the
+ *   global table, of any peer, AddPath id and RD, whether its next hop resolves
+ *   or not. The import pass alone writes and ends contributions
+ *   (EVPN_IMPORT_MEMBER).
  *
  * Nothing decides by a record yet. It is shown.
  *
@@ -35,7 +42,7 @@ struct bgp_path_info;
 struct evpn_bd;
 struct vty;
 
-/* The life of a record. */
+/* What this node says. */
 
 /*
  * The EVI is about to have its route settled: its record begins or ends with that. stays:
@@ -46,8 +53,21 @@ extern void bgp_evpn_handover_settle(struct bgp_evpn_es_evi *es_evi, bool stays)
 extern void bgp_evpn_handover_evi_ends(struct bgp_evpn_es_evi *es_evi);
 /* The mode of es is another one than its records are for: each EVI of it is to be settled. */
 extern bool bgp_evpn_handover_mode_moved(const struct bgp_evpn_es *es);
-/* From within the pass of the election: the EVI has the number v. */
-extern void bgp_evpn_handover_elected(struct bgp_evpn_es_evi *es_evi, uint32_t v);
+/*
+ * The communities that the route of the EVI has for the others, in octets. 0: none, the
+ * segment is not single-active.
+ */
+extern size_t bgp_evpn_handover_said(const struct bgp_evpn_es_evi *es_evi,
+				     uint8_t out[EVPN_HO_WIRE_OCTETS]);
+
+/*
+ * From within the pass of the election. Both only mark: the routes go out in an event of
+ * their own, one for each EVI however often it was marked.
+ */
+/* zebra was told whether the EVI is open */
+extern void bgp_evpn_handover_told(struct bgp_evpn_es_evi *es_evi, bool open);
+/* the EVI has the number v, and this node is its backup or not */
+extern void bgp_evpn_handover_elected(struct bgp_evpn_es_evi *es_evi, uint32_t v, bool backup);
 
 /* What the others say. For the import pass. */
 

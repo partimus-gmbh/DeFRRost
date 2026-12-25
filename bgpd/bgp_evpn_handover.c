@@ -8,6 +8,7 @@
 
 #include <zebra.h>
 
+#include "lib/evpn_df_word.h"
 #include "lib/frrevent.h"
 #include "lib/jhash.h"
 #include "lib/linklist.h"
@@ -40,6 +41,7 @@ PREDECL_DLIST(words_of_member);
 PREDECL_DLIST(words_of_path);
 PREDECL_SORTLIST_UNIQ(members);
 PREDECL_RBTREE_NONUNIQ(records);
+PREDECL_DLIST(records_due);
 PREDECL_DLIST(segments_due);
 PREDECL_HASH(segments);
 PREDECL_HASH(paths);
@@ -79,6 +81,9 @@ struct bgp_evpn_handover {
 	struct handover_segment *segment;
 	/* of the EVI in the election, the key among the records of the segment */
 	uint32_t number;
+	struct evpn_ho_wire says;
+	/* the route may say something else */
+	struct records_due_item due;
 	/* within sharing_of(): another EVI with the same route targets */
 	struct bgp_evpn_handover *shares_with;
 	struct members_head members;
@@ -134,6 +139,7 @@ DECLARE_DLIST(words_of_member, struct bgp_evpn_handover_word, of_member);
 DECLARE_DLIST(words_of_path, struct bgp_evpn_handover_word, of_path);
 DECLARE_SORTLIST_UNIQ(members, struct handover_member, item, member_cmp);
 DECLARE_RBTREE_NONUNIQ(records, struct bgp_evpn_handover, item, record_cmp);
+DECLARE_DLIST(records_due, struct bgp_evpn_handover, due);
 DECLARE_DLIST(segments_due, struct handover_segment, due);
 DECLARE_HASH(segments, struct handover_segment, item, segment_cmp, segment_hash);
 DECLARE_HASH(paths, struct handover_path, item, path_cmp, path_hash);
@@ -141,8 +147,10 @@ DECLARE_HASH(paths, struct handover_path, item, path_cmp, path_hash);
 static struct segments_head segments = INIT_HASH(segments);
 static struct paths_head paths = INIT_HASH(paths);
 
-/* What the next event asks again. */
+/* What the next event does. */
+static struct records_due_head to_say = INIT_DLIST(to_say);
 static struct segments_due_head to_ask = INIT_DLIST(to_ask);
+static struct event *t_say;
 static struct event *t_ask;
 
 static int64_t now_ms(void)
@@ -577,20 +585,72 @@ void bgp_evpn_handover_targets_changed(struct evpn_bd *bd)
 }
 
 /* ------------------------------------------------------------------ */
-/* the records                                                        */
+/* what this node says                                                */
 /* ------------------------------------------------------------------ */
 
-void bgp_evpn_handover_elected(struct bgp_evpn_es_evi *es_evi, uint32_t v)
+static void say_event(struct event *event)
+{
+	struct bgp_evpn_handover *record;
+
+	while ((record = records_due_pop(&to_say))) {
+		bgp_evpn_es_evi_say(record->es_evi);
+		if (records_due_count(&to_say) && event_should_yield(event)) {
+			event_add_event(bm->master, say_event, NULL, 0, &t_say);
+			return;
+		}
+	}
+}
+
+static void record_say(struct bgp_evpn_handover *record)
+{
+	if (!records_due_anywhere(record))
+		records_due_add_tail(&to_say, record);
+	if (!bm->terminating)
+		event_add_event(bm->master, say_event, NULL, 0, &t_say);
+}
+
+size_t bgp_evpn_handover_said(const struct bgp_evpn_es_evi *es_evi,
+			      uint8_t out[EVPN_HO_WIRE_OCTETS])
+{
+	return es_evi->handover ? evpn_ho_wire_encode(&es_evi->handover->says, out) : 0;
+}
+
+void bgp_evpn_handover_told(struct bgp_evpn_es_evi *es_evi, bool open)
 {
 	struct bgp_evpn_handover *record = es_evi->handover;
 
-	if (!record || record->number == v)
+	if (!record || record->says.said.p == open)
 		return;
-	records_del(&record->segment->records, record);
+	record->says.said.p = open;
+	record_say(record);
+}
+
+static void record_number(struct bgp_evpn_handover *record, uint32_t v)
+{
 	record->number = v;
-	records_add(&record->segment->records, record);
-	/* a path that names the old number or the new one speaks for others now */
-	segment_ask_again(record->segment);
+	/* a question that asks nothing: the mark, with the name of the EVI */
+	record->says.question = evpn_ho_number(v, 0);
+}
+
+void bgp_evpn_handover_elected(struct bgp_evpn_es_evi *es_evi, uint32_t v, bool backup)
+{
+	struct bgp_evpn_handover *record = es_evi->handover;
+	/* a zebra that has the EVI anew was told nothing of it */
+	const bool open = evpn_df_opens(es_evi->df.told);
+
+	if (!record ||
+	    (record->number == v && record->says.said.b == backup && record->says.said.p == open))
+		return;
+	record->says.said.b = backup;
+	record->says.said.p = open;
+	if (record->number != v) {
+		records_del(&record->segment->records, record);
+		record_number(record, v);
+		records_add(&record->segment->records, record);
+		/* a path that names the old number or the new one speaks for others now */
+		segment_ask_again(record->segment);
+	}
+	record_say(record);
 }
 
 static struct handover_segment *segment_get(struct bgp_evpn_es *es)
@@ -613,7 +673,10 @@ static void record_begin(struct bgp_evpn_es_evi *es_evi)
 	record->es_evi = es_evi;
 	record->segment = segment_get(es_evi->es);
 	members_init(&record->members);
-	record->number = bgp_evpn_df_evi_number(es_evi);
+	record_number(record, bgp_evpn_df_evi_number(es_evi));
+	record->says.mark = true;
+	record->says.said.l2 = EVPN_HO_L2_ONE;
+	record->says.said.p = evpn_df_opens(es_evi->df.told);
 	records_add(&record->segment->records, record);
 	es_evi->handover = record;
 	segment_ask_again(record->segment);
@@ -630,9 +693,13 @@ static void record_end(struct bgp_evpn_handover *record)
 		for (words = words_of_member_count(&member->words); words; words--)
 			word_end(words_of_member_first(&member->words));
 	members_fini(&record->members);
+	if (records_due_anywhere(record))
+		records_due_del(&to_say, record);
 	records_del(&segment->records, record);
 	record->es_evi->handover = NULL;
 	XFREE(MTYPE_EVPN_HANDOVER, record);
+	if (!records_due_count(&to_say))
+		event_cancel(&t_say);
 
 	if (records_count(&segment->records)) {
 		/* a path that names the EVI that went can speak for another one now */
@@ -702,7 +769,7 @@ static struct evpn_ho_member member_word(const struct handover_member *member)
 			.question = word->wire.question,
 			.answer = word->wire.answer,
 		};
-	evpn_ho_hear(&heard, said, n, &nothing, record->number, 0);
+	evpn_ho_hear(&heard, said, n, &nothing, record->number, record->says.question);
 	XFREE(MTYPE_TMP, said);
 	return heard;
 }
@@ -829,18 +896,26 @@ void bgp_evpn_handover_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi,
 {
 	const struct bgp_evpn_handover *record = es_evi->handover;
 	const struct handover_member *member;
-	json_object *json_handover, *json_members;
+	json_object *json_handover, *json_says, *json_members;
 
 	if (!record)
 		return;
 	ask_now();
 	if (!json) {
-		vty_out(vty, " Handover:\n");
+		vty_out(vty, " Handover: this node says primary %s, backup %s",
+			record->says.said.p ? "yes" : "no", record->says.said.b ? "yes" : "no");
+		numbers_show(vty, record->says.mark, record->says.question, record->says.answer);
+		vty_out(vty, "\n");
 		frr_each (members_const, &record->members, member)
 			member_show(vty, member);
 		return;
 	}
 	json_handover = json_object_new_object();
+	json_says = json_object_new_object();
+	json_object_boolean_add(json_says, "primary", record->says.said.p);
+	json_object_boolean_add(json_says, "backup", record->says.said.b);
+	numbers_json(json_says, record->says.mark, record->says.question, record->says.answer);
+	json_object_object_add(json_handover, "says", json_says);
 	json_members = json_object_new_array();
 	frr_each (members_const, &record->members, member)
 		json_object_array_add(json_members, member_json(member));
