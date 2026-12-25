@@ -170,6 +170,7 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	safi_t safi;
 	enum bgp_fsm_events last_evt, last_maj_evt;
 	struct peer_connection *keeper, *going_away;
+	bool hop_limit_set;
 
 	assert(from_peer != NULL);
 
@@ -306,7 +307,7 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	 * The last events are swapped, the statistics moved
 	 * (peer_xfer_stats()).
 	 */
-	peer_session_take(peer, from_peer);
+	hop_limit_set = peer_session_take(peer, from_peer);
 	peer->v_holdtime = from_peer->v_holdtime;
 	peer->v_keepalive = from_peer->v_keepalive;
 	peer->v_gr_restart = from_peer->v_gr_restart;
@@ -368,6 +369,11 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 			from_peer->addpath_paths_limit[afi][safi].receive;
 	}
 
+	if (!hop_limit_set) {
+		BGP_EVENT_ADD(going_away, BGP_Stop);
+		BGP_EVENT_ADD(keeper, BGP_Stop);
+		return NULL;
+	}
 	if (bgp_getsockname(keeper) < 0) {
 		flog_err(EC_LIB_SOCKET,
 			 "%%bgp_getsockname() failed for %s peer %s fd %d (from_peer fd %d)",
