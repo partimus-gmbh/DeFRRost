@@ -39,5 +39,6 @@ for case in [
     "the EVIs by modulo",
     "the EVIs in a range",
     "the EVIs without a number",
+    "the EVIs by their VLAN",
 ]:
     TestBgpEvpnEsElect.okfail(case)

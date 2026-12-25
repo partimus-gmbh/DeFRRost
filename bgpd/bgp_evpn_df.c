@@ -105,6 +105,17 @@ void bgp_evpn_df_confs_set(struct bgp_evpn_df_conf *confs)
 	df_confs_free(was);
 }
 
+/*
+ * The number of an EVI in the election: the `evi' of its bridge domain, else its
+ * VLAN ID. 0: it has none, and is elected as 0.
+ */
+static uint32_t df_evi_number(const struct bgp_evpn_es_evi *es_evi)
+{
+	const uint32_t evi = bgp_model_evpn_vni_evi(es_evi->vpn->vni);
+
+	return evi ? evi : (uint32_t)es_evi->df_vid;
+}
+
 /* The lowest preference forwards for the EVI with the number v. */
 static bool df_conf_lowest(const struct bgp_evpn_df_conf *conf, uint32_t v)
 {
@@ -336,6 +347,33 @@ static void df_log(struct bgp_evpn_es *es)
 	}
 	darr_free(mismatch);
 	darr_free(m.members);
+}
+
+void bgp_evpn_df_es_add(struct bgp_evpn_es *es, uint64_t number, bool known)
+{
+	const bool same = known && es->df_number == number;
+	struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		evpn_df_teller_segment(&es_evi->df, same);
+	es->df_number = number;
+	bgp_evpn_df_mark(es);
+}
+
+void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi, const struct zapi_evpn_es_evi *told,
+			 bool known)
+{
+	evpn_df_teller_add(&es_evi->df, told->number, told->held, known);
+	es_evi->df_vid = told->vid;
+	bgp_evpn_df_mark(es_evi->es);
+}
+
+void bgp_evpn_df_es_end(struct bgp_evpn_es *es)
+{
+	es->df_marked = false;
+	es->df_number = 0;
+	bgp_evpn_df_told_fini(&es->df_told);
 }
 
 static struct event *t_df_pass;
@@ -602,47 +640,32 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 	darr_free(m.members);
 }
 
-/* answer, made of m, is that of every EVI of the segment, whatever its number. */
-static bool df_number_is_idle(const struct bgp_evpn_df_conf *conf, const struct df_members *m,
-			      const struct evpn_df_answer *answer)
-{
-	if (darr_len(m->members) <= 1)
-		return true;
-	return answer->alg == EVPN_DF_ALG_LOWEST ||
-	       (answer->alg == EVPN_DF_ALG_HIGHEST && (!conf || !conf->ranges));
-}
-
 void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_object *json)
 {
 	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es_evi->es->esi);
-	const uint32_t v = bgp_model_evpn_vni_evi(es_evi->vpn->vni);
-	/* 0: it is not known */
-	const bool known = v != 0;
-	const bool lowest = conf && known && df_conf_lowest(conf, v);
+	const uint32_t v = df_evi_number(es_evi);
+	const bool lowest = conf && df_conf_lowest(conf, v);
 	struct evpn_df_answer answer;
 	json_object *json_df;
 	char name[DF_NAME_LEN];
 	struct df_members m;
-	bool named;
 
 	if (!bgp_evpn_is_es_local(es_evi->es) || !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
 		return;
 	m = df_members_get(es_evi->es);
 	answer = df_elect(es_evi->es, &m, v, lowest);
-	/* and without the number the answer holds where every number has the same one */
-	named = known || df_number_is_idle(conf, &m, &answer);
 	if (json) {
 		json_df = json_object_new_object();
-		if (known) {
+		if (v) {
 			json_object_int_add(json_df, "number", v);
 			json_object_boolean_add(json_df, "lowestPreferenceRange", lowest);
 		}
 		if (answer.reason != EVPN_DF_NO_MEMBER)
 			json_object_string_add(json_df, "inUse", df_alg_name(answer.alg, name));
-		if (named && answer.forwarder != EVPN_DF_NONE)
+		if (answer.forwarder != EVPN_DF_NONE)
 			json_object_string_addf(json_df, "primary", "%pIA",
 						&m.members[answer.forwarder].originator);
-		if (named && answer.backup != EVPN_DF_NONE)
+		if (answer.backup != EVPN_DF_NONE)
 			json_object_string_addf(json_df, "backup", "%pIA",
 						&m.members[answer.backup].originator);
 		json_object_object_add(json, "election", json_df);
@@ -655,11 +678,11 @@ void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_
 		else
 			vty_out(vty, " by %s%s", df_alg_name(answer.alg, name),
 				lowest && answer.alg == EVPN_DF_ALG_HIGHEST ? ", the lowest" : "");
-		if (!known)
-			vty_out(vty, ", the number of the EVI is not known");
-		if (named && answer.forwarder != EVPN_DF_NONE)
+		if (!v)
+			vty_out(vty, ", without a number of its own it is elected as 0");
+		if (answer.forwarder != EVPN_DF_NONE)
 			vty_out(vty, ", primary %pIA", &m.members[answer.forwarder].originator);
-		if (named && answer.backup != EVPN_DF_NONE)
+		if (answer.backup != EVPN_DF_NONE)
 			vty_out(vty, ", backup %pIA", &m.members[answer.backup].originator);
 		vty_out(vty, "\n");
 	}

@@ -484,7 +484,7 @@ static void es_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &esi);
 	str2ipaddr("10.0.0.2", &b);
 	bgp_evpn_local_es_add(base, &esi, *vtep, true, 32767, false);
-	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni);
+	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni, &(struct zapi_evpn_es_evi){ .number = 1 });
 	bgp_model_evpn_rd_pass_due();
 	es = bgp_evpn_es_find(&esi);
 	es_dest = ead_es_dest(es);
@@ -514,7 +514,7 @@ static void es_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 	      evi_dest && valid_published(evi_dest, BGP_EVPN_PUBLISHER_BD, NULL) == 0);
 
 	bgp_evpn_local_es_add(base, &esi, b, true, 32767, false);
-	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni);
+	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni, &(struct zapi_evpn_es_evi){ .number = 1 });
 	bgp_model_evpn_rd_pass_due();
 	es = bgp_evpn_es_find(&esi);
 	again_dest = ead_es_dest(es);
@@ -561,7 +561,7 @@ static void replay_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 
 	str_to_esi("03:00:00:5e:00:53:00:00:00:02", &esi);
 	bgp_evpn_local_es_add(base, &esi, *vtep, true, 32767, false);
-	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni);
+	bgp_evpn_local_es_evi_add(base, &esi, vpn->vni, &(struct zapi_evpn_es_evi){ .number = 1 });
 	bgp_model_evpn_rd_pass_due();
 	build_evpn_type1_prefix(&ead, BGP_EVPN_AD_EVI_ETH_TAG, &esi, *vtep);
 	build_evpn_type3_prefix(&imet, vpn->eth_tag, vtep);

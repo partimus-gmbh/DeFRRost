@@ -662,6 +662,8 @@ static void rx_es_evi(int cmd, const char *segment, vni_t vni)
 	stream_reset(s);
 	stream_put(s, &esi, sizeof(esi));
 	zapi_evpn_name_encode(s, &name);
+	if (cmd == ZEBRA_LOCAL_ES_EVI_ADD)
+		zapi_evpn_es_evi_encode(s, &(struct zapi_evpn_es_evi){ .number = 1 });
 	rx(cmd);
 }
 

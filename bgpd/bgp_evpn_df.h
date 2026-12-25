@@ -23,6 +23,7 @@ struct attr;
 struct bgp_evpn_es;
 struct bgp_evpn_es_evi;
 struct vty;
+struct zapi_evpn_es_evi;
 
 /* EVIs for which the lowest preference forwards, both ends among them */
 struct bgp_evpn_df_range {
@@ -79,6 +80,16 @@ enum bgp_evpn_df_news {
 extern enum bgp_evpn_df_news bgp_evpn_df_tell(struct bgp_evpn_df_told *told, bool member,
 					      const char *mismatch, uint8_t alg);
 extern void bgp_evpn_df_told_fini(struct bgp_evpn_df_told *told);
+
+/*
+ * zebra told of a local segment, and of an EVI at one, with the numbers of
+ * lib/evpn_df_word.h. known: bgpd has it from this zebra already.
+ */
+extern void bgp_evpn_df_es_add(struct bgp_evpn_es *es, uint64_t number, bool known);
+extern void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi,
+				const struct zapi_evpn_es_evi *told, bool known);
+/* The local half of the segment ends, behind those of its EVIs. */
+extern void bgp_evpn_df_es_end(struct bgp_evpn_es *es);
 
 /* An ES route in the table of es was selected, changed or went. */
 extern void bgp_evpn_df_mark(struct bgp_evpn_es *es);

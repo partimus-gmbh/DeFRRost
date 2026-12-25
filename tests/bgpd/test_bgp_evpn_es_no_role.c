@@ -200,8 +200,8 @@ static void zebra_says_in(vrf_id_t vrf_id, const struct segment *seg)
 		str2ipaddr(seg->other_address ? "10.0.0.2" : "10.0.0.1", &address);
 		stream_put_ipaddr(s, &address);
 		stream_putc(s, seg->up);
-		stream_putw(s, seg->other_preference ? 100 : 32767);
 		stream_putc(s, seg->bypass);
+		stream_putq(s, 1);
 	}
 	bgp_zclient->handlers[cmd](cmd, bgp_zclient, stream_get_endp(s), vrf_id);
 	bgp_model_evpn_rd_pass_due();

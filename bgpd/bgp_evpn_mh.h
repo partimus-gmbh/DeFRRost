@@ -9,6 +9,7 @@
 #ifndef _FRR_BGP_EVPN_MH_H
 #define _FRR_BGP_EVPN_MH_H
 
+#include "vlan.h"
 #include "vxlan.h"
 #include "lib/evpn_es_forward.h"
 #include "zapi_evpn.h"
@@ -196,6 +197,8 @@ struct bgp_evpn_es {
 	 */
 	bool df_marked;
 	struct bgp_evpn_df_told df_told;
+	/* of zebra's last add (evpn_df_life()) */
+	uint64_t df_number;
 
 	QOBJ_FIELDS;
 };
@@ -333,6 +336,11 @@ struct bgp_evpn_es_evi {
 	struct list *es_evi_vtep_list;
 
 	struct bgp_evpn_es_vrf *es_vrf;
+
+	/* [EVI_LOCAL] what zebra said of the EVI, and was told of the election */
+	struct evpn_df_teller df;
+	/* and its VLAN ID, the number of the EVI unless one is set. 0: none */
+	vlanid_t df_vid;
 };
 
 /* PE attached to an ES for a VNI. This entry is created when an EAD-per-ES
@@ -517,9 +525,10 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 				 uint8_t *pfx, int psize, uint32_t addpath_id,
 				 enum evpn_nlri_pass pass, struct evpn_nlri_error *err);
 extern int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_ip,
-				 bool oper_up, uint16_t df_pref, bool bypass);
+				 bool oper_up, uint64_t number, bool bypass);
 extern int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi);
-extern int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni);
+extern int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni,
+				     const struct zapi_evpn_es_evi *told);
 extern int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni);
 extern enum zclient_send_status bgp_evpn_remote_es_evi_add(struct bgp *bgp, struct evpn_bd *vpn,
 							   const struct prefix_evpn *p,

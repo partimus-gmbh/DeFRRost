@@ -458,7 +458,8 @@ static void start_over(void)
 	port(true);
 	/* zebra says it again, a segment that ended has lost them */
 	for (int i = 0; i < EVIS; i++)
-		bgp_evpn_local_es_evi_add(base, &segment, vnis[i]);
+		bgp_evpn_local_es_evi_add(base, &segment, vnis[i],
+					  &(struct zapi_evpn_es_evi){ .number = 1 });
 	settled();
 	mismatch_lines = other_lines = 0;
 	last_line[0] = '\0';
@@ -761,19 +762,12 @@ static bool evi_shows(int i, bool json, bool has, const char *text)
 	return right;
 }
 
-/* Nothing is said of the number, but that it is not known. */
-static bool number_is_open(int i)
+/* Nothing is said of the number, but that there is none. */
+static bool has_no_number(int i)
 {
 	return evi_shows(i, true, false, "\"number\"") &&
 	       evi_shows(i, true, false, "lowestPreferenceRange") &&
-	       evi_shows(i, false, true, "the number of the EVI is not known");
-}
-
-static bool nobody_is_named(int i)
-{
-	return evi_shows(i, true, false, "\"primary\"") &&
-	       evi_shows(i, true, false, "\"backup\"") && evi_shows(i, false, false, "primary") &&
-	       evi_shows(i, false, false, "backup");
+	       evi_shows(i, false, true, "without a number of its own");
 }
 
 static bool evis_without_a_number(void)
@@ -781,22 +775,49 @@ static bool evis_without_a_number(void)
 	static const char *const algorithms[] = { "preference", "modulo", "hrw" };
 	char setting[64];
 
-	/* one member forwards for every number */
+	/* one member forwards for all */
 	for (size_t a = 0; a < array_size(algorithms); a++) {
 		snprintfrr(setting, sizeof(setting), "\"algorithm\":\"%s\"", algorithms[a]);
-		if (!configured(setting) || !elected(0, US, NULL) || !number_is_open(0) ||
+		if (!configured(setting) || !elected(0, US, NULL) || !has_no_number(0) ||
 		    !evi_shows(0, false, true, "primary " US))
 			return false;
 	}
-	/* two do so by the preference alone */
+	/* by 0 the first one, and 0 is in no range */
 	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 7 }, 1, false);
-	if (!configured("") || !elected(0, US, ABOVE) || !number_is_open(0) ||
-	    !evi_shows(0, false, true, "primary " US))
+	if (!configured("\"evi-range\":[{\"start\":11,\"end\":11}]") || !elected(0, US, ABOVE) ||
+	    !has_no_number(0))
 		return false;
-	if (!configured("\"evi-range\":[{\"start\":11,\"end\":11}]") || !nobody_is_named(0) ||
-	    !number_is_open(0))
-		return false;
-	return configured("\"algorithm\":\"modulo\"") && nobody_is_named(0) && number_is_open(0);
+	node_says(ABOVE, &(struct says){ .alg = 0 }, 1, false);
+	return configured("\"algorithm\":\"modulo\"") && elected(0, US, ABOVE) && has_no_number(0);
+}
+
+/* zebra tells the EVI i again, in the VLAN vid. */
+static void in_vlan(int i, vlanid_t vid)
+{
+	const struct zapi_evpn_es_evi told = { .number = 1, .vid = vid };
+
+	bgp_evpn_local_es_evi_add(base, &segment, vnis[i], &told);
+}
+
+static bool evis_by_vlan(void)
+{
+	bool right;
+
+	node_says(ABOVE, &(struct says){ .alg = 0 }, 1, false);
+	given("modulo", configured("\"algorithm\":\"modulo\""));
+	in_vlan(0, 20);
+	in_vlan(1, 21);
+	right = elected(0, US, ABOVE) && elected(1, ABOVE, US) &&
+		evi_shows(1, true, true, "\"number\":21");
+	/* the EVI moves to another VLAN */
+	in_vlan(0, 23);
+	right = right && elected(0, ABOVE, US);
+	/* a number of its own goes before the VLAN */
+	evi[0] = 10;
+	right = right && configured("\"algorithm\":\"modulo\"") && elected(0, US, ABOVE);
+	in_vlan(0, 0);
+	in_vlan(1, 0);
+	return right;
 }
 
 static bool evis_do_not_preempt(void)
@@ -903,6 +924,7 @@ int main(int argc, char **argv)
 		{ "the EVIs by modulo", evis_by_modulo },
 		{ "the EVIs in a range", evis_in_a_range },
 		{ "the EVIs without a number", evis_without_a_number },
+		{ "the EVIs by their VLAN", evis_by_vlan },
 	};
 
 	model_process_startup();

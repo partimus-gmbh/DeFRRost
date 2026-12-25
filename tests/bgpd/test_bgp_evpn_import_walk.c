@@ -1239,7 +1239,8 @@ static void segment_evi_message(bool there)
 	if (!now.local || !now.evi || now.no_domain || now.doubt_over)
 		return;
 	if (there)
-		bgp_evpn_local_es_evi_add(base, &segment, L2VNI);
+		bgp_evpn_local_es_evi_add(base, &segment, L2VNI,
+					  &(struct zapi_evpn_es_evi){ .number = 1 });
 	else
 		bgp_evpn_local_es_evi_del(base, &segment, L2VNI);
 }
@@ -1440,7 +1441,8 @@ static void domain_said(void)
 	domain_message();
 	if (now.doubt_over)
 		return;
-	bgp_evpn_local_es_evi_add(base, &local_segment, L2VNI);
+	bgp_evpn_local_es_evi_add(base, &local_segment, L2VNI,
+				  &(struct zapi_evpn_es_evi){ .number = 1 });
 	segment_evi_message(true);
 	own_hosts_message(true);
 }

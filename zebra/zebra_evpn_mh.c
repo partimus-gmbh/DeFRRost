@@ -60,8 +60,7 @@ DEFINE_MTYPE_STATIC(ZEBRA, L2_NH, "L2 nexthop");
 DEFINE_MTYPE_STATIC(ZEBRA, MH_VTEP, "EVPN MH peer VTEP");
 
 static void zebra_evpn_es_get_one_base_evpn(void);
-static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
-					    struct zebra_evpn *zevpn, bool add);
+static int zebra_evpn_es_evi_send_to_client(const struct zebra_evpn_es_evi *es_evi, bool add);
 static void zebra_evpn_local_es_del(struct zebra_evpn_es **esp);
 static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller);
 static void zebra_evpn_mh_update_protodown_es(struct zebra_evpn_es *es,
@@ -134,6 +133,7 @@ static struct zebra_evpn_es_evi *zebra_evpn_es_evi_new(struct zebra_evpn_es *es,
 static void zebra_evpn_es_evi_re_eval_send_to_client(
 		struct zebra_evpn_es_evi *es_evi)
 {
+	const vlanid_t vid = zebra_evpn_fdb_vid(es_evi->zevpn);
 	bool old_ready;
 	bool new_ready;
 
@@ -149,15 +149,31 @@ static void zebra_evpn_es_evi_re_eval_send_to_client(
 
 	new_ready = !!(es_evi->flags & ZEBRA_EVPNES_EVI_READY_FOR_BGP);
 
-	if (old_ready == new_ready)
+	/* with another VLAN ID it is elected anew, as one that comes */
+	if (old_ready == new_ready && (!new_ready || es_evi->df_vid == vid))
 		return;
 
-	if (new_ready)
-		zebra_evpn_es_evi_send_to_client(es_evi->es, es_evi->zevpn,
-				true /* add */);
-	else
-		zebra_evpn_es_evi_send_to_client(es_evi->es, es_evi->zevpn,
-				false /* add */);
+	/* in front of the message: from here on bgpd's word is for what was */
+	evpn_df_forget(&es_evi->df_said);
+	if (new_ready) {
+		es_evi->df_said.number = ++zmh_info->df_numbers;
+		es_evi->df_vid = vid;
+	}
+	zebra_evpn_es_evi_send_to_client(es_evi, new_ready);
+}
+
+/*
+ * The segment is attached, or its port goes down: what bgpd said of its EVIs is
+ * over, and what it says from now on has to know of it.
+ */
+static void zebra_evpn_es_df_life_begins(struct zebra_evpn_es *es)
+{
+	struct zebra_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	es->df_number = ++zmh_info->df_numbers;
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		evpn_df_forget(&es_evi->df_said);
 }
 
 /* remove the ES-EVI from the per-L2-VNI and per-ES tables and free
@@ -210,8 +226,7 @@ static void zebra_evpn_local_es_evi_do_del(struct zebra_evpn_es_evi *es_evi)
 
 	if (es_evi->flags & ZEBRA_EVPNES_EVI_READY_FOR_BGP) {
 		/* send a del only if add was sent for it earlier */
-		zebra_evpn_es_evi_send_to_client(es_evi->es,
-				es_evi->zevpn, false /* add */);
+		zebra_evpn_es_evi_send_to_client(es_evi, false /* add */);
 	}
 
 	/* delete it from the EVPN's local list */
@@ -499,7 +514,7 @@ void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn)
 
 	for (ALL_LIST_ELEMENTS_RO(zevpn->local_es_evi_list, node, es_evi))
 		if (es_evi->flags & ZEBRA_EVPNES_EVI_READY_FOR_BGP)
-			zebra_evpn_es_evi_send_to_client(es_evi->es, zevpn, true /* add */);
+			zebra_evpn_es_evi_send_to_client(es_evi, true /* add */);
 }
 
 /*****************************************************************************/
@@ -2104,19 +2119,17 @@ static int zebra_evpn_es_send_add_to_client(struct zebra_evpn_es *es)
 	stream_put_ipaddr(s, &zmh_info->es_originator_ip);
 	oper_up = !!(es->flags & ZEBRA_EVPNES_OPER_UP);
 	stream_putc(s, oper_up);
-	stream_putw(s, es->df_pref);
 	bypass = !!(es->flags & ZEBRA_EVPNES_BYPASS);
 	stream_putc(s, bypass);
+	stream_putq(s, es->df_number);
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug(
-			"send add local es %s %pIA active %u df_pref %u%s to %s",
-			es->esi_str, &zmh_info->es_originator_ip, oper_up,
-			es->df_pref, bypass ? " bypass" : "",
-			zebra_route_string(client->proto));
+		zlog_debug("send add local es %s %pIA active %u number %" PRIu64 "%s to %s",
+			   es->esi_str, &zmh_info->es_originator_ip, oper_up, es->df_number,
+			   bypass ? " bypass" : "", zebra_route_string(client->proto));
 
 	client->local_es_add_cnt++;
 	return zserv_send_message(client, s);
@@ -2205,14 +2218,7 @@ void zebra_evpn_es_send_all_to_client(bool add)
 					ZEBRA_EVPNES_EVI_READY_FOR_BGP))
 					continue;
 
-				if (add)
-					zebra_evpn_es_evi_send_to_client(
-						es, es_evi->zevpn,
-						true /* add */);
-				else
-					zebra_evpn_es_evi_send_to_client(
-						es, es_evi->zevpn,
-						false /* add */);
+				zebra_evpn_es_evi_send_to_client(es_evi, add);
 			}
 			if (!add)
 				zebra_evpn_es_send_del_to_client(es);
@@ -2446,6 +2452,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_
 	/* attach es to interface */
 	zif->es_info.es = es;
 	zebra_evpn_es_take_config(es, zif, df_pref);
+	zebra_evpn_es_df_life_begins(es);
 
 	/* attach interface to es */
 	es->zif = zif;
@@ -2796,9 +2803,11 @@ bool zebra_evpn_es_mac_ref(struct zebra_mac *mac, const esi_t *esi)
 }
 
 /* Inform BGP about local ES-EVI add or del */
-static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
-					    struct zebra_evpn *zevpn, bool add)
+static int zebra_evpn_es_evi_send_to_client(const struct zebra_evpn_es_evi *es_evi, bool add)
 {
+	const struct zebra_evpn *zevpn = es_evi->zevpn;
+	const struct zebra_evpn_es *es = es_evi->es;
+	struct zapi_evpn_es_evi evi;
 	struct zserv *client;
 	struct stream *s;
 
@@ -2814,15 +2823,22 @@ static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
 			zebra_vrf_get_evpn_id());
 	stream_put(s, &es->esi, sizeof(esi_t));
 	zebra_evpn_name_put(s, zevpn);
+	if (add) {
+		evi = (struct zapi_evpn_es_evi){
+			.number = es_evi->df_said.number,
+			.vid = es_evi->df_vid,
+			.held = evpn_df_held(&es_evi->df_said, zserv_client_number(client)),
+		};
+		zapi_evpn_es_evi_encode(s, &evi);
+	}
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("send %s local es %s evi %u to %s",
-				add ? "add" : "del",
-				es->esi_str, zevpn->vni,
-				zebra_route_string(client->proto));
+		zlog_debug("send %s local es %s evi %u number %" PRIu64 " vlan %u to %s",
+			   add ? "add" : "del", es->esi_str, zevpn->vni, es_evi->df_said.number,
+			   es_evi->df_vid, zebra_route_string(client->proto));
 
 	/* counted as ES-EVIs (show zebra client), not as ESs */
 	if (add)
@@ -2911,9 +2927,6 @@ void zebra_evpn_es_df_pref_update(struct zebra_evpn_es *es, uint16_t df_pref)
 	es->df_pref = df_pref;
 	/* run df election */
 	zebra_evpn_es_role_eval(es, __func__);
-	/* notify bgp */
-	if (es->flags & ZEBRA_EVPNES_READY_FOR_BGP)
-		zebra_evpn_es_send_add_to_client(es);
 }
 
 /* If bypass mode on an es changed we set all local macs to
@@ -3048,10 +3061,12 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 		zlog_debug("es %s state changed to %s ",
 				es->esi_str,
 				up ? "up" : "down");
-	if (up)
+	if (up) {
 		es->flags |= ZEBRA_EVPNES_OPER_UP;
-	else
+	} else {
 		es->flags &= ~ZEBRA_EVPNES_OPER_UP;
+		zebra_evpn_es_df_life_begins(es);
+	}
 	/* the port takes rows again, or none: then they go to the network */
 	zfdb_dev_kick_es(es);
 

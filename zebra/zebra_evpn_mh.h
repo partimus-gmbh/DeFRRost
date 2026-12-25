@@ -15,6 +15,7 @@
 #include "linklist.h"
 #include "bitfield.h"
 #include "lib/evpn_es_forward.h"
+#include "evpn_df_word.h"
 #include "typesafe.h"
 #include "zebra_vxlan.h"
 #include "zebra_vxlan_private.h"
@@ -84,10 +85,15 @@ struct zebra_evpn_es {
 	/* the zebra_evpn_es_fwd of a single-active ES */
 	struct list *fwd_list;
 
-	/* Preference config for BUM-DF election. Sent to BGP and
-	 * advertised via the ESR
-	 */
+	/* Preference config for BUM-DF election */
 	uint16_t df_pref;
+
+	/*
+	 * [EVPNES_LOCAL] The number of the segment for bgpd's words
+	 * (evpn_df_life()): another one when it is attached and when its port
+	 * goes down.
+	 */
+	uint64_t df_number;
 
 	/* When a new ES is configured it is held in a non-DF state
 	 * for 3 seconds. This allows the peer Type-4 routes to be
@@ -135,6 +141,11 @@ struct zebra_evpn_es_evi {
 	/* local ES-EVI */
 #define ZEBRA_EVPNES_EVI_LOCAL         (1 << 0) /* created by zebra */
 #define ZEBRA_EVPNES_EVI_READY_FOR_BGP (1 << 1) /* ready to be sent to BGP */
+
+	/* bgpd's word whether this node forwards for the EVI, and its number */
+	struct evpn_df_said df_said;
+	/* the VLAN ID that bgpd was told, by which the EVI is elected */
+	vlanid_t df_vid;
 
 	/* memory used for adding the es_evi to
 	 * es_evi->zevpn->es_evi_rb_tree
@@ -286,6 +297,8 @@ struct zebra_evpn_mh_info {
 	 */
 	struct zebra_evpn *es_base_evpn;
 	struct ipaddr es_originator_ip;
+	/* the last number of a segment or of an EVI at one (evpn_df_life()) */
+	uint64_t df_numbers;
 	/*
 	 * above 0: elections tell no port, and a base that is lost keeps its
 	 * address, zebra_evpn_es_ports_release() makes up for both

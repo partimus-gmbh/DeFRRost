@@ -383,7 +383,8 @@ static void happens(const struct event_of *event)
 		/* zebra says it of a VNI and a segment it has said before */
 		if (!now.local || !now.live[event->value])
 			break;
-		bgp_evpn_local_es_evi_add(base, &segment, vnis[event->value]);
+		bgp_evpn_local_es_evi_add(base, &segment, vnis[event->value],
+					  &(struct zapi_evpn_es_evi){ .number = 1 });
 		now.evi[event->value] = true;
 		break;
 	case EVI_LEAVES:

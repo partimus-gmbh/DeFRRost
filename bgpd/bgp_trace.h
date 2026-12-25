@@ -412,13 +412,12 @@ TRACEPOINT_EVENT(
 	frr_bgp,
 	evpn_mh_local_es_add_zrecv,
 	TP_ARGS(esi_t *, esi, struct ipaddr *, vtep,
-		uint8_t, active, uint8_t, bypass, uint16_t, df_pref),
+		uint8_t, active, uint8_t, bypass),
 	TP_FIELDS(
 		ctf_array(unsigned char, esi, esi, sizeof(esi_t))
 		ctf_array(unsigned char, vtep, vtep, sizeof(struct ipaddr))
 		ctf_integer(uint8_t, active, active)
 		ctf_integer(uint8_t, bypass, bypass)
-		ctf_integer(uint16_t, df_pref, df_pref)
 	)
 )
 TRACEPOINT_LOGLEVEL(frr_bgp, evpn_mh_local_es_add_zrecv, TRACE_INFO)

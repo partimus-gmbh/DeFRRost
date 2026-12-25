@@ -3880,7 +3880,7 @@ static int bgp_zebra_process_local_es_add(ZAPI_CALLBACK_ARGS)
 	struct ipaddr originator_ip = { .ipa_type = IPADDR_V4 };
 	uint8_t active;
 	uint8_t bypass;
-	uint16_t df_pref;
+	uint64_t number;
 
 	bgp = bgp_lookup_by_vrf_id(vrf_id);
 	if (!bgp)
@@ -3894,19 +3894,17 @@ static int bgp_zebra_process_local_es_add(ZAPI_CALLBACK_ARGS)
 		return -1;
 	}
 	active = stream_getc(s);
-	df_pref = stream_getw(s);
 	bypass = stream_getc(s);
+	number = stream_getq(s);
 
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Rx add ESI %s originator-ip %pIA active %u df_pref %u %s",
-			   esi_to_str(&esi, buf, sizeof(buf)), &originator_ip, active, df_pref,
+		zlog_debug("Rx add ESI %s originator-ip %pIA active %u number %" PRIu64 " %s",
+			   esi_to_str(&esi, buf, sizeof(buf)), &originator_ip, active, number,
 			   bypass ? "bypass" : "");
 
-	frrtrace(5, frr_bgp, evpn_mh_local_es_add_zrecv, &esi, &originator_ip, active, bypass,
-		 df_pref);
+	frrtrace(4, frr_bgp, evpn_mh_local_es_add_zrecv, &esi, &originator_ip, active, bypass);
 
-	bgp_evpn_local_es_add(bgp, &esi, originator_ip, active, df_pref,
-			      !!bypass);
+	bgp_evpn_local_es_add(bgp, &esi, originator_ip, active, number, !!bypass);
 
 	return 0;
 }
@@ -3944,6 +3942,7 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 	struct bgp *bgp;
 	struct stream *s;
 	struct zapi_evpn_name name;
+	struct zapi_evpn_es_evi evi;
 	char buf[ESI_STR_LEN];
 
 	bgp = bgp_lookup_by_vrf_id(vrf_id);
@@ -3955,6 +3954,11 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 	if (!bgp_zebra_evpn_name_read(s, ZAPI_EVPN_L2, "ES-EVI", &name))
 		return -1;
 	vni = name.wire.vni;
+	if (cmd == ZEBRA_LOCAL_ES_EVI_ADD && !zapi_evpn_es_evi_decode(s, &evi)) {
+		zlog_err("Rx ES-EVI from zebra for ESI %s and VNI %u without its number",
+			 esi_to_str(&esi, buf, sizeof(buf)), vni);
+		return -1;
+	}
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("Rx %s ESI %s VNI %u", (cmd == ZEBRA_LOCAL_ES_EVI_ADD) ? "add" : "del",
@@ -3966,7 +3970,7 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 	if (cmd == ZEBRA_LOCAL_ES_EVI_ADD) {
 		frrtrace(2, frr_bgp, evpn_mh_local_es_evi_add_zrecv, &esi, vni);
 
-		bgp_evpn_local_es_evi_add(bgp, &esi, vni);
+		bgp_evpn_local_es_evi_add(bgp, &esi, vni, &evi);
 	} else {
 		frrtrace(2, frr_bgp, evpn_mh_local_es_evi_del_zrecv, &esi, vni);
 

@@ -2271,8 +2271,7 @@ static void bgp_evpn_es_local_info_clear(struct bgp_evpn_es *es, bool finish)
 
 	was_local = bgp_evpn_es_answers_local(&esi);
 	UNSET_FLAG(es->flags, BGP_EVPNES_LOCAL | BGP_EVPNES_ENDS);
-	es->df_marked = false;
-	bgp_evpn_df_told_fini(&es->df_told);
+	bgp_evpn_df_es_end(es);
 
 	/* remove from the ES local list */
 	list_delete_node(bgp_mh_info->local_es_list, &es->es_listnode);
@@ -2596,11 +2595,12 @@ int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi)
  * ES.
  */
 int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_ip, bool oper_up,
-			  uint16_t df_pref, bool bypass)
+			  uint64_t number, bool bypass)
 {
 	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
 	bool new_es = true;
 	bool was_local;
+	bool known;
 
 	/*
 	 * The underlay moved while zebra was away: no DEL came for the old
@@ -2617,14 +2617,16 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 			new_es = false;
 	} else
 		es = bgp_evpn_es_new(bgp, esi);
+	known = !new_es && !CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE);
 	UNSET_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE);
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-		zlog_debug("add local es %s orig-ip %pIA df_pref %u %s", es->esi_str,
-			   &originator_ip, df_pref, bypass ? "bypass" : "");
+		zlog_debug("add local es %s orig-ip %pIA number %" PRIu64 " %s", es->esi_str,
+			   &originator_ip, number, bypass ? "bypass" : "");
 
 	bgp_evpn_local_es_address_set(es, &originator_ip);
 	bgp_evpn_es_local_info_set(bgp, es, bypass);
+	bgp_evpn_df_es_add(es, number, known);
 
 	/* import all remote Type-4 routes in the ES table */
 	if (new_es)
@@ -4747,13 +4749,15 @@ int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
  * goes with the last peer. The state of the ES (bypass, oper down, stale) does
  * not matter.
  */
-int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni)
+int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni,
+			      const struct zapi_evpn_es_evi *told)
 {
 	struct bgp_evpn_es_want want;
 	struct evpn_bd *vpn;
 	struct bgp_evpn_es *es;
 	struct bgp_evpn_es_evi *es_evi;
 	char buf[ESI_STR_LEN];
+	bool local, known;
 
 	es = bgp_evpn_es_find(esi);
 	if (!es || !bgp_evpn_is_es_local(es)) {
@@ -4777,12 +4781,12 @@ int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni)
 				es->esi_str, vni);
 
 	es_evi = bgp_evpn_es_evi_find(es, vpn);
-	if (es_evi)
-		UNSET_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE);
-
 	if (es_evi) {
-		if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
-			/* dup */
+		local = CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL);
+		known = local && !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE);
+		UNSET_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE);
+		bgp_evpn_df_evi_add(es_evi, told, known);
+		if (local)
 			return 0;
 	} else {
 		es_evi = bgp_evpn_es_evi_new(es, vpn);
@@ -4791,6 +4795,7 @@ int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni)
 				 bgp->vrf_id, es->esi_str, vni);
 			return -1;
 		}
+		bgp_evpn_df_evi_add(es_evi, told, false);
 	}
 
 	bgp_evpn_es_evi_local_info_set(es_evi);

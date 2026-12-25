@@ -313,6 +313,8 @@ void zevpn_l2_look(struct zebra_evpn *zevpn, bool asked)
 
 	l2_tenant_follow(zevpn);
 	zebra_evpn_tell(zevpn, asked);
+	/* by its VLAN, which can be another one, it is elected at each segment */
+	zebra_evpn_update_all_es(zevpn);
 	if (moves.read_hosts || moves.read_neighbors)
 		l2_read(zevpn, &moves);
 }

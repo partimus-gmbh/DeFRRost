@@ -216,8 +216,8 @@ static void segment_add(struct bgp *bgp)
 
 static void segment_evis_add(struct bgp *bgp)
 {
-	bgp_evpn_local_es_evi_add(bgp, &esi, 100);
-	bgp_evpn_local_es_evi_add(bgp, &esi, 200);
+	bgp_evpn_local_es_evi_add(bgp, &esi, 100, &(struct zapi_evpn_es_evi){ .number = 1 });
+	bgp_evpn_local_es_evi_add(bgp, &esi, 200, &(struct zapi_evpn_es_evi){ .number = 1 });
 	bgp_model_evpn_rd_pass_due();
 }
 
