@@ -4834,6 +4834,29 @@ static void zsvc_kobj_sweep(void)
 }
 
 /*
+ * d ends its realization r. The kernel puts the bridge's own entry without a VLAN
+ * into each VLAN as well. So where the bridge has begun to filter by VLAN since,
+ * entries of the MAC can stand that no set has asked about and zebra knows nothing
+ * of. They are looked after as behind a filter that is left: they go with the
+ * pass, unless a set asks for one.
+ */
+static void zsvc_real_strays(const struct zsvc_delivery *d, const struct zsvc_real *r)
+{
+	const struct interface *br = zsvc_if_lookup(r->br);
+	struct zsvc_vpls *vpls;
+
+	if (!r->routes || r->vid || !br || !br->info ||
+	    !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br->info))
+		return;
+	frr_each (zsvc_vplss, &zsvc_vplss, vpls) {
+		/* the pass leaves out one without a set, and that is what d's can be now */
+		zsvc_vpls_resolve(vpls);
+		if (vpls->binding.state == ZSVC_SVI_RESOLVED && vpls->binding.br_ifindex == r->br)
+			zfdb_gw_ask(r->br, vpls->binding.vid, &d->mac, ZFDB_GW_EV_FILTER_LEFT);
+	}
+}
+
+/*
  * After a pass over every bridge domain: a delivery no part wanted goes,
  * every other drives its realizations, a retired one that holds nothing
  * more goes, and the objects none asked for are released.
@@ -4856,6 +4879,10 @@ static void zsvc_delivery_sweep(void)
 		zsvc_delivery_vni_set(d, 0);
 		if (zevpn && d->class != ZSVC_MAC_NOT_DELIVERED)
 			zebra_evpn_rcv_owner_changed(zevpn, &d->mac, NULL);
+		if (d->bound)
+			zsvc_real_strays(d, &d->cur);
+		for (uint r = 0; r < darr_len(d->retired); r++)
+			zsvc_real_strays(d, &d->retired[r]);
 		zsvc_delivery_free(d);
 	}
 	for (uint idx = 0; idx < darr_len(zsvc_deliveries); idx++) {
@@ -4873,6 +4900,7 @@ static void zsvc_delivery_sweep(void)
 			zsvc_real_drive(d, &d->retired[r], false, false);
 		for (uint r = 0; r < darr_len(d->retired);) {
 			if (zsvc_real_empty(d, &d->retired[r])) {
+				zsvc_real_strays(d, &d->retired[r]);
 				darr_free(d->retired[r].a);
 				darr_remove(d->retired, r);
 			} else
