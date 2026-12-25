@@ -5671,7 +5671,9 @@ static void fdb_br_log(const struct fdb_run *run, const char *said)
 
 	zlog_debug("Tx bridge %u MAC %pEA VLAN %u row, seq %u, %s port %u%s%s%s%s: %s",
 		   key->ifindex, &key->mac, key->vlan, run->seq, names[run->msg],
-		   run->msg == ZFDB_BR_MSG_LOOK ? 0 : run->br->op.port,
+		   run->msg == ZFDB_BR_MSG_LOOK ? 0
+		   : is_put && put->on_bridge	? key->ifindex
+						: run->br->op.port,
 		   is_put && put->state == ZFDB_BR_ROW_STATIC ? " static" : "",
 		   is_put && put->sticky ? " sticky" : "",
 		   is_put && put->extern_learn ? " extern_learn" : "",

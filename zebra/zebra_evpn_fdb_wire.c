@@ -785,8 +785,8 @@ void zfdb_look_show(struct vty *vty, struct json_object *json)
 		return;
 	}
 	if (over)
-		vty_out(vty, "Leftover forwarding rows: found for %u MACs, the look %s\n",
-			looking.found, looking.look.state == ZFDB_LOOK_OVER ? "is over" : state);
+		vty_out(vty, "Leftover forwarding rows: %u found, the look %s\n", looking.found,
+			looking.look.state == ZFDB_LOOK_OVER ? "is over" : state);
 	else
 		vty_out(vty, "Leftover forwarding rows: looked for in %lu seconds\n", left);
 }
