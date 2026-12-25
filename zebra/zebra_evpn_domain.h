@@ -89,10 +89,11 @@ extern const struct zevpn_inst_entry *zevpn_inventory_applied(bool *transport);
  */
 extern const struct zevpn_inst_entry *zevpn_inventory_declared(void);
 /*
- * The applied entry of kind L2 with vni, NULL if none. Of two with one VNI
+ * The applied entry of kind with vni, NULL if none. Of two with one VNI
  * (a defect, validation refuses it) the first by its key, as the plan of the
- * L2 instances takes it.
+ * L2 instances takes it. zevpn_l2_entry_applied(): that of kind L2.
  */
+extern const struct zevpn_inst_entry *zevpn_entry_applied(enum zevpn_inst_kind kind, vni_t vni);
 extern const struct zevpn_inst_entry *zevpn_l2_entry_applied(vni_t vni);
 /*
  * The incarnation of the applied instance of kind that name is of, 0 for

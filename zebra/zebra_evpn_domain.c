@@ -62,8 +62,8 @@ struct zebra_evpn_domain {
 	char underlay[ZEVPN_INST_NAMSIZ];
 	/* the declared instances, in the tree's order (darr) */
 	struct zevpn_inst_entry *inventory;
-	/* those of kind L2 in the order of their VNIs, a VNI once (darr) */
-	const struct zevpn_inst_entry **l2_by_vni;
+	/* those of each kind in the order of their VNIs, a VNI once (darr) */
+	const struct zevpn_inst_entry **by_vni[ZEVPN_INST_L3 + 1];
 	/* the EVPN VRF, NULL while EVPN is off, and the number of its selection */
 	struct zebra_vrf *selected;
 	uint64_t selection;
@@ -108,12 +108,13 @@ static void zevpn_domain_free(void)
 		return;
 	assert(!zevpn_domain->selected && !zevpn_l2_set_count(zevpn_domain->l2));
 	zevpn_l2_set_fini(zevpn_domain->l2);
-	darr_free(zevpn_domain->l2_by_vni);
+	darr_free(zevpn_domain->by_vni[ZEVPN_INST_L2]);
+	darr_free(zevpn_domain->by_vni[ZEVPN_INST_L3]);
 	darr_free(zevpn_domain->inventory);
 	XFREE(MTYPE_ZEVPN_DOMAIN, zevpn_domain);
 }
 
-static int l2_by_vni_cmp(const void *a, const void *b)
+static int by_vni_cmp(const void *a, const void *b)
 {
 	const struct zevpn_inst_entry *const *x = a, *const *y = b;
 	int r = numcmp((*x)->vni, (*y)->vni);
@@ -121,34 +122,36 @@ static int l2_by_vni_cmp(const void *a, const void *b)
 	return r ? r : zevpn_inst_key_cmp(&(*x)->key, &(*y)->key);
 }
 
-/* The index of the L2 entries: of two with one VNI the first by its key has it. */
-static void l2_index_build(struct zebra_evpn_domain *dom)
+/* The index of the entries of kind: of two with one VNI the first by its key has it. */
+static void index_build(struct zebra_evpn_domain *dom, enum zevpn_inst_kind kind)
 {
 	const struct zevpn_inst_entry *e, **index = NULL;
 	unsigned int i, n = 0;
 
 	darr_foreach_p (dom->inventory, e)
-		if (e->key.kind == ZEVPN_INST_L2)
+		if (e->key.kind == kind)
 			*darr_append(index) = e;
 	if (darr_len(index) > 1)
-		qsort(index, darr_len(index), sizeof(*index), l2_by_vni_cmp);
+		qsort(index, darr_len(index), sizeof(*index), by_vni_cmp);
 	for (i = 0; i < darr_len(index); i++)
 		if (!n || index[n - 1]->vni != index[i]->vni)
 			index[n++] = index[i];
 	darr_setlen(index, n);
-	darr_free(dom->l2_by_vni);
-	dom->l2_by_vni = index;
+	darr_free(dom->by_vni[kind]);
+	dom->by_vni[kind] = index;
 }
 
-static const struct zevpn_inst_entry *l2_entry_of(const struct zebra_evpn_domain *dom, vni_t vni)
+static const struct zevpn_inst_entry *entry_of(const struct zebra_evpn_domain *dom,
+					       enum zevpn_inst_kind kind, vni_t vni)
 {
-	unsigned int lo = 0, hi = darr_len(dom->l2_by_vni), mid;
+	const struct zevpn_inst_entry *const *index = dom->by_vni[kind];
+	unsigned int lo = 0, hi = darr_len(index), mid;
 
 	while (lo < hi) {
 		mid = lo + (hi - lo) / 2;
-		if (dom->l2_by_vni[mid]->vni == vni)
-			return dom->l2_by_vni[mid];
-		if (dom->l2_by_vni[mid]->vni < vni)
+		if (index[mid]->vni == vni)
+			return index[mid];
+		if (index[mid]->vni < vni)
 			lo = mid + 1;
 		else
 			hi = mid;
@@ -179,7 +182,8 @@ void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *do
 	zevpn_domain_get();
 	darr_free(zevpn_domain->inventory);
 	zevpn_domain->inventory = after;
-	l2_index_build(zevpn_domain);
+	index_build(zevpn_domain, ZEVPN_INST_L2);
+	index_build(zevpn_domain, ZEVPN_INST_L3);
 	zevpn_domain->declared = dom != NULL;
 	zevpn_domain->enabled = dom && enabled;
 	if (!dom)
@@ -294,31 +298,30 @@ const struct zevpn_inst_entry *zevpn_inventory_declared(void)
 	return zevpn_domain ? zevpn_domain->inventory : NULL;
 }
 
+const struct zevpn_inst_entry *zevpn_entry_applied(enum zevpn_inst_kind kind, vni_t vni)
+{
+	return zevpn_domain && zebra_evpn_started() ? entry_of(zevpn_domain, kind, vni) : NULL;
+}
+
 const struct zevpn_inst_entry *zevpn_l2_entry_applied(vni_t vni)
 {
-	return zevpn_domain && zebra_evpn_started() ? l2_entry_of(zevpn_domain, vni) : NULL;
+	return zevpn_entry_applied(ZEVPN_INST_L2, vni);
 }
 
 uint64_t zevpn_msg_applied(enum zapi_evpn_kind kind, const struct zapi_evpn_name *name,
 			   const char *what)
 {
-	const struct zevpn_inst_entry *inventory, *e;
 	char buf[ZAPI_EVPN_NAME_STRLEN];
 	uint64_t incarnation = 0;
-	bool transport;
 
 	if (kind != name->kind) {
 		/* no instance that the message can be about */
-	} else if (kind == ZAPI_EVPN_L2) {
-		incarnation = zevpn_msg_entry(zevpn_l2_entry_applied(name->wire.vni), name);
 	} else {
-		inventory = zevpn_inventory_applied(&transport);
-		darr_foreach_p (inventory, e) {
-			if (e->key.kind != ZEVPN_INST_L3 || e->vni != name->wire.vni)
-				continue;
-			incarnation = zevpn_msg_entry(e, name);
-			break;
-		}
+		incarnation = zevpn_msg_entry(zevpn_entry_applied(kind == ZAPI_EVPN_L2
+									  ? ZEVPN_INST_L2
+									  : ZEVPN_INST_L3,
+								  name->wire.vni),
+					      name);
 	}
 	if (!incarnation && IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("%s of %s dropped: no such instance", what,
@@ -333,18 +336,9 @@ void zevpn_domain_terminate(void)
 
 const struct zevpn_inst_key *zevpn_domain_key_of(enum zevpn_inst_kind kind, vni_t vni)
 {
-	const struct zevpn_inst_entry *e;
+	const struct zevpn_inst_entry *e = zevpn_domain ? entry_of(zevpn_domain, kind, vni) : NULL;
 
-	if (!zevpn_domain)
-		return NULL;
-	if (kind == ZEVPN_INST_L2) {
-		e = l2_entry_of(zevpn_domain, vni);
-		return e ? &e->key : NULL;
-	}
-	darr_foreach_p (zevpn_domain->inventory, e)
-		if (e->key.kind == kind && e->vni == vni)
-			return &e->key;
-	return NULL;
+	return e ? &e->key : NULL;
 }
 
 /*
