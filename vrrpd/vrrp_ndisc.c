@@ -36,8 +36,8 @@ static int ndisc_fd = -1;
 /*
  * Build an unsolicited Neighbour Advertisement.
  *
- * ifp
- *    Interface to send Neighbor Advertisement on
+ * mac
+ *    MAC address to announce the address at
  *
  * ip
  *    IP address to send Neighbor Advertisement for
@@ -53,8 +53,8 @@ static int ndisc_fd = -1;
  *    -1 if bufsiz is too small
  *     0 otherwise
  */
-static int vrrp_ndisc_una_build(struct interface *ifp, struct ipaddr *ip,
-				uint8_t *buf, size_t bufsiz)
+static int vrrp_ndisc_una_build(const struct ethaddr *mac, struct ipaddr *ip, uint8_t *buf,
+				size_t bufsiz)
 {
 	if (bufsiz < VRRP_NDISC_SIZE)
 		return -1;
@@ -71,7 +71,7 @@ static int vrrp_ndisc_una_build(struct interface *ifp, struct ipaddr *ip,
 		(struct nd_opt_hdr *)((char *)ndh
 				      + sizeof(struct nd_neighbor_advert));
 	char *nd_opt_lladdr = ((char *)nd_opt_h + sizeof(struct nd_opt_hdr));
-	char *lladdr = (char *)ifp->hw_addr;
+	const uint8_t *lladdr = mac->octet;
 
 	/*
 	 * An IPv6 packet with a multicast destination address DST, consisting
@@ -146,7 +146,7 @@ int vrrp_ndisc_una_send(struct vrrp_router *r, struct ipaddr *ip)
 		return -1;
 	}
 
-	ret = vrrp_ndisc_una_build(ifp, ip, buf, sizeof(buf));
+	ret = vrrp_ndisc_una_build(&r->vmac, ip, buf, sizeof(buf));
 
 	if (ret == -1)
 		return ret;
@@ -157,7 +157,7 @@ int vrrp_ndisc_una_send(struct vrrp_router *r, struct ipaddr *ip)
 	/* Build the dst device */
 	memset(&sll, 0, sizeof(sll));
 	sll.sll_family = AF_PACKET;
-	memcpy(sll.sll_addr, ifp->hw_addr, ETH_ALEN);
+	memcpy(sll.sll_addr, r->vmac.octet, ETH_ALEN);
 	sll.sll_halen = ETH_ALEN;
 	sll.sll_ifindex = (int)ifp->ifindex;
 

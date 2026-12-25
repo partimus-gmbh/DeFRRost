@@ -47,12 +47,7 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.scapy_capture import start_capture, stop_capture
 from lib.topogen import get_topogen
-from scapy.all import rdpcap
-from scapy.layers.inet6 import ICMPv6ND_NA
-from scapy.layers.l2 import ARP, Ether
-
 from vrrp_common import (
     GATEWAYS,
     GROUP_ID,
@@ -119,6 +114,7 @@ from irb_edge_common import (
 )
 from irb_ra_common import Capture, check_ra_oper, check_ra_sent, ra_sent
 from irb_receive_common import receive_state
+from vrrp_mac_common import NeighCapture
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -432,33 +428,6 @@ def check_routed_by(tgen, src, master):
         master,
         got,
     )
-
-
-class NeighCapture:
-    "ARP and neighbor advertisements seen on an interface, until stop()."
-
-    count = 0
-
-    def __init__(self, node, iface):
-        NeighCapture.count += 1
-        self.node = node
-        self.path = os.path.join(
-            get_topogen().logdir, "neigh-%s-%d.pcap" % (node.name, NeighCapture.count)
-        )
-        self.proc = start_capture(node, iface, self.path, "arp or icmp6")
-
-    def stop(self):
-        """(ARP, NA): [(Ethernet source, sender MAC, sender address)] of the
-        ARP packets, [(Ethernet source, target)] of the neighbor
-        advertisements."""
-        stop_capture(self.node, self.proc, self.path)
-        arps, nas = [], []
-        for p in rdpcap(self.path):
-            if ARP in p:
-                arps.append((p[Ether].src, p[ARP].hwsrc, p[ARP].psrc))
-            elif ICMPv6ND_NA in p:
-                nas.append((p[Ether].src, p[ICMPv6ND_NA].tgt))
-        return arps, nas
 
 
 def move_master(tgen, to, cfg, **checks):

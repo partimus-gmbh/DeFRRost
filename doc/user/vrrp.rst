@@ -118,10 +118,9 @@ A set and a classic ``vrrp`` group with the same VRID on the set's SVI follow
 one rule, whatever came first: the set holds the VRID. The classic group is
 taken and kept, its router stops and waits in Initialize without a device,
 and ``show vrrp`` gives the reason (``Inactive``, ``inactiveReason`` in JSON:
-``held by the vrrp set vpls V anycast S``). The stopped router
-withdraws its own protodown request for its macvlans: from the take on the
-devices are the set's. Once the set no longer runs there (deleted, or not
-bound by zebra) the classic router does not start by itself: zebra has
+``held by the vrrp set vpls V anycast S``). Its macvlans stay
+protodown, unless they are the set's (below). Once the set no longer runs
+there (deleted, or not bound by zebra) the classic router does not start by itself: zebra has
 changed what is on the devices meanwhile. It stays in Initialize with the
 reason ``the vrrp set that held the VRID is gone, the group starts when it
 is applied again``, and starts at the next commit that changes the group:
@@ -132,6 +131,14 @@ configuration and a reconnect of zebra start nothing. A classic group no set
 took runs as usual. A set is bound only once zebra tells vrrpd where it
 runs: at a start of vrrpd the classic router runs until then, zebra keeps
 the set's devices meanwhile.
+
+A macvlan that has the MAC of a set and of a classic group, also one with
+another VRID, is the set's, as long as zebra holds it for the set: also while
+the set is not bound, because its other macvlan is missing for example. zebra
+tells vrrpd which macvlans it holds. The classic router leaves such a macvlan,
+vrrpd withdraws its own protodown request for it, and the router waits without
+a device. Once zebra lets the macvlan go, the classic router takes it and
+starts, unless a set took its VRID.
 
 vrrpd starts a router, and asks zebra for protodown or router
 advertisements, only on devices the zebra of the current session has

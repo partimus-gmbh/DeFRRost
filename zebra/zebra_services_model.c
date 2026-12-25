@@ -110,9 +110,19 @@ void zsvc_underlay_vrf(const struct lyd_node *domain, char *vrf, size_t size)
 
 bool zsvc_anycast_mac(const struct lyd_node *anycast, bool ipv6, struct ethaddr *mac)
 {
-	const char *value = yang_dnode_get_string(anycast, "mac");
+	bool vrrp = strmatch(yang_dnode_get_string(anycast, "redundancy-mode"), "vrrp");
+	const char *value = "auto";
 	uint8_t id;
 
+	/* a vrrp set can have a MAC per family, else mac is that of both */
+	if (vrrp)
+		value = yang_dnode_get_string(anycast, ipv6 ? "vrrp/ipv6/mac" : "vrrp/ipv4/mac");
+	if (strmatch(value, "ipv6")) {
+		zsvc_anycast_mac(anycast, true, mac);
+		return true;
+	}
+	if (strmatch(value, "auto"))
+		value = yang_dnode_get_string(anycast, "mac");
 	if (!strmatch(value, "auto")) {
 		yang_str2mac(value, mac);
 		return true;
@@ -124,7 +134,7 @@ bool zsvc_anycast_mac(const struct lyd_node *anycast, bool ipv6, struct ethaddr 
 	 * also with ipv4/advertisement-family ipv6: its IPv4 addresses keep
 	 * their MAC whichever instance elects for them.
 	 */
-	if (strmatch(yang_dnode_get_string(anycast, "redundancy-mode"), "vrrp"))
+	if (vrrp)
 		id = yang_dnode_get_uint8(anycast, "vrrp/group-id");
 	else
 		id = yang_dnode_get_uint8(anycast, "auto-mac-id");
@@ -493,6 +503,43 @@ static int svc_check_irb_vrrp(const char *vpls_name, const struct lyd_node *irb,
 	return ret;
 }
 
+/*
+ * Whether the set has a MAC of the family: with addresses of it, and an
+ * IPv4-only vrrp set that advertises over IPv6 has the IPv6 macvlan without
+ * addresses, as the carrier of its advertisements.
+ */
+static bool svc_anycast_has_mac(const struct lyd_node *set, bool ipv6)
+{
+	if (zsvc_anycast_has_af(set, ipv6))
+		return true;
+	return ipv6 && strmatch(yang_dnode_get_string(set, "redundancy-mode"), "vrrp") &&
+	       strmatch(yang_dnode_get_string(set, "vrrp/ipv4/advertisement-family"), "ipv6");
+}
+
+/*
+ * A vrrp set with a master per family has two MACs: the one device of one
+ * MAC would be up for the family this node is master of and protodown for
+ * the other.
+ */
+static int svc_check_vrrp_macs(const char *vpls_name, const struct lyd_node *set, char *errmsg,
+			       size_t errmsg_len)
+{
+	struct ethaddr mac4, mac6;
+
+	if (!strmatch(yang_dnode_get_string(set, "redundancy-mode"), "vrrp") ||
+	    !zsvc_anycast_has_af(set, false) || !zsvc_anycast_has_af(set, true) ||
+	    strmatch(yang_dnode_get_string(set, "vrrp/ipv4/advertisement-family"), "ipv6"))
+		return NB_OK;
+	zsvc_anycast_mac(set, false, &mac4);
+	zsvc_anycast_mac(set, true, &mac6);
+	if (memcmp(&mac4, &mac6, sizeof(mac4)))
+		return NB_OK;
+	snprintfrr(errmsg, errmsg_len,
+		   "Anycast set %s of %s has one MAC for both address families: with ipv4 advertisement-family ipv4 each family elects its own master, so each needs its own MAC",
+		   yang_dnode_get_string(set, "name"), vpls_name);
+	return NB_ERR_VALIDATION;
+}
+
 static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, char *errmsg,
 			 size_t errmsg_len)
 {
@@ -531,12 +578,13 @@ static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, cha
 		if (strcmp(set->schema->name, "anycast"))
 			continue;
 		name = yang_dnode_get_string(set, "name");
+		ret = svc_check_vrrp_macs(vpls_name, set, errmsg, errmsg_len);
 
 		for (int ipv6 = 0; ipv6 < 2 && ret == NB_OK; ipv6++) {
 			char macstr[ETHER_ADDR_STRLEN];
 			struct ethaddr mac;
 
-			if (!zsvc_anycast_has_af(set, ipv6))
+			if (!svc_anycast_has_mac(set, ipv6))
 				continue;
 			zsvc_anycast_mac(set, ipv6, &mac);
 			prefix_mac2str(&mac, macstr, sizeof(macstr));
@@ -551,21 +599,6 @@ static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, cha
 		}
 		if (ret != NB_OK)
 			break;
-		/*
-		 * An IPv4-only vrrp set that advertises over IPv6 has the
-		 * IPv6 macvlan without IPv6 addresses, as the carrier of its
-		 * advertisements: its MAC is the set's all the same.
-		 */
-		if (strmatch(yang_dnode_get_string(set, "redundancy-mode"), "vrrp") &&
-		    !zsvc_anycast_has_af(set, true) &&
-		    strmatch(yang_dnode_get_string(set, "vrrp/ipv4/advertisement-family"), "ipv6")) {
-			char macstr[ETHER_ADDR_STRLEN];
-			struct ethaddr mac;
-
-			zsvc_anycast_mac(set, true, &mac);
-			prefix_mac2str(&mac, macstr, sizeof(macstr));
-			svc_use_add(&uses, macstr, 0, name);
-		}
 	}
 
 	/* Sorted by (MAC, set): the same MAC in another set is a collision. */

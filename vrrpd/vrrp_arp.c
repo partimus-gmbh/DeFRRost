@@ -58,20 +58,16 @@ static ssize_t vrrp_send_garp(struct interface *ifp, uint8_t *buf,
 	return len;
 }
 
-/* Build a gratuitous ARP message over a specific interface */
-static ssize_t vrrp_build_garp(uint8_t *buf, const struct interface *ifp,
-			       const struct in_addr *v4)
+/* Build a gratuitous ARP message that announces v4 at mac */
+static ssize_t vrrp_build_garp(uint8_t *buf, const struct ethaddr *mac, const struct in_addr *v4)
 {
 	uint8_t *arp_ptr;
-
-	if (ifp->hw_addr_len == 0)
-		return -1;
 
 	/* Build Ethernet header */
 	struct ether_header *eth = (struct ether_header *)buf;
 
 	memset(eth->ether_dhost, 0xFF, ETH_ALEN);
-	memcpy(eth->ether_shost, ifp->hw_addr, ETH_ALEN);
+	memcpy(eth->ether_shost, mac->octet, ETH_ALEN);
 	eth->ether_type = htons(ETHERTYPE_ARP);
 
 	/* Build ARP payload */
@@ -84,7 +80,7 @@ static ssize_t vrrp_build_garp(uint8_t *buf, const struct interface *ifp,
 	arph->ar_op = htons(ARPOP_REQUEST);
 	arp_ptr = (uint8_t *)(arph + 1);
 	/* Source MAC: us */
-	memcpy(arp_ptr, ifp->hw_addr, ETH_ALEN);
+	memcpy(arp_ptr, mac->octet, ETH_ALEN);
 	arp_ptr += ETH_ALEN;
 	/* Source IP: us */
 	memcpy(arp_ptr, v4, sizeof(struct in_addr));
@@ -115,16 +111,12 @@ void vrrp_garp_send(struct vrrp_router *r, struct interface *ifp, const struct i
 		return;
 	}
 
-	/* Build garp */
-	garpbuf_len = vrrp_build_garp(garpbuf, ifp, v4);
-
-	if (garpbuf_len < 0) {
-		zlog_warn(
-			VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-			"Unable to send gratuitous ARP on %s; MAC address unknown",
-			r->vr->vrid, family2str(r->family), ifp->name);
-		return;
-	};
+	/*
+	 * The IPv4 instance has the virtual MAC of the IPv4 addresses, also
+	 * when the IPv6 one elects for them. Not ifp's: vrrpd's copy of a
+	 * device can have an older one.
+	 */
+	garpbuf_len = vrrp_build_garp(garpbuf, &r->vr->v4->vmac, v4);
 
 	/* Send garp */
 	inet_ntop(AF_INET, v4, astr, sizeof(astr));

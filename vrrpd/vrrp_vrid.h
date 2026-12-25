@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * Who holds the virtual router of one VRID on one interface: a classic
- * group of frr-vrrpd or a redundancy-mode vrrp set of frr-services.
+ * group of frr-vrrpd or a redundancy-mode vrrp set of frr-services. And
+ * who has a macvlan device there (struct vrrp_dev_use, below): the MAC of a
+ * set's device can be the one a classic router looks for, whatever the
+ * VRIDs of the two.
  *
  * The set that zebra bound to the interface holds it, a classic group with
  * the same VRID there waits. A classic group that a set took (it ran and
@@ -82,5 +85,31 @@ static inline bool vrrp_vrid_classic_inactive(const struct vrrp_vrid_holders *h)
 {
 	return h->classic && h->taken && !h->set;
 }
+
+/* A device, and the instance of a classic router that looks for its MAC on its SVI. */
+struct vrrp_dev_use {
+	/* zebra reported the device in this session, it is there */
+	bool known;
+	/* the device is a vrrp set's */
+	bool held;
+	/* it became the set's just now */
+	bool taken;
+	/* the classic router holds its VRID (vrrp_vrid_classic_runs()) */
+	bool runs;
+	/* its instance has the device */
+	bool has;
+};
+
+/* What the caller does, in this order. */
+struct vrrp_dev_actions {
+	/* the instance stops and lets go of the device */
+	bool classic_stop;
+	/* vrrpd no longer asks zebra for the device's protodown */
+	bool withdraw;
+	/* the instance takes the device and may start on it */
+	bool classic_take;
+};
+
+extern struct vrrp_dev_actions vrrp_dev_step(const struct vrrp_dev_use *use);
 
 #endif /* __VRRP_VRID_H__ */

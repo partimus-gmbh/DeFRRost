@@ -59,6 +59,29 @@ CASES += [
 
 CASES += [
     "order: three users of one value against their order name the first two",
+    "vmac: every combination of the leaves of a vrrp set",
+    "vmac: mac of an all-active and of an external-vrrp set",
+    "vmac: no group, broadcast or zero MAC as unique/mac",
+    "vmac: none as mac of an all-active set",
+    "vmac: none as mac of an external-vrrp set",
+    "vmac: none as mac of a vrrp set",
+    "vmac: none as vrrp/ipv4/mac",
+    "vmac: none as vrrp/ipv6/mac",
+    "vmac: none as the own router MAC",
+    "vmac: one family's MAC is the other's automatic one, a master per family",
+    "vmac: the same with one master for both",
+    "vmac: a MAC of the VRRP range with another group-id",
+    "vmac: vrrp/ipv4/mac is the unique MAC",
+    "vmac: vrrp/ipv6/mac is the unique MAC",
+    "vmac: mac of a vrrp set is the unique MAC",
+    "vmac: the address-less carrier has the unique MAC",
+    "vmac: the carrier's automatic MAC is the unique MAC",
+    "vmac: other MACs than the unique one",
+    "vmac: vrrp/ipv4/mac is an all-active set's MAC",
+    "vmac: vrrp/ipv6/mac is an external-vrrp set's MAC",
+    "vmac: two vrrp sets with one MAC",
+    "vmac: the address-less carrier has another set's MAC",
+    "vmac: a vrrp set whose MACs no other set has",
 ]
 
 CASES += [
