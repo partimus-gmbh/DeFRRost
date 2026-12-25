@@ -5318,6 +5318,40 @@ void vpn_leak_vrf_device_changed(struct bgp *bgp)
 	vpn_leak_postchange_all();
 }
 
+/* The imports of path_vpn that forward by EVPN, to zebra again. */
+static void vrf_import_evpn_announce(struct bgp_path_info *path_vpn)
+{
+	struct bgp_copy_link *link;
+	struct bgp_table *table;
+
+	if (!path_vpn->copies)
+		return;
+	frr_each (bgp_copy_links, &path_vpn->copies->links, link) {
+		if (!vrf_import_of(link, NULL) || !bgp_path_forwards_by_evpn(link->copy))
+			continue;
+		table = bgp_dest_table(link->copy->net);
+		bgp_zebra_announce_prefix(table->bgp, table->afi, table->safi,
+					  bgp_dest_get_prefix(link->copy->net));
+	}
+}
+
+void vpn_leak_evpn_forwarding_announce(struct bgp *from_bgp, afi_t afi)
+{
+	struct bgp_table *table = from_bgp->rib[afi][SAFI_UNICAST];
+	struct bgp_copy_link *link;
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+
+	for (dest = table ? bgp_table_top(table) : NULL; dest; dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+			if (!pi->copies)
+				continue;
+			frr_each (bgp_copy_links, &pi->copies->links, link)
+				if (link->kind == BGP_COPY_VPN_EXPORT)
+					vrf_import_evpn_announce(link->copy);
+		}
+}
+
 /* When a bgp vrf instance is unconfigured, remove its routes
  * from the VPN table and this vrf could be importing routes from other
  * bgp vrf instances, unimport them.

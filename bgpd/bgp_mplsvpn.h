@@ -680,6 +680,15 @@ extern void vpn_leak_postchange_all(void);
  */
 extern void vpn_leak_vrf_device_changed(struct bgp *bgp);
 /*
+ * The SVI of from_bgp's L3VNI is another one, or zebra is new: a route that
+ * another instance imports of from_bgp's in afi and forwards by EVPN
+ * (bgp_path_forwards_by_evpn()) names that SVI, and goes to zebra again. No
+ * path changed, so no import and no best path selection sends it. The imports
+ * are found by the record of the copies (bgp_copy.h) of from_bgp's own table:
+ * the table of no other instance is walked.
+ */
+extern void vpn_leak_evpn_forwarding_announce(struct bgp *from_bgp, afi_t afi);
+/*
  * Whether what the copy forwards through is there: the VRF of its source,
  * the device of that VRF where the copy needs it, and the SID of an SRv6
  * export. The one rule for whoever sets BGP_PATH_VALID on a copy that the VPN
