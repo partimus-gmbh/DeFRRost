@@ -22,20 +22,21 @@ import os
 import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons
-from lib.mgmt_edit import edits_ok, vrf_edits
+from lib.evpn_segment import segment_ok
+from lib.mgmt_edit import config, edits_ok, vrf_edits
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 
 # the VLAN of each VNI, on both routers
-VLANS = {100: 10, 1000: 99, 2000: 98}
-L2_VNIS = (100,)
+VLANS = {100: 10, 200: 20, 300: 30, 1000: 99, 2000: 98}
+L2_VNIS = (100, 200, 300)
 L3_VNI, OTHER_L3_VNI = 1000, 2000
 # r1's bridge of each VNI, r2 has br0 alone
-BRIDGES = {100: "br0", 1000: "br9", 2000: "br8"}
+BRIDGES = {100: "br0", 200: "br0", 300: "br3", 1000: "br9", 2000: "br8"}
 # the IP-VRF of each VNI, the table of each and the net of its addresses
-TENANTS = {100: "RED", 1000: "RED", 2000: "BLUE"}
+TENANTS = {100: "RED", 200: "RED", 300: "RED", 1000: "RED", 2000: "BLUE"}
 TABLES = {"RED": 10, "BLUE": 20}
 NETS = {"RED": "10.201.%s.1", "BLUE": "10.202.%s.1"}
 
@@ -98,6 +99,17 @@ def vxlan(router, vni, br, vid):
     )
 
 
+def single(router):
+    "The device of many VNIs, without a VLAN and down."
+    sh(
+        router,
+        "ip link add vxlan0 type vxlan dstport 4789 local %s nolearning external"
+        % LO[router.name],
+        "ip link set vxlan0 master br0 addrgenmode none",
+        "bridge link set dev vxlan0 vlan_tunnel on learning off",
+    )
+
+
 def address(router, vrf):
     "The router's own address in vrf."
     return NETS[vrf] % router.name[1:]
@@ -117,19 +129,14 @@ def devices(r1, r2):
                 "ip link set %s up" % vrf,
                 "ip addr add %s/32 dev %s" % (address(router, vrf), vrf),
             )
+    for br, vrf in {BRIDGES[vni]: TENANTS[vni] for vni in VLANS}.items():
+        bridge(r1, br, vrf)
     for vni, vid in VLANS.items():
-        bridge(r1, BRIDGES[vni], TENANTS[vni])
         port(r1, "h%d" % vid, BRIDGES[vni], vid)
         svi(r1, BRIDGES[vni], vid, TENANTS[vni])
         vxlan(r1, vni, BRIDGES[vni], vid)
     bridge(r2, "br0")
-    sh(
-        r2,
-        "ip link add vxlan0 type vxlan dstport 4789 local %s nolearning external"
-        % LO["r2"],
-        "ip link set vxlan0 master br0 addrgenmode none",
-        "bridge link set dev vxlan0 vlan_tunnel on learning off",
-    )
+    single(r2)
     for vni, vid in VLANS.items():
         port(r2, "h%d" % vid, "br0", vid)
         svi(r2, "br0", vid, TENANTS[vni])
@@ -241,7 +248,65 @@ def enslave_hosts(r1, r2):
         )
 
 
-def started(request, hosts=False):
+# the host with a link to each VTEP, an Ethernet segment, and that segment
+HM_MAC, HM_IP = "00:00:5e:00:53:aa", "10.10.0.20"
+SEGMENT = "hostbond1"
+ESI = "03:44:38:39:ff:ff:01:00:00:01"
+
+
+def add_segment_host(tgen):
+    tgen.add_host("hm", HM_IP + "/24", "via 10.10.0.1")
+    for number in (1, 2):
+        router = tgen.gears["r%d" % number]
+        tgen.add_link(router, tgen.gears["hm"], router.name + "-hm", "eth%d" % number)
+
+
+def attach_segment(tgen):
+    """hm bonds its two links. It takes frames from both and sends on one, see
+    hm_sends_to(). Each VTEP has its link in a bond of its own, the segment, an
+    access port of VLAN 10."""
+    hm = tgen.gears["hm"]
+    sh(
+        hm,
+        "ip addr flush dev eth1",
+        "ip link add bond0 type bond mode active-backup miimon 100"
+        " all_slaves_active 1 num_grat_arp 0",
+        "ip link set bond0 address " + HM_MAC,
+    )
+    for member in ("eth1", "eth2"):
+        sh(
+            hm,
+            "ip link set %s down" % member,
+            "ip link set %s master bond0" % member,
+            "ip link set %s up" % member,
+        )
+    sh(hm, "ip link set bond0 up", "ip addr add %s/24 dev bond0" % HM_IP)
+    for name in ("r1", "r2"):
+        router = tgen.gears[name]
+        sh(
+            router,
+            "ip link add %s type bond mode active-backup miimon 100" % SEGMENT,
+            "ip link set %s-hm down" % name,
+            "ip link set %s-hm master %s" % (name, SEGMENT),
+            "ip link set %s-hm up" % name,
+            "ip link set %s master br0 addrgenmode none" % SEGMENT,
+            "bridge vlan add vid 10 dev %s pvid untagged" % SEGMENT,
+            "ip link set %s up" % SEGMENT,
+        )
+
+
+def configure_segment(router):
+    config(router, "configure terminal\nevpn mh startup-delay 0\n")
+    segment_ok(router, SEGMENT, ESI)
+
+
+def hm_sends_to(tgen, router):
+    "hm sends on its link to router alone."
+    member = "eth" + router.name[1:]
+    sh(tgen.gears["hm"], "ip link set bond0 type bond active_slave " + member)
+
+
+def started(request, hosts=False, segment=False):
     "The two VTEPs, configured, every instance up on both."
     if not topotest.platform_has_evpn():
         pytest.skip("platform does not support EVPN")
@@ -254,6 +319,8 @@ def started(request, hosts=False):
             tgen.gears["s1"].add_link(tgen.gears[name])
         if hosts:
             add_hosts(tgen)
+        if segment:
+            add_segment_host(tgen)
 
     tgen = Topogen(topology, request.module.__name__)
     tgen.start_topology()
@@ -261,6 +328,8 @@ def started(request, hosts=False):
     devices(r1, r2)
     if hosts:
         enslave_hosts(r1, r2)
+    if segment:
+        attach_segment(tgen)
     for router in (r1, r2):
         router.load_frr_config(
             os.path.join(CWD, router.name, "frr.conf"),
@@ -270,6 +339,8 @@ def started(request, hosts=False):
     for router in (r1, r2):
         expect(backend, router)
         configure(router)
+        if segment:
+            configure_segment(router)
     for router in (r1, r2):
         for vni in VLANS:
             expect(serves, router, vni)
@@ -371,19 +442,20 @@ def bgpd_at_zebra(router):
     return None
 
 
-def announced(router):
-    "How many L3 instances zebra announced to bgpd and took back, one by one."
+def announced(router, kind="l3vni"):
+    """How many L3 instances zebra announced to bgpd and took back, one by one,
+    with kind "vni" how many L2 instances."""
     client = bgpd_at_zebra(router)
     if client is None:
         return None
-    l3vni = client["evpn"]["l3vni"]
-    return {"add": l3vni["add"], "delete": l3vni["delete"]}
+    count = client["evpn"][kind]
+    return {"add": count["add"], "delete": count["delete"]}
 
 
-def announced_since(router, before, add, delete):
+def announced_since(router, before, add, delete, kind="l3vni"):
     "zebra has announced add instances since before, and taken back delete."
     want = {"add": before["add"] + add, "delete": before["delete"] + delete}
-    got = announced(router)
+    got = announced(router, kind)
     return None if got == want else "%s: %s, not %s" % (router.name, got, want)
 
 
@@ -399,11 +471,55 @@ def asked(router):
 
 def router_mac_at(router, peer, dev):
     "router has the MAC of peer's SVI dev as the router MAC of the L3VNI."
-    mac = mac_of(peer, dev)
+    address_of = mac_of(peer, dev)
     out = show(router, "show evpn rmac vni %d json" % L3_VNI) or {}
-    if mac in out:
+    if address_of in out:
         return None
-    return "%s: %s is no router MAC, those are %s" % (router.name, mac, list(out))
+    return "%s: %s is no router MAC, those are %s" % (
+        router.name,
+        address_of,
+        list(out),
+    )
+
+
+def mac(router, vni, address, kind):
+    "zebra has the MAC as kind (local, remote), or not at all with None."
+    out = show(router, "show evpn mac vni %d json" % vni)
+    if out is None:
+        return "%s: no answer for the MACs of VNI %d" % (router.name, vni)
+    got = out.get("macs", {}).get(address, {}).get("type")
+    if got == kind:
+        return None
+    return "%s: %s is %s in VNI %d, not %s" % (router.name, address, got, vni, kind)
+
+
+def neighbor(router, vni, address, kind):
+    "The same for a neighbor."
+    out = show(router, "show evpn arp-cache vni %d json" % vni)
+    if out is None:
+        return "%s: no answer for the neighbors of VNI %d" % (router.name, vni)
+    got = out.get(address, {}).get("type")
+    if got == kind:
+        return None
+    return "%s: %s is %s in VNI %d, not %s" % (router.name, address, got, vni, kind)
+
+
+def bridge_row(router, dev, address, vlans, others=()):
+    """The bridge's rows of the MAC behind dev are those of vlans, None: no VLAN.
+    One in a VLAN of others may be there too."""
+    rows = json.loads(router.cmd_raises("bridge -j fdb show dev %s" % dev))
+    got = {
+        row.get("vlan") for row in rows if row["mac"] == address and row.get("master")
+    }
+    if got - set(others) == set(vlans):
+        return None
+    return "%s: %s has rows in %s on %s, not in %s" % (
+        router.name,
+        address,
+        got,
+        dev,
+        vlans,
+    )
 
 
 def pings(router, peer, vrf):
