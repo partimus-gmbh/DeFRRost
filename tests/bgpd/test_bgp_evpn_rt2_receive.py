@@ -39,6 +39,7 @@ HOSTS = [
     "a host of a peer",
     "a host of this node and a peer",
     "a host of two peers, one by proxy",
+    "a host of three peers, two by proxy",
 ]
 STATES = [
     "not local",
@@ -159,6 +160,10 @@ for state, left in (("not local", "by next hop"), ("in LACP bypass", "no route")
 CHECKS += [
     "a group without a number: the host by next hop",
     "the group gets its number: the host by the group",
+    "a segment becomes local behind an unreachable host: the next host is told",
+    "a host of this node and a peer: the peer withdraws it",
+    "a host of this node and a peer: the peer has it again",
+    "a segment that ends with its last host",
     "three paths of a host in a circle, by proxy, its own and elsewhere",
     "three paths of a host in a circle, of this node, of a peer and elsewhere",
     "a MAC address of this node: the segment not local, then every state",

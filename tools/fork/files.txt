@@ -275,6 +275,7 @@ tests/bgpd/test_bgp_evpn_domain.c
 tests/bgpd/test_bgp_evpn_domain_status.c
 tests/bgpd/test_bgp_evpn_es_answer.c
 tests/bgpd/test_bgp_evpn_imet_receive.c
+tests/bgpd/test_bgp_evpn_import_walk.c
 tests/bgpd/test_bgp_evpn_link_bind.c
 tests/bgpd/test_bgp_evpn_local_deferred.c
 tests/bgpd/test_bgp_evpn_local_deferred.h

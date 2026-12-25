@@ -2298,6 +2298,40 @@ nodist_tests_bgpd_test_bgp_evpn_tenant_import_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_tenant_import.py
 
+# what an IP-VRF imports, through orders of two and three events
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_import_walk
+endif
+tests_bgpd_test_bgp_evpn_import_walk_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_import_walk_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_import_walk_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_import_walk_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=_event_add_timer \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_remote_end \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_mac_exist \
+	-Wl,--wrap=zclient_send_message \
+	-Wl,--wrap=zclient_nhg_send \
+	-Wl,--wrap=zclient_route_send \
+	# end
+tests_bgpd_test_bgp_evpn_import_walk_SOURCES = \
+	tests/bgpd/test_bgp_evpn_import_walk.c \
+	tests/bgpd/test_bgp_evpn_rt2_receive.h \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_evpn_import_walk_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_import_walk.py
+
 # the receipt of type 3 routes by their originating router's IP address
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_imet_receive
