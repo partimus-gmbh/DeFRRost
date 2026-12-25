@@ -324,9 +324,17 @@ extern void bgp_model_evpn_router_id_changed(struct bgp *bgp);
 /*
  * The router-id of the EVPN instance bgp changed, behind the derivation of the
  * RDs: a published VNI or L3VNI whose VXLAN device has no local address takes
- * it as its endpoint. The caller originates the routes again.
+ * it as its endpoint, and so do the local segments of a node without one. The
+ * caller originates the routes again, but for those of the segments.
  */
 extern void bgp_model_evpn_endpoints_follow(struct bgp *bgp);
+
+/*
+ * The endpoint of what is published from zebra's address told: zero, of a
+ * VXLAN device without a local address, is the router-id of the EVPN
+ * instance. follows says which, for bgp_model_evpn_endpoints_follow().
+ */
+extern struct ipaddr bgp_model_evpn_endpoint(const struct ipaddr *told, bool *follows);
 
 /*
  * A fragment of a local segment came or went: the pass of the RDs' numbers is

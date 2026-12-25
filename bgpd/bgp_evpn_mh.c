@@ -2592,6 +2592,7 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 			  uint64_t number, bool bypass)
 {
 	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
+	struct ipaddr endpoint;
 	bool new_es = true;
 	bool was_local;
 	bool known;
@@ -2618,7 +2619,8 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 		zlog_debug("add local es %s orig-ip %pIA number %" PRIu64 " %s", es->esi_str,
 			   &originator_ip, number, bypass ? "bypass" : "");
 
-	bgp_evpn_local_es_address_set(es, &originator_ip);
+	endpoint = bgp_model_evpn_endpoint(&originator_ip, &es->endpoint_follows);
+	bgp_evpn_local_es_address_set(es, &endpoint);
 	bgp_evpn_es_local_info_set(bgp, es, bypass);
 	bgp_evpn_df_es_add(es, number, known);
 
@@ -2637,6 +2639,22 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 		bgp_evpn_es_ask(esi);
 
 	return 0;
+}
+
+void bgp_evpn_es_endpoint_follow(struct bgp *bgp, const struct ipaddr *endpoint)
+{
+	struct bgp_evpn_es *es;
+	struct listnode *node;
+
+	if (!bgp_mh_info)
+		return;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es)) {
+		if (!es->endpoint_follows || bgp_evpn_local_es_bgp(es) != bgp)
+			continue;
+		bgp_evpn_local_es_address_set(es, endpoint);
+		bgp_evpn_es_settle(es);
+	}
 }
 
 void bgp_evpn_es_router_id_withdraw(struct bgp *bgp)

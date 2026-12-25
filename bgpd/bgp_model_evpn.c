@@ -144,7 +144,7 @@ struct mevpn_bd {
 	uint64_t incarnation;
 	/* zero: the VXLAN device has no local address */
 	struct ipaddr vtep;
-	/* it was zero at the publish: the endpoint is the router-id (mevpn_endpoint()) */
+	/* it was zero at the publish: the endpoint is the router-id (bgp_model_evpn_endpoint()) */
 	bool endpoint_follows;
 	vrf_id_t tenant_vrf_id;
 	struct in_addr mcast_grp;
@@ -701,12 +701,7 @@ static uint64_t mevpn_incarnation(const struct mevpn_at *at)
 /* The time of bd's held binding is over, see mevpn_bind_do(). */
 static void mevpn_held_over(struct event *event);
 
-/*
- * The endpoint of what is published from zebra's address told: zero, of a
- * VXLAN device without a local address, is the router-id of the EVPN
- * instance. follows says which, for bgp_model_evpn_endpoints_follow().
- */
-static struct ipaddr mevpn_endpoint(const struct ipaddr *told, bool *follows)
+struct ipaddr bgp_model_evpn_endpoint(const struct ipaddr *told, bool *follows)
 {
 	const struct bgp *base = mevpn_base();
 	struct ipaddr endpoint = *told;
@@ -831,7 +826,7 @@ static int mevpn_bind_do(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input,
 	for (int k = 0; k < out.n; k++) {
 		switch (out.actions[k]) {
 		case BGP_EVPN_BD_DO_PUBLISH:
-			endpoint = mevpn_endpoint(&bd->vtep, &bd->endpoint_follows);
+			endpoint = bgp_model_evpn_endpoint(&bd->vtep, &bd->endpoint_follows);
 			ret = bgp_evpn_local_vni_add(at->bgp, bd->vni, &endpoint, bd->tenant_vrf_id,
 						     bd->mcast_grp, bd->svi_ifindex);
 			/* a publish without a VNI makes it */
@@ -1251,7 +1246,7 @@ static bool mevpn_ipvrf_publish(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf
 
 	if (bgp_lookup_by_vrf_id(ip->vrf_id) != at->bgp_vrf)
 		return false;
-	endpoint = mevpn_endpoint(&ip->originator, &ip->endpoint_follows);
+	endpoint = bgp_model_evpn_endpoint(&ip->originator, &ip->endpoint_follows);
 	return bgp_evpn_local_l3vni_add(ip->l3vni, ip->vrf_id, &ip->svi_rmac, &ip->vrr_rmac,
 					&endpoint, ip->asymmetric, ip->svi_ifindex,
 					ip->is_anycast_mac) == 0;
@@ -2611,6 +2606,7 @@ void bgp_model_evpn_endpoints_follow(struct bgp *bgp)
 		if (bgp_vrf && bgp_vrf->l3vni)
 			bgp_evpn_handle_tunnel_ip_change(bgp_vrf, bgp, NULL, &endpoint);
 	}
+	bgp_evpn_es_endpoint_follow(bgp, &endpoint);
 }
 
 void bgp_model_evpn_terminate(void)

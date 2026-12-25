@@ -136,6 +136,8 @@ struct bgp_evpn_es {
 
 	/* [EVPNES_LOCAL] originator ip address  */
 	struct ipaddr originator_ip;
+	/* zebra said none: it is the router-id (bgp_model_evpn_endpoint()) */
+	bool endpoint_follows;
 
 	/* [EVPNES_LOCAL] Route table for EVPN routes for this ESI-
 	 * - Type-4 local and remote routes
@@ -551,6 +553,12 @@ extern void bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf);
  * the pass behind the change (bgp_model_evpn_router_id_changed()).
  */
 extern void bgp_evpn_es_router_id_withdraw(struct bgp *bgp);
+
+/*
+ * endpoint is the router ID now: the routes of the segments that follow it go
+ * under the one before and come under this one.
+ */
+extern void bgp_evpn_es_endpoint_follow(struct bgp *bgp, const struct ipaddr *endpoint);
 
 /*
  * The fragments' part in the pass of the RDs' numbers (bgp_rd_index.h). The
