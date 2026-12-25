@@ -544,6 +544,110 @@ static void restart_rows(void)
 }
 
 /* The kernel replaced the bond and zebra did not hear of the old one's end */
+/* The session of now ends, without graceful restart. It left a message that nobody read, 0: none. */
+static bool graceful;
+
+static void session_ends(uint16_t unread, bool read_to_end)
+{
+	struct zserv client = {
+		.proto = ZEBRA_ROUTE_BGP,
+		.number = session,
+		.read_to_end = read_to_end,
+		.ibuf_fifo = stream_fifo_new(),
+	};
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+
+	pthread_mutex_init(&client.ibuf_mtx, NULL);
+	zclient_create_header(s, unread, VRF_DEFAULT);
+	if (unread)
+		stream_fifo_push(client.ibuf_fifo, s);
+	else
+		stream_free(s);
+	zebra_evpn_es_roles_session_ends(&client, graceful);
+	stream_fifo_free(client.ibuf_fifo);
+	pthread_mutex_destroy(&client.ibuf_mtx);
+	session++;
+}
+
+static void kept_time_ends(void)
+{
+	struct event *timer = zmh_info->t_df_kept;
+	struct event over = {};
+	void (*func)(struct event *event);
+
+	if (!timer)
+		return;
+	func = timer->func;
+	event_cancel(&zmh_info->t_df_kept);
+	func(&over);
+}
+
+/* bgpd ends without graceful restart */
+static void alone_rows(void)
+{
+	peer(7, false);
+	told[0] = '\0';
+	zmh_info->df_keep_sec = EVPN_DF_KEEP_SEC;
+
+	word(VNI_10, EVPN_DF_WORD_ALONE);
+	check("alone: this node forwards", "open, 0 peers");
+	session_ends(0, true);
+	check("alone: bgpd ends, the word is kept", "");
+	zebra_evpn_remote_es_cleanup(RIB_CUT_ALL, NULL);
+	check("alone: what goes with the session leaves it", "");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	kept_time_ends();
+	check("alone: a new bgpd said its word, the time ends nothing", "");
+
+	word(VNI_10, EVPN_DF_WORD_ALONE);
+	session_ends(ZEBRA_ROUTE_DELETE, true);
+	check("alone: a route that nobody read does not count", "");
+	kept_time_ends();
+	check("alone: nobody said a word in time", "closed, 0 peers");
+
+	word(VNI_10, EVPN_DF_WORD_ALONE);
+	session_ends(0, true);
+	check("alone: it is kept again", "open, 0 peers");
+	session_ends(0, true);
+	check("alone: the next bgpd ends without a word", "closed, 0 peers");
+
+	word(VNI_10, EVPN_DF_WORD_ALONE);
+	session_ends(0, true);
+	graceful = true;
+	told[0] = '\0';
+	session_ends(0, true);
+	check("alone: also where that one restarts gracefully", "closed, 0 peers");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	told[0] = '\0';
+	session_ends(0, true);
+	check("graceful restart: a word stands, alone or not", "");
+	graceful = false;
+
+	word(VNI_10, EVPN_DF_WORD_ALONE);
+	told[0] = '\0';
+	session_ends(ZEBRA_EVPN_ES_ROLE, true);
+	check("alone: a word that nobody read may take it back", "closed, 0 peers");
+	word(VNI_10, EVPN_DF_WORD_ALONE);
+	told[0] = '\0';
+	session_ends(ZEBRA_REMOTE_ES_VTEP_ADD, true);
+	check("alone: a peer that nobody read", "closed, 0 peers");
+	word(VNI_10, EVPN_DF_WORD_ALONE);
+	told[0] = '\0';
+	session_ends(0, false);
+	check("alone: the socket was not read to its end", "closed, 0 peers");
+
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	told[0] = '\0';
+	session_ends(0, true);
+	check("not alone: the word goes with the session", "closed, 0 peers");
+	word(VNI_10, EVPN_DF_WORD_ALONE);
+	peer(7, true);
+	told[0] = '\0';
+	session_ends(0, true);
+	check("alone by the word and not by the peers: it goes", "closed, 1 peers, group");
+	event_cancel(&zmh_info->t_df_kept);
+}
+
 static void replaced_rows(void)
 {
 	if_set_index(port->ifp, 300);
@@ -635,6 +739,7 @@ int main(int argc, char **argv)
 	next_hop_rows();
 	ten_peers_rows();
 	restart_rows();
+	alone_rows();
 	replaced_rows();
 	configured_first_rows();
 

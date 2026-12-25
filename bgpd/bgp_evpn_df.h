@@ -113,6 +113,10 @@ extern void bgp_evpn_df_mark_all(void);
 extern void bgp_evpn_df_route_look(struct evpn_bd *vpn, const struct prefix_evpn *evp);
 /* The local EVIs of vpn: its RD came or went, and their routes with it. */
 extern void bgp_evpn_df_bd_mark(struct evpn_bd *vpn);
+/* A session came up or went down, or gave its End-of-RIB: whether all neighbors told all. */
+extern void bgp_evpn_df_neighbors_look(void);
+/* bgp has another time for which zebra keeps what its bgpd said. */
+extern void bgp_evpn_df_keep_say(const struct bgp *bgp);
 /* What held a word back is over. The segment kept its mark. */
 extern void bgp_evpn_df_ask(void);
 /* waits: the table of L2VPN EVPN still does, after a restart (bgp_gr_table_waits()) */

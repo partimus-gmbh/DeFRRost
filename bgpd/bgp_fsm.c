@@ -2153,6 +2153,8 @@ void bgp_fsm_change_status(struct peer_connection *connection,
 	peer->last_major_event = peer->cur_event;
 
 	hook_call(peer_status_changed, connection);
+	if (connection->ostatus == Established || status == Established)
+		bgp_evpn_df_neighbors_look();
 
 	if (status == Established)
 		connection->dir = ESTABLISHED;

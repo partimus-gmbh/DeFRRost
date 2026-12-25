@@ -4497,6 +4497,25 @@ int zebra_rib_queue_evpn_es_role(vni_t vni, uint64_t incarnation, const esi_t *e
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
+bool rib_evpn_df_other_waits(const esi_t *esi, uint32_t session)
+{
+	const struct list *l = zrouter.mq ? zrouter.mq->subq[META_QUEUE_EVPN] : NULL;
+	const struct wq_evpn_wrapper *w;
+	const struct listnode *node;
+
+	if (!l)
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(l, node, w)) {
+		if (w->session != session || memcmp(&w->esi, esi, sizeof(*esi)))
+			continue;
+		if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_ES && w->add_p)
+			return true;
+		if (w->type == WQ_EVPN_WRAPPER_TYPE_ES_ROLE && w->df_word != EVPN_DF_WORD_ALONE)
+			return true;
+	}
+	return false;
+}
+
 void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
 {
 	struct list *l = zrouter.mq ? zrouter.mq->subq[META_QUEUE_EVPN] : NULL;

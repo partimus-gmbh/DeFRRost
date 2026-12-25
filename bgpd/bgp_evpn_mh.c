@@ -1352,6 +1352,8 @@ static struct bgp_evpn_es_vtep *bgp_evpn_es_vtep_new(struct bgp_evpn_es *es, str
 	ipaddr2str(&es_vtep->vtep_ip, es_vtep->vtep_str, sizeof(es_vtep->vtep_str));
 	listnode_init(&es_vtep->es_listnode, es_vtep);
 	listnode_add_sort(es->es_vtep_list, &es_vtep->es_listnode);
+	/* another node, also where no ES route of it is here */
+	bgp_evpn_df_mark(es);
 
 	return es_vtep;
 }
@@ -1367,6 +1369,7 @@ static void bgp_evpn_es_vtep_free(struct bgp_evpn_es_vtep *es_vtep)
 
 	list_delete_node(es->es_vtep_list, &es_vtep->es_listnode);
 	XFREE(MTYPE_BGP_EVPN_ES_VTEP, es_vtep);
+	bgp_evpn_df_mark(es);
 }
 
 /* check if VTEP is already part of the list */

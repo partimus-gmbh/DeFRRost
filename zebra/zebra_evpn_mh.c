@@ -192,16 +192,18 @@ void zebra_evpn_es_role_zapi(ZAPI_HANDLER_ARGS)
 {
 	struct zapi_evpn_es_role role;
 	uint64_t incarnation;
-	uint16_t count;
+	uint16_t keep_sec, count;
 	esi_t esi;
 
 	STREAM_GET(&esi, msg, sizeof(esi));
+	STREAM_GETW(msg, keep_sec);
 	STREAM_GETW(msg, count);
 	if (!zevpn_client_owns(client)) {
 		zlog_warn("EVPN_ES_ROLE from %s instance %u ignored: not the client of zebra's EVPN messages",
 			  zebra_route_string(client->proto), client->instance);
 		return;
 	}
+	zmh_info->df_keep_sec = MIN(keep_sec, EVPN_DF_KEEP_SEC);
 	for (; count; count--) {
 		if (!zapi_evpn_es_role_decode(msg, &role)) {
 			zlog_warn("EVPN_ES_ROLE from %s: %u words cannot be read",
@@ -270,6 +272,88 @@ static void zebra_evpn_es_roles_sweep(int64_t cut, unsigned int *left)
 		if (es->df_moved)
 			zebra_evpn_es_role_eval(es, __func__);
 	}
+}
+
+/* The time for the kept words is over: from here on a new bgpd has to say them. */
+static void zebra_evpn_es_roles_kept_end(struct event *event)
+{
+	struct listnode *node, *evi_node;
+	struct zebra_evpn_es_evi *es_evi;
+	struct zebra_evpn_es *es;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
+		unsigned int ended = 0;
+
+		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, evi_node, es_evi)) {
+			if (!evpn_df_kept_ends(&es_evi->df_said))
+				continue;
+			ended++;
+			zebra_evpn_es_evi_count(es_evi);
+		}
+		if (!ended)
+			continue;
+		zlog_info("es %s: bgpd said nothing for %u EVIs since it ended, this node forwards for them no more",
+			  es->esi_str, ended);
+		zebra_evpn_es_role_eval(es, __func__);
+	}
+}
+
+/* A message by which bgpd can say that this node is not alone. */
+static bool zebra_evpn_es_other_said_by(uint16_t command)
+{
+	return command == ZEBRA_EVPN_ES_ROLE || command == ZEBRA_REMOTE_ES_VTEP_ADD;
+}
+
+/* Whether the session that ends knew another node at es, or can have known one. */
+static bool zebra_evpn_es_other_known(const struct zebra_evpn_es *es, uint32_t session)
+{
+	const struct zebra_evpn_es_evi *es_evi;
+	const struct listnode *node;
+
+	if (listcount(es->es_vtep_list) || rib_evpn_df_other_waits(&es->esi, session))
+		return true;
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		if (es_evi->df_said.session == session &&
+		    es_evi->df_said.word != EVPN_DF_WORD_ALONE)
+			return true;
+	return false;
+}
+
+void zebra_evpn_es_roles_session_ends(struct zserv *client, bool held)
+{
+	const uint32_t session = zserv_client_number(client);
+	const bool unread = zserv_client_left_unread(client, zebra_evpn_es_other_said_by);
+	struct listnode *node, *evi_node;
+	struct zebra_evpn_es_evi *es_evi;
+	struct zebra_evpn_es *es;
+	bool any = false;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
+		const struct evpn_df_end end = {
+			.session = session,
+			.held = held,
+			.other = unread || !zmh_info->df_keep_sec ||
+				 zebra_evpn_es_other_known(es, session),
+		};
+		unsigned int kept = 0;
+
+		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, evi_node, es_evi)) {
+			evpn_df_session_ends(&es_evi->df_said, &end);
+			zebra_evpn_es_evi_count(es_evi);
+			kept += es_evi->df_said.kept;
+		}
+		if (kept)
+			zlog_info("es %s: bgpd ended, and no other node was at the segment: this node forwards on for %u EVIs, for %u s at most",
+				  es->esi_str, kept, zmh_info->df_keep_sec);
+		any |= !!kept;
+		if (es->df_moved)
+			zebra_evpn_es_role_eval(es, __func__);
+	}
+	if (!any)
+		return;
+	event_cancel(&zmh_info->t_df_kept);
+	event_add_timer(zrouter.master, zebra_evpn_es_roles_kept_end, NULL, zmh_info->df_keep_sec,
+			&zmh_info->t_df_kept);
 }
 
 /* remove the ES-EVI from the per-L2-VNI and per-ES tables and free
@@ -411,6 +495,9 @@ static void zebra_evpn_es_evi_role_json(const struct zebra_evpn_es_evi *es_evi, 
 
 	json_object_boolean_add(json, "forwarder", role.forwards);
 	json_object_string_add(json, "forwarderReason", evpn_df_role_reason_text(role.reason));
+	if (role.reason == EVPN_DF_ROLE_KEPT)
+		json_object_int_add(json, "keptRemainingSec",
+				    event_timer_remain_second(zmh_info->t_df_kept));
 	if (es_evi->df_vid)
 		json_object_int_add(json, "vlan", es_evi->df_vid);
 }
@@ -496,8 +583,12 @@ zebra_evpn_es_evi_show_entry_detail(struct vty *vty,
 				 ZEBRA_EVPNES_EVI_READY_FOR_BGP) ?
 				"yes" : "no");
 		role = zebra_evpn_es_evi_role(es_evi);
-		vty_out(vty, " Forwarder: %s (%s)\n", role.forwards ? "yes" : "no",
+		vty_out(vty, " Forwarder: %s (%s", role.forwards ? "yes" : "no",
 			evpn_df_role_reason_text(role.reason));
+		if (role.reason == EVPN_DF_ROLE_KEPT)
+			vty_out(vty, ", %lu s left",
+				event_timer_remain_second(zmh_info->t_df_kept));
+		vty_out(vty, ")\n");
 		vty_out(vty, "\n");
 	}
 }
@@ -1980,6 +2071,7 @@ static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi
 		.port_up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP),
 		.announced = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP),
 		.word = es_evi->df_said.word,
+		.kept = es_evi->df_said.kept,
 	};
 
 	return evpn_df_role(&facts);
@@ -1995,7 +2087,7 @@ static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi)
 {
 	const bool attached = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_LOCAL);
 	const bool announced = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP);
-	const bool forwards = announced && es_evi->df_said.word == EVPN_DF_WORD_FORWARDER;
+	const bool forwards = announced && evpn_df_opens(es_evi->df_said.word);
 	const bool said = announced && es_evi->df_said.word != EVPN_DF_WORD_NONE;
 	const bool moved = attached != es_evi->df_counted || forwards != es_evi->df_forwards;
 	const bool heard = said != es_evi->df_heard || announced != es_evi->df_announced;
@@ -2982,7 +3074,7 @@ static int zebra_evpn_es_evi_send_to_client(const struct zebra_evpn_es_evi *es_e
 		evi = (struct zapi_evpn_es_evi){
 			.number = es_evi->df_said.number,
 			.vid = es_evi->df_vid,
-			.held = evpn_df_held(&es_evi->df_said, zserv_client_number(client)),
+			.older = evpn_df_older(&es_evi->df_said, zserv_client_number(client)),
 		};
 		zapi_evpn_es_evi_encode(s, &evi);
 	}
@@ -4296,6 +4388,7 @@ void zebra_evpn_mh_terminate(void)
 {
 	struct zebra_evpn_mh_vtep *mh_vtep;
 
+	event_cancel(&zmh_info->t_df_kept);
 	list_delete(&zmh_info->local_es_list);
 
 	frr_each_safe (mh_vtep_list, &zmh_info->mh_vtep_list, mh_vtep)

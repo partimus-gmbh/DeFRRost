@@ -13,6 +13,7 @@ bool evpn_df_forget(struct evpn_df_said *said)
 
 	said->word = EVPN_DF_WORD_NONE;
 	said->session = 0;
+	said->kept = false;
 	return had;
 }
 
@@ -27,17 +28,39 @@ bool evpn_df_hear(struct evpn_df_said *said, uint64_t of_segment, uint64_t numbe
 		return evpn_df_forget(said);
 	said->word = word;
 	said->session = session;
+	said->kept = false;
 	return word != was;
 }
 
 bool evpn_df_sweep(struct evpn_df_said *said, bool stale)
 {
-	return stale && evpn_df_forget(said);
+	return stale && !said->kept && evpn_df_forget(said);
 }
 
-bool evpn_df_held(const struct evpn_df_said *said, uint32_t session)
+bool evpn_df_kept_ends(struct evpn_df_said *said)
 {
-	return said->word != EVPN_DF_WORD_NONE && said->session != session;
+	return said->kept && evpn_df_forget(said);
+}
+
+bool evpn_df_session_ends(struct evpn_df_said *said, const struct evpn_df_end *end)
+{
+	/* the next session is here already, and has said its word */
+	if (said->session > end->session)
+		return false;
+	if (end->held)
+		return evpn_df_kept_ends(said);
+	if (said->word == EVPN_DF_WORD_ALONE && said->session == end->session && !end->other) {
+		said->kept = true;
+		return false;
+	}
+	return evpn_df_forget(said);
+}
+
+enum evpn_df_older evpn_df_older(const struct evpn_df_said *said, uint32_t session)
+{
+	if (said->word == EVPN_DF_WORD_NONE || said->session == session)
+		return EVPN_DF_OLDER_NONE;
+	return said->kept ? EVPN_DF_OLDER_KEPT : EVPN_DF_OLDER_HELD;
 }
 
 struct evpn_df_role evpn_df_role(const struct evpn_df_role_facts *facts)
@@ -52,8 +75,9 @@ struct evpn_df_role evpn_df_role(const struct evpn_df_role_facts *facts)
 		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_NOT_ANNOUNCED };
 	if (facts->word == EVPN_DF_WORD_NONE)
 		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_NO_WORD };
-	return (struct evpn_df_role){ .forwards = facts->word == EVPN_DF_WORD_FORWARDER,
-				      .reason = EVPN_DF_ROLE_SAID };
+	return (struct evpn_df_role){ .forwards = evpn_df_opens(facts->word),
+				      .reason = facts->kept ? EVPN_DF_ROLE_KEPT
+							    : EVPN_DF_ROLE_SAID };
 }
 
 const char *evpn_df_role_reason_text(enum evpn_df_role_reason reason)
@@ -69,6 +93,8 @@ const char *evpn_df_role_reason_text(enum evpn_df_role_reason reason)
 		return "not announced";
 	case EVPN_DF_ROLE_NO_WORD:
 		return "no word of bgpd";
+	case EVPN_DF_ROLE_KEPT:
+		return "alone when bgpd ended";
 	case EVPN_DF_ROLE_SAID:
 		return "elected by bgpd";
 	}
@@ -133,38 +159,65 @@ void evpn_df_teller_segment(struct evpn_df_teller *teller, bool same)
 {
 	if (same)
 		return;
-	teller->held = false;
+	teller->older = EVPN_DF_OLDER_NONE;
 	teller->told = EVPN_DF_WORD_NONE;
 	teller->released = false;
+	teller->said = false;
 }
 
-void evpn_df_teller_add(struct evpn_df_teller *teller, uint64_t number, bool held, bool known)
+void evpn_df_teller_add(struct evpn_df_teller *teller, uint64_t number, enum evpn_df_older older,
+			bool known)
 {
-	const bool released = known && teller->number == number && teller->released;
+	const bool same = known && teller->number == number;
 
 	*teller = (struct evpn_df_teller){
 		.number = number,
-		.held = held,
-		.released = released,
+		.older = older,
+		.released = same && teller->released,
+		.said = same && teller->said,
 	};
+}
+
+/* A word of an earlier session that was not kept stands at zebra, and this one said none. */
+static bool stands_kept(const struct evpn_df_teller *teller)
+{
+	return teller->older == EVPN_DF_OLDER_KEPT && !teller->said;
+}
+
+enum evpn_df_word evpn_df_due(const struct evpn_df_teller *teller,
+			      const struct evpn_df_tell_facts *facts, bool forwarder)
+{
+	const bool waits = facts->rd_awaited || facts->import_waits ||
+			   facts->wait != EVPN_DF_WAIT_OVER;
+
+	if (!forwarder || (stands_kept(teller) && facts->other && waits))
+		return EVPN_DF_WORD_NOT;
+	return facts->sure && !facts->other && !facts->table_waits && !facts->import_waits
+		       ? EVPN_DF_WORD_ALONE
+		       : EVPN_DF_WORD_FORWARDER;
 }
 
 enum evpn_df_hold evpn_df_hold(const struct evpn_df_teller *teller,
 			       const struct evpn_df_tell_facts *facts, enum evpn_df_word word)
 {
+	const bool kept = stands_kept(teller);
+
 	if (facts->stale)
 		return EVPN_DF_HOLD_STALE;
+	if (facts->other && (kept ? word == EVPN_DF_WORD_NOT : teller->told == EVPN_DF_WORD_ALONE))
+		return EVPN_DF_HOLD_NONE;
 	if (facts->rd_awaited)
 		return EVPN_DF_HOLD_RD;
-	if (facts->import_waits && (word == EVPN_DF_WORD_FORWARDER || evpn_df_unsaid(teller)))
+	if (facts->import_waits && (evpn_df_opens(word) || evpn_df_unsaid(teller)))
 		return EVPN_DF_HOLD_IMPORT;
 	if (teller->released)
 		return EVPN_DF_HOLD_NONE;
-	if (teller->held)
+	if (teller->older == EVPN_DF_OLDER_HELD)
 		return facts->table_waits ? EVPN_DF_HOLD_TABLE : EVPN_DF_HOLD_NONE;
-	return word != EVPN_DF_WORD_FORWARDER || facts->wait == EVPN_DF_WAIT_OVER
-		       ? EVPN_DF_HOLD_NONE
-		       : EVPN_DF_HOLD_WAIT;
+	if (kept && word == EVPN_DF_WORD_NOT)
+		return EVPN_DF_HOLD_OWN;
+	return !evpn_df_opens(word) || facts->wait == EVPN_DF_WAIT_OVER ? EVPN_DF_HOLD_NONE
+									: EVPN_DF_HOLD_WAIT;
 }
 
 bool evpn_df_may_tell(const struct evpn_df_teller *teller, const struct evpn_df_tell_facts *facts,
@@ -176,11 +229,12 @@ bool evpn_df_may_tell(const struct evpn_df_teller *teller, const struct evpn_df_
 void evpn_df_teller_told(struct evpn_df_teller *teller, enum evpn_df_word word)
 {
 	teller->told = word;
-	if (teller->held)
+	teller->said = true;
+	if (teller->older == EVPN_DF_OLDER_HELD)
 		teller->released = true;
 }
 
 bool evpn_df_unsaid(const struct evpn_df_teller *teller)
 {
-	return teller->held && teller->told == EVPN_DF_WORD_NONE;
+	return teller->older == EVPN_DF_OLDER_HELD && teller->told == EVPN_DF_WORD_NONE;
 }

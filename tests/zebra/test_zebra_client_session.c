@@ -848,6 +848,7 @@ static void longest_messages(void)
 	listens = true;
 	zclient_create_header(s, ZEBRA_EVPN_ES_ROLE, VRF_DEFAULT);
 	stream_put(s, &segment, sizeof(segment));
+	stream_putw(s, EVPN_DF_KEEP_SEC);
 	count_at = stream_get_endp(s);
 	stream_putw(s, 0);
 	while (STREAM_WRITEABLE(s) >= ZAPI_EVPN_ES_ROLE_MAX) {

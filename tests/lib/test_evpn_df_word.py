@@ -34,6 +34,15 @@ for line in (
     "planted: the pass forgets an EVI it could not tell",
     "planted: a peer whose routes are not selected yet does not count",
     "planted: the end of the hold asks for no pass",
+    "planted: a forwarder with a peer is kept too",
+    "planted: what zebra did not read of the session does not count",
+    "planted: bgpd says alone before it heard its neighbors",
+    "planted: a word that waits leaves the one before, alone, at zebra",
+    "planted: a kept word outlives a second session that said nothing",
+    "planted: a kept word is replaced by the first answer of a new bgpd",
+    "planted: a kept word stays when the new bgpd knows a peer",
+    "planted: a kept word has no end of its own",
+    "planted: bgpd takes a word for kept that its own replaced",
 ):
     TestEvpnDfWord.okfail(line)
 TestEvpnDfWord.exit_cleanly()

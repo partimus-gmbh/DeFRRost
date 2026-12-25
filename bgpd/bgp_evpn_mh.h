@@ -205,6 +205,9 @@ struct bgp_evpn_es {
 	uint64_t df_number;
 	/* zebra gets the other nodes in front of its first word */
 	bool df_peers_due;
+	/* what the last pass knew of other nodes, which is of all EVIs */
+	bool df_other;
+	bool df_sure;
 	/* its beginning (evpn_df_first_end()), and the next look at an EVI that waits */
 	struct evpn_df_timer df_first;
 	struct event *t_df_wait;

@@ -62,6 +62,8 @@ for case in [
     "an EVI goes before its word",
     "the end of bgpd takes nothing back",
     "a new bgpd says the words of the one before",
+    "a node that is alone says so",
+    "a kept word stands until another node is known",
     "the wait begins when updates may leave",
     "an EVI without its bridge domain is not told",
     "what zebra was told and what is waited for are shown",

@@ -2556,13 +2556,26 @@ time that is left, in JSON ``wait`` (``not begun``, ``runs`` or ``over``),
 
 Without bgpd nobody elects. When bgpd ends without graceful restart, the PE lets
 no BUM traffic of the overlay out to its segments until bgpd is back and has
-waited its 3 seconds. Another PE of the segment forwards it meanwhile. If there is
-none, because the PE is alone on the segment or the port of the other one is down,
-the hosts of the segment get no broadcast of the overlay for that time. With
-ingress replication the other PEs would not send it to a PE without bgpd anyway.
-Where the underlay replicates by a multicast group the traffic does arrive, and is
-dropped. Graceful restart avoids this: nothing changes until the new bgpd has the
-routes or the restart time is over.
+waited its 3 seconds. Another PE of the segment forwards it meanwhile. With graceful
+restart nothing changes until the new bgpd has the routes or the restart time is over.
+
+A PE that was alone at an all-active segment when bgpd ended forwards on without
+graceful restart too, until the new bgpd knows better. It was alone if bgpd knew no
+other PE of the segment, not even by an Ethernet A-D route, and each established EVPN
+neighbor had sent its End-of-RIB: ``show bgp l2vpn evpn es-evi detail`` says
+``forwarder, alone``, in JSON ``toldAlone``. This matters where the underlay replicates
+by a multicast group. With ingress replication the other PEs do not send to a PE
+without bgpd. The limits:
+
+- It ends 120 seconds after bgpd did, or after ``rib-stale-time`` if that is less.
+  ``show evpn es-evi detail`` has the time that is left (``alone when bgpd ended``).
+  Then the segment is closed until bgpd is back. A bgpd that ends again before it had
+  its 3 seconds closes it at once.
+- **A PE that comes up while bgpd is away forwards beside this one**, and the hosts of
+  the segment get the overlay's broadcast twice for the rest of that time.
+- A PE whose other PE goes away after bgpd ended stays closed: nobody tells it.
+- An EVI, or a port, that comes while bgpd is away is closed, and a restart of zebra
+  ends it for all.
 
 When the PEs of a segment are updated one after the other, leave ``algorithm``
 unset until all of them have a version with ``modulo`` and ``hrw``: update both,

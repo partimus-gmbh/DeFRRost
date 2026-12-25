@@ -33,7 +33,18 @@ enum evpn_df_word {
 	EVPN_DF_WORD_NONE = 0,
 	EVPN_DF_WORD_NOT = 1,
 	EVPN_DF_WORD_FORWARDER = 2,
+	/*
+	 * Forwarder, and bgpd is sure that no other node is at the segment. It is the only
+	 * word that outlives a session which zebra does not keep: nobody else forwards then.
+	 * Never said of a single-active segment.
+	 */
+	EVPN_DF_WORD_ALONE = 3,
 };
+
+static inline bool evpn_df_opens(enum evpn_df_word word)
+{
+	return word == EVPN_DF_WORD_FORWARDER || word == EVPN_DF_WORD_ALONE;
+}
 
 /*
  * The segment and each of its EVIs have a number, drawn from one count of
@@ -54,6 +65,8 @@ struct evpn_df_said {
 	enum evpn_df_word word;
 	/* the session that said it, 0: no word */
 	uint32_t session;
+	/* that session is over and was not kept, and the word was EVPN_DF_WORD_ALONE */
+	bool kept;
 };
 
 /* Whether there is another word than before, for all three. */
@@ -61,11 +74,48 @@ extern bool evpn_df_forget(struct evpn_df_said *said);
 /* of_segment: the number of the segment. number and word are the message's. */
 extern bool evpn_df_hear(struct evpn_df_said *said, uint64_t of_segment, uint64_t number,
 			 enum evpn_df_word word, uint32_t session);
-/* stale: the session of the word was replaced, and said what it had to say again */
+/*
+ * stale: the session of the word was replaced, and said what it had to say again. A
+ * kept word is not taken here, it has an end of its own.
+ */
 extern bool evpn_df_sweep(struct evpn_df_said *said, bool stale);
 
-/* What an add to session says beside the number: an earlier session's word is kept. */
-extern bool evpn_df_held(const struct evpn_df_said *said, uint32_t session);
+/* A session is over. */
+struct evpn_df_end {
+	uint32_t session;
+	/* it restarts gracefully, and what it said stands */
+	bool held;
+	/*
+	 * It knew another node at the segment, or may have: zebra was told of one, an EVI of
+	 * the segment has another word of it, or it said something that nobody read.
+	 */
+	bool other;
+};
+
+/*
+ * The word of a node that was alone is kept, if this very session said it. One that was
+ * kept before goes, however this session ends: it did not get to say what it knew.
+ */
+extern bool evpn_df_session_ends(struct evpn_df_said *said, const struct evpn_df_end *end);
+/* The time for which a word is kept is over. No other word goes. */
+extern bool evpn_df_kept_ends(struct evpn_df_said *said);
+
+/*
+ * The most seconds for which a word is kept, from the end of the session. Nobody hears
+ * of a peer that comes meanwhile, which then forwards beside this node.
+ */
+#define EVPN_DF_KEEP_SEC 120
+
+/* What an add to session says beside the number: the word of an earlier session is there. */
+enum evpn_df_older {
+	EVPN_DF_OLDER_NONE = 0,
+	/* the session was kept, so the word stands until the new one knows as much */
+	EVPN_DF_OLDER_HELD,
+	/* it was not kept, and its node was alone */
+	EVPN_DF_OLDER_KEPT,
+};
+
+extern enum evpn_df_older evpn_df_older(const struct evpn_df_said *said, uint32_t session);
 
 enum evpn_df_role_reason {
 	EVPN_DF_ROLE_NOT_LOCAL,
@@ -74,6 +124,7 @@ enum evpn_df_role_reason {
 	/* bgpd does not know of the EVI, so nobody sends to this node for it */
 	EVPN_DF_ROLE_NOT_ANNOUNCED,
 	EVPN_DF_ROLE_NO_WORD,
+	EVPN_DF_ROLE_KEPT,
 	EVPN_DF_ROLE_SAID,
 };
 
@@ -91,6 +142,7 @@ struct evpn_df_role_facts {
 	/* bgpd was told of the EVI */
 	bool announced;
 	enum evpn_df_word word;
+	bool kept;
 };
 
 /* The first reason that applies decides, in the order of the enum. */
@@ -168,12 +220,17 @@ extern unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t
 struct evpn_df_teller {
 	/* of zebra's last add */
 	uint64_t number;
-	/* zebra has the word of an earlier session for this life */
-	bool held;
+	/* what zebra has of an earlier session for this life */
+	enum evpn_df_older older;
 	/* what was said for this life, EVPN_DF_WORD_NONE: nothing yet */
 	enum evpn_df_word told;
 	/* the first word behind the hold was said: this life waits no more */
 	bool released;
+	/*
+	 * This session said a word for this life. An add that says EVPN_DF_OLDER_KEPT can have
+	 * been on its way then, and no kept word is left for its time to end.
+	 */
+	bool said;
 };
 
 /*
@@ -182,8 +239,8 @@ struct evpn_df_teller {
  */
 extern void evpn_df_teller_segment(struct evpn_df_teller *teller, bool same);
 /* zebra told of the EVI. known: bgpd had it from this zebra. */
-extern void evpn_df_teller_add(struct evpn_df_teller *teller, uint64_t number, bool held,
-			       bool known);
+extern void evpn_df_teller_add(struct evpn_df_teller *teller, uint64_t number,
+			       enum evpn_df_older older, bool known);
 
 struct evpn_df_tell_facts {
 	/* the segment or the EVI is one of an earlier zebra, not told again yet */
@@ -196,7 +253,20 @@ struct evpn_df_tell_facts {
 	bool import_waits;
 	/* of the EVI */
 	enum evpn_df_wait wait;
+	/* another node is known at the segment, by whichever route */
+	bool other;
+	/* there is none: the neighbors have told all they have, and the segment is all-active */
+	bool sure;
 };
+
+/*
+ * The word that is due. forwarder: this node is elected by what it knows.
+ *
+ * A kept word opened the EVI for a node that was alone. Once another one is known it is
+ * closed until this node has had its wait, as one that starts.
+ */
+extern enum evpn_df_word evpn_df_due(const struct evpn_df_teller *teller,
+				     const struct evpn_df_tell_facts *facts, bool forwarder);
 
 /* What keeps a word from being said */
 enum evpn_df_hold {
@@ -206,6 +276,7 @@ enum evpn_df_hold {
 	EVPN_DF_HOLD_IMPORT,
 	EVPN_DF_HOLD_TABLE,
 	EVPN_DF_HOLD_WAIT,
+	EVPN_DF_HOLD_OWN,
 };
 
 /*
@@ -215,6 +286,9 @@ enum evpn_df_hold {
  *
  * The import holds a life that was released too: new route targets bring a new walk,
  * and until its end this node may see nobody else.
+ *
+ * Nothing but a new zebra holds what takes EVPN_DF_WORD_ALONE back when another node is
+ * known. And a kept word stands while this node knows nobody, itself included.
  */
 extern enum evpn_df_hold evpn_df_hold(const struct evpn_df_teller *teller,
 				      const struct evpn_df_tell_facts *facts,
