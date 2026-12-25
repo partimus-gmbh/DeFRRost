@@ -743,6 +743,62 @@ static bool evis_alone(void)
 	return elected(0, US, NULL) && elected(1, US, NULL);
 }
 
+/* The show of the EVI i, as text or as JSON, has text or not. */
+static bool evi_shows(int i, bool json, bool has, const char *text)
+{
+	struct vty *vty = vty_new();
+	char *all;
+	bool right;
+
+	vty->type = VTY_TERM;
+	bgp_evpn_es_evi_show_vni(vty, vnis[i], json, true);
+	all = buffer_getstr(vty->obuf);
+	right = !!strstr(all, text) == has;
+	if (!right)
+		printf("%s is %s: %s\n", text, has ? "missing" : "there", all);
+	XFREE(MTYPE_TMP, all);
+	vty_close(vty);
+	return right;
+}
+
+/* Nothing is said of the number, but that it is not known. */
+static bool number_is_open(int i)
+{
+	return evi_shows(i, true, false, "\"number\"") &&
+	       evi_shows(i, true, false, "lowestPreferenceRange") &&
+	       evi_shows(i, false, true, "the number of the EVI is not known");
+}
+
+static bool nobody_is_named(int i)
+{
+	return evi_shows(i, true, false, "\"primary\"") &&
+	       evi_shows(i, true, false, "\"backup\"") && evi_shows(i, false, false, "primary") &&
+	       evi_shows(i, false, false, "backup");
+}
+
+static bool evis_without_a_number(void)
+{
+	static const char *const algorithms[] = { "preference", "modulo", "hrw" };
+	char setting[64];
+
+	/* one member forwards for every number */
+	for (size_t a = 0; a < array_size(algorithms); a++) {
+		snprintfrr(setting, sizeof(setting), "\"algorithm\":\"%s\"", algorithms[a]);
+		if (!configured(setting) || !elected(0, US, NULL) || !number_is_open(0) ||
+		    !evi_shows(0, false, true, "primary " US))
+			return false;
+	}
+	/* two do so by the preference alone */
+	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 7 }, 1, false);
+	if (!configured("") || !elected(0, US, ABOVE) || !number_is_open(0) ||
+	    !evi_shows(0, false, true, "primary " US))
+		return false;
+	if (!configured("\"evi-range\":[{\"start\":11,\"end\":11}]") || !nobody_is_named(0) ||
+	    !number_is_open(0))
+		return false;
+	return configured("\"algorithm\":\"modulo\"") && nobody_is_named(0) && number_is_open(0);
+}
+
 static bool evis_do_not_preempt(void)
 {
 	node_says(ABOVE, &(struct says){ .alg = 2, .caps = DP, .pref = 32767 }, 1, false);
@@ -846,6 +902,7 @@ int main(int argc, char **argv)
 		{ "the EVIs by do not preempt", evis_do_not_preempt },
 		{ "the EVIs by modulo", evis_by_modulo },
 		{ "the EVIs in a range", evis_in_a_range },
+		{ "the EVIs without a number", evis_without_a_number },
 	};
 
 	model_process_startup();

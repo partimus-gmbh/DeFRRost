@@ -38,5 +38,6 @@ for case in [
     "the EVIs by do not preempt",
     "the EVIs by modulo",
     "the EVIs in a range",
+    "the EVIs without a number",
 ]:
     TestBgpEvpnEsElect.okfail(case)
