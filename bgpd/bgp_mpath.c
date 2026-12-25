@@ -456,6 +456,15 @@ void bgp_path_info_mpath_update(struct bgp *bgp, struct bgp_dest *dest,
 	 */
 	all_paths_lb = true; /* We'll reset if any path doesn't have LB. */
 
+	/*
+	 * The walk begins at the new best path. No path in front of it, and none
+	 * at all without a new best path, can be used: it is no multipath, also
+	 * when it was one of the last selection.
+	 */
+	for (struct bgp_path_info *pi = bgp_dest_get_bgp_path_info(dest); pi && pi != new_best;
+	     pi = pi->next)
+		bgp_path_select_flags_unset(pi, BGP_PATH_MULTIPATH | BGP_PATH_MULTIPATH_NEW);
+
 	while (cur_iterator) {
 		old_mpath = CHECK_FLAG(cur_iterator->flags, BGP_PATH_MULTIPATH);
 		new_mpath = CHECK_FLAG(cur_iterator->flags, BGP_PATH_MULTIPATH_NEW);
@@ -499,10 +508,16 @@ void bgp_path_info_mpath_update(struct bgp *bgp, struct bgp_dest *dest,
 		if (new_mpath) {
 			mpath_count++;
 
-			if (cur_iterator != new_best)
+			/*
+			 * The mark is for the paths beside the best one, which
+			 * can have it from before it was the best.
+			 */
+			if (cur_iterator == new_best)
+				bgp_path_select_flags_unset(cur_iterator, BGP_PATH_MULTIPATH);
+			else
 				bgp_path_select_flags_set(cur_iterator, BGP_PATH_MULTIPATH);
 
-			/* A kept bestpath may lack BGP_PATH_MULTIPATH; it is not new. */
+			/* A kept best path has no mark, it is not new. */
 			if (!old_mpath && !(cur_iterator == new_best && old_best == new_best))
 				mpath_changed = true;
 
