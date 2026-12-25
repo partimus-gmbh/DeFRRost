@@ -114,8 +114,9 @@ struct zevpn_rows_facts {
 
 	/*
 	 * The kernel said which VLANs leave the port untagged, and its PVID, 0:
-	 * none. Until then, and in doubt, nothing opens but an all-active port
-	 * whose VLANs all have the answer of the segment: that needs no VLAN.
+	 * none. Until then, and in doubt, nothing opens at a closed port or one
+	 * that shows a row of it. At another all-active one only what leaves
+	 * untagged waits, where the answers differ.
 	 */
 	bool port_seen;
 	enum zevpn_rows_doubt doubt;
@@ -153,8 +154,11 @@ struct zevpn_rows_plan {
  *
  * Two deletes are outside of this. That of a row whose content somebody else has
  * changed: it goes at once, whatever the row did. And those of an all-active port
- * with one answer for all that shows no row of a closed one: its drop does not
- * wait for the filters of its peers, which can be missing for good.
+ * with one answer for all that shows no row of a closed one.
+ *
+ * What a peer sent holds back nothing at an all-active port, but where a row of a
+ * closed one is shown: the filters for a peer can be missing for good, and no
+ * other node lets the VLAN's broadcast in. Its echo is the smaller harm.
  */
 extern void zevpn_rows_decide(struct zevpn_rows_plan *plan, const struct zevpn_rows_facts *facts);
 

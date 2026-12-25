@@ -19,7 +19,8 @@ struct wish {
 	bool native;
 	/*
 	 * The VLANs that have to stay stopped: all their frames if the form is
-	 * closed, else the overlay's broadcast. from_peers: that of a peer
+	 * closed, else the overlay's broadcast. from_peers: that of a peer, at a
+	 * port that was closed before
 	 */
 	struct zebra_tc_vlans shut;
 	struct zebra_tc_vlans from_peers;
@@ -64,6 +65,21 @@ static bool index_has(const uint32_t *words, uint8_t index)
 static bool rows_none(const struct zevpn_rows *rows)
 {
 	return !rows->tagged && !rows->all && zebra_tc_vlans_none(&rows->accept);
+}
+
+/* A row of chain 0: only a port that was closed has one. */
+static bool closed_before(const struct zevpn_rows_facts *facts, bool drop)
+{
+	for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++) {
+		const struct zevpn_rows_seen *seen = &facts->seen[p];
+
+		if (!place_is_chain0(p))
+			continue;
+		if (seen->right.tagged || seen->right.all ||
+		    (!drop && (!rows_none(&seen->right) || !rows_none(&seen->other))))
+			return true;
+	}
+	return false;
 }
 
 /*
@@ -121,12 +137,14 @@ static void wish_all_active(struct wish *wish, const struct zevpn_rows_facts *fa
 	struct zevpn_rows *chain = &wish->want[ZEBRA_TC_VLANS_CHAIN];
 	/* without an EVI the answer of the segment is that of each VLAN */
 	bool whole = zebra_tc_vlans_none(&facts->evis);
+	/* else what keeps their filters out for good would keep a VLAN dark for good */
+	bool peers_hold = closed_before(facts, false);
 	struct zebra_tc_vlans open;
 
 	for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++) {
 		open.w[i] = facts->answers.w[i] & facts->evis.w[i];
 		wish->shut.w[i] = whole ? all_if(!facts->forwards) : facts->evis.w[i] & ~open.w[i];
-		wish->from_peers.w[i] = whole ? UINT64_MAX : facts->evis.w[i];
+		wish->from_peers.w[i] = !peers_hold ? 0 : whole ? UINT64_MAX : facts->evis.w[i];
 	}
 	if (!facts->forwards || !zebra_tc_vlans_none(&wish->shut)) {
 		chain->accept = open;
@@ -373,27 +391,7 @@ static void plan_openings(struct zevpn_rows_plan *plan, const struct wish *wish,
 	accepts_less(plan, &vlans);
 }
 
-/* A row of chain 0: only a port that was closed has one. */
-static bool closed_before(const struct zevpn_rows_facts *facts, bool drop)
-{
-	for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++) {
-		const struct zevpn_rows_seen *seen = &facts->seen[p];
-
-		if (!place_is_chain0(p))
-			continue;
-		if (seen->right.tagged || seen->right.all ||
-		    (!drop && (!rows_none(&seen->right) || !rows_none(&seen->other))))
-			return true;
-	}
-	return false;
-}
-
-/*
- * An all-active port with one answer for all that was not closed before has no
- * row for a single VLAN. It is the only one that may let the broadcast into its
- * site, and what keeps the filters for its peers out can last. So its drop does
- * not wait for them: their echo is the smaller harm.
- */
+/* No VLAN is told apart, and none was. Its rows come and go as they are wished. */
 static bool as_ever(const struct zevpn_rows_facts *facts)
 {
 	return !facts->closed && zebra_tc_vlans_none(&facts->evis) && !closed_before(facts, false);
@@ -522,7 +520,8 @@ void zevpn_rows_decide(struct zevpn_rows_plan *plan, const struct zevpn_rows_fac
 			plan_keep_trace(plan, facts);
 	} else {
 		plan->path_goes = facts->closed || !held;
-		if (!port_known(facts) && (facts->closed || !zebra_tc_vlans_none(&facts->evis))) {
+		if (!port_known(facts) && (facts->closed || (!zebra_tc_vlans_none(&facts->evis) &&
+							     closed_before(facts, false)))) {
 			struct zebra_tc_vlans every;
 
 			plan->path_goes = false;
