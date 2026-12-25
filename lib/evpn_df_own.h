@@ -56,8 +56,14 @@ struct evpn_df_own_conf {
 
 /* What a step stands on beside the settings. */
 struct evpn_df_own_facts {
-	/* the ES route may be out: the port is up, and the first routes of the others are here */
+	/* the ES route may be out: the port is up, and it has its RD */
 	bool may_be_out;
+	/*
+	 * the ES routes that the others sent before this one came back are here: a time
+	 * went by since, and the first routes of the sessions are in. Counts for
+	 * EVPN_DF_OWN_AWAY with non_revertive alone, so that no commit takes a route back
+	 */
+	bool knows_others;
 	/* a commit changed the algorithm, the preference or non_revertive since the last step */
 	bool conf_changed;
 	/* the address in this node's ES route */
@@ -69,8 +75,9 @@ struct evpn_df_own_facts {
 
 /*
  * The next state. A second step with the same facts, conf_changed aside, changes
- * nothing. The withdrawal of the ES route has a step of its own at once, so that a port
- * which goes and comes before anybody looks has gone.
+ * nothing. The withdrawal of the ES route has a step of its own at once, whatever took
+ * the route back: another member may have the role by the time it is out again, also
+ * where only its RD or its address is another one.
  */
 extern struct evpn_df_own evpn_df_own_step(const struct evpn_df_own *own,
 					   const struct evpn_df_own_conf *conf,

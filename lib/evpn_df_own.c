@@ -106,7 +106,7 @@ struct evpn_df_own evpn_df_own_step(const struct evpn_df_own *own,
 
 	switch (own->state) {
 	case EVPN_DF_OWN_AWAY:
-		return comes_back(conf, facts);
+		return conf->non_revertive && !facts->knows_others ? away : comes_back(conf, facts);
 	case EVPN_DF_OWN_CONFIGURED:
 		return configured;
 	case EVPN_DF_OWN_TAKEN:

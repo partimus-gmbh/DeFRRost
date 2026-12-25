@@ -24,7 +24,10 @@ enum fault {
 	ASKS_AGAIN,
 	OTHER_ALGORITHM,
 	FLAP_UNSEEN,
+	MOVE_UNSEEN,
 	NOT_AWAITED,
+	PORT_AT_ONCE,
+	COMMIT_WAITS,
 	NEVER_ENDS,
 	COMMIT_UNSEEN,
 	NO_D_NEEDED,
@@ -39,7 +42,10 @@ static const char *const planted[FAULTS] = {
 	[ASKS_AGAIN] = "what is configured is given up at each look",
 	[OTHER_ALGORITHM] = "a node that says another algorithm is in charge",
 	[FLAP_UNSEEN] = "a withdrawal leaves what is said as it was",
+	[MOVE_UNSEEN] = "a route that went for another RD is no return",
 	[NOT_AWAITED] = "the first routes of the others are not awaited",
+	[PORT_AT_ONCE] = "a port that comes back waits for nothing",
+	[COMMIT_WAITS] = "a commit takes a route back that has to know the others",
 	[NEVER_ENDS] = "taken stays when the node in charge went",
 	[COMMIT_UNSEEN] = "a commit does not end taken",
 	[NO_D_NEEDED] = "a node that wants to be preempted is in charge",
@@ -141,6 +147,9 @@ static struct evpn_df_own by_the_text(const struct evpn_df_own *own,
 
 	if (!facts->may_be_out)
 		return (struct evpn_df_own){};
+	if (conf->non_revertive && !facts->knows_others &&
+	    (own->state == EVPN_DF_OWN_AWAY || fault == COMMIT_WAITS))
+		return (struct evpn_df_own){};
 	if (own->state == EVPN_DF_OWN_AWAY)
 		return text_return(conf, facts);
 	if (facts->conf_changed && fault != COMMIT_UNSEEN)
@@ -199,7 +208,7 @@ static bool every_step(void)
 	struct evpn_df_say say_one, say_two;
 
 	/* n has one digit for each of them */
-	for (unsigned int n = 0; n < 5 * 4 * 3 * 2 * 2 * 2 * 2 * 3 * 13 * 13; n++) {
+	for (unsigned int n = 0; n < 5 * 4 * 3 * 2 * 2 * 2 * 2 * 2 * 3 * 13 * 13; n++) {
 		unsigned int r = n;
 		const unsigned int state = r % 5;
 
@@ -215,6 +224,8 @@ static bool every_step(void)
 		facts.may_be_out = r % 2;
 		r /= 2;
 		facts.conf_changed = r % 2;
+		r /= 2;
+		facts.knows_others = r % 2;
 		r /= 2;
 		/* below, between and above the others */
 		facts.originator = addresses[r % 3];
@@ -282,8 +293,15 @@ struct said {
 struct node {
 	uint8_t runs;
 	uint8_t up;
+	uint8_t rd;
 	/* the first routes of all others are here */
 	uint8_t first;
+	/*
+	 * it came back, and the time it waits is not over. The routes that were under way
+	 * to it at that moment, a bit for each node, arrive within that time
+	 */
+	uint8_t waits;
+	uint8_t awaited;
 	uint8_t state;
 	uint8_t taken;
 	uint8_t alg;
@@ -303,6 +321,8 @@ struct world {
 	uint8_t events;
 	/* a return from rest is being served: who forwarded before it, else 0xff */
 	uint8_t before[2];
+	/* who came back while the best of the others wanted to stay, else 0xff */
+	uint8_t returned[2];
 };
 
 struct shape {
@@ -348,8 +368,11 @@ static void goes_out(struct world *world, unsigned int i, struct said said)
 	/* a port that goes and comes sends two */
 	sound &= ++world->node[i].sent <= 3;
 	for (unsigned int j = 0; j < shape.nodes; j++)
-		if (j != i && world->node[j].runs)
+		if (j != i && world->node[j].runs) {
+			/* one that takes the place of another may arrive later than that one */
+			world->node[j].awaited &= ~(1U << i);
 			world->under_way[i][j] = said;
+		}
 }
 
 /* One look at the segment on node i, as the pass has it. */
@@ -364,8 +387,9 @@ static void look(struct world *world, unsigned int i, bool changed)
 		.both_ends = shape.ranges,
 	};
 	struct evpn_df_own_facts facts = {
-		.may_be_out = node->runs && node->up &&
-			      (node->first || !node->non_revertive || fault == NOT_AWAITED),
+		.may_be_out = node->runs && node->up && node->rd,
+		.knows_others = (node->first || fault == NOT_AWAITED) &&
+				(!node->waits || fault == PORT_AT_ONCE),
 		.conf_changed = changed,
 		.originator = addresses[i],
 		.others = others,
@@ -403,7 +427,7 @@ static void look(struct world *world, unsigned int i, bool changed)
 static bool at_rest(const struct world *world)
 {
 	for (unsigned int i = 0; i < shape.nodes; i++) {
-		if (world->node[i].runs && !world->node[i].first)
+		if (world->node[i].runs && (!world->node[i].first || world->node[i].waits))
 			return false;
 		for (unsigned int j = 0; j < shape.nodes; j++)
 			if (world->under_way[i][j].way)
@@ -444,6 +468,9 @@ static bool rest_right(const struct world *world)
 				return false;
 			all = by_it;
 		}
+		/* one that came back has taken the role from nobody who wants to stay */
+		if (one && stay && world->returned[range] != 0xff && world->returned[range] == all)
+			return false;
 		/* a return has moved nothing */
 		if (one && stay && world->before[range] != 0xff && world->before[range] != all)
 			return false;
@@ -492,13 +519,65 @@ static void sessions_end(struct world *world, unsigned int i)
 	memset(world->node[i].heard, 0, sizeof(world->node[i].heard));
 	memset(&world->node[i].own, 0, sizeof(struct said));
 	world->node[i].state = world->node[i].taken = 0;
-	world->node[i].first = 0;
+	world->node[i].first = world->node[i].waits = world->node[i].awaited = 0;
+}
+
+/*
+ * Who is the best of the others by what they said last, if it wants to stay, else 0xff.
+ * While another one is on its way back nobody is: what that one takes over, or from whom,
+ * is not known yet.
+ */
+static uint8_t in_charge(const struct world *world, unsigned int i, bool range)
+{
+	struct world others = *world;
+	uint8_t best;
+
+	for (unsigned int j = 0; j < shape.nodes; j++) {
+		if (j != i && world->node[j].waits)
+			return 0xff;
+		others.node[i].heard[j] = world->node[j].own;
+	}
+	memset(&others.node[i].own, 0, sizeof(struct said));
+	best = forwarder(&others, i, range);
+	return best != 0xff && world->node[best].own.stays ? best : 0xff;
+}
+
+/* The ES route of node i could be out again. What is under way to it arrives while it waits. */
+static void comes_back(struct world *world, unsigned int i)
+{
+	struct node *node = &world->node[i];
+
+	if (!node->runs || !node->up || !node->rd)
+		return;
+	node->waits = 1;
+	node->awaited = 0;
+	/* a start: its sessions are not up yet, so nothing of theirs has a time */
+	for (unsigned int j = 0; node->first && j < shape.nodes; j++)
+		if (world->under_way[j][i].way)
+			node->awaited |= 1U << j;
+	for (int range = 0; range <= shape.ranges; range++)
+		world->returned[range] = in_charge(world, i, range) == 0xff ? 0xff : i;
+}
+
+/* It is no more: so is the wait. unseen: the state is not told. */
+static void goes_away(struct world *world, unsigned int i, bool unseen)
+{
+	struct node *node = &world->node[i];
+
+	node->waits = node->awaited = 0;
+	if (!unseen)
+		look(world, i, false);
+	else if (node->own.way == ROUTE)
+		goes_out(world, i, (struct said){ .way = WITHDRAWN });
 }
 
 enum happening {
 	PORT_DOWN,
 	PORT_UP,
 	PORT_FLAPS,
+	/* its RD is another one, or its address: the old route goes, the new one comes later */
+	RD_GONE,
+	RD_BACK,
 	NODE_GONE,
 	NODE_BACK,
 	PREFERENCE_1,
@@ -522,9 +601,13 @@ static bool happens(struct world *world, unsigned int i, enum happening what)
 		const uint8_t before = rest && node->runs && range <= shape.ranges
 					       ? forwarder(world, i, range)
 					       : 0xff;
-		world->before[range] = 0xff;
-		/* its own role goes with a port that flaps */
-		if (rest && (what == PORT_UP || (what == PORT_FLAPS && before != i)))
+		world->before[range] = world->returned[range] = 0xff;
+		/*
+		 * Its own role goes with a port that flaps. With ranges the others can move
+		 * too when it goes: one that took its preference says its own again.
+		 */
+		if (rest && (what == PORT_UP || what == RD_BACK ||
+			     (what == PORT_FLAPS && before != i && !shape.ranges)))
 			world->before[range] = before;
 		if (rest && what == NODE_BACK && range <= shape.ranges)
 			world->before[range] = forwarder(world, (i + 1) % shape.nodes, range);
@@ -541,10 +624,7 @@ static bool happens(struct world *world, unsigned int i, enum happening what)
 		if (!node->runs || !node->up)
 			return false;
 		node->up = 0;
-		if (fault != FLAP_UNSEEN)
-			look(world, i, false);
-		else if (node->own.way == ROUTE)
-			goes_out(world, i, (struct said){ .way = WITHDRAWN });
+		goes_away(world, i, fault == FLAP_UNSEEN);
 		if (what == PORT_DOWN)
 			return true;
 		node->up = 1;
@@ -553,6 +633,17 @@ static bool happens(struct world *world, unsigned int i, enum happening what)
 		if (!node->runs || node->up)
 			return false;
 		node->up = 1;
+		break;
+	case RD_GONE:
+		if (!node->runs || !node->rd)
+			return false;
+		node->rd = 0;
+		goes_away(world, i, fault == MOVE_UNSEEN);
+		return true;
+	case RD_BACK:
+		if (!node->runs || node->rd)
+			return false;
+		node->rd = 1;
 		break;
 	case NODE_GONE:
 		if (!node->runs)
@@ -591,25 +682,34 @@ static bool happens(struct world *world, unsigned int i, enum happening what)
 	case HAPPENINGS:
 		return false;
 	}
+	if (!changed)
+		comes_back(world, i);
 	look(world, i, changed);
 	return true;
 }
 
-/* A route arrives, or the first ones have. False: there is none. */
+/* A route arrives, the first ones have, or node to has waited long enough. False: none does. */
 static bool arrives(struct world *world, unsigned int from, unsigned int to)
 {
 	struct said *said = &world->under_way[from][to];
 
 	if (from == to) {
-		if (!world->node[to].runs || world->node[to].first)
+		if (!world->node[to].runs)
 			return false;
-		for (unsigned int i = 0; i < shape.nodes; i++)
-			if (world->under_way[i][to].way)
+		if (world->node[to].waits && !world->node[to].awaited) {
+			world->node[to].waits = 0;
+		} else {
+			if (world->node[to].first)
 				return false;
-		world->node[to].first = 1;
+			for (unsigned int i = 0; i < shape.nodes; i++)
+				if (world->under_way[i][to].way)
+					return false;
+			world->node[to].first = 1;
+		}
 	} else {
 		if (!said->way)
 			return false;
+		world->node[to].awaited &= ~(1U << from);
 		world->node[to].heard[from] = *said;
 		if (said->way == WITHDRAWN)
 			memset(&world->node[to].heard[from], 0, sizeof(*said));
@@ -687,8 +787,9 @@ static bool every_start(unsigned int nodes, uint8_t alg, bool ranges, bool commi
 
 				memset(&world, 0, sizeof(world));
 				world.before[0] = world.before[1] = 0xff;
+				world.returned[0] = world.returned[1] = 0xff;
 				for (unsigned int i = 0, r = n; i < nodes; i++, r /= 3) {
-					world.node[i].up = 1;
+					world.node[i].up = world.node[i].rd = 1;
 					world.node[i].alg = alg;
 					world.node[i].pref = r % 3 + 1;
 					world.node[i].non_revertive = apart <= nodes &&
@@ -700,6 +801,7 @@ static bool every_start(unsigned int nodes, uint8_t alg, bool ranges, bool commi
 				}
 				world.events = events;
 				world.before[0] = world.before[1] = 0xff;
+				world.returned[0] = world.returned[1] = 0xff;
 				if (!walk(&world))
 					return false;
 			}
