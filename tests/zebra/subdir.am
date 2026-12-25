@@ -200,6 +200,20 @@ tests_zebra_test_dvni_src_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_dvni_src.py \
 	# end
+# the way out of an EVPN next hop that names its tenant, as tables
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_way
+endif
+tests_zebra_test_zebra_evpn_way_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_way_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_way_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_way_SOURCES = \
+	tests/zebra/test_zebra_evpn_way.c \
+	tests/zebra/test_zebra_evpn_way.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_way.py \
+	# end
 # who holds an incoming label among FECs
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_fec_label

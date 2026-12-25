@@ -646,6 +646,8 @@ tests/zebra/test_zebra_evpn_req.c
 tests/zebra/test_zebra_evpn_tenants.c
 tests/zebra/test_zebra_evpn_undeclared.c
 tests/zebra/test_zebra_evpn_undeclared_wire.c
+tests/zebra/test_zebra_evpn_way.c
+tests/zebra/test_zebra_evpn_way.h
 tests/zebra/test_zebra_fpm_router_mac.c
 tests/zebra/test_zebra_gr_record.c
 tests/zebra/test_zebra_gr_sweep.c
