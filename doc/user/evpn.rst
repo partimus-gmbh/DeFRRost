@@ -1020,11 +1020,28 @@ segment have both IPv4 and IPv6 addresses.
 ``show bgp l2vpn evpn es-evi vni <VNI> detail`` has what each node says and the
 nodes this leads to. In JSON ``forwarding`` has the ``first`` and the ``second``
 one and the ``reason``: ``primary``, ``lowest-primary``, ``backup``,
-``reporter`` when no node is named, or ``mixed-families``. Each of the ``vteps``
-has ``primary``, ``backup`` and ``layer2Attributes``: ``none``, ``one``, or
+``reporter`` when no node is named, or ``mixed-families``. It is ``due`` while a
+change of what the nodes say waits for its turn in bgpd: the nodes named are those
+from before it, or none, and the ``vteps`` have the change already. Each of the
+``vteps`` has ``primary``, ``backup`` and ``layer2Attributes``: ``none``, ``one``, or
 ``several`` that differ, which count as none.
 ``show evpn mac vni <VNI> mac <MAC>`` says for one host which node its frames go
 to and why.
+
+.. note::
+
+   A script that reads ``forwarders`` in the JSON of ``show evpn es`` or of
+   ``show bgp l2vpn evpn es-vrf`` as an earlier version wrote it has to change:
+
+   - ``reporter`` is ``to`` now. It is the node the hosts of the entry are sent
+     to, which need not be the one that reports them. ``reporterActive`` of
+     ``es-vrf`` is ``toActive``.
+   - ``then`` is new: the node that is next. It is left out when no node is. Two
+     entries can have the same ``to`` and differ in ``then``, so ``to`` alone is
+     no key.
+   - ``answer`` of ``show evpn es`` is ``to`` in place of ``reporter``. Where it was
+     ``backup`` it is ``then`` when the node says that it is the backup, and
+     ``only-other`` when it is the only other node of the segment.
 
 .. _evpn-static-rt5:
 
