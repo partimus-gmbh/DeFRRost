@@ -91,6 +91,8 @@ for case in [
     "verdict: nothing is wanted",
     "verdict: what is not supported",
     "verdict: a sub-interface of the port in a bridge",
+    "verdict: every way to a VXLAN device",
+    "warning: once when it begins, once when it is over",
     "verdict: a filter is missing",
     "verdict: filters of others",
     "verdict: an unknown attribute at another segment's filter",
