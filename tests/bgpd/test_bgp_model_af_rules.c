@@ -854,6 +854,8 @@ static const struct {
 	  "\"vpn-leaking\":{\"export-label-allocation\":\"per-vrf\"}" },
 	{ "vpn-leaking/export-route-map", "\"vpn-leaking\":{\"export-route-map\":\"RM\"}" },
 	{ "vpn-leaking/import-route-map", "\"vpn-leaking\":{\"import-route-map\":\"RM\"}" },
+	{ "vpn-leaking/evpn-route-next-hop",
+	  "\"vpn-leaking\":{\"evpn-route-next-hop\":\"direct\"}" },
 	{ "retain-all-vpn-routes", "\"retain-all-vpn-routes\":false" },
 	{ "install-interface", "\"install-interface\":[\"eth0\",\"eth1\"]" },
 	{ "distribute-fabric-topology/enabled",
@@ -862,9 +864,11 @@ static const struct {
 	  "\"distribute-fabric-topology\":{\"enabled\":true,\"instance-id\":\"100\"}" },
 	/* no data, import_from_instance_taken() */
 	{ "vpn-leaking/import-from-instance", NULL },
+	{ "vpn-leaking/import-from-instance/evpn-route-next-hop", NULL },
 };
 
-#define IMPORT_OF(key) "\"vpn-leaking\":{\"import-from-instance\":[{\"instance\":\"" key "\"}]}"
+/* An entry of the instance key, with the leaves of entry (",..." or ""). */
+#define IMPORT_OF(key) "\"vpn-leaking\":{\"import-from-instance\":[{\"instance\":\"" key "\"%s}]}"
 #define SOURCE_RD                                                                                 \
 	"\"vpn-leaking\":{\"export-route-distinguisher\":{\"as2\":{\"administrator\":65001,"      \
 	"\"assigned-number\":1}}}"
@@ -878,18 +882,20 @@ static const struct {
 /*
  * import-from-instance taken in fam (ipv4-unicast or ipv6-unicast): l3vpn
  * default imports t1, then t1 imports default, the source with its RD
- * each time.
+ * each time; the entry with the leaves entry (",..." or "").
  */
-static bool import_from_instance_taken(const char *fam)
+static bool import_from_instance_taken(const char *fam, const char *entry)
 {
-	char json[1024], errmsg[1024];
+	char json[1024], errmsg[1024], import[256];
 	bool ok;
 
-	snprintfrr(json, sizeof(json), BASE_AND_T1, fam, IMPORT_OF("t1"), fam, SOURCE_RD);
+	snprintfrr(import, sizeof(import), IMPORT_OF("t1"), entry);
+	snprintfrr(json, sizeof(json), BASE_AND_T1, fam, import, fam, SOURCE_RD);
 	ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK;
 	if (!ok)
 		printf("l3vpn default imports t1 in %s: %s\n", fam, errmsg);
-	snprintfrr(json, sizeof(json), BASE_AND_T1, fam, SOURCE_RD, fam, IMPORT_OF("default"));
+	snprintfrr(import, sizeof(import), IMPORT_OF("default"), entry);
+	snprintfrr(json, sizeof(json), BASE_AND_T1, fam, SOURCE_RD, fam, import);
 	if (rules_on(json, errmsg, sizeof(errmsg)) != NB_OK) {
 		printf("t1 imports l3vpn default in %s: %s\n", fam, errmsg);
 		ok = false;
@@ -938,6 +944,7 @@ static void built_cases(void)
 	bool listed, ok, all_listed = true;
 	enum bgp_model_af af;
 	unsigned int places;
+	const char *entry;
 	size_t i;
 
 	/* every built row has its case here */
@@ -959,8 +966,11 @@ static void built_cases(void)
 			snprintfrr(name, sizeof(name),
 				   "built: %s taken in each kind of instance of its row",
 				   built_leaves[i].path);
-			ok = import_from_instance_taken("ipv4-unicast");
-			ok = import_from_instance_taken("ipv6-unicast") && ok;
+			entry = strstr(built_leaves[i].path, "/evpn-route-next-hop")
+					? ",\"evpn-route-next-hop\":\"direct\""
+					: "";
+			ok = import_from_instance_taken("ipv4-unicast", entry);
+			ok = import_from_instance_taken("ipv6-unicast", entry) && ok;
 			check(name, ok);
 			continue;
 		}

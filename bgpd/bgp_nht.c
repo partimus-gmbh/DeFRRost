@@ -127,17 +127,6 @@ static int bgp_isvalid_nexthop_for_mpls(struct bgp_nexthop_cache *bnc,
 			 bgp_isvalid_nexthop_for_mplsovergre(bnc, path))));
 }
 
-/*
- * Whether the labels of the path are those of an L3VPN, which its next hop
- * must carry: a unicast path imported from a VPN table. The label of a path
- * imported from EVPN is a VNI, its next hop is a VTEP or a gateway IP.
- */
-static bool bgp_path_has_l3vpn_labels(struct bgp_path_info *path)
-{
-	return path->sub_type == BGP_ROUTE_IMPORTED && BGP_PATH_INFO_NUM_LABELS(path) &&
-	       !is_route_parent_evpn(path);
-}
-
 static bool bgp_isvalid_nexthop_for_l3vpn(struct bgp_nexthop_cache *bnc,
 					  struct bgp_path_info *path)
 {

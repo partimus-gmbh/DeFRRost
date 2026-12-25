@@ -140,6 +140,35 @@ static inline int is_route_parent_evpn(struct bgp_path_info *ri)
 	return 0;
 }
 
+/* Flag if the route path's family is EVPN. */
+static inline bool is_pi_family_evpn(const struct bgp_path_info *pi)
+{
+	return is_pi_family_matching(pi, AFI_L2VPN, SAFI_EVPN);
+}
+
+/*
+ * Whether pi forwards by EVPN: on-link to the VTEP of its next hop on the
+ * L3VNI SVI of its next hop's instance, with the route's router MAC, or
+ * with the encapsulation of the VNI it carries, a label of it being a VNI.
+ * A path imported from the EVPN table does, and a copy leaked from another
+ * instance of this router where the leak kept that forwarding
+ * (vpn_leak_to_vrf_import_onevrf() decides it). Every other path does not,
+ * whatever its ancestry: the VPN copy of an EVPN route and an import of that
+ * copy by route target carry an MPLS label, a copy leaked through the
+ * source's VRF device none. What a path is told by its origin (an EVPN
+ * route imported from the table or leaked) is is_route_parent_evpn().
+ */
+static inline bool bgp_path_forwards_by_evpn(const struct bgp_path_info *pi)
+{
+	const struct bgp_path_info *parent;
+
+	if (pi->sub_type != BGP_ROUTE_IMPORTED || !pi->extra || !pi->extra->vrfleak ||
+	    !pi->extra->vrfleak->parent)
+		return false;
+	parent = pi->extra->vrfleak->parent;
+	return is_pi_family_evpn(parent) || pi->extra->vrfleak->evpn_forwarding;
+}
+
 /*
  * Whether the next hop of the path is the gateway IP of an EVPN type-5
  * route (its overlay index), which a MAC/IP route must resolve. An imported
@@ -149,7 +178,7 @@ static inline bool is_route_nexthop_evpn_gateway_ip(struct bgp_path_info *pi)
 {
 	const struct bgp_route_evpn *bre = bgp_attr_get_evpn_overlay(pi->attr);
 
-	return bre && bre->type == OVERLAY_INDEX_GATEWAY_IP && is_route_parent_evpn(pi);
+	return bre && bre->type == OVERLAY_INDEX_GATEWAY_IP && bgp_path_forwards_by_evpn(pi);
 }
 
 #define IS_PATH_IMPORTED_FROM_EVPN_TABLE(pi)                                                      \
@@ -157,12 +186,6 @@ static inline bool is_route_nexthop_evpn_gateway_ip(struct bgp_path_info *pi)
 
 #define IS_L2VPN_AFI_IN_NON_DEFAULT_VRF(bgp, afi, safi)                                           \
 	(afi == AFI_L2VPN && safi == SAFI_EVPN && bgp != bgp_get_evpn())
-
-/* Flag if the route path's family is EVPN. */
-static inline bool is_pi_family_evpn(const struct bgp_path_info *pi)
-{
-	return is_pi_family_matching(pi, AFI_L2VPN, SAFI_EVPN);
-}
 
 static inline bool evpn_resolve_overlay_index(void)
 {
