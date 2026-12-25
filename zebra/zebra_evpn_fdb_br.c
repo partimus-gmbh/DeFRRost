@@ -1054,8 +1054,8 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 
 bool zfdb_br_keys_overlap(const struct zfdb_key *a, const struct zfdb_key *b)
 {
-	return a->ifindex == b->ifindex && a->incarnation == b->incarnation &&
-	       !memcmp(&a->mac, &b->mac, sizeof(a->mac)) &&
+	/* the kernel knows the index alone, and a new bridge can have that of an older one */
+	return a->ifindex == b->ifindex && !memcmp(&a->mac, &b->mac, sizeof(a->mac)) &&
 	       (a->vlan == b->vlan || !a->vlan || !b->vlan);
 }
 

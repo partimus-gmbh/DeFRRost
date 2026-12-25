@@ -9071,6 +9071,18 @@ static struct dplane_ctx_list_head *kernel_dplane_fdb_list(struct kernel_dplane_
 	return dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET ? &fdb->br : NULL;
 }
 
+/*
+ * Whether two keys are one row of the kernel, which knows a device by its index
+ * alone: a new device can have that of an older one.
+ */
+static bool kernel_dplane_row_same(const struct zfdb_key *a, const struct zfdb_key *b)
+{
+	struct zfdb_key key = *a;
+
+	key.incarnation = b->incarnation;
+	return zfdb_key_same(&key, b);
+}
+
 /* An operation of the same kind that may touch the row of this one is collected */
 static bool kernel_dplane_fdb_meets(struct kernel_dplane_fdb *fdb, struct zebra_dplane_ctx *ctx)
 {
@@ -9078,16 +9090,16 @@ static bool kernel_dplane_fdb_meets(struct kernel_dplane_fdb *fdb, struct zebra_
 
 	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET) {
 		frr_each (dplane_ctx_list, &fdb->dev, other)
-			if (zfdb_key_same(&other->u.fdb_dev.key, &ctx->u.fdb_dev.key))
+			if (kernel_dplane_row_same(&other->u.fdb_dev.key, &ctx->u.fdb_dev.key))
 				return true;
 		frr_each (dplane_ctx_list, &fdb->dev_ends, other)
-			if (zfdb_key_same(&other->u.fdb_dev.key, &ctx->u.fdb_dev.key))
+			if (kernel_dplane_row_same(&other->u.fdb_dev.key, &ctx->u.fdb_dev.key))
 				return true;
 		return false;
 	}
 	if (dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET) {
 		frr_each (dplane_ctx_list, &fdb->neigh, other)
-			if (zfdb_key_same(&other->u.neigh_set.key, &ctx->u.neigh_set.key))
+			if (kernel_dplane_row_same(&other->u.neigh_set.key, &ctx->u.neigh_set.key))
 				return true;
 		return false;
 	}
