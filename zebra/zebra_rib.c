@@ -254,14 +254,30 @@ bool rib_evpn_df_words_wait(uint32_t session)
 	       (evpn_df_waiting_at(session) < darr_len(evpn_df_waiting));
 }
 
+static struct event *t_evpn_df_words_over;
+
+/* The replays that wait for the words of an earlier session (zebra_evpn_df_words_ahead()) */
+static void evpn_df_words_over(struct event *event)
+{
+	zebra_vxlan_evpn_replay_sync_flush();
+}
+
+/*
+ * The one end of an entry: it was applied, its session or its VRF went. With the last
+ * word of a session the replays are looked at again, from the event loop: who takes
+ * the entries out may be in the middle of the queue, or of the session's close.
+ */
 static void wq_evpn_free(struct wq_evpn_wrapper *w)
 {
 	unsigned int at;
 
 	if (w->type == WQ_EVPN_WRAPPER_TYPE_ES_ROLE) {
 		at = evpn_df_waiting_at(w->session);
-		if (!--evpn_df_waiting[at].count)
+		if (!--evpn_df_waiting[at].count) {
 			darr_remove(evpn_df_waiting, at);
+			event_add_event(zrouter.master, evpn_df_words_over, NULL, 0,
+					&t_evpn_df_words_over);
+		}
 		if (!darr_len(evpn_df_waiting))
 			darr_free(evpn_df_waiting);
 	}
@@ -2798,7 +2814,6 @@ static void process_evpn_look(struct listnode *node)
 static void process_subq_evpn(struct listnode *lnode)
 {
 	struct wq_evpn_wrapper *w;
-	bool replays_wait;
 
 	/* In general, the list node points to a wrapper object
 	 * holding the info necessary to make some update.
@@ -2863,11 +2878,7 @@ static void process_subq_evpn(struct listnode *lnode)
 		zebra_evpn_es_role_said(w->vni, &w->esi, w->df_number, w->df_word, w->session);
 	}
 
-	replays_wait = zebra_evpn_df_words_ahead();
 	wq_evpn_free(w);
-	/* the last word of an earlier session was read: now a new one can be told what it left */
-	if (replays_wait && !zebra_evpn_df_words_ahead())
-		zebra_vxlan_evpn_replay_sync_flush();
 }
 
 /*
@@ -4567,8 +4578,10 @@ static void evpn_meta_queue_free(struct meta_queue *mq, struct list *l,
 		list_delete_node(l, node);
 		meta_queue_item_gone(mq);
 	}
-	if (all)
+	if (all) {
 		evpn_looks_free(&evpn_looks_wait);
+		event_cancel(&t_evpn_df_words_over);
+	}
 }
 
 /* Clean up the nhg meta-queue list */
