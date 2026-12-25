@@ -16,6 +16,7 @@
 #include <zebra.h>
 
 #include "darr.h"
+#include "jhash.h"
 #include "privs.h"
 #include "northbound.h"
 #include "typesafe.h"
@@ -584,6 +585,7 @@ static uint zsvc_external_count;
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VRRP_INST, "frr-services VRRP instance");
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_DELIVERY, "frr-services local delivery of a MAC");
+DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VNI_MAC, "frr-services deliveries of a MAC in a VNI");
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_KOBJ, "frr-services kernel object");
 
 /* the VRRP instances of the vrrp sets, see zsvc_vrrp_bindings() */
@@ -3349,7 +3351,9 @@ struct zsvc_delivery {
 	 * in, or the node serves and all that goes before it is done
 	 */
 	bool filter_due;
-	vni_t vni; /* the EVPN instance whose received routes it decides */
+	uint64_t made; /* its number in the order they were made */
+	/* the EVPN instance whose received routes it decides, see zsvc_delivery_vni_set() */
+	vni_t vni;
 	/* the received routes of the MAC are classified anew after the pass */
 	bool changed;
 	/* the state EVPN was last told of, see zsvc_delivery_state() */
@@ -3379,9 +3383,94 @@ static bool zsvc_delivery_of(const struct zsvc_delivery *d, const struct zsvc_vp
 	return strmatch(d->tenant, zsvc_vpls_tenant(vpls)) && strmatch(d->vpls, vpls->name);
 }
 
+/*
+ * The deliveries by EVPN instance and MAC: a peer's route asks for those of its
+ * own key, of however many there are. More than one bridge domain can have the
+ * instance. Those of one key are in the order they were made.
+ */
+PREDECL_HASH(zsvc_vni_macs);
+struct zsvc_vni_mac {
+	struct zsvc_vni_macs_item item;
+	vni_t vni;
+	struct ethaddr mac;
+	struct zsvc_delivery **deliveries; /* darr, never empty */
+};
+
+static int zsvc_vni_mac_cmp(const struct zsvc_vni_mac *a, const struct zsvc_vni_mac *b)
+{
+	int r = numcmp(a->vni, b->vni);
+
+	return r ? r : memcmp(&a->mac, &b->mac, ETH_ALEN);
+}
+
+static uint32_t zsvc_vni_mac_hash(const struct zsvc_vni_mac *a)
+{
+	return jhash(&a->mac, ETH_ALEN, a->vni);
+}
+
+DECLARE_HASH(zsvc_vni_macs, struct zsvc_vni_mac, item, zsvc_vni_mac_cmp, zsvc_vni_mac_hash);
+
+static struct zsvc_vni_macs_head zsvc_vni_macs = INIT_HASH(zsvc_vni_macs);
+
+static struct zsvc_vni_mac *zsvc_vni_mac_find(vni_t vni, const struct ethaddr *mac)
+{
+	const struct zsvc_vni_mac ref = { .vni = vni, .mac = *mac };
+
+	return zsvc_vni_macs_find(&zsvc_vni_macs, &ref);
+}
+
+static void zsvc_vni_mac_leave(struct zsvc_delivery *d)
+{
+	struct zsvc_vni_mac *key = d->vni ? zsvc_vni_mac_find(d->vni, &d->mac) : NULL;
+
+	if (!key)
+		return;
+	for (uint i = 0; i < darr_len(key->deliveries); i++)
+		if (key->deliveries[i] == d) {
+			darr_remove(key->deliveries, i);
+			break;
+		}
+	if (darr_len(key->deliveries))
+		return;
+	zsvc_vni_macs_del(&zsvc_vni_macs, key);
+	darr_free(key->deliveries);
+	XFREE(MTYPE_ZSVC_VNI_MAC, key);
+}
+
+static void zsvc_vni_mac_enter(struct zsvc_delivery *d)
+{
+	struct zsvc_vni_mac *key = zsvc_vni_mac_find(d->vni, &d->mac);
+	uint i = 0;
+
+	if (!key) {
+		key = XCALLOC(MTYPE_ZSVC_VNI_MAC, sizeof(*key));
+		key->vni = d->vni;
+		key->mac = d->mac;
+		zsvc_vni_macs_add(&zsvc_vni_macs, key);
+	}
+	while (i < darr_len(key->deliveries) && key->deliveries[i]->made < d->made)
+		i++;
+	*darr_insert(key->deliveries, i) = d;
+}
+
+/*
+ * The one writer of the instance of d, 0 for none. Who asks again for the routes
+ * of the instance it had does so behind this: they are judged without d then.
+ */
+static void zsvc_delivery_vni_set(struct zsvc_delivery *d, vni_t vni)
+{
+	if (d->vni == vni)
+		return;
+	zsvc_vni_mac_leave(d);
+	d->vni = vni;
+	if (vni)
+		zsvc_vni_mac_enter(d);
+}
+
 static struct zsvc_delivery *zsvc_delivery_get(const struct zsvc_vpls *vpls,
 					       const struct ethaddr *mac)
 {
+	static uint64_t made;
 	struct zsvc_delivery **i, *d;
 
 	darr_foreach_p (zsvc_deliveries, i)
@@ -3391,6 +3480,7 @@ static struct zsvc_delivery *zsvc_delivery_get(const struct zsvc_vpls *vpls,
 	strlcpy(d->tenant, zsvc_vpls_tenant(vpls), sizeof(d->tenant));
 	strlcpy(d->vpls, vpls->name, sizeof(d->vpls));
 	d->mac = *mac;
+	d->made = ++made;
 	*darr_append(zsvc_deliveries) = d;
 	return d;
 }
@@ -3399,6 +3489,7 @@ static void zsvc_delivery_free(struct zsvc_delivery *d)
 {
 	struct zsvc_real *r;
 
+	zsvc_delivery_vni_set(d, 0);
 	for (r = zsvc_real_next(d, NULL); r; r = zsvc_real_next(d, r))
 		darr_free(r->a);
 	darr_free(d->retired);
@@ -4051,7 +4142,7 @@ static void zsvc_delivery_bind(struct zsvc_delivery *d, const struct zsvc_vpls *
 	if (d->vni != vni) {
 		struct zebra_evpn *old = d->vni ? zebra_evpn_lookup(d->vni) : NULL;
 
-		d->vni = vni;
+		zsvc_delivery_vni_set(d, vni);
 		d->changed = true;
 		/* the routes of the instance it leaves have the MAC for themselves again */
 		if (old)
@@ -4340,14 +4431,14 @@ static enum zsvc_mac_delivery zsvc_delivery_lookup(const struct zsvc_vpls *vpls,
 
 enum zsvc_mac_delivery zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *mac)
 {
+	const struct zsvc_vni_mac *key = zsvc_vni_mac_find(vni, mac);
 	struct zsvc_delivery **i;
 
-	darr_foreach_p (zsvc_deliveries, i) {
-		enum zsvc_mac_delivery st;
+	if (!key)
+		return ZSVC_MAC_NOT_DELIVERED;
+	darr_foreach_p (key->deliveries, i) {
+		enum zsvc_mac_delivery st = zsvc_delivery_state(*i);
 
-		if ((*i)->vni != vni || memcmp(&(*i)->mac, mac, ETH_ALEN))
-			continue;
-		st = zsvc_delivery_state(*i);
 		if (st != ZSVC_MAC_NOT_DELIVERED)
 			return st;
 	}
@@ -4583,6 +4674,7 @@ static void zsvc_delivery_sweep(void)
 		darr_remove(zsvc_deliveries, idx);
 		/* gone: the classifier goes by the device rule again */
 		zevpn = d->vni ? zebra_evpn_lookup(d->vni) : NULL;
+		zsvc_delivery_vni_set(d, 0);
 		if (zevpn && d->class != ZSVC_MAC_NOT_DELIVERED)
 			zebra_evpn_rcv_owner_changed(zevpn, &d->mac, NULL);
 		zsvc_delivery_free(d);
@@ -4981,6 +5073,7 @@ static void zsvc_delivery_terminate(void)
 		darr_remove(zsvc_deliveries, 0);
 	}
 	darr_free(zsvc_deliveries);
+	zsvc_vni_macs_fini(&zsvc_vni_macs);
 	while (darr_len(zsvc_kobjs))
 		zsvc_kobj_free(0);
 	darr_free(zsvc_kobjs);
