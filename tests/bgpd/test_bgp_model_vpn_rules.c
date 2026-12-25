@@ -320,6 +320,7 @@ static void unique_rd_label_cases(void)
 static void import_helper_cases(void)
 {
 	struct lyd_node *tree;
+	struct bgp_model_vpn_sources *sources;
 	const struct lyd_node *entry, *t1;
 	bool ok;
 
@@ -347,9 +348,11 @@ static void import_helper_cases(void)
 		     "default");
 	check("import helper: the key of an instance is its service's name, default too", ok);
 
-	ok = tree && bgp_model_vpn_imported(tree, "ipv4-unicast", "t1") &&
-	     bgp_model_vpn_imported(tree, "ipv4-unicast", "default") &&
-	     !bgp_model_vpn_imported(tree, "ipv6-unicast", "t1");
+	sources = bgp_model_vpn_sources_new(tree);
+	ok = tree && bgp_model_vpn_sources_has(sources, "ipv4-unicast", "t1") &&
+	     bgp_model_vpn_sources_has(sources, "ipv4-unicast", "default") &&
+	     !bgp_model_vpn_sources_has(sources, "ipv6-unicast", "t1");
+	bgp_model_vpn_sources_free(&sources);
 	check("import helper: an instance is imported in the family that names it", ok);
 	lyd_free_all(tree);
 

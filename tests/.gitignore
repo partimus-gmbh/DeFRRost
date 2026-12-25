@@ -72,6 +72,7 @@ frr_northbound*
 /bgpd/test_bgp_model_policy_refs
 /bgpd/test_bgp_model_list_rules
 /bgpd/test_bgp_model_vpn_rules
+/bgpd/test_bgp_model_vpn_sources
 /bgpd/test_bgp_model_families
 /bgpd/test_bgp_model_tables
 /bgpd/test_bgp_profile_defaults
@@ -161,6 +162,7 @@ frr_northbound*
 /lib/northbound/test_yang_xpathf
 /lib/cxxcompat
 /lib/fuzz_zlog
+/lib/test_hash_tables
 /lib/test_assert
 /lib/test_atomhash_fast
 /lib/test_atomhash_slow

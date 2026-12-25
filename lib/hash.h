@@ -8,6 +8,7 @@
 
 #include "memory.h"
 #include "frratomic.h"
+#include "typesafe.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,7 +58,12 @@ struct hashstats {
 	atomic_uint_fast32_t ssq;
 };
 
+PREDECL_DLIST(hash_tables);
+
 struct hash {
+	/* All tables of the process, for `show debugging hashtable`. */
+	struct hash_tables_item table_item;
+
 	/* Hash bucket. */
 	struct hash_bucket **index;
 
