@@ -15,6 +15,9 @@ every case is neighx.py in a fresh network namespace, for both families.
   router flag. Only the protocol stays when the put names none.
 - The message of a put names its sender, a put that changes nothing is not
   told, the message of a delete names nobody.
+- The host of a synchronized row that says another MAC gets it into the row,
+  in STALE and with the marks as before. Each message shows the row as it was
+  then, and they come in that order.
 - The SVI or its bridge down, another MAC of the SVI and a move into a VRF
   take all rows, each with a message. Without a carrier the remote rows and
   the kernel's own go, synchronized and permanent ones stay. IPv6 switched
@@ -231,6 +234,42 @@ def test_a_row_being_resolved(logdir, family):
     assert steps[2:4] == [{"errno": "EEXIST"}, OK], steps[2:4]
     assert got(steps[4]) == full(REMOTE), steps[4]
     assert steps[6:] == [OK, ABSENT], steps[6:]
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_host_of_a_synchronized_row_says_another_mac(logdir, family):
+    """The row takes the new MAC in STALE and keeps zebra's marks, and the
+    kernel tells of it at once. What it tells is in the order in which it
+    happened, also around a put that it does not tell its sender of."""
+    ip = NET[family] % 21
+    steps = run(
+        logdir,
+        "says-%s" % family,
+        [
+            ["put", ip, dict(SYNC, state="REACHABLE")],
+            ["says", ip, M2],
+            ["get", ip],
+            ["put", ip, SYNC],
+            ["says", ip, M2],
+            ["told"],
+        ],
+    )
+    assert steps[0] == steps[3] == OK, steps
+    other = full(SYNC, mac=M2)
+    # the kernel answers a solicitation to the row it has just written
+    state = "STALE" if family == "ipv4" else "DELAY"
+    assert got(steps[2]) == dict(other, state=state), steps[2]
+    told = [
+        ({k: v for k, v in row.items() if k != "ip"}, who)
+        for what, row, who in steps[5]["told"]
+        if row["ip"] == ip and row["state"] in ("REACHABLE", "STALE")
+    ]
+    assert told[:4] == [
+        (full(SYNC, state="REACHABLE"), "own"),
+        (other, None),
+        (full(SYNC), "own"),
+        (other, None),
+    ], told
 
 
 @pytest.mark.parametrize(
