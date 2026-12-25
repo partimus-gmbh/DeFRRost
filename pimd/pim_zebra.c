@@ -437,8 +437,8 @@ static zclient_handler *const pim_handlers[] = {
 void pim_zebra_init(void)
 {
 	/* Socket for receiving updates from Zebra daemon */
-	pim_zclient = zclient_new(router->master, &zclient_options_default,
-				  pim_handlers, array_size(pim_handlers));
+	pim_zclient = zclient_new(router->master, &zclient_options_vrf_state, pim_handlers,
+				  array_size(pim_handlers));
 
 	pim_zclient->zebra_capabilities = pim_zebra_capabilities;
 	pim_zclient->zebra_connected = pim_zebra_connected;

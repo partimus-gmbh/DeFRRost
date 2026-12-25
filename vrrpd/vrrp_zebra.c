@@ -277,7 +277,7 @@ void vrrp_zebra_init(void)
 	hook_register_prio(if_del, 0, vrrp_ifp_freed);
 
 	/* Socket for receiving updates from Zebra daemon */
-	vrrp_zclient = zclient_new(master, &zclient_options_default, vrrp_handlers,
+	vrrp_zclient = zclient_new(master, &zclient_options_vrf_state, vrrp_handlers,
 				   array_size(vrrp_handlers));
 
 	vrrp_zclient->zebra_connected = vrrp_zebra_connected;

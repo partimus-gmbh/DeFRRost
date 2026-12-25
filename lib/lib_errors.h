@@ -67,6 +67,7 @@ enum lib_log_refs {
 	EC_LIB_ID_CONSISTENCY = EC_LIB_LIBYANG_PLUGIN_LOAD + 5,
 	EC_LIB_ID_EXHAUST,
 	EC_LIB_RESOLVER,
+	EC_LIB_ZAPI_VRF_CONTRADICTS,
 };
 
 extern void lib_error_init(void);

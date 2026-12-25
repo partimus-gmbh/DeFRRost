@@ -1709,8 +1709,10 @@ static zclient_handler *const isis_handlers[] = {
 void isis_zebra_init(struct event_loop *mst, int instance)
 {
 	/* Initialize asynchronous zclient. */
-	isis_zclient = zclient_new(mst, &zclient_options_default, isis_handlers,
-			      array_size(isis_handlers));
+	/* fabricd keeps no state per VRF */
+	isis_zclient = zclient_new(mst,
+				   fabricd ? &zclient_options_default : &zclient_options_vrf_state,
+				   isis_handlers, array_size(isis_handlers));
 	zclient_init(isis_zclient, PROTO_TYPE, 0, &isisd_privs);
 	isis_zclient->zebra_connected = isis_zebra_connected;
 

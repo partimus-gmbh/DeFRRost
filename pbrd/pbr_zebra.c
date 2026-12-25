@@ -413,7 +413,7 @@ static zclient_handler *const pbr_handlers[] = {
 
 void pbr_zebra_init(void)
 {
-	pbr_zclient = zclient_new(master, &zclient_options_default, pbr_handlers,
+	pbr_zclient = zclient_new(master, &zclient_options_vrf_state, pbr_handlers,
 				  array_size(pbr_handlers));
 
 	zclient_init(pbr_zclient, ZEBRA_ROUTE_PBR, 0, &pbr_privs);

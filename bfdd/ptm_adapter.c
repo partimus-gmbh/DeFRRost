@@ -727,7 +727,7 @@ void bfdd_zclient_init(struct zebra_privs_t *bfdd_priv)
 {
 	hook_register_prio(if_real, 0, bfd_ifp_create);
 	hook_register_prio(if_unreal, 0, bfd_ifp_destroy);
-	bfd_zclient = zclient_new(master, &zclient_options_default, bfd_handlers,
+	bfd_zclient = zclient_new(master, &zclient_options_vrf_state, bfd_handlers,
 				  array_size(bfd_handlers));
 	assert(bfd_zclient != NULL);
 	zclient_init(bfd_zclient, ZEBRA_ROUTE_BFD, 0, bfdd_priv);

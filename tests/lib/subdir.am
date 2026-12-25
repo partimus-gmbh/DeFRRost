@@ -1000,12 +1000,41 @@ tests_lib_test_zclient_redist_vrf_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_zclient_redist_vrf_SOURCES = tests/lib/test_zclient_redist_vrf.c
 EXTRA_DIST += tests/lib/test_zclient_redist_vrf.py
 
+check_PROGRAMS += tests/lib/test_vrf_zapi_add_case
+tests_lib_test_vrf_zapi_add_case_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_vrf_zapi_add_case_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_vrf_zapi_add_case_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_vrf_zapi_add_case_SOURCES = tests/lib/test_vrf_zapi_add_case.c
+EXTRA_DIST += tests/lib/test_vrf_zapi_add_case.py
+
 check_PROGRAMS += tests/lib/test_zclient_vrf_default
 tests_lib_test_zclient_vrf_default_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_zclient_vrf_default_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_zclient_vrf_default_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_zclient_vrf_default_SOURCES = tests/lib/test_zclient_vrf_default.c
 EXTRA_DIST += tests/lib/test_zclient_vrf_default.py
+
+check_PROGRAMS += tests/lib/test_zclient_vrf_end
+tests_lib_test_zclient_vrf_end_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_zclient_vrf_end_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_zclient_vrf_end_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_zclient_vrf_end_SOURCES = tests/lib/test_zclient_vrf_end.c
+EXTRA_DIST += tests/lib/test_zclient_vrf_end.py
+
+check_PROGRAMS += tests/lib/test_zclient_vrf_session
+tests_lib_test_zclient_vrf_session_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_zclient_vrf_session_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_zclient_vrf_session_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_zclient_vrf_session_SOURCES = tests/lib/test_zclient_vrf_session.c \
+	tests/helpers/c/prng.c
+EXTRA_DIST += tests/lib/test_zclient_vrf_session.py
+
+check_PROGRAMS += tests/lib/test_zclient_vrf_step
+tests_lib_test_zclient_vrf_step_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_zclient_vrf_step_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_zclient_vrf_step_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_zclient_vrf_step_SOURCES = tests/lib/test_zclient_vrf_step.c
+EXTRA_DIST += tests/lib/test_zclient_vrf_step.py
 
 check_PROGRAMS += tests/lib/test_bfd_timer
 tests_lib_test_bfd_timer_CFLAGS = $(TESTS_CFLAGS)
