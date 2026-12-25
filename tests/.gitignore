@@ -318,6 +318,7 @@ frr_northbound*
 /zebra/test_zebra_errors
 /zebra/test_zebra_nhg_fib
 /zebra/test_zebra_nhg_fib_state
+/zebra/test_zebra_nhg_life
 /zebra/test_zebra_route_answers
 /zebra/test_zebra_route_device
 /zebra/test_zebra_nht_no_vrf
