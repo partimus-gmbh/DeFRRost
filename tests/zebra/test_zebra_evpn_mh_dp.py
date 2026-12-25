@@ -85,6 +85,7 @@ for case in [
     "verdict: enforced",
     "verdict: a closed port",
     "verdict: a VLAN that stays dark, and why",
+    "verdict: one line for a state that lasts",
     "verdict: the peer whose filter is missing",
     "verdict: no pass and no read of the qdiscs",
     "verdict: a device that cannot be read",

@@ -4001,6 +4001,63 @@ static void verdict_text(char *buf, size_t len, const struct zevpn_dp_verdict *v
 	}
 }
 
+/*
+ * A line for a state that lasts, for every nine passes: once four passes in
+ * a row have the same reason, and once until the filters are in force.
+ */
+static bool told_once(void)
+{
+	/* a letter for each verdict: the state, the first reason and its device */
+	static const struct {
+		enum zevpn_dp_state state;
+		enum zevpn_dp_reason_kind kind;
+		ifindex_t device;
+		bool start;
+	} says[] = {
+		{ ZEVPN_DP_ENFORCED },
+		{ ZEVPN_DP_IN_PROGRESS, ZEVPN_DP_REASON_CHANGED, PORT },
+		{ ZEVPN_DP_NOT_ENFORCED, ZEVPN_DP_REASON_STRAY, PORT },
+		{ ZEVPN_DP_NOT_ENFORCED, ZEVPN_DP_REASON_STRAY, VX },
+		{ ZEVPN_DP_UNKNOWN, ZEVPN_DP_REASON_FOREIGN, PORT },
+		{ ZEVPN_DP_NOT_ENFORCED, ZEVPN_DP_REASON_STRAY, PORT, true },
+	};
+	enum { PASSES = 9, KINDS = array_size(says) };
+	struct zevpn_dp_verdict verdicts[KINDS] = {};
+	unsigned int all = 1, lines = 0;
+
+	for (unsigned int i = 0; i < KINDS; i++) {
+		verdicts[i].state = says[i].state;
+		verdicts[i].reason_count = i ? 1 : 0;
+		verdicts[i].reasons[0].kind = says[i].kind;
+		verdicts[i].reasons[0].device = says[i].device;
+	}
+
+	for (unsigned int i = 0; i < PASSES; i++)
+		all *= KINDS;
+	for (unsigned int n = 0; n < all; n++) {
+		struct zevpn_dp_lasting lasting = {};
+		unsigned int was[PASSES], rest = n;
+		/* what the last line was about, 0: it is in force since */
+		unsigned int line = 0;
+
+		for (unsigned int i = 0; i < PASSES; i++, rest /= KINDS) {
+			unsigned int is = rest % KINDS;
+			bool want = i >= 3 && is >= 2 && is <= 4 && line != is &&
+				    was[i - 1] == is && was[i - 2] == is && was[i - 3] == is;
+
+			was[i] = is;
+			if (!is)
+				line = 0;
+			if (zevpn_dp_lasting_step(&lasting, &verdicts[is], !says[is].start) != want)
+				return false;
+			if (want)
+				line = is;
+			lines += want;
+		}
+	}
+	return lines;
+}
+
 /* A wrong step before the function. */
 static void verdict_of(struct zevpn_dp_verdict *verdict, const struct scene *s)
 {
@@ -4652,6 +4709,7 @@ int main(void)
 	check("verdict: enforced", told_right());
 	check("verdict: a closed port", told_closed());
 	check("verdict: a VLAN that stays dark, and why", told_dark());
+	check("verdict: one line for a state that lasts", told_once());
 	check("verdict: the peer whose filter is missing", told_peer());
 	check("verdict: no pass and no read of the qdiscs", told_time());
 	check("verdict: a device that cannot be read", told_unreadable());
