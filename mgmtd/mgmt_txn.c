@@ -664,7 +664,12 @@ void mgmt_txn_handle_error_reply(struct mgmt_be_client_adapter *adapter, uint64_
 
 	txn = txn_lookup(txn_id);
 	if (!txn) {
-		_log_err("Error reply from %s cannot find txn-id %" PRIu64, adapter->name, txn_id);
+		/* a commit's error is the one without a request id */
+		if (req_id == 0)
+			txn_cfg_handle_error(txn_id, adapter, errstr);
+		else
+			_log_err("Error reply from %s cannot find txn-id %" PRIu64, adapter->name,
+				 txn_id);
 		return;
 	}
 
@@ -687,7 +692,7 @@ void mgmt_txn_handle_error_reply(struct mgmt_be_client_adapter *adapter, uint64_
 
 	switch (txn_req->req_type) {
 	case TXN_REQ_TYPE_COMMIT:
-		txn_cfg_handle_error(txn_req, adapter, error, errstr);
+		txn_cfg_handle_error(txn_id, adapter, errstr);
 		return;
 	case TXN_REQ_TYPE_GETTREE:
 		txn_get_tree_handle_error_reply(as_get_tree(txn_req), adapter, error, errstr);

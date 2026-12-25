@@ -53,8 +53,8 @@ struct mgmt_txn {
 /* ---------------------------- */
 
 extern void txn_cfg_cleanup(struct txn_req *txn_req);
-extern void txn_cfg_handle_error(struct txn_req *txn_req, struct mgmt_be_client_adapter *adapter,
-				 int error, const char *errstr);
+extern void txn_cfg_handle_error(uint64_t txn_id, struct mgmt_be_client_adapter *adapter,
+				 const char *errstr);
 extern int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter);
 extern void txn_cfg_txn_be_client_disconnect(struct mgmt_txn *txn,
 					     struct mgmt_be_client_adapter *adapter);
