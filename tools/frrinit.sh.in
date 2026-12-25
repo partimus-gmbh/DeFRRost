@@ -92,12 +92,18 @@ reload)
 		[ -n "$WATCHDOG_USEC" ] && export WATCHDOG_USEC
 	fi
 
+	# A step that fails fails the reload: the steps after it still run,
+	# and the reload exits with the reload tool's status or 1.
+	fail=0
+
 	# restart watchfrr to pick up added daemons.
 	# NB: This will NOT cause the other daemons to be restarted.
 	daemon_list enabled_daemons disabled_daemons
 	watchfrr_options="$watchfrr_options $enabled_daemons"
-	daemon_stop watchfrr --reload && \
-		daemon_start watchfrr
+	if ! { daemon_stop watchfrr --reload && daemon_start watchfrr; }; then
+		log_failure_msg "Reload could not restart watchfrr"
+		fail=1
+	fi
 
 	# If we disable an arbitrary daemon and do reload,
 	# disabled daemon is still running and we should stop it.
@@ -109,7 +115,7 @@ reload)
 	done
 
 	for pid in $pids; do
-		wait "$pid"
+		wait "$pid" || fail=1
 	done
 
 	# make systemd not kill watchfrr after ExecReload completes
@@ -127,10 +133,16 @@ reload)
 			echo "$watchfrr_pid" > "/sys/fs/cgroup/systemd/$cgmain/tasks"
 	fi
 
-	NEW_CONFIG_FILE="${2:-$C_PATH/frr.conf}"
-	[ ! -r $NEW_CONFIG_FILE ] && log_failure_msg "Unable to read new configuration file $NEW_CONFIG_FILE" && exit 1
+	# the second word is the path space, C_PATH is its directory
+	NEW_CONFIG_FILE="$C_PATH/frr.conf"
+	[ ! -r "$NEW_CONFIG_FILE" ] && log_failure_msg "Unable to read new configuration file $NEW_CONFIG_FILE" && exit 1
 	"$RELOAD_SCRIPT" --reload --bindir "$B_PATH" --confdir "$C_PATH" --rundir "$V_PATH" "$NEW_CONFIG_FILE" `echo $nsopt`
-	exit 0
+	rc=$?
+	if [ "$rc" -ne 0 ]; then
+		log_failure_msg "Reload of $NEW_CONFIG_FILE failed: $RELOAD_SCRIPT exited $rc"
+		exit $rc
+	fi
+	exit $fail
 	;;
 
 *)

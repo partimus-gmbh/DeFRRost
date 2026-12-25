@@ -8,6 +8,11 @@
 #ifndef _QUAGGA_BGP_BFD_H
 #define _QUAGGA_BGP_BFD_H
 
+/*
+ * Whether peer is more than a hop away, for its TTL and the tracking of its
+ * next hops. BFD decides its hop mode by the interfaces as well
+ * (bgp_peer_bfd_multihop()).
+ */
 #define PEER_IS_MULTIHOP(peer)                                                                    \
 	((((peer)->sort == BGP_PEER_IBGP) && !(peer)->nexthop.shared_network) ||                  \
 	 is_ebgp_multihop_configured((peer)))

@@ -383,47 +383,87 @@ static void bgp_address_del(struct bgp *bgp, struct connected *ifc,
 	}
 }
 
+/* Whether two sessions' next hops put their peers on the same link, or both on none. */
+static bool bgp_nexthop_link_same(const struct bgp_nexthop *a, const struct bgp_nexthop *b)
+{
+	if (a->link.family != b->link.family)
+		return false;
+	return !a->link.family || prefix_same(&a->link, &b->link);
+}
+
+/* Whether two derivations of a session's next hops came out the same. */
+static bool bgp_nexthop_same(const struct bgp_nexthop *a, const struct bgp_nexthop *b)
+{
+	return a->ifp == b->ifp && IPV4_ADDR_SAME(&a->v4, &b->v4) &&
+	       IPV6_ADDR_SAME(&a->v6_global, &b->v6_global) &&
+	       IPV6_ADDR_SAME(&a->v6_local, &b->v6_local) && a->afi == b->afi &&
+	       a->shared_network == b->shared_network && bgp_nexthop_link_same(a, b) &&
+	       a->link_ifp == b->link_ifp;
+}
+
+/*
+ * Whether the routes peer was sent with next hops old may go out otherwise
+ * with next hops new: the encoding of an UPDATE and the announce check
+ * (bpacket_reformat_for_peer(), subgroup_announce_check()) read the
+ * session's addresses, its family, whether it sends a link-local address,
+ * and towards an external peer the link third-party next hops are kept on.
+ */
+static bool bgp_nexthop_outbound_differs(const struct peer *peer, const struct bgp_nexthop *old,
+					 const struct bgp_nexthop *new)
+{
+	if (!IPV4_ADDR_SAME(&old->v4, &new->v4) ||
+	    !IPV6_ADDR_SAME(&old->v6_global, &new->v6_global) ||
+	    !IPV6_ADDR_SAME(&old->v6_local, &new->v6_local) || old->afi != new->afi ||
+	    bgp_nexthop_has_link_local(old) != bgp_nexthop_has_link_local(new))
+		return true;
+
+	return peer->sort == BGP_PEER_EBGP && !bgp_nexthop_link_same(old, new);
+}
+
 /* Derive peer's next hops again and apply what changed to its session. */
 static void bgp_peer_nexthop_refresh(struct peer *peer)
 {
 	struct peer_connection *connection = peer->connection;
 	struct bgp_nexthop nexthop, old;
-	bool addr_changed;
 	afi_t afi;
 	safi_t safi;
 
 	if (!connection || !connection->su_local || !connection->su_remote)
 		return;
 
-	/* A result that cannot carry the session leaves what it has. */
-	if (!bgp_nexthop_derive(peer, connection->su_local, connection->su_remote, &peer->nexthop,
-				&nexthop))
-		return;
-
 	old = peer->nexthop;
-	addr_changed = !IPV4_ADDR_SAME(&old.v4, &nexthop.v4) ||
-		       !IPV6_ADDR_SAME(&old.v6_global, &nexthop.v6_global) ||
-		       !IPV6_ADDR_SAME(&old.v6_local, &nexthop.v6_local);
-	if (!addr_changed && old.ifp == nexthop.ifp && old.afi == nexthop.afi &&
-	    old.shared_network == nexthop.shared_network)
+	if (!bgp_nexthop_derive(peer, connection->su_local, connection->su_remote, &peer->nexthop,
+				&nexthop)) {
+		/*
+		 * Addresses that cannot carry the session are not taken, it
+		 * keeps sending its own. Its interface and reachability, where
+		 * the result found them, hold all the same.
+		 */
+		if (!nexthop.ifp)
+			return;
+		nexthop.v4 = old.v4;
+		nexthop.v6_global = old.v6_global;
+		nexthop.v6_local = old.v6_local;
+	}
+
+	if (bgp_nexthop_same(&old, &nexthop))
 		return;
 
 	peer->nexthop = nexthop;
 
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("%pBP nexthop changed: ifp %s -> %s, v4 %pI4 -> %pI4, global %pI6 -> %pI6, local %pI6 -> %pI6, shared network %d -> %d",
+		zlog_debug("%pBP nexthop changed: ifp %s -> %s, v4 %pI4 -> %pI4, global %pI6 -> %pI6, local %pI6 -> %pI6, shared network %d -> %d, link %pFX -> %pFX",
 			   peer, old.ifp ? old.ifp->name : "(none)",
 			   nexthop.ifp ? nexthop.ifp->name : "(none)", &old.v4, &nexthop.v4,
 			   &old.v6_global, &nexthop.v6_global, &old.v6_local, &nexthop.v6_local,
-			   old.shared_network, nexthop.shared_network);
+			   old.shared_network, nexthop.shared_network, &old.link, &nexthop.link);
 
 	if (!peer_established(connection))
 		return;
 
-	/* A shared network is part of the update group's identity. */
-	if (old.shared_network != nexthop.shared_network)
-		update_group_adjust_peer_afs(peer);
-	else if (!addr_changed)
+	/* The update groups are told apart by parts of the next hops. */
+	update_group_adjust_peer_afs(peer);
+	if (!bgp_nexthop_outbound_differs(peer, &old, &nexthop))
 		return;
 
 	FOREACH_AFI_SAFI (afi, safi)
@@ -473,57 +513,37 @@ static void bgp_connected_peers_start(struct bgp *bgp, struct connected *ifc)
 	}
 }
 
+bool bgp_connected_prefix(const struct connected *ifc, struct prefix *p)
+{
+	prefix_copy(p, CONNECTED_PREFIX(ifc));
+	apply_mask(p);
+	if (p->family == AF_INET)
+		return !prefix_ipv4_any((struct prefix_ipv4 *)p);
+	if (p->family == AF_INET6)
+		return !IN6_IS_ADDR_UNSPECIFIED(&p->u.prefix6) &&
+		       !IN6_IS_ADDR_LINKLOCAL(&p->u.prefix6);
+	return false;
+}
+
 void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 {
 	struct prefix p;
-	struct prefix *addr;
 	struct bgp_dest *dest;
 	struct bgp_connected_ref *bc;
 
-	addr = ifc->address;
+	if (!bgp_connected_prefix(ifc, &p))
+		return;
 
-	p = *(CONNECTED_PREFIX(ifc));
-	if (addr->family == AF_INET) {
-		apply_mask_ipv4((struct prefix_ipv4 *)&p);
+	bgp_address_add(bgp, ifc, ifc->address);
 
-		if (prefix_ipv4_any((struct prefix_ipv4 *)&p))
-			return;
-
-		bgp_address_add(bgp, ifc, addr);
-
-		dest = bgp_node_get(bgp->connected_table[AFI_IP], &p);
-		bc = bgp_dest_get_bgp_connected_ref_info(dest);
-		if (bc)
-			bc->refcnt++;
-		else {
-			bc = XCALLOC(MTYPE_BGP_CONN,
-				     sizeof(struct bgp_connected_ref));
-			bc->refcnt = 1;
-			bgp_dest_set_bgp_connected_ref_info(dest, bc);
-		}
-
-	} else if (addr->family == AF_INET6) {
-		apply_mask_ipv6((struct prefix_ipv6 *)&p);
-
-		if (IN6_IS_ADDR_UNSPECIFIED(&p.u.prefix6))
-			return;
-
-		if (IN6_IS_ADDR_LINKLOCAL(&p.u.prefix6))
-			return;
-
-		bgp_address_add(bgp, ifc, addr);
-
-		dest = bgp_node_get(bgp->connected_table[AFI_IP6], &p);
-
-		bc = bgp_dest_get_bgp_connected_ref_info(dest);
-		if (bc)
-			bc->refcnt++;
-		else {
-			bc = XCALLOC(MTYPE_BGP_CONN,
-				     sizeof(struct bgp_connected_ref));
-			bc->refcnt = 1;
-			bgp_dest_set_bgp_connected_ref_info(dest, bc);
-		}
+	dest = bgp_node_get(bgp->connected_table[family2afi(p.family)], &p);
+	bc = bgp_dest_get_bgp_connected_ref_info(dest);
+	if (bc)
+		bc->refcnt++;
+	else {
+		bc = XCALLOC(MTYPE_BGP_CONN, sizeof(struct bgp_connected_ref));
+		bc->refcnt = 1;
+		bgp_dest_set_bgp_connected_ref_info(dest, bc);
 	}
 
 	/* If it's a BGP unnumbered get her flowing if necessary. */
@@ -533,32 +553,15 @@ void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 void bgp_connected_delete(struct bgp *bgp, struct connected *ifc)
 {
 	struct prefix p;
-	struct prefix *addr;
-	struct bgp_dest *dest = NULL;
+	struct bgp_dest *dest;
 	struct bgp_connected_ref *bc;
 
-	addr = ifc->address;
+	if (!bgp_connected_prefix(ifc, &p))
+		return;
 
-	p = *(CONNECTED_PREFIX(ifc));
-	apply_mask(&p);
-	if (addr->family == AF_INET) {
-		if (prefix_ipv4_any((struct prefix_ipv4 *)&p))
-			return;
+	bgp_address_del(bgp, ifc, ifc->address);
 
-		bgp_address_del(bgp, ifc, addr);
-
-		dest = bgp_node_lookup(bgp->connected_table[AFI_IP], &p);
-	} else if (addr->family == AF_INET6) {
-		if (IN6_IS_ADDR_UNSPECIFIED(&p.u.prefix6))
-			return;
-
-		if (IN6_IS_ADDR_LINKLOCAL(&p.u.prefix6))
-			return;
-
-		bgp_address_del(bgp, ifc, addr);
-
-		dest = bgp_node_lookup(bgp->connected_table[AFI_IP6], &p);
-	}
+	dest = bgp_node_lookup(bgp->connected_table[family2afi(p.family)], &p);
 
 	/* as at an address added */
 	bgp_connected_peers_start(bgp, ifc);
@@ -679,147 +682,87 @@ bool bgp_hostroute_self(struct bgp *bgp, const struct prefix *p)
 	return hash_lookup(bgp->address_hash, &tmp) ? true : false;
 }
 
+/*
+ * The prefix of the connected table that covers the next hop nh most
+ * specifically, into link: the link of this node nh is on. False when nh is
+ * on none.
+ */
+static bool bgp_nexthop_link_lookup(struct bgp *bgp, const struct prefix *nh, struct prefix *link)
+{
+	struct bgp_dest *dest;
+
+	dest = bgp_node_match(bgp->connected_table[family2afi(nh->family)], nh);
+	if (!dest)
+		return false;
+	prefix_copy(link, bgp_dest_get_prefix(dest));
+	bgp_dest_unlock_node(dest);
+	return true;
+}
+
+/* Whether a next hop on link is on the link of peer's session. */
+static bool bgp_nexthop_on_peer_link(const struct prefix *link, const struct peer *peer)
+{
+	return peer->nexthop.link.family == link->family && prefix_same(&peer->nexthop.link, link);
+}
+
+/*
+ * Whether the next hop nh is on the link of peer's session, or of a peer of
+ * subgrp other than exclude when subgrp is given: there it may go out as it
+ * is, a third-party next hop.
+ */
+static bool bgp_multiaccess_check(struct bgp *bgp, const struct prefix *nh, struct peer *peer,
+				  struct update_subgroup *subgrp, struct peer *exclude)
+{
+	struct prefix link;
+	struct peer_af *paf;
+
+	if (!bgp_nexthop_link_lookup(bgp, nh, &link))
+		return false;
+	if (!subgrp)
+		return bgp_nexthop_on_peer_link(&link, peer);
+
+	SUBGRP_FOREACH_PEER (subgrp, paf) {
+		/* Skip peer we're told to exclude - e.g., source of route. */
+		if (paf->peer == exclude)
+			continue;
+		if (bgp_nexthop_on_peer_link(&link, paf->peer))
+			return true;
+	}
+	return false;
+}
+
 bool bgp_multiaccess_check_v4(struct in_addr nexthop, struct peer *peer)
 {
-	struct bgp_dest *dest1 BGP_DEST_AUTOUNLOCK = NULL;
-	struct bgp_dest *dest2 BGP_DEST_AUTOUNLOCK = NULL;
-	struct prefix p;
-	int ret;
+	struct prefix nh = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
-	p.family = AF_INET;
-	p.prefixlen = IPV4_MAX_BITLEN;
-	p.u.prefix4 = nexthop;
-
-	dest1 = bgp_node_match(peer->bgp->connected_table[AFI_IP], &p);
-	if (!dest1)
-		return false;
-
-	p.family = AF_INET;
-	p.prefixlen = IPV4_MAX_BITLEN;
-	p.u.prefix4 = peer->connection->su.sin.sin_addr;
-
-	dest2 = bgp_node_match(peer->bgp->connected_table[AFI_IP], &p);
-	if (!dest2)
-		return false;
-
-	ret = (dest1 == dest2);
-
-	/* coverity[double_free] - aliased dest, locked by each bgp_node_match() */
-	return ret;
+	nh.u.prefix4 = nexthop;
+	return bgp_multiaccess_check(peer->bgp, &nh, peer, NULL, NULL);
 }
 
 bool bgp_multiaccess_check_v6(struct in6_addr nexthop, struct peer *peer)
 {
-	struct bgp_dest *dest1 BGP_DEST_AUTOUNLOCK = NULL;
-	struct bgp_dest *dest2 BGP_DEST_AUTOUNLOCK = NULL;
-	struct prefix p;
-	int ret;
+	struct prefix nh = { .family = AF_INET6, .prefixlen = IPV6_MAX_BITLEN };
 
-	p.family = AF_INET6;
-	p.prefixlen = IPV6_MAX_BITLEN;
-	p.u.prefix6 = nexthop;
-
-	dest1 = bgp_node_match(peer->bgp->connected_table[AFI_IP6], &p);
-	if (!dest1)
-		return false;
-
-	p.family = AF_INET6;
-	p.prefixlen = IPV6_MAX_BITLEN;
-	p.u.prefix6 = peer->connection->su.sin6.sin6_addr;
-
-	dest2 = bgp_node_match(peer->bgp->connected_table[AFI_IP6], &p);
-	if (!dest2)
-		return false;
-
-	ret = (dest1 == dest2);
-
-	/* coverity[double_free] - aliased dest, locked by each bgp_node_match() */
-	return ret;
+	nh.u.prefix6 = nexthop;
+	return bgp_multiaccess_check(peer->bgp, &nh, peer, NULL, NULL);
 }
 
-bool bgp_subgrp_multiaccess_check_v6(struct in6_addr nexthop,
-				     struct update_subgroup *subgrp,
+bool bgp_subgrp_multiaccess_check_v6(struct in6_addr nexthop, struct update_subgroup *subgrp,
 				     struct peer *exclude)
 {
-	struct bgp_dest *dest1 BGP_DEST_AUTOUNLOCK = NULL;
-	struct bgp_dest *dest2 = NULL;
-	struct peer_af *paf = NULL;
-	struct prefix p = {0}, np = {0};
-	struct bgp *bgp = NULL;
+	struct prefix nh = { .family = AF_INET6, .prefixlen = IPV6_MAX_BITLEN };
 
-	np.family = AF_INET6;
-	np.prefixlen = IPV6_MAX_BITLEN;
-	np.u.prefix6 = nexthop;
-
-	p.family = AF_INET;
-	p.prefixlen = IPV6_MAX_BITLEN;
-
-	bgp = SUBGRP_INST(subgrp);
-	dest1 = bgp_node_match(bgp->connected_table[AFI_IP6], &np);
-	if (!dest1)
-		return false;
-
-	SUBGRP_FOREACH_PEER (subgrp, paf) {
-		/* Skip peer we're told to exclude - e.g., source of route. */
-		if (paf->peer == exclude)
-			continue;
-
-		p.u.prefix6 = paf->peer->connection->su.sin6.sin6_addr;
-		dest2 = bgp_node_match(bgp->connected_table[AFI_IP6], &p);
-		if (dest1 == dest2) {
-			bgp_dest_unlock_node(dest2);
-			/* coverity[double_free] - aliased dest, locked by each bgp_node_match() */
-			return true;
-		}
-
-		if (dest2)
-			bgp_dest_unlock_node(dest2);
-	}
-
-	return false;
+	nh.u.prefix6 = nexthop;
+	return bgp_multiaccess_check(SUBGRP_INST(subgrp), &nh, NULL, subgrp, exclude);
 }
 
-bool bgp_subgrp_multiaccess_check_v4(struct in_addr nexthop,
-				     struct update_subgroup *subgrp,
+bool bgp_subgrp_multiaccess_check_v4(struct in_addr nexthop, struct update_subgroup *subgrp,
 				     struct peer *exclude)
 {
-	struct bgp_dest *dest1 BGP_DEST_AUTOUNLOCK = NULL;
-	struct bgp_dest *dest2;
-	struct peer_af *paf;
-	struct prefix p, np;
-	struct bgp *bgp;
+	struct prefix nh = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
-	np.family = AF_INET;
-	np.prefixlen = IPV4_MAX_BITLEN;
-	np.u.prefix4 = nexthop;
-
-	p.family = AF_INET;
-	p.prefixlen = IPV4_MAX_BITLEN;
-
-	bgp = SUBGRP_INST(subgrp);
-	dest1 = bgp_node_match(bgp->connected_table[AFI_IP], &np);
-	if (!dest1)
-		return false;
-
-	SUBGRP_FOREACH_PEER (subgrp, paf) {
-		/* Skip peer we're told to exclude - e.g., source of route. */
-		if (paf->peer == exclude)
-			continue;
-
-		p.u.prefix4 = paf->peer->connection->su.sin.sin_addr;
-
-		dest2 = bgp_node_match(bgp->connected_table[AFI_IP], &p);
-		if (dest1 == dest2) {
-			bgp_dest_unlock_node(dest2);
-			/* coverity[double_free] - aliased dest, locked by each bgp_node_match() */
-			return true;
-		}
-
-		if (dest2)
-			bgp_dest_unlock_node(dest2);
-	}
-
-	return false;
+	nh.u.prefix4 = nexthop;
+	return bgp_multiaccess_check(SUBGRP_INST(subgrp), &nh, NULL, subgrp, exclude);
 }
 
 static void bgp_show_bgp_path_info_flags(uint32_t flags, json_object *json)

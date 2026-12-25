@@ -1291,8 +1291,7 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 
 		/* If the peer is on shared nextwork and we have link-local
 		   nexthop set it. */
-		if (peer->nexthop.shared_network &&
-		    !IN6_IS_ADDR_UNSPECIFIED(&peer->nexthop.v6_local))
+		if (bgp_nexthop_has_link_local(&peer->nexthop))
 			attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL;
 	} else {
 		bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);

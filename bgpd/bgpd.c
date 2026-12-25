@@ -2874,8 +2874,6 @@ static void peer_as_set(struct peer *peer, as_t as, enum peer_asn_type as_type, 
 			bool keep_session)
 {
 	enum bgp_peer_sort newtype;
-	bool old_multihop = PEER_IS_MULTIHOP(peer);
-	int old_ttl = peer->ttl;
 	as_t remote = peer->as;
 
 	peer->as = as;
@@ -2900,8 +2898,8 @@ static void peer_as_set(struct peer *peer, as_t as, enum peer_asn_type as_type, 
 
 	/*
 	 * Re-derive TTL from the new sort before resetting the session so the
-	 * recreated socket uses the correct hop count (and refresh BFD when the
-	 * effective multihop state changes).
+	 * recreated socket uses the correct hop count. The hop mode of BFD
+	 * follows the sort as well (bgp_peer_bfd_update_source()).
 	 */
 	peer_ttl_update(peer);
 
@@ -2910,8 +2908,7 @@ static void peer_as_set(struct peer *peer, as_t as, enum peer_asn_type as_type, 
 		if (!peer_notify_config_change(peer->connection))
 			bgp_session_reset(peer);
 
-		if (peer->bfd_config &&
-		    (peer->ttl != old_ttl || PEER_IS_MULTIHOP(peer) != old_multihop))
+		if (peer->bfd_config)
 			bgp_peer_bfd_update_source(peer);
 	}
 
@@ -3112,8 +3109,12 @@ static bool peer_ttl_apply(struct peer *peer, bool old_multihop)
 	 * shared network by local-as/remote-as is no longer multihop, so BFD
 	 * must move from multihop to single-hop even though the TTL is unchanged.
 	 */
-	if (peer->ttl == old_ttl && PEER_IS_MULTIHOP(peer) == old_multihop)
+	if (peer->ttl == old_ttl && PEER_IS_MULTIHOP(peer) == old_multihop) {
+		/* The hop mode of BFD follows the sort as well. */
+		if (peer->bfd_config)
+			bgp_peer_bfd_update_source(peer);
 		return false;
+	}
 
 	/*
 	 * Reset the session so an already-open Connect/OpenSent socket is
@@ -4228,8 +4229,6 @@ int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
 	safi_t safi;
 	bool taken;
 	enum bgp_peer_sort ptype, gtype;
-	int old_ttl = 0;
-	bool old_multihop = false;
 
 	/* Lookup the peer: an address neighbor.  */
 	if (!peer)
@@ -4287,16 +4286,6 @@ int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
 				first_member = 1;
 		}
 
-		/*
-		 * Snapshot the effective TTL/multihop BEFORE the copy: inheriting
-		 * the group's remote-as/local-as/cfg_ttl can flip the member's
-		 * sort and re-derive peer->ttl. The BGP socket is recreated below
-		 * (bgp_session_reset), but an already-configured BFD session is
-		 * not, so refresh it when the bind changes TTL or multihop state.
-		 */
-		old_ttl = peer->ttl;
-		old_multihop = PEER_IS_MULTIHOP(peer);
-
 		peer_group2peer_config_copy(group, peer);
 
 		FOREACH_AFI_SAFI (afi, safi) {
@@ -4351,12 +4340,10 @@ int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
 
 		/*
 		 * The session reset above recreates the BGP socket with the new
-		 * TTL, but BFD is tracked separately: refresh its hop count when
-		 * the bind changed the effective TTL or multihop state, otherwise
-		 * BFD keeps the stale single-hop/multihop value.
+		 * TTL, but BFD is tracked separately: inheriting the group's
+		 * remote-as, local-as or TTL can change its hop count and mode.
 		 */
-		if (peer->bfd_config &&
-		    (old_ttl != peer->ttl || old_multihop != PEER_IS_MULTIHOP(peer)))
+		if (peer->bfd_config)
 			bgp_peer_bfd_update_source(peer);
 	}
 
@@ -8155,7 +8142,7 @@ int peer_local_as_set(struct peer *peer, as_t as, bool no_prepend,
 	 */
 	if (local_as_already)
 		peer_ttl_apply(peer, old_multihop);
-	else if (peer->bfd_config && PEER_IS_MULTIHOP(peer) != old_multihop)
+	else if (peer->bfd_config)
 		bgp_peer_bfd_update_source(peer);
 
 	/* Check if handling a regular peer. */
@@ -9531,7 +9518,8 @@ int peer_maximum_prefix_out_unset(struct peer *peer, afi_t afi, safi_t safi)
 }
 
 /*
- * Effective-multihop predicate used by NHT/BFD (PEER_IS_MULTIHOP): a peer is
+ * Effective-multihop predicate used by NHT, TTL and BFD (PEER_IS_MULTIHOP,
+ * bgp_peer_bfd_multihop()): a peer is
  * multihop if its effective peer->ttl is non-default while eBGP. This is true
  * for both an operator ebgp-multihop and a ttl-security (GTSM) peer, since both
  * raise peer->ttl above BGP_DEFAULT_TTL. Keep it ttl-based; the mutual-exclusion

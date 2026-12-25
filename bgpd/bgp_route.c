@@ -3088,8 +3088,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 				global_and_ll = true;
 		} else if (!ibgp_to_ibgp && !transparent &&
 			   !CHECK_FLAG(from->af_flags[afi][safi], PEER_FLAG_REFLECTOR_CLIENT) &&
-			   IN6_IS_ADDR_LINKLOCAL(&peer->nexthop.v6_local) &&
-			   peer->nexthop.shared_network &&
+			   bgp_nexthop_has_link_local(&peer->nexthop) &&
 			   (from == bgp->peer_self || peer->sort == BGP_PEER_EBGP)) {
 			/* If an implementation intends to send a single link-local forwarding
 			 * address in the Next Hop field of the MP_REACH_NLRI, it MUST set the

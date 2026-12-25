@@ -32,6 +32,7 @@ DEFINE_MTYPE_STATIC(LIB, MGMTD_BE_CLIENT_NAME, "backend client name");
 DEFINE_MTYPE_STATIC(LIB, MGMTD_BE_BATCH, "backend transaction batch data");
 DEFINE_MTYPE_STATIC(LIB, MGMTD_BE_TXN, "backend transaction data");
 DEFINE_MTYPE_STATIC(LIB, MGMTD_BE_GT_CB_ARGS, "backend get-tree cb args");
+DEFINE_MTYPE_STATIC(LIB, MGMTD_BE_HELD_CFG_REQ, "backend CFG_REQ held for a test");
 
 struct be_oper_iter_arg {
 	struct lyd_node *root; /* the tree we are building */
@@ -693,6 +694,27 @@ done:
 	return disconnect;
 }
 
+/*
+ * A test hook, as apply_hold below for the apply: while validate_hold is
+ * set, a CFG_REQ that arrives is kept unprocessed, and mgmtd waits for its
+ * reply. The release processes it, which also ends the hold. A test makes
+ * the backend go while mgmtd waits for its validation. A TXN_DELETE of the
+ * kept transaction drops it, the connection takes the kept CFG_REQ and the
+ * hold with it. Off at start, only the hidden commands of ENABLE_NODE set
+ * it.
+ */
+static bool validate_hold;
+static void *validate_held_msg;
+static size_t validate_held_len;
+static uint64_t validate_held_txn_id;
+
+static void validate_held_drop(void)
+{
+	XFREE(MTYPE_MGMTD_BE_HELD_CFG_REQ, validate_held_msg);
+	validate_held_len = 0;
+	validate_hold = false;
+}
+
 static void be_client_handle_cfg(struct mgmt_be_client *client, uint64_t txn_id, void *msgbuf,
 				 size_t msg_len)
 {
@@ -700,6 +722,16 @@ static void be_client_handle_cfg(struct mgmt_be_client *client, uint64_t txn_id,
 	const char **config = NULL;
 
 	debug_be_client("Got CFG_REQ txn-id: %" PRIu64, txn_id);
+
+	if (validate_hold && !validate_held_msg) {
+		validate_held_msg = XMALLOC(MTYPE_MGMTD_BE_HELD_CFG_REQ, msg_len);
+		memcpy(validate_held_msg, msgbuf, msg_len);
+		validate_held_len = msg_len;
+		validate_held_txn_id = txn_id;
+		zlog_info("client %s: CFG_REQ txn-id %" PRIu64 " held for a test", client->name,
+			  txn_id);
+		return;
+	}
 
 	config = mgmt_msg_native_strings_decode(msg, msg_len, msg->config);
 	if (darr_len(config) == 0) {
@@ -953,6 +985,12 @@ static void be_client_handle_txn_req(struct mgmt_be_client *client, uint64_t txn
 	if (msg->create) {
 		log_err_be_client("Unsupported TXN_REQ create for txn-id: %" PRIu64, txn_id);
 		goto failed;
+	}
+	if (validate_held_msg && validate_held_txn_id == txn_id) {
+		zlog_info("client %s: held CFG_REQ txn-id %" PRIu64 " dropped, mgmtd ended it",
+			  client->name, txn_id);
+		validate_held_drop();
+		return;
 	}
 	if (!client->config_txn || client->config_txn->txn_id != txn_id) {
 		debug_be_client("Ignoring TXN_DELETE of removed (or never present) txn-id: %" PRIu64,
@@ -1513,9 +1551,10 @@ static int _notify_conenct_disconnect(struct msg_client *msg_client,
 		nb_notif_set_filters(NULL, true);
 		/* Cleanup any in-progress TXN on disconnect */
 		mgmt_be_cleanup_all_txns(client);
-		/* a held apply and the hold go with the connection */
+		/* a held apply or validation and the holds go with the connection */
 		apply_hold = false;
 		apply_held = false;
+		validate_held_drop();
 	}
 
 	/*
@@ -1799,11 +1838,44 @@ DEFUN_HIDDEN(mgmt_be_client_test_release_apply, mgmt_be_client_test_release_appl
 	return CMD_SUCCESS;
 }
 
+DEFUN_HIDDEN(mgmt_be_client_test_hold_validate, mgmt_be_client_test_hold_validate_cmd,
+	     "mgmt backend test hold-validate",
+	     MGMTD_STR "Backend client\n"
+		       "Test hooks\n"
+		       "Keep the next configuration of mgmtd to validate until release-validate\n")
+{
+	validate_hold = true;
+	return CMD_SUCCESS;
+}
+
+DEFUN_HIDDEN(mgmt_be_client_test_release_validate, mgmt_be_client_test_release_validate_cmd,
+	     "mgmt backend test release-validate",
+	     MGMTD_STR "Backend client\n"
+		       "Test hooks\n"
+		       "End the hold and validate the configuration it kept\n")
+{
+	void *msg = validate_held_msg;
+	size_t len = validate_held_len;
+	uint64_t txn_id = validate_held_txn_id;
+
+	validate_held_msg = NULL;
+	validate_held_drop();
+	if (!msg)
+		return CMD_SUCCESS;
+	if (__be_client) {
+		zlog_info("client %s: held CFG_REQ txn-id %" PRIu64 " released", __be_client->name,
+			  txn_id);
+		be_client_handle_cfg(__be_client, txn_id, msg, len);
+	}
+	XFREE(MTYPE_MGMTD_BE_HELD_CFG_REQ, msg);
+	return CMD_SUCCESS;
+}
+
 DEFUN_HIDDEN(mgmt_be_client_test_apply_state, mgmt_be_client_test_apply_state_cmd,
 	     "mgmt backend test apply-state",
 	     MGMTD_STR "Backend client\n"
 		       "Test hooks\n"
-		       "The connection, its initial configuration and the hold, as JSON\n")
+		       "The connection, its initial configuration and the holds, as JSON\n")
 {
 	struct json_object *json = json_object_new_object();
 
@@ -1816,6 +1888,10 @@ DEFUN_HIDDEN(mgmt_be_client_test_apply_state, mgmt_be_client_test_apply_state_cm
 		json_object_int_add(json, "heldTxnId", (int64_t)apply_held_txn_id);
 	if (apply_last_txn_id)
 		json_object_int_add(json, "appliedTxnId", (int64_t)apply_last_txn_id);
+	json_object_boolean_add(json, "validateHold", validate_hold);
+	json_object_boolean_add(json, "validateHeld", !!validate_held_msg);
+	if (validate_held_msg)
+		json_object_int_add(json, "validateHeldTxnId", (int64_t)validate_held_txn_id);
 	return vty_json(vty, json);
 }
 
@@ -1828,6 +1904,8 @@ static void mgmt_be_client_test_vty_init(void)
 	installed = true;
 	install_element(ENABLE_NODE, &mgmt_be_client_test_hold_apply_cmd);
 	install_element(ENABLE_NODE, &mgmt_be_client_test_release_apply_cmd);
+	install_element(ENABLE_NODE, &mgmt_be_client_test_hold_validate_cmd);
+	install_element(ENABLE_NODE, &mgmt_be_client_test_release_validate_cmd);
 	install_element(ENABLE_NODE, &mgmt_be_client_test_apply_state_cmd);
 }
 
