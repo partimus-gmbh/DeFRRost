@@ -25,6 +25,7 @@ from mode_lab import (
     known_unicast_passes,
     lab,
     openings,
+    single_device_setup,
     text,
     within,
     zebra_segment,
@@ -38,7 +39,7 @@ MODES = ("single-active", "all-active")
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
-    yield from lab(request)
+    yield from lab(request, setup=single_device_setup)
 
 
 @pytest.fixture(name="driver")

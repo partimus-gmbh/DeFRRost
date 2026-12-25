@@ -24,7 +24,15 @@ from lib.mgmt_edit import config, edits_ok
 import mode_cases as cases
 from downstream import ES_PORT
 from mode_drivers import BOTH, Configured
-from mode_lab import closed, configure, known_unicast_passes, lab, no_segment, within
+from mode_lab import (
+    closed,
+    configure,
+    known_unicast_passes,
+    lab,
+    no_segment,
+    single_device_setup,
+    within,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
@@ -34,7 +42,7 @@ MULTIHOMING = "/frr-services:services/domain[name='dc']/evpn/multihoming"
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
-    yield from lab(request)
+    yield from lab(request, setup=single_device_setup)
 
 
 @pytest.fixture(name="driver")

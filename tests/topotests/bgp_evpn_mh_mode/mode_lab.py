@@ -88,7 +88,7 @@ def build_topo(tgen):
     tgen.gears["s1"].add_link(tgen.gears["peer"])
 
 
-def leaf_setup(leaf):
+def leaf_setup(leaf, single=False):
     "The bridge with a VXLAN device and an SVI in RED for each VLAN and the L3VNI."
     add_bridge(leaf)
     run(
@@ -97,16 +97,35 @@ def leaf_setup(leaf):
         "ip link set RED up",
         "ip link set br0 address %s" % GATEWAY_MAC,
     )
-    for vni in VLANS + (L3VNI,):
-        dev, svi = "vxlan%d" % vni, "vlan%d" % vni
+    if single:
         run(
             leaf,
-            "ip link add %s type vxlan id %d dstport 4789 local %s nolearning"
-            % (dev, vni, LO[leaf.name]),
-            "ip link set %s master br0 addrgenmode none" % dev,
-            "bridge link set dev %s learning off" % dev,
-            "bridge vlan add vid %d dev %s pvid untagged" % (vni, dev),
-            "ip link set %s up" % dev,
+            "ip link add vxlan0 type vxlan dstport 4789 local %s nolearning external"
+            % LO[leaf.name],
+            "ip link set vxlan0 master br0 addrgenmode none",
+            "bridge link set dev vxlan0 vlan_tunnel on learning off",
+        )
+    for vni in VLANS + (L3VNI,):
+        svi = "vlan%d" % vni
+        if single:
+            run(
+                leaf,
+                "bridge vlan add vid %d dev vxlan0" % vni,
+                "bridge vlan add vid %d dev vxlan0 tunnel_info id %d" % (vni, vni),
+            )
+        else:
+            dev = "vxlan%d" % vni
+            run(
+                leaf,
+                "ip link add %s type vxlan id %d dstport 4789 local %s nolearning"
+                % (dev, vni, LO[leaf.name]),
+                "ip link set %s master br0 addrgenmode none" % dev,
+                "bridge link set dev %s learning off" % dev,
+                "bridge vlan add vid %d dev %s pvid untagged" % (vni, dev),
+                "ip link set %s up" % dev,
+            )
+        run(
+            leaf,
             "bridge vlan add vid %d dev br0 self" % vni,
             "ip link add link br0 name %s type vlan id %d" % (svi, vni),
             "ip link set %s addrgenmode none master RED" % svi,
@@ -114,10 +133,18 @@ def leaf_setup(leaf):
         )
         if vni != L3VNI:
             run(leaf, "ip addr add 10.10.%d.1/24 dev %s" % (vni, svi))
+    if single:
+        run(leaf, "ip link set vxlan0 up")
     # the MAC of the L3VNI is the leaf's own
     own = "02:aa:00:00:00:%02x" % int(LO[leaf.name].split(".")[3])
     run(leaf, "ip link set vlan%d address %s" % (L3VNI, own))
     leaf_ports(leaf, VLANS)
+
+
+def single_device_setup(leaf):
+    """One VXLAN device for all VNIs. zebra can tell the frames of the other leaf
+    apart there alone, and an all-active segment needs that."""
+    leaf_setup(leaf, single=True)
 
 
 def one_domain_setup(leaf):
@@ -221,6 +248,10 @@ def no_segment(leaf, port=ES_PORT):
 #
 
 
+# the capability that every leaf says by default (RFC 8584 2.2)
+AC_DF = 0x4000
+
+
 def route(nlri, vnis, *communities):
     "One route of the peer with the route targets of vnis."
     ecs = [wire.rt_ec(ASN, vni) for vni in vnis] + [wire.encap_ec()]
@@ -242,7 +273,7 @@ def member(single_active, vnis=VLANS, preference=1):
             "ecom": (
                 wire.encap_ec()
                 + wire.es_import_ec(SYSMAC)
-                + wire.df_election_ec(2, preference)
+                + wire.df_election_ec(2, preference, AC_DF)
             ).hex(),
             "nexthop": PEER,
         },

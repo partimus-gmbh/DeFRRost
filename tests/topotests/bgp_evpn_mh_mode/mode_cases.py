@@ -68,6 +68,9 @@ def end_daemons(tgen, name, daemons):
 
 
 def start_daemons(tgen, name, daemons):
+    "A start merges the stored file: with mgmtd up that is the configuration of now."
+    if "mgmtd" not in daemons:
+        tgen.gears[name].vtysh_cmd("write memory")
     failed = start_router_daemons(tgen, name, daemons)
     assert not failed, failed
 
@@ -153,16 +156,18 @@ def other_mode_at_boot(tgen, driver, boots, mode):
     driver.set(boots, mode=mode)
     end_daemons(tgen, boots, DAEMONS)
     # a node that boots has no flood list
-    for vlan in VLANS:
-        dev = "vxlan%d" % vlan
-        for entry in json.loads(
-            tgen.gears[boots].cmd_raises("bridge -j fdb show dev " + dev)
-        ):
-            if "dst" in entry:
-                tgen.gears[boots].run(
-                    "bridge fdb del %s dev %s dst %s"
-                    % (entry["mac"], dev, entry["dst"])
+    for entry in json.loads(tgen.gears[boots].cmd_raises("bridge -j fdb show")):
+        if "dst" in entry:
+            vni = entry.get("src_vni")
+            tgen.gears[boots].run(
+                "bridge fdb del %s dev %s dst %s%s"
+                % (
+                    entry["mac"],
+                    entry["ifname"],
+                    entry["dst"],
+                    " src_vni %d" % vni if vni else "",
                 )
+            )
     with Ruler(tgen, VLANS) as ruler:
         ruler.passes("the other leaf serves", frames=100)
         began = time.monotonic()

@@ -49,6 +49,7 @@ from mode_lab import (
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 HOST = ("00:00:5e:00:55:01", "10.10.10.77", 10)
+NEW_HOST = ("00:00:5e:00:55:02", "10.10.10.78", 10)
 EVI_LIMIT = (
     "/frr-services:services/domain[name='dc']/evpn/multihoming/ead-es-route-evi-limit"
 )
@@ -188,18 +189,18 @@ def test_modes_differ_is_told(tgen, leaf1):
 #
 
 
-def mac_entry(leaf1):
-    mac, _, vni = HOST
+def mac_entry(leaf1, host=HOST):
+    mac, _, vni = host
     out = leaf1.vtysh_cmd("show evpn mac vni %d mac %s json" % (vni, mac), isjson=True)
     return out.get(mac, out) if isinstance(out, dict) else {}
 
 
-def remote(leaf1):
+def remote(leaf1, host=HOST):
     "None when the host is behind the peer: in zebra and in the tenant."
-    entry = mac_entry(leaf1)
-    if entry.get("type") != "remote" or entry.get("remoteVtep") != PEER:
+    entry = mac_entry(leaf1, host)
+    if entry.get("type") != "remote" or entry.get("forwardingVtep") != PEER:
         return "zebra has %s" % entry
-    routes = leaf1.vtysh_cmd("show ip route vrf RED %s/32 json" % HOST[1], isjson=True)
+    routes = leaf1.vtysh_cmd("show ip route vrf RED %s/32 json" % host[1], isjson=True)
     hops = [
         hop.get("ip")
         for paths in routes.values()
@@ -222,10 +223,11 @@ def test_host_of_an_all_active_peer_is_local(tgen, leaf1):
 
 
 def test_host_of_a_single_active_peer_is_remote(tgen, leaf1):
-    "It is not behind leaf1's port, which is closed."
+    """It is not behind leaf1's port, which is closed. The host is a new one: one
+    that was a local one before is held for the time of a peer that went."""
     beside(tgen, True)
-    announce(tgen, member(True), [host_route(*HOST)])
-    within(20, lambda: remote(leaf1), "the host is behind the peer")
+    announce(tgen, member(True), [host_route(*NEW_HOST)])
+    within(20, lambda: remote(leaf1, NEW_HOST), "the host is behind the peer")
 
 
 #
