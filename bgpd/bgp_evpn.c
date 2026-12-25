@@ -2639,20 +2639,21 @@ void bgp_evpn_type5_sources_remove(struct bgp *bgp_vrf, afi_t afi)
 		bgp_evpn_hold_note(bgp_vrf, NULL, BGP_EVPN_HOLD_VRF_ADVERTISE);
 }
 
+/*
+ * What the best peer on the segment says of the host of dest, for the local path
+ * on it. A lower sequence number than the local one makes no difference: numbers
+ * order the places of a host that moves, and on one segment it has not moved.
+ * The selection sees it so too. zebra is told the higher number of the two.
+ */
 static void bgp_evpn_get_sync_info(struct bgp *bgp, const esi_t *esi, struct bgp_dest *dest,
 				   uint32_t loc_seq, uint32_t *max_sync_seq, bool *active_on_peer,
 				   bool *peer_router, bool *proxy_from_peer,
 				   uint8_t *peer_evpn_flags, const struct ethaddr *mac)
 {
 	struct bgp_path_info *second_best_path;
-	uint32_t tmp_mm_seq = 0;
 
 	second_best_path = bgp_evpn_sync_peer_path(bgp, esi, dest, mac);
 	if (!second_best_path)
-		return;
-
-	tmp_mm_seq = bgp_attr_get_mm_seqnum(second_best_path->attr);
-	if (tmp_mm_seq < loc_seq)
 		return;
 
 	/* we have a non-proxy path from the ES peer.  */
@@ -2671,8 +2672,7 @@ static void bgp_evpn_get_sync_info(struct bgp *bgp, const esi_t *esi, struct bgp
 	/* we use both proxy and non-proxy imports to
 	 * determine the max sync sequence
 	 */
-	if (tmp_mm_seq > *max_sync_seq)
-		*max_sync_seq = tmp_mm_seq;
+	*max_sync_seq = MAX(loc_seq, bgp_attr_get_mm_seqnum(second_best_path->attr));
 }
 
 /* Bubble up sync-info from all paths (non-best) to the local-path.
