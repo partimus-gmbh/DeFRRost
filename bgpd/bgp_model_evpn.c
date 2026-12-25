@@ -3134,7 +3134,9 @@ void bgp_model_evpn_vrf_changed(const struct vrf *vrf)
 		return;
 	base = mevpn_base();
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
-		if (!mevpn_observed(bd) || strcmp(bd->vrf, vrf->name))
+		/* the verdict on its SVI asks the tenant's VRF and the one with the SVI's number */
+		if (!mevpn_observed(bd) ||
+		    (strcmp(bd->vrf, vrf->name) && bd->tenant_vrf_id != vrf->vrf_id))
 			continue;
 		at = mevpn_at_of(base, bd);
 		mevpn_evaluate(bd, &at);
