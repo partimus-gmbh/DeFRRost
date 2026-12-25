@@ -25,6 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 import way_out as wo
 from lib import topotest
+from lib.mgmt_edit import edit_ok, vrf_xpath
 from lib.topolog import logger
 from way_out import HOST, PREFIX, VLAN, WAYS
 
@@ -96,3 +97,61 @@ def test_reason_in_the_show(tgen, leaf, version):
     hop = wo.held_route(leaf, prefix)
     assert hop is not None, f"{prefix}: BGP's route is gone"
     assert hop.get("evpnInactiveReason") == "no-svi", f"no reason: {hop}"
+
+
+@pytest.mark.parametrize("bgpd", ["runs", "restarts"])
+def test_leaf_taken_back_while_down(tgen, leaf, bgpd):
+    """A leaf leaves the segment while the L3VNI has no SVI. The host's routes
+    go to the other one alone once there is an SVI, and to both again when the
+    leaf is back."""
+    wo.layout(tgen, VLAN)
+    wo.go_to(tgen, ["leaf2", "leaf3"])
+    if bgpd == "restarts":
+        wo.stop_bgpd(tgen)
+    wo.run(leaf, f"ip link del {VLAN}")
+    wo.soon(lambda: wo.instance(leaf)[0], "Down", "the L3VNI without an SVI")
+    wo.segment_link(tgen, "leaf3", False)
+    wo.go_to(tgen, [])
+    if bgpd == "restarts":
+        wo.start_bgpd(tgen)
+    wo.svi(leaf, VLAN, 500)
+    wo.soon(lambda: wo.instance(leaf), ("Up", VLAN), "the L3VNI has its SVI again")
+    wo.go_to(tgen, ["leaf2"])
+    wo.segment_link(tgen, "leaf3", True)
+    wo.go_to(tgen, ["leaf2", "leaf3"])
+    wo.converged(tgen, VLAN)
+
+
+def test_last_leaf_taken_back(tgen):
+    "The leaves of the segment leave one after the other and come back."
+    wo.layout(tgen, VLAN)
+    wo.go_to(tgen, ["leaf2", "leaf3"])
+    wo.segment_link(tgen, "leaf3", False)
+    wo.go_to(tgen, ["leaf2"])
+    wo.segment_link(tgen, "leaf2", False)
+    wo.go_to(tgen, [])
+    wo.segment_link(tgen, "leaf2", True)
+    wo.go_to(tgen, ["leaf2"])
+    wo.segment_link(tgen, "leaf3", True)
+    wo.go_to(tgen, ["leaf2", "leaf3"])
+    wo.converged(tgen, VLAN)
+
+
+def test_tenant_kept_evpn_not(tgen, leaf):
+    """red restarts gracefully, the instance with the EVPN neighbors does not:
+    zebra keeps red's routes and nothing that bgpd said of the leaves. The
+    routes to hm lead nowhere then, so the kernel has none until bgpd is back."""
+    entry = {
+        "name": "default",
+        "frr-bgp:bgp": {"graceful-restart": {"mode": "helper"}},
+    }
+    edit_ok(leaf, "merge", vrf_xpath("default"), {"frr-vrf:vrf": [entry]})
+    wo.layout(tgen, VLAN)
+    wo.go_to(tgen, ["leaf2", "leaf3"])
+    wo.stop_bgpd(tgen)
+    wo.go_to(tgen, [])
+    for prefix in HOST[4] + HOST[6]:
+        assert wo.held_route(leaf, prefix) is not None, f"red's {prefix} is not kept"
+    wo.start_bgpd(tgen)
+    wo.go_to(tgen, ["leaf2", "leaf3"])
+    wo.converged(tgen, VLAN)
