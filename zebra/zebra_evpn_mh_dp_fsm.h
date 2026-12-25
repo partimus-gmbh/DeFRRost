@@ -18,6 +18,7 @@
 #include "lib/prefix.h"
 #include "lib/vxlan.h"
 
+#include "zebra/zebra_evpn_mh_rows.h"
 #include "zebra/zebra_tc_ident.h"
 
 #ifdef __cplusplus
@@ -160,6 +161,18 @@ struct zevpn_dp_dev {
 	ifindex_t bridge;
 };
 
+/* The VLANs of a segment's port, as in struct zevpn_rows_facts. */
+struct zevpn_dp_vlans {
+	/* the VLANs whose EVI has the answer "forwarder", and those with an EVI */
+	struct zebra_tc_vlans answers;
+	struct zebra_tc_vlans evis;
+	/* what the kernel said of the port. An all-active one without an EVI needs none of it */
+	bool port_seen;
+	enum zevpn_rows_doubt doubt;
+	vlanid_t pvid;
+	struct zebra_tc_vlans untagged;
+};
+
 /* A segment of this node. */
 struct zevpn_dp_es {
 	/* the interface that holds it */
@@ -169,6 +182,13 @@ struct zevpn_dp_es {
 	struct zevpn_role_answer role;
 	/* another node of the segment is known by its ES route */
 	bool peer_routed;
+	/*
+	 * Each VLAN of the port is closed both ways unless it is opened, in a
+	 * bridge or not. The frames of the other nodes are not told apart then.
+	 * Else the segment is all-active.
+	 */
+	bool closed;
+	struct zevpn_dp_vlans vlans;
 	/*
 	 * Counts each change of what a verdict of this segment stands on: role,
 	 * reason, peers, port, bridge, and the VXLAN devices there with their
@@ -217,6 +237,8 @@ struct zevpn_dp_evidence_dev {
 	bool old_drop;
 	/* the same of a drop of what a peer sent: the node had a peer then */
 	bool old_bias_drop;
+	/* the same of a row that only a port has whose VLANs are closed */
+	bool old_closed;
 
 	/* write the mark's byte */
 	bool mark;
@@ -635,6 +657,8 @@ enum zevpn_dp_why {
 	ZEVPN_DP_WHY_WAITS,
 	/* kept while a fact of the device is not known */
 	ZEVPN_DP_WHY_NOT_KNOWN,
+	/* kept while nothing that was seen stops what this one does */
+	ZEVPN_DP_WHY_STOPS,
 };
 
 struct zevpn_dp_reason {

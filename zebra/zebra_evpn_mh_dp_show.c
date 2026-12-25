@@ -124,6 +124,9 @@ static void dp_why_text(struct fbuf *fb, const struct zevpn_dp_reason *reason)
 	case ZEVPN_DP_WHY_NOT_KNOWN:
 		bprintfrr(fb, ": bridge or mode of the device not known");
 		break;
+	case ZEVPN_DP_WHY_STOPS:
+		bprintfrr(fb, ": nothing else stops its frames yet");
+		break;
 	}
 	if (reason->held_until)
 		bprintfrr(fb, ", held until %s", dp_time(at, reason->held_until));
