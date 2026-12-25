@@ -23,6 +23,10 @@ for case in [
     "a lost message: ran to its end",
     "a segment comes and goes, its numbers are used again",
     "numbers: ran to its end",
+    "no number is left, a peer and a segment come",
+    "no number is left, the peer that has one leaves",
+    "numbers are free again, the peer is told again",
+    "no number: ran to its end",
 ]:
     TestZebraEvpnL2Nhg.okfail(case)
 

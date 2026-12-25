@@ -48,6 +48,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_nhg_wire.h"
 #include "zebra/zebra_nhg.h"
@@ -419,6 +420,77 @@ static void numbers_come_back(void)
 	      highest <= 4 ? "used again" : "they grow", "used again");
 }
 
+/* Another program has the number, or lets go of it. */
+static void others_have(uint32_t number, bool has)
+{
+	const struct dplane_nh_fdb_told told = { .number = number, .read = has, .deleted = !has };
+	struct zebra_dplane_ctx *ctx = dplane_nh_fdb_told_ctx(&told);
+
+	zebra_evpn_nh_told(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/* All numbers but those that zebra has. */
+static void others_have_all(bool has)
+{
+	for (uint32_t i = 1; i < EVPN_NH_ID_MAX; i++) {
+		if (!kernel_find(EVPN_NH_ID_TYPE_BIT | i))
+			others_have(EVPN_NH_ID_TYPE_BIT | i, has);
+		if (!kernel_find(EVPN_NHG_ID_TYPE_BIT | i))
+			others_have(EVPN_NHG_ID_TYPE_BIT | i, has);
+	}
+}
+
+static const char *number_text(uint32_t number)
+{
+	const uint32_t index = number & ~(EVPN_NH_ID_TYPE_BIT | EVPN_NHG_ID_TYPE_BIT);
+
+	return !number ? "none" : index < EVPN_NH_ID_MAX ? "one" : "one out of the range";
+}
+
+/*
+ * No number is left. A peer of a single-active segment gets none, then the peer
+ * that has one leaves, and the way of a MAC has nobody to go to.
+ */
+static void numbers_run_out(void)
+{
+	static struct zebra_evpn zevpn;
+	struct zebra_mac mac = { .zevpn = &zevpn,
+				 .flags = ZEBRA_MAC_REMOTE,
+				 .reporter = vtep_of(2) };
+	struct ipaddr first = vtep_of(2), second = vtep_of(3);
+	esi_t esi = esi_of(1);
+	char got[128];
+
+	zebra_evpn_remote_es_add(&esi, &first,
+				 ZAPI_ES_VTEP_FLAG_NEXT_HOP | ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE, 1);
+	mac.es = zebra_evpn_es_find(&esi);
+	zebra_evpn_mac_es_fwd_set(&mac);
+	kernel_runs();
+	assert(mac.es_fwd && mac.es_fwd->nhg_id);
+
+	others_have_all(true);
+	zebra_evpn_remote_es_add(&esi, &second,
+				 ZAPI_ES_VTEP_FLAG_NEXT_HOP | ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE, 1);
+	peer_comes(2, 3);
+	kernel_runs();
+	snprintfrr(got, sizeof(got), "next hop: %s, group: %s", number_text(next_hop_of(3)),
+		   number_text(group_of(2)));
+	check("no number is left, a peer and a segment come", got, "next hop: none, group: none");
+	peer_goes(1, 2);
+	kernel_runs();
+	check("no number is left, the peer that has one leaves",
+	      zebra_evpn_mac_es_group(&mac) ? "the way has a group" : "flooded", "flooded");
+
+	others_have_all(false);
+	zebra_evpn_remote_es_add(&esi, &second,
+				 ZAPI_ES_VTEP_FLAG_NEXT_HOP | ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE, 1);
+	kernel_runs();
+	snprintfrr(got, sizeof(got), "next hop: %s, group: %s", number_text(next_hop_of(3)),
+		   number_text(zebra_evpn_mac_es_group(&mac)));
+	check("numbers are free again, the peer is told again", got, "next hop: one, group: one");
+}
+
 /* The bond of the local segment 1, without a bridge. */
 static void segment_configured(void)
 {
@@ -707,6 +779,7 @@ int main(int argc, char **argv)
 	in_child("the next try", refused_group_is_tried_again);
 	in_child("a lost message", group_is_not_heard);
 	in_child("numbers", numbers_come_back);
+	in_child("no number", numbers_run_out);
 	in_child("read, configured, swept, a peer", read_first_sweep_first);
 	in_child("read, configured, a peer, swept", read_first_sweep_late);
 	in_child("configured, read, swept, a peer", configured_first_sweep_first);
