@@ -485,13 +485,23 @@ static void taken(struct zevpn_port_part *part, struct zevpn_port_event *event, 
 	}
 }
 
+/* The kernel answered, and nothing that can be read */
+static bool why_failed(enum zevpn_port_why why)
+{
+	return why == ZEVPN_PORT_WHY_UNREADABLE || why == ZEVPN_PORT_WHY_ERROR ||
+	       why == ZEVPN_PORT_WHY_NO_END;
+}
+
 static void not_taken(struct zevpn_port_part *part, const struct zevpn_port_verdict *verdict,
 		      int64_t sent, int64_t now, struct zevpn_port_out *out)
 {
 	if (!part->why)
 		part->doubt_since = now;
-	part->why = verdict->why;
-	part->error = verdict->error;
+	/* a question that did not reach the port takes back nothing it has said */
+	if (verdict->why != ZEVPN_PORT_WHY_NOT_READ || !why_failed(part->why)) {
+		part->why = verdict->why;
+		part->error = verdict->error;
+	}
 	if (verdict->why == ZEVPN_PORT_WHY_UNREADABLE) {
 		part->bad = verdict->bad;
 		out->tell_unreadable = !part->unreadable;
@@ -539,19 +549,9 @@ enum zevpn_rows_doubt zevpn_port_doubt(const struct zevpn_port_part *part)
 {
 	if (!part)
 		return ZEVPN_ROWS_DOUBT_ASKED;
-	switch (part->why) {
-	case ZEVPN_PORT_WHY_NONE:
-		return part->seen ? ZEVPN_ROWS_DOUBT_NONE : ZEVPN_ROWS_DOUBT_ASKED;
-	case ZEVPN_PORT_WHY_BELL:
-	case ZEVPN_PORT_WHY_DIFFER:
-	case ZEVPN_PORT_WHY_NOT_READ:
-		return ZEVPN_ROWS_DOUBT_ASKED;
-	case ZEVPN_PORT_WHY_UNREADABLE:
-	case ZEVPN_PORT_WHY_ERROR:
-	case ZEVPN_PORT_WHY_NO_END:
-		break;
-	}
-	return ZEVPN_ROWS_DOUBT_FAILED;
+	if (why_failed(part->why))
+		return ZEVPN_ROWS_DOUBT_FAILED;
+	return part->seen && !part->why ? ZEVPN_ROWS_DOUBT_NONE : ZEVPN_ROWS_DOUBT_ASKED;
 }
 
 void zevpn_port_vlans(const struct zevpn_port_part *part, struct zevpn_dp_vlans *vlans)
