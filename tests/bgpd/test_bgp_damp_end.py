@@ -39,3 +39,17 @@ for case in [
     "a flap known, announced",
 ]:
     TestBgpDampEnd.okfail("dampening's end, a neighbor's own dampening, " + case)
+
+for case in [
+    "the same parameters, announced a half-life later",
+    "the same parameters, withdrawn a half-life later",
+    "the same parameters, withdrawn some minutes later",
+    "fewer lists, announced a half-life later",
+    "fewer lists, withdrawn a half-life later",
+    "fewer lists, announced below the threshold",
+    "none of its own, announced a half-life later",
+    "none of its own, withdrawn some minutes later",
+]:
+    TestBgpDampEnd.okfail(
+        "dampening's end, a suppressed path is let go in time, " + case
+    )

@@ -31,7 +31,8 @@
  * count of the neighbor does not change when the memory goes.
  *
  * Besides, the information of a path that moves from the dampening of an
- * instance to the one of its neighbor, whose lists are fewer.
+ * instance to the one of its neighbor, whose lists are fewer, and when a
+ * suppressed path that moves some time after its last flap is let go.
  *
  * Each case runs in a process of its own: one that crashes is one failure.
  */
@@ -453,6 +454,102 @@ static void move_cases(void)
 		case_run(moves[i].name, move_case, &moves[i].m);
 }
 
+/*
+ * Two withdrawals suppress a path under RED's dampening, whose timer runs from
+ * then on. Some time later its neighbor may get dampening of its own, and the
+ * path is announced or withdrawn once more. The timer of the one it goes by
+ * lets it go when its penalty, decayed since its last flap, reaches the reuse
+ * threshold: no other one, and no later.
+ */
+struct later {
+	const char *name;
+	/* the neighbor's own dampening in minutes, 0: none, it stays with RED's */
+	unsigned int half, max;
+	/* the minutes from the last flap to the announcement or the withdrawal */
+	unsigned int minutes;
+	bool announced;
+	/* due behind it: the penalty, and the seconds until the path is let go, 0: at once */
+	unsigned int penalty, seconds;
+};
+
+/* One turn of the reuse timer of bdc, its interval behind the last one. */
+static void turn(struct bgp_damp_config *bdc, struct bgp_path_info *pi)
+{
+	struct event ev = { .master = bm->master, .arg = bdc };
+
+	assert(bdc->t_reuse);
+	pi->extra->damp_info->t_updated -= DELTA_REUSE;
+	bdc->t_reuse->func(&ev);
+}
+
+static void later_case(const void *arg)
+{
+	const struct later *l = arg;
+	struct bgp_damp_config *own, *of_red = &red->damp[AFI_IP][SAFI_UNICAST];
+	struct bgp_path_info *pi = source_new();
+	struct bgp_damp_info *bdi;
+	unsigned int seconds;
+
+	bgp_damp_enable(red, AFI_IP, SAFI_UNICAST, 15 * 60, 750, 2000, 60 * 60);
+	bgp_damp_withdraw(pi, pi->net, AFI_IP, SAFI_UNICAST, 0);
+	bgp_damp_update(pi, pi->net, AFI_IP, SAFI_UNICAST);
+	bgp_damp_withdraw(pi, pi->net, AFI_IP, SAFI_UNICAST, 0);
+	bdi = pi->extra->damp_info;
+	due("after the flaps", "the penalty", bdi->penalty, 2000);
+	for (seconds = 0; seconds < l->minutes * 60; seconds += DELTA_REUSE)
+		turn(of_red, pi);
+	due("before the move", "the path suppressed", !!CHECK_FLAG(pi->flags, BGP_PATH_DAMPED), 1);
+
+	if (l->half)
+		bgp_peer_damp_enable(ce, AFI_IP, SAFI_UNICAST, l->half * 60, 750, 2000,
+				     l->max * 60);
+	own = l->half ? ce->damp[AFI_IP][SAFI_UNICAST] : of_red;
+	if (l->announced)
+		bgp_damp_update(pi, pi->net, AFI_IP, SAFI_UNICAST);
+	else
+		bgp_damp_withdraw(pi, pi->net, AFI_IP, SAFI_UNICAST, 0);
+	due("after the move", "the dampening knows the path", pi->extra->damp_info == bdi, 1);
+	due("after the move", "the entries of RED's lists", entries_of(of_red), !l->half);
+	due("after the move", "the entries of its dampening's lists", entries_of(own), 1);
+	due("after the move", "the path suppressed", !!CHECK_FLAG(pi->flags, BGP_PATH_DAMPED),
+	    !!l->seconds);
+	/* the decay counts in steps of some seconds */
+	if (bdi->penalty < l->penalty - 10 || bdi->penalty > l->penalty + 10)
+		due("after the move", "the penalty", bdi->penalty, l->penalty);
+
+	for (seconds = 0; CHECK_FLAG(pi->flags, BGP_PATH_DAMPED) && seconds < 7200;
+	     seconds += DELTA_REUSE)
+		turn(own, pi);
+	/* a turn of the timer, and the steps of the lists */
+	if (seconds + 30 < l->seconds || seconds > l->seconds + 30)
+		due("after the move", "the seconds until it is let go", seconds, l->seconds);
+}
+
+static void later_cases(void)
+{
+	/* half-life * log2(penalty / 750) */
+	static const struct later cases[] = {
+		{ "the same parameters, announced a half-life later", 15, 60, 15, true, 1000, 373 },
+		{ "the same parameters, withdrawn a half-life later", 15, 60, 15, false, 2000,
+		  1274 },
+		{ "the same parameters, withdrawn some minutes later", 15, 60, 5, false, 2587,
+		  1608 },
+		{ "fewer lists, announced a half-life later", 5, 10, 5, true, 1000, 125 },
+		{ "fewer lists, withdrawn a half-life later", 5, 10, 5, false, 2000, 425 },
+		{ "fewer lists, announced below the threshold", 5, 20, 10, true, 500, 0 },
+		{ "none of its own, announced a half-life later", 0, 0, 15, true, 1000, 373 },
+		{ "none of its own, withdrawn some minutes later", 0, 0, 5, false, 2587, 1608 },
+	};
+	char name[256];
+	size_t i;
+
+	for (i = 0; i < array_size(cases); i++) {
+		snprintfrr(name, sizeof(name), "a suppressed path is let go in time, %s",
+			   cases[i].name);
+		case_run(name, later_case, &cases[i]);
+	}
+}
+
 static struct peer *lookup(struct bgp *bgp, const char *address)
 {
 	union sockunion su;
@@ -502,6 +599,7 @@ int main(void)
 
 	ending_cases();
 	move_cases();
+	later_cases();
 
 	UNSET_FLAG(red->vpn_policy[AFI_IP].flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
 	red->vrf_id = blue->vrf_id = VRF_UNKNOWN;
