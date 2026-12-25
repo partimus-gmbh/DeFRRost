@@ -72,6 +72,7 @@ frr_northbound*
 /bgpd/test_bgp_model_policy_refs
 /bgpd/test_bgp_model_list_rules
 /bgpd/test_bgp_model_vpn_rules
+/bgpd/test_bgp_model_vpn_sources
 /bgpd/test_bgp_model_families
 /bgpd/test_bgp_model_tables
 /bgpd/test_bgp_profile_defaults

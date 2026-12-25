@@ -383,6 +383,7 @@ tests/bgpd/test_bgp_model_process.h
 tests/bgpd/test_bgp_model_rpki_rules.c
 tests/bgpd/test_bgp_model_tables.c
 tests/bgpd/test_bgp_model_vpn_rules.c
+tests/bgpd/test_bgp_model_vpn_sources.c
 tests/bgpd/test_bgp_neighbor_cfg_rules.c
 tests/bgpd/test_bgp_neighbor_cfg_rules.h
 tests/bgpd/test_bgp_neighbor_cfg_rules_af_flags.c
