@@ -2106,6 +2106,62 @@ static void comes_with_the_address(void)
 	rows("nothing is left", "");
 }
 
+/* The kernel tells more of the row than the answer: that is none, with a segment here or without */
+static void claims_the_address(bool segment)
+{
+	static const uint16_t states[] = { NUD_PROBE, NUD_DELAY, NUD_STALE, NUD_PROBE };
+	const uint32_t was = zmh_info->flags;
+	const char *where = segment ? "a node with a segment" : "a node without one";
+	const struct ipaddr addr = host(1);
+	struct kernel_row *row;
+	char name[128];
+
+	if (segment)
+		SET_FLAG(zmh_info->flags, ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY);
+	else
+		UNSET_FLAG(zmh_info->flags, ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY);
+	ip = addr;
+	clean();
+	zrouter.zav.neigh_mark = true;
+	route_in(evpn, 1, &mac_a, 0);
+	mac_route_in(evpn, &mac_a);
+	settle();
+	zneigh_start_ends();
+	mac_at_port(&mac_b);
+	remote_row_told(1, &mac_b, NUD_STALE);
+	for (unsigned int i = 0; i < array_size(states); i++) {
+		kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, states[i]);
+		settle();
+		snprintfrr(name, sizeof(name), "%s, a claim, message %u", where, i);
+		check(name, "local b not active");
+	}
+	row = kernel_find(svi10->ifindex, &addr);
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
+	settle();
+	printf("%s, %s, the kernel is asked to probe: %s\n", ipv6 ? "IPv6" : "IPv4", where,
+	       row && row->row.state == NUD_PROBE ? "OK" : "failed");
+	failed |= !row || row->row.state != NUD_PROBE;
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	settle();
+	snprintfrr(name, sizeof(name), "%s, the claim is answered", where);
+	check(name, "local b");
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
+	settle();
+	snprintfrr(name, sizeof(name), "%s, a host that had answered is silent", where);
+	check(name, segment ? "local b not active" : "local b");
+	zmh_info->flags = was;
+}
+
+static void claims_with_a_segment(void)
+{
+	claims_the_address(true);
+}
+
+static void claims_without_one(void)
+{
+	claims_the_address(false);
+}
+
 /* A peer of the segment has the MAC, it is at no port here that can have it */
 static void mac_of_a_peer(void)
 {
@@ -2357,6 +2413,8 @@ int main(int argc, char **argv)
 		alone(refused_host);
 		alone(moves_and_returns);
 		alone(comes_with_the_address);
+		alone(claims_with_a_segment);
+		alone(claims_without_one);
 		alone(mac_of_a_peer);
 		alone(bound_address);
 		alone(kernel_without_the_mark);

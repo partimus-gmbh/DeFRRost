@@ -141,6 +141,16 @@ for family in ("IPv4", "IPv6"):
         "so does its row",
         "the route ends",
         "nothing is left",
+        *(
+            "%s, %s" % (node, case)
+            for node in ("a node with a segment", "a node without one")
+            for case in [
+                *("a claim, message %u" % i for i in range(4)),
+                "the kernel is asked to probe",
+                "the claim is answered",
+                "a host that had answered is silent",
+            ]
+        ),
         "the MAC of a peer is local without a port",
         "a host with the MAC of a peer says it",
         "the kernel hears it again",

@@ -510,6 +510,18 @@ void zebra_evpn_rcv_address_let_go(struct zebra_evpn *zevpn, const struct ipaddr
 		zebra_evpn_rcv_route_install(zevpn, r);
 }
 
+bool zebra_evpn_rcv_neigh_claimed(struct zebra_evpn *zevpn, const struct zebra_neigh *n)
+{
+	const struct zebra_evpn_rcv_route *r;
+
+	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) ||
+	    !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE) ||
+	    CHECK_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS))
+		return false;
+	r = zebra_evpn_rcv_route_find(zevpn, NULL, &n->ip);
+	return r && r->applied == ZEBRA_EVPN_RCV_REMOTE && memcmp(&r->mac, &n->emac, ETH_ALEN);
+}
+
 void zebra_evpn_rcv_place_changed(struct zebra_evpn *zevpn)
 {
 	struct zebra_evpn_rcv_route **rs = NULL, *r;

@@ -126,6 +126,8 @@ struct zneigh_facts {
 	bool peer_proxy;
 	/* local: the host has answered here */
 	bool active;
+	/* local: it has not, and a route still has the address with another MAC */
+	bool claimed;
 	bool router;
 	/* this node is on a segment, or was: it announces the hosts that answer here alone */
 	bool segments;
@@ -195,7 +197,8 @@ struct zneigh_wish {
 	 * kernel: nobody knows whether the host is still there. A row that loses its
 	 * mark is written in NUD_PROBE: the kernel asks the host, and without an
 	 * answer the row ends. Left as it is it could stay for good. The host that
-	 * gets a remote row is asked in any case: it has only claimed the address
+	 * gets a remote row is asked in any case: it has only claimed the address.
+	 * With a MAC: so is the host of a row of the kernel's own that is stale
 	 */
 	bool ask;
 };
@@ -347,7 +350,8 @@ extern struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_ev
  * The row of a host elsewhere is the same with a kernel that keeps it: a MAC
  * that is new in it is the word of another host, which has the address from now
  * on if it is at a port here, and is announced once it answers: until then the
- * other host has not lost it anywhere else. If it is not at a port here, it has
+ * other host has not lost it anywhere else. That holds for the row that it gets
+ * too, whatever else the kernel tells of it. If it is not at a port here, it has
  * been heard over the overlay, and the route of the node where it is brings it.
  */
 extern enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,

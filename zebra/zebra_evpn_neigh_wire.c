@@ -200,6 +200,7 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 	facts->mac = n->emac;
 	facts->kernel_vouches = zrouter.zav.neigh_mark;
 	facts->bound = zebra_evpn_rcv_neigh_bound(zevpn, n);
+	facts->claimed = zebra_evpn_rcv_neigh_claimed(zevpn, n);
 }
 
 /* ---- what the table asks for ---- */

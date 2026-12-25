@@ -82,6 +82,7 @@ enum fault {
 	FAULT_ANSWER_HIDES_WHAT_WAS_TOLD,
 	FAULT_HOST_IS_NOT_HEARD,
 	FAULT_ANY_NODES_HOST,
+	FAULT_CLAIM_IS_AN_ANSWER,
 	FAULT_REFUSED_UNMARK_DELETES,
 	FAULT_REFUSED_PUT_DELETES_HOST,
 	FAULT_REFUSAL_AT_THE_KICK,
@@ -99,7 +100,7 @@ static enum fault fault;
 /* ---- MACs ---- */
 
 /* they are numbers in this file, 0 is none */
-enum { NO_MAC, A, B, C };
+enum { NO_MAC, A, B, C, D };
 
 static struct ethaddr mac_of(int mac)
 {
@@ -224,6 +225,8 @@ enum wish_name {
 	W_KERNEL_ASKED,
 	/* a host here has the address with this MAC */
 	W_KERNEL_OF_A,
+	/* the same, and it has only claimed the address */
+	W_KERNEL_CLAIMED,
 	W_EMPTY,
 	W_REMOTE_A,
 	W_REMOTE_B,
@@ -262,7 +265,7 @@ static bool wants_sync(enum wish_name name)
 static int wish_mac(enum wish_name name)
 {
 	if (name < W_REMOTE_A)
-		return name == W_KERNEL_OF_A ? A : NO_MAC;
+		return name == W_KERNEL_OF_A || name == W_KERNEL_CLAIMED ? A : NO_MAC;
 	return (name - W_REMOTE_A) % 2 ? B : A;
 }
 
@@ -282,7 +285,7 @@ static struct zneigh_wish wish_of(enum wish_name name)
 		wish.want = name == W_EMPTY    ? ZNEIGH_WANT_EMPTY
 			    : name >= W_KERNEL ? ZNEIGH_WANT_KERNEL
 					       : ZNEIGH_WANT_NONE;
-		wish.ask = name == W_KERNEL_ASKED;
+		wish.ask = name == W_KERNEL_ASKED || name == W_KERNEL_CLAIMED;
 		wish.mac = mac_of(wish_mac(name));
 		return wish;
 	}
@@ -336,6 +339,9 @@ static bool row_right(const struct krow *k, enum wish_name name)
 		return !k->there;
 	if (name == W_NONE_NOT_A || name == W_KERNEL_NOT_A)
 		return !krow_hosts(k) || k->mac != A;
+	/* the kernel would not ask the host by itself */
+	if (name == W_KERNEL_CLAIMED)
+		return !krow_hosts(k) || k->state != NUD_STALE;
 	return true;
 }
 
@@ -396,7 +402,7 @@ static bool fits(int line, int value)
 enum { L3_NONE, L3_NO_NEXT_HOP, L3_NO_MAC, L3_OTHER_VRF, L3_NEXT_HOP, L3_MAX };
 
 /* One set of what the tables have for each number */
-#define FACTS_L2 (2 * 2 * 2 * 2 * 2 * 3 << 8)
+#define FACTS_L2 (2 * 2 * 2 * 2 * 2 * 2 * 3 << 8)
 
 static struct zneigh_facts facts_of(unsigned int n, int l3)
 {
@@ -412,6 +418,7 @@ static struct zneigh_facts facts_of(unsigned int n, int l3)
 		.known = (n >> 8) / 3 & 4,
 		.kernel_vouches = (n >> 8) / 3 & 8,
 		.bound = (n >> 8) / 3 & 16,
+		.claimed = (n >> 8) / 3 & 32,
 		.peer_active = bits & 2,
 		.peer_proxy = bits & 4,
 		.active = bits & 8,
@@ -440,7 +447,8 @@ static bool wish_line_right(const struct zneigh_facts *facts, int l3)
 		 (!line->at_stop || facts->stopping) && (!line->if_known || facts->known)))
 		line++;
 
-	if (got.want != line->want || got.ask != line->ask ||
+	if (got.want != line->want ||
+	    got.ask != (line->ask || (line->mac_of_entry && facts->claimed)) ||
 	    mac_number(&got.refused) != (line->refusal && goes ? B : NO_MAC))
 		return false;
 	if (line->of_next_hop)
@@ -487,6 +495,8 @@ static enum zneigh_news news_of(const struct zneigh_facts *facts, const struct z
 		seen.kind = ZNEIGH_KIND_LOCAL;
 	if (fault == FAULT_ANY_NODES_HOST)
 		seen.said_here = true;
+	if (fault == FAULT_CLAIM_IS_AN_ANSWER)
+		seen.claimed = false;
 	if (fault == FAULT_PROBE_TAKES_REMOTE || fault == FAULT_PROBE_BRINGS_OLD_MAC)
 		memset(known.wrote, 0, sizeof(known.wrote));
 	/* the row is taken for one that had another MAC before */
@@ -527,8 +537,11 @@ static unsigned int walked_news;
 /* What is known of the row, the MAC it had last is one of A to C */
 enum { KNOWS_NO_OBJECT, KNOWS_NOTHING, KNOWS_A, KNOWS_B, KNOWS_C, KNOWS_MAX };
 
-/* Whether the host of the row answers here, by the state of the row and by what it was before */
-static bool host_answers(const struct krow *k, enum zneigh_whose whose, bool local, bool segments,
+/*
+ * Whether the host of the row answers here, by the state of the row and by what
+ * it was before. counts: a host's row says so in every state
+ */
+static bool host_answers(const struct krow *k, enum zneigh_whose whose, bool local, bool counts,
 			 bool active)
 {
 	switch (k->state) {
@@ -538,9 +551,9 @@ static bool host_answers(const struct krow *k, enum zneigh_whose whose, bool loc
 		return true;
 	case NUD_DELAY:
 	case NUD_PROBE:
-		return (whose == ZNEIGH_HOSTS && !segments) || (local && active && k->mac == A);
+		return (whose == ZNEIGH_HOSTS && counts) || (local && active && k->mac == A);
 	default:
-		return whose == ZNEIGH_HOSTS && !segments;
+		return whose == ZNEIGH_HOSTS && counts;
 	}
 }
 
@@ -549,9 +562,11 @@ static bool host_answers(const struct krow *k, enum zneigh_whose whose, bool loc
  * segments: the node announces the hosts that answer alone
  * active: the entry's host did
  * here: the MAC of the row is at a port here
+ * claimed: the entry's host has only claimed the address
  */
 static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum entry_name entry,
-			    bool wrote_a, int knows, bool segments, bool active, bool here)
+			    bool wrote_a, int knows, bool segments, bool active, bool here,
+			    bool claimed)
 {
 	const int had = knows >= KNOWS_A ? knows - KNOWS_A + A : NO_MAC;
 	const struct zneigh_obj obj = {
@@ -571,6 +586,7 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 		.segments = segments,
 		.mac = mac_of(entry == E_NONE ? NO_MAC : A),
 		.said_here = here,
+		.claimed = claimed,
 	};
 	struct zneigh_row row = read_row(k);
 	enum zneigh_news news = news_of(&facts, &row, knows == KNOWS_NO_OBJECT ? NULL : &obj);
@@ -580,7 +596,7 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 			     ? entry == E_REMOTE && here && kept && k->mac != A && had_other
 			     : k->mac == A || (k->mac == C && had_other);
 	bool local = entry == E_LOCAL || entry == E_SYNC;
-	bool answers = host_answers(k, whose, local, segments, active);
+	bool answers = host_answers(k, whose, local, !segments && !claimed, active);
 	const struct news_line *line = news_lines;
 
 	if (entry == E_NEXT_HOP || entry == E_NO_L2)
@@ -597,7 +613,7 @@ static bool news_right(void)
 	for (unsigned int m = 0; m < array_size(marks); m++)
 		for (unsigned int s = 0; s < array_size(states); s++)
 			for (int mac = A; mac <= C; mac++)
-				for (int entry = 0; entry < 16 * E_MAX * KNOWS_MAX; entry++) {
+				for (int entry = 0; entry < 32 * E_MAX * KNOWS_MAX; entry++) {
 					struct krow k = { .there = true,
 							  .learned = marks[m].learned,
 							  .synced = marks[m].synced,
@@ -610,9 +626,9 @@ static bool news_right(void)
 							     state_has_mac(states[s])
 								     ? marks[m].whose
 								     : ZNEIGH_NOBODYS,
-							     entry / 16 % E_MAX, entry % 2,
-							     entry / (16 * E_MAX), entry & 2,
-							     entry & 4, entry & 8))
+							     entry / 32 % E_MAX, entry % 2,
+							     entry / (32 * E_MAX), entry & 2,
+							     entry & 4, entry & 8, entry & 16))
 						return false;
 				}
 	return true;
@@ -880,7 +896,9 @@ static bool operation_right(const struct krow *found, const struct krow *k, enum
 			    const struct path *path, const struct trace *t)
 {
 	/* the host here gets the row of one elsewhere */
-	const bool to_host = name == W_KERNEL_OF_A && krow_kept_remote(found);
+	const bool to_host = (name == W_KERNEL_OF_A || name == W_KERNEL_CLAIMED) &&
+			     krow_kept_remote(found);
+	const bool asked = name == W_KERNEL_ASKED || name == W_KERNEL_CLAIMED;
 	bool lost = false, no = false;
 
 	for (unsigned int i = 0; i < t->n && i < ZNEIGH_MSG_MAX; i++) {
@@ -898,7 +916,7 @@ static bool operation_right(const struct krow *found, const struct krow *k, enum
 		return false;
 
 	/* the host of a row that stays has answered as before, and is a router if it was one */
-	if (!wants_remote(name) && name != W_KERNEL_ASKED && !to_host && k->there && k->mac &&
+	if (!wants_remote(name) && !asked && !to_host && k->there && k->mac &&
 	    k->mac == found->mac && found->state == NUD_REACHABLE && k->state != NUD_REACHABLE)
 		return false;
 	/* and one that the kernel asks is still asked */
@@ -925,9 +943,18 @@ static bool operation_right(const struct krow *found, const struct krow *k, enum
 		/* a synchronized row that is the kernel's now is the same but for the mark */
 		if (krow_zebras(found) && (k->mac != found->mac || k->router != found->router))
 			return false;
-		/* no other row is written: the kernel asks for this one, or it could stay for good */
-		if (name == W_KERNEL_ASKED &&
-		    (krow_zebras(found) ? k->state != NUD_PROBE : !krow_same(found, k)))
+		/* the kernel asks for this one, or it could stay for good. No other row is written */
+		if (asked && krow_zebras(found) && k->state != NUD_PROBE)
+			return false;
+		if (asked && krow_hosts(found) && !row_right(found, name)) {
+			struct krow want = *found;
+
+			want.protocol = RTPROT_ZEBRA;
+			want.learned = want.synced = false;
+			want.state = NUD_PROBE;
+			return krow_same(&want, k);
+		}
+		if (asked && !krow_zebras(found) && !krow_same(found, k))
 			return false;
 		return !wants_row(name) && k->there && row_right(k, name) && !t->result.replaced;
 	case ZFDB_DEV_REFUSED:
@@ -1103,6 +1130,12 @@ static const struct {
 	{ 25, W_KERNEL_OF_A, ".L", "LP", ZFDB_DEV_NOT_KNOWN },
 	{ 26, W_KERNEL_OF_A, "", "LD", ZFDB_DEV_NO_ROW },
 	{ 5, W_KERNEL_OF_A, "", "LD", ZFDB_DEV_NO_ROW },
+	{ 3, W_KERNEL_CLAIMED, "", "LP", ZFDB_DEV_LEFT },
+	{ 3, W_KERNEL_CLAIMED, ".R", "LP", ZFDB_DEV_REFUSED },
+	{ 2, W_KERNEL_CLAIMED, "", "L", ZFDB_DEV_LEFT },
+	{ 22, W_KERNEL_CLAIMED, "", "L", ZFDB_DEV_LEFT },
+	{ 25, W_KERNEL_CLAIMED, "", "LP", ZFDB_DEV_LEFT },
+	{ 3, W_KERNEL_OF_A, "", "L", ZFDB_DEV_LEFT },
 	{ 14, W_KERNEL_OF_A, "", "LP", ZFDB_DEV_LEFT },
 	{ 23, W_KERNEL, "", "LD", ZFDB_DEV_NO_ROW },
 	{ 23, W_KERNEL_ASKED, "", "LD", ZFDB_DEV_NO_ROW },
@@ -2095,7 +2128,7 @@ static bool sayings_right(void)
 /*
  * A row that the kernel keeps for a host elsewhere, zebra's entry and what is
  * under way between them. The peers' route binds the address to MAC A or C. The
- * host with MAC B speaks at a port here or at another node.
+ * hosts with MAC B and D speak at a port here or at another node.
  */
 struct claim_way {
 	bool answer;
@@ -2110,8 +2143,10 @@ struct claim_way {
 struct claim {
 	struct zneigh_obj obj;
 	struct krow row;
-	/* the entry, the MAC of the route and whether B is at a port here */
+	/* the entry, the MAC of the route and whether B and D are at a port here */
 	enum zneigh_kind kind;
+	/* the entry's host has answered: bgpd has it */
+	bool active;
 	uint8_t entry, route;
 	bool here;
 	int64_t now;
@@ -2126,6 +2161,7 @@ struct claim {
 
 enum claim_event {
 	CLAIM_SPEAKS,
+	CLAIM_OTHER_SPEAKS,
 	CLAIM_MOVES,
 	CLAIM_ROUTE,
 	CLAIM_STEP,
@@ -2148,7 +2184,9 @@ static struct zneigh_facts claim_facts(const struct claim *w, uint8_t said)
 		.kernel_vouches = true,
 		.kind = w->kind,
 		.mac = mac_of(w->entry),
-		.said_here = w->here && said == B,
+		.said_here = w->here && (said == B || said == D),
+		.active = w->active,
+		.claimed = w->kind == ZNEIGH_KIND_LOCAL && !w->active,
 		.given_up = w->obj.given_up,
 		.refused_mac = w->obj.noted,
 	};
@@ -2223,10 +2261,17 @@ static bool claim_read(struct claim *w)
 	news = news_of(&facts, &row, w->obj.state == ZFDB_NONE ? NULL : &w->obj);
 	host = news == ZNEIGH_NEWS_ANSWERED || news == ZNEIGH_NEWS_NOT_ACTIVE;
 	if (host && krow_marked(&first.row) &&
-	    !(first.said && first.row.mac == B && w->here && w->kind == ZNEIGH_KIND_REMOTE))
+	    !(first.said && (first.row.mac == B || first.row.mac == D) && w->here &&
+	      w->kind == ZNEIGH_KIND_REMOTE))
+		return false;
+	/* bgpd hears of a host that claims the address with its answer, never before */
+	if (news == ZNEIGH_NEWS_ANSWERED && w->kind == ZNEIGH_KIND_LOCAL && !w->active &&
+	    first.row.state != NUD_REACHABLE)
 		return false;
 	if (!host && first.said && first.alone && w->here && w->kind == ZNEIGH_KIND_REMOTE)
 		return false;
+	if (host)
+		w->active = news == ZNEIGH_NEWS_ANSWERED;
 	if (host && (w->kind != ZNEIGH_KIND_LOCAL || w->entry != first.row.mac)) {
 		w->kind = ZNEIGH_KIND_LOCAL;
 		w->entry = first.row.mac;
@@ -2235,6 +2280,7 @@ static bool claim_read(struct claim *w)
 		/* the peers' route is there again */
 		w->kind = ZNEIGH_KIND_REMOTE;
 		w->entry = w->route;
+		w->active = false;
 		claim_step(w, ZFDB_EV_KICK, NULL);
 	}
 	wish = claim_wish(w);
@@ -2249,7 +2295,8 @@ static bool claim_read(struct claim *w)
 /* 0: it cannot happen now, -1: what it leads to is wrong */
 static int claim_event(struct claim *w, enum claim_event e)
 {
-	const struct ethaddr mac_b = mac_of(B);
+	const struct ethaddr had = mac_of(w->entry);
+	const uint8_t mac = e == CLAIM_SPEAKS ? B : D;
 	bool host = krow_hosts(&w->row), alone;
 
 	/* an operation that is done can tell of a delete, and has an answer */
@@ -2257,13 +2304,14 @@ static int claim_event(struct claim *w, enum claim_event e)
 		return 0;
 	switch (e) {
 	case CLAIM_SPEAKS:
-		if ((w->row.there && w->row.mac == B) ||
+	case CLAIM_OTHER_SPEAKS:
+		if ((w->row.there && w->row.mac == mac) ||
 		    (krow_marked(&w->row) && !krow_kept_remote(&w->row)))
 			return 0;
 		alone = !w->n && w->obj.state == ZFDB_SETTLED && krow_kept_remote(&w->row) &&
 			mac_number(&w->obj.shown) == w->row.mac;
 		w->row.there = true;
-		w->row.mac = B;
+		w->row.mac = mac;
 		w->row.state = NUD_STALE;
 		claim_told(w, true, alone);
 		return 1;
@@ -2275,9 +2323,10 @@ static int claim_event(struct claim *w, enum claim_event e)
 		host = w->kind == ZNEIGH_KIND_LOCAL;
 		w->kind = ZNEIGH_KIND_REMOTE;
 		w->entry = w->route;
+		w->active = false;
 		claim_step(w, ZFDB_EV_KICK, NULL);
 		if (host)
-			zneigh_give_up(&w->obj, &mac_b);
+			zneigh_give_up(&w->obj, &had);
 		return 1;
 	case CLAIM_STEP:
 		if (!w->row.there)
@@ -2330,30 +2379,54 @@ static int claim_event(struct claim *w, enum claim_event e)
 	return 0;
 }
 
-/*
- * All is sent, answered and read: a host elsewhere has a row that the kernel
- * keeps, one here has the kernel's own, and it lost the address to nobody.
- */
-static bool claim_drains(const struct claim *from)
+/* All is sent, answered and read */
+static bool claim_settles(struct claim *w)
 {
-	struct claim w = *from;
-	bool stays = w.kind == ZNEIGH_KIND_LOCAL && w.row.there;
 	int happened = 1;
 
-	for (unsigned int i = 0; i < w.n; i++)
-		stays = stays && (w.way[i].answer || w.way[i].row.there);
 	for (unsigned int i = 0; i < 60 && happened; i++) {
 		happened = 0;
 		for (int e = CLAIM_SEND; e <= CLAIM_PAUSE_OVER && !happened; e++)
-			happened = claim_event(&w, e);
+			happened = claim_event(w, e);
 		if (happened < 0)
 			return false;
 	}
-	if (happened || (stays && w.kind != ZNEIGH_KIND_LOCAL))
+	return !happened;
+}
+
+/*
+ * A host elsewhere has a row that the kernel keeps, one here that has answered
+ * has the kernel's own.
+ */
+static bool claim_end_right(const struct claim *w)
+{
+	if (w->kind == ZNEIGH_KIND_REMOTE)
+		return krow_kept_remote(&w->row) && w->row.mac == w->entry;
+	return w->active && krow_hosts(&w->row) && w->row.mac == w->entry;
+}
+
+/*
+ * Where it ends. A host here lost the address to nobody. While one has only
+ * claimed it the kernel is asking, and what comes of that ends right.
+ */
+static bool claim_drains(const struct claim *from)
+{
+	struct claim w = *from, answers, fails;
+	bool stays = w.kind == ZNEIGH_KIND_LOCAL && w.row.there;
+
+	for (unsigned int i = 0; i < w.n; i++)
+		stays = stays && (w.way[i].answer || w.way[i].row.there);
+	if (!claim_settles(&w) || (stays && w.kind != ZNEIGH_KIND_LOCAL))
 		return false;
-	if (w.kind == ZNEIGH_KIND_REMOTE)
-		return krow_kept_remote(&w.row) && w.row.mac == w.entry;
-	return krow_hosts(&w.row) && w.row.mac == w.entry;
+	if (w.kind == ZNEIGH_KIND_REMOTE || w.active)
+		return claim_end_right(&w);
+	if (!krow_hosts(&w.row) || w.row.state != NUD_PROBE)
+		return false;
+	answers = fails = w;
+	return claim_event(&answers, CLAIM_ANSWERS) > 0 && claim_settles(&answers) &&
+	       answers.active && claim_end_right(&answers) &&
+	       claim_event(&fails, CLAIM_FAILS) > 0 && claim_settles(&fails) &&
+	       fails.kind == ZNEIGH_KIND_REMOTE && claim_end_right(&fails);
 }
 
 static uint64_t claim_hash(const struct claim *w)
@@ -2361,7 +2434,7 @@ static uint64_t claim_hash(const struct claim *w)
 	struct {
 		struct krow row, told[UNDER_WAY_MAX];
 		int64_t pause;
-		uint8_t kind, entry, route, here, out, done, outcome, n, obj[11], macs[5];
+		uint8_t kind, entry, route, here, out, done, outcome, n, active, obj[12], macs[5];
 		uint8_t way[UNDER_WAY_MAX][4];
 	} c;
 
@@ -2376,6 +2449,8 @@ static uint64_t claim_hash(const struct claim *w)
 	c.done = w->done;
 	c.outcome = w->done ? w->result.outcome : 0;
 	c.n = w->n;
+	c.active = w->active;
+	c.obj[11] = w->obj.sent.ask;
 	c.obj[0] = w->obj.state;
 	c.obj[1] = w->obj.changed;
 	c.obj[2] = w->obj.asleep;
@@ -2811,6 +2886,9 @@ static const struct {
 	{ FAULT_STEP_BRINGS_OLD_MAC, "a step of a remote row is taken for a host's word",
 	  claims_right },
 	{ FAULT_HOST_IS_NOT_HEARD, "a host that comes is not heard", claims_right },
+	{ FAULT_CLAIM_IS_AN_ANSWER, "a host counts before it has answered", news_right },
+	{ FAULT_CLAIM_IS_AN_ANSWER, "a host counts before it has answered, in every order",
+	  claims_right },
 	{ FAULT_EXISTS_IS_DONE, "a row that is there already is taken for the wished one",
 	  operations_right },
 	{ FAULT_ALWAYS_REACHABLE, "each synchronized row is written as one that answers",
@@ -2857,10 +2935,10 @@ int main(int argc, char **argv)
 	       walked_facts, walked_news, walked_starts, walked_paths, walked_writers,
 	       walked_orders, walked_states, walked_sayings, walked_claims);
 	check("the walks have the size they were written for",
-	      walked_facts == 245760 && walked_news == 155520 && walked_starts == 567 &&
-		      walked_paths == 15199 && walked_writers == 317648 &&
+	      walked_facts == 491520 && walked_news == 311040 && walked_starts == 594 &&
+		      walked_paths == 15410 && walked_writers == 322436 &&
 		      walked_states == 593010 && walked_sayings == 111010 &&
-		      walked_claims == 46309);
+		      walked_claims == 253254);
 
 	quiet = true;
 	for (unsigned int i = 0; i < array_size(faults); i++) {

@@ -102,7 +102,7 @@ static struct zneigh_wish wish_of_entry(const struct zneigh_facts *facts)
 	} else if (facts->kind == ZNEIGH_KIND_LOCAL ||
 		   (facts->kind == ZNEIGH_KIND_NONE && !facts->known)) {
 		wish.want = ZNEIGH_WANT_KERNEL;
-		wish.ask = facts->kind == ZNEIGH_KIND_NONE;
+		wish.ask = facts->kind == ZNEIGH_KIND_NONE || facts->claimed;
 		if (facts->kind == ZNEIGH_KIND_LOCAL)
 			wish.mac = facts->mac;
 	}
@@ -187,6 +187,14 @@ static bool row_loses_mark(const struct zneigh_row *row, const struct zneigh_wis
 	       wish->want == ZNEIGH_WANT_KERNEL && !row_goes(row, wish);
 }
 
+/* The kernel does not ask the host of its row by itself, and nobody knows whether it answers */
+static bool row_to_ask(const struct zneigh_row *row, const struct zneigh_wish *wish)
+{
+	return row->whose == ZNEIGH_HOSTS && row->state == NUD_STALE &&
+	       wish->want == ZNEIGH_WANT_KERNEL && wish->ask && !is_zero_mac(&wish->mac) &&
+	       !row_goes(row, wish);
+}
+
 bool zneigh_as_wished(const struct zneigh_row *row, const struct zneigh_wish *wish)
 {
 	bool same_mac = mac_same(&row->mac, &wish->mac);
@@ -204,7 +212,7 @@ bool zneigh_as_wished(const struct zneigh_row *row, const struct zneigh_wish *wi
 	case ZNEIGH_WANT_EMPTY:
 		break;
 	}
-	return !row_goes(row, wish) && !row_loses_mark(row, wish);
+	return !row_goes(row, wish) && !row_loses_mark(row, wish) && !row_to_ask(row, wish);
 }
 
 /* ---- a message about the row ---- */
@@ -268,8 +276,9 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 	case ZNEIGH_NOBODYS:
 		return ZNEIGH_NEWS_GONE;
 	case ZNEIGH_HOSTS:
-		return !facts->segments || host_answers(facts, row) ? ZNEIGH_NEWS_ANSWERED
-								    : ZNEIGH_NEWS_NOT_ACTIVE;
+		return (!facts->segments && !facts->claimed) || host_answers(facts, row)
+			       ? ZNEIGH_NEWS_ANSWERED
+			       : ZNEIGH_NEWS_NOT_ACTIVE;
 	case ZNEIGH_REMOTE:
 		if (host_has_come(facts, row, obj))
 			return host_answers(facts, row) ? ZNEIGH_NEWS_ANSWERED
@@ -446,7 +455,7 @@ enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_a
 			break;
 		if (row_goes(&op->found, &op->wish))
 			return op_send(op, ZNEIGH_PHASE_DELETE_UNWANTED, ZFDB_DEV_MSG_DELETE);
-		if (row_loses_mark(&op->found, &op->wish))
+		if (row_loses_mark(&op->found, &op->wish) || row_to_ask(&op->found, &op->wish))
 			return op_unmark(op);
 		return op_end(op, ZFDB_DEV_LEFT, 0);
 
