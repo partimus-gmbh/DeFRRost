@@ -418,6 +418,15 @@ static int bgp_config_check(struct bgp *bgp, int config)
 	return CHECK_FLAG(bgp->config, config);
 }
 
+/* The router ID is in EVPN's RDs, without EVPN still in those of the local segments. */
+static void bgp_router_id_evpn_update(struct bgp *bgp, bool withdraw)
+{
+	if (is_evpn_enabled())
+		bgp_evpn_handle_router_id_update(bgp, withdraw);
+	else
+		bgp_evpn_es_handle_router_id_update(bgp, withdraw);
+}
+
 /* Set BGP router identifier; distinguish between explicit config and other
  * cases.
  */
@@ -431,8 +440,7 @@ static int bgp_router_id_set(struct bgp *bgp, const struct in_addr *id,
 		return 0;
 
 	/* EVPN uses router id in RD, withdraw them */
-	if (is_evpn_enabled())
-		bgp_evpn_handle_router_id_update(bgp, true);
+	bgp_router_id_evpn_update(bgp, true);
 
 	vpn_handle_router_id_update(bgp, true, is_config);
 
@@ -453,8 +461,7 @@ static int bgp_router_id_set(struct bgp *bgp, const struct in_addr *id,
 	}
 
 	/* EVPN uses router id in RD, update them */
-	if (is_evpn_enabled())
-		bgp_evpn_handle_router_id_update(bgp, false);
+	bgp_router_id_evpn_update(bgp, false);
 
 	vpn_handle_router_id_update(bgp, false, is_config);
 	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
@@ -5261,19 +5268,17 @@ int bgp_delete(struct bgp *bgp)
 		} while (connection != NULL);
 	}
 
-	if (bm->bgp_evpn == bgp) {
-		/*
-		 * Clean ES route tables before peer and route teardown starts.
-		 * This avoids ES-linked local MAC-IP updates from running after
-		 * clear-route/cleanup has already reaped the local paths.
-		 *
-		 * Run for any teardown of the EVPN-owner instance, not just
-		 * daemon termination: deleting the owner via "no router bgp"
-		 * also needs the ES tables purged so paths can be reaped and
-		 * the bgp/peer refcounts can drop to zero.
-		 */
-		bgp_evpn_es_cleanup_routes(bgp);
-	}
+	/*
+	 * Clean the route tables of the instance's segments before peer and
+	 * route teardown starts. This avoids ES-linked local MAC-IP updates
+	 * from running after clear-route/cleanup has already reaped the local
+	 * paths.
+	 *
+	 * Run for any teardown, not just daemon termination: the paths have to
+	 * be reaped for the bgp/peer refcounts to drop to zero. And for any
+	 * instance: one has its segments also when it lost the EVPN role.
+	 */
+	bgp_evpn_es_cleanup_routes(bgp);
 
 	/* Free peers and peer-groups. */
 	for (ALL_LIST_ELEMENTS(bgp->group, node, next, group))
@@ -5389,11 +5394,10 @@ int bgp_delete(struct bgp *bgp)
 		 * tables are empty) and then frees the evpn_bd structs.
 		 */
 		bgp_evpn_cleanup(bgp);
-
-		/* Shutdown releases ESs from bgp_evpn_mh_finish() instead */
-		if (!bm->terminating)
-			bgp_evpn_es_instance_del_cleanup(bgp);
 	}
+	/* Shutdown releases ESs from bgp_evpn_mh_finish() instead */
+	if (!bm->terminating)
+		bgp_evpn_es_instance_del_cleanup(bgp);
 
 	for (afi = 0; afi < AFI_MAX; ++afi) {
 		if (!bgp->vpn_policy[afi].import_redirect_rtlist)

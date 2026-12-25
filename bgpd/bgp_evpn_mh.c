@@ -1975,7 +1975,8 @@ static void bgp_evpn_es_frag_free_all(struct bgp_evpn_es *es)
 
 /*
  * The instance a local segment is in: the one zebra named, whose table it has.
- * It can run without the EVPN role.
+ * It can run without the EVPN role. Its end is that of its segments
+ * (bgp_evpn_es_instance_del_cleanup()).
  */
 static struct bgp *bgp_evpn_local_es_bgp(const struct bgp_evpn_es *es)
 {
@@ -2722,13 +2723,14 @@ int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi)
 
 	/* Lookup ESI hash - should exist. */
 	es = bgp_evpn_es_find(esi);
-	if (!es) {
+	if (!es || !bgp_evpn_is_es_local(es)) {
 		flog_warn(EC_BGP_EVPN_ESI, "%u: ES missing at local ES DEL",
 			  bgp->vrf_id);
 		return -1;
 	}
 
-	bgp_evpn_local_es_do_del(bgp, es);
+	/* its routes are where it is, whichever instance has the EVPN role now */
+	bgp_evpn_local_es_do_del(bgp_evpn_local_es_bgp(es), es);
 	return 0;
 }
 
@@ -2738,11 +2740,19 @@ int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi)
 int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_ip, bool oper_up,
 			  uint16_t df_pref, bool bypass)
 {
-	const bool was_local = bgp_evpn_es_answers_local(esi);
-	struct bgp_evpn_es *es;
+	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
 	bool new_es = true;
 	bool regen_esr = false;
 	bool regen_ead = false;
+	bool was_local;
+
+	/*
+	 * The underlay moved while zebra was away: no DEL came for the old
+	 * instance. The segment ends there and starts in this one.
+	 */
+	if (es && bgp_evpn_is_es_local(es) && bgp_evpn_local_es_bgp(es) != bgp)
+		bgp_evpn_local_es_do_del(bgp_evpn_local_es_bgp(es), es);
+	was_local = bgp_evpn_es_answers_local(esi);
 
 	/* create the new es */
 	es = bgp_evpn_es_find(esi);
@@ -2825,11 +2835,11 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 }
 
 /*
- * The EVPN instance's router ID, the source of the fragment RDs, is about to
- * change (withdraw) or has changed. The ES and EAD-ES routes of every local
- * ES are withdrawn under the old RDs and, if the ES is active, originated
- * again under the new ones. The EAD-EVI routes take the MAC-VRFs' RDs and
- * follow with the VNIs.
+ * The router ID of bgp is about to change (withdraw) or has changed. It is the
+ * source of the fragment RDs of the local ESs in bgp, whoever has the EVPN
+ * role. Their ES and EAD-ES routes are withdrawn under the old RDs and, if the
+ * ES is active, originated again under the new ones. The EAD-EVI routes take
+ * the MAC-VRFs' RDs and follow with the VNIs.
  */
 void bgp_evpn_es_handle_router_id_update(struct bgp *bgp, bool withdraw)
 {
@@ -2839,7 +2849,12 @@ void bgp_evpn_es_handle_router_id_update(struct bgp *bgp, bool withdraw)
 	struct bgp_evpn_es_frag *es_frag;
 	struct prefix_evpn p;
 
+	if (!bgp_mh_info)
+		return;
+
 	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es)) {
+		if (bgp_evpn_local_es_bgp(es) != bgp)
+			continue;
 		build_evpn_type4_prefix(&p, &es->esi, es->originator_ip);
 		if (withdraw) {
 			bgp_evpn_type4_route_delete(bgp, es, &p);
@@ -5668,15 +5683,35 @@ void bgp_evpn_mh_init(void)
 	memset(&zero_esi_buf, 0, sizeof(esi_t));
 }
 
+/*
+ * The segment of bgp behind esi in the order of the ESIs, the first one for
+ * NULL. What a walk does to one can end any other.
+ */
+static struct bgp_evpn_es *bgp_evpn_es_of_instance(const struct bgp *bgp, const esi_t *esi)
+{
+	struct bgp_evpn_es *es = esi ? bgp_evpn_es_behind(esi)
+				     : RB_MIN(bgp_es_rb_head, &bgp_mh_info->es_rb_tree);
+
+	while (es && es->route_table->bgp != bgp)
+		es = RB_NEXT(bgp_es_rb_head, es);
+	return es;
+}
+
+/* The routes of the segments of bgp, which ends, with the EVPN role or without it. */
 void bgp_evpn_es_cleanup_routes(struct bgp *bgp)
 {
 	struct bgp_evpn_es *es;
+	esi_t esi;
 
 	if (!bgp_mh_info)
 		return;
 
-	RB_FOREACH (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree)
+	es = bgp_evpn_es_of_instance(bgp, NULL);
+	while (es) {
+		esi = es->esi;
 		bgp_evpn_es_route_del_all(bgp, es);
+		es = bgp_evpn_es_of_instance(bgp, &esi);
+	}
 }
 
 /* Release the local ES state owned by a BGP instance that is being deleted.
@@ -5687,15 +5722,14 @@ void bgp_evpn_es_cleanup_routes(struct bgp *bgp)
 void bgp_evpn_es_instance_del_cleanup(struct bgp *bgp)
 {
 	struct bgp_evpn_es *es;
-	struct bgp_evpn_es *es_next;
+	esi_t esi;
 
 	if (!bgp_mh_info)
 		return;
 
-	RB_FOREACH_SAFE (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree, es_next) {
-		if (!es->route_table || es->route_table->bgp != bgp)
-			continue;
-
+	es = bgp_evpn_es_of_instance(bgp, NULL);
+	while (es) {
+		esi = es->esi;
 		bgp_evpn_es_route_table_purge(es);
 
 		/* The ES table was reaped without route selection, so the
@@ -5704,6 +5738,7 @@ void bgp_evpn_es_instance_del_cleanup(struct bgp *bgp)
 		bgp_evpn_es_peers_settle(bgp, es);
 
 		bgp_evpn_es_local_info_clear(es, false);
+		es = bgp_evpn_es_of_instance(bgp, &esi);
 	}
 }
 
