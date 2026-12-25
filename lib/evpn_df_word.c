@@ -190,6 +190,9 @@ enum evpn_df_word evpn_df_due(const struct evpn_df_teller *teller,
 	const bool waits = facts->rd_awaited || facts->import_waits ||
 			   facts->wait != EVPN_DF_WAIT_OVER;
 
+	if (facts->returns && !facts->other &&
+	    (teller->older == EVPN_DF_OLDER_HELD || teller->released))
+		return EVPN_DF_WORD_FORWARDER;
 	if (!forwarder || (stands_kept(teller) && facts->other && waits))
 		return EVPN_DF_WORD_NOT;
 	return facts->sure && !facts->other && !facts->table_waits && !facts->import_waits

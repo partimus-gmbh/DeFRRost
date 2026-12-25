@@ -2546,7 +2546,9 @@ forward BUM traffic received via the overlay network. The settings are in
    goes out again the PE has to know who is in charge. It waits 3 seconds, and until all
    EVPN neighbors have sent their End-of-RIB. A neighbor that is down, or that has no
    graceful restart, is waited for 10 seconds at most, one that owes its End-of-RIB 120
-   seconds. A PE that is alone at the segment forwards nothing for that time.
+   seconds. A PE that is alone at the segment forwards nothing for that time. A graceful
+   restart of bgpd is the exception: it forwards on as long as it knows no other PE of
+   the segment.
 
    With an equal preference a PE with ``non-revertive`` wins against one without it.
    Where some PEs have it already, the first of them gets the role.

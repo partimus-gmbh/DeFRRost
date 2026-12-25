@@ -63,6 +63,10 @@ enum fault {
 	KEPT_BEHIND_PEER,
 	KEPT_FOR_GOOD,
 	KEPT_IS_LATE,
+	LONE_ONE_RETURNS,
+	RETURNS_BESIDE_PEER,
+	RETURNS_TO_NEW_LIFE,
+	RETURN_CUT_UNSEEN,
 	FAULTS,
 };
 
@@ -96,6 +100,10 @@ static const char *const fault_text[] = {
 	[KEPT_BEHIND_PEER] = "a kept word stays when the new bgpd knows a peer",
 	[KEPT_FOR_GOOD] = "a kept word has no end of its own",
 	[KEPT_IS_LATE] = "bgpd takes a word for kept that its own replaced",
+	[LONE_ONE_RETURNS] = "a node that is alone closes until its route is out again",
+	[RETURNS_BESIDE_PEER] = "a node that returns goes on beside a peer that it knows",
+	[RETURNS_TO_NEW_LIFE] = "a node that returns opens a life that had no word",
+	[RETURN_CUT_UNSEEN] = "a return that ends without the route asks for no pass",
 };
 
 static enum fault fault;
@@ -139,6 +147,13 @@ struct state {
 	 * peer_ad: the peer has its A-D routes for the EVI, without them it does not count
 	 */
 	uint8_t attached, up, ready, ours, entry, rd_free, bound, peer, peer_ad;
+	/*
+	 * non-revertive. decided: what its ES route says, before that it is not out. taken:
+	 * it says the preference of the peer, which was in charge, and leaves it the role
+	 */
+	uint8_t stays, decided, taken;
+	/* it waits for that, and its route could be out */
+	uint8_t back;
 
 	/* zebra. evpn: it takes messages of bgpd. told: bgpd knows of the EVI */
 	uint8_t evpn, replay_due, count, es_number, evi_number, word, word_session, told, told_ours;
@@ -407,8 +422,15 @@ static void b_look(struct state *s, uint64_t now)
 
 static void b_route_settle(struct state *s)
 {
-	const bool out = s->es && s->es_up && s->entry && s->rd;
+	const bool may = s->es && s->es_up && s->entry && s->rd;
+	const bool out = may && (!s->stays || s->decided);
 
+	if (s->back != (may && !out) && (may || fault != RETURN_CUT_UNSEEN))
+		s->marked = true;
+	s->back = may && !out;
+	s->decided = out;
+	if (!out)
+		s->taken = false;
 	if (out != s->out)
 		s->marked = true;
 	s->out = out;
@@ -422,7 +444,7 @@ static bool b_elect(const struct state *s)
 						    s->hold && fault != UNSEEN_NOT_COUNTED);
 	const bool counts = s->peer_known && seen != EVPN_DF_SEEN_NOT;
 
-	return s->out && (!counts || s->b_ours);
+	return s->out && (!counts || (s->b_ours && !s->taken));
 }
 
 static struct evpn_df_tell_facts b_facts(const struct state *s, const struct evpn_df_teller *teller)
@@ -434,8 +456,11 @@ static struct evpn_df_tell_facts b_facts(const struct state *s, const struct evp
 		.import_waits = s->importing && fault != NO_IMPORT_HOLD &&
 				(!teller->released || fault != RELEASED_FROM_IMPORT),
 		.wait = s->wait,
-		.other = (s->peer_known || s->ad_known) && (fault != KEPT_BEHIND_PEER || !s->kept),
+		.other = (s->peer_known || s->ad_known) &&
+			 (fault != KEPT_BEHIND_PEER || !s->kept) &&
+			 (fault != RETURNS_BESIDE_PEER || s->out),
 		.sure = s->heard || fault == ALONE_UNSURE,
+		.returns = s->back && fault != LONE_ONE_RETURNS,
 	};
 }
 
@@ -552,15 +577,39 @@ static bool step_bgpd_reads(struct state *s)
 	return true;
 }
 
+/* The one in charge went. */
+static bool step_left(struct state *s)
+{
+	if (!s->taken || s->peer_known)
+		return false;
+	s->taken = false;
+	s->marked = true;
+	return true;
+}
+
 static bool step_pass(struct state *s)
 {
-	struct evpn_df_teller teller = teller_get(s);
-	const struct evpn_df_tell_facts facts = b_facts(s, &teller);
-	const uint8_t word = evpn_df_due(&teller, &facts, b_elect(s));
-	const bool held = teller.older == EVPN_DF_OLDER_HELD;
+	struct evpn_df_tell_facts facts;
+	struct evpn_df_teller teller, seen;
+	uint8_t word;
+	bool held;
 
 	if (!s->marked || !s->evpn)
 		return false;
+	/* what this node says of itself comes first in the same look */
+	(void)step_left(s);
+	teller = seen = teller_get(s);
+	facts = b_facts(s, &teller);
+	if (fault == RETURNS_TO_NEW_LIFE && facts.returns)
+		seen.released = true;
+	word = evpn_df_due(&seen, &facts, b_elect(s));
+	held = teller.older == EVPN_DF_OLDER_HELD;
+	if (s->evi && evpn_df_opens(word) && !s->out && !held && !teller.released)
+		bad("this node has a life open that had no word, and its route is not out");
+	if (s->evi && evpn_df_opens(word) && !s->out && s->peer_known)
+		bad("this node forwards beside a peer that does not know of it");
+	if (word == EVPN_DF_WORD_ALONE && !s->out)
+		bad("this node says alone while its route is not out");
 	if (!s->evi || teller.told == word) {
 		s->marked = false;
 		return true;
@@ -694,6 +743,17 @@ static bool step_import_over(struct state *s)
 	return true;
 }
 
+/* It came back, and had the time to hear who is in charge. */
+static bool step_decides(struct state *s)
+{
+	if (!s->back || !s->heard)
+		return false;
+	s->decided = true;
+	b_route_settle(s);
+	s->taken = s->peer_known && s->ours;
+	return true;
+}
+
 /* The time for a kept word. In a drain it is the last step of all. */
 static bool step_kept_over(struct state *s)
 {
@@ -725,7 +785,7 @@ static const step_fn steps[] = {
 	step_bgpd_reads,     step_zebra_reads, step_peer_route, step_rd_pass,	    step_pass,
 	step_bgpd_starts,    step_evpn_runs,   step_replay,	step_updates_leave, step_complete,
 	step_wait_over,	     step_first_over,  step_hold_over,	step_import_over,   step_peer_ad,
-	step_neighbors_told, step_kept_over,
+	step_neighbors_told, step_decides,     step_left,	step_kept_over,
 };
 
 /* ------------------------------------------------------------------ */
@@ -776,9 +836,13 @@ static void z_session_ends(struct state *s, bool held)
 
 static void bgpd_ends(struct state *s, bool graceful)
 {
-	/* alone: its role stays without a graceful restart too, for the time of a kept word */
-	const bool quiet = settled(s) &&
-			   (graceful || (s->word == EVPN_DF_WORD_ALONE && !s->peer && !s->peer_ad));
+	const bool alone = !s->peer && !s->peer_ad;
+	/*
+	 * Alone: its role stays without a graceful restart too, for the time of a kept word.
+	 * One that comes back leaves its role to a peer
+	 */
+	const bool quiet = settled(s) && (graceful ? alone || !s->stays
+						   : s->word == EVPN_DF_WORD_ALONE && alone);
 
 	/*
 	 * This bgpd knew a peer that is there, or had not heard its neighbors. One that ends
@@ -798,6 +862,7 @@ static void bgpd_ends(struct state *s, bool graceful)
 		s->importing = 0;
 	s->evi = s->evi_stale = s->b_ours = s->served = s->let_go = 0;
 	s->t_number = s->t_older = s->t_told = s->t_released = s->t_said = 0;
+	s->decided = s->taken = s->back = 0;
 	s->session = s->replay_due = 0;
 	memset(s->to_bgpd, 0, sizeof(s->to_bgpd));
 	s->n_z = 0;
@@ -988,7 +1053,8 @@ static void drain(struct state *s, bool wait_ends, bool hold_ends, bool kept_end
 
 	for (unsigned int n = 0; n < 300; n++) {
 		for (i = 0; i < array_size(steps); i++) {
-			if ((steps[i] == step_wait_over && !wait_ends) ||
+			if (((steps[i] == step_wait_over || steps[i] == step_decides) &&
+			     !wait_ends) ||
 			    (steps[i] == step_hold_over && !hold_ends) ||
 			    (steps[i] == step_kept_over && !kept_ends))
 				continue;
@@ -1009,7 +1075,7 @@ static void drain(struct state *s, bool wait_ends, bool hold_ends, bool kept_end
 static bool wanted(const struct state *s)
 {
 	return s->attached && s->up && s->ready && s->entry && s->rd_free && s->bound &&
-	       (!s->peer || s->ours || (!s->peer_ad && !s->hold));
+	       (!s->peer || (s->ours && !s->taken) || (!s->peer_ad && !s->hold));
 }
 
 static void check_end(const struct state *from)
@@ -1140,8 +1206,9 @@ static unsigned int explore_from(unsigned int kind, unsigned int events)
 
 	now.slots = XCALLOC(MTYPE_STATES, ((size_t)now.mask + 1) * sizeof(*now.slots));
 	s = node;
-	s.ours = kind == 1;
-	s.peer = s.peer_ad = kind < 2;
+	s.ours = kind == 1 || kind >= 3;
+	s.peer = s.peer_ad = kind < 2 || kind == 3;
+	s.stays = kind >= 3;
 	zebra_starts(&s);
 	seen_put(&now, &s, 0);
 	drain(&s, true, true, true);
@@ -1188,16 +1255,20 @@ static unsigned int explore_from(unsigned int kind, unsigned int events)
 }
 
 /*
- * The peer wins the EVI, or this node does, or there is no peer. Each is walked by itself,
- * the last one first for the faults about a node that is alone.
+ * The peer wins the EVI, or this node does, or there is no peer. The last two once more
+ * for a node that leaves the role to who is in charge when it comes back. Each is walked
+ * by itself, and first of all the one that a planted fault is about.
  */
 static unsigned int explore(unsigned int events)
 {
-	const unsigned int first = fault >= KEPT_BESIDE_PEER ? 2 : 0;
+	const unsigned int first = fault == RETURNS_BESIDE_PEER ? 3
+				   : fault >= LONE_ONE_RETURNS	? 4
+				   : fault >= KEPT_BESIDE_PEER	? 2
+								: 0;
 	unsigned int count = 0;
 
-	for (unsigned int i = 0; i < 3 && !found; i++)
-		count += explore_from((first + i) % 3, events);
+	for (unsigned int i = 0; i < 5 && !found; i++)
+		count += explore_from((first + i) % 5, events);
 	return count;
 }
 

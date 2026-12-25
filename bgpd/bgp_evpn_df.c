@@ -528,12 +528,12 @@ void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi, const struct zapi_evpn_
 
 void bgp_evpn_df_es_end(struct bgp_evpn_es *es)
 {
+	bgp_evpn_df_own_away(es);
 	es->df_marked = es->df_waits = es->df_retry = false;
 	es->df_number = 0;
 	es->df_peers_due = false;
 	es->df_first = (struct evpn_df_timer){};
 	event_cancel(&es->t_df_wait);
-	bgp_evpn_df_own_away(es);
 	bgp_evpn_df_told_fini(&es->df_told);
 }
 
@@ -674,6 +674,7 @@ static struct evpn_df_tell_facts df_tell_facts(const struct bgp_evpn_es *es)
 		.rd_awaited = !(es->es_base_frag && es->es_base_frag->rd_held) &&
 			      bgp_model_evpn_rd_pass_waits(),
 		.table_waits = df_table_waits(es),
+		.returns = es->df_back && bgp_evpn_df_own_waits(es),
 	};
 }
 
@@ -744,6 +745,9 @@ void bgp_evpn_df_own_out(struct bgp_evpn_es *es)
 
 void bgp_evpn_df_own_away(struct bgp_evpn_es *es)
 {
+	/* it can be the forwarder already, and is none while its route could not be out */
+	if (es->df_back)
+		bgp_evpn_df_mark(es);
 	df_back_ends(es);
 	es->df_own = (struct evpn_df_own){};
 }

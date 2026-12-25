@@ -1703,6 +1703,55 @@ static bool says_its_own_when_alone(void)
 	return right && own_says(NULL) && time_since_back() && own_says(&says_own);
 }
 
+/* bgpd restarted gracefully, and zebra holds its words of before for both EVIs. */
+static void restarted_gracefully(void)
+{
+	given("the setting", configured(STAYS(",\"preference\":300")));
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	told_zebra[0] = '\0';
+	zebra_names_segment(5, true);
+	zebra_names_evi(0, 6, EVPN_DF_OLDER_HELD);
+	zebra_names_evi(1, 7, EVPN_DF_OLDER_HELD);
+	settled();
+}
+
+/* It forwards on while its route waits, and is alone for the others when that is out. */
+static bool goes_on_alone(void)
+{
+	bool right;
+
+	neighbor_told(true);
+	restarted_gracefully();
+	right = own_says(NULL) && words_heard("100 forwarder 6, 200 forwarder 7") &&
+		!bgp_evpn_df_words_unsaid();
+	right &= time_since_back() && own_says(&says_own) &&
+		 words_heard("100 alone 6, 200 alone 7");
+	/* another life has no word of before */
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	told_zebra[0] = '\0';
+	zebra_names_segment(8, true);
+	zebra_names_evi(0, 9, EVPN_DF_OLDER_NONE);
+	settled();
+	return right && own_says(NULL) && words_heard("100 not 9");
+}
+
+/* One that comes meanwhile gets the role at once. */
+static bool goes_on_until_one_comes(void)
+{
+	bool right;
+
+	neighbor_told(true);
+	restarted_gracefully();
+	right = words_heard("100 forwarder 6, 200 forwarder 7");
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = DP, .pref = 200 }, 1, false);
+	right &= own_says(NULL) && words_heard("100 not 6, 200 not 7");
+	above_in_charge();
+	right &= time_since_back() && own_says(&says_taken);
+	return right && !strstr(told_zebra, "forwarder");
+}
+
 /* The operator moves the role back. What decides nothing leaves it where it is. */
 static bool moved_by_a_commit(void)
 {
@@ -2095,6 +2144,8 @@ int main(int argc, char **argv)
 		{ "a node that is back waits for the first routes", waits_for_the_first_routes,
 		  true },
 		{ "a node without one in charge says its own", says_its_own_when_alone, true },
+		{ "a node that is alone goes on after a graceful restart", goes_on_alone, true },
+		{ "it goes on until another node comes", goes_on_until_one_comes, true },
 		{ "a commit moves the role back", moved_by_a_commit, true },
 		{ "a node waits no more without the setting", waits_no_more_without_it, true },
 		{ "without the setting a node is back at once", returns_by_default, true },

@@ -271,3 +271,31 @@ def test_bgpd_restart(tgen, restarts, stays):
             assert had == [there, other, there], times
     finally:
         graceful(leaf, False)
+
+
+@pytest.mark.parametrize("stays", (True, None), ids=("stays", "unset"))
+def test_bgpd_restart_alone(tgen, stays):
+    "A graceful restart at the only leaf of the segment loses nothing."
+    leaf = tgen.gears["leaf1"]
+    graceful(leaf, True)
+    try:
+        topotest.expect_within(lambda: lab.sessions(tgen), None, 60, "the sessions")
+        tgen.exabgp.end_of_rib()
+        entry(tgen, "leaf1", 300, stays)
+        links(tgen, down=["leaf2"])
+        lab.opened(tgen, ports(ALL, NONE), "leaf1 is alone", 30)
+        with lab.Stream(tgen, {VLAN: VNI[VLAN]}, 10) as stream:
+            topotest.expect_within(
+                lambda: stream.steady(LINK["leaf1"]), None, 20, "one of each before"
+            )
+            before = len(stream.rounds()[VLAN])
+            bgpd_restarts(tgen, "leaf1")
+            tgen.exabgp.end_of_rib()
+            says(tgen, "leaf1", 300, stays, limit=30)
+            topotest.sleep(6, "what the end of the restart would close")
+            assert not stream.lost()
+            seen = stream.rounds()[VLAN][before:]
+        dark = sum(got != [LINK["leaf1"]] for got in seen) * stream.every
+        assert not dark, "not at all or twice for %d ms" % dark
+    finally:
+        graceful(leaf, False)
