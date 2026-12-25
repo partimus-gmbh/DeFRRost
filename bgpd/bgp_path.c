@@ -457,8 +457,7 @@ void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct a
 	bgp_path_upa_follow(dest, pi);
 	bgp_path_aggregates_take(dest, pi, true);
 
-	if (!CHECK_FLAG(how, BGP_PATH_ATTR_SET_LOCAL))
-		bgp_path_route_changed(dest, pi);
+	bgp_path_route_changed(dest, pi);
 }
 
 bool bgp_path_labels_set(struct bgp_dest *dest, struct bgp_path_info *pi,

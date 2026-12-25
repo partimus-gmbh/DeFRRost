@@ -15,11 +15,10 @@
  * A path of 192.0.2.2 starts in every combination of the input flags that
  * decide its counts (VALID, REMOVED, HISTORY, DAMPED), counted as the code
  * counts a path in that state. Then its attribute changes from origin IGP
- * to origin incomplete, in each way the setter takes a change. Due after
- * it: the path holds the new attribute once and the old one not anymore,
- * a change of the route sets BGP_PATH_ATTR_CHANGED and the uptime and marks
- * the destination (queued for a RIB, BGP_NODE_SELECT_PENDING for the
- * tables of a VNI or an ES), a change of local state does none of it, and
+ * to origin incomplete. Due after it: the path holds the new attribute once
+ * and the old one not anymore, BGP_PATH_ATTR_CHANGED and the uptime are set
+ * and the destination is marked (queued for a RIB, BGP_NODE_SELECT_PENDING
+ * for the tables of a VNI or an ES), and
  * the aggregate's counts equal a count of its contributors made from
  * scratch. Each case ends with the path gone and the aggregate empty.
  * A destination of the table of a VNI or an ES waits for its selection
@@ -291,13 +290,12 @@ static void state_name(char *buf, size_t size, enum table_kind kind, unsigned in
 		snprintfrr(buf + len, size - len, " none");
 }
 
-static void attr_change(enum table_kind kind, unsigned int state, unsigned int how)
+static void attr_change(enum table_kind kind, unsigned int state)
 {
 	struct attr *old = attr_with_origin(BGP_ORIGIN_IGP);
 	struct attr *new = attr_with_origin(BGP_ORIGIN_INCOMPLETE);
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
-	bool route = !CHECK_FLAG(how, BGP_PATH_ATTR_SET_LOCAL);
 	char where[128];
 	unsigned long old_refs, new_refs;
 
@@ -307,25 +305,24 @@ static void attr_change(enum table_kind kind, unsigned int state, unsigned int h
 	new_refs = new->refcnt;
 
 	/* the setter takes this reference */
-	bgp_path_attr_set(dest, pi, bgp_attr_intern(new), how);
+	bgp_path_attr_set(dest, pi, bgp_attr_intern(new), BGP_PATH_ATTR_SET_ROUTE);
 
 	due(where, "the path holds the new attribute", pi->attr == new, 1);
 	due(where, "the references of the old attribute", old->refcnt, old_refs - 1);
 	due(where, "the references of the new attribute", new->refcnt, new_refs + 1);
-	due(where, "BGP_PATH_ATTR_CHANGED", CHECK_FLAG(pi->flags, BGP_PATH_ATTR_CHANGED) != 0,
-	    route);
-	due(where, "the uptime set", pi->uptime != 1, route);
-	due(where, "the destination marked", marked(kind, dest), route);
+	due(where, "BGP_PATH_ATTR_CHANGED", CHECK_FLAG(pi->flags, BGP_PATH_ATTR_CHANGED) != 0, 1);
+	due(where, "the uptime set", pi->uptime != 1, 1);
+	due(where, "the destination marked", marked(kind, dest), 1);
 	if (kind == T_V4)
 		aggregate_recounted(where);
 	pcount_recounted(where, kind);
 
-	if (route && (kind == T_VNI || kind == T_ES)) {
+	if (kind == T_VNI || kind == T_ES) {
 		due(where, "selections pending", bgp_path_dest_selections_pending(), 1);
 		/* as the owner's selection takes it */
 		bgp_path_dest_selection_taken(dest);
 		due(where, "the mark cleared", marked(kind, dest), 0);
-		bgp_path_attr_set(dest, pi, bgp_attr_intern(old), how);
+		bgp_path_attr_set(dest, pi, bgp_attr_intern(old), BGP_PATH_ATTR_SET_ROUTE);
 	}
 	/* the reap of the last path takes a pending selection */
 	path_gone(kind, dest, pi);
@@ -338,7 +335,7 @@ static void attr_change(enum table_kind kind, unsigned int state, unsigned int h
 	bgp_attr_unintern(&new);
 }
 
-static void attr_case(unsigned int how, const char *how_name)
+static void attr_case(void)
 {
 	enum table_kind kind;
 	unsigned int state;
@@ -346,8 +343,8 @@ static void attr_case(unsigned int how, const char *how_name)
 
 	for (kind = 0; kind < T_COUNT; kind++) {
 		for (state = 0; state < STATES; state++)
-			attr_change(kind, state, how);
-		snprintfrr(name, sizeof(name), "an attribute change %s, %s", how_name,
+			attr_change(kind, state);
+		snprintfrr(name, sizeof(name), "an attribute change of the route, %s",
 			   kind_names[kind]);
 		end(name);
 	}
@@ -826,8 +823,7 @@ int main(void)
 	es_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
 	es_table->owner_selects = true;
 
-	attr_case(BGP_PATH_ATTR_SET_ROUTE, "of the route");
-	attr_case(BGP_PATH_ATTR_SET_LOCAL, "of local state");
+	attr_case();
 	labels_case();
 	flag_case();
 	owner_case();

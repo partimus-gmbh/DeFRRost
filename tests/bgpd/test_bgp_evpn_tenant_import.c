@@ -1680,7 +1680,9 @@ static bool copy_uses_group(const struct route *r)
 	const struct bgp_path_info *copy = copy_in(red, r);
 
 	given("a copy of the host of a segment", !!copy);
-	return CHECK_FLAG(bgp_attr_get_es_flags(copy->attr), ATTR_ES_L3_NHG_USE);
+	/* its VTEP has a router MAC entry by it exactly then */
+	return copy->extra->evpn && copy->extra->evpn->mh_info &&
+	       copy->extra->evpn->mh_info->nh_info && copy->extra->evpn->mh_info->nh_info->nh;
 }
 
 /* The segment joins RED and leaves it, and the groups are off and on again. */
@@ -1810,10 +1812,10 @@ static void ad_route_set(const esi_t *esi, const struct route *r, bool there)
 /* The host has a copy, and it goes to the group of its segment, which is in zebra. */
 static bool uses_active_group(const struct route *r)
 {
-	const struct bgp_path_info *copy = copy_in(red, r);
+	struct bgp_path_info *copy = copy_in(red, r);
+	uint32_t id;
 
-	return copy && CHECK_FLAG(bgp_attr_get_es_flags(copy->attr), ATTR_ES_L3_NHG_USE) &&
-	       CHECK_FLAG(bgp_attr_get_es_flags(copy->attr), ATTR_ES_L3_NHG_ACTIVE);
+	return copy && bgp_evpn_path_es_use_nhg(red, copy, &id) && id;
 }
 
 /*
@@ -1833,6 +1835,7 @@ static void segment_member_cases(void)
 		const char *family = v6 ? "IPv6" : "IPv4";
 		struct form f = usable[0], g = usable[0];
 		const struct route host = { &f, 224, v6 }, second = { &g, 225, v6 };
+		struct bgp_path_info *copy;
 
 		f.esi = g.esi = &esi;
 #define MEMBER_CHECK(what, ok)                                                                    \
@@ -1873,6 +1876,16 @@ static void segment_member_cases(void)
 		red_asks_again();
 		MEMBER_CHECK("the tenant asks again",
 			     group_active(&esi, v6) && uses_active_group(&second));
+		copy = copy_in(red, &second);
+		given("a copy", copy && !copy->extra->vrfleak->bgp_orig);
+		copy->extra->vrfleak->bgp_orig = blue;
+		MEMBER_CHECK("a route leaked from another VRF uses no group",
+			     bgp_evpn_path_answers_group(copy, NULL) == BGP_EVPN_ES_GROUP_NONE);
+		copy->extra->vrfleak->bgp_orig = NULL;
+		copy = copy_in_domain(&second);
+		MEMBER_CHECK("nor does the copy in the bridge domain",
+			     copy && bgp_evpn_path_answers_group(copy, NULL) ==
+					     BGP_EVPN_ES_GROUP_NONE);
 		withdraw(&second);
 		MEMBER_CHECK("its last host goes", !group_active(&esi, v6));
 		ad_route_set(&esi, &carrier, false);

@@ -210,6 +210,8 @@ for family in FAMILIES:
         "the groups off",
         "the groups on",
         "the tenant asks again",
+        "a route leaked from another VRF uses no group",
+        "nor does the copy in the bridge domain",
         "its last host goes",
     ):
         TestBgpEvpnTenantImport.okfail("a VTEP of a segment, %s: %s:" % (family, case))

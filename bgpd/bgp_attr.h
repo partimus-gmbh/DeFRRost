@@ -142,10 +142,6 @@ struct attr_extra {
 	 * translated into an ARP-ND ECOM.
 	 */
 #define ATTR_ES_PROXY_ADVERT (1 << 0)
-	/* Destination ES is present locally. This flag is set on local
-	 * paths and sync paths
-	 */
-#define ATTR_ES_IS_LOCAL (1 << 1)
 	/* There are one or more non-best paths from ES peers. Note that
 	 * this flag is only set on the local MAC-IP paths in the VNI
 	 * route table (not set in the global routing table). And only
@@ -160,14 +156,6 @@ struct attr_extra {
 	 */
 #define ATTR_ES_PEER_ROUTER (1 << 4)
 
-	/* These two flags are only set on L3 routes installed in a
-	 * VRF as a result of EVPN MAC-IP route
-	 * XXX - while splitting up per-family attrs these need to be
-	 * classified as non-EVPN
-	 */
-#define ATTR_ES_L3_NHG_USE    (1 << 5)
-#define ATTR_ES_L3_NHG_ACTIVE (1 << 6)
-#define ATTR_ES_L3_NHG	      (ATTR_ES_L3_NHG_USE | ATTR_ES_L3_NHG_ACTIVE)
 	/* An ES peer's path is static (MAC Mobility sticky), carries the
 	 * Default Gateway community or the ARP/ND community, the latter with
 	 * I - only applicable if ATTR_ES_PEER_ACTIVE or ATTR_ES_PEER_PROXY is

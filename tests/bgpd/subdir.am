@@ -2179,6 +2179,17 @@ nodist_tests_bgpd_test_bgp_model_evpn_l3vni_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_l3vni.py
 
+# what a host route asks the Ethernet segment of its host, and a model of the
+# segment, its group and its hosts through every pair of events
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_es_answer
+endif
+tests_bgpd_test_bgp_evpn_es_answer_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_es_answer_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_es_answer_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_es_answer_SOURCES = tests/bgpd/test_bgp_evpn_es_answer.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_es_answer.py
+
 # the import of MAC/IP routes into an IP-VRF that strips or accepts them
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_rt2_receive
@@ -2192,7 +2203,9 @@ tests_bgpd_test_bgp_evpn_rt2_receive_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_find_or_add_nexthop \
 	-Wl,--wrap=bgp_mac_exist \
 	-Wl,--wrap=vpn_leak_from_vrf_withdraw \
-	-Wl,--wrap=bgp_evpn_path_es_local_settle \
+	-Wl,--wrap=bgp_evpn_path_es_link \
+	-Wl,--wrap=zclient_send_message \
+	-Wl,--wrap=zclient_route_send \
 	# end
 tests_bgpd_test_bgp_evpn_rt2_receive_SOURCES = \
 	tests/bgpd/test_bgp_evpn_rt2_receive.c \
