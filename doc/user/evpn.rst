@@ -3901,6 +3901,15 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    - ``found``: the MACs with such entries since zebra started, also those whose
      host is at this node now. zebra deletes the entries.
 
+   and ``hostReads``, the reads for the hosts that are on a bridge when a VNI
+   starts there:
+
+   - ``asked``: how often a VNI wanted them since zebra started: when it comes
+     up, or gets another bridge or VLAN.
+   - ``bridgeReads``: the reads that took. The kernel gives the forwarding table
+     of a whole bridge only, so all VNIs that wait share one.
+   - ``bridgesWaiting``: the bridges that are read now.
+
    Then, also while EVPN is off, the VNIs that nobody declares: a VXLAN
    device of the kernel carries them, and no bridge domain and no tenant of
    ``frr-services`` names them. zebra makes no instance for such a VNI and
