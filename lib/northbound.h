@@ -240,8 +240,25 @@ struct nb_cb_apply_finish_args {
 	/* Context of the configuration transaction. */
 	struct nb_context *context;
 
-	/* libyang data node associated with the 'apply_finish' callback. */
+	/*
+	 * libyang data node associated with the 'apply_finish' callback: the
+	 * node in the configuration being committed, or the node in the
+	 * previous running configuration if 'deleted' is set.
+	 */
 	const struct lyd_node *dnode;
+
+	/*
+	 * The same node in the previous running configuration, NULL if the
+	 * node is new. Only set for nodes with F_NB_CB_FINISH_OBJECT.
+	 */
+	const struct lyd_node *old_dnode;
+
+	/*
+	 * The node was deleted by this transaction. Only reported for nodes
+	 * with F_NB_CB_FINISH_OBJECT, others get no 'apply_finish' call for
+	 * their own deletion.
+	 */
+	bool deleted;
 
 	/* Buffer to store human-readable error message in case of error. */
 	char *errmsg;
@@ -650,6 +667,15 @@ struct nb_callbacks {
  * node when it is destroyed.
  */
 #define F_NB_CB_DESTROY_RECURSE 0x01
+
+/*
+ * The node is an object that the daemon reconciles as a whole in its
+ * 'apply_finish' callback. Any change below it calls that callback once,
+ * with 'old_dnode' set, and no 'apply_finish' callback of an ancestor
+ * runs for that change. Deleting the node calls it with 'deleted' set,
+ * before the callbacks of surviving nodes, children before parents.
+ */
+#define F_NB_CB_FINISH_OBJECT 0x02
 
 struct nb_dependency_callbacks {
 	void (*get_dependant_xpath)(const struct lyd_node *dnode, char *xpath);
