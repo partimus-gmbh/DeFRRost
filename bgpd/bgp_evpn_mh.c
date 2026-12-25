@@ -1931,18 +1931,22 @@ static void bgp_evpn_es_frag_free_all(struct bgp_evpn_es *es)
 		bgp_evpn_es_frag_free(es_frag);
 }
 
-/* The RD of the ES and EAD-ES routes of a fragment: the EVPN instance's
- * router ID, the source of every EVPN auto RD, and the fragment's number,
- * unique on the PE (RFC 7432 8.1.1, 8.2.1).
+/*
+ * The instance a local segment is in: the one zebra named, whose table it has.
+ * It can run without the EVPN role.
+ */
+static struct bgp *bgp_evpn_local_es_bgp(const struct bgp_evpn_es *es)
+{
+	return es->route_table->bgp;
+}
+
+/* The RD of the ES and EAD-ES routes of a fragment: the router ID of the
+ * segment's instance, and the fragment's number, unique on the PE
+ * (RFC 7432 8.1.1, 8.2.1).
  */
 static void bgp_evpn_es_frag_derive_rd(struct bgp_evpn_es_frag *es_frag)
 {
-	struct bgp *bgp_evpn = bgp_get_evpn();
-	struct in_addr router_id = {};
-
-	if (bgp_evpn)
-		router_id = bgp_evpn->router_id;
-	form_auto_rd(router_id, es_frag->rd_id, &es_frag->prd);
+	form_auto_rd(bgp_evpn_local_es_bgp(es_frag->es)->router_id, es_frag->rd_id, &es_frag->prd);
 }
 
 /*
@@ -1956,13 +1960,13 @@ static void bgp_evpn_es_frag_rd_index_granted(void *object, uint16_t index)
 {
 	struct bgp_evpn_es_frag *es_frag = object;
 	struct bgp_evpn_es *es = es_frag->es;
-	struct bgp *bgp = bgp_get_evpn();
+	struct bgp *bgp = bgp_evpn_local_es_bgp(es);
 	struct prefix_evpn p;
 
 	es_frag->rd_id = index;
 	bgp_evpn_es_frag_derive_rd(es_frag);
 	zlog_info("ES %s: a fragment got its RD %pRDP", es->esi_str, &es_frag->prd);
-	if (!bgp || !bgp_evpn_local_es_is_active(es))
+	if (!bgp_evpn_local_es_is_active(es))
 		return;
 	if (es_frag == es->es_base_frag) {
 		build_evpn_type4_prefix(&p, &es->esi, es->originator_ip);
@@ -1979,6 +1983,7 @@ static struct bgp_evpn_es_frag *bgp_evpn_es_frag_new(struct bgp_evpn_es *es)
 	struct bgp_evpn_es_frag *es_frag;
 
 	es_frag = XCALLOC(MTYPE_BGP_EVPN_ES_FRAG, sizeof(*es_frag));
+	es_frag->es = es;
 	/* none free: it waits, and has no route until it gets one */
 	if (!bgp_rd_index_alloc(&es_frag->rd_id, BGP_RD_INDEX_ES_FRAG, es_frag))
 		zlog_warn("ES %s: a fragment has no RD, no RD index is free", es->esi_str);
@@ -1989,7 +1994,6 @@ static struct bgp_evpn_es_frag *bgp_evpn_es_frag_new(struct bgp_evpn_es *es)
 	listset_app_node_mem(es_frag->es_evi_frag_list);
 
 	/* Link the fragment to the parent ES */
-	es_frag->es = es;
 	listnode_init(&es_frag->es_listnode, es_frag);
 	listnode_add(es->es_frag_list, &es_frag->es_listnode);
 
@@ -2347,9 +2351,11 @@ static bool bgp_evpn_is_bd_local_path(const struct bgp_path_info *pi)
  * alone too, are built again, each with the selection of its destination. That
  * can evict the path, and the segment goes with the last one. So a turn leaves
  * nothing to the next: the first host goes to the end of the list and has its
- * turn, as often as there were hosts.
+ * turn, as often as there were hosts. The instance of a host is that of its
+ * bridge domain's table. The segment does not say it: one can be told while no
+ * instance has the EVPN role, and then no bridge domain has a host on it.
  */
-static void bgp_evpn_es_local_hosts_update(struct bgp *bgp, const esi_t *esi)
+static void bgp_evpn_es_local_hosts_update(const esi_t *esi)
 {
 	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
 	unsigned int turns = es ? listcount(es->macip_evi_path_list) : 0;
@@ -2373,7 +2379,8 @@ static void bgp_evpn_es_local_hosts_update(struct bgp *bgp, const esi_t *esi)
 			zlog_debug("update path %d %pFX linked to es %s", es_info->vni,
 				   bgp_dest_get_prefix(pi->net), es->esi_str);
 
-		bgp_evpn_update_type2_route_entry(bgp, bgp_evpn_path_bd(pi), pi->net, pi, __func__);
+		bgp_evpn_update_type2_route_entry(bgp_dest_bgp(pi->net), bgp_evpn_path_bd(pi),
+						  pi->net, pi, __func__);
 	}
 }
 
@@ -2384,7 +2391,6 @@ static void bgp_evpn_es_local_hosts_update(struct bgp *bgp, const esi_t *esi)
 static void bgp_evpn_mac_update_on_es_oper_chg(struct bgp_evpn_es *es)
 {
 	const esi_t esi = es->esi;
-	struct bgp *bgp;
 
 	if (!bgp_mh_info->suppress_l3_ecomm_on_inactive_es)
 		return;
@@ -2393,10 +2399,7 @@ static void bgp_evpn_mac_update_on_es_oper_chg(struct bgp_evpn_es *es)
 		zlog_debug("update paths linked to es %s on oper chg",
 			   es->esi_str);
 
-	bgp = bgp_get_evpn();
-	assert(bgp != NULL);
-
-	bgp_evpn_es_local_hosts_update(bgp, &esi);
+	bgp_evpn_es_local_hosts_update(&esi);
 }
 
 /* A received path in a table (a path without a destination is no route) */
@@ -2460,7 +2463,7 @@ static struct bgp_path_info *bgp_evpn_waiting_bd_copy(const struct bgp_path_info
  * it clears one wait, also when graceful restart defers it. es has a received
  * path all the while and stays.
  */
-static void bgp_evpn_es_peer_hosts_select(struct bgp *bgp, struct bgp_evpn_es *es)
+static void bgp_evpn_es_peer_hosts_select(struct bgp_evpn_es *es)
 {
 	struct bgp_path_es_info *es_info;
 	struct bgp_path_info *copy;
@@ -2468,7 +2471,8 @@ static void bgp_evpn_es_peer_hosts_select(struct bgp *bgp, struct bgp_evpn_es *e
 
 	for (ALL_LIST_ELEMENTS_RO(es->macip_global_path_list, node, es_info))
 		while ((copy = bgp_evpn_waiting_bd_copy(es_info->pi)))
-			evpn_route_select_install(bgp, bgp_evpn_path_bd(copy), copy->net, copy);
+			evpn_route_select_install(bgp_dest_bgp(copy->net), bgp_evpn_path_bd(copy),
+						  copy->net, copy);
 }
 
 /*
@@ -2479,12 +2483,12 @@ static void bgp_evpn_es_peer_hosts_select(struct bgp *bgp, struct bgp_evpn_es *e
  */
 static void bgp_evpn_es_ask(const esi_t *esi)
 {
-	struct bgp *bgp_evpn = bgp_get_evpn();
 	struct bgp_path_es_info *es_info;
 	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
 	struct listnode *node;
 
-	if (!bgp_evpn || !es)
+	/* bridge domains and imports are there with the EVPN role alone */
+	if (!bgp_get_evpn() || !es)
 		return;
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
@@ -2492,10 +2496,10 @@ static void bgp_evpn_es_ask(const esi_t *esi)
 			   bgp_evpn_es_answers_local(esi) ? "local" : "not local");
 
 	bgp_evpn_es_hosts_mark(es);
-	bgp_evpn_es_local_hosts_update(bgp_evpn, esi);
+	bgp_evpn_es_local_hosts_update(esi);
 	es = bgp_evpn_es_find(esi);
 	if (es) {
-		bgp_evpn_es_peer_hosts_select(bgp_evpn, es);
+		bgp_evpn_es_peer_hosts_select(es);
 		/* whether a tenant has the route of a host depends on it */
 		for (ALL_LIST_ELEMENTS_RO(es->macip_global_path_list, node, es_info))
 			if (bgp_evpn_is_valid_bgp_path(es_info->pi))

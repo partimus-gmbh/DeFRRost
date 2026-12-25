@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * What zebra says of a local Ethernet segment while bgpd runs no EVPN, in a
+ * model bgpd (test_bgp_model_process.h). The domain dc runs over the vrf entry
+ * fabric, whose Linux VRF is ul. A commit takes EVPN away: the VXLAN transport
+ * is disabled, the domain goes, or the BGP of fabric goes with it. What zebra
+ * says before its own part of that commit is done names ul. With the BGP of
+ * vrf default the EVPN role is that instance's then, without it nobody's.
+ *
+ * zebra's messages go through the handlers of the connection. One segment runs
+ * through every pair of events from every state it can start in, with the
+ * commit before, between and behind them. The segment is then the one zebra
+ * told, and with EVPN back and zebra's replay the instance of ul has the ES
+ * route of an active segment and none of another one.
+ */
+
+#include <zebra.h>
+
+#include "printfrr.h"
+#include "stream.h"
+#include "vrf.h"
+#include "lib/zclient.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_zebra.h"
+
+#include "tests/bgpd/test_bgp_model_evpn_zebra.h"
+#include "tests/bgpd/test_bgp_model_process.h"
+
+#define UL_ID 20
+
+static int failed;
+
+/* What zebra has of the segment. */
+struct segment {
+	bool there, up, bypass, other_address, other_preference;
+};
+
+enum segment_event {
+	PORT_DOWN,
+	PORT_UP,
+	BYPASS_ON,
+	BYPASS_OFF,
+	ADDRESS,
+	PREFERENCE,
+	SEGMENT_GOES,
+	SEGMENT_COMES,
+	EVENTS
+};
+
+/* How a commit takes EVPN away. */
+enum off { TRANSPORT_DISABLED, DOMAIN_GONE, INSTANCE_GONE, OFFS };
+
+static const char *const off_names[OFFS] = {
+	[TRANSPORT_DISABLED] = "the VXLAN transport disabled",
+	[DOMAIN_GONE] = "the domain gone",
+	[INSTANCE_GONE] = "the domain gone with the BGP of its underlay",
+};
+
+static const char *const place_names[] = {
+	"before both events",
+	"between two events",
+	"behind both events",
+};
+
+/* zebra is connected, what bgpd asks of it is answered by the program */
+bool __wrap_bgp_zebra_evpn_connected(void)
+{
+	return true;
+}
+
+void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
+					  uint32_t id)
+{
+}
+
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* What a case stands on, not under test: without it the case says nothing. */
+static void given(const char *what, bool holds)
+{
+	if (holds)
+		return;
+	printf("setup failed: %s\n", what);
+	exit(2);
+}
+
+/* What a commit leaves: the domain over the entry underlay, and which entry has a BGP. */
+struct config {
+	const char *underlay;
+	bool disabled;
+	bool fabric, vrf_default;
+};
+
+#define BGP_OF(as, id) ",\"frr-bgp:bgp\":{\"autonomous-system\":" as ",\"router-id\":\"" id "\"}"
+
+static void commit(struct config to)
+{
+	char text[1024], services[256] = "";
+
+	/* every line of a text but the last ends with an opening brace */
+	if (to.underlay)
+		snprintfrr(services, sizeof(services),
+			   "\"frr-services:services\":{\"domain\":[{"
+			   "\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{"
+			   "\"vxlan\":{\"admin-state\":\"%s\"}}}]},",
+			   to.underlay, to.disabled ? "disable" : "enable");
+	snprintfrr(text, sizeof(text),
+		   "{%s\"frr-vrf:vrf\":[{"
+		   "\"name\":\"default\",\"type\":\"underlay\"%s},{"
+		   "\"name\":\"fabric\",\"linux-vrf\":\"ul\",\"type\":\"underlay\"%s}]}",
+		   services, to.vrf_default ? BGP_OF("65001", "192.0.2.1") : "",
+		   to.fabric ? BGP_OF("65002", "10.0.0.1") : "");
+	if (model_committed(text))
+		return;
+	printf("setup failed: refused: %s\n", model_refusal());
+	exit(2);
+}
+
+static struct bgp *instance(vrf_id_t vrf_id)
+{
+	return bgp_lookup_by_vrf_id(vrf_id);
+}
+
+static void evpn_on(bool default_bgp)
+{
+	commit((struct config){ .underlay = "fabric", .fabric = true, .vrf_default = default_bgp });
+	given("the instance of ul has the EVPN role",
+	      bgp_get_evpn() && bgp_get_evpn() == instance(UL_ID));
+}
+
+static void evpn_off(enum off off, bool default_bgp)
+{
+	commit((struct config){
+		.underlay = off == TRANSPORT_DISABLED ? "fabric" : NULL,
+		.disabled = true,
+		.fabric = off != INSTANCE_GONE,
+		.vrf_default = default_bgp,
+	});
+	given("the EVPN role is with the default instance, or with none",
+	      bgp_get_evpn() == bgp_get_default() && !!bgp_get_default() == default_bgp);
+	given("the instance of ul is there or gone", !!instance(UL_ID) == (off != INSTANCE_GONE));
+}
+
+static esi_t esi;
+
+/* One message of zebra about the segment, an ADD with all it has of it. */
+static void zebra_says(const struct segment *seg)
+{
+	int cmd = seg->there ? ZEBRA_LOCAL_ES_ADD : ZEBRA_LOCAL_ES_DEL;
+	struct stream *s = bgp_zclient->ibuf;
+	struct ipaddr address;
+
+	stream_reset(s);
+	stream_put(s, &esi, sizeof(esi));
+	if (seg->there) {
+		str2ipaddr(seg->other_address ? "10.0.0.2" : "10.0.0.1", &address);
+		stream_put_ipaddr(s, &address);
+		stream_putc(s, seg->up);
+		stream_putw(s, seg->other_preference ? 100 : 32767);
+		stream_putc(s, seg->bypass);
+	}
+	bgp_zclient->handlers[cmd](cmd, bgp_zclient, stream_get_endp(s), UL_ID);
+}
+
+/* What the event leaves of the segment. */
+static struct segment event_done(struct segment seg, enum segment_event event)
+{
+	switch (event) {
+	case PORT_DOWN:
+	case PORT_UP:
+		seg.up = event == PORT_UP;
+		break;
+	case BYPASS_ON:
+	case BYPASS_OFF:
+		seg.bypass = event == BYPASS_ON;
+		break;
+	case ADDRESS:
+		seg.other_address = !seg.other_address;
+		break;
+	case PREFERENCE:
+		seg.other_preference = !seg.other_preference;
+		break;
+	case SEGMENT_GOES:
+		return (struct segment){};
+	case SEGMENT_COMES:
+		return (struct segment){ .there = true, .up = true };
+	case EVENTS:
+		break;
+	}
+	return seg;
+}
+
+/* The event changes something of the segment: zebra has a message for it. */
+static bool event_tells(struct segment seg, enum segment_event event)
+{
+	const struct segment then = event_done(seg, event);
+
+	return seg.there != (event == SEGMENT_COMES) && memcmp(&then, &seg, sizeof(seg));
+}
+
+/* bgpd has of the segment what zebra has. */
+static bool segment_is(const struct segment *seg)
+{
+	const struct bgp_evpn_es *es = bgp_evpn_es_find(&esi);
+
+	if (!seg->there)
+		return !es;
+	return es && CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL) &&
+	       !!CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP) == seg->up &&
+	       !!CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS) == seg->bypass;
+}
+
+/* The global table of bgp has n routes, each with an RD of its router ID. */
+static bool segment_routes_are(struct bgp *bgp, unsigned int n)
+{
+	struct bgp_path_info *pi;
+	struct bgp_table *table;
+	struct bgp_rd_iter it;
+	struct bgp_dest *dest;
+	bool ok = true;
+
+	for (table = bgp_rd_first(&it, bgp->rib[AFI_L2VPN][SAFI_EVPN]); table;
+	     table = bgp_rd_next(&it)) {
+		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+				if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+					continue;
+				/* two octets of type, then the address */
+				ok &= n > 0 && !memcmp(table->rd.val + 2, &bgp->router_id,
+						       sizeof(bgp->router_id));
+				n -= n > 0;
+			}
+	}
+	return ok && n == 0;
+}
+
+/* first, second, and the commit at place among them (0 to 2); EVPN is on before and behind */
+static bool run(const struct segment *start, enum segment_event first, enum segment_event second,
+		enum off off, bool default_bgp, unsigned int place)
+{
+	const struct segment gone = {}, between = event_done(*start, first);
+	const struct segment then = event_done(between, second);
+	bool ok;
+
+	if (start->there)
+		zebra_says(start);
+	given("bgpd has the segment as it starts", segment_is(start));
+
+	if (place == 0)
+		evpn_off(off, default_bgp);
+	zebra_says(&between);
+	if (place == 1)
+		evpn_off(off, default_bgp);
+	zebra_says(&then);
+	if (place == 2)
+		evpn_off(off, default_bgp);
+	/* the end of the instance ends its segments, and messages for it are dropped */
+	ok = segment_is(off == INSTANCE_GONE ? &gone : &then);
+
+	evpn_on(default_bgp);
+	if (then.there)
+		zebra_says(&then);
+	ok &= segment_is(&then) &&
+	      segment_routes_are(bgp_get_evpn(), then.there && then.up && !then.bypass ? 1 : 0) &&
+	      (!default_bgp || segment_routes_are(bgp_get_default(), 0));
+	if (then.there)
+		zebra_says(&gone);
+	return ok && segment_is(&gone) && segment_routes_are(bgp_get_evpn(), 0);
+}
+
+static const struct segment starts[] = {
+	{},
+	{ .there = true, .up = true },
+	{ .there = true },
+	{ .there = true, .up = true, .bypass = true },
+};
+
+/* Every pair of events that zebra has messages for, from the state start. */
+static bool pairs(const struct segment *start, enum off off, bool default_bgp, unsigned int place)
+{
+	bool ok = true;
+
+	for (int first = 0; first < EVENTS; first++)
+		for (int second = 0; second < EVENTS; second++)
+			if (event_tells(*start, first) &&
+			    event_tells(event_done(*start, first), second))
+				ok &= run(start, first, second, off, default_bgp, place);
+	return ok;
+}
+
+static void off_cases(enum off off, bool default_bgp)
+{
+	char name[200];
+
+	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	evpn_on(default_bgp);
+	for (unsigned int place = 0; place < array_size(place_names); place++) {
+		bool ok = true;
+
+		for (unsigned int i = 0; i < array_size(starts); i++)
+			ok &= pairs(&starts[i], off, default_bgp, place);
+		snprintfrr(name, sizeof(name), "%s %s, %s", off_names[off], place_names[place],
+			   default_bgp ? "beside a default instance"
+				       : "without a default instance");
+		check(name, ok);
+	}
+}
+
+int main(int argc, char **argv)
+{
+	model_process_startup();
+	vrf_enable(vrf_get(UL_ID, "ul"));
+	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &esi);
+
+	for (int off = 0; off < OFFS; off++) {
+		off_cases(off, true);
+		off_cases(off, false);
+	}
+
+	given("the empty configuration", model_committed(NULL));
+	printf("end.\n");
+	model_process_shutdown();
+	return failed;
+}
