@@ -340,7 +340,7 @@ static void enslave(struct interface *ifp, struct interface *br)
 	struct zebra_if *zif = ifp->info;
 
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
-	zif->brslave_info.bridge_ifindex = br->ifindex;
+	zebra_l2_port_names_bridge(zif, br->ifindex);
 	zebra_l2_port_bridge_set(zif, br);
 }
 
@@ -1434,7 +1434,7 @@ static void free_walk(void)
 	svi = dev_new("svi", ZEBRA_IF_VLAN);
 	svi_zif = svi->info;
 	svi_zif->l2info.vl.vid = 30;
-	svi_zif->link = br;
+	zebra_if_link_set(svi_zif, br);
 	svi_zif->link_ifindex = br->ifindex;
 	zebra_l2_upper_set(svi_zif);
 	bind_to(zebra_evpn_add(7210), vx);

@@ -1,0 +1,581 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What zebra walks for a message about one device beside the VRFs, bridges and
+ * VXLAN devices of many tenants: as much with a hundred of them as with ten.
+ * And that what is found without the walk is what the walk found.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <linux/if.h>
+#include <linux/rtnetlink.h>
+
+#include "lib/command.h"
+#include "lib/debug.h"
+#include "lib/frrevent.h"
+#include "lib/lib_vty.h"
+#include "lib/memory.h"
+#include "lib/northbound.h"
+#include "lib/printfrr.h"
+#include "lib/privs.h"
+#include "lib/typerb.h"
+#include "lib/wheel.h"
+
+#include "zebra/interface.h"
+#include "zebra/rib.h"
+#include "zebra/table_manager.h"
+#include "zebra/zebra_backend.h"
+#include "zebra/zebra_dplane.h"
+#include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_dp.h"
+#include "zebra/zebra_l2.h"
+#include "zebra/zebra_neigh.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_tc.h"
+#include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_vxlan_if.h"
+#include "zebra/zebra_vxlan_private.h"
+#include "zebra/zserv.h"
+
+#include "tests/zebra/test_zebra_evpn_bgpd.h"
+
+/* what zebra/main.c has for the rest of zebra */
+struct zebra_privs_t zserv_privs;
+uint32_t rt_table_main_id = RT_TABLE_MAIN;
+uint32_t rcvbufsize = 128 * 1024;
+
+void zebra_main_router_started(void)
+{
+}
+
+void zebra_finalize(struct event *event)
+{
+	_exit(1);
+}
+
+static int failed;
+
+static void check(const char *name, const char *got, const char *want)
+{
+	bool ok = strmatch(got, want);
+
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok) {
+		fprintf(stderr, "%s\n  got:  %s\n  want: %s\n", name, got, want);
+		failed = 1;
+	}
+}
+
+/* ---- what zebra walks ---- */
+
+/*
+ * Steps from one to the next of the interfaces, VRFs and route tables, which
+ * are trees of one kind, and the device records that a walk over all reads.
+ */
+static unsigned int work;
+
+__typeof__(_rb_next) __real__rb_next, __wrap__rb_next;
+__typeof__(zevpn_dev_walk) __real_zevpn_dev_walk, __wrap_zevpn_dev_walk;
+
+void *__wrap__rb_next(const struct rb_type *type, void *at)
+{
+	work++;
+	return __real__rb_next(type, at);
+}
+
+static void count_record(const struct zevpn_dev_record *rec, void *arg)
+{
+	work++;
+}
+
+void __wrap_zevpn_dev_walk(void (*fn)(const struct zevpn_dev_record *record, void *arg), void *arg)
+{
+	__real_zevpn_dev_walk(count_record, NULL);
+	__real_zevpn_dev_walk(fn, arg);
+}
+
+/* ---- the tenants ---- */
+
+/* tenant i, from 1 on: its VRF "v<i>" with the id and the table 1000 + i, its bridge, its VNI */
+#define VRF_OF(i)   (1000 + (i))
+#define L3VNI_OF(i) (10000 + (i))
+#define BR_OF(i)    (2000 + (i))
+#define VX_OF(i)    (3000 + (i))
+/* the lower link of the VXLAN device of tenant 1, a bridge as good as any */
+#define LOWER 4000
+
+static const char *named(const char *kind, unsigned int i)
+{
+	static char name[IFNAMSIZ];
+
+	snprintfrr(name, sizeof(name), "%s%u", kind, i);
+	return name;
+}
+
+/* A message of the kernel about the VRF device */
+static void vrf_says(const char *name, vrf_id_t id, bool gone)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	uint8_t mac[ETH_ALEN] = { 0x02, 1, 0, 0, id >> 8, id };
+
+	dplane_ctx_set_op(ctx, gone ? DPLANE_OP_INTF_DELETE : DPLANE_OP_INTF_INSTALL);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, name);
+	dplane_ctx_set_ifindex(ctx, id);
+	dplane_ctx_set_ifp_vrf_id(ctx, id);
+	dplane_ctx_set_ifp_table_id(ctx, id);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_hw_addr(ctx, ETH_ALEN, mac);
+	dplane_ctx_set_ifp_flags(ctx, IFF_UP | IFF_RUNNING | IFF_LOWER_UP);
+	dplane_ctx_set_ifp_zif_type(ctx, ZEBRA_IF_VRF);
+	dplane_ctx_set_ifp_zif_slave_type(ctx, ZEBRA_IF_SLAVE_NONE);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/* The bridge of the tenant, in the tenant's VRF or in none */
+static void svi_says(unsigned int i, bool in_vrf)
+{
+	struct link_says br = {
+		.name = named("br", i),
+		.ifindex = BR_OF(i),
+		.vrf_id = in_vrf ? VRF_OF(i) : VRF_DEFAULT,
+	};
+
+	link_message(&br);
+}
+
+static void vxlan_says(unsigned int i, bool gone)
+{
+	struct link_says vx = {
+		.name = named("vx", i),
+		.ifindex = VX_OF(i),
+		.vni = L3VNI_OF(i),
+		.source = "192.0.2.1",
+		.in = BR_OF(i),
+		.link_read = true,
+		.link = i == 1 ? LOWER : 0,
+		.gone = gone,
+	};
+
+	link_message(&vx);
+}
+
+static void vrf_comes(unsigned int i)
+{
+	vrf_says(named("v", i), VRF_OF(i), false);
+	svi_says(i, true);
+}
+
+static void lower_says(bool gone)
+{
+	link_message(&(struct link_says){ .name = "low", .ifindex = LOWER, .gone = gone });
+}
+
+static const struct zebra_if *zif_of(ifindex_t ifindex)
+{
+	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
+
+	return ifp ? ifp->info : NULL;
+}
+
+static void tenants(unsigned int n)
+{
+	lower_says(false);
+	for (unsigned int i = 1; i <= n; i++) {
+		vrf_comes(i);
+		vxlan_says(i, false);
+	}
+	zebra_settle();
+	assert(zif_of(VX_OF(n))->brslave_info.br_if == zif_of(BR_OF(n))->ifp);
+	assert(zif_of(VX_OF(1))->link == zif_of(LOWER)->ifp);
+}
+
+/* ---- as much with a hundred as with ten ---- */
+
+static void routes_walked(unsigned int n)
+{
+	rib_update_handle_vrf_all(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
+	rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+}
+
+static void bridge_updated(unsigned int n)
+{
+	const struct zebra_l2info_bridge info = {};
+	struct interface *br = zif_of(BR_OF(1))->ifp;
+
+	zebra_l2_bridge_add_update(br, &info);
+	assert(zif_of(VX_OF(1))->brslave_info.br_if == br);
+}
+
+static void bridge_deleted(unsigned int n)
+{
+	zebra_l2_bridge_del(zif_of(BR_OF(1))->ifp);
+	assert(!zif_of(VX_OF(1))->brslave_info.br_if);
+}
+
+static void device_forgotten(unsigned int n)
+{
+	struct interface *low = zif_of(LOWER)->ifp;
+
+	if_delete(&low);
+	assert(!zif_of(VX_OF(1))->link);
+}
+
+static void segments_asked(unsigned int n)
+{
+	struct zevpn_dp_view view;
+	int64_t now;
+
+	vxlan_says(1, true);
+	work = 0;
+	zebra_evpn_mh_dp_view(&view, &now);
+	assert(!view.facts->es_count);
+}
+
+static void one_message(unsigned int n)
+{
+	link_message(&(struct link_says){
+		.name = "br1", .ifindex = BR_OF(1), .vrf_id = VRF_OF(1), .down = true });
+	zebra_settle();
+	vxlan_says(1, true);
+	zebra_settle();
+	vxlan_says(1, false);
+	zebra_settle();
+}
+
+/* The work of the event with n tenants, in a child of its own; UINT_MAX: it failed */
+static unsigned int work_with(void (*event)(unsigned int n), unsigned int n)
+{
+	unsigned int *shared = mmap(NULL, sizeof(*shared), PROT_READ | PROT_WRITE,
+				    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	unsigned int result;
+	int status = 0;
+	pid_t pid;
+
+	assert(shared != MAP_FAILED);
+	fflush(NULL);
+	pid = fork();
+	assert(pid >= 0);
+	if (!pid) {
+		tenants(n);
+		work = 0;
+		event(n);
+		*shared = work;
+		fflush(NULL);
+		_exit(0);
+	}
+	waitpid(pid, &status, 0);
+	result = WIFEXITED(status) && !WEXITSTATUS(status) ? *shared : UINT_MAX;
+	munmap(shared, sizeof(*shared));
+	return result;
+}
+
+static void check_work(const char *name, void (*event)(unsigned int n))
+{
+	unsigned int one = work_with(event, 1), ten = work_with(event, 10),
+		     hundred = work_with(event, 100);
+	const char *want = "as much as with ten";
+	char got[128];
+
+	snprintfrr(got, sizeof(got), "%u with one, %u with 10, %u with 100", one, ten, hundred);
+	printf("  %s\n", got);
+	/* a child that failed says -1 */
+	check(name, one != UINT_MAX && ten != UINT_MAX && hundred <= ten + 10 ? want : got, want);
+}
+
+/* ---- found as the walk found it ---- */
+
+static void in_child(const char *name, void (*rows)(void))
+{
+	int status = 0;
+	pid_t pid;
+
+	fflush(NULL);
+	pid = fork();
+	assert(pid >= 0);
+	if (!pid) {
+		rows();
+		fflush(NULL);
+		/* a status of its own for failed cases: a sanitizer's end has 1 */
+		_exit(failed ? 3 : 0);
+	}
+	waitpid(pid, &status, 0);
+	if (!WIFEXITED(status) || WEXITSTATUS(status))
+		failed = 1;
+	check(name, WIFEXITED(status) && WEXITSTATUS(status) != 1 ? "ended" : "died", "ended");
+}
+
+/* zebra decides the routes that wait, its queue holds them back for a moment */
+static void routes_decided(void)
+{
+	do
+		zebra_settle();
+	while (zrouter.mq->size);
+}
+
+static struct route_node *kernel_route(unsigned int i, bool comes)
+{
+	struct nexthop nh = { .type = NEXTHOP_TYPE_BLACKHOLE,
+			      .bh_type = BLACKHOLE_NULL,
+			      .vrf_id = VRF_OF(i) };
+	struct prefix p;
+
+	assert(str2prefix("192.0.2.0/24", &p));
+	if (comes)
+		rib_add(AFI_IP, SAFI_UNICAST, VRF_OF(i), ZEBRA_ROUTE_KERNEL, 0, 0, &p, NULL, &nh,
+			0, VRF_OF(i), 0, 0, 0, 0, false, false);
+	else
+		rib_delete(AFI_IP, SAFI_UNICAST, VRF_OF(i), ZEBRA_ROUTE_KERNEL, 0, 0, &p, NULL,
+			   &nh, 0, VRF_OF(i), 0, 0, false);
+	routes_decided();
+	return route_node_lookup(zebra_router_find_table(NULL, VRF_OF(i), AFI_IP, SAFI_UNICAST),
+				 &p);
+}
+
+/* The routes of the node that wait to be decided again */
+static unsigned int looked_at(struct route_node *rn)
+{
+	struct route_entry *re;
+	unsigned int n = 0;
+
+	RNODE_FOREACH_RE (rn, re)
+		n += CHECK_FLAG(re->status, ROUTE_ENTRY_CHANGED) != 0;
+	return n;
+}
+
+/* A kernel's route is decided again at a device's message, whosever table it is in */
+static void routes_found(void)
+{
+	struct route_node *first, *third;
+
+	tenants(3);
+	first = kernel_route(1, true);
+	third = kernel_route(3, true);
+	assert(first && third && !looked_at(first) && !looked_at(third));
+	rib_update_handle_vrf_all(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
+	check("routes: each of the kernel's is looked at",
+	      looked_at(first) == 1 && looked_at(third) == 1 ? "both" : "not both", "both");
+	routes_decided();
+	assert(!looked_at(first) && !looked_at(third));
+	route_unlock_node(first);
+	kernel_route(1, false);
+	/* the third one's table goes with a route in it */
+	route_unlock_node(third);
+	svi_says(3, false);
+	vrf_says("v3", VRF_OF(3), true);
+	routes_decided();
+	work = 0;
+	rib_update_handle_vrf_all(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
+	check("routes: no table without a route is walked", work ? "some" : "none", "none");
+	first = kernel_route(1, true);
+	assert(first && !looked_at(first));
+	rib_update_handle_vrf_all(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
+	check("routes: one that is back is looked at", looked_at(first) == 1 ? "yes" : "no", "yes");
+}
+
+static const char *port_of(ifindex_t port)
+{
+	const struct zebra_if *zif = zif_of(port);
+
+	return zif->brslave_info.br_if ? zif->brslave_info.br_if->name : "none";
+}
+
+static void port_in(ifindex_t bridge)
+{
+	link_message(&(struct link_says){ .name = "vx1",
+					  .ifindex = VX_OF(1),
+					  .vni = L3VNI_OF(1),
+					  .source = "192.0.2.1",
+					  .in = bridge,
+					  .link_read = true });
+}
+
+static int port_seen(struct interface *ifp, void *arg)
+{
+	*(bool *)arg = true;
+	return ZNS_WALK_STOP;
+}
+
+/* A port names its bridge by a number, the bridge can come later, go and come again */
+static void ports_found(void)
+{
+	bool seen = false;
+
+	port_in(BR_OF(1));
+	check("ports: no bridge has the number yet", port_of(VX_OF(1)), "none");
+	svi_says(1, false);
+	check("ports: the bridge comes behind its port", port_of(VX_OF(1)), "br1");
+	link_message(&(struct link_says){ .name = "br1", .ifindex = BR_OF(1), .gone = true });
+	check("ports: the bridge goes", port_of(VX_OF(1)), "none");
+	svi_says(1, false);
+	check("ports: the bridge is back", port_of(VX_OF(1)), "br1");
+	svi_says(2, false);
+	port_in(BR_OF(2));
+	check("ports: the port names another one", port_of(VX_OF(1)), "br2");
+	svi_says(1, false);
+	check("ports: a message of the first bridge takes it no more", port_of(VX_OF(1)), "br2");
+	port_in(0);
+	svi_says(2, false);
+	check("ports: it left", port_of(VX_OF(1)), "none");
+	port_in(BR_OF(3));
+	vxlan_says(1, true);
+	svi_says(3, false);
+	zebra_l2_bridge_port_walk(zif_of(BR_OF(3))->ifp, port_seen, &seen);
+	check("ports: a port that is gone waits for nothing", seen ? "there" : "gone", "gone");
+}
+
+/* A device forgets the lower one that goes, and has it again when it is back */
+static void links_found(void)
+{
+	const struct zebra_if *vx;
+
+	tenants(2);
+	lower_says(true);
+	vx = zif_of(VX_OF(1));
+	check("links: the lower one is gone", vx->link ? "there" : "gone", "gone");
+	lower_says(false);
+	vxlan_says(1, false);
+	check("links: it is back", vx->link == zif_of(LOWER)->ifp ? "yes" : "no", "yes");
+	/* the upper one goes first */
+	vxlan_says(1, true);
+	lower_says(true);
+	lower_says(false);
+	vxlan_says(1, false);
+	check("links: the upper one went first and is back",
+	      zif_of(VX_OF(1))->link == zif_of(LOWER)->ifp ? "yes" : "no", "yes");
+}
+
+/* A bond goes with a member in it: no member points to it */
+static void bonds_found(void)
+{
+	struct interface *bond, *member;
+	const struct zebra_if *zif;
+
+	link_message(&(struct link_says){ .name = "bond1", .ifindex = LOWER, .bond = true });
+	svi_says(1, false);
+	bond = zif_of(LOWER)->ifp;
+	member = zif_of(BR_OF(1))->ifp;
+	zif = member->info;
+	zebra_l2if_update_bond(bond, true);
+	((struct zebra_if *)member->info)->zif_slave_type = ZEBRA_IF_SLAVE_BOND;
+	zebra_l2if_update_bond_slave(member, LOWER, false);
+	assert(zif->bondslave_info.bond_if == bond);
+	if_delete(&bond);
+	check("bonds: the member has none", zif->bondslave_info.bond_if ? "there" : "gone", "gone");
+}
+
+/* What a message of the kernel's list of filter places says, there is one: of vx1 */
+__typeof__(dplane_ctx_tc_qdisc_notify_get_type) __wrap_dplane_ctx_tc_qdisc_notify_get_type;
+__typeof__(dplane_ctx_tc_qdisc_notify_get_ifindex) __wrap_dplane_ctx_tc_qdisc_notify_get_ifindex;
+__typeof__(dplane_ctx_tc_qdisc_notify_get_kind) __wrap_dplane_ctx_tc_qdisc_notify_get_kind;
+
+enum dplane_tc_qdisc_notify_e
+__wrap_dplane_ctx_tc_qdisc_notify_get_type(const struct zebra_dplane_ctx *ctx)
+{
+	return DPLANE_TC_QDISC_NOTIFY_NEW;
+}
+
+ifindex_t __wrap_dplane_ctx_tc_qdisc_notify_get_ifindex(const struct zebra_dplane_ctx *ctx)
+{
+	return VX_OF(1);
+}
+
+int __wrap_dplane_ctx_tc_qdisc_notify_get_kind(const struct zebra_dplane_ctx *ctx)
+{
+	return TC_QDISC_CLSACT;
+}
+
+/* The devices are read once there is something that a segment left on one */
+static void segments_found(void)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	struct zevpn_dp_view view;
+	int64_t now;
+
+	tenants(2);
+	zebra_evpn_mh_dp_view(&view, &now);
+	assert(!view.facts->es_count);
+	dplane_ctx_set_op(ctx, DPLANE_OP_TC_QDISC_NOTIFY);
+	dplane_ctx_set_startup(ctx, true);
+	zebra_tc_qdisc_handle_notify(ctx);
+	dplane_ctx_fini(&ctx);
+	zebra_evpn_mh_dp_view(&view, &now);
+	check("segments: a device with a filter place is known with its bridge",
+	      view.facts->dev_count ? "yes" : "no", "yes");
+}
+
+static int no_results(struct dplane_ctx_list_head *ctxs)
+{
+	return 0;
+}
+
+/* the router advertisement wheel an interface's down stops, never run */
+static unsigned int ra_key(const void *arg)
+{
+	return 0;
+}
+
+static void ra_run(void *arg)
+{
+}
+
+/* zebra's modules with its callbacks, as zebra/main.c has them */
+static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
+
+int main(int argc, char **argv)
+{
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	zrouter.master = event_master_create("test");
+	zserv_client_list_init(&zrouter.client_list);
+	zserv_stale_client_list_init(&zrouter.stale_client_list);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(zrouter.master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(zrouter.master, modules, array_size(modules), false);
+	zebra_if_init();
+	zebra_dplane_init(no_results);
+	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
+	zrouter.nhgs = hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal, "groups");
+	zrouter.nhgs_id = hash_create_size(8, zebra_nhg_id_key, zebra_nhg_hash_id_equal,
+					   "groups by id");
+	zebra_rib_init();
+	zebra_evpn_init();
+	zebra_evpn_mh_dp_init();
+	zebra_vxlan_init();
+	zebra_neigh_init();
+	{
+		struct vrf *vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
+
+		table_manager_enable(zebra_vrf_alloc(vrf));
+		vrf_enable(vrf);
+		zebra_vrf_init();
+	}
+	zebra_vty_init();
+	zebra_vxlan_evpn_declared_set(false, VRF_DEFAULT_NAME);
+	zrouter.mgmt_config_ready = true;
+
+	check_work("the walk over the routes", routes_walked);
+	check_work("a message about a bridge", bridge_updated);
+	check_work("the end of a bridge", bridge_deleted);
+	check_work("the end of a device", device_forgotten);
+	check_work("the segments, of which there are none", segments_asked);
+	check_work("the messages about the devices of one tenant", one_message);
+	in_child("routes: the case ran to its end", routes_found);
+	in_child("ports: the case ran to its end", ports_found);
+	in_child("links: the case ran to its end", links_found);
+	in_child("bonds: the case ran to its end", bonds_found);
+	in_child("segments: the case ran to its end", segments_found);
+
+	printf("end.\n");
+	/* the dataplane's provider and the requests it queued stay: no thread runs it */
+	_exit(failed);
+}

@@ -349,6 +349,8 @@ tests/bgpd/test_bgp_instance_cfg_rules_soft_clear.c
 tests/bgpd/test_bgp_instance_cli_lifecycle.h
 tests/bgpd/test_bgp_instance_cli_process.h
 tests/bgpd/test_bgp_instance_life.c
+tests/bgpd/test_bgp_instances_end.c
+tests/bgpd/test_bgp_instances_end.h
 tests/bgpd/test_bgp_label_owner.c
 tests/bgpd/test_bgp_labelpool_retry.c
 tests/bgpd/test_bgp_labelpool_retry.h
@@ -591,6 +593,7 @@ tests/zebra/test_zebra_client_session.c
 tests/zebra/test_zebra_command_queues.c
 tests/zebra/test_zebra_connected.c
 tests/zebra/test_zebra_connected_rib.c
+tests/zebra/test_zebra_device_walks.c
 tests/zebra/test_zebra_errors.c
 tests/zebra/test_zebra_evpn_adapter.c
 tests/zebra/test_zebra_evpn_bgpd.c

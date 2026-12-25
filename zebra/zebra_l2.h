@@ -37,6 +37,16 @@ struct zebra_l2info_brslave {
 /* the ports of a bridge, by ifindex */
 PREDECL_RBTREE_NONUNIQ(zebra_brports);
 
+/* A port among those that name one bridge, also where zebra has no such bridge (yet) */
+PREDECL_RBTREE_UNIQ(zif_enslaved);
+struct zif_port {
+	struct zif_enslaved_item item;
+	/* 0: in no tree */
+	ifindex_t bridge;
+	ifindex_t ifindex;
+	struct zebra_if *zif;
+};
+
 struct zebra_l2info_bond {
 	struct list *mbr_zifs; /* slaves using this bond as a master */
 };
@@ -66,6 +76,9 @@ struct zebra_l2_bridge_if {
 struct zebra_l2info_bridge {
 	struct zebra_l2_bridge_if bridge;
 };
+
+/* the devices whose link is one device (zebra_if_link_set()) */
+PREDECL_DLIST(zif_link_users);
 
 PREDECL_RBTREE_UNIQ(zif_uppers);
 
@@ -236,6 +249,8 @@ struct zebra_vxlan_vlan_array {
 	((zif)->l2info.br.bridge.vlan_aware == 1)
 
 extern void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if);
+/* The port names the bridge of that index, IFINDEX_INTERNAL: none */
+extern void zebra_l2_port_names_bridge(struct zebra_if *zif, ifindex_t bridge);
 extern void zebra_l2_bridge_ports_release(struct zebra_if *br_zif);
 extern void zebra_l2_bridge_port_walk(const struct interface *br_if,
 				      int (*func)(struct interface *ifp, void *arg), void *arg);

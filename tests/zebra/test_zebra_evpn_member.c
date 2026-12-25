@@ -208,7 +208,7 @@ static struct interface *svi_new(vrf_id_t vrf_id)
 	struct connected *c;
 	struct prefix p;
 
-	zif->link = bridge;
+	zebra_if_link_set(zif, bridge);
 	zif->link_ifindex = bridge->ifindex;
 	zif->l2info.vl.vid = BD_VLAN;
 	zebra_l2_upper_set(zif);
@@ -523,7 +523,7 @@ static struct interface *l3_svi_new(const char *name, vlanid_t vid, vrf_id_t vrf
 	struct interface *svi = dev_new(name, ZEBRA_IF_VLAN, vrf_id);
 	struct zebra_if *zif = svi->info;
 
-	zif->link = bridge;
+	zebra_if_link_set(zif, bridge);
 	zif->link_ifindex = bridge->ifindex;
 	zif->l2info.vl.vid = vid;
 	zebra_l2_upper_set(zif);
@@ -1539,7 +1539,7 @@ static void readdressed_rows(void)
 
 	vrr = dev_new("vrr", ZEBRA_IF_MACVLAN, RED_ID);
 	zif = vrr->info;
-	zif->link = red_l3svi;
+	zebra_if_link_set(zif, red_l3svi);
 	zif->link_ifindex = red_l3svi->ifindex;
 	zebra_l2_upper_set(zif);
 	vrr->hw_addr[0] = 0x02;

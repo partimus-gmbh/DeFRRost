@@ -114,43 +114,45 @@ void zebra_l2_bridge_port_walk(const struct interface *br_if,
 }
 
 /* Private functions */
-static void map_slaves_to_bridge(struct interface *br_if, int link,
-				 bool update_slave, uint8_t chgflags)
+static int zif_port_cmp(const struct zif_port *a, const struct zif_port *b)
 {
-	struct vrf *vrf;
-	struct interface *ifp;
+	return numcmp(a->bridge, b->bridge) ?: numcmp(a->ifindex, b->ifindex)
+	       ?: numcmp((uintptr_t)a->zif, (uintptr_t)b->zif);
+}
 
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		FOR_ALL_INTERFACES (vrf, ifp) {
-			struct zebra_if *zif;
-			struct zebra_l2info_brslave *br_slave;
+DECLARE_RBTREE_UNIQ(zif_enslaved, struct zif_port, item, zif_port_cmp);
+static struct zif_enslaved_head enslaved = INIT_RBTREE_UNIQ(enslaved);
 
-			if (ifp->ifindex == IFINDEX_INTERNAL || !ifp->info)
-				continue;
-			if (!IS_ZEBRA_IF_BRIDGE_SLAVE(ifp))
-				continue;
+/* The one writer of the index of a port's bridge */
+void zebra_l2_port_names_bridge(struct zebra_if *zif, ifindex_t bridge)
+{
+	struct zif_port *port = &zif->port;
 
-			/* NOTE: This assumes 'zebra_l2info_brslave' is the
-			 * first field
-			 * for any L2 interface.
-			 */
-			zif = (struct zebra_if *)ifp->info;
-			br_slave = &zif->brslave_info;
+	zif->brslave_info.bridge_ifindex = bridge;
+	if (port->bridge)
+		zif_enslaved_del(&enslaved, port);
+	port->bridge = bridge;
+	if (bridge == IFINDEX_INTERNAL)
+		return;
+	port->ifindex = zif->ifp->ifindex;
+	port->zif = zif;
+	zif_enslaved_add(&enslaved, port);
+}
 
-			if (link) {
-				if (br_slave->bridge_ifindex == br_if->ifindex) {
-					zebra_l2_port_bridge_set(zif, br_if);
-					if (update_slave) {
-						zebra_l2if_update_bridge_slave(ifp,
-									       br_slave->bridge_ifindex,
-									       chgflags);
-					}
-				}
-			} else {
-				if (br_slave->br_if == br_if)
-					zebra_l2_port_bridge_set(zif, NULL);
-			}
-		}
+/* Link the ports that name the bridge with it, also those that came before it */
+static void map_slaves_to_bridge(struct interface *br_if, bool update_slave, uint8_t chgflags)
+{
+	const struct zif_port from = { .bridge = br_if->ifindex };
+	struct zif_port *at, *next;
+
+	for (at = zif_enslaved_find_gteq(&enslaved, &from); at && at->bridge == br_if->ifindex;
+	     at = next) {
+		next = zif_enslaved_next(&enslaved, at);
+		if (!IS_ZEBRA_IF_BRIDGE_SLAVE(at->zif->ifp))
+			continue;
+		zebra_l2_port_bridge_set(at->zif, br_if);
+		if (update_slave)
+			zebra_l2if_update_bridge_slave(at->zif->ifp, br_if->ifindex, chgflags);
 	}
 }
 
@@ -330,7 +332,7 @@ void zebra_l2_bridge_add_update(struct interface *ifp,
 	zebra_l2_bridge_if_add(ifp);
 
 	/* Link all slaves to this bridge */
-	map_slaves_to_bridge(ifp, 1, false, ZEBRA_BRIDGE_NO_ACTION);
+	map_slaves_to_bridge(ifp, false, ZEBRA_BRIDGE_NO_ACTION);
 	/* its ports' EVPN instances see its VLAN filtering and its link */
 	zevpn_bridge_settle(ifp);
 	if (switched)
@@ -345,7 +347,7 @@ void zebra_l2_bridge_del(struct interface *ifp)
 	zebra_l2_bridge_if_del(ifp);
 
 	/* Unlink all slaves to this bridge */
-	map_slaves_to_bridge(ifp, 0, false, ZEBRA_BRIDGE_NO_ACTION);
+	zebra_l2_bridge_ports_release(ifp->info);
 	zevpn_bridge_settle(ifp);
 }
 
@@ -353,7 +355,7 @@ void zebra_l2if_update_bridge(struct interface *ifp, uint8_t chgflags)
 {
 	if (!chgflags)
 		return;
-	map_slaves_to_bridge(ifp, 1, true, chgflags);
+	map_slaves_to_bridge(ifp, true, chgflags);
 }
 
 /*
@@ -592,7 +594,7 @@ void zebra_l2if_update_bridge_slave(struct interface *ifp, ifindex_t bridge_ifin
 	ctx.chgflags = ZEBRA_VXLIF_MASTER_CHANGE;
 
 
-	zif->brslave_info.bridge_ifindex = bridge_ifindex;
+	zebra_l2_port_names_bridge(zif, bridge_ifindex);
 	/* Set up or remove link with master */
 	if (bridge_ifindex != IFINDEX_INTERNAL) {
 		zebra_l2_map_slave_to_bridge(zif, zebra_ns_get());
