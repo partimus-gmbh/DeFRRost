@@ -863,8 +863,6 @@ void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id)
 
 	/* An SVI in another VRF no longer binds its bridge domain. */
 	zebra_evpn_adv_schedule_if(ifp);
-
-	zebra_if_usable_from_now(ifp);
 }
 
 static void ipv6_ll_address_to_mac(struct in6_addr *address, uint8_t *mac)
@@ -994,14 +992,14 @@ static void if_handle_bond_speed_change(struct interface *ifp)
  * A next hop can go over ifp from now on. Whatever makes that so says it here: its
  * link comes up, it is new and up already, it is up and moves to another VRF, it
  * gets one more subnet. Its groups that went on without it get it back, and the
- * routes that wait for it are asked for. A device that is not operative says it
- * when it comes up.
+ * routes that wait for it are asked for. A device that is not operative or is held
+ * protodown says it when it comes up and when that ends: if_up().
  */
 void zebra_if_usable_from_now(struct interface *ifp)
 {
 	struct zebra_if *zif = ifp->info;
 
-	if (!if_is_operative(ifp))
+	if (!if_is_operative(ifp) || ZEBRA_IF_IS_PROTODOWN(zif))
 		return;
 
 	zebra_interface_nhg_reinstall(ifp);
@@ -2471,6 +2469,10 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 				 ifp->ifindex, ifp->vrf->vrf_id, vrf_id);
 
 			if_handle_vrf_change(ifp, vrf_id);
+			/* one that is down in the message as well says it when it comes up */
+			if (CHECK_FLAG(flags, LINK_IS_UP_FLAGS) ==
+			    CHECK_FLAG(ifp->flags, LINK_IS_UP_FLAGS))
+				zebra_if_usable_from_now(ifp);
 		} else {
 			bool was_bridge_slave, was_bond_slave;
 			uint8_t chgflags = ZEBRA_BRIDGE_NO_ACTION;
