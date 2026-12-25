@@ -512,7 +512,7 @@ static void zevpn_l3_gain(struct zevpn_l3_item *item, const struct zevpn_l3_acti
 	item->elem.selection = act->selection;
 	zl3vni->vrf_id = vrf->vrf_id;
 	zvrf->l3vni = zl3vni->vni;
-	zebra_rib_queue_evpn_look(zl3vni->vrf_id, EVPN_LOOK_TENANT);
+	zebra_rib_queue_evpn_look(zl3vni->vrf_id, EVPN_LOOK_TENANT | EVPN_LOOK_SETTLE);
 }
 
 static void zevpn_l3_loss(struct zevpn_l3_item *item)

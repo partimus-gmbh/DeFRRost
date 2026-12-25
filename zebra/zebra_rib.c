@@ -2551,6 +2551,8 @@ unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 	struct ipaddr vtep_ip;
 	unsigned int paths = 0;
 	uint32_t number, newest = 0;
+	const struct zebra_l3vni *zl3vni = zl3vni_from_vrf(vrf_id);
+	vni_t l3vni = zl3vni ? zl3vni->vni : 0;
 	vrf_id_t tenant;
 
 	if (holder->vrf_id == VRF_UNKNOWN)
@@ -2576,7 +2578,8 @@ unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 								  : RIB_SESSION_KERNEL;
 		for (ALL_NEXTHOPS(re->nhe->nhg, nh)) {
 			if (!nexthop_evpn_named(nh, &tenant, &vtep_ip) || tenant != vrf_id ||
-			    !ipaddr_is_same(&vtep_ip, vtep))
+			    !ipaddr_is_same(&vtep_ip, vtep) ||
+			    !evpn_way_holds(l3vni, nh->named_own.vni))
 				continue;
 			if (!paths++ || number > newest) {
 				newest = number;
@@ -2593,24 +2596,21 @@ unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 
 /*
  * The one rule for a tenant's EVPN next hops: the route to a prefix holds a
- * next hop as long as the RIB has an entry with it. An event names the next
- * hop, the RIB as it is now decides, so the order and the number of the
- * events do not matter, nor what the L3VNI had before them.
+ * next hop as long as the RIB has an entry with it that names the L3VNI the
+ * tenant has now. An event names the next hop, the RIB as it is now decides,
+ * so the order and the number of the events do not matter, nor what the L3VNI
+ * had before them.
  */
-static void rib_evpn_next_hop_settle(const struct wq_evpn_wrapper *w)
+static void rib_evpn_next_hop_settle(vrf_id_t tenant, const struct ipaddr *vtep,
+				     const struct evpn_nh_holder *holder)
 {
-	struct evpn_nh_holder holder = {
-		.p = w->prefix,
-		.vrf_id = w->rib_vrf_id,
-		.table_id = w->rib_table_id,
-	};
 	struct ethaddr rmac;
 	uint32_t session = RIB_SESSION_KERNEL;
 
-	if (rib_evpn_next_hop_paths(w->vrf_id, &w->ip, &holder, &rmac, &session))
-		zebra_vxlan_evpn_vrf_route_add(w->vrf_id, &rmac, &w->ip, &holder, session);
+	if (rib_evpn_next_hop_paths(tenant, vtep, holder, &rmac, &session))
+		zebra_vxlan_evpn_vrf_route_add(tenant, &rmac, vtep, holder, session);
 	else
-		zebra_vxlan_evpn_vrf_route_del(w->vrf_id, &w->ip, &holder);
+		zebra_vxlan_evpn_vrf_route_del(tenant, vtep, holder);
 }
 
 /* w is a word of bgpd: of an instance by its VNI and incarnation, or of a segment. */
@@ -2769,7 +2769,11 @@ static void process_subq_evpn(struct listnode *lnode)
 			zlog_debug("%s: remote EVPN %s of VNI %u of an earlier instance, announcement or EVPN VRF dropped",
 				   __func__, w->add_p ? "add" : "delete", w->vni);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_NEXT_HOP) {
-		rib_evpn_next_hop_settle(w);
+		const struct evpn_nh_holder holder = { .p = w->prefix,
+						       .vrf_id = w->rib_vrf_id,
+						       .table_id = w->rib_table_id };
+
+		rib_evpn_next_hop_settle(w->vrf_id, &w->ip, &holder);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_LOOK) {
 		process_evpn_look(lnode);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_LEAF) {
@@ -4734,6 +4738,36 @@ DECLARE_RBTREE_UNIQ(rib_routed_tables, struct rib_table_info, routed_item, rib_r
 static struct rib_routed_tables_head routed_tables = INIT_RBTREE_UNIQ(routed_tables);
 
 /*
+ * What the entry holds in the L3 instance of a tenant that got it now: the
+ * holds of before went with the tenant, and a route that came in front of the
+ * instance found none. It does not matter if the route can be used.
+ */
+static void evpn_look_settle(const struct evpn_looks_head *looks, const struct route_node *rn,
+			     const struct route_entry *re)
+{
+	const struct prefix *p, *src_p;
+	const struct evpn_look *look;
+	const struct nexthop *nh;
+	struct ipaddr vtep_ip;
+	vrf_id_t tenant;
+
+	if (!re->nhe || CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+		return;
+	srcdest_rnode_prefixes(rn, &p, &src_p);
+	for (nh = re->nhe->nhg.nexthop; nh; nh = nh->next) {
+		const struct evpn_nh_holder holder = { .p = *p,
+						       .vrf_id = re->vrf_id,
+						       .table_id = re->table };
+
+		if (!nexthop_evpn_named(nh, &tenant, &vtep_ip))
+			continue;
+		look = evpn_look_of(looks, tenant);
+		if (look && CHECK_FLAG(look->work, EVPN_LOOK_SETTLE))
+			rib_evpn_next_hop_settle(tenant, &vtep_ip, &holder);
+	}
+}
+
+/*
  * The routes that looks are about are decided again. A prefix that waits
  * already is queued all the same: its processing resolves only an entry that is
  * marked.
@@ -4744,16 +4778,20 @@ static void evpn_looks_run(const struct evpn_looks_head *looks)
 	struct rib_table_info *info;
 	struct route_entry *re;
 	struct route_node *rn;
-	bool all = false, changed;
+	bool all = false, settle = false, changed;
 
-	frr_each (evpn_looks_const, looks, look)
+	frr_each (evpn_looks_const, looks, look) {
 		all = all || CHECK_FLAG(look->work, EVPN_LOOK_ALL);
+		settle = settle || CHECK_FLAG(look->work, EVPN_LOOK_SETTLE);
+	}
 
 	frr_each_safe (rib_routed_tables, &routed_tables, info) {
 		table = info->zvrf ? evpn_look_of(looks, zvrf_id(info->zvrf)) : NULL;
 		for (rn = route_top(info->table); rn; rn = srcdest_route_next(rn)) {
 			changed = false;
 			RNODE_FOREACH_RE (rn, re) {
+				if (settle)
+					evpn_look_settle(looks, rn, re);
 				if (!evpn_look_means(looks, table, all, re))
 					continue;
 				SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
