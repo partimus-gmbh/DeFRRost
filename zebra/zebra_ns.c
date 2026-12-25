@@ -98,6 +98,21 @@ void zebra_ns_unlink_ifp(struct interface *ifp)
 }
 
 /*
+ * The index of an ifp has changed: a linked one is found by the new one from
+ * now on, no longer by the one before.
+ */
+void zebra_ns_relink_ifp(struct zebra_ns *zns, struct interface *ifp)
+{
+	struct zebra_if *zif = ifp->info;
+
+	if (!zif->ns_tree_link || zif->ns_tree_link->ifindex == ifp->ifindex)
+		return;
+
+	zebra_ns_unlink_ifp(ifp);
+	zebra_ns_link_ifp(zns, ifp);
+}
+
+/*
  * ifp lookup apis
  */
 struct interface *zebra_ns_lookup_ifp(struct zebra_ns *zns, uint32_t ifindex)

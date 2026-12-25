@@ -778,6 +778,171 @@ static void bridge_vlan_table_end(void)
 	      allocated("Hash") == hashes && allocated("Hash Index") == index);
 }
 
+/* A link message of the kernel: the device index is called name, in the VRF, up or down */
+static void link_says(enum dplane_op_e op, const char *name, ifindex_t index,
+		      enum zebra_iftype type, vrf_id_t vrf_id, bool up)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, op);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, name);
+	dplane_ctx_set_ifindex(ctx, index);
+	dplane_ctx_set_ifp_vrf_id(ctx, vrf_id);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_zif_type(ctx, type);
+	dplane_ctx_set_ifp_flags(ctx, up ? IFF_UP : 0);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/* The device goes: the kernel takes it down first */
+static void link_ends(const char *name, ifindex_t index, enum zebra_iftype type, vrf_id_t vrf_id)
+{
+	link_says(DPLANE_OP_INTF_INSTALL, name, index, type, vrf_id, false);
+	link_says(DPLANE_OP_INTF_DELETE, name, index, type, vrf_id, false);
+}
+
+/* The namespace and the VRFs find the interface called name by its index */
+static bool is_at(ifindex_t index, const char *name, vrf_id_t vrf_id)
+{
+	struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), index);
+
+	return ifp && !strcmp(ifp->name, name) && ifp->ifindex == index &&
+	       ifp->vrf->vrf_id == vrf_id && if_lookup_by_index(index, vrf_id) == ifp &&
+	       if_lookup_by_name_per_ns(zebra_ns_get(), name) == ifp;
+}
+
+/* The interface called name is there and zebra has no index for it */
+static bool has_no_index(const char *name, vrf_id_t vrf_id)
+{
+	struct interface *ifp = if_lookup_by_name(name, vrf_id);
+
+	return ifp && ifp->ifindex == IFINDEX_INTERNAL;
+}
+
+static int interface_counted(struct interface *ifp, void *arg)
+{
+	(*(unsigned int *)arg)++;
+	return ZNS_WALK_CONTINUE;
+}
+
+static unsigned int interfaces(void)
+{
+	unsigned int n = 0;
+
+	zebra_ns_ifp_walk(zebra_ns_get(), interface_counted, &n);
+	return n;
+}
+
+#define INDEX_RED 5599
+
+/*
+ * One index is one interface in the namespace: it moves there with the index
+ * of its interface, and an index that is held is not given to a second one.
+ */
+static void index_check(const char *kind, const char *what, bool ok)
+{
+	char name[128];
+
+	snprintfrr(name, sizeof(name), "index: %s, %s", kind, what);
+	check(name, ok);
+}
+
+static void one_index_one_interface(const char *kind, enum zebra_iftype type)
+{
+	const enum dplane_op_e add = DPLANE_OP_INTF_INSTALL;
+	unsigned int before = interfaces();
+
+	link_says(add, "ix", 5501, type, VRF_DEFAULT, false);
+	link_says(add, "ix", 5502, type, VRF_DEFAULT, false);
+	index_check(kind, "a new one for a name is found, the one before is not",
+		    is_at(5502, "ix", VRF_DEFAULT) &&
+			    !if_lookup_by_index_per_ns(zebra_ns_get(), 5501));
+	link_ends("ix", 5502, type, VRF_DEFAULT);
+	index_check(kind, "the delete leaves nothing behind", interfaces() == before);
+
+	for (int up = 0; up < 2; up++) {
+		link_says(add, "ix", 5511, type, VRF_DEFAULT, true);
+		link_says(add, "ixold", 5511, type, VRF_DEFAULT, true);
+		index_check(kind,
+			    up ? "renamed while up it keeps it, again"
+			       : "renamed while up it keeps it under the old name",
+			    is_at(5511, "ix", VRF_DEFAULT));
+		link_says(add, "ix", 5512, type, VRF_DEFAULT, up);
+		link_says(add, "ixold", 5511, type, VRF_DEFAULT, true);
+		index_check(kind,
+			    up ? "a new one of the old name that is up, and the renamed one"
+			       : "a new one of the old name that is down, and the renamed one",
+			    is_at(5512, "ix", VRF_DEFAULT) && is_at(5511, "ixold", VRF_DEFAULT));
+		link_ends("ixold", 5511, type, VRF_DEFAULT);
+		index_check(kind,
+			    up ? "the renamed one goes alone"
+			       : "the renamed one goes alone, the new one is down",
+			    is_at(5512, "ix", VRF_DEFAULT) && interfaces() == before + 1);
+		link_ends("ix", 5512, type, VRF_DEFAULT);
+		index_check(kind,
+			    up ? "the new one goes after it"
+			       : "the new one that is down goes after it",
+			    interfaces() == before);
+	}
+
+	link_says(add, "ix", 5521, type, VRF_DEFAULT, true);
+	link_says(add, "ixold", 5521, type, VRF_DEFAULT, true);
+	link_says(add, "ixold", 5521, type, INDEX_RED, true);
+	index_check(kind, "renamed while up, then in a VRF: the old name keeps it",
+		    is_at(5521, "ix", VRF_DEFAULT) && has_no_index("ixold", INDEX_RED));
+	link_says(add, "ix", 5522, type, VRF_DEFAULT, true);
+	link_says(add, "ixold", 5521, type, INDEX_RED, true);
+	index_check(kind, "a new one of the old name leaves it to the one in the VRF",
+		    is_at(5522, "ix", VRF_DEFAULT) && is_at(5521, "ixold", INDEX_RED));
+	link_ends("ixold", 5521, type, INDEX_RED);
+	link_ends("ix", 5522, type, VRF_DEFAULT);
+	index_check(kind, "both go, the one in the VRF first", interfaces() == before);
+}
+
+/*
+ * A device deleted and made again between the opening of zebra's socket and
+ * its read of the interfaces: the read has the new one, the messages of the
+ * old one come after it and take the name down, those of the new one follow.
+ */
+static void old_delete_after_the_read(void)
+{
+	const enum dplane_op_e add = DPLANE_OP_INTF_INSTALL, del = DPLANE_OP_INTF_DELETE;
+	unsigned int before = interfaces();
+
+	link_says(add, "ix", 5532, ZEBRA_IF_BOND, VRF_DEFAULT, true);
+	link_says(add, "ix", 5531, ZEBRA_IF_BOND, VRF_DEFAULT, false);
+	link_says(del, "ix", 5531, ZEBRA_IF_BOND, VRF_DEFAULT, false);
+	link_says(add, "ix", 5532, ZEBRA_IF_BOND, VRF_DEFAULT, false);
+	link_says(add, "ix", 5532, ZEBRA_IF_BOND, VRF_DEFAULT, true);
+	check("index: read, then the down and the delete of an older device of the name",
+	      is_at(5532, "ix", VRF_DEFAULT) && interfaces() == before + 1);
+	link_ends("ix", 5532, ZEBRA_IF_BOND, VRF_DEFAULT);
+
+	link_says(add, "ix", 5534, ZEBRA_IF_BOND, VRF_DEFAULT, false);
+	link_says(del, "ix", 5533, ZEBRA_IF_BOND, VRF_DEFAULT, false);
+	link_says(add, "ix", 5534, ZEBRA_IF_BOND, VRF_DEFAULT, false);
+	check("index: read, then the delete alone",
+	      is_at(5534, "ix", VRF_DEFAULT) && interfaces() == before + 1);
+	link_ends("ix", 5534, ZEBRA_IF_BOND, VRF_DEFAULT);
+	check("index: nothing is left of either", interfaces() == before);
+}
+
+static void index_cases(void)
+{
+	static struct zebra_vrf zvrf_red;
+
+	zvrf_red.vrf = vrf_get(INDEX_RED, "index-red");
+	zvrf_red.vrf->info = &zvrf_red;
+	zebra_vxlan_init_tables(&zvrf_red);
+	old_delete_after_the_read();
+	one_index_one_interface("bond", ZEBRA_IF_BOND);
+	one_index_one_interface("VLAN device", ZEBRA_IF_VLAN);
+	one_index_one_interface("bridge", ZEBRA_IF_BRIDGE);
+	one_index_one_interface("another device", ZEBRA_IF_OTHER);
+}
+
 /* A kind's facts as zebra's parser gives them, no byte of an address zero */
 static void link_facts(const char *name, ifindex_t index, enum zebra_iftype type)
 {
@@ -3218,6 +3383,7 @@ int main(int argc, char **argv)
 	device_end_kernel();
 	device_end_by_type();
 	bridge_vlan_table_end();
+	index_cases();
 	kind_owner_ends();
 	kind_bridge_ports();
 	kind_bridge_after_gre();

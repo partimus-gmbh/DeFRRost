@@ -1833,9 +1833,17 @@ static void set_ifindex(struct interface *ifp, ifindex_t ifi_index,
 					zebra_evpn_if_renamed(oifp->info);
 			}
 			if_delete_update(&oifp);
+			/*
+			 * one that is up is still there and keeps the index,
+			 * whatever VRF the other name is in: the namespace has
+			 * one interface for it
+			 */
+			if (if_lookup_by_index_per_ns(zns, ifi_index))
+				return;
 		}
 	}
-	if_set_index(ifp, ifi_index);
+	if (if_set_index(ifp, ifi_index) == 0)
+		zebra_ns_relink_ifp(zns, ifp);
 }
 
 static inline void zebra_if_set_ziftype(struct interface *ifp,
