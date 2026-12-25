@@ -107,6 +107,32 @@ extern size_t bmp_fanq_count(const struct bmp_fanq *q);
 extern size_t bmp_fanq_bytes(const struct bmp_fanq *q);
 extern size_t bmp_fanq_cursor_count(const struct bmp_fanq *q);
 
+/*
+ * A session reads a queued entry while its table sync may still be under
+ * way. The entry names a route, and the session sends the route's state
+ * when it reads it: the route is there (an update) or it is not (a
+ * withdrawal).
+ *
+ * What the collector holds is everything the session sent before: every
+ * earlier walk, a walk that started over (another instance asked for, a
+ * monitoring added) and every message sent live. The walk's position says
+ * only what the current walk will still send. The walk sends only routes
+ * that are there when it reaches them, so it never withdraws anything.
+ *
+ * So a session leaves an entry to the sync only for a route that is there
+ * where the walk still reaches it: the walk sends that state or a later
+ * one, or the route goes first and its withdrawal is queued anew. A
+ * withdrawal always goes out, whatever the position: only the queue can
+ * take a route the collector holds away. A withdrawal of a route the
+ * collector never got costs one message.
+ */
+enum bmp_fanq_route_state {
+	BMP_FANQ_ROUTE_THERE,
+	BMP_FANQ_ROUTE_GONE,
+};
+
+extern bool bmp_fanq_left_to_sync(enum bmp_fanq_route_state state, bool walk_reaches);
+
 #ifdef __cplusplus
 }
 #endif

@@ -136,10 +136,10 @@ struct bmp {
 	struct timeval t_up;
 
 	/* synchronization / startup works by repeatedly finding the next
-	 * table entry, the sync* fields note down what we sent last
+	 * table entry, the sync* fields note down what we sent last: the key of
+	 * its destination (unset before the first) and its peer
 	 */
-	struct prefix syncpos;
-	struct bgp_dest *syncrdpos;
+	struct bgp_rib_key synckey;
 	uint64_t syncpeerid;
 	afi_t syncafi;
 	safi_t syncsafi;

@@ -458,6 +458,7 @@ extern void bgp_attr_srv6_service_free(struct bgp_attr_srv6_service *service);
 extern void bgp_attr_unintern_sub(struct attr *attr);
 extern void bgp_attr_unintern(struct attr **pattr);
 extern void bgp_attr_flush(struct attr *attr);
+extern void bgp_attr_intern_reuse_clear(struct attr *parsed_attr, const struct attr *interned);
 extern void bgp_attr_unintern_clear_reuse(struct attr *parsed_attr, struct attr **p);
 extern struct attr *bgp_attr_default_set(struct attr *attr, struct bgp *bgp,
 					 uint8_t origin);

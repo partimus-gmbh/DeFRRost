@@ -247,29 +247,14 @@ static void bgp_addpath_flush_type_rn(struct bgp *bgp, afi_t afi, safi_t safi,
 static void bgp_addpath_flush_type(struct bgp *bgp, afi_t afi, safi_t safi,
 				   enum bgp_addpath_strat addpath_type)
 {
-	struct bgp_dest *dest, *ndest;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
 
 	/* the IDs of the paths of the RIB (bgp_rib_safi()) */
 	safi = bgp_rib_safi(safi);
 
-	for (dest = bgp_table_top(bgp->rib[afi][safi]); dest;
-	     dest = bgp_route_next(dest)) {
-		if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN) {
-			struct bgp_table *table;
-
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (!table)
-				continue;
-
-			for (ndest = bgp_table_top(table); ndest;
-			     ndest = bgp_route_next(ndest))
-				bgp_addpath_flush_type_rn(bgp, afi, safi,
-							  addpath_type, ndest);
-		} else {
-			bgp_addpath_flush_type_rn(bgp, afi, safi, addpath_type,
-						  dest);
-		}
-	}
+	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it))
+		bgp_addpath_flush_type_rn(bgp, afi, safi, addpath_type, dest);
 
 	idalloc_destroy(bgp->tx_addpath.id_allocators[afi][safi][addpath_type]);
 	bgp->tx_addpath.id_allocators[afi][safi][addpath_type] = NULL;
@@ -298,7 +283,9 @@ static void bgp_addpath_populate_path(struct id_alloc *allocator,
 static void bgp_addpath_populate_type(struct bgp *bgp, afi_t afi, safi_t safi,
 				    enum bgp_addpath_strat addpath_type)
 {
-	struct bgp_dest *dest, *ndest;
+	struct bgp_path_info *bi;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
 	char buf[200];
 	struct id_alloc *allocator;
 
@@ -320,30 +307,9 @@ static void bgp_addpath_populate_type(struct bgp *bgp, afi_t afi, safi_t safi,
 
 	allocator = bgp->tx_addpath.id_allocators[afi][safi][addpath_type];
 
-	for (dest = bgp_table_top(bgp->rib[afi][safi]); dest;
-	     dest = bgp_route_next(dest)) {
-		struct bgp_path_info *bi;
-
-		if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN) {
-			struct bgp_table *table;
-
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (!table)
-				continue;
-
-			for (ndest = bgp_table_top(table); ndest;
-			     ndest = bgp_route_next(ndest))
-				for (bi = bgp_dest_get_bgp_path_info(ndest); bi;
-				     bi = bi->next)
-					bgp_addpath_populate_path(allocator, bi,
-								  addpath_type);
-		} else {
-			for (bi = bgp_dest_get_bgp_path_info(dest); bi;
-			     bi = bi->next)
-				bgp_addpath_populate_path(allocator, bi,
-							  addpath_type);
-		}
-	}
+	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it))
+		for (bi = bgp_dest_get_bgp_path_info(dest); bi; bi = bi->next)
+			bgp_addpath_populate_path(allocator, bi, addpath_type);
 }
 
 /*

@@ -894,9 +894,7 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 							   addpath_tx_id);
 		else {
 			/* Encode the prefix in MP_REACH_NLRI attribute */
-			if (dest->pdest)
-				prd = (struct prefix_rd *)bgp_dest_get_prefix(
-					dest->pdest);
+			prd = (struct prefix_rd *)bgp_dest_rd(dest);
 
 			/*
 			 * labeled unicast and an MPLS VPN
@@ -1173,9 +1171,7 @@ struct bpacket *subgroup_withdraw_packet(struct update_subgroup *subgrp)
 			bgp_attr_stream_put_prefix_addpath(s, dest_p, addpath_capable,
 							   addpath_tx_id);
 		else {
-			if (dest->pdest)
-				prd = (struct prefix_rd *)bgp_dest_get_prefix(
-					dest->pdest);
+			prd = bgp_dest_rd(dest);
 
 			if (safi == SAFI_BGP_LS) {
 				ls_nlri = dest->ls_nlri;

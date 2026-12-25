@@ -78,35 +78,6 @@ enum bgp_cfg_result bgp_af_network_set_rule(uint32_t label_index, uint32_t old_l
 	return BGP_CFG_OK;
 }
 
-/*
- * The table of the networks of one RD of vpn and evpn. The RD's node in
- * static_routes holds one lock for it while the RD has a network, as
- * bgp_afi_node_get() does in the RIB: got for a network that is set, made
- * when the RD has none; every other lock taken here is given back.
- */
-static struct bgp_table *network_rd_table_get(struct bgp *bgp, afi_t afi, safi_t safi,
-					      const struct prefix_rd *prd)
-{
-	struct bgp_dest *pdest;
-
-	pdest = bgp_node_get(bgp->static_routes[afi][safi], (const struct prefix *)prd);
-	if (!bgp_dest_has_bgp_path_info_data(pdest))
-		bgp_dest_set_bgp_table_info(pdest, bgp_table_init(bgp, afi, safi));
-	else
-		bgp_dest_unlock_node(pdest);
-	return bgp_dest_get_bgp_table_info(pdest);
-}
-
-/* The RD's table goes with its last network, and the RD's node with it. */
-static void network_rd_table_release(struct bgp_dest *pdest)
-{
-	struct bgp_table *table = bgp_dest_get_bgp_table_info(pdest);
-
-	if (bgp_table_count(table))
-		return;
-	bgp_dest_table_detach(pdest);
-}
-
 /* The EVPN attributes of a network that holds none: each one given (NULL: none). */
 static void network_evpn_set(struct bgp_static *bgp_static, const esi_t *esi,
 			     const struct ethaddr *routermac, const struct prefix *gw_ip)
@@ -134,16 +105,15 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 	enum bgp_cfg_result ret;
 	struct bgp_static *bgp_static;
 	struct bgp_dest *dest;
-	struct bgp_table *table;
 	uint8_t need_update = 0;
 	bool backdoor_changed = false;
 
-	if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN)
-		table = network_rd_table_get(bgp, afi, safi, prd);
-	else
-		table = bgp->static_routes[afi][safi];
-
-	dest = bgp_node_get(table, p);
+	/*
+	 * Under its RD in a two-level family: the networks are kept as the RIB
+	 * keeps the routes, and the RD's table goes the same way once it has
+	 * no network (the release of emptied RD tables).
+	 */
+	dest = bgp_afi_node_get(bgp->static_routes[afi][safi], afi, safi, p, prd);
 
 	bgp_static = bgp_dest_get_bgp_static_info(dest);
 	if (bgp_static) {
@@ -223,7 +193,7 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 
 	bgp_static->valid = 1;
 	if (need_update)
-		bgp_static_withdraw(bgp, p, afi, safi, NULL);
+		bgp_static_withdraw(bgp, p, afi, safi, prd);
 
 	if (!bgp_static->backdoor)
 		bgp_static_update(bgp, p, bgp_static, afi, safi);
@@ -248,29 +218,10 @@ enum bgp_cfg_result bgp_af_network_unset(struct bgp *bgp, afi_t afi, safi_t safi
 {
 	enum bgp_cfg_result ret;
 	struct bgp_static *bgp_static;
-	struct bgp_dest *pdest = NULL;
-	struct bgp_dest *dest = NULL;
-	struct bgp_table *table = NULL;
+	struct bgp_dest *dest;
 	bool backdoor;
 
-	/*
-	 * An RD without a network has no node: a network under an RD that
-	 * has none is refused as any network that is not there.
-	 */
-	if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN) {
-		pdest = bgp_node_lookup(bgp->static_routes[afi][safi], (const struct prefix *)prd);
-		if (pdest) {
-			table = bgp_dest_get_bgp_table_info(pdest);
-			/* the lookup's lock; the RD's own stays while it has a network */
-			bgp_dest_unlock_node(pdest);
-		}
-	} else {
-		table = bgp->static_routes[afi][safi];
-	}
-
-	/* Set BGP static route configuration. */
-	if (table)
-		dest = bgp_node_lookup(table, p);
+	dest = bgp_safi_node_lookup(bgp->static_routes[afi][safi], safi, p, prd);
 
 	ret = bgp_af_network_unset_rule(dest != NULL, out);
 	if (ret != BGP_CFG_OK)
@@ -286,13 +237,9 @@ enum bgp_cfg_result bgp_af_network_unset(struct bgp *bgp, afi_t afi, safi_t safi
 			return ret;
 		}
 
-		/* Update BGP RIB. */
-		if (!bgp_static->backdoor) {
-			if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN)
-				bgp_static_withdraw(bgp, p, afi, safi, prd);
-			else
-				bgp_static_withdraw(bgp, p, afi, safi, NULL);
-		}
+		/* Update BGP RIB, under the RD the lookup took in a table per RD. */
+		if (!bgp_static->backdoor)
+			bgp_static_withdraw(bgp, p, afi, safi, prd);
 
 		/* Clear configuration. */
 		bgp_static_free(bgp_static);
@@ -302,8 +249,6 @@ enum bgp_cfg_result bgp_af_network_unset(struct bgp *bgp, afi_t afi, safi_t safi
 	dest = bgp_dest_unlock_node(dest);
 	assert(dest);
 	bgp_dest_unlock_node(dest);
-	if (pdest)
-		network_rd_table_release(pdest);
 
 	/* the routes of p from peers lose the local distance of the backdoor */
 	if (backdoor)

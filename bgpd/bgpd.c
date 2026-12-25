@@ -1712,7 +1712,7 @@ static void peer_free(struct peer *peer)
 	/* Safety-net: clean up any surviving damp config pointers */
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (peer->damp[afi][safi]) {
-			bgp_damp_info_clean(peer->bgp, peer->damp[afi][safi], afi, safi);
+			bgp_damp_end(peer->bgp, peer->damp[afi][safi], afi, safi);
 			XFREE(MTYPE_BGP_DAMP_CONFIG, peer->damp[afi][safi]);
 		}
 	}
@@ -2555,34 +2555,14 @@ void bgp_peer_conf_if_to_su_update(struct peer_connection *connection)
 
 void bgp_recalculate_afi_safi_bestpaths(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	struct bgp_dest *dest, *ndest;
 	struct bgp_path_info *pi, *next;
-	struct bgp_table *table;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
 
-	for (dest = bgp_table_top(bgp->rib[afi][safi]); dest;
-	     dest = bgp_route_next(dest)) {
-		table = bgp_dest_get_bgp_table_info(dest);
-
-		if (!table)
-			continue;
-
-		/* Special handling for 2-level routing
-		 * tables. */
-		if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP
-		    || safi == SAFI_EVPN) {
-			for (ndest = bgp_table_top(table); ndest;
-			     ndest = bgp_route_next(ndest)) {
-				for (pi = bgp_dest_get_bgp_path_info(ndest);
-				     (pi != NULL) && (next = pi->next, 1);
-				     pi = next)
-					bgp_process(bgp, ndest, pi, afi, safi);
-			}
-		} else {
-			for (pi = bgp_dest_get_bgp_path_info(dest);
-			     (pi != NULL) && (next = pi->next, 1); pi = next)
-				bgp_process(bgp, dest, pi, afi, safi);
-		}
-	}
+	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it))
+		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
+		     pi = next)
+			bgp_process(bgp, dest, pi, afi, safi);
 }
 
 /* Force a bestpath recalculation for all prefixes.  This is used
@@ -4523,9 +4503,15 @@ static struct bgp *bgp_create(as_t *as, const char *name, enum bgp_instance_type
 	bgp->memberships = list_new();
 
 	FOREACH_AFI_SAFI (afi, safi) {
-		bgp->static_routes[afi][safi] = bgp_table_init(bgp, afi, safi);
+		/* the one place that reads the role of a table from its SAFI */
+		if (bgp_safi_two_level(safi)) {
+			bgp->static_routes[afi][safi] = bgp_rd_root_init(bgp, afi, safi);
+			bgp->rib[afi][safi] = bgp_rd_root_init(bgp, afi, safi);
+		} else {
+			bgp->static_routes[afi][safi] = bgp_table_init(bgp, afi, safi);
+			bgp->rib[afi][safi] = bgp_table_init(bgp, afi, safi);
+		}
 		bgp->aggregate[afi][safi] = bgp_table_init(bgp, afi, safi);
-		bgp->rib[afi][safi] = bgp_table_init(bgp, afi, safi);
 		bgp->distance_table[afi][safi] = bgp_table_init(bgp, afi, safi);
 
 		/* Enable maximum-paths */
@@ -5429,6 +5415,11 @@ int bgp_delete(struct bgp *bgp)
 			bgp_set_evpn(bgp_get_default());
 	}
 
+	/*
+	 * The work still queued goes with the queue, each item giving back
+	 * what it holds: from here on nothing is queued on the instance.
+	 */
+	bgp_process_queue_cancel(bgp);
 	if (bgp->process_queue)
 		work_queue_free_and_null(&bgp->process_queue);
 	bgp_unlock(bgp); /* initial reference */
@@ -5440,9 +5431,10 @@ void bgp_free(struct bgp *bgp)
 {
 	afi_t afi;
 	safi_t safi;
-	struct bgp_dest *dest;
 	struct bgp_rmap *rmap;
 
+	/* a hold on a table of its RDs would give back to a freed instance */
+	assert(!bgp->rd_table_holds);
 	hook_call(bgp_inst_free, bgp);
 
 	QOBJ_UNREG(bgp);
@@ -5459,16 +5451,8 @@ void bgp_free(struct bgp *bgp)
 
 	FOREACH_AFI_SAFI (afi, safi) {
 		/* Special handling for 2-level routing tables. */
-		if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP
-		    || safi == SAFI_EVPN) {
-			for (dest = bgp_table_top(bgp->rib[afi][safi]); dest;
-			     dest = bgp_route_next(dest)) {
-				if (!bgp_dest_get_bgp_table_info(dest))
-					continue;
-				dest = bgp_dest_table_detach(dest);
-				assert(dest);
-			}
-		}
+		if (bgp_table_rd_root(bgp->rib[afi][safi]))
+			bgp_rd_tables_teardown(bgp->rib[afi][safi], NULL, NULL);
 		if (bgp->static_routes[afi][safi])
 			bgp_table_finish(&bgp->static_routes[afi][safi]);
 		if (bgp->aggregate[afi][safi])
@@ -5810,18 +5794,16 @@ bool peer_afc_advertised(struct peer *peer)
 
 static void peer_vpn_change_bestpath(struct peer *peer, afi_t afi)
 {
-	struct bgp_dest *dest, *dest_vpn;
+	struct bgp_rd_iter rd_it;
+	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
 	const struct prefix *bgp_nht_param_prefix;
 	const struct prefix *p;
 	struct bgp_table *table;
 	bool match_peer;
 
-	for (dest_vpn = bgp_table_top(peer->bgp->rib[afi][SAFI_MPLS_VPN]); dest_vpn;
-	     dest_vpn = bgp_route_next(dest_vpn)) {
-		table = bgp_dest_get_bgp_table_info(dest_vpn);
-		if (!table)
-			continue;
+	for (table = bgp_rd_first(&rd_it, peer->bgp->rib[afi][SAFI_MPLS_VPN]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 			p = bgp_dest_get_prefix(dest);
 			if (CHECK_FLAG(peer->af_flags[afi][SAFI_MPLS_VPN],
@@ -10291,9 +10273,8 @@ static void bgp_clearing_batch_free(struct bgp *bgp,
 
 	bgp_clearing_hash_fini(&cinfo->peers);
 
-	/* the copies of the resume prefixes (set_clearing_resume_info()) */
-	prefix_flowspec_ptr_free(&cinfo->last_pfx);
-	prefix_flowspec_ptr_free(&cinfo->inner_pfx);
+	/* the copy of the key the walk goes on from */
+	bgp_rib_key_free(&cinfo->last_key);
 
 	XFREE(MTYPE_CLEARING_BATCH, *pinfo);
 }

@@ -18,6 +18,7 @@ Test if BGP Long-lived Graceful Restart capability works:
 import os
 import sys
 import json
+import time
 import pytest
 import functools
 
@@ -170,6 +171,14 @@ def test_bgp_llgr():
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Cannot see 172.16.1.1/32 in r3"
 
+    def _last_update(router, prefix):
+        output = json.loads(router.vtysh_cmd("show ip bgp {} json".format(prefix)))
+        return output["paths"][0]["lastUpdate"]["epoch"]
+
+    step("Note when R2 took 172.16.1.2/32 from R4 (dynamic peer)")
+    received = _last_update(r2, "172.16.1.2/32")
+    killed = int(time.time())
+
     step("Kill bgpd in R4 (dynamic peer)")
     kill_router_daemons(tgen, "r4", ["bgpd"])
 
@@ -177,6 +186,24 @@ def test_bgp_llgr():
     test_func = functools.partial(_bgp_stale_route, r2, "172.16.1.2/32")
     _, result = topotest.run_and_expect(test_func, None, count=120, wait=0.5)
     assert result is None, "Cannot see 172.16.1.2/32 in r2"
+
+    step("Check that the stale period is a change of 172.16.1.2/32 in R2")
+    stale_since = _last_update(r2, "172.16.1.2/32")
+    # the epoch of a last update is derived from two clocks: it can read one second early
+    assert stale_since >= killed - 1 and stale_since > received, (
+        "172.16.1.2/32 in r2 was last updated at {}, before its stale period "
+        "began at {} (received at {})".format(stale_since, killed, received)
+    )
+
+    def _bgp_llgr_stale_received(router, prefix):
+        output = json.loads(router.vtysh_cmd("show ip bgp {} json".format(prefix)))
+        expected = {"paths": [{"community": {"string": "llgr-stale"}}]}
+        return topotest.json_cmp(output, expected)
+
+    step("Check that R3 receives 172.16.1.2/32 again with LLGR_STALE")
+    test_func = functools.partial(_bgp_llgr_stale_received, r3, "172.16.1.2/32")
+    _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
+    assert result is None, "r3 has not received 172.16.1.2/32 with LLGR_STALE"
 
 
 if __name__ == "__main__":

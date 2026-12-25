@@ -1849,7 +1849,7 @@ struct attr *bgp_attr_aggregate_intern(
 
 		memset(&rmap_path, 0, sizeof(rmap_path));
 		rmap_path.peer = bgp->peer_self;
-		rmap_path.attr = &attr_tmp;
+		bgp_path_info_attr_init(&rmap_path, &attr_tmp);
 
 		SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_AGGREGATE);
 
@@ -1969,14 +1969,20 @@ void bgp_attr_unintern_sub(struct attr *attr)
 	attr->extra = NULL;
 }
 
-/* Clear cached intern_attr if it points to the attr that is being uninterned */
-void bgp_attr_unintern_clear_reuse(struct attr *parsed_attr, struct attr **p)
+/* Clear the cached intern_attr of parsed_attr if it is interned, which a holder gives back */
+void bgp_attr_intern_reuse_clear(struct attr *parsed_attr, const struct attr *interned)
 {
 	if (parsed_attr && parsed_attr->attr_intern_reuse.valid &&
-	    parsed_attr->attr_intern_reuse.interned == *p) {
+	    parsed_attr->attr_intern_reuse.interned == interned) {
 		parsed_attr->attr_intern_reuse.valid = false;
 		parsed_attr->attr_intern_reuse.interned = NULL;
 	}
+}
+
+/* Clear cached intern_attr if it points to the attr that is being uninterned */
+void bgp_attr_unintern_clear_reuse(struct attr *parsed_attr, struct attr **p)
+{
+	bgp_attr_intern_reuse_clear(parsed_attr, *p);
 	bgp_attr_unintern(p);
 }
 

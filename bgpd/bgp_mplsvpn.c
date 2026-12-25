@@ -1496,33 +1496,16 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 			if (!ecommunity_cmp(bgp_attr_get_ecommunity(bpi->attr),
 					    bgp_attr_get_ecommunity(static_attr))) {
 				vpn_leak_to_vrf_withdraw(bpi);
-				bgp_aggregate_decrement(to_bgp, p, bpi, afi,
-							safi);
 				bgp_path_info_mark_for_delete(bn, bpi);
 			}
 		}
 
-		/* attr is changed */
-		bgp_path_info_set_flag(bn, bpi, BGP_PATH_ATTR_CHANGED);
-
 		/* Rewrite BGP route information. */
 		if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
 			bgp_path_info_restore(bn, bpi);
-		else
-			bgp_aggregate_decrement(to_bgp, p, bpi, afi, safi);
-		bgp_attr_unintern(&bpi->attr);
 		new_attr = bgp_attr_intern(static_attr);
-		bpi->attr = new_attr;
-		bpi->uptime = monotime(NULL);
-
-		/*
-		 * update labels
-		 */
-		if (!labelssame) {
-			bgp_path_info_extra_get(bpi);
-			bgp_labels_unintern(&bpi->extra->labels);
-			bpi->extra->labels = bgp_labels_intern(&bgp_labels);
-		}
+		bgp_path_attr_set(bn, bpi, new_attr, BGP_PATH_ATTR_SET_ROUTE);
+		bgp_path_labels_set(bn, bpi, &bgp_labels);
 
 		/*
 		 * set and cleared: a flag that is only set would keep the next
@@ -1530,9 +1513,9 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 		 * and a peer would get this router's address where the policy
 		 * names another (a cold start sends the policy's)
 		 */
-		bgp_path_info_unset_flag(bn, bpi, LEAK_DERIVED_FLAGS & ~derived);
+		bgp_path_info_note_unset(bpi, LEAK_DERIVED_FLAGS & ~derived);
 		if (derived)
-			bgp_path_info_set_flag(bn, bpi, derived);
+			bgp_path_info_note_set(bpi, derived);
 
 		/* Carry srte_color from the leaked source path (or the
 		 * rmap-modified copy when a vpn-policy route-map ran).
@@ -1556,7 +1539,6 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 			bgp_path_info_unset_flag(bn, bpi, BGP_PATH_VALID);
 
 		/* Process change. */
-		bgp_aggregate_increment(to_bgp, p, bpi, afi, safi);
 		bgp_process(to_bgp, bn, bpi, afi, safi);
 		leak_type5_follow(to_bgp, bn, bpi, afi, safi);
 
@@ -1604,10 +1586,10 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 	}
 
 	if (nexthop_self_flag)
-		bgp_path_info_set_flag(bn, new, BGP_PATH_ANNC_NH_SELF);
+		bgp_path_info_note_set(new, BGP_PATH_ANNC_NH_SELF);
 
 	if (CHECK_FLAG(source_bpi->flags, BGP_PATH_ACCEPT_OWN))
-		bgp_path_info_set_flag(bn, new, BGP_PATH_ACCEPT_OWN);
+		bgp_path_info_note_set(new, BGP_PATH_ACCEPT_OWN);
 
 	if (bgp_labels.num_labels)
 		new->extra->labels = bgp_labels_intern(&bgp_labels);
@@ -1630,10 +1612,9 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 		bgp_path_info_set_flag(bn, new, BGP_PATH_VALID);
 	else
 		bgp_path_info_unset_flag(bn, new, BGP_PATH_VALID);
-	new->attr = bgp_attr_intern(static_attr);
+	bgp_path_info_attr_init(new, bgp_attr_intern(static_attr));
 
 	bgp_path_info_add(bn, new);
-	bgp_aggregate_increment(to_bgp, p, new, afi, safi);
 
 	bgp_process(to_bgp, bn, new, afi, safi);
 	leak_type5_follow(to_bgp, bn, new, afi, safi);
@@ -1665,7 +1646,7 @@ void bgp_mplsvpn_path_nh_label_unlink(struct bgp_path_info *pi)
 	LIST_REMOVE(pi, mplsvpn.blnc.label_nh_thread);
 	pi->mplsvpn.blnc.label_nexthop_cache->path_count--;
 	pi->mplsvpn.blnc.label_nexthop_cache = NULL;
-	UNSET_FLAG(pi->flags, BGP_PATH_MPLSVPN_LABEL_NH);
+	bgp_path_info_note_unset(pi, BGP_PATH_MPLSVPN_LABEL_NH);
 
 	if (LIST_EMPTY(&(blnc->paths)))
 		bgp_label_per_nexthop_free(blnc);
@@ -1856,7 +1837,7 @@ void bgp_mplsvpn_path_nh_resolution_changed(struct bgp_path_info *path)
 {
 	if (!bgp_mplsvpn_nh_label_source_exports(path))
 		return;
-	vpn_leak_from_vrf_update(bgp_get_default(), bgp_dest_table(path->net)->bgp, path);
+	vpn_leak_from_vrf_update(bgp_get_default(), bgp_dest_bgp(path->net), path);
 }
 
 /* Get a per label nexthop value:
@@ -1940,7 +1921,7 @@ _vpn_leak_from_vrf_get_per_nexthop_label(struct bgp_path_info *pi,
 	LIST_INSERT_HEAD(&(blnc->paths), pi, mplsvpn.blnc.label_nh_thread);
 	pi->mplsvpn.blnc.label_nexthop_cache = blnc;
 	pi->mplsvpn.blnc.label_nexthop_cache->path_count++;
-	SET_FLAG(pi->flags, BGP_PATH_MPLSVPN_LABEL_NH);
+	bgp_path_info_note_set(pi, BGP_PATH_MPLSVPN_LABEL_NH);
 	blnc->last_update = monotime(NULL);
 
 	/*
@@ -2579,7 +2560,6 @@ static void vpn_leak_from_vrf_withdraw_vpn_path(struct bgp *to_bgp, struct bgp *
 		/* withdraw from looped vrfs as well */
 		vpn_leak_to_vrf_withdraw(bpi);
 
-		bgp_aggregate_decrement(to_bgp, p, bpi, afi, safi);
 		bgp_path_info_mark_for_delete(bn, bpi);
 		bgp_process(to_bgp, bn, bpi, afi, safi);
 	}
@@ -2627,8 +2607,9 @@ static void vpn_leak_from_vrf_nh_label_unlink_all(struct bgp *from_bgp, afi_t af
 void vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp,
 				    afi_t afi)
 {
+	struct bgp_rd_iter rd_it;
+	struct bgp_table *table;
 	int debug = BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF);
-	struct bgp_dest *pdest;
 	safi_t safi = SAFI_MPLS_VPN;
 
 	/* the exports withdrawn, no route of them waits */
@@ -2637,18 +2618,10 @@ void vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp,
 	/*
 	 * Walk vpn table, delete bpi with bgp_orig == from_bgp
 	 */
-	for (pdest = bgp_table_top(to_bgp->rib[afi][safi]); pdest;
-	     pdest = bgp_route_next(pdest)) {
-
-		struct bgp_table *table;
+	for (table = bgp_rd_first(&rd_it, to_bgp->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		struct bgp_dest *bn;
 		struct bgp_path_info *bpi, *next;
-
-		/* This is the per-RD table of prefixes */
-		table = bgp_dest_get_bgp_table_info(pdest);
-
-		if (!table)
-			continue;
 
 		for (bn = bgp_table_top(table); bn; bn = bgp_route_next(bn)) {
 			bpi = bgp_dest_get_bgp_path_info(bn);
@@ -2677,9 +2650,6 @@ void vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp,
 							   __func__);
 					/* withdraw from leak-to vrfs as well */
 					vpn_leak_to_vrf_withdraw(bpi);
-					bgp_aggregate_decrement(
-						to_bgp, bgp_dest_get_prefix(bn),
-						bpi, afi, safi);
 					bgp_path_info_mark_for_delete(bn, bpi);
 					bgp_process(to_bgp, bn, bpi, afi, safi);
 					bgp_mplsvpn_path_nh_label_unlink(
@@ -2812,10 +2782,10 @@ static void vpn_leak_to_vrf_withdraw_imports(struct bgp *to_bgp, struct bgp_dest
 					     struct bgp_path_info *path_vpn, afi_t afi,
 					     safi_t safi, int debug)
 {
-	const struct prefix *p = bgp_dest_get_prefix(bn);
-	struct bgp_path_info *bpi;
+	struct bgp_path_info *bpi, *next;
 
-	for (bpi = bgp_dest_get_bgp_path_info(bn); bpi; bpi = bpi->next) {
+	/* a withdrawn path moves to the head of the list: the walk keeps its next */
+	for (bpi = bgp_dest_get_bgp_path_info(bn); bpi && (next = bpi->next, 1); bpi = next) {
 		if (!bpi->extra || !bpi->extra->vrfleak || bpi->extra->vrfleak->parent != path_vpn)
 			continue;
 		if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
@@ -2823,7 +2793,6 @@ static void vpn_leak_to_vrf_withdraw_imports(struct bgp *to_bgp, struct bgp_dest
 		if (debug)
 			zlog_debug("%s: deleting bpi %p from %s", __func__, bpi,
 				   to_bgp->name_pretty);
-		bgp_aggregate_decrement(to_bgp, p, bpi, afi, safi);
 		bgp_path_info_mark_for_delete(bn, bpi);
 		leak_type5_follow(to_bgp, bn, bpi, afi, safi);
 		bgp_process(to_bgp, bn, bpi, afi, safi);
@@ -3345,9 +3314,8 @@ void vpn_leak_to_vrf_update(struct bgp *from_bgp, struct bgp_path_info *path_vpn
 	 * table. The RD is the receipt's, else the one of the path's table.
 	 */
 	if (vpn_leak_held()) {
-		if (!prd && path_vpn->net->pdest)
-			prd = (struct prefix_rd *)bgp_rd_from_dest(path_vpn->net->pdest,
-								   SAFI_MPLS_VPN);
+		if (!prd)
+			prd = (struct prefix_rd *)bgp_dest_rd(path_vpn->net);
 		vpn_leak_hold_note_vpn_route(family2afi(p->family), prd, p);
 		return;
 	}
@@ -3449,9 +3417,6 @@ void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi)
 			if (bpi->extra && bpi->extra->vrfleak && bpi->extra->vrfleak->parent &&
 			    is_pi_family_vpn(bpi->extra->vrfleak->parent)) {
 				/* delete route */
-				bgp_aggregate_decrement(to_bgp,
-							bgp_dest_get_prefix(bn),
-							bpi, afi, safi);
 				bgp_path_info_mark_for_delete(bn, bpi);
 				leak_type5_follow(to_bgp, bn, bpi, afi, safi);
 				bgp_process(to_bgp, bn, bpi, afi, safi);
@@ -3530,17 +3495,14 @@ static bool vpn_leak_accept_own_lost(struct bgp_path_info *bpi, afi_t afi)
  */
 static void vpn_leak_received_recheck(struct bgp *bgp_vpn, afi_t afi, bool all)
 {
-	struct bgp_dest *pdest, *bn;
+	struct bgp_rd_iter rd_it;
+	struct bgp_dest *bn;
 	struct bgp_path_info *bpi, *next;
 	struct bgp_table *table;
 	safi_t safi = SAFI_MPLS_VPN;
 
-	for (pdest = bgp_table_top(bgp_vpn->rib[afi][safi]); pdest; pdest = bgp_route_next(pdest)) {
-		/* This is the per-RD table of prefixes */
-		table = bgp_dest_get_bgp_table_info(pdest);
-		if (!table)
-			continue;
-
+	for (table = bgp_rd_first(&rd_it, bgp_vpn->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		for (bn = bgp_table_top(table); bn; bn = bgp_route_next(bn)) {
 			for (bpi = bgp_dest_get_bgp_path_info(bn);
 			     (bpi != NULL) && (next = bpi->next, 1); bpi = next) {
@@ -3583,7 +3545,8 @@ void vpn_leak_accept_own_recheck(struct bgp *bgp_vpn, afi_t afi)
 void vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *vpn_from,
 				afi_t afi)
 {
-	struct bgp_dest *pdest;
+	struct bgp_rd_iter rd_it;
+	struct bgp_table *table;
 	safi_t safi = SAFI_MPLS_VPN;
 
 	assert(vpn_from);
@@ -3591,19 +3554,12 @@ void vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *vpn_from,
 	/*
 	 * Walk vpn table
 	 */
-	for (pdest = bgp_table_top(vpn_from->rib[afi][safi]); pdest;
-	     pdest = bgp_route_next(pdest)) {
-		struct bgp_table *table;
+	for (table = bgp_rd_first(&rd_it, vpn_from->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		struct bgp_dest *bn;
 		struct bgp_path_info *bpi;
 		struct peer *orig_peer;
 		struct prefix_rd prd;
-
-		/* This is the per-RD table of prefixes */
-		table = bgp_dest_get_bgp_table_info(pdest);
-
-		if (!table)
-			continue;
 
 		/*
 		 * The RD of the per-RD table, as
@@ -3615,7 +3571,7 @@ void vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *vpn_from,
 		memset(&prd, 0, sizeof(prd));
 		prd.family = AF_UNSPEC;
 		prd.prefixlen = 64;
-		memcpy(&prd.val, bgp_dest_get_prefix(pdest)->u.val, sizeof(prd.val));
+		memcpy(&prd.val, table->rd.val, sizeof(prd.val));
 
 		for (bn = bgp_table_top(table); bn; bn = bgp_route_next(bn)) {
 
@@ -4072,15 +4028,12 @@ const char *bgp_vpn_import_evpn_next_hop_str(const struct bgp *to_bgp, afi_t afi
 static void vpn_leak_rd_paths_redecide(struct bgp *bgp_vpn, afi_t afi, const struct prefix_rd *rd)
 {
 	struct prefix_rd prd = *rd;
-	struct bgp_dest *pdest, *bn;
 	struct bgp_path_info *bpi;
 	struct bgp_table *table;
+	struct bgp_dest *bn;
 	bool noted;
 
-	pdest = bgp_node_lookup(bgp_vpn->rib[afi][SAFI_MPLS_VPN], (struct prefix *)&prd);
-	if (!pdest)
-		return;
-	table = bgp_dest_get_bgp_table_info(pdest);
+	table = bgp_rd_table_lookup(bgp_vpn->rib[afi][SAFI_MPLS_VPN], &prd);
 	for (bn = table ? bgp_table_top(table) : NULL; bn; bn = bgp_route_next(bn)) {
 		noted = false;
 		for (bpi = bgp_dest_get_bgp_path_info(bn); bpi; bpi = bpi->next) {
@@ -4094,7 +4047,6 @@ static void vpn_leak_rd_paths_redecide(struct bgp *bgp_vpn, afi_t afi, const str
 			noted = true;
 		}
 	}
-	bgp_dest_unlock_node(pdest);
 }
 
 void vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd, const struct prefix_rd *new_rd)
@@ -5387,7 +5339,7 @@ void bgp_mplsvpn_path_nh_label_bind_unlink(struct bgp_path_info *pi)
 	 * would keep the local label whose swap the free below takes out of
 	 * zebra.
 	 */
-	UNSET_FLAG(pi->flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND);
+	bgp_path_info_note_unset(pi, BGP_PATH_MPLSVPN_NH_LABEL_BIND);
 	if (pi->net)
 		SET_FLAG(pi->net->flags, BGP_NODE_LABEL_CHANGED);
 
@@ -5436,7 +5388,7 @@ void bgp_mplsvpn_nh_label_bind_register_local_label(struct bgp *bgp,
 	LIST_INSERT_HEAD(&(bmnc->paths), pi, mplsvpn.bmnc.nh_label_bind_thread);
 	pi->mplsvpn.bmnc.nh_label_bind_cache = bmnc;
 	pi->mplsvpn.bmnc.nh_label_bind_cache->path_count++;
-	SET_FLAG(pi->flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND);
+	bgp_path_info_note_set(pi, BGP_PATH_MPLSVPN_NH_LABEL_BIND);
 	/*
 	 * The label the path is advertised with
 	 * changes: an entry that has its local label already gives no

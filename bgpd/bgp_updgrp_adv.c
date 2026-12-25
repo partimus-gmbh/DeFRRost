@@ -107,12 +107,7 @@ subgrp_announce_addpath_best_selected(struct bgp_dest *dest,
 	/* the slot of the addpath type and count, the one the setter writes */
 	safi_t tx_safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
 
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
-			best = pi;
-			break;
-		}
-	}
+	best = bgp_dest_selected(dest);
 
 	if (best && subgroup_process_announce_selected(subgrp, best, dest, afi, safi,
 						       bgp_addpath_id_for_peer(peer, afi, safi,
@@ -316,6 +311,7 @@ static void subgrp_show_adjq_vty(struct update_subgroup *subgrp,
 	struct bgp_table *table;
 	struct bgp_adj_out *adj;
 	unsigned long output_count;
+	struct bgp_rib_iter it;
 	struct bgp_dest *dest;
 	int header1 = 1;
 	struct bgp *bgp;
@@ -329,7 +325,8 @@ static void subgrp_show_adjq_vty(struct update_subgroup *subgrp,
 
 	output_count = 0;
 
-	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
+	/* the routes of a two-level RIB are in the tables of its RDs */
+	for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it)) {
 		const struct prefix *dest_p = bgp_dest_get_prefix(dest);
 
 		RB_FOREACH (adj, bgp_adj_out_rb, &dest->adj_out) {
@@ -365,6 +362,7 @@ static void subgrp_show_adjq_vty(struct update_subgroup *subgrp,
 			}
 		}
 	}
+	bgp_rib_iter_done(&it);
 	if (output_count != 0)
 		vty_out(vty, "\nTotal number of prefixes %ld\n", output_count);
 }
@@ -885,7 +883,7 @@ static bool subgroup_announce_dests(struct bgp_table *table, safi_t safi_rib, vo
 				break;
 
 			/* the record is of the receiver's family, as group_announce_route()'s */
-			if (CHECK_FLAG(ri->flags, BGP_PATH_SELECTED))
+			if (bgp_path_is_selected(ri))
 				subgroup_process_announce_selected(
 					subgrp, ri, dest, afi, safi,
 					bgp_addpath_id_for_peer(peer, afi, safi_rib,
@@ -920,7 +918,7 @@ void subgroup_announce_table(struct update_subgroup *subgrp)
 	if (!rib)
 		return;
 
-	if (!bgp_safi_two_level(safi) &&
+	if (!bgp_table_rd_root(rib) &&
 	    CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE))
 		subgroup_default_originate(subgrp);
 
@@ -1009,7 +1007,7 @@ static route_map_result_t bgp_route_map_setting_only(struct bgp *bgp, struct rou
 	struct bgp_path_info rmap_path = { 0 };
 	route_map_result_t ret;
 
-	rmap_path.attr = attr;
+	bgp_path_info_attr_init(&rmap_path, attr);
 	rmap_path.peer = bgp->peer_self;
 
 	SET_FLAG(bgp->peer_self->rmap_type, rmap_type);
@@ -1196,15 +1194,12 @@ void subgroup_default_originate_unconfig(struct update_subgroup *subgrp)
 		subgrp_announce_addpath_best_selected(dest, subgrp);
 	} else {
 		/* For non-Add-Path, announce only the selected path */
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			if (!CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
-				continue;
-
+		pi = bgp_dest_selected(dest);
+		if (pi)
 			subgroup_process_announce_selected(subgrp, pi, dest, afi, safi_rib,
 							   bgp_addpath_id_for_peer(peer, afi,
 										   safi_rib,
 										   &pi->tx_addpath));
-		}
 	}
 	bgp_dest_unlock_node(dest);
 }
@@ -1348,7 +1343,7 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 				struct attr tmp_attr;
 
 				bgp_attr_dup_into(&tmp_attr, &attr);
-				tmp_pi.attr = &tmp_attr;
+				bgp_path_info_attr_init(&tmp_pi, &tmp_attr);
 
 				new_ret = route_map_apply_ext(
 					peer->default_rmap[afi][safi].map,
@@ -1571,7 +1566,6 @@ safi_t bgp_lu_out_owner(struct bgp *bgp, afi_t afi, const struct prefix *p)
 {
 	struct bgp_table *table = bgp->rib[afi][SAFI_LABELED_UNICAST];
 	struct bgp_dest *dest;
-	struct bgp_path_info *pi;
 	safi_t owner = SAFI_UNICAST;
 
 	if (!table)
@@ -1579,11 +1573,8 @@ safi_t bgp_lu_out_owner(struct bgp *bgp, afi_t afi, const struct prefix *p)
 	dest = bgp_node_lookup(table, p);
 	if (!dest)
 		return owner;
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
-			owner = SAFI_LABELED_UNICAST;
-			break;
-		}
+	if (bgp_dest_selected(dest))
+		owner = SAFI_LABELED_UNICAST;
 	bgp_dest_unlock_node(dest);
 	return owner;
 }
@@ -1598,17 +1589,6 @@ static void lu_out_withdraw(struct bgp_dest *dest, afi_t afi)
 			subgroup_process_announce_selected(adj->subgroup, NULL, dest, afi,
 							   SAFI_LABELED_UNICAST,
 							   adj->addpath_tx_id);
-}
-
-/* The selected path of dest, NULL for none. */
-static struct bgp_path_info *dest_selected(struct bgp_dest *dest)
-{
-	struct bgp_path_info *pi;
-
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
-			return pi;
-	return NULL;
 }
 
 /*
@@ -1647,9 +1627,9 @@ void group_announce_dest(struct bgp *bgp, afi_t afi, safi_t rib_safi, struct bgp
 	} else {
 		/* the record is given back: the unicast RIB's selection goes out */
 		group_announce_route(bgp, afi, SAFI_LABELED_UNICAST, dest, NULL);
-		if (other && dest_selected(other))
+		if (other && bgp_dest_selected(other))
 			group_announce_route(bgp, afi, SAFI_LABELED_UNICAST, other,
-					     dest_selected(other));
+					     bgp_dest_selected(other));
 	}
 	if (other)
 		bgp_dest_unlock_node(other);

@@ -234,18 +234,13 @@ static void display_l2vni_wildcard_import_rt(struct vty *vty,
 	display_import_rt_l2vnis(vty, irt->vnis, rt_buf, json);
 }
 
-static void bgp_evpn_show_route_rd_header(struct vty *vty,
-					  struct bgp_dest *rd_dest,
-					  json_object *json, char *rd_str,
-					  int len)
+static void bgp_evpn_show_route_rd_header(struct vty *vty, const struct prefix_rd *prd,
+					  json_object *json, char *rd_str, int len)
 {
 	uint16_t type;
 	struct rd_as rd_as;
 	struct rd_ip rd_ip;
-	const uint8_t *pnt;
-	const struct prefix *p = bgp_dest_get_prefix(rd_dest);
-
-	pnt = p->u.val;
+	const uint8_t *pnt = prd->val;
 
 	/* Decode RD type. */
 	type = decode_rd_type(pnt);
@@ -1108,7 +1103,7 @@ static int bgp_show_ethernet_vpn(struct vty *vty, struct prefix_rd *prd, enum bg
 	afi_t afi = AFI_L2VPN;
 	struct bgp *bgp;
 	struct bgp_table *table;
-	struct bgp_dest *dest;
+	struct bgp_rd_iter rd_it;
 	struct bgp_dest *rm;
 	struct bgp_path_info *pi;
 	int rd_header;
@@ -1138,18 +1133,13 @@ static int bgp_show_ethernet_vpn(struct vty *vty, struct prefix_rd *prd, enum bg
 	if (use_json)
 		json = json_object_new_object();
 
-	for (dest = bgp_table_top(bgp->rib[afi][SAFI_EVPN]); dest;
-	     dest = bgp_route_next(dest)) {
+	for (table = bgp_rd_first(&rd_it, bgp->rib[afi][SAFI_EVPN]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		uint64_t tbl_ver;
 		json_object *json_nroute = NULL;
-		const struct prefix *p = bgp_dest_get_prefix(dest);
 		json_object *json_flags = NULL; /* contains flags under a prefix*/
 
-		if (prd && memcmp(p->u.val, prd->val, 8) != 0)
-			continue;
-
-		table = bgp_dest_get_bgp_table_info(dest);
-		if (!table)
+		if (prd && memcmp(table->rd.val, prd->val, 8) != 0)
 			continue;
 
 		rd_header = 1;
@@ -1244,9 +1234,8 @@ static int bgp_show_ethernet_vpn(struct vty *vty, struct prefix_rd *prd, enum bg
 				if (rd_header) {
 					if (use_json)
 						json_nroute = json_object_new_object();
-					bgp_evpn_show_route_rd_header(
-						vty, dest, json_nroute, rd_str,
-						RD_ADDRSTRLEN);
+					bgp_evpn_show_route_rd_header(vty, &table->rd, json_nroute,
+								      rd_str, RD_ADDRSTRLEN);
 					rd_header = 0;
 				}
 				if (!brief) {
@@ -1270,7 +1259,7 @@ static int bgp_show_ethernet_vpn(struct vty *vty, struct prefix_rd *prd, enum bg
 				add_rd_to_json = true;
 				if (CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH))
 					multi_path_count++;
-				if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+				if (bgp_path_is_selected(pi))
 					best_path_selected = true;
 			}
 
@@ -2110,7 +2099,8 @@ static void evpn_show_route_rd_all_prefix(struct vty *vty, struct bgp *bgp,
 					  struct prefix *ip_prefix, json_object *json)
 {
 	struct prefix_evpn p;
-	struct bgp_dest *rd_dest;
+	struct bgp_table *table;
+	struct bgp_rd_iter rd_it;
 	struct bgp_dest *rn;
 	struct bgp_path_info *pi;
 	afi_t afi = AFI_L2VPN;
@@ -2120,20 +2110,13 @@ static void evpn_show_route_rd_all_prefix(struct vty *vty, struct bgp *bgp,
 
 	build_type5_prefix_from_ip_prefix(&p, ip_prefix);
 
-	for (rd_dest = bgp_table_top(rib); rd_dest; rd_dest = bgp_route_next(rd_dest)) {
+	for (table = bgp_rd_first(&rd_it, rib); table; table = bgp_rd_next(&rd_it)) {
 		json_object *json_paths = NULL;
 		json_object *json_rd = NULL;
 		char rd_str[RD_ADDRSTRLEN];
-		const struct prefix *rd_destp = bgp_dest_get_prefix(rd_dest);
-		struct bgp_table *table;
 		uint32_t local_path_cnt = 0;
 
-		table = bgp_dest_get_bgp_table_info(rd_dest);
-		if (table == NULL)
-			continue;
-
-		rn = bgp_safi_node_lookup(rib, safi, (struct prefix *)&p,
-					  (struct prefix_rd *)rd_destp);
+		rn = bgp_node_lookup(table, (struct prefix *)&p);
 		if (!rn)
 			continue;
 		if (!bgp_dest_has_bgp_path_info_data(rn)) {
@@ -2141,19 +2124,17 @@ static void evpn_show_route_rd_all_prefix(struct vty *vty, struct bgp *bgp,
 			continue;
 		}
 
-		prefix_rd2str((struct prefix_rd *)rd_destp, rd_str, sizeof(rd_str),
-			      bgp->asnotation);
+		prefix_rd2str(&table->rd, rd_str, sizeof(rd_str), bgp->asnotation);
 
 		if (json) {
 			json_rd = json_object_new_object();
 			json_paths = json_object_new_array();
 		}
 
-		bgp_evpn_show_route_rd_header(vty, rd_dest, json_rd, rd_str, RD_ADDRSTRLEN);
+		bgp_evpn_show_route_rd_header(vty, &table->rd, json_rd, rd_str, RD_ADDRSTRLEN);
 
-		route_vty_out_detail_header(vty, bgp, rn, bgp_dest_get_prefix(rn),
-					    (struct prefix_rd *)rd_destp, afi, safi, json_rd,
-					    false, false);
+		route_vty_out_detail_header(vty, bgp, rn, bgp_dest_get_prefix(rn), &table->rd, afi,
+					    safi, json_rd, false, false);
 
 		for (pi = bgp_dest_get_bgp_path_info(rn); pi; pi = pi->next) {
 			json_object *json_path = NULL;
@@ -2337,7 +2318,6 @@ static void evpn_show_route_rd_prefix(struct vty *vty, struct bgp *bgp, struct p
 static void evpn_show_route_rd(struct vty *vty, struct bgp *bgp, struct prefix_rd *prd, int type,
 			       json_object *json, bool brief)
 {
-	struct bgp_dest *rd_dest;
 	struct bgp_table *table;
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
@@ -2355,15 +2335,9 @@ static void evpn_show_route_rd(struct vty *vty, struct bgp *bgp, struct prefix_r
 	safi = SAFI_EVPN;
 	prefix_cnt = path_cnt = rd_prefix_cnt = 0;
 
-	rd_dest = bgp_node_lookup(bgp->rib[afi][safi], (struct prefix *)prd);
-	if (!rd_dest)
+	table = bgp_rd_table_lookup(bgp->rib[afi][safi], prd);
+	if (!table)
 		return;
-
-	table = bgp_dest_get_bgp_table_info(rd_dest);
-	if (table == NULL) {
-		bgp_dest_unlock_node(rd_dest);
-		return;
-	}
 
 	if (json) {
 		json_rd = json_object_new_object();
@@ -2380,8 +2354,6 @@ static void evpn_show_route_rd(struct vty *vty, struct bgp *bgp, struct prefix_r
 						prd);
 		}
 	}
-
-	bgp_dest_unlock_node(rd_dest);
 
 	/* Display all prefixes with this RD. */
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
@@ -2454,7 +2426,7 @@ static void evpn_show_route_rd(struct vty *vty, struct bgp *bgp, struct prefix_r
 			prefix_path_count++;
 			if (CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH))
 				multi_path_count++;
-			if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+			if (bgp_path_is_selected(pi))
 				best_path_selected = true;
 		}
 
@@ -2540,7 +2512,7 @@ static void evpn_show_route_rd_all_macip(struct vty *vty, struct bgp *bgp,
 					 struct ethaddr *mac, struct ipaddr *ip,
 					 json_object *json)
 {
-	struct bgp_dest *rd_dest;
+	struct bgp_rd_iter rd_it;
 	struct bgp_table *table;
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
@@ -2552,30 +2524,22 @@ static void evpn_show_route_rd_all_macip(struct vty *vty, struct bgp *bgp,
 	/* EVPN routing table is a 2-level table with the first level being
 	 * the RD. We need to look in every RD we know about.
 	 */
-	for (rd_dest = bgp_table_top(bgp->rib[afi][safi]); rd_dest;
-	     rd_dest = bgp_route_next(rd_dest)) {
+	for (table = bgp_rd_first(&rd_it, bgp->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		json_object *json_paths = NULL;  /* paths array for prefix */
 		json_object *json_prefix = NULL; /* prefix within an RD */
 		json_object *json_rd = NULL;     /* holds all prefixes for RD */
 		char rd_str[RD_ADDRSTRLEN];
 		int add_rd_to_json = 0;
 		struct prefix_evpn ep;
-		const struct prefix *rd_destp = bgp_dest_get_prefix(rd_dest);
 
-		table = bgp_dest_get_bgp_table_info(rd_dest);
-		if (table == NULL)
-			continue;
-
-		prefix_rd2str((struct prefix_rd *)rd_destp, rd_str,
-			      sizeof(rd_str), bgp->asnotation);
+		prefix_rd2str(&table->rd, rd_str, sizeof(rd_str), bgp->asnotation);
 
 		/* Construct an RT-2 from the user-supplied mac(ip),
 		 * then search the l2vpn evpn table for it.
 		 */
 		build_evpn_type2_prefix(&ep, mac, ip);
-		dest = bgp_safi_node_lookup(bgp->rib[afi][safi], safi,
-					    (struct prefix *)&ep,
-					    (struct prefix_rd *)rd_destp);
+		dest = bgp_node_lookup(table, (struct prefix *)&ep);
 		if (!dest)
 			continue;
 
@@ -2587,8 +2551,8 @@ static void evpn_show_route_rd_all_macip(struct vty *vty, struct bgp *bgp,
 		pi = bgp_dest_get_bgp_path_info(dest);
 		if (pi) {
 			/* RD header - per RD. */
-			bgp_evpn_show_route_rd_header(vty, rd_dest, json_rd,
-						      rd_str, RD_ADDRSTRLEN);
+			bgp_evpn_show_route_rd_header(vty, &table->rd, json_rd, rd_str,
+						      RD_ADDRSTRLEN);
 			prefix_cnt++;
 		}
 
@@ -2601,10 +2565,8 @@ static void evpn_show_route_rd_all_macip(struct vty *vty, struct bgp *bgp,
 					    p->prefixlen);
 		} else
 			/* Prefix and num paths displayed once per prefix. */
-			route_vty_out_detail_header(vty, bgp, dest, p,
-						    (struct prefix_rd *)rd_destp,
-						    AFI_L2VPN, SAFI_EVPN,
-						    json_prefix, false, false);
+			route_vty_out_detail_header(vty, bgp, dest, p, &table->rd, AFI_L2VPN,
+						    SAFI_EVPN, json_prefix, false, false);
 
 		/* For EVPN, the prefix is displayed for each path (to
 		 * fit in with code that already exists).
@@ -2667,7 +2629,7 @@ static void evpn_show_route_rd_all_macip(struct vty *vty, struct bgp *bgp,
 static void evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type, uint64_t min_version,
 				 json_object *json, int detail, bool self_orig, bool brief)
 {
-	struct bgp_dest *rd_dest;
+	struct bgp_rd_iter rd_it;
 	struct bgp_table *table;
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
@@ -2688,21 +2650,15 @@ static void evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type, uin
 	/* EVPN routing table is a 2-level table with the first level being
 	 * the RD.
 	 */
-	for (rd_dest = bgp_table_top(bgp->rib[afi][safi]); rd_dest;
-	     rd_dest = bgp_route_next(rd_dest)) {
+	for (table = bgp_rd_first(&rd_it, bgp->rib[afi][safi]); table;
+	     table = bgp_rd_next(&rd_it)) {
 		char rd_str[RD_ADDRSTRLEN];
 		json_object *json_rd = NULL; /* contains routes for an RD */
 		int add_rd_to_json = 0;
 		uint64_t tbl_ver;
-		const struct prefix *rd_destp = bgp_dest_get_prefix(rd_dest);
-
-		table = bgp_dest_get_bgp_table_info(rd_dest);
-		if (table == NULL)
-			continue;
 
 		tbl_ver = bgp_table_version(table);
-		prefix_rd2str((struct prefix_rd *)rd_destp, rd_str,
-			      sizeof(rd_str), bgp->asnotation);
+		prefix_rd2str(&table->rd, rd_str, sizeof(rd_str), bgp->asnotation);
 
 		if (json) {
 			if (first) {
@@ -2756,9 +2712,8 @@ static void evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type, uin
 
 				/* RD header - per RD. */
 				if (rd_header && !brief) {
-					bgp_evpn_show_route_rd_header(
-						vty, rd_dest, json_rd, rd_str,
-						RD_ADDRSTRLEN);
+					bgp_evpn_show_route_rd_header(vty, &table->rd, json_rd,
+								      rd_str, RD_ADDRSTRLEN);
 					rd_header = 0;
 				}
 
@@ -2780,13 +2735,9 @@ static void evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type, uin
 			/* Prefix and num paths displayed once per prefix. */
 			if (detail && !brief)
 				route_vty_out_detail_header(vty, bgp, dest,
-							    bgp_dest_get_prefix(
-								    dest),
-							    (struct prefix_rd *)
-								    rd_destp,
-							    AFI_L2VPN, SAFI_EVPN,
-							    json_prefix, false,
-							    false);
+							    bgp_dest_get_prefix(dest), &table->rd,
+							    AFI_L2VPN, SAFI_EVPN, json_prefix,
+							    false, false);
 
 			/* For EVPN, the prefix is displayed for each path (to
 			 * fit in
@@ -2818,7 +2769,7 @@ static void evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type, uin
 				}
 
 				prefix_path_count++;
-				if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+				if (bgp_path_is_selected(pi))
 					best_path_selected = true;
 			}
 

@@ -24,8 +24,9 @@
 # r1's sync stops in the middle of the VPN table and stays there.
 #
 # The routes are r1's own networks. A table sync looks up every prefix it
-# walks and holds the RD's node of a two-level table while it walks the RD.
-# Every such lock keeps a "BGP node" allocated after its routes are gone. The
+# walks, and between two events keeps only the key of where it stands: it
+# holds no destination and no RD's table. Every lock it kept would keep a
+# "BGP node" allocated after its routes are gone. The
 # reference is bgpd's count of "BGP node" and "BGP table" (show memory bgpd
 # json) after the routes were added and removed with no BMP session at all.
 #
@@ -33,15 +34,13 @@
 #   After the routes are removed, the counts are back at the reference.
 # - A session to bmp_slow is in the middle of the VPN table. Its sync is
 #   restarted by a change of what the target monitors, and the restarted walk
-#   is in the middle of the VPN table again, holding the RD, when the session
-#   is closed. After the routes are removed, the counts are back at the
-#   reference.
+#   is in the middle of the VPN table again when the session is closed. After
+#   the routes are removed, the counts are back at the reference.
 # - A session to bmp_held stands in RD 7:7's table, held there, when all of
-#   that RD's routes are removed. The emptied table cannot go while the walk
-#   holds the RD's node. The collector is released and the walk goes on to
-#   RD 7:8. After 7:8's routes are removed too, the counts are back at the
-#   reference: the walk gave the emptied RD's node back so that its table
-#   went.
+#   that RD's routes are removed. The emptied table goes at once: the walk
+#   holds nothing of it. The collector is released and the walk goes on from
+#   its key at RD 7:8. After 7:8's routes are removed too, the counts are
+#   back at the reference.
 
 import json
 import os
@@ -64,6 +63,7 @@ from lib.topolog import logger
 from lib.mgmt_edit import config_loads_ok
 from lib.mgmt_edit import edit_ok
 from .slowmodel import (
+    bound_send_buffer,
     BGPD_MODEL,
     connect,
     networks,
@@ -137,6 +137,7 @@ def _stop_collector(tgen, name):
 def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
+    bound_send_buffer(tgen.gears["r1"])
 
     tgen.gears["r1"].load_frr_config(
         os.path.join(CWD, "sync_locks/r1/frr.conf"),
@@ -530,9 +531,9 @@ def test_cut_sync_keeps_nothing():
     """A session is in the middle of the VPN table, its sync restarts on a
     monitoring change, and the session is closed while the restarted walk is
     in the middle of the VPN table again. After the routes are removed, bgpd
-    holds the reference counts: the restart and the close gave back the
-    position in the VPN table, the RD's node included, and the walk gave back
-    every prefix it looked up."""
+    holds the reference counts: the restart and the close left nothing of the
+    position in the VPN table, and the walk gave back every prefix it looked
+    up."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -579,7 +580,7 @@ def test_cut_sync_keeps_nothing():
 
     # the restarted walk sends a Loc-RIB and a post-policy message for each
     # route: a message after the restart and fewer than NVPN of them put it
-    # in the RD's table, holding the RD's node
+    # in the RD's table
     _wait_monsent(r1, SLOW_IP, restart, restart + NVPN, "restarted walk")
 
     # hold the collector again and close the session while the restarted
@@ -618,11 +619,10 @@ def test_cut_sync_keeps_nothing():
 
 def test_walk_leaves_emptied_rd():
     """The walk of a session stands in RD 7:7's table, held there by the
-    collector, while all of that RD's routes are removed: the table cannot
-    go while the walk holds the RD's node. The collector is released and the
-    walk goes on to RD 7:8. After 7:8's routes are removed too, bgpd holds
-    the reference counts: the walk gave back the emptied RD's node in a way
-    that let its table go."""
+    collector, while all of that RD's routes are removed: the table goes at
+    once, the walk holds nothing of it between two events. The collector is
+    released and the walk goes on from its key at RD 7:8. After 7:8's routes
+    are removed too, bgpd holds the reference counts."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -678,7 +678,7 @@ def test_walk_leaves_emptied_rd():
         sent = seen[-1] - restart
         logger.info("held after %d messages of the restarted walk" % sent)
         # at least one route sent and fewer messages than RD 7:7 has routes:
-        # the walk stands in 7:7's table and holds its RD's node
+        # the walk stands in 7:7's table
         assert (
             1 <= sent < NVPN
         ), "the walk does not stand in RD %s: %d messages after the restart" % (
@@ -686,21 +686,17 @@ def test_walk_leaves_emptied_rd():
             sent,
         )
 
-        # no route of 7:7 is left, and its table is still there: the walk
-        # holds its RD's node, so the release of emptied RD tables passed it
-        # over
+        # no route of 7:7 is left, and its table went while the walk stands
+        # in it: the walk holds nothing of the RD
         _set_vpn_routes(r1, RD, NVPN, False)
         _expect_vpn_rd_counts(
-            r1, {RD: 0, RD_NEXT: NNEXT}, "RD %s emptied while held" % RD
+            r1, {RD_NEXT: NNEXT}, "RD %s emptied under the held walk" % RD
         )
-        # the deletions are processed and the release of emptied RD tables
-        # has passed over the table whose RD's node the walk holds
-        _settled_counts(r1)
     finally:
         held.release()
 
-    # the walk left the emptied RD for 7:8: all of 7:8's routes after the
-    # restart
+    # the walk went on from its key in the RD that went to 7:8: all of 7:8's
+    # routes after the restart
     want = {(RD_NEXT, _vpn_prefix(RD_NEXT, i)) for i in range(NNEXT)}
 
     def next_rd_missing():
@@ -711,9 +707,6 @@ def test_walk_leaves_emptied_rd():
         missing,
         RD_NEXT,
     )
-    # the walk gave the emptied RD's node back: its table went
-    _expect_vpn_rd_counts(r1, {RD_NEXT: NNEXT}, "the walk left RD %s" % RD)
-
     _set_vpn_routes(r1, RD_NEXT, NNEXT, False)
     _expect_counts(r1, REFERENCE, "after a walk left an emptied RD")
     _expect_vpn_rd_counts(r1, {}, "all routes removed")

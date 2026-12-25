@@ -1055,8 +1055,7 @@ static void bgp_unreach_path_detail_json(json_object *json_path,
 
 	json_object_boolean_add(json_path, "valid",
 				CHECK_FLAG(pi->flags, BGP_PATH_VALID));
-	json_object_boolean_add(json_path, "best",
-				CHECK_FLAG(pi->flags, BGP_PATH_SELECTED));
+	json_object_boolean_add(json_path, "best", bgp_path_is_selected(pi));
 	json_object_boolean_add(json_path, "stale",
 				CHECK_FLAG(pi->flags, BGP_PATH_STALE));
 	json_object_boolean_add(json_path, "multipath",
@@ -1145,8 +1144,7 @@ static void bgp_unreach_path_summary_json(json_object *json_path,
 
 	json_object_boolean_add(json_path, "valid",
 				CHECK_FLAG(pi->flags, BGP_PATH_VALID));
-	json_object_boolean_add(json_path, "best",
-				CHECK_FLAG(pi->flags, BGP_PATH_SELECTED));
+	json_object_boolean_add(json_path, "best", bgp_path_is_selected(pi));
 	json_object_boolean_add(json_path, "stale",
 				CHECK_FLAG(pi->flags, BGP_PATH_STALE));
 	json_object_boolean_add(json_path, "multipath",
@@ -1259,7 +1257,7 @@ static void bgp_unreach_path_summary_vty(
 		vty_out(vty, "u");
 	else if (CHECK_FLAG(pi->flags, BGP_PATH_DAMPED))
 		vty_out(vty, "d");
-	else if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+	else if (bgp_path_is_selected(pi))
 		vty_out(vty, ">");
 	else if (CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH))
 		vty_out(vty, "=");
@@ -1650,16 +1648,8 @@ void bgp_unreach_show(struct vty *vty, struct bgp *bgp, afi_t afi, struct prefix
 
 				/* Add flags object */
 				json_object *json_flags = json_object_new_object();
-				struct bgp_path_info *pi_check;
-				bool has_bestpath = false;
+				bool has_bestpath = bgp_dest_selected(dest) != NULL;
 
-				for (pi_check = bgp_dest_get_bgp_path_info(dest); pi_check;
-				     pi_check = pi_check->next) {
-					if (CHECK_FLAG(pi_check->flags, BGP_PATH_SELECTED)) {
-						has_bestpath = true;
-						break;
-					}
-				}
 				json_object_string_add(json_flags, "bestPathExists",
 						       has_bestpath ? "true" : "false");
 				json_object_object_add(json_route_for_prefix, "flags", json_flags);

@@ -197,29 +197,34 @@ const char *const bgp_global_gr_mode_str[] = { "Helper", "Restarter", "Disabled"
 
 static void bgp_debug_print_evpn_prefix(struct vty *vty, const char *desc,
 					struct prefix *p);
-/* Given a string return a pointer the corresponding peer structure */
-static struct peer *bgp_find_peer(struct vty *vty, const char *peer_str)
+/*
+ * Count the peers whose host is host in, or out of, the debugging of the
+ * update groups they are in, in every instance, by the key a peer joining
+ * or leaving an update group is counted by (bgp_debug_peer_updout_enabled()):
+ * the debug commands run outside any configuration context.
+ */
+static void bgp_debug_updgrp_peer(const char *host, bool on)
 {
-	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
-	int ret;
-	union sockunion su;
+	struct listnode *node, *pnode;
+	struct bgp *bgp;
 	struct peer *peer;
+	struct peer_af *paf;
+	int afidx;
 
-	if (!bgp) {
-		return NULL;
-	}
-	ret = str2sockunion(peer_str, &su);
-
-	/* 'swpX' string */
-	if (ret < 0) {
-		peer = peer_lookup_by_conf_if(bgp, peer_str);
-
-		if (!peer)
-			peer = peer_lookup_by_hostname(bgp, peer_str);
-
-		return peer;
-	} else
-		return peer_lookup(bgp, &su);
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, pnode, peer)) {
+			if (!peer->host || strcmp(peer->host, host))
+				continue;
+			for (afidx = BGP_AF_START; afidx < BGP_AF_MAX; afidx++) {
+				paf = peer->peer_af_array[afidx];
+				if (!paf || !PAF_SUBGRP(paf))
+					continue;
+				if (on)
+					UPDGRP_PEER_DBG_EN(PAF_SUBGRP(paf)->update_group);
+				else
+					UPDGRP_PEER_DBG_DIS(PAF_SUBGRP(paf)->update_group);
+			}
+		}
 }
 
 static void bgp_debug_list_free(struct list **list)
@@ -1317,27 +1322,9 @@ DEFPY (debug_bgp_update_direct_peer,
 		bgp_debug_list_add_entry(bgp_debug_update_in_peers, host, NULL,
 					 plist);
 	else {
-		struct peer *peer;
-		struct peer_af *paf;
-		int afidx;
-
 		bgp_debug_list_add_entry(bgp_debug_update_out_peers, host, NULL,
 					 plist);
-		peer = bgp_find_peer(vty, host);
-
-		if (peer) {
-			for (afidx = BGP_AF_START; afidx < BGP_AF_MAX;
-			     afidx++) {
-				paf = peer->peer_af_array[afidx];
-				if (paf != NULL) {
-					if (PAF_SUBGRP(paf)) {
-						UPDGRP_PEER_DBG_EN(
-							PAF_SUBGRP(paf)
-								->update_group);
-					}
-				}
-			}
-		}
+		bgp_debug_updgrp_peer(host, true);
 	}
 
 	if (vty->node == CONFIG_NODE) {
@@ -1454,24 +1441,9 @@ DEFUN (no_debug_bgp_update_direct_peer,
 			}
 		}
 
-		struct peer *peer;
-		struct peer_af *paf;
-		int afidx;
-		peer = bgp_find_peer(vty, host);
-
-		if (peer) {
-			for (afidx = BGP_AF_START; afidx < BGP_AF_MAX;
-			     afidx++) {
-				paf = peer->peer_af_array[afidx];
-				if (paf != NULL) {
-					if (PAF_SUBGRP(paf)) {
-						UPDGRP_PEER_DBG_DIS(
-							PAF_SUBGRP(paf)
-								->update_group);
-					}
-				}
-			}
-		}
+		/* only a peer the command counted in is counted out */
+		if (found_peer)
+			bgp_debug_updgrp_peer(host, false);
 	}
 
 	if (found_peer)

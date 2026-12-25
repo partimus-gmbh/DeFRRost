@@ -568,59 +568,6 @@ int bgp_vty_find_and_parse_afi_safi_bgp(struct vty *vty,
 	return *idx;
 }
 
-/* Utility function for looking up peer from VTY.  */
-
-/* Utility function for looking up peer or peer group.  */
-/* This is used only for configuration, so disallow if attempted on
- * a dynamic neighbor.
- */
-struct peer *peer_and_group_lookup_vty(struct vty *vty, const char *peer_str)
-{
-	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
-	int ret;
-	union sockunion su;
-	struct peer *peer = NULL;
-	struct peer_group *group = NULL;
-
-	if (!bgp) {
-		return NULL;
-	}
-
-	ret = str2sockunion(peer_str, &su);
-	if (ret == 0) {
-		/* IP address, locate peer: never one on an interface. */
-		peer = peer_lookup_address(bgp, &su);
-	} else {
-		/* Not IP, could match either peer configured on interface or a
-		 * group. */
-		peer = peer_lookup_by_conf_if(bgp, peer_str);
-		if (!peer)
-			group = peer_group_lookup(bgp, peer_str);
-	}
-
-	if (peer) {
-		if (peer_dynamic_neighbor(peer)) {
-			zlog_warn(
-				"%pBP: Operation not allowed on a dynamic neighbor",
-				peer);
-			vty_out(vty,
-				"%% Operation not allowed on a dynamic neighbor\n");
-			return NULL;
-		}
-
-		return peer;
-	}
-
-	if (group)
-		return group->conf;
-
-	zlog_warn("Specify remote-as or peer-group commands first before: %s",
-		  vty->buf);
-	vty_out(vty, "%% Specify remote-as or peer-group commands first\n");
-
-	return NULL;
-}
-
 /* BGP clear sort. */
 enum clear_sort {
 	clear_all,
@@ -1297,6 +1244,7 @@ DEFPY (show_ip_bgp_neighbor_damp_param,
 	afi_t afi = AFI_IP;
 	safi_t safi = SAFI_UNICAST;
 	struct peer *peer;
+	struct bgp *bgp;
 
 	if (argv_find(argv, argc, "ip", &idx))
 		afi = AFI_IP;
@@ -1304,7 +1252,13 @@ DEFPY (show_ip_bgp_neighbor_damp_param,
 		afi = AFI_IP;
 	if (argv_find(argv, argc, "ipv6", &idx))
 		afi = AFI_IP6;
-	peer = peer_and_group_lookup_vty(vty, neighbor);
+	/* an operational command: the default instance, no configuration context */
+	bgp = bgp_get_default();
+	if (!bgp) {
+		vty_out(vty, "%% No BGP process is configured\n");
+		return CMD_WARNING;
+	}
+	peer = peer_lookup_in_view(vty, bgp, neighbor, !!json);
 	if (!peer)
 		return CMD_WARNING;
 	if (json)
@@ -1448,6 +1402,7 @@ DEFPY (show_bgp_srv6,
 static int bgp_clear_prefix(struct vty *vty, const char *view_name, const char *ip_str, afi_t afi,
 			    safi_t safi, struct prefix_rd *prd)
 {
+	struct bgp_rd_iter rd_it;
 	int ret;
 	struct prefix match;
 	struct bgp_dest *dest;
@@ -1481,14 +1436,8 @@ static int bgp_clear_prefix(struct vty *vty, const char *view_name, const char *
 	rib = bgp->rib[afi][safi];
 
 	if (safi == SAFI_MPLS_VPN) {
-		for (dest = bgp_table_top(rib); dest; dest = bgp_route_next(dest)) {
-			const struct prefix *dest_p = bgp_dest_get_prefix(dest);
-
-			if (prd && memcmp(dest_p->u.val, prd->val, 8) != 0)
-				continue;
-
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (table == NULL)
+		for (table = bgp_rd_first(&rd_it, rib); table; table = bgp_rd_next(&rd_it)) {
+			if (prd && memcmp(table->rd.val, prd->val, 8) != 0)
 				continue;
 
 			rm = bgp_node_match(table, &match);
@@ -3664,20 +3613,16 @@ static void bgp_show_summary_instance_header(struct vty *vty, struct bgp *bgp, j
 static unsigned long bgp_show_summary_rib_count(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	struct bgp_table *table = bgp->rib[afi][safi];
-	struct bgp_dest *rd_dest;
+	struct bgp_table *rd_table;
+	struct bgp_rd_iter it;
 	unsigned long count = 0;
 
-	if (safi != SAFI_EVPN)
+	if (!bgp_table_rd_root(table))
 		return bgp_table_count(table);
 
-	/* Global EVPN prefixes are stored in per-RD tables. */
-	for (rd_dest = bgp_table_top(table); rd_dest; rd_dest = bgp_route_next(rd_dest)) {
-		struct bgp_table *rd_table;
-
-		rd_table = bgp_dest_get_bgp_table_info(rd_dest);
-		if (rd_table)
-			count += bgp_table_count(rd_table);
-	}
+	/* the routes of a two-level RIB are in the tables of its RDs */
+	for (rd_table = bgp_rd_first(&it, table); rd_table; rd_table = bgp_rd_next(&it))
+		count += bgp_table_count(rd_table);
 
 	return count;
 }

@@ -92,8 +92,9 @@ static struct bgp_dest *path_in(struct bgp *bgp, safi_t safi, uint16_t number, c
 	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
 	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0, bgp->peer_self,
 		       bgp_attr_intern(&attr), dest);
-	SET_FLAG(pi->flags, BGP_PATH_VALID | BGP_PATH_SELECTED);
+	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
 	bgp_path_info_add(dest, pi);
+	bgp_dest_select(dest, pi);
 	/* the local label a labeled-unicast receiver is sent */
 	if (safi != SAFI_MPLS_VPN) {
 		encode_label(100, &dest->local_label);

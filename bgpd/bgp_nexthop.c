@@ -765,9 +765,10 @@ bool bgp_subgrp_multiaccess_check_v4(struct in_addr nexthop, struct update_subgr
 	return bgp_multiaccess_check(SUBGRP_INST(subgrp), &nh, NULL, subgrp, exclude);
 }
 
-static void bgp_show_bgp_path_info_flags(uint32_t flags, json_object *json)
+static void bgp_show_bgp_path_info_flags(const struct bgp_path_info *path, json_object *json)
 {
 	json_object *json_flags = NULL;
+	uint32_t flags = path->flags;
 
 	if (!json)
 		return;
@@ -779,8 +780,7 @@ static void bgp_show_bgp_path_info_flags(uint32_t flags, json_object *json)
 				CHECK_FLAG(flags, BGP_PATH_DAMPED));
 	json_object_boolean_add(json_flags, "history",
 				CHECK_FLAG(flags, BGP_PATH_HISTORY));
-	json_object_boolean_add(json_flags, "bestpath",
-				CHECK_FLAG(flags, BGP_PATH_SELECTED));
+	json_object_boolean_add(json_flags, "bestpath", bgp_path_is_selected(path));
 	json_object_boolean_add(json_flags, "valid",
 				CHECK_FLAG(flags, BGP_PATH_VALID));
 	json_object_boolean_add(json_flags, "attrChanged",
@@ -843,24 +843,20 @@ static void bgp_show_nexthop_paths(struct vty *vty, struct bgp *bgp,
 					       safi2str(safi));
 			json_object_string_addf(json_path, "prefix", "%pFX",
 						bgp_dest_get_prefix(dest));
-			if (dest->pdest)
-				json_object_string_addf(
-					json_path, "rd",
-					BGP_RD_AS_FORMAT(bgp->asnotation),
-					(struct prefix_rd *)bgp_dest_get_prefix(
-						dest->pdest));
+			if (bgp_dest_rd(dest))
+				json_object_string_addf(json_path, "rd",
+							BGP_RD_AS_FORMAT(bgp->asnotation),
+							bgp_dest_rd(dest));
 			json_object_string_add(
 				json_path, "vrf",
 				vrf_id_to_name(bgp_path->vrf_id));
-			bgp_show_bgp_path_info_flags(path->flags, json_path);
+			bgp_show_bgp_path_info_flags(path, json_path);
 			json_object_array_add(paths, json_path);
 			continue;
 		}
-		if (dest->pdest) {
+		if (bgp_dest_rd(dest)) {
 			vty_out(vty, "    %d/%d %pFX RD ", afi, safi, bgp_dest_get_prefix(dest));
-			vty_out(vty, BGP_RD_AS_FORMAT(bgp->asnotation),
-				(struct prefix_rd *)bgp_dest_get_prefix(
-					dest->pdest));
+			vty_out(vty, BGP_RD_AS_FORMAT(bgp->asnotation), bgp_dest_rd(dest));
 			vty_out(vty, " %s flags 0x%x\n", bgp_path->name_pretty,
 				path->flags);
 		} else

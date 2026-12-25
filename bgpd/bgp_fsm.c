@@ -800,81 +800,35 @@ static void bgp_llgr_stale_timer_expire(struct event *event)
 static void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 {
 	struct bgp *bgp = peer->bgp;
-	struct bgp_dest *dest;
 	struct bgp_path_info *pi, *next;
-	struct bgp_table *table;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
 	struct attr attr;
-	struct attr *old_attr;
 
-	if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN) {
-		for (dest = bgp_table_top(bgp->rib[afi][safi]); dest; dest = bgp_route_next(dest)) {
-			struct bgp_dest *rm;
-
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (!table)
+	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it))
+		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
+		     pi = next) {
+			if (pi->peer != peer)
 				continue;
 
-			for (rm = bgp_table_top(table); rm;
-			     rm = bgp_route_next(rm))
-				for (pi = bgp_dest_get_bgp_path_info(rm);
-				     (pi != NULL) && (next = pi->next, 1); pi = next) {
-					if (pi->peer != peer)
-						continue;
+			if (bgp_attr_get_community(pi->attr) &&
+			    community_include(bgp_attr_get_community(pi->attr), COMMUNITY_NO_LLGR))
+				continue;
 
-					if (bgp_attr_get_community(pi->attr) &&
-					    community_include(
-						    bgp_attr_get_community(
-							    pi->attr),
-						    COMMUNITY_NO_LLGR))
-						continue;
+			if (bgp_attr_get_community(pi->attr) &&
+			    community_include(bgp_attr_get_community(pi->attr),
+					      COMMUNITY_LLGR_STALE))
+				continue;
 
-					if (bgp_attr_get_community(pi->attr) &&
-					    community_include(bgp_attr_get_community(pi->attr),
-							      COMMUNITY_LLGR_STALE))
-						continue;
+			if (bgp_debug_neighbor_events(peer))
+				zlog_debug("%pBP Long-lived set stale community (LLGR_STALE) for: %pFX",
+					   peer, bgp_dest_get_prefix(dest));
 
-					if (bgp_debug_neighbor_events(peer))
-						zlog_debug("%pBP Long-lived set stale community (LLGR_STALE) for: %pFX",
-							   peer, bgp_dest_get_prefix(rm));
-
-					bgp_attr_dup_into(&attr, pi->attr);
-					bgp_attr_add_llgr_community(&attr);
-					old_attr = pi->attr;
-					pi->attr = bgp_attr_intern(&attr);
-					bgp_attr_unintern(&old_attr);
-					bgp_process(bgp, rm, pi, afi, safi);
-				}
+			bgp_attr_dup_into(&attr, pi->attr);
+			bgp_attr_add_llgr_community(&attr);
+			bgp_path_attr_set(dest, pi, bgp_attr_intern(&attr),
+					  BGP_PATH_ATTR_SET_ROUTE);
 		}
-	} else {
-		for (dest = bgp_table_top(bgp->rib[afi][safi]); dest; dest = bgp_route_next(dest))
-			for (pi = bgp_dest_get_bgp_path_info(dest);
-			     (pi != NULL) && (next = pi->next, 1); pi = next) {
-				if (pi->peer != peer)
-					continue;
-
-				if (bgp_attr_get_community(pi->attr) &&
-				    community_include(
-					    bgp_attr_get_community(pi->attr),
-					    COMMUNITY_NO_LLGR))
-					continue;
-
-				if (bgp_attr_get_community(pi->attr) &&
-				    community_include(bgp_attr_get_community(pi->attr),
-						      COMMUNITY_LLGR_STALE))
-					continue;
-
-				if (bgp_debug_neighbor_events(peer))
-					zlog_debug("%pBP Long-lived set stale community (LLGR_STALE) for: %pFX",
-						   peer, bgp_dest_get_prefix(dest));
-
-				bgp_attr_dup_into(&attr, pi->attr);
-				bgp_attr_add_llgr_community(&attr);
-				old_attr = pi->attr;
-				pi->attr = bgp_attr_intern(&attr);
-				bgp_attr_unintern(&old_attr);
-				bgp_process(bgp, dest, pi, afi, safi);
-			}
-	}
 }
 
 static void bgp_graceful_restart_timer_expire(struct event *event)

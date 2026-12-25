@@ -1,0 +1,10 @@
+/* each write of a path outside its writers */
+static void f(struct bgp_dest *dest, struct bgp_path_info *pi, struct attr *attr)
+{
+	pi->attr_w = attr;
+	SET_FLAG(pi->flags_w, BGP_PATH_VALID);
+	pi->extra->labels = NULL;
+	bgp_dest_set_bgp_path_info(dest, pi);
+	pi->next = NULL;
+	new_select->prev = pi;
+}

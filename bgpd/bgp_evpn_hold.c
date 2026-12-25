@@ -164,14 +164,14 @@ static void type5_reconcile_table(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 void bgp_evpn_hold_type5_reconcile(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
 {
 	struct bgp_table *vpn = bgp_vrf->rib[afi][SAFI_MPLS_VPN];
-	struct bgp_dest *pdest;
+	struct bgp_table *rd_table;
+	struct bgp_rd_iter rd_it;
 	bool unsourced;
 
 	type5_reconcile_table(bgp_vrf, afi, SAFI_UNICAST, bgp_vrf->rib[afi][SAFI_UNICAST], p);
 	if (vpn)
-		for (pdest = bgp_table_top(vpn); pdest; pdest = bgp_route_next(pdest))
-			type5_reconcile_table(bgp_vrf, afi, SAFI_MPLS_VPN,
-					      bgp_dest_get_bgp_table_info(pdest), p);
+		for (rd_table = bgp_rd_first(&rd_it, vpn); rd_table; rd_table = bgp_rd_next(&rd_it))
+			type5_reconcile_table(bgp_vrf, afi, SAFI_MPLS_VPN, rd_table, p);
 
 	/* the route without a source path: zebra's prefix, the default route */
 	unsourced = bgp_evpn_type5_unsourced_published(bgp_vrf, afi, p);

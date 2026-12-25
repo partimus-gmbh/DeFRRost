@@ -2527,6 +2527,6 @@ bool bgp_addpath_capable(struct bgp_path_info *bpi, struct peer *peer,
 bool bgp_check_selected(struct bgp_path_info *bpi, struct peer *peer,
 			bool addpath_capable, afi_t afi, safi_t safi)
 {
-	return (CHECK_FLAG(bpi->flags, BGP_PATH_SELECTED) ||
+	return (bgp_path_is_selected(bpi) ||
 		(addpath_capable && bgp_addpath_capable(bpi, peer, afi, safi)));
 }

@@ -6,9 +6,10 @@
 # The checks of the fork's files on a commit range, in this order: the
 # list of the fork's files is current (files.sh check), the tests of the
 # checks pass (tests/run.sh), no goto (check-goto.sh) and no XPath key by a
-# quoted %s (check-xpath-key.sh) in the lines the range adds. Then the
-# length and complexity of the functions the range changes, advisory
-# (report-size.py, it never fails). -Werror on the fork's files is the
+# quoted %s (check-xpath-key.sh) in the lines the range adds, no write of
+# a path of bgpd outside bgpd/bgp_path.c (check-path-writers.sh, bgpd's
+# sources, not only the fork's). Then the length and complexity of the
+# functions the range changes, advisory (report-size.py, it never fails). -Werror on the fork's files is the
 # development build's (Makefile.am).
 #
 # usage: checks.sh RANGE [TREE]
@@ -42,6 +43,7 @@ step "the list of the fork's files" "$here/files.sh" check "$tree"
 step "the tests of the checks" "$here/tests/run.sh"
 step "no goto" "$here/check-goto.sh" "$range" "$tree"
 step "no XPath key by a quoted %s" "$here/check-xpath-key.sh" "$range" "$tree"
+step "a path of bgpd written by its writers only" "$here/check-path-writers.sh" "$range" "$tree"
 echo "fork checks: length and complexity of the changed functions (advisory):"
 "$here/report-size.py" "$range" "$tree" | sed 's/^/  /'
 exit $fail

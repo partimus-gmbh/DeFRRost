@@ -737,13 +737,9 @@ int bgp_ls_update(struct bgp *bgp, struct bgp_ls_nlri *nlri, struct bgp_ls_attr 
 			/* The attribute is changed. */
 			bgp_path_info_set_flag(dest, bpi, BGP_PATH_ATTR_CHANGED);
 
-			UNSET_FLAG(bpi->flags, BGP_PATH_REMOVED);
-			/* unset of previous already took care of pcount */
-			SET_FLAG(bpi->flags, BGP_PATH_VALID);
-
-			bgp_attr_unintern(&bpi->attr);
-			bpi->attr = attr_new;
-			bpi->uptime = monotime(NULL);
+			if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
+				bgp_path_info_restore(dest, bpi);
+			bgp_path_attr_set(dest, bpi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 
 			/* Process change. */
 			bgp_process(bgp, dest, bpi, AFI_BGP_LS, SAFI_BGP_LS);
@@ -755,7 +751,7 @@ int bgp_ls_update(struct bgp *bgp, struct bgp_ls_nlri *nlri, struct bgp_ls_attr 
 
 	/* Make new BGP info. */
 	new = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_REDISTRIBUTE, 0, bgp->peer_self, attr_new, dest);
-	SET_FLAG(new->flags, BGP_PATH_VALID);
+	bgp_path_info_flags_init(new, BGP_PATH_VALID);
 
 	/* Register new BGP information. */
 	bgp_path_info_add(dest, new);
@@ -839,8 +835,7 @@ int bgp_ls_withdraw(struct bgp *bgp, struct bgp_ls_nlri *nlri)
 		}
 
 		/* Mark for deletion */
-		SET_FLAG(bpi->flags, BGP_PATH_REMOVED);
-		UNSET_FLAG(bpi->flags, BGP_PATH_VALID);
+		bgp_path_info_mark_for_delete(dest, bpi);
 
 		/* Process change - triggers withdrawal to peers */
 		bgp_process(bgp, dest, bpi, AFI_BGP_LS, SAFI_BGP_LS);

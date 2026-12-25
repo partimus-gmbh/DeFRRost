@@ -297,7 +297,7 @@ static void fixture_make(void)
 	master.bgp_evpn = &evpn;
 
 	evpn.generation = 1;
-	evpn.rib[AFI_L2VPN][SAFI_EVPN] = bgp_table_init(&evpn, AFI_L2VPN, SAFI_EVPN);
+	evpn.rib[AFI_L2VPN][SAFI_EVPN] = bgp_rd_root_init(&evpn, AFI_L2VPN, SAFI_EVPN);
 	/* empty: a walk of the VNIs finds none */
 	evpn.evpn_bd_hash = hash_create(vni_key, vni_same, "test VNIs");
 	evpn_self.bgp = &evpn;
@@ -336,13 +336,17 @@ static void path_init(struct bgp_path_info *pi, struct bgp_dest *dest, uint32_t 
 {
 	memset(pi, 0, sizeof(*pi));
 	pi->net = dest;
-	pi->attr = &attr0;
+	bgp_path_info_attr_init(pi, &attr0);
 	pi->sub_type = BGP_ROUTE_NORMAL;
-	pi->flags = flags;
+	bgp_path_info_flags_init(pi, flags);
 }
 
-/* The paths a, b, c of p in RED's unicast table, in this order, with their flags. */
-static struct bgp_dest *paths_make(const struct prefix *p, uint32_t fa, uint32_t fb, uint32_t fc)
+/*
+ * The paths a, b, c of p in RED's unicast table, in this order, with their
+ * flags, selected the selected one of them or NULL.
+ */
+static struct bgp_dest *paths_make(const struct prefix *p, uint32_t fa, uint32_t fb, uint32_t fc,
+				   struct bgp_path_info *selected)
 {
 	struct bgp_dest *dest = bgp_node_get(red.rib[AFI_IP][SAFI_UNICAST], p);
 
@@ -354,11 +358,13 @@ static struct bgp_dest *paths_make(const struct prefix *p, uint32_t fa, uint32_t
 	path_b.next = &path_c;
 	path_c.prev = &path_b;
 	bgp_dest_set_bgp_path_info(dest, &path_a);
+	bgp_dest_select(dest, selected);
 	return dest;
 }
 
 static void paths_free(struct bgp_dest *dest)
 {
+	bgp_dest_select(dest, NULL);
 	bgp_dest_set_bgp_path_info(dest, NULL);
 	bgp_dest_unlock_node(dest);
 }
@@ -492,7 +498,7 @@ static void addpath_case(void)
 	 * it, selected or not (c, a valid path of a less preferred peer)
 	 */
 	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
-	dest = paths_make(&p, BGP_PATH_SELECTED, BGP_PATH_MULTIPATH, BGP_PATH_VALID);
+	dest = paths_make(&p, 0, BGP_PATH_MULTIPATH, BGP_PATH_VALID, &path_a);
 	case_start();
 	bgp_commit_hold_take();
 	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 1);
@@ -520,8 +526,8 @@ static void history_case(void)
 
 	prefix_of(&p, "10.2.0.0/24");
 	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
-	dest = paths_make(&p, BGP_PATH_SELECTED | BGP_PATH_VALID,
-			  BGP_PATH_VALID | BGP_PATH_HISTORY, BGP_PATH_VALID | BGP_PATH_REMOVED);
+	dest = paths_make(&p, BGP_PATH_VALID, BGP_PATH_VALID | BGP_PATH_HISTORY,
+			  BGP_PATH_VALID | BGP_PATH_REMOVED, &path_a);
 	case_start();
 	due("a history path is exported",
 	    bgp_evpn_type5_path_exported(&red, AFI_IP, SAFI_UNICAST, &path_b), false);
@@ -548,7 +554,7 @@ static void bestpath_case(void)
 
 	prefix_of(&p, "10.2.0.0/24");
 	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
-	dest = paths_make(&p, BGP_PATH_SELECTED, BGP_PATH_MULTIPATH, 0);
+	dest = paths_make(&p, 0, BGP_PATH_MULTIPATH, 0, &path_a);
 	case_start();
 	bgp_commit_hold_take();
 	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 0);
@@ -575,7 +581,7 @@ static void bestpath_multipath_first_case(void)
 
 	prefix_of(&p, "10.2.0.0/24");
 	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
-	dest = paths_make(&p, BGP_PATH_MULTIPATH, BGP_PATH_SELECTED, 0);
+	dest = paths_make(&p, BGP_PATH_MULTIPATH, 0, 0, &path_b);
 	case_start();
 	bgp_commit_hold_take();
 	bgp_evpn_advertise_type5_route(&red, &path_b, &p, path_b.attr, AFI_IP, SAFI_UNICAST, 0);
@@ -597,7 +603,7 @@ static void moved_case(void)
 	prefix_of(&p, "10.2.0.0/24");
 	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
 	/* a was published; inside the hold the best path moves to b */
-	dest = paths_make(&p, 0, BGP_PATH_SELECTED, BGP_PATH_REMOVED | BGP_PATH_SELECTED);
+	dest = paths_make(&p, 0, 0, BGP_PATH_REMOVED, &path_b);
 	case_start();
 	bgp_commit_hold_take();
 	bgp_evpn_advertise_type5_route(&red, &path_b, &p, path_b.attr, AFI_IP, SAFI_UNICAST, 0);
@@ -618,7 +624,7 @@ static void advertise_off_case(void)
 
 	prefix_of(&p, "10.2.0.0/24");
 	/* advertise is off at the release: every source's route goes */
-	dest = paths_make(&p, BGP_PATH_SELECTED, BGP_PATH_MULTIPATH, 0);
+	dest = paths_make(&p, 0, BGP_PATH_MULTIPATH, 0, &path_a);
 	case_start();
 	bgp_commit_hold_take();
 	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 0);
@@ -679,7 +685,7 @@ static void owner_case(void)
 	struct bgp_path_info_extra_evpn blue_evpn = {};
 	struct bgp_path_info_extra blue_extra = {};
 	struct bgp_path_info blue_pi = {};
-	struct bgp_dest *dest, *pdest;
+	struct bgp_dest *dest;
 	struct bgp_table *rd_table;
 	struct prefix_evpn evp;
 	struct prefix_rd prd;
@@ -697,9 +703,9 @@ static void owner_case(void)
 	blue_pi.peer = &evpn_self;
 	blue_pi.type = ZEBRA_ROUTE_BGP;
 	blue_pi.sub_type = BGP_ROUTE_STATIC;
-	blue_pi.flags = BGP_PATH_VALID;
+	bgp_path_info_flags_init(&blue_pi, BGP_PATH_VALID);
 	blue_pi.net = dest;
-	blue_pi.attr = &attr0;
+	bgp_path_info_attr_init(&blue_pi, &attr0);
 	blue_pi.extra = &blue_extra;
 	blue_extra.evpn = &blue_evpn;
 	blue_evpn.publisher = &blue;
@@ -720,15 +726,15 @@ static void owner_case(void)
 
 	bgp_dest_set_bgp_path_info(dest, NULL);
 	UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
-	pdest = dest->pdest;
-	rd_table = bgp_dest_get_bgp_table_info(pdest);
+	rd_table = bgp_dest_table(dest);
 	/*
-	 * the table is no RD's while its last node goes: an emptied RD table
-	 * is released by an event, and the program has no event loop
+	 * the table is out of its root while its last node goes: an emptied
+	 * RD table is released by an event, and the program has no event loop
 	 */
-	rd_table->rd_dest = NULL;
+	bgp_rd_table_hold(rd_table);
+	bgp_rd_table_detach(rd_table);
 	bgp_dest_unlock_node(dest);
-	bgp_dest_table_detach(pdest);
+	bgp_rd_table_release(rd_table);
 	memset(&red.vrf_prd, 0, sizeof(red.vrf_prd));
 	memset(&blue.vrf_prd, 0, sizeof(blue.vrf_prd));
 	case_end("a withdrawal of one VRF takes no route another VRF published under its RD");

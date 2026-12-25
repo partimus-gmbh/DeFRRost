@@ -50,6 +50,7 @@ struct bgp_bp_install_node {
 #include "bgp_damp.h"
 /* BGP_ADMIN_SHUTDOWN_MSG_LEN, which mgmtd's rules of the model read too */
 #include "bgp_model.h"
+#include "bgp_rib_key.h"
 
 #include "lib/bfd.h"
 
@@ -590,18 +591,10 @@ struct bgp_clearing_info {
 	/* Event to schedule/reschedule processing */
 	struct event *t_sched;
 
-	/* Info for rescheduling the RIB walk */
+	/* Info for rescheduling the RIB walk: its RIB and the key of the last dest examined */
 	afi_t last_afi;
 	safi_t last_safi;
-	struct prefix last_pfx;
-
-	/* For some afi/safi (vpn/evpn e.g.), bgp may do an inner walk
-	 * for an RD-based table; the 'last' info represents the outer walk,
-	 * and this info represents the inner RD table walk.
-	 */
-	afi_t inner_afi;
-	safi_t inner_safi;
-	struct prefix inner_pfx;
+	struct bgp_rib_key last_key;
 
 	/* Counters: current iteration, overall total, and processed count. */
 	uint32_t curr_counter;
@@ -617,8 +610,6 @@ struct bgp_clearing_info {
 #define BGP_CLEARING_INFO_FLAG_OPEN  (1 << 0)
 /* Batch is resuming iteration after yielding */
 #define BGP_CLEARING_INFO_FLAG_RESUME (1 << 1)
-/* Batch has 'inner' resume info set */
-#define BGP_CLEARING_INFO_FLAG_INNER (1 << 2)
 
 /*
  * Helper macro to check if a SAFI supports nexthop prefer-global.
@@ -751,11 +742,16 @@ struct bgp {
 
 	/*
 	 * The tables of RDs of the two-level RIBs that lost their last node,
-	 * each with a lock of the list, and the event that releases them
+	 * listed without a reference, and the event that releases them
 	 * (bgp_table.c).
 	 */
 	struct bgp_emptied_rd_tables_head emptied_rd_tables;
 	struct event *t_emptied_rd_tables;
+	/*
+	 * The holds on the tables of its RDs: every holder gives its hold
+	 * back while the instance is there (bgp_rd_table_hold()).
+	 */
+	uint32_t rd_table_holds;
 
 	uint32_t v_maxmed_onstartup; /* Duration of max-med on start-up */
 #define BGP_MAXMED_ONSTARTUP_UNCONFIGURED  0 /* 0 means off, its the default */

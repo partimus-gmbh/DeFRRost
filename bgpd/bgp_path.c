@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The writers of a path in a table of bgpd: its add to a destination and
+ * its reap, and the flags that the prefix count follows.
+ * Copyright (C) 1996, 97, 98, 99 Kunihiro Ishiguro
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib_errors.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_label.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_path.h"
+#include "bgpd/bgp_trace.h"
+
+DEFINE_HOOK(bgp_snmp_update_stats,
+	    (struct bgp_dest *rn, struct bgp_path_info *pi, bool added),
+	    (rn, pi, added));
+
+
+/*
+ * The aggregates of the instance that owns the table of dest take pi in
+ * (in) or give it up, where pi is usable: at its add, its reap, and where
+ * its flags or its attribute change. A table whose owner selects at once
+ * (the tables of EVPN's VNIs and ESes) has no aggregates.
+ */
+static void bgp_path_aggregates_take(struct bgp_dest *dest, struct bgp_path_info *pi, bool in)
+{
+	struct bgp_table *table = bgp_dest_table(dest);
+
+	if (!table || table->owner_selects || BGP_PATH_HOLDDOWN(pi))
+		return;
+	if (in)
+		bgp_aggregate_increment(table->bgp, bgp_dest_get_prefix(dest), pi, table->afi,
+					table->safi);
+	else
+		bgp_aggregate_decrement(table->bgp, bgp_dest_get_prefix(dest), pi, table->afi,
+					table->safi);
+}
+
+/* Destinations of tables whose owner selects at once, marked and not selected yet. */
+static unsigned int bgp_path_selections_pending;
+
+/* dest of a table whose owner selects at once waits for that selection */
+static void bgp_path_dest_select_pending(struct bgp_dest *dest)
+{
+	if (!CHECK_FLAG(dest->flags, BGP_NODE_SELECT_PENDING))
+		bgp_path_selections_pending++;
+	SET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
+}
+
+void bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,
+				   struct bgp_path_info *pi)
+{
+	frrtrace(3, frr_bgp, bgp_path_info_add, dest, pi, name);
+	struct bgp_path_info *top;
+	struct bgp_table *table;
+
+	top = bgp_dest_get_bgp_path_info(dest);
+
+	pi->next = top;
+	pi->prev = NULL;
+	if (top)
+		top->prev = pi;
+	bgp_dest_set_bgp_path_info(dest, pi);
+
+	/* Add this path info to global hash (per AFI/SAFI table) */
+	table = bgp_dest_table(dest);
+	if (table)
+		bgp_pi_hash_add(&table->pi_hash, pi);
+
+	SET_FLAG(pi->flags_w, BGP_PATH_UNSORTED);
+	/* a new path is a change to select, where the owner selects at once */
+	if (table && table->owner_selects)
+		bgp_path_dest_select_pending(dest);
+	bgp_path_info_lock(pi);
+	bgp_dest_lock_node(dest);
+	peer_lock(pi->peer); /* bgp_path_info peer reference */
+	bgp_dest_set_defer_flag(dest, false);
+	if (pi->peer)
+		pi->peer->stat_pfx_loc_rib++;
+	hook_call(bgp_snmp_update_stats, dest, pi, true);
+	bgp_path_aggregates_take(dest, pi, true);
+}
+
+/*
+ * Do the actual removal of info from RIB, for use by bgp_process
+ * completion callback *only*
+ */
+struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	struct bgp_table *table;
+
+	bgp_path_aggregates_take(dest, pi, false);
+	if (pi->next)
+		pi->next->prev = pi->prev;
+	if (pi->prev)
+		pi->prev->next = pi->next;
+	else
+		bgp_dest_set_bgp_path_info(dest, pi->next);
+
+	pi->next = NULL;
+	pi->prev = NULL;
+
+	/* Remove this path from global hash (per AFI/SAFI table) */
+	table = bgp_dest_table(dest);
+	if (table)
+		bgp_pi_hash_del(&table->pi_hash, pi);
+
+	if (pi->peer)
+		pi->peer->stat_pfx_loc_rib--;
+	hook_call(bgp_snmp_update_stats, dest, pi, false);
+
+	/* the reap of the selected path takes the selection with it */
+	if (dest->selected == pi)
+		dest->selected = NULL;
+	/* a destination without paths has nothing left to select */
+	if (!bgp_dest_get_bgp_path_info(dest))
+		bgp_path_dest_selection_taken(dest);
+	bgp_path_info_unlock(pi);
+	return bgp_dest_unlock_node(dest);
+}
+
+struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	struct bgp_table *table;
+
+	bgp_path_aggregates_take(dest, pi, false);
+	pi->next = NULL;
+	pi->prev = NULL;
+
+	/* Remove this path from global hash (per AFI/SAFI table) */
+	table = bgp_dest_table(dest);
+	if (table)
+		bgp_pi_hash_del(&table->pi_hash, pi);
+
+	if (pi->peer)
+		pi->peer->stat_pfx_loc_rib--;
+	hook_call(bgp_snmp_update_stats, dest, pi, false);
+	bgp_path_info_unlock(pi);
+
+	return bgp_dest_unlock_node(dest);
+}
+
+/* pi is in the list of paths of dest: from its add to its reap. */
+static bool bgp_path_in_table(struct bgp_dest *dest, const struct bgp_path_info *pi)
+{
+	return pi->prev || bgp_dest_get_bgp_path_info(dest) == pi;
+}
+
+/* A path with flags is in holddown (BGP_PATH_HOLDDOWN()). */
+static bool bgp_path_flags_holddown(uint32_t flags)
+{
+	return !CHECK_FLAG(flags, BGP_PATH_VALID) || CHECK_FLAG(flags, BGP_PATH_UNUSEABLE);
+}
+
+/* Adjust pcount as required */
+static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	struct bgp_table *table;
+
+	assert(dest && bgp_dest_table(dest));
+	assert(pi && pi->peer && pi->peer->bgp);
+
+	table = bgp_dest_table(dest);
+
+	if (pi->peer == pi->peer->bgp->peer_self)
+		return;
+
+	if (!BGP_PATH_COUNTABLE(pi) && CHECK_FLAG(pi->flags, BGP_PATH_COUNTED)) {
+		UNSET_FLAG(pi->flags_w, BGP_PATH_COUNTED);
+
+		/* slight hack, but more robust against errors. */
+		if (pi->peer->pcount[table->afi][table->safi])
+			pi->peer->pcount[table->afi][table->safi]--;
+		else
+			flog_err(EC_LIB_DEVELOPMENT, "Asked to decrement 0 prefix count for peer");
+	} else if (BGP_PATH_COUNTABLE(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_COUNTED)) {
+		SET_FLAG(pi->flags_w, BGP_PATH_COUNTED);
+		pi->peer->pcount[table->afi][table->safi]++;
+	}
+}
+
+/*
+ * The one write of the flags of pi that its events decide (set, unset):
+ * the prefix count follows, the aggregates of the instance that owns the
+ * table take the path in or out where it starts or stops being usable, and
+ * a change of a flag the selection reads marks the destination. A path
+ * between its make and its add takes its flags here as well: its prefix
+ * count goes with it into the table, the aggregates and the selection see
+ * it from its add on.
+ */
+static void bgp_path_flags_write(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t set,
+				 uint32_t unset)
+{
+	bool in_table = bgp_path_in_table(dest, pi);
+	uint32_t before = pi->flags;
+	uint32_t after = (before | set) & ~unset;
+	bool usable_before = !bgp_path_flags_holddown(before);
+	bool usable_after = !bgp_path_flags_holddown(after);
+
+	/* out of the aggregates while the path still counts under its old flags */
+	if (in_table && usable_before && !usable_after)
+		bgp_path_aggregates_take(dest, pi, false);
+	pi->flags_w = after;
+	if (CHECK_FLAG(set | unset, BGP_PATH_VALID | BGP_PATH_HISTORY | BGP_PATH_REMOVED))
+		bgp_pcount_adjust(dest, pi);
+	if (in_table && !usable_before && usable_after)
+		bgp_path_aggregates_take(dest, pi, true);
+
+	if (in_table && CHECK_FLAG(before ^ after, BGP_PATH_SELECTION_INPUTS))
+		bgp_path_dest_mark(dest, pi);
+}
+
+void bgp_path_info_mark_for_delete(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	/* kept for its history until the selection reaps it */
+	bgp_path_flags_write(dest, pi, BGP_PATH_REMOVED, BGP_PATH_VALID);
+}
+
+/*
+ * undo the effects of a previous call to bgp_path_info_mark_for_delete; typically
+ * called when a route is deleted and then quickly re-added before the
+ * deletion has been processed
+ */
+void bgp_path_info_restore(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	bgp_path_flags_write(dest, pi, BGP_PATH_VALID, BGP_PATH_REMOVED);
+}
+
+void bgp_path_info_set_flag(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t flag)
+{
+	assert(!CHECK_FLAG(flag, ~(BGP_PATH_SELECTION_INPUTS | BGP_PATH_STALE)));
+	bgp_path_flags_write(dest, pi, flag, 0);
+}
+
+void bgp_path_info_unset_flag(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t flag)
+{
+	assert(!CHECK_FLAG(flag, ~(BGP_PATH_SELECTION_INPUTS | BGP_PATH_STALE)));
+	bgp_path_flags_write(dest, pi, 0, flag);
+}
+
+void bgp_path_info_note_set(struct bgp_path_info *pi, uint32_t flags)
+{
+	assert(!CHECK_FLAG(flags, ~BGP_PATH_OWNER_NOTES));
+	SET_FLAG(pi->flags_w, flags);
+}
+
+void bgp_path_info_note_unset(struct bgp_path_info *pi, uint32_t flags)
+{
+	assert(!CHECK_FLAG(flags, ~BGP_PATH_OWNER_NOTES));
+	UNSET_FLAG(pi->flags_w, flags);
+}
+
+void bgp_path_select_flags_set(struct bgp_path_info *pi, uint32_t flags)
+{
+	assert(!CHECK_FLAG(flags, ~BGP_PATH_SELECTION_WRITES));
+	SET_FLAG(pi->flags_w, flags);
+}
+
+void bgp_path_select_flags_unset(struct bgp_path_info *pi, uint32_t flags)
+{
+	assert(!CHECK_FLAG(flags, ~BGP_PATH_SELECTION_WRITES));
+	UNSET_FLAG(pi->flags_w, flags);
+}
+
+bool bgp_dest_selected_consistent(struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+	bool named = !dest->selected;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		if (pi == dest->selected)
+			named = true;
+		/* a copy for evaluation is never a path of a table */
+		if (CHECK_FLAG(pi->flags, BGP_PATH_COPY_OF_SELECTED))
+			return false;
+	}
+	return named && (!dest->selected || dest->selected->net == dest);
+}
+
+void bgp_dest_select(struct bgp_dest *dest, struct bgp_path_info *new_select)
+{
+	dest->selected = new_select;
+#ifdef DEV_BUILD
+	assert(bgp_dest_selected_consistent(dest));
+#endif
+}
+
+void bgp_path_info_unsorted(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	struct bgp_path_info *first = bgp_dest_get_bgp_path_info(dest);
+
+	SET_FLAG(pi->flags_w, BGP_PATH_UNSORTED);
+	if (pi == first)
+		return;
+	if (pi->next)
+		pi->next->prev = pi->prev;
+	if (pi->prev)
+		pi->prev->next = pi->next;
+	if (first)
+		first->prev = pi;
+	pi->next = first;
+	pi->prev = NULL;
+	bgp_dest_set_bgp_path_info(dest, pi);
+}
+
+void bgp_path_info_flags_init(struct bgp_path_info *pi, uint32_t flags)
+{
+	assert(!pi->prev && (!pi->net || bgp_dest_get_bgp_path_info(pi->net) != pi));
+	SET_FLAG(pi->flags_w, flags);
+}
+
+/* The flags of src for a copy of it: whether src is selected, from its destination. */
+static uint32_t bgp_path_flags_for_copy(const struct bgp_path_info *src)
+{
+	uint32_t flags = src->flags & ~BGP_PATH_COPY_OF_SELECTED;
+
+	if (bgp_path_is_selected(src))
+		SET_FLAG(flags, BGP_PATH_COPY_OF_SELECTED);
+	return flags;
+}
+
+void bgp_path_info_flags_copy(struct bgp_path_info *dst, const struct bgp_path_info *src)
+{
+	bgp_path_info_flags_init(dst, bgp_path_flags_for_copy(src));
+}
+
+
+void bgp_path_dest_selection_taken(struct bgp_dest *dest)
+{
+	if (!CHECK_FLAG(dest->flags, BGP_NODE_SELECT_PENDING))
+		return;
+	UNSET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
+	assert(bgp_path_selections_pending);
+	bgp_path_selections_pending--;
+}
+
+unsigned int bgp_path_dest_selections_pending(void)
+{
+	return bgp_path_selections_pending;
+}
+
+void bgp_path_dest_selections_check(void)
+{
+#ifdef DEV_BUILD
+	assert(!bgp_path_selections_pending);
+#endif
+}
+
+struct bgp *bgp_dest_bgp(struct bgp_dest *dest)
+{
+	return bgp_dest_table(dest)->bgp;
+}
+
+/*
+ * Mark dest for its selection after a change of pi: queued on the
+ * selection of the instance that owns its table for a RIB,
+ * BGP_NODE_SELECT_PENDING where the table's owner selects at once.
+ */
+void bgp_path_dest_mark(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	struct bgp_table *table = bgp_dest_table(dest);
+
+	if (table->owner_selects) {
+		bgp_path_dest_select_pending(dest);
+		return;
+	}
+	/* an instance being deleted selects nothing anymore */
+	if (CHECK_FLAG(table->bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		return;
+	bgp_process(table->bgp, dest, pi, table->afi, table->safi);
+}
+
+/* A change of the route that pi carries: its uptime, the flag, the selection. */
+static void bgp_path_route_changed(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	pi->uptime = monotime(NULL);
+	bgp_path_info_set_flag(dest, pi, BGP_PATH_ATTR_CHANGED);
+	bgp_path_dest_mark(dest, pi);
+}
+
+void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct attr *attr,
+		       unsigned int how)
+{
+	/* the aggregates count what a path carries: out under the old attribute, in under the new */
+	bgp_path_aggregates_take(dest, pi, false);
+	bgp_attr_unintern(&pi->attr_w);
+	pi->attr_w = attr;
+	bgp_path_aggregates_take(dest, pi, true);
+
+	if (!CHECK_FLAG(how, BGP_PATH_ATTR_SET_LOCAL))
+		bgp_path_route_changed(dest, pi);
+}
+
+bool bgp_path_labels_set(struct bgp_dest *dest, struct bgp_path_info *pi,
+			 const struct bgp_labels *labels)
+{
+	struct bgp_labels copy = {};
+	uint8_t num = labels ? labels->num_labels : 0;
+
+	if (bgp_path_info_labels_same(pi, num ? labels->label : NULL, num))
+		return false;
+
+	bgp_path_info_extra_get(pi);
+	bgp_labels_unintern(&pi->extra->labels);
+	pi->extra->labels = NULL;
+	if (num) {
+		memcpy(copy.label, labels->label, sizeof(copy.label));
+		copy.num_labels = num;
+		pi->extra->labels = bgp_labels_intern(&copy);
+	}
+	bgp_path_route_changed(dest, pi);
+	return true;
+}
+
+void bgp_path_info_attr_init(struct bgp_path_info *pi, struct attr *attr)
+{
+	assert(!pi->prev && (!pi->net || bgp_dest_get_bgp_path_info(pi->net) != pi));
+	pi->attr_w = attr;
+}
+
+void bgp_path_info_attr_release(struct bgp_path_info *pi)
+{
+	bgp_attr_unintern(&pi->attr_w);
+}
+
+void bgp_path_info_copy_for_eval(struct bgp_path_info *dst, const struct bgp_path_info *src,
+				 struct attr *attr)
+{
+	memcpy(dst, src, sizeof(*dst));
+	dst->next = NULL;
+	dst->prev = NULL;
+	dst->flags_w = bgp_path_flags_for_copy(src);
+	bgp_path_info_attr_init(dst, attr);
+}

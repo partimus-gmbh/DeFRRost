@@ -62,6 +62,11 @@ frr_northbound*
 /bgpd/test_unencodable_withdraw
 /bgpd/test_bgp_nhc_nexthop
 /bgpd/test_bgp_evpn_nexthop
+/bgpd/test_bgp_exact_match_tables
+/bgpd/test_bgp_rd_entry_model
+/bgpd/test_bgp_rib_walk_model
+/bgpd/test_bgp_rib_iter
+/bgpd/test_bgp_process_queue
 /isisd/test_fuzz_isis_tlv
 /isisd/test_fuzz_isis_tlv_tests.h
 /isisd/test_isis_crypto_auth
