@@ -145,7 +145,7 @@ struct attr_extra {
 	struct bgp_route_evpn *evpn_overlay;
 
 	/* ES info */
-	uint8_t es_flags;
+	uint16_t es_flags;
 	/* Path is not "locally-active" on the advertising VTEP. This is
 	 * translated into an ARP-ND ECOM.
 	 */
@@ -176,6 +176,13 @@ struct attr_extra {
 #define ATTR_ES_L3_NHG_USE    (1 << 5)
 #define ATTR_ES_L3_NHG_ACTIVE (1 << 6)
 #define ATTR_ES_L3_NHG	      (ATTR_ES_L3_NHG_USE | ATTR_ES_L3_NHG_ACTIVE)
+	/* An ES peer's path is static (MAC Mobility sticky) or carries the
+	 * Default Gateway community - only applicable if ATTR_ES_PEER_ACTIVE
+	 * or ATTR_ES_PEER_PROXY is set: zebra decides what that means for the
+	 * sync entry, as for the peer's own route
+	 */
+#define ATTR_ES_PEER_STICKY	(1 << 7)
+#define ATTR_ES_PEER_DEFAULT_GW (1 << 8)
 
 	uint8_t df_alg;
 
@@ -836,14 +843,14 @@ static inline void bgp_attr_set_originator_id(struct attr *attr, struct in_addr 
 		bgp_attr_unset(attr, BGP_ATTR_ORIGINATOR_ID);
 }
 
-static inline uint8_t bgp_attr_get_es_flags(const struct attr *attr)
+static inline uint16_t bgp_attr_get_es_flags(const struct attr *attr)
 {
 	return attr->extra ? attr->extra->es_flags : 0;
 }
 
-static inline void bgp_attr_set_es_flags(struct attr *attr, uint8_t es_flags)
+static inline void bgp_attr_set_es_flags(struct attr *attr, uint16_t es_flags)
 {
-	uint8_t old = bgp_attr_get_es_flags(attr);
+	uint16_t old = bgp_attr_get_es_flags(attr);
 
 	if (es_flags && !old)
 		bgp_attr_extra_get(attr)->es_flags = es_flags;

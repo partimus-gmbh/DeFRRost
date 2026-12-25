@@ -8,10 +8,12 @@
 
 #include <zebra.h>
 
+#include "darr.h"
 #include "hash.h"
 #include "if.h"
 #include "memory.h"
 #include "prefix.h"
+#include "stream.h"
 #include "frrevent.h"
 
 #include "zebra/debug.h"
@@ -23,10 +25,12 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adv.h"
+#include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zserv.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_ADV, "EVPN IRB advertisement entry");
 
@@ -54,6 +58,15 @@ static void zebra_evpn_adv_list_flush(struct zebra_evpn_adv_list_head *head)
 		XFREE(MTYPE_ZEVPN_ADV, entry);
 }
 
+static void zebra_evpn_adv_held_free(struct zebra_evpn_adv_hold **held)
+{
+	struct zebra_evpn_adv_hold *h;
+
+	darr_foreach_p (*held, h)
+		darr_free(h->ips);
+	darr_free(*held);
+}
+
 void zebra_evpn_adv_cleanup(struct zebra_evpn *zevpn)
 {
 	if (zevpn->adv.pending) {
@@ -62,6 +75,112 @@ void zebra_evpn_adv_cleanup(struct zebra_evpn *zevpn)
 	}
 	zebra_evpn_adv_list_flush(&zevpn->adv.applied);
 	zebra_evpn_adv_list_fini(&zevpn->adv.applied);
+	zebra_evpn_adv_held_free(&zevpn->adv.held);
+}
+
+static struct zebra_evpn_adv_hold *zebra_evpn_adv_hold_find(struct zebra_evpn_adv_hold *held,
+							    const struct ethaddr *mac)
+{
+	struct zebra_evpn_adv_hold *h;
+
+	darr_foreach_p (held, h)
+		if (!memcmp(&h->mac, mac, ETH_ALEN))
+			return h;
+	return NULL;
+}
+
+static bool zebra_evpn_adv_ip_in(const struct ipaddr *ips, const struct ipaddr *ip)
+{
+	const struct ipaddr *i;
+
+	darr_foreach_p (ips, i)
+		if (ipaddr_is_same(i, ip))
+			return true;
+	return false;
+}
+
+static bool zebra_evpn_adv_hold_same(const struct zebra_evpn_adv_hold *a,
+				     const struct zebra_evpn_adv_hold *b)
+{
+	const struct ipaddr *i;
+
+	if (darr_len(a->ips) != darr_len(b->ips))
+		return false;
+	darr_foreach_p (a->ips, i)
+		if (!zebra_evpn_adv_ip_in(b->ips, i))
+			return false;
+	return true;
+}
+
+/*
+ * ZEBRA_EVPN_IRB_HOLD: vni, MAC, flags (ZEBRA_EVPN_IRB_HOLD_*), the
+ * addresses held with it, ZEBRA_EVPN_IRB_HOLD_CHUNK at most per message.
+ */
+static void zebra_evpn_adv_hold_send(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+				     bool held, const struct ipaddr *ips)
+{
+	struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	uint n = darr_len(ips), off = 0;
+	struct stream *s;
+
+	if (!client)
+		return;
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("Send IRB HOLD VNI %u MAC %pEA%s addresses %u to %s", zevpn->vni, mac,
+			   held ? "" : " (released)", n, zebra_route_string(client->proto));
+	do {
+		uint cnt = MIN(n - off, ZEBRA_EVPN_IRB_HOLD_CHUNK);
+		uint8_t flags = 0;
+
+		if (held)
+			SET_FLAG(flags, ZEBRA_EVPN_IRB_HOLD_HELD);
+		if (!off)
+			SET_FLAG(flags, ZEBRA_EVPN_IRB_HOLD_FIRST);
+		if (off + cnt == n)
+			SET_FLAG(flags, ZEBRA_EVPN_IRB_HOLD_LAST);
+		s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+		zclient_create_header(s, ZEBRA_EVPN_IRB_HOLD, zebra_vrf_get_evpn_id());
+		stream_putl(s, zevpn->vni);
+		stream_put(s, mac, ETH_ALEN);
+		stream_putc(s, flags);
+		stream_putw(s, cnt);
+		for (uint i = off; i < off + cnt; i++)
+			stream_put_ipaddr(s, &ips[i]);
+		stream_putw_at(s, 0, stream_get_endp(s));
+		zserv_send_message(client, s);
+		off += cnt;
+	} while (off < n);
+}
+
+/*
+ * Tell bgpd what the sets hold now, the applied entries exported or not:
+ * every MAC and address that changed, all of them on a replay.
+ */
+static void zebra_evpn_adv_hold_sync(struct zebra_evpn *zevpn, bool replay)
+{
+	struct zebra_evpn_adv_hold *held = NULL, *h, *old;
+	struct zebra_evpn_adv_entry *entry;
+
+	frr_each (zebra_evpn_adv_list, &zevpn->adv.applied, entry) {
+		h = zebra_evpn_adv_hold_find(held, &entry->macaddr);
+		if (!h) {
+			h = darr_append(held);
+			*h = (struct zebra_evpn_adv_hold){ .mac = entry->macaddr };
+		}
+		if (!entry->mac_only && !IS_IPADDR_NONE(&entry->ip) &&
+		    !zebra_evpn_adv_ip_in(h->ips, &entry->ip))
+			*darr_append(h->ips) = entry->ip;
+	}
+	darr_foreach_p (zevpn->adv.held, old)
+		if (!zebra_evpn_adv_hold_find(held, &old->mac))
+			zebra_evpn_adv_hold_send(zevpn, &old->mac, false, NULL);
+	darr_foreach_p (held, h) {
+		old = zebra_evpn_adv_hold_find(zevpn->adv.held, &h->mac);
+		if (replay || !old || !zebra_evpn_adv_hold_same(old, h))
+			zebra_evpn_adv_hold_send(zevpn, &h->mac, true, h->ips);
+	}
+	zebra_evpn_adv_held_free(&zevpn->adv.held);
+	zevpn->adv.held = held;
 }
 
 /* Counterpart of ref in another set: MAC/IP entries by IP, MAC-only by MAC. */
@@ -88,7 +207,8 @@ static bool zebra_evpn_adv_entry_same(const struct zebra_evpn_adv_entry *a,
 				      const struct zebra_evpn_adv_entry *b)
 {
 	return a->ifindex == b->ifindex && !memcmp(&a->macaddr, &b->macaddr, ETH_ALEN) &&
-	       a->unique == b->unique && a->anycast == b->anycast && a->router == b->router;
+	       a->unique == b->unique && a->anycast == b->anycast && a->router == b->router &&
+	       a->export == b->export;
 }
 
 /*
@@ -112,6 +232,7 @@ static void zebra_evpn_adv_desired_add(const struct zsvc_adv_entry *e, void *arg
 	entry->macaddr = e->mac;
 	entry->ip = e->mac_only ? (struct ipaddr){ .ipa_type = IPADDR_NONE } : e->ip;
 	entry->mac_only = e->mac_only;
+	entry->export = e->export;
 	entry->unique = e->unique;
 	entry->anycast = e->anycast;
 	entry->router = e->router && IS_IPADDR_V6(&e->ip);
@@ -127,12 +248,25 @@ static struct zebra_mac *zebra_evpn_adv_mac_set(struct zebra_evpn *zevpn,
 	struct zebra_mac *mac;
 
 	mac = zebra_evpn_mac_lookup(zevpn, &entry->macaddr);
+	bool was_irb;
+
 	if (!mac)
 		mac = zebra_evpn_mac_add(zevpn, &entry->macaddr);
 
 	mac->gr_refresh_time = monotime(NULL);
-	/* a peer's MAC until now: nothing in the kernel replaces its entry */
+	was_irb = CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB) && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
+	/*
+	 * The MAC's owner until now lets go first, its neighbors included: a
+	 * peer (nothing in the kernel replaces its entry), a host or a peer
+	 * on a local ES. What the duplicate detection knew of it goes too.
+	 */
+	zebra_evpn_rcv_owner_taking(zevpn, &entry->macaddr, NULL);
+	if (!was_irb) {
+		zebra_evpn_neigh_release_mac(zevpn, mac);
+		zebra_evpn_mac_dad_clear(mac);
+	}
 	zebra_evpn_mac_remote_release(zevpn, mac);
+	zebra_evpn_mac_local_release(zevpn, mac);
 	zebra_evpn_mac_clear_fwd_info(mac);
 	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_AUTO | ZEBRA_MAC_IRB);
 	if (entry->anycast)
@@ -141,35 +275,72 @@ static struct zebra_mac *zebra_evpn_adv_mac_set(struct zebra_evpn *zevpn,
 		UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB_ANYCAST);
 	mac->fwd_info.local.ifindex = entry->ifindex;
 	mac->fwd_info.local.vid = vni ? vni->access_vlan : 0;
+	/* a set's MAC is static, it does not move: sequence 0, as its routes say */
+	mac->loc_seq = 0;
+	/* the peers' routes on the MAC are refused from now on */
+	if (!was_irb)
+		zebra_evpn_rcv_owner_changed(zevpn, &entry->macaddr, NULL);
 	return mac;
 }
 
 /* After the last IRB use of a MAC: drop it unless something else uses it. */
+/* A set still uses the MAC: its MAC-only route or one of its addresses. */
+static bool zebra_evpn_adv_mac_in_use(const struct zebra_mac *mac)
+{
+	const struct zebra_neigh *n;
+	struct listnode *node;
+
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY))
+		return true;
+	for (ALL_LIST_ELEMENTS_RO(mac->neigh_list, node, n))
+		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
+			return true;
+	return false;
+}
+
 static void zebra_evpn_adv_mac_release(struct zebra_evpn *zevpn, struct zebra_mac *mac)
 {
-	if (!list_isempty(mac->neigh_list) || CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY))
+	struct ethaddr macaddr = mac->macaddr;
+
+	if (zebra_evpn_adv_mac_in_use(mac))
 		return;
 	UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB | ZEBRA_MAC_IRB_ANYCAST);
 	zebra_evpn_deref_ip2mac(zevpn, mac);
+	/* the peers' routes kept for the MAC may go in now */
+	zebra_evpn_rcv_owner_changed(zevpn, &macaddr, NULL);
 }
 
 static void zebra_evpn_adv_macip_add(struct zebra_evpn *zevpn,
-				     const struct zebra_evpn_adv_entry *entry)
+				     const struct zebra_evpn_adv_entry *entry,
+				     const struct zebra_evpn_adv_entry *cached)
 {
-	struct zebra_mac *mac = zebra_evpn_adv_mac_set(zevpn, entry);
-	struct zebra_neigh *n;
+	struct zebra_mac *mac;
+	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, &entry->ip);
 	uint32_t flags = ZEBRA_NEIGH_IRB;
+	bool owned = n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB) &&
+		     CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL);
 
+	/* a peer's route for the address is refused from now on */
+	if (!owned)
+		zebra_evpn_rcv_owner_taking(zevpn, NULL, &entry->ip);
+	/* exported before, held now */
+	if (!entry->export && cached && cached->export && owned)
+		zebra_evpn_neigh_send_del_to_client(n, ZEBRA_NEIGH_ACTIVE, false /* force */);
+
+	mac = zebra_evpn_adv_mac_set(zevpn, entry);
 	if (entry->unique)
 		SET_FLAG(flags, ZEBRA_NEIGH_SVI_IP);
 	if (entry->router)
 		SET_FLAG(flags, ZEBRA_NEIGH_ROUTER_FLAG);
+	if (!entry->export)
+		SET_FLAG(flags, ZEBRA_NEIGH_IRB_HELD);
 	n = zebra_evpn_neigh_irb_set(zevpn, &entry->ip, mac, entry->ifindex, flags);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("VNI %u: advertising IRB %s MAC %pEA IP %pIA", zevpn->vni,
+		zlog_debug("VNI %u: %s IRB %s MAC %pEA IP %pIA", zevpn->vni,
+			   entry->export ? "advertising" : "holding",
 			   entry->unique ? "unique" : "anycast", &entry->macaddr, &entry->ip);
-	zebra_evpn_neigh_send_add_to_client(zevpn->vni, &n->ip, &n->emac, n->mac, n->flags, 0);
+	zebra_evpn_neigh_send_add_to_client(n);
 }
 
 static void zebra_evpn_adv_macip_del(struct zebra_evpn *zevpn,
@@ -185,10 +356,12 @@ static void zebra_evpn_adv_macip_del(struct zebra_evpn *zevpn,
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u: withdrawing IRB MAC %pEA IP %pIA", zevpn->vni, &n->emac,
 			   &entry->ip);
-	zebra_evpn_neigh_send_del_to_client(zevpn->vni, &n->ip, &n->emac, n->flags,
-					    ZEBRA_NEIGH_ACTIVE, false /* force */);
+	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB_HELD))
+		zebra_evpn_neigh_send_del_to_client(n, ZEBRA_NEIGH_ACTIVE, false /* force */);
 	mac = n->mac;
 	zebra_evpn_neigh_del(zevpn, n);
+	/* the peers' route kept for the address may go in now */
+	zebra_evpn_rcv_owner_changed(zevpn, NULL, &entry->ip);
 	if (mac)
 		zebra_evpn_adv_mac_release(zevpn, mac);
 }
@@ -202,7 +375,7 @@ static void zebra_evpn_adv_mac_only_add(struct zebra_evpn *zevpn,
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u: advertising IRB %s MAC %pEA (MAC-only)", zevpn->vni,
 			   entry->unique ? "unique" : "anycast", &entry->macaddr);
-	zebra_evpn_mac_send_add_to_client(zevpn->vni, &mac->macaddr, mac->flags, 0, NULL);
+	zebra_evpn_mac_send_add_to_client(mac);
 }
 
 static void zebra_evpn_adv_mac_only_del(struct zebra_evpn *zevpn, const struct ethaddr *macaddr)
@@ -215,7 +388,7 @@ static void zebra_evpn_adv_mac_only_del(struct zebra_evpn *zevpn, const struct e
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u: withdrawing IRB MAC %pEA (MAC-only)", zevpn->vni, macaddr);
 	UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY);
-	zebra_evpn_mac_send_del_to_client(zevpn->vni, &mac->macaddr, mac->flags, false);
+	zebra_evpn_mac_send_del_to_client(mac, false);
 	zebra_evpn_adv_mac_release(zevpn, mac);
 }
 
@@ -253,11 +426,10 @@ static bool zebra_evpn_adv_entry_is_current(struct zebra_evpn *zevpn,
 
 static void zebra_evpn_adv_withdraw_mac_cb(struct hash_bucket *bucket, void *arg)
 {
-	struct zebra_evpn *zevpn = arg;
 	struct zebra_mac *mac = bucket->data;
 
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
-		zebra_evpn_mac_send_del_to_client(zevpn->vni, &mac->macaddr, mac->flags, false);
+		zebra_evpn_mac_send_del_to_client(mac, false);
 }
 
 /* Withdraw every local MAC and MAC/IP route of the EVPN. */
@@ -267,8 +439,7 @@ static void zebra_evpn_adv_withdraw_local(struct zebra_evpn *zevpn)
 
 	frr_each (zebra_neigh_db, zevpn->neigh_table, n) {
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) && IS_ZEBRA_NEIGH_ACTIVE(n))
-			zebra_evpn_neigh_send_del_to_client(zevpn->vni, &n->ip, &n->emac, n->flags,
-							    n->state, false);
+			zebra_evpn_neigh_send_del_to_client(n, n->state, false);
 	}
 	if (zevpn->mac_table)
 		hash_iterate(zevpn->mac_table, zebra_evpn_adv_withdraw_mac_cb, zevpn);
@@ -341,7 +512,7 @@ static void zebra_evpn_adv_reconcile(struct zebra_evpn *zevpn, bool force)
 		if (entry->mac_only)
 			zebra_evpn_adv_mac_only_add(zevpn, entry);
 		else
-			zebra_evpn_adv_macip_add(zevpn, entry);
+			zebra_evpn_adv_macip_add(zevpn, entry, cached);
 	}
 
 	/* The desired set becomes the applied one. */
@@ -349,6 +520,10 @@ static void zebra_evpn_adv_reconcile(struct zebra_evpn *zevpn, bool force)
 	while ((entry = zebra_evpn_adv_list_pop(&desired)))
 		zebra_evpn_adv_list_add_tail(&zevpn->adv.applied, entry);
 	zebra_evpn_adv_list_fini(&desired);
+	zebra_evpn_adv_hold_sync(zevpn, force);
+
+	/* The peers of the anycast sets against what is advertised now. */
+	zsvc_adv_peers_check(zevpn->vni);
 }
 
 /* The timer's pass covers every VNI, see zsvc_adv_begin(). */
@@ -458,19 +633,14 @@ void zebra_evpn_adv_schedule_if(struct interface *ifp)
 		zebra_evpn_adv_schedule(zebra_evpn_from_svi(svi, svi), false);
 }
 
-bool zebra_evpn_adv_owns(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
-			 const struct ipaddr *ip)
+void zebra_evpn_adv_applied_walk(struct zebra_evpn *zevpn,
+				 void (*cb)(const struct zebra_evpn_adv_entry *entry, void *arg),
+				 void *arg)
 {
-	struct zebra_mac *mac = zebra_evpn_mac_lookup(zevpn, macaddr);
-	struct zebra_neigh *n;
+	struct zebra_evpn_adv_entry *entry;
 
-	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) && CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
-		return true;
-	if (!ip)
-		return false;
-	n = zebra_evpn_neigh_lookup(zevpn, ip);
-	return n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) &&
-	       CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB);
+	frr_each (zebra_evpn_adv_list, &zevpn->adv.applied, entry)
+		cb(entry, arg);
 }
 
 void zebra_evpn_adv_terminate(void)
