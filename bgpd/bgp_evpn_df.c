@@ -684,7 +684,7 @@ void bgp_evpn_df_es_port(const esi_t *esi, bool locked, uint64_t newest)
 
 	if (!es || !bgp_evpn_is_es_local(es))
 		return;
-	es->port_lock.locked = locked;
+	es->port_locked = locked;
 	bgp_evpn_es_hosts_look(esi);
 	bgp_evpn_df_newest(esi, newest);
 }
@@ -693,7 +693,7 @@ void bgp_evpn_df_es_end(struct bgp_evpn_es *es)
 {
 	bgp_evpn_df_own_away(es);
 	es->df_newest = 0;
-	es->port_lock = (struct evpn_port_lock){};
+	es->port_locked = false;
 	es->port_told_set = false;
 	es->port_facts = (struct evpn_port_facts){};
 	es->port_wait = (struct evpn_df_timer){};
@@ -1158,7 +1158,7 @@ static struct evpn_port_facts df_port_look(struct bgp_evpn_es *es, bool connecte
  * that the port is free, which stands on all of it. zebra reads it in this order.
  * Whether the word for the port was said now or before.
  */
-static bool df_say_all(struct bgp_evpn_es *es, enum evpn_port_word port, bool member,
+static void df_say_all(struct bgp_evpn_es *es, enum evpn_port_word port, bool member,
 		       struct df_word *closes, struct df_word *opens)
 {
 	const bool shuts = port == EVPN_PORT_SHUT;
@@ -1177,7 +1177,6 @@ static bool df_say_all(struct bgp_evpn_es *es, enum evpn_port_word port, bool me
 	if (!shuts)
 		said = all && df_say_port(es, port, member);
 	es->df_marked |= !all || !said;
-	return said;
 }
 
 /*
@@ -1371,9 +1370,8 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, struct df_members *m, bool all
 	/* what ends the reason for that asks for the pass */
 	es->df_waits |= word == EVPN_PORT_WAIT;
 
-	evpn_port_entry(&es->port_lock, port.entry);
-	if (look.connected && df_say_all(es, word, m->own != EVPN_DF_NONE, look.closes, look.opens))
-		evpn_port_hear(&es->port_lock, port.entry, word, true);
+	if (look.connected)
+		df_say_all(es, word, m->own != EVPN_DF_NONE, look.closes, look.opens);
 	darr_free(look.closes);
 	darr_free(look.opens);
 	return look.held;
@@ -2024,7 +2022,7 @@ static void df_port_json(const struct bgp_evpn_es *es, json_object *json)
 	json_object_int_add(json_port, "number", es->port_told.newest);
 	json_object_int_add(json_port, "evisWithOtherMode", es->port_facts.differ);
 	json_object_int_add(json_port, "evisWaiting", es->port_facts.undecided);
-	json_object_boolean_add(json_port, "locked", es->port_lock.locked);
+	json_object_boolean_add(json_port, "locked", es->port_locked);
 	json_object_object_add(json, "port", json_port);
 }
 

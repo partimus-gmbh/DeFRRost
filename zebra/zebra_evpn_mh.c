@@ -286,6 +286,9 @@ static void zebra_evpn_es_lock_moved(struct zebra_evpn_es *es, const char *calle
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 		zebra_evpn_es_evi_count(es_evi);
 	es->df_moved = true;
+	/* bgpd counts the hosts of a locked port as remote ones, and has this from here alone */
+	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
+		zebra_evpn_es_send_add_to_client(es);
 }
 
 void zebra_evpn_es_port_said(const esi_t *esi, const struct zapi_evpn_es_port *port,
@@ -318,9 +321,6 @@ void zebra_evpn_es_port_was_closed(struct zebra_evpn_es *es)
 		return;
 	zebra_evpn_es_lock_moved(es, __func__);
 	zebra_evpn_es_role_eval(es, __func__);
-	/* bgpd counts the hosts of a locked port as remote ones */
-	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
-		zebra_evpn_es_send_add_to_client(es);
 }
 
 bool zebra_evpn_df_words_ahead(void)

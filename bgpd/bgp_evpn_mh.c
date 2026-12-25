@@ -2641,15 +2641,16 @@ static void bgp_evpn_local_es_do_del(struct bgp *bgp, struct bgp_evpn_es *es)
 bool bgp_evpn_es_answers_local(const esi_t *esi)
 {
 	const struct bgp_evpn_es *es;
+	struct evpn_port_lock lock = {};
 
 	/* no segment outlives the multihoming state of the process */
 	if (!bgp_mh_info || !bgp_evpn_is_esi_valid(esi))
 		return false;
 	es = bgp_evpn_es_find(esi);
+	lock.locked = es && es->port_locked;
 	return bgp_evpn_es_answer_local(es, es && CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL),
 					es && CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS),
-					es && evpn_port_closed(&es->port_lock,
-							       bgp_evpn_df_entry(esi)));
+					es && evpn_port_closed(&lock, bgp_evpn_df_entry(esi)));
 }
 
 int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi)

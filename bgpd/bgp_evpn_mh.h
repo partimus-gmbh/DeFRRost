@@ -226,8 +226,11 @@ struct bgp_evpn_es {
 	uint64_t df_number;
 	/* the last number of zebra that was read, of the segment or of one of its EVIs */
 	uint64_t df_newest;
-	/* zebra's port of the segment, as zebra told it last (lib/evpn_port_step.h) */
-	struct evpn_port_lock port_lock;
+	/*
+	 * zebra's port of the segment is locked (lib/evpn_port_step.h), as zebra told it
+	 * last. That bgpd says it is free does not make it so: a newer number refuses it.
+	 */
+	bool port_locked;
 	/* what its hosts were asked with last (bgp_evpn_es_hosts_look()) */
 	bool hosts_local;
 	/* what the last pass said of the port, and how it came to that */
