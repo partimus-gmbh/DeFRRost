@@ -408,7 +408,7 @@ void zneigh_kick_bridge(const struct interface *br_if)
 	if (!br_if)
 		return;
 	kick_rows_on(br_if);
-	zebra_ns_ifp_walk_all(kick_svi_of, (void *)br_if);
+	zebra_l2_uppers_walk_all(br_if->ifindex, kick_svi_of, (void *)br_if);
 }
 
 void zneigh_svi_changed(const struct interface *svi)

@@ -424,6 +424,18 @@ void zebra_l2_uppers_walk(ifindex_t lower, vlanid_t vlan,
 			return;
 }
 
+void zebra_l2_uppers_walk_all(ifindex_t lower, int (*func)(struct interface *ifp, void *arg),
+			      void *arg)
+{
+	const struct zif_upper from = { .lower = lower };
+	struct zif_upper *at;
+
+	for (at = zif_uppers_find_gteq(&uppers, &from); at && at->lower == lower;
+	     at = zif_uppers_next(&uppers, at))
+		if (func(at->zif->ifp, arg) == ZNS_WALK_STOP)
+			return;
+}
+
 /*
  * Update L2 info for a GRE interface. This is called upon interface
  * addition as well as update. Upon add/update, need to inform
