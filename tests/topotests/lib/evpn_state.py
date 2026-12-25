@@ -60,6 +60,8 @@ IGNORED = {
     "used": "seconds since the kernel last used the row",
     "answeredSecondsAgo": "seconds since the kernel answered a write of the row",
     "peerActiveHold": "a running timer",
+    "portNumber": "the last number that zebra drew for a segment",
+    "portWordNumber": "the number that bgpd's word for the port names",
     "seenFrom": "when zebra last began to look at a segment's tc filters",
     "seenTo": "when zebra last had looked at a segment's tc filters",
     "detectionCount": "moves seen inside the detection window, a counter",

@@ -195,5 +195,10 @@ for case in [
     "member: disabled",
     "member: enabled",
     "member: the session of bgpd is over",
+    "member: the next one says it",
+    "member: no EVPN instance is left",
+    "member: said before bgpd heard of it",
+    "member: an instance is back",
+    "member: and bgpd says it anew",
 ]:
     TestZebraEvpnMh.okfail(case)

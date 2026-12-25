@@ -1151,6 +1151,18 @@ static void member_rows(void)
 	zebra_evpn_remote_es_cleanup(session, NULL);
 	session++;
 	check_member("member: the session of bgpd is over", "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_member("member: the next one says it", "member, 1 single-active");
+	/* bgpd is told that the segment ends */
+	zmh_info->es_base_evpn = NULL;
+	zebra_evpn_es_base_seek();
+	check_member("member: no EVPN instance is left", "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_member("member: said before bgpd heard of it", "no member, 0 single-active");
+	originator_set();
+	check_member("member: an instance is back", "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_member("member: and bgpd says it anew", "member, 1 single-active");
 }
 
 int main(int argc, char **argv)
