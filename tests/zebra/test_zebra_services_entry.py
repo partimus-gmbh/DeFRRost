@@ -540,6 +540,15 @@ TestZebraServicesEntry.okfail(
     "the bridge began to filter while zebra was away, IPv6 vrrp sets"
 )
 TestZebraServicesEntry.okfail("the bridge no longer filters by VLAN, IPv6 vrrp sets")
+TestZebraServicesEntry.okfail("a backup that routes")
+TestZebraServicesEntry.okfail("a backup without the setting")
+TestZebraServicesEntry.okfail("a backup on its way")
+TestZebraServicesEntry.okfail("a backup behind a reverse path filter")
+TestZebraServicesEntry.okfail("a reverse path filter that cannot be read")
+TestZebraServicesEntry.okfail("a backup whose entry is refused")
+TestZebraServicesEntry.okfail("a backup whose filter does not go")
+TestZebraServicesEntry.okfail("a backup that is let")
+TestZebraServicesEntry.okfail("a backup that cannot route and gets no filter")
 TestZebraServicesEntry.okfail("the bridge begins to filter by VLAN, backups that route")
 TestZebraServicesEntry.okfail(
     "the bridge began to filter while zebra was away, backups that route"

@@ -25,12 +25,31 @@
 #include <linux/if.h>
 #include <linux/rtnetlink.h>
 
+#include "lib/printfrr.h"
+
+/* the kernel's reverse path filter of all devices, -1: it cannot be read */
+static int kernel_rp_filter;
+
+/* No other setting of the kernel can be read */
+static FILE *kernel_file(const char *path, const char *mode)
+{
+	static char value[16];
+
+	if (!strstr(path, "/ipv4/conf/") || !strstr(path, "/rp_filter") || kernel_rp_filter < 0) {
+		errno = ENOENT;
+		return NULL;
+	}
+	snprintfrr(value, sizeof(value), "%d\n", strstr(path, "/all/") ? kernel_rp_filter : 0);
+	return fmemopen(value, strlen(value), mode);
+}
+
+#define fopen kernel_file
 #include "zebra/zebra_services.c"
+#undef fopen
 
 #include "lib/command.h"
 #include "lib/debug.h"
 #include "lib/lib_vty.h"
-#include "lib/printfrr.h"
 #include "lib/vty.h"
 
 #include "zebra/debug.h"
@@ -656,6 +675,18 @@ static bool bridge_filters(void)
 	return ((const struct zebra_if *)bridge->info)->l2info.br.bridge.vlan_aware;
 }
 
+/* On one SVI the sets of one MAC have one device: whether one of them serves on it */
+static bool device_serves(ifindex_t dev)
+{
+	for (unsigned int i = 0; i < kernel.n; i++) {
+		const struct zsvc_delivery *d = delivery_of(i);
+
+		if (d && d->bound && d->cur.dev == dev && d->goal == ZSVC_GOAL_SERVING)
+			return true;
+	}
+	return false;
+}
+
 /* What a pass may not ask for behind the request before, where a backup may route */
 static const char *standby_early(uint32_t before)
 {
@@ -671,7 +702,8 @@ static const char *standby_early(uint32_t before)
 			if ((*o)->req.op <= before)
 				continue;
 			if ((*o)->kind == ZSVC_KA && (*o)->ifindex == d->cur.dev &&
-			    (*o)->op_want && d->goal != ZSVC_GOAL_SERVING)
+			    (*o)->op_want && d->goal != ZSVC_GOAL_SERVING &&
+			    prefix_same(&(*o)->addr, bds[i].addrs[0]->address))
 				return "a backup asks for an address of the set";
 			if ((*o)->kind != ZSVC_KF || (*o)->op_want)
 				continue;
@@ -681,7 +713,7 @@ static const char *standby_early(uint32_t before)
 			    !((*o)->error && !(*o)->error_want) && (!e || e->known != ZFDB_GW_IN))
 				return "the filter goes before the entry is in";
 		}
-		if (d->goal != ZSVC_GOAL_SERVING && d->cur.dev &&
+		if (d->goal != ZSVC_GOAL_SERVING && d->cur.dev && !device_serves(d->cur.dev) &&
 		    !ZEBRA_IF_IS_PROTODOWN((struct zebra_if *)zsvc_if_lookup(d->cur.dev)->info))
 			return "the device of a backup is let go";
 	}
@@ -744,15 +776,16 @@ static const struct zsvc_delivery *delivery_of(unsigned int bd)
 
 /*
  * Whether the node routes what the bridge domain sends to the MAC: it is the
- * master, or a backup that may, and vrrpd has said so
+ * master, or a backup that may and can, and vrrpd has said so
  */
 static bool routes(unsigned int bd)
 {
 	char why[160];
 
 	return kernel.serves[bd] ||
-	       (kernel.standby[bd] && zsvc_vrrp_state(&bds[bd].vpls->anycasts[0], kernel.family,
-						      why, sizeof(why)) == ZSVC_VRRP_BACKUP);
+	       (kernel.standby[bd] && !(kernel_rp_filter && kernel.family == AF_INET) &&
+		zsvc_vrrp_state(&bds[bd].vpls->anycasts[0], kernel.family, why, sizeof(why)) ==
+			ZSVC_VRRP_BACKUP);
 }
 
 /* Whether a filter drops the frames of the bridge domain on their way */
@@ -989,6 +1022,7 @@ enum step {
 	S_TURN_SECOND,
 	S_SVI_COMES,
 	S_FIRST_GOES,
+	S_RP_FILTER,
 	STEP_MAX,
 };
 
@@ -1000,6 +1034,7 @@ static const char *const step_names[] = {
 	"the second turns",
 	"the second SVI comes",
 	"the first set goes",
+	"the reverse path filter changes",
 };
 
 /* False: it cannot be now */
@@ -1045,6 +1080,11 @@ static bool step_do(enum step step)
 		kernel.gone[0] = true;
 		bds[0].vpls->vrrp_sets = 0;
 		return true;
+	case S_RP_FILTER:
+		if (!kernel.standby[0] && !kernel.standby[1])
+			return false;
+		kernel_rp_filter = !kernel_rp_filter;
+		return true;
 	case STEP_MAX:
 		break;
 	}
@@ -1075,6 +1115,7 @@ static void begin(const struct start *s)
 
 	services_reset();
 	memset(&kernel, 0, sizeof(kernel));
+	kernel_rp_filter = 0;
 	kernel.mac = *s->mac;
 	kernel.n = s->n;
 	kernel.left = s->left;
@@ -1137,6 +1178,84 @@ static const char *settle(const struct start *s)
 			(void)elects(i, s->serving & (1 << i));
 		elected = true;
 	}
+}
+
+/* What a backup of the first bridge domain shows, NULL: no reason */
+static bool standby_shows(const char *state, const char *reason)
+{
+	const struct zsvc_anycast *set = &bds[0].vpls->anycasts[0];
+	enum zsvc_standby is;
+	char buf[900];
+	bool ok, any;
+
+	is = zsvc_standby_state(bds[0].vpls, set, false, buf, sizeof(buf));
+	ok = !strcmp(zsvc_standby_names[is], state);
+	any = zsvc_standby_detail(bds[0].vpls, set, buf, sizeof(buf));
+	ok = ok && any == !!reason && (!any || (strstr(buf, reason) && !strncmp(buf, "IPv4: ", 6)));
+	if (!ok)
+		printf("shown: %s, %s, not %s, %s\n", zsvc_standby_names[is], any ? buf : "-",
+		       state, reason ?: "-");
+	return ok;
+}
+
+/* Passes and answers until there is nothing more to it. The kernel goes on refusing mood */
+static void standby_goes_on(unsigned int mood)
+{
+	kernel.mood = mood;
+	for (unsigned int i = 0; i < 6; i++) {
+		pass_later();
+		while (kernel_answers(BY_MOOD))
+			;
+	}
+}
+
+static void standby_shown(void)
+{
+	static const struct start s = { .mac = &addr, .n = 1, .vrrp = true, .standby = 1 };
+	struct zsvc_anycast *set = &bds[0].vpls->anycasts[0];
+	/* the bridge is the SVI here */
+	const unsigned int filter_stays = REFUSES_OLD_FILTER_OUT;
+
+	begin(&s);
+	say("a backup that routes", !settle(&s) && standby_shows("forwarding", NULL) &&
+					    kernel.entries[0] && !kernel_drops(bridge));
+	set->standby_forwarding = false;
+	standby_goes_on(0);
+	say("a backup without the setting",
+	    standby_shows("closed", NULL) && !kernel.entries[0] && kernel_drops(bridge));
+	set->standby_forwarding = true;
+	pass_later();
+	say("a backup on its way", standby_shows("opening", NULL));
+	standby_goes_on(0);
+
+	kernel_rp_filter = 2;
+	standby_goes_on(0);
+	say("a backup behind a reverse path filter",
+	    standby_shows("blocked", "net.ipv4.conf.all.rp_filter is 2") && kernel_drops(bridge));
+	kernel_rp_filter = -1;
+	event_cancel(&zsvc_retry_ev);
+	zsvc_retry_at = 0;
+	standby_goes_on(0);
+	say("a reverse path filter that cannot be read",
+	    standby_shows("blocked", "net.ipv4.conf.all.rp_filter cannot be read") &&
+		    zsvc_retry_ev);
+	kernel_rp_filter = 0;
+
+	standby_goes_on(REFUSES_ENTRY_IN);
+	say("a backup whose entry is refused",
+	    standby_shows("blocked", "refused the bridge's own entry") && kernel_drops(bridge));
+	standby_goes_on(filter_stays);
+	say("a backup whose filter does not go",
+	    standby_shows("blocked", "the kernel refused the drop filter") && !kernel.entries[0]);
+	standby_goes_on(0);
+	say("a backup that is let", standby_shows("forwarding", NULL));
+
+	kernel_rp_filter = 1;
+	standby_goes_on(REFUSES_FILTER_IN);
+	say("a backup that cannot route and gets no filter",
+	    standby_shows("blocked", "; the kernel refused the drop filter") && !kernel.entries[0]);
+	kernel_rp_filter = 0;
+	kernel.mood = 0;
 }
 
 /* ---- one set ---- */
@@ -2933,6 +3052,7 @@ int main(int argc, char **argv)
 			  "the bridge began to filter while zebra was away, IPv6 vrrp sets");
 	filtering_changes(false, true, true, true,
 			  "the bridge no longer filters by VLAN, IPv6 vrrp sets");
+	standby_shown();
 	filtering_changes_standby(false, false,
 				  "the bridge begins to filter by VLAN, backups that route");
 	filtering_changes_standby(true, false,
