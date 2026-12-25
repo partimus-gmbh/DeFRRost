@@ -671,12 +671,23 @@ static bool as_one(const struct world *w)
 }
 
 /*
- * It has its rows as if there were none for single VLANs. Those of chain 0 are
- * of the time when its VLANs were closed.
+ * An all-active port without a row of the time when its VLANs were closed. What
+ * its peers sent holds nothing back there.
  */
-static bool as_ever(const struct world *w)
+static bool peers_hold_nothing(const struct world *w)
 {
-	return as_one(w) && !((w->k.rows | w->k.changed) & CHAIN0);
+	return w->form == ALL_ACTIVE && !((w->k.rows | w->k.changed) & CHAIN0);
+}
+
+/* the frames of the peers in VLANs that are open for the others */
+static uint32_t echo(uint32_t shut)
+{
+	uint32_t frames = 0;
+
+	for (int v = 0; v < VLANS; v++)
+		if (!(shut & LEAVING(v, OF_OVERLAY)))
+			frames |= LEAVING(v, OF_PEER);
+	return frames;
 }
 
 static bool in_doubt(const struct world *w)
@@ -702,7 +713,7 @@ static bool messages_right(const struct world *w, const struct pass *pass, uint8
 		return broken(w, pass, "a message to a hook that cannot be read");
 	if (w->form == NO_SEGMENT && held(w) && there & CHAIN0 && !(there & ~pass->del & CHAIN0))
 		return broken(w, pass, "the last trace goes");
-	if (w->form != NO_SEGMENT && in_doubt(w) && !as_one(w) &&
+	if (w->form != NO_SEGMENT && in_doubt(w) && !peers_hold_nothing(w) && !as_one(w) &&
 	    (pass->put & ACCEPTS || dels || pass->closed || pass->open))
 		return broken(w, pass, "opens or speaks in doubt");
 	if (w->form == ALL_ACTIVE && held(w) && dels)
@@ -711,12 +722,17 @@ static bool messages_right(const struct world *w, const struct pass *pass, uint8
 	/* the worst: all that opens, and no more */
 	arrive(&after.k, pass->put & ACCEPTS, dels);
 	opened = passing(&after.k, untagged);
-	if (as_ever(w)) {
+	if (peers_hold_nothing(w)) {
 		/* the filters for its peers can be missing for good */
-		if (!held(w) &&
+		shut &= ~echo(shut);
+		if (as_one(w) && !held(w) &&
 		    w->k.rows & ~pass->want & ~pass->del & (w->unread & 2 ? ~HOOK_OUT : ~0u))
 			return broken(w, pass, "a row nobody wants waits for something");
-	} else if (shut & ~before & opened)
+		if (pass->want & ACCEPTS & ~there & ~pass->put && !(w->unread & 2) &&
+		    !(w->k.changed & ACCEPTS))
+			return broken(w, pass, "an accept waits for something");
+	}
+	if (shut & ~before & opened && !(peers_hold_nothing(w) && as_one(w)))
 		return broken(w, pass, "lets pass what has to stay stopped");
 
 	/* and what stops the most: all that closes */
@@ -1009,9 +1025,10 @@ static bool unread_hook(void)
 }
 
 /*
- * The node becomes the forwarder, and nobody else is one any more: its drop
- * goes, or the site gets no broadcast for good. The echo of a peer is the
- * smaller harm. A port whose VLANs were closed waits, it can be the loop.
+ * The node becomes the forwarder, for all or for one VLAN, and nobody else is
+ * one any more: its drop goes or the accept comes, or the site gets no broadcast
+ * for good. The echo of a peer is the smaller harm. A port whose VLANs were
+ * closed waits, it can be the loop.
  */
 static bool forwarder_with_lasting(void)
 {
@@ -1034,6 +1051,16 @@ static bool forwarder_with_lasting(void)
 			pass_make(&pass, &w);
 			if (!(pass.del & BIT(CHAIN_ALL)))
 				ok = broken(&w, &pass, lasts->what);
+
+			/* one VLAN, and nobody knows yet what leaves without a tag */
+			w.evis = BIT(N) | BIT(V);
+			w.answers = BIT(N);
+			w.doubt = ZEVPN_ROWS_DOUBT_FAILED;
+			pass_make(&pass, &w);
+			if (!(pass.put & BIT(CHAIN_N)) || pass.del & BIT(CHAIN_ALL))
+				ok = broken(&w, &pass, lasts->what);
+			w.evis = w.answers = 0;
+			w.doubt = ZEVPN_ROWS_DOUBT_NONE;
 
 			w.k.rows |= BIT(OUT_ALL);
 			pass_make(&pass, &w);
