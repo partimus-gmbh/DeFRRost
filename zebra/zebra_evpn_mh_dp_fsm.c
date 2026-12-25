@@ -9,37 +9,10 @@
 #include <zebra.h>
 
 #include "lib/darr.h"
+#include "lib/evpn_df_word.h"
 
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
 #include "zebra/zebra_evpn_pace.h"
-
-static bool role_peer_wins(const struct zevpn_role_facts *facts, const struct zevpn_role_peer *peer)
-{
-	if (peer->df_pref != facts->df_pref)
-		return peer->df_pref > facts->df_pref;
-	return ipaddr_cmp(&peer->vtep_ip, &facts->originator) < 0;
-}
-
-static void role_elect(const struct zevpn_role_facts *facts, struct zevpn_role_answer *answer)
-{
-	unsigned int i;
-
-	answer->role = ZEVPN_ROLE_DF;
-	answer->reason = ZEVPN_ROLE_ELECTED;
-	for (i = 0; i < facts->peer_count; i++) {
-		const struct zevpn_role_peer *peer = &facts->peers[i];
-
-		if (peer->leaving || !peer->es_route)
-			continue;
-		if (peer->df_alg != EVPN_MH_DF_ALG_PREF) {
-			answer->role = ZEVPN_ROLE_NOT_DF;
-			answer->reason = ZEVPN_ROLE_ALGORITHM;
-			return;
-		}
-		if (role_peer_wins(facts, peer))
-			answer->role = ZEVPN_ROLE_NOT_DF;
-	}
-}
 
 static void role_peers(const struct zevpn_role_facts *facts, struct zevpn_role_answer *answer)
 {
@@ -58,6 +31,8 @@ static void role_peers(const struct zevpn_role_facts *facts, struct zevpn_role_a
 
 void zevpn_role_decide(const struct zevpn_role_facts *facts, struct zevpn_role_answer *answer)
 {
+	enum evpn_df_extent extent;
+
 	memset(answer, 0, sizeof(*answer));
 
 	if (!facts->local) {
@@ -65,21 +40,26 @@ void zevpn_role_decide(const struct zevpn_role_facts *facts, struct zevpn_role_a
 		answer->reason = ZEVPN_ROLE_REMOTE;
 		return;
 	}
-	/* without an address there is no election, but the first one keeps the port closed */
-	if (facts->bypass || (!facts->delay && ipaddr_is_zero(&facts->originator))) {
+	if (facts->bypass) {
 		answer->role = ZEVPN_ROLE_DF;
-		answer->reason = facts->bypass ? ZEVPN_ROLE_BYPASS : ZEVPN_ROLE_NOT_READY;
+		answer->reason = ZEVPN_ROLE_BYPASS;
 		return;
 	}
 
-	if (!ipaddr_is_zero(&facts->originator))
-		role_peers(facts, answer);
-	if (!facts->up || facts->delay) {
-		answer->role = ZEVPN_ROLE_NOT_DF;
-		answer->reason = facts->up ? ZEVPN_ROLE_DELAY : ZEVPN_ROLE_DOWN;
+	role_peers(facts, answer);
+	answer->role = ZEVPN_ROLE_NOT_DF;
+	if (!facts->up) {
+		answer->reason = ZEVPN_ROLE_DOWN;
 		return;
 	}
-	role_elect(facts, answer);
+	extent = evpn_df_extent(false, facts->evis, facts->evis_forwarding);
+	if (extent == EVPN_DF_FOR_ALL)
+		answer->role = ZEVPN_ROLE_DF;
+	answer->some = extent == EVPN_DF_FOR_SOME;
+	if (extent == EVPN_DF_NO_EVI)
+		answer->reason = ZEVPN_ROLE_NO_EVI;
+	else
+		answer->reason = facts->evis_said ? ZEVPN_ROLE_ELECTED : ZEVPN_ROLE_NO_WORD;
 }
 
 const char *zevpn_role_reason_text(enum zevpn_role_reason reason)
@@ -89,14 +69,12 @@ const char *zevpn_role_reason_text(enum zevpn_role_reason reason)
 		return "not local";
 	case ZEVPN_ROLE_BYPASS:
 		return "bypass";
-	case ZEVPN_ROLE_NOT_READY:
-		return "not ready";
 	case ZEVPN_ROLE_DOWN:
 		return "down";
-	case ZEVPN_ROLE_DELAY:
-		return "delay";
-	case ZEVPN_ROLE_ALGORITHM:
-		return "algorithm mismatch";
+	case ZEVPN_ROLE_NO_EVI:
+		return "no EVI";
+	case ZEVPN_ROLE_NO_WORD:
+		return "no word of bgpd";
 	case ZEVPN_ROLE_ELECTED:
 		return "elected";
 	}
@@ -124,7 +102,8 @@ bool zevpn_es_port_step(struct zevpn_es_port *told, const struct zevpn_role_answ
 	if (was.port != port || was.bridge != bridge)
 		memset(&was, 0, sizeof(was));
 	if (port != IFINDEX_INTERNAL && bridge != IFINDEX_INTERNAL) {
-		want.non_df = answer->role == ZEVPN_ROLE_NOT_DF;
+		/* the port as a whole is closed only if each EVI is */
+		want.non_df = answer->role == ZEVPN_ROLE_NOT_DF && !answer->some;
 		want.backup_nhg = backup_nhg;
 		if (!zevpn_role_too_many_peers(answer)) {
 			want.peer_count = answer->peer_count;
@@ -880,7 +859,7 @@ static bool look_cleared(const struct zebra_tc_look *look)
 /*
  * The overlay's broadcast is told apart for the segment, by a mark: it is
  * all-active, its port is a bond in a bridge with a VXLAN device, outside
- * bypass, and the node has an originator address.
+ * bypass.
  */
 static bool es_active(const struct dp_ctx *ctx, const struct zevpn_dp_es *es)
 {
@@ -888,8 +867,7 @@ static bool es_active(const struct dp_ctx *ctx, const struct zevpn_dp_es *es)
 	const struct dp_dev *bridge = port ? ctx_bridge(ctx, port->dev) : NULL;
 
 	return !es->closed && bridge && bridge->vxlan && port->dev->kind == ZEVPN_DP_KIND_BOND &&
-	       es->role.role != ZEVPN_ROLE_NONE && es->role.reason != ZEVPN_ROLE_BYPASS &&
-	       es->role.reason != ZEVPN_ROLE_NOT_READY;
+	       es->role.role != ZEVPN_ROLE_NONE && es->role.reason != ZEVPN_ROLE_BYPASS;
 }
 
 /* The drops of a place, one of each. */
@@ -2417,7 +2395,6 @@ enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind)
 	case ZEVPN_DP_REASON_BYPASS:
 		return ZEVPN_DP_NONE;
 	case ZEVPN_DP_REASON_STRAY:
-	case ZEVPN_DP_REASON_NO_ORIGINATOR:
 	case ZEVPN_DP_REASON_NO_BOND:
 	case ZEVPN_DP_REASON_PER_VNI:
 	case ZEVPN_DP_REASON_TOO_MANY_PEERS:
@@ -2765,8 +2742,6 @@ static void judge_unsupported(struct judge *j)
 	const struct zevpn_dp_es *es = j->es;
 	unsigned int i;
 
-	if (es->role.reason == ZEVPN_ROLE_NOT_READY)
-		judge_say(j, ZEVPN_DP_REASON_NO_ORIGINATOR, es->port);
 	if (j->port && j->port->dev->kind != ZEVPN_DP_KIND_BOND)
 		judge_say(j, ZEVPN_DP_REASON_NO_BOND, es->port);
 	for (i = 0; j->bridge && i < facts->dev_count; i++)

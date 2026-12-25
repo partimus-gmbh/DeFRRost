@@ -39,13 +39,14 @@ static void check(const char *name, bool ok)
 
 enum fault {
 	FAULT_NONE,
-	FAULT_ADDRESS_TURNED,
-	FAULT_FIRST_PEER_ALONE,
-	FAULT_TEN_VOTE,
-	FAULT_LEAVING_VOTES,
-	FAULT_NO_ROUTE_VOTES,
+	FAULT_LEAVING_FILTERED,
+	FAULT_NO_ROUTE_FILTERED,
 	FAULT_BYPASS_FILTERS,
+	FAULT_BYPASS_ASKS,
 	FAULT_DOWN_OPEN,
+	FAULT_NO_EVI_OPEN,
+	FAULT_ONE_IS_ALL,
+	FAULT_SOME_IS_NONE,
 	/* the port */
 	FAULT_BACKUP_LATE,
 	FAULT_BRIDGE_KEEPS,
@@ -127,73 +128,48 @@ static void decide(const struct zevpn_role_facts *facts, struct zevpn_role_answe
 	assert(facts->peer_count <= PEERS);
 	for (i = 0; i < facts->peer_count; i++) {
 		peers[i] = facts->peers[i];
-		if (fault == FAULT_ADDRESS_TURNED)
-			peers[i].vtep_ip = addr(255 - addr_last(&peers[i].vtep_ip));
-		if (fault == FAULT_LEAVING_VOTES)
+		if (fault == FAULT_LEAVING_FILTERED)
 			peers[i].leaving = false;
-		if (fault == FAULT_NO_ROUTE_VOTES)
+		if (fault == FAULT_NO_ROUTE_FILTERED)
 			peers[i].es_route = true;
 	}
 	wrong.peers = peers;
-	if (fault == FAULT_ADDRESS_TURNED && addr_last(&facts->originator))
-		wrong.originator = addr(255 - addr_last(&facts->originator));
-	if (fault == FAULT_FIRST_PEER_ALONE)
-		wrong.peer_count = MIN(facts->peer_count, 1U);
-	if (fault == FAULT_TEN_VOTE)
-		wrong.peer_count = MIN(facts->peer_count, (unsigned int)ES_VTEP_MAX_CNT);
-	if (fault == FAULT_BYPASS_FILTERS)
+	if (fault == FAULT_BYPASS_FILTERS || fault == FAULT_BYPASS_ASKS)
 		wrong.bypass = false;
 	if (fault == FAULT_DOWN_OPEN)
 		wrong.up = true;
+	if (fault == FAULT_NO_EVI_OPEN && !facts->evis)
+		wrong.evis = wrong.evis_said = wrong.evis_forwarding = 1;
+	if (fault == FAULT_ONE_IS_ALL && facts->evis_forwarding)
+		wrong.evis_forwarding = facts->evis;
+	if (fault == FAULT_SOME_IS_NONE && facts->evis_forwarding < facts->evis)
+		wrong.evis_forwarding = 0;
 	zevpn_role_decide(&wrong, &other);
 	if (fault == FAULT_BYPASS_FILTERS) {
 		other.role = answer->role;
 		other.reason = answer->reason;
-		*answer = other;
-		return;
 	}
-	answer->role = other.role;
-	answer->reason = other.reason;
+	*answer = other;
 }
 
 /* ---- what the role has to be ---- */
 
-struct node {
-	uint16_t pref;
-	uint8_t last;
-};
-
-/* the designated forwarder first */
-static int node_cmp(const void *a, const void *b)
-{
-	const struct node *x = a, *y = b;
-
-	if (x->pref != y->pref)
-		return y->pref - x->pref;
-	return x->last - y->last;
-}
-
 static bool role_right(const struct zevpn_role_facts *f, const struct zevpn_role_answer *a)
 {
-	struct node nodes[PEERS + 1] = { { f->df_pref, addr_last(&f->originator) } };
-	unsigned int i, voters = 1, others = 0, filtered = 0;
-	bool silent = !f->local || f->bypass || !addr_last(&f->originator);
-	enum zevpn_role role = ZEVPN_ROLE_DF;
+	const bool open = f->local && !f->bypass && f->up;
+	unsigned int i, filtered = 0;
+	/* from the last row to the first */
+	enum zevpn_role role = f->evis && f->evis_forwarding == f->evis ? ZEVPN_ROLE_DF
+									: ZEVPN_ROLE_NOT_DF;
 	enum zevpn_role_reason reason = ZEVPN_ROLE_ELECTED;
 
-	for (i = 0; i < f->peer_count; i++) {
+	for (i = 0; f->local && !f->bypass && i < f->peer_count; i++) {
 		if (f->peers[i].leaving || !f->peers[i].es_route)
 			continue;
-		if (!silent) {
-			if (a->peer_count <= ES_VTEP_MAX_CNT &&
-			    !ipaddr_is_same(&a->peers[filtered], &f->peers[i].vtep_ip))
-				return false;
-			filtered++;
-		}
-		if (f->peers[i].df_alg != EVPN_MH_DF_ALG_PREF)
-			others++;
-		nodes[voters].pref = f->peers[i].df_pref;
-		nodes[voters++].last = addr_last(&f->peers[i].vtep_ip);
+		if (a->peer_count <= ES_VTEP_MAX_CNT &&
+		    !ipaddr_is_same(&a->peers[filtered], &f->peers[i].vtep_ip))
+			return false;
+		filtered++;
 	}
 	if (a->peer_count != filtered || zevpn_role_too_many_peers(a) != (filtered > 10))
 		return false;
@@ -201,25 +177,13 @@ static bool role_right(const struct zevpn_role_facts *f, const struct zevpn_role
 		if (addr_last(&a->peers[i]))
 			return false;
 
-	qsort(nodes, voters, sizeof(nodes[0]), node_cmp);
-	if (nodes[0].last != addr_last(&f->originator))
-		role = ZEVPN_ROLE_NOT_DF;
-	/* from the last row to the first */
-	if (others) {
-		role = ZEVPN_ROLE_NOT_DF;
-		reason = ZEVPN_ROLE_ALGORITHM;
-	}
-	if (f->delay) {
-		role = ZEVPN_ROLE_NOT_DF;
-		reason = ZEVPN_ROLE_DELAY;
-	}
+	if (!f->evis_said)
+		reason = ZEVPN_ROLE_NO_WORD;
+	if (!f->evis)
+		reason = ZEVPN_ROLE_NO_EVI;
 	if (!f->up) {
 		role = ZEVPN_ROLE_NOT_DF;
 		reason = ZEVPN_ROLE_DOWN;
-	}
-	if (!addr_last(&f->originator) && !f->delay) {
-		role = ZEVPN_ROLE_DF;
-		reason = ZEVPN_ROLE_NOT_READY;
 	}
 	if (f->bypass) {
 		role = ZEVPN_ROLE_DF;
@@ -229,25 +193,22 @@ static bool role_right(const struct zevpn_role_facts *f, const struct zevpn_role
 		role = ZEVPN_ROLE_NONE;
 		reason = ZEVPN_ROLE_REMOTE;
 	}
-	return a->role == role && a->reason == reason;
+	return a->role == role && a->reason == reason &&
+	       a->some == (open && f->evis_forwarding && f->evis_forwarding < f->evis);
 }
 
 /* ---- every input ---- */
 
-/* leaving or not, with an ES route or not, two algorithms, three preferences */
-#define PEER_KINDS 24
+/* leaving or not, with an ES route or not */
+#define PEER_KINDS 4
 
 static struct zevpn_role_peer peer_kind(unsigned int kind, uint8_t last)
 {
-	struct zevpn_role_peer peer = {
+	return (struct zevpn_role_peer){
 		.vtep_ip = addr(last),
 		.leaving = kind & 1,
 		.es_route = kind & 2,
-		.df_alg = kind & 4 ? EVPN_MH_DF_ALG_PREF : EVPN_MH_DF_ALG_SERVICE_CARVING,
-		.df_pref = 1 + kind / 8,
 	};
-
-	return peer;
 }
 
 static unsigned long inputs;
@@ -263,76 +224,43 @@ static bool input_right(const struct zevpn_role_facts *f)
 	return role_right(f, &answer);
 }
 
-/* f with none, one and two peers of every kind. The node is 192.0.2.5, peers are below it or above */
+/* f with none, one and two peers of every kind */
 static bool every_two_peers(struct zevpn_role_facts *f)
 {
-	static const uint8_t lasts[][2] = { { 3, 4 }, { 3, 7 }, { 7, 8 } };
 	struct zevpn_role_peer peers[2];
-	unsigned int at, kinds;
 
 	f->peers = peers;
-	for (at = 0; at < array_size(lasts); at++)
-		for (kinds = 0; kinds < PEER_KINDS * PEER_KINDS; kinds++) {
-			peers[0] = peer_kind(kinds % PEER_KINDS, lasts[at][0]);
-			peers[1] = peer_kind(kinds / PEER_KINDS, lasts[at][1]);
-			for (f->peer_count = 0; f->peer_count <= 2; f->peer_count++)
-				if (!input_right(f))
-					return false;
-		}
+	for (unsigned int kinds = 0; kinds < PEER_KINDS * PEER_KINDS; kinds++) {
+		peers[0] = peer_kind(kinds % PEER_KINDS, 3);
+		peers[1] = peer_kind(kinds / PEER_KINDS, 7);
+		for (f->peer_count = 0; f->peer_count <= 2; f->peer_count++)
+			if (!input_right(f))
+				return false;
+	}
 	return true;
 }
 
+/* Up to four EVIs, with every number of words and of those that say "forwarder" */
 static bool every_input(void)
 {
-	unsigned int flags, pref;
+	for (unsigned int flags = 0; flags < 8; flags++)
+		for (unsigned int evis = 0; evis <= 4; evis++)
+			for (unsigned int said = 0; said <= evis; said++)
+				for (unsigned int forwarding = 0; forwarding <= said;
+				     forwarding++) {
+					struct zevpn_role_facts f = {
+						.local = flags & 1,
+						.bypass = flags & 2,
+						.up = flags & 4,
+						.evis = evis,
+						.evis_said = said,
+						.evis_forwarding = forwarding,
+					};
 
-	for (flags = 0; flags < 32; flags++)
-		for (pref = 1; pref <= 3; pref++) {
-			struct zevpn_role_facts f = {
-				.local = flags & 1,
-				.bypass = flags & 2,
-				.up = flags & 4,
-				.delay = flags & 8,
-				.originator = addr(flags & 16 ? 5 : 0),
-				.df_pref = pref,
-			};
-
-			if (!every_two_peers(&f))
-				return false;
-		}
+					if (!every_two_peers(&f))
+						return false;
+				}
 	return true;
-}
-
-/*
- * The address goes with its VRF and one comes in the next, and the wait of the
- * first election ends: every order of six, with and without an address before.
- */
-static bool first_election(void)
-{
-	bool ok = true;
-
-	for (unsigned int n = 0; ok && n < 2 * 4096; n++) {
-		struct zevpn_role_facts f = { .local = true,
-					      .up = true,
-					      .delay = true,
-					      .originator = addr(n % 2 ? 5 : 0),
-					      .df_pref = 2 };
-		struct zevpn_es_port told = {};
-		struct zevpn_role_answer role;
-		unsigned int order = n / 2;
-
-		for (unsigned int i = 0; ok && i <= 6; i++, order /= 4) {
-			decide(&f, &role);
-			zevpn_es_port_step(&told, &role, 3, 1, 0);
-			/* it is closed while it waits, and no longer, also without an address */
-			ok = told.non_df == f.delay && !told.peer_count;
-			if (order % 4 == 3)
-				f.delay = false;
-			else
-				f.originator = addr(order % 4 ? 4 + order % 4 : 0);
-		}
-	}
-	return ok;
 }
 
 /* Nine to twelve peers, one of another kind at each place, one more that leaves or not */
@@ -342,8 +270,7 @@ static bool many_peers(void)
 	struct zevpn_role_facts f = {
 		.local = true,
 		.up = true,
-		.originator = addr(5),
-		.df_pref = 2,
+		.evis = 1,
 		.peers = peers,
 	};
 	unsigned int count, at, kind, away, i;
@@ -352,9 +279,8 @@ static bool many_peers(void)
 		for (at = 0; at < count; at++)
 			for (kind = 0; kind < PEER_KINDS; kind++)
 				for (away = 0; away <= count; away++) {
-					/* the others are weaker */
 					for (i = 0; i < count; i++)
-						peers[i] = peer_kind(2 | 4, 20 + i);
+						peers[i] = peer_kind(2, 20 + i);
 					peers[at] = peer_kind(kind, 20 + at);
 					if (away < count)
 						peers[away].leaving = true;
@@ -365,92 +291,13 @@ static bool many_peers(void)
 	return true;
 }
 
-/*
- * Nodes that see each other's routes: exactly one is the designated
- * forwarder, the one with the highest preference, then the lowest address.
- */
-static bool one_forwarder(unsigned int count)
-{
-	static const uint8_t orders[][3] = { { 1, 2, 3 }, { 1, 3, 2 }, { 2, 1, 3 },
-					     { 2, 3, 1 }, { 3, 1, 2 }, { 3, 2, 1 } };
-	unsigned int order, prefs, i, j, n;
-
-	for (order = 0; order < array_size(orders); order++)
-		for (prefs = 0; prefs < 27; prefs++) {
-			struct node nodes[3], best[3];
-			unsigned int forwarders = 0;
-
-			for (i = 0, j = prefs; i < 3; i++, j /= 3) {
-				nodes[i].pref = 1 + j % 3;
-				nodes[i].last = orders[order][i];
-			}
-			memcpy(best, nodes, sizeof(best));
-			qsort(best, count, sizeof(best[0]), node_cmp);
-			for (i = 0; i < count; i++) {
-				struct zevpn_role_peer peers[2];
-				struct zevpn_role_facts f = {
-					.local = true,
-					.up = true,
-					.originator = addr(nodes[i].last),
-					.df_pref = nodes[i].pref,
-					.peers = peers,
-				};
-				struct zevpn_role_answer answer;
-
-				for (j = 0, n = 0; j < count; j++) {
-					if (j == i)
-						continue;
-					peers[n].vtep_ip = addr(nodes[j].last);
-					peers[n].leaving = false;
-					peers[n].es_route = true;
-					peers[n].df_alg = EVPN_MH_DF_ALG_PREF;
-					peers[n++].df_pref = nodes[j].pref;
-				}
-				f.peer_count = n;
-				decide(&f, &answer);
-				if (answer.role != ZEVPN_ROLE_DF)
-					continue;
-				forwarders++;
-				if (nodes[i].last != best[0].last)
-					return false;
-			}
-			if (forwarders != 1)
-				return false;
-		}
-	return true;
-}
-
-static bool addresses_of_both_families(void)
-{
-	struct zevpn_role_peer peer = {
-		.es_route = true,
-		.df_alg = EVPN_MH_DF_ALG_PREF,
-		.df_pref = 2,
-	};
-	struct zevpn_role_facts f = {
-		.local = true,
-		.up = true,
-		.df_pref = 2,
-		.peers = &peer,
-		.peer_count = 1,
-	};
-	struct zevpn_role_answer here, there;
-
-	str2ipaddr("2001:db8::1", &f.originator);
-	str2ipaddr("2001:db8::2", &peer.vtep_ip);
-	zevpn_role_decide(&f, &here);
-	str2ipaddr("2001:db8::2", &f.originator);
-	str2ipaddr("2001:db8::1", &peer.vtep_ip);
-	zevpn_role_decide(&f, &there);
-	return here.role == ZEVPN_ROLE_DF && there.role == ZEVPN_ROLE_NOT_DF &&
-	       here.peer_count == 1 && there.peer_count == 1;
-}
-
 /* ---- the port ---- */
 
 /* what surrounds the port: the facts, each peer absent or of a kind */
 struct world {
-	bool local, bypass, up, delay, ready, group;
+	bool local, bypass, up, group;
+	/* of the two EVIs zebra has none, or bgpd says its word for some of them */
+	uint8_t words;
 	uint8_t peer[2];
 	uint8_t bridge;
 	/* the device, 0: the kernel has none */
@@ -461,12 +308,19 @@ struct world {
 	uint32_t late_backup;
 };
 
-/* a peer: 0 absent, then without a route, weaker, stronger, another algorithm */
-#define PEER_STATES 5
+/* how many of the EVIs are there, have a word, and are this node's */
+static const struct {
+	uint8_t evis, said, forwarding;
+} words[] = { { 0, 0, 0 }, { 2, 0, 0 }, { 2, 2, 0 }, { 2, 1, 1 }, { 2, 2, 2 } };
+
+/* a peer: 0 absent, then without a route, with one, leaving */
+#define PEER_STATES 4
+#define FLAGS	    4
+#define WORDS	    array_size(words)
 #define BRIDGES	    3
 #define DEVICES	    3
-#define WORLDS	    (64 * PEER_STATES * PEER_STATES * BRIDGES * DEVICES)
-#define EVENTS	    (6 + 2 * PEER_STATES + BRIDGES + DEVICES)
+#define WORLDS	    ((1 << FLAGS) * WORDS * PEER_STATES * PEER_STATES * BRIDGES * DEVICES)
+#define EVENTS	    (FLAGS + WORDS + 2 * PEER_STATES + BRIDGES + DEVICES)
 
 static bool port_same(const struct zevpn_es_port *a, const struct zevpn_es_port *b)
 {
@@ -484,19 +338,18 @@ static bool world_settle(struct world *w, bool refused)
 {
 	static const struct zevpn_role_peer states[PEER_STATES] = {
 		{},
-		{ .df_alg = EVPN_MH_DF_ALG_PREF, .df_pref = 3 },
-		{ .es_route = true, .df_alg = EVPN_MH_DF_ALG_PREF, .df_pref = 1 },
-		{ .es_route = true, .df_alg = EVPN_MH_DF_ALG_PREF, .df_pref = 3 },
-		{ .es_route = true, .df_alg = EVPN_MH_DF_ALG_SERVICE_CARVING, .df_pref = 1 },
+		{ .es_route = false },
+		{ .es_route = true },
+		{ .es_route = true, .leaving = true },
 	};
 	struct zevpn_role_peer peers[2];
 	struct zevpn_role_facts f = {
 		.local = w->local,
 		.bypass = w->bypass,
 		.up = w->up,
-		.delay = w->delay,
-		.originator = addr(w->ready ? 5 : 0),
-		.df_pref = 2,
+		.evis = words[w->words].evis,
+		.evis_said = words[w->words].said,
+		.evis_forwarding = words[w->words].forwarding,
 		.peers = peers,
 	};
 	ifindex_t device = w->device, bridge = w->bridge;
@@ -536,29 +389,33 @@ static bool world_settle(struct world *w, bool refused)
 static bool world_right(const struct world *w)
 {
 	struct zevpn_es_port want = {};
-	bool filters = w->local && !w->bypass && w->ready;
-	bool stronger = w->peer[0] >= 3 || w->peer[1] >= 3;
+	bool filters = w->local && !w->bypass;
 
 	if (!w->bridge || !w->device)
 		return true;
-	want.non_df = w->local && !w->bypass && (w->delay || (w->ready && (!w->up || stronger)));
+	want.non_df = filters && (!w->up || !words[w->words].forwarding);
 	want.backup_nhg = w->local && w->group ? 77 : 0;
-	if (filters && w->peer[0] >= 2)
+	if (filters && w->peer[0] == 2)
 		want.peers[want.peer_count++] = addr(7);
-	if (filters && w->peer[1] >= 2)
+	if (filters && w->peer[1] == 2)
 		want.peers[want.peer_count++] = addr(8);
 	return port_same(&want, &w->kernel);
 }
 
 static void world_event(struct world *w, unsigned int event)
 {
-	bool *const flags[] = { &w->local, &w->bypass, &w->up, &w->delay, &w->ready, &w->group };
+	bool *const flags[FLAGS] = { &w->local, &w->bypass, &w->up, &w->group };
 
-	if (event < array_size(flags)) {
+	if (event < FLAGS) {
 		*flags[event] = !*flags[event];
 		return;
 	}
-	event -= array_size(flags);
+	event -= FLAGS;
+	if (event < WORDS) {
+		w->words = event;
+		return;
+	}
+	event -= WORDS;
 	if (event < 2 * PEER_STATES) {
 		w->peer[event / PEER_STATES] = event % PEER_STATES;
 		return;
@@ -600,12 +457,12 @@ static struct world world_nth(unsigned int n)
 		.local = n & 1,
 		.bypass = n & 2,
 		.up = n & 4,
-		.delay = n & 8,
-		.ready = n & 16,
-		.group = n & 32,
+		.group = n & 8,
 	};
 
-	n /= 64;
+	n >>= FLAGS;
+	w.words = n % WORDS;
+	n /= WORDS;
 	w.peer[0] = n % PEER_STATES;
 	n /= PEER_STATES;
 	w.peer[1] = n % PEER_STATES;
@@ -667,8 +524,6 @@ static bool eleventh_peer(void)
 	struct zevpn_role_facts f = {
 		.local = true,
 		.up = true,
-		.originator = addr(5),
-		.df_pref = 2,
 		.peers = peers,
 	};
 	struct zevpn_role_answer answer;
@@ -676,7 +531,7 @@ static bool eleventh_peer(void)
 	unsigned int i;
 
 	for (i = 0; i < 11; i++)
-		peers[i] = peer_kind(2 | 4, 20 + i);
+		peers[i] = peer_kind(2, 20 + i);
 	f.peer_count = 10;
 	decide(&f, &answer);
 	if (!zevpn_es_port_step(&told, &answer, 1, 1, 0) || told.peer_count != 10)
@@ -696,21 +551,10 @@ static bool reasons_told(void)
 {
 	return strmatch(zevpn_role_reason_text(ZEVPN_ROLE_REMOTE), "not local") &&
 	       strmatch(zevpn_role_reason_text(ZEVPN_ROLE_BYPASS), "bypass") &&
-	       strmatch(zevpn_role_reason_text(ZEVPN_ROLE_NOT_READY), "not ready") &&
 	       strmatch(zevpn_role_reason_text(ZEVPN_ROLE_DOWN), "down") &&
-	       strmatch(zevpn_role_reason_text(ZEVPN_ROLE_DELAY), "delay") &&
-	       strmatch(zevpn_role_reason_text(ZEVPN_ROLE_ALGORITHM), "algorithm mismatch") &&
+	       strmatch(zevpn_role_reason_text(ZEVPN_ROLE_NO_EVI), "no EVI") &&
+	       strmatch(zevpn_role_reason_text(ZEVPN_ROLE_NO_WORD), "no word of bgpd") &&
 	       strmatch(zevpn_role_reason_text(ZEVPN_ROLE_ELECTED), "elected");
-}
-
-static bool two_nodes(void)
-{
-	return one_forwarder(2);
-}
-
-static bool three_nodes(void)
-{
-	return one_forwarder(3);
 }
 
 /* ---- the filters as a look shows them ---- */
@@ -2463,7 +2307,7 @@ static void scene_without(struct scene *s, int without)
 	if (without == 1)
 		s->es.role.reason = ZEVPN_ROLE_BYPASS;
 	else if (without == 2)
-		s->es.role.reason = ZEVPN_ROLE_NOT_READY;
+		s->es.role.reason = ZEVPN_ROLE_NO_EVI;
 	else if (without == 3)
 		s->devs[PORT - BR].bridge = IFINDEX_INTERNAL;
 	else if (without == 4)
@@ -2472,7 +2316,7 @@ static void scene_without(struct scene *s, int without)
 		s->devs[VX - BR].bridge = s->devs[VX_2 - BR].bridge = IFINDEX_INTERNAL;
 }
 
-/* A closed port needs no bridge, no address and no VXLAN device, and tells no peer apart. */
+/* A closed port needs no bridge, no EVI and no VXLAN device, and tells no peer apart. */
 static bool plan_closes(void)
 {
 	bool ok = true;
@@ -3670,7 +3514,7 @@ static bool start_ports(void)
 {
 	return start_peers_of(true, false, false, ZEVPN_ROLE_ELECTED) &&
 	       !start_peers_of(true, true, false, ZEVPN_ROLE_ELECTED) &&
-	       !start_peers_of(false, false, false, ZEVPN_ROLE_DELAY) &&
+	       !start_peers_of(false, false, false, ZEVPN_ROLE_NO_WORD) &&
 	       start_peers_of(true, true, true, ZEVPN_ROLE_ELECTED) &&
 	       start_peers_of(true, true, false, ZEVPN_ROLE_BYPASS);
 }
@@ -3953,7 +3797,6 @@ static const char *const reason_names[ZEVPN_DP_REASON_MAX] = {
 	[ZEVPN_DP_REASON_NOT_BRIDGED] = "not-bridged",
 	[ZEVPN_DP_REASON_NO_VXLAN] = "no-vxlan",
 	[ZEVPN_DP_REASON_BYPASS] = "bypass",
-	[ZEVPN_DP_REASON_NO_ORIGINATOR] = "no-originator",
 	[ZEVPN_DP_REASON_NO_BOND] = "no-bond",
 	[ZEVPN_DP_REASON_PER_VNI] = "per-vni",
 	[ZEVPN_DP_REASON_TOO_MANY_PEERS] = "too-many-peers",
@@ -4269,16 +4112,12 @@ static bool told_nothing_wanted(void)
 
 static bool told_unsupported(void)
 {
-	struct scene ready = scene_bare(), bond = scene_bare(), per_vni = scene_right(),
-		     many = scene_right(), index = scene_right();
+	struct scene bond = scene_bare(), per_vni = scene_right(), many = scene_right(),
+		     index = scene_right();
 	bool ok;
 
-	ready.es.role.role = ZEVPN_ROLE_DF;
-	ready.es.role.reason = ZEVPN_ROLE_NOT_READY;
-	ready.es.role.peer_count = 0;
-	ok = told_as(&ready, "not-enforced: no-originator port");
 	bond.devs[PORT - BR].kind = ZEVPN_DP_KIND_OTHER;
-	ok = told_as(&bond, "not-enforced: no-bond port") && ok;
+	ok = told_as(&bond, "not-enforced: no-bond port");
 	per_vni.devs[VX_2 - BR].kind = ZEVPN_DP_KIND_VXLAN_PER_VNI;
 	darr_setlen(look_of(&per_vni, VX_2)->own, 0);
 	ok = told_as(&per_vni, "not-enforced: per-vni vx2") && ok;
@@ -4676,11 +4515,7 @@ int main(void)
 	happenings_make();
 
 	check("role: every input with up to two peers", every_input());
-	check("role: the address in the first election", first_election());
 	check("role: nine to twelve peers", many_peers());
-	check("role: two nodes, one forwards", two_nodes());
-	check("role: three nodes, one forwards", three_nodes());
-	check("role: IPv6 addresses", addresses_of_both_families());
 	check("role: the texts of the reasons", reasons_told());
 	check("port: every two events from every state", two_events());
 	check("port: a message that was refused", refused_then_told());
@@ -4768,16 +4603,15 @@ int main(void)
 	printf("%lu inputs, %lu steps, %lu evidence events, %lu index passes, %lu loop events\n",
 	       inputs, steps, evidences, index_passes, orders);
 
-	check_fault("fault: the address comparison is turned round, two nodes",
-		    FAULT_ADDRESS_TURNED, two_nodes);
-	check_fault("fault: the address comparison is turned round, three nodes",
-		    FAULT_ADDRESS_TURNED, three_nodes);
-	check_fault("fault: only the first peer is looked at", FAULT_FIRST_PEER_ALONE, every_input);
-	check_fault("fault: only ten peers are looked at", FAULT_TEN_VOTE, many_peers);
-	check_fault("fault: a peer that leaves votes", FAULT_LEAVING_VOTES, every_input);
-	check_fault("fault: a peer without an ES route votes", FAULT_NO_ROUTE_VOTES, every_input);
+	check_fault("fault: a peer that leaves is filtered", FAULT_LEAVING_FILTERED, every_input);
+	check_fault("fault: a peer without an ES route is filtered", FAULT_NO_ROUTE_FILTERED,
+		    every_input);
 	check_fault("fault: bypass keeps the filters", FAULT_BYPASS_FILTERS, two_events);
+	check_fault("fault: bypass asks for a word", FAULT_BYPASS_ASKS, two_events);
 	check_fault("fault: a port that is down is open", FAULT_DOWN_OPEN, two_events);
+	check_fault("fault: without an EVI the port is open", FAULT_NO_EVI_OPEN, two_events);
+	check_fault("fault: one EVI is all of them", FAULT_ONE_IS_ALL, every_input);
+	check_fault("fault: some EVIs are none", FAULT_SOME_IS_NONE, two_events);
 	check_fault("fault: the backup group is told one change late", FAULT_BACKUP_LATE,
 		    two_events);
 	check_fault("fault: another bridge is not seen", FAULT_BRIDGE_KEEPS, two_events);

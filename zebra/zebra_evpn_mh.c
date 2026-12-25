@@ -66,7 +66,6 @@ static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller
 static void zebra_evpn_es_role_eval(struct zebra_evpn_es *es, const char *caller);
 static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi);
 static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi *es_evi);
-static enum evpn_df_extent zebra_evpn_es_extent(const struct zebra_evpn_es *es);
 static void zebra_evpn_mh_update_protodown_es(struct zebra_evpn_es *es,
 					      bool resync_dplane);
 static void zebra_evpn_mh_clear_protodown_es(struct zebra_evpn_es *es);
@@ -1932,7 +1931,6 @@ static void zebra_evpn_es_vtep_local_sync(struct zebra_evpn_es_vtep *es_vtep)
 static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller)
 {
 	const struct zevpn_es_port *port = &es->port_told;
-	struct zevpn_role_answer role = es->role;
 	ifindex_t bridge = IFINDEX_INTERNAL;
 	uint32_t backup_nhg_id = 0;
 
@@ -1944,11 +1942,8 @@ static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller
 	    CHECK_FLAG(es->flags, ZEBRA_EVPNES_NHG_ACTIVE))
 		backup_nhg_id = es->nhg_id;
 
-	/* the port itself is told to let nothing out only if that is so for each EVI */
-	if (role.role == ZEVPN_ROLE_NOT_DF && zebra_evpn_es_extent(es) == EVPN_DF_FOR_SOME)
-		role.role = ZEVPN_ROLE_DF;
-	if (!zevpn_es_port_step(&es->port_told, &role, es->zif->ifp->ifindex, bridge,
-				backup_nhg_id))
+	if (!zevpn_es_port_step(&es->port_told, zebra_evpn_es_role(es, NULL),
+				es->zif->ifp->ifindex, bridge, backup_nhg_id))
 		return;
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("es %s br-port dplane update by %s: %s, %u peers, backup nhg %u",
@@ -1961,7 +1956,8 @@ static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller
 static bool zebra_evpn_es_role_same(const struct zevpn_role_answer *a,
 				    const struct zevpn_role_answer *b)
 {
-	if (a->role != b->role || a->reason != b->reason || a->peer_count != b->peer_count)
+	if (a->role != b->role || a->reason != b->reason || a->some != b->some ||
+	    a->peer_count != b->peer_count)
 		return false;
 	if (zevpn_role_too_many_peers(a))
 		return true;
@@ -1988,30 +1984,25 @@ static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi
 
 /*
  * The one place that counts the EVIs of a segment: behind each change of what
- * bgpd was told of es_evi or said of it. Whether the count is another one.
+ * bgpd was told of es_evi or said of it. Whether the role can be another one.
  */
 static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi)
 {
 	const bool announced = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP);
 	const bool forwards = announced && es_evi->df_said.word == EVPN_DF_WORD_FORWARDER;
+	const bool said = announced && es_evi->df_said.word != EVPN_DF_WORD_NONE;
 	const bool moved = announced != es_evi->df_counted || forwards != es_evi->df_forwards;
+	const bool heard = said != es_evi->df_heard;
 	struct zebra_evpn_es *es = es_evi->es;
 
 	es->df_evis += announced - es_evi->df_counted;
+	es->df_heard += said - es_evi->df_heard;
 	es->df_forwarding += forwards - es_evi->df_forwards;
 	es_evi->df_counted = announced;
+	es_evi->df_heard = said;
 	es_evi->df_forwards = forwards;
 	es->df_moved |= moved;
-	return moved;
-}
-
-/* For how many of its EVIs this node forwards: what a filter without EVIs goes by. */
-static enum evpn_df_extent zebra_evpn_es_extent(const struct zebra_evpn_es *es)
-{
-	const bool up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP);
-
-	return evpn_df_extent(CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS), es->df_evis,
-			      up ? es->df_forwarding : 0);
+	return moved || heard;
 }
 
 void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es, struct zebra_tc_vlans *answers,
@@ -2043,36 +2034,30 @@ bool zebra_evpn_es_dp_closed(const struct zebra_evpn_es *es)
  */
 static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *caller)
 {
-	const enum evpn_df_extent extent = zebra_evpn_es_extent(es);
 	const struct zevpn_role_answer was = es->role;
-	struct zevpn_role_answer now = {};
+	struct zevpn_role_facts facts = {
+		.local = CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL),
+		.bypass = CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS),
+		.up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP),
+		.evis = es->df_evis,
+		.evis_said = es->df_heard,
+		.evis_forwarding = es->df_forwarding,
+	};
+	struct zevpn_role_peer *peers;
 	struct zebra_evpn_es_vtep *es_vtep;
 	struct listnode *node;
 
-	if (!CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL)) {
-		now.role = ZEVPN_ROLE_NONE;
-		now.reason = ZEVPN_ROLE_REMOTE;
-	} else {
-		now.role = extent == EVPN_DF_FOR_ALL ? ZEVPN_ROLE_DF : ZEVPN_ROLE_NOT_DF;
-		if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS))
-			now.reason = ZEVPN_ROLE_BYPASS;
-		else if (!CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP))
-			now.reason = ZEVPN_ROLE_DOWN;
-		else
-			now.reason = ZEVPN_ROLE_ELECTED;
-		for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep)) {
-			/* in bypass the port is one of its own, nobody's echo comes */
-			if (now.reason == ZEVPN_ROLE_BYPASS || !es_vtep->facts.es_route ||
-			    CHECK_FLAG(es_vtep->flags, ZEBRA_EVPNES_VTEP_DEL_IN_PROG))
-				continue;
-			if (now.peer_count < ES_VTEP_MAX_CNT)
-				now.peers[now.peer_count] = es_vtep->vtep_ip;
-			now.peer_count++;
-		}
-		if (zevpn_role_too_many_peers(&now))
-			memset(now.peers, 0, sizeof(now.peers));
+	peers = XCALLOC(MTYPE_TMP, (listcount(es->es_vtep_list) + 1) * sizeof(*peers));
+	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep)) {
+		struct zevpn_role_peer *peer = &peers[facts.peer_count++];
+
+		peer->vtep_ip = es_vtep->vtep_ip;
+		peer->leaving = CHECK_FLAG(es_vtep->flags, ZEBRA_EVPNES_VTEP_DEL_IN_PROG);
+		peer->es_route = es_vtep->facts.es_route;
 	}
-	es->role = now;
+	facts.peers = peers;
+	zevpn_role_decide(&facts, &es->role);
+	XFREE(MTYPE_TMP, peers);
 
 	/* a peer can have got its ES route, and the role is what it was */
 	if (zebra_evpn_es_role_same(&es->role, &was) && !es->df_moved)

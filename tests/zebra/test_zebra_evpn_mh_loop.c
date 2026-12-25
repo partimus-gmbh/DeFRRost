@@ -1011,12 +1011,6 @@ static struct zevpn_role_answer role_told(const struct mdl_node *node, const str
 		role.reason = ZEVPN_ROLE_BYPASS;
 		return role;
 	}
-	/* closed without an address: the first election waits */
-	if (!node->originator) {
-		role.role = es->not_df ? ZEVPN_ROLE_NOT_DF : ZEVPN_ROLE_DF;
-		role.reason = es->not_df ? ZEVPN_ROLE_DELAY : ZEVPN_ROLE_NOT_READY;
-		return role;
-	}
 	role.role = es->not_df ? ZEVPN_ROLE_NOT_DF : ZEVPN_ROLE_DF;
 	role.reason = ZEVPN_ROLE_ELECTED;
 	role.peer_count = es->peer_count;
@@ -2147,8 +2141,7 @@ static void judge_evidence(const struct sys *s)
 #define ROWS_WANTED                                                                               \
 	(ROW(NO_CLEAR) | ROW(MISSING) | ROW(FOREIGN) | ROW(MANY_FOREIGN) | ROW(SHARED_BLOCK) |    \
 	 ROW(UNKNOWN_ATTRIBUTE) | ROW(CHANGED))
-#define ROWS_SHORT                                                                                \
-	(ROW(NO_ORIGINATOR) | ROW(NO_BOND) | ROW(PER_VNI) | ROW(TOO_MANY_PEERS) | ROW(NO_INDEX))
+#define ROWS_SHORT (ROW(NO_BOND) | ROW(PER_VNI) | ROW(TOO_MANY_PEERS) | ROW(NO_INDEX))
 
 /* a jump or a drop as zebra writes it */
 static bool only_drops(const struct mdl_filter *f, enum mdl_row which, uint8_t index)
@@ -2339,16 +2332,11 @@ static uint32_t rows_right(const struct sys *s, unsigned int e)
 		rows |= ROW(NO_VXLAN);
 	if (es->bypass)
 		rows |= ROW(BYPASS);
-	/* what the role says, and that says bypass first */
-	else if (!s->node.originator && !es->not_df)
-		rows |= ROW(NO_ORIGINATOR);
 	else if (es->peer_count > MDL_PEERS_FILTERED)
 		rows |= ROW(TOO_MANY_PEERS);
 	if (kind != MDL_NO_DEVICE && kind != MDL_BOND)
 		rows |= ROW(NO_BOND);
-	for (i = 0; i < es->peer_count &&
-		    !(rows & (ROW(BYPASS) | ROW(NO_ORIGINATOR) | ROW(TOO_MANY_PEERS)));
-	     i++) {
+	for (i = 0; i < es->peer_count && !(rows & (ROW(BYPASS) | ROW(TOO_MANY_PEERS))); i++) {
 		unsigned int n;
 
 		for (n = 1; n <= s->indexes.pool; n++)
