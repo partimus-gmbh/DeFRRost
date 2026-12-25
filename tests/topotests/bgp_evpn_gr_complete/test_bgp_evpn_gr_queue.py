@@ -17,7 +17,13 @@ routes of that wait,
 - when the connection was lost with the routes in the queue, or on their way;
 - when the queue is full of the routes of another instance;
 - when a table that had nobody to wait for ended and then opened a wait;
-- when zebra's answer about their next hop came after the wait.
+- when zebra's answer about their next hop came after the wait;
+- when zebra's replay of its EVPN state, with which bgpd learns its VNIs, came
+  after the wait;
+- when zebra went away in the wait and comes back behind it.
+
+A question that zebra does not answer holds the word for the neighbors for the
+time of the wait and no longer.
 
 An instance that is deleted while its routes are queued says nothing more.
 
@@ -26,10 +32,12 @@ of them r2 has the family IPv4 unicast, over the other only IPv6 unicast.
 Each restart has rows that r2 took away meanwhile. They leave the kernel.
 """
 
+import datetime
 import os
 import sys
 
 import pytest
+from lib import topotest
 from lib.mgmt_edit import edit_ok, VRF_LIST
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -45,9 +53,11 @@ from gr_complete_lib import (
     Size,
     VNIS,
     Watch,
+    backends,
     batch,
     deferred,
     expect,
+    fdb_macs,
     gaps_told,
     host_lines,
     ip_json,
@@ -65,9 +75,12 @@ from gr_complete_lib import (
     session_up,
     session_without_r_bit,
     settled,
+    show,
     start,
     start_bgpd,
     topology,
+    zapi_commands,
+    zebra_complete,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
@@ -83,6 +96,8 @@ WITH_IPV4 = "192.168.2.2"
 WITHOUT_IPV4 = "192.168.3.2"
 # how long zebra keeps what is not sent again, from the stop of bgpd on
 STALE_TIME = 120
+# select-defer-time where zebra gives no answer
+DEFER_TIME = 20
 BLUE_NETS = ["10.50.%d.0/24" % number for number in range(10)]
 # what a restart leaves for the tests after it
 SEEN = {}
@@ -370,33 +385,43 @@ def test_connection_lost_after_all_was_sent_stale_time(tgen, relay):
     expect(holds, "what r2 took away", count=STALE_TIME + 20)
 
 
+ANSWER = "Rcvd NH update %s/32" % LO["r2"]
+END_OF_RIB = "rcvd End-of-RIB for L2VPN EVPN from %s"
+
+
+def ends_unanswered(tgen, relay):
+    """r1's bgpd restarts and has r2's routes and its End-of-RIB, and the relay
+    holds back the question about r2's VTEP address. Returns r1's Log and Heard."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    r1.net.killRouterDaemons(["bgpd"])
+    expect(session_up(tgen, False), "the session stays with bgpd stopped")
+    r2_first_ones(r2, SIZE, False)
+    # r2 comes after the load of the configuration
+    r2.cmd_raises("ip link set r2-eth0 down")
+    log, heard = Log(r1, "bgpd"), Heard(r1)
+    try:
+        start_bgpd(r1)
+        relay.do("stall")
+    finally:
+        r2.cmd_raises("ip link set r2-eth0 up")
+    expect(log.has(END_OF_RIB % "192.168.1.2"), "r2's End-of-RIB", count=90)
+    evpn = len(VNIS) * SIZE.macs + 1
+    expect(received(r1, evpn, SIZE.nets - 1), "r2's routes at r1", count=60)
+    assert log.has(ANSWER)() is not None, "zebra has answered before"
+    return log, heard
+
+
 def test_next_hop_answered_after_the_wait(tgen, relay):
     """r2's routes and its End-of-RIB are there before bgpd's question about
     r2's VTEP address reaches zebra: none of the EVPN routes is valid when the
     wait ends. zebra hears the end behind them."""
-    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    r1 = tgen.gears["r1"]
     SEEN.pop("asked", None)
     as_at_first(tgen, relay)
-    answer = "Rcvd NH update %s/32" % LO["r2"]
     with Watch(tgen) as watch:
-        r1.net.killRouterDaemons(["bgpd"])
-        expect(session_up(tgen, False), "the session stays with bgpd stopped")
-        r2_first_ones(r2, SIZE, False)
-        # r2 comes after the load of the configuration
-        r2.cmd_raises("ip link set r2-eth0 down")
-        log, heard = Log(r1, "bgpd"), Heard(r1)
-        try:
-            start_bgpd(r1)
-            relay.do("stall")
-        finally:
-            r2.cmd_raises("ip link set r2-eth0 up")
-        end = "rcvd End-of-RIB for L2VPN EVPN from 192.168.1.2"
-        expect(log.has(end), "r2's End-of-RIB", count=90)
-        evpn = len(VNIS) * SIZE.macs + 1
-        expect(received(r1, evpn, SIZE.nets - 1), "r2's routes at r1", count=60)
-        assert log.has(answer)() is not None, "zebra has answered before"
+        log, heard = ends_unanswered(tgen, relay)
         relay.do("pass")
-        expect(log.has(answer), "zebra's answer", count=30)
+        expect(log.has(ANSWER), "zebra's answer", count=30)
         expect(heard.ended("default", "ipv4", "l2vpn"), "the wait", count=60)
         expect(selected(r1, RED_KEPT, "RED"), "RED's import", count=60)
         expect(r1_holds(r1, SIZE), "at the end of the restart", count=60)
@@ -411,6 +436,213 @@ def test_next_hop_answered_after_the_wait_rows_kept(tgen, relay, row):
     rows = KEPT if row == "hosts" else {row}
     tool = "bridge" if row in ("hosts", "router MAC") else "ip"
     no_gaps(SEEN["asked"]["watch"], tool, lambda got: got in rows)
+
+
+# what zebra's replay of its EVPN state consists of, and the echo behind its end
+REPLAY = [
+    "ZEBRA_VNI_ADD",
+    "ZEBRA_L3VNI_ADD",
+    "ZEBRA_MACIP_ADD",
+    "ZEBRA_IP_PREFIX_ROUTE_ADD",
+    "ZEBRA_EVPN_IRB_HOLD",
+    "ZEBRA_EVPN_REPLAY_DONE",
+    "ZEBRA_EVPN_REPLAY_SYNC",
+]
+# r1's own host in each bridge domain
+OWN = {vni: "00:cc:00:00:%02x:%02x" % (vni >> 8, vni & 255) for vni in VNIS}
+
+
+def own_hosts(tgen, on):
+    "r1 has a host of its own in each bridge domain, or not. r2 knows them."
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    for vni, mac in OWN.items():
+        if not on:
+            r1.cmd("ip link del own%d" % vni)
+            continue
+        r1.cmd_raises("ip link add own%d type dummy" % vni)
+        r1.cmd_raises("ip link set own%d master br%d" % (vni, vni))
+        r1.cmd_raises("ip link set own%d up" % vni)
+        r1.cmd_raises("bridge fdb add %s dev own%d master static" % (mac, vni))
+
+    def check():
+        for vni, mac in OWN.items():
+            if (mac in fdb_macs(r2, "vxlan%d" % vni, "r1")) != on:
+                return "r1's host in VNI %d at r2: %s" % (vni, not on)
+        return None
+
+    expect(check, "r1's own hosts", count=30)
+
+
+def behind_own_hosts(log):
+    "Asserts that r2 (log) heard r1's End-of-RIB once, behind r1's own hosts."
+    lines = log.text().splitlines()
+    ends = [n for n, line in enumerate(lines) if END_OF_RIB % "192.168.1.1" in line]
+    for vni, mac in OWN.items():
+        first = [n for n, line in enumerate(lines) if mac in line and " rcvd " in line]
+        assert first, "r2 has not got r1's host in VNI %d" % vni
+        assert first[0] < ends[0], "End-of-RIB before the host: %s, %s" % (
+            lines[ends[0]],
+            lines[first[0]],
+        )
+    assert len(ends) == 1, "%d End-of-RIBs" % len(ends)
+
+
+def test_replay_behind_the_wait(tgen, relay):
+    """r2's routes, its End-of-RIB and the answer about its VTEP address are
+    there before zebra's replay of its EVPN state: r1's bgpd has no VNI when the wait
+    ends. The replay comes in one piece then, and the walk that puts r2's
+    hosts into the VNIs begins behind its end. zebra hears the end behind the
+    hosts, and r2 hears it behind r1's own."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    SEEN.pop("replay", None)
+    as_at_first(tgen, relay)
+    r2.vtysh_cmd("debug bgp updates in")
+    try:
+        own_hosts(tgen, True)
+        with Watch(tgen) as watch:
+            r1.net.killRouterDaemons(["bgpd"])
+            expect(session_up(tgen, False), "the session stays with bgpd stopped")
+            r2_first_ones(r2, SIZE, False)
+            # r2 comes after the load of the configuration
+            r2.cmd_raises("ip link set r2-eth0 down")
+            log, heard, hears = Log(r1, "bgpd"), Heard(r1), Log(r2, "bgpd")
+            relay.do(" ".join(["hold"] + [str(n) for n in zapi_commands(*REPLAY)]))
+            try:
+                start_bgpd(r1)
+            finally:
+                r2.cmd_raises("ip link set r2-eth0 up")
+            expect(log.has(END_OF_RIB % "192.168.1.2"), "r2's End-of-RIB", count=90)
+            evpn = len(VNIS) * SIZE.macs + 1
+            expect(received(r1, evpn, SIZE.nets - 1), "r2's routes at r1", count=60)
+            expect(log.has(ANSWER), "zebra's answer", count=30)
+            assert macs_selected(r1, SIZE)() is not None, "r1 has its VNIs before"
+            # the word would go now
+            topotest.sleep(3, "nothing but the replay is open")
+            want = {"evpnReplay": True}
+            assert open_work(r1) == want, "the show: %s" % open_work(r1)
+            relay.do("pass")
+            expect(heard.ended("default", "ipv4", "l2vpn"), "the wait", count=60)
+            expect(selected(r1, RED_KEPT, "RED"), "RED's import", count=60)
+            expect(r1_holds(r1, SIZE), "at the end of the restart", count=60)
+            end = hears.has(END_OF_RIB % "192.168.1.1")
+            expect(end, "r1's End-of-RIB at r2", count=60)
+        SEEN["replay"] = {"watch": watch}
+    finally:
+        relay.do("pass")
+        r2.vtysh_cmd("no debug bgp updates in")
+        own_hosts(tgen, False)
+    heard.end_is_behind("default", "l2vpn", kept_rows()["l2vpn"])
+    behind_own_hosts(hears)
+
+
+@pytest.mark.parametrize("row", ["hosts", "router MAC", "next hop", RED_KEPT])
+def test_replay_behind_the_wait_rows_kept(tgen, relay, row):
+    "r2's hosts and RED's rows were not deleted from the kernel."
+    assert "replay" in SEEN, "the restart did not come to its end"
+    rows = KEPT if row == "hosts" else {row}
+    tool = "bridge" if row in ("hosts", "router MAC") else "ip"
+    no_gaps(SEEN["replay"]["watch"], tool, lambda got: got in rows)
+
+
+def open_work(r1):
+    "What the show names of zebra's work for r1's table of EVPN."
+    tables = show(r1, "show bgp vrfs json")["vrfs"]["default"]["gracefulRestartTables"]
+    row = [table for table in tables if table["addressFamily"] == "l2VpnEvpn"]
+    return row[0].get("openWork") if row else None
+
+
+def defer_time(r1, seconds=None):
+    "r1 waits this long at most for the neighbors of vrf default, or the default time."
+    leaf = DEFAULT_BGP + "/graceful-restart/select-defer-time"
+    if seconds is None:
+        edit_ok(r1, "remove", leaf)
+        return
+    gr = {"graceful-restart": {"select-defer-time": seconds}}
+    edit_ok(r1, "merge", DEFAULT_BGP, {"frr-bgp:bgp": gr})
+
+
+def logged_at(log, line):
+    "When the daemon of log wrote its first line with line in it."
+    return datetime.datetime.strptime(log.time_of(line), "%Y/%m/%d %H:%M:%S")
+
+
+def test_next_hop_without_an_answer(tgen, relay):
+    """zebra does not answer the question about r2's VTEP address. r1 holds its
+    End-of-RIB back for the answer as long as a wait lasts, then r2 gets it."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    SEEN.pop("unanswered", None)
+    as_at_first(tgen, relay)
+    defer_time(r1, DEFER_TIME)
+    try:
+        with Watch(tgen) as watch:
+            hears = Log(r2, "bgpd")
+            log, heard = ends_unanswered(tgen, relay)
+            want = {"nextHop": LO["r2"]}
+            assert open_work(r1) == want, "the show: %s" % open_work(r1)
+            # the time from r2's End-of-RIB on, its first seconds are over
+            topotest.expect_within(
+                hears.has(END_OF_RIB % "192.168.1.1"),
+                None,
+                DEFER_TIME + 15,
+                "r1's End-of-RIB at r2",
+            )
+            assert log.has(ANSWER)() is not None, "zebra has answered"
+            relay.do("pass")
+            expect(log.has(ANSWER), "zebra's answer", count=30)
+            expect(heard.ended("default", "ipv4", "l2vpn"), "the wait", count=60)
+            expect(r1_holds(r1, SIZE), "at the end of the restart", count=60)
+    finally:
+        defer_time(r1)
+    SEEN["unanswered"] = {"watch": watch}
+    ended = logged_at(log, END_OF_RIB % "192.168.1.2")
+    held = (logged_at(hears, END_OF_RIB % "192.168.1.1") - ended).total_seconds()
+    assert held > DEFER_TIME - 2, "End-of-RIB went %.1f s after r2's" % held
+
+
+def test_next_hop_without_an_answer_rows_kept(tgen, relay):
+    "No row that r2 still has was deleted from the kernel."
+    rows_kept("unanswered")
+
+
+def test_zebra_comes_back_behind_the_wait(tgen, relay):
+    """zebra goes in the wait of vrf default and comes back when it is over. It
+    starts gracefully and takes the kernel's rows in. It gets bgpd's questions, its
+    routes and the end of the wait in one connection: the end comes behind the
+    routes, and only what r2 took away leaves the kernel."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    SEEN.pop("zebra", None)
+    as_at_first(tgen, relay)
+    restart_default(tgen)
+    r1.net.killRouterDaemons(["zebra"])
+    r2_end_of_rib(r2, True)
+    expect(selected(r1, net_of(1)), "the unicast routes", count=30)
+    with Watch(tgen) as watch:
+        options = r1.net.daemons_options
+        before = options.get("zebra", "")
+        options["zebra"] = "%s -K %d" % (before, STALE_TIME)
+        # a load of the configuration would reach bgpd too: only zebra is new
+        try:
+            error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
+        finally:
+            options["zebra"] = before
+        assert not error, "starting zebra: %s" % error
+        expect(backends(r1), "zebra is no backend again", count=90)
+        # the debugs of the configuration, for the tests behind this one
+        r1.vtysh_cmd("debug zebra events")
+        complete = zebra_complete(r1, "default", ("ipv4", "l2vpn"))
+        expect(complete, "the end of the wait", count=60)
+        expect(selected(r1, RED_KEPT, "RED"), "RED's import", count=60)
+        expect(r1_holds(r1, SIZE), "at the end of the restart", count=60)
+    SEEN["zebra"] = {"watch": watch}
+
+
+@pytest.mark.parametrize("row", ["hosts", "router MAC", "next hop", RED_KEPT])
+def test_zebra_comes_back_behind_the_wait_rows_kept(tgen, relay, row):
+    "From the start of the new zebra on none of r2's rows was deleted."
+    assert "zebra" in SEEN, "the restart did not come to its end"
+    rows = KEPT if row == "hosts" else {row}
+    for tool in ("bridge", "ip"):
+        no_gaps(SEEN["zebra"]["watch"], tool, lambda got: got in rows)
 
 
 def blue_waits(tgen):

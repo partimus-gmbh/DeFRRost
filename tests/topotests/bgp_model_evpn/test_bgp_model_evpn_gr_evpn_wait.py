@@ -5,7 +5,7 @@
 #
 
 """
-The EVPN wait of a graceful restarter that can no longer open.
+The ends of the EVPN wait of a graceful restarter that bring no End-of-RIB.
 
 r1 is a model bgpd (zebra, mgmtd, bgpd --model) with an EVPN domain whose
 EVPN instance is the default instance. The tenant RED (VRF RED, L3VNI
@@ -20,23 +20,29 @@ instance of RED one of r1's RED (the network NET_RED). r2 holds back the
 End-of-RIB of an instance where the test needs to order the ends of the
 waits, and sends it when the test says.
 
-Each test restarts r1's bgpd with its default instance a helper. RED's
-own selection deferral opens and r2's NET_RED is deferred. The default
-instance becomes a restarter while its startup window runs, so its EVPN
-wait can still open. RED's deferral ends (r2's End-of-RIB): RED waits for
-the EVPN wait. Then the EVPN wait stops being able to open without ever
-opening, by one of:
+r1's default instance has a second neighbor for L2VPN EVPN alone, whose
+address nobody has: it owes its End-of-RIB for good.
 
-- the default instance's last family ends its deferral, after its L2VPN
-  EVPN family ended without a wait (r2 does not negotiate it);
-- the default instance's startup window ends;
+Each test restarts r1's bgpd with its default instance a shut down helper.
+RED's own selection deferral opens and r2's NET_RED is deferred. The
+default instance is enabled and becomes a restarter while its startup
+window runs: behind that commit its L2VPN EVPN table waits for the neighbor
+that is absent. RED's deferral ends (r2's End-of-RIB): RED waits for the
+EVPN wait. That one ends by one of:
+
+- the default instance's last family ends its deferral: IPv4 has ended,
+  and the absent neighbor loses L2VPN EVPN;
+- the default instance's startup window ends. That ends no wait that has
+  opened, but one that is still to come: here a load of the configuration
+  runs, and the wait would open behind it;
 - the default instance changes from restarter to helper;
 - the one neighbor of the default instance that is a restarter changes to
   helper.
 
-That is the end of the EVPN wait: RED selects r2's NET_RED. Where the
-L2VPN EVPN family ended its deferral, bgpd also tells zebra that the
-routes of the EVPN table are complete.
+RED selects r2's NET_RED then. Where the L2VPN EVPN family ended its
+deferral, bgpd also tells zebra that the routes of the EVPN table are
+complete. Without a neighbor for L2VPN EVPN no EVPN route can come in the
+restart, and RED selects NET_RED with its own End-of-RIB.
 
 r1 waits only for a peer that does not say it restarted itself (RFC 4724
 section 4.1): r2's instances start shut down with a restart time of 2
@@ -46,7 +52,9 @@ windows are over.
 The tests run in order and each starts from the state the one before left.
 """
 
+import contextlib
 import os
+import subprocess
 import sys
 
 import pytest
@@ -68,12 +76,19 @@ NET_RED = "10.30.9.0/24"
 # r1's neighbor in its default instance and in RED
 PEER_DEFAULT = "192.168.1.2"
 PEER_RED = "192.168.2.2"
+# r1's neighbor for L2VPN EVPN in its default instance: nobody has the address
+PEER_ABSENT = "192.168.1.9"
 # The selection deferral of r1's instances: longer than a test, so that
 # only End-of-RIB ends a deferral that opened.
 SELECT_DEFER = 300
 # The startup window of r1's default instance in the test that waits for
 # its end: it starts when the test enables the instance.
 STARTUP_SHORT = 5
+# bgpd's line when RED's own deferral has ended in front of the EVPN wait
+SKIPPED = (
+    "VRF RED: Skipped BGP deferred path selection for IPv4 Unicast"
+    " until the EVPN wait ends"
+)
 # r1's logs from before the restart of the test of the last family on
 LAST_FAMILY_LOGS = {}
 
@@ -85,6 +100,7 @@ def l3vpn_bgp(vrf):
 
 R1_DEFAULT = l3vpn_bgp("default")
 R1_NEIGHBOR = R1_DEFAULT + "/neighbor[address='%s']" % PEER_DEFAULT
+R1_ABSENT = R1_DEFAULT + "/neighbor[address='%s']" % PEER_ABSENT
 
 # the BGP of vrf default
 DEFAULT_BGP = {
@@ -105,7 +121,15 @@ DEFAULT_BGP = {
                 "address": PEER_DEFAULT,
                 "remote-as": 65000,
                 "admin-state": "disable",
-            }
+            },
+            {
+                "address": PEER_ABSENT,
+                "remote-as": 65000,
+                "address-family": {
+                    "ipv4-unicast": {"admin-state": "disable"},
+                    "l2vpn-evpn": {"admin-state": "enable"},
+                },
+            },
         ],
     }
 }
@@ -312,18 +336,58 @@ def r1_default_mode(r1, mode):
     r1_default(r1, **{"graceful-restart": {"mode": mode}})
 
 
-def r1_neighbor_mode(r1, mode):
-    "r1's neighbor in the default instance has mode, or none of its own."
+def r1_default_restarts(r1):
+    "r1's default instance is enabled as a restarter, in one commit."
+    gr = {"mode": "restarter"}
+    r1_default(r1, **{"admin-state": "enable", "graceful-restart": gr})
+
+
+def r1_absent_mode(r1, mode):
+    "r1's absent neighbor has mode, or none of its own."
     if mode is None:
-        edit_ok(r1, "remove", R1_NEIGHBOR + "/graceful-restart/mode")
+        edit_ok(r1, "remove", R1_ABSENT + "/graceful-restart/mode")
         return
-    neighbor = {"address": PEER_DEFAULT, "graceful-restart": {"mode": mode}}
+    neighbor = {"address": PEER_ABSENT, "graceful-restart": {"mode": mode}}
     r1_default(r1, neighbor=[neighbor])
+
+
+def r1_absent_evpn(r1, state):
+    "The L2VPN EVPN of r1's absent neighbor has the admin-state state."
+    family = {"l2vpn-evpn": {"admin-state": state}}
+    r1_default(r1, neighbor=[{"address": PEER_ABSENT, "address-family": family}])
+
+
+@contextlib.contextmanager
+def held_load(r1):
+    """A load of the configuration into r1's bgpd that brings nothing and ends
+    with the block: a vtysh on a pipe, as vtysh -b sends a file."""
+    path = os.path.join(r1.gearlogdir, "held_load.out")
+    with open(path, "w") as out:
+        loader = r1.net.popen(
+            ["vtysh", "-d", "bgpd"], stdin=subprocess.PIPE, stdout=out, stderr=out
+        )
+        try:
+            log = Log(r1, "bgpd")
+            for line in ("configure terminal", "XFRR_start_configuration"):
+                loader.stdin.write(line + "\n")
+                loader.stdin.flush()
+            # bgpd logs a command when it runs it
+            expect(log.has("XFRR_start_configuration"), "no load begins", count=30)
+            yield
+            for line in ("XFRR_end_configuration", "end"):
+                loader.stdin.write(line + "\n")
+        finally:
+            loader.stdin.close()
+            try:
+                loader.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                loader.kill()
+                raise
 
 
 def restart_r1(tgen, neighbor_up=False):
     """r1's bgpd restarts with its default instance a shut down helper
-    (its neighbor shut down too unless neighbor_up), while r2 holds back
+    (its neighbor r2 shut down too unless neighbor_up), while r2 holds back
     the End-of-RIB of both its instances. RED's deferral opens: r2's
     NET_RED is deferred. Returns once bgpd's load of its configuration has
     ended, where each instance starts the deferrals of its families: a test
@@ -331,7 +395,8 @@ def restart_r1(tgen, neighbor_up=False):
     start. Returns r1's bgpd and zebra logs from before the restart on."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     r1_default_mode(r1, None)
-    r1_neighbor_mode(r1, None)
+    r1_absent_mode(r1, None)
+    r1_absent_evpn(r1, "enable")
     edit_ok(r1, "remove", R1_DEFAULT + "/graceful-restart/restart-time")
     r1_default(r1, **{"admin-state": "disable"})
     neighbor = {"address": PEER_DEFAULT}
@@ -368,23 +433,25 @@ def restart_r1(tgen, neighbor_up=False):
     return logs
 
 
-def red_waits_for_evpn(tgen, logs):
-    """The default instance becomes a restarter: its EVPN wait can open.
-    r2 sends RED's End-of-RIB: RED's deferral ends and RED waits for the
-    EVPN wait, r2's NET_RED stays deferred."""
+def red_waits_for_evpn(tgen, logs, opened=True):
+    """r2 sends RED's End-of-RIB: RED's deferral ends and RED waits for the
+    EVPN wait, r2's NET_RED stays deferred. That wait has opened with a timer
+    (opened), or it is still to come."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    r1_default_mode(r1, "restarter")
+    timer = (
+        "VRF default: Started path-select deferral timer for L2VPN EVPN, duration %ds"
+        % SELECT_DEFER
+    )
+    if opened:
+        expect(logs["bgpd"].has(timer), "the EVPN wait does not open", count=30)
     r2_end_of_rib(r2, "RED", True)
     expect(
-        logs["bgpd"].has(
-            "VRF RED: Skipped BGP deferred path selection for IPv4 Unicast"
-            " until the EVPN wait ends"
-        ),
-        "RED does not wait for the EVPN wait",
-        count=30,
+        logs["bgpd"].has(SKIPPED), "RED does not wait for the EVPN wait", count=30
     )
     result = deferred_in(r1, "RED", NET_RED)()
     assert result is None, "while RED waits: %s" % result
+    if not opened:
+        assert timer not in logs["bgpd"].text(), "the EVPN wait has opened"
 
 
 def red_selected(tgen, why):
@@ -423,16 +490,14 @@ def test_start(tgen):
 
 
 def test_wait_ends_with_the_last_family(tgen):
-    """The default instance's session to r2 comes up after it became a
-    restarter: its IPv4 unicast deferral opens, its L2VPN EVPN family ends
-    the deferral without a wait. RED waits. r2's End-of-RIB ends the
-    default instance's last deferral: no family can open the EVPN wait any
-    more."""
+    """The default instance's session to r2 comes up: its IPv4 unicast
+    deferral opens beside that of L2VPN EVPN. RED waits. r2's End-of-RIB ends
+    IPv4, RED waits on. Then the absent neighbor loses L2VPN EVPN, and with it
+    the default instance's last deferral ends."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     logs = restart_r1(tgen, neighbor_up=True)
     LAST_FAMILY_LOGS.update(logs)
-    r1_default_mode(r1, "restarter")
-    r1_default(r1, **{"admin-state": "enable"})
+    r1_default_restarts(r1)
     expect(
         session_without_r_bit(r1, "default", PEER_DEFAULT),
         "r1's default instance is to wait for r2",
@@ -447,9 +512,12 @@ def test_wait_ends_with_the_last_family(tgen):
     r2_end_of_rib(r2, "default", True)
     expect(
         selected_in(r1, "default", NET_DEFAULT),
-        "the default instance's deferral does not end",
+        "the default instance's IPv4 deferral does not end",
         count=30,
     )
+    result = deferred_in(r1, "RED", NET_RED)()
+    assert result is None, "behind the end of IPv4: %s" % result
+    r1_absent_evpn(r1, "disable")
     red_selected(tgen, "the default instance's last deferral")
 
 
@@ -466,20 +534,23 @@ def test_evpn_table_complete_at_zebra(tgen):
 
 
 def test_wait_ends_with_the_startup_window(tgen):
-    """The default instance has no session. RED waits, then the default
-    instance's startup window ends."""
+    """A load of the configuration runs when the default instance becomes a
+    restarter: its EVPN wait would open behind the load. RED waits, then the
+    default instance's startup window ends, while the load still runs."""
     r1 = tgen.gears["r1"]
     logs = restart_r1(tgen)
-    red_waits_for_evpn(tgen, logs)
-    # enabling the instance starts its startup window again, short
-    r1_default(r1, **{"graceful-restart": {"restart-time": STARTUP_SHORT}})
-    r1_default(r1, **{"admin-state": "enable"})
-    expect(
-        logs["bgpd"].has("VRF default: Startup timer expired"),
-        "the default instance's startup window does not end",
-        count=STARTUP_SHORT + 30,
-    )
-    red_selected(tgen, "the end of the startup window")
+    with held_load(r1):
+        r1_default_mode(r1, "restarter")
+        red_waits_for_evpn(tgen, logs, opened=False)
+        # enabling the instance starts its startup window again, short
+        r1_default(r1, **{"graceful-restart": {"restart-time": STARTUP_SHORT}})
+        r1_default(r1, **{"admin-state": "enable"})
+        expect(
+            logs["bgpd"].has("VRF default: Startup timer expired"),
+            "the default instance's startup window does not end",
+            count=STARTUP_SHORT + 30,
+        )
+        red_selected(tgen, "the end of the startup window")
 
 
 def test_wait_ends_with_the_mode_of_the_instance(tgen):
@@ -487,6 +558,7 @@ def test_wait_ends_with_the_mode_of_the_instance(tgen):
     instance changes from restarter to helper."""
     r1 = tgen.gears["r1"]
     logs = restart_r1(tgen)
+    r1_default_restarts(r1)
     red_waits_for_evpn(tgen, logs)
     r1_default_mode(r1, None)
     assert "VRF default: Startup timer expired" not in logs["bgpd"].text()
@@ -494,26 +566,30 @@ def test_wait_ends_with_the_mode_of_the_instance(tgen):
 
 
 def test_wait_ends_with_the_mode_of_a_neighbor(tgen):
-    """The default instance is a helper with no session, its neighbor a
-    restarter of its own. RED waits, then the neighbor changes to
-    helper."""
-    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    """The default instance is a helper with no session, its absent neighbor a
+    restarter of its own. RED waits, then the neighbor changes to helper."""
+    r1 = tgen.gears["r1"]
     logs = restart_r1(tgen)
-    r1_neighbor_mode(r1, "restarter")
-    r2_end_of_rib(r2, "RED", True)
-    expect(
-        logs["bgpd"].has(
-            "VRF RED: Skipped BGP deferred path selection for IPv4 Unicast"
-            " until the EVPN wait ends"
-        ),
-        "RED does not wait for the EVPN wait",
-        count=30,
-    )
-    result = deferred_in(r1, "RED", NET_RED)()
-    assert result is None, "while RED waits: %s" % result
-    r1_neighbor_mode(r1, "helper")
+    # in one commit: the table of an instance that is shut down has nobody to
+    # wait for, and one that has ended and said so opens no wait again
+    absent = {"address": PEER_ABSENT, "graceful-restart": {"mode": "restarter"}}
+    r1_default(r1, **{"admin-state": "enable", "neighbor": [absent]})
+    red_waits_for_evpn(tgen, logs)
+    r1_absent_mode(r1, "helper")
     assert "VRF default: Startup timer expired" not in logs["bgpd"].text()
     red_selected(tgen, "the neighbor's change to helper")
+
+
+def test_no_wait_without_a_neighbor_for_evpn(tgen):
+    """The default instance becomes a restarter without a neighbor for L2VPN
+    EVPN: no EVPN route can come, RED selects with its own End-of-RIB."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    logs = restart_r1(tgen)
+    r1_absent_evpn(r1, "disable")
+    r1_default_restarts(r1)
+    r2_end_of_rib(r2, "RED", True)
+    red_selected(tgen, "its own End-of-RIB")
+    assert SKIPPED not in logs["bgpd"].text(), "RED waits for nobody"
 
 
 def test_memory_leaks(tgen):
