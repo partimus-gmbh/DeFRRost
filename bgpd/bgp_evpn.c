@@ -40,6 +40,7 @@
 #include "bgpd/bgp_mac.h"
 #include "bgpd/bgp_evpn_irb.h"
 #include "bgpd/bgp_vty.h"
+#include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_trace.h"
 #include "bgpd/bgp_mpath.h"

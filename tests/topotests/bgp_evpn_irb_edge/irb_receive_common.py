@@ -288,11 +288,28 @@ def check_injected_paths(leaf2, rd, want):
 def reload_injector(tgen, routes):
     """Replace the routes in place: ExaBGP's configuration reload (SIGUSR1)
     announces the changed routes again on the same session and withdraws
-    the removed ones."""
+    the removed ones. Returns once the injector has read them
+    (<routes.json>.loaded, exabgp6_evpn.py): a check after it waits for
+    leaf2, never for a reload the injector did not take."""
     path = os.path.join(tgen.logdir, "inject-routes.json")
+    text = json.dumps(routes)
     with open(path, "w") as f:
-        json.dump(routes, f)
+        f.write(text)
+    loaded = path + ".loaded"
+    if os.path.exists(loaded):
+        os.unlink(loaded)
     injector["proc"].send_signal(signal.SIGUSR1)
+
+    def taken():
+        try:
+            with open(loaded) as f:
+                if f.read() == text:
+                    return None
+        except FileNotFoundError:
+            pass
+        return "the injector has not taken the routes of the reload"
+
+    expect(taken)
 
 
 #
@@ -688,14 +705,6 @@ DAD_BGP = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
 MOVER = "10.0.200.250"
 
 
-def resent(check, *args):
-    "check, the injector told again while it fails: a quick second reload can be lost"
-    res = check(*args)
-    if res is not None:
-        injector["proc"].send_signal(signal.SIGUSR1)
-    return res
-
-
 def frozen_peer(leaf2, mac, addr):
     """zebra holds the peer's MAC and its binding of addr as duplicates:
     remote, flagged duplicate."""
@@ -827,7 +836,7 @@ def freeze_peer_binding(tgen, mac, addr, freeze, bind="peer"):
             inject(tgen, routes_now)
         else:
             reload_injector(tgen, routes_now)
-        expect(resent, check_remote_mac, leaf2, 200, mac, True)
+        expect(check_remote_mac, leaf2, 200, mac, True)
         if mac_frozen() is None:
             break
     expect(mac_frozen)
@@ -842,7 +851,7 @@ def freeze_peer_binding(tgen, mac, addr, freeze, bind="peer"):
         return routes_now
     routes_now.append(route(mac, addr, vni=200, static=False, seq=seq))
     reload_injector(tgen, routes_now)
-    expect(resent, frozen_peer, leaf2, mac, addr)
+    expect(frozen_peer, leaf2, mac, addr)
     # The kernel still has h2's binding, the frozen one is not installed
     # over it: it goes, or its ageing would give the address back to h2.
     leaf2.run("ip neigh del %s dev vlan200" % addr)

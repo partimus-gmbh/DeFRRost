@@ -39,6 +39,7 @@ REFUSAL = "% Failed to edit configuration.\nerror: refused for a reason"
 
 # the suites the fork added
 FORK_SUITES = [
+    "bgp_core_api_vpn",
     "bgp_evpn_irb_edge",
     "bgp_evpn_irb_mh",
     "bgp_evpn_irb_sets",
