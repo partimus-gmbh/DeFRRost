@@ -430,7 +430,7 @@ int main(int argc, char **argv)
 		    "  -z, --socket                Set path of zebra socket\n"
 		    "  -e, --ecmp                  Specify ECMP to use.\n"
 		    "  -r, --retain                When program terminates, retain added route by zebra.\n"
-		    "  -A, --asic-offload          FRR is interacting with an asic underneath the linux kernel\n"
+		    "      --asic-offload          FRR is interacting with an asic underneath the linux kernel\n"
 		    "      --v6-with-v4-nexthops   Underlying dataplane supports v6 routes with v4 nexthops\n"
 		    "      --nexthop-weight-16-bit Use 16 bit nexthop weights instead of 8\n"
 		    "  -s, --nl-bufsize            Set netlink receive buffer size\n"
