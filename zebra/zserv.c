@@ -1459,6 +1459,12 @@ static void zebra_show_client_detail(struct vty *vty, struct zserv *client, json
 		json_object_int_add(json_macip, "delete", client->macipdel_cnt);
 		json_object_object_add(json_evpn, "macIp", json_macip);
 
+		/* MAC-IP of peers */
+		json_macip = json_object_new_object();
+		json_object_int_add(json_macip, "add", client->remote_macipadd_cnt);
+		json_object_int_add(json_macip, "delete", client->remote_macipdel_cnt);
+		json_object_object_add(json_evpn, "remoteMacIp", json_macip);
+
 		/* ES */
 		json_es = json_object_new_object();
 		json_object_int_add(json_es, "add", client->local_es_add_cnt);
@@ -1634,6 +1640,8 @@ static void zebra_show_client_detail(struct vty *vty, struct zserv *client, json
 			client->l3vnidel_cnt);
 		vty_out(vty, "MAC-IP      %-12u%-12u%-12u\n", client->macipadd_cnt, 0,
 			client->macipdel_cnt);
+		vty_out(vty, "Rem MAC-IP  %-12u%-12u%-12u\n", client->remote_macipadd_cnt, 0,
+			client->remote_macipdel_cnt);
 		vty_out(vty, "ES          %-12u%-12u%-12u\n", client->local_es_add_cnt, 0,
 			client->local_es_del_cnt);
 		vty_out(vty, "ES-EVI      %-12u%-12u%-12u\n", client->local_es_evi_add_cnt, 0,
