@@ -93,6 +93,7 @@ for case in [
     "alone it forwards while the route is held",
     "the old route stands until zebra named all",
     "the old route stands no more without the EVI",
+    "a port that is not all-active does not go on",
     "a commit moves the role back",
     "a node waits no more without the setting",
     "without the setting a node is back at once",

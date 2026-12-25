@@ -2357,6 +2357,25 @@ static bool goes_on_until_one_comes(void)
 	return right && !strstr(told_zebra, "forwarder");
 }
 
+/*
+ * Alone or not, a single-active port is closed until this node had its wait, and a disabled
+ * one is closed. No word that opens an all-active port is said for either.
+ */
+static bool closed_port_does_not_go_on(void)
+{
+	static const char *const closed[] = { SINGLE_ACTIVE, DISABLED };
+	bool right = true;
+
+	neighbor_told(true);
+	for (unsigned int i = 0; i < array_size(closed); i++) {
+		leaves = closed[i];
+		restarted_gracefully();
+		right &= own_says(i ? NULL : &says_least) && words_heard("100 not 6, 200 not 7") &&
+			 !bgp_evpn_df_words_unsaid();
+	}
+	return right;
+}
+
 /* The operator moves the role back. What decides nothing leaves it where it is. */
 static bool moved_by_a_commit(void)
 {
@@ -3116,6 +3135,8 @@ int main(int argc, char **argv)
 		  old_route_stands_until_zebra_named_all, true },
 		{ "the old route stands no more without the EVI",
 		  old_route_stands_no_more_without_the_evi, true },
+		{ "a port that is not all-active does not go on", closed_port_does_not_go_on,
+		  true },
 		{ "a commit moves the role back", moved_by_a_commit, true },
 		{ "a node waits no more without the setting", waits_no_more_without_it, true },
 		{ "without the setting a node is back at once", returns_by_default, true },
