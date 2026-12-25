@@ -51,6 +51,7 @@ frr_northbound*
 /bgpd/test_bgp_evpn_es_no_role
 /bgpd/test_bgp_evpn_es_peers
 /bgpd/test_bgp_evpn_es_told
+/bgpd/test_bgp_evpn_es_word
 /bgpd/test_bgp_evpn_stored_routes
 /bgpd/test_bgp_peer_family_clear
 /bgpd/test_bgp_evpn_link_bind

@@ -6064,6 +6064,7 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	evpn_bd_import_leave(bgp, vpn);
 	delete_routes_for_vni(bgp, vpn);
 	bgp_evpn_vni_es_evi_end(vpn);
+	bgp_evpn_es_words_bd_end(vpn);
 	bgp_evpn_irb_flush(vpn);
 
 	evpn_bd_unlink_from_svi_hash(bgp, vpn);
@@ -7839,6 +7840,8 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 	vpn = XCALLOC(MTYPE_EVPN_BD, sizeof(struct evpn_bd));
 	vpn->incarnation = bgp_evpn_incarnation_next();
 
+	bgp_evpn_es_words_bd_init(vpn);
+
 	/* Set values - RD and RT set to defaults. */
 	vpn->vni = vni;
 	vpn->originator_ip = *originator_ip;
@@ -7898,6 +7901,7 @@ void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_evpn_remote_ip_hash_destroy(vpn, false);
 	bgp_evpn_vni_es_cleanup(vpn);
 	evpn_bd_unlink_from_l3vni(vpn);
+	bgp_evpn_es_words_bd_end(vpn);
 	vpn->ip_table->evpn_bd = NULL;
 	vpn->mac_table->evpn_bd = NULL;
 	bgp_table_unlock(vpn->ip_table);

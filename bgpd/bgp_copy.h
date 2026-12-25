@@ -36,6 +36,8 @@
 #include "memory.h"
 #include "typesafe.h"
 
+#include "bgpd/bgp_evpn_es_word.h"
+
 struct bgp_path_info;
 struct bgp_dest;
 struct bgp_copy_source;
@@ -85,6 +87,8 @@ struct bgp_copy_source {
 	struct bgp_copy_sources_item item;
 	/* the audit that last walked the record */
 	uint32_t mark;
+	/* a copy came or went: the way of the others is asked (bgp_evpn_es_word.h) */
+	struct bgp_evpn_es_words_sources_item word_mark;
 };
 
 DECLARE_DLIST(bgp_copy_links, struct bgp_copy_link, item);
