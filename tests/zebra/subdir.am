@@ -1140,6 +1140,20 @@ tests_zebra_test_zebra_services_deliveries_SOURCES = tests/zebra/test_zebra_serv
 EXTRA_DIST += tests/zebra/test_zebra_services_deliveries.py
 
 
+# how long the kernel has had a request, without I/O, and what tells of it
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_req_clock
+endif
+tests_zebra_test_zebra_req_clock_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_req_clock_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_req_clock_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_req_clock_SOURCES = \
+	tests/zebra/test_zebra_req_clock.c \
+	zebra/zebra_req_clock.c \
+	# end
+EXTRA_DIST += tests/zebra/test_zebra_req_clock.py
+
+
 # what was last seen of a VXLAN port's VLANs, and when it is asked, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_port
