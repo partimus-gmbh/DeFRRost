@@ -212,6 +212,7 @@ static void zebra_connected(struct zclient *zclient)
 
 	zebra_route_notify_send(ZEBRA_ROUTE_NOTIFY_REQUEST, zclient, true);
 	zclient_send_reg_requests(zclient, VRF_DEFAULT);
+	pbr_map_session_begins();
 }
 
 static void route_add_helper(struct zapi_route *api, struct nexthop_group nhg,
@@ -605,8 +606,8 @@ void pbr_send_pbr_map(struct pbr_map_sequence *pbrms, struct pbr_map_interface *
 
 	if (pbr_encode_pbr_map_sequence(s, pbrms, pmi->ifp)) {
 		stream_putw_at(s, 0, stream_get_endp(s));
-		zclient_send_message(pbr_zclient);
-		pbr_rule_sent(rule, message);
+		if (zclient_send_message(pbr_zclient) != ZCLIENT_SEND_FAILURE)
+			pbr_rule_sent(rule, message);
 	} else {
 		DEBUGD(&pbr_dbg_zebra, "%s: %s seq %u encode failed, skipped",
 		       __func__, pbrm->name, pbrms->seqno);

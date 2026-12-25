@@ -89,7 +89,8 @@ static void told(struct state s, bool changed)
 	struct pbr_rule_state rule = rule_of(&s);
 	enum pbr_rule_message message = pbr_rule_next(&rule, wanted(&s), changed);
 
-	pbr_rule_sent(&rule, message);
+	if (!s.alone)
+		pbr_rule_sent(&rule, message);
 	rule_set(&s, &rule);
 	if (message != PBR_RULE_SEND_NOTHING && !s.alone) {
 		int i = 0;
@@ -148,6 +149,10 @@ static void connection_goes(struct state s)
 
 static void connection_comes(struct state s)
 {
+	struct pbr_rule_state rule;
+
+	pbr_rule_session_begins(&rule);
+	rule_set(&s, &rule);
 	s.alone = 0;
 	told(s, false);
 }

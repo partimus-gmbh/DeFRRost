@@ -17,7 +17,7 @@ struct pbr_rule_state {
 	bool asked;
 	/* by the last answer */
 	bool installed;
-	/* messages without their answer, zebra answers each once and in order */
+	/* messages that went out and have no answer, zebra answers each once and in order */
 	uint32_t unanswered;
 };
 
@@ -39,8 +39,12 @@ extern bool pbr_rule_wanted(const struct pbr_rule_facts *facts);
 /* What to send to zebra. changed: an add has other content than the last one */
 extern enum pbr_rule_message pbr_rule_next(const struct pbr_rule_state *rule, bool wanted,
 					   bool changed);
+/* The message went out, or waits in the buffer. One that did not is no question */
 extern void pbr_rule_sent(struct pbr_rule_state *rule, enum pbr_rule_message message);
 extern void pbr_rule_answered(struct pbr_rule_state *rule, enum zapi_rule_notify_owner note);
+
+/* A new connection: zebra has no rule and owes no answer */
+extern void pbr_rule_session_begins(struct pbr_rule_state *rule);
 
 /* zebra has no rule and will have none by what it was sent */
 extern bool pbr_rule_gone(const struct pbr_rule_state *rule);

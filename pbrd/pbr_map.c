@@ -312,6 +312,26 @@ void pbr_map_policy_interface_update(const struct interface *ifp, bool state_up)
 		}
 }
 
+void pbr_map_session_begins(void)
+{
+	struct listnode *node, *inode, *nnode;
+	struct pbr_map_sequence *pbrms;
+	struct pbr_map_interface *pmi;
+	struct pbr_map *pbrm;
+
+	RB_FOREACH (pbrm, pbr_map_entry_head, &pbr_maps) {
+		pbr_map_check_valid_internal(pbrm);
+		for (ALL_LIST_ELEMENTS(pbrm->incoming, inode, nnode, pmi)) {
+			for (ALL_LIST_ELEMENTS_RO(pbrm->seqnumbers, node, pbrms)) {
+				pbr_rule_session_begins(pbrms_rule(pbrms, pmi));
+				pbr_map_rule_update(pbrms, pmi, false);
+			}
+			/* its delete has lost the answer */
+			pbr_map_final_interface_deletion(pbrm, pmi);
+		}
+	}
+}
+
 static void pbrms_vrf_update(struct pbr_map_sequence *pbrms,
 			     const struct pbr_vrf *pbr_vrf)
 {

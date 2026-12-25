@@ -225,6 +225,9 @@ extern uint8_t pbr_map_decode_dscp_enum(const char *name);
 extern void pbr_map_policy_interface_update(const struct interface *ifp,
 					    bool state_up);
 
+/* zebra is there, or there again: it is asked for each rule that has to stand */
+extern void pbr_map_session_begins(void);
+
 extern void pbr_map_final_interface_deletion(struct pbr_map *pbrm,
 					     struct pbr_map_interface *pmi);
 

@@ -12,7 +12,9 @@
  * What follows from it is measured against what zebra was asked for last, not
  * against what it has confirmed. A rule that is to go while the answer to its
  * add is on its way is still deleted, and one that is wanted again behind a
- * delete is still added.
+ * delete is still added. A message that did not go out changes nothing, so the
+ * next look sends it again. zebra removes the rules of a client that goes, and
+ * its answers are lost with the connection: each one begins with no rule.
  */
 
 #include <zebra.h>
@@ -59,6 +61,11 @@ void pbr_rule_answered(struct pbr_rule_state *rule, enum zapi_rule_notify_owner 
 	/* the answer to the last message: a failed one is sent again when asked for */
 	if (!rule->unanswered)
 		rule->asked = rule->installed;
+}
+
+void pbr_rule_session_begins(struct pbr_rule_state *rule)
+{
+	*rule = (struct pbr_rule_state){};
 }
 
 bool pbr_rule_gone(const struct pbr_rule_state *rule)
