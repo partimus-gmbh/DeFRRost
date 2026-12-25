@@ -146,6 +146,13 @@ static void connected_routes_changed(struct interface *ifp, struct connected_rou
 	if (subnet)
 		connected_route_tell(ifp, ZEBRA_ROUTE_CONNECT, &after->subnet, after->subnet_from,
 				     after->metric);
+	/*
+	 * The kernel refuses a gateway whose subnet is not there yet. One that
+	 * is link-local goes by its device.
+	 */
+	if (subnet && after->subnet_from &&
+	    !(after->subnet.family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&after->subnet.u.prefix6)))
+		rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
 	if (host)
 		connected_route_tell(ifp, ZEBRA_ROUTE_LOCAL, &after->host, after->host_from, 0);
 
@@ -566,6 +573,17 @@ void connected_delete_ipv4(struct interface *ifp, int flags,
 		frrtrace(3, frr_zebra, if_ip_addr_add_del, ifp->name, ifc->address, 1);
 
 	connected_delete_helper(ifc, &p);
+
+	/*
+	 * The kernel drops its IPv4 routes over a device with the last IPv4
+	 * address there, and says nothing.
+	 */
+	if (!if_has_connected_with_family(ifp, AF_INET)) {
+		struct zebra_if *zif = ifp->info;
+
+		zif->ipv4_lost = true;
+		rib_update(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED, ZEBRA_ROUTE_ALL);
+	}
 }
 
 /* Add connected IPv6 route to the interface. */

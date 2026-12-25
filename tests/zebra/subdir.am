@@ -85,6 +85,30 @@ tests_zebra_test_zebra_nhg_fib_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_nhg_fib.py \
 	# end
+# the routes over a device that goes down and comes back;
+# test_zebra_route_device.h says what is stood in
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_route_device
+endif
+tests_zebra_test_zebra_route_device_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_route_device_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_route_device_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_route_device_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=if_lookup_by_index \
+	-Wl,--wrap=dplane_nexthop_add \
+	-Wl,--wrap=dplane_route_add \
+	-Wl,--wrap=dplane_route_update \
+	-Wl,--wrap=dplane_route_delete \
+	# end
+tests_zebra_test_zebra_route_device_SOURCES = \
+	tests/zebra/test_zebra_route_device.c \
+	tests/zebra/test_zebra_route_device.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_route_device.py \
+	# end
 # what zebra knows of the dataplane's object under a group's id
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_nhg_fib_state

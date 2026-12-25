@@ -39,6 +39,15 @@ WITHOUT_ADDRESS = {
     "IPv6": "the kernel's stays without one",
 }
 
+CARRIER = [
+    "the kernel's is not gone by without a carrier",
+    "the kernel's is gone by with a carrier",
+    "the kernel's stays without being gone by when the carrier is lost",
+    "the kernel's is gone by again when the carrier is back",
+]
+
+LINK_LOCAL = ["a link-local address asks for none"]
+
 FROM_A_PREFIX = [
     "a route from a prefix is one beside the other",
     "it goes with the kernel's",
@@ -70,6 +79,29 @@ WAITING_WITHOUT_ADDRESS = {
     "IPv6": "a route that waits stays without an address",
 }
 
+# the kernel's routes, and the losses each stays through: IPv4, IPv6
+LOSSES = [
+    "eth0 goes down",
+    "eth0 loses the carrier",
+    "eth0 loses the last IPv4 address",
+    "eth1 goes down",
+    "eth1 loses the last IPv4 address",
+]
+EVERY = [True] * 5
+OF_ITS_OWN = ([False, True, False, True, True], [False, True, True, True, True])
+OF_AN_OBJECT = ([False, False, True, True, True],) * 2
+ROUTES = [
+    ("on link, with its address", OF_ITS_OWN),
+    ("on link, with another address", OF_ITS_OWN),
+    ("on link, without an address", OF_ITS_OWN),
+    ("through a gateway", OF_ITS_OWN),
+    ("over two interfaces", (EVERY, EVERY)),
+    ("by an object, with an address", OF_AN_OBJECT),
+    ("by an object, without an address", OF_AN_OBJECT),
+    ("to nowhere", (EVERY, EVERY)),
+    ("to nowhere by an object", (EVERY, EVERY)),
+]
+
 for family in ["IPv4", "IPv6"]:
     for order, stays in zip(ORDERS, STAYS):
         for case in [
@@ -85,7 +117,9 @@ for family in ["IPv4", "IPv6"]:
         "the route of an address goes with the address alone",
     ]:
         TestZebraConnectedRib.okfail("%s: %s" % (family, case))
-    for case in FROM_A_PREFIX if family == "IPv6" else []:
+    for case in CARRIER + ["an address with a subnet asks for a walk"]:
+        TestZebraConnectedRib.okfail("%s: %s" % (family, case))
+    for case in LINK_LOCAL + FROM_A_PREFIX if family == "IPv6" else []:
         TestZebraConnectedRib.okfail("%s: %s" % (family, case))
     TestZebraConnectedRib.okfail(
         "%s: every order: a connected route for each the kernel has, or the address's"
@@ -106,5 +140,14 @@ for family in ["IPv4", "IPv6"]:
             TestZebraConnectedRib.okfail("%s: %s" % (family, case % state))
     for case in WAITING + [WAITING_WITHOUT_ADDRESS[family]]:
         TestZebraConnectedRib.okfail("%s: %s" % (family, case))
+    for route, stays in ROUTES:
+        for loss, kept in zip(LOSSES, stays[family == "IPv6"]):
+            if "without an address" in route and loss == LOSSES[2]:
+                continue
+            for waits in ["", ", that waits"]:
+                TestZebraConnectedRib.okfail(
+                    "%s: a route %s%s, %s: it %s"
+                    % (family, route, waits, loss, "stays" if kept else "goes")
+                )
 
 TestZebraConnectedRib.exit_cleanly()

@@ -41,6 +41,7 @@ DEFINE_MTYPE_STATIC(ZEBRA, NHG, "Nexthop Group Entry");
 DEFINE_MTYPE_STATIC(ZEBRA, NHG_CONNECTED, "Nexthop Group Connected");
 DEFINE_MTYPE_STATIC(ZEBRA, NHG_CTX, "Nexthop Group Context");
 DEFINE_MTYPE_STATIC(ZEBRA, NHG_FIB_MEMBERS, "Nexthop Group Members Sent");
+DEFINE_MTYPE_STATIC(ZEBRA, NHG_WALK_DEVICE, "Nexthop Group Walk Device");
 
 /* Map backup nexthop indices between two nhes */
 struct backup_nh_map_s {
@@ -4078,14 +4079,161 @@ static void nhg_fib_member_ready(struct nhg_hash_entry *nhe, const struct nhg_ha
  * and keeps those of one that is only not running (nh_netdev_event() in
  * net/ipv4/nexthop.c).
  */
+static bool device_dropped_nexthops(const struct interface *ifp)
+{
+	return !CHECK_FLAG(ifp->flags, IFF_UP) ||
+	       !CHECK_FLAG(ifp->flags, IFF_RUNNING | IFF_LOWER_UP);
+}
+
+/* Whether a nexthop over the device stays in the kernel, as an object or in its route */
+static bool device_keeps_nexthop(const struct interface *ifp, bool object)
+{
+	return ifp && CHECK_FLAG(ifp->flags, IFF_UP) && !(object && device_dropped_nexthops(ifp));
+}
+
 static bool nhg_dropped_by_kernel(uint32_t id)
 {
 	const struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
 
-	if (!nhe || !nhe->ifp)
-		return true;
-	return !CHECK_FLAG(nhe->ifp->flags, IFF_UP) ||
-	       !CHECK_FLAG(nhe->ifp->flags, IFF_RUNNING | IFF_LOWER_UP);
+	return !nhe || !nhe->ifp || device_dropped_nexthops(nhe->ifp);
+}
+
+struct nhg_walk_device {
+	struct nhg_walk_devices_item item;
+	ifindex_t ifindex;
+	vrf_id_t vrf_id;
+	struct interface *ifp; /* NULL: there is none */
+};
+
+static int nhg_walk_device_cmp(const struct nhg_walk_device *a, const struct nhg_walk_device *b)
+{
+	return numcmp(a->ifindex, b->ifindex) ?: numcmp(a->vrf_id, b->vrf_id);
+}
+
+static uint32_t nhg_walk_device_hash(const struct nhg_walk_device *device)
+{
+	return jhash_2words(device->ifindex, device->vrf_id, 0);
+}
+
+DECLARE_HASH(nhg_walk_devices, struct nhg_walk_device, item, nhg_walk_device_cmp,
+	     nhg_walk_device_hash);
+
+void zebra_nhg_walk_start(struct nhg_walk *walk)
+{
+	nhg_walk_devices_init(&walk->devices);
+	walk->last = NULL;
+}
+
+void zebra_nhg_walk_end(struct nhg_walk *walk)
+{
+	struct nhg_walk_device *device;
+
+	while ((device = nhg_walk_devices_pop(&walk->devices)))
+		XFREE(MTYPE_NHG_WALK_DEVICE, device);
+	nhg_walk_devices_fini(&walk->devices);
+}
+
+/* The device of the nexthop, NULL: there is none. */
+struct interface *zebra_nhg_walk_interface(struct nhg_walk *walk, const struct nexthop *nexthop)
+{
+	struct nhg_walk_device ref = { .ifindex = nexthop->ifindex, .vrf_id = nexthop->vrf_id };
+	struct nhg_walk_device *device;
+
+	if (walk->last && !nhg_walk_device_cmp(walk->last, &ref))
+		return walk->last->ifp;
+
+	device = nhg_walk_devices_find(&walk->devices, &ref);
+	if (!device) {
+		device = XCALLOC(MTYPE_NHG_WALK_DEVICE, sizeof(*device));
+		device->ifindex = ref.ifindex;
+		device->vrf_id = ref.vrf_id;
+		device->ifp = if_lookup_by_index(ref.ifindex, ref.vrf_id);
+		nhg_walk_devices_add(&walk->devices, device);
+	}
+	walk->last = device;
+	return device->ifp;
+}
+
+/*
+ * Whether the kernel keeps a route through the entry as its devices are now.
+ * A route goes with the last of its nexthops, and only IPv6 tells of it. What
+ * a route carries itself stays without a carrier, unlike nexthop objects
+ * (fib_sync_down_dev() in net/ipv4/fib_semantics.c, fib6_ifdown() in
+ * net/ipv6/route.c).
+ */
+bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, const struct nhg_hash_entry *nhe)
+{
+	bool objects = g_nexthops_enabled && (!proto_nexthops_only || PROTO_OWNED(nhe));
+	const struct interface *ifp;
+	const struct nexthop *nexthop;
+
+	for (ALL_NEXTHOPS(nhe->nhg, nexthop)) {
+		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_RECURSIVE))
+			continue;
+		if (nexthop->type == NEXTHOP_TYPE_BLACKHOLE)
+			return true;
+
+		ifp = zebra_nhg_walk_interface(walk, nexthop);
+		if (!device_keeps_nexthop(ifp, objects))
+			continue;
+		/*
+		 * Zebra takes ACTIVE from the nexthops of a device that is not
+		 * operative. One without it on another device was never sent.
+		 */
+		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE) || !if_is_operative(ifp))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Whether the kernel keeps a route of its own, for a prefix of the family,
+ * through the entry. It goes with the last of its nexthops, those of an object
+ * with the object. Only an IPv4 route that carries its nexthops itself goes
+ * with the last IPv4 address of their device too: it can be there without one
+ * when nobody took one away (fib_inetaddr_event() in net/ipv4/fib_frontend.c).
+ */
+bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk, const struct nhg_hash_entry *nhe,
+				      int family)
+{
+	bool object = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_RECEIVED_FROM_EXTERNAL);
+	const struct zebra_if *zif;
+	const struct nexthop *nexthop;
+	struct interface *ifp;
+
+	for (ALL_NEXTHOPS(nhe->nhg, nexthop)) {
+		if (!nexthop->ifindex || nexthop->type == NEXTHOP_TYPE_BLACKHOLE)
+			return true;
+
+		ifp = zebra_nhg_walk_interface(walk, nexthop);
+		if (!device_keeps_nexthop(ifp, object))
+			continue;
+		zif = ifp->info;
+		if (family != AF_INET || object || !zif || !zif->ipv4_lost ||
+		    if_has_connected_with_family(ifp, AF_INET))
+			return true;
+	}
+	return false;
+}
+
+/* Whether a route through the entry can be sent: a nexthop is active on an operative device */
+bool zebra_nhg_has_way_out(struct nhg_walk *walk, const struct nhg_hash_entry *nhe)
+{
+	const struct interface *ifp;
+	const struct nexthop *nexthop;
+
+	for (ALL_NEXTHOPS(nhe->nhg, nexthop)) {
+		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_RECURSIVE) ||
+		    !CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE))
+			continue;
+		if (nexthop->type == NEXTHOP_TYPE_BLACKHOLE)
+			return true;
+
+		ifp = zebra_nhg_walk_interface(walk, nexthop);
+		if (ifp && if_is_operative(ifp))
+			return true;
+	}
+	return false;
 }
 
 /*
