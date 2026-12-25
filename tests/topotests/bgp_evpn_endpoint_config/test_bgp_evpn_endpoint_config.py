@@ -26,7 +26,12 @@ behind pe2's.
   they get back, and a zebra that starts while it is there.
 - A bridge domain that is declared and has no instance stands in the show of
   the domain with the reason, and zebra has no such VNI.
-- An address that cannot be a VTEP is refused in the configuration.
+- An endpoint in the configuration, that of the domain for all or one that the
+  instance names, lets an instance serve only on a device with its address and
+  port. With another one it is down and says why, whether the commit, the
+  device or a start of zebra brought them apart, and it is back when they agree.
+- An address that cannot be a VTEP is refused in the configuration, and so is
+  a reference to an endpoint that is not there.
 """
 
 import contextlib
@@ -63,6 +68,13 @@ PRIMARY_IP = (
     "/frr-vrf:vrf[name='red']/frr-services:l3vpn/domain[name='dc']"
     "/evpn/advertise-primary-ip"
 )
+TENANT = "/frr-vrf:vrf[name='red']/frr-services:l3vpn"
+ENDPOINT = SERVICES + "/domain[name='dc']/transport/vxlan/endpoint[name='%s']"
+# where an instance names its endpoint
+NAMES = {
+    100: SERVICES + "/vpls[name='bd100']/domain[name='dc']",
+    500: TENANT + "/domain[name='dc']",
+}
 # rows of an earlier zebra: a host behind a VTEP that no route names
 OLD_MAC = "00:00:5e:00:53:99"
 OLD_VTEP = "10.0.0.99"
@@ -333,6 +345,69 @@ def _replaced(vni, data=None):
         _expect_served("after pe1's device of %d is as before" % vni)
 
 
+def _endpoint_edits(endpoints, named=None):
+    """The edits that write endpoints, a name to its address and port, and that
+    let each VNI of named use one"""
+    entries = [
+        {"name": name, "source-address": address, "udp-port": port}
+        for name, (address, port) in endpoints.items()
+    ]
+    domain = {"name": "dc", "transport": {"vxlan": {"endpoint": entries}}}
+    edits = [("merge", SERVICES, {"frr-services:services": {"domain": [domain]}})]
+    for vni, name in (named or {}).items():
+        edits.append(
+            (
+                "merge",
+                NAMES[vni],
+                {"frr-services:domain": [{"name": "dc", "endpoint": name}]},
+            )
+        )
+    return edits
+
+
+@contextlib.contextmanager
+def _endpoints(endpoints, named=None):
+    "pe1 has the endpoints inside, none afterwards, and serves again"
+    pe1 = _gears()[0]
+    _expect_served("before pe1 has endpoints")
+    try:
+        edits_ok(pe1, _endpoint_edits(endpoints, named))
+        yield pe1
+    finally:
+        edits_ok(
+            pe1,
+            [("remove", path + "/endpoint", None) for path in NAMES.values()]
+            + [("remove", ENDPOINT % name, None) for name in ("a", "b", "default")],
+        )
+        _expect_served("after pe1 has no endpoint")
+        shown = _show(pe1, "show evpn domain")["instances"]
+        assert [entry for entry in shown if "endpoint" in entry] == []
+
+
+def _route_of(pe2, vni):
+    "The next hops pe2 has of a route that pe1 has with its instance of vni"
+    if vni == 100:
+        return _next_hops(pe2, 3, "[%s]" % SOURCE[100])
+    return _next_hops(pe2, 5, NETWORK["pe1"])
+
+
+def _expect_down(vni, reason):
+    pe1, pe2 = _gears()[:2]
+    _expect(
+        lambda: (_vni(pe1, vni, "state", "downReason"), _route_of(pe2, vni)),
+        (("Down", reason), []),
+        "VNI %d with %s" % (vni, reason),
+    )
+
+
+def _expect_back(vni):
+    _expect(
+        functools.partial(_route_of, _gears()[1], vni),
+        [SOURCE[vni]],
+        "VNI %d serves again" % vni,
+    )
+
+
 def test_configuration_loads():
     for pe in _gears()[:2]:
         config_loads_ok(pe)
@@ -546,6 +621,126 @@ def test_refused_device_is_shown():
         )
 
 
+def test_instances_serve_on_their_endpoints():
+    """A bridge domain and its tenant with an endpoint each, those of their
+    devices: nothing changes, whichever name they have"""
+    own = {"a": (SOURCE[100], 4789), "b": (SOURCE[500], 4789)}
+    with _endpoints(own, {100: "a", 500: "b"}):
+        _expect_served("with endpoints")
+        assert _vni(_gears()[0], 100, "downReason") == (None,)
+
+
+def test_default_endpoint_is_that_of_all_others():
+    """The endpoint default has the address of the L3VNI's device: bd100 and the
+    VNIs of the single device are down. bd100 is back when it names its own"""
+    with _endpoints({"default": (SOURCE[500], 4789)}) as pe1:
+        for vni in (100, 300, 301):
+            _expect(
+                functools.partial(_vni, pe1, vni, "state", "downReason"),
+                ("Down", "endpoint-address"),
+                "VNI %d with the endpoint default" % vni,
+            )
+        _expect_back(500)
+        edits_ok(pe1, _endpoint_edits({"a": (SOURCE[100], 4789)}, {100: "a"}))
+        _expect_served("bd100 with an endpoint of its own")
+        assert _vni(pe1, 300, "downReason") == ("endpoint-address",)
+        edits_ok(pe1, [("remove", ENDPOINT % "default", None)])
+        _expect(
+            lambda: [_vni(pe1, vni, "downReason") for vni in (100, 300, 301)],
+            [(None,)] * 3,
+            "the endpoint default is gone",
+        )
+        _expect_served("bd100 with its own endpoint alone")
+
+
+@pytest.mark.parametrize("vni", [100, 500])
+@pytest.mark.parametrize(
+    "address, port, reason",
+    [("10.0.0.77", 4789, "endpoint-address"), (None, 8472, "endpoint-port")],
+    ids=["address", "port"],
+)
+def test_endpoint_changes_in_the_configuration(vni, address, port, reason):
+    "The commit takes the endpoint away from the device, and back to it"
+    right = {"a": (SOURCE[vni], 4789)}
+    with _endpoints(right, {vni: "a"}) as pe1:
+        _expect_served("with the endpoint")
+        edits_ok(pe1, _endpoint_edits({"a": (address or SOURCE[vni], port)}))
+        _expect_down(vni, reason)
+        edits_ok(pe1, _endpoint_edits(right))
+        _expect_served("with the endpoint again")
+
+
+@pytest.mark.parametrize("vni", [100, 500])
+def test_device_changes_under_an_endpoint(vni):
+    "The device gets another address by hand, and its own again"
+    with _endpoints({"a": (SOURCE[vni], 4789)}, {vni: "a"}) as pe1:
+        change = "ip link set vx%d type vxlan local %%s" % vni
+        try:
+            pe1.cmd_raises(change % SOURCE[300])
+            _expect_down(vni, "endpoint-address")
+        finally:
+            pe1.cmd_raises(change % SOURCE[vni])
+        _expect_served("with the device as before")
+
+
+@pytest.mark.parametrize("vni", [100, 500])
+def test_address_and_endpoint_move(vni):
+    "The device moves first, then the endpoint: the new address is announced"
+    with _endpoints({"a": (SOURCE[vni], 4789)}, {vni: "a"}) as pe1:
+        change = "ip link set vx%d type vxlan local %%s" % vni
+        try:
+            pe1.cmd_raises(change % SOURCE[300])
+            _expect_down(vni, "endpoint-address")
+            edits_ok(pe1, _endpoint_edits({"a": (SOURCE[300], 4789)}))
+            kind, text = (2, HOST_MAC["h1"]) if vni == 100 else (5, NETWORK["pe1"])
+            _expect(
+                functools.partial(_next_hops, _gears()[1], kind, text),
+                [SOURCE[300]],
+                "the route of VNI %d with the new address" % vni,
+            )
+        finally:
+            pe1.cmd_raises(change % SOURCE[vni])
+
+
+@pytest.mark.parametrize("vni", [100, 500])
+def test_device_without_an_address_under_an_endpoint(vni):
+    with _endpoints({"a": (SOURCE[vni], 4789)}, {vni: "a"}):
+        with _replaced(vni, "dstport 4789"):
+            _expect_down(vni, "endpoint-address")
+
+
+def test_endpoint_edits_refused():
+    "A name that is not there, a tenant without an L3VNI, an endpoint in use"
+    pe1 = _gears()[0]
+    edits_refused(
+        pe1,
+        _endpoint_edits({"a": (SOURCE[100], 4789)}, {100: "b"}),
+        "endpoint",
+        [SERVICES],
+    )
+    edits_refused(
+        pe1,
+        _endpoint_edits({"a": (SOURCE[500], 4789)}, {500: "a"})
+        + [("remove", NAMES[500] + "/evpn/l3vni", None)],
+        "l3vni",
+        [SERVICES, "/frr-vrf:vrf"],
+    )
+    with _endpoints({"a": (SOURCE[100], 4789)}, {100: "a"}):
+        edits_refused(pe1, [("remove", ENDPOINT % "a", None)], "endpoint", [SERVICES])
+
+
+@pytest.mark.parametrize(
+    "address", ["0.0.0.0", "127.0.0.1", "ff02::5", "::ffff:10.0.0.1"]
+)
+def test_endpoint_address_that_is_no_vtep_is_refused(address):
+    edits_refused(
+        _gears()[0],
+        _endpoint_edits({"unused": (address, 4789)}),
+        "cannot be the address of a VTEP",
+        [SERVICES],
+    )
+
+
 def _stop_zebra(pe):
     pe.net.killRouterDaemons(["zebra"])
 
@@ -598,6 +793,20 @@ def test_device_refused_while_zebra_is_away(vni):
         _expect_served("after pe1's device of %d is as before" % vni)
 
 
+@pytest.mark.parametrize("vni", [100, 500])
+def test_device_leaves_the_endpoint_while_zebra_is_away(vni):
+    "The zebra that starts finds the device beside its endpoint"
+    with _endpoints({"a": (SOURCE[vni], 4789)}, {vni: "a"}) as pe1:
+        change = "ip link set vx%d type vxlan local %%s" % vni
+        try:
+            with _zebra_away(pe1):
+                pe1.cmd_raises(change % SOURCE[300])
+            _expect_down(vni, "endpoint-address")
+        finally:
+            pe1.cmd_raises(change % SOURCE[vni])
+        _expect_served("with the device as before")
+
+
 def _old_rows(pe, name):
     "Whether pe's device name has the old rows: flood entry, bridge's, its own"
     old = _fdb(pe, name, OLD_MAC)
@@ -610,8 +819,8 @@ def _old_rows(pe, name):
 
 @pytest.mark.parametrize(
     "vni, refused",
-    [(100, False), (100, True), (500, True)],
-    ids=["100-serves", "100-refused", "500-refused"],
+    [(100, None), (100, "link"), (500, "link"), (100, "endpoint"), (500, "endpoint")],
+    ids=["100-serves", "100-link", "500-link", "100-endpoint", "500-endpoint"],
 )
 def test_graceful_start_removes_old_rows(vni, refused):
     """What an earlier zebra wrote on the one device of an instance, and no
@@ -620,9 +829,16 @@ def test_graceful_start_removes_old_rows(vni, refused):
     that the start has a sweep"""
     pe1 = _gears()[0]
     _expect_served("before zebra stops")
-    manager = _replaced(vni) if refused else contextlib.nullcontext("vx%d" % vni)
-    with manager as name:
-        if refused:
+    replaced = contextlib.nullcontext("vx%d" % vni)
+    beside = contextlib.nullcontext()
+    if refused == "link":
+        replaced = _replaced(vni)
+    elif refused:
+        beside = _endpoints({"a": ("10.0.0.77", 4789)}, {vni: "a"})
+    with beside, replaced as name:
+        if refused == "endpoint":
+            _expect_down(vni, "endpoint-address")
+        elif refused:
             state = "state" if vni == 500 else "vtepIp"
             want = "Down" if vni == 500 else None
             _expect(functools.partial(_vni, pe1, vni, state), (want,), "refused")
@@ -636,7 +852,7 @@ def test_graceful_start_removes_old_rows(vni, refused):
                     "bridge fdb add %s dev %s dst %s self dynamic extern_learn"
                     % (OLD_MAC, name, OLD_VTEP)
                 )
-                flood = refused and vni == 100
+                flood = refused is not None and vni == 100
                 if flood:
                     pe1.cmd_raises(
                         "bridge fdb append %s dev %s dst %s self permanent"
@@ -655,6 +871,8 @@ def test_graceful_start_removes_old_rows(vni, refused):
             pe1.run("bridge fdb del %s dev %s dst %s self" % (ZERO_MAC, name, OLD_VTEP))
             with _zebra_away(pe1):
                 pass
+            if refused == "endpoint":
+                _expect_down(vni, "endpoint-address")
     _expect_served("after zebra started as before")
 
 
