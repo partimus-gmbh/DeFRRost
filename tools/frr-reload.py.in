@@ -18,13 +18,13 @@ import datetime
 import json
 import logging
 import os, os.path
-import random
 import re
-import string
 import subprocess
 import sys
+import tempfile
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
 from ipaddress import IPv6Address, ip_network
 from pprint import pformat
 
@@ -79,6 +79,8 @@ class YangSection(object):
         self.replace = replace
         self.data = {}
         self.error = None
+        # the data in the form mgmtd prints running in, None while unknown
+        self.canonical = None
         # JSON's white space only: a form feed is no empty section
         if not text.strip(" \t\n\r"):
             return
@@ -96,6 +98,69 @@ class YangSection(object):
             self.data = data
         else:
             self.error = "it is not a JSON object"
+
+    def canonicalize(self, vtysh):
+        """Have mgmtd parse the section and print it back as it prints
+        running: only the schema tells an identity, which a file may name
+        with or without its module, from a string. Without mgmtd, or for a
+        section it does not parse, the data stay as the file has them, so
+        a comparison finds a difference rather than missing one."""
+        if self.error or not self.data:
+            self.canonical = self.data
+            return
+        fd, path = cli_word_tempfile("frr-reload-yang-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(self.text)
+            out = vtysh("XFRR_yang_section_canonical " + path)
+            data = json.loads(out)
+            if isinstance(data, dict):
+                self.canonical = data
+        except (VtyshException, ValueError) as e:
+            log.debug("mgmtd gave no canonical form of a YANG section: %s", e)
+        finally:
+            os.unlink(path)
+
+    def compared(self):
+        "The data a comparison takes: the canonical form where known."
+        return self.data if self.canonical is None else self.canonical
+
+
+def cli_word_tempfile(prefix):
+    """A temporary file (fd, path) whose path vtysh takes as one word of a
+    command. vtysh splits a command at whitespace and knows no quotes, so a
+    temporary directory whose path holds whitespace gives way to /tmp."""
+    tmpdir = tempfile.gettempdir()
+    if any(c.isspace() for c in tmpdir):
+        tmpdir = "/tmp"
+    return tempfile.mkstemp(prefix=prefix, dir=tmpdir)
+
+
+@contextmanager
+def reload_file(rundir, prefix, text, logged=True):
+    """A file of text in rundir for vtysh -f, its path: the owner's alone
+    whatever the umask, as the configuration it holds, and removed when
+    the block ends, also by an exception. logged puts its text into the
+    log first, which is flushed, so that the log has it if vtysh crashes."""
+    fd, path = tempfile.mkstemp(prefix=prefix, suffix=".txt", dir=rundir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
+            if logged:
+                log.info("%s content\n%s", path, pformat(text.splitlines()))
+                for handler in log.handlers:
+                    handler.flush()
+            fh.write(text)
+        yield path
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def file_text(lines):
+    "The text of a file of lines."
+    return "".join(line + "\n" for line in lines)
 
 
 def split_yang_section(text):
@@ -137,10 +202,17 @@ def utf8_arg(arg):
 def save_rejected_yang_section(filename, section):
     """Keep a section the reload did not load next to the file it came from,
     as vtysh does, so that a later write cannot lose it, behind the divider
-    the file had."""
+    the file had. The copy is configuration: the owner's alone, whatever
+    the umask and an older copy had."""
     rejected = filename + ".yang-rejected"
     divider = YANG_SECTION_REPLACE if section.replace else YANG_SECTION_DIVIDER
-    with open_utf8(rejected, "w") as fh:
+    fd = os.open(rejected, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except OSError:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
         fh.write(divider + "\n" + section.text)
     log.error(
         "The YANG section of %s was not loaded, it is saved in %s", filename, rejected
@@ -743,6 +815,8 @@ class Config(object):
         t0 = time.monotonic()
         file_output = self.vtysh.mark_file(filename)
         file_output, self.yang_section = split_yang_section(file_output)
+        if self.yang_section:
+            self.yang_section.canonicalize(self.vtysh)
 
         vrf_context = None
         pim_vrfs = []
@@ -1504,8 +1578,6 @@ def ignore_unconfigurable_lines(lines_to_add, lines_to_del):
                 ctx_keys[0].startswith(x)
                 for x in [
                     "agentx",
-                    "frr version",
-                    "frr defaults",
                     "username",
                     "password",
                     "line vty",
@@ -1548,24 +1620,111 @@ def yang_section_handled(daemon):
     return daemon in ("", "mgmtd")
 
 
+# The daemons that take the route-maps and the lists from mgmtd: its
+# backends, which subscribe to them, and every other daemon that loads the
+# module, through its policy client (lib/mgmt_be_policy.c).
+YANG_SECTION_ROUTE_MAP_DAEMONS = (
+    "bgpd",
+    "eigrpd",
+    "fabricd",
+    "isisd",
+    "ospf6d",
+    "ospfd",
+    "pim6d",
+    "pimd",
+    "ripd",
+    "ripngd",
+    "zebra",
+)
+YANG_SECTION_FILTER_DAEMONS = YANG_SECTION_ROUTE_MAP_DAEMONS + (
+    "babeld",
+    "bfdd",
+    "ldpd",
+    "nhrpd",
+    "pathd",
+    "pbrd",
+    "staticd",
+    "vrrpd",
+)
+
+# The parts of frr-services that bgpd subscribes to (bgp_config_xpaths in
+# bgpd/bgp_model.c): a member of an object, True for all below it. A list
+# is named with its key, "l3vpn[name]": mgmtd sends every entry of the
+# list with its key and the parts below it.
+YANG_SECTION_BGPD_SERVICES = {
+    "frr-services:services": {
+        "evpn": True,
+        "domain": True,
+        "l3vpn[name]": {
+            "vrf": True,
+            "frr-bgp:bgp": True,
+            "evpn": True,
+            "domain": True,
+            "vpls[name]": {"domain": True},
+        },
+    }
+}
+
 # The model-driven modules of the YANG section and the daemons mgmtd hands
 # their configuration to, as the daemons subscribe to it (their
 # config_xpaths): the configuration of these daemons there is mgmtd's.
+# Keyed by the module of a top-level member of the section, each daemon
+# with what it takes of the module: True for all of it, or the parts
+# (yang_section_part()). A module that only augments another (frr-bgp-bmp,
+# frr-bgp-rpki) is never one, its changes count for the module it
+# augments. frr-cli is mgmtd's own, no daemon takes it; frr-test-config is
+# taken by mgmtd's test client only. frr-defaults is not named: every
+# daemon takes the profile (mgmtd's backends and, through the policy
+# client, every other daemon), so a change of it is one for any daemon a
+# reload targets.
 YANG_SECTION_DAEMONS = {
-    "frr-bgp": ("bgpd",),
-    "frr-bgp-policy": ("bgpd",),
-    "frr-services": ("bgpd", "zebra"),
-    "frr-route-map": ("bgpd", "ripd", "ripngd", "zebra"),
-    "frr-filter": ("bgpd", "ripd", "ripngd", "staticd", "zebra"),
+    "frr-bgp": {"bgpd": True},
+    "frr-bgp-policy": {"bgpd": True},
+    "frr-services": {"bgpd": YANG_SECTION_BGPD_SERVICES, "zebra": True},
+    "frr-route-map": {d: True for d in YANG_SECTION_ROUTE_MAP_DAEMONS},
+    "frr-filter": {d: True for d in YANG_SECTION_FILTER_DAEMONS},
+    "frr-cli": {},
+    "frr-test-config": {"mgmtd-testc": True},
 }
 
 
+def yang_section_part(data, part):
+    """What part (YANG_SECTION_DAEMONS) selects of JSON data. Data that do
+    not have the shape of the schema are taken whole: a comparison finds a
+    difference in them rather than missing one."""
+    if part is True or not isinstance(data, dict):
+        return data
+    out = {}
+    for member, below in part.items():
+        name, _, key = member.partition("[")
+        key = key.rstrip("]")
+        if name not in data:
+            continue
+        value = data[name]
+        if key and isinstance(value, list):
+            out[name] = [
+                dict(yang_section_part(entry, below), **{key: entry.get(key)})
+                if isinstance(entry, dict)
+                else entry
+                for entry in value
+            ]
+        else:
+            out[name] = yang_section_part(value, below)
+    return out
+
+
+def yang_section_module(data, module):
+    "The top-level members of a section's data that belong to module."
+    return {name: v for name, v in data.items() if name.split(":")[0] == module}
+
+
 def yang_section_modules_changed(new, running):
-    "The modules whose top-level members differ between two sections' data."
+    """The modules whose top-level members differ between two sections'
+    data, each in the form a comparison takes (YangSection.compared())."""
     return set(
         name.split(":")[0]
         for name in set(new) | set(running)
-        if json_text(new.get(name)) != json_text(running.get(name))
+        if json_text({name: new.get(name)}) != json_text({name: running.get(name)})
     )
 
 
@@ -1573,17 +1732,41 @@ def yang_section_left_out(newconf, running_section, daemon):
     """The modules of the file's YANG section that change configuration of
     the one daemon a reload targets. mgmtd holds them, so that reload would
     apply none of them. A module the table does not name may hold any
-    daemon's configuration. A file without a section says nothing about
-    the model-driven configuration of one daemon."""
+    daemon's configuration. A file without a section means no model-driven
+    configuration, as it does for the full reload (yang_section_target()):
+    every running module of the daemon is one it changes. Both sections
+    are configuration (yang_section_not_compared()). Of a section
+    mgmtd gave no canonical form of, a daemon's modules are compared
+    whole: its member names may not be the ones the parts name."""
     new = newconf.yang_section
-    if yang_section_handled(daemon) or not new or new.error:
+    if yang_section_handled(daemon):
         return []
-    running = running_section.data if running_section else {}
-    return sorted(
-        module
-        for module in yang_section_modules_changed(new.data, running)
-        if daemon in YANG_SECTION_DAEMONS.get(module, (daemon,))
-    )
+    new_data = new.compared() if new else {}
+    running = running_section.compared() if running_section else {}
+    exact = new is None or new.canonical is not None
+    left_out = []
+    for module in yang_section_modules_changed(new_data, running):
+        takes = YANG_SECTION_DAEMONS.get(module, {daemon: True})
+        if daemon not in takes:
+            continue
+        part = takes[daemon] if exact else True
+        if json_text(
+            yang_section_part(yang_section_module(new_data, module), part)
+        ) != json_text(yang_section_part(yang_section_module(running, module), part)):
+            left_out.append(module)
+    return sorted(left_out)
+
+
+def yang_section_not_compared(newconf, running_section):
+    """Why the file's YANG section cannot be compared with the running one,
+    None when it can: one of them is no configuration."""
+    for what, section in (
+        ("the file's", newconf.yang_section),
+        ("the running configuration's", running_section),
+    ):
+        if section and section.error:
+            return "%s YANG section is no configuration: %s" % (what, section.error)
+    return None
 
 
 def load_running_yang_section(vtysh, args):
@@ -1616,13 +1799,15 @@ def yang_section_changed(newconf, running, daemon):
     new = newconf.yang_section
     if new and new.error:
         return False
-    return json_text(new.data if new else {}) != json_text(
-        running.yang_section.data if running.yang_section else {}
+    return json_text(new.compared() if new else {}) != json_text(
+        running.yang_section.compared() if running.yang_section else {}
     )
 
 
 def json_text(data):
-    "JSON data as canonical text: object members sorted, types kept."
+    """JSON data as text to compare: object members sorted, types kept. A
+    value is compared as written: the forms that mean one value are mgmtd's
+    to unify (YangSection.canonicalize())."""
     return json.dumps(data, sort_keys=True)
 
 
@@ -1720,10 +1905,9 @@ def compare_context_objects(newconf, running):
             # If we try 'no interface' for still active interface, FRR tries to delete it and fails.
             # All commands under 'interface' section MUST support 'no' commands and exit silently
             # without errors if interface is deleted
-            elif (
-                running_ctx_keys[0].startswith("interface")
-                or running_ctx_keys[0].startswith("router pim")
-            ):
+            elif running_ctx_keys[0].startswith("interface") or running_ctx_keys[
+                0
+            ].startswith("router pim"):
                 for line in running_ctx.lines:
                     lines_to_del.append((running_ctx_keys, line))
 
@@ -2012,31 +2196,12 @@ def write_and_exec_batch_deletes(vtysh, rundir, entries):
         return None
 
     batch_del_cmds = emit_grouped_config(entries, True)
-    random_string = "".join(
-        random.SystemRandom().choice(string.ascii_uppercase + string.digits)
-        for _ in range(6)
-    )
-    filename = rundir + "/reload-batch-del-%s.txt" % random_string
-    log.info("%s content\n%s" % (filename, pformat(batch_del_cmds)))
-
-    # Flush log before vtysh.exec_file() so content is preserved if crash occurs
-    for handler in log.handlers:
-        handler.flush()
-
-    with open_utf8(filename, "w") as fh:
-        for cmd in batch_del_cmds:
-            fh.write(cmd + "\n")
-
-    try:
-        vtysh.exec_file(filename)
-        return None
-    except VtyshException as exc:
-        return exc
-    finally:
+    with reload_file(rundir, "reload-batch-del-", file_text(batch_del_cmds)) as name:
         try:
-            os.unlink(filename)
-        except OSError:
-            pass
+            vtysh.exec_file(name)
+            return None
+        except VtyshException as exc:
+            return exc
 
 
 def group_ctx_lines(entries):
@@ -2262,12 +2427,6 @@ def exec_delete_lines(vtysh, rundir, entries):
     if not entries:
         return True
 
-    random_string = "".join(
-        random.SystemRandom().choice(string.ascii_uppercase + string.digits)
-        for _ in range(6)
-    )
-    filename = rundir + "/reload-del-%s.txt" % random_string
-
     # (first line, last line) of each entry in the file, 1-based
     entry_lines = []
     file_lines = []
@@ -2277,29 +2436,15 @@ def exec_delete_lines(vtysh, rundir, entries):
         file_lines.extend(cmd)
         file_lines.append("!")
 
-    log.info("%s content\n%s" % (filename, pformat(file_lines)))
-
-    # Flush log before vtysh.exec_file() so content is preserved if crash occurs
-    for handler in log.handlers:
-        handler.flush()
-
-    with open_utf8(filename, "w") as fh:
-        for line in file_lines:
-            fh.write(line + "\n")
-
-    try:
-        vtysh.exec_file(filename)
-        return True
-    except VtyshException as e:
-        failed_line_nums = get_failed_line_nums(e.stderr)
-        early_exit_line_num = get_early_exit_line_num(e.stderr)
-        commit_failed = "% Configuration failed." in (e.stdout or "")
-        log.info("Failed to execute deletion script due to\n%s" % (e,))
-    finally:
+    with reload_file(rundir, "reload-del-", file_text(file_lines)) as filename:
         try:
-            os.unlink(filename)
-        except OSError:
-            pass
+            vtysh.exec_file(filename)
+            return True
+        except VtyshException as e:
+            failed_line_nums = get_failed_line_nums(e.stderr)
+            early_exit_line_num = get_early_exit_line_num(e.stderr)
+            commit_failed = "% Configuration failed." in (e.stdout or "")
+            log.info("Failed to execute deletion script due to\n%s" % (e,))
 
     unread = []
     if failed_line_nums and not commit_failed:
@@ -2569,15 +2714,32 @@ if __name__ == "__main__":
     # A reload of one daemon applies only that daemon's text: refuse it
     # when the file changes configuration of the daemon that mgmtd holds
     left_out = []
-    if newconf.yang_section and not yang_section_handled(args.daemon):
-        left_out = yang_section_left_out(
-            newconf, load_running_yang_section(vtysh, args), args.daemon
-        )
+    if not yang_section_handled(args.daemon):
+        running_section = load_running_yang_section(vtysh, args)
+        why = yang_section_not_compared(newconf, running_section)
+        if why:
+            msg = (
+                "%s: %s, so a reload of %s cannot tell what the file changes of"
+                " its configuration that mgmtd holds"
+                % (args.filename, why, args.daemon)
+            )
+            print(msg, file=sys.stderr)
+            log.error(msg)
+            sys.exit(1)
+        left_out = yang_section_left_out(newconf, running_section, args.daemon)
     if left_out:
+        what = (
+            "changes configuration of %s in its YANG section"
+            if newconf.yang_section
+            else "has no YANG section, which removes the configuration of %s"
+        )
         msg = (
-            "%s changes configuration of %s in its YANG section (%s), which "
-            "mgmtd holds: reload with --daemon mgmtd or without --daemon"
-            % (args.filename, args.daemon, ", ".join(left_out))
+            "%s %s (%s), which mgmtd holds: reload with --daemon mgmtd or without --daemon"
+            % (
+                args.filename,
+                what % args.daemon,
+                ", ".join(left_out),
+            )
         )
         print(msg, file=sys.stderr)
         log.error(msg)
@@ -2870,30 +3032,14 @@ if __name__ == "__main__":
                 lines_to_configure = emit_add_config(add_entries)
 
                 if lines_to_configure:
-                    random_string = "".join(
-                        random.SystemRandom().choice(
-                            string.ascii_uppercase + string.digits
-                        )
-                        for _ in range(6)
-                    )
-
-                    filename = args.rundir + "/reload-%s.txt" % random_string
-                    log.info(f"{filename} content\n{pformat(lines_to_configure)}")
-
-                    # Flush log before vtysh.exec_file() so content is preserved if crash occurs
-                    for handler in log.handlers:
-                        handler.flush()
-
-                    with open_utf8(filename, "w") as fh:
-                        for line in lines_to_configure:
-                            fh.write(line + "\n")
-
-                    try:
-                        vtysh.exec_file(filename)
-                    except VtyshException as e:
-                        log.warning(f"frr-reload.py failed due to\n{e}")
-                        reload_ok = False
-                    os.unlink(filename)
+                    with reload_file(
+                        args.rundir, "reload-", file_text(lines_to_configure)
+                    ) as filename:
+                        try:
+                            vtysh.exec_file(filename)
+                        except VtyshException as e:
+                            log.warning(f"frr-reload.py failed due to\n{e}")
+                            reload_ok = False
                 timing_print(
                     "pass %d apply adds (vtysh -f): %.3fs (%d commands)"
                     % (x, time.monotonic() - t0, len(add_entries))
@@ -2916,22 +3062,21 @@ if __name__ == "__main__":
             # a section the file has goes to mgmtd even when it equals
             # running: mgmtd refuses it next to pending MD-CLI changes and
             # validates it
-            filename = args.rundir + "/reload-yang-%d.txt" % os.getpid()
-            with open_utf8(filename, "w") as fh:
-                fh.write(YANG_SECTION_REPLACE + "\n")
-                fh.write(yang_section_target(newconf))
-            try:
-                vtysh.exec_file(filename)
-            except VtyshException as e:
-                log.warning(f"frr-reload.py failed to load the YANG section\n{e}")
-                # vtysh kept it next to the file it read: move it next to
-                # the operator's file
-                if newconf.yang_section and os.path.exists(filename + ".yang-rejected"):
-                    save_rejected_yang_section(args.filename, newconf.yang_section)
-                reload_ok = False
-            os.unlink(filename)
-            if os.path.exists(filename + ".yang-rejected"):
-                os.unlink(filename + ".yang-rejected")
+            text = YANG_SECTION_REPLACE + "\n" + yang_section_target(newconf)
+            with reload_file(args.rundir, "reload-yang-", text, False) as filename:
+                rejected = filename + ".yang-rejected"
+                try:
+                    vtysh.exec_file(filename)
+                except VtyshException as e:
+                    log.warning(f"frr-reload.py failed to load the YANG section\n{e}")
+                    # vtysh kept it next to the file it read: move it next
+                    # to the operator's file
+                    if newconf.yang_section and os.path.exists(rejected):
+                        save_rejected_yang_section(args.filename, newconf.yang_section)
+                    reload_ok = False
+                finally:
+                    if os.path.exists(rejected):
+                        os.unlink(rejected)
 
         # Make these changes persistent
         target = str(args.confdir + "/frr.conf")

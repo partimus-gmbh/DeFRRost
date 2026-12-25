@@ -110,6 +110,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_model_evpn.c \
 	bgpd/bgp_model_neighbor.c \
 	bgpd/bgp_model_neighbor_af.c \
+	bgpd/bgp_profile.c \
 	bgpd/bgp_model_policy.c \
 	bgpd/bgp_model_policy_refs.c \
 	bgpd/bgp_model_rules.c \
@@ -214,6 +215,7 @@ noinst_HEADERS += \
 	bgpd/bgp_model_rpki.h \
 	bgpd/bgp_model_evpn.h \
 	bgpd/bgp_model_neighbor.h \
+	bgpd/bgp_profile.h \
 	bgpd/bgp_model_policy_refs.h \
 	\
 	bgpd/bgp_nhc.h \

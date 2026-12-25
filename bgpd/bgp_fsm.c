@@ -606,10 +606,15 @@ static void bgp_connect_timer(struct event *event)
 	if (bgp_peer_get_connection_direction(connection) == CONNECTION_INCOMING)
 		bgp_stop(connection);
 	else {
-		if (frr_default_chosen() != FRR_DEFAULT_DATACENTER) {
-			if (!peer->connect)
-				peer->v_connect = MIN(BGP_MAX_CONNECT_RETRY, peer->v_connect * 2);
-		}
+		/*
+		 * With the backoff the time doubles up to BGP_MAX_CONNECT_RETRY
+		 * (a configured time above it stays), without it the time is
+		 * the configured one, also after the backoff was turned off.
+		 */
+		if (!CHECK_FLAG(peer->flags, PEER_FLAG_CONNECT_RETRY_BACKOFF))
+			peer->v_connect = peer_cfg_connect_retry(peer);
+		else if (peer->v_connect < BGP_MAX_CONNECT_RETRY)
+			peer->v_connect = MIN(BGP_MAX_CONNECT_RETRY, peer->v_connect * 2);
 		EVENT_VAL(event) = ConnectRetry_timer_expired;
 		bgp_event(event); /* bgp_event unlocks peer */
 	}

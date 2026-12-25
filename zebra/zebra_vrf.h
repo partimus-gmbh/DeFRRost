@@ -13,18 +13,12 @@
 #include <zebra/zebra_pw.h>
 #include <zebra/rtadv.h>
 #include <lib/vxlan.h>
-#include "defaults.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 struct route_node;
-
-FRR_CFG_DEFAULT_BOOL(ZEBRA_IP_NHT_RESOLVE_VIA_DEFAULT,
-	{ .val_bool = true, .match_profile = "traditional", },
-	{ .val_bool = false },
-);
 
 #define ZEBRA_ROUTE_TABLE_UNKNOWN 0
 
@@ -49,6 +43,14 @@ struct other_route_table {
 	uint32_t table_id;
 
 	struct route_table *table;
+};
+
+/* A VRF's resolve-via-default leaf of one address family */
+enum zebra_rnh_default_route {
+	/* not written: the active profile decides */
+	ZEBRA_RNH_DEFAULT_ROUTE_UNSET = 0,
+	ZEBRA_RNH_DEFAULT_ROUTE_OFF,
+	ZEBRA_RNH_DEFAULT_ROUTE_ON,
 };
 
 /* Routing table instance.  */
@@ -169,8 +171,14 @@ struct zebra_vrf {
 
 	struct rtadv rtadv;
 
-	bool zebra_rnh_ip_default_route;
-	bool zebra_rnh_ipv6_default_route;
+	/*
+	 * resolve-via-default and ipv6-resolve-via-default as written. A leaf
+	 * not written is unset and the active profile's value applies
+	 * (rnh_resolve_via_default()).
+	 */
+	enum zebra_rnh_default_route rnh_default_route[AFI_MAX];
+	/* the value next hops and routes were last evaluated with */
+	bool rnh_default_evaluated[AFI_MAX];
 	bool zebra_mpls_fec_nexthop_resolution;
 };
 #define PROTO_RM_NAME(zvrf, afi, rtype) zvrf->proto_rm[afi][rtype].name

@@ -12,9 +12,8 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_ecommunity.h"
 
-FRR_CFG_DEFAULT_BOOL(BGP_EVPN_ADVERTISE_PIP,
-	{ .val_bool = true },
-);
+/* An IP-VRF advertises its primary IP unless told not to (advertise-primary-ip). */
+#define BGP_EVPN_ADVERTISE_PIP_DEFAULT true
 
 /* It's not clear how "28" was derived.
  * Worst Case length for <local_admin>:<global_admin> is IPv4, i.e.

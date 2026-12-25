@@ -1391,8 +1391,6 @@ Here are some commands example:
 
     Current configuration:
     !
-    frr version 8.1-dev-my-manual-build
-    frr defaults traditional
     hostname r1
     log file /tmp/topotests/ospf_topo1.test_ospf_topo1/r1/zebra.log
     [...]
@@ -1429,8 +1427,6 @@ files; that layout is deprecated (see :ref:`topotests-load-frr-config`).
 
    Current configuration:
    !
-   frr version 3.1-devrzalamena-build
-   frr defaults traditional
    !
    log file ospfd.log
    !

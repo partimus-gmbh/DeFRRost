@@ -8,17 +8,25 @@
 #include <zebra.h>
 
 #include "darr.h"
+#include "defaults_nb.h"
 #include "mgmt_be_client.h"
 #include "mgmt_be_policy.h"
 #include "printfrr.h"
 #include "yang.h"
 
+/*
+ * The roots mgmtd alone owns: no daemon has another source for them, so
+ * what a backend holds there is replaced by mgmtd's on every connection.
+ * The profile of defaults is one (defaults_nb.h): a daemon that outlives
+ * mgmtd takes the profile of the new mgmtd, also when it is unset there.
+ */
 static const struct {
 	const char *module;
 	const char *xpath;
 } policy_roots[] = {
 	{ "frr-filter", "/frr-filter:lib" },
 	{ "frr-route-map", "/frr-route-map:lib" },
+	{ "frr-defaults", FRR_DEFAULTS_XPATH },
 };
 
 /* the roots of policy_roots whose module the process loaded */

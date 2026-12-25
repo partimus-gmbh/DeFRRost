@@ -168,6 +168,8 @@ To start OSPF process you have to specify the OSPF router.
    detail argument, all changes in adjacency status are shown. Without detail,
    only changes to full or regressions are shown.
 
+   Off by default, in every profile of defaults.
+
 .. clicmd:: passive-interface default
 
    Make all interfaces that belong to this router passive by default. For the

@@ -35,7 +35,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config, config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from neighbor_af_lib import (
     BGP,
     MODULE,
@@ -59,6 +59,10 @@ from neighbor_af_lib import (
     tree_of,
     wait_for,
 )
+
+# the profile of defaults
+PROFILE_ROOT = "/frr-defaults:defaults"
+DATACENTER = {"frr-defaults:defaults": {"profile": "frr-defaults:datacenter"}}
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -216,12 +220,12 @@ def test_refused_without_med_written(tgen):
         edit_refused(r1, "replace", BGP, data, REFUSED, BGP, unchanged)
 
     # under datacenter deterministic MED is true unless written: still refused
-    config(r1, "configure terminal\nfrr defaults datacenter\n")
+    edit_ok(r1, "merge", PROFILE_ROOT, DATACENTER)
     try:
         data, unchanged = refused_edit(r1, None)
         edit_refused(r1, "replace", BGP, data, REFUSED, BGP, unchanged)
     finally:
-        config(r1, "configure terminal\nfrr defaults traditional\n")
+        edit_ok(r1, "delete", PROFILE_ROOT + "/profile")
 
     # the same refusal from mgmtd alone, with bgpd stopped
     r1.net.killRouterDaemons(["bgpd"])

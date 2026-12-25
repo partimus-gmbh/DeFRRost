@@ -30,6 +30,8 @@ Configuration Commands
 
    Log changes in adjacency state. The optional `detail` parameter logs all state changes.
 
+   Off by default, in every profile of defaults.
+
 .. clicmd:: ospf6 send-extra-data zebra
 
    Send extra data to zebra for display/use.

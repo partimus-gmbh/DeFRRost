@@ -55,7 +55,6 @@
 #include <zebra.h>
 
 #include "command.h"
-#include "defaults.h"
 #include "linklist.h"
 #include "memory.h"
 #include "prefix.h"
@@ -1102,7 +1101,6 @@ static void model_end_cases(void)
 int main(void)
 {
 	model_process_startup();
-	frr_defaults_apply();
 
 	model_made_cases();
 	model_marked_cases();

@@ -19,7 +19,6 @@
 #include "log.h"
 #include "zclient.h"
 #include <lib/json.h>
-#include "defaults.h"
 #include "lib/printfrr.h"
 #include "keychain.h"
 #include "frrdistance.h"
@@ -43,11 +42,6 @@
 #include "ospfd/ospf_ldp_sync.h"
 #include "ospfd/ospf_network.h"
 #include "ospfd/ospf_memory.h"
-
-FRR_CFG_DEFAULT_BOOL(OSPF_LOG_ADJACENCY_CHANGES,
-	{ .val_bool = true, .match_profile = "datacenter", },
-	{ .val_bool = false },
-);
 
 static const char *const ospf_network_type_str[] = {
 	"Null",	"POINTOPOINT", "BROADCAST", "NBMA", "POINTOMULTIPOINT",
@@ -197,10 +191,6 @@ DEFUN_NOSH (router_ospf,
 	}
 
 	ospf = ospf_get(instance, vrf_name, &created);
-
-	if (created)
-		if (DFLT_OSPF_LOG_ADJACENCY_CHANGES)
-			SET_FLAG(ospf->config, OSPF_LOG_ADJACENCY_CHANGES);
 
 	if (IS_DEBUG_OSPF_EVENT)
 		zlog_debug(
@@ -13848,14 +13838,12 @@ static int ospf_config_write_one(struct vty *vty, struct ospf *ospf)
 		vty_out(vty, " ospf abr-type %s\n",
 			ospf_abr_type_str[ospf->abr_type]);
 
-	/* log-adjacency-changes flag print. */
+	/* log-adjacency-changes flag print, off by default */
 	if (CHECK_FLAG(ospf->config, OSPF_LOG_ADJACENCY_CHANGES)) {
 		if (CHECK_FLAG(ospf->config, OSPF_LOG_ADJACENCY_DETAIL))
 			vty_out(vty, " log-adjacency-changes detail\n");
-		else if (!SAVE_OSPF_LOG_ADJACENCY_CHANGES)
+		else
 			vty_out(vty, " log-adjacency-changes\n");
-	} else if (SAVE_OSPF_LOG_ADJACENCY_CHANGES) {
-		vty_out(vty, " no log-adjacency-changes\n");
 	}
 
 	/* RFC1583 compatibility flag print -- Compatible with CISCO

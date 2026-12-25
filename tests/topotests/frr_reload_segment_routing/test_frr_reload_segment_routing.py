@@ -60,8 +60,6 @@ def test_frr_reload_segment_routing():
     def sanitize_config(config: str):
         sanitize_list = (
             "!",
-            "frr version",
-            "frr defaults",
             "hostname",
             "domainname",
             "log",

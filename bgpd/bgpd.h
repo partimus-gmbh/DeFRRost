@@ -40,7 +40,6 @@ struct bgp_bp_install_node {
 #include "sockunion.h"
 #include "routemap.h"
 #include "linklist.h"
-#include "defaults.h"
 #include "bgp_memory.h"
 #include "bitfield.h"
 #include "vxlan.h"
@@ -870,6 +869,8 @@ struct bgp {
 /* default-originate with set-only route-map works even with empty table */
 #define BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL (1ULL << 49)
 #define BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6		 (1ULL << 50)
+/* the default of a new peer, PEER_FLAG_CONNECT_RETRY_BACKOFF */
+#define BGP_FLAG_CONNECT_RETRY_BACKOFF (1ULL << 51)
 
 	/* BGP default address-families.
 	 * New peers inherit enabled afi/safis from bgp instance.
@@ -2059,6 +2060,8 @@ struct peer {
 #define PEER_FLAG_LS_LOCAL_LINK_ID  (1ULL << 49)
 #define PEER_FLAG_LS_REMOTE_LINK_ID (1ULL << 50)
 #define PEER_FLAG_EBGP_MULTIHOP	    (1ULL << 51) /* explicit ebgp-multihop config */
+/* the connect retry time doubles after each attempt that runs out (bgp_fsm.c) */
+#define PEER_FLAG_CONNECT_RETRY_BACKOFF (1ULL << 52)
 
 	/*
 	 *GR-Disabled mode means unset PEER_FLAG_GRACEFUL_RESTART
@@ -2726,14 +2729,7 @@ struct bgp_nlri {
 #define BGP_ROUTE_REFRESH_EORR 2
 
 /* BGP timers default value.  */
-#define BGP_INIT_START_TIMER                     1
-/* The following 3 are RFC defaults that are overridden in bgp_vty.c with
- * version-/profile-specific values.  The values here do not matter, they only
- * exist to provide a clear layering separation between core and CLI.
- */
-#define BGP_DEFAULT_HOLDTIME                   180
-#define BGP_DEFAULT_KEEPALIVE                   60
-#define BGP_DEFAULT_CONNECT_RETRY               30
+#define BGP_INIT_START_TIMER		       1
 #define BGP_MAX_CONNECT_RETRY                  120
 
 #define BGP_DEFAULT_EBGP_ROUTEADV                0

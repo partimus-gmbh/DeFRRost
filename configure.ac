@@ -828,7 +828,7 @@ AC_ARG_ENABLE([werror],
 AC_ARG_ENABLE([cumulus],
   AS_HELP_STRING([--enable-cumulus], [enable Cumulus Switch Special Extensions]))
 AC_ARG_ENABLE([datacenter],
-  AS_HELP_STRING([--enable-datacenter], [enable Compilation for Data Center Extensions]))
+  AS_HELP_STRING([--enable-datacenter], [removed, the configuration sets the profile of defaults]))
 AC_ARG_ENABLE([protobuf],
   AS_HELP_STRING([--enable-protobuf], [Enable experimental protobuf support]))
 AC_ARG_ENABLE([oldvpn_commands],
@@ -921,19 +921,14 @@ fi
 
 AM_CONDITIONAL([NETLINK_DEBUG], [test "$enable_netlink_debug" != "no"])
 
-if test "$enable_datacenter" = "yes" ; then
-  AC_DEFINE([HAVE_DATACENTER], [1], [Compile extensions for a DataCenter])
-  DFLT_NAME="datacenter"
-else
-  DFLT_NAME="traditional"
+if test -n "$enable_datacenter" ; then
+  AC_MSG_ERROR([--enable-datacenter is gone: the profile of defaults is the leaf /frr-defaults:defaults/profile of the configuration])
 fi
 
 if test "$enable_cumulus" = "yes" ; then
   AC_DEFINE([HAVE_CUMULUS], [1], [Compile Special Cumulus Code in])
 fi
 
-AC_SUBST([DFLT_NAME])
-AC_DEFINE_UNQUOTED([DFLT_NAME], ["$DFLT_NAME"], [Name of the configuration default set])
 
 #
 # Python for clippy
@@ -2950,9 +2945,6 @@ vici socket path        : ${vici_socket}
 The above user and group must have read/write access to the state file
 directory and to the config files in the config file directory."
 
-if test -n "$enable_datacenter"; then
-  AC_MSG_WARN([The --enable-datacenter compile time option is deprecated.  Please modify the init script to pass -F datacenter to the daemons instead.])
-fi
 
 if test "$enable_doc" != "no" -a "$frr_py_mod_sphinx" = "false"; then
   AC_MSG_WARN([sphinx is missing but required to build documentation])

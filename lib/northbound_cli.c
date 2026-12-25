@@ -10,12 +10,12 @@
 #include "libfrr.h"
 #include "lib/version.h"
 #include "printfrr.h"
-#include "defaults.h"
 #include "log.h"
 #include "lib_errors.h"
 #include "command.h"
 #include "termtable.h"
 #include "debug.h"
+#include "defaults_show.h"
 #include "yang_translator.h"
 #include "northbound.h"
 #include "northbound_cli.h"
@@ -522,17 +522,15 @@ void nb_cli_show_dnode_cmds(struct vty *vty, const struct lyd_node *root,
 		(*nb_node->cbs.cli_show_end)(vty, root);
 }
 
-static void nb_cli_show_config_cmds(struct vty *vty, struct nb_config *config,
+static void nb_cli_show_config_cmds(struct vty *vty, const struct lyd_node *tree,
 				    bool with_defaults)
 {
-	struct lyd_node *root;
+	const struct lyd_node *root;
 
 	vty_out(vty, "Configuration:\n");
 	vty_out(vty, "!\n");
-	vty_out(vty, "frr version %s\n", FRR_VER_SHORT);
-	vty_out(vty, "frr defaults %s\n", frr_defaults_profile());
 
-	LY_LIST_FOR (config->dnode, root) {
+	LY_LIST_FOR (tree, root) {
 		nb_cli_show_dnode_cmds(vty, root, with_defaults);
 	}
 
@@ -541,16 +539,15 @@ static void nb_cli_show_config_cmds(struct vty *vty, struct nb_config *config,
 }
 
 static int nb_cli_show_config_libyang(struct vty *vty, LYD_FORMAT format,
-				      struct nb_config *config,
-				      struct yang_translator *translator,
-				      bool with_defaults)
+				      const struct lyd_node *tree,
+				      struct yang_translator *translator, bool with_defaults)
 {
 	struct lyd_node *dnode;
 	char *strp;
 	int options = 0;
 
 	/* no configuration at all is no tree, yang_dnode_dup() takes none */
-	dnode = config->dnode ? yang_dnode_dup(config->dnode) : NULL;
+	dnode = tree ? yang_dnode_dup(tree) : NULL;
 	if (translator && dnode &&
 	    yang_translate_dnode(translator, YANG_TRANSLATE_FROM_NATIVE, &dnode) !=
 		    YANG_TRANSLATE_SUCCESS) {
@@ -596,21 +593,33 @@ static int nb_cli_show_config(struct vty *vty, struct nb_config *config,
 			      struct yang_translator *translator,
 			      bool with_defaults)
 {
+	struct lyd_node *shown = NULL;
+	const struct lyd_node *tree;
+	int ret = CMD_SUCCESS;
+
 	nb_cli_show_config_prepare(config, with_defaults);
+
+	/* with the defaults, the unset profile leaves in the profile it holds */
+	tree = config->dnode;
+	if (with_defaults && tree) {
+		shown = frr_profile_defaults_dup(tree, frr_profile_of_config(tree));
+		tree = shown;
+	}
 
 	switch (format) {
 	case NB_CFG_FMT_CMDS:
-		nb_cli_show_config_cmds(vty, config, with_defaults);
+		nb_cli_show_config_cmds(vty, tree, with_defaults);
 		break;
 	case NB_CFG_FMT_JSON:
-		return nb_cli_show_config_libyang(vty, LYD_JSON, config,
-						  translator, with_defaults);
+		ret = nb_cli_show_config_libyang(vty, LYD_JSON, tree, translator, with_defaults);
+		break;
 	case NB_CFG_FMT_XML:
-		return nb_cli_show_config_libyang(vty, LYD_XML, config,
-						  translator, with_defaults);
+		ret = nb_cli_show_config_libyang(vty, LYD_XML, tree, translator, with_defaults);
+		break;
 	}
 
-	return CMD_SUCCESS;
+	lyd_free_all(shown);
+	return ret;
 }
 
 DEFPY (show_config_running,
@@ -837,6 +846,10 @@ DEFPY (show_yang_operational_data,
 	}
 
 	(void)lyd_validate_all(&dnode, ly_ctx, 0, NULL);
+
+	/* where the defaults of the configuration show, its profile leaves too */
+	if (CHECK_FLAG(print_options, LYD_PRINT_WD_ALL))
+		frr_profile_defaults_add(&dnode, frr_profile_of_config(running_config->dnode));
 
 	/* Display the data. */
 	if (lyd_print_mem(&strp, dnode, format, print_options) != 0 || !strp) {

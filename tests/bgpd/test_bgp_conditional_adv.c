@@ -41,6 +41,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_updgrp.h"
+#include "tests/bgpd/test_bgp_schema.h"
 
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
@@ -170,6 +171,7 @@ int main(int argc, char **argv)
 	cmd_init(1);
 	zlog_aux_init("NONE: ", LOG_ERR);
 	master = event_master_create(NULL);
+	bgp_test_schema_load();
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	bgp_option_set(BGP_OPT_NO_LISTEN);
 	vrf_init(NULL, NULL, NULL, NULL);

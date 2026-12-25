@@ -11,9 +11,12 @@
 #include "libfrr.h"
 #include "log.h"
 #include "lib_errors.h"
+#include "model_driven.h"
 #include "hash.h"
 #include "command.h"
 #include "debug.h"
+#include "defaults_nb.h"
+#include "defaults_yang.h"
 #include "frr_pthread.h"
 #include "northbound.h"
 #include "policy_hold.h"
@@ -1918,6 +1921,42 @@ int nb_candidate_validate(struct nb_context *context,
 	return ret;
 }
 
+/*
+ * A model-driven module (lib/model_driven.h) is mgmtd's: a northbound of
+ * the daemon's own (gRPC, sysrepo, PCEP) does not change it past mgmtd, as
+ * the legacy CLI does not (nb_cli_refuse_model_driven()). True when changes
+ * hold a change of one, with errmsg set.
+ */
+static bool nb_changes_refuse_model_driven(enum nb_client client,
+					   const struct nb_config_cbs *changes, char *errmsg,
+					   size_t errmsg_len)
+{
+	const struct nb_config_cb *cb;
+	const struct lyd_node *top;
+
+	switch (client) {
+	case NB_CLIENT_GRPC:
+	case NB_CLIENT_SYSREPO:
+	case NB_CLIENT_PCEP:
+		break;
+	case NB_CLIENT_NONE:
+	case NB_CLIENT_CLI:
+	case NB_CLIENT_MGMTD_BE:
+	case NB_CLIENT_MGMTD_SERVER:
+		return false;
+	}
+	RB_FOREACH (cb, nb_config_cbs, changes) {
+		if (!cb->dnode || yang_dnode_engine(cb->dnode) != CLI_ENGINE_MD)
+			continue;
+		for (top = cb->dnode; lyd_parent(top); top = lyd_parent(top))
+			;
+		snprintfrr(errmsg, errmsg_len, "%s is model-driven, mgmtd configures it",
+			   top->schema->module->name);
+		return true;
+	}
+	return false;
+}
+
 int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *candidate,
 				struct nb_transaction **transaction, bool skip_validate,
 				bool ignore_zero_change, char *errmsg, size_t errmsg_len)
@@ -1940,6 +1979,11 @@ int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *can
 			errmsg, errmsg_len,
 			"No changes to apply were found during preparation phase");
 		return NB_ERR_NO_CHANGES;
+	}
+
+	if (nb_changes_refuse_model_driven(context.client, &changes, errmsg, errmsg_len)) {
+		nb_config_diff_del_changes(&changes);
+		return NB_ERR_VALIDATION;
 	}
 
 	if (!skip_validate &&
@@ -3622,7 +3666,7 @@ static size_t nb_load_policy_augments(const char *root,
 void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
 	     size_t nmodules, bool load_library)
 {
-	struct yang_module *loaded[nmodules + 2 + array_size(nb_policy_augments)];
+	struct yang_module *loaded[nmodules + 3 + array_size(nb_policy_augments)];
 	size_t nloaded = 0;
 
 	/*
@@ -3659,6 +3703,14 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 		nmodules++;
 	}
 
+	/* Load the profile of defaults if it is not already. */
+	if (!yang_module_find("frr-defaults")) {
+		loaded[nmodules] = yang_module_load("frr-defaults", NULL);
+		loaded[nmodules]->frr_info = &frr_defaults_nb_info;
+		nmodules++;
+	}
+	frr_defaults_nb_init();
+
 	/* Load the logging module if it is not already. */
 	if (!yang_module_find("frr-logging")) {
 		loaded[nmodules] = yang_module_load("frr-logging", NULL);
@@ -3668,6 +3720,13 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 
 	if (explicit_compile)
 		yang_init_loading_complete();
+
+	/* the profile blocks of every loaded module and the daemon's keys */
+	if (frr_profile_load(NULL, NULL)) {
+		flog_err(EC_LIB_YANG_MODULE_LOAD,
+			 "%s: the profile defaults of the loaded modules are not sound", __func__);
+		exit(1);
+	}
 
 	/* Create nb_node schema tree */
 	for (size_t i = 0; i < nmodules; i++)

@@ -246,6 +246,27 @@ what bgpd runs with: its BGP settings, AS path and community lists and
 community aliases, as the text of the classic commands. It is no
 configuration, nothing reads it back.
 
+.. _bgp-model-profile-defaults:
+
+Defaults of the profile in model mode
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Some leaves of an instance and of ``neighbor-defaults`` have no fixed
+default: where the configuration does not set them, their value is the one
+of the profile of defaults (:ref:`profile`), the same in ``l3vpn`` entries
+and in views. A neighbor takes such a leaf from itself, else its group,
+else ``neighbor-defaults``, else the profile. A change of the profile
+applies at once to every such leaf that is not set, and leaves the set ones
+as they are. ``show bgp state-text`` compares with the profile that is
+active, so a value that follows the profile prints no line.
+
+``timers/connect-retry-backoff`` of a neighbor, a group or
+``neighbor-defaults`` decides whether the interval between attempts to open
+the TCP connection (``timers/connect-retry``) doubles after each attempt
+that runs out (up to 120 seconds, until a session is established). Unset,
+it is on in ``traditional`` and off in ``datacenter``. ``show bgp neighbors json`` shows it as
+``connectRetryBackoff``.
+
 .. _bgp-model-dynamic-neighbors:
 
 Dynamic neighbors in model mode

@@ -1083,6 +1083,7 @@ const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
 	LEAF("timers/keepalive", true, BGP_MODEL_TIMERS),
 	LEAF("timers/holdtime", true, BGP_MODEL_TIMERS),
 	LEAF("timers/connect-retry", true, BGP_MODEL_PLAIN),
+	LEAF("timers/connect-retry-backoff", true, BGP_MODEL_PLAIN),
 	LEAF("capability/dynamic", true, BGP_MODEL_PLAIN),
 	LEAF("capability/software-version", true, BGP_MODEL_SOFT_VERSION),
 	LEAF("capability/software-version-latest-encoding", true, BGP_MODEL_SOFT_VERSION),

@@ -97,9 +97,6 @@ CHANGES = [
     ("close_delta", "configuration change at the end of the session"),
 ]
 
-# The one line of a running configuration that depends on the build.
-VERSION_LINE = "frr version "
-
 Reply = collections.namedtuple("Reply", "output code")
 
 
@@ -242,7 +239,7 @@ def config_tree(output):
     entries = []
     stack = []
     for raw in text(output).split("\n"):
-        if raw.strip() in ("", "!") or raw.startswith(VERSION_LINE):
+        if raw.strip() in ("", "!"):
             continue
         depth = len(raw) - len(raw.lstrip(" "))
         while stack and stack[-1][0] >= depth:

@@ -31,6 +31,7 @@
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_label.h"
+#include "tests/bgpd/test_bgp_schema.h"
 
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
@@ -61,6 +62,7 @@ int main(void)
 	cmd_init(0);
 	bgp_vty_init();
 	master = event_master_create("test allowas rmap");
+	bgp_test_schema_load();
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	vrf_init(NULL, NULL, NULL, NULL);
 	bgp_option_set(BGP_OPT_NO_LISTEN);

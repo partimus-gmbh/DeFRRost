@@ -34,6 +34,7 @@ sys.path.insert(0, TOPOTESTS)
 YANG = os.path.join(HERE, "..", "..", "yang")
 
 import helper_lines  # noqa: E402
+from model import module_files  # noqa: E402
 import policy  # noqa: E402
 from lib import common_config, policy_model  # noqa: E402
 
@@ -43,14 +44,6 @@ HELPERS = [
     ("prefix_lists", helper_lines.create_prefix_lists),
     ("bgp_community_lists", helper_lines.create_bgp_community_lists),
     ("route_maps", helper_lines.create_route_maps),
-]
-
-MODULES = [
-    "frr-route-map.yang",
-    "frr-bgp-route-map.yang",
-    "frr-ospf-route-map.yang",
-    "frr-filter.yang",
-    "frr-bgp-policy.yang",
 ]
 
 
@@ -111,7 +104,7 @@ def normal(value):
 
 def yanglint(doc):
     "yanglint's complaint about doc, or None."
-    mods = [os.path.join(YANG, m) for m in MODULES]
+    mods = module_files(doc, [YANG, os.path.join(YANG, "ietf")])
     with tempfile.NamedTemporaryFile("w", suffix=".json") as tmp:
         json.dump(doc, tmp)
         tmp.flush()

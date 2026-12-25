@@ -64,6 +64,7 @@
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
+#include "bgpd/bgp_profile.h"
 #include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_listen_range.h"
@@ -86,83 +87,6 @@
 extern struct host host;
 
 /* Forward declarations */
-
-FRR_CFG_DEFAULT_BOOL(BGP_IMPORT_CHECK,
-	{
-		.val_bool = false,
-			.match_profile = "traditional",
-			.match_version = "< 7.4",
-	},
-	{ .val_bool = true },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_SHOW_HOSTNAME,
-	{ .val_bool = true, .match_profile = "datacenter", },
-	{ .val_bool = false },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_SHOW_NEXTHOP_HOSTNAME,
-	{ .val_bool = true, .match_profile = "datacenter", },
-	{ .val_bool = false },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_LOG_NEIGHBOR_CHANGES,
-	{ .val_bool = true, .match_profile = "datacenter", },
-	{ .val_bool = false },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_DETERMINISTIC_MED,
-	{ .val_bool = true, .match_profile = "datacenter", },
-	{ .val_bool = false },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_EBGP_REQUIRES_POLICY,
-	{ .val_bool = false, .match_profile = "datacenter", },
-	{ .val_bool = false, .match_version = "< 7.4", },
-	{ .val_bool = true },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_SUPPRESS_DUPLICATES,
-	{ .val_bool = false, .match_version = "< 7.6", },
-	{ .val_bool = true },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_GRACEFUL_NOTIFICATION,
-	{ .val_bool = false, .match_version = "< 8.3", },
-	{ .val_bool = true },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_HARD_ADMIN_RESET,
-	{ .val_bool = false, .match_version = "< 8.3", },
-	{ .val_bool = true },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_SOFT_VERSION_CAPABILITY_OLD,
-	{ .val_bool = true, .match_profile = "datacenter", },
-	{ .val_bool = false },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_SOFT_VERSION_CAPABILITY_NEW,
-	{ .val_bool = false },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_LINK_LOCAL_CAPABILITY,
-	{ .val_bool = false },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_DYNAMIC_CAPABILITY,
-	{ .val_bool = true, .match_profile = "datacenter", },
-	{ .val_bool = false },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_ENFORCE_FIRST_AS,
-	{ .val_bool = false, .match_version = "< 9.1", },
-	{ .val_bool = true },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_RR_ALLOW_OUTBOUND_POLICY,
-	{ .val_bool = false },
-);
-FRR_CFG_DEFAULT_BOOL(BGP_COMPARE_AIGP,
-	{ .val_bool = false },
-);
-
-#if CONFDATE > 20271101
-CPP_NOTICE("Flip BGP_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL default to true")
-#endif
-FRR_CFG_DEFAULT_BOOL(BGP_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL,
-	{ .val_bool = false },
-);
-
-FRR_CFG_DEFAULT_BOOL(BGP_IPV6_NEXTHOP_PREFER_GLOBAL,
-	{ .val_bool = false },
-);
 
 DEFINE_HOOK(bgp_inst_config_write,
 		(struct bgp *bgp, struct vty *vty),
@@ -482,39 +406,6 @@ static const char *get_bgp_default_af_flag(afi_t afi, safi_t safi)
 	return "DEV ESCAPE";
 }
 
-bool bgp_profile_bool(enum bgp_profile_bool which)
-{
-	switch (which) {
-	case BGP_PROFILE_BOOL_IMPORT_CHECK:
-		return DFLT_BGP_IMPORT_CHECK;
-	case BGP_PROFILE_BOOL_SHOW_HOSTNAME:
-		return DFLT_BGP_SHOW_HOSTNAME;
-	case BGP_PROFILE_BOOL_SHOW_NEXTHOP_HOSTNAME:
-		return DFLT_BGP_SHOW_NEXTHOP_HOSTNAME;
-	case BGP_PROFILE_BOOL_LOG_NEIGHBOR_CHANGES:
-		return DFLT_BGP_LOG_NEIGHBOR_CHANGES;
-	case BGP_PROFILE_BOOL_EBGP_REQUIRES_POLICY:
-		return DFLT_BGP_EBGP_REQUIRES_POLICY;
-	case BGP_PROFILE_BOOL_SUPPRESS_DUPLICATES:
-		return DFLT_BGP_SUPPRESS_DUPLICATES;
-	case BGP_PROFILE_BOOL_GRACEFUL_NOTIFICATION:
-		return DFLT_BGP_GRACEFUL_NOTIFICATION;
-	case BGP_PROFILE_BOOL_HARD_ADMIN_RESET:
-		return DFLT_BGP_HARD_ADMIN_RESET;
-	case BGP_PROFILE_BOOL_ENFORCE_FIRST_AS:
-		return DFLT_BGP_ENFORCE_FIRST_AS;
-	case BGP_PROFILE_BOOL_DYNAMIC_CAPABILITY:
-		return DFLT_BGP_DYNAMIC_CAPABILITY;
-	case BGP_PROFILE_BOOL_SOFT_VERSION:
-		return DFLT_BGP_SOFT_VERSION_CAPABILITY_OLD;
-	case BGP_PROFILE_BOOL_DETERMINISTIC_MED:
-		return DFLT_BGP_DETERMINISTIC_MED;
-	case BGP_PROFILE_BOOL_NONE:
-		break;
-	}
-	return false;
-}
-
 int bgp_get_vty(struct bgp **bgp, as_t *as, const char *name,
 		enum bgp_instance_type inst_type, const char *as_pretty,
 		enum asnotation_mode asnotation)
@@ -522,65 +413,41 @@ int bgp_get_vty(struct bgp **bgp, as_t *as, const char *name,
 	int ret = bgp_get(bgp, as, name, inst_type, as_pretty, asnotation);
 
 	if (ret == BGP_CREATED) {
-		bgp_timers_set(NULL, *bgp, DFLT_BGP_KEEPALIVE, DFLT_BGP_HOLDTIME,
-			       DFLT_BGP_CONNECT_RETRY, BGP_DEFAULT_DELAYOPEN);
+		bgp_timers_set(NULL, *bgp, frr_profile_uint(&bgp_profile_keepalive),
+			       frr_profile_uint(&bgp_profile_holdtime),
+			       frr_profile_uint(&bgp_profile_connect_retry), BGP_DEFAULT_DELAYOPEN);
 
-		if (DFLT_BGP_IMPORT_CHECK)
+		if (frr_profile_bool(&bgp_profile_network_requires_rib_route))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_IMPORT_CHECK);
-		if (DFLT_BGP_SHOW_HOSTNAME)
+		if (frr_profile_bool(&bgp_profile_peer_hostname))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_SHOW_HOSTNAME);
-		if (DFLT_BGP_SHOW_NEXTHOP_HOSTNAME)
+		if (frr_profile_bool(&bgp_profile_next_hop_hostname))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_SHOW_NEXTHOP_HOSTNAME);
-		if (DFLT_BGP_LOG_NEIGHBOR_CHANGES)
+		if (frr_profile_bool(&bgp_profile_log_neighbor_state_changes))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_LOG_NEIGHBOR_CHANGES);
-		if (DFLT_BGP_DETERMINISTIC_MED)
+		if (frr_profile_bool(&bgp_profile_deterministic_med))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_DETERMINISTIC_MED);
-		if (DFLT_BGP_EBGP_REQUIRES_POLICY)
+		if (frr_profile_bool(&bgp_profile_ebgp_requires_policy))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_EBGP_REQUIRES_POLICY);
-		if (DFLT_BGP_SUPPRESS_DUPLICATES)
+		if (frr_profile_bool(&bgp_profile_suppress_duplicate_updates))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_SUPPRESS_DUPLICATES);
-		if (DFLT_BGP_GRACEFUL_NOTIFICATION)
+		if (frr_profile_bool(&bgp_profile_gr_notification))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_GRACEFUL_NOTIFICATION);
-		if (DFLT_BGP_HARD_ADMIN_RESET)
+		if (frr_profile_bool(&bgp_profile_hard_reset))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_HARD_ADMIN_RESET);
-		if (DFLT_BGP_SOFT_VERSION_CAPABILITY_OLD)
+		if (frr_profile_bool(&bgp_profile_software_version))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD);
-		if (DFLT_BGP_SOFT_VERSION_CAPABILITY_NEW)
-			SET_FLAG((*bgp)->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW);
-		if (DFLT_BGP_LINK_LOCAL_CAPABILITY)
-			SET_FLAG((*bgp)->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY);
-		if (DFLT_BGP_DYNAMIC_CAPABILITY)
+		if (frr_profile_bool(&bgp_profile_dynamic_capability))
 			SET_FLAG((*bgp)->flags,
 				 BGP_FLAG_DYNAMIC_CAPABILITY);
-		if (DFLT_BGP_ENFORCE_FIRST_AS)
+		if (frr_profile_bool(&bgp_profile_enforce_first_as))
 			SET_FLAG((*bgp)->flags, BGP_FLAG_ENFORCE_FIRST_AS);
-		if (DFLT_BGP_RR_ALLOW_OUTBOUND_POLICY)
-			SET_FLAG((*bgp)->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
-		if (DFLT_BGP_COMPARE_AIGP)
-			SET_FLAG((*bgp)->flags, BGP_FLAG_COMPARE_AIGP);
-		if (DFLT_BGP_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL)
-			SET_FLAG((*bgp)->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL);
+		if (frr_profile_bool(&bgp_profile_connect_retry_backoff))
+			SET_FLAG((*bgp)->flags, BGP_FLAG_CONNECT_RETRY_BACKOFF);
 
 		ret = BGP_SUCCESS;
 	}
 	return ret;
-}
-
-/*
- * Initialize nexthop prefer-global setting for all applicable IPv6 SAFIs.
- * This applies to UNICAST, MULTICAST, and LABELED_UNICAST only.
- */
-void bgp_init_ipv6_nexthop_prefer_global(struct bgp *bgp)
-{
-	safi_t safi;
-
-	if (!DFLT_BGP_IPV6_NEXTHOP_PREFER_GLOBAL)
-		return;
-
-	for (safi = SAFI_UNICAST; safi < SAFI_MAX; safi++) {
-		if (BGP_IPV6_SAFI_SUPPORTS_NEXTHOP_PREFER_GLOBAL(safi))
-			bgp->nexthop_prefer_global[AFI_IP6][safi] = true;
-	}
 }
 
 /*
@@ -594,11 +461,9 @@ static void bgp_config_write_ipv6_nexthop_prefer_global(struct vty *vty, struct 
 	if (!bgp_nexthop_prefer_global_supported(afi, safi))
 		return;
 
-	/* Only write if different from default */
-	if (bgp->nexthop_prefer_global[afi][safi] != SAVE_BGP_IPV6_NEXTHOP_PREFER_GLOBAL) {
-		vty_out(vty, "  %snexthop prefer-global\n",
-			bgp->nexthop_prefer_global[afi][safi] ? "" : "no ");
-	}
+	/* off by default (prefer-global-next-hop) */
+	if (bgp->nexthop_prefer_global[afi][safi])
+		vty_out(vty, "  nexthop prefer-global\n");
 }
 
 /*
@@ -2012,11 +1877,17 @@ static void print_bgp_vrfs_confederation(struct vty *vty, struct bgp *bgp, json_
 	}
 }
 
+/* The instance holds the keepalive and hold time of the profile that is active now. */
+static bool timers_are_the_profiles(const struct bgp *bgp)
+{
+	return bgp->default_keepalive == frr_profile_uint(&bgp_profile_keepalive) &&
+	       bgp->default_holdtime == frr_profile_uint(&bgp_profile_holdtime);
+}
+
 static void print_bgp_vrfs_timers(struct vty *vty, struct bgp *bgp, json_object *json)
 {
 	if (json) {
-		if (bgp->default_keepalive != SAVE_BGP_KEEPALIVE ||
-		    bgp->default_holdtime != SAVE_BGP_HOLDTIME) {
+		if (!timers_are_the_profiles(bgp)) {
 			json_object_int_add(json, "keepaliveTimer", bgp->default_keepalive);
 			json_object_int_add(json, "holdTimer", bgp->default_holdtime);
 			/* SendQ stall teardown threshold (bgp_packet.c): 2 * holdtime */
@@ -2027,8 +1898,7 @@ static void print_bgp_vrfs_timers(struct vty *vty, struct bgp *bgp, json_object 
 					    bgp->condition_check_period);
 
 	} else {
-		if (bgp->default_keepalive != SAVE_BGP_KEEPALIVE ||
-		    bgp->default_holdtime != SAVE_BGP_HOLDTIME)
+		if (!timers_are_the_profiles(bgp))
 			vty_out(vty,
 				"BGP Timers Keepalive: %u Holdtime: %u Send-Hold (2x hold, SendQ): %u\n",
 				bgp->default_keepalive, bgp->default_holdtime,
@@ -7276,6 +7146,8 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 	/* Timer information. */
 	if (use_json) {
 		json_object_int_add(json_neigh, "connectRetryTimer", p->v_connect);
+		json_object_boolean_add(json_neigh, "connectRetryBackoff",
+					CHECK_FLAG(p->flags, PEER_FLAG_CONNECT_RETRY_BACKOFF));
 		if (peer_established(p->connection)) {
 			json_object_int_add(json_neigh, "estimatedRttInMsecs", p->rtt);
 			if (CHECK_FLAG(p->flags, PEER_FLAG_RTT_SHUTDOWN)) {
@@ -9215,11 +9087,13 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 	if (peergroup_flag_check(peer, PEER_FLAG_TIMER_CONNECT))
 		vty_out(vty, " neighbor %s timers connect %u\n", addr,
 			peer->connect);
-	/* need special-case handling for changed default values due to
-	 * config profile / version (because there is no "timers bgp connect"
-	 * command, we need to save this per-peer :/)
+	/*
+	 * The instance's connect retry time is written per peer (there is no
+	 * "timers bgp connect"), where it is not the one of the profile that
+	 * is active now.
 	 */
-	else if (!peer_group_active(peer) && peer_cfg_connect_retry(peer) != SAVE_BGP_CONNECT_RETRY)
+	else if (!peer_group_active(peer) &&
+		 peer_cfg_connect_retry(peer) != frr_profile_uint(&bgp_profile_connect_retry))
 		vty_out(vty, " neighbor %s timers connect %u\n", addr,
 			peer_cfg_connect_retry(peer));
 
@@ -9991,8 +9865,8 @@ static int bgp_state_text_write(struct vty *vty)
 		}
 
 		/* BGP log-neighbor-changes. */
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_LOG_NEIGHBOR_CHANGES)
-		    != SAVE_BGP_LOG_NEIGHBOR_CHANGES)
+		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_LOG_NEIGHBOR_CHANGES) !=
+		    frr_profile_bool(&bgp_profile_log_neighbor_state_changes))
 			vty_out(vty, " %sbgp log-neighbor-changes\n",
 				CHECK_FLAG(bgp->flags,
 					   BGP_FLAG_LOG_NEIGHBOR_CHANGES)
@@ -10004,8 +9878,8 @@ static int bgp_state_text_write(struct vty *vty)
 			vty_out(vty, " bgp always-compare-med\n");
 
 		/* RFC8212 default eBGP policy. */
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY)
-		    != SAVE_BGP_EBGP_REQUIRES_POLICY)
+		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY) !=
+		    frr_profile_bool(&bgp_profile_ebgp_requires_policy))
 			vty_out(vty, " %sbgp ebgp-requires-policy\n",
 				CHECK_FLAG(bgp->flags,
 					   BGP_FLAG_EBGP_REQUIRES_POLICY)
@@ -10014,7 +9888,7 @@ static int bgp_state_text_write(struct vty *vty)
 
 		/* bgp enforce-first-as */
 		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS) !=
-		    SAVE_BGP_ENFORCE_FIRST_AS)
+		    frr_profile_bool(&bgp_profile_enforce_first_as))
 			vty_out(vty, " %sbgp enforce-first-as\n",
 				CHECK_FLAG(bgp->flags,
 					   BGP_FLAG_ENFORCE_FIRST_AS)
@@ -10039,8 +9913,8 @@ static int bgp_state_text_write(struct vty *vty)
 
 		/* Suppress duplicate updates if the route actually not changed
 		 */
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES)
-		    != SAVE_BGP_SUPPRESS_DUPLICATES)
+		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES) !=
+		    frr_profile_bool(&bgp_profile_suppress_duplicate_updates))
 			vty_out(vty, " %sbgp suppress-duplicates\n",
 				CHECK_FLAG(bgp->flags,
 					   BGP_FLAG_SUPPRESS_DUPLICATES)
@@ -10050,7 +9924,7 @@ static int bgp_state_text_write(struct vty *vty)
 		/* Send Hard Reset CEASE Notification for 'Administrative Reset'
 		 */
 		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_HARD_ADMIN_RESET) !=
-		    SAVE_BGP_HARD_ADMIN_RESET)
+		    frr_profile_bool(&bgp_profile_hard_reset))
 			vty_out(vty, " %sbgp hard-administrative-reset\n",
 				CHECK_FLAG(bgp->flags,
 					   BGP_FLAG_HARD_ADMIN_RESET)
@@ -10075,16 +9949,16 @@ static int bgp_state_text_write(struct vty *vty)
 				bgp->default_local_pref);
 
 		/* BGP default show-hostname */
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_SHOW_HOSTNAME)
-		    != SAVE_BGP_SHOW_HOSTNAME)
+		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_SHOW_HOSTNAME) !=
+		    frr_profile_bool(&bgp_profile_peer_hostname))
 			vty_out(vty, " %sbgp default show-hostname\n",
 				CHECK_FLAG(bgp->flags, BGP_FLAG_SHOW_HOSTNAME)
 					? ""
 					: "no ");
 
 		/* BGP default show-nexthop-hostname */
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_SHOW_NEXTHOP_HOSTNAME)
-		    != SAVE_BGP_SHOW_HOSTNAME)
+		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_SHOW_NEXTHOP_HOSTNAME) !=
+		    frr_profile_bool(&bgp_profile_next_hop_hostname))
 			vty_out(vty, " %sbgp default show-nexthop-hostname\n",
 				CHECK_FLAG(bgp->flags,
 					   BGP_FLAG_SHOW_NEXTHOP_HOSTNAME)
@@ -10092,26 +9966,20 @@ static int bgp_state_text_write(struct vty *vty)
 					: "no ");
 
 		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD) !=
-		    SAVE_BGP_SOFT_VERSION_CAPABILITY_OLD)
+		    frr_profile_bool(&bgp_profile_software_version))
 			vty_out(vty, " %sbgp default software-version-capability\n",
 				CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD)
 					? ""
 					: "no ");
 
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW) !=
-		    SAVE_BGP_SOFT_VERSION_CAPABILITY_NEW)
-			vty_out(vty, " %sbgp default software-version-capability latest-encoding\n",
-				CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW)
-					? ""
-					: "no ");
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW))
+			vty_out(vty, " bgp default software-version-capability latest-encoding\n");
 
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY) !=
-		    SAVE_BGP_LINK_LOCAL_CAPABILITY)
-			vty_out(vty, " %sbgp default link-local-capability\n",
-				CHECK_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY) ? "" : "no ");
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY))
+			vty_out(vty, " bgp default link-local-capability\n");
 
 		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_DYNAMIC_CAPABILITY) !=
-		    SAVE_BGP_DYNAMIC_CAPABILITY)
+		    frr_profile_bool(&bgp_profile_dynamic_capability))
 			vty_out(vty,
 				" %sbgp default dynamic-capability\n",
 				CHECK_FLAG(bgp->flags,
@@ -10158,8 +10026,8 @@ static int bgp_state_text_write(struct vty *vty)
 		}
 
 		/* BGP deterministic-med. */
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED)
-		    != SAVE_BGP_DETERMINISTIC_MED)
+		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED) !=
+		    frr_profile_bool(&bgp_profile_deterministic_med))
 			vty_out(vty, " %sbgp deterministic-med\n",
 				CHECK_FLAG(bgp->flags,
 					   BGP_FLAG_DETERMINISTIC_MED)
@@ -10167,13 +10035,8 @@ static int bgp_state_text_write(struct vty *vty)
 					: "no ");
 
 		/* BGP default-originate set-only-unconditional. */
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL) !=
-		    SAVE_BGP_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL)
-			vty_out(vty, " %sbgp default-originate set-only-unconditional\n",
-				CHECK_FLAG(bgp->flags,
-					   BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL)
-					? ""
-					: "no ");
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL))
+			vty_out(vty, " bgp default-originate set-only-unconditional\n");
 
 		/* BGP update-delay. */
 		bgp_config_write_update_delay(vty, bgp);
@@ -10237,7 +10100,7 @@ static int bgp_state_text_write(struct vty *vty)
 					bgp->restart_time);
 
 		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_GRACEFUL_NOTIFICATION) !=
-		    SAVE_BGP_GRACEFUL_NOTIFICATION)
+		    frr_profile_bool(&bgp_profile_gr_notification))
 			vty_out(vty, " %sbgp graceful-restart notification\n",
 				CHECK_FLAG(bgp->flags,
 					   BGP_FLAG_GRACEFUL_NOTIFICATION)
@@ -10293,11 +10156,8 @@ static int bgp_state_text_write(struct vty *vty)
 			}
 		}
 
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY) !=
-		    SAVE_BGP_RR_ALLOW_OUTBOUND_POLICY)
-			vty_out(vty, " %sbgp route-reflector allow-outbound-policy\n",
-				CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY) ? ""
-											  : "no ");
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY))
+			vty_out(vty, " bgp route-reflector allow-outbound-policy\n");
 
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_COMPARE_ROUTER_ID))
 			vty_out(vty, " bgp bestpath compare-routerid\n");
@@ -10306,9 +10166,8 @@ static int bgp_state_text_write(struct vty *vty)
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6))
 			vty_out(vty, " bgp bestpath prefer-mpls-over-srv6\n");
 
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_COMPARE_AIGP) != SAVE_BGP_COMPARE_AIGP)
-			vty_out(vty, " %sbgp bestpath aigp\n",
-				CHECK_FLAG(bgp->flags, BGP_FLAG_COMPARE_AIGP) ? "" : "no ");
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_COMPARE_AIGP))
+			vty_out(vty, " bgp bestpath aigp\n");
 
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_MED_CONFED)
 		    || CHECK_FLAG(bgp->flags, BGP_FLAG_MED_MISSING_AS_WORST)) {
@@ -10334,22 +10193,20 @@ static int bgp_state_text_write(struct vty *vty)
 			vty_out(vty, " bgp bestpath bandwidth default-weight-for-missing\n");
 
 		/* BGP network import check. */
-		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK)
-		    != SAVE_BGP_IMPORT_CHECK)
+		if (!!CHECK_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK) !=
+		    frr_profile_bool(&bgp_profile_network_requires_rib_route))
 			vty_out(vty, " %sbgp network import-check\n",
 				CHECK_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK)
 					? ""
 					: "no ");
 
 		/* BGP timers configuration. */
-		if (bgp->default_keepalive != SAVE_BGP_KEEPALIVE
-		    || bgp->default_holdtime != SAVE_BGP_HOLDTIME)
+		if (!timers_are_the_profiles(bgp))
 			vty_out(vty, " timers bgp %u %u\n",
 				bgp->default_keepalive, bgp->default_holdtime);
 
-		/* BGP minimum holdtime configuration. */
-		if (bgp->default_min_holdtime != SAVE_BGP_HOLDTIME
-		    && bgp->default_min_holdtime != 0)
+		/* BGP minimum holdtime configuration: 0 is none, unset */
+		if (bgp->default_min_holdtime != 0)
 			vty_out(vty, " bgp minimum-holdtime %u\n",
 				bgp->default_min_holdtime);
 

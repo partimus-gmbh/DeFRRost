@@ -32,7 +32,7 @@ from lib.common_config import FRRCFG_BKUP_FILE, FRRCFG_FILE
 
 RELOAD = os.path.join(CWD, "..", "..", "..", "..", "tools", "frr-reload.py.in")
 DIVIDER = "yang-config json"
-TEXT = "frr defaults traditional\nhostname r1\nservice integrated-vtysh-config\n!\n"
+TEXT = "hostname r1\nservice integrated-vtysh-config\n!\n"
 
 TOPO = {
     "routers": {

@@ -22,7 +22,6 @@
 #include "sockopt.h"
 #include "bfd.h"
 #include "libfrr.h"
-#include "defaults.h"
 #include "lib_errors.h"
 #include "ldp_sync.h"
 

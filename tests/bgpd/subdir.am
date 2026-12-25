@@ -306,7 +306,16 @@ endif
 tests_bgpd_test_capability_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_capability_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_capability_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_capability_SOURCES = tests/bgpd/test_capability.c
+tests_bgpd_test_capability_SOURCES = \
+	tests/bgpd/test_capability.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_capability_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
 EXTRA_DIST += tests/bgpd/test_capability.py
 
 
@@ -355,7 +364,16 @@ endif
 tests_bgpd_test_mp_attr_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_mp_attr_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_mp_attr_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_mp_attr_SOURCES = tests/bgpd/test_mp_attr.c
+tests_bgpd_test_mp_attr_SOURCES = \
+	tests/bgpd/test_mp_attr.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_mp_attr_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
 EXTRA_DIST += tests/bgpd/test_mp_attr.py
 
 if BGPD
@@ -364,7 +382,16 @@ endif
 tests_bgpd_test_orf_defer_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_orf_defer_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_orf_defer_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_orf_defer_SOURCES = tests/bgpd/test_orf_defer.c
+tests_bgpd_test_orf_defer_SOURCES = \
+	tests/bgpd/test_orf_defer.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_orf_defer_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
 EXTRA_DIST += tests/bgpd/test_orf_defer.py
 
 
@@ -374,7 +401,16 @@ endif
 tests_bgpd_test_bgp_conditional_adv_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_conditional_adv_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_conditional_adv_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_conditional_adv_SOURCES = tests/bgpd/test_bgp_conditional_adv.c
+tests_bgpd_test_bgp_conditional_adv_SOURCES = \
+	tests/bgpd/test_bgp_conditional_adv.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_bgp_conditional_adv_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
 EXTRA_DIST += tests/bgpd/test_bgp_conditional_adv.py
 
 if BGPD
@@ -383,7 +419,16 @@ endif
 tests_bgpd_test_orf_instance_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_orf_instance_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_orf_instance_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_orf_instance_SOURCES = tests/bgpd/test_orf_instance.c
+tests_bgpd_test_orf_instance_SOURCES = \
+	tests/bgpd/test_orf_instance.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_orf_instance_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
 EXTRA_DIST += tests/bgpd/test_orf_instance.py
 
 
@@ -393,7 +438,16 @@ endif
 tests_bgpd_test_packet_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_packet_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_packet_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_packet_SOURCES = tests/bgpd/test_packet.c
+tests_bgpd_test_packet_SOURCES = \
+	tests/bgpd/test_packet.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_packet_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
 
 
 if BGPD
@@ -402,7 +456,16 @@ endif
 tests_bgpd_test_attr_parse_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_attr_parse_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_attr_parse_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_attr_parse_SOURCES = tests/bgpd/test_attr_parse.c
+tests_bgpd_test_attr_parse_SOURCES = \
+	tests/bgpd/test_attr_parse.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_attr_parse_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
 EXTRA_DIST += tests/bgpd/test_attr_parse.py
 
 
@@ -412,7 +475,16 @@ endif
 tests_bgpd_test_allowas_rmap_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_allowas_rmap_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_allowas_rmap_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_allowas_rmap_SOURCES = tests/bgpd/test_allowas_rmap.c
+tests_bgpd_test_allowas_rmap_SOURCES = \
+	tests/bgpd/test_allowas_rmap.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_allowas_rmap_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
 EXTRA_DIST += tests/bgpd/test_allowas_rmap.py
 
 if BGPD
@@ -422,6 +494,11 @@ tests_bgpd_test_bgp_routemap_clauses_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_routemap_clauses_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_routemap_clauses_SOURCES = tests/bgpd/test_bgp_routemap_clauses.c
+nodist_tests_bgpd_test_bgp_routemap_clauses_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
 EXTRA_DIST += tests/bgpd/test_bgp_routemap_clauses.py
 
 if BGPD
@@ -520,6 +597,11 @@ tests_bgpd_test_bgp_main_listener_SOURCES = \
 	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_main_listener.c \
 	# end
+nodist_tests_bgpd_test_bgp_main_listener_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
 EXTRA_DIST += tests/bgpd/test_bgp_main_listener.py
 
 if BGPD
@@ -536,6 +618,11 @@ tests_bgpd_test_bgp_confed_session_SOURCES = \
 	tests/bgpd/test_bgp_cli_process.c \
 	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_confed_session.c \
+	# end
+nodist_tests_bgpd_test_bgp_confed_session_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_confed_session.py
 
@@ -645,6 +732,11 @@ tests_bgpd_test_bgp_labelpool_retry_SOURCES = \
 	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_labelpool_retry.c \
 	tests/bgpd/test_bgp_labelpool_retry.h \
+	# end
+nodist_tests_bgpd_test_bgp_labelpool_retry_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_labelpool_retry.py
 

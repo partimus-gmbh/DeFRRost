@@ -37,6 +37,7 @@
 #include "base64.h"
 #include "command.h"
 #include "darr.h"
+#include "defaults_show.h"
 #include "memory.h"
 #include "mgmt_msg_native.h"
 #include "model_driven.h"
@@ -691,6 +692,8 @@ static int cmd_info(struct mdcli_session *s, struct mdcli_word *w, int n)
 	enum mdcli_format fmt = MDCLI_FMT_TREE;
 	enum info_source source = INFO_DEFAULT;
 	const struct lyd_node *tree;
+	struct lyd_node *shown;
+	bool ok;
 	struct mdcli_leaf leaf;
 	struct mdcli_pos pos;
 	bool detail = false;
@@ -756,7 +759,15 @@ static int cmd_info(struct mdcli_session *s, struct mdcli_word *w, int n)
 	if (source == INFO_DEFAULT)
 		source = s->mode == MDCLI_MODE_NONE ? INFO_RUNNING : INFO_CANDIDATE;
 	tree = source == INFO_RUNNING ? running_config->dnode : mdcli_candidate()->dnode;
-	return mdcli_render_info(s->vty, tree, &pos, fmt, detail) ? CMD_SUCCESS : CMD_WARNING;
+	if (!detail)
+		return mdcli_render_info(s->vty, tree, &pos, fmt, false) ? CMD_SUCCESS
+									 : CMD_WARNING;
+
+	/* the unset profile leaves with the values of the datastore's profile */
+	shown = frr_profile_defaults_dup(tree, frr_profile_of_config(tree));
+	ok = mdcli_render_info(s->vty, shown, &pos, fmt, true);
+	lyd_free_all(shown);
+	return ok ? CMD_SUCCESS : CMD_WARNING;
 }
 
 bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result, size_t len)
