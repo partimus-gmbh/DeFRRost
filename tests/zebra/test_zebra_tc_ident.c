@@ -274,10 +274,37 @@ static void look_begin(enum zebra_tc_place place, ifindex_t ifindex)
 	rd.look = &look;
 }
 
-/* The put in buf as the kernel tells the filter: the same attributes. */
+/* Take the attribute out of the options of the filter in buf. */
+static void options_without(uint16_t type)
+{
+	struct rtattr *opts = TCA_RTA(NLMSG_DATA(&buf.n)), *a;
+	int len = TCA_PAYLOAD(&buf.n);
+	char *end = (char *)&buf.n + buf.n.nlmsg_len;
+	size_t size;
+
+	while ((opts->rta_type & NLA_TYPE_MASK) != TCA_OPTIONS)
+		opts = RTA_NEXT(opts, len);
+	len = RTA_PAYLOAD(opts);
+	for (a = RTA_DATA(opts); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
+		if (a->rta_type != type)
+			continue;
+		size = RTA_ALIGN(a->rta_len);
+		memmove(a, (char *)a + size, end - (char *)a - size);
+		opts->rta_len -= size;
+		buf.n.nlmsg_len -= size;
+		return;
+	}
+}
+
+/*
+ * The put in buf as the kernel tells the filter: the same attributes, but for
+ * the type of the tag of a VLAN match (test_zebra_tc_kernel.c).
+ */
 static struct nlmsghdr *told(const struct zebra_tc_own *f)
 {
 	assert(netlink_tc_own_put(f, DEV, &buf, sizeof(buf)));
+	if (f->content.match == ZEBRA_TC_MATCH_VLAN)
+		options_without(TCA_FLOWER_KEY_ETH_TYPE);
 	buf.n.nlmsg_flags = NLM_F_MULTI;
 	return &buf.n;
 }
@@ -359,24 +386,18 @@ static void answers_own(void)
 	vlan = (struct zebra_tc_own){
 		.key = { EGRESS, 18, 17, ETH_P_8021Q, 0x60030065 },
 		.kind = ZEBRA_TC_KIND_FLOWER,
-		.content = { .match = ZEBRA_TC_MATCH_VLAN,
-			     .vid = 100,
-			     .vlan_ethtype = ETH_P_8021Q,
-			     .act = ZEBRA_TC_ACT_DROP },
+		.content = { .match = ZEBRA_TC_MATCH_VLAN, .vid = 100, .act = ZEBRA_TC_ACT_DROP },
 	};
 	ok = fit_of(&vlan, &vlan) == ZEBRA_TC_FIT_RIGHT;
 	other = vlan;
 	other.content.vid = 101;
 	ok &= fit_of(&vlan, &other) == ZEBRA_TC_FIT_OTHER;
-	other = vlan;
-	other.content.vlan_ethtype = ETH_P_8021AD;
-	ok &= fit_of(&vlan, &other) == ZEBRA_TC_FIT_OTHER;
-	/* as the kernel tells a filter that was put without the type */
+	/* as the kernel tells a drop at the place of an accept */
 	look_begin(ZEBRA_TC_PLACE_CLSACT, recorded_dev(told_egress[0]));
 	look_recorded(EGRESS, told_egress, array_size(told_egress));
 	rows = look.vlans ? &look.vlans[ZEBRA_TC_VLANS_OUT] : NULL;
 	ok &= rows && zebra_tc_vlans_has(&rows->other, 100) && zebra_tc_vlans_none(&rows->right);
-	check("answers: a VLAN match reads back with its EtherType, and is another without it", ok);
+	check("answers: a VLAN match reads back with its ID", ok);
 
 	ok = true;
 	darr_foreach_p (all, f) {
@@ -894,15 +915,13 @@ static void test_vlans(void)
 	ok = true;
 	for (size_t a = 0; a < array_size(accepts); a++) {
 		zebra_tc_own_make_vlan(&own, accepts[a].row, accepts[a].hook, 64);
-		for (int change = 0; change < 5; change++) {
+		for (int change = 0; change < 4; change++) {
 			other = own;
 			if (change == 0)
 				other.content.act = ZEBRA_TC_ACT_DROP;
 			else if (change == 1)
 				other.content.vid = 65;
-			else if (change == 2)
-				other.content.vlan_ethtype = ETH_P_8021AD;
-			else if (change == 3) {
+			else if (change == 2) {
 				other.content.act = ZEBRA_TC_ACT_MARK;
 				other.content.mark_mask = ZEBRA_TC_MARK_FIELD;
 			} else

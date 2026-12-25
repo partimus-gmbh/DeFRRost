@@ -98,7 +98,7 @@ static bool same_match(const struct zebra_tc_content *a, const struct zebra_tc_c
 {
 	return a->match == b->match && a->match != ZEBRA_TC_MATCH_OTHER &&
 	       addr_same(&a->tunnel_src, &b->tunnel_src) && a->vid == b->vid &&
-	       a->vlan_ethtype == b->vlan_ethtype && !memcmp(&a->mac, &b->mac, sizeof(a->mac));
+	       !memcmp(&a->mac, &b->mac, sizeof(a->mac));
 }
 
 static int hook_refuses(const struct mdl_hooks *h, enum tc_filter_parent parent)
