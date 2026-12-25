@@ -1,0 +1,99 @@
+== an entry moves to the front
+   from {"frr-test-ordered:c":{"plain":["a","b","c"]}}
+   to   {"frr-test-ordered:c":{"plain":["c","a","b"]}}
+   destroy /frr-test-ordered:c/plain[.='a']
+   destroy /frr-test-ordered:c/plain[.='b']
+   destroy /frr-test-ordered:c/plain[.='c']
+   create /frr-test-ordered:c/plain[.='c']
+   create /frr-test-ordered:c/plain[.='a']
+   create /frr-test-ordered:c/plain[.='b']
+   daemon has {"frr-test-ordered:c":{"plain":["c","a","b"]}}
+== a new entry in front of the others
+   from {"frr-test-ordered:c":{"plain":["a","b"]}}
+   to   {"frr-test-ordered:c":{"plain":["x","a","b"]}}
+   destroy /frr-test-ordered:c/plain[.='a']
+   destroy /frr-test-ordered:c/plain[.='b']
+   create /frr-test-ordered:c/plain[.='x']
+   create /frr-test-ordered:c/plain[.='a']
+   create /frr-test-ordered:c/plain[.='b']
+   daemon has {"frr-test-ordered:c":{"plain":["x","a","b"]}}
+== a new entry at the end
+   from {"frr-test-ordered:c":{"plain":["a","b"]}}
+   to   {"frr-test-ordered:c":{"plain":["a","b","x"]}}
+   destroy /frr-test-ordered:c/plain[.='a']
+   destroy /frr-test-ordered:c/plain[.='b']
+   create /frr-test-ordered:c/plain[.='a']
+   create /frr-test-ordered:c/plain[.='b']
+   create /frr-test-ordered:c/plain[.='x']
+   daemon has {"frr-test-ordered:c":{"plain":["a","b","x"]}}
+== an entry goes, the order of the others stays
+   from {"frr-test-ordered:c":{"plain":["a","b","c"]}}
+   to   {"frr-test-ordered:c":{"plain":["a","c"]}}
+   destroy /frr-test-ordered:c/plain[.='b']
+   daemon has {"frr-test-ordered:c":{"plain":["a","c"]}}
+== at the top level
+   from {"frr-test-ordered:top":["a","b"]}
+   to   {"frr-test-ordered:top":["b","a"]}
+   destroy /frr-test-ordered:top[.='a']
+   destroy /frr-test-ordered:top[.='b']
+   create /frr-test-ordered:top[.='b']
+   create /frr-test-ordered:top[.='a']
+   daemon has {"frr-test-ordered:top":["b","a"]}
+== a list the system orders is not touched
+   from {"frr-test-ordered:c":{"sorted":["a","b"]}}
+   to   {"frr-test-ordered:c":{"sorted":["a","b","c"]}}
+   create /frr-test-ordered:c/sorted[.='c']
+   daemon has {"frr-test-ordered:c":{"sorted":["a","b","c"]}}
+== list entries with children swap, one child changes
+   from {"frr-test-ordered:c":{"entry":[{"name":"k1","value":"v1"},{"name":"k2","value":"v2"}]}}
+   to   {"frr-test-ordered:c":{"entry":[{"name":"k2","value":"v2"},{"name":"k1","value":"new"}]}}
+   destroy /frr-test-ordered:c/entry[name='k1']
+   destroy /frr-test-ordered:c/entry[name='k2']
+   create /frr-test-ordered:c/entry[name='k2']
+   modify /frr-test-ordered:c/entry[name='k2']/value
+   create /frr-test-ordered:c/entry[name='k1']
+   modify /frr-test-ordered:c/entry[name='k1']/value
+   daemon has {"frr-test-ordered:c":{"entry":[{"name":"k2","value":"v2"},{"name":"k1","value":"new"}]}}
+== only a list inside an entry is reordered
+   from {"frr-test-ordered:c":{"entry":[{"name":"k1","inner":["i1","i2"]}]}}
+   to   {"frr-test-ordered:c":{"entry":[{"name":"k1","inner":["i2","i1"]}]}}
+   destroy /frr-test-ordered:c/entry[name='k1']/inner[.='i1']
+   destroy /frr-test-ordered:c/entry[name='k1']/inner[.='i2']
+   create /frr-test-ordered:c/entry[name='k1']/inner[.='i2']
+   create /frr-test-ordered:c/entry[name='k1']/inner[.='i1']
+   daemon has {"frr-test-ordered:c":{"entry":[{"name":"k1","inner":["i2","i1"]}]}}
+== a new entry in front, and a list inside an old entry is reordered
+   from {"frr-test-ordered:c":{"entry":[{"name":"k1","inner":["i1","i2"]}]}}
+   to   {"frr-test-ordered:c":{"entry":[{"name":"k0"},{"name":"k1","inner":["i2","i1"]}]}}
+   destroy /frr-test-ordered:c/entry[name='k1']
+   create /frr-test-ordered:c/entry[name='k0']
+   create /frr-test-ordered:c/entry[name='k1']
+   create /frr-test-ordered:c/entry[name='k1']/inner[.='i2']
+   create /frr-test-ordered:c/entry[name='k1']/inner[.='i1']
+   daemon has {"frr-test-ordered:c":{"entry":[{"name":"k0"},{"name":"k1","inner":["i2","i1"]}]}}
+== explicit values go, the schema defaults are back
+   from {"frr-test-ordered:c":{"defaulted":["x","y"]}}
+   to   {"frr-test-ordered:c":{"plain":["a"]}}
+   destroy /frr-test-ordered:c/defaulted[.='x']
+   destroy /frr-test-ordered:c/defaulted[.='y']
+   create /frr-test-ordered:c/plain[.='a']
+   create /frr-test-ordered:c/defaulted[.='first'] (implicit default)
+   create /frr-test-ordered:c/defaulted[.='second'] (implicit default)
+   daemon has {"frr-test-ordered:c":{"plain":["a"]}}
+== explicit values replace the schema defaults
+   from {"frr-test-ordered:c":{"plain":["a"]}}
+   to   {"frr-test-ordered:c":{"plain":["a"],"defaulted":["x","y"]}}
+   destroy /frr-test-ordered:c/defaulted[.='first'] (implicit default)
+   destroy /frr-test-ordered:c/defaulted[.='second'] (implicit default)
+   create /frr-test-ordered:c/defaulted[.='x']
+   create /frr-test-ordered:c/defaulted[.='y']
+   daemon has {"frr-test-ordered:c":{"plain":["a"],"defaulted":["x","y"]}}
+== a default value set explicitly, in another order
+   from {"frr-test-ordered:c":{"plain":["a"]}}
+   to   {"frr-test-ordered:c":{"plain":["a"],"defaulted":["second","first"]}}
+   destroy /frr-test-ordered:c/defaulted[.='first'] (implicit default)
+   destroy /frr-test-ordered:c/defaulted[.='second'] (implicit default)
+   create /frr-test-ordered:c/defaulted[.='second']
+   create /frr-test-ordered:c/defaulted[.='first']
+   daemon has {"frr-test-ordered:c":{"plain":["a"],"defaulted":["second","first"]}}
+end.
