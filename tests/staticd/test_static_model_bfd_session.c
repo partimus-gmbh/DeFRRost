@@ -6,10 +6,10 @@
  * static_model_check() takes or refuses.
  *
  * A pair is made of:
- * - the VRF of its next hops: both routes in one l3vpn; the second in
- *   another l3vpn of another VRF; the second in another l3vpn, leaking
- *   into the first one's VRF; both in one l3vpn, the second leaking into
- *   another VRF;
+ * - the Linux VRF of its next hops: both routes in one vrf; the second
+ *   in another vrf of another Linux VRF; the second in another vrf,
+ *   leaking into the first one's Linux VRF; both in one vrf, the second
+ *   leaking into another Linux VRF;
  * - the gateway: IPv4, IPv6 global or IPv6 link-local, the same address on
  *   both or two addresses;
  * - the interface: none on both (gateway), none and one, one and none,
@@ -55,6 +55,7 @@
 #include "lib_vty.h"
 #include "northbound.h"
 #include "printfrr.h"
+#include "vrf.h"
 #include "vty.h"
 #include "yang.h"
 
@@ -62,13 +63,7 @@
 
 static struct event_loop *master;
 
-/* the modules beside frr-static, without rules of their own */
-static const struct frr_yang_module_info frr_services_plain = {
-	.name = "frr-services",
-	.ignore_cfg_cbs = true,
-	.nodes = { { .xpath = NULL } },
-};
-
+/* the modules beside frr-static and the root list, without rules of their own */
 static const struct frr_yang_module_info frr_routing_plain = {
 	.name = "frr-routing",
 	.ignore_cfg_cbs = true,
@@ -82,7 +77,7 @@ static const struct frr_yang_module_info frr_staticd_plain = {
 };
 
 static const struct frr_yang_module_info *const modules[] = {
-	&frr_services_plain,
+	&frr_vrf_cli_info,
 	&frr_routing_plain,
 	&frr_staticd_plain,
 	&frr_static_cli_info,
@@ -119,12 +114,12 @@ static const char *const prefixes[FAM_COUNT][2] = {
 static const char *const profiles[2] = { "P", "Q" };
 
 /* where the two routes are */
-enum place { SAME_L3VPN, OTHER_VRF, LEAK_IN, LEAK_OUT, PLACE_COUNT };
+enum place { SAME_VRF, OTHER_VRF, LEAK_IN, LEAK_OUT, PLACE_COUNT };
 static const char *const place_name[] = {
-	"one l3vpn",
-	"two l3vpns of two VRFs",
-	"two l3vpns, the second leaking into the first one's VRF",
-	"one l3vpn, the second leaking into another VRF",
+	"one vrf",
+	"two vrfs of two Linux VRFs",
+	"two vrfs, the second leaking into the first one's Linux VRF",
+	"one vrf, the second leaking into another Linux VRF",
 };
 
 /* a value of a pair: none on both, none and one, one and none, the same, two */
@@ -163,7 +158,7 @@ static size_t gateway_json(char *buf, size_t len, enum family f, const struct si
 		n += snprintfrr(bfd + n, sizeof(bfd) - n, "%s\"source-address\": \"%s\"",
 				n ? ", " : "", sources[f][s->src]);
 	if (leak)
-		snprintfrr(extra, sizeof(extra), ", \"l3vpn\": \"%s\"", leak);
+		snprintfrr(extra, sizeof(extra), ", \"vrf\": \"%s\"", leak);
 	if (s->ifc < 0)
 		return snprintfrr(buf, len, "\"gateway\": [{\"address\": \"%s\"%s, \"bfd\": {%s}}]",
 				  gateways[f][s->addr], extra, bfd);
@@ -172,14 +167,14 @@ static size_t gateway_json(char *buf, size_t len, enum family f, const struct si
 			  gateways[f][s->addr], s->ifc, extra, bfd);
 }
 
-/* the parts of the trees: the profiles P and Q, the head of the l3vpns default and T1 */
+/* the parts of the trees: the profiles P and Q, the head of the vrfs default and T1 */
 static const char PROFILES[] =
 	"\"frr-bfd:bfd\": {\"profile\": [{\"name\": \"P\"}, {\"name\": \"Q\"}]}";
 static const char DFLT_HEAD[] =
 	"{\"name\": \"default\", \"frr-static:static-routes\": {\"route\": [";
 static const char T1_HEAD[] =
-	"{\"name\": \"T1\", \"vrf\": \"t1\", \"frr-static:static-routes\": {\"route\": [";
-static const char T1_PLAIN[] = "{\"name\": \"T1\", \"vrf\": \"t1\"}";
+	"{\"name\": \"T1\", \"linux-vrf\": \"t1\", \"frr-static:static-routes\": {\"route\": [";
+static const char T1_PLAIN[] = "{\"name\": \"T1\", \"linux-vrf\": \"t1\"}";
 
 /* The tree of the pair a, b at the place where: two routes, the profiles P and Q. */
 static void pair_tree(char *buf, size_t len, enum family f, enum place where, const struct side *a,
@@ -194,14 +189,12 @@ static void pair_tree(char *buf, size_t len, enum family f, enum place where, co
 					 : NULL);
 	snprintfrr(ra, sizeof(ra), "{\"prefix\": \"%s\", %s}", prefixes[f][0], ga);
 	snprintfrr(rb, sizeof(rb), "{\"prefix\": \"%s\", %s}", prefixes[f][1], gb);
-	if (where == SAME_L3VPN || where == LEAK_OUT)
-		snprintfrr(buf, len,
-			   "{%s, \"frr-services:services\": {\"l3vpn\": [%s%s, %s]}}, %s]}}",
-			   PROFILES, DFLT_HEAD, ra, rb, T1_PLAIN);
+	if (where == SAME_VRF || where == LEAK_OUT)
+		snprintfrr(buf, len, "{%s, \"frr-vrf:vrf\": [%s%s, %s]}}, %s]}", PROFILES,
+			   DFLT_HEAD, ra, rb, T1_PLAIN);
 	else
-		snprintfrr(buf, len,
-			   "{%s, \"frr-services:services\": {\"l3vpn\": [%s%s]}}, %s%s]}}]}}",
-			   PROFILES, DFLT_HEAD, ra, T1_HEAD, rb);
+		snprintfrr(buf, len, "{%s, \"frr-vrf:vrf\": [%s%s]}}, %s%s]}}]}", PROFILES,
+			   DFLT_HEAD, ra, T1_HEAD, rb);
 }
 
 /*
@@ -357,14 +350,13 @@ static void pair_cases(enum family f, enum place where)
 /* the routes of a large tree */
 enum large { OWN_GATEWAYS, ONE_GATEWAY, ONE_GATEWAY_INTERFACES };
 
-/* A tree of n routes of the default l3vpn, monitored with profile P, as large says. */
+/* A tree of n routes of the default vrf, monitored with profile P, as large says. */
 static char *large_tree(enum large large, int n)
 {
 	size_t len = 256 + (size_t)n * 200, at = 0;
 	char *json = XMALLOC(MTYPE_TMP, len);
 
-	at += snprintfrr(json + at, len - at, "{%s, \"frr-services:services\": {\"l3vpn\": [%s",
-			 PROFILES, DFLT_HEAD);
+	at += snprintfrr(json + at, len - at, "{%s, \"frr-vrf:vrf\": [%s", PROFILES, DFLT_HEAD);
 	for (int i = 0; i < n; i++) {
 		const char *sep = i ? ", " : "";
 		int hi = i / 256, lo = i % 256;
@@ -382,7 +374,7 @@ static char *large_tree(enum large large, int n)
 					 "%s{\"prefix\": \"100.%d.%d.0/24\", \"gateway-on-interface\": [{\"address\": \"192.0.2.1\", \"interface\": \"eth%d\", \"bfd\": {\"profile\": \"P\"}}]}",
 					 sep, hi, lo, i);
 	}
-	snprintfrr(json + at, len - at, "]}}]}}");
+	snprintfrr(json + at, len - at, "]}}]}");
 	return json;
 }
 

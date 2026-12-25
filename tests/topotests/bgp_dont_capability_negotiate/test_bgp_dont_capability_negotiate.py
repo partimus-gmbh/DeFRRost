@@ -25,7 +25,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 
 def setup_module(mod):
@@ -108,7 +111,7 @@ def test_bgp_check_fqdn():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']/capability",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']/capability",
     )
     r1.vtysh_cmd(
         """
@@ -132,23 +135,21 @@ def test_bgp_check_fqdn():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.1.1",
-                                    "capability": {"negotiation": False},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.1.1",
+                                "capability": {"negotiation": False},
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
     r2.vtysh_cmd(
@@ -173,7 +174,7 @@ def test_bgp_check_fqdn():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/capability",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/capability",
     )
     r2.vtysh_cmd(
         """
@@ -197,23 +198,21 @@ def test_bgp_check_fqdn():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.1.1",
-                                    "capability": {"hostname": False},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.1.1",
+                                "capability": {"hostname": False},
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
     r2.vtysh_cmd(

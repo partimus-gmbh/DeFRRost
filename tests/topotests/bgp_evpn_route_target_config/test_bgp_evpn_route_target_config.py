@@ -38,7 +38,7 @@ rely on the local-admin-only (wildcard) matching of the auto route
 targets.
 
 r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
-frr.conf, L2VNI 201 is the bridge domain bd201 of l3vpn default. Every
+frr.conf, L2VNI 201 is the pure layer 2 bridge domain bd201. Every
 route target change of a test is a commit of the route-target container of
 the instance (lib/evpn_route_targets.py), commented with the classic
 commands it stands for, and what bgpd runs with is its state as the text
@@ -66,7 +66,7 @@ from lib.common_config import (
 from lib.evpn_route_targets import SERVICES, RouteTargets
 from lib.frr_conf_yang import yang_section
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import VRF, config_loads_ok, edit_ok
 from lib.topolog import logger
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
@@ -979,7 +979,7 @@ def test_l3vni_removal_cleans_vrf_import_rt():
     # model the L3VNI is the tenant's domain entry: the IP-VRF goes with
     # it, its prefix routes and route targets included, which need the
     # L3VNI.
-    edit_ok(r2, "remove", SERVICES + "/l3vpn[name='vrf-101']/domain[name='dc']")
+    edit_ok(r2, "remove", VRF + "[name='vrf-101']/frr-services:l3vpn/domain[name='dc']")
 
     # Neither the wildcard nor the fully-qualified form of the auto
     # import RT may linger in the VRF import RT table.
@@ -997,16 +997,14 @@ def test_l3vni_removal_cleans_vrf_import_rt():
 
     # classic: vni 101; the domain entry back as frr.conf has it, with the
     # route targets the tests have set now
-    l3vpn = [
+    entry = [
         entry
-        for entry in yang_section(os.path.join(CWD, "r2/frr.conf"))[
-            "frr-services:services"
-        ]["l3vpn"]
+        for entry in yang_section(os.path.join(CWD, "r2/frr.conf"))["frr-vrf:vrf"]
         if entry["name"] == "vrf-101"
     ][0]
-    evpn = l3vpn["domain"][0]["evpn"]
+    evpn = entry["frr-services:l3vpn"]["domain"][0]["evpn"]
     evpn.update(rts("r2", "l3").evpn_data())
-    edit_ok(r2, "merge", SERVICES, rts("r2", "l3").data(evpn))
+    edit_ok(r2, "merge", rts("r2", "l3").top(), rts("r2", "l3").data(evpn))
 
     expected = {"*:101": {"rt": "*:101"}}
     test_func = partial(

@@ -117,12 +117,12 @@ static void refused(const char *name, const char *json, const char *want)
 	check(name, ok);
 }
 
-/* The rules refuse the tree of json, which holds l3vpn default's BGP, with want after l3vpn default's name. */
+/* The rules refuse the tree of json, which holds vrf default's BGP, with want after vrf default's name. */
 static void refused_default(const char *name, const char *json, const char *want)
 {
 	char text[1024];
 
-	snprintfrr(text, sizeof(text), "l3vpn default: %s", want);
+	snprintfrr(text, sizeof(text), "vrf default: %s", want);
 	refused(name, json, text);
 }
 
@@ -140,19 +140,19 @@ static void not_built(const char *name, const char *json, const char *leaf)
 
 /* The frr-bfd profile the BFD leaves of the trees name. */
 #define BFD_PROFILE "\"frr-bfd:bfd\":{\"profile\":[{\"name\":\"fast\"}]},"
-/* The BGP of l3vpn default with its AS and body. */
+/* The BGP of vrf default with its AS and body. */
 #define BGP(body)                                                                                 \
-	"{" BFD_PROFILE "\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\","            \
-	"\"frr-bgp:bgp\":{\"autonomous-system\":65001," body "}}]}}"
+	"{" BFD_PROFILE "\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\","             \
+	"\"frr-bgp:bgp\":{\"autonomous-system\":65001," body "}}]}"
 /* /frr-bgp:bgp with body: the views and all-instances. */
 #define TOP(body) "{\"frr-bgp:bgp\":{" body "}}"
 /* BGP(base) beside TOP(top). */
 #define BASE_TOP(base, top)                                                                       \
-	"{\"frr-bgp:bgp\":{" top "},\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\"," \
-	"\"frr-bgp:bgp\":{\"autonomous-system\":65001," base "}}]}}"
-/* The node of l3vpn default's BGP, as data and as schema path. */
-#define BASE	    "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
-#define BASE_SCHEMA "/frr-services:services/l3vpn/frr-bgp:bgp"
+	"{\"frr-bgp:bgp\":{" top "},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\","  \
+	"\"frr-bgp:bgp\":{\"autonomous-system\":65001," base "}}]}"
+/* The node of vrf default's BGP, as data and as schema path. */
+#define BASE	    "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
+#define BASE_SCHEMA "/frr-vrf:vrf/frr-bgp:bgp"
 
 /*
  * The resolver.
@@ -430,7 +430,7 @@ static void walk_cases(void)
 		 BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"," BASIC_LEAVES "}],"
 		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"," BASIC_LEAVES
 		     "}]"));
-	accepted("walk: an empty group of l3vpn default", BGP("\"group\":[{\"name\":\"G\"}]"));
+	accepted("walk: an empty group of vrf default", BGP("\"group\":[{\"name\":\"G\"}]"));
 	/* outbound-route-filter is not built */
 	not_built("walk: a neighbor leaf that is not built",
 		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"ipv6-unicast\":"
@@ -483,8 +483,8 @@ static void walk_cases(void)
 		     "\"group\":[{\"name\":\"G\"}]}]"));
 	/* the neighbors of a tenant are built (tenant_cases()) */
 	accepted("walk: a neighbor of the BGP of a tenant",
-		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
-		 "\"autonomous-system\":65010,\"neighbor\":[" NEIGHBOR_REMOTE "}]}}]}}");
+		 "{\"frr-vrf:vrf\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
+		 "\"autonomous-system\":65010,\"neighbor\":[" NEIGHBOR_REMOTE "}]}}]}");
 
 	refused_default("walk: remote-as from neither the neighbor nor its group",
 			BGP("\"group\":[{\"name\":\"G\"}],"
@@ -770,7 +770,7 @@ static void session_walk_cases(void)
 
 #define INTERFACE_VIEW                                                                            \
 	"a view has no interface neighbors: it shares the interfaces of the default VRF with "    \
-	"l3vpn default, use a neighbor by its address"
+	"vrf default, use a neighbor by its address"
 
 #define INTERFACE_SAME_NAME                                                                       \
 	"a group has the same name: bgpd finds a neighbor on an interface and a group "           \
@@ -886,10 +886,10 @@ static void interface_walk_cases(void)
 		"view v1: /frr-bgp:bgp/view[name='v1']/interface-neighbor[interface='eth0']: " INTERFACE_VIEW);
 	/* the interface neighbors of a tenant are built */
 	accepted("interface walk: an interface neighbor of the BGP of a tenant",
-		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
+		 "{\"frr-vrf:vrf\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
 		 "\"autonomous-system\":65010,"
 		 "\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
-			 ",\"remote-as\":\"external\"") "]}}]}}");
+			 ",\"remote-as\":\"external\"") "]}}]}");
 	/* a capability leaf */
 	refused_default(
 		"interface walk: extended-next-hop false of an interface neighbor",
@@ -1155,11 +1155,11 @@ static const char *companion_of(const char *entry, const char *path, char *xpath
 
 /*
  * A tree with entry (a neighbor, interface neighbor or the group G,
- * with its own remote-as, of l3vpn default, a view or a tenant)
+ * with its own remote-as, of vrf default, a view or a tenant)
  * and the leaf of path below it, with implicit defaults. With beside, the
  * sibling a rule needs beside the leaf is written too (companion_of()).
  * The values the leaf may take are tried in turn from *next on, *next is
- * then the one after the value of the tree. l3vpn default has AS 65001,
+ * then the one after the value of the tree. vrf default has AS 65001,
  * a view 65010. NULL where no value from *next on is one the leaf takes.
  */
 static struct lyd_node *tree_with(const char *entry, const struct lysc_node *leaf,
@@ -1184,6 +1184,9 @@ static struct lyd_node *tree_with(const char *entry, const struct lysc_node *lea
 		tree = NULL;
 		/* an empty tree: its defaults come once the leaf is in */
 		lyd_new_path(NULL, ly_native_ctx, as, "65001", 0, &tree); /* dflt-ok */
+		/* vrf default runs every family: the type that allows them all */
+		lyd_new_path(tree, ly_native_ctx, /* dflt-ok */
+			     "/frr-vrf:vrf[name='default']/type", "shared", 0, NULL);
 		end = view ? strchr(view, ']') : NULL;
 		if (end) {
 			snprintfrr(own, sizeof(own), "%.*s/autonomous-system",
@@ -1236,7 +1239,7 @@ static int rules_on_tree(struct lyd_node *tree, char *errmsg, size_t size)
 }
 
 /*
- * Whether path, below entry (of l3vpn default, of a view or of the BGP of
+ * Whether path, below entry (of vrf default, of a view or of the BGP of
  * a tenant), is outside the families or in one the instance has: the
  * family table's answer (bgp_model_fam_of_kind()), which knows the
  * families of the neighbors alone as well.
@@ -1249,7 +1252,7 @@ static bool family_of_kind(const char *path, const char *entry)
 
 	if (strstr(entry, "/view["))
 		kind = BGP_MODEL_AF_IN_VIEW;
-	else if (strstr(entry, "/l3vpn[name='default']/"))
+	else if (strstr(entry, "/frr-vrf:vrf[name='default']/"))
 		kind = BGP_MODEL_AF_IN_BASE;
 
 	if (strncmp(path, prefix, strlen(prefix)))
@@ -1265,7 +1268,7 @@ static bool family_of_kind(const char *path, const char *entry)
 /*
  * Whether errmsg is the refusal of the leaf of path below entry by a rule
  * of the kind of entry that names the path, whatever its value: an
- * interface neighbor has its session on its interface, and only l3vpn
+ * interface neighbor has its session on its interface, and only vrf entry
  * default exchanges the EVPN routes of a service domain.
  */
 static bool refused_by_its_rule(const char *entry, const char *path, const char *errmsg)
@@ -1288,7 +1291,7 @@ static bool refused_by_its_rule(const char *entry, const char *path, const char 
 			snprintfrr(want, sizeof(want), ": " INTERFACE_PREFIX "%s", of_interface[i]);
 			return frrstr_endswith(errmsg, want);
 		}
-	if (strcmp(path, "domain") || strstr(entry, "/l3vpn[name='default']/"))
+	if (strcmp(path, "domain") || strstr(entry, "/frr-vrf:vrf[name='default']/"))
 		return false;
 	/*
 	 * By the xpath of the leaf-list entry, which starts the text or
@@ -1303,7 +1306,7 @@ static bool refused_by_its_rule(const char *entry, const char *path, const char 
 }
 
 /*
- * Every leaf below list (neighbor or group of l3vpn default, a view or
+ * Every leaf below list (neighbor or group of vrf default, a view or
  * a tenant): a tree that writes it alone is refused as not built where the
  * table lacks it, by its path. A leaf in a family the instance has not (a
  * view's, a tenant's) is refused as not of the family. A leaf the table has
@@ -1617,11 +1620,11 @@ static void capability_walk_cases(void)
 		 BGP("\"confederation\":{\"member-as\":[65010]},"
 		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
 		     "\"local-as\":{\"as-number\":65100}}]"));
-	refused("capability walk: a role on internal in l3vpn default without AS, refused for the AS",
-		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"
+	refused("capability walk: a role on internal in vrf default without AS, refused for the AS",
+		"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
 		"\"neighbor\":[{\"address\":\"192.0.2.2\","
-		"\"remote-as\":\"internal\",\"local-role\":\"peer\"}]}}]}}",
-		"l3vpn default: " BGP_MODEL_DEFAULT_NO_AS);
+		"\"remote-as\":\"internal\",\"local-role\":\"peer\"}]}}]}",
+		"vrf default: " BGP_MODEL_DEFAULT_NO_AS);
 }
 
 /* The transport leaves that an interface neighbor takes. */
@@ -1717,7 +1720,7 @@ static void interface_merged_walk_cases(void)
 /*
  * The neighbors of a view: built leaf by leaf, resolved inside the view
  * (its groups, its neighbor-defaults), and the rule of the addresses
- * of the default VRF across l3vpn default and the views.
+ * of the default VRF across vrf default and the views.
  */
 static void view_cases(void)
 {
@@ -1730,11 +1733,11 @@ static void view_cases(void)
 			  "\"neighbor\":[" NEIGHBOR_REMOTE
 			  ",\"address-family\":{\"ipv4-unicast\":{\"outbound-route-filter\":\"receive\"}}}]")),
 		  "view v1: /frr-bgp:bgp/view[name='v1']/neighbor[address='192.0.2.2']/address-family/ipv4-unicast/outbound-route-filter");
-	refused("view: a member resolves the group of its view, not l3vpn default's",
+	refused("view: a member resolves the group of its view, not vrf default's",
 		BASE_TOP("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"}]",
 			 VIEW1("\"group\":[{\"name\":\"G\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]")),
 		"view v1: neighbor 192.0.2.2: " REMOTE_AS_G);
-	accepted("view: l3vpn default's group of the name without remote-as does not count",
+	accepted("view: vrf default's group of the name without remote-as does not count",
 		 BASE_TOP("\"group\":[{\"name\":\"G\"}]",
 			  VIEW1("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]")));
 	/*
@@ -1747,10 +1750,10 @@ static void view_cases(void)
 			 VIEW1("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
 			       "\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}]")),
 		"view v1: /frr-bgp:bgp/view[name='v1']/neighbor[address='192.0.2.2']/address-family/ipv4-labeled-unicast/admin-state: " BGP_MODEL_NOT_OF_FAMILY);
-	refused("view: one address in l3vpn default and a view",
+	refused("view: one address in vrf default and a view",
 		BASE_TOP("\"neighbor\":[" NEIGHBOR_REMOTE "}]",
 			 VIEW1("\"neighbor\":[" NEIGHBOR_REMOTE "}]")),
-		SHARED("192.0.2.2", "l3vpn default", "view v1"));
+		SHARED("192.0.2.2", "vrf default", "view v1"));
 	refused("view: one address in two views",
 		TOP(VIEWS("\"neighbor\":[{\"address\":\"192.0.2.3\",\"remote-as\":65003}]",
 			  "\"neighbor\":[{\"address\":\"192.0.2.3\",\"remote-as\":65003}]")),
@@ -1758,8 +1761,8 @@ static void view_cases(void)
 	refused("view: one IPv6 address spelled two ways",
 		BASE_TOP("\"neighbor\":[{\"address\":\"2001:db8::2\",\"remote-as\":65002}]",
 			 VIEW1("\"neighbor\":[{\"address\":\"2001:db8:0:0::2\",\"remote-as\":65002}]")),
-		SHARED("2001:db8::2", "l3vpn default", "view v1"));
-	accepted("view: other addresses in l3vpn default and two views",
+		SHARED("2001:db8::2", "vrf default", "view v1"));
+	accepted("view: other addresses in vrf default and two views",
 		 BASE_TOP("\"neighbor\":[" NEIGHBOR_REMOTE "}]",
 			  VIEWS("\"neighbor\":[{\"address\":\"192.0.2.3\",\"remote-as\":65003}]",
 				"\"neighbor\":[{\"address\":\"192.0.2.4\",\"remote-as\":65004}]")));
@@ -2011,10 +2014,10 @@ static void family_walk_cases(void)
 					    "this one is internal"));
 	accepted("family walk: as-override false of an internal neighbor",
 		 FAMILY_MEMBER("\"internal\"", "", "\"ipv4-unicast\":{\"as-override\":false}"));
-	refused("family walk: route-reflector-client of an external neighbor in l3vpn default without AS, refused for the AS",
-		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"
-		"\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"address-family\":{\"ipv4-unicast\":{\"route-reflector-client\":true}}}]}}]}}",
-		"l3vpn default: " BGP_MODEL_DEFAULT_NO_AS);
+	refused("family walk: route-reflector-client of an external neighbor in vrf default without AS, refused for the AS",
+		"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
+		"\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"address-family\":{\"ipv4-unicast\":{\"route-reflector-client\":true}}}]}}]}",
+		"vrf default: " BGP_MODEL_DEFAULT_NO_AS);
 	refused_default("family walk: next-hop unchanged of the member beside the group's force",
 			FAMILY_MEMBER("65002",
 				      "\"l2vpn-evpn\":{\"next-hop-self\":{\"force\":true}}",
@@ -2157,7 +2160,7 @@ static void families_cases(void)
 /*
  * The settings in a family of a neighbor of a view: built in the six
  * families a view's neighbor has, resolved inside the view, the rules as
- * for l3vpn default under the view's AS.
+ * for vrf default under the view's AS.
  */
 static void family_view_cases(void)
 {
@@ -2182,7 +2185,7 @@ static void family_view_cases(void)
 #define LABELED_VIEW "view v1: /frr-bgp:bgp/view[name='v1']/"
 
 /*
- * Labeled unicast is a family of l3vpn default alone: what a neighbor,
+ * Labeled unicast is a family of vrf default alone: what a neighbor,
  * group or the neighbor-defaults of a view or a tenant sets in it is
  * refused as not of the family, before every other refusal of the instance;
  * its implicit default is no setting, the other families stay.
@@ -2206,30 +2209,30 @@ static void labeled_unicast_cases(void)
 		 TOP(VIEW1("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
 			   "\"ipv4-multicast\":{\"admin-state\":\"enable\"}}}]")));
 	refused("labeled unicast: a neighbor of a tenant in labeled unicast",
-		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
+		"{\"frr-vrf:vrf\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
 		"\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
-		"\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}]}}]}}",
-		"/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/neighbor[address='192.0.2.2']/address-family/ipv4-labeled-unicast/admin-state: " BGP_MODEL_NOT_OF_FAMILY);
-	accepted("labeled unicast: a neighbor of l3vpn default in labeled unicast",
+		"\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}]}}]}",
+		"/frr-vrf:vrf[name='t1']/frr-bgp:bgp/neighbor[address='192.0.2.2']/address-family/ipv4-labeled-unicast/admin-state: " BGP_MODEL_NOT_OF_FAMILY);
+	accepted("labeled unicast: a neighbor of vrf default in labeled unicast",
 		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
 		     "\"ipv4-unicast\":{\"admin-state\":\"disable\"},\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}]"));
 }
 
-/* An l3vpn entry name with body as its BGP. */
+/* A vrf entry name with body as its BGP. */
 #define TENANT_L3VPN(name, body) "{\"name\":\"" name "\",\"frr-bgp:bgp\":{" body "}}"
-/* l3vpn default (AS 65001) with base, and the l3vpn entries l3vpns. */
-#define TENANT_TREE(base, l3vpns)                                                                 \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
-	"\"autonomous-system\":65001" base "}}," l3vpns "]}}"
-#define TENANT_PREFIX "l3vpn t1: neighbor 192.0.2.2: "
-#define TENANT_PATH   "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/"
+/* vrf default (AS 65001) with base, and the vrf entries vrfs. */
+#define TENANT_TREE(base, vrfs)                                                                   \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"           \
+	"\"autonomous-system\":65001" base "}}," vrfs "]}"
+#define TENANT_PREFIX "vrf t1: neighbor 192.0.2.2: "
+#define TENANT_PATH   "/frr-vrf:vrf[name='t1']/frr-bgp:bgp/"
 #define TENANT_SHARED(name, first, second)                                                        \
 	"interface-neighbor " name " is in " first " and in " second                              \
 	": " BGP_MODEL_SHARED_INTERFACE
 #define TENANT_IFACE(name) "{\"interface\":\"" name "\",\"remote-as\":\"external\"}"
 
 /*
- * The families of l3vpn default only in the neighbor-defaults of a
+ * The families of vrf default only in the neighbor-defaults of a
  * tenant: the admin-state of each is refused as not of the family. The
  * families are this test's own list, not the family table it checks.
  * Labeled unicast has its case in tenant_cases(), the schema's must
@@ -2259,15 +2262,15 @@ static void tenant_defaults_cases(void)
 			ok = false;
 		}
 	}
-	check("tenant: every family of l3vpn default only in a tenant's neighbor-defaults is not of the family",
+	check("tenant: every family of vrf default only in a tenant's neighbor-defaults is not of the family",
 	      ok);
 }
 
 /*
  * The neighbors of the BGP of a tenant: built leaf by leaf and resolved
  * inside the tenant, the rules that ask the session type with the AS the
- * tenant runs with (its own, else l3vpn default's), labeled unicast not of the family, one
- * address in l3vpn default and a tenant (each VRF has its own), and
+ * tenant runs with (its own, else vrf default's), labeled unicast not of the family, one
+ * address in vrf default and a tenant (each VRF has its own), and
  * one interface the interface neighbor of one instance at most.
  */
 static void tenant_cases(void)
@@ -2276,27 +2279,27 @@ static void tenant_cases(void)
 		 TENANT_TREE("",
 			     TENANT_L3VPN("t1",
 					  "\"group\":[{\"name\":\"G\",\"remote-as\":\"external\",\"admin-state\":\"disable\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\",\"admin-state\":\"enable\",\"transport\":{\"passive-mode\":true}}]")));
-	refused("tenant: a member resolves the group of its tenant, not l3vpn default's",
+	refused("tenant: a member resolves the group of its tenant, not vrf default's",
 		TENANT_TREE(",\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"}]",
 			    TENANT_L3VPN("t1",
 					 "\"group\":[{\"name\":\"G\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]")),
 		TENANT_PREFIX REMOTE_AS_G);
-	refused("tenant: local-as of a tenant's neighbor is l3vpn default's AS the tenant runs with",
+	refused("tenant: local-as of a tenant's neighbor is vrf default's AS the tenant runs with",
 		TENANT_TREE("", TENANT_L3VPN("t1", "\"neighbor\":[" NEIGHBOR_REMOTE
 						   ",\"local-as\":{\"as-number\":65001}}]")),
 		TENANT_PREFIX "local-as/as-number 65001 is the instance's autonomous-system");
-	accepted("tenant: local-as of a tenant's neighbor is l3vpn default's AS, the tenant has its own",
+	accepted("tenant: local-as of a tenant's neighbor is vrf default's AS, the tenant has its own",
 		 TENANT_TREE("",
 			     TENANT_L3VPN("t1",
 					  "\"autonomous-system\":65010,\"neighbor\":[" NEIGHBOR_REMOTE
 					  ",\"local-as\":{\"as-number\":65001}}]")));
-	refused("tenant: route-reflector-client of an external neighbor of a tenant on l3vpn default's AS",
+	refused("tenant: route-reflector-client of an external neighbor of a tenant on vrf default's AS",
 		TENANT_TREE("",
 			    TENANT_L3VPN("t1",
 					 "\"neighbor\":[" NEIGHBOR_REMOTE
 					 ",\"address-family\":{\"ipv4-unicast\":{\"route-reflector-client\":true}}}]")),
-		"l3vpn t1: " FAMILY_NOT_INTERNAL("ipv4-unicast", "this one is external"));
-	accepted("tenant: route-reflector-client of a neighbor of l3vpn default's AS in a tenant",
+		"vrf t1: " FAMILY_NOT_INTERNAL("ipv4-unicast", "this one is external"));
+	accepted("tenant: route-reflector-client of a neighbor of vrf default's AS in a tenant",
 		 TENANT_TREE("",
 			     TENANT_L3VPN("t1",
 					  "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":{\"ipv4-unicast\":{\"route-reflector-client\":true}}}]")));
@@ -2318,13 +2321,13 @@ static void tenant_cases(void)
 					 "\"neighbor-defaults\":{\"address-family\":{\"ipv6-labeled-unicast\":{\"admin-state\":\"enable\"}}}")),
 		TENANT_PATH
 		"neighbor-defaults/address-family/ipv6-labeled-unicast/admin-state: " BGP_MODEL_NOT_OF_FAMILY);
-	accepted("tenant: one address in l3vpn default and a tenant",
+	accepted("tenant: one address in vrf default and a tenant",
 		 TENANT_TREE(",\"neighbor\":[" NEIGHBOR_REMOTE "}]",
 			     TENANT_L3VPN("t1", "\"neighbor\":[" NEIGHBOR_REMOTE "}]")));
-	refused("tenant: one interface in l3vpn default and a tenant",
+	refused("tenant: one interface in vrf default and a tenant",
 		TENANT_TREE(",\"interface-neighbor\":[" TENANT_IFACE("eth0") "]",
 			    TENANT_L3VPN("t1", "\"interface-neighbor\":[" TENANT_IFACE("eth0") "]")),
-		TENANT_SHARED("eth0", "l3vpn default", "l3vpn t1"));
+		TENANT_SHARED("eth0", "vrf default", "vrf t1"));
 	refused("tenant: one interface in two tenants",
 		TENANT_TREE("",
 			    TENANT_L3VPN("t1",
@@ -2332,8 +2335,8 @@ static void tenant_cases(void)
 						 "eth1") "]") "," TENANT_L3VPN("t2",
 									       "\"interface-neighbor\":[" TENANT_IFACE(
 										       "eth1") "]")),
-		TENANT_SHARED("eth1", "l3vpn t1", "l3vpn t2"));
-	accepted("tenant: other interfaces in l3vpn default and two tenants",
+		TENANT_SHARED("eth1", "vrf t1", "vrf t2"));
+	accepted("tenant: other interfaces in vrf default and two tenants",
 		 TENANT_TREE(",\"interface-neighbor\":[" TENANT_IFACE("eth0") "]",
 			     TENANT_L3VPN("t1",
 					  "\"interface-neighbor\":[" TENANT_IFACE(
@@ -2344,17 +2347,18 @@ static void tenant_cases(void)
 
 /*
  * The service domain of a session: a session leaf a member inherits from
- * its group, at most one, and only in l3vpn default.
+ * its group, at most one, and only in vrf default.
  */
 
-#define DOMAIN_DC "{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}"
-/* frr-services with the domain dc and the l3vpn entries l3vpns. */
-#define DOMAIN_SVC(l3vpns)                                                                        \
-	"\"frr-services:services\":{\"domain\":[" DOMAIN_DC "],\"l3vpn\":[" l3vpns "]}"
-/* The entry of l3vpn default (AS 65001) with body. */
-#define DOMAIN_DEFAULT(body)                                                                      \
-	"{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001" body "}}"
-/* l3vpn default with body and the domain dc. */
+#define DOMAIN_DC "{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}"
+/* frr-services with the domain dc and the vrf entries vrfs. */
+#define DOMAIN_SVC(vrfs)                                                                          \
+	"\"frr-services:services\":{\"domain\":[" DOMAIN_DC "]},\"frr-vrf:vrf\":[" vrfs "]"
+/* The entry of vrf default (AS 65001), the domain's underlay, with body. */
+#define DOMAIN_DEFAULT(body)                                                                            \
+	"{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001" body \
+	"}}"
+/* vrf default with body and the domain dc. */
 #define DOMAIN_TREE(body) "{" DOMAIN_SVC(DOMAIN_DEFAULT(body)) "}"
 /* The same with the view v1, whose body is view. */
 #define DOMAIN_VIEW_TREE(view)                                                                    \
@@ -2366,7 +2370,7 @@ static void tenant_cases(void)
 #define DOMAIN_MEMBER "{\"address\":\"192.0.2.2\",\"group\":\"G\"}"
 #define DOMAIN_OWN    NEIGHBOR_REMOTE ",\"domain\":[\"dc\"]}"
 
-/* The rules refuse the tree of json for the domain of an instance other than l3vpn default. */
+/* The rules refuse the tree of json for the domain of an instance other than vrf default. */
 static void domain_refused(const char *name, const char *json, const char *path)
 {
 	char errmsg[1024];
@@ -2403,11 +2407,11 @@ static void domain_cases(void)
 	const struct lyd_node *from;
 	char items[64];
 
-	accepted("domain: a neighbor's own in l3vpn default",
+	accepted("domain: a neighbor's own in vrf default",
 		 DOMAIN_TREE(",\"neighbor\":[" DOMAIN_OWN "]"));
-	accepted("domain: a group's and its member's in l3vpn default",
+	accepted("domain: a group's and its member's in vrf default",
 		 DOMAIN_TREE("," DOMAIN_GROUP ",\"neighbor\":[" DOMAIN_MEMBER "]"));
-	accepted("domain: an interface neighbor's own in l3vpn default",
+	accepted("domain: an interface neighbor's own in vrf default",
 		 DOMAIN_TREE(",\"interface-neighbor\":[{\"interface\":\"eth0\","
 			     "\"remote-as\":\"external\",\"domain\":[\"dc\"]}]"));
 
@@ -2430,9 +2434,9 @@ static void domain_cases(void)
 
 	schema_refused("domain: a second entry",
 		       "{\"frr-services:services\":{\"domain\":[" DOMAIN_DC ","
-		       "{\"name\":\"dc2\",\"transport\":{\"vxlan\":{}}}],"
-		       "\"l3vpn\":[" DOMAIN_DEFAULT(",\"neighbor\":[" NEIGHBOR_REMOTE
-						    ",\"domain\":[\"dc\",\"dc2\"]}]") "]}}",
+		       "{\"name\":\"dc2\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}]},"
+		       "\"frr-vrf:vrf\":[" DOMAIN_DEFAULT(",\"neighbor\":[" NEIGHBOR_REMOTE
+							  ",\"domain\":[\"dc\",\"dc2\"]}]") "]}",
 		       "Too many \"domain\" instances");
 
 	domain_refused("domain: a neighbor of a view",
@@ -2472,7 +2476,7 @@ static void domain_cases(void)
 #define FAMILY_SESSION_SELECTED "\"send\":\"best-selected\",\"best-selected-count\":2"
 #define FAMILY_SESSION_LEAVES(send)                                                               \
 	"{\"keep-pre-policy-routes\":true," FAMILY_SESSION_PMAX "," FAMILY_SESSION_ADDPATH(send)
-/* every leaf of the session side in every family of l3vpn default that has it */
+/* every leaf of the session side in every family of vrf default that has it */
 #define FAMILY_SESSION_FAMILIES(send)                                                                                                                                                                                         \
 	"\"address-family\":{"                                                                                                                                                                                                \
 	"\"ipv4-unicast\":" FAMILY_SESSION_LEAVES(                                                                                                                                                                            \
@@ -2667,6 +2671,45 @@ static void family_session_walk_cases(void)
 				       "\"ipv4-unicast\":{\"prefix-limit\":{\"maximum\":20}}"));
 }
 
+/* vrf default of the given type, with its AS and body */
+#define BGP_TYPED(type, body)                                                                     \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"" type "\",\"frr-bgp:bgp\":{"         \
+	"\"autonomous-system\":65001," body "}}]}"
+#define X_DEFAULT_BGP "/frr-vrf:vrf[name='default']/frr-bgp:bgp/"
+
+/*
+ * A neighbor's, a group's or the neighbor-defaults' VPN family or EVPN is
+ * of a vrf of type underlay or shared, as the instance's own.
+ */
+static void type_cases(void)
+{
+	refused("type: a neighbor's ipv4-vpn in a plain vrf default",
+		BGP_TYPED("plain", "\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
+				   "\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}]"),
+		X_DEFAULT_BGP
+		"neighbor[address='192.0.2.2']/address-family/ipv4-vpn/admin-state: " BGP_MODEL_TYPE_UNDERLAY);
+	refused("type: a group's EVPN in a tenant vrf default",
+		BGP_TYPED("tenant", "\"group\":[{\"name\":\"G\",\"address-family\":{"
+				    "\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]"),
+		X_DEFAULT_BGP
+		"group[name='G']/address-family/l2vpn-evpn/admin-state: " BGP_MODEL_TYPE_UNDERLAY);
+	refused("type: the neighbor-defaults' EVPN in a plain vrf default",
+		BGP_TYPED("plain", "\"neighbor-defaults\":{\"address-family\":{"
+				   "\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}"),
+		X_DEFAULT_BGP
+		"neighbor-defaults/address-family/l2vpn-evpn/admin-state: " BGP_MODEL_TYPE_UNDERLAY);
+	accepted("type: a neighbor's ipv4-vpn and EVPN in an underlay vrf default",
+		 BGP_TYPED("underlay", "\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
+				       "\"ipv4-vpn\":{"
+				       "\"admin-state\":\"enable\"},\"l2vpn-evpn\":{"
+				       "\"admin-state\":\"enable\"}}}]"));
+	accepted("type: a neighbor's labeled unicast in a plain vrf default",
+		 BGP_TYPED("plain", "\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
+				    "\"ipv4-unicast\":{"
+				    "\"admin-state\":\"disable\"},\"ipv4-labeled-unicast\":{"
+				    "\"admin-state\":\"enable\"}}}]"));
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -2714,14 +2757,15 @@ int main(int argc, char **argv)
 	schema_cases("schema: every leaf below a view's group is built or refused by its path",
 		     "/frr-bgp:bgp/view/group", "/frr-bgp:bgp/view[name='v1']/group[name='G']");
 	schema_cases("schema: every leaf below a tenant's neighbor is built or refused by its path",
-		     "/frr-services:services/l3vpn/frr-bgp:bgp/neighbor",
+		     "/frr-vrf:vrf/frr-bgp:bgp/neighbor",
 		     TENANT_PATH "neighbor[address='192.0.2.2']");
 	schema_cases("schema: every leaf below a tenant's group is built or refused by its path",
-		     "/frr-services:services/l3vpn/frr-bgp:bgp/group",
-		     TENANT_PATH "group[name='G']");
+		     "/frr-vrf:vrf/frr-bgp:bgp/group", TENANT_PATH "group[name='G']");
 	schema_cases("schema: every leaf below a tenant's interface neighbor is built or refused by its path",
-		     "/frr-services:services/l3vpn/frr-bgp:bgp/interface-neighbor",
+		     "/frr-vrf:vrf/frr-bgp:bgp/interface-neighbor",
 		     TENANT_PATH "interface-neighbor[interface='eth0']");
+
+	type_cases();
 
 	printf("end.\n");
 

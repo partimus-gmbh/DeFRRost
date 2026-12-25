@@ -25,7 +25,10 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 
 def setup_module(mod):
@@ -102,27 +105,25 @@ def test_bgp_addpath_paths_limit():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.1.1",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "addpath": {"receive-paths-limit": 21}
-                                        }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.1.1",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "addpath": {"receive-paths-limit": 21}
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -179,7 +180,7 @@ def test_bgp_addpath_paths_limit():
     edit_ok(
         r2,
         "remove",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/addpath/receive-paths-limit",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/addpath/receive-paths-limit",
     )
 
     def _disable_paths_limit():

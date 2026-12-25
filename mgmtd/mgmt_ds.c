@@ -53,37 +53,53 @@ static struct mgmt_ds_ctx running, candidate, oper;
 /* Who may write the candidate and running */
 static struct mgmt_owner owner;
 
+struct lyd_node *mgmt_ds_exact_data(struct lyd_node *tree, const char *xpath,
+				    struct lyd_node **copy)
+{
+	struct lyd_node *node = NULL;
+	struct ly_set *set = NULL;
+
+	*copy = NULL;
+	if (!tree || lyd_find_xpath(tree, xpath, &set))
+		return NULL;
+	if (set->count == 1)
+		node = set->dnodes[0];
+	else if (set->count > 1 && !yang_dnode_select(tree, xpath, copy))
+		node = *copy;
+	ly_set_free(set, NULL);
+	return node;
+}
+
 /* Dump the data tree of the specified format in the file pointed by the path */
 static int mgmt_ds_dump_in_memory(struct mgmt_ds_ctx *ds_ctx,
 				  const char *base_xpath, LYD_FORMAT format,
 				  struct ly_out *out)
 {
-	struct lyd_node *root;
-	uint32_t options = 0;
-
-	if (base_xpath[0] == '\0')
-		root = ds_ctx->config_ds ? ds_ctx->root.cfg_root->dnode
-					  : ds_ctx->root.dnode_root;
-	else
-		root = yang_dnode_get(ds_ctx->config_ds
-					      ? ds_ctx->root.cfg_root->dnode
-					      : ds_ctx->root.dnode_root,
-				      base_xpath);
-	if (!root)
-		return -1;
+	struct lyd_node *tree = ds_ctx->config_ds ? ds_ctx->root.cfg_root->dnode
+						  : ds_ctx->root.dnode_root;
+	struct lyd_node *node, *copy = NULL;
 
 	/*
 	 * WD_EXPLICIT for config datastores too: a leaf explicitly set to its
 	 * default value is configuration and must survive the dump; only
 	 * implicit defaults are omitted. WD_TRIM would drop both.
 	 */
-	options = LYD_PRINT_WD_EXPLICIT;
+	if (base_xpath[0] == '\0') {
+		if (!tree)
+			return -1;
+		lyd_print_all(out, tree, format, LYD_PRINT_WD_EXPLICIT);
+		return 0;
+	}
 
-	if (base_xpath[0] == '\0')
-		lyd_print_all(out, root, format, options);
+	/* the node the xpath selects, or every one of several with their parents */
+	node = mgmt_ds_exact_data(tree, base_xpath, &copy);
+	if (!node)
+		return -1;
+	if (copy)
+		lyd_print_all(out, copy, format, LYD_PRINT_WD_EXPLICIT);
 	else
-		lyd_print_tree(out, root, format, options);
-
+		lyd_print_tree(out, node, format, LYD_PRINT_WD_EXPLICIT);
+	lyd_free_all(copy);
 	return 0;
 }
 

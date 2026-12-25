@@ -35,7 +35,7 @@ def _families(link):
         }
     }
     doc, _ = bgp_model_config.edits(TOPO, entry, "r1", state={})
-    bgp = doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]
+    bgp = doc["frr-vrf:vrf"][0]["frr-bgp:bgp"]
     (peer,) = bgp["neighbor"]
     return peer.get("address-family", {})
 

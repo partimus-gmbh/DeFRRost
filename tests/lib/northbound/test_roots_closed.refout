@@ -2,29 +2,47 @@
    /frr-test-ra:a/required needs /frr-test-rb:b/item/name
    /frr-test-ra:a/to-label needs /frr-test-rb:b/item/label
    /frr-test-ra:a/either needs /frr-test-rc:c/x
+   /frr-test-ra:a/checked needs /frr-test-rb:b
+   /frr-test-ra:a/checked needs /frr-test-rb:b/item
+   /frr-test-ra:a/checked needs /frr-test-rb:b/item/name
+   /frr-test-ra:a/checked needs /frr-test-rb:b/item/label
+   /frr-test-ra:a/guarded needs /frr-test-rc:c
+   /frr-test-ra:a/guarded needs /frr-test-rc:c/x
    /frr-test-ra:a/frr-test-raug:g needs /frr-test-rc:c/x
-   4 unreached
+   10 unreached
 == a and b: /frr-test-ra:a /frr-test-rb:b
    /frr-test-ra:a/either needs /frr-test-rc:c/x
+   /frr-test-ra:a/guarded needs /frr-test-rc:c
+   /frr-test-ra:a/guarded needs /frr-test-rc:c/x
    /frr-test-ra:a/frr-test-raug:g needs /frr-test-rc:c/x
    /frr-test-rb:b/other/to-c needs /frr-test-rc:c/x
-   3 unreached
+   5 unreached
 == a and b's items: /frr-test-ra:a /frr-test-rb:b/item
    /frr-test-ra:a/either needs /frr-test-rc:c/x
+   /frr-test-ra:a/guarded needs /frr-test-rc:c
+   /frr-test-ra:a/guarded needs /frr-test-rc:c/x
    /frr-test-ra:a/frr-test-raug:g needs /frr-test-rc:c/x
-   2 unreached
+   4 unreached
 == a and b's other list: /frr-test-ra:a /frr-test-rb:b/other
    /frr-test-ra:a/required needs /frr-test-rb:b/item/name
    /frr-test-ra:a/to-label needs /frr-test-rb:b/item/label
    /frr-test-ra:a/either needs /frr-test-rc:c/x
+   /frr-test-ra:a/checked needs /frr-test-rb:b/item
+   /frr-test-ra:a/checked needs /frr-test-rb:b/item/name
+   /frr-test-ra:a/checked needs /frr-test-rb:b/item/label
+   /frr-test-ra:a/guarded needs /frr-test-rc:c
+   /frr-test-ra:a/guarded needs /frr-test-rc:c/x
    /frr-test-ra:a/frr-test-raug:g needs /frr-test-rc:c/x
    /frr-test-rb:b/other/to-c needs /frr-test-rc:c/x
-   5 unreached
+   10 unreached
 == a and a container of b's items: /frr-test-ra:a /frr-test-rb:b/item/sub
    /frr-test-ra:a/to-label needs /frr-test-rb:b/item/label
    /frr-test-ra:a/either needs /frr-test-rc:c/x
+   /frr-test-ra:a/checked needs /frr-test-rb:b/item/label
+   /frr-test-ra:a/guarded needs /frr-test-rc:c
+   /frr-test-ra:a/guarded needs /frr-test-rc:c/x
    /frr-test-ra:a/frr-test-raug:g needs /frr-test-rc:c/x
-   3 unreached
+   6 unreached
 == a, b and c: /frr-test-ra:a /frr-test-rb:b /frr-test-rc:c
    0 unreached
 == b's other list alone: /frr-test-rb:b/other
@@ -33,5 +51,28 @@
 == b and c without a: /frr-test-rb:b /frr-test-rc:c
    0 unreached
 == a, b, c and a module not loaded: /frr-test-ra:a /frr-test-rb:b /frr-test-rc:c /frr-test-absent:z
+   0 unreached
+== d whole: /frr-test-rd:d
+   /frr-test-rd:d/guarded needs /frr-test-rc:c
+   /frr-test-rd:d/guarded needs /frr-test-rc:c/x
+   /frr-test-rd:d/named/name needs /frr-test-rc:c/x
+   3 unreached
+== d whole and c: /frr-test-rd:d /frr-test-rc:c
+   0 unreached
+== a container below d's checked entries: /frr-test-rd:d/checked/sub
+   /frr-test-rd:d/checked needs /frr-test-rd:d/checked/label
+   1 unreached
+== a container below d's checked entries and their label: /frr-test-rd:d/checked/sub /frr-test-rd:d/checked/label
+   0 unreached
+== a container below d's guarded entries: /frr-test-rd:d/guarded/sub
+   /frr-test-rd:d/guarded needs /frr-test-rc:c
+   /frr-test-rd:d/guarded needs /frr-test-rc:c/x
+   2 unreached
+== a container below d's guarded entries and c: /frr-test-rd:d/guarded/sub /frr-test-rc:c
+   0 unreached
+== a container below d's named entries: /frr-test-rd:d/named/sub
+   /frr-test-rd:d/named/name needs /frr-test-rc:c/x
+   1 unreached
+== a container below d's named entries and c: /frr-test-rd:d/named/sub /frr-test-rc:c
    0 unreached
 end.

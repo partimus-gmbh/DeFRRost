@@ -203,7 +203,7 @@ def _test_prefixes(policy, vrf=None, step=0):
             tgen.gears["r2"],
             prefixes,
             update=(type == "update"),
-            l3vpn=vrf or "default",
+            vrf=vrf or "default",
         )
 
         logger.info(f"checking for prefixes {type}")

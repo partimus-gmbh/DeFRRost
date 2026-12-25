@@ -20,7 +20,10 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib.common_config import retry
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -74,26 +77,24 @@ def test_bgp_default_instance_ended_reconfigured():
 
     r1 = tgen.gears["r1"]
 
-    edit_ok(r1, "delete", "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp")
+    edit_ok(r1, "delete", "/frr-vrf:vrf[name='default']/frr-bgp:bgp")
     result = check_bgp_vpn_network(r1, False)
     assert result is True, result
 
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "autonomous-system": 65500,
-                            "network-requires-rib-route": True,
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "autonomous-system": 65500,
+                        "network-requires-rib-route": True,
+                    },
+                }
+            ]
         },
     )
     assert not tgen.routers_have_failure(), tgen.errors
@@ -109,31 +110,30 @@ def test_bgp_vpn_network_configured_again():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-vpn": {
-                                    "network": {
-                                        "rd-as2": [
-                                            {
-                                                "administrator": 1,
-                                                "assigned-number": 1,
-                                                "prefix": "10.0.0.1/32",
-                                                "label": 100,
-                                            }
-                                        ]
-                                    }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "type": "underlay",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-vpn": {
+                                "network": {
+                                    "rd-as2": [
+                                        {
+                                            "administrator": 1,
+                                            "assigned-number": 1,
+                                            "prefix": "10.0.0.1/32",
+                                            "label": 100,
+                                        }
+                                    ]
                                 }
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
     result = check_bgp_vpn_network(r1, True)

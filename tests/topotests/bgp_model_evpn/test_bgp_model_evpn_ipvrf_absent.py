@@ -31,14 +31,14 @@ import sys
 import pytest
 from lib import topotest
 from lib.evpn import evpn_zebra_replay_ask
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits, VRF_LIST
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP
+from services_lib import BGP, merge_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -62,12 +62,18 @@ BASE = {
 }
 
 SERVICES = {
+    VRF_LIST: [
+        {
+            "name": "BLUE",
+            "type": "tenant",
+            "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": {"l3vni": 4002}}]},
+        }
+    ],
     MODULE: {
-        "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-        "l3vpn": [
-            {"name": "BLUE", "domain": [{"name": "dc", "evpn": {"l3vni": 4002}}]}
-        ],
-    }
+        "domain": [
+            {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
+        ]
+    },
 }
 
 
@@ -201,9 +207,9 @@ def test_absent_ipvrf_asked_once(tgen):
     without the L3VNI."""
     r1 = tgen.gears["r1"]
     expect(backends(r1, ["bgpd", "zebra"]), "bgpd or zebra is no backend")
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_base(r1, BASE)
     expect(lambda: check_session(tgen), "no session")
-    edit_ok(r1, "merge", ROOT, SERVICES)
+    edits_ok(r1, vrf_edits("merge", SERVICES))
     expect(
         lambda: None
         if "IP-VRF VNI 4002 done, zebra has no device of it" in bgpd_log(r1)

@@ -5,7 +5,7 @@
  * bgpd's mapping of labeled unicast:
  * - every family container below address-family of an instance, a
  *   neighbor, a group, an interface neighbor and neighbor-defaults,
- *   of l3vpn default, a view and the BGP of a tenant, has exactly one
+ *   of vrf default, a view and the BGP of a tenant, has exactly one
  *   row, and every row says exactly the lists and kinds whose schema has
  *   its container;
  * - the default of neighbor-defaults' admin-state is the row's;
@@ -17,7 +17,7 @@
  * - the receive RIB of each row is bgp_rib_safi(), labeled unicast is the
  *   one family received into another's RIB, and it and the families no
  *   view has (the VPN, flowspec, EVPN, unreachability and link-state ones,
- *   in the schema of every l3vpn) are of l3vpn default only.
+ *   in the schema of every vrf entry) are of vrf default only.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -71,9 +71,9 @@ static const struct {
 	const char *path;
 	unsigned int kind;
 } kinds[] = {
-	{ "default", "/frr-services:services/l3vpn/frr-bgp:bgp", BGP_MODEL_AF_IN_BASE },
+	{ "default", "/frr-vrf:vrf/frr-bgp:bgp", BGP_MODEL_AF_IN_BASE },
 	{ "view", "/frr-bgp:bgp/view", BGP_MODEL_AF_IN_VIEW },
-	{ "tenant", "/frr-services:services/l3vpn/frr-bgp:bgp", BGP_MODEL_AF_IN_TENANT },
+	{ "tenant", "/frr-vrf:vrf/frr-bgp:bgp", BGP_MODEL_AF_IN_TENANT },
 };
 
 /* The lists that have address families, below an instance. */
@@ -337,7 +337,7 @@ static void rib_cases(void)
 			      BGP_MODEL_FAM_IPV4_LABELED_UNICAST &&
 		      bgp_model_fam_labeled(BGP_MODEL_FAM_IPV6_UNICAST) ==
 			      BGP_MODEL_FAM_IPV6_LABELED_UNICAST);
-	check("families: labeled unicast and the families no view has are of l3vpn default only",
+	check("families: labeled unicast and the families no view has are of vrf default only",
 	      kind_ok);
 }
 

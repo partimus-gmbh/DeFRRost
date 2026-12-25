@@ -12,9 +12,9 @@ left as it is.
 
 zebra's settings of a VRF ("ip router-id", "ip protocol", "ip nht ...",
 "mpls fec nexthop-resolution"), in a VRF block, at the top level for the
-default VRF or with their vrf keyword, go into the router of the l3vpn of
-their VRF in the section: the l3vpn whose vrf, else whose name, is the
-VRF, else one made with only the VRF's name. The VRF block stays with its
+default VRF or with their vrf keyword, go into the router of the vrf
+entry of their VRF in the section: the entry whose linux-vrf, else whose
+name, is the VRF, else one made with only the VRF's name. The VRF block stays with its
 other lines.
 
 What stays: "debug zebra" lines and everything inside another block (an
@@ -37,9 +37,8 @@ VRF_NOTE = (
 NO_NODE = "frr-router has no node for this command"
 TWICE = "frr-router is set twice by this file"
 IN_SECTION = "the YANG section of the file holds frr-router already"
-VRF_NAME = "an l3vpn cannot name a VRF of more than 15 characters"
+VRF_NAME = model.VRF_NAME
 TABLE_RANGE = "only the default VRF has a table range"
-SERVICES = "frr-services:services"
 
 LABEL = r"(\d+|explicit-null|implicit-null)"
 ADDR = r"([0-9a-fA-F.:]+)"
@@ -226,7 +225,7 @@ def _vrf_filter(kind, family):
 
 
 # (pattern of a VRF's setting, rule): the rules change the document of the
-# l3vpn's router, as RULES do
+# vrf entry's router, as RULES do
 VRF_RULES = [
     (r"(?:ip )?router-id (\S+)", lambda doc, m: _put(doc, ["router-id"], m.group(1))),
     (r"ipv6 router-id (\S+)", lambda doc, m: _put(doc, ["ipv6-router-id"], m.group(1))),
@@ -283,7 +282,7 @@ def _written_out(line):
 
 class Result:
     """A file read: the document, the documents of the routers of the
-    VRFs' l3vpns {VRF: document}, the line numbers that leave, the
+    VRFs' entries {VRF: document}, the line numbers that leave, the
     refusals."""
 
     def __init__(self):
@@ -426,27 +425,15 @@ def convert_text(text):
     return kept_text + note_and_divider + before + member + sec[end:], []
 
 
-def _l3vpn_of(l3vpns, vrf):
-    "The l3vpn of l3vpns whose VRF is vrf."
-    for entry in l3vpns:
-        if model.l3vpn_vrf(entry) == vrf:
-            return entry
-    return None
-
-
 def _with_vrfs(text, head, body, lineno, kept_text, section, res):
-    """The file with the routers of the VRFs' l3vpns: the section written
+    """The file with the routers of the VRFs' entries: the section written
     again with them, and with frr-router's router where the file has
     router wide settings."""
     if res.doc:
         section[TOP] = res.doc
-    l3vpns = section.setdefault(SERVICES, {}).setdefault("l3vpn", [])
     for vrf, doc in res.vrfs.items():
-        entry = _l3vpn_of(l3vpns, vrf)
-        if entry is None:
-            entry = {"name": vrf}
-            l3vpns.append(entry)
-        elif TOP in entry:
+        entry = model.vrf_entry(section, vrf)
+        if TOP in entry:
             return None, [(lineno, conffile.DIVIDER, IN_SECTION)]
         entry[TOP] = doc
     if body is None:

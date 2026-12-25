@@ -31,10 +31,6 @@
 /*
  * FRR related code.
  */
-DEFINE_MGROUP(BFDD, "Bidirectional Forwarding Detection Daemon");
-DEFINE_MTYPE(BFDD, BFDD_CLIENT, "BFD client data");
-DEFINE_MTYPE(BFDD, BFDD_CLIENT_NOTIFICATION, "BFD client notification data");
-
 /* Master of threads. */
 struct event_loop *master;
 
@@ -45,20 +41,6 @@ static zebra_capabilities_t _caps_p[] = {ZCAP_BIND, ZCAP_SYS_ADMIN, ZCAP_NET_RAW
 static struct frr_daemon_info bfdd_di;
 static int bfd_process_keychain_remove(const char *keychain_name);
 static int bfd_process_keychain_update(const char *keychain_name);
-
-void socket_close(int *s)
-{
-	if (*s <= 0)
-		return;
-
-	if (close(*s) != 0) {
-		frrtrace(3, frr_bfd, socket_error, 5, 0, errno);
-		zlog_err("%s: close(%d): (%d) %s", __func__, *s, errno,
-			 strerror(errno));
-	}
-
-	*s = -1;
-}
 
 static void sigusr1_handler(void)
 {
@@ -137,40 +119,7 @@ static struct frr_signal_t bfd_signals[] = {
 /* clang-format off */
 
 static const struct frr_yang_module_info *const bfdd_yang_modules[] = {
-	&frr_filter_info,
-	&frr_interface_info,
-	&frr_bfd_info,
-	&frr_services_bfdd_info,
-	&frr_vrf_info,
-	&frr_key_chain_nb_info,
-};
-
-/*
- * Of an l3vpn entry bfdd takes the vrf leaf and frr-bfd's sessions: mgmtd
- * sends the entry itself with them, not its other nodes.
- */
-static const char *const bfdd_config_xpaths[] = {
-	BFD_MODEL_TOP,
-	BFD_MODEL_L3VPN "/vrf",
-	BFD_MODEL_SESSIONS,
-};
-
-static const char *const bfdd_oper_xpaths[] = {
-	BFD_MODEL_TOP,
-	BFD_MODEL_SESSIONS,
-};
-
-/*
- * bfdd as a backend of mgmtd, besides the roots of every client, the key
- * chains included (lib/mgmt_be_daemon.h): its sessions, profiles and sbfd
- * reflectors.
- * The sessions that clients ask for over zebra are not configuration.
- */
-static const struct mgmt_be_client_cbs bfdd_mgmt_backend = {
-	.config_xpaths = bfdd_config_xpaths,
-	.nconfig_xpaths = array_size(bfdd_config_xpaths),
-	.oper_xpaths = bfdd_oper_xpaths,
-	.noper_xpaths = array_size(bfdd_oper_xpaths),
+	BFDD_YANG_MODULES,
 };
 
 FRR_DAEMON_INFO(bfdd, BFD,
@@ -203,27 +152,6 @@ static const struct option longopts[] = {
 /*
  * BFD daemon related code.
  */
-struct bfd_global bglobal;
-
-const struct bfd_diag_str_list diag_list[] = {
-	{.str = "control-expired", .type = BD_CONTROL_EXPIRED},
-	{.str = "echo-failed", .type = BD_ECHO_FAILED},
-	{.str = "neighbor-down", .type = BD_NEIGHBOR_DOWN},
-	{.str = "forwarding-reset", .type = BD_FORWARDING_RESET},
-	{.str = "path-down", .type = BD_PATH_DOWN},
-	{.str = "concatenated-path-down", .type = BD_CONCATPATH_DOWN},
-	{.str = "administratively-down", .type = BD_ADMIN_DOWN},
-	{.str = "reverse-concat-path-down", .type = BD_REVCONCATPATH_DOWN},
-	{.str = NULL},
-};
-
-const struct bfd_state_str_list state_list[] = {
-	{.str = "admin-down", .type = PTM_BFD_ADM_DOWN},
-	{.str = "down", .type = PTM_BFD_DOWN},
-	{.str = "init", .type = PTM_BFD_INIT},
-	{.str = "up", .type = PTM_BFD_UP},
-	{.str = NULL},
-};
 
 static void
 distributed_bfd_init(const char *arg)

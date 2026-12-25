@@ -10,7 +10,7 @@ with their EVPN at shutdown, so a leak only shows in zebra's allocation
 counters: after the frr-services configuration of a test is torn down,
 currentAllocations of "EVPN IRB advertisement entry" must be back at 0,
 and those of the frr-services objects back at what the node's own
-configuration holds (the BGP in l3vpn default and the bridge domains of
+configuration holds (the BGP in vrf default and the bridge domains of
 frr.conf, without IRB), whatever happened to the devices and the
 configuration before.
 
@@ -61,7 +61,7 @@ from irb_edge_common import (
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-SVC_MTYPES = ("frr-services domain", "frr-services l3vpn", "frr-services vpls")
+SVC_MTYPES = ("frr-services domain", "frr-services vpls")
 # leaf1: unique and anycast of VNI 100, anycast of VNI 200
 ENTRIES = 3
 # leaf1's allocations of SVC_MTYPES before any test configuration

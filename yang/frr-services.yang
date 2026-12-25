@@ -19,6 +19,9 @@ module frr-services {
   import frr-route-map {
     prefix frr-route-map;
   }
+  import frr-vrf {
+    prefix frr-vrf;
+  }
 
   frr-cli:model-driven;
 
@@ -28,27 +31,26 @@ module frr-services {
     "FRR Users List: <mailto:frog@lists.frrouting.org>
      FRR Development List: <mailto:dev@lists.frrouting.org>";
   description
-    "Per-node service model: domains and routing instances (l3vpn: the
-     tenants, and the default VRF as the l3vpn named 'default') with
-     their bridge domains (vpls), IRB interfaces and first-hop gateways.
+    "Per-node service model: the domains, the bridge domains (vpls)
+     with their IRB interfaces and first-hop gateways, the node's EVPN
+     settings, and the EVPN attachment of a tenant VRF (the l3vpn block
+     of an entry of the root list frr-vrf:vrf, the list of every
+     routing table of this node).
 
      Implemented: one VXLAN domain, bridge domains in it with their VNI
-     and MAC/IP advertisement, the extended community settings, and
-     their IRB with unique and anycast addresses. The other EVPN
-     settings (route distinguishers, route targets, the L3VNI and the
-     rest of the 2026-12-05 revision) are in the schema, and the
-     services validation refuses each one by its path until a daemon
-     applies it: no setting is taken and ignored. Endpoints, access
-     ports and Ethernet segments follow in later revisions as
-     compatible additions.
+     and MAC/IP advertisement, the extended community settings, their
+     IRB with unique and anycast addresses, and the EVPN settings of
+     the domain, the tenants and the bridge domains. No setting is
+     taken and ignored. Endpoints, access ports and Ethernet segments
+     follow in later revisions as compatible additions.
 
      Rules: admin-state is an operational shutdown that keeps the
      configuration, so it never appears in a 'when'. Uniqueness of
      derived values runs in the candidate validation, which shares the
      derivation with the implementation, not in 'unique' or 'must',
      which can only compare configured values: one domain, a VNI per
-     domain over bridge domains and L3VNIs, the effective VRF name
-     across tenants and the effective MACs per IRB. Address types keep
+     domain over bridge domains and L3VNIs, and the effective MACs per
+     IRB. Address types keep
      host bits and carry no zone, so they read back exactly as
      configured.
 
@@ -77,6 +79,17 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-19 {
+    description
+      "The tenants leave services: every routing table is an entry of
+       the root list frr-vrf:vrf, and a tenant's domains and EVPN
+       settings are its l3vpn block, which only a vrf of type tenant or
+       shared holds. vpls is a list of services with the leaf vrf, the
+       tenant, and irb is a presence container that needs it.
+       domain/underlay-l3vpn is domain/underlay-vrf, mandatory, a vrf
+       of type underlay or shared. The typedefs name-type, linux-ifname
+       and value-origin move to frr-vrf.";
+  }
   revision 2026-12-11 {
     description
       "redundancy-mode vrrp of an anycast set, with its vrrp container:
@@ -151,15 +164,6 @@ module frr-services {
   revision 2026-11-28 {
     description
       "Initial revision: bridge domains, IRB and passive gateways.";
-  }
-
-  typedef name-type {
-    type string {
-      length "1..64";
-      pattern '[A-Za-z0-9][A-Za-z0-9._-]*';
-    }
-    description
-      "Name of a service object.";
   }
 
   typedef auto-or-mac {
@@ -383,7 +387,7 @@ module frr-services {
       enum bridge-domain {
         description
           "Set on the bridge domain in this domain
-           (l3vpn/vpls/domain/evpn).";
+           (vpls/domain/evpn).";
       }
       enum domain {
         description
@@ -406,7 +410,7 @@ module frr-services {
     description
       "Settings for the extended communities of MAC/IP routes, at three
        levels: the node (/services/evpn), a domain (domain/evpn) and a
-       bridge domain in a domain (l3vpn/vpls/domain/evpn). The most
+       bridge domain in a domain (vpls/domain/evpn). The most
        specific level that sets a leaf wins. Unset at every level gives
        the value the leaf names. The peers of a domain decide how routes
        must be read and written, a bridge domain can differ from the
@@ -516,21 +520,6 @@ module frr-services {
     }
     description
       "How a bridge domain is bound to its SVI.";
-  }
-
-  typedef linux-ifname {
-    type string {
-      length "1..15";
-      pattern '[!-.0-9;-~]+';
-      pattern '\.\.?' {
-        modifier invert-match;
-      }
-    }
-    description
-      "FRR/Linux device name: printable ASCII without space, '/' and ':',
-       not '.' or '..', at most IFNAMSIZ - 1 bytes, as the kernel takes a
-       device name. ASCII makes the length in characters the length in
-       bytes, so a name is stored and compared unchanged.";
   }
 
   typedef irb-advertise-state {
@@ -698,25 +687,6 @@ module frr-services {
       "The state of a VRRP instance (RFC 5798 section 6.4).";
   }
 
-  typedef value-origin {
-    type enumeration {
-      enum configured {
-        description
-          "Set in the configuration.";
-      }
-      enum auto {
-        description
-          "Derived automatically (auto or default value).";
-      }
-      enum fallback {
-        description
-          "Taken from another object, e.g. the l3vpn name as VRF name.";
-      }
-    }
-    description
-      "Where an operational value comes from.";
-  }
-
   typedef rt2-irb-send {
     type enumeration {
       enum prefer-symmetric {
@@ -750,7 +720,7 @@ module frr-services {
       enum head-end-replication {
         description
           "BUM traffic is copied to every remote VTEP of the bridge
-           domain (ingress replication, RFC 8365 section 8.3). A bridge
+           domain (ingress replication, RFC 7432 section 13.1). A bridge
            domain whose VXLAN device has a multicast group floods
            through the group instead (PIM-SM) and sends no Inclusive
            Multicast route.";
@@ -812,12 +782,12 @@ module frr-services {
       frr-cli:compact-form "route-distinguisher";
       description
         "RD of the routes this instance originates. Unset: automatic,
-         '<router ID of l3vpn default>:<VNI>', the L3VNI for a
+         '<router ID of vrf default>:<VNI>', the L3VNI for a
          tenant; a VNI above 65535 does not fit the assigned number of
          a type 1 RD and is refused: set auto-index or an RD. Two
          instances of this node must not use the same RD (RFC 7432
          section 7.9, RFC 4364 section 4.2). An ipv4 RD that is the
-         automatic RD of another instance is refused where l3vpn
+         automatic RD of another instance is refused where vrf
          default writes its router-id. With the router ID zebra gives,
          it is taken, and its instance originates nothing while the
          automatic RD has the index (an RD conflict, shown with the RD
@@ -833,7 +803,7 @@ module frr-services {
             "An automatic RD with an index chosen here.";
           case auto {
             description
-              "'<router ID of l3vpn default>:<auto-index>' (type 1,
+              "'<router ID of vrf default>:<auto-index>' (type 1,
                RFC 7432 section 7.9).";
             leaf auto-index {
               type uint16 {
@@ -897,8 +867,9 @@ module frr-services {
       description
         "IRB model of the MAC/IP routes this node originates. The value
          comes from the most specific level that sets it: the tenant in
-         one domain (l3vpn/domain/evpn), the tenant (l3vpn/evpn), the
-         domain (domain/evpn), the node (services/evpn).";
+         one domain (vrf/l3vpn/domain/evpn), the tenant
+         (vrf/l3vpn/evpn), the domain (domain/evpn), the node
+         (services/evpn).";
       leaf send {
         type rt2-irb-send;
         description
@@ -982,7 +953,7 @@ module frr-services {
          validation refuses a commit with a second domain.";
 
       leaf name {
-        type name-type;
+        type frr-vrf:name-type;
         description
           "Domain name.";
       }
@@ -1009,19 +980,24 @@ module frr-services {
         }
       }
 
-      leaf underlay-l3vpn {
+      leaf underlay-vrf {
         type leafref {
-          path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
+          path "/frr-vrf:vrf/frr-vrf:name";
+        }
+        mandatory true;
+        must "/frr-vrf:vrf[frr-vrf:name = current()]/frr-vrf:type = 'underlay'"
+           + " or /frr-vrf:vrf[frr-vrf:name = current()]/frr-vrf:type = 'shared'" {
+          error-message
+            "The underlay-vrf of a domain is a vrf of type underlay or shared.";
         }
         description
-          "The l3vpn of the domain's underlay: its VRF carries the VXLAN
-           tunnels and its BGP instance is the EVPN instance of the
-           domain. The l2vpn-evpn family and the session setting domain
-           are taken in that instance and refused in every other one.
-           EVPN is on while the instance runs with an autonomous system.
-           With a non-default l3vpn, neither it nor the l3vpn named
-           'default' declares an l3vni. Unset: 'default', the default
-           VRF.
+          "The VRF of the domain's underlay: it carries the VXLAN tunnels
+           and its BGP instance is the EVPN instance of the domain. The
+           l2vpn-evpn family and the session setting domain are taken in
+           that instance and refused in every other one. EVPN is on while
+           the instance runs with an autonomous system. With a VRF other
+           than 'default', neither it nor the vrf named 'default'
+           declares an l3vni.
 
            A change at run time ends EVPN in the old underlay and starts
            it in the new one: the routes the old instance originated are
@@ -1158,57 +1134,1513 @@ module frr-services {
       }
     }
 
-    list l3vpn {
+    list vpls {
       key "name";
       description
-        "A routing instance: a tenant in its VRF, or the default VRF as
-         the l3vpn named 'default'.";
-
-      must "vrf or string-length(name) <= 15" {
-        error-message
-          "The l3vpn name is longer than 15 characters; set vrf.";
-      }
+        "A bridge domain. With vrf it is routed in that tenant VRF
+         through its irb, without vrf it is a pure layer 2 bridge
+         domain.";
 
       leaf name {
-        type name-type;
+        type frr-vrf:name-type;
         description
-          "Long, stable service name. 'default' names the default VRF:
-           that l3vpn takes no vrf.";
-      }
-      leaf vrf {
-        type linux-ifname;
-        must ". != 'default'" {
-          error-message
-            "The default VRF is the l3vpn named 'default'.";
-        }
-        must "../name != 'default'" {
-          error-message
-            "The l3vpn named 'default' is the default VRF and takes no vrf.";
-        }
-        description
-          "FRR/Linux VRF name. Unset: the l3vpn name.";
-      }
-      leaf oper-vrf {
-        config false;
-        type linux-ifname;
-        description
-          "VRF name in use.";
-      }
-      leaf vrf-origin {
-        config false;
-        type value-origin;
-        description
-          "Where oper-vrf comes from.";
+          "Bridge domain name, unique on this node.";
       }
 
-      container evpn {
+      leaf vrf {
+        type leafref {
+          path "/frr-vrf:vrf/frr-vrf:name";
+        }
+        must "/frr-vrf:vrf[frr-vrf:name = current()]/frr-vrf:type = 'tenant'"
+           + " or /frr-vrf:vrf[frr-vrf:name = current()]/frr-vrf:type = 'shared'" {
+          error-message
+            "The vrf of a vpls is a vrf of type tenant or shared.";
+        }
         description
-          "EVPN settings of the tenant for all its domains.";
-        uses rt2-irb-model;
+          "The tenant VRF of the bridge domain: its SVI is in that VRF.
+           A change ends the bridge domain in the old VRF and makes it
+           again in the new one, as a delete and a create do. Unset: a
+           pure layer 2 bridge domain, which takes no irb and whose SVI,
+           if any, is in the default VRF.";
       }
 
       list domain {
         key "name";
+        description
+          "How this bridge domain appears in one domain.";
+
+        leaf name {
+          type leafref {
+            path "/frr-svc:services/frr-svc:domain/frr-svc:name";
+          }
+          description
+            "The domain.";
+        }
+
+        container evpn {
+          description
+            "EVPN parameters in this domain.";
+          leaf vni {
+            when "/frr-svc:services/frr-svc:domain[frr-svc:name = current()/../../frr-svc:name]"
+               + "/frr-svc:transport/frr-svc:vxlan";
+            type vni;
+            mandatory true;
+            description
+              "L2VNI (VXLAN domains).";
+          }
+          container mac-ip {
+            description
+              "MAC/IP advertisement routes.";
+            leaf advertise {
+              type enable-disable;
+              description
+                "Advertise the bridge domain's MAC/IP routes in this domain:
+                 learned hosts and the IRB's unique and anycast addresses.
+                 Interop: the same scope as SR OS 'bgp-evpn routes mac-ip
+                 advertise false', which withdraws every RT-2 of the
+                 R-VPLS, hosts included, so one intent gives the same
+                 routes on both. Unset: enable.";
+            }
+          }
+          uses evpn-community-settings {
+            augment "default-gateway-community" {
+              description
+                "The value in use in this bridge domain.";
+              leaf oper-receive {
+                config false;
+                type default-gateway-receive;
+                description
+                  "receive in use.";
+              }
+              leaf receive-origin {
+                config false;
+                type setting-origin;
+                description
+                  "Where oper-receive comes from.";
+              }
+            }
+            augment "arp-nd-community" {
+              description
+                "The values in use in this bridge domain.";
+              leaf oper-send {
+                config false;
+                type arp-nd-send;
+                description
+                  "send in use.";
+              }
+              leaf send-origin {
+                config false;
+                type setting-origin;
+                description
+                  "Where oper-send comes from.";
+              }
+              leaf oper-default-router-flag {
+                config false;
+                type arp-nd-default-router;
+                description
+                  "default-router-flag in use.";
+              }
+              leaf default-router-flag-origin {
+                config false;
+                type setting-origin;
+                description
+                  "Where oper-default-router-flag comes from.";
+              }
+              leaf oper-receive-immutable-flag {
+                config false;
+                type arp-nd-receive-immutable;
+                description
+                  "receive-immutable-flag in use.";
+              }
+              leaf receive-immutable-flag-origin {
+                config false;
+                type setting-origin;
+                description
+                  "Where oper-receive-immutable-flag comes from.";
+              }
+              leaf oper-anycast-override-flag {
+                config false;
+                type override-flag-setting;
+                description
+                  "anycast-override-flag in use, for a set without its
+                   own override-flag.";
+              }
+              leaf anycast-override-flag-origin {
+                config false;
+                type setting-origin;
+                description
+                  "Where oper-anycast-override-flag comes from.";
+              }
+              list anycast {
+                config false;
+                key "name";
+                description
+                  "The O flag each anycast set of the IRB sends in this
+                   domain.";
+                leaf name {
+                  type frr-vrf:name-type;
+                  description
+                    "The anycast set.";
+                }
+                leaf oper-override-flag {
+                  type boolean;
+                  description
+                    "true: O 1 on the set's IPv6 routes.";
+                }
+                leaf override-flag-origin {
+                  type setting-origin;
+                  description
+                    "Where oper-override-flag comes from.";
+                }
+              }
+            }
+          }
+          uses evpn-route-distinguisher;
+          uses evpn-route-targets;
+          leaf flooding {
+            type flooding;
+            description
+              "Unset: the domain's evpn/flooding.";
+          }
+          leaf advertise-subnet-prefix-route {
+            type enable-disable;
+            description
+              "The subnets of the bridge domain's SVI are advertised as
+               IP prefix routes of the tenant, for peers without an
+               IRB in this bridge domain. Unset: disable.";
+          }
+          container receive-state {
+            config false;
+            description
+              "Received routes and local neighbors that claimed an entry of
+               this node and were refused. zebra keeps its own entry and
+               installs or learns nothing. A peer serving the same anycast
+               set is not a refusal (see irb/anycast/peer).";
+            leaf unique-mac {
+              type yang:zero-based-counter32;
+              description
+                "Peer routes for this node's unique IRB MAC.";
+            }
+            leaf irb-address {
+              type yang:zero-based-counter32;
+              description
+                "Peer routes for an IRB address with another MAC.";
+            }
+            leaf device-mac {
+              type yang:zero-based-counter32;
+              description
+                "Peer routes for the MAC of a local device: installing
+                 one would move the bridge's local FDB entry to the
+                 VXLAN port.";
+            }
+            leaf local-irb-address {
+              type yang:zero-based-counter32;
+              description
+                "Local neighbors for an IRB address.";
+            }
+            leaf local-remote-static {
+              type yang:zero-based-counter32;
+              description
+                "Local hosts claiming a MAC or address a peer advertises
+                 as static (RFC 7432 section 15.2).";
+            }
+            leaf local-irb-mac {
+              type yang:zero-based-counter32;
+              description
+                "Local neighbors with the MAC of an IRB set: no host
+                 shares the MAC of an IRB device.";
+            }
+            leaf local-remote-immutable {
+              type yang:zero-based-counter32;
+              description
+                "Local hosts claiming an address with another MAC than a
+                 peer's binding with I 1 (arp-nd-community/
+                 receive-immutable-flag honor): the kernel learned the
+                 host's binding, or the host had it when the peer's
+                 route came.";
+            }
+            container last {
+              description
+                "The last refusal.";
+              leaf reason {
+                type enumeration {
+                  enum unique-mac {
+                    description
+                      "See unique-mac.";
+                  }
+                  enum irb-address {
+                    description
+                      "See irb-address.";
+                  }
+                  enum device-mac {
+                    description
+                      "See device-mac.";
+                  }
+                  enum local-irb-address {
+                    description
+                      "See local-irb-address.";
+                  }
+                  enum local-remote-static {
+                    description
+                      "See local-remote-static.";
+                  }
+                  enum local-irb-mac {
+                    description
+                      "See local-irb-mac.";
+                  }
+                  enum local-remote-immutable {
+                    description
+                      "See local-remote-immutable.";
+                  }
+                }
+                description
+                  "Why.";
+              }
+              leaf mac {
+                type yang:mac-address;
+                description
+                  "The MAC of the route or neighbor.";
+              }
+              leaf address {
+                type inet:ip-address;
+                description
+                  "Its address, absent for a MAC-only route.";
+              }
+              leaf vtep {
+                type inet:ip-address;
+                description
+                  "The peer, absent for a local neighbor.";
+              }
+              leaf time {
+                type yang:date-and-time;
+                description
+                  "When.";
+              }
+            }
+          }
+        }
+      }
+
+      container irb {
+        presence "The bridge domain is routed.";
+        description
+          "Routed interface (SVI) of this bridge domain in the VRF that
+           vrf names. It carries up to two kinds of addresses: the
+           'unique' identity of this node, and 'anycast' first-hop
+           gateways that every node shares. Each set has one MAC. Which
+           device carries which set is dataplane specific (dataplane).
+
+           zebra creates no devices and installs no addresses. It
+           advertises an address only while the device that must carry it
+           has it, is up and is not protodown.";
+
+        must "../vrf" {
+          error-message
+            "irb needs vrf: a bridge domain is routed in a tenant VRF.";
+        }
+        must "dataplane/linux/unique-on-interface != 'macvlan' or not(anycast)"
+           + " or unsolicited-neighbor-learning = 'enable'" {
+          error-message
+            "An anycast set on the SVI ('unique-on-interface macvlan') needs
+             'unsolicited-neighbor-learning enable'. Without it, set
+             'unique-on-interface svi' and give 'unique' an address of each
+             anycast family.";
+        }
+        must "dataplane/linux/unique-on-interface != 'macvlan' or count(anycast) <= 1"
+           + " or dataplane/linux/anycast-on-svi" {
+          error-message
+            "With several anycast sets and 'unique-on-interface macvlan',
+             anycast-on-svi names the set on the SVI.";
+        }
+        must "dataplane/linux/unique-on-interface != 'svi'"
+           + " or not(anycast[not(redundancy-mode = 'vrrp'"
+           + " and vrrp/ipv4/advertisement-family = 'ipv6')]/ipv4)"
+           + " or unique/ipv4/address" {
+          error-message
+            "With 'unique-on-interface svi',
+             IPv4 anycast addresses need a unique IPv4 address.";
+          description
+            "This node resolves hosts from its unique address. A vrrp set
+             with ipv4/advertisement-family ipv6 needs none: its IPv4
+             addresses are on their macvlan with the subnet's prefix, so
+             the master resolves hosts from there, the SVI needs no IPv4
+             address.";
+        }
+        must "dataplane/linux/unique-on-interface != 'svi'"
+           + " or not(anycast/ipv6/link-local[. != 'auto' and . != 'none']"
+           + " or anycast/ipv6/address)"
+           + " or unique/ipv6/link-local[. != 'auto' and . != 'none']"
+           + " or unique/ipv6/address" {
+          error-message
+            "With 'unique-on-interface svi',
+             IPv6 anycast addresses need a unique IPv6 address.";
+        }
+        must "dataplane/linux/unique-on-interface != 'macvlan' or not(anycast)"
+           + " or unique/mac != 'auto'"
+           + " or not(unique/ipv4/address or unique/ipv6/address"
+           + " or unique/ipv6/link-local[. != 'auto' and . != 'none'])" {
+          error-message
+            "With 'unique-on-interface macvlan',
+             the unique addresses live on a macvlan and need an explicit
+             unique/mac.";
+        }
+
+        container dataplane {
+          description
+            "Which device of the dataplane carries which address set.";
+          container linux {
+            description
+              "Linux kernel dataplane: the SVI and macvlan devices stacked on
+               it. Each set that is not on the SVI needs a macvlan on the
+               SVI with the set's MAC. zebra finds it by that MAC.";
+            leaf unique-on-interface {
+              type enumeration {
+                enum svi {
+                  value 0;
+                  description
+                    "The SVI carries the unique MAC and addresses. Each
+                     anycast set is a macvlan. Routed egress and ARP/NS
+                     sent by this node use the unique MAC.";
+                }
+                enum macvlan {
+                  value 1;
+                  description
+                    "An anycast set is on the SVI (anycast-on-svi), the
+                     unique set is a macvlan with unique/mac. Routed egress
+                     and ARP/NS sent by this node use the shared MAC.";
+                }
+              }
+              default "macvlan";
+              description
+                "Where the unique set lives when anycast sets exist.
+                 Without anycast sets the unique set is on the SVI.";
+            }
+            leaf anycast-on-svi {
+              type leafref {
+                path "../../../anycast/name";
+              }
+              must "../unique-on-interface = 'macvlan'" {
+                error-message
+                  "anycast-on-svi needs 'unique-on-interface macvlan'.";
+              }
+              description
+                "The anycast set on the SVI with 'unique-on-interface
+                 macvlan'. Needed only with several anycast sets.";
+            }
+          }
+        }
+        leaf unsolicited-neighbor-learning {
+          type enable-disable;
+          description
+            "Learn a neighbor from an ARP reply or neighbor advertisement
+             nobody on this node asked for (Linux: arp_accept and
+             accept_untracked_na on the SVI). Anycast addresses on the IRB
+             itself need it: the reply to another node's request reaches
+             whichever node owns the shared MAC, which then learns and
+             advertises the host. It also lets any host claim an address.
+             Unset: the dataplane setting stays as it is.";
+        }
+        leaf advertise-router-flag {
+          type enable-disable;
+          description
+            "Set the router flag (R) of the ARP/ND extended community
+             (RFC 9047) on the IPv6 unique and anycast routes of this
+             IRB. Whether a route carries the community at all is
+             evpn/arp-nd-community/send of the bridge domain. Interop: a
+             node that answers neighbor solicitations for the address
+             from its EVPN table (FRR neigh_suppress, SR OS proxy-ND)
+             answers with the router flag of the route, and a host that
+             gets an answer without it drops the address from its
+             default router list (RFC 4861 section 7.2.5). Off by default
+             because SR OS sends no router flag on its interface routes.
+             Unset: disable.";
+        }
+        leaf oper-svi {
+          config false;
+          type frr-vrf:linux-ifname;
+          description
+            "The SVI this bridge domain is bound to.";
+        }
+        leaf svi-state {
+          config false;
+          type svi-state;
+          description
+            "Binding state of the SVI. unique/oper-mac (auto) and the
+             advertisement need 'resolved'.";
+        }
+
+        container router-advertisement {
+          presence "Send IPv6 router advertisements.";
+          description
+            "IPv6 router advertisements (RFC 4861) on this bridge domain.
+             IPv6 hosts learn their default router only from them. One
+             address set is the source: its MAC is the source MAC, its
+             link-local the source address, and the node sends while the
+             device of the set has that address.
+
+             - source anycast <set>: every node that serves the set sends
+               the same advertisements, so a host has one default router
+               wherever it is attached and keeps it when it moves or one
+               node stops sending. With redundancy-mode external-vrrp
+               only the active node sends. This is the usual choice. No
+               node announces that it stops: the others still serve the
+               router, and hosts keep the default route and the routes
+               through it. The nodes share no record of what they
+               advertised. What is to be taken from hosts for certain
+               is therefore said by the configuration of every node,
+               which whichever node sends then advertises, also after a
+               handover. To retire the whole router: router-lifetime 0
+               and lifetime 0 for every route, every prefix and the
+               DNS entries. To retire one route or prefix: its lifetime
+               0 and nothing else changed. DNS servers and search
+               domains have one lifetime and can only be retired
+               together. Keep that configured until every node that
+               reads send-state sending has sent three more
+               advertisements to all nodes (sent-to-all-nodes). While
+               no node reads sending, nothing is told. Only then take
+               the entries out or switch the advertisements off. An
+               entry taken straight out is withdrawn only by a node
+               that advertised it and still sends on this bridge
+               domain: enough while all nodes send and get the same
+               commit. Not when the same commit stops the router or
+               moves it to another bridge domain, and not with
+               external-vrrp, where a standby node is silent and a node
+               that takes over knows only what it advertised itself.
+             - source unique: every node sends from its own MAC and
+               link-local, so hosts see one router per node. For a
+               single-node gateway, or with router-lifetime 0 to hand
+               out prefixes and DNS while another router is the default
+               router. A node that stops sending tells the hosts with a
+               final advertisement, if a device can carry it at that
+               moment, the router's own or else the SVI: router
+               lifetime 0, lifetime 0 for every route hosts have
+               through it and for whatever else the node still owed
+               them a withdrawal of, in as many packets as that takes.
+               It carries nothing of the configuration. A router that
+               cannot say so at that moment says nothing later: hosts
+               keep the default route for router-lifetime and a route
+               for its lifetime. If the node advertises that router
+               again it goes on where it stopped. If it advertises
+               another one on the same bridge domain, the old one says
+               goodbye first.
+
+             The configuration of every node of an anycast source must
+             be the same, apart from auto-prefixes, which follow each
+             node's unique addresses in the same subnets.
+
+             A node withdraws what hosts have of its advertisements
+             and the configuration no longer has: the default route
+             when router-lifetime becomes 0, a route, a DNS server, a
+             search domain, and of a prefix what it meant to hosts,
+             on-link or a source of addresses, also when only that flag
+             is switched off. Each goes out with lifetime 0 in three
+             advertisements, 3 seconds apart: behind what the
+             configuration has while it fits one packet, otherwise in
+             packets of its own right behind that one (RFC 4861 section
+             6.2.3). What the configuration has is in every
+             advertisement and keeps its interval. Hosts then drop a
+             route, a DNS entry and an on-link prefix at once. An
+             address a host formed from the prefix is deprecated at
+             once and stays valid for up to two hours (RFC 4862 section
+             5.5.3). With an anycast source the other nodes advertise an
+             entry until they get the same commit.
+
+             A node tells hosts to drop something only while it
+             advertises on their bridge domain. What counts is what the
+             node sent, not the configuration before a commit: a node
+             that cannot send keeps owing hosts the withdrawal through
+             any number of commits, and withdraws when it sends on
+             this bridge domain again. pending-withdrawals counts what
+             is owed. The record lives with this router-advertisement
+             configuration: removing it, restarting zebra or deleting
+             the SVI forgets what hosts hold, and they keep it for its
+             lifetime. Lifetimes are what bounds that. Give what must
+             not outlive the router a lifetime other than infinite, or
+             set its lifetime to 0 before taking it out.
+
+             Advertisements of one router to all nodes are at least 3
+             seconds apart (RFC 4861 section 6.2.6). The final
+             advertisement of a router that stops does not wait for
+             that.
+
+             The values in the header of an advertisement have no such
+             end: with current-hop-limit, reachable-time or
+             retransmit-time at 0 (unspecified) and without the MTU
+             option hosts keep what they were last told.
+
+             Everything must fit one advertisement of 1240 octets, the
+             smallest IPv6 MTU less the IPv6 header: 24 octets, 32 for
+             each prefix, 8 to 24 for each route, 24 for each DNS
+             server, 8 for the MTU option and 8 plus its length rounded
+             up to 8 for each search domain. A commit beyond that is
+             refused.
+
+             A host's solicitation is answered to that host alone.
+
+             A bridge domain has one router configuration. While this
+             container exists, 'ipv6 nd' advertises nothing on the SVI
+             of the bridge domain and on the macvlan interfaces on it,
+             whatever send-state reads and also with admin-state
+             disable. Other interfaces stacked on the SVI are not
+             touched.
+
+             That holds from when zebra has matched the bridge domain
+             to its SVI, also when that SVI goes down and comes up
+             again. 'ipv6 nd' advertisements on such an interface are
+             a configuration error that zebra contains and logs, not
+             a second way to configure the router. Before zebra has
+             matched the interface it may send advertisements of its
+             own, final advertisements included: with a commit that
+             sets both, when a bridge or VLAN changes under them, and
+             when the kernel reports the interface for the first time
+             and already up.
+
+             Interop: SR OS configures router advertisements per IP
+             interface and picks the source MAC with use-virtual-mac.
+             'use-virtual-mac true' on a passive VRRP instance is source
+             anycast, false is source unique. With use-virtual-mac and
+             non-passive VRRP only the master sends, with passive VRRP
+             every node does.
+
+             Not in SR OS: the source can be any anycast set, prefixes
+             follow the unique addresses by default (auto-prefixes),
+             route information options (RFC 4191) and DNS search lists
+             (RFC 8106). The timer leaves have no default so a later
+             revision can inherit them from the vrf. Unset means the
+             RFC 4861 default named in each leaf.";
+          must "source/unique or source/anycast or count(../anycast) = 1" {
+            error-message
+              "router-advertisement needs a source: unique, or an anycast
+               set unless there is exactly one.";
+          }
+          must "source/unique or source/anycast or ../anycast/ipv6/address"
+             + " or ../anycast/ipv6/link-local[. != 'auto' and . != 'none']" {
+            error-message "The router-advertisement source needs IPv6.";
+          }
+          must "not(source/unique) or ../unique/ipv6/address"
+             + " or ../unique/ipv6/link-local[. != 'auto' and . != 'none']" {
+            error-message
+              "router-advertisement source unique needs IPv6 on the unique
+               set.";
+          }
+          must "not(source/unique) or ../unique/ipv6/link-local != 'none'" {
+            error-message "router-advertisement needs an IPv6 link-local.";
+          }
+          must "source/unique or ../anycast[name = current()/source/anycast"
+             + " or not(current()/source/anycast)]/ipv6/link-local != 'none'" {
+            error-message "router-advertisement needs an IPv6 link-local.";
+          }
+          must "not(min-interval) or (max-interval"
+             + " and min-interval * 4 <= max-interval * 3)"
+             + " or (not(max-interval) and min-interval <= 450)" {
+            error-message
+              "min-interval must be at most 0.75 times max-interval (RFC
+               4861 section 6.2.1).";
+          }
+          must "not(router-lifetime) or router-lifetime = 0"
+             + " or (max-interval and router-lifetime >= max-interval)"
+             + " or (not(max-interval) and router-lifetime >= 600)" {
+            error-message
+              "router-lifetime is 0 or at least max-interval (RFC 4861
+               section 6.2.1).";
+          }
+          must "router-lifetime = 0 or ../advertise-router-flag = 'enable'" {
+            error-message
+              "router-advertisement with a router-lifetime other than 0
+               needs 'advertise-router-flag enable': a node that answers
+               neighbor solicitations for this router from its EVPN table
+               must say that it is a router, or hosts drop it.";
+          }
+
+          leaf admin-state {
+            type admin-state;
+            default "enable";
+            description
+              "disable stops the advertisements and keeps the
+               configuration. With source unique a final advertisement
+               with router lifetime 0 tells hosts to drop this router.";
+          }
+          container source {
+            description
+              "The address set the advertisements come from. Unset: the
+               only anycast set.";
+            choice set {
+              description
+                "The set.";
+              leaf unique {
+                type empty;
+                description
+                  "This node's unique MAC and link-local (SR OS
+                   use-virtual-mac false).";
+              }
+              leaf anycast {
+                type leafref {
+                  path "../../../anycast/name";
+                }
+                must "../../../anycast[name = current()]/ipv6/address"
+                   + " or ../../../anycast[name = current()]"
+                   + "/ipv6/link-local[. != 'auto' and . != 'none']" {
+                  error-message
+                    "The router-advertisement source needs IPv6.";
+                }
+                description
+                  "The shared MAC and link-local of this anycast set (SR
+                   OS use-virtual-mac true).";
+              }
+            }
+          }
+          leaf max-interval {
+            type uint16 {
+              range "4..1800";
+            }
+            units "seconds";
+            description
+              "Maximum time between unsolicited advertisements. Unset:
+               600.";
+          }
+          leaf min-interval {
+            type uint16 {
+              range "3..1350";
+            }
+            units "seconds";
+            description
+              "Minimum time between unsolicited advertisements. Each one
+               follows the last after a random time between min-interval
+               and max-interval. Unset: a third of max-interval, at
+               least 3.";
+          }
+          leaf router-lifetime {
+            type uint16 {
+              range "0..9000";
+            }
+            units "seconds";
+            description
+              "How long hosts use this router as default router. 0: not a
+               default router, the advertisements only carry prefixes and
+               options. Unset: 3 times max-interval.";
+          }
+          leaf router-preference {
+            type router-preference;
+            description
+              "Default router preference, e.g. high on the anycast source
+               and low on a backup router. Unset: medium.";
+          }
+          leaf current-hop-limit {
+            type uint8;
+            description
+              "Hop limit hosts use. 0: unspecified, hosts keep the one
+               they have. Unset: 64.";
+          }
+          leaf reachable-time {
+            type uint32 {
+              range "0..3600000";
+            }
+            units "milliseconds";
+            description
+              "Neighbor reachable time. 0: unspecified, hosts keep the
+               one they have. Unset: 0.";
+          }
+          leaf retransmit-time {
+            type uint32;
+            units "milliseconds";
+            description
+              "Neighbor solicitation retransmit time. 0: unspecified,
+               hosts keep the one they have. Unset: 0.";
+          }
+          leaf mtu {
+            type uint16 {
+              range "1280..65535";
+            }
+            description
+              "MTU option. Unset: no MTU option, hosts keep the MTU they
+               were last told.";
+          }
+          leaf managed-configuration {
+            type enable-disable;
+            description
+              "M flag: hosts get addresses from DHCPv6. Unset: disable.";
+          }
+          leaf other-configuration {
+            type enable-disable;
+            description
+              "O flag: hosts get other settings (e.g. DNS) from DHCPv6.
+               Unset: disable.";
+          }
+          leaf auto-prefixes {
+            type enable-disable;
+            description
+              "Advertise the prefix of every IPv6 address of the unique
+               set (on-link, autonomous, RFC 4861 lifetimes). An entry of
+               'prefix' overrides its flags and lifetimes. Without unique
+               addresses (anycast only) list the prefixes in 'prefix'.
+               Unset: enable.";
+          }
+          list prefix {
+            key "prefix";
+            must "valid-lifetime = 'infinite'"
+               + " or (not(valid-lifetime) and not(preferred-lifetime))"
+               + " or (not(valid-lifetime) and preferred-lifetime != 'infinite'"
+               + "     and preferred-lifetime <= 2592000)"
+               + " or (not(preferred-lifetime) and valid-lifetime >= 604800)"
+               + " or (preferred-lifetime != 'infinite'"
+               + "     and preferred-lifetime <= valid-lifetime)" {
+              error-message
+                "preferred-lifetime must not exceed valid-lifetime (unset:
+                 604800 and 2592000). Hosts ignore such a prefix.";
+            }
+            description
+              "Prefix information options, in addition to auto-prefixes or
+               overriding them.";
+            leaf prefix {
+              type inet:ipv6-prefix;
+              description
+                "The prefix.";
+            }
+            leaf on-link {
+              type enable-disable;
+              description
+                "L flag: hosts reach the prefix on the link. disable says
+                 nothing about that to a host. One that was told
+                 on-link before has the prefix withdrawn as on-link.
+                 Unset: enable.";
+            }
+            leaf autonomous {
+              type enable-disable;
+              description
+                "A flag: hosts may form addresses in it (SLAAC). Switched
+                 off for a prefix hosts had it for, the addresses are
+                 withdrawn. Unset: enable.";
+            }
+            leaf valid-lifetime {
+              type ra-lifetime;
+              description
+                "Valid lifetime. Unset: 2592000 (30 days).";
+            }
+            leaf preferred-lifetime {
+              type ra-lifetime;
+              description
+                "Preferred lifetime, at most the valid lifetime. Unset:
+                 604800 (7 days).";
+            }
+          }
+          list route {
+            key "prefix";
+            must "prefix != '::/0'" {
+              error-message
+                "The default route is the router itself: router-lifetime
+                 and router-preference.";
+            }
+            description
+              "Route information options (RFC 4191): more-specific routes
+               hosts send to this router. Not the default route: a
+               second lifetime for it would outlive router-lifetime 0.";
+            leaf prefix {
+              type inet:ipv6-prefix;
+              description
+                "The route.";
+            }
+            leaf preference {
+              type router-preference;
+              description
+                "Route preference. Unset: medium.";
+            }
+            leaf lifetime {
+              type ra-lifetime;
+              description
+                "Route lifetime. Unset: 3 times max-interval.";
+            }
+          }
+          container dns {
+            description
+              "DNS options (RFC 8106).";
+            leaf-list server {
+              type inet:ipv6-address-no-zone;
+              ordered-by user;
+              description
+                "Recursive DNS servers (RDNSS).";
+            }
+            leaf-list search-domain {
+              type inet:domain-name;
+              must ". != '.'" {
+                error-message "The root is no search domain.";
+              }
+              ordered-by user;
+              description
+                "DNS search list (DNSSL).";
+            }
+            leaf lifetime {
+              type ra-lifetime;
+              description
+                "Lifetime of the DNS options. Unset: 3 times
+                 max-interval.";
+            }
+          }
+
+          leaf send-state {
+            config false;
+            type ra-send-state;
+            description
+              "Whether this node sends the advertisements, or why not.";
+          }
+          leaf send-detail {
+            config false;
+            type string;
+            description
+              "The device or address that send-state refers to.";
+          }
+          leaf-list warning {
+            config false;
+            type enumeration {
+              enum no-arp-nd-community {
+                description
+                  "evpn/arp-nd-community/send is none in a domain of the
+                   bridge domain, and router-lifetime is not 0. The
+                   IRB's routes carry no ARP/ND community, so a node
+                   that answers neighbor solicitations for this router
+                   from its EVPN table (FRR neigh_suppress, SR OS
+                   proxy-ND) answers with its own default router flag,
+                   and with R 0 hosts drop the router from their default
+                   router list (RFC 4861 section 7.2.5). Without ND
+                   suppression on the other nodes nothing breaks: the
+                   node that owns the address answers itself. Accepted,
+                   and logged once when it begins.";
+              }
+            }
+            description
+              "A configuration that is accepted but may not work as
+               meant.";
+          }
+          leaf oper-device {
+            config false;
+            type frr-vrf:linux-ifname;
+            description
+              "The device that sends.";
+          }
+          leaf oper-source-address {
+            config false;
+            type inet:ipv6-address-no-zone;
+            description
+              "Source address of the advertisements.";
+          }
+          leaf oper-source-mac {
+            config false;
+            type yang:mac-address;
+            description
+              "Source MAC of the advertisements.";
+          }
+          leaf sent {
+            config false;
+            type yang:counter32;
+            description
+              "Advertisement packets sent since the configuration was
+               applied, of any kind: to all nodes, to one host that
+               asked, final ones, and every packet of an advertisement
+               that took several.";
+          }
+          leaf sent-to-all-nodes {
+            config false;
+            type yang:counter32;
+            description
+              "Advertisements sent to all nodes of the bridge domain
+               with what the configuration has, each counted once
+               however many packets it took. Answers to one host and
+               final advertisements are not counted. Three of them
+               after a commit have told every host that listens.";
+          }
+          leaf last-sent {
+            config false;
+            type yang:date-and-time;
+            description
+              "When the last one was sent.";
+          }
+          leaf solicits-received {
+            config false;
+            type yang:counter32;
+            description
+              "Router solicitations received on the sending device.";
+          }
+          leaf advertisements-received {
+            config false;
+            type yang:counter32;
+            description
+              "Router advertisements received on the sending device: with
+               an anycast source those of the other nodes.";
+          }
+          leaf pending-withdrawals {
+            config false;
+            type yang:gauge32;
+            description
+              "What hosts have of this node's earlier advertisements and
+               this node is still to tell them to drop: the default
+               route, a route, a DNS server, a search domain, a prefix
+               as on-link or as a source of addresses, each counted
+               until three advertisements carried it with lifetime 0
+               or a final advertisement ended it. The count is this
+               node's own: on a node that does not send it stays as it
+               is, and it says nothing of what hosts heard from
+               another node of an anycast source.";
+          }
+        }
+        container unique {
+          description
+            "This node's identity on the bridge domain.";
+          leaf mac {
+            type auto-or-mac;
+            default "auto";
+            description
+              "Unique MAC. auto: the SVI's own MAC, which needs the unique
+               set on the SVI.";
+          }
+          leaf oper-mac {
+            config false;
+            type yang:mac-address;
+            description
+              "Unique MAC in use.";
+          }
+          leaf mac-origin {
+            config false;
+            type frr-vrf:value-origin;
+            description
+              "Where oper-mac comes from.";
+          }
+          leaf advertise-state {
+            config false;
+            type irb-advertise-state;
+            description
+              "What the set advertises. Disagreements with the kernel (no-device,
+               wrong-vrf, no-mac, address-missing) are also logged once they
+               last a minute.";
+          }
+          leaf advertise-detail {
+            config false;
+            type string;
+            description
+              "The device or address that disagrees with the configuration.";
+          }
+          container advertise {
+            description
+              "How the unique MAC and addresses are advertised.";
+            leaf routes {
+              type enumeration {
+                enum none {
+                  description
+                    "Not advertised.";
+                }
+                enum mac {
+                  description
+                    "One MAC-only route per MAC in use. Interop: for
+                     nodes that reuse the same IP on every node with
+                     their own MAC (Cumulus-style SVI IP reuse, FRR
+                     commit 243b74eda6): a MAC/IP route per node would
+                     claim one IP from several MACs, a MAC-only route
+                     still lets a multihoming peer forward an ARP reply
+                     to the right node instead of flooding it.";
+                }
+                enum mac-ip {
+                  description
+                    "One MAC/IP route per address.";
+                }
+              }
+              description
+                "Route type. Unset: mac-ip.";
+            }
+          }
+          container ipv4 {
+            description
+              "IPv4 addresses.";
+            leaf-list address {
+              type inet:ipv4-address-and-prefix;
+              description
+                "Unique per node.";
+            }
+          }
+          container ipv6 {
+            description
+              "IPv6 addresses.";
+            leaf link-local {
+              type link-local;
+              default "auto";
+              must ". = 'auto' or . = 'none' or starts-with(., 'fe80:')" {
+                error-message "link-local must be an fe80:: address.";
+              }
+              description
+                "Link-local address.";
+            }
+            leaf-list address {
+              type inet:ipv6-address-and-prefix;
+              description
+                "Unique per node.";
+            }
+          }
+          list conflict {
+            config false;
+            key "vtep";
+            description
+              "Peers advertising this node's unique MAC (a duplicate MAC)
+               or one of its unique addresses with another MAC (a
+               duplicate address). This node keeps its routes and
+               installs none of theirs.";
+            leaf vtep {
+              type inet:ip-address;
+              description
+                "The peer.";
+            }
+            leaf-list address {
+              type inet:ip-address;
+              description
+                "The addresses it advertises with the MAC, and the unique
+                 addresses it advertises with another MAC.";
+            }
+            leaf-list other-mac {
+              type yang:mac-address;
+              description
+                "The MACs it advertises unique addresses with.";
+            }
+          }
+        }
+
+        list anycast {
+          key "name";
+          description
+            "A first-hop gateway that every node serves with the same MAC
+             and addresses (RFC 9135 section 4.1, option 1).";
+          must "ipv4 or ipv6/link-local[. != 'auto' and . != 'none'] or ipv6/address" {
+            error-message "An anycast set needs at least one address.";
+          }
+          must "redundancy-mode != 'vrrp' or not(ipv6/address)"
+             + " or ipv6/link-local[. != 'auto' and . != 'none']" {
+            error-message "VRRPv3 needs an IPv6 link-local for further IPv6 addresses.";
+          }
+          must "redundancy-mode != 'vrrp' or count(ipv4) <= 255" {
+            error-message
+              "A vrrp set has at most 255 IPv4 addresses: an advertisement counts them in 8 bits.";
+          }
+          must "redundancy-mode != 'vrrp'"
+             + " or count(ipv6/address)"
+             + " + count(ipv6/link-local[. != 'auto' and . != 'none']) <= 255" {
+            error-message
+              "A vrrp set has at most 255 IPv6 addresses, the link-local included: an advertisement counts them in 8 bits.";
+          }
+          must "redundancy-mode != 'vrrp' or mac = 'auto'" {
+            error-message
+              "redundancy-mode vrrp uses the VRRP MAC of its group-id: leave mac at auto.";
+          }
+          must "redundancy-mode != 'vrrp'"
+             + " or ../dataplane/linux/unique-on-interface = 'svi'" {
+            error-message "redundancy-mode vrrp needs 'unique-on-interface svi'.";
+          }
+
+          leaf name {
+            type frr-vrf:name-type;
+            description
+              "Name of the set.";
+          }
+          leaf mac {
+            type auto-or-mac;
+            default "auto";
+            description
+              "Shared MAC. With redundancy-mode vrrp only auto: the
+               VRRP MACs of vrrp/group-id.";
+          }
+          leaf auto-mac-id {
+            type uint8 {
+              range "1..255";
+            }
+            default "1";
+            description
+              "Last octet of the auto MAC: 00:00:5e:00:01:<auto-mac-id> for
+               IPv4, 00:00:5e:00:02:<auto-mac-id> for IPv6 (RFC 9135 section
+               4.1). Only used with mac auto. Interop: this is the VRRP
+               virtual MAC scheme, so a node using VRRP for the same
+               gateway (e.g. SR OS passive VRRP) has the same MAC when
+               auto-mac-id equals its VRID. Not used with
+               redundancy-mode vrrp, whose MACs take vrrp/group-id as
+               last octet.";
+          }
+          leaf oper-mac-ipv4 {
+            config false;
+            type yang:mac-address;
+            description
+              "Shared MAC in use for IPv4.";
+          }
+          leaf oper-mac-ipv6 {
+            config false;
+            type yang:mac-address;
+            description
+              "Shared MAC in use for IPv6.";
+          }
+          leaf mac-origin {
+            config false;
+            type frr-vrf:value-origin;
+            description
+              "Where the shared MACs come from.";
+          }
+          leaf advertise-state {
+            config false;
+            type irb-advertise-state;
+            description
+              "What the set advertises. Disagreements with the kernel (no-device,
+               wrong-vrf, no-mac, address-missing) are also logged once they
+               last a minute.";
+          }
+          leaf advertise-detail {
+            config false;
+            type string;
+            description
+              "The device or address that disagrees with the configuration.";
+          }
+          list peer {
+            config false;
+            key "vtep";
+            description
+              "Peers advertising the set's MAC, from every route of theirs
+               for it, whether or not it is the best one. None of their
+               routes is installed: the MAC and the addresses are local.
+               A difference to this node's set is reported in the log
+               once it lasted 60 seconds.";
+            leaf vtep {
+              type inet:ip-address;
+              description
+                "The peer.";
+            }
+            leaf static {
+              type boolean;
+              description
+                "Every route of the peer for the MAC is static (MAC
+                 Mobility static flag, or the Default Gateway community
+                 where it counts as static). Absent while BGP has more
+                 paths for the MAC than it reports (256): whether all
+                 are static is not known then.";
+            }
+            leaf-list extra-address {
+              type inet:ip-address;
+              description
+                "Addresses the peer advertises with the MAC that the set
+                 lacks. Nothing is installed for them: the MAC is local.";
+            }
+            leaf-list missing-address {
+              type inet:ip-address;
+              description
+                "Addresses of the set the peer does not advertise with the
+                 set's MAC.";
+            }
+            leaf-list other-mac {
+              type yang:mac-address;
+              description
+                "MACs the peer advertises addresses of the set with. None
+                 of these routes is installed: the address stays local.
+                 A peer with its own MAC per node for a shared address
+                 (RFC 9135 section 4.2, option 2) shows up here.";
+            }
+          }
+          leaf redundancy-mode {
+            type enumeration {
+              enum all-active {
+                description
+                  "Every node serves and advertises the addresses.";
+              }
+              enum external-vrrp {
+                description
+                  "VRRP outside FRR (e.g. keepalived) makes one node active
+                   and moves the addresses to its device. A node advertises
+                   them while its device has them. A standby node without
+                   them is not misconfigured.";
+              }
+              enum vrrp {
+                description
+                  "FRR runs VRRP (vrrpd) for the set, with the settings
+                   of vrrp: only the master serves and advertises the
+                   addresses. zebra holds the set's devices protodown
+                   on every node that is not master, also while no
+                   vrrpd is connected. The addresses stay on the
+                   devices in every VRRP state.";
+              }
+            }
+            default "all-active";
+            description
+              "Which nodes serve the addresses.";
+          }
+          container vrrp {
+            when "../redundancy-mode = 'vrrp'";
+            description
+              "VRRP (RFC 5798) of a redundancy-mode vrrp set. One set
+               has an IPv4 and an IPv6 VRRP instance with the same
+               group-id, priority and timers, one per address family
+               it has, so both fail over together. Each family's
+               device is a macvlan on the SVI with the VRRP MAC
+               00:00:5e:00:01:<group-id> (IPv4) or
+               00:00:5e:00:02:<group-id> (IPv6).";
+            must "not(version = '2' or ipv4/version) or ../ipv4" {
+              error-message
+                "VRRP version 2 and ipv4/version apply to IPv4 only: the set has no IPv4 address.";
+            }
+            must "not(ipv4/version = '2' or (not(ipv4/version) and version = '2'))"
+               + " or advertisement-interval mod 100 = 0" {
+              error-message "VRRP version 2 carries the interval in seconds.";
+            }
+            must "checksum-ipv4-pseudo-header = 'true'"
+               + " or (../ipv4 and ipv4/advertisement-family = 'ipv4'"
+               + " and not(ipv4/version = '2' or (not(ipv4/version) and version = '2')))" {
+              error-message
+                "checksum-ipv4-pseudo-header only applies to VRRP version 3 for IPv4.";
+            }
+            must "ipv4/advertisement-family = 'ipv4'"
+               + " or (../ipv4"
+               + " and not(ipv4/version = '2' or (not(ipv4/version) and version = '2')))" {
+              error-message
+                "ipv4 advertisement-family ipv6 needs IPv4 addresses, and the IPv6 instance speaks version 3.";
+            }
+            leaf group-id {
+              type uint8 {
+                range "1..255";
+              }
+              mandatory true;
+              description
+                "The virtual router ID (VRID) of both instances, and the
+                 last octet of the set's MACs. Unique among the vrrp
+                 sets of an IRB. Must equal the VRID of the peer
+                 routers.";
+            }
+            leaf version {
+              type enumeration {
+                enum 2 {
+                  description
+                    "VRRPv2 (RFC 3768).";
+                }
+                enum 3 {
+                  description
+                    "VRRPv3 (RFC 5798).";
+                }
+              }
+              default "3";
+              description
+                "The VRRP version of the families, which ipv4/version
+                 overrides for IPv4. IPv6 always speaks 3, so 2
+                 reaches IPv4 only. Interop: SR OS speaks only VRRPv2
+                 for IPv4 and VRRPv3 for IPv6, so a set that shares a
+                 VRID with SR OS uses 2 for IPv4.";
+            }
+            leaf priority {
+              type uint8 {
+                range "1..254";
+              }
+              default "100";
+              description
+                "Priority in the election: the highest wins. 255, the
+                 address owner, is not offered.";
+            }
+            leaf preempt {
+              type boolean;
+              default "true";
+              description
+                "true: a node with a higher priority takes over from a
+                 master with a lower one.";
+            }
+            leaf advertisement-interval {
+              type uint16 {
+                range "1..4095";
+              }
+              units "centiseconds";
+              default "100";
+              description
+                "Interval between the master's advertisements. The
+                 master down interval is three of them plus the skew
+                 time. With VRRP version 2 a whole number of seconds,
+                 which must equal the peers' interval.";
+            }
+            leaf checksum-ipv4-pseudo-header {
+              type boolean;
+              default "true";
+              description
+                "Whether the VRRPv3 checksum of IPv4 advertisements
+                 covers the IPv4 pseudo-header, on send and receive
+                 (RFC 5798 section 5.2.8). false only for an IPv4
+                 instance at version 3. Interop: some implementations
+                 compute the VRRPv3 IPv4 checksum without the
+                 pseudo-header (vrrpd's
+                 'checksum-with-ipv4-pseudoheader').";
+            }
+            leaf admin-state {
+              type admin-state;
+              default "enable";
+              description
+                "disable: the instances stop, a master gives up its role
+                 first (priority 0), and the set serves on no node of
+                 this configuration.";
+            }
+            container ipv4 {
+              description
+                "The IPv4 instance.";
+              leaf version {
+                type enumeration {
+                  enum 2 {
+                    description
+                      "VRRPv2 (RFC 3768).";
+                  }
+                  enum 3 {
+                    description
+                      "VRRPv3 (RFC 5798).";
+                  }
+                }
+                description
+                  "The VRRP version of the IPv4 instance. Unset:
+                   ../version.";
+              }
+              leaf advertisement-family {
+                type enumeration {
+                  enum ipv4 {
+                    description
+                      "The IPv4 instance elects for the IPv4 addresses.
+                       Its advertisements leave from the SVI's IPv4
+                       address.";
+                  }
+                  enum ipv6 {
+                    description
+                      "No IPv4 instance. The IPv6 instance (version 3)
+                       elects for the IPv4 addresses too and its
+                       advertisements leave from the SVI's IPv6
+                       link-local, so the SVI needs no IPv4 address. The
+                       devices do not change: the IPv4 addresses keep
+                       their macvlan with 00:00:5e:00:01:<group-id>, the
+                       advertisements leave through the macvlan with
+                       00:00:5e:00:02:<group-id>, which a set without
+                       IPv6 addresses needs as well, for them alone.
+                       Without IPv6 addresses an advertisement lists
+                       none, against RFC 9568 section 5.2.5: only a
+                       node in this mode hears it. Interop: keepalived
+                       with native_ipv6 and virtual_ipaddress_excluded.";
+                  }
+                }
+                default "ipv4";
+                description
+                  "Over which address family the IPv4 addresses are
+                   advertised.";
+              }
+            }
+            leaf ipv4-state {
+              config false;
+              type vrrp-state;
+              description
+                "The state of the VRRP instance that elects for the IPv4
+                 addresses, as zebra knows it from vrrpd. Absent without
+                 IPv4 addresses.";
+            }
+            leaf ipv6-state {
+              config false;
+              type vrrp-state;
+              description
+                "The state of the IPv6 instance, as zebra knows it from
+                 vrrpd. Absent without IPv6 addresses.";
+            }
+            leaf ipv4-version {
+              config false;
+              type uint8 {
+                range "2..3";
+              }
+              description
+                "The VRRP version the IPv4 instance speaks: ipv4/version,
+                 else version. Absent without an IPv4 instance.";
+            }
+            leaf state-detail {
+              config false;
+              type string;
+              description
+                "Why a family is in initialize.";
+            }
+          }
+          container advertise {
+            description
+              "How the shared MACs and addresses are advertised.";
+            leaf routes {
+              type enumeration {
+                enum none {
+                  description
+                    "Not advertised.";
+                }
+                enum mac {
+                  description
+                    "One MAC-only route per MAC in use. Interop: for
+                     nodes that reuse the same IP on every node with
+                     their own MAC (Cumulus-style SVI IP reuse, FRR
+                     commit 243b74eda6): a MAC/IP route per node would
+                     claim one IP from several MACs, a MAC-only route
+                     still lets a multihoming peer forward an ARP reply
+                     to the right node instead of flooding it.";
+                }
+                enum mac-ip {
+                  description
+                    "One MAC/IP route per address.";
+                }
+              }
+              description
+                "Route type. Unset: mac-ip.";
+            }
+            leaf override-flag {
+              type override-flag-setting;
+              description
+                "The override flag (O) of the ARP/ND extended community
+                 on this set's IPv6 routes, over the bridge domain's
+                 evpn/arp-nd-community/anycast-override-flag. Unset:
+                 that one. The value in use per domain is in the bridge
+                 domain's evpn/arp-nd-community/anycast list.";
+            }
+          }
+          leaf-list ipv4 {
+            type inet:ipv4-address-no-zone;
+            description
+              "IPv4 addresses.";
+          }
+          container ipv6 {
+            description
+              "IPv6 addresses.";
+            leaf link-local {
+              type link-local;
+              default "auto";
+              must ". = 'auto' or . = 'none' or starts-with(., 'fe80:')" {
+                error-message "link-local must be an fe80:: address.";
+              }
+              description
+                "Link-local address, the source of router advertisements.";
+            }
+            leaf-list address {
+              type inet:ipv6-address-no-zone;
+              description
+                "Further IPv6 addresses.";
+            }
+          }
+        }
+      }
+    }
+  }
+
+  augment "/frr-vrf:vrf" {
+    description
+      "The EVPN attachment of a VRF.";
+    container l3vpn {
+      description
+        "The VRF as a tenant: how it appears in each domain (its IP-VRF,
+         RFC 9135) and its settings over all of them. Only a VRF of
+         type tenant or shared holds it.";
+      container evpn {
+        description
+          "EVPN settings of the tenant for all its domains.";
+        uses rt2-irb-model {
+          refine "rt2-irb-model/send" {
+            must "../../../../frr-vrf:type = 'tenant'"
+               + " or ../../../../frr-vrf:type = 'shared'" {
+              error-message
+                "The l3vpn block is of a vrf of type tenant or shared.";
+            }
+          }
+        }
+      }
+
+      list domain {
+        key "name";
+        must "../../frr-vrf:type = 'tenant' or ../../frr-vrf:type = 'shared'" {
+          error-message
+            "The l3vpn block is of a vrf of type tenant or shared.";
+        }
         description
           "How this tenant appears in one domain: its IP-VRF (RFC 9135).";
 
@@ -1267,7 +2699,7 @@ module frr-services {
                 "Own address, of the family of the tenant's VXLAN local
                  endpoint (tunnel source): remote VTEPs encapsulate
                  towards it. Unset: for an IPv4 local endpoint the router
-                 ID of l3vpn default, for an IPv6 one a global IPv6
+                 ID of vrf default, for an IPv6 one a global IPv6
                  address of a loopback device of the default VRF other
                  than the local endpoint. The family of the local endpoint
                  is known once the L3VNI's VXLAN device exists, and it
@@ -1290,1460 +2722,6 @@ module frr-services {
             }
           }
           uses rt2-irb-model;
-        }
-      }
-
-      list vpls {
-        key "name";
-        description
-          "A bridge domain, nested under its tenant.";
-
-        leaf name {
-          type name-type;
-          description
-            "Bridge domain name.";
-        }
-
-        list domain {
-          key "name";
-          description
-            "How this bridge domain appears in one domain.";
-
-          leaf name {
-            type leafref {
-              path "/frr-svc:services/frr-svc:domain/frr-svc:name";
-            }
-            description
-              "The domain.";
-          }
-
-          container evpn {
-            description
-              "EVPN parameters in this domain.";
-            leaf vni {
-              when "/frr-svc:services/frr-svc:domain[frr-svc:name = current()/../../frr-svc:name]"
-                 + "/frr-svc:transport/frr-svc:vxlan";
-              type vni;
-              mandatory true;
-              description
-                "L2VNI (VXLAN domains).";
-            }
-            container mac-ip {
-              description
-                "MAC/IP advertisement routes.";
-              leaf advertise {
-                type enable-disable;
-                description
-                  "Advertise the bridge domain's MAC/IP routes in this domain:
-                   learned hosts and the IRB's unique and anycast addresses.
-                   Interop: the same scope as SR OS 'bgp-evpn routes mac-ip
-                   advertise false', which withdraws every RT-2 of the
-                   R-VPLS, hosts included, so one intent gives the same
-                   routes on both. Unset: enable.";
-              }
-            }
-            uses evpn-community-settings {
-              augment "default-gateway-community" {
-                description
-                  "The value in use in this bridge domain.";
-                leaf oper-receive {
-                  config false;
-                  type default-gateway-receive;
-                  description
-                    "receive in use.";
-                }
-                leaf receive-origin {
-                  config false;
-                  type setting-origin;
-                  description
-                    "Where oper-receive comes from.";
-                }
-              }
-              augment "arp-nd-community" {
-                description
-                  "The values in use in this bridge domain.";
-                leaf oper-send {
-                  config false;
-                  type arp-nd-send;
-                  description
-                    "send in use.";
-                }
-                leaf send-origin {
-                  config false;
-                  type setting-origin;
-                  description
-                    "Where oper-send comes from.";
-                }
-                leaf oper-default-router-flag {
-                  config false;
-                  type arp-nd-default-router;
-                  description
-                    "default-router-flag in use.";
-                }
-                leaf default-router-flag-origin {
-                  config false;
-                  type setting-origin;
-                  description
-                    "Where oper-default-router-flag comes from.";
-                }
-                leaf oper-receive-immutable-flag {
-                  config false;
-                  type arp-nd-receive-immutable;
-                  description
-                    "receive-immutable-flag in use.";
-                }
-                leaf receive-immutable-flag-origin {
-                  config false;
-                  type setting-origin;
-                  description
-                    "Where oper-receive-immutable-flag comes from.";
-                }
-                leaf oper-anycast-override-flag {
-                  config false;
-                  type override-flag-setting;
-                  description
-                    "anycast-override-flag in use, for a set without its
-                     own override-flag.";
-                }
-                leaf anycast-override-flag-origin {
-                  config false;
-                  type setting-origin;
-                  description
-                    "Where oper-anycast-override-flag comes from.";
-                }
-                list anycast {
-                  config false;
-                  key "name";
-                  description
-                    "The O flag each anycast set of the IRB sends in this
-                     domain.";
-                  leaf name {
-                    type name-type;
-                    description
-                      "The anycast set.";
-                  }
-                  leaf oper-override-flag {
-                    type boolean;
-                    description
-                      "true: O 1 on the set's IPv6 routes.";
-                  }
-                  leaf override-flag-origin {
-                    type setting-origin;
-                    description
-                      "Where oper-override-flag comes from.";
-                  }
-                }
-              }
-            }
-            uses evpn-route-distinguisher;
-            uses evpn-route-targets;
-            leaf flooding {
-              type flooding;
-              description
-                "Unset: the domain's evpn/flooding.";
-            }
-            leaf advertise-subnet-prefix-route {
-              type enable-disable;
-              description
-                "The subnets of the bridge domain's SVI are advertised as
-                 IP prefix routes of the tenant, for peers without an
-                 IRB in this bridge domain. Unset: disable.";
-            }
-            container receive-state {
-              config false;
-              description
-                "Received routes and local neighbors that claimed an entry of
-                 this node and were refused. zebra keeps its own entry and
-                 installs or learns nothing. A peer serving the same anycast
-                 set is not a refusal (see irb/anycast/peer).";
-              leaf unique-mac {
-                type yang:zero-based-counter32;
-                description
-                  "Peer routes for this node's unique IRB MAC.";
-              }
-              leaf irb-address {
-                type yang:zero-based-counter32;
-                description
-                  "Peer routes for an IRB address with another MAC.";
-              }
-              leaf device-mac {
-                type yang:zero-based-counter32;
-                description
-                  "Peer routes for the MAC of a local device: installing
-                   one would move the bridge's local FDB entry to the
-                   VXLAN port.";
-              }
-              leaf local-irb-address {
-                type yang:zero-based-counter32;
-                description
-                  "Local neighbors for an IRB address.";
-              }
-              leaf local-remote-static {
-                type yang:zero-based-counter32;
-                description
-                  "Local hosts claiming a MAC or address a peer advertises
-                   as static (RFC 7432 section 15.2).";
-              }
-              leaf local-irb-mac {
-                type yang:zero-based-counter32;
-                description
-                  "Local neighbors with the MAC of an IRB set: no host
-                   shares the MAC of an IRB device.";
-              }
-              leaf local-remote-immutable {
-                type yang:zero-based-counter32;
-                description
-                  "Local hosts claiming an address with another MAC than a
-                   peer's binding with I 1 (arp-nd-community/
-                   receive-immutable-flag honor): the kernel learned the
-                   host's binding, or the host had it when the peer's
-                   route came.";
-              }
-              container last {
-                description
-                  "The last refusal.";
-                leaf reason {
-                  type enumeration {
-                    enum unique-mac {
-                      description
-                        "See unique-mac.";
-                    }
-                    enum irb-address {
-                      description
-                        "See irb-address.";
-                    }
-                    enum device-mac {
-                      description
-                        "See device-mac.";
-                    }
-                    enum local-irb-address {
-                      description
-                        "See local-irb-address.";
-                    }
-                    enum local-remote-static {
-                      description
-                        "See local-remote-static.";
-                    }
-                    enum local-irb-mac {
-                      description
-                        "See local-irb-mac.";
-                    }
-                    enum local-remote-immutable {
-                      description
-                        "See local-remote-immutable.";
-                    }
-                  }
-                  description
-                    "Why.";
-                }
-                leaf mac {
-                  type yang:mac-address;
-                  description
-                    "The MAC of the route or neighbor.";
-                }
-                leaf address {
-                  type inet:ip-address;
-                  description
-                    "Its address, absent for a MAC-only route.";
-                }
-                leaf vtep {
-                  type inet:ip-address;
-                  description
-                    "The peer, absent for a local neighbor.";
-                }
-                leaf time {
-                  type yang:date-and-time;
-                  description
-                    "When.";
-                }
-              }
-            }
-          }
-        }
-
-        container irb {
-          description
-            "Optional routed interface (SVI) of this bridge domain in the
-             tenant VRF. It carries up to two kinds of addresses: the
-             'unique' identity of this node, and 'anycast' first-hop
-             gateways that every node shares. Each set has one MAC. Which
-             device carries which set is dataplane specific (dataplane).
-
-             zebra creates no devices and installs no addresses. It
-             advertises an address only while the device that must carry it
-             has it, is up and is not protodown.";
-
-          must "dataplane/linux/unique-on-interface != 'macvlan' or not(anycast)"
-             + " or unsolicited-neighbor-learning = 'enable'" {
-            error-message
-              "An anycast set on the SVI ('unique-on-interface macvlan') needs
-               'unsolicited-neighbor-learning enable'. Without it, set
-               'unique-on-interface svi' and give 'unique' an address of each
-               anycast family.";
-          }
-          must "dataplane/linux/unique-on-interface != 'macvlan' or count(anycast) <= 1"
-             + " or dataplane/linux/anycast-on-svi" {
-            error-message
-              "With several anycast sets and 'unique-on-interface macvlan',
-               anycast-on-svi names the set on the SVI.";
-          }
-          must "dataplane/linux/unique-on-interface != 'svi'"
-             + " or not(anycast[not(redundancy-mode = 'vrrp'"
-             + " and vrrp/ipv4/advertisement-family = 'ipv6')]/ipv4)"
-             + " or unique/ipv4/address" {
-            error-message
-              "With 'unique-on-interface svi',
-               IPv4 anycast addresses need a unique IPv4 address.";
-            description
-              "This node resolves hosts from its unique address. A vrrp set
-               with ipv4/advertisement-family ipv6 needs none: its IPv4
-               addresses are on their macvlan with the subnet's prefix, so
-               the master resolves hosts from there, the SVI needs no IPv4
-               address.";
-          }
-          must "dataplane/linux/unique-on-interface != 'svi'"
-             + " or not(anycast/ipv6/link-local[. != 'auto' and . != 'none']"
-             + " or anycast/ipv6/address)"
-             + " or unique/ipv6/link-local[. != 'auto' and . != 'none']"
-             + " or unique/ipv6/address" {
-            error-message
-              "With 'unique-on-interface svi',
-               IPv6 anycast addresses need a unique IPv6 address.";
-          }
-          must "dataplane/linux/unique-on-interface != 'macvlan' or not(anycast)"
-             + " or unique/mac != 'auto'"
-             + " or not(unique/ipv4/address or unique/ipv6/address"
-             + " or unique/ipv6/link-local[. != 'auto' and . != 'none'])" {
-            error-message
-              "With 'unique-on-interface macvlan',
-               the unique addresses live on a macvlan and need an explicit
-               unique/mac.";
-          }
-
-          container dataplane {
-            description
-              "Which device of the dataplane carries which address set.";
-            container linux {
-              description
-                "Linux kernel dataplane: the SVI and macvlan devices stacked on
-                 it. Each set that is not on the SVI needs a macvlan on the
-                 SVI with the set's MAC. zebra finds it by that MAC.";
-              leaf unique-on-interface {
-                type enumeration {
-                  enum svi {
-                    value 0;
-                    description
-                      "The SVI carries the unique MAC and addresses. Each
-                       anycast set is a macvlan. Routed egress and ARP/NS
-                       sent by this node use the unique MAC.";
-                  }
-                  enum macvlan {
-                    value 1;
-                    description
-                      "An anycast set is on the SVI (anycast-on-svi), the
-                       unique set is a macvlan with unique/mac. Routed egress
-                       and ARP/NS sent by this node use the shared MAC.";
-                  }
-                }
-                default "macvlan";
-                description
-                  "Where the unique set lives when anycast sets exist.
-                   Without anycast sets the unique set is on the SVI.";
-              }
-              leaf anycast-on-svi {
-                type leafref {
-                  path "../../../anycast/name";
-                }
-                must "../unique-on-interface = 'macvlan'" {
-                  error-message
-                    "anycast-on-svi needs 'unique-on-interface macvlan'.";
-                }
-                description
-                  "The anycast set on the SVI with 'unique-on-interface
-                   macvlan'. Needed only with several anycast sets.";
-              }
-            }
-          }
-          leaf unsolicited-neighbor-learning {
-            type enable-disable;
-            description
-              "Learn a neighbor from an ARP reply or neighbor advertisement
-               nobody on this node asked for (Linux: arp_accept and
-               accept_untracked_na on the SVI). Anycast addresses on the IRB
-               itself need it: the reply to another node's request reaches
-               whichever node owns the shared MAC, which then learns and
-               advertises the host. It also lets any host claim an address.
-               Unset: the dataplane setting stays as it is.";
-          }
-          leaf advertise-router-flag {
-            type enable-disable;
-            description
-              "Set the router flag (R) of the ARP/ND extended community
-               (RFC 9047) on the IPv6 unique and anycast routes of this
-               IRB. Whether a route carries the community at all is
-               evpn/arp-nd-community/send of the bridge domain. Interop: a
-               node that answers neighbor solicitations for the address
-               from its EVPN table (FRR neigh_suppress, SR OS proxy-ND)
-               answers with the router flag of the route, and a host that
-               gets an answer without it drops the address from its
-               default router list (RFC 4861 section 7.2.5). Off by default
-               because SR OS sends no router flag on its interface routes.
-               Unset: disable.";
-          }
-          leaf oper-svi {
-            config false;
-            type linux-ifname;
-            description
-              "The SVI this bridge domain is bound to.";
-          }
-          leaf svi-state {
-            config false;
-            type svi-state;
-            description
-              "Binding state of the SVI. unique/oper-mac (auto) and the
-               advertisement need 'resolved'.";
-          }
-
-          container router-advertisement {
-            presence "Send IPv6 router advertisements.";
-            description
-              "IPv6 router advertisements (RFC 4861) on this bridge domain.
-               IPv6 hosts learn their default router only from them. One
-               address set is the source: its MAC is the source MAC, its
-               link-local the source address, and the node sends while the
-               device of the set has that address.
-
-               - source anycast <set>: every node that serves the set sends
-                 the same advertisements, so a host has one default router
-                 wherever it is attached and keeps it when it moves or one
-                 node stops sending. With redundancy-mode external-vrrp
-                 only the active node sends. This is the usual choice. No
-                 node announces that it stops: the others still serve the
-                 router, and hosts keep the default route and the routes
-                 through it. The nodes share no record of what they
-                 advertised. What is to be taken from hosts for certain
-                 is therefore said by the configuration of every node,
-                 which whichever node sends then advertises, also after a
-                 handover. To retire the whole router: router-lifetime 0
-                 and lifetime 0 for every route, every prefix and the
-                 DNS entries. To retire one route or prefix: its lifetime
-                 0 and nothing else changed. DNS servers and search
-                 domains have one lifetime and can only be retired
-                 together. Keep that configured until every node that
-                 reads send-state sending has sent three more
-                 advertisements to all nodes (sent-to-all-nodes). While
-                 no node reads sending, nothing is told. Only then take
-                 the entries out or switch the advertisements off. An
-                 entry taken straight out is withdrawn only by a node
-                 that advertised it and still sends on this bridge
-                 domain: enough while all nodes send and get the same
-                 commit. Not when the same commit stops the router or
-                 moves it to another bridge domain, and not with
-                 external-vrrp, where a standby node is silent and a node
-                 that takes over knows only what it advertised itself.
-               - source unique: every node sends from its own MAC and
-                 link-local, so hosts see one router per node. For a
-                 single-node gateway, or with router-lifetime 0 to hand
-                 out prefixes and DNS while another router is the default
-                 router. A node that stops sending tells the hosts with a
-                 final advertisement, if a device can carry it at that
-                 moment, the router's own or else the SVI: router
-                 lifetime 0, lifetime 0 for every route hosts have
-                 through it and for whatever else the node still owed
-                 them a withdrawal of, in as many packets as that takes.
-                 It carries nothing of the configuration. A router that
-                 cannot say so at that moment says nothing later: hosts
-                 keep the default route for router-lifetime and a route
-                 for its lifetime. If the node advertises that router
-                 again it goes on where it stopped. If it advertises
-                 another one on the same bridge domain, the old one says
-                 goodbye first.
-
-               The configuration of every node of an anycast source must
-               be the same, apart from auto-prefixes, which follow each
-               node's unique addresses in the same subnets.
-
-               A node withdraws what hosts have of its advertisements
-               and the configuration no longer has: the default route
-               when router-lifetime becomes 0, a route, a DNS server, a
-               search domain, and of a prefix what it meant to hosts,
-               on-link or a source of addresses, also when only that flag
-               is switched off. Each goes out with lifetime 0 in three
-               advertisements, 3 seconds apart: behind what the
-               configuration has while it fits one packet, otherwise in
-               packets of its own right behind that one (RFC 4861 section
-               6.2.3). What the configuration has is in every
-               advertisement and keeps its interval. Hosts then drop a
-               route, a DNS entry and an on-link prefix at once. An
-               address a host formed from the prefix is deprecated at
-               once and stays valid for up to two hours (RFC 4862 section
-               5.5.3). With an anycast source the other nodes advertise an
-               entry until they get the same commit.
-
-               A node tells hosts to drop something only while it
-               advertises on their bridge domain. What counts is what the
-               node sent, not the configuration before a commit: a node
-               that cannot send keeps owing hosts the withdrawal through
-               any number of commits, and withdraws when it sends on
-               this bridge domain again. pending-withdrawals counts what
-               is owed. The record lives with this router-advertisement
-               configuration: removing it, restarting zebra or deleting
-               the SVI forgets what hosts hold, and they keep it for its
-               lifetime. Lifetimes are what bounds that. Give what must
-               not outlive the router a lifetime other than infinite, or
-               set its lifetime to 0 before taking it out.
-
-               Advertisements of one router to all nodes are at least 3
-               seconds apart (RFC 4861 section 6.2.6). The final
-               advertisement of a router that stops does not wait for
-               that.
-
-               The values in the header of an advertisement have no such
-               end: with current-hop-limit, reachable-time or
-               retransmit-time at 0 (unspecified) and without the MTU
-               option hosts keep what they were last told.
-
-               Everything must fit one advertisement of 1240 octets, the
-               smallest IPv6 MTU less the IPv6 header: 24 octets, 32 for
-               each prefix, 8 to 24 for each route, 24 for each DNS
-               server, 8 for the MTU option and 8 plus its length rounded
-               up to 8 for each search domain. A commit beyond that is
-               refused.
-
-               A host's solicitation is answered to that host alone.
-
-               A bridge domain has one router configuration. While this
-               container exists, 'ipv6 nd' advertises nothing on the SVI
-               of the bridge domain and on the macvlan interfaces on it,
-               whatever send-state reads and also with admin-state
-               disable. Other interfaces stacked on the SVI are not
-               touched.
-
-               That holds from when zebra has matched the bridge domain
-               to its SVI, also when that SVI goes down and comes up
-               again. 'ipv6 nd' advertisements on such an interface are
-               a configuration error that zebra contains and logs, not
-               a second way to configure the router. Before zebra has
-               matched the interface it may send advertisements of its
-               own, final advertisements included: with a commit that
-               sets both, when a bridge or VLAN changes under them, and
-               when the kernel reports the interface for the first time
-               and already up.
-
-               Interop: SR OS configures router advertisements per IP
-               interface and picks the source MAC with use-virtual-mac.
-               'use-virtual-mac true' on a passive VRRP instance is source
-               anycast, false is source unique. With use-virtual-mac and
-               non-passive VRRP only the master sends, with passive VRRP
-               every node does.
-
-               Not in SR OS: the source can be any anycast set, prefixes
-               follow the unique addresses by default (auto-prefixes),
-               route information options (RFC 4191) and DNS search lists
-               (RFC 8106). The timer leaves have no default so a later
-               revision can inherit them from the l3vpn. Unset means the
-               RFC 4861 default named in each leaf.";
-            must "source/unique or source/anycast or count(../anycast) = 1" {
-              error-message
-                "router-advertisement needs a source: unique, or an anycast
-                 set unless there is exactly one.";
-            }
-            must "source/unique or source/anycast or ../anycast/ipv6/address"
-               + " or ../anycast/ipv6/link-local[. != 'auto' and . != 'none']" {
-              error-message "The router-advertisement source needs IPv6.";
-            }
-            must "not(source/unique) or ../unique/ipv6/address"
-               + " or ../unique/ipv6/link-local[. != 'auto' and . != 'none']" {
-              error-message
-                "router-advertisement source unique needs IPv6 on the unique
-                 set.";
-            }
-            must "not(source/unique) or ../unique/ipv6/link-local != 'none'" {
-              error-message "router-advertisement needs an IPv6 link-local.";
-            }
-            must "source/unique or ../anycast[name = current()/source/anycast"
-               + " or not(current()/source/anycast)]/ipv6/link-local != 'none'" {
-              error-message "router-advertisement needs an IPv6 link-local.";
-            }
-            must "not(min-interval) or (max-interval"
-               + " and min-interval * 4 <= max-interval * 3)"
-               + " or (not(max-interval) and min-interval <= 450)" {
-              error-message
-                "min-interval must be at most 0.75 times max-interval (RFC
-                 4861 section 6.2.1).";
-            }
-            must "not(router-lifetime) or router-lifetime = 0"
-               + " or (max-interval and router-lifetime >= max-interval)"
-               + " or (not(max-interval) and router-lifetime >= 600)" {
-              error-message
-                "router-lifetime is 0 or at least max-interval (RFC 4861
-                 section 6.2.1).";
-            }
-            must "router-lifetime = 0 or ../advertise-router-flag = 'enable'" {
-              error-message
-                "router-advertisement with a router-lifetime other than 0
-                 needs 'advertise-router-flag enable': a node that answers
-                 neighbor solicitations for this router from its EVPN table
-                 must say that it is a router, or hosts drop it.";
-            }
-
-            leaf admin-state {
-              type admin-state;
-              default "enable";
-              description
-                "disable stops the advertisements and keeps the
-                 configuration. With source unique a final advertisement
-                 with router lifetime 0 tells hosts to drop this router.";
-            }
-            container source {
-              description
-                "The address set the advertisements come from. Unset: the
-                 only anycast set.";
-              choice set {
-                description
-                  "The set.";
-                leaf unique {
-                  type empty;
-                  description
-                    "This node's unique MAC and link-local (SR OS
-                     use-virtual-mac false).";
-                }
-                leaf anycast {
-                  type leafref {
-                    path "../../../anycast/name";
-                  }
-                  must "../../../anycast[name = current()]/ipv6/address"
-                     + " or ../../../anycast[name = current()]"
-                     + "/ipv6/link-local[. != 'auto' and . != 'none']" {
-                    error-message
-                      "The router-advertisement source needs IPv6.";
-                  }
-                  description
-                    "The shared MAC and link-local of this anycast set (SR
-                     OS use-virtual-mac true).";
-                }
-              }
-            }
-            leaf max-interval {
-              type uint16 {
-                range "4..1800";
-              }
-              units "seconds";
-              description
-                "Maximum time between unsolicited advertisements. Unset:
-                 600.";
-            }
-            leaf min-interval {
-              type uint16 {
-                range "3..1350";
-              }
-              units "seconds";
-              description
-                "Minimum time between unsolicited advertisements. Each one
-                 follows the last after a random time between min-interval
-                 and max-interval. Unset: a third of max-interval, at
-                 least 3.";
-            }
-            leaf router-lifetime {
-              type uint16 {
-                range "0..9000";
-              }
-              units "seconds";
-              description
-                "How long hosts use this router as default router. 0: not a
-                 default router, the advertisements only carry prefixes and
-                 options. Unset: 3 times max-interval.";
-            }
-            leaf router-preference {
-              type router-preference;
-              description
-                "Default router preference, e.g. high on the anycast source
-                 and low on a backup router. Unset: medium.";
-            }
-            leaf current-hop-limit {
-              type uint8;
-              description
-                "Hop limit hosts use. 0: unspecified, hosts keep the one
-                 they have. Unset: 64.";
-            }
-            leaf reachable-time {
-              type uint32 {
-                range "0..3600000";
-              }
-              units "milliseconds";
-              description
-                "Neighbor reachable time. 0: unspecified, hosts keep the
-                 one they have. Unset: 0.";
-            }
-            leaf retransmit-time {
-              type uint32;
-              units "milliseconds";
-              description
-                "Neighbor solicitation retransmit time. 0: unspecified,
-                 hosts keep the one they have. Unset: 0.";
-            }
-            leaf mtu {
-              type uint16 {
-                range "1280..65535";
-              }
-              description
-                "MTU option. Unset: no MTU option, hosts keep the MTU they
-                 were last told.";
-            }
-            leaf managed-configuration {
-              type enable-disable;
-              description
-                "M flag: hosts get addresses from DHCPv6. Unset: disable.";
-            }
-            leaf other-configuration {
-              type enable-disable;
-              description
-                "O flag: hosts get other settings (e.g. DNS) from DHCPv6.
-                 Unset: disable.";
-            }
-            leaf auto-prefixes {
-              type enable-disable;
-              description
-                "Advertise the prefix of every IPv6 address of the unique
-                 set (on-link, autonomous, RFC 4861 lifetimes). An entry of
-                 'prefix' overrides its flags and lifetimes. Without unique
-                 addresses (anycast only) list the prefixes in 'prefix'.
-                 Unset: enable.";
-            }
-            list prefix {
-              key "prefix";
-              must "valid-lifetime = 'infinite'"
-                 + " or (not(valid-lifetime) and not(preferred-lifetime))"
-                 + " or (not(valid-lifetime) and preferred-lifetime != 'infinite'"
-                 + "     and preferred-lifetime <= 2592000)"
-                 + " or (not(preferred-lifetime) and valid-lifetime >= 604800)"
-                 + " or (preferred-lifetime != 'infinite'"
-                 + "     and preferred-lifetime <= valid-lifetime)" {
-                error-message
-                  "preferred-lifetime must not exceed valid-lifetime (unset:
-                   604800 and 2592000). Hosts ignore such a prefix.";
-              }
-              description
-                "Prefix information options, in addition to auto-prefixes or
-                 overriding them.";
-              leaf prefix {
-                type inet:ipv6-prefix;
-                description
-                  "The prefix.";
-              }
-              leaf on-link {
-                type enable-disable;
-                description
-                  "L flag: hosts reach the prefix on the link. disable says
-                   nothing about that to a host. One that was told
-                   on-link before has the prefix withdrawn as on-link.
-                   Unset: enable.";
-              }
-              leaf autonomous {
-                type enable-disable;
-                description
-                  "A flag: hosts may form addresses in it (SLAAC). Switched
-                   off for a prefix hosts had it for, the addresses are
-                   withdrawn. Unset: enable.";
-              }
-              leaf valid-lifetime {
-                type ra-lifetime;
-                description
-                  "Valid lifetime. Unset: 2592000 (30 days).";
-              }
-              leaf preferred-lifetime {
-                type ra-lifetime;
-                description
-                  "Preferred lifetime, at most the valid lifetime. Unset:
-                   604800 (7 days).";
-              }
-            }
-            list route {
-              key "prefix";
-              must "prefix != '::/0'" {
-                error-message
-                  "The default route is the router itself: router-lifetime
-                   and router-preference.";
-              }
-              description
-                "Route information options (RFC 4191): more-specific routes
-                 hosts send to this router. Not the default route: a
-                 second lifetime for it would outlive router-lifetime 0.";
-              leaf prefix {
-                type inet:ipv6-prefix;
-                description
-                  "The route.";
-              }
-              leaf preference {
-                type router-preference;
-                description
-                  "Route preference. Unset: medium.";
-              }
-              leaf lifetime {
-                type ra-lifetime;
-                description
-                  "Route lifetime. Unset: 3 times max-interval.";
-              }
-            }
-            container dns {
-              description
-                "DNS options (RFC 8106).";
-              leaf-list server {
-                type inet:ipv6-address-no-zone;
-                ordered-by user;
-                description
-                  "Recursive DNS servers (RDNSS).";
-              }
-              leaf-list search-domain {
-                type inet:domain-name;
-                must ". != '.'" {
-                  error-message "The root is no search domain.";
-                }
-                ordered-by user;
-                description
-                  "DNS search list (DNSSL).";
-              }
-              leaf lifetime {
-                type ra-lifetime;
-                description
-                  "Lifetime of the DNS options. Unset: 3 times
-                   max-interval.";
-              }
-            }
-
-            leaf send-state {
-              config false;
-              type ra-send-state;
-              description
-                "Whether this node sends the advertisements, or why not.";
-            }
-            leaf send-detail {
-              config false;
-              type string;
-              description
-                "The device or address that send-state refers to.";
-            }
-            leaf-list warning {
-              config false;
-              type enumeration {
-                enum no-arp-nd-community {
-                  description
-                    "evpn/arp-nd-community/send is none in a domain of the
-                     bridge domain, and router-lifetime is not 0. The
-                     IRB's routes carry no ARP/ND community, so a node
-                     that answers neighbor solicitations for this router
-                     from its EVPN table (FRR neigh_suppress, SR OS
-                     proxy-ND) answers with its own default router flag,
-                     and with R 0 hosts drop the router from their default
-                     router list (RFC 4861 section 7.2.5). Without ND
-                     suppression on the other nodes nothing breaks: the
-                     node that owns the address answers itself. Accepted,
-                     and logged once when it begins.";
-                }
-              }
-              description
-                "A configuration that is accepted but may not work as
-                 meant.";
-            }
-            leaf oper-device {
-              config false;
-              type linux-ifname;
-              description
-                "The device that sends.";
-            }
-            leaf oper-source-address {
-              config false;
-              type inet:ipv6-address-no-zone;
-              description
-                "Source address of the advertisements.";
-            }
-            leaf oper-source-mac {
-              config false;
-              type yang:mac-address;
-              description
-                "Source MAC of the advertisements.";
-            }
-            leaf sent {
-              config false;
-              type yang:counter32;
-              description
-                "Advertisement packets sent since the configuration was
-                 applied, of any kind: to all nodes, to one host that
-                 asked, final ones, and every packet of an advertisement
-                 that took several.";
-            }
-            leaf sent-to-all-nodes {
-              config false;
-              type yang:counter32;
-              description
-                "Advertisements sent to all nodes of the bridge domain
-                 with what the configuration has, each counted once
-                 however many packets it took. Answers to one host and
-                 final advertisements are not counted. Three of them
-                 after a commit have told every host that listens.";
-            }
-            leaf last-sent {
-              config false;
-              type yang:date-and-time;
-              description
-                "When the last one was sent.";
-            }
-            leaf solicits-received {
-              config false;
-              type yang:counter32;
-              description
-                "Router solicitations received on the sending device.";
-            }
-            leaf advertisements-received {
-              config false;
-              type yang:counter32;
-              description
-                "Router advertisements received on the sending device: with
-                 an anycast source those of the other nodes.";
-            }
-            leaf pending-withdrawals {
-              config false;
-              type yang:gauge32;
-              description
-                "What hosts have of this node's earlier advertisements and
-                 this node is still to tell them to drop: the default
-                 route, a route, a DNS server, a search domain, a prefix
-                 as on-link or as a source of addresses, each counted
-                 until three advertisements carried it with lifetime 0
-                 or a final advertisement ended it. The count is this
-                 node's own: on a node that does not send it stays as it
-                 is, and it says nothing of what hosts heard from
-                 another node of an anycast source.";
-            }
-          }
-          container unique {
-            description
-              "This node's identity on the bridge domain.";
-            leaf mac {
-              type auto-or-mac;
-              default "auto";
-              description
-                "Unique MAC. auto: the SVI's own MAC, which needs the unique
-                 set on the SVI.";
-            }
-            leaf oper-mac {
-              config false;
-              type yang:mac-address;
-              description
-                "Unique MAC in use.";
-            }
-            leaf mac-origin {
-              config false;
-              type value-origin;
-              description
-                "Where oper-mac comes from.";
-            }
-            leaf advertise-state {
-              config false;
-              type irb-advertise-state;
-              description
-                "What the set advertises. Disagreements with the kernel (no-device,
-                 wrong-vrf, no-mac, address-missing) are also logged once they
-                 last a minute.";
-            }
-            leaf advertise-detail {
-              config false;
-              type string;
-              description
-                "The device or address that disagrees with the configuration.";
-            }
-            container advertise {
-              description
-                "How the unique MAC and addresses are advertised.";
-              leaf routes {
-                type enumeration {
-                  enum none {
-                    description
-                      "Not advertised.";
-                  }
-                  enum mac {
-                    description
-                      "One MAC-only route per MAC in use. Interop: for
-                       nodes that reuse the same IP on every node with
-                       their own MAC (Cumulus-style SVI IP reuse, FRR
-                       commit 243b74eda6): a MAC/IP route per node would
-                       claim one IP from several MACs, a MAC-only route
-                       still lets a multihoming peer forward an ARP reply
-                       to the right node instead of flooding it.";
-                  }
-                  enum mac-ip {
-                    description
-                      "One MAC/IP route per address.";
-                  }
-                }
-                description
-                  "Route type. Unset: mac-ip.";
-              }
-            }
-            container ipv4 {
-              description
-                "IPv4 addresses.";
-              leaf-list address {
-                type inet:ipv4-address-and-prefix;
-                description
-                  "Unique per node.";
-              }
-            }
-            container ipv6 {
-              description
-                "IPv6 addresses.";
-              leaf link-local {
-                type link-local;
-                default "auto";
-                must ". = 'auto' or . = 'none' or starts-with(., 'fe80:')" {
-                  error-message "link-local must be an fe80:: address.";
-                }
-                description
-                  "Link-local address.";
-              }
-              leaf-list address {
-                type inet:ipv6-address-and-prefix;
-                description
-                  "Unique per node.";
-              }
-            }
-            list conflict {
-              config false;
-              key "vtep";
-              description
-                "Peers advertising this node's unique MAC (a duplicate MAC)
-                 or one of its unique addresses with another MAC (a
-                 duplicate address). This node keeps its routes and
-                 installs none of theirs.";
-              leaf vtep {
-                type inet:ip-address;
-                description
-                  "The peer.";
-              }
-              leaf-list address {
-                type inet:ip-address;
-                description
-                  "The addresses it advertises with the MAC, and the unique
-                   addresses it advertises with another MAC.";
-              }
-              leaf-list other-mac {
-                type yang:mac-address;
-                description
-                  "The MACs it advertises unique addresses with.";
-              }
-            }
-          }
-
-          list anycast {
-            key "name";
-            description
-              "A first-hop gateway that every node serves with the same MAC
-               and addresses (RFC 9135 section 4.1, option 1).";
-            must "ipv4 or ipv6/link-local[. != 'auto' and . != 'none'] or ipv6/address" {
-              error-message "An anycast set needs at least one address.";
-            }
-            must "redundancy-mode != 'vrrp' or not(ipv6/address)"
-               + " or ipv6/link-local[. != 'auto' and . != 'none']" {
-              error-message "VRRPv3 needs an IPv6 link-local for further IPv6 addresses.";
-            }
-            must "redundancy-mode != 'vrrp' or count(ipv4) <= 255" {
-              error-message
-                "A vrrp set has at most 255 IPv4 addresses: an advertisement counts them in 8 bits.";
-            }
-            must "redundancy-mode != 'vrrp'"
-               + " or count(ipv6/address)"
-               + " + count(ipv6/link-local[. != 'auto' and . != 'none']) <= 255" {
-              error-message
-                "A vrrp set has at most 255 IPv6 addresses, the link-local included: an advertisement counts them in 8 bits.";
-            }
-            must "redundancy-mode != 'vrrp' or mac = 'auto'" {
-              error-message
-                "redundancy-mode vrrp uses the VRRP MAC of its group-id: leave mac at auto.";
-            }
-            must "redundancy-mode != 'vrrp'"
-               + " or ../dataplane/linux/unique-on-interface = 'svi'" {
-              error-message "redundancy-mode vrrp needs 'unique-on-interface svi'.";
-            }
-
-            leaf name {
-              type name-type;
-              description
-                "Name of the set.";
-            }
-            leaf mac {
-              type auto-or-mac;
-              default "auto";
-              description
-                "Shared MAC. With redundancy-mode vrrp only auto: the
-                 VRRP MACs of vrrp/group-id.";
-            }
-            leaf auto-mac-id {
-              type uint8 {
-                range "1..255";
-              }
-              default "1";
-              description
-                "Last octet of the auto MAC: 00:00:5e:00:01:<auto-mac-id> for
-                 IPv4, 00:00:5e:00:02:<auto-mac-id> for IPv6 (RFC 9135 section
-                 4.1). Only used with mac auto. Interop: this is the VRRP
-                 virtual MAC scheme, so a node using VRRP for the same
-                 gateway (e.g. SR OS passive VRRP) has the same MAC when
-                 auto-mac-id equals its VRID. Not used with
-                 redundancy-mode vrrp, whose MACs take vrrp/group-id as
-                 last octet.";
-            }
-            leaf oper-mac-ipv4 {
-              config false;
-              type yang:mac-address;
-              description
-                "Shared MAC in use for IPv4.";
-            }
-            leaf oper-mac-ipv6 {
-              config false;
-              type yang:mac-address;
-              description
-                "Shared MAC in use for IPv6.";
-            }
-            leaf mac-origin {
-              config false;
-              type value-origin;
-              description
-                "Where the shared MACs come from.";
-            }
-            leaf advertise-state {
-              config false;
-              type irb-advertise-state;
-              description
-                "What the set advertises. Disagreements with the kernel (no-device,
-                 wrong-vrf, no-mac, address-missing) are also logged once they
-                 last a minute.";
-            }
-            leaf advertise-detail {
-              config false;
-              type string;
-              description
-                "The device or address that disagrees with the configuration.";
-            }
-            list peer {
-              config false;
-              key "vtep";
-              description
-                "Peers advertising the set's MAC, from every route of theirs
-                 for it, whether or not it is the best one. None of their
-                 routes is installed: the MAC and the addresses are local.
-                 A difference to this node's set is reported in the log
-                 once it lasted 60 seconds.";
-              leaf vtep {
-                type inet:ip-address;
-                description
-                  "The peer.";
-              }
-              leaf static {
-                type boolean;
-                description
-                  "Every route of the peer for the MAC is static (MAC
-                   Mobility static flag, or the Default Gateway community
-                   where it counts as static). Absent while BGP has more
-                   paths for the MAC than it reports (256): whether all
-                   are static is not known then.";
-              }
-              leaf-list extra-address {
-                type inet:ip-address;
-                description
-                  "Addresses the peer advertises with the MAC that the set
-                   lacks. Nothing is installed for them: the MAC is local.";
-              }
-              leaf-list missing-address {
-                type inet:ip-address;
-                description
-                  "Addresses of the set the peer does not advertise with the
-                   set's MAC.";
-              }
-              leaf-list other-mac {
-                type yang:mac-address;
-                description
-                  "MACs the peer advertises addresses of the set with. None
-                   of these routes is installed: the address stays local.
-                   A peer with its own MAC per node for a shared address
-                   (RFC 9135 section 4.2, option 2) shows up here.";
-              }
-            }
-            leaf redundancy-mode {
-              type enumeration {
-                enum all-active {
-                  description
-                    "Every node serves and advertises the addresses.";
-                }
-                enum external-vrrp {
-                  description
-                    "VRRP outside FRR (e.g. keepalived) makes one node active
-                     and moves the addresses to its device. A node advertises
-                     them while its device has them. A standby node without
-                     them is not misconfigured.";
-                }
-                enum vrrp {
-                  description
-                    "FRR runs VRRP (vrrpd) for the set, with the settings
-                     of vrrp: only the master serves and advertises the
-                     addresses. zebra holds the set's devices protodown
-                     on every node that is not master, also while no
-                     vrrpd is connected. The addresses stay on the
-                     devices in every VRRP state.";
-                }
-              }
-              default "all-active";
-              description
-                "Which nodes serve the addresses.";
-            }
-            container vrrp {
-              when "../redundancy-mode = 'vrrp'";
-              description
-                "VRRP (RFC 5798) of a redundancy-mode vrrp set. One set
-                 has an IPv4 and an IPv6 VRRP instance with the same
-                 group-id, priority and timers, one per address family
-                 it has, so both fail over together. Each family's
-                 device is a macvlan on the SVI with the VRRP MAC
-                 00:00:5e:00:01:<group-id> (IPv4) or
-                 00:00:5e:00:02:<group-id> (IPv6).";
-              must "not(version = '2' or ipv4/version) or ../ipv4" {
-                error-message
-                  "VRRP version 2 and ipv4/version apply to IPv4 only: the set has no IPv4 address.";
-              }
-              must "not(ipv4/version = '2' or (not(ipv4/version) and version = '2'))"
-                 + " or advertisement-interval mod 100 = 0" {
-                error-message "VRRP version 2 carries the interval in seconds.";
-              }
-              must "checksum-ipv4-pseudo-header = 'true'"
-                 + " or (../ipv4 and ipv4/advertisement-family = 'ipv4'"
-                 + " and not(ipv4/version = '2' or (not(ipv4/version) and version = '2')))" {
-                error-message
-                  "checksum-ipv4-pseudo-header only applies to VRRP version 3 for IPv4.";
-              }
-              must "ipv4/advertisement-family = 'ipv4'"
-                 + " or (../ipv4"
-                 + " and not(ipv4/version = '2' or (not(ipv4/version) and version = '2')))" {
-                error-message
-                  "ipv4 advertisement-family ipv6 needs IPv4 addresses, and the IPv6 instance speaks version 3.";
-              }
-              leaf group-id {
-                type uint8 {
-                  range "1..255";
-                }
-                mandatory true;
-                description
-                  "The virtual router ID (VRID) of both instances, and the
-                   last octet of the set's MACs. Unique among the vrrp
-                   sets of an IRB. Must equal the VRID of the peer
-                   routers.";
-              }
-              leaf version {
-                type enumeration {
-                  enum 2 {
-                    description
-                      "VRRPv2 (RFC 3768).";
-                  }
-                  enum 3 {
-                    description
-                      "VRRPv3 (RFC 5798).";
-                  }
-                }
-                default "3";
-                description
-                  "The VRRP version of the families, which ipv4/version
-                   overrides for IPv4. IPv6 always speaks 3, so 2
-                   reaches IPv4 only. Interop: SR OS speaks only VRRPv2
-                   for IPv4 and VRRPv3 for IPv6, so a set that shares a
-                   VRID with SR OS uses 2 for IPv4.";
-              }
-              leaf priority {
-                type uint8 {
-                  range "1..254";
-                }
-                default "100";
-                description
-                  "Priority in the election: the highest wins. 255, the
-                   address owner, is not offered.";
-              }
-              leaf preempt {
-                type boolean;
-                default "true";
-                description
-                  "true: a node with a higher priority takes over from a
-                   master with a lower one.";
-              }
-              leaf advertisement-interval {
-                type uint16 {
-                  range "1..4095";
-                }
-                units "centiseconds";
-                default "100";
-                description
-                  "Interval between the master's advertisements. The
-                   master down interval is three of them plus the skew
-                   time. With VRRP version 2 a whole number of seconds,
-                   which must equal the peers' interval.";
-              }
-              leaf checksum-ipv4-pseudo-header {
-                type boolean;
-                default "true";
-                description
-                  "Whether the VRRPv3 checksum of IPv4 advertisements
-                   covers the IPv4 pseudo-header, on send and receive
-                   (RFC 5798 section 5.2.8). false only for an IPv4
-                   instance at version 3. Interop: some implementations
-                   compute the VRRPv3 IPv4 checksum without the
-                   pseudo-header (vrrpd's
-                   'checksum-with-ipv4-pseudoheader').";
-              }
-              leaf admin-state {
-                type admin-state;
-                default "enable";
-                description
-                  "disable: the instances stop, a master gives up its role
-                   first (priority 0), and the set serves on no node of
-                   this configuration.";
-              }
-              container ipv4 {
-                description
-                  "The IPv4 instance.";
-                leaf version {
-                  type enumeration {
-                    enum 2 {
-                      description
-                        "VRRPv2 (RFC 3768).";
-                    }
-                    enum 3 {
-                      description
-                        "VRRPv3 (RFC 5798).";
-                    }
-                  }
-                  description
-                    "The VRRP version of the IPv4 instance. Unset:
-                     ../version.";
-                }
-                leaf advertisement-family {
-                  type enumeration {
-                    enum ipv4 {
-                      description
-                        "The IPv4 instance elects for the IPv4 addresses.
-                         Its advertisements leave from the SVI's IPv4
-                         address.";
-                    }
-                    enum ipv6 {
-                      description
-                        "No IPv4 instance. The IPv6 instance (version 3)
-                         elects for the IPv4 addresses too and its
-                         advertisements leave from the SVI's IPv6
-                         link-local, so the SVI needs no IPv4 address. The
-                         devices do not change: the IPv4 addresses keep
-                         their macvlan with 00:00:5e:00:01:<group-id>, the
-                         advertisements leave through the macvlan with
-                         00:00:5e:00:02:<group-id>, which a set without
-                         IPv6 addresses needs as well, for them alone.
-                         Without IPv6 addresses an advertisement lists
-                         none, against RFC 9568 section 5.2.5: only a
-                         node in this mode hears it. Interop: keepalived
-                         with native_ipv6 and virtual_ipaddress_excluded.";
-                    }
-                  }
-                  default "ipv4";
-                  description
-                    "Over which address family the IPv4 addresses are
-                     advertised.";
-                }
-              }
-              leaf ipv4-state {
-                config false;
-                type vrrp-state;
-                description
-                  "The state of the VRRP instance that elects for the IPv4
-                   addresses, as zebra knows it from vrrpd. Absent without
-                   IPv4 addresses.";
-              }
-              leaf ipv6-state {
-                config false;
-                type vrrp-state;
-                description
-                  "The state of the IPv6 instance, as zebra knows it from
-                   vrrpd. Absent without IPv6 addresses.";
-              }
-              leaf ipv4-version {
-                config false;
-                type uint8 {
-                  range "2..3";
-                }
-                description
-                  "The VRRP version the IPv4 instance speaks: ipv4/version,
-                   else version. Absent without an IPv4 instance.";
-              }
-              leaf state-detail {
-                config false;
-                type string;
-                description
-                  "Why a family is in initialize.";
-              }
-            }
-            container advertise {
-              description
-                "How the shared MACs and addresses are advertised.";
-              leaf routes {
-                type enumeration {
-                  enum none {
-                    description
-                      "Not advertised.";
-                  }
-                  enum mac {
-                    description
-                      "One MAC-only route per MAC in use. Interop: for
-                       nodes that reuse the same IP on every node with
-                       their own MAC (Cumulus-style SVI IP reuse, FRR
-                       commit 243b74eda6): a MAC/IP route per node would
-                       claim one IP from several MACs, a MAC-only route
-                       still lets a multihoming peer forward an ARP reply
-                       to the right node instead of flooding it.";
-                  }
-                  enum mac-ip {
-                    description
-                      "One MAC/IP route per address.";
-                  }
-                }
-                description
-                  "Route type. Unset: mac-ip.";
-              }
-              leaf override-flag {
-                type override-flag-setting;
-                description
-                  "The override flag (O) of the ARP/ND extended community
-                   on this set's IPv6 routes, over the bridge domain's
-                   evpn/arp-nd-community/anycast-override-flag. Unset:
-                   that one. The value in use per domain is in the bridge
-                   domain's evpn/arp-nd-community/anycast list.";
-              }
-            }
-            leaf-list ipv4 {
-              type inet:ipv4-address-no-zone;
-              description
-                "IPv4 addresses.";
-            }
-            container ipv6 {
-              description
-                "IPv6 addresses.";
-              leaf link-local {
-                type link-local;
-                default "auto";
-                must ". = 'auto' or . = 'none' or starts-with(., 'fe80:')" {
-                  error-message "link-local must be an fe80:: address.";
-                }
-                description
-                  "Link-local address, the source of router advertisements.";
-              }
-              leaf-list address {
-                type inet:ipv6-address-no-zone;
-                description
-                  "Further IPv6 addresses.";
-              }
-            }
-          }
         }
       }
     }

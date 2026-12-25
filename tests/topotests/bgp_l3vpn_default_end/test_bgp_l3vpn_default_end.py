@@ -23,7 +23,10 @@ from lib.topolog import logger
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.frr_conf_yang import yang_section
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 
 pytestmark = [
@@ -209,20 +212,14 @@ def configure_bgp(vrf=None, router_name="all", activate=False):
             edit_ok(
                 router,
                 "delete",
-                f"/frr-services:services/l3vpn[name='{name}']/frr-bgp:bgp",
+                f"/frr-vrf:vrf[name='{name}']/frr-bgp:bgp",
             )
             continue
 
         tree = yang_section(os.path.join(CWD, f"{rname}/frr.conf"))
-        services = tree["frr-services:services"]
-        entries = [e for e in services["l3vpn"] if e["name"] == name]
+        entries = [e for e in tree["frr-vrf:vrf"] if e["name"] == name]
         assert entries, f"{rname}/frr.conf has no BGP instance {name}"
-        edit_ok(
-            router,
-            "merge",
-            "/frr-services:services",
-            {"frr-services:services": {"l3vpn": entries}},
-        )
+        edit_ok(router, "merge", vrf_xpath(name), {"frr-vrf:vrf": entries})
 
 
 def test_bgp_convergence():

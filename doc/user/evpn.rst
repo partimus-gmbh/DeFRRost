@@ -51,9 +51,10 @@ If an L2VNI does not have an SVI or its SVI is not enslaved to a VRF, the L2VNI
 will be associated with the "default" VRF. If an L2VNI has an SVI whose master
 device is a VRF, then that L2VNI will be associated with its master VRF.
 
-In frr-services a bridge domain is declared under an l3vpn, and the default
-VRF is the l3vpn named ``default``. A bridge domain is linked to the L3VNI of
-its own l3vpn only, through an SVI in that l3vpn's VRF. A bridge domain without
+In frr-services a bridge domain names its tenant VRF in its ``vrf`` leaf, an
+entry of the list of VRFs (:ref:`vrf-model`), and the default VRF is the
+entry named ``default``. A bridge domain is linked to the L3VNI of its own
+VRF only, through an SVI in that VRF's Linux VRF. A bridge domain without
 an SVI is reported in the default VRF and is linked to no L3VNI, see
 :ref:`evpn-default-vrf`.
 
@@ -379,8 +380,9 @@ In this example we will set up the following:
 * A MAC-VRF using VLAN 40, associated with L2VNI 440 and IP-VRF default
 * A MAC-VRF using VLAN 50, associated with L2VNI 550 and operating L2-Only
 
-In frr-services the MAC-VRF of VLAN 40 is a bridge domain of the l3vpn named
-``default``, see :ref:`evpn-default-vrf`.
+In frr-services the MAC-VRF of VLAN 40 is a bridge domain whose ``vrf`` is
+``default``, the MAC-VRF of VLAN 50 one without ``vrf``, see
+:ref:`evpn-default-vrf`.
 
 The VTEP-IP needs to be reachable by other VTEPs in the EVPN
 environment in order for VXLAN decapsulation to function. It can be advertised
@@ -388,9 +390,8 @@ using BGP, static routes or other routing protocols like IS-IS or OSPF.
 The VTEP-IP can be either an IPv4 or IPv6 address for both Singlehomed and
 Multihomed deployments.
 
-The instance that carries EVPN is the BGP of the domain's underlay l3vpn,
-the l3vpn named ``default`` unless the domain names another
-(:ref:`evpn-underlay-l3vpn`), and a neighbor names the service domain whose
+The instance that carries EVPN is the BGP of the domain's underlay VRF, the
+entry its ``underlay-vrf`` names (:ref:`evpn-underlay-vrf`), and a neighbor names the service domain whose
 EVPN routes it exchanges with its ``domain`` session setting, see
 :ref:`bgp-model-mode`.
 
@@ -408,31 +409,33 @@ again. The skip-evpn-imported option additionally prevents export of a route who
 EVPN table. This avoids re-export loops for EVPN-origin routes leaked between
 VRFs.
 
-.. _evpn-underlay-l3vpn:
+.. _evpn-underlay-vrf:
 
 EVPN over a non-default underlay VRF
 ------------------------------------
 
-The leaf ``underlay-l3vpn`` of a domain names the l3vpn of its underlay: the
-VRF that carries the VXLAN tunnels, whose BGP instance is the EVPN instance.
-Unset, it is ``default``, the default VRF. One underlay at a time: the
-domain is the only one, and so is its underlay.
+The leaf ``underlay-vrf`` of a domain names the entry of the list of VRFs of
+its underlay: the VRF that carries the VXLAN tunnels, whose BGP instance is
+the EVPN instance. It is mandatory, ``default`` for the default VRF, and the
+entry it names is of type ``underlay`` or ``shared``
+(:ref:`vrf-model-type`). One underlay at a time: the domain is the only
+one, and so is its underlay.
 
 - The ``l2vpn-evpn`` family of a neighbor, a group or ``neighbor-defaults``,
   and the ``domain`` session setting, are taken in the BGP of the underlay
-  l3vpn and refused in every other instance, ``l3vpn default`` included when
-  the underlay is another l3vpn.
+  VRF and refused in every other instance, ``vrf default`` included when
+  the underlay is another VRF.
 - EVPN is on while the domain's transport is enabled and the underlay's BGP
-  runs with an autonomous system (its own, or that of ``l3vpn default`` for a
-  tenant without one). The VNIs are those zebra finds in the underlay's VRF.
-- With a non-default underlay, neither that l3vpn nor ``l3vpn default``
+  runs with an autonomous system (its own, or that of ``vrf default`` for an
+  entry without one). The VNIs are those zebra finds in the underlay's VRF.
+- With a non-default underlay, neither that VRF nor ``vrf default``
   declares an ``l3vni``: an IP-VRF in the underlay VRF or in the default VRF
-  beside a VRF underlay is not supported. Bridge domains of other l3vpns,
-  ``l3vpn default`` included, are.
-- An l3vpn named by ``underlay-l3vpn`` cannot be removed while the domain
+  beside a VRF underlay is not supported. Bridge domains of other VRFs,
+  ``vrf default`` included, are.
+- An entry named by ``underlay-vrf`` cannot be removed while the domain
   names it.
 
-A change of ``underlay-l3vpn`` at run time ends EVPN in the old underlay and
+A change of ``underlay-vrf`` at run time ends EVPN in the old underlay and
 starts it in the new one, as if the domain were removed and added: bgpd
 withdraws the routes the old instance originated, the commit that changes the
 leaf moves the EVPN sessions to the new instance (the old instance refuses
@@ -447,37 +450,39 @@ In this example the underlay is the VRF ``underlay``, the bridge domain
 
 .. code-block:: json
 
-   {"frr-services:services":{
-     "domain":[{"name":"dc","underlay-l3vpn":"underlay",
+   {"frr-vrf:vrf":[
+      {"name":"default",
+       "frr-bgp:bgp":{"autonomous-system":65000,"router-id":"192.0.2.1"}},
+      {"name":"underlay","type":"underlay",
+       "frr-bgp:bgp":{"autonomous-system":65000,"router-id":"10.0.0.1",
+         "neighbor":[{"address":"10.0.0.2","remote-as":"internal",
+                      "address-family":{"l2vpn-evpn":{"admin-state":"enable"}}}]}}],
+    "frr-services:services":{
+     "domain":[{"name":"dc","underlay-vrf":"underlay",
                 "transport":{"vxlan":{}}}],
-     "l3vpn":[
-       {"name":"default",
-        "frr-bgp:bgp":{"autonomous-system":65000,"router-id":"192.0.2.1"},
-        "vpls":[{"name":"bd100",
-                 "domain":[{"name":"dc","evpn":{"vni":100}}]}]},
-       {"name":"underlay",
-        "frr-bgp:bgp":{"autonomous-system":65000,"router-id":"10.0.0.1",
-          "neighbor":[{"address":"10.0.0.2","remote-as":"internal",
-                       "address-family":{"l2vpn-evpn":{"admin-state":"enable"}}}]}}]}}
+     "vpls":[{"name":"bd100",
+              "domain":[{"name":"dc","evpn":{"vni":100}}]}]}}
 
 .. _evpn-default-vrf:
 
 EVPN in the default VRF
 -----------------------
 
-In frr-services the default VRF is the l3vpn named ``default``. It holds
-bridge domains and an IP-VRF like any tenant: a bridge domain under it is
-bound to the SVI of its bridge in the default VRF, and an ``l3vni`` in its
-entry of a domain gives the default VRF an L3VNI, with symmetric IRB for its
-bridge domains and IP prefix routes from the BGP of ``l3vpn default``. That
+The default VRF is the entry ``default`` of the list of VRFs. Of type
+``tenant`` or ``shared`` it holds bridge domains and an IP-VRF like any
+tenant: a bridge domain whose ``vrf`` is ``default`` is bound to the SVI of
+its bridge in the default VRF, and an ``l3vni`` in the entry of a domain in
+its ``l3vpn`` block gives the default VRF an L3VNI, with symmetric IRB for
+its bridge domains and IP prefix routes from the BGP of ``vrf default``. That
 instance is the EVPN instance as well. The automatic RD of the default VRF's
 IP-VRF is ``<router-id>:<l3vni>`` (or ``rd auto-index``), taken from the same
 index space as every other automatic RD.
 
-A bridge domain is linked to the L3VNI of its own l3vpn only, and only through
+A bridge domain is linked to the L3VNI of its own VRF only, and only through
 its SVI. A bridge domain without an SVI is L2 only: zebra reports its VNI in the
-default VRF whichever l3vpn declares it, and it is linked to no L3VNI, also not
-to the default VRF's.
+default VRF whichever VRF its ``vrf`` names, and it is linked to no L3VNI, also
+not to the default VRF's. A bridge domain without ``vrf`` is a pure layer 2
+bridge domain and takes no ``irb``.
 
 Two things are left to the operator when the default VRF has an IP-VRF. FRR
 has no guard for either. In model mode an EVPN neighbor has no inbound
@@ -542,10 +547,10 @@ The default instance can export the IP prefix routes it imported from EVPN
 to the VPN table, but a tenant that imports their VPN copy by route target
 (``import-from-vpn`` with a matching import route target) is not supported.
 
-The BGP of ``l3vpn default`` and its IP-VRF end together: one commit that
+The BGP of ``vrf default`` and its IP-VRF end together: one commit that
 removes both is taken, and bgpd withdraws the IP-VRF before the default
 instance ends. A commit that removes only the ``bgp`` while the ``l3vni`` of
-``l3vpn default`` stays is refused: the L3VNI keeps the instance, which then
+``vrf default`` stays is refused: the L3VNI keeps the instance, which then
 has no ``autonomous-system``.
 
 .. _evpn-static-rt5:
@@ -553,8 +558,8 @@ has no ``autonomous-system``.
 Static EVPN IP prefix routes
 ----------------------------
 
-The EVPN instance, the BGP of the l3vpn the domain's ``underlay-l3vpn`` names
-(unset: ``l3vpn default``), originates EVPN IP prefix routes (route type 5,
+The EVPN instance, the BGP of the VRF the domain's ``underlay-vrf`` names
+(without a domain: ``vrf default``), originates EVPN IP prefix routes (route type 5,
 RFC 9136) of its own, each under the RD it names and of no IP-VRF or VNI:
 the lists ``rd-as2``, ``rd-ipv4`` and ``rd-as4`` below
 ``address-family/l2vpn-evpn/network``, one per type of RD, as the VPN
@@ -581,7 +586,7 @@ A commit is refused, with the path of the entry in front of the reason, for
 an IPv6 link-local prefix, a gateway IP of the other family, a multicast or
 broadcast ``router-mac``, and label 0 with no ESI, gateway IP or router MAC
 (its receivers treat such a route as withdrawn), and for any entry in the
-BGP of another l3vpn, also where a change of ``underlay-l3vpn`` would leave
+BGP of another VRF, also where a change of ``underlay-vrf`` would leave
 the entries behind. A view has no such family. A change of any leaf but the keys is sent again in
 place.
 
@@ -591,32 +596,31 @@ gateway IP 10.40.1.1:
 .. code-block:: json
 
    {
-     "frr-services:services": {
-       "l3vpn": [
-         {
-           "name": "default",
-           "frr-bgp:bgp": {
-             "address-family": {
-               "l2vpn-evpn": {
-                 "network": {
-                   "rd-as2": [
-                     {
-                       "administrator": 65000,
-                       "assigned-number": 1,
-                       "ethernet-tag": 0,
-                       "prefix": "10.40.1.0/24",
-                       "label": 10,
-                       "gateway-ip": "10.40.1.1",
-                       "router-mac": "00:11:22:33:44:55"
-                     }
-                   ]
-                 }
+     "frr-vrf:vrf": [
+       {
+         "name": "default",
+         "type": "underlay",
+         "frr-bgp:bgp": {
+           "address-family": {
+             "l2vpn-evpn": {
+               "network": {
+                 "rd-as2": [
+                   {
+                     "administrator": 65000,
+                     "assigned-number": 1,
+                     "ethernet-tag": 0,
+                     "prefix": "10.40.1.0/24",
+                     "label": 10,
+                     "gateway-ip": "10.40.1.1",
+                     "router-mac": "00:11:22:33:44:55"
+                   }
+                 ]
                }
              }
            }
          }
-       ]
-     }
+       }
+     ]
    }
 
 .. _evpn-irb-sets:
@@ -624,9 +628,10 @@ gateway IP 10.40.1.1:
 IRB addresses and anycast gateways
 ----------------------------------
 
-The IRB of a bridge domain (``/frr-services:services/l3vpn/vpls/irb``)
-routes the bridge domain in the VRF of its l3vpn, the default VRF for the
-l3vpn named ``default``. It carries two kinds of
+The IRB of a bridge domain (``/frr-services:services/vpls/irb``, a
+presence container that needs the bridge domain's ``vrf``) routes the
+bridge domain in the VRF its ``vrf`` names, the default VRF for
+``default``. It carries two kinds of
 address sets:
 
 - ``unique``: this node's own MAC and addresses on the bridge domain. Use
@@ -1048,9 +1053,12 @@ at priority 150 on this node:
 
 .. code-block:: json
 
-   {"frr-services:services":{
-     "domain":[{"name":"dc","transport":{"vxlan":{}}}],
-     "l3vpn":[{"name":"T10","vrf":"t10","vpls":[{"name":"web",
+   {"frr-vrf:vrf":[{"name":"default","type":"underlay"},
+                   {"name":"T10","type":"tenant","linux-vrf":"t10"}],
+    "frr-services:services":{
+     "domain":[{"name":"dc","underlay-vrf":"default",
+                "transport":{"vxlan":{}}}],
+     "vpls":[{"name":"web","vrf":"T10",
        "domain":[{"name":"dc","evpn":{"vni":100}}],
        "irb":{"dataplane":{"linux":{"unique-on-interface":"svi"}},
               "unique":{"ipv4":{"address":["10.0.100.11/24"]},
@@ -1059,13 +1067,13 @@ at priority 150 on this node:
                           "vrrp":{"group-id":2,"priority":150},
                           "ipv4":["10.0.100.1"],
                           "ipv6":{"link-local":"fe80::1",
-                                  "address":["2001:db8:100::1"]}}]}}]}]}}
+                                  "address":["2001:db8:100::1"]}}]}}]}}
 
 The other node has the same configuration with its own unique addresses
 and its own priority. To take a setting back to its default, delete it, for
 example in the MD-CLI::
 
-   delete /configure services l3vpn "T10" vpls "web" irb anycast "gw" vrrp priority
+   delete /configure services vpls "web" irb anycast "gw" vrrp priority
 
 The settings of the ``vrrp`` container
 """"""""""""""""""""""""""""""""""""""
@@ -1349,16 +1357,19 @@ An IPv4 only set in this mode:
 
 .. code-block:: json
 
-   {"frr-services:services":{
-     "domain":[{"name":"dc","transport":{"vxlan":{}}}],
-     "l3vpn":[{"name":"T10","vrf":"t10","vpls":[{"name":"web",
+   {"frr-vrf:vrf":[{"name":"default","type":"underlay"},
+                   {"name":"T10","type":"tenant","linux-vrf":"t10"}],
+    "frr-services:services":{
+     "domain":[{"name":"dc","underlay-vrf":"default",
+                "transport":{"vxlan":{}}}],
+     "vpls":[{"name":"web","vrf":"T10",
        "domain":[{"name":"dc","evpn":{"vni":100}}],
        "irb":{"dataplane":{"linux":{"unique-on-interface":"svi"}},
               "unique":{"ipv6":{"address":["2001:db8:100::11/64"]}},
               "anycast":[{"name":"gw","redundancy-mode":"vrrp",
                           "vrrp":{"group-id":2,
                                   "ipv4":{"advertisement-family":"ipv6"}},
-                          "ipv4":["10.0.100.1"]}]}}]}]}}
+                          "ipv4":["10.0.100.1"]}]}}]}}
 
 with ``10.0.100.1/24`` on ``vr100`` and the address-less ``vr100v6``.
 
@@ -1699,9 +1710,12 @@ dual-stack set for VRID 2, on the SVI ``vlan100``:
 
 .. code-block:: json
 
-   {"frr-services:services":{
-     "domain":[{"name":"dc","transport":{"vxlan":{}}}],
-     "l3vpn":[{"name":"T10","vrf":"t10","vpls":[{"name":"web",
+   {"frr-vrf:vrf":[{"name":"default","type":"underlay"},
+                   {"name":"T10","type":"tenant","linux-vrf":"t10"}],
+    "frr-services:services":{
+     "domain":[{"name":"dc","underlay-vrf":"default",
+                "transport":{"vxlan":{}}}],
+     "vpls":[{"name":"web","vrf":"T10",
        "domain":[{"name":"dc","evpn":{"vni":100}}],
        "irb":{"dataplane":{"linux":{"unique-on-interface":"svi"}},
               "unique":{"ipv4":{"address":["10.0.100.11/24"]},
@@ -1710,7 +1724,7 @@ dual-stack set for VRID 2, on the SVI ``vlan100``:
                           "auto-mac-id":2,
                           "ipv4":["10.0.100.1"],
                           "ipv6":{"link-local":"fe80::1",
-                                  "address":["2001:db8:100::1"]}}]}}]}]}}
+                                  "address":["2001:db8:100::1"]}}]}}]}}
 
 and keepalived on the same node, the other node with its own priority:
 
@@ -2470,9 +2484,12 @@ with :file:`/etc/frr/services.json`:
 
 .. code-block:: json
 
-   {"frr-services:services":{
-     "domain":[{"name":"dc","transport":{"vxlan":{}}}],
-     "l3vpn":[{"name":"T10","vrf":"t10","vpls":[{"name":"web",
+   {"frr-vrf:vrf":[{"name":"default","type":"underlay"},
+                   {"name":"T10","type":"tenant","linux-vrf":"t10"}],
+    "frr-services:services":{
+     "domain":[{"name":"dc","underlay-vrf":"default",
+                "transport":{"vxlan":{}}}],
+     "vpls":[{"name":"web","vrf":"T10",
        "domain":[{"name":"dc","evpn":{"vni":100}}],
        "irb":{"dataplane":{"linux":{"unique-on-interface":"svi"}},
               "advertise-router-flag":"enable",
@@ -2480,7 +2497,7 @@ with :file:`/etc/frr/services.json`:
                         "ipv6":{"address":["2001:db8:100::11/64"]}},
               "anycast":[{"name":"gw","ipv4":["10.0.100.1"],
                           "ipv6":{"link-local":"fe80::1",
-                                  "address":["2001:db8:100::1"]}}]}}]}]}}
+                                  "address":["2001:db8:100::1"]}}]}}]}}
 
 .. _evpn-linux-interface-configuration:
 

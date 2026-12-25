@@ -911,7 +911,7 @@ struct bfd_hold bfd_session_hold(const struct bfd_session *bs);
  */
 struct bfd_session_snapshot {
 	char vrf[VRF_NAMSIZ];
-	char l3vpn[65];
+	char vrf_entry[65];
 	char peer[INET6_ADDRSTRLEN];
 	char local[INET6_ADDRSTRLEN];
 	char ifname[IFNAMSIZ];

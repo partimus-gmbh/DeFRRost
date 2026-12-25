@@ -47,9 +47,8 @@ def ra_oper(leaf, vni):
     out = json.loads(
         leaf.vtysh_cmd("show mgmt get-data %s with-config json" % VPLS.format(bd(vni)))
     )
-    for l3vpn in out.get(MODULE, {}).get("l3vpn", []):
-        for v in l3vpn.get("vpls", []):
-            return v.get("irb", {}).get("router-advertisement", {})
+    for v in out.get(MODULE, {}).get("vpls", []):
+        return v.get("irb", {}).get("router-advertisement", {})
     return {}
 
 

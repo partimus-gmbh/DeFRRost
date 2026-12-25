@@ -29,6 +29,7 @@ import pytest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
+from lib.vrf_types import typed
 
 # pylint: disable=C0413
 from af_lib import (
@@ -60,7 +61,7 @@ DIVIDER = "yang-config json"
 # vtysh's line for mgmtd's answer to a refused load request
 REFUSED = "load-answer refused"
 
-# the saved entries bgpd does not build: the BGP of l3vpn default they add
+# the saved entries bgpd does not build: the BGP of vrf default they add
 # to, the tree of /frr-bgp:bgp, the path of the refused node and a word of
 # it the kept section has
 ENTRIES = {
@@ -109,16 +110,15 @@ def tgen(request):
 
 def saved(router, tree, top=None):
     """frr.conf of router: the text part it started with, then tree as the
-    YANG section (tree the BGP of l3vpn default, top the tree of
+    YANG section (tree the BGP of vrf default, top the tree of
     /frr-bgp:bgp where given), as write memory saves it."""
     text = router.cmd_raises("sed '/^%s/,$d' %s" % (DIVIDER, CONF))
     if not text.endswith("\n"):
         text += "\n"
-    services = {"l3vpn": [{"name": "default", MODULE: tree}]}
-    data = {"frr-services:services": services}
+    data = {"frr-vrf:vrf": [{"name": "default", MODULE: tree}]}
     if top is not None:
         data[MODULE] = top
-    section = json.dumps(data, indent=2)
+    section = json.dumps(typed(data), indent=2)
     write_file(router, CONF, "%s%s\n%s\n" % (text, DIVIDER, section))
 
 

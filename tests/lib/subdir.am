@@ -47,6 +47,7 @@ tests_lib_test_resolver_SOURCES = tests/lib/test_resolver.c tests/lib/cli/common
 ##############################################################################
 noinst_HEADERS += \
 	tests/helpers/c/prng.h \
+	tests/helpers/c/root_list_module.h \
 	tests/helpers/c/tests.h \
 	tests/lib/cli/common_cli.h \
 	# end
@@ -158,6 +159,36 @@ EXTRA_DIST += \
 	tests/lib/northbound/test_daemon_client.refout \
 	# end
 
+
+check_PROGRAMS += tests/lib/northbound/test_cb_count
+tests_lib_northbound_test_cb_count_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_cb_count_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_cb_count_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_cb_count_SOURCES = tests/lib/northbound/test_cb_count.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_cb_count.py \
+	tests/lib/northbound/test_cb_count.refout \
+	# end
+
+check_PROGRAMS += tests/lib/northbound/test_oper_root_list
+tests_lib_northbound_test_oper_root_list_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_oper_root_list_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_oper_root_list_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_oper_root_list_SOURCES = tests/lib/northbound/test_oper_root_list.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_oper_root_list.py \
+	tests/lib/northbound/test_oper_root_list.refout \
+	# end
+
+check_PROGRAMS += tests/lib/northbound/test_oper_rl_cursor
+tests_lib_northbound_test_oper_rl_cursor_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_oper_rl_cursor_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_oper_rl_cursor_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_oper_rl_cursor_SOURCES = tests/lib/northbound/test_oper_rl_cursor.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_oper_rl_cursor.py \
+	tests/lib/northbound/test_oper_rl_cursor.refout \
+	# end
 
 check_PROGRAMS += tests/lib/northbound/test_default_flag
 tests_lib_northbound_test_default_flag_CFLAGS = $(TESTS_CFLAGS)
@@ -354,6 +385,7 @@ nodist_tests_lib_test_yang_enum_SOURCES = \
 	yang/frr-pim-candidate.yang.c \
 	yang/frr-pim-rp.yang.c \
 	yang/frr-services.yang.c \
+	yang/frr-static.yang.c \
 	yang/frr-staticd.yang.c \
 	yang/frr-vrrpd.yang.c \
 	yang/frr-zebra.yang.c \
@@ -361,6 +393,86 @@ nodist_tests_lib_test_yang_enum_SOURCES = \
 	yang/ietf/ietf-netconf-with-defaults.yang.c \
 	# end
 EXTRA_DIST += tests/lib/test_yang_enum.py
+
+
+check_PROGRAMS += tests/lib/test_vrf_lib_nodes
+tests_lib_test_vrf_lib_nodes_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_vrf_lib_nodes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_vrf_lib_nodes_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_vrf_lib_nodes_SOURCES = tests/lib/test_vrf_lib_nodes.c
+EXTRA_DIST += tests/lib/test_vrf_lib_nodes.py
+
+
+check_PROGRAMS += tests/lib/test_vrf_model_names
+tests_lib_test_vrf_model_names_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_vrf_model_names_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_vrf_model_names_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_vrf_model_names_SOURCES = tests/lib/test_vrf_model_names.c
+EXTRA_DIST += tests/lib/test_vrf_model_names.py
+
+
+check_PROGRAMS += tests/lib/test_vrf_model_yang
+tests_lib_test_vrf_model_yang_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_vrf_model_yang_CPPFLAGS = $(TESTS_CPPFLAGS) \
+	-DVRF_MODEL_DATA=\"$(abs_top_srcdir)/tests/lib/vrf_model_data\"
+tests_lib_test_vrf_model_yang_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_vrf_model_yang_SOURCES = tests/lib/test_vrf_model_yang.c
+nodist_tests_lib_test_vrf_model_yang_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-bmp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-bgp-rpki.yang.c \
+	yang/frr-router.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-static.yang.c \
+	# end
+EXTRA_DIST += \
+	tests/lib/test_vrf_model_yang.py \
+	tests/lib/vrf_model_data/valid/bgp-import-from-instance.json \
+	tests/lib/vrf_model_data/valid/bmp-monitor-other.json \
+	tests/lib/vrf_model_data/valid/ex01-plain-core.json \
+	tests/lib/vrf_model_data/valid/ex02-dc-leaf.json \
+	tests/lib/vrf_model_data/valid/ex03-global-table-evpn.json \
+	tests/lib/vrf_model_data/valid/ex04-isolated-underlay.json \
+	tests/lib/vrf_model_data/valid/ex05-steering.json \
+	tests/lib/vrf_model_data/valid/ex06-dc-gateway.json \
+	tests/lib/vrf_model_data/valid/ex07-option-a.json \
+	tests/lib/vrf_model_data/valid/ex08-option-b.json \
+	tests/lib/vrf_model_data/valid/ex09-option-c.json \
+	tests/lib/vrf_model_data/valid/ex10-shared-nested.json \
+	tests/lib/vrf_model_data/valid/rt2-irb-model-in-tenant.json \
+	tests/lib/vrf_model_data/valid/static-gateway-vrf.json \
+	tests/lib/vrf_model_data/valid/static-table-in-default.json \
+	tests/lib/vrf_model_data/valid/view-name-free.json \
+	tests/lib/vrf_model_data/valid/vpls-shared-vrf.json \
+	tests/lib/vrf_model_data/valid/vrf-key-only.json \
+	tests/lib/vrf_model_data/valid/vrf-long-name-with-linux-vrf.json \
+	tests/lib/vrf_model_data/invalid/bgp-import-from-instance-missing.json \
+	tests/lib/vrf_model_data/invalid/bmp-monitor-missing.json \
+	tests/lib/vrf_model_data/invalid/bmp-monitor-own.json \
+	tests/lib/vrf_model_data/invalid/default-with-linux-vrf.json \
+	tests/lib/vrf_model_data/invalid/domain-underlay-missing.json \
+	tests/lib/vrf_model_data/invalid/domain-underlay-plain.json \
+	tests/lib/vrf_model_data/invalid/domain-underlay-tenant.json \
+	tests/lib/vrf_model_data/invalid/domain-without-underlay-vrf.json \
+	tests/lib/vrf_model_data/invalid/irb-without-vrf.json \
+	tests/lib/vrf_model_data/invalid/l3vpn-domain-in-plain.json \
+	tests/lib/vrf_model_data/invalid/l3vpn-domain-in-underlay.json \
+	tests/lib/vrf_model_data/invalid/l3vpn-domain-missing.json \
+	tests/lib/vrf_model_data/invalid/linux-vrf-default.json \
+	tests/lib/vrf_model_data/invalid/rt2-irb-model-in-plain.json \
+	tests/lib/vrf_model_data/invalid/static-gateway-vrf-missing.json \
+	tests/lib/vrf_model_data/invalid/static-table-in-other-vrf.json \
+	tests/lib/vrf_model_data/invalid/view-named-like-linux-vrf.json \
+	tests/lib/vrf_model_data/invalid/view-named-like-vrf.json \
+	tests/lib/vrf_model_data/invalid/vpls-domain-missing.json \
+	tests/lib/vrf_model_data/invalid/vpls-vrf-missing.json \
+	tests/lib/vrf_model_data/invalid/vpls-vrf-plain.json \
+	tests/lib/vrf_model_data/invalid/vpls-vrf-underlay.json \
+	tests/lib/vrf_model_data/invalid/vrf-long-name.json \
+	tests/lib/vrf_model_data/invalid/vrf-type-unknown.json \
+	# end
 
 
 check_PROGRAMS += tests/lib/test_graph
@@ -505,6 +617,14 @@ tests_lib_test_keychain_model_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_keychain_model_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_keychain_model_SOURCES = tests/lib/test_keychain_model.c
 EXTRA_DIST += tests/lib/test_keychain_model.py
+
+# the engine of configuration per top-level node, a root list beside a classic container
+check_PROGRAMS += tests/lib/test_model_driven_node
+tests_lib_test_model_driven_node_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_model_driven_node_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_model_driven_node_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_model_driven_node_SOURCES = tests/lib/test_model_driven_node.c
+EXTRA_DIST += tests/lib/test_model_driven_node.py
 
 # frr-system applied by lib, commit by commit
 check_PROGRAMS += tests/lib/test_system_model

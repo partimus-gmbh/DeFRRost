@@ -4,8 +4,8 @@
  * candidate tree. mgmtd and bgpd compile this file: mgmtd refuses at the
  * commit what bgpd would refuse, also while bgpd is away.
  *
- * The schema says the rest: monitor-instance names an l3vpn, never the one
- * that holds the station-group (a must of the l3vpn's augment), and a view
+ * The schema says the rest: monitor-instance names a vrf entry, never the one
+ * that holds the station-group (a must of the vrf entry's augment), and a view
  * has BMP of its own.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -141,10 +141,10 @@ static const struct lyd_node *first_written(const struct lyd_node *bmp)
 	return NULL;
 }
 
-/* A walk over the bmp containers of a tree: of the BGP of each l3vpn, then of each view. */
+/* A walk over the bmp containers of a tree: of the BGP of each vrf entry, then of each view. */
 struct bmp_walk {
 	const struct lyd_node *root;
-	const struct lyd_node *l3vpn;
+	const struct lyd_node *vrf;
 	const struct lyd_node *view;
 	bool views;
 };
@@ -155,12 +155,12 @@ static const struct lyd_node *next_bmp(struct bmp_walk *walk)
 	const struct lyd_node *bmp;
 
 	while (!walk->views) {
-		walk->l3vpn = bgp_model_tenant_next(walk->root, walk->l3vpn);
-		if (!walk->l3vpn) {
+		walk->vrf = bgp_model_tenant_next(walk->root, walk->vrf);
+		if (!walk->vrf) {
 			walk->views = true;
 			break;
 		}
-		bmp = bgp_model_bmp_of(yang_dnode_get(walk->l3vpn, "frr-bgp:bgp"));
+		bmp = bgp_model_bmp_of(yang_dnode_get(walk->vrf, "frr-bgp:bgp"));
 		if (bmp)
 			return bmp;
 	}
@@ -188,14 +188,13 @@ const struct lyd_node *bgp_model_bmp_first(const struct lyd_node *root)
 
 const char *bgp_model_bmp_instance_name(const struct lyd_node *root, const char *name)
 {
-	const struct lyd_node *l3vpn;
+	const struct lyd_node *vrf;
 
-	if (!strcmp(name, BGP_MODEL_L3VPN_DEFAULT))
+	if (!strcmp(name, BGP_MODEL_VRF_DEFAULT))
 		return NULL;
-	for (l3vpn = bgp_model_tenant_next(root, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next(root, l3vpn))
-		if (!strcmp(yang_dnode_get_string(l3vpn, "name"), name))
-			return bgp_model_tenant_vrf(l3vpn);
+	for (vrf = bgp_model_tenant_next(root, NULL); vrf; vrf = bgp_model_tenant_next(root, vrf))
+		if (!strcmp(yang_dnode_get_string(vrf, "name"), name))
+			return bgp_model_tenant_vrf(vrf);
 	/* the leafref holds: a defect of the caller's tree */
 	return name;
 }

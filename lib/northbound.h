@@ -688,6 +688,14 @@ struct nb_callbacks {
  */
 #define F_NB_CB_FINISH_OBJECT 0x02
 
+/*
+ * The process answers no state at or below the node: another process does.
+ * State callbacks are optional at and below it, and a getter there is an
+ * error. The node and everything below it is configuration only for the
+ * process, so its operational walks pass over it.
+ */
+#define F_NB_CB_STATE_ELSEWHERE 0x04
+
 struct nb_dependency_callbacks {
 	void (*get_dependant_xpath)(const struct lyd_node *dnode, char *xpath);
 	void (*get_dependency_xpath)(const struct lyd_node *dnode, char *xpath);
@@ -731,6 +739,10 @@ struct nb_node {
 #define F_NB_NODE_IGNORE_CFG_CBS 0x04
 /* Ignore state callbacks for this node */
 #define F_NB_NODE_HAS_GET_TREE 0x08
+/* A callback table of the process gave the node */
+#define F_NB_NODE_REGISTERED 0x10
+/* A second entry gave the node again: an error of the process's tables */
+#define F_NB_NODE_REGISTERED_TWICE 0x20
 
 /*
  * HACK: old gcc versions (< 5.x) have a bug that prevents C99 flexible arrays
@@ -1003,6 +1015,11 @@ typedef int (*nb_oper_data_cb)(const struct lysc_node *snode,
  * set to NB_YIELD.
  *
  * The @tree is read-only and should not be modified or freed.
+ *
+ * A walk of several branches (every root, the entries of a root list) goes
+ * past a branch that fails: the last call gives what the other branches gave
+ * in @tree with the error of the first that failed in @ret. Otherwise an
+ * error comes without a @tree.
  *
  * When @ret is NB_YIELD and this function returns anything but NB_OK then the
  * walk will be terminated, and this function *will* be called again with @ret
@@ -1712,12 +1729,72 @@ extern enum nb_error nb_oper_iterate_legacy(const char *xpath,
  * @finish_arg: arg to pass to @finish.
  * @tree: if non-NULL will be used to copy state data from during the walk.
  *
+ * A query whose first step is a keyed list at the root of a module, without
+ * a predicate that gives every key, reads the list's entries one by one: the
+ * walk of each is that of the query with the entry's keys. A predicate on
+ * other leaves of the list is not applied (the caller trims). A list whose
+ * state the process does not answer gives no entry.
+ *
  * Return: walk - a cookie that can be used to cancel the walk.
  */
 extern void *nb_oper_walk(const char *xpath, struct yang_translator *translator,
 			  uint32_t flags, bool should_batch, nb_oper_data_cb cb,
 			  void *arg, nb_oper_data_finish_cb finish,
 			  void *finish_arg);
+
+/*
+ * The cursor of the read of a root list's entries. Pure: the read asks
+ * nb_op_rl_find() how to find the entry after the cursor, does so, and
+ * gives what it found to nb_op_rl_step(), which says what to do next.
+ */
+enum nb_op_rl_state {
+	NB_OP_RL_START, /* no entry read yet */
+	NB_OP_RL_AT,	/* the entry of the cursor's keys was read last */
+	NB_OP_RL_END,	/* the read of the list is over */
+};
+
+struct nb_op_rl_cursor {
+	enum nb_op_rl_state state;
+	struct yang_list_keys keys; /* NB_OP_RL_AT: the keys of the entry read last */
+};
+
+enum nb_op_rl_find {
+	NB_OP_RL_FIND_FIRST,	  /* the first entry (get_next from none) */
+	NB_OP_RL_FIND_NEXT_KEYS,  /* the entry after the cursor's keys (lookup_next) */
+	NB_OP_RL_FIND_NEXT_ENTRY, /* the cursor's entry by its keys, then the one after it */
+	NB_OP_RL_FIND_NONE,	  /* nothing to find */
+};
+
+enum nb_op_rl_event {
+	NB_OP_RL_FOUND,	 /* an entry, with its keys */
+	NB_OP_RL_NONE,	 /* no entry after the cursor */
+	NB_OP_RL_LOST,	 /* NB_OP_RL_FIND_NEXT_ENTRY: the cursor's own entry is gone */
+	NB_OP_RL_FAILED, /* the keys of the entry found could not be read */
+};
+
+enum nb_op_rl_verdict {
+	NB_OP_RL_WALK,	  /* read the entry of the cursor's keys */
+	NB_OP_RL_DONE,	  /* every entry is read */
+	NB_OP_RL_STOPPED, /* the read ends before the end of the list */
+};
+
+/* How to find the entry after the cursor. */
+extern enum nb_op_rl_find nb_op_rl_find(const struct nb_op_rl_cursor *cursor, bool has_lookup_next);
+
+/*
+ * Move the cursor by what was found (@keys for NB_OP_RL_FOUND). An entry
+ * with the keys of the cursor's own one ends the read: the list does not
+ * advance.
+ */
+extern enum nb_op_rl_verdict nb_op_rl_step(struct nb_op_rl_cursor *cursor,
+					   enum nb_op_rl_event event,
+					   const struct yang_list_keys *keys);
+
+/*
+ * May the read yield before it finds the next entry: only where the cursor
+ * finds it again by its keys alone, after an entry.
+ */
+extern bool nb_op_rl_may_yield(const struct nb_op_rl_cursor *cursor, bool has_lookup_next);
 
 /**
  * nb_oper_cancel_walk() - cancel the in progress walk.
@@ -1968,12 +2045,30 @@ extern const char *nb_client_name(enum nb_client client);
  * need to be validated and not only the callbacks from the newly loaded module.
  * This is because augmentations can change the properties of the augmented
  * module, making mandatory the implementation of additional callbacks.
+ *
+ * Exits the process on a fatal error.
  */
 void nb_validate_callbacks(void);
 
 /*
+ * The checks of nb_validate_callbacks() without the exit: logs each fatal
+ * error and returns how many there are.
+ */
+extern unsigned int nb_validate_callbacks_count(void);
+
+/*
+ * The schema half of nb_init(): load the YANG modules, make the northbound
+ * nodes, load the callback tables and mark the configuration only nodes.
+ * The callbacks are not checked (nb_validate_callbacks_count()). Undone by
+ * nb_nodes_delete() and yang_terminate().
+ */
+extern void nb_load_modules(const struct frr_yang_module_info *const modules[], size_t nmodules,
+			    bool load_library);
+
+/*
  * Initialize the northbound layer. Should be called only once during the
- * daemon initialization process.
+ * daemon initialization process. Exits the process when a callback table
+ * does not fit its module (nb_validate_callbacks()).
  *
  * modules
  *    Array of YANG modules to parse and initialize.

@@ -35,7 +35,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 
 def build_topo(tgen):
@@ -117,40 +120,33 @@ def test_bgp_tcp_mss():
     edit_ok(
         router1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.2",
-                                    "transport": {"tcp-mss": 500},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.255.2", "transport": {"tcp-mss": 500}}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         router1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [{"name": "aaa", "transport": {"tcp-mss": 500}}]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [{"name": "aaa", "transport": {"tcp-mss": 500}}]
+                    },
+                }
+            ]
         },
     )
     _bgp_clear_session(router1)
@@ -161,40 +157,33 @@ def test_bgp_tcp_mss():
     edit_ok(
         router2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.1",
-                                    "transport": {"tcp-mss": 500},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.255.1", "transport": {"tcp-mss": 500}}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         router2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "group": [{"name": "aaa", "transport": {"tcp-mss": 500}}]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "group": [{"name": "aaa", "transport": {"tcp-mss": 500}}]
+                    },
+                }
+            ]
         },
     )
     _bgp_clear_session(router2)

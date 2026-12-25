@@ -87,32 +87,28 @@ def check_table_imports(node, present=None, absent=None):
     return None
 
 
-SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 
 
-def l3vpn_router_xpath(l3vpn, path=""):
-    "The xpath of path (empty: the router itself) below the router of l3vpn."
-    return "%s/l3vpn[name='%s']/frr-router:router%s" % (SERVICES, l3vpn, path)
+def vrf_router_xpath(vrf, path=""):
+    "The xpath of path (empty: the router itself) below the router of vrf."
+    return "%s[name='%s']/frr-router:router%s" % (VRF, vrf, path)
 
 
-def l3vpn_router_merge(node, l3vpn, tree):
-    """Merge tree into the router of the l3vpn of that name, made when
+def vrf_router_merge(node, vrf, tree):
+    """Merge tree into the router of the vrf entry of that name, made when
     missing, one commit."""
     edit_ok(
         node,
         "merge",
-        SERVICES,
-        {
-            "frr-services:services": {
-                "l3vpn": [{"name": l3vpn, "frr-router:router": tree}]
-            }
-        },
+        "%s[name='%s']" % (VRF, vrf),
+        {"frr-vrf:vrf": [{"name": vrf, "frr-router:router": tree}]},
     )
 
 
-def l3vpn_router_delete(node, l3vpn, path):
-    'Delete path ("/next-hop-tracking", say) below the router of l3vpn.'
-    edit_ok(node, "delete", l3vpn_router_xpath(l3vpn, path))
+def vrf_router_delete(node, vrf, path):
+    'Delete path ("/next-hop-tracking", say) below the router of vrf.'
+    edit_ok(node, "delete", vrf_router_xpath(vrf, path))
 
 
 def install_filter(protocol, route_map, family=4):
@@ -125,25 +121,22 @@ def install_filter(protocol, route_map, family=4):
 
 
 def install_filter_xpath(protocol, family=4):
-    "The path below an l3vpn's router of protocol's install filter."
+    "The path below a vrf entry's router of protocol's install filter."
     return "/install-filter/ipv%d/protocol[name='%s']" % (family, protocol)
 
 
-def router_config(node, l3vpn):
-    "The router of the l3vpn of that name in running, {} when it holds nothing."
-    data = datastore(node, "running", SERVICES).get("frr-services:services", {})
-    for entry in data.get("l3vpn", []):
-        if entry["name"] == l3vpn:
+def router_config(node, vrf):
+    "The router of the vrf entry of that name in running, {} when it holds nothing."
+    for entry in datastore(node, "running", VRF).get("frr-vrf:vrf", []):
+        if entry["name"] == vrf:
             return entry.get("frr-router:router", {})
     return {}
 
 
-def fec_nexthop_resolution(node, on, l3vpn="default"):
-    """mpls-fec-nexthop-resolution of the router of l3vpn: true when on,
+def fec_nexthop_resolution(node, on, vrf="default"):
+    """mpls-fec-nexthop-resolution of the router of vrf: true when on,
     else removed (unset is off), one commit."""
     if on:
-        l3vpn_router_merge(node, l3vpn, {"mpls-fec-nexthop-resolution": True})
+        vrf_router_merge(node, vrf, {"mpls-fec-nexthop-resolution": True})
     else:
-        edit_ok(
-            node, "remove", l3vpn_router_xpath(l3vpn, "/mpls-fec-nexthop-resolution")
-        )
+        edit_ok(node, "remove", vrf_router_xpath(vrf, "/mpls-fec-nexthop-resolution"))

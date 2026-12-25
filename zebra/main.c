@@ -27,6 +27,7 @@
 #include "mgmt_be_daemon.h"
 #include "libagentx.h"
 
+#include "zebra/zebra_backend.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/rib.h"
@@ -283,35 +284,11 @@ struct frr_signal_t zebra_signals[] = {
 };
 
 /* clang-format off */
-static const struct frr_yang_module_info *const zebra_yang_modules[] = {
-	&frr_backend_info,
-	&frr_filter_info,
-	&frr_interface_info,
-	&frr_route_map_info,
-	&frr_zebra_info,
-	&frr_router_info,
-	&frr_vrf_info,
-	&frr_routing_info,
-	&frr_affinity_map_info,
-	&frr_zebra_route_map_info,
-	&frr_services_info,
-};
+static const struct frr_yang_module_info *const zebra_yang_modules[] = { ZEBRA_YANG_MODULES };
 
-static const char *const zebra_config_xpaths[] = {
-	"/frr-affinity-map:lib",
-	"/frr-router:router",
-	"/frr-interface:lib",
-	"/frr-vrf:lib",
-	"/frr-services:services",
-};
+static const char *const zebra_config_xpaths[] = { ZEBRA_CONFIG_XPATHS };
 
-static const char *const zebra_oper_xpaths[] = {
-	"/frr-backend:clients",
-	"/frr-interface:lib/interface",
-	"/frr-vrf:lib/vrf",
-	"/frr-router:router",
-	"/frr-services:services",
-};
+static const char *const zebra_oper_xpaths[] = { ZEBRA_OPER_XPATHS };
 
 /* mgmtd applied the initial configuration: what depends on it is complete */
 static void zebra_mgmt_config_init_done(struct mgmt_be_client *client, uintptr_t usr_data)

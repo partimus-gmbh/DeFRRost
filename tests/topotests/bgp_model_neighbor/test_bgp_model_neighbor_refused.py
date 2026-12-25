@@ -29,7 +29,7 @@ from munet.testing.util import retry
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 # The instance of the default VRF, and the top that holds the views.
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 

@@ -57,6 +57,8 @@ struct mdcli_pos {
 	struct mdcli_level lv[MDCLI_DEPTH];
 	char xpath[XPATH_MAXLEN];
 	char disp[XPATH_MAXLEN];
+	/* the place is a list without its key values: every entry, read only */
+	bool select;
 };
 
 enum mdcli_format {
@@ -89,10 +91,17 @@ struct mdcli_word {
 
 /* What stopped a walk. */
 enum mdcli_walk {
-	MDCLI_WALK_END,	 /* all words used, at a container, list entry or region */
-	MDCLI_WALK_LEAF, /* at a leaf or leaf-list, the values follow */
-	MDCLI_WALK_STOP, /* the word at the index is no child here */
-	MDCLI_WALK_ERR,	 /* an error was printed */
+	MDCLI_WALK_END,	   /* all words used, at a container, list entry or region */
+	MDCLI_WALK_LEAF,   /* at a leaf or leaf-list, the values follow */
+	MDCLI_WALK_STOP,   /* the word at the index is no child here */
+	MDCLI_WALK_ERR,	   /* an error was printed */
+	MDCLI_WALK_SELECT, /* all words used, at a list without its key values */
+};
+
+/* What a walk takes at its last word beside a container, an entry or a leaf. */
+enum mdcli_walk_select {
+	MDCLI_SELECT_NONE, /* a list needs its key values */
+	MDCLI_SELECT_LIST, /* a list without them selects every entry (a read) */
 };
 
 /* The leaf a walk ended at, with the values given for it. */
@@ -153,17 +162,27 @@ extern void mdcli_each_child(const struct lysc_node *parent, enum mdcli_region r
 
 /* Follow words from pos as far as they name schema nodes. With changes,
  * a list entry or a presence container the candidate does not have is
- * added to *changes (a darr) as a creation.
+ * added to *changes (a darr) as a creation. With MDCLI_SELECT_LIST a list
+ * without its key values at the last word ends the walk there
+ * (MDCLI_WALK_SELECT, pos->select set), else it is an error.
  */
 extern enum mdcli_walk mdcli_walk(struct mdcli_session *s, struct mdcli_pos *pos,
 				  struct mdcli_word *w, int n, int *i, struct mdcli_leaf *leaf,
-				  struct nb_cfg_change **changes);
+				  struct nb_cfg_change **changes, enum mdcli_walk_select select);
 extern void mdcli_complete(struct mdcli_session *s, char *line);
 
 /* mgmt_mdcli_show.c */
 /* False, with a message, when the data could not be rendered whole. */
 extern bool mdcli_render_info(struct vty *vty, const struct lyd_node *tree,
 			      const struct mdcli_pos *pos, enum mdcli_format fmt, bool detail);
+/*
+ * The reply to a read of /state at pos: result in format (JSON or LYB),
+ * rendered as info renders it. partial_error is the reply's: not 0 when a
+ * part of the state could not be read. A CMD_ value.
+ */
+extern int mdcli_render_state(struct vty *vty, LYD_FORMAT format, const void *result,
+			      int partial_error, const struct mdcli_pos *pos,
+			      enum mdcli_format fmt, bool detail);
 extern int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n);
 extern LY_ERR mdcli_candidate_diff(struct lyd_node **diff);
 

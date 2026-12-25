@@ -227,6 +227,15 @@ extern bool mgmt_ds_md_candidate_differs(void);
  * changes. backup_outlives: the copy of the candidate is needed after the
  * edit's end (an edit with its commit).
  */
+/*
+ * The data an exact read of xpath in tree gives: the one node it selects
+ * or, when it selects several (the entries of a list path without keys),
+ * yang_dnode_select()'s copy of them with their parents in *copy, which
+ * the caller frees. NULL for none.
+ */
+extern struct lyd_node *mgmt_ds_exact_data(struct lyd_node *tree, const char *xpath,
+					   struct lyd_node **copy);
+
 extern struct mgmt_edit_way_answer mgmt_ds_edit_way(const struct nb_config *config,
 						    enum nb_operation op, const char *xpath,
 						    bool backup_outlives);

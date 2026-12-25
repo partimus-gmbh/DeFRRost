@@ -1,0 +1,8 @@
+{
+  "frr-vrf:vrf": [
+    {
+      "name": "default",
+      "linux-vrf": "dflt"
+    }
+  ]
+}

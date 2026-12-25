@@ -141,6 +141,7 @@ from irb_edge_common import (
     check_set_state,
     holds,
     keep_bgp,
+    services,
     type2,
     vni_map,
     vpls,
@@ -683,19 +684,7 @@ def renamed(node, name):
         VNI, irb_vrrp(node.name, sets=[vrrp_set({"priority": PRIORITY[node.name]})])
     )
     v["name"] = name
-    data = {
-        MODULE: {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-            "l3vpn": [
-                {
-                    "name": "T10",
-                    "vrf": "t10",
-                    "vpls": [v, vpls(ROUTED_VNI, irb_routed(node.name))],
-                }
-            ],
-        }
-    }
-    return keep_bgp(node, data)
+    return keep_bgp(node, services(v, vpls(ROUTED_VNI, irb_routed(node.name))))
 
 
 def zebra_filters(node):

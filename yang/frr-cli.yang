@@ -45,6 +45,10 @@ module frr-cli {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-19 {
+    description
+      "model-driven on a top-level node.";
+  }
   revision 2026-12-04 {
     description
       "The compact-form extension.";
@@ -60,16 +64,20 @@ module frr-cli {
 
   extension model-driven {
     description
-      "Marks the module it is used in as model-driven: the MD-CLI owns
-       its configuration. The legacy CLI never changes it, a commit of
-       the MD-CLI commits only model-driven modules, and a commit of
-       the legacy CLI only the others. The configuration file keeps it
-       as JSON after the line 'yang-config json'.
+      "Marks configuration as model-driven: the MD-CLI owns it. The
+       legacy CLI never changes it, a commit of the MD-CLI commits only
+       model-driven trees, and a commit of the legacy CLI only the
+       others. The configuration file keeps it as JSON after the line
+       'yang-config json'.
 
-       Valid only as a statement of the module itself. Ownership goes
-       by the top-level node of a data tree: a node that a module
-       augments into the tree of another module belongs to the owner
-       of that tree.";
+       Valid as a statement of the module itself, which makes every
+       top-level node of the module model-driven, or of one top-level
+       node, which makes that node's tree model-driven and leaves the
+       module's other top-level nodes to the legacy CLI (frr-vrf: the
+       list vrf beside the classic lib). Ownership goes by the
+       top-level node of a data tree: a node that a module augments
+       into the tree of another module belongs to the owner of that
+       tree.";
   }
 
   extension compact-form {

@@ -42,7 +42,10 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -153,27 +156,23 @@ def _network(prefix, enable):
         edit_ok(
             r2,
             "remove",
-            "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+            "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
             "/address-family/{}/network[prefix='{}']".format(family, prefix),
         )
         return
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                family: {"network": [{"prefix": prefix}]}
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {family: {"network": [{"prefix": prefix}]}}
+                    },
+                }
+            ]
         },
     )
 

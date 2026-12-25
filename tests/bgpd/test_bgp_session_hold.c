@@ -86,9 +86,9 @@
  * more neighbors in front of them (each with its comma).
  */
 #define FIXTURE(more)                                                                             \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"           \
 	"\"autonomous-system\":65001,\"neighbor\":[" more                                         \
-		NEIGHBOR("192.0.2.2", "65002") "," NEIGHBOR("192.0.2.3", "65003") "]}}]}}"
+		NEIGHBOR("192.0.2.2", "65002") "," NEIGHBOR("192.0.2.3", "65003") "]}}]}"
 #include "tests/bgpd/test_bgp_session_hold.h"
 
 #define KEPT 8

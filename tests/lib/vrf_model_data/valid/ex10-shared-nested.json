@@ -1,0 +1,89 @@
+{
+  "frr-services:services": {
+    "domain": [
+      {
+        "name": "isp-a-backbone",
+        "underlay-vrf": "default",
+        "transport": {
+          "vxlan": {}
+        }
+      },
+      {
+        "name": "isp-b-nested",
+        "underlay-vrf": "cust-carrier-b",
+        "transport": {
+          "vxlan": {}
+        }
+      }
+    ]
+  },
+  "frr-vrf:vrf": [
+    {
+      "name": "default",
+      "type": "underlay"
+    },
+    {
+      "name": "cust-carrier-b",
+      "type": "shared",
+      "frr-services:l3vpn": {
+        "domain": [
+          {
+            "name": "isp-a-backbone",
+            "evpn": {
+              "route-target": {
+                "import": {
+                  "as2": [
+                    {
+                      "global-admin": 64500,
+                      "local-admin": 700
+                    }
+                  ]
+                },
+                "export": {
+                  "as2": [
+                    {
+                      "global-admin": 64500,
+                      "local-admin": 700
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "isp-b-end-customer",
+      "type": "tenant",
+      "linux-vrf": "isp-b-cust",
+      "frr-services:l3vpn": {
+        "domain": [
+          {
+            "name": "isp-b-nested",
+            "evpn": {
+              "route-target": {
+                "import": {
+                  "as2": [
+                    {
+                      "global-admin": 65100,
+                      "local-admin": 10
+                    }
+                  ]
+                },
+                "export": {
+                  "as2": [
+                    {
+                      "global-admin": 65100,
+                      "local-admin": 10
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -13,8 +13,8 @@ module frr-static {
   import frr-cli {
     prefix frr-cli;
   }
-  import frr-services {
-    prefix frr-svc;
+  import frr-vrf {
+    prefix frr-vrf;
   }
   import frr-bfd {
     prefix frr-bfd;
@@ -28,8 +28,8 @@ module frr-static {
     "FRR Users List: <mailto:frog@lists.frrouting.org>
      FRR Development List: <mailto:dev@lists.frrouting.org>";
   description
-    "Static routes of an l3vpn, in its VRF (vrf, else the l3vpn name):
-     the l3vpn named 'default' holds those of the default VRF.
+    "Static routes of a vrf, in its Linux VRF (linux-vrf, else the vrf
+     name): the vrf named 'default' holds those of the default VRF.
 
      A route is reached through its next hops: gateways the RIB
      resolves, gateways on a named interface, interfaces, and a
@@ -67,17 +67,22 @@ module frr-static {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-19 {
+    description
+      "Static routes are configured in the entries of the root list
+       frr-vrf:vrf, and the leaf vrf of a next hop names one.";
+  }
   revision 2026-12-16 {
     description
       "Initial revision.";
   }
 
-  typedef l3vpn-ref {
+  typedef vrf-ref {
     type leafref {
-      path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
+      path "/frr-vrf:vrf/frr-vrf:name";
     }
     description
-      "An existing l3vpn. An l3vpn named here cannot be deleted.";
+      "An existing vrf. A vrf named here cannot be deleted.";
   }
 
   grouping path-settings {
@@ -113,12 +118,12 @@ module frr-static {
     description
       "What a next hop that forwards carries.";
     uses path-settings;
-    leaf l3vpn {
-      type l3vpn-ref;
+    leaf vrf {
+      type vrf-ref;
       description
-        "The l3vpn whose VRF holds the next hop (classic
+        "The vrf whose Linux VRF holds the next hop (classic
          'nexthop-vrf'): the route leaks into that VRF. Unset: the
-         route's l3vpn.";
+         route's vrf.";
     }
     leaf weight {
       type uint16 {
@@ -199,7 +204,7 @@ module frr-static {
          one session and agree on the profile. Two tuples that differ
          only where one gateway leaves a field unset (an interface, a
          source-address) are refused, whichever routes, prefixes and
-         l3vpns the gateways are in: bfdd could find either one's
+         VRFs the gateways are in: bfdd could find either one's
          session for the other. A field set to two values makes two
          sessions, so one link-local gateway on eth0 and on eth1 may
          have two profiles.
@@ -305,7 +310,7 @@ module frr-static {
            interface scopes it.";
       }
       leaf interface {
-        type frr-svc:linux-ifname;
+        type frr-vrf:linux-ifname;
         description
           "The interface, also one that is not configured.";
       }
@@ -322,7 +327,7 @@ module frr-static {
       description
         "A route straight out of an interface.";
       leaf name {
-        type frr-svc:linux-ifname;
+        type frr-vrf:linux-ifname;
         description
           "The interface, also one that is not configured.";
       }
@@ -357,18 +362,18 @@ module frr-static {
     }
   }
 
-  augment "/frr-svc:services/frr-svc:l3vpn" {
+  augment "/frr-vrf:vrf" {
     description
-      "Static routes of an l3vpn.";
+      "Static routes of a vrf.";
     container static-routes {
       description
-        "Static routes in the VRF of the l3vpn.";
+        "Static routes in the Linux VRF of the vrf.";
       uses routes;
       list table {
         key "id";
-        must "../../frr-svc:name = 'default'" {
+        must "../../frr-vrf:name = 'default'" {
           error-message
-            "Routes of a kernel table belong to the l3vpn named 'default'.";
+            "Routes of a kernel table belong to the vrf named 'default'.";
         }
         description
           "Routes of a kernel table other than the VRF's own (classic

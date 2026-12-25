@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * frr-services in zebra: domains, tenants (l3vpn), bridge domains (vpls),
- * their IRB with unique and anycast address sets.
+ * frr-services in zebra: domains, the entries of /frr-vrf:vrf (tenants with
+ * their l3vpn block), bridge domains (vpls), their IRB with unique and
+ * anycast address sets.
  *
- * Each domain, l3vpn and vpls is a northbound object
+ * Each domain, vrf entry and vpls is a northbound object
  * (F_NB_CB_FINISH_OBJECT): its apply_finish rebuilds the zebra object from
- * the configuration. Operational values (VRF name, MACs) are derived when
+ * the configuration. A bridge domain holds the vrf entry it names as its
+ * tenant (zebra_bd_tenant.h). Operational values (VRF name, MACs) are derived when
  * read, from the configuration and the discovered SVI.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -28,6 +30,7 @@
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_router_model.h"
+#include "zebra/zebra_bd_tenant.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -38,18 +41,19 @@
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_tc.h"
+#include "zebra/zebra_vrrp_inst.h"
 #include "zebra/zserv.h"
 #include "jhash.h"
 #include "lib_errors.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_DOMAIN, "frr-services domain");
-DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_L3VPN, "frr-services l3vpn");
+DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VRF, "frr-vrf entry");
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VPLS, "frr-services vpls");
 
 #define ZSVC_NAMSIZ 65 /* name-type: 1..64 characters */
 
 PREDECL_RBTREE_UNIQ(zsvc_domains);
-PREDECL_RBTREE_UNIQ(zsvc_l3vpns);
+PREDECL_RBTREE_UNIQ(zsvc_vrfs);
 PREDECL_RBTREE_UNIQ(zsvc_vplss);
 PREDECL_RBTREE_UNIQ(zsvc_vnis);
 
@@ -325,7 +329,8 @@ struct zsvc_ra {
 struct zsvc_vpls {
 	struct zsvc_vplss_item item;
 	char name[ZSVC_NAMSIZ];
-	struct zsvc_l3vpn *l3vpn;
+	/* the tenant it holds (zebra_bd_tenant.h), NULL for none */
+	struct zsvc_vrf *vrf;
 
 	struct zsvc_vpls_domain *domains; /* darr */
 
@@ -349,12 +354,17 @@ struct zsvc_vpls {
 	uint external_sets;
 };
 
-struct zsvc_l3vpn {
-	struct zsvc_l3vpns_item item;
+/*
+ * An entry of /frr-vrf:vrf: lives while it is configured (declared) or a
+ * bridge domain holds it as its tenant.
+ */
+struct zsvc_vrf {
+	struct zsvc_vrfs_item item;
 	char name[ZSVC_NAMSIZ];
+	bool declared;
+	unsigned int holds;
 	bool vrf_configured;
-	char vrf[IFNAMSIZ];
-	struct zsvc_vplss_head vplss;
+	char vrf[IFNAMSIZ]; /* the Linux VRF, while declared */
 };
 
 static int zsvc_domain_cmp(const struct zsvc_domain *a, const struct zsvc_domain *b)
@@ -362,7 +372,7 @@ static int zsvc_domain_cmp(const struct zsvc_domain *a, const struct zsvc_domain
 	return strcmp(a->name, b->name);
 }
 
-static int zsvc_l3vpn_cmp(const struct zsvc_l3vpn *a, const struct zsvc_l3vpn *b)
+static int zsvc_vrf_cmp(const struct zsvc_vrf *a, const struct zsvc_vrf *b)
 {
 	return strcmp(a->name, b->name);
 }
@@ -373,7 +383,7 @@ static int zsvc_vpls_cmp(const struct zsvc_vpls *a, const struct zsvc_vpls *b)
 }
 
 DECLARE_RBTREE_UNIQ(zsvc_domains, struct zsvc_domain, item, zsvc_domain_cmp);
-DECLARE_RBTREE_UNIQ(zsvc_l3vpns, struct zsvc_l3vpn, item, zsvc_l3vpn_cmp);
+DECLARE_RBTREE_UNIQ(zsvc_vrfs, struct zsvc_vrf, item, zsvc_vrf_cmp);
 DECLARE_RBTREE_UNIQ(zsvc_vplss, struct zsvc_vpls, item, zsvc_vpls_cmp);
 
 /* How many bridge domains, over all tenants and domains, use a VNI. */
@@ -391,7 +401,9 @@ static int zsvc_vni_cmp(const struct zsvc_vni *a, const struct zsvc_vni *b)
 DECLARE_RBTREE_UNIQ(zsvc_vnis, struct zsvc_vni, item, zsvc_vni_cmp);
 
 static struct zsvc_domains_head zsvc_domains = INIT_RBTREE_UNIQ(zsvc_domains);
-static struct zsvc_l3vpns_head zsvc_l3vpns = INIT_RBTREE_UNIQ(zsvc_l3vpns);
+static struct zsvc_vrfs_head zsvc_vrfs = INIT_RBTREE_UNIQ(zsvc_vrfs);
+/* every bridge domain of the node, by name */
+static struct zsvc_vplss_head zsvc_vplss = INIT_RBTREE_UNIQ(zsvc_vplss);
 static struct zsvc_vnis_head zsvc_vnis = INIT_RBTREE_UNIQ(zsvc_vnis);
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VNI, "frr-services VNI use");
@@ -484,20 +496,59 @@ static struct zsvc_domain *zsvc_domain_find(const char *name)
 	return zsvc_domains_find(&zsvc_domains, &s);
 }
 
-static struct zsvc_l3vpn *zsvc_l3vpn_find(const char *name)
+static struct zsvc_vrf *zsvc_vrf_find(const char *name)
 {
-	struct zsvc_l3vpn s = {};
+	struct zsvc_vrf s = {};
 
 	strlcpy(s.name, name, sizeof(s.name));
-	return zsvc_l3vpns_find(&zsvc_l3vpns, &s);
+	return zsvc_vrfs_find(&zsvc_vrfs, &s);
 }
 
-static struct zsvc_vpls *zsvc_vpls_find(struct zsvc_l3vpn *l3vpn, const char *name)
+/* The object of the entry name, made undeclared if there is none. */
+static struct zsvc_vrf *zsvc_vrf_get(const char *name)
+{
+	struct zsvc_vrf *vrf = zsvc_vrf_find(name);
+
+	if (vrf)
+		return vrf;
+	vrf = XCALLOC(MTYPE_ZSVC_VRF, sizeof(*vrf));
+	strlcpy(vrf->name, name, sizeof(vrf->name));
+	zsvc_vrfs_add(&zsvc_vrfs, vrf);
+	return vrf;
+}
+
+/* vrf goes when neither configured nor held. */
+static void zsvc_vrf_drop_if_unused(struct zsvc_vrf *vrf)
+{
+	if (vrf->declared || vrf->holds)
+		return;
+	zsvc_vrfs_del(&zsvc_vrfs, vrf);
+	XFREE(MTYPE_ZSVC_VRF, vrf);
+}
+
+static struct zsvc_vpls *zsvc_vpls_find(const char *name)
 {
 	struct zsvc_vpls s = {};
 
 	strlcpy(s.name, name, sizeof(s.name));
-	return zsvc_vplss_find(&l3vpn->vplss, &s);
+	return zsvc_vplss_find(&zsvc_vplss, &s);
+}
+
+/* The tenant's name of vpls, "" for none: a part of its identity. */
+static const char *zsvc_vpls_tenant(const struct zsvc_vpls *vpls)
+{
+	return vpls->vrf ? vpls->vrf->name : "";
+}
+
+/*
+ * The Linux VRF the SVI of vpls must be in: its tenant's, the default VRF
+ * without one. NULL while the tenant is not configured: no device binds.
+ */
+static const char *zsvc_vpls_vrf(const struct zsvc_vpls *vpls)
+{
+	if (!vpls->vrf)
+		return VRF_DEFAULT_NAME;
+	return vpls->vrf->declared ? vpls->vrf->vrf : NULL;
 }
 
 static void zsvc_peers_free(struct zsvc_peer **peers)
@@ -601,22 +652,12 @@ static void zsvc_ra_unload(struct zsvc_vpls *vpls);
 static void zsvc_vpls_free(struct zsvc_vpls *vpls)
 {
 	zsvc_vpls_schedule(vpls);
-	zsvc_vplss_del(&vpls->l3vpn->vplss, vpls);
+	zsvc_vplss_del(&zsvc_vplss, vpls);
 	zsvc_ra_unload(vpls);
 	zsvc_vpls_clear(vpls);
 	XFREE(MTYPE_ZSVC_VPLS, vpls);
 }
 
-static void zsvc_l3vpn_free(struct zsvc_l3vpn *l3vpn)
-{
-	struct zsvc_vpls *vpls;
-
-	while ((vpls = zsvc_vplss_first(&l3vpn->vplss)))
-		zsvc_vpls_free(vpls);
-	zsvc_vplss_fini(&l3vpn->vplss);
-	zsvc_l3vpns_del(&zsvc_l3vpns, l3vpn);
-	XFREE(MTYPE_ZSVC_L3VPN, l3vpn);
-}
 
 static int zsvc_vrrp_client_close(struct zserv *client);
 static int zsvc_bgp_client_change(struct zserv *client);
@@ -640,11 +681,14 @@ void zebra_services_init(void)
 
 void zebra_services_terminate(void)
 {
-	struct zsvc_l3vpn *l3vpn;
+	struct zsvc_vpls *vpls;
+	struct zsvc_vrf *vrf;
 	struct zsvc_domain *dom;
 
-	while ((l3vpn = zsvc_l3vpns_first(&zsvc_l3vpns)))
-		zsvc_l3vpn_free(l3vpn);
+	while ((vpls = zsvc_vplss_first(&zsvc_vplss)))
+		zsvc_vpls_free(vpls);
+	while ((vrf = zsvc_vrfs_pop(&zsvc_vrfs)))
+		XFREE(MTYPE_ZSVC_VRF, vrf);
 	while ((dom = zsvc_domains_pop(&zsvc_domains)))
 		XFREE(MTYPE_ZSVC_DOMAIN, dom);
 	while (darr_len(zsvc_vrrp_insts))
@@ -899,6 +943,7 @@ static struct interface *zsvc_snapshot_svi_down(struct interface *br_if, vlanid_
 static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
 {
 	struct zsvc_binding *b = &vpls->binding;
+	const char *vrf_name = zsvc_vpls_vrf(vpls);
 	const struct zsvc_vni_dev *dev;
 	struct zebra_vxlan_vni *vni;
 	struct interface *vxlan, *svi, *named = NULL;
@@ -941,16 +986,16 @@ static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
 	 * asked after the SVI lookup and never changes its answer.
 	 */
 	named = svi;
-	if (!named && zif->brslave_info.br_if)
-		named = zsvc_snapshot_svi_down(zif->brslave_info.br_if, vni->access_vlan,
-					       vpls->l3vpn->vrf);
-	if (named && strmatch(named->vrf->name, vpls->l3vpn->vrf))
+	if (!named && zif->brslave_info.br_if && vrf_name)
+		named = zsvc_snapshot_svi_down(zif->brslave_info.br_if, vni->access_vlan, vrf_name);
+	if (named && vrf_name && strmatch(named->vrf->name, vrf_name))
 		b->link_ifindex = named->ifindex;
 	if (!svi) {
 		b->state = ZSVC_SVI_NO_SVI;
 		return;
 	}
-	if (!strmatch(svi->vrf->name, vpls->l3vpn->vrf)) {
+	/* a tenant that is not configured binds no SVI (fail closed) */
+	if (!vrf_name || !strmatch(svi->vrf->name, vrf_name)) {
 		b->state = ZSVC_SVI_VRF_MISMATCH;
 		return;
 	}
@@ -1147,20 +1192,9 @@ static void zsvc_part_addr(const struct zsvc_adv_part *part, uint i, struct ipad
 /* ------------------------------------------------------------------ */
 
 /*
- * A VRRP instance of a vrrp set, by its model key (struct
- * zapi_svc_vrrp_key): the binding zebra sent vrrpd last and the state
- * vrrpd reported. Kept apart from the sets, which a commit replaces.
+ * The VRRP instances of the vrrp sets (zebra_vrrp_inst.h), by their key:
+ * kept apart from the sets, which a commit replaces.
  */
-struct zsvc_vrrp_inst {
-	struct zapi_svc_vrrp_key key;
-	bool sent;			   /* binding was sent to the vrrpd client */
-	struct zapi_svc_vrrp_binding bind; /* the binding as of the last pass */
-	bool reported;			   /* vrrpd reported a state */
-	struct zapi_svc_vrrp_state state;
-	bool seen; /* a vrrp set had it in the pass that runs */
-	/* a device of its binding went: bound anew in the next pass, no report counts */
-	bool stale;
-};
 
 /* the vrrpd that asked for the bindings (ZEBRA_SVC_VRRP_SUBSCRIBE) */
 static struct zserv *zsvc_vrrp_client;
@@ -1170,8 +1204,8 @@ static uint32_t zsvc_vrrp_generation;
 static void zsvc_vrrp_key(struct zapi_svc_vrrp_key *key, const struct zsvc_anycast *set, int family)
 {
 	memset(key, 0, sizeof(*key));
-	strlcpy(key->l3vpn, set->vpls->l3vpn->name, sizeof(key->l3vpn));
 	strlcpy(key->vpls, set->vpls->name, sizeof(key->vpls));
+	strlcpy(key->tenant, zsvc_vpls_tenant(set->vpls), sizeof(key->tenant));
 	strlcpy(key->set, set->name, sizeof(key->set));
 	key->family = family;
 }
@@ -1416,21 +1450,14 @@ static void zsvc_vrrp_bindings(struct zsvc_vpls *vpls)
 
 			zsvc_vrrp_key(&key, set, insts[i].family);
 			inst = zsvc_vrrp_inst_get(&key);
-			inst->seen = true;
 			b.key = key;
 			zsvc_vrrp_bind(set, svi, &insts[i], &b);
-			if (inst->sent && !inst->stale && b.bound == inst->bind.bound &&
-			    b.parent == inst->bind.parent && b.device == inst->bind.device &&
-			    b.device4 == inst->bind.device4 && !strcmp(b.reason, inst->bind.reason))
+			if (!zsvc_vrrp_inst_bind(inst, &b, &zsvc_vrrp_generation))
 				continue;
-			/* a new binding: what vrrpd reported was of the old one */
-			b.generation = ++zsvc_vrrp_generation;
-			inst->bind = b;
-			inst->reported = false;
-			inst->stale = false;
 			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug("frr-services: vpls %s set %s: VRRP %s instance %s%s",
-					   vpls->name, set->name, ipv6 ? "IPv6" : "IPv4",
+				zlog_debug("frr-services: vpls %s vrf %s set %s: VRRP %s instance %s%s",
+					   vpls->name, key.tenant, set->name,
+					   ipv6 ? "IPv6" : "IPv4",
 					   b.bound ? "bound" : "not bound: ", b.reason);
 			zsvc_vrrp_send(inst);
 		}
@@ -1446,17 +1473,15 @@ static void zsvc_vrrp_sweep(void)
 	for (uint i = 0; i < darr_len(zsvc_vrrp_insts);) {
 		struct zsvc_vrrp_inst *inst = zsvc_vrrp_insts[i];
 
-		if (inst->seen) {
-			inst->seen = false;
+		switch (zsvc_vrrp_inst_sweep(inst, &zsvc_vrrp_generation)) {
+		case ZSVC_VRRP_KEEP:
 			i++;
 			continue;
-		}
-		if (inst->sent && inst->bind.bound) {
-			inst->bind.generation = ++zsvc_vrrp_generation;
-			inst->bind.bound = false;
-			strlcpy(inst->bind.reason, "the set is not configured",
-				sizeof(inst->bind.reason));
+		case ZSVC_VRRP_UNBIND:
 			zsvc_vrrp_send(inst);
+			break;
+		case ZSVC_VRRP_GO:
+			break;
 		}
 		zsvc_vrrp_inst_free(i);
 	}
@@ -1469,7 +1494,6 @@ static void zsvc_vrrp_sweep(void)
 void zsvc_vrrp_subscribe(struct zserv *client)
 {
 	struct zsvc_vrrp_inst **i;
-	struct zsvc_l3vpn *l3vpn;
 	struct zsvc_vpls *vpls;
 
 	if (client->proto != ZEBRA_ROUTE_VRRP) {
@@ -1486,10 +1510,9 @@ void zsvc_vrrp_subscribe(struct zserv *client)
 		(*i)->bind.generation = ++zsvc_vrrp_generation;
 		zsvc_vrrp_send(*i);
 	}
-	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn)
-		frr_each (zsvc_vplss, &l3vpn->vplss, vpls)
-			if (vpls->vrrp_sets)
-				zsvc_vpls_schedule(vpls);
+	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
+		if (vpls->vrrp_sets)
+			zsvc_vpls_schedule(vpls);
 }
 
 /* vrrp/ipv4-state, vrrp/ipv6-state */
@@ -1515,36 +1538,30 @@ static int zsvc_vrrp_inst_family(const struct zsvc_anycast *set, int family)
 void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_state *st)
 {
 	struct zsvc_vrrp_inst *inst;
-	struct zsvc_l3vpn *l3vpn;
 	struct zsvc_vpls *vpls;
 
 	if (client != zsvc_vrrp_client) {
 		zlog_warn("frr-services: VRRP state of %s/%s/%s from %s, which did not subscribe, ignored",
-			  st->key.l3vpn, st->key.vpls, st->key.set,
+			  st->key.vpls, st->key.tenant, st->key.set,
 			  zebra_route_string(client->proto));
 		return;
 	}
-	/* a report counts only for the binding zebra sent last */
 	inst = zsvc_vrrp_inst_find(&st->key);
-	if (!inst || !inst->sent || inst->stale || !inst->bind.bound ||
-	    st->generation != inst->bind.generation) {
+	if (!zsvc_vrrp_inst_report(inst, st)) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("frr-services: l3vpn %s vpls %s set %s: VRRP %s state of binding %u ignored, the binding is %u%s",
-				   st->key.l3vpn, st->key.vpls, st->key.set,
+			zlog_debug("frr-services: vpls %s vrf %s set %s: VRRP %s state of binding %u ignored, the binding is %u%s",
+				   st->key.vpls, st->key.tenant, st->key.set,
 				   st->key.family == AF_INET6 ? "IPv6" : "IPv4", st->generation,
 				   inst ? inst->bind.generation : 0,
 				   inst && inst->sent && !inst->bind.bound ? " and not bound" : "");
 		return;
 	}
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("frr-services: l3vpn %s vpls %s set %s: VRRP %s instance %s%s%s",
-			   st->key.l3vpn, st->key.vpls, st->key.set,
+		zlog_debug("frr-services: vpls %s vrf %s set %s: VRRP %s instance %s%s%s",
+			   st->key.vpls, st->key.tenant, st->key.set,
 			   st->key.family == AF_INET6 ? "IPv6" : "IPv4",
 			   zsvc_vrrp_state_names[st->state], st->reason[0] ? ": " : "", st->reason);
-	inst->reported = true;
-	inst->state = *st;
-	l3vpn = zsvc_l3vpn_find(st->key.l3vpn);
-	vpls = l3vpn ? zsvc_vpls_find(l3vpn, st->key.vpls) : NULL;
+	vpls = zsvc_vpls_find(st->key.vpls);
 	if (vpls)
 		zsvc_vpls_schedule(vpls);
 }
@@ -1561,7 +1578,6 @@ static int zsvc_bgp_client_change(struct zserv *client)
 static int zsvc_vrrp_client_close(struct zserv *client)
 {
 	struct zsvc_vrrp_inst **i;
-	struct zsvc_l3vpn *l3vpn;
 	struct zsvc_vpls *vpls;
 
 	if (client != zsvc_vrrp_client)
@@ -1571,10 +1587,9 @@ static int zsvc_vrrp_client_close(struct zserv *client)
 		(*i)->reported = false;
 		(*i)->sent = false;
 	}
-	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn)
-		frr_each (zsvc_vplss, &l3vpn->vplss, vpls)
-			if (vpls->vrrp_sets)
-				zsvc_vpls_schedule(vpls);
+	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
+		if (vpls->vrrp_sets)
+			zsvc_vpls_schedule(vpls);
 	return 0;
 }
 
@@ -1994,8 +2009,8 @@ static void zsvc_warn(const struct zsvc_vpls *vpls, const char *set_name, struct
 
 	if (!zsvc_adv_state_is_mismatch(state)) {
 		if (w->warned)
-			zlog_info("frr-services: l3vpn %s vpls %s %s: advertised again",
-				  vpls->l3vpn->name, vpls->name, set_name);
+			zlog_info("frr-services: vpls %s %s: advertised again", vpls->name,
+				  set_name);
 		memset(w, 0, sizeof(*w));
 		return;
 	}
@@ -2013,9 +2028,8 @@ static void zsvc_warn(const struct zsvc_vpls *vpls, const char *set_name, struct
 	}
 	w->warned = true;
 	flog_warn(EC_ZEBRA_SVC_IRB_MISMATCH,
-		  "frr-services: l3vpn %s vpls %s %s is not advertised for %u s: %s (%s)",
-		  vpls->l3vpn->name, vpls->name, set_name, ZSVC_WARN_HOLD_SECS,
-		  zsvc_adv_state_names[state], why[0] ? why : "-");
+		  "frr-services: vpls %s %s is not advertised for %u s: %s (%s)", vpls->name,
+		  set_name, ZSVC_WARN_HOLD_SECS, zsvc_adv_state_names[state], why[0] ? why : "-");
 }
 
 extern struct zebra_privs_t zserv_privs;
@@ -2367,8 +2381,8 @@ static void zsvc_peer_warn(const struct zsvc_vpls *vpls, const char *set_name, s
 
 	if (!state) {
 		if (w->warned)
-			zlog_info("frr-services: l3vpn %s vpls %s %s: the peers agree again",
-				  vpls->l3vpn->name, vpls->name, set_name);
+			zlog_info("frr-services: vpls %s %s: the peers agree again", vpls->name,
+				  set_name);
 		memset(w, 0, sizeof(*w));
 		return;
 	}
@@ -2386,8 +2400,8 @@ static void zsvc_peer_warn(const struct zsvc_vpls *vpls, const char *set_name, s
 	}
 	w->warned = true;
 	flog_warn(EC_ZEBRA_SVC_IRB_PEER_MISMATCH,
-		  "frr-services: l3vpn %s vpls %s %s: peers advertise the set differently for %u s: %s",
-		  vpls->l3vpn->name, vpls->name, set_name, ZSVC_WARN_HOLD_SECS, summary);
+		  "frr-services: vpls %s %s: peers advertise the set differently for %u s: %s",
+		  vpls->name, set_name, ZSVC_WARN_HOLD_SECS, summary);
 }
 
 void zsvc_adv_begin(bool all, bool commit)
@@ -3343,7 +3357,8 @@ struct zsvc_real {
  * held.
  */
 struct zsvc_delivery {
-	char l3vpn[ZSVC_NAMSIZ];
+	/* the bridge domain with its tenant ("" for none): a new tenant is a new one */
+	char tenant[ZSVC_NAMSIZ];
 	char vpls[ZSVC_NAMSIZ];
 	struct ethaddr mac;
 
@@ -3378,7 +3393,7 @@ static struct zsvc_real *zsvc_real_next(struct zsvc_delivery *d, struct zsvc_rea
 
 static bool zsvc_delivery_of(const struct zsvc_delivery *d, const struct zsvc_vpls *vpls)
 {
-	return strmatch(d->l3vpn, vpls->l3vpn->name) && strmatch(d->vpls, vpls->name);
+	return strmatch(d->tenant, zsvc_vpls_tenant(vpls)) && strmatch(d->vpls, vpls->name);
 }
 
 static struct zsvc_delivery *zsvc_delivery_get(const struct zsvc_vpls *vpls,
@@ -3390,7 +3405,7 @@ static struct zsvc_delivery *zsvc_delivery_get(const struct zsvc_vpls *vpls,
 		if (zsvc_delivery_of(*i, vpls) && !memcmp(&(*i)->mac, mac, ETH_ALEN))
 			return *i;
 	d = XCALLOC(MTYPE_ZSVC_DELIVERY, sizeof(*d));
-	strlcpy(d->l3vpn, vpls->l3vpn->name, sizeof(d->l3vpn));
+	strlcpy(d->tenant, zsvc_vpls_tenant(vpls), sizeof(d->tenant));
 	strlcpy(d->vpls, vpls->name, sizeof(d->vpls));
 	d->mac = *mac;
 	*darr_append(zsvc_deliveries) = d;
@@ -4142,14 +4157,12 @@ enum zsvc_mac_delivery zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *ma
 /* Whether ifindex is the SVI of a bridge domain: zebra's filters there are its own. */
 static bool zsvc_tc_on_svi(ifindex_t ifindex)
 {
-	struct zsvc_l3vpn *l3vpn;
 	struct zsvc_vpls *vpls;
 
-	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn)
-		frr_each (zsvc_vplss, &l3vpn->vplss, vpls)
-			if (vpls->binding.state == ZSVC_SVI_RESOLVED &&
-			    vpls->binding.svi_ifindex == ifindex)
-				return true;
+	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
+		if (vpls->binding.state == ZSVC_SVI_RESOLVED &&
+		    vpls->binding.svi_ifindex == ifindex)
+			return true;
 	return false;
 }
 
@@ -4742,7 +4755,6 @@ void zebra_services_config_ready(void)
  */
 static void zsvc_irb_devices_run(struct event *ev)
 {
-	struct zsvc_l3vpn *l3vpn;
 	struct zsvc_vpls *vpls;
 
 	if (!zsvc_irb_devices_used())
@@ -4757,16 +4769,14 @@ static void zsvc_irb_devices_run(struct event *ev)
 		zsvc_irb_devices_commit = false;
 	} else
 		zsvc_snapshot_refresh("IRB devices after a device change");
-	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn) {
-		frr_each (zsvc_vplss, &l3vpn->vplss, vpls) {
-			if (!vpls->ra.configured && !vpls->vrrp_sets && !vpls->external_sets)
-				continue;
-			zsvc_vpls_resolve(vpls);
-			if (vpls->ra.configured)
-				zsvc_ra_apply(vpls);
-			zsvc_vrrp_bindings(vpls);
-			zsvc_delivery_eval(vpls);
-		}
+	frr_each (zsvc_vplss, &zsvc_vplss, vpls) {
+		if (!vpls->ra.configured && !vpls->vrrp_sets && !vpls->external_sets)
+			continue;
+		zsvc_vpls_resolve(vpls);
+		if (vpls->ra.configured)
+			zsvc_ra_apply(vpls);
+		zsvc_vrrp_bindings(vpls);
+		zsvc_delivery_eval(vpls);
 	}
 	zsvc_vrrp_sweep();
 	zsvc_delivery_sweep();
@@ -4819,18 +4829,15 @@ static const struct zsvc_vpls_domain *zsvc_nd_none_router(const struct zsvc_vpls
 static void zsvc_nd_none_check(void)
 {
 	const struct zsvc_vpls_domain *dom;
-	struct zsvc_l3vpn *l3vpn;
 	struct zsvc_vpls *vpls;
 
-	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn) {
-		frr_each (zsvc_vplss, &l3vpn->vplss, vpls) {
-			dom = zsvc_nd_none_router(vpls);
-			if (dom && !vpls->nd_none_warned)
-				flog_warn(EC_ZEBRA_SVC_ARP_ND_NONE_ROUTER,
-					  "frr-services: l3vpn %s vpls %s: router-advertisement announces a default router, but evpn arp-nd-community send is none in domain %s: a node that answers neighbor solicitations from its EVPN table answers for the router with its own default router flag",
-					  l3vpn->name, vpls->name, dom->name);
-			vpls->nd_none_warned = !!dom;
-		}
+	frr_each (zsvc_vplss, &zsvc_vplss, vpls) {
+		dom = zsvc_nd_none_router(vpls);
+		if (dom && !vpls->nd_none_warned)
+			flog_warn(EC_ZEBRA_SVC_ARP_ND_NONE_ROUTER,
+				  "frr-services: vpls %s: router-advertisement announces a default router, but evpn arp-nd-community send is none in domain %s: a node that answers neighbor solicitations from its EVPN table answers for the router with its own default router flag",
+				  vpls->name, dom->name);
+		vpls->nd_none_warned = !!dom;
 	}
 }
 
@@ -4855,34 +4862,40 @@ static int zsvc_bd_decl_cmp(const void *a, const void *b)
 	return r ? r : strcmp(x->owner, y->owner);
 }
 
-/* The bridge domains' VNIs of services, sorted, a VNI once (validation refuses two). */
-static struct zebra_evpn_bd_decl *zsvc_bd_decls(const struct lyd_node *services)
+/*
+ * The bridge domains' VNIs of the tree, sorted, a VNI once (validation
+ * refuses two). The owner names the tenant: a new tenant is a new owner. A
+ * bridge domain whose tenant is not in the tree declares nothing.
+ */
+static struct zebra_evpn_bd_decl *zsvc_bd_decls(const struct lyd_node *tree)
 {
-	const struct lyd_node *l3vpn, *vpls, *dom;
+	const struct lyd_node *services = zsvc_services_of(tree), *vpls, *dom;
 	struct zebra_evpn_bd_decl *bds = NULL, *bd;
+	const char *linux_vrf, *name;
 	uint i, n = 0;
 
-	LY_LIST_FOR (services ? lyd_child(services) : NULL, l3vpn) {
-		if (strcmp(l3vpn->schema->name, "l3vpn"))
+	LY_LIST_FOR (services ? lyd_child(services) : NULL, vpls) {
+		if (strcmp(vpls->schema->name, "vpls"))
 			continue;
-		LY_LIST_FOR (lyd_child(l3vpn), vpls) {
-			if (strcmp(vpls->schema->name, "vpls"))
+		linux_vrf = zsvc_vpls_tenant_linux(vpls);
+		if (!linux_vrf)
+			continue;
+		name = yang_dnode_get_string(vpls, "name");
+		LY_LIST_FOR (lyd_child(vpls), dom) {
+			if (strcmp(dom->schema->name, "domain") ||
+			    !yang_dnode_exists(dom, "evpn/vni"))
 				continue;
-			LY_LIST_FOR (lyd_child(vpls), dom) {
-				if (strcmp(dom->schema->name, "domain") ||
-				    !yang_dnode_exists(dom, "evpn/vni"))
-					continue;
-				bd = darr_append(bds);
-				memset(bd, 0, sizeof(*bd));
-				bd->vni = yang_dnode_get_uint32(dom, "evpn/vni");
-				snprintfrr(bd->owner, sizeof(bd->owner), "l3vpn %s vpls %s",
-					   yang_dnode_get_string(l3vpn, "name"),
-					   yang_dnode_get_string(vpls, "name"));
-				bd->flood_disable = zsvc_resolve_flooding(dom) ==
-						    ZSVC_FLOOD_DISABLE;
-				bd->subnet = zsvc_resolve_advertise_subnet(dom);
-				strlcpy(bd->vrf, zsvc_l3vpn_vrf(l3vpn, NULL), sizeof(bd->vrf));
-			}
+			bd = darr_append(bds);
+			memset(bd, 0, sizeof(*bd));
+			bd->vni = yang_dnode_get_uint32(dom, "evpn/vni");
+			if (yang_dnode_exists(vpls, "vrf"))
+				snprintfrr(bd->owner, sizeof(bd->owner), "vpls %s vrf %s", name,
+					   yang_dnode_get_string(vpls, "vrf"));
+			else
+				snprintfrr(bd->owner, sizeof(bd->owner), "vpls %s", name);
+			bd->flood_disable = zsvc_resolve_flooding(dom) == ZSVC_FLOOD_DISABLE;
+			bd->subnet = zsvc_resolve_advertise_subnet(dom);
+			strlcpy(bd->vrf, linux_vrf, sizeof(bd->vrf));
 		}
 	}
 	if (darr_len(bds) > 1)
@@ -4909,15 +4922,15 @@ static bool zsvc_domain_enabled(const struct lyd_node *dom)
  * The declared EVPN state, from the whole tree of the commit: the domain
  * (EVPN on in model mode; validation allows one), its transport's admin-state
  * (enable admits the VNIs, disable none), the bridge domains' VNIs with
- * their flooding and subnet advertisement, the l3vpns' L3VNIs by VRF name,
+ * their flooding and subnet advertisement, the vrf entries' L3VNIs by VRF name,
  * the domain's DAD and what only a model bgpd's mode applies (logged as
  * ignored otherwise). zebra_evpn_services_declare() stores it in every
  * mode and applies it in model mode only. Once per transaction, by the first
  * services finish, before that finish does anything: the finishes of the
- * domain, the l3vpn and the vpls run in the lib's order, and a VNI can
- * move between a bridge domain and the l3vpn's L3VNI in one commit.
- * frr-zebra's vrf l3vni-id is configured by the legacy CLI (frr-vrf is not
- * model-driven), so it never shares a commit with frr-services (a VNI
+ * domain, the vrf entry and the vpls run in the lib's order, and a VNI can
+ * move between a bridge domain and a vrf entry's L3VNI in one commit.
+ * frr-zebra's vrf l3vni-id is configured by the legacy CLI (the classic list
+ * frr-vrf:lib/vrf), so it never shares a commit with frr-services (a VNI
  * handed between the two modules takes two commits: validation refuses a
  * services VNI equal to a legacy l3vni-id).
  */
@@ -4925,29 +4938,27 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 {
 	static uint64_t done;
 	uint64_t transaction = nb_transaction_open();
-	const struct lyd_node *services = NULL, *dom = NULL;
+	const struct lyd_node *dom = NULL;
 	struct zebra_evpn_decl decl = { .enabled = true };
 
 	if (transaction && transaction == done)
 		return;
 	done = transaction;
 
-	if (args->tree) {
-		services = yang_dnode_get(args->tree, "/frr-services:services");
+	if (args->tree)
 		dom = yang_dnode_get(args->tree, "/frr-services:services/domain");
-	}
 	decl.domain = dom != NULL;
 	if (dom)
 		decl.enabled = zsvc_domain_enabled(dom);
 	zsvc_underlay_vrf(dom, decl.underlay_vrf, sizeof(decl.underlay_vrf));
-	decl.bds = zsvc_bd_decls(services);
-	decl.l3vnis = zsvc_l3vni_declared(services);
+	decl.bds = zsvc_bd_decls(args->tree);
+	decl.l3vnis = zsvc_l3vni_declared(args->tree);
 	zsvc_resolve_dad(dom, &decl.dad);
 	if (dom) {
 		yang_dnode_get_path(dom, decl.dad_path, sizeof(decl.dad_path));
 		strlcat(decl.dad_path, "/evpn/duplicate-address-detection", sizeof(decl.dad_path));
 	}
-	if (!zsvc_evpn_mode_owned(services, decl.mode_owned, sizeof(decl.mode_owned)))
+	if (!zsvc_evpn_mode_owned(args->tree, decl.mode_owned, sizeof(decl.mode_owned)))
 		decl.mode_owned[0] = '\0';
 	zebra_evpn_services_declare(&decl);
 	darr_free(decl.bds);
@@ -4992,36 +5003,91 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 	zsvc_settings_changed();
 }
 
-static void zsvc_l3vpn_finish(struct nb_cb_apply_finish_args *args)
+/* Run what the tenant step asks of the bridge domain vpls (see the vpls finish). */
+static void zsvc_bd_tenant_run(struct zsvc_vpls *vpls, struct zsvc_bd_step r)
+{
+	if (r.actions & ZSVC_BD_REBIND)
+		zsvc_vpls_schedule(vpls);
+	if (r.actions & ZSVC_BD_FAIL)
+		flog_err(EC_LIB_DEVELOPMENT,
+			 "frr-services: vpls %s names vrf %s, which is not configured: no device is bound",
+			 vpls->name, r.state.tenant);
+}
+
+static struct zsvc_bd_state zsvc_bd_state_of(const struct zsvc_vpls *vpls)
+{
+	if (!vpls)
+		return (struct zsvc_bd_state){ .kind = ZSVC_BD_ABSENT };
+	if (!vpls->vrf)
+		return (struct zsvc_bd_state){ .kind = ZSVC_BD_L2 };
+	return (struct zsvc_bd_state){ .kind = ZSVC_BD_TENANT, .tenant = vpls->vrf->name };
+}
+
+/* Tell every bridge domain that the entry name has event kind. */
+static void zsvc_bd_tenant_event(enum zsvc_bd_event_kind kind, const char *name)
 {
 	struct zsvc_vpls *vpls;
+
+	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
+		zsvc_bd_tenant_run(vpls, zsvc_bd_tenant_step(zsvc_bd_state_of(vpls),
+							     (struct zsvc_bd_event){ kind, name }));
+}
+
+/*
+ * Whether a bridge domain of the tree of tree names the vrf entry name: the
+ * commit ends with the bridge domain on an entry it removed (the leafref
+ * refuses it, so only a defect).
+ */
+static bool zsvc_tree_names_tenant(const struct lyd_node *tree, const char *name)
+{
+	const struct lyd_node *services = zsvc_services_of(tree), *vpls;
+
+	LY_LIST_FOR (services ? lyd_child(services) : NULL, vpls)
+		if (!strcmp(vpls->schema->name, "vpls") && yang_dnode_exists(vpls, "vrf") &&
+		    !strcmp(yang_dnode_get_string(vpls, "vrf"), name))
+			return true;
+	return false;
+}
+
+/*
+ * /frr-vrf:vrf, one priority before the bridge domains: made before their
+ * finishes, deleted after them. An entry a bridge domain still holds stays
+ * as its object until the bridge domain lets go.
+ */
+static void zsvc_vrf_finish(struct nb_cb_apply_finish_args *args)
+{
 	const char *name = yang_dnode_get_string(args->dnode, "name");
-	struct zsvc_l3vpn *l3vpn = zsvc_l3vpn_find(name);
+	struct zsvc_vrf *vrf = zsvc_vrf_find(name);
+	char old_linux[IFNAMSIZ];
+	bool was_declared;
 
 	zsvc_evpn_reconcile(args);
 	if (args->deleted) {
-		if (l3vpn)
-			zsvc_l3vpn_free(l3vpn);
+		if (vrf) {
+			vrf->declared = false;
+			zsvc_bd_tenant_event(ZSVC_BD_EV_TENANT_END, vrf->name);
+			if (zsvc_tree_names_tenant(args->tree, name))
+				zsvc_bd_tenant_event(ZSVC_BD_EV_TENANT_MISSING, vrf->name);
+			zsvc_vrf_drop_if_unused(vrf);
+		}
 		zsvc_settings_changed();
 		return;
 	}
 
-	if (!l3vpn) {
-		l3vpn = XCALLOC(MTYPE_ZSVC_L3VPN, sizeof(*l3vpn));
-		strlcpy(l3vpn->name, name, sizeof(l3vpn->name));
-		zsvc_vplss_init(&l3vpn->vplss);
-		zsvc_l3vpns_add(&zsvc_l3vpns, l3vpn);
-	}
+	vrf = zsvc_vrf_get(name);
+	was_declared = vrf->declared;
+	strlcpy(old_linux, vrf->vrf, sizeof(old_linux));
+	vrf->declared = true;
+	strlcpy(vrf->vrf, zsvc_vrf_linux(args->dnode, &vrf->vrf_configured), sizeof(vrf->vrf));
 
-	strlcpy(l3vpn->vrf, zsvc_l3vpn_vrf(args->dnode, &l3vpn->vrf_configured),
-		sizeof(l3vpn->vrf));
-
-	/* the settings of the l3vpn's router follow its VRF */
+	/* the settings of the entry's router follow its VRF */
 	zebra_router_vrf_reconcile(args->tree);
 
 	/* The VRF binds the bridge domains to their SVIs. */
-	frr_each (zsvc_vplss, &l3vpn->vplss, vpls)
-		zsvc_vpls_schedule(vpls);
+	if (!was_declared)
+		zsvc_bd_tenant_event(ZSVC_BD_EV_TENANT_DECLARED, vrf->name);
+	else if (strcmp(old_linux, vrf->vrf))
+		zsvc_bd_tenant_event(ZSVC_BD_EV_TENANT_LINUX, vrf->name);
 }
 
 static enum zsvc_redundancy zsvc_get_redundancy(const struct lyd_node *anode)
@@ -5138,51 +5204,15 @@ static void zsvc_vpls_load_irb(struct zsvc_vpls *vpls, const struct lyd_node *ir
 	}
 }
 
-static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
+/* The bridge domain from its configuration dnode, the whole of it again. */
+static void zsvc_vpls_load(struct zsvc_vpls *vpls, const struct lyd_node *dnode)
 {
-	const char *l3vpn_name = yang_dnode_get_string(args->dnode, "../name");
-	const char *name = yang_dnode_get_string(args->dnode, "name");
-	struct zsvc_l3vpn *l3vpn = zsvc_l3vpn_find(l3vpn_name);
 	const struct lyd_node *child, *ra;
 	struct zsvc_vpls_domain *dom;
-	struct zsvc_vpls *vpls;
 
-	zsvc_evpn_reconcile(args);
-	/*
-	 * The l3vpn reconciles after its bridge domains when both are new
-	 * (same priority, pointer order), so create it here if needed. Its own
-	 * finish fills in the rest.
-	 */
-	if (!l3vpn) {
-		if (args->deleted)
-			return;
-		l3vpn = XCALLOC(MTYPE_ZSVC_L3VPN, sizeof(*l3vpn));
-		strlcpy(l3vpn->name, l3vpn_name, sizeof(l3vpn->name));
-		strlcpy(l3vpn->vrf, l3vpn_name, sizeof(l3vpn->vrf));
-		zsvc_vplss_init(&l3vpn->vplss);
-		zsvc_l3vpns_add(&zsvc_l3vpns, l3vpn);
-	}
-
-	vpls = zsvc_vpls_find(l3vpn, name);
-	if (args->deleted) {
-		if (vpls)
-			zsvc_vpls_free(vpls);
-		zsvc_settings_changed();
-		return;
-	}
-
-	if (!vpls) {
-		vpls = XCALLOC(MTYPE_ZSVC_VPLS, sizeof(*vpls));
-		strlcpy(vpls->name, name, sizeof(vpls->name));
-		vpls->svi_anycast = -1;
-		vpls->l3vpn = l3vpn;
-		zsvc_vplss_add(&l3vpn->vplss, vpls);
-	}
-
-	/* Rebuild the whole bridge domain from its configuration. */
 	zsvc_vpls_schedule(vpls);
 	zsvc_vpls_clear(vpls);
-	LY_LIST_FOR (lyd_child(args->dnode), child) {
+	LY_LIST_FOR (lyd_child(dnode), child) {
 		if (strmatch(child->schema->name, "domain")) {
 			dom = darr_appendz(vpls->domains);
 
@@ -5195,6 +5225,7 @@ static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
 			if (dom->vni)
 				zsvc_vni_ref(dom->vni, vpls);
 		} else if (strmatch(child->schema->name, "irb")) {
+			/* a presence container: there only when configured */
 			zsvc_vpls_load_irb(vpls, child);
 		}
 	}
@@ -5206,11 +5237,59 @@ static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
 		darr_foreach_p (vpls->anycasts, set)
 			*darr_append(dom->sets) = (struct zsvc_dom_set){ .dom = dom, .set = set };
 	}
-	ra = yang_dnode_get(args->dnode, "irb/router-advertisement");
+	ra = yang_dnode_get(dnode, "irb/router-advertisement");
 	vpls->ra_default_router = ra && (!yang_dnode_exists(ra, "router-lifetime") ||
 					 yang_dnode_get_uint16(ra, "router-lifetime") != 0);
 	zsvc_ra_load(vpls, ra);
 	zsvc_vpls_schedule(vpls);
+}
+
+/*
+ * /frr-services:services/vpls: the bridge domain and the tenant it names,
+ * by the step of zebra_bd_tenant.h. Its tenant's object is made before (one
+ * priority before) and deleted after it.
+ */
+static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
+{
+	const char *name = yang_dnode_get_string(args->dnode, "name");
+	struct zsvc_vpls *vpls = zsvc_vpls_find(name);
+	struct zsvc_bd_event event = { .kind = ZSVC_BD_EV_DELETE };
+	struct zsvc_bd_step r;
+	struct zsvc_vrf *vrf;
+
+	zsvc_evpn_reconcile(args);
+	if (!args->deleted) {
+		event.kind = ZSVC_BD_EV_APPLY;
+		if (yang_dnode_exists(args->dnode, "vrf"))
+			event.tenant = yang_dnode_get_string(args->dnode, "vrf");
+	}
+	r = zsvc_bd_tenant_step(zsvc_bd_state_of(vpls), event);
+	vrf = vpls ? vpls->vrf : NULL;
+
+	if (r.actions & ZSVC_BD_RETIRE) {
+		zsvc_vpls_free(vpls);
+		vpls = NULL;
+	}
+	if ((r.actions & ZSVC_BD_RELEASE) && vrf) {
+		vrf->holds--;
+		zsvc_vrf_drop_if_unused(vrf);
+	}
+	vrf = NULL;
+	if (r.actions & ZSVC_BD_HOLD) {
+		vrf = zsvc_vrf_get(r.hold);
+		vrf->holds++;
+	}
+	if (r.actions & ZSVC_BD_MAKE) {
+		vpls = XCALLOC(MTYPE_ZSVC_VPLS, sizeof(*vpls));
+		strlcpy(vpls->name, name, sizeof(vpls->name));
+		vpls->svi_anycast = -1;
+		vpls->vrf = vrf;
+		zsvc_vplss_add(&zsvc_vplss, vpls);
+	}
+	if (r.actions & (ZSVC_BD_MAKE | ZSVC_BD_REBUILD))
+		zsvc_vpls_load(vpls, args->dnode);
+	if (vpls)
+		zsvc_bd_tenant_run(vpls, r);
 	/* the VNIs the bridge domain left, and those it joined */
 	zsvc_settings_changed();
 }
@@ -5226,58 +5305,66 @@ static const char *zsvc_origin(bool configured, bool fallback)
 	return fallback ? "fallback" : "auto";
 }
 
-/*
- * A read enters the tree at the l3vpn list, by get_next from the start or
- * by lookup_entry. Take the VNI snapshot there, once per read.
- */
-static const void *zsvc_l3vpn_get_next(struct nb_cb_get_next_args *args)
+/* A configured entry from vrf on, NULL after the last (held ones are not listed). */
+static struct zsvc_vrf *zsvc_vrf_declared_from(struct zsvc_vrf *vrf)
 {
-	if (!args->list_entry) {
-		zsvc_snapshot_refresh("a read");
-		return zsvc_l3vpns_first(&zsvc_l3vpns);
-	}
-	return zsvc_l3vpns_next(&zsvc_l3vpns, (struct zsvc_l3vpn *)args->list_entry);
+	while (vrf && !vrf->declared)
+		vrf = zsvc_vrfs_next(&zsvc_vrfs, vrf);
+	return vrf;
 }
 
-static int zsvc_l3vpn_get_keys(struct nb_cb_get_keys_args *args)
+static const void *zsvc_vrf_get_next(struct nb_cb_get_next_args *args)
 {
-	const struct zsvc_l3vpn *l3vpn = args->list_entry;
+	if (!args->list_entry)
+		return zsvc_vrf_declared_from(zsvc_vrfs_first(&zsvc_vrfs));
+	return zsvc_vrf_declared_from(
+		zsvc_vrfs_next(&zsvc_vrfs, (struct zsvc_vrf *)args->list_entry));
+}
+
+static int zsvc_vrf_get_keys(struct nb_cb_get_keys_args *args)
+{
+	const struct zsvc_vrf *vrf = args->list_entry;
 
 	args->keys->num = 1;
-	strlcpy(args->keys->key[0], l3vpn->name, sizeof(args->keys->key[0]));
+	strlcpy(args->keys->key[0], vrf->name, sizeof(args->keys->key[0]));
 	return NB_OK;
 }
 
-static const void *zsvc_l3vpn_lookup_entry(struct nb_cb_lookup_entry_args *args)
+static const void *zsvc_vrf_lookup_entry(struct nb_cb_lookup_entry_args *args)
 {
-	zsvc_snapshot_refresh("a read");
-	return zsvc_l3vpn_find(args->keys->key[0]);
+	struct zsvc_vrf *vrf = zsvc_vrf_find(args->keys->key[0]);
+
+	return vrf && vrf->declared ? vrf : NULL;
 }
 
-static struct yang_data *zsvc_l3vpn_oper_vrf_get_elem(struct nb_cb_get_elem_args *args)
+static struct yang_data *zsvc_vrf_oper_vrf_get_elem(struct nb_cb_get_elem_args *args)
 {
-	const struct zsvc_l3vpn *l3vpn = args->list_entry;
+	const struct zsvc_vrf *vrf = args->list_entry;
 
-	return yang_data_new_string(args->xpath, l3vpn->vrf);
+	return yang_data_new_string(args->xpath, vrf->vrf);
 }
 
-static struct yang_data *zsvc_l3vpn_vrf_origin_get_elem(struct nb_cb_get_elem_args *args)
+static struct yang_data *zsvc_vrf_vrf_origin_get_elem(struct nb_cb_get_elem_args *args)
 {
-	const struct zsvc_l3vpn *l3vpn = args->list_entry;
+	const struct zsvc_vrf *vrf = args->list_entry;
 
-	return yang_data_new_string(args->xpath, zsvc_origin(l3vpn->vrf_configured, true));
+	return yang_data_new_string(args->xpath, zsvc_origin(vrf->vrf_configured, true));
 }
 
-/* Each entry is bound once per read, its leaves use that binding. */
+/*
+ * A read enters the bridge domains at their list, by get_next from the
+ * start or by lookup_entry: take the device snapshot there, once per read.
+ * Each entry is bound once per read, its leaves use that binding.
+ */
 static const void *zsvc_vpls_get_next(struct nb_cb_get_next_args *args)
 {
-	struct zsvc_l3vpn *l3vpn = (struct zsvc_l3vpn *)args->parent_list_entry;
 	struct zsvc_vpls *vpls;
 
-	if (!args->list_entry)
-		vpls = zsvc_vplss_first(&l3vpn->vplss);
-	else
-		vpls = zsvc_vplss_next(&l3vpn->vplss, (struct zsvc_vpls *)args->list_entry);
+	if (!args->list_entry) {
+		zsvc_snapshot_refresh("a read");
+		vpls = zsvc_vplss_first(&zsvc_vplss);
+	} else
+		vpls = zsvc_vplss_next(&zsvc_vplss, (struct zsvc_vpls *)args->list_entry);
 	if (vpls)
 		zsvc_vpls_resolve(vpls);
 	return vpls;
@@ -5296,7 +5383,8 @@ static const void *zsvc_vpls_lookup_entry(struct nb_cb_lookup_entry_args *args)
 {
 	struct zsvc_vpls *vpls;
 
-	vpls = zsvc_vpls_find((struct zsvc_l3vpn *)args->parent_list_entry, args->keys->key[0]);
+	zsvc_snapshot_refresh("a read");
+	vpls = zsvc_vpls_find(args->keys->key[0]);
 	if (vpls)
 		zsvc_vpls_resolve(vpls);
 	return vpls;
@@ -6011,6 +6099,37 @@ static const void *zsvc_unique_conflict_lookup_entry(struct nb_cb_lookup_entry_a
 
 #define SVC "/frr-services:services"
 
+/*
+ * frr-vrf in zebra: lib's classic list, and the root list, whose entries
+ * zebra applies and whose state it answers.
+ */
+const struct frr_yang_module_info frr_vrf_zebra_info = {
+	.name = "frr-vrf",
+	.nodes = {
+		FRR_VRF_LIB_NODES,
+		{
+			.xpath = "/frr-vrf:vrf",
+			.cbs.apply_finish = zsvc_vrf_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT | F_NB_CB_DESTROY_RECURSE,
+			.cbs.get_next = zsvc_vrf_get_next,
+			.cbs.get_keys = zsvc_vrf_get_keys,
+			.cbs.lookup_entry = zsvc_vrf_lookup_entry,
+			.priority = NB_DFLT_PRIORITY - 1,
+		},
+		{
+			.xpath = "/frr-vrf:vrf/oper-vrf",
+			.cbs.get_elem = zsvc_vrf_oper_vrf_get_elem,
+		},
+		{
+			.xpath = "/frr-vrf:vrf/vrf-origin",
+			.cbs.get_elem = zsvc_vrf_vrf_origin_get_elem,
+		},
+		{
+			.xpath = NULL,
+		},
+	},
+};
+
 const struct frr_yang_module_info frr_services_info = {
 	.name = "frr-services",
 	/* Also for commits made in zebra directly. */
@@ -6029,23 +6148,7 @@ const struct frr_yang_module_info frr_services_info = {
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
 		},
 		{
-			.xpath = SVC "/l3vpn",
-			.cbs.apply_finish = zsvc_l3vpn_finish,
-			.cbs.flags = F_NB_CB_FINISH_OBJECT | F_NB_CB_DESTROY_RECURSE,
-			.cbs.get_next = zsvc_l3vpn_get_next,
-			.cbs.get_keys = zsvc_l3vpn_get_keys,
-			.cbs.lookup_entry = zsvc_l3vpn_lookup_entry,
-		},
-		{
-			.xpath = SVC "/l3vpn/oper-vrf",
-			.cbs.get_elem = zsvc_l3vpn_oper_vrf_get_elem,
-		},
-		{
-			.xpath = SVC "/l3vpn/vrf-origin",
-			.cbs.get_elem = zsvc_l3vpn_vrf_origin_get_elem,
-		},
-		{
-			.xpath = SVC "/l3vpn/vpls",
+			.xpath = SVC "/vpls",
 			.cbs.apply_finish = zsvc_vpls_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
 			.cbs.get_next = zsvc_vpls_get_next,
@@ -6053,278 +6156,278 @@ const struct frr_yang_module_info frr_services_info = {
 			.cbs.lookup_entry = zsvc_vpls_lookup_entry,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain",
+			.xpath = SVC "/vpls/domain",
 			.cbs.get_next = zsvc_vpls_domain_get_next,
 			.cbs.get_keys = zsvc_vpls_domain_get_keys,
 			.cbs.lookup_entry = zsvc_vpls_domain_lookup_entry,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/default-gateway-community/oper-receive",
+			.xpath = SVC "/vpls/domain/evpn/default-gateway-community/oper-receive",
 			.cbs.get_elem = zsvc_dg_oper_receive_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/default-gateway-community/receive-origin",
+			.xpath = SVC "/vpls/domain/evpn/default-gateway-community/receive-origin",
 			.cbs.get_elem = zsvc_dg_receive_origin_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/oper-send",
+			.xpath = SVC "/vpls/domain/evpn/arp-nd-community/oper-send",
 			.cbs.get_elem = zsvc_nd_oper_send_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/send-origin",
+			.xpath = SVC "/vpls/domain/evpn/arp-nd-community/send-origin",
 			.cbs.get_elem = zsvc_nd_send_origin_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/oper-default-router-flag",
+			.xpath = SVC "/vpls/domain/evpn/arp-nd-community/oper-default-router-flag",
 			.cbs.get_elem = zsvc_nd_oper_default_router_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/default-router-flag-origin",
+			.xpath = SVC "/vpls/domain/evpn/arp-nd-community/default-router-flag-origin",
 			.cbs.get_elem = zsvc_nd_default_router_origin_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/oper-receive-immutable-flag",
+			.xpath = SVC "/vpls/domain/evpn/arp-nd-community/oper-receive-immutable-flag",
 			.cbs.get_elem = zsvc_nd_oper_receive_immutable_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/receive-immutable-flag-origin",
+			.xpath = SVC "/vpls/domain/evpn/arp-nd-community/receive-immutable-flag-origin",
 			.cbs.get_elem = zsvc_nd_receive_immutable_origin_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/oper-anycast-override-flag",
+			.xpath = SVC "/vpls/domain/evpn/arp-nd-community/oper-anycast-override-flag",
 			.cbs.get_elem = zsvc_nd_oper_anycast_override_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/anycast-override-flag-origin",
+			.xpath = SVC "/vpls/domain/evpn/arp-nd-community/anycast-override-flag-origin",
 			.cbs.get_elem = zsvc_nd_anycast_override_origin_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/anycast",
+			.xpath = SVC "/vpls/domain/evpn/arp-nd-community/anycast",
 			.cbs.get_next = zsvc_dom_set_get_next,
 			.cbs.get_keys = zsvc_dom_set_get_keys,
 			.cbs.lookup_entry = zsvc_dom_set_lookup_entry,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/anycast/name",
+			.xpath = SVC "/vpls/domain/evpn/arp-nd-community/anycast/name",
 			.cbs.get_elem = zsvc_dom_set_name_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/anycast/oper-override-flag",
+			.xpath = SVC "/vpls/domain/evpn/arp-nd-community/anycast/oper-override-flag",
 			.cbs.get_elem = zsvc_dom_set_override_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/anycast/override-flag-origin",
+			.xpath = SVC "/vpls/domain/evpn/arp-nd-community/anycast/override-flag-origin",
 			.cbs.get_elem = zsvc_dom_set_override_origin_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/unique-mac",
+			.xpath = SVC "/vpls/domain/evpn/receive-state/unique-mac",
 			.cbs.get_elem = zsvc_rcv_unique_mac_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/irb-address",
+			.xpath = SVC "/vpls/domain/evpn/receive-state/irb-address",
 			.cbs.get_elem = zsvc_rcv_irb_address_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/device-mac",
+			.xpath = SVC "/vpls/domain/evpn/receive-state/device-mac",
 			.cbs.get_elem = zsvc_rcv_device_mac_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/local-irb-address",
+			.xpath = SVC "/vpls/domain/evpn/receive-state/local-irb-address",
 			.cbs.get_elem = zsvc_rcv_local_irb_address_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/local-remote-static",
+			.xpath = SVC "/vpls/domain/evpn/receive-state/local-remote-static",
 			.cbs.get_elem = zsvc_rcv_local_remote_static_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/local-irb-mac",
+			.xpath = SVC "/vpls/domain/evpn/receive-state/local-irb-mac",
 			.cbs.get_elem = zsvc_rcv_local_irb_mac_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/local-remote-immutable",
+			.xpath = SVC "/vpls/domain/evpn/receive-state/local-remote-immutable",
 			.cbs.get_elem = zsvc_rcv_local_remote_immutable_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/last/reason",
+			.xpath = SVC "/vpls/domain/evpn/receive-state/last/reason",
 			.cbs.get_elem = zsvc_rcv_last_reason_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/last/mac",
+			.xpath = SVC "/vpls/domain/evpn/receive-state/last/mac",
 			.cbs.get_elem = zsvc_rcv_last_mac_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/last/address",
+			.xpath = SVC "/vpls/domain/evpn/receive-state/last/address",
 			.cbs.get_elem = zsvc_rcv_last_address_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/last/vtep",
+			.xpath = SVC "/vpls/domain/evpn/receive-state/last/vtep",
 			.cbs.get_elem = zsvc_rcv_last_vtep_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/last/time",
+			.xpath = SVC "/vpls/domain/evpn/receive-state/last/time",
 			.cbs.get_elem = zsvc_rcv_last_time_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/unique/oper-mac",
+			.xpath = SVC "/vpls/irb/unique/oper-mac",
 			.cbs.get_elem = zsvc_unique_oper_mac_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/unique/mac-origin",
+			.xpath = SVC "/vpls/irb/unique/mac-origin",
 			.cbs.get_elem = zsvc_unique_mac_origin_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/unique/advertise-state",
+			.xpath = SVC "/vpls/irb/unique/advertise-state",
 			.cbs.get_elem = zsvc_unique_advertise_state_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/unique/advertise-detail",
+			.xpath = SVC "/vpls/irb/unique/advertise-detail",
 			.cbs.get_elem = zsvc_unique_advertise_detail_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/unique/conflict",
+			.xpath = SVC "/vpls/irb/unique/conflict",
 			.cbs.get_next = zsvc_unique_conflict_get_next,
 			.cbs.get_keys = zsvc_peer_get_keys,
 			.cbs.lookup_entry = zsvc_unique_conflict_lookup_entry,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/unique/conflict/vtep",
+			.xpath = SVC "/vpls/irb/unique/conflict/vtep",
 			.cbs.get_elem = zsvc_peer_vtep_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/unique/conflict/address",
+			.xpath = SVC "/vpls/irb/unique/conflict/address",
 			.cbs.get_next = zsvc_peer_addrs_get_next,
 			.cbs.get_elem = zsvc_addr_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/unique/conflict/other-mac",
+			.xpath = SVC "/vpls/irb/unique/conflict/other-mac",
 			.cbs.get_next = zsvc_peer_macs_get_next,
 			.cbs.get_elem = zsvc_mac_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/oper-svi",
+			.xpath = SVC "/vpls/irb/oper-svi",
 			.cbs.get_elem = zsvc_irb_oper_svi_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/svi-state",
+			.xpath = SVC "/vpls/irb/svi-state",
 			.cbs.get_elem = zsvc_irb_svi_state_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/send-state",
+			.xpath = SVC "/vpls/irb/router-advertisement/send-state",
 			.cbs.get_elem = zsvc_ra_send_state_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/send-detail",
+			.xpath = SVC "/vpls/irb/router-advertisement/send-detail",
 			.cbs.get_elem = zsvc_ra_send_detail_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/warning",
+			.xpath = SVC "/vpls/irb/router-advertisement/warning",
 			.cbs.get_next = zsvc_ra_warning_get_next,
 			.cbs.get_elem = zsvc_ra_warning_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/oper-device",
+			.xpath = SVC "/vpls/irb/router-advertisement/oper-device",
 			.cbs.get_elem = zsvc_ra_oper_device_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/oper-source-address",
+			.xpath = SVC "/vpls/irb/router-advertisement/oper-source-address",
 			.cbs.get_elem = zsvc_ra_oper_source_address_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/oper-source-mac",
+			.xpath = SVC "/vpls/irb/router-advertisement/oper-source-mac",
 			.cbs.get_elem = zsvc_ra_oper_source_mac_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/sent",
+			.xpath = SVC "/vpls/irb/router-advertisement/sent",
 			.cbs.get_elem = zsvc_ra_sent_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/sent-to-all-nodes",
+			.xpath = SVC "/vpls/irb/router-advertisement/sent-to-all-nodes",
 			.cbs.get_elem = zsvc_ra_sent_to_all_nodes_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/last-sent",
+			.xpath = SVC "/vpls/irb/router-advertisement/last-sent",
 			.cbs.get_elem = zsvc_ra_last_sent_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/solicits-received",
+			.xpath = SVC "/vpls/irb/router-advertisement/solicits-received",
 			.cbs.get_elem = zsvc_ra_solicits_received_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/advertisements-received",
+			.xpath = SVC "/vpls/irb/router-advertisement/advertisements-received",
 			.cbs.get_elem = zsvc_ra_advertisements_received_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/pending-withdrawals",
+			.xpath = SVC "/vpls/irb/router-advertisement/pending-withdrawals",
 			.cbs.get_elem = zsvc_ra_pending_withdrawals_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast",
+			.xpath = SVC "/vpls/irb/anycast",
 			.cbs.get_next = zsvc_anycast_get_next,
 			.cbs.get_keys = zsvc_anycast_get_keys,
 			.cbs.lookup_entry = zsvc_anycast_lookup_entry,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/oper-mac-ipv4",
+			.xpath = SVC "/vpls/irb/anycast/oper-mac-ipv4",
 			.cbs.get_elem = zsvc_anycast_oper_mac_ipv4_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/oper-mac-ipv6",
+			.xpath = SVC "/vpls/irb/anycast/oper-mac-ipv6",
 			.cbs.get_elem = zsvc_anycast_oper_mac_ipv6_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/mac-origin",
+			.xpath = SVC "/vpls/irb/anycast/mac-origin",
 			.cbs.get_elem = zsvc_anycast_mac_origin_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/advertise-state",
+			.xpath = SVC "/vpls/irb/anycast/advertise-state",
 			.cbs.get_elem = zsvc_anycast_advertise_state_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/advertise-detail",
+			.xpath = SVC "/vpls/irb/anycast/advertise-detail",
 			.cbs.get_elem = zsvc_anycast_advertise_detail_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/vrrp/ipv4-state",
+			.xpath = SVC "/vpls/irb/anycast/vrrp/ipv4-state",
 			.cbs.get_elem = zsvc_anycast_vrrp_ipv4_state_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/vrrp/ipv6-state",
+			.xpath = SVC "/vpls/irb/anycast/vrrp/ipv6-state",
 			.cbs.get_elem = zsvc_anycast_vrrp_ipv6_state_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/vrrp/ipv4-version",
+			.xpath = SVC "/vpls/irb/anycast/vrrp/ipv4-version",
 			.cbs.get_elem = zsvc_anycast_vrrp_ipv4_version_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/vrrp/state-detail",
+			.xpath = SVC "/vpls/irb/anycast/vrrp/state-detail",
 			.cbs.get_elem = zsvc_anycast_vrrp_state_detail_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/peer",
+			.xpath = SVC "/vpls/irb/anycast/peer",
 			.cbs.get_next = zsvc_anycast_peer_get_next,
 			.cbs.get_keys = zsvc_peer_get_keys,
 			.cbs.lookup_entry = zsvc_anycast_peer_lookup_entry,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/peer/vtep",
+			.xpath = SVC "/vpls/irb/anycast/peer/vtep",
 			.cbs.get_elem = zsvc_peer_vtep_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/peer/static",
+			.xpath = SVC "/vpls/irb/anycast/peer/static",
 			.cbs.get_elem = zsvc_peer_static_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/peer/extra-address",
+			.xpath = SVC "/vpls/irb/anycast/peer/extra-address",
 			.cbs.get_next = zsvc_peer_addrs_get_next,
 			.cbs.get_elem = zsvc_addr_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/peer/missing-address",
+			.xpath = SVC "/vpls/irb/anycast/peer/missing-address",
 			.cbs.get_next = zsvc_peer_missing_get_next,
 			.cbs.get_elem = zsvc_addr_get_elem,
 		},
 		{
-			.xpath = SVC "/l3vpn/vpls/irb/anycast/peer/other-mac",
+			.xpath = SVC "/vpls/irb/anycast/peer/other-mac",
 			.cbs.get_next = zsvc_peer_macs_get_next,
 			.cbs.get_elem = zsvc_mac_get_elem,
 		},

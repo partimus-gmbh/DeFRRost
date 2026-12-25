@@ -2891,8 +2891,8 @@ stream_failure:
 
 bool zapi_svc_vrrp_key_same(const struct zapi_svc_vrrp_key *a, const struct zapi_svc_vrrp_key *b)
 {
-	return a->family == b->family && !strcmp(a->l3vpn, b->l3vpn) &&
-	       !strcmp(a->vpls, b->vpls) && !strcmp(a->set, b->set);
+	return a->family == b->family && !strcmp(a->vpls, b->vpls) &&
+	       !strcmp(a->tenant, b->tenant) && !strcmp(a->set, b->set);
 }
 
 /* A string as its length (one byte) and its bytes. */
@@ -2921,16 +2921,16 @@ stream_failure:
 
 static void zapi_svc_vrrp_key_put(struct stream *s, const struct zapi_svc_vrrp_key *k)
 {
-	zapi_svc_put_name(s, k->l3vpn, sizeof(k->l3vpn));
 	zapi_svc_put_name(s, k->vpls, sizeof(k->vpls));
+	zapi_svc_put_name(s, k->tenant, sizeof(k->tenant));
 	zapi_svc_put_name(s, k->set, sizeof(k->set));
 	stream_putc(s, k->family);
 }
 
 static int zapi_svc_vrrp_key_get(struct stream *s, struct zapi_svc_vrrp_key *k)
 {
-	if (zapi_svc_get_name(s, k->l3vpn, sizeof(k->l3vpn)) ||
-	    zapi_svc_get_name(s, k->vpls, sizeof(k->vpls)) ||
+	if (zapi_svc_get_name(s, k->vpls, sizeof(k->vpls)) ||
+	    zapi_svc_get_name(s, k->tenant, sizeof(k->tenant)) ||
 	    zapi_svc_get_name(s, k->set, sizeof(k->set)))
 		return -1;
 	STREAM_GETC(s, k->family);

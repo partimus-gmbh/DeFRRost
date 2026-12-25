@@ -29,15 +29,15 @@ def converted(text):
     return conffile.split_section(new)
 
 
-def l3vpn(section, name="default"):
-    for entry in section["frr-services:services"]["l3vpn"]:
+def vrf_entry(section, name="default"):
+    for entry in section["frr-vrf:vrf"]:
         if entry["name"] == name:
             return entry
     raise KeyError(name)
 
 
 def routes(section, name="default"):
-    return l3vpn(section, name)[SR]["route"]
+    return vrf_entry(section, name)[SR]["route"]
 
 
 def one_route(line, name="default"):
@@ -241,7 +241,7 @@ def test_link_local_on_two_links():
 
 def test_table():
     _, section = converted("ip route 10.0.0.0/24 192.0.2.1 table 100\n")
-    assert l3vpn(section)[SR] == {
+    assert vrf_entry(section)[SR] == {
         "table": [
             {
                 "id": 100,
@@ -257,7 +257,7 @@ def test_source_specific():
     _, section = converted(
         "ipv6 route 2001:db8::/64 from 2001:db8:9::/48 2001:db8:1::1\n"
     )
-    assert l3vpn(section)[SR] == {
+    assert vrf_entry(section)[SR] == {
         "source-specific-route": [
             {
                 "prefix": "2001:db8::/64",
@@ -274,7 +274,7 @@ def test_source_specific_from_everywhere_is_the_plain_route(source):
         "ipv6 route 2001:db8::/64 2001:db8:1::2\n"
         "ipv6 route 2001:db8::/64 from %s 2001:db8:1::1\n" % source
     )
-    assert l3vpn(section)[SR] == {
+    assert vrf_entry(section)[SR] == {
         "route": [
             {
                 "prefix": "2001:db8::/64",
@@ -297,7 +297,7 @@ def test_mroute():
     _, section = converted(
         "ip mroute 10.0.0.0/24 192.0.2.1 20\nip mroute 10.1.0.0/24 r1-eth0\n"
     )
-    assert l3vpn(section)[SR] == {
+    assert vrf_entry(section)[SR] == {
         "multicast-route": [
             {
                 "prefix": "10.0.0.0/24",
@@ -308,14 +308,14 @@ def test_mroute():
     }
 
 
-def test_all_lists_in_one_l3vpn():
+def test_all_lists_in_one_vrf_entry():
     _, section = converted(
         "ip mroute 10.9.0.0/24 192.0.2.1\n"
         "ip route 10.0.0.0/24 192.0.2.1 table 7\n"
         "ipv6 route 2001:db8::/64 from 2001:db8:9::/48 2001:db8:1::1\n"
         "ip route 10.0.0.0/24 192.0.2.1\n"
     )
-    assert list(l3vpn(section)[SR]) == [
+    assert list(vrf_entry(section)[SR]) == [
         "route",
         "table",
         "source-specific-route",
@@ -331,7 +331,7 @@ def test_vrf_option_and_block():
         "exit-vrf\n"
         "ip route 10.2.0.0/24 192.0.2.3\n"
     )
-    names = [e["name"] for e in section["frr-services:services"]["l3vpn"]]
+    names = [e["name"] for e in section["frr-vrf:vrf"]]
     assert names == ["default", "blue", "red"]
     assert routes(section, "blue")[0]["prefix"] == "10.0.0.0/24"
     assert routes(section, "red")[0]["prefix"] == "10.1.0.0/24"
@@ -345,12 +345,6 @@ def test_vrf_block_stays():
     assert head.startswith("vrf red\n vni 100\nexit-vrf\n")
 
 
-def test_long_vrf_name():
-    name = "a-vrf-name-of-20-ch"
-    _, section = converted("ip route 10.0.0.0/24 192.0.2.1 vrf %s\n" % name)
-    assert l3vpn(section, name)["vrf"] == name
-
-
 def test_nexthop_vrf():
     _, section = converted(
         "ip route 10.0.0.0/24 192.0.2.1 vrf blue nexthop-vrf default\n"
@@ -358,28 +352,28 @@ def test_nexthop_vrf():
         "ip route 10.2.0.0/24 r1-eth0 vrf blue nexthop-vrf blue\n"
     )
     assert routes(section, "blue")[0]["gateway"] == [
-        {"address": "192.0.2.1", "l3vpn": "default"}
+        {"address": "192.0.2.1", "vrf": "default"}
     ]
-    assert routes(section)[0]["gateway"] == [{"address": "192.0.2.1", "l3vpn": "red"}]
-    # the l3vpn of the next hop is made, with only its name
-    assert l3vpn(section, "red") == {"name": "red"}
+    assert routes(section)[0]["gateway"] == [{"address": "192.0.2.1", "vrf": "red"}]
+    # the vrf entry of the next hop is made, with only its name
+    assert vrf_entry(section, "red") == {"name": "red"}
     # the route's own VRF is no leak
     assert routes(section, "blue")[1]["interface"] == [{"name": "r1-eth0"}]
 
 
-def test_nexthop_vrf_names_the_l3vpn_of_the_vrf():
+def test_nexthop_vrf_names_the_entry_of_the_linux_vrf():
     text = (
         "ip route 10.1.0.0/24 192.0.2.1 nexthop-vrf red\n"
         "!\nyang-config json\n"
         + json.dumps(
-            {"frr-services:services": {"l3vpn": [{"name": "t1", "vrf": "red"}]}},
+            {"frr-vrf:vrf": [{"name": "t1", "linux-vrf": "red"}]},
             indent=2,
         )
         + "\n"
     )
     _, section = converted(text)
-    assert routes(section)[0]["gateway"][0]["l3vpn"] == "t1"
-    assert [e["name"] for e in section["frr-services:services"]["l3vpn"]] == [
+    assert routes(section)[0]["gateway"][0]["vrf"] == "t1"
+    assert [e["name"] for e in section["frr-vrf:vrf"]] == [
         "default",
         "t1",
     ]
@@ -435,12 +429,10 @@ def test_no_route_lines():
 
 def test_merge_into_section():
     section = {
-        "frr-services:services": {
-            "l3vpn": [
-                {"name": "default", "frr-bgp:bgp": {"as": 65001}},
-                {"name": "blue"},
-            ]
-        },
+        "frr-vrf:vrf": [
+            {"name": "default", "frr-bgp:bgp": {"as": 65001}},
+            {"name": "blue"},
+        ],
         "frr-router:router": {"forwarding": {"ipv4": True}},
     }
     text = (
@@ -457,8 +449,8 @@ def test_merge_into_section():
     )
     assert new.count("yang-config json") == 1
     _, out = conffile.split_section(new)
-    assert l3vpn(out)["frr-bgp:bgp"] == {"as": 65001}
-    assert list(l3vpn(out)) == ["name", "frr-bgp:bgp", SR]
+    assert vrf_entry(out)["frr-bgp:bgp"] == {"as": 65001}
+    assert list(vrf_entry(out)) == ["name", "frr-bgp:bgp", SR]
     assert routes(out, "blue")[0]["prefix"] == "10.1.0.0/24"
     assert out["frr-router:router"] == section["frr-router:router"]
 
@@ -486,14 +478,12 @@ def test_next_hop_given_again():
 
 def test_section_with_static_routes_refused():
     section = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    SR: {"route": [{"prefix": "10.9.0.0/24", "blackhole": {}}]},
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                SR: {"route": [{"prefix": "10.9.0.0/24", "blackhole": {}}]},
+            }
+        ]
     }
     text = (
         "ip route 10.0.0.0/24 192.0.2.1\n!\nyang-config json\n"
@@ -521,6 +511,14 @@ def test_section_with_static_routes_refused():
         ("ip route 10.0.0.0/24 192.0.2.1 bfd source 2001:db8::9", static.SOURCE_FAMILY),
         ("ipv6 route 2001:db8::/64 fe80::1", static.LINK_LOCAL),
         ("ip route 10.0.0.0/24 192.0.2.1 table 5 vrf blue", static.TABLE_VRF),
+        (
+            "ip route 10.0.0.0/24 192.0.2.1 vrf a-vrf-name-of-20-ch",
+            static.model.VRF_NAME,
+        ),
+        (
+            "ip route 10.0.0.0/24 192.0.2.1 nexthop-vrf a-vrf-name-of-20-ch",
+            static.model.VRF_NAME,
+        ),
         ("ip route 10.0.0.0/24 blackhole label 16001", static.BLACKHOLE_LABEL),
         ("ip route 10.0.0.0/24 192.0.2.1 label 3", static.LABEL),
         ("ip route 10.0.0.0/24 192.0.2.1 label 16001/16001", static.LABEL),
@@ -597,7 +595,7 @@ def test_refused_vrf_keeps_all_its_routes():
         "ip route 10.1.0.0/24 192.0.2.1 vrf blue\n"
         "ip route 10.2.0.0/24 192.0.2.1 bfd profile nowhere vrf blue\n"
     )
-    assert [e["name"] for e in section["frr-services:services"]["l3vpn"]] == ["default"]
+    assert [e["name"] for e in section["frr-vrf:vrf"]] == ["default"]
 
 
 def test_static_sids_stay():
@@ -751,8 +749,8 @@ def test_bfd_session_pairs(lines, pairs):
     assert len(found) == pairs
 
 
-def by_name(services, name="default"):
-    return next(e for e in services["l3vpn"] if e["name"] == name)
+def by_name(doc, name="default"):
+    return next(e for e in doc["frr-vrf:vrf"] if e["name"] == name)
 
 
 def applied(services, *lines):
@@ -761,8 +759,8 @@ def applied(services, *lines):
     return services
 
 
-def test_apply_adds_into_the_l3vpn_of_the_vrf():
-    services = {"l3vpn": [{"name": "t1", "vrf": "blue"}]}
+def test_apply_adds_into_the_entry_of_the_vrf():
+    services = {"frr-vrf:vrf": [{"name": "t1", "linux-vrf": "blue"}]}
     applied(
         services,
         "ip route 10.0.0.0/24 192.0.2.1",
@@ -771,7 +769,7 @@ def test_apply_adds_into_the_l3vpn_of_the_vrf():
     )
     assert by_name(services, "t1") == {
         "name": "t1",
-        "vrf": "blue",
+        "linux-vrf": "blue",
         SR: {"route": [{"prefix": "10.1.0.0/24", "blackhole": {}}]},
     }
     assert by_name(services) == {
@@ -841,19 +839,19 @@ def test_apply_keeps_a_blackhole_of_another_action(route, removal):
 
 
 def test_apply_removes_what_is_not_there():
-    services = {"l3vpn": [{"name": "default"}]}
+    services = {"frr-vrf:vrf": [{"name": "default"}]}
     applied(
         services,
         "no ip route 10.0.0.0/24 192.0.2.1",
         "no ip route 10.1.0.0/24 r1-eth0 vrf red",
     )
-    assert services == {"l3vpn": [{"name": "default"}]}
+    assert services == {"frr-vrf:vrf": [{"name": "default"}]}
 
 
-def test_apply_leak_makes_the_l3vpn():
+def test_apply_leak_makes_the_vrf_entry():
     services = applied({}, "ip route 10.0.0.0/24 192.0.2.1 nexthop-vrf red")
     assert by_name(services, "red") == {"name": "red"}
-    assert by_name(services)[SR]["route"][0]["gateway"][0]["l3vpn"] == "red"
+    assert by_name(services)[SR]["route"][0]["gateway"][0]["vrf"] == "red"
 
 
 def test_apply_refuses():

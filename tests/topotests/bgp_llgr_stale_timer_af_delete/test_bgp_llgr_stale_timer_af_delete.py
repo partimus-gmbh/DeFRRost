@@ -24,7 +24,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import kill_router_daemons, step
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -155,25 +158,23 @@ def test_bgp_llgr_stale_timer_cancelled_on_peer_af_delete():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.1",
-                                    "address-family": {
-                                        "ipv4-unicast": {"admin-state": "disable"}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.255.1",
+                                "address-family": {
+                                    "ipv4-unicast": {"admin-state": "disable"}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

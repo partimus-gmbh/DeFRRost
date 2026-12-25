@@ -7,7 +7,7 @@
 """
 The IPv6 primary address of an IP-VRF of a model bgpd (r1: zebra, mgmtd,
 bgpd --model) whose EVPN runs in a VRF other than the default one: the
-domain dc runs over the l3vpn underlay, the EVPN instance is its BGP.
+domain dc runs over the vrf entry underlay, the EVPN instance is its BGP.
 
 For an IPv6 tunnel source the primary address is a global IPv6 address
 of the loopback of the VRF EVPN runs in, other than the tunnel source

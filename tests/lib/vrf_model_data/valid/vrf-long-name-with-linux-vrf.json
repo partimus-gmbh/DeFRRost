@@ -1,0 +1,8 @@
+{
+  "frr-vrf:vrf": [
+    {
+      "name": "a-tenant-with-a-long-name",
+      "linux-vrf": "tenant-long"
+    }
+  ]
+}

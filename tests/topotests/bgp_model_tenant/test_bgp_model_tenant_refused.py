@@ -7,7 +7,7 @@
 Nothing of a tenant's BGP and no labeled unicast
 of a view is accepted and ignored.
 
-- The BGP of a tenant (/frr-services:services/l3vpn/frr-bgp:bgp): bgpd builds
+- The BGP of a tenant (/frr-vrf:vrf/frr-bgp:bgp): bgpd builds
   its instance leaves (bgp_model_vpn/). What it does
   not build yet is refused by the path of the node (bgpd/bgp_model_rules.c,
   which mgmtd compiles): of the vpn-leaking of a family its
@@ -16,15 +16,15 @@ of a view is accepted and ignored.
   families;
   labeled unicast of a tenant's neighbor or neighbor-defaults is refused
   as not of the family.
-- An l3vpn without BGP is taken: bgpd runs no instance for it. The name
+- A vrf entry without BGP is taken: bgpd runs no instance for it. The name
   base is one like any other.
-- Labeled unicast is a family of l3vpn default alone: a
+- Labeled unicast is a family of vrf default alone: a
   network of a view there, a view's neighbor and its neighbor-defaults
   there, and a network of a tenant there are refused as not of the family.
 
 Each refused commit leaves running and candidate as they were, with bgpd
 running also what bgpd holds (show bgp state-text), and the session of r2
-(AS 65002) to r1's BGP of l3vpn default stays the one from before. mgmtd
+(AS 65002) to r1's BGP of vrf default stays the one from before. mgmtd
 refuses the same commits with bgpd stopped, from the same code; bgpd
 started again takes mgmtd's running in full.
 """
@@ -40,15 +40,21 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config_loads_ok, datastore, edit_ok, edit_refused
+from lib.mgmt_edit import (
+    config_loads_ok,
+    datastore,
+    edit_ok,
+    edit_refused,
+    vrf_xpath,
+)
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 R1 = "192.0.2.1"
-SERVICES = "/frr-services:services"
+RED = "/frr-vrf:vrf[name='red']"
 # The instance of the default VRF, and the top that holds the views.
-BASE = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+BASE = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 TOP = "/frr-bgp:bgp"
 
 # The texts of bgpd/bgp_model.h, behind the path of the node and ": ".
@@ -61,7 +67,7 @@ NOT_OF_FAMILY = (
 # mgmtd's warning on a refused initial transfer (mgmtd/mgmt_txn_cfg.c)
 INIT_FAILED = "Initial config of 'bgpd' failed"
 
-# r1's BGP of l3vpn default with r2 as neighbor, tried every second.
+# r1's BGP of vrf default with r2 as neighbor, tried every second.
 INSTANCE = {
     "autonomous-system": 65001,
     "ebgp-requires-policy": False,
@@ -70,7 +76,7 @@ INSTANCE = {
     "neighbor": [{"address": "192.0.2.2", "remote-as": 65002}],
 }
 
-TENANT = SERVICES + "/l3vpn[name='red']/frr-bgp:bgp/"
+TENANT = "/frr-vrf:vrf[name='red']/frr-bgp:bgp/"
 IN_VIEW = "view v1: /frr-bgp:bgp/view[name='v1']/"
 PREFIX = "192.0.2.0/24"
 
@@ -79,8 +85,8 @@ BEFORE = {}
 
 
 def tenant(data):
-    "The merge of the l3vpn red with data as its BGP."
-    return {"frr-services:services": {"l3vpn": [{"name": "red", "frr-bgp:bgp": data}]}}
+    "The merge of the vrf entry red with data as its BGP."
+    return {"frr-vrf:vrf": [{"name": "red", "frr-bgp:bgp": data}]}
 
 
 def view(data):
@@ -99,7 +105,7 @@ def labeled(data, family="ipv4-labeled-unicast"):
 CASES = [
     # a tenant's neighbors are built, labeled unicast stays refused
     (
-        SERVICES,
+        RED,
         tenant(
             {
                 "neighbor": [
@@ -117,7 +123,7 @@ CASES = [
         "tenant-neighbor-labeled",
     ),
     (
-        SERVICES,
+        RED,
         tenant(
             {
                 "neighbor-defaults": labeled(
@@ -132,7 +138,7 @@ CASES = [
     ),
     (
         # a tenant's leaking is built, its SID is not
-        SERVICES,
+        RED,
         tenant(
             {
                 "address-family": {
@@ -147,37 +153,37 @@ CASES = [
     ),
     # bgpd builds no SRv6, a value written as its default counts too
     (
-        SERVICES,
+        RED,
         tenant({"srv6": {"locator": "loc1"}}),
         TENANT + "srv6/locator: " + NOT_BUILT,
         "tenant-srv6-locator",
     ),
     (
-        SERVICES,
+        RED,
         tenant({"srv6": {"srv6-only": True}}),
         TENANT + "srv6/srv6-only: " + NOT_BUILT,
         "tenant-srv6-only",
     ),
     (
-        SERVICES,
+        RED,
         tenant({"srv6": {"vpn-sid": 7}}),
         TENANT + "srv6/vpn-sid: " + NOT_BUILT,
         "tenant-srv6-vpn-sid",
     ),
     (
-        SERVICES,
+        RED,
         tenant({"srv6": {"encapsulation-behavior": "h-encaps"}}),
         TENANT + "srv6/encapsulation-behavior: " + NOT_BUILT,
         "tenant-srv6-encapsulation-behavior",
     ),
     (
-        SERVICES,
+        RED,
         tenant({"best-path": {"prefer-mpls-over-srv6": True}}),
         TENANT + "best-path/prefer-mpls-over-srv6: " + NOT_BUILT,
         "tenant-prefer-mpls-over-srv6",
     ),
     (
-        SERVICES,
+        RED,
         tenant(
             {
                 "neighbor": [
@@ -196,7 +202,7 @@ CASES = [
         "tenant-neighbor-encapsulation",
     ),
     (
-        SERVICES,
+        RED,
         tenant(labeled({"network": [{"prefix": PREFIX}]})),
         TENANT
         + "address-family/ipv4-labeled-unicast/network[prefix='%s']: " % PREFIX
@@ -358,13 +364,10 @@ def no_tenant_instance(router):
     return check
 
 
-def l3vpn_names(router):
-    "The names of the l3vpn entries of r1's running configuration."
-    tree = datastore(router, "running", SERVICES)
-    return sorted(
-        entry["name"]
-        for entry in tree.get("frr-services:services", {}).get("l3vpn", [])
-    )
+def vrf_names(router):
+    "The names of the vrf entries of r1's running configuration."
+    tree = datastore(router, "running", "/frr-vrf:vrf")
+    return sorted(entry["name"] for entry in tree.get("frr-vrf:vrf", []))
 
 
 def mgmtd_log(router):
@@ -406,31 +409,27 @@ def test_the_session_comes_up(tgen):
     BEFORE.update(session(r2, R1))
 
 
-def test_an_l3vpn_without_bgp_is_taken(tgen):
-    """An l3vpn with no BGP of its own is taken (its BGP node holds the
+def test_a_vrf_entry_without_bgp_is_taken(tgen):
+    """A vrf entry with no BGP of its own is taken (its BGP node holds the
     defaults only), and bgpd runs no instance for it."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(
-        r1, "merge", SERVICES, {"frr-services:services": {"l3vpn": [{"name": "red"}]}}
-    )
-    assert l3vpn_names(r1) == ["default", "red"], l3vpn_names(r1)
-    wait_for(no_tenant_instance(r1), "the l3vpn made a BGP instance")
+    edit_ok(r1, "merge", vrf_xpath("red"), {"frr-vrf:vrf": [{"name": "red"}]})
+    assert vrf_names(r1) == ["default", "red"], vrf_names(r1)
+    wait_for(no_tenant_instance(r1), "the vrf entry made a BGP instance")
 
 
-def test_an_l3vpn_named_base_is_taken(tgen):
-    """The name base names no instance: an l3vpn of that name is taken as
+def test_a_vrf_entry_named_base_is_taken(tgen):
+    """The name base names no instance: a vrf entry of that name is taken as
     any other, and goes again."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(
-        r1, "merge", SERVICES, {"frr-services:services": {"l3vpn": [{"name": "base"}]}}
-    )
-    assert l3vpn_names(r1) == ["base", "default", "red"], l3vpn_names(r1)
-    edit_ok(r1, "remove", SERVICES + "/l3vpn[name='base']")
-    assert l3vpn_names(r1) == ["default", "red"], l3vpn_names(r1)
+    edit_ok(r1, "merge", vrf_xpath("base"), {"frr-vrf:vrf": [{"name": "base"}]})
+    assert vrf_names(r1) == ["base", "default", "red"], vrf_names(r1)
+    edit_ok(r1, "remove", "/frr-vrf:vrf[name='base']")
+    assert vrf_names(r1) == ["default", "red"], vrf_names(r1)
 
 
 @pytest.mark.parametrize("root,data,message", REFUSED, ids=IDS)
@@ -451,7 +450,7 @@ def test_refused_with_bgpd(tgen, root, data, message):
 
 
 def test_the_refusals_left_the_session(tgen):
-    "r2's session is the one from before the l3vpn and the refusals."
+    "r2's session is the one from before the vrf entry and the refusals."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r2 = tgen.gears["r2"]
@@ -478,7 +477,7 @@ def test_refused_while_bgpd_is_away(tgen, root, data, message):
 
 def test_bgpd_takes_the_configuration_at_its_start(tgen):
     """What mgmtd holds after the refusals is what a new bgpd takes in
-    full: the session to r2, and no instance for the l3vpn."""
+    full: the session to r2, and no instance for the vrf entry."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
@@ -487,7 +486,7 @@ def test_bgpd_takes_the_configuration_at_its_start(tgen):
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd did not come back")
     wait_for(established(r2, R1), "r2 never reached r1 again")
-    wait_for(no_tenant_instance(r1), "bgpd made a BGP instance for the l3vpn")
+    wait_for(no_tenant_instance(r1), "bgpd made a BGP instance for the vrf entry")
     failed = [
         line for line in mgmtd_log(r1)[before:].splitlines() if INIT_FAILED in line
     ]

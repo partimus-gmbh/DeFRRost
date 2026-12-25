@@ -287,8 +287,8 @@ static void create_xpath_base_abs(struct vty *vty, char *xpath_base_abs,
 bool nb_cli_refuse_mgmtd_owned(struct vty *vty, const char *xpath_base)
 {
 	char xpath[XPATH_MAXLEN];
+	char top[XPATH_MAXLEN];
 	enum cli_engine engine;
-	const char *name, *colon;
 
 	for (uint32_t i = 0; i < darr_len(vty->cfg_changes); i++) {
 		const char *change = vty->cfg_changes[i].xpath;
@@ -306,11 +306,8 @@ bool nb_cli_refuse_mgmtd_owned(struct vty *vty, const char *xpath_base)
 		}
 		if (!yang_xpath_engine(xpath, &engine) || engine != CLI_ENGINE_MD)
 			continue;
-		for (name = xpath; *name == '/'; name++)
-			;
-		colon = strchr(name, ':');
-		vty_out(vty, "%% %.*s is model-driven, the MD-CLI configures it\n",
-			(int)(colon - name), name);
+		vty_out(vty, "%% %s is model-driven, the MD-CLI configures it\n",
+			yang_xpath_top_name(xpath, top, sizeof(top)));
 		return true;
 	}
 	return false;

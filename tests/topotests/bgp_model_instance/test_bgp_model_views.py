@@ -7,7 +7,7 @@
 BGP views through the model (/frr-bgp:bgp/view[name]).
 
 r1 runs bgpd --model. A view is made, changed and ended by commits of
-/frr-bgp:bgp, independent of the base instance (the BGP of l3vpn
+/frr-bgp:bgp, independent of the base instance (the BGP of vrf entry
 default). bgpd's state is read from `show bgp state-text`, where each
 instance is a block of its own from its `router bgp AS [view NAME]` line
 to its `exit`, and from the classic `show bgp views` and
@@ -27,8 +27,8 @@ from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-# the BGP of l3vpn default, the instance of the default VRF
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the BGP of vrf default, the instance of the default VRF
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"

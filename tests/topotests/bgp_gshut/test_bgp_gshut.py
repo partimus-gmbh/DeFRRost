@@ -58,7 +58,10 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -253,12 +256,8 @@ def test_bgp_gshut():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [{"name": "vrf1", "frr-bgp:bgp": {"graceful-shutdown": True}}]
-            }
-        },
+        vrf_xpath("vrf1"),
+        {"frr-vrf:vrf": [{"name": "vrf1", "frr-bgp:bgp": {"graceful-shutdown": True}}]},
     )
 
     # R1 and R3 should see no change to their routes
@@ -353,11 +352,11 @@ def test_bgp_gshut():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("vrf1"),
         {
-            "frr-services:services": {
-                "l3vpn": [{"name": "vrf1", "frr-bgp:bgp": {"graceful-shutdown": False}}]
-            }
+            "frr-vrf:vrf": [
+                {"name": "vrf1", "frr-bgp:bgp": {"graceful-shutdown": False}}
+            ]
         },
     )
 

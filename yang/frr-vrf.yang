@@ -4,6 +4,10 @@ module frr-vrf {
   namespace "http://frrouting.org/yang/vrf";
   prefix frr-vrf;
 
+  import frr-cli {
+    prefix frr-cli;
+  }
+
   organization
     "Free Range Routing";
   contact
@@ -11,6 +15,11 @@ module frr-vrf {
      FRR Development List: <mailto:dev@lists.frrouting.org>";
   description
     "This module defines a model for managing FRR VRF.
+
+     Two lists of VRFs: lib/vrf, the classic VRFs of the legacy CLI
+     ('vrf NAME'), and vrf, every routing table of this node with what
+     runs in it, configured in the MD-CLI ('/configure vrf NAME'). An
+     entry of one list does not make an entry of the other.
 
      Copyright 2020 FRRouting
 
@@ -37,9 +46,58 @@ module frr-vrf {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-19 {
+    description
+      "The root list vrf with name, type, linux-vrf and the operational
+       oper-vrf and vrf-origin. The typedefs name-type, linux-ifname and
+       value-origin, from frr-services.";
+  }
   revision 2019-12-06 {
     description
       "Initial revision.";
+  }
+
+  typedef name-type {
+    type string {
+      length "1..64";
+      pattern '[A-Za-z0-9][A-Za-z0-9._-]*';
+    }
+    description
+      "Name of a VRF or a service object.";
+  }
+
+  typedef linux-ifname {
+    type string {
+      length "1..15";
+      pattern '[!-.0-9;-~]+';
+      pattern '\.\.?' {
+        modifier invert-match;
+      }
+    }
+    description
+      "FRR/Linux device name: printable ASCII without space, '/' and ':',
+       not '.' or '..', at most IFNAMSIZ - 1 bytes, as the kernel takes a
+       device name. ASCII makes the length in characters the length in
+       bytes, so a name is stored and compared unchanged.";
+  }
+
+  typedef value-origin {
+    type enumeration {
+      enum configured {
+        description
+          "Set in the configuration.";
+      }
+      enum auto {
+        description
+          "Derived automatically (auto or default value).";
+      }
+      enum fallback {
+        description
+          "Taken from another object, e.g. the vrf name as Linux VRF name.";
+      }
+    }
+    description
+      "Where an operational value comes from.";
   }
 
   typedef vrf-ref {
@@ -48,7 +106,7 @@ module frr-vrf {
       require-instance false;
     }
     description
-      "Reference to a VRF";
+      "Reference to a classic VRF (lib/vrf).";
   }
 
   container lib {
@@ -81,6 +139,98 @@ module frr-vrf {
             "VRF active in kernel.";
         }
       }
+    }
+  }
+
+  list vrf {
+    frr-cli:model-driven;
+    key "name";
+    description
+      "A routing table of this node and what runs in it: BGP, static
+       routes, zebra's settings and BFD sessions in its VRF, and for a
+       tenant its EVPN attachment (l3vpn). The entry named 'default' is
+       the default VRF. A configured entry that holds nothing is kept
+       and written.
+
+       The Linux VRF of an entry is linux-vrf, else the name. Two
+       entries with one Linux VRF name are refused, and so is a Linux
+       VRF name longer than 15 characters.";
+
+    must "linux-vrf or string-length(name) <= 15" {
+      error-message
+        "The vrf name is longer than 15 characters: set linux-vrf.";
+    }
+
+    leaf name {
+      type name-type;
+      description
+        "Long, stable VRF name. 'default' names the default VRF: that
+         entry takes no linux-vrf.";
+    }
+
+    leaf type {
+      type enumeration {
+        enum plain {
+          description
+            "A routing table of its own: BGP, static routes, zebra's
+             settings and BFD. No domain's underlay, no l2vpn-evpn,
+             ipv4-vpn or ipv6-vpn family, no leaking to or from the VPN
+             table, no l3vpn block and no bridge domain.";
+        }
+        enum underlay {
+          description
+            "A transport VRF: a domain may name it as underlay-vrf, and
+             its BGP may run the l2vpn-evpn, ipv4-vpn and ipv6-vpn
+             families and the session setting domain where the other
+             rules allow them. No leaking to or from the VPN table, no
+             l3vpn block and no bridge domain.";
+        }
+        enum tenant {
+          description
+            "An overlay VRF: it holds an l3vpn block, a bridge domain
+             may name it as its vrf, and it may leak routes to and from
+             the VPN table. No domain's underlay, no l2vpn-evpn,
+             ipv4-vpn or ipv6-vpn family.";
+        }
+        enum shared {
+          description
+            "Both underlay and tenant, for example the default VRF that
+             carries the fabric's sessions and its own L3VNI.";
+        }
+      }
+      default "plain";
+      description
+        "What the VRF may be used for. It only gates validation: a
+         change of it alone changes nothing that runs, and a commit
+         whose configuration the new type does not allow is refused.";
+    }
+
+    leaf linux-vrf {
+      type linux-ifname;
+      must ". != 'default'" {
+        error-message
+          "The default VRF is the vrf named 'default'.";
+      }
+      must "../name != 'default'" {
+        error-message
+          "The vrf named 'default' is the default VRF and takes no linux-vrf.";
+      }
+      description
+        "FRR/Linux VRF name. Unset: the vrf name.";
+    }
+
+    leaf oper-vrf {
+      config false;
+      type linux-ifname;
+      description
+        "Linux VRF name in use.";
+    }
+
+    leaf vrf-origin {
+      config false;
+      type value-origin;
+      description
+        "Where oper-vrf comes from.";
     }
   }
 }

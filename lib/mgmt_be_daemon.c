@@ -128,10 +128,121 @@ static uint lref_unreached(const struct lysc_node *const *roots, uint nroots,
 	return count;
 }
 
+/*
+ * Whether mgmtd sends what a must or a when reads: a node it sends with
+ * roots, or a list or container above one of them, whose entries come
+ * with it.
+ */
+static bool roots_hold_atom(const struct lysc_node *const *roots, uint nroots,
+			    const struct lysc_node *atom)
+{
+	if (roots_hold(roots, nroots, atom))
+		return true;
+	for (uint i = 0; i < nroots; i++)
+		for (const struct lysc_node *node = roots[i]->parent; node; node = node->parent)
+			if (node == atom)
+				return true;
+	return false;
+}
+
+/* The configuration nodes expr reads outside roots, each told to missing. */
+static uint expr_unreached(const struct lysc_node *const *roots, uint nroots,
+			   const struct lysc_node *from, const struct lysc_node *ctx_node,
+			   const struct lyxp_expr *expr, const struct lysc_prefix *prefixes,
+			   mgmt_be_unreached_cb missing, void *arg)
+{
+	struct ly_set *atoms = NULL;
+	char from_path[XPATH_MAXLEN], atom_path[XPATH_MAXLEN];
+	uint count = 0;
+
+	/* What it reads is not known: it cannot be shown to be sent. */
+	if (lys_find_expr_atoms(ctx_node, from->module, expr, prefixes, LYS_FIND_XP_SCHEMA,
+				&atoms) != LY_SUCCESS) {
+		lysc_path(from, LYSC_PATH_DATA, from_path, sizeof(from_path));
+		missing(from_path, "the nodes of an expression libyang cannot resolve", arg);
+		return 1;
+	}
+	for (uint32_t i = 0; i < atoms->count; i++) {
+		const struct lysc_node *atom = atoms->snodes[i];
+
+		if (CHECK_FLAG(atom->flags, LYS_CONFIG_R) || roots_hold_atom(roots, nroots, atom))
+			continue;
+		count++;
+		lysc_path(from, LYSC_PATH_DATA, from_path, sizeof(from_path));
+		lysc_path(atom, LYSC_PATH_DATA, atom_path, sizeof(atom_path));
+		missing(from_path, atom_path, arg);
+	}
+	ly_set_free(atoms, NULL);
+	return count;
+}
+
+/* What the musts and whens of node read outside roots. */
+static uint exprs_unreached(const struct lysc_node *const *roots, uint nroots,
+			    const struct lysc_node *node, mgmt_be_unreached_cb missing, void *arg)
+{
+	const struct lysc_must *musts = lysc_node_musts(node);
+	struct lysc_when **whens = lysc_node_when(node);
+	uint count = 0;
+
+	for (LYA_COUNT_T i = 0; i < LYA_COUNT(musts); i++)
+		count += expr_unreached(roots, nroots, node, node, musts[i].cond,
+					musts[i].prefixes, missing, arg);
+	for (LYA_COUNT_T i = 0; i < LYA_COUNT(whens); i++)
+		count += expr_unreached(roots, nroots, node, whens[i]->context, whens[i]->cond,
+					whens[i]->prefixes, missing, arg);
+	return count;
+}
+
+/* Whether node is a root or below one: the walk of that root's subtree visits it. */
+static bool roots_walk(const struct lysc_node *const *roots, uint nroots,
+		       const struct lysc_node *node)
+{
+	for (; node; node = node->parent)
+		for (uint i = 0; i < nroots; i++)
+			if (roots[i] == node)
+				return true;
+	return false;
+}
+
+/*
+ * What the nodes above a root read outside roots: mgmtd sends the entries
+ * above it with their keys, and the process validates them, their musts
+ * and whens, and the references of their keys. Each such node once, when
+ * no root's walk visits it.
+ */
+static uint above_unreached(const struct lysc_node *const *roots, uint nroots,
+			    const struct lysc_node *root, const struct lysc_node ***seen,
+			    mgmt_be_unreached_cb missing, void *arg)
+{
+	const struct lysc_node *node, *key, **have;
+	uint count = 0;
+	bool known;
+
+	for (node = root->parent; node; node = node->parent) {
+		if (roots_walk(roots, nroots, node))
+			break;
+		known = false;
+		darr_foreach_p (*seen, have)
+			if (*have == node)
+				known = true;
+		if (known)
+			break;
+		darr_push(*seen, node);
+		count += exprs_unreached(roots, nroots, node, missing, arg);
+		if (node->nodetype != LYS_LIST)
+			continue;
+		for (key = lysc_node_child(node); key && lysc_is_key(key); key = key->next) {
+			count += exprs_unreached(roots, nroots, key, missing, arg);
+			count += lref_unreached(roots, nroots, key, missing, arg);
+		}
+	}
+	return count;
+}
+
 uint mgmt_be_roots_unreached(const char *const *xpaths, uint nxpaths, mgmt_be_unreached_cb missing,
 			     void *arg)
 {
-	const struct lysc_node **roots = NULL;
+	const struct lysc_node **roots = NULL, **seen = NULL;
 	struct lysc_node *root, *node;
 	uint count = 0;
 
@@ -144,13 +255,20 @@ uint mgmt_be_roots_unreached(const char *const *xpaths, uint nxpaths, mgmt_be_un
 		root = (struct lysc_node *)roots[i];
 		LYSC_TREE_DFS_BEGIN(root, node)
 		{
-			if (CHECK_FLAG(node->flags, LYS_CONFIG_R))
+			if (CHECK_FLAG(node->flags, LYS_CONFIG_R)) {
 				LYSC_TREE_DFS_continue = 1;
-			else if (CHECK_FLAG(node->nodetype, LYS_LEAF | LYS_LEAFLIST))
-				count += lref_unreached(roots, darr_len(roots), node, missing, arg);
+			} else {
+				count += exprs_unreached(roots, darr_len(roots), node, missing,
+							 arg);
+				if (CHECK_FLAG(node->nodetype, LYS_LEAF | LYS_LEAFLIST))
+					count += lref_unreached(roots, darr_len(roots), node,
+								missing, arg);
+			}
 			LYSC_TREE_DFS_END(root, node);
 		}
+		count += above_unreached(roots, darr_len(roots), root, &seen, missing, arg);
 	}
+	darr_free(seen);
 	darr_free(roots);
 	return count;
 }
@@ -189,7 +307,7 @@ struct mgmt_be_client *mgmt_be_daemon_client_create(struct event_loop *loop, con
 	 */
 	if (mgmt_be_roots_unreached(xpaths, darr_len(xpaths), unreached_log, (void *)daemon)) {
 		flog_err(EC_LIB_DEVELOPMENT,
-			 "%s: the configuration paths it takes from mgmtd are not closed under their references",
+			 "%s: the configuration paths it takes from mgmtd are not closed under their references, musts and whens",
 			 daemon);
 		exit(1);
 	}

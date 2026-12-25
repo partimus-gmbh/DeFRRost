@@ -118,10 +118,10 @@ BFD Configuration
 
 BFD is configured in the MD-CLI (:ref:`md-cli`) through the model
 ``frr-bfd``. Profiles and sbfd reflector entries are under
-``/configure bfd``, the sessions of a VRF under the l3vpn of that VRF,
-``/configure services l3vpn NAME bfd``. The l3vpn ``default`` holds the
-sessions of the default VRF. An l3vpn's VRF is its ``vrf`` leaf, else its
-name.
+``/configure bfd``, the sessions of a VRF under the entry of that VRF in
+the list of VRFs, ``/configure vrf NAME bfd``. The entry ``default``
+holds the sessions of the default VRF. An entry's Linux VRF is its
+``linux-vrf`` leaf, else its name (:ref:`vrf-model`).
 
 ::
 
@@ -129,8 +129,8 @@ name.
    /configure bfd profile "fast" detect-multiplier 4
    /configure bfd profile "fast" receive-interval 150
    /configure bfd profile "fast" transmit-interval 150
-   /configure services l3vpn "default" bfd single-hop 192.168.0.1 "eth0" profile "fast"
-   /configure services l3vpn "default" bfd multi-hop 192.168.0.2 192.168.0.3
+   /configure vrf "default" bfd single-hop 192.168.0.1 "eth0" profile "fast"
+   /configure vrf "default" bfd multi-hop 192.168.0.2 192.168.0.3
    commit
    quit-config
 
@@ -148,7 +148,7 @@ A session entry is one BFD session, keyed as the session itself is:
 
 ``sbfd NAME``
    A seamless BFD session (:ref:`sbfd`), named on the router: a name is
-   unique over all l3vpns. ``source-address`` is the local address,
+   unique over all VRFs. ``source-address`` is the local address,
    ``initiator`` (``address`` and ``remote-discriminator``) or ``echo``
    chooses the mode, ``srv6`` (``source-address`` and up to six
    ``segment`` addresses, in their order) the SRv6 encapsulation. An echo
@@ -426,8 +426,8 @@ A static route of ``frr-static`` (:ref:`static-route-commands`) is
 monitored through the gateway's ``bfd`` container. Its ``profile`` names a
 profile of ``frr-bfd`` (:ref:`bfd-md-configuration`) that must exist.
 
-The tuple of a monitored gateway is the VRF of its next hop (an l3vpn's
-routes that leak into another l3vpn's VRF count there), its address,
+The tuple of a monitored gateway is the VRF of its next hop (the
+routes of one VRF that leak into another VRF count there), its address,
 single hop or multi-hop, its ``source-address`` and, for a single-hop
 session, its interface. Gateways of equal tuples are one BFD session: a
 commit that gives them two values of ``profile`` is refused, naming both
@@ -497,21 +497,22 @@ its own, a profile for settings the entries and the daemons share. Here
 is an example, in one commit of the MD-CLI: a profile ``fast``, a session
 with it, a session with it and its own receive interval, a multi hop
 session that is administratively down, a session in the VRF ``foo`` (its
-l3vpn is named after it), and a session with its own timers.
+entry in the list of VRFs is named after it), and a session with its own
+timers.
 
 ::
 
    edit-config exclusive
    /configure bfd profile "fast" receive-interval 150
    /configure bfd profile "fast" transmit-interval 150
-   /configure services l3vpn "default" bfd single-hop 192.168.0.6 "eth0" profile "fast"
-   /configure services l3vpn "default" bfd single-hop 192.168.0.7 "eth0" profile "fast"
-   /configure services l3vpn "default" bfd single-hop 192.168.0.7 "eth0" receive-interval 500
-   /configure services l3vpn "default" bfd multi-hop 192.168.0.2 192.168.0.3 admin-state disable
-   /configure services l3vpn "foo" bfd single-hop 192.168.0.3 "eth1"
-   /configure services l3vpn "default" bfd single-hop 192.168.0.4 "eth0" detect-multiplier 50
-   /configure services l3vpn "default" bfd single-hop 192.168.0.4 "eth0" receive-interval 60000
-   /configure services l3vpn "default" bfd single-hop 192.168.0.4 "eth0" transmit-interval 3000
+   /configure vrf "default" bfd single-hop 192.168.0.6 "eth0" profile "fast"
+   /configure vrf "default" bfd single-hop 192.168.0.7 "eth0" profile "fast"
+   /configure vrf "default" bfd single-hop 192.168.0.7 "eth0" receive-interval 500
+   /configure vrf "default" bfd multi-hop 192.168.0.2 192.168.0.3 admin-state disable
+   /configure vrf "foo" bfd single-hop 192.168.0.3 "eth1"
+   /configure vrf "default" bfd single-hop 192.168.0.4 "eth0" detect-multiplier 50
+   /configure vrf "default" bfd single-hop 192.168.0.4 "eth0" receive-interval 60000
+   /configure vrf "default" bfd single-hop 192.168.0.4 "eth0" transmit-interval 3000
    commit
    quit-config
 
@@ -521,7 +522,7 @@ session goes with its entry:
 ::
 
    edit-config exclusive
-   delete /configure services l3vpn "foo" bfd single-hop 192.168.0.3 "eth1"
+   delete /configure vrf "foo" bfd single-hop 192.168.0.3 "eth1"
    commit
    quit-config
 
@@ -877,7 +878,7 @@ and a session with the profile, in the MD-CLI:
    /configure key-chains key-chain K0 key 0 algorithm cleartext
    /configure key-chains key-chain K0 key 0 key-string secret123456
    /configure bfd profile "P0" authentication key-chain "K0"
-   /configure services l3vpn "default" bfd single-hop 10.0.1.2 "eth-rt2" profile "P0"
+   /configure vrf "default" bfd single-hop 10.0.1.2 "eth-rt2" profile "P0"
    commit
    quit-config
 

@@ -67,7 +67,7 @@ from lib.pim import (
     get_pim_interface_traffic,
     McastTesterHelper,
 )
-from lib.router_model import l3vpn_router_merge
+from lib.router_model import vrf_router_merge
 from lib.topolog import logger
 from lib.topojson import build_config_from_json
 from time import sleep
@@ -245,7 +245,7 @@ def verify_state_incremented(state_before, state_after):
 def resolve_via_default(tgen, names):
     "The routers of names resolve IPv4 next hops over the default route."
     for name in names:
-        l3vpn_router_merge(
+        vrf_router_merge(
             tgen.gears[name],
             "default",
             {"next-hop-tracking": {"ipv4-resolve-via-default": True}},

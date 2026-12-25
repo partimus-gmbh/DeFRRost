@@ -37,7 +37,11 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok, edits_refused
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_refused,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -74,17 +78,17 @@ def r1():
     return get_topogen().gears["r1"]
 
 
-RED = "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp"
+RED = "/frr-vrf:vrf[name='RED']/frr-bgp:bgp"
 
 
 def red_tree(bgp):
     "The edit data of bgp, a tree of the BGP of RED."
-    return {"frr-services:services": {"l3vpn": [{"name": "RED", "frr-bgp:bgp": bgp}]}}
+    return {"frr-vrf:vrf": [{"name": "RED", "frr-bgp:bgp": bgp}]}
 
 
 def merge(bgp):
     "Merge bgp into the BGP of RED on r1."
-    edit_ok(r1(), "merge", "/frr-services:services", red_tree(bgp))
+    edit_ok(r1(), "merge", vrf_xpath("RED"), red_tree(bgp))
 
 
 def delete(path):
@@ -153,9 +157,9 @@ def test_refused_listen_range_leaves_no_listener():
     )
     edits_refused(
         r1(),
-        [("merge", "/frr-services:services", data)],
+        [("merge", vrf_xpath("RED"), data)],
         "group H sets no remote-as",
-        ["/frr-services:services"],
+        ["/frr-vrf:vrf"],
     )
     listens(False, "a refused listen range left a listener")
 

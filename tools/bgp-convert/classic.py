@@ -1988,9 +1988,9 @@ class Reader:
             return
         m = re.fullmatch(r"import vrf (\S+)", text)
         if m:
-            # the l3vpn of the instance: default for the base instance
+            # the vrf entry of the instance: default for the base instance
             name = m.group(1)
-            if name != model.DEFAULT_L3VPN:
+            if name != model.DEFAULT_VRF:
                 self.imports.append(self.line + (name,))
             lst = tree.setdefault("import-from-instance", [])
             if {"instance": name} not in lst:

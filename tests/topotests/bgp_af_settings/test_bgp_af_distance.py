@@ -56,30 +56,30 @@ DEF_INSTANCE = {
 }
 
 
-def entry_xpath(l3vpn):
-    "The xpath of l3vpn's distance of SOURCE in IPv4 unicast."
+def entry_xpath(vrf):
+    "The xpath of vrf's distance of SOURCE in IPv4 unicast."
     return (
-        bgp_xpath(l3vpn)
+        bgp_xpath(vrf)
         + "/address-family/ipv4-unicast/distance-by-source[prefix='%s']" % SOURCE
     )
 
 
-def set_entry(router, l3vpn, distance):
-    "l3vpn's distance of SOURCE in IPv4 unicast (None: removed)."
+def set_entry(router, vrf, distance):
+    "vrf's distance of SOURCE in IPv4 unicast (None: removed)."
     if distance is None:
-        edit_ok(router, "remove", entry_xpath(l3vpn))
+        edit_ok(router, "remove", entry_xpath(vrf))
         return
     entry = {"prefix": SOURCE, "distance": distance}
     bgp_merge(
         router,
         {"address-family": {"ipv4-unicast": {"distance-by-source": [entry]}}},
-        l3vpn,
+        vrf,
     )
 
 
-def entries(router, l3vpn):
-    "The distances by source of l3vpn's IPv4 unicast in router's running data."
-    family = running_bgp(router, l3vpn).get("address-family", {})
+def entries(router, vrf):
+    "The distances by source of vrf's IPv4 unicast in router's running data."
+    family = running_bgp(router, vrf).get("address-family", {})
     return {
         entry["prefix"]: entry["distance"]
         for entry in family.get("ipv4-unicast", {}).get("distance-by-source", [])

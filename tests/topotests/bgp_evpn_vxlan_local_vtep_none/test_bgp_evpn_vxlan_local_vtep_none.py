@@ -6,8 +6,8 @@ Verify that an L2VNI with no VXLAN local address reaches bgpd and uses the
 router-id as its originator IP.
 
 r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
-frr.conf. r1 declares VNI 101 as the bridge domain bd101 of l3vpn
-default, the default VRF.
+frr.conf. r1 declares VNI 101 as the pure layer 2 bridge domain
+bd101.
 """
 
 import os

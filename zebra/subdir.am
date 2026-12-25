@@ -63,6 +63,8 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_router_nb.c \
 	zebra/zebra_services_model.c \
 	zebra/zebra_services_resolve.c \
+	zebra/zebra_bd_tenant.c \
+	zebra/zebra_vrrp_inst.c \
 	zebra/zebra_vrf_settings.c \
 	zebra/zebra_evpn_adv.c \
 	zebra/zebra_evpn_rcv.c \
@@ -153,6 +155,9 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_fec_label.h \
 	zebra/zebra_fpm_conf.h \
 	zebra/zebra_pw_name.h \
+	zebra/zebra_backend.h \
+	zebra/zebra_bd_tenant.h \
+	zebra/zebra_vrrp_inst.h \
 	zebra/zebra_router_model.h \
 	zebra/zebra_services.h \
 	zebra/zebra_services_resolve.h \

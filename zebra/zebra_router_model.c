@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * frr-router as mgmtd loads it, and the readers of an l3vpn's router: the
- * settings of the l3vpn's VRF it holds, which zebra applies
+ * frr-router as mgmtd loads it, and the readers of a vrf entry's router: the
+ * settings of the entry's VRF it holds, which zebra applies
  * (zebra_router_nb.c). Each setting is one of zebra: a router ID or the
  * resolution over the default route of a family, the route-map of a
  * protocol (or of all protocols) for tracked nexthops or for the routes
@@ -44,9 +44,9 @@ static void setting_leaf(struct zvs_setting **list, const char *vrf, enum zvs_ki
 		setting_add(list, vrf, kind, ipv6, NULL, yang_dnode_get_string(leaf, NULL));
 }
 
-/* The route-maps of a filter of the l3vpn's router (its container filter). */
-static void l3vpn_filter(struct zvs_setting **list, const char *vrf, enum zvs_kind kind, bool ipv6,
-			 const struct lyd_node *filter)
+/* The route-maps of a filter of a vrf entry's router (its container filter). */
+static void vrf_entry_filter(struct zvs_setting **list, const char *vrf, enum zvs_kind kind,
+			     bool ipv6, const struct lyd_node *filter)
 {
 	const struct lyd_node *child;
 
@@ -60,8 +60,8 @@ static void l3vpn_filter(struct zvs_setting **list, const char *vrf, enum zvs_ki
 	}
 }
 
-void zebra_router_l3vpn_settings(const struct lyd_node *router, const char *vrf,
-				 struct zvs_setting **list)
+void zebra_router_vrf_settings(const struct lyd_node *router, const char *vrf,
+			       struct zvs_setting **list)
 {
 	const struct lyd_node *nht = yang_dnode_get(router, "next-hop-tracking");
 	const struct lyd_node *install = yang_dnode_get(router, "install-filter");
@@ -73,12 +73,16 @@ void zebra_router_l3vpn_settings(const struct lyd_node *router, const char *vrf,
 			     "ipv4-resolve-via-default");
 		setting_leaf(list, vrf, ZVS_RESOLVE_VIA_DEFAULT, true, nht,
 			     "ipv6-resolve-via-default");
-		l3vpn_filter(list, vrf, ZVS_NHT_FILTER, false, yang_dnode_get(nht, "ipv4-filter"));
-		l3vpn_filter(list, vrf, ZVS_NHT_FILTER, true, yang_dnode_get(nht, "ipv6-filter"));
+		vrf_entry_filter(list, vrf, ZVS_NHT_FILTER, false,
+				 yang_dnode_get(nht, "ipv4-filter"));
+		vrf_entry_filter(list, vrf, ZVS_NHT_FILTER, true,
+				 yang_dnode_get(nht, "ipv6-filter"));
 	}
 	if (install) {
-		l3vpn_filter(list, vrf, ZVS_INSTALL_FILTER, false, yang_dnode_get(install, "ipv4"));
-		l3vpn_filter(list, vrf, ZVS_INSTALL_FILTER, true, yang_dnode_get(install, "ipv6"));
+		vrf_entry_filter(list, vrf, ZVS_INSTALL_FILTER, false,
+				 yang_dnode_get(install, "ipv4"));
+		vrf_entry_filter(list, vrf, ZVS_INSTALL_FILTER, true,
+				 yang_dnode_get(install, "ipv6"));
 	}
 	setting_leaf(list, vrf, ZVS_FEC_NEXTHOP_RESOLUTION, false, router,
 		     "mpls-fec-nexthop-resolution");
@@ -86,15 +90,16 @@ void zebra_router_l3vpn_settings(const struct lyd_node *router, const char *vrf,
 
 void zebra_router_wanted(const struct lyd_node *root, struct zvs_setting **list)
 {
-	const struct lyd_node *services = yang_dnode_get(root, "/frr-services:services");
-	const struct lyd_node *l3vpn, *router;
+	const struct lyd_node *top, *router;
 
-	LY_LIST_FOR (services ? lyd_child(services) : NULL, l3vpn) {
-		if (strcmp(l3vpn->schema->name, "l3vpn"))
+	for (top = root ? lyd_first_sibling(root) : NULL; top; top = top->next) {
+		if (strcmp(top->schema->name, "vrf") ||
+		    strcmp(top->schema->module->name, "frr-vrf") ||
+		    top->schema->nodetype != LYS_LIST)
 			continue;
-		router = yang_dnode_get(l3vpn, "frr-router:router");
+		router = yang_dnode_get(top, "frr-router:router");
 		if (router)
-			zebra_router_l3vpn_settings(router, vrf_of_l3vpn(l3vpn, NULL), list);
+			zebra_router_vrf_settings(router, vrf_model_linux_vrf(top, NULL), list);
 	}
 }
 

@@ -106,7 +106,7 @@ Admin Down by:
 3. **Using the session entry's admin-state** (as used in the test), in the MD-CLI:
    ```
    edit-config exclusive
-   /configure services l3vpn "default" bfd single-hop 10.0.1.2 "r1-eth0" admin-state disable
+   /configure vrf "default" bfd single-hop 10.0.1.2 "r1-eth0" admin-state disable
    commit
    ```
 

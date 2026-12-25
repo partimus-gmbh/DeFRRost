@@ -46,7 +46,12 @@ from lib.common_config import (
     create_interface_in_kernel,
     shutdown_bringup_interface_in_kernel,
 )
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+)
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -59,20 +64,19 @@ def readvertise_ipv4(router, vrfs):
     unicast' in the l2vpn evpn family of the VRF: one commit each, as a
     commit of both changes nothing."""
     for vrf in vrfs:
-        tenant = "/frr-services:services/l3vpn[name='vrf-{}']".format(vrf)
+        tenant = "/frr-vrf:vrf[name='vrf-{}']".format(vrf)
         edit_ok(
             router,
             "remove",
-            tenant + "/domain[name='dc']/evpn/ip-prefix-routes/ipv4/advertise",
+            tenant
+            + "/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes/ipv4/advertise",
         )
         evpn = {"ip-prefix-routes": {"ipv4": {"advertise": "enable"}}}
-        entry = {"name": "vrf-{}".format(vrf), "domain": [{"name": "dc", "evpn": evpn}]}
-        edit_ok(
-            router,
-            "merge",
-            "/frr-services:services",
-            {"frr-services:services": {"l3vpn": [entry]}},
-        )
+        entry = {
+            "name": "vrf-{}".format(vrf),
+            "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": evpn}]},
+        }
+        edit_ok(router, "merge", tenant, {"frr-vrf:vrf": [entry]})
 
 
 def build_topo(tgen):

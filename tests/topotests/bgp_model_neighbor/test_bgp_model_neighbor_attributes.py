@@ -67,7 +67,7 @@ FIXED = (
     "BGP needs the attribute" % R2
 )
 
-# Each refused merge below BGP (the BGP of l3vpn default) with its text.
+# Each refused merge below BGP (the BGP of vrf default) with its text.
 REFUSED = [
     ({"group": [{"name": "G", WITHDRAW: [8]}]}, BOTH),
     ({"neighbor": [{"address": R2, WITHDRAW: [8]}]}, BOTH),

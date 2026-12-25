@@ -90,26 +90,26 @@ static void taken(const char *name, const char *json)
 	check(name, ok);
 }
 
-/* The BGP of l3vpn default with its AS and body. */
+/* The BGP of vrf default with its AS and body. */
 #define BGP(body)                                                                                 \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
-	"\"autonomous-system\":65001," body "}}]}}"
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"           \
+	"\"autonomous-system\":65001," body "}}]}"
 /* /frr-bgp:bgp with body: the views and all-instances. */
 #define TOP(body) "{\"frr-bgp:bgp\":{" body "}}"
 /* BGP(base) beside TOP(top). */
 #define BASE_TOP(base, top)                                                                       \
-	"{\"frr-bgp:bgp\":{" top "},\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\"," \
-	"\"frr-bgp:bgp\":{\"autonomous-system\":65001," base "}}]}}"
-/* l3vpn default (AS 65001) with base, beside the l3vpn entries l3vpns. */
-#define TENANTS(base, l3vpns)                                                                     \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
-	"\"autonomous-system\":65001" base "}}," l3vpns "]}}"
-/* The l3vpn name with body in its BGP. */
-#define L3VPN(name, body) "{\"name\":\"" name "\",\"frr-bgp:bgp\":{" body "}}"
+	"{\"frr-bgp:bgp\":{" top "},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\","  \
+	"\"frr-bgp:bgp\":{\"autonomous-system\":65001," base "}}]}"
+/* vrf default (AS 65001) with base, beside the vrf entries vrfs. */
+#define TENANTS(base, vrfs)                                                                       \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"           \
+	"\"autonomous-system\":65001" base "}}," vrfs "]}"
+/* The vrf name with body in its BGP. */
+#define VRF(name, body) "{\"name\":\"" name "\",\"frr-bgp:bgp\":{" body "}}"
 
-#define BASE	     "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+#define BASE	     "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 #define VIEW(name)   "/frr-bgp:bgp/view[name='" name "']"
-#define TENANT(name) "/frr-services:services/l3vpn[name='" name "']/frr-bgp:bgp"
+#define TENANT(name) "/frr-vrf:vrf[name='" name "']/frr-bgp:bgp"
 
 /* The list of ranges, each entry "PREFIX","GROUP" in JSON. */
 #define RANGES(entries)	     "\"dynamic-neighbors\":{\"range\":[" entries "]}"
@@ -119,8 +119,8 @@ static void taken(const char *name, const char *json)
 /* A range of G of 192.0.2.0/24. */
 #define RANGE_G RANGES(RANGE("192.0.2.0/24", "G"))
 
-/* The start of a refusal of the range of G in l3vpn default. */
-#define AT_RANGE_G "l3vpn default: dynamic-neighbors/range[prefix='192.0.2.0/24']: "
+/* The start of a refusal of the range of G in vrf default. */
+#define AT_RANGE_G "vrf default: dynamic-neighbors/range[prefix='192.0.2.0/24']: "
 
 /* 41 characters of 2 bytes each in UTF-8. */
 #define E2  "\xc3\xa9\xc3\xa9"
@@ -185,10 +185,10 @@ static void group_as_neighbor_cases(void)
 			"\"external\"", ",\"local-as\":{\"as-number\":65010}") "," RANGE_G "}]"),
 		"view v1: dynamic-neighbors/range[prefix='192.0.2.0/24']: group G: "
 		"local-as/as-number 65010 is the instance's autonomous-system");
-	refused("group: the group of a tenant's range on the AS of l3vpn default",
-		TENANTS("", L3VPN("t1", GROUP("\"external\"",
-					      ",\"local-as\":{\"as-number\":65001}") "," RANGE_G)),
-		"l3vpn t1: dynamic-neighbors/range[prefix='192.0.2.0/24']: group G: "
+	refused("group: the group of a tenant's range on the AS of vrf default",
+		TENANTS("", VRF("t1", GROUP("\"external\"",
+					    ",\"local-as\":{\"as-number\":65001}") "," RANGE_G)),
+		"vrf t1: dynamic-neighbors/range[prefix='192.0.2.0/24']: group G: "
 		"local-as/as-number 65001 is the instance's autonomous-system");
 }
 
@@ -210,7 +210,7 @@ static void group_as_neighbor_cases(void)
 	"lies in the range " outer ": the ranges of an instance do not overlap, so that an "      \
 	"address has one group"
 #define SHARED                                                                                    \
-	"l3vpn default and the views share the listening socket and the TCP MD5 keys of the "     \
+	"vrf default and the views share the listening socket and the TCP MD5 keys of the "       \
 	"default VRF, so a range of one of them overlaps no range of another"
 
 /* A view v1 with AS 65010 and body. */
@@ -279,13 +279,13 @@ static void prefix_cases(void)
 {
 	refused("prefix: link-local",
 		BGP(GROUP("\"external\"", "") "," RANGES(RANGE("fe80::/64", "G"))),
-		"l3vpn default: dynamic-neighbors/range[prefix='fe80::/64']: " LINK_LOCAL);
+		"vrf default: dynamic-neighbors/range[prefix='fe80::/64']: " LINK_LOCAL);
 	refused("prefix: fe80::/10 itself",
 		BGP(GROUP("\"external\"", "") "," RANGES(RANGE("fe80::/10", "G"))),
-		"l3vpn default: dynamic-neighbors/range[prefix='fe80::/10']: " LINK_LOCAL);
+		"vrf default: dynamic-neighbors/range[prefix='fe80::/10']: " LINK_LOCAL);
 	refused("prefix: IPv4-mapped",
 		BGP(GROUP("\"external\"", "") "," RANGES(RANGE("::ffff:0:0/96", "G"))),
-		"l3vpn default: dynamic-neighbors/range[prefix='::ffff:0.0.0.0/96']: " MAPPED);
+		"vrf default: dynamic-neighbors/range[prefix='::ffff:0.0.0.0/96']: " MAPPED);
 	taken("prefix: a range that contains link-local addresses",
 	      BGP(GROUP("\"external\"", "") "," RANGES(RANGE("fe00::/7", "G"))));
 	/* the bytes of fe80::/10 in IPv4 */
@@ -299,7 +299,7 @@ static void prefix_cases(void)
 	      BGP(GROUP("\"external\"",
 			"") ","
 			    "\"neighbor\":[{\"address\":\"192.0.2.1\",\"remote-as\":65002}]," RANGE_G));
-	taken("prefix: a range of a view that covers a neighbor of l3vpn default",
+	taken("prefix: a range of a view that covers a neighbor of vrf default",
 	      BASE_TOP("\"neighbor\":[{\"address\":\"192.0.2.1\",\"remote-as\":65002}]",
 		       VIEW_V1(GROUP("\"external\"", "") "," RANGE_G)));
 }
@@ -311,31 +311,28 @@ static void overlap_cases(void)
 		BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"external\"},"
 		    "{\"name\":\"H\",\"remote-as\":\"internal\"}]," RANGES(
 			    RANGE("10.0.0.0/8", "G") "," RANGE("10.1.0.0/16", "H"))),
-		"l3vpn default: dynamic-neighbors/range[prefix='10.1.0.0/16']: " NESTED(
-			"10.0.0.0/8"));
+		"vrf default: dynamic-neighbors/range[prefix='10.1.0.0/16']: " NESTED("10.0.0.0/8"));
 	refused("overlap: a range in a range of the same group, written first",
 		BGP(GROUP("\"external\"",
 			  "") "," RANGES(RANGE("10.1.0.0/16", "G") "," RANGE("10.0.0.0/8", "G"))),
-		"l3vpn default: dynamic-neighbors/range[prefix='10.1.0.0/16']: " NESTED(
-			"10.0.0.0/8"));
+		"vrf default: dynamic-neighbors/range[prefix='10.1.0.0/16']: " NESTED("10.0.0.0/8"));
 	refused("overlap: of several nested ranges, the first in address order",
 		BGP(GROUP("\"external\"", "") "," RANGES(
 			RANGE("10.0.0.0/16",
 			      "G") "," RANGE("10.2.0.0/16",
 					     "G") "," RANGE("10.0.0.0/8",
 							    "G") "," RANGE("10.2.3.0/24", "G"))),
-		"l3vpn default: dynamic-neighbors/range[prefix='10.0.0.0/16']: " NESTED(
-			"10.0.0.0/8"));
+		"vrf default: dynamic-neighbors/range[prefix='10.0.0.0/16']: " NESTED("10.0.0.0/8"));
 	refused("overlap: IPv6",
 		BGP(GROUP("\"external\"", "") "," RANGES(
 			RANGE("2001:db8::/32", "G") "," RANGE("2001:db8:1::/48", "G"))),
-		"l3vpn default: dynamic-neighbors/range[prefix='2001:db8:1::/48']: " NESTED(
+		"vrf default: dynamic-neighbors/range[prefix='2001:db8:1::/48']: " NESTED(
 			"2001:db8::/32"));
 	refused("overlap: in a tenant",
-		TENANTS("", L3VPN("t1",
-				  GROUP("\"external\"", "") "," RANGES(
-					  RANGE("10.0.0.0/8", "G") "," RANGE("10.1.0.0/16", "G")))),
-		"l3vpn t1: dynamic-neighbors/range[prefix='10.1.0.0/16']: " NESTED("10.0.0.0/8"));
+		TENANTS("", VRF("t1",
+				GROUP("\"external\"", "") "," RANGES(
+					RANGE("10.0.0.0/8", "G") "," RANGE("10.1.0.0/16", "G")))),
+		"vrf t1: dynamic-neighbors/range[prefix='10.1.0.0/16']: " NESTED("10.0.0.0/8"));
 	taken("overlap: ranges side by side",
 	      BGP(GROUP("\"external\"", "") "," RANGES(
 		      RANGE("10.0.0.0/16", "G") "," RANGE("10.1.0.0/16",
@@ -345,24 +342,24 @@ static void overlap_cases(void)
 			"") "," RANGES(RANGE("0.0.0.0/0", "G") "," RANGE("::/0", "G"))));
 }
 
-/* Overlap across l3vpn default and the views, which share the default VRF's listener. */
+/* Overlap across vrf default and the views, which share the default VRF's listener. */
 static void shared_cases(void)
 {
-	refused("shared: a range of a view in one of l3vpn default",
+	refused("shared: a range of a view in one of vrf default",
 		BASE_TOP(GROUP("\"external\"", "") "," RANGES(RANGE("10.0.0.0/8", "G")),
 			 VIEW_V1(GROUP("\"external\"", "") "," RANGES(RANGE("10.1.0.0/16", "G")))),
 		"view v1: dynamic-neighbors/range[prefix='10.1.0.0/16']: lies in the range "
-		"10.0.0.0/8 of l3vpn default: " SHARED);
-	refused("shared: a range of l3vpn default in one of a view",
+		"10.0.0.0/8 of vrf default: " SHARED);
+	refused("shared: a range of vrf default in one of a view",
 		BASE_TOP(GROUP("\"external\"", "") "," RANGES(RANGE("10.1.0.0/16", "G")),
 			 VIEW_V1(GROUP("\"external\"", "") "," RANGES(RANGE("10.0.0.0/8", "G")))),
-		"l3vpn default: dynamic-neighbors/range[prefix='10.1.0.0/16']: lies in the range "
+		"vrf default: dynamic-neighbors/range[prefix='10.1.0.0/16']: lies in the range "
 		"10.0.0.0/8 of view v1: " SHARED);
-	refused("shared: the same range in l3vpn default and a view",
+	refused("shared: the same range in vrf default and a view",
 		BASE_TOP(GROUP("\"external\"", "") "," RANGE_G,
 			 VIEW_V1(GROUP("\"external\"", "") "," RANGE_G)),
 		"view v1: dynamic-neighbors/range[prefix='192.0.2.0/24']: is a range of "
-		"l3vpn default too: " SHARED);
+		"vrf default too: " SHARED);
 	refused("shared: two views",
 		TOP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010," GROUP("\"external\"", "") "," RANGES(
 			RANGE("10.0.0.0/8",
@@ -372,24 +369,21 @@ static void shared_cases(void)
 					    "") "," RANGES(RANGE("10.1.0.0/16", "G")) "}]"),
 		"view v2: dynamic-neighbors/range[prefix='10.1.0.0/16']: lies in the range "
 		"10.0.0.0/8 of view v1: " SHARED);
-	taken("shared: l3vpn default and a view side by side",
+	taken("shared: vrf default and a view side by side",
 	      BASE_TOP(GROUP("\"external\"", "") "," RANGES(RANGE("10.0.0.0/8", "G")),
 		       VIEW_V1(GROUP("\"external\"", "") "," RANGES(RANGE("11.0.0.0/8", "G")))));
 	/* a tenant has its own VRF, its own socket and keys */
-	taken("shared: tenants overlap each other and l3vpn default",
+	taken("shared: tenants overlap each other and vrf default",
 	      TENANTS("," GROUP("\"external\"", "") "," RANGES(RANGE("10.0.0.0/8", "G")),
-		      L3VPN("t1",
-			    GROUP("\"external\"", "") "," RANGES(
-				    RANGE("10.0.0.0/8",
-					  "G"))) "," L3VPN("t2",
-							   GROUP("\"external\"", "") "," RANGES(
-								   RANGE("10.1.0.0/16", "G")))));
+		      VRF("t1", GROUP("\"external\"", "") "," RANGES(
+					RANGE("10.0.0.0/8",
+					      "G"))) "," VRF("t2",
+							     GROUP("\"external\"", "") "," RANGES(
+								     RANGE("10.1.0.0/16", "G")))));
 	/* the listener and keys come with the VRF */
 	taken("shared: a tenant whose VRF does not exist",
-	      TENANTS("",
-		      "{\"name\":\"t1\",\"vrf\":\"nonexistent\",\"frr-bgp:bgp\":{" GROUP("\"external\"",
-											 "") "," RANGE_G
-											     "}}"));
+	      TENANTS("", "{\"name\":\"t1\",\"linux-vrf\":\"nonexistent\",\"frr-bgp:bgp\":{" GROUP(
+				  "\"external\"", "") "," RANGE_G "}}"));
 }
 
 /* The ranges and the limit of every kind of instance are taken. */
@@ -401,14 +395,14 @@ static void taken_cases(void)
 										  "") "," RANGE_G
 										      "}]"));
 	taken("taken: a range of a tenant",
-	      TENANTS("", L3VPN("t1", GROUP("\"external\"", "") "," RANGE_G)));
+	      TENANTS("", VRF("t1", GROUP("\"external\"", "") "," RANGE_G)));
 	/* a tree whose ranges are taken is still refused for a neighbor's rule */
 	refused("taken: a neighbor's refusal still counts",
 		BGP(GROUP("\"external\"",
 			  "") ","
 			      "\"neighbor\":[{\"address\":\"198.51.100.1\",\"local-as\":{\"as-number\":65001},"
 			      "\"remote-as\":65002}]," RANGE_G),
-		"l3vpn default: neighbor 198.51.100.1: local-as/as-number 65001 is the instance's "
+		"vrf default: neighbor 198.51.100.1: local-as/as-number 65001 is the instance's "
 		"autonomous-system");
 }
 

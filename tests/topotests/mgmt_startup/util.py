@@ -69,9 +69,8 @@ def write_big_route_conf(super_prefix, count, confpath, prologue=""):
 
     head, sep, section = prologue.partition(SECTION)
     tree = json.loads(section) if sep else {}
-    services = tree.setdefault(static_model.SERVICES, {})
     for line in lines:
-        static_model.tool.apply_line(services, line)
+        static_model.tool.apply_line(tree, line)
     with open(confpath, "w+", encoding="ascii") as f:
         f.write(head + SECTION + json.dumps(tree, indent=2) + "\n")
 

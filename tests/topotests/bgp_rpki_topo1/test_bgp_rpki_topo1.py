@@ -24,9 +24,9 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.staticd, pytest.mark.mgmtd]
 
 # r2 runs bgpd --model with the rpki module: its BGP and RPKI are model data
 SERVICES = "/frr-services:services"
-BASE = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+BASE = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 RPKI = BASE + "/frr-bgp-rpki:rpki"
-VRF10 = SERVICES + "/l3vpn[name='vrf10']/frr-bgp:bgp"
+VRF10 = "/frr-vrf:vrf[name='vrf10']/frr-bgp:bgp"
 RPKI_MODULE = "frr-bgp-rpki:rpki"
 
 

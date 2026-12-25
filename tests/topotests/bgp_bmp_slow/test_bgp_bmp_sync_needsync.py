@@ -252,7 +252,7 @@ def test_session_up():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
 
-    networks(r1, [_vrfa_prefix(i) for i in range(NVRFA)], l3vpn="vrfa")
+    networks(r1, [_vrfa_prefix(i) for i in range(NVRFA)], vrf="vrfa")
     _expect_vrf_routes(r1, NVRFA)
 
     station_group_merge(

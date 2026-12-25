@@ -28,7 +28,10 @@ from lib import topotest
 from lib.common_config import step
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 # Required to instantiate the topology builder class.
 
@@ -237,7 +240,7 @@ def test_step5_no_redistribute_table_2200():
     edit_ok(
         tgen.gears["r2"],
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/redistribute-table-direct[table-id='2200']",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/redistribute-table-direct[table-id='2200']",
     )
 
     step("r2, check that the 'redistribute' command is not configured")
@@ -264,22 +267,20 @@ def test_step6_redistribute_table_2200():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "redistribute-table-direct": [{"table-id": 2200}]
-                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "redistribute-table-direct": [{"table-id": 2200}]
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -308,9 +309,7 @@ def test_step7_reset_bgp_instance_add_kernel_route_and_add_bgp():
 
     router = tgen.gears["r2"]
     step("r2, removing r2 BGP configuration")
-    edit_ok(
-        router, "delete", "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
-    )
+    edit_ok(router, "delete", "/frr-vrf:vrf[name='default']/frr-bgp:bgp")
 
     step("r2, adding new kernel route 172.31.0.15/32 on table 2200")
     cmd = "ip route add 172.31.0.15/32 via 172.31.1.100 table 2200"
@@ -321,29 +320,25 @@ def test_step7_reset_bgp_instance_add_kernel_route_and_add_bgp():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "autonomous-system": 65501,
-                            "router-id": "192.0.2.2",
-                            "ebgp-requires-policy": False,
-                            "neighbor": [
-                                {"address": "192.168.0.1", "remote-as": 65500}
-                            ],
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "network": [{"prefix": "172.31.0.2/32"}],
-                                    "redistribute-table-direct": [{"table-id": 2200}],
-                                }
-                            },
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "autonomous-system": 65501,
+                        "router-id": "192.0.2.2",
+                        "ebgp-requires-policy": False,
+                        "neighbor": [{"address": "192.168.0.1", "remote-as": 65500}],
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "network": [{"prefix": "172.31.0.2/32"}],
+                                "redistribute-table-direct": [{"table-id": 2200}],
+                            }
                         },
-                    }
-                ]
-            }
+                    },
+                }
+            ]
         },
     )
 

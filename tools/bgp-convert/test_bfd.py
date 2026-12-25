@@ -44,15 +44,15 @@ def convert(block, head=IFACES, section=None):
     return new, doc, res
 
 
-def l3vpn(doc, name="default"):
-    for entry in doc["frr-services:services"]["l3vpn"]:
+def vrf_entry(doc, name="default"):
+    for entry in doc["frr-vrf:vrf"]:
         if entry["name"] == name:
             return entry
     return None
 
 
 def entries(doc, kind, name="default"):
-    return l3vpn(doc, name)["frr-bfd:bfd"][kind]
+    return vrf_entry(doc, name)["frr-bfd:bfd"][kind]
 
 
 @pytest.mark.parametrize(
@@ -137,13 +137,13 @@ def test_peer_without_interface_refuses_the_file(head, reason):
     assert [r[2] for r in res.refusals] == [reason]
 
 
-def test_multi_hop_and_its_vrf_l3vpn_made():
+def test_multi_hop_and_its_vrf_entry_made():
     _, doc, _ = convert(
         "bfd\n peer 10.0.9.2 multihop local-address 10.0.9.1 vrf red\n"
         "  minimum-ttl 250\n  minimum-ttl 254\n  transmit-interval 100\n"
         " exit\nexit\n"
     )
-    assert l3vpn(doc, "red") == {
+    assert vrf_entry(doc, "red") == {
         "name": "red",
         "frr-bfd:bfd": {
             "multi-hop": [
@@ -157,17 +157,16 @@ def test_multi_hop_and_its_vrf_l3vpn_made():
     }
 
 
-def test_l3vpn_of_a_long_name_gets_vrf():
-    assert bfd.merge({}, {}, {"a-name-of-16-chr": {"x": 1}}) == {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "a-name-of-16-chr",
-                    "vrf": "a-name-of-16-chr",
-                    "frr-bfd:bfd": {"x": 1},
-                }
-            ]
-        }
+def test_vrf_entry_of_a_linux_vrf():
+    doc = {"frr-vrf:vrf": [{"name": "a-tenant-name-of-24-chr", "linux-vrf": "red"}]}
+    assert bfd.merge(doc, {}, {"red": {"x": 1}}) == {
+        "frr-vrf:vrf": [
+            {
+                "name": "a-tenant-name-of-24-chr",
+                "linux-vrf": "red",
+                "frr-bfd:bfd": {"x": 1},
+            }
+        ]
     }
 
 
@@ -192,6 +191,10 @@ def test_l3vpn_of_a_long_name_gets_vrf():
             bfd.UNDEFINED_PROFILE % "NOPE",
         ),
         (" frobnicate\n", bfd.UNKNOWN),
+        (
+            " peer 10.0.9.2 multihop local-address 10.0.9.1 vrf a-name-of-16-chr\n",
+            bfd.model.VRF_NAME,
+        ),
     ],
 )
 def test_line_without_a_place_is_listed(lines, reason):
@@ -272,16 +275,14 @@ def test_profiles_and_reflector():
 
 def test_section_joined_and_text_kept():
     section = {
-        "frr-services:services": {
-            "l3vpn": [{"name": "default", "frr-bgp:bgp": {"autonomous-system": 1}}]
-        }
+        "frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": {"autonomous-system": 1}}]
     }
     new, doc, _ = convert(
         "!\nbfd\n peer 10.0.1.2 interface eth0\n !\n!\nrouter ospf\nexit\n",
         section=section,
     )
     assert new.startswith(IFACES + "!\nrouter ospf\nexit\n!\nyang-config json\n")
-    assert l3vpn(doc) == {
+    assert vrf_entry(doc) == {
         "name": "default",
         "frr-bgp:bgp": {"autonomous-system": 1},
         "frr-bfd:bfd": {"single-hop": [{"address": "10.0.1.2", "interface": "eth0"}]},

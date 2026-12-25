@@ -16,7 +16,7 @@ import re
 import pytest
 from lib.common_config import step
 from lib.topogen import Topogen
-from lib.router_model import l3vpn_router_delete, l3vpn_router_merge, router_config
+from lib.router_model import vrf_router_delete, vrf_router_merge, router_config
 from lib.topotest import json_cmp
 from munet.base import Timeout
 from munet.testing.util import readline, retry, waitline
@@ -354,14 +354,14 @@ def test_backend_datastore_router_id(tgen):
             wait=1,
         )
         assert ok, result
-        l3vpn_router_merge(gear, "default", {"router-id": "1.2.3.4"})
+        vrf_router_merge(gear, "default", {"router-id": "1.2.3.4"})
         wait_op_json(
             p.stdout,
             "REPLACE",
             '/frr-vrf:lib/vrf[name="default"]/frr-zebra:zebra/router-id',
             js4_chg,
         )
-        l3vpn_router_delete(gear, "default", "/router-id")
+        vrf_router_delete(gear, "default", "/router-id")
         wait_op_json(
             p.stdout,
             "REPLACE",
@@ -372,14 +372,14 @@ def test_backend_datastore_router_id(tgen):
         #
         # IPv6 Router ID
         #
-        l3vpn_router_merge(gear, "default", {"ipv6-router-id": "aa::bb"})
+        vrf_router_merge(gear, "default", {"ipv6-router-id": "aa::bb"})
         wait_op_json(
             p.stdout,
             "REPLACE",
             '/frr-vrf:lib/vrf[name="default"]/frr-zebra:zebra/ipv6-router-id',
             js6_new,
         )
-        l3vpn_router_merge(gear, "default", {"ipv6-router-id": "aa::cc"})
+        vrf_router_merge(gear, "default", {"ipv6-router-id": "aa::cc"})
         wait_op_json(
             p.stdout,
             "REPLACE",
@@ -390,7 +390,7 @@ def test_backend_datastore_router_id(tgen):
         p.kill()
         p.wait()
         if router_config(gear, "default"):
-            l3vpn_router_delete(gear, "default", "")
+            vrf_router_delete(gear, "default", "")
 
 
 @retry(retry_timeout=30, initial_wait=0.5)

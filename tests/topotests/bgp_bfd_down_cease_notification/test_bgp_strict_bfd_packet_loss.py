@@ -28,7 +28,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -84,56 +87,52 @@ def test_bgp_strict_bfd_packet_loss():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.2",
-                                    "timers": {"keepalive": 0, "holdtime": 0},
-                                    "bfd": {
-                                        "enabled": True,
-                                        "wait-for-bfd-up": True,
-                                        "wait-for-bfd-up-time": 5,
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.255.2",
+                                "timers": {"keepalive": 0, "holdtime": 0},
+                                "bfd": {
+                                    "enabled": True,
+                                    "wait-for-bfd-up": True,
+                                    "wait-for-bfd-up-time": 5,
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.1",
-                                    "timers": {"keepalive": 0, "holdtime": 0},
-                                    "bfd": {
-                                        "enabled": True,
-                                        "wait-for-bfd-up": True,
-                                        "wait-for-bfd-up-time": 5,
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.255.1",
+                                "timers": {"keepalive": 0, "holdtime": 0},
+                                "bfd": {
+                                    "enabled": True,
+                                    "wait-for-bfd-up": True,
+                                    "wait-for-bfd-up-time": 5,
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 

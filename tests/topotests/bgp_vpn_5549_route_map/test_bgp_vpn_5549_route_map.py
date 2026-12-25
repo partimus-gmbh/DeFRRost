@@ -23,7 +23,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ldpd, pytest.mark.ospf6d]
 
@@ -210,7 +214,7 @@ def test_show_interface_rtadv_params_not_found():
     edit_ok(
         router,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='2001:db8:1::2']",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='2001:db8:1::2']",
     )
 
     test_func = functools.partial(check_show_interface_rtadv_params_not_found, router)
@@ -236,36 +240,35 @@ def test_show_interface_rtadv_params_found_reapply():
     edit_ok(
         router,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "2001:db8:1::2",
-                                    "remote-as": "internal",
-                                    "transport": {"source-address": "2001:db8:1::1"},
-                                    "timers": {
-                                        "keepalive": 1,
-                                        "holdtime": 3,
-                                        "connect-retry": 1,
-                                    },
-                                    "capability": {"extended-next-hop": True},
-                                    "address-family": {
-                                        "ipv4-vpn": {
-                                            "admin-state": "enable",
-                                            "export-route-map": "pe2",
-                                        }
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "type": "underlay",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "2001:db8:1::2",
+                                "remote-as": "internal",
+                                "transport": {"source-address": "2001:db8:1::1"},
+                                "timers": {
+                                    "keepalive": 1,
+                                    "holdtime": 3,
+                                    "connect-retry": 1,
+                                },
+                                "capability": {"extended-next-hop": True},
+                                "address-family": {
+                                    "ipv4-vpn": {
+                                        "admin-state": "enable",
+                                        "export-route-map": "pe2",
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -299,10 +302,10 @@ def test_show_interface_rtadv_params_not_found_after_reapply():
     edits_ok(
         router,
         [
-            ("delete", "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp", None),
+            ("delete", "/frr-vrf:vrf[name='RED']/frr-bgp:bgp", None),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp",
                 None,
             ),
         ],

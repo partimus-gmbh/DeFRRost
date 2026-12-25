@@ -36,7 +36,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import kill_router_daemons
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -124,7 +127,7 @@ def test_removed_while_zebra_is_away():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family"
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family"
         "/ipv4-unicast/redistribute[protocol='static']",
     )
     has(None, BASE_STATIC, present=False, what="the route stayed with zebra away")
@@ -147,22 +150,18 @@ def test_removed_while_zebra_is_away():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "redistribute": [{"protocol": "static"}]
-                                }
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {"redistribute": [{"protocol": "static"}]}
+                        }
+                    },
+                }
+            ]
         },
     )
     has(None, BASE_STATIC, what="redistribute static given again")

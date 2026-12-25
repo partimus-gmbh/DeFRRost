@@ -16,8 +16,8 @@ module frr-router {
   import frr-cli {
     prefix frr-cli;
   }
-  import frr-services {
-    prefix frr-svc;
+  import frr-vrf {
+    prefix frr-vrf;
   }
   import frr-route-map {
     prefix frr-rm;
@@ -40,7 +40,7 @@ module frr-router {
     "The router wide settings that zebra applies: forwarding, the RIB,
      nexthop groups, the kernel interface, the table manager, MPLS
      labels, static LSPs and static pseudowires, and the FPM. And
-     zebra's settings of the VRF of an l3vpn, below the l3vpn.
+     zebra's settings of the VRF of a vrf entry, below the entry.
 
      A leaf with a YANG default is a router wide setting that nothing
      inherits. A leaf without one states after 'Unset:' what an unset
@@ -72,6 +72,11 @@ module frr-router {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-19 {
+    description
+      "zebra's settings of a VRF are below its entry of the root list
+       frr-vrf:vrf.";
+  }
   revision 2026-12-16 {
     description
       "Initial revision.";
@@ -648,7 +653,7 @@ module frr-router {
            holds a pseudowire of the device, the static one waits for
            it.";
         leaf interface {
-          type frr-svc:linux-ifname;
+          type frr-vrf:linux-ifname;
           description
             "The pseudowire device.";
         }
@@ -769,14 +774,14 @@ module frr-router {
     }
   }
 
-  augment "/frr-svc:services/frr-svc:l3vpn" {
+  augment "/frr-vrf:vrf" {
     description
-      "zebra's settings of the VRF of an l3vpn.";
+      "zebra's settings of the Linux VRF of a vrf.";
     container router {
       description
-        "zebra's settings of the VRF of the l3vpn: its vrf, else the
-         VRF named as the l3vpn. They are held while the VRF does not
-         exist and applied when it appears. An l3vpn without them
+        "zebra's settings of the Linux VRF of the vrf: its linux-vrf,
+         else the VRF named as the vrf. They are held while the VRF does
+         not exist and applied when it appears. A vrf without them
          changes nothing in zebra.";
       leaf router-id {
         type yang:dotted-quad;

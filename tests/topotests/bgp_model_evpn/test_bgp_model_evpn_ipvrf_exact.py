@@ -32,14 +32,14 @@ import sys
 import pytest
 from lib import static_model
 from lib import topotest
-from lib.mgmt_edit import config, edit_ok, edits_ok
+from lib.mgmt_edit import config, edit_ok, edits_ok, vrf_edits, VRF_LIST
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP, with_base
+from services_lib import BGP, ipvrf_tenant, join, L3VPN_BLOCK, merge_base, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -117,19 +117,13 @@ def as2_rd(number):
 
 
 def tenant(name, l3vni, evpn=None, bgp=None, vpls=None, tenant_evpn=None):
-    """The l3vpn name on the VRF name: its IP-VRF in dc with l3vni and the
+    """The tenant name on the VRF name: its IP-VRF in dc with l3vni and the
     leaves of evpn, its BGP container bgp, its bridge domains vpls, its
     tenant-wide evpn container tenant_evpn."""
-    ipvrf = {"l3vni": l3vni}
-    ipvrf.update(evpn or {})
-    entry = {"name": name, "domain": [{"name": "dc", "evpn": ipvrf}]}
-    if bgp:
-        entry["frr-bgp:bgp"] = bgp
-    if vpls:
-        entry["vpls"] = vpls
+    doc = ipvrf_tenant(name, l3vni, evpn, bgp, vpls)
     if tenant_evpn:
-        entry["evpn"] = tenant_evpn
-    return entry
+        doc[VRF_LIST][0][L3VPN_BLOCK]["evpn"] = tenant_evpn
+    return doc
 
 
 def bd100(evpn=None):
@@ -166,13 +160,13 @@ def blue(evpn=None, bgp=REDISTRIBUTE, l3vni=4002):
 
 def services(*tenants, domain_evpn=None, node_evpn=None):
     "The domain dc, tenants and MARK with its default route off."
-    domain = {"name": "dc", "transport": {"vxlan": {}}}
+    domain = {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
     if domain_evpn:
         domain["evpn"] = domain_evpn
-    tree = {"domain": [domain], "l3vpn": list(tenants) + [mark(False)]}
+    tree = join({MODULE: {"domain": [domain]}}, *tenants, mark(False))
     if node_evpn:
-        tree["evpn"] = node_evpn
-    return {MODULE: tree}
+        tree[MODULE]["evpn"] = node_evpn
+    return tree
 
 
 def add_vrf(router, vrf, table):
@@ -413,8 +407,8 @@ def backend(r1, present=True):
 
 
 def put(r1, tree):
-    "The services tree becomes tree, beside the BGP of l3vpn default."
-    edit_ok(r1, "replace", ROOT, with_base(tree, BASE))
+    "The services tree becomes tree, beside the BGP of vrf default."
+    edits_ok(r1, with_base(tree, BASE))
 
 
 #
@@ -449,13 +443,13 @@ def marker(tgen):
     what r1 sent before is at r2 (one session, in order)."""
     r1 = tgen.gears["r1"]
     expect(lambda: check_session(tgen), "no session before the marker", count=90)
-    edit_ok(r1, "merge", ROOT, {MODULE: {"l3vpn": [mark(True)]}})
+    edits_ok(r1, vrf_edits("merge", mark(True)))
     expect(
         lambda: None if marker_rds(tgen) else "no marker: %s" % marker_rds(tgen),
         "the marker did not reach r2",
         count=90,
     )
-    edit_ok(r1, "merge", ROOT, {MODULE: {"l3vpn": [mark(False)]}})
+    edits_ok(r1, vrf_edits("merge", mark(False)))
     expect(
         lambda: None if marker_rds(tgen) == [] else "marker: %s" % marker_rds(tgen),
         "the marker stays at r2",
@@ -556,7 +550,7 @@ def counted(lines, rd, key, want):
 def test_base_instance_and_session(tgen):
     r1 = tgen.gears["r1"]
     expect(backend(r1), "bgpd is no backend")
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_base(r1, BASE)
     put(r1, services(red()))
     expect(lambda: check_session(tgen), "no session", count=90)
     expect(rt5_rds(tgen, RED_NET, [RED_AUTO]), "RED's subnet at r2", count=90)
@@ -575,11 +569,7 @@ def test_router_id_and_rd_of_a_bridge_domain_in_one_commit(tgen):
     edits_ok(
         r1,
         [
-            (
-                "replace",
-                ROOT,
-                with_base(services(red(vpls=bd100({"rd": {"auto-index": 150}}))), BASE),
-            ),
+            *with_base(services(red(vpls=bd100({"rd": {"auto-index": 150}}))), BASE),
             ("merge", BGP, {"frr-bgp:bgp": {"router-id": "10.0.0.11"}}),
         ],
     )
@@ -597,7 +587,7 @@ def test_router_id_and_rd_of_a_bridge_domain_in_one_commit(tgen):
     edits_ok(
         r1,
         [
-            ("replace", ROOT, with_base(services(red(vpls=bd100())), BASE)),
+            *with_base(services(red(vpls=bd100())), BASE),
             ("merge", BGP, {"frr-bgp:bgp": {"router-id": "10.0.0.1"}}),
         ],
     )

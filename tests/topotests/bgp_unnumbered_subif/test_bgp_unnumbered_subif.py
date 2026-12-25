@@ -327,7 +327,7 @@ def test_bgp_unnumbered_subif_peer_removal():
     edit_ok(
         tgen.gears["r1"],
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.200']",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.200']",
     )
 
     step("Verify R1 BGP is still running and r1-eth0.100 peer is Established")

@@ -10,10 +10,10 @@
  * default instance, the leak calls (the stand-ins, test_bgp_vpn_leak.h),
  * and the policy of the instances.
  *
- * The fixture, made by a commit of a model bgpd: l3vpn default with BGP
+ * The fixture, made by a commit of a model bgpd: vrf default with BGP
  * 65001 and the router-id 192.0.2.1, with the neighbors 192.0.2.2
  * (accept-own in IPv4 VPN) and 192.0.2.3, both enabled in IPv4 VPN; the
- * l3vpns RED, BLUE, GREEN and ORANGE with BGP 65001, whose VRFs do not
+ * vrfs RED, BLUE, GREEN and ORANGE with BGP 65001, whose VRFs do not
  * exist. A case that needs an instance to import gives it a VRF ID by
  * hand, as test_bgp_vpn_policy.c does. Every commit writes the whole
  * tree: the leak policy, the networks and the aggregates of each
@@ -186,10 +186,10 @@ void __wrap_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 }
 
 /*
- * The tree. Per l3vpn: the members of the vpn-leaking container of its
+ * The tree. Per vrf entry: the members of the vpn-leaking container of its
  * IPv4 unicast ("" none), its networks and aggregates (the other members
  * of IPv4 unicast), more leaves of its BGP, its AS, and whether it is in
- * the tree; for l3vpn default the members of its vpn-leaking and
+ * the tree; for vrf default the members of its vpn-leaking and
  * retain-all-vpn-routes of its IPv4 VPN. A case sets them before it
  * commits and tree_reset() puts them back.
  */
@@ -271,7 +271,7 @@ static void l3vpn_text(char *to, size_t size, int inst)
 		return;
 	families_text(af, sizeof(af), leak[inst], unicast[inst], NULL);
 	snprintfrr(to, size,
-		   ",{\"name\":\"%s\",\"vrf\":\"%s\",\"frr-bgp:bgp\":{\"autonomous-system\":%u,"
+		   ",{\"name\":\"%s\",\"type\":\"tenant\",\"linux-vrf\":\"%s\",\"frr-bgp:bgp\":{\"autonomous-system\":%u,"
 		   "\"network-requires-rib-route\":false%s%s%s}}",
 		   names[inst], names[inst], inst_as[inst], more[inst][0] ? "," : "", more[inst],
 		   af);
@@ -289,13 +289,13 @@ static bool tree_commit(void)
 	families_text(def_af, sizeof(def_af), def_leak, NULL,
 		      retain ? NULL : "\"retain-all-vpn-routes\":false");
 	snprintfrr(text, sizeof(text),
-		   "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\","
+		   "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\","
 		   "\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\","
 		   "\"neighbor\":["
 		   "{\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":"
 		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\",\"accept-own\":true}}},"
 		   "{\"address\":\"192.0.2.3\",\"remote-as\":65001,\"address-family\":"
-		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}]%s}}%s%s%s%s%s]}}",
+		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}]%s}}%s%s%s%s%s]}",
 		   def_af, inst[I_RED], inst[I_BLUE], inst[I_GREEN], inst[I_ORANGE],
 		   inst[I_PURPLE]);
 	if (model_committed(text))
@@ -486,7 +486,7 @@ static void importer_end_case(void)
 	tree_setup();
 	assert(listcount(policy->export_vrf) == 1);
 
-	probe_call("l3vpn BLUE removed");
+	probe_call("vrf BLUE removed");
 	made[I_BLUE] = false;
 	leak[I_BLUE] = "";
 	tree_commit_recorded(NULL);

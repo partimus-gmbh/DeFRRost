@@ -262,12 +262,115 @@ extern void vrf_delete(struct vrf *vrf);
 
 extern bool vrf_notify_oper_changes;
 
-/*
- * The VRF of an l3vpn entry of frr-services: its vrf leaf, else the l3vpn's
- * name (configured, if not NULL, says whether the leaf is set).
- */
 struct lyd_node;
-extern const char *vrf_of_l3vpn(const struct lyd_node *l3vpn, bool *configured);
+
+/*
+ * The root list /frr-vrf:vrf, every routing table of this node. The Linux
+ * VRF of an entry is its linux-vrf, else its name, and names a kernel
+ * device: at most VRF_LINUX_NAME_MAX characters (IFNAMSIZ - 1), and one
+ * entry's only.
+ */
+#define VRF_LINUX_NAME_MAX 15
+
+/* an entry of the list, as the rule of the Linux names reads it */
+struct vrf_model_name {
+	const char *name;
+	/* NULL: unset */
+	const char *linux_vrf;
+};
+
+enum vrf_model_names_verdict {
+	VRF_MODEL_NAMES_OK,
+	/* the Linux name of the entry first is longer than VRF_LINUX_NAME_MAX */
+	VRF_MODEL_NAMES_TOO_LONG,
+	/* the entries first and second have one Linux name, first's name is the lesser */
+	VRF_MODEL_NAMES_SHARED,
+};
+
+struct vrf_model_names_check {
+	enum vrf_model_names_verdict verdict;
+	/* indexes into the entries checked */
+	size_t first, second;
+};
+
+/* The Linux VRF of entry: linux_vrf, else name. */
+extern const char *vrf_model_linux_name(const struct vrf_model_name *entry);
+
+/*
+ * Whether the Linux names of the n entries are each at most
+ * VRF_LINUX_NAME_MAX characters and pairwise distinct. A name too long is
+ * found first, the first such entry of the input. Of the pairs that share a
+ * name, the one with the least shared name and then the least entry names
+ * is named.
+ */
+extern struct vrf_model_names_check vrf_model_names_check(const struct vrf_model_name *entries,
+							  size_t n);
+
+/*
+ * The Linux VRF of an entry of /frr-vrf:vrf: its linux-vrf, else its name
+ * (configured, if not NULL, says whether linux-vrf is set).
+ */
+extern const char *vrf_model_linux_vrf(const struct lyd_node *vrf, bool *configured);
+
+/* The rule of the Linux names over the list in candidate, for mgmtd's validation. */
+struct nb_config;
+struct nb_config_cbs;
+extern int vrf_model_validate_candidate(const struct nb_config *candidate,
+					const struct nb_config_cbs *changes, char *errmsg,
+					size_t errmsg_len);
+
+/* lib's callbacks of the classic list /frr-vrf:lib/vrf */
+struct nb_cb_create_args;
+struct nb_cb_destroy_args;
+struct nb_cb_get_next_args;
+struct nb_cb_get_keys_args;
+struct nb_cb_lookup_entry_args;
+struct nb_cb_get_elem_args;
+struct yang_data;
+extern int lib_vrf_create(struct nb_cb_create_args *args);
+extern int lib_vrf_destroy(struct nb_cb_destroy_args *args);
+extern void lib_vrf_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
+extern void lib_vrf_cli_write_end(struct vty *vty, const struct lyd_node *dnode);
+extern const void *lib_vrf_get_next(struct nb_cb_get_next_args *args);
+extern int lib_vrf_get_keys(struct nb_cb_get_keys_args *args);
+extern const void *lib_vrf_lookup_entry(struct nb_cb_lookup_entry_args *args);
+extern const void *lib_vrf_lookup_next(struct nb_cb_lookup_entry_args *args);
+extern struct yang_data *lib_vrf_state_id_get_elem(struct nb_cb_get_elem_args *args);
+extern struct yang_data *lib_vrf_state_active_get_elem(struct nb_cb_get_elem_args *args);
+
+/*
+ * lib's nodes of frr-vrf: the classic list. A process loads one callback
+ * table per module, so a process that applies the root list /frr-vrf:vrf
+ * loads a table of its own in place of frr_vrf_info: these nodes, then its
+ * entries for the root list. A VRF's leaves go with it, also where the VRF
+ * object stays (its kernel device is up): the daemons' state of each is
+ * removed.
+ */
+#define FRR_VRF_LIB_NODES FRR_VRF_LIB_NODE_LIST, FRR_VRF_LIB_NODE_ID, FRR_VRF_LIB_NODE_ACTIVE
+#define FRR_VRF_LIB_NODE_LIST                                                                     \
+	{                                                                                         \
+		.xpath = FRR_VRF_XPATH,                                                           \
+		.cbs.flags = F_NB_CB_DESTROY_RECURSE,                                             \
+		.cbs.create = lib_vrf_create,                                                     \
+		.cbs.destroy = lib_vrf_destroy,                                                   \
+		.cbs.cli_show = lib_vrf_cli_write,                                                \
+		.cbs.cli_show_end = lib_vrf_cli_write_end,                                        \
+		.cbs.get_next = lib_vrf_get_next,                                                 \
+		.cbs.get_keys = lib_vrf_get_keys,                                                 \
+		.cbs.lookup_entry = lib_vrf_lookup_entry,                                         \
+		.cbs.lookup_next = lib_vrf_lookup_next,                                           \
+		.priority = NB_DFLT_PRIORITY - 2,                                                 \
+	}
+#define FRR_VRF_LIB_NODE_ID                                                                       \
+	{                                                                                         \
+		.xpath = FRR_VRF_XPATH "/state/id",                                               \
+		.cbs.get_elem = lib_vrf_state_id_get_elem,                                        \
+	}
+#define FRR_VRF_LIB_NODE_ACTIVE                                                                   \
+	{                                                                                         \
+		.xpath = FRR_VRF_XPATH "/state/active",                                           \
+		.cbs.get_elem = lib_vrf_state_active_get_elem,                                    \
+	}
 
 extern const struct frr_yang_module_info frr_vrf_info;
 extern const struct frr_yang_module_info frr_vrf_cli_info;

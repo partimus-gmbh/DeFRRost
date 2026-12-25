@@ -29,7 +29,10 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 from lib.common_config import (
     step,
 )
@@ -102,20 +105,18 @@ def test_bgp_conditional_advertisement_track_peer():
     edit_ok(
         r3,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.2.2", "admin-state": "enable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.2.2", "admin-state": "enable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -256,20 +257,18 @@ def test_bgp_conditional_advertisement_track_peer():
     edit_ok(
         r3,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.2.2", "admin-state": "disable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.2.2", "admin-state": "disable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -312,16 +311,14 @@ def test_bgp_conditional_advertisement_timer_change():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"conditional-advertisement-interval": 100},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"conditional-advertisement-interval": 100},
+                }
+            ]
         },
     )
 
@@ -337,16 +334,14 @@ def test_bgp_conditional_advertisement_timer_change():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"conditional-advertisement-interval": 100},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"conditional-advertisement-interval": 100},
+                }
+            ]
         },
     )
 
@@ -357,16 +352,14 @@ def test_bgp_conditional_advertisement_timer_change():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"conditional-advertisement-interval": 10},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"conditional-advertisement-interval": 10},
+                }
+            ]
         },
     )
 

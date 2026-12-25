@@ -8,7 +8,7 @@ A backend of mgmtd takes part in a commit, and is sent the configuration at
 its start, only for the paths of the YANG modules it has.
 
 r1 runs bgpd --model and staticd. zebra subscribes to all of
-/frr-services:services, the BGP of l3vpn default lives below it in module
+/frr-services:services, the BGP of vrf default lives below it in module
 frr-bgp, which zebra does not have. An edit of that BGP alone is bgpd's: it commits while zebra holds
 every apply it gets (the hidden test hook of lib/mgmt_be_client.c), and a
 zebra that starts again is not sent the BGP subtree (mgmtd's debug records
@@ -27,7 +27,7 @@ from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-L3VPN = "/frr-services:services/l3vpn[name='default']"
+L3VPN = "/frr-vrf:vrf[name='default']"
 BGP = L3VPN + "/frr-bgp:bgp"
 BGP_MODULE = "frr-bgp:bgp"
 STATIC_MODULE = "frr-static:static-routes"
@@ -46,7 +46,7 @@ def tgen(request):
 
 
 def base(remote_as):
-    "The BGP of l3vpn default: AS 65001 and one neighbor in remote_as."
+    "The BGP of vrf default: AS 65001 and one neighbor in remote_as."
     return {
         BGP_MODULE: {
             "autonomous-system": 65001,
@@ -141,8 +141,8 @@ def config_takers(router, xpath):
 
 def test_each_backend_takes_the_paths_of_its_modules(tgen):
     """A subscription to a tree takes the nodes of the modules the backend
-    has: the BGP below an l3vpn goes to bgpd, the static routes below it
-    (module frr-static) to staticd, the l3vpn entry to bgpd, staticd and
+    has: the BGP below a vrf entry goes to bgpd, the static routes below it
+    (module frr-static) to staticd, the vrf entry to bgpd, staticd and
     zebra, staticd for the VRF the entry binds its routes to. zebra's
     settings of a VRF (module frr-zebra) go to zebra, not to staticd,
     which subscribes to the VRFs and has no frr-zebra."""
@@ -153,7 +153,7 @@ def test_each_backend_takes_the_paths_of_its_modules(tgen):
     assert config_takers(r1, BGP + "/autonomous-system") == ["bgpd"]
     assert config_takers(r1, L3VPN + "/" + STATIC_MODULE) == ["staticd"]
     assert config_takers(r1, L3VPN) == ["bgpd", "staticd", "zebra"]
-    assert "staticd" in config_takers(r1, L3VPN + "/vrf")
+    assert "staticd" in config_takers(r1, L3VPN + "/linux-vrf")
     vrf = "/frr-vrf:lib/vrf[name='default']"
     assert "staticd" in config_takers(r1, vrf)
     assert config_takers(r1, vrf + "/frr-zebra:zebra/l3vni-id") == ["zebra"]
@@ -279,7 +279,7 @@ def test_view_with_a_quote_is_refused(tgen):
 
 
 def zebra_l3vpn_default(router):
-    """The entry of l3vpn default in zebra's own running configuration,
+    """The entry of vrf default in zebra's own running configuration,
     None where zebra holds none. A failed or malformed show fails the test:
     vtysh exits 0 for a warning."""
     command = "show configuration running json zebra"
@@ -292,24 +292,24 @@ def zebra_l3vpn_default(router):
     except ValueError as error:
         raise AssertionError("%s: no JSON (%s):\n%s" % (command, error, out))
     assert isinstance(data, dict), "%s: no JSON object: %s" % (command, out)
-    l3vpns = data.get("frr-services:services", {}).get("l3vpn", [])
+    l3vpns = data.get("frr-vrf:vrf", [])
     entries = [entry for entry in l3vpns if entry.get("name") == "default"]
     return entries[0] if entries else None
 
 
 @retry(retry_timeout=30, retry_sleep=0.5)
 def wait_zebra_l3vpn(router):
-    "zebra holds the entry of l3vpn default and nothing of the BGP below it."
+    "zebra holds the entry of vrf default and nothing of the BGP below it."
     entry = zebra_l3vpn_default(router)
     if entry is None:
-        return "zebra holds no l3vpn default"
+        return "zebra holds no vrf default"
     if any(key.startswith("frr-bgp:") for key in entry):
-        return "zebra holds the BGP of l3vpn default: %s" % entry
+        return "zebra holds the BGP of vrf default: %s" % entry
     return None
 
 
 def test_a_starting_zebra_is_not_sent_the_bgp(tgen):
-    """zebra starts again: mgmtd sends it the l3vpn entry and not the BGP
+    """zebra starts again: mgmtd sends it the vrf entry and not the BGP
     below it, as zebra's own running configuration shows."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)

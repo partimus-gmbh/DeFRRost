@@ -16,7 +16,12 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
@@ -45,24 +50,18 @@ def teardown_module(mod):
 
 SERVICES = "/frr-services:services"
 DOMAIN = SERVICES + "/domain[name='dc']/evpn/flooding"
-# the l3vpn of the bridge domain of each VNI of r1
-L3VPN = {10: "default", 20: "default", 30: "default", 40: "vrf-red"}
-BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def bd_flooding(vni):
     "The path of the flooding mode of the bridge domain of vni on r1."
-    return SERVICES + (
-        "/l3vpn[name='%s']/vpls[name='bd%d']/domain[name='dc']/evpn/flooding"
-        % (L3VPN[vni], vni)
-    )
+    return SERVICES + "/vpls[name='bd%d']/domain[name='dc']/evpn/flooding" % vni
 
 
 def set_bd_flooding(vni, mode):
     "A merge of the flooding mode of the bridge domain of vni."
     bd = {"name": "bd%d" % vni, "domain": [{"name": "dc", "evpn": {"flooding": mode}}]}
-    data = {"frr-services:services": {"l3vpn": [{"name": L3VPN[vni], "vpls": [bd]}]}}
-    return ("merge", SERVICES, data)
+    return ("merge", SERVICES, {"frr-services:services": {"vpls": [bd]}})
 
 
 def set_domain_flooding(mode):
@@ -231,12 +230,8 @@ def test_bgp_evpn_flooding_per_vni_local():
         # zebra installs the flood entries of the remote VTEPs as they come,
         # with the mode it has for their VNI at that time.
         tree = {"neighbor": [{"address": "192.168.1.2", "admin-state": "disable"}]}
-        data = {
-            "frr-services:services": {
-                "l3vpn": [{"name": "default", "frr-bgp:bgp": tree}]
-            }
-        }
-        edit_ok(r1, "merge", SERVICES, data)
+        data = {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": tree}]}
+        edit_ok(r1, "merge", vrf_xpath("default"), data)
         _expect_json(
             "show evpn vni json",
             {str(vni): {"numRemoteVteps": 0} for vni in (10, 20, 30)},

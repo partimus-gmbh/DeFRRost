@@ -170,7 +170,8 @@ def datastore(node, name, xpath="/frr-interface:lib"):
     out = node.vtysh_cmd(
         "show mgmt datastore-contents %s xpath %s json" % (name, xpath)
     )
-    return json.loads(out) if out.strip() else {}
+    # mgmtd shows an empty tree as (null)
+    return json.loads(out) if out.strip() not in ("", "(null)") else {}
 
 
 def descriptions(node, name="running"):
@@ -305,7 +306,7 @@ def test_dirty_candidate(tgen):
         r1,
         [
             "edit-config global",
-            '/configure services l3vpn "T5" vrf t5',
+            '/configure vrf "T5" linux-vrf t5',
             "quit-config",
         ],
     )
@@ -314,8 +315,8 @@ def test_dirty_candidate(tgen):
         assert answer == "load-answer refused reason=dirty names=md-cli", text
         assert code != 0, text
         assert descriptions(r1) == {"r1-eth0": "replaced", "lo": "merged"}
-        services = datastore(r1, "candidate", "/frr-services:services")
-        assert "T5" in json.dumps(services), services
+        vrfs = datastore(r1, "candidate", "/frr-vrf:vrf")
+        assert "T5" in json.dumps(vrfs), vrfs
     finally:
         md_ok(r1, ["edit-config global", "discard", "quit-config"])
 
@@ -564,20 +565,14 @@ def test_direct_lines(tgen):
 
 
 def services(node):
-    "The l3vpn names of running's model-driven part, sorted."
-    tree = datastore(node, "running", "/frr-services:services")
-    return sorted(
-        e["name"] for e in tree.get("frr-services:services", {}).get("l3vpn", [])
-    )
+    "The vrf names of running's model-driven part, sorted."
+    tree = datastore(node, "running", "/frr-vrf:vrf")
+    return sorted(e["name"] for e in tree.get("frr-vrf:vrf", []))
 
 
-def l3vpn_section(*names):
+def vrf_section(*names):
     return json.dumps(
-        {
-            "frr-services:services": {
-                "l3vpn": [{"name": n, "vrf": n.lower()} for n in names]
-            }
-        }
+        {"frr-vrf:vrf": [{"name": n, "linux-vrf": n.lower()} for n in names]}
     )
 
 
@@ -586,7 +581,7 @@ def test_section_replaces_in_a_merge(tgen):
     model-driven part with the section, an empty one removes it: the
     classic part stays as running and the lines have it."""
     r1 = tgen.gears["r1"]
-    data = payload(replace_text("kept"), l3vpn_section("S1"))
+    data = payload(replace_text("kept"), vrf_section("S1"))
     code, answer, text = load(r1, data, mode="merge")
     assert answer == "load-answer committed", text
     assert services(r1) == ["S1"], text
@@ -608,7 +603,7 @@ def test_section_merges_in_a_merge(tgen):
     r1 = tgen.gears["r1"]
     classic = replace_text("merged")
     for lines, name, want in ((classic, "S2", ["S2"]), ([], "S3", ["S2", "S3"])):
-        code, answer, text = load(r1, payload(lines, l3vpn_section(name)), mode="merge")
+        code, answer, text = load(r1, payload(lines, vrf_section(name)), mode="merge")
         assert answer == "load-answer committed", text
         assert services(r1) == want, text
     assert descriptions(r1)["r1-eth0"] == "merged", "the classic part changed"
@@ -626,9 +621,9 @@ def test_section_merges_in_a_merge(tgen):
 # are no object.
 NOT_ONE_OBJECT = [
     "{}GARBAGE\n",
-    l3vpn_section("G1") + "GARBAGE\n",
+    vrf_section("G1") + "GARBAGE\n",
     "{}{}\n",
-    "{}\n" + l3vpn_section("G2") + "\n",
+    "{}\n" + vrf_section("G2") + "\n",
     "{}\nyang-config json\n{}\n",
     "\ufeff{}\n",
     "x{}\n",

@@ -24,7 +24,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -210,55 +214,51 @@ def test_bgp_ipv6_gua_to_linklocal_fallback():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "fe80:1::2",
-                                    "address-family": {
-                                        "ipv6-unicast": {"admin-state": "enable"}
-                                    },
-                                }
-                            ],
-                            "address-family": {
-                                "ipv6-unicast": {
-                                    "network": [{"prefix": "2001:db8:100::1/128"}]
-                                }
-                            },
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "fe80:1::2",
+                                "address-family": {
+                                    "ipv6-unicast": {"admin-state": "enable"}
+                                },
+                            }
+                        ],
+                        "address-family": {
+                            "ipv6-unicast": {
+                                "network": [{"prefix": "2001:db8:100::1/128"}]
+                            }
                         },
-                    }
-                ]
-            }
+                    },
+                }
+            ]
         },
     )
 
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "fe80:1::1",
-                                    "address-family": {
-                                        "ipv6-unicast": {"admin-state": "enable"}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "fe80:1::1",
+                                "address-family": {
+                                    "ipv6-unicast": {"admin-state": "enable"}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -348,12 +348,12 @@ def test_bgp_ipv6_gua_to_linklocal_fallback():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fe80:1::2']/address-family",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='fe80:1::2']/address-family",
                 None,
             ),
         ],
@@ -370,7 +370,7 @@ def test_bgp_ipv6_gua_to_linklocal_fallback():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fe80:1::1']/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='fe80:1::1']/address-family",
     )
 
 
@@ -417,54 +417,50 @@ def test_bgp_explicit_ll_nht_after_clear():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "fe80:1::1",
-                                    "address-family": {
-                                        "ipv6-unicast": {"admin-state": "enable"}
-                                    },
-                                }
-                            ],
-                            "address-family": {
-                                "ipv6-unicast": {
-                                    "network": [{"prefix": "2001:db8:2::1/128"}]
-                                }
-                            },
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "fe80:1::1",
+                                "address-family": {
+                                    "ipv6-unicast": {"admin-state": "enable"}
+                                },
+                            }
+                        ],
+                        "address-family": {
+                            "ipv6-unicast": {
+                                "network": [{"prefix": "2001:db8:2::1/128"}]
+                            }
                         },
-                    }
-                ]
-            }
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "fe80:1::2",
-                                    "address-family": {
-                                        "ipv6-unicast": {"admin-state": "enable"}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "fe80:1::2",
+                                "address-family": {
+                                    "ipv6-unicast": {"admin-state": "enable"}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -525,20 +521,16 @@ def test_bgp_explicit_ll_nht_after_remote_restart():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "fe80:1::1", "admin-state": "disable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [{"address": "fe80:1::1", "admin-state": "disable"}]
+                    },
+                }
+            ]
         },
     )
 
@@ -546,20 +538,16 @@ def test_bgp_explicit_ll_nht_after_remote_restart():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "fe80:1::1", "admin-state": "enable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [{"address": "fe80:1::1", "admin-state": "enable"}]
+                    },
+                }
+            ]
         },
     )
 
@@ -637,7 +625,7 @@ def test_bgp_explicit_ll_nht_no_orphan_on_peer_delete():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fe80:1::2']",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='fe80:1::2']",
     )
 
     step("Verify no orphan BNC remains for fe80:1::2")
@@ -652,28 +640,26 @@ def test_bgp_explicit_ll_nht_no_orphan_on_peer_delete():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "fe80:1::2",
-                                    "remote-as": "external",
-                                    "timers": {"keepalive": 3, "holdtime": 10},
-                                    "transport": {"bind-interface": "r1-eth0"},
-                                    "address-family": {
-                                        "ipv6-unicast": {"admin-state": "enable"}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "fe80:1::2",
+                                "remote-as": "external",
+                                "timers": {"keepalive": 3, "holdtime": 10},
+                                "transport": {"bind-interface": "r1-eth0"},
+                                "address-family": {
+                                    "ipv6-unicast": {"admin-state": "enable"}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -763,36 +749,34 @@ def test_bgp_global_peer_ll_nexthop_nht_wrong_interface():
     edit_ok(
         r3,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "router-id": "10.0.0.3",
-                            "neighbor": [
-                                {
-                                    "address": "2001:db8:2::1",
-                                    "remote-as": "external",
-                                    "timers": {"keepalive": 3, "holdtime": 10},
-                                    "address-family": {
-                                        "ipv6-unicast": {
-                                            "admin-state": "enable",
-                                            "export-route-map": "SET_LL_NH",
-                                        }
-                                    },
-                                }
-                            ],
-                            "address-family": {
-                                "ipv6-unicast": {
-                                    "network": [{"prefix": "2001:db8:3::1/128"}]
-                                }
-                            },
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "router-id": "10.0.0.3",
+                        "neighbor": [
+                            {
+                                "address": "2001:db8:2::1",
+                                "remote-as": "external",
+                                "timers": {"keepalive": 3, "holdtime": 10},
+                                "address-family": {
+                                    "ipv6-unicast": {
+                                        "admin-state": "enable",
+                                        "export-route-map": "SET_LL_NH",
+                                    }
+                                },
+                            }
+                        ],
+                        "address-family": {
+                            "ipv6-unicast": {
+                                "network": [{"prefix": "2001:db8:3::1/128"}]
+                            }
                         },
-                    }
-                ]
-            }
+                    },
+                }
+            ]
         },
     )
 
@@ -800,27 +784,25 @@ def test_bgp_global_peer_ll_nexthop_nht_wrong_interface():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "2001:db8:2::3",
-                                    "remote-as": "external",
-                                    "timers": {"keepalive": 3, "holdtime": 10},
-                                    "address-family": {
-                                        "ipv6-unicast": {"admin-state": "enable"}
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "2001:db8:2::3",
+                                "remote-as": "external",
+                                "timers": {"keepalive": 3, "holdtime": 10},
+                                "address-family": {
+                                    "ipv6-unicast": {"admin-state": "enable"}
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -901,11 +883,11 @@ def test_bgp_ll_peer_without_interface():
     edit_ok(
         r3,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [{"name": "default", "frr-bgp:bgp": {"router-id": "10.0.0.3"}}]
-            }
+            "frr-vrf:vrf": [
+                {"name": "default", "frr-bgp:bgp": {"router-id": "10.0.0.3"}}
+            ]
         },
     )
 
@@ -917,33 +899,31 @@ def test_bgp_ll_peer_without_interface():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='fe80:1::3']",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='fe80:1::3']",
     )
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "fe80:1::3",
-                                    "remote-as": "external",
-                                    "timers": {
-                                        "keepalive": 3,
-                                        "holdtime": 10,
-                                        "connect-retry": 1,
-                                    },
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "fe80:1::3",
+                                "remote-as": "external",
+                                "timers": {
+                                    "keepalive": 3,
+                                    "holdtime": 10,
+                                    "connect-retry": 1,
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -956,23 +936,21 @@ def test_bgp_ll_peer_without_interface():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "fe80:1::3",
-                                    "transport": {"bind-interface": "r1-eth1"},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "fe80:1::3",
+                                "transport": {"bind-interface": "r1-eth1"},
+                            }
+                        ]
+                    },
+                }
+            ]
         },
     )
     r3.vtysh_cmd("clear bgp fe80:1::1")

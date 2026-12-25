@@ -11,9 +11,10 @@ YANG section at the end of the file:
 
 - A profile becomes an entry of /frr-bfd:bfd/profile, a reflector line one
   entry of /frr-bfd:bfd/sbfd-reflector per discriminator or range.
-- A peer goes into the l3vpn of its VRF: the l3vpn named default without
-  vrf, else the l3vpn whose VRF the peer names. A missing l3vpn is made
-  with its name alone.
+- A peer goes into the vrf entry of its VRF: the entry default without
+  vrf, else the entry whose Linux VRF (linux-vrf, else its name) the peer
+  names. A missing entry is made with the VRF's name. A peer in a VRF
+  whose name is longer than the kernel takes is listed.
 - A single hop peer becomes an entry of single-hop, keyed by address and
   interface. A peer without interface takes the interface of the same file
   whose addresses cover the peer, one interface or the file is refused.
@@ -44,12 +45,9 @@ import conffile
 import model
 
 DIVIDER = classic.DIVIDER
-DEFAULT_L3VPN = model.DEFAULT_L3VPN
+DEFAULT_VRF = model.DEFAULT_VRF
 TOP = "frr-bfd:bfd"
-SERVICES = "frr-services:services"
 NOTE = "!\n! BFD is the tree below.\n!\n"
-# the longest VRF name the kernel takes: a longer l3vpn name needs vrf
-IFNAMSIZ = 15
 
 # A setting equal to these is unset (bfdd's classic defaults).
 DEFAULTS = {
@@ -226,9 +224,11 @@ def peer_line(words):
             i += 2
         else:
             return None
-    vrf = opts.get("vrf", DEFAULT_L3VPN)
+    vrf = opts.get("vrf", DEFAULT_VRF)
     local = opts.get("local-address")
     refusal = _address_refusal(peer, peer, local)
+    if len(vrf) > model.IFNAMSIZ:
+        refusal = refusal or model.VRF_NAME
     if local and _address(local).version != _address(peer).version:
         refusal = refusal or FAMILIES % (peer, local)
     if opts.get("multihop"):
@@ -259,11 +259,13 @@ def _sbfd_line(peer, rest):
     local = w[1]
     tree["source-address"] = local
     w = w[2:]
-    vrf = DEFAULT_L3VPN
+    vrf = DEFAULT_VRF
     if w[:1] == ["vrf"] and len(w) >= 2:
         vrf = w[1]
         w = w[2:]
     refusal = _address_refusal(peer, peer, local)
+    if len(vrf) > model.IFNAMSIZ:
+        refusal = refusal or model.VRF_NAME
     if mode == "sbfd-init":
         if w[:1] != ["remote-discr"] or len(w) < 2:
             return None
@@ -332,7 +334,7 @@ class Interfaces:
                 continue
             if addr not in iface.network or addr == iface.ip:
                 continue
-            if ivrf in (None, DEFAULT_L3VPN) and vrf == DEFAULT_L3VPN:
+            if ivrf in (None, DEFAULT_VRF) and vrf == DEFAULT_VRF:
                 found = named
             elif ivrf == vrf:
                 found = named
@@ -600,7 +602,7 @@ def _entry_tree(entry):
 
 
 def trees(res):
-    """(the tree of /frr-bfd:bfd, {vrf: the tree of the l3vpn's frr-bfd:bfd})."""
+    """(the tree of /frr-bfd:bfd, {vrf: the tree of the vrf entry's frr-bfd:bfd})."""
     top = {}
     if res.profiles:
         top["profile"] = [p.tree for p in res.profiles.values()]
@@ -619,32 +621,18 @@ def trees(res):
 
 
 def merge(doc, top, per_vrf):
-    "doc with frr-bfd's trees: the l3vpn of each VRF made where it is missing."
+    "doc with frr-bfd's trees: the vrf entry of each VRF made where it is missing."
     if top:
         doc[TOP] = top
-    if not per_vrf:
-        return doc
-    l3vpns = doc.setdefault(SERVICES, {}).setdefault("l3vpn", [])
     for vrf, tree in per_vrf.items():
-        for entry in l3vpns:
-            if model.l3vpn_vrf(entry) == vrf:
-                break
-        else:
-            entry = {"name": vrf}
-            if len(vrf) > IFNAMSIZ:
-                entry["vrf"] = vrf
-            if vrf == DEFAULT_L3VPN:
-                l3vpns.insert(0, entry)
-            else:
-                l3vpns.append(entry)
-        entry["frr-bfd:bfd"] = tree
+        model.vrf_entry(doc, vrf)["frr-bfd:bfd"] = tree
     return doc
 
 
 def _has_bfd(doc):
     if TOP in doc:
         return True
-    for entry in doc.get(SERVICES, {}).get("l3vpn", []):
+    for entry in doc.get(model.VRF, []):
         if "frr-bfd:bfd" in entry:
             return True
     return False

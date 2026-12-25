@@ -3,7 +3,7 @@
  * The MD-CLI engine.
  *
  * A model-driven CLI in the workflow of SR OS's MD-CLI for the
- * model-driven modules (lib/model_driven.h). Every command under
+ * model-driven roots (lib/model_driven.h). Every command under
  * /configure and /state comes from the compiled YANG schema: nothing here
  * knows a node of a module.
  *
@@ -15,7 +15,7 @@
  * keeps the place (the context), the configuration mode and the workflow.
  *
  * Configuration modes, on mgmtd's one candidate datastore. The locks are
- * the MD-CLI's (lib/model_driven.h): they cover the model-driven modules
+ * the MD-CLI's (lib/model_driven.h): they cover the model-driven roots
  * only and leave the legacy CLI free.
  *   exclusive  the candidate lock from entry to exit, the model-driven
  *              part of the candidate starts as running, the running lock
@@ -160,6 +160,40 @@ bool mdcli_change_begin(struct mdcli_session *s, bool replace, bool destructive)
 	return false;
 }
 
+/* The first root of a that b does not have the same, as module:name in buf */
+static const char *root_differs(const struct lyd_node *a, const struct lyd_node *b, char *buf,
+				size_t size)
+{
+	const struct lyd_node *n;
+	struct lyd_node *match;
+
+	LY_LIST_FOR (a, n) {
+		if (lyd_find_sibling_first(b, n, &match) ||
+		    lyd_compare_single(n, match,
+				       LYD_COMPARE_FULL_RECURSION | LYD_COMPARE_DEFAULTS)) {
+			snprintfrr(buf, size, "%s:%s", lyd_owner_module(n)->name, LYD_NAME(n));
+			return buf;
+		}
+	}
+	return NULL;
+}
+
+/* The classic root a change from backup to the candidate reached, NULL for none */
+static const char *legacy_root_changed(const struct nb_config *backup, char *buf, size_t size)
+{
+	struct lyd_node *before, *after;
+	const char *name;
+
+	if (!backup)
+		return NULL;
+	before = yang_dnode_dup_engine(backup->dnode, CLI_ENGINE_LEGACY);
+	after = yang_dnode_dup_engine(mdcli_candidate()->dnode, CLI_ENGINE_LEGACY);
+	name = root_differs(after, before, buf, size) ?: root_differs(before, after, buf, size);
+	lyd_free_all(before);
+	lyd_free_all(after);
+	return name;
+}
+
 bool mdcli_change_end(struct mdcli_session *s, bool ok, unsigned int changed,
 		      const struct nb_config *backup)
 {
@@ -171,12 +205,21 @@ bool mdcli_change_end(struct mdcli_session *s, bool ok, unsigned int changed,
 	};
 	struct mgmt_owner_effects effects;
 	struct mgmt_owner_answer answer;
+	const char *root = NULL;
+	char buf[256];
 
 	mgmt_ds_owner_step(&done, &answer, &effects);
-	mgmt_ds_owner_apply(&effects, NULL, false, backup);
+	/* named before the owner's effects put the candidate back */
 	if (answer.reason == MGMT_OWNER_OUT_OF_MASK)
+		root = legacy_root_changed(backup, buf, sizeof(buf));
+	mgmt_ds_owner_apply(&effects, NULL, false, backup);
+	if (answer.reason == MGMT_OWNER_OUT_OF_MASK && root)
 		vty_out(s->vty,
-			"%% The data holds configuration of a module that is not model-driven, the legacy CLI configures it\n");
+			"%% The data holds configuration of %s, which is not model-driven, the legacy CLI configures it\n",
+			root);
+	else if (answer.reason == MGMT_OWNER_OUT_OF_MASK)
+		vty_out(s->vty,
+			"%% The data holds configuration that is not model-driven, the legacy CLI configures it\n");
 	return ok && answer.verdict == MGMT_OWNER_ADMIT;
 }
 
@@ -483,9 +526,10 @@ static int cmd_path(struct mdcli_session *s, struct mdcli_word *w, int n)
 	int i = 0, ret = CMD_WARNING;
 
 	path_start(s, &w, &n, &pos);
-	r = mdcli_walk(s, &pos, w, n, &i, &leaf, &changes);
+	r = mdcli_walk(s, &pos, w, n, &i, &leaf, &changes, MDCLI_SELECT_NONE);
 	switch (r) {
 	case MDCLI_WALK_ERR:
+	case MDCLI_WALK_SELECT:
 		break;
 	case MDCLI_WALK_STOP:
 		unknown_word(s->vty, &pos, w[i].s);
@@ -527,8 +571,9 @@ static int cmd_delete(struct mdcli_session *s, struct mdcli_word *w, int n)
 	int i = 0, ret = CMD_WARNING;
 
 	path_start(s, &w, &n, &pos);
-	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL);
-	if (r == MDCLI_WALK_ERR)
+	/* a list without its key values is refused: no bulk delete */
+	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL, MDCLI_SELECT_NONE);
+	if (r == MDCLI_WALK_ERR || r == MDCLI_WALK_SELECT)
 		return CMD_WARNING;
 	if (r == MDCLI_WALK_STOP) {
 		unknown_word(s->vty, &pos, w[i].s);
@@ -752,8 +797,8 @@ static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 	if (!n)
 		return candidate_discard(s, true) ? CMD_SUCCESS : CMD_WARNING;
 	path_start(s, &w, &n, &pos);
-	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL);
-	if (r == MDCLI_WALK_ERR)
+	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL, MDCLI_SELECT_NONE);
+	if (r == MDCLI_WALK_ERR || r == MDCLI_WALK_SELECT)
 		return CMD_WARNING;
 	if (r == MDCLI_WALK_STOP || i < n) {
 		unknown_word(s->vty, &pos, w[i].s);
@@ -823,7 +868,8 @@ static int cmd_info(struct mdcli_session *s, struct mdcli_word *w, int n)
 	}
 
 	path_start(s, &w, &n, &pos);
-	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL);
+	/* a read: a list without its key values shows every entry */
+	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL, MDCLI_SELECT_LIST);
 	if (r == MDCLI_WALK_ERR)
 		return CMD_WARNING;
 	if (r == MDCLI_WALK_STOP || i < n) {
@@ -873,30 +919,17 @@ static int cmd_info(struct mdcli_session *s, struct mdcli_word *w, int n)
 	return ok ? CMD_SUCCESS : CMD_WARNING;
 }
 
-bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result, size_t len)
+bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result, size_t len,
+			  int partial_error)
 {
 	struct mdcli_session *s = session_find(vty);
-	struct lyd_node *tree = NULL;
-	uint32_t options = LYD_PARSE_ONLY;
-	int ret = CMD_SUCCESS;
+	int ret;
 
 	if (!s || !s->state_pending)
 		return false;
 	s->state_pending = false;
-
-#ifdef LYD_PARSE_LYB_SKIP_MODULE_CHECK
-	if (format == LYD_LYB)
-		options |= LYD_PARSE_LYB_SKIP_MODULE_CHECK;
-#endif
-	if (lyd_parse_data_mem(ly_native_ctx, result, format == LYD_LYB ? LYD_LYB : LYD_JSON,
-			       options, 0, &tree)) {
-		vty_out(vty, "%% The operational data does not parse\n");
-		ret = CMD_WARNING;
-	} else if (tree &&
-		   !mdcli_render_info(vty, tree, &s->state_pos, s->state_fmt, s->state_detail)) {
-		ret = CMD_WARNING;
-	}
-	lyd_free_all(tree);
+	ret = mdcli_render_state(vty, format, result, partial_error, &s->state_pos, s->state_fmt,
+				 s->state_detail);
 	vty_mgmt_resume_response(vty, ret);
 	return true;
 }
@@ -909,7 +942,7 @@ bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result
  * A validate or commit is mgmt_owner's op: it takes the model-driven parts
  * of candidate and running the session does not hold (the exclusive mode
  * holds the candidate's) until it ends. Nothing else is admitted on the
- * model-driven modules meanwhile.
+ * model-driven roots meanwhile.
  */
 static int cmd_commit(struct mdcli_session *s, bool validate_only)
 {

@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The listening socket of the default VRF, which the BGP of l3vpn default
+The listening socket of the default VRF, which the BGP of vrf default
 and the views of a model bgpd share. r1 (bgpd --model), and r2,
 which peers with r1 only in the last case; r1's listener is read in the
 kernel (ss -ltn, port 179): the IPv4 wildcard socket bound to no device,
@@ -91,7 +91,7 @@ def listens(router, want=True):
 
 def instances(router):
     """The names of the instances router's bgpd runs ("default": the BGP of
-    l3vpn default), from show bgp view all summary json. Fails on an answer
+    vrf default), from show bgp view all summary json. Fails on an answer
     that is no JSON object."""
     out = router.vtysh_cmd("show bgp view all summary json")
     got = json.loads(out)

@@ -5,7 +5,7 @@
 #
 """
 Helpers of the tenant tests: r1 runs bgpd
---model, its tenants are l3vpn entries of frr-services with BGP. bgpd's
+--model, its tenants are vrf entries with BGP. bgpd's
 state is read from `show bgp state-text` (one block per instance, from its
 `router bgp AS [vrf NAME]` line to its `exit`) and `show bgp vrfs json`,
 the kernel's from `ip -j link`, zebra's from mgmtd's operational data.
@@ -22,11 +22,19 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
+from lib.mgmt_edit import (
+    VRF_LIST,
+    config_loads_ok,
+    datastore,
+    edit_ok,
+    vrf_entries,
+    vrf_list_edits,
+    vrf_xpath,
+)
+from lib.vrf_types import typed
 
-SERVICES = "/frr-services:services"
-# the BGP of l3vpn default, the instance of the default VRF
-BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
+# the BGP of vrf default, the instance of the default VRF
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
 # the key of the base instance in blocks()
@@ -35,32 +43,40 @@ BASE = ""
 UNLINKED = -1
 
 
-def l3vpn(name, vrf=None, bgp=None):
-    "The merge data of the l3vpn name, with its vrf leaf and its BGP where given."
+def vrf_entry(name, linux_vrf=None, bgp=None):
+    """The merge data of the vrf entry name, with its linux-vrf and its BGP
+    where given, and the type its BGP asks (tenant where it leaks with the
+    VPN table)."""
     entry = {"name": name}
-    if vrf is not None:
-        entry["vrf"] = vrf
+    if linux_vrf is not None:
+        entry["linux-vrf"] = linux_vrf
     if bgp is not None:
         entry["frr-bgp:bgp"] = bgp
-    return {"frr-services:services": {"l3vpn": [entry]}}
+    return typed({VRF_LIST: [entry]})
+
+
+def replacing(router, tree):
+    """The edits that make router's vrf entries those of tree (a document of
+    the vrf list, typed as its content asks): each entry replaced whole,
+    each other one removed."""
+    return vrf_list_edits(vrf_entries(router), typed(tree).get(VRF_LIST, []))
 
 
 def keeping_default(router, tree):
-    """tree, the data of a replace of SERVICES, with router's running entry
-    of l3vpn default (its BGP, the instance of the default VRF) put in
-    front: the replace sets the other l3vpns and leaves that one as it is.
-    tree's own entry of l3vpn default, where it has one, is refused."""
-    out = copy.deepcopy(tree)
-    entries = out.setdefault("frr-services:services", {}).setdefault("l3vpn", [])
+    """The edits that make router's vrf entries but default those of tree
+    (a document of the vrf list, typed as its content asks): each entry
+    replaced whole, each other one removed, vrf default (its BGP, the
+    instance of the default VRF) left as it is. tree's own entry of vrf
+    default, where it has one, is refused."""
+    entries = typed(tree).get(VRF_LIST, [])
     assert all(entry["name"] != "default" for entry in entries), tree
-    running = datastore(router, "running", SERVICES).get("frr-services:services", {})
-    entries[:0] = [e for e in running.get("l3vpn", []) if e["name"] == "default"]
-    return out
+    running = [e for e in vrf_entries(router) if e["name"] != "default"]
+    return vrf_list_edits(running, entries)
 
 
 def tenant_path(name):
-    "The path of the BGP of the l3vpn name."
-    return SERVICES + "/l3vpn[name='%s']/frr-bgp:bgp" % name
+    "The path of the BGP of the vrf entry name."
+    return "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % name
 
 
 def nested(path, value):
@@ -137,29 +153,29 @@ def delete_vrf(router, name):
 
 
 def origin_vrfs(router, *names):
-    """The Linux VRFs of the l3vpns from which a peer exports its VPN
-    routes, one l3vpn per route distinguisher: a model bgpd has no VPN
+    """The Linux VRFs of the vrf entries from which a peer exports its VPN
+    routes, one vrf entry per route distinguisher: a model bgpd has no VPN
     network of its own. Made before the peer's daemons start."""
     for number, name in enumerate(names, 1):
         make_vrf(router, name, 900 + number, "10.254.0.%d" % number)
 
 
-# the l3vpns of r2 in leak/ and ibgp_pe/, by the number of their RD
+# the vrf entries of r2 in leak/ and ibgp_pe/, by the number of their RD
 ORIGINS = ("origin1", "origin2", "origin9")
 
 
 def origin_network(router, name, prefix, present):
-    """The network prefix of the l3vpn name, from which router exports a VPN
+    """The network prefix of the vrf entry name, from which router exports a VPN
     route, configured or removed (the route sent or withdrawn)."""
     if present:
         tree = {"address-family": {"ipv4-unicast": {"network": [{"prefix": prefix}]}}}
-        edit_ok(router, "merge", SERVICES, l3vpn(name, bgp=tree))
+        edit_ok(router, "merge", vrf_xpath(name), vrf_entry(name, bgp=tree))
     else:
         edit_ok(
             router,
             "remove",
-            "%s/l3vpn[name='%s']/frr-bgp:bgp/address-family/ipv4-unicast"
-            "/network[prefix='%s']" % (SERVICES, name, prefix),
+            vrf_xpath(name, "/frr-bgp:bgp/address-family/ipv4-unicast")
+            + "/network[prefix='%s']" % prefix,
         )
 
 

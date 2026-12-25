@@ -30,7 +30,12 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import config, edit_ok
+from lib.mgmt_edit import (
+    config,
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+)
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -38,6 +43,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from evpn_mode_lib import (
+    merge_default_bgp,
     MODULE,
     ROOT,
     check_evpn_on,
@@ -53,14 +59,15 @@ pytestmark = [
     pytest.mark.mgmtd,
 ]
 
-# The instance of the default VRF: the BGP of l3vpn default.
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 VNIS = {100: 10, 300: 30}
-RED = "/frr-services:services/l3vpn[name='RED']"
+RED = "/frr-vrf:vrf[name='RED']"
 RED_L3VNI = {
-    MODULE: {
-        "l3vpn": [{"name": "RED", "domain": [{"name": "dc", "evpn": {"l3vni": 300}}]}]
-    }
+    "frr-vrf:vrf": [
+        {
+            "name": "RED",
+            "frr-services:l3vpn": {"domain": [{"name": "dc", "evpn": {"l3vni": 300}}]},
+        }
+    ]
 }
 MODEL_BGP = {
     "frr-bgp:bgp": {
@@ -140,16 +147,16 @@ def test_l3vni_back_to_l2(tgen):
     a neighbor of vlan30 is VNI 300's."""
     r1 = tgen.gears["r1"]
     expect(check_backend, r1)
-    edit_ok(r1, "merge", BGP, MODEL_BGP)
-    edit_ok(r1, "merge", ROOT, services((100, 300)))
+    merge_default_bgp(r1, MODEL_BGP)
+    edits_ok(r1, vrf_edits("merge", services((100, 300))))
     expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
     expect(check_l2_vnis, r1, [100, 300])
     # a bridge domain's VNI is no L3VNI: the bridge domain goes first
-    edit_ok(r1, "remove", RED + "/vpls[name='bd300']")
-    edit_ok(r1, "merge", ROOT, RED_L3VNI)
+    edit_ok(r1, "remove", ROOT + "/vpls[name='bd300']")
+    edit_ok(r1, "merge", RED, RED_L3VNI)
     expect(check_no_l2, r1, 300)
-    edit_ok(r1, "remove", RED + "/domain[name='dc']")
-    edit_ok(r1, "merge", ROOT, services((100, 300)))
+    edit_ok(r1, "remove", RED + "/frr-services:l3vpn/domain[name='dc']")
+    edits_ok(r1, vrf_edits("merge", services((100, 300))))
     expect(check_vni_type, r1, 300, "L2")
     expect(neighbor_learned(r1, 300, "10.30.0.5", "00:00:5e:00:53:05"))
 
@@ -159,7 +166,7 @@ def test_legacy_l3vni_removed_then_declared(tgen):
     not realize it, 300 is no VNI at all. The l3vni-id removed, bd300
     declared: VNI 300 an L2VNI, a new neighbor of vlan30 is its."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "remove", RED + "/vpls[name='bd300']")
+    edit_ok(r1, "remove", ROOT + "/vpls[name='bd300']")
     config(r1, "configure terminal\nvrf RED\nvni 300\nexit-vrf\n")
     expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
     expect(check_vni_type, r1, 300, None)
@@ -168,7 +175,7 @@ def test_legacy_l3vni_removed_then_declared(tgen):
     # a bridge domain declares its VNI
     config(r1, "configure terminal\nvrf RED\nno vni 300\nexit-vrf\n")
     expect(check_vni_type, r1, 300, None)
-    edit_ok(r1, "merge", ROOT, services((100, 300)))
+    edits_ok(r1, vrf_edits("merge", services((100, 300))))
     expect(check_vni_type, r1, 300, "L2")
     expect(neighbor_learned(r1, 300, "10.30.0.6", "00:00:5e:00:53:06"))
 

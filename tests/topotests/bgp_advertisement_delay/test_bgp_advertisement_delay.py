@@ -49,7 +49,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -273,16 +277,14 @@ def test_bgp_update_delay_with_advertisement_delay():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"update-delay": {"maximum-delay": 10}},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"update-delay": {"maximum-delay": 10}},
+                }
+            ]
         },
     )
     edit_ok(
@@ -406,7 +408,7 @@ def test_bgp_no_advertisement_delay():
             ("delete", "/frr-bgp:bgp/all-instances", None),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/update-delay",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/update-delay",
                 None,
             ),
         ],
@@ -452,19 +454,17 @@ def test_bgp_advertisement_delay_vrf_without_peers():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("vrf-quiet"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "vrf-quiet",
-                        "frr-bgp:bgp": {
-                            "autonomous-system": 65002,
-                            "advertisement-delay": 20,
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "vrf-quiet",
+                    "frr-bgp:bgp": {
+                        "autonomous-system": 65002,
+                        "advertisement-delay": 20,
+                    },
+                }
+            ]
         },
     )
 

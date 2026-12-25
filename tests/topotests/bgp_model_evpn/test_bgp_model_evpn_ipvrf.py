@@ -24,14 +24,14 @@ import sys
 import pytest
 from lib import topotest
 from lib.mgmt_apply_order import deliver
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP, with_base
+from services_lib import BGP, DC, ipvrf_tenant, join, merge_base, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -72,28 +72,14 @@ def advertise(extra=None):
 
 
 def tenant(name, l3vni=None, evpn=None, bgp=None, vpls=None):
-    """The l3vpn name on the VRF name: its IP-VRF in dc with l3vni and the
+    """The tenant name on the VRF name: its IP-VRF in dc with l3vni and the
     leaves of evpn, its BGP container bgp, its bridge domains vpls."""
-    entry = {"name": name}
-    if l3vni:
-        ipvrf = {"l3vni": l3vni}
-        ipvrf.update(evpn or {})
-        entry["domain"] = [{"name": "dc", "evpn": ipvrf}]
-    if bgp:
-        entry["frr-bgp:bgp"] = bgp
-    if vpls:
-        entry["vpls"] = vpls
-    return entry
+    return ipvrf_tenant(name, l3vni, evpn if l3vni else None, bgp, vpls)
 
 
 def services(*tenants):
     "The domain dc and tenants."
-    return {
-        MODULE: {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-            "l3vpn": list(tenants),
-        }
-    }
+    return join({MODULE: {"domain": [DC]}}, *tenants)
 
 
 def red(evpn=None, bgp=REDISTRIBUTE, l3vni=4001, vpls=None):
@@ -284,8 +270,8 @@ def check_backend(r1):
 
 
 def put(r1, tree):
-    "The services tree becomes tree, beside the BGP of l3vpn default."
-    edit_ok(r1, "replace", ROOT, with_base(tree, BASE))
+    "The services tree becomes tree, beside the BGP of vrf default."
+    edits_ok(r1, with_base(tree, BASE))
 
 
 #
@@ -296,7 +282,7 @@ def put(r1, tree):
 def test_base_instance_and_session(tgen):
     r1 = tgen.gears["r1"]
     expect(lambda: check_backend(r1), "bgpd is no backend")
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_base(r1, BASE)
     expect(lambda: check_session(tgen), "no session")
 
 
@@ -314,7 +300,7 @@ def test_l3vni_of_a_tenant_without_bgp(tgen, order):
             bgp=None,
         )
     )
-    with deliver(r1, list(order), [("replace", ROOT, with_base(tree, BASE))]):
+    with deliver(r1, list(order), with_base(tree, BASE)):
         pass
     expect(vrf_l3vni(r1, "RED", 4001), "RED's L3VNI")
     expect(
@@ -332,9 +318,7 @@ def test_rt5_of_a_connected_subnet(tgen, order):
     has RED's subnet under 10.0.0.1:4001 and imports it into its RED; the
     L3VNI removed with the BGP staying: gone at r2, the instance stays."""
     r1 = tgen.gears["r1"]
-    with deliver(
-        r1, list(order), [("replace", ROOT, with_base(services(red()), BASE))]
-    ):
+    with deliver(r1, list(order), with_base(services(red()), BASE)):
         pass
     expect(rt5_rds(tgen, RED_NET, ["10.0.0.1:4001"]), "RED's subnet at r2")
     expect(r2_vrf_has(tgen, "RED", RED_NET + "/24"), "r2 does not import it")
@@ -657,7 +641,7 @@ def test_l3vni_swap(tgen, order):
     tree = services(
         red(l3vni=red_l3vni, evpn=advertise()), blue(l3vni=blue_l3vni, evpn=advertise())
     )
-    with deliver(r1, list(order), [("replace", ROOT, with_base(tree, BASE))]):
+    with deliver(r1, list(order), with_base(tree, BASE)):
         pass
     r2_red = "RED" if red_l3vni == 4001 else "BLUE"
     r2_blue = "BLUE" if r2_red == "RED" else "RED"

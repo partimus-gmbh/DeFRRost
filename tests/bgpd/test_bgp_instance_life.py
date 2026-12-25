@@ -13,11 +13,11 @@ class TestBgpInstanceLife(frrtest.TestMultiOut):
 
 MADE = [
     "the view V1 of AS 65010",
-    "the l3vpn BLUE of AS 65001",
+    "the vrf BLUE of AS 65001",
     "the view V3 of AS 65541 in dot notation",
     "the view V4 of AS 65541 in dot+ notation",
     "the view V5 of the reserved AS 65535",
-    "the l3vpn V6 of the reserved AS 4294967295 in plain notation",
+    "the vrf V6 of the reserved AS 4294967295 in plain notation",
 ]
 
 CASES = (
@@ -27,9 +27,9 @@ CASES = (
     + ["a commit makes %s beside the default instance" % what for what in MADE]
     + [
         "the setup of an instance with the mark of one that EVPN made",
-        "a commit of the l3vpn GREEN of AS 65077 in dot notation, the VRF has a marked instance",
+        "a commit of the vrf GREEN of AS 65077 in dot notation, the VRF has a marked instance",
         "a commit without the view V1 ends it",
-        "a commit without the l3vpn BLUE ends its instance",
+        "a commit without the vrf BLUE ends its instance",
         "a commit without the default instance, a marked VRF, a plain VRF, a marked VRF",
         "a commit without the default instance, the default instance alone",
         "a commit without the default instance, alone, a node in the VPN table by hand",

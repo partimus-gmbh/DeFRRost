@@ -20,7 +20,12 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+    vrf_xpath,
+)
 from lib.common_config import step
 
 
@@ -97,7 +102,7 @@ def test_bgp_dampening_per_peer():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
     )
 
     def _check_bgp_dampening_history():
@@ -129,22 +134,20 @@ def test_bgp_dampening_per_peer():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "redistribute": [{"protocol": "connected"}]
-                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "redistribute": [{"protocol": "connected"}]
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
 
@@ -229,22 +232,18 @@ def test_bgp_dampening_clear_counts_in_aggregate():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "aggregate": [{"prefix": "10.10.10.0/24"}]
-                                }
-                            }
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {"aggregate": [{"prefix": "10.10.10.0/24"}]}
+                        }
+                    },
+                }
+            ]
         },
     )
     _expect({"valid": True}, True, "10.10.10.0/24 is not aggregated")
@@ -253,7 +252,7 @@ def test_bgp_dampening_clear_counts_in_aggregate():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
     )
     _expect(
         {"history": True},
@@ -265,22 +264,20 @@ def test_bgp_dampening_clear_counts_in_aggregate():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "redistribute": [{"protocol": "connected"}]
-                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "redistribute": [{"protocol": "connected"}]
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
     _expect(
@@ -329,7 +326,7 @@ def test_bgp_debug_updates_out_peer_counts_its_group():
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
     )
 
     def _group_logged():
@@ -340,22 +337,20 @@ def test_bgp_debug_updates_out_peer_counts_its_group():
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {
-                                    "redistribute": [{"protocol": "connected"}]
-                                }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "redistribute": [{"protocol": "connected"}]
                             }
-                        },
-                    }
-                ]
-            }
+                        }
+                    },
+                }
+            ]
         },
     )
     assert result, "r1 logged no update of the update group of 192.168.1.2"
@@ -371,20 +366,16 @@ def test_bgp_dampening_clear_every_form():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
     redistribute = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "address-family": {
-                            "ipv4-unicast": {
-                                "redistribute": [{"protocol": "connected"}]
-                            }
-                        }
-                    },
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "address-family": {
+                        "ipv4-unicast": {"redistribute": [{"protocol": "connected"}]}
+                    }
+                },
+            }
+        ]
     }
 
     def _route(expected_path):
@@ -405,10 +396,10 @@ def test_bgp_dampening_clear_every_form():
         edit_ok(
             r2,
             "delete",
-            "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
+            "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family",
         )
         _expect({"dampeningHistoryEntry": True}, "10.10.10.10/32 is no history entry")
-        edit_ok(r2, "merge", "/frr-services:services", redistribute)
+        edits_ok(r2, vrf_edits("merge", redistribute))
         _expect(
             {"valid": True, "dampeningSuppressed": True},
             "10.10.10.10/32 is not suppressed",

@@ -147,15 +147,13 @@ static void refused(const char *name, const char *running, const char *candidate
 /* frr-bfd: each place of authentication key-chain */
 #define AUTH(chain)	   "\"authentication\": {\"key-chain\": \"" chain "\"}"
 #define BFD_PROFILE(chain) "\"frr-bfd:bfd\": {\"profile\": [{\"name\": \"P\", " AUTH(chain) "}]}"
-#define L3VPN_BFD(body)                                                                           \
-	"\"frr-services:services\": {\"l3vpn\": [{\"name\": \"default\", "                        \
-	"\"frr-bfd:bfd\": {" body "}}]}"
+#define VRF_BFD(body)	   "\"frr-vrf:vrf\": [{\"name\": \"default\", \"frr-bfd:bfd\": {" body "}}]"
 #define BFD_SINGLE_HOP(chain)                                                                     \
-	L3VPN_BFD("\"single-hop\": [{\"address\": \"192.0.2.2\", \"interface\": \"eth0\", " AUTH( \
+	VRF_BFD("\"single-hop\": [{\"address\": \"192.0.2.2\", \"interface\": \"eth0\", " AUTH(   \
 		chain) "}]")
 #define BFD_MULTI_HOP(chain)                                                                      \
-	L3VPN_BFD("\"multi-hop\": [{\"address\": \"192.0.2.2\", "                                 \
-		  "\"source-address\": \"192.0.2.1\", " AUTH(chain) "}]")
+	VRF_BFD("\"multi-hop\": [{\"address\": \"192.0.2.2\", "                                   \
+		"\"source-address\": \"192.0.2.1\", " AUTH(chain) "}]")
 
 /* frr-isisd: each place of key-chain */
 #define ISIS_AREA(chain)                                                                          \

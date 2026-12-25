@@ -10,7 +10,7 @@ on for a declared domain, admits only the VNIs of the bridge domains while
 the domain's transport/vxlan/admin-state is enable, and replays its state per object
 on bgpd's request (ZEBRA_EVPN_REPLAY).
 
-r1 runs bgpd --model with only l3vpn default's BGP and a neighbor (r2, the
+r1 runs bgpd --model with only vrf default's BGP and a neighbor (r2, the
 l2vpn-evpn family on). A model bgpd has the objects of
 the declared bridge domains. r2, a VTEP of a model bgpd with a bridge
 domain for every VNI, has r1 in 300 alone: 200 is not declared, and bd100's
@@ -35,7 +35,12 @@ import sys
 import pytest
 from lib import topotest
 from lib.evpn import evpn_zebra_replay_ask
-from lib.mgmt_edit import config, edit_ok
+from lib.mgmt_edit import (
+    config,
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+)
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -43,6 +48,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from evpn_mode_lib import (
+    merge_default_bgp,
     ROOT,
     add_vni,
     check_evpn_off,
@@ -67,12 +73,10 @@ pytestmark = [
 
 H1 = "10.10.100.11"
 H1_MAC = "00:00:5e:00:53:11"
-L3VPN = ROOT + "/l3vpn[name='RED']"
+VPLS = ROOT + "/vpls"
 DOMAIN = ROOT + "/domain[name='dc']"
 VRF_RED = "configure terminal\nvrf RED\n"
-# The instance of the default VRF: the BGP of l3vpn default.
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
-# r1's BGP of l3vpn default and its one neighbor, r2 on the link (iBGP)
+# r1's BGP of vrf default and its one neighbor, r2 on the link (iBGP)
 BASE = {
     "frr-bgp:bgp": {
         "autonomous-system": 65000,
@@ -210,7 +214,7 @@ def test_model_bgpd_evpn_off_without_domain(tgen):
     before zebra reads its debug settings; the restart below counts it.)"""
     r1 = tgen.gears["r1"]
     expect(check_backend, r1)
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_default_bgp(r1, BASE)
     expect(check_session, tgen)
     expect(check_vni_type, tgen.gears["r2"], 100, "L2")
     expect(check_evpn_off, r1)
@@ -225,7 +229,7 @@ def test_domain_declared_only_declared_vnis(tgen):
     where it applied first). r2 has r1 in 300 alone."""
     r1 = tgen.gears["r1"]
     at = log_length(r1)
-    edit_ok(r1, "merge", ROOT, services(DECLARED))
+    edits_ok(r1, vrf_edits("merge", services(DECLARED)))
     expect(
         check_evpn_on,
         r1,
@@ -266,10 +270,10 @@ def test_admin_state_disable_retires_enable_admits(tgen):
     """transport/vxlan/admin-state disable admits no VNI and EVPN stays on; enable
     admits the declared ones again."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", ROOT, services(DECLARED, admin_state="disable"))
+    edits_ok(r1, vrf_edits("merge", services(DECLARED, admin_state="disable")))
     expect(check_evpn_on, r1, evpnMode="model", declaredVxlanEnabled=False)
     expect(check_l2_vnis, r1, [])
-    edit_ok(r1, "merge", ROOT, services(DECLARED, admin_state="enable"))
+    edits_ok(r1, vrf_edits("merge", services(DECLARED, admin_state="enable")))
     expect(check_evpn_on, r1, evpnMode="model", declaredVxlanEnabled=True)
     expect(check_l2_vnis, r1, [100, 300])
 
@@ -337,7 +341,7 @@ def test_vni_moved_from_bridge_domain_to_l3vni(tgen):
     test_zebra_evpn_svd's). Back: the l3vni-id goes, bd300 declares
     300 again (L2 once more)."""
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "remove", L3VPN + "/vpls[name='bd300']")
+    edit_ok(r1, "remove", VPLS + "[name='bd300']")
     expect(check_vni_type, r1, 300, None)
     config(r1, VRF_RED + "vni 300\nexit-vrf\n")
     expect(
@@ -350,7 +354,7 @@ def test_vni_moved_from_bridge_domain_to_l3vni(tgen):
     expect(check_vni_type, r1, 100, "L2")
     config(r1, VRF_RED + "no vni 300\nexit-vrf\n")
     expect(check_vni_type, r1, 300, None)
-    edit_ok(r1, "merge", ROOT, services((300,)))
+    edits_ok(r1, vrf_edits("merge", services((300,))))
     expect(check_vni_type, r1, 300, "L2")
     expect(check_l2_vnis, r1, [100, 300])
 
@@ -379,7 +383,7 @@ def test_model_bgpd_restart_one_full_replay(tgen):
 
 
 def test_domain_removed_evpn_off(tgen):
-    "The services removed but for the BGP of l3vpn default: EVPN off, no VNI."
+    "The services removed but for the BGP of vrf default: EVPN off, no VNI."
     r1 = tgen.gears["r1"]
     services_beside_bgp(r1, "remove", None, BASE)
     expect(check_evpn_off, r1)

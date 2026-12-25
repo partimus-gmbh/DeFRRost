@@ -56,9 +56,9 @@ from lib.topolog import logger
 from irb_edge_common import (
     HOSTS,
     LEAF_LO,
-    L3VPN,
     MODULE,
     ROOT,
+    T10,
     VMAC4,
     add_svi,
     any_mac,
@@ -69,12 +69,13 @@ from irb_edge_common import (
     check_vteps,
     edit_ok,
     edits_ok,
-    host_mac,
     expect,
+    host_mac,
     host_ports,
     mode1_devices,
     mode2_devices,
     ping,
+    services,
     start,
     std_services,
     unique_ip,
@@ -117,14 +118,12 @@ def dataplane(leaf):
 
 
 def l2_services():
-    """leaf2's bridge domains bd100 and bd200 without IRB, in the l3vpn of
-    the default VRF, where their SVIs are."""
-    return {
-        MODULE: {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-            "l3vpn": [{"name": "default", "vpls": [vpls(100), vpls(200)]}],
-        }
-    }
+    """leaf2's bridge domains bd100 and bd200 without IRB and without vrf:
+    pure layer 2, their SVIs in the default VRF."""
+    l2 = [{k: v for k, v in vpls(vni).items() if k != "vrf"} for vni in (100, 200)]
+    data = services()
+    data[MODULE]["vpls"] = l2
+    return data
 
 
 def setup_module(mod):
@@ -133,7 +132,7 @@ def setup_module(mod):
     tgen = start(mod, dataplane)
     edits_ok(
         tgen.gears["leaf2"],
-        [("remove", L3VPN, None), ("merge", ROOT, l2_services())],
+        [("remove", T10, None), ("replace", ROOT, l2_services())],
     )
 
 

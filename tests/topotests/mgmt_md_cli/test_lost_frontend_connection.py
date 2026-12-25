@@ -27,7 +27,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lock_lib import l3vpn, names, reset
+from lock_lib import vpls, names, reset
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
@@ -116,7 +116,7 @@ def test_exclusive_mode_with_a_change(tgen, end):
     datastore, nothing holds a part of a datastore."""
     r1 = tgen.gears["r1"]
     exclusive = vtysh_session(
-        r1, [], ["/!md-cli", "edit-config exclusive", l3vpn("T70")]
+        r1, [], ["/!md-cli", "edit-config exclusive", vpls("T70")]
     )
     try:
         wait(

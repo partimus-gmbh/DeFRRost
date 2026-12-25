@@ -168,8 +168,8 @@ def test_labelpool_release():
     edits_ok(
         router,
         [
-            ("delete", "/frr-services:services/l3vpn[name='vrf2']/frr-bgp:bgp", None),
-            ("delete", "/frr-services:services/l3vpn[name='vrf1']/frr-bgp:bgp", None),
+            ("delete", "/frr-vrf:vrf[name='vrf2']/frr-bgp:bgp", None),
+            ("delete", "/frr-vrf:vrf[name='vrf1']/frr-bgp:bgp", None),
         ],
     )
     expected = [{"first": 80, "last": 207, "size": 128, "numberFree": 125}]

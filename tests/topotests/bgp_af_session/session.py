@@ -14,7 +14,10 @@ import json
 import os
 
 from lib import topotest
-from lib.mgmt_edit import edits_ok
+from lib.mgmt_edit import (
+    edits_ok,
+    vrf_xpath,
+)
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -55,7 +58,7 @@ def stat(router, address, key):
     return peer.get("messageStats", {}).get(key)
 
 
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
 
 def _peer(peer):
@@ -73,8 +76,8 @@ def af_merge(peer, family, leaves):
     bgp = {lst: [{key: peer, "address-family": {family: leaves}}]}
     return (
         "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+        vrf_xpath("default"),
+        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": bgp}]},
     )
 
 

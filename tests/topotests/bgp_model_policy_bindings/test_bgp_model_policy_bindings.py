@@ -47,7 +47,7 @@ ALL = {A, B, D}
 RMAP = "/frr-route-map:lib"
 FILTER = "/frr-filter:lib"
 POLICY = "/frr-bgp-policy:bgp-policy"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 ROOTS = [RMAP, FILTER, POLICY, BGP]
 
 INSTANCE = {
@@ -127,10 +127,8 @@ def as_path_list(name, regex):
 
 
 def bgp(data):
-    "data as the BGP of r1's default l3vpn."
-    return {
-        "frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": data}]}
-    }
+    "data as the BGP of r1's vrf default."
+    return {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": data}]}
 
 
 def family(address, data):
@@ -145,12 +143,10 @@ def joined(*parts):
     tree = {}
     for part in parts:
         for module, data in part.items():
-            if module == "frr-services:services":
-                l3vpn = tree.setdefault(module, {"l3vpn": [{"name": "default"}]})[
-                    "l3vpn"
-                ][0]
-                bgp_tree = l3vpn.setdefault("frr-bgp:bgp", {})
-                for key, value in data["l3vpn"][0]["frr-bgp:bgp"].items():
+            if module == "frr-vrf:vrf":
+                entry = tree.setdefault(module, [{"name": "default"}])[0]
+                bgp_tree = entry.setdefault("frr-bgp:bgp", {})
+                for key, value in data[0]["frr-bgp:bgp"].items():
                     if key == "neighbor":
                         bgp_tree.setdefault(key, []).extend(value)
                     else:

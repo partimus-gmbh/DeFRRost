@@ -48,7 +48,10 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edits_ok
+from lib.mgmt_edit import (
+    edits_ok,
+    vrf_xpath,
+)
 
 import test_evpn_mh_v4_v6_num as base
 from test_evpn_mh_v4_v6_num import tgen_and_ip_version  # noqa: F401 (fixture)
@@ -65,8 +68,8 @@ pytestmark = [
 DUT = "torm11"
 SERVICES = "/frr-services:services"
 VRF1_RIB_MAP = (
-    SERVICES
-    + "/l3vpn[name='vrf1']/frr-bgp:bgp/address-family/ipv4-unicast/rib-route-map"
+    "/frr-vrf:vrf"
+    + "[name='vrf1']/frr-bgp:bgp/address-family/ipv4-unicast/rib-route-map"
 )
 HOST = "hostd21"
 CONTROL_IP = "45.0.0.121"
@@ -241,8 +244,8 @@ def apply_deny(dut, restore):
     edits_ok(dut, edits + [tmap_merge(*entries)])
     edits_ok(dut, [("remove", VRF1_RIB_MAP, None)])
     rib_map = {"address-family": {"ipv4-unicast": {"rib-route-map": "TMAP"}}}
-    l3vpn = {"name": "vrf1", "frr-bgp:bgp": rib_map}
-    edits_ok(dut, [("merge", SERVICES, {SERVICES[1:]: {"l3vpn": [l3vpn]}})])
+    entry = {"name": "vrf1", "frr-bgp:bgp": rib_map}
+    edits_ok(dut, [("merge", vrf_xpath("vrf1"), {"frr-vrf:vrf": [entry]})])
 
 
 def apply_permit(dut):

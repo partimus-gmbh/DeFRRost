@@ -4195,7 +4195,7 @@ def test_route_map_match_traffic_based_on_vrf_p0(request):
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services/l3vpn[name='BLUE_A']/frr-bgp:bgp",
+        "/frr-vrf:vrf[name='BLUE_A']/frr-bgp:bgp",
         {
             "frr-bgp:bgp": {
                 "address-family": {"ipv4-unicast": leak, "ipv6-unicast": leak}

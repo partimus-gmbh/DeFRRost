@@ -31,10 +31,10 @@ target 65001:100), 10.2.4.0/24 (65001:200) and 10.2.9.0/24 (65001:999).
 - The rule (labels below 16): export-label 15 and 1 refused, with bgpd
   running and stopped (the text is libyang's, not asserted: the commit is
   refused and the configuration unchanged).
-- A tenant that leaks needs the BGP of l3vpn default with its AS: both
+- A tenant that leaks needs the BGP of vrf default with its AS: both
   tenants with an AS of their own (so no tenant takes the base's AS), BLUE
   with its leaking; removing the base's BGP is refused, and so is removing
-  its AS alone (l3vpn default needs one), with bgpd running and stopped.
+  its AS alone (vrf default needs one), with bgpd running and stopped.
 """
 
 import json
@@ -49,11 +49,16 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_refused,
+    edits_ok,
+    edits_refused,
+    type_edits,
+)
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
-    SERVICES,
     backend,
     established,
     keeping_default,
@@ -61,6 +66,8 @@ from tenant_lib import (
     ORIGINS,
     origin_vrfs,
 )
+
+VRF = "/frr-vrf:vrf"
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -77,12 +84,11 @@ EXPORT_NH = "10.0.12.99"
 
 # the texts of bgpd/bgp_model.h
 NO_BASE = (
-    "VPN leaking goes through the VPN table of l3vpn default: "
+    "VPN leaking goes through the VPN table of vrf default: "
     "write its BGP with its autonomous-system"
 )
 NO_BASE_AS = (
-    "l3vpn default: the BGP of l3vpn default needs an AS: "
-    "write autonomous-system in it"
+    "vrf default: the BGP of vrf default needs an AS: " "write autonomous-system in it"
 )
 
 TENANTS = [
@@ -147,14 +153,14 @@ def services(leak=None):
             bgp["autonomous-system"] = 65001
         if leak[name]:
             bgp["address-family"] = {"ipv4-unicast": {"vpn-leaking": leak[name]}}
-        entries.append({"name": name, "vrf": vrf, "frr-bgp:bgp": bgp})
-    return {"frr-services:services": {"l3vpn": entries}}
+        entries.append({"name": name, "linux-vrf": vrf, "frr-bgp:bgp": bgp})
+    return {"frr-vrf:vrf": entries}
 
 
 def commit_leak(r1, **leaks):
     for name, vpn in leaks.items():
         LEAK[name] = dict(vpn)
-    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services()))
+    edits_ok(r1, keeping_default(r1, services()))
 
 
 def base_replace(r1, vpn=None):
@@ -162,7 +168,9 @@ def base_replace(r1, vpn=None):
     data = dict(INSTANCE)
     if vpn:
         data["address-family"] = {"ipv4-unicast": {"vpn-leaking": vpn}}
-    edit_ok(r1, "replace", BGP, {MODULE: data})
+    edits_ok(
+        r1, [("replace", BGP, {MODULE: data})] + type_edits("default", {MODULE: data})
+    )
 
 
 @pytest.fixture(scope="module")
@@ -420,13 +428,11 @@ def label_refused(r1, label, unchanged=None):
     stay."""
     leak = {name: dict(vpn) for name, vpn in LEAK.items()}
     leak["RED"] = export(label=label)
-    edit_refused(
+    edits_refused(
         r1,
-        "replace",
-        SERVICES,
         keeping_default(r1, services(leak)),
         'Invalid union value "%d"' % label,
-        SERVICES,
+        [VRF],
         unchanged,
     )
 

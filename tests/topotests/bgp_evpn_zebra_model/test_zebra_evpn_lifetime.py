@@ -31,7 +31,11 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+)
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -39,6 +43,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from evpn_mode_lib import (
+    merge_default_bgp,
     ROOT,
     add_vni,
     check_evpn_off,
@@ -61,9 +66,7 @@ pytestmark = [
     pytest.mark.mgmtd,
 ]
 
-# The instance of the default VRF: the BGP of l3vpn default.
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
-L3VPN = ROOT + "/l3vpn[name='RED']"
+VPLS = ROOT + "/vpls"
 BASE = {
     "frr-bgp:bgp": {
         "autonomous-system": 65000,
@@ -150,19 +153,19 @@ def test_es_base_follows_retirement(tgen):
     the table it is still in (the freed VNI would become the base again)."""
     r1 = tgen.gears["r1"]
     expect(check_backend, r1)
-    edit_ok(r1, "merge", BGP, BASE)
-    edit_ok(r1, "merge", ROOT, services((100,)))
+    merge_default_bgp(r1, BASE)
+    edits_ok(r1, vrf_edits("merge", services((100,))))
     expect(check_l2_vnis, r1, [100])
     expect(check_es_base, r1, 100)
-    edit_ok(r1, "merge", ROOT, services((100, 200)))
+    edits_ok(r1, vrf_edits("merge", services((100, 200))))
     expect(check_l2_vnis, r1, [100, 200])
     assert check_es_base(r1, 100) is None, check_es_base(r1, 100)
 
     r1.net.killRouterDaemons(["bgpd"])
-    edit_ok(r1, "remove", L3VPN + "/vpls[name='bd100']")
+    edit_ok(r1, "remove", VPLS + "[name='bd100']")
     expect(check_l2_vnis, r1, [200])
     expect(check_es_base, r1, 200)
-    edit_ok(r1, "remove", L3VPN + "/vpls[name='bd200']")
+    edit_ok(r1, "remove", VPLS + "[name='bd200']")
     expect(check_l2_vnis, r1, [])
     expect(check_es_base, r1, None)
     restart_bgpd(r1)
@@ -172,12 +175,12 @@ def test_es_base_follows_retirement(tgen):
 
 def test_whole_domain_removal_drops_sg(tgen):
     """VNI 300's device has a multicast group: declared, zebra holds its
-    (S,G) and (*,G). The services removed but for the BGP of l3vpn default:
+    (S,G) and (*,G). The services removed but for the BGP of vrf default:
     none left, as when only its bridge domain goes (declared again, then
     bd300 removed)."""
     r1 = tgen.gears["r1"]
     assert zebra_allocations(r1, SG) == 0, zebra_allocations(r1, SG)
-    edit_ok(r1, "merge", ROOT, services((300,)))
+    edits_ok(r1, vrf_edits("merge", services((300,))))
     expect(check_l2_vnis, r1, [300])
     expect(lambda: topotest.json_cmp(zebra_vni(r1, 300), {"mcastGroup": "239.1.1.30"}))
     expect(check_sg_count, r1, lambda n: n > 0)
@@ -185,10 +188,10 @@ def test_whole_domain_removal_drops_sg(tgen):
     expect(check_evpn_off, r1)
     expect(check_sg_count, r1, lambda n: n == 0)
 
-    edit_ok(r1, "merge", ROOT, services((300,)))
+    edits_ok(r1, vrf_edits("merge", services((300,))))
     expect(check_l2_vnis, r1, [300])
     expect(check_sg_count, r1, lambda n: n > 0)
-    edit_ok(r1, "remove", L3VPN + "/vpls[name='bd300']")
+    edit_ok(r1, "remove", VPLS + "[name='bd300']")
     expect(check_l2_vnis, r1, [])
     expect(check_sg_count, r1, lambda n: n == 0)
 
@@ -268,7 +271,7 @@ def test_unchanged_set_skips_the_reconcile(tgen):
     )
     expect(check_log, r1, UNCHANGED, 1, at)
     at = log_length(r1)
-    edit_ok(r1, "merge", ROOT, services((100, 200)))
+    edits_ok(r1, vrf_edits("merge", services((100, 200))))
     expect(check_l2_vnis, r1, [100, 200])
     assert check_log(r1, UNCHANGED, 0, at) is None, check_log(r1, UNCHANGED, 0, at)
 

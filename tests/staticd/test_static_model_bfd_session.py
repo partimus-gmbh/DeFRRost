@@ -10,10 +10,10 @@ class TestStaticModelBfdSession(frrtest.TestMultiOut):
 
 
 PLACES = [
-    "one l3vpn",
-    "two l3vpns of two VRFs",
-    "two l3vpns, the second leaking into the first one's VRF",
-    "one l3vpn, the second leaking into another VRF",
+    "one vrf",
+    "two vrfs of two Linux VRFs",
+    "two vrfs, the second leaking into the first one's Linux VRF",
+    "one vrf, the second leaking into another Linux VRF",
 ]
 FAMILIES = ["IPv4", "IPv6 global", "IPv6 link-local"]
 

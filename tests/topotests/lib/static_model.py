@@ -9,7 +9,8 @@ Classic route lines ("ip route", "ipv6 route", "ip mroute", each with its
 "no" form) change the static routes of a router in mgmtd's running
 datastore as the classic commands changed its routes: the lines are read
 by tools/bgp-convert/static.py (apply_line()), loaded from the tree by its
-path, and the l3vpns they change are committed in one commit.
+path, and the entries of the vrf list (frr-vrf:vrf) they change are
+committed in one commit.
 
 create_static_routes() of lib/common_config.py goes through configure().
 With build=True the lines wait for the next load_config_to_routers() of
@@ -23,11 +24,8 @@ import os
 import shlex
 import sys
 
-from lib.mgmt_edit import _edits_result
+from lib.mgmt_edit import VRF_LIST, _edits_result, vrf_entries, vrf_xpath
 from lib.topogen import get_topogen
-
-SERVICES = "frr-services:services"
-L3VPN = "/frr-services:services/l3vpn[name='%s']"
 
 _TOOL_DIR = os.path.join(
     os.path.dirname(os.path.realpath(__file__)),
@@ -67,41 +65,38 @@ Refused = tool.Refused
 
 
 def running(node):
-    "The content of frr-services:services in mgmtd's running datastore."
-    out = node.vtysh_cmd(
-        "show mgmt datastore-contents running xpath /%s json" % SERVICES
-    ).strip()
-    if out in ("", "(null)", "{}"):
-        return {}
-    return json.loads(out).get(SERVICES, {})
+    """The vrf list in mgmtd's running datastore as a document
+    ({VRF_LIST: entries}), {} without entries."""
+    entries = vrf_entries(node)
+    return {VRF_LIST: entries} if entries else {}
 
 
 def with_routes(node, tree):
-    """tree, the content of a replace of the services ({SERVICES: {...}}),
-    with the static routes node runs: each l3vpn keeps its routes, an l3vpn
+    """tree, the content of a replace, with the static routes node runs:
+    where tree holds the vrf list, each entry keeps its routes, an entry
     that tree does not hold comes with its routes only, routes that tree
-    sets for an l3vpn stay as they are. A test that puts the whole
-    services so changes every service but the static routes, which
-    classic lines kept beside the services."""
+    sets for an entry stay as they are. A tree without the vrf list
+    changes no static route and comes back as it is."""
     tree = copy.deepcopy(tree)
-    l3vpns = tree.setdefault(SERVICES, {}).setdefault("l3vpn", [])
-    entries = {entry["name"]: entry for entry in l3vpns}
-    for entry in running(node).get("l3vpn", []):
+    if VRF_LIST not in tree:
+        return tree
+    entries = {entry["name"]: entry for entry in tree[VRF_LIST]}
+    for entry in running(node).get(VRF_LIST, []):
         if tool.TOP not in entry:
             continue
         mine = entries.get(entry["name"])
         if mine is None:
-            mine = {k: entry[k] for k in ("name", "vrf") if k in entry}
-            l3vpns.append(mine)
+            mine = {"name": entry["name"]}
+            tree[VRF_LIST].append(mine)
         mine.setdefault(tool.TOP, copy.deepcopy(entry[tool.TOP]))
     return tree
 
 
-def route_entry(services, prefix, l3vpn="default"):
-    """The entry of prefix in the static routes of l3vpn in services (the
-    content of frr-services:services), or None."""
-    for entry in services.get("l3vpn", []):
-        if entry["name"] != l3vpn:
+def route_entry(doc, prefix, vrf="default"):
+    """The entry of prefix in the static routes of the vrf entry vrf of doc
+    (a document with the vrf list), or None."""
+    for entry in doc.get(VRF_LIST, []):
+        if entry["name"] != vrf:
             continue
         for route in entry.get(tool.TOP, {}).get("route", []):
             if route["prefix"] == prefix:
@@ -118,17 +113,18 @@ def _sorted(data):
     return data
 
 
-def route_is(node, prefix, lines, l3vpn="default"):
+def route_is(node, prefix, lines, vrf="default"):
     """None when node runs the route of prefix as the classic lines alone
     set it (no route for no line of prefix), else the entry node runs."""
-    got = route_entry(running(node), prefix, l3vpn)
-    want = route_entry(changed({}, lines), prefix, l3vpn)
+    got = route_entry(running(node), prefix, vrf)
+    want = route_entry(changed({}, lines), prefix, vrf)
     return None if _sorted(got) == _sorted(want) else got
 
 
-def changed(services, lines):
-    "services after lines; Refused for a line frr-static cannot take."
-    new = copy.deepcopy(services)
+def changed(doc, lines):
+    """doc, a document with the vrf list, after lines; Refused for a line
+    frr-static cannot take."""
+    new = copy.deepcopy(doc)
     for line in lines:
         line = line.strip()
         if line:
@@ -136,49 +132,54 @@ def changed(services, lines):
     return new
 
 
-def _gateway_l3vpns(tree, names):
-    "Add to names the l3vpns that the gateways in tree name."
+def _gateway_vrfs(tree, names):
+    "Add to names the vrf entries that the gateways in tree name."
     if isinstance(tree, dict):
         for key, value in tree.items():
             if key == "gateway":
                 for hop in value:
-                    if "l3vpn" in hop:
-                        names.add(hop["l3vpn"])
+                    if "vrf" in hop:
+                        names.add(hop["vrf"])
             else:
-                _gateway_l3vpns(value, names)
+                _gateway_vrfs(value, names)
     elif isinstance(tree, list):
         for value in tree:
-            _gateway_l3vpns(value, names)
+            _gateway_vrfs(value, names)
+
+
+# What an entry holds that static routes made: it goes with its last route.
+ROUTES_ONLY = {"name", "linux-vrf", tool.TOP}
 
 
 def edits(old, new):
-    """The edits from old to new, contents of frr-services:services: an
-    l3vpn that is new is merged whole, first, also one that holds no route
-    and is there only because a gateway's nexthop-vrf names it, the static
-    routes of one that is there are replaced or removed. An l3vpn that
-    held nothing but its static routes goes with its last route, as it
-    came with its first, unless a gateway still names it."""
+    """The edits from old to new, documents with the vrf list: an entry
+    that is new is merged whole at its own path, first, also one that holds
+    no route and is there only because a gateway's nexthop-vrf names it,
+    the static routes of one that is there are replaced or removed. An
+    entry that held nothing but its static routes goes with its last
+    route, as it came with its first, unless a gateway still names it."""
     out = []
     made = []
-    before = {e["name"]: e for e in old.get("l3vpn", [])}
+    before = {e["name"]: e for e in old.get(VRF_LIST, [])}
     named = set()
-    for entry in new.get("l3vpn", []):
-        _gateway_l3vpns(entry.get(tool.TOP), named)
-    for entry in new.get("l3vpn", []):
+    for entry in new.get(VRF_LIST, []):
+        _gateway_vrfs(entry.get(tool.TOP), named)
+    for entry in new.get(VRF_LIST, []):
         name = entry["name"]
         tree = entry.get(tool.TOP)
         if name not in before:
             if tree or name in named:
-                made.append(("merge", "/" + SERVICES, {SERVICES: {"l3vpn": [entry]}}))
+                made.append(("merge", vrf_xpath(name), {VRF_LIST: [entry]}))
             continue
         if tree == before[name].get(tool.TOP):
             continue
+        routes = vrf_xpath(name, "/" + tool.TOP)
         if tree:
-            out.append(("replace", (L3VPN % name) + "/" + tool.TOP, {tool.TOP: tree}))
-        elif set(before[name]) <= {"name", "vrf", tool.TOP} and name not in named:
-            out.append(("remove", L3VPN % name, None))
+            out.append(("replace", routes, {tool.TOP: tree}))
+        elif set(before[name]) <= ROUTES_ONLY and name not in named:
+            out.append(("remove", vrf_xpath(name), None))
         else:
-            out.append(("remove", (L3VPN % name) + "/" + tool.TOP, None))
+            out.append(("remove", routes, None))
     return made + out
 
 

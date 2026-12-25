@@ -52,7 +52,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -216,45 +220,35 @@ def test_bgp_administrative_reset_gr():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.2",
-                                    "timers": {"delay-open": 60},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.255.2", "timers": {"delay-open": 60}}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.1",
-                                    "timers": {"delay-open": 60},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.255.1", "timers": {"delay-open": 60}}
+                        ]
+                    },
+                }
+            ]
         },
     )
     r2.vtysh_cmd("clear ip bgp 192.168.255.1")
@@ -305,30 +299,28 @@ def test_bgp_hard_reset_gr():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/timers/delay-open",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/timers/delay-open",
     )
     edits_ok(
         r2,
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.1']/timers/delay-open",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.1']/timers/delay-open",
                 None,
             ),
             (
                 "merge",
-                "/frr-services:services",
+                vrf_xpath("default"),
                 {
-                    "frr-services:services": {
-                        "l3vpn": [
-                            {
-                                "name": "default",
-                                "frr-bgp:bgp": {
-                                    "send-hard-reset-on-administrative-reset": True
-                                },
-                            }
-                        ]
-                    }
+                    "frr-vrf:vrf": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "send-hard-reset-on-administrative-reset": True
+                            },
+                        }
+                    ]
                 },
             ),
         ],
@@ -353,45 +345,35 @@ def test_bgp_hard_reset_gr():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.2",
-                                    "timers": {"delay-open": 60},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.255.2", "timers": {"delay-open": 60}}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         r2,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.1",
-                                    "timers": {"delay-open": 60},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.255.1", "timers": {"delay-open": 60}}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -464,12 +446,12 @@ def test_bgp_hard_reset_gr_doppelganger():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/timers/delay-open",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/timers/delay-open",
     )
     edit_ok(
         r2,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.1']/timers/delay-open",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.1']/timers/delay-open",
     )
 
     def _bgp_converge():
@@ -494,23 +476,18 @@ def test_bgp_hard_reset_gr_doppelganger():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.255.2",
-                                    "timers": {"delay-open": 5},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.255.2", "timers": {"delay-open": 5}}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -545,7 +522,7 @@ def test_bgp_hard_reset_gr_doppelganger():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/timers/delay-open",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.255.2']/timers/delay-open",
     )
 
 

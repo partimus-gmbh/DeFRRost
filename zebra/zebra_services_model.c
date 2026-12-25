@@ -22,20 +22,90 @@
 
 #include "zebra/zebra_services.h"
 
-const char *zsvc_l3vpn_vrf(const struct lyd_node *l3vpn, bool *configured)
+bool zsvc_is_vrf_entry(const struct lyd_node *dnode)
 {
-	return vrf_of_l3vpn(l3vpn, configured);
+	return dnode && dnode->schema->nodetype == LYS_LIST &&
+	       !strcmp(dnode->schema->name, "vrf") &&
+	       !strcmp(dnode->schema->module->name, "frr-vrf");
+}
+
+const struct lyd_node *zsvc_vrf_first(const struct lyd_node *tree)
+{
+	const struct lyd_node *top;
+
+	while (tree && lyd_parent(tree))
+		tree = lyd_parent(tree);
+	for (top = tree ? lyd_first_sibling(tree) : NULL; top; top = top->next)
+		if (zsvc_is_vrf_entry(top))
+			return top;
+	return NULL;
+}
+
+const struct lyd_node *zsvc_vrf_next(const struct lyd_node *vrf)
+{
+	for (vrf = vrf->next; vrf; vrf = vrf->next)
+		if (zsvc_is_vrf_entry(vrf))
+			return vrf;
+	return NULL;
+}
+
+const struct lyd_node *zsvc_vrf_named(const struct lyd_node *tree, const char *name)
+{
+	const struct lyd_node *vrf;
+
+	for (vrf = zsvc_vrf_first(tree); vrf && name; vrf = zsvc_vrf_next(vrf))
+		if (!strcmp(yang_dnode_get_string(vrf, "name"), name))
+			return vrf;
+	return NULL;
+}
+
+const struct lyd_node *zsvc_services_of(const struct lyd_node *tree)
+{
+	const struct lyd_node *top;
+
+	while (tree && lyd_parent(tree))
+		tree = lyd_parent(tree);
+	for (top = tree ? lyd_first_sibling(tree) : NULL; top; top = top->next)
+		if (!strcmp(top->schema->name, "services") &&
+		    !strcmp(top->schema->module->name, "frr-services"))
+			return top;
+	return NULL;
+}
+
+/* The children of node, none for NULL */
+static const struct lyd_node *svc_children(const struct lyd_node *node)
+{
+	return node ? lyd_child(node) : NULL;
+}
+
+/* The children of the l3vpn block of a vrf entry, none without it */
+static const struct lyd_node *svc_l3vpn_child(const struct lyd_node *vrf)
+{
+	return svc_children(yang_dnode_get(vrf, "frr-services:l3vpn"));
+}
+
+const char *zsvc_vrf_linux(const struct lyd_node *vrf, bool *configured)
+{
+	return vrf_model_linux_vrf(vrf, configured);
+}
+
+const char *zsvc_vpls_tenant_linux(const struct lyd_node *vpls)
+{
+	const struct lyd_node *vrf;
+
+	if (!yang_dnode_exists(vpls, "vrf"))
+		return VRF_DEFAULT_NAME;
+	vrf = zsvc_vrf_named(vpls, yang_dnode_get_string(vpls, "vrf"));
+	return vrf ? zsvc_vrf_linux(vrf, NULL) : NULL;
 }
 
 void zsvc_underlay_vrf(const struct lyd_node *domain, char *vrf, size_t size)
 {
-	const struct lyd_node *l3vpn = NULL;
+	const struct lyd_node *entry = NULL;
 
-	if (domain && yang_dnode_exists(domain, "underlay-l3vpn"))
-		/* a name-type has no quote; the leafref has the entry */
-		l3vpn = yang_dnode_getf(domain, "/frr-services:services/l3vpn[name=%pSX]",
-					yang_dnode_get_string(domain, "underlay-l3vpn"));
-	strlcpy(vrf, l3vpn ? zsvc_l3vpn_vrf(l3vpn, NULL) : VRF_DEFAULT_NAME, size);
+	if (domain && yang_dnode_exists(domain, "underlay-vrf"))
+		entry = zsvc_vrf_named(domain, yang_dnode_get_string(domain, "underlay-vrf"));
+	strlcpy(vrf, entry ? zsvc_vrf_linux(entry, NULL) : VRF_DEFAULT_NAME, size);
 }
 
 bool zsvc_anycast_mac(const struct lyd_node *anycast, bool ipv6, struct ethaddr *mac)
@@ -522,9 +592,12 @@ static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, cha
 /* the EVPN service leaves                                            */
 /* ------------------------------------------------------------------ */
 
-/* The parts of the tree the table covers, below /frr-services:services. */
+/*
+ * The parts of the tree the table covers: below /frr-services:services, and
+ * below each /frr-vrf:vrf entry for its l3vpn block.
+ */
 const char *const zsvc_evpn_roots[] = {
-	"evpn", "domain", "l3vpn/evpn", "l3vpn/domain", "l3vpn/vpls/domain", NULL,
+	"evpn", "domain", "l3vpn/evpn", "l3vpn/domain", "vpls/domain", NULL,
 };
 
 #define SVC_Z ZSVC_OWNER_ZEBRA
@@ -550,7 +623,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	/* a domain */
 	{ "domain", SVC_Z | SVC_B },
 	{ "domain/transport/vxlan/admin-state", SVC_Z },
-	{ "domain/underlay-l3vpn", SVC_Z | SVC_B },
+	{ "domain/underlay-vrf", SVC_Z | SVC_B },
 	{ "domain/evpn/default-gateway-community/receive", SVC_Z },
 	{ "domain/evpn/arp-nd-community/send", SVC_Z },
 	{ "domain/evpn/arp-nd-community/default-router-flag", SVC_Z },
@@ -584,18 +657,18 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "l3vpn/domain/evpn/rt2-irb-model/send", SVC_B },
 
 	/* a bridge domain in a domain */
-	{ "l3vpn/vpls/domain", SVC_Z },
-	{ "l3vpn/vpls/domain/evpn/vni", SVC_Z | SVC_B },
-	{ "l3vpn/vpls/domain/evpn/mac-ip/advertise", SVC_Z },
-	{ "l3vpn/vpls/domain/evpn/default-gateway-community/receive", SVC_Z },
-	{ "l3vpn/vpls/domain/evpn/arp-nd-community/send", SVC_Z },
-	{ "l3vpn/vpls/domain/evpn/arp-nd-community/default-router-flag", SVC_Z },
-	{ "l3vpn/vpls/domain/evpn/arp-nd-community/receive-immutable-flag", SVC_Z },
-	{ "l3vpn/vpls/domain/evpn/arp-nd-community/anycast-override-flag", SVC_Z },
-	{ "l3vpn/vpls/domain/evpn/rd", SVC_B, .below = true },
-	{ "l3vpn/vpls/domain/evpn/route-target", SVC_B, .below = true },
-	{ "l3vpn/vpls/domain/evpn/flooding", SVC_Z | SVC_B },
-	{ "l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route", SVC_Z },
+	{ "vpls/domain", SVC_Z },
+	{ "vpls/domain/evpn/vni", SVC_Z | SVC_B },
+	{ "vpls/domain/evpn/mac-ip/advertise", SVC_Z },
+	{ "vpls/domain/evpn/default-gateway-community/receive", SVC_Z },
+	{ "vpls/domain/evpn/arp-nd-community/send", SVC_Z },
+	{ "vpls/domain/evpn/arp-nd-community/default-router-flag", SVC_Z },
+	{ "vpls/domain/evpn/arp-nd-community/receive-immutable-flag", SVC_Z },
+	{ "vpls/domain/evpn/arp-nd-community/anycast-override-flag", SVC_Z },
+	{ "vpls/domain/evpn/rd", SVC_B, .below = true },
+	{ "vpls/domain/evpn/route-target", SVC_B, .below = true },
+	{ "vpls/domain/evpn/flooding", SVC_Z | SVC_B },
+	{ "vpls/domain/evpn/advertise-subnet-prefix-route", SVC_Z },
 
 	{ NULL },
 };
@@ -635,7 +708,10 @@ const struct zsvc_evpn_row *zsvc_evpn_row_of(const char *path)
 	return NULL;
 }
 
-/* The data path of node below services, without keys: "domain/evpn/flooding". */
+/*
+ * The data path of node below top (services, or a vrf entry), without keys:
+ * "domain/evpn/flooding", "l3vpn/domain/evpn/l3vni".
+ */
 static void svc_evpn_path(const struct lyd_node *services, const struct lyd_node *node, char *path,
 			  size_t size)
 {
@@ -659,6 +735,7 @@ static void svc_evpn_path(const struct lyd_node *services, const struct lyd_node
  */
 static const struct lyd_node *svc_evpn_not_built(const struct lyd_node *services,
 						 const struct lyd_node *top)
+/* services: the node the paths are relative to, services or a vrf entry */
 {
 	const struct zsvc_evpn_row *row;
 	const struct lyd_node *first_entry = NULL;
@@ -685,36 +762,55 @@ static const struct lyd_node *svc_evpn_not_built(const struct lyd_node *services
 	return first_entry;
 }
 
-/* The first node of the parts of zsvc_evpn_roots that no daemon applies. */
-static const struct lyd_node *svc_evpn_first_not_built(const struct lyd_node *services)
+/* The first node below the children of top in roots that no daemon applies. */
+static const struct lyd_node *svc_evpn_first_below(const struct lyd_node *top,
+						   const char *const *roots)
 {
-	const struct lyd_node *child, *sub, *bd, *found = NULL;
+	const struct lyd_node *child, *bd, *found;
 
-	LY_LIST_FOR (lyd_child(services), child) {
-		if (strmatch(child->schema->name, "evpn") ||
-		    strmatch(child->schema->name, "domain"))
-			found = svc_evpn_not_built(services, child);
-		if (found)
-			return found;
-		if (strcmp(child->schema->name, "l3vpn"))
-			continue;
-		LY_LIST_FOR (lyd_child(child), sub) {
-			if (strmatch(sub->schema->name, "evpn") ||
-			    strmatch(sub->schema->name, "domain"))
-				found = svc_evpn_not_built(services, sub);
+	LY_LIST_FOR (top ? lyd_child(top) : NULL, child) {
+		for (const char *const *root = roots; *root; root++) {
+			if (strcmp(child->schema->name, *root))
+				continue;
+			found = svc_evpn_not_built(top, child);
 			if (found)
 				return found;
-			if (strcmp(sub->schema->name, "vpls"))
+		}
+		if (top->schema->nodetype == LYS_LIST || strcmp(child->schema->name, "vpls"))
+			continue;
+		LY_LIST_FOR (lyd_child(child), bd) {
+			if (strcmp(bd->schema->name, "domain"))
 				continue;
-			LY_LIST_FOR (lyd_child(sub), bd) {
-				if (strmatch(bd->schema->name, "domain"))
-					found = svc_evpn_not_built(services, bd);
-				if (found)
-					return found;
-			}
+			found = svc_evpn_not_built(top, bd);
+			if (found)
+				return found;
 		}
 	}
 	return NULL;
+}
+
+/*
+ * The first node of the parts of zsvc_evpn_roots that no daemon applies:
+ * the node's evpn, the domains and the bridge domains' domains, then the
+ * evpn and the domains of each vrf entry's l3vpn block.
+ */
+static const struct lyd_node *svc_evpn_first_not_built(const struct lyd_node *tree)
+{
+	static const char *const services_roots[] = { "evpn", "domain", NULL };
+	const struct lyd_node *vrf, *l3vpn, *found, *at;
+
+	found = svc_evpn_first_below(zsvc_services_of(tree), services_roots);
+	for (vrf = zsvc_vrf_first(tree); vrf && !found; vrf = zsvc_vrf_next(vrf)) {
+		l3vpn = yang_dnode_get(vrf, "frr-services:l3vpn");
+		LY_LIST_FOR (l3vpn ? lyd_child(l3vpn) : NULL, at) {
+			if (strmatch(at->schema->name, "evpn") ||
+			    strmatch(at->schema->name, "domain"))
+				found = svc_evpn_not_built(vrf, at);
+			if (found)
+				break;
+		}
+	}
+	return found;
 }
 
 /*
@@ -789,57 +885,57 @@ static const struct zsvc_l3vni *svc_legacy_find(const struct zsvc_l3vni *legacy,
 	return NULL;
 }
 
-int zsvc_check_legacy_l3vnis(const struct lyd_node *services, const struct zsvc_l3vni *legacy,
+int zsvc_check_legacy_l3vnis(const struct lyd_node *tree, const struct zsvc_l3vni *legacy,
 			     char *errmsg, size_t errmsg_len)
 {
-	const struct lyd_node *l3vpn, *child, *dom;
+	const struct lyd_node *vrf, *vpls, *dom;
 	const struct zsvc_l3vni *l3;
-	const char *name, *vrf;
+	const char *name, *linux_vrf;
 
-	LY_LIST_FOR (services ? lyd_child(services) : NULL, l3vpn) {
-		if (strcmp(l3vpn->schema->name, "l3vpn"))
-			continue;
-		name = yang_dnode_get_string(l3vpn, "name");
-		vrf = zsvc_l3vpn_vrf(l3vpn, NULL);
-		LY_LIST_FOR (lyd_child(l3vpn), child) {
-			/* the L3VNI of the tenant: its VNI and its VRF */
-			if (strmatch(child->schema->name, "domain") &&
-			    yang_dnode_exists(child, "evpn/l3vni")) {
-				vni_t vni = yang_dnode_get_uint32(child, "evpn/l3vni");
+	for (vrf = zsvc_vrf_first(tree); vrf; vrf = zsvc_vrf_next(vrf)) {
+		name = yang_dnode_get_string(vrf, "name");
+		linux_vrf = zsvc_vrf_linux(vrf, NULL);
+		/* the L3VNI of the tenant: its VNI and its VRF */
+		LY_LIST_FOR (svc_l3vpn_child(vrf), dom) {
+			vni_t vni;
 
-				l3 = svc_legacy_find(legacy, vni, NULL);
-				if (l3) {
-					snprintfrr(errmsg, errmsg_len,
-						   "VNI %u is the L3VNI of l3vpn %s and the l3vni-id of VRF %s: remove one first, a VNI has one owner",
-						   vni, name, l3->vrf);
-					return NB_ERR_VALIDATION;
-				}
-				l3 = svc_legacy_find(legacy, 0, vrf);
-				if (l3) {
-					snprintfrr(errmsg, errmsg_len,
-						   "VRF %s has the l3vni-id %u and the L3VNI %u of l3vpn %s: remove one first, a VRF has one L3VNI",
-						   vrf, l3->vni, vni, name);
-					return NB_ERR_VALIDATION;
-				}
-			}
-			/* the VNI of each of its bridge domains */
-			if (strcmp(child->schema->name, "vpls"))
+			if (strcmp(dom->schema->name, "domain") ||
+			    !yang_dnode_exists(dom, "evpn/l3vni"))
 				continue;
-			LY_LIST_FOR (lyd_child(child), dom) {
-				vni_t vni;
+			vni = yang_dnode_get_uint32(dom, "evpn/l3vni");
+			l3 = svc_legacy_find(legacy, vni, NULL);
+			if (l3) {
+				snprintfrr(errmsg, errmsg_len,
+					   "VNI %u is the L3VNI of vrf %s and the l3vni-id of VRF %s: remove one first, a VNI has one owner",
+					   vni, name, l3->vrf);
+				return NB_ERR_VALIDATION;
+			}
+			l3 = svc_legacy_find(legacy, 0, linux_vrf);
+			if (l3) {
+				snprintfrr(errmsg, errmsg_len,
+					   "VRF %s has the l3vni-id %u and the L3VNI %u of vrf %s: remove one first, a VRF has one L3VNI",
+					   linux_vrf, l3->vni, vni, name);
+				return NB_ERR_VALIDATION;
+			}
+		}
+	}
+	/* the VNI of each bridge domain */
+	LY_LIST_FOR (svc_children(zsvc_services_of(tree)), vpls) {
+		if (strcmp(vpls->schema->name, "vpls"))
+			continue;
+		LY_LIST_FOR (lyd_child(vpls), dom) {
+			vni_t vni;
 
-				if (strcmp(dom->schema->name, "domain") ||
-				    !yang_dnode_exists(dom, "evpn/vni"))
-					continue;
-				vni = yang_dnode_get_uint32(dom, "evpn/vni");
-				l3 = svc_legacy_find(legacy, vni, NULL);
-				if (l3) {
-					snprintfrr(errmsg, errmsg_len,
-						   "VNI %u of l3vpn %s vpls %s is the l3vni-id of VRF %s: remove one first, a VNI has one owner",
-						   vni, name, yang_dnode_get_string(child, "name"),
-						   l3->vrf);
-					return NB_ERR_VALIDATION;
-				}
+			if (strcmp(dom->schema->name, "domain") ||
+			    !yang_dnode_exists(dom, "evpn/vni"))
+				continue;
+			vni = yang_dnode_get_uint32(dom, "evpn/vni");
+			l3 = svc_legacy_find(legacy, vni, NULL);
+			if (l3) {
+				snprintfrr(errmsg, errmsg_len,
+					   "VNI %u of vpls %s is the l3vni-id of VRF %s: remove one first, a VNI has one owner",
+					   vni, yang_dnode_get_string(vpls, "name"), l3->vrf);
+				return NB_ERR_VALIDATION;
 			}
 		}
 	}
@@ -847,36 +943,33 @@ int zsvc_check_legacy_l3vnis(const struct lyd_node *services, const struct zsvc_
 }
 
 /*
- * A services VNI equal to a legacy l3vni-id of frr-zebra, and an l3vpn
+ * A services VNI equal to a legacy l3vni-id of frr-zebra, and a vrf entry
  * with an l3vni whose VRF has a legacy l3vni-id, are refused;
  * zsvc_validate_on runs it for a change of a legacy l3vni-id alone, so the
  * conflict is refused whichever module's edit makes it.
  */
-static int svc_check_legacy_vnis(const struct lyd_node *root, const struct lyd_node *services,
-				 char *errmsg, size_t errmsg_len)
+static int svc_check_legacy_vnis(const struct lyd_node *root, char *errmsg, size_t errmsg_len)
 {
 	struct zsvc_l3vni *legacy = svc_legacy_l3vnis(root);
-	int ret = zsvc_check_legacy_l3vnis(services, legacy, errmsg, errmsg_len);
+	int ret = zsvc_check_legacy_l3vnis(root, legacy, errmsg, errmsg_len);
 
 	darr_free(legacy);
 	return ret;
 }
 
-struct zsvc_l3vni *zsvc_l3vni_declared(const struct lyd_node *services)
+struct zsvc_l3vni *zsvc_l3vni_declared(const struct lyd_node *tree)
 {
-	const struct lyd_node *l3vpn, *dom;
+	const struct lyd_node *vrf, *dom;
 	struct zsvc_l3vni *declared = NULL, *l3;
 
-	LY_LIST_FOR (services ? lyd_child(services) : NULL, l3vpn) {
-		if (strcmp(l3vpn->schema->name, "l3vpn"))
-			continue;
-		LY_LIST_FOR (lyd_child(l3vpn), dom) {
+	for (vrf = zsvc_vrf_first(tree); vrf; vrf = zsvc_vrf_next(vrf)) {
+		LY_LIST_FOR (svc_l3vpn_child(vrf), dom) {
 			if (strcmp(dom->schema->name, "domain") ||
 			    !yang_dnode_exists(dom, "evpn/l3vni"))
 				continue;
 			l3 = darr_append(declared);
 			memset(l3, 0, sizeof(*l3));
-			strlcpy(l3->vrf, zsvc_l3vpn_vrf(l3vpn, NULL), sizeof(l3->vrf));
+			strlcpy(l3->vrf, zsvc_vrf_linux(vrf, NULL), sizeof(l3->vrf));
 			l3->vni = yang_dnode_get_uint32(dom, "evpn/l3vni");
 			l3->owner = ZSVC_L3_SERVICE;
 		}
@@ -925,12 +1018,12 @@ void zsvc_l3vni_plan(const struct zsvc_l3vni *realized, const struct zsvc_l3vni 
 
 /* The rows zebra applies from the tree in model mode only, besides bgpd's. */
 static const char *const svc_by_mode[] = {
-	"domain/underlay-l3vpn",
+	"domain/underlay-vrf",
 	"domain/evpn/flooding",
 	"domain/evpn/duplicate-address-detection",
 	"l3vpn/domain/evpn/l3vni",
-	"l3vpn/vpls/domain/evpn/flooding",
-	"l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route",
+	"vpls/domain/evpn/flooding",
+	"vpls/domain/evpn/advertise-subnet-prefix-route",
 	NULL,
 };
 
@@ -948,25 +1041,53 @@ static bool svc_mode_owned_row(const struct zsvc_evpn_row *row)
 	return false;
 }
 
-bool zsvc_evpn_mode_owned(const struct lyd_node *services, char *path, size_t size)
+/*
+ * Whether leaf (at the data path rel) is the mandatory underlay-vrf of a
+ * domain that names the default VRF: what every mode does without it.
+ */
+static bool svc_underlay_default(const char *rel, const struct lyd_node *leaf)
+{
+	char vrf[VRF_NAMSIZ];
+
+	if (!strmatch(rel, "domain/underlay-vrf"))
+		return false;
+	zsvc_underlay_vrf(lyd_parent(leaf), vrf, sizeof(vrf));
+	return strmatch(vrf, VRF_DEFAULT_NAME);
+}
+
+/* The first leaf below top, with paths relative to it, see zsvc_evpn_mode_owned(). */
+static bool svc_mode_owned_below(const struct lyd_node *top, char *path, size_t size)
 {
 	char rel[XPATH_MAXLEN];
 	struct lyd_node *at;
 
-	if (!services)
+	if (!top)
 		return false;
-	LYD_TREE_DFS_BEGIN (services, at) {
+	LYD_TREE_DFS_BEGIN (top, at) {
 		if (CHECK_FLAG(at->schema->nodetype, LYS_LEAF | LYS_LEAFLIST) &&
 		    !CHECK_FLAG(at->flags, LYD_DEFAULT) && !lysc_is_key(at->schema) &&
 		    !CHECK_FLAG(at->schema->flags, LYS_CONFIG_R)) {
-			svc_evpn_path(services, at, rel, sizeof(rel));
-			if (zsvc_evpn_in_scope(rel) && svc_mode_owned_row(zsvc_evpn_row_of(rel))) {
+			svc_evpn_path(top, at, rel, sizeof(rel));
+			if (zsvc_evpn_in_scope(rel) && svc_mode_owned_row(zsvc_evpn_row_of(rel)) &&
+			    !svc_underlay_default(rel, at)) {
 				yang_dnode_get_path(at, path, size);
 				return true;
 			}
 		}
-		LYD_TREE_DFS_END(services, at);
+		LYD_TREE_DFS_END(top, at);
 	}
+	return false;
+}
+
+bool zsvc_evpn_mode_owned(const struct lyd_node *tree, char *path, size_t size)
+{
+	const struct lyd_node *vrf;
+
+	if (svc_mode_owned_below(zsvc_services_of(tree), path, size))
+		return true;
+	for (vrf = zsvc_vrf_first(tree); vrf; vrf = zsvc_vrf_next(vrf))
+		if (svc_l3vpn_child(vrf) && svc_mode_owned_below(vrf, path, size))
+			return true;
 	return false;
 }
 
@@ -974,68 +1095,50 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 				      const struct nb_config_cbs *changes, char *errmsg,
 				      size_t errmsg_len)
 {
-	const struct lyd_node *services, *l3vpn, *vpls, *dom, *not_built;
-	struct svc_use *vrfs = NULL, *vnis = NULL;
+	const struct lyd_node *tree = candidate->dnode, *services, *vrf, *vpls, *dom, *not_built;
+	struct svc_use *vnis = NULL;
 	char xpath[XPATH_MAXLEN];
 	int dup, ret = NB_OK;
 
-	services = yang_dnode_get(candidate->dnode, "/frr-services:services");
-	if (!services)
-		return NB_OK;
+	services = zsvc_services_of(tree);
+	if (services)
+		ret = svc_check_one_domain(services, errmsg, errmsg_len);
 
-	ret = svc_check_one_domain(services, errmsg, errmsg_len);
-
-	LY_LIST_FOR (lyd_child(services), l3vpn) {
-		if (ret != NB_OK)
-			break;
-		if (strcmp(l3vpn->schema->name, "l3vpn"))
-			continue;
-
-		svc_use_add(&vrfs, zsvc_l3vpn_vrf(l3vpn, NULL), 0,
-			    yang_dnode_get_string(l3vpn, "name"));
-
-		/* one VNI: the L3VNI of the tenant in a domain takes the VNI there too */
-		LY_LIST_FOR (lyd_child(l3vpn), dom) {
+	/* one VNI: the L3VNI of the tenant in a domain takes the VNI there too */
+	for (vrf = zsvc_vrf_first(tree); vrf && ret == NB_OK; vrf = zsvc_vrf_next(vrf)) {
+		LY_LIST_FOR (svc_l3vpn_child(vrf), dom) {
 			char name[144];
 
 			if (strcmp(dom->schema->name, "domain") ||
 			    !yang_dnode_exists(dom, "evpn/l3vni"))
 				continue;
-			snprintfrr(name, sizeof(name), "the L3VNI of l3vpn %s",
-				   yang_dnode_get_string(l3vpn, "name"));
+			snprintfrr(name, sizeof(name), "the L3VNI of vrf %s",
+				   yang_dnode_get_string(vrf, "name"));
 			svc_use_add(&vnis, yang_dnode_get_string(dom, "name"),
 				    yang_dnode_get_uint32(dom, "evpn/l3vni"), name);
 		}
-
-		LY_LIST_FOR (lyd_child(l3vpn), vpls) {
-			char name[144];
-
-			if (strcmp(vpls->schema->name, "vpls"))
-				continue;
-			snprintfrr(name, sizeof(name), "l3vpn %s vpls %s",
-				   yang_dnode_get_string(l3vpn, "name"),
-				   yang_dnode_get_string(vpls, "name"));
-
-			ret = svc_check_irb(name, vpls, errmsg, errmsg_len);
-			if (ret != NB_OK)
-				break;
-
-			LY_LIST_FOR (lyd_child(vpls), dom) {
-				if (strcmp(dom->schema->name, "domain") ||
-				    !yang_dnode_exists(dom, "evpn/vni"))
-					continue;
-				svc_use_add(&vnis, yang_dnode_get_string(dom, "name"),
-					    yang_dnode_get_uint32(dom, "evpn/vni"), name);
-			}
-		}
 	}
 
-	/* The VRF name in use, configured or the l3vpn name, names one tenant. */
-	dup = ret == NB_OK ? svc_find_duplicate(vrfs) : -1;
-	if (dup >= 0) {
-		snprintfrr(errmsg, errmsg_len, "VRF %s is used by l3vpn %s and l3vpn %s",
-			   vrfs[dup].key, vrfs[dup - 1].what, vrfs[dup].what);
-		ret = NB_ERR_VALIDATION;
+	LY_LIST_FOR (svc_children(services), vpls) {
+		char name[144];
+
+		if (ret != NB_OK)
+			break;
+		if (strcmp(vpls->schema->name, "vpls"))
+			continue;
+		snprintfrr(name, sizeof(name), "vpls %s", yang_dnode_get_string(vpls, "name"));
+
+		ret = svc_check_irb(name, vpls, errmsg, errmsg_len);
+		if (ret != NB_OK)
+			break;
+
+		LY_LIST_FOR (lyd_child(vpls), dom) {
+			if (strcmp(dom->schema->name, "domain") ||
+			    !yang_dnode_exists(dom, "evpn/vni"))
+				continue;
+			svc_use_add(&vnis, yang_dnode_get_string(dom, "name"),
+				    yang_dnode_get_uint32(dom, "evpn/vni"), name);
+		}
 	}
 
 	/*
@@ -1053,15 +1156,14 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 		ret = NB_ERR_VALIDATION;
 	}
 
-	darr_free(vrfs);
 	darr_free(vnis);
 
 	/* the VNIs of frr-services against frr-zebra's legacy L3VNIs */
 	if (ret == NB_OK)
-		ret = svc_check_legacy_vnis(candidate->dnode, services, errmsg, errmsg_len);
+		ret = svc_check_legacy_vnis(tree, errmsg, errmsg_len);
 
 	/* last: a rule above names the conflict of nodes that are not built yet */
-	not_built = ret == NB_OK ? svc_evpn_first_not_built(services) : NULL;
+	not_built = ret == NB_OK ? svc_evpn_first_not_built(tree) : NULL;
 	if (not_built) {
 		yang_dnode_get_path(not_built, xpath, sizeof(xpath));
 		snprintfrr(errmsg, errmsg_len, "%s: " ZSVC_NOT_BUILT, xpath);
@@ -1073,10 +1175,12 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 /*
  * The nodes of other modules the rules read (frr_yang_module_info.
  * validate_on): the check of the services VNIs reads the legacy L3VNI of
- * every VRF, so a change of only that leaf runs the rules of frr-services.
+ * every VRF, and the entries of the root list with their Linux VRF, so a
+ * change of only such a node runs the rules of frr-services.
  */
 const char *const zsvc_validate_on[] = {
 	"/frr-vrf:lib/vrf/frr-zebra:zebra/l3vni-id",
+	"/frr-vrf:vrf",
 	NULL,
 };
 

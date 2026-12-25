@@ -42,7 +42,10 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 from time import sleep
 
 pytestmark = [pytest.mark.bgpd]
@@ -174,16 +177,14 @@ def test_bgp_community_update_path_change():
     edit_ok(
         tgen.gears["x1"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {"suppress-duplicate-updates": False},
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {"suppress-duplicate-updates": False},
+                }
+            ]
         },
     )
 

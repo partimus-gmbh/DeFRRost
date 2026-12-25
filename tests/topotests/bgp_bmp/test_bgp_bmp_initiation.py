@@ -129,7 +129,7 @@ def _station_group(router, name):
                     return found
         return None
 
-    group = find(datastore(router, "running", "/frr-services:services"))
+    group = find(datastore(router, "running", "/frr-vrf:vrf"))
     assert group is not None, "station-group %s is not in the running config" % name
     return group
 
@@ -164,7 +164,7 @@ def test_bmp_initiation_running_config():
             }
         },
         "Unsatisfied length",
-        "/frr-services:services",
+        "/frr-vrf:vrf",
     )
     initiation = _station_group(router, "bmp1").get("initiation")
     assert initiation["system-name"] == "router1", initiation

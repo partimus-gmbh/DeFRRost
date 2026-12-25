@@ -3,10 +3,10 @@
  * The BMP model (frr-bgp-bmp) as mgmtd and bgpd check it, on trees of the
  * real schema:
  * - the leaf table against the schema: every leaf and list below bmp, of
- *   the BGP of an l3vpn and of a view, is a row that bgpd applies, so a
+ *   the BGP of a vrf and of a view, is a row that bgpd applies, so a
  *   leaf the schema gains cannot be taken and ignored;
  * - a node written below bmp without a row is refused by its path;
- * - monitor-instance names an l3vpn, not a view, and not the l3vpn that
+ * - monitor-instance names a vrf, not a view, and not the vrf that
  *   holds the station-group;
  * - the name of the instance a monitor-instance names.
  *
@@ -34,7 +34,7 @@
 struct zebra_privs_t bgpd_privs = {};
 
 #define NOT_BUILT "this setting is not built yet in bgpd, remove it from the configuration"
-#define SELF	  "monitor-instance names the l3vpn that holds the station-group."
+#define SELF	  "monitor-instance names the vrf that holds the station-group."
 
 static struct event_loop *master;
 
@@ -118,21 +118,21 @@ static void refused(const char *name, const char *json, const char *want)
 	"\"frr-filter:lib\":{\"access-list\":[{\"type\":\"ipv4\",\"name\":\"A4\"},"               \
 	"{\"type\":\"ipv6\",\"name\":\"A6\"}]}"
 
-/* l3vpn default with AS 65001 and bmp, beside l3vpn red (VRF vrf-red) and the access-lists. */
-#define TREE(bmp, red_bmp)                                                                        \
-	"{" ACLS ",\"frr-services:services\":{\"l3vpn\":["                                        \
-	"{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,"                     \
-	"\"frr-bgp-bmp:bmp\":{" bmp "}}},"                                                        \
-	"{\"name\":\"red\",\"vrf\":\"vrf-red\",\"frr-bgp:bgp\":{\"frr-bgp-bmp:bmp\":{" red_bmp    \
-	"}}},{\"name\":\"blue\"}]}}"
+/* vrf default with AS 65001 and bmp, beside vrf red (VRF vrf-red) and the access-lists. */
+#define TREE(bmp, red_bmp)                                                                           \
+	"{" ACLS ",\"frr-vrf:vrf\":["                                                                \
+	"{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,"    \
+	"\"frr-bgp-bmp:bmp\":{" bmp "}}},"                                                           \
+	"{\"name\":\"red\",\"linux-vrf\":\"vrf-red\",\"frr-bgp:bgp\":{\"frr-bgp-bmp:bmp\":{" red_bmp \
+	"}}},{\"name\":\"blue\"}]}"
 
 /* TREE() with the view v1 and its bmp. */
 #define VIEW_TREE(bmp, view_bmp)                                                                  \
 	"{" ACLS ",\"frr-bgp:bgp\":{\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"      \
 	"\"frr-bgp-bmp:bmp\":{" view_bmp "}}]},"                                                  \
-	"\"frr-services:services\":{\"l3vpn\":["                                                  \
-	"{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,"                     \
-	"\"frr-bgp-bmp:bmp\":{" bmp "}}}]}}"
+	"\"frr-vrf:vrf\":["                                                                       \
+	"{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{\"autonomous-system\":65001," \
+	"\"frr-bgp-bmp:bmp\":{" bmp "}}}]}"
 
 #define GROUP_PATH BGP_MODEL_BASE "/frr-bgp-bmp:bmp/station-group[name='G']"
 
@@ -184,18 +184,18 @@ static void initiation_cases(void)
 
 static void tree_cases(void)
 {
-	accepted("tree: every leaf of a station-group of l3vpn default",
+	accepted("tree: every leaf of a station-group of vrf default",
 		 TREE("\"mirror-buffer-limit\":4096," GROUP(EVERY), ""));
 	accepted("tree: every leaf of a station-group of a view",
 		 VIEW_TREE("", "\"mirror-buffer-limit\":4096," GROUP(EVERY)));
 	accepted("tree: a station-group of a tenant",
 		 TREE("", GROUP(",\"connect\":[{\"host\":\"collector\",\"port\":1790}]")));
 	accepted("tree: no BMP", TREE("", ""));
-	accepted("monitor-instance: l3vpn default names a tenant",
+	accepted("monitor-instance: vrf default names a tenant",
 		 TREE(GROUP(",\"monitor-instance\":[\"red\",\"blue\"]"), ""));
-	accepted("monitor-instance: a tenant names l3vpn default",
+	accepted("monitor-instance: a tenant names vrf default",
 		 TREE("", GROUP(",\"monitor-instance\":[\"default\"]")));
-	accepted("monitor-instance: a view names l3vpn default and a tenant",
+	accepted("monitor-instance: a view names vrf default and a tenant",
 		 VIEW_TREE("", GROUP(",\"monitor-instance\":[\"default\"]")));
 	refused("listener: port 0",
 		TREE(GROUP(",\"listener\":[{\"address\":\"192.0.2.1\",\"port\":0}]"), ""),
@@ -204,13 +204,13 @@ static void tree_cases(void)
 		TREE(GROUP(",\"connect\":[{\"host\":\"192.0.2.9\",\"port\":0}]"), ""),
 		"value \"0\" is out of the allowed range");
 	initiation_cases();
-	refused("monitor-instance: l3vpn default names itself",
+	refused("monitor-instance: vrf default names itself",
 		TREE(GROUP(",\"monitor-instance\":[\"red\",\"default\"]"), ""), SELF);
 	refused("monitor-instance: a tenant names itself",
 		TREE("", GROUP(",\"monitor-instance\":[\"red\"]")), SELF);
 	refused("monitor-instance: a view is no l3vpn",
 		VIEW_TREE(GROUP(",\"monitor-instance\":[\"v1\"]"), ""), "leafref value \"v1\"");
-	refused("monitor-instance: an l3vpn the tree has not",
+	refused("monitor-instance: a vrf the tree has not",
 		TREE(GROUP(",\"monitor-instance\":[\"green\"]"), ""), "leafref value \"green\"");
 }
 
@@ -378,18 +378,18 @@ int main(int argc, char **argv)
 	debug_init();
 	nb_init(master, modules, array_size(modules), false);
 
-	schema_case("schema: every node below the bmp of an l3vpn is a row bgpd applies",
-		    "/frr-services:services/l3vpn/frr-bgp:bgp/frr-bgp-bmp:bmp");
+	schema_case("schema: every node below the bmp of a vrf is a row bgpd applies",
+		    "/frr-vrf:vrf/frr-bgp:bgp/frr-bgp-bmp:bmp");
 	schema_case("schema: every node below the bmp of a view is a row bgpd applies",
 		    "/frr-bgp:bgp/view/frr-bgp-bmp:bmp");
 	tree_cases();
 	unbuilt_cases();
 	first_case("first: none in a tree without BMP", TREE("", ""), "");
 	first_case("first: a station-group of a tenant", TREE("", GROUP("")),
-		   "/frr-services:services/l3vpn[name='red']/frr-bgp:bgp/frr-bgp-bmp:bmp/station-group[name='G']");
+		   "/frr-vrf:vrf[name='red']/frr-bgp:bgp/frr-bgp-bmp:bmp/station-group[name='G']");
 	first_case("first: the limit of a view", VIEW_TREE("", "\"mirror-buffer-limit\":0"),
 		   "/frr-bgp:bgp/view[name='v1']/frr-bgp-bmp:bmp/mirror-buffer-limit");
-	name_case("instance: l3vpn default is the default instance", "default", NULL);
+	name_case("instance: vrf default is the default instance", "default", NULL);
 	name_case("instance: a tenant is its VRF", "red", "vrf-red");
 	name_case("instance: a tenant without vrf is its name", "blue", "blue");
 

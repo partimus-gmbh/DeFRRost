@@ -755,9 +755,9 @@ const size_t routemap_readers_count = array_size(routemap_readers);
  */
 /* clang-format off */
 const struct routemap_process routemap_processes[] = {
-	{ "zebra", D_ZEBRA, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO, "zebra/main.c" },
+	{ "zebra", D_ZEBRA, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO, "zebra/main.c zebra/zebra_backend.h" },
 	{ "bgpd", D_BGP, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO,
-	  "bgpd/bgp_main.c bgpd/bgpd.c" },
+	  "bgpd/bgp_main.c bgpd/bgpd.c bgpd/bgp_model.h" },
 	{ "ospfd", D_OSPF, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO |
 	  ROUTEMAP_PROC_INSTANCES, "ospfd/ospf_main.c" },
 	{ "ospf6d", D_OSPF6, P_FILTER | P_RMAP | P_LISTS | P_FINFO | P_RINFO,
@@ -776,9 +776,9 @@ const struct routemap_process routemap_processes[] = {
 	{ "ldpd", 0, P_FILTER | P_LISTS | P_FINFO, "ldpd/ldpd.c", "the parent process only" },
 	{ "sharpd", 0, P_FILTER | P_LISTS | P_FINFO, "sharpd/sharp_main.c" },
 	{ "pbrd", 0, P_FILTER | P_LISTS | P_FINFO, "pbrd/pbr_main.c" },
-	{ "staticd", 0, P_FILTER | P_LISTS | P_FINFO, "staticd/static_main.c" },
-	{ "bfdd", 0, P_FILTER | P_LISTS | P_FINFO, "bfdd/bfdd.c" },
-	{ "vrrpd", 0, P_FILTER | P_LISTS | P_FINFO, "vrrpd/vrrp_main.c" },
+	{ "staticd", 0, P_FILTER | P_LISTS | P_FINFO, "staticd/static_main.c staticd/static_model.h" },
+	{ "bfdd", 0, P_FILTER | P_LISTS | P_FINFO, "bfdd/bfdd.c bfdd/bfd_model.h" },
+	{ "vrrpd", 0, P_FILTER | P_LISTS | P_FINFO, "vrrpd/vrrp_main.c vrrpd/vrrp_backend.h" },
 	{ "pathd", 0, P_FILTER | P_LISTS | P_FINFO, "pathd/path_main.c" },
 	/* its own access-class, applied by its local transaction */
 	{ "mgmtd", 0, P_FILTER, "mgmtd/mgmt_main.c" },

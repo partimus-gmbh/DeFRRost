@@ -20,7 +20,7 @@ import re
 import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import datastore, edit_ok, edits_ok, vrf_entries, vrf_list_edits
 from lib.static_model import rib_static, zebra_route_messages
 from lib.topogen import Topogen
 
@@ -28,7 +28,7 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 GW1 = "10.0.1.2"
 GW2 = "10.0.2.2"
 
@@ -58,27 +58,24 @@ def skip_on_failure(tgen):
 #
 
 
-def l3vpn(name, routes, vrf=None):
-    "An l3vpn with the static routes routes, none when routes is empty."
+def vrf_entry(name, routes, vrf=None):
+    "A vrf entry with the static routes routes, none when routes is empty."
     entry = {"name": name}
     if routes:
         entry["frr-static:static-routes"] = {"route": list(routes)}
     if vrf:
-        entry["vrf"] = vrf
+        entry["linux-vrf"] = vrf
     return entry
 
 
-def put(node, *l3vpns):
-    "The services become l3vpns, in one commit."
-    edits_ok(
-        node,
-        [("replace", SERVICES, {"frr-services:services": {"l3vpn": list(l3vpns)}})],
-    )
+def put(node, *entries):
+    "The vrf list becomes entries, in one commit."
+    edits_ok(node, vrf_list_edits(vrf_entries(node), list(entries)))
 
 
 def clear(node):
-    if datastore(node, "running", SERVICES):
-        edit_ok(node, "delete", SERVICES)
+    if datastore(node, "running", VRF):
+        edits_ok(node, vrf_list_edits(vrf_entries(node), []))
 
 
 def blackhole(prefix, distance=None, action=None):
@@ -178,9 +175,9 @@ def never_loses(node, prefix, change, want):
 #
 
 
-def test_two_l3vpns_exchange_their_vrfs(tgen):
-    """Two l3vpns with a route of one prefix exchange their VRFs in one
-    commit: each VRF ends with the route of the l3vpn now in it."""
+def test_two_vrf_entries_exchange_their_vrfs(tgen):
+    """Two vrf entries with a route of one prefix exchange their VRFs in one
+    commit: each VRF ends with the route of the vrf entry now in it."""
     r1 = tgen.gears["r1"]
     clear(r1)
     p = "10.40.0.0/16"
@@ -189,15 +186,15 @@ def test_two_l3vpns_exchange_their_vrfs(tgen):
     try:
         put(
             r1,
-            l3vpn("A", [blackhole(p)], vrf="va"),
-            l3vpn("B", [blackhole(p, action="reject")], vrf="vb"),
+            vrf_entry("A", [blackhole(p)], vrf="va"),
+            vrf_entry("B", [blackhole(p, action="reject")], vrf="vb"),
         )
         expect("va before", lambda: rib_static(r1, p, "va"), [(1, ["blackhole"])])
         expect("vb before", lambda: rib_static(r1, p, "vb"), [(1, ["reject"])])
         put(
             r1,
-            l3vpn("A", [blackhole(p)], vrf="vb"),
-            l3vpn("B", [blackhole(p, action="reject")], vrf="va"),
+            vrf_entry("A", [blackhole(p)], vrf="vb"),
+            vrf_entry("B", [blackhole(p, action="reject")], vrf="va"),
         )
         expect("va after", lambda: rib_static(r1, p, "va"), [(1, ["reject"])])
         expect("vb after", lambda: rib_static(r1, p, "vb"), [(1, ["blackhole"])])
@@ -208,7 +205,7 @@ def test_two_l3vpns_exchange_their_vrfs(tgen):
 
 
 def test_exchange_with_a_distance_move(tgen):
-    """Two l3vpns exchange their VRFs in one commit while the route of one
+    """Two vrf entries exchange their VRFs in one commit while the route of one
     moves to another distance: each VRF ends with exactly the paths now
     configured in it."""
     r1 = tgen.gears["r1"]
@@ -219,15 +216,15 @@ def test_exchange_with_a_distance_move(tgen):
     try:
         put(
             r1,
-            l3vpn("A", [blackhole(p, distance=10)], vrf="va"),
-            l3vpn("B", [blackhole(p, distance=20, action="reject")], vrf="vb"),
+            vrf_entry("A", [blackhole(p, distance=10)], vrf="va"),
+            vrf_entry("B", [blackhole(p, distance=20, action="reject")], vrf="vb"),
         )
         expect("va before", lambda: rib_static(r1, p, "va"), [(10, ["blackhole"])])
         expect("vb before", lambda: rib_static(r1, p, "vb"), [(20, ["reject"])])
         put(
             r1,
-            l3vpn("A", [blackhole(p, distance=30)], vrf="vb"),
-            l3vpn("B", [blackhole(p, distance=20, action="reject")], vrf="va"),
+            vrf_entry("A", [blackhole(p, distance=30)], vrf="vb"),
+            vrf_entry("B", [blackhole(p, distance=20, action="reject")], vrf="va"),
         )
         expect("va after", lambda: rib_static(r1, p, "va"), [(20, ["reject"])])
         expect("vb after", lambda: rib_static(r1, p, "vb"), [(30, ["blackhole"])])
@@ -243,13 +240,13 @@ def test_two_next_hops_exchange_their_paths(tgen):
     r1 = tgen.gears["r1"]
     clear(r1)
     p = "10.42.0.0/16"
-    put(r1, l3vpn("default", [gateways(p, (GW1, 10), (GW2, 20))]))
+    put(r1, vrf_entry("default", [gateways(p, (GW1, 10), (GW2, 20))]))
     expect("before", lambda: rib_static(r1, p), [(10, [GW1]), (20, [GW2])])
     want = [(10, [GW2]), (20, [GW1])]
     never_loses(
         r1,
         p,
-        lambda: put(r1, l3vpn("default", [gateways(p, (GW2, 10), (GW1, 20))])),
+        lambda: put(r1, vrf_entry("default", [gateways(p, (GW2, 10), (GW1, 20))])),
         want,
     )
     expect("after", lambda: rib_static(r1, p), want)
@@ -262,13 +259,13 @@ def test_a_chain_of_moves(tgen):
     r1 = tgen.gears["r1"]
     clear(r1)
     p = "10.43.0.0/16"
-    put(r1, l3vpn("default", [gateways(p, (GW1, 10), (GW2, 20))]))
+    put(r1, vrf_entry("default", [gateways(p, (GW1, 10), (GW2, 20))]))
     expect("before", lambda: rib_static(r1, p), [(10, [GW1]), (20, [GW2])])
     want = [(20, [GW1]), (30, [GW2])]
     never_loses(
         r1,
         p,
-        lambda: put(r1, l3vpn("default", [gateways(p, (GW1, 20), (GW2, 30))])),
+        lambda: put(r1, vrf_entry("default", [gateways(p, (GW1, 20), (GW2, 30))])),
         want,
     )
     expect("after", lambda: rib_static(r1, p), want)
@@ -281,9 +278,9 @@ def test_gateway_lost_and_back_right_after_a_commit(tgen):
     r1 = tgen.gears["r1"]
     clear(r1)
     p = "10.44.0.0/16"
-    put(r1, l3vpn("default", [gateways(p, GW1)]))
+    put(r1, vrf_entry("default", [gateways(p, GW1)]))
     expect("before", lambda: rib_static(r1, p), [(1, [GW1])])
-    put(r1, l3vpn("default", [gateways(p, GW1, GW2)]))
+    put(r1, vrf_entry("default", [gateways(p, GW1, GW2)]))
     r1.cmd_raises(
         "ip addr del 10.0.1.1/24 dev r1-eth0 && ip addr add 10.0.1.1/24 dev r1-eth0"
     )
@@ -298,11 +295,11 @@ def test_interface_down_and_up_right_after_a_commit(tgen):
     r1 = tgen.gears["r1"]
     clear(r1)
     p = "10.45.0.0/16"
-    put(r1, l3vpn("default", [{"prefix": p, "interface": [{"name": "r1-eth1"}]}]))
+    put(r1, vrf_entry("default", [{"prefix": p, "interface": [{"name": "r1-eth1"}]}]))
     expect("before", lambda: rib_static(r1, p), [(1, ["r1-eth1"])])
     put(
         r1,
-        l3vpn(
+        vrf_entry(
             "default",
             [
                 {
@@ -319,7 +316,7 @@ def test_interface_down_and_up_right_after_a_commit(tgen):
 
 
 def test_vrf_made_again_right_after_a_commit(tgen):
-    """A route of an l3vpn in VRF red changes in one commit, and right
+    """A route of a vrf entry in VRF red changes in one commit, and right
     after it red is deleted and made again: the route ends as configured
     in the new red."""
     r1 = tgen.gears["r1"]
@@ -327,11 +324,11 @@ def test_vrf_made_again_right_after_a_commit(tgen):
     p = "10.46.0.0/16"
     make_vrf(r1, "red", 10)
     try:
-        put(r1, l3vpn("T", [blackhole(p, distance=10)], vrf="red"))
+        put(r1, vrf_entry("T", [blackhole(p, distance=10)], vrf="red"))
         expect("before", lambda: rib_static(r1, p, "red"), [(10, ["blackhole"])])
         put(
             r1,
-            l3vpn(
+            vrf_entry(
                 "T",
                 [
                     {
@@ -359,7 +356,7 @@ def test_zebra_restarted(tgen):
     try:
         put(
             r1,
-            l3vpn(
+            vrf_entry(
                 "default",
                 [
                     gateways("10.47.0.0/16", GW1, (GW2, 20)),
@@ -368,7 +365,7 @@ def test_zebra_restarted(tgen):
                     gateways("2001:db8:47::/48", "2001:db8:1::2"),
                 ],
             ),
-            l3vpn("T", [blackhole("10.50.0.0/16", distance=15)], vrf="red"),
+            vrf_entry("T", [blackhole("10.50.0.0/16", distance=15)], vrf="red"),
         )
         want = {
             ("10.47.0.0/16", None): [(1, [GW1]), (20, [GW2])],
@@ -411,7 +408,7 @@ def red_gone(node):
 
 
 def test_leak_into_a_vrf_made_again_right_after_a_commit(tgen):
-    """A route of the default l3vpn over a gateway of l3vpn T in VRF red
+    """A route of the vrf entry default over a gateway of vrf T in VRF red
     moves to distance 5 in one commit, and right after it red is deleted
     and made again with r1-eth1: the route ends at distance 5 over the
     gateway in the new red."""
@@ -420,17 +417,17 @@ def test_leak_into_a_vrf_made_again_right_after_a_commit(tgen):
     p = "10.51.0.0/16"
     red_with_r1_eth1(r1)
     try:
-        leak = {"address": GW2, "l3vpn": "T"}
+        leak = {"address": GW2, "vrf": "T"}
         put(
             r1,
-            l3vpn("default", [{"prefix": p, "gateway": [leak]}]),
-            l3vpn("T", [], vrf="red"),
+            vrf_entry("default", [{"prefix": p, "gateway": [leak]}]),
+            vrf_entry("T", [], vrf="red"),
         )
         expect("before", lambda: rib_static(r1, p), [(1, [GW2])])
         put(
             r1,
-            l3vpn("default", [{"prefix": p, "gateway": [dict(leak, distance=5)]}]),
-            l3vpn("T", [], vrf="red"),
+            vrf_entry("default", [{"prefix": p, "gateway": [dict(leak, distance=5)]}]),
+            vrf_entry("T", [], vrf="red"),
         )
         red_gone(r1)
         red_with_r1_eth1(r1)
@@ -442,20 +439,20 @@ def test_leak_into_a_vrf_made_again_right_after_a_commit(tgen):
 
 def test_zebra_restarted_with_a_table_and_a_leak(tgen):
     """zebra is killed and started again while staticd runs on: a route of
-    the kernel table 100 and a route over a gateway of another l3vpn's
+    the kernel table 100 and a route over a gateway of another vrf entry's
     VRF are in zebra again, each as configured."""
     r1 = tgen.gears["r1"]
     clear(r1)
     red_with_r1_eth1(r1)
     try:
-        default = l3vpn(
+        default = vrf_entry(
             "default",
-            [{"prefix": "10.52.0.0/16", "gateway": [{"address": GW2, "l3vpn": "T"}]}],
+            [{"prefix": "10.52.0.0/16", "gateway": [{"address": GW2, "vrf": "T"}]}],
         )
         default["frr-static:static-routes"]["table"] = [
             {"id": 100, "route": [blackhole("10.53.0.0/16", distance=7)]}
         ]
-        put(r1, default, l3vpn("T", [], vrf="red"))
+        put(r1, default, vrf_entry("T", [], vrf="red"))
 
         def check():
             got = {

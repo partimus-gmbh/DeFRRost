@@ -34,14 +34,14 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok, vtysh_lines
+from lib.mgmt_edit import vtysh_lines
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP
+from services_lib import BGP, merge_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -341,7 +341,7 @@ def test_with_an_empty_evpn_instance(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_base(r1, BASE)
     expect(base_instance(r1, True), "the base instance was not made")
     expect(answers(r1, 2), "with an empty EVPN instance", count=10)
 

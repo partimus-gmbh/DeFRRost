@@ -23,8 +23,10 @@ import json
 import os
 
 import pytest
-from lib import system_config, topotest
-from lib.mgmt_edit import config, edit_ok as _edit_ok, edit_refused
+from lib import system_config, topotest, vrf_types
+from lib.mgmt_edit import VRF, VRF_LIST, config, edits_refused, vrf_edits
+from lib.mgmt_edit import edit_ok as _edit_ok
+from lib.mgmt_edit import edits_ok, vrf_entries, vrf_list_edits
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.mgmtd]
@@ -81,19 +83,29 @@ def tgen(request):
 
 
 def _refused(r1, data, message):
-    """Merge data, expect mgmtd to refuse it with message and to leave the
-    running and the candidate configuration as they were."""
-    edit_refused(r1, "merge", ROOT, {MODULE: data}, message, ROOT)
+    """Merge data (the vrf list and frr-services), expect mgmtd to refuse it
+    with message and to leave the running and the candidate configuration
+    as they were."""
+    edits_refused(r1, vrf_edits("merge", data), message, [ROOT, VRF])
+
+
+def _get(r1, xpath, top):
+    return json.loads(r1.vtysh_cmd(f"show mgmt get-data {xpath} with-config json")).get(
+        top, {}
+    )
 
 
 def _state(r1):
-    "The frr-services tree with operational state, keyed by name."
-    out = json.loads(r1.vtysh_cmd(f"show mgmt get-data {ROOT} with-config json"))
-    l3vpns = {}
-    for l3vpn in out.get(MODULE, {}).get("l3vpn", []):
-        l3vpn["vpls"] = {v["name"]: v for v in l3vpn.get("vpls", [])}
-        l3vpns[l3vpn["name"]] = l3vpn
-    return l3vpns
+    """The vrf entries with operational state, keyed by name, each with its
+    bridge domains under "vpls", keyed by name."""
+    vrfs = {}
+    for entry in _get(r1, VRF, VRF_LIST) or []:
+        entry["vpls"] = {}
+        vrfs[entry["name"]] = entry
+    for vpls in _get(r1, ROOT, MODULE).get("vpls", []):
+        if vpls.get("vrf") in vrfs:
+            vrfs[vpls["vrf"]]["vpls"][vpls["name"]] = vpls
+    return vrfs
 
 
 def _expect_state(r1, expected):
@@ -121,30 +133,43 @@ def _vpls(name, vni, gateways=None, domain="dc"):
 
 
 GW1 = {"name": "gw1", "ipv4": ["192.0.2.1"], "ipv6": {"link-local": "fe80::1"}}
-WEB = ROOT + "/l3vpn[name='TENANT-10']/vpls[name='web']"
+WEB = ROOT + "/vpls[name='web']"
+
+
+def _tenant(name, linux_vrf=None, vpls=()):
+    "A vrf entry and its bridge domains, each naming it as its vrf."
+    entry = {"name": name}
+    if linux_vrf:
+        entry["linux-vrf"] = linux_vrf
+    return entry, [dict(v, vrf=name) for v in vpls]
 
 
 def _tenant10(gateways=(GW1,)):
     "Tenant TENANT-10 in VRF t10 with bridge domain web, VNI 100 on br100."
-    return {
-        "name": "TENANT-10",
-        "vrf": "t10",
-        "vpls": [_vpls("web", 100, list(gateways))],
-    }
+    return _tenant("TENANT-10", "t10", [_vpls("web", 100, list(gateways))])
 
 
-def _start(r1, *l3vpns):
-    """Replace the frr-services configuration with the one domain dc and
-    l3vpns, so that a case starts from its own configuration and not from
+def _start(r1, *tenants):
+    """Make the configuration the one domain dc over vrf default and the
+    tenants, so that a case starts from its own configuration and not from
     what the cases before it left."""
-    services = {"domain": [{"name": "dc", "transport": {"vxlan": {}}}]}
-    if l3vpns:
-        services["l3vpn"] = list(l3vpns)
-    _edit_ok(r1, "replace", ROOT, {MODULE: services})
+    services = {
+        "domain": [
+            {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
+        ]
+    }
+    vplss = [v for _, bds in tenants for v in bds]
+    if vplss:
+        services["vpls"] = vplss
+    doc = vrf_types.typed(
+        {VRF_LIST: [{"name": "default"}] + [e for e, _ in tenants], MODULE: services}
+    )
+    edits = [("replace", ROOT, {MODULE: doc[MODULE]})]
+    edits_ok(r1, edits + vrf_list_edits(vrf_entries(r1), doc[VRF_LIST]))
 
 
-def _svi_state(r1, l3vpn, vpls, state):
-    _expect_state(r1, {l3vpn: {"vpls": {vpls: {"irb": {"svi-state": state}}}}})
+def _svi_state(r1, vrf, vpls, state):
+    _expect_state(r1, {vrf: {"vpls": {vpls: {"irb": {"svi-state": state}}}}})
 
 
 def test_bridge_domain_state(tgen):
@@ -191,9 +216,9 @@ def test_bridge_domain_state(tgen):
 
 
 def test_vrf_name_fallback(tgen):
-    "Without vrf, the l3vpn name is the VRF name."
+    "Without linux-vrf, the entry's name is the VRF name."
     r1 = tgen.gears["r1"]
-    _start(r1, {"name": "t20"})
+    _start(r1, _tenant("t20"))
     _expect_state(r1, {"t20": {"oper-vrf": "t20", "vrf-origin": "fallback"}})
 
 
@@ -201,7 +226,7 @@ def test_svi_in_other_vrf(tgen):
     """br200 carries VNI 200 but is in VRF t10. A bridge domain of tenant
     t20 with VNI 200 is not bound to it: no SVI and no MAC."""
     r1 = tgen.gears["r1"]
-    _start(r1, {"name": "t20", "vpls": [_vpls("app", 200)]})
+    _start(r1, _tenant("t20", vpls=[_vpls("app", 200)]))
     _svi_state(r1, "t20", "app", "vrf-mismatch")
     irb = _state(r1)["t20"]["vpls"]["app"]["irb"]
     assert "oper-mac" not in irb["unique"] and "oper-svi" not in irb, irb
@@ -217,8 +242,17 @@ def test_second_domain_refused(tgen):
     _refused(
         r1,
         {
-            "domain": [{"name": "dc2", "transport": {"vxlan": {}}}],
-            "l3vpn": [{"name": "t20", "vpls": [_vpls("dup", 100, domain="dc2")]}],
+            VRF_LIST: [{"name": "t20", "type": "tenant"}],
+            MODULE: {
+                "domain": [
+                    {
+                        "name": "dc2",
+                        "transport": {"vxlan": {}},
+                        "underlay-vrf": "default",
+                    }
+                ],
+                "vpls": [dict(_vpls("dup", 100, domain="dc2"), vrf="t20")],
+            },
         },
         "Only one domain is supported: domain dc and domain dc2",
     )
@@ -367,32 +401,37 @@ def test_duplicate_vni_refused(tgen):
     The refusal names both in the order of their names, whichever of the
     two the edit adds."""
     r1 = tgen.gears["r1"]
-    _start(r1, _tenant10(), {"name": "t20"})
+    _start(r1, _tenant10(), _tenant("t20"))
     _refused(
         r1,
-        {"l3vpn": [{"name": "t20", "vpls": [_vpls("app", 100)]}]},
-        "VNI 100 is used twice in domain dc:"
-        " l3vpn TENANT-10 vpls web and l3vpn t20 vpls app",
+        {
+            VRF_LIST: [{"name": "t20", "type": "tenant"}],
+            MODULE: {"vpls": [dict(_vpls("app", 100), vrf="t20")]},
+        },
+        "VNI 100 is used twice in domain dc: vpls app and vpls web",
     )
     _refused(
         r1,
-        {"l3vpn": [{"name": "A20", "vpls": [_vpls("app", 100)]}]},
-        "VNI 100 is used twice in domain dc:"
-        " l3vpn A20 vpls app and l3vpn TENANT-10 vpls web",
+        {
+            VRF_LIST: [{"name": "A20", "type": "tenant"}],
+            MODULE: {"vpls": [dict(_vpls("zoo", 100), vrf="A20")]},
+        },
+        "VNI 100 is used twice in domain dc: vpls web and vpls zoo",
     )
     state = _state(r1)
     assert "app" not in state["t20"]["vpls"] and "A20" not in state, state
+    assert "zoo" not in json.dumps(state), state
 
 
 def test_effective_vrf_collision_refused(tgen):
-    """Tenant t20 has no vrf, so its VRF is t20. Another tenant that sets
-    vrf t20 collides on the VRF name in use."""
+    """Tenant t20 has no linux-vrf, so its VRF is t20. Another entry that
+    sets linux-vrf t20 collides on the VRF name in use."""
     r1 = tgen.gears["r1"]
-    _start(r1, {"name": "t20"})
+    _start(r1, _tenant("t20"))
     _refused(
         r1,
-        {"l3vpn": [{"name": "other", "vrf": "t20"}]},
-        "VRF t20 is used by l3vpn",
+        {VRF_LIST: [{"name": "other", "linux-vrf": "t20"}]},
+        "Linux VRF t20 is the VRF of vrf ",
     )
     assert "other" not in _state(r1)
 
@@ -406,14 +445,7 @@ def test_effective_gateway_mac_collision_refused(tgen):
     gw2 = {"name": "gw2", "mac": "00:00:5e:00:01:01", "ipv4": ["192.0.2.3"]}
     _refused(
         r1,
-        {
-            "l3vpn": [
-                {
-                    "name": "TENANT-10",
-                    "vpls": [{"name": "web", "irb": {"anycast": [gw2]}}],
-                }
-            ]
-        },
+        {MODULE: {"vpls": [{"name": "web", "irb": {"anycast": [gw2]}}]}},
         "both use MAC 00:00:5e:00:01:01",
     )
 
@@ -426,7 +458,7 @@ def test_delete(tgen):
     _edit_ok(r1, "remove", WEB)
     assert _state(r1)["TENANT-10"]["vpls"] == {}
 
-    _edit_ok(r1, "remove", ROOT + "/l3vpn[name='TENANT-10']")
+    _edit_ok(r1, "remove", "/frr-vrf:vrf[name='TENANT-10']")
     assert "TENANT-10" not in _state(r1)
 
 
@@ -441,7 +473,10 @@ def test_gateway_mac_across_families_refused(tgen):
     ]
     _refused(
         r1,
-        {"l3vpn": [{"name": "t20", "vpls": [_vpls("mac", 300, gws)]}]},
+        {
+            VRF_LIST: [{"name": "t20", "type": "tenant"}],
+            MODULE: {"vpls": [dict(_vpls("mac", 300, gws), vrf="t20")]},
+        },
         "both use MAC 02:00:00:00:00:01",
     )
 
@@ -452,7 +487,7 @@ def test_vrf_name_bytes(tgen):
     r1 = tgen.gears["r1"]
     _refused(
         r1,
-        {"l3vpn": [{"name": "utf8", "vrf": "münchen-kunde-1"}]},
+        {VRF_LIST: [{"name": "utf8", "linux-vrf": "münchen-kunde-1"}]},
         "Unsatisfied pattern",
     )
 
@@ -475,8 +510,8 @@ def test_vlan_aware_bridge_domains(tgen):
     config(r1, "configure terminal\ndebug zebra vxlan\n")
     _start(
         r1,
-        {"name": "T30", "vrf": "t30", "vpls": [_vpls("a", 300)]},
-        {"name": "T40", "vrf": "t40", "vpls": [_vpls("b", 400)]},
+        _tenant("T30", "t30", [_vpls("a", 300)]),
+        _tenant("T40", "t40", [_vpls("b", 400)]),
     )
     expected = {
         "T30": {

@@ -27,6 +27,7 @@
 #include "lib_vty.h"
 #include "northbound.h"
 #include "printfrr.h"
+#include "vrf.h"
 #include "vty.h"
 #include "yang.h"
 
@@ -34,13 +35,7 @@
 
 static struct event_loop *master;
 
-/* the modules beside frr-static, without rules of their own */
-static const struct frr_yang_module_info frr_services_plain = {
-	.name = "frr-services",
-	.ignore_cfg_cbs = true,
-	.nodes = { { .xpath = NULL } },
-};
-
+/* the modules beside frr-static and the root list, without rules of their own */
 static const struct frr_yang_module_info frr_routing_plain = {
 	.name = "frr-routing",
 	.ignore_cfg_cbs = true,
@@ -54,7 +49,7 @@ static const struct frr_yang_module_info frr_staticd_plain = {
 };
 
 static const struct frr_yang_module_info *const modules[] = {
-	&frr_services_plain,
+	&frr_vrf_cli_info,
 	&frr_routing_plain,
 	&frr_staticd_plain,
 	&frr_static_cli_info,
@@ -180,22 +175,22 @@ static void refused(const char *name, const char *running, const char *candidate
 /* clang-format off */
 /* the trees, by their parts */
 #define TREE(x) "{" x "}"
-#define SERVICES(x) "\"frr-services:services\": {\"l3vpn\": [" x "]}"
-/* an l3vpn with its static routes (the members of static-routes); extra is ", \"vrf\": ..." or "" */
-#define L3VPN(name, extra, routes) \
+#define VRFS(x) "\"frr-vrf:vrf\": [" x "]"
+/* a vrf with its static routes (the members of static-routes); extra is ", \"linux-vrf\": ..." or "" */
+#define VRF_ENTRY(name, extra, routes) \
 	"{\"name\": \"" name "\"" extra ", \"frr-static:static-routes\": {" routes "}}"
-#define PLAIN_L3VPN(name, extra) "{\"name\": \"" name "\"" extra "}"
+#define PLAIN_VRF(name, extra) "{\"name\": \"" name "\"" extra "}"
 #define ROUTE(prefix, nh) "\"route\": [{\"prefix\": \"" prefix "\", " nh "}]"
 #define BLACKHOLE "\"blackhole\": {}"
 #define GATEWAY(addr) "\"gateway\": [{\"address\": \"" addr "\"}]"
-/* the l3vpn default with routes, beside the l3vpn T1 (VRF t1) */
-#define DFLT(routes) TREE(SERVICES(L3VPN("default", "", routes) ", " PLAIN_L3VPN("T1", ", \"vrf\": \"t1\"")))
+/* the vrf default with routes, beside the vrf T1 (Linux VRF t1) */
+#define DFLT(routes) TREE(VRFS(VRF_ENTRY("default", "", routes) ", " PLAIN_VRF("T1", ", \"linux-vrf\": \"t1\"")))
 #define EMPTY "{}"
 
-/* Every kind of route and next hop, in two l3vpns with one prefix. */
-static const char every_kind[] = TREE(SERVICES(L3VPN("default", "",
-	      "\"route\": [" "{\"prefix\": \"10.0.0.0/8\", \"gateway\": [{\"address\": \"192.0.2.1\"}, " " {\"address\": \"192.0.2.2\", \"weight\": 2, \"tag\": 7}], " " \"blackhole\": {\"action\": \"reject\", \"distance\": 250}}, " "{\"prefix\": \"2001:db8:1::/48\", \"gateway-on-interface\": [" " {\"address\": \"fe80::1\", \"interface\": \"eth0\"}, " " {\"address\": \"fe80::1\", \"interface\": \"eth1\", \"onlink\": true}]}, " "{\"prefix\": \"198.51.100.0/24\", \"gateway\": [{\"address\": \"2001:db8::1\", \"label\": [16001, 16002]}]}, " "{\"prefix\": \"203.0.113.0/24\", \"interface\": [{\"name\": \"eth2\", \"distance\": 10, \"metric\": 5}]}, " "{\"prefix\": \"10.9.0.0/16\", \"gateway\": [{\"address\": \"10.200.0.1\", \"l3vpn\": \"T1\", \"color\": 3}]}, " "{\"prefix\": \"192.0.2.0/24\", \"interface\": [{\"name\": \"sr0\", \"srv6\": {" " \"segment\": [\"fcbb:bbbb:1:2:3:4:5:6\", \"fcbb:bbbb:7:8:fe00::\"], " " \"encap-behavior\": \"h-encaps-red\", \"encap-source\": \"2001:db8:dead:4::1\"}}]}, " "{\"prefix\": \"2001:db8:5::/48\", \"gateway\": [{\"address\": \"2001:db8::5\", " " \"srv6\": {\"segment\": [\"2001:db8:aa::1\"]}}]}], \"table\": [{\"id\": 100, " ROUTE("0.0.0.0/0", GATEWAY("192.0.2.9")) "}], \"source-specific-route\": [{\"prefix\": \"2001:db8:6::/48\", " " \"source-prefix\": \"2001:db8:7::/48\", " GATEWAY("2001:db8::6") "}], \"multicast-route\": [{\"prefix\": \"192.0.2.0/24\", " GATEWAY("192.0.2.254") "}, " " {\"prefix\": \"2001:db8:8::/48\", \"interface\": [{\"name\": \"eth3\"}]}]") ", " L3VPN("T1", ", \"vrf\": \"t1\"",
-	      "\"route\": [{\"prefix\": \"10.0.0.0/8\", " BLACKHOLE "}, " "{\"prefix\": \"0.0.0.0/0\", \"gateway\": [{\"address\": \"192.0.2.1\", \"l3vpn\": \"default\"}]}]")));
+/* Every kind of route and next hop, in two vrfs with one prefix. */
+static const char every_kind[] = TREE(VRFS(VRF_ENTRY("default", "",
+	      "\"route\": [" "{\"prefix\": \"10.0.0.0/8\", \"gateway\": [{\"address\": \"192.0.2.1\"}, " " {\"address\": \"192.0.2.2\", \"weight\": 2, \"tag\": 7}], " " \"blackhole\": {\"action\": \"reject\", \"distance\": 250}}, " "{\"prefix\": \"2001:db8:1::/48\", \"gateway-on-interface\": [" " {\"address\": \"fe80::1\", \"interface\": \"eth0\"}, " " {\"address\": \"fe80::1\", \"interface\": \"eth1\", \"onlink\": true}]}, " "{\"prefix\": \"198.51.100.0/24\", \"gateway\": [{\"address\": \"2001:db8::1\", \"label\": [16001, 16002]}]}, " "{\"prefix\": \"203.0.113.0/24\", \"interface\": [{\"name\": \"eth2\", \"distance\": 10, \"metric\": 5}]}, " "{\"prefix\": \"10.9.0.0/16\", \"gateway\": [{\"address\": \"10.200.0.1\", \"vrf\": \"T1\", \"color\": 3}]}, " "{\"prefix\": \"192.0.2.0/24\", \"interface\": [{\"name\": \"sr0\", \"srv6\": {" " \"segment\": [\"fcbb:bbbb:1:2:3:4:5:6\", \"fcbb:bbbb:7:8:fe00::\"], " " \"encap-behavior\": \"h-encaps-red\", \"encap-source\": \"2001:db8:dead:4::1\"}}]}, " "{\"prefix\": \"2001:db8:5::/48\", \"gateway\": [{\"address\": \"2001:db8::5\", " " \"srv6\": {\"segment\": [\"2001:db8:aa::1\"]}}]}], \"table\": [{\"id\": 100, " ROUTE("0.0.0.0/0", GATEWAY("192.0.2.9")) "}], \"source-specific-route\": [{\"prefix\": \"2001:db8:6::/48\", " " \"source-prefix\": \"2001:db8:7::/48\", " GATEWAY("2001:db8::6") "}], \"multicast-route\": [{\"prefix\": \"192.0.2.0/24\", " GATEWAY("192.0.2.254") "}, " " {\"prefix\": \"2001:db8:8::/48\", \"interface\": [{\"name\": \"eth3\"}]}]") ", " VRF_ENTRY("T1", ", \"linux-vrf\": \"t1\"",
+	      "\"route\": [{\"prefix\": \"10.0.0.0/8\", " BLACKHOLE "}, " "{\"prefix\": \"0.0.0.0/0\", \"gateway\": [{\"address\": \"192.0.2.1\", \"vrf\": \"default\"}]}]")));
 
 #define MULTICAST_SRV6 "A multicast route takes no SRv6 encapsulation."
 /* the SRv6 encapsulation of a next hop, a member */
@@ -255,8 +250,8 @@ static const struct {
 	{ "schema: SRv6 on a multicast route's interface",
 	  DFLT("\"multicast-route\": [{\"prefix\": \"2001:db8:c::/48\", \"interface\": [{\"name\": \"sr0\", " SRV6 "}]}]"),
 	  MULTICAST_SRV6 },
-	{ "schema: a leak into an l3vpn that does not exist",
-	  DFLT(ROUTE("10.2.0.0/16", "\"gateway\": [{\"address\": \"192.0.2.1\", \"l3vpn\": \"T9\"}]")),
+	{ "schema: a leak into a vrf that does not exist",
+	  DFLT(ROUTE("10.2.0.0/16", "\"gateway\": [{\"address\": \"192.0.2.1\", \"vrf\": \"T9\"}]")),
 	  "Invalid leafref value \"T9\"" },
 	{ "schema: a zoned gateway",
 	  DFLT(ROUTE("2001:db8:9::/48", GATEWAY("2001:db8::1%eth0"))),
@@ -294,9 +289,9 @@ static const struct {
 	{ "schema: 17 SRv6 segments",
 	  DFLT(ROUTE("10.5.0.0/16", "\"interface\": [{\"name\": \"sr0\", \"srv6\": {\"segment\": [\"2001:db8:0::1\", \"2001:db8:1::1\", \"2001:db8:2::1\", \"2001:db8:3::1\", \"2001:db8:4::1\", \"2001:db8:5::1\", \"2001:db8:6::1\", \"2001:db8:7::1\", \"2001:db8:8::1\", \"2001:db8:9::1\", \"2001:db8:a::1\", \"2001:db8:b::1\", \"2001:db8:c::1\", \"2001:db8:d::1\", \"2001:db8:e::1\", \"2001:db8:f::1\", \"2001:db8:10::1\"]}}]")),
 	  "Too many \"segment\" instances." },
-	{ "schema: a kernel table in an l3vpn other than default",
-	  TREE(SERVICES(L3VPN("T1", ", \"vrf\": \"t1\"", "\"table\": [{\"id\": 5, " ROUTE("10.0.0.0/8", BLACKHOLE) "}]"))),
-	  "Routes of a kernel table belong to the l3vpn named 'default'." },
+	{ "schema: a kernel table in a vrf other than default",
+	  TREE(VRFS(VRF_ENTRY("T1", ", \"linux-vrf\": \"t1\"", "\"table\": [{\"id\": 5, " ROUTE("10.0.0.0/8", BLACKHOLE) "}]"))),
+	  "Routes of a kernel table belong to the vrf named 'default'." },
 	{ "schema: kernel table 0",
 	  DFLT("\"table\": [{\"id\": 0, " ROUTE("10.0.0.0/8", BLACKHOLE) "}]"),
 	  "Unsatisfied range - value \"0\" is out of the allowed range." },
@@ -313,13 +308,13 @@ static const struct {
 	  DFLT(ROUTE("10.6.0.0/16", "\"blackhole\": {\"action\": \"null\"}")),
 	  "Invalid enumeration value \"null\"." },
 	{ "schema: a blackhole that leaks",
-	  DFLT(ROUTE("10.6.0.0/16", "\"blackhole\": {\"l3vpn\": \"T1\"}")),
-	  "Node \"l3vpn\" not found as a child of \"blackhole\" node." },
+	  DFLT(ROUTE("10.6.0.0/16", "\"blackhole\": {\"vrf\": \"T1\"}")),
+	  "Node \"vrf\" not found as a child of \"blackhole\" node." },
 };
 
-/* the default l3vpn with one route of prefix through a blackhole */
+/* the default vrf with one route of prefix through a blackhole */
 #define DFLT_ROUTE(prefix) DFLT(ROUTE(prefix, BLACKHOLE))
-/* the default l3vpn with an SRv6 interface route whose outer source is src */
+/* the default vrf with an SRv6 interface route whose outer source is src */
 #define ENCAP(src) \
 	DFLT(ROUTE("10.5.0.0/16", "\"interface\": [{\"name\": \"sr0\", \"srv6\": {\"segment\": [\"2001:db8::1\"], \"encap-source\": \"" src "\"}}]"))
 
@@ -364,8 +359,8 @@ static void stored(const char *name, const char *json, const char *xpath, const 
 	check(name, ok);
 }
 
-/* the routes of the l3vpn default */
-#define DFLT_ROUTES "/frr-services:services/l3vpn[name='default']/frr-static:static-routes"
+/* the routes of the vrf default */
+#define DFLT_ROUTES "/frr-vrf:vrf[name='default']/frr-static:static-routes"
 
 /*
  * A prefix with bits set past its length is the route of its masked
@@ -455,8 +450,8 @@ static void blackhole_cases(void)
 /* clang-format off */
 /* the BFD profile P of frr-bfd */
 #define PROFILE_P "\"frr-bfd:bfd\": {\"profile\": [{\"name\": \"P\"}]}"
-/* the default l3vpn with routes beside the profile P */
-#define DFLT_P(routes) TREE(SERVICES(L3VPN("default", "", routes)) ", " PROFILE_P)
+/* the default vrf with routes beside the profile P */
+#define DFLT_P(routes) TREE(VRFS(VRF_ENTRY("default", "", routes)) ", " PROFILE_P)
 /* a gateway, and a gateway on eth0 with the members extra, monitored with the members bfd */
 #define GW_BFD(addr, bfd) "\"gateway\": [{\"address\": \"" addr "\", \"bfd\": {" bfd "}}]"
 #define GWIF_BFD(addr, extra, bfd) \
@@ -464,7 +459,7 @@ static void blackhole_cases(void)
 	", \"bfd\": {" bfd "}}]"
 #define UNSPECIFIED_SOURCE "The source address of a BFD session is not 0.0.0.0 or ::."
 #define LINK_LOCAL_SINGLE "A link-local gateway takes a single-hop BFD session."
-#define STATIC_BFD SERVICES(L3VPN("default", "", ROUTE("10.0.0.0/8", GW_BFD("10.0.1.2", "\"profile\": \"P\""))))
+#define STATIC_BFD VRFS(VRF_ENTRY("default", "", ROUTE("10.0.0.0/8", GW_BFD("10.0.1.2", "\"profile\": \"P\""))))
 
 static const struct {
 	const char *name;
@@ -563,10 +558,10 @@ static void bfd_cases(void)
 /* clang-format off */
 /* the BFD profiles P and Q of frr-bfd */
 #define PROFILES_PQ "\"frr-bfd:bfd\": {\"profile\": [{\"name\": \"P\"}, {\"name\": \"Q\"}]}"
-/* the default l3vpn with routes, the l3vpn T1 (VRF t1) with routes t1, the profiles P and Q */
+/* the default vrf with routes, the vrf T1 (Linux VRF t1) with routes t1, the profiles P and Q */
 #define DFLT_T1_PQ(routes, t1) \
-	TREE(SERVICES(L3VPN("default", "", routes) ", " L3VPN("T1", ", \"vrf\": \"t1\"", t1)) ", " PROFILES_PQ)
-#define DFLT_PQ(routes) TREE(SERVICES(L3VPN("default", "", routes)) ", " PROFILES_PQ)
+	TREE(VRFS(VRF_ENTRY("default", "", routes) ", " VRF_ENTRY("T1", ", \"linux-vrf\": \"t1\"", t1)) ", " PROFILES_PQ)
+#define DFLT_PQ(routes) TREE(VRFS(VRF_ENTRY("default", "", routes)) ", " PROFILES_PQ)
 /* a route of prefix over 10.0.1.2, monitored with profile prof, with the members extra */
 #define MON(prefix, extra, prof) \
 	"{\"prefix\": \"" prefix "\", \"gateway\": [{\"address\": \"10.0.1.2\"" extra ", \"bfd\": {\"profile\": \"" prof "\"}}]}"
@@ -579,7 +574,7 @@ static void bfd_cases(void)
 #define WITH_TABLE DFLT_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "], \"table\": [{\"id\": 100, \"route\": [" MON("10.8.0.0/16", "", "Q") "]}]")
 #define WITH_MULTICAST DFLT_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "], \"multicast-route\": [" MON("10.8.0.0/16", "", "Q") "]")
 #define T1_EMPTY DFLT_T1_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "]", "")
-#define T1_LEAK DFLT_T1_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "]", "\"route\": [" MON("10.8.0.0/16", ", \"l3vpn\": \"default\"", "Q") "]")
+#define T1_LEAK DFLT_T1_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "]", "\"route\": [" MON("10.8.0.0/16", ", \"vrf\": \"default\"", "Q") "]")
 #define T1_OWN DFLT_T1_PQ("\"route\": [" MON("10.7.0.0/16", "", "P") "]", "\"route\": [" MON("10.8.0.0/16", "", "Q") "]")
 #define TWO_IF DFLT_PQ("\"route\": [" MON_IF("10.7.0.0/16", "eth0", "P") ", " MON_IF("10.8.0.0/16", "eth1", "Q") "]")
 /* a route of prefix over 10.0.1.2, without or on ifname, monitored with the members bfd */
@@ -620,7 +615,7 @@ static const char *const overlap_src_if[] = {
 
 /*
  * The routes whose monitored gateways are one BFD session agree on its
- * settings, whichever routes, prefixes, lists of routes and l3vpns they
+ * settings, whichever routes, prefixes, lists of routes and vrfs they
  * are in and whichever side the commit changes. The refusal names both.
  */
 static void bfd_session_cases(void)
@@ -636,9 +631,9 @@ static void bfd_session_cases(void)
 	refused("bfd session: a route and a route of a kernel table", EMPTY, WITH_TABLE,
 		session_p_q);
 	refused("bfd session: a route and a multicast route", EMPTY, WITH_MULTICAST, session_p_q);
-	refused("bfd session: a route of another l3vpn leaking into the VRF", T1_EMPTY, T1_LEAK,
-		session_p_q);
-	taken("bfd session: a route of another l3vpn in its own VRF", EMPTY, T1_OWN);
+	refused("bfd session: a route of another vrf leaking into the Linux VRF", T1_EMPTY,
+		T1_LEAK, session_p_q);
+	taken("bfd session: a route of another vrf in its own Linux VRF", EMPTY, T1_OWN);
 	taken("bfd session: one gateway on two interfaces with two profiles", EMPTY, TWO_IF);
 	refused("bfd session: one gateway on two interfaces and without interface", TWO_IF,
 		TWO_IF_AND_NONE, session_if_none);

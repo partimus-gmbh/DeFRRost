@@ -733,13 +733,13 @@ def test_running_config_roundtrip():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    cfg = datastore(r1, "running", "/frr-services:services")
+    cfg = datastore(r1, "running", "/frr-vrf:vrf")
     bgp = [
-        l3vpn.get("frr-bgp:bgp", {})
-        for l3vpn in cfg.get("frr-services:services", {}).get("l3vpn", [])
-        if l3vpn.get("name") == "default"
+        entry.get("frr-bgp:bgp", {})
+        for entry in cfg.get("frr-vrf:vrf", [])
+        if entry.get("name") == "default"
     ]
-    assert bgp, f"r1: no BGP of the default l3vpn in the running configuration:\n{cfg}"
+    assert bgp, f"r1: no BGP of vrf default in the running configuration:\n{cfg}"
     neighbors = {n["address"]: n for n in bgp[0].get("neighbor", [])}
     for address, family in (
         ("192.168.12.2", "ipv4-unreachability"),

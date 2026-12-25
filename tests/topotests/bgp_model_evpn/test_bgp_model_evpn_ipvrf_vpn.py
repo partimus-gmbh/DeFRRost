@@ -38,14 +38,14 @@ import sys
 import pytest
 from lib import topotest
 from lib.mgmt_apply_order import deliver
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edits_ok, vrf_edits
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP, with_base
+from services_lib import BGP, DC, ipvrf_tenant, join, merge_base, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -120,14 +120,10 @@ def red_bgp(vpn=True, vpn_rd=11):
 
 
 def tenant(name, l3vni, evpn, bgp):
-    "The l3vpn name on the VRF name: its IP-VRF in dc with l3vni and evpn, its BGP."
+    "The tenant name on the VRF name: its IP-VRF in dc with l3vni and evpn, its BGP."
     ipvrf = {"l3vni": l3vni}
     ipvrf.update(evpn)
-    return {
-        "name": name,
-        "domain": [{"name": "dc", "evpn": ipvrf}],
-        "frr-bgp:bgp": bgp,
-    }
+    return ipvrf_tenant(name, None, ipvrf, bgp)
 
 
 def red(type5=True, vpn=True, vpn_rd=11):
@@ -166,12 +162,7 @@ def mark(on):
 
 def services(*tenants):
     "The domain dc, tenants and MARK with its default route off."
-    return {
-        MODULE: {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-            "l3vpn": list(tenants) + [mark(False)],
-        }
-    }
+    return join({MODULE: {"domain": [DC]}}, *tenants, mark(False))
 
 
 def add_vrf(router, vrf, table):
@@ -531,8 +522,8 @@ def backend(r1):
 
 
 def put(r1, tree):
-    "The services tree becomes tree, beside the BGP of l3vpn default."
-    edit_ok(r1, "replace", ROOT, with_base(tree, BASE))
+    "The services tree becomes tree, beside the BGP of vrf default."
+    edits_ok(r1, with_base(tree, BASE))
 
 
 #
@@ -586,14 +577,14 @@ def marker(tgen):
     r1 = tgen.gears["r1"]
     expect(lambda: check_session(tgen), "no session before the marker", count=90)
     MARK_LABEL[0] += 1
-    edit_ok(r1, "merge", ROOT, {MODULE: {"l3vpn": [mark(True)]}})
+    edits_ok(r1, vrf_edits("merge", mark(True)))
     expect(
         lambda: None if marker_at_r2(tgen) is True else "no marker",
         "the EVPN marker did not reach r2",
         count=90,
     )
     expect(mark_label_at_r2(tgen), "the VPN marker did not reach r2", count=90)
-    edit_ok(r1, "merge", ROOT, {MODULE: {"l3vpn": [mark(False)]}})
+    edits_ok(r1, vrf_edits("merge", mark(False)))
     expect(
         lambda: None if marker_at_r2(tgen) is False else "marker at r2 or no answer",
         "the marker stays at r2",
@@ -698,7 +689,7 @@ def test_base_instance_and_tenants(tgen):
     two routes in each family and MARK's VPN route."""
     r1 = tgen.gears["r1"]
     expect(lambda: backend(r1), "bgpd is no backend")
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_base(r1, BASE)
     put(r1, services())
     expect(lambda: check_session(tgen), "no session", count=90)
     expect(mark_label_at_r2(tgen), "MARK's VPN route at r2", count=90)
@@ -800,7 +791,7 @@ def test_tenant_removed_in_one_commit(tgen, order):
     put(r1, services(red()))
     expect(red_view_is(tgen, LIVE["red"]), "RED at r2 before", count=90)
     at = stream_start(tgen)
-    with deliver(r1, list(order), [("replace", ROOT, with_base(services(), BASE))]):
+    with deliver(r1, list(order), with_base(services(), BASE)):
         pass
     expect(red_at_r2(tgen, False, False), "RED stays at r2")
     expect(nothing_of_red_at_r1(r1), "RED stays in r1")

@@ -5,10 +5,10 @@
 #
 
 """
-A commit that deletes the static routes of an l3vpn takes away every
-route of the l3vpn and leaves staticd able to take them again.
+A commit that deletes the static routes of a vrf entry takes away every
+route of the vrf entry and leaves staticd able to take them again.
 
-The l3vpns hold routes of each table staticd keeps: IPv4 unicast with
+The vrf entries hold routes of each table staticd keeps: IPv4 unicast with
 routes that branch the table, IPv4 multicast (ip mroute), IPv6 unicast
 with source-specific routes, in the default VRF, in VRF red and in a VRF
 that does not exist in the kernel. The routes of each are deleted by one
@@ -31,11 +31,11 @@ pytestmark = [pytest.mark.staticd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-ENTRY = "/frr-services:services/l3vpn[name='%s']/frr-static:static-routes"
+ENTRY = "/frr-vrf:vrf[name='%s']/frr-static:static-routes"
 # the static routes of the configuration, as test_entry_delete() found them
 LOADED = {}
 
-# (show command, prefixes): the routes of each l3vpn as zebra shows them.
+# (show command, prefixes): the routes of each vrf entry as zebra shows them.
 # zebra's JSON keys a source-specific route by its source prefix.
 DEFAULT = [
     ("show ip route static json", ["10.0.1.0/24", "10.0.2.0/24", "10.1.0.0/16"]),
@@ -101,7 +101,7 @@ def staticd_runs(r1):
 
 
 def test_entry_delete(tgen):
-    "Deleting the routes of an l3vpn takes them away, staticd stays."
+    "Deleting the routes of a vrf entry takes them away, staticd stays."
     r1 = tgen.gears["r1"]
     check_routes(r1, DEFAULT + RED, True)
     LOADED.update(static_model.running(r1))

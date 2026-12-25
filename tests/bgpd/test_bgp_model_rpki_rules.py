@@ -11,7 +11,7 @@ class TestBgpModelRpkiRules(frrtest.TestMultiOut):
 
 CASES = [
     "schema: every node below rpki is a row bgpd applies",
-    "tree: every leaf of l3vpn default with a tcp cache",
+    "tree: every leaf of vrf default with a tcp cache",
     "tree: no RPKI",
     "tree: a tcp cache of a tenant by name, an IPv4 source",
     "tree: an IPv6 cache and source",
@@ -38,7 +38,7 @@ CASES = [
     "port: tcp port 0 of a tenant",
     "first: none in a tree without RPKI",
     "first: a timer of a tenant",
-    "first: a cache of l3vpn default",
+    "first: a cache of vrf default",
     "of: defaults only write nothing",
     "of: a timer at its default value writes it",
     "of: a cache",

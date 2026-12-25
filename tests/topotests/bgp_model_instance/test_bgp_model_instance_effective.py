@@ -10,7 +10,7 @@ The validation of bgpd --model reads what a commit makes effective.
   all instances, 0 included, bounds the establish-wait, wherever each is
   written. A wait is refused, not dropped, when a change for all
   instances makes the maximum 0.
-- The base instance (the BGP of l3vpn default) that writes a setting
+- The base instance (the BGP of vrf default) that writes a setting
   without an AS is refused for the AS, whatever the setting.
 
 r1 runs bgpd --model. bgpd's state is read from `show bgp state-text`.
@@ -25,20 +25,19 @@ from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-# the BGP of l3vpn default, the instance of the default VRF
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the BGP of vrf default, the instance of the default VRF
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
-SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 MODULE = "frr-bgp:bgp"
 VIEW = TOP + "/view[name='%s']"
 # the key of the base instance
 BASE = ""
 WAIT_REFUSED = "update-delay less than the establish-wait"
-# the text of bgpd/bgp_model.h, behind the l3vpn
+# the text of bgpd/bgp_model.h, behind the vrf entry
 NO_AS = (
-    "l3vpn default: the BGP of l3vpn default needs an AS: "
-    "write autonomous-system in it"
+    "vrf default: the BGP of vrf default needs an AS: " "write autonomous-system in it"
 )
 
 
@@ -221,7 +220,7 @@ def test_the_base_instance_without_an_as_is_refused(tgen, edits):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert local_as(r1) is None
-    edits_refused(r1, edits, NO_AS, [SERVICES, TOP], unchanged=no_base_instance(r1))
+    edits_refused(r1, edits, NO_AS, [VRF, TOP], unchanged=no_base_instance(r1))
 
 
 def test_the_as_is_given_after_the_refusals(tgen):

@@ -5,13 +5,13 @@
 #
 
 """
-zebra applies the router of an l3vpn to the l3vpn's VRF.
+zebra applies the router of a vrf entry to the vrf entry's VRF.
 
 r1 has the kernel VRFs red and green from the start, a model bgpd with an
-instance in the l3vpns default and red, and static routes in the default
+instance in the vrf entries default and red, and static routes in the default
 VRF and in red: a default route, a route over a next hop that only the
 default route covers, and a route over a connected next hop. Every setting
-is read from zebra, unset, set, changed and deleted, in the default l3vpn
+is read from zebra, unset, set, changed and deleted, in the vrf entry default
 and in red:
 
 - the router ID by zebra's show and by the router ID bgpd takes from
@@ -26,9 +26,9 @@ and in red:
   next hop, which zebra does not select while it is denied;
 - mpls-fec-nexthop-resolution by zebra's log of the change (debug zebra
   mpls): the setting has no show;
-- an l3vpn with only a name (green) changes nothing in zebra;
+- a vrf entry with only a name (green) changes nothing in zebra;
 - the VRF made after the configuration (blue) takes it when it appears,
-  and again when it goes and comes back; an l3vpn that names another VRF
+  and again when it goes and comes back; a vrf entry that names another VRF
   takes its settings along.
 
 The tests run in order and each leaves the configuration as it found it.
@@ -48,7 +48,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 DEFAULTS = "/frr-defaults:defaults"
 VRFS = ["default", "red"]
 TABLES = {"red": 1001, "green": 1002, "blue": 1003}
@@ -109,14 +109,14 @@ def r1(tgen):
 #
 
 
-def l3vpn(name):
-    "The MD-CLI path of the l3vpn name."
-    return '/configure services l3vpn "%s"' % name
+def vrf_entry(name):
+    "The MD-CLI path of the vrf entry name."
+    return '/configure vrf "%s"' % name
 
 
 def router(name):
-    "The MD-CLI path of the router of the l3vpn name."
-    return l3vpn(name) + " router"
+    "The MD-CLI path of the router of the vrf entry name."
+    return vrf_entry(name) + " router"
 
 
 def configure(node, lines):
@@ -126,14 +126,14 @@ def configure(node, lines):
     )
 
 
-def services(node):
-    "frr-services in mgmtd's running datastore."
-    return datastore(node, "running", SERVICES)
+def vrfs(node):
+    "The vrf list in mgmtd's running datastore."
+    return datastore(node, "running", VRF)
 
 
 def router_config(node, name):
-    "The router of the l3vpn name in running, {} when it holds nothing."
-    for entry in services(node).get("frr-services:services", {}).get("l3vpn", []):
+    "The router of the vrf entry name in running, {} when it holds nothing."
+    for entry in vrfs(node).get("frr-vrf:vrf", []):
         if entry["name"] == name:
             return entry.get("frr-router:router", {})
     return {}
@@ -142,12 +142,12 @@ def router_config(node, name):
 def md_refused(node, what, lines, message):
     """lines committed in an exclusive MD-CLI session must be refused with
     message, and leave running as it was."""
-    before = services(node)
+    before = vrfs(node)
     status, out = vtysh_lines(
         node, ["/!md-cli", "edit-config exclusive"] + lines + ["commit", "quit-config"]
     )
     refused(node, what, status, out, message)
-    assert services(node) == before
+    assert vrfs(node) == before
     return out
 
 
@@ -306,13 +306,13 @@ def known_vrfs(node):
 
 
 def test_only_a_name_changes_nothing(r1):
-    """An l3vpn with only a name changes nothing zebra shows of its VRF,
+    """A vrf entry with only a name changes nothing zebra shows of its VRF,
     made and deleted."""
     before = zebra_view(r1, "green")
-    configure(r1, [l3vpn("green")])
+    configure(r1, [vrf_entry("green")])
     after = zebra_view(r1, "green")
     assert after == before, (before, after)
-    configure(r1, ["delete " + l3vpn("green")])
+    configure(r1, ["delete " + vrf_entry("green")])
     assert zebra_view(r1, "green") == before
 
 
@@ -444,7 +444,7 @@ def test_fec_nexthop_resolution(r1, vrf):
 
 
 def test_vrf_made_after_the_configuration(r1):
-    """The router ID of the l3vpn blue, committed before zebra has the VRF
+    """The router ID of the vrf entry blue, committed before zebra has the VRF
     blue: zebra applies it when the kernel VRF appears, bgpd's instance
     there takes it, and zebra applies it again when the VRF goes and comes
     back."""
@@ -452,7 +452,7 @@ def test_vrf_made_after_the_configuration(r1):
     configure(
         r1,
         [
-            l3vpn("blue") + " bgp autonomous-system 65001",
+            vrf_entry("blue") + " bgp autonomous-system 65001",
             router("blue") + " router-id 10.0.0.9",
         ],
     )
@@ -470,21 +470,23 @@ def test_vrf_made_after_the_configuration(r1):
 
     configure(r1, ["delete " + router("blue")])
     expect(check_router_id, r1, "blue", None)
-    configure(r1, ["delete " + l3vpn("blue")])
+    configure(r1, ["delete " + vrf_entry("blue")])
 
 
-def test_l3vpn_names_another_vrf(r1):
-    """An l3vpn's settings follow its vrf: taken back from the VRF it named
+def test_vrf_entry_names_another_vrf(r1):
+    """A vrf entry's settings follow its linux-vrf: taken back from the VRF it named
     before, applied to the one it names now, and taken back when its vrf
     names a VRF zebra does not have."""
-    configure(r1, [l3vpn("T1") + " vrf green", router("T1") + " router-id 10.0.0.7"])
+    configure(
+        r1, [vrf_entry("T1") + " linux-vrf green", router("T1") + " router-id 10.0.0.7"]
+    )
     expect(check_router_id, r1, "green", "10.0.0.7")
-    configure(r1, [l3vpn("T1") + " vrf blue"])
+    configure(r1, [vrf_entry("T1") + " linux-vrf blue"])
     expect(check_router_id, r1, "green", None)
     expect(check_router_id, r1, "blue", "10.0.0.7")
-    configure(r1, ["delete " + l3vpn("T1") + " vrf"])
+    configure(r1, ["delete " + vrf_entry("T1") + " linux-vrf"])
     expect(check_router_id, r1, "blue", None)
-    configure(r1, ["delete " + l3vpn("T1")])
+    configure(r1, ["delete " + vrf_entry("T1")])
 
 
 def test_memory_leaks(tgen):

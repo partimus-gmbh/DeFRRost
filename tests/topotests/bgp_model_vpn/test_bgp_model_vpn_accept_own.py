@@ -43,17 +43,25 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    edits_refused,
+    typed_merge,
+)
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
-    SERVICES,
     backend,
     established,
     keeping_default,
     wait_for,
     write_file,
 )
+
+VRF = "/frr-vrf:vrf"
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -127,12 +135,10 @@ def services(red_rt=101, blue_rd=2):
         },
     }
     return {
-        "frr-services:services": {
-            "l3vpn": [
-                {"name": "RED", "vrf": "red", "frr-bgp:bgp": red},
-                {"name": "BLUE", "vrf": "blue", "frr-bgp:bgp": blue},
-            ]
-        }
+        "frr-vrf:vrf": [
+            {"name": "RED", "linux-vrf": "red", "frr-bgp:bgp": red},
+            {"name": "BLUE", "linux-vrf": "blue", "frr-bgp:bgp": blue},
+        ]
     }
 
 
@@ -282,19 +288,19 @@ def test_the_configuration_loads(tgen):
 def test_start(tgen):
     "r2's path admitted, BLUE has RED's route through it."
     r1, r2 = routers(tgen)
-    edit_ok(r1, "merge", BGP, {MODULE: INSTANCE})
-    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services()))
+    edits_ok(r1, [typed_merge(r1, "default", {MODULE: INSTANCE})])
+    edits_ok(r1, keeping_default(r1, services()))
     wait_for(established(r2, R1), "r2 never reached r1", count=90)
     wait_for(admitted(r1), "the reflected route at the start", count=90)
 
 
 def eligibility_round(r1, what):
     "RED exports 65001:102, then 65001:101 again."
-    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services(red_rt=102)))
+    edits_ok(r1, keeping_default(r1, services(red_rt=102)))
     wait_for(rejected(r1), "%s: no instance exports 65001:101" % what)
     fresh_session(r1)
     wait_for(rejected(r1), "%s: a fresh session, none exports 65001:101" % what)
-    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services()))
+    edits_ok(r1, keeping_default(r1, services()))
     wait_for(admitted(r1), "%s: RED exports 65001:101 again" % what)
 
 
@@ -320,13 +326,11 @@ def test_rd_of_the_importer_refused(tgen):
     """BLUE with the RD RED exports with is refused, the
     admitted route stays."""
     r1, _ = routers(tgen)
-    edit_refused(
+    edits_refused(
         r1,
-        "replace",
-        SERVICES,
         keeping_default(r1, services(blue_rd=1)),
         SHARED_RD,
-        SERVICES,
+        [VRF],
         unchanged=asserting(admitted(r1), "the refused RD changed the import"),
     )
 

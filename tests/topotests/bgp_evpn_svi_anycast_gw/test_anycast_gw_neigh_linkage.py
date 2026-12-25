@@ -61,7 +61,12 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.evpn import evpn_verify_vni_remote_vteps
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+)
 from lib.common_config import (
     create_address_on_interface,
     shutdown_bringup_interface_in_kernel,
@@ -175,41 +180,33 @@ def set_irb_address(leaf, enable):
     frr-services bridge domain per VNI, or remove the IRB of those bridge
     domains. The bridge domains stay: they put the VNIs in EVPN."""
     if enable:
+        # routed in the default VRF, which is the underlay too: shared
         data = {
+            "frr-vrf:vrf": [{"name": "default", "type": "shared"}],
             "frr-services:services": {
-                "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-                "l3vpn": [
+                "vpls": [
                     {
-                        "name": "default",
-                        "vpls": [
-                            {
-                                "name": "bd%d" % vni,
-                                "domain": [{"name": "dc", "evpn": {"vni": vni}}],
-                                "irb": {
-                                    "unique": {
-                                        "ipv4": {
-                                            "address": [
-                                                "%s/%d" % (GW_IPS[vni], GW_PLEN)
-                                            ]
-                                        }
-                                    }
-                                },
+                        "name": "bd%d" % vni,
+                        "vrf": "default",
+                        "domain": [{"name": "dc", "evpn": {"vni": vni}}],
+                        "irb": {
+                            "unique": {
+                                "ipv4": {"address": ["%s/%d" % (GW_IPS[vni], GW_PLEN)]}
                             }
-                            for vni in VNIS
-                        ],
+                        },
                     }
+                    for vni in VNIS
                 ],
-            }
+            },
         }
-        edit_ok(leaf, "merge", "/frr-services:services", data)
+        edits_ok(leaf, vrf_edits("merge", data))
     else:
         edits_ok(
             leaf,
             [
                 (
                     "remove",
-                    "/frr-services:services/l3vpn[name='default']/vpls[name='bd%d']/irb"
-                    % vni,
+                    "/frr-services:services/vpls[name='bd%d']/irb" % vni,
                     None,
                 )
                 for vni in VNIS

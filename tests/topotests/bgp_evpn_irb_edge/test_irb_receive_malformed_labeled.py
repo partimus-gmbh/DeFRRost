@@ -33,6 +33,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.topogen import get_topogen
+from lib.mgmt_edit import vrf_edits
 from irb_edge_common import (
     BGP,
     MODULE,
@@ -112,7 +113,7 @@ def labeled_family(leaf2, labeled, unicast):
             edits.append(("remove", path % (BGP, INJ_IP, family), None))
     bgp = {"neighbor": [{"address": INJ_IP, "address-family": af}]}
     entry = {"name": "default", "frr-bgp:bgp": bgp}
-    edits.append(("merge", ROOT, {MODULE: {"l3vpn": [entry]}}))
+    edits.extend(vrf_edits("merge", {"frr-vrf:vrf": [entry]}))
     edits_ok(leaf2, edits)
 
 

@@ -29,7 +29,12 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    edits_ok,
+    vrf_xpath,
+)
 
 # Required to instantiate the topology builder class.
 
@@ -283,39 +288,35 @@ def test_bgp_neighbors_established_failed():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.101.2", "admin-state": "disable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.101.2", "admin-state": "disable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         tgen.gears["r4"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.101.1", "admin-state": "disable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.101.1", "admin-state": "disable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -360,39 +361,35 @@ def test_bgp_neighbors_established_failed():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.101.2", "admin-state": "enable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.101.2", "admin-state": "enable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         tgen.gears["r4"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.101.1", "admin-state": "enable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.101.1", "admin-state": "enable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -433,19 +430,17 @@ def test_bgp_shutdown():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "admin-state": "disable",
-                            "shutdown-message": "ABCDabcd",
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "admin-state": "disable",
+                        "shutdown-message": "ABCDabcd",
+                    },
+                }
+            ]
         },
     )
 
@@ -507,12 +502,12 @@ def test_bgp_no_shutdown():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/shutdown-message",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/shutdown-message",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/admin-state",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/admin-state",
                 None,
             ),
         ],
@@ -737,37 +732,35 @@ def test_bgp_metric_config():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.0.2",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "import-route-map": "addmetric-in",
-                                            "export-route-map": "addmetric-out",
-                                        }
-                                    },
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.0.2",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "import-route-map": "addmetric-in",
+                                        "export-route-map": "addmetric-out",
+                                    }
                                 },
-                                {
-                                    "address": "192.168.101.2",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "import-route-map": "setmetric-in",
-                                            "export-route-map": "setmetric-out",
-                                        }
-                                    },
+                            },
+                            {
+                                "address": "192.168.101.2",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "import-route-map": "setmetric-in",
+                                        "export-route-map": "setmetric-out",
+                                    }
                                 },
-                            ]
-                        },
-                    }
-                ]
-            }
+                            },
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -957,37 +950,35 @@ def test_bgp_metric_config():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.0.1",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "import-route-map": "subtractmetric-in",
-                                            "export-route-map": "subtractmetric-out",
-                                        }
-                                    },
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {
+                                "address": "192.168.0.1",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "import-route-map": "subtractmetric-in",
+                                        "export-route-map": "subtractmetric-out",
+                                    }
                                 },
-                                {
-                                    "address": "192.168.201.2",
-                                    "address-family": {
-                                        "ipv4-unicast": {
-                                            "import-route-map": "setmetric-in",
-                                            "export-route-map": "setmetric-out",
-                                        }
-                                    },
+                            },
+                            {
+                                "address": "192.168.201.2",
+                                "address-family": {
+                                    "ipv4-unicast": {
+                                        "import-route-map": "setmetric-in",
+                                        "export-route-map": "setmetric-out",
+                                    }
                                 },
-                            ]
-                        },
-                    }
-                ]
-            }
+                            },
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -1098,22 +1089,22 @@ def test_bgp_remove_metric_rmaps():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.2']/address-family/ipv4-unicast/import-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.2']/address-family/ipv4-unicast/import-route-map",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.2']/address-family/ipv4-unicast/export-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.2']/address-family/ipv4-unicast/export-route-map",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.101.2']/address-family/ipv4-unicast/import-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.101.2']/address-family/ipv4-unicast/import-route-map",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.101.2']/address-family/ipv4-unicast/export-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.101.2']/address-family/ipv4-unicast/export-route-map",
                 None,
             ),
         ],
@@ -1143,22 +1134,22 @@ def test_bgp_remove_metric_rmaps():
         [
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.1']/address-family/ipv4-unicast/import-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.1']/address-family/ipv4-unicast/import-route-map",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.1']/address-family/ipv4-unicast/export-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.0.1']/address-family/ipv4-unicast/export-route-map",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.2']/address-family/ipv4-unicast/import-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.2']/address-family/ipv4-unicast/import-route-map",
                 None,
             ),
             (
                 "delete",
-                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.2']/address-family/ipv4-unicast/export-route-map",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.2']/address-family/ipv4-unicast/export-route-map",
                 None,
             ),
         ],
@@ -1378,39 +1369,35 @@ def test_bgp_delayopen_without():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.101.2", "admin-state": "disable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.101.2", "admin-state": "disable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         tgen.gears["r4"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.101.1", "admin-state": "disable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.101.1", "admin-state": "disable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -1438,39 +1425,35 @@ def test_bgp_delayopen_without():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.101.2", "admin-state": "enable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.101.2", "admin-state": "enable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         tgen.gears["r4"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.101.1", "admin-state": "enable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.101.1", "admin-state": "enable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -1519,39 +1502,35 @@ def test_bgp_delayopen_singular():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.101.2", "admin-state": "disable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.101.2", "admin-state": "disable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         tgen.gears["r4"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.101.1", "admin-state": "disable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.101.1", "admin-state": "disable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -1579,23 +1558,18 @@ def test_bgp_delayopen_singular():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.101.2",
-                                    "timers": {"delay-open": 240},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.101.2", "timers": {"delay-open": 240}}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -1616,39 +1590,35 @@ def test_bgp_delayopen_singular():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.101.2", "admin-state": "enable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.101.2", "admin-state": "enable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         tgen.gears["r4"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.101.1", "admin-state": "enable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.101.1", "admin-state": "enable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -1680,7 +1650,7 @@ def test_bgp_delayopen_singular():
     edit_ok(
         tgen.gears["r1"],
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.101.2']/timers/delay-open",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.101.2']/timers/delay-open",
     )
 
     # 2.8 check config (poll output)
@@ -1716,39 +1686,35 @@ def test_bgp_delayopen_dual():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.201.2", "admin-state": "disable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.201.2", "admin-state": "disable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         tgen.gears["r5"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.201.1", "admin-state": "disable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.201.1", "admin-state": "disable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -1776,46 +1742,36 @@ def test_bgp_delayopen_dual():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.201.2",
-                                    "timers": {"delay-open": 60},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.201.2", "timers": {"delay-open": 60}}
+                        ]
+                    },
+                }
+            ]
         },
     )
     logger.info("Setting DelayOpenTime for neighbor r2 to 30 seconds on r5")
     edit_ok(
         tgen.gears["r5"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {
-                                    "address": "192.168.201.1",
-                                    "timers": {"delay-open": 30},
-                                }
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.201.1", "timers": {"delay-open": 30}}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -1843,39 +1799,35 @@ def test_bgp_delayopen_dual():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.201.2", "admin-state": "enable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.201.2", "admin-state": "enable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
     edit_ok(
         tgen.gears["r5"],
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [
-                                {"address": "192.168.201.1", "admin-state": "enable"}
-                            ]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [
+                            {"address": "192.168.201.1", "admin-state": "enable"}
+                        ]
+                    },
+                }
+            ]
         },
     )
 
@@ -1933,13 +1885,13 @@ def test_bgp_delayopen_dual():
     edit_ok(
         tgen.gears["r2"],
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.2']/timers/delay-open",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.2']/timers/delay-open",
     )
     logger.info("Disabling DelayOpenTimer for neighbor r2 on r5")
     edit_ok(
         tgen.gears["r5"],
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.1']/timers/delay-open",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.201.1']/timers/delay-open",
     )
 
     # 3.9 check config (poll output)

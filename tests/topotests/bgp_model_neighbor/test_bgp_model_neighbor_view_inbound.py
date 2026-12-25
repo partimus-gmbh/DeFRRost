@@ -5,7 +5,7 @@
 #
 """
 Which of r1's instances takes a connection that r2 opens. r1
-(bgpd --model) runs the BGP of l3vpn default (AS 65001) and the view v1 (AS
+(bgpd --model) runs the BGP of vrf default (AS 65001) and the view v1 (AS
 65010); its neighbor r2 is passive and has a TCP MD5 password, so only a
 connection r2 opens, signed, and accepted by the instance that holds r2's
 address can bring the session up. r2 (remote-as external) shows
@@ -85,8 +85,8 @@ def tgen(request):
 
 
 def tree(base=True, in_base=False, in_view=False):
-    """The whole of r1's BGP: the BGP of l3vpn default (base), the view
-    v1, and r2 in l3vpn default (in_base) or in the view (in_view)."""
+    """The whole of r1's BGP: the BGP of vrf default (base), the view
+    v1, and r2 in vrf default (in_base) or in the view (in_view)."""
     data = dict(INSTANCE) if base else {}
     if in_base:
         data["neighbor"] = [R2_PASSIVE]

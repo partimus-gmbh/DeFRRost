@@ -108,8 +108,8 @@ static const char *u64_text(uint64_t value, char *buf, size_t len)
 
 NUMBER(local_discr, true, e->local_discr)
 TEXT(kind, bfd_state_kind_name(e->kind))
-TEXT(l3vpn, e->l3vpn)
-TEXT(vrf, e->vrf)
+TEXT(vrf_entry, e->vrf_entry)
+TEXT(linux_vrf, e->vrf)
 TEXT(address, e->peer)
 TEXT(source_address, e->local)
 TEXT(interface, e->ifname)
@@ -174,8 +174,8 @@ static const struct {
 } leaves[] = {
 	{ "local-discriminator", local_discr },
 	{ "kind", kind },
-	{ "l3vpn", l3vpn },
-	{ "vrf", vrf },
+	{ "vrf", vrf_entry },
+	{ "linux-vrf", linux_vrf },
 	{ "address", address },
 	{ "source-address", source_address },
 	{ "interface", interface },
@@ -268,12 +268,12 @@ struct yang_data *bfd_model_session_leaf_get_elem(struct nb_cb_get_elem_args *ar
 
 /*
  * The session entries of the configuration (single-hop, multi-hop, sbfd of
- * an l3vpn) give their local discriminator. The walk reads bfdd's running
+ * a vrf) give their local discriminator. The walk reads bfdd's running
  * configuration: an entry is its node there, the parent's list entry is
- * the l3vpn's node. These lists have no lookup_next, so a walk does not
+ * the node of the vrf entry. These lists have no lookup_next, so a walk does not
  * yield inside them and the node it holds stays.
  */
-static const struct lyd_node *entry_next(const struct lyd_node *l3vpn, const struct lyd_node *last,
+static const struct lyd_node *entry_next(const struct lyd_node *vrf, const struct lyd_node *last,
 					 const char *list)
 {
 	const struct lyd_node *e;
@@ -281,7 +281,7 @@ static const struct lyd_node *entry_next(const struct lyd_node *l3vpn, const str
 	if (last) {
 		e = last->next;
 	} else {
-		const struct lyd_node *bfd = l3vpn ? yang_dnode_get(l3vpn, "frr-bfd:bfd") : NULL;
+		const struct lyd_node *bfd = vrf ? yang_dnode_get(vrf, "frr-bfd:bfd") : NULL;
 
 		e = bfd ? lyd_child(bfd) : NULL;
 	}
@@ -291,14 +291,14 @@ static const struct lyd_node *entry_next(const struct lyd_node *l3vpn, const str
 	return NULL;
 }
 
-static const struct lyd_node *entry_lookup(const struct lyd_node *l3vpn,
+static const struct lyd_node *entry_lookup(const struct lyd_node *vrf,
 					   const struct yang_list_keys *keys, const char *list)
 {
 	const struct lyd_node *e;
 	struct yang_list_keys have;
 	uint8_t i;
 
-	for (e = entry_next(l3vpn, NULL, list); e; e = entry_next(l3vpn, e, list)) {
+	for (e = entry_next(vrf, NULL, list); e; e = entry_next(vrf, e, list)) {
 		if (yang_get_node_keys(e, &have) || have.num != keys->num)
 			continue;
 		for (i = 0; i < keys->num; i++)
@@ -402,38 +402,35 @@ void bfd_model_state_changed(const struct bfd_session *bs, uint8_t old)
 }
 
 /*
- * The l3vpn entries of frr-services (zebra's module) in bfdd's running
- * configuration: the parents of the session entries, walked for their
- * local discriminators alone.
+ * The entries of the root list /frr-vrf:vrf in bfdd's running
+ * configuration, top-level nodes beside the others: the parents of the
+ * session entries, walked for their local discriminators alone.
  */
-static const struct lyd_node *l3vpn_next(const struct lyd_node *last)
+static const struct lyd_node *vrf_next(const struct lyd_node *last)
 {
 	const struct lyd_node *e = NULL;
 
-	if (last) {
+	if (last)
 		e = last->next;
-	} else if (running_config->dnode) {
-		const struct lyd_node *services = yang_dnode_get(running_config->dnode,
-								 "/frr-services:services");
-
-		e = services ? lyd_child(services) : NULL;
-	}
+	else if (running_config->dnode)
+		e = lyd_first_sibling(running_config->dnode);
 	for (; e; e = e->next)
-		if (strmatch(e->schema->name, "l3vpn"))
+		if (strmatch(e->schema->name, "vrf") &&
+		    strmatch(e->schema->module->name, "frr-vrf"))
 			return e;
 	return NULL;
 }
 
-const void *bfd_model_l3vpn_get_next(struct nb_cb_get_next_args *args)
+const void *bfd_model_vrf_get_next(struct nb_cb_get_next_args *args)
 {
-	return l3vpn_next(args->list_entry);
+	return vrf_next(args->list_entry);
 }
 
-const void *bfd_model_l3vpn_lookup_entry(struct nb_cb_lookup_entry_args *args)
+const void *bfd_model_vrf_lookup_entry(struct nb_cb_lookup_entry_args *args)
 {
 	const struct lyd_node *e;
 
-	for (e = l3vpn_next(NULL); e; e = l3vpn_next(e))
+	for (e = vrf_next(NULL); e; e = vrf_next(e))
 		if (strmatch(yang_dnode_get_string(e, "name"), args->keys->key[0]))
 			return e;
 	return NULL;

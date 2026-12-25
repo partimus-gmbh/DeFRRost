@@ -62,11 +62,14 @@ extern bool zebra_evpn_vni_admitted(vni_t vni);
 /* A bridge domain's VNI as frr-services declares it, with what zebra applies of it. */
 struct zebra_evpn_bd_decl {
 	vni_t vni;
-	/* "l3vpn <name> vpls <name>": a new owner of the VNI retires and re-admits it */
+	/*
+	 * "vpls <name> vrf <tenant>", "vpls <name>" without a tenant: a new
+	 * owner of the VNI retires and re-admits it
+	 */
 	char owner[160];
 	bool flood_disable; /* resolved flooding: disable */
 	bool subnet;	    /* advertise-subnet-prefix-route */
-	/* the VRF of the l3vpn, the only one its subnets are announced for */
+	/* the Linux VRF of the tenant, the only one its subnets are announced for */
 	char vrf[VRF_NAMSIZ + 1];
 };
 

@@ -36,7 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits
 from lib.router_model import fec_nexthop_resolution
 from lib.topogen import Topogen
 
@@ -252,18 +252,17 @@ def test_reevaluation_frees_the_route_node(tgen):
     before = route_nodes(r3)
     assert before is not None, "no route node count of zebra"
     network = (
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
         "/address-family/ipv4-unicast/network[prefix='%s']" % extra
     )
     try:
         r1.cmd_raises("ip addr add %s dev lo" % extra)
-        edit_ok(
+        edits_ok(
             r1,
-            "merge",
-            "/frr-services:services",
-            {
-                "frr-services:services": {
-                    "l3vpn": [
+            vrf_edits(
+                "merge",
+                {
+                    "frr-vrf:vrf": [
                         {
                             "name": "default",
                             "frr-bgp:bgp": {
@@ -273,8 +272,8 @@ def test_reevaluation_frees_the_route_node(tgen):
                             },
                         }
                     ]
-                }
-            },
+                },
+            ),
         )
         expect(
             lambda: None if fec_label(r3, extra) else "no FEC label of %s" % extra,

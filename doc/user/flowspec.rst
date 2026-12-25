@@ -123,11 +123,11 @@ them to the interfaces it names, for that family:
 
 .. code-block:: json
 
-   {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": {
+   {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": {
      "autonomous-system": 65001,
      "address-family": {
        "ipv4-flowspec": {"install-interface": ["eth0", "eth1"]},
-       "ipv6-flowspec": {"install-interface": ["eth0"]}}}}]}}
+       "ipv6-flowspec": {"install-interface": ["eth0"]}}}}]}
 
 An empty list is every interface. A change of the list is sent again for
 the rules already installed. An interface is looked up when a rule is sent

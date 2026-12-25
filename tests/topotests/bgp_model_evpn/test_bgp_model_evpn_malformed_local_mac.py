@@ -46,7 +46,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP
+from services_lib import BGP, merge_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -393,8 +393,8 @@ def test_malformed_route_handling(tgen, written, held):
     r1 = tgen.gears["r1"]
     first = written is None and not INJECTED.get("written")
     if first:
-        # the BGP of l3vpn default with the neighbor, the value never written
-        edit_ok(r1, "merge", BGP, BASE)
+        # the BGP of vrf default with the neighbor, the value never written
+        merge_base(r1, BASE)
     # a session where the family was disabled or that was reset is replaced
     if INJECTED["fresh"] or not injector_runs():
         stop_injector()
@@ -452,7 +452,7 @@ def test_local_mac_vni_not_live(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    edit_ok(r1, "merge", BGP, BASE)
+    merge_base(r1, BASE)
     expect(base_instance(r1, True), "the base instance was not made")
     out = r1.vtysh_cmd(LOCAL_MAC)
     assert NOT_LIVE in out, "%s: %s" % (LOCAL_MAC, out)

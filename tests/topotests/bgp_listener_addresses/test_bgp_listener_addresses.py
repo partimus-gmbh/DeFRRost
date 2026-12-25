@@ -146,7 +146,7 @@ def test_mss_removed():
     edit_ok(
         r1,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
         "/neighbor[address='198.51.100.3']/transport/tcp-mss",
     )
     r1.vtysh_cmd("clear bgp 198.51.100.3")

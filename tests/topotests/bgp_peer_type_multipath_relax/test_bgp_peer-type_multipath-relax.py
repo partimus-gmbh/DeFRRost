@@ -60,7 +60,10 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    vrf_xpath,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -353,18 +356,16 @@ def test_bgp_peer_type_multipath_relax_test3():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "best-path": {"multipath": {"allow-ebgp-and-ibgp": False}}
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "best-path": {"multipath": {"allow-ebgp-and-ibgp": False}}
+                    },
+                }
+            ]
         },
     )
     # This file verifies "multipath" is not set
@@ -390,18 +391,16 @@ def test_bgp_peer_type_multipath_relax_test4():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "best-path": {"multipath": {"allow-ebgp-and-ibgp": True}}
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "best-path": {"multipath": {"allow-ebgp-and-ibgp": True}}
+                    },
+                }
+            ]
         },
     )
     reffile = os.path.join(CWD, "r1/multipath.json")
@@ -481,18 +480,16 @@ def test_bgp_peer_type_multipath_relax_test7():
     edit_ok(
         r1,
         "merge",
-        "/frr-services:services",
+        vrf_xpath("default"),
         {
-            "frr-services:services": {
-                "l3vpn": [
-                    {
-                        "name": "default",
-                        "frr-bgp:bgp": {
-                            "neighbor": [{"address": "10.0.4.2", "ebgp-multihop": 255}]
-                        },
-                    }
-                ]
-            }
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "neighbor": [{"address": "10.0.4.2", "ebgp-multihop": 255}]
+                    },
+                }
+            ]
         },
     )
     reffile = os.path.join(CWD, "r1/prefix3-recursive.json")

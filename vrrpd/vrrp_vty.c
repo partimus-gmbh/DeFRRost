@@ -65,8 +65,9 @@ static struct json_object *vrrp_build_json(struct vrrp_vrouter *vr)
 		const struct zapi_svc_vrrp_key *key = vrrp_services_key(vr);
 		struct json_object *set = json_object_new_object();
 
-		json_object_string_add(set, "l3vpn", key->l3vpn);
 		json_object_string_add(set, "vpls", key->vpls);
+		if (key->tenant[0])
+			json_object_string_add(set, "vrf", key->tenant);
 		json_object_string_add(set, "anycast", key->set);
 		json_object_object_add(j, "servicesSet", set);
 	}
@@ -183,8 +184,8 @@ static void vrrp_show(struct vty *vty, struct vrrp_vrouter *vr)
 	if (vr->services) {
 		const struct zapi_svc_vrrp_key *key = vrrp_services_key(vr);
 
-		ttable_add_row(tt, "%s|l3vpn %s vpls %s anycast %s", "Services Set", key->l3vpn,
-			       key->vpls, key->set);
+		ttable_add_row(tt, "%s|vpls %s%s%s anycast %s", "Services Set", key->vpls,
+			       key->tenant[0] ? " vrf " : "", key->tenant, key->set);
 	}
 	if (vrrp_vrouter_held_reason(vr, why, sizeof(why)))
 		ttable_add_row(tt, "%s|%s", "Inactive", why);

@@ -21,6 +21,18 @@ CASES = [
     "a configured RD alone holds the index of its RD",
     "an automatic RD takes its index from the configured RD that held it",
     "the automatic RD moves on: the configured RD holds the index again",
+    "tenant: the same tree keeps the bridge domain",
+    "tenant: a change of only the type of its tenant keeps the bridge domain",
+    "tenant: another tenant is a new owner",
+    "tenant: a tenant set on a pure layer 2 bridge domain is a new owner",
+    "tenant: a tenant unset is a new owner",
+    "tenant: a pure layer 2 bridge domain stays one",
+    "tenant: a new Linux VRF of its tenant is a new owner",
+    "tenant: a Linux VRF of another tenant is no change of it",
+    "tenant: a commit makes bd100 with its tenant RED",
+    "tenant: a commit that moves bd100 to BLUE makes it again with BLUE",
+    "tenant: a commit that unsets its tenant makes it again without one",
+    "tenant: a commit that sets its tenant again makes it again with RED",
 ]
 
 for case in CASES:

@@ -23,14 +23,14 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok, native_edit_ok
+from lib.mgmt_edit import edits_ok, native_edit_ok, VRF_LIST
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from services_lib import BGP, MODULE, ROOT, with_base
+from services_lib import BGP, merge_base, MODULE, with_base
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -54,17 +54,19 @@ BASE = {
 }
 
 SERVICES = {
+    VRF_LIST: [{"name": "RED", "type": "tenant"}],
     MODULE: {
-        "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-        "l3vpn": [
+        "domain": [
+            {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
+        ],
+        "vpls": [
             {
-                "name": "RED",
-                "vpls": [
-                    {"name": "bd100", "domain": [{"name": "dc", "evpn": {"vni": 100}}]}
-                ],
+                "name": "bd100",
+                "vrf": "RED",
+                "domain": [{"name": "dc", "evpn": {"vni": 100}}],
             }
         ],
-    }
+    },
 }
 
 
@@ -187,7 +189,7 @@ def evpn_neighbor(leaf, name):
     "r1's neighbor r2 with the binding leaf (naming name) in l2vpn-evpn."
     family = {"l2vpn-evpn": {leaf: name}}
     bgp = {"neighbor": [{"address": R2, "address-family": family}]}
-    return {MODULE: {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}}
+    return {VRF_LIST: [{"name": "default", "frr-bgp:bgp": bgp}]}
 
 
 #
@@ -198,8 +200,8 @@ def evpn_neighbor(leaf, name):
 def test_sessions(tgen):
     "The base instance, its neighbor r2 and bd100: each has the other's RT-3."
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    edit_ok(r1, "merge", BGP, BASE)
-    edit_ok(r1, "replace", ROOT, with_base(SERVICES, BASE))
+    merge_base(r1, BASE)
+    edits_ok(r1, with_base(SERVICES, BASE))
     expect(rt3_med_is(r2, "r1", 0), "r1's RT-3 at r2", count=90)
     expect(rt3_med_is(r1, "r2", 0), "r2's RT-3 at r1", count=90)
 

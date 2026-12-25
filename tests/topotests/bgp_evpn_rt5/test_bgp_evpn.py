@@ -39,7 +39,12 @@ from lib.common_config import (
 )
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import (
+    edit_ok,
+    edits_ok,
+    vrf_edits,
+    vrf_xpath,
+)
 from lib.evpn import (
     check_mac_in_fdb,
     flush_bridge_fdb,
@@ -47,31 +52,35 @@ from lib.evpn import (
     get_remote_macs,
 )
 
-SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 
 
 R2_IPV4_NETS = ["10.0.101.2/32", "10.0.101.12/32"]
 R2_IPV6_NETS = ["fd01::12/128", "fd01::2/128"]
 
 
-def l3vpn(name, entry):
-    "The services data of one l3vpn entry."
-    return {"frr-services:services": {"l3vpn": [dict(entry, name=name)]}}
+def vrf_entry(name, entry):
+    "The document of the vrf entry name with the children entry."
+    return {"frr-vrf:vrf": [dict(entry, name=name)]}
 
 
 def bgp_xpath(name):
-    return SERVICES + "/l3vpn[name='%s']/frr-bgp:bgp" % name
+    return vrf_xpath(name, "/frr-bgp:bgp")
 
 
 def bgp_merge(node, name, bgp):
-    "Merge bgp into the BGP instance of l3vpn name."
-    edit_ok(node, "merge", SERVICES, l3vpn(name, {"frr-bgp:bgp": bgp}))
+    "Merge bgp into the BGP instance of vrf name."
+    edit_ok(node, "merge", vrf_xpath(name), vrf_entry(name, {"frr-bgp:bgp": bgp}))
 
 
 def prefix_routes_xpath(name, family):
-    return SERVICES + "/l3vpn[name='%s']/domain[name='dc']/evpn/ip-prefix-routes/%s" % (
-        name,
-        family,
+    return (
+        VRF
+        + "[name='%s']/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes/%s"
+        % (
+            name,
+            family,
+        )
     )
 
 
@@ -87,7 +96,7 @@ def remove_export_maps(node, name):
 
 
 def set_networks(node, name, family, prefixes, present=True):
-    "Add or delete the network statements prefixes of l3vpn name."
+    "Add or delete the network statements prefixes of vrf name."
     af = "%s-unicast" % family
     if present:
         nets = [{"prefix": p} for p in prefixes]
@@ -1198,8 +1207,8 @@ def test_evpn_l3vpn_import():
             },
         }
         afs = {af: {"vpn-leaking": leak} for af in ("ipv4-unicast", "ipv6-unicast")}
-        data = l3vpn(vrf, {"frr-bgp:bgp": {"address-family": afs}})
-        leaks.append(("merge", SERVICES, data))
+        data = vrf_entry(vrf, {"frr-bgp:bgp": {"address-family": afs}})
+        leaks.extend(vrf_edits("merge", data))
     edits_ok(tgen.gears["r2"], leaks)
 
     for vrf in (101, 102):

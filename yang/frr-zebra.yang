@@ -3002,7 +3002,7 @@ module frr-zebra {
         config false;
         description
           "The router ID zebra gives the VRF's protocols: the router-id of
-           the router of the VRF's l3vpn (frr-router), else one zebra
+           the router of the VRF's vrf entry (frr-router), else one zebra
            chooses among the VRF's addresses.";
       }
 
@@ -3011,7 +3011,7 @@ module frr-zebra {
         config false;
         description
           "The IPv6 router ID zebra gives the VRF's protocols: the
-           ipv6-router-id of the router of the VRF's l3vpn (frr-router),
+           ipv6-router-id of the router of the VRF's vrf entry (frr-router),
            else one zebra chooses among the VRF's addresses.";
       }
 

@@ -1,0 +1,45 @@
+== how the next entry is found, and whether the read may yield first
+   start without            find first         yield no
+   start with lookup_next   find first         yield no
+   at    without            find next-by-entry yield no
+   at    with lookup_next   find next-by-keys  yield yes
+   end   without            find none          yield no
+   end   with lookup_next   find none          yield no
+
+== the verdict of each event in each state
+   start found-same  -> walk    at a
+   start found-other -> walk    at b
+   start none        -> done    end
+   start lost        -> stopped end
+   start failed      -> stopped end
+   at    found-same  -> stopped end
+   at    found-other -> walk    at b
+   at    none        -> done    end
+   at    lost        -> stopped end
+   at    failed      -> stopped end
+   end   found-same  -> done    end
+   end   found-other -> done    end
+   end   none        -> done    end
+   end   lost        -> done    end
+   end   failed      -> done    end
+
+== every pair of events from the start
+   25 pairs, 0 broken
+
+== a list read through the cursor while the read changes it
+   unchanged                                        next   : blue green red yellow (done)
+   green deletes red                                next   : blue green yellow (done)
+   green deletes itself                             next   : blue green red yellow (done)
+   green inserts aqua before, orange after          next   : blue green orange red yellow (done)
+   yellow, the last, inserts zinc after             next   : blue green red yellow zinc (done)
+   yellow, the last, deletes itself                 next   : blue green red yellow (done)
+   empty                                            next   : (done)
+   unchanged                                        entry  : blue green red yellow (done)
+   green deletes red                                entry  : blue green yellow (done)
+   green deletes itself                             entry  : blue green (stopped)
+   green inserts aqua before, orange after          entry  : blue green orange red yellow (done)
+   yellow, the last, inserts zinc after             entry  : blue green red yellow zinc (done)
+   yellow, the last, deletes itself                 entry  : blue green red yellow (stopped)
+   empty                                            entry  : (done)
+
+end.

@@ -4,11 +4,11 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The ipv4-resolve-via-default and ipv6-resolve-via-default leaves of an
-l3vpn's router (next-hop-tracking) against the profile of defaults (the
+The ipv4-resolve-via-default and ipv6-resolve-via-default leaves of a
+vrf entry's router (next-hop-tracking) against the profile of defaults (the
 leaf /frr-defaults:defaults/profile): on in traditional, off in
-datacenter, for every VRF whose leaf is unset. The l3vpn of a VRF here has
-the VRF's name, the default VRF's is the l3vpn default.
+datacenter, for every VRF whose leaf is unset. The vrf entry of a VRF here
+has the VRF's name, the default VRF's is the vrf entry default.
 
 r1 has a default route and a static route over a next hop that only the
 default route covers, in IPv4 and IPv6, in the default VRF and in each
@@ -44,12 +44,8 @@ import os
 
 import pytest
 from lib import static_model
-from lib.mgmt_edit import config, datastore, edit_ok, edits_ok
-from lib.router_model import (
-    SERVICES,
-    l3vpn_router_delete,
-    l3vpn_router_merge,
-)
+from lib.mgmt_edit import VRF, VRF_LIST, config, datastore, edit_ok, edits_ok, vrf_edits
+from lib.router_model import vrf_router_delete, vrf_router_merge
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
 from munet.testing.util import retry
@@ -201,16 +197,15 @@ def nht_tree(families):
 
 
 def set_leaves(router, vrf, families):
-    "Set the leaves of families in the router of vrf's l3vpn, one commit."
-    l3vpn_router_merge(router, vrf, nht_tree(families))
+    "Set the leaves of families in the router of the vrf entry vrf, one commit."
+    vrf_router_merge(router, vrf, nht_tree(families))
 
 
 def held(router):
     """The leaves mgmtd's running datastore holds, per VRF:
     {vrf: {family: on}}."""
-    data = datastore(router, "running", SERVICES).get("frr-services:services", {})
     got = {}
-    for entry in data.get("l3vpn", []):
+    for entry in datastore(router, "running", VRF).get(VRF_LIST, []):
         nht = entry.get("frr-router:router", {}).get("next-hop-tracking", {})
         families = {f: nht[leaf] for f, leaf in LEAF.items() if leaf in nht}
         if families:
@@ -279,7 +274,7 @@ def test_unset_after_set(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     leaves = SET.pop("green")
-    l3vpn_router_delete(r1, "green", "")
+    vrf_router_delete(r1, "green", "")
     assert wait_state(r1, "traditional") is None
     held_ok(r1)
 
@@ -373,23 +368,15 @@ def test_profile_and_leaves_in_one_transaction(tgen):
         SET["red"] = {4: on, 6: on}
         edits_ok(
             r1,
-            [
-                profile_edit(profile),
-                (
-                    "merge",
-                    SERVICES,
-                    {
-                        "frr-services:services": {
-                            "l3vpn": [
-                                {
-                                    "name": "red",
-                                    "frr-router:router": nht_tree(SET["red"]),
-                                }
-                            ]
-                        }
-                    },
-                ),
-            ],
+            [profile_edit(profile)]
+            + vrf_edits(
+                "merge",
+                {
+                    VRF_LIST: [
+                        {"name": "red", "frr-router:router": nht_tree(SET["red"])}
+                    ]
+                },
+            ),
         )
         assert running_profile(r1) == profile
         assert wait_state(r1, profile) is None
@@ -459,12 +446,12 @@ def reload_file(router, profile, drop, add):
     saved = router.cmd_raises("cat " + FRR_CONF)
     text, _, data = saved.partition("\n" + DIVIDER + "\n")
     data = json.loads(data) if data.strip() else {}
-    l3vpns = data.setdefault("frr-services:services", {}).setdefault("l3vpn", [])
+    entries = data.setdefault(VRF_LIST, [])
     for vrf in sorted(set(drop) | set(add)):
-        entry = next((e for e in l3vpns if e["name"] == vrf), None)
+        entry = next((e for e in entries if e["name"] == vrf), None)
         if entry is None:
             entry = {"name": vrf}
-            l3vpns.append(entry)
+            entries.append(entry)
         tree = entry.setdefault("frr-router:router", {})
         nht = tree.setdefault("next-hop-tracking", {})
         if vrf in drop:

@@ -184,7 +184,7 @@ def test_bgp_convergence_of_r3():
     edit_ok(
         r3,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.16.3.1']/address-family/ipv4-unicast/admin-state",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.16.3.1']/address-family/ipv4-unicast/admin-state",
     )
 
     # Now verify the BGP session comes up
@@ -215,7 +215,7 @@ def test_bgp_convergence_of_r4():
     edit_ok(
         r4,
         "delete",
-        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.16.4.1']/address-family/ipv4-unicast/admin-state",
+        "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.16.4.1']/address-family/ipv4-unicast/admin-state",
     )
 
     # Now verify the BGP session comes up

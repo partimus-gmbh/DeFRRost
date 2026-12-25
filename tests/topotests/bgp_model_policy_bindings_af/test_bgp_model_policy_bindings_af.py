@@ -31,7 +31,14 @@ and its map into one commit go through mgmtd's native frontend
 import json
 
 import pytest
-from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok, native_edit_refused
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edits_ok,
+    native_edit_ok,
+    native_edit_refused,
+    type_edits,
+    typed_on,
+)
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -58,7 +65,7 @@ ABSENT = "absent"
 RMAP = "/frr-route-map:lib"
 FILTER = "/frr-filter:lib"
 POLICY = "/frr-bgp-policy:bgp-policy"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 UNICAST = BGP + "/address-family/ipv4-unicast"
 ROOTS = [RMAP, FILTER, POLICY, BGP]
 
@@ -157,10 +164,8 @@ def prefix_lists(*pairs):
 
 
 def bgp(data):
-    "data as the BGP of r1's default l3vpn."
-    return {
-        "frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": data}]}
-    }
+    "data as the BGP of r1's vrf default."
+    return {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": data}]}
 
 
 def unicast(data):
@@ -273,7 +278,7 @@ def steps(tgen, commits):
 
 
 def merge(data):
-    return lambda r1: native_edit_ok(r1, "merge", "/", data)
+    return lambda r1: native_edit_ok(r1, "merge", "/", typed_on(r1, data))
 
 
 def remove(*xpaths):
@@ -291,7 +296,8 @@ def test_sessions(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     for name in ("r1", "r2"):
         config_loads_ok(tgen.gears[name])
-    edits_ok(r1, [("replace", BGP, {"frr-bgp:bgp": INSTANCE})])
+    bgp = {"frr-bgp:bgp": INSTANCE}
+    edits_ok(r1, [("replace", BGP, bgp)] + type_edits("default", bgp))
     all_hold(
         [
             med_is(r2, N1, 0),
@@ -657,8 +663,7 @@ def test_rib_route_map(tgen):
     )
 
 
-SERVICES = "/frr-services:services"
-RED = SERVICES + "/l3vpn[name='RED']"
+RED = "/frr-vrf:vrf[name='RED']"
 BASE_LEAK = UNICAST + "/vpn-leaking"
 RED_LEAK = RED + "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
 
@@ -672,17 +677,15 @@ def leaking(base, red):
         "address-family": {"ipv4-unicast": {"vpn-leaking": red}},
     }
     return {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bgp:bgp": {
-                        "address-family": {"ipv4-unicast": {"vpn-leaking": base}}
-                    },
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bgp:bgp": {
+                    "address-family": {"ipv4-unicast": {"vpn-leaking": base}}
                 },
-                {"name": "RED", "vrf": "red", "frr-bgp:bgp": red_bgp},
-            ]
-        }
+            },
+            {"name": "RED", "linux-vrf": "red", "frr-bgp:bgp": red_bgp},
+        ]
     }
 
 

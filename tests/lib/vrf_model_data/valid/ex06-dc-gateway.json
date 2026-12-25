@@ -1,0 +1,141 @@
+{
+  "frr-services:services": {
+    "domain": [
+      {
+        "name": "dc",
+        "underlay-vrf": "default",
+        "transport": {
+          "vxlan": {}
+        }
+      },
+      {
+        "name": "wan",
+        "underlay-vrf": "underlay-wan",
+        "transport": {
+          "vxlan": {}
+        }
+      }
+    ],
+    "vpls": [
+      {
+        "name": "stretched-lan",
+        "vrf": "tenant-red",
+        "domain": [
+          {
+            "name": "dc",
+            "evpn": {
+              "vni": 100
+            }
+          },
+          {
+            "name": "wan",
+            "evpn": {
+              "vni": 9100
+            }
+          }
+        ],
+        "irb": {}
+      }
+    ]
+  },
+  "frr-vrf:vrf": [
+    {
+      "name": "default",
+      "type": "underlay",
+      "frr-bgp:bgp": {
+        "autonomous-system": 64500,
+        "group": [
+          {
+            "name": "DC-RR",
+            "remote-as": "internal",
+            "domain": [
+              "dc"
+            ],
+            "address-family": {
+              "l2vpn-evpn": {
+                "admin-state": "enable"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "underlay-wan",
+      "type": "underlay",
+      "frr-bgp:bgp": {
+        "autonomous-system": 64500,
+        "group": [
+          {
+            "name": "WAN-PE",
+            "remote-as": "internal",
+            "domain": [
+              "wan"
+            ],
+            "address-family": {
+              "l2vpn-evpn": {
+                "admin-state": "enable"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "tenant-red",
+      "type": "tenant",
+      "frr-services:l3vpn": {
+        "domain": [
+          {
+            "name": "dc",
+            "evpn": {
+              "l3vni": 2001,
+              "route-target": {
+                "import": {
+                  "as2": [
+                    {
+                      "global-admin": 64500,
+                      "local-admin": 101
+                    }
+                  ]
+                },
+                "export": {
+                  "as2": [
+                    {
+                      "global-admin": 64500,
+                      "local-admin": 101
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "name": "wan",
+            "evpn": {
+              "l3vni": 9001,
+              "route-target": {
+                "import": {
+                  "as2": [
+                    {
+                      "global-admin": 64600,
+                      "local-admin": 901
+                    }
+                  ]
+                },
+                "export": {
+                  "as2": [
+                    {
+                      "global-admin": 64600,
+                      "local-admin": 901
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

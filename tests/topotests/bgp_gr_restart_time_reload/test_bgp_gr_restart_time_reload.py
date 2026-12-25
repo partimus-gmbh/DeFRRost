@@ -116,9 +116,9 @@ def test_bgp_gr_restart_time_reload():
     assert sep, "No YANG section in the running configuration:\n" + config
     data = json.loads(section)
     bgp = [
-        l3vpn["frr-bgp:bgp"]
-        for l3vpn in data["frr-services:services"]["l3vpn"]
-        if l3vpn["name"] == "default"
+        entry["frr-bgp:bgp"]
+        for entry in data["frr-vrf:vrf"]
+        if entry["name"] == "default"
     ][0]
     assert (
         "restart-time" not in bgp["graceful-restart"]

@@ -60,8 +60,8 @@ BGP-LS identifier in the originated NLRIs is ``0`` unless an instance id is
 set.
 
 The export is the container ``distribute-fabric-topology`` of the link-state
-family of ``l3vpn default`` (``address-family/link-state`` of
-``/frr-services:services/l3vpn[name='default']/frr-bgp:bgp``); another l3vpn
+family of ``vrf default`` (``address-family/link-state`` of
+``/frr-vrf:vrf[name='default']/frr-bgp:bgp``); another VRF
 has no link-state family:
 
 - ``enabled`` (default ``false``): the topology is advertised. Set to
@@ -80,12 +80,12 @@ the collector 10.255.1.2:
 
 .. code-block:: json
 
-   {"frr-services:services":{"l3vpn":[{"name":"default",
+   {"frr-vrf:vrf":[{"name":"default",
      "frr-bgp:bgp":{"autonomous-system":65001,"router-id":"1.1.1.1",
        "address-family":{"link-state":{
          "distribute-fabric-topology":{"enabled":true,"instance-id":"100"}}},
        "neighbor":[{"address":"10.255.1.2","remote-as":65000,
-         "address-family":{"link-state":{"admin-state":"enable"}}}]}}]}}
+         "address-family":{"link-state":{"admin-state":"enable"}}}]}}]}
 
 Per-neighbor Link Identifier Configuration
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

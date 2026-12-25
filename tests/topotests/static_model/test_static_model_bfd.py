@@ -17,14 +17,14 @@ leaf of bfd is set, changed on a live session and unset, multi-hop also
 false, and the profile's own values change while a route names it. Two
 routes over one gateway share one session, and one losing its monitoring
 leaves the other's session as it is. A monitored next hop moves to
-another distance on its session. A route or its l3vpn deleted ends the
+another distance on its session. A route or its vrf entry deleted ends the
 session. staticd, bfdd and mgmtd restart with the monitoring in place.
 A configured single-hop entry beside a monitored gateway, and a gateway
 whose VRF is made after its route.
 
 Routes whose gateways are one session agree on its settings: a commit
 that would give one session two is refused and leaves the sessions as
-they were, whichever route or l3vpn it changes. One link-local gateway
+they were, whichever route or vrf entry it changes. One link-local gateway
 on two interfaces, and single hop beside multi-hop, are two sessions
 and may differ.
 """
@@ -36,7 +36,16 @@ import shlex
 
 import pytest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.mgmt_edit import config_loads_ok, datastore, edit_ok, edits_ok, edits_refused
+from lib.mgmt_edit import (
+    config_loads_ok,
+    datastore,
+    edit_ok,
+    edits_ok,
+    edits_refused,
+    vrf_edits,
+    vrf_entries,
+    vrf_list_edits,
+)
 from lib.topogen import Topogen
 from lib.topolog import logger
 from lib.topotest import run_and_expect
@@ -45,7 +54,7 @@ pytestmark = [pytest.mark.bfdd, pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 BFD = "/frr-bfd:bfd"
 GW = "10.0.1.2"
 GW2 = "10.0.2.2"
@@ -90,20 +99,20 @@ def skip_on_failure(tgen):
 
 
 def routes_of(*routes, name="default", vrf=None):
-    "The l3vpn name with routes."
+    "The vrf entry name with routes."
     entry = {"name": name, "frr-static:static-routes": {"route": list(routes)}}
     if vrf:
-        entry["vrf"] = vrf
-    return {"frr-services:services": {"l3vpn": [entry]}}
+        entry["linux-vrf"] = vrf
+    return {"frr-vrf:vrf": [entry]}
 
 
 def set_routes(node, *routes, name="default", vrf=None):
-    """The static routes of the l3vpn name become routes, in one commit."""
-    path = SERVICES + "/l3vpn[name='%s']/frr-static:static-routes" % name
+    """The static routes of the vrf entry name become routes, in one commit."""
+    path = VRF + "[name='%s']/frr-static:static-routes" % name
     edits = []
     if datastore(node, "running", path):
         edits.append(("delete", path, None))
-    edits.append(("merge", SERVICES, routes_of(*routes, name=name, vrf=vrf)))
+    edits.extend(vrf_edits("merge", routes_of(*routes, name=name, vrf=vrf)))
     edits_ok(node, edits)
 
 
@@ -246,10 +255,10 @@ def monitoring_works(tgen, prefix, gateway, peer=None, iface="r2-eth0", vrf=None
 
 
 def reset(tgen):
-    "r1 without l3vpn and frr-bfd, no session, nothing dropped."
+    "r1 without vrf entries and frr-bfd, no session, nothing dropped."
     r1 = tgen.gears["r1"]
-    if datastore(r1, "running", SERVICES):
-        edit_ok(r1, "delete", SERVICES)
+    if datastore(r1, "running", VRF):
+        edits_ok(r1, vrf_list_edits(vrf_entries(r1), []))
     if datastore(r1, "running", BFD):
         edit_ok(r1, "delete", BFD)
     for name in ("r2", "r3"):
@@ -464,9 +473,9 @@ def test_moved_to_another_distance(tgen):
     reset(tgen)
 
 
-@pytest.mark.parametrize("what", ["route", "l3vpn"])
+@pytest.mark.parametrize("what", ["route", "vrf"])
 def test_deleted_while_up(tgen, what):
-    "The route or its l3vpn deleted while the session is up ends the session."
+    "The route or its vrf entry deleted while the session is up ends the session."
     r1 = tgen.gears["r1"]
     reset(tgen)
     set_routes(r1, via(P1, GW, {}))
@@ -474,7 +483,7 @@ def test_deleted_while_up(tgen, what):
     if what == "route":
         set_routes(r1, via(P3, GW))
     else:
-        edit_ok(r1, "delete", SERVICES + "/l3vpn[name='default']")
+        edit_ok(r1, "delete", "/frr-vrf:vrf[name='default']")
     no_session(r1, GW)
     expect_installed(r1, P1, [])
     reset(tgen)
@@ -534,24 +543,22 @@ def test_single_hop_entry_beside_a_monitored_gateway(tgen):
     set_routes(r1, via(P1, GW, {}))
     monitoring_works(tgen, P1, GW)
     entry = {
-        "frr-services:services": {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-bfd:bfd": {
-                        "single-hop": [{"address": GW, "interface": "r1-eth0"}]
-                    },
-                }
-            ]
-        }
+        "frr-vrf:vrf": [
+            {
+                "name": "default",
+                "frr-bfd:bfd": {
+                    "single-hop": [{"address": GW, "interface": "r1-eth0"}]
+                },
+            }
+        ]
     }
-    edit_ok(r1, "merge", SERVICES, entry)
+    edits_ok(r1, vrf_edits("merge", entry))
     logger.info("sessions to %s with the entry: %s", GW, sessions_to(r1, GW))
     monitoring_works(tgen, P1, GW)
     edit_ok(
         r1,
         "delete",
-        SERVICES + "/l3vpn[name='default']/frr-bfd:bfd",
+        "/frr-vrf:vrf[name='default']/frr-bfd:bfd",
     )
     logger.info("sessions to %s without the entry: %s", GW, sessions_to(r1, GW))
     monitoring_works(tgen, P1, GW)
@@ -576,15 +583,12 @@ def test_one_session_two_settings_in_one_commit(tgen):
     set_profiles(r1, P={"detect-multiplier": 4}, Q={"detect-multiplier": 6})
     edits_refused(
         r1,
-        [
-            (
-                "merge",
-                SERVICES,
-                routes_of(via(P1, GW, {"profile": "P"}), via(P3, GW, {"profile": "Q"})),
-            )
-        ],
+        vrf_edits(
+            "merge",
+            routes_of(via(P1, GW, {"profile": "P"}), via(P3, GW, {"profile": "Q"})),
+        ),
         ONE_SESSION,
-        [SERVICES],
+        [VRF],
         lambda: sessions_to(r1, GW) == [],
     )
     reset(tgen)
@@ -602,9 +606,9 @@ def test_one_session_second_route_later(tgen):
     expect_installed(r1, P1, [GW])
     edits_refused(
         r1,
-        [("merge", SERVICES, routes_of(via(P3, GW, {"profile": "Q"})))],
+        vrf_edits("merge", routes_of(via(P3, GW, {"profile": "Q"}))),
         ONE_SESSION,
-        [SERVICES],
+        [VRF],
         same_session(r1, first, 4),
     )
     expect_installed(r1, P1, [GW])
@@ -624,9 +628,9 @@ def test_one_session_setting_changed_away(tgen):
     for bfd in ({"profile": "Q"}, {"profile": "P", "source-address": "10.0.1.1"}):
         edits_refused(
             r1,
-            [("merge", SERVICES, routes_of(via(P3, GW, bfd)))],
+            vrf_edits("merge", routes_of(via(P3, GW, bfd))),
             ONE_SESSION,
-            [SERVICES],
+            [VRF],
             same_session(r1, first, 4),
         )
         expect_installed(r1, P1, [GW])
@@ -649,8 +653,8 @@ def test_one_session_both_changed_in_one_commit(tgen):
     reset(tgen)
 
 
-def test_one_session_leak_from_another_l3vpn(tgen):
-    """A route of another l3vpn whose gateway leaks into the VRF of a
+def test_one_session_leak_from_another_vrf(tgen):
+    """A route of another vrf entry whose gateway leaks into the VRF of a
     monitored gateway, with another profile, is refused: the session runs
     on as before."""
     r1 = tgen.gears["r1"]
@@ -658,14 +662,12 @@ def test_one_session_leak_from_another_l3vpn(tgen):
     set_profiles(r1, P={"detect-multiplier": 4}, Q={"detect-multiplier": 6})
     set_routes(r1, via(P1, GW, {"profile": "P"}))
     first = session(r1, GW, status="up", **{"detect-multiplier": 4})
-    leak = routes_of(
-        via(P3, GW, {"profile": "Q"}, l3vpn="default"), name="T1", vrf="t1"
-    )
+    leak = routes_of(via(P3, GW, {"profile": "Q"}, vrf="default"), name="T1", vrf="t1")
     edits_refused(
         r1,
-        [("merge", SERVICES, leak)],
+        vrf_edits("merge", leak),
         ONE_SESSION,
-        [SERVICES],
+        [VRF],
         same_session(r1, first, 4),
     )
     expect_installed(r1, P1, [GW])
@@ -733,7 +735,7 @@ def test_single_hop_beside_multi_hop_two_settings(tgen):
 
 
 def test_vrf_made_after_the_route(tgen):
-    """A monitored route of an l3vpn whose VRF zebra does not know yet: no
+    """A monitored route of a vrf entry whose VRF zebra does not know yet: no
     session and no route. Once the VRF exists (r1-eth1 in it) the session
     runs in that VRF and monitors the gateway."""
     r1 = tgen.gears["r1"]

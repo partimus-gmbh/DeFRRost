@@ -6,7 +6,7 @@
 /*
  * The apply of model settings that act outside the sessions, on trees of
  * the real schema committed as the backend runs them:
- * - install-interface of the flowspec families of l3vpn default: the
+ * - install-interface of the flowspec families of vrf default: the
  *   interfaces of each family in the instance (bgpd/bgp_pbr.h), set,
  *   changed, removed and after a cold start, and the iptable entries
  *   bgpd holds sent again with the new list (bgp_send_pbr_iptable() is
@@ -60,10 +60,10 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
-/* The BGP of l3vpn default with AS 65001 and body. */
+/* The BGP of vrf default with AS 65001 and body. */
 #define BGP(body)                                                                                 \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
-	"\"autonomous-system\":65001" body "}}]}}"
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"           \
+	"\"autonomous-system\":65001" body "}}]}"
 #define AF(body)   ",\"address-family\":{" body "}"
 #define FS4(names) "\"ipv4-flowspec\":{\"install-interface\":[" names "]}"
 #define FS6(names) "\"ipv6-flowspec\":{\"install-interface\":[" names "]}"

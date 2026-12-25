@@ -40,7 +40,7 @@ received, bgpd's state text (`import vrf NAME`).
 - zebra away, the import committed, zebra back: zebra's red and r3 have
   NET4 without another commit.
 - Refusals with bgpd running and stopped: an import of itself, of an
-  l3vpn without BGP; an importer that exports to the VPN table, a source
+  vrf entry without BGP; an importer that exports to the VPN table, a source
   with a label; a source without an RD; an import in a view.
 - bgpd started again and a cold start: as the live edits left it.
 """
@@ -58,15 +58,22 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib import static_model
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused, edits_ok
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    edits_refused,
+    type_edits,
+)
 from lib.topogen import Topogen
 from tenant_lib import (
     ORIGINS,
     origin_vrfs,
     BASE,
     BGP,
-    SERVICES,
     TOP,
+    replacing,
     backend,
     blocks,
     established,
@@ -76,6 +83,8 @@ from tenant_lib import (
     write_file,
 )
 from tenant_neighbor_lib import has_route, in_rib, log_length, log_since
+
+VRF = "/frr-vrf:vrf"
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -108,9 +117,7 @@ NOT_OF_FAMILY = (
     "remove it from the configuration"
 )
 IMPORT_SELF = "an instance does not import from itself"
-IMPORT_NO_BGP = (
-    "the l3vpn it names has no BGP: an instance imports from an l3vpn with BGP"
-)
+IMPORT_NO_BGP = "the vrf it names has no BGP: an instance imports from a vrf with BGP"
 IMPORTER_LEAKS = (
     "the family imports from instances (import-from-instance), which excludes "
     "leaking with the VPN table in it"
@@ -132,7 +139,7 @@ CE_TENANTS = {
 }
 
 # the tree as the tests have it now: the vpn-leaking of IPv4 unicast of
-# each tenant with BGP (None: the l3vpn has no BGP, absent: no l3vpn), and
+# each tenant with BGP (None: the vrf entry has no BGP, absent: no vrf entry), and
 # of the base instance
 LEAK = {"RED": {}, "BLUE": {}}
 BASE_LEAK = {}
@@ -179,7 +186,7 @@ def source(number, **more):
 
 
 def importing(*keys, **more):
-    "The vpn-leaking of an importer of the instances keys (l3vpn names)."
+    "The vpn-leaking of an importer of the instances keys (vrf entry names)."
     out = {"import-from-instance": [{"instance": key} for key in keys]}
     out.update(more)
     return out
@@ -199,7 +206,7 @@ def green():
     "GREEN: NET7 from green0, exported to the VPN table (the barrier)."
     return {
         "name": "GREEN",
-        "vrf": "green",
+        "linux-vrf": "green",
         "frr-bgp:bgp": {
             "router-id": "10.10.7.1",
             "address-family": {
@@ -213,13 +220,13 @@ def green():
 
 
 def services():
-    """l3vpn default with the base instance (base_tree()) first, the tenants
+    """vrf default with the base instance (base_tree()) first, the tenants
     as LEAK has them, GREEN last."""
     entries = [{"name": "default", MODULE: base_tree()[MODULE]}]
     for name, (vrf, rid, ce, asn) in CE_TENANTS.items():
         if name not in LEAK:
             continue
-        entry = {"name": name, "vrf": vrf}
+        entry = {"name": name, "linux-vrf": vrf}
         if LEAK[name] is not None:
             bgp = {
                 "router-id": rid,
@@ -232,7 +239,7 @@ def services():
             entry["frr-bgp:bgp"] = bgp
         entries.append(entry)
     entries.append(green())
-    return {"frr-services:services": {"l3vpn": entries}}
+    return {"frr-vrf:vrf": entries}
 
 
 def base_tree():
@@ -248,33 +255,33 @@ def base_tree():
 
 def commit(r1, **leaks):
     """The vpn-leaking of the tenants named (a dict, None: no BGP, "gone":
-    no l3vpn) in one commit with the others as they are: the services
+    no vrf entry) in one commit with the others as they are: the services
     replaced whole."""
     for name, vpn in leaks.items():
         if vpn == "gone":
             LEAK.pop(name, None)
         else:
             LEAK[name] = dict(vpn) if vpn is not None else None
-    edit_ok(r1, "replace", SERVICES, services())
+    edits_ok(r1, replacing(r1, services()))
 
 
 def commit_base(r1, vpn):
     "The vpn-leaking of the base instance (a dict, {} for none), the instance replaced."
     BASE_LEAK.clear()
     BASE_LEAK.update(vpn)
-    edit_ok(r1, "replace", BGP, base_tree())
+    edits_ok(r1, [("replace", BGP, base_tree())] + type_edits("default", base_tree()))
 
 
 def commit_both(r1, vpn, **leaks):
     """The base instance's vpn-leaking (vpn) and the tenants' (leaks, as
     commit()) in one commit (each alone would leave a source without its
-    RD or an importer with one): the services replaced whole, l3vpn
+    RD or an importer with one): the services replaced whole, vrf entry
     default in them."""
     BASE_LEAK.clear()
     BASE_LEAK.update(vpn)
     for name, one in leaks.items():
         LEAK[name] = dict(one)
-    edit_ok(r1, "replace", SERVICES, services())
+    edits_ok(r1, replacing(r1, services()))
 
 
 @pytest.fixture(scope="module")
@@ -398,7 +405,7 @@ def barrier(r1, r2):
     """Everything r1 sent r2 before this is at r2: GREEN's export gets a new
     route target, and r2 has it (one session, in order)."""
     BARRIER[0] += 1
-    edit_ok(r1, "replace", SERVICES, services())
+    edits_ok(r1, replacing(r1, services()))
     wait_for(vpn_has(r2, GREEN_RD, NET7, rt=BARRIER[0]), "the barrier did not reach r2")
 
 
@@ -839,7 +846,7 @@ def refused_commit(r1, data, message, unchanged=None):
     tree = services()
     LEAK.clear()
     LEAK.update(saved)
-    edit_refused(r1, "replace", SERVICES, tree, message, SERVICES, unchanged)
+    edits_refused(r1, replacing(r1, tree), message, [VRF], unchanged)
 
 
 @pytest.mark.parametrize(

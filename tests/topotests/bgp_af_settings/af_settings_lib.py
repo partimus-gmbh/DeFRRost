@@ -13,27 +13,30 @@ sleep.
 import json
 
 from lib import topotest
-from lib.mgmt_edit import datastore, edit_ok
+from lib.mgmt_edit import datastore, edits_ok, typed_merge
 
 
-def bgp_xpath(l3vpn="default"):
-    "The xpath of the BGP instance of l3vpn."
-    return "/frr-services:services/l3vpn[name='%s']/frr-bgp:bgp" % l3vpn
+def bgp_xpath(vrf="default"):
+    "The xpath of the BGP instance of vrf."
+    return "/frr-vrf:vrf[name='%s']/frr-bgp:bgp" % vrf
 
 
-def bgp_merge(router, bgp, l3vpn="default"):
-    "Merges bgp, the data of l3vpn's BGP instance, into router's model."
-    edit_ok(
-        router,
-        "merge",
-        "/frr-services:services",
-        {"frr-services:services": {"l3vpn": [{"name": l3vpn, "frr-bgp:bgp": bgp}]}},
-    )
+def bgp_merge(router, bgp, vrf="default"):
+    """Merges bgp, the data of vrf's BGP instance, into router's model, with
+    the type of the vrf entry its families and leaks ask."""
+    edits_ok(router, [bgp_edit(router, bgp, vrf)])
 
 
-def running_bgp(router, l3vpn="default"):
-    "l3vpn's BGP instance in router's running data ({}: none)."
-    out = datastore(router, "running", bgp_xpath(l3vpn))
+def bgp_edit(router, bgp, vrf="default"):
+    """The merge of bgp (the content of frr-bgp:bgp) into router's vrf
+    entry vrf, with the type its families and leaks ask joined to the one
+    the entry has."""
+    return typed_merge(router, vrf, {"frr-bgp:bgp": bgp})
+
+
+def running_bgp(router, vrf="default"):
+    "vrf's BGP instance in router's running data ({}: none)."
+    out = datastore(router, "running", bgp_xpath(vrf))
     assert out == {} or "frr-bgp:bgp" in out, "%s: no BGP in running data: %s" % (
         router.name,
         out,

@@ -8,7 +8,7 @@
  * configuration is collected from its tree, and every ordered pair of them
  * gives the touched destinations from the first to the second. Both are
  * checked against an oracle that reads the description alone: a
- * destination is its VRF (the l3vpn's vrf, else its name), table, unicast
+ * destination is its VRF (the vrf's linux-vrf, else its name), table, unicast
  * or multicast, prefix and source (none for ::/0), its content the next
  * hops as written with the VRF each one leaks into. A destination is
  * touched where its content differs between the two, also where it is in
@@ -37,12 +37,6 @@ DEFINE_MGROUP(STATIC, "staticd");
 static struct event_loop *master;
 
 /* the modules beside frr-static, without rules of their own */
-static const struct frr_yang_module_info frr_services_plain = {
-	.name = "frr-services",
-	.ignore_cfg_cbs = true,
-	.nodes = { { .xpath = NULL } },
-};
-
 static const struct frr_yang_module_info frr_routing_plain = {
 	.name = "frr-routing",
 	.ignore_cfg_cbs = true,
@@ -56,7 +50,7 @@ static const struct frr_yang_module_info frr_staticd_plain = {
 };
 
 static const struct frr_yang_module_info *const modules[] = {
-	&frr_services_plain,
+	&frr_vrf_cli_info,
 	&frr_routing_plain,
 	&frr_staticd_plain,
 	&frr_static_cli_info,
@@ -109,7 +103,7 @@ static void add(struct text *t, const char *fmt, ...)
 
 /*
  * The catalogue. A next hop: its list, its leaves in JSON without the
- * l3vpn it leaks into, and that l3vpn (NULL for none).
+ * vrf it leaks into, and that vrf (NULL for none).
  */
 struct cat_nh {
 	const char *list;
@@ -126,15 +120,16 @@ struct cat_route {
 	struct cat_nh nhs[3];
 };
 
-struct cat_l3vpn {
+struct cat_vrf {
 	const char *name;
-	const char *vrf;
+	/* its linux-vrf, NULL for none */
+	const char *linux_vrf;
 	struct cat_route routes[4];
 };
 
 struct cat_tree {
 	const char *name;
-	struct cat_l3vpn l3vpns[3];
+	struct cat_vrf vrfs[3];
 };
 
 /* clang-format off */
@@ -148,12 +143,12 @@ struct cat_tree {
 #define IFC(ifname)	       { "interface", "\"name\": \"" ifname "\"", NULL }
 #define BH(extra)	       { "blackhole", extra, NULL }
 #define DFLT(...)	       { "default", NULL, { __VA_ARGS__ } }
-#define A_IN(vrf, ...)	       { "A", vrf, { __VA_ARGS__ } }
-#define B_IN(vrf, ...)	       { "B", vrf, { __VA_ARGS__ } }
+#define A_IN(linux_vrf, ...)   { "A", linux_vrf, { __VA_ARGS__ } }
+#define B_IN(linux_vrf, ...)   { "B", linux_vrf, { __VA_ARGS__ } }
 
 static const struct cat_tree catalogue[] = {
 	{ "empty", { } },
-	{ "only l3vpns", { DFLT(), A_IN("va"), B_IN("vb") } },
+	{ "only vrfs", { DFLT(), A_IN("va"), B_IN("vb") } },
 	{ "one gateway", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ""))) } },
 	{ "one gateway again", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ""))), A_IN("va") } },
 	{ "the gateway at distance 10", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", ", \"distance\": 10"))) } },
@@ -172,12 +167,12 @@ static const struct cat_tree catalogue[] = {
 	{ "the VRF's and a kernel table", { DFLT(R("10.0.0.0/8", GW("192.0.2.1", "")), RT(100, "10.0.0.0/8", GW("192.0.2.1", ""))) } },
 	{ "two kernel tables", { DFLT(RT(100, "10.0.0.0/8", GW("192.0.2.1", "")), RT(200, "10.0.0.0/8", GW("192.0.2.1", ""))) } },
 	{ "the second kernel table", { DFLT(RT(200, "10.0.0.0/8", GW("192.0.2.1", ""))) } },
-	{ "two l3vpns", { DFLT(), A_IN("va", R("10.0.0.0/8", GW("192.0.2.1", ""))), B_IN("vb", R("10.0.0.0/8", GW("192.0.2.2", ""))) } },
-	{ "two l3vpns that exchanged VRFs", { DFLT(), A_IN("vb", R("10.0.0.0/8", GW("192.0.2.1", ""))), B_IN("va", R("10.0.0.0/8", GW("192.0.2.2", ""))) } },
-	{ "an l3vpn in the VRF of its name", { DFLT(), A_IN(NULL, R("10.0.0.0/8", GW("192.0.2.1", ""))), B_IN("vb", R("10.0.0.0/8", GW("192.0.2.2", ""))) } },
+	{ "two vrfs", { DFLT(), A_IN("va", R("10.0.0.0/8", GW("192.0.2.1", ""))), B_IN("vb", R("10.0.0.0/8", GW("192.0.2.2", ""))) } },
+	{ "two vrfs that exchanged Linux VRFs", { DFLT(), A_IN("vb", R("10.0.0.0/8", GW("192.0.2.1", ""))), B_IN("va", R("10.0.0.0/8", GW("192.0.2.2", ""))) } },
+	{ "a vrf in the Linux VRF of its name", { DFLT(), A_IN(NULL, R("10.0.0.0/8", GW("192.0.2.1", ""))), B_IN("vb", R("10.0.0.0/8", GW("192.0.2.2", ""))) } },
 	{ "a leak", { DFLT(R("10.0.0.0/8", GWL("192.0.2.1", "A"))), A_IN("va") } },
-	{ "a leak into a moved VRF", { DFLT(R("10.0.0.0/8", GWL("192.0.2.1", "A"))), A_IN("vc") } },
-	{ "a leak into the route's own l3vpn", { DFLT(R("10.0.0.0/8", GWL("192.0.2.1", "default"))), A_IN("va") } },
+	{ "a leak into a moved Linux VRF", { DFLT(R("10.0.0.0/8", GWL("192.0.2.1", "A"))), A_IN("vc") } },
+	{ "a leak into the route's own vrf", { DFLT(R("10.0.0.0/8", GWL("192.0.2.1", "default"))), A_IN("va") } },
 	{ "an IPv6 route", { DFLT(R("2001:db8::/32", GW("2001:db8::1", ""))) } },
 	{ "a source-specific route", { DFLT(SSR("2001:db8::/32", "2001:db8:1::/48", GW("2001:db8::1", ""))) } },
 	{ "an IPv6 route with two gateways", { DFLT(R("2001:db8::/32", GW("2001:db8::1", ""), GW("2001:db8::2", ""))) } },
@@ -211,7 +206,7 @@ static void json_nhs(struct text *t, const struct cat_route *r)
 			else
 				add(t, ", \"%s\": [{%s", lists[l], nh->body);
 			if (nh->leak)
-				add(t, ", \"l3vpn\": \"%s\"", nh->leak);
+				add(t, ", \"vrf\": \"%s\"", nh->leak);
 			add(t, "}");
 		}
 		if (n)
@@ -220,7 +215,7 @@ static void json_nhs(struct text *t, const struct cat_route *r)
 }
 
 /* The route entries of l in the list named list and of the kernel table given (0 for none), as JSON. */
-static void json_routes(struct text *t, const struct cat_l3vpn *l, const char *list, uint32_t table)
+static void json_routes(struct text *t, const struct cat_vrf *l, const char *list, uint32_t table)
 {
 	size_t n = 0;
 
@@ -240,7 +235,7 @@ static void json_routes(struct text *t, const struct cat_l3vpn *l, const char *l
 }
 
 /* Whether l has a route entry in the list named list and of the kernel table given. */
-static bool has_routes(const struct cat_l3vpn *l, const char *list, uint32_t table)
+static bool has_routes(const struct cat_vrf *l, const char *list, uint32_t table)
 {
 	for (size_t i = 0; i < array_size(l->routes) && l->routes[i].list; i++)
 		if (!strcmp(l->routes[i].list, list) && l->routes[i].table == table)
@@ -254,15 +249,14 @@ static void json_tree(struct text *t, const struct cat_tree *c)
 	static const char *const lists[] = { "route", "source-specific-route", "multicast-route" };
 
 	add(t, "{");
-	for (size_t i = 0; i < array_size(c->l3vpns) && c->l3vpns[i].name; i++) {
-		const struct cat_l3vpn *l = &c->l3vpns[i];
+	for (size_t i = 0; i < array_size(c->vrfs) && c->vrfs[i].name; i++) {
+		const struct cat_vrf *l = &c->vrfs[i];
 		uint32_t tables[array_size(l->routes)];
 		size_t ntables = 0, n = 0;
 
-		add(t, "%s{\"name\": \"%s\"",
-		    i ? ", " : "\"frr-services:services\": {\"l3vpn\": [", l->name);
-		if (l->vrf)
-			add(t, ", \"vrf\": \"%s\"", l->vrf);
+		add(t, "%s{\"name\": \"%s\"", i ? ", " : "\"frr-vrf:vrf\": [", l->name);
+		if (l->linux_vrf)
+			add(t, ", \"linux-vrf\": \"%s\"", l->linux_vrf);
 		for (size_t j = 0; j < array_size(l->routes) && l->routes[j].list; j++) {
 			bool seen = !l->routes[j].table;
 
@@ -290,8 +284,8 @@ static void json_tree(struct text *t, const struct cat_tree *c)
 			add(t, "}");
 		add(t, "}");
 	}
-	if (c->l3vpns[0].name)
-		add(t, "]}");
+	if (c->vrfs[0].name)
+		add(t, "]");
 	add(t, "}");
 }
 
@@ -324,10 +318,10 @@ struct oracle_dest {
 
 static const char *vrf_named(const struct cat_tree *c, const char *name)
 {
-	for (size_t i = 0; i < array_size(c->l3vpns) && c->l3vpns[i].name; i++)
-		if (!strcmp(c->l3vpns[i].name, name))
-			return c->l3vpns[i].vrf ? c->l3vpns[i].vrf : c->l3vpns[i].name;
-	assert(!"a leak into an l3vpn of the tree");
+	for (size_t i = 0; i < array_size(c->vrfs) && c->vrfs[i].name; i++)
+		if (!strcmp(c->vrfs[i].name, name))
+			return c->vrfs[i].linux_vrf ? c->vrfs[i].linux_vrf : c->vrfs[i].name;
+	assert(!"a leak into a vrf of the tree");
 	return NULL;
 }
 
@@ -349,9 +343,9 @@ static size_t oracle_of(const struct cat_tree *c, struct oracle_dest *out)
 	char key_of[64][128];
 	size_t n = 0, nd = 0;
 
-	for (size_t i = 0; i < array_size(c->l3vpns) && c->l3vpns[i].name; i++) {
-		const struct cat_l3vpn *l = &c->l3vpns[i];
-		const char *vrf = l->vrf ? l->vrf : l->name;
+	for (size_t i = 0; i < array_size(c->vrfs) && c->vrfs[i].name; i++) {
+		const struct cat_vrf *l = &c->vrfs[i];
+		const char *vrf = l->linux_vrf ? l->linux_vrf : l->name;
 
 		for (size_t j = 0; j < array_size(l->routes) && l->routes[j].list; j++) {
 			const struct cat_route *r = &l->routes[j];
@@ -2116,7 +2110,7 @@ static void group_cases(void)
  * real collection, phase A, the flush (phase B and transition C) and the
  * retry timer, against a model zebra. Three configurations: A (a gateway
  * with BFD and an interface in one path, a route of kernel table 100, an
- * interface route in the l3vpn T1 of VRF t1 and one of the table route's
+ * interface route in the vrf T1 of Linux VRF t1 and one of the table route's
  * prefix with its distance and metric), B (the gateway moved to distance
  * 20 with a label, T1's route leaking to the gateway in the default VRF,
  * the table route gone, T1's route of its prefix a blackhole) and C (the

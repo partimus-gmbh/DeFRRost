@@ -2,7 +2,7 @@
 /*
  * frr-router's schema as mgmtd and zebra check it, on trees of the real
  * modules: a tree that sets every node is accepted, the router of an
- * l3vpn included, and each refusal of the schema comes with libyang's text.
+ * vrf entry included, and each refusal of the schema comes with libyang's text.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -99,13 +99,12 @@ static const char every_node[] = "{" RM ", \"frr-router:router\": {\"forwarding\
 
 /* A tree of frr-router with only part, a member of /frr-router:router. */
 #define ROUTER(part) "{" RM ", \"frr-router:router\": {" part "}}"
-/* the l3vpn name with its router holding part, alone in the tree */
-#define L3VPN_ROUTER(name, part)                                                                   \
-	"{" RM ", \"frr-services:services\": {\"l3vpn\": [{\"name\": \"" name                        \
-	"\", \"frr-router:router\": {" part "}}]}}"
+/* the vrf entry name with its router holding part, alone in the tree */
+#define VRF_ROUTER(name, part)                                                                     \
+	"{" RM ", \"frr-vrf:vrf\": [{\"name\": \"" name "\", \"frr-router:router\": {" part "}}]}"
 
-/* An l3vpn's router that sets every node, in the default l3vpn and another. */
-static const char l3vpn_every_node[] = "{" RM ", \"frr-services:services\": {\"l3vpn\": [{\"name\": \"default\", \"frr-router:router\": {\"router-id\": \"1.1.1.1\", \"ipv6-router-id\": \"2001:db8::1\", \"next-hop-tracking\": {\"ipv4-resolve-via-default\": true, \"ipv6-resolve-via-default\": false, \"ipv4-filter\": {\"all-protocols\": \"RM\", \"protocol\": [{\"name\": \"bgp\", \"route-map\": \"RM\"}]}, \"ipv6-filter\": {\"protocol\": [{\"name\": \"ospf6\", \"route-map\": \"RM\"}]}}, \"install-filter\": {\"ipv4\": {\"all-protocols\": \"RM\", \"protocol\": [{\"name\": \"static\", \"route-map\": \"RM\"}]}, \"ipv6\": {\"protocol\": [{\"name\": \"isis\", \"route-map\": \"RM\"}]}}, \"mpls-fec-nexthop-resolution\": true}}, {\"name\": \"a-tenant-with-a-long-name\", \"vrf\": \"red\", \"frr-router:router\": {\"router-id\": \"3.3.3.3\"}}]}}";
+/* A vrf entry's router that sets every node, in the default entry and another. */
+static const char vrf_every_node[] = "{" RM ", \"frr-vrf:vrf\": [{\"name\": \"default\", \"frr-router:router\": {\"router-id\": \"1.1.1.1\", \"ipv6-router-id\": \"2001:db8::1\", \"next-hop-tracking\": {\"ipv4-resolve-via-default\": true, \"ipv6-resolve-via-default\": false, \"ipv4-filter\": {\"all-protocols\": \"RM\", \"protocol\": [{\"name\": \"bgp\", \"route-map\": \"RM\"}]}, \"ipv6-filter\": {\"protocol\": [{\"name\": \"ospf6\", \"route-map\": \"RM\"}]}}, \"install-filter\": {\"ipv4\": {\"all-protocols\": \"RM\", \"protocol\": [{\"name\": \"static\", \"route-map\": \"RM\"}]}, \"ipv6\": {\"protocol\": [{\"name\": \"isis\", \"route-map\": \"RM\"}]}}, \"mpls-fec-nexthop-resolution\": true}}, {\"name\": \"a-tenant-with-a-long-name\", \"linux-vrf\": \"red\", \"frr-router:router\": {\"router-id\": \"3.3.3.3\"}}]}";
 
 static const struct {
 	const char *name;
@@ -172,26 +171,26 @@ static const struct {
 	{ "schema: a protodown reason bit of 32",
 	  ROUTER("\"kernel\": {\"protodown-reason-bit\": 32}"),
 	  "Unsatisfied range - value \"32\" is out of the allowed range." },
-	{ "schema: an l3vpn's router ID 0.0.0.0",
-	  L3VPN_ROUTER("red", "\"router-id\": \"0.0.0.0\""),
+	{ "schema: a vrf entry's router ID 0.0.0.0",
+	  VRF_ROUTER("red", "\"router-id\": \"0.0.0.0\""),
 	  "A router ID is not 0.0.0.0." },
-	{ "schema: an l3vpn's IPv6 router ID ::",
-	  L3VPN_ROUTER("red", "\"ipv6-router-id\": \"::\""),
+	{ "schema: a vrf entry's IPv6 router ID ::",
+	  VRF_ROUTER("red", "\"ipv6-router-id\": \"::\""),
 	  "An IPv6 router ID is not '::'." },
 	{ "schema: kernel routes in an install filter",
-	  L3VPN_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"protocol\": [{\"name\": \"kernel\", \"route-map\": \"RM\"}]}}"),
+	  VRF_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"protocol\": [{\"name\": \"kernel\", \"route-map\": \"RM\"}]}}"),
 	  "Invalid enumeration value \"kernel\"." },
 	{ "schema: ospf6 in an IPv4 install filter",
-	  L3VPN_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"protocol\": [{\"name\": \"ospf6\", \"route-map\": \"RM\"}]}}"),
+	  VRF_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"protocol\": [{\"name\": \"ospf6\", \"route-map\": \"RM\"}]}}"),
 	  "Invalid enumeration value \"ospf6\"." },
 	{ "schema: ospf in an IPv6 nexthop filter",
-	  L3VPN_ROUTER("red", "\"next-hop-tracking\": {\"ipv6-filter\": {\"protocol\": [{\"name\": \"ospf\", \"route-map\": \"RM\"}]}}"),
+	  VRF_ROUTER("red", "\"next-hop-tracking\": {\"ipv6-filter\": {\"protocol\": [{\"name\": \"ospf\", \"route-map\": \"RM\"}]}}"),
 	  "Invalid enumeration value \"ospf\"." },
 	{ "schema: a filter of all protocols that names no route-map",
-	  L3VPN_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"all-protocols\": \"NOPE\"}}"),
+	  VRF_ROUTER("red", "\"install-filter\": {\"ipv4\": {\"all-protocols\": \"NOPE\"}}"),
 	  "Invalid leafref value \"NOPE\"" },
 	{ "schema: a protocol's filter without route-map",
-	  L3VPN_ROUTER("red", "\"next-hop-tracking\": {\"ipv4-filter\": {\"protocol\": [{\"name\": \"bgp\"}]}}"),
+	  VRF_ROUTER("red", "\"next-hop-tracking\": {\"ipv4-filter\": {\"protocol\": [{\"name\": \"bgp\"}]}}"),
 	  "Mandatory node \"route-map\" instance does not exist." },
 };
 
@@ -200,7 +199,7 @@ static const struct {
 static void schema_cases(void)
 {
 	schema_ok("schema: a tree that sets every node", every_node);
-	schema_ok("schema: an l3vpn's router that sets every node", l3vpn_every_node);
+	schema_ok("schema: a vrf entry's router that sets every node", vrf_every_node);
 	for (size_t i = 0; i < array_size(schema_refusals); i++)
 		schema_refused(schema_refusals[i].name, schema_refusals[i].json,
 			       schema_refusals[i].want);

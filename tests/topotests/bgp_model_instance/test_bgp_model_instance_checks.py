@@ -22,11 +22,11 @@ from munet.testing.util import retry
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
-# the BGP of l3vpn default, the instance of the default VRF
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the BGP of vrf default, the instance of the default VRF
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
-SERVICES = "/frr-services:services"
+VRF = "/frr-vrf:vrf"
 MODULE = "frr-bgp:bgp"
 
 
@@ -100,14 +100,14 @@ def test_a_shutdown_message_too_long_in_bytes_when_the_instance_is_made(tgen):
     def no_instance():
         assert local_as(r1) is None
 
-    # l3vpn default is not there yet: the services are compared
+    # vrf default is not there yet: the services are compared
     edit_refused(
         r1,
         "merge",
         BGP,
         {MODULE: {"autonomous-system": 65001, "shutdown-message": TOO_LONG}},
         "Shutdown message size exceeded 255",
-        SERVICES,
+        VRF,
         unchanged=no_instance,
     )
 

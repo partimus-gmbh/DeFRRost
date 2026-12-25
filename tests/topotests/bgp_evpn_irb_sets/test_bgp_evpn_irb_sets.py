@@ -41,14 +41,22 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.evpn import evpn_verify_vni_remote_vteps
-from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.mgmt_edit import (
+    config_loads_ok,
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    edits_refused,
+    vrf_edits,
+)
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-VPLS = ROOT + "/l3vpn[name='T10']/vpls[name='{}']"
+VRF = "/frr-vrf:vrf"
+VPLS = ROOT + "/vpls[name='{}']"
 
 LEAF_LO = {"leaf1": "10.10.10.10", "leaf2": "10.30.30.30"}
 UNIQUE_MAC = {"leaf1": "02:be:ef:00:01:64", "leaf2": "02:be:ef:00:02:64"}
@@ -111,40 +119,38 @@ def config_dataplane(leaf):
 
 
 def services(leaf):
-    "The frr-services config of one leaf."
+    "The vrf entry T10 and the frr-services config of one leaf."
     return {
+        "frr-vrf:vrf": [
+            {"name": "default", "type": "underlay"},
+            {"name": "T10", "type": "tenant", "linux-vrf": "t10"},
+        ],
         MODULE: {
-            "domain": [{"name": "dc", "transport": {"vxlan": {}}}],
-            "l3vpn": [
-                {
-                    "name": "T10",
-                    "vrf": "t10",
-                    "vpls": [
-                        {
-                            "name": "web",
-                            "domain": [{"name": "dc", "evpn": {"vni": 100}}],
-                            "irb": {
-                                "dataplane": {"linux": {"unique-on-interface": "svi"}},
-                                "unique": {
-                                    "ipv4": {"address": [UNIQUE_IP[leaf] + "/24"]}
-                                },
-                                "anycast": [{"name": "gw", "ipv4": [VIP]}],
-                            },
-                        },
-                        {
-                            "name": "app",
-                            "domain": [{"name": "dc", "evpn": {"vni": 200}}],
-                            "irb": {
-                                "unsolicited-neighbor-learning": "enable",
-                                "anycast": [
-                                    {"name": "gw", "mac": ANY_MAC, "ipv4": [ANY_IP]}
-                                ],
-                            },
-                        },
-                    ],
-                }
+            "domain": [
+                {"name": "dc", "transport": {"vxlan": {}}, "underlay-vrf": "default"}
             ],
-        }
+            "vpls": [
+                {
+                    "name": "web",
+                    "vrf": "T10",
+                    "domain": [{"name": "dc", "evpn": {"vni": 100}}],
+                    "irb": {
+                        "dataplane": {"linux": {"unique-on-interface": "svi"}},
+                        "unique": {"ipv4": {"address": [UNIQUE_IP[leaf] + "/24"]}},
+                        "anycast": [{"name": "gw", "ipv4": [VIP]}],
+                    },
+                },
+                {
+                    "name": "app",
+                    "vrf": "T10",
+                    "domain": [{"name": "dc", "evpn": {"vni": 200}}],
+                    "irb": {
+                        "unsolicited-neighbor-learning": "enable",
+                        "anycast": [{"name": "gw", "mac": ANY_MAC, "ipv4": [ANY_IP]}],
+                    },
+                },
+            ],
+        },
     }
 
 
@@ -198,9 +204,7 @@ def set_leaf(leaf, vpls, path, value):
             node = {m.group(1): [entry]}
         else:
             node = {part: node}
-    data = {
-        MODULE: {"l3vpn": [{"name": "T10", "vpls": [dict({"name": vpls}, **node)]}]}
-    }
+    data = {MODULE: {"vpls": [dict({"name": vpls}, **node)]}}
     edit_ok(leaf, "merge", ROOT, data)
 
 
@@ -262,14 +266,13 @@ def set_state(leaf, vpls, kind="unique", name=None):
     out = json.loads(
         leaf.vtysh_cmd("show mgmt get-data %s with-config json" % VPLS.format(vpls))
     )
-    for l3vpn in out.get(MODULE, {}).get("l3vpn", []):
-        for v in l3vpn.get("vpls", []):
-            irb = v.get("irb", {})
-            if kind == "unique":
-                s = irb.get("unique", {})
-            else:
-                s = next((a for a in irb.get("anycast", []) if a["name"] == name), {})
-            return s.get("advertise-state"), s.get("advertise-detail")
+    for v in out.get(MODULE, {}).get("vpls", []):
+        irb = v.get("irb", {})
+        if kind == "unique":
+            s = irb.get("unique", {})
+        else:
+            s = next((a for a in irb.get("anycast", []) if a["name"] == name), {})
+        return s.get("advertise-state"), s.get("advertise-detail")
     return None, None
 
 
@@ -317,7 +320,7 @@ def test_services_config():
     domains that frr.conf declares."""
     tgen = _tgen()
     for leaf in (tgen.gears["leaf1"], tgen.gears["leaf2"]):
-        edit_ok(leaf, "merge", ROOT, services(leaf.name))
+        edits_ok(leaf, vrf_edits("merge", services(leaf.name)))
 
 
 def test_unique_and_anycast_routes():
@@ -368,31 +371,27 @@ def test_config_without_kernel_address():
     kernel address withdraws it again."""
     tgen = _tgen()
     leaf1, spine = tgen.gears["leaf1"], tgen.gears["spine"]
-    edit_ok(
+    edits_ok(
         leaf1,
-        "merge",
-        ROOT,
-        {
-            MODULE: {
-                "l3vpn": [
-                    {
-                        "name": "T10",
-                        "vpls": [
-                            {
-                                "name": "web",
-                                "irb": {
-                                    "unique": {
-                                        "ipv6": {
-                                            "address": [UNIQUE_IP6["leaf1"] + "/64"]
-                                        }
-                                    }
-                                },
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [{"name": "T10", "type": "tenant"}],
+                MODULE: {
+                    "vpls": [
+                        {
+                            "name": "web",
+                            "vrf": "T10",
+                            "irb": {
+                                "unique": {
+                                    "ipv6": {"address": [UNIQUE_IP6["leaf1"] + "/64"]}
+                                }
+                            },
+                        }
+                    ]
+                },
+            },
+        ),
     )
     expect(check_set_state, leaf1, "web", "address-missing", detail=UNIQUE_IP6["leaf1"])
     assert (
@@ -511,21 +510,18 @@ def test_link_local_refused():
     tgen = _tgen()
     leaf1 = tgen.gears["leaf1"]
     data = {
+        "frr-vrf:vrf": [{"name": "T10", "type": "tenant"}],
         MODULE: {
-            "l3vpn": [
+            "vpls": [
                 {
-                    "name": "T10",
-                    "vpls": [
-                        {
-                            "name": "web",
-                            "irb": {"unique": {"ipv6": {"link-local": "2001:db8::1"}}},
-                        }
-                    ],
+                    "name": "web",
+                    "vrf": "T10",
+                    "irb": {"unique": {"ipv6": {"link-local": "2001:db8::1"}}},
                 }
             ]
-        }
+        },
     }
-    edit_refused(leaf1, "merge", ROOT, data, "fe80:: address", ROOT)
+    edits_refused(leaf1, vrf_edits("merge", data), "fe80:: address", [ROOT, VRF])
 
 
 def test_router_flag():
@@ -645,33 +641,31 @@ def test_missing_device_warning():
     configured is never reported."""
     tgen = _tgen()
     leaf1 = tgen.gears["leaf1"]
-    edit_ok(
+    edits_ok(
         leaf1,
-        "merge",
-        ROOT,
-        {
-            MODULE: {
-                "l3vpn": [
-                    {
-                        "name": "T10",
-                        "vpls": [
-                            {
-                                "name": "web",
-                                "irb": {
-                                    "anycast": [
-                                        {
-                                            "name": "gw2",
-                                            "auto-mac-id": 2,
-                                            "ipv4": ["10.0.100.2"],
-                                        }
-                                    ]
-                                },
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [{"name": "T10", "type": "tenant"}],
+                MODULE: {
+                    "vpls": [
+                        {
+                            "name": "web",
+                            "vrf": "T10",
+                            "irb": {
+                                "anycast": [
+                                    {
+                                        "name": "gw2",
+                                        "auto-mac-id": 2,
+                                        "ipv4": ["10.0.100.2"],
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                },
+            },
+        ),
     )
     expect(
         check_set_state,

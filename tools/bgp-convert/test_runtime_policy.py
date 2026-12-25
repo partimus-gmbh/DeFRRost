@@ -89,7 +89,7 @@ def test_a_binding_and_its_map_commit_together_on_a_model_bgpd():
     body = function(pres)
     assert body.count("edits_ok(") == 1 and "vtysh_cmd" not in body
     call = body.split("edits_ok(")[1]
-    assert call.index(RM_MERGE) < call.index('"/frr-services:services"')
+    assert call.index(RM_MERGE) < call.index('"/frr-vrf:vrf"')
     assert '"/frr-bgp-policy:bgp-policy"' in call
     assert '"import-route-map": "RM"' in call
     assert "from lib.mgmt_edit import edits_ok\n" in pres.src

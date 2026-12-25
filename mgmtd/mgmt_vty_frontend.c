@@ -579,7 +579,7 @@ static int vty_mgmt_handle_get_tree_reply(struct mgmt_fe_client *client, uintptr
 	debug_fe_client("GET_TREE request %ssucceeded, client 0x%" PRIx64 " req-id %" PRIu64,
 			partial_error ? "partially " : "", client_id, req_id);
 
-	if (mgmt_mdcli_get_reply(vty, result_type, result, len))
+	if (mgmt_mdcli_get_reply(vty, result_type, result, len, partial_error))
 		return 0;
 
 	assert(result_type == LYD_LYB || result_type == vty->mgmt_req_pending_data);

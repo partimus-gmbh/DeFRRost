@@ -49,14 +49,14 @@ pytestmark = [pytest.mark.bfdd, pytest.mark.mgmtd, pytest.mark.staticd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 BFD = "/configure bfd"
-L3 = '/configure services l3vpn "default" bfd'
+L3 = '/configure vrf "default" bfd'
 PROFILE = BFD + ' profile "P"'
 PEER = "10.0.1.2"
 SHOP = L3 + ' single-hop %s "r1-eth0"' % PEER
 MHOP_PEER = "10.0.9.9"
 MHOP = L3 + " multi-hop %s 10.0.1.1" % MHOP_PEER
 TOP = "/frr-bfd:bfd"
-L3VPNS = "/frr-services:services/l3vpn"
+VRF = "/frr-vrf:vrf"
 KEY_CHAINS = "/frr-key-chain:key-chains"
 ROUTE = "ip route 10.9.9.0/24 %s bfd" % PEER
 # A key chain name of 33 bytes, and one of its first 32 bytes.
@@ -103,12 +103,12 @@ def md_refused(node, what, lines, message):
 
 
 def clear(node):
-    "No frr-bfd configuration, no l3vpn."
+    "No frr-bfd configuration, no vrf entry."
     lines = []
     if datastore(node, "running", TOP).get("frr-bfd:bfd"):
         lines.append("delete " + BFD)
-    for l3vpn in datastore(node, "running", L3VPNS).get("frr-services:l3vpn", []):
-        lines.append('delete /configure services l3vpn "%s"' % l3vpn["name"])
+    for entry in datastore(node, "running", VRF).get("frr-vrf:vrf", []):
+        lines.append('delete /configure vrf "%s"' % entry["name"])
     if lines:
         configure(node, lines)
     assert wait_no_session(node, PEER) is None
@@ -194,11 +194,11 @@ def frr_conf_with(node, lines=(), yang=None):
 
 
 def sessions_tree(*entries):
-    "The YANG section of l3vpn default with these single-hop entries."
+    "The YANG section of vrf default with these single-hop entries."
     return {
-        "frr-services:services": {
-            "l3vpn": [{"name": "default", "frr-bfd:bfd": {"single-hop": list(entries)}}]
-        }
+        "frr-vrf:vrf": [
+            {"name": "default", "frr-bfd:bfd": {"single-hop": list(entries)}}
+        ]
     }
 
 
@@ -487,18 +487,18 @@ def test_static_route_names_a_profile_of_frr_bfd(tgen):
 
 
 SHOP_OTHER = L3 + ' single-hop %s "r1-other"' % PEER
-SINGLE_HOPS = L3VPNS + "[name='default']/frr-bfd:bfd/single-hop"
+SINGLE_HOPS = VRF + "[name='default']/frr-bfd:bfd/single-hop"
 
 
 def single_hops(node):
-    """The single-hop entries of the l3vpn default by interface: their local
+    """The single-hop entries of the vrf entry default by interface: their local
     discriminator and the reason they hold no session."""
     out = node.vtysh_cmd("show mgmt get-data %s json" % SINGLE_HOPS)
     tree = json.loads(out) if out.strip() else {}
     return {
         e["interface"]: (e.get("local-discriminator"), e.get("no-session-reason"))
-        for l3vpn in tree.get("frr-services:services", {}).get("l3vpn", [])
-        for e in l3vpn.get("frr-bfd:bfd", {}).get("single-hop", [])
+        for entry in tree.get("frr-vrf:vrf", [])
+        for e in entry.get("frr-bfd:bfd", {}).get("single-hop", [])
     }
 
 

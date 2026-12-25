@@ -50,7 +50,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_edits
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ospfd]
 
@@ -168,13 +168,12 @@ def test_ospf_nssa_type7_recovery_bgp():
     #    build a forwarding address.
     logger.info("advertising a BGP prefix while the NSSA interface is down")
     static_model.vtysh_cmd(r4, "configure terminal\nip route 172.16.20.0/24 Null0")
-    edit_ok(
+    edits_ok(
         r4,
-        "merge",
-        "/frr-services:services",
-        {
-            "frr-services:services": {
-                "l3vpn": [
+        vrf_edits(
+            "merge",
+            {
+                "frr-vrf:vrf": [
                     {
                         "name": "default",
                         "frr-bgp:bgp": {
@@ -186,8 +185,8 @@ def test_ospf_nssa_type7_recovery_bgp():
                         },
                     }
                 ]
-            }
-        },
+            },
+        ),
     )
     _, result = topotest.run_and_expect(_r1_has_bgp_route, None, count=30, wait=1)
     assert result is None, "r1 did not learn the BGP route"

@@ -66,9 +66,7 @@ def tgen(request):
     tgen.stop_topology()
 
 
-ROUTE = (
-    static_model.L3VPN % "default"
-) + "/frr-static:static-routes/route[prefix='%s']"
+ROUTE = mgmt_edit.vrf_xpath("default", "/frr-static:static-routes/route[prefix='%s']")
 
 
 # Routes per merge: an MD-CLI line of mgmtd holds at most 8 KiB, the data
@@ -79,21 +77,19 @@ SESSION_LIMIT = 900
 
 
 def route_tree(nets):
-    "The services tree of the routes to nets through lo, for a merge."
+    "The vrf entry default with the routes to nets through lo, for a merge."
     return {
-        static_model.SERVICES: {
-            "l3vpn": [
-                {
-                    "name": "default",
-                    "frr-static:static-routes": {
-                        "route": [
-                            {"prefix": str(net), "interface": [{"name": "lo"}]}
-                            for net in nets
-                        ]
-                    },
-                }
-            ]
-        }
+        static_model.VRF_LIST: [
+            {
+                "name": "default",
+                "frr-static:static-routes": {
+                    "route": [
+                        {"prefix": str(net), "interface": [{"name": "lo"}]}
+                        for net in nets
+                    ]
+                },
+            }
+        ]
     }
 
 
@@ -139,7 +135,7 @@ def test_static_timing(tgen):
                 edits = [
                     (
                         "merge",
-                        "/" + static_model.SERVICES,
+                        mgmt_edit.vrf_xpath("default"),
                         route_tree(nets[i : i + CHUNK]),
                     )
                     for i in range(0, len(nets), CHUNK)

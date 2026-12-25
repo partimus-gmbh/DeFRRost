@@ -451,9 +451,9 @@ void zebra_router_vrf_terminate(void)
 }
 
 /*
- * XPath: /frr-services:services/l3vpn/frr-router:router
+ * XPath: /frr-vrf:vrf/frr-router:router
  */
-static void router_l3vpn_finish(struct nb_cb_apply_finish_args *args)
+static void router_vrf_entry_finish(struct nb_cb_apply_finish_args *args)
 {
 	zebra_router_vrf_reconcile(args->tree);
 }
@@ -751,8 +751,8 @@ const struct frr_yang_module_info frr_router_info = {
 			.cbs.get_elem = router_state_fpm_module_get_elem,
 		},
 		{
-			.xpath = "/frr-services:services/l3vpn/frr-router:router",
-			.cbs.apply_finish = router_l3vpn_finish,
+			.xpath = "/frr-vrf:vrf/frr-router:router",
+			.cbs.apply_finish = router_vrf_entry_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
 		},
 		{

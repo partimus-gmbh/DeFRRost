@@ -164,7 +164,7 @@ static void txn_get_tree_data_done(struct txn_req_get_tree *get_tree)
 	struct txn_req *txn_req = as_txn_req(get_tree);
 	struct mgmt_txn *txn = txn_req->txn;
 	uint64_t req_id = txn_req->req_id;
-	struct lyd_node *result;
+	struct lyd_node *result, *copy = NULL;
 	int ret = NB_OK;
 
 	/* cancel timer and send reply onward */
@@ -181,7 +181,7 @@ static void txn_get_tree_data_done(struct txn_req_get_tree *get_tree)
 	result = get_tree->client_results;
 
 	if (ret == NB_OK && result && get_tree->exact)
-		result = yang_dnode_get(result, get_tree->xpath);
+		result = mgmt_ds_exact_data(result, get_tree->xpath, &copy);
 
 	if (ret == NB_OK)
 		mgmt_fe_adapter_send_tree_data(txn->session_id, txn->txn_id, txn_req->req_id,
@@ -196,6 +196,7 @@ static void txn_get_tree_data_done(struct txn_req_get_tree *get_tree)
 						errno_from_nb_error(ret),
 						"Error converting results of GET-TREE");
 	}
+	lyd_free_all(copy);
 
 	/* we're done with the request */
 	txn_req_free(txn_req);

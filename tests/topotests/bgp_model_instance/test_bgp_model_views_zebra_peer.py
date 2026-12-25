@@ -36,7 +36,7 @@ ZEBRA_ID = "192.0.2.1"
 LOOPBACK_ID = "10.255.0.9"
 LOOPBACK_ID_NEXT = "10.255.0.10"
 PEER = "192.0.2.2"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 TOP = "/frr-bgp:bgp"
 
 

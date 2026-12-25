@@ -7,8 +7,8 @@
  * The make and the end of a BGP instance in a PROGRAM that owns every
  * instance it has: a model bgpd (test_bgp_model_process.h) whose
  * instances are made and ended by commits of the tree, as the backend of
- * mgmtd runs them: the default instance (l3vpn default with BGP), the
- * instances of VRFs (the other l3vpns) and the views. Each case function
+ * mgmtd runs them: the default instance (vrf default with BGP), the
+ * instances of VRFs (the other vrfs) and the views. Each case function
  * starts without any instance, and what it leaves is ended by the commit
  * of the empty tree and, for what no commit ends, by bgp_delete() itself
  * (wipe()).
@@ -669,11 +669,12 @@ static void vpn_node(struct bgp *bgp)
  * tree, as the backend of mgmtd runs it.
  */
 
-/* l3vpn default with the BGP of AS as. */
-#define DEFAULT_BGP(as) "{\"name\":\"default\",\"frr-bgp:bgp\":{\"autonomous-system\":" as "}}"
-/* The l3vpn name on the VRF of that name, with the BGP of AS as and more. */
+/* vrf default with the BGP of AS as. */
+#define DEFAULT_BGP(as)                                                                           \
+	"{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{\"autonomous-system\":" as "}}"
+/* The vrf name on the VRF of that name, with the BGP of AS as and more. */
 #define TENANT(name, as, more)                                                                    \
-	"{\"name\":\"" name "\",\"vrf\":\"" name                                                  \
+	"{\"name\":\"" name "\",\"linux-vrf\":\"" name                                            \
 	"\",\"frr-bgp:bgp\":{\"autonomous-system\":" as more "}}"
 /* The view name of AS as, with more. */
 #define VIEW(name, as, more) "{\"name\":\"" name "\",\"autonomous-system\":" as more "}"
@@ -683,8 +684,8 @@ static void vpn_node(struct bgp *bgp)
 
 static char tree_text[8192];
 
-/* The tree of these l3vpns and these views (each NULL: none). */
-static const char *tree(const char *l3vpns, const char *views)
+/* The tree of these vrfs and these views (each NULL: none). */
+static const char *tree(const char *vrfs, const char *views)
 {
 	char part[4096];
 
@@ -693,9 +694,8 @@ static const char *tree(const char *l3vpns, const char *views)
 		snprintfrr(part, sizeof(part), "\"frr-bgp:bgp\":{\"view\":[%s]}", views);
 		strlcat(tree_text, part, sizeof(tree_text));
 	}
-	if (l3vpns) {
-		snprintfrr(part, sizeof(part), "%s\"frr-services:services\":{\"l3vpn\":[%s]}",
-			   views ? "," : "", l3vpns);
+	if (vrfs) {
+		snprintfrr(part, sizeof(part), "%s\"frr-vrf:vrf\":[%s]", views ? "," : "", vrfs);
 		strlcat(tree_text, part, sizeof(tree_text));
 	}
 	strlcat(tree_text, "}", sizeof(tree_text));
@@ -703,12 +703,12 @@ static const char *tree(const char *l3vpns, const char *views)
 }
 
 /*
- * Commit the tree of l3vpns and views. record: the commit is under test,
+ * Commit the tree of vrfs and views. record: the commit is under test,
  * the stand-ins record. Behind it the instances due to stay are there
  * (keep_all() and keep() say which), else the program ends with the case. Whether the
  * commit was taken.
  */
-static bool commit(const char *l3vpns, const char *views, bool record)
+static bool commit(const char *vrfs, const char *views, bool record)
 {
 	bool named = kept_named;
 	char line[1200];
@@ -721,7 +721,7 @@ static bool commit(const char *l3vpns, const char *views, bool record)
 		ncalls = 0;
 		armed = true;
 	}
-	taken = model_committed(tree(l3vpns, views));
+	taken = model_committed(tree(vrfs, views));
 	armed = false;
 	if (!taken) {
 		snprintfrr(line, sizeof(line), "  the commit refused: %s\n", model_refusal());
@@ -734,9 +734,9 @@ static bool commit(const char *l3vpns, const char *views, bool record)
 }
 
 /* What a case needs before its commit: it has to be taken. */
-static void prepare(const char *l3vpns, const char *views)
+static void prepare(const char *vrfs, const char *views)
 {
-	if (!commit(l3vpns, views, false))
+	if (!commit(vrfs, views, false))
 		stop();
 }
 
@@ -821,8 +821,8 @@ static void model_made_cases(void)
 {
 	static const struct {
 		const char *what;
-		/* the l3vpns and views of the tree with it, each behind the ones before */
-		const char *l3vpn;
+		/* the vrfs and views of the tree with it, each behind the ones before */
+		const char *entry;
 		const char *view;
 		as_t as;
 		const char *as_text;
@@ -836,7 +836,7 @@ static void model_made_cases(void)
 	} made[] = {
 		{ "the view V1 of AS 65010", NULL, VIEW("V1", "65010", ""), 65010, "65010", "V1",
 		  BGP_INSTANCE_TYPE_VIEW, ASNOTATION_UNDEFINED, ASNOTATION_PLAIN, false },
-		{ "the l3vpn BLUE of AS 65001", TENANT("BLUE", "65001", ""), NULL, 65001, "65001",
+		{ "the vrf BLUE of AS 65001", TENANT("BLUE", "65001", ""), NULL, 65001, "65001",
 		  "BLUE", BGP_INSTANCE_TYPE_VRF, ASNOTATION_UNDEFINED, ASNOTATION_PLAIN, false },
 		{ "the view V3 of AS 65541 in dot notation", NULL,
 		  VIEW("V3", "65541", NOTATION("dot")), 65541, "1.5", "V3", BGP_INSTANCE_TYPE_VIEW,
@@ -847,13 +847,13 @@ static void model_made_cases(void)
 		{ "the view V5 of the reserved AS 65535", NULL, VIEW("V5", "65535", ""), 65535,
 		  "65535", "V5", BGP_INSTANCE_TYPE_VIEW, ASNOTATION_UNDEFINED, ASNOTATION_PLAIN,
 		  false },
-		{ "the l3vpn V6 of the reserved AS 4294967295 in plain notation",
+		{ "the vrf V6 of the reserved AS 4294967295 in plain notation",
 		  TENANT("V6", "4294967295", NOTATION("plain")), NULL, 4294967295, "4294967295",
 		  "V6", BGP_INSTANCE_TYPE_VRF, ASNOTATION_UNDEFINED, ASNOTATION_PLAIN, false },
 	};
 	struct vrf *vrf = vrf_lookup_by_id(VRF_DEFAULT);
 	struct bgp *all[1 + array_size(made)];
-	char l3vpns[2048] = DEFAULT_BGP("65001"), views[2048] = "";
+	char vrfs[2048] = DEFAULT_BGP("65001"), views[2048] = "";
 	const struct life_call *call;
 	struct bgp *bgp, *one;
 	char name[160];
@@ -862,7 +862,7 @@ static void model_made_cases(void)
 
 	/* a default instance listens: the attempt at a socket behind the lookup */
 	begin("a commit makes the default instance, no instance");
-	commit(l3vpns, NULL, true);
+	commit(vrfs, NULL, true);
 	bgp = bgp_get_default();
 	all[0] = bgp;
 	made_due(bgp, 65001, "65001", NULL, BGP_INSTANCE_TYPE_DEFAULT, ASNOTATION_PLAIN, false);
@@ -897,9 +897,9 @@ static void model_made_cases(void)
 		snprintfrr(name, sizeof(name), "a commit makes %s beside the default instance",
 			   made[i].what);
 		begin(name);
-		if (made[i].l3vpn) {
-			strlcat(l3vpns, ",", sizeof(l3vpns));
-			strlcat(l3vpns, made[i].l3vpn, sizeof(l3vpns));
+		if (made[i].entry) {
+			strlcat(vrfs, ",", sizeof(vrfs));
+			strlcat(vrfs, made[i].entry, sizeof(vrfs));
 		} else {
 			if (views[0])
 				strlcat(views, ",", sizeof(views));
@@ -907,7 +907,7 @@ static void model_made_cases(void)
 		}
 		due("an instance of that name being there before",
 		    bgp_lookup_by_name_filter(made[i].name, false) != NULL, false);
-		commit(l3vpns, views[0] ? views : NULL, true);
+		commit(vrfs, views[0] ? views : NULL, true);
 		one = bgp_lookup_by_name_filter(made[i].name, false);
 		all[i + 1] = one;
 		made_due(one, made[i].as, made[i].as_text, made[i].name, made[i].inst_type,
@@ -929,8 +929,8 @@ static void model_made_cases(void)
 /*
  * An instance with the mark of one that EVPN made (by hand: EVPN makes
  * such an instance for the L3VNI of a VRF that has none, and a commit
- * leaves it): an l3vpn on its VRF takes it over. Its number becomes the
- * one of the l3vpn, the notation is taken while none is configured, the
+ * leaves it): a vrf on its VRF takes it over. Its number becomes the
+ * one of the vrf entry, the notation is taken while none is configured, the
  * mark goes, and its peers take the number as their local one.
  */
 static void model_marked_cases(void)
@@ -951,14 +951,14 @@ static void model_marked_cases(void)
 	neighbor = listgetdata(listhead(green->peer));
 	due("the local number of the peer", neighbor->local_as, 65001);
 	SET_FLAG(green->vrf_flags, BGP_VRF_AUTO);
-	/* the marked instance is no l3vpn's: the commit without it leaves it */
+	/* the marked instance is no vrf's: the commit without it leaves it */
 	keep(2, bgp, green);
 	prepare(DEFAULT_BGP("65001"), NULL);
 	due("the number of peers left", listcount(green->peer), 1);
 	end();
 	want_default = shot_of(bgp);
 
-	begin("a commit of the l3vpn GREEN of AS 65077 in dot notation, the VRF has a marked instance");
+	begin("a commit of the vrf GREEN of AS 65077 in dot notation, the VRF has a marked instance");
 	keep(2, bgp, green);
 	commit(DEFAULT_BGP("65001") "," TENANT("GREEN", "65077",
 					       NOTATION("dot") NEIGHBOR("192.0.2.9", "65002")),
@@ -1008,7 +1008,7 @@ static void model_end_cases(void)
 		due("the number of instances at the deletion", call->instances, 3);
 	end();
 
-	begin("a commit without the l3vpn BLUE ends its instance");
+	begin("a commit without the vrf BLUE ends its instance");
 	id = ident(blue);
 	keep(1, bgp);
 	commit(DEFAULT_BGP("65001"), NULL, true);

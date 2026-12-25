@@ -42,7 +42,7 @@ R = "203.0.116.0/24"
 
 RMAP = "/frr-route-map:lib"
 FILTER = "/frr-filter:lib"
-BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FAMILY = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast"
 COND = FAMILY + "/conditional-advertisement"
 EXPORT = FAMILY + "/export-route-map"
@@ -154,9 +154,7 @@ def policy(maps, plists):
 
 def instance(data):
     "data merged into the BGP instance."
-    return {
-        "frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": data}]}
-    }
+    return {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": data}]}
 
 
 def neighbor_r3(admin=None, export=None, condition=None):
