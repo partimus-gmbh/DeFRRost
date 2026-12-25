@@ -297,7 +297,8 @@ void zebra_evpn_es_port_said(const esi_t *esi, const struct zapi_evpn_es_port *p
 	struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
 	bool newest;
 
-	if (!es || !CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL))
+	/* one that bgpd was told is gone: the word was on its way */
+	if (!es || !CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
 		return;
 	newest = port->newest == es->df_newest;
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
@@ -2207,8 +2208,12 @@ static void zebra_evpn_es_re_eval_send_to_client(struct zebra_evpn_es *es,
 		}
 	}
 
-	if (!new_ready)
-		zebra_evpn_es_send_del_to_client(es);
+	if (new_ready)
+		return;
+	zebra_evpn_es_send_del_to_client(es);
+	/* and what bgpd said of the port ends with it. The lock stays */
+	es->port_said = (struct zapi_evpn_es_port){};
+	zebra_evpn_es_member_look(es);
 }
 
 void zebra_evpn_es_send_all_to_client(bool add)
