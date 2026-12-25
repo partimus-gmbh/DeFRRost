@@ -197,8 +197,11 @@ for family in ("IPv4", "IPv6"):
         "the kernel refuses the row",
         "the next try to write it is taken",
         "its router has another MAC",
-        "the device goes down, and the kernel drops its rows",
+        "the row on the device goes, not by zebra",
+        "somebody writes another MAC into it",
         "it is up again",
+        "a next hop on a single VXLAN device",
+        "rows of a single VXLAN device for no next hop",
         "more rows than are out at a time",
     ]:
         TestZebraEvpnNeighWire.okfail("%s, %s" % (family, case))

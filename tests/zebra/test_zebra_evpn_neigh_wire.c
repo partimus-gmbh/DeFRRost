@@ -1822,10 +1822,27 @@ static void next_hop_of_a_single_device_is_refused(void)
 	rows("its router has another MAC", "svi30 3 remote b, vxs 3 remote b");
 	kernel_drop(kernel_find(single->ifindex, &addr));
 	settle();
-	rows("the device goes down, and the kernel drops its rows", "svi30 3 remote b");
+	rows("the row on the device goes, not by zebra", "svi30 3 remote b, vxs 3 remote b");
+	kernel_has(single, 3, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
+	settle();
+	rows("somebody writes another MAC into it", "svi30 3 remote b, vxs 3 remote b");
 	zl3vni_svd_hold(tenant, true);
 	settle();
 	rows("it is up again", "svi30 3 remote b, vxs 3 remote b");
+}
+
+/* A row that is nobody's next hop: an earlier zebra's goes, somebody else's stays */
+static void other_rows_of_a_single_device(void)
+{
+	struct interface *single = tenant_on_a_single_one();
+
+	kernel_has(single, 4, ZNEIGH_REMOTE, &mac_a, NUD_NOARP);
+	kernel_has(single, 5, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	settle();
+	time_is_over();
+	settle();
+	rows("rows of a single VXLAN device for no next hop",
+	     "svi30 3 remote c, vxs 3 remote c, vxs 5 host b");
 }
 
 static void two_in_a_vlan_single(void)
@@ -2122,6 +2139,7 @@ int main(int argc, char **argv)
 		alone(two_in_a_vlan_single);
 		alone(next_hop_of_a_single_device_is_kept);
 		alone(next_hop_of_a_single_device_is_refused);
+		alone(other_rows_of_a_single_device);
 		alone(more_than_are_out);
 		orders("HCTO", 0);
 	}
