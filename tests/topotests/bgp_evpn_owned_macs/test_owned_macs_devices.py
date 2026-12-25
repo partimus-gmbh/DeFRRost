@@ -24,6 +24,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413,W0611
 from owned_macs_common import (
+    BRIDGE_MAC,
     add_dummy,
     add_macvlan,
     add_svi,
@@ -174,6 +175,41 @@ def test_lower_device_renamed():
         leaf2.run("ip link del mv100")
         leaf2.run("ip link del svi100")
         leaf2.run("ip link del vlan100")
+
+
+def test_show_lists_the_macs():
+    """leaf2 has a port, an SVI in VLAN 100 and a macvlan on that. "show evpn
+    vni" lists all three in bridge domain 100 and the port alone in 200, each
+    with the interface that has it, and none of a dummy in no bridge."""
+    tgen = running()
+    leaf2 = tgen.gears["leaf2"]
+    port, macvlan, outside = ("02:aa:00:00:01:%s" % n for n in ("08", "09", "0a"))
+    every = {(BRIDGE_MAC["leaf2"], "bridge"), (port, "devs1")}
+    want = {
+        100: every | {(SVI_MAC, "vlan100"), (macvlan, "mvs1")},
+        200: every,
+    }
+
+    def listed(vni):
+        out = leaf2.vtysh_cmd("show evpn vni %d json" % vni, isjson=True)
+        have = {(e["mac"], e["interface"]) for e in out.get("ownedMacs", [])}
+        # the devices of the topology have MACs of their own
+        ours = {e for e in have if e[1] in ("bridge", "vlan100", "mvs1", "devs1")}
+        if ours == want[vni] and "devs2" not in {e[1] for e in have}:
+            return None
+        return "leaf2 vni %d: %s, expected %s" % (vni, have, want[vni])
+
+    try:
+        add_svi(leaf2, 100, SVI_MAC)
+        add_macvlan(leaf2, "mvs1", "vlan100", macvlan)
+        add_dummy(leaf2, "devs1", port)
+        enter_bridge(leaf2, "devs1", vids=(100,))
+        add_dummy(leaf2, "devs2", outside)
+        for vni in (100, 200):
+            expect(listed, vni)
+    finally:
+        for dev in ("mvs1", "vlan100", "devs1", "devs2"):
+            leaf2.run("ip link del %s" % dev)
 
 
 def port_in_and_out(leaf, dev, mac, before):
