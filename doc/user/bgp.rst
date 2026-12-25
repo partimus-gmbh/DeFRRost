@@ -1721,7 +1721,11 @@ BGP Extended Communities in Route Map
    earlier entries, for example with the exit policy ``next``. The label of
    an outbound route-map is only sent to that peer. The label of an inbound
    route-map replaces the received one, and the route is installed with it. The
-   received one comes back when the route-map no longer sets it.
+   received one comes back when the route-map no longer sets it. A commit is
+   refused if one entry holds two label actions that write the same field:
+   ``set-evpn-l2vni`` with ``set-evpn-rt2-mpls-label1``, or
+   ``set-evpn-l3vni`` with ``set-evpn-rt2-mpls-label2`` or
+   ``set-evpn-rt5-mpls-label``.
 
 .. seealso:: :ref:`wecmp_linkbw`
 

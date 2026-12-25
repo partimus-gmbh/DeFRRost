@@ -28,8 +28,8 @@
  * tests/bgpd/test_bgp_routemap_clauses.c after bgpd's init) and against
  * the registrations in the sources of every daemon
  * (tests/lib/test_routemap_clauses.py). The shared policy rules (the
- * operands of a clause, clauses that share a rule in one entry, the
- * bindings mgmtd sees) and the log of a foreign clause read this table and
+ * operands of a clause, clauses that share a rule or a field in one entry,
+ * the bindings mgmtd sees) and the log of a foreign clause read this table and
  * keep no list of their own.
  */
 
@@ -149,6 +149,15 @@ enum routemap_set_rank {
 	ROUTEMAP_RANK_ADD,
 };
 
+/*
+ * The label fields of an EVPN route, each the field of one route type, as
+ * bits. Two set clauses with a field in common both write it on one route
+ * and are refused in one entry (routemap_clauses_shared_field()).
+ */
+#define ROUTEMAP_FIELD_EVPN_RT2_LABEL1 0x01
+#define ROUTEMAP_FIELD_EVPN_RT2_LABEL2 0x02
+#define ROUTEMAP_FIELD_EVPN_RT5_LABEL  0x04
+
 struct routemap_clause {
 	/* the module of the identity and the identity: "frr-route-map", "ipv4-prefix-list" */
 	const char *module;
@@ -183,6 +192,8 @@ struct routemap_clause {
 	/* a set clause: its rank and the attribute it changes ("community") */
 	enum routemap_set_rank rank;
 	const char *attribute;
+	/* a set clause of an EVPN label: ROUTEMAP_FIELD_*, the fields it writes */
+	unsigned int fields;
 };
 
 /* The rows, in the order of the modules and of the identities in each. */
@@ -246,9 +257,10 @@ extern const struct routemap_clause *routemap_clause_by_set_rule(const char *rul
  * after every row, 0 against NULL.
  *
  * Clauses of one rank that write one attribute, or of which one reads what
- * the other writes, are settled by their names. A new clause has to be
- * right at the place its name gives it; tests/lib/test_routemap_set_order.c
- * lists these groups.
+ * the other writes, are settled by their names, unless an entry cannot hold
+ * both (routemap_clauses_share_rule(), routemap_clauses_shared_field()). A
+ * new clause has to be right at the place its name gives it;
+ * tests/lib/test_routemap_set_order.c lists these groups.
  */
 extern int routemap_clause_set_cmp(const struct routemap_clause *a,
 				   const struct routemap_clause *b);
@@ -260,6 +272,13 @@ extern int routemap_clause_set_cmp(const struct routemap_clause *a,
  */
 extern bool routemap_clauses_share_rule(const struct routemap_clause *a,
 					const struct routemap_clause *b);
+/*
+ * The first field that a and b both write, as a text for a message, NULL
+ * for none and for a row and itself. One entry would write the field twice
+ * and lose the first value, so such clauses are refused in one entry.
+ */
+extern const char *routemap_clauses_shared_field(const struct routemap_clause *a,
+						 const struct routemap_clause *b);
 
 /*
  * The bindings that apply a route-map and that mgmtd sees: the consumer
