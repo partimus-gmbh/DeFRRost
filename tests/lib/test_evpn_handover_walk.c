@@ -25,6 +25,10 @@
  * - when all is at rest one port is open, if one node can have it open, and each node has
  *   announced what it is set to
  *
+ * The rows with a goodbye have one more thing on the way: a node that gives an EVI up says so,
+ * and withdraws a second later. BGP may join the two, and a reflector may stand with an old
+ * goodbye until its session ends.
+ *
  * Each row is a sequence that broke a rule of another form. It has to hold with the
  * rules as they are, and to fail with that other form.
  */
@@ -48,6 +52,8 @@
 #define ASKS(w)	   ((w) >> 3 & 7U)
 #define ANSWERS(w) ((w) >> 6 & 3U)
 #define ANSWER(w)  ((w) >> 8 & 7U)
+/* it says goodbye. The question beside it and beside an answer is the last one, and asks nothing */
+#define BYE (1U << 11)
 #define WORD(p, q, node, a)                                                                       \
 	(HERE | MARK | ((p) ? OPENS : 0) | (q) << 3 | ((a) ? (node) << 6 | (a) << 8 : 0))
 
@@ -81,6 +87,12 @@ enum form {
 	DISABLE_BY_TIME,
 	LEAVES_AT_ONCE,
 	OMITTED_IS_CLOSED,
+	/* the goodbye */
+	BYE_BY_AN_END,
+	BYE_BY_ORDER,
+	BYE_FOR_ALL,
+	BYE_WITH_WORD,
+	BYE_STAYS,
 	FORMS,
 };
 
@@ -92,6 +104,7 @@ static enum form form;
 #define WON	 4U
 #define ASKED	 8U
 #define SINCE(m) (16U << (m))
+#define FAREWELL 128U
 
 enum { NONE, NOT, FORWARDS };
 /* reports of zebra: for its last word, for an older one, the EVI has left the port */
@@ -101,6 +114,12 @@ enum { LEAVES = 1, HAS_LEFT };
 
 /* a route from the member, one to it, and what it has to do itself */
 enum awaited { FROM = 1, TO = 2, WORK = 4 };
+
+/* struct evpn_ho_left, its two flags and numbers */
+#define LEFT_BYE  8U
+#define LEFT_OPEN 128U
+#define LEFT(bye, last, open, question)                                                           \
+	(((bye) ? LEFT_BYE | (last) : 0) | ((open) ? LEFT_OPEN | (question) << 4 : 0))
 
 /* octets alone, here and below, so that a state can be taken as memory */
 struct evi {
@@ -138,6 +157,8 @@ struct evi {
 	uint8_t awaits[NODES];
 	/* the last question, also behind its end */
 	uint8_t newest;
+	uint8_t left[NODES];
+	uint8_t pad;
 	uint16_t out;
 };
 
@@ -176,12 +197,13 @@ struct world {
 	/* from, to */
 	struct way es[NODES][NODES];
 	struct way evi[NODES][NODES][PATHS][EVIS];
-	/* to, from: the second reflector stands, and keeps what it gave */
+	/* to, from: the second reflector stands, and keeps what it gave. The first one is lost */
 	uint8_t stands[NODES][NODES];
+	uint8_t lost[NODES][NODES];
 	uint8_t events;
 	/* waits that may still end too early */
 	uint8_t slow;
-	uint8_t pad[5];
+	uint8_t pad[3];
 };
 
 enum event {
@@ -195,12 +217,14 @@ enum event {
 	VLAN_2,
 	NEXT_HOP,
 	REFLECTOR = NEXT_HOP + NODES,
-	EVENTS = REFLECTOR + NODES,
+	LOST = REFLECTOR + NODES,
+	EVENTS = LOST + NODES,
 };
 
 #define ON(event)  (1U << (event))
 #define NEXT_HOPS  (7U << NEXT_HOP)
 #define REFLECTORS (7U << REFLECTOR)
+#define LOSES	   (7U << LOST)
 
 struct row {
 	const char *name;
@@ -226,6 +250,17 @@ struct row {
 	 * second one still asks, and has the answer by one path and "open" by the other
 	 */
 	bool answered;
+	/* a node that gives an EVI up says goodbye */
+	bool farewell;
+	/*
+	 * the first node said goodbye, started anew, asked, has the answer and is open. The
+	 * goodbye comes late by a reflector that stands then. Its number: 1 below or 2 above
+	 */
+	uint8_t stale;
+	/* and the second one has just the better preference */
+	bool turned;
+	/* a goodbye has to spare a wait somewhere in the walk */
+	bool spares;
 	/* bits: an EVI that a node does not have */
 	uint8_t without[NODES];
 	/* it takes minutes: only when it is asked for */
@@ -242,6 +277,8 @@ static const char *broken;
 static uint8_t events_most;
 static uint32_t only_events = UINT32_MAX;
 static unsigned long long early[8];
+/* ports that a goodbye let open */
+static unsigned long long spared;
 
 static const uint8_t prefs[NODES][2] = { { 6, 0 }, { 4, 7 }, { 2, 8 } };
 
@@ -283,6 +320,17 @@ static void put(struct way *way, uint16_t v)
 	way->v[way->n++] = v;
 }
 
+/* The session with a reflector that stands ends with its hold time. */
+enum { STANDS = 1, ENDED };
+
+/* From i to j by the reflector r. */
+static void evi_put(struct world *w, unsigned int i, unsigned int j, unsigned int r,
+		    unsigned int e, uint16_t v)
+{
+	if (r ? w->stands[j][i] != ENDED : !w->lost[j][i])
+		put(&w->evi[i][j][r][e], v);
+}
+
 static uint16_t take(struct way *way)
 {
 	const uint16_t v = way->v[0];
@@ -314,8 +362,11 @@ static void evi_sends(struct world *w, unsigned int i, unsigned int e, uint16_t 
 	for (unsigned int j = 0; j < row->nodes && !alone; j++)
 		for (unsigned int r = 0; r < row->paths; r++)
 			if (j != i && w->node[i].session && w->node[j].session)
-				put(&w->evi[i][j][r][e], v);
+				evi_put(w, i, j, r, e, v);
 }
+
+static void leaves_behind(struct world *w, unsigned int i, unsigned int m, unsigned int r,
+			  unsigned int f, unsigned int e, uint16_t v);
 
 static void evi_hears(struct world *w, unsigned int i, unsigned int j, unsigned int r,
 		      unsigned int e, uint16_t v)
@@ -324,11 +375,15 @@ static void evi_hears(struct world *w, unsigned int i, unsigned int j, unsigned 
 
 	if (node->path[j][r][e] == v)
 		return;
+	for (unsigned int f = 0; row->farewell && !foreign(i) && f < row->evis; f++)
+		if (f == e || row->same_targets)
+			leaves_behind(w, i, j, r, e, f, v);
 	node->path[j][r][e] = v;
 	for (unsigned int f = 0; f < row->evis; f++) {
 		if (f != e && !row->same_targets)
 			continue;
 		node->evi[f].past &= ~SINCE(j);
+		node->evi[f].late &= ~(1U << j);
 		awaits(w, i, j, f);
 		node->evi[f].pass = 1;
 		/* it counts from here on, also if it goes before the pass */
@@ -375,7 +430,7 @@ static void session_ends(struct world *w, unsigned int i)
 				evi_hears(w, i, j, r, e, 0);
 				if (w->node[j].session &&
 				    (w->node[j].path[i][r][e] || w->evi[i][j][r][e].n))
-					put(&w->evi[i][j][r][e], 0);
+					evi_put(w, i, j, r, e, 0);
 			}
 	}
 	node->session = node->first = node->begins = 0;
@@ -398,12 +453,13 @@ static void session_begins(struct world *w, unsigned int i)
 			put(&w->es[i][j], node->es[i]);
 		for (unsigned int r = 0; r < row->paths; r++)
 			for (unsigned int e = 0; e < row->evis; e++) {
-				if (w->node[j].evi[e].out) {
+				if (w->node[j].evi[e].out &&
+				    (r ? w->stands[i][j] != ENDED : !w->lost[i][j])) {
 					put(&w->evi[j][i][r][e], w->node[j].evi[e].out);
 					node->begins |= 1U << (3 + (j * PATHS + r) * EVIS + e);
 				}
 				if (node->evi[e].out)
-					put(&w->evi[i][j][r][e], node->evi[e].out);
+					evi_put(w, i, j, r, e, node->evi[e].out);
 			}
 	}
 	first_routes(w, i);
@@ -425,46 +481,120 @@ static uint64_t asked_with(const struct world *w, unsigned int i, unsigned int e
 	return count ? number(e, i + 1, count) : 0;
 }
 
-static struct evpn_ho_member member(const struct world *w, unsigned int i, unsigned int m,
-				    unsigned int e)
+static struct evpn_ho_path said(uint16_t v, unsigned int m, unsigned int e)
 {
-	const struct evpn_ho_left nothing = {};
+	return (struct evpn_ho_path){
+		.mark = v & MARK,
+		.p = v & OPENS,
+		.question = number(e, m + 1, ASKS(v)),
+		.answer = ANSWER(v) ? number(e, ANSWERS(v), ANSWER(v)) : 0,
+		.bye = v & BYE,
+	};
+}
+
+/* The paths of m that are a word about e. at: the place of (r, f) among them, if it is one. */
+static unsigned int paths_of(const struct world *w, unsigned int i, unsigned int m, unsigned int e,
+			     struct evpn_ho_path *paths, unsigned int at_path, unsigned int at_evi,
+			     unsigned int *at)
+{
 	const struct node *node = &w->node[i];
 	const struct evi *evi = &node->evi[e];
-	struct evpn_ho_path paths[PATHS * EVIS];
-	struct evpn_ho_member member = {
-		.heard = evi->heard >> m & 1,
-		.lower = m < i,
-		.changed_at = NOW - (evi->past & SINCE(m) ? LONG : 0),
-	};
 	unsigned int count = 0;
 
 	for (unsigned int r = 0; r < row->paths; r++)
 		for (unsigned int f = 0; f < row->evis; f++) {
 			const uint16_t v = node->path[m][r][f];
 			struct evpn_ho_path *path = &paths[count];
-			const uint32_t own = evpn_ho_names(number(e, 0, 0));
 
 			if (!v || (f != e && !row->same_targets))
 				continue;
-			*path = (struct evpn_ho_path){
-				.mark = v & MARK,
-				.p = v & OPENS,
-				.question = number(f, m + 1, ASKS(v)),
-				.answer = ANSWER(v) ? number(f, ANSWERS(v), ANSWER(v)) : 0,
-			};
-			if (!evpn_ho_wanted(path, own, node->evi[f].known))
+			*path = said(v, m, f);
+			if (!evpn_ho_wanted(path, evpn_ho_names(number(e, 0, 0)),
+					    node->evi[f].known))
 				continue;
 			if (form == ONE_PATH && r != row->paths - 1U)
 				continue;
 			if (form == WRITTEN_LAST && r != evi->last[m])
 				path->question = number(f, 0, 0);
+			if (at && r == at_path && f == at_evi)
+				*at = count;
 			count++;
 		}
+	return count;
+}
+
+static struct evpn_ho_left left_of(const struct evi *evi, unsigned int m, unsigned int e)
+{
+	const uint8_t left = evi->left[m];
+
+	return (struct evpn_ho_left){
+		.bye = left & LEFT_BYE,
+		.last = left & LEFT_BYE ? number(e, m + 1, left & 7U) : 0,
+		.open = left & LEFT_OPEN && form != BYE_BY_AN_END,
+		.question = left >> 4 & 7U ? number(e, m + 1, left >> 4 & 7U) : 0,
+	};
+}
+
+/* The path (r, f) of m is written, or ends, and is a word about e. */
+static void leaves_behind(struct world *w, unsigned int i, unsigned int m, unsigned int r,
+			  unsigned int f, unsigned int e, uint16_t v)
+{
+	struct evi *evi = &w->node[i].evi[e];
+	struct evpn_ho_left left = left_of(evi, m, e);
+	const struct evpn_ho_path now = said(v, m, f);
+	struct evpn_ho_path paths[PATHS * EVIS];
+	unsigned int at = PATHS * EVIS, count = paths_of(w, i, m, e, paths, r, f, &at);
+
+	if (!evi->known || (!v && at == PATHS * EVIS) ||
+	    (v && !evpn_ho_wanted(&now, evpn_ho_names(number(e, 0, 0)), w->node[i].evi[f].known)))
+		return;
+	evpn_ho_leaves_behind(&left, paths, count, at, v ? &now : NULL,
+			      evpn_ho_names(number(e, 0, 0)));
+	evi->left[m] = LEFT(left.bye, left.last & 7U, left.open, left.question & 7U);
+}
+
+/* Goodbyes by the order of the numbers: one that is not later than the goodbye is over. */
+static void by_order(struct evpn_ho_path *paths, unsigned int count, struct evpn_ho_left *left)
+{
+	for (unsigned int i = 0; i < count; i++) {
+		if (!paths[i].bye)
+			continue;
+		for (unsigned int j = 0; j < count; j++)
+			if (evpn_ho_asks(paths[j].question) &&
+			    !evpn_ho_later(paths[j].question, paths[i].question))
+				paths[j].question = paths[i].question;
+		if (left->open && evpn_ho_asks(left->question) &&
+		    !evpn_ho_later(left->question, paths[i].question))
+			left->open = false;
+	}
+}
+
+static struct evpn_ho_member member(const struct world *w, unsigned int i, unsigned int m,
+				    unsigned int e)
+{
+	const struct node *node = &w->node[i];
+	const struct evi *evi = &node->evi[e];
+	struct evpn_ho_left left = left_of(evi, m, e);
+	struct evpn_ho_path paths[PATHS * EVIS];
+	struct evpn_ho_member member = {
+		.heard = evi->heard >> m & 1,
+		.lower = m < i,
+		.changed_at = NOW - (evi->past & SINCE(m) ? LONG : 0),
+	};
+	unsigned int count = paths_of(w, i, m, e, paths, 0, 0, NULL);
+
 	if (form == UNRESOLVED_IS_GONE && node->unresolved >> m & 1)
 		count = 0;
-	evpn_ho_hear(&member, paths, count, &nothing, evpn_ho_names(number(e, 0, 0)),
+	if (form == BYE_BY_ORDER)
+		by_order(paths, count, &left);
+	evpn_ho_hear(&member, paths, count, &left, evpn_ho_names(number(e, 0, 0)),
 		     asked_with(w, i, e));
+	for (unsigned int r = 0; form == BYE_FOR_ALL && r < row->paths; r++)
+		if (node->path[m][r][!e] & BYE) {
+			member.bye = true;
+			member.p = false;
+			member.question = 0;
+		}
 	return member;
 }
 
@@ -477,10 +607,13 @@ static int elected(const struct world *w, unsigned int i, unsigned int e, uint8_
 
 	for (unsigned int m = 0; m < row->nodes; m++) {
 		uint8_t says = m == i ? pref : node->es[m];
-		bool stands = m == i ? node->es[i] && node->evi[e].out : false;
+		bool stands = m == i ? node->es[i] && node->evi[e].out && !(node->evi[e].out & BYE)
+				     : false;
+		uint16_t all = 0;
 
 		for (unsigned int r = 0; m != i && r < row->paths; r++)
-			stands |= node->path[m][r][e];
+			all |= node->path[m][r][e];
+		stands |= all && (foreign(i) || !row->farewell || !member(w, i, m, e).bye);
 		if (!stands || node->unresolved >> m & 1 || says <= most)
 			continue;
 		most = says;
@@ -578,7 +711,6 @@ static void awaits(struct world *w, unsigned int i, unsigned int m, unsigned int
 	if (m == i || m >= row->nodes)
 		return;
 	evi->awaits[m] |= under_way(w, i, m, e);
-	evi->late &= ~(1U << m);
 }
 
 /* A route that arrives is work there, and the work may lead to a route back. */
@@ -599,6 +731,9 @@ static void arrives(struct world *w)
 					*left = (*left & ~WORK) | FROM;
 				if (*left & FROM && !(is & FROM))
 					*left &= ~FROM;
+				/* it has come so far: no wait was too short for it */
+				if (!*left)
+					w->node[i].evi[e].late &= ~(1U << m);
 			}
 }
 
@@ -621,7 +756,13 @@ static void opens(struct world *w, unsigned int i, unsigned int e,
 			all |= v;
 			asks |= ASKS(v) && !ANSWER(v);
 		}
-		if (m == i || !(evi->late >> m & 1))
+		if (m == i)
+			continue;
+		if (state && evpn_ho_clear(state, facts, m, &due) == EVPN_HO_LEFT) {
+			spared++;
+			continue;
+		}
+		if (!(evi->late >> m & 1))
 			continue;
 		/* a node of ours waits for these whatever time it is */
 		if (state && (all & OPENS || asks ||
@@ -667,6 +808,7 @@ static void ends(struct world *w, unsigned int i, unsigned int e)
 	evi->open = was.open;
 	evi->early = was.early;
 	evi->newest = was.newest;
+	evi->out = was.out & BYE ? was.out : 0;
 }
 
 /* an SR OS: it closes when it hears of a better one, and opens 3 s behind its election */
@@ -728,6 +870,52 @@ static void another_form(const struct evi *evi, struct evpn_ho_facts *facts,
 	}
 }
 
+/* What the farewell does to the route. True: the route is its own, no other word goes out. */
+static bool farewell(struct world *w, unsigned int i, unsigned int e,
+		     const struct evpn_ho_state *state, bool detached, bool ready)
+{
+	const struct node *node = &w->node[i];
+	struct evi *evi = &w->node[i].evi[e];
+	const struct evpn_ho_es_facts es = {
+		.port = node->port ? EVPN_HO_PORT_UP : EVPN_HO_PORT_DOWN,
+		.disabled = node->disabled && form != BYE_STAYS,
+	};
+	const struct evpn_ho_farewell_facts facts = {
+		.now = NOW,
+		.wanted = !detached && !evpn_ho_es_leaves(&es),
+		.closed = state && (evpn_ho_is_closed(state) ||
+				    (form == BYE_WITH_WORD && state->where == EVPN_HO_CLOSING)),
+		.out = evi->out,
+		.ready = ready,
+	};
+	struct evpn_ho_farewell farewell = {
+		.since = !(evi->out & BYE)	? 0
+			 : evi->past & FAREWELL ? NOW - LONG
+						: NOW,
+	};
+	int64_t wake;
+
+	if (!row->farewell)
+		return false;
+	switch (evpn_ho_farewell_step(&farewell, &facts, &wake)) {
+	case EVPN_HO_FAREWELL_SAYS:
+		evi->past &= ~FAREWELL;
+		evi_sends(w, i, e, HERE | MARK | BYE | evi->newest << 3);
+		return true;
+	case EVPN_HO_FAREWELL_WITHDRAWS:
+		evi->past &= ~FAREWELL;
+		evi_sends(w, i, e, 0);
+		return true;
+	case EVPN_HO_FAREWELL_ENDS:
+		evi->past &= ~FAREWELL;
+		return false;
+	case EVPN_HO_FAREWELL_KEEPS:
+		break;
+	}
+	/* one that leaves has no word but the goodbye */
+	return evi->out & BYE || (!evi->out && !facts.wanted);
+}
+
 static bool evi_pass(struct world *w, unsigned int i, unsigned int e)
 {
 	struct node *node = &w->node[i];
@@ -737,7 +925,7 @@ static bool evi_pass(struct world *w, unsigned int i, unsigned int e)
 	struct evpn_ho_facts facts;
 	struct evpn_ho_out out;
 	const bool deleted = evi->report == DELETED;
-	bool goes_out;
+	bool goes_out, ready;
 	uint8_t asks, p;
 
 	if (!evi->pass || !node->bgpd)
@@ -747,8 +935,10 @@ static bool evi_pass(struct world *w, unsigned int i, unsigned int e)
 		return true;
 	}
 	evi->pass = 0;
-	if (!evi->known)
+	if (!evi->known) {
+		(void)farewell(w, i, e, NULL, true, false);
 		return true;
+	}
 	state = had = state_of(w, i, e);
 	facts_of(w, i, e, members, &facts);
 	facts.fresh = number(e, i + 1, fresh_number(w, i, e));
@@ -767,8 +957,10 @@ static bool evi_pass(struct world *w, unsigned int i, unsigned int e)
 			evi->heard |= 1U << m;
 		else if (evi->past & SINCE(m))
 			evi->heard &= ~(1U << m);
-		if (!(evi->heard >> m & 1))
+		if (!(evi->heard >> m & 1)) {
 			evi->past &= ~SINCE(m);
+			evi->left[m] = 0;
+		}
 	}
 	evi->where = state.where;
 	evi->due = state.due;
@@ -796,10 +988,14 @@ static bool evi_pass(struct world *w, unsigned int i, unsigned int e)
 		p = 0;
 	if (form == ANSWERS_CLOSING && state.where == EVPN_HO_CLOSING && facts.winner >= 0)
 		out.answer = members[facts.winner].question;
-	goes_out = node->out && (evi->out || state.where != EVPN_HO_CLOSING || evi->past & SAID ||
-				 form == FIRST_IS_CLOSED);
+	ready = node->out && (state.where != EVPN_HO_CLOSING || evi->past & SAID);
+	if (farewell(w, i, e, &state, deleted, ready))
+		goes_out = false;
+	else
+		goes_out = node->out && (evi->out || state.where != EVPN_HO_CLOSING ||
+					 evi->past & SAID || form == FIRST_IS_CLOSED);
 	if (goes_out) {
-		const bool was_out = evi->out;
+		const bool was_out = evi->out && !(evi->out & BYE);
 
 		evi_sends(w, i, e,
 			  WORD(p, asks, (out.answer & EVPN_HO_COUNT_MASK) >> 16,
@@ -810,7 +1006,8 @@ static bool evi_pass(struct world *w, unsigned int i, unsigned int e)
 		}
 	}
 	if (deleted) {
-		evi_sends(w, i, e, 0);
+		if (!(evi->out & BYE))
+			evi_sends(w, i, e, 0);
 		ends(w, i, e);
 		if (evi->vlan)
 			begins(w, i, e);
@@ -819,6 +1016,15 @@ static bool evi_pass(struct world *w, unsigned int i, unsigned int e)
 }
 
 /* ---- the segment ---- */
+
+/* The route of an EVI that is closed belongs to its farewell. */
+static bool goes_with_a_word(const struct node *node, unsigned int e)
+{
+	const struct evi *evi = &node->evi[e];
+
+	return row->farewell &&
+	       (evi->out & BYE || (evi->known && evi->where == EVPN_HO_CLOSED && !evi->due));
+}
 
 static bool es_pass(struct world *w, unsigned int i)
 {
@@ -871,7 +1077,8 @@ static bool es_pass(struct world *w, unsigned int i)
 
 	if (out.does == EVPN_HO_ES_WITHDRAWS) {
 		for (unsigned int e = 0; e < row->evis; e++)
-			evi_sends(w, i, e, 0);
+			if (!goes_with_a_word(node, e))
+				evi_sends(w, i, e, 0);
 		es_sends(w, i, 0);
 	} else if (out.does != EVPN_HO_ES_KEEPS) {
 		es_sends(w, i, node->pref + 1);
@@ -1002,6 +1209,7 @@ static void vlan_turns(struct world *w, unsigned int i, unsigned int e)
 
 /* ---- what can happen ---- */
 
+/* Of two reflectors one always works: a member that none tells of any more is no question here. */
 static bool happens(struct world *w, unsigned int i, enum event event)
 {
 	struct node *node = &w->node[i];
@@ -1024,6 +1232,7 @@ static bool happens(struct world *w, unsigned int i, enum event event)
 			ends(w, i, e);
 			node->evi[e].word = NONE;
 			node->evi[e].newest = 0;
+			node->evi[e].out = 0;
 			node->evi[e].look = node->zebra;
 			node->evi[e].leaves = 0;
 		}
@@ -1065,11 +1274,25 @@ static bool happens(struct world *w, unsigned int i, enum event event)
 		passes(node);
 		return true;
 	}
-	if (event >= REFLECTOR && event < EVENTS) {
+	if (event >= REFLECTOR && event < LOST) {
 		if (event - REFLECTOR == i || event - REFLECTOR >= row->nodes ||
-		    w->stands[i][event - REFLECTOR])
+		    w->stands[i][event - REFLECTOR] || w->lost[i][event - REFLECTOR])
 			return false;
 		w->stands[i][event - REFLECTOR] = 1;
+		return true;
+	}
+	if (event >= LOST && event < EVENTS) {
+		const unsigned int j = event - LOST;
+
+		if (j == i || j >= row->nodes || w->lost[i][j] || w->stands[i][j])
+			return false;
+		w->lost[i][j] = 1;
+		for (unsigned int e = 0; e < row->evis; e++) {
+			w->evi[j][i][0][e] = (struct way){};
+			evi_hears(w, i, j, 0, e, 0);
+			node->begins &= ~(1U << (3 + j * PATHS * EVIS + e));
+		}
+		first_routes(w, i);
 		return true;
 	}
 	return false;
@@ -1093,6 +1316,23 @@ static bool ends_now(struct world *w, unsigned int i, unsigned int e, uint8_t me
 	return true;
 }
 
+/* False: it was sent to all. */
+static bool goodbye_is_joined(struct world *w, unsigned int i, unsigned int e)
+{
+	bool joined = false;
+
+	for (unsigned int j = 0; j < row->nodes; j++)
+		for (unsigned int r = 0; r < row->paths; r++) {
+			struct way *way = &w->evi[i][j][r][e];
+
+			if (!way->n || !(way->v[way->n - 1] & BYE))
+				continue;
+			way->v[--way->n] = 0;
+			joined = true;
+		}
+	return joined;
+}
+
 static bool wait_ends(struct world *w, unsigned int i, unsigned int e, unsigned int n)
 {
 	struct node *node = &w->node[i];
@@ -1112,12 +1352,23 @@ static bool wait_ends(struct world *w, unsigned int i, unsigned int e, unsigned 
 		opens(w, i, e, NULL, NULL);
 		return true;
 	}
+	if (n >= NODES + 2) {
+		/* its second behind the goodbye, which was sent or is not yet: BGP joins them then */
+		if (!(evi->out & BYE) || evi->past & FAREWELL ||
+		    (n == NODES + 3 && !goodbye_is_joined(w, i, e)))
+			return false;
+		evi->past |= FAREWELL;
+		evi->pass = 1;
+		return true;
+	}
 	if (!evi->known || !node->bgpd)
 		return false;
 	state = state_of(w, i, e);
 	facts_of(w, i, e, members, &facts);
 	another_form(evi, &facts, members);
-	if (n < NODES) {
+	if (n < NODES && n != i && n < row->nodes && !members[n].here && evi->left[n]) {
+		bits = SINCE(n);
+	} else if (n < NODES) {
 		if (n == i || n >= row->nodes || state.where != EVPN_HO_ASKING ||
 		    evpn_ho_clear(&state, &facts, n, &due) != EVPN_HO_WAITS || !due)
 			return false;
@@ -1138,7 +1389,7 @@ static bool wait_ends(struct world *w, unsigned int i, unsigned int e, unsigned 
 }
 
 /* The steps of one node, the first ones before the waits, which are the last. */
-enum { ROUTE_STEPS = NODES * PATHS * EVIS, WAIT_STEPS = EVIS * (NODES + 2) + 1 };
+enum { ROUTE_STEPS = NODES * PATHS * EVIS, WAIT_STEPS = EVIS * (NODES + 4) + 1 };
 enum {
 	STEP_ES = 0,
 	STEP_EVI = STEP_ES + NODES,
@@ -1146,7 +1397,8 @@ enum {
 	STEP_LOOK = STEP_PASS + EVIS + 1,
 	STEP_REPORT = STEP_LOOK + EVIS,
 	STEP_BEGIN = STEP_REPORT + EVIS,
-	STEP_WAIT = STEP_BEGIN + 3,
+	STEP_HOLD = STEP_BEGIN + 3,
+	STEP_WAIT = STEP_HOLD + NODES,
 	STEPS = STEP_WAIT + WAIT_STEPS,
 };
 
@@ -1209,9 +1461,24 @@ static bool step(struct world *w, unsigned int i, unsigned int n)
 	default:
 		break;
 	}
+	if (n < STEP_WAIT) {
+		const unsigned int j = n - STEP_HOLD;
+
+		/* the rows without a goodbye do not need that */
+		if (!row->farewell || w->stands[i][j] != STANDS)
+			return false;
+		w->stands[i][j] = ENDED;
+		for (unsigned int e = 0; e < row->evis; e++) {
+			w->evi[j][i][1][e] = (struct way){};
+			evi_hears(w, i, j, 1, e, 0);
+			node->begins &= ~(1U << (3 + (j * PATHS + 1) * EVIS + e));
+		}
+		first_routes(w, i);
+		return true;
+	}
 	n -= STEP_WAIT;
-	if (n < EVIS * (NODES + 2))
-		return wait_ends(w, i, n / (NODES + 2), n % (NODES + 2));
+	if (n < EVIS * (NODES + 4))
+		return wait_ends(w, i, n / (NODES + 4), n % (NODES + 4));
 	if (!node->waits || !node->bgpd || !node->zebra || node->pass)
 		return false;
 	if (node->down == 1)
@@ -1238,6 +1505,9 @@ static uint8_t numbers_in_use(const struct world *w, unsigned int i, unsigned in
 
 		if (other->whose == i + 1)
 			used |= 1U << other->answer;
+		if (other->left[i] & LEFT_BYE)
+			used |= 1U << (other->left[i] & 7U);
+		used |= 1U << (other->left[i] >> 4 & 7U);
 		if (ANSWERS(other->out) == i + 1)
 			used |= 1U << ANSWER(other->out);
 		for (unsigned int k = 0; k < row->nodes; k++)
@@ -1301,6 +1571,13 @@ static void renumber(struct world *w)
 			if (evi->answer)
 				evi->answer = rank(used[e][evi->whose - 1], evi->answer);
 			evi->out = ranked(used[e], j, evi->out);
+			for (unsigned int k = 0; k < row->nodes; k++) {
+				const uint8_t left = evi->left[k];
+
+				evi->left[k] = LEFT(left & LEFT_BYE, rank(used[e][k], left & 7U),
+						    left & LEFT_OPEN,
+						    rank(used[e][k], left >> 4 & 7U));
+			}
 			for (unsigned int k = 0; k < row->nodes; k++)
 				for (unsigned int r = 0; r < row->paths; r++) {
 					uint16_t *path = &w->node[k].path[j][r][e];
@@ -1347,6 +1624,11 @@ static void look_at_rest(const struct world *w)
 		const struct node *node = &w->node[i];
 
 		resolved &= !node->unresolved;
+		for (unsigned int e = 0; e < row->evis; e++)
+			if (node->evi[e].out & BYE ||
+			    (!foreign(i) && node->evi[e].out &&
+			     (!node->port || node->disabled || !node->evi[e].vlan)))
+				broke("at rest, and a route of what was given up is out");
 		if (node->es[i] != (node->port && !node->disabled ? node->pref + 1 : 0))
 			broke("at rest, and a setting is not announced");
 	}
@@ -1467,7 +1749,8 @@ static void tell_step(const struct world *before, const struct world *after, uns
 		printf("  *** node %u: %s\n", i,
 		       n - STEPS < NEXT_HOP    ? event_names[n - STEPS]
 		       : n - STEPS < REFLECTOR ? "a next hop"
-					       : "a reflector stands");
+		       : n - STEPS < LOST      ? "a reflector stands"
+					       : "a reflector ends its session");
 	else
 		printf("  node %u step %u%s\n", i, n, n >= STEP_WAIT ? " (time)" : "");
 	for (unsigned int k = 0; k < row->nodes; k++)
@@ -1674,6 +1957,31 @@ static void opened_behind_an_answer(struct world *w)
 	passes(asks);
 }
 
+/* The second node answered, and hears of the goodbye behind that. */
+static void started_behind_a_goodbye(struct world *w)
+{
+	struct node *anew = &w->node[0], *heard = &w->node[1];
+	const uint8_t before = row->stale, now = 3 - before;
+
+	anew->evi[0].question = anew->evi[0].newest = now;
+	anew->evi[0].out = WORD(1, now, 0, 0);
+	heard->evi[0].whose = 1;
+	heard->evi[0].answer = now;
+	heard->evi[0].out = WORD(0, 0, 1, now);
+	anew->path[1][0][0] = anew->path[1][1][0] = heard->evi[0].out;
+
+	heard->path[0][0][0] = WORD(0, now, 0, 0);
+	put(&w->evi[0][1][0][0], WORD(1, now, 0, 0));
+	heard->path[0][1][0] = WORD(1, before, 0, 0);
+	put(&w->evi[0][1][1][0], HERE | MARK | BYE | before << 3);
+	put(&w->evi[0][1][1][0], WORD(1, now, 0, 0));
+	if (!row->turned)
+		return;
+	heard->pref = prefs[1][1];
+	es_sends(w, 1, heard->pref + 1);
+	passes(heard);
+}
+
 /* From nothing to rest, each wait ends behind all that is under way. */
 static void begin(struct world *w)
 {
@@ -1711,6 +2019,8 @@ static void begin(struct world *w)
 	alone = false;
 	if (row->apart)
 		meet(w);
+	else if (row->stale)
+		started_behind_a_goodbye(w);
 	else if (row->answered)
 		opened_behind_an_answer(w);
 	else
@@ -1843,6 +2153,181 @@ static const struct row rows[] = {
 	  .events = { EVERY, ON(PREFERENCE) },
 	  .count = 1,
 	  .slow = 1 },
+	{ .name = "with a goodbye: two nodes, one event of any kind",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 1,
+	  .foreign = -1,
+	  .farewell = true,
+	  .events = BOTH(EVERY | NEXT_HOPS),
+	  .count = 1,
+	  .slow = 1,
+	  .spares = true,
+	  .fails = { BYE_WITH_WORD } },
+	{ .name = "with a goodbye: two EVIs, one is closed before the other",
+	  .nodes = 2,
+	  .evis = 2,
+	  .paths = 1,
+	  .foreign = -1,
+	  .farewell = true,
+	  .events = { ON(DISABLE) },
+	  .count = 1,
+	  .spares = true,
+	  .fails = { BYE_FOR_ALL } },
+	{ .name = "with a goodbye: a segment is disabled and enabled",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 1,
+	  .foreign = -1,
+	  .farewell = true,
+	  .events = { ON(DISABLE) },
+	  .count = 2,
+	  .spares = true,
+	  .fails = { BYE_STAYS } },
+	{ .name = "with a goodbye: a port comes back while the segment is disabled",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 1,
+	  .foreign = -1,
+	  .farewell = true,
+	  .events = { ON(PORT) | ON(DISABLE) },
+	  .count = 3,
+	  .spares = true,
+	  .wide = true,
+	  .fails = { BYE_STAYS } },
+	{ .name = "with a goodbye: a VLAN leaves and comes back",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 1,
+	  .foreign = -1,
+	  .farewell = true,
+	  .events = { ON(VLAN) },
+	  .count = 3,
+	  .slow = 1,
+	  .spares = true,
+	  .fails = { LEAVES_AT_ONCE } },
+	{ .name = "with a goodbye: a VLAN leaves and comes back while zebra restarts",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 1,
+	  .foreign = -1,
+	  .farewell = true,
+	  .events = { ON(VLAN) | ON(ZEBRA) },
+	  .count = 3,
+	  .spares = true,
+	  .fails = { OMITTED_IS_CLOSED } },
+	{ .name = "with a goodbye: three nodes, a segment is disabled",
+	  .nodes = 3,
+	  .evis = 1,
+	  .paths = 1,
+	  .foreign = -1,
+	  .farewell = true,
+	  .events = { ON(DISABLE) },
+	  .count = 1,
+	  .spares = true },
+	{ .name = "with a goodbye: two reflectors, and one stands",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 2,
+	  .foreign = -1,
+	  .farewell = true,
+	  .events = { ON(DISABLE), REFLECTORS },
+	  .count = 2,
+	  .spares = true },
+	{ .name = "a goodbye with a lower number stands, that node is open again",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 2,
+	  .foreign = -1,
+	  .farewell = true,
+	  .stale = 1,
+	  .events = { 0, ON(PREFERENCE) | LOSES },
+	  .count = 2,
+	  .fails = { BYE_BY_AN_END } },
+	{ .name = "a goodbye with a higher number stands, that node is open again",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 2,
+	  .foreign = -1,
+	  .farewell = true,
+	  .stale = 2,
+	  .events = { 0, ON(PREFERENCE) | LOSES },
+	  .count = 2,
+	  .fails = { BYE_BY_ORDER } },
+	{ .name = "the same, and the record begins later",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 2,
+	  .foreign = -1,
+	  .farewell = true,
+	  .stale = 2,
+	  .turned = true,
+	  .events = { 0, ON(VLAN) },
+	  .count = 2,
+	  .fails = { BYE_BY_ORDER } },
+	{ .name = "the same, a preference turns before or behind",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 2,
+	  .foreign = -1,
+	  .farewell = true,
+	  .stale = 2,
+	  .events = { 0, ON(PREFERENCE) | ON(VLAN) },
+	  .count = 3,
+	  .wide = true,
+	  .fails = { BYE_BY_ORDER } },
+	{ .name = "with a goodbye: beside an SR OS, one event of any kind",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 1,
+	  .foreign = 1,
+	  .farewell = true,
+	  .events = { EVERY, ON(PREFERENCE) },
+	  .count = 1,
+	  .slow = 1 },
+	{ .name = "with a goodbye: two nodes, two events of any kind",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 1,
+	  .foreign = -1,
+	  .farewell = true,
+	  .events = BOTH(EVERY | NEXT_HOPS),
+	  .count = 2,
+	  .slow = 1,
+	  .spares = true,
+	  .wide = true },
+	{ .name = "with a goodbye: two reflectors, two events of any kind",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 2,
+	  .foreign = -1,
+	  .farewell = true,
+	  .events = BOTH(EVERY | REFLECTORS | LOSES),
+	  .count = 2,
+	  .spares = true,
+	  .wide = true },
+	{ .name = "with a goodbye: two EVIs with the same route targets, one event of any kind",
+	  .nodes = 2,
+	  .evis = 2,
+	  .paths = 1,
+	  .foreign = -1,
+	  .same_targets = true,
+	  .farewell = true,
+	  .events = BOTH(EVERY),
+	  .count = 1,
+	  .slow = 1,
+	  .spares = true,
+	  .wide = true },
+	{ .name = "with a goodbye: three nodes, one event of any kind",
+	  .nodes = 3,
+	  .evis = 1,
+	  .paths = 1,
+	  .foreign = -1,
+	  .farewell = true,
+	  .events = { EVERY, EVERY, EVERY },
+	  .count = 1,
+	  .spares = true,
+	  .wide = true },
 	{ .name = "two nodes, two events of any kind",
 	  .nodes = 2,
 	  .evis = 1,
@@ -1930,6 +2415,11 @@ static const char *const form_names[FORMS] = {
 	[DISABLE_AT_ONCE] = "a disabled segment is withdrawn at once",
 	[DISABLE_BY_TIME] = "a disabled segment is withdrawn after 3 s",
 	[LEAVES_AT_ONCE] = "a VLAN that leaves is told before it is seen closed",
+	[BYE_BY_AN_END] = "a path that ended counts for nothing",
+	[BYE_BY_ORDER] = "a goodbye ends each question with a lower number",
+	[BYE_FOR_ALL] = "a goodbye counts for all EVIs of the segment",
+	[BYE_WITH_WORD] = "the goodbye goes with the word to zebra",
+	[BYE_STAYS] = "a port that is back takes the goodbye of a disabled segment back",
 	[OMITTED_IS_CLOSED] = "an EVI that a new zebra does not tell of is closed",
 };
 
@@ -2054,6 +2544,194 @@ static bool paths_right(void)
 		/* a node that asks nothing has no answer */
 		evpn_ho_hear(&member, path, paths, &nothing, 7, 0);
 		if (member.answer || member.p != any_open)
+			return false;
+	}
+	return true;
+}
+
+/*
+ * What a node says one behind the other. Each path shows it at its own pace, leaves words out,
+ * ends, and begins again no older than it was. A record can begin at any moment of that.
+ */
+struct tale {
+	const struct evpn_ho_path *says;
+	unsigned int words;
+	unsigned int paths;
+	/* where each path is, one more than the word, 0: it is not here */
+	unsigned int at[3];
+	unsigned int was[3];
+	unsigned int ends;
+	struct evpn_ho_left left;
+	/* the youngest that was heard: of being open or asking, and the goodbye. One more */
+	unsigned int holds;
+	unsigned int bye;
+};
+
+static unsigned long long tales, byes;
+
+static bool tale_right(const struct tale *tale)
+{
+	struct evpn_ho_member member = {};
+	struct evpn_ho_path paths[3];
+	unsigned int count = 0;
+	bool all = !tale->ends;
+	struct evpn_ho_left left = tale->left;
+
+	for (unsigned int i = 0; i < tale->paths; i++) {
+		if (tale->at[i])
+			paths[count++] = tale->says[tale->at[i] - 1];
+		all &= tale->at[i] && tale->says[tale->at[i] - 1].bye && tale->at[i] == tale->at[0];
+	}
+	left.open &= form != BYE_BY_AN_END;
+	if (form == BYE_BY_ORDER)
+		by_order(paths, count, &left);
+	evpn_ho_hear(&member, paths, count, &left, 7, 0);
+	tales++;
+	byes += member.bye;
+	/* never behind a younger word, and always when each path has come to it */
+	return member.bye ? tale->bye > tale->holds : !all;
+}
+
+/* It was here before, in the same place with the same record. */
+static bool tale_seen(const struct tale *tale)
+{
+	const uint64_t second = tale->says[3].question;
+	uint64_t key = tale->ends;
+	uint64_t *mark;
+
+	for (unsigned int i = 0; i < 3; i++)
+		key = key << 6 | tale->at[i] << 3 | tale->was[i];
+	key = key << 6 | tale->holds << 3 | tale->bye;
+	key = key << 3 | tale->left.bye << 2 | (tale->left.last == second) << 1 |
+	      evpn_ho_asks(tale->left.last);
+	key = key << 3 | tale->left.open << 2 | (tale->left.question == second) << 1 |
+	      evpn_ho_asks(tale->left.question);
+	key = ((key << 1 | 1) * 0x9e3779b97f4a7c15ULL & ~3ULL) | 4;
+	if (2 * seen_count >= seen_size)
+		seen_grows();
+	mark = seen_find(key);
+	if (*mark)
+		return true;
+	*mark = key;
+	seen_count++;
+	return false;
+}
+
+static bool tale_goes_on(const struct tale *tale)
+{
+	if (tale_seen(tale))
+		return true;
+	if (!tale_right(tale))
+		return false;
+	for (unsigned int i = 0; i < tale->paths; i++)
+		for (unsigned int to = tale->was[i]; to <= tale->words; to++) {
+			/* to where it is: it ends. From nowhere it begins, there too */
+			const bool ends = tale->at[i] && to == tale->at[i];
+			struct evpn_ho_path paths[3] = {};
+			struct tale next = *tale;
+			const struct evpn_ho_path *now = to ? &tale->says[to - 1] : NULL;
+			unsigned int count = 0, at = 3;
+
+			if (!to || (ends && tale->ends == 2))
+				continue;
+			for (unsigned int j = 0; j < tale->paths; j++) {
+				if (j == i)
+					at = tale->at[j] ? count : 3;
+				if (tale->at[j])
+					paths[count++] = tale->says[tale->at[j] - 1];
+			}
+			if (at == 3)
+				at = count;
+			evpn_ho_leaves_behind(&next.left, paths, count, at, ends ? NULL : now, 7);
+			next.at[i] = ends ? 0 : to;
+			next.was[i] = to;
+			next.ends += ends;
+			if (!ends && now->bye)
+				next.bye = MAX(next.bye, to);
+			else if (!ends && (now->p || evpn_ho_asks(now->question)))
+				next.holds = MAX(next.holds, to);
+			if (!tale_goes_on(&next))
+				return false;
+		}
+	return true;
+}
+
+/* The second life of the node has numbers below and above those of the first one. */
+static bool tales_right(enum form with)
+{
+	form = with;
+	for (unsigned int n = 0; n < 4; n++) {
+		const uint64_t first = evpn_ho_number(7, 500),
+			       second = evpn_ho_number(7, n & 1 ? 100 : 900);
+		const struct evpn_ho_path says[] = {
+			{ .mark = true, .p = true, .question = first },
+			{ .mark = true, .question = first, .bye = true },
+			/* it started anew, and nothing showed its port closed */
+			{ .mark = true, .p = n & 2, .question = evpn_ho_number(7, 0) },
+			{ .mark = true, .question = second },
+			{ .mark = true, .p = true, .question = second },
+			{ .mark = true, .question = second, .bye = true },
+		};
+		struct tale two = { .says = says, .words = 6, .paths = 2 };
+		struct tale three = { .says = says, .words = 4, .paths = 3 };
+
+		if (seen)
+			memset(seen, 0, seen_size * sizeof(*seen));
+		seen_count = 0;
+		/* a record that begins with what is there */
+		for (unsigned int at = 0; at < 7 * 7; at++) {
+			two.at[0] = two.was[0] = at % 7;
+			two.at[1] = two.was[1] = at / 7;
+			two.holds = two.bye = 0;
+			for (unsigned int i = 0; i < 2; i++) {
+				if (!two.at[i])
+					continue;
+				if (says[two.at[i] - 1].bye)
+					two.bye = MAX(two.bye, two.at[i]);
+				else if (two.at[i] != 3 || n & 2)
+					two.holds = MAX(two.holds, two.at[i]);
+			}
+			if (!tale_goes_on(&two))
+				return false;
+		}
+		memset(seen, 0, seen_size * sizeof(*seen));
+		seen_count = 0;
+		if (!tale_goes_on(&three))
+			return false;
+	}
+	return byes;
+}
+
+/* The farewell of an EVI, every state with all facts. */
+static bool farewell_right(void)
+{
+	static const int64_t since[] = { 0, NOW, NOW - EVPN_HO_FAREWELL_MS };
+
+	for (unsigned int n = 0; n < 3 * 16; n++) {
+		const struct evpn_ho_farewell_facts facts = {
+			.now = NOW,
+			.wanted = n / 3 & 1,
+			.closed = n / 3 & 2,
+			.out = n / 3 & 4,
+			.ready = n / 3 & 8,
+		};
+		struct evpn_ho_farewell farewell = { .since = since[n % 3] };
+		const bool stood = farewell.since, late = n % 3 == 2;
+		enum evpn_ho_farewell_does due = EVPN_HO_FAREWELL_KEEPS, does;
+		int64_t wake;
+
+		if (!stood && !facts.wanted && facts.closed && facts.out)
+			due = EVPN_HO_FAREWELL_SAYS;
+		else if (stood && facts.wanted && facts.ready)
+			due = EVPN_HO_FAREWELL_ENDS;
+		else if (stood && !facts.wanted && late)
+			due = EVPN_HO_FAREWELL_WITHDRAWS;
+		does = evpn_ho_farewell_step(&farewell, &facts, &wake);
+		if (does != due ||
+		    !!farewell.since != (does == EVPN_HO_FAREWELL_SAYS ||
+					 (does == EVPN_HO_FAREWELL_KEEPS && stood)) ||
+		    wake != (farewell.since && !facts.wanted ? farewell.since + EVPN_HO_FAREWELL_MS
+							     : 0))
 			return false;
 	}
 	return true;
@@ -2306,6 +2984,14 @@ int main(int argc, char **argv)
 		check("the numbers of questions", numbers_right());
 		check("every two and three paths of a member", paths_right());
 		check("a path that names another EVI", named_right());
+		check("a goodbye never counts behind a younger word", tales_right(AS_IT_IS));
+		printf("(%llu words of a member out of its paths, %llu goodbyes that count)\n",
+		       tales, byes);
+		printf("planted: ");
+		check(form_names[BYE_BY_AN_END], !tales_right(BYE_BY_AN_END));
+		printf("planted: ");
+		check(form_names[BYE_BY_ORDER], !tales_right(BYE_BY_ORDER));
+		check("the farewell of an EVI, every state and all facts", farewell_right());
 		check("a segment, every state and all facts", segment_right());
 		for (const struct es_row *es = es_rows; es < es_rows + array_size(es_rows); es++) {
 			check(es->name, es_row_holds(es, ES_AS_IT_IS));
@@ -2323,7 +3009,10 @@ int main(int argc, char **argv)
 			continue;
 		}
 		memset(early, 0, sizeof(early));
-		check(row->name, row_holds(AS_IT_IS));
+		spared = 0;
+		check(row->name, row_holds(AS_IT_IS) && (!row->spares || spared || only));
+		if (row->farewell)
+			printf("(%llu times a goodbye let a port open)\n", spared);
 		printf("(%zu states%s. Two open beside a peer slower than a wait: %llu unheard, %llu gone, %llu without the mark, %llu silent)\n",
 		       seen_most, cut ? ", ended there" : "", early[EVPN_HO_UNHEARD],
 		       early[EVPN_HO_GONE], early[EVPN_HO_NO_MARK], early[EVPN_HO_SILENT]);
