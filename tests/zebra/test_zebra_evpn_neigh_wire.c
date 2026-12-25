@@ -716,6 +716,13 @@ static void mac_route_in(struct zebra_evpn *zevpn, const struct ethaddr *mac)
 				 &node, 1);
 }
 
+static void mac_route_ends(struct zebra_evpn *zevpn, const struct ethaddr *mac)
+{
+	struct ipaddr node = vtep(8);
+
+	zebra_evpn_rem_macip_del(zevpn->vni, mac, 0, NULL, &node, 1);
+}
+
 static void route_ends(struct zebra_evpn *zevpn, uint8_t last, const struct ethaddr *mac)
 {
 	const struct ipaddr addr = host(last);
@@ -1235,6 +1242,34 @@ static void queued_when_a_vxlan_device_ends(void)
 	taken_back("the row of an SVI is not", DPLANE_OP_NEIGH_SET, 0);
 	device_ends(br);
 	taken_back("the rows of the bridge that ended are taken back", DPLANE_OP_FDB_BR_SET, 2);
+}
+
+/* The MAC leaves in front of any answer: the first write is not waited for any more */
+static void forgotten_when_the_device_ends(const struct interface *ifp, enum dplane_op_e op,
+					   const char *name, unsigned int want)
+{
+	mac_route_in(evpn, &mac_a);
+	mac_route_in(evpn2, &mac_b);
+	all_is_asked();
+	mac_route_ends(evpn, &mac_a);
+	all_is_asked();
+	taken_back("a write goes on when another one follows it", op, 0);
+	device_ends(ifp);
+	taken_back(name, op, want);
+}
+
+static void forgotten_when_a_vxlan_device_ends(void)
+{
+	forgotten_when_the_device_ends(vx, DPLANE_OP_FDB_DEV_SET,
+				       "both writes for a row of the VXLAN device are taken back",
+				       2);
+	taken_back("no row of the bridge is, with its port", DPLANE_OP_FDB_BR_SET, 0);
+}
+
+static void forgotten_when_the_bridge_ends(void)
+{
+	forgotten_when_the_device_ends(br, DPLANE_OP_FDB_BR_SET,
+				       "all writes for rows of the bridge are taken back", 3);
 }
 
 /* A write that a newer one replaces is not taken back: the kernel may have it */
@@ -2042,6 +2077,8 @@ int main(int argc, char **argv)
 		alone(index_again);
 		alone(queued_when_the_device_ends);
 		alone(queued_when_a_vxlan_device_ends);
+		alone(forgotten_when_a_vxlan_device_ends);
+		alone(forgotten_when_the_bridge_ends);
 		alone(queued_when_the_wish_changes);
 		alone(old_row_and_route);
 		alone(row_of_an_earlier_zebra);
