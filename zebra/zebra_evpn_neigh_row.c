@@ -121,7 +121,6 @@ struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts)
 	case ZNEIGH_OWNER_L3:
 		wish.want = ZNEIGH_WANT_REMOTE;
 		wish.mac = facts->next_hop_mac;
-		wish.router = facts->next_hop_router;
 		break;
 
 	case ZNEIGH_OWNER_L2:

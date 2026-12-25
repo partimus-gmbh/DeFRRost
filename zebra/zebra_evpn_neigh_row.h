@@ -108,7 +108,6 @@ struct zneigh_facts {
 	bool has_l3;
 	/* the address is one of its next hops */
 	bool next_hop;
-	bool next_hop_router;
 	struct ethaddr next_hop_mac;
 
 	/* an L2 instance has the SVI */

@@ -368,7 +368,6 @@ static struct zneigh_facts facts_of(unsigned int n, int l3)
 	return (struct zneigh_facts){
 		.has_l3 = l3 != L3_NONE && l3 != L3_OTHER_VRF,
 		.next_hop = l3 >= L3_NO_MAC,
-		.next_hop_router = bits & 1,
 		.next_hop_mac = mac_of(l3 == L3_NO_MAC || l3 < L3_NO_MAC ? NO_MAC : C),
 		.kind = (n >> 8) % 3,
 		.given_up = n >> 8 >= 3,
@@ -403,8 +402,7 @@ static bool wish_line_right(const struct zneigh_facts *facts, int l3)
 	    mac_number(&got.refused) != (line->refusal && goes ? B : NO_MAC))
 		return false;
 	if (line->of_next_hop)
-		return mac_number(&got.mac) == C && got.router == facts->next_hop_router &&
-		       !got.router_stays;
+		return mac_number(&got.mac) == C && !got.router && !got.router_stays;
 	if (line->of_entry)
 		return mac_number(&got.mac) == A && got.router == facts->router &&
 		       got.router_stays == (line->want == ZNEIGH_WANT_SYNC && facts->active);

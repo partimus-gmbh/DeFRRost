@@ -222,7 +222,6 @@ static void facts_l3(struct zneigh_facts *facts, const struct interface *svi,
 	if (!nh)
 		return;
 	facts->next_hop = true;
-	facts->next_hop_router = CHECK_FLAG(nh->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 	facts->next_hop_mac = nh->emac;
 }
 
@@ -564,7 +563,11 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		what = zneigh_news(&facts, row, obj);
 		news(zevpn, ifp, ip, row, local_inactive, what);
 	}
-	/* the news change what the tables have */
+	/*
+	 * The news change what the tables have, and what they change is kicked by
+	 * itself. The row is compared with the wish of now all the same: compared
+	 * with the one from before it would be sent for once more for nothing.
+	 */
 	zneigh_table_heard(table, &key, row, what == ZNEIGH_NEWS_NONE ? &facts : NULL);
 }
 
@@ -591,8 +594,6 @@ void zneigh_stop(void)
 {
 	struct zfdb_table *table = zneigh_table();
 
-	/* no route comes any more for which a row could wait */
-	rows.start_over = true;
 	if (table)
 		zfdb_table_stop(table);
 	event_cancel(&rows.turn);
