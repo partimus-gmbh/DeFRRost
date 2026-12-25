@@ -171,7 +171,7 @@ static void run_case(const struct evpn_nh_case *c)
 	/* the session's next hops, as the connection sets them */
 	assert(str2sockunion(c->local, &local) == 0);
 	assert(str2sockunion(c->remote, &remote) == 0);
-	assert(bgp_zebra_nexthop_set(&local, &remote, &conf.nexthop, &conf));
+	assert(bgp_nexthop_derive(&conf, &local, &remote, NULL, &conf.nexthop));
 	assert(inet_pton(AF_INET, SELF_V4, &conf.nexthop.v4) == 1);
 	assert(inet_pton(AF_INET6, SELF_V6, &conf.nexthop.v6_global) == 1);
 	receiver = conf;

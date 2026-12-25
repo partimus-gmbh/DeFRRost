@@ -33,6 +33,7 @@
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_bfd.h"
+#include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_zebra.h"
 
 DEFINE_MTYPE_STATIC(BGPD, MARTIAN_STRING, "BGP Martian Addr Intf String");
@@ -382,47 +383,66 @@ static void bgp_address_del(struct bgp *bgp, struct connected *ifc,
 	}
 }
 
-static void bgp_connected_peer_nexthop_update(struct bgp *bgp)
+/* Derive peer's next hops again and apply what changed to its session. */
+static void bgp_peer_nexthop_refresh(struct peer *peer)
 {
-	struct listnode *node, *nnode;
-	struct peer *peer;
+	struct peer_connection *connection = peer->connection;
+	struct bgp_nexthop nexthop, old;
+	bool addr_changed;
 	afi_t afi;
 	safi_t safi;
 
+	if (!connection || !connection->su_local || !connection->su_remote)
+		return;
+
+	/* A result that cannot carry the session leaves what it has. */
+	if (!bgp_nexthop_derive(peer, connection->su_local, connection->su_remote, &peer->nexthop,
+				&nexthop))
+		return;
+
+	old = peer->nexthop;
+	addr_changed = !IPV4_ADDR_SAME(&old.v4, &nexthop.v4) ||
+		       !IPV6_ADDR_SAME(&old.v6_global, &nexthop.v6_global) ||
+		       !IPV6_ADDR_SAME(&old.v6_local, &nexthop.v6_local);
+	if (!addr_changed && old.ifp == nexthop.ifp && old.afi == nexthop.afi &&
+	    old.shared_network == nexthop.shared_network)
+		return;
+
+	peer->nexthop = nexthop;
+
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("%pBP nexthop changed: ifp %s -> %s, v4 %pI4 -> %pI4, global %pI6 -> %pI6, local %pI6 -> %pI6, shared network %d -> %d",
+			   peer, old.ifp ? old.ifp->name : "(none)",
+			   nexthop.ifp ? nexthop.ifp->name : "(none)", &old.v4, &nexthop.v4,
+			   &old.v6_global, &nexthop.v6_global, &old.v6_local, &nexthop.v6_local,
+			   old.shared_network, nexthop.shared_network);
+
+	if (!peer_established(connection))
+		return;
+
+	/* A shared network is part of the update group's identity. */
+	if (old.shared_network != nexthop.shared_network)
+		update_group_adjust_peer_afs(peer);
+	else if (!addr_changed)
+		return;
+
+	FOREACH_AFI_SAFI (afi, safi)
+		bgp_announce_route(peer, afi, safi, true);
+}
+
+/*
+ * The addresses bgpd knows on the interfaces of bgp's VRF changed: every
+ * peer with a connection derives its next hops again, and every peer brings
+ * its BFD session in line with them and with its update-source interface.
+ */
+void bgp_peers_nexthop_refresh(struct bgp *bgp)
+{
+	struct listnode *node, *nnode;
+	struct peer *peer;
+
 	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-		struct bgp_nexthop nexthop, old;
-		bool addr_changed;
-
-		if (!peer->connection || !peer->connection->su_local ||
-		    !peer->connection->su_remote)
-			continue;
-
-		if (!bgp_zebra_nexthop_set(peer->connection->su_local,
-					   peer->connection->su_remote,
-					   &nexthop, peer))
-			continue;
-
-		if (peer->nexthop.ifp == nexthop.ifp)
-			continue;
-
-		old = peer->nexthop;
-		addr_changed = !IPV4_ADDR_SAME(&old.v4, &nexthop.v4) ||
-			       !IPV6_ADDR_SAME(&old.v6_global, &nexthop.v6_global) ||
-			       !IPV6_ADDR_SAME(&old.v6_local, &nexthop.v6_local);
-
-		peer->nexthop = nexthop;
+		bgp_peer_nexthop_refresh(peer);
 		bgp_peer_bfd_update_source(peer);
-
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("%pBP nexthop changed: ifp %s -> %s, v4 %pI4 -> %pI4, global %pI6 -> %pI6, local %pI6 -> %pI6%s",
-				   peer, old.ifp ? old.ifp->name : "(none)",
-				   nexthop.ifp ? nexthop.ifp->name : "(none)", &old.v4,
-				   &nexthop.v4, &old.v6_global, &nexthop.v6_global, &old.v6_local,
-				   &nexthop.v6_local, addr_changed ? ", reannouncing routes" : "");
-
-		if (addr_changed)
-			FOREACH_AFI_SAFI (afi, safi)
-				bgp_announce_route(peer, afi, safi, true);
 	}
 }
 
@@ -459,8 +479,6 @@ void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 	struct prefix *addr;
 	struct bgp_dest *dest;
 	struct bgp_connected_ref *bc;
-	struct listnode *node, *nnode;
-	struct peer *peer;
 
 	addr = ifc->address;
 
@@ -508,11 +526,6 @@ void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 		}
 	}
 
-	/* Refresh peer interfaces after connected addresses change. */
-	bgp_connected_peer_nexthop_update(bgp);
-
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer))
-		bgp_peer_bfd_update_source(peer);
 	/* If it's a BGP unnumbered get her flowing if necessary. */
 	bgp_connected_peers_start(bgp, ifc);
 }
@@ -533,7 +546,6 @@ void bgp_connected_delete(struct bgp *bgp, struct connected *ifc)
 			return;
 
 		bgp_address_del(bgp, ifc, addr);
-		bgp_connected_peer_nexthop_update(bgp);
 
 		dest = bgp_node_lookup(bgp->connected_table[AFI_IP], &p);
 	} else if (addr->family == AF_INET6) {
@@ -544,7 +556,6 @@ void bgp_connected_delete(struct bgp *bgp, struct connected *ifc)
 			return;
 
 		bgp_address_del(bgp, ifc, addr);
-		bgp_connected_peer_nexthop_update(bgp);
 
 		dest = bgp_node_lookup(bgp->connected_table[AFI_IP6], &p);
 	}

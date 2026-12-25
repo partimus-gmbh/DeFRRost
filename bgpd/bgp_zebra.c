@@ -249,6 +249,7 @@ static int bgp_ifp_up(struct interface *ifp)
 
 	frr_each (if_connected, ifp->connected, c)
 		bgp_connected_add(bgp, c);
+	bgp_peers_nexthop_refresh(bgp);
 
 	for (ALL_LIST_ELEMENTS(ifp->nbr_connected, node, nnode, nc))
 		bgp_nbr_connected_add(bgp, nc);
@@ -342,11 +343,6 @@ static int bgp_interface_address_add(ZAPI_CALLBACK_ARGS)
 {
 	struct connected *ifc;
 	struct bgp *bgp;
-	struct peer *peer;
-	struct prefix *addr;
-	struct listnode *node, *nnode;
-	afi_t afi;
-	safi_t safi;
 
 	bgp = bgp_lookup_by_vrf_id(vrf_id);
 
@@ -382,63 +378,17 @@ static int bgp_interface_address_add(ZAPI_CALLBACK_ARGS)
 		if (IN6_IS_ADDR_LINKLOCAL(&ifc->address->u.prefix6)
 		    && !list_isempty(ifc->ifp->nbr_connected))
 			bgp_start_interface_nbrs(bgp, ifc->ifp);
-		else {
-			addr = ifc->address;
-
-			for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-				if (addr->family == AF_INET)
-					continue;
-
-				/*
-				 * If the Peer's interface name matches the
-				 * interface name for which BGP received the
-				 * update and if the received interface address
-				 * is a globalV6 and if the peer is currently
-				 * using a v4-mapped-v6 addr or a link local
-				 * address, then copy the Rxed global v6 addr
-				 * into peer's v6_global and send updates out
-				 * with new nexthop addr.
-				 *
-				 * Check both conf_if (unnumbered peers) and ifname
-				 * (peers configured with "neighbor IP interface IFNAME").
-				 * Update the nexthop even if peer is not established,
-				 * so when the session comes up it uses the correct GUA.
-				 */
-				if ((((peer->conf_if &&
-				       (strcmp(peer->conf_if, ifc->ifp->name) == 0)) ||
-				      (peer->ifname &&
-				       (strcmp(peer->ifname, ifc->ifp->name) == 0)))) &&
-				    !IN6_IS_ADDR_LINKLOCAL(&addr->u.prefix6) &&
-				    ((IS_MAPPED_IPV6(&peer->nexthop.v6_global)) ||
-				     IN6_IS_ADDR_LINKLOCAL(&peer->nexthop.v6_global))) {
-					if (bgp_debug_zebra(ifc->address)) {
-						zlog_debug(
-							"Update peer %pBP's current intf addr %pI6 and send updates",
-							peer,
-							&peer->nexthop
-								 .v6_global);
-					}
-					memcpy(&peer->nexthop.v6_global,
-					       &addr->u.prefix6,
-					       IPV6_MAX_BYTELEN);
-					FOREACH_AFI_SAFI (afi, safi)
-						bgp_announce_route(peer, afi,
-								   safi, true);
-				}
-			}
-		}
 	}
+
+	bgp_peers_nexthop_refresh(bgp);
 
 	return 0;
 }
 
 static int bgp_interface_address_delete(ZAPI_CALLBACK_ARGS)
 {
-	struct listnode *node, *nnode;
 	struct connected *ifc;
-	struct peer *peer;
 	struct bgp *bgp;
-	struct prefix *addr;
 
 	bgp = bgp_lookup_by_vrf_id(vrf_id);
 
@@ -455,43 +405,11 @@ static int bgp_interface_address_delete(ZAPI_CALLBACK_ARGS)
 
 	bgp_evpn_handle_pip_ip_change(ifc->ifp);
 
-	if (bgp && if_is_operative(ifc->ifp)) {
-		bgp_connected_delete(bgp, ifc);
-	}
-
-	addr = ifc->address;
-
 	if (bgp) {
-		/*
-		 * When we are using the v6 global as part of the peering
-		 * nexthops and we are removing it, then we need to
-		 * clear the peer data saved for that nexthop and
-		 * cause a re-announcement of the route.  Since
-		 * we do not want the peering to bounce.
-		 */
-		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-			afi_t afi;
-			safi_t safi;
-
-			if (addr->family == AF_INET)
-				continue;
-
-			if (peer->nexthop.ifp == ifc->ifp &&
-			    !IN6_IS_ADDR_LINKLOCAL(&addr->u.prefix6) &&
-			    memcmp(&peer->nexthop.v6_global, &addr->u.prefix6, IPV6_MAX_BYTELEN) ==
-				    0) {
-				/*
-				 * When the global v6 address of the interface
-				 * is being deleted, Use link-local address as a
-				 * next hop. This applies to both unnumbered and
-				 * numbered interfaces
-				 */
-				IPV6_ADDR_COPY(&peer->nexthop.v6_global, &peer->nexthop.v6_local);
-				FOREACH_AFI_SAFI (afi, safi)
-					bgp_announce_route(peer, afi, safi,
-							   true);
-			}
-		}
+		if (if_is_operative(ifc->ifp))
+			bgp_connected_delete(bgp, ifc);
+		/* ifc is off its interface already */
+		bgp_peers_nexthop_refresh(bgp);
 	}
 
 	connected_free(&ifc);
@@ -815,13 +733,31 @@ static int if_get_ipv4_address(struct interface *ifp, struct in_addr *addr)
 }
 
 
-bool bgp_zebra_nexthop_set(union sockunion *local, union sockunion *remote,
-			   struct bgp_nexthop *nexthop, struct peer *peer)
+/*
+ * Derive the next hops of peer's session into nexthop: from the connection
+ * (local and remote address), the peer's configuration (update-source,
+ * interface) and the addresses of the interfaces as bgpd knows them now.
+ * Nothing else is read and nothing is written but nexthop.
+ *
+ * live is the session's current result once the session runs, NULL when it
+ * starts. A running session whose local address is on no interface any more
+ * keeps its interface and link: zebra withdraws an address before it
+ * announces it again with new flags, and an address that is really gone
+ * takes the session down soon. Until then it sends what a session without an
+ * address of its own sends: the interface's global address, else its
+ * link-local address.
+ *
+ * Returns false when the result cannot carry the session: no interface, or
+ * no link-local address where one is needed.
+ */
+bool bgp_nexthop_derive(const struct peer *peer, union sockunion *local, union sockunion *remote,
+			const struct bgp_nexthop *live, struct bgp_nexthop *nexthop)
 {
-	int ret = 0;
 	struct interface *ifp = NULL;
 	bool v6_ll_avail = true;
-	bool shared_network_original = peer->shared_network;
+	bool own_address = true;
+	bool address_gone;
+	vrf_id_t vrf_id;
 
 	memset(nexthop, 0, sizeof(struct bgp_nexthop));
 
@@ -830,6 +766,7 @@ bool bgp_zebra_nexthop_set(union sockunion *local, union sockunion *remote,
 	if (!remote)
 		return false;
 
+	vrf_id = peer->bgp->vrf_id;
 	nexthop->afi = remote->sa.sa_family == AF_INET6 &&
 				       !IN6_IS_ADDR_LINKLOCAL(&remote->sin6.sin6_addr)
 			       ? AFI_IP6
@@ -837,41 +774,46 @@ bool bgp_zebra_nexthop_set(union sockunion *local, union sockunion *remote,
 
 	if (local->sa.sa_family == AF_INET) {
 		nexthop->v4 = local->sin.sin_addr;
+		own_address = !!if_lookup_by_ipv4_exact(&local->sin.sin_addr, vrf_id);
 		if (peer->update_if)
-			ifp = if_lookup_by_name(peer->update_if,
-						peer->bgp->vrf_id);
+			ifp = if_lookup_by_name(peer->update_if, vrf_id);
 		else
-			ifp = if_lookup_by_ipv4_exact(&local->sin.sin_addr,
-						      peer->bgp->vrf_id);
+			ifp = if_lookup_by_ipv4_exact(&local->sin.sin_addr, vrf_id);
 	}
 	if (local->sa.sa_family == AF_INET6) {
-		memcpy(&nexthop->v6_global, &local->sin6.sin6_addr, IPV6_MAX_BYTELEN);
 		if (IN6_IS_ADDR_LINKLOCAL(&local->sin6.sin6_addr)) {
 			if (peer->conf_if || peer->ifname)
-				ifp = if_lookup_by_name(peer->conf_if
-								? peer->conf_if
-								: peer->ifname,
-							peer->bgp->vrf_id);
+				ifp = if_lookup_by_name(peer->conf_if ? peer->conf_if
+								      : peer->ifname,
+							vrf_id);
 			else if (peer->update_if)
-				ifp = if_lookup_by_name(peer->update_if,
-							peer->bgp->vrf_id);
-		} else if (peer->update_if)
-			ifp = if_lookup_by_name(peer->update_if,
-						peer->bgp->vrf_id);
-		else
-			ifp = if_lookup_by_ipv6_exact(&local->sin6.sin6_addr,
-						      local->sin6.sin6_scope_id,
-						      peer->bgp->vrf_id);
+				ifp = if_lookup_by_name(peer->update_if, vrf_id);
+		} else {
+			own_address = !!if_lookup_by_ipv6_exact(&local->sin6.sin6_addr,
+								local->sin6.sin6_scope_id, vrf_id);
+			if (peer->update_if)
+				ifp = if_lookup_by_name(peer->update_if, vrf_id);
+			else
+				ifp = if_lookup_by_ipv6_exact(&local->sin6.sin6_addr,
+							      local->sin6.sin6_scope_id, vrf_id);
+		}
 	}
+
+	/* A transparent source is on no interface by design. */
+	address_gone = live && !own_address && !CHECK_FLAG(peer->flags, PEER_FLAG_IP_TRANSPARENT);
+	if (!ifp && address_gone)
+		ifp = live->ifp;
 
 	/* Handle peerings via loopbacks. For instance, peer between
 	 * 127.0.0.1 and 127.0.0.2. In short, allow peering with self
 	 * via 127.0.0.0/8.
 	 */
 	if (!ifp && cmd_allow_reserved_ranges_get())
-		ifp = if_get_vrf_loopback(peer->bgp->vrf_id);
+		ifp = if_get_vrf_loopback(vrf_id);
 
 	if (!ifp) {
+		if (local->sa.sa_family == AF_INET6)
+			nexthop->v6_global = local->sin6.sin6_addr;
 		/*
 		 * BGP views do not currently get proper data
 		 * from zebra( when attached ) to be able to
@@ -892,37 +834,37 @@ bool bgp_zebra_nexthop_set(union sockunion *local, union sockunion *remote,
 
 	nexthop->ifp = ifp;
 
+	/* Whether the remote address is on a link of this node. */
+	if (address_gone)
+		nexthop->shared_network = live->shared_network;
+	else if (local->sa.sa_family == AF_INET)
+		nexthop->shared_network = !!if_lookup_by_ipv4(&remote->sin.sin_addr, vrf_id);
+	else
+		nexthop->shared_network = IN6_IS_ADDR_LINKLOCAL(&local->sin6.sin6_addr) ||
+					  if_lookup_by_ipv6(&remote->sin6.sin6_addr,
+							    remote->sin6.sin6_scope_id, vrf_id);
+
 	/* IPv4 connection, fetch and store IPv6 local address(es) if any. */
 	if (local->sa.sa_family == AF_INET) {
-		/* IPv6 nexthop*/
-		ret = if_get_ipv6_global(ifp, &nexthop->v6_global);
-
-		if (!ret) {
-			/* There is no global nexthop. Use link-local address as
-			 * both the
-			 * global and link-local nexthop. In this scenario, the
-			 * expectation
-			 * for interop is that the network admin would use a
-			 * route-map to
-			 * specify the global IPv6 nexthop.
-			 */
-			v6_ll_avail =
-				if_get_ipv6_local(ifp, &nexthop->v6_global);
-			memcpy(&nexthop->v6_local, &nexthop->v6_global,
-			       IPV6_MAX_BYTELEN);
+		/*
+		 * There is no global nexthop. Use link-local address as both
+		 * the global and link-local nexthop. In this scenario, the
+		 * expectation for interop is that the network admin would use
+		 * a route-map to specify the global IPv6 nexthop.
+		 */
+		if (!if_get_ipv6_global(ifp, &nexthop->v6_global)) {
+			v6_ll_avail = if_get_ipv6_local(ifp, &nexthop->v6_global);
+			nexthop->v6_local = nexthop->v6_global;
 		} else
-			v6_ll_avail =
-				if_get_ipv6_local(ifp, &nexthop->v6_local);
+			v6_ll_avail = if_get_ipv6_local(ifp, &nexthop->v6_local);
 
 		/*
 		 * If we are a v4 connection and we are not doing unnumbered
 		 * not having a v6 LL address is ok, BUT only if IPv6 AF is NOT configured.
 		 * If IPv6 AF is configured, we need IPv6 addresses for proper nexthop handling.
 		 */
-
 		if (!v6_ll_avail && !peer->conf_if) {
 			bool peer_has_ipv6_configured = false;
-			struct interface *direct = NULL;
 			safi_t safi;
 
 			/* Check if peer has any IPv6 address family configured */
@@ -933,40 +875,23 @@ bool bgp_zebra_nexthop_set(union sockunion *local, union sockunion *remote,
 				}
 			}
 
-			/* Check if peer is directly connected */
-			direct = if_lookup_by_ipv4(&remote->sin.sin_addr, peer->bgp->vrf_id);
-
 			/* Allow bypass if IPv6 AF is NOT configured or connection is NOT direct */
-			if (!peer_has_ipv6_configured || !direct)
+			if (!peer_has_ipv6_configured || !nexthop->shared_network)
 				v6_ll_avail = true;
 		}
-		if (if_lookup_by_ipv4(&remote->sin.sin_addr, peer->bgp->vrf_id))
-			peer->shared_network = true;
-		else
-			peer->shared_network = false;
 	}
 
 	/* IPv6 connection, fetch and store IPv4 local address if any. */
 	if (local->sa.sa_family == AF_INET6) {
-		struct interface *direct = NULL;
-
 		/* IPv4 nexthop. */
-		ret = if_get_ipv4_address(ifp, &nexthop->v4);
-		if (!ret && peer->local_id.s_addr != INADDR_ANY)
+		if (!if_get_ipv4_address(ifp, &nexthop->v4) && peer->local_id.s_addr != INADDR_ANY)
 			nexthop->v4 = peer->local_id;
 
 		/* Global address*/
 		if (!IN6_IS_ADDR_LINKLOCAL(&local->sin6.sin6_addr)) {
-			memcpy(&nexthop->v6_global, &local->sin6.sin6_addr,
-			       IPV6_MAX_BYTELEN);
-
 			/* If directly connected set link-local address. */
-			direct = if_lookup_by_ipv6(&remote->sin6.sin6_addr,
-						   remote->sin6.sin6_scope_id,
-						   peer->bgp->vrf_id);
-			if (direct)
-				v6_ll_avail = if_get_ipv6_local(
-					ifp, &nexthop->v6_local);
+			if (nexthop->shared_network)
+				v6_ll_avail = if_get_ipv6_local(ifp, &nexthop->v6_local);
 			/*
 			 * It's fine to not have a v6 LL when using
 			 * update-source loopback/vrf
@@ -979,11 +904,14 @@ bool bgp_zebra_nexthop_set(union sockunion *local, union sockunion *remote,
 					"Interface: %s does not have a v6 LL address associated with it, waiting until one is created for it",
 					ifp->name);
 			}
+
+			if (!address_gone)
+				nexthop->v6_global = local->sin6.sin6_addr;
+			else if (!if_get_ipv6_global(ifp, &nexthop->v6_global))
+				nexthop->v6_global = nexthop->v6_local;
 		} else
 		/* Link-local address. */
 		{
-			ret = if_get_ipv6_global(ifp, &nexthop->v6_global);
-
 			/* If there is no global address.  Set link-local
 			   address as
 			   global.  I know this break RFC specification... */
@@ -993,26 +921,15 @@ bool bgp_zebra_nexthop_set(union sockunion *local, union sockunion *remote,
 			 * global
 			 * IPv6 nexthop.
 			 */
-			if (!ret)
-				memcpy(&nexthop->v6_global,
-				       &local->sin6.sin6_addr,
-				       IPV6_MAX_BYTELEN);
+			if (!if_get_ipv6_global(ifp, &nexthop->v6_global))
+				nexthop->v6_global = local->sin6.sin6_addr;
 			/* Always set the link-local address */
-			memcpy(&nexthop->v6_local, &local->sin6.sin6_addr,
-			       IPV6_MAX_BYTELEN);
+			nexthop->v6_local = local->sin6.sin6_addr;
 		}
 
-		if (IN6_IS_ADDR_LINKLOCAL(&local->sin6.sin6_addr)
-		    || if_lookup_by_ipv6(&remote->sin6.sin6_addr,
-					 remote->sin6.sin6_scope_id,
-					 peer->bgp->vrf_id))
-			peer->shared_network = true;
-		else
-			peer->shared_network = false;
+		if (IN6_IS_ADDR_UNSPECIFIED(&nexthop->v6_global))
+			v6_ll_avail = false;
 	}
-
-	if (shared_network_original != peer->shared_network)
-		bgp_peer_bfd_update_source(peer);
 
 	/* If we have identified the local interface, there is no error for now.
 	 */
