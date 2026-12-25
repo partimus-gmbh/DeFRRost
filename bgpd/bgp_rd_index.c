@@ -124,6 +124,10 @@ void bgp_rd_assign(const struct bgp_rd_want *wants, struct bgp_rd_answer *answer
 {
 	unsigned int i;
 
+	/* the places above max are neither cleared nor searched */
+	for (i = 0; i < count; i++)
+		assert(wants[i].number <= max && (wants[i].kind != BGP_RD_WANT_FRAGMENT ||
+						  (wants[i].start && wants[i].start <= max)));
 	memset(rd_places, 0, (max + 1) * sizeof(rd_places[0]));
 	memset(answers, 0, count * sizeof(*answers));
 
