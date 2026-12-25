@@ -514,18 +514,19 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 	 * (b) In the case of a VLAN-unaware bridge, the SVI is the bridge
 	 * interface
 	 * itself
+	 * The next hops on a single VXLAN device are neighbors of that device.
 	 */
 	if (IS_ZEBRA_IF_VLAN(ifp)) {
 		link_if = if_lookup_by_index_per_ns(zebra_ns_get(), zif->link_ifindex);
 		if (!link_if)
 			return;
-	} else if (IS_ZEBRA_IF_BRIDGE(ifp))
+	} else if (IS_ZEBRA_IF_BRIDGE(ifp) || IS_ZEBRA_IF_VXLAN(ifp))
 		link_if = ifp;
 	else {
 		link_if = NULL;
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug(
-				"    Neighbor Entry received is not on a VLAN or a BRIDGE, ignoring");
+				"    Neighbor Entry received is not on a VLAN, a BRIDGE or a VXLAN device, ignoring");
 	}
 
 	if (op == DPLANE_OP_NEIGH_IP_INSTALL) {

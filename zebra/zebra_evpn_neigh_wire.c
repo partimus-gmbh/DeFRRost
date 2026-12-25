@@ -479,7 +479,14 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 	const struct zneigh_obj *obj;
 	struct zebra_evpn *zevpn;
 
-	if (!table || !key.incarnation || !place_of(ifp).br_if)
+	if (!table || !key.incarnation)
+		return;
+	if (IS_ZEBRA_IF_VXLAN(ifp)) {
+		/* the next hops on a single device, there are no hosts */
+		zneigh_table_heard(table, &key, row, NULL);
+		return;
+	}
+	if (!place_of(ifp).br_if)
 		return;
 	facts_l3(&facts, ifp, ip);
 	zevpn = zneigh_claim(&facts) == ZNEIGH_OWNER_L3 ? NULL : l2_on(ifp);
