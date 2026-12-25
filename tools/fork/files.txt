@@ -485,8 +485,10 @@ tests/zebra/test_nhg_evpn_labels.c
 tests/zebra/test_nhg_resolved.c
 tests/zebra/test_rib_update.c
 tests/zebra/test_zebra_bd_tenant.c
+tests/zebra/test_zebra_client_queue.c
 tests/zebra/test_zebra_client_session.c
 tests/zebra/test_zebra_connected.c
+tests/zebra/test_zebra_connected_rib.c
 tests/zebra/test_zebra_errors.c
 tests/zebra/test_zebra_evpn_adapter.c
 tests/zebra/test_zebra_evpn_bgpd.c

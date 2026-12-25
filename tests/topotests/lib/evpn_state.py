@@ -58,6 +58,7 @@ IGNORED = {
     "lastUpdateStr": "time since the last change",
     "updated": "seconds since the kernel last changed the row",
     "used": "seconds since the kernel last used the row",
+    "answeredSecondsAgo": "seconds since the kernel answered a write of the row",
     "peerActiveHold": "a running timer",
     "detectionCount": "moves seen inside the detection window, a counter",
     "version": "the BGP table's change counter at the path's last change",

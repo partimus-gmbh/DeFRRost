@@ -58,6 +58,13 @@ struct zebra_neigh {
 	/* Underlying interface. */
 	ifindex_t ifindex;
 
+	/*
+	 * Of a remote neighbor: the interface zebra has it on in the kernel,
+	 * IFINDEX_INTERNAL where it has not written it. What the bridge or the
+	 * SVI has of the same address then is somebody else's.
+	 */
+	ifindex_t written_to;
+
 	struct zebra_evpn *zevpn;
 
 	/* Refcnt - Only used by SVD neighs currently */

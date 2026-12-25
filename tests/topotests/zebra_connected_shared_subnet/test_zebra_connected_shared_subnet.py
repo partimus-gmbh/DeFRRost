@@ -23,6 +23,7 @@ Each case runs with IPv4 (a primary and a secondary address) and with IPv6:
   comes back while it is away
 - the first address has no route of its own in the kernel (noprefixroute), and
   a route somebody adds for its subnet is the connected one until it is deleted
+  or goes with the link or the last address
 - one IPv4 address with two prefix lengths
 - IPv6 with duplicate address detection
 - a static route through the subnet, with one address and with two
@@ -369,6 +370,75 @@ def test_route_added_for_subnet(tgen, af):
     case.check("route added", case.a)
     case.ip("route del %s dev %s" % (subnet, case.ifname))
     case.check("route deleted", case.a)
+    case.done()
+
+
+@BOTH
+def test_route_added_goes_with_the_link(tgen, af):
+    """The address has no route of its own in the kernel. The one added by hand
+    goes with the link, and with the last address for IPv4. For IPv4 the kernel
+    tells of neither."""
+    case = Case(tgen, af)
+    subnet = str(ipaddress.ip_interface(case.a).network)
+    case.add(case.a, "noprefixroute")
+    case.ip("route add %s dev %s metric 100" % (subnet, case.ifname))
+    case.check("route added", case.a)
+    case.r1.cmd_raises("ip link set %s down" % case.ifname)
+    case.check("down", case.a)
+    case.r1.cmd_raises("ip link set %s up" % case.ifname)
+    case.check("up", case.a)
+    case.ip("route add %s dev %s metric 100" % (subnet, case.ifname))
+    case.check("route added again", case.a)
+    case.delete(case.a)
+    case.check("last address deleted")
+    case.done()
+
+
+@BOTH
+@pytest.mark.parametrize("before,after", [(100, 200), (200, 100)])
+def test_route_metric_changed(tgen, af, before, after):
+    """The address has no route of its own in the kernel. The one added by hand
+    gets another metric: the new route is added before the old one is deleted,
+    and a static route through the subnet is installed all along."""
+    case = Case(tgen, af)
+    subnet = str(ipaddress.ip_interface(case.a).network)
+    family = "ip" if af == 4 else "ipv6"
+    case.add(case.a, "noprefixroute")
+    case.ip("route add %s dev %s metric %d" % (subnet, case.ifname, before))
+    case.check("route added", case.a)
+    static_model.lines_ok(case.r1, "%s route %s %s" % (family, case.far, case.gateway))
+
+    def metrics():
+        "Of the connected routes of the subnet, and whether the static one is in"
+        shown = json.loads(case.r1.vtysh_cmd("show %s route json" % family))
+        return (
+            sorted(
+                entry["metric"]
+                for entry in shown.get(subnet, [])
+                if entry["protocol"] == "connected"
+            ),
+            any(entry.get("installed") for entry in shown.get(case.far, [])),
+        )
+
+    def expect(step, *want):
+        _, got = topotest.run_and_expect(metrics, (sorted(want), True), 40, 0.5)
+        if got != (sorted(want), True):
+            case.wrong.append(
+                "%s: connected by %s, the static route is %s"
+                % (step, got[0], "installed" if got[1] else "not installed")
+            )
+
+    expect("route added", before)
+    case.ip("route add %s dev %s metric %d" % (subnet, case.ifname, after))
+    expect("new route added", before, after)
+    case.ip("route del %s dev %s metric %d" % (subnet, case.ifname, before))
+    expect("old route deleted", after)
+    case.check("old route deleted", case.a)
+    static_model.lines_ok(
+        case.r1, "no %s route %s %s" % (family, case.far, case.gateway)
+    )
+    case.ip("route del %s dev %s metric %d" % (subnet, case.ifname, after))
+    case.check("new route deleted", case.a)
     case.done()
 
 

@@ -173,6 +173,12 @@ struct route_entry {
  * then addition.
  */
 #define ROUTE_ENTRY_SEND_NHT_REMOVAL 0x100
+/*
+ * A connected route that is the kernel's own, for an address that asks for
+ * none. The kernel has one for each metric and says when it goes. The
+ * connected route of an address has not this mark.
+ */
+#define ROUTE_ENTRY_KERNEL_CONNECTED 0x200
 
 	/* Sequence value incremented for each dataplane operation */
 	uint32_t dplane_sequence;

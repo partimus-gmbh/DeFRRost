@@ -884,6 +884,44 @@ static void evpn_off_over_a_restart(void)
 	      !imported_route_goes(&zvrf_u, &zvrf_red, false));
 }
 
+static bool is_stale_client(const struct zserv *client)
+{
+	struct zserv *stale;
+
+	frr_each (zserv_stale_client_list, &zrouter.stale_client_list, stale)
+		if (stale == client)
+			return true;
+	return false;
+}
+
+/*
+ * The stale time of a client is over in a VRF, and the VRF ends before zebra
+ * comes to that in its queue: what is left of the client goes all the same.
+ */
+static void vrf_ends_with_the_stale_time(void)
+{
+	static struct zebra_vrf gone;
+	struct client_gr_info *info;
+	void (*expiry)(struct event *e);
+	struct zserv *client;
+
+	vrf_with_routes(&gone, "gone", 9, 1009);
+	client = session(ZEBRA_ROUTE_BGP, 7);
+	gr_capable_in(client, 9);
+	session_ends(client);
+	/* that of the default VRF first */
+	stale_time_over(client);
+	info = TAILQ_FIRST(&client->gr_info_queue);
+	expiry = info->t_stale_removal->func;
+	event_cancel(&info->t_stale_removal);
+	event_execute(zrouter.master, expiry, info, 0, NULL);
+	check("the stale time is over in a VRF: the client waits for the queue",
+	      is_stale_client(client));
+	meta_queue_free(zrouter.mq, &gone);
+	run_events_to("zebra_gr_delete_stale_info_client");
+	check("the VRF ends before that: nothing is left of the client", !is_stale_client(client));
+}
+
 static void default_vrf(void)
 {
 	struct vrf *def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
@@ -922,6 +960,7 @@ int main(int argc, char **argv)
 	every_order_of_two_sessions();
 	restored_mac();
 	evpn_off_over_a_restart();
+	vrf_ends_with_the_stale_time();
 
 	printf("end.\n");
 	return failed;

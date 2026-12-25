@@ -515,21 +515,18 @@ enum connected_kernel_route connected_kernel_route_comes(vrf_id_t vrf_id, uint32
 }
 
 /*
- * The kernel deleted a route of its own for p. Where it did for the connected
- * route of an address that asks for none, that goes with it.
+ * The kernel deleted a route of its own for p, the one of the metric and from
+ * src_p. Where it did for a connected route, of an address that asks for none,
+ * that goes with it. The connected route of an address is not the kernel's.
  */
 void connected_kernel_route_goes(vrf_id_t vrf_id, uint32_t table_id, afi_t afi,
-				 const struct prefix *p, const struct nexthop *nh)
+				 const struct prefix *p, const struct prefix_ipv6 *src_p,
+				 const struct nexthop *nh, uint32_t metric)
 {
-	struct interface *ifp;
-
 	if (!nh || !nh->ifindex || !connected_table(vrf_id, table_id))
 		return;
-	ifp = if_lookup_by_index(nh->ifindex, vrf_id);
-	if (!ifp || connected_subnet_source(ifp, p, NULL))
-		return;
-	rib_delete(afi, SAFI_UNICAST, vrf_id, ZEBRA_ROUTE_CONNECT, 0, 0, p, NULL, nh, 0, table_id,
-		   0, 0, false);
+	rib_delete(afi, SAFI_UNICAST, vrf_id, ZEBRA_ROUTE_CONNECT, 0, 0, p, src_p, nh, 0, table_id,
+		   metric, 0, true);
 }
 
 static void connected_delete_helper(struct connected *ifc, struct prefix *p)

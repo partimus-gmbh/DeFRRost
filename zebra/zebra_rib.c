@@ -55,6 +55,7 @@
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_script.h"
 #include "zebra/zebra_tc.h"
+#include "zebra/zserv.h"
 
 DEFINE_MGROUP(ZEBRA, "zebra");
 
@@ -387,14 +388,15 @@ char *zebra_rib_dump_re_status(const struct route_entry *re, char *buf, size_t l
 		return buf;
 	}
 
-	snprintfrr(buf, len, "%s%s%s%s%s%s%s",
+	snprintfrr(buf, len, "%s%s%s%s%s%s%s%s",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) ? "Removed " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_CHANGED) ? "Changed " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED) ? "Label Changed " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_QUEUED) ? "Queued " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_ROUTE_REPLACING) ? "Replacing " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED) ? "Installed " : "",
-		   CHECK_FLAG(re->status, ROUTE_ENTRY_FAILED) ? "Failed " : "");
+		   CHECK_FLAG(re->status, ROUTE_ENTRY_FAILED) ? "Failed " : "",
+		   CHECK_FLAG(re->status, ROUTE_ENTRY_KERNEL_CONNECTED) ? "Kernel's " : "");
 	return buf;
 }
 
@@ -766,6 +768,10 @@ static int rib_can_delete_dest(rib_dest_t *dest)
 	if (re_list_first(&dest->routes)) {
 		return 0;
 	}
+
+	/* The work queue has the node and comes to the dest. */
+	if (CHECK_FLAG(dest->flags, MQ_BIT_MASK))
+		return 0;
 
 	/*
 	 * Unresolved rnh's are stored on the default route's list
@@ -1339,8 +1345,8 @@ static void rib_process(struct route_node *rn)
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED) {
 		struct route_entry *rent = re_list_first(&dest->routes);
 
-		zlog_debug("(%s:%u:%u)%pRN safi %u: Processing rn %p",
-			   VRF_LOGNAME(vrf), vrf_id, rent->table, rn, safi, rn);
+		zlog_debug("(%s:%u:%u)%pRN safi %u: Processing rn %p", VRF_LOGNAME(vrf), vrf_id,
+			   rent ? rent->table : 0, rn, safi, rn);
 	}
 
 	old_fib = dest->selected_fib;
@@ -1571,8 +1577,10 @@ static void rib_process(struct route_node *rn)
 	}
 
 	/*
-	 * Check if the dest can be deleted now.
+	 * Check if the dest can be deleted now. The node was in one sub-queue,
+	 * and is out of it.
 	 */
+	UNSET_FLAG(dest->flags, MQ_BIT_MASK);
 	rib_gc_dest(rn);
 }
 
@@ -1706,6 +1714,11 @@ static bool rib_compare_routes(const struct route_entry *re1, const struct route
 
 	if (CHECK_FLAG(re1->flags, ZEBRA_FLAG_RR_USE_DISTANCE) &&
 	    re1->distance != re2->distance)
+		return false;
+
+	/* The kernel has a connected route of its own for each metric. */
+	if (CHECK_FLAG(re1->status, ROUTE_ENTRY_KERNEL_CONNECTED) &&
+	    CHECK_FLAG(re2->status, ROUTE_ENTRY_KERNEL_CONNECTED) && re1->metric != re2->metric)
 		return false;
 
 	/* We support multiple connected routes: this supports multiple
@@ -2709,10 +2722,6 @@ static void process_subq_route(struct listnode *lnode, uint8_t qindex)
 			   rnode, rnode, subqueue2str(qindex));
 	}
 
-	if (rnode->info)
-		UNSET_FLAG(rib_dest_from_rnode(rnode)->flags,
-			   RIB_ROUTE_QUEUED(qindex));
-
 	route_unlock_node(rnode);
 }
 
@@ -2764,7 +2773,7 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 	struct route_table *table;
 	struct nhg_hash_entry *nhe = NULL;
 	struct route_node *rn;
-	struct route_entry *same = NULL, *first_same = NULL;
+	struct route_entry *same = NULL, *first_same = NULL, *old;
 	int same_count = 0;
 	rib_dest_t *dest;
 
@@ -2943,12 +2952,21 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 	rib_addnode(rn, re);
 
 	dest = rib_dest_from_rnode(rn);
-	/* Free implicit route.*/
-	if (same) {
-		if (dest && same == dest->selected_fib)
-			SET_FLAG(same->status, ROUTE_ENTRY_ROUTE_REPLACING);
+	/*
+	 * Free the implicit route. That of an address takes the place of every
+	 * one the kernel has for the interface.
+	 */
+	RNODE_FOREACH_RE (rn, old) {
+		if (old == re || CHECK_FLAG(old->status, ROUTE_ENTRY_REMOVED))
+			continue;
+		if (old != same && !(CHECK_FLAG(old->status, ROUTE_ENTRY_KERNEL_CONNECTED) &&
+				     rib_compare_routes(re, old, ere->replace)))
+			continue;
 
-		rib_delnode(rn, same);
+		if (dest && old == dest->selected_fib)
+			SET_FLAG(old->status, ROUTE_ENTRY_ROUTE_REPLACING);
+
+		rib_delnode(rn, old);
 	}
 
 	/* See if we can remove some RE entries that are queued for
@@ -3048,6 +3066,11 @@ static void process_subq_early_route_delete(struct zebra_early_route *ere)
 
 		if ((re->type == ZEBRA_ROUTE_KERNEL || re->type == ZEBRA_ROUTE_STATIC) &&
 		    re->metric != ere->re->metric)
+			continue;
+		/* the kernel deletes the one of a metric, and none of an address */
+		if (re->type == ZEBRA_ROUTE_CONNECT &&
+		    (ere->fromkernel != !!CHECK_FLAG(re->status, ROUTE_ENTRY_KERNEL_CONNECTED) ||
+		     (ere->fromkernel && re->metric != ere->re->metric)))
 			continue;
 		if ((re->type == ZEBRA_ROUTE_CONNECT ||
 		     re->type == ZEBRA_ROUTE_LOCAL) &&
@@ -3222,7 +3245,16 @@ static void process_subq_finished_startup(struct listnode *lnode)
 	void *data = listgetdata(lnode);
 
 	XFREE(MTYPE_WQ_WRAPPER, data);
-	zebra_main_router_started();
+	/* events go on for a while after zebra was told to end */
+	if (!zebra_router_in_shutdown())
+		zebra_main_router_started();
+}
+
+/* An item left the meta queue: there is room for the client that waits. */
+static void meta_queue_item_gone(struct meta_queue *mq)
+{
+	mq->size--;
+	zserv_wake_waiting();
 }
 
 /*
@@ -3271,6 +3303,25 @@ static unsigned int process_subq(struct list *subq,
 	return 1;
 }
 
+/* The meta queue stopped since the dataplane had too much in front of it. */
+static bool meta_queue_blocked;
+
+/*
+ * The dataplane handed back what is done, so it took work from its queue:
+ * a meta queue that waits for that goes on now, not when its timer ends.
+ */
+static void meta_queue_resume(void)
+{
+	if (!meta_queue_blocked || dplane_get_in_queue_len() > dplane_get_in_queue_limit())
+		return;
+
+	/* not one that is plugged */
+	if (!work_queue_is_scheduled(zrouter.ribq))
+		return;
+	event_cancel(&zrouter.ribq->event);
+	event_add_event(zrouter.master, work_queue_run, zrouter.ribq, 0, &zrouter.ribq->event);
+}
+
 /* Dispatch the meta queue by picking and processing the next node from
  * a non-empty sub-queue with lowest priority. wq is equal to zebra->ribq and
  * data is pointed to the meta queue structure.
@@ -3294,12 +3345,14 @@ static wq_item_status meta_queue_process(struct work_queue *dummy, void *data)
 		if (work_queue_empty(zrouter.ribq))
 			work_queue_add(zrouter.ribq, zrouter.mq);
 
+		meta_queue_blocked = true;
 		return WQ_QUEUE_BLOCKED;
 	}
+	meta_queue_blocked = false;
 
 	for (i = 0; i < MQ_SIZE; i++)
 		if (process_subq(mq->subq[i], i)) {
-			mq->size--;
+			meta_queue_item_gone(mq);
 			break;
 		}
 	return mq->size ? WQ_REQUEUE : WQ_SUCCESS;
@@ -3467,7 +3520,7 @@ static int rib_meta_queue_nhg_process(struct meta_queue *mq, void *data,
 	for (ALL_LIST_ELEMENTS(mq->subq[qindex], node, nnode, ow)) {
 		if (ow->type == WQ_NHG_WRAPPER_TYPE_NHG && ow->u.nhe->id == nhe->id) {
 			list_delete_node(mq->subq[qindex], node);
-			mq->size--;
+			meta_queue_item_gone(mq);
 			atomic_fetch_sub_explicit(&mq->total_metaq, 1, memory_order_relaxed);
 			atomic_fetch_sub_explicit(&mq->total_subq[qindex], 1, memory_order_relaxed);
 			zebra_nhg_free(ow->u.nhe);
@@ -3927,7 +3980,7 @@ void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
 			continue;
 		XFREE(MTYPE_WQ_WRAPPER, w);
 		list_delete_node(l, node);
-		zrouter.mq->size--;
+		meta_queue_item_gone(zrouter.mq);
 		n++;
 	}
 	if (n && IS_ZEBRA_DEBUG_RIB_DETAILED)
@@ -3972,7 +4025,7 @@ static void evpn_meta_queue_free(struct meta_queue *mq, struct list *l,
 		XFREE(MTYPE_WQ_WRAPPER, w);
 
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
@@ -4004,7 +4057,7 @@ static void nhg_meta_queue_free(struct meta_queue *mq, struct list *l,
 		XFREE(MTYPE_WQ_WRAPPER, w);
 
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
@@ -4027,7 +4080,7 @@ static void early_label_meta_queue_free(struct meta_queue *mq, struct list *l,
 		node->data = NULL;
 		XFREE(MTYPE_WQ_WRAPPER, w);
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
@@ -4060,7 +4113,7 @@ static void rib_meta_queue_free(struct meta_queue *mq, struct list *l,
 		route_unlock_node(rnode);
 		node->data = NULL;
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
@@ -4082,7 +4135,7 @@ static void early_route_meta_queue_free(struct meta_queue *mq, struct list *l,
 		early_route_memory_free(ere);
 		node->data = NULL;
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
@@ -4093,18 +4146,18 @@ static void rib_meta_queue_gr_run_free(struct meta_queue *mq, struct list *l,
 	struct listnode *node, *nnode;
 
 	for (ALL_LIST_ELEMENTS(l, node, nnode, gr_run)) {
-		if (zvrf && zvrf->vrf->vrf_id != gr_run->vrf_id)
+		/* what is left of a client goes also when the VRF is gone by then */
+		if (zvrf && (gr_run->stale_client_cleanup || zvrf->vrf->vrf_id != gr_run->vrf_id))
 			continue;
 
 		XFREE(MTYPE_WQ_WRAPPER, gr_run);
 		node->data = NULL;
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
-static void rib_meta_queue_finished_startup_free(struct meta_queue *mq, struct list *l,
-						 struct zebra_vrf *zvrf)
+static void rib_meta_queue_finished_startup_free(struct meta_queue *mq, struct list *l)
 {
 	struct listnode *node, *nnode;
 	void *data;
@@ -4114,10 +4167,14 @@ static void rib_meta_queue_finished_startup_free(struct meta_queue *mq, struct l
 		XFREE(MTYPE_WQ_WRAPPER, data);
 		node->data = NULL;
 		list_delete_node(l, node);
-		mq->size--;
+		meta_queue_item_gone(mq);
 	}
 }
 
+/*
+ * The items of a VRF that ends go, with NULL the whole queue. An item that is
+ * no VRF's stays: zebra or a client waits for it whichever VRF ends.
+ */
 void meta_queue_free(struct meta_queue *mq, struct zebra_vrf *zvrf)
 {
 	enum meta_queue_indexes i;
@@ -4150,7 +4207,8 @@ void meta_queue_free(struct meta_queue *mq, struct zebra_vrf *zvrf)
 			rib_meta_queue_gr_run_free(mq, mq->subq[i], zvrf);
 			break;
 		case META_QUEUE_FINISHED_STARTUP:
-			rib_meta_queue_finished_startup_free(mq, mq->subq[i], zvrf);
+			if (!zvrf)
+				rib_meta_queue_finished_startup_free(mq, mq->subq[i]);
 			break;
 		}
 		if (!zvrf)
@@ -4528,7 +4586,7 @@ void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_
 			list_delete_node(zrouter.mq->subq[META_QUEUE_EARLY_ROUTE], node);
 
 			/* Update counters */
-			zrouter.mq->size--;
+			meta_queue_item_gone(zrouter.mq);
 			atomic_fetch_sub_explicit(&zrouter.mq->total_metaq, 1,
 						  memory_order_relaxed);
 			atomic_fetch_sub_explicit(&zrouter.mq->total_subq[META_QUEUE_EARLY_ROUTE],
@@ -4722,6 +4780,7 @@ int rib_add_multipath(afi_t afi, safi_t safi, struct prefix *p, struct prefix_ip
 			break;
 		case CONNECTED_KERNEL_ADOPT:
 			re->type = ZEBRA_ROUTE_CONNECT;
+			SET_FLAG(re->status, ROUTE_ENTRY_KERNEL_CONNECTED);
 			break;
 		case CONNECTED_KERNEL_DROP:
 			zebra_nhg_free(n);
@@ -4781,7 +4840,7 @@ void rib_delete(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type,
 		early_route_memory_free(ere);
 
 	if (fromkernel && type == ZEBRA_ROUTE_KERNEL && safi == SAFI_UNICAST)
-		connected_kernel_route_goes(vrf_id, table_id, afi, p, nh);
+		connected_kernel_route_goes(vrf_id, table_id, afi, p, src_p, nh, metric);
 }
 
 
@@ -4835,6 +4894,13 @@ static const char *rib_update_event2str(enum rib_update_event event)
 	}
 
 	return ret;
+}
+
+/* A route the kernel has of its own, also where it is the connected one of an address. */
+static bool rib_route_is_kernels(const struct route_entry *re)
+{
+	return re->type == ZEBRA_ROUTE_KERNEL ||
+	       CHECK_FLAG(re->status, ROUTE_ENTRY_KERNEL_CONNECTED);
 }
 
 /*
@@ -4919,8 +4985,7 @@ static void rib_update_route_node(struct route_node *rn, rib_update_types_t type
 	RNODE_FOREACH_RE_SAFE (rn, re, next) {
 		if ((event == RIB_UPDATE_INTERFACE_DOWN ||
 		     event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED) &&
-		    re->type == ZEBRA_ROUTE_KERNEL &&
-		    types == rib_update_types_of(ZEBRA_ROUTE_KERNEL))
+		    rib_route_is_kernels(re) && types == rib_update_types_of(ZEBRA_ROUTE_KERNEL))
 			rib_update_handle_kernel_route_down_possibility(rn, re);
 		else if (rib_update_types_has(types, re->type)) {
 			SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
@@ -5793,6 +5858,8 @@ static void rib_process_dplane_results(struct event *event)
 	if (fs)
 		frrscript_delete(fs);
 #endif
+
+	meta_queue_resume();
 
 	if (work_left_to_do)
 		dplane_results_event_add();

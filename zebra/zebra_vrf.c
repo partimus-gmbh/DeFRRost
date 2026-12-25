@@ -277,9 +277,18 @@ static void other_tables_routes_end(struct zebra_vrf *zvrf)
 				rib_unlink(rn, re);
 				gone = true;
 			}
-			/* another VRF's route takes the place, or the node goes */
-			if (gone && !rib_gc_dest(rn))
+			/*
+			 * Another VRF's route takes the place, or the node goes:
+			 * now, or by the queue where it waits there. That of the
+			 * default prefix stays, with next hops on it.
+			 */
+			if (!gone || rib_gc_dest(rn))
+				continue;
+			if (re_list_first(&dest->routes))
 				rib_queue_add(rn);
+			else
+				zebra_rib_evaluate_rn_nexthops(rn, zebra_router_get_next_sequence(),
+							       true);
 		}
 	}
 }

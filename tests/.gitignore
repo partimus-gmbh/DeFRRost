@@ -238,6 +238,7 @@ frr_northbound*
 /zebra/test_zebra_evpn_mh_dp
 /zebra/test_zebra_evpn_port
 /zebra/test_zebra_evpn_req
+/zebra/test_zebra_client_queue
 /zebra/test_zebra_client_session
 /zebra/test_zebra_vxlan_sg
 /zebra/test_zebra_gr_sweep
@@ -246,6 +247,7 @@ frr_northbound*
 /zebra/test_zebra_vrf_table
 /zebra/test_zebra_vrf_told
 /zebra/test_zebra_connected
+/zebra/test_zebra_connected_rib
 /zebra/test_zebra_errors
 /zebra/test_zebra_nhg_fib
 /zebra/test_zebra_nhg_fib_state

@@ -107,6 +107,8 @@ struct told {
 	int type;
 	struct prefix p;
 	uint32_t metric;
+	/* a route of the kernel, which alone can say that it goes */
+	bool kernel;
 };
 
 static struct told rib[32];
@@ -190,11 +192,16 @@ void __wrap_rib_delete(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type, unsign
 		       const struct nexthop *nh, uint32_t nhe_id, uint32_t table_id,
 		       uint32_t metric, uint8_t distance, bool fromkernel)
 {
+	struct told *route;
+
 	assert(nh->ifindex == IFINDEX);
 	if ((fault == CONNECTED_KEPT && type == ZEBRA_ROUTE_CONNECT) ||
 	    (fault == LOCAL_KEPT && type == ZEBRA_ROUTE_LOCAL))
 		return;
-	rib_forget(rib_find(vrf_id, safi, type, p));
+	route = rib_find(vrf_id, safi, type, p);
+	if (route && fromkernel && !(route->kernel && route->metric == metric))
+		return;
+	rib_forget(route);
 }
 
 /* zebra makes way for its own route */
@@ -557,8 +564,10 @@ static void kernel_route_comes(void)
 
 	ng->nexthop = nexthop_from_ifindex(IFINDEX, zvrf->vrf->vrf_id);
 	if (rib_add_multipath(family2afi(p.family), SAFI_UNICAST, &p, NULL, re, ng, false,
-			      false) >= 0)
+			      false) >= 0) {
 		rib_note(zvrf->vrf->vrf_id, SAFI_UNICAST, re->type, &p, 0);
+		rib_find(zvrf->vrf->vrf_id, SAFI_UNICAST, re->type, &p)->kernel = true;
+	}
 	nexthop_group_delete(&ng);
 	meta_queue_free(zrouter.mq, zvrf);
 }
