@@ -4518,6 +4518,25 @@ static const char *segment_at(void)
 	return at;
 }
 
+/* Whose the segment is, and the preference it has of an entry */
+static const char *segment_own(const esi_t *esi)
+{
+	const struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
+	static char own[40];
+	const char *whose;
+
+	if (!es)
+		return "none";
+	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL))
+		whose = "local";
+	else if ((es->flags & ~ZEBRA_EVPNES_NHG_ACTIVE) == ZEBRA_EVPNES_REMOTE)
+		whose = "remote alone";
+	else
+		whose = "with a flag of a local one";
+	snprintfrr(own, sizeof(own), "%s, %u", whose, es->df_pref);
+	return own;
+}
+
 /* What waits for the end of the first configuration finds the segments of it */
 static void segment_commit_rows(void)
 {
@@ -4527,6 +4546,8 @@ static void segment_commit_rows(void)
 	struct link_says b = {
 		.name = "bond-b", .ifindex = 742, .bond = true, .in = bridge->ifindex
 	};
+	struct ipaddr peer = { .ipa_type = IPADDR_V4 };
+	esi_t esi;
 
 	vxlan_new("vx101", 101, 11, false);
 	declare(BD("bd1", "101"));
@@ -4540,6 +4561,16 @@ static void segment_commit_rows(void)
 	check("segment's commit: moved when it returns", segment_at(), "742");
 	segments_commit("");
 	check("segment's commit: gone when it returns", segment_at(), "none");
+
+	str_to_esi(SHOWN_ESI, &esi);
+	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
+	zebra_evpn_remote_es_add(&esi, &peer, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 0, 0, 1);
+	check("segment's commit: what a peer's segment has", segment_own(&esi), "remote alone, 0");
+	segments_commit("{\"name\":\"s1\",\"esi\":\"" SHOWN_ESI
+			"\",\"interface\":\"bond-a\",\"df-election\":{\"preference\":700}}");
+	check("segment's commit: attached beside a peer", segment_own(&esi), "local, 700");
+	segments_commit("");
+	check("segment's commit: a peer's segment again", segment_own(&esi), "remote alone, 0");
 }
 
 /* What a show of the segments says, with one space for several and one line for all */
