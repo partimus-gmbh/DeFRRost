@@ -505,9 +505,11 @@ void bgp_timer_set(struct peer_connection *connection)
 		   connect timer is expired, change status to Connect. */
 		event_cancel(&connection->t_start);
 		/* If peer is passive mode or held by BFD strict mode, do not set
-		 * connect timer.
+		 * connect timer. Nor when the next attempt is queued already: it
+		 * sets the timer itself, for its whole time.
 		 */
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE) ||
+		if (event_is_scheduled(connection->t_nht_retry) ||
+		    CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE) ||
 		    CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) ||
 		    CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD)) {
 			event_cancel(&connection->t_connect);
