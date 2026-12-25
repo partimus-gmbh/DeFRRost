@@ -1248,6 +1248,52 @@ from before it, or none, and the ``vteps`` have the change already. Each of the
 ``show evpn mac vni <VNI> mac <MAC>`` says for one host which node its frames go
 to and why.
 
+.. _evpn-single-active-words:
+
+What the nodes of a single-active segment say to each other
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A node whose segment has ``mode single-active`` says for each VNI, in its Ethernet A-D
+per EVI route:
+
+- in the Layer 2 Attributes community, whether it is the primary, which is that bgpd has
+  told zebra to open the VNI at the port, and whether it is the elected backup. A node
+  that no longer says "primary" may still be about to close its port;
+- in an extended community of its own a *question*. It is type ``0x8d`` with the sub-type
+  ``0x01``, transitive, of the types that are kept for experiments (RFC 7153). Its last
+  six octets are the number of the EVI in the election, three octets, and a count. With
+  the count 0 it asks nothing. It only marks the node as one that knows these communities.
+  The sub-type ``0x02`` is the *answer* to the question of another node.
+
+Nothing is decided by the question and the answer yet. The routes of an all-active segment
+have none of this, and neither have those of the Ethernet A-D per ES. Other products pass
+the community on and ignore it. A route map can take it out, or a BGP neighbor that filters
+unknown communities.
+
+``show bgp l2vpn evpn es-evi vni <VNI> detail`` has under ``Handover`` what this node says,
+and each other node of the segment that has sent such a route: what it says by all its
+routes together, since when, and below it every path of its route, with the neighbor it came
+from and its RD. A node is there also while its next hop cannot be resolved. In JSON this is
+``handover``:
+
+- ``says``: ``primary``, ``backup``, ``mark`` and ``question`` of this node;
+- ``members``: for each other node ``nextHop``, ``primary`` if one of its paths says so,
+  ``mark``, the last ``question``, an ``answer`` to this node, ``changedMsecsAgo``, and its
+  ``paths``: ``peer``, ``addpathId``, ``rd``, ``layer2Attributes``, ``primary``,
+  ``backup``, ``mark``, ``question`` and ``answer`` as they count, ``ignored``,
+  ``nextHopResolved`` and ``stale``.
+
+A question or an answer does not count when the route has two of the same kind, when its
+Layer 2 Attributes are missing or contradict each other, and an answer also without a
+question beside it, without a count, or from a node that says it is the primary.
+``show bgp l2vpn evpn es <ESI>`` counts the routes with one that does not count
+(``handover``, ``ignored``).
+
+Each VNI of the segment needs import route targets of its own. Two that take the same ones
+hear each other's nodes when these do not name the EVI in a question. The log warns of it
+once, and the show of the segment names the first two such VNIs and how many there are
+(``sameRouteTargets``: ``firstVnis``, ``vnis``).
+
 .. note::
 
    A script that reads ``forwarders`` in the JSON of ``show evpn es`` or of
