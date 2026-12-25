@@ -767,11 +767,6 @@ def route_present(r1, prefix):
     return prefix in json.loads(r1.vtysh_cmd("show ip route {} json".format(prefix)))
 
 
-def rib_queue_size(r1):
-    "How many entries wait in the meta queue of the RIB"
-    return json.loads(r1.vtysh_cmd("show zebra metaq json"))["currentSize"]
-
-
 def end_session(r1, session_number, session_id):
     "End a held session and wait until zebra has dropped it"
     session = sessions.pop(session_number)
@@ -852,7 +847,7 @@ def test_hello_valid_asynchronous():
 
 
 def test_hello_valid_synchronous():
-    "A synchronous session alone gets answers only and zebra keeps its routes"
+    "A synchronous session alone gets answers only, its routes go with it"
     r1 = get_r1()
     session_id = 0x51000002
     prefix = "198.51.100.32/32"
@@ -864,14 +859,12 @@ def test_hello_valid_synchronous():
     )
     assert zebra_sessions(r1, session_id) == [("ldp", 12, False)]
 
-    # zebra queues the removal of a session's routes while it drops the
-    # session. With the queue empty a route that is still there was kept.
+    # No other session is left that would end the route, and none says it again.
     end_session(r1, session_number, session_id)
     _, result = topotest.run_and_expect(
-        partial(rib_queue_size, r1), 0, count=30, wait=1
+        partial(route_present, r1, prefix), False, count=30, wait=1
     )
-    assert result == 0, "the meta queue of the RIB holds {} entries".format(result)
-    assert route_present(r1, prefix), "zebra removed the route of the session"
+    assert result is False, "the route of the ended session is in the RIB"
 
 
 def test_hello_synchronous_end_closes_daemon():
@@ -892,8 +885,7 @@ def test_hello_synchronous_end_closes_daemon():
     )
     assert result == [], "zebra kept the asynchronous session: {}".format(result)
 
-    # The routes belong to the protocol and instance: the ones of the
-    # synchronous session go with the asynchronous session.
+    # zebra ends both sessions, and with each what it said.
     def routes_left():
         return [p for p in (async_prefix, sync_prefix) if route_present(r1, p)]
 

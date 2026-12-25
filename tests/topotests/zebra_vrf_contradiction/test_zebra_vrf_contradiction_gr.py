@@ -8,7 +8,7 @@
 What zebra keeps of a bgpd that ended at a contradicting VRF add. Without
 graceful restart its routes go with its session. With it they stay, as after a
 crash of bgpd: also a route of RED in the table of the VRF that has RED's
-number now. The stale time ends that, with a new bgpd or without one.
+number now. A new bgpd ends that, or without one the stale time.
 contradiction_common.py describes the routers.
 """
 
@@ -90,18 +90,17 @@ def test_without_graceful_restart(tgen, setting):
 
 def test_new_bgpd_takes_over_what_is_its_own(tgen):
     """The new bgpd has BLUE as before. RED's route in PINK's table is of a VRF
-    the new bgpd has no instance for: it is not the new bgpd's to end, and
-    stays until the stale time is over."""
+    the new bgpd has no instance for: it goes long before the stale time is
+    over."""
     r1 = tgen.gears["r1"]
-    restart_with(r1, {"mode": "restarter", "rib-stale-time": 60})
+    restart_with(r1, {"mode": "restarter", "rib-stale-time": 180})
     sizes = log_sizes(r1, DAEMONS)
     red_is_another_vrf(r1)
     each_ends_once(r1, DAEMONS, sizes, "RED")
     expect(check_routes, r1, {10: {BGP_RED}, 20: {BGP_BLUE}}, count=10)
     r1.startDaemons(DAEMONS)
-    expect(check_routes, r1, {10: {BGP_RED}, **AFTER}, count=40)
     before = pids(r1)
-    expect(check_routes, r1, AFTER, count=90)
+    expect(check_routes, r1, AFTER, count=40)
     assert pids(r1) == before
 
 
@@ -118,10 +117,12 @@ def test_routes_stay_until_the_stale_time_ends(tgen):
 
 
 def test_graceful_restart_and_zebra_away(tgen):
-    """The new zebra has RED under another name before bgpd tells it of
-    anything."""
+    """The new zebra has RED under another name. bgpd connects, says that it does
+    graceful restart in RED and BLUE and sends their routes, before it reads
+    the name and ends. So this end is one like the others: RED's route can
+    stand in PINK's table, and goes when the stale time is over."""
     r1 = tgen.gears["r1"]
-    restart_with(r1, {"mode": "restarter"})
+    restart_with(r1, {"mode": "restarter", "rib-stale-time": 15})
     sizes = log_sizes(r1, DAEMONS)
     zebra_away(r1)
     vrf_rename(r1, "RED", "PINK")

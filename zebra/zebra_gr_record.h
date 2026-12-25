@@ -83,4 +83,21 @@ extern struct zebra_gr_todo zebra_gr_record_step(struct zebra_gr_record *record,
 						 enum zebra_gr_event event,
 						 enum zebra_gr_family family, bool evpn);
 
+/* the numbers of sessions, first to last */
+struct zebra_gr_sessions {
+	uint32_t first;
+	uint32_t last;
+};
+
+/*
+ * Whose words go when a session of a daemon ends: what these sessions said and
+ * no record keeps. synchronous, session_id and number are those of the session.
+ *
+ * The main session of a daemon, asynchronous and with the id 0, takes what it said
+ * and what the ones before it said. One beside it takes what it said itself and
+ * no more: zebra ends all sessions of a daemon together, one by one.
+ */
+extern struct zebra_gr_sessions zebra_gr_session_ends(bool synchronous, uint32_t session_id,
+						      uint32_t number);
+
 #endif /* _ZEBRA_GR_RECORD_H */

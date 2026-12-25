@@ -79,7 +79,7 @@ static void check(const char *name, bool ok)
 }
 
 /* the session objects of the test, never freed */
-static struct zserv sessions[128];
+static struct zserv sessions[512];
 static unsigned int nsessions;
 
 /* a client says that it has graceful restart in the VRF vrf_id, or has not */
@@ -105,19 +105,27 @@ static void gr_capable(struct zserv *client)
 	gr_capable_in(client, VRF_DEFAULT);
 }
 
-/* client is a session after its hello */
-static void says_hello_only(struct zserv *client, uint8_t proto, unsigned short instance)
+/* client is a session after its hello, with an id of its own if it is not the daemon's main one */
+static void says_hello_as(struct zserv *client, uint8_t proto, unsigned short instance,
+			  uint32_t session_id, bool synchronous)
 {
 	memset(client, 0, sizeof(*client));
 	client->stale_up_to = RIB_CUT_NONE;
 	client->proto = proto;
 	client->instance = instance;
+	client->session_id = session_id;
+	client->synchronous = synchronous;
 	client->sock = -1;
 	/* zebra never frees it: the delete of an unreleased one waits */
 	client->ended = true;
 	TAILQ_INIT(&client->gr_info_queue);
 	zserv_client_connected(client);
 	zserv_client_identified(client);
+}
+
+static void says_hello_only(struct zserv *client, uint8_t proto, unsigned short instance)
+{
+	says_hello_as(client, proto, instance, 0, false);
 }
 
 /* the same with graceful restart: it takes over a restart of its client */
@@ -1523,6 +1531,88 @@ static void old_session_closes_last(void)
 	queue_is_emptied();
 }
 
+/* a life of a daemon: its main session and one beside it, each with a route */
+struct life {
+	struct zserv *main, *beside;
+	uint8_t route;
+};
+
+static void life_begins(struct life *life, unsigned short instance, bool restarts,
+			bool synchronous, bool main_first)
+{
+	assert(nsessions + 2 <= array_size(sessions));
+	life->main = &sessions[nsessions++];
+	life->beside = &sessions[nsessions++];
+	if (!main_first)
+		says_hello_as(life->beside, ZEBRA_ROUTE_ISIS, instance, 1, synchronous);
+	if (restarts)
+		says_hello(life->main, ZEBRA_ROUTE_ISIS, instance);
+	else
+		says_hello_only(life->main, ZEBRA_ROUTE_ISIS, instance);
+	if (main_first)
+		says_hello_as(life->beside, ZEBRA_ROUTE_ISIS, instance, 1, synchronous);
+	sends(life->main, life->route);
+	sends(life->beside, life->route + 1);
+}
+
+/* zebra sees the end of one of the two, and ends both */
+static void life_ends(struct life *life, bool main_is_seen)
+{
+	struct zserv *seen = main_is_seen ? life->main : life->beside;
+	struct zserv *other = main_is_seen ? life->beside : life->main;
+
+	other->ended = false;
+	other->busy_count = 1;
+	session_closes(seen);
+}
+
+/*
+ * The main session of a daemon and one beside it: the end of either ends both, in
+ * each order of their connections, with graceful restart and without, and with
+ * the next life of the daemon there already or not. The routes of the one beside
+ * go then. Those of the main one stay for a restart, and end with it.
+ */
+static void session_beside_the_main_one(void)
+{
+	bool goes = true, kept = true, next_stays = true, ends = true;
+
+	for (unsigned int i = 0; i < 1 << 5; i++) {
+		bool restarts = i & 1, synchronous = i & 2, main_first = i & 4;
+		bool main_is_seen = i & 8, next_is_there = i & 16;
+		struct life life = { .route = 1 }, next = { .route = 3 };
+
+		life_begins(&life, 60 + i, restarts, synchronous, main_first);
+		if (next_is_there)
+			life_begins(&next, 60 + i, restarts, synchronous, main_first);
+		life_ends(&life, main_is_seen);
+		if (present(2)) {
+			printf("  order %u: the route of the session beside is left\n", i);
+			goes = false;
+		}
+		if (present(1) != restarts) {
+			printf("  order %u: the route of the main session %s\n", i,
+			       restarts ? "went" : "is left");
+			kept = false;
+		}
+		if (restarts && next_is_there)
+			routes_complete(next.main);
+		else if (restarts)
+			stale_time_over(life.main);
+		ends = ends && !present(1);
+		if (!next_is_there)
+			continue;
+		next_stays = next_stays && present(3) && present(4);
+		life_ends(&next, main_is_seen);
+		if (restarts)
+			stale_time_over(next.main);
+		ends = ends && !present(3) && !present(4);
+	}
+	check("the routes of a session beside the main one go with it", goes);
+	check("the routes of the main session stay for its restart alone", kept);
+	check("the sessions of the next life keep their routes", next_stays);
+	check("nothing is left behind the restart", ends);
+}
+
 /*
  * One of each kind of state that a session of bgpd can leave in zebra: routes of
  * the EVPN VRF and of RED, in the table of the VRF and in BLUE's, a multicast
@@ -1825,6 +1915,38 @@ static void every_kind(void)
 	zevpn_domain_select(NULL);
 }
 
+/*
+ * The next bgpd has no graceful restart in one of the two VRFs any more. It says
+ * so and nothing else: what was kept for that VRF goes, and nothing more.
+ */
+static void restart_given_up(void)
+{
+	bool ok = true;
+
+	zevpn_domain_select(&zvrf_default);
+	kinds_instances(5555, 5557);
+	for (unsigned int kept = IN_EVPN_VRF; kept <= IN_RED; kept++) {
+		struct zserv *client = kinds_session(IN_EVPN_VRF | IN_RED);
+
+		says_kinds(client, 2);
+		session_closes(client);
+		queue_is_emptied();
+		client = kinds_session(kept);
+		gr_says(client, kept == IN_RED ? VRF_DEFAULT : RED_ID, ZEBRA_CLIENT_GR_DISABLE);
+		for (unsigned int family = 0; family < ZEBRA_GR_NFAMILIES; family++)
+			run_events_to("zebra_gr_delete_stale_route_table_afi");
+		queue_is_emptied();
+		ok = kinds_are("given up in the other VRF", kept, ONE_SESSION, true) && ok;
+		complete_everywhere(client, kept);
+		gr_says(client, kept == IN_RED ? RED_ID : VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
+		queue_is_emptied();
+		session_closes(client);
+		queue_is_emptied();
+	}
+	check("a restart given up in one VRF ends what was kept for that one alone", ok);
+	zevpn_domain_select(NULL);
+}
+
 /* a session says two of each kind, an old one too as long as zebra hears it */
 static void heard_ones_say(struct zserv *const *lives, unsigned int n)
 {
@@ -1951,6 +2073,7 @@ static void routes_by_their_vrf(void)
 	old_session_closes_last();
 	restart_in_one_vrf();
 	in_a_process(every_kind);
+	in_a_process(restart_given_up);
 	in_a_process(bgpd_never_comes_back);
 }
 
@@ -2136,6 +2259,7 @@ int main(int argc, char **argv)
 	kernel_names_a_route_again();
 	sweep_beside_a_replay();
 	in_a_process(every_order_of_two_sessions);
+	in_a_process(session_beside_the_main_one);
 	restored_mac();
 	vrf_ends_with_the_stale_time();
 	restart_taken_up_again();
