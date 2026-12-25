@@ -282,6 +282,25 @@ def test_link_detection(r1, link_detect):
     expect(serves, r1, L3_VNI)
 
 
+def test_vlan_blocked_by_spanning_tree(r1):
+    """Several spanning trees on the bridge: the kernel tells no change of a
+    VLAN's state, zebra sees it with its next look at the port."""
+    gone(r1)
+    bridge(r1, "br9", extra="mst_enabled 1")
+    port(r1, "h99", "br9", 99)
+    svi(r1, "br9", 99)
+    vxlan(r1, L3_VNI, "br9", 99)
+    sh(r1, "bridge vlan global set dev br9 vid 99 msti 2")
+    try:
+        expect(serves, r1, L3_VNI)
+        sh(r1, "bridge mst set dev vxlan1000 msti 2 state blocking")
+        expect(withdrawn, r1, L3_VNI, count=45)
+        sh(r1, "bridge mst set dev vxlan1000 msti 2 state forwarding")
+        expect(serves, r1, L3_VNI, count=45)
+    finally:
+        whole(r1)
+
+
 def test_single_device_without_filtering(r2):
     """A bridge without VLAN filtering names no VNI to its single device: a frame
     goes into no tunnel, so an instance there is down."""
