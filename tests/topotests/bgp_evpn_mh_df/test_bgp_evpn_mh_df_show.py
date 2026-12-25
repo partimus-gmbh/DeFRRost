@@ -194,11 +194,11 @@ def test_a_filter_that_keeps_a_drop_out():
     tgen = _tgen()
     leaf = tgen.gears["leaf1"]
     settled(tgen)
-    at = "dev %s egress chain 17 pref 21" % ES_IF
+    at = "dev %s egress chain 17 pref 23" % ES_IF
     leaf.cmd_raises("tc filter add %s protocol ip flower action continue" % at)
     try:
         state_is(
-            leaf, ("unknown", "a filter of another at preference 21 on %s" % ES_IF)
+            leaf, ("unknown", "a filter of another at preference 23 on %s" % ES_IF)
         )
         set_pref(tgen, "leaf2", 60000)
 
@@ -208,7 +208,7 @@ def test_a_filter_that_keeps_a_drop_out():
             return (
                 now,
                 parts[0].startswith(
-                    "preference 21 on %s is missing: Invalid argument" % ES_IF
+                    "preference 23 on %s is missing: Invalid argument" % ES_IF
                 ),
                 parts[1:],
             )
@@ -218,7 +218,7 @@ def test_a_filter_that_keeps_a_drop_out():
             (
                 "not enforced",
                 True,
-                ["a filter of another at preference 21 on %s" % ES_IF],
+                ["a filter of another at preference 23 on %s" % ES_IF],
             ),
             SOON,
             "leaf1: the drop that is kept out",

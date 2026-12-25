@@ -3189,7 +3189,7 @@ static const char *const reason_names[ZEVPN_DP_REASON_MAX] = {
 	[ZEVPN_DP_REASON_CHANGED] = "changed",
 };
 
-/* "not-enforced: missing port 21 error 28 held, changed port" */
+/* "not-enforced: missing port 23 error 28 held, changed port" */
 static void verdict_text(char *buf, size_t len, const struct zevpn_dp_verdict *verdict)
 {
 	static const char *const states[] = { "in-progress", "unknown", "not-enforced", "none",
@@ -3324,10 +3324,10 @@ static bool told_strays(void)
 
 	s.es.role.role = ZEVPN_ROLE_DF;
 	start.es = s.es;
-	ok = told_as(&s, "not-enforced: stray port 21 in-work");
+	ok = told_as(&s, "not-enforced: stray port 23 in-work");
 	start.loop.start_over = false;
 	start.looked[PORT - BR] = false;
-	ok = told_as(&start, "not-enforced: stray port 21 start") && ok;
+	ok = told_as(&start, "not-enforced: stray port 23 start") && ok;
 	damage_clear(&waits);
 	ok = told_as(&waits, "not-enforced: stray br 22 waits vx, no-clear br 22 in-work") && ok;
 	show(&acc, ACC, ZEBRA_TC_ROW_MARKER, IN, 0, 0);
@@ -3338,7 +3338,7 @@ static bool told_strays(void)
 	ok = told_as(&other_bridge, "enforced") && ok;
 	show(&lost, ACC, ZEBRA_TC_ROW_NON_DF_DROP, OUT, 0, 0);
 	lost.devs[ACC - BR].bridge_known = false;
-	ok = told_as(&lost, "not-enforced: stray acc 21 not-known, not-known acc") && ok;
+	ok = told_as(&lost, "not-enforced: stray acc 23 not-known, not-known acc") && ok;
 	darr_setlen(look_of(&plain, PORT)->own, 0);
 	look_of(&plain, PORT)->place = ZEBRA_TC_PLACE_INGRESS;
 	show(&plain, PORT, ZEBRA_TC_ROW_JUMP, OUT, 0, 0);
@@ -3425,7 +3425,7 @@ static bool told_missing(void)
 	darr_setlen(look_of(&clear, VX_2)->own, 0);
 	ok = told_as(&clear, "not-enforced: no-clear br 22 in-work");
 	darr_setlen(look_of(&drop, PORT)->own, 3);
-	ok = told_as(&drop, "not-enforced: missing port 21 in-work") && ok;
+	ok = told_as(&drop, "not-enforced: missing port 23 in-work") && ok;
 	darr_setlen(look_of(&peer, VX_2)->own, 2);
 	ok = told_as(&peer, "not-enforced: missing vx2 18 in-work") && ok;
 	darr_setlen(look_of(&shared, PORT)->own, 0);
@@ -3569,8 +3569,8 @@ static bool told_refused(void)
 	play_until(&p, p.s.now + SEC / 5);
 	verdict_of(&verdict, &p.s);
 	verdict_text(text[1], sizeof(text[1]), &verdict);
-	ok = !p.broken && strmatch(text[0], "not-enforced: missing port 21 error 28 held") &&
-	     strmatch(text[1], "not-enforced: missing port 21 no-error held") &&
+	ok = !p.broken && strmatch(text[0], "not-enforced: missing port 23 error 28 held") &&
+	     strmatch(text[1], "not-enforced: missing port 23 no-error held") &&
 	     verdict.reasons[0].held_until == p.s.loop.wake;
 	/* a look shows it, and another role makes the word old */
 	show(&p.s, PORT, ZEBRA_TC_ROW_NON_DF_DROP, OUT, 0, 0);
@@ -3584,7 +3584,7 @@ static bool told_refused(void)
 	p.s.es.changes_began++;
 	verdict_of(&verdict, &p.s);
 	verdict_text(text[0], sizeof(text[0]), &verdict);
-	ok = ok && strmatch(text[0], "not-enforced: missing port 21 in-work");
+	ok = ok && strmatch(text[0], "not-enforced: missing port 23 in-work");
 	if (!ok && fault == FAULT_NONE)
 		printf("  told: %s\n  then: %s\n", text[0], text[1]);
 	play_end(&p);

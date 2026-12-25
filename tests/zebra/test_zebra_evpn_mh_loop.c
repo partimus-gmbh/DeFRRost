@@ -1287,7 +1287,7 @@ static bool left_out(const struct sys *s, const struct zevpn_dp_write *w)
 	case FAULT_START_KEEPS_STRAY:
 		return !s->loop.start_over && s->heard.links[d].kind == MDL_PLAIN;
 	case FAULT_OWN_DROP_HELD:
-		return f.key.pref == 21 && !s->loop.start_over;
+		return f.key.pref == 23 && !s->loop.start_over;
 	default:
 		return false;
 	}
