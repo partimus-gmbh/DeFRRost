@@ -45,6 +45,13 @@ extern enum zown_owner zevpn_own_mac(struct zebra_evpn *zevpn, const struct etha
 /* The device that has the MAC at the place, 0 for nobody */
 extern ifindex_t zevpn_own_device(const struct zown_place *place, const struct ethaddr *mac);
 
+struct json_object;
+struct vty;
+
+/* The devices whose MACs are this node's in the instance: into the object json, or as text without one */
+extern void zevpn_own_show(const struct zebra_evpn *zevpn, struct vty *vty,
+			   struct json_object *json);
+
 /* zebra ends: nothing is asked any more, and a look does nothing */
 extern void zevpn_own_terminate(void);
 

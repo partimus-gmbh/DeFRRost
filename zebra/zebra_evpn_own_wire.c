@@ -8,6 +8,8 @@
 #include <zebra.h>
 
 #include "lib/frrevent.h"
+#include "lib/json.h"
+#include "lib/vty.h"
 
 #include "zebra/interface.h"
 #include "zebra/zebra_evpn.h"
@@ -113,6 +115,44 @@ enum zown_owner zevpn_own_mac(struct zebra_evpn *zevpn, const struct ethaddr *ma
 	*device = zevpn_own_device(&place, mac);
 	return zown_answer(zsvc_vni_mac_delivery(zevpn->vni, mac), zevpn_own_mark(zevpn, mac),
 			   *device != 0);
+}
+
+struct own_show {
+	struct vty *vty;
+	struct json_object *list;
+	unsigned int shown;
+};
+
+static void show_device(const struct zown_dev *dev, void *arg)
+{
+	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), dev->ifindex);
+	const char *name = ifp ? ifp->name : "";
+	struct own_show *show = arg;
+	struct json_object *one;
+
+	if (!show->list) {
+		if (!show->shown++)
+			vty_out(show->vty, " MACs of local devices:\n");
+		vty_out(show->vty, "  %pEA interface: %s\n", &dev->facts.mac, name);
+		return;
+	}
+	one = json_object_new_object();
+	json_object_string_addf(one, "mac", "%pEA", &dev->facts.mac);
+	json_object_string_add(one, "interface", name);
+	json_object_array_add(show->list, one);
+}
+
+void zevpn_own_show(const struct zebra_evpn *zevpn, struct vty *vty, struct json_object *json)
+{
+	const struct zevpn_facts facts = zevpn_l2_dev_facts(zevpn);
+	const struct zown_place place = zevpn_own_place(&facts);
+	const struct zown_table *table = table_get();
+	struct own_show show = { .vty = vty, .list = json ? json_object_new_array() : NULL };
+
+	if (table)
+		zown_walk(table, &place, show_device, &show);
+	if (json)
+		json_object_object_add(json, "ownedMacs", show.list);
 }
 
 /* ---- who asks again ---- */
