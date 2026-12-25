@@ -344,10 +344,12 @@ static void who_has_a_record(void)
 /* the show of bgp, in JSON, has text */
 static bool shows(struct bgp *bgp, const char *text)
 {
+	struct bgp_gr_open_tables *open = bgp_gr_open_tables_new();
 	json_object *json = json_object_new_object();
 	bool has;
 
-	bgp_gr_words_show(NULL, bgp, json);
+	bgp_gr_words_show(NULL, bgp, open, json);
+	bgp_gr_open_tables_free(&open);
 	has = strstr(json_object_to_json_string_ext(json, JSON_C_TO_STRING_PLAIN), text);
 	json_object_free(json);
 	return has;
