@@ -68,9 +68,6 @@
 #include "bgpd/bgp_conditional_adv.h"
 #include "bgpd/bgp_srv6.h"
 #include "bgpd/bgp_unreach.h"
-#ifdef ENABLE_BGP_VNC
-#include "bgpd/rfapi/bgp_rfapi_cfg.h"
-#endif
 #include "bgpd/bgp_ls.h"
 
 extern struct host host;
@@ -23234,10 +23231,6 @@ int bgp_config_write(struct vty *vty)
 		bgp_config_write_family(vty, bgp, AFI_BGP_LS, SAFI_BGP_LS);
 
 		hook_call(bgp_inst_config_write, bgp, vty);
-
-#ifdef ENABLE_BGP_VNC
-		bgp_rfapi_cfg_write(vty, bgp);
-#endif
 
 		vty_out(vty, "exit\n");
 		vty_out(vty, "!\n");

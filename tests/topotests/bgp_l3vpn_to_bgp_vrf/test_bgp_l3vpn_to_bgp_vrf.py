@@ -57,16 +57,6 @@ def test_notification_check():
     ltemplateTest("scripts/notification_check.py", False, CliOnFail, CheckFunc)
 
 
-def SKIP_test_add_routes():
-    CliOnFail = None
-    # For debugging, uncomment the next line
-    # CliOnFail = 'tgen.mininet_cli'
-    CheckFunc = "ltemplateVersionCheck('4.1')"
-    # uncomment next line to start cli *before* script is run
-    # CheckFunc = 'ltemplateVersionCheck(\'4.1\', cli=True)'
-    ltemplateTest("scripts/add_routes.py", False, CliOnFail, CheckFunc)
-
-
 def test_check_routes():
     CliOnFail = None
     # For debugging, uncomment the next line
@@ -112,16 +102,6 @@ def test_check_scale_down():
     # uncomment next line to start cli *before* script is run
     # CheckFunc = 'ltemplateVersionCheck(\'4.1\', cli=True, iproute2=\'4.9\')'
     ltemplateTest("scripts/scale_down.py", False, CliOnFail, CheckFunc)
-
-
-def SKIP_test_cleanup_all():
-    CliOnFail = None
-    # For debugging, uncomment the next line
-    # CliOnFail = 'tgen.mininet_cli'
-    CheckFunc = "ltemplateVersionCheck('4.1')"
-    # uncomment next line to start cli *before* script is run
-    # CheckFunc = 'ltemplateVersionCheck(\'4.1\', cli=True)'
-    ltemplateTest("scripts/cleanup_all.py", False, CliOnFail, CheckFunc)
 
 
 if __name__ == "__main__":

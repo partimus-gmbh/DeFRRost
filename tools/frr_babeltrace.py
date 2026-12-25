@@ -162,11 +162,7 @@ def zebra_route_string(proto_val):
         15: "olsr",  # ZEBRA_ROUTE_OLSR
         16: "table",  # ZEBRA_ROUTE_TABLE
         17: "ldp",  # ZEBRA_ROUTE_LDP
-        18: "vnc",  # ZEBRA_ROUTE_VNC
-        19: "vnc-direct",  # ZEBRA_ROUTE_VNC_DIRECT
-        20: "vnc-rn",  # ZEBRA_ROUTE_VNC_DIRECT_RH
-        21: "bgp-direct",  # ZEBRA_ROUTE_BGP_DIRECT
-        22: "bgp-direct-to-nve-groups",  # ZEBRA_ROUTE_BGP_DIRECT_EXT
+        # 18 to 22 are reserved (removed VNC types)
         23: "babel",  # ZEBRA_ROUTE_BABEL
         24: "sharp",  # ZEBRA_ROUTE_SHARP
         25: "pbr",  # ZEBRA_ROUTE_PBR
@@ -786,9 +782,11 @@ def parse_frr_libfrr_bfd_sess_defer_linklocal_without_intf(event):
     """Parse BFD client-lib single-hop link-local defer events (lib/bfd.c)."""
     family = event.get("family", 0)
     field_parsers = {
-        "family": lambda x: "IPv4" if x == socket.AF_INET
-                            else "IPv6" if x == socket.AF_INET6
-                            else f"AF_{x}",
+        "family": lambda x: "IPv4"
+        if x == socket.AF_INET
+        else "IPv6"
+        if x == socket.AF_INET6
+        else f"AF_{x}",
         "dst": lambda x: print_bfd_addr(x, family) if family else "N/A",
         "src": lambda x: print_bfd_addr(x, family) if family else "N/A",
     }
@@ -887,8 +885,7 @@ def parse_frr_bgp_evpn_mh_es_evi_vtep_add(event):
     bgp evpn remote ead evi remote vtep add; raw format -
     ctf_array(unsigned char, esi, esi, sizeof(esi_t))
     """
-    field_parsers = {"esi": print_esi,
-                     "vtep": print_ip_addr}
+    field_parsers = {"esi": print_esi, "vtep": print_ip_addr}
 
     parse_event(event, field_parsers)
 
@@ -898,8 +895,7 @@ def parse_frr_bgp_evpn_mh_es_evi_vtep_del(event):
     bgp evpn remote ead evi remote vtep del; raw format -
     ctf_array(unsigned char, esi, esi, sizeof(esi_t))
     """
-    field_parsers = {"esi": print_esi,
-                     "vtep": print_ip_addr}
+    field_parsers = {"esi": print_esi, "vtep": print_ip_addr}
 
     parse_event(event, field_parsers)
 
@@ -909,8 +905,7 @@ def parse_frr_bgp_evpn_mh_local_ead_es_evi_route_upd(event):
     bgp evpn local ead evi vtep; raw format -
     ctf_array(unsigned char, esi, esi, sizeof(esi_t))
     """
-    field_parsers = {"esi": print_esi,
-                     "vtep": print_ip_addr}
+    field_parsers = {"esi": print_esi, "vtep": print_ip_addr}
 
     parse_event(event, field_parsers)
 
@@ -920,8 +915,7 @@ def parse_frr_bgp_evpn_mh_local_ead_es_evi_route_del(event):
     bgp evpn local ead evi vtep del; raw format -
     ctf_array(unsigned char, esi, esi, sizeof(esi_t))
     """
-    field_parsers = {"esi": print_esi,
-                     "vtep": print_ip_addr}
+    field_parsers = {"esi": print_esi, "vtep": print_ip_addr}
 
     parse_event(event, field_parsers)
 
@@ -1808,8 +1802,7 @@ def print_unreach_timestamp(field_val):
     pretty print SAFI_UNREACH Sub-TLV Type 2 Timestamp (epoch seconds).
     """
     if field_val:
-        return datetime.datetime.fromtimestamp(field_val).strftime(
-            '%Y-%m-%dT%H:%M:%S')
+        return datetime.datetime.fromtimestamp(field_val).strftime("%Y-%m-%dT%H:%M:%S")
     return "0"
 
 
@@ -1819,9 +1812,7 @@ def parse_frr_bgp_unreach_tlv_parse_error(event):
 
 
 def parse_frr_bgp_unreach_nlri_parse_error(event):
-    field_parsers = {
-        "prefix": print_prefix_with_len
-    }
+    field_parsers = {"prefix": print_prefix_with_len}
     parse_event(event, field_parsers)
 
 
@@ -1829,15 +1820,13 @@ def parse_frr_bgp_unreach_nlri_received(event):
     field_parsers = {
         "prefix": print_prefix_with_len,
         "reporter_id": print_reporter_id,
-        "timestamp": print_unreach_timestamp
+        "timestamp": print_unreach_timestamp,
     }
     parse_event(event, field_parsers)
 
 
 def parse_frr_bgp_unreach_nlri_withdraw_received(event):
-    field_parsers = {
-        "prefix": print_prefix_with_len
-    }
+    field_parsers = {"prefix": print_prefix_with_len}
     parse_event(event, field_parsers)
 
 
@@ -1853,15 +1842,13 @@ def parse_frr_bgp_unreach_info_add(event):
         "prefix": print_prefix_with_len,
         "reporter_id": print_reporter_id,
         "timestamp": print_unreach_timestamp,
-        "oper": print_unreach_info_oper
+        "oper": print_unreach_info_oper,
     }
     parse_event(event, field_parsers)
 
 
 def parse_frr_bgp_unreach_info_delete(event):
-    field_parsers = {
-        "prefix": print_prefix_with_len
-    }
+    field_parsers = {"prefix": print_prefix_with_len}
     parse_event(event, field_parsers)
 
 
@@ -1869,16 +1856,16 @@ def parse_frr_bgp_unreach_vty_inject(event):
     field_parsers = {
         "prefix": print_prefix_with_len,
         "reporter_id": print_reporter_id,
-        "timestamp": print_unreach_timestamp
+        "timestamp": print_unreach_timestamp,
     }
     parse_event(event, field_parsers)
 
 
 def parse_frr_bgp_unreach_vty_delete(event):
-    field_parsers = {
-        "prefix": print_prefix_with_len
-    }
+    field_parsers = {"prefix": print_prefix_with_len}
     parse_event(event, field_parsers)
+
+
 ########################### SAFI_UNREACH parsers - end ##############################
 
 
@@ -2013,8 +2000,7 @@ def main():
         "frr_bfd:ptm_config_refcount_error": parse_frr_bfd_ptm_config_refcount_error,
         "frr_bfd:packet_send_error": parse_frr_bfd_packet_send_error,
         "frr_bfd:stats_error": parse_frr_bfd_stats_error,
-        "frr_libfrr:bfd_sess_defer_linklocal_without_intf":
-            parse_frr_libfrr_bfd_sess_defer_linklocal_without_intf,
+        "frr_libfrr:bfd_sess_defer_linklocal_without_intf": parse_frr_libfrr_bfd_sess_defer_linklocal_without_intf,
     }
 
     # get the trace path from the first command line argument

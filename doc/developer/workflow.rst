@@ -793,7 +793,7 @@ commit messages. The format is roughly::
     extended summary
 
 ``dir`` should be the top level source directory under which the change was
-made. For example, a change in :file:`bgpd/rfapi` would be formatted as::
+made. For example, a change in :file:`bgpd/bgp_evpn` would be formatted as::
 
    bgpd: short summary
 
@@ -1397,7 +1397,7 @@ preference, these are:
 
          This last guideline is currently ignored by several configure options.
          ``vtysh`` in general depends on the entire list of enabled daemons,
-         and options like ``--enable-bgp-vnc`` and ``--enable-ospfapi`` change
+         and options like ``--enable-ospfapi`` change
          daemons internally.  Consider this more of an "ideal" than a "rule".
 
 

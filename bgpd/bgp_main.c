@@ -54,10 +54,6 @@
 DEFINE_HOOK(bgp_hook_config_write_vrf, (struct vty *vty, struct vrf *vrf),
 	    (vty, vrf));
 
-#ifdef ENABLE_BGP_VNC
-#include "bgpd/rfapi/rfapi_backend.h"
-#endif
-
 DEFINE_HOOK(bgp_hook_vrf_update, (struct vrf *vrf, bool enabled),
 	    (vrf, enabled));
 
@@ -255,9 +251,6 @@ static FRR_NORETURN void bgp_exit(int status)
 	community_list_terminate(bgp_clist);
 
 	bgp_vrf_terminate();
-#ifdef ENABLE_BGP_VNC
-	vnc_zebra_destroy();
-#endif
 	bgp_zebra_destroy();
 
 	bgp_debug_destroy();

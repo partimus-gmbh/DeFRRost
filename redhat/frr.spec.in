@@ -12,7 +12,6 @@
 # with-feature options
 %{!?with_babeld:        %global  with_babeld        1 }
 %{!?with_bfdd:          %global  with_bfdd          1 }
-%{!?with_bgp_vnc:       %global  with_bgp_vnc       0 }
 %{!?with_cumulus:       %global  with_cumulus       0 }
 %{!?with_eigrpd:        %global  with_eigrpd        1 }
 %{!?with_fpm:           %global  with_fpm           1 }
@@ -425,11 +424,6 @@ CFLAGS="%{optflags} -DINET_NTOP_NO_OVERRIDE"
 %endif
 %if %{with_cumulus}
     --enable-cumulus \
-%endif
-%if %{with_bgp_vnc}
-    --enable-bgp-vnc \
-%else
-    --disable-bgp-vnc \
 %endif
     --enable-isisd \
 %if %{with_docs}

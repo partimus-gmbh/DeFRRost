@@ -339,14 +339,6 @@ extra_info = {
         "bgp_clear_node_queue_del",
         "bgp_clear_node_complete",
     ],
-    # rfapi WQs
-    ("rfapi_close", "work_queue_add"): [
-        "rfapi_deferred_close_workfunc",
-    ],
-    ("rfapiRibUpdatePendingNode", "work_queue_add"): [
-        "rfapiRibDoQueuedCallback",
-        "rfapiRibQueueItemDelete",
-    ],
 }
 
 
@@ -409,11 +401,6 @@ gv_edges = []
 sys.stderr.write("%d groups after automerge\n" % len(graph._groups))
 
 
-def is_vnc(n):
-    return n.startswith("rfapi") or n.startswith("vnc") or ("_vnc_" in n)
-
-
-_vncstyle = ',fillcolor="#ffffcc",style=filled'
 cyclic_set_names = set([fn.name for fn in graph.values()])
 
 for i, group in enumerate(graph._groups):
@@ -429,8 +416,6 @@ for i, group in enumerate(graph._groups):
 
             style = ""
             etext = ""
-            if is_vnc(gn.name):
-                style += _vncstyle
             if has_cycle_callers:
                 style += ",color=blue,penwidth=3"
             if has_ext_callers:
@@ -452,8 +437,6 @@ for i, group in enumerate(graph._groups):
 
             style = ""
             etext = ""
-            if is_vnc(gn.name):
-                style += _vncstyle
             if has_ext_callers:
                 style += ',fillcolor="#ffeebb",style=filled'
                 etext += '<br/><font point-size="10">(%d other callers)</font>' % (

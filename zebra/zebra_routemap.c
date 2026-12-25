@@ -108,6 +108,9 @@ static void show_vrf_proto_rm(struct vty *vty, struct zebra_vrf *zvrf,
 	vty_out(vty, "-------------------------------------\n");
 
 	for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
+		if (!zebra_route_type_valid(i))
+			continue;
+
 		if (PROTO_RM_NAME(zvrf, af_type, i))
 			vty_out(vty, "%-24s  : %-10s\n", zebra_route_string(i),
 				PROTO_RM_NAME(zvrf, af_type, i));
@@ -128,6 +131,9 @@ static void show_vrf_nht_rm(struct vty *vty, struct zebra_vrf *zvrf,
 	}
 
 	for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
+		if (!zebra_route_type_valid(i))
+			continue;
+
 		if (json) {
 			if (NHT_RM_NAME(zvrf, af_type, i))
 				json_object_string_add(

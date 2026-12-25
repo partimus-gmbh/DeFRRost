@@ -3053,15 +3053,14 @@ DEFUN (show_ip_rip,
 		return CMD_SUCCESS;
 	}
 
-	vty_out(vty,
-		"Codes: K - kernel route, C - connected, L - local, S - static,\n"
-		"       R - RIP, O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,\n"
-		"       T - Table, v - VNC, V - VNC-Direct, A - Babel, F - PBR,\n"
-		"       f - OpenFabric, t - Table-Direct\n"
-		"Sub-codes:\n"
-		"      (n) - normal, (s) - static, (d) - default, (r) - redistribute,\n"
-		"      (i) - interface\n\n"
-		"     Network            Next Hop         Metric From            Tag Time\n");
+	vty_out(vty, "Codes: K - kernel route, C - connected, L - local, S - static,\n"
+		     "       R - RIP, O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,\n"
+		     "       T - Table, A - Babel, F - PBR,\n"
+		     "       f - OpenFabric, t - Table-Direct\n"
+		     "Sub-codes:\n"
+		     "      (n) - normal, (s) - static, (d) - default, (r) - redistribute,\n"
+		     "      (i) - interface\n\n"
+		     "     Network            Next Hop         Metric From            Tag Time\n");
 
 	for (np = route_top(rip->table); np; np = route_next(np)) {
 		list = np->info;

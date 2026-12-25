@@ -399,7 +399,7 @@ void zebra_redistribute_add(ZAPI_HANDLER_ARGS)
 		return;
 	}
 
-	if (type == 0 || type >= ZEBRA_ROUTE_MAX) {
+	if (type == 0 || !zebra_route_type_valid(type)) {
 		zlog_debug("%s: Specified Route Type %d does not exist",
 			   __func__, type);
 		return;
@@ -462,7 +462,7 @@ void zebra_redistribute_delete(ZAPI_HANDLER_ARGS)
 		return;
 	}
 
-	if (type == 0 || type >= ZEBRA_ROUTE_MAX) {
+	if (type == 0 || !zebra_route_type_valid(type)) {
 		zlog_debug("%s: Specified Route Type %d does not exist",
 			   __func__, type);
 		return;
