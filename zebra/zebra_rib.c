@@ -3440,8 +3440,7 @@ static void process_subq_early_route_delete(struct zebra_early_route *ere)
 					"rn %p, re %p (%s) was deleted from kernel, adding",
 					rn, fib, zebra_route_string(fib->type));
 			}
-			if (zebra_router_allow_delete() ||
-			    CHECK_FLAG(dest->flags, RIB_ROUTE_ANY_QUEUED)) {
+			if (zebra_router_allow_delete() || CHECK_FLAG(dest->flags, MQ_BIT_MASK)) {
 				UNSET_FLAG(fib->status, ROUTE_ENTRY_INSTALLED);
 				/* Unset flags. */
 				for (rtnh = fib->nhe->nhg.nexthop; rtnh;
@@ -5643,20 +5642,9 @@ static void rib_update_table_types(struct nhg_walk *walk, struct route_table *ta
 	 */
 	for (rn = route_top(table); rn; rn = srcdest_route_next(rn)) {
 		/*
-		 * If we are looking at a route node and the node
-		 * has already been queued  we don't
-		 * need to queue it up again, unless it is
-		 * an interface down event or last address down event
-		 * as that we need
-		 * to process these no matter what. When a device or an
-		 * address comes, an entry can have to be decided again
-		 * that the processing would not look at.
+		 * Also a node that is queued: an entry can have to be decided
+		 * again that the processing would not look at.
 		 */
-		if (rn->info && CHECK_FLAG(rib_dest_from_rnode(rn)->flags, RIB_ROUTE_ANY_QUEUED) &&
-		    event != RIB_UPDATE_INTERFACE_DOWN && event != RIB_UPDATE_KERNEL &&
-		    event != RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED)
-			continue;
-
 		switch (event) {
 		case RIB_UPDATE_INTERFACE_DOWN:
 		case RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED:

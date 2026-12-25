@@ -291,9 +291,8 @@ typedef struct rib_dest_t_ {
 DECLARE_LIST(rnh_list, struct rnh, rnh_list_item);
 DECLARE_LIST(re_list, struct route_entry, next);
 
-#define RIB_ROUTE_QUEUED(x)	(1 << (x))
-// If MQ_SIZE is modified this value needs to be updated.
-#define RIB_ROUTE_ANY_QUEUED 0x3F
+/* That it is in sub-queue x. One of MQ_BIT_MASK: in any */
+#define RIB_ROUTE_QUEUED(x) (1 << (x))
 
 /*
  * The maximum qindex that can be used.
