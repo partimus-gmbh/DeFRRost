@@ -548,6 +548,9 @@ tests_zebra_test_zebra_evpn_l2_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_l2_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
 	-Wl,--wrap=zebra_evpn_add -Wl,--wrap=zebra_evpn_del \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
+	-Wl,--wrap=dplane_fdb_read_for_bridge -Wl,--wrap=dplane_neigh_read_for_vlan \
+	-Wl,--wrap=dplane_ctx_get_macfdb_read_ifindex \
+	-Wl,--wrap=dplane_ctx_get_neigh_read_ifindex \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed
 tests_zebra_test_zebra_evpn_l2_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \

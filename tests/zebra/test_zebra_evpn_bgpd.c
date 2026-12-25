@@ -563,7 +563,9 @@ stream_failure:
 static struct kernel_read {
 	enum dplane_op_e op;
 	uint32_t read;
-} *reads, read_now;
+	/* of one VNI's hosts: the device they are asked from */
+	ifindex_t ifindex;
+} *reads, *host_reads, read_now;
 
 static enum zebra_dplane_result read_asked(enum dplane_op_e op, uint32_t read)
 {
@@ -599,6 +601,61 @@ void kernel_reads_end(void)
 		zebra_vxlan_evpn_replay_read_done(ctx);
 		dplane_ctx_fini(&ctx);
 	}
+}
+
+unsigned int kernel_reads_out(void)
+{
+	return darr_len(reads);
+}
+
+static enum zebra_dplane_result host_read_asked(enum dplane_op_e op, const struct interface *ifp)
+{
+	*darr_append(host_reads) = (struct kernel_read){ .op = op, .ifindex = ifp->ifindex };
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+enum zebra_dplane_result __wrap_dplane_fdb_read_for_bridge(struct zebra_ns *zns,
+							   const struct interface *ifp,
+							   const struct interface *br_ifp,
+							   vlanid_t vid)
+{
+	return host_read_asked(DPLANE_OP_FDB_READ, ifp);
+}
+
+enum zebra_dplane_result __wrap_dplane_neigh_read_for_vlan(struct zebra_ns *zns,
+							   const struct interface *vlan_ifp)
+{
+	return host_read_asked(DPLANE_OP_NEIGH_READ, vlan_ifp);
+}
+
+ifindex_t __wrap_dplane_ctx_get_macfdb_read_ifindex(const struct zebra_dplane_ctx *ctx)
+{
+	return read_now.ifindex;
+}
+
+ifindex_t __wrap_dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx *ctx)
+{
+	return read_now.ifindex;
+}
+
+unsigned int host_reads_end(int err)
+{
+	unsigned int n = darr_len(host_reads);
+	const struct kernel_read *r;
+	struct zebra_dplane_ctx *ctx;
+
+	darr_foreach_p (host_reads, r) {
+		read_now = *r;
+		ctx = dplane_ctx_alloc();
+		dplane_ctx_set_op(ctx, r->op);
+		dplane_ctx_set_status(ctx, err ? ZEBRA_DPLANE_REQUEST_FAILURE
+					       : ZEBRA_DPLANE_REQUEST_SUCCESS);
+		dplane_ctx_set_errno(ctx, err);
+		zebra_vxlan_evpn_replay_read_done(ctx);
+		dplane_ctx_fini(&ctx);
+	}
+	darr_reset(host_reads);
+	return n;
 }
 
 static unsigned int nr_svd_notices;

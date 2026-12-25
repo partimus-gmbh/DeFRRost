@@ -594,7 +594,16 @@ withdrawn once and sent again. On the router that is renamed the MACs,
 neighbors and VTEPs learned from its peers are deleted from the kernel and
 installed again, which interrupts its traffic to them. In a test with two bridge
 domains and one peer these entries were gone for about 50 milliseconds. More
-VNIs and routes take longer, so rename a domain in a maintenance window.
+VNIs and routes take longer: a MAC was gone for up to 2.8 seconds with 1,000
+VNIs, and for up to 22 seconds with 4,000 VNIs and 100,000 MACs. So rename a
+domain in a maintenance window.
+
+A rename also ends what duplicate address detection holds of the domain on
+that router. A MAC or an address that was frozen as a duplicate is no longer
+frozen and is advertised again, whether ``freeze`` is permanent or timed. The
+detection counts from zero: if the duplicate is still there, it is frozen
+again after ``max-moves`` moves. Remove a duplicate before you rename the
+domain.
 
 In this example the underlay is the VRF ``underlay``, the bridge domain
 ``bd100`` has no SVI:

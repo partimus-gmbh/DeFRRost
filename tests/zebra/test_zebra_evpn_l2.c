@@ -1932,6 +1932,80 @@ static void read_fails_rows(void)
 	check_held("read fails: they are the same instances", BOTH_TOLD_HOST);
 }
 
+/* Zebra runs for longer than it waits before it reads all hosts for a failed read. */
+static void host_reads_settle(void)
+{
+	int64_t end = monotime(NULL) + 2;
+
+	while (monotime(NULL) <= end)
+		zebra_settle();
+}
+
+static void check_reads(const char *name, unsigned int want)
+{
+	char got[32], wanted[32];
+
+	host_reads_settle();
+	snprintfrr(got, sizeof(got), "%u", kernel_reads_out());
+	snprintfrr(wanted, sizeof(wanted), "%u", want);
+	check(name, got, wanted);
+}
+
+/*
+ * The domain is renamed on a node with a quiet host, and the kernel refuses
+ * the reads of the new instances: the MACs and neighbors of every VNI are
+ * read, once for all that failed.
+ */
+static void host_read_fails_rows(void)
+{
+	struct interface *svi;
+	unsigned int first;
+
+	both_told(false);
+	svi = svi_new("svi11", 11, RED_ID, "10.1.0.1/24");
+	host_port = port_new();
+	mac_told(11, 1);
+	neigh_told(svi, 1);
+	zebra_settle();
+	host_reads_end(0);
+	first = sent_count();
+	declare_as("dc2", "default", true, "", DC2_BDS);
+	check_told("host read fails: the domain is renamed", first,
+		   "end 101, start 101, end 102, start 102");
+	check("host read fails: two MAC reads, one of neighbors",
+	      host_reads_end(EINVAL) == 3 ? "yes" : "no", "yes");
+	check("host read fails: not at once", kernel_reads_out() ? "read" : "no read", "no read");
+	check_reads("host read fails: all MACs and all neighbors, once", 2);
+	/* the kernel's rows, then the ends of the reads */
+	mac_told(11, 1);
+	neigh_told(svi, 1);
+	kernel_reads_end();
+	check_hosts("host read fails: bgpd has the host again", first, 101,
+		    "VNI gone, VNI, VNI, " HOST_1);
+	check_dones("host read fails: nobody asked", first, "done unasked");
+	check_reads("host read fails: no more reads", 0);
+}
+
+/* What ends without another read */
+static void host_read_ends_rows(void)
+{
+	both_told(false);
+	check("host read ends: well", host_reads_end(0) ? "some" : "none", "some");
+	check_reads("host read ends: well, no more", 0);
+	declare_as("dc2", "default", true, "", DC2_BDS);
+	host_reads_end(ENODEV);
+	check_reads("host read ends: the device is gone, no more", 0);
+	declare(RED_BD("bd1", "101") "," RED_BD("bd2", "102"));
+	host_reads_end(EINVAL);
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_reads("host read ends: all was read since, no more", 0);
+	declare_as("dc2", "default", true, "", DC2_BDS);
+	host_reads_end(EINVAL);
+	declare_json(NO_DOMAIN_JSON);
+	check_reads("host read ends: EVPN went off, no more", 0);
+}
+
 static char *show_by(const char *cmd)
 {
 	struct vty *vty = vty_new();
@@ -2915,6 +2989,8 @@ int main(int argc, char **argv)
 	in_child("underlay renamed, all asked for: ran to the end", replay_underlay_renamed_rows);
 	in_child("domain gone: ran to the end", domain_gone_rows);
 	in_child("read fails: ran to the end", read_fails_rows);
+	in_child("host read fails: ran to the end", host_read_fails_rows);
+	in_child("host read ends: ran to the end", host_read_ends_rows);
 	in_child("off: ran to the end", off_rows);
 	in_child("bgpd gone: ran to the end", bgpd_gone_rows);
 	in_child("address: ran to the end", ep_address_rows);

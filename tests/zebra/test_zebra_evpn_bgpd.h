@@ -39,6 +39,15 @@ extern int __wrap_zserv_send_message(struct zserv *client, struct stream *msg);
 extern enum zebra_dplane_result __wrap_dplane_fdb_read(struct zebra_ns *zns, uint32_t read);
 extern enum zebra_dplane_result __wrap_dplane_neigh_read(struct zebra_ns *zns, uint32_t read);
 extern uint32_t __wrap_dplane_ctx_get_evpn_replay_read(const struct zebra_dplane_ctx *ctx);
+/* the hosts of one VNI, or of its SVI: asked of nobody, ended by host_reads_end() */
+extern enum zebra_dplane_result __wrap_dplane_fdb_read_for_bridge(struct zebra_ns *zns,
+								  const struct interface *ifp,
+								  const struct interface *br_ifp,
+								  vlanid_t vid);
+extern enum zebra_dplane_result __wrap_dplane_neigh_read_for_vlan(struct zebra_ns *zns,
+								  const struct interface *vlan_ifp);
+extern ifindex_t __wrap_dplane_ctx_get_macfdb_read_ifindex(const struct zebra_dplane_ctx *ctx);
+extern ifindex_t __wrap_dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx *ctx);
 
 /* the shared next hops of a single VXLAN device look at it again: counted, then done */
 extern void __wrap_zebra_nhg_svd_changed(const struct interface *ifp);
@@ -88,6 +97,13 @@ extern void link_record(const char *name, ifindex_t ifindex, enum zebra_iftype k
 
 /* The reads zebra asked for end well, those it asks for then too. */
 extern void kernel_reads_end(void);
+/* How many of them are out */
+extern unsigned int kernel_reads_out(void);
+/*
+ * The reads of the hosts of single VNIs end, with the kernel's errno err or
+ * well (0). How many did.
+ */
+extern unsigned int host_reads_end(int err);
 /* zebra runs the events that are due */
 extern void zebra_settle(void);
 
