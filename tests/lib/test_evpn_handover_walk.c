@@ -220,6 +220,11 @@ struct row {
 	bool sharp;
 	/* two nodes that lost each other, are open both and meet. Each elects itself */
 	bool apart;
+	/*
+	 * the first node answered the second one, did not hear it any more and opened. The
+	 * second one still asks, and has the answer by one path and "open" by the other
+	 */
+	bool answered;
 	/* bits: an EVI that a node does not have */
 	uint8_t without[NODES];
 	/* it takes minutes: only when it is asked for */
@@ -1630,6 +1635,29 @@ static void meet(struct world *w)
 	}
 }
 
+/* The path with the answer stands. */
+static void opened_behind_an_answer(struct world *w)
+{
+	struct node *opened = &w->node[0], *asks = &w->node[1];
+	struct evi *evi = &asks->evi[0];
+
+	opened->evi[0].question = 2;
+	opened->evi[0].out = WORD(1, 2, 0, 0);
+	asks->path[0][0][0] = WORD(1, 2, 0, 0);
+	/* the number beside an answer is the last one of the node that gives it */
+	asks->path[0][1][0] = WORD(0, 1, 2, 1);
+	w->stands[1][0] = 1;
+
+	asks->pref = prefs[1][1];
+	es_sends(w, 1, asks->pref + 1);
+	evi->where = EVPN_HO_ASKING;
+	evi->won = 1;
+	evi->question = 1;
+	evi->past |= OWN;
+	evi_sends(w, 1, 0, WORD(0, 1, 0, 0));
+	passes(asks);
+}
+
 /* From nothing to rest, each wait ends behind all that is under way. */
 static void begin(struct world *w)
 {
@@ -1667,6 +1695,8 @@ static void begin(struct world *w)
 	alone = false;
 	if (row->apart)
 		meet(w);
+	else if (row->answered)
+		opened_behind_an_answer(w);
 	else
 		look_at_rest(w);
 	w->slow = row->slow;
@@ -1748,6 +1778,12 @@ static const struct row rows[] = {
 	  .events = BOTH(ON(PREFERENCE) | REFLECTORS),
 	  .count = 2,
 	  .fails = { ONE_PATH } },
+	{ .name = "an older answer by one path, open by the other",
+	  .nodes = 2,
+	  .evis = 1,
+	  .paths = 2,
+	  .foreign = -1,
+	  .answered = true },
 	{ .name = "two that lost each other meet, and each elects itself",
 	  .nodes = 2,
 	  .evis = 1,
@@ -1920,6 +1956,21 @@ static bool numbers_right(void)
 	       !evpn_ho_later(evpn_ho_number(1, 5), evpn_ho_number(1, 5));
 }
 
+/* An answer hides what path says, if that was over when it was given. */
+static bool hidden(const struct evpn_ho_path *path, const struct evpn_ho_path *paths,
+		   unsigned int count, uint64_t ours)
+{
+	for (unsigned int i = 0; i < count; i++) {
+		if (evpn_ho_names(paths[i].question) != 7 || paths[i].answer != ours)
+			continue;
+		if (path->mark &&
+		    (evpn_ho_names(path->question) != 7 ||
+		     (evpn_ho_asks(path->question) && path->question == paths[i].question)))
+			return true;
+	}
+	return false;
+}
+
 /* Every two and three paths out of the words a member can say, for the EVI 7. */
 static bool paths_right(void)
 {
@@ -1929,10 +1980,14 @@ static bool paths_right(void)
 		{},
 		{ .p = true },
 		{ .mark = true, .question = none },
+		/* with an answer: the last number of the one that gives it, and no question */
 		{ .mark = true, .question = none, .answer = ours },
-		{ .mark = true, .question = none, .answer = evpn_ho_number(7, 499) },
+		{ .mark = true, .question = old, .answer = ours },
+		{ .mark = true, .question = new, .answer = ours },
+		{ .mark = true, .question = new, .answer = evpn_ho_number(7, 499) },
 		{ .mark = true, .question = old },
 		{ .mark = true, .question = new },
+		{ .mark = true, .p = true, .question = none },
 		{ .mark = true, .p = true, .question = old },
 		{ .mark = true, .p = true, .question = new },
 		/* of another EVI, with the count that this one asks with */
@@ -1947,27 +2002,32 @@ static bool paths_right(void)
 		const unsigned int paths = 2 + n / count / count / count;
 		struct evpn_ho_path path[3];
 		struct evpn_ho_member member = {};
-		bool open = false, answered = false, mark = false;
+		bool open = false, any_open = false, answered = false, mark = false;
 		uint64_t asks = 0;
 
-		for (unsigned int i = 0; i < paths; i++) {
+		for (unsigned int i = 0; i < paths; i++)
 			path[i] = says[at[i]];
-			open |= path[i].p;
+		for (unsigned int i = 0; i < paths; i++) {
+			const bool counts = !hidden(&path[i], path, paths, ours);
+
+			any_open |= path[i].p;
+			open |= path[i].p && counts;
 			mark |= path[i].mark;
-			answered |= at[i] == 3;
-			if (at[i] == 6 || at[i] == 8)
-				asks = new;
-			else if ((at[i] == 5 || at[i] == 7) && asks != new)
-				asks = old;
+			answered |= at[i] >= 3 && at[i] <= 5;
+			if (evpn_ho_names(path[i].question) != 7 || path[i].answer || !counts ||
+			    !evpn_ho_asks(path[i].question))
+				continue;
+			if (path[i].question == new || !asks)
+				asks = path[i].question;
 		}
 		evpn_ho_hear(&member, path, paths, 7, ours);
-		if (!member.here || !member.heard || member.mark != mark ||
-		    member.answer != (answered ? ours : 0) || member.p != (open && !answered) ||
-		    member.question != (answered ? 0 : asks))
+		if (!member.here || !member.heard || member.mark != mark || member.p != open ||
+		    member.question != asks ||
+		    member.answer != (answered && !open && !asks ? ours : 0))
 			return false;
 		/* a node that asks nothing has no answer */
 		evpn_ho_hear(&member, path, paths, 7, 0);
-		if (member.answer || member.p != open)
+		if (member.answer || member.p != any_open)
 			return false;
 	}
 	return true;

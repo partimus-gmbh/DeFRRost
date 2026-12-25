@@ -58,6 +58,7 @@ for line in (
     "planted: a question does not name its EVI",
     "two reflectors, and one stands",
     "planted: one path of a member counts",
+    "an older answer by one path, open by the other",
     "two that lost each other meet, and each elects itself",
     "planted: of two that are open both give way",
     "planted: of two that are open none gives way",
