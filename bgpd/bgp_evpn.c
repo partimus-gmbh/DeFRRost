@@ -7195,10 +7195,11 @@ void bgp_evpn_vrf_rt2_strip_symmetric_set(struct bgp *bgp_vrf, bool strip)
  * handler, first before the router id has been changed and then after
  * the router id has been changed.
  *
- * Every EVPN auto RD (MAC-VRF, IP-VRF, ES fragment) and the IPv4 system IP
- * of advertise-pip come from the EVPN instance's router id, a VRF's own
- * router id is in none of them. So for the EVPN instance the locally
- * originated routes are rebuilt from their sources:
+ * The auto RDs of the ES fragments come from the router id of the instance
+ * their ES is in, with the EVPN role or without it. Every other EVPN auto RD
+ * (MAC-VRF, IP-VRF) and the IPv4 system IP of advertise-pip come from the EVPN
+ * instance's router id, a VRF's own router id is in none of them. So for the
+ * EVPN instance the locally originated routes are rebuilt from their sources:
  * - before the change, every route under an auto RD is withdrawn under its
  *   old key: the MAC-VRF routes, the IP-VRF routes (from the VRF's BGP
  *   tables, its default routes and zebra's prefixes) and the ES routes;
@@ -7214,8 +7215,11 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 	struct listnode *node;
 	struct bgp *bgp_vrf;
 
-	if (bgp != bgp_get_evpn())
+	/* not held: nothing else is derived from it */
+	if (bgp != bgp_get_evpn()) {
+		bgp_evpn_es_handle_router_id_update(bgp, withdraw);
 		return;
+	}
 
 	if (withdraw) {
 		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
