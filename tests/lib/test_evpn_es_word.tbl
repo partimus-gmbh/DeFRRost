@@ -10,7 +10,7 @@ other-is-primary V S:0 S:P -:- W V W V -
 other-is-primary-and-backup V S:0 S:P S:B W X W X -
 old-primary-is-backup V S:B S:P -:- W V W V -
 reporter-without-attributes V S:none S:P -:- W V W V -
-reporter-without-attributes-and-backup V S:none S:P S:B W X W X -
+reporter-without-attributes-and-backup V S:none S:P S:B W X W V then
 reporter-not-in-the-evi V S:- S:P -:- W - W V then
 reporter-not-in-the-evi-and-backup V S:- S:P S:B W X W X -
 reporter-in-no-evi-beside-a-primary V S:x S:P -:- W - W - -
@@ -18,8 +18,8 @@ reporter-is-no-member V -:- S:P S:B W X W X -
 two-primaries W S:P S:P -:- V,W W V W -
 two-primaries-and-a-reporter X S:P S:P S:0 V,W W V W -
 two-primaries-and-a-backup W S:P S:P S:B V,W W V W -
-backup-alone V S:0 S:B -:- ? W V W -
-backup-alone-of-three V S:0 S:B S:0 ? W V W -
+backup-alone V S:0 S:B -:- ? V W V -
+backup-alone-of-three V S:0 S:B S:0 ? V W V -
 backup-and-reporter-without-attributes V S:none S:B -:- W W V W to
 backup-after-the-reporter V -:P S:B S:0 W X W X -
 two-backups V S:0 S:B S:B ? ? V - -
@@ -41,3 +41,5 @@ modes-differ V A:0 S:P -:- W V W V -
 modes-differ-two-primaries W A:P S:P -:- V,W W V W -
 two-attributes-that-differ V S:0 S:two -:- ? ? V W -
 other-flags-and-mtu V S:0 S:P+ -:- ? V W V -
+two-families V S:0 6:P -:- W W V W to
+two-families-and-a-backup V S:0 6:P S:B W W V - to,then

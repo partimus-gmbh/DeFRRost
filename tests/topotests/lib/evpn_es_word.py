@@ -28,7 +28,8 @@ import collections
 NODES = ("V", "W", "X")
 
 # What a node says. per_es is its A-D per ES route: "S" single-active, "A"
-# all-active, "-" none, "U" single-active with a next hop that does not resolve.
+# all-active, "-" none, "U" single-active with a next hop that does not resolve,
+# "6" single-active with an IPv6 address as its next hop.
 # per_evi is its A-D per EVI route: "-" none here but one in another EVI, "x" none
 # in any EVI, "none" without L2 attributes, "0" with them and neither bit, "P",
 # "B", "PB", "P+" P beside the flags C and F and an MTU, "two" with two of them
@@ -86,6 +87,8 @@ ROWS = (
     _row("modes-differ-two-primaries", "W", "A:P", "S:P"),
     _row("two-attributes-that-differ", "V", "S:0", "S:two"),
     _row("other-flags-and-mtu", "V", "S:0", "S:P+"),
+    _row("two-families", "V", "S:0", "6:P"),
+    _row("two-families-and-a-backup", "V", "S:0", "6:P", "S:B"),
 )
 
 OPEN = "?"
@@ -93,7 +96,7 @@ OPEN = "?"
 
 def per_es(says):
     "The nodes whose A-D per ES route counts, in the order of their addresses."
-    return [n for n in NODES if says[n].per_es in ("S", "A")]
+    return [n for n in NODES if says[n].per_es in ("S", "A", "6")]
 
 
 def candidates(says):
@@ -108,7 +111,7 @@ def active(says):
 
 def single_active(says):
     "One node that says so is enough (14.1.1, 14.1.3)."
-    return any(says[n].per_es == "S" for n in NODES)
+    return any(says[n].per_es in ("S", "6") for n in NODES)
 
 
 def bits(says, node):
@@ -176,40 +179,50 @@ def only_other(says, reporter):
     return set(there) if len(there) == 1 else set()
 
 
+def two_families(says):
+    "Whether the nodes active in the segment have IPv4 and IPv6 addresses."
+    return len({says[n].per_es == "6" for n in active(says)}) > 1
+
+
 def word(says):
-    "The primary and the backup of the EVI, None for each that nobody names."
-    spoke = [n for n in per_es(says) if bits(says, n) is not None]
-    primaries = [n for n in spoke if "P" in bits(says, n)]
-    backups = [n for n in spoke if bits(says, n) == {"B"}]
+    """What the nodes say of the EVI: the primary, the backup, and the nodes that
+    are no way to it (they say that they are closed, or have no route in the EVI)."""
+    if not single_active(says) or two_families(says):
+        return None, None, set()
+    here = {n: bits(says, n) for n in candidates(says)}
+    primaries = [n for n in here if "P" in (here[n] or ())]
+    backups = [n for n in here if here[n] == {"B"}]
+    closed = {n for n in active(says) if n not in here or here[n] == set()}
     return (
         primaries[0] if primaries else None,
         backups[0] if len(backups) == 1 else None,
+        closed,
     )
 
 
 def wanted(reporter, says):
-    """Of several primaries the one with the lowest address. Without a primary
-    the reporter, then the backup, then the one other node."""
+    """The primary, of several the one with the lowest address. Without one the
+    reporter, but the backup if the reporter has gone or is no way. If nobody is
+    named and the reporter has gone, the one other node."""
+    there = active(says)
     if not single_active(says):
-        return set(active(says))
-    first, second = word(says)
+        return set(there)
+    first, second, closed = word(says)
     if first:
         return {first}
-    if reporter in active(says) or not second:
-        return only_other(says, reporter)
-    return {second}
+    if second and (reporter not in there or reporter in closed):
+        return {second}
+    return only_other(says, reporter)
 
 
 def wanted_then(reporter, says, gone):
-    "The backup of the EVI, also when the reporter is another node that is there."
+    """The same once gone, which had the frames, has withdrawn and what the others
+    say has been read."""
     left = without(says, gone)
-    first, second = word(left)
-    if single_active(says) and second and not first:
-        return {second}
-    if single_active(left) or not single_active(says):
-        return wanted(reporter, left)
-    # the last one that said single-active is gone
-    return set(active(left))
+    if single_active(says) and not single_active(left):
+        # the last one that said single-active is gone
+        return set(active(left))
+    return wanted(reporter, left)
 
 
 def answers(row):

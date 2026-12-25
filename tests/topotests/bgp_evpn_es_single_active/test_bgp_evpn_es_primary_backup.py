@@ -212,7 +212,12 @@ class KernelWatch:
 
 
 @LAYERS
-@pytest.mark.parametrize("row", evpn_es_word.ROWS, ids=lambda row: row.name)
+@pytest.mark.parametrize(
+    "row",
+    # not those with two address families, which need another underlay
+    [r for r in evpn_es_word.ROWS if "6" not in {s.per_es for s in r.says.values()}],
+    ids=lambda row: row.name,
+)
 def test_combination(tgen, row, l2, l3):
     """What the nodes say of the EVI names the node the frames go to. It withdraws
     its A-D per ES route: they go to the next one."""
