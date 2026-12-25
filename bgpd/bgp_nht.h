@@ -139,6 +139,12 @@ extern struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi);
  */
 extern void bgp_nht_input_changed(struct bgp *bgp, struct peer *peer, enum bgp_nht_input input);
 
+/*
+ * The link of the link-local next hop of pi, by which it is tracked, or on
+ * which its neighbor is now where it is not tracked. 0: neither says one.
+ */
+extern ifindex_t bgp_path_nht_link(struct bgp_path_info *pi, const struct in6_addr *hop);
+
 /* The entry pi holds has a valid answer for it. Nothing is asked. */
 extern bool bgp_path_nht_reachable(struct bgp_path_info *pi);
 

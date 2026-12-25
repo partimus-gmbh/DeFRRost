@@ -980,6 +980,19 @@ struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi)
 	return result;
 }
 
+ifindex_t bgp_path_nht_link(struct bgp_path_info *pi, const struct in6_addr *hop)
+{
+	const struct bgp_nexthop_cache *bnc = pi->nexthop;
+
+	if (!IN6_IS_ADDR_LINKLOCAL(hop))
+		return 0;
+	if (!bnc)
+		return bgp_nht_peer_link(bgp_get_imported_bpi_ultimate(pi)->peer, hop);
+	return bnc->prefix.family == AF_INET6 && IPV6_ADDR_SAME(&bnc->prefix.u.prefix6, hop)
+		       ? bnc->ifindex_ipv6_ll
+		       : 0;
+}
+
 bool bgp_path_nht_reachable(struct bgp_path_info *pi)
 {
 	return pi->nexthop &&

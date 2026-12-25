@@ -467,6 +467,8 @@ static void bgp_peer_nexthop_refresh(struct peer *peer)
 		return;
 
 	peer->nexthop = nexthop;
+	if (old.ifindex != nexthop.ifindex)
+		bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_LINK);
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("%pBP nexthop changed: ifp %s -> %s, v4 %pI4 -> %pI4, global %pI6 -> %pI6, local %pI6 -> %pI6, shared network %d -> %d, link %pFX -> %pFX",
