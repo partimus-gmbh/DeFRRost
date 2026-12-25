@@ -841,7 +841,9 @@ static bool step_wait_over(struct state *s)
  */
 static bool step_first_over(struct state *s)
 {
-	if (s->first != EVPN_DF_WAIT_RUNS || s->wait == EVPN_DF_WAIT_RUNS)
+	const bool gives_up = single_active && s->wait == EVPN_DF_WAIT_WORK;
+
+	if ((s->first != EVPN_DF_WAIT_RUNS && !gives_up) || s->wait == EVPN_DF_WAIT_RUNS)
 		return false;
 	s->wait_owes = false;
 	b_look(s, EVPN_DF_FIRST_MS);
@@ -1189,36 +1191,92 @@ static void check_step(const struct state *s)
 }
 
 /*
- * All steps until none is left, but without the end of the 3 s, of the hold, of a kept word,
- * or of the work that a received route makes.
+ * The first step of all that can be taken, but the ends that are left out: of the 3 s, of the
+ * hold, of a kept word, and of the work that a received route makes. False: there is none.
  */
-static void drain_but(struct state *s, bool wait_ends, bool hold_ends, bool kept_ends,
-		      bool work_ends)
+static bool drain_step(struct state *s, bool wait_ends, bool hold_ends, bool kept_ends,
+		       bool work_ends)
 {
-	unsigned int i;
+	for (unsigned int i = 0; i < array_size(steps); i++) {
+		if (((steps[i] == step_wait_over || steps[i] == step_decides) && !wait_ends) ||
+		    (steps[i] == step_hold_over && !hold_ends) ||
+		    (steps[i] == step_kept_over && !kept_ends) ||
+		    ((steps[i] == step_peer_route || steps[i] == step_peer_ad) && !work_ends))
+			continue;
+		if (steps[i](s))
+			return true;
+	}
+	return false;
+}
 
-	for (unsigned int n = 0; n < 300; n++) {
-		for (i = 0; i < array_size(steps); i++) {
-			if (((steps[i] == step_wait_over || steps[i] == step_decides) &&
-			     !wait_ends) ||
-			    (steps[i] == step_hold_over && !hold_ends) ||
-			    (steps[i] == step_kept_over && !kept_ends) ||
-			    ((steps[i] == step_peer_route || steps[i] == step_peer_ad) &&
-			     !work_ends))
-				continue;
-			if (steps[i](s))
-				break;
-		}
-		if (i == array_size(steps))
+#define DRAIN_MAX 300
+
+/* All steps until none is left, but without the end of the 3 s, of the hold, or of a kept word. */
+static void drain(struct state *s, bool wait_ends, bool hold_ends, bool kept_ends)
+{
+	for (unsigned int n = 0; n < DRAIN_MAX; n++) {
+		if (!drain_step(s, wait_ends, hold_ends, kept_ends, true))
 			return;
 		check_step(s);
 	}
 	bad("the steps do not end");
 }
 
-static void drain(struct state *s, bool wait_ends, bool hold_ends, bool kept_ends)
+/*
+ * By hash the states that drain_new() went through, per kind of drain and walk. A table
+ * that is half full begins anew, which costs time alone.
+ */
+#define PASSED_BITS 25
+static uint64_t *passed;
+static unsigned int passed_count, passed_walk;
+
+static void canon(struct state *s);
+
+static bool passed_put(const struct state *s, unsigned int kind, uint64_t *key)
 {
-	drain_but(s, wait_ends, hold_ends, kept_ends, true);
+	const uint32_t mask = (1U << PASSED_BITS) - 1, salt = 16 * passed_walk + kind;
+	struct state known = *s;
+	uint32_t at;
+
+	canon(&known);
+	*key = (uint64_t)jhash(&known, sizeof(known), salt) << 32 |
+	       jhash(&known, sizeof(known), ~salt) | 1;
+	if (!passed || passed_count > mask / 2) {
+		XFREE(MTYPE_STATES, passed);
+		passed = XCALLOC(MTYPE_STATES, ((size_t)mask + 1) * sizeof(*passed));
+		passed_count = 0;
+	}
+	for (at = *key >> (64 - PASSED_BITS); passed[at]; at = (at + 1) & mask)
+		if (passed[at] == *key)
+			return false;
+	passed[at] = *key;
+	passed_count++;
+	return true;
+}
+
+/*
+ * The same drain up to a state that one went through before: from there it ends as that
+ * one did, which was judged. Whether s is the end, and nobody judged it yet.
+ */
+static bool drain_new(struct state *s, bool wait_ends, bool hold_ends, bool kept_ends,
+		      bool work_ends)
+{
+	const unsigned int kind = wait_ends | hold_ends << 1 | kept_ends << 2 | work_ends << 3;
+	uint64_t path[DRAIN_MAX];
+
+	for (unsigned int n = 0; n < DRAIN_MAX; n++) {
+		if (!passed_put(s, kind, &path[n])) {
+			for (unsigned int i = 0; i < n; i++)
+				if (path[i] == path[n])
+					bad("the steps go round");
+			return false;
+		}
+		if (!drain_step(s, wait_ends, hold_ends, kept_ends, work_ends))
+			return true;
+		check_step(s);
+	}
+	bad("the steps do not end");
+	return false;
 }
 
 /*
@@ -1236,27 +1294,30 @@ static void check_end(const struct state *from)
 	struct state s = *from;
 
 	/* a peer that is known closes a kept word before its time is over */
-	drain(&s, true, false, false);
-	if (s.kept && s.evi && s.peer_known)
-		bad("a kept word stays beside a peer that bgpd knows");
-	/* in the hold: what zebra has no older word for is served */
-	drain(&s, true, false, true);
-	if (s.evi && s.t_older != EVPN_DF_OLDER_HELD && z_opens(&s) != wanted(&s))
-		bad(z_opens(&s) ? "this node forwards beside a peer it has not seen all routes of"
-				: "an EVI without an older word waits for the end of the hold");
-	if (s.let_go && s.alive && z_opens(&s))
-		bad("an EVI is open that bgpd serves no more");
+	if (drain_new(&s, true, false, false, true)) {
+		if (s.kept && s.evi && s.peer_known)
+			bad("a kept word stays beside a peer that bgpd knows");
+		/* in the hold: what zebra has no older word for is served */
+		if (drain_new(&s, true, false, true, true)) {
+			if (s.evi && s.t_older != EVPN_DF_OLDER_HELD && z_opens(&s) != wanted(&s))
+				bad(z_opens(&s)
+					    ? "this node forwards beside a peer it has not seen all routes of"
+					    : "an EVI without an older word waits for the end of the hold");
+			if (s.let_go && s.alive && z_opens(&s))
+				bad("an EVI is open that bgpd serves no more");
+		}
+	}
 	s = *from;
 	/* neither the hold nor the wait ends: who was served waits for neither */
-	drain(&s, false, false, true);
-	if (!single_active && s.evi && s.served && s.out && z_opens(&s) != wanted(&s))
+	if (drain_new(&s, false, false, true, true) && !single_active && s.evi && s.served &&
+	    s.out && z_opens(&s) != wanted(&s))
 		bad("an EVI waits twice in one life");
 	s = *from;
-	drain_but(&s, true, true, true, false);
-	if (s.wait == EVPN_DF_WAIT_WORK)
+	if (drain_new(&s, true, true, true, false) && s.wait == EVPN_DF_WAIT_WORK)
 		bad("an EVI waits for good for work that does not end");
 	s = *from;
-	drain(&s, true, true, true);
+	if (!drain_new(&s, true, true, true, true))
+		return;
 	if (s.kept)
 		bad("a kept word never ends");
 	if (z_opens(&s) != wanted(&s))
@@ -1274,12 +1335,14 @@ static void check_end(const struct state *from)
 /* The numbers in use become 1, 2, 3, in their order. The next one is behind them. */
 static void renumber(uint8_t *const *numbers, unsigned int count, uint8_t *last)
 {
-	uint8_t to[UINT8_MAX + 1] = {}, next = 0;
+	uint8_t to[UINT8_MAX + 1] = {}, next = 0, top = 0;
 
-	for (unsigned int i = 0; i < count; i++)
+	for (unsigned int i = 0; i < count; i++) {
 		to[*numbers[i]] = 1;
+		top = MAX(top, *numbers[i]);
+	}
 	to[0] = 0;
-	for (unsigned int i = 1; i < array_size(to); i++)
+	for (unsigned int i = 1; i <= top; i++)
 		if (to[i])
 			to[i] = ++next;
 	for (unsigned int i = 0; i < count; i++)
@@ -1361,6 +1424,7 @@ static unsigned int explore_from(unsigned int kind, unsigned int events)
 	unsigned int count = 0;
 	struct state s;
 
+	passed_walk++;
 	now.slots = XCALLOC(MTYPE_STATES, ((size_t)now.mask + 1) * sizeof(*now.slots));
 	s = node;
 	s.ours = kind == 1 || kind >= 3;
@@ -1850,5 +1914,6 @@ int main(int argc, char **argv)
 		snprintfrr(line, sizeof(line), "planted: %s", fault_text[fault]);
 		result(line, found);
 	}
+	XFREE(MTYPE_STATES, passed);
 	return all_ok ? 0 : 1;
 }
