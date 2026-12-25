@@ -23,6 +23,7 @@ for case in [
     "no service in the commit: no look",
     "half the tenants go with their bridge domains: the others are read for the commit",
     "three tenants go, their bridge domains stay: each is told",
+    "one more goes: the others were told when theirs went",
     "vrf entries without a router: one look",
     "the routers of all entries: one look",
     "two of three change: one look",

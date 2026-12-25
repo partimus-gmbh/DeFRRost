@@ -508,9 +508,21 @@ static void call_refused(void *arg, const struct zfdb_key *key, const struct zfd
 {
 	const struct interface *br_if = bridge_of(key);
 
+	if (wish->want == ZFDB_BR_OWN && wish->gateway == ZFDB_GW_ASK_OFF) {
+		zlog_warn("The kernel refused to delete the own entry of bridge %s for the gateway's MAC %pEA VLAN %u: %s. The bridge goes on delivering the MAC to this node. It is tried again, further ones with this error are counted only",
+			  br_if ? br_if->name : "zebra does not have", &key->mac, key->vlan,
+			  safe_strerror(err));
+		return;
+	}
 	if (wish->want == ZFDB_BR_OWN) {
 		zlog_warn("The kernel refused the own entry of bridge %s for the gateway's MAC %pEA VLAN %u: %s. The bridge does not deliver the MAC to this node. It is tried again, further ones with this error are counted only",
 			  br_if ? br_if->name : "zebra does not have", &key->mac, key->vlan,
+			  safe_strerror(err));
+		return;
+	}
+	if (wish->want == ZFDB_BR_NONE || wish->want == ZFDB_BR_RELEASE) {
+		zlog_warn("The kernel refused to delete the entry of MAC %pEA VLAN %u on bridge %s: %s. It is tried again, further ones with this error are counted only",
+			  &key->mac, key->vlan, br_if ? br_if->name : "zebra does not have",
 			  safe_strerror(err));
 		return;
 	}

@@ -51,7 +51,7 @@ struct zfdb_gw {
 	/* a set has asked in the pass that runs, none has in the last one */
 	bool asked;
 	bool unasked;
-	/* the put of the own entry for the last word was refused: its errno, else 0 */
+	/* what the last word asks of the kernel was refused: its errno, else 0 */
 	int err;
 	/* when what is asked became so */
 	int64_t since;
@@ -70,10 +70,14 @@ enum zfdb_gw_event_kind {
 	ZFDB_GW_EV_PASS_ENDS,
 	/* an operation is sent, with what zfdb_gw_asks() said */
 	ZFDB_GW_EV_SENT,
-	/* its answer: the own entry stands, does not, or its put was refused and it does not */
+	/*
+	 * its answer: the own entry stands, does not, its put was refused and it
+	 * does not, or its delete was and it still does
+	 */
 	ZFDB_GW_EV_IN,
 	ZFDB_GW_EV_OUT,
 	ZFDB_GW_EV_REFUSED,
+	ZFDB_GW_EV_KEPT,
 	/* its answer: nothing that can be relied on */
 	ZFDB_GW_EV_NOT_KNOWN,
 	/* the kernel's messages about the own entry */
@@ -94,7 +98,7 @@ struct zfdb_gw_event {
 	bool asleep;
 	/* sent: the pause of the last operation runs, which failed */
 	bool pause_runs;
-	/* refused */
+	/* refused, kept */
 	int err;
 };
 
@@ -120,8 +124,8 @@ enum zfdb_gw_ask {
 };
 
 /*
- * What an operation asks that is sent now. In the pause of a refused put it
- * goes for the row beneath alone, the put waits for its time.
+ * What an operation asks that is sent now. In the pause of a refused put or
+ * delete it goes for the row beneath alone, what was refused waits for its time.
  */
 extern enum zfdb_gw_ask zfdb_gw_asks(const struct zfdb_gw *gw, bool pause_runs);
 

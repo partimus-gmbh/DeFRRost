@@ -27,9 +27,9 @@ enum zfdb_gw_ask zfdb_gw_asks(const struct zfdb_gw *gw, bool pause_runs)
 		return ZFDB_GW_ASK_NOTHING;
 	if (gw->wait || gw->word == ZFDB_GW_NONE)
 		return ZFDB_GW_ASK_LEAVE;
-	if (gw->word == ZFDB_GW_OFF)
-		return ZFDB_GW_ASK_OFF;
-	return pause_runs && gw->err ? ZFDB_GW_ASK_LEAVE : ZFDB_GW_ASK_ON;
+	if (pause_runs && gw->err)
+		return ZFDB_GW_ASK_LEAVE;
+	return gw->word == ZFDB_GW_OFF ? ZFDB_GW_ASK_OFF : ZFDB_GW_ASK_ON;
 }
 
 static enum zfdb_gw_do gw_send_if_not_so(const struct zfdb_gw *gw)
@@ -45,7 +45,7 @@ static enum zfdb_gw_do gw_word(struct zfdb_gw *gw, const struct zfdb_gw_event *e
 
 	if (!same)
 		gw->since = ev->now;
-	/* a refused put is tried again by its pause, not by a pass */
+	/* what was refused is tried again by its pause, not by a pass */
 	if (same && !ev->asleep)
 		return ZFDB_GW_DO_NOTHING;
 	gw->word = word;
@@ -94,26 +94,34 @@ static enum zfdb_gw_do gw_nobody_asks(struct zfdb_gw *gw, const struct zfdb_gw_e
 		return gw_end(gw);
 	todo = gw_word(gw, ev, ev->own_address ? ZFDB_GW_ON : ZFDB_GW_OFF);
 	gw->unasked = true;
-	return gw_is_so(gw) ? gw_end(gw) : todo;
+	/* the put of the bridge's own address was tried, and refused */
+	return gw_is_so(gw) || (gw->word == ZFDB_GW_ON && gw->err) ? gw_end(gw) : todo;
 }
 
 static enum zfdb_gw_do gw_answer(struct zfdb_gw *gw, const struct zfdb_gw_event *ev)
 {
+	bool refused = ev->kind == ZFDB_GW_EV_REFUSED || ev->kind == ZFDB_GW_EV_KEPT;
+
 	/* the operation is from before the key slept, its row is one no frame finds */
 	if (ev->asleep)
 		return ZFDB_GW_DO_NOTHING;
 	if (ev->kind == ZFDB_GW_EV_NOT_KNOWN)
 		return ZFDB_GW_DO_TRY_AGAIN;
 
-	gw->known = ev->kind == ZFDB_GW_EV_IN ? ZFDB_GW_IN : ZFDB_GW_OUT;
-	if (ev->kind == ZFDB_GW_EV_REFUSED)
+	gw->known = ev->kind == ZFDB_GW_EV_IN || ev->kind == ZFDB_GW_EV_KEPT ? ZFDB_GW_IN
+									     : ZFDB_GW_OUT;
+	if (refused)
 		gw->err = ev->err ?: EIO;
-	/* one that went in the pause of a refused put has left it out, so it stays refused */
-	else if (ev->kind == ZFDB_GW_EV_IN || gw->wait || gw->word != ZFDB_GW_ON)
+	/*
+	 * An operation in the pause has not tried again, so it stays refused. But
+	 * for another word, which has what it wants
+	 */
+	if (gw_is_so(gw) || (!refused && (gw->wait || gw->word == ZFDB_GW_NONE)))
 		gw->err = 0;
 	if (gw->wait || gw->word == ZFDB_GW_NONE)
 		return ZFDB_GW_DO_NOTHING;
-	if (gw->word == ZFDB_GW_ON && gw->err) {
+	if (gw->err) {
+		/* that of the bridge's own address was tried. One that is to go is looked after */
 		if (gw->unasked && ev->kind == ZFDB_GW_EV_REFUSED)
 			return gw_end(gw);
 		return ZFDB_GW_DO_TRY_AGAIN;
@@ -169,6 +177,7 @@ enum zfdb_gw_do zfdb_gw_step(struct zfdb_gw *gw, const struct zfdb_gw_event *ev)
 	case ZFDB_GW_EV_IN:
 	case ZFDB_GW_EV_OUT:
 	case ZFDB_GW_EV_REFUSED:
+	case ZFDB_GW_EV_KEPT:
 	case ZFDB_GW_EV_NOT_KNOWN:
 		return gw_answer(gw, ev);
 

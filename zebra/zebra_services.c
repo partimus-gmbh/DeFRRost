@@ -368,6 +368,8 @@ struct zsvc_vrf {
 	struct zsvc_vrfs_item item;
 	char name[ZSVC_NAMSIZ];
 	bool declared;
+	/* a finish of the open transaction ended its entry */
+	bool ended;
 	unsigned int holds;
 	bool vrf_configured;
 	char vrf[IFNAMSIZ]; /* the Linux VRF, while declared */
@@ -2900,7 +2902,7 @@ struct zsvc_kobj {
 	int want;     /* 1 in, 0 out */
 
 	enum zsvc_kstate seen;
-	struct ethaddr seen_mac; /* F: the MAC of the filter seen in */
+	struct ethaddr seen_mac; /* F: the MAC the filter seen there matches whole, else zero */
 	uint8_t seen_len;	 /* A: the length the device last had it with */
 	uint32_t seen_flags;	 /* A: ZSVC_ADDR_FLAGS of the address seen in */
 
@@ -3741,14 +3743,18 @@ static bool zsvc_f_drive(struct zsvc_delivery *d, struct zsvc_real *r, int want,
  * as long as it takes, a late answer is not lost. It is said once that the
  * kernel had the time.
  */
-static void zsvc_e_waits(const struct zsvc_delivery *d, struct zsvc_real *r)
+static void zsvc_e_waits(const struct zsvc_delivery *d, struct zsvc_real *r, int want)
 {
 	const struct zfdb_gw *e = zsvc_real_e(r, &d->mac);
 	const struct interface *br = zsvc_if_lookup(r->br);
 	int64_t late;
 
-	/* a step before is waited for, or the kernel has answered: refused */
-	if (!e || !br || e->wait || e->err) {
+	/*
+	 * A step before is waited for, the kernel has answered: refused, or a set of
+	 * another bridge domain with the same bridge and VLAN has asked first
+	 */
+	if (!e || !br || want < 0 || e->wait || e->err ||
+	    e->word != (want ? ZFDB_GW_ON : ZFDB_GW_OFF)) {
 		r->entry_from = 0;
 		return;
 	}
@@ -3790,7 +3796,7 @@ static bool zsvc_e_drive(struct zsvc_delivery *d, struct zsvc_real *r, int want,
 		r->entry_from = 0;
 		return true;
 	}
-	zsvc_e_waits(d, r);
+	zsvc_e_waits(d, r, want);
 	return false;
 }
 
@@ -4240,25 +4246,35 @@ static void zsvc_delivery_reclassify(struct zsvc_delivery *d)
 }
 
 /*
- * Whether a filter of zebra's on ifindex drops the frames to mac or may do so,
- * whoever it is of: an answer is missing, or it is one that an earlier zebra
- * left.
+ * Whether the filter o drops frames to mac, or may do so: an answer is missing,
+ * or what is at the key is no filter as zebra writes it, but for one that says
+ * that it is about another MAC.
  */
+static bool zsvc_f_may_drop(const struct zsvc_kobj *o, const struct ethaddr *mac)
+{
+	if (o->op && !memcmp(&o->op_mac, mac, ETH_ALEN))
+		return true;
+	switch (o->seen) {
+	case ZSVC_K_UNKNOWN:
+		return !memcmp(&o->mac, mac, ETH_ALEN);
+	case ZSVC_K_IN:
+		return !memcmp(&o->seen_mac, mac, ETH_ALEN);
+	case ZSVC_K_OTHER:
+		return is_zero_mac(&o->seen_mac) || !memcmp(&o->seen_mac, mac, ETH_ALEN);
+	case ZSVC_K_OUT:
+		break;
+	}
+	return false;
+}
+
+/* The same for all filters of zebra's on ifindex, whoever they are of */
 static bool zsvc_tc_drops(ifindex_t ifindex, const struct ethaddr *mac)
 {
 	struct zsvc_kobj **i;
 
-	darr_foreach_p (zsvc_kobjs, i) {
-		const struct zsvc_kobj *o = *i;
-
-		if (o->kind != ZSVC_KF || o->ifindex != ifindex)
-			continue;
-		if (o->op && !memcmp(&o->op_mac, mac, ETH_ALEN))
+	darr_foreach_p (zsvc_kobjs, i)
+		if ((*i)->kind == ZSVC_KF && (*i)->ifindex == ifindex && zsvc_f_may_drop(*i, mac))
 			return true;
-		if (o->seen != ZSVC_K_OUT &&
-		    !memcmp(o->seen == ZSVC_K_IN ? &o->seen_mac : &o->mac, mac, ETH_ALEN))
-			return true;
-	}
 	return false;
 }
 
@@ -4379,7 +4395,23 @@ static bool zsvc_tc_replacing(const struct zsvc_kobj *o)
 	darr_foreach_p (zsvc_kobjs, i)
 		if (*i != o && (*i)->kind == ZSVC_KF &&
 		    zsvc_tc_passed(o->ifindex, (*i)->ifindex) && (*i)->claimed && (*i)->want &&
-		    !memcmp(&(*i)->mac, &o->seen_mac, ETH_ALEN) && !zsvc_kobj_confirmed(*i))
+		    zsvc_f_may_drop(o, &(*i)->mac) && !zsvc_kobj_confirmed(*i))
+			return true;
+	return false;
+}
+
+/*
+ * Whether o may hold frames back from a gateway that has not come to its own
+ * filter yet: it is let go behind the same steps (zsvc_real_drive()).
+ */
+static bool zsvc_tc_early(const struct zsvc_kobj *o)
+{
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		if ((*i)->bound && !(*i)->filter_due &&
+		    ((*i)->cur.svi == o->ifindex || zsvc_above(*i, o->ifindex)) &&
+		    zsvc_f_may_drop(o, &(*i)->mac))
 			return true;
 	return false;
 }
@@ -4407,8 +4439,8 @@ static bool zsvc_tc_left(void)
  * kernel: it goes once the configuration is applied, the kernel's filters
  * are all read and it sits on the SVI of a bridge domain or on the bridge
  * under one, and only once the filters that replace it for its MAC are
- * confirmed in. One elsewhere is kept until it is judged there. False once
- * nothing of it is left to know.
+ * confirmed in and the gateways behind it are there. One elsewhere is kept
+ * until it is judged there. False once nothing of it is left to know.
  */
 static bool zsvc_tc_orphan(struct zsvc_kobj *o, struct interface *ifp)
 {
@@ -4419,7 +4451,7 @@ static bool zsvc_tc_orphan(struct zsvc_kobj *o, struct interface *ifp)
 	if (o->seen == ZSVC_K_UNKNOWN || o->seen == ZSVC_K_OUT)
 		return false;
 	if (!zrouter.mgmt_config_ready || !zebra_tc_filters_known() ||
-	    !zsvc_tc_on_svi(o->ifindex) || zsvc_tc_replacing(o))
+	    !zsvc_tc_on_svi(o->ifindex) || zsvc_tc_replacing(o) || zsvc_tc_early(o))
 		return true;
 	if (IS_ZEBRA_DEBUG_VXLAN && !o->error)
 		zlog_debug("frr-services: removing filter 0x%08x of %pEA at preference %u of %s, no set wants it",
@@ -4429,7 +4461,7 @@ static bool zsvc_tc_orphan(struct zsvc_kobj *o, struct interface *ifp)
 	 * bridge's own entry since. Once: a removal that is refused is tried
 	 * again, and the entry is judged by then.
 	 */
-	if (!o->error)
+	if (!o->error && o->seen == ZSVC_K_IN)
 		frr_each (zsvc_vplss, &zsvc_vplss, vpls)
 			if (vpls->binding.state == ZSVC_SVI_RESOLVED &&
 			    vpls->binding.svi_ifindex == o->ifindex)
@@ -4613,6 +4645,7 @@ static enum zsvc_kstate zsvc_tc_found(const struct tc_filter *f)
  */
 static int zsvc_tc_filter_event(const struct zebra_tc_filter_event *ev)
 {
+	static const struct ethaddr any = {};
 	const struct tc_filter *f = ev->filter;
 	struct zsvc_kobj **i;
 
@@ -4623,13 +4656,13 @@ static int zsvc_tc_filter_event(const struct zebra_tc_filter_event *ev)
 		struct zsvc_kobj key = { .kind = ZSVC_KF,
 					 .ifindex = f->ifindex,
 					 .handle = f->handle };
-		enum zsvc_kstate st;
 
 		if (!zsvc_tc_filter_zebras(f) || !zsvc_if_lookup(f->ifindex))
 			return 0;
-		st = zsvc_tc_found(f);
-		zsvc_kobj_seen(zsvc_kobj_get(&key), st,
-			       st == ZSVC_K_IN ? &f->u.flower.dst_mac : NULL);
+		zsvc_kobj_seen(zsvc_kobj_get(&key), zsvc_tc_found(f),
+			       CHECK_FLAG(f->u.flower.filter_bm, TC_FLOWER_DST_MAC)
+				       ? &f->u.flower.dst_mac
+				       : &any);
 		zsvc_irb_devices_schedule_run();
 		return 0;
 	}
@@ -4892,11 +4925,16 @@ static bool zsvc_delivery_detail(const struct zsvc_vpls *vpls, const struct zsvc
 			}
 			if (e && e->err) {
 				struct interface *br = zsvc_if_lookup(r->br);
+				const char *name = br ? br->name : "a device that is gone";
 
-				snprintfrr(buf, len,
-					   "the kernel refused the bridge's own entry for %pEA onto %s vlan %u (%s), retrying: the bridge does not deliver the MAC to this node",
-					   &d->mac, br ? br->name : "a device that is gone",
-					   r->vid, safe_strerror(e->err));
+				if (e->word == ZFDB_GW_OFF)
+					snprintfrr(buf, len,
+						   "the kernel refused to take the bridge's own entry for %pEA off %s vlan %u (%s), retrying: the bridge goes on delivering the MAC to this node",
+						   &d->mac, name, r->vid, safe_strerror(e->err));
+				else
+					snprintfrr(buf, len,
+						   "the kernel refused the bridge's own entry for %pEA onto %s vlan %u (%s), retrying: the bridge does not deliver the MAC to this node",
+						   &d->mac, name, r->vid, safe_strerror(e->err));
 				return true;
 			}
 			if (held && held->info && zebra_if_pd_trouble(held, buf, len))
@@ -5098,9 +5136,11 @@ static void zsvc_tenants_missing(void)
 	if (!zsvc_tenants_due)
 		return;
 	zsvc_tenants_due = false;
-	frr_each (zsvc_vrfs, &zsvc_vrfs, vrf)
-		if (!vrf->declared)
+	frr_each (zsvc_vrfs, &zsvc_vrfs, vrf) {
+		if (vrf->ended && !vrf->declared)
 			zsvc_bd_tenant_event(ZSVC_BD_EV_TENANT_MISSING, vrf->name);
+		vrf->ended = false;
+	}
 }
 
 /*
@@ -5251,6 +5291,7 @@ static void zsvc_vrf_finish(struct nb_cb_apply_finish_args *args)
 	if (args->deleted) {
 		if (vrf) {
 			vrf->declared = false;
+			vrf->ended = true;
 			zsvc_bd_tenant_event(ZSVC_BD_EV_TENANT_END, vrf->name);
 			zsvc_tenants_due = true;
 			zsvc_vrf_drop_if_unused(vrf);

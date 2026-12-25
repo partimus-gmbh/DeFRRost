@@ -523,6 +523,14 @@ static uint32_t looks(const struct lyd_node *node, const char *path, uint32_t li
 	return hits.looked_at;
 }
 
+/* a limit of 0 gives no node, whatever the path names */
+static bool none_found(const struct lyd_node *node, const char *path)
+{
+	struct yang_dnode_hits hits;
+
+	return yang_dnode_find_by_names(node, path, 0, &hits) && !hits.count && !hits.first;
+}
+
 static void many_siblings(void)
 {
 	struct lyd_node *tree = many_tenants(), *services, *vrf, *node;
@@ -559,19 +567,22 @@ static void many_siblings(void)
 	printf("   %u entries, %u XPath evaluations\n", entries, evaluations);
 	result("4,000 siblings below one node: read right", entries == SIBLINGS && !bad);
 	result("4,000 siblings below one node: no XPath evaluation", !evaluations);
-	/* one look finds the first node of a name, one more reads it */
+	/* no node is looked at but those found */
 	node = top_of(tree, "frr-vrf");
-	result("4,000 top-level siblings: two looks for a name",
-	       looks(node, "type", UINT32_MAX, 1) == 2 && looks(node, "../type", 1, 1) > 2 &&
-		       looks(node, "linux-vrf", UINT32_MAX, 0) == 1);
+	result("4,000 top-level siblings: one look for a name",
+	       looks(node, "type", UINT32_MAX, 1) == 1 && looks(node, "../type", 1, 1) > 1 &&
+		       looks(node, "linux-vrf", UINT32_MAX, 0) == 0);
 	node = lyd_child(services);
-	result("4,000 siblings below one node: two looks for a name",
-	       looks(services, "domain", UINT32_MAX, 1) == 2 &&
-		       looks(services, "domain/name", 1, 1) == 4 &&
-		       looks(node, "../domain/name", 1, 1) == 4 &&
-		       looks(services, "vpls", 1, 1) == 2 &&
-		       looks(services, "vpls", UINT32_MAX, SIBLINGS) == SIBLINGS + 1 &&
+	result("4,000 siblings below one node: one look for a name",
+	       looks(services, "domain", UINT32_MAX, 1) == 1 &&
+		       looks(services, "domain/name", 1, 1) == 2 &&
+		       looks(node, "../domain/name", 1, 1) == 2 &&
+		       looks(services, "vpls", 1, 1) == 1 &&
+		       looks(services, "vpls", UINT32_MAX, SIBLINGS) == SIBLINGS &&
 		       looks(services, "no-such-name", 1, 0) == 0);
+	result("none is asked for: none is found",
+	       none_found(services, ".") && none_found(services, "vpls") &&
+		       none_found(services, "domain/name") && none_found(services, "no-such-name"));
 	lyd_free_all(tree);
 }
 
