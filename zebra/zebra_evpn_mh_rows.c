@@ -485,13 +485,15 @@ void zevpn_rows_decide(struct zevpn_rows_plan *plan, const struct zevpn_rows_fac
 {
 	struct standing seen = { .facts = facts };
 	struct wish wish = {};
+	/* the wish of what the run before has left may not be known yet */
+	bool held = facts->left && !facts->start_over;
 
 	memset(plan, 0, sizeof(*plan));
-	if (!facts->segment && !facts->start_over && !closed_before(facts, false))
+	if (!facts->segment && held && !closed_before(facts, false))
 		return;
 	if (facts->segment && !facts->closed)
 		wish_all_active(&wish, facts);
-	else if (facts->segment || !facts->start_over)
+	else if (facts->segment || held)
 		wish_closed(&wish, facts);
 
 	memcpy(plan->want, wish.want, sizeof(plan->want));
@@ -504,11 +506,11 @@ void zevpn_rows_decide(struct zevpn_rows_plan *plan, const struct zevpn_rows_fac
 
 	if (!facts->segment) {
 		/* no VLAN is opened, and the path goes with the start */
-		plan->path_goes = facts->start_over;
-		if (!facts->start_over)
+		plan->path_goes = !held;
+		if (held)
 			plan_keep_trace(plan, facts);
 	} else {
-		plan->path_goes = facts->closed || facts->start_over;
+		plan->path_goes = facts->closed || !held;
 		if (!port_known(facts) && (facts->closed || !zebra_tc_vlans_none(&facts->evis))) {
 			struct zebra_tc_vlans every;
 
