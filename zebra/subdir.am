@@ -142,6 +142,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_es_vtep_said.c \
 	zebra/zebra_neigh.c \
 	zebra/zserv.c \
+	zebra/zserv_turn.c \
 	zebra/zebra_evpn_adapter.c \
 	# end
 
@@ -268,6 +269,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_vlan_set.h \
 	zebra/zebra_vxlan_if.h \
 	zebra/zserv.h \
+	zebra/zserv_turn.h \
 	zebra/zebra_evpn_adapter.h \
 	zebra/zebra_evpn_adapter_dev.h \
 	# end

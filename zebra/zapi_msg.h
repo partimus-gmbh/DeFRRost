@@ -36,6 +36,15 @@ extern "C" {
 extern void zserv_handle_commands(struct zserv *client,
 				  struct stream_fifo *fifo);
 
+/*
+ * Whether the handler of command can put something into the meta queue: such a
+ * message waits for room there. The table of the handlers says it.
+ */
+extern bool zapi_command_queues(uint16_t command);
+
+/* Whether what runs now may queue: no handler, or one that says it does. */
+extern bool zapi_handler_may_queue(void);
+
 extern int zsend_vrf_add(struct zserv *zclient, struct zebra_vrf *zvrf);
 extern int zsend_vrf_delete(struct zserv *zclient, struct zebra_vrf *zvrf);
 extern int zsend_interface_add(struct zserv *zclient, struct interface *ifp);

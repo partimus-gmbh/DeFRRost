@@ -522,6 +522,7 @@ tests/lib/test_vrf_zapi_add_case.c
 tests/lib/test_vty_backup.c
 tests/lib/test_vty_stage.c
 tests/lib/test_work_queue_free.c
+tests/lib/test_yang_child_names.c
 tests/lib/test_yang_enum.c
 tests/lib/test_zapi_evpn.c
 tests/lib/test_zapi_nexthop_cmp.c
@@ -579,6 +580,7 @@ tests/zebra/test_rib_update.c
 tests/zebra/test_zebra_bd_tenant.c
 tests/zebra/test_zebra_client_queue.c
 tests/zebra/test_zebra_client_session.c
+tests/zebra/test_zebra_command_queues.c
 tests/zebra/test_zebra_connected.c
 tests/zebra/test_zebra_connected_rib.c
 tests/zebra/test_zebra_errors.c
@@ -649,6 +651,7 @@ tests/zebra/test_zebra_vrf_table.c
 tests/zebra/test_zebra_vrf_told.c
 tests/zebra/test_zebra_vrrp_inst.c
 tests/zebra/test_zebra_vxlan_sg.c
+tests/zebra/test_zebra_zserv_turn.c
 vrrpd/vrrp_backend.h
 vrrpd/vrrp_cli.c
 vrrpd/vrrp_services.c
@@ -765,5 +768,7 @@ zebra/zebra_vrf_settings.c
 zebra/zebra_vrf_settings.h
 zebra/zebra_vrrp_inst.c
 zebra/zebra_vrrp_inst.h
+zebra/zserv_turn.c
+zebra/zserv_turn.h
 # also
 # warnings wait

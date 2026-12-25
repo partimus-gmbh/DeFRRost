@@ -63,6 +63,8 @@ static void check(const char *name, bool ok)
 
 #define MSG_SIZE (ZEBRA_HEADER_SIZE + 5)
 #define ROUNDS	 100
+/* the messages of one peer */
+#define MESSAGES_MAX 3000
 /* more results than zebra lets wait beside a meta queue that runs */
 #define RESULTS_MANY 2000
 
@@ -74,6 +76,8 @@ struct peer {
 	struct zserv *client;
 	uint32_t sent;
 	uint32_t handled;
+	/* which of the messages sent queue nothing, by their number */
+	bool direct[MESSAGES_MAX];
 };
 
 static struct peer peers[3];
@@ -227,13 +231,15 @@ static unsigned int run_until_idle(void)
 	return UINT_MAX;
 }
 
-static void send_messages(struct peer *p, unsigned int n, uint8_t cost)
+static void send_command(struct peer *p, unsigned int n, uint16_t command, uint8_t cost)
 {
 	struct stream *s = stream_new(MSG_SIZE);
 
 	while (n--) {
 		stream_reset(s);
-		zclient_create_header(s, ZEBRA_ROUTE_ADD, VRF_DEFAULT);
+		zclient_create_header(s, command, VRF_DEFAULT);
+		assert(p->sent < MESSAGES_MAX);
+		p->direct[p->sent] = command != ZEBRA_ROUTE_ADD;
 		stream_putl(s, p->sent++);
 		stream_putc(s, cost);
 		stream_putw_at(s, 0, stream_get_endp(s));
@@ -241,6 +247,17 @@ static void send_messages(struct peer *p, unsigned int n, uint8_t cost)
 	}
 	stream_free(s);
 	run_reader(p);
+}
+
+static void send_messages(struct peer *p, unsigned int n, uint8_t cost)
+{
+	send_command(p, n, ZEBRA_ROUTE_ADD, cost);
+}
+
+/* The messages of a command whose handler never queues anything. */
+static void send_direct(struct peer *p, unsigned int n)
+{
+	send_command(p, n, ZEBRA_SVC_VRRP_STATE, 0);
 }
 
 /*
@@ -424,6 +441,52 @@ static void later_client_waits_behind(void)
 	run_until_idle();
 	check("a client that comes later does not pass one that waits",
 	      !strcmp(order, "AAAB") && !disorder);
+	stop();
+}
+
+/* The queue is full and stays full, A stands in line for it. */
+static void direct_messages_do_not_wait(void)
+{
+	start(3, 4);
+	send_messages(&peers[0], 10, 1);
+	run_until_idle();
+	send_direct(&peers[1], 3);
+	run_until_idle();
+	check("a message that queues nothing waits for no room and no other client",
+	      !strcmp(order, "AAAABBB") && !disorder);
+
+	/* C's second message has to wait, what comes behind it waits with it */
+	send_direct(&peers[2], 1);
+	send_messages(&peers[2], 1, 1);
+	send_direct(&peers[2], 2);
+	run_until_idle();
+	check("it waits behind a message of its own client that does",
+	      !strcmp(order, "AAAABBBC") && zebra_rib_meta_queue_size() == 4 && !disorder);
+
+	/* A is the first in line, C the next */
+	items_done(4);
+	run_until_idle();
+	check("the line stays as it is for those that need room",
+	      !strcmp(order, "AAAABBBCAAAA") && !disorder);
+	items_done(4);
+	run_until_idle();
+	check("what waited behind it comes with it, in the turn of its client",
+	      !strcmp(order, "AAAABBBCAAAACCCAA") && !disorder);
+	stop();
+}
+
+/* More messages wait than a turn may have, since the limit became lower. */
+static void direct_turn_is_bounded(void)
+{
+	unsigned int calls;
+
+	start(2, 8);
+	send_direct(&peers[0], 8);
+	send_direct(&peers[1], 3);
+	set_limit(2);
+	calls = run_until_idle();
+	check("a client takes turns with others when it queues nothing",
+	      !strcmp(order, "AABBAABAAAA") && calls <= ROUNDS / 4 && !disorder);
 	stop();
 }
 
@@ -654,8 +717,9 @@ static void results_wait(void)
 
 /*
  * Every order of up to depth of these, on n clients. After each: zebra
- * comes to rest, at rest nobody waits while there is room, and with the
- * items done one by one all messages of the clients still there are
+ * comes to rest, at rest nobody waits while there is room and no message that
+ * queues nothing is the next of its client, and with the items done one by one
+ * all messages of the clients still there are
  * handled, each once and in order.
  */
 enum step {
@@ -670,6 +734,7 @@ enum client_step {
 	SEND_ONE,
 	SEND_MANY,
 	SEND_NO_WORK,
+	SEND_DIRECT,
 	CLOSE,
 	CLIENT_STEPS,
 };
@@ -705,6 +770,9 @@ static void run_step(unsigned int step)
 	case SEND_NO_WORK:
 		send_messages(p, 1, 0);
 		return;
+	case SEND_DIRECT:
+		send_direct(p, 1);
+		return;
 	case CLOSE:
 		close_peer(p);
 		return;
@@ -719,6 +787,15 @@ static bool all_handled(void)
 	return true;
 }
 
+static bool direct_waits(void)
+{
+	for (unsigned int i = 0; i < npeers; i++)
+		if (peers[i].fd >= 0 && peers[i].handled != peers[i].sent &&
+		    peers[i].direct[peers[i].handled])
+			return true;
+	return false;
+}
+
 /* What is wrong at the end of an order of steps, NULL for nothing. */
 static const char *settles(void)
 {
@@ -729,6 +806,8 @@ static const char *settles(void)
 			return "a message changed its place";
 		if (all_handled())
 			return NULL;
+		if (direct_waits())
+			return "a message that queues nothing waits";
 		if (zebra_rib_meta_queue_size() < zrouter.packets_to_process)
 			return "a client waits while there is room";
 		if (!zebra_rib_meta_queue_size())
@@ -812,6 +891,8 @@ int main(int argc, char **argv)
 	room_wakes_one_once();
 	waiting_clients_take_turns();
 	later_client_waits_behind();
+	direct_messages_do_not_wait();
+	direct_turn_is_bounded();
 	flush_wakes();
 	close_of_others();
 	messages_without_work();

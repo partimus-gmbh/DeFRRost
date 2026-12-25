@@ -10,9 +10,9 @@
  *
  * The router of an l3vpn holds settings of the l3vpn's VRF. The VRF may
  * not exist yet, may go and come back, and the l3vpn may name another one:
- * zvs_plan() decides what changes, here on each commit that changes an
- * l3vpn's router or its vrf and on each VRF zebra gains or loses, and the
- * changes call the setters frr-zebra's settings of a VRF call.
+ * zvs_plan() decides what changes, once at the end of each commit that
+ * changes an l3vpn's router or its vrf and on each VRF zebra gains or loses,
+ * and the changes call the setters frr-zebra's settings of a VRF call.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -332,6 +332,8 @@ static struct yang_data *router_state_fpm_module_get_elem(struct nb_cb_get_elem_
  */
 static struct zvs_setting *router_vrf_applied;
 static struct event *router_vrf_event;
+/* a finish of the open transaction changed a vrf entry */
+static bool router_vrf_due;
 
 /* The VRFs zebra has, with their generation (a darr). */
 static struct zvs_vrf *router_vrfs(void)
@@ -404,7 +406,7 @@ static void router_vrf_setting(const struct zvs_setting *s, const char *name, bo
 	}
 }
 
-void zebra_router_vrf_reconcile(const struct lyd_node *tree)
+static void router_vrf_reconcile(const struct lyd_node *tree)
 {
 	struct zvs_setting *wanted = NULL;
 	struct zvs_vrf *vrfs = router_vrfs();
@@ -434,7 +436,7 @@ void zebra_router_vrf_reconcile(const struct lyd_node *tree)
 
 static void router_vrf_reconcile_event(struct event *event)
 {
-	zebra_router_vrf_reconcile(running_config->dnode);
+	router_vrf_reconcile(running_config->dnode);
 }
 
 void zebra_router_vrf_changed(void)
@@ -444,8 +446,33 @@ void zebra_router_vrf_changed(void)
 	event_add_event(zrouter.master, router_vrf_reconcile_event, NULL, 0, &router_vrf_event);
 }
 
+/*
+ * Behind the last finish of a transaction: one look for all vrf entries it
+ * changed. A look reads every entry and every VRF, so one per entry would
+ * cost the entries of the commit times those of the configuration.
+ */
+static int router_vrf_transaction_applied(const struct nb_transaction_applied_args *args)
+{
+	if (!router_vrf_due)
+		return 0;
+	router_vrf_due = false;
+	router_vrf_reconcile(args->new_tree);
+	return 0;
+}
+
+void zebra_router_vrf_entry_changed(void)
+{
+	router_vrf_due = true;
+}
+
+void zebra_router_vrf_init(void)
+{
+	hook_register(nb_transaction_applied, router_vrf_transaction_applied);
+}
+
 void zebra_router_vrf_terminate(void)
 {
+	hook_unregister(nb_transaction_applied, router_vrf_transaction_applied);
 	event_cancel(&router_vrf_event);
 	zvs_applied_free(&router_vrf_applied);
 }
@@ -455,7 +482,7 @@ void zebra_router_vrf_terminate(void)
  */
 static void router_vrf_entry_finish(struct nb_cb_apply_finish_args *args)
 {
-	zebra_router_vrf_reconcile(args->tree);
+	zebra_router_vrf_entry_changed();
 }
 
 /* clang-format off */
