@@ -20,6 +20,7 @@
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_fe_adapter.h"
 #include "mgmtd/mgmt_startup.h"
+#include "lib/mgmt_backends.h"
 
 #define _dbg		    debug_fe_client
 #define _log_err	    log_err_fe_client
@@ -30,12 +31,8 @@ static bool mgmt_fe_connected;
 
 static uint64_t mgmt_client_id_next;
 
-char const *const mgmt_daemons[] = {
-	"zebra",
-#ifdef HAVE_STATICD
-	"staticd",
-#endif
-};
+/* the daemons whose files mgmtd reads at its start (python/mgmt_backends.py) */
+char const *const mgmt_daemons[] = { MGMT_OWNED_DAEMONS };
 uint mgmt_daemons_count = array_size(mgmt_daemons);
 
 

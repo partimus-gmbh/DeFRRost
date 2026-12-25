@@ -16,7 +16,7 @@ harness's own end check passes.
 
 The clear goes through vtysh to mgmtd, which runs the RPC in its backends:
 the backends (zebra, staticd) have no log commands of their own
-(lib/libfrr.c, FRR_MGMTD_BACKEND), and `vtysh -d staticd -c 'clear log
+(the "owned" daemons of python/mgmt_backends.py), and `vtysh -d staticd -c 'clear log
 cmdline-targets'` sends nothing and exits 0 (lib/log_cli.c is
 VTYSH_NON_MGMTD in python/xref2vtysh.py).
 """

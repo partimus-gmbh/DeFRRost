@@ -797,6 +797,97 @@ void mgmt_be_xpath_register_write(struct vty *vty, const char *type_str)
 }
 
 /*
+ * The path of xpath, a schema path, with the keys of each list on it in
+ * brackets ("/m:a/l[k1,k2]/x"): what a consumer of the data, which knows
+ * no schema, needs to tell the entries of a list apart. xpath as it is
+ * when the schema does not have it.
+ */
+static char *be_xpath_keyed(const char *xpath)
+{
+	const struct lysc_node *snode, *node, *child;
+	const struct lysc_node *path[64];
+	uint32_t llopts = 0;
+	char *keyed = NULL;
+	bool first_key;
+	uint n = 0, top;
+
+	ly_temp_log_options(&llopts);
+	snode = yang_find_snode(ly_native_ctx, xpath, 0);
+	ly_temp_log_options(NULL);
+	if (!snode)
+		return darr_strdup(xpath);
+	for (node = snode; node && n < array_size(path); node = node->parent)
+		if (!(node->nodetype & (LYS_CHOICE | LYS_CASE)))
+			path[n++] = node;
+	if (node)
+		return darr_strdup(xpath);
+	top = n;
+	while (n--) {
+		node = path[n];
+		/* the module is named where it changes, as in JSON */
+		if (n + 1 == top || node->module != path[n + 1]->module)
+			darr_in_strcatf(keyed, "/%s:%s", node->module->name, node->name);
+		else
+			darr_in_strcatf(keyed, "/%s", node->name);
+		if (node->nodetype != LYS_LIST)
+			continue;
+		first_key = true;
+		LY_LIST_FOR (lysc_node_child(node), child) {
+			if (!lysc_is_key(child))
+				continue;
+			darr_in_strcatf(keyed, "%s%s", first_key ? "[" : ",", child->name);
+			first_key = false;
+		}
+		if (!first_key)
+			darr_in_strcat(keyed, "]");
+	}
+	return keyed;
+}
+
+static void be_xpath_map_json(struct json_object *jarray, struct mgmt_be_xpath_map *maps)
+{
+	struct json_object *jmap, *jclients;
+	struct mgmt_be_xpath_map *map;
+	mgmt_be_client_id_t id;
+	char *keyed;
+
+	darr_foreach_p (maps, map) {
+		jmap = json_object_new_object();
+		json_object_string_add(jmap, "xpath", map->xpath_prefix);
+		keyed = be_xpath_keyed(map->xpath_prefix);
+		json_object_string_add(jmap, "keyed", keyed);
+		darr_free(keyed);
+		jclients = json_object_new_array();
+		FOREACH_BE_CLIENT_BITS (id, map->clients)
+			if (id < darr_len(mgmt_be_client_names))
+				json_object_array_add(jclients, json_object_new_string(
+									mgmt_be_client_names[id]));
+		json_object_object_add(jmap, "clients", jclients);
+		json_object_array_add(jarray, jmap);
+	}
+}
+
+void mgmt_be_xpath_register_json(struct vty *vty, const char *type_str)
+{
+	struct json_object *json = json_object_new_object();
+	struct json_object *jarray = json_object_new_array();
+
+	switch (type_str[0]) {
+	case 'c':
+		be_xpath_map_json(jarray, be_cfg_xpath_map);
+		break;
+	case 'o':
+		be_xpath_map_json(jarray, be_oper_xpath_map);
+		break;
+	default:
+		be_xpath_map_json(jarray, be_rpc_xpath_map);
+		break;
+	}
+	json_object_object_add(json, type_str, jarray);
+	vty_json(vty, json);
+}
+
+/*
  * Should replace this with proper YANG module
  */
 void mgmt_be_adapter_show_xpath_registries(struct vty *vty, const char *xpath)

@@ -17,6 +17,7 @@
 #include "lib/libfrr.h"
 #include "lib/log.h"
 #include "lib/memory.h"
+#include "lib/mgmt_be_client.h"
 #include "lib/nexthop.h"
 #include "lib/privs.h"
 #include "lib/sigevent.h"
@@ -117,6 +118,14 @@ static const char *const vrrp_mgmt_config_xpaths[] = {
 	VRRP_SERVICES_CONFIG_XPATHS,
 };
 
+static const struct mgmt_be_client_cbs vrrp_mgmt_backend = {
+	.config_first = true,
+	.config_xpaths = vrrp_mgmt_config_xpaths,
+	.nconfig_xpaths = array_size(vrrp_mgmt_config_xpaths),
+	/* frr-vrrpd is not in mgmtd's schema */
+	.no_notifications = true,
+};
+
 /* clang-format off */
 FRR_DAEMON_INFO(vrrpd, VRRP,
 	.vty_port = VRRP_VTY_PORT,
@@ -130,11 +139,8 @@ FRR_DAEMON_INFO(vrrpd, VRRP,
 	.yang_modules = vrrp_yang_modules,
 	.n_yang_modules = array_size(vrrp_yang_modules),
 
-	.mgmt_config_xpaths = vrrp_mgmt_config_xpaths,
-	.n_mgmt_config_xpaths = array_size(vrrp_mgmt_config_xpaths),
-
 	/* the access- and prefix-lists and the vrrp sets come from mgmtd */
-	.flags = FRR_POLICY_BACKEND,
+	.mgmt_backend = &vrrp_mgmt_backend,
 );
 /* clang-format on */
 
@@ -163,7 +169,7 @@ int main(int argc, char **argv, char **envp)
 
 	/*
 	 * mgmtd owns the lists and sends both kinds: no commands of their own
-	 * (FRR_POLICY_BACKEND). vrrpd applies none, a vty's access-class names
+	 * (a backend of mgmtd). vrrpd applies none, a vty's access-class names
 	 * one.
 	 */
 	access_list_init_new(true);

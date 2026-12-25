@@ -22,9 +22,15 @@ struct nb_transaction_applied_args;
 extern int bgp_model_transaction_applied(const struct nb_transaction_applied_args *args);
 
 /*
- * In model mode: connect to mgmtd as the backend of the BGP model. When an
- * open connection to mgmtd closes, end is called from an event of master: it
- * ends bgpd and does not return.
+ * bgpd as a backend of mgmtd: its paths and callbacks, from which libfrr
+ * builds the process's client (frr_daemon_info.mgmt_backend).
+ */
+struct mgmt_be_client_cbs;
+extern const struct mgmt_be_client_cbs bgp_model_backend;
+
+/*
+ * The backend of the BGP model. When an open connection to mgmtd closes,
+ * end is called from an event of master: it ends bgpd and does not return.
  */
 extern void bgp_model_init(struct event_loop *master, void (*end)(void));
 

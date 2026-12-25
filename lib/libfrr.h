@@ -51,21 +51,12 @@ extern "C" {
  * normally only be done from mgmtd.
  */
 #define FRR_LOAD_YANG_LIBRARY (1 << 8)
-/* Set FRR_MGMTD_BACKEND when mgmtd owns this daemon's host and logging
- * configuration: the daemon installs no host or logging commands of its own
- * (frr_init()) and gets frr-host and frr-logging from mgmtd, so it lists both
- * in its config_xpaths. vtysh sends those commands to mgmtd instead of the
- * daemon by the static mask VTYSH_MGMT_BACKEND (vtysh/vtysh.h): the flag,
- * the subscriptions and the mask must name the same daemons. A daemon that
- * is a backend of mgmtd for other modules only (bgpd --model) does not set
- * it.
- */
-#define FRR_MGMTD_BACKEND (1 << 9)
 /* Set FRR_POLICY_BACKEND when the daemon gets its route-maps and access-
- * and prefix-lists from mgmtd and has no client of mgmtd of its own:
- * frr_init() creates one for them (lib/mgmt_be_policy.h). The daemon
- * initialises the route-map and list engines for a backend. Their
- * configuration is model-driven (lib/model_driven.h).
+ * and prefix-lists from mgmtd and has no paths of its own there (no
+ * frr_daemon_info.mgmt_backend): frr_init() creates the process's client
+ * for them (lib/mgmt_be_daemon.h). The daemon initialises the route-map
+ * and list engines for a backend. Their configuration is model-driven
+ * (lib/model_driven.h).
  */
 #define FRR_POLICY_BACKEND (1 << 10)
 
@@ -162,11 +153,12 @@ struct frr_daemon_info {
 	size_t n_yang_modules;
 
 	/*
-	 * FRR_POLICY_BACKEND: more config paths the process's client of mgmtd
-	 * subscribes besides the policy roots (lib/mgmt_be_policy.h).
+	 * The daemon as a backend of mgmtd: its own configuration, operational,
+	 * notification and RPC paths and its callbacks. frr_init() creates the
+	 * process's one client of mgmtd from it, with the policy roots
+	 * (lib/mgmt_be_daemon.h). NULL: no paths of its own.
 	 */
-	const char *const *mgmt_config_xpaths;
-	size_t n_mgmt_config_xpaths;
+	const struct mgmt_be_client_cbs *mgmt_backend;
 
 	bool log_always;
 

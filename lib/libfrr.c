@@ -35,7 +35,7 @@
 #include "systemd.h"
 #include "json.h"
 #include "mgmt_be_client.h"
-#include "mgmt_be_policy.h"
+#include "mgmt_be_daemon.h"
 #include "filter.h"
 #include "plist.h"
 #include "routemap.h"
@@ -733,7 +733,7 @@ struct event_loop *frr_init(void)
 		cmd_init(-1);
 	else {
 		cmd_init(1);
-		if (!(di->flags & FRR_MGMTD_BACKEND)) {
+		if (!mgmt_be_daemon_owned(di->name)) {
 			host_cli_init();
 			log_cli_init();
 		}
@@ -755,9 +755,13 @@ struct event_loop *frr_init(void)
 	nb_init(master, di->yang_modules, di->n_yang_modules,
 		(di->flags & FRR_LOAD_YANG_LIBRARY) != 0);
 
-	if (di->flags & FRR_POLICY_BACKEND)
-		mgmt_be_policy_client_create(master, di->name, di->instance,
-					     di->mgmt_config_xpaths, di->n_mgmt_config_xpaths);
+	/*
+	 * The client exists before any configuration: the daemon's own vty
+	 * and file refuse what it takes from mgmtd. It connects once the event
+	 * loop runs.
+	 */
+	if (di->mgmt_backend || (di->flags & FRR_POLICY_BACKEND))
+		mgmt_be_daemon_client_create(master, di->name, di->instance, di->mgmt_backend);
 
 	frr_memory_init(master);
 
@@ -934,11 +938,11 @@ static void frr_config_read_in(struct event *t)
 }
 
 /*
- * A daemon that gets its policy objects from mgmtd (FRR_POLICY_BACKEND)
- * reads its own file once mgmtd's first configuration of them is
- * applied, so that a name the file binds (a route-map of
- * a redistribution, an access-class) names an object that is there. At
- * most VTY_NB_WAIT_SEC: without mgmtd the file is read after it, logged.
+ * A daemon whose client of mgmtd asks for its full configuration first
+ * (config_first) reads its own file once that configuration is applied,
+ * so that a name the file binds (a route-map of a redistribution, an
+ * access-class) names an object that is there. At most VTY_NB_WAIT_SEC:
+ * without mgmtd the file is read after it, logged.
  */
 static bool config_read_scheduled;
 
@@ -971,7 +975,7 @@ void frr_config_fork(void)
 			exit(0);
 		}
 
-		if ((di->flags & FRR_POLICY_BACKEND) && mgmt_be_client_config_awaited(NULL)) {
+		if (mgmt_be_client_config_awaited(NULL)) {
 			hook_register(mgmt_be_client_config_arrived, frr_config_read_on_arrival);
 			event_add_timer(master, frr_config_read_late, NULL, VTY_NB_WAIT_SEC,
 					&di->read_in);
@@ -1192,7 +1196,7 @@ void frr_fini(void)
 {
 	hook_call(frr_fini);
 
-	mgmt_be_policy_client_destroy();
+	mgmt_be_daemon_client_destroy();
 
 	/*
 	 * The library owns the route-maps and lists a process holds, whoever

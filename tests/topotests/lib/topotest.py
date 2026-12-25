@@ -14,6 +14,7 @@ import difflib
 import errno
 import functools
 import glob
+import importlib.util
 import json
 import os
 import platform
@@ -38,6 +39,21 @@ from munet.testing.util import retry
 
 from lib import micronet
 from lib.kernel_routes import kernel_routes
+
+
+def _load_mgmt_backends():
+    """python/mgmt_backends.py of the source tree: the daemons mgmtd owns a
+    part of and the ones started with it."""
+    path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "../../../python/mgmt_backends.py"
+    )
+    spec = importlib.util.spec_from_file_location("mgmt_backends", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+mgmt_backends = _load_mgmt_backends()
 
 g_pytest_config = None
 
@@ -2184,21 +2200,16 @@ class Router(Node):
                 self.cmd('echo "agentXSocket /etc/frr/agentx" >> /etc/snmp/frr.conf')
                 self.cmd('echo "mibs +ALL" > /etc/snmp/snmp.conf')
 
-            if (daemon == "zebra") and (self.daemons["mgmtd"] == 0):
-                # Add mgmtd with zebra - if it exists
-                mgmtd_path = os.path.join(self.daemondir, "mgmtd")
-                if os.path.isfile(mgmtd_path):
-                    self.daemons["mgmtd"] = 1
-                    self.daemons_options["mgmtd"] = ""
-                    # Auto-Started mgmtd has no config, so it will read from zebra config
-
-            if (daemon == "zebra") and (self.daemons["staticd"] == 0):
-                # Add staticd with zebra - if it exists
-                staticd_path = os.path.join(self.daemondir, "staticd")
-                if os.path.isfile(staticd_path):
-                    self.daemons["staticd"] = 1
-                    self.daemons_options["staticd"] = ""
-                    # Auto-Started staticd has no config, so it will read from zebra config
+            if daemon == "zebra":
+                # The daemons started with every configuration start with
+                # zebra, those that exist. Started so, they have no file of
+                # their own: mgmtd reads zebra's.
+                for other in mgmt_backends.always():
+                    if other == daemon or self.daemons.get(other) != 0:
+                        continue
+                    if os.path.isfile(os.path.join(self.daemondir, other)):
+                        self.daemons[other] = 1
+                        self.daemons_options[other] = ""
 
         else:
             logger.warning("No daemon {} known".format(daemon))
@@ -2792,7 +2803,7 @@ class Router(Node):
             return daemon in output
 
         def _check_connected_to_mgmtd(self, daemon):
-            if daemon == "staticd" or daemon == "zebra":
+            if daemon in mgmt_backends.owned():
                 output = self.cmd("vtysh -c 'show mgmt backend-adapter all'")
                 return daemon in output
             else:
