@@ -246,6 +246,7 @@ frr_northbound*
 /zebra/test_fec_label
 /zebra/test_label_chunks
 /zebra/test_lm_plugin
+/zebra/test_netlink_walk
 /zebra/test_nhg_evpn_labels
 /zebra/test_nhg_resolved
 /zebra/test_rib_update
