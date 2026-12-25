@@ -208,8 +208,8 @@ extern void bgp_model_evpn_subnets_synced(void);
 
 /*
  * Whether a bridge domain of the tenant of the instance bgp_vrf has the
- * subnet p, and func called with each subnet they have (more than once
- * where two have it). func changes none.
+ * subnet p, and func called with each subnet they have, once also where two
+ * have it. func changes none.
  */
 extern bool bgp_model_evpn_ipvrf_has_subnet(const struct bgp *bgp_vrf, const struct prefix *p);
 extern void bgp_model_evpn_ipvrf_subnets(struct bgp *bgp_vrf,
