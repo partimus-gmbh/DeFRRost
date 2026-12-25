@@ -128,6 +128,16 @@ struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi)
 	return (struct bgp_path_nht_result){ .says = true, .valid = true };
 }
 
+/* The neighbors gave their first routes, and the case does not say how. */
+static bool first_routes_in;
+
+bool __real_bgp_evpn_first_routes_in(void);
+bool __wrap_bgp_evpn_first_routes_in(void);
+bool __wrap_bgp_evpn_first_routes_in(void)
+{
+	return first_routes_in || __real_bgp_evpn_first_routes_in();
+}
+
 /* What a case stands on, not under test: without it the case says nothing. */
 static void given(const char *what, bool holds)
 {
@@ -1706,6 +1716,7 @@ static bool port_is_free(void)
 {
 	bool right;
 
+	first_routes_in = true;
 	segment_comes(false);
 	/* the last look before the wait is behind this node's own route */
 	right = strstr(told_port, "wait 7 member");
@@ -1737,6 +1748,7 @@ static bool port_is_shut(void)
 {
 	bool right;
 
+	first_routes_in = true;
 	segment_comes(false);
 	given("the wait", wait_ends());
 	told_port[0] = told_zebra[0] = '\0';
@@ -1776,11 +1788,39 @@ static bool port_is_shut(void)
 	return right;
 }
 
+static void first_routes(bool in)
+{
+	first_routes_in = in;
+	bgp_evpn_df_mark_all();
+	settled();
+}
+
+/* The last session goes: nobody knows who else opens. Then one is back, and gives its routes. */
+static bool single_active_waits_for_first_routes(void)
+{
+	bool right;
+
+	first_routes_in = true;
+	segment_comes(false);
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	zebra_names_segment(9, true);
+	settled();
+	given("the wait", wait_ends());
+	told_port[0] = told_zebra[0] = '\0';
+	first_routes(false);
+	right = zebra_heard("100 not 9, 200 not 9") && !waits();
+	first_routes(true);
+	return right && zebra_heard("") && waits() && wait_ends() &&
+	       zebra_heard("100 open 9, 200 open 9");
+}
+
 /* A single-active segment opens each EVI by its word, behind a wait each time. */
 static bool single_active_opens(void)
 {
 	bool right;
 
+	first_routes_in = true;
 	segment_comes(false);
 	given("the wait", wait_ends());
 	told_port[0] = told_zebra[0] = '\0';
@@ -1816,6 +1856,7 @@ static bool disabled_is_shut(void)
 {
 	bool right;
 
+	first_routes_in = true;
 	segment_comes(false);
 	given("the wait", wait_ends());
 	told_port[0] = told_zebra[0] = '\0';
@@ -2875,6 +2916,7 @@ static bool single_active_waits_for_the_table(void)
 	struct event **table = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
 	bool right;
 
+	first_routes_in = true;
 	leaves = SINGLE_ACTIVE;
 	given("the mode", configured(""));
 	event_add_timer(bm->master, no_time_is_up, NULL, 100, table);
@@ -3056,6 +3098,8 @@ int main(int argc, char **argv)
 		{ "the port of an all-active segment is free behind the wait", port_is_free },
 		{ "a node with the other mode shuts it until it goes", port_is_shut },
 		{ "single-active opens behind a wait each time", single_active_opens },
+		{ "a single-active EVI waits for the first routes",
+		  single_active_waits_for_first_routes },
 		{ "a single-active EVI waits for the table behind a restart",
 		  single_active_waits_for_the_table, true },
 		{ "a disabled segment is shut and begins anew", disabled_is_shut },
@@ -3070,6 +3114,7 @@ int main(int argc, char **argv)
 		ac_influenced = "";
 		if (!cases[i].ac_df)
 			ac_influenced = AC_OFF;
+		first_routes_in = false;
 		start_over();
 		check(cases[i].name, cases[i].holds());
 	}

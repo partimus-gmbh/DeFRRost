@@ -463,6 +463,9 @@ def graceful_restart_waits_for_the_table(tgen, driver):
 
     for name in ("leaf1", "leaf3"):
         start_is_over(tgen.gears[name])
+    # its sessions are new ones
+    within(60, sessions(tgen, "leaf1"), "the sessions of leaf1")
+    end_of_rib(tgen, "leaf1")
     start(tgen, driver, "single-active")
     edit_ok(
         leaf2,
