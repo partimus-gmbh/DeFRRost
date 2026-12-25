@@ -1757,20 +1757,27 @@ static const char *told_text(struct stream *s)
 	return "?";
 }
 
-/* What bgpd was told, in its order, and where zebra has the MAC then */
-static void check_told(struct zserv *bgpd, const char *name, const char *want,
-		       const char *want_place)
+/* zebra does what it has to, and hears of it */
+static void all_done(void)
 {
-	char told[256] = "";
-	struct stream *s;
 	unsigned int i;
-	bool ok;
 
 	work();
 	for (i = 0; i < 4 && n_asked; i++) {
 		answer();
 		work();
 	}
+}
+
+/* What bgpd was told, in its order, and where zebra has the MAC then */
+static void check_told(struct zserv *bgpd, const char *name, const char *want,
+		       const char *want_place)
+{
+	char told[256] = "";
+	struct stream *s;
+	bool ok;
+
+	all_done();
 	while ((s = stream_fifo_pop(bgpd->obuf_fifo))) {
 		snprintfrr(told + strlen(told), sizeof(told) - strlen(told), "%s%s",
 			   told[0] ? ", " : "", told_text(s));
@@ -3196,6 +3203,109 @@ static void gateway_shown(void)
 	br_ends();
 }
 
+/* The route that bgpd has for the MAC: who sent it, and why it is not in force. "-" without one */
+static void check_route_shown(const char *name, const char *want)
+{
+	struct json_object *json = json_object_new_object();
+	struct json_object *json_mac = NULL, *json_route = NULL, *value = NULL;
+	char key[ETHER_ADDR_STRLEN], got[128] = "-";
+	bool ok;
+
+	all_done();
+	prefix_mac2str(&addr, key, sizeof(key));
+	if (mac())
+		zebra_evpn_print_mac(mac(), NULL, json);
+	if (json_object_object_get_ex(json, key, &json_mac) &&
+	    json_object_object_get_ex(json_mac, "bgpRoute", &json_route)) {
+		json_object_object_get_ex(json_route, "vtep", &value);
+		snprintfrr(got, sizeof(got), "%s", json_object_get_string(value));
+		if (json_object_object_get_ex(json_route, "esi", &value))
+			strlcat(got, " segment", sizeof(got));
+		if (!json_object_object_get_ex(json_route, "mmSeqNum", &value) ||
+		    (uint32_t)json_object_get_int64(value) != sequence)
+			strlcat(got, " wrong sequence", sizeof(got));
+		json_object_object_get_ex(json_route, "inForce", &value);
+		strlcat(got, json_object_get_boolean(value) ? " in force" : " not", sizeof(got));
+		if (json_object_object_get_ex(json_route, "reason", &value))
+			snprintfrr(got + strlen(got), sizeof(got) - strlen(got), ", %s",
+				   json_object_get_string(value));
+	}
+	json_object_free(json);
+	ok = strmatch(got, want);
+	printf("the show, %s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  got:  %s\n  want: %s\n", got, want);
+		failed = 1;
+	}
+}
+
+/* The route is kept while something stands against it, the show says what */
+static void route_shown(void)
+{
+	struct zebra_evpn_es *es = zebra_evpn_es_find(&own);
+	struct zserv *bgpd = bgpd_new();
+
+	SET_FLAG(evpn->flags, ZEVPN_READY_FOR_BGP);
+	bgpd->number = 6;
+
+	row_told(access_port, "learned");
+	check_route_shown("a host that no peer has", "-");
+	said_with(6000, 0, zero_esi);
+	check_route_shown("a route takes the MAC", "192.0.2.7 in force");
+	row_told(access_port, "learned");
+	check_route_shown("a host here stands against it", "192.0.2.7 not, host");
+	row_told(access_port, "gone");
+	check_route_shown("the host is gone", "192.0.2.7 in force");
+	session_ends();
+
+	/* a gateway set has the MAC, its entry comes from the services */
+	delivery_is(ZSVC_MAC_READY);
+	said_with(6200, 0, zero_esi);
+	zebra_evpn_mac_add(evpn, &addr);
+	check_route_shown("this node's own MAC", "192.0.2.7 not, ownMac");
+	zebra_evpn_mac_del(evpn, mac());
+	delivery_is(ZSVC_MAC_NOT_DELIVERED);
+	check_route_shown("it is no MAC of this node any more", "192.0.2.7 in force");
+	session_ends();
+
+	row_told(bond, "learned");
+	said_with(6300, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
+	check_route_shown("the segment is not ready", "192.0.2.7 segment not, segmentNotReady");
+	SET_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	said_with(6400, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
+	check_route_shown("a peer of the segment has the host too", "192.0.2.7 segment in force");
+	row_told(access_port, "learned");
+	check_route_shown("the host is at another port", "192.0.2.7 segment not, host");
+	said_with(6500, ZEBRA_MACIP_TYPE_SYNC_PATH | ZEBRA_MACIP_TYPE_STICKY, &own);
+	check_route_shown("a peer's static host of the segment",
+			  "192.0.2.7 segment not, staticOnSegment");
+	session_ends();
+	hold_over();
+	if (mac())
+		zebra_evpn_del_local_mac(evpn, mac(), true);
+
+	/* the route of a bgpd that is gone waits for the next one */
+	said_with(6600, 0, zero_esi);
+	row_told(access_port, "learned");
+	check_route_shown("a host stands against the route of this bgpd", "192.0.2.7 not, host");
+	bgpd->number = 7;
+	row_told(access_port, "gone");
+	all_done();
+	zebra_evpn_mac_add(evpn, &addr);
+	check_route_shown("bgpd has not said it again", "192.0.2.7 not, waiting");
+	zebra_evpn_mac_del(evpn, mac());
+	bgpd->number = 6;
+	session_ends();
+	work();
+	holds("nothing is left of the route", !mac());
+
+	UNSET_FLAG(evpn->flags, ZEVPN_READY_FOR_BGP);
+	UNSET_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	zserv_client_list_del(&zrouter.client_list, bgpd);
+	ops[0] = '\0';
+	sequence = 7000;
+}
+
 static void answer_shown(const char *name, enum zfdb_br_outcome word, int err, const char *want_br)
 {
 	br_word = word;
@@ -3758,6 +3868,7 @@ static void bridge_rows(void)
 	br_stopping();
 	br_shown();
 	gateway_shown();
+	route_shown();
 	br_router_mac();
 	br_named_by_l3();
 	br_second_vni();

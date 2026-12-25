@@ -390,12 +390,16 @@ def test_a_frozen_host_goes_and_the_route_has_the_mac(leaves, device, peer):
             soon(is_behind(leaf1, mac, 100), "%s behind the VTEP" % mac, 60)
             speak(leaf1, mac)
             soon(is_here(leaf1, mac, 100, intf="p1"), "%s on p1 again" % mac, 60)
-            assert zebra_mac(leaf1, mac, 100).get("isDuplicate"), "no duplicate"
+            shown = zebra_mac(leaf1, mac, 100)
+            assert shown.get("isDuplicate"), "no duplicate"
+            route = shown.get("bgpRoute", {})
+            assert (route.get("vtep"), route.get("reason")) == (VTEP, "host"), shown
             if not there:
                 peer.says()
             forget(leaf1, mac)
             if there:
                 soon(is_behind(leaf1, mac, 100), "%s is the peer's" % mac)
+                assert zebra_mac(leaf1, mac, 100)["bgpRoute"]["inForce"], mac
                 soon(device_has(leaf1, mac, device, dynamic(device)), "its row")
             else:
                 soon(lambda m=mac: zebra_mac(leaf1, m, 100) or None, "no entry")
