@@ -577,7 +577,25 @@ module frr-route-map {
         list set-action {
           key "action";
           description
-            "Route map set actions";
+            "Route map set actions.
+
+             The set actions of an entry run in one order, whatever the
+             order in which they were configured: first those that clear
+             an attribute or take values out of it (none, delete,
+             exclude), then the metric bounds, then those that replace
+             it, then those that add to it (add, prepend, the extended
+             communities). Within each of the four they run in the order
+             of the names of their identities, without the module name.
+             So a value an entry adds is never cleared or replaced by
+             the same entry, and set-metric keeps to the bounds of its
+             own entry. A bound that crosses the other one moves it: the
+             bound set last holds.
+
+             An action that takes its value in several forms keeps one
+             place: set-community and set-large-community run among
+             those that replace, also with no community and with
+             additive. Actions of which an entry takes only one share
+             the place of the first by name.";
           leaf action {
             type identityref {
               base rmap-set-type;

@@ -146,6 +146,8 @@ enum rmap_compile_rets {
 
 };
 
+struct routemap_clause;
+
 /* Route map rule. This rule has both `match' rule and `set' rule. */
 struct route_map_rule {
 	/* Rule type. */
@@ -166,6 +168,13 @@ struct route_map_rule {
 	 */
 	char *dep_name;
 	route_map_event_t dep_event;
+
+	/*
+	 * A set rule's row in the inventory (lib/routemap_clauses.h), which
+	 * decides its place among the sets of the entry; NULL for a match rule
+	 * and for a command that is no clause.
+	 */
+	const struct routemap_clause *clause;
 
 	/* Linked list. */
 	struct route_map_rule *next;
@@ -213,6 +222,7 @@ struct route_map_index {
 
 	/* Matching rule list. */
 	struct route_map_rule_list match_list;
+	/* in the order of routemap_clause_set_cmp(), kept by route_map_add_set() */
 	struct route_map_rule_list set_list;
 
 	/* Make linked list. */

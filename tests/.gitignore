@@ -140,6 +140,7 @@ frr_northbound*
 /lib/test_rcu
 /lib/test_resolver
 /lib/test_routemap_deps
+/lib/test_routemap_set_order
 /lib/test_ringbuf
 /lib/test_segv
 /lib/test_seqlock
@@ -166,6 +167,7 @@ frr_northbound*
 /lib/test_zlog
 /lib/test_zmq
 /ospfd/test_ospf_asbr_summary
+/ospfd/test_ospf_routemap_metric
 /ospf6d/test_grace_lsa
 /ospf6d/test_lsdb
 /ospf6d/test_lsdb_clippy.c

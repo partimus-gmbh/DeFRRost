@@ -48,8 +48,7 @@ CASES = [
     "table: every lookup has a defined answer, none where no row or daemon is",
     "table: the event of every kind of object is the library's ADDED event of it",
     "ranks: every set row has a rank and an attribute, clear and add by its name",
-    "ranks: one attribute runs clear, replace, add; other attributes and matches "
-    "have no order",
+    "ranks: the set rows have one total order, the rank, then the name of the identity",
     "shared rules: two pairs, ip next-hop of frr-route-map and bgpd, metric-type "
     "of ospfd and ospf6d",
     "contexts: every context names its daemon and the reader that applies its map",

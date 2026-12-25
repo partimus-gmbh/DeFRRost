@@ -713,6 +713,133 @@ static void multipath_first_only_test(void)
 	}
 }
 
+/*
+ * Two attributes merge into what a peer's attribute with the values of both
+ * parses to, whichever is merged into the other: sorted, a value of both
+ * once, and as many DF Election communities as there were. So a list or a
+ * route with the same values compares equal and matches.
+ */
+#define RT_AS4_65536_1	ECOMMUNITY_ENCODE_AS4, ECOMMUNITY_ROUTE_TARGET, 0, 1, 0, 0, 0, 1
+#define SOO_AS_65000_2	ECOMMUNITY_ENCODE_AS, ECOMMUNITY_SITE_ORIGIN, 0xfd, 0xe8, 0, 0, 0, 2
+#define SOO_AS4_65536_2 ECOMMUNITY_ENCODE_AS4, ECOMMUNITY_SITE_ORIGIN, 0, 1, 0, 0, 0, 2
+#define COLOR_100	ECOMMUNITY_ENCODE_OPAQUE, ECOMMUNITY_COLOR, 0, 0, 0, 0, 0, 100
+#define ENCAP_VXLAN	ECOMMUNITY_ENCODE_OPAQUE, ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP, 0, 0, 0, 0, 0, 8
+#define MERGE_MAX	4
+
+struct merge_case {
+	const char *name;
+	int first_size, second_size;
+	uint8_t first[MERGE_MAX * ECOMMUNITY_SIZE];
+	uint8_t second[MERGE_MAX * ECOMMUNITY_SIZE];
+};
+
+static const struct merge_case merge_cases[] = {
+	{ "merge a four-octet and a two-octet AS value",
+	  1,
+	  1,
+	  { RT_AS4_65536_1 },
+	  { SOO_AS_65000_2 } },
+	{ "merge a two-octet and a four-octet AS value", 1, 1, { RT_65000_100 }, { SOO_AS4_65536_2 } },
+	{ "merge interleaved values",
+	  2,
+	  2,
+	  { RT_65000_100, COLOR_100 },
+	  { SOO_AS_65000_2, RT_AS4_65536_1 } },
+	{ "merge a value both have",
+	  2,
+	  2,
+	  { RT_65000_100, SOO_AS_65000_2 },
+	  { SOO_AS_65000_2, COLOR_100 } },
+	{ "merge into values in no order", 2, 1, { ENCAP_VXLAN, RT_65000_100 }, { SOO_AS_65000_2 } },
+	{ "merge keeps a pair of DF Elections", 2, 1, { DF_PREF_100, DF_PREF_100 }, { RT_65000_100 } },
+	{ "merge with an attribute without values", 2, 0, { RT_65000_100, COLOR_100 }, { 0 } },
+};
+
+/* An attribute with the values in the order given. */
+static struct ecommunity *ecom_unsorted(const uint8_t *data, int n)
+{
+	struct ecommunity *ecom = ecommunity_new();
+	struct ecommunity_val eval;
+
+	for (int i = 0; i < n; i++) {
+		memcpy(eval.val, data + i * ECOMMUNITY_SIZE, ECOMMUNITY_SIZE);
+		ecommunity_append_val_unchecked(ecom, &eval);
+	}
+	return ecom;
+}
+
+static bool merges_to(const struct merge_case *c, bool swap, const struct ecommunity *want)
+{
+	struct ecommunity *first = ecom_unsorted(c->first, c->first_size);
+	struct ecommunity *second = ecom_unsorted(c->second, c->second_size);
+	struct ecommunity *into = swap ? second : first, *merged;
+	bool ok;
+
+	merged = ecommunity_merge(into, swap ? first : second);
+	ok = merged == into && ecommunity_cmp(merged, want) && ecommunity_match(merged, want);
+	if (!ok)
+		printf("%s%s: %s, expected %s\n", c->name, swap ? ", swapped" : "",
+		       ecommunity_str(merged), ecommunity_str((struct ecommunity *)want));
+	ecommunity_free(&first);
+	ecommunity_free(&second);
+	return ok;
+}
+
+static void merge_test(const struct merge_case *c)
+{
+	uint8_t both[2 * MERGE_MAX * ECOMMUNITY_SIZE];
+	size_t first_len = c->first_size * ECOMMUNITY_SIZE;
+	size_t second_len = c->second_size * ECOMMUNITY_SIZE;
+	struct ecommunity *want;
+	bool ok, ok_swapped;
+
+	memcpy(both, c->first, first_len);
+	memcpy(both + first_len, c->second, second_len);
+	want = ecommunity_parse(both, first_len + second_len, false);
+	ok = merges_to(c, false, want);
+	ok_swapped = merges_to(c, true, want);
+	if (ok && ok_swapped) {
+		printf("%s ... OK\n", c->name);
+	} else {
+		failed++;
+		printf("%s ... failed\n", c->name);
+	}
+	ecommunity_unintern(&want);
+}
+
+/* The same for the IPv6 address specific extended communities. */
+static void merge_ipv6_test(void)
+{
+	uint8_t both[2 * IPV6_ECOMMUNITY_SIZE] = {
+		0x40, ECOMMUNITY_ROUTE_TARGET, 0x20, 0x01, [IPV6_ECOMMUNITY_SIZE - 1] = 1,
+		0x00, ECOMMUNITY_ROUTE_TARGET, 0x20, 0x01, [2 * IPV6_ECOMMUNITY_SIZE - 1] = 2,
+	};
+	struct ecommunity *want = ecommunity_parse_ipv6(both, sizeof(both));
+	struct ecommunity *a = ecommunity_parse_ipv6(both, IPV6_ECOMMUNITY_SIZE);
+	struct ecommunity *b = ecommunity_parse_ipv6(both + IPV6_ECOMMUNITY_SIZE,
+						     IPV6_ECOMMUNITY_SIZE);
+	struct ecommunity *ab = ecommunity_merge(ecommunity_dup(a), b);
+	struct ecommunity *ba = ecommunity_merge(ecommunity_dup(b), a);
+
+	if (want->size == 2 && ecommunity_cmp(ab, want) && ecommunity_cmp(ba, want)) {
+		printf("merge IPv6 values ... OK\n");
+	} else {
+		failed++;
+		printf("merge IPv6 values ... failed\n");
+	}
+	ecommunity_free(&ab);
+	ecommunity_free(&ba);
+	ecommunity_unintern(&a);
+	ecommunity_unintern(&b);
+	ecommunity_unintern(&want);
+}
+
+#undef MERGE_MAX
+#undef ENCAP_VXLAN
+#undef COLOR_100
+#undef SOO_AS4_65536_2
+#undef SOO_AS_65000_2
+#undef RT_AS4_65536_1
 #undef MM_7
 #undef MM_5
 #undef RMAC_9
@@ -747,6 +874,9 @@ int main(void)
 	repeated_df_election_test();
 	multipath_df_election_test();
 	multipath_first_only_test();
+	for (size_t c = 0; c < array_size(merge_cases); c++)
+		merge_test(&merge_cases[c]);
+	merge_ipv6_test();
 
 	printf("failures: %d\n", failed);
 	// printf ("aspath count: %ld\n", aspath_count());
