@@ -605,12 +605,6 @@ extern vrf_id_t get_first_vrf_for_redirect_with_rt(struct ecommunity *eckey);
 
 extern void vpn_leak_postchange_all(void);
 /*
- * Every exporting family of bgp, a VRF or the default instance, passed to
- * the VPN export whole: for an event that changes an input of all its
- * copies, not of one path.
- */
-extern void vpn_leak_to_vpn_pass_instance(struct bgp *bgp);
-/*
  * Every VPN copy carries the router ID of bgp_default, the default
  * instance, as its originator ID: after a change of it every exporting
  * family is passed, those of bgp_default that vpn_handle_router_id_update()
