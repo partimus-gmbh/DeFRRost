@@ -784,6 +784,11 @@ send to it through a tunnel: return traffic needs another way.
   ``rt2-irb-model send``, is kept and waits for an ``l3vni``. So an ``l3vni`` can
   be removed and written again and nothing beside it is lost. While it is away
   its RD is free for others.
+- With ``resolve-gateway-ip enable`` in the domain a prefix route with a gateway
+  IP is sent as the tenant's route to the gateway is. The gateway has to be a
+  host: one whose MAC/IP route the tenant imports, or one of a bridge domain that
+  the tenant has on this node. A prefix route that covers the address is not
+  enough.
 - When an ``l3vni`` is removed or written, the tenant's routes leave and come
   back, and packets are lost for that time.
 
