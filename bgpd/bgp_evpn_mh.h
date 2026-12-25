@@ -18,6 +18,9 @@
 #include "bgp_evpn_private.h"
 #include "bgp_attr.h"
 
+struct bgp_rd_answer;
+struct bgp_rd_want;
+
 #define BGP_EVPN_AD_ES_ETH_TAG 0xffffffff
 #define BGP_EVPN_AD_EVI_ETH_TAG 0
 
@@ -38,10 +41,22 @@ struct bgp_evpn_es_frag {
 	/* frag is associated with a parent ES */
 	struct bgp_evpn_es *es;
 
-	/* Id for deriving the RD automatically for this ES fragment */
+	/* Its place in the ES, the lowest one free when it was made. The first one has 0. */
+	uint32_t place;
+
+	/*
+	 * Its RD "router-id:rd_id", written by the pass of the RDs' numbers
+	 * (bgp_evpn_es_frags_rd_follow()) alone. rd_id 0: none.
+	 */
 	uint16_t rd_id;
-	/* RD for this ES fragment */
 	struct prefix_rd prd;
+	/*
+	 * Its routes go under the RD. Not while it has none, and not from the
+	 * withdrawal for a new router ID to the pass behind it.
+	 */
+	bool rd_held;
+	/* why it has none, as shown */
+	const char *rd_none;
 
 	/* Memory used for linking bgp_evpn_es_frag to
 	 * bgp_evpn_es->es_frag_list
@@ -497,7 +512,27 @@ extern void bgp_evpn_mh_zebra_vni_named(struct bgp *bgp, const struct evpn_bd *v
 extern void bgp_evpn_mh_zebra_mark_stale(void);
 extern void bgp_evpn_mh_zebra_sweep_stale(struct bgp *bgp);
 extern void bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf);
-extern void bgp_evpn_es_handle_router_id_update(struct bgp *bgp, bool withdraw);
+/*
+ * The router ID of bgp is about to change: the routes of the fragments of its
+ * segments are withdrawn under the RDs it is in. The fragments hold no RD until
+ * the pass behind the change (bgp_model_evpn_router_id_changed()).
+ */
+extern void bgp_evpn_es_router_id_withdraw(struct bgp *bgp);
+
+/*
+ * The fragments' part in the pass of the RDs' numbers (bgp_rd_index.h). The
+ * fragments that can have an RD in the EVPN instance evpn (NULL: none), in the
+ * order of their ESIs and places, with their wants behind wants. Each other one
+ * leaves its RD. A darr of the caller, as wants.
+ */
+extern struct bgp_evpn_es_frag **bgp_evpn_es_frags_rd_want(bool evpn_on, const struct bgp *evpn,
+							   struct bgp_rd_want **wants);
+/*
+ * Each of them follows its answer: all that lose or change their RD withdraw
+ * their routes, then the RDs are written, then the new ones have their routes.
+ */
+extern void bgp_evpn_es_frags_rd_follow(struct bgp_evpn_es_frag *const *frags,
+					const struct bgp_rd_answer *answers);
 extern void bgp_evpn_es_cleanup_routes(struct bgp *bgp);
 extern void bgp_evpn_es_instance_del_cleanup(struct bgp *bgp);
 void bgp_evpn_vni_es_init(struct evpn_bd *vpn);

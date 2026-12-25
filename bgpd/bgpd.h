@@ -202,8 +202,6 @@ struct bgp_master {
 	uint32_t rmap_update_timer;   /* Route map update timer */
 #define RMAP_DEFAULT_UPDATE_TIMER 5 /* disabled by default */
 
-	/* The indexes of automatic RDs: bgpd/bgp_rd_index.h */
-
 	/* dynamic mpls label allocation pool */
 	struct labelpool labelpool;
 
@@ -1204,12 +1202,6 @@ struct bgp {
 #define BGP_VRF_TOVPN_SID_FUNC_WIDE	    (1 << 9)
 /* zebra (re)connected: replay the VRF's EVPN state on its L3VNI add */
 #define BGP_VRF_ZEBRA_RESYNC (1 << 10)
-
-	/* unique ID for auto derivation of RD for this vrf */
-	uint16_t vrf_rd_id;
-
-	/* Automatically derived RD for this VRF */
-	struct prefix_rd vrf_prd_auto;
 
 	/* RD for this VRF */
 	struct prefix_rd vrf_prd;

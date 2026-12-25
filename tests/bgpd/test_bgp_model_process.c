@@ -37,7 +37,6 @@
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_network.h"
-#include "bgpd/bgp_rd_index.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
@@ -134,7 +133,6 @@ void model_process_shutdown(void)
 	vrf_terminate();
 	bgp_zebra_destroy();
 
-	bgp_rd_index_finish();
 	list_delete(&bm->bgp);
 	list_delete(&bm->addresses);
 	memset(bm, 0, sizeof(*bm));

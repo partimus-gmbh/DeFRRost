@@ -215,12 +215,22 @@ def no_rd_of(router, address):
     return check
 
 
-def fragment_rds(r1, number):
-    "The RDs of the fragments of hostbond<number> at r1, [] without the segment."
+def fragments(r1, number):
+    "The fragments of hostbond<number> at r1, [] without the segment."
     for segment in show(r1, "show bgp l2vpn evpn es detail json") or []:
         if segment.get("esi") == esi(number):
-            return [f.get("rd") for f in segment.get("fragments", [])]
+            return segment.get("fragments", [])
     return []
+
+
+def fragment_rds(r1, number):
+    "The RDs of the fragments of hostbond<number> at r1, [] without the segment."
+    return [f.get("rd") for f in fragments(r1, number)]
+
+
+def fragment_starts(r1, number):
+    "The numbers where the RDs of these fragments start."
+    return [f.get("rdNumberStart") for f in fragments(r1, number)]
 
 
 def session(router, peer, up=True):

@@ -351,7 +351,6 @@ tests/bgpd/test_bgp_model_dynamic_rules.c
 tests/bgpd/test_bgp_model_evpn_bd_tenant.c
 tests/bgpd/test_bgp_model_evpn_bd_tenant.h
 tests/bgpd/test_bgp_model_evpn_claims.c
-tests/bgpd/test_bgp_model_evpn_claims.h
 tests/bgpd/test_bgp_model_evpn_l3vni.c
 tests/bgpd/test_bgp_model_evpn_l3vni.h
 tests/bgpd/test_bgp_model_evpn_rd_numbers.c
@@ -400,7 +399,6 @@ tests/bgpd/test_bgp_process_queue.c
 tests/bgpd/test_bgp_profile_defaults.c
 tests/bgpd/test_bgp_rd_assign.c
 tests/bgpd/test_bgp_rd_entry_model.c
-tests/bgpd/test_bgp_rd_index.c
 tests/bgpd/test_bgp_rd_table_release.c
 tests/bgpd/test_bgp_revalidate.c
 tests/bgpd/test_bgp_rib_iter.c
