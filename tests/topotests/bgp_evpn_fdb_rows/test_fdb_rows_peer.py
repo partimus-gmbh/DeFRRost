@@ -39,6 +39,7 @@ from fdb_rows_common import (  # noqa: E402
     carrier,
     expect,
     fdb,
+    forget,
     is_behind,
     is_here,
     rows,
@@ -304,12 +305,12 @@ def test_a_gateways_mac_becomes_static(leaves, device, peer, ip):
     soon(device_has(leaf1, mac, device), "no row", 60)
 
 
-def detection(leaf, freeze):
-    "Two moves in 180 s make a duplicate. It is held still, or only marked."
+def detection(leaf, freeze, moves=2):
+    "So many moves in 180 s make a duplicate. It is held still, or only marked."
     edits = []
     if not freeze:
         edits.append(("remove", DAD + "/freeze", None))
-    values = {"detect": "enable", "max-moves": 2, "detection-time": 180}
+    values = {"detect": "enable", "max-moves": moves, "detection-time": 180}
     if freeze:
         values["freeze"] = "permanent"
     edits.append(
@@ -366,6 +367,43 @@ def test_a_frozen_duplicate_has_no_row(leaves, device, peer):
         edit_ok(leaf1, "replace", segment_path("es1"), own)
     peer.says()
     soon(device_has(leaf1, mac, device), "no row", 60)
+
+
+def test_a_frozen_host_goes_and_the_route_has_the_mac(leaves, device, peer):
+    """bgpd is not told of a host that is held as a duplicate, so its best route
+    stays the peer's. When the host's row goes, the MAC is behind the VTEP in
+    the same moment, as long as the peer says it. A route that the peer took
+    back meanwhile is not put in force."""
+    leaf1 = leaves[0]
+    # zebra detects none on a node with a segment
+    own = datastore(leaf1, "running", segment_path("es1"))
+    no_segment_ok(leaf1, "es1")
+    # the third one, to the port, makes the duplicate
+    detection(leaf1, True, moves=3)
+    try:
+        for mac, there in (("00:00:5e:00:53:47", True), ("00:00:5e:00:53:48", False)):
+            peer.says(mac_route(mac))
+            soon(device_has(leaf1, mac, device, dynamic(device)), "the first row", 60)
+            speak(leaf1, mac)
+            soon(is_here(leaf1, mac, 100, intf="p1"), "%s on p1" % mac, 60)
+            peer.says(mac_route(mac, seq=2))
+            soon(is_behind(leaf1, mac, 100), "%s behind the VTEP" % mac, 60)
+            speak(leaf1, mac)
+            soon(is_here(leaf1, mac, 100, intf="p1"), "%s on p1 again" % mac, 60)
+            assert zebra_mac(leaf1, mac, 100).get("isDuplicate"), "no duplicate"
+            if not there:
+                peer.says()
+            forget(leaf1, mac)
+            if there:
+                soon(is_behind(leaf1, mac, 100), "%s is the peer's" % mac)
+                soon(device_has(leaf1, mac, device, dynamic(device)), "its row")
+            else:
+                soon(lambda m=mac: zebra_mac(leaf1, m, 100) or None, "no entry")
+                stays(device_has(leaf1, mac, device), "no row")
+    finally:
+        edit_ok(leaf1, "remove", DAD)
+        edit_ok(leaf1, "replace", segment_path("es1"), own)
+        peer.says()
 
 
 def test_a_route_with_a_flood_address(leaves, device, peer):
