@@ -803,6 +803,8 @@ static const char *df_awaits(const struct bgp_evpn_es_evi *es_evi,
 	const enum evpn_df_hold hold = evpn_df_hold(&es_evi->df, facts, word);
 	struct zapi_evpn_name name;
 
+	if (!bgp_zebra_evpn_connected())
+		return "the connection to zebra";
 	if (hold == EVPN_DF_HOLD_NONE && !bgp_model_evpn_vni_name(es_evi->vpn->vni, &name))
 		return "its bridge domain in the configuration";
 	return df_hold_text(hold);
