@@ -153,6 +153,8 @@ extern void evpn_df_first_look(struct evpn_df_timer *first, bool out, bool may_l
  */
 extern void evpn_df_first_end(struct evpn_df_timer *first, unsigned int evis, unsigned int served,
 			      bool started);
+/* The ms until a beginning that runs is over by its time, else 0. */
+extern unsigned int evpn_df_first_rest(const struct evpn_df_timer *first, uint64_t now);
 /*
  * One look at the wait of an EVI, behind the one at its segment. stands: this node
  * stands for the EVI, by its own routes. One that does no more has no wait.

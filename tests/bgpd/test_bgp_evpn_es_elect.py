@@ -46,6 +46,7 @@ for case in [
     "zebra is told when a word is another one",
     "zebra is told for the life it named",
     "each EVI has a wait of its own",
+    "the beginning ends without an EVI that waits",
     "the route says that A-D routes count",
     "a node counts with both its A-D routes",
     "A-D routes count when one node says so",

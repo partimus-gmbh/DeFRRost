@@ -511,7 +511,7 @@ static void df_wait_over(struct event *event)
 	bgp_evpn_df_mark(EVENT_ARG(event));
 }
 
-/* The next look at the EVIs of es that wait, the first of them for rest ms. 0: none does. */
+/* The next look at es in rest ms, for the wait of an EVI or the end of the beginning. 0: none. */
 static void df_wait_arm(struct bgp_evpn_es *es, unsigned int rest)
 {
 	event_cancel(&es->t_df_wait);
@@ -672,6 +672,10 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, struct df_members *m, bool all
 			  !segment.table_waits && !bgp_model_evpn_replay_open());
 	/* whatever asks for the next pass can be what the end of the beginning waits for */
 	es->df_evis_marked |= es->df_first.wait == EVPN_DF_WAIT_RUNS;
+	/* the beginning ends by its time too, where no EVI waits and nothing asks for a pass */
+	left = evpn_df_first_rest(&es->df_first, now);
+	if (left && (!rest || left < rest))
+		rest = left;
 	df_wait_arm(es, rest);
 	/*
 	 * A zebra that has just named the segment may have refused the peers, or

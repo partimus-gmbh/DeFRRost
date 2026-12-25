@@ -1099,6 +1099,40 @@ static bool waits(void)
 	return bgp_evpn_es_find(&segment)->t_df_wait;
 }
 
+/*
+ * No EVI of the segment waits, and nothing else happens: the beginning ends by its own
+ * time, and not with whatever asks for a look the next time.
+ */
+static bool beginning_ends_by_itself(void)
+{
+	struct bgp_evpn_es *es;
+	struct event over = {};
+	void (*func)(struct event *event);
+
+	segment_comes(false);
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	zebra_names_segment(5, true);
+	settled();
+	told_zebra[0] = '\0';
+	es = bgp_evpn_es_find(&segment);
+	if (es->df_first.wait != EVPN_DF_WAIT_RUNS || !es->t_df_wait) {
+		printf("nothing comes at the end of the beginning\n");
+		return false;
+	}
+	if (event_timer_remain_second(es->t_df_wait) < 58) {
+		printf("it comes too early\n");
+		return false;
+	}
+	es->df_first.since -= EVPN_DF_FIRST_MS;
+	over.arg = es;
+	func = es->t_df_wait->func;
+	event_cancel(&es->t_df_wait);
+	func(&over);
+	settled();
+	return es->df_first.wait == EVPN_DF_WAIT_OVER && !es->t_df_wait;
+}
+
 /* bgpd's connection to zebra ends, and one to a zebra that has just started comes */
 static void zebra_restarts(void)
 {
@@ -1672,6 +1706,7 @@ int main(int argc, char **argv)
 		{ "zebra is told when a word is another one", said_when_it_changes },
 		{ "zebra is told for the life it named", said_for_the_life },
 		{ "each EVI has a wait of its own", said_behind_its_own_wait },
+		{ "the beginning ends without an EVI that waits", beginning_ends_by_itself },
 		{ "the route says that A-D routes count", route_says_ac_df, true },
 		{ "a node counts with both its A-D routes", counts_with_its_routes, true },
 		{ "A-D routes count when one node says so", counts_without_the_bit, true },

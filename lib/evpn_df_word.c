@@ -108,6 +108,11 @@ void evpn_df_first_end(struct evpn_df_timer *first, unsigned int evis, unsigned 
 		first->wait = EVPN_DF_WAIT_OVER;
 }
 
+unsigned int evpn_df_first_rest(const struct evpn_df_timer *first, uint64_t now)
+{
+	return rest(first, EVPN_DF_FIRST_MS, now);
+}
+
 void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first, bool stands,
 		       uint64_t now)
 {
