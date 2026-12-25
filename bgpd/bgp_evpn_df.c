@@ -937,7 +937,8 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 		/* its wait begins with the last of what the others have to hear, and to say */
 		if (facts.entry == EVPN_ES_ENTRY_SINGLE_ACTIVE) {
 			routes = df_routes_of(es_evi, m, m->own);
-			found.stands = routes.per_es && routes.per_evi && facts.first_routes;
+			found.stands = routes.per_es && routes.per_evi &&
+				       evpn_port_evi_heard(&facts);
 		}
 	}
 	found.word = evpn_port_evi_word(&facts);

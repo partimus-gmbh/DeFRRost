@@ -107,6 +107,8 @@ struct evpn_port_evi_facts {
 	bool open;
 };
 
+/* Enough is known of the peers for an open EVI of a single-active segment. */
+extern bool evpn_port_evi_heard(const struct evpn_port_evi_facts *facts);
 /* The word for an EVI once nothing holds it back (evpn_df_hold()). */
 extern enum evpn_df_word evpn_port_evi_word(const struct evpn_port_evi_facts *facts);
 
