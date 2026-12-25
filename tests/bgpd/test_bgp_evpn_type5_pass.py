@@ -65,6 +65,8 @@ EVENTS = [
     "no default-originate",
     "a prefix of zebra",
     "no prefix of zebra",
+    "another export route target",
+    "another primary IP",
     "the role moves",
     "the role is back",
 ]
@@ -77,6 +79,18 @@ for mode in MODES:
         for what in AT_ONCE
     ]
     CHECKS += ["%s: %s" % (mode, what) for what in IN_A_HOLD]
+CHECKS += [
+    "routes without a path: %s%s" % (setting, when)
+    for setting in (
+        "another export route target",
+        "another primary IP",
+        "another primary MAC",
+        "another router MAC",
+        "no primary IP and MAC",
+        "the primary IP and MAC again",
+    )
+    for when in ("", ", in a hold")
+]
 CHECKS += ["%s: %s" % (mode, what) for mode in MODES for what in RELEASE]
 CHECKS += [
     "gateway IP, deferred: a path has its route at once, and none once it goes",

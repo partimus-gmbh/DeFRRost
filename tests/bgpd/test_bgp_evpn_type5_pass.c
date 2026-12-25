@@ -767,16 +767,20 @@ static void summary_goes(void)
 	bgp_cfg_out_fini(&out);
 }
 
+/* the last byte of the MACs that zebra says of RED */
+static uint8_t router_mac = 1;
+
 static void red_l3vni_add(void)
 {
-	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
-	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
+	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, router_mac } };
+	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, router_mac } };
 	struct zapi_evpn_name name;
 	struct ipaddr vtep;
 
 	zapi_evpn_name_l3(&name, "dc", "RED", RED_L3VNI);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_l3vni_add(&name, RED_ID, &svi, &vrr, &vtep, 1000, false);
+	/* the MAC is one of several nodes, so the primary IP and MAC are used */
+	bgp_model_evpn_l3vni_add(&name, RED_ID, &svi, &vrr, &vtep, 1000, true);
 	now.l3vni = true;
 }
 
@@ -970,6 +974,8 @@ static void role_move(struct bgp *to)
 	default_off();
 	zebra_goes();
 	bgp_set_evpn(to);
+	/* a commit switches EVPN on where the role goes */
+	to->advertise_all_vni = 1;
 }
 
 static void role_other(void)
@@ -980,6 +986,67 @@ static void role_other(void)
 static void role_back(void)
 {
 	role_move(base);
+}
+
+/* Settings of RED that its routes carry, each call gives another value. */
+
+static void export_target_moves(void)
+{
+	static bool second_one;
+	struct bgp_evpn_rt_config *want = bgp_evpn_rt_config_new();
+	struct bgp_evpn_cfgd_rt rt = { .type = BGP_EVPN_CFGD_RT_TYPE_AS2 };
+
+	second_one = !second_one;
+	rt.payload.as2_rt.as = 65001;
+	rt.payload.as2_rt.local_admin = second_one ? 301 : 302;
+	bgp_evpn_cfgd_rt_slu_add(&want->cfgd_export, bgp_evpn_cfgd_rt_dup(&rt));
+	bgp_evpn_vrf_rt_policy_apply(red, want, false, false);
+	bgp_evpn_rt_config_free(want);
+}
+
+static void primary_set(bool on, const char *ip, uint8_t mac)
+{
+	struct bgp_evpn_vrf_want want;
+
+	bgp_evpn_vrf_want_get(red, &want);
+	want.advertise_pip = on;
+	if (ip)
+		str2ipaddr(ip, &want.pip_ip);
+	if (mac)
+		want.pip_mac = (struct ethaddr){ .octet = { 0x02, 0, 0, 0, 3, mac } };
+	bgp_evpn_vrf_policy_apply(red, &want);
+}
+
+static void primary_ip_moves(void)
+{
+	static bool second_one;
+
+	second_one = !second_one;
+	primary_set(true, second_one ? "192.0.2.11" : "192.0.2.12", 0);
+}
+
+static void primary_mac_moves(void)
+{
+	static bool second_one;
+
+	second_one = !second_one;
+	primary_set(true, NULL, second_one ? 1 : 2);
+}
+
+static void router_mac_moves(void)
+{
+	router_mac = 3 - router_mac;
+	red_l3vni_add();
+}
+
+static void primary_off(void)
+{
+	primary_set(false, NULL, 0);
+}
+
+static void primary_on(void)
+{
+	primary_set(true, NULL, 0);
 }
 
 struct happening {
@@ -1024,6 +1091,8 @@ static const struct happening events[] = {
 	{ "no default-originate", default_off },
 	{ "a prefix of zebra", zebra_comes },
 	{ "no prefix of zebra", zebra_goes },
+	{ "another export route target", export_target_moves },
+	{ "another primary IP", primary_ip_moves },
 	{ "the role moves", role_other },
 	{ "the role is back", role_back },
 };
@@ -1308,6 +1377,84 @@ static uint32_t metric_of(enum prefix_name name, unsigned int f)
 	}
 	darr_free(found);
 	return metric;
+}
+
+/* The attribute of the route without a path of name, interned here, or NULL. */
+static struct attr *unsourced_attr(enum prefix_name name, unsigned int f)
+{
+	unsigned int n, strays;
+	struct found *found = routes_of(red, &strays);
+	const struct found *r = route_of(found, NULL, name, f, &n);
+	struct attr *attr = n == 1 ? bgp_attr_intern(r->attr) : NULL;
+
+	darr_free(found);
+	return attr;
+}
+
+/* Each setting that a route without a path carries reaches both kinds of them. */
+static void unsourced_setting_cases(void)
+{
+	static const struct happening settings[] = {
+		{ "another export route target", export_target_moves },
+		{ "another primary IP", primary_ip_moves },
+		{ "another primary MAC", primary_mac_moves },
+		{ "another router MAC", router_mac_moves },
+		{ "no primary IP and MAC", primary_off },
+		{ "the primary IP and MAC again", primary_on },
+	};
+	static const enum prefix_name names[] = { P_ZEBRA, P_DEFAULT };
+	struct attr *was, *is;
+	char name[200];
+	bool ok;
+
+	primary_ip_moves();
+	primary_mac_moves();
+	for (unsigned int i = 0; i < 2 * array_size(settings); i++) {
+		const struct happening *setting = &settings[i / 2];
+		bool held = i % 2;
+
+		/* the routes of a hold are those of the setting before it */
+		restart(M_OFF, false);
+		if (setting->act == primary_on || setting->act == router_mac_moves)
+			primary_off();
+		else
+			primary_on();
+		default_on();
+		zebra_comes();
+		drain_all();
+		ok = as_due("the routes without a path");
+		for (unsigned int n = 0; n < array_size(names); n++)
+			for (unsigned int f = 0; f < N_FAMILIES; f++) {
+				was = unsourced_attr(names[n], f);
+				given("a route without a path", was);
+				if (held)
+					hold_take();
+				setting->act();
+				if (held)
+					hold_release();
+				drain_all();
+				is = unsourced_attr(names[n], f);
+				if (!is || is == was) {
+					printf("  %s, %s: the attribute is the old one\n",
+					       setting->name, prefixes[names[n]][f]);
+					ok = false;
+				}
+				ok = as_due(setting->name) && ok;
+				if (is)
+					bgp_attr_unintern(&is);
+				bgp_attr_unintern(&was);
+				/* the values that alternate move again, the others go back */
+				if (setting->act == primary_off)
+					primary_on();
+				else if (setting->act == primary_on)
+					primary_off();
+				drain_all();
+			}
+		snprintfrr(name, sizeof(name), "routes without a path: %s%s", setting->name,
+			   held ? ", in a hold" : "");
+		check(name, ends_as_due(name) && ok);
+	}
+	primary_on();
 }
 
 static void release_cases(void)
@@ -2162,6 +2309,7 @@ int main(int argc, char **argv)
 	start();
 
 	at_once_cases();
+	unsourced_setting_cases();
 	release_cases();
 	deferred_cases();
 	deferred_writer_cases();
