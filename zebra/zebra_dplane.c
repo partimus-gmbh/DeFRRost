@@ -633,6 +633,7 @@ struct zebra_dplane_ctx {
 		struct dplane_fdb_dev fdb_dev;
 		struct dplane_fdb_br fdb_br;
 		struct dplane_neigh_set neigh_set;
+		struct dplane_nh_fdb_set nh_fdb_set;
 		struct dplane_tc_qdisc_notify_info tc_qdisc_notify;
 		struct dplane_tc_filter_notify_info tc_filter_notify;
 		struct dplane_tunnel_notify_info tunnel_notify;
@@ -1124,6 +1125,7 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_FDB_DEV_SET:
 	case DPLANE_OP_FDB_BR_SET:
 	case DPLANE_OP_NEIGH_SET:
+	case DPLANE_OP_NH_FDB_SET:
 		break;
 	}
 }
@@ -1529,6 +1531,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 
 	case DPLANE_OP_NEIGH_SET:
 		return "NEIGH_SET";
+	case DPLANE_OP_NH_FDB_SET:
+		return "NH_FDB_SET";
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		return "TC_QDISC_NOTIFY";
 	case DPLANE_OP_TC_FILTER_NOTIFY:
@@ -4473,6 +4477,13 @@ struct dplane_neigh_set *dplane_ctx_get_neigh_set(struct zebra_dplane_ctx *ctx)
 	return &ctx->u.neigh_set;
 }
 
+struct dplane_nh_fdb_set *dplane_ctx_get_nh_fdb_set(struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.nh_fdb_set;
+}
+
 ifindex_t dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -6688,6 +6699,29 @@ struct zebra_dplane_ctx *dplane_tagged_neigh_set_ctx(const struct zfdb_key *key,
 	return ctx;
 }
 
+struct zebra_dplane_ctx *dplane_tagged_nh_fdb_set_ctx(uint32_t number,
+						      const struct znh_operation *op,
+						      uint8_t tag_class, uint32_t tag_id)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	if (tag_class == 0)
+		return NULL;
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = DPLANE_OP_NH_FDB_SET;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	ctx->zd_tag_class = tag_class;
+	ctx->zd_tag_id = tag_id;
+	/* each message has an answer of its own */
+	dplane_ctx_ns_init_requests(ctx, zebra_ns_get(), ZNH_MSG_MAX);
+
+	ctx->u.nh_fdb_set = (struct dplane_nh_fdb_set){ .number = number, .op = *op };
+	ctx->u.nh_fdb_set.op.result.outcome = ZNH_NOT_KNOWN;
+	atomic_fetch_add_explicit(&zdplane_info.dg_nh_fdb_in, 1, memory_order_relaxed);
+	return ctx;
+}
+
 struct zebra_dplane_ctx *dplane_tagged_fdb_br_ctx(const struct zfdb_key *key,
 						  const struct zfdb_br_operation *op,
 						  const struct zfdb_br_say *say, unsigned int n_say,
@@ -8431,6 +8465,12 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 			   ctx->u.fdb_br.key.vlan, &ctx->u.fdb_br.key.mac,
 			   ctx->u.fdb_br.op.wish.want, ctx->u.fdb_br.op.wish.port);
 		break;
+	case DPLANE_OP_NH_FDB_SET:
+		zlog_debug("Dplane %s, id 0x%x, wish %u, %u members, may %sdelete",
+			   dplane_op2str(dplane_ctx_get_op(ctx)), ctx->u.nh_fdb_set.number,
+			   ctx->u.nh_fdb_set.op.wish.what, ctx->u.nh_fdb_set.op.wish.n,
+			   znh_may_delete(&ctx->u.nh_fdb_set.op) ? "" : "not ");
+		break;
 	case DPLANE_OP_NEIGH_SET:
 		zlog_debug("Dplane %s, ifindex %d, IP %pIA, wish %u, MAC %pEA",
 			   dplane_op2str(dplane_ctx_get_op(ctx)), ctx->u.neigh_set.key.ifindex,
@@ -8521,6 +8561,7 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 
 	case DPLANE_OP_NH_FDB_INSTALL:
 	case DPLANE_OP_NH_FDB_DELETE:
+	case DPLANE_OP_NH_FDB_SET:
 		if (res != ZEBRA_DPLANE_REQUEST_SUCCESS)
 			atomic_fetch_add_explicit(&zdplane_info.dg_nh_fdb_errors, 1,
 						  memory_order_relaxed);
@@ -8761,6 +8802,10 @@ static enum kernel_dplane_table kernel_dplane_table_of(const struct zebra_dplane
 	case DPLANE_OP_NH_FDB_DELETE: /* the kernel ends the rows that name it */
 	case DPLANE_OP_FDB_READ:
 		return KERNEL_DPLANE_FDB;
+	case DPLANE_OP_NH_FDB_SET:
+		/* with a group the kernel ends the rows that name it */
+		return znh_may_delete(&ctx->u.nh_fdb_set.op) ? KERNEL_DPLANE_FDB
+							     : KERNEL_DPLANE_NO_TABLE;
 	case DPLANE_OP_NEIGH_INSTALL:
 	case DPLANE_OP_NEIGH_UPDATE:
 	case DPLANE_OP_NEIGH_DELETE:
@@ -8982,6 +9027,11 @@ static void kernel_dplane_flush(struct zebra_dplane_provider *prov,
 
 /* The operations on rows that are collected: they go in front of all of work_list */
 struct kernel_dplane_fdb {
+	/* on the next hops and groups that rows name, then those that end or may end one */
+	struct dplane_ctx_list_head hops;
+	struct dplane_ctx_list_head groups;
+	struct dplane_ctx_list_head nh_ends;
+
 	/* on the VXLAN devices' rows that get a destination, and on those that go */
 	struct dplane_ctx_list_head dev;
 	struct dplane_ctx_list_head dev_ends;
@@ -8991,20 +9041,29 @@ struct kernel_dplane_fdb {
 	struct dplane_ctx_list_head neigh;
 };
 
-/* The rows of VXLAN devices, or the neighbors: a refused operation is a failed context */
-static void kernel_dplane_flush_fdb_dev(struct zebra_dplane_provider *prov,
-					struct dplane_ctx_list_head *list)
+static bool kernel_dplane_fdb_failed(const struct zebra_dplane_ctx *ctx)
+{
+	switch (dplane_ctx_get_op(ctx)) {
+	case DPLANE_OP_NEIGH_SET:
+		return zfdb_dev_failed(ctx->u.neigh_set.result.outcome);
+	case DPLANE_OP_NH_FDB_SET:
+		return znh_failed(ctx->u.nh_fdb_set.op.result.outcome);
+	default:
+		return zfdb_dev_failed(ctx->u.fdb_dev.result.outcome);
+	}
+}
+
+/* All but the bridges' rows: a refused operation is a failed context */
+static void kernel_dplane_flush_fdb_list(struct zebra_dplane_provider *prov,
+					 struct dplane_ctx_list_head *list)
 {
 	struct zebra_dplane_ctx *ctx;
-	enum zfdb_dev_outcome outcome;
 
 	kernel_fdb_set(list);
 	while ((ctx = dplane_ctx_list_pop(list)) != NULL) {
-		outcome = dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET
-				  ? ctx->u.neigh_set.result.outcome
-				  : ctx->u.fdb_dev.result.outcome;
-		dplane_ctx_set_status(ctx, zfdb_dev_failed(outcome) ? ZEBRA_DPLANE_REQUEST_FAILURE
-								    : ZEBRA_DPLANE_REQUEST_SUCCESS);
+		dplane_ctx_set_status(ctx, kernel_dplane_fdb_failed(ctx)
+						   ? ZEBRA_DPLANE_REQUEST_FAILURE
+						   : ZEBRA_DPLANE_REQUEST_SUCCESS);
 		kernel_dplane_handle_result(ctx);
 		kernel_dplane_neighbor_written(ctx);
 		dplane_provider_enqueue_out_ctx(prov, ctx);
@@ -9013,14 +9072,17 @@ static void kernel_dplane_flush_fdb_dev(struct zebra_dplane_provider *prov,
 
 /*
  * Carry them out and hand them on. The bridges' rows are in the middle: a MAC
- * has its destination while the bridge sends frames there.
+ * has its destination while the bridge sends frames there. What rows name is
+ * there before them and ends behind them.
  */
 static void kernel_dplane_flush_fdb(struct zebra_dplane_provider *prov,
 				    struct kernel_dplane_fdb *fdb)
 {
 	struct zebra_dplane_ctx *ctx;
 
-	kernel_dplane_flush_fdb_dev(prov, &fdb->dev);
+	kernel_dplane_flush_fdb_list(prov, &fdb->hops);
+	kernel_dplane_flush_fdb_list(prov, &fdb->groups);
+	kernel_dplane_flush_fdb_list(prov, &fdb->dev);
 
 	kernel_fdb_set(&fdb->br);
 	while ((ctx = dplane_ctx_list_pop(&fdb->br)) != NULL) {
@@ -9029,8 +9091,9 @@ static void kernel_dplane_flush_fdb(struct zebra_dplane_provider *prov,
 		dplane_provider_enqueue_out_ctx(prov, ctx);
 	}
 
-	kernel_dplane_flush_fdb_dev(prov, &fdb->dev_ends);
-	kernel_dplane_flush_fdb_dev(prov, &fdb->neigh);
+	kernel_dplane_flush_fdb_list(prov, &fdb->dev_ends);
+	kernel_dplane_flush_fdb_list(prov, &fdb->neigh);
+	kernel_dplane_flush_fdb_list(prov, &fdb->nh_ends);
 }
 
 /* The list for the operation, NULL for one that is on no such row */
@@ -9041,7 +9104,20 @@ static struct dplane_ctx_list_head *kernel_dplane_fdb_list(struct kernel_dplane_
 		return ctx->u.fdb_dev.wish.to == ZFDB_DEV_TO_NONE ? &fdb->dev_ends : &fdb->dev;
 	if (dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET)
 		return &fdb->neigh;
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_NH_FDB_SET) {
+		if (ctx->u.nh_fdb_set.op.wish.what == ZNH_NONE)
+			return &fdb->nh_ends;
+		return ctx->u.nh_fdb_set.op.wish.what == ZNH_HOP ? &fdb->hops : &fdb->groups;
+	}
 	return dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET ? &fdb->br : NULL;
+}
+
+static bool kernel_dplane_fdb_is_empty(const struct kernel_dplane_fdb *fdb)
+{
+	return !dplane_ctx_list_count(&fdb->hops) && !dplane_ctx_list_count(&fdb->groups) &&
+	       !dplane_ctx_list_count(&fdb->dev) && !dplane_ctx_list_count(&fdb->dev_ends) &&
+	       !dplane_ctx_list_count(&fdb->br) && !dplane_ctx_list_count(&fdb->neigh) &&
+	       !dplane_ctx_list_count(&fdb->nh_ends);
 }
 
 /*
@@ -9054,6 +9130,16 @@ static bool kernel_dplane_row_same(const struct zfdb_key *a, const struct zfdb_k
 
 	key.incarnation = b->incarnation;
 	return zfdb_key_same(&key, b);
+}
+
+static bool kernel_dplane_number_in(struct dplane_ctx_list_head *list, uint32_t number)
+{
+	struct zebra_dplane_ctx *other;
+
+	frr_each (dplane_ctx_list, list, other)
+		if (other->u.nh_fdb_set.number == number)
+			return true;
+	return false;
 }
 
 /* An operation of the same kind that may touch the row of this one is collected */
@@ -9076,6 +9162,10 @@ static bool kernel_dplane_fdb_meets(struct kernel_dplane_fdb *fdb, struct zebra_
 				return true;
 		return false;
 	}
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_NH_FDB_SET)
+		return kernel_dplane_number_in(&fdb->hops, ctx->u.nh_fdb_set.number) ||
+		       kernel_dplane_number_in(&fdb->groups, ctx->u.nh_fdb_set.number) ||
+		       kernel_dplane_number_in(&fdb->nh_ends, ctx->u.nh_fdb_set.number);
 	frr_each (dplane_ctx_list, &fdb->br, other)
 		if (zfdb_br_keys_overlap(&other->u.fdb_br.key, &ctx->u.fdb_br.key))
 			return true;
@@ -9099,8 +9189,7 @@ static void kernel_dplane_process_protodown_read(struct zebra_dplane_provider *p
  * An operation is several messages, each depends on the answer before it, so
  * operations go to the kernel together and in no batch with others. They
  * are about different rows: a second one for a row begins behind the first.
- * What was queued in front of the first of them goes before all: a group its
- * row names has to be there.
+ * What was queued in front of the first of them goes before all.
  */
 static void kernel_dplane_collect_fdb(struct zebra_dplane_provider *prov,
 				      struct zebra_dplane_ctx *ctx, struct kernel_dplane_fdb *fdb,
@@ -9108,17 +9197,16 @@ static void kernel_dplane_collect_fdb(struct zebra_dplane_provider *prov,
 {
 	if (kernel_dplane_fdb_meets(fdb, ctx))
 		kernel_dplane_flush_fdb(prov, fdb);
-	if (!dplane_ctx_list_count(&fdb->dev) && !dplane_ctx_list_count(&fdb->dev_ends) &&
-	    !dplane_ctx_list_count(&fdb->br) && !dplane_ctx_list_count(&fdb->neigh))
+	if (kernel_dplane_fdb_is_empty(fdb))
 		kernel_dplane_flush(prov, work_list);
 	dplane_ctx_list_add_tail(kernel_dplane_fdb_list(fdb, ctx), ctx);
 }
 
 /*
  * What an operation on a row of a MAC may pass on its way to the one in front
- * of it: a neighbor, which no such row names and which names none. A group it
- * does not pass: the row of one that goes leaves before the group. An entry of
- * the bridge itself neither: a MAC can have it in place of the row.
+ * of it: a neighbor, which no such row names and which names none. A next hop
+ * or a group has its place with them. An entry of the bridge itself it does not
+ * pass: a MAC can have it in place of the row.
  */
 static bool kernel_dplane_fdb_passes(const struct zebra_dplane_ctx *ctx)
 {
@@ -9129,6 +9217,7 @@ static bool kernel_dplane_fdb_passes(const struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_FDB_DEV_SET:
 	case DPLANE_OP_FDB_BR_SET:
 	case DPLANE_OP_NEIGH_SET:
+	case DPLANE_OP_NH_FDB_SET:
 		return true;
 	default:
 		return false;
@@ -9152,6 +9241,9 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 	int counter, limit;
 	bool waited;
 
+	dplane_ctx_list_init(&fdb.hops);
+	dplane_ctx_list_init(&fdb.groups);
+	dplane_ctx_list_init(&fdb.nh_ends);
 	dplane_ctx_list_init(&fdb.dev);
 	dplane_ctx_list_init(&fdb.dev_ends);
 	dplane_ctx_list_init(&fdb.br);

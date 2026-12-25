@@ -6670,6 +6670,7 @@ static void rib_process_dplane_results(struct event *event)
 			case DPLANE_OP_FDB_DEV_SET:
 			case DPLANE_OP_FDB_BR_SET:
 			case DPLANE_OP_NEIGH_SET:
+			case DPLANE_OP_NH_FDB_SET:
 				/* a tagged one, its requester had it above */
 				break;
 			case DPLANE_OP_INTF_PROTODOWN_READ:

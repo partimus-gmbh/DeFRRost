@@ -65,6 +65,11 @@ bool znh_wish_same(const struct znh_wish *a, const struct znh_wish *b)
 
 /* ---- the operation ---- */
 
+bool znh_failed(enum znh_outcome outcome)
+{
+	return outcome == ZNH_REFUSED || outcome == ZNH_IN_THE_WAY || outcome == ZNH_NOT_KNOWN;
+}
+
 const char *znh_outcome_name(enum znh_outcome outcome)
 {
 	switch (outcome) {

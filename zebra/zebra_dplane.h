@@ -21,6 +21,7 @@
 #include "zebra/zebra_evpn_fdb.h"
 #include "zebra/zebra_evpn_fdb_br.h"
 #include "zebra/zebra_evpn_neigh_row.h"
+#include "zebra/zebra_evpn_nhg.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_req_clock.h"
 #include "zebra/zebra_tc_ident.h"
@@ -248,6 +249,9 @@ enum dplane_op_e {
 
 	/* one look at a device's protodown */
 	DPLANE_OP_INTF_PROTODOWN_READ,
+
+	/* the FDB next hop or group at a number is to be as wished */
+	DPLANE_OP_NH_FDB_SET,
 
 	/* the bridge's row of a MAC is to be as wished */
 	DPLANE_OP_FDB_BR_SET,
@@ -1394,6 +1398,25 @@ struct zebra_dplane_ctx *dplane_tagged_neigh_set_ctx(const struct zfdb_key *key,
 						     const struct zneigh_wish *wish,
 						     uint8_t tag_class, uint32_t tag_id);
 struct dplane_neigh_set *dplane_ctx_get_neigh_set(struct zebra_dplane_ctx *ctx);
+
+/*
+ * The FDB next hop or group at a number of zebra and what it is to be, in the
+ * same way: znh_next() says how. What is wished goes in front of the rows that
+ * are queued with it, an end behind them. One that may delete waits for a read
+ * of the whole FDB, any other passes it, see znh_may_delete(). No provider but
+ * the kernel's does anything with it.
+ */
+struct dplane_nh_fdb_set {
+	uint32_t number;
+	/* not known from the start: its result stays so if nobody asked the kernel */
+	struct znh_operation op;
+};
+
+/* A tagged request for it, as dplane_tagged_fdb_dev_ctx() */
+struct zebra_dplane_ctx *dplane_tagged_nh_fdb_set_ctx(uint32_t number,
+						      const struct znh_operation *op,
+						      uint8_t tag_class, uint32_t tag_id);
+struct dplane_nh_fdb_set *dplane_ctx_get_nh_fdb_set(struct zebra_dplane_ctx *ctx);
 
 /*
  * Enqueue EVPN-MH FDB (L2) nexthop / nexthop-group operations for the

@@ -119,6 +119,8 @@ enum znh_outcome {
 	ZNH_NO_KERNEL,
 };
 
+/* The wish is not there, or nobody can say */
+extern bool znh_failed(enum znh_outcome outcome);
 /* The name of an outcome, as the show has it */
 extern const char *znh_outcome_name(enum znh_outcome outcome);
 
