@@ -241,6 +241,9 @@ enum dplane_op_e {
 
 	/* the VXLAN device's row of a MAC is to be as wished */
 	DPLANE_OP_FDB_DEV_SET,
+
+	/* one look at a device's protodown */
+	DPLANE_OP_INTF_PROTODOWN_READ,
 };
 
 /* Operational status of Bridge Ports */
@@ -1130,11 +1133,20 @@ enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
  */
 /*
  * Ask for the interface's protodown flag down and FRR's reason bit
- * frr_reason. seq is the interface's identity of the request, req_id the
- * requester's: both come back with the result.
+ * frr_reason. seq is the interface's identity of the request, it comes back
+ * with the result.
  */
 enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool down,
-					       bool frr_reason, uint32_t seq, uint32_t req_id);
+					       bool frr_reason, uint32_t seq);
+/*
+ * Look at ifp's protodown in the kernel. The look shows what every request
+ * made before it did, and nothing of those after it. The answer goes from the
+ * kernel provider straight to zebra, DPLANE_OP_INTF_PROTODOWN_READ with
+ * number as its dplane_ctx_get_intf_pd_seq(). It is a reading only if
+ * dplane_ctx_get_ifp_protodown_set() says so: then it has the flag, the
+ * kernel's reasons and the device's flags.
+ */
+enum zebra_dplane_result dplane_intf_protodown_read(const struct interface *ifp, uint32_t number);
 enum zebra_dplane_result dplane_intf_speed_get(const struct interface *ifp);
 
 /*

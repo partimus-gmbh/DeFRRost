@@ -355,6 +355,9 @@ void vrrp_vrouter_destroy(struct vrrp_vrouter *vr);
  */
 void vrrp_device_taken(struct interface *dev);
 
+/* Whether a classic router has the device with that ifindex as its macvlan. */
+bool vrrp_device_has_classic(ifindex_t ifindex);
+
 /*
  * zebra let dev go, no vrrp set has it: the classic router whose MAC it has
  * takes it and may start. dev itself need not change with it, so no event

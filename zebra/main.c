@@ -316,6 +316,7 @@ static void zebra_mgmt_config_init_done(struct mgmt_be_client *client, uintptr_t
 	zebra_services_config_ready();
 	zevpn_undeclared_bell();
 	zebra_evpn_mh_dp_start_bell();
+	zebra_if_pd_start(false, true);
 }
 
 /* zebra as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h) */
@@ -375,6 +376,7 @@ void zebra_main_router_started(void)
 	zebra_evpn_start();
 	/* zebra knows the devices, and which routes and filters of them were there before it */
 	zebra_evpn_mh_dp_start();
+	zebra_if_pd_start(true, false);
 
 	zserv_start(zserv_path);
 }

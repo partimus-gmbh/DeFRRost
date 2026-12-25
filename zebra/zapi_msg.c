@@ -1662,46 +1662,46 @@ static void zread_interface_set_protodown(ZAPI_HANDLER_ARGS)
 {
 	ifindex_t ifindex;
 	struct interface *ifp;
-	char down;
-	enum protodown_reasons reason;
+	uint8_t says;
+	bool down;
+	enum zebra_pd_client who;
+	enum zebra_pd_event_type ev = ZEBRA_PD_EV_UP;
 
 	STREAM_GETL(msg, ifindex);
-	STREAM_GETC(msg, down);
+	STREAM_GETC(msg, says);
+	down = says == ZAPI_PROTODOWN_DOWN;
 
 	/* set ifdown */
 	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
 
 	if (!ifp) {
-		zlog_warn(
-			"Cannot set protodown %s for interface %u; does not exist",
-			down ? "on" : "off", ifindex);
+		/* who leaves a device can have heard that it is gone */
+		if (says != ZAPI_PROTODOWN_LEAVE)
+			zlog_warn("Cannot set protodown %s for interface %u; does not exist",
+				  down ? "on" : "off", ifindex);
 
 		return;
 	}
 
 	switch (client->proto) {
 	case ZEBRA_ROUTE_VRRP:
-		reason = ZEBRA_PROTODOWN_VRRP;
+		who = ZEBRA_PD_VRRP;
 		break;
 	case ZEBRA_ROUTE_SHARP:
-		reason = ZEBRA_PROTODOWN_SHARP;
+		who = ZEBRA_PD_SHARP;
 		break;
 	default:
-		/* protodown is held by reasons: a client without one holds nothing */
+		/* protodown is held for who asks: a client without a place asks nothing */
 		zlog_warn("Ignoring protodown %s for interface %s from %s: it has no protodown reason",
 			  down ? "on" : "off", ifp->name, zebra_route_string(client->proto));
 		return;
 	}
 
-	if (zebra_services_protodown_client(ifp, reason, down)) {
-		if (IS_ZEBRA_DEBUG_EVENT)
-			zlog_debug("Recording protodown %s for interface %s from %s: it belongs to a vrrp set of frr-services, which lets it apply when it lets the device go",
-				   down ? "on" : "off", ifp->name,
-				   zebra_route_string(client->proto));
-		return;
-	}
-
-	zebra_if_protodown_reason(ifp, reason, down);
+	if (says == ZAPI_PROTODOWN_LEAVE)
+		ev = ZEBRA_PD_EV_LEAVE;
+	else if (down)
+		ev = ZEBRA_PD_EV_DOWN;
+	zebra_if_pd_client(ifp, who, ev, client->number);
 
 stream_failure:
 	return;
@@ -4280,7 +4280,8 @@ void (*const zserv_handlers[])(ZAPI_HANDLER_ARGS) = {
 
 /*
  * Whether command is about what a daemon has zebra hold for it that is marked
- * with the number of its session: routes, next-hop groups, remote EVPN state.
+ * with the number of its session: routes, next-hop groups, remote EVPN state,
+ * a device's protodown, who gets the bindings of the vrrp sets.
  */
 static bool zapi_is_marked_state(uint16_t command)
 {
@@ -4299,6 +4300,8 @@ static bool zapi_is_marked_state(uint16_t command)
 	case ZEBRA_EVPN_REMOTE_NH_ADD:
 	case ZEBRA_EVPN_REMOTE_NH_DEL:
 	case ZEBRA_EVPN_REMOTE_END:
+	case ZEBRA_INTERFACE_SET_PROTODOWN:
+	case ZEBRA_SVC_VRRP_SUBSCRIBE:
 		return true;
 	default:
 		return false;

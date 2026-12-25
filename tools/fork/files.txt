@@ -561,6 +561,7 @@ tests/zebra/test_zebra_nhg_fib_state.c
 tests/zebra/test_zebra_nht_no_vrf.c
 tests/zebra/test_zebra_nht_no_vrf.h
 tests/zebra/test_zebra_otable.c
+tests/zebra/test_zebra_pd.c
 tests/zebra/test_zebra_pw_name.c
 tests/zebra/test_zebra_rnh_ask.c
 tests/zebra/test_zebra_rnh_key.c
@@ -653,6 +654,8 @@ zebra/zebra_gr_record.c
 zebra/zebra_gr_record.h
 zebra/zebra_nhg_fib.c
 zebra/zebra_nhg_fib.h
+zebra/zebra_pd.c
+zebra/zebra_pd.h
 zebra/zebra_pw_name.c
 zebra/zebra_pw_name.h
 zebra/zebra_rib_update.c

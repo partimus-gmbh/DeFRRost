@@ -5184,6 +5184,191 @@ static void fdb_dev_skipped_order(void)
 	front = FRONT_PASS;
 }
 
+/*
+ * A device's protodown in the kernel: a request changes it, a look for its
+ * ifindex tells of it.
+ */
+static struct {
+	bool flag;
+	uint32_t reasons;
+} pd_kernel;
+
+/* what the answer of a look is made of */
+struct pd_answer {
+	const char *what;
+	int ifindex; /* 0: the one asked for */
+	int err;
+	uint32_t seq_off;
+	bool no_flag, no_value;
+	int value_len; /* 0: the whole value */
+	int behind;    /* bytes left over behind the last attribute */
+	bool in_nest;  /* they are the nest's too */
+	bool deleted;  /* RTM_DELLINK */
+	bool ok;
+};
+
+static const struct pd_answer *pd_says;
+static int pd_order[FK_LOG], pd_norder;
+
+static void pd_link(struct fake_sock *f, const struct nlmsghdr *h, const struct pd_answer *a)
+{
+	const struct ifinfomsg *ifi = NLMSG_DATA(h);
+	struct rtattr *nest;
+	struct lmsg m;
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, a->ifindex ?: ifi->ifi_index, "vm4", true);
+	m.ifi.ifi_flags = IFF_UP | IFF_LOWER_UP;
+	if (!a->no_flag)
+		assert(nl_attr_put8(&m.h, sizeof(m), IFLA_PROTO_DOWN, pd_kernel.flag));
+	if (pd_kernel.reasons) {
+		nest = lm_nest(&m, IFLA_PROTO_DOWN_REASON);
+		if (!a->no_value)
+			assert(nl_attr_put(&m.h, sizeof(m), IFLA_PROTO_DOWN_REASON_VALUE,
+					   &pd_kernel.reasons,
+					   a->value_len ?: (int)sizeof(pd_kernel.reasons)));
+		if (a->in_nest)
+			m.h.nlmsg_len += a->behind;
+		lm_nest_end(&m, nest);
+	}
+	if (!a->in_nest)
+		m.h.nlmsg_len += a->behind;
+	fk_reply(f, a->deleted ? RTM_DELLINK : RTM_NEWLINK, 0, h->nlmsg_seq + a->seq_off, &m.ifi,
+		 m.h.nlmsg_len - NLMSG_HDRLEN);
+}
+
+static void pd_kernel_answers(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	const struct ifinfomsg *ifi = NLMSG_DATA(h);
+	struct rtattr *tb[IFLA_MAX + 1], *reason[IFLA_PROTO_DOWN_REASON_MAX + 1];
+	uint32_t mask, value;
+
+	if (h->nlmsg_type != RTM_SETLINK && h->nlmsg_type != RTM_GETLINK) {
+		fk_default(f, h);
+		return;
+	}
+	assert(ifi->ifi_index == tag_vxlan.ifindex);
+	pd_order[pd_norder++] = h->nlmsg_type;
+	if (h->nlmsg_type == RTM_GETLINK) {
+		static const struct pd_answer plain = {};
+
+		assert(!(h->nlmsg_flags & (NLM_F_DUMP | NLM_F_ACK)));
+		if (pd_says && pd_says->err)
+			fk_error(f, h, h->nlmsg_seq, -pd_says->err);
+		else
+			pd_link(f, h, pd_says ?: &plain);
+		return;
+	}
+	netlink_parse_rtattr(tb, IFLA_MAX, IFLA_RTA(ifi),
+			     h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifi)));
+	netlink_parse_rtattr_nested(reason, IFLA_PROTO_DOWN_REASON_MAX, tb[IFLA_PROTO_DOWN_REASON]);
+	mask = *(uint32_t *)RTA_DATA(reason[IFLA_PROTO_DOWN_REASON_MASK]);
+	value = *(uint32_t *)RTA_DATA(reason[IFLA_PROTO_DOWN_REASON_VALUE]);
+	pd_kernel.reasons = (pd_kernel.reasons & ~mask) | (value & mask);
+	pd_kernel.flag = *(uint8_t *)RTA_DATA(tb[IFLA_PROTO_DOWN]);
+}
+
+/*
+ * A look at a device's protodown shows what the requests before it did,
+ * those that are only collected yet too, and not what one behind it does.
+ * Another read in between changes none of it.
+ */
+static void protodown_look_order(void)
+{
+	static const struct pv_kernel_port port = { .ifindex = 31, .msgs = 1 };
+	static const int order[] = { RTM_SETLINK, RTM_SETLINK, RTM_GETLINK, RTM_SETLINK,
+				     RTM_GETLINK };
+	struct dplane_port_vlan_ask ask = { .ifindex = port.ifindex };
+	const uint32_t bit = 1u << if_netlink_get_frr_protodown_r_bit();
+	struct zebra_dplane_ctx *r[7];
+	int looks = 0, writes = 0;
+
+	pd_kernel.flag = false;
+	pd_kernel.reasons = 0;
+	pd_norder = 0;
+	pd_says = NULL;
+	fk_clear(pd_kernel_answers);
+	gate_hold();
+	/* out, then in: a look that ran past them would show nothing on */
+	dplane_intf_protodown(&tag_vxlan, false, false, 1);
+	dplane_intf_protodown(&tag_vxlan, true, true, 2);
+	assert(dplane_port_vlan_read(&ask, 1) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	assert(dplane_intf_protodown_read(&tag_vxlan, 41) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_intf_protodown(&tag_vxlan, false, false, 3);
+	assert(dplane_intf_protodown_read(&tag_vxlan, 42) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	gate_open();
+	take_results(r, 7);
+
+	assert(pd_norder == (int)array_size(order));
+	for (size_t i = 0; i < array_size(order); i++)
+		assert(pd_order[i] == order[i]);
+	for (int i = 0; i < 7; i++) {
+		if (dplane_ctx_get_op(r[i]) == DPLANE_OP_INTF_UPDATE) {
+			writes++;
+			/* in the order they were made */
+			assert(dplane_ctx_get_intf_pd_seq(r[i]) == (uint32_t)writes);
+			continue;
+		}
+		if (dplane_ctx_get_op(r[i]) != DPLANE_OP_INTF_PROTODOWN_READ)
+			continue;
+		looks++;
+		assert(dplane_ctx_get_intf_pd_seq(r[i]) == 40u + looks);
+		assert(dplane_ctx_get_ifindex(r[i]) == tag_vxlan.ifindex);
+		assert(dplane_ctx_get_ifp_protodown_set(r[i]));
+		assert(dplane_ctx_get_ifp_protodown(r[i]) == (looks == 1));
+		assert(dplane_ctx_get_ifp_rc_bitfield(r[i]) == (looks == 1 ? bit : 0));
+		assert(dplane_ctx_get_ifp_flags(r[i]) & IFF_LOWER_UP);
+	}
+	assert(looks == 2 && writes == 3);
+	free_results(r, 7);
+}
+
+/* What is a reading of a look, and what is none. */
+static void protodown_look_answers(void)
+{
+	static const struct pd_answer answers[] = {
+		{ .what = "whole", .ok = true },
+		{ .what = "another device", .ifindex = 99 },
+		{ .what = "no such device", .err = ENODEV },
+		{ .what = "another request's", .seq_off = 1000 },
+		{ .what = "a device that goes", .deleted = true },
+		{ .what = "without the flag", .no_flag = true },
+		{ .what = "reasons without a value", .no_value = true },
+		{ .what = "half a value", .value_len = 2 },
+		{ .what = "bytes behind the value", .behind = 4, .in_nest = true },
+		{ .what = "bytes behind the attributes", .behind = 3 },
+	};
+	struct zebra_dplane_ctx *r[1];
+
+	for (size_t i = 0; i < array_size(answers); i++) {
+		pd_kernel.flag = true;
+		pd_kernel.reasons = 0x120;
+		pd_norder = 0;
+		pd_says = &answers[i];
+		fk_clear(pd_kernel_answers);
+		assert(dplane_intf_protodown_read(&tag_vxlan, 50 + i) ==
+		       ZEBRA_DPLANE_REQUEST_QUEUED);
+		take_results(r, 1);
+		if (dplane_ctx_get_ifp_protodown_set(r[0]) != answers[i].ok) {
+			fprintf(stderr, "%s: %s\n", answers[i].what,
+				answers[i].ok ? "no reading" : "taken as a reading");
+			assert(!"wrong reading");
+		}
+		assert(dplane_ctx_get_intf_pd_seq(r[0]) == 50 + i);
+		if (answers[i].ok)
+			assert(dplane_ctx_get_ifp_protodown(r[0]) &&
+			       dplane_ctx_get_ifp_rc_bitfield(r[0]) == 0x120);
+		free_results(r, 1);
+	}
+	/* no reason at all is a reading */
+	pd_kernel.reasons = 0;
+	pd_says = NULL;
+	fk_clear(pd_kernel_answers);
+	assert(dplane_intf_protodown_read(&tag_vxlan, 70) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	take_results(r, 1);
+	assert(dplane_ctx_get_ifp_protodown_set(r[0]) && !dplane_ctx_get_ifp_rc_bitfield(r[0]));
+	free_results(r, 1);
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -5258,6 +5443,8 @@ static const struct {
 	{ "fdb_dev_together_unusable", fdb_dev_together_unusable },
 	{ "fdb_dev_lost_errno", fdb_dev_lost_errno },
 	{ "fdb_dev_together_many", fdb_dev_together_many },
+	{ "protodown_look_order", protodown_look_order },
+	{ "protodown_look_answers", protodown_look_answers },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
 	{ "fdb_dev_other_providers", fdb_dev_other_providers },

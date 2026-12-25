@@ -1090,6 +1090,7 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
+	case DPLANE_OP_INTF_PROTODOWN_READ:
 		break;
 	case DPLANE_OP_PORT_VLAN_READ:
 		for (unsigned int i = 0; i < ctx->u.port_vlan_read.count; i++)
@@ -1464,6 +1465,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 		return "TC_OWN";
 	case DPLANE_OP_FDB_DEV_SET:
 		return "FDB_DEV_SET";
+	case DPLANE_OP_INTF_PROTODOWN_READ:
+		return "INTF_PROTODOWN_READ";
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		return "TC_QDISC_NOTIFY";
 	case DPLANE_OP_TC_FILTER_NOTIFY:
@@ -6341,7 +6344,7 @@ static enum zebra_dplane_result intf_addr_update_internal(const struct interface
  * not as the interface's state says when the dataplane gets to it.
  */
 enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool down,
-					       bool frr_reason, uint32_t seq, uint32_t req_id)
+					       bool frr_reason, uint32_t seq)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx;
@@ -6351,7 +6354,6 @@ enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool
 		return result;
 	ctx = dplane_ctx_alloc();
 	ret = dplane_ctx_intf_init(ctx, DPLANE_OP_INTF_UPDATE, ifp);
-	ctx->zd_req_id = req_id;
 	ctx->u.intf.protodown = down;
 	ctx->u.intf.pd_reason_val = frr_reason;
 	ctx->u.intf.pd_seq = seq;
@@ -6364,6 +6366,28 @@ enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool
 		return ZEBRA_DPLANE_REQUEST_QUEUED;
 	atomic_fetch_add_explicit(&zdplane_info.dg_intf_errors, 1, memory_order_relaxed);
 	dplane_ctx_free(&ctx);
+	return result;
+}
+
+enum zebra_dplane_result dplane_intf_protodown_read(const struct interface *ifp, uint32_t number)
+{
+	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
+	struct zebra_dplane_ctx *ctx;
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = DPLANE_OP_INTF_PROTODOWN_READ;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	ctx->zd_vrf_id = ifp->vrf->vrf_id;
+	strlcpy(ctx->zd_ifname, ifp->name, sizeof(ctx->zd_ifname));
+	ctx->zd_ifindex = ifp->ifindex;
+	ctx->u.intf.pd_seq = number;
+	/* a number for the request, as the answer names it */
+	dplane_ctx_ns_init_requests(ctx, zebra_ns_get(), 1);
+
+	if (dplane_update_enqueue(ctx) == AOK)
+		result = ZEBRA_DPLANE_REQUEST_QUEUED;
+	else
+		dplane_ctx_free(&ctx);
 	return result;
 }
 
@@ -8270,6 +8294,11 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 			   dplane_op2str(dplane_ctx_get_op(ctx)), ctx->u.fdb_dev.key.ifindex,
 			   ctx->u.fdb_dev.key.vni, &ctx->u.fdb_dev.key.mac);
 		break;
+	case DPLANE_OP_INTF_PROTODOWN_READ:
+		zlog_debug("Dplane %s intf %s, idx %u, number %u",
+			   dplane_op2str(dplane_ctx_get_op(ctx)), dplane_ctx_get_ifname(ctx),
+			   dplane_ctx_get_ifindex(ctx), dplane_ctx_get_intf_pd_seq(ctx));
+		break;
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		zlog_debug("Dplane %s, ifindex %u, %s, major 0x%x, startup %d",
 			   dplane_op2str(dplane_ctx_get_op(ctx)),
@@ -8495,6 +8524,7 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
+	case DPLANE_OP_INTF_PROTODOWN_READ:
 		break;
 	}
 }
@@ -8546,6 +8576,7 @@ static bool kernel_dplane_answers_zebra(const struct zebra_dplane_ctx *ctx)
 	switch (dplane_ctx_get_op(ctx)) {
 	case DPLANE_OP_PORT_VLAN_READ:
 	case DPLANE_OP_TC_OWN:
+	case DPLANE_OP_INTF_PROTODOWN_READ:
 		return true;
 	default:
 		return false;
@@ -8618,6 +8649,19 @@ static void kernel_dplane_flush_fdb_dev(struct zebra_dplane_provider *prov,
 		kernel_dplane_handle_result(ctx);
 		dplane_provider_enqueue_out_ctx(prov, ctx);
 	}
+}
+
+/*
+ * A look at a device's protodown. What was queued before it goes to the kernel
+ * first, whatever it is about: only then the look says what it did.
+ */
+static void kernel_dplane_process_protodown_read(struct zebra_dplane_provider *prov,
+						 struct zebra_dplane_ctx *ctx,
+						 struct dplane_ctx_list_head *work_list)
+{
+	kernel_dplane_flush(prov, work_list);
+	kernel_read_intf_protodown(ctx);
+	dplane_provider_enqueue_to_zebra(ctx);
 }
 
 /*
@@ -8730,6 +8774,8 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 			kernel_dplane_process_tc_filter_read(prov, ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_PORT_VLAN_READ)
 			kernel_dplane_process_port_vlan_read(ctx);
+		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_PROTODOWN_READ)
+			kernel_dplane_process_protodown_read(prov, ctx, &work_list);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_TC_OWN)
 			kernel_dplane_process_tc_own(ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET)

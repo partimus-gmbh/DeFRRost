@@ -855,33 +855,102 @@ static int netlink_bridge_interface(struct zebra_dplane_ctx *ctx,
 	return 0;
 }
 
+/* Whether len bytes from a on are attributes and nothing else. */
+static bool netlink_attrs_whole(const struct rtattr *a, int len)
+{
+	while (RTA_OK(a, len))
+		a = RTA_NEXT(a, len);
+	return len <= 0;
+}
+
 /*
- * Process interface protodown dplane update.
- *
- * If the interface is an es bond member then it must follow EVPN's
- * protodown setting.
+ * A link's protodown and the reasons the kernel has for it, from its
+ * attributes. No reason attribute: no reason. False if they do not tell all
+ * of it.
  */
+static bool netlink_protodown_parse(struct rtattr **tb, bool *protodown, uint32_t *reasons)
+{
+	struct rtattr *value, *nest = tb[IFLA_PROTO_DOWN_REASON];
+	struct rtattr *info[IFLA_PROTO_DOWN_REASON_MAX + 1];
+
+	*protodown = false;
+	*reasons = 0;
+	if (!tb[IFLA_PROTO_DOWN] || RTA_PAYLOAD(tb[IFLA_PROTO_DOWN]) < sizeof(uint8_t))
+		return false;
+	*protodown = !!*(uint8_t *)RTA_DATA(tb[IFLA_PROTO_DOWN]);
+	if (!nest)
+		return true;
+
+	netlink_parse_rtattr_nested(info, IFLA_PROTO_DOWN_REASON_MAX, nest);
+	value = info[IFLA_PROTO_DOWN_REASON_VALUE];
+	if (!value || RTA_PAYLOAD(value) < sizeof(*reasons))
+		return false;
+	memcpy(reasons, RTA_DATA(value), sizeof(*reasons));
+	return netlink_attrs_whole(RTA_DATA(nest), RTA_PAYLOAD(nest));
+}
+
+/* What a link message tells of the link's protodown, as far as it does. */
 static void netlink_proc_dplane_if_protodown(struct zebra_dplane_ctx *ctx,
 					     struct rtattr **tb)
 {
 	bool protodown;
-	uint32_t rc_bitfield = 0;
-	struct rtattr *pd_reason_info[IFLA_MAX + 1];
+	uint32_t rc_bitfield;
 
-	protodown = !!*(uint8_t *)RTA_DATA(tb[IFLA_PROTO_DOWN]);
-
-	if (tb[IFLA_PROTO_DOWN_REASON]) {
-		netlink_parse_rtattr_nested(pd_reason_info, IFLA_INFO_MAX,
-					    tb[IFLA_PROTO_DOWN_REASON]);
-
-		if (pd_reason_info[IFLA_PROTO_DOWN_REASON_VALUE])
-			rc_bitfield = *(uint32_t *)RTA_DATA(
-				pd_reason_info[IFLA_PROTO_DOWN_REASON_VALUE]);
-	}
-
+	(void)netlink_protodown_parse(tb, &protodown, &rc_bitfield);
 	dplane_ctx_set_ifp_rc_bitfield(ctx, rc_bitfield);
 	dplane_ctx_set_ifp_protodown(ctx, protodown);
 	dplane_ctx_set_ifp_protodown_set(ctx, true);
+}
+
+/* The answer of a look at a device's protodown: ctx has a reading or none. */
+static int netlink_protodown_answer(struct nlmsghdr *h, int startup, void *arg)
+{
+	struct zebra_dplane_ctx *ctx = arg;
+	struct ifinfomsg *ifi = NLMSG_DATA(h);
+	struct rtattr *tb[IFLA_MAX + 1];
+	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifi));
+	uint32_t reasons;
+	bool protodown;
+
+	if (h->nlmsg_type != RTM_NEWLINK || len < 0 ||
+	    ifi->ifi_index != dplane_ctx_get_ifindex(ctx))
+		return 0;
+	netlink_parse_rtattr(tb, IFLA_MAX, IFLA_RTA(ifi), len);
+	if (!netlink_attrs_whole(IFLA_RTA(ifi), len) ||
+	    !netlink_protodown_parse(tb, &protodown, &reasons))
+		return 0;
+	dplane_ctx_set_ifp_flags(ctx, ifi->ifi_flags);
+	dplane_ctx_set_ifp_rc_bitfield(ctx, reasons);
+	dplane_ctx_set_ifp_protodown(ctx, protodown);
+	dplane_ctx_set_ifp_protodown_set(ctx, true);
+	return 0;
+}
+
+void kernel_read_intf_protodown(struct zebra_dplane_ctx *ctx)
+{
+	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	struct nlsock *nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
+	struct netlink_read rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
+	struct {
+		struct nlmsghdr n;
+		struct ifinfomsg ifi;
+	} req = {
+		.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)),
+		.n.nlmsg_type = RTM_GETLINK,
+		.n.nlmsg_flags = NLM_F_REQUEST,
+		.ifi.ifi_index = dplane_ctx_get_ifindex(ctx),
+	};
+	int err = 0;
+
+	dplane_ctx_set_ifp_protodown_set(ctx, false);
+	if (!nl)
+		return;
+	/* a device can go before it is looked at */
+	rd.errors_told = true;
+	if (netlink_request(nl, &req, &rd) < 0 ||
+	    netlink_parse_read(netlink_protodown_answer, nl, dp_info, &rd, false, ctx, &err) < 0 ||
+	    err)
+		dplane_ctx_set_ifp_protodown_set(ctx, false);
 }
 
 static uint8_t netlink_parse_lacp_bypass(struct rtattr **linkinfo)
