@@ -21,6 +21,22 @@ CASES = [
     "bd100's Ethernet tag is 0",
     "a local MAC/IP route has the key of a prefix without a tag",
     "the local IMET route has the key of a prefix without a tag",
+    "bd100 has an incarnation",
+    "a bridge domain made after bd100 has a larger incarnation",
+    "bd100 keeps its incarnation while its VNI goes and comes back",
+    "bd100's local path names bd100 by kind and incarnation",
+    "a path of another bridge domain incarnation is not bd100's",
+    "a path of an Ethernet segment with bd100's number is not bd100's",
+    "a withdrawn path of another incarnation stays withdrawn beside a new one",
+    "a static path with a zeroed EVPN extra is a network",
+    "a static path bd100 published is no network",
+    "an Ethernet segment publishes its EAD per ES and EAD per EVI routes",
+    "after an originator change the segment's tables hold no path under the old one",
+    "its EAD per ES route goes to the new originator",
+    "and bd100's EAD per EVI route of it too",
+    "a deleted segment leaves no valid EAD per ES publication",
+    "nor a valid EAD per EVI publication of bd100 for it",
+    "the segment made again holds the only valid EAD per ES path",
 ]
 
 for case in CASES:

@@ -20,7 +20,8 @@
  *
  * While held, the EVPN publication entry points of bgp_evpn.c record
  * their object and return:
- * - an L2VNI (instance, its generation, VNI): the regeneration of its local
+ * - an L2VNI (instance, its generation, VNI, the incarnation of its bridge
+ *   domain): the regeneration of its local
  *   routes (update_routes_for_vni()), their advertisement into the global
  *   table under the VNI's RD (the advertising half of
  *   bgp_evpn_handle_rd_change()), the install of its imports
@@ -48,9 +49,11 @@
  *
  * At the release of the outermost hold, with the final configuration, for
  * the instances that still exist (by address and generation, as the leak
- * hold, bgp_leak_hold.h) and the VNIs they still hold (looked up by
- * number, so a VNI ended inside the hold is skipped and one made again is
- * the new one):
+ * hold, bgp_leak_hold.h) and the bridge domains they still hold (looked
+ * up by VNI, acted on only where the one found has the incarnation of the
+ * record: one that ended inside the hold is skipped, and one made again
+ * of its VNI does what it recorded itself, in a record of its own placed
+ * at its own first note):
  * 1. the router-id changes of the EVPN instance: the auto RDs and system
  *    IPs derived again, every local route originated again;
  * 2. the flood modes: one walk of the VNIs of the instance, under the final
@@ -96,13 +99,15 @@ extern void bgp_evpn_hold_take(void);
 extern void bgp_evpn_hold_release(void);
 extern bool bgp_evpn_held(void);
 
+struct evpn_bd;
+
 /*
- * Record acts for the object (bgp, vni) for the release: vni 0 is the
+ * Record acts for the object (bgp, vpn) for the release: vpn NULL is the
  * instance itself (its IP-VRF side, the EVPN instance's router id). True:
  * held and recorded, the caller does not act. False: not held, the caller
  * acts at once.
  */
-extern bool bgp_evpn_hold_note(struct bgp *bgp, vni_t vni, unsigned int acts);
+extern bool bgp_evpn_hold_note(struct bgp *bgp, const struct evpn_bd *vpn, unsigned int acts);
 
 /*
  * Record the type-5 route of IP prefix p of bgp_vrf's family afi for the

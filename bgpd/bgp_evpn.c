@@ -1758,7 +1758,8 @@ static void evpn_delete_old_local_route(struct bgp *bgp, struct evpn_bd *vpn,
 					    &vpn->evi->prd, old_local);
 	if (global_dest) {
 		/* Delete route entry in the global EVPN table. */
-		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest, vpn);
+		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest,
+					     bgp_evpn_publisher_bd(vpn));
 
 		/* Schedule for processing - withdraws to peers happen from
 		 * this table.
@@ -1990,25 +1991,45 @@ static struct bgp_path_info *bgp_evpn_route_get_local_path(struct bgp *bgp, stru
  * publish under one RD value (a model object in RD conflict keeps its
  * RD, an RD configured twice in a classic bgpd), so an RD and a prefix
  * name no local route: a path without publisher's mark is another
- * object's, or a network of the EVPN instance (no EVPN extra). In a
- * per-VNI or per-ES table every local path is the table owner's.
+ * object's, or a network of the EVPN instance (publisher of kind none).
+ * Nor does an address: a path an earlier object published at publisher's
+ * address, still valid or withdrawn and not yet reaped, is that object's.
+ * In a per-VNI or per-ES table every local path is the table owner's.
  */
 struct bgp_path_info *bgp_evpn_published_path(struct bgp *bgp, struct bgp_dest *dest,
-					      const void *publisher)
+					      struct bgp_evpn_publisher publisher)
 {
 	struct bgp_path_info *pi;
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
 		if (bgp_evpn_is_path_local(bgp, pi) && pi->extra && pi->extra->evpn &&
-		    pi->extra->evpn->publisher == publisher)
+		    bgp_evpn_publisher_same(pi->extra->evpn->publisher, publisher))
 			return pi;
 	return NULL;
 }
 
 /* pi, a local path just made, is publisher's (bgp_evpn_published_path()). */
-void bgp_evpn_path_publisher_set(struct bgp_path_info *pi, const void *publisher)
+void bgp_evpn_path_publisher_set(struct bgp_path_info *pi, struct bgp_evpn_publisher publisher)
 {
 	bgp_evpn_path_info_extra_get(pi)->evpn->publisher = publisher;
+}
+
+struct bgp_evpn_publisher bgp_evpn_publisher_bd(const struct evpn_bd *vpn)
+{
+	return (struct bgp_evpn_publisher){ .kind = BGP_EVPN_PUBLISHER_BD,
+					    .number = vpn->incarnation };
+}
+
+struct bgp_evpn_publisher bgp_evpn_publisher_es(const struct bgp_evpn_es *es)
+{
+	return (struct bgp_evpn_publisher){ .kind = BGP_EVPN_PUBLISHER_ES,
+					    .number = es->incarnation };
+}
+
+struct bgp_evpn_publisher bgp_evpn_publisher_tenant(const struct bgp *bgp_vrf)
+{
+	return (struct bgp_evpn_publisher){ .kind = BGP_EVPN_PUBLISHER_TENANT,
+					    .number = bgp_vrf->generation };
 }
 
 /*
@@ -2029,7 +2050,8 @@ static struct bgp_path_info *bgp_evpn_type5_local_path(struct bgp *bgp_evpn, str
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
 		if (bgp_evpn_is_path_local(bgp_evpn, pi) && pi->extra && pi->extra->evpn &&
-		    pi->extra->evpn->publisher == bgp_vrf &&
+		    bgp_evpn_publisher_same(pi->extra->evpn->publisher,
+					    bgp_evpn_publisher_tenant(bgp_vrf)) &&
 		    pi->extra->evpn->type5_originator == originator)
 			return pi;
 	return NULL;
@@ -2115,7 +2137,7 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 
 		bgp_evpn_path_info_extra_get(pi);
 		pi->extra->evpn->type5_originator = originator;
-		pi->extra->evpn->publisher = bgp_vrf;
+		pi->extra->evpn->publisher = bgp_evpn_publisher_tenant(bgp_vrf);
 		pi->extra->labels = bgp_labels_intern(labels);
 
 		/* handle addpath: use the original route's tx id as our rx id */
@@ -2456,7 +2478,7 @@ static int update_evpn_route_entry(struct bgp *bgp, struct evpn_bd *vpn, afi_t a
 	evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
 
 	/* See if this is an update of vpn's route, or a new add. */
-	local_pi = bgp_evpn_published_path(bgp, dest, vpn);
+	local_pi = bgp_evpn_published_path(bgp, dest, bgp_evpn_publisher_bd(vpn));
 
 	/* If route doesn't exist already, create a new one, if told to.
 	 * Otherwise act based on whether the attributes of the route have
@@ -2491,7 +2513,7 @@ static int update_evpn_route_entry(struct bgp *bgp, struct evpn_bd *vpn, afi_t a
 				   bgp->peer_self, attr_new, dest);
 		bgp_path_info_flags_init(tmp_pi, BGP_PATH_VALID);
 		bgp_path_info_extra_get(tmp_pi);
-		bgp_evpn_path_publisher_set(tmp_pi, vpn);
+		bgp_evpn_path_publisher_set(tmp_pi, bgp_evpn_publisher_bd(vpn));
 
 		/* The VNI goes into the 'label' field of the route */
 		vni2label(vpn->vni, &bgp_labels.label[0]);
@@ -2796,7 +2818,7 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	 * was away brings only the new MAC.
 	 */
 	if (p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE && !mac_only) {
-		pi = bgp_evpn_published_path(bgp, dest, vpn);
+		pi = bgp_evpn_published_path(bgp, dest, bgp_evpn_publisher_bd(vpn));
 		if (pi && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) && pi->extra &&
 		    pi->extra->evpn &&
 		    memcmp(evpn_type2_path_info_get_mac(pi), &p->prefix.macip_addr.mac, ETH_ALEN)) {
@@ -2904,7 +2926,8 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 		dest = bgp_evpn_global_node_lookup(bgp->rib[afi][safi], safi, &moved_p, global_rd,
 						   NULL);
 		if (dest) {
-			moved_pi = delete_evpn_route_entry(bgp, afi, safi, dest, vpn);
+			moved_pi = delete_evpn_route_entry(bgp, afi, safi, dest,
+							   bgp_evpn_publisher_bd(vpn));
 			if (moved_pi)
 				bgp_process(bgp, dest, moved_pi, afi, safi);
 			bgp_dest_unlock_node(dest);
@@ -2925,7 +2948,8 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
  * global table.
  */
 struct bgp_path_info *delete_evpn_route_entry(struct bgp *bgp, afi_t afi, safi_t safi,
-					      struct bgp_dest *dest, const void *publisher)
+					      struct bgp_dest *dest,
+					      struct bgp_evpn_publisher publisher)
 {
 	struct bgp_path_info *pi;
 
@@ -2992,7 +3016,7 @@ static void delete_global_evpn_route(struct bgp *bgp, struct evpn_bd *vpn,
 		return;
 
 	/* Schedule for processing - withdraws to peers happen from this table. */
-	pi = delete_evpn_route_entry(bgp, afi, safi, global_dest, vpn);
+	pi = delete_evpn_route_entry(bgp, afi, safi, global_dest, bgp_evpn_publisher_bd(vpn));
 	if (pi)
 		bgp_process(bgp, global_dest, pi, afi, safi);
 	bgp_dest_unlock_node(global_dest);
@@ -3006,23 +3030,23 @@ static int delete_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	afi_t afi = AFI_L2VPN;
 	safi_t safi = SAFI_EVPN;
 
-	/* First, locate the route node within the VNI. If it doesn't exist,
-	 * there
-	 * is nothing further to do.
-	 * NOTE: There is no RD here.
+	/*
+	 * vpn's publication in the global table, found by its publisher, goes
+	 * also where the VNI table holds no entry under p any more.
 	 */
+	delete_global_evpn_route(bgp, vpn, p);
+
+	/* the route node within the VNI, if any (there is no RD here) */
 	dest = evpn_bd_node_lookup(vpn, p, NULL);
 	if (!dest)
 		return 0;
-
-	delete_global_evpn_route(bgp, vpn, p);
 
 	/*
 	 * The VNI table keys a MAC/IP path by its IP: the path goes below
 	 * whatever MAC it holds, so the global route of that MAC goes too
 	 * where the delete names another one.
 	 */
-	pi = bgp_evpn_published_path(bgp, dest, vpn);
+	pi = bgp_evpn_published_path(bgp, dest, bgp_evpn_publisher_bd(vpn));
 	if (pi && p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE &&
 	    !is_evpn_prefix_ipaddr_none(p) && pi->extra && pi->extra->evpn &&
 	    memcmp(evpn_type2_path_info_get_mac(pi), &p->prefix.macip_addr.mac, ETH_ALEN)) {
@@ -3033,7 +3057,7 @@ static int delete_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 
 	/* Delete route entry in the VNI route table. This can just be removed.
 	 */
-	pi = delete_evpn_route_entry(bgp, afi, safi, dest, vpn);
+	pi = delete_evpn_route_entry(bgp, afi, safi, dest, bgp_evpn_publisher_bd(vpn));
 	if (pi) {
 		bgp_path_info_mark_for_delete(dest, pi);
 		evpn_route_select_install(bgp, vpn, dest, pi);
@@ -3291,7 +3315,8 @@ static void delete_global_type2_routes(struct bgp *bgp, struct evpn_bd *vpn)
 			if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
 				continue;
 
-			pi = delete_evpn_route_entry(bgp, afi, safi, dest, vpn);
+			pi = delete_evpn_route_entry(bgp, afi, safi, dest,
+						     bgp_evpn_publisher_bd(vpn));
 			if (pi)
 				bgp_process(bgp, dest, pi, afi, safi);
 		}
@@ -3311,7 +3336,7 @@ static struct bgp_dest *delete_vni_type2_route(struct bgp *bgp, struct evpn_bd *
 	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
 		return dest;
 
-	pi = delete_evpn_route_entry(bgp, afi, safi, dest, vpn);
+	pi = delete_evpn_route_entry(bgp, afi, safi, dest, bgp_evpn_publisher_bd(vpn));
 
 	/* Route entry in local table gets deleted immediately. */
 	if (pi)
@@ -3439,7 +3464,7 @@ int update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 		return 0;
 
 	/* held, the release regenerates them (bgp_evpn_hold.h) */
-	if (bgp_evpn_hold_note(bgp, vpn->vni, BGP_EVPN_HOLD_VNI_UPDATE))
+	if (bgp_evpn_hold_note(bgp, vpn, BGP_EVPN_HOLD_VNI_UPDATE))
 		return 0;
 
 	update_type1_routes_for_evi(bgp, vpn);
@@ -4882,7 +4907,7 @@ void bgp_evpn_self_mac_changed(const struct ethaddr *mac)
 static int install_routes_for_vrf(struct bgp *bgp_vrf)
 {
 	/* held, the release installs under the final RTs */
-	if (bgp_evpn_hold_note(bgp_vrf, 0, BGP_EVPN_HOLD_VRF_INSTALL))
+	if (bgp_evpn_hold_note(bgp_vrf, NULL, BGP_EVPN_HOLD_VRF_INSTALL))
 		return 0;
 	return install_uninstall_routes_for_vrf(bgp_vrf, true);
 }
@@ -4904,7 +4929,7 @@ static int install_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	 * for this VNI.
 	 */
 	/* held, the release installs under the final RTs */
-	if (bgp_evpn_hold_note(bgp, vpn->vni, BGP_EVPN_HOLD_VNI_INSTALL))
+	if (bgp_evpn_hold_note(bgp, vpn, BGP_EVPN_HOLD_VNI_INSTALL))
 		return 0;
 	return install_uninstall_routes_for_vni(bgp, vpn, true);
 }
@@ -5419,7 +5444,7 @@ void update_advertise_vrf_routes(struct bgp *bgp_vrf)
 		return;
 
 	/* held, the release advertises every source once */
-	if (bgp_evpn_hold_note(bgp_vrf, 0, BGP_EVPN_HOLD_VRF_ADVERTISE))
+	if (bgp_evpn_hold_note(bgp_vrf, NULL, BGP_EVPN_HOLD_VRF_ADVERTISE))
 		return;
 
 	if (advertise_type5_routes_bestpath(bgp_vrf, AFI_IP, SAFI_MPLS_VPN))
@@ -5560,7 +5585,7 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	safi_t safi = SAFI_EVPN;
 
 	/* held, the release advertises them under the final RD */
-	if (bgp_evpn_hold_note(bgp, vpn->vni, BGP_EVPN_HOLD_VNI_ADVERTISE))
+	if (bgp_evpn_hold_note(bgp, vpn, BGP_EVPN_HOLD_VNI_ADVERTISE))
 		return;
 
 	/* no RD: the local routes stay in the VNI's tables until it has one */
@@ -5636,7 +5661,8 @@ static int delete_withdraw_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 						  NULL);
 	if (global_dest) {
 		/* Delete route entry in the global EVPN table. */
-		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest, vpn);
+		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest,
+					     bgp_evpn_publisher_bd(vpn));
 
 		/* Schedule for processing - withdraws to peers happen from
 		 * this table.
@@ -7003,7 +7029,7 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 	 * derivation and the origination run at the release, with the router
 	 * id the transaction ends with.
 	 */
-	if (bgp_evpn_hold_note(bgp, 0, BGP_EVPN_HOLD_ROUTER_ID))
+	if (bgp_evpn_hold_note(bgp, NULL, BGP_EVPN_HOLD_ROUTER_ID))
 		return;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
@@ -8225,6 +8251,15 @@ static void evpn_bd_relink_l3vni(struct evpn_bd *vpn)
 	evpn_bd_link_to_l3vni(vpn);
 }
 
+/* the last incarnation given (bgp_evpn_incarnation_next()) */
+static uint64_t bgp_evpn_incarnation_last;
+
+uint64_t bgp_evpn_incarnation_next(void)
+{
+	assert(bgp_evpn_incarnation_last < UINT64_MAX);
+	return ++bgp_evpn_incarnation_last;
+}
+
 /*
  * Create a new vpn - invoked upon configuration or zebra notification.
  */
@@ -8234,6 +8269,7 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 	struct evpn_bd *vpn;
 
 	vpn = XCALLOC(MTYPE_EVPN_BD, sizeof(struct evpn_bd));
+	vpn->incarnation = bgp_evpn_incarnation_next();
 
 	/* Set values - RD and RT set to defaults. */
 	vpn->vni = vni;
@@ -9742,7 +9778,7 @@ void bgp_evpn_flood_control_change(struct bgp *bgp)
 	 * many modes of the instance and its VNIs the transaction changes
 	 * (bgp_evpn_hold.h)
 	 */
-	if (bgp_evpn_hold_note(bgp, 0, BGP_EVPN_HOLD_FLOOD))
+	if (bgp_evpn_hold_note(bgp, NULL, BGP_EVPN_HOLD_FLOOD))
 		return;
 
 	hash_iterate(bgp->evpn_bd_hash, advertise_withdraw_type3, bgp);

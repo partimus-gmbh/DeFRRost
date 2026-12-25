@@ -405,6 +405,7 @@ static void evpn_l2vni_fill_json(json_object *json_vni, struct evpn_bd *vpn,
 
 	json_object_string_addf(json_vni, "vni", "%u", vpn->vni);
 	json_object_string_add(json_vni, "type", "L2");
+	json_object_int_add(json_vni, "incarnation", vpn->incarnation);
 	json_object_string_add(json_vni, "inKernel", evpn_bd_is_live(vpn) ? "True" : "False");
 	bgp_evpn_rd_json(json_vni, "rd", "rdNone", evpn_bd_held_rd(vpn), asnotation,
 			 evpn_bd_rd_none(vpn, none, sizeof(none)));

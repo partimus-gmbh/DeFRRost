@@ -123,8 +123,13 @@ subgrp_announce_addpath_best_selected(struct bgp_dest *dest,
 		uint16_t selected_count = 0;
 		uint16_t remaining = paths_limit ? paths_limit - paths_count : selected_limit;
 
-		/* Pick N next best paths excluding the bestpath */
-		while (listcount(list) < selected_limit && selected_count < remaining) {
+		/*
+		 * Pick the N next best paths excluding the bestpath, counting
+		 * only those the announcement takes: a candidate it rejects (a
+		 * path withdrawn and waiting for its processing, history, one
+		 * the peer's policy denies) takes no place of the N.
+		 */
+		while (selected_count < selected_limit && selected_count < remaining) {
 			struct bgp_path_info *exist = NULL;
 
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {

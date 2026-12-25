@@ -32,8 +32,12 @@ struct bgp_evpn_hold_rec {
 	 */
 	struct bgp *bgp;
 	uint64_t generation;
-	/* the L2VNI, 0: the instance itself */
+	/*
+	 * the L2VNI and the incarnation of its bridge domain, which tells it
+	 * from a later one of the VNI; both 0: the instance itself
+	 */
 	vni_t vni;
+	uint64_t incarnation;
 	/* enum bgp_evpn_hold_act bits */
 	unsigned int acts;
 	/* the IP prefixes of type-5 routes to derive again, per AFI (NULL: none) */
@@ -50,14 +54,15 @@ static unsigned int evpn_hold_rec_key(const void *data)
 	const struct bgp_evpn_hold_rec *rec = data;
 
 	return jhash_3words((uint32_t)(uintptr_t)rec->bgp, (uint32_t)rec->generation, rec->vni,
-			    0x5eed);
+			    jhash_1word((uint32_t)rec->incarnation, 0x5eed));
 }
 
 static bool evpn_hold_rec_equal(const void *a, const void *b)
 {
 	const struct bgp_evpn_hold_rec *ra = a, *rb = b;
 
-	return ra->bgp == rb->bgp && ra->generation == rb->generation && ra->vni == rb->vni;
+	return ra->bgp == rb->bgp && ra->generation == rb->generation && ra->vni == rb->vni &&
+	       ra->incarnation == rb->incarnation;
 }
 
 bool bgp_evpn_held(void)
@@ -74,9 +79,14 @@ void bgp_evpn_hold_take(void)
 					  "BGP EVPN hold records");
 }
 
-static struct bgp_evpn_hold_rec *evpn_hold_rec_get(struct bgp *bgp, vni_t vni)
+static struct bgp_evpn_hold_rec *evpn_hold_rec_get(struct bgp *bgp, const struct evpn_bd *vpn)
 {
-	struct bgp_evpn_hold_rec key = { .bgp = bgp, .generation = bgp->generation, .vni = vni };
+	struct bgp_evpn_hold_rec key = {
+		.bgp = bgp,
+		.generation = bgp->generation,
+		.vni = vpn ? vpn->vni : 0,
+		.incarnation = vpn ? vpn->incarnation : 0,
+	};
 	struct bgp_evpn_hold_rec *rec;
 
 	rec = hash_lookup(bgp_evpn_hold_index, &key);
@@ -89,11 +99,11 @@ static struct bgp_evpn_hold_rec *evpn_hold_rec_get(struct bgp *bgp, vni_t vni)
 	return rec;
 }
 
-bool bgp_evpn_hold_note(struct bgp *bgp, vni_t vni, unsigned int acts)
+bool bgp_evpn_hold_note(struct bgp *bgp, const struct evpn_bd *vpn, unsigned int acts)
 {
 	if (!bgp_evpn_held() || !bgp)
 		return false;
-	evpn_hold_rec_get(bgp, vni)->acts |= acts;
+	evpn_hold_rec_get(bgp, vpn)->acts |= acts;
 	return true;
 }
 
@@ -104,7 +114,7 @@ bool bgp_evpn_hold_note_type5(struct bgp *bgp_vrf, afi_t afi, const struct prefi
 
 	if (!bgp_evpn_held() || !bgp_vrf || afi >= AFI_MAX)
 		return false;
-	rec = evpn_hold_rec_get(bgp_vrf, 0);
+	rec = evpn_hold_rec_get(bgp_vrf, NULL);
 	if (!rec->type5[afi])
 		rec->type5[afi] = route_table_init();
 	/* the node keeps the lock of its get: route_table_finish() frees it */
@@ -211,12 +221,15 @@ static void evpn_hold_release_vrf(struct bgp_evpn_hold_rec *rec)
 		bgp_evpn_vrf_install_routes(rec->bgp);
 }
 
-/* 4. one L2VNI, the one the instance holds under the number now */
+/*
+ * 4. one L2VNI: the bridge domain the instance holds under the number now,
+ * if it is the one that recorded (else that one ended inside the hold)
+ */
 static void evpn_hold_release_vni(struct bgp_evpn_hold_rec *rec)
 {
 	struct evpn_bd *vpn = evpn_bd_lookup(rec->bgp, rec->vni);
 
-	if (!vpn)
+	if (!vpn || vpn->incarnation != rec->incarnation)
 		return;
 	if (CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_VNI_UPDATE))
 		update_routes_for_vni(rec->bgp, vpn);

@@ -175,6 +175,36 @@ struct bgp_sid_info {
 	uint8_t transposition_offset;
 };
 
+/* The kind of object that published a local EVPN route. */
+enum bgp_evpn_publisher_kind {
+	/* none: no local EVPN publication (a network of the instance) */
+	BGP_EVPN_PUBLISHER_NONE = 0,
+	/* an L2VNI (struct evpn_bd), numbered by its incarnation */
+	BGP_EVPN_PUBLISHER_BD,
+	/* an Ethernet segment (struct bgp_evpn_es), numbered by its incarnation */
+	BGP_EVPN_PUBLISHER_ES,
+	/* a VRF instance (struct bgp), numbered by its generation */
+	BGP_EVPN_PUBLISHER_TENANT,
+};
+
+/*
+ * The object that published a local EVPN route, as a value: its kind and
+ * its number, which no other object of the kind has in the life of the
+ * process. An object made at the address of a freed one has another
+ * value, so it never takes the publications of the freed one. The zero
+ * value names none. It holds no pointer (bgp_evpn_publisher_bd() and its
+ * siblings make it).
+ */
+struct bgp_evpn_publisher {
+	enum bgp_evpn_publisher_kind kind;
+	uint64_t number;
+};
+
+static inline bool bgp_evpn_publisher_same(struct bgp_evpn_publisher a, struct bgp_evpn_publisher b)
+{
+	return a.kind == b.kind && a.number == b.number;
+}
+
 /* new structure for EVPN */
 struct bgp_path_info_extra_evpn {
 #define BGP_EVPN_MACIP_TYPE_SVI_IP (1 << 0)
@@ -197,10 +227,10 @@ struct bgp_path_info_extra_evpn {
 	 * ES or EAD per ES route, the VRF instance (struct bgp) of an IP
 	 * prefix route, with type5_originator. A withdrawal or an update
 	 * takes only the path its object published, never one another object
-	 * published under the same RD and prefix. Only compared, never
-	 * followed.
+	 * published under the same RD and prefix, nor one an earlier object
+	 * published at the same address. Kind none: no publisher.
 	 */
-	const void *publisher;
+	struct bgp_evpn_publisher publisher;
 };
 
 /* new structure for flowspec*/
@@ -1045,6 +1075,11 @@ extern void bgp_static_delete(struct bgp *bgp);
 extern void bgp_address_family_distance_delete(struct bgp *bgp);
 extern void bgp_static_redo_import_check(struct bgp *bgp);
 extern void bgp_purge_static_redist_routes(struct bgp *bgp);
+/*
+ * Whether pi is the path of a network of bgp: this node's static path that
+ * no L2VNI, Ethernet segment or IP-VRF published.
+ */
+extern bool bgp_path_is_network(const struct bgp *bgp, const struct bgp_path_info *pi);
 extern void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 			      struct bgp_static *s, afi_t afi, safi_t safi);
 extern void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p, afi_t afi, safi_t safi,
