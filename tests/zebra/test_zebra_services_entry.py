@@ -540,3 +540,10 @@ TestZebraServicesEntry.okfail(
     "the bridge began to filter while zebra was away, IPv6 vrrp sets"
 )
 TestZebraServicesEntry.okfail("the bridge no longer filters by VLAN, IPv6 vrrp sets")
+TestZebraServicesEntry.okfail("the bridge begins to filter by VLAN, backups that route")
+TestZebraServicesEntry.okfail(
+    "the bridge began to filter while zebra was away, backups that route"
+)
+TestZebraServicesEntry.okfail(
+    "the bridge no longer filters by VLAN, backups that route"
+)
