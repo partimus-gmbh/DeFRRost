@@ -1030,6 +1030,32 @@ tests_zebra_test_zebra_evpn_mh_dp_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_mh_dp.py \
 	# end
+# the rows that open and close VLANs on a segment's port, without I/O: every
+# state with sets of one word, a part of them with those zebra has
+if ZEBRA
+check_PROGRAMS += \
+	tests/zebra/test_zebra_evpn_mh_rows \
+	tests/zebra/test_zebra_evpn_mh_rows_wide \
+	# end
+endif
+tests_zebra_test_zebra_evpn_mh_rows_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_mh_rows_CPPFLAGS = $(TESTS_CPPFLAGS) -DZEBRA_TC_VLAN_WORDS=1
+tests_zebra_test_zebra_evpn_mh_rows_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_mh_rows_SOURCES = \
+	tests/zebra/test_zebra_evpn_mh_rows.c \
+	zebra/zebra_evpn_mh_rows.c \
+	# end
+tests_zebra_test_zebra_evpn_mh_rows_wide_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_mh_rows_wide_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_mh_rows_wide_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_mh_rows_wide_SOURCES = \
+	tests/zebra/test_zebra_evpn_mh_rows.c \
+	zebra/zebra_evpn_mh_rows.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_mh_rows.py \
+	tests/zebra/test_zebra_evpn_mh_rows_wide.py \
+	# end
 # what zebra holds of a VTEP of a segment by the words of bgpd's sessions
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_es_vtep_said

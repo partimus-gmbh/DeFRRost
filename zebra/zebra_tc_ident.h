@@ -47,6 +47,54 @@ extern "C" {
 /* the VTEPs a mark can name: 1 to this */
 #define ZEBRA_TC_INDEX_MAX 127
 
+/*
+ * A set of the VLAN IDs of a tag. 0 is the tag that has a priority alone. A
+ * unit program that goes through millions of sets builds them with one word.
+ */
+#ifndef ZEBRA_TC_VLAN_WORDS
+#define ZEBRA_TC_VLAN_WORDS 64
+#endif
+struct zebra_tc_vlans {
+	uint64_t w[ZEBRA_TC_VLAN_WORDS];
+};
+
+static inline bool zebra_tc_vlans_has(const struct zebra_tc_vlans *vlans, vlanid_t vid)
+{
+	return vlans->w[vid / 64] >> (vid % 64) & 1;
+}
+
+static inline void zebra_tc_vlans_set(struct zebra_tc_vlans *vlans, vlanid_t vid)
+{
+	vlans->w[vid / 64] |= UINT64_C(1) << (vid % 64);
+}
+
+static inline bool zebra_tc_vlans_none(const struct zebra_tc_vlans *vlans)
+{
+	uint64_t any = 0;
+
+	for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++)
+		any |= vlans->w[i];
+	return !any;
+}
+
+/*
+ * The places of a segment's port that have a table of rows for VLANs. A frame
+ * meets them in this order: the accept of its VLAN, the drop of what is tagged,
+ * the drop of all.
+ */
+enum zebra_tc_vlan_place {
+	/* chain 0 of the ingress, for each arriving frame */
+	ZEBRA_TC_VLANS_IN,
+	/* chain 0 of the egress, for each leaving frame, in front of the jump */
+	ZEBRA_TC_VLANS_OUT,
+	/*
+	 * ZEBRA_TC_CHAIN_DROP behind the drops by index: the drops take only
+	 * what has the mark of the overlay
+	 */
+	ZEBRA_TC_VLANS_CHAIN,
+	ZEBRA_TC_VLANS_PLACES,
+};
+
 /* The chain of the port's drops, which only the jump leads to. */
 #define ZEBRA_TC_CHAIN_DROP 17
 
