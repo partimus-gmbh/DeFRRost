@@ -196,33 +196,72 @@ static void look(struct run *r, enum node_part part)
 struct asks {
 	struct run *r;
 	struct domain *d;
+	size_t asked;
 };
 
 static void ask(const struct ethaddr *mac, void *arg)
 {
 	struct asks *a = arg;
 
+	a->asked++;
 	for (int m = 0; m < MACS; m++)
 		if (!memcmp(mac, &macs[m], ETH_ALEN))
 			a->d->refused[m] = zown_device(&a->r->table, &a->d->seen, mac) != 0;
+}
+
+struct place_asks {
+	struct run *r;
+	const struct zown_notes_head *notes;
+	struct zown_place last;
+};
+
+/* the notes of a place come once, in their order, and are found by the MAC too */
+static bool notes_wrong;
+
+/* the domains there, each by the notes or by its own MACs in turn */
+static void ask_place(const struct zown_place *place, size_t count, void *arg)
+{
+	struct place_asks *p = arg;
+	static bool by_notes;
+
+	if (zown_same_place(place, &p->last))
+		notes_wrong = true;
+	p->last = *place;
+	for (int i = 0; i < DOMAINS; i++) {
+		struct asks a = { .r = p->r, .d = &p->r->domains[i] };
+
+		if (a.d->seen.bridge != place->bridge ||
+		    a.d->seen.incarnation != place->incarnation ||
+		    (place->vlan != ZOWN_EVERY_VLAN && a.d->seen.vlan != place->vlan))
+			continue;
+		by_notes = !by_notes;
+		if (by_notes)
+			zown_notes_at(p->notes, place, ask, &a);
+		else
+			for (int m = 0; m < MACS; m++)
+				if (zown_noted(p->notes, place, &macs[m]))
+					ask(&macs[m], &a);
+		if (a.asked != count)
+			notes_wrong = true;
+	}
 }
 
 /* what the event behind the handlers does */
 static void ask_again(struct run *r)
 {
 	struct zown_notes_head notes;
+	struct place_asks p = { .r = r, .notes = &notes };
 
 	zown_notes_take(&r->table, &notes);
 	for (int i = 0; i < DOMAINS; i++) {
-		struct asks a = { r, &r->domains[i] };
+		struct asks a = { .r = r, .d = &r->domains[i] };
 
 		if (a.d->moved)
 			for (int m = 0; m < MACS; m++)
 				ask(&macs[m], &a);
-		else
-			zown_notes_at(&notes, &a.d->seen, ask, &a);
 		a.d->moved = false;
 	}
+	zown_notes_places(&notes, ask_place, &p);
 	zown_notes_drop(&notes);
 }
 
@@ -620,6 +659,7 @@ int main(int argc, char **argv)
 	result("model: the first messages in every order", orders());
 	result("model: every pair of events from every state", pairs(true, &count));
 	printf("  %lu pairs\n", count);
+	result("model: the notes of a place come once and all", !notes_wrong);
 	fault_move = true;
 	result("fault: the move of a domain is not noted", !pairs(false, &count));
 

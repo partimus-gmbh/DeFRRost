@@ -44,6 +44,7 @@ CASES = [
     "model: a message that comes twice asks nobody",
     "model: the first messages in every order",
     "model: every pair of events from every state",
+    "model: the notes of a place come once and all",
     "fault: the move of a domain is not noted",
 ]
 

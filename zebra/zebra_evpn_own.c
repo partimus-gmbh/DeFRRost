@@ -343,8 +343,29 @@ void zown_notes_take(struct zown_table *table, struct zown_notes_head *notes)
 	zown_notes_swap_all(&table->notes, notes);
 }
 
-static void notes_of(const struct zown_notes_head *notes, const struct zown_place *place,
-		     void (*fn)(const struct ethaddr *mac, void *arg), void *arg)
+void zown_notes_places(const struct zown_notes_head *notes,
+		       void (*fn)(const struct zown_place *place, size_t count, void *arg),
+		       void *arg)
+{
+	const struct zown_note *note = zown_notes_const_first(notes), *first = note;
+	size_t count = 0;
+
+	/* they are in the order of their places */
+	for (; first; note = zown_notes_const_next(notes, note)) {
+		if (note && zown_same_place(&note->key.place, &first->key.place)) {
+			count++;
+			continue;
+		}
+		fn(&first->key.place, count, arg);
+		if (!note)
+			break;
+		first = note;
+		count = 1;
+	}
+}
+
+void zown_notes_at(const struct zown_notes_head *notes, const struct zown_place *place,
+		   void (*fn)(const struct ethaddr *mac, void *arg), void *arg)
 {
 	const struct zown_note ref = { .key.place = *place };
 	const struct zown_note *note = zown_notes_const_find_gteq(notes, &ref);
@@ -354,15 +375,12 @@ static void notes_of(const struct zown_notes_head *notes, const struct zown_plac
 		fn(&note->key.mac, arg);
 }
 
-void zown_notes_at(const struct zown_notes_head *notes, const struct zown_place *place,
-		   void (*fn)(const struct ethaddr *mac, void *arg), void *arg)
+bool zown_noted(const struct zown_notes_head *notes, const struct zown_place *place,
+		const struct ethaddr *mac)
 {
-	const struct zown_place every = every_vlan(place);
+	const struct zown_note ref = { .key.place = *place, .key.mac = *mac };
 
-	if (!place->bridge)
-		return;
-	notes_of(notes, &every, fn, arg);
-	notes_of(notes, place, fn, arg);
+	return zown_notes_const_find(notes, &ref) != NULL;
 }
 
 /* ---- whose a MAC is ---- */

@@ -490,6 +490,37 @@ void zebra_evpn_rcv_owner_changed(struct zebra_evpn *zevpn, const struct ethaddr
 	zebra_evpn_rcv_judge(zevpn, zebra_evpn_rcv_routes_of(zevpn, mac, ip));
 }
 
+struct rcv_noted {
+	struct zebra_evpn *zevpn;
+	struct zebra_evpn_rcv_route **rs; /* darr */
+};
+
+static void zebra_evpn_rcv_noted(const struct ethaddr *mac, void *arg)
+{
+	struct rcv_noted *noted = arg;
+	struct zebra_evpn_rcv_route **of = zebra_evpn_rcv_routes_of(noted->zevpn, mac, NULL), **rp;
+
+	darr_foreach_p (of, rp)
+		*darr_append(noted->rs) = *rp;
+	darr_free(of);
+}
+
+void zebra_evpn_rcv_owners_changed(struct zebra_evpn *zevpn, const struct zown_notes_head *notes,
+				   const struct zown_place *place, size_t count)
+{
+	struct rcv_noted noted = { .zevpn = zevpn };
+	struct zebra_evpn_rcv_route *r;
+
+	if (zebra_evpn_rcv_bymac_count(&zevpn->rcv.bymac) > count) {
+		zown_notes_at(notes, place, zebra_evpn_rcv_noted, &noted);
+	} else {
+		frr_each (zebra_evpn_rcv_bymac, &zevpn->rcv.bymac, r)
+			if (zown_noted(notes, place, &r->mac))
+				*darr_append(noted.rs) = r;
+	}
+	zebra_evpn_rcv_judge(zevpn, noted.rs);
+}
+
 void zebra_evpn_rcv_place_changed(struct zebra_evpn *zevpn)
 {
 	struct zebra_evpn_rcv_route **rs = NULL, *r;

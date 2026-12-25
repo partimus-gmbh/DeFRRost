@@ -264,6 +264,10 @@ extern void zfdb_table_kick_vni(struct zfdb_table *table, ifindex_t ifindex, int
 /* The same for each object of the device, or of the bridge */
 extern void zfdb_table_kick_device(struct zfdb_table *table, ifindex_t ifindex,
 				   int64_t incarnation);
+/* The same for those of them whose MAC is wanted */
+extern void zfdb_table_kick_macs(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation,
+				 bool (*wanted)(const struct ethaddr *mac, const void *arg),
+				 const void *arg);
 /* The same for each object that is asleep: what kept it asleep is over */
 extern void zfdb_table_kick_asleep(struct zfdb_table *table);
 /*

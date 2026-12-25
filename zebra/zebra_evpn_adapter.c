@@ -39,8 +39,21 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_REQ_ID, "EVPN tagged request id");
 
 DECLARE_DLIST(zevpn_bindings, struct zevpn_binding, item);
 
+static int place_cmp(const struct zevpn_binding *a, const struct zevpn_binding *b)
+{
+	return numcmp(a->place.bridge, b->place.bridge) ?:
+	       numcmp(a->place.incarnation, b->place.incarnation) ?:
+	       numcmp(a->place.vlan, b->place.vlan) ?: numcmp(a->place_vni, b->place_vni);
+}
+
+DECLARE_RBTREE_UNIQ(zevpn_places, struct zevpn_binding, place_item, place_cmp);
+DECLARE_DLIST(zevpn_moved, struct zevpn_binding, moved_item);
+
 /* every live binding, usable before zebra's EVPN init */
 static struct zevpn_bindings_head bindings = INIT_DLIST(bindings);
+/* the L2 ones that are at a place, and those whose routes are to be asked for a new one */
+static struct zevpn_places_head places = INIT_RBTREE_UNIQ(places);
+static struct zevpn_moved_head moved = INIT_DLIST(moved);
 
 /* the change mark's counter and the selection's value */
 static uint64_t mark_counter;
@@ -100,6 +113,10 @@ void zevpn_binding_end(const struct zevpn_binding **binding)
 	if (!gone)
 		return;
 	zevpn_bindings_del(&bindings, gone);
+	if (gone->place.bridge)
+		zevpn_places_del(&places, gone);
+	if (zevpn_moved_anywhere(gone))
+		zevpn_moved_del(&moved, gone);
 	XFREE(MTYPE_ZEVPN_BINDING, gone);
 	*binding = NULL;
 }
@@ -132,17 +149,46 @@ static void l2_settle(struct zevpn_binding *b)
 	place = zevpn_own_place(&f);
 	if (zown_same_place(&b->place, &place))
 		return;
+	if (b->place.bridge)
+		zevpn_places_del(&places, b);
 	b->place = place;
-	b->moved = true;
+	b->place_vni = b->inst.l2->vni;
+	if (place.bridge)
+		zevpn_places_add(&places, b);
+	if (!zevpn_moved_anywhere(b))
+		zevpn_moved_add_tail(&moved, b);
 	zevpn_own_ask();
 }
 
-bool zevpn_moved_take(const struct zevpn_binding *binding)
+void zevpn_moved_take(void (*fn)(struct zebra_evpn *zevpn))
 {
-	bool moved = binding->moved;
+	struct zevpn_moved_head now = INIT_DLIST(now);
+	struct zevpn_binding *b;
 
-	writable(binding)->moved = false;
-	return moved;
+	/* one that moves meanwhile has asked for the next time */
+	zevpn_moved_swap_all(&moved, &now);
+	while ((b = zevpn_moved_pop(&now)))
+		fn(b->inst.l2);
+}
+
+void zevpn_l2_at(const struct zown_place *place, void (*fn)(struct zebra_evpn *zevpn, void *arg),
+		 void *arg)
+{
+	const bool every = place->vlan == ZOWN_EVERY_VLAN;
+	struct zevpn_binding *b, ref = { .place = *place };
+	struct zebra_evpn **at = NULL, **zevpn;
+
+	if (every)
+		ref.place.vlan = 0;
+	/* fn can have the instances settle, which writes the order */
+	for (b = zevpn_places_find_gteq(&places, &ref);
+	     b && b->place.bridge == place->bridge && b->place.incarnation == place->incarnation &&
+	     (every || b->place.vlan == place->vlan);
+	     b = zevpn_places_next(&places, b))
+		*darr_append(at) = b->inst.l2;
+	darr_foreach_p (at, zevpn)
+		fn(*zevpn, arg);
+	darr_free(at);
 }
 
 /* A field write: its mark through zevpn_mark_step() */

@@ -21,6 +21,8 @@ extern "C" {
 #endif
 
 PREDECL_DLIST(zevpn_bindings);
+PREDECL_RBTREE_UNIQ(zevpn_places);
+PREDECL_DLIST(zevpn_moved);
 
 struct zevpn_binding {
 	/* on the adapter's list of every live binding */
@@ -49,9 +51,12 @@ struct zevpn_binding {
 	struct interface *mac_vlan_if;
 	/* L2: what its pull answered when it last settled */
 	struct zevpn_l2_value answered;
-	/* L2: the bridge and the VLAN of that, and whether its routes were not asked since */
+	/* L2: the bridge and the VLAN of that, in the order of them unless it is nowhere */
 	struct zown_place place;
-	bool moved;
+	vni_t place_vni;
+	struct zevpn_places_item place_item;
+	/* L2: among those whose routes were not asked since they came there */
+	struct zevpn_moved_item moved_item;
 	/* the devices that the VRF of its tunnels followed from at the last look */
 	struct zevpn_ep_chain chain;
 	/* something it stands on may have changed, see zevpn_due() */

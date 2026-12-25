@@ -134,11 +134,20 @@ extern void zown_walk(const struct zown_table *table, const struct zown_place *p
 /*
  * The notes. Who asks again takes them all first, so that what is noted
  * behind that is not lost: into notes, which zown_notes_drop() ends.
- * zown_notes_at() gives the MACs that are about an instance at the place.
+ * zown_notes_places() gives each place that has notes, and how many. Notes of
+ * every VLAN are about all instances on the bridge, the others about those at
+ * the place. zown_notes_at() gives the MACs noted at exactly this place, and
+ * zown_noted() says whether a MAC is one of them: who has fewer MACs than are
+ * noted asks for its own.
  */
 extern void zown_notes_take(struct zown_table *table, struct zown_notes_head *notes);
+extern void zown_notes_places(const struct zown_notes_head *notes,
+			      void (*fn)(const struct zown_place *place, size_t count, void *arg),
+			      void *arg);
 extern void zown_notes_at(const struct zown_notes_head *notes, const struct zown_place *place,
 			  void (*fn)(const struct ethaddr *mac, void *arg), void *arg);
+extern bool zown_noted(const struct zown_notes_head *notes, const struct zown_place *place,
+		       const struct ethaddr *mac);
 extern void zown_notes_drop(struct zown_notes_head *notes);
 
 /* What the entry of a MAC says of the set that has it */

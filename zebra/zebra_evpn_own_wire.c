@@ -157,30 +157,60 @@ void zevpn_own_show(const struct zebra_evpn *zevpn, struct vty *vty, struct json
 
 /* ---- who asks again ---- */
 
-static void ask_mac(const struct ethaddr *mac, void *arg)
-{
-	const struct zevpn_binding *binding = arg;
+/* What is noted at one place */
+struct noted {
+	const struct zown_notes_head *notes;
+	const struct zown_place *place;
+	size_t count;
+};
 
-	if (binding->kind == ZEVPN_INST_L2)
-		zebra_evpn_rcv_owner_changed(binding->inst.l2, mac, NULL);
-	/* a row that a device was in the way of, or has let in so far */
-	zfdb_br_kick_mac(binding, mac, NULL, false);
+static void ask_instance(struct zebra_evpn *zevpn, void *arg)
+{
+	const struct noted *noted = arg;
+
+	zebra_evpn_rcv_owners_changed(zevpn, noted->notes, noted->place, noted->count);
 }
 
-static void ask_instance(const struct zevpn_binding *binding, void *arg)
+static bool is_noted(const struct ethaddr *mac, const void *arg)
 {
-	const bool l2 = binding->kind == ZEVPN_INST_L2;
-	const struct zevpn_facts facts = zevpn_dev_facts(binding->vxlan_if,
-							 l2 ? binding->inst.l2->vni
-							    : binding->inst.l3->vni);
-	const struct zown_place place = zevpn_own_place(&facts);
+	const struct noted *noted = arg;
 
-	if (l2 && zevpn_moved_take(binding))
-		zebra_evpn_rcv_place_changed(binding->inst.l2);
-	zown_notes_at(arg, &place, ask_mac, (void *)binding);
+	return zown_noted(noted->notes, noted->place, mac);
 }
 
-/* Each instance judges by what is there now, not by what was noted */
+static void ask_row(const struct ethaddr *mac, void *arg)
+{
+	const struct zown_place *place = arg;
+	const struct zfdb_key key = {
+		.ifindex = place->bridge,
+		.incarnation = place->incarnation,
+		.vlan = place->vlan,
+		.mac = *mac,
+	};
+	struct zfdb_table *rows = zfdb_br_table();
+
+	if (rows && zfdb_br_table_find(rows, &key))
+		zfdb_br_table_kick(rows, &key, NULL, false);
+}
+
+/* The routes of the instances there, and the bridge's rows that a device was in the way of */
+static void ask_place(const struct zown_place *place, size_t count, void *arg)
+{
+	struct noted noted = { .notes = arg, .place = place, .count = count };
+	struct zfdb_table *rows = zfdb_br_table();
+
+	zevpn_l2_at(place, ask_instance, &noted);
+	if (place->vlan != ZOWN_EVERY_VLAN)
+		zown_notes_at(noted.notes, place, ask_row, (void *)place);
+	else if (rows)
+		zfdb_table_kick_macs(rows, place->bridge, place->incarnation, is_noted, &noted);
+}
+
+/*
+ * Each instance judges by what is there now, not by what was noted. Only those
+ * are looked at that a note is about, so that a change of one device does not
+ * cost more with each bridge domain that has nothing to do with it.
+ */
 static void ask_again(struct event *event)
 {
 	struct zown_table *table = table_get();
@@ -189,7 +219,8 @@ static void ask_again(struct event *event)
 	if (!table)
 		return;
 	zown_notes_take(table, &notes);
-	zevpn_bindings_each(ask_instance, &notes);
+	zevpn_moved_take(zebra_evpn_rcv_place_changed);
+	zown_notes_places(&notes, ask_place, &notes);
 	zown_notes_drop(&notes);
 }
 

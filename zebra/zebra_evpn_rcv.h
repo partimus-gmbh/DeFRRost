@@ -238,6 +238,17 @@ extern void zebra_evpn_rcv_remote_del(struct zebra_evpn *zevpn, const struct eth
 extern void zebra_evpn_rcv_owner_changed(struct zebra_evpn *zevpn, const struct ethaddr *mac,
 					 const struct ipaddr *ip);
 
+/*
+ * The same for the MACs that are noted at the place, which are count: the
+ * instance is there. It costs no more than the smaller of the two, the notes or
+ * the routes kept.
+ */
+struct zown_notes_head;
+struct zown_place;
+extern void zebra_evpn_rcv_owners_changed(struct zebra_evpn *zevpn,
+					  const struct zown_notes_head *notes,
+					  const struct zown_place *place, size_t count);
+
 /* The instance is in another bridge or VLAN, where other devices are: the same for each route */
 extern void zebra_evpn_rcv_place_changed(struct zebra_evpn *zevpn);
 
