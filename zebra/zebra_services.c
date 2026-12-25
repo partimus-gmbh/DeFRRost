@@ -29,6 +29,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/debug.h"
 #include "zebra/zebra_ns.h"
+#include "zebra/zebra_req_clock.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_bd_tenant.h"
@@ -2867,8 +2868,6 @@ static void zsvc_ra_apply(struct zsvc_vpls *vpls)
 /* a refused request is sent again after this, doubling up to the second */
 #define ZSVC_RETRY_MIN_MS 200
 #define ZSVC_RETRY_MAX_MS 10000
-/* an operation of the kernel without a result after this is lost */
-#define ZSVC_OP_DEADLINE_MS 10000
 
 /* what the kernel holds of an object, as far as zebra knows */
 enum zsvc_kstate {
@@ -2908,12 +2907,11 @@ struct zsvc_kobj {
 	uint8_t seen_len;	 /* A: the length the device last had it with */
 	uint32_t seen_flags;	 /* A: ZSVC_ADDR_FLAGS of the address seen in */
 
-	/* the outstanding operation: its identity (0: none), what it asks */
-	uint32_t op;
+	/* the outstanding operation: its identity and its time, where it is, what it asks */
+	struct zreq req;
+	struct zreq_track *track;
 	int op_want;
 	struct ethaddr op_mac; /* F */
-	int64_t op_deadline;   /* monotonic ms */
-	bool op_contradicted;  /* a kernel event at the key said otherwise */
 
 	int error;	  /* errno of the last refused operation, 0 if none */
 	int error_want;	  /* what that operation asked */
@@ -2945,8 +2943,9 @@ static uint32_t zsvc_addr_added_flags(const struct prefix *p)
 	return p->family == AF_INET6 ? ZEBRA_IFA_NODAD : 0;
 }
 static void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethaddr *mac,
-			      uint32_t req_id);
-static void zsvc_tc_filter_out(ifindex_t svi, uint32_t handle, uint32_t req_id);
+			      uint32_t req_id, struct zreq_track *track);
+static void zsvc_tc_filter_out(ifindex_t svi, uint32_t handle, uint32_t req_id,
+			       struct zreq_track *track);
 static uint32_t zsvc_req_last;
 static struct event *zsvc_retry_ev;
 static int64_t zsvc_retry_at;
@@ -2954,14 +2953,6 @@ static int64_t zsvc_retry_at;
 static uint zsvc_kobj_count(void)
 {
 	return darr_len(zsvc_kobjs) + darr_len(zsvc_dev_wishes) + zfdb_gw_count();
-}
-
-static int64_t zsvc_now_ms(void)
-{
-	struct timeval tv;
-
-	monotime(&tv);
-	return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
 }
 
 static void zsvc_retry_run(struct event *ev)
@@ -2973,7 +2964,7 @@ static void zsvc_retry_run(struct event *ev)
 /* A pass runs at the monotonic time at, or earlier. */
 static void zsvc_retry_arm(int64_t at)
 {
-	int64_t now = zsvc_now_ms();
+	int64_t now = zreq_now_ms();
 
 	if (zsvc_retry_ev && zsvc_retry_at <= at)
 		return;
@@ -3059,6 +3050,7 @@ static struct zsvc_kobj *zsvc_kobj_get(const struct zsvc_kobj *key)
 
 static void zsvc_kobj_free(uint idx)
 {
+	zreq_track_leave(&zsvc_kobjs[idx]->track);
 	XFREE(MTYPE_ZSVC_KOBJ, zsvc_kobjs[idx]);
 	darr_remove(zsvc_kobjs, idx);
 }
@@ -3071,7 +3063,7 @@ static struct zsvc_kobj *zsvc_kobj_of_req(enum zsvc_kind kind, uint32_t req)
 	if (!req)
 		return NULL;
 	darr_foreach_p (zsvc_kobjs, i)
-		if ((*i)->kind == kind && (*i)->op == req)
+		if ((*i)->kind == kind && (*i)->req.op == req)
 			return *i;
 	return NULL;
 }
@@ -3096,7 +3088,7 @@ static const char *zsvc_kobj_str(const struct zsvc_kobj *o, int want, char *buf,
 /* Whether the kernel is confirmed to hold what o wants: never while its operation is out. */
 static bool zsvc_kobj_confirmed(const struct zsvc_kobj *o)
 {
-	if (o->op)
+	if (o->req.op)
 		return false;
 	switch (o->kind) {
 	case ZSVC_KF:
@@ -3121,7 +3113,6 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 	struct prefix p;
 	char buf[160];
 
-	o->op = ++zsvc_req_last ?: ++zsvc_req_last;
 	o->op_want = o->want;
 	/*
 	 * A filter at the key that is not zebra's protection may differ in its
@@ -3138,19 +3129,24 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 	if (o->kind == ZSVC_KA && o->want && o->seen == ZSVC_K_IN &&
 	    !zsvc_addr_usable(&o->addr, o->seen_flags, true))
 		o->op_want = 0;
-	o->op_contradicted = false;
-	o->op_deadline = zsvc_now_ms() + ZSVC_OP_DEADLINE_MS;
-	zsvc_retry_arm(o->op_deadline);
+	(void)zreq_step(&o->req, &(struct zreq_event){
+					 .kind = ZREQ_EV_ASK,
+					 .now = zreq_now_ms(),
+					 .op = ++zsvc_req_last ?: ++zsvc_req_last,
+				 });
+	zsvc_retry_arm(o->req.look_at);
+	zreq_track_leave(&o->track);
+	o->track = zreq_track_new();
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("frr-services: request %u: %s", o->op,
+		zlog_debug("frr-services: request %u: %s", o->req.op,
 			   zsvc_kobj_str(o, o->op_want, buf, sizeof(buf)));
 	switch (o->kind) {
 	case ZSVC_KF:
 		o->op_mac = o->mac;
 		if (o->op_want)
-			zsvc_tc_filter_in(o->ifindex, o->handle, &o->mac, o->op);
+			zsvc_tc_filter_in(o->ifindex, o->handle, &o->mac, o->req.op, o->track);
 		else
-			zsvc_tc_filter_out(o->ifindex, o->handle, o->op);
+			zsvc_tc_filter_out(o->ifindex, o->handle, o->req.op, o->track);
 		break;
 	case ZSVC_KA:
 		/*
@@ -3167,7 +3163,7 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 			c = &tmp;
 		}
 		(void)dplane_intf_addr_request(ifp, c, o->op_want, o->addr.family == AF_INET6,
-					       o->op);
+					       o->req.op, o->track);
 		break;
 	}
 }
@@ -3178,12 +3174,12 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
  */
 static void zsvc_kobj_push(struct zsvc_kobj *o, struct interface *ifp)
 {
-	if (zsvc_kobj_confirmed(o) || o->op)
+	if (zsvc_kobj_confirmed(o) || o->req.op)
 		return;
 	if (o->kind == ZSVC_KF && o->seen == ZSVC_K_UNKNOWN &&
 	    !zebra_tc_filters_known_on(o->ifindex))
 		return;
-	if (o->error && zsvc_now_ms() < o->retry_at) {
+	if (o->error && zreq_now_ms() < o->retry_at) {
 		zsvc_retry_arm(o->retry_at);
 		return;
 	}
@@ -3238,7 +3234,7 @@ static bool zsvc_kobj_want(struct zsvc_kobj *o, int want)
 	return false;
 }
 
-/* A refusal of o's operation, or its loss: sent again after the backoff. */
+/* A refusal of o's operation, or its loss (ECANCELED): sent again after the backoff. */
 static void zsvc_kobj_refused(struct zsvc_kobj *o, int error)
 {
 	char buf[160];
@@ -3249,7 +3245,7 @@ static void zsvc_kobj_refused(struct zsvc_kobj *o, int error)
 	o->error = error;
 	o->error_want = o->op_want;
 	o->backoff = o->backoff ? MIN(o->backoff * 2, ZSVC_RETRY_MAX_MS) : ZSVC_RETRY_MIN_MS;
-	o->retry_at = zsvc_now_ms() + o->backoff;
+	o->retry_at = zreq_now_ms() + o->backoff;
 	zsvc_retry_arm(o->retry_at);
 }
 
@@ -3258,41 +3254,51 @@ static void zsvc_kobj_refused(struct zsvc_kobj *o, int error)
  * was sent, unless a kernel event at the key said otherwise meanwhile:
  * then nothing is known and the next operation tells.
  */
-static void zsvc_kobj_result(struct zsvc_kobj *o, int error)
+static enum zreq_verdict zsvc_kobj_result(struct zsvc_kobj *o, int error)
 {
+	const struct zreq_event ev = { .kind = ZREQ_EV_ANSWER, .op = o->req.op, .error = error };
+	enum zreq_verdict verdict = zreq_step(&o->req, &ev);
 	bool in = !!o->op_want;
 
-	o->op = 0;
-	if (error) {
+	zreq_track_leave(&o->track);
+	if (verdict == ZREQ_REFUSED) {
 		zsvc_kobj_refused(o, error);
 	} else {
 		o->error = 0;
 		o->backoff = 0;
-		if (o->op_contradicted)
-			o->seen = ZSVC_K_UNKNOWN;
-		else
-			o->seen = in ? ZSVC_K_IN : ZSVC_K_OUT;
+		o->seen = verdict != ZREQ_DONE ? ZSVC_K_UNKNOWN : in ? ZSVC_K_IN : ZSVC_K_OUT;
 		if (o->kind == ZSVC_KF && in)
 			o->seen_mac = o->op_mac;
-		if (o->kind == ZSVC_KA && !o->op_contradicted) {
+		if (o->kind == ZSVC_KA && verdict == ZREQ_DONE) {
 			if (in)
 				o->seen_len = o->addr.prefixlen;
 			o->seen_flags = in ? zsvc_addr_added_flags(&o->addr) : 0;
 		}
 	}
-	o->op_contradicted = false;
 	zsvc_irb_devices_schedule();
+	return verdict;
+}
+
+/* A kernel event at o's key says otherwise than its operation will */
+static void zsvc_kobj_contradicts(struct zsvc_kobj *o)
+{
+	const struct zreq_event ev = {
+		.kind = ZREQ_EV_CONTRADICTS,
+		.look = zreq_track_look(o->track),
+	};
+
+	(void)zreq_step(&o->req, &ev);
 }
 
 /* A kernel event at o's key: the kernel holds st (for F with the MAC mac). */
 static void zsvc_kobj_seen(struct zsvc_kobj *o, enum zsvc_kstate st, const struct ethaddr *mac)
 {
-	if (o->op) {
+	if (o->req.op) {
 		bool in = !!o->op_want;
 
 		if ((st == ZSVC_K_IN) != in ||
 		    (o->kind == ZSVC_KF && in && mac && memcmp(mac, &o->op_mac, ETH_ALEN)))
-			o->op_contradicted = true;
+			zsvc_kobj_contradicts(o);
 	}
 	o->seen = st;
 	if (mac)
@@ -3323,9 +3329,8 @@ struct zsvc_real {
 	uint32_t handle; /* 0 until it can be chosen, see zsvc_real_handle() */
 	bool routes, vrrp;
 	struct zsvc_addr *a; /* darr */
-	/* the kernel has not confirmed the bridge's own entry since then (ms), and that was said */
-	int64_t entry_from;
-	bool entry_late;
+	/* it was said that the kernel is late with the bridge's own entry since then (ms) */
+	int64_t entry_late;
 };
 
 /*
@@ -3674,7 +3679,7 @@ static uint32_t zsvc_delivery_handle(struct zsvc_delivery *d, ifindex_t svi)
 
 		if (zsvc_handle_real(d, svi, h))
 			continue;
-		if (f && (f->op || f->seen != ZSVC_K_OUT))
+		if (f && (f->req.op || f->seen != ZSVC_K_OUT))
 			continue;
 		break;
 	}
@@ -3709,11 +3714,13 @@ bool zebra_services_tc_reserved(const struct tc_filter *f, bool delete)
 }
 
 static void zsvc_tc_filter_init(struct zebra_tc_filter *f, ifindex_t svi, uint32_t handle,
-				const struct ethaddr *mac, uint32_t req_id)
+				const struct ethaddr *mac, uint32_t req_id,
+				struct zreq_track *track)
 {
 	memset(f, 0, sizeof(*f));
 	f->sock = ZEBRA_TC_OWNER_ZEBRA;
 	f->req_id = req_id;
+	f->track = track;
 	f->filter.ifindex = svi;
 	f->filter.parent = TC_FILTER_PARENT_CLSACT_INGRESS;
 	f->filter.handle = handle;
@@ -3733,7 +3740,7 @@ static void zsvc_tc_filter_init(struct zebra_tc_filter *f, ifindex_t svi, uint32
  * place: nothing is deleted before it.
  */
 static void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethaddr *mac,
-			      uint32_t req_id)
+			      uint32_t req_id, struct zreq_track *track)
 {
 	struct zebra_tc_qdisc q = {
 		.sock = ZEBRA_TC_OWNER_ZEBRA,
@@ -3742,15 +3749,16 @@ static void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethad
 	struct zebra_tc_filter f;
 
 	(void)dplane_tc_qdisc_install(&q);
-	zsvc_tc_filter_init(&f, svi, handle, mac, req_id);
+	zsvc_tc_filter_init(&f, svi, handle, mac, req_id, track);
 	(void)dplane_tc_filter_add(&f);
 }
 
-static void zsvc_tc_filter_out(ifindex_t svi, uint32_t handle, uint32_t req_id)
+static void zsvc_tc_filter_out(ifindex_t svi, uint32_t handle, uint32_t req_id,
+			       struct zreq_track *track)
 {
 	struct zebra_tc_filter f;
 
-	zsvc_tc_filter_init(&f, svi, handle, NULL, req_id);
+	zsvc_tc_filter_init(&f, svi, handle, NULL, req_id, track);
 	(void)dplane_tc_filter_delete(&f);
 }
 
@@ -3832,13 +3840,15 @@ static bool zsvc_f_drive(struct zsvc_delivery *d, struct zsvc_real *r, int want,
 /*
  * No confirmation of the bridge's own entry yet: the next step waits for it
  * as long as it takes, a late answer is not lost. It is said once that the
- * kernel had the time.
+ * kernel had the time, which begins with the first request about it that the
+ * kernel gets: further ones follow an answer that was not clear.
  */
 static void zsvc_e_waits(const struct zsvc_delivery *d, struct zsvc_real *r, int want)
 {
 	const struct zfdb_gw *e = zsvc_real_e(r, &d->mac);
 	const struct interface *br = zsvc_if_lookup(r->br);
-	int64_t late;
+	int64_t now = zreq_now_ms(), again;
+	struct zreq_look look;
 
 	/*
 	 * A step before is waited for, the kernel has answered: refused, or a set of
@@ -3846,24 +3856,23 @@ static void zsvc_e_waits(const struct zsvc_delivery *d, struct zsvc_real *r, int
 	 */
 	if (!e || !br || want < 0 || e->wait || e->err ||
 	    e->word != (want ? ZFDB_GW_ON : ZFDB_GW_OFF)) {
-		r->entry_from = 0;
+		r->entry_late = 0;
 		return;
 	}
-	if (!r->entry_from) {
-		r->entry_from = zsvc_now_ms();
-		r->entry_late = false;
-	}
-	late = r->entry_from + ZSVC_OP_DEADLINE_MS;
+	look = zfdb_gw_look(r->br, r->vid, &d->mac);
+	/* what was said of one wait says nothing of another */
+	if (r->entry_late != look.sent)
+		r->entry_late = 0;
 	if (r->entry_late)
 		return;
-	if (zsvc_now_ms() < late) {
-		zsvc_retry_arm(late);
+	if (!zreq_late(&look, now, &again)) {
+		zsvc_retry_arm(again);
 		return;
 	}
-	r->entry_late = true;
+	r->entry_late = look.sent;
 	zlog_warn("frr-services: vpls %s: no clear answer for %d s about the bridge's own entry for %pEA %s %s vlan %u, still waiting for it",
-		  d->vpls, ZSVC_OP_DEADLINE_MS / 1000, &d->mac,
-		  e->word == ZFDB_GW_ON ? "onto" : "off", br->name, r->vid);
+		  d->vpls, ZREQ_LATE_MS / 1000, &d->mac, e->word == ZFDB_GW_ON ? "onto" : "off",
+		  br->name, r->vid);
 }
 
 /*
@@ -3884,7 +3893,7 @@ static bool zsvc_e_drive(struct zsvc_delivery *d, struct zsvc_real *r, int want,
 	if (!own && zsvc_owner_e(r->br, r->vid, &d->mac))
 		return true;
 	if (zfdb_gw_ask(r->br, r->vid, &d->mac, word)) {
-		r->entry_from = 0;
+		r->entry_late = 0;
 		return true;
 	}
 	zsvc_e_waits(d, r, want);
@@ -4343,7 +4352,7 @@ static void zsvc_delivery_reclassify(struct zsvc_delivery *d)
  */
 static bool zsvc_f_may_drop(const struct zsvc_kobj *o, const struct ethaddr *mac)
 {
-	if (o->op && !memcmp(&o->op_mac, mac, ETH_ALEN))
+	if (o->req.op && !memcmp(&o->op_mac, mac, ETH_ALEN))
 		return true;
 	switch (o->seen) {
 	case ZSVC_K_UNKNOWN:
@@ -4537,7 +4546,7 @@ static bool zsvc_tc_orphan(struct zsvc_kobj *o, struct interface *ifp)
 {
 	struct zsvc_vpls *vpls;
 
-	if (o->op)
+	if (o->req.op)
 		return true;
 	if (o->seen == ZSVC_K_UNKNOWN || o->seen == ZSVC_K_OUT)
 		return false;
@@ -4578,7 +4587,7 @@ static bool zsvc_kobj_release(struct zsvc_kobj *o, struct interface *ifp)
 		o->want = 0;
 		break;
 	case ZSVC_KA:
-		return o->op || o->seen_len;
+		return o->req.op || o->seen_len;
 	}
 	if (zsvc_kobj_confirmed(o))
 		return false;
@@ -4587,30 +4596,44 @@ static bool zsvc_kobj_release(struct zsvc_kobj *o, struct interface *ifp)
 }
 
 /*
- * An operation without a result for ZSVC_OP_DEADLINE_MS is lost: nothing
- * is known of the object, zebra reads it back where the kernel can tell
- * and sends again after the backoff. A late result of it confirms nothing.
+ * The outstanding operations are looked at when their time has come
+ * (zebra_req_clock.h). One that the kernel has had for long is told of, and it
+ * stays out. Of one that the dataplane dropped nothing is known: zebra reads the
+ * object back where the kernel can tell and sends again after the backoff.
  */
-static void zsvc_kobj_deadlines(void)
+static void zsvc_kobj_looks(void)
 {
-	int64_t now = zsvc_now_ms();
+	struct zreq_event ev = { .kind = ZREQ_EV_LOOK, .now = zreq_now_ms() };
 	struct zsvc_kobj **i;
+	char buf[160];
 
 	darr_foreach_p (zsvc_kobjs, i) {
 		struct zsvc_kobj *o = *i;
+		uint32_t op = o->req.op;
 
-		if (!o->op)
+		if (!op)
 			continue;
-		if (now < o->op_deadline) {
-			zsvc_retry_arm(o->op_deadline);
+		ev.look = zreq_track_look(o->track);
+		switch (zreq_step(&o->req, &ev)) {
+		case ZREQ_IS_LATE:
+			zlog_warn("frr-services: request %u, %s, is overdue: the kernel has had it for %d s, still waiting for the answer",
+				  op, zsvc_kobj_str(o, o->op_want, buf, sizeof(buf)),
+				  ZREQ_LATE_MS / 1000);
+			break;
+		case ZREQ_LOST:
+			zreq_track_leave(&o->track);
+			zsvc_kobj_refused(o, ECANCELED);
+			o->seen = ZSVC_K_UNKNOWN;
+			if (o->kind == ZSVC_KF)
+				zebra_tc_filter_read(o->ifindex);
 			continue;
+		case ZREQ_NOTHING:
+		case ZREQ_DONE:
+		case ZREQ_UNCLEAR:
+		case ZREQ_REFUSED:
+			break;
 		}
-		zsvc_kobj_refused(o, ETIMEDOUT);
-		o->op = 0;
-		o->op_contradicted = false;
-		o->seen = ZSVC_K_UNKNOWN;
-		if (o->kind == ZSVC_KF)
-			zebra_tc_filter_read(o->ifindex);
+		zsvc_retry_arm(o->req.look_at);
 	}
 }
 
@@ -4661,7 +4684,7 @@ static void zsvc_kobj_sweep(void)
  */
 static void zsvc_delivery_sweep(void)
 {
-	zsvc_kobj_deadlines();
+	zsvc_kobj_looks();
 	for (uint idx = 0; idx < darr_len(zsvc_deliveries);) {
 		struct zsvc_delivery *d = zsvc_deliveries[idx];
 		struct zebra_evpn *zevpn;
@@ -4811,7 +4834,7 @@ static int zsvc_tc_result(const struct zebra_tc_result *r)
 	error = r->done ? 0 : (r->error ?: EIO);
 	if (r->op == DPLANE_OP_TC_FILTER_DELETE && error == ENOENT)
 		error = 0;
-	zsvc_kobj_result(o, error);
+	(void)zsvc_kobj_result(o, error);
 	return 0;
 }
 
@@ -4819,7 +4842,8 @@ void zebra_services_addr_result(struct zebra_dplane_ctx *ctx)
 {
 	bool install = dplane_ctx_get_op(ctx) == DPLANE_OP_ADDR_INSTALL;
 	struct zsvc_kobj *o = zsvc_kobj_of_req(ZSVC_KA, dplane_ctx_get_req_id(ctx));
-	bool present = false, contradicted;
+	enum zreq_verdict verdict;
+	bool present = false;
 	int error = 0;
 
 	if (!o)
@@ -4833,15 +4857,14 @@ void zebra_services_addr_result(struct zebra_dplane_ctx *ctx)
 		    (!install && (error == EADDRNOTAVAIL || error == ENOENT || error == ESRCH)))
 			error = 0;
 	}
-	contradicted = o->op_contradicted;
-	zsvc_kobj_result(o, error);
+	verdict = zsvc_kobj_result(o, error);
 	/*
 	 * An address that was there already has the flags the kernel gave
 	 * it. An IPv6 one zebra has not heard of yet has flags nobody knows:
 	 * it is taken as unusable, so it is added again without detection. An
 	 * IPv4 address has no detection to know of.
 	 */
-	if (present && !contradicted) {
+	if (present && verdict == ZREQ_DONE) {
 		struct interface *ifp = zsvc_if_lookup(o->ifindex);
 		struct connected *c = ifp ? zsvc_if_addr_find(ifp, &o->addr) : NULL;
 
@@ -4865,9 +4888,9 @@ void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, boo
 	 * than the add gives it, also when the address is there: the result
 	 * of the add then tells nothing of its flags.
 	 */
-	if (o->op && o->op_want && present &&
+	if (o->req.op && o->op_want && present &&
 	    (flags & ZSVC_ADDR_FLAGS) != zsvc_addr_added_flags(&o->addr))
-		o->op_contradicted = true;
+		zsvc_kobj_contradicts(o);
 	zsvc_kobj_seen(o, present ? ZSVC_K_IN : ZSVC_K_OUT, NULL);
 	o->seen_flags = present ? flags & ZSVC_ADDR_FLAGS : 0;
 	if (present)
@@ -4968,6 +4991,62 @@ static const struct zsvc_kobj *zsvc_real_refused(const struct zsvc_real *r)
 }
 
 /*
+ * Where a request for what waits since the time asked, described into buf.
+ * False for one that goes the usual way.
+ */
+static bool zsvc_wait_shown(const char *what, const struct zreq_look *look, int64_t asked,
+			    char *buf, size_t len)
+{
+	int64_t now = zreq_now_ms();
+
+	if (now - asked < ZREQ_LATE_MS)
+		return false;
+	if (look->place == ZREQ_QUEUED)
+		snprintfrr(buf, len,
+			   "%s is queued behind other work of zebra for %" PRId64
+			   " s, the kernel has not got it yet",
+			   what, (now - asked) / 1000);
+	else if (now - look->sent >= ZREQ_LATE_MS)
+		snprintfrr(buf, len,
+			   "the kernel has not answered for %" PRId64 " s about %s, zebra waits",
+			   (now - look->sent) / 1000, what);
+	else
+		return false;
+	return true;
+}
+
+/* The first of r's requests that waits for long, described into buf */
+static bool zsvc_real_waits(const struct zsvc_real *r, const struct ethaddr *mac, char *buf,
+			    size_t len)
+{
+	const struct zsvc_kobj *o = r->routes ? zsvc_real_f(r) : NULL;
+	const struct zfdb_gw *e = r->routes ? zsvc_real_e(r, mac) : NULL;
+	const struct interface *br = zsvc_if_lookup(r->br);
+	struct zreq_look look;
+	char what[160];
+
+	for (uint k = 0;; k++) {
+		if (o && o->req.op) {
+			look = zreq_track_look(o->track);
+			zsvc_kobj_str(o, o->op_want, what, sizeof(what));
+			if (zsvc_wait_shown(what, &look, o->req.asked, buf, len))
+				return true;
+		}
+		if (k == darr_len(r->a))
+			break;
+		o = zsvc_kobj_find(&(struct zsvc_kobj){
+			.kind = ZSVC_KA, .ifindex = r->dev, .addr = r->a[k].p });
+	}
+	if (!e || !br || e->wait || e->err || e->word == ZFDB_GW_NONE ||
+	    e->known == (e->word == ZFDB_GW_ON ? ZFDB_GW_IN : ZFDB_GW_OUT))
+		return false;
+	look = zfdb_gw_look(r->br, r->vid, mac);
+	snprintfrr(what, sizeof(what), "the bridge's own entry for %pEA %s %s vlan %u", mac,
+		   e->word == ZFDB_GW_ON ? "onto" : "off", br->name, r->vid);
+	return zsvc_wait_shown(what, &look, e->since / 1000, buf, len);
+}
+
+/*
  * An address of a serving realization that the kernel holds but does not
  * use, or would test again at a link up (zsvc_addr_usable()): the steps
  * after it wait while zebra adds it again. NULL if none.
@@ -4988,7 +5067,8 @@ static const struct zsvc_kobj *zsvc_real_unusable(const struct zsvc_real *r)
 /*
  * What a delivery of the set's MACs has to tell, described into buf: a
  * step the kernel refused, of the current realization, of a retired one
- * or of the address-less carrier, and what it leaves; an address of the
+ * or of the address-less carrier, and what it leaves; a request that waits
+ * for long, in zebra's queue or for the kernel's answer; an address of the
  * serving realization the kernel does not use, which the steps after it
  * wait for; or else an address added as a host address for want of a
  * subnet that holds it.
@@ -5030,6 +5110,8 @@ static bool zsvc_delivery_detail(const struct zsvc_vpls *vpls, const struct zsvc
 				return true;
 			}
 			if (held && held->info && zebra_if_pd_trouble(held, buf, len))
+				return true;
+			if (zsvc_real_waits(r, &d->mac, buf, len))
 				return true;
 			if (r != &d->cur || !d->serving)
 				continue;

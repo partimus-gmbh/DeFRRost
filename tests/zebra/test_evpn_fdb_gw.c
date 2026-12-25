@@ -723,6 +723,56 @@ static bool check_shown(void)
 	return true;
 }
 
+/*
+ * Since when the kernel has a request for the last word: from the first one on,
+ * over each answer that is not clear, up to one that is or to another word. Of
+ * no other event, and nothing else goes by it
+ */
+static bool check_had(void)
+{
+	static const struct {
+		enum zfdb_gw_event_kind kind;
+		int64_t sent, want;
+	} steps[] = {
+		{ ZFDB_GW_EV_ON, 0, 0 },	{ ZFDB_GW_EV_PASS_ENDS, 0, 0 },
+		{ ZFDB_GW_EV_SENT, 0, 0 },	{ ZFDB_GW_EV_HAD, 5, 5 },
+		{ ZFDB_GW_EV_NOT_KNOWN, 0, 5 }, { ZFDB_GW_EV_SENT, 0, 5 },
+		{ ZFDB_GW_EV_ON, 0, 5 },	{ ZFDB_GW_EV_PASS_ENDS, 0, 5 },
+		{ ZFDB_GW_EV_SEEN, 0, 5 },	{ ZFDB_GW_EV_HAD, 7, 5 },
+		{ ZFDB_GW_EV_NOT_KNOWN, 0, 5 }, { ZFDB_GW_EV_HAD, 8, 5 },
+		{ ZFDB_GW_EV_IN, 0, 0 },	{ ZFDB_GW_EV_GONE, 0, 0 },
+		{ ZFDB_GW_EV_SENT, 0, 0 },	{ ZFDB_GW_EV_HAD, 9, 9 },
+		{ ZFDB_GW_EV_NOT_KNOWN, 0, 9 }, { ZFDB_GW_EV_OFF, 0, 0 },
+		{ ZFDB_GW_EV_PASS_ENDS, 0, 0 }, { ZFDB_GW_EV_HAD, 10, 10 },
+		{ ZFDB_GW_EV_WAIT, 0, 0 },	{ ZFDB_GW_EV_PASS_ENDS, 0, 0 },
+		{ ZFDB_GW_EV_OFF, 0, 0 },	{ ZFDB_GW_EV_PASS_ENDS, 0, 0 },
+		{ ZFDB_GW_EV_HAD, 11, 11 },	{ ZFDB_GW_EV_KEPT, 0, 0 },
+		{ ZFDB_GW_EV_HAD, 12, 12 },	{ ZFDB_GW_EV_SLEEPS, 0, 0 },
+	};
+	struct zfdb_gw gw = {}, without = {};
+
+	for (unsigned int i = 0; i < array_size(steps); i++) {
+		const struct zfdb_gw_event ev = {
+			.kind = steps[i].kind,
+			.now = i + 1,
+			.sent = steps[i].sent,
+		};
+		enum zfdb_gw_do todo = zfdb_gw_step(&gw, &ev);
+		int64_t had = gw.had;
+
+		if (ev.kind != ZFDB_GW_EV_HAD && todo != zfdb_gw_step(&without, &ev))
+			return false;
+		gw.had = 0;
+		if (had != steps[i].want || memcmp(&gw, &without, sizeof(gw)) ||
+		    (ev.kind == ZFDB_GW_EV_HAD && todo != ZFDB_GW_DO_NOTHING)) {
+			printf("step %u: had since %lld\n", i, (long long)had);
+			return false;
+		}
+		gw.had = had;
+	}
+	return true;
+}
+
 /* ---- the record and a kernel ---- */
 
 #define QUEUE_MAX 4
@@ -1294,6 +1344,7 @@ int main(int argc, char **argv)
 	check("record: every state and event has a rule, and every rule counts",
 	      !why && starts == 9792);
 	check("record: since when a word is asked, and the errno of a refusal", check_shown());
+	check("record: since when the kernel has a request for it", check_had());
 	why = walk(true);
 	if (!why)
 		printf("%u states, at most %u operations behind one event\n", n_seen, most_sends);
