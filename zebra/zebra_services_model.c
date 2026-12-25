@@ -631,7 +631,7 @@ static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, cha
  * below each /frr-vrf:vrf entry for its l3vpn block.
  */
 const char *const zsvc_evpn_roots[] = {
-	"evpn", "domain", "l3vpn/evpn", "l3vpn/domain", "vpls/domain", NULL,
+	"evpn", "domain", "ethernet-segment", "l3vpn/evpn", "l3vpn/domain", "vpls/domain", NULL,
 };
 
 #define SVC_Z ZSVC_OWNER_ZEBRA
@@ -672,6 +672,12 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "domain/evpn/resolve-gateway-ip", SVC_B },
 	{ "domain/evpn/duplicate-address-detection", SVC_Z, .below = true },
 	{ "domain/evpn/multihoming", SVC_B, .below = true },
+
+	/* an Ethernet segment */
+	{ "ethernet-segment", SVC_Z, .not_built = true },
+	{ "ethernet-segment/esi", SVC_Z, .not_built = true },
+	{ "ethernet-segment/interface", SVC_Z, .not_built = true },
+	{ "ethernet-segment/df-election/preference", SVC_Z, .not_built = true },
 
 	/* a tenant, and its IP-VRF in a domain */
 	{ "l3vpn/evpn/rt2-irb-model/send", SVC_B },
@@ -829,12 +835,13 @@ static const struct lyd_node *svc_evpn_first_below(const struct lyd_node *top,
 
 /*
  * The first node of the parts of zsvc_evpn_roots that no daemon applies:
- * the node's evpn, the domains and the bridge domains' domains, then the
- * evpn and the domains of each vrf entry's l3vpn block.
+ * the node's evpn, the domains, the Ethernet segments and the bridge
+ * domains' domains, then the evpn and the domains of each vrf entry's
+ * l3vpn block.
  */
 static const struct lyd_node *svc_evpn_first_not_built(const struct lyd_node *tree)
 {
-	static const char *const services_roots[] = { "evpn", "domain", NULL };
+	static const char *const services_roots[] = { "evpn", "domain", "ethernet-segment", NULL };
 	const struct lyd_node *vrf, *l3vpn, *found, *at;
 
 	found = svc_evpn_first_below(zsvc_services_of(tree), services_roots);
@@ -872,6 +879,38 @@ static int svc_check_one_domain(const struct lyd_node *services, char *errmsg, s
 		return NB_ERR_VALIDATION;
 	}
 	return NB_OK;
+}
+
+/*
+ * One ESI is one segment of this node, and one interface has one segment.
+ * The entries are compared as configured, whether their interface is there
+ * or not. One without an interface shares it with none.
+ */
+static int svc_check_segments(const struct lyd_node *services, char *errmsg, size_t errmsg_len)
+{
+	static const char *const leaves[] = { "esi", "interface" };
+	const struct lyd_node *child;
+	int dup, ret = NB_OK;
+
+	for (size_t i = 0; i < array_size(leaves) && ret == NB_OK; i++) {
+		struct svc_use *uses = NULL;
+
+		LY_LIST_FOR (svc_children(services), child)
+			if (!strcmp(child->schema->name, "ethernet-segment") &&
+			    yang_dnode_exists(child, leaves[i]))
+				svc_use_add(&uses, yang_dnode_get_string(child, "%s", leaves[i]),
+					    0, yang_dnode_get_string(child, "name"));
+		dup = svc_find_duplicate(uses);
+		if (dup >= 0) {
+			snprintfrr(errmsg, errmsg_len,
+				   "Ethernet segments %s and %s have the same %s %s",
+				   uses[dup - 1].what, uses[dup].what,
+				   i == 0 ? "ESI" : "interface", uses[dup].key);
+			ret = NB_ERR_VALIDATION;
+		}
+		darr_free(uses);
+	}
+	return ret;
 }
 
 static struct zevpn_inst_entry *svc_inventory_add(struct zevpn_inst_entry **inv,
@@ -943,6 +982,8 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 	services = zsvc_services_of(tree);
 	if (services)
 		ret = svc_check_one_domain(services, errmsg, errmsg_len);
+	if (ret == NB_OK)
+		ret = svc_check_segments(services, errmsg, errmsg_len);
 
 	/* one VNI: the L3VNI of the tenant in a domain takes the VNI there too */
 	for (vrf = zsvc_vrf_first(tree); vrf && ret == NB_OK; vrf = zsvc_vrf_next(vrf)) {
