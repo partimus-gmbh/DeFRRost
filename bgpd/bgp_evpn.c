@@ -8546,8 +8546,9 @@ int bgp_evpn_local_l3vni_del_bgp(struct bgp *bgp_vrf, vni_t l3vni)
 	bgp_tip_del(bgp_evpn, &bgp_vrf->originator_ip);
 	memset(&bgp_vrf->originator_ip, 0, sizeof(bgp_vrf->originator_ip));
 
-	/* remove the l3vni from vrf instance */
+	/* remove the l3vni from vrf instance, with its SVI */
 	bgp_vrf->l3vni = 0;
+	bgp_vrf->l3vni_svi_ifindex = 0;
 	/* a next hop that a copy still has ends in zebra too */
 	bgp_evpn_nh_l3vni_changed(bgp_vrf);
 
