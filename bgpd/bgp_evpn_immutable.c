@@ -36,7 +36,8 @@ DEFINE_MTYPE_STATIC(BGPD, EVPN_CONFLICT, "BGP EVPN immutable conflict");
 
 struct immutable_conflict {
 	struct bgp_evpn_conflicts_item item;
-	struct ipaddr ip;
+	/* its entry in the table of addresses: an address under an Ethernet tag */
+	struct prefix_evpn p;
 	/* the operator was told that it began, and not that it is over */
 	bool told;
 	/* to be looked at: a selection found something else than what was told */
@@ -45,12 +46,12 @@ struct immutable_conflict {
 
 static int conflict_cmp(const struct immutable_conflict *a, const struct immutable_conflict *b)
 {
-	return ipaddr_cmp(&a->ip, &b->ip);
+	return prefix_cmp(&a->p, &b->p);
 }
 
 static uint32_t conflict_hash(const struct immutable_conflict *conflict)
 {
-	return ipaddr_hash(&conflict->ip);
+	return prefix_hash_key(&conflict->p);
 }
 
 DECLARE_HASH(bgp_evpn_conflicts, struct immutable_conflict, item, conflict_cmp, conflict_hash);
@@ -65,13 +66,13 @@ static void conflict_note(struct evpn_bd *vpn, const struct bgp_dest *dest, bool
 
 	if (!is && !bgp_evpn_conflicts_count(&of->conflicts))
 		return;
-	ref.ip = ((const struct prefix_evpn *)bgp_dest_get_prefix(dest))->prefix.macip_addr.ip;
+	ref.p = *(const struct prefix_evpn *)bgp_dest_get_prefix(dest);
 	conflict = bgp_evpn_conflicts_find(&of->conflicts, &ref);
 	if (is == (conflict && conflict->told))
 		return;
 	if (!conflict) {
 		conflict = XCALLOC(MTYPE_EVPN_CONFLICT, sizeof(*conflict));
-		conflict->ip = ref.ip;
+		conflict->p = ref.p;
 		bgp_evpn_conflicts_add(&of->conflicts, conflict);
 	}
 	conflict->look = true;
@@ -212,16 +213,6 @@ void bgp_evpn_immutable_setting_changed(struct bgp *bgp, struct evpn_bd *vpn)
 	}
 }
 
-/* The address ip in the table of vpn, locked. NULL without one. */
-static struct bgp_dest *conflict_dest(struct evpn_bd *vpn, struct ipaddr *ip)
-{
-	struct ethaddr no_mac = {};
-	struct prefix_evpn p;
-
-	build_evpn_type2_prefix(&p, vpn->eth_tag, &no_mac, ip);
-	return evpn_bd_node_lookup(vpn, &p, NULL);
-}
-
 /*
  * The path that stands for the MAC of path i, in the order of the selection:
  * the selected one, else the first that binds it. NULL where i is not it, or
@@ -295,7 +286,7 @@ static void conflict_look(struct event *event)
 		if (!conflict->look)
 			continue;
 		conflict->look = false;
-		dest = conflict_dest(vpn, &conflict->ip);
+		dest = evpn_bd_node_lookup(vpn, &conflict->p, NULL);
 		/* the selection at the end of a wait notes the address again */
 		if (dest && CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER) &&
 		    bgp_dest_has_bgp_path_info_data(dest)) {
@@ -306,7 +297,8 @@ static void conflict_look(struct event *event)
 			immutable_judge(vpn->ip_table->bgp, vpn, dest, &address);
 		what = bgp_evpn_binding_event(conflict->told, dest && address.conflict);
 		if (what != BGP_EVPN_BINDING_SAME)
-			conflict_say(vpn, &conflict->ip, what == BGP_EVPN_BINDING_CONFLICT_BEGINS,
+			conflict_say(vpn, &conflict->p.prefix.macip_addr.ip,
+				     what == BGP_EVPN_BINDING_CONFLICT_BEGINS,
 				     dest ? &address : NULL);
 		conflict->told = dest && address.conflict;
 		if (dest) {
@@ -382,13 +374,14 @@ void bgp_evpn_immutable_show(struct vty *vty, json_object *json, struct evpn_bd 
 		json_object_object_add(json, "immutableConflicts", json_conflicts);
 	}
 	frr_each (bgp_evpn_conflicts, &vpn->immutable.conflicts, conflict) {
-		dest = conflict_dest(vpn, &conflict->ip);
+		dest = evpn_bd_node_lookup(vpn, &conflict->p, NULL);
 		if (!dest)
 			continue;
 		immutable_judge(vpn->ip_table->bgp, vpn, dest, &address);
 		if (address.conflict && json) {
 			json_conflict = json_object_new_object();
-			json_object_string_addf(json_conflict, "ip", "%pIA", &conflict->ip);
+			json_object_string_addf(json_conflict, "ip", "%pIA",
+						&conflict->p.prefix.macip_addr.ip);
 			json_bindings = json_object_new_array();
 			json_object_object_add(json_conflict, "bindings", json_bindings);
 			conflict_show(vty, json_bindings, &address);
@@ -397,7 +390,7 @@ void bgp_evpn_immutable_show(struct vty *vty, json_object *json, struct evpn_bd 
 			if (!header)
 				vty_out(vty, "  Addresses with two immutable bindings:\n");
 			header = true;
-			vty_out(vty, "    %pIA\n", &conflict->ip);
+			vty_out(vty, "    %pIA\n", &conflict->p.prefix.macip_addr.ip);
 			conflict_show(vty, NULL, &address);
 		}
 		immutable_judged(&address);
