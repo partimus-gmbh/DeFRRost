@@ -72,6 +72,9 @@
  * that BLUE's own setting gives it, and the received route keeps its own. Then
  * the SVI of RED's L3VNI becomes another one: zebra has it for the routes of RED
  * and for those that BLUE forwards by it.
+ *
+ * And what the nodes of a segment say of each EVI, "primary" or "backup": by it
+ * RED's hosts go to one of them, in bridge domains of both tenants.
  */
 
 #include <zebra.h>
@@ -179,6 +182,16 @@ struct route {
 	bool per_es;
 	/* under a Route Distinguisher of the node of its next hop */
 	bool own_rd;
+	/* the number of that Route Distinguisher, 0: by the kind of the route */
+	uint8_t rd_number;
+	/*
+	 * The bridge domains of its route targets, up to a 0, of which an EAD route
+	 * names the first one. NULL: bd100 alone
+	 */
+	const vni_t *vnis;
+	/* its L2 attributes community (RFC 7432bis 7.11) by its control flags */
+	bool l2_attributes;
+	uint16_t l2_flags;
 	/* its ESI Label communities, each by its flags */
 	uint8_t esi_labels[2];
 	unsigned int nr_esi_labels;
@@ -340,7 +353,7 @@ static void rd_octets(uint8_t *out, const struct route *r)
 		out[1] = RD_TYPE_IP;
 		given("a next hop of a route", inet_pton(AF_INET, r->nexthop, out + 2) == 1);
 		out[6] = 0;
-		out[7] = r->per_es ? 1 : 2;
+		out[7] = r->rd_number ? r->rd_number : r->per_es ? 1 : 2;
 		return;
 	}
 	out[0] = out[1] = 0;
@@ -447,7 +460,7 @@ static void put_nlri(struct stream *s, const struct route *r)
 	if (r->other_type != BGP_EVPN_ES_ROUTE)
 		stream_putl(s, ead_tag(r));
 	if (r->other_type == BGP_EVPN_AD_ROUTE) {
-		put_label(s, r->per_es ? 0 : L2VNI);
+		put_label(s, r->per_es ? 0 : r->vnis ? r->vnis[0] : L2VNI);
 		return;
 	}
 	if (r->other_type) {
@@ -519,8 +532,10 @@ static void put_attributes(struct stream *s, const struct route *r)
 	at = stream_get_endp(s);
 	stream_putc(s, 0);
 	start = stream_get_endp(s);
-	if (!r->prefix_route)
+	if (!r->prefix_route && !r->vnis)
 		put_rt(s, L2VNI);
+	for (const vni_t *vni = r->vnis; vni && *vni; vni++)
+		put_rt(s, *vni);
 	put_rt(s, L3VNI);
 	put_site(s);
 	if (!r->vpn) {
@@ -547,6 +562,13 @@ static void put_attributes(struct stream *s, const struct route *r)
 		stream_putc(s, r->esi_labels[i]);
 		stream_putw(s, 0);
 		stream_put3(s, 0);
+	}
+	if (r->l2_attributes) {
+		stream_putc(s, ECOMMUNITY_ENCODE_EVPN);
+		stream_putc(s, ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR);
+		stream_putw(s, r->l2_flags);
+		stream_putw(s, 0);
+		stream_putw(s, 0);
 	}
 	if (r->proxy) {
 		stream_putc(s, ECOMMUNITY_ENCODE_EVPN);
@@ -670,6 +692,13 @@ static struct told *told_of(const struct route *r)
 /* who reads each message to zebra beside that, NULL: nobody */
 static void (*message_reader)(struct stream *s);
 
+/* what a message to zebra comes to: a slow zebra leaves it in the buffer */
+static enum zclient_send_status sent = ZCLIENT_SEND_SUCCESS;
+/* the messages while it does, since somebody last looked */
+static unsigned int buffered;
+/* the program has no other bridge domain now */
+static bool only_bd100 = true;
+
 enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 {
 	struct stream *s = zclient->obuf;
@@ -679,19 +708,21 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 	struct told *t;
 	uint16_t bytes;
 
+	buffered += sent == ZCLIENT_SEND_BUFFERED;
 	if (message_reader) {
 		message_reader(s);
 		stream_set_getp(s, 0);
 	}
 	if (!zapi_parse_header(s, &hdr) ||
 	    (hdr.command != ZEBRA_REMOTE_MACIP_ADD && hdr.command != ZEBRA_REMOTE_MACIP_DEL))
-		return ZCLIENT_SEND_SUCCESS;
+		return sent;
 	given("the name of the bridge domain",
-	      zapi_evpn_name_decode(s, &name) && zapi_evpn_name_same(&name, bd_name()));
+	      zapi_evpn_name_decode(s, &name) &&
+		      (!only_bd100 || zapi_evpn_name_same(&name, bd_name())));
 	stream_forward_getp(s, ETH_ALEN);
 	bytes = stream_getw(s);
 	if (bytes != IPV4_MAX_BYTELEN && bytes != IPV6_MAX_BYTELEN)
-		return ZCLIENT_SEND_SUCCESS;
+		return sent;
 	host.ipa_type = bytes == IPV4_MAX_BYTELEN ? IPADDR_V4 : IPADDR_V6;
 	stream_get(&host.ip, s, bytes);
 	t = told_of_host(&host);
@@ -718,7 +749,7 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 		    ipaddr_is_same(&t->vtep, &itself))
 			told_of_itself++;
 	}
-	return ZCLIENT_SEND_SUCCESS;
+	return sent;
 }
 
 enum way { NO_ROUTE, BY_NEXT_HOP, BY_GROUP };
@@ -2835,6 +2866,16 @@ static void replaced_cases(void)
 	check("the first L3VNI back in its place", promise("the add", false));
 }
 
+/* A bridge domain in the services: its number, its tenant and its number again. */
+#define BRIDGE_DOMAIN(vni, tenant)                                                                \
+	"{\"name\":\"bd" vni "\",\"vrf\":\"" tenant "\",\"domain\":[{"                            \
+	"\"name\":\"dc\",\"evpn\":{\"vni\":" vni "}}]}"
+/* bd50 of BLUE, bd200 of RED, and bd100 of tenant */
+#define THREE_BRIDGE_DOMAINS(tenant)                                                              \
+	BRIDGE_DOMAIN("50", "BLUE")                                                               \
+	"," BRIDGE_DOMAIN("100", tenant) "," BRIDGE_DOMAIN("200", "RED")
+static const char *bridge_domains = BRIDGE_DOMAIN("100", "RED");
+
 /* The tree with node ahead of the domains of services and tenant as RED's l3vpn block. */
 /* node: more of the services, unicast: of RED's BGP, tenant: RED's L3VPN, others: more vrfs */
 static bool tree_committed(const char *node, const char *unicast, const char *tenant,
@@ -2843,9 +2884,7 @@ static bool tree_committed(const char *node, const char *unicast, const char *te
 	static const char tree[] =
 		"{\"frr-services:services\":{%s\"domain\":[{"
 		"\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{"
-		"}}}],\"vpls\":[{"
-		"\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
-		"\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]},\"frr-vrf:vrf\":[{"
+		"}}}],\"vpls\":[%s]},\"frr-vrf:vrf\":[{"
 		"\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{"
 		"\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{"
@@ -2855,7 +2894,7 @@ static bool tree_committed(const char *node, const char *unicast, const char *te
 		"%s}}%s]}";
 	char json[4096];
 
-	snprintfrr(json, sizeof(json), tree, node, unicast, tenant, others);
+	snprintfrr(json, sizeof(json), tree, node, bridge_domains, unicast, tenant, others);
 	return model_committed(json);
 }
 
@@ -4154,6 +4193,282 @@ static void svi_import_cases(void)
 	drain_to_zebra();
 }
 
+/*
+ * Three nodes say in the L2 attributes of their A-D per EVI routes which of
+ * them is open in a bridge domain (RFC 7432bis 7.11): frames for all hosts of
+ * it on the segment go to the primary. bd50 is a bridge domain of BLUE, bd100
+ * and bd200 are RED's, and a host's route can come to several of them by its
+ * route targets. For RED the one with the lowest VNI of its own counts.
+ *
+ * The bits are sent at the start of a case, and what they lead to is asked with
+ * RED's host routes: an EVI, a segment or the tenant of a bridge domain that
+ * goes takes with it what was said there.
+ */
+#define EVIS	   3
+#define L2_BACKUP  (1U << 0)
+#define L2_PRIMARY (1U << 1)
+
+enum { NODE_V, NODE_W, NODE_X, NOBODY };
+
+static const vni_t all_evis[] = { 50, 100, 200, 0 };
+static const vni_t evi_of[EVIS][2] = { { 50 }, { 100 }, { 200 } };
+
+static struct {
+	struct route per_es, per_evi[EVIS];
+} sayers[NODES];
+
+static void word_name(struct zapi_evpn_name *name, vni_t vni, const char *tenant)
+{
+	char bd[16];
+
+	snprintfrr(bd, sizeof(bd), "bd%u", vni);
+	zapi_evpn_name_l2(name, "dc", bd, tenant, vni);
+}
+
+/* The bridge domain of the VNI is the tenant's, by the configuration and by zebra. */
+static void bridge_domain_of(vni_t vni, const char *tenant, vrf_id_t vrf_id)
+{
+	struct zapi_evpn_name name;
+	struct in_addr mcast = {};
+	struct ipaddr vtep;
+
+	str2ipaddr("192.0.2.1", &vtep);
+	word_name(&name, vni, tenant);
+	bgp_model_evpn_vni_add(base, &name, &vtep, vrf_id, mcast, 1000 + vni);
+	bgp_evpn_import_finish(base);
+	given("a bridge domain of its tenant",
+	      evpn_bd_lookup(base, vni)->bgp_vrf == bgp_lookup_by_vrf_id(vrf_id));
+}
+
+/* The nodes say of the EVI that node is the primary, or that nobody is. */
+static void evi_primary(size_t evi, unsigned int node)
+{
+	med++;
+	for (size_t i = 0; i < NODES; i++) {
+		sayers[i].per_evi[evi].l2_attributes = true;
+		sayers[i].per_evi[evi].l2_flags = i == node ? L2_PRIMARY : 0;
+		receive(&sayers[i].per_evi[evi]);
+	}
+}
+
+/* Each node has the segment in the bridge domains of vnis. */
+static void segment_in(const vni_t *vnis)
+{
+	med++;
+	for (size_t i = 0; i < NODES; i++) {
+		sayers[i].per_es.vnis = vnis;
+		receive(&sayers[i].per_es);
+	}
+}
+
+/* Each node reports its hosts, to the bridge domains of vnis; NULL: no more. */
+static void hosts_in(const vni_t *vnis)
+{
+	med++;
+	for (size_t i = 0; i < TENANT_HOSTS; i++) {
+		if (!vnis) {
+			withdraw(&tenant_hosts[i].route);
+			continue;
+		}
+		tenant_hosts[i].route.vnis = vnis;
+		receive(&tenant_hosts[i].route);
+	}
+}
+
+/* RED's hosts go to node by a group, with NOBODY each to its reporter. */
+static void all_go(const char *what, unsigned int node)
+{
+	bool ok = true;
+
+	drain_to_zebra();
+	for (size_t i = 0; i < TENANT_HOSTS; i++)
+		ok &= host_goes(i, 1U << (node == NOBODY ? tenant_hosts[i].reporter : node), true);
+	for (size_t i = 0; !ok && i < TENANT_HOSTS; i++) {
+		size_t g = group_told(tenant_hosts[i].group);
+
+		printfrr("  a host of node %zu: way %d, a group of %u with %pIA\n",
+			 tenant_hosts[i].reporter, tenant_hosts[i].way,
+			 g < nr_groups_told ? groups_told[g].size : 0,
+			 &groups_told[g < nr_groups_told ? g : 0].member[0]);
+	}
+	check(what, ok);
+}
+
+/*
+ * The segment ends while zebra takes one message at a time, so in the middle of
+ * the queue to it, and is back without a primary: behind what waited then, or
+ * in front of it.
+ */
+static void segment_end_case(bool in_front)
+{
+	unsigned int turns = 0, most = 0;
+
+	hosts_in(NULL);
+	drain_to_zebra();
+	for (size_t i = 0; i < NODES; i++) {
+		withdraw(&sayers[i].per_es);
+		for (size_t evi = 0; evi < EVIS; evi++)
+			withdraw(&sayers[i].per_evi[evi]);
+	}
+	drain(base);
+	sent = ZCLIENT_SEND_BUFFERED;
+	for (bool there = true; turns < 1000 && (there || (!in_front && turns < 100)); turns++) {
+		event_cancel(&bm->t_bgp_zebra_route);
+		buffered = 0;
+		bgp_zclient->zebra_buffer_write_ready();
+		most = MAX(most, buffered);
+		there = !!bgp_evpn_es_find(&peer_esi);
+	}
+	given("the segment ends with its last A-D route", !bgp_evpn_es_find(&peer_esi));
+	given("zebra was slow", turns > 1);
+	check(in_front ? "a segment ends, zebra is slow: no message behind one that waits"
+		       : "a segment ends, zebra takes all: no message behind one that waits",
+	      most == 1);
+	segment_in(all_evis);
+	for (size_t evi = 0; evi < EVIS; evi++)
+		evi_primary(evi, NOBODY);
+	sent = ZCLIENT_SEND_SUCCESS;
+	hosts_in(all_evis);
+	all_go(in_front ? "a segment is back at once without a primary: each host to its reporter"
+			: "a segment is back later without a primary: each host to its reporter",
+	       NOBODY);
+	evi_primary(1, NODE_X);
+	all_go(in_front ? "a segment is back at once and gets another primary: all hosts to it"
+			: "a segment is back later and gets another primary: all hosts to it",
+	       NODE_X);
+}
+
+/* A bridge domain ends its part in the segment, or the segment ends. */
+static void word_end_cases(void)
+{
+	static const vni_t others[] = { 50, 200, 0 };
+
+	segment_in(others);
+	for (size_t i = 0; i < NODES; i++)
+		withdraw(&sayers[i].per_evi[1]);
+	all_go("the last A-D route of bd100 goes: each host to its reporter", NOBODY);
+	segment_in(all_evis);
+	evi_primary(1, NODE_W);
+	all_go("the A-D routes of bd100 are back with a primary: all hosts to it", NODE_W);
+	segment_end_case(true);
+	segment_end_case(false);
+}
+
+/* V has no A-D per EVI route in bd100, where W says that it is the backup. */
+static void word_setting_cases(void)
+{
+	withdraw(&sayers[NODE_V].per_evi[1]);
+	med++;
+	sayers[NODE_W].per_evi[1].l2_flags = L2_BACKUP;
+	receive(&sayers[NODE_W].per_evi[1]);
+	sayers[NODE_X].per_evi[1].l2_flags = 0;
+	receive(&sayers[NODE_X].per_evi[1]);
+	for (int turn = 0; turn < 2; turn++) {
+		bool ok;
+
+		drain_to_zebra();
+		ok = host_goes(NODE_V, 1U << NODE_W, true) &&
+		     host_goes(NODES + NODE_V, 1U << NODE_W, true);
+		check(turn ? "ead-evi-receive is on again: V is out in bd100, its hosts to the backup"
+			   : "ead-evi-receive on: V is out in bd100, its hosts to the backup",
+		      ok);
+		bgp_mh_info->enable_ead_evi_rx = false;
+		bgp_evpn_switch_ead_evi_rx();
+		drain_to_zebra();
+		ok = host_goes(NODE_V, 1U << NODE_V, true) &&
+		     host_goes(NODES + NODE_V, 1U << NODE_V, true);
+		check(turn ? "ead-evi-receive is off again: V says nothing and keeps its hosts"
+			   : "ead-evi-receive off: V says nothing and keeps its hosts",
+		      ok);
+		bgp_mh_info->enable_ead_evi_rx = true;
+		bgp_evpn_switch_ead_evi_rx();
+	}
+	receive(&sayers[NODE_V].per_evi[1]);
+	evi_primary(1, NODE_W);
+	drain_to_zebra();
+}
+
+static void segment_word_cases(void)
+{
+	static const char red_tree[] =
+		",{\"name\":\"BLUE\",\"linux-vrf\":\"BLUE\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
+		"\"autonomous-system\":65001},\"frr-services:l3vpn\":{"
+		"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]}}";
+	static const vni_t without_100[] = { 50, 200, 0 }, only_50[] = { 50, 0 };
+	const char *const before = bridge_domains;
+	int sock = bgp_zclient->sock;
+	struct zapi_evpn_name name;
+
+	str_to_esi("03:00:00:5e:00:53:00:00:00:0a", &peer_esi);
+	bgp_zclient->sock = open("/dev/null", O_WRONLY);
+	given("a session to zebra", bgp_zclient->sock >= 0);
+	route_reader = route_read;
+	group_reader = group_read;
+	only_bd100 = false;
+	bgp_evpn_mh_use_l3nhg_change(true);
+	bridge_domains = THREE_BRIDGE_DOMAINS("RED");
+	given("three bridge domains of two tenants", tree_committed("", "", IPVRF(""), red_tree));
+	bridge_domain_of(50, "BLUE", BLUE_ID);
+	bridge_domain_of(200, "RED", RED_ID);
+	for (size_t i = 0; i < NODES; i++) {
+		sayers[i].per_es = nodes[i].per_es;
+		sayers[i].per_es.esi_labels[0] = 1;
+		for (size_t evi = 0; evi < EVIS; evi++) {
+			sayers[i].per_evi[evi] = nodes[i].per_evi;
+			sayers[i].per_evi[evi].vnis = evi_of[evi];
+			sayers[i].per_evi[evi].rd_number = 10 + evi;
+		}
+	}
+
+	segment_in(all_evis);
+	evi_primary(0, NODE_V);
+	evi_primary(1, NODE_W);
+	evi_primary(2, NODE_X);
+	hosts_in(all_evis);
+	all_go("three bridge domains have the hosts: all to the primary of RED's lowest VNI",
+	       NODE_W);
+	hosts_in(without_100);
+	all_go("bd100 lets the hosts go: all to the primary of bd200", NODE_X);
+	hosts_in(only_50);
+	all_go("only BLUE's bridge domain has the hosts: each to its reporter", NOBODY);
+	hosts_in(all_evis);
+	all_go("bd100 has the hosts again: all to its primary", NODE_W);
+
+	bridge_domains = THREE_BRIDGE_DOMAINS("BLUE");
+	given("bd100 committed as BLUE's", tree_committed("", "", IPVRF(""), red_tree));
+	bridge_domain_of(100, "BLUE", BLUE_ID);
+	all_go("bd100 is BLUE's now: all to the primary of bd200", NODE_X);
+	bridge_domains = THREE_BRIDGE_DOMAINS("RED");
+	given("bd100 committed as RED's", tree_committed("", "", IPVRF(""), red_tree));
+	bridge_domain_of(100, "RED", RED_ID);
+	all_go("bd100 is RED's again: all to its primary", NODE_W);
+
+	word_end_cases();
+	word_setting_cases();
+
+	hosts_in(NULL);
+	for (size_t i = 0; i < NODES; i++) {
+		withdraw(&sayers[i].per_es);
+		for (size_t evi = 0; evi < EVIS; evi++)
+			withdraw(&sayers[i].per_evi[evi]);
+	}
+	drain_to_zebra();
+	given("no segment is left", !bgp_evpn_es_find(&peer_esi));
+	word_name(&name, 50, "BLUE");
+	bgp_model_evpn_vni_del(base, &name);
+	word_name(&name, 200, "RED");
+	bgp_model_evpn_vni_del(base, &name);
+	bridge_domains = before;
+	given("bd100 alone committed", tree_committed("", "", IPVRF(""), red_tree));
+	drain_to_zebra();
+	bgp_evpn_mh_use_l3nhg_change(BGP_EVPN_MH_USE_ES_L3NHG_DEF);
+	only_bd100 = true;
+	route_reader = NULL;
+	group_reader = NULL;
+	close(bgp_zclient->sock);
+	bgp_zclient->sock = sock;
+}
+
 static void start(void)
 {
 	struct in_addr mcast = {};
@@ -4282,6 +4597,7 @@ int main(int argc, char **argv)
 	zebra_connect();
 	svi_import_cases();
 	zebra_disconnect();
+	segment_word_cases();
 
 	instance_end_prepare();
 	stop();
