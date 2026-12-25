@@ -443,7 +443,8 @@ def test_l2_and_l3_end_in_either_order(tgen):
 
 def test_shows_while_evpn_is_off(tgen):
     """Without a domain EVPN is off: every show answers, in text and in JSON,
-    and names no VNI and no MAC, the clear is taken. The domain is back and all is as before.
+    and names no VNI and no MAC but the VNIs of the kernel that nobody declares,
+    the clear is taken. The domain is back and all is as before.
     """
     r1 = tgen.gears["r1"]
     edits_ok(r1, [("delete", L3VPN, None), ("delete", SERVICES, None)])
@@ -456,13 +457,18 @@ def test_shows_while_evpn_is_off(tgen):
             failed[cmd] = out
         out = r1.vtysh_cmd(cmd + " json")
         try:
-            answer = json.dumps(json.loads(out))
+            answer = json.loads(out)
         except ValueError:
             failed[cmd] = "no JSON: %r" % out
             continue
         # the devices are told without EVPN
         if cmd == "show evpn device":
             continue
+        if cmd == "show evpn":
+            undeclared = {entry["vni"] for entry in answer.pop("undeclaredVnis", [])}
+            if not {101, 102} <= undeclared:
+                failed["undeclared VNIs"] = sorted(undeclared)
+        answer = json.dumps(answer)
         if host_mac("r2", 101) in answer or '"vni": 101' in answer:
             failed[cmd] = answer
     r1.vtysh_cmd("clear evpn dup-addr vni all")
