@@ -179,14 +179,22 @@ static int bgp_evpn_es_route_select_install_now(struct bgp *bgp, struct bgp_evpn
 	struct bgp_path_info *new_select; /* new best */
 	struct bgp_path_info *own;
 	struct bgp_path_info_pair old_and_new;
+	struct bgp_maxpaths_cfg one_path = bgp->maxpaths[afi][safi];
 
 	bgp_path_info_unsorted(dest, pi);
 
-	/* Compute the best path. */
-	bgp_best_selection(bgp, dest, &bgp->maxpaths[afi][safi], &old_and_new,
-			   afi, safi);
+	/*
+	 * Compute the best path. The row names one node by it: there is no
+	 * multipath here, and nobody takes a change of it.
+	 */
+	one_path.maxpaths_ebgp = 1;
+	one_path.maxpaths_ibgp = 1;
+	bgp_best_selection(bgp, dest, &one_path, &old_and_new, afi, safi);
 	old_select = old_and_new.old;
 	new_select = old_and_new.new;
+	if (new_select)
+		bgp_path_select_flags_unset(new_select,
+					    BGP_PATH_MULTIPATH_CHG | BGP_PATH_LINK_BW_CHG);
 
 	/*
 	 * The row of this node's own address names this node while its route is
@@ -205,7 +213,6 @@ static int bgp_evpn_es_route_select_install_now(struct bgp *bgp, struct bgp_evpn
 	    !CHECK_FLAG(dest->flags, BGP_NODE_USER_CLEAR) &&
 	    !CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED) &&
 	    !bgp_addpath_is_addpath_used(&bgp->tx_addpath, afi, safi)) {
-		bgp_path_select_flags_unset(old_select, BGP_PATH_MULTIPATH_CHG);
 		bgp_zebra_clear_route_change_flags(dest);
 		return ret;
 	}
@@ -220,10 +227,8 @@ static int bgp_evpn_es_route_select_install_now(struct bgp *bgp, struct bgp_evpn
 		bgp_bump_version(dest);
 
 	bgp_dest_select(dest, new_select);
-	if (new_select) {
+	if (new_select)
 		bgp_path_select_flags_unset(new_select, BGP_PATH_ATTR_CHANGED);
-		bgp_path_select_flags_unset(new_select, BGP_PATH_MULTIPATH_CHG);
-	}
 
 	/* Clear any route change flags. */
 	bgp_zebra_clear_route_change_flags(dest);
