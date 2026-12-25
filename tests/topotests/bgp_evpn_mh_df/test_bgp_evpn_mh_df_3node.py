@@ -17,7 +17,7 @@ a VTEP without the segment (mh_df_common.py has the topology).
   hm through the leaf it entered at.
 - The DF follows the preference: leaf3 at 60000 is the DF, at 50000
   (equal to leaf1) leaf1 is, by the lower address, and BUM follows it.
-- leaf1 losing its segment port without redirect-off: leaf2, the next by
+- leaf1 losing its segment port: leaf2, the next by
   preference, is the DF, BUM from h4 and from h1 reaches hm once,
   through leaf2, and leaf3 still puts none on the segment.
 

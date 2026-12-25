@@ -3662,8 +3662,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    graceful restart the ``nexthopId`` from before stays, until bgpd knows whether the
    node is a next hop or the restart ends.
 
-   ``redirect`` is ``not enforced``: a unicast frame to a segment whose port is
-   down is not sent to its other nodes.
+   ``redirect`` is ``not enforced``: the kernel does not send the frames of a
+   port that goes down to the segment's other nodes by itself. Zebra does it, MAC
+   by MAC: the entry of a MAC that another node has too leads to the segment's
+   nexthop group until the port is back.
 
 .. clicmd:: show evpn es-filter [json]
 
@@ -3723,9 +3725,16 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    - ``left``: the entry in the kernel is not zebra's, and zebra wants none.
 
    The bridge's entry of a MAC that a peer of an Ethernet segment has too is on
-   the segment's port, and its ``bridgeRow`` says ``stands``. So it does for an
-   entry from before a graceful restart, without ``answeredSecondsAgo``. A host
-   that the bridge has learned itself has ``none``.
+   the segment's port, and its ``bridgeRow`` says ``stands``. While that port is
+   down, or not in the bridge or the VLAN, the entry is on the VXLAN port, and the
+   one of the VXLAN device leads to the segment's nexthop group. If no other node
+   of the segment is known, or the kernel does not have the group, both say
+   ``none`` and the frames are flooded. The MAC is inactive until its host sends
+   a frame at the port again.
+
+   ``bridgeRow`` says ``stands`` also for an entry from before a graceful
+   restart, without ``answeredSecondsAgo``. A host that the bridge has learned
+   itself has ``none``.
 
    A write that was refused, met a local entry or has no clear answer is tried
    again, at first after 200 ms and later every 10 seconds, and ``nextTryMsecs`` says when.

@@ -17,15 +17,32 @@
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZFDB_DEV, "EVPN FDB row of a VXLAN device");
 
+/* ---- the place ---- */
+
+struct zfdb_place zfdb_place(const struct zfdb_place_facts *facts)
+{
+	struct zfdb_place place = { .at = ZFDB_PLACE_NETWORK };
+
+	if (!facts->remote) {
+		if (facts->port_in_bridge && (facts->port_up || !facts->has_segment))
+			place.at = ZFDB_PLACE_PORT;
+		else if (!facts->has_segment)
+			place.at = ZFDB_PLACE_NOWHERE;
+	}
+	if (place.at == ZFDB_PLACE_NETWORK && facts->has_segment && facts->group_active)
+		place.group = facts->group;
+	return place;
+}
+
 /* ---- the wish ---- */
 
-/* The segment's group, none while the kernel does not have it */
+/* The group of the place, no row while there is none */
 static void claim_group(const struct zfdb_dev_claim *claim, struct zfdb_dev_wish *wish)
 {
-	if (!claim->group_active || !claim->group)
+	if (!claim->goes.group)
 		return;
 	wish->to = ZFDB_DEV_TO_GROUP;
-	wish->group = claim->group;
+	wish->group = claim->goes.group;
 }
 
 /* The row one claim asks for, to none if it does not count */
@@ -48,7 +65,7 @@ static struct zfdb_dev_wish claim_wish(const struct zfdb_dev_claim *claim)
 		}
 		break;
 	case ZFDB_DEV_PLACE_LOCAL:
-		if (claim->peer_static && claim->has_segment && claim->segment_by_network)
+		if (claim->peer_static && !claim->gateway && claim->goes.at == ZFDB_PLACE_NETWORK)
 			claim_group(claim, &wish);
 		break;
 	}

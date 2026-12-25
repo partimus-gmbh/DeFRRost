@@ -59,9 +59,17 @@ static struct zfdb_br_wish claim_wish(const struct zfdb_br_claim *claim)
 		return release;
 	if (!claim->peer_static)
 		return wish_on_port(claim, ZFDB_BR_HOST);
-	if (claim->frozen || !claim->place_known)
+	if (claim->frozen)
 		return release;
-	return claim->segment_by_network ? wish_net(claim) : wish_on_port(claim, ZFDB_BR_ACCESS);
+	switch (claim->goes.at) {
+	case ZFDB_PLACE_NOWHERE:
+		break;
+	case ZFDB_PLACE_PORT:
+		return wish_on_port(claim, ZFDB_BR_ACCESS);
+	case ZFDB_PLACE_NETWORK:
+		return wish_net(claim);
+	}
+	return release;
 }
 
 struct zfdb_br_wish zfdb_br_wish(const struct zfdb_br_facts *facts, bool *asleep)

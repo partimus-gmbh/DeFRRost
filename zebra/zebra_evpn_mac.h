@@ -19,6 +19,8 @@
 #include "lib/prefix.h" /* esi_t, ethaddr */
 #include "lib/if.h"
 
+#include "zebra/zebra_evpn_fdb.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -275,8 +277,21 @@ uint32_t num_dup_detected_macs(struct zebra_evpn *zevi);
 bool zebra_evpn_mac_frozen(const struct zebra_mac *mac);
 /* The port of a local MAC, that of its segment if it has one. NULL if zebra has none */
 struct interface *zebra_evpn_mac_access_port(struct zebra_mac *mac);
+/*
+ * Where the frames for a MAC go that a peer has too, or that is remote on a
+ * segment, by zfdb_place(). Ask when it is needed: no one tells of a change.
+ */
+struct zfdb_place zebra_evpn_mac_place(struct zebra_mac *mac);
 /* The port has a row of the MAC that has to go, whatever is wished */
 void zebra_evpn_mac_unlearn(struct zebra_mac *mac, const struct interface *port);
+/*
+ * A MAC that a peer of its segment has is not active here while it cannot be
+ * on the segment's port here. The kernel does not always say that: it tells
+ * of no row that went with the port, and zebra's own writes say nothing about
+ * the host. Call it behind each event that takes the port away, and behind
+ * the one that makes the MAC static meanwhile. It does nothing to other MACs.
+ */
+void zebra_evpn_mac_not_here(struct zebra_mac *mac);
 /* The port has entered or left a bridge: the MACs of its segment and those linked to it */
 void zebra_evpn_mac_port_changed(const struct zebra_if *zif);
 /*
