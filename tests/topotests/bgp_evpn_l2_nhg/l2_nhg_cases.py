@@ -211,9 +211,13 @@ def taken(tgen, leaf):
     def peers():
         speak(tgen.gears["pe1"], "es2", H2)
         known = zebra_peers(leaf, "es2")
-        return None if known == [LO["pe1"], LO["pe2"]] else "zebra has %s" % known
+        if known != [LO["pe1"], LO["pe2"]]:
+            return "zebra has %s" % known
+        # what H2 says while the port comes up is lost
+        shown = leaf.vtysh_cmd("show evpn mac vni 100 mac %s json" % H2, isjson=True)
+        return None if shown.get(H2, {}).get("type") == "remote" else "H2: %s" % shown
 
-    expect(peers, "es2 has its peers at zebra")
+    expect(peers, "es2 has its peers and its host at zebra")
     yield numbers
     give_back(leaf, numbers)
 

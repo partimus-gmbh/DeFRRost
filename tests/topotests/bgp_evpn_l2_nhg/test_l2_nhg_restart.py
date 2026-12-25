@@ -42,6 +42,7 @@ from l2_nhg_common import (  # noqa: E402
     expect,
     expect_reached,
     kernel_peers,
+    kernel_row,
     kill,
     known_at_both,
     load_classic,
@@ -198,7 +199,10 @@ def test_each_segment_has_its_group(tgen, pe1, graceful):
 
         def there():
             speak(pe3, "es3", H3)
-            return None if zebra_peers(pe1, "es3") else "pe1 has no peer of es3"
+            if not zebra_peers(pe1, "es3"):
+                return "pe1 has no peer of es3"
+            # what H3 says while the port comes up is lost
+            return None if kernel_row(pe1, H3) else "pe1 has no row of H3"
 
         expect(there, "es3 at pe1")
         for mac, name in ((H2, "pe2"), (H1, "pe2"), (H3, "pe3")):
