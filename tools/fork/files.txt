@@ -166,6 +166,8 @@ lib/defaults_yang.c
 lib/defaults_yang.h
 lib/evpn_es_forward.c
 lib/evpn_es_forward.h
+lib/evpn_handover.c
+lib/evpn_handover.h
 lib/filter_rules.c
 lib/filter_rules.h
 lib/keychain_model.c
@@ -510,6 +512,7 @@ tests/lib/northbound/test_yang_xpathf.c
 tests/lib/test_config_load.c
 tests/lib/test_event_execute_threads.c
 tests/lib/test_evpn_es_forward.c
+tests/lib/test_evpn_handover.c
 tests/lib/test_filter_rules.c
 tests/lib/test_frr_getopt.c
 tests/lib/test_frrstr_xpath.c
