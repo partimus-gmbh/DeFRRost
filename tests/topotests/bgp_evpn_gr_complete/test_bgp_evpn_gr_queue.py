@@ -43,8 +43,10 @@ from lib.mgmt_edit import edit_ok, VRF_LIST
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 from gr_complete_lib import (
+    AFI,
     DEFAULT_BGP,
     LO,
+    RED_BGP,
     RED_KEPT,
     RELAY,
     Heard,
@@ -94,8 +96,11 @@ BLUE_BGP = BLUE + "/frr-bgp:bgp"
 # r2's address in BLUE: the session with IPv4 unicast, the one without
 WITH_IPV4 = "192.168.2.2"
 WITHOUT_IPV4 = "192.168.3.2"
-# how long zebra keeps what is not sent again, from the stop of bgpd on
+# how long zebra keeps what is not sent again, from the stop of bgpd on, in the
+# default instance and in RED
 STALE_TIME = 120
+# bgpd's log: zebra is told that RED's table of an AFI is complete
+RED_COMPLETE = "VRF RED afi: %d safi: 1 Command ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE"
 # select-defer-time where zebra gives no answer
 DEFER_TIME = 20
 BLUE_NETS = ["10.50.%d.0/24" % number for number in range(10)]
@@ -297,20 +302,23 @@ def test_start(tgen, relay):
     expect(r1_holds(r1, SIZE, gone=True), "r2's routes", count=120)
     expect(blue_holds(r1, BLUE_NETS), "r2's routes in BLUE", count=60)
     gr = {"graceful-restart": {"rib-stale-time": STALE_TIME}}
-    edit_ok(r1, "merge", DEFAULT_BGP, {"frr-bgp:bgp": gr})
+    # each instance has a stale time of its own
+    for instance in (DEFAULT_BGP, RED_BGP):
+        edit_ok(r1, "merge", instance, {"frr-bgp:bgp": gr})
 
 
 def connection_lost(tgen, relay, how):
     """The wait of vrf default ends, then the connection to zebra is lost with
     what bgpd sent since: a part in its queue, zebra's socket full (stall), or
-    all of it sent (lose). Asserts that zebra hears no end before what bgpd sends
-    again."""
+    all of it sent, with the ends of vrf default and of RED (lose). Asserts that
+    zebra hears no end before what bgpd sends again."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     SEEN.pop(how, None)
     as_at_first(tgen, relay)
     with Watch(tgen) as watch:
         restart_default(tgen)
         relay.do(how)
+        log = Log(r1, "bgpd")
         r2_end_of_rib(r2, True)
         expect(selected(r1, net_of(1)), "the unicast routes", count=30)
         expect(selected(r1, net_of(SIZE.nets - 1)), "the unicast routes", count=30)
@@ -318,6 +326,9 @@ def connection_lost(tgen, relay, how):
         if how == "stall":
             assert queued(r1), "nothing queued for zebra"
         else:
+            # RED's end comes behind that of vrf default
+            for afi in (AFI["ipv4"], AFI["ipv6"]):
+                expect(log.has(RED_COMPLETE % afi), "RED's end is sent", count=30)
             sent = "%d routes still queued"
             expect(lambda: sent % queued(r1) if queued(r1) else None, "all sent")
         heard = Heard(r1)
@@ -362,6 +373,7 @@ def test_connection_lost_with_a_queue_ends_the_wait(tgen, relay):
     assert "stall" in SEEN, "the restart did not come to its end"
     heard = SEEN["stall"]["heard"]
     expect(heard.ended("default", "ipv4", "l2vpn"), "the new connection", count=20)
+    expect(heard.ended("RED", "ipv4", "ipv6"), "RED in the new connection", count=20)
     for family, rows in kept_rows().items():
         heard.end_is_behind("default", family, rows)
     expect(r1_holds(tgen.gears["r1"], SIZE), "what r2 took away", count=20)
