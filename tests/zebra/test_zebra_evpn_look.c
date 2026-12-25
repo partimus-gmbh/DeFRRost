@@ -2354,6 +2354,50 @@ static void time_passes(unsigned int seconds)
 	settle();
 }
 
+/* What a JSON show has for the key, "none" for nothing */
+static const char *shown(const char *cmd, const char *key)
+{
+	static char said[256];
+	struct vty *vty = vty_new();
+	json_object *json, *value = NULL;
+	char *out;
+
+	settle();
+	vty->type = VTY_TERM;
+	vty->node = VIEW_NODE;
+	assert(cmd_execute(vty, cmd, NULL, 0) == CMD_SUCCESS);
+	out = buffer_getstr(vty->obuf);
+	json = json_tokener_parse(out);
+	XFREE(MTYPE_TMP, out);
+	json_object_object_get_ex(json, key, &value);
+	strlcpy(said,
+		value ? json_object_to_json_string_ext(value, JSON_C_TO_STRING_PLAIN) : "none",
+		sizeof(said));
+	json_object_put(json);
+	vty_close(vty);
+	return said;
+}
+
+/* The lines of the log about places that nobody has any more: how many, and the last one */
+static unsigned int loss_lines;
+static char loss_line[256];
+
+static void loss_heard(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
+{
+	const char *text;
+	size_t len;
+
+	for (size_t i = 0; i < nmsgs; i++) {
+		text = zlog_msg_text(msgs[i], &len);
+		if (!memmem(text, len, " claimed by ", 12))
+			continue;
+		loss_lines++;
+		snprintfrr(loss_line, sizeof(loss_line), "%.*s", (int)len, text);
+	}
+}
+
+static struct zlog_target loss_target = { .prio_min = LOG_DEBUG, .logfn = loss_heard };
+
 static bool time_runs(void)
 {
 	settle();
@@ -2418,6 +2462,7 @@ static void claim_l2_three(void)
 {
 	static struct says vx3 = { "vx3", VX_L3, ZEBRA_IF_VXLAN, .in = BR, .vni = 103 };
 
+	zlog_target_replace(NULL, &loss_target);
 	l2_is_up(false);
 	declared("{\"frr-vrf:vrf\":[" DEFAULT_JSON
 		 "," TENANT_JSON("RED",
@@ -2445,6 +2490,8 @@ static void claim_l2_three(void)
 	says(&vx);
 	check_told("three L2: the one that had it leaves two, neither gets it", "nothing");
 	check("three L2: both say why", reason(103), "vlan-claimed-twice");
+	check("three L2: the log has the loss, not who comes and goes behind it",
+	      loss_lines == 1 ? "yes" : "no", "yes");
 	vx2.down = true;
 	says(&vx2);
 	check_told("three L2: the last one gets it", "add 103 on svi");
@@ -2496,6 +2543,7 @@ static void claim_l2_holder_leaves(void)
 /* Two that come in one round get no 10 s, and one that is renamed is the same holder */
 static void claim_l2_at_once(void)
 {
+	zlog_target_replace(NULL, &loss_target);
 	clock_stops();
 	vx.vni = L2VNI;
 	vx2.vni = OTHER_L2;
@@ -2507,6 +2555,10 @@ static void claim_l2_at_once(void)
 	bds_declared();
 	check_told("two L2 in one round: one commit makes both, none is announced", "nothing");
 	check("two L2 in one round: no time runs", time_runs() ? "yes" : "no", "no");
+	check("two L2 in one round: the log names them", loss_line,
+	      "VLAN 99 of bridge br is claimed by VNI 101 (vx) and VNI 102 (vx2): none of them is served");
+	time_passes(60);
+	check("two L2 in one round: once", loss_lines == 1 ? "yes" : "no", "yes");
 	one_vlan(&vx2, OTHER_VID, 0);
 	check_told("two L2 in one round: one goes to its own VLAN, both are announced",
 		   "add 102 on none in default; add 101 on svi");
@@ -2514,6 +2566,8 @@ static void claim_l2_at_once(void)
 	br.filtering = false;
 	says(&br);
 	check_told("two L2 in one round: the bridge stops to filter, both end", "del 101; del 102");
+	check("two L2 in one round: that is another place, the log has it too", loss_line,
+	      "Bridge br, which does not filter, is claimed by VNI 101 (vx) and VNI 102 (vx2): none of them is served");
 	br.filtering = true;
 	says(&br);
 	l2_start_over();
@@ -2556,6 +2610,65 @@ static void claim_l3(bool single)
 	snprintfrr(name, sizeof(name), "two L3, %s: one is left, its rows are back without a bgpd",
 		   single ? "single" : "own");
 	check_rows(name, rows);
+}
+
+/* One of those that claim a VLAN, as "show evpn access-vlan" has it */
+#define SHARE_JSON(vni, kind, vxlan, holds)                                                       \
+	"{\"vni\":" vni ",\"type\":\"" kind "\",\"vxlanIf\":\"" vxlan "\",\"holds\":" holds "}"
+
+/* Who claims a VLAN is shown on the VLAN and on each of those, and a loss is in the log */
+static void claim_shown(void)
+{
+	static struct says vx4 = { "vx4", STRANGER, ZEBRA_IF_VXLAN, .in = BR, .vni = L3VNI };
+	static const struct says bond = { "bond", BOND, ZEBRA_IF_BOND, .in = BR };
+
+	zlog_target_replace(NULL, &loss_target);
+	l2_is_up(false);
+	joins(&vx4, VLAN);
+	check("shown: alone of its kind, nobody else",
+	      shown("show evpn vni 101 json", "claimedBy"), "none");
+	check("shown: the VLAN has one of each kind",
+	      shown("show evpn access-vlan br 99 json", "vnis"),
+	      "[" SHARE_JSON("101", "L2", "vx", "true") "," SHARE_JSON("4001", "L3", "vx4",
+								       "true") "]");
+	clock_stops();
+	vx2.vni = OTHER_L2;
+	joins(&vx2, VLAN);
+	time_passes(4);
+	check("shown: the one that has it names the other one",
+	      shown("show evpn vni 101 json", "claimedBy"), "[{\"vni\":102,\"vxlanIf\":\"vx2\"}]");
+	check("shown: and for how long", shown("show evpn vni 101 json", "contestedSeconds"), "4");
+	check("shown: the other one names it", shown("show evpn vni 102 json", "claimedBy"),
+	      "[{\"vni\":101,\"vxlanIf\":\"vx\"}]");
+	check("shown: it has no time", shown("show evpn vni 102 json", "contestedSeconds"), "none");
+	check("shown: the L3 one is not concerned", shown("show evpn vni 4001 json", "claimedBy"),
+	      "none");
+	check("shown: no line in the log yet", loss_lines ? loss_line : "none", "none");
+	time_passes(6);
+	check("shown: the VLAN is nobody's of the L2 ones",
+	      shown("show evpn access-vlan br 99 json", "vnis"),
+	      "[" SHARE_JSON("101", "L2", "vx",
+			     "false") "," SHARE_JSON("102", "L2", "vx2",
+						     "false") "," SHARE_JSON("4001", "L3", "vx4",
+									     "true") "]");
+	check("shown: the count is of all", shown("show evpn access-vlan br 99 json", "vniCount"),
+	      "3");
+	check("shown: the log names them", loss_line,
+	      "VLAN 99 of bridge br is claimed by VNI 101 (vx) and VNI 102 (vx2): none of them is served");
+	time_passes(60);
+	check("shown: once", loss_lines == 1 ? "yes" : "no", "yes");
+
+	/* the bridge is one place then, a VLAN that has a port shows those of its own */
+	says(&bond);
+	one_vlan(&bond, VLAN, 0);
+	one_vlan(&vx2, OTHER_VID, 0);
+	settle();
+	br.filtering = false;
+	says(&br);
+	check("shown: without filtering the VLAN has its own ones",
+	      shown("show evpn access-vlan br 99 json", "vniCount"), "2");
+	check("shown: and the others are named all the same",
+	      shown("show evpn vni 101 json", "claimedBy"), "[{\"vni\":102,\"vxlanIf\":\"vx2\"}]");
 }
 
 static void claim_l3_own(void)
@@ -3675,6 +3788,7 @@ int main(int argc, char **argv)
 	in_child("the one that has it leaves two behind: the case ran to its end",
 		 claim_l2_holder_leaves);
 	in_child("two L2 in one round: the case ran to its end", claim_l2_at_once);
+	in_child("shown: the case ran to its end", claim_shown);
 	in_child("two L3, own: the case ran to its end", claim_l3_own);
 	in_child("two L3, single: the case ran to its end", claim_l3_single);
 	in_child("L3 moves to a VLAN that another one has: the case ran to its end",
