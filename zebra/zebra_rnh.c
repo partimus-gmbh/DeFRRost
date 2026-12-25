@@ -93,6 +93,7 @@ static void free_state(vrf_id_t vrf_id, struct route_entry *re,
 		       struct route_node *rn);
 static void copy_state(struct rnh *rnh, const struct route_entry *re,
 		       struct route_node *rn);
+static bool compare_valid_nexthops(struct route_entry *r1, struct route_entry *r2);
 static bool compare_state(struct route_entry *r1, struct route_entry *r2);
 static void print_rnh(struct route_node *rn, struct vty *vty,
 		      json_object *json);
@@ -1121,6 +1122,8 @@ static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 					 struct route_node *prn,
 					 struct route_entry *re)
 {
+	/* the last number that an answer was given */
+	static uint32_t changes;
 	const struct prefix *resolving = prn ? &prn->p : NULL;
 	int state_changed = 0;
 
@@ -1143,9 +1146,13 @@ static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 			rnh->resolved_route.family = family;
 		}
 
+		rnh->change = ++changes;
 		copy_state(rnh, re, nrn);
 		state_changed = 1;
 	} else if (compare_state(re, rnh->state)) {
+		/* the metric, for one, is the client's to compare */
+		if (!re || !rnh->state || !compare_valid_nexthops(re, rnh->state))
+			rnh->change = ++changes;
 		copy_state(rnh, re, nrn);
 		state_changed = 1;
 	}
@@ -1548,6 +1555,7 @@ void zebra_rnh_answer_header(struct stream *s, const struct rnh *rnh,
 		.flags = rnh->flags & (ZEBRA_NHT_CONNECTED | ZEBRA_NHT_RESOLVE_VIA_DEFAULT),
 		.id = rnh->id,
 		.producer = producer,
+		.change = rnh->change,
 	};
 
 	zapi_nht_answer_header_encode(s, &answer);

@@ -59,9 +59,10 @@ typedef uint16_t zebra_size_t;
 
 /*
  * The header of a next-hop answer, after its two prefixes: the answered
- * registration's flags (1 byte), its id (8 bytes) and the producer (1 byte).
+ * registration's flags (1 byte), its id (8 bytes), the producer (1 byte) and
+ * the count of the change (4 bytes).
  */
-#define ZAPI_NHT_ANSWER_HEADER_SIZE 10U
+#define ZAPI_NHT_ANSWER_HEADER_SIZE 14U
 /* what the stream of a policy's answer, which grows, begins with */
 #define ZEBRA_NHT_POLICY_PACKET_SIZE (ZEBRA_MAX_PACKET_SIZ + ZAPI_NHT_ANSWER_HEADER_SIZE)
 
@@ -94,6 +95,12 @@ struct zapi_nht_answer {
 	/* the answered registration's lifetime id, 0 for a client that sends none */
 	uint64_t id;
 	uint8_t producer;
+	/*
+	 * Another number than in the answer before: the route or its next hops are
+	 * others, also where a route-map keeps the difference from the client. One
+	 * count for all registrations of a zebra, 0 before the first route.
+	 */
+	uint32_t change;
 };
 
 /* special socket path name to use TCP
@@ -621,7 +628,7 @@ extern int zclient_bfd_session_update(ZAPI_CALLBACK_ARGS);
 #define ZAPI_MESSAGE_SRTE 0x0200
 #define ZAPI_MESSAGE_OPAQUE 0x0400
 
-#define ZSERV_VERSION 8
+#define ZSERV_VERSION 9
 /* Zserv protocol message header */
 struct zmsghdr {
 	uint16_t length;

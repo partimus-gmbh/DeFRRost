@@ -60,6 +60,8 @@ struct rnh {
 
 	struct route_entry *state;
 	struct prefix resolved_route;
+	/* the count of state and resolved_route, see struct zapi_nht_answer */
+	uint32_t change;
 
 	/* Single client that owns this rnh */
 	struct zserv *client;

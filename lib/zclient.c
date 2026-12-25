@@ -2902,6 +2902,7 @@ void zapi_nht_answer_header_encode(struct stream *s, const struct zapi_nht_answe
 	stream_putc(s, answer->flags & (ZAPI_NHT_CONNECTED | ZAPI_NHT_RESOLVE_VIA_DEFAULT));
 	stream_putq(s, answer->id);
 	stream_putc(s, answer->producer);
+	stream_putl(s, answer->change);
 }
 
 /*
@@ -2948,6 +2949,7 @@ bool zapi_nexthop_update_decode(struct stream *s, struct prefix *match, struct z
 	STREAM_GETC(s, answer->flags);
 	STREAM_GETQ(s, answer->id);
 	STREAM_GETC(s, answer->producer);
+	STREAM_GETL(s, answer->change);
 	if (CHECK_FLAG(nhr->message, ZAPI_MESSAGE_SRTE))
 		STREAM_GETL(s, nhr->srte_color);
 

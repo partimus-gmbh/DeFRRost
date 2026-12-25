@@ -1034,9 +1034,8 @@ static void bgp_bnc_mark_nht_important(struct bgp_nexthop_cache *bnc, struct zap
 	bgp_dest_unlock_node(dest);
 }
 
-static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
-				       struct zapi_route *nhr,
-				       bool import_check)
+static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc, struct zapi_route *nhr,
+				       const struct zapi_nht_answer *answer, bool import_check)
 {
 	struct nexthop *nexthop;
 	struct nexthop *oldnh;
@@ -1077,6 +1076,17 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 
 	if (nhr->nexthop_num != bnc->nexthop_num)
 		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
+
+	/*
+	 * A route-map can keep a next hop from bgpd that zebra resolves its routes
+	 * by: they have to be sent again when it is another one. The counts of two
+	 * sessions with zebra say nothing of each other.
+	 */
+	if (nhr->nexthop_num && answer->id == bnc->answer_id &&
+	    answer->change != bnc->answer_change)
+		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
+	bnc->answer_id = answer->id;
+	bnc->answer_change = answer->change;
 
 	if (no_match) {
 		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
@@ -1377,7 +1387,8 @@ static bool bgp_nht_question_same(const struct bgp_nht_question *a,
  * the answer's color is one it follows.
  */
 static bool bgp_nht_entry_answer(struct bgp_nexthop_cache *bnc,
-				 const struct bgp_nht_question *answered, struct zapi_route *nhr)
+				 const struct bgp_nht_question *answered, struct zapi_route *nhr,
+				 const struct zapi_nht_answer *answer)
 {
 	struct bgp_nht_question q;
 	struct bgp_nht_taker taker = {};
@@ -1393,7 +1404,7 @@ static bool bgp_nht_entry_answer(struct bgp_nexthop_cache *bnc,
 	if (!bgp_nht_answer_takes(&taker, nhr->srte_color))
 		return false;
 
-	bgp_process_nexthop_update(bnc, nhr, taker.import);
+	bgp_process_nexthop_update(bnc, nhr, answer, taker.import);
 	return true;
 }
 
@@ -1442,13 +1453,15 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route
 	 */
 	taken = bgp_nht_entry_answer(bnc_find_need(tree, match, nhr->srte_color, 0, false,
 						   !nhr->srte_color && answered.connected),
-				     &answered, nhr);
-	if (bgp_nht_entry_answer(bnc_find(tree, match, nhr->srte_color, 0, true), &answered, nhr))
+				     &answered, nhr, answer);
+	if (bgp_nht_entry_answer(bnc_find(tree, match, nhr->srte_color, 0, true), &answered, nhr,
+				 answer))
 		taken = true;
 
 	tree = &bgp->import_check_table[afi];
 
-	if (bgp_nht_entry_answer(bnc_find(tree, match, nhr->srte_color, 0, false), &answered, nhr)) {
+	if (bgp_nht_entry_answer(bnc_find(tree, match, nhr->srte_color, 0, false), &answered, nhr,
+				 answer)) {
 		taken = true;
 
 		bgp_default = bgp_get_default();
@@ -1493,7 +1506,7 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route
 		frr_each (bgp_nexthop_cache, tree, bnc) {
 			if (bnc->srte_color == 0 || !prefix_same(match, &bnc->prefix))
 				continue;
-			if (bgp_nht_entry_answer(bnc, &answered, nhr))
+			if (bgp_nht_entry_answer(bnc, &answered, nhr, answer))
 				taken = true;
 		}
 	}
