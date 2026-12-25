@@ -3289,6 +3289,34 @@ Displaying Routes by AS Path
 
    Print a summary of neighbor connections for the specified AFI/SAFI combination.
 
+Displaying EVPN Domains
+-----------------------
+
+.. clicmd:: show bgp l2vpn evpn domain [name NAME] [json]
+
+   This command displays the EVPN domains the configuration declares
+   (``/frr-services:services/domain``), or the one named ``NAME``, also
+   while EVPN does not run for them and while no BGP instance runs. Per
+   domain:
+
+   - its underlay vrf entry and that entry's Linux VRF;
+   - its state: ``on`` with the instance EVPN runs in, or ``off`` with one
+     reason, the first that holds of ``transport disabled`` (the domain's
+     VXLAN ``admin-state`` is ``disable``), ``underlay BGP not running``
+     (no BGP instance runs in the underlay's VRF) and ``not on in its
+     BGP``;
+   - whether bgpd knows the underlay's VRF as active, as zebra last told
+     it: this is no reading of the kernel, and it does not change the
+     state (an instance whose VRF is away keeps EVPN);
+   - the bridge domains it declares (VNI, vpls, the vrf entry the vpls
+     names and the Linux VRF it is routed in) and its IP-VRF links (L3VNI,
+     vrf entry, Linux VRF). The other settings of a bridge domain or a
+     link are not shown here.
+
+   The state is read when the command runs. If ``json`` option is
+   specified, output is displayed in JSON format, an object of the domains
+   by name.
+
 Displaying Routes by Route Target
 ----------------------------------------
 

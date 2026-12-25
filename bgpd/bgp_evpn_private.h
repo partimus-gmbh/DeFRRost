@@ -61,6 +61,51 @@ RB_PROTOTYPE(bgp_es_evi_rb_head, bgp_evpn_es_evi, rb_node,
  */
 PREDECL_HASH(bgp_evpn_irb_macs);
 
+struct evpn_bd;
+
+/*
+ * The EVPN instance (EVI) of a bridge domain: its RD, its route targets
+ * and its entries in the import RT indexes (bgp_evpn_l2vni_fq_irt_node,
+ * bgp_evpn_l2vni_wildcard_irt_node). Each bridge domain has exactly one,
+ * made in evpn_bd_new() before its RD and route targets are derived and
+ * freed last in evpn_bd_free(), just before its bridge domain.
+ */
+struct evpn_evi {
+	/* its bridge domain */
+	struct evpn_bd *bd;
+
+	uint32_t flags;
+#define EVPN_EVI_FLAG_RD_CFGD 0x1 /* RD is user configured. */
+
+	/* Id for deriving the RD automatically */
+	uint16_t rd_id;
+
+	/* RD of the EVI. */
+	struct prefix_rd prd;
+	char *prd_pretty;
+
+	/* User route-target configuration */
+	struct bgp_evpn_rt_config *rt_config;
+
+	/* Derived route targets: wildcard import (match local admin only),
+	 * fully qualified import, fully qualified export
+	 */
+	struct bgp_evpn_effective_wildcard_rt_slu_head effective_wildcard_import_rts;
+	struct bgp_evpn_effective_fq_rt_slu_head effective_fq_import_rts;
+	struct bgp_evpn_effective_fq_rt_slu_head effective_fq_export_rts;
+
+	/*
+	 * The RFC 8365 form of the automatic route targets, per direction:
+	 * the auto export RT and the wildcard auto import RT are derived from
+	 * these (with the VNI of the bridge domain), not from the instance. A
+	 * classic bgpd copies the instance's fields (autort_rfc8365_import,
+	 * _export) here at creation and at each change of them; the model
+	 * writes them per bridge domain.
+	 */
+	bool autort_rfc8365_import;
+	bool autort_rfc8365_export;
+};
+
 struct evpn_bd {
 	vni_t vni;
 	vrf_id_t tenant_vrf_id;
@@ -68,7 +113,7 @@ struct evpn_bd {
 	uint32_t flags;
 #define EVPN_BD_FLAG_CFGD    0x1 /* VNI is user configured */
 #define EVPN_BD_FLAG_LIVE    0x2 /* VNI is "live" */
-#define EVPN_BD_FLAG_RD_CFGD 0x4 /* RD is user configured. */
+/* Bit 0x4 is unused: whether the RD is configured is the EVI's. */
 /* Bits 0x8 and 0x10 are unused. They used to be the
  * VNI_FLAG_{IMPRT,EXPRT}_CFGD flags, which are superseded by the
  * rt_config structure.
@@ -85,29 +130,20 @@ struct evpn_bd {
 	 * advertising subnet for this VNI */
 	uint8_t advertise_subnet;
 
-	/* Id for deriving the RD
-	 * automatically for this VNI */
-	uint16_t rd_id;
+	/* its EVPN instance: RD, route targets, import index entries */
+	struct evpn_evi *evi;
 
-	/* RD for this VNI. */
-	struct prefix_rd prd;
-	char *prd_pretty;
+	/*
+	 * The Ethernet tag of its local MAC/IP and IMET routes: 0, the one
+	 * bridge domain of its EVI (RFC 7432 section 6.1, VLAN-based).
+	 */
+	uint32_t eth_tag;
 
 	/* Route type 3 field */
 	struct ipaddr originator_ip;
 
 	/* PIM-SM MDT group for BUM flooding */
 	struct in_addr mcast_grp;
-
-	/* User route-target configuration of this L2VNI */
-	struct bgp_evpn_rt_config *rt_config;
-
-	/* Derived route targets: wildcard import (match local admin only),
-	 * fully qualified import, fully qualified export
-	 */
-	struct bgp_evpn_effective_wildcard_rt_slu_head effective_wildcard_import_rts;
-	struct bgp_evpn_effective_fq_rt_slu_head effective_fq_import_rts;
-	struct bgp_evpn_effective_fq_rt_slu_head effective_fq_export_rts;
 
 	/*
 	 * EVPN route that uses gateway IP overlay index as its nexthop
@@ -136,17 +172,6 @@ struct evpn_bd {
 
 	enum vxlan_flood_control vxlan_flood_ctrl;
 
-	/*
-	 * The RFC 8365 form of the automatic route targets of this VNI, per
-	 * direction: the auto export RT and the
-	 * wildcard auto import RT are derived from these, not from the
-	 * instance. A classic bgpd copies the instance's fields
-	 * (autort_rfc8365_import, _export) here at creation and at each
-	 * change of them; the model writes them per bridge domain.
-	 */
-	bool autort_rfc8365_import;
-	bool autort_rfc8365_export;
-
 	QOBJ_FIELDS;
 };
 
@@ -163,8 +188,8 @@ struct bgp_evpn_l2vni_fq_irt_node {
 	/* RT */
 	struct ecommunity_val rt;
 
-	/* List of VNIs (struct evpn_bd) importing routes matching this RT. */
-	struct list *vnis;
+	/* The EVIs (struct evpn_evi) importing routes matching this RT. */
+	struct list *evis;
 
 	struct bgp_evpn_l2vni_fq_irt_item item;
 };
@@ -186,8 +211,8 @@ struct bgp_evpn_l2vni_wildcard_irt_node {
 	/* local admin value in network byte order */
 	uint32_t local_admin_nbo;
 
-	/* List of VNIs (struct evpn_bd) importing routes matching this RT. */
-	struct list *vnis;
+	/* The EVIs (struct evpn_evi) importing routes matching this RT. */
+	struct list *evis;
 
 	struct bgp_evpn_l2vni_wildcard_irt_item item;
 };
@@ -684,7 +709,7 @@ static inline int is_l3vni_live(struct bgp *bgp_vrf)
 
 static inline int evpn_bd_is_rd_configured(struct evpn_bd *vpn)
 {
-	return (CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_RD_CFGD));
+	return (CHECK_FLAG(vpn->evi->flags, EVPN_EVI_FLAG_RD_CFGD));
 }
 
 static inline void encode_es_rt_extcomm(struct ecommunity_val *eval,
@@ -828,14 +853,19 @@ static inline void ip_prefix_from_evpn_prefix(const struct prefix_evpn *evp,
 		ip_prefix_from_type5_prefix(evp, ip);
 }
 
-static inline void build_evpn_type2_prefix(struct prefix_evpn *p,
-					   struct ethaddr *mac,
-					   struct ipaddr *ip)
+/*
+ * A MAC/IP route's key of the Ethernet tag eth_tag: the one of the bridge
+ * domain the route belongs to (evpn_bd's eth_tag), 0 where no bridge
+ * domain is named (a query of the global table, a debug filter).
+ */
+static inline void build_evpn_type2_prefix(struct prefix_evpn *p, uint32_t eth_tag,
+					   struct ethaddr *mac, struct ipaddr *ip)
 {
 	memset(p, 0, sizeof(struct prefix_evpn));
 	p->family = AF_EVPN;
 	p->prefixlen = EVPN_ROUTE_PREFIXLEN;
 	p->prefix.route_type = BGP_EVPN_MAC_IP_ROUTE;
+	p->prefix.macip_addr.eth_tag = eth_tag;
 	memcpy(&p->prefix.macip_addr.mac.octet, mac->octet, ETH_ALEN);
 	p->prefix.macip_addr.ip.ipa_type = IPADDR_NONE;
 	memcpy(&p->prefix.macip_addr.ip, ip, sizeof(*ip));
@@ -867,13 +897,15 @@ build_type5_prefix_from_ip_prefix(struct prefix_evpn *evp,
 	memcpy(&evp->prefix.prefix_addr.ip, &ip, sizeof(struct ipaddr));
 }
 
-static inline void build_evpn_type3_prefix(struct prefix_evpn *p,
+/* An IMET route's key of the Ethernet tag eth_tag, as build_evpn_type2_prefix(). */
+static inline void build_evpn_type3_prefix(struct prefix_evpn *p, uint32_t eth_tag,
 					   struct ipaddr *originator_ip)
 {
 	memset(p, 0, sizeof(struct prefix_evpn));
 	p->family = AF_EVPN;
 	p->prefixlen = EVPN_ROUTE_PREFIXLEN;
 	p->prefix.route_type = BGP_EVPN_IMET_ROUTE;
+	p->prefix.imet_addr.eth_tag = eth_tag;
 	if (IS_IPADDR_V4(originator_ip))
 		p->prefix.imet_addr.ip_prefix_length = IPV4_MAX_BITLEN;
 	else if (IS_IPADDR_V6(originator_ip))

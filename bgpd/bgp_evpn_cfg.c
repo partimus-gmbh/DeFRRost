@@ -115,14 +115,14 @@ void bgp_evpn_vni_want_get(struct evpn_bd *vpn, struct bgp_evpn_vni_want *want)
 	vni_want_init(want);
 	want->configured = !!evpn_bd_is_configured(vpn);
 	want->rd_cfgd = evpn_bd_is_rd_configured(vpn);
-	want->prd = vpn->prd;
-	want->rd_pretty = vpn->prd_pretty;
-	want->rt.autort_cfgd_import = vpn->rt_config->autort_cfgd_import;
-	want->rt.autort_cfgd_export = vpn->rt_config->autort_cfgd_export;
-	cfgd_rt_list_copy(&want->rt.cfgd_import, &vpn->rt_config->cfgd_import);
-	cfgd_rt_list_copy(&want->rt.cfgd_export, &vpn->rt_config->cfgd_export);
-	want->rfc8365_import = vpn->autort_rfc8365_import;
-	want->rfc8365_export = vpn->autort_rfc8365_export;
+	want->prd = vpn->evi->prd;
+	want->rd_pretty = vpn->evi->prd_pretty;
+	want->rt.autort_cfgd_import = vpn->evi->rt_config->autort_cfgd_import;
+	want->rt.autort_cfgd_export = vpn->evi->rt_config->autort_cfgd_export;
+	cfgd_rt_list_copy(&want->rt.cfgd_import, &vpn->evi->rt_config->cfgd_import);
+	cfgd_rt_list_copy(&want->rt.cfgd_export, &vpn->evi->rt_config->cfgd_export);
+	want->rfc8365_import = vpn->evi->autort_rfc8365_import;
+	want->rfc8365_export = vpn->evi->autort_rfc8365_export;
 	want->flood = vpn->vxlan_flood_ctrl;
 	want->advertise_subnet = !!vpn->advertise_subnet;
 }
@@ -152,12 +152,12 @@ static void vni_want_rd(const struct bgp *bgp, const struct evpn_bd *vpn,
 	if (want->rd_cfgd)
 		*prd = want->prd;
 	else
-		form_auto_rd(bgp->router_id, vpn->rd_id, prd);
+		form_auto_rd(bgp->router_id, vpn->evi->rd_id, prd);
 }
 
 void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_evpn_vni_want *want)
 {
-	struct bgp_evpn_rt_config *rt_config = vpn->rt_config;
+	struct bgp_evpn_rt_config *rt_config = vpn->evi->rt_config;
 	struct prefix_rd new_prd;
 	bool live = evpn_bd_is_live(vpn);
 	bool rd_mark, rd_value, import, export, flood, subnet, configured;
@@ -166,15 +166,15 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 	/* the configured mark is part of the want */
 	configured = want->configured != !!evpn_bd_is_configured(vpn);
 	vni_want_rd(bgp, vpn, want, &new_prd);
-	rd_value = memcmp(vpn->prd.val, new_prd.val, sizeof(new_prd.val)) != 0;
+	rd_value = memcmp(vpn->evi->prd.val, new_prd.val, sizeof(new_prd.val)) != 0;
 	rd_mark = want->rd_cfgd != !!evpn_bd_is_rd_configured(vpn) ||
-		  (want->rd_cfgd && (!vpn->prd_pretty || !want->rd_pretty ||
-				     strcmp(vpn->prd_pretty, want->rd_pretty) != 0));
+		  (want->rd_cfgd && (!vpn->evi->prd_pretty || !want->rd_pretty ||
+				     strcmp(vpn->evi->prd_pretty, want->rd_pretty) != 0));
 	import = want->rt.autort_cfgd_import != rt_config->autort_cfgd_import ||
-		 want->rfc8365_import != vpn->autort_rfc8365_import ||
+		 want->rfc8365_import != vpn->evi->autort_rfc8365_import ||
 		 !cfgd_rt_list_same(&want->rt.cfgd_import, &rt_config->cfgd_import);
 	export = want->rt.autort_cfgd_export != rt_config->autort_cfgd_export ||
-		 want->rfc8365_export != vpn->autort_rfc8365_export ||
+		 want->rfc8365_export != vpn->evi->autort_rfc8365_export ||
 		 !cfgd_rt_list_same(&want->rt.cfgd_export, &rt_config->cfgd_export);
 	flood = want->flood != vpn->vxlan_flood_ctrl;
 	subnet = want->advertise_subnet != !!vpn->advertise_subnet;
@@ -218,16 +218,16 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 					       want->rd_pretty ? want->rd_pretty : "");
 
 			/* the want may borrow the VNI's own text: copy first */
-			XFREE(MTYPE_BGP_NAME, vpn->prd_pretty);
-			vpn->prd = want->prd;
-			vpn->prd_pretty = pretty;
-			SET_FLAG(vpn->flags, EVPN_BD_FLAG_RD_CFGD);
+			XFREE(MTYPE_BGP_NAME, vpn->evi->prd_pretty);
+			vpn->evi->prd = want->prd;
+			vpn->evi->prd_pretty = pretty;
+			SET_FLAG(vpn->evi->flags, EVPN_EVI_FLAG_RD_CFGD);
 		} else
 			bgp_evpn_derive_auto_rd(bgp, vpn);
 	}
 	if (import) {
 		rt_config->autort_cfgd_import = want->rt.autort_cfgd_import;
-		vpn->autort_rfc8365_import = want->rfc8365_import;
+		vpn->evi->autort_rfc8365_import = want->rfc8365_import;
 		cfgd_rt_list_swap(&rt_config->cfgd_import, &want->rt.cfgd_import);
 		bgp_evpn_l2vni_regenerate_effective_import_rts(bgp, vpn);
 		if (import_moves)
@@ -235,7 +235,7 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 	}
 	if (export) {
 		rt_config->autort_cfgd_export = want->rt.autort_cfgd_export;
-		vpn->autort_rfc8365_export = want->rfc8365_export;
+		vpn->evi->autort_rfc8365_export = want->rfc8365_export;
 		cfgd_rt_list_swap(&rt_config->cfgd_export, &want->rt.cfgd_export);
 		bgp_evpn_l2vni_regenerate_effective_export_rts(bgp, vpn);
 	}

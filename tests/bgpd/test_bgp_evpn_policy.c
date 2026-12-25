@@ -314,7 +314,7 @@ static void vni_rd_cases(void)
 	vni_evpn = "";
 	commit_case("rd removed", "back to the auto RD, live",
 		    DUE([C_RD_WITHDRAW] = 1, [C_RD_ADVERTISE] = 1));
-	vni_evpn = rd_text(&vni100->prd);
+	vni_evpn = rd_text(&vni100->evi->prd);
 	commit_case("rd <the auto RD>", "the value of the auto RD, live", NONE);
 	probe_due("rd <the auto RD>", "the RD not stored as configured",
 		  !evpn_bd_is_rd_configured(vni100), false);
@@ -452,7 +452,7 @@ static void vni_format_cases(void)
 	direct_counts_due(DUE([C_EXPORT] = 1));
 	probe_due("after it", "the instance's format", def->autort_rfc8365_export, false);
 	encode_route_target_as(65001 & 0xFFFF, 100 | EVPN_AUTORT_VXLAN, &eval, true);
-	fq_rt = bgp_evpn_effective_fq_rt_slu_first(&vni100->effective_fq_export_rts);
+	fq_rt = bgp_evpn_effective_fq_rt_slu_first(&vni100->evi->effective_fq_export_rts);
 	probe_due("after it", "the auto export RT not of RFC 8365",
 		  !fq_rt || memcmp(&fq_rt->ecom_val, &eval, sizeof(eval)) != 0, false);
 	probe_end_case("the export format of VNI 100 alone", "the primitive, live");
@@ -475,9 +475,9 @@ static void vni_format_cases(void)
 	probe_set_running(false);
 	bgp_evpn_vni_want_fini(&want);
 	direct_counts_due(NONE);
-	probe_due("after it", "the VNI's export format", vni100->autort_rfc8365_export, true);
+	probe_due("after it", "the VNI's export format", vni100->evi->autort_rfc8365_export, true);
 	probe_due("after it", "the effective export route targets",
-		  bgp_evpn_effective_fq_rt_slu_count(&vni100->effective_fq_export_rts), 1);
+		  bgp_evpn_effective_fq_rt_slu_count(&vni100->evi->effective_fq_export_rts), 1);
 	probe_end_case("the formats of VNI 100 under manual route targets",
 		       "no auto route target in effect, live");
 	bgp_evpn_vni_want_get(vni100, &want);

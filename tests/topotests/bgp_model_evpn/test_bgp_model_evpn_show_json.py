@@ -146,6 +146,9 @@ SHOWS = [
         NO_PEER,
     ),
     ("show bgp l2vpn evpn summary json", EMPTY, OBJECT),
+    # the declared domains, none here
+    ("show bgp l2vpn evpn domain json", EMPTY, EMPTY),
+    ("show bgp l2vpn evpn domain name dc json", EMPTY, EMPTY),
     # VNIs
     ("show bgp l2vpn evpn vni json", EMPTY, holding("numVnis")),
     ("show bgp l2vpn evpn vni %d json" % VNI, EMPTY, EMPTY),

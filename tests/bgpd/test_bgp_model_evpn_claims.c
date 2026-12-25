@@ -205,14 +205,14 @@ static bool vni_is(vni_t vni, uint16_t index, const char *reason)
 		got_reason = json_object_get_string(field);
 	rd[0] = '\0';
 	if (vpn)
-		prefix_rd2str(&vpn->prd, rd, sizeof(rd), ASNOTATION_PLAIN);
+		prefix_rd2str(&vpn->evi->prd, rd, sizeof(rd), ASNOTATION_PLAIN);
 	snprintfrr(want_rd, sizeof(want_rd), "10.0.0.1:%u", index);
-	ok = vpn && vpn->rd_id == index && !strcmp(got_reason, reason);
+	ok = vpn && vpn->evi->rd_id == index && !strcmp(got_reason, reason);
 	if (ok && index)
 		ok = holder && holder->kind == BGP_RD_INDEX_TREE && !strcmp(rd, want_rd);
 	if (!ok)
 		printf("VNI %u: rd_id %u, RD %s, holder kind %d, reason %s\n", vni,
-		       vpn ? vpn->rd_id : 0, rd, holder ? (int)holder->kind : 0, got_reason);
+		       vpn ? vpn->evi->rd_id : 0, rd, holder ? (int)holder->kind : 0, got_reason);
 	json_object_free(json);
 	return ok;
 }
@@ -290,7 +290,7 @@ static bool configured_is(vni_t vni, const char *reason)
 		got_reason = json_object_get_string(field);
 	rd[0] = '\0';
 	if (vpn)
-		prefix_rd2str(&vpn->prd, rd, sizeof(rd), ASNOTATION_PLAIN);
+		prefix_rd2str(&vpn->evi->prd, rd, sizeof(rd), ASNOTATION_PLAIN);
 	ok = vpn && evpn_bd_is_rd_configured(vpn) && !strcmp(rd, "10.0.0.1:300") &&
 	     !strcmp(got_reason, reason) && holder && holder->kind == BGP_RD_INDEX_TREE;
 	if (!ok)
