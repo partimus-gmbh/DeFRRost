@@ -19,6 +19,7 @@ OBJECTS_ONLY = (
     "a group replaced, its new member lost",
     "a group's members for who tracks its route",
     "a refused group for who tracks its route",
+    "a refused replacement, and the route that was kept goes",
 )
 for mode in (
     "IPv4, objects",
@@ -75,6 +76,7 @@ for mode in (
         "the map changes while a kernel's route waits",
         "the map changes while a static route waits",
         "lost in the kernel while a new one waits",
+        "a refused replacement for who tracks it",
     ) + (OBJECTS_ONLY if "objects" in mode else ()):
         TestZebraRouteChoice.okfail("%s: %s" % (mode, case))
 

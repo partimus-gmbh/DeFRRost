@@ -1364,10 +1364,16 @@ static struct rnh *tracked(void)
 static void tracking_starts(void)
 {
 	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(subject_vrf);
+	struct prefix all = { .family = V6 ? AF_INET6 : AF_INET };
+	struct route_node *top;
 
 	/* the VRF was enabled before zebra had its callbacks */
 	if (!zvrf->rnh_table[afi])
 		zvrf->rnh_table[afi] = route_table_init();
+	/* who has no route waits at the default prefix, which each VRF has */
+	top = srcdest_rnode_get(zvrf->table[afi][SAFI_UNICAST], &all, NULL);
+	if (!top->info)
+		zebra_rib_create_dest(top);
 	assert(zebra_add_rnh(&subject, subject_vrf, SAFI_UNICAST, &tracker, false, false));
 	zebra_evaluate_rnh(zvrf, afi, 1, &subject, SAFI_UNICAST);
 	answers = 0;
@@ -1437,6 +1443,63 @@ static bool tracked_over_a_refused_group(void)
 	       tracked()->change != change;
 	zebra_remove_rnh_client(tracked(), &tracker);
 	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/*
+ * The kernel refuses the route that is to take the place of the one it has. It
+ * goes on by that one, and so does the answer. Who asks only then is told that
+ * there is no route: zebra has none that it could say.
+ */
+static bool tracked_over_a_refused_route(void)
+{
+	uint32_t keep = zrouter.nhg_keep;
+	bool good;
+
+	/* zebra has no use for the object of the first route, and leaves it there */
+	zrouter.nhg_keep = ZEBRA_DEFAULT_NHG_KEEP_TIMER;
+	zrouter.zav.v6_rr_semantics = true;
+	daemon_sends(DEVICE_BIT(A), 0);
+	assert(rest() && goes_by(DEVICE_BIT(A)));
+	tracking_starts();
+	kernel.refuses_route = true;
+	daemon_sends(DEVICE_BIT(B), 0);
+	good = rest() && kernel_goes_by() == DEVICE_BIT(A) &&
+	       answered_by(DEVICE_BIT(A), "refused") && !answers;
+	zebra_evaluate_rnh(zebra_vrf_lookup_by_id(subject_vrf), afi, 1, &subject, SAFI_UNICAST);
+	good = answered_by(DEVICE_BIT(A), "asked again") && answers == 1 && good;
+	zebra_remove_rnh_client(tracked(), &tracker);
+	tracking_starts();
+	good = answered_by(0, "asked for the first time") && good;
+	kernel.refuses_route = false;
+	daemon_sends(DEVICE_BIT(B), 0);
+	good = rest() && good && goes_by(DEVICE_BIT(B)) && answered_by(DEVICE_BIT(B), "taken");
+	zebra_remove_rnh_client(tracked(), &tracker);
+	/* no object is left for the cases behind this one, each goes with its route */
+	zrouter.nhg_keep = keep;
+	daemon_sends(DEVICE_BIT(A), 0);
+	assert(rest());
+	route_goes(ZEBRA_ROUTE_BGP);
+	zrouter.zav.v6_rr_semantics = false;
+	return good;
+}
+
+/* The kernel drops the route that it kept with the object that zebra takes back */
+static bool tracked_until_the_kept_route_goes(void)
+{
+	bool good;
+
+	zrouter.zav.v6_rr_semantics = true;
+	daemon_sends(DEVICE_BIT(A), 0);
+	assert(rest() && goes_by(DEVICE_BIT(A)));
+	tracking_starts();
+	kernel.refuses_route = true;
+	daemon_sends(DEVICE_BIT(B), 0);
+	good = rest() && rest() && answered_by(0, "without the object") && answers == 1;
+	kernel.refuses_route = false;
+	zebra_remove_rnh_client(tracked(), &tracker);
+	route_goes(ZEBRA_ROUTE_BGP);
+	zrouter.zav.v6_rr_semantics = false;
 	return good;
 }
 
@@ -1902,6 +1965,7 @@ static void every_case(const char *mode)
 	says(mode, "the map changes while a static route waits",
 	     map_changes_while_queued(ZEBRA_ROUTE_STATIC));
 	says(mode, "lost in the kernel while a new one waits", lost_while_queued());
+	says(mode, "a refused replacement for who tracks it", tracked_over_a_refused_route());
 	/* a daemon's group is an object */
 	if (!kernel.objects)
 		return;
@@ -1915,6 +1979,8 @@ static void every_case(const char *mode)
 	says(mode, "a group replaced, its new member lost", group_replaced_and_a_member_lost());
 	says(mode, "a group's members for who tracks its route", tracked_over_a_group());
 	says(mode, "a refused group for who tracks its route", tracked_over_a_refused_group());
+	says(mode, "a refused replacement, and the route that was kept goes",
+	     tracked_until_the_kept_route_goes());
 }
 
 static void start_devices(void)
