@@ -497,7 +497,7 @@ static const char *zevpn_kind_name(enum zevpn_inst_kind kind)
 static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 			     const struct zevpn_inst_entry *e, const struct zevpn_entry_state *st)
 {
-	json_object *j;
+	json_object *j, *json_endpoint;
 
 	if (!json_list) {
 		vty_out(vty, "  %s %s/%s VNI %u", zevpn_kind_name(e->key.kind), e->key.domain,
@@ -507,6 +507,9 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 		/* an L2 entry without a tenant has none */
 		if (e->linux_vrf[0])
 			vty_out(vty, " Linux VRF %s", e->linux_vrf);
+		if (!IS_IPADDR_NONE(&e->endpoint.source))
+			vty_out(vty, " endpoint %s (%pIA port %u)", e->endpoint.name,
+				&e->endpoint.source, e->endpoint.udp_port);
 		vty_out(vty, " incarnation %" PRIu64 ": %s", e->incarnation,
 			st->reason ? "pending, " : "live");
 		if (st->reason)
@@ -532,6 +535,14 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 		json_object_string_add(j, "tenant", e->tenant);
 	if (e->linux_vrf[0])
 		json_object_string_add(j, "linuxVrf", e->linux_vrf);
+	if (!IS_IPADDR_NONE(&e->endpoint.source)) {
+		json_endpoint = json_object_new_object();
+		json_object_string_add(json_endpoint, "name", e->endpoint.name);
+		json_object_string_addf(json_endpoint, "sourceAddress", "%pIA",
+					&e->endpoint.source);
+		json_object_int_add(json_endpoint, "udpPort", e->endpoint.udp_port);
+		json_object_object_add(j, "endpoint", json_endpoint);
+	}
 	json_object_int_add(j, "incarnation", e->incarnation);
 	json_object_string_add(j, "state", st->reason ? "pending" : "live");
 	if (st->reason)

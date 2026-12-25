@@ -704,6 +704,47 @@ none of their routes is announced. The shows say ``none`` and why. A VXLAN devic
 without a local address has the router ID as its endpoint and follows it when it
 changes.
 
+.. _evpn-vxlan-endpoints:
+
+VXLAN endpoints
+---------------
+
+A VNI is served on the VXLAN device that carries it, whatever its local
+address and UDP port are, and the routes have that address as next hop. A
+domain can say which ones are right:
+
+.. code-block:: frr
+
+   /configure services domain "dc" transport vxlan endpoint "default" source-address 192.0.2.11
+   /configure services domain "dc" transport vxlan endpoint "path-b" source-address 192.0.2.102 udp-port 8472
+   /configure services vpls "db-backend" domain "dc" endpoint "path-b"
+   /configure vrf "red" l3vpn domain "dc" endpoint "path-b"
+
+A bridge domain or a tenant's L3VNI has the endpoint its leaf ``endpoint``
+names, else the one named ``default``, else none. With an endpoint it serves only
+on a device that has exactly the ``source-address`` as local address and the
+``udp-port`` (4789 where it is not written) as destination port. Otherwise it is
+down with the reason ``endpoint-address`` or ``endpoint-port``: its routes are
+withdrawn, and remote MACs, neighbors and flood entries leave the device.
+
+- FRR does not change the device. It is made or changed outside, and the
+  instance comes up when the two agree, in whichever order they came.
+- A device without a local address does not match: the kernel picks an address
+  for each packet then.
+- An endpoint named ``default`` counts for every bridge domain and tenant that
+  names none, from the commit that adds it.
+- To move an address without two outages, remove the endpoint, change the
+  device, and write the endpoint with the new address.
+- A bridge domain does not take the endpoint of its tenant, nor the other way
+  around.
+- The leaf of a tenant needs ``l3vni``. An endpoint that a leaf names cannot be
+  removed. An address that no VTEP can have is refused: an unspecified, a
+  loopback, a multicast or a link-local one, 255.255.255.255, and an IPv4-mapped
+  IPv6 address. The ``address`` of ``advertise-primary-ip`` has the same rule.
+
+The VRF of the tunnel is not compared: see ``underlayMismatch`` in ``show evpn
+domain``.
+
 .. _evpn-default-vrf:
 
 EVPN in the default VRF
@@ -4213,7 +4254,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    vpls in the domain with a VNI, or ``L3``, a vrf entry's L3VNI), domain and
    entry, with its VNI, tenant, Linux VRF and incarnation. A vpls without
    ``vrf`` has no tenant and no Linux VRF: both are left out (in JSON the keys
-   ``tenant`` and ``linuxVrf``). The incarnation
+   ``tenant`` and ``linuxVrf``). An instance that has a VXLAN endpoint
+   (:ref:`evpn-vxlan-endpoints`) shows it with its name, address and port
+   (``endpoint`` with ``name``, ``sourceAddress`` and ``udpPort``). The incarnation
    is a number that changes exactly when the VNI or the tenant changes or
    the instance is declared anew, a change of the Linux VRF keeps it. The
    state is ``live``, or ``pending`` with the first reason that holds: the
@@ -4221,7 +4264,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``no carrier`` (no VXLAN device carries the VNI), ``several carriers`` (with
    their count), ``sole carrier linked in another namespace``, ``no EVPN
    VRF``, ``no instance``, ``carrier down``,
-   ``carrier not a bridge port``, ``access VLAN blocked`` (the kernel does not
+   ``carrier not a bridge port``, ``endpoint-address``, ``endpoint-port`` or ``endpoint-unread``
+   (:ref:`evpn-vxlan-endpoints`), ``access VLAN blocked`` (the kernel does not
    forward the VLAN on the carrier's port), ``no access VLAN`` (the carrier's bridge
    filters VLANs and the VNI has no VLAN on the port, or the carrier is a
    single VXLAN device on a bridge that does not filter), ``SVI in the VRF of
@@ -4326,7 +4370,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    is disabled), ``no-vrf`` (no VRF of the name is active, or its ID leads to
    another one), ``ambiguous``, ``no-vxlan-device``,
    ``link-other-namespace`` (the lower link of the VXLAN device is in another
-   network namespace), ``vxlan-device-down``, ``no-bridge`` (the VXLAN device is
+   network namespace), ``endpoint-address``, ``endpoint-port`` or
+   ``endpoint-unread`` (the device does not have the local address or the UDP
+   port of the endpoint of the instance, or zebra could not read them, see
+   :ref:`evpn-vxlan-endpoints`), ``vxlan-device-down``, ``no-bridge`` (the VXLAN device is
    no port of a bridge), ``vlan-blocked`` (the bridge filters by VLAN and the
    kernel has the VNI's VLAN on the VXLAN device's port in any state but
    forwarding, as with a spanning tree per VLAN: it stays down until the
