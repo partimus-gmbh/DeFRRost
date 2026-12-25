@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestEvpnPortStep(frrtest.TestMultiOut):
+    program = "./test_evpn_port_step"
+
+
+# The lines are matched in the order the program prints them.
+for line in (
+    "say: what closes comes first, free is said when all is heard",
+    "word: it counts for the mode it names, and at a locked port nowhere",
+    "step: every three events, a closed port opens by the newest answer alone",
+    "nodes: every two events, the second behind each step of the first, and long orders",
+    "planted: an EVI that is ready no more draws no number",
+    "planted: the word of one EVI frees the port",
+    "planted: time frees the port",
+    "planted: a word that frees counts with an older number",
+    "planted: the port is freed before zebra has told all its EVIs",
+    "planted: the port is freed before the first routes",
+    "planted: the first routes start no wait",
+    "planted: a new number frees the port",
+    "planted: the word that locks overtakes the queue",
+    "planted: a disabled segment keeps the routes of its EVIs",
+    "planted: a word for all-active opens a single-active port",
+    "planted: the end of an EVI does not tell the newest number",
+    "planted: an EVI that waits for its import counts as decided",
+    "planted: bgpd locks for two modes alone",
+    "planted: the hosts are local by the entry alone",
+    "planted: the difference of an EVI outlives it",
+    "planted: the segment tells its own number alone",
+    "planted: the end of an EVI marks nothing",
+    "planted: a new zebra forgets that the port was closed",
+    "planted: zebra is not told that this node is no member any more",
+):
+    TestEvpnPortStep.okfail(line)
+TestEvpnPortStep.exit_cleanly()

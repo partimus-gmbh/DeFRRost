@@ -1633,22 +1633,29 @@ static void test_role(void)
 {
 	bool ok = true;
 
-	for (unsigned int bits = 0; bits < 16; bits++)
-		for (enum evpn_df_word word = 0; word <= EVPN_DF_WORD_FORWARDER; word++) {
+	for (unsigned int bits = 0; bits < 96; bits++)
+		for (enum evpn_df_word word = 0; word <= EVPN_DF_WORD_OPEN; word++) {
 			const struct evpn_df_role_facts facts = {
 				.local = bits & 1,
 				.bypass = bits & 2,
 				.port_up = bits & 4,
 				.announced = bits & 8,
+				.locked = bits & 16,
+				.entry = bits / 32,
 				.word = word,
 			};
 			const struct evpn_df_role role = evpn_df_role(&facts);
+			const bool single = facts.entry == EVPN_ES_ENTRY_SINGLE_ACTIVE;
 			const bool by_word = facts.local && !facts.bypass && facts.port_up &&
-					     facts.announced && word;
+					     facts.announced && word &&
+					     (single || (!facts.entry && !facts.locked));
 
-			ok = ok && role.forwards == (facts.local &&
-						     (facts.bypass ||
-						      (by_word && word == EVPN_DF_WORD_FORWARDER)));
+			ok = ok &&
+			     role.forwards ==
+				     (facts.local &&
+				      (facts.bypass ||
+				       (by_word && word == (single ? EVPN_DF_WORD_OPEN
+								   : EVPN_DF_WORD_FORWARDER))));
 			ok = ok && (role.reason == EVPN_DF_ROLE_SAID) == by_word;
 			ok = ok && (role.reason == EVPN_DF_ROLE_NOT_LOCAL) == !facts.local;
 		}

@@ -39,6 +39,7 @@ lib_libfrr_la_SOURCES = \
 	lib/evpn_df_word.c \
 	lib/evpn_es_forward.c \
 	lib/evpn_handover.c \
+	lib/evpn_port_step.c \
 	lib/explicit_bzero.c \
 	lib/ferr.c \
 	lib/filter.c \
@@ -243,6 +244,7 @@ nobase_pkginclude_HEADERS += \
 	lib/evpn_df_word.h \
 	lib/evpn_es_forward.h \
 	lib/evpn_handover.h \
+	lib/evpn_port_step.h \
 	lib/ferr.h \
 	lib/filter.h \
 	lib/filter_rules.h \

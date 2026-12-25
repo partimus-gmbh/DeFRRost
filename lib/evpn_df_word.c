@@ -6,6 +6,7 @@
 #include <zebra.h>
 
 #include "lib/evpn_df_word.h"
+#include "lib/evpn_port_step.h"
 
 bool evpn_df_forget(struct evpn_df_said *said)
 {
@@ -65,6 +66,8 @@ enum evpn_df_older evpn_df_older(const struct evpn_df_said *said, uint32_t sessi
 
 struct evpn_df_role evpn_df_role(const struct evpn_df_role_facts *facts)
 {
+	const struct evpn_port_lock lock = { .locked = facts->locked };
+
 	if (!facts->local)
 		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_NOT_LOCAL };
 	if (facts->bypass)
@@ -73,11 +76,16 @@ struct evpn_df_role evpn_df_role(const struct evpn_df_role_facts *facts)
 		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_PORT_DOWN };
 	if (!facts->announced)
 		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_NOT_ANNOUNCED };
+	if (facts->entry == EVPN_ES_ENTRY_DISABLED)
+		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_DISABLED };
+	if (facts->entry == EVPN_ES_ENTRY_ALL_ACTIVE && facts->locked)
+		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_LOCKED };
 	if (facts->word == EVPN_DF_WORD_NONE)
 		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_NO_WORD };
-	return (struct evpn_df_role){ .forwards = evpn_df_opens(facts->word),
-				      .reason = facts->kept ? EVPN_DF_ROLE_KEPT
-							    : EVPN_DF_ROLE_SAID };
+	return (struct evpn_df_role){
+		.forwards = evpn_port_forwards(&lock, facts->entry, facts->word),
+		.reason = facts->kept ? EVPN_DF_ROLE_KEPT : EVPN_DF_ROLE_SAID,
+	};
 }
 
 const char *evpn_df_role_reason_text(enum evpn_df_role_reason reason)
@@ -91,6 +99,10 @@ const char *evpn_df_role_reason_text(enum evpn_df_role_reason reason)
 		return "port down";
 	case EVPN_DF_ROLE_NOT_ANNOUNCED:
 		return "not announced";
+	case EVPN_DF_ROLE_DISABLED:
+		return "disabled";
+	case EVPN_DF_ROLE_LOCKED:
+		return "port closed until bgpd frees it";
 	case EVPN_DF_ROLE_NO_WORD:
 		return "no word of bgpd";
 	case EVPN_DF_ROLE_KEPT:

@@ -1246,3 +1246,11 @@ tests_lib_test_evpn_df_word_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_evpn_df_word_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_evpn_df_word_SOURCES = tests/lib/test_evpn_df_word.c
 EXTRA_DIST += tests/lib/test_evpn_df_word.py
+
+
+check_PROGRAMS += tests/lib/test_evpn_port_step
+tests_lib_test_evpn_port_step_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_port_step_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_evpn_port_step_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_port_step_SOURCES = tests/lib/test_evpn_port_step.c
+EXTRA_DIST += tests/lib/test_evpn_port_step.py

@@ -1801,6 +1801,8 @@ static const char *df_told_text(const struct evpn_df_teller *teller)
 	case EVPN_DF_WORD_FORWARDER:
 	case EVPN_DF_WORD_ALONE:
 		return "forwarder";
+	case EVPN_DF_WORD_OPEN:
+		return "forwarder, alone";
 	case EVPN_DF_WORD_NOT:
 		return "not forwarder";
 	case EVPN_DF_WORD_NONE:

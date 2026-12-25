@@ -209,6 +209,7 @@ frr_northbound*
 /lib/test_evpn_df_election
 /lib/test_evpn_df_own
 /lib/test_evpn_df_word
+/lib/test_evpn_port_step
 /lib/test_evpn_es_forward
 /lib/test_evpn_es_word
 /lib/test_evpn_handover

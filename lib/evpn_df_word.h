@@ -32,6 +32,7 @@ enum evpn_df_word {
 	/* nothing is said. As a message: what was said is over */
 	EVPN_DF_WORD_NONE = 0,
 	EVPN_DF_WORD_NOT = 1,
+	/* of an all-active segment: broadcast may leave */
 	EVPN_DF_WORD_FORWARDER = 2,
 	/*
 	 * Forwarder, and bgpd is sure that no other node is at the segment. It is the only
@@ -39,11 +40,22 @@ enum evpn_df_word {
 	 * Never said of a single-active segment.
 	 */
 	EVPN_DF_WORD_ALONE = 3,
+	/* of a single-active segment: this node's port alone serves the VLAN */
+	EVPN_DF_WORD_OPEN = 4,
+};
+
+/* What the configuration says of a segment (lib/evpn_port_step.h). */
+enum evpn_es_entry {
+	EVPN_ES_ENTRY_ALL_ACTIVE = 0,
+	EVPN_ES_ENTRY_SINGLE_ACTIVE,
+	/* in either mode */
+	EVPN_ES_ENTRY_DISABLED,
 };
 
 static inline bool evpn_df_opens(enum evpn_df_word word)
 {
-	return word == EVPN_DF_WORD_FORWARDER || word == EVPN_DF_WORD_ALONE;
+	return word == EVPN_DF_WORD_FORWARDER || word == EVPN_DF_WORD_ALONE ||
+	       word == EVPN_DF_WORD_OPEN;
 }
 
 /*
@@ -123,6 +135,10 @@ enum evpn_df_role_reason {
 	EVPN_DF_ROLE_PORT_DOWN,
 	/* bgpd does not know of the EVI, so nobody sends to this node for it */
 	EVPN_DF_ROLE_NOT_ANNOUNCED,
+	/* the entry is disabled */
+	EVPN_DF_ROLE_DISABLED,
+	/* the port of an all-active segment is closed until bgpd frees it */
+	EVPN_DF_ROLE_LOCKED,
 	EVPN_DF_ROLE_NO_WORD,
 	EVPN_DF_ROLE_KEPT,
 	EVPN_DF_ROLE_SAID,
@@ -141,6 +157,9 @@ struct evpn_df_role_facts {
 	bool port_up;
 	/* bgpd was told of the EVI */
 	bool announced;
+	enum evpn_es_entry entry;
+	/* struct evpn_port_lock */
+	bool locked;
 	enum evpn_df_word word;
 	bool kept;
 };
