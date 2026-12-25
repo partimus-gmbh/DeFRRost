@@ -691,6 +691,14 @@ static void link_in_another_namespace(void)
 	check_told("link in another namespace: the end is told", "del 4001");
 	check("link in another namespace: that is the reason", reason(L3VNI),
 	      "link-other-namespace");
+	check("link in another namespace: no instance may have the device",
+	      zebra_vxlan_vni_device(L3VNI, NULL) ? "it may" : "none", "none");
+	start_over();
+	vx.link_away = false;
+	says(&vx);
+	check_told("link in another namespace: it is back", "add 4001 on svi");
+	check("link in another namespace: and the device may be had",
+	      zebra_vxlan_vni_device(L3VNI, NULL) ? "it may" : "none", "it may");
 }
 
 static void ptm_fails_without_link_detection(void)
