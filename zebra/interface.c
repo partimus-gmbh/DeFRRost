@@ -38,7 +38,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_fdb_read_wire.h"
-#include "zebra/zebra_evpn_rcv.h"
+#include "zebra/zebra_evpn_own_wire.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
@@ -322,6 +322,8 @@ static int if_zebra_delete_hook(struct interface *ifp)
 		nhg_connected_tree_free(&zebra_if->nhg_dependents);
 
 		zebra_ns_unlink_ifp(ifp);
+		/* its MAC with it, where no delete came before */
+		zevpn_own_look(ifp->ifindex);
 
 		XFREE(MTYPE_ZIF_DESC, zebra_if->desc);
 
@@ -575,8 +577,6 @@ void if_add_update(struct interface *ifp)
 
 	if (!CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE)) {
 		SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
-		/* the kernel has the device: its MAC is this node's */
-		zebra_evpn_rcv_if_update(ifp);
 
 		if (if_data->shutdown == IF_ZEBRA_DATA_ON) {
 			if (IS_ZEBRA_DEBUG_KERNEL) {
@@ -742,7 +742,7 @@ void if_delete_update(struct interface **pifp)
 	/* Mark interface as inactive */
 	UNSET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
 	/* gone from the kernel, its MAC with it, configured or not */
-	zebra_evpn_rcv_if_update(ifp);
+	zevpn_own_look(ifp->ifindex);
 	/* and with it what a sender of router advertisements knew of its hosts */
 	rtadv_if_gone(ifp);
 	/* and what zebra delivered on it for the sets of frr-services */
@@ -2895,6 +2895,8 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 	if (op != DPLANE_OP_INTF_DELETE && ((dev.had_record && dev.before.kind == ZEBRA_IF_VXLAN) ||
 					    (dev.has_record && dev.after.kind == ZEBRA_IF_VXLAN)))
 		zevpn_ep_link_message(ifindex);
+	/* and whose MAC the device has, by what all of the message left */
+	zevpn_own_look(ifindex);
 	zevpn_look_due();
 }
 

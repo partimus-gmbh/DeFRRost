@@ -37,6 +37,7 @@ from lib.common_config import (
     start_router_daemons,
 )
 from irb_receive_common import (
+    add_port,
     test_evpn_convergence,
     pytestmark,
     setup_module,
@@ -68,7 +69,7 @@ def test_es_route_survives_device_takeover():
     """A peer's MAC-only route on leaf1's ES 2 carries no VTEP, the ES is
     its nexthop: leaf2 installs it on vxlan0 through the ES's nexthop
     group (static, which every kernel takes with a nexthop group). A
-    device on leaf2 takes the MAC and gives it back, and the restored
+    port of leaf2's bridge takes the MAC and gives it back, and the restored
     entry points to the same nexthop group."""
     tgen = _tgen()
     ensure_es(tgen)
@@ -81,8 +82,7 @@ def test_es_route_survives_device_takeover():
 
     expect(has_nhid)
     nhid = fdb_nhid(leaf2, mac)
-    leaf2.cmd_raises("ip link add devv type dummy")
-    leaf2.cmd_raises("ip link set devv address %s up" % mac)
+    add_port(leaf2, "devv", mac)
     expect(check_remote_mac, leaf2, 100, mac, False)
     leaf2.cmd_raises("ip link del devv")
     expect(check_remote_mac, leaf2, 100, mac, True)

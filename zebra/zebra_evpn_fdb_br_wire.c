@@ -24,6 +24,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
+#include "zebra/zebra_evpn_own_wire.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_ns.h"
@@ -361,44 +362,18 @@ static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_b
 	send->shared = told->what == ZFDB_BR_NET && told_elsewhere(key, told);
 }
 
-struct own_walk {
-	const struct zfdb_key *key;
-	bool found;
-};
-
-/* The bridge, its SVI of the VLAN or a macvlan on that has the MAC */
-static int device_has_mac(struct interface *ifp, void *arg)
-{
-	struct own_walk *walk = arg;
-	const struct zebra_if *zif = ifp->info;
-
-	if (!zif || ifp->hw_addr_len != ETH_ALEN || memcmp(ifp->hw_addr, &walk->key->mac, ETH_ALEN))
-		return ZNS_WALK_CONTINUE;
-	if (zif->zif_type == ZEBRA_IF_MACVLAN && zif->link) {
-		ifp = zif->link;
-		zif = ifp->info;
-	}
-	if (zif && zif->zif_type == ZEBRA_IF_VLAN && zif->link &&
-	    zif->l2info.vl.vid == walk->key->vlan)
-		ifp = zif->link;
-	walk->found |= ifp->ifindex == walk->key->ifindex;
-	return walk->found ? ZNS_WALK_STOP : ZNS_WALK_CONTINUE;
-}
-
 /*
  * Whether a local row on the bridge may make room, where no set has a say:
- * one that no device explains. The devices are asked only once such a row was
- * in the way: that is a walk over all of them.
+ * one that no device explains. That is asked only once such a row was in the
+ * way.
  */
 static bool local_goes(const struct zfdb_key *key)
 {
 	const struct zfdb_br_obj *obj = zfdb_br_table_find(&br_rows.table, key);
-	struct own_walk walk = { .key = key };
+	const struct zown_place place = { key->ifindex, key->incarnation, key->vlan };
 
-	if (!obj || obj->last.outcome != ZFDB_BR_REFUSED || obj->last.err)
-		return false;
-	zebra_ns_ifp_walk_all(device_has_mac, &walk);
-	return !walk.found;
+	return obj && obj->last.outcome == ZFDB_BR_REFUSED && !obj->last.err &&
+	       !zevpn_own_device(&place, &key->mac);
 }
 
 static uint32_t call_send(void *arg, const struct zfdb_key *key, struct zfdb_br_do *todo)

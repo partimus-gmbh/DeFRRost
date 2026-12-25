@@ -137,6 +137,8 @@ int __wrap_zserv_send_message(struct zserv *to, struct stream *msg)
 static struct zebra_evpn instances[2];
 /* a bit for each that was told that the owner of a MAC is another one */
 static unsigned int instances_told;
+/* and what the delivery of the MAC in it was when it was told */
+static enum zsvc_mac_delivery instances_delivery[2];
 
 struct zebra_evpn *__wrap_zebra_evpn_lookup(vni_t vni)
 {
@@ -150,6 +152,7 @@ void __wrap_zebra_evpn_rcv_owner_changed(struct zebra_evpn *zevpn, const struct 
 					 const struct ipaddr *ip)
 {
 	instances_told |= 1u << (zevpn - instances);
+	instances_delivery[zevpn - instances] = zsvc_vni_mac_delivery(zevpn->vni, mac);
 }
 
 /* ---- bridge domains on a bridge ---- */
@@ -1160,11 +1163,104 @@ static void vni_changes(void)
 	say("the MAC is the gateway's in the new one alone",
 	    zsvc_vni_mac_delivery(VNI, &addr) == ZSVC_MAC_NOT_DELIVERED &&
 		    zsvc_vni_mac_delivery(VNI + 5, &addr) == ZSVC_MAC_READY);
+	say("the old one is asked when it does not have the MAC any more",
+	    instances_delivery[0] == ZSVC_MAC_NOT_DELIVERED &&
+		    instances_delivery[1] == ZSVC_MAC_READY);
+	instances_told = 0;
+	zsvc_vplss_del(&zsvc_vplss, bd);
+	pass();
+	zsvc_vplss_add(&zsvc_vplss, bd);
+	say("the set goes, its instance is asked when it does not have the MAC any more",
+	    instances_told == 2 && instances_delivery[1] == ZSVC_MAC_NOT_DELIVERED);
 	*vni = VNI;
 	bd->domains[0].vni = VNI;
 	zsvc_vni_unref(VNI + 5, bd);
 	services_reset();
 	memset(instances, 0, sizeof(instances));
+}
+
+/* The first delivery of the MAC in the instance that has a state, by the order they were made */
+static enum zsvc_mac_delivery first_of(vni_t vni, const struct ethaddr *mac)
+{
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		if ((*i)->vni == vni && !memcmp(&(*i)->mac, mac, ETH_ALEN) &&
+		    zsvc_delivery_state(*i) != ZSVC_MAC_NOT_DELIVERED)
+			return zsvc_delivery_state(*i);
+	return ZSVC_MAC_NOT_DELIVERED;
+}
+
+#define KEYS 3
+
+/* bd's delivery in the instance, on its way, held off or not wanted (2, 1, 0) */
+static void key_put(struct zsvc_vpls *bd, struct zsvc_delivery *d, vni_t vni, int state)
+{
+	bd->domains[0].vni = vni;
+	d->pass_routes = d->cur.routes = true;
+	d->cur.handle = 0;
+	zsvc_delivery_bind(d, bd);
+	d->cur.routes = state != 0;
+	d->cur.handle = state == 1 ? HANDLE : 0;
+}
+
+static bool keys_right(void)
+{
+	for (vni_t vni = 1; vni <= KEYS; vni++)
+		if (zsvc_vni_mac_delivery(vni, &addr) != first_of(vni, &addr))
+			return false;
+	return true;
+}
+
+/*
+ * Three bridge domains with one MAC, at every three of three instances and in
+ * every three states. Each goes to each instance, and each goes and is made anew.
+ */
+static void every_key(void)
+{
+	struct zsvc_vpls *bd = XCALLOC(MTYPE_TMP, KEYS * sizeof(*bd));
+	const size_t keys = zsvc_vni_macs_count(&zsvc_vni_macs);
+	bool right = true;
+	int asked = 0;
+
+	for (int i = 0; i < KEYS; i++) {
+		snprintfrr(bd[i].name, sizeof(bd[i].name), "key%d", i);
+		bd[i].svi_anycast = -1;
+		(void)darr_appendz(bd[i].domains);
+	}
+	/* two digits to the base of three for each: its instance and its state */
+	for (int start = 0; start < 729; start++) {
+		for (int to = 0; to < KEYS * (KEYS + 1); to++, asked++) {
+			struct zsvc_delivery *d[KEYS];
+			int moves = to / (KEYS + 1), vni = to % (KEYS + 1);
+
+			for (int i = 0, rest = start; i < KEYS; i++, rest /= 9) {
+				d[i] = zsvc_delivery_get(&bd[i], &addr);
+				key_put(&bd[i], d[i], rest % 3 + 1, rest / 3 % 3);
+			}
+			right = right && keys_right();
+			if (vni) {
+				key_put(&bd[moves], d[moves], vni, start % 3);
+			} else {
+				zsvc_delivery_free(d[moves]);
+				darr_remove(zsvc_deliveries, moves);
+				right = right && keys_right();
+				key_put(&bd[moves], zsvc_delivery_get(&bd[moves], &addr), 1, 2);
+			}
+			right = right && keys_right();
+			while (darr_len(zsvc_deliveries)) {
+				zsvc_delivery_free(zsvc_deliveries[0]);
+				darr_remove(zsvc_deliveries, 0);
+			}
+		}
+	}
+	say("the first delivery of a MAC answers, wherever they go", right && asked == 8748);
+	say("without a delivery nobody answers",
+	    zsvc_vni_mac_delivery(1, &addr) == ZSVC_MAC_NOT_DELIVERED);
+	say("and no element is kept for its key", zsvc_vni_macs_count(&zsvc_vni_macs) == keys);
+	for (int i = 0; i < KEYS; i++)
+		darr_free(bd[i].domains);
+	XFREE(MTYPE_TMP, bd);
 }
 
 /*
@@ -1473,6 +1569,7 @@ int main(int argc, char **argv)
 	set_goes("a set that stands by goes, the bridge's address", false, true);
 	set_goes("a set that serves goes, the bridge's address", true, true);
 	vni_changes();
+	every_key();
 	/* each refusal of the many below is a warning */
 	zlog_startup_end();
 	one_svi();

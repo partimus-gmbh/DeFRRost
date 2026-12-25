@@ -256,6 +256,7 @@ frr_northbound*
 /zebra/test_nhg_resolved
 /zebra/test_rib_update
 /zebra/test_zebra_services_commit
+/zebra/test_zebra_services_deliveries
 /zebra/test_zebra_services_rules
 /zebra/test_zebra_evpn_adapter
 /zebra/test_zebra_evpn_look
@@ -277,6 +278,7 @@ frr_northbound*
 /zebra/test_evpn_neigh_table
 /zebra/test_evpn_l3_bind
 /zebra/test_zebra_evpn_fdb_read
+/zebra/test_evpn_own
 /zebra/test_zebra_evpn_full
 /zebra/test_zebra_evpn_inst
 /zebra/test_zebra_evpn_fdb_wire
