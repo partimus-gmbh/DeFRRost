@@ -5212,6 +5212,7 @@ static void bgp_evpn_es_evi_show_entry_detail(struct vty *vty,
 		/* Add the "brief" info first */
 		bgp_evpn_es_evi_show_entry(vty, es_evi, json);
 		bgp_evpn_es_evi_show_forwarding(vty, es_evi, json);
+		bgp_evpn_df_evi_show(vty, es_evi, json);
 		if (es_evi->es_frag)
 			bgp_evpn_rd_json(json, "esFragmentRd", "esFragmentRdNone",
 					 bgp_evpn_es_frag_rd(es_evi->es_frag), mode,
@@ -5251,6 +5252,7 @@ static void bgp_evpn_es_evi_show_entry_detail(struct vty *vty,
 		vty_out(vty, " VTEPs: %s\n", vtep_str);
 		bgp_evpn_es_evi_show_forwarding(vty, es_evi, NULL);
 		bgp_evpn_es_evi_show_said(vty, es_evi);
+		bgp_evpn_df_evi_show(vty, es_evi, NULL);
 		vty_out(vty, "\n");
 	}
 }

@@ -85,7 +85,8 @@ module frr-services {
        address and a UDP port, and the one that a bridge domain or a
        tenant uses.
        ethernet-segment/df-election: the algorithm of the election and
-       the EVIs for which the lowest preference forwards.";
+       the EVIs for which the lowest preference forwards. vpls/domain/
+       evpn/evi: the number of a bridge domain in it.";
   }
   revision 2026-12-24 {
     description
@@ -1508,6 +1509,15 @@ module frr-services {
             mandatory true;
             description
               "L2VNI (VXLAN domains).";
+          }
+          leaf evi {
+            type evi-number;
+            description
+              "The number of the bridge domain in the election of the
+               forwarder of an Ethernet segment, for the algorithms modulo
+               and hrw and for the ranges. All nodes of a segment need the
+               same one. With SR OS on the segment it is the EVI of SR OS.
+               Unset: the VLAN ID of the bridge domain.";
           }
           container mac-ip {
             description

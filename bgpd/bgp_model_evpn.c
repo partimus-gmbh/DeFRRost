@@ -129,6 +129,8 @@ struct mevpn_bd {
 	 * table under it while the VNI is live.
 	 */
 	bool rd_held;
+	/* its number in the election of a segment's forwarder, 0: not set */
+	uint32_t evi;
 
 	/*
 	 * What zebra binds of the VNI, changed only through the step of
@@ -2428,6 +2430,9 @@ static void mevpn_domain_objects_apply(const struct lyd_node *new)
 			bd->rd_held = true;
 		}
 		mevpn_rd_read(&bd->rd, d->entry, bd->vni, base->asnotation);
+		bd->evi = yang_dnode_exists(d->entry, "evpn/evi")
+				  ? yang_dnode_get_uint32(d->entry, "evpn/evi")
+				  : 0;
 	}
 	/*
 	 * The IP-VRFs the commit declares are made here, after their tenant
@@ -3183,6 +3188,13 @@ void bgp_model_evpn_vrf_changed(const struct vrf *vrf)
 		if (bd->replay_wanted)
 			mevpn_request_object(bd);
 	}
+}
+
+uint32_t bgp_model_evpn_vni_evi(vni_t vni)
+{
+	const struct mevpn_bd *bd = mevpn_find(vni);
+
+	return bd ? bd->evi : 0;
 }
 
 bool bgp_model_evpn_vni_rd_held(vni_t vni)

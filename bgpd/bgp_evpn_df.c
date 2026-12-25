@@ -18,6 +18,7 @@
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_route.h"
 
 /* ------------------------------------------------------------------ */
@@ -104,6 +105,17 @@ void bgp_evpn_df_confs_set(struct bgp_evpn_df_conf *confs)
 	df_confs_free(was);
 }
 
+/* The lowest preference forwards for the EVI with the number v. */
+static bool df_conf_lowest(const struct bgp_evpn_df_conf *conf, uint32_t v)
+{
+	const struct bgp_evpn_df_range *range;
+
+	darr_foreach_p (conf->ranges, range)
+		if (v >= range->start && v <= range->end)
+			return true;
+	return false;
+}
+
 /* ------------------------------------------------------------------ */
 /* what the ES routes say                                             */
 /* ------------------------------------------------------------------ */
@@ -163,12 +175,13 @@ static struct df_members df_members_get(struct bgp_evpn_es *es)
 	return m;
 }
 
-/* The answer as far as it does not depend on the EVI. */
-static struct evpn_df_answer df_elect(const struct bgp_evpn_es *es, const struct df_members *m)
+/* The answer for one EVI, or with v 0 what does not depend on the EVI. */
+static struct evpn_df_answer df_elect(const struct bgp_evpn_es *es, const struct df_members *m,
+				      uint32_t v, bool lowest)
 {
 	struct evpn_df_answer answer;
 
-	evpn_df_elect(m->members, darr_len(m->members), &es->esi, 0, false, &answer);
+	evpn_df_elect(m->members, darr_len(m->members), &es->esi, v, lowest, &answer);
 	return answer;
 }
 
@@ -300,7 +313,7 @@ enum bgp_evpn_df_news bgp_evpn_df_tell(struct bgp_evpn_df_told *told, bool membe
 static void df_log(struct bgp_evpn_es *es)
 {
 	struct df_members m = df_members_get(es);
-	const struct evpn_df_answer answer = df_elect(es, &m);
+	const struct evpn_df_answer answer = df_elect(es, &m, 0, false);
 	const bool member = m.own != EVPN_DF_NONE;
 	char *mismatch = member ? df_mismatch_text(&m, &answer) : NULL;
 	char name[DF_NAME_LEN];
@@ -373,7 +386,7 @@ bool bgp_evpn_df_mismatched(struct bgp_evpn_es *es)
 	if (!bgp_evpn_is_es_local(es))
 		return false;
 	m = df_members_get(es);
-	answer = df_elect(es, &m);
+	answer = df_elect(es, &m, 0, false);
 	darr_free(m.members);
 	return df_differs(&answer);
 }
@@ -449,7 +462,7 @@ void bgp_evpn_df_mismatch_json(struct bgp_evpn_es *es, json_object *json)
 	if (!bgp_evpn_is_es_local(es))
 		return;
 	m = df_members_get(es);
-	answer = df_elect(es, &m);
+	answer = df_elect(es, &m, 0, false);
 	df_mismatch_json(&m, &answer, json);
 	darr_free(m.members);
 }
@@ -482,7 +495,7 @@ void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 	if (!bgp_evpn_is_es_local(es))
 		return;
 	m = df_members_get(es);
-	answer = df_elect(es, &m);
+	answer = df_elect(es, &m, 0, false);
 	json_df = json_object_new_object();
 	if (conf) {
 		json_object_string_add(json_df, "algorithm", df_alg_name(conf->alg, name));
@@ -559,7 +572,7 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 	if (!bgp_evpn_is_es_local(es))
 		return;
 	m = df_members_get(es);
-	answer = df_elect(es, &m);
+	answer = df_elect(es, &m, 0, false);
 	if (conf) {
 		vty_out(vty, " Election configured: %s, preference %u%s\n",
 			df_alg_name(conf->alg, name), conf->pref,
@@ -584,6 +597,58 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 		for (unsigned int bit = 0; bit < DF_BITS; bit++)
 			if (CHECK_FLAG(m.members[i].say.caps, df_bit(bit)))
 				vty_out(vty, " %s", df_bit_name(bit, name));
+		vty_out(vty, "\n");
+	}
+	darr_free(m.members);
+}
+
+void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_object *json)
+{
+	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es_evi->es->esi);
+	const uint32_t v = bgp_model_evpn_vni_evi(es_evi->vpn->vni);
+	const bool lowest = conf && v && df_conf_lowest(conf, v);
+	struct evpn_df_answer answer;
+	json_object *json_df;
+	char name[DF_NAME_LEN];
+	struct df_members m;
+	bool known;
+
+	if (!bgp_evpn_is_es_local(es_evi->es) || !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
+		return;
+	m = df_members_get(es_evi->es);
+	answer = df_elect(es_evi->es, &m, v, lowest);
+	/* without its number an EVI is only decided where the number does not count */
+	known = v || (answer.alg == EVPN_DF_ALG_HIGHEST && (!conf || !conf->ranges)) ||
+		answer.alg == EVPN_DF_ALG_LOWEST;
+	if (json) {
+		json_df = json_object_new_object();
+		if (v)
+			json_object_int_add(json_df, "number", v);
+		json_object_boolean_add(json_df, "lowestPreferenceRange", lowest);
+		if (answer.reason != EVPN_DF_NO_MEMBER)
+			json_object_string_add(json_df, "inUse", df_alg_name(answer.alg, name));
+		if (known && answer.forwarder != EVPN_DF_NONE)
+			json_object_string_addf(json_df, "primary", "%pIA",
+						&m.members[answer.forwarder].originator);
+		if (known && answer.backup != EVPN_DF_NONE)
+			json_object_string_addf(json_df, "backup", "%pIA",
+						&m.members[answer.backup].originator);
+		json_object_object_add(json, "election", json_df);
+	} else {
+		vty_out(vty, " Election:");
+		if (v)
+			vty_out(vty, " EVI %u,", v);
+		if (answer.reason == EVPN_DF_NO_MEMBER)
+			vty_out(vty, " %s", df_reason_text(answer.reason));
+		else
+			vty_out(vty, " by %s%s", df_alg_name(answer.alg, name),
+				lowest && answer.alg == EVPN_DF_ALG_HIGHEST ? ", the lowest" : "");
+		if (!known)
+			vty_out(vty, ", the number of the EVI is not known");
+		if (known && answer.forwarder != EVPN_DF_NONE)
+			vty_out(vty, ", primary %pIA", &m.members[answer.forwarder].originator);
+		if (known && answer.backup != EVPN_DF_NONE)
+			vty_out(vty, ", backup %pIA", &m.members[answer.backup].originator);
 		vty_out(vty, "\n");
 	}
 	darr_free(m.members);

@@ -151,6 +151,9 @@ extern void bgp_model_evpn_vrf_changed(const struct vrf *vrf);
  */
 extern uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf);
 
+/* The number configured for vni in the election of a segment's forwarder, 0: none. */
+extern uint32_t bgp_model_evpn_vni_evi(vni_t vni);
+
 /*
  * Whether the object of vni has its RD, an auto RD derived from its number
  * (which the VNI takes behind the pass that gives it). A VNI without an object

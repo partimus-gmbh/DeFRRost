@@ -740,6 +740,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "vpls/domain", SVC_Z },
 	{ "vpls/domain/endpoint", SVC_Z },
 	{ "vpls/domain/evpn/vni", SVC_Z | SVC_B },
+	{ "vpls/domain/evpn/evi", SVC_B },
 	{ "vpls/domain/evpn/mac-ip/advertise", SVC_Z },
 	{ "vpls/domain/evpn/default-gateway-community/receive", SVC_Z },
 	{ "vpls/domain/evpn/arp-nd-community/send", SVC_Z },

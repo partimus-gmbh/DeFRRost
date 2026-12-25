@@ -21,6 +21,7 @@
 
 struct attr;
 struct bgp_evpn_es;
+struct bgp_evpn_es_evi;
 struct vty;
 
 /* EVIs for which the lowest preference forwards, both ends among them */
@@ -88,5 +89,8 @@ extern bool bgp_evpn_df_mismatched(struct bgp_evpn_es *es);
 extern void bgp_evpn_df_mismatch_json(struct bgp_evpn_es *es, json_object *json);
 extern void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json);
 extern void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es);
+/* json NULL: as text */
+extern void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi,
+				 json_object *json);
 
 #endif /* _FRR_BGP_EVPN_DF_H */
