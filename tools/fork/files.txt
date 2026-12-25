@@ -326,6 +326,8 @@ tests/bgpd/test_bgp_evpn_es_told.c
 tests/bgpd/test_bgp_evpn_es_want.c
 tests/bgpd/test_bgp_evpn_es_word.c
 tests/bgpd/test_bgp_evpn_imet_receive.c
+tests/bgpd/test_bgp_evpn_immutable.c
+tests/bgpd/test_bgp_evpn_immutable.h
 tests/bgpd/test_bgp_evpn_import_changes.c
 tests/bgpd/test_bgp_evpn_import_changes.h
 tests/bgpd/test_bgp_evpn_import_order.c
