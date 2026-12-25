@@ -374,6 +374,11 @@ unsigned int zneigh_out(void)
 
 /* ---- the kicks ---- */
 
+bool zneigh_has_svi(const struct zevpn_binding *binding)
+{
+	return !!svi_of(binding);
+}
+
 void zneigh_kick_on(const struct interface *svi, const struct ipaddr *ip)
 {
 	struct zfdb_table *table = zneigh_table();
@@ -413,8 +418,10 @@ static void kick_all_on(const struct zevpn_binding *binding, const struct interf
 	struct zebra_neigh *n;
 
 	if (binding->kind == ZEVPN_INST_L2)
-		frr_each (zebra_neigh_db, binding->inst.l2->neigh_table, n)
+		frr_each (zebra_neigh_db, binding->inst.l2->neigh_table, n) {
+			zebra_evpn_neigh_remote_settle(n, true);
 			zneigh_kick_on(svi, &n->ip);
+		}
 	else
 		frr_each (zebra_neigh_db, binding->inst.l3->nh_table, n)
 			zneigh_kick_on(svi, &n->ip);
