@@ -60,27 +60,49 @@ DEFPY_YANG_NOSH(router_isis, router_isis_cmd,
 	return ret;
 }
 
+/*
+ * Delete the list entry at xpath (absolute) if the candidate has it, else say
+ * so with what and refuse: read once the edit is admitted.
+ */
+struct isis_cli_delete_entry {
+	const char *xpath;
+	const char *what;
+	int absent;
+};
+
+static int isis_cli_delete_entry_compute(struct vty *vty, void *arg)
+{
+	const struct isis_cli_delete_entry *entry = arg;
+
+	if (!yang_dnode_exists(vty->candidate_config->dnode, entry->xpath)) {
+		vty_out(vty, "%s\n", entry->what);
+		return entry->absent;
+	}
+	nb_cli_enqueue_change(vty, entry->xpath, NB_OP_DESTROY, NULL);
+	return CMD_SUCCESS;
+}
+
 DEFPY_YANG(no_router_isis, no_router_isis_cmd,
 	   "no router isis WORD$tag [vrf NAME$vrf_name]",
 	   NO_STR ROUTER_STR
 	   "ISO IS-IS\n"
 	   "ISO Routing area tag\n" VRF_CMD_HELP_STR)
 {
+	char xpath[XPATH_MAXLEN];
+	char what[XPATH_MAXLEN];
+	struct isis_cli_delete_entry entry = {
+		.xpath = xpath,
+		.what = what,
+		.absent = CMD_ERR_NOTHING_TODO,
+	};
+
 	if (!vrf_name)
 		vrf_name = VRF_DEFAULT_NAME;
 
-	if (!yang_dnode_existsf(vty->candidate_config->dnode,
-				"/frr-isisd:isis/instance[area-tag='%s'][vrf='%s']", tag,
-				vrf_name)) {
-		vty_out(vty, "ISIS area %s not found.\n", tag);
-		return CMD_ERR_NOTHING_TODO;
-	}
-
-	nb_cli_enqueue_change(vty, ".", NB_OP_DESTROY, NULL);
-
-	return nb_cli_apply_changes_clear_pending(vty,
-						  "/frr-isisd:isis/instance[area-tag='%s'][vrf='%s']",
-						  tag, vrf_name);
+	snprintfrr(xpath, sizeof(xpath), "/frr-isisd:isis/instance[area-tag=%pSX][vrf=%pSX]", tag,
+		   vrf_name);
+	snprintfrr(what, sizeof(what), "ISIS area %s not found.", tag);
+	return nb_cli_apply_computed_changes(vty, NULL, isis_cli_delete_entry_compute, &entry);
 }
 
 void cli_show_router_isis(struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
@@ -121,34 +143,49 @@ static void isis_warn_csnp_interval_unused(struct vty *vty, bool disabled, bool 
 }
 
 /*
- * Would this interface make a broadcast circuit by default? From its flags,
- * as isis_circuit_if_add() decides: the circuit may not exist yet. Callers
- * check the configured network type.
+ * The configuration makes this circuit point-to-point. Without that line the
+ * interface decides (a loopback, a point-to-point link, a dummy with
+ * --dummy_as_loopback), which only isisd knows: isisd says at apply what
+ * does not fit the circuit it made.
  */
-static bool isis_iface_broadcast_capable(struct vty *vty)
+static bool isis_iface_p2p_configured(const struct lyd_node *dnode)
 {
-	struct interface *ifp = VTY_GET_CONTEXT(interface);
-
-	if (!ifp || if_is_loopback(ifp))
-		return false;
-	if (isis_option_check(ISIS_OPT_DUMMY_AS_LOOPBACK) &&
-	    CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_DUMMY))
-		return false;
-	return !if_is_pointopoint(ifp);
+	return yang_dnode_get_enum(dnode, "network-type") == CIRCUIT_T_P2P;
 }
 
-/* Is this interface a broadcast circuit, given its configured network type? */
-static bool isis_iface_broadcast(struct vty *vty, const struct lyd_node *dnode)
+/* One change below the interface's IS-IS container, made only where it exists. */
+struct isis_iface_change {
+	const char *xpath;
+	enum nb_operation operation;
+	const char *value;
+};
+
+static int isis_iface_change_compute(struct vty *vty, void *arg)
 {
-	return isis_iface_broadcast_capable(vty) &&
-	       yang_dnode_get_enum(dnode, "network-type") != CIRCUIT_T_P2P;
+	const struct isis_iface_change *change = arg;
+
+	if (!isis_iface_cfg_dnode(vty)) {
+		vty_out(vty, "ISIS is not enabled on this circuit\n");
+		return CMD_SUCCESS;
+	}
+	nb_cli_enqueue_change(vty, change->xpath, change->operation, change->value);
+	return CMD_SUCCESS;
 }
 
-/* Say that periodic CSNPs cannot be disabled on a broadcast circuit. */
-static void isis_warn_periodic_csnp_broadcast(struct vty *vty)
+/*
+ * Apply the change if the interface has IS-IS enabled in the candidate, read
+ * once the edit is admitted, else say that it has not.
+ */
+static int isis_iface_apply_change(struct vty *vty, const char *xpath, enum nb_operation operation,
+				   const char *value)
 {
-	vty_out(vty,
-		"%% periodic CSNPs cannot be disabled on broadcast circuits; no isis periodic-csnp only applies to point-to-point\n");
+	struct isis_iface_change change = {
+		.xpath = xpath,
+		.operation = operation,
+		.value = value,
+	};
+
+	return nb_cli_apply_computed_changes(vty, NULL, isis_iface_change_compute, &change);
 }
 
 /*
@@ -199,18 +236,12 @@ ALIAS_HIDDEN(ip6_router_isis, ip6_router_isis_vrf_cmd,
 	     "IS-IS routing protocol\n"
 	     "Routing process tag\n" VRF_CMD_HELP_STR)
 
-DEFPY_YANG(no_ip_router_isis, no_ip_router_isis_cmd,
-	   "no <ip|ipv6>$ip router isis [WORD]$tag",
-	   NO_STR
-	   "Interface Internet Protocol config commands\n"
-	   "IP router interface commands\n"
-	   "IP router interface commands\n"
-	   "IS-IS routing protocol\n"
-	   "Routing process tag\n")
+/* Turn off one address family, or IS-IS on the interface with the last one. */
+static int no_ip_router_isis_compute(struct vty *vty, void *arg)
 {
-	const struct lyd_node *dnode;
+	const char *ip = arg;
+	const struct lyd_node *dnode = isis_iface_cfg_dnode(vty);
 
-	dnode = isis_iface_cfg_dnode(vty);
 	if (!dnode)
 		return CMD_SUCCESS;
 
@@ -231,7 +262,19 @@ DEFPY_YANG(no_ip_router_isis, no_ip_router_isis_cmd,
 					      "false");
 	}
 
-	return nb_cli_apply_changes(vty, NULL);
+	return CMD_SUCCESS;
+}
+
+DEFPY_YANG(no_ip_router_isis, no_ip_router_isis_cmd,
+	   "no <ip|ipv6>$ip router isis [WORD]$tag",
+	   NO_STR
+	   "Interface Internet Protocol config commands\n"
+	   "IP router interface commands\n"
+	   "IP router interface commands\n"
+	   "IS-IS routing protocol\n"
+	   "Routing process tag\n")
+{
+	return nb_cli_apply_computed_changes(vty, NULL, no_ip_router_isis_compute, (void *)ip);
 }
 
 ALIAS_HIDDEN(no_ip_router_isis, no_ip_router_isis_vrf_cmd,
@@ -267,15 +310,8 @@ DEFPY_YANG(isis_bfd,
       NO_STR PROTO_HELP
       "Enable BFD support\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
-		vty_out(vty, "ISIS is not enabled on this circuit\n");
-		return CMD_SUCCESS;
-	}
-
-	nb_cli_enqueue_change(vty, "./frr-isisd:isis/bfd-monitoring/enabled", NB_OP_MODIFY,
-			      no ? "false" : "true");
-
-	return nb_cli_apply_changes(vty, NULL);
+	return isis_iface_apply_change(vty, "./frr-isisd:isis/bfd-monitoring/enabled",
+				       NB_OP_MODIFY, no ? "false" : "true");
 }
 
 /*
@@ -289,19 +325,8 @@ DEFPY_YANG(isis_bfd_profile,
       "Use a pre-configured profile\n"
       "Profile name\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
-		vty_out(vty, "ISIS is not enabled on this circuit\n");
-		return CMD_SUCCESS;
-	}
-
-	if (no)
-		nb_cli_enqueue_change(vty, "./frr-isisd:isis/bfd-monitoring/profile",
-				      NB_OP_DESTROY, NULL);
-	else
-		nb_cli_enqueue_change(vty, "./frr-isisd:isis/bfd-monitoring/profile", NB_OP_MODIFY,
-				      profile);
-
-	return nb_cli_apply_changes(vty, NULL);
+	return isis_iface_apply_change(vty, "./frr-isisd:isis/bfd-monitoring/profile",
+				       no ? NB_OP_DESTROY : NB_OP_MODIFY, no ? NULL : profile);
 }
 
 void cli_show_ip_isis_bfd_monitoring(struct vty *vty, const struct lyd_node *dnode,
@@ -1279,18 +1304,6 @@ void cli_show_isis_mpls_te_router_addr_ipv6(struct vty *vty, const struct lyd_no
 	vty_out(vty, " mpls-te router-address ipv6 %s\n", yang_dnode_get_string(dnode, NULL));
 }
 
-DEFPY_YANG(isis_mpls_te_inter_as, isis_mpls_te_inter_as_cmd,
-      "[no] mpls-te inter-as [level-1|level-1-2|level-2-only]",
-      NO_STR MPLS_TE_STR
-      "Configure MPLS-TE Inter-AS support\n"
-      "AREA native mode self originate INTER-AS LSP with L1 only flooding scope\n"
-      "AREA native mode self originate INTER-AS LSP with L1 and L2 flooding scope\n"
-      "AS native mode self originate INTER-AS LSP with L2 only flooding scope\n")
-{
-	vty_out(vty, "MPLS-TE Inter-AS is not yet supported\n");
-	return CMD_SUCCESS;
-}
-
 /*
  * XPath: /frr-isisd:isis/instance/mpls-te/export
  */
@@ -1441,6 +1454,43 @@ DEFPY_YANG(isis_redistribute, isis_redistribute_cmd,
 				    level);
 }
 
+/* A table of a redistribution, the changes relative to the redistribution. */
+struct isis_redist_table_edit {
+	bool remove;
+	const char *table;
+	const char *route_map;
+	const char *metric;
+	/* the table's entry in the candidate */
+	char entry[XPATH_MAXLEN * 2];
+};
+
+static int isis_redistribute_table_compute(struct vty *vty, void *arg)
+{
+	const struct isis_redist_table_edit *edit = arg;
+	bool present = yang_dnode_exists(vty->candidate_config->dnode, edit->entry);
+	char xpath[XPATH_MAXLEN];
+	char leaf[XPATH_MAXLEN + 16];
+
+	snprintfrr(xpath, sizeof(xpath), "./table[table='%s']", edit->table);
+	if (edit->remove) {
+		if (!present)
+			return CMD_WARNING_CONFIG_FAILED;
+		nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
+		return CMD_SUCCESS;
+	}
+	if (present)
+		return CMD_SUCCESS;
+
+	nb_cli_enqueue_change(vty, ".", NB_OP_CREATE, NULL);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
+	snprintfrr(leaf, sizeof(leaf), "%s/route-map", xpath);
+	nb_cli_enqueue_change(vty, leaf, edit->route_map ? NB_OP_MODIFY : NB_OP_DESTROY,
+			      edit->route_map);
+	snprintfrr(leaf, sizeof(leaf), "%s/metric", xpath);
+	nb_cli_enqueue_change(vty, leaf, NB_OP_MODIFY, edit->metric);
+	return CMD_SUCCESS;
+}
+
 /*
  * XPath: /frr-isisd:isis/instance/redistribute/table
  */
@@ -1458,45 +1508,19 @@ DEFPY_YANG(isis_redistribute_table, isis_redistribute_table_cmd,
 			     "Route map reference\n"
 			     "Pointer to route-map entries\n")
 {
-	struct isis_redist_table_present_args rtda = {};
-	char xpath[XPATH_MAXLEN];
-	char xpath_entry[XPATH_MAXLEN + 128];
-	int rv;
+	struct isis_redist_table_edit edit = {
+		.remove = !!no,
+		.table = table_str,
+		.route_map = route_map,
+		.metric = metric_str,
+	};
+	char base[XPATH_MAXLEN];
 
-	rtda.rtda_table = table_str;
-	rtda.rtda_ip = ip;
-	rtda.rtda_level = level;
-
-	if (no) {
-		if (!isis_redist_table_is_present(vty, &rtda))
-			return CMD_WARNING_CONFIG_FAILED;
-
-		snprintf(xpath, sizeof(xpath), "./table[table='%s']", table_str);
-		nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-		rv = nb_cli_apply_changes(vty, "./redistribute/%s[protocol='table'][level='%s']",
-					  ip, level);
-		if (rv == CMD_SUCCESS) {
-			if (isis_redist_table_get_first(vty, &rtda) > 0)
-				return CMD_SUCCESS;
-			nb_cli_enqueue_change(vty, "./table", NB_OP_DESTROY, NULL);
-			nb_cli_apply_changes(vty, "./redistribute/%s[protocol='table'][level='%s']",
-					     ip, level);
-		}
-		return CMD_SUCCESS;
-	}
-	if (isis_redist_table_is_present(vty, &rtda))
-		return CMD_SUCCESS;
-
-	snprintf(xpath, sizeof(xpath), "./table[table='%s']", table_str);
-	nb_cli_enqueue_change(vty, ".", NB_OP_CREATE, NULL);
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_entry, sizeof(xpath_entry), "%s/route-map", xpath);
-	nb_cli_enqueue_change(vty, xpath_entry, route_map ? NB_OP_MODIFY : NB_OP_DESTROY,
-			      route_map ? route_map : NULL);
-	snprintf(xpath_entry, sizeof(xpath_entry), "%s/metric", xpath);
-	nb_cli_enqueue_change(vty, xpath_entry, NB_OP_MODIFY, metric_str ? metric_str : NULL);
-	return nb_cli_apply_changes(vty, "./redistribute/%s[protocol='table'][level='%s']", ip,
-				    level);
+	snprintfrr(base, sizeof(base), "./redistribute/%s[protocol='table'][level='%s']", ip,
+		   level);
+	snprintfrr(edit.entry, sizeof(edit.entry), "%s%s/table[table='%s']", VTY_CURR_XPATH,
+		   base + 1, table_str);
+	return nb_cli_apply_computed_changes(vty, base, isis_redistribute_table_compute, &edit);
 }
 
 static void vty_print_redistribute(struct vty *vty, const struct lyd_node *dnode,
@@ -2677,15 +2701,8 @@ DEFPY_YANG(isis_threeway_adj, isis_threeway_adj_cmd, "[no] isis three-way-handsh
       "IS-IS commands\n"
       "Enable/Disable three-way handshake\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
-		vty_out(vty, "ISIS is not enabled on this circuit\n");
-		return CMD_SUCCESS;
-	}
-
-	nb_cli_enqueue_change(vty, "./frr-isisd:isis/disable-three-way-handshake", NB_OP_MODIFY,
-			      no ? "true" : "false");
-
-	return nb_cli_apply_changes(vty, NULL);
+	return isis_iface_apply_change(vty, "./frr-isisd:isis/disable-three-way-handshake",
+				       NB_OP_MODIFY, no ? "true" : "false");
 }
 
 void cli_show_ip_isis_threeway_shake(struct vty *vty, const struct lyd_node *dnode,
@@ -2700,11 +2717,9 @@ void cli_show_ip_isis_threeway_shake(struct vty *vty, const struct lyd_node *dno
  * XPath:
  * /frr-interface:lib/interface/frr-isisd:isis/disable-p2p-periodic-csnp
  */
-DEFPY_YANG(isis_periodic_csnp, isis_periodic_csnp_cmd, "[no] isis periodic-csnp",
-	   NO_STR
-	   "IS-IS commands\n"
-	   "Enable/Disable periodic CSNPs on point-to-point circuits\n")
+static int isis_periodic_csnp_compute(struct vty *vty, void *arg)
 {
+	bool disable = *(const bool *)arg;
 	const struct lyd_node *dnode = isis_iface_cfg_dnode(vty);
 	bool interval_set;
 
@@ -2715,15 +2730,22 @@ DEFPY_YANG(isis_periodic_csnp, isis_periodic_csnp_cmd, "[no] isis periodic-csnp"
 
 	interval_set = !yang_dnode_is_default(dnode, "csnp-interval/level-1") ||
 		       !yang_dnode_is_default(dnode, "csnp-interval/level-2");
-	if (no && isis_iface_broadcast(vty, dnode))
-		isis_warn_periodic_csnp_broadcast(vty);
-	else
-		isis_warn_csnp_interval_unused(vty, !!no, interval_set);
+	if (isis_iface_p2p_configured(dnode))
+		isis_warn_csnp_interval_unused(vty, disable, interval_set);
 
 	nb_cli_enqueue_change(vty, "./frr-isisd:isis/disable-p2p-periodic-csnp", NB_OP_MODIFY,
-			      no ? "true" : "false");
+			      disable ? "true" : "false");
+	return CMD_SUCCESS;
+}
 
-	return nb_cli_apply_changes(vty, NULL);
+DEFPY_YANG(isis_periodic_csnp, isis_periodic_csnp_cmd, "[no] isis periodic-csnp",
+	   NO_STR
+	   "IS-IS commands\n"
+	   "Enable/Disable periodic CSNPs on point-to-point circuits\n")
+{
+	bool disable = !!no;
+
+	return nb_cli_apply_computed_changes(vty, NULL, isis_periodic_csnp_compute, &disable);
 }
 
 void cli_show_ip_isis_periodic_csnp(struct vty *vty, const struct lyd_node *dnode,
@@ -2743,15 +2765,8 @@ DEFPY_YANG(isis_ipv4_over_ipv6_nexthop, isis_ipv4_over_ipv6_nexthop_cmd,
 	   "IS-IS commands\n"
 	   "Route IPv4 over this interface using IPv6 link-local nexthops when it has no IPv4\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
-		vty_out(vty, "ISIS is not enabled on this circuit\n");
-		return CMD_SUCCESS;
-	}
-
-	nb_cli_enqueue_change(vty, "./frr-isisd:isis/ipv4-over-ipv6-nexthop", NB_OP_MODIFY,
-			      no ? "false" : "true");
-
-	return nb_cli_apply_changes(vty, NULL);
+	return isis_iface_apply_change(vty, "./frr-isisd:isis/ipv4-over-ipv6-nexthop",
+				       NB_OP_MODIFY, no ? "false" : "true");
 }
 
 void cli_show_ip_isis_ipv4_over_ipv6_nexthop(struct vty *vty, const struct lyd_node *dnode,
@@ -2773,19 +2788,12 @@ DEFPY_YANG(isis_hello_padding, isis_hello_padding_cmd,
 	   "Pad hello packets\n"
 	   "Add padding to hello packets during adjacency formation only.\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
-		vty_out(vty, "ISIS is not enabled on this circuit\n");
-		return CMD_SUCCESS;
-	}
+	const char *padding = "disabled";
 
-	if (no) {
-		nb_cli_enqueue_change(vty, "./frr-isisd:isis/hello/padding", NB_OP_MODIFY,
-				      "disabled");
-	} else {
-		nb_cli_enqueue_change(vty, "./frr-isisd:isis/hello/padding", NB_OP_MODIFY,
-				      padding_type ? padding_type : "always");
-	}
-	return nb_cli_apply_changes(vty, NULL);
+	if (!no)
+		padding = padding_type ? padding_type : "always";
+	return isis_iface_apply_change(vty, "./frr-isisd:isis/hello/padding", NB_OP_MODIFY,
+				       padding);
 }
 
 void cli_show_ip_isis_hello_padding(struct vty *vty, const struct lyd_node *dnode,
@@ -2804,6 +2812,33 @@ void cli_show_ip_isis_hello_padding(struct vty *vty, const struct lyd_node *dnod
 /*
  * XPath: /frr-interface:lib/interface/frr-isisd:isis/csnp-interval
  */
+struct isis_csnp_interval_edit {
+	long interval;
+	const char *interval_str;
+	const char *level;
+};
+
+static int csnp_interval_compute(struct vty *vty, void *arg)
+{
+	const struct isis_csnp_interval_edit *edit = arg;
+	const struct lyd_node *dnode = isis_iface_cfg_dnode(vty);
+
+	/* On a broadcast circuit the DIS uses the interval: nothing to warn. */
+	if (dnode && isis_iface_p2p_configured(dnode))
+		isis_warn_csnp_interval_unused(vty,
+					       yang_dnode_get_bool(dnode,
+								   "disable-p2p-periodic-csnp"),
+					       edit->interval != DEFAULT_CSNP_INTERVAL);
+
+	if (!edit->level || strmatch(edit->level, "level-1"))
+		nb_cli_enqueue_change(vty, "./frr-isisd:isis/csnp-interval/level-1", NB_OP_MODIFY,
+				      edit->interval_str);
+	if (!edit->level || strmatch(edit->level, "level-2"))
+		nb_cli_enqueue_change(vty, "./frr-isisd:isis/csnp-interval/level-2", NB_OP_MODIFY,
+				      edit->interval_str);
+	return CMD_SUCCESS;
+}
+
 DEFPY_YANG(csnp_interval, csnp_interval_cmd,
       "isis csnp-interval (1-600)$intv [level-1|level-2]$level",
       "IS-IS routing protocol\n"
@@ -2812,23 +2847,13 @@ DEFPY_YANG(csnp_interval, csnp_interval_cmd,
       "Specify interval for level-1 CSNPs\n"
       "Specify interval for level-2 CSNPs\n")
 {
-	const struct lyd_node *dnode = isis_iface_cfg_dnode(vty);
-	bool disabled;
+	struct isis_csnp_interval_edit edit = {
+		.interval = intv,
+		.interval_str = intv_str,
+		.level = level,
+	};
 
-	/* On a broadcast circuit the DIS uses the interval: nothing to warn. */
-	if (dnode && !isis_iface_broadcast(vty, dnode)) {
-		disabled = yang_dnode_get_bool(dnode, "disable-p2p-periodic-csnp");
-		isis_warn_csnp_interval_unused(vty, disabled, intv != DEFAULT_CSNP_INTERVAL);
-	}
-
-	if (!level || strmatch(level, "level-1"))
-		nb_cli_enqueue_change(vty, "./frr-isisd:isis/csnp-interval/level-1", NB_OP_MODIFY,
-				      intv_str);
-	if (!level || strmatch(level, "level-2"))
-		nb_cli_enqueue_change(vty, "./frr-isisd:isis/csnp-interval/level-2", NB_OP_MODIFY,
-				      intv_str);
-
-	return nb_cli_apply_changes(vty, NULL);
+	return nb_cli_apply_computed_changes(vty, NULL, csnp_interval_compute, &edit);
 }
 
 DEFPY_YANG(no_csnp_interval, no_csnp_interval_cmd,
@@ -2935,21 +2960,17 @@ DEFPY_YANG(circuit_topology, circuit_topology_cmd,
       "IPv6 management topology\n"
       "IPv6 dst-src topology\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
-		vty_out(vty, "ISIS is not enabled on this circuit\n");
-		return CMD_SUCCESS;
-	}
-
-	nb_cli_enqueue_change(vty, ".", NB_OP_MODIFY, no ? "false" : "true");
+	char xpath[XPATH_MAXLEN];
+	const char *leaf = topology;
 
 	if (strmatch(topology, "ipv4-mgmt"))
-		return nb_cli_apply_changes(vty, "./frr-isisd:isis/multi-topology/ipv4-management");
+		leaf = "ipv4-management";
 	else if (strmatch(topology, "ipv6-mgmt"))
-		return nb_cli_apply_changes(vty, "./frr-isisd:isis/multi-topology/ipv6-management");
-	if (strmatch(topology, "ipv4-unicast"))
-		return nb_cli_apply_changes(vty, "./frr-isisd:isis/multi-topology/standard");
-	else
-		return nb_cli_apply_changes(vty, "./frr-isisd:isis/multi-topology/%s", topology);
+		leaf = "ipv6-management";
+	else if (strmatch(topology, "ipv4-unicast"))
+		leaf = "standard";
+	snprintfrr(xpath, sizeof(xpath), "./frr-isisd:isis/multi-topology/%s", leaf);
+	return isis_iface_apply_change(vty, xpath, NB_OP_MODIFY, no ? "false" : "true");
 }
 
 void cli_show_ip_isis_mt_standard(struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
@@ -3084,14 +3105,9 @@ DEFPY_YANG(isis_network, isis_network_cmd, "[no] isis network point-to-point",
       "Set network type\n"
       "point-to-point network type\n")
 {
-	const struct lyd_node *dnode = isis_iface_cfg_dnode(vty);
-
-	if (no) {
-		if (dnode && yang_dnode_get_bool(dnode, "disable-p2p-periodic-csnp") &&
-		    isis_iface_broadcast_capable(vty))
-			isis_warn_periodic_csnp_broadcast(vty);
+	if (no)
 		nb_cli_enqueue_change(vty, "./frr-isisd:isis/network-type", NB_OP_DESTROY, NULL);
-	} else
+	else
 		nb_cli_enqueue_change(vty, "./frr-isisd:isis/network-type", NB_OP_MODIFY,
 				      "point-to-point");
 
@@ -3575,15 +3591,8 @@ DEFPY_YANG(isis_mpls_if_ldp_sync, isis_mpls_if_ldp_sync_cmd,
       "[no] isis mpls ldp-sync",
       NO_STR "IS-IS routing protocol\n" MPLS_STR MPLS_LDP_SYNC_STR)
 {
-	if (!isis_iface_cfg_dnode(vty)) {
-		vty_out(vty, "ISIS is not enabled on this circuit\n");
-		return CMD_SUCCESS;
-	}
-
-	nb_cli_enqueue_change(vty, "./frr-isisd:isis/mpls/ldp-sync", NB_OP_MODIFY,
-			      no ? "false" : "true");
-
-	return nb_cli_apply_changes(vty, NULL);
+	return isis_iface_apply_change(vty, "./frr-isisd:isis/mpls/ldp-sync", NB_OP_MODIFY,
+				       no ? "false" : "true");
 }
 
 
@@ -3602,14 +3611,8 @@ DEFPY_YANG(isis_mpls_if_ldp_sync_holddown, isis_mpls_if_ldp_sync_holddown_cmd,
       "Time to wait for LDP-SYNC to occur before restoring interface metric\n"
       "Time in seconds\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
-		vty_out(vty, "ISIS is not enabled on this circuit\n");
-		return CMD_SUCCESS;
-	}
-
-	nb_cli_enqueue_change(vty, "./frr-isisd:isis/mpls/holddown", NB_OP_MODIFY, holddown_str);
-
-	return nb_cli_apply_changes(vty, NULL);
+	return isis_iface_apply_change(vty, "./frr-isisd:isis/mpls/holddown", NB_OP_MODIFY,
+				       holddown_str);
 }
 
 DEFPY_YANG(no_isis_mpls_if_ldp_sync_holddown, no_isis_mpls_if_ldp_sync_holddown_cmd,
@@ -3617,14 +3620,7 @@ DEFPY_YANG(no_isis_mpls_if_ldp_sync_holddown, no_isis_mpls_if_ldp_sync_holddown_
       NO_STR "IS-IS routing protocol\n" MPLS_STR NO_MPLS_LDP_SYNC_STR
 	      NO_MPLS_LDP_SYNC_HOLDDOWN_STR "Time in seconds\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
-		vty_out(vty, "ISIS is not enabled on this circuit\n");
-		return CMD_SUCCESS;
-	}
-
-	nb_cli_enqueue_change(vty, "./frr-isisd:isis/mpls/holddown", NB_OP_DESTROY, NULL);
-
-	return nb_cli_apply_changes(vty, NULL);
+	return isis_iface_apply_change(vty, "./frr-isisd:isis/mpls/holddown", NB_OP_DESTROY, NULL);
 }
 
 void cli_show_isis_mpls_if_ldp_sync_holddown(struct vty *vty, const struct lyd_node *dnode,
@@ -3659,19 +3655,17 @@ DEFPY_YANG(no_flex_algo, no_flex_algo_cmd, "no flex-algo (128-255)$algorithm",
 	   "Flexible Algorithm Number\n")
 {
 	char xpath[XPATH_MAXLEN + 37];
+	char what[64];
+	struct isis_cli_delete_entry entry = {
+		.xpath = xpath,
+		.what = what,
+		.absent = CMD_ERR_NO_MATCH,
+	};
 
-	snprintfrr(xpath, sizeof(xpath), "%s/flex-algos/flex-algo[flex-algo='%'" PRId64 "']",
+	snprintfrr(xpath, sizeof(xpath), "%s/flex-algos/flex-algo[flex-algo='%" PRId64 "']",
 		   VTY_CURR_XPATH, algorithm);
-
-	if (!yang_dnode_exists(vty->candidate_config->dnode, xpath)) {
-		vty_out(vty, "ISIS flex-algo %" PRId64 " isn't exist.\n", algorithm);
-		return CMD_ERR_NO_MATCH;
-	}
-
-	nb_cli_enqueue_change(vty, ".", NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes_clear_pending(vty,
-						  "./flex-algos/flex-algo[flex-algo='%" PRId64 "']",
-						  algorithm);
+	snprintfrr(what, sizeof(what), "ISIS flex-algo %" PRId64 " isn't exist.", algorithm);
+	return nb_cli_apply_computed_changes(vty, NULL, isis_cli_delete_entry_compute, &entry);
 }
 
 DEFPY_YANG(advertise_definition, advertise_definition_cmd,
@@ -3859,9 +3853,45 @@ void cli_show_isis_flex_algo_end(struct vty *vty, const struct lyd_node *dnode)
 	vty_out(vty, " !\n");
 }
 
+static struct cmd_node isis_node = {
+	.name = "isis",
+	.node = ISIS_NODE,
+	.parent_node = CONFIG_NODE,
+	.prompt = "%s(config-router)# ",
+};
+
+static struct cmd_node isis_flex_algo_node = {
+	.name = "isis-flex-algo",
+	.node = ISIS_FLEX_ALGO_NODE,
+	.parent_node = ISIS_NODE,
+	.prompt = "%s(config-router-flex-algo)# ",
+};
+
+static struct cmd_node isis_srv6_node = {
+	.name = "isis-srv6",
+	.node = ISIS_SRV6_NODE,
+	.parent_node = ISIS_NODE,
+	.prompt = "%s(config-router-srv6)# ",
+};
+
+static struct cmd_node isis_srv6_node_msd_node = {
+	.name = "isis-srv6-node-msd",
+	.node = ISIS_SRV6_NODE_MSD_NODE,
+	.parent_node = ISIS_SRV6_NODE,
+	.prompt = "%s(config-router-srv6-node-msd)# ",
+};
 
 void isis_cli_init(void)
 {
+	install_node(&isis_node);
+	install_default(ISIS_NODE);
+	install_node(&isis_flex_algo_node);
+	install_default(ISIS_FLEX_ALGO_NODE);
+	install_node(&isis_srv6_node);
+	install_default(ISIS_SRV6_NODE);
+	install_node(&isis_srv6_node_msd_node);
+	install_default(ISIS_SRV6_NODE_MSD_NODE);
+
 	install_element(CONFIG_NODE, &router_isis_cmd);
 	install_element(CONFIG_NODE, &no_router_isis_cmd);
 
@@ -3928,7 +3958,6 @@ void isis_cli_init(void)
 	install_element(ISIS_NODE, &no_isis_mpls_te_router_addr_cmd);
 	install_element(ISIS_NODE, &isis_mpls_te_router_addr_v6_cmd);
 	install_element(ISIS_NODE, &no_isis_mpls_te_router_addr_v6_cmd);
-	install_element(ISIS_NODE, &isis_mpls_te_inter_as_cmd);
 	install_element(ISIS_NODE, &isis_mpls_te_export_cmd);
 	install_element(ISIS_NODE, &no_isis_mpls_te_export_cmd);
 	install_element(ISIS_NODE, &isis_distribute_link_state_cmd);
@@ -4035,5 +4064,609 @@ void isis_cli_init(void)
 	install_element(ISIS_FLEX_ALGO_NODE, &metric_type_cmd);
 	install_element(ISIS_FLEX_ALGO_NODE, &priority_cmd);
 }
+
+
+/* The checks of frr-isisd that mgmtd runs on a commit before isisd sees it. */
+static int isis_cli_validate_candidate(const struct nb_config *candidate,
+				       const struct nb_config_cbs *changes, char *errmsg,
+				       size_t errmsg_len)
+{
+	return isis_config_check(candidate->dnode, changes, errmsg, errmsg_len);
+}
+
+/* The configuration text of frr-isisd, which mgmtd writes. */
+/* clang-format off */
+const struct frr_yang_module_info frr_isisd_cli_info = {
+	.name = "frr-isisd",
+	.ignore_cfg_cbs = true,
+	.validate_candidate = isis_cli_validate_candidate,
+	.nodes = {
+		{
+			.xpath = "/frr-isisd:isis/instance",
+			.cbs = {
+				.cli_show = cli_show_router_isis,
+				.cli_show_end = cli_show_router_isis_end,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/is-type",
+			.cbs = {
+				.cli_show = cli_show_isis_is_type,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/area-address",
+			.cbs = {
+				.cli_show = cli_show_isis_area_address,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/dynamic-hostname",
+			.cbs = {
+				.cli_show = cli_show_isis_dynamic_hostname,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/attach-send",
+			.cbs = {
+				.cli_show = cli_show_isis_attached_send,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/attach-receive-ignore",
+			.cbs = {
+				.cli_show = cli_show_isis_attached_receive,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/overload/enabled",
+			.cbs = {
+				.cli_show = cli_show_isis_overload,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/overload/on-startup",
+			.cbs = {
+				.cli_show = cli_show_isis_overload_on_startup,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/advertise-high-metrics",
+			.cbs = {
+				.cli_show = cli_show_advertise_high_metrics,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/leak",
+			.cbs = {
+				.cli_show = cli_show_isis_leak,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/metric-style",
+			.cbs = {
+				.cli_show = cli_show_isis_metric_style,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/purge-originator",
+			.cbs = {
+				.cli_show = cli_show_isis_purge_origin,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/admin-group-send-zero",
+			.cbs = {
+				.cli_show = cli_show_isis_admin_group_send_zero,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/asla-legacy-flag",
+			.cbs = {
+				.cli_show = cli_show_isis_asla_legacy_flag,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/lsp/mtu",
+			.cbs = {
+				.cli_show = cli_show_isis_lsp_mtu,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/advertise-passive-only",
+			.cbs = {
+				.cli_show = cli_show_advertise_passive_only,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/lsp/timers",
+			.cbs = {
+				.cli_show = cli_show_isis_lsp_timers,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/spf/ietf-backoff-delay",
+			.cbs = {
+				.cli_show = cli_show_isis_spf_ietf_backoff,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/spf/minimum-interval",
+			.cbs = {
+				.cli_show = cli_show_isis_spf_min_interval,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/spf/prefix-priorities/critical/access-list-name",
+			.cbs = {
+				.cli_show = cli_show_isis_spf_prefix_priority,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/spf/prefix-priorities/high/access-list-name",
+			.cbs = {
+				.cli_show = cli_show_isis_spf_prefix_priority,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/spf/prefix-priorities/medium/access-list-name",
+			.cbs = {
+				.cli_show = cli_show_isis_spf_prefix_priority,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/area-password",
+			.cbs = {
+				.cli_show = cli_show_isis_area_pwd,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/domain-password",
+			.cbs = {
+				.cli_show = cli_show_isis_domain_pwd,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/default-information-originate/ipv4",
+			.cbs = {
+				.cli_show = cli_show_isis_def_origin_ipv4,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/default-information-originate/ipv6",
+			.cbs = {
+				.cli_show = cli_show_isis_def_origin_ipv6,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/redistribute/ipv4",
+			.cbs = {
+				.cli_show = cli_show_isis_redistribute_ipv4,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/redistribute/ipv4/table",
+			.cbs = {
+				.cli_show = cli_show_isis_redistribute_ipv4_table,
+				.cli_cmp = cli_cmp_isis_redistribute_table,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/redistribute/ipv6",
+			.cbs = {
+				.cli_show = cli_show_isis_redistribute_ipv6,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/redistribute/ipv6/table",
+			.cbs = {
+				.cli_show = cli_show_isis_redistribute_ipv6_table,
+				.cli_cmp = cli_cmp_isis_redistribute_table,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/multi-topology/ipv4-multicast",
+			.cbs = {
+				.cli_show = cli_show_isis_mt_ipv4_multicast,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/multi-topology/ipv4-management",
+			.cbs = {
+				.cli_show = cli_show_isis_mt_ipv4_mgmt,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/multi-topology/ipv6-unicast",
+			.cbs = {
+				.cli_show = cli_show_isis_mt_ipv6_unicast,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/multi-topology/ipv6-multicast",
+			.cbs = {
+				.cli_show = cli_show_isis_mt_ipv6_multicast,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/multi-topology/ipv6-management",
+			.cbs = {
+				.cli_show = cli_show_isis_mt_ipv6_mgmt,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/multi-topology/ipv6-dstsrc",
+			.cbs = {
+				.cli_show = cli_show_isis_mt_ipv6_dstsrc,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-1/lfa/load-sharing",
+			.cbs = {
+				.cli_show = cli_show_isis_frr_lfa_load_sharing,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-1/lfa/priority-limit",
+			.cbs = {
+				.cli_show = cli_show_isis_frr_lfa_priority_limit,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-1/lfa/tiebreaker",
+			.cbs = {
+				.cli_show = cli_show_isis_frr_lfa_tiebreaker,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-1/remote-lfa/prefix-list",
+			.cbs = {
+				.cli_show = cli_show_isis_frr_remote_lfa_plist,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-2/lfa/load-sharing",
+			.cbs = {
+				.cli_show = cli_show_isis_frr_lfa_load_sharing,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-2/lfa/priority-limit",
+			.cbs = {
+				.cli_show = cli_show_isis_frr_lfa_priority_limit,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-2/lfa/tiebreaker",
+			.cbs = {
+				.cli_show = cli_show_isis_frr_lfa_tiebreaker,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-2/remote-lfa/prefix-list",
+			.cbs = {
+				.cli_show = cli_show_isis_frr_remote_lfa_plist,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/log-adjacency-changes",
+			.cbs = {
+				.cli_show = cli_show_isis_log_adjacency,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/log-pdu-drops",
+			.cbs = {
+				.cli_show = cli_show_isis_log_pdu_drops,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/mpls-te",
+			.cbs = {
+				.cli_show = cli_show_isis_mpls_te,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/mpls-te/router-address",
+			.cbs = {
+				.cli_show = cli_show_isis_mpls_te_router_addr,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/mpls-te/router-address-v6",
+			.cbs = {
+				.cli_show = cli_show_isis_mpls_te_router_addr_ipv6,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/mpls-te/export",
+			.cbs = {
+				.cli_show = cli_show_isis_mpls_te_export,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/distribute-link-state",
+			.cbs = {
+				.cli_show = cli_show_isis_distribute_link_state,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/segment-routing/enabled",
+			.cbs = {
+				.cli_show = cli_show_isis_sr_enabled,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/segment-routing/label-blocks",
+			.cbs = {
+				.cli_show = cli_show_isis_label_blocks,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/segment-routing/msd/node-msd",
+			.cbs = {
+				.cli_show = cli_show_isis_node_msd,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/segment-routing/prefix-sid-map/prefix-sid",
+			.cbs = {
+				.cli_show = cli_show_isis_prefix_sid,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/segment-routing/algorithm-prefix-sids/algorithm-prefix-sid",
+			.cbs = {
+				.cli_show = cli_show_isis_prefix_sid_algorithm,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/flex-algos/flex-algo",
+			.cbs = {
+				.cli_show = cli_show_isis_flex_algo,
+				.cli_show_end = cli_show_isis_flex_algo_end,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/segment-routing-srv6",
+			.cbs = {
+				.cli_show_end = cli_show_isis_srv6_end,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/segment-routing-srv6/enabled",
+			.cbs = {
+				.cli_show = cli_show_isis_srv6_enabled,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/segment-routing-srv6/locator",
+			.cbs = {
+				.cli_show = cli_show_isis_srv6_locator,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/segment-routing-srv6/msd/node-msd",
+			.cbs = {
+				.cli_show = cli_show_isis_srv6_node_msd,
+				.cli_show_end = cli_show_isis_srv6_node_msd_end,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/segment-routing-srv6/interface",
+			.cbs = {
+				.cli_show = cli_show_isis_srv6_interface,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/mpls/ldp-sync",
+			.cbs = {
+				.cli_show = cli_show_isis_mpls_ldp_sync,
+			},
+		},
+		{
+			.xpath = "/frr-isisd:isis/instance/mpls/ldp-sync/holddown",
+			.cbs = {
+				.cli_show = cli_show_isis_mpls_ldp_sync_holddown,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/circuit-type",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_circ_type,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/ipv4-routing",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_ipv4,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/ipv6-routing",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_ipv6,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/bfd-monitoring",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_bfd_monitoring,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/csnp-interval",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_csnp_interval,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/psnp-interval",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_psnp_interval,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/hello/padding",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_hello_padding,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/hello/interval",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_hello_interval,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/hello/multiplier",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_hello_multi,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/metric",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_metric,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/priority",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_priority,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/network-type",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_network_type,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/passive",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_passive,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/password",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_password,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/extended-sequence-number",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_esn,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/disable-three-way-handshake",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_threeway_shake,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/disable-p2p-periodic-csnp",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_periodic_csnp,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/ipv4-over-ipv6-nexthop",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_ipv4_over_ipv6_nexthop,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/standard",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_mt_standard,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/ipv4-multicast",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_mt_ipv4_multicast,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/ipv4-management",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_mt_ipv4_mgmt,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/ipv6-unicast",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_mt_ipv6_unicast,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/ipv6-multicast",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_mt_ipv6_multicast,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/ipv6-management",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_mt_ipv6_mgmt,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/ipv6-dstsrc",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_mt_ipv6_dstsrc,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/fast-reroute",
+			.cbs = {
+				.cli_show = cli_show_ip_isis_frr,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/fast-reroute/level-1/lfa/exclude-interface",
+			.cbs = {
+				.cli_show = cli_show_frr_lfa_exclude_interface,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/fast-reroute/level-1/remote-lfa/maximum-metric",
+			.cbs = {
+				.cli_show = cli_show_frr_remote_lfa_max_metric,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/fast-reroute/level-2/lfa/exclude-interface",
+			.cbs = {
+				.cli_show = cli_show_frr_lfa_exclude_interface,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/fast-reroute/level-2/remote-lfa/maximum-metric",
+			.cbs = {
+				.cli_show = cli_show_frr_remote_lfa_max_metric,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/mpls/ldp-sync",
+			.cbs = {
+				.cli_show = cli_show_isis_mpls_if_ldp_sync,
+			},
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/mpls/holddown",
+			.cbs = {
+				.cli_show = cli_show_isis_mpls_if_ldp_sync_holddown,
+			},
+		},
+		{
+			.xpath = NULL,
+		},
+	}
+};
+/* clang-format on */
 
 #endif /* ifndef FABRICD */

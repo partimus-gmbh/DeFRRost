@@ -1855,7 +1855,66 @@ struct isis_spftree *isis_run_hopcount_spf(struct isis_area *area, uint8_t *sysi
 	return spftree;
 }
 
-void isis_run_spf(struct isis_spftree *spftree)
+#ifndef FABRICD
+/* The tree of the flexible algorithm that every SPF run of it uses again. */
+static bool isis_flex_algo_spftree_is_own(const struct isis_spftree *spftree)
+{
+	struct flex_algo *fa = flex_algo_lookup(spftree->area->flex_algos, spftree->algorithm);
+	struct isis_flex_algo_data *data = fa ? fa->data : NULL;
+
+	return data && data->spftree[spftree->tree_id][spftree->level - 1] == spftree;
+}
+
+/*
+ * Whether SPF runs on a tree of a flexible algorithm: only where this node
+ * takes part in the algorithm (isis_flex_algo_participates()). If a node is
+ * configured to participate in a particular Flexible-Algorithm, but there
+ * is no valid Flex-Algorithm definition available for it, or the selected
+ * Flex-Algorithm definition includes calculation-type, metric-type,
+ * constraint, flag, or Sub-TLV that is not supported by the node, it MUST
+ * stop participating in such Flexible-Algorithm (RFC 9350).
+ *
+ * The algorithm's own tree also keeps the local LSP in line with the rule:
+ * it asks for a new LSP when the participation changes, and is cleared
+ * while there is none. A tree made for a protection calculation changes
+ * nothing, it runs or not.
+ */
+static bool isis_spf_flex_algo_runs(struct isis_spftree *spftree)
+{
+	struct isis_area *area = spftree->area;
+	bool enabled;
+
+	if (!flex_algo_id_valid(spftree->algorithm))
+		return true;
+	enabled = isis_flex_algo_participates(area, spftree->algorithm, spftree->level);
+	if (!isis_flex_algo_spftree_is_own(spftree))
+		return enabled;
+	if (enabled != isis_flex_algo_state(area, spftree->algorithm, spftree->level)) {
+		/* actual state is inconsistent with local LSP */
+		lsp_regenerate_schedule(area, area->is_type, 0);
+		return false;
+	}
+	if (!enabled) {
+		if (!CHECK_FLAG(spftree->flags, F_SPFTREE_DISABLED)) {
+			isis_spftree_clear(spftree);
+			SET_FLAG(spftree->flags, F_SPFTREE_DISABLED);
+			lsp_regenerate_schedule(area, area->is_type, 0);
+		}
+		return false;
+	}
+	if (CHECK_FLAG(spftree->flags, F_SPFTREE_DISABLED)) {
+		UNSET_FLAG(spftree->flags, F_SPFTREE_DISABLED);
+		lsp_regenerate_schedule(area, area->is_type, 0);
+	}
+	return true;
+}
+#endif /* ifndef FABRICD */
+
+/*
+ * Run SPF on the tree: whether it ran, which it does not without the
+ * root's LSP, or for a flexible algorithm this node takes no part in.
+ */
+bool isis_run_spf(struct isis_spftree *spftree)
 {
 	struct isis_lsp *root_lsp;
 	struct isis_vertex *root_vertex;
@@ -1863,9 +1922,7 @@ void isis_run_spf(struct isis_spftree *spftree)
 	struct timeval time_end;
 	struct isis_mt_router_info *mt_router_info;
 	uint16_t mtid = 0;
-#ifndef FABRICD
-	bool flex_algo_enabled;
-#endif /* ifndef FABRICD */
+	bool run = true;
 
 	/* Get time that can't roll backwards. */
 	monotime(&time_start);
@@ -1873,7 +1930,7 @@ void isis_run_spf(struct isis_spftree *spftree)
 	root_lsp = isis_root_system_lsp(spftree->lspdb, spftree->sysid);
 	if (root_lsp == NULL) {
 		zlog_err("ISIS-SPF: could not find own l%d LSP!", spftree->level);
-		return;
+		return false;
 	}
 
 	/* Get Multi-Topology ID. */
@@ -1898,75 +1955,45 @@ void isis_run_spf(struct isis_spftree *spftree)
 	}
 
 #ifndef FABRICD
-	/* If a node is configured to participate in a particular Flexible-
-	 * Algorithm, but there is no valid Flex-Algorithm definition available
-	 * for it, or the selected Flex-Algorithm definition includes
-	 * calculation-type, metric-type, constraint, flag, or Sub-TLV that is
-	 * not supported by the node, it MUST stop participating in such
-	 * Flexible-Algorithm.
-	 */
-	if (flex_algo_id_valid(spftree->algorithm)) {
-		flex_algo_enabled = isis_flex_algo_elected_supported(spftree->algorithm,
-								     spftree->area, spftree->level);
-		if (flex_algo_enabled !=
-		    isis_flex_algo_state(spftree->area, spftree->algorithm, spftree->level)) {
-			/* actual state is inconsistent with local LSP */
-			lsp_regenerate_schedule(spftree->area, spftree->area->is_type, 0);
-			goto out;
-		}
-		if (!flex_algo_enabled) {
-			if (!CHECK_FLAG(spftree->flags, F_SPFTREE_DISABLED)) {
-				isis_spftree_clear(spftree);
-				SET_FLAG(spftree->flags, F_SPFTREE_DISABLED);
-				lsp_regenerate_schedule(spftree->area, spftree->area->is_type, 0);
-			}
-			goto out;
-		}
-	}
+	run = isis_spf_flex_algo_runs(spftree);
 #endif /* ifndef FABRICD */
 
-	/*
-	 * C.2.5 Step 0
-	 */
-	init_spt(spftree, mtid);
-	/*              a) */
-	root_vertex = isis_spf_add_root(spftree);
-	/*              b) */
-	isis_spf_build_adj_list(spftree, root_lsp);
-	isis_spf_preload_tent(spftree, spftree->sysid, root_lsp, root_vertex);
+	if (run) {
+		/*
+		 * C.2.5 Step 0
+		 */
+		init_spt(spftree, mtid);
+		/*              a) */
+		root_vertex = isis_spf_add_root(spftree);
+		/*              b) */
+		isis_spf_build_adj_list(spftree, root_lsp);
+		isis_spf_preload_tent(spftree, spftree->sysid, root_lsp, root_vertex);
 
-	/*
-	 * C.2.7 Step 2
-	 */
-	if (!isis_vertex_queue_count(&spftree->tents) && (IS_DEBUG_SPF_EVENTS)) {
-		zlog_warn("ISIS-SPF: TENT is empty SPF-root:%s",
-			  print_sys_hostname(spftree->sysid));
+		/*
+		 * C.2.7 Step 2
+		 */
+		if (!isis_vertex_queue_count(&spftree->tents) && (IS_DEBUG_SPF_EVENTS)) {
+			zlog_warn("ISIS-SPF: TENT is empty SPF-root:%s",
+				  print_sys_hostname(spftree->sysid));
+		}
+
+		isis_spf_loop(spftree, spftree->sysid);
 	}
 
-	isis_spf_loop(spftree, spftree->sysid);
-
-
-#ifndef FABRICD
-	/* flex-algo */
-	if (CHECK_FLAG(spftree->flags, F_SPFTREE_DISABLED)) {
-		UNSET_FLAG(spftree->flags, F_SPFTREE_DISABLED);
-		lsp_regenerate_schedule(spftree->area, spftree->area->is_type, 0);
-	}
-
-out:
-#endif /* ifndef FABRICD */
 	spftree->runcount++;
 	spftree->last_run_timestamp = time(NULL);
 	spftree->last_run_monotime = monotime(&time_end);
 	spftree->last_run_duration = ((time_end.tv_sec - time_start.tv_sec) * 1000000) +
 				     (time_end.tv_usec - time_start.tv_usec);
+	return run;
 }
 
 static void isis_run_spf_with_protection(struct isis_area *area, struct isis_spftree *spftree)
 {
-	/* Run forward SPF locally. */
+	/* Run forward SPF locally: no protection for a tree that did not run. */
 	memcpy(spftree->sysid, area->isis->sysid, ISIS_SYS_ID_LEN);
-	isis_run_spf(spftree);
+	if (!isis_run_spf(spftree))
+		return;
 
 	/* Run LFA protection if configured. */
 	if (area->lfa_protected_links[spftree->level - 1] > 0 ||
@@ -2648,8 +2675,12 @@ static void show_isis_flex_algo_elected(struct vty *vty, struct flex_algo *fa,
 	fad_supported = isis_flex_algo_supported(&router_fad->fad);
 	vty_out(vty, "  Priority: %d\n", router_fad->fad.priority);
 	vty_out(vty, "  Equal to local: %s\n", fad_identical ? "yes" : "no");
-	vty_out(vty, "  Local state: %s\n",
-		fad_supported ? "enabled" : "disabled (unsupported definition)");
+	if (isis_flex_algo_participates(area, fa->algorithm, level))
+		vty_out(vty, "  Local state: enabled\n");
+	else if (!fad_supported)
+		vty_out(vty, "  Local state: disabled (unsupported definition)\n");
+	else
+		vty_out(vty, "  Local state: disabled (needs segment routing and a router ID)\n");
 	vty_out(vty, "  Calculation type: ");
 	if (router_fad->fad.calc_type == 0)
 		vty_out(vty, "spf\n");

@@ -273,9 +273,11 @@ void mgmt_txn_handle_tree_data_reply(struct mgmt_be_client_adapter *adapter,
 	if (!err) {
 		/* TODO: we could merge ly_errs here if it's not binary */
 
-		if (!get_tree->client_results)
+		/* the backend's own part, not what it holds of another's */
+		mgmt_be_oper_bound(adapter, &tree);
+		if (tree && !get_tree->client_results)
 			get_tree->client_results = tree;
-		else
+		else if (tree)
 			err = lyd_merge_siblings(&get_tree->client_results, tree,
 						 LYD_MERGE_DESTRUCT);
 		if (err) {

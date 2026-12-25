@@ -9,6 +9,27 @@
 
 extern const struct frr_yang_module_info frr_isisd_info;
 
+/*
+ * isis_cli.c, built into mgmtd: the configuration commands of isisd, its
+ * nodes and the text of the configuration of frr-isisd.
+ */
+extern const struct frr_yang_module_info frr_isisd_cli_info;
+void isis_cli_init(void);
+
+/*
+ * isis_nb_check.c: the checks of frr-isisd that need nothing but the
+ * configuration, run by isisd on the node it validates and by mgmtd on every
+ * commit of frr-isisd. isis_config_check() runs each on the nodes that changes
+ * creates or modifies (NULL: on every node of tree).
+ */
+int isis_area_address_check(const struct lyd_node *dnode, char *errmsg, size_t errmsg_len);
+int isis_key_chain_name_check(const struct lyd_node *dnode, char *errmsg, size_t errmsg_len);
+int isis_label_bound_check(const struct lyd_node *dnode, char *errmsg, size_t errmsg_len);
+int isis_flex_algo_dplane_check(const struct lyd_node *dnode, char *errmsg, size_t errmsg_len);
+int isis_ldp_sync_check(const struct lyd_node *dnode, char *errmsg, size_t errmsg_len);
+int isis_config_check(const struct lyd_node *tree, const struct nb_config_cbs *changes,
+		      char *errmsg, size_t errmsg_len);
+
 /* Forward declaration(s). */
 struct isis_area;
 struct isis_circuit;

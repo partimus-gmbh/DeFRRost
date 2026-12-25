@@ -24,6 +24,20 @@ must be too.
 
 .. include:: config-include.rst
 
+*isisd* is a backend of *mgmtd*. *mgmtd* holds the configuration of *isisd*:
+the ``router isis`` nodes, the IS-IS settings of the interfaces, the key
+chains and affinity maps they use, and the host and logging settings.
+*mgmtd* reads it from :file:`frr.conf` (or :file:`isisd.conf`) and gives it
+to *isisd* every time *isisd* connects, so *isisd* restarted alone gets its
+instances back. *isisd* generates its LSPs once that configuration is
+applied, and not again when it is given unchanged (*mgmtd* restarted with the
+same configuration). *isisd* reads no configuration file itself, ignores
+SIGHUP, and keeps its own ``show``, ``clear`` and ``debug`` commands. Its own
+vty takes no configuration line. The dynamic hostname *isisd* advertises is
+the ``hostname`` mgmtd holds: a change of it is advertised at once.
+
+*fabricd* is configured as before, in its own vty and file.
+
 .. _isis-router:
 
 ISIS router
@@ -238,6 +252,7 @@ ISIS interface
    instance must be the same as the one used to configure the ISIS process (see
    command :clicmd:`router isis WORD`). To enable IPv4, issue ``ip router isis
    WORD``; to enable IPv6, issue ``ipv6 router isis WORD``.
+   Changing the WORD of an interface moves it to the other instance.
 
 BFD monitoring can be enabled for IS-IS adjacencies on an interface with
 :clicmd:`isis bfd`. BFD provides faster failure detection than the IS-IS hello
@@ -292,7 +307,10 @@ sessions.
 
 .. clicmd:: isis network point-to-point
 
-   Set network type to 'Point-to-Point' (broadcast by default).
+   Set network type to 'Point-to-Point' (broadcast by default). The
+   interface has the last word: a loopback stays a loopback and a
+   point-to-point link stays point-to-point. Where the configured type is not
+   applied, *isisd* logs it and ``show isis interface detail`` says why.
 
 .. clicmd:: isis passive
 
@@ -337,10 +355,12 @@ sessions.
    up, as described in :rfc:`5303`, instead of every ``isis csnp-interval``.
    This saves bandwidth, at the cost of the periodic database check.
    Periodic CSNPs are enabled by default. While they are disabled,
-   ``isis csnp-interval`` is not used on point-to-point circuits, and setting
-   a CSNP interval other than the default prints a warning. On a broadcast
-   circuit the DIS keeps sending periodic CSNPs: the setting has no effect
-   there, and setting it prints a warning.
+   ``isis csnp-interval`` is not used on point-to-point circuits: on an
+   interface configured ``isis network point-to-point`` setting a CSNP
+   interval other than the default prints a warning. On a broadcast circuit
+   the DIS keeps sending periodic CSNPs: the setting has no effect there.
+   Where the interface decides the circuit's type, *isisd* logs what of
+   these settings has no effect on the circuit.
 
 .. clicmd:: isis ipv4-over-ipv6-nexthop
 

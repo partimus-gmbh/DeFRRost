@@ -33,9 +33,7 @@ extern void isis_ldp_sync_ldp_fail(struct isis_circuit *circuit);
 extern int isis_ldp_sync_state_update(struct ldp_igp_sync_if_state state);
 extern int isis_ldp_sync_announce_update(struct ldp_igp_sync_announce announce);
 extern void isis_ldp_sync_state_req_msg(struct isis_circuit *circuit);
-extern void isis_ldp_sync_set_if_metric(struct isis_circuit *circuit,
-					bool run_regen);
-extern bool isis_ldp_sync_if_metric_config(struct isis_circuit *circuit,
-					   int level, int metric);
+extern void isis_ldp_sync_set_if_metric(struct isis_circuit *circuit);
+extern bool isis_ldp_sync_holds_metric(const struct isis_circuit *circuit);
 extern void isis_ldp_sync_init(void);
 #endif /* _ZEBRA_ISIS_LDP_SYNC_H */

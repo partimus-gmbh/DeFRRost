@@ -121,19 +121,9 @@ void isis_mpls_te_disable(struct isis_area *area)
 	/* Remove Link State Database */
 	ls_ted_clean(area->mta->ted);
 
-	/* Disable Extended SubTLVs on all circuit */
-	frr_each (isis_circuit_list, &area->circuit_list, circuit) {
-		if (!IS_EXT_TE(circuit->ext))
-			continue;
-
-		/* disable MPLS_TE Circuit keeping SR one's */
-		if (IS_SUBTLV(circuit->ext, EXT_ADJ_SID))
-			circuit->ext->status = EXT_ADJ_SID;
-		else if (IS_SUBTLV(circuit->ext, EXT_LAN_ADJ_SID))
-			circuit->ext->status = EXT_LAN_ADJ_SID;
-		else
-			circuit->ext->status = 0;
-	}
+	/* Disable Extended SubTLVs on all circuit, keeping what SRv6 needs */
+	frr_each (isis_circuit_list, &area->circuit_list, circuit)
+		isis_link_params_update(circuit, circuit->interface);
 }
 
 void isis_mpls_te_term(struct isis_area *area)
@@ -307,8 +297,28 @@ void isis_link_params_update_asla(struct isis_circuit *circuit, struct interface
 	}
 }
 
-/* Main initialization / update function of the MPLS TE Circuit context */
-/* Call when interface TE Link parameters are modified */
+/* Reset the TE subTLVs of ext, keeping the SIDs of the adjacencies. */
+static void isis_ext_subtlvs_keep_sids(struct isis_ext_subtlvs *ext)
+{
+	if (IS_SUBTLV(ext, EXT_ADJ_SID))
+		ext->status = EXT_ADJ_SID;
+	else if (IS_SUBTLV(ext, EXT_LAN_ADJ_SID))
+		ext->status = EXT_LAN_ADJ_SID;
+	else if (IS_SUBTLV(ext, EXT_SRV6_LAN_ENDX_SID))
+		ext->status = EXT_SRV6_LAN_ENDX_SID;
+	else if (IS_SUBTLV(ext, EXT_SRV6_ENDX_SID))
+		ext->status = EXT_SRV6_ENDX_SID;
+	else
+		ext->status = 0;
+}
+
+/*
+ * Main initialization / update function of the MPLS TE Circuit context:
+ * the TE subTLVs of the circuit from the link parameters of its interface
+ * where its area advertises them (MPLS TE or SRv6 on), none elsewhere.
+ * Called when the link parameters, the area of the circuit or the TE of
+ * the area change.
+ */
 void isis_link_params_update(struct isis_circuit *circuit, struct interface *ifp)
 {
 	int i;
@@ -317,8 +327,14 @@ void isis_link_params_update(struct isis_circuit *circuit, struct interface *ifp
 	struct isis_ext_subtlvs *ext;
 
 	/* Check if TE should be advertised (MPLS TE or SRv6 enabled). */
-	if (!circuit->area || (!IS_MPLS_TE(circuit->area->mta) && !IS_SRV6_ENABLED(circuit->area)))
+	if (!circuit->area ||
+	    (!IS_MPLS_TE(circuit->area->mta) && !IS_SRV6_ENABLED(circuit->area))) {
+		if (circuit->ext) {
+			isis_ext_subtlvs_keep_sids(circuit->ext);
+			list_delete_all_node(circuit->ext->aslas);
+		}
 		return;
+	}
 
 	/* Sanity Check */
 	if (ifp == NULL)
@@ -471,16 +487,7 @@ void isis_link_params_update(struct isis_circuit *circuit, struct interface *ifp
 	} else {
 		te_debug("  |- Reset Extended subTLVs status 0x%x", ext->status);
 		/* Reset TE subTLVs keeping SR one's */
-		if (IS_SUBTLV(ext, EXT_ADJ_SID))
-			ext->status = EXT_ADJ_SID;
-		else if (IS_SUBTLV(ext, EXT_LAN_ADJ_SID))
-			ext->status = EXT_LAN_ADJ_SID;
-		else if (IS_SUBTLV(ext, EXT_SRV6_LAN_ENDX_SID))
-			ext->status = EXT_SRV6_LAN_ENDX_SID;
-		else if (IS_SUBTLV(ext, EXT_SRV6_ENDX_SID))
-			ext->status = EXT_SRV6_ENDX_SID;
-		else
-			ext->status = 0;
+		isis_ext_subtlvs_keep_sids(ext);
 	}
 
 	isis_link_params_update_asla(circuit, ifp);

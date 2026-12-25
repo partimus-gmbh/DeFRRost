@@ -18,8 +18,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance",
 			.cbs = {
-				.cli_show = cli_show_router_isis,
-				.cli_show_end = cli_show_router_isis_end,
 				.create = isis_instance_create,
 				.destroy = isis_instance_destroy,
 			},
@@ -28,14 +26,12 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/is-type",
 			.cbs = {
-				.cli_show = cli_show_isis_is_type,
 				.modify = isis_instance_is_type_modify,
 			},
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/area-address",
 			.cbs = {
-				.cli_show = cli_show_isis_area_address,
 				.create = isis_instance_area_address_create,
 				.destroy = isis_instance_area_address_destroy,
 			},
@@ -43,21 +39,18 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/dynamic-hostname",
 			.cbs = {
-				.cli_show = cli_show_isis_dynamic_hostname,
 				.modify = isis_instance_dynamic_hostname_modify,
 			},
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/attach-send",
 			.cbs = {
-				.cli_show = cli_show_isis_attached_send,
 				.modify = isis_instance_attached_send_modify,
 			},
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/attach-receive-ignore",
 			.cbs = {
-				.cli_show = cli_show_isis_attached_receive,
 				.modify = isis_instance_attached_receive_modify,
 			},
 		},
@@ -70,28 +63,24 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/overload/enabled",
 			.cbs = {
-				.cli_show = cli_show_isis_overload,
 				.modify = isis_instance_overload_enabled_modify,
 			}
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/overload/on-startup",
 			.cbs = {
-				.cli_show = cli_show_isis_overload_on_startup,
 				.modify = isis_instance_overload_on_startup_modify,
 			}
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/advertise-high-metrics",
 			.cbs = {
-				.cli_show = cli_show_advertise_high_metrics,
 				.modify = isis_instance_advertise_high_metrics_modify,
 			}
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/leak",
 			.cbs = {
-				.cli_show = cli_show_isis_leak,
 				.create = isis_instance_leak_create,
 				.destroy = isis_instance_leak_destroy,
 			}
@@ -99,49 +88,37 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/metric-style",
 			.cbs = {
-				.cli_show = cli_show_isis_metric_style,
 				.modify = isis_instance_metric_style_modify,
 			},
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/purge-originator",
 			.cbs = {
-				.cli_show = cli_show_isis_purge_origin,
 				.modify = isis_instance_purge_originator_modify,
 			},
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/admin-group-send-zero",
 			.cbs = {
-				.cli_show = cli_show_isis_admin_group_send_zero,
 				.modify = isis_instance_admin_group_send_zero_modify,
 			},
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/asla-legacy-flag",
 			.cbs = {
-				.cli_show = cli_show_isis_asla_legacy_flag,
 				.modify = isis_instance_asla_legacy_flag_modify,
 			},
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/lsp/mtu",
 			.cbs = {
-				.cli_show = cli_show_isis_lsp_mtu,
 				.modify = isis_instance_lsp_mtu_modify,
 			},
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/advertise-passive-only",
 			.cbs = {
-				.cli_show = cli_show_advertise_passive_only,
 				.modify = isis_instance_advertise_passive_only_modify,
-			},
-		},
-		{
-			.xpath = "/frr-isisd:isis/instance/lsp/timers",
-			.cbs = {
-				.cli_show = cli_show_isis_lsp_timers,
 			},
 		},
 		{
@@ -184,7 +161,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.xpath = "/frr-isisd:isis/instance/spf/ietf-backoff-delay",
 			.cbs = {
 				.apply_finish = ietf_backoff_delay_apply_finish,
-				.cli_show = cli_show_isis_spf_ietf_backoff,
 				.create = isis_instance_spf_ietf_backoff_delay_create,
 				.destroy = isis_instance_spf_ietf_backoff_delay_destroy,
 			},
@@ -220,12 +196,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			},
 		},
 		{
-			.xpath = "/frr-isisd:isis/instance/spf/minimum-interval",
-			.cbs = {
-				.cli_show = cli_show_isis_spf_min_interval,
-			},
-		},
-		{
 			.xpath = "/frr-isisd:isis/instance/spf/minimum-interval/level-1",
 			.cbs = {
 				.modify = isis_instance_spf_minimum_interval_level_1_modify,
@@ -240,7 +210,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/spf/prefix-priorities/critical/access-list-name",
 			.cbs = {
-				.cli_show = cli_show_isis_spf_prefix_priority,
 				.modify = isis_instance_spf_prefix_priorities_critical_access_list_name_modify,
 				.destroy = isis_instance_spf_prefix_priorities_critical_access_list_name_destroy,
 			}
@@ -248,7 +217,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/spf/prefix-priorities/high/access-list-name",
 			.cbs = {
-				.cli_show = cli_show_isis_spf_prefix_priority,
 				.modify = isis_instance_spf_prefix_priorities_high_access_list_name_modify,
 				.destroy = isis_instance_spf_prefix_priorities_high_access_list_name_destroy,
 			}
@@ -256,7 +224,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/spf/prefix-priorities/medium/access-list-name",
 			.cbs = {
-				.cli_show = cli_show_isis_spf_prefix_priority,
 				.modify = isis_instance_spf_prefix_priorities_medium_access_list_name_modify,
 				.destroy = isis_instance_spf_prefix_priorities_medium_access_list_name_destroy,
 			}
@@ -265,7 +232,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.xpath = "/frr-isisd:isis/instance/area-password",
 			.cbs = {
 				.apply_finish = area_password_apply_finish,
-				.cli_show = cli_show_isis_area_pwd,
 				.create = isis_instance_area_password_create,
 				.destroy = isis_instance_area_password_destroy,
 			},
@@ -308,7 +274,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.xpath = "/frr-isisd:isis/instance/domain-password",
 			.cbs = {
 				.apply_finish = domain_password_apply_finish,
-				.cli_show = cli_show_isis_domain_pwd,
 				.create = isis_instance_domain_password_create,
 				.destroy = isis_instance_domain_password_destroy,
 			},
@@ -351,7 +316,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.xpath = "/frr-isisd:isis/instance/default-information-originate/ipv4",
 			.cbs = {
 				.apply_finish = default_info_origin_ipv4_apply_finish,
-				.cli_show = cli_show_isis_def_origin_ipv4,
 				.create = isis_instance_default_information_originate_ipv4_create,
 				.destroy = isis_instance_default_information_originate_ipv4_destroy,
 			},
@@ -379,7 +343,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.xpath = "/frr-isisd:isis/instance/default-information-originate/ipv6",
 			.cbs = {
 				.apply_finish = default_info_origin_ipv6_apply_finish,
-				.cli_show = cli_show_isis_def_origin_ipv6,
 				.create = isis_instance_default_information_originate_ipv6_create,
 				.destroy = isis_instance_default_information_originate_ipv6_destroy,
 			},
@@ -407,7 +370,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.xpath = "/frr-isisd:isis/instance/redistribute/ipv4",
 			.cbs = {
 				.apply_finish = redistribute_ipv4_apply_finish,
-				.cli_show = cli_show_isis_redistribute_ipv4,
 				.create = isis_instance_redistribute_ipv4_create,
 				.destroy = isis_instance_redistribute_ipv4_destroy,
 			},
@@ -429,8 +391,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/redistribute/ipv4/table",
 			.cbs = {
-				.cli_show = cli_show_isis_redistribute_ipv4_table,
-                                .cli_cmp = cli_cmp_isis_redistribute_table,
 				.create = isis_instance_redistribute_ipv4_table_create,
 				.destroy = isis_instance_redistribute_ipv4_table_destroy,
 			},
@@ -452,7 +412,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.xpath = "/frr-isisd:isis/instance/redistribute/ipv6",
 			.cbs = {
 				.apply_finish = redistribute_ipv6_apply_finish,
-				.cli_show = cli_show_isis_redistribute_ipv6,
 				.create = isis_instance_redistribute_ipv6_create,
 				.destroy = isis_instance_redistribute_ipv6_destroy,
 			},
@@ -474,8 +433,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/redistribute/ipv6/table",
 			.cbs = {
-				.cli_show = cli_show_isis_redistribute_ipv6_table,
-				.cli_cmp = cli_cmp_isis_redistribute_table,
 				.create = isis_instance_redistribute_ipv6_table_create,
 				.destroy = isis_instance_redistribute_ipv6_table_destroy,
 			},
@@ -496,7 +453,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/multi-topology/ipv4-multicast",
 			.cbs = {
-				.cli_show = cli_show_isis_mt_ipv4_multicast,
 				.create = isis_instance_multi_topology_ipv4_multicast_create,
 				.destroy = isis_instance_multi_topology_ipv4_multicast_destroy,
 			},
@@ -510,7 +466,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/multi-topology/ipv4-management",
 			.cbs = {
-				.cli_show = cli_show_isis_mt_ipv4_mgmt,
 				.create = isis_instance_multi_topology_ipv4_management_create,
 				.destroy = isis_instance_multi_topology_ipv4_management_destroy,
 			},
@@ -524,7 +479,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/multi-topology/ipv6-unicast",
 			.cbs = {
-				.cli_show = cli_show_isis_mt_ipv6_unicast,
 				.create = isis_instance_multi_topology_ipv6_unicast_create,
 				.destroy = isis_instance_multi_topology_ipv6_unicast_destroy,
 			},
@@ -538,7 +492,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/multi-topology/ipv6-multicast",
 			.cbs = {
-				.cli_show = cli_show_isis_mt_ipv6_multicast,
 				.create = isis_instance_multi_topology_ipv6_multicast_create,
 				.destroy = isis_instance_multi_topology_ipv6_multicast_destroy,
 			},
@@ -552,7 +505,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/multi-topology/ipv6-management",
 			.cbs = {
-				.cli_show = cli_show_isis_mt_ipv6_mgmt,
 				.create = isis_instance_multi_topology_ipv6_management_create,
 				.destroy = isis_instance_multi_topology_ipv6_management_destroy,
 			},
@@ -566,7 +518,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/multi-topology/ipv6-dstsrc",
 			.cbs = {
-				.cli_show = cli_show_isis_mt_ipv6_dstsrc,
 				.create = isis_instance_multi_topology_ipv6_dstsrc_create,
 				.destroy = isis_instance_multi_topology_ipv6_dstsrc_destroy,
 			},
@@ -580,14 +531,12 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-1/lfa/load-sharing",
 			.cbs = {
-				.cli_show = cli_show_isis_frr_lfa_load_sharing,
 				.modify = isis_instance_fast_reroute_level_1_lfa_load_sharing_modify,
 			}
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-1/lfa/priority-limit",
 			.cbs = {
-				.cli_show = cli_show_isis_frr_lfa_priority_limit,
 				.modify = isis_instance_fast_reroute_level_1_lfa_priority_limit_modify,
 				.destroy = isis_instance_fast_reroute_level_1_lfa_priority_limit_destroy,
 			}
@@ -595,7 +544,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-1/lfa/tiebreaker",
 			.cbs = {
-				.cli_show = cli_show_isis_frr_lfa_tiebreaker,
 				.create = isis_instance_fast_reroute_level_1_lfa_tiebreaker_create,
 				.destroy = isis_instance_fast_reroute_level_1_lfa_tiebreaker_destroy,
 			}
@@ -603,7 +551,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-1/remote-lfa/prefix-list",
 			.cbs = {
-				.cli_show = cli_show_isis_frr_remote_lfa_plist,
 				.modify = isis_instance_fast_reroute_level_1_remote_lfa_prefix_list_modify,
 				.destroy = isis_instance_fast_reroute_level_1_remote_lfa_prefix_list_destroy,
 			}
@@ -611,14 +558,12 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-2/lfa/load-sharing",
 			.cbs = {
-				.cli_show = cli_show_isis_frr_lfa_load_sharing,
 				.modify = isis_instance_fast_reroute_level_2_lfa_load_sharing_modify,
 			}
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-2/lfa/priority-limit",
 			.cbs = {
-				.cli_show = cli_show_isis_frr_lfa_priority_limit,
 				.modify = isis_instance_fast_reroute_level_2_lfa_priority_limit_modify,
 				.destroy = isis_instance_fast_reroute_level_2_lfa_priority_limit_destroy,
 			}
@@ -626,7 +571,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-2/lfa/tiebreaker",
 			.cbs = {
-				.cli_show = cli_show_isis_frr_lfa_tiebreaker,
 				.create = isis_instance_fast_reroute_level_2_lfa_tiebreaker_create,
 				.destroy = isis_instance_fast_reroute_level_2_lfa_tiebreaker_destroy,
 			}
@@ -634,7 +578,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/fast-reroute/level-2/remote-lfa/prefix-list",
 			.cbs = {
-				.cli_show = cli_show_isis_frr_remote_lfa_plist,
 				.modify = isis_instance_fast_reroute_level_2_remote_lfa_prefix_list_modify,
 				.destroy = isis_instance_fast_reroute_level_2_remote_lfa_prefix_list_destroy,
 			}
@@ -642,21 +585,18 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/log-adjacency-changes",
 			.cbs = {
-				.cli_show = cli_show_isis_log_adjacency,
 				.modify = isis_instance_log_adjacency_changes_modify,
 			},
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/log-pdu-drops",
 			.cbs = {
-				.cli_show = cli_show_isis_log_pdu_drops,
 				.modify = isis_instance_log_pdu_drops_modify,
 			},
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/mpls-te",
 			.cbs = {
-				.cli_show = cli_show_isis_mpls_te,
 				.create = isis_instance_mpls_te_create,
 				.destroy = isis_instance_mpls_te_destroy,
 			},
@@ -664,7 +604,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/mpls-te/router-address",
 			.cbs = {
-				.cli_show = cli_show_isis_mpls_te_router_addr,
 				.destroy = isis_instance_mpls_te_router_address_destroy,
 				.modify = isis_instance_mpls_te_router_address_modify,
 			},
@@ -672,7 +611,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/mpls-te/router-address-v6",
 			.cbs = {
-				.cli_show = cli_show_isis_mpls_te_router_addr_ipv6,
 				.destroy = isis_instance_mpls_te_router_address_ipv6_destroy,
 				.modify = isis_instance_mpls_te_router_address_ipv6_modify,
 			}
@@ -680,14 +618,12 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/mpls-te/export",
 			.cbs = {
-				.cli_show = cli_show_isis_mpls_te_export,
 				.modify = isis_instance_mpls_te_export_modify,
 			},
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/distribute-link-state",
 			.cbs = {
-				.cli_show = cli_show_isis_distribute_link_state,
 				.modify = isis_instance_distribute_link_state_modify,
 			},
 		},
@@ -695,14 +631,12 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.xpath = "/frr-isisd:isis/instance/segment-routing/enabled",
 			.cbs = {
 				.modify = isis_instance_segment_routing_enabled_modify,
-				.cli_show = cli_show_isis_sr_enabled,
 			},
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/segment-routing/label-blocks",
 			.cbs = {
 				.pre_validate = isis_instance_segment_routing_label_blocks_pre_validate,
-				.cli_show = cli_show_isis_label_blocks,
 			},
 		},
 		{
@@ -746,7 +680,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.cbs = {
 				.modify = isis_instance_segment_routing_msd_node_msd_modify,
 				.destroy = isis_instance_segment_routing_msd_node_msd_destroy,
-				.cli_show = cli_show_isis_node_msd,
 			},
 		},
 		{
@@ -756,7 +689,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 				.destroy = isis_instance_segment_routing_prefix_sid_map_prefix_sid_destroy,
 				.pre_validate = isis_instance_segment_routing_prefix_sid_map_prefix_sid_pre_validate,
 				.apply_finish = isis_instance_segment_routing_prefix_sid_map_prefix_sid_apply_finish,
-				.cli_show = cli_show_isis_prefix_sid,
 			},
 		},
 		{
@@ -790,7 +722,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 				.destroy = isis_instance_segment_routing_algorithm_prefix_sid_destroy,
 				.pre_validate = isis_instance_segment_routing_algorithm_prefix_sid_pre_validate,
 				.apply_finish = isis_instance_segment_routing_algorithm_prefix_sid_apply_finish,
-				.cli_show = cli_show_isis_prefix_sid_algorithm,
 			},
 		},
 		{
@@ -820,8 +751,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/flex-algos/flex-algo",
 			.cbs = {
-				.cli_show = cli_show_isis_flex_algo,
-				.cli_show_end = cli_show_isis_flex_algo_end,
 				.create = isis_instance_flex_algo_create,
 				.destroy = isis_instance_flex_algo_destroy,
 			},
@@ -896,16 +825,9 @@ const struct frr_yang_module_info frr_isisd_info = {
 			},
 		},
 		{
-			.xpath = "/frr-isisd:isis/instance/segment-routing-srv6",
-			.cbs = {
-				.cli_show_end = cli_show_isis_srv6_end,
-			},
-		},
-		{
 			.xpath = "/frr-isisd:isis/instance/segment-routing-srv6/enabled",
 			.cbs = {
 				.modify = isis_instance_segment_routing_srv6_enabled_modify,
-				.cli_show = cli_show_isis_srv6_enabled,
 			},
 		},
 		{
@@ -913,7 +835,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.cbs = {
 				.modify = isis_instance_segment_routing_srv6_locator_modify,
 				.destroy = isis_instance_segment_routing_srv6_locator_destroy,
-				.cli_show = cli_show_isis_srv6_locator,
 			},
 		},
 		{
@@ -941,23 +862,14 @@ const struct frr_yang_module_info frr_isisd_info = {
 			},
 		},
 		{
-			.xpath = "/frr-isisd:isis/instance/segment-routing-srv6/msd/node-msd",
-			.cbs = {
-				.cli_show = cli_show_isis_srv6_node_msd,
-				.cli_show_end = cli_show_isis_srv6_node_msd_end,
-			},
-		},
-		{
 			.xpath = "/frr-isisd:isis/instance/segment-routing-srv6/interface",
 			.cbs = {
 				.modify = isis_instance_segment_routing_srv6_interface_modify,
-				.cli_show = cli_show_isis_srv6_interface,
 			},
 		},
 		{
 			.xpath = "/frr-isisd:isis/instance/mpls/ldp-sync",
 			.cbs = {
-				.cli_show = cli_show_isis_mpls_ldp_sync,
 				.create = isis_instance_mpls_ldp_sync_create,
 				.destroy = isis_instance_mpls_ldp_sync_destroy,
 			},
@@ -965,7 +877,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-isisd:isis/instance/mpls/ldp-sync/holddown",
 			.cbs = {
-				.cli_show = cli_show_isis_mpls_ldp_sync_holddown,
 				.modify = isis_instance_mpls_ldp_sync_holddown_modify,
 			},
 		},
@@ -985,21 +896,18 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/circuit-type",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_circ_type,
 				.modify = lib_interface_isis_circuit_type_modify,
 			},
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/ipv4-routing",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_ipv4,
 				.modify = lib_interface_isis_ipv4_routing_modify,
 			},
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/ipv6-routing",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_ipv6,
 				.modify = lib_interface_isis_ipv6_routing_modify,
 			},
 		},
@@ -1007,7 +915,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/bfd-monitoring",
 			.cbs = {
 				.apply_finish = lib_interface_isis_bfd_monitoring_apply_finish,
-				.cli_show = cli_show_ip_isis_bfd_monitoring,
 			}
 		},
 		{
@@ -1024,12 +931,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			}
 		},
 		{
-			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/csnp-interval",
-			.cbs = {
-				.cli_show = cli_show_ip_isis_csnp_interval,
-			},
-		},
-		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/csnp-interval/level-1",
 			.cbs = {
 				.modify = lib_interface_isis_csnp_interval_level_1_modify,
@@ -1039,12 +940,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/csnp-interval/level-2",
 			.cbs = {
 				.modify = lib_interface_isis_csnp_interval_level_2_modify,
-			},
-		},
-		{
-			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/psnp-interval",
-			.cbs = {
-				.cli_show = cli_show_ip_isis_psnp_interval,
 			},
 		},
 		{
@@ -1062,14 +957,7 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/hello/padding",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_hello_padding,
 				.modify = lib_interface_isis_hello_padding_modify,
-			},
-		},
-		{
-			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/hello/interval",
-			.cbs = {
-				.cli_show = cli_show_ip_isis_hello_interval,
 			},
 		},
 		{
@@ -1085,12 +973,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			},
 		},
 		{
-			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/hello/multiplier",
-			.cbs = {
-				.cli_show = cli_show_ip_isis_hello_multi,
-			},
-		},
-		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/hello/multiplier/level-1",
 			.cbs = {
 				.modify = lib_interface_isis_hello_multiplier_level_1_modify,
@@ -1103,12 +985,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			},
 		},
 		{
-			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/metric",
-			.cbs = {
-				.cli_show = cli_show_ip_isis_metric,
-			},
-		},
-		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/metric/level-1",
 			.cbs = {
 				.modify = lib_interface_isis_metric_level_1_modify,
@@ -1118,12 +994,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/metric/level-2",
 			.cbs = {
 				.modify = lib_interface_isis_metric_level_2_modify,
-			},
-		},
-		{
-			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/priority",
-			.cbs = {
-				.cli_show = cli_show_ip_isis_priority,
 			},
 		},
 		{
@@ -1141,14 +1011,12 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/network-type",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_network_type,
 				.modify = lib_interface_isis_network_type_modify,
 			},
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/passive",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_passive,
 				.modify = lib_interface_isis_passive_modify,
 			},
 		},
@@ -1156,7 +1024,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/password",
 			.cbs = {
 				.apply_finish = lib_interface_isis_password_apply_finish,
-				.cli_show = cli_show_ip_isis_password,
 				.create = lib_interface_isis_password_create,
 				.destroy = lib_interface_isis_password_destroy,
 			},
@@ -1192,7 +1059,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/extended-sequence-number",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_esn,
 				.modify = lib_interface_isis_extended_sequence_number_modify,
 				.destroy = lib_interface_isis_extended_sequence_number_destroy,
 			},
@@ -1200,77 +1066,66 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/disable-three-way-handshake",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_threeway_shake,
 				.modify = lib_interface_isis_disable_three_way_handshake_modify,
 			},
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/disable-p2p-periodic-csnp",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_periodic_csnp,
 				.modify = lib_interface_isis_disable_p2p_periodic_csnp_modify,
 			},
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/ipv4-over-ipv6-nexthop",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_ipv4_over_ipv6_nexthop,
 				.modify = lib_interface_isis_ipv4_over_ipv6_nexthop_modify,
 			},
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/standard",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_mt_standard,
 				.modify = lib_interface_isis_multi_topology_standard_modify,
 			},
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/ipv4-multicast",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_mt_ipv4_multicast,
 				.modify = lib_interface_isis_multi_topology_ipv4_multicast_modify,
 			},
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/ipv4-management",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_mt_ipv4_mgmt,
 				.modify = lib_interface_isis_multi_topology_ipv4_management_modify,
 			},
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/ipv6-unicast",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_mt_ipv6_unicast,
 				.modify = lib_interface_isis_multi_topology_ipv6_unicast_modify,
 			},
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/ipv6-multicast",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_mt_ipv6_multicast,
 				.modify = lib_interface_isis_multi_topology_ipv6_multicast_modify,
 			},
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/ipv6-management",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_mt_ipv6_mgmt,
 				.modify = lib_interface_isis_multi_topology_ipv6_management_modify,
 			},
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/multi-topology/ipv6-dstsrc",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_mt_ipv6_dstsrc,
 				.modify = lib_interface_isis_multi_topology_ipv6_dstsrc_modify,
 			},
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/fast-reroute",
 			.cbs = {
-				.cli_show = cli_show_ip_isis_frr,
 			}
 		},
 		{
@@ -1282,7 +1137,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/fast-reroute/level-1/lfa/exclude-interface",
 			.cbs = {
-				.cli_show = cli_show_frr_lfa_exclude_interface,
 				.create = lib_interface_isis_fast_reroute_level_1_lfa_exclude_interface_create,
 				.destroy = lib_interface_isis_fast_reroute_level_1_lfa_exclude_interface_destroy,
 			}
@@ -1296,7 +1150,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/fast-reroute/level-1/remote-lfa/maximum-metric",
 			.cbs = {
-				.cli_show = cli_show_frr_remote_lfa_max_metric,
 				.modify = lib_interface_isis_fast_reroute_level_1_remote_lfa_maximum_metric_modify,
 				.destroy = lib_interface_isis_fast_reroute_level_1_remote_lfa_maximum_metric_destroy,
 			}
@@ -1328,7 +1181,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/fast-reroute/level-2/lfa/exclude-interface",
 			.cbs = {
-				.cli_show = cli_show_frr_lfa_exclude_interface,
 				.create = lib_interface_isis_fast_reroute_level_2_lfa_exclude_interface_create,
 				.destroy = lib_interface_isis_fast_reroute_level_2_lfa_exclude_interface_destroy,
 			}
@@ -1342,7 +1194,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/fast-reroute/level-2/remote-lfa/maximum-metric",
 			.cbs = {
-				.cli_show = cli_show_frr_remote_lfa_max_metric,
 				.modify = lib_interface_isis_fast_reroute_level_2_remote_lfa_maximum_metric_modify,
 				.destroy = lib_interface_isis_fast_reroute_level_2_remote_lfa_maximum_metric_destroy,
 			}
@@ -1530,14 +1381,12 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/mpls/ldp-sync",
 			.cbs = {
-				.cli_show = cli_show_isis_mpls_if_ldp_sync,
 				.modify = lib_interface_isis_mpls_ldp_sync_modify,
 			}
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/mpls/holddown",
 			.cbs = {
-				.cli_show = cli_show_isis_mpls_if_ldp_sync_holddown,
 				.modify = lib_interface_isis_mpls_holddown_modify,
 				.destroy = lib_interface_isis_mpls_holddown_destroy,
 			}

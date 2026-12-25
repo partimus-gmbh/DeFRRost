@@ -94,3 +94,17 @@ tests_isisd_test_isis_tlv_ext_reach_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_isisd_test_isis_tlv_ext_reach_LDADD = $(ISISD_TEST_LDADD)
 tests_isisd_test_isis_tlv_ext_reach_SOURCES = tests/isisd/test_isis_tlv_ext_reach.c tests/isisd/test_common.c
 EXTRA_DIST += tests/isisd/test_isis_tlv_ext_reach.py
+
+
+# when isisd generates its LSPs while its configuration comes in
+if ISISD
+check_PROGRAMS += tests/isisd/test_isis_cfg_hold
+endif
+tests_isisd_test_isis_cfg_hold_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_isis_cfg_hold_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_isisd_test_isis_cfg_hold_LDADD = $(ALL_TESTS_LDADD)
+tests_isisd_test_isis_cfg_hold_SOURCES = \
+	tests/isisd/test_isis_cfg_hold.c \
+	isisd/isis_cfg_hold.c \
+	# end
+EXTRA_DIST += tests/isisd/test_isis_cfg_hold.py

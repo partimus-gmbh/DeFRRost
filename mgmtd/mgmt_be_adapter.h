@@ -233,6 +233,35 @@ extern uint64_t mgmt_be_cfg_clients(const char *xpath, const struct lysc_node *s
 				    const char *dbg_user);
 
 /**
+ * mgmt_be_oper_clients() - The clients that provide operational state.
+ * @xpath: The data path of the query, a notify selector or a periodic one.
+ * @dbg_user: The caller, for the debug records.
+ *
+ * Returns: the clients that registered operational state along @xpath (one
+ * path a prefix of the other) and have the YANG module of the schema node of
+ * @xpath and of each of its schema ancestors, the rule of
+ * mgmt_be_cfg_clients(). Where @xpath names several schema nodes the
+ * modules of one of them are enough. A path that names none (the root)
+ * selects by the registrations alone.
+ */
+extern uint64_t mgmt_be_oper_clients(const char *xpath, const char *dbg_user);
+
+/**
+ * mgmt_be_oper_bound() - Keep of a backend's operational reply its own part.
+ * @adapter: The backend that sent the reply.
+ * @tree: The reply, its first top-level sibling; NULL when nothing is kept.
+ *
+ * Keeps the subtrees at or below the operational paths @adapter registered
+ * and the path to them, the ancestors with their list keys. Drops every
+ * other node, and a list entry or container that holds nothing beyond its
+ * keys once that is done. So a backend asked for an ancestor of what it
+ * registered, as isisd for the interface list, adds its own subtree and
+ * neither entries nor leaves of another backend's part.
+ */
+extern void mgmt_be_oper_bound(const struct mgmt_be_client_adapter *adapter,
+			       struct lyd_node **tree);
+
+/**
  * mgmt_be_get_notify_conn() - Get the connection associated with the special session_id.
  * @client_id: The client id to get the backend client connection for.
  * @format: The notification data format to use for this connection.

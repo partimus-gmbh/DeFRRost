@@ -60,6 +60,10 @@ int lsp_generate(struct isis_area *area, int level);
 #define lsp_regenerate_schedule(area, level, all_pseudo) \
 	_lsp_regenerate_schedule((area), (level), (all_pseudo), true, \
 				 __func__, __FILE__, __LINE__)
+/* Whether the area's LSPs carry a router capability (RFC 7981) and the
+ * router id it names.
+ */
+bool isis_lsp_router_capability(const struct isis_area *area, uint32_t *router_id);
 int _lsp_regenerate_schedule(struct isis_area *area, int level,
 			     int all_pseudo, bool postpone,
 			     const char *func, const char *file, int line);

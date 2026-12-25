@@ -145,7 +145,7 @@ void isis_ldp_sync_if_start(struct isis_circuit *circuit,
 		ils_debug("%s: start on if %s state: %s", __func__,
 			  circuit->interface->name, "Holding down until Sync");
 		ldp_sync_info->state = LDP_IGP_SYNC_STATE_REQUIRED_NOT_UP;
-		isis_ldp_sync_set_if_metric(circuit, true);
+		isis_ldp_sync_set_if_metric(circuit);
 		isis_ldp_sync_holddown_timer_add(circuit);
 
 		if (send_state_req)
@@ -170,7 +170,7 @@ void isis_ldp_sync_if_complete(struct isis_circuit *circuit)
 
 		event_cancel(&ldp_sync_info->t_holddown);
 
-		isis_ldp_sync_set_if_metric(circuit, true);
+		isis_ldp_sync_set_if_metric(circuit);
 	}
 }
 
@@ -190,7 +190,7 @@ void isis_ldp_sync_ldp_fail(struct isis_circuit *circuit)
 	    ldp_sync_info->state != LDP_IGP_SYNC_STATE_NOT_REQUIRED) {
 		event_cancel(&ldp_sync_info->t_holddown);
 		ldp_sync_info->state = LDP_IGP_SYNC_STATE_REQUIRED_NOT_UP;
-		isis_ldp_sync_set_if_metric(circuit, true);
+		isis_ldp_sync_set_if_metric(circuit);
 	}
 }
 
@@ -218,7 +218,7 @@ static int isis_ldp_sync_adj_state_change(struct isis_adjacency *adj)
 		} else {
 			/* non ptop link so don't run ldp-sync */
 			ldp_sync_info->state = LDP_IGP_SYNC_STATE_NOT_REQUIRED;
-			isis_ldp_sync_set_if_metric(circuit, true);
+			isis_ldp_sync_set_if_metric(circuit);
 		}
 	} else {
 		/* If LDP-SYNC is configure on this interface then stop it */
@@ -237,91 +237,28 @@ static int isis_ldp_sync_adj_state_change(struct isis_adjacency *adj)
 	return 0;
 }
 
-bool isis_ldp_sync_if_metric_config(struct isis_circuit *circuit, int level,
-				    int metric)
+/* Whether LDP-IGP synchronization keeps the link of the circuit out of use. */
+bool isis_ldp_sync_holds_metric(const struct isis_circuit *circuit)
 {
-	struct ldp_sync_info *ldp_sync_info = circuit->ldp_sync_info;
-	struct isis_area *area = circuit->area;
-
-	/* configured interface metric has been changed:
-	 *   if LDP-IGP Sync is running and metric has been set to LSInfinity
-	 *   change saved value so when ldp-sync completes proper metric is
-	 *   restored
-	 */
-	if (area && CHECK_FLAG(area->ldp_sync_cmd.flags, LDP_SYNC_FLAG_ENABLE)
-	    && ldp_sync_info != NULL) {
-
-		if (CHECK_FLAG(ldp_sync_info->flags,
-			       LDP_SYNC_FLAG_SET_METRIC)) {
-			ldp_sync_info->metric[level-1] = metric;
-			ldp_sync_info->metric[level-1] = metric;
-			return false;
-		}
-	}
-	return true;
+	return circuit->ldp_sync_info &&
+	       CHECK_FLAG(circuit->ldp_sync_info->flags, LDP_SYNC_FLAG_SET_METRIC);
 }
 
-void isis_ldp_sync_set_if_metric(struct isis_circuit *circuit, bool run_regen)
+/*
+ * Keep the link out of use while LDP-IGP synchronization is not reached
+ * (RFC 5443): the circuit advertises the infinite metric then, its own
+ * again after (isis_circuit_metric_update()).
+ */
+void isis_ldp_sync_set_if_metric(struct isis_circuit *circuit)
 {
-	struct ldp_sync_info *ldp_sync_info;
-
-	/* set interface metric:
-	 *   if LDP-IGP Sync is starting set metric so interface
-	 *   is used only as last resort
-	 *   else restore metric to original value
-	 */
 	if (circuit->ldp_sync_info == NULL || circuit->area == NULL)
 		return;
 
-	ldp_sync_info = circuit->ldp_sync_info;
-	if (ldp_sync_if_is_enabled(ldp_sync_info)) {
-		/* if metric already set to LSInfinity just return */
-		if (CHECK_FLAG(ldp_sync_info->flags, LDP_SYNC_FLAG_SET_METRIC))
-			return;
-
-		SET_FLAG(ldp_sync_info->flags, LDP_SYNC_FLAG_SET_METRIC);
-		if (circuit->is_type & IS_LEVEL_1) {
-			if (circuit->area->newmetric) {
-				ldp_sync_info->metric[0] =
-					circuit->te_metric[0];
-				circuit->te_metric[0] =
-					ISIS_WIDE_METRIC_INFINITY;
-			} else {
-				ldp_sync_info->metric[0] = circuit->metric[0];
-				circuit->metric[0] =
-					ISIS_NARROW_METRIC_INFINITY;
-			}
-		}
-		if (circuit->is_type & IS_LEVEL_2) {
-			if (circuit->area->newmetric) {
-				ldp_sync_info->metric[1] =
-					circuit->te_metric[1];
-				circuit->te_metric[1] =
-					ISIS_WIDE_METRIC_INFINITY;
-			} else {
-				ldp_sync_info->metric[1] = circuit->metric[1];
-				circuit->metric[1] =
-					ISIS_NARROW_METRIC_INFINITY;
-			}
-		}
-	} else {
-		/* if metric already restored just return */
-		if (!CHECK_FLAG(ldp_sync_info->flags, LDP_SYNC_FLAG_SET_METRIC))
-			return;
-
-		UNSET_FLAG(ldp_sync_info->flags, LDP_SYNC_FLAG_SET_METRIC);
-		if (circuit->is_type & IS_LEVEL_1) {
-			circuit->te_metric[0] = ldp_sync_info->metric[0];
-			circuit->metric[0] = ldp_sync_info->metric[0];
-		}
-		if (circuit->is_type & IS_LEVEL_2) {
-			circuit->te_metric[1] = ldp_sync_info->metric[1];
-			circuit->metric[1] = ldp_sync_info->metric[1];
-		}
-	}
-
-	if (run_regen)
-		lsp_regenerate_schedule(circuit->area, circuit->is_type, 0);
+	if (ldp_sync_if_is_enabled(circuit->ldp_sync_info))
+		SET_FLAG(circuit->ldp_sync_info->flags, LDP_SYNC_FLAG_SET_METRIC);
+	else
+		UNSET_FLAG(circuit->ldp_sync_info->flags, LDP_SYNC_FLAG_SET_METRIC);
+	isis_circuit_metric_update(circuit);
 }
 
 
@@ -348,7 +285,7 @@ static void isis_ldp_sync_holddown_timer(struct event *event)
 	ils_debug("%s: holddown timer expired for %s state:sync achieved",
 		  __func__, circuit->interface->name);
 
-	isis_ldp_sync_set_if_metric(circuit, true);
+	isis_ldp_sync_set_if_metric(circuit);
 }
 
 void isis_ldp_sync_holddown_timer_add(struct isis_circuit *circuit)
@@ -514,7 +451,7 @@ void isis_if_ldp_sync_disable(struct isis_circuit *circuit)
 
 	event_cancel(&ldp_sync_info->t_holddown);
 	ldp_sync_info->state = LDP_IGP_SYNC_STATE_NOT_REQUIRED;
-	isis_ldp_sync_set_if_metric(circuit, true);
+	isis_ldp_sync_set_if_metric(circuit);
 }
 
 void isis_if_set_ldp_sync_holddown(struct isis_circuit *circuit)

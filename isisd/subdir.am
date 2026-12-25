@@ -22,6 +22,7 @@ noinst_HEADERS += \
 	isisd/isis_affinitymap.h \
 	isisd/isis_adjacency.h \
 	isisd/isis_bfd.h \
+	isisd/isis_cfg_hold.h \
 	isisd/isis_circuit.h \
 	isisd/isis_common.h \
 	isisd/isis_constants.h \
@@ -61,6 +62,7 @@ LIBISIS_SOURCES = \
 	isisd/isis_affinitymap.c \
 	isisd/isis_adjacency.c \
 	isisd/isis_bfd.c \
+	isisd/isis_cfg_hold.c \
 	isisd/isis_circuit.c \
 	isisd/isis_csm.c \
 	isisd/isis_dr.c \
@@ -75,6 +77,7 @@ LIBISIS_SOURCES = \
 	isisd/isis_mt.c \
 	isisd/isis_pdu.c \
 	isisd/isis_pdu_counter.c \
+	isisd/isis_nb_check.c \
 	isisd/isis_redist.c \
 	isisd/isis_route.c \
 	isisd/isis_routemap.c \
@@ -106,9 +109,9 @@ isisd_libisis_a_SOURCES = \
 	isisd/isis_nb_config.c \
 	isisd/isis_nb_notifications.c \
 	isisd/isis_nb_state.c \
-	isisd/isis_cli.c \
 	#end
 
+# isis_cli.c is built into mgmtd (mgmtd/subdir.am)
 clippy_scan += \
 	isisd/isis_cli.c \
 	# end
