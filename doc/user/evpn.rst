@@ -2323,6 +2323,11 @@ filter comes in. If it refuses to take the filter out, or to put it in where the
 node cannot route any more, the entry goes out. Each is tried again as long as it
 is wanted.
 
+``ipv4-standby-state`` and ``ipv6-standby-state`` of the set's ``vrrp`` tell what a
+backup does with the frames: ``closed`` without the setting, ``opening`` while a
+step waits, ``forwarding``, or ``blocked`` with the reason in ``state-detail``.
+``advertise-state`` reads ``standby`` in all of them.
+
 If zebra stops on such a backup and the set is taken away, or gets another MAC,
 before it runs again, the bridge's own entry of the MAC stays: nothing tells zebra
 whose it was. The same can happen on a master. Remove it by hand,
