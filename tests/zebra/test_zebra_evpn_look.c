@@ -1736,12 +1736,12 @@ static void l2_bridge_made_anew(void)
 	      zfdb_br_speakers(if_now(BR), VLAN).l2 ? "it" : "nobody", "nobody");
 }
 
-/* What "show evpn domain" gives as the reason of the VNI's entry */
-static const char *domain_reason(vni_t vni)
+/* What "show evpn domain" gives as key of the VNI's entry, "none": nothing */
+static const char *domain_said(vni_t vni, const char *key)
 {
 	json_object *json, *list = NULL, *value;
 	struct vty *vty = vty_new();
-	static char said[64];
+	static char said[128];
 	char *out;
 
 	vty->type = VTY_TERM;
@@ -1756,12 +1756,22 @@ static const char *domain_reason(vni_t vni)
 
 		if (json_object_object_get_ex(e, "vni", &value) &&
 		    json_object_get_int64(value) == vni &&
-		    json_object_object_get_ex(e, "reason", &value))
-			strlcpy(said, json_object_get_string(value), sizeof(said));
+		    json_object_object_get_ex(e, key, &value))
+			strlcpy(said,
+				json_object_is_type(value, json_type_string)
+					? json_object_get_string(value)
+					: json_object_to_json_string_ext(value,
+									 JSON_C_TO_STRING_PLAIN),
+				sizeof(said));
 	}
 	json_object_put(json);
 	vty_close(vty);
 	return said;
+}
+
+static const char *domain_reason(vni_t vni)
+{
+	return domain_said(vni, "reason");
 }
 
 /* A second device gets the VNI, and the instance had no look since: both shows have the word of the last one */
@@ -2028,7 +2038,16 @@ static void endpoint_of_each(void)
 	check("endpoint of each: the bridge domain does", reason(L2VNI), "Up");
 	endpoints_declared(HERE_JSON "," ENDPOINT_JSON("b", "192.0.2.9"), "", NAMES_B_JSON);
 	check("endpoint of each: now the tenant does", reason(L3VNI), "Up");
+	check("endpoint of each: the domain shows that of the tenant",
+	      domain_said(L3VNI, "endpoint"),
+	      "{\"name\":\"default\",\"sourceAddress\":\"192.0.2.1\",\"udpPort\":4789}");
+	check("endpoint of each: and that of the bridge domain", domain_said(L2VNI, "endpoint"),
+	      "{\"name\":\"b\",\"sourceAddress\":\"192.0.2.9\",\"udpPort\":4789}");
+	check("endpoint of each: with the reason of it", domain_reason(L2VNI), "endpoint-address");
 	check("endpoint of each: and not the bridge domain", reason(L2VNI), "endpoint-address");
+	endpoints_declared("", "", "");
+	check("endpoint of each: without one nothing is shown", domain_said(L2VNI, "endpoint"),
+	      "none");
 }
 
 /* A commit writes the endpoint default alone: who names none follows, who names b does not */
