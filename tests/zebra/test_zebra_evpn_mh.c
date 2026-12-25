@@ -369,7 +369,12 @@ static void rows(void)
 	before = life(VNI_20);
 	instance_ready(second, false);
 	check("the second one is announced no more", "closed, 1 peers, group");
-	check_vlans("nobody sends to it, it is no VLAN to ask for", "10 closed");
+	check_vlans("its VLAN is closed, frames of a group come in still", "10 closed, 20 closed");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("this node forwards for the first one alone", "open, 1 peers, group");
+	check_vlans("the VLAN of the other one stays closed", "10 open, 20 closed");
+	word(VNI_10, EVPN_DF_WORD_NOT);
+	check("and for none again", "closed, 1 peers, group");
 	zebra_evpn_es_role_said(VNI_20, &esi, before, EVPN_DF_WORD_FORWARDER, session);
 	instance_ready(second, true);
 	check("it is announced again, the last word was for the time before", "");
