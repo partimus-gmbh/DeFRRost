@@ -256,13 +256,6 @@ void zebra_evpn_mac_stop_hold_timer(struct zebra_mac *mac);
  */
 void zebra_evpn_mac_fwd_changed(struct zebra_mac *mac);
 
-static inline void zebra_evpn_mac_clear_sync_info(struct zebra_mac *mac)
-{
-	UNSET_FLAG(mac->flags, ZEBRA_MAC_ALL_PEER_FLAGS);
-	zebra_evpn_mac_stop_hold_timer(mac);
-	zebra_evpn_mac_fwd_changed(mac);
-}
-
 static inline bool zebra_evpn_mac_in_use(struct zebra_mac *mac)
 {
 	return !list_isempty(mac->neigh_list) || CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY);
