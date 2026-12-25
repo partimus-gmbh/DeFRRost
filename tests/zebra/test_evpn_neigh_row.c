@@ -74,6 +74,9 @@ enum fault {
 	FAULT_ANY_PROTOCOL,
 	FAULT_PROBE_TAKES_REMOTE,
 	FAULT_PROBE_BRINGS_OLD_MAC,
+	FAULT_UNKNOWN_ROW_BRINGS_MAC,
+	FAULT_STEP_BRINGS_OLD_MAC,
+	FAULT_HOST_IS_NOT_HEARD,
 	FAULT_REFUSED_UNMARK_DELETES,
 	FAULT_REFUSED_PUT_DELETES_HOST,
 	FAULT_REFUSAL_AT_THE_KICK,
@@ -427,43 +430,60 @@ static bool wishes_right(void)
 
 /* ---- the news of a message ---- */
 
+/* obj is NULL for an address without one */
 static enum zneigh_news news_of(const struct zneigh_facts *facts, const struct zneigh_row *row,
-				const struct ethaddr *wrote)
+				const struct zneigh_obj *obj)
 {
 	struct zneigh_facts seen = *facts;
-	static const struct ethaddr nothing[ZNEIGH_WROTE];
+	struct zneigh_obj known = obj ? *obj : (struct zneigh_obj){};
+	const struct ethaddr nobodys = { { 0x02, 0xff } };
 
 	if (fault == FAULT_PROBE_TAKES_REMOTE && seen.kind == ZNEIGH_KIND_REMOTE)
 		seen.kind = ZNEIGH_KIND_LOCAL;
 	if (fault == FAULT_PROBE_TAKES_REMOTE || fault == FAULT_PROBE_BRINGS_OLD_MAC)
-		wrote = nothing;
-	return zneigh_news(&seen, row, wrote);
+		memset(known.wrote, 0, sizeof(known.wrote));
+	/* the row is taken for one that had another MAC before */
+	if (fault == FAULT_STEP_BRINGS_OLD_MAC ||
+	    (fault == FAULT_UNKNOWN_ROW_BRINGS_MAC && is_zero_mac(&known.shown)))
+		known.shown = nobodys;
+	if (fault == FAULT_HOST_IS_NOT_HEARD)
+		known.shown = row->mac;
+	return zneigh_news(&seen, row, obj || fault != FAULT_NONE ? &known : NULL);
 }
 
 enum entry_name { E_NONE, E_LOCAL, E_SYNC, E_REMOTE, E_NEXT_HOP, E_NO_L2, E_MAX };
 
-/* The entry has MAC A. zebra wrote A last and B before, C is new */
+/*
+ * The entry has MAC A. zebra wrote A last and B before, C is new.
+ * newer: the row has the entry's MAC, or one that a host has put into it
+ */
 static const struct news_line {
 	enum zneigh_whose whose;
-	int reachable, local, wrote_another;
+	int reachable, local, newer;
 	enum zneigh_news news;
 } news_lines[] = {
 	{ ZNEIGH_NOBODYS, X, X, X, ZNEIGH_NEWS_GONE },
 	{ ZNEIGH_HOSTS, X, X, X, ZNEIGH_NEWS_HOST },
 	{ ZNEIGH_REMOTE, X, X, X, ZNEIGH_NEWS_NONE },
 	{ ZNEIGH_SYNC, 1, X, X, ZNEIGH_NEWS_ANSWERED },
-	{ ZNEIGH_SYNC, 0, 1, 0, ZNEIGH_NEWS_NOT_ACTIVE },
+	{ ZNEIGH_SYNC, 0, 1, 1, ZNEIGH_NEWS_NOT_ACTIVE },
 	{ ZNEIGH_SYNC, 0, X, X, ZNEIGH_NEWS_NONE },
 };
 
 static unsigned int walked_news;
 
+/* What is known of the row, the MAC it had last is one of A to C */
+enum { KNOWS_NO_OBJECT, KNOWS_NOTHING, KNOWS_A, KNOWS_B, KNOWS_C, KNOWS_MAX };
+
 /* wrote_a: zebra has written the entry's MAC. If not, the entry is newer than the operation */
 static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum entry_name entry,
-			    bool wrote_a)
+			    bool wrote_a, int knows)
 {
-	const struct ethaddr wrote[ZNEIGH_WROTE] = { mac_of(B),
-						     wrote_a ? mac_of(A) : mac_of(NO_MAC) };
+	const int had = knows >= KNOWS_A ? knows - KNOWS_A + A : NO_MAC;
+	const struct zneigh_obj obj = {
+		.wrote = { mac_of(B), mac_of(wrote_a ? A : NO_MAC) },
+		.shown = mac_of(had),
+	};
 	struct zneigh_facts facts = {
 		.has_l2 = entry != E_NO_L2,
 		.has_l3 = entry == E_NEXT_HOP,
@@ -476,14 +496,15 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 		.mac = mac_of(entry == E_NONE ? NO_MAC : A),
 	};
 	struct zneigh_row row = read_row(k);
-	enum zneigh_news news = news_of(&facts, &row, wrote);
+	enum zneigh_news news = news_of(&facts, &row, knows == KNOWS_NO_OBJECT ? NULL : &obj);
+	bool newer = k->mac == A || (k->mac == C && had != NO_MAC && had != C);
 	bool local = entry == E_LOCAL || entry == E_SYNC;
 	const struct news_line *line = news_lines;
 
 	if (entry == E_NEXT_HOP || entry == E_NO_L2)
 		return news == ZNEIGH_NEWS_NONE;
 	while (line->whose != whose || !fits(line->reachable, k->state == NUD_REACHABLE) ||
-	       !fits(line->local, local) || !fits(line->wrote_another, k->mac == B))
+	       !fits(line->local, local) || !fits(line->newer, newer))
 		line++;
 	return news == line->news;
 }
@@ -494,7 +515,7 @@ static bool news_right(void)
 	for (unsigned int m = 0; m < array_size(marks); m++)
 		for (unsigned int s = 0; s < array_size(states); s++)
 			for (int mac = A; mac <= C; mac++)
-				for (int entry = 0; entry < 2 * E_MAX; entry++) {
+				for (int entry = 0; entry < 2 * E_MAX * KNOWS_MAX; entry++) {
 					struct krow k = { .there = true,
 							  .learned = marks[m].learned,
 							  .synced = marks[m].synced,
@@ -507,7 +528,8 @@ static bool news_right(void)
 							     state_has_mac(states[s])
 								     ? marks[m].whose
 								     : ZNEIGH_NOBODYS,
-							     entry / 2, entry % 2))
+							     entry / 2 % E_MAX, entry % 2,
+							     entry / (2 * E_MAX)))
 						return false;
 				}
 	return true;
@@ -1923,6 +1945,10 @@ static const struct {
 	{ FAULT_STALE_IS_A_HOST, "a stale row with the mark is taken for a host's", rows_right },
 	{ FAULT_PROBE_TAKES_REMOTE, "a probe turns a remote entry local", news_right },
 	{ FAULT_PROBE_BRINGS_OLD_MAC, "a probe brings an older MAC back", news_right },
+	{ FAULT_UNKNOWN_ROW_BRINGS_MAC, "a row nothing is known of is taken for a host's word",
+	  news_right },
+	{ FAULT_STEP_BRINGS_OLD_MAC, "a step of a row is taken for a host's word", news_right },
+	{ FAULT_HOST_IS_NOT_HEARD, "a host with a new MAC is not heard", news_right },
 	{ FAULT_EXISTS_IS_DONE, "a row that is there already is taken for the wished one",
 	  operations_right },
 	{ FAULT_ALWAYS_REACHABLE, "each synchronized row is written as one that answers",
@@ -1963,7 +1989,7 @@ int main(int argc, char **argv)
 	       walked_facts, walked_news, walked_starts, walked_paths, walked_writers,
 	       walked_orders, walked_states);
 	check("the walks have the size they were written for",
-	      walked_facts == 15360 && walked_news == 3888 && walked_starts == 330 &&
+	      walked_facts == 15360 && walked_news == 19440 && walked_starts == 330 &&
 		      walked_paths == 8510 && walked_writers == 180212 && walked_states == 322447);
 
 	quiet = true;

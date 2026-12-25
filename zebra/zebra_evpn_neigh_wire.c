@@ -481,7 +481,7 @@ static void news(struct zebra_evpn *zevpn, struct interface *ifp, const struct i
 void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const struct zneigh_row *row,
 		      bool local_inactive)
 {
-	static const struct ethaddr none[ZNEIGH_WROTE];
+	static const struct ethaddr none;
 	enum zneigh_news what = ZNEIGH_NEWS_NONE;
 	struct zfdb_table *table = zneigh_table();
 	const struct zfdb_key key = key_on(ifp, ip);
@@ -503,10 +503,10 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		/* a gateway set that is to take the address or the MAC has it first */
 		if (row->whose != ZNEIGH_NOBODYS)
 			zebra_evpn_adv_settle(zevpn);
-		facts_l2(&facts, zevpn, ip, &none[0]);
-		/* what zebra wrote matters for a synchronized row alone */
+		facts_l2(&facts, zevpn, ip, &none);
+		/* what is known of the row matters for a synchronized one alone */
 		obj = row->whose == ZNEIGH_SYNC ? zneigh_table_find(table, &key) : NULL;
-		what = zneigh_news(&facts, row, obj ? obj->wrote : none);
+		what = zneigh_news(&facts, row, obj);
 		news(zevpn, ifp, ip, row, local_inactive, what);
 	}
 	/* the news change what the tables have */
