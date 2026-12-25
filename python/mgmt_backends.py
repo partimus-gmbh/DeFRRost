@@ -7,15 +7,9 @@ The daemons that mgmtd owns a part of, that start with it or that can have
 a client of it, one entry each, and what that part is. Every place that
 names such a daemon takes it from here.
 
-- owned: mgmtd owns the daemon's host and logging configuration and reads
-  the daemon's file DAEMON.conf when it starts (mgmtd/mgmt_vty_frontend.c).
-  vtysh sends the host and logging commands to mgmtd and the debug command
-  of the client of mgmtd to the daemon (VTYSH_MGMT_BACKEND).
-  The daemon installs no host or logging commands of its own, and its
-  client subscribes to them and takes the logging RPCs and the debug
-  command (lib/mgmt_be_daemon.c).
-  tools/frrcommon.sh looks for the profile of defaults in its file.
-  A topotest waits for its connection to mgmtd.
+- owned: mgmtd reads the daemon's file DAEMON.conf when it starts
+  (mgmtd/mgmt_vty_frontend.c). tools/frrcommon.sh looks for the profile of
+  defaults in its file. A topotest waits for its connection to mgmtd.
 - always: started with every configuration (tools/frrcommon.sh), and with
   zebra in a topotest.
 - client: the daemon's process can have a client of mgmtd that takes
@@ -23,7 +17,17 @@ names such a daemon takes it from here.
   description of the client or FRR_POLICY_BACKEND. A reload of one daemon
   (tools/frr-reload.py) takes a daemon without it to take nothing of the
   YANG section, and one with it that has not subscribed since mgmtd started
-  to take any module.
+  to take any module. Every daemon of the source tree but mgmtd is a
+  client.
+
+What every client takes from mgmtd is CLIENT_CONFIG and CLIENT_RPC, each
+root where the daemon's process loads its module: the access- and
+prefix-lists, the route-maps, the profile of defaults, the host, the
+logging and the key chains, and the logging RPCs. A client installs no
+host, logging or key chain commands of its own (lib/libfrr.c,
+lib/keychain.c), and vtysh sends them to mgmtd alone
+(python/xref2vtysh.py). Every client has the debug command of the client
+(VTYSH_MGMT_CLIENT).
 
 The build generates lib/mgmt_backends.h from this file (--header with the
 daemons it builds), and checks the table first: a name that is no daemon
@@ -60,10 +64,22 @@ DAEMONS = {
     "pbrd": {"client": True},
     "pim6d": {"client": True},
     "pimd": {"client": True},
+    "sharpd": {"client": True},
     "vrrpd": {"owned": True, "client": True},
 }
 
 KEYS = {"always", "owned", "client"}
+
+# The roots of every client, in this order: (module, xpath)
+CLIENT_CONFIG = [
+    ("frr-filter", "/frr-filter:lib"),
+    ("frr-route-map", "/frr-route-map:lib"),
+    ("frr-defaults", "/frr-defaults:defaults"),
+    ("frr-host", "/frr-host:host"),
+    ("frr-logging", "/frr-logging:logging"),
+    ("ietf-key-chain", "/ietf-key-chain:key-chains"),
+]
+CLIENT_RPC = [("frr-logging", "/frr-logging")]
 
 
 def always():
@@ -72,7 +88,7 @@ def always():
 
 
 def owned():
-    "The daemons whose host, logging and file mgmtd owns."
+    "The daemons whose file mgmtd reads."
     return [d for d, facts in DAEMONS.items() if facts.get("owned")]
 
 
@@ -167,6 +183,11 @@ def check(top_srcdir):
         errors.append("%s declares a client of mgmtd: give it the fact client" % daemon)
     for daemon in sorted(set(clients()) & set(known) - declared):
         errors.append("%s declares no client of mgmtd: drop its fact client" % daemon)
+    for daemon in sorted(set(known) - set(clients()) - {"mgmtd"}):
+        errors.append(
+            "%s has no client of mgmtd: vtysh sends its host, logging and key"
+            " chain commands to mgmtd alone" % daemon
+        )
     return errors
 
 
@@ -177,13 +198,19 @@ def header(built):
         "#ifndef _FRR_MGMT_BACKENDS_H",
         "#define _FRR_MGMT_BACKENDS_H",
         "",
-        "/* The daemons whose host, logging and file mgmtd owns, as vtysh's mask */",
-        "#define VTYSH_MGMT_BACKEND (%s)"
-        % " | ".join("VTYSH_" + d.upper() for d in owned()),
+        "/* The daemons with a client of mgmtd, as vtysh's mask */",
+        "#define VTYSH_MGMT_CLIENT (%s)"
+        % " | ".join("VTYSH_" + d.upper() for d in clients()),
         "",
-        "/* The same daemons by name, those of this build: an initializer */",
+        "/* The daemons whose file mgmtd reads, those of this build: an initializer */",
         "#define MGMT_OWNED_DAEMONS %s"
         % " ".join('"%s",' % d for d in owned() if d in built),
+        "",
+        "/* What every client takes where its process loads the module: initializers */",
+        "#define MGMT_CLIENT_CONFIG %s"
+        % " ".join('{ "%s", "%s" },' % root for root in CLIENT_CONFIG),
+        "#define MGMT_CLIENT_RPC %s"
+        % " ".join('{ "%s", "%s" },' % root for root in CLIENT_RPC),
         "",
         "#endif /* _FRR_MGMT_BACKENDS_H */",
     ]

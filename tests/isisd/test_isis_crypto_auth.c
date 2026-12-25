@@ -423,7 +423,7 @@ static void test_esn(void)
 
 int main(int argc, char **argv)
 {
-	keychain_init_new(true);
+	keychain_init();
 	keychain = keychain_get("kc");
 
 	test_digests();

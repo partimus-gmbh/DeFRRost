@@ -38,13 +38,13 @@ frr_top_src = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 daemon_flags = {
     "lib/libagentx.c": "VTYSH_ISISD|VTYSH_FABRICD|VTYSH_OSPFD|VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_LDPD|VTYSH_ZEBRA",
     "lib/filter.c": "VTYSH_ACL_SHOW",
-    "lib/host_cli.c": "VTYSH_NON_MGMTD",
+    "lib/host_cli.c": "VTYSH_MGMTD",
     "lib/if.c": "VTYSH_INTERFACE",
     "lib/keychain_cli.c": "VTYSH_KEYS",
-    "lib/mgmt_be_client.c": "VTYSH_MGMT_BACKEND",
+    "lib/mgmt_be_client.c": "VTYSH_MGMT_CLIENT",
     "lib/mgmt_fe_client.c": "VTYSH_MGMT_FRONTEND",
     "lib/lib_vty.c": "VTYSH_ALL",
-    "lib/log_cli.c": "VTYSH_NON_MGMTD",
+    "lib/log_cli.c": "VTYSH_MGMTD",
     "lib/log_vty.c": "VTYSH_ALL",
     "lib/nexthop_group.c": "VTYSH_NH_GROUP",
     "lib/resolver.c": "VTYSH_BGPD",
@@ -227,7 +227,7 @@ class CommandEntry:
         # client of mgmtd, which the process decides when it starts (ldpd's
         # parent only, lib/mgmt_be_daemon.h): every daemon may have it, a
         # test names the daemon. The file's other command, the debug
-        # command, is in the "owned" daemons of python/mgmt_backends.py.
+        # command, is in the "client" daemons of python/mgmt_backends.py.
         if defun_file == "lib/mgmt_be_client.c" and self.name.startswith(
             "mgmt_be_client_test_"
         ):

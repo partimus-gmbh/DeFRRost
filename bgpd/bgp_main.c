@@ -577,9 +577,10 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 	/*
 	 * A backend of mgmtd for the BGP model, the route-maps, the access-
 	 * and prefix-lists, the host and the logging, through the client
-	 * libfrr builds from bgp_model_backend. mgmtd owns bgpd's host and
-	 * logging and reads its file (python/mgmt_backends.py, "owned"):
-	 * bgpd has neither command and reads no file.
+	 * libfrr builds from bgp_model_backend. bgpd takes its host and
+	 * logging from mgmtd, as every client does, and mgmtd reads its file
+	 * (python/mgmt_backends.py, "owned"): bgpd has neither command and
+	 * reads no file.
 	 */
 	if (skip_runas)
 		memset(&bgpd_privs, 0, sizeof(bgpd_privs));

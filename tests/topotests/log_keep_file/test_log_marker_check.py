@@ -15,10 +15,10 @@ it, must name each daemon's file. The test then turns the check of r1 off
 harness's own end check passes.
 
 The clear goes through vtysh to mgmtd, which runs the RPC in its backends:
-the backends (zebra, staticd) have no log commands of their own
-(the "owned" daemons of python/mgmt_backends.py), and `vtysh -d staticd -c 'clear log
-cmdline-targets'` sends nothing and exits 0 (lib/log_cli.c is
-VTYSH_NON_MGMTD in python/xref2vtysh.py).
+the backends (zebra, staticd) have no log commands of their own (every
+client of python/mgmt_backends.py), and `vtysh -d staticd -c 'clear log
+cmdline-targets'` sends nothing and exits 0 (lib/log_cli.c is VTYSH_MGMTD
+in python/xref2vtysh.py).
 """
 import pytest
 from lib.topogen import Topogen

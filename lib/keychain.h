@@ -116,9 +116,11 @@ extern void key_chains_key_chain_key_lifetime_accept_lifetime_start_date_time_cl
 extern void key_chains_key_chain_key_crypto_algorithm_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
 extern void key_chains_key_chain_key_key_string_keystring_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
 
-/* keychain users */
+/*
+ * keychain users: the chains of the process, which takes them from mgmtd.
+ * mgmtd alone has the key chain commands (keychain_cli_init()).
+ */
 extern void keychain_init(void);
-extern void keychain_init_new(bool in_backend);
 extern void keychain_terminate(void);
 extern struct keychain *keychain_lookup(const char *);
 extern struct key *keychain_key_find(const struct keychain *keychain,

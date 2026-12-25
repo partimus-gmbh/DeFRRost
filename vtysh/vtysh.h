@@ -67,19 +67,19 @@ extern struct event_loop *master;
 		VTYSH_MGMTD
 #define VTYSH_INTERFACE VTYSH_INTERFACE_SUBSET | VTYSH_BGPD
 #define VTYSH_VRF	VTYSH_INTERFACE_SUBSET | VTYSH_BGPD
-#define VTYSH_KEYS	VTYSH_MGMTD | VTYSH_OSPF6D | VTYSH_OSPFD
+/* mgmtd holds the key chains, its clients take them from it */
+#define VTYSH_KEYS VTYSH_MGMTD
 /* Daemons who can process nexthop-group configs */
 #define VTYSH_NH_GROUP    VTYSH_PBRD|VTYSH_SHARPD
 #define VTYSH_SR          VTYSH_ZEBRA|VTYSH_PATHD
 #define VTYSH_DPDK VTYSH_ZEBRA
 /*
- * VTYSH_MGMT_BACKEND: the daemons whose host and logging configuration mgmtd
- * owns, the "owned" ones of python/mgmt_backends.py.
+ * VTYSH_MGMT_CLIENT: the daemons with a client of mgmtd, the "client" ones
+ * of python/mgmt_backends.py. They take host, logging and key chains from
+ * mgmtd: vtysh sends those commands to VTYSH_MGMTD alone.
  */
 #include "lib/mgmt_backends.h"
 #define VTYSH_MGMT_FRONTEND VTYSH_MGMTD
-
-#define VTYSH_NON_MGMTD ((VTYSH_ALL) & ~(VTYSH_MGMT_BACKEND))
 
 enum vtysh_write_integrated {
 	WRITE_INTEGRATED_UNSPECIFIED,

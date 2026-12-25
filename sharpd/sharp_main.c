@@ -11,11 +11,11 @@
 #include "frrevent.h"
 #include "prefix.h"
 #include "linklist.h"
+#include "filter.h"
 #include "if.h"
 #include "vector.h"
 #include "vty.h"
 #include "command.h"
-#include "filter.h"
 #include "plist.h"
 #include "stream.h"
 #include "log.h"
@@ -23,9 +23,7 @@
 #include "privs.h"
 #include "sigevent.h"
 #include "zclient.h"
-#include "keychain.h"
 #include "libfrr.h"
-#include "routemap.h"
 #include "nexthop.h"
 #include "nexthop_group.h"
 #include "link_state.h"
@@ -142,10 +140,10 @@ struct frr_signal_t sharp_signals[] = {
 	},
 };
 
+/* sharpd applies no route-map: the lists serve the access-class of its vty */
 static const struct frr_yang_module_info *const sharpd_yang_modules[] = {
 	&frr_filter_info,
 	&frr_interface_info,
-	&frr_route_map_info,
 	&frr_vrf_info,
 };
 
@@ -161,6 +159,9 @@ FRR_DAEMON_INFO(sharpd, SHARP,
 
 	.yang_modules = sharpd_yang_modules,
 	.n_yang_modules = array_size(sharpd_yang_modules),
+
+	/* host, logging and lists come from mgmtd, as for every daemon */
+	.flags = FRR_POLICY_BACKEND,
 );
 /* clang-format on */
 
@@ -198,6 +199,9 @@ int main(int argc, char **argv, char **envp)
 	master = frr_init();
 
 	cmd_init_config_callbacks(sharp_start_configuration, sharp_end_configuration, NULL);
+	/* mgmtd owns the lists, the access-class of the vty reads them */
+	access_list_init_new(true);
+	prefix_list_init();
 	sharp_global_init();
 
 	sharp_nhgroup_init();

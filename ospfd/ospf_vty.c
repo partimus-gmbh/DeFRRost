@@ -8179,6 +8179,7 @@ DEFUN (ip_ospf_authentication_args,
 		SET_IF_PARAM(params, auth_type);
 		params->auth_type = OSPF_AUTH_CRYPTOGRAPHIC;
 		SET_IF_PARAM(params, keychain_name);
+		XFREE(MTYPE_OSPF_IF_PARAMS, params->keychain_name);
 		params->keychain_name = XSTRDUP(MTYPE_OSPF_IF_PARAMS, argv[idx_encryption+1]->arg);
 		UNSET_IF_PARAM(params, auth_crypt);
 		return CMD_SUCCESS;

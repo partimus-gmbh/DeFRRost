@@ -708,7 +708,12 @@ Interfaces
    ``KEYCHAIN``: Specifies the name of the key chain that contains the authentication
    key(s) and cryptographic algorithms to be used for OSPF authentication. The key chain
    is a logical container that holds one or more authentication keys,
-   allowing for key rotation and management.
+   allowing for key rotation and management. ospfd takes the key chains from
+   mgmtd and looks the chain up for each packet: a change committed in mgmtd
+   applies from the next packet after ospfd took it. A key chain that an
+   interface names may be deleted, the interface then has no key: its
+   neighbors drop its packets and it drops theirs until a key chain of that
+   name exists again.
 
    Note that OSPF HMAC cryptographic authentication requires that time never go backwards
    (correct time is NOT important, only that it never goes backwards), even
