@@ -2681,10 +2681,8 @@ static void bgp_evpn_get_sync_info(struct bgp *bgp, const esi_t *esi, struct bgp
  * A segment in LACP bypass is not local, its hosts have no sync info: zebra
  * would take it for a peer's own route, and nothing would take that back.
  */
-static void update_evpn_route_entry_sync_info(struct bgp *bgp,
-					      struct bgp_dest *dest,
-					      struct attr *attr,
-					      uint32_t loc_seq, bool setup_sync,
+static void update_evpn_route_entry_sync_info(struct bgp *bgp, struct bgp_dest *dest,
+					      struct attr *attr, uint32_t loc_seq,
 					      const struct ethaddr *mac)
 {
 	const esi_t *esi;
@@ -2696,67 +2694,61 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 		return;
 
 	esi = bgp_evpn_attr_get_esi(attr);
-	if (bgp_evpn_is_esi_valid(esi) && (!setup_sync || bgp_evpn_es_answers_local(esi))) {
-		if (setup_sync) {
-			uint32_t max_sync_seq = 0;
-			bool active_on_peer = false;
-			bool peer_router = false;
-			bool proxy_from_peer = false;
-			uint8_t peer_evpn_flags = 0;
+	if (bgp_evpn_is_esi_valid(esi) && bgp_evpn_es_answers_local(esi)) {
+		uint32_t max_sync_seq = 0;
+		bool active_on_peer = false;
+		bool peer_router = false;
+		bool proxy_from_peer = false;
+		uint8_t peer_evpn_flags = 0;
 
-			bgp_evpn_get_sync_info(bgp, esi, dest, loc_seq, &max_sync_seq,
-					       &active_on_peer, &peer_router, &proxy_from_peer,
-					       &peer_evpn_flags, mac);
-			bgp_attr_set_mm_sync_seqnum(attr, max_sync_seq);
-			es_flags = bgp_attr_get_es_flags(attr);
-			if (active_on_peer)
-				SET_FLAG(es_flags, ATTR_ES_PEER_ACTIVE);
-			else
-				UNSET_FLAG(es_flags, ATTR_ES_PEER_ACTIVE);
-			if (proxy_from_peer)
-				SET_FLAG(es_flags, ATTR_ES_PEER_PROXY);
-			else
-				UNSET_FLAG(es_flags, ATTR_ES_PEER_PROXY);
-			if (peer_router)
-				SET_FLAG(es_flags, ATTR_ES_PEER_ROUTER);
-			else
-				UNSET_FLAG(es_flags, ATTR_ES_PEER_ROUTER);
-			if (CHECK_FLAG(peer_evpn_flags, ATTR_EVPN_FLAG_STICKY))
-				SET_FLAG(es_flags, ATTR_ES_PEER_STICKY);
-			else
-				UNSET_FLAG(es_flags, ATTR_ES_PEER_STICKY);
-			if (CHECK_FLAG(peer_evpn_flags, ATTR_EVPN_FLAG_DEFAULT_GW))
-				SET_FLAG(es_flags, ATTR_ES_PEER_DEFAULT_GW);
-			else
-				UNSET_FLAG(es_flags, ATTR_ES_PEER_DEFAULT_GW);
-			if (CHECK_FLAG(peer_evpn_flags, ATTR_EVPN_FLAG_ARP_ND))
-				SET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
-			else
-				UNSET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
-			if (CHECK_FLAG(peer_evpn_flags, ATTR_EVPN_FLAG_IMMUTABLE))
-				SET_FLAG(es_flags, ATTR_ES_PEER_IMMUTABLE);
-			else
-				UNSET_FLAG(es_flags, ATTR_ES_PEER_IMMUTABLE);
-			bgp_attr_set_es_flags(attr, es_flags);
+		bgp_evpn_get_sync_info(bgp, esi, dest, loc_seq, &max_sync_seq, &active_on_peer,
+				       &peer_router, &proxy_from_peer, &peer_evpn_flags, mac);
+		bgp_attr_set_mm_sync_seqnum(attr, max_sync_seq);
+		es_flags = bgp_attr_get_es_flags(attr);
+		if (active_on_peer)
+			SET_FLAG(es_flags, ATTR_ES_PEER_ACTIVE);
+		else
+			UNSET_FLAG(es_flags, ATTR_ES_PEER_ACTIVE);
+		if (proxy_from_peer)
+			SET_FLAG(es_flags, ATTR_ES_PEER_PROXY);
+		else
+			UNSET_FLAG(es_flags, ATTR_ES_PEER_PROXY);
+		if (peer_router)
+			SET_FLAG(es_flags, ATTR_ES_PEER_ROUTER);
+		else
+			UNSET_FLAG(es_flags, ATTR_ES_PEER_ROUTER);
+		if (CHECK_FLAG(peer_evpn_flags, ATTR_EVPN_FLAG_STICKY))
+			SET_FLAG(es_flags, ATTR_ES_PEER_STICKY);
+		else
+			UNSET_FLAG(es_flags, ATTR_ES_PEER_STICKY);
+		if (CHECK_FLAG(peer_evpn_flags, ATTR_EVPN_FLAG_DEFAULT_GW))
+			SET_FLAG(es_flags, ATTR_ES_PEER_DEFAULT_GW);
+		else
+			UNSET_FLAG(es_flags, ATTR_ES_PEER_DEFAULT_GW);
+		if (CHECK_FLAG(peer_evpn_flags, ATTR_EVPN_FLAG_ARP_ND))
+			SET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
+		else
+			UNSET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
+		if (CHECK_FLAG(peer_evpn_flags, ATTR_EVPN_FLAG_IMMUTABLE))
+			SET_FLAG(es_flags, ATTR_ES_PEER_IMMUTABLE);
+		else
+			UNSET_FLAG(es_flags, ATTR_ES_PEER_IMMUTABLE);
+		bgp_attr_set_es_flags(attr, es_flags);
 
-			if (BGP_DEBUG(evpn_mh, EVPN_MH_RT)) {
-				char esi_buf[ESI_STR_LEN];
+		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT)) {
+			char esi_buf[ESI_STR_LEN];
 
-				zlog_debug("setup sync info for %pFX es %s max_seq %d %s%s%s", evp,
-					   esi_to_str(esi, esi_buf, sizeof(esi_buf)), max_sync_seq,
-					   CHECK_FLAG(bgp_attr_get_es_flags(attr),
-						      ATTR_ES_PEER_ACTIVE)
-						   ? "peer-active "
-						   : "",
-					   CHECK_FLAG(bgp_attr_get_es_flags(attr),
-						      ATTR_ES_PEER_PROXY)
-						   ? "peer-proxy "
-						   : "",
-					   CHECK_FLAG(bgp_attr_get_es_flags(attr),
-						      ATTR_ES_PEER_ROUTER)
-						   ? "peer-router "
-						   : "");
-			}
+			zlog_debug("setup sync info for %pFX es %s max_seq %d %s%s%s", evp,
+				   esi_to_str(esi, esi_buf, sizeof(esi_buf)), max_sync_seq,
+				   CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_PEER_ACTIVE)
+					   ? "peer-active "
+					   : "",
+				   CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_PEER_PROXY)
+					   ? "peer-proxy "
+					   : "",
+				   CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_PEER_ROUTER)
+					   ? "peer-router "
+					   : "");
 		}
 	} else {
 		es_flags = bgp_attr_get_es_flags(attr);
@@ -2771,6 +2763,20 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 		UNSET_FLAG(es_flags, ATTR_ES_PEER_IMMUTABLE);
 		bgp_attr_set_es_flags(attr, es_flags);
 	}
+}
+
+/*
+ * The end of the attributes that a caller builds for a local path of dest, a
+ * node of a bridge domain's table: what the peers of its segment say of the
+ * host, and the sequence number, which a gateway MAC has none of. A route of the
+ * global table takes the attributes of the path as they are.
+ */
+static void evpn_bd_attr_finish(struct bgp *bgp, struct bgp_dest *dest, struct attr *attr,
+				const struct ethaddr *mac, uint8_t flags, uint32_t seq)
+{
+	update_evpn_route_entry_sync_info(bgp, dest, attr, seq, mac);
+	if (seq && !CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_GW))
+		add_mac_mobility_to_attr(seq, attr);
 }
 
 /*
@@ -2798,13 +2804,14 @@ static inline bool bgp_evpn_route_add_l3_attrs_ok(struct evpn_bd *vpn, const str
 
 /*
  * Create or update EVPN route entry. This could be in the VNI route tables
- * or the global route table.
+ * or the global route table. attr can be the interned one of another path: it
+ * is read alone.
  */
 static int update_evpn_route_entry(struct bgp *bgp, struct evpn_bd *vpn, afi_t afi, safi_t safi,
-				   struct bgp_dest *dest, struct attr *attr,
+				   struct bgp_dest *dest, const struct attr *attr,
 				   const struct ethaddr *mac, const struct ipaddr *ip, int add,
-				   struct bgp_path_info **pi, uint8_t flags, uint32_t seq,
-				   bool vpn_rt, bool *old_is_sync)
+				   struct bgp_path_info **pi, uint8_t flags, bool vpn_rt,
+				   bool *old_is_sync)
 {
 	struct bgp_path_info *tmp_pi;
 	struct bgp_path_info *local_pi;
@@ -2829,15 +2836,6 @@ static int update_evpn_route_entry(struct bgp *bgp, struct evpn_bd *vpn, afi_t a
 
 	if (old_is_sync && local_pi)
 		*old_is_sync = bgp_evpn_attr_is_sync(local_pi->attr);
-
-	/* if a local path is being added with a non-zero esi look
-	 * for SYNC paths from ES peers and bubble up the sync-info
-	 */
-	update_evpn_route_entry_sync_info(bgp, dest, attr, seq, vpn_rt, mac);
-
-	/* For non-GW MACs, update MAC mobility seq number, if needed. */
-	if (seq && !CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_GW))
-		add_mac_mobility_to_attr(seq, attr);
 
 	if (!local_pi) {
 		bgp_attr_dup_into(&local_attr, attr);
@@ -3060,8 +3058,7 @@ static void bgp_evpn_own_settle(struct bgp *bgp, struct evpn_bd *vpn, struct bgp
 							       &key, rd, NULL);
 		if (update_evpn_route_entry(bgp, vpn, afi, safi, global_dest, pi->attr,
 					    NULL /* mac */, NULL /* ip */, 1, &global_pi, 0,
-					    bgp_attr_get_mm_seqnum(pi->attr),
-					    false /* setup_sync */, NULL /* old_is_sync */))
+					    false /* vpn_rt */, NULL /* old_is_sync */))
 			bgp_process(bgp, global_dest, global_pi, afi, safi);
 		break;
 	case BGP_EVPN_OWN_WITHDRAW:
@@ -3228,11 +3225,14 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 		}
 	}
 
+	evpn_bd_attr_finish(bgp, dest, &attr, mac_only ? NULL : &p->prefix.macip_addr.mac, flags,
+			    seq);
+
 	/* Create or update route entry. */
-	route_change = update_evpn_route_entry(
-		bgp, vpn, afi, safi, dest, &attr,
-		(mac_only ? NULL : &p->prefix.macip_addr.mac), NULL /* ip */, 1,
-		&pi, flags, seq, true /* setup_sync */, &old_is_sync);
+	route_change = update_evpn_route_entry(bgp, vpn, afi, safi, dest, &attr,
+					       (mac_only ? NULL : &p->prefix.macip_addr.mac),
+					       NULL /* ip */, 1, &pi, flags, true /* vpn_rt */,
+					       &old_is_sync);
 	assert(pi);
 	attr_new = pi->attr;
 	/* zebra says the host: no selection has looked at that yet */
@@ -3282,10 +3282,9 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 		struct bgp_path_info *global_pi;
 
 		dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, p, global_rd, NULL);
-		update_evpn_route_entry(
-			bgp, vpn, afi, safi, dest, attr_new, NULL /* mac */,
-			NULL /* ip */, 1, &global_pi, flags, seq,
-			false /* setup_sync */, NULL /* old_is_sync */);
+		update_evpn_route_entry(bgp, vpn, afi, safi, dest, attr_new, NULL /* mac */,
+					NULL /* ip */, 1, &global_pi, flags, false /* vpn_rt */,
+					NULL /* old_is_sync */);
 
 		/* Schedule for processing and unlock node. */
 		bgp_process(bgp, dest, global_pi, afi, safi);
@@ -3485,8 +3484,9 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn, str
 	 * to another MAC is no sync route of this binding. No MAC for a MAC's
 	 * entry, whose peer routes all have it.
 	 */
+	evpn_bd_attr_finish(bgp, dest, &attr, mac, 0, seq);
 	update_evpn_route_entry(bgp, vpn, afi, safi, dest, &attr, mac, NULL /* ip */, 0, &pi, 0,
-				seq, true /* setup_sync */, &old_is_sync);
+				true /* vpn_rt */, &old_is_sync);
 	assert(pi);
 	/*
 	 * Perform route selection. Normally, the local route in the VNI wins,
@@ -5358,8 +5358,7 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 							       evpn_bd_held_rd(vpn), NULL);
 			update_evpn_route_entry(bgp, vpn, afi, safi, global_dest, attr,
 						NULL /* mac */, NULL /* ip */, 1, &pi, 0,
-						bgp_attr_get_mm_seqnum(attr),
-						false /* setup_sync */, NULL /* old_is_sync */);
+						false /* vpn_rt */, NULL /* old_is_sync */);
 
 			/* Schedule for processing and unlock node. */
 			bgp_process(bgp, global_dest, pi, afi, safi);
