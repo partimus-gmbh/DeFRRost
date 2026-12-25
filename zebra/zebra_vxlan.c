@@ -35,6 +35,7 @@
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_private.h"
+#include "zebra/zebra_evpn_way.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adv.h"
@@ -2066,6 +2067,30 @@ static bool zl3vni_nh_is_bgpds(struct zebra_neigh *n)
 	return hle && hle->holder.vrf_id == VRF_UNKNOWN;
 }
 
+bool zl3vni_leaf_held(const struct zebra_l3vni *zl3vni, const struct ipaddr *vtep_ip, bool *rmac)
+{
+	struct zebra_neigh *n = _nh_lookup(zl3vni->nh_table, NULL, vtep_ip);
+
+	*rmac = n && !is_zero_mac(&n->emac);
+	return n && zl3vni_nh_is_bgpds(n);
+}
+
+/* Whether a segment's group can use the VTEP, as far as its next hop decides that */
+static bool zl3vni_leaf_serves(const struct zebra_l3vni *zl3vni, const struct ipaddr *vtep_ip)
+{
+	bool rmac;
+
+	return zl3vni_leaf_held(zl3vni, vtep_ip, &rmac) && rmac;
+}
+
+/* The next hop vtep_ip changed. The tenant's groups are looked at if one can use it now or no more. */
+static void zl3vni_leaf_changed(const struct zebra_l3vni *zl3vni, const struct ipaddr *vtep_ip,
+				bool served)
+{
+	if (zl3vni->vrf_id != VRF_UNKNOWN && zl3vni_leaf_serves(zl3vni, vtep_ip) != served)
+		zebra_rib_queue_evpn_look(zl3vni->vrf_id, EVPN_LOOK_GROUPS);
+}
+
 /*
  * bgpd's own holds on a next hop end that no session behind the cut told,
  * whatever a route with the next hop did. Those of the RIB's
@@ -2075,15 +2100,14 @@ static bool zl3vni_nh_is_bgpds(struct zebra_neigh *n)
 static void zl3vni_nh_release_client(struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
 				     int64_t stale_up_to)
 {
+	bool served = zl3vni_leaf_serves(zl3vni, &n->ip);
 	struct host_rb_entry *hle, *next;
-	bool had = zl3vni_nh_is_bgpds(n);
 
 	RB_FOREACH_SAFE (hle, host_rb_tree_entry, &n->host_rb, next)
 		if (hle->holder.vrf_id == VRF_UNKNOWN &&
 		    rib_session_is_stale(hle->session, stale_up_to))
 			rb_delete_host(&n->host_rb, &hle->holder);
-	if (had && !zl3vni_nh_is_bgpds(n))
-		zebra_rib_queue_evpn_leaf_look(zl3vni->vrf_id, &n->ip);
+	zl3vni_leaf_changed(zl3vni, &n->ip, served);
 }
 
 /* delete and uninstall rmac hash entry */
@@ -2163,11 +2187,12 @@ static void zl3vni_route_add(struct zebra_l3vni *zl3vni, const struct ethaddr *r
 			     uint32_t session)
 {
 	struct zebra_neigh *nh;
-	bool claimed;
+	bool claimed, served;
 
 	if (zl3vni->vrf_id == VRF_UNKNOWN)
 		return;
 
+	served = zl3vni_leaf_serves(zl3vni, vtep_ip);
 	nh = zl3vni_nh_lookup(zl3vni, vtep_ip);
 
 	/*
@@ -2178,6 +2203,7 @@ static void zl3vni_route_add(struct zebra_l3vni *zl3vni, const struct ethaddr *r
 	if (nh && !is_zero_mac(rmac) && memcmp(&nh->emac, rmac, ETH_ALEN) &&
 	    session < zl3vni_nh_session(nh)) {
 		rb_find_or_add_host(&nh->host_rb, holder, session);
+		zl3vni_leaf_changed(zl3vni, vtep_ip, served);
 		return;
 	}
 
@@ -2192,6 +2218,7 @@ static void zl3vni_route_add(struct zebra_l3vni *zl3vni, const struct ethaddr *r
 	nh = zl3vni_nh_lookup(zl3vni, vtep_ip);
 	if (!nh)
 		return;
+	zl3vni_leaf_changed(zl3vni, vtep_ip, served);
 
 	/* and the SVD next hop neighbor it needs, which the up makes anew if it is another one */
 	if (is_l3vni_oper_up(zl3vni))
@@ -2213,18 +2240,19 @@ static void zl3vni_route_del(struct zebra_l3vni *zl3vni, const struct ipaddr *vt
 			     const struct evpn_nh_holder *holder)
 {
 	struct zebra_neigh *nh;
+	bool served;
 
 	nh = zl3vni_nh_lookup(zl3vni, vtep_ip);
 	if (!nh)
 		return;
+	served = zl3vni_leaf_serves(zl3vni, vtep_ip);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("l3vni %u del nexthop: rmac %pEA vtep-ip %pIA", zl3vni->vni, &nh->emac,
 			   vtep_ip);
 	/* with the last route it ends */
 	zl3vni_remote_nh_del(zl3vni, nh, holder);
-	if (holder->vrf_id == VRF_UNKNOWN && zl3vni->vrf_id != VRF_UNKNOWN)
-		zebra_rib_queue_evpn_leaf_look(zl3vni->vrf_id, vtep_ip);
+	zl3vni_leaf_changed(zl3vni, vtep_ip, served);
 }
 
 /* The next hop of a route of the RIB: the L3VNI is the one its VRF has now. */
@@ -2285,32 +2313,6 @@ void zebra_vxlan_evpn_l3vni_nh_del(vni_t l3vni, uint64_t tenancy, const struct i
 
 	if (zl3vni)
 		zl3vni_route_del(zl3vni, vtep_ip, holder);
-}
-
-/* Whether bgpd has the leaf nh, a member of a group of the tenant of the L3VNI */
-static bool zl3vni_leaf_is_bgpds(const struct nexthop *nh, void *arg)
-{
-	struct zebra_neigh *n;
-	struct ipaddr vtep_ip;
-
-	if (!nexthop_leaf(nh, &vtep_ip))
-		return false;
-	n = zl3vni_nh_lookup(arg, &vtep_ip);
-	return n && zl3vni_nh_is_bgpds(n);
-}
-
-void zebra_vxlan_evpn_leaf_look(vrf_id_t tenant, const struct ipaddr *vtep_ip)
-{
-	struct zebra_l3vni *zl3vni = zl3vni_from_vrf(tenant);
-	struct zebra_neigh *n;
-
-	/* its groups go over the SVI */
-	if (!zl3vni || !zl3vni->binding->svi_if)
-		return;
-	n = zl3vni_nh_lookup(zl3vni, vtep_ip);
-	if (n && zl3vni_nh_is_bgpds(n))
-		return;
-	zebra_nhg_leaf_gone(zl3vni->binding->svi_if, vtep_ip, zl3vni_leaf_is_bgpds, zl3vni);
 }
 
 void zebra_vxlan_print_specific_rmac_l3vni(struct vty *vty, vni_t l3vni,

@@ -3114,7 +3114,11 @@ static bool bgp_evpn_l3nhg_member(struct bgp_evpn_es_vrf *es_vrf, struct bgp_evp
 				  nh && !is_zero_mac(&nh->rmac));
 }
 
-/* The next hop to gateway in a group of the VRF: all but the gateway is the same for each. */
+/*
+ * The next hop to gateway in a group of the VRF: all but the gateway is the same for
+ * each. It names the VRF's L3VNI. zebra finds from that by which interface it goes and
+ * whether it can be used.
+ */
 static void bgp_evpn_l3nhg_nexthop(const struct bgp *bgp_vrf, const struct ipaddr *gateway,
 				   struct zapi_nexthop *api_nh)
 {
@@ -3133,6 +3137,8 @@ static void bgp_evpn_l3nhg_nexthop(const struct bgp *bgp_vrf, const struct ipadd
 		nh.gate.ipv4 = gateway->ipaddr_v4;
 	}
 	zapi_nexthop_from_nexthop(api_nh, &nh);
+	api_nh->evpn = (struct zapi_evpn_hop){ .own = evpn_wire_id_vni(bgp_vrf->l3vni) };
+	SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED);
 }
 
 static void bgp_evpn_l3nhg_zebra_add_v4_or_v6(struct bgp_evpn_es_vrf *es_vrf,

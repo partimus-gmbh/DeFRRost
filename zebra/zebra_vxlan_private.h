@@ -296,6 +296,9 @@ struct nh_walk_ctx {
 extern struct zebra_l3vni *zl3vni_from_vrf(vrf_id_t vrf_id);
 extern struct zebra_neigh *zl3vni_nh_lookup(struct zebra_l3vni *zl3vni, const struct ipaddr *ip);
 extern struct zebra_l3vni *zl3vni_lookup(vni_t vni);
+/* Whether bgpd itself has the VTEP in the L3VNI, for a segment, and whether it has a router MAC */
+extern bool zl3vni_leaf_held(const struct zebra_l3vni *zl3vni, const struct ipaddr *vtep_ip,
+			     bool *rmac);
 /* The remote router MAC of the L3VNI, NULL if it has none with this address */
 extern struct zebra_mac *zl3vni_rmac_lookup(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac);
 

@@ -1275,9 +1275,26 @@ void zebra_nhg_check_valid(struct nhg_hash_entry *nhe)
 		nhg_member_lost(nhe);
 }
 
+static int nhg_named_cmp(const struct nhg_hash_entry *a, const struct nhg_hash_entry *b)
+{
+	return numcmp(a->nhg.nexthop->named_vrf_id, b->nhg.nexthop->named_vrf_id)
+		       ?: numcmp(a->id, b->id);
+}
+
+/* The daemons' groups whose members name their tenant, one for all members of a group */
+DECLARE_RBTREE_UNIQ(nhg_named, struct nhg_hash_entry, named_item, nhg_named_cmp);
+static struct nhg_named_head nhg_named = INIT_RBTREE_UNIQ(nhg_named);
+
+static void nhg_named_leave(struct nhg_hash_entry *nhe)
+{
+	if (nhe->nhg.nexthop && nhg_named_find(&nhg_named, nhe) == nhe)
+		nhg_named_del(&nhg_named, nhe);
+}
+
 static void zebra_nhg_release_all_deps(struct nhg_hash_entry *nhe)
 {
 	/* Remove it from any lists it may be on */
+	nhg_named_leave(nhe);
 	zebra_nhg_depends_release(nhe);
 	zebra_nhg_dependents_release(nhe);
 	if (nhe->ifp) {
@@ -1471,15 +1488,14 @@ static int nhg_ctx_process_new(struct nhg_ctx *ctx)
 		/*
 		 * Pin `old` for the duration of the rib walk.  Routes handing
 		 * back their last reference would otherwise try to clean it
-		 * up, and rib_handle_nhg_replace() only tells us that a free
-		 * was *expected*: it returns non-zero when a route dropped
-		 * the final reference, which frees the NHE for zebra and
-		 * proto owned groups but not for a kernel owned one.  With
-		 * the extra reference nothing can free `old` underneath us
-		 * and we can unconditionally clean it up ourselves.
+		 * up, which frees the NHE for zebra and proto owned groups but
+		 * not for a kernel owned one.  With the extra reference
+		 * nothing can free `old` underneath us and we can
+		 * unconditionally clean it up ourselves.
 		 */
 		old->refcnt++;
-		rib_handle_nhg_replace(old, nhe, false);
+		old->replacement = nhe;
+		rib_handle_nhgs_replaced();
 
 		/*
 		 * Only the id table was released above.  `old` may also live
@@ -1987,6 +2003,7 @@ void zebra_nhg_hash_free(void *p)
 	event_cancel(&nhe->timer);
 	XFREE(MTYPE_NHG_FIB_MEMBERS, nhe->fib.members);
 
+	nhg_named_leave(nhe);
 	nexthops_free(nhe->nhg.nexthop);
 
 	XFREE(MTYPE_NHG, nhe);
@@ -3377,14 +3394,27 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 }
 
 
+/*
+ * Whether the group has the member in use. One that lost its device counts: the
+ * routes were decided with it, and nobody told them of the loss.
+ */
+static bool nhg_has_in_use(const struct nexthop *member)
+{
+	return CHECK_FLAG(member->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_LOST);
+}
+
 static uint32_t proto_nhg_nexthop_active_update(struct nexthop_group *nhg)
 {
 	struct nexthop *nh;
 	uint32_t curr_active = 0;
 
-	/* Assume all active for now */
-
 	for (nh = nhg->nexthop; nh; nh = nh->next) {
+		/* the group decided which of these are used, and tells its routes of a change */
+		if (CHECK_FLAG(nh->flags, NEXTHOP_FLAG_EVPN_NAMED)) {
+			curr_active += nhg_has_in_use(nh);
+			continue;
+		}
+		/* Assume all others active for now */
 		UNSET_FLAG(nh->flags, NEXTHOP_FLAG_LOST);
 		SET_FLAG(nh->flags, NEXTHOP_FLAG_ACTIVE);
 		curr_active++;
@@ -4786,15 +4816,6 @@ bool zebra_nhg_proto_del(uint32_t id, int type)
 	return true;
 }
 
-/*
- * Whether the group has the member in use. One that lost its device counts: the
- * routes were decided with it, and nobody told them of the loss.
- */
-static bool nhg_has_in_use(const struct nexthop *member)
-{
-	return CHECK_FLAG(member->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_LOST);
-}
-
 /* The first member in use from member on, NULL without one */
 static const struct nexthop *nhg_next_in_use(const struct nexthop *member)
 {
@@ -4820,74 +4841,75 @@ static bool nhg_replacement_tells(const struct nhg_hash_entry *old,
 			      zrouter.zav.supports_nhgs && zebra_nhg_kernel_nexthops_enabled());
 }
 
-/* Add NHE from upper level proto */
-struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t instance,
-					   uint32_t zapi_session, uint32_t session,
-					   struct nexthop_group *nhg, afi_t afi)
+/*
+ * Decide a member that names its L3 instance: one that is used has the
+ * instance's SVI, any other has no interface and waits for the next look. The
+ * index that it had does not matter. True if it was decided otherwise.
+ */
+static bool nhg_member_decide(struct nexthop *member)
 {
-	struct nhg_hash_entry lookup;
-	struct nhg_hash_entry *new, *old;
-	struct nhg_connected *rb_node_dep = NULL;
-	struct nexthop *newhop;
-	bool replace = false;
+	bool was = nhg_has_in_use(member), held = false, rmac = false;
+	const struct interface *svi = NULL;
+	ifindex_t had = member->ifindex;
+	const struct zebra_l3vni *by;
+	struct ipaddr leaf;
+	bool way;
 
-	if (!nhg->nexthop) {
-		if (IS_ZEBRA_DEBUG_NHG)
-			zlog_debug("%s: id %u, no nexthops passed to add",
-				   __func__, id);
-		return NULL;
+	way = nexthop_evpn_way(member, VRF_UNKNOWN, &by) == EVPN_WAY_SVI;
+	if (way && nexthop_leaf(member, &leaf))
+		held = zl3vni_leaf_held(by, &leaf, &rmac);
+	if (nhg_member_used(way, held, rmac))
+		svi = by->binding->svi_if;
+
+	member->ifindex = svi ? svi->ifindex : 0;
+	member->vrf_id = svi ? svi->vrf->vrf_id : member->named_vrf_id;
+	if (was == !!svi && had == member->ifindex)
+		return false;
+	UNSET_FLAG(member->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_LOST | NEXTHOP_FLAG_FIB);
+	if (svi)
+		SET_FLAG(member->flags, NEXTHOP_FLAG_ACTIVE);
+	return true;
+}
+
+/* The members that a group says, each decided as of now. changed: one is decided otherwise. */
+static struct nexthop_group *nhg_members_decide(const struct nexthop_group *said, bool *changed)
+{
+	struct nexthop_group *nhg = nexthop_group_new();
+	const struct nexthop *nh;
+	struct nexthop *member;
+
+	*changed = false;
+	nhg->nhgr = said->nhgr;
+	for (nh = said->nexthop; nh; nh = nh->next) {
+		member = nexthop_dup(nh, NULL);
+		*changed = nhg_member_decide(member) || *changed;
+		nexthop_group_add_sorted(nhg, member);
 	}
+	return nhg;
+}
 
+/* Whether a route is on the group, beside its daemon or the timer that has it */
+static bool nhg_has_routes(const struct nhg_hash_entry *nhe)
+{
+	enum nhg_life life = nhg_proto_life(nhe);
 
-	/* Set nexthop list as active, since they wont go through rib
-	 * processing.
-	 *
-	 * Assuming valid/onlink for now.
-	 *
-	 * Once resolution is figured out, we won't need this!
-	 */
-	for (ALL_NEXTHOPS_PTR(nhg, newhop)) {
-		if (CHECK_FLAG(newhop->flags, NEXTHOP_FLAG_HAS_BACKUP)) {
-			if (IS_ZEBRA_DEBUG_NHG)
-				zlog_debug(
-					"%s: id %u, backup nexthops not supported",
-					__func__, id);
-			return NULL;
-		}
+	return nhe->refcnt > (nhg_life_is_held(life) || life == NHG_LIFE_PARKED);
+}
 
-		if (newhop->type == NEXTHOP_TYPE_BLACKHOLE) {
-			if (IS_ZEBRA_DEBUG_NHG)
-				zlog_debug(
-					"%s: id %u, blackhole nexthop not supported",
-					__func__, id);
-			return NULL;
-		}
-
-		if (newhop->type == NEXTHOP_TYPE_IFINDEX) {
-			if (IS_ZEBRA_DEBUG_NHG)
-				zlog_debug(
-					"%s: id %u, nexthop without gateway not supported",
-					__func__, id);
-			return NULL;
-		}
-
-		if (!newhop->ifindex) {
-			if (IS_ZEBRA_DEBUG_NHG)
-				zlog_debug(
-					"%s: id %u, nexthop without ifindex is not supported",
-					__func__, id);
-			return NULL;
-		}
-		SET_FLAG(newhop->flags, NEXTHOP_FLAG_ACTIVE);
-	}
+/*
+ * A new entry for the group id with the members of nhg, in the place of old,
+ * the one that has the number now, if there is one.
+ */
+static struct nhg_hash_entry *nhg_proto_make(uint32_t id, int type, const struct nexthop_group *nhg,
+					     struct nhg_hash_entry *old, afi_t afi)
+{
+	struct nhg_hash_entry lookup, *new;
 
 	zebra_nhe_init(&lookup, afi, nhg->nexthop);
 	lookup.nhg.nexthop = nhg->nexthop;
 	lookup.nhg.nhgr = nhg->nhgr;
 	lookup.id = id;
 	lookup.type = type;
-
-	old = zebra_nhg_lookup_id(id);
 
 	if (old) {
 		/*
@@ -4896,7 +4918,6 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t insta
 		 * we don't touch them other than to remove their refs to their
 		 * old parent.
 		 */
-		replace = true;
 		hash_release(zrouter.nhgs_id, old);
 
 		/* Free all the things */
@@ -4904,20 +4925,37 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t insta
 	}
 
 	new = zebra_nhg_rib_find_nhe(&lookup, afi);
+	if (new && CHECK_FLAG(new->nhg.nexthop->flags, NEXTHOP_FLAG_EVPN_NAMED))
+		nhg_named_add(&nhg_named, new);
+	return new;
+}
 
-	if (!new) {
-		if (IS_ZEBRA_DEBUG_NHG)
-			zlog_debug("%s: zebra_nhg_rib_find_nhe failed for id %u", __func__, id);
-		return NULL;
-	}
+/* The new entry has the life that old has, who said it and what is left of its time */
+static void nhg_proto_inherit(struct nhg_hash_entry *new, const struct nhg_hash_entry *old)
+{
+	enum nhg_life life = nhg_proto_life(old);
 
-	nhg_proto_event(new, NHG_LIFE_SAID);
+	SET_FLAG(new->flags,
+		 CHECK_FLAG(old->flags, NEXTHOP_GROUP_PROTO_HELD | NEXTHOP_GROUP_PROTO_ENDING |
+						NEXTHOP_GROUP_PROTO_RELEASED |
+						NEXTHOP_GROUP_KEEP_AROUND));
+	if (nhg_life_is_held(life) || life == NHG_LIFE_PARKED)
+		zebra_nhg_increment_ref(new);
+	if (life == NHG_LIFE_PARKED)
+		event_add_timer(zrouter.master, zebra_nhg_timer, new,
+				event_timer_remain_second(old->timer), &new->timer);
+	new->zapi_instance = old->zapi_instance;
+	new->zapi_session = old->zapi_session;
+	new->session = old->session;
+}
 
-	/* Capture zapi client info */
-	new->zapi_instance = instance;
-	new->zapi_session = zapi_session;
-	new->session = session;
-
+/*
+ * The new entry goes to the dataplane. The routes on old, if there is one, go
+ * over with zebra_nhg_replaced_done(), old is added to replaced for that.
+ */
+static void nhg_proto_place(struct nhg_hash_entry *new, struct nhg_hash_entry *old,
+			    struct nhg_hash_entry ***replaced)
+{
 	zebra_nhg_set_valid_if_active(new);
 
 	/*
@@ -4934,25 +4972,42 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t insta
 
 	zebra_nhg_install_kernel(new, ZEBRA_ROUTE_MAX);
 
-	if (old) {
-		/*
-		 * Pin `old` for the duration of the rib walk.  `old` does not
-		 * always hold a daemon ownership reference: one read from the
-		 * kernel at startup (graceful restart / retain) is only
-		 * referenced by its routes, and one the daemon already
-		 * released (DEL received while routes still used it) has lost
-		 * it.  Without the pin, the last route moving to `new` would
-		 * drop `old` to zero and park it in KEEP_AROUND; when that
-		 * timer fired it would delete the shared ID from the kernel
-		 * and release `new` from the ID table.
-		 */
-		old->refcnt++;
-		rib_handle_nhg_replace(old, new, nhg_replacement_tells(old, new));
+	if (!old)
+		return;
+	old->replacement = new;
+	old->replacement_tells = nhg_replacement_tells(old, new);
+	*darr_append(*replaced) = old;
+}
 
+void zebra_nhg_replaced_done(struct nhg_hash_entry ***replaced)
+{
+	struct nhg_connected *rb_node_dep;
+	struct nhg_hash_entry **at, *old;
+	bool routes = false;
+
+	/*
+	 * Pin each old entry for the duration of the rib walk.  It does not
+	 * always hold a daemon ownership reference: one read from the kernel at
+	 * startup (graceful restart / retain) is only referenced by its routes,
+	 * and one the daemon already released (DEL received while routes still
+	 * used it) has lost it.  Without the pin, the last route moving to the
+	 * new entry would drop the old one to zero and park it in KEEP_AROUND;
+	 * when that timer fired it would delete the shared ID from the kernel
+	 * and release the new entry from the ID table.
+	 */
+	darr_foreach_p (*replaced, at) {
+		routes = routes || nhg_has_routes(*at);
+		(*at)->refcnt++;
+	}
+	if (routes)
+		rib_handle_nhgs_replaced();
+
+	darr_foreach_p (*replaced, at) {
+		old = *at;
 		/*
-		 * Every reference left on `old` besides the pin (daemon
+		 * Every reference left on it besides the pin (daemon
 		 * ownership or KEEP_AROUND) also holds one on each of its
-		 * depends.  Drop those, some might not exist in NEW.
+		 * depends.  Drop those, some might not exist in the new one.
 		 */
 		while (old->refcnt > 1) {
 			frr_each (nhg_connected_tree, &old->nhg_depends, rb_node_dep)
@@ -4964,13 +5019,134 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t insta
 		old->refcnt = 0;
 		event_cancel(&old->timer);
 		zebra_nhg_free(old);
-		old = NULL;
 	}
+	darr_free(*replaced);
+}
+
+/* One group: it stays if each of its members is decided as it was */
+static void nhg_evpn_look(struct nhg_hash_entry *nhe, struct nhg_hash_entry ***replaced)
+{
+	struct nexthop_group *nhg;
+	struct nhg_hash_entry *new;
+	bool changed;
+
+	nhg = nhg_members_decide(&nhe->nhg, &changed);
+	if (!changed) {
+		/* the kernel can have refused it, this is an occasion to ask again */
+		zebra_nhg_install_kernel(nhe, ZEBRA_ROUTE_MAX);
+		nexthop_group_delete(&nhg);
+		return;
+	}
+
+	new = nhg_proto_make(nhe->id, nhe->type, nhg, nhe, AFI_UNSPEC);
+	nhg_proto_inherit(new, nhe);
+	if (IS_ZEBRA_DEBUG_NHG)
+		zlog_debug("%s: %pNG, life %d, its members are decided again", __func__, new,
+			   nhg_proto_life(new));
+	nhg_proto_place(new, nhe, replaced);
+	nexthop_group_delete(&nhg);
+}
+
+void zebra_nhg_evpn_look(vrf_id_t tenant, struct nhg_hash_entry ***replaced)
+{
+	struct nexthop named = { .named_vrf_id = tenant };
+	const struct nhg_hash_entry first = { .nhg.nexthop = &named };
+	struct nhg_hash_entry *nhe = nhg_named_find_gteq(&nhg_named, &first);
+	uint32_t *ids = NULL, *id;
+
+	/* the tree changes with each entry that is replaced */
+	for (; nhe && nhe->nhg.nexthop->named_vrf_id == tenant;
+	     nhe = nhg_named_next(&nhg_named, nhe))
+		*darr_append(ids) = nhe->id;
+	darr_foreach_p (ids, id) {
+		nhe = zebra_nhg_lookup_id(*id);
+		if (nhe)
+			nhg_evpn_look(nhe, replaced);
+	}
+	darr_free(ids);
+}
+
+/* Whether zebra takes the members that a daemon says, why says it if not */
+static bool nhg_proto_members_ok(const struct nexthop_group *nhg, const char **why)
+{
+	const struct nexthop *first = nhg->nexthop, *nh;
+
+	*why = NULL;
+	if (!first)
+		*why = "no nexthops passed to add";
+	for (ALL_NEXTHOPS_PTR(nhg, nh)) {
+		bool named = CHECK_FLAG(nh->flags, NEXTHOP_FLAG_EVPN_NAMED);
+
+		if (CHECK_FLAG(nh->flags, NEXTHOP_FLAG_HAS_BACKUP))
+			*why = "backup nexthops not supported";
+		else if (nh->type == NEXTHOP_TYPE_BLACKHOLE)
+			*why = "blackhole nexthop not supported";
+		else if (nh->type == NEXTHOP_TYPE_IFINDEX)
+			*why = "nexthop without gateway not supported";
+		else if (!named && !nh->ifindex)
+			*why = "nexthop without ifindex is not supported";
+		else if (named != !!CHECK_FLAG(first->flags, NEXTHOP_FLAG_EVPN_NAMED) ||
+			 (named && nh->named_vrf_id != first->named_vrf_id))
+			*why = "nexthops of several tenants in one group are not supported";
+	}
+	return !*why;
+}
+
+/* Add NHE from upper level proto */
+struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t instance,
+					   uint32_t zapi_session, uint32_t session,
+					   struct nexthop_group *nhg, afi_t afi)
+{
+	struct nhg_hash_entry *new, *old, **replaced = NULL;
+	struct nexthop_group *decided = NULL;
+	struct nexthop *newhop;
+	const char *why;
+	bool changed;
+
+	if (!nhg_proto_members_ok(nhg, &why)) {
+		if (IS_ZEBRA_DEBUG_NHG)
+			zlog_debug("%s: id %u, %s", __func__, id, why);
+		return NULL;
+	}
+
+	if (CHECK_FLAG(nhg->nexthop->flags, NEXTHOP_FLAG_EVPN_NAMED)) {
+		decided = nhg_members_decide(nhg, &changed);
+	} else {
+		/*
+		 * Set nexthop list as active, since they wont go through rib
+		 * processing.
+		 *
+		 * Assuming valid/onlink for now.
+		 *
+		 * Once resolution is figured out, we won't need this!
+		 */
+		for (ALL_NEXTHOPS_PTR(nhg, newhop))
+			SET_FLAG(newhop->flags, NEXTHOP_FLAG_ACTIVE);
+	}
+
+	old = zebra_nhg_lookup_id(id);
+	new = nhg_proto_make(id, type, decided ? decided : nhg, old, afi);
+	nexthop_group_delete(&decided);
+	if (!new) {
+		if (IS_ZEBRA_DEBUG_NHG)
+			zlog_debug("%s: zebra_nhg_rib_find_nhe failed for id %u", __func__, id);
+		return NULL;
+	}
+
+	nhg_proto_event(new, NHG_LIFE_SAID);
+
+	/* Capture zapi client info */
+	new->zapi_instance = instance;
+	new->zapi_session = zapi_session;
+	new->session = session;
+
+	nhg_proto_place(new, old, &replaced);
+	zebra_nhg_replaced_done(&replaced);
 
 	if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 		zlog_debug("%s: %s nhe %p (%u), vrf %d, type %s", __func__,
-			   (replace ? "replaced" : "added"), new, new->id,
-			   new->vrf_id, zebra_route_string(new->type));
+			   old ? "replaced" : "added", new, new->id, new->vrf_id,
+			   zebra_route_string(new->type));
 
 	return new;
 }
@@ -4988,86 +5164,6 @@ bool nexthop_leaf(const struct nexthop *nh, struct ipaddr *vtep_ip)
 		return false;
 	}
 	return true;
-}
-
-static bool nexthop_is_leaf(const struct nexthop *nh, const struct ipaddr *leaf)
-{
-	struct ipaddr vtep_ip;
-
-	return nh && nexthop_leaf(nh, &vtep_ip) && ipaddr_is_same(&vtep_ip, leaf);
-}
-
-/* One group with the leaf, which is written anew if it goes on without it */
-static void zebra_nhg_leaf_left(uint32_t id, const struct ipaddr *leaf,
-				bool (*needed)(const struct nexthop *nh, void *arg), void *arg)
-{
-	struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
-	/* a member is named by its place in the group, from 1 on */
-	struct nhg_kept_member members[MULTIPATH_NUM];
-	uint16_t count = 0, left, next = 0;
-	uint32_t place = 0, gone = 0;
-	struct nexthop_group *nhg;
-	struct nexthop *nh, *kept;
-
-	/* the groups of other daemons are nothing bgpd says something of */
-	if (!nhe || !zebra_evpn_owner(nhe->type, nhe->zapi_instance))
-		return;
-
-	for (ALL_NEXTHOPS(nhe->nhg, nh)) {
-		if (count == array_size(members))
-			return;
-		members[count].id = ++place;
-		members[count++].held = needed(nh, arg);
-		if (nexthop_is_leaf(nh, leaf))
-			gone = place;
-	}
-	left = nhg_kept_left(CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD),
-			     nhe->refcnt && !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_KEEP_AROUND),
-			     members, count, gone);
-	if (left == count)
-		return;
-
-	nhg = nexthop_group_new();
-	nhg->nhgr = nhe->nhg.nhgr;
-	place = 0;
-	for (ALL_NEXTHOPS(nhe->nhg, nh)) {
-		if (++place != members[next].id)
-			continue;
-		kept = nexthop_dup(nh, NULL);
-		UNSET_FLAG(kept->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_LOST | NEXTHOP_FLAG_FIB);
-		nexthop_group_add_sorted(nhg, kept);
-		if (++next == left)
-			break;
-	}
-	if (IS_ZEBRA_DEBUG_NHG)
-		zlog_debug("%s: %pNG goes on without %pIA, %u of %u left", __func__, nhe, leaf,
-			   left, count);
-	/* as if the session that said it last had said it so, before its end */
-	nhe = zebra_nhg_proto_add(id, nhe->type, nhe->zapi_instance, nhe->zapi_session,
-				  nhe->session, nhg, AFI_UNSPEC);
-	if (nhe)
-		zebra_nhg_proto_ends(nhe);
-	nexthop_group_delete(&nhg);
-}
-
-void zebra_nhg_leaf_gone(struct interface *ifp, const struct ipaddr *leaf,
-			 bool (*needed)(const struct nexthop *nh, void *arg), void *arg)
-{
-	struct zebra_if *zif = ifp->info;
-	struct nhg_connected *member, *group;
-	uint32_t *ids = NULL, *id;
-
-	/* the trees change with each group that is written */
-	frr_each (nhg_connected_tree, &zif->nhg_dependents, member) {
-		if (!nexthop_is_leaf(member->nhe->nhg.nexthop, leaf))
-			continue;
-		frr_each (nhg_connected_tree, &member->nhe->nhg_dependents, group)
-			if (PROTO_OWNED(group->nhe))
-				*darr_append(ids) = group->nhe->id;
-	}
-	darr_foreach_p (ids, id)
-		zebra_nhg_leaf_left(*id, leaf, needed, arg);
-	darr_free(ids);
 }
 
 static void zebra_nhg_number(uint32_t id, void *arg)

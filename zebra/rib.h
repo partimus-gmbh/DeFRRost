@@ -404,11 +404,10 @@ int route_entry_update_nhe(struct route_entry *re,
 			   struct nhg_hash_entry *new_nhghe);
 
 /*
- * The routes on old_entry are on new_entry from here on, which has its number. tell:
- * they are decided and written again too, see nhg_life_tells().
+ * Each route on an entry with a replacement is on that from here on, and is
+ * decided and written again if the replacement tells its routes.
  */
-int rib_handle_nhg_replace(struct nhg_hash_entry *old_entry, struct nhg_hash_entry *new_entry,
-			   bool tell);
+void rib_handle_nhgs_replaced(void);
 
 #define route_entry_dump(prefix, src, re) _route_entry_dump(__func__, prefix, src, re)
 extern void _route_entry_dump(const char *func, union prefixconstptr pp,
@@ -563,12 +562,6 @@ extern void zebra_rib_queue_evpn_look(vrf_id_t tenant, unsigned int work);
  * starts asks for a look at all that is in its tables.
  */
 extern bool rib_evpn_way_moved(struct route_node *rn, struct route_entry *re);
-
-/*
- * bgpd's own hold on the next hop vtep_ip of a tenant ended. Behind the words
- * that wait already zebra looks at it once (zebra_vxlan_evpn_leaf_look()).
- */
-void zebra_rib_queue_evpn_leaf_look(vrf_id_t tenant, const struct ipaddr *vtep_ip);
 
 /*
  * How many paths of holder's route go through vtep in the VRF vrf_id: read

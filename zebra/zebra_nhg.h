@@ -28,6 +28,7 @@ struct nh_grp {
 };
 
 PREDECL_RBTREE_UNIQ(nhg_connected_tree);
+PREDECL_RBTREE_UNIQ(nhg_named);
 
 /*
  * Hashtables containing nhg entries is in `zebra_router`.
@@ -101,6 +102,15 @@ struct nhg_hash_entry {
 	struct nhg_connected_tree_head nhg_depends, nhg_dependents;
 
 	struct event *timer;
+
+	/* the groups of daemons whose members name a tenant, by that and by number */
+	struct nhg_named_item named_item;
+	/*
+	 * The entry that has the number now, and whether the routes that are still
+	 * on this one are told when they go over (rib_handle_nhgs_replaced()).
+	 */
+	struct nhg_hash_entry *replacement;
+	bool replacement_tells;
 
 /*
  * Is this nexthop group valid, ie all nexthops are fully resolved.
@@ -408,13 +418,16 @@ void zebra_nhg_settle_forget(void);
 bool nexthop_leaf(const struct nexthop *nh, struct ipaddr *vtep_ip);
 
 /*
- * bgpd needs the leaf no more, a next hop over the SVI ifp of a tenant. Its
- * groups over it that no session of it holds and that a route is on go on
- * without the leaf, as long as bgpd needs another member of them, see
- * nhg_kept_left(). needed: whether it needs that member.
+ * Something changed that decides which members of the groups of tenant are
+ * used: its L3 instance, or a VTEP there. Each group whose members are decided
+ * otherwise now gets a new entry, with the life of the old one. The old entries
+ * are added to replaced (darr), their routes go over with
+ * zebra_nhg_replaced_done().
  */
-void zebra_nhg_leaf_gone(struct interface *ifp, const struct ipaddr *leaf,
-			 bool (*needed)(const struct nexthop *nh, void *arg), void *arg);
+void zebra_nhg_evpn_look(vrf_id_t tenant, struct nhg_hash_entry ***replaced);
+
+/* One walk over the routes for all entries of replaced, which end with it */
+void zebra_nhg_replaced_done(struct nhg_hash_entry ***replaced);
 
 /*
  * The longest stretch of the numbers of a protocol that zebra has no group of,
