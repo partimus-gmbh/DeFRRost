@@ -23,6 +23,7 @@
 extern "C" {
 #endif
 
+struct json_object;
 struct vty;
 struct zebra_dplane_ctx;
 struct zebra_evpn_es;
@@ -64,6 +65,9 @@ extern struct znh_tables *zebra_evpn_nh_tables(void);
 extern void zebra_evpn_nh_stop(void);
 extern void zebra_evpn_nh_terminate(void);
 
+/* What the kernel said of the group: "nexthopGroupState" of json, or a line of text */
+extern void zebra_evpn_group_show(struct vty *vty, struct json_object *json,
+				  const struct zebra_evpn_es_group *group);
 extern void zebra_evpn_l2_nh_show(struct vty *vty, bool uj);
 
 #ifdef __cplusplus

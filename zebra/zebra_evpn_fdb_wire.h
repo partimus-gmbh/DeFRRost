@@ -75,6 +75,8 @@ struct zfdb_shown {
 	int err;
 };
 
+/* "state" of it alone */
+extern const char *zfdb_row_state(const struct zfdb_shown *row);
 extern void zfdb_row_show(struct vty *vty, struct json_object *json, const struct zfdb_shown *row);
 /* The device's row, "vxlanRow" */
 extern void zfdb_dev_show(struct vty *vty, struct json_object *json, const struct interface *ifp,

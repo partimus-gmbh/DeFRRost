@@ -441,22 +441,53 @@ void zebra_evpn_nh_sweep(void)
 
 /* ---- the show ---- */
 
+/* json: the part has this name. Else a line, if there is an object */
+static struct zfdb_shown nh_shown(uint32_t number, const char *name)
+{
+	const struct znh_obj *obj = number && tables_get() ? znh_find(&nhs.tables, number) : NULL;
+
+	return (struct zfdb_shown){
+		.name = name,
+		.obj = obj ? &obj->base : NULL,
+		.answer = obj ? znh_outcome_name(obj->last) : NULL,
+		.err = obj ? obj->err : 0,
+	};
+}
+
+void zebra_evpn_group_show(struct vty *vty, struct json_object *json,
+			   const struct zebra_evpn_es_group *group)
+{
+	struct zfdb_shown shown = nh_shown(group->nhg_id, "nexthopGroupState");
+	char whose[sizeof("Nexthop group 4294967295")];
+
+	if (!json && !shown.obj)
+		return;
+	snprintfrr(whose, sizeof(whose), "Nexthop group %u", group->nhg_id);
+	shown.whose = whose;
+	zfdb_row_show(vty, json, &shown);
+}
+
 static void peer_nh_show(const struct zebra_evpn_l2_nh *nh, struct vty *vty,
 			 struct json_object *json_array)
 {
 	const struct znh_obj *obj = znh_find(&nhs.tables, nh->nh_id);
+	const struct zfdb_shown shown = nh_shown(nh->nh_id, "nexthopState");
 	size_t peers = zebra_evpn_nh_peers_count(&nh->peers);
 	struct json_object *json;
 
 	if (!json_array) {
-		vty_out(vty, "%-39pIA %-10u %zu\n", &nh->vtep_ip, nh->nh_id, peers);
+		vty_out(vty, "%-39pIA %-10u %-5zu %s\n", &nh->vtep_ip, nh->nh_id, peers,
+			zfdb_row_state(&shown));
 		return;
 	}
 	json = json_object_new_object();
 	json_object_string_addf(json, "vtep", "%pIA", &nh->vtep_ip);
 	json_object_int_add(json, "nhId", nh->nh_id);
 	json_object_int_add(json, "refCnt", peers);
+	/* how many groups have it, or had it by the last answer */
+	json_object_int_add(json, "namedBy", obj ? obj->held : 0);
 	json_object_boolean_add(json, "installed", obj && znh_is_there(obj->last));
+	zfdb_row_show(vty, json, &shown);
 	json_object_array_add(json_array, json);
 }
 
@@ -466,7 +497,7 @@ void zebra_evpn_l2_nh_show(struct vty *vty, bool uj)
 	const struct zebra_evpn_l2_nh *nh;
 
 	if (!uj)
-		vty_out(vty, "%-39s %-10s %s\n", "VTEP", "NH id", "#ES");
+		vty_out(vty, "%-39s %-10s %-5s %s\n", "VTEP", "NH id", "#ES", "State");
 	if (tables_get())
 		frr_each (peer_nhs_const, &nhs.peers, nh)
 			peer_nh_show(nh, vty, json_array);

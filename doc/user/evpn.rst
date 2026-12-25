@@ -4007,6 +4007,30 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    are flooded then, because nothing says which of the others forwards. Which
    node a MAC is for is told with ``show bgp l2vpn evpn es-evi``.
 
+   ``nexthopGroup`` is the number of the kernel's nexthop group for the MACs of the
+   segment, 0 while it has none, and ``nexthopGroupState`` says what became of it.
+   Each of ``forwarders`` has the same of its own group. ``state`` is one of:
+
+   - ``stands``: the kernel has the group with the nodes that zebra wants, the first
+     ten by their address.
+   - ``waiting``: the kernel has not answered yet.
+   - ``kept``: the kernel refused the change, ``errno`` and ``error`` say why. The
+     group has those of its nodes from before that are still in the segment. Nodes
+     with addresses of both families in one segment end here.
+   - ``refused``: the kernel refused the group, and there is no node from before.
+     Frames to the MACs are flooded.
+   - ``inTheWay``: another program has something else at that number. zebra takes it
+     away and writes its own.
+   - ``notKnown``: the kernel gave no clear answer.
+   - ``noKernel``: another dataplane has the group in the kernel's place.
+   - ``asleep``: zebra wants the group no more, and it ends once no entry of a MAC
+     leads to it.
+   - ``none``: zebra has no group for the segment, because no other node is a next
+     hop for it.
+
+   ``answeredSecondsAgo`` is the time since the last answer. What the kernel did
+   not take is tried again, ``nextTryMsecs`` says when.
+
    A segment that is configured and not attached is shown too, with its ``name``
    and ``attachmentState``, whether other nodes have it or not. In the list its
    row has the configured interface, and the attachment state as ``State``.
@@ -4015,6 +4039,15 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    port that goes down to the segment's other nodes by itself. Zebra does it, MAC
    by MAC: the entry of a MAC that another node has too leads to the segment's
    nexthop group until the port is back.
+
+.. clicmd:: show evpn l2-nh [json]
+
+   Display the next hops of Ethernet segments, one for each node that is in at
+   least one: ``vtep``, the number ``nhId`` of the kernel's next hop, and ``refCnt``,
+   the number of segments the node is in. ``namedBy`` is the number of nexthop
+   groups that have it. ``installed`` is true when the kernel had it at its last
+   answer, and ``nexthopState`` is as ``nexthopGroupState`` of ``show evpn es``,
+   without ``kept``.
 
 .. clicmd:: show evpn es-filter [json]
 

@@ -2945,6 +2945,7 @@ static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_ev
 			else
 				vty_out(vty, "none");
 			vty_out(vty, ", nexthop group %u\n", fwd->nhg_id);
+			zebra_evpn_group_show(vty, NULL, &fwd->group);
 			continue;
 		}
 		json_fwd = json_object_new_object();
@@ -2955,6 +2956,7 @@ static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_ev
 		if (to)
 			json_object_string_addf(json_fwd, "vtep", "%pIA", to);
 		json_object_int_add(json_fwd, "nexthopGroup", fwd->nhg_id);
+		zebra_evpn_group_show(vty, json_fwd, &fwd->group);
 		json_object_int_add(json_fwd, "macCount", fwd->mac_cnt);
 		json_object_array_add(json_fwds, json_fwd);
 	}
@@ -3156,6 +3158,7 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		if (es->flags & ZEBRA_EVPNES_LOCAL)
 			zebra_evpn_mh_dp_es_show(vty, es, json);
 		json_object_int_add(json, "nexthopGroup", es->nhg_id);
+		zebra_evpn_group_show(vty, json, &es->group);
 		json_object_string_add(json, "redundancyMode",
 				       zebra_evpn_es_is_single_active(es) ? "single-active"
 									  : "all-active");
@@ -3207,6 +3210,7 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 			zebra_evpn_mh_dp_es_show(vty, es, NULL);
 		}
 		vty_out(vty, " Nexthop group: %u\n", es->nhg_id);
+		zebra_evpn_group_show(vty, NULL, &es->group);
 		vty_out(vty, " Redundancy mode of the peers: %s\n",
 			zebra_evpn_es_is_single_active(es) ? "single-active" : "all-active");
 		zebra_evpn_es_show_forwarders(vty, es, NULL);

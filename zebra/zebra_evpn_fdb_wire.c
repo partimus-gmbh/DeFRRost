@@ -449,7 +449,7 @@ const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni_t vni,
 
 /* ---- the show ---- */
 
-static const char *row_state(const struct zfdb_shown *row)
+const char *zfdb_row_state(const struct zfdb_shown *row)
 {
 	if (!row->obj)
 		return "none";
@@ -463,7 +463,7 @@ static const char *row_state(const struct zfdb_shown *row)
 void zfdb_row_show(struct vty *vty, struct json_object *json, const struct zfdb_shown *row)
 {
 	const struct zfdb_obj *obj = row->obj;
-	const char *state = row_state(row);
+	const char *state = zfdb_row_state(row);
 	/* a row that was read at the start stands without an answer */
 	bool answered = obj && obj->since;
 	int64_t now = now_usec();
