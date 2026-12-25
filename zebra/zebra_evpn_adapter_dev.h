@@ -34,8 +34,13 @@ struct zevpn_binding {
 
 	/* the VXLAN device that carries the VNI */
 	struct interface *vxlan_if;
-	/* its bridge, and the VLAN it maps the VNI to */
+	/*
+	 * its bridge, the number that had when it was written, as zebra can
+	 * have the same interface for the bridge that comes after it
+	 * (zevpn_on_bridge()), and the VLAN it maps the VNI to
+	 */
 	struct interface *bridge_if;
+	ifindex_t bridge_ifindex;
 	vlanid_t vid;
 	/* the SVI of that VLAN on that bridge */
 	struct interface *svi_if;
@@ -48,6 +53,13 @@ struct zevpn_binding {
 	/* the change mark of its last counted change (zebra_evpn_binding.h) */
 	uint64_t mark;
 };
+
+/* Whether the binding names the bridge br_if as it is now, NULL for none */
+static inline bool zevpn_on_bridge(const struct zevpn_binding *binding,
+				   const struct interface *br_if)
+{
+	return binding->bridge_if == br_if && (!br_if || binding->bridge_ifindex == br_if->ifindex);
+}
 
 #ifdef __cplusplus
 }

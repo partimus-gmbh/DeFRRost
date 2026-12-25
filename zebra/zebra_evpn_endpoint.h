@@ -179,6 +179,8 @@ struct zevpn_ep_state {
 	bool settled;
 	/* it may be announced, but for the pair it has to hold */
 	bool up;
+	/* bgpd has it, with the pair it holds */
+	bool told;
 	/* EVPN has a VRF */
 	bool selected;
 	/* the record says that the device is a single one */
@@ -188,8 +190,8 @@ struct zevpn_ep_state {
 
 /* The effects of a look. A list of them has this order. */
 enum zevpn_ep_effect {
-	/* the L3 instance is withdrawn, with what it holds */
-	ZEVPN_EP_L3_WITHDRAW,
+	/* the instance is withdrawn, bgpd has it with the pair before */
+	ZEVPN_EP_WITHDRAW,
 	/* PIM's entry for the pair before is given back */
 	ZEVPN_EP_PIM_LEAVE,
 	/* PIM's entry for the new pair is taken */
@@ -200,7 +202,7 @@ enum zevpn_ep_effect {
 	ZEVPN_EP_RMACS,
 	/* the segments' base is asked for: zevpn_ep_base() */
 	ZEVPN_EP_BASE,
-	/* the instance is announced, with what it holds */
+	/* the instance is announced, if it may be, with what it holds and the SVI of now */
 	ZEVPN_EP_ANNOUNCE,
 	/* the next hops of downstream VNIs are made anew */
 	ZEVPN_EP_NEXTHOPS,
@@ -222,6 +224,12 @@ struct zevpn_ep_look {
  * has to be done for it. An unknown half of the endpoint keeps the held
  * one. A look without a difference, or at an instance whose bridge is not
  * settled, has no effect.
+ *
+ * bgpd never keeps an instance with a pair that is not held any more. What
+ * it was told decides that, not whether the instance is up now: one can be
+ * down before bgpd hears of it. An L3 instance is withdrawn before each
+ * other source, an L2 instance where no announcement can replace the one
+ * before.
  */
 extern struct zevpn_ep_look zevpn_ep_effects(const struct zevpn_ep_pair *held,
 					     const struct zevpn_ep *ep,

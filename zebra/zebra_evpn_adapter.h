@@ -92,6 +92,8 @@ extern struct zevpn_ep zevpn_ep_now(const struct zevpn_binding *binding);
 extern bool zevpn_ep_bridge_settled(const struct zevpn_binding *binding);
 extern bool zevpn_ep_look(const struct zevpn_binding *binding, enum zevpn_ep_announcer announcer);
 extern void zevpn_ep_link_message(ifindex_t ifindex);
+/* bgpd's session ended: the next one knows no L3 instance */
+extern void zevpn_told_end(void);
 extern void zevpn_ep_show(const struct zevpn_binding *binding, const char *no_device,
 			  struct vty *vty, struct json_object *json);
 

@@ -745,6 +745,7 @@ void link_message(const struct link_says *says)
 	struct zebra_l2info_vxlan vxlan = {
 		.vni_info.iftype = says->single ? ZEBRA_VXLAN_IF_SVD : ZEBRA_VXLAN_IF_VNI,
 	};
+	struct zebra_l2info_bridge bridge = { .bridge.vlan_aware = says->filters };
 	struct zevpn_link_facts f = {
 		.vxlan_mode = says->single ? ZEVPN_VXLAN_MODE_SINGLE : ZEVPN_VXLAN_MODE_PER_VNI,
 		.vni_fact = says->single ? ZEVPN_FACT_NONE : ZEVPN_FACT_VALUE,
@@ -757,6 +758,8 @@ void link_message(const struct link_says *says)
 		.remote_fact = says->group ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE,
 	};
 
+	if (says->mac)
+		mac[ETH_ALEN - 1] = says->mac;
 	if (!says->single)
 		vxlan.vni_info.vni.vni = says->vni;
 	if (says->source)
@@ -769,7 +772,7 @@ void link_message(const struct link_says *says)
 	dplane_ctx_set_ifp_typed_link_read(ctx, says->link_read);
 	dplane_ctx_set_ifp_link_other_ns(ctx, says->link_other_ns);
 
-	dplane_ctx_set_op(ctx, DPLANE_OP_INTF_INSTALL);
+	dplane_ctx_set_op(ctx, says->gone ? DPLANE_OP_INTF_DELETE : DPLANE_OP_INTF_INSTALL);
 	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
 	dplane_ctx_set_ifname(ctx, says->name);
 	dplane_ctx_set_ifindex(ctx, says->ifindex);
@@ -789,6 +792,7 @@ void link_message(const struct link_says *says)
 		dplane_ctx_set_ifp_link_facts(ctx, &f);
 	} else {
 		dplane_ctx_set_ifp_zif_type(ctx, ZEBRA_IF_BRIDGE);
+		dplane_ctx_set_ifp_bridge_info(ctx, &bridge);
 	}
 	zebra_if_dplane_result(ctx);
 	dplane_ctx_fini(&ctx);

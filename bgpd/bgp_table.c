@@ -119,6 +119,31 @@ const char *bgp_dest_get_prefix_str(struct bgp_dest *dest)
 	return NULL;
 }
 
+static void bgp_dest_defer_count(struct bgp_table *table, struct bgp_dest *dest, bool defer)
+{
+	uint32_t *deferred = &table->bgp->gr_info[table->afi][table->safi].gr_deferred;
+
+	if (!!CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER) == defer)
+		return;
+	if (defer) {
+		SET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
+		(*deferred)++;
+	} else {
+		UNSET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
+		(*deferred)--;
+	}
+}
+
+void bgp_dest_defer(struct bgp_dest *dest)
+{
+	bgp_dest_defer_count(bgp_dest_table(dest), dest, true);
+}
+
+void bgp_dest_defer_end(struct bgp_dest *dest)
+{
+	bgp_dest_defer_count(bgp_dest_table(dest), dest, false);
+}
+
 /*
  * The end of dest, whichever way its last lock goes: given back with
  * bgp_dest_unlock_node(), or by a walk's raw step or the end of its table
@@ -127,9 +152,11 @@ const char *bgp_dest_get_prefix_str(struct bgp_dest *dest)
  */
 static void bgp_dest_free(struct bgp_table *rt, struct route_node *rn, struct bgp_dest *dest)
 {
-	if (rt && rt->bgp)
+	if (rt && rt->bgp) {
+		bgp_dest_defer_count(rt, dest, false);
 		bgp_addpath_free_node_data(&rt->bgp->tx_addpath, &dest->tx_addpath, rt->afi,
 					   rt->safi);
+	}
 
 	/* Free mpath if exists */
 	if (dest->mpath)
@@ -162,7 +189,6 @@ static void bgp_dest_free(struct bgp_table *rt, struct route_node *rn, struct bg
 inline struct bgp_dest *bgp_dest_unlock_node(struct bgp_dest *dest)
 {
 	frrtrace(1, frr_bgp, bgp_dest_unlock, dest);
-	bgp_delete_listnode(dest);
 	struct route_node *rn = bgp_dest_to_rnode(dest);
 
 	if (rn->lock == 1) {
@@ -719,37 +745,6 @@ static struct bgp_table *bgp_table_make(struct bgp *bgp, afi_t afi, safi_t safi,
 }
 
 /* Delete the route node from the selection deferral route list */
-void bgp_delete_listnode(struct bgp_dest *dest)
-{
-	const struct route_node *rn = NULL;
-	struct bgp_table *table = NULL;
-	struct bgp *bgp = NULL;
-	afi_t afi;
-	safi_t safi;
-
-	/* If the route to be deleted is selection pending, update the
-	 * route node in gr_info
-	 */
-	if (CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER)) {
-		table = bgp_dest_table(dest);
-
-		if (table) {
-			bgp = table->bgp;
-			afi = table->afi;
-			safi = table->safi;
-		} else
-			return;
-
-		rn = bgp_dest_to_rnode(dest);
-
-		if (bgp && rn && rn->lock == 1) {
-			/* Delete the route from the selection pending list */
-			bgp->gr_info[afi][safi].gr_deferred--;
-			UNSET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
-		}
-	}
-}
-
 /*
  * The first destination at rn or after it in walk order, if it lies at or
  * below p, else NULL. Takes over the lock of rn.

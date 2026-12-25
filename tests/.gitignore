@@ -27,6 +27,7 @@ frr_northbound*
 /bgpd/test_bgp_update_attr
 /bgpd/test_bgp_vpn_export_plan
 /bgpd/test_bgp_vrf_import_plan
+/bgpd/test_bgp_gr_deferred
 /bgpd/test_bgp_gr_evpn_wait
 /bgpd/test_bgp_gr_timers
 /bgpd/test_bgp_model_evpn_claims
