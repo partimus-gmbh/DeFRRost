@@ -176,6 +176,83 @@ static void zebra_evpn_es_df_life_begins(struct zebra_evpn_es *es)
 		evpn_df_forget(&es_evi->df_said);
 }
 
+void zebra_evpn_es_role_zapi(ZAPI_HANDLER_ARGS)
+{
+	struct zapi_evpn_es_role role;
+	uint64_t incarnation;
+	uint16_t count;
+	esi_t esi;
+
+	STREAM_GET(&esi, msg, sizeof(esi));
+	STREAM_GETW(msg, count);
+	if (!zevpn_client_owns(client)) {
+		zlog_warn("EVPN_ES_ROLE from %s instance %u ignored: not the client of zebra's EVPN messages",
+			  zebra_route_string(client->proto), client->instance);
+		return;
+	}
+	for (; count; count--) {
+		if (!zapi_evpn_es_role_decode(msg, &role)) {
+			zlog_warn("EVPN_ES_ROLE from %s: %u words cannot be read",
+				  zebra_route_string(client->proto), count);
+			return;
+		}
+		incarnation = zevpn_msg_applied(ZAPI_EVPN_L2, &role.name, "EVPN_ES_ROLE");
+		if (incarnation)
+			zebra_rib_queue_evpn_es_role(role.name.wire.vni, incarnation, &esi,
+						     role.number, role.word, client);
+	}
+
+stream_failure:
+	return;
+}
+
+void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number, enum evpn_df_word word,
+			     uint32_t session)
+{
+	struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+	struct zebra_evpn_es_evi *es_evi;
+	bool heard;
+
+	es_evi = es && zevpn ? zebra_evpn_es_evi_find(es, zevpn) : NULL;
+	/* it went, or is told anew: with the number of now a word comes for it */
+	if (!es_evi || !CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP))
+		return;
+	heard = evpn_df_hear(&es_evi->df_said, es->df_number, number, word, session);
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("es %s evi %u: word %u with number %" PRIu64 " %s", es->esi_str, vni,
+			   word, number, heard ? "is news" : "changes nothing");
+}
+
+bool zebra_evpn_df_words_ahead(void)
+{
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	return client && rib_evpn_df_words_wait(zserv_client_number(client));
+}
+
+/*
+ * The words of the local segments that no session behind the cut said. left: as
+ * for zebra_evpn_remote_es_cleanup().
+ */
+static void zebra_evpn_es_roles_sweep(int64_t cut, unsigned int *left)
+{
+	struct listnode *node, *evi_node;
+	struct zebra_evpn_es_evi *es_evi;
+	struct zebra_evpn_es *es;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, evi_node, es_evi)) {
+			if (zebra_evpn_sweep_turn_over(left))
+				return;
+			if (evpn_df_sweep(&es_evi->df_said,
+					  es_evi->df_said.word != EVPN_DF_WORD_NONE &&
+						  rib_session_is_stale(es_evi->df_said.session,
+								       cut)))
+				zebra_evpn_sweep_row_ends(left);
+		}
+}
+
 /* remove the ES-EVI from the per-L2-VNI and per-ES tables and free
  * up the memory.
  */
@@ -2881,6 +2958,7 @@ void zebra_evpn_remote_es_cleanup(int64_t cut, unsigned int *left)
 	if (!zmh_info)
 		return;
 
+	zebra_evpn_es_roles_sweep(cut, left);
 	/*
 	 * The local ES stays. Delete each remote VTEP through the normal
 	 * path so DF election, the split-horizon filter, and the L2 nexthop

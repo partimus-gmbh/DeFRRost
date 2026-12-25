@@ -411,6 +411,15 @@ extern void zebra_evpn_es_show_detail(struct vty *vty, bool uj);
 extern void zebra_evpn_es_show_esi(struct vty *vty, bool uj, esi_t *esi);
 extern void zebra_evpn_mh_vtep_show(struct vty *vty, bool uj);
 extern void zebra_evpn_update_all_es(struct zebra_evpn *zevpn);
+/* bgpd's words whether this node forwards for the EVIs of a segment: read, and applied */
+extern void zebra_evpn_es_role_zapi(ZAPI_HANDLER_ARGS);
+extern void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number,
+				    enum evpn_df_word word, uint32_t session);
+/*
+ * Words of an earlier session of bgpd wait to be applied. What zebra tells the
+ * session of now of an EVI says whether it holds one, so that comes behind them.
+ */
+extern bool zebra_evpn_df_words_ahead(void);
 extern void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn);
 extern void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS);
 /*
