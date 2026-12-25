@@ -1,0 +1,74 @@
+{
+  "frr-services:services": {
+    "domain": [
+      {
+        "name": "dc",
+        "transport": {
+          "vxlan": {}
+        },
+        "underlay-vrf": "default"
+      }
+    ],
+    "vpls": [
+      {
+        "name": "bd100",
+        "vrf": "T10",
+        "domain": [
+          {
+            "name": "dc",
+            "evpn": {
+              "vni": 100
+            }
+          }
+        ],
+        "irb": {
+          "dataplane": {
+            "linux": {
+              "unique-on-interface": "svi"
+            }
+          },
+          "unique": {
+            "ipv4": {
+              "address": [
+                "10.0.100.11/24"
+              ]
+            }
+          },
+          "anycast": [
+            {
+              "name": "gw",
+              "ipv4": [
+                "10.0.100.1"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "name": "bd200",
+        "vrf": "T10",
+        "domain": [
+          {
+            "name": "dc",
+            "evpn": {
+              "vni": 200
+            }
+          }
+        ],
+        "irb": {
+          "unsolicited-neighbor-learning": "enable",
+          "anycast": [
+            {
+              "name": "gw",
+              "mac": "02:00:00:00:c8:01",
+              "ipv4": [
+                "10.0.200.1"
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
+
