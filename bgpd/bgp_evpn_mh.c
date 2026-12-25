@@ -179,6 +179,7 @@ static int bgp_evpn_es_route_select_install_now(struct bgp *bgp, struct bgp_evpn
 	safi_t safi = SAFI_EVPN;
 	struct bgp_path_info *old_select; /* old best */
 	struct bgp_path_info *new_select; /* new best */
+	struct bgp_path_info *own;
 	struct bgp_path_info_pair old_and_new;
 
 	bgp_path_info_unsorted(dest, pi);
@@ -188,6 +189,14 @@ static int bgp_evpn_es_route_select_install_now(struct bgp *bgp, struct bgp_evpn
 			   afi, safi);
 	old_select = old_and_new.old;
 	new_select = old_and_new.new;
+
+	/*
+	 * The row of this node's own address names this node while its route is
+	 * there, whatever a policy gave the route of another with that address.
+	 */
+	own = bgp_evpn_published_path(bgp, dest, bgp_evpn_publisher_es(es));
+	if (own && !CHECK_FLAG(own->flags, BGP_PATH_REMOVED))
+		new_select = own;
 
 	/*
 	 * If the best path hasn't changed - see if something needs to be
@@ -256,6 +265,18 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp, struct bgp_evpn_es 
 	return bgp_evpn_es_route_select_install_from(bgp, es, dest, pi, &was);
 }
 
+/*
+ * other, a path of a peer, is in the row of the segment's table that holds this
+ * node's own ES route: two nodes have one originator address, which only a
+ * change of the configuration of one of them ends.
+ */
+static void bgp_evpn_es_same_originator_warn(const struct bgp_evpn_es *es,
+					     const struct bgp_path_info *other)
+{
+	zlog_warn("ES %s: %pBP sends an ES route with the originator address %pIA of this node",
+		  es->esi_str, other->peer, &es->originator_ip);
+}
+
 /* Install Type-1/Type-4 route entry in the per-ES routing table */
 void bgp_evpn_es_copy_write(struct bgp_evpn_es *es, const struct prefix_evpn *p,
 			    struct bgp_path_info *parent_pi)
@@ -294,6 +315,8 @@ void bgp_evpn_es_copy_write(struct bgp_evpn_es *es, const struct prefix_evpn *p,
 					sizeof(struct bgp_path_info_extra_vrfleak));
 		bgp_path_info_leak_parent_set(pi, parent_pi, BGP_COPY_ES_IMPORT, 0);
 		bgp_path_info_add(dest, pi);
+		if (bgp_evpn_published_path(bgp, dest, bgp_evpn_publisher_es(es)))
+			bgp_evpn_es_same_originator_warn(es, pi);
 	} else {
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
 		    attrhash_cmp(pi->attr, parent_pi->attr))
@@ -418,14 +441,16 @@ static void bgp_evpn_es_route_table_purge(struct bgp_evpn_es *es)
  *
  * Note: vpn is applicable only to EAD-EVI routes (NULL for EAD-ES and
  * ESR).
+ *
+ * A path of a peer under the same key (another node with this originator
+ * address) stays beside it.
  */
-int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evpn_bd *vpn,
-			     afi_t afi, safi_t safi, struct bgp_dest *dest, struct attr *attr,
-			     struct bgp_path_info **ri, int *route_changed)
+void bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evpn_bd *vpn,
+			      afi_t afi, safi_t safi, struct bgp_dest *dest, struct attr *attr,
+			      struct bgp_path_info **ri, int *route_changed)
 {
-	struct bgp_path_info *tmp_pi = NULL;
-	struct bgp_path_info *local_pi = NULL;  /* local route entry if any */
-	struct bgp_path_info *remote_pi = NULL; /* remote route entry if any */
+	struct bgp_path_info *tmp_pi = NULL, *other;
+	struct bgp_path_info *local_pi = NULL; /* local route entry if any */
 	struct bgp_labels bgp_labels = {};
 	struct attr *attr_new = NULL;
 	struct prefix_evpn *evp;
@@ -437,27 +462,7 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
 	evp = (struct prefix_evpn *)bgp_dest_get_prefix(dest);
 	*route_changed = 1;
 
-	/* locate the local and remote entries if any */
 	local_pi = bgp_evpn_published_path(bgp, dest, publisher);
-	for (tmp_pi = bgp_dest_get_bgp_path_info(dest); tmp_pi; tmp_pi = tmp_pi->next) {
-		if (tmp_pi->type == ZEBRA_ROUTE_BGP
-				&& tmp_pi->sub_type == BGP_ROUTE_IMPORTED
-				&& CHECK_FLAG(tmp_pi->flags, BGP_PATH_VALID))
-			remote_pi = tmp_pi;
-	}
-
-	/* we don't expect to see a remote_pi at this point as
-	 * an ES route has {esi, vtep_ip} as the key in the ES-rt-table
-	 * in the VNI-rt-table.
-	 */
-	if (remote_pi) {
-		flog_err(
-			EC_BGP_ES_INVALID,
-			"%u ERROR: local es route for ESI: %s vtep %pIA also learnt from remote",
-			bgp->vrf_id, es ? es->esi_str : "Null",
-			es ? &es->originator_ip : NULL);
-		return -1;
-	}
 
 	/* create or update the entry */
 	if (!local_pi) {
@@ -470,6 +475,12 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
 				   bgp->peer_self, attr_new, dest);
 		bgp_path_info_flags_init(tmp_pi, BGP_PATH_VALID);
 		bgp_evpn_path_publisher_set(tmp_pi, publisher);
+
+		if (!vpn)
+			for (other = bgp_dest_get_bgp_path_info(dest); other; other = other->next)
+				if (other->sub_type == BGP_ROUTE_IMPORTED &&
+				    !CHECK_FLAG(other->flags, BGP_PATH_REMOVED))
+					bgp_evpn_es_same_originator_warn(es, other);
 
 		/* add the newly created path to the route-node */
 		bgp_path_info_add(dest, tmp_pi);
@@ -528,7 +539,6 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
 
 	/* Return back th*e route entry. */
 	*ri = tmp_pi;
-	return 0;
 }
 
 /* Delete local EVPN ESR (type-4) and EAD (type-1) route
@@ -741,7 +751,6 @@ static void bgp_evpn_type4_route_extcomm_build(struct bgp_evpn_es *es, struct at
 static int bgp_evpn_type4_route_update(struct bgp *bgp,
 		struct bgp_evpn_es *es, struct prefix_evpn *p)
 {
-	int ret = 0;
 	int route_changed = 0;
 	afi_t afi = AFI_L2VPN;
 	safi_t safi = SAFI_EVPN;
@@ -775,15 +784,7 @@ static int bgp_evpn_type4_route_update(struct bgp *bgp,
 	dest = bgp_node_get(es->route_table, (struct prefix *)p);
 
 	/* Create or update route entry. */
-	ret = bgp_evpn_mh_route_update(bgp, es, NULL, afi, safi, dest, &attr,
-				       &pi, &route_changed);
-	if (ret != 0)
-		flog_err(
-			EC_BGP_ES_INVALID,
-			"%u ERROR: Failed to updated ES route ESI: %s VTEP %pIA",
-			bgp->vrf_id, es->esi_str, &es->originator_ip);
-
-	assert(pi);
+	bgp_evpn_mh_route_update(bgp, es, NULL, afi, safi, dest, &attr, &pi, &route_changed);
 	attr_new = pi->attr;
 
 	/* Perform route selection;
@@ -985,7 +986,6 @@ static void bgp_evpn_type1_evi_route_extcomm_build(struct bgp_evpn_es *es, struc
 static int bgp_evpn_type1_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evpn_bd *vpn,
 				       struct bgp_evpn_es_frag *es_frag, struct prefix_evpn *p)
 {
-	int ret = 0;
 	afi_t afi = AFI_L2VPN;
 	safi_t safi = SAFI_EVPN;
 	struct attr attr;
@@ -1024,12 +1024,7 @@ static int bgp_evpn_type1_route_update(struct bgp *bgp, struct bgp_evpn_es *es, 
 		dest = bgp_node_get(vpn->ip_table, (struct prefix *)p);
 
 		/* Create or update route entry. */
-		ret = bgp_evpn_mh_route_update(bgp, es, vpn, afi, safi, dest,
-					       &attr, &pi, &route_changed);
-		if (ret != 0)
-			flog_err(EC_BGP_ES_INVALID,
-				 "%u Failed to update EAD-EVI route ESI: %s VNI %u VTEP %pIA",
-				 bgp->vrf_id, es->esi_str, vpn->vni, &es->originator_ip);
+		bgp_evpn_mh_route_update(bgp, es, vpn, afi, safi, dest, &attr, &pi, &route_changed);
 	} else {
 		/* EAD-ES route update */
 		/* MPLS label is 0 for EAD-ES route */
@@ -1046,18 +1041,9 @@ static int bgp_evpn_type1_route_update(struct bgp *bgp, struct bgp_evpn_es *es, 
 		dest = bgp_node_get(es->route_table, (struct prefix *)p);
 
 		/* Create or update route entry. */
-		ret = bgp_evpn_mh_route_update(bgp, es, vpn, afi, safi, dest,
-					       &attr, &pi, &route_changed);
-		if (ret != 0) {
-			flog_err(
-				EC_BGP_ES_INVALID,
-				"%u ERROR: Failed to updated EAD-ES route ESI: %s VTEP %pIA",
-				bgp->vrf_id, es->esi_str, &es->originator_ip);
-		}
+		bgp_evpn_mh_route_update(bgp, es, vpn, afi, safi, dest, &attr, &pi, &route_changed);
 	}
 
-
-	assert(pi);
 	attr_new = pi->attr;
 
 	/* Perform route selection;
