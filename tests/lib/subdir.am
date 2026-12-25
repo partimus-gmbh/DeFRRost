@@ -425,6 +425,15 @@ tests_lib_test_vrf_info_SOURCES = tests/lib/test_vrf_info.c
 EXTRA_DIST += tests/lib/test_vrf_info.py
 
 
+check_PROGRAMS += tests/lib/test_vni_transport
+tests_lib_test_vni_transport_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_vni_transport_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_vni_transport_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_vni_transport_SOURCES = tests/lib/test_vni_transport.c
+nodist_tests_lib_test_vni_transport_SOURCES = yang/frr-services.yang.c
+EXTRA_DIST += tests/lib/test_vni_transport.py
+
+
 check_PROGRAMS += tests/lib/test_vrf_id_table
 tests_lib_test_vrf_id_table_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_vrf_id_table_CPPFLAGS = $(TESTS_CPPFLAGS)
