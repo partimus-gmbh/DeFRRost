@@ -320,6 +320,14 @@ TestZebraServicesEntry.okfail(
 TestZebraServicesEntry.okfail("nothing changes, no instance is told")
 TestZebraServicesEntry.okfail("another VNI, the old and the new instance are told")
 TestZebraServicesEntry.okfail("the MAC is the gateway's in the new one alone")
+TestZebraServicesEntry.okfail(
+    "the old one is asked when it does not have the MAC any more"
+)
+TestZebraServicesEntry.okfail(
+    "the set goes, its instance is asked when it does not have the MAC any more"
+)
+TestZebraServicesEntry.okfail("the first delivery of a MAC answers, wherever they go")
+TestZebraServicesEntry.okfail("without a delivery nobody answers")
 TestZebraServicesEntry.okfail("two sets with one MAC on one SVI")
 TestZebraServicesEntry.okfail("the bridge begins to filter by VLAN")
 TestZebraServicesEntry.okfail("the bridge began to filter while zebra was away")
