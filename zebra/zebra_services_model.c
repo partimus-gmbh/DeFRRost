@@ -541,6 +541,33 @@ static int svc_check_vrrp_macs(const char *vpls_name, const struct lyd_node *set
 	return NB_ERR_VALIDATION;
 }
 
+/*
+ * A backup that routes for the set's MACs needs them advertised: without them in
+ * EVPN every other node floods the frames, and the master and each such backup
+ * route a copy. The switch of the bridge domain withholds them whatever the set
+ * says. Not a must of the leaf: vrrpd takes the irb and no domain from mgmtd.
+ */
+static int svc_check_standby(const char *vpls_name, const struct lyd_node *vpls,
+			     const struct lyd_node *set, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *domain;
+
+	if (!strmatch(yang_dnode_get_string(set, "redundancy-mode"), "vrrp") ||
+	    !yang_dnode_get_bool(set, "vrrp/standby-forwarding"))
+		return NB_OK;
+	LY_LIST_FOR (lyd_child(vpls), domain) {
+		if (strcmp(domain->schema->name, "domain") ||
+		    !yang_dnode_exists(domain, "evpn/mac-ip/advertise") ||
+		    !strmatch(yang_dnode_get_string(domain, "evpn/mac-ip/advertise"), "disable"))
+			continue;
+		snprintfrr(errmsg, errmsg_len,
+			   "Anycast set %s of %s: standby-forwarding needs the set's MACs advertised: domain evpn mac-ip advertise must not be disable.",
+			   yang_dnode_get_string(set, "name"), vpls_name);
+		return NB_ERR_VALIDATION;
+	}
+	return NB_OK;
+}
+
 static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, char *errmsg,
 			 size_t errmsg_len)
 {
@@ -580,6 +607,8 @@ static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, cha
 			continue;
 		name = yang_dnode_get_string(set, "name");
 		ret = svc_check_vrrp_macs(vpls_name, set, errmsg, errmsg_len);
+		if (ret == NB_OK)
+			ret = svc_check_standby(vpls_name, vpls, set, errmsg, errmsg_len);
 
 		for (int ipv6 = 0; ipv6 < 2 && ret == NB_OK; ipv6++) {
 			char macstr[ETHER_ADDR_STRLEN];
