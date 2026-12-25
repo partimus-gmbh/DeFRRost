@@ -126,6 +126,8 @@ struct zneigh_facts {
 	bool peer_proxy;
 	/* local: the host has answered here */
 	bool active;
+	/* local: it has not, and a route still has the address with another MAC */
+	bool claimed;
 	bool router;
 	/* this node is on a segment, or was: it announces the hosts that answer here alone */
 	bool segments;
@@ -137,6 +139,12 @@ struct zneigh_facts {
 	bool given_up;
 	/* for both, whether they hold or not */
 	struct ethaddr refused_mac;
+	/* a message: the MAC that its row names is at a port here */
+	bool said_here;
+	/* the kernel knows the mark of a row that zebra vouches for */
+	bool kernel_vouches;
+	/* remote: the peer binds the address to this MAC, a host here with another one is refused */
+	bool bound;
 };
 
 enum zneigh_owner {
@@ -151,7 +159,10 @@ extern enum zneigh_owner zneigh_claim(const struct zneigh_facts *facts);
 enum zneigh_want {
 	/* no row of zebra, any other is left */
 	ZNEIGH_WANT_NONE = 0,
-	/* the kernel's own: a synchronized row loses its mark and stays */
+	/*
+	 * the kernel's own: a synchronized row loses its mark and stays, and so does
+	 * a remote one that a host here has put its MAC into
+	 */
 	ZNEIGH_WANT_KERNEL,
 	/* a row for a host behind another node */
 	ZNEIGH_WANT_REMOTE,
@@ -168,14 +179,26 @@ struct zneigh_wish {
 	bool router;
 	/* sync: a row that is there keeps its own router flag, the host is active here */
 	bool router_stays;
-	/* remote and sync */
+	/*
+	 * remote: the kernel hears the host of the address, and keeps the row
+	 * whether one answers or not. The row has the mark of a synchronized one
+	 * and is in any of the states in which the kernel asks. Without it the row
+	 * is NUD_NOARP, and nothing that a host says changes it
+	 */
+	bool heard;
+	/*
+	 * remote and sync. kernel: that of the host here, zero without one. A remote
+	 * row that the kernel keeps for a host goes to it, any other remote row goes
+	 */
 	struct ethaddr mac;
 	/* none and kernel: a row with this MAC goes, whoever wrote it. Zero for none */
 	struct ethaddr refused;
 	/*
 	 * kernel: nobody knows whether the host is still there. A row that loses its
 	 * mark is written in NUD_PROBE: the kernel asks the host, and without an
-	 * answer the row ends. Left as it is it could stay for good
+	 * answer the row ends. Left as it is it could stay for good. The host that
+	 * gets a remote row is asked in any case: it has only claimed the address.
+	 * With a MAC: so is the host of a row of the kernel's own that is stale
 	 */
 	bool ask;
 };
@@ -197,7 +220,10 @@ enum zneigh_news {
 	ZNEIGH_NEWS_NONE = 0,
 	/* a host here has the address, and it answers */
 	ZNEIGH_NEWS_ANSWERED,
-	/* it has not for a while, on a node with segments, or it has said a new MAC */
+	/*
+	 * it has not for a while, on a node with segments, or it has said a new MAC, or
+	 * that it has the address of a host elsewhere
+	 */
 	ZNEIGH_NEWS_NOT_ACTIVE,
 	/* the kernel has nobody at the address */
 	ZNEIGH_NEWS_GONE,
@@ -320,6 +346,13 @@ extern struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_ev
  * older than what the tables have, also one of an earlier zebra. A MAC in it is
  * a host's word if the row had another one before. The messages about a row and
  * the answers to its operations come in the order in which it happened.
+ *
+ * The row of a host elsewhere is the same with a kernel that keeps it: a MAC
+ * that is new in it is the word of another host, which has the address from now
+ * on if it is at a port here, and is announced once it answers: until then the
+ * other host has not lost it anywhere else. That holds for the row that it gets
+ * too, whatever else the kernel tells of it. If it is not at a port here, it has
+ * been heard over the overlay, and the route of the node where it is brings it.
  */
 extern enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
 				    const struct zneigh_obj *obj);

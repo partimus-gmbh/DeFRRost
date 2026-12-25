@@ -27,8 +27,12 @@ object. The verbs:
 - send IP: a datagram to IP, so that the kernel resolves it.
 - says IP MAC: the host IP with MAC asks for the address of v10, by ARP or by
   a neighbor solicitation that names its MAC.
+- advertises IP MAC: the host IP with MAC says to all, without a question, that
+  it is a router. IPv6 alone.
 - cmd COMMAND [CARRIER]: run it, wait until v10 has a carrier (true) or none
   (false) if given, and answer once the kernel tells nothing more.
+- asks BITS: a write of a row with these extended flags for a device that nobody
+  has, without leave to create a row.
 - told: the messages since the last told step: new or del, the row, and
   whether the message names this program as its sender, nobody, or another.
 """
@@ -250,6 +254,32 @@ class Steps:
         return {}
 
     @staticmethod
+    def discovery(own, src, dst, kind, body):
+        "A neighbor discovery message to the group dst, body without the MAC."
+        body += own
+        total = (
+            src + dst + struct.pack("!II", len(body) + 4, 58) + bytes((kind, 0, 0, 0))
+        )
+        total = sum(
+            struct.unpack("!%dH" % ((len(total) + len(body)) // 2), total + body)
+        )
+        while total >> 16:
+            total = (total & 0xFFFF) + (total >> 16)
+        body = struct.pack("!BBH", kind, 0, ~total & 0xFFFF) + body
+        head = struct.pack("!IHBB", 6 << 28, len(body), 58, 255) + src + dst
+        return b"\x33\x33" + dst[12:] + own + b"\x86\xdd" + head + body
+
+    @staticmethod
+    def advertises(ip, mac):
+        src, own = ipaddress.ip_address(ip).packed, bytes.fromhex(mac.replace(":", ""))
+        everybody = ipaddress.ip_address("ff02::1").packed
+        body = b"\xa0\x00\x00\x00" + src + b"\x02\x01"
+        with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as s:
+            s.bind(("h0", 0))
+            s.send(Steps.discovery(own, src, everybody, 136, body))
+        return {}
+
+    @staticmethod
     def says(ip, mac):
         src, own = ipaddress.ip_address(ip).packed, bytes.fromhex(mac.replace(":", ""))
         if len(src) == 4:
@@ -260,18 +290,7 @@ class Steps:
         else:
             target = ipaddress.ip_address("fd00::1").packed
             dst = ipaddress.ip_address("ff02::1:ff00:1").packed
-            body = bytes(4) + target + b"\x01\x01" + own
-            total = (
-                src + dst + struct.pack("!II", len(body) + 4, 58) + b"\x87" + bytes(3)
-            )
-            total = sum(
-                struct.unpack("!%dH" % ((len(total) + len(body)) // 2), total + body)
-            )
-            while total >> 16:
-                total = (total & 0xFFFF) + (total >> 16)
-            body = struct.pack("!BBH", 135, 0, ~total & 0xFFFF) + body
-            head = struct.pack("!IHBB", 6 << 28, len(body), 58, 255) + src + dst
-            frame = b"\x33\x33\xff\x00\x00\x01" + own + b"\x86\xdd" + head + body
+            frame = Steps.discovery(own, src, dst, 135, bytes(4) + target + b"\x01\x01")
         with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as s:
             s.bind(("h0", 0))
             s.send(frame)
@@ -283,6 +302,11 @@ class Steps:
             self.wait_operstate(("up",) if carrier else ("lowerlayerdown", "down"))
         self.quiet()
         return {"rc": r.returncode, "stderr": r.stderr}
+
+    def asks(self, bits):
+        body = encode(0x7FFFFFFF, "192.0.2.1", {"state": "STALE"})
+        body += attr(NDA_FLAGS_EXT, struct.pack("I", bits))
+        return {"errno": self.request.answer(NEW, ACK, body)}
 
     def told(self):
         self.quiet()
@@ -308,7 +332,9 @@ def main():
         "get": steps.get,
         "send": steps.send,
         "says": steps.says,
+        "advertises": steps.advertises,
         "cmd": steps.cmd,
+        "asks": steps.asks,
         "told": steps.told,
     }
     out = [verbs[verb](*args) for verb, *args in json.loads(sys.argv[2])]

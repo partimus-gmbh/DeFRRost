@@ -731,7 +731,7 @@ def frozen_peer(leaf2, mac, addr):
 
 def peer_installed(leaf2, mac, addr, present):
     """The kernel has the peer's MAC on vxlan0 and its binding of addr on
-    vlan200 as zebra installs them (NOARP), or neither."""
+    vlan200 as zebra installs them, or neither."""
     fdb = json.loads(leaf2.cmd_raises("bridge -j fdb show br bridge") or "[]")
     on_vxlan = [
         e
@@ -742,9 +742,7 @@ def peer_installed(leaf2, mac, addr, present):
     bound = [
         n
         for n in neigh
-        if n.get("dst") == addr
-        and n.get("lladdr") == mac
-        and "NOARP" in n.get("state", [])
+        if n.get("dst") == addr and n.get("lladdr") == mac and "extern_learn" in n
     ]
     have = (bool(on_vxlan), bool(bound))
     if have == (present, present):

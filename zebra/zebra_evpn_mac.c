@@ -319,6 +319,9 @@ bool zebra_evpn_mac_route_has(const struct zebra_mac *mac)
 	return zevpn_mac_route_has(&own, event_is_scheduled(mac->hold_timer));
 }
 
+/* What a route says of its MAC: it is static */
+#define ROUTE_MARKS (ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW)
+
 /*
  * And back into the row, the one place that writes them, with the timer of the
  * hold. The marks of a remote route are for the caller that has the route.
@@ -326,14 +329,14 @@ bool zebra_evpn_mac_route_has(const struct zebra_mac *mac)
 static void zebra_evpn_mac_owners_set(struct zebra_mac *mac, const struct zevpn_mac_owners *own,
 				      uint32_t todo)
 {
-	uint32_t route_marks = ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW;
+	uint32_t was = mac->flags;
 
 	if (own->gateway)
 		return;
 	UNSET_FLAG(mac->flags, ZEBRA_MAC_ALL_LOCAL_FLAGS | ZEBRA_MAC_ALL_PEER_FLAGS |
 				       ZEBRA_MAC_REMOTE | ZEBRA_MAC_AUTO);
 	if (own->remote != ZEVPN_MAC_REMOTE_SAID)
-		UNSET_FLAG(mac->flags, route_marks);
+		UNSET_FLAG(mac->flags, ROUTE_MARKS);
 	if (own->host != ZEVPN_MAC_HOST_NONE) {
 		SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
 		if (own->host == ZEVPN_MAC_HOST_SILENT)
@@ -352,6 +355,8 @@ static void zebra_evpn_mac_owners_set(struct zebra_mac *mac, const struct zevpn_
 		SET_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_PROXY);
 	mac->rem_seq = own->remote_seq;
 	mac->loc_seq = own->seq;
+	if (CHECK_FLAG(was ^ mac->flags, ROUTE_MARKS))
+		zebra_evpn_neigh_of_mac_changed(mac);
 
 	if (CHECK_FLAG(todo, ZEVPN_MAC_HOLD))
 		zebra_evpn_mac_start_hold_timer(mac);
@@ -1984,7 +1989,7 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 		};
 		struct zevpn_mac_owners own;
 		struct zevpn_mac_word was;
-		uint32_t todo;
+		uint32_t todo, old_flags;
 
 		if (!mac)
 			mac = zebra_evpn_mac_add(zevpn, macaddr);
@@ -2045,6 +2050,7 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 		mac->fwd_info.r_vtep_ip = *vtep_ip;
 		mac->reporter = *reporter;
 
+		old_flags = mac->flags;
 		if (sticky)
 			SET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
 		else
@@ -2053,6 +2059,8 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 			SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW);
 		else
 			UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW);
+		if (CHECK_FLAG(old_flags ^ mac->flags, ROUTE_MARKS))
+			zebra_evpn_neigh_of_mac_changed(mac);
 
 		zebra_evpn_dup_addr_detect_for_mac(mac, &mac->fwd_info.r_vtep_ip, do_dad,
 						   &is_dup_detect, false);

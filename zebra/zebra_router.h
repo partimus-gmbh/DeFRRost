@@ -98,6 +98,9 @@ struct zebra_architectural_values {
 
 	bool supports_nhgs;
 
+	/* the kernel keeps a neighbor that zebra vouches for (NTF_E_MH_PEER_SYNC) */
+	bool neigh_mark;
+
 	bool nexthop_weight_is_16bit;
 
 };
