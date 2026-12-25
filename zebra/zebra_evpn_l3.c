@@ -665,6 +665,8 @@ static void zevpn_l3_loss(struct zevpn_l3_item *item)
 	struct zebra_vrf *zvrf = item->vrf->info;
 	struct zebra_vni_carriers carriers;
 
+	/* bgpd hears of the end before anything goes that it counts on */
+	zl3vni_withdraw(zl3vni);
 	/* its remote state goes through what it still has */
 	zl3vni_remote_flush(zl3vni);
 	/* no member finds the list any more, one that is freed would stay in it */
