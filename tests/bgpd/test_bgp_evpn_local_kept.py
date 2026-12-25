@@ -47,3 +47,6 @@ for host in ("a MAC", "an address", "a MAC on a segment", "an address on a segme
         TestBgpEvpnLocalKept.okfail(
             "evpn local kept, every order of events, %s: %s" % (host, rule)
         )
+TestBgpEvpnLocalKept.okfail(
+    "evpn local kept, the instance ends, the host is not announced"
+)

@@ -930,6 +930,44 @@ static void every_order(void)
 	}
 }
 
+/* The end of the instance */
+
+/* routes of the host that came into the global table of an instance that ends */
+static unsigned int into_the_end;
+
+void __wrap_bgp_process(struct bgp *of, struct bgp_dest *dest, struct bgp_path_info *pi, afi_t afi,
+			safi_t safi)
+{
+	const struct prefix_evpn *p = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
+
+	if (CHECK_FLAG(of->flags, BGP_FLAG_DELETE_IN_PROGRESS) && afi == AFI_L2VPN &&
+	    safi == SAFI_EVPN && p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE && pi &&
+	    pi->peer == of->peer_self && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+		into_the_end++;
+	__real_bgp_process(of, dest, pi, afi, safi);
+}
+
+/* The routes of the peer go first, and the host of this node wins again by that. */
+static void end_run(void)
+{
+	bool ok;
+
+	way.kind = K_SEGMENT_MAC;
+	step_do(S_SPEAKS);
+	given("the host rests here", rest() && announced());
+	step_do(S_SEGMENT_STATIC);
+	given("the peer's route beats it", rest() && known() && !announced());
+	/* bgpd is stopped just behind the end of the session: the routes go within its own end */
+	bgp_clear_route_all(from);
+	bm->terminating = true;
+	model_process_shutdown();
+	ok = !into_the_end;
+	printf("evpn local kept, the instance ends, the host is not announced: %s\n",
+	       ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
 static void start(void)
 {
 	static const char *const tree[] = {
@@ -985,11 +1023,6 @@ int main(int argc, char **argv)
 	stories_run();
 	every_order();
 
-	from->connection->status = Idle;
-	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
-	bgp_evpn_local_es_del(bgp, &segment);
-	drain();
-	model_committed(NULL);
-	model_process_shutdown();
+	end_run();
 	return failed;
 }

@@ -1735,6 +1735,7 @@ tests_bgpd_test_bgp_evpn_local_kept_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_evpn_local_kept_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_local_kept_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_local_kept_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_process \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	-Wl,--wrap=bgp_find_or_add_nexthop \
