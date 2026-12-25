@@ -1087,6 +1087,7 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc, struct zap
 		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
 	bnc->answer_id = answer->id;
 	bnc->answer_change = answer->change;
+	bnc->answer_source = answer->source;
 
 	if (no_match) {
 		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);

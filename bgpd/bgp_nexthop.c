@@ -1171,6 +1171,9 @@ static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nextho
 							     "isEvpnGatewayIp");
 			json_object_string_addf(json_nexthop, "resolvedPrefix", "%pFX",
 						&bnc->resolved_prefix);
+			if (bnc->answer_source != ZAPI_NHT_SOURCE_NO)
+				json_object_string_add(json_nexthop, "gatewaySource",
+						       zapi_nht_source_str(bnc->answer_source));
 		} else {
 			vty_out(vty, " %s valid [IGP metric %d], #paths %d",
 				buf, bnc->metric, bnc->path_count);

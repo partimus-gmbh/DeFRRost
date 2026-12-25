@@ -50,6 +50,7 @@
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_gateway_judge.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_labelpool.h"
@@ -1337,6 +1338,47 @@ static uint64_t bgp_zebra_weight_sum(uint64_t a, uint64_t b)
 	return a > UINT64_MAX - b ? UINT64_MAX : a + b;
 }
 
+/*
+ * What the path was imported from, one of EVPN_GW_FROM_*. The immediate parent
+ * says it: a copy leaked from another tenant leads to no gateway of this one.
+ */
+static uint8_t bgp_zebra_path_from(const struct bgp_path_info *pi)
+{
+	const struct bgp_path_info *parent;
+	const struct bgp_route_evpn *overlay;
+	const struct prefix_evpn *evp;
+
+	if (pi->sub_type != BGP_ROUTE_IMPORTED || !pi->extra || !pi->extra->vrfleak ||
+	    !pi->extra->vrfleak->parent)
+		return EVPN_GW_FROM_OTHER;
+	parent = pi->extra->vrfleak->parent;
+	if (!parent->net || !is_pi_family_evpn(parent))
+		return EVPN_GW_FROM_OTHER;
+
+	evp = (const struct prefix_evpn *)bgp_dest_get_prefix(parent->net);
+	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
+		return EVPN_GW_FROM_MACIP;
+	overlay = bgp_attr_get_evpn_overlay(parent->attr);
+	if (evp->prefix.route_type == BGP_EVPN_IP_PREFIX_ROUTE &&
+	    (!overlay || overlay->type == OVERLAY_INDEX_TYPE_NONE))
+		return EVPN_GW_FROM_PREFIX;
+	return EVPN_GW_FROM_OTHER;
+}
+
+/*
+ * Whether the route of p may lead to a gateway of its tenant. from has what the
+ * paths of each next hop that is sent are from: a path that a map or the limit
+ * leaves out says nothing.
+ */
+static void bgp_zebra_gateway_source(const struct bgp *bgp, const struct prefix *p, safi_t safi,
+				     const uint8_t *from, unsigned int count,
+				     struct zapi_route *api)
+{
+	if (bgp->l3vni && safi == SAFI_UNICAST && p->prefixlen == prefix_blen(p) * 8 &&
+	    evpn_gw_route_is_source(EVPN_GW_MODE_STRICT, from, count))
+		SET_FLAG(api->flags, ZEBRA_FLAG_GATEWAY_SOURCE);
+}
+
 static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const struct prefix *p,
 					     struct bgp *bgp, struct zapi_route *api,
 					     unsigned int *valid_nh_count, afi_t afi, safi_t safi,
@@ -1360,6 +1402,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 	uint32_t bos = 0;
 	uint32_t exp = 0;
 	bool alone;
+	uint8_t from[MULTIPATH_NUM] = {};
 
 	struct bgp_route_evpn *bre = NULL;
 
@@ -1378,6 +1421,9 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 	    bgp_zebra_nhg_table_map_permits(bgp, afi, safi, p, info, metric, tag)) {
 		mpinfo = NULL;
 		zapi_route_set_nhg_id(api, nhg_id);
+		/* the group stands for the best path */
+		from[0] = bgp_zebra_path_from(info);
+		bgp_zebra_gateway_source(bgp, p, safi, from, 1, api);
 	} else {
 		if (nhg_id)
 			*nhg_id = 0;
@@ -1605,11 +1651,14 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		same = bgp_zebra_nexthop_find(api, *valid_nh_count, api_nh);
 		if (same) {
 			same->weight = bgp_zebra_weight_sum(same->weight, api_nh->weight);
+			SET_FLAG(from[same - api->nexthops], bgp_zebra_path_from(mpinfo));
 			continue;
 		}
 
+		from[*valid_nh_count] = bgp_zebra_path_from(mpinfo);
 		(*valid_nh_count)++;
 	}
+	bgp_zebra_gateway_source(bgp, p, safi, from, *valid_nh_count, api);
 }
 
 static void bgp_debug_zebra_nh(struct zapi_route *api)
@@ -1880,6 +1929,7 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 		if (BGP_DEBUG(upa, UPA))
 			zlog_debug("UPA route %pFX: setting blackhole nexthop (D-bit=1)", p);
 		zapi_route_set_blackhole(&api, BLACKHOLE_NULL);
+		UNSET_FLAG(api.flags, ZEBRA_FLAG_GATEWAY_SOURCE);
 	} else
 		api.nexthop_num = valid_nh_count;
 

@@ -110,6 +110,8 @@ struct bgp_nexthop_cache {
 	/* zebra's count of the answer that they are from, and its association */
 	uint32_t answer_change;
 	uint64_t answer_id;
+	/* and whether its route may lead to a gateway, an enum zapi_nht_source */
+	uint8_t answer_source;
 	time_t last_update;
 	uint16_t flags;
 
