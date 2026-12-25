@@ -1115,7 +1115,8 @@ tests_zebra_test_zebra_services_entry_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_services_entry_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
 	-Wl,--wrap=zebra_evpn_lookup -Wl,--wrap=zebra_evpn_rcv_owner_changed \
 	-Wl,--wrap=dplane_tc_qdisc_install -Wl,--wrap=dplane_tc_filter_add \
-	-Wl,--wrap=dplane_tc_filter_delete -Wl,--wrap=zebra_tc_filters_known \
+	-Wl,--wrap=dplane_tc_filter_delete -Wl,--wrap=dplane_tc_filter_read \
+	-Wl,--wrap=zebra_tc_filters_known \
 	-Wl,--wrap=zebra_tc_filters_known_on -Wl,--wrap=dplane_intf_addr_request \
 	-Wl,--wrap=zebra_if_pd_set -Wl,--wrap=zebra_evpn_adv_vni_ready \
 	-Wl,--wrap=zserv_find_client -Wl,--wrap=zserv_send_message

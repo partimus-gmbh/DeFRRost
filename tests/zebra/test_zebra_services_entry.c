@@ -21,6 +21,7 @@
 
 #include <zebra.h>
 
+#include <sys/syscall.h>
 #include <linux/if.h>
 #include <linux/rtnetlink.h>
 
@@ -62,11 +63,24 @@ __typeof__(dplane_tc_filter_add) __wrap_dplane_tc_filter_add;
 __typeof__(dplane_tc_filter_delete) __wrap_dplane_tc_filter_delete;
 __typeof__(zebra_tc_filters_known) __wrap_zebra_tc_filters_known;
 __typeof__(zebra_tc_filters_known_on) __wrap_zebra_tc_filters_known_on;
+__typeof__(dplane_tc_filter_read) __wrap_dplane_tc_filter_read;
 __typeof__(dplane_intf_addr_request) __wrap_dplane_intf_addr_request;
 __typeof__(zebra_if_pd_set) __wrap_zebra_if_pd_set;
 __typeof__(zebra_evpn_adv_vni_ready) __wrap_zebra_evpn_adv_vni_ready;
 __typeof__(zserv_find_client) __wrap_zserv_find_client;
 __typeof__(zserv_send_message) __wrap_zserv_send_message;
+
+/* zebra's clock is so many seconds ahead of the system's */
+static time_t clock_ahead;
+
+int clock_gettime(clockid_t id, struct timespec *ts)
+{
+	int ret = syscall(SYS_clock_gettime, id, ts);
+
+	if (id == CLOCK_MONOTONIC)
+		ts->tv_sec += clock_ahead;
+	return ret;
+}
 
 /* the kernel's filters are read */
 static bool filters_known;
@@ -93,6 +107,15 @@ enum zebra_dplane_result __wrap_dplane_tc_filter_add(struct zebra_tc_filter *fil
 
 enum zebra_dplane_result __wrap_dplane_tc_filter_delete(struct zebra_tc_filter *filter)
 {
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+/* how often zebra has asked for the filters of a device, which it does when it lost track */
+static unsigned int filter_reads;
+
+enum zebra_dplane_result __wrap_dplane_tc_filter_read(ifindex_t ifindex)
+{
+	filter_reads++;
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
@@ -1031,6 +1054,59 @@ static void advertised_last(void)
 	services_reset();
 }
 
+/* The object of the services that has a request out, NULL if none has */
+static const struct zsvc_kobj *request_out(void)
+{
+	struct zsvc_kobj **i;
+
+	darr_foreach_p (zsvc_kobjs, i)
+		if ((*i)->op)
+			return *i;
+	return NULL;
+}
+
+/*
+ * What is asked of the kernel waits in zebra's own queue behind 11 s of other
+ * work. The kernel has not seen it: it is neither late nor refused, the same
+ * request goes on waiting, and its answer counts.
+ */
+static void queue_is_long(void)
+{
+	const struct zsvc_kobj *o;
+	uint32_t request;
+
+	begin(&one_serves);
+	filter_reads = 0;
+	pass();
+	while (!n_rows && kernel_answers(0))
+		pass();
+	say("a long queue: the put of the entry is out", n_rows == 1);
+	clock_ahead += 11;
+	pass();
+	say("a long queue: the put waits, it is not late",
+	    n_rows == 1 && !delivery_of(0)->cur.entry_late);
+	row_answers(0, false);
+	pass();
+
+	o = request_out();
+	request = o ? o->op : 0;
+	say("a long queue: the filter's delete is out", o && o->kind == ZSVC_KF && !o->op_want);
+	for (int i = 0; i < 3; i++) {
+		clock_ahead += 11;
+		pass();
+	}
+	o = request_out();
+	say("a long queue: the same request waits", o && o->op == request);
+	say("a long queue: nothing is said to be refused", o && !o->error);
+	state_is("a long queue: the step behind it waits", ZSVC_MAC_ENTRY);
+	if (o)
+		kernel_answers(0);
+	pass();
+	state_is("a long queue: the answer counts", ZSVC_MAC_READY);
+	say("a long queue: nothing is asked again", !request_out() && !filter_reads);
+	services_reset();
+}
+
 /*
  * The kernel tells of a filter at a key of zebra's that is not one that zebra
  * writes: another version or somebody else did, and it may drop frames. mac:
@@ -1606,6 +1682,7 @@ int main(int argc, char **argv)
 	filter_left();
 	entry_steps();
 	advertised_last();
+	queue_is_long();
 	filter_of_unknown_match(false);
 	filter_of_unknown_match(true);
 	filter_left_and_served("a left filter and a set that serves", false, false);
