@@ -105,6 +105,53 @@ int evpn_wire_id_cmp(const struct evpn_wire_id *a, const struct evpn_wire_id *b)
 	return ret ? ret : numcmp(a->vni, b->vni);
 }
 
+#define ES_WORD_HAS_FIRST  (1 << 0)
+#define ES_WORD_HAS_SECOND (1 << 1)
+#define ES_WORD_REST	   (1 << 2)
+#define ES_WORD_FLAGS	   (ES_WORD_HAS_FIRST | ES_WORD_HAS_SECOND | ES_WORD_REST)
+
+void zapi_evpn_es_word_encode(struct stream *s, const esi_t *esi, const struct evpn_es_word *word)
+{
+	bool first = !IS_IPADDR_NONE(&word->first), second = !IS_IPADDR_NONE(&word->second);
+
+	stream_put(s, esi, sizeof(*esi));
+	stream_putc(s, (first ? ES_WORD_HAS_FIRST : 0) | (second ? ES_WORD_HAS_SECOND : 0) |
+			       (word->rest ? ES_WORD_REST : 0));
+	if (first)
+		stream_put_ipaddr(s, &word->first);
+	if (second)
+		stream_put_ipaddr(s, &word->second);
+	stream_putc(s, word->closed_count);
+	for (unsigned int i = 0; i < word->closed_count; i++)
+		stream_put_ipaddr(s, &word->closed[i]);
+}
+
+bool zapi_evpn_es_word_decode(struct stream *s, esi_t *esi, struct evpn_es_word *word)
+{
+	struct ipaddr closed[EVPN_ES_CLOSED_MAX];
+	struct evpn_es_word said = { .closed = closed };
+	uint8_t flags;
+
+	evpn_es_word_clear(word);
+	if (!stream_get2(esi, s, sizeof(*esi)) || !stream_getc2(s, &flags) ||
+	    CHECK_FLAG(flags, ~ES_WORD_FLAGS) ||
+	    !CHECK_FLAG(flags, ES_WORD_HAS_FIRST | ES_WORD_HAS_SECOND))
+		return false;
+	if (CHECK_FLAG(flags, ES_WORD_HAS_FIRST) && !stream_get_ipaddr(s, &said.first))
+		return false;
+	if (CHECK_FLAG(flags, ES_WORD_HAS_SECOND) && !stream_get_ipaddr(s, &said.second))
+		return false;
+	said.rest = CHECK_FLAG(flags, ES_WORD_REST);
+	if (!stream_getc2(s, &said.closed_count) ||
+	    (said.closed_count && CHECK_FLAG(flags, ES_WORD_HAS_FIRST)))
+		return false;
+	for (unsigned int i = 0; i < said.closed_count; i++)
+		if (!stream_get_ipaddr(s, &closed[i]))
+			return false;
+	evpn_es_word_copy(word, &said);
+	return true;
+}
+
 static void hop_id_encode(struct stream *s, const struct evpn_wire_id *id)
 {
 	stream_putc(s, id->encap);

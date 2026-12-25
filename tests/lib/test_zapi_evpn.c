@@ -332,6 +332,119 @@ static void test_hop_flags(void)
 	}
 }
 
+/* The words that evpn_es_word_make() can make, by which names there are. */
+static bool word_through(const struct evpn_es_word *word, size_t *octets)
+{
+	const esi_t esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
+	struct stream *s = stream_new(ZAPI_EVPN_ES_WORDS_MAX(1, EVPN_ES_CLOSED_MAX) + 4);
+	/* one that was there: it is replaced, and its memory freed */
+	struct ipaddr was_closed = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = htonl(1) };
+	struct evpn_es_word was = { .second = was_closed, .closed_count = 1, .closed = &was_closed };
+	struct evpn_es_word back = {};
+	uint32_t behind = 0;
+	esi_t of = {};
+	bool ok;
+
+	evpn_es_word_copy(&back, &was);
+	zapi_evpn_es_word_encode(s, &esi, word);
+	*octets = stream_get_endp(s);
+	stream_putl(s, 0xfeedbeef);
+	ok = zapi_evpn_es_word_decode(s, &of, &back) && !memcmp(&of, &esi, sizeof(of)) &&
+	     evpn_es_word_is_same(&back, word) && stream_getl2(s, &behind) &&
+	     behind == 0xfeedbeef && !STREAM_READABLE(s);
+	evpn_es_word_clear(&back);
+	stream_free(s);
+	return ok;
+}
+
+/* The record of word, cut to its first octets: whether it is read, with nothing left behind. */
+static bool word_cut_read(const struct evpn_es_word *word, size_t octets)
+{
+	const esi_t esi = {};
+	struct stream *s = stream_new(ZAPI_EVPN_ES_WORDS_MAX(1, EVPN_ES_CLOSED_MAX));
+	struct evpn_es_word back = {};
+	esi_t of;
+	bool ok;
+
+	zapi_evpn_es_word_encode(s, &esi, word);
+	stream_set_endp(s, octets);
+	ok = zapi_evpn_es_word_decode(s, &of, &back);
+	if (!ok && (!evpn_es_word_is_none(&back) || back.closed || back.closed_count))
+		ok = true;
+	evpn_es_word_clear(&back);
+	stream_free(s);
+	return ok;
+}
+
+static bool word_raw_read(uint8_t flags, unsigned int names, unsigned int closed)
+{
+	const esi_t esi = {};
+	struct ipaddr node = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = htonl(0xc0000201) };
+	struct stream *s = stream_new(ZAPI_EVPN_ES_WORDS_MAX(1, EVPN_ES_CLOSED_MAX));
+	struct evpn_es_word back = {};
+	esi_t of;
+	bool ok;
+
+	stream_put(s, &esi, sizeof(esi));
+	stream_putc(s, flags);
+	for (unsigned int i = 0; i < names; i++)
+		stream_put_ipaddr(s, &node);
+	stream_putc(s, closed);
+	for (unsigned int i = 0; i < closed; i++)
+		stream_put_ipaddr(s, &node);
+	ok = zapi_evpn_es_word_decode(s, &of, &back);
+	evpn_es_word_clear(&back);
+	stream_free(s);
+	return ok;
+}
+
+static void test_es_word(void)
+{
+	static struct ipaddr nodes[EVPN_ES_CLOSED_MAX];
+	const unsigned int counts[] = { 0, 1, 2, EVPN_ES_CLOSED_MAX };
+	bool same = true, cut = true;
+	size_t octets, longest = 0;
+
+	for (unsigned int v6 = 0; v6 < 2; v6++) {
+		for (unsigned int i = 0; i < array_size(nodes); i++) {
+			memset(&nodes[i], 0, sizeof(nodes[i]));
+			nodes[i].ipa_type = v6 ? IPADDR_V6 : IPADDR_V4;
+			if (v6)
+				nodes[i].ipaddr_v6.s6_addr[15] = i + 1;
+			else
+				nodes[i].ipaddr_v4.s_addr = htonl(0xc0000200 + i);
+		}
+		/* names: 1 the first, 2 the second, 3 both */
+		for (unsigned int k = 0; k < 3 * 2 * array_size(counts); k++) {
+			unsigned int names = 1 + k % 3, closed = counts[k / 6];
+			struct evpn_es_word word = { .rest = k / 3 % 2 };
+
+			if (names & 1)
+				word.first = nodes[7];
+			if (names & 2)
+				word.second = nodes[8];
+			/* only a word without a first name has closed ones */
+			if (closed && names != 2)
+				continue;
+			word.closed_count = closed;
+			word.closed = closed ? nodes : NULL;
+			same &= word_through(&word, &octets);
+			longest = MAX(longest, octets);
+			for (size_t end = 0; end < octets; end++)
+				cut &= !word_cut_read(&word, end);
+		}
+	}
+	result("word of a segment: what is read is what was said", same);
+	result("word of a segment: a message that ends in it is refused", cut);
+	result("word of a segment: it is no longer than its bound",
+	       longest <= ZAPI_EVPN_ES_WORDS_MAX(1, EVPN_ES_CLOSED_MAX));
+	result("word of a segment: one that names nobody is refused",
+	       word_raw_read(1, 1, 0) && !word_raw_read(0, 0, 0) && !word_raw_read(4, 0, 0));
+	result("word of a segment: closed nodes beside a first name are refused",
+	       word_raw_read(2, 1, 1) && !word_raw_read(1, 1, 1) && !word_raw_read(3, 2, 1));
+	result("word of a segment: a flag that is none is refused", !word_raw_read(9, 1, 0));
+}
+
 int main(int argc, char **argv)
 {
 	test_pairs();
@@ -342,5 +455,6 @@ int main(int argc, char **argv)
 	test_replay();
 	test_hop();
 	test_hop_flags();
+	test_es_word();
 	return all_ok ? 0 : 1;
 }

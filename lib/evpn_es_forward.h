@@ -108,6 +108,8 @@ extern void evpn_es_word_make(struct evpn_es_word *word, enum evpn_es_mode mode,
 			      const struct evpn_es_voice *voices, size_t count);
 /* It says nothing, and holds no memory. */
 extern void evpn_es_word_clear(struct evpn_es_word *word);
+/* to: as word of evpn_es_word_make(). It has closed nodes of its own. */
+extern void evpn_es_word_copy(struct evpn_es_word *to, const struct evpn_es_word *from);
 extern bool evpn_es_word_is_none(const struct evpn_es_word *word);
 extern bool evpn_es_word_is_same(const struct evpn_es_word *a, const struct evpn_es_word *b);
 

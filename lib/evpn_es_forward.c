@@ -111,6 +111,17 @@ void evpn_es_word_clear(struct evpn_es_word *word)
 	*word = (struct evpn_es_word){};
 }
 
+void evpn_es_word_copy(struct evpn_es_word *to, const struct evpn_es_word *from)
+{
+	evpn_es_word_clear(to);
+	*to = *from;
+	to->closed = NULL;
+	if (!from->closed_count)
+		return;
+	to->closed = XCALLOC(MTYPE_EVPN_ES_WORD, from->closed_count * sizeof(*to->closed));
+	memcpy(to->closed, from->closed, from->closed_count * sizeof(*to->closed));
+}
+
 bool evpn_es_word_is_none(const struct evpn_es_word *word)
 {
 	return IS_IPADDR_NONE(&word->first) && IS_IPADDR_NONE(&word->second);
