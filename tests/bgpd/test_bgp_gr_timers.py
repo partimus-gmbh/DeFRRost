@@ -88,6 +88,9 @@ for mode in [
 
 for when in ["before the load", "behind the load", "behind a later commit", "never"]:
     TestBgpGrTimers.okfail("a VRF named %s: its instance is a tenant" % when)
+    TestBgpGrTimers.okfail(
+        "a VRF named %s: a tenant also while the transport is off" % when
+    )
     TestBgpGrTimers.okfail("a VRF named %s: its table has an end for zebra" % when)
     TestBgpGrTimers.okfail("a VRF named %s: the record at zebra" % when)
 
@@ -100,6 +103,25 @@ for commit in [
     "the instance is changed elsewhere",
 ]:
     TestBgpGrTimers.okfail("a commit in the wait: %s" % commit)
+
+for given in ["the family", "graceful restart"]:
+    TestBgpGrTimers.okfail(
+        "a commit gives %s to another neighbor: it is waited for" % given
+    )
+
+for case in [
+    "a session without graceful restart behind the end: no End-of-RIB is expected",
+    "a neighbor of a range: zebra keeps the routes before it comes",
+    "a neighbor of a range without graceful restart: zebra keeps no routes",
+    "a neighbor of a range without graceful restart: zebra keeps none of a tenant",
+    "a neighbor of a range went: zebra keeps the routes",
+    "a neighbor of a range went: zebra keeps those of a tenant",
+    "a neighbor of a range: a table waits for it",
+    "a neighbor of a range went: no table waits for it",
+    "a broken packet: its thread tells zebra nothing",
+    "a broken packet: the main loop tells zebra",
+]:
+    TestBgpGrTimers.okfail(case)
 
 for timer in ["restart timer", "long-lived stale timer"]:
     TestBgpGrTimers.okfail("configured neighbor, %s: waits" % timer)

@@ -80,6 +80,8 @@ for case in [
     "the local half of an ES-EVI ends with its marks, the peer's half stays",
     "bd100 out of service: no peer is active on a segment through it",
     "bd100 out of service with an active peer: neither half of the ES-EVI is left",
+    "bd100 went while zebra was away: its peer does not go in front of the SYNC",
+    "zebra has bd100 again: its peer goes in front of the SYNC",
     "a segment in LACP bypass gets a membership",
     "a segment in LACP bypass has it again with bd100 back in service",
     "bd100 out of service: a route target bd200 exports too stays in EAD per ES",

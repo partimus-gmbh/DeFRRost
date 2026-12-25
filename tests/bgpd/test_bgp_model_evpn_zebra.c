@@ -103,6 +103,9 @@ static unsigned int nrequests;
 static char sent[16];
 static unsigned int nsent;
 
+/* how many peers of segments the last 'P' told zebra of */
+static unsigned int peers_told;
+
 /* the messages logged that hold the text watched (log_watch()) */
 static struct zlog_target capture;
 static const char *watched;
@@ -121,10 +124,25 @@ void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *
 	requests[nrequests++] = (struct request){ .scope = scope, .vni = vni, .id = id };
 }
 
-void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp)
+void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named)
 {
+	const int sock = bgp_zclient->sock;
+
 	assert(nsent + 1 < sizeof(sent));
 	sent[nsent++] = 'P';
+	peers_told = 0;
+	/* the connection is there for the peers alone */
+	bgp_zclient->sock = 0;
+	__real_bgp_evpn_mh_zebra_replay_es(bgp, vnis_named);
+	bgp_zclient->sock = sock;
+}
+
+enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
+{
+	/* the command is the end of the header */
+	if (stream_getw_from(zclient->obuf, ZEBRA_HEADER_SIZE - 2) == ZEBRA_REMOTE_ES_VTEP_ADD)
+		peers_told++;
+	return ZCLIENT_SEND_SUCCESS;
 }
 
 void __wrap_bgp_zebra_evpn_replay_sync(struct bgp *bgp, uint32_t id)
@@ -1010,6 +1028,22 @@ static void segment_kind_cases(void)
 	      ok && !live(100) && !active_peer(SEGMENT1));
 	check("bd100 out of service with an active peer: neither half of the ES-EVI is left",
 	      ok && !es_evi(SEGMENT1, 100));
+
+	/* the new zebra has VNI 100, or it went while zebra was away */
+	for (unsigned int named = 0; named < 2; named++) {
+		all_in_service();
+		peer_ead(BGP_EVPN_AD_ES_ETH_TAG, true);
+		peer_ead_evi(true);
+		ok = active_peer(SEGMENT1);
+		reconnect();
+		add(200, RED_ID);
+		if (named)
+			add(100, RED_ID);
+		echo();
+		check(named ? "zebra has bd100 again: its peer goes in front of the SYNC"
+			    : "bd100 went while zebra was away: its peer does not go in front of the SYNC",
+		      ok && !strcmp(sent, "PPS") && peers_told == named);
+	}
 
 	all_in_service();
 	str_to_esi(SEGMENT1, &esi);

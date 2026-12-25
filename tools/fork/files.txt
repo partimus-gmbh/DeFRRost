@@ -271,6 +271,8 @@ tests/bgpd/test_bgp_copy_core.c
 tests/bgpd/test_bgp_copy_link.c
 tests/bgpd/test_bgp_copy_link.h
 tests/bgpd/test_bgp_damp_end.c
+tests/bgpd/test_bgp_eor_refresh.c
+tests/bgpd/test_bgp_eor_refresh.h
 tests/bgpd/test_bgp_evpn_base_fate.c
 tests/bgpd/test_bgp_evpn_bd_bind.c
 tests/bgpd/test_bgp_evpn_bd_link.c
@@ -309,6 +311,7 @@ tests/bgpd/test_bgp_gr_table.c
 tests/bgpd/test_bgp_gr_timers.c
 tests/bgpd/test_bgp_gr_vrf_record.c
 tests/bgpd/test_bgp_gr_vrf_record.h
+tests/bgpd/test_bgp_gr_wait_moves.c
 tests/bgpd/test_bgp_gr_words.c
 tests/bgpd/test_bgp_gr_words.h
 tests/bgpd/test_bgp_instance_cfg_rules.c

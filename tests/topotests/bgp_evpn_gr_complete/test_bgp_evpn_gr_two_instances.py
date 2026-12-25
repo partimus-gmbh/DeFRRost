@@ -447,9 +447,10 @@ def test_new_underlay_completes(tgen):
     expect(told(log, "BLUE", "complete", "ipv4"), "the timer", count=count)
     expect(told(log, "RED", "complete", "ipv4"), "RED after BLUE", count=30)
     expect(told(log, "BLUE", "complete", "l2vpn"), "after the timer", count=20)
-    # that of the second tier: BLUE has only a multihop neighbor with the family
+    # that of the first tier: BLUE has had no session at all, so nobody knows how
+    # far its neighbor is, and there is nothing that a second tier is for
     ended = MOVE["bgpd"].time_of(
-        "VRF BLUE: Starting 2nd deferred path selection for L2VPN EVPN"
+        "VRF BLUE: Starting 1st deferred path selection for L2VPN EVPN"
     )
     red = log.time_of("vrf RED(")
     assert ended and red, "no time of BLUE's timer (%s) or RED's end (%s)" % (
