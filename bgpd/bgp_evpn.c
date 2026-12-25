@@ -27,6 +27,7 @@
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_own.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
 #include "bgpd/bgp_evpn_bd_link.h"
@@ -1487,9 +1488,7 @@ static struct bgp_path_info *bgp_evpn_sync_peer_path(struct bgp *bgp, const esi_
 	if (mac && !is_evpn_prefix_ipaddr_none(evp))
 		mac_cmp = true;
 
-	/* find the best non-local path. a local path can only be present
-	 * as best path
-	 */
+	/* find the best non-local path */
 	for (tmp_pi = bgp_dest_get_bgp_path_info(dest); tmp_pi; tmp_pi = tmp_pi->next) {
 		if (tmp_pi->sub_type != BGP_ROUTE_IMPORTED ||
 		    !CHECK_FLAG(tmp_pi->flags, BGP_PATH_VALID))
@@ -1699,65 +1698,13 @@ enum zclient_send_status evpn_zebra_uninstall(struct bgp *bgp, struct evpn_bd *v
 }
 
 /*
- * Due to MAC mobility, the prior "local" best route has been supplanted
- * by a "remote" best route. The prior route has to be deleted and withdrawn
- * from peers.
- */
-static void evpn_delete_old_local_route(struct bgp *bgp, struct evpn_bd *vpn,
-					struct bgp_dest *dest, struct bgp_path_info *old_local,
-					struct bgp_path_info *new_select)
-{
-	struct bgp_dest *global_dest;
-	struct bgp_path_info *pi;
-	afi_t afi = AFI_L2VPN;
-	safi_t safi = SAFI_EVPN;
-
-	if (BGP_DEBUG(evpn_mh, EVPN_MH_RT)) {
-		char esi_buf[ESI_STR_LEN];
-		char esi_buf2[ESI_STR_LEN];
-		struct prefix_evpn *evp =
-			(struct prefix_evpn *)bgp_dest_get_prefix(dest);
-
-		zlog_debug("local path deleted %pFX es %s; new-path-es %s", evp,
-			   esi_to_str(bgp_attr_get_esi(old_local->attr), esi_buf, sizeof(esi_buf)),
-			   new_select ? esi_to_str(bgp_attr_get_esi(new_select->attr), esi_buf2,
-						   sizeof(esi_buf2))
-				      : "");
-	}
-
-	/* Locate route node in the global EVPN routing table. Note that
-	 * this table is a 2-level tree (RD-level + Prefix-level) similar to
-	 * L3VPN routes.
-	 */
-	global_dest =
-		bgp_evpn_global_node_lookup(bgp->rib[afi][safi], safi,
-					    (const struct prefix_evpn *)bgp_dest_get_prefix(dest),
-					    &vpn->evi->prd, old_local);
-	if (global_dest) {
-		/* Delete route entry in the global EVPN table. */
-		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest,
-					     bgp_evpn_publisher_bd(vpn));
-
-		/* Schedule for processing - withdraws to peers happen from
-		 * this table.
-		 */
-		if (pi)
-			bgp_process(bgp, global_dest, pi, afi, safi);
-		bgp_dest_unlock_node(global_dest);
-	}
-
-	/* Delete route entry in the VNI route table, caller to remove. */
-	bgp_path_info_mark_for_delete(dest, old_local);
-}
-
-/*
  * Static (MAC Mobility sticky) MAC/IP routes come from configuration: zebra
  * advertises the IRB sets of frr-services with the flag, and every node
  * advertises an anycast set with the same MAC and addresses. Two static
  * paths for one dest tie on everything but the next hop, so the lower VTEP
- * address wins. A local static path is derived from configuration, never
- * learned again: evicting it in favor of the peer's would make the node
- * with the higher VTEP address stop advertising its anycast set for good.
+ * address wins. A local static path is derived from configuration: it is
+ * announced beside the peer's, or the node with the higher VTEP address would
+ * not advertise its anycast set.
  * True when local_pi and other_pi are both static.
  */
 static bool bgp_evpn_static_vs_static_paths(struct bgp_dest *dest, struct bgp_path_info *local_pi,
@@ -1771,21 +1718,19 @@ static bool bgp_evpn_static_vs_static_paths(struct bgp_dest *dest, struct bgp_pa
 	       CHECK_FLAG(bgp_attr_get_evpn_flags(other_pi->attr), ATTR_EVPN_FLAG_STICKY);
 }
 
-/*
- * Whether the local path lost best selection to a peer's static path for
- * the same dest (see bgp_evpn_static_vs_static_paths): then the local
- * route is neither evicted nor withdrawn, it is only not the one zebra
- * installs for the dest.
- */
-static bool bgp_evpn_local_static_route_kept(struct bgp_dest *dest, struct bgp_path_info *local_pi)
+/* This node's own path pi of a host in dest, as the last selection of dest left it. */
+static struct bgp_evpn_own bgp_evpn_own_view(struct bgp_dest *dest, struct bgp_path_info *pi)
 {
-	struct bgp_path_info *best;
+	struct bgp_path_info *best = bgp_dest_selected(dest);
+	bool other = best && best != pi && !CHECK_FLAG(best->flags, BGP_PATH_REMOVED);
 
-	best = bgp_dest_selected(dest);
-	if (!best || best == local_pi || best->sub_type != BGP_ROUTE_IMPORTED)
-		return false;
-
-	return bgp_evpn_static_vs_static_paths(dest, local_pi, best);
+	return (struct bgp_evpn_own){
+		.live = !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED),
+		.other_best = other,
+		.both_static = other && bgp_evpn_static_vs_static_paths(dest, pi, best),
+		.waits = CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER),
+		.was_beaten = CHECK_FLAG(pi->extra->evpn->af_flags, BGP_EVPN_MACIP_BEATEN),
+	};
 }
 
 /*
@@ -1914,22 +1859,7 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 							 dest),
 						 new_select);
 		else
-			bgp_zebra_route_install(dest, new_select, bgp, true,
-						vpn, false);
-
-		/* If an old best existed and it was a "local" route, the only
-		 * reason
-		 * it would be supplanted is due to MAC mobility procedures. So,
-		 * we
-		 * need to do an implicit delete and withdraw that route from
-		 * peers.
-		 */
-		if (new_select->sub_type == BGP_ROUTE_IMPORTED && old_select &&
-		    old_select->peer == bgp->peer_self && old_select->type == ZEBRA_ROUTE_BGP &&
-		    old_select->sub_type == BGP_ROUTE_STATIC && vpn &&
-		    !bgp_evpn_static_vs_static_paths(dest, old_select, new_select))
-			evpn_delete_old_local_route(bgp, vpn, dest,
-					old_select, new_select);
+			bgp_zebra_route_install(dest, new_select, bgp, true, vpn, false);
 	} else {
 		/*
 		 * The peer's route, or a local one that told zebra of a peer
@@ -1960,17 +1890,21 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 	return ret;
 }
 
+static void bgp_evpn_own_settle(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_dest *dest);
+
 /*
  * The selection of dest, run now or deferred by graceful restart
  * (BGP_NODE_SELECT_DEFER): it takes every change of a path of dest made
- * before it ends, its own included (the local path it evicts for the
- * remote one that won, reaped at its end).
+ * before it ends. This node's own path of a host is announced by what came
+ * out of it.
  */
 int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_dest *dest,
 			      struct bgp_path_info *pi)
 {
 	int ret = evpn_route_select_install_now(bgp, vpn, dest, pi);
 
+	if (vpn)
+		bgp_evpn_own_settle(bgp, vpn, dest);
 	bgp_path_dest_selection_taken(dest);
 	return ret;
 }
@@ -2743,8 +2677,7 @@ static void bgp_evpn_get_sync_info(struct bgp *bgp, const esi_t *esi, struct bgp
 
 /* Bubble up sync-info from all paths (non-best) to the local-path.
  * This is need for MM sequence number syncing and proxy advertisement.
- * Note: The local path can only exist as a best path in the
- * VPN route table. It will take precedence over all sync paths.
+ * Note: The local path takes precedence over all sync paths but static ones.
  * A segment in LACP bypass is not local, its hosts have no sync info: zebra
  * would take it for a peer's own route, and nothing would take that back.
  */
@@ -3065,66 +2998,101 @@ static void evpn_zebra_reinstall_best_route(struct bgp *bgp, struct evpn_bd *vpn
 }
 
 /*
- * If the local route was not selected evict it and tell zebra to re-add
- * the best remote dest.
- *
- * Typically a local path added by zebra is expected to be selected as
- * best. In which case when a remote path wins as best (later)
- * evpn_route_select_install itself evicts the older-local-best path.
- *
- * However if bgp's add and zebra's add cross paths (race condition) it
- * is possible that the local path is no longer the "older" best path.
- * It is a path that was never designated as best and hence requires
- * additional handling to prevent bgp from injecting and holding on to a
- * non-best local path.
+ * The key of pi, a local path of a table of a bridge domain, in the global
+ * table: the tables of the domain have a MAC/IP route by one of the two.
  */
-static struct bgp_dest *evpn_cleanup_local_non_best_route(struct bgp *bgp, struct evpn_bd *vpn,
-							  struct bgp_dest *dest,
-							  struct bgp_path_info *local_pi)
+static void bgp_evpn_global_key(const struct bgp_path_info *pi, struct prefix_evpn *key)
 {
-	/* local path was not picked as the winner; kick it out */
-	if (bgp_debug_zebra(NULL)) {
-		struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(pi->net);
 
-		zlog_debug("evicting local evpn prefix (%s:%u:%u)%pBD as remote won", dv.name,
-			   dv.id, dv.table_id, dest);
-	}
-
-	evpn_delete_old_local_route(bgp, vpn, dest, local_pi, NULL);
-
-	/* tell zebra to re-add the best remote path */
-	evpn_zebra_reinstall_best_route(bgp, vpn, dest);
-
-	dest = bgp_path_info_reap(dest, local_pi);
-	/* the local path the selection did not take is gone: the selection of dest stands */
-	if (dest)
-		bgp_path_dest_selection_taken(dest);
-	return dest;
+	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
+		*key = *evp;
+	else if (is_evpn_prefix_ipaddr_none(evp))
+		evpn_type2_prefix_global_copy(key, evp, NULL /* mac */,
+					      evpn_type2_path_info_get_ip(pi));
+	else
+		evpn_type2_prefix_global_copy(key, evp, evpn_type2_path_info_get_mac(pi),
+					      NULL /* ip */);
 }
 
 /*
- * What the selection of dest means for its local path: one that ran and
- * took another path evicts it, unless it is a static one beside a peer's
- * static path. One that a graceful restart deferred (BGP_NODE_SELECT_DEFER)
- * says nothing about it: the path stays, with its global route, and the
- * selection at the end of the wait comes here again.
- * Whether the path stays. dest is NULL if it went with the path.
+ * Bring the global table in line with vpn's own path of the host of dest: it
+ * has the path's route while bgp_evpn_own_step() says so. Nobody else puts one
+ * there, a path that is looked up in a table of vpn can be a beaten one.
  */
-static bool evpn_local_path_judge(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_dest **dest,
-				  struct bgp_path_info *local_pi)
+static void bgp_evpn_own_settle(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_dest *dest)
 {
-	if (CHECK_FLAG(local_pi->flags, BGP_PATH_REMOVED))
-		return false;
-	if (bgp_path_is_selected(local_pi) || CHECK_FLAG((*dest)->flags, BGP_NODE_SELECT_DEFER))
-		return true;
-	if (bgp_evpn_local_static_route_kept(*dest, local_pi)) {
-		if (bgp_debug_zebra(NULL))
-			zlog_debug("keeping local static evpn prefix %pBD alongside the peer's",
-				   *dest);
-		return true;
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
+	const afi_t afi = AFI_L2VPN;
+	const safi_t safi = SAFI_EVPN;
+	struct bgp_path_info *pi, *global_pi = NULL;
+	struct bgp_dest *global_dest;
+	struct bgp_evpn_own own;
+	struct prefix_evpn key;
+	struct prefix_rd *rd;
+
+	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
+		return;
+	pi = bgp_evpn_published_path(bgp, dest, bgp_evpn_publisher_bd(vpn));
+	if (!pi)
+		return;
+	own = bgp_evpn_own_view(dest, pi);
+	COND_FLAG(pi->extra->evpn->af_flags, BGP_EVPN_MACIP_BEATEN, bgp_evpn_own_beaten(&own));
+	/* without an RD the path has no route: it gets one with the RD */
+	rd = evpn_bd_held_rd(vpn);
+	if (!rd)
+		return;
+
+	bgp_evpn_global_key(pi, &key);
+	global_dest = bgp_evpn_global_node_lookup(bgp->rib[afi][safi], safi, &key, rd, NULL);
+	if (global_dest)
+		global_pi = bgp_evpn_published_path(bgp, global_dest, bgp_evpn_publisher_bd(vpn));
+
+	own.announced = global_pi && !CHECK_FLAG(global_pi->flags, BGP_PATH_REMOVED);
+	switch (bgp_evpn_own_step(&own)) {
+	case BGP_EVPN_OWN_LEAVE:
+		break;
+	case BGP_EVPN_OWN_ANNOUNCE:
+		if (!global_dest)
+			global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi,
+							       &key, rd, NULL);
+		if (update_evpn_route_entry(bgp, vpn, afi, safi, global_dest, pi->attr,
+					    NULL /* mac */, NULL /* ip */, 1, &global_pi, 0,
+					    bgp_attr_get_mm_seqnum(pi->attr),
+					    false /* setup_sync */, NULL /* old_is_sync */))
+			bgp_process(bgp, global_dest, global_pi, afi, safi);
+		break;
+	case BGP_EVPN_OWN_WITHDRAW:
+		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
+			zlog_debug("local path of %pFX is announced no more, another one is the best",
+				   &key);
+		bgp_path_info_mark_for_delete(global_dest, global_pi);
+		bgp_process(bgp, global_dest, global_pi, afi, safi);
+		break;
 	}
-	*dest = evpn_cleanup_local_non_best_route(bgp, vpn, *dest, local_pi);
-	return false;
+	if (global_dest)
+		bgp_dest_unlock_node(global_dest);
+}
+
+/*
+ * zebra said the host of pi, or the wait of its selection has ended: zebra
+ * hears of the path that won against pi, if one did. It can have declined it
+ * while its own word was on the way.
+ */
+static void bgp_evpn_own_beaten_tell(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_dest *dest,
+				     struct bgp_path_info *pi)
+{
+	const struct bgp_evpn_own own = bgp_evpn_own_view(dest, pi);
+
+	if (!bgp_evpn_own_tells_winner(&own, false))
+		return;
+	if (bgp_debug_zebra(NULL)) {
+		struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
+
+		zlog_debug("local evpn prefix (%s:%u:%u)%pBD lies beside the peer's that won",
+			   dv.name, dv.id, dv.table_id, dest);
+	}
+	evpn_zebra_reinstall_best_route(bgp, vpn, dest);
 }
 
 /*
@@ -3265,26 +3233,20 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 		&pi, flags, seq, true /* setup_sync */, &old_is_sync);
 	assert(pi);
 	attr_new = pi->attr;
+	/* zebra says the host: no selection has looked at that yet */
+	if (p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
+		UNSET_FLAG(pi->extra->evpn->af_flags, BGP_EVPN_MACIP_BEATEN);
 
-	/* lock ri to prevent freeing in evpn_route_select_install */
-	bgp_path_info_lock(pi);
-
-	/* Perform route selection. Normally, the local route in the
-	 * VNI is expected to win and be the best route. However, if
-	 * there is a race condition where a host moved from local to
-	 * remote and the remote route was received in BGP just prior
-	 * to the local MACIP notification from zebra, the remote
-	 * route would win, and we should evict the defunct local route
-	 * and (re)install the remote route into zebra.
+	/*
+	 * Perform route selection. Normally, the local route in the VNI wins.
+	 * A host that moved to a remote node is there for a moment still, when
+	 * the remote route came just before zebra's word: the remote one wins,
+	 * and zebra is told of it again. The local path stays beside it until
+	 * zebra takes the host back.
 	 */
 	evpn_route_select_install(bgp, vpn, dest, pi);
-	/*
-	 * If the new local route lost evict it and tell zebra to re-add the
-	 * best remote dest. BGP doesn't retain non-best local routes.
-	 */
-	if (!evpn_local_path_judge(bgp, vpn, &dest, pi))
-		route_change = 0;
-	else if (bgp_path_is_selected(pi)) {
+	bgp_evpn_own_beaten_tell(bgp, vpn, dest, pi);
+	if (bgp_path_is_selected(pi)) {
 		bool new_is_sync;
 
 		/* If the local path already existed and is still the
@@ -3301,10 +3263,7 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 				bgp_zebra_route_install(dest, pi, bgp, false, vpn, true);
 		}
 	}
-	bgp_path_info_unlock(pi);
-
-	if (dest)
-		bgp_dest_unlock_node(dest);
+	bgp_dest_unlock_node(dest);
 
 	/* The MAC/IP may be the gateway IP of a type-5 route */
 	bgp_evpn_gateway_ip_reevaluate(vpn, vpn->bgp_vrf, p);
@@ -3314,9 +3273,10 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	 * from there. Note that this table is a 2-level tree (RD-level +
 	 * Prefix-level) similar to L3VPN routes. A VNI without an RD keeps
 	 * the route in its own table: it goes out when the VNI gets its RD.
+	 * A MAC/IP route went there behind its selection.
 	 */
 	global_rd = evpn_bd_held_rd(vpn);
-	if (route_change && global_rd) {
+	if (route_change && global_rd && p->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE) {
 		struct bgp_path_info *global_pi;
 
 		dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, p, global_rd, NULL);
@@ -3432,12 +3392,12 @@ static int delete_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	 */
 	pi = delete_evpn_route_entry(bgp, afi, safi, dest, bgp_evpn_publisher_bd(vpn));
 	if (pi) {
-		/* not the best, kept: zebra gave up the best one's row for it */
-		bool beside = !bgp_path_is_selected(pi);
+		/* the selection can free the path: the question is asked before */
+		const struct bgp_evpn_own own = bgp_evpn_own_view(dest, pi);
 
-		bgp_path_info_mark_for_delete(dest, pi);
 		evpn_route_select_install(bgp, vpn, dest, pi);
-		if (beside)
+		/* beside the best one: zebra had the host, not the route of that one */
+		if (bgp_evpn_own_tells_winner(&own, true))
 			evpn_zebra_reinstall_best_route(bgp, vpn, dest);
 	}
 
@@ -3458,13 +3418,9 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn, str
 	safi_t safi = SAFI_EVPN;
 	struct bgp_path_info *pi;
 	struct attr attr;
-	struct attr *attr_new;
 	uint32_t seq;
 	bool add_l3_attrs = false;
-	struct bgp_dest *global_dest;
-	struct bgp_path_info *global_pi;
 	struct prefix_evpn evp;
-	int route_change;
 	bool old_is_sync = false;
 	struct ecommunity *macvrf_soo = NULL;
 	uint16_t es_flags;
@@ -3474,21 +3430,9 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn, str
 	if (CHECK_FLAG(local_pi->flags, BGP_PATH_REMOVED))
 		return;
 
-	/*
-	 * VNI table MAC-IP prefixes don't have MAC so make sure it's set from
-	 * path info here.
-	 */
-	if (is_evpn_prefix_ipaddr_none((struct prefix_evpn *)&dest->rn->p)) {
-		/* VNI MAC -> Global */
-		evpn_type2_prefix_global_copy(
-			&evp, (struct prefix_evpn *)&dest->rn->p, NULL /* mac */,
-			evpn_type2_path_info_get_ip(local_pi));
-	} else {
-		/* VNI IP -> Global */
+	bgp_evpn_global_key(local_pi, &evp);
+	if (!is_evpn_prefix_ipaddr_none((struct prefix_evpn *)&dest->rn->p))
 		mac = evpn_type2_path_info_get_mac(local_pi);
-		evpn_type2_prefix_global_copy(&evp, (struct prefix_evpn *)&dest->rn->p, mac,
-					      NULL /* ip */);
-	}
 
 	/*
 	 * Build attribute per local route as the MAC mobility and
@@ -3539,29 +3483,17 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn, str
 	 * to another MAC is no sync route of this binding. No MAC for a MAC's
 	 * entry, whose peer routes all have it.
 	 */
-	route_change = update_evpn_route_entry(bgp, vpn, afi, safi, dest, &attr, mac,
-					       NULL /* ip */, 0, &pi, 0, seq,
-					       true /* setup_sync */, &old_is_sync);
-
+	update_evpn_route_entry(bgp, vpn, afi, safi, dest, &attr, mac, NULL /* ip */, 0, &pi, 0,
+				seq, true /* setup_sync */, &old_is_sync);
 	assert(pi);
-	attr_new = pi->attr;
-	/* lock ri to prevent freeing in evpn_route_select_install */
-	bgp_path_info_lock(pi);
-
-	/* Perform route selection. Normally, the local route in the
-	 * VNI is expected to win and be the best route. However,
-	 * under peculiar situations (e.g., tunnel (next hop) IP change
-	 * that causes best selection to be based on next hop), a
-	 * remote route could win. If the local route is the best,
-	 * ensure it is updated in the global EVPN route table and
-	 * advertised to peers; otherwise, ensure it is evicted and
-	 * (re)install the remote route into zebra.
+	/*
+	 * Perform route selection. Normally, the local route in the VNI wins,
+	 * but a remote route can win by a changed tunnel IP for example. The
+	 * global table follows what comes out, and zebra hears of a path that
+	 * wins newly.
 	 */
 	evpn_route_select_install(bgp, vpn, dest, pi);
-
-	if (!evpn_local_path_judge(bgp, vpn, &dest, pi))
-		route_change = 0;
-	else if (bgp_path_is_selected(pi)) {
+	if (bgp_path_is_selected(pi)) {
 		bool new_is_sync;
 
 		/* If the local path already existed and is still the
@@ -3577,25 +3509,6 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn, str
 			else
 				bgp_zebra_route_install(dest, pi, bgp, false, vpn, true);
 		}
-	}
-
-	/* unlock pi */
-	bgp_path_info_unlock(pi);
-
-	/* in the global table under the VNI's RD, while it has one */
-	if (route_change && evpn_bd_held_rd(vpn)) {
-		/* Update route in global routing table. */
-		global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, &evp,
-						       evpn_bd_held_rd(vpn), NULL);
-		assert(global_dest);
-		update_evpn_route_entry(bgp, vpn, afi, safi, global_dest, attr_new, NULL /* mac */,
-					NULL /* ip */, 0, &global_pi, 0,
-					bgp_attr_get_mm_seqnum(attr_new), false /* setup_sync */,
-					NULL /* old_is_sync */);
-
-		/* Schedule for processing and unlock node. */
-		bgp_process(bgp, global_dest, global_pi, afi, safi);
-		bgp_dest_unlock_node(global_dest);
 	}
 
 	/* Unintern temporary. */
@@ -5361,71 +5274,35 @@ static void withdraw_router_id_vrf(struct bgp *bgp_vrf)
 
 static void update_advertise_vni_route(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_dest *dest)
 {
-	struct bgp_dest *global_dest;
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
 	struct bgp_path_info *pi, *global_pi;
-	struct attr *attr;
+	struct bgp_dest *global_dest;
+	struct bgp_evpn_es *es;
+	int route_changed = 0;
 	afi_t afi = AFI_L2VPN;
 	safi_t safi = SAFI_EVPN;
 
-	struct prefix_evpn tmp_evp;
-	const struct prefix_evpn *evp =
-		(const struct prefix_evpn *)bgp_dest_get_prefix(dest);
-
-	/*
-	 * We have already processed type-3 routes.
-	 * Process only type-1 and type-2 routes here.
-	 */
-	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE &&
-	    evp->prefix.route_type != BGP_EVPN_AD_ROUTE)
+	/* We have already processed type-3 routes, only type-1 and type-2 ones are left. */
+	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
+		bgp_evpn_own_settle(bgp, vpn, dest);
+		return;
+	}
+	if (evp->prefix.route_type != BGP_EVPN_AD_ROUTE)
 		return;
 
 	pi = bgp_evpn_route_get_local_path(bgp, dest, 0);
 	if (!pi)
 		return;
 
-	/*
-	 * VNI table MAC-IP prefixes don't have MAC so make sure it's
-	 * set from path info here.
-	 */
-	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
-		if (is_evpn_prefix_ipaddr_none(evp)) {
-			/* VNI MAC -> Global */
-			evpn_type2_prefix_global_copy(
-				&tmp_evp, evp, NULL /* mac */,
-				evpn_type2_path_info_get_ip(pi));
-		} else {
-			/* VNI IP -> Global */
-			evpn_type2_prefix_global_copy(
-				&tmp_evp, evp, evpn_type2_path_info_get_mac(pi),
-				NULL /* ip */);
-		}
-	} else {
-		memcpy(&tmp_evp, evp, sizeof(tmp_evp));
-	}
-
 	/* Create route in global routing table using this route entry's
 	 * attribute, under the VNI's RD (the caller checked it has one).
 	 */
-	attr = pi->attr;
-	global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, &tmp_evp,
+	global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, evp,
 					       evpn_bd_held_rd(vpn), NULL);
 	assert(global_dest);
-
-	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
-		/* Type-2 route */
-		update_evpn_route_entry(bgp, vpn, afi, safi, global_dest, attr, NULL /* mac */,
-					NULL /* ip */, 1, &global_pi, 0,
-					bgp_attr_get_mm_seqnum(attr), false /* setup_sync */,
-					NULL /* old_is_sync */);
-	} else {
-		/* Type-1 route */
-		struct bgp_evpn_es *es;
-		int route_changed = 0;
-
-		es = bgp_evpn_es_find(&evp->prefix.ead_addr.esi);
-		bgp_evpn_mh_route_update(bgp, es, vpn, afi, safi, global_dest,
-					 attr, &global_pi, &route_changed);
-	}
+	es = bgp_evpn_es_find(&evp->prefix.ead_addr.esi);
+	bgp_evpn_mh_route_update(bgp, es, vpn, afi, safi, global_dest, pi->attr, &global_pi,
+				 &route_changed);
 
 	/* Schedule for processing and unlock node. */
 	bgp_process(bgp, global_dest, global_pi, afi, safi);
@@ -6780,11 +6657,8 @@ uint16_t bgp_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi,
 				evpn_route_select_install(bgp, vpn, dest, pi);
 			/* a local path that came in the wait, and lost now */
 			pi = bgp_evpn_route_get_local_path(bgp, dest, 0);
-			if (pi) {
-				evpn_local_path_judge(bgp, vpn, &dest, pi);
-				/* the walk holds it */
-				assert(dest);
-			}
+			if (pi)
+				bgp_evpn_own_beaten_tell(bgp, vpn, dest, pi);
 		} else
 			bgp_process_main_one(bgp, dest, afi, safi);
 

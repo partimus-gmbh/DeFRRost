@@ -5,12 +5,10 @@
  * A destination has one entry in the queue however often its best path
  * changes before the queue is served: zebra is told the last change alone.
  * That is enough where zebra has nothing of its own for the route. For a
- * host's MAC/IP route it is not, zebra has rows of its own for the hosts of
- * its ports: bgpd gives up its route of such a host when a peer's route wins,
- * because that one takes zebra's row. When another change follows before
- * zebra was told, the row is still there and nothing in bgpd stands for it.
- * So the slot keeps that install, and zebra is told both, one after the
- * other.
+ * host's MAC/IP route zebra has rows of its own, for the hosts of its ports:
+ * a peer's route that wins takes such a row, and zebra takes the host back
+ * from bgpd by that. When another change follows before zebra was told, the
+ * slot keeps that install, and zebra is told both, one after the other.
  *
  * zebra answers for a route some time after it was told, and by then bgpd can
  * have told it, or have in the slot, something else. The answer names the
@@ -47,7 +45,7 @@ struct bgp_zebra_slot {
 
 /*
  * One more change. takes_row: the path to install takes a row of zebra from
- * this node, whose route of the host goes for it. True: the path of the
+ * this node, which has a path of the host too. True: the path of the
  * change before is the one to tell first now, in the place of any other.
  */
 extern bool bgp_zebra_slot_change(struct bgp_zebra_slot *slot, bool host_route, bool install,
