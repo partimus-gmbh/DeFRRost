@@ -3031,7 +3031,9 @@ static void bgp_evpn_own_settle(struct bgp *bgp, struct evpn_bd *vpn, struct bgp
 	struct prefix_evpn key;
 	struct prefix_rd *rd;
 
-	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
+	/* the global table of an instance that ends takes no route any more */
+	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE ||
+	    CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 		return;
 	pi = bgp_evpn_published_path(bgp, dest, bgp_evpn_publisher_bd(vpn));
 	if (!pi)
