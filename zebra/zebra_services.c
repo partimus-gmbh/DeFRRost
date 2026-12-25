@@ -1128,9 +1128,12 @@ static bool zsvc_addr_usable(const struct prefix *p, uint32_t flags, bool owned)
 	return !owned || p->family != AF_INET6 || CHECK_FLAG(flags, ZEBRA_IFA_NODAD);
 }
 
+static bool zsvc_addr_unsettled(const struct interface *ifp, const struct prefix *p);
+
 /*
  * Whether ifp carries the address, usable (zsvc_addr_usable(), owned: a
- * vrrp set's); plen 0 matches any prefix length.
+ * vrrp set's); plen 0 matches any prefix length. For another set one that
+ * zebra put there for a vrrp set counts once that is settled.
  */
 static bool zsvc_if_has_addr(struct interface *ifp, int family, const void *addr, uint8_t plen,
 			     bool owned)
@@ -1146,9 +1149,10 @@ static bool zsvc_if_has_addr(struct interface *ifp, int family, const void *addr
 			continue;
 		if (plen && p->prefixlen != plen)
 			continue;
-		if (family == AF_INET && IPV4_ADDR_SAME(&p->u.prefix4, addr))
-			return true;
-		if (family == AF_INET6 && IPV6_ADDR_SAME(&p->u.prefix6, addr))
+		if (family == AF_INET ? !IPV4_ADDR_SAME(&p->u.prefix4, addr)
+				      : !IPV6_ADDR_SAME(&p->u.prefix6, addr))
+			continue;
+		if (owned || !zsvc_addr_unsettled(ifp, p))
 			return true;
 	}
 	return false;
@@ -2889,7 +2893,7 @@ enum zsvc_kind {
  * kernel was seen to hold, the one outstanding operation and its identity,
  * the last refusal. Realizations only say what they want of it. It lives
  * while one wants it, while its operation is outstanding and until its
- * release is confirmed; the objects of an interface go with the interface.
+ * release is settled; the objects of an interface go with the interface.
  */
 struct zsvc_kobj {
 	enum zsvc_kind kind;
@@ -2900,7 +2904,12 @@ struct zsvc_kobj {
 
 	bool asked;   /* a realization said what it wants of it in this pass */
 	bool claimed; /* a delivery wanted it in this run of zebra */
-	int want;     /* 1 in, 0 out */
+	/*
+	 * A: zebra's add was out when another owner got the address
+	 * (zsvc_addr_release()), and it may have come in since
+	 */
+	bool late;
+	int want; /* 1 in, 0 out */
 
 	enum zsvc_kstate seen;
 	struct ethaddr seen_mac; /* F: the MAC the filter seen there matches whole, else zero */
@@ -2912,6 +2921,7 @@ struct zsvc_kobj {
 	struct zreq_track *track;
 	int op_want;
 	struct ethaddr op_mac; /* F */
+	uint8_t op_len;	       /* A: the length it is asked with */
 
 	int error;	  /* errno of the last refused operation, 0 if none */
 	int error_want;	  /* what that operation asked */
@@ -3161,17 +3171,21 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 	case ZSVC_KA:
 		/*
 		 * out: the kernel's own address, its peer included, is deleted.
+		 * Of one that came in late only what the add put there.
 		 * in: an IPv6 address goes without duplicate address detection,
 		 * so a takeover never waits for it and cannot fail it.
 		 */
-		c = o->op_want ? NULL : zsvc_if_addr_find(ifp, &o->addr);
+		c = o->op_want || o->late ? NULL : zsvc_if_addr_find(ifp, &o->addr);
 		if (!c) {
 			p = o->addr;
-			if (!o->op_want && o->seen_len)
+			if (!o->op_want && o->late)
+				p.prefixlen = o->op_len;
+			else if (!o->op_want && o->seen_len)
 				p.prefixlen = o->seen_len;
 			tmp.address = &p;
 			c = &tmp;
 		}
+		o->op_len = c->address->prefixlen;
 		(void)dplane_intf_addr_request(ifp, c, o->op_want, o->addr.family == AF_INET6,
 					       o->req.op, o->track);
 		break;
@@ -3231,6 +3245,7 @@ static bool zsvc_kobj_want(struct zsvc_kobj *o, int want)
 		return false;
 	o->asked = true;
 	o->claimed = true;
+	o->late = false;
 	o->want = want;
 	if (!ifp)
 		return true;
@@ -3271,6 +3286,9 @@ static enum zreq_verdict zsvc_kobj_result(struct zsvc_kobj *o, int error)
 	bool in = !!o->op_want;
 
 	zreq_track_leave(&o->track);
+	/* an add that was refused has put nothing there, a delete has taken it off */
+	if (in == (verdict == ZREQ_REFUSED))
+		o->late = false;
 	if (verdict == ZREQ_REFUSED) {
 		zsvc_kobj_refused(o, error);
 	} else {
@@ -3281,7 +3299,7 @@ static enum zreq_verdict zsvc_kobj_result(struct zsvc_kobj *o, int error)
 			o->seen_mac = o->op_mac;
 		if (o->kind == ZSVC_KA && verdict == ZREQ_DONE) {
 			if (in)
-				o->seen_len = o->addr.prefixlen;
+				o->seen_len = o->op_len;
 			o->seen_flags = in ? zsvc_addr_added_flags(&o->addr) : 0;
 		}
 	}
@@ -4637,13 +4655,52 @@ static bool zsvc_addr_let_go(const struct zsvc_kobj *o, const struct interface *
 	return false;
 }
 
+enum zsvc_release {
+	ZSVC_RELEASE_WAIT, /* for the answer to the request that is out */
+	ZSVC_RELEASE_TAKE, /* the address goes from the device */
+	ZSVC_RELEASE_DONE, /* it is not zebra's any more, whether it is there or not */
+};
+
+/*
+ * The next step with an address of zebra's that no realization asks for, of
+ * whichever change of its owner. other: another owner decides it
+ * (zsvc_addr_let_go()). out: a request is out, add: for the address in.
+ *
+ * The address is zebra's until the kernel has answered. With no other owner it
+ * goes then. Another owner keeps what was there when it took over. An add that
+ * was out at that time is no part of that, so what it put there goes again
+ * (*late). A delete that was out is not made up for: the kernel's message tells
+ * the owner that the address has gone.
+ */
+static enum zsvc_release zsvc_addr_release(bool other, bool out, bool add, enum zsvc_kstate seen,
+					   bool *late)
+{
+	if (out) {
+		*late = *late || (other && add);
+		return ZSVC_RELEASE_WAIT;
+	}
+	if (seen != ZSVC_K_OUT && (!other || *late))
+		return ZSVC_RELEASE_TAKE;
+	*late = false;
+	return ZSVC_RELEASE_DONE;
+}
+
+/* Whether zebra may still change the address p on ifp for a vrrp set that has it no more. */
+static bool zsvc_addr_unsettled(const struct interface *ifp, const struct prefix *p)
+{
+	struct zsvc_kobj key = { .kind = ZSVC_KA, .ifindex = ifp->ifindex, .addr = *p };
+	const struct zsvc_kobj *o = zsvc_kobj_find(&key);
+
+	return o && o->claimed && (o->req.op || o->late);
+}
+
 /*
  * An object no realization asked for in this pass is released: what zebra
  * wanted there goes, whoever gave up on it, a step, a delivery or a set.
- * False once it can go: its release is confirmed and no operation of it is
- * outstanding. An address that has gone is nobody's from then on, also when
- * somebody else puts it there. It stays known while its device has a length
- * to remember.
+ * False once it can go: its release is settled and no operation of it is
+ * outstanding. An address that is released is not zebra's from then on, also
+ * when somebody else puts it there. It stays known while its device has a
+ * length to remember.
  */
 static bool zsvc_kobj_release(struct zsvc_kobj *o, struct interface *ifp)
 {
@@ -4653,9 +4710,17 @@ static bool zsvc_kobj_release(struct zsvc_kobj *o, struct interface *ifp)
 			return zsvc_tc_orphan(o, ifp);
 		break;
 	case ZSVC_KA:
-		if (!o->claimed || zsvc_addr_let_go(o, ifp)) {
+		if (!o->claimed)
+			return o->seen_len;
+		switch (zsvc_addr_release(zsvc_addr_let_go(o, ifp), o->req.op, o->op_want, o->seen,
+					  &o->late)) {
+		case ZSVC_RELEASE_WAIT:
+			return true;
+		case ZSVC_RELEASE_TAKE:
+			break;
+		case ZSVC_RELEASE_DONE:
 			o->claimed = false;
-			return o->req.op || o->seen_len;
+			return o->seen_len;
 		}
 		break;
 	}
@@ -4664,8 +4729,9 @@ static bool zsvc_kobj_release(struct zsvc_kobj *o, struct interface *ifp)
 		zsvc_kobj_push(o, ifp);
 		return true;
 	}
+	/* a filter: an address that is out is done above */
 	o->claimed = false;
-	return o->kind == ZSVC_KA && o->seen_len;
+	return false;
 }
 
 /*
@@ -4927,9 +4993,11 @@ void zebra_services_addr_result(struct zebra_dplane_ctx *ctx)
 		return;
 	if (dplane_ctx_get_status(ctx) != ZEBRA_DPLANE_REQUEST_SUCCESS) {
 		error = dplane_ctx_get_errno(ctx) ?: EIO;
-		/* already so */
-		if (install && error == EEXIST)
+		/* already so, and not by this add */
+		if (install && error == EEXIST) {
 			present = true;
+			o->late = false;
+		}
 		if (present ||
 		    (!install && (error == EADDRNOTAVAIL || error == ENOENT || error == ESRCH)))
 			error = 0;
