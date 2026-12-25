@@ -291,6 +291,14 @@ prelude() {
 		mv -T "$stage" "$UP/$rel"
 		echo "$rel" >> "$UP/published"
 	}
+	# The guest of VM $1 has opened the port of its agent, by QEMU's
+	# word. An agent asked before that costs the time limit of qm and
+	# leaves an error in the host's log.
+	agent_open() {
+		echo 'info qtree' | timeout 10 qm monitor "$1" 2> /dev/null |
+			grep -A8 'name = "org.qemu.guest_agent.0"' |
+			grep 'port [0-9]*, guest on' > /dev/null
+	}
 	# guest-exec through the agent: prints the output, exits with the
 	# command's exit code
 	gexec() {
@@ -655,11 +663,15 @@ run)
 	qm set $id --args \"$args\" --ide2 \"\$ISOSTORE:iso/\$(iso_name $id),media=cdrom\" < /dev/null > /dev/null
 	require_reserved $id $JOB runner
 	qm start $id < /dev/null
-	# The guest agent answers once the guest init runs
-	for i in \$(seq 180); do
-		qm agent $id ping < /dev/null > /dev/null 2>&1 && exit 0
+	# The guest agent answers once the guest init runs. After a minute
+	# it is asked also without QEMU's word that its port is open.
+	begin=\$SECONDS
+	while [ \$((SECONDS - begin)) -lt 600 ]; do
+		if agent_open $id || [ \$((SECONDS - begin)) -ge 60 ]; then
+			qm agent $id ping < /dev/null > /dev/null 2>&1 && exit 0
+		fi
 		[ \"\$(qm status $id < /dev/null)\" = 'status: running' ] || break
-		sleep 1
+		sleep 0.5
 	done
 	echo 'pve: VM $id did not come up, its console: qm terminal $id' >&2
 	require_reserved $id $JOB runner
