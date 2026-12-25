@@ -581,6 +581,21 @@ static int frr_opt(int opt)
 	return 0;
 }
 
+/*
+ * The next word of the command line if it is a whole number, and then nobody
+ * else gets it. getopt finds an argument that can be left out only where it is
+ * attached to its option.
+ */
+static char *next_number(int argc, char *const argv[])
+{
+	char *word = optind < argc ? argv[optind] : NULL;
+
+	if (!word || !*word || word[strspn(word, "0123456789")])
+		return NULL;
+	optind++;
+	return word;
+}
+
 int frr_getopt(int argc, char *const argv[], int *longindex)
 {
 	int opt;
@@ -590,6 +605,8 @@ int frr_getopt(int argc, char *const argv[], int *longindex)
 
 	do {
 		opt = getopt_long(argc, argv, comb_optstr, comb_lo, &lidx);
+		if (opt == 'K' && !optarg)
+			optarg = next_number(argc, argv);
 		if (frr_opt(opt))
 			break;
 	} while (opt != -1);
