@@ -27,6 +27,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_evpn_mac_owner.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
@@ -278,17 +279,116 @@ void zebra_evpn_mac_unlearn(struct zebra_mac *mac, const struct interface *port)
 		zfdb_br_kick_mac(mac->zevpn->binding, &mac->macaddr, port, true);
 }
 
+static void zebra_evpn_mac_start_hold_timer(struct zebra_mac *mac);
+
+/* The parts of those who speak for the MAC, as its row has them */
+static struct zevpn_mac_owners zebra_evpn_mac_owners(const struct zebra_mac *mac)
+{
+	bool gateway = CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB);
+	struct zevpn_mac_owners own = {
+		.peer_active = CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_ACTIVE),
+		.peer_proxy = CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_PROXY),
+		.gateway = gateway,
+		.gateway_route = CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY),
+		.addresses = mac->sync_neigh_cnt,
+		.frozen = zebra_evpn_mac_frozen(mac),
+		.seq = mac->loc_seq,
+		.told = mac->told,
+	};
+
+	if (gateway)
+		return own;
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
+		own.host = CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE) ? ZEVPN_MAC_HOST_SILENT
+									    : ZEVPN_MAC_HOST_HEARD;
+		own.host_static = CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY);
+	} else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE)) {
+		own.remote = CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO) ? ZEVPN_MAC_REMOTE_NEEDED
+								    : ZEVPN_MAC_REMOTE_SAID;
+		own.remote_static = zebra_evpn_rcv_mac_is_remote_static(mac->zevpn, mac);
+		own.remote_seq = mac->rem_seq;
+	}
+	return own;
+}
+
+/*
+ * And back into the row, the one place that writes them, with the timer of the
+ * hold. The marks of a remote route are for the caller that has the route.
+ */
+static void zebra_evpn_mac_owners_set(struct zebra_mac *mac, const struct zevpn_mac_owners *own,
+				      uint32_t todo)
+{
+	uint32_t route_marks = ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW;
+
+	if (own->gateway)
+		return;
+	UNSET_FLAG(mac->flags, ZEBRA_MAC_ALL_LOCAL_FLAGS | ZEBRA_MAC_ALL_PEER_FLAGS |
+				       ZEBRA_MAC_REMOTE | ZEBRA_MAC_AUTO);
+	if (own->remote != ZEVPN_MAC_REMOTE_SAID)
+		UNSET_FLAG(mac->flags, route_marks);
+	if (own->host != ZEVPN_MAC_HOST_NONE) {
+		SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
+		if (own->host == ZEVPN_MAC_HOST_SILENT)
+			SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
+		if (own->host_static)
+			SET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
+	} else if (own->remote != ZEVPN_MAC_REMOTE_SAID) {
+		/* without a word of its own it is there for its neighbors */
+		SET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
+	}
+	if (own->remote != ZEVPN_MAC_REMOTE_NONE)
+		SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	if (own->peer_active)
+		SET_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_ACTIVE);
+	if (own->peer_proxy)
+		SET_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_PROXY);
+	mac->rem_seq = own->remote_seq;
+	mac->loc_seq = own->seq;
+
+	if (CHECK_FLAG(todo, ZEVPN_MAC_HOLD))
+		zebra_evpn_mac_start_hold_timer(mac);
+	if (CHECK_FLAG(todo, ZEVPN_MAC_UNHOLD))
+		zebra_evpn_mac_stop_hold_timer(mac);
+}
+
+/* bgpd hears what is new since was, elsewhere: the MAC is on another segment */
+static void zebra_evpn_mac_tell(struct zebra_mac *mac, const struct zevpn_mac_word *was,
+				bool elsewhere)
+{
+	const struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
+
+	switch (zevpn_mac_tell(&own, was, elsewhere)) {
+	case ZEVPN_MAC_TELL_NOTHING:
+		return;
+	case ZEVPN_MAC_TELL_ADD:
+		zebra_evpn_mac_send_add_to_client(mac);
+		return;
+	case ZEVPN_MAC_TELL_DEL:
+		zebra_evpn_mac_send_del_to_client(mac);
+		return;
+	}
+}
+
+/* The route that is kept for the MAC is asked for, if the event says so */
+static void zebra_evpn_mac_ask(const struct zebra_mac *mac, uint32_t todo)
+{
+	const struct ethaddr macaddr = mac->macaddr;
+
+	if (CHECK_FLAG(todo, ZEVPN_MAC_ASK | ZEVPN_MAC_ASK_REMOTE))
+		zebra_evpn_rcv_mac_in_force(mac->zevpn, &macaddr, !CHECK_FLAG(todo, ZEVPN_MAC_ASK));
+}
+
 void zebra_evpn_mac_not_here(struct zebra_mac *mac)
 {
-	bool was_ready;
+	struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
+	const struct zevpn_mac_word was = zevpn_mac_word(&own);
 
-	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ||
-	    CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE) || !zebra_evpn_mac_by_device(mac))
+	if (own.host != ZEVPN_MAC_HOST_HEARD || !zebra_evpn_mac_by_device(mac))
 		return;
-	was_ready = zebra_evpn_mac_is_ready_for_bgp(mac->flags);
-	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
-	zebra_evpn_mac_send_add_del_to_client(mac, was_ready,
-					      zebra_evpn_mac_is_ready_for_bgp(mac->flags));
+	zebra_evpn_mac_owners_set(mac, &own,
+				  zevpn_mac_step(&own, &(struct zevpn_mac_event){
+							       .type = ZEVPN_MAC_PORT_AWAY }));
+	zebra_evpn_mac_tell(mac, &was, false);
 }
 
 void zebra_evpn_mac_port_changed(const struct zebra_if *zif)
@@ -337,18 +437,6 @@ static void zebra_evpn_mac_write(struct zebra_mac *mac)
 	zfdb_dev_send_first(mac->zevpn->binding->vxlan_if, mac->zevpn->vni, &mac->macaddr);
 }
 
-/* A row of the VXLAN device has the mark too, also that of a local MAC */
-static void zebra_evpn_mac_sticky_set(struct zebra_mac *mac, bool sticky)
-{
-	if (sticky == !!CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY))
-		return;
-	if (sticky)
-		SET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
-	else
-		UNSET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
-	zebra_evpn_mac_fwd_changed(mac);
-}
-
 /*
  * A local MAC, a host's or a peer's on a local ES, becomes an IRB MAC: BGP
  * loses its route, the peers' sync state, its timer and the ES go, and the
@@ -356,13 +444,20 @@ static void zebra_evpn_mac_sticky_set(struct zebra_mac *mac, bool sticky)
  */
 void zebra_evpn_mac_local_release(struct zebra_evpn *zevpn, struct zebra_mac *mac)
 {
+	struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
+	uint32_t todo;
+
 	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) || CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
 		return;
-	if (zebra_evpn_mac_is_ready_for_bgp(mac->flags))
-		zebra_evpn_mac_send_del_to_client(mac, false /* force */);
+	zebra_evpn_mac_send_del_to_client(mac);
 	zebra_evpn_mac_unlearn(mac, zebra_evpn_mac_access_port(mac));
-	zebra_evpn_mac_clear_sync_info(mac);
-	UNSET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
+	todo = zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_HOST_FLUSHED,
+							       .needed = true });
+	zebra_evpn_mac_owners_set(mac, &own, todo);
+	/* a set of this node has it now, not its neighbors alone */
+	UNSET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
+	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
+	zebra_evpn_mac_fwd_changed(mac);
 	zebra_evpn_es_mac_deref_entry(mac);
 }
 
@@ -389,6 +484,9 @@ void zebra_evpn_mac_dad_clear(struct zebra_mac *mac)
  */
 void zebra_evpn_mac_remote_release(struct zebra_evpn *zevpn, struct zebra_mac *mac)
 {
+	struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
+	uint32_t todo;
+
 	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE))
 		return;
 
@@ -396,22 +494,22 @@ void zebra_evpn_mac_remote_release(struct zebra_evpn *zevpn, struct zebra_mac *m
 		zlog_debug("VNI %u MAC %pEA of VTEP %pIA becomes local", zevpn->vni, &mac->macaddr,
 			   &mac->fwd_info.r_vtep_ip);
 	zebra_evpn_es_mac_deref_entry(mac);
-	UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE | ZEBRA_MAC_REMOTE_DEF_GW | ZEBRA_MAC_STICKY);
-	mac->rem_seq = 0;
+	todo = zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_ROUTE_ENDS });
+	zebra_evpn_mac_owners_set(mac, &own, todo);
 	zebra_evpn_mac_fwd_changed(mac);
 }
 
-/*
- * A remote MAC ends and its entry stays for the neighbors on it: an auto MAC,
- * with nothing of the peer that had it. What stayed of the peer's flags would
- * be asked of the next one that has the MAC, a host of this node too.
- */
-static void zebra_evpn_mac_remote_ends(struct zebra_mac *mac)
+/* Nobody speaks for the MAC any more, its entry stays for the neighbors on it */
+static void zebra_evpn_mac_nobodys(struct zebra_mac *mac)
 {
+	struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
+	uint32_t todo;
+
 	zebra_evpn_mac_clear_fwd_info(mac);
-	UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE | ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW);
-	SET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
-	mac->rem_seq = 0;
+	todo = zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_HOST_FLUSHED,
+							       .needed = true });
+	todo |= zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_ROUTE_ENDS });
+	zebra_evpn_mac_owners_set(mac, &own, todo);
 	zebra_evpn_mac_fwd_changed(mac);
 }
 
@@ -431,7 +529,7 @@ void zebra_evpn_deref_ip2mac(struct zebra_evpn *zevpn, struct zebra_mac *mac)
 	 */
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) && remote_neigh_count(mac) == 0) {
 		zebra_evpn_es_mac_deref_entry(mac);
-		zebra_evpn_mac_remote_ends(mac);
+		zebra_evpn_mac_nobodys(mac);
 	}
 
 	/* If no references, delete the MAC. */
@@ -508,9 +606,7 @@ bool zebra_evpn_mac_for_bgp(const struct zebra_mac *mac)
  * What duplicate address detection holds of mac changed, by a recovery, a
  * clear or the freeze policy: mac was frozen if was_frozen and BGP had it
  * if was_adv. The kernel gets or loses a remote MAC, BGP a local one that
- * is ready for it. A local MAC BGP had is withdrawn there, the freeze's
- * own delete would only ask BGP for its remote path
- * (zebra_evpn_mac_send_del_to_client()).
+ * is ready for it.
  */
 static void zebra_evpn_mac_dad_settle(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 				      bool was_frozen, bool was_adv)
@@ -792,6 +888,7 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 		json_object_string_add(json_mac, "uptime", up_str);
 		json_object_int_add(json_mac, "localSequence", mac->loc_seq);
 		json_object_int_add(json_mac, "remoteSequence", mac->rem_seq);
+		zebra_evpn_rcv_route_show(vty, json_mac, mac);
 
 		json_object_int_add(json_mac, "detectionCount", mac->dad_count);
 		if (mac->dad_duplicate)
@@ -909,6 +1006,7 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 		vty_out(vty, "\n");
 		vty_out(vty, " Local Seq: %u Remote Seq: %u\n", mac->loc_seq,
 			mac->rem_seq);
+		zebra_evpn_rcv_route_show(vty, NULL, mac);
 		zfdb_dev_show(vty, NULL, mac->zevpn->binding->vxlan_if, mac->zevpn->vni,
 			      &mac->macaddr);
 		zfdb_br_show(vty, NULL, mac->zevpn->binding, &mac->macaddr);
@@ -1299,7 +1397,7 @@ int zebra_evpn_mac_del(struct zebra_evpn *zevpn, struct zebra_mac *mac)
 				   &mac->macaddr, mac->flags, zevpn->vni,
 				   listcount(mac->neigh_list));
 
-		zebra_evpn_mac_remote_ends(mac);
+		zebra_evpn_mac_nobodys(mac);
 		return 0;
 	}
 
@@ -1396,7 +1494,7 @@ static int zebra_evpn_mac_del_hash_entry(struct hash_bucket *bucket, void *arg)
 	zebra_evpn_sweep_row_ends(wctx->left);
 
 	if (wctx->upd_client && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
-		zebra_evpn_mac_send_del_to_client(mac, false);
+		zebra_evpn_mac_send_del_to_client(mac);
 	}
 	zebra_evpn_mac_del(wctx->zevpn, mac);
 
@@ -1447,7 +1545,7 @@ struct zebra_mac *zebra_evpn_mac_lookup(struct zebra_evpn *zevpn,
 /*
  * Inform BGP about local MAC addition.
  */
-int zebra_evpn_mac_send_add_to_client(const struct zebra_mac *mac)
+int zebra_evpn_mac_send_add_to_client(struct zebra_mac *mac)
 {
 	uint8_t flags = 0;
 
@@ -1481,8 +1579,11 @@ int zebra_evpn_mac_send_add_to_client(const struct zebra_mac *mac)
 	 * bgpd takes no host before its VNI: the VNI's announcement sends the
 	 * hosts (zebra_evpn_send_add_to_client())
 	 */
-	if (!zebra_evpn_send_to_client_ok(mac->zevpn))
+	if (!zebra_evpn_send_to_client_ok(mac->zevpn) ||
+	    !zsvc_vni_mac_ip_advertise(mac->zevpn->vni))
 		return 0;
+	/* one that is not there hears of it at the replay */
+	mac->told = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 	/* a MAC-only route carries no ARP/ND community (RFC 9047 3.1) */
 	return zebra_evpn_macip_send_msg_to_client(mac->zevpn, &mac->macaddr, NULL, flags, 0,
 						   mac->loc_seq, ZEBRA_NEIGH_ACTIVE, mac->es,
@@ -1492,28 +1593,13 @@ int zebra_evpn_mac_send_add_to_client(const struct zebra_mac *mac)
 /*
  * Inform BGP about local MAC deletion.
  */
-int zebra_evpn_mac_send_del_to_client(const struct zebra_mac *mac, bool force)
+int zebra_evpn_mac_send_del_to_client(struct zebra_mac *mac)
 {
-	int state = ZEBRA_NEIGH_ACTIVE;
-
-	if (!force) {
-		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE) &&
-		    !CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_ACTIVE))
-			/* the host was not advertised - nothing  to delete */
-			return 0;
-
-		/* Duplicate detect action is freeze enabled and
-		 * Local MAC is duplicate detected, this local
-		 * mobility event is not known to bgpd.
-		 * Upon receiving local delete ask bgp to reinstall
-		 * the best route (remote entry).
-		 */
-		if (zebra_evpn_mac_frozen(mac))
-			state = ZEBRA_NEIGH_INACTIVE;
-	}
-
-	return zebra_evpn_macip_send_msg_to_client(mac->zevpn, &mac->macaddr, NULL, 0, 0, 0, state,
-						   NULL, ZEBRA_MACIP_DEL);
+	if (!mac->told)
+		return 0;
+	mac->told = false;
+	return zebra_evpn_macip_send_msg_to_client(mac->zevpn, &mac->macaddr, NULL, 0, 0, 0,
+						   ZEBRA_NEIGH_ACTIVE, NULL, ZEBRA_MACIP_DEL);
 }
 
 /*
@@ -1531,7 +1617,7 @@ void zebra_evpn_mac_send_add_del_to_client(struct zebra_mac *mac,
 	if (new_bgp_ready)
 		zebra_evpn_mac_send_add_to_client(mac);
 	else if (old_bgp_ready)
-		zebra_evpn_mac_send_del_to_client(mac, true);
+		zebra_evpn_mac_send_del_to_client(mac);
 }
 
 /* MAC hold timer is used to age out peer-active flag.
@@ -1542,21 +1628,14 @@ void zebra_evpn_mac_send_add_del_to_client(struct zebra_mac *mac,
  */
 static void zebra_evpn_mac_hold_exp_cb(struct event *t)
 {
-	struct zebra_mac *mac;
-	bool old_bgp_ready;
-	bool new_bgp_ready;
+	struct zebra_mac *mac = EVENT_ARG(t);
+	struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
+	const struct zevpn_mac_word was = zevpn_mac_word(&own);
+	uint32_t todo;
 
-	mac = EVENT_ARG(t);
-	/* the purpose of the hold timer is to age out the peer-active
-	 * flag
-	 */
-	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_ACTIVE))
-		return;
-
-	old_bgp_ready = zebra_evpn_mac_is_ready_for_bgp(mac->flags);
-	UNSET_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_ACTIVE);
+	todo = zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_HOLD_ENDS });
+	zebra_evpn_mac_owners_set(mac, &own, todo);
 	zebra_evpn_mac_fwd_changed(mac);
-	new_bgp_ready = zebra_evpn_mac_is_ready_for_bgp(mac->flags);
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_MAC) {
 		char mac_buf[MAC_BUF_SIZE];
@@ -1566,13 +1645,11 @@ static void zebra_evpn_mac_hold_exp_cb(struct event *t)
 			   zebra_evpn_zebra_mac_flag_dump(mac, mac_buf, sizeof(mac_buf)));
 	}
 
-	/* inform bgp if needed */
-	if (old_bgp_ready != new_bgp_ready)
-		zebra_evpn_mac_send_add_del_to_client(mac, old_bgp_ready,
-						      new_bgp_ready);
+	zebra_evpn_mac_tell(mac, &was, false);
+	zebra_evpn_mac_ask(mac, todo);
 }
 
-static inline void zebra_evpn_mac_start_hold_timer(struct zebra_mac *mac)
+static void zebra_evpn_mac_start_hold_timer(struct zebra_mac *mac)
 {
 	if (event_is_scheduled(mac->hold_timer))
 		return;
@@ -1606,6 +1683,9 @@ void zebra_evpn_mac_stop_hold_timer(struct zebra_mac *mac)
 
 void zebra_evpn_sync_mac_del(struct zebra_mac *mac)
 {
+	struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
+	uint32_t todo;
+
 	if (IS_ZEBRA_DEBUG_EVPN_MH_MAC) {
 		char mac_buf[MAC_BUF_SIZE];
 
@@ -1616,63 +1696,24 @@ void zebra_evpn_sync_mac_del(struct zebra_mac *mac)
 							  sizeof(mac_buf)));
 	}
 
-	UNSET_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_PROXY);
+	todo = zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_ROUTE_ENDS });
+	zebra_evpn_mac_owners_set(mac, &own, todo);
 	zebra_evpn_mac_fwd_changed(mac);
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_ACTIVE))
-		zebra_evpn_mac_start_hold_timer(mac);
 }
 
-static inline bool zebra_evpn_mac_is_bgp_seq_ok(struct zebra_evpn *zevpn,
-						struct zebra_mac *mac,
-						uint32_t seq, bool sync)
+/* What bgpd said of the MAC is not in force: why */
+static void zebra_evpn_mac_declined(struct zebra_mac *mac, const char *what, uint32_t seq,
+				    uint32_t todo)
 {
 	char mac_buf[MAC_BUF_SIZE];
-	uint32_t tmp_seq;
-	const char *n_type;
-	bool is_local = false;
 
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
-		tmp_seq = mac->loc_seq;
-		n_type = "local";
-		is_local = true;
-	} else {
-		tmp_seq = mac->rem_seq;
-		n_type = "remote";
-	}
-
-	if (seq >= tmp_seq)
-		return true;
-
-	if (is_local && !zebra_evpn_mac_is_ready_for_bgp(mac->flags)) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_MAC || IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("%s-macip not ready vni %u %s-mac %pEA lower seq %u f 0x%x",
-				   sync ? "sync" : "rem", zevpn->vni, n_type,
-				   &mac->macaddr, tmp_seq, mac->flags);
-		return true;
-	}
-
-	/* a remote entry: the route replacing it is BGP's selection, sequence weighed */
-	if (!is_local) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_MAC || IS_ZEBRA_DEBUG_VXLAN) {
-			zlog_debug("%s-macip accept vni %u %s-mac %pEA lower seq %u f %s",
-				   (sync ? "sync" : "rem"), zevpn->vni, n_type,
-				   &mac->macaddr, tmp_seq,
-				   zebra_evpn_zebra_mac_flag_dump(mac, mac_buf,
-								  sizeof(mac_buf)));
-		}
-
-		return true;
-	}
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_MAC || IS_ZEBRA_DEBUG_VXLAN) {
-		zlog_debug("%s-macip ignore vni %u %s-mac %pEA as existing has higher seq %u f %s",
-			   (sync ? "sync" : "rem"), zevpn->vni, n_type,
-			   &mac->macaddr, tmp_seq,
-			   zebra_evpn_zebra_mac_flag_dump(mac, mac_buf,
-							  sizeof(mac_buf)));
-	}
-
-	return false;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_MAC || IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("%s-macip ignore vni %u mac %pEA seq %u: %s, existing seq %u f %s",
+			   what, mac->zevpn->vni, &mac->macaddr, seq,
+			   CHECK_FLAG(todo, ZEVPN_MAC_LOST) ? "a host with a higher seq is here"
+							    : "another one has it",
+			   mac->loc_seq,
+			   zebra_evpn_zebra_mac_flag_dump(mac, mac_buf, sizeof(mac_buf)));
 }
 
 struct zebra_mac *zebra_evpn_proc_sync_mac_update(struct zebra_evpn *zevpn,
@@ -1682,178 +1723,80 @@ struct zebra_mac *zebra_evpn_proc_sync_mac_update(struct zebra_evpn *zevpn,
 						  uint8_t flags, uint32_t seq,
 						  const esi_t *esi)
 {
-	struct zebra_mac *mac;
-	bool inform_bgp = false;
-	bool seq_change = false;
-	bool es_change = false;
-	uint32_t tmp_seq;
-	char ipbuf[INET6_ADDRSTRLEN];
-	bool old_local = false;
-	bool old_bgp_ready;
-	bool new_bgp_ready;
-	bool created = false;
+	struct zebra_mac *mac = zebra_evpn_mac_lookup(zevpn, macaddr);
+	struct zevpn_mac_event says = {
+		.type = ipa_len ? ZEVPN_MAC_PEER_ADDRESS_SAID : ZEVPN_MAC_PEER_SAYS,
+		.proxy = CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT),
+		.seq = seq,
+	};
+	struct zevpn_mac_owners own;
+	struct zevpn_mac_word was;
+	bool created = !mac, old_local, es_change;
+	uint32_t todo, old_flags, old_seq;
 
-	mac = zebra_evpn_mac_lookup(zevpn, macaddr);
-	if (!mac) {
-		/* a new local path */
-		inform_bgp = true;
-
-		/* create the MAC and associate it with the dest ES */
+	/* create the MAC and associate it with the dest ES */
+	if (created)
 		mac = zebra_evpn_mac_add(zevpn, macaddr);
-		zebra_evpn_es_mac_ref(mac, esi);
+	old_flags = mac->flags;
+	old_seq = mac->loc_seq;
+	own = zebra_evpn_mac_owners(mac);
+	was = zevpn_mac_word(&own);
+	old_local = own.host != ZEVPN_MAC_HOST_NONE;
+	mac->uptime = monotime(NULL);
 
-		/* local mac activated by an ES peer */
-		SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
-		/* if mac-only route setup peer flags */
-		if (!ipa_len) {
-			if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT))
-				SET_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_PROXY);
-			else
-				SET_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_ACTIVE);
-		}
-		SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
-		old_bgp_ready = false;
-		zebra_evpn_mac_fwd_changed(mac);
-		new_bgp_ready = zebra_evpn_mac_is_ready_for_bgp(mac->flags);
-		created = true;
-	} else {
-		uint32_t old_flags;
-		uint32_t new_flags;
-		bool sticky;
-		bool remote_gw;
-
-		mac->uptime = monotime(NULL);
-
-		old_flags = mac->flags;
-		sticky = !!CHECK_FLAG(old_flags, ZEBRA_MAC_STICKY);
-		remote_gw = !!CHECK_FLAG(old_flags, ZEBRA_MAC_REMOTE_DEF_GW);
-		if (zebra_evpn_rcv_mac_is_remote_static(zevpn, mac)) {
-			if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
-				zlog_debug("Ignore sync-macip vni %u mac %pEA%s%s%s%s",
-					   zevpn->vni, macaddr,
-					   ipa_len ? " IP " : "",
-					   ipa_len ? ipaddr2str(ipaddr, ipbuf,
-								sizeof(ipbuf))
-						   : "",
-					   sticky ? " sticky" : "",
-					   remote_gw ? " remote_gw" : "");
-			return NULL;
-		}
-		if (!zebra_evpn_mac_is_bgp_seq_ok(zevpn, mac, seq, true))
-			return NULL;
-
-		old_local = !!CHECK_FLAG(old_flags, ZEBRA_MAC_LOCAL);
-
-		/* re-build the mac flags */
-		new_flags = 0;
-		SET_FLAG(new_flags, ZEBRA_MAC_LOCAL);
-		/* retain old local activity flag */
-		if (CHECK_FLAG(old_flags, ZEBRA_MAC_LOCAL))
-			SET_FLAG(new_flags,
-				 CHECK_FLAG(old_flags,
-					    ZEBRA_MAC_LOCAL_INACTIVE));
-		else
-			SET_FLAG(new_flags, ZEBRA_MAC_LOCAL_INACTIVE);
-
-		if (ipa_len) {
-			/* if mac-ip route do NOT update the peer flags
-			 * i.e. retain only flags as is
-			 */
-			SET_FLAG(new_flags,
-				 CHECK_FLAG(old_flags,
-					    ZEBRA_MAC_ALL_PEER_FLAGS));
-		} else {
-			/* if mac-only route update peer flags */
-			if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT)) {
-				SET_FLAG(new_flags, ZEBRA_MAC_ES_PEER_PROXY);
-				/* if the mac was peer-active previously we
-				 * need to keep the flag and start the
-				 * holdtimer on it. the peer-active flag is
-				 * cleared on holdtimer expiry.
-				 */
-				if (CHECK_FLAG(old_flags,
-					       ZEBRA_MAC_ES_PEER_ACTIVE)) {
-					SET_FLAG(new_flags,
-						 ZEBRA_MAC_ES_PEER_ACTIVE);
-					zebra_evpn_mac_start_hold_timer(mac);
-				}
-			} else {
-				SET_FLAG(new_flags, ZEBRA_MAC_ES_PEER_ACTIVE);
-				/* stop hold timer if a peer has verified
-				 * reachability
-				 */
-				zebra_evpn_mac_stop_hold_timer(mac);
-			}
-		}
-		mac->rem_seq = 0;
-		zebra_evpn_mac_clear_fwd_info(mac);
-		mac->flags = new_flags;
-
-		if (IS_ZEBRA_DEBUG_EVPN_MH_MAC && (old_flags != new_flags)) {
-			char mac_buf[MAC_BUF_SIZE], omac_buf[MAC_BUF_SIZE];
-
-			zlog_debug("sync-mac vni %u mac %pEA old_f %snew_f %s", zevpn->vni, macaddr,
-				   zebra_evpn_mac_state_dump(old_flags, mac->dad_duplicate,
-							     omac_buf, sizeof(omac_buf)),
-				   zebra_evpn_zebra_mac_flag_dump(mac, mac_buf, sizeof(mac_buf)));
-		}
-
-		/* update es */
-		es_change = zebra_evpn_es_mac_ref(mac, esi);
-		/* nobody has spoken at the other segment yet */
-		if (es_change) {
-			SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
-			inform_bgp = true;
-		}
-		/* nor does a host speak at a port that is away: one message for both */
-		if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE) &&
-		    zebra_evpn_mac_by_device(mac)) {
-			SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
-			inform_bgp = true;
-		}
-		if (es_change || old_flags != mac->flags)
+	says.elsewhere = old_local && mac->es != zebra_evpn_es_find(esi);
+	todo = zevpn_mac_step(&own, &says);
+	if (CHECK_FLAG(todo, ZEVPN_MAC_REFUSED | ZEVPN_MAC_LOST)) {
+		zebra_evpn_mac_declined(mac, "sync", seq, todo);
+		zebra_evpn_mac_owners_set(mac, &own, todo);
+		if (old_flags != mac->flags)
 			zebra_evpn_mac_fwd_changed(mac);
-
-		old_bgp_ready = zebra_evpn_mac_is_ready_for_bgp(old_flags);
-		new_bgp_ready = zebra_evpn_mac_is_ready_for_bgp(mac->flags);
-		if (old_bgp_ready != new_bgp_ready)
-			inform_bgp = true;
+		return NULL;
 	}
 
-
-	/* update sequence number; if that results in a new local sequence
-	 * inform bgp
-	 */
-	tmp_seq = MAX(mac->loc_seq, seq);
-	if (tmp_seq != mac->loc_seq) {
-		mac->loc_seq = tmp_seq;
-		seq_change = true;
-		inform_bgp = true;
+	if (!created)
+		zebra_evpn_mac_clear_fwd_info(mac);
+	zebra_evpn_mac_owners_set(mac, &own, todo);
+	es_change = zebra_evpn_es_mac_ref(mac, esi) && !created;
+	/* nobody speaks at a port that is away: one message for both */
+	if (own.host == ZEVPN_MAC_HOST_HEARD && zebra_evpn_mac_by_device(mac)) {
+		todo = zevpn_mac_step(&own,
+				      &(struct zevpn_mac_event){ .type = ZEVPN_MAC_PORT_AWAY });
+		zebra_evpn_mac_owners_set(mac, &own, todo);
 	}
+	if (es_change || old_flags != mac->flags)
+		zebra_evpn_mac_fwd_changed(mac);
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_MAC) {
-		char mac_buf[MAC_BUF_SIZE];
+		char mac_buf[MAC_BUF_SIZE], omac_buf[MAC_BUF_SIZE];
 
-		zlog_debug("sync-mac %s vni %u mac %pEA es %s seq %d f %s%s%s",
+		zlog_debug("sync-mac %s vni %u mac %pEA es %s seq %u old_f %s f %s%s",
 			   created ? "created" : "updated", zevpn->vni, macaddr,
 			   mac->es ? mac->es->esi_str : "-", mac->loc_seq,
+			   zebra_evpn_mac_state_dump(old_flags, mac->dad_duplicate, omac_buf,
+						     sizeof(omac_buf)),
 			   zebra_evpn_zebra_mac_flag_dump(mac, mac_buf, sizeof(mac_buf)),
-			   inform_bgp ? "inform_bgp" : "", es_change ? " es_change" : "");
+			   es_change ? " es_change" : "");
 	}
 
-	if (inform_bgp)
-		zebra_evpn_mac_send_add_del_to_client(mac, old_bgp_ready,
-						      new_bgp_ready);
+	zebra_evpn_mac_tell(mac, &was, es_change);
 
 	/* neighs using the mac may need to be re-sent to
 	 * bgp with updated info
 	 */
-	if (seq_change || es_change || !old_local)
-		zebra_evpn_process_neigh_on_local_mac_change(zevpn, mac,
-							     seq_change,
+	if (mac->loc_seq != old_seq || es_change || !old_local)
+		zebra_evpn_process_neigh_on_local_mac_change(zevpn, mac, mac->loc_seq != old_seq,
 							     es_change);
 
 	return mac;
+}
+
+/* The segment a MAC on the port is of, none while it is bypassed */
+static struct zebra_evpn_es *zebra_evpn_port_es(const struct interface *ifp)
+{
+	struct zebra_evpn_es *es = ((const struct zebra_if *)ifp->info)->es_info.es;
+
+	return es && !CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS) ? es : NULL;
 }
 
 /* update local forwarding info. return true if a dest-ES change
@@ -1863,16 +1806,11 @@ static bool zebra_evpn_local_mac_update_fwd_info(struct zebra_mac *mac,
 						 struct interface *ifp,
 						 vlanid_t vid)
 {
-	struct zebra_if *zif = ifp->info;
 	bool es_change;
-	struct zebra_evpn_es *es;
 
 	zebra_evpn_mac_clear_fwd_info(mac);
 
-	es = zif->es_info.es;
-	if (es && (es->flags & ZEBRA_EVPNES_BYPASS))
-		es = NULL;
-	es_change = zebra_evpn_es_mac_ref_entry(mac, es);
+	es_change = zebra_evpn_es_mac_ref_entry(mac, zebra_evpn_port_es(ifp));
 
 	if (!mac->es) {
 		/* if es is set fwd_info is not-relevant/taped-out */
@@ -1914,26 +1852,24 @@ void zebra_evpn_send_mac_list_to_client(struct zebra_evpn *zevpn)
 
 void zebra_evpn_rem_mac_del(struct zebra_evpn *zevpn, struct zebra_mac *mac)
 {
+	struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
+	/* the row stays while a neighbor behind the network needs it */
+	const struct zevpn_mac_event ends = { .type = ZEVPN_MAC_ROUTE_ENDS,
+					      .needed = remote_neigh_count(mac) != 0 };
+	bool was_static = own.remote_static;
+	uint32_t todo;
+
 	zebra_evpn_process_neigh_on_remote_mac_del(zevpn, mac);
-	/* the remote sequence number in the auto mac entry
-	 * needs to be reset to 0 as the mac entry may have
-	 * been removed on all VTEPs (including
-	 * the originating one)
-	 */
-	mac->rem_seq = 0;
-
-	/* If all remote neighbors referencing a remote MAC
-	 * go away, we need to uninstall the MAC.
-	 */
-	if (remote_neigh_count(mac) == 0) {
+	if (!ends.needed) {
 		zebra_evpn_es_mac_deref_entry(mac);
-		zebra_evpn_mac_remote_ends(mac);
+		zebra_evpn_mac_clear_fwd_info(mac);
 	}
-
+	todo = zevpn_mac_step(&own, &ends);
+	zebra_evpn_mac_owners_set(mac, &own, todo);
+	if (!ends.needed || was_static)
+		zebra_evpn_mac_fwd_changed(mac);
 	if (list_isempty(mac->neigh_list))
 		zebra_evpn_mac_del(zevpn, mac);
-	else
-		SET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
 }
 
 /* Print Duplicate MAC */
@@ -1999,33 +1935,34 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 	    sticky != !!CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY) ||
 	    remote_gw != !!CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW) ||
 	    !ipaddr_is_same(&mac->fwd_info.r_vtep_ip, vtep_ip) ||
-	    memcmp(old_esi, esi, sizeof(esi_t)) || seq != mac->rem_seq)
+	    CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO) || memcmp(old_esi, esi, sizeof(esi_t)) ||
+	    seq != mac->rem_seq)
 		update_mac = 1;
 
 	if (update_mac) {
-		if (!mac) {
-			mac = zebra_evpn_mac_add(zevpn, macaddr);
-			zebra_evpn_es_mac_ref(mac, esi);
-		} else {
-			/* When host moves but changes its (MAC,IP)
-			 * binding, BGP may install a MACIP entry that
-			 * corresponds to "older" location of the host
-			 * in transient situations (because {IP1,M1}
-			 * is a different route from {IP1,M2}). Check
-			 * the sequence number and ignore this update
-			 * if appropriate.
-			 */
-			/*
-			 * A peer's static route beats a local host whatever
-			 * the sequence, as in BGP's best path (RFC 7432
-			 * section 15.2).
-			 */
-			if (!(zebra_evpn_rcv_flags_static(zevpn, flags) &&
-			      CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) &&
-			    !zebra_evpn_mac_is_bgp_seq_ok(zevpn, mac, seq, false))
-				return -1;
+		const struct zevpn_mac_event says = {
+			.type = ZEVPN_MAC_REMOTE_SAYS,
+			.is_static = zebra_evpn_rcv_flags_static(zevpn, flags),
+			.seq = seq,
+		};
+		struct zevpn_mac_owners own;
+		struct zevpn_mac_word was;
+		uint32_t todo;
 
-			zebra_evpn_es_mac_ref(mac, esi);
+		if (!mac)
+			mac = zebra_evpn_mac_add(zevpn, macaddr);
+		own = zebra_evpn_mac_owners(mac);
+		was = zevpn_mac_word(&own);
+		/*
+		 * When a host moves but changes its (MAC,IP) binding, BGP may
+		 * install a MACIP entry that corresponds to the "older"
+		 * location of the host in transient situations (because
+		 * {IP1,M1} is a different route from {IP1,M2}).
+		 */
+		todo = zevpn_mac_step(&own, &says);
+		if (CHECK_FLAG(todo, ZEVPN_MAC_LOST)) {
+			zebra_evpn_mac_declined(mac, "rem", seq, todo);
+			return -1;
 		}
 
 		/* Check MAC's current state is local (this is the case
@@ -2044,28 +1981,16 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 		    mac->dad_duplicate)
 			do_dad = true;
 
-		/* Remove local MAC from BGP. */
-		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
-			/* force drop the sync flags */
+		if (CHECK_FLAG(todo, ZEVPN_MAC_MOVED_AWAY)) {
 			if (IS_ZEBRA_DEBUG_EVPN_MH_MAC) {
 				char mac_buf[MAC_BUF_SIZE];
 
 				zlog_debug("sync-mac->remote vni %u mac %pEA es %s seq %d f %s",
-					   zevpn->vni, macaddr,
-					   mac->es ? mac->es->esi_str : "-",
+					   zevpn->vni, macaddr, mac->es ? mac->es->esi_str : "-",
 					   mac->loc_seq,
-					   zebra_evpn_zebra_mac_flag_dump(
-						   mac, mac_buf,
-						   sizeof(mac_buf)));
+					   zebra_evpn_zebra_mac_flag_dump(mac, mac_buf,
+									  sizeof(mac_buf)));
 			}
-
-			/*
-			 * bgpd also has a MAC that is here by a peer's word
-			 * alone: it is asked while that word stands. bgpd's
-			 * route of the MAC ends with this message only.
-			 */
-			zebra_evpn_mac_send_del_to_client(mac, false);
-			zebra_evpn_mac_clear_sync_info(mac);
 			if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY)) {
 				/* a MAC of a local ES is linked to no port */
 				zlog_warn("Received remote mac add for MAC %pEA VNI %u VTEP %pIA, "
@@ -2075,14 +2000,18 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 			}
 		}
 
-		/* Set "auto" and "remote" forwarding info. */
+		zebra_evpn_es_mac_ref(mac, esi);
 		zebra_evpn_mac_clear_fwd_info(mac);
-		UNSET_FLAG(mac->flags, ZEBRA_MAC_ALL_LOCAL_FLAGS);
-		SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+		zebra_evpn_mac_owners_set(mac, &own, todo);
+		/* bgpd also has a MAC that was here by a peer's word alone */
+		zebra_evpn_mac_tell(mac, &was, false);
 		mac->fwd_info.r_vtep_ip = *vtep_ip;
 		mac->reporter = *reporter;
 
-		zebra_evpn_mac_sticky_set(mac, sticky);
+		if (sticky)
+			SET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
+		else
+			UNSET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
 		if (remote_gw)
 			SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW);
 		else
@@ -2106,10 +2035,6 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 		zebra_evpn_mac_fwd_changed(mac);
 	}
 
-	/* Update seq number. */
-	mac->rem_seq = seq;
-
-	UNSET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
 	return 0;
 }
 
@@ -2117,215 +2042,92 @@ int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *
 				    const struct ethaddr *macaddr, vlanid_t vid, bool sticky,
 				    bool local_inactive, bool dp_static, struct zebra_mac *mac)
 {
-	bool mac_sticky = false;
-	bool inform_client = false;
-	bool upd_neigh = false;
-	bool is_dup_detect = false;
+	struct zevpn_mac_event speaks = { .type = ZEVPN_MAC_HOST_SPEAKS,
+					  .silent = local_inactive,
+					  .is_static = sticky };
 	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
-	bool es_change = false;
-	bool new_bgp_ready;
-	/* assume inactive if not present or if not local */
-	bool old_local_inactive = true;
-	bool old_bgp_ready = false;
-	bool inform_dataplane = false;
-	bool new_static = false;
+	struct interface *old_ifp = NULL;
+	char mac_buf[MAC_BUF_SIZE];
+	struct zevpn_mac_owners own;
+	struct zevpn_mac_word was;
+	bool is_dup_detect = false;
+	bool created = !mac;
+	bool old_static, was_here, was_silent, was_remote, had_peer, new_marks, es_change;
+	vlanid_t old_vid = 0;
+	uint32_t todo;
 
 	assert(ifp);
-	/* Check if we need to create or update or it is a NO-OP. */
-	if (!mac) {
-		if (IS_ZEBRA_DEBUG_VXLAN || IS_ZEBRA_DEBUG_EVPN_MH_MAC)
-			zlog_debug("ADD %sMAC %pEA intf %s(%u) VID %u -> VNI %u%s",
-				   sticky ? "sticky " : "", macaddr, ifp->name,
-				   ifp->ifindex, vid, zevpn->vni,
-				   local_inactive ? " local-inactive" : "");
-
+	if (created)
 		mac = zebra_evpn_mac_add(zevpn, macaddr);
-		SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
-		es_change = zebra_evpn_local_mac_update_fwd_info(mac, ifp, vid);
-		zebra_evpn_mac_sticky_set(mac, sticky);
-		inform_client = true;
-	} else {
-		if (IS_ZEBRA_DEBUG_VXLAN || IS_ZEBRA_DEBUG_EVPN_MH_MAC) {
-			char mac_buf[MAC_BUF_SIZE];
+	if (IS_ZEBRA_DEBUG_VXLAN || IS_ZEBRA_DEBUG_EVPN_MH_MAC)
+		zlog_debug("%s %sMAC %pEA intf %s(%u) VID %u -> VNI %u %scurFlags %s",
+			   created ? "ADD" : "UPD", sticky ? "sticky " : "", macaddr, ifp->name,
+			   ifp->ifindex, vid, zevpn->vni, local_inactive ? "local-inactive " : "",
+			   zebra_evpn_zebra_mac_flag_dump(mac, mac_buf, sizeof(mac_buf)));
 
-			zlog_debug("UPD %sMAC %pEA intf %s(%u) VID %u -> VNI %u %scurFlags %s",
-				   sticky ? "sticky " : "", macaddr, ifp->name,
-				   ifp->ifindex, vid, zevpn->vni,
-				   local_inactive ? "local-inactive " : "",
-				   zebra_evpn_zebra_mac_flag_dump(mac, mac_buf,
-								  sizeof(mac_buf)));
-		}
+	own = zebra_evpn_mac_owners(mac);
+	was = zevpn_mac_word(&own);
+	was_here = own.host != ZEVPN_MAC_HOST_NONE;
+	was_remote = own.remote != ZEVPN_MAC_REMOTE_NONE;
+	had_peer = own.peer_active || own.peer_proxy;
+	new_marks = own.host_static != sticky;
+	old_static = zebra_evpn_mac_is_static(mac);
+	if (was_here)
+		zebra_evpn_mac_get_access_info(mac, &old_ifp, &old_vid);
+	if (was_remote)
+		vtep_ip = mac->fwd_info.r_vtep_ip;
 
-		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
-			struct interface *old_ifp;
-			vlanid_t old_vid;
-			bool old_static;
-
-			zebra_evpn_mac_get_access_info(mac, &old_ifp, &old_vid);
-			old_bgp_ready =
-				zebra_evpn_mac_is_ready_for_bgp(mac->flags);
-			old_local_inactive = !!(mac->flags &
-						ZEBRA_MAC_LOCAL_INACTIVE);
-			old_static = zebra_evpn_mac_is_static(mac);
-			if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY))
-				mac_sticky = true;
-			es_change = zebra_evpn_local_mac_update_fwd_info(mac,
-									 ifp,
-									 vid);
-
-			/*
-			 * Update any changes and if changes are relevant to
-			 * BGP, note it.
-			 */
-			if (mac_sticky == sticky && old_ifp == ifp &&
-			    old_vid == vid &&
-			    old_local_inactive == local_inactive &&
-			    dp_static == old_static && !es_change) {
-				if (IS_ZEBRA_DEBUG_VXLAN)
-					zlog_debug("        Add/Update %sMAC %pEA intf %s(%u) VID %u -> VNI %u%s, entry exists and has not changed ",
-						   sticky ? "sticky " : "", macaddr, ifp->name,
-						   ifp->ifindex, vid, zevpn->vni,
-						   local_inactive ? " local_inactive" : "");
-				return 0;
-			}
-			if (mac_sticky != sticky) {
-				zebra_evpn_mac_sticky_set(mac, sticky);
-				inform_client = true;
-			}
-
-			/* If an es_change is detected we need to advertise
-			 * the route with a sequence that is one
-			 * greater. This is need to indicate a mac-move
-			 * to the ES peers
-			 */
-			if (es_change) {
-				/* update the sequence number only if the entry
-				 * is locally active
-				 */
-				if (!local_inactive)
-					mac->loc_seq = mac->loc_seq + 1;
-				/* force drop the peer/sync info as it is
-				 * simply no longer relevant
-				 */
-				if (CHECK_FLAG(mac->flags,
-					       ZEBRA_MAC_ALL_PEER_FLAGS)) {
-					zebra_evpn_mac_clear_sync_info(mac);
-					new_static =
-						zebra_evpn_mac_is_static(mac);
-					/* if we clear peer-flags we
-					 * also need to notify the dataplane
-					 * to drop the static flag
-					 */
-					if (old_static != new_static)
-						inform_dataplane = true;
-				}
-			}
-		} else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ||
-			   CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO)) {
-			bool do_dad = false;
-
-			/*
-			 * MAC has either moved or was "internally" created due
-			 * to a neighbor learn and is now actually learnt. If
-			 * it was learnt as a remote sticky MAC, this is an
-			 * operator error.
-			 */
-			if (zebra_evpn_rcv_mac_is_remote_static(zevpn, mac)) {
-				zebra_evpn_rcv_local_claim(zevpn, macaddr, NULL);
-				return 0;
-			}
-
-			/* If an actual move, compute MAC's seq number */
-			if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE)) {
-				mac->loc_seq = MAX(mac->rem_seq + 1,
-						   mac->loc_seq);
-				vtep_ip = mac->fwd_info.r_vtep_ip;
-				/* Trigger DAD for remote MAC */
-				do_dad = true;
-			}
-
-			UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
-			UNSET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
-			SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
-			es_change = zebra_evpn_local_mac_update_fwd_info(mac,
-									 ifp,
-									 vid);
-			zebra_evpn_mac_sticky_set(mac, sticky);
-			zebra_evpn_mac_fwd_changed(mac);
-			/*
-			 * We have to inform BGP of this MAC as well as process
-			 * all neighbors.
-			 */
-			inform_client = true;
-			upd_neigh = true;
-
-			zebra_evpn_dup_addr_detect_for_mac(mac, &vtep_ip, do_dad, &is_dup_detect,
-							   true);
-			if (is_dup_detect) {
-				inform_client = false;
-				upd_neigh = false;
-				es_change = false;
-			}
-		}
+	speaks.elsewhere = was_here && mac->es != zebra_evpn_port_es(ifp);
+	todo = zevpn_mac_step(&own, &speaks);
+	if (CHECK_FLAG(todo, ZEVPN_MAC_REFUSED)) {
+		/* a peer has it as a static MAC, this is an operator error */
+		if (was_remote)
+			zebra_evpn_rcv_local_claim(zevpn, macaddr, NULL);
+		return 0;
 	}
 
-	/* if the dataplane thinks the entry is sync but it is
-	 * not sync in zebra (or vice-versa) we need to re-install
-	 * to fixup
-	 */
-	new_static = zebra_evpn_mac_is_static(mac);
-	if (dp_static != new_static)
-		inform_dataplane = true;
-
-	if (local_inactive)
-		SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
-	else
-		UNSET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
-
-	new_bgp_ready = zebra_evpn_mac_is_ready_for_bgp(mac->flags);
-	/* if local-activity has changed we need update bgp
-	 * even if bgp already knows about the mac
-	 */
-	if ((old_local_inactive != local_inactive) ||
-	    (new_bgp_ready != old_bgp_ready)) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_MAC) {
-			char mac_buf[MAC_BUF_SIZE];
-
-			zlog_debug("local mac vni %u mac %pEA es %s seq %d f %s%s",
-				   zevpn->vni, macaddr,
-				   mac->es ? mac->es->esi_str : "", mac->loc_seq,
-				   zebra_evpn_zebra_mac_flag_dump(mac, mac_buf,
-								  sizeof(mac_buf)),
-				   local_inactive ? "local-inactive" : "");
-		}
-
-		if (!is_dup_detect)
-			inform_client = true;
+	was_silent = CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
+	zebra_evpn_mac_owners_set(mac, &own, todo);
+	es_change = zebra_evpn_local_mac_update_fwd_info(mac, ifp, vid);
+	if (was_here && !new_marks && old_ifp == ifp && old_vid == vid &&
+	    was_silent == local_inactive && dp_static == old_static && !es_change) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("        MAC %pEA exists and has not changed", macaddr);
+		return 0;
 	}
 
-	if (es_change) {
-		inform_client = true;
-		upd_neigh = true;
+	if (was_here ? new_marks || (es_change && had_peer) : !created || sticky)
+		zebra_evpn_mac_fwd_changed(mac);
+	if (!was_here && !created) {
+		/*
+		 * MAC has either moved or was "internally" created due to a
+		 * neighbor learn and is now actually learnt. A move from a
+		 * remote node triggers DAD.
+		 */
+		zebra_evpn_dup_addr_detect_for_mac(mac, &vtep_ip, was_remote, &is_dup_detect, true);
 	}
+
+	if (IS_ZEBRA_DEBUG_EVPN_MH_MAC)
+		zlog_debug("local mac vni %u mac %pEA es %s seq %u f %s", zevpn->vni, macaddr,
+			   mac->es ? mac->es->esi_str : "", mac->loc_seq,
+			   zebra_evpn_zebra_mac_flag_dump(mac, mac_buf, sizeof(mac_buf)));
 
 	/*
 	 * A word that differs from what zebra has written, or from what it would
 	 * write: the row is looked at. Behind a restart zebra has written none.
 	 */
-	if (inform_dataplane) {
+	if (dp_static != zebra_evpn_mac_is_static(mac) ||
+	    (es_change && had_peer && old_static != zebra_evpn_mac_is_static(mac))) {
 		zebra_evpn_mac_fwd_changed(mac);
 		zfdb_br_kick_mac(zevpn->binding, &mac->macaddr, 0, true);
 	}
 
-	/* Inform BGP if required. */
-	if (inform_client)
-		zebra_evpn_mac_send_add_del_to_client(mac, old_bgp_ready,
-						      new_bgp_ready);
-
+	if (is_dup_detect)
+		return 0;
+	zebra_evpn_mac_tell(mac, &was, es_change);
 	/* Process all neighbors associated with this MAC, if required. */
-	if (upd_neigh)
-		zebra_evpn_process_neigh_on_local_mac_change(zevpn, mac, 0,
-							     es_change);
+	if (es_change || !was_here)
+		zebra_evpn_process_neigh_on_local_mac_change(zevpn, mac, 0, es_change);
 
 	return 0;
 }
@@ -2333,22 +2135,27 @@ int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *
 int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 			     bool clear_static)
 {
-	bool old_bgp_ready;
-	bool new_bgp_ready;
+	const struct zevpn_mac_event ends = {
+		.type = clear_static ? ZEVPN_MAC_HOST_FLUSHED : ZEVPN_MAC_HOST_ENDS,
+		.needed = !list_isempty(mac->neigh_list),
+	};
+	struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
+	const struct zevpn_mac_word was = zevpn_mac_word(&own);
+	bool was_static = own.host_static;
+	uint32_t todo;
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("DEL MAC %pEA VNI %u seq %u flags 0x%x nbr count %u",
 			   &mac->macaddr, zevpn->vni, mac->loc_seq, mac->flags,
 			   listcount(mac->neigh_list));
 
-	old_bgp_ready = zebra_evpn_mac_is_ready_for_bgp(mac->flags);
-	if (!clear_static && zebra_evpn_mac_is_static(mac)) {
-		/* this is a synced entry and can only be removed when the
-		 * es-peers stop advertising it. The static mark is the host's
-		 * that went, a peer's entry has none.
-		 */
+	todo = zevpn_mac_step(&own, &ends);
+	if (own.host != ZEVPN_MAC_HOST_NONE) {
+		/* a peer of the segment has it too, that alone keeps it */
 		zebra_evpn_mac_clear_fwd_info(mac);
-		zebra_evpn_mac_sticky_set(mac, false);
+		zebra_evpn_mac_owners_set(mac, &own, todo);
+		if (was_static)
+			zebra_evpn_mac_fwd_changed(mac);
 
 		if (IS_ZEBRA_DEBUG_EVPN_MH_MAC) {
 			char mac_buf[MAC_BUF_SIZE];
@@ -2360,15 +2167,7 @@ int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 				   zebra_evpn_zebra_mac_flag_dump(mac, mac_buf,
 								  sizeof(mac_buf)));
 		}
-
-		/* inform-bgp about change in local-activity if any */
-		if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE)) {
-			SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
-			new_bgp_ready =
-				zebra_evpn_mac_is_ready_for_bgp(mac->flags);
-			zebra_evpn_mac_send_add_del_to_client(mac, old_bgp_ready,
-							      new_bgp_ready);
-		}
+		zebra_evpn_mac_tell(mac, &was, false);
 
 		/*
 		 * The entry is put back, inactive. While the network has the
@@ -2376,37 +2175,31 @@ int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 		 */
 		if (zebra_evpn_mac_place(mac).at != ZFDB_PLACE_NETWORK)
 			zebra_evpn_mac_fwd_changed(mac);
-
+		zebra_evpn_mac_ask(mac, todo);
 		return 0;
 	}
-
-	/* flush the peer info */
-	zebra_evpn_mac_clear_sync_info(mac);
 
 	/* Update all the neigh entries associated with this mac */
 	zebra_evpn_process_neigh_on_local_mac_del(zevpn, mac);
 
 	/* Remove MAC from BGP. */
-	zebra_evpn_mac_send_del_to_client(mac, clear_static);
+	zebra_evpn_mac_send_del_to_client(mac);
 
 	zebra_evpn_es_mac_deref_entry(mac);
 
 	/* remove links to the destination access port */
 	zebra_evpn_mac_clear_fwd_info(mac);
+	zebra_evpn_mac_owners_set(mac, &own, todo);
+	zebra_evpn_mac_fwd_changed(mac);
 
-	/*
-	 * If there are no neigh associated with the mac delete the mac
-	 * else mark it as AUTO for forward reference
-	 */
-	if (!listcount(mac->neigh_list)) {
+	/* what was known of the host goes with it, but for its neighbors */
+	if (!ends.needed)
+		zebra_evpn_mac_dad_clear(mac);
+	zebra_evpn_mac_ask(mac, todo);
+
+	/* nobody speaks for it, and no neighbor needs it */
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO) && !zebra_evpn_mac_in_use(mac))
 		zebra_evpn_mac_del(zevpn, mac);
-	} else {
-		UNSET_FLAG(mac->flags, ZEBRA_MAC_ALL_LOCAL_FLAGS);
-		UNSET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
-		SET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
-		mac->rem_seq = 0;
-		zebra_evpn_mac_fwd_changed(mac);
-	}
 
 	return 0;
 }
