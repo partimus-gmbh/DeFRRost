@@ -905,6 +905,8 @@ struct dplane_fdb_row {
 		DPLANE_FDB_ROW_OF_DEVICE,
 		DPLANE_FDB_ROW_OF_BRIDGE,
 	} of;
+	/* the bridge that the row names as its own, 0: none */
+	ifindex_t bridge;
 	union {
 		struct zfdb_dev_row dev;
 		struct zfdb_br_row br;
