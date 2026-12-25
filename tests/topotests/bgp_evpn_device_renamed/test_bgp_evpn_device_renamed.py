@@ -16,7 +16,7 @@ of brs has the SVI vlan30 and the bond hostbond1, a segment with its host. VLAN
 40 of brs is the L3VNI 400 of the VRF tenant, with the SVI vlan40.
 
 One device of pe1 after the other is renamed and gets its name back. The last
-one has the BGP session: how long is it away?
+one has the BGP session: how long is it away? Then two bonds swap their names.
 """
 
 import json
@@ -343,6 +343,73 @@ def test_session_over_a_renamed_device(tgen):
     expect(tgen, right(tgen, NAMES), "renamed")
     run(pe1, "ip link set dev uplink name pe1-eth0")
     expect(tgen, right(tgen, NAMES), "renamed back")
+
+
+def two_bonds(tgen, with_host, second):
+    """A check: the segments of both names are at pe1, the host is behind the
+    one of with_host, and the bonds are in VLAN 30. second is None: it is gone."""
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    there = {name for name in (with_host, second) if name}
+
+    def check():
+        host_speaks(pe1, with_host)
+        for name, esi in ESI.items():
+            got = show(pe1, "evpn es %s" % esi)
+            flags = got.get("flags", []) if isinstance(got, dict) else []
+            if ("local" in flags and "operUp" in flags) != (name in there):
+                return "the segment of %s at pe1: %s" % (name, got)
+            got = show(pe2, "bgp l2vpn evpn es %s" % esi)
+            vteps = [v["vtep_ip"] for v in got.get("vteps", [])]
+            if (VTEP["pe1"] in vteps) != (name in there):
+                return "the segment of %s at pe2: %s" % (name, got)
+        far = show(pe2, "evpn mac vni 300").get("macs", {}).get(host("pe1", 300), {})
+        if far.get("remoteEs") != ESI[with_host]:
+            return "VNI 300 at pe2: pe1's host is %s" % far
+        for member, name in (("member1", with_host), ("member2", second)):
+            got = show(pe1, "interface vrf all").get(member, {})
+            if got.get("masterInterface") != name:
+                return "%s: %s" % (member, got)
+        for row in show(pe1, "evpn access-vlan detail"):
+            if row["vlan"] == 30:
+                if {m["ifName"] for m in row["members"]} != there:
+                    return "VLAN 30 at pe1: %s" % row
+        return None
+
+    return check
+
+
+def test_two_bonds_swap_their_names(tgen):
+    "Each has the segment of the name it has, and one is deleted under a new name."
+    pe1 = tgen.gears["pe1"]
+    expect(tgen, right(tgen, NAMES), "before")
+    run(
+        pe1,
+        "ip link add hostbond2 type bond mode active-backup",
+        "ip link add member2 type dummy",
+        "ip link set member2 master hostbond2",
+        "ip link set member2 up",
+        "ip link set hostbond2 master brs",
+        "bridge vlan add vid 30 dev hostbond2 pvid untagged",
+        "ip link set hostbond2 up",
+    )
+    expect(tgen, two_bonds(tgen, "hostbond1", "hostbond2"), "made")
+    for name, other in (("hostbond1", "hostbond2"), ("hostbond2", "hostbond1")):
+        # the bond with the host is name and becomes other
+        run(
+            pe1,
+            "ip link set dev %s name bondtmp" % other,
+            "ip link set dev %s name %s" % (name, other),
+            "ip link set dev bondtmp name %s" % name,
+        )
+        expect(tgen, two_bonds(tgen, other, name), "swapped")
+    run(
+        pe1,
+        "ip link set dev hostbond2 name bondtmp",
+        "ip link del dev bondtmp",
+    )
+    expect(tgen, two_bonds(tgen, "hostbond1", None), "deleted")
+    run(pe1, "ip link del dev member2")
+    expect(tgen, right(tgen, NAMES), "behind it")
 
 
 def test_memory_leaks(tgen):
