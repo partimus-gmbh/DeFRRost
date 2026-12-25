@@ -13,6 +13,7 @@ for case in [
     "cost: the end of a neighbor asks as many devices with 200 bridges as with one",
     "cost: the end of a MAC asks as many devices with 200 bridges as with one",
     "ports: a bridge asks its own ports, after every sequence of three events",
+    "ports: a port is in the domains of its bridge, after every sequence of three events",
 ]:
     TestZebraL2Ports.okfail(case)
 

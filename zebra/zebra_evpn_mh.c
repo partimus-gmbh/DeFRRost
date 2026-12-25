@@ -675,7 +675,7 @@ void zebra_evpn_acc_bd_svi_set(struct zebra_if *vlan_zif,
 	}
 }
 
-/* The bridge has no interface between a rename's end of the old one and the new one */
+/* "-" for one whose bridge has no interface any more */
 static const char *zebra_evpn_acc_bd_bridge_name(const struct zebra_evpn_access_bd *acc_bd)
 {
 	return acc_bd->bridge_zif ? acc_bd->bridge_zif->ifp->name : "-";
@@ -884,28 +884,6 @@ void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
 	zebra_evpn_acc_bd_free_on_deref(acc_bd);
 }
 
-static void zebra_evpn_acc_bd_bridge_take_cb(struct hash_bucket *bucket, void *arg)
-{
-	struct zebra_evpn_access_bd *acc_bd = bucket->data;
-	struct zebra_if *br_zif = arg;
-
-	if (acc_bd->bridge_zif || acc_bd->bridge_ifindex != br_zif->ifp->ifindex)
-		return;
-	acc_bd->bridge_zif = br_zif;
-	zebra_l2_bridge_if_vlan_access_bd_ref(acc_bd);
-}
-
-/*
- * A bridge starts with an empty VLAN table: what its device has already goes
- * into it. A renamed bridge is a new interface of the same device, its ports
- * keep their VLANs and tell nothing again.
- */
-void zebra_evpn_acc_bd_bridge_take(struct zebra_if *br_zif)
-{
-	if (zmh_info && zmh_info->evpn_vlan_table)
-		hash_iterate(zmh_info->evpn_vlan_table, zebra_evpn_acc_bd_bridge_take_cb, br_zif);
-}
-
 /* handle BridgeIf<->AccessBD cleanup */
 void zebra_evpn_access_bd_bridge_cleanup(vlanid_t vid, struct interface *br_if,
 					 struct zebra_evpn_access_bd *acc_bd)
@@ -1064,6 +1042,53 @@ void zebra_evpn_vl_mbr_deref(uint16_t vid, struct zebra_if *zif)
 
 	/* if there are no other references the access_bd can be freed */
 	zebra_evpn_acc_bd_free_on_deref(acc_bd);
+}
+
+/* The device has the VLAN of the VNI, unless an instance of the VNI gave it back */
+static int zebra_evpn_port_vni_join(struct zebra_if *zif, struct zebra_vxlan_vni *vni, void *arg)
+{
+	if (!vni->vlan_given_back)
+		zebra_evpn_vl_vxl_ref(vni->access_vlan, vni->vni, zif);
+	return 0;
+}
+
+/*
+ * The port zif has a bridge now: it is in the broadcast domains of that bridge
+ * with the VLANs it has, whichever of the two zebra learned first. The kernel
+ * tells the VLANs of a port that it puts into a bridge, and nothing when only
+ * zebra makes the bridge anew.
+ */
+void zebra_evpn_port_bridge_join(struct zebra_if *zif)
+{
+	vlanid_t vid;
+
+	if (!zmh_info || !zmh_info->evpn_vlan_table)
+		return;
+
+	if (bf_is_inited(zif->vlan_bitmap))
+		bf_for_each_set_bit(zif->vlan_bitmap, vid, IF_VLAN_BITMAP_MAX)
+			zebra_evpn_vl_mbr_ref(vid, zif);
+
+	if (IS_ZEBRA_VXLAN_IF_VNI(zif) ||
+	    (IS_ZEBRA_VXLAN_IF_SVD(zif) && VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table))
+		zebra_vxlan_if_vni_iterate(zif, zebra_evpn_port_vni_join, NULL);
+}
+
+/*
+ * The port zif loses its bridge, which it still has here: none of the domains
+ * has it as a member any longer. A VXLAN device gives its VLANs back when they
+ * leave it, or they end with the bridge.
+ */
+void zebra_evpn_port_bridge_leave(struct zebra_if *zif)
+{
+	vlanid_t vid;
+
+	if (!zmh_info || !zmh_info->evpn_vlan_table)
+		return;
+
+	if (bf_is_inited(zif->vlan_bitmap))
+		bf_for_each_set_bit(zif->vlan_bitmap, vid, IF_VLAN_BITMAP_MAX)
+			zebra_evpn_vl_mbr_deref(vid, zif);
 }
 
 static void zebra_evpn_acc_vl_json_fill(struct zebra_evpn_access_bd *acc_bd,
@@ -1257,9 +1282,7 @@ static void zebra_evpn_acc_vl_ref_cleanup_cb(struct hash_bucket *bucket, void *a
 	 * optional and are re-derived when the SVI/vxlan device reappears,
 	 * so simply dropping the reference is enough - and it is required,
 	 * since zebra_evpn_acc_bd_svi_set() only clears vlan_zif while the
-	 * SVI still has a parent bridge to look up. A bridge's interface
-	 * goes without its delete when the bridge is renamed: its device,
-	 * by whose index the entry is found, stays.
+	 * SVI still has a parent bridge to look up.
 	 */
 	if (acc_bd->bridge_zif == zif)
 		acc_bd->bridge_zif = NULL;

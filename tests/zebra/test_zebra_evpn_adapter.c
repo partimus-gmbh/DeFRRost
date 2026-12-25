@@ -127,9 +127,10 @@ static void devs_make(struct devs *d, ifindex_t br_index, ifindex_t vx_index, vn
 	d->vx_zif.zif_type = ZEBRA_IF_VXLAN;
 	d->vx_zif.l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	d->vx_zif.l2info.vxl.vni_info.vni.vni = vni;
-	d->vx_zif.l2info.vxl.vni_info.vni.access_vlan = vid;
 	zebra_l2_port_bridge_set(&d->vx_zif, &d->br);
 	d->vx_zif.brslave_info.bridge_ifindex = br_index;
+	/* told behind the bridge, which has no VLAN table here: no domain has the device */
+	d->vx_zif.l2info.vxl.vni_info.vni.access_vlan = vid;
 }
 
 static bool tuple_is(const struct zevpn_tuple *t, ifindex_t br, vlanid_t vid, ifindex_t vx,
@@ -532,8 +533,8 @@ static void access_bd_released_by_instance(void)
 	if_delete(&br);
 
 	br = bridge_new();
-	vx = vxlan_new(7103, 12, br);
 	zevpn = zebra_evpn_add(7103);
+	vx = vxlan_new(7103, 12, br);
 	zebra_evpn_vl_vxl_ref(12, 7103, vx->info);
 	gone = (uintptr_t)zevpn;
 	ok = acc_bd_names(gone);
@@ -813,14 +814,6 @@ static bool is_at(ifindex_t index, const char *name, vrf_id_t vrf_id)
 	       if_lookup_by_name_per_ns(zebra_ns_get(), name) == ifp;
 }
 
-/* The interface called name is there and zebra has no index for it */
-static bool has_no_index(const char *name, vrf_id_t vrf_id)
-{
-	struct interface *ifp = if_lookup_by_name(name, vrf_id);
-
-	return ifp && ifp->ifindex == IFINDEX_INTERNAL;
-}
-
 static int interface_counted(struct interface *ifp, void *arg)
 {
 	(*(unsigned int *)arg)++;
@@ -838,8 +831,8 @@ static unsigned int interfaces(void)
 #define INDEX_RED 5599
 
 /*
- * One index is one interface in the namespace: it moves there with the index
- * of its interface, and an index that is held is not given to a second one.
+ * One index is one interface in the namespace, and it has the name of the last
+ * message with the index, whether the device is up or down.
  */
 static void index_check(const char *kind, const char *what, bool ok)
 {
@@ -866,9 +859,10 @@ static void one_index_one_interface(const char *kind, enum zebra_iftype type)
 		link_says(add, "ix", 5511, type, VRF_DEFAULT, true);
 		link_says(add, "ixold", 5511, type, VRF_DEFAULT, true);
 		index_check(kind,
-			    up ? "renamed while up it keeps it, again"
-			       : "renamed while up it keeps it under the old name",
-			    is_at(5511, "ix", VRF_DEFAULT));
+			    up ? "renamed while up it has the new name alone, again"
+			       : "renamed while up it has the new name alone",
+			    is_at(5511, "ixold", VRF_DEFAULT) && interfaces() == before + 1 &&
+				    !if_lookup_by_name_per_ns(zebra_ns_get(), "ix"));
 		link_says(add, "ix", 5512, type, VRF_DEFAULT, up);
 		link_says(add, "ixold", 5511, type, VRF_DEFAULT, true);
 		index_check(kind,
@@ -890,8 +884,8 @@ static void one_index_one_interface(const char *kind, enum zebra_iftype type)
 	link_says(add, "ix", 5521, type, VRF_DEFAULT, true);
 	link_says(add, "ixold", 5521, type, VRF_DEFAULT, true);
 	link_says(add, "ixold", 5521, type, INDEX_RED, true);
-	index_check(kind, "renamed while up, then in a VRF: the old name keeps it",
-		    is_at(5521, "ix", VRF_DEFAULT) && has_no_index("ixold", INDEX_RED));
+	index_check(kind, "renamed while up, then in a VRF",
+		    is_at(5521, "ixold", INDEX_RED) && interfaces() == before + 1);
 	link_says(add, "ix", 5522, type, VRF_DEFAULT, true);
 	link_says(add, "ixold", 5521, type, INDEX_RED, true);
 	index_check(kind, "a new one of the old name leaves it to the one in the VRF",
@@ -929,6 +923,176 @@ static void old_delete_after_the_read(void)
 	check("index: nothing is left of either", interfaces() == before);
 }
 
+/*
+ * A small kernel: two devices, three names, and what it says of each change.
+ * Every order of so many changes, and zebra has the devices of the kernel
+ * after each: by index and by name, up or down, and no other.
+ */
+#define KERNEL_DEVICES 2
+#define KERNEL_NAMES   3
+#define KERNEL_CHANGES 5
+
+struct kernel_device {
+	int name; /* -1: there is none */
+	bool up;
+};
+
+struct kernel_says {
+	enum dplane_op_e op;
+	int device;
+	struct kernel_device is;
+};
+
+struct kernel_walk {
+	struct kernel_device now[KERNEL_DEVICES];
+	struct kernel_says said[2 * KERNEL_CHANGES];
+	int count;
+	unsigned int before;
+	unsigned int orders;
+	unsigned int wrong, wrong_after_read;
+};
+
+static const char *const kernel_name[KERNEL_NAMES] = { "kn0", "kn1", "kn2" };
+
+static void kernel_link(enum dplane_op_e op, int device, const struct kernel_device *is)
+{
+	link_says(op, kernel_name[is->name], 5541 + device, ZEBRA_IF_OTHER, VRF_DEFAULT, is->up);
+}
+
+static bool kernel_is_zebras(const struct kernel_walk *walk, const struct kernel_device *now)
+{
+	unsigned int devices = 0;
+	const struct interface *ifp;
+
+	for (int i = 0; i < KERNEL_DEVICES; i++) {
+		if (now[i].name < 0)
+			continue;
+		devices++;
+		if (!is_at(5541 + i, kernel_name[now[i].name], VRF_DEFAULT))
+			return false;
+		ifp = if_lookup_by_index(5541 + i, VRF_DEFAULT);
+		if (!CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE) ||
+		    !!if_is_up(ifp) != now[i].up)
+			return false;
+	}
+	return interfaces() == walk->before + devices;
+}
+
+static void kernel_ends(const struct kernel_device *now)
+{
+	for (int i = 0; i < KERNEL_DEVICES; i++)
+		if (now[i].name >= 0)
+			link_ends(kernel_name[now[i].name], 5541 + i, ZEBRA_IF_OTHER, VRF_DEFAULT);
+}
+
+/* The messages one by one, then once more behind a read of what they end with */
+static void kernel_order(struct kernel_walk *walk)
+{
+	struct kernel_device now[KERNEL_DEVICES];
+	const struct kernel_says *said;
+	bool ok = true;
+
+	for (int i = 0; i < KERNEL_DEVICES; i++)
+		now[i].name = -1;
+	for (int i = 0; i < walk->count; i++) {
+		said = &walk->said[i];
+		kernel_link(said->op, said->device, &said->is);
+		now[said->device] = said->is;
+		if (said->op == DPLANE_OP_INTF_DELETE)
+			now[said->device].name = -1;
+		ok = ok && kernel_is_zebras(walk, now);
+	}
+	walk->wrong += !ok;
+	kernel_ends(now);
+
+	for (int i = 0; i < KERNEL_DEVICES; i++)
+		if (walk->now[i].name >= 0)
+			kernel_link(DPLANE_OP_INTF_INSTALL, i, &walk->now[i]);
+	for (int i = 0; i < walk->count; i++)
+		kernel_link(walk->said[i].op, walk->said[i].device, &walk->said[i].is);
+	walk->wrong_after_read += !kernel_is_zebras(walk, walk->now);
+	kernel_ends(walk->now);
+	walk->orders++;
+}
+
+static void kernel_says(struct kernel_walk *walk, enum dplane_op_e op, int device)
+{
+	walk->said[walk->count++] = (struct kernel_says){
+		.op = op,
+		.device = device,
+		.is = walk->now[device],
+	};
+}
+
+static void kernel_changes(struct kernel_walk *walk, int left)
+{
+	const enum dplane_op_e add = DPLANE_OP_INTF_INSTALL;
+	struct kernel_device *dev;
+	struct kernel_device was;
+	int count = walk->count;
+	bool used;
+
+	if (!left) {
+		kernel_order(walk);
+		return;
+	}
+
+	for (int d = 0; d < KERNEL_DEVICES; d++) {
+		dev = &walk->now[d];
+		was = *dev;
+
+		/* it comes, or is renamed */
+		for (int n = 0; n < KERNEL_NAMES; n++) {
+			used = false;
+			for (int i = 0; i < KERNEL_DEVICES; i++)
+				used = used || walk->now[i].name == n;
+			if (used)
+				continue;
+			dev->name = n;
+			kernel_says(walk, add, d);
+			kernel_changes(walk, left - 1);
+			walk->count = count;
+			*dev = was;
+		}
+		if (was.name < 0)
+			continue;
+
+		dev->up = !was.up;
+		kernel_says(walk, add, d);
+		kernel_changes(walk, left - 1);
+		walk->count = count;
+		*dev = was;
+
+		/* it goes, down first */
+		if (was.up) {
+			dev->up = false;
+			kernel_says(walk, add, d);
+		}
+		kernel_says(walk, DPLANE_OP_INTF_DELETE, d);
+		dev->name = -1;
+		dev->up = false;
+		kernel_changes(walk, left - 1);
+		walk->count = count;
+		*dev = was;
+	}
+}
+
+static void index_is_the_kernels(void)
+{
+	struct kernel_walk walk = { .before = interfaces() };
+
+	for (int i = 0; i < KERNEL_DEVICES; i++)
+		walk.now[i].name = -1;
+	kernel_changes(&walk, KERNEL_CHANGES);
+	printf("%u orders of %u changes, wrong %u, behind a read %u\n", walk.orders,
+	       KERNEL_CHANGES, walk.wrong, walk.wrong_after_read);
+	check("index: every order of new, renamed, up, down and gone",
+	      walk.orders > 1000 && !walk.wrong);
+	check("index: every order of them again, behind a read of the end",
+	      walk.orders > 1000 && !walk.wrong_after_read);
+	check("index: nothing is left of any order", interfaces() == walk.before);
+}
+
 static void index_cases(void)
 {
 	static struct zebra_vrf zvrf_red;
@@ -937,6 +1101,7 @@ static void index_cases(void)
 	zvrf_red.vrf->info = &zvrf_red;
 	zebra_vxlan_init_tables(&zvrf_red);
 	old_delete_after_the_read();
+	index_is_the_kernels();
 	one_index_one_interface("bond", ZEBRA_IF_BOND);
 	one_index_one_interface("VLAN device", ZEBRA_IF_VLAN);
 	one_index_one_interface("bridge", ZEBRA_IF_BRIDGE);
@@ -1190,7 +1355,7 @@ static void kind_every_change(void)
 	check("kind: a delete after every change of kind leaves nothing behind", left);
 }
 
-/* A bridge zebra has as up when its delete comes is not reset, its table is gone */
+/* A bridge zebra has as up when its delete comes is gone with it, and its table */
 static void kind_bridge_up_deleted(void)
 {
 	size_t tables = tables_live();
@@ -1200,7 +1365,8 @@ static void kind_bridge_up_deleted(void)
 	ifp = if_lookup_by_name("kup", VRF_DEFAULT);
 	SET_FLAG(ifp->flags, IFF_UP);
 	link_named(DPLANE_OP_INTF_DELETE, "kup", 1060, ZEBRA_IF_BRIDGE);
-	UNSET_FLAG(ifp->flags, IFF_UP);
+	check("kind: a bridge deleted while up is gone, its VLAN table freed",
+	      !zif_of("kup") && tables_live() == tables);
 	link_named(DPLANE_OP_INTF_DELETE, "kup", 1060, ZEBRA_IF_BRIDGE);
 	check("kind: a bridge deleted while up and deleted again frees its VLAN table once",
 	      !zif_of("kup") && tables_live() == tables);
@@ -1557,15 +1723,16 @@ static void device_records(void)
 		      zevpn_dev_stats()->lost == lost + 1 &&
 		      zevpn_dev_stats()->resolved == resolved);
 
-	/* an up rename: zebra's old struct keeps the index */
+	/* an up rename: the index has another struct of zebra */
 	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5021, "upa", ZEBRA_IF_DUMMY, 0, IFF_UP, false);
 	rec_of(5021, &before);
 	n = class_count(ZEVPN_DEV_RENAMED);
 	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5021, "upb", ZEBRA_IF_DUMMY, 0, IFF_UP, false);
-	ifp = if_lookup_by_name("upa", VRF_DEFAULT);
-	check("record: an up rename keeps the incarnation and takes the name, zebra's old struct keeps the index",
+	ifp = if_lookup_by_name("upb", VRF_DEFAULT);
+	check("record: an up rename keeps the incarnation and takes the name, as zebra's struct has it",
 	      rec_of(5021, &r) && r.incarnation == before.incarnation && !strcmp(r.name, "upb") &&
-		      class_count(ZEVPN_DEV_RENAMED) == n + 1 && ifp && ifp->ifindex == 5021);
+		      class_count(ZEVPN_DEV_RENAMED) == n + 1 && ifp && ifp->ifindex == 5021 &&
+		      !if_lookup_by_name("upa", VRF_DEFAULT));
 
 	/* a delete zebra cannot name */
 	rec_new(5031, "dla", ZEBRA_IF_DUMMY, 0);
