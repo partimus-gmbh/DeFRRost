@@ -30,6 +30,7 @@
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mh.h"
 
 /* definitions */
@@ -46,7 +47,8 @@ DECLARE_RBTREE_NONUNIQ(zebra_brports, struct zebra_if, brport_item, brport_cmp);
 /*
  * The one writer of a port's pointer to its bridge: with it goes the port's
  * entry in the ports of that bridge, so a question about one bridge is asked
- * of its ports and not of every interface there is.
+ * of its ports and not of every interface there is. What a VXLAN device has
+ * of remote MACs follows it too.
  */
 void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if)
 {
@@ -66,6 +68,8 @@ void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if)
 		br_zif = br_if->info;
 		zebra_brports_add(br_zif->brports, zif);
 	}
+	if (zif->zif_type == ZEBRA_IF_VXLAN)
+		zfdb_dev_kick_device(zif->ifp);
 }
 
 /*

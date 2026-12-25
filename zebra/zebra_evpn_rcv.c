@@ -18,6 +18,7 @@
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_l2.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
@@ -743,6 +744,14 @@ bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
  * static, a route a local host beat competes again. A remote MAC is
  * installed again as well, sticky or not, unless frozen as duplicate.
  */
+static void zebra_evpn_rcv_gateway_mac(struct hash_bucket *bucket, void *arg)
+{
+	struct zebra_mac *mac = bucket->data;
+
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW))
+		zebra_evpn_mac_fwd_changed(mac);
+}
+
 static void zebra_evpn_rcv_default_gateway_apply(struct zebra_evpn *zevpn)
 {
 	struct zebra_evpn_rcv_route **rs = NULL, **rp, *r;
@@ -766,6 +775,8 @@ static void zebra_evpn_rcv_default_gateway_apply(struct zebra_evpn *zevpn)
 		zebra_evpn_rem_mac_install(zevpn, mac, false /*was_static*/);
 	}
 	darr_free(rs);
+	/* also one that a neighbor keeps without its route */
+	hash_iterate(zevpn->mac_table, zebra_evpn_rcv_gateway_mac, NULL);
 }
 
 /*

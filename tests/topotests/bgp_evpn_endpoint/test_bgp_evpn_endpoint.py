@@ -24,7 +24,9 @@ import functools
 import ipaddress
 import json
 import os
+import signal
 import sys
+import time
 
 import pytest
 
@@ -497,6 +499,30 @@ def test_router_mac_after_the_source_family_changed():
     _expect(functools.partial(_rmac_row, pe1), [other], "the kernel's router MAC")
     gone.cmd_raises("ip link set %s-eth0 up" % gone.name)
     _expect(functools.partial(_hops, pe1), both, "next hops of red with both VTEPs")
+
+
+@pytest.mark.parametrize("bgpd", ["runs", "is held"])
+def test_router_mac_after_the_device_went_down_and_up(bgpd):
+    """The kernel takes the router MAC's row away when vx500 goes down. The row is
+    back once the device is up, also if bgpd says nothing meanwhile"""
+    pe1 = get_topogen().gears["pe1"]
+    row = functools.partial(_rmac_row, pe1)
+
+    _expect(lambda: len(row()), 1, "the kernel's router MAC")
+    before = row()
+    daemon = pe1.claim_locked_pidfile("/var/run/frr/bgpd.pid")
+    if bgpd == "is held":
+        assert daemon.signal(signal.SIGSTOP), "bgpd is not there"
+    try:
+        pe1.cmd_raises("ip link set vx500 down")
+        assert row() == [], "the kernel keeps no row of a device that is down"
+        # zebra sees both changes, not only the last state
+        time.sleep(2)
+        pe1.cmd_raises("ip link set vx500 up")
+        topotest.expect_within(row, before, 10, "the router MAC's row is back")
+    finally:
+        daemon.signal(signal.SIGCONT)
+    _expect(functools.partial(_hops, pe1), ["10.0.0.2", "10.0.0.3"], "next hops of red")
 
 
 def test_l3vni_that_is_down_gets_another_address():

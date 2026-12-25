@@ -6452,9 +6452,9 @@ enum zebra_dplane_result dplane_rem_mac_del(const struct interface *ifp,
 }
 
 /*
- * Enqueue the delete of the VXLAN device's own FDB entry for a remote MAC,
- * leaving the bridge's entries alone - used when the bridge's entry for the
- * MAC is already a local one.
+ * Enqueue the news that the VXLAN device's own FDB entry for a remote MAC goes
+ * alone, for the providers behind the kernel: it passes the kernel by, whose
+ * row DPLANE_OP_FDB_DEV_SET removes.
  */
 enum zebra_dplane_result dplane_rem_mac_net_del(const struct interface *ifp,
 						const struct interface *bridge_ifp,
@@ -6687,6 +6687,10 @@ mac_update_common(enum dplane_op_e op, const struct interface *ifp, const struct
 	/* Common init for the ctx */
 	dplane_mac_init(ctx, ifp, br_ifp, vid, mac, vni, vtep_ip, sticky,
 			nhg_id, update_flags);
+
+	/* the kernel's row of the device has DPLANE_OP_FDB_DEV_SET alone */
+	if (CHECK_FLAG(update_flags, DPLANE_MAC_SELF_ONLY))
+		dplane_ctx_set_skip_kernel(ctx);
 
 	/* Enqueue for processing on the dplane pthread */
 	ret = dplane_update_enqueue(ctx);
@@ -8594,32 +8598,75 @@ static void kernel_dplane_flush(struct zebra_dplane_provider *prov,
 	}
 }
 
+/* Carry out the operations collected on VXLAN devices' rows and hand them on */
+static void kernel_dplane_flush_fdb_dev(struct zebra_dplane_provider *prov,
+					struct dplane_ctx_list_head *fdb_dev_list)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	kernel_fdb_dev_set(fdb_dev_list);
+	while ((ctx = dplane_ctx_list_pop(fdb_dev_list)) != NULL) {
+		dplane_ctx_set_status(ctx, zfdb_dev_failed(ctx->u.fdb_dev.result.outcome)
+						   ? ZEBRA_DPLANE_REQUEST_FAILURE
+						   : ZEBRA_DPLANE_REQUEST_SUCCESS);
+		kernel_dplane_handle_result(ctx);
+		dplane_provider_enqueue_out_ctx(prov, ctx);
+	}
+}
+
 /*
- * One operation is several messages, and each depends on the answer before
- * it, so it is in no batch. What was queued in front of it goes first: a
- * group its row names has to be there, and the row of a group that goes
- * leaves before the group.
+ * An operation is several messages, each depends on the answer before it, so
+ * operations go to the kernel together and in no batch with others. They
+ * are about different keys: a second one for a key begins behind the first.
+ * What was queued in front of the first of them goes before all: a group its
+ * row names has to be there.
  */
-static void kernel_dplane_process_fdb_dev(struct zebra_dplane_provider *prov,
+static void kernel_dplane_collect_fdb_dev(struct zebra_dplane_provider *prov,
 					  struct zebra_dplane_ctx *ctx,
+					  struct dplane_ctx_list_head *fdb_dev_list,
 					  struct dplane_ctx_list_head *work_list)
 {
-	kernel_dplane_flush(prov, work_list);
+	struct zebra_dplane_ctx *other;
 
-	kernel_fdb_dev_set(ctx);
-	dplane_ctx_set_status(ctx, zfdb_dev_failed(ctx->u.fdb_dev.result.outcome)
-					   ? ZEBRA_DPLANE_REQUEST_FAILURE
-					   : ZEBRA_DPLANE_REQUEST_SUCCESS);
-	kernel_dplane_handle_result(ctx);
-	dplane_provider_enqueue_out_ctx(prov, ctx);
+	frr_each (dplane_ctx_list, fdb_dev_list, other)
+		if (zfdb_dev_key_same(&other->u.fdb_dev.key, &ctx->u.fdb_dev.key)) {
+			kernel_dplane_flush_fdb_dev(prov, fdb_dev_list);
+			break;
+		}
+	if (!dplane_ctx_list_count(fdb_dev_list))
+		kernel_dplane_flush(prov, work_list);
+	dplane_ctx_list_add_tail(fdb_dev_list, ctx);
+}
+
+/*
+ * What an operation on a VXLAN device's row may pass on its way to the one in
+ * front of it: an entry of the bridge or a neighbor, which no such row names
+ * and which names none. A group it does not pass: the row of one that goes
+ * leaves before the group.
+ */
+static bool kernel_dplane_fdb_dev_passes(const struct zebra_dplane_ctx *ctx)
+{
+	switch (dplane_ctx_get_op(ctx)) {
+	case DPLANE_OP_MAC_INSTALL:
+	case DPLANE_OP_MAC_DELETE:
+	case DPLANE_OP_NEIGH_INSTALL:
+	case DPLANE_OP_NEIGH_UPDATE:
+	case DPLANE_OP_NEIGH_DELETE:
+	case DPLANE_OP_FDB_DEV_SET:
+		return true;
+	default:
+		return false;
+	}
 }
 
 static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 {
 	struct zebra_dplane_ctx *ctx;
-	struct dplane_ctx_list_head work_list;
+	/* the operations on VXLAN devices' rows go in front of all of work_list */
+	struct dplane_ctx_list_head fdb_dev_list, work_list;
 	int counter, limit;
 
+	dplane_ctx_list_init(&fdb_dev_list);
 	dplane_ctx_list_init(&work_list);
 
 	limit = dplane_provider_get_work_limit(prov);
@@ -8649,6 +8696,9 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 			continue;
 		}
 
+		if (!kernel_dplane_fdb_dev_passes(ctx))
+			kernel_dplane_flush_fdb_dev(prov, &fdb_dev_list);
+
 		if ((dplane_ctx_get_op(ctx) == DPLANE_OP_IPTABLE_ADD
 		     || dplane_ctx_get_op(ctx) == DPLANE_OP_IPTABLE_DELETE))
 			kernel_dplane_process_iptable(prov, ctx);
@@ -8672,13 +8722,14 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_TC_OWN)
 			kernel_dplane_process_tc_own(ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET)
-			kernel_dplane_process_fdb_dev(prov, ctx, &work_list);
+			kernel_dplane_collect_fdb_dev(prov, ctx, &fdb_dev_list, &work_list);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_SPEED_GET)
 			kernel_dplane_process_if_speed(prov, ctx);
 		else
 			dplane_ctx_list_add_tail(&work_list, ctx);
 	}
 
+	kernel_dplane_flush_fdb_dev(prov, &fdb_dev_list);
 	kernel_dplane_flush(prov, &work_list);
 
 	/* Ensure that we'll run the work loop again if there's still

@@ -37,6 +37,7 @@ from fdb_rows_cases import (  # noqa: E402, F401
     test_a_vni_changes_its_vlan,
     test_a_full_table,
     test_room_in_a_full_table,
+    test_the_show_says_why_a_row_is_missing,
     test_a_host_comes_while_the_peers_row_is_written,
     test_a_host_goes_while_its_leftover_is_removed,
     test_a_segment_between_two_vteps_at_once,

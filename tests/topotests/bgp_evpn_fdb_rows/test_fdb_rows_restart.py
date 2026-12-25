@@ -10,6 +10,7 @@ starts again gracefully, and when the bridge goes. With a VXLAN device for each
 VNI. The tests run in this order, the last one leaves leaf1 without a bridge.
 """
 
+import json
 import os
 import signal
 import sys
@@ -17,6 +18,7 @@ import sys
 import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.held_zebra import SlowDataplane
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
@@ -36,7 +38,9 @@ from fdb_rows_common import (  # noqa: E402
     LO,
     expect,
     fdb,
+    forget,
     is_behind,
+    is_gone,
     remote_rows,
     rows,
     rows_are,
@@ -44,6 +48,7 @@ from fdb_rows_common import (  # noqa: E402
     speak,
     stays,
     write_static,
+    zebra_mac,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
@@ -104,10 +109,40 @@ def test_the_device_is_renamed_while_it_goes_down(leaves):
     behind(leaf1, mac, 200, "vxlan200", leaf2, static=True)
 
 
+def test_the_device_is_renamed_while_a_removal_waits(leaves):
+    """The kernel's socket takes no write of zebra when a static MAC of the VNI
+    200 goes, so its removal waits for another try. The device goes down and has
+    another name then. The row goes when the socket works again."""
+    leaf1, leaf2, _ = leaves
+    mac = "00:00:5e:00:53:36"
+    write_static(leaf2, mac, vlan=20)
+    behind(leaf1, mac, 200, "vxlan200", leaf2, static=True)
+    broken = SlowDataplane(leaf1, 0, error="ENOBUFS")
+    try:
+        forget(leaf2, mac, vlan=20)
+        expect(is_gone(leaf1, mac, 200), "%s is gone" % mac)
+        run(leaf1, "ip link set vxlan200 down && ip link set vxlan200 name vx200")
+        expect(zebra_knows(leaf1, "vx200"), "zebra knows the new name")
+        assert device_has_none(leaf1, {mac}, "vx200")(), "the row went without zebra"
+    finally:
+        broken.stop()
+    try:
+        # zebra asks again every 10 s
+        topotest.expect_within(
+            device_has_none(leaf1, {mac}, "vx200"), None, 12, "the row goes"
+        )
+    finally:
+        run(leaf1, "ip link set vx200 down", "ip link set vx200 name vxlan200")
+        run(leaf1, "ip link set vxlan200 up")
+    write_static(leaf2, mac, vlan=20)
+    behind(leaf1, mac, 200, "vxlan200", leaf2, static=True)
+
+
 def test_an_ordinary_message_after_a_graceful_start(tgen, leaves, device):
-    """zebra is killed and starts gracefully while bgpd is away. Then the MTU of
-    the VXLAN device changes. The rows of a segment's MAC and of a VTEP's stay
-    as the zebra before wrote them, bgpd has not named the MACs yet."""
+    """zebra and bgpd are killed and start again, zebra gracefully. leaf1 is cut
+    off from its peers meanwhile: bgpd names the EVPN instances and has no route.
+    Then the MTU of the VXLAN device changes. The rows of a segment's MAC and of
+    a VTEP's stay as the zebra before wrote them."""
     leaf1, leaf2, _ = leaves
     macs = {"00:00:5e:00:53:31": "group", "00:00:5e:00:53:32": LO["leaf2"]}
     speak(leaf2, "00:00:5e:00:53:31", port="es2")
@@ -117,8 +152,9 @@ def test_an_ordinary_message_after_a_graceful_start(tgen, leaves, device):
     options = leaf1.net.daemons_options.get("zebra", "")
     kill_router_daemons(tgen, "leaf1", ["zebra", "bgpd"], save_config=False)
     leaf1.net.daemons_options["zebra"] = (options + " -K60").strip()
+    run(leaf1, "ip link set leaf1-eth0 down")
     try:
-        start_router_daemons(tgen, "leaf1", ["zebra"])
+        start_router_daemons(tgen, "leaf1", ["zebra", "bgpd"])
         for mac in macs:
             expect(is_behind(leaf1, mac, 100), "zebra read the row of %s" % mac)
         run(leaf1, "ip link set %s mtu 1400" % device)
@@ -130,11 +166,77 @@ def test_an_ordinary_message_after_a_graceful_start(tgen, leaves, device):
             )
     finally:
         leaf1.net.daemons_options["zebra"] = options
-        start_router_daemons(tgen, "leaf1", ["bgpd"])
-        run(leaf1, "ip link set %s mtu 1450" % device)
+        run(leaf1, "ip link set leaf1-eth0 up", "ip link set %s mtu 1450" % device)
     segments_are_known(leaf1)
     behind_segment(leaf1, "00:00:5e:00:53:31", 100, device)
     behind(leaf1, "00:00:5e:00:53:32", 100, device, leaf2)
+
+
+def test_a_restart_with_an_ambiguous_vni(tgen, leaves, device):
+    """zebra is killed and starts gracefully with a second device of the VNI 100.
+    No EVPN instance has the VNI then, and the row from before goes."""
+    leaf1, leaf2, _ = leaves
+    mac = "00:00:5e:00:53:37"
+    write_static(leaf2, mac)
+    behind(leaf1, mac, 100, device, leaf2, static=True)
+    options = leaf1.net.daemons_options.get("zebra", "")
+    kill_router_daemons(tgen, "leaf1", ["zebra"], save_config=False)
+    leaf1.net.daemons_options["zebra"] = (options + " -K60").strip()
+    run(
+        leaf1,
+        "ip link add second type vxlan id 100 dstport 4791 local %s nolearning"
+        % LO["leaf1"],
+        "ip link set second master br0 addrgenmode none",
+        "bridge vlan add vid 40 pvid untagged dev second",
+        "ip link set second up",
+    )
+    try:
+        start_router_daemons(tgen, "leaf1", ["zebra"])
+        topotest.expect_within(
+            device_has_none(leaf1, {mac}, device), None, 30, "the row goes"
+        )
+        stays(device_has_none(leaf1, {mac}, device), "the device without it", 3)
+    finally:
+        leaf1.net.daemons_options["zebra"] = options
+        run(leaf1, "ip link del second")
+    segments_are_known(leaf1)
+    behind(leaf1, mac, 100, device, leaf2, static=True)
+
+
+def test_bgpd_goes_while_a_local_neighbor_has_the_mac(tgen, leaves, device):
+    """leaf1 has a neighbor of its own with the MAC of a host behind leaf2. bgpd
+    is killed. The MAC stays with zebra for the neighbor, its row goes."""
+    leaf1, leaf2, _ = leaves
+    mac = "00:00:5e:00:53:38"
+    run(
+        leaf1,
+        "bridge vlan add vid 10 dev br0 self",
+        "ip link add link br0 name br0.10 type vlan id 10",
+        "ip link set br0.10 addrgenmode none up",
+    )
+    write_static(leaf2, mac)
+    behind(leaf1, mac, 100, device, leaf2, static=True)
+    try:
+        run(
+            leaf1, "ip neigh replace 10.1.0.38 lladdr %s dev br0.10 nud permanent" % mac
+        )
+
+        def has_neighbor():
+            entry = zebra_mac(leaf1, mac, 100)
+            text = json.dumps(entry.get("neighbors"))
+            return None if "10.1.0.38" in text else "zebra has %s" % json.dumps(entry)
+
+        expect(has_neighbor, "zebra knows the neighbor")
+        kill_router_daemons(tgen, "leaf1", ["bgpd"], save_config=False)
+        topotest.expect_within(
+            device_has_none(leaf1, {mac}, device), None, 10, "the row goes"
+        )
+        assert has_neighbor() is None, "zebra keeps the MAC for the neighbor"
+    finally:
+        start_router_daemons(tgen, "leaf1", ["bgpd"])
+        run(leaf1, "ip link del br0.10", "bridge vlan del vid 10 dev br0 self")
+    segments_are_known(leaf1)
+    behind(leaf1, mac, 100, device, leaf2, static=True)
 
 
 @pytest.mark.parametrize("retain", [False, True], ids=["plain", "retain"])

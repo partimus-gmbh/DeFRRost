@@ -730,8 +730,11 @@ static ssize_t netlink_send_msg(const struct nlsock *nl, void *buf,
  * socket error once, to the call that comes first: the size probe's error
  * is the read's error (ENOBUFS: messages were dropped). Whoever asked for
  * the read decides what the error means, see netlink_parse_read().
+ *
+ * fits is set if every datagram that can come fits the buffer as it is made:
+ * then the size is not probed, which is a call for each datagram.
  */
-static int netlink_recv_msg(struct nlsock *nl, struct msghdr *msg)
+static int netlink_recv_msg(struct nlsock *nl, struct msghdr *msg, bool fits)
 {
 	struct iovec iov;
 	int status, err;
@@ -742,9 +745,10 @@ static int netlink_recv_msg(struct nlsock *nl, struct msghdr *msg)
 	msg->msg_iovlen = 1;
 
 	while (true) {
-		int bytes;
+		int bytes = 0;
 
-		bytes = recv(nl->sock, NULL, 0, MSG_PEEK | MSG_TRUNC);
+		if (!fits)
+			bytes = recv(nl->sock, NULL, 0, MSG_PEEK | MSG_TRUNC);
 		if (bytes < 0) {
 			if (errno == EINTR)
 				continue;
@@ -1019,7 +1023,7 @@ static int netlink_read_datagram(struct nlsock *nl, struct netlink_reply *r, boo
 {
 	struct sockaddr_nl snl;
 	struct msghdr msg = { .msg_name = (void *)&snl, .msg_namelen = sizeof(snl) };
-	int status = netlink_recv_msg(nl, &msg);
+	int status = netlink_recv_msg(nl, &msg, false);
 
 	if (status > 0)
 		*ret = netlink_reply_datagram(r, (struct nlmsghdr *)nl->buf, status, snl.nl_pid,
@@ -1413,6 +1417,47 @@ int netlink_request(struct nlsock *nl, void *req, struct netlink_read *rd)
 	return 0;
 }
 
+int netlink_talk_together(struct nlsock *nl, void *buf, size_t len,
+			  const struct netlink_batch_msg *msgs, size_t n,
+			  void (*said)(void *owner, struct nlmsghdr *h, int err))
+{
+	struct sockaddr_nl snl;
+	struct msghdr msg = { .msg_name = (void *)&snl, .msg_namelen = sizeof(snl) };
+	const struct netlink_batch_msg *m;
+	struct nlmsghdr *h;
+	size_t hint = 0;
+	int status, err;
+
+	for (size_t i = 0; i < n; i++)
+		((struct nlmsghdr *)((char *)buf + msgs[i].offset))->nlmsg_pid = nl->snl.nl_pid;
+	if (netlink_send_msg(nl, buf, len) == -1)
+		return -errno;
+
+	/* an answer is one entry, or an error with the request and some words */
+	while ((status = netlink_recv_msg(nl, &msg, true)) > 0) {
+		if (msg.msg_flags & MSG_TRUNC)
+			return -EMSGSIZE;
+		if (snl.nl_pid)
+			continue;
+		for (h = (struct nlmsghdr *)nl->buf; NLMSG_OK(h, (unsigned int)status);
+		     h = NLMSG_NEXT(h, status)) {
+			/* a late answer to an earlier request is none to these */
+			m = netlink_batch_msg_of(msgs, n, h->nlmsg_seq, &hint);
+			if (!m)
+				continue;
+			err = 0;
+			/* an error without its errno: silence would say "taken" */
+			if (h->nlmsg_type == NLMSG_ERROR &&
+			    netlink_parse_error(nl, h, NULL, true, true, false, &err) != 1 && !err)
+				return -EBADMSG;
+			said(m->owner, h, err);
+			if (m == &msgs[n - 1])
+				return 0;
+		}
+	}
+	return status < 0 ? -errno : -EIO;
+}
+
 /*
  * The kernel's answer to one message of the batch: an error fails the
  * message's context if the message counts, its errno is the context's
@@ -1476,7 +1521,7 @@ static int nl_batch_read_resp(struct nl_batch *bth, struct nlsock *nl, int *recv
 	while (true) {
 		struct nlmsghdr *h;
 
-		status = netlink_recv_msg(nl, &msg);
+		status = netlink_recv_msg(nl, &msg, false);
 		if (status == -1) {
 			*recv_errno = errno;
 			return -1;

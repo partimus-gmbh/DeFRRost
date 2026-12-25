@@ -37,6 +37,7 @@
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_l2.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -1447,6 +1448,7 @@ static void zebra_evpn_nhg_mac_update(struct zebra_evpn_es *es)
 	struct listnode *node;
 	bool local_via_nw;
 
+	zfdb_dev_kick_es(es);
 	local_via_nw = zebra_evpn_es_local_mac_via_network_port(es);
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES || IS_ZEBRA_DEBUG_EVPN_MH_MAC)
 		zlog_debug("mac update on es %s nhg %s", es->esi_str,
@@ -1539,6 +1541,8 @@ static void zebra_evpn_nhg_update(struct zebra_evpn_es *es)
 			/* remove backup NHG from the br-port */
 			zebra_evpn_es_port_sync(es, __func__);
 			zebra_evpn_nhg_mac_update(es);
+			/* the kernel drops a group's rows and says nothing */
+			zfdb_dev_send_due();
 			dplane_nh_fdb_del(es->nhg_id);
 		}
 	}
@@ -2163,6 +2167,7 @@ static void zebra_evpn_es_free(struct zebra_evpn_es **esp)
 	/* If the NHG is still installed uninstall it and free the id */
 	if (es->flags & ZEBRA_EVPNES_NHG_ACTIVE) {
 		es->flags &= ~ZEBRA_EVPNES_NHG_ACTIVE;
+		zfdb_dev_send_due();
 		dplane_nh_fdb_del(es->nhg_id);
 	}
 	zebra_evpn_nhid_free(es->nhg_id, es);
@@ -2553,6 +2558,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
 	es->zif = zif;
 	if (if_is_operative(zif->ifp))
 		es->flags |= ZEBRA_EVPNES_OPER_UP;
+	zfdb_dev_kick_es(es);
 
 	if (zif->brslave_info.bridge_ifindex != IFINDEX_INTERNAL)
 		es->flags |= ZEBRA_EVPNES_BR_PORT;
@@ -2632,6 +2638,7 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	es->flags &= ~(ZEBRA_EVPNES_OPER_UP | ZEBRA_EVPNES_BR_PORT
 		       | ZEBRA_EVPNES_BYPASS);
 	memset(&es->port_told, 0, sizeof(es->port_told));
+	zfdb_dev_kick_es(es);
 
 	/* remove from the ES list */
 	list_delete_node(zmh_info->local_es_list, &es->local_es_listnode);
@@ -2874,6 +2881,7 @@ void zebra_evpn_es_mac_deref_entry(struct zebra_mac *mac)
 		return;
 
 	list_delete_node(es->mac_list, &mac->es_listnode);
+	zebra_evpn_mac_fwd_changed(mac);
 	if (!listcount(es->mac_list))
 		zebra_evpn_es_free(&es);
 }
@@ -2896,6 +2904,7 @@ bool zebra_evpn_es_mac_ref_entry(struct zebra_mac *mac,
 	mac->es = es;
 	listnode_init(&mac->es_listnode, mac);
 	listnode_add(es->mac_list, &mac->es_listnode);
+	zebra_evpn_mac_fwd_changed(mac);
 
 	return true;
 }
@@ -3295,6 +3304,9 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 		es->flags |= ZEBRA_EVPNES_OPER_UP;
 	else
 		es->flags &= ~ZEBRA_EVPNES_OPER_UP;
+	/* without the switch the link says nothing about where a MAC goes */
+	if (CHECK_FLAG(zmh_info->flags, ZEBRA_EVPN_MH_REDIRECT_OFF))
+		zfdb_dev_kick_es(es);
 
 	zebra_evpn_es_role_eval(es, __func__);
 	zebra_evpn_local_mac_oper_state_change(es);

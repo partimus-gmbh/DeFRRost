@@ -300,6 +300,8 @@ extern struct interface *zl3vni_map_to_vxlan_if(struct zebra_l3vni *zl3vni);
 extern struct interface *zl3vni_map_to_svi_if(struct zebra_l3vni *zl3vni);
 extern struct interface *zl3vni_map_to_mac_vlan_if(struct zebra_l3vni *zl3vni);
 extern struct zebra_l3vni *zl3vni_lookup(vni_t vni);
+/* The remote router MAC of the L3VNI, NULL if it has none with this address */
+extern struct zebra_mac *zl3vni_rmac_lookup(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac);
 extern vni_t vni_id_from_svi(struct interface *ifp, struct interface *br_if);
 
 /*

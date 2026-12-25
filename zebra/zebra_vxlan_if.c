@@ -35,6 +35,7 @@
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_vxlan_private.h"
@@ -1391,6 +1392,15 @@ int zebra_vxlan_if_up(struct interface *ifp)
 {
 	struct zebra_if *zif;
 	struct zebra_vxlan_vni_info *vni_info;
+
+	/*
+	 * The kernel drops the rows that are not static when the device goes
+	 * down. This runs at every message of a device that is up: one that was
+	 * not down has its rows, and after a graceful start the tables know less
+	 * of them than the kernel until bgpd has sent its routes.
+	 */
+	if (zevpn_dev_take_down(ifp->ifindex))
+		zfdb_dev_kick_device(ifp);
 
 	/* Check if EVPN is enabled. */
 	if (!zebra_evpn_on())

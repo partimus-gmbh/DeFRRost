@@ -19,6 +19,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_binding.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_l3.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -459,13 +460,31 @@ void zevpn_ep_show(const struct zevpn_binding *binding, const char *no_device, s
 static void vxlan_write(struct zevpn_binding *b, struct interface *ifp)
 {
 	const struct interface *device = ifp ? ifp : b->vxlan_if;
+	const struct interface *before = b->vxlan_if;
 	bool differs = b->vxlan_if != ifp;
 
 	field_written(b, ZEVPN_FIELD_VXLAN, differs);
 	b->vxlan_if = ifp;
 	l2_settle(b);
-	if (differs)
-		ep_look(b, ZEVPN_EP_BY_CALLER, device);
+	if (!differs)
+		return;
+	ep_look(b, ZEVPN_EP_BY_CALLER, device);
+	/* the device's rows of the instance's MACs, at the old one and the new */
+	if (before)
+		zfdb_dev_kick_instance(b, before);
+	if (ifp)
+		zfdb_dev_kick_instance(b, ifp);
+}
+
+void zevpn_bindings_walk(const struct interface *ifp,
+			 void (*fn)(const struct zevpn_binding *binding,
+				    const struct interface *ifp))
+{
+	struct zevpn_binding *b;
+
+	frr_each (zevpn_bindings, &bindings, b)
+		if (b->vxlan_if == ifp)
+			fn(b, ifp);
 }
 
 void zevpn_set_vxlan(const struct zevpn_binding *binding, struct interface *ifp)
@@ -884,6 +903,20 @@ uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex
 	return ans.id;
 }
 
+uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_dev_key *key,
+			   const struct zfdb_dev_wish *wish, bool ours)
+{
+	struct zevpn_req_answer ans = req_step(ZEVPN_REQ_RESERVE, cls, 0);
+	struct zebra_dplane_ctx *ctx;
+
+	if (ans.verdict != ZEVPN_REQ_DONE)
+		return 0;
+	/* only class 0 is refused, and that has no id */
+	ctx = dplane_tagged_fdb_dev_ctx(key, wish, ours, cls, ans.id);
+	dplane_tagged_enqueue(&ctx);
+	return ans.id;
+}
+
 void zevpn_req_forget(uint8_t cls, uint32_t id)
 {
 	req_step(ZEVPN_REQ_FORGET, cls, id);
@@ -961,6 +994,8 @@ struct zevpn_dev {
 	 * keeps an attachment that is over, so it has no port any more
 	 */
 	bool port_refused;
+	/* it was down since the last zevpn_dev_take_down() */
+	bool seen_down;
 };
 
 /* the records unseen to one master index */
@@ -1438,6 +1473,11 @@ struct zevpn_dev_intake zevpn_dev_intake(const struct zebra_dplane_ctx *ctx)
 	}
 	if (out.action == ZEVPN_DEV_ACT_RESOLVE || out.action == ZEVPN_DEV_ACT_INVALIDATE)
 		waiters_settle(out.action, out.action_ifindex, out.action_incarnation);
+	/* its rows went with it. The instances on it end behind this */
+	if (in.had_record && (!out.has_record || out.record.incarnation != in.before.incarnation))
+		zfdb_dev_device_ended(ev.ifindex, in.before.incarnation);
+	if (out.has_record && (out.record.flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING))
+		dev->seen_down = true;
 	/* the bridge's messages about its port, which the step passes over */
 	if (ev.family == AF_BRIDGE)
 		zevpn_port_bell(ev.ifindex);
@@ -1484,8 +1524,19 @@ int64_t zevpn_dev_live_incarnation(ifindex_t ifindex)
 	return dev ? dev->rec.incarnation : 0;
 }
 
+bool zevpn_dev_take_down(ifindex_t ifindex)
+{
+	struct zevpn_dev *dev = dev_find(ifindex);
+	bool down = dev && dev->seen_down;
+
+	if (down)
+		dev->seen_down = false;
+	return down;
+}
+
 static void zevpn_dev_terminate_table(void)
 {
+	zfdb_dev_terminate();
 	if (zevpn_dev_terminate(dev_terminated) == ZEVPN_DEV_ACT_CLEAR_TABLE)
 		devs_clear();
 	dev_terminated = true;
