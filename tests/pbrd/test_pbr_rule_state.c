@@ -7,7 +7,8 @@
  * pbr_rule_wanted(), pbr_rule_next() and their state against a model of zebra
  * that takes the messages in order, does or fails each, and answers each: from
  * the start, every order of the changes of the facts, of zebra's work and of
- * its answers, with up to QUEUED messages on their way.
+ * its answers, with up to QUEUED messages on their way. The connection to zebra
+ * goes at any point, with all that is on its way and all rules, and comes back.
  */
 
 #include <zebra.h>
@@ -23,6 +24,8 @@ enum { NOTHING, ADD, DELETE, ANSWER };
 struct state {
 	uint8_t interface, sequence;
 	uint8_t asked, installed, unanswered;
+	/* there is no connection to zebra */
+	uint8_t alone;
 	/* in the kernel */
 	uint8_t there;
 	/* a message has failed */
@@ -47,6 +50,9 @@ static void reached(const struct state *s)
 	for (uint32_t i = 0; i < count; i++)
 		if (!memcmp(&states[i], s, sizeof(*s)))
 			return;
+	/* more than were ever sent: no need to go on from there */
+	if (s->unanswered > QUEUED + 1)
+		return;
 	assert(count < STATE_MAX);
 	states[count++] = *s;
 }
@@ -85,7 +91,7 @@ static void told(struct state s, bool changed)
 
 	pbr_rule_sent(&rule, message);
 	rule_set(&s, &rule);
-	if (message != PBR_RULE_SEND_NOTHING) {
+	if (message != PBR_RULE_SEND_NOTHING && !s.alone) {
 		int i = 0;
 
 		while (i < QUEUED && s.queue[i] != NOTHING)
@@ -131,6 +137,21 @@ static void answered(struct state s)
 	reached(&s);
 }
 
+/* zebra removes the rules of a client that goes. Its messages and answers are lost */
+static void connection_goes(struct state s)
+{
+	s.alone = 1;
+	s.there = 0;
+	memset(s.queue, 0, sizeof(s.queue));
+	reached(&s);
+}
+
+static void connection_comes(struct state s)
+{
+	s.alone = 0;
+	told(s, false);
+}
+
 int main(void)
 {
 	bool as_wanted = true, as_there = true, gone = true, asks_again = true, quiet = true;
@@ -141,7 +162,7 @@ int main(void)
 		struct state s = states[i];
 		struct pbr_rule_state rule = rule_of(&s);
 
-		if (s.queue[0] == NOTHING) {
+		if (s.queue[0] == NOTHING && !s.alone) {
 			/* whatever came first, the rule is there when it is wanted */
 			if (!s.failed && s.there != wanted(&s))
 				as_wanted = false;
@@ -154,8 +175,12 @@ int main(void)
 		}
 		if (pbr_rule_gone(&rule) && (s.there || s.queue[0] != NOTHING))
 			gone = false;
+		if (!s.alone && !s.failed && s.queue[0] == NOTHING && !wanted(&s) &&
+		    !pbr_rule_gone(&rule))
+			gone = false;
 		/* no message without a reason */
-		if (!s.failed && pbr_rule_next(&rule, wanted(&s), false) != PBR_RULE_SEND_NOTHING)
+		if (!s.alone && !s.failed &&
+		    pbr_rule_next(&rule, wanted(&s), false) != PBR_RULE_SEND_NOTHING)
 			quiet = false;
 
 		s.interface = !s.interface;
@@ -168,6 +193,10 @@ int main(void)
 		worked(states[i], false);
 		worked(states[i], true);
 		answered(states[i]);
+		if (states[i].alone)
+			connection_comes(states[i]);
+		else
+			connection_goes(states[i]);
 	}
 	printf("%u states\n", count);
 
