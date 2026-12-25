@@ -220,6 +220,8 @@ struct zevpn_dp_evidence_dev {
 
 	/* write the mark's byte */
 	bool mark;
+	/* the same, by a clear of this bridge that has another content than its row's */
+	bool clear_marks;
 	/* drop, or lead to the drops */
 	bool drop;
 	/* clear the mark's byte */
@@ -288,7 +290,7 @@ struct zevpn_dp_evidence_event {
  * could do by what the filters shown can do: that of its row if the content is
  * the row's, both indexes for a peer marker whose mark has another one than its
  * handle, everything for any other content. At the key of a clear on a bridge
- * another content can do everything but mark. A look that failed changes
+ * another content can do everything too, its mark is told apart. A look that failed changes
  * nothing, and neither does one of a device whose record is another one than
  * when it was listed: it can do everything until the next.
  */
@@ -359,9 +361,9 @@ struct zevpn_dp_write {
 
 /* What is written behind a pass. */
 struct zevpn_dp_plan {
-	/* a darr, by device, at most one write for a key */
+	/* a darr in the order they go out, at most one write for a key */
 	struct zevpn_dp_write *writes;
-	/* a darr: the devices that need a write, those under a hold too */
+	/* a darr by ifindex: the devices that need a write, those under a hold too */
 	ifindex_t *needing;
 	/* the first of the holds that keep a write back ends, 0: none does */
 	int64_t held_until;

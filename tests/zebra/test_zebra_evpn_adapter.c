@@ -42,6 +42,8 @@
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_neigh.h"
+#include "zebra/zebra_nhg.h"
+#include "zebra/zebra_nhg_private.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_services.h"
@@ -3524,6 +3526,183 @@ static void ra_run(void *arg)
 {
 }
 
+/*
+ * The nexthops over a device are over the interface of its new name. Where the
+ * message with the name says that the device is down they are lost, as with any
+ * other message that says so.
+ */
+static void renamed_with_a_nexthop(bool up)
+{
+	const char *what = up ? "rename: a nexthop over the device stays with it"
+			      : "rename: a nexthop over the device is lost when it is down with it";
+	struct nhg_hash_entry *nhe = zebra_nhg_alloc();
+	const struct zebra_if *zif;
+
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5551, "rnold", ZEBRA_IF_OTHER, 0, EP_UP, false);
+	nhe->id = 5551;
+	nhe->ifp = zif_of("rnold")->ifp;
+	nhe->nhg.nexthop = nexthop_from_ifindex(5551, VRF_DEFAULT);
+	SET_FLAG(nhe->nhg.nexthop->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_FIB);
+	SET_FLAG(nhe->flags, NEXTHOP_GROUP_VALID | NEXTHOP_GROUP_INSTALLED);
+	nhg_connected_tree_add_nhe(&zif_of("rnold")->nhg_dependents, nhe);
+
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5551, "rnnew", ZEBRA_IF_OTHER, 0,
+		up ? EP_UP : 0, false);
+	zif = zif_of("rnnew");
+	check(what, zif && nhe->ifp == zif->ifp && !zif_of("rnold") &&
+			    !!CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_VALID) == up &&
+			    !!CHECK_FLAG(nhe->nhg.nexthop->flags, NEXTHOP_FLAG_ACTIVE) == up &&
+			    (zif->ipv4_dead.from && !zif->ipv4_dead.to) == !up);
+
+	nhg_connected_tree_del_nhe(&zif_of("rnnew")->nhg_dependents, nhe);
+	zebra_nhg_free(nhe);
+	link_ends("rnnew", 5551, ZEBRA_IF_OTHER, VRF_DEFAULT);
+}
+
+#define SVD_BR	  5561
+#define SVD_BR2	  5562
+#define SVD_BR3	  5563
+#define SVD_PORT  5564
+#define SVD_FIRST 5700 /* its VNIs, their VLANs are 10, 20 and 30 */
+
+static void port_bridge(const char *name, ifindex_t index)
+{
+	struct zebra_l2info_bridge bridge = { .bridge.vlan_aware = 1 };
+	struct zebra_dplane_ctx *ctx = dev_ctx(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, index, name,
+					       ZEBRA_IF_BRIDGE, ZEBRA_IF_SLAVE_NONE, 0, EP_UP,
+					       false);
+
+	dplane_ctx_set_ifp_bridge_info(ctx, &bridge);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/* the single VXLAN device, a port of master */
+static struct zebra_if *port_svd(const char *name, ifindex_t master)
+{
+	struct zebra_l2info_vxlan vxlan = { .vni_info.iftype = ZEBRA_VXLAN_IF_SVD };
+	struct zebra_dplane_ctx *ctx = dev_ctx(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, SVD_PORT, name,
+					       ZEBRA_IF_VXLAN, ZEBRA_IF_SLAVE_BRIDGE, master,
+					       EP_UP, false);
+
+	dplane_ctx_set_ifp_vxlan_info(ctx, &vxlan);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+	return zif_of(name);
+}
+
+/*
+ * The device in a bridge with three VLANs: one as the bridge port said it, one
+ * that the kernel blocks, one whose reference is given back.
+ */
+static struct zebra_if *port_svd_mapped(void)
+{
+	struct hash *vnis = zebra_vxlan_vni_table_create();
+	struct zebra_if *zif;
+
+	port_bridge("ptbr", SVD_BR);
+	zif = port_svd("ptold", SVD_BR);
+	for (int i = 0; i < 3; i++) {
+		struct zebra_vxlan_vni row = { .vni = SVD_FIRST + i, .access_vlan = 10 * (i + 1) };
+
+		(void)hash_get(vnis, &row, zebra_vxlan_vni_alloc);
+	}
+	zebra_vxlan_if_vni_table_add_update(zif->ifp, vnis);
+	zebra_vxlan_if_vni_find(zif, SVD_FIRST)->mcast_grp.s_addr = htonl(0xe0000101);
+	zebra_vxlan_if_vni_find(zif, SVD_FIRST + 1)->vlan_blocked = true;
+	zebra_vxlan_if_vlan_give(zif, zebra_vxlan_if_vni_find(zif, SVD_FIRST + 2));
+	return zif;
+}
+
+/* the bridge knows the first two VLANs with the device's VNIs, and not the third */
+static bool port_vlans_in(ifindex_t bridge, const struct zebra_if *zif)
+{
+	for (int i = 0; i < 3; i++) {
+		const struct zebra_evpn_access_bd *bd = zebra_evpn_acc_vl_find_index(10 * (i + 1),
+										     bridge);
+		bool known = bd && bd->vni == (vni_t)(SVD_FIRST + i) && bd->vxlan_zif == zif;
+
+		if (known != (i < 2) || (!known && bd && bd->vni))
+			return false;
+	}
+	return true;
+}
+
+static bool port_vlans_none(ifindex_t bridge)
+{
+	for (int i = 0; i < 3; i++) {
+		const struct zebra_evpn_access_bd *bd = zebra_evpn_acc_vl_find_index(10 * (i + 1),
+										     bridge);
+
+		if (bd && (bd->vni || bd->vxlan_zif))
+			return false;
+	}
+	return true;
+}
+
+/* what zebra knows of each VNI of the device, whatever the name of that */
+static bool port_vnis_kept(const struct zebra_if *zif)
+{
+	const struct zebra_vxlan_vni *vni[3];
+
+	for (int i = 0; i < 3; i++) {
+		vni[i] = zebra_vxlan_if_vni_find(zif, SVD_FIRST + i);
+		if (!vni[i] || vni[i]->access_vlan != 10 * (i + 1) ||
+		    vni[i]->vlan_blocked != (i == 1) || vni[i]->vlan_given_back != (i == 2))
+			return false;
+	}
+	return vni[0]->mcast_grp.s_addr == htonl(0xe0000101);
+}
+
+static void port_ends(const char *name)
+{
+	rec_del(SVD_PORT, name);
+	rec_del(SVD_BR, "ptbr");
+}
+
+static void port_renamed(void)
+{
+	size_t tables = tables_live();
+	struct zebra_if *zif = port_svd_mapped();
+
+	check("port: the state of the VNIs before the rename",
+	      port_vnis_kept(zif) && port_vlans_in(SVD_BR, zif));
+	zif = port_svd("ptnew", SVD_BR);
+	check("port: renamed it has the state of each VNI, blocked and given back too",
+	      zif && !zif_of("ptold") && port_vnis_kept(zif));
+	check("port: renamed it has the VLANs it had, and none that was given back",
+	      zif && port_vlans_in(SVD_BR, zif));
+	port_ends("ptnew");
+	check("port: renamed and deleted it leaves nothing", tables_live() == tables);
+}
+
+/* out of one bridge into another, before a message about its VLANs */
+static void port_changes_bridge(void)
+{
+	size_t tables = tables_live();
+	struct zebra_if *zif = port_svd_mapped();
+
+	port_bridge("ptbr2", SVD_BR2);
+	(void)port_svd("ptold", SVD_BR2);
+	check("port: from bridge to bridge its VNIs leave the first", port_vlans_none(SVD_BR));
+	check("port: from bridge to bridge its VNIs are in the second",
+	      port_vlans_in(SVD_BR2, zif) && port_vnis_kept(zif));
+
+	(void)port_svd("ptold", SVD_BR3);
+	check("port: until zebra knows the next bridge it is in the one it had",
+	      port_vlans_in(SVD_BR2, zif));
+	port_bridge("ptbr3", SVD_BR3);
+	check("port: and then in the next one alone",
+	      port_vlans_in(SVD_BR3, zif) && port_vlans_none(SVD_BR2));
+
+	(void)port_svd("ptold", 0);
+	check("port: out of its bridge it leaves no VNI there", port_vlans_none(SVD_BR3));
+	rec_del(SVD_BR3, "ptbr3");
+	rec_del(SVD_BR2, "ptbr2");
+	port_ends("ptold");
+	check("port: moved and deleted it leaves nothing", tables_live() == tables);
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -3535,6 +3714,9 @@ int main(int argc, char **argv)
 	zebra_dplane_init(no_results);
 	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
 	zebra_rib_init();
+	zrouter.nhgs = hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal, "groups");
+	zrouter.nhgs_id = hash_create_size(8, zebra_nhg_id_key, zebra_nhg_hash_id_equal,
+					   "groups by ID");
 	zebra_evpn_init();
 	zebra_vxlan_init();
 	zebra_neigh_init();
@@ -3556,6 +3738,10 @@ int main(int argc, char **argv)
 	kind_bridge_after_gre();
 	kind_every_change();
 	kind_bridge_up_deleted();
+	renamed_with_a_nexthop(true);
+	renamed_with_a_nexthop(false);
+	port_renamed();
+	port_changes_bridge();
 	device_end_cost();
 	free_walk();
 	device_kind_by_type();

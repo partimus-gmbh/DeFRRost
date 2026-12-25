@@ -2716,7 +2716,8 @@ static void if_nexthops_move(struct interface *from, struct interface *to)
  * name, so this is another interface: for all who use the device it goes down
  * under the old name and is gone, comes under the new one, and goes up there
  * when it is up. In the kernel it was never away, and only the new name is
- * told: what it has besides stays with it.
+ * told: what it has besides stays with it. When the message says as well that
+ * it is down, it goes down under the new name with all of that.
  */
 static void zebra_if_device_renamed(struct zebra_dplane_ctx *ctx, struct interface *ifp)
 {
@@ -2726,6 +2727,7 @@ static void zebra_if_device_renamed(struct zebra_dplane_ctx *ctx, struct interfa
 	struct zebra_if *zif = ifp->info;
 	struct if_kept kept;
 	struct interface *renamed;
+	bool was_up = if_is_up(ifp);
 
 	if (IS_ZEBRA_DEBUG_KERNEL)
 		zlog_debug("interface index %d was renamed from %s to %s", ifp->ifindex, ifp->name,
@@ -2734,7 +2736,7 @@ static void zebra_if_device_renamed(struct zebra_dplane_ctx *ctx, struct interfa
 	renamed = if_get_by_name(name, dplane_ctx_get_ifp_vrf_id(ctx), NULL);
 	if_kept_take(&kept, ifp);
 	if_nexthops_move(ifp, renamed);
-	if (if_is_up(ifp)) {
+	if (was_up) {
 		UNSET_FLAG(ifp->flags, LINK_IS_UP_FLAGS);
 		if_down_users(ifp);
 	}
@@ -2749,8 +2751,9 @@ static void zebra_if_device_renamed(struct zebra_dplane_ctx *ctx, struct interfa
 	/* those whose link is the device */
 	zebra_if_update_all_links(zns);
 
+	/* up, or down with what came along from the old name, as with any other message */
 	dplane_ctx_set_ifp_flags(ctx, flags);
-	if (CHECK_FLAG(flags, IFF_UP))
+	if (was_up || CHECK_FLAG(flags, IFF_UP))
 		zebra_if_dplane_ifp_apply(ctx);
 
 	/* the hosts behind a port are the new name's */

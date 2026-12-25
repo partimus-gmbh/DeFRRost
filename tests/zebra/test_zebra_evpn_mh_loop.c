@@ -1131,6 +1131,8 @@ static void z_evidence(struct sys *s, const struct zevpn_dp_evidence_event *even
 	}
 	if (!dev || event->kind != ZEVPN_DP_EVIDENCE_LOOK)
 		return;
+	if (fault == FAULT_CLEAR_KEY)
+		dev->clear_marks = false;
 	if (fault == FAULT_OLD_NEVER)
 		dev->old_drop = false;
 	if (fault == FAULT_OLD_BY_LATER)
@@ -1800,8 +1802,11 @@ static const struct mdl_filter *shown_at(const struct mdl_look *look, const stru
 	return NULL;
 }
 
-/* a device zebra cannot rule out marks frames that this bridge would clear */
-static bool could_mark(const struct sys *s, ifindex_t bridge)
+/*
+ * A device zebra cannot rule out marks frames that this bridge would clear, for
+ * a clear that is as its row has it also a damaged one of the bridge.
+ */
+static bool could_mark(const struct sys *s, ifindex_t bridge, bool right)
 {
 	ifindex_t i;
 
@@ -1810,7 +1815,7 @@ static bool could_mark(const struct sys *s, ifindex_t bridge)
 	for (i = 1; i < MDL_DEVS; i++) {
 		if (i != bridge && !in_reach(s, i, bridge))
 			continue;
-		if (mdl_book_can(&s->book, &s->heard, i, false).mark || replaced(s, i) ||
+		if (mdl_book_can(&s->book, &s->heard, i, right).mark || replaced(s, i) ||
 		    newcomer(s, i))
 			return true;
 	}
@@ -1846,7 +1851,7 @@ static void judge_delete(const struct sys *s, ifindex_t d, const struct mdl_look
 		return;
 	which = mdl_row_of(named, false, &index);
 	if (is_clear(which) && s->heard.links[d].kind == MDL_BRIDGE)
-		JUDGE(2, !could_mark(s, d));
+		JUDGE(2, !could_mark(s, d, content_right(f, which, 0)));
 	if (facts_want(s, d, f) && !(one && at_egress(which)))
 		JUDGE(7, is_marker(which) && !clears_right(s, mdl_bridge_of(&s->heard, d)));
 	JUDGE(9, !kept(s, d, f, which, index));
@@ -1929,7 +1934,7 @@ static void judge_not_kept(const struct sys *s, const struct zevpn_dp_plan *plan
 				continue;
 			/* a clear goes last */
 			if (is_clear(which) && s->heard.links[d].kind == MDL_BRIDGE &&
-			    (could_mark(s, d) || rule_marks(s, d)))
+			    (could_mark(s, d, content_right(f, which, 0)) || rule_marks(s, d)))
 				continue;
 			JUDGE(9, plan_deletes(plan, d, f));
 		}

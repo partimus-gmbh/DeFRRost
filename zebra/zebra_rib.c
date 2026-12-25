@@ -1344,6 +1344,18 @@ static void rib_process_import_table_del_kernel(struct route_node *rn, struct ro
 	}
 }
 
+/*
+ * The kernel lost an entry, and no answer has told of it yet: that is for the
+ * answer about the entry that has its place in the FIB now.
+ */
+static void rib_pass_on_loss(struct route_entry *from, struct route_entry *to)
+{
+	if (!from || from == to || !CHECK_FLAG(from->status, ROUTE_ENTRY_SEND_NHT_REMOVAL))
+		return;
+	UNSET_FLAG(from->status, ROUTE_ENTRY_SEND_NHT_REMOVAL);
+	SET_FLAG(to->status, ROUTE_ENTRY_SEND_NHT_REMOVAL);
+}
+
 /* Core function for processing routing information base. */
 static void rib_process(struct route_node *rn)
 {
@@ -1537,16 +1549,10 @@ static void rib_process(struct route_node *rn)
 			 * quick interface flap and zebra was unable to
 			 * finish up processing the down event before
 			 * new up events have come in.
-			 *
-			 * An entry the kernel lost and that has no result yet
-			 * leaves the word about it to the one that takes its
-			 * place.
 			 */
-			if (new_selected &&
-			    ((CHECK_FLAG(old_selected->status, ROUTE_ENTRY_REMOVED) &&
-			      RSYSTEM_ROUTE(old_selected->type)) ||
-			     CHECK_FLAG(old_selected->status, ROUTE_ENTRY_SEND_NHT_REMOVAL)))
-				SET_FLAG(new_selected->status, ROUTE_ENTRY_SEND_NHT_REMOVAL);
+			if (new_selected && CHECK_FLAG(old_selected->status, ROUTE_ENTRY_REMOVED) &&
+			    RSYSTEM_ROUTE(old_selected->type))
+				SET_FLAG(old_selected->status, ROUTE_ENTRY_SEND_NHT_REMOVAL);
 
 			/*
 			 * If we're removing the old entry, we should tell
@@ -1578,6 +1584,12 @@ static void rib_process(struct route_node *rn)
 		zsend_route_notify_owner(rn, proto_re_changed,
 					 ZAPI_ROUTE_BETTER_ADMIN_WON, info->afi,
 					 info->safi);
+	}
+
+	/* an entry that stays in the FIB has lost nothing with the selected one */
+	if (new_fib && new_fib != old_fib) {
+		rib_pass_on_loss(old_selected, new_fib);
+		rib_pass_on_loss(old_fib, new_fib);
 	}
 
 	/* Update fib according to selection results */

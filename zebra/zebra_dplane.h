@@ -1142,7 +1142,9 @@ enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool
  * Look at ifp's protodown in the kernel. The look shows what every request
  * made before it did, and nothing of those after it. The answer goes from the
  * kernel provider straight to zebra, DPLANE_OP_INTF_PROTODOWN_READ with
- * number as its dplane_ctx_get_intf_pd_seq(). It is a reading only if
+ * number as its dplane_ctx_get_intf_pd_seq(). Each look that was queued gets
+ * one, whatever becomes of its request: who waits for it needs no limit. Only
+ * the end of zebra drops looks. It is a reading only if
  * dplane_ctx_get_ifp_protodown_set() says so: then it has the flag, the
  * kernel's reasons and the device's flags.
  */
