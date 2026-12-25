@@ -4285,6 +4285,35 @@ static bool told_unsupported(void)
 }
 
 /* A sub-interface of the port in a bridge: its frames pass the port's filters by. */
+/* A closed port in no bridge and a sub-interface in one: no EVI opens its VLAN. */
+static bool told_stays_closed(void)
+{
+	static const char *const want[] = {
+		"enforced: stays-closed acc br",
+		/* the kernel tells no VLANs of a port that is in no bridge */
+		"enforced: stays-closed acc br",
+		"in-progress: vlans-asked port, stays-closed acc br",
+	};
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(want); i++) {
+		struct scene s = scene_bare();
+
+		close_port(&s);
+		show_closed(&s);
+		s.es.vlans.answers = s.es.vlans.evis = (struct zebra_tc_vlans){};
+		s.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+		s.devs[ACC - BR].lower = PORT;
+		if (i) {
+			s.es.vlans.port_seen = false;
+			s.es.vlans.doubt = ZEVPN_ROWS_DOUBT_ASKED;
+		}
+		s.devs[PORT - BR].bridge_known = i != 2;
+		ok = told_as(&s, want[i]) && ok;
+	}
+	return ok;
+}
+
 static bool told_on_top(void)
 {
 	struct scene tagged = scene_bare(), deep = scene_bare(), no_vxlan = scene_bare(),
@@ -4320,6 +4349,7 @@ static bool told_on_top(void)
 	bypass.devs[ACC - BR].lower = PORT;
 	bypass.es.role.reason = ZEVPN_ROLE_BYPASS;
 	ok = told_as(&bypass, "not-enforced: bypass port, on-top acc br") && ok;
+	ok = told_stays_closed() && ok;
 	/* the device beneath has no record: it can be one on the port */
 	gap.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
 	gap.devs[ACC - BR].lower = BR + DEVS;
@@ -4421,10 +4451,20 @@ static bool world_told(const struct zevpn_dp_view *view, const struct zevpn_dp_e
 	struct zevpn_dp_verdict verdict;
 
 	zevpn_dp_verdict(&verdict, view, es, 1000 * SEC);
-	/* a closed port needs nothing of the devices */
-	if (es->closed)
-		return verdict.uncovered.kind == ZEVPN_DP_REASON_START &&
-		       !verdict.uncovered.not_known;
+	/* a closed port needs nothing of the devices, but says which ones it keeps closed */
+	if (es->closed) {
+		const struct zevpn_dp_reason *last =
+			verdict.reason_count ? &verdict.reasons[verdict.reason_count - 1] : NULL;
+
+		want = says->on_top ? ZEVPN_DP_REASON_STAYS_CLOSED : ZEVPN_DP_REASON_START;
+		return verdict.uncovered.kind == want &&
+		       verdict.uncovered.not_known ==
+			       (!says->on_top && (says->not_known || says->unplaced)) &&
+		       says->on_top == (last && last->kind == ZEVPN_DP_REASON_STAYS_CLOSED) &&
+		       (!says->on_top || (verdict.uncovered.device && verdict.uncovered.bridge &&
+					  last->device == verdict.uncovered.device &&
+					  last->why_device == verdict.uncovered.bridge));
+	}
 	ok = verdict.uncovered.kind == want &&
 	     verdict.uncovered.not_known == (covered && (says->not_known || says->unplaced));
 	if (!covered)
@@ -4484,15 +4524,19 @@ static bool told_every_way(void)
 	return ok;
 }
 
-/* Every six passes in a row: a line when one begins, one when it is known to be over. */
+/* Every five passes in a row: a line when one begins, one when it is known to be over. */
 static bool warned_once(void)
 {
 	static const struct zevpn_dp_uncovered says[] = {
-		{ ZEVPN_DP_REASON_START },	     { ZEVPN_DP_REASON_START, .not_known = true },
-		{ ZEVPN_DP_REASON_PER_VNI, VX, BR }, { ZEVPN_DP_REASON_PER_VNI, VX_2, BR },
+		{ ZEVPN_DP_REASON_START },
+		{ ZEVPN_DP_REASON_START, .not_known = true },
+		{ ZEVPN_DP_REASON_PER_VNI, VX, BR },
+		{ ZEVPN_DP_REASON_PER_VNI, VX_2, BR },
 		{ ZEVPN_DP_REASON_ON_TOP, ACC, BR },
+		{ ZEVPN_DP_REASON_ON_TOP, PORT, BR },
+		{ ZEVPN_DP_REASON_STAYS_CLOSED, ACC, BR },
 	};
-	enum { PASSES = 6, KINDS = array_size(says) };
+	enum { PASSES = 5, KINDS = array_size(says) };
 	unsigned int all = 1;
 
 	for (unsigned int i = 0; i < PASSES; i++)
@@ -4502,7 +4546,10 @@ static bool warned_once(void)
 		unsigned int rest = n, had = 0;
 
 		for (unsigned int i = 0; i < PASSES; i++, rest /= KINDS) {
-			/* 1: a device for one VNI, whichever, 2: a sub-interface */
+			/*
+			 * 1: a device for one VNI, whichever, 2: a sub-interface, 3: the
+			 * same at a closed port
+			 */
 			unsigned int is = rest % KINDS, now = is / 2;
 			enum zevpn_dp_warning want = ZEVPN_DP_WARNING_NONE;
 
