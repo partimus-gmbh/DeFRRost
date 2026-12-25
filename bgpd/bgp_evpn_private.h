@@ -11,6 +11,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_evpn_vrf_import.h"
 
 /* An IP-VRF advertises its primary IP unless told not to (advertise-primary-ip). */
 #define BGP_EVPN_ADVERTISE_PIP_DEFAULT true
@@ -1293,9 +1294,12 @@ extern void bgp_evpn_import_route_in_vrfs(struct bgp_path_info *pi, int import);
 extern void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn,
 					      struct bgp_dest *rn, struct bgp_path_info *local_pi,
 					      const char *caller);
-extern int bgp_evpn_route_entry_install_if_vrf_match(struct bgp *bgp_vrf,
-						     struct bgp_path_info *pi,
-						     int install);
+extern bool bgp_evpn_vrf_import_ask(struct bgp *bgp_vrf, struct bgp_path_info *pi,
+				    enum evpn_vrf_import_answer *answer, struct ethaddr *rmac,
+				    bool *copy);
+extern void bgp_evpn_route_entry_update_in_vrf(struct bgp *bgp_vrf, struct bgp_path_info *pi);
+extern void bgp_evpn_route_entry_install_if_vrf_match(struct bgp *bgp_vrf,
+						      struct bgp_path_info *pi, int install);
 extern void bgp_evpn_import_type2_route(struct bgp_path_info *pi, int import);
 extern void bgp_evpn_xxport_delete_ecomm(void *val);
 extern int bgp_evpn_route_target_cmp(struct ecommunity *ecom1,

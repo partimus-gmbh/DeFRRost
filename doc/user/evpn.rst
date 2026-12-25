@@ -827,6 +827,77 @@ Before setting ``strip-symmetric``, mind the following:
   and that of ``all``. The same holds, with ``accept-symmetric``, for the
   hosts of a peer that sends with ``asymmetric-only``.
 
+.. _evpn-ipvrf-import:
+
+Which EVPN routes an IP-VRF imports
+-----------------------------------
+
+A MAC/IP route (route type 2) with an IP address or an IP prefix route (route
+type 5) with an import route target of an IP-VRF gets a route there only if
+this node can forward by it. bgpd forwards to a VTEP over VXLAN in the VNI the
+route names, with the Router's MAC as the inner destination address, or for an
+IP prefix route to its gateway IP. The first reason that applies keeps a route
+out. It stays in the EVPN table and is passed on as any other.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 15 65
+
+   * - Answer in JSON
+     - Route types
+     - The IP-VRF imports none because
+   * - ``stripped``
+     - 2
+     - it has ``receive`` set to ``strip-symmetric``
+   * - ``ownSiteOfOrigin``
+     - 2
+     - the route has the site of origin of this node's MAC-VRFs
+   * - ``localSegment``
+     - 2
+     - the Ethernet segment of the host is one of this node
+   * - ``vpnRoute``
+     - 5
+     - the route names no encapsulation and is handled as a VPN route
+   * - ``ownRouterMac``
+     - 2, 5
+     - the Router's MAC is one of this node
+   * - ``notVxlan``
+     - 2, 5
+     - it names encapsulations and VXLAN is not among them
+   * - ``noSecondLabel``
+     - 2
+     - its second label is missing or zero (RFC 9135 section 5.2)
+   * - ``notDirect``
+     - 5
+     - its overlay index is an ESI or a Router's MAC (label zero), which
+       bgpd does not resolve (RFC 9136 section 3.2), or its gateway IP is zero
+   * - ``noRouterMac``
+     - 2, 5
+     - the Router's MAC is missing or zero
+   * - ``groupRouterMac``
+     - 2, 5
+     - the Router's MAC is a multicast or the broadcast address
+
+An IP prefix route with a gateway IP needs none of the last five. The
+communities are those the inbound policy left: a policy that takes the Router's
+MAC from a route takes the route from the IP-VRFs.
+
+The detail of a route in ``show bgp l2vpn evpn route rd <RD> mac <MAC> ip <IP>``
+and ``... prefix <PREFIX>`` says for each IP-VRF that keeps it out why. In JSON
+``vrfImport`` has the ``answer`` of every IP-VRF with a matching import route
+target, ``import`` with the ``routerMac`` in use, and whether it holds a
+``copy``. A route without a reachable next hop is in no IP-VRF and has
+``vrfImportNotAsked``.
+
+A host on an Ethernet segment of other nodes is reached by all VTEPs of the
+segment that route for the tenant: those whose Ethernet A-D routes name the
+segment and from which the IP-VRF has a host on some Ethernet segment, which
+gives their Router's MAC. A VTEP whose L3VNI is down, or that announces only
+hosts off the segments or IP prefix routes, gets no traffic for the segment's
+hosts in the tenant. ``show bgp l2vpn evpn es-vrf
+json`` has the members as ``ipv4Vteps`` and ``ipv6Vteps``, for the hosts of
+each address family.
+
 .. _evpn-static-rt5:
 
 Static EVPN IP prefix routes

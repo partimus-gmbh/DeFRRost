@@ -12,7 +12,8 @@
  * and of the EVPN NLRI:
  * - MAC/IP routes of an IPv4 and an IPv6 host with the L3VNI as second
  *   label, one with another second label (a downstream VNI), one whose
- *   Router's MAC a case makes a local MAC, one with one label;
+ *   Router's MAC a case makes a local MAC, one with one label, which no
+ *   IP-VRF takes;
  * - IP prefix routes of both families.
  * All carry the route targets of bd100 and of RED's IP-VRF and one site of
  * origin.
@@ -608,7 +609,8 @@ static bool bd_copies(const struct route *r, unsigned int due)
 static bool let_in(const struct route *r)
 {
 	return now.held && reachable && now.l3vni && now.own_rt &&
-	       !(mac_is_local && r->rmac == &moving_rmac) && (r->prefix_route || !now.own_site);
+	       !(mac_is_local && r->rmac == &moving_rmac) && (r->prefix_route || !now.own_site) &&
+	       r->l3label && r->rmac;
 }
 
 /* The promise for every route after what: false and a line where it is broken. */
@@ -1203,7 +1205,7 @@ static bool by_group(const struct bgp_evpn_es *es)
 	struct bgp_evpn_es_vrf *es_vrf = NULL;
 	bool use = false, active = false;
 
-	bgp_evpn_es_vrf_use_nhg(red, &es->esi, &use, &active, &es_vrf);
+	bgp_evpn_es_vrf_use_nhg(red, &es->esi, false, &use, &active, &es_vrf);
 	return use;
 }
 
@@ -1944,6 +1946,16 @@ static void own_index_check(const char *what, struct route *r, const char *gatew
 	char name[200];
 
 	pi = blue_route(r, &evp, &prd);
+	if (r->prefix_route && r->esi) {
+		/* the segment is not resolved: RED has no copy that BLUE could import */
+		snprintfrr(name, sizeof(name), "%s: %s, BLUE has none", what, r->name);
+		check(name, !pi);
+		key_of(r, &evp, &prd);
+		snprintfrr(name, sizeof(name), "%s: %s, the received route keeps its own", what,
+			   r->name);
+		check(name, index_sent(received(r), &evp, &prd, r->esi, NULL));
+		return;
+	}
 	snprintfrr(name, sizeof(name), "%s: %s, BLUE advertises it", what, r->name);
 	check(name, !!pi);
 	snprintfrr(name, sizeof(name), "%s: %s, BLUE's route has its own overlay index", what,
@@ -1983,6 +1995,21 @@ static void own_index_cases(void)
 {
 	static esi_t esi;
 	static struct route from_peer[] = {
+		{ .name = "an IPv4 prefix",
+		  .address = "10.6.3.0/24",
+		  .prefix_route = true,
+		  .l3label = L3VNI,
+		  .rmac = &peer_rmac },
+		{ .name = "an IPv6 prefix",
+		  .address = "2001:db8:6:3::/64",
+		  .prefix_route = true,
+		  .l3label = L3VNI,
+		  .rmac = &peer_rmac },
+		{ .name = "an IPv4 prefix with a gateway",
+		  .address = "10.6.2.0/24",
+		  .prefix_route = true,
+		  .l3label = L3VNI,
+		  .gateway = "10.1.1.77" },
 		{ .name = "an IPv4 prefix with a segment",
 		  .address = "10.6.1.0/24",
 		  .prefix_route = true,
@@ -1995,11 +2022,6 @@ static void own_index_cases(void)
 		  .l3label = L3VNI,
 		  .rmac = &peer_rmac,
 		  .esi = &esi },
-		{ .name = "an IPv4 prefix with a gateway",
-		  .address = "10.6.2.0/24",
-		  .prefix_route = true,
-		  .l3label = L3VNI,
-		  .gateway = "10.1.1.77" },
 		{ .name = "an IPv6 prefix with a gateway",
 		  .address = "2001:db8:6:2::/64",
 		  .prefix_route = true,

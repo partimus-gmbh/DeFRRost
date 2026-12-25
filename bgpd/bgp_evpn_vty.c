@@ -25,6 +25,7 @@
 #include "bgpd/bgp_evpn_vty.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_evpn_vrf_import.h"
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_domain.h"
 #include "bgpd/bgp_evpn_domain_status.h"
@@ -2113,6 +2114,75 @@ static void evpn_show_routes_vni(struct vty *vty, struct bgp *bgp, vni_t vni,
 }
 
 /*
+ * The answer of the import for a received MAC/IP route with an IP address or
+ * IP prefix route, for each IP-VRF that imports by its route targets. It is
+ * asked now and not remembered: a copy that differs from it is seen.
+ */
+static void evpn_route_vrf_import_show(struct vty *vty, struct bgp_path_info *pi, json_object *json)
+{
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(pi->net);
+	json_object *json_vrfs, *json_vrf;
+	enum evpn_vrf_import_answer answer;
+	struct listnode *node;
+	struct ethaddr rmac;
+	struct bgp *bgp_vrf;
+	const char *name;
+	bool copy;
+
+	if (pi->type != ZEBRA_ROUTE_BGP || pi->sub_type != BGP_ROUTE_NORMAL ||
+	    (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE &&
+	     evp->prefix.route_type != BGP_EVPN_IP_PREFIX_ROUTE) ||
+	    !(is_evpn_prefix_ipaddr_v4(evp) || is_evpn_prefix_ipaddr_v6(evp)))
+		return;
+
+	if (!CHECK_FLAG(pi->flags, BGP_PATH_VALID)) {
+		if (json)
+			json_object_string_add(json, "vrfImportNotAsked", "pathNotValid");
+		return;
+	}
+
+	json_vrfs = json ? json_object_new_array() : NULL;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
+		if (!bgp_evpn_vrf_import_ask(bgp_vrf, pi, &answer, &rmac, &copy))
+			continue;
+		name = bgp_vrf->name ? bgp_vrf->name : VRF_DEFAULT_NAME;
+		if (!json) {
+			if (answer != EVPN_VRF_IMPORT)
+				vty_out(vty, "      Not imported into VRF %s: %s\n", name,
+					evpn_vrf_import_answer_text(answer));
+			continue;
+		}
+		json_vrf = json_object_new_object();
+		json_object_string_add(json_vrf, "vrf", name);
+		json_object_string_add(json_vrf, "answer", evpn_vrf_import_answer_name(answer));
+		if (answer == EVPN_VRF_IMPORT)
+			json_object_string_addf(json_vrf, "routerMac", "%pEA", &rmac);
+		json_object_boolean_add(json_vrf, "copy", copy);
+		json_object_array_add(json_vrfs, json_vrf);
+	}
+	if (json)
+		json_object_object_add(json, "vrfImport", json_vrfs);
+}
+
+/* One path of the EVPN table. json_paths: the array that gets its object. */
+static void evpn_route_detail_show(struct vty *vty, struct bgp *bgp, struct bgp_dest *dest,
+				   struct bgp_path_info *pi, json_object *json_paths)
+{
+	json_object *json = NULL;
+	size_t n;
+
+	route_vty_out_detail(vty, bgp, dest, bgp_dest_get_prefix(dest), pi, AFI_L2VPN, SAFI_EVPN,
+			     RPKI_NOT_BEING_USED, json_paths, NULL, 0);
+	if (json_paths) {
+		n = json_object_array_length(json_paths);
+		if (!n)
+			return;
+		json = json_object_array_get_idx(json_paths, n - 1);
+	}
+	evpn_route_vrf_import_show(vty, pi, json);
+}
+
+/*
  * Display BGP EVPN routing table -- across all RDs for a given IP
  * prefix (vty handler).
  */
@@ -2163,8 +2233,7 @@ static void evpn_show_route_rd_all_prefix(struct vty *vty, struct bgp *bgp,
 			if (json)
 				json_path = json_object_new_array();
 
-			route_vty_out_detail(vty, bgp, rn, bgp_dest_get_prefix(rn), pi, afi, safi,
-					     RPKI_NOT_BEING_USED, json_path, NULL, 0);
+			evpn_route_detail_show(vty, bgp, rn, pi, json_path);
 
 			if (json)
 				json_object_array_add(json_paths, json_path);
@@ -2251,8 +2320,7 @@ static void evpn_show_route_rd_macip(struct vty *vty, struct bgp *bgp,
 		if (json)
 			json_path = json_object_new_array();
 
-		route_vty_out_detail(vty, bgp, dest, bgp_dest_get_prefix(dest), pi, afi, safi,
-				     RPKI_NOT_BEING_USED, json_path, NULL, 0);
+		evpn_route_detail_show(vty, bgp, dest, pi, json_path);
 
 		if (json)
 			json_object_array_add(json_paths, json_path);
@@ -2314,8 +2382,7 @@ static void evpn_show_route_rd_prefix(struct vty *vty, struct bgp *bgp, struct p
 		if (json)
 			json_path = json_object_new_array();
 
-		route_vty_out_detail(vty, bgp, rn, bgp_dest_get_prefix(rn), pi, afi, safi,
-				     RPKI_NOT_BEING_USED, json_path, NULL, 0);
+		evpn_route_detail_show(vty, bgp, rn, pi, json_path);
 
 		if (json)
 			json_object_array_add(json_paths, json_path);
@@ -2432,9 +2499,7 @@ static void evpn_show_route_rd(struct vty *vty, struct bgp *bgp, struct prefix_r
 				if (json)
 					json_path = json_object_new_array();
 
-				route_vty_out_detail(vty, bgp, dest, bgp_dest_get_prefix(dest), pi,
-						     afi, safi, RPKI_NOT_BEING_USED, json_path,
-						     NULL, 0);
+				evpn_route_detail_show(vty, bgp, dest, pi, json_path);
 
 				if (json)
 					json_object_array_add(json_paths, json_path);
@@ -2601,8 +2666,7 @@ static void evpn_show_route_rd_all_macip(struct vty *vty, struct bgp *bgp,
 			if (json)
 				json_path = json_object_new_array();
 
-			route_vty_out_detail(vty, bgp, dest, p, pi, AFI_L2VPN, SAFI_EVPN,
-					     RPKI_NOT_BEING_USED, json_path, NULL, 0);
+			evpn_route_detail_show(vty, bgp, dest, pi, json_path);
 
 			if (json)
 				json_object_array_add(json_paths, json_path);
@@ -2776,11 +2840,8 @@ static void evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type, uin
 						json_path = json_object_new_array();
 
 					if (detail) {
-						route_vty_out_detail(vty, bgp, dest,
-								     bgp_dest_get_prefix(dest), pi,
-								     AFI_L2VPN, SAFI_EVPN,
-								     RPKI_NOT_BEING_USED,
-								     json_path, NULL, 0);
+						evpn_route_detail_show(vty, bgp, dest, pi,
+								       json_path);
 					} else
 						route_vty_out(vty, p, pi, 0, NULL, SAFI_EVPN,
 							      json_path, false, rd_str);
