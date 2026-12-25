@@ -1382,10 +1382,10 @@ static void remote_host(vni_t vni, uint8_t last)
 /* The kernel tells of a host behind the port, and of its neighbor on an SVI */
 static void local_mac(vlanid_t vlan, uint8_t last)
 {
-	struct ethaddr mac = host_mac(last);
+	const struct ethaddr mac = host_mac(last);
+	const struct zfdb_br_about about = zfdb_br_about(if_now(BR), vlan, &mac);
 
-	zebra_vxlan_local_mac_add_update(if_now(HOST_PORT), if_now(BR), &mac, vlan, false, false,
-					 false);
+	zebra_vxlan_local_mac_add_update(&about, if_now(HOST_PORT), false, false, false);
 }
 
 static void local_neigh(ifindex_t svi_index, uint8_t last)

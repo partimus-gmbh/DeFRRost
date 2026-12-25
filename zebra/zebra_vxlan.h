@@ -262,14 +262,12 @@ extern void zebra_vxlan_svi_up(struct interface *ifp);
  * the instances find: it is up again or has another MAC, or it is in another VRF.
  */
 extern void zebra_vxlan_svi_vrf_changed(struct interface *svi);
-extern int zebra_vxlan_local_mac_add_update(struct interface *ifp,
-					    struct interface *br_if,
-					    struct ethaddr *mac, vlanid_t vid,
-					    bool sticky, bool local_inactive,
-						bool dp_static);
-extern int zebra_vxlan_local_mac_del(struct interface *ifp,
-				     struct interface *br_if,
-				     struct ethaddr *mac, vlanid_t vid);
+struct zfdb_br_about;
+/* A host's row on the port ifp is there, or is gone: about is what it is about */
+extern int zebra_vxlan_local_mac_add_update(const struct zfdb_br_about *about,
+					    struct interface *ifp, bool sticky,
+					    bool local_inactive, bool dp_static);
+extern int zebra_vxlan_local_mac_del(const struct zfdb_br_about *about);
 extern int zebra_vxlan_check_readd_vtep(struct interface *ifp, vni_t vni, struct ipaddr *vtep_ip);
 extern void zebra_vxlan_if_up(struct interface *ifp);
 extern int zebra_vxlan_if_add(struct interface *ifp);

@@ -579,6 +579,55 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 		zneigh_row_heard(ifp, &ip, &none, false);
 }
 
+/*
+ * A row of a bridge on a port that is no VXLAN device, or of a port that zebra
+ * does not have: port is NULL then. The row itself says which bridge it is
+ * about, and with that the one L2 instance and its MAC. The owner of the
+ * bridge's rows hears it first, whoever has the port.
+ *
+ * A host is learned where zebra has the port in that bridge too. Else nothing
+ * is lost: the row is older than the port's move, or its own message comes
+ * behind the port's. A row that goes ends a host by its own word alone.
+ */
+static void zebra_neigh_bridge_row(const struct zebra_dplane_ctx *ctx, struct interface *port)
+{
+	const struct interface *br_if = zfdb_row_bridge(dplane_ctx_mac_get_row(ctx));
+	const struct zfdb_br_word word = {
+		.read = dplane_ctx_mac_get_of_read(ctx),
+		.port = dplane_ctx_get_ifindex(ctx),
+		.is_static = dplane_ctx_mac_get_dp_static(ctx),
+		.watched = dplane_ctx_mac_get_dp_watched(ctx),
+		.inactive = dplane_ctx_mac_get_local_inactive(ctx),
+	};
+	bool there = dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_INSTALL;
+	const struct zebra_if *zif = port ? port->info : NULL;
+	struct zfdb_br_about about;
+
+	/* a row of the port's own table names no bridge and is no host's */
+	if (!br_if)
+		return;
+	/* an address of the bridge's own port */
+	if (there && (dplane_ctx_mac_get_ndm_state(ctx) & ZEBRA_NUD_PERMANENT))
+		return;
+
+	about = zfdb_br_about(br_if, dplane_ctx_mac_get_vlan(ctx), dplane_ctx_mac_get_addr(ctx));
+	if (!there) {
+		if (zfdb_br_row_gone(&about, word.port))
+			zebra_vxlan_local_mac_del(&about);
+		return;
+	}
+	if (!zfdb_br_row_heard(&about, &word))
+		return;
+	if (!zif || zif->brslave_info.br_if != br_if) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("MAC %pEA in VLAN %u of %s is not learned, port %u is not in it here",
+				   &about.mac, about.vlan, br_if->name, word.port);
+		return;
+	}
+	zebra_vxlan_local_mac_add_update(&about, port, dplane_ctx_mac_is_sticky(ctx),
+					 word.inactive, word.is_static);
+}
+
 static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 {
 	ifindex_t ndm_ifindex;
@@ -591,14 +640,9 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	struct zebra_vxlan_vni *vnip;
 	struct ethaddr mac;
 	const struct ipaddr *vtep_ip;
-	bool sticky;
-	bool local_inactive;
-	bool dp_static;
-	uint32_t vid;
 	uint32_t nhg_id;
 	int dst_present;
 	uint16_t ndm_state;
-	uint8_t ndm_flags;
 
 	ndm_ifindex = dplane_ctx_get_ifindex(ctx);
 	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ndm_ifindex);
@@ -629,16 +673,17 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	if (!is_evpn_enabled())
 		return;
 
-	/* The interface should exist. */
-	if (!ifp || !ifp->info)
+	if (!ifp || !ifp->info || !IS_ZEBRA_IF_VXLAN(ifp)) {
+		zebra_neigh_bridge_row(ctx, ifp);
 		return;
+	}
 
 	/*
 	 * A station's row of a VXLAN device, in a bridge or not: whoever wrote
 	 * it, no entry follows from it. Flood entries and groups go on below.
 	 */
 	mac = *dplane_ctx_mac_get_addr(ctx);
-	if (IS_ZEBRA_IF_VXLAN(ifp) && !is_zero_mac(&mac) && !is_mcast_mac(&mac)) {
+	if (!is_zero_mac(&mac) && !is_mcast_mac(&mac)) {
 		zfdb_row_heard(ifp, dplane_ctx_mac_get_vni(ctx), dplane_ctx_mac_get_vlan(ctx),
 			       &mac, dplane_ctx_mac_get_row(ctx), op == DPLANE_OP_NEIGH_INSTALL);
 		return;
@@ -662,7 +707,7 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	vni = dplane_ctx_mac_get_vni(ctx);
 
 	/* For per vni device, vni comes from device itself */
-	if (IS_ZEBRA_IF_VXLAN(ifp) && IS_ZEBRA_VXLAN_IF_VNI(zif)) {
+	if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
 		vnip = zebra_vxlan_if_vni_find(zif, 0);
 		vni = vnip->vni;
 	}
@@ -672,20 +717,10 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	/* Check if this is a mcast group update (svd case) */
 	vni_mcast_grp = is_mac_vni_mcast_group(&mac, vni, vtep_ip);
 
-	sticky = dplane_ctx_mac_is_sticky(ctx);
-	local_inactive = dplane_ctx_mac_get_local_inactive(ctx);
-	dp_static = dplane_ctx_mac_get_dp_static(ctx);
-	vid = dplane_ctx_mac_get_vlan(ctx);
 	nhg_id = dplane_ctx_mac_get_nhg_id(ctx);
 	dst_present = dplane_ctx_mac_get_dst_present(ctx);
 	ndm_state = dplane_ctx_mac_get_ndm_state(ctx);
-	ndm_flags = dplane_ctx_mac_get_ndm_flags(ctx);
 
-	/* If add or update, do accordingly if learnt on a "local" interface; if
-	 * the notification is over VxLAN, this has to be related to
-	 * multi-homing,
-	 * so perform an implicit delete of any local entry (if it exists).
-	 */
 	if (op == DPLANE_OP_NEIGH_INSTALL) {
 		/* Drop "permanent" entries. */
 		if (!vni_mcast_grp && (ndm_state & ZEBRA_NUD_PERMANENT)) {
@@ -701,40 +736,23 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 			return;
 		}
 
-		if (IS_ZEBRA_IF_VXLAN(ifp)) {
-			if (dst_present && vni_mcast_grp) {
-				if (IS_IPADDR_V4(vtep_ip)) {
-					zebra_vxlan_if_vni_mcast_group_set(ifp, vni,
-									   &vtep_ip->ipaddr_v4,
-									   true);
-					/* IPV6 mcast is not supported with EVPNv6 */
-				} else if (IS_IPADDR_V6(vtep_ip)) {
-					if (IS_ZEBRA_DEBUG_KERNEL)
-						zlog_debug("%s ifp %s vni %u IPv6 address %pIA is not supported",
-							   __func__, ifp->name, vni, vtep_ip);
-				}
+		if (dst_present && vni_mcast_grp) {
+			if (IS_IPADDR_V4(vtep_ip)) {
+				zebra_vxlan_if_vni_mcast_group_set(ifp, vni, &vtep_ip->ipaddr_v4,
+								   true);
+				/* IPV6 mcast is not supported with EVPNv6 */
+			} else if (IS_IPADDR_V6(vtep_ip)) {
+				if (IS_ZEBRA_DEBUG_KERNEL)
+					zlog_debug("%s ifp %s vni %u IPv6 address %pIA is not supported",
+						   __func__, ifp->name, vni, vtep_ip);
 			}
-			return;
 		}
-
-		const struct zfdb_br_word word = {
-			.read = dplane_ctx_mac_get_of_read(ctx),
-			.port = ifp->ifindex,
-			.is_static = dp_static,
-			.watched = dplane_ctx_mac_get_dp_watched(ctx),
-			.inactive = local_inactive,
-		};
-
-		if (zfdb_br_row_heard(br_if, vid, &mac, &word))
-			zebra_vxlan_local_mac_add_update(ifp, br_if, &mac, vid, sticky,
-							 local_inactive, dp_static);
 		return;
 	}
 
 	/*
 	 * This is a delete notification. With a destination it is a flood
-	 * entry of the VXLAN device, which may have to be added again, or a
-	 * group's. On an access port the MAC is deleted.
+	 * entry, which may have to be added again, or a group's.
 	 */
 	if (nhg_id)
 		return;
@@ -759,10 +777,4 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 		}
 		return;
 	}
-
-	if (IS_ZEBRA_IF_VXLAN(ifp))
-		return;
-
-	if (zfdb_br_row_gone(br_if, vid, &mac, ifp))
-		zebra_vxlan_local_mac_del(ifp, br_if, &mac, vid);
 }
