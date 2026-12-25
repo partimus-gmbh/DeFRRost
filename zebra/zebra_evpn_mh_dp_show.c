@@ -126,10 +126,21 @@ static void dp_why_text(struct fbuf *fb, const struct zevpn_dp_reason *reason)
 		break;
 	case ZEVPN_DP_WHY_STOPS:
 		bprintfrr(fb, ": nothing else stops its frames yet");
+		if (reason->has_vid)
+			bprintfrr(fb, ", so broadcast of VLAN %u stays closed", reason->vid);
 		break;
 	}
 	if (reason->held_until)
 		bprintfrr(fb, ", held until %s", dp_time(at, reason->held_until));
+}
+
+/* Of a peer: its broadcast comes back to the site meanwhile. Of a VLAN: that one waits. */
+static void dp_whose_text(struct fbuf *fb, const struct zevpn_dp_reason *reason)
+{
+	if (reason->peer.ipa_type != IPADDR_NONE)
+		bprintfrr(fb, " (peer %pIA)", &reason->peer);
+	if (reason->has_vid && reason->why != ZEVPN_DP_WHY_STOPS)
+		bprintfrr(fb, " (VLAN %u)", reason->vid);
 }
 
 static void dp_reason_text(struct fbuf *fb, const struct zevpn_dp_verdict *verdict,
@@ -153,8 +164,17 @@ static void dp_reason_text(struct fbuf *fb, const struct zevpn_dp_verdict *verdi
 	case ZEVPN_DP_REASON_QDISCS:
 		bprintfrr(fb, "the qdiscs cannot be read");
 		break;
+	case ZEVPN_DP_REASON_VLANS_FAILED:
+		bprintfrr(fb, "the VLANs of %s cannot be read", dev);
+		if (reason->has_vid)
+			bprintfrr(fb, ", broadcast of VLAN %u stays closed", reason->vid);
+		break;
+	case ZEVPN_DP_REASON_VLANS_ASKED:
+		bprintfrr(fb, "the VLANs of %s are not known yet", dev);
+		break;
 	case ZEVPN_DP_REASON_STRAY:
 		bprintfrr(fb, "an old filter at preference %u on %s stays", reason->pref, dev);
+		dp_whose_text(fb, reason);
 		break;
 	case ZEVPN_DP_REASON_NOT_KNOWN:
 		bprintfrr(fb, "%s not known yet", dev);
@@ -182,12 +202,14 @@ static void dp_reason_text(struct fbuf *fb, const struct zevpn_dp_verdict *verdi
 		break;
 	case ZEVPN_DP_REASON_NO_INDEX:
 		bprintfrr(fb, "no free peer index");
+		dp_whose_text(fb, reason);
 		break;
 	case ZEVPN_DP_REASON_NO_CLEAR:
 		bprintfrr(fb, "the mark is not cleared on %s", dev);
 		break;
 	case ZEVPN_DP_REASON_MISSING:
 		bprintfrr(fb, "preference %u on %s is missing", reason->pref, dev);
+		dp_whose_text(fb, reason);
 		break;
 	case ZEVPN_DP_REASON_FOREIGN:
 		bprintfrr(fb, "a filter of another at preference %u on %s", reason->pref, dev);

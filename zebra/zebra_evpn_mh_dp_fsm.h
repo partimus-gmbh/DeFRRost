@@ -480,8 +480,8 @@ struct zevpn_dp_loop {
 /* the tries of a device before its writes are held, and the longest hold */
 #define ZEVPN_DP_FREE_TRIES 4
 #define ZEVPN_DP_HOLD_MAX   10000000
-/* the longest hold of a marker that has no clear */
-#define ZEVPN_DP_HOLD_MARKER 1000000
+/* the longest hold of a marker that has no clear, and of what closes a VLAN that is open */
+#define ZEVPN_DP_HOLD_SHORT 1000000
 /* without a write for so long a device is tried freely again */
 #define ZEVPN_DP_HOLD_FORGET 60000000
 /* what the start waits for has to hold for so long, and how long it waits */
@@ -603,8 +603,12 @@ enum zevpn_dp_reason_kind {
 	ZEVPN_DP_REASON_QDISCS,
 	/* not enforced: a filter nobody wants at pref on device stays: why */
 	ZEVPN_DP_REASON_STRAY,
+	/* unknown: the kernel does not tell the VLANs of the port */
+	ZEVPN_DP_REASON_VLANS_FAILED,
 	/* in progress: device is not known yet, had no look or was not there */
 	ZEVPN_DP_REASON_NOT_KNOWN,
+	/* in progress: the kernel is asked for the VLANs of the port */
+	ZEVPN_DP_REASON_VLANS_ASKED,
 	/* none: the port is in no bridge */
 	ZEVPN_DP_REASON_NOT_BRIDGED,
 	/* none: no VXLAN device in the bridge device */
@@ -661,7 +665,7 @@ enum zevpn_dp_why {
 	ZEVPN_DP_WHY_WAITS,
 	/* kept while a fact of the device is not known */
 	ZEVPN_DP_WHY_NOT_KNOWN,
-	/* kept while nothing that was seen stops what this one does */
+	/* kept while nothing that was seen stops what this one does: the VLAN stays closed */
 	ZEVPN_DP_WHY_STOPS,
 };
 
@@ -669,6 +673,10 @@ struct zevpn_dp_reason {
 	enum zevpn_dp_reason_kind kind;
 	ifindex_t device;
 	uint16_t pref;
+	/* STRAY, MISSING: of this peer, or of this VLAN, if it is of one */
+	struct ipaddr peer;
+	bool has_vid;
+	vlanid_t vid;
 	unsigned int count;
 	int64_t since;
 	enum zevpn_dp_why why;

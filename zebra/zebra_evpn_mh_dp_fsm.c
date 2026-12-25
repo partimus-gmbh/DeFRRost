@@ -783,6 +783,8 @@ struct dp_port {
 	struct zevpn_rows_plan rows;
 	/* the indexes no VXLAN device there marks with: a drop of one stops nothing */
 	uint32_t unmarked[ZEVPN_ROWS_INDEX_WORDS];
+	/* a frame of a VLAN that is to be closed was not seen to be stopped */
+	bool leaks;
 };
 
 struct dp_ctx {
@@ -1368,6 +1370,34 @@ static void rows_facts(struct dp_rows_facts *f, const struct dp_ctx *ctx, const 
 	rows->untagged = es->vlans.untagged;
 }
 
+/*
+ * All-active with one answer for all is none: the holds of its writes are those
+ * of a filter that is only missing. What a peer sent does not count either.
+ */
+static bool port_leaks(const struct dp_port *port, const struct zevpn_rows_facts *facts)
+{
+	const enum zebra_tc_vlan_place chain = ZEBRA_TC_VLANS_CHAIN;
+	const struct zevpn_rows_plan *rows = &port->rows;
+	uint64_t leaks = 0;
+
+	if (!facts->segment || (!facts->closed && zebra_tc_vlans_none(&facts->evis)))
+		return false;
+	if (!facts->closed) {
+		for (unsigned int d = 0; d < facts->dev_count; d++)
+			leaks |= !facts->devs[d].known || !facts->devs[d].marker;
+		return leaks || rows->put[chain].tagged || rows->put[chain].all ||
+		       !zebra_tc_vlans_none(&rows->del[chain].accept) ||
+		       (rows->want_jump && !facts->jump);
+	}
+	for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++) {
+		uint64_t shut = ~rows->want[ZEBRA_TC_VLANS_OUT].accept.w[i] & ~rows->closed.w[i];
+
+		/* the tag 0 belongs to the native VLAN */
+		leaks |= i ? shut : shut & ~UINT64_C(1);
+	}
+	return leaks;
+}
+
 /* The wants of the VXLAN devices have to be there: they say which markers stay. */
 static void ctx_ports(struct dp_ctx *ctx)
 {
@@ -1388,6 +1418,7 @@ static void ctx_ports(struct dp_ctx *ctx)
 		port->ifindex = dev->dev->ifindex;
 		port->bridge = es ? dev_bridge(dev->dev) : IFINDEX_INTERNAL;
 		zevpn_rows_decide(&port->rows, &f.facts);
+		port->leaks = port_leaks(port, &f.facts);
 		for (unsigned int w = 0; w < ZEVPN_ROWS_INDEX_WORDS; w++) {
 			port->unmarked[w] = UINT32_MAX;
 			for (unsigned int d = 0; d < darr_len(f.devs); d++)
@@ -1590,7 +1621,7 @@ static struct zevpn_dp_loop_dev *loop_dev(const struct zevpn_dp_loop *loop, ifin
  * The time until which a write on the device is held, 0: it is not. A marker
  * without a clear does harm: its delete is held a second at most.
  */
-static int64_t write_held(const struct zevpn_dp_view *view, ifindex_t ifindex, bool uncleared,
+static int64_t write_held(const struct zevpn_dp_view *view, ifindex_t ifindex, bool soon,
 			  int64_t now)
 {
 	const struct zevpn_dp_loop_dev *dev = loop_dev(view->loop, ifindex);
@@ -1600,8 +1631,8 @@ static int64_t write_held(const struct zevpn_dp_view *view, ifindex_t ifindex, b
 	if (!dev || !tried_for_same(&dev->tried_for, &tried))
 		return 0;
 	until = dev->held_until;
-	if (uncleared)
-		until = MIN(until, dev->last_try + ZEVPN_DP_HOLD_MARKER);
+	if (soon)
+		until = MIN(until, dev->last_try + ZEVPN_DP_HOLD_SHORT);
 	return now < until ? until : 0;
 }
 
@@ -1777,6 +1808,54 @@ void zevpn_dp_plan_fini(struct zevpn_dp_plan *plan)
 }
 
 /* What the VXLAN devices need, or what all others do */
+/* What is written there closes a port: it is that, its bridge or a VXLAN device there. */
+static bool dev_closes(const struct dp_ctx *ctx, const struct dp_dev *dev)
+{
+	const struct dp_dev *bridge = dev ? ctx_bridge(ctx, dev->dev) : NULL;
+	ifindex_t at = bridge ? bridge->dev->ifindex : IFINDEX_INTERNAL;
+
+	for (unsigned int i = 0; dev && i < darr_len(ctx->ports); i++) {
+		const struct dp_port *port = &ctx->ports[i];
+		bool there = at != IFINDEX_INTERNAL && port->bridge == at &&
+			     (at == dev->dev->ifindex || dev_vxlan(dev->dev));
+
+		/* a closed one needs its own two hooks alone */
+		if (port->leaks && (port->ifindex == dev->dev->ifindex ||
+				    (there && port->rows.want[ZEBRA_TC_VLANS_CHAIN].all) ||
+				    (there && port->rows.want[ZEBRA_TC_VLANS_CHAIN].tagged)))
+			return true;
+	}
+	return false;
+}
+
+/* The write is not made before until, 0: now. */
+static bool plan_held_back(struct zevpn_dp_plan *plan, int64_t until)
+{
+	if (until && (!plan->held_until || until < plan->held_until))
+		plan->held_until = until;
+	return until;
+}
+
+/* What opens can wait longer than what closes. false: nothing is left to write. */
+static bool plan_vlans_split(struct zevpn_dp_plan *plan, struct zevpn_dp_write *write,
+			     int64_t puts_until, int64_t dels_until)
+{
+	struct zebra_tc_vlans puts = {}, dels = {};
+
+	for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++)
+		for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++) {
+			puts.w[i] |= write->vlans[p].put.w[i];
+			dels.w[i] |= write->vlans[p].del.w[i];
+		}
+	if (!zebra_tc_vlans_none(&puts) && plan_held_back(plan, puts_until))
+		for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++)
+			memset(&write->vlans[p].put, 0, sizeof(write->vlans[p].put));
+	if (!zebra_tc_vlans_none(&dels) && plan_held_back(plan, dels_until))
+		for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++)
+			memset(&write->vlans[p].del, 0, sizeof(write->vlans[p].del));
+	return zebra_tc_vlans_count(write->vlans);
+}
+
 static void plan_devs(struct zevpn_dp_plan *plan, const struct dp_ctx *ctx, bool vxlan, int64_t now)
 {
 	const struct zevpn_dp_view *view = ctx->view;
@@ -1784,7 +1863,7 @@ static void plan_devs(struct zevpn_dp_plan *plan, const struct dp_ctx *ctx, bool
 	for (unsigned int i = 0; i < view->pass->look_count; i++) {
 		const struct zebra_tc_look *look = &view->pass->looks[i];
 		const struct dp_dev *dev = ctx_dev(ctx, look->ifindex);
-		bool uncleared = dp_dev_uncleared(ctx, dev);
+		bool uncleared = dp_dev_uncleared(ctx, dev), closes = dev_closes(ctx, dev);
 		struct zevpn_dp_write *writes;
 
 		if ((dev && dev_vxlan(dev->dev)) != vxlan || !look_good(look) ||
@@ -1794,16 +1873,17 @@ static void plan_devs(struct zevpn_dp_plan *plan, const struct dp_ctx *ctx, bool
 		if (darr_len(writes))
 			darr_push(plan->needing, look->ifindex);
 		for (unsigned int j = 0; j < darr_len(writes); j++) {
-			int64_t until = write_held(view, look->ifindex,
-						   uncleared && write_unmarks(&writes[j]), now);
+			bool soon = closes || (uncleared && write_unmarks(&writes[j]));
+			int64_t until = write_held(view, look->ifindex, soon, now);
 
-			if (!until) {
+			if (writes[j].op == ZEVPN_DP_VLANS
+				    ? plan_vlans_split(plan, &writes[j],
+						       write_held(view, look->ifindex, false, now),
+						       until)
+				    : !plan_held_back(plan, until))
 				darr_push(plan->writes, writes[j]);
-				continue;
-			}
-			darr_free(writes[j].vlans);
-			if (!plan->held_until || until < plan->held_until)
-				plan->held_until = until;
+			else
+				darr_free(writes[j].vlans);
 		}
 		darr_free(writes);
 	}
@@ -2196,11 +2276,13 @@ enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind)
 	switch (kind) {
 	case ZEVPN_DP_REASON_START:
 	case ZEVPN_DP_REASON_NOT_KNOWN:
+	case ZEVPN_DP_REASON_VLANS_ASKED:
 	case ZEVPN_DP_REASON_CHANGED:
 		return ZEVPN_DP_IN_PROGRESS;
 	case ZEVPN_DP_REASON_STALE:
 	case ZEVPN_DP_REASON_UNREADABLE:
 	case ZEVPN_DP_REASON_QDISCS:
+	case ZEVPN_DP_REASON_VLANS_FAILED:
 	case ZEVPN_DP_REASON_FOREIGN:
 	case ZEVPN_DP_REASON_MANY_FOREIGN:
 	case ZEVPN_DP_REASON_SHARED_BLOCK:
@@ -2278,6 +2360,9 @@ static void judge_devs(struct judge *j)
 	unsigned int i;
 
 	list_add(&j->devs, j->es->port);
+	/* its own two hooks stop each frame, whatever comes to them */
+	if (j->es->closed)
+		return;
 	list_add(&j->devs, bridge);
 	for (i = 0; j->bridge && i < facts->dev_count; i++)
 		if (dev_vxlan(&facts->devs[i]) && dev_bridge(&facts->devs[i]) == bridge)
@@ -2298,18 +2383,21 @@ static void judge_devs(struct judge *j)
 
 static void judge_init(struct judge *j)
 {
+	const struct dp_port *port;
 	struct dp_ctx own;
 
 	ctx_init(&j->ctx, j->view);
 	j->port = j->es->port_known ? ctx_dev(&j->ctx, j->es->port) : NULL;
 	j->bridge = j->port ? ctx_bridge(&j->ctx, j->port->dev) : NULL;
 	judge_devs(j);
-	if (!es_active(&j->ctx, j->es))
+	port = ctx_port(&j->ctx, j->es->port);
+	if (!port || (!j->es->closed && !es_active(&j->ctx, j->es)))
 		return;
 	own = j->ctx;
 	own.wants = NULL;
-	want_bridge(&own, j->es);
-	want_port(&own, ctx_port(&own, j->es->port));
+	if (!j->es->closed)
+		want_bridge(&own, j->es);
+	want_port(&own, port);
 	wants_unique(&own);
 	j->wants = own.wants;
 }
@@ -2382,6 +2470,8 @@ static void judge_unreadable(struct judge *j, bool start)
 		reason->error = look->error ? look->error : EIO;
 		reason->since = dev && dev->failed_since ? dev->failed_since : j->view->pass->ended;
 	}
+	if (j->es->closed)
+		return;
 	if (qdiscs == ZEVPN_DP_QDISCS_FAILED || (qdiscs == ZEVPN_DP_QDISCS_ASKED && !start))
 		judge_say(j, ZEVPN_DP_REASON_QDISCS, IFINDEX_INTERNAL);
 }
@@ -2404,7 +2494,9 @@ static void why_sent(const struct judge *j, struct zevpn_dp_reason *reason, ifin
 		write = (struct zevpn_dp_write){ .ifindex = ifindex, .op = ZEVPN_DP_CLSACT };
 		sent = sent_find(j->view->loop, &write);
 	}
-	reason->held_until = write_held(j->view, ifindex, uncleared, j->now);
+	reason->held_until =
+		write_held(j->view, ifindex,
+			   uncleared || dev_closes(&j->ctx, ctx_dev(&j->ctx, ifindex)), j->now);
 	reason->why = ZEVPN_DP_WHY_IN_WORK;
 	if (!sent || !sent->answered || !tried_for_same(&sent->tried_for, &tried))
 		return;
@@ -2415,7 +2507,12 @@ static void why_sent(const struct judge *j, struct zevpn_dp_reason *reason, ifin
 static void why_missing(const struct judge *j, struct zevpn_dp_reason *reason,
 			const struct zebra_tc_look *look, const struct zebra_tc_own *own)
 {
+	enum tc_filter_parent hook;
+	struct zebra_tc_row_id id = zebra_tc_row_of(&own->key, own->kind, false, &hook);
+
 	reason->pref = own->key.pref;
+	if (id.index)
+		reason->peer = j->view->indexes->idx[id.index].vtep;
 	if (look->place == ZEBRA_TC_PLACE_NO_DEVICE)
 		reason->why = ZEVPN_DP_WHY_NO_DEVICE;
 	else if (look->place == ZEBRA_TC_PLACE_INGRESS)
@@ -2424,6 +2521,33 @@ static void why_missing(const struct judge *j, struct zevpn_dp_reason *reason,
 		reason->why = ZEVPN_DP_WHY_SHARED_BLOCK;
 	else
 		why_sent(j, reason, look->ifindex, own, true);
+}
+
+static bool vlans_first(const struct zebra_tc_vlans *vlans, vlanid_t *vid)
+{
+	for (*vid = 0; *vid <= VLANID_MAX; (*vid)++)
+		if (zebra_tc_vlans_has(vlans, *vid))
+			return true;
+	return false;
+}
+
+/* The VLANs that are open and leave without a tag. */
+static struct zebra_tc_vlans vlans_untagged_open(const struct zevpn_dp_vlans *vlans)
+{
+	struct zebra_tc_vlans open;
+
+	for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++)
+		open.w[i] = vlans->answers.w[i] & vlans->evis.w[i] & vlans->untagged.w[i];
+	return open;
+}
+
+/* The drop of all stands where the one of what is tagged is enough: a VLAN pays for it. */
+static void why_stops(const struct judge *j, struct zevpn_dp_reason *reason, enum zebra_tc_row row)
+{
+	const struct zebra_tc_vlans open = vlans_untagged_open(&j->es->vlans);
+
+	if (row == ZEBRA_TC_ROW_NON_DF_DROP || row == ZEBRA_TC_ROW_ALL_DROP)
+		reason->has_vid = vlans_first(&open, &reason->vid);
 }
 
 /* false: there is nothing to say about it */
@@ -2461,6 +2585,7 @@ static bool judge_stray_seen(struct judge *j, const struct zebra_tc_look *look,
 		break;
 	case DP_STOPS:
 		reason->why = ZEVPN_DP_WHY_STOPS;
+		why_stops(j, reason, seen->id.row);
 		break;
 	case DP_GOES:
 	case DP_RIGHT:
@@ -2527,8 +2652,13 @@ static void judge_unsupported(struct judge *j)
 	if (zevpn_role_too_many_peers(&es->role))
 		judge_say(j, ZEVPN_DP_REASON_TOO_MANY_PEERS, es->port)->count = es->role.peer_count;
 	for (i = 0; i < es_peers(es); i++)
-		if (!zevpn_dp_index_of(j->view->indexes, &es->role.peers[i]))
-			judge_say(j, ZEVPN_DP_REASON_NO_INDEX, es->port);
+		if (!zevpn_dp_index_of(j->view->indexes, &es->role.peers[i])) {
+			struct zevpn_dp_reason *reason = judge_say(j, ZEVPN_DP_REASON_NO_INDEX,
+								   es->port);
+
+			if (reason)
+				reason->peer = es->role.peers[i];
+		}
 }
 
 /* What the segment needs and a look did not show. The clears come before the rest. */
@@ -2537,7 +2667,7 @@ static void judge_missing(struct judge *j, bool clears)
 	for (unsigned int i = 0; i < darr_len(j->wants); i++) {
 		const struct dp_want *want = &j->wants[i];
 		const struct zebra_tc_look *look = judge_look(j, want->ifindex);
-		bool clear = want->ifindex == j->bridge->dev->ifindex;
+		bool clear = j->bridge && want->ifindex == j->bridge->dev->ifindex;
 		struct zevpn_dp_reason *reason;
 
 		if (clear != clears || !look || !look_good(look) || look_right(look, &want->own))
@@ -2554,10 +2684,11 @@ static void judge_missing(struct judge *j, bool clears)
 static bool judge_passes(const struct judge *j, ifindex_t ifindex)
 {
 	const struct zevpn_dp_dev *dev = facts_dev(j->view->facts, ifindex);
-	ifindex_t bridge = j->bridge->dev->ifindex;
+	ifindex_t bridge = j->bridge ? j->bridge->dev->ifindex : IFINDEX_INTERNAL;
 
-	return ifindex == j->es->port || ifindex == bridge ||
-	       (dev && dev_vxlan(dev) && dev_bridge(dev) == bridge);
+	if (ifindex == j->es->port || j->es->closed || bridge == IFINDEX_INTERNAL)
+		return ifindex == j->es->port;
+	return ifindex == bridge || (dev && dev_vxlan(dev) && dev_bridge(dev) == bridge);
 }
 
 /* A hook the segment's frames go through, and what was shown there. */
@@ -2617,6 +2748,8 @@ static void judge_hooks(struct judge *j, enum zevpn_dp_reason_kind kind)
 /* The segments of a bridge share its devices, and so what is wanted there for each. */
 static void judge_attributes(struct judge *j)
 {
+	const struct zebra_tc_look *port = judge_look(j, j->es->port);
+
 	for (unsigned int i = 0; i < darr_len(j->ctx.wants); i++) {
 		const struct dp_want *want = &j->ctx.wants[i];
 		const struct zebra_tc_look *look = judge_look(j, want->ifindex);
@@ -2632,7 +2765,123 @@ static void judge_attributes(struct judge *j)
 		if (reason)
 			reason->pref = seen->key.pref;
 	}
-	judge_hooks(j, ZEVPN_DP_REASON_UNKNOWN_ATTRIBUTE);
+	for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++) {
+		const struct zebra_tc_vlans_row row = { .place = p, .vid = 1 };
+		struct zevpn_dp_reason *reason;
+		struct zebra_tc_own own;
+
+		if (!port || !look_good(port) || !port->vlans || !port->vlans[p].unknown ||
+		    !zebra_tc_own_make_accept(&own, &row))
+			continue;
+		reason = judge_say(j, ZEVPN_DP_REASON_UNKNOWN_ATTRIBUTE, j->es->port);
+		if (reason)
+			reason->pref = own.key.pref;
+	}
+}
+
+/* What is known of the port's VLANs, where it counts: closed, or the answers differ. */
+static void judge_port_vlans(struct judge *j, enum zevpn_dp_reason_kind kind)
+{
+	const struct zevpn_dp_vlans *vlans = &j->es->vlans;
+	const struct zebra_tc_vlans open = vlans_untagged_open(vlans);
+	bool failed = vlans->doubt == ZEVPN_ROWS_DOUBT_FAILED;
+	struct zevpn_dp_reason *reason;
+
+	if (!j->es->closed && (!es_active(&j->ctx, j->es) || es_one_answer(j->es)))
+		return;
+	if (vlans->port_seen && vlans->doubt == ZEVPN_ROWS_DOUBT_NONE)
+		return;
+	if (failed != (kind == ZEVPN_DP_REASON_VLANS_FAILED))
+		return;
+	reason = judge_say(j, kind, j->es->port);
+	if (failed && reason)
+		reason->has_vid = vlans_first(&open, &reason->vid);
+}
+
+/* The accepts of the port. stray: one that nobody wants, else one that is not there. */
+static void judge_accepts(struct judge *j, bool stray)
+{
+	const struct zebra_tc_look *look = judge_look(j, j->es->port);
+	const struct dp_port *port = ctx_port(&j->ctx, j->es->port);
+	const struct zevpn_dp_write write = { .ifindex = j->es->port, .op = ZEVPN_DP_VLANS };
+	const struct zevpn_dp_sent *sent = sent_find(j->view->loop, &write);
+
+	if (!port || !look || !look_good(look))
+		return;
+	for (unsigned int place = 0; place < ZEBRA_TC_VLANS_PLACES; place++) {
+		struct zebra_tc_vlans_row row = { .place = place };
+		struct zevpn_dp_reason *reason;
+		struct zebra_tc_vlans vlans = port->rows.want[place].accept;
+		struct zebra_tc_own own;
+
+		for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++) {
+			const uint64_t want = vlans.w[i];
+			const uint64_t right = look->vlans ? look->vlans[place].right.w[i] : 0;
+			const uint64_t other = look->vlans ? look->vlans[place].other.w[i] : 0;
+
+			vlans.w[i] = stray ? (right & ~want) | other : want & ~right;
+		}
+		if (!vlans_first(&vlans, &row.vid) || !zebra_tc_own_make_accept(&own, &row))
+			continue;
+		reason = judge_say(j, stray ? ZEVPN_DP_REASON_STRAY : ZEVPN_DP_REASON_MISSING,
+				   j->es->port);
+		if (!reason)
+			continue;
+		reason->has_vid = true;
+		reason->vid = row.vid;
+		reason->pref = own.key.pref;
+		reason->held_until = write_held(j->view, j->es->port, stray && port->leaks, j->now);
+		reason->why = ZEVPN_DP_WHY_IN_WORK;
+		if (sent && sent->answered) {
+			reason->why = sent->error ? ZEVPN_DP_WHY_ERROR : ZEVPN_DP_WHY_NO_ERROR;
+			reason->error = sent->error;
+		}
+	}
+}
+
+/*
+ * The pass showed of each VLAN that it is as it has to be. One that is open and
+ * leaves without a tag beside a closed one is neither: it stays closed there.
+ */
+static bool closed_whole(const struct judge *j, const struct dp_port *port)
+{
+	const struct zevpn_rows *out = &port->rows.want[ZEBRA_TC_VLANS_OUT];
+
+	for (vlanid_t vid = 1; vid < VLANID_MAX; vid++)
+		if (!zebra_tc_vlans_has(&port->rows.closed, vid) &&
+		    !zebra_tc_vlans_has(&port->rows.open, vid) &&
+		    !(out->all && zebra_tc_vlans_has(&out->accept, vid) &&
+		      zebra_tc_vlans_has(&j->es->vlans.untagged, vid)))
+			return false;
+	return true;
+}
+
+/*
+ * A closed port needs no bridge, no VXLAN device and no mark, so none of the
+ * reasons of the others is one here. What stands at its two hooks says it all.
+ */
+static void judge_closed(struct judge *j)
+{
+	const struct zebra_tc_look *look = judge_look(j, j->es->port);
+	const struct dp_port *port = ctx_port(&j->ctx, j->es->port);
+
+	if (!j->port || !look || (look_good(look) && look->place == ZEBRA_TC_PLACE_NO_DEVICE))
+		judge_say(j, ZEVPN_DP_REASON_NOT_KNOWN, j->es->port);
+	if (j->port && j->port->dev->kind != ZEVPN_DP_KIND_BOND)
+		judge_say(j, ZEVPN_DP_REASON_NO_BOND, j->es->port);
+	judge_missing(j, false);
+	judge_accepts(j, false);
+	judge_attributes(j);
+	/* a filter of an operator behind the drops is no harm */
+	if (port && closed_whole(j, port))
+		return;
+	for (enum zevpn_dp_reason_kind kind = ZEVPN_DP_REASON_FOREIGN;
+	     kind <= ZEVPN_DP_REASON_UNKNOWN_ATTRIBUTE; kind++) {
+		judge_hook(j, j->es->port, TC_FILTER_PARENT_CLSACT_INGRESS, kind);
+		judge_hook(j, j->es->port, TC_FILTER_PARENT_CLSACT_EGRESS, kind);
+	}
+	if (!j->verdict->reason_count)
+		judge_say(j, ZEVPN_DP_REASON_NOT_KNOWN, j->es->port);
 }
 
 void zevpn_dp_verdict(struct zevpn_dp_verdict *verdict, const struct zevpn_dp_view *view,
@@ -2650,16 +2899,25 @@ void zevpn_dp_verdict(struct zevpn_dp_verdict *verdict, const struct zevpn_dp_vi
 	start = judge_looks_old(&j);
 	judge_unreadable(&j, start);
 	judge_strays(&j);
-	judge_known(&j);
-	none = judge_none(&j);
-	judge_unsupported(&j);
+	judge_accepts(&j, true);
+	judge_port_vlans(&j, ZEVPN_DP_REASON_VLANS_FAILED);
+	if (!es->closed)
+		judge_known(&j);
+	judge_port_vlans(&j, ZEVPN_DP_REASON_VLANS_ASKED);
+	none = !es->closed && judge_none(&j);
+	if (!es->closed)
+		judge_unsupported(&j);
 	if (es_active(&j.ctx, es)) {
 		judge_missing(&j, true);
 		judge_missing(&j, false);
+		judge_accepts(&j, false);
 		judge_hooks(&j, ZEVPN_DP_REASON_FOREIGN);
 		judge_hooks(&j, ZEVPN_DP_REASON_MANY_FOREIGN);
 		judge_hooks(&j, ZEVPN_DP_REASON_SHARED_BLOCK);
 		judge_attributes(&j);
+		judge_hooks(&j, ZEVPN_DP_REASON_UNKNOWN_ATTRIBUTE);
+	} else if (es->closed) {
+		judge_closed(&j);
 	}
 	if (!none && view->pass->ended && es->changes != es->changes_began)
 		judge_say(&j, ZEVPN_DP_REASON_CHANGED, es->port);
