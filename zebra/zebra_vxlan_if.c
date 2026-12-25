@@ -49,6 +49,7 @@
 #include "zebra/zebra_router.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, L2_VNI, "L2 VNI");
+DEFINE_MTYPE_STATIC(ZEBRA, VNI_CARRIER, "VNI carrier");
 
 static unsigned int zebra_vxlan_vni_hash_keymake(const void *p)
 {
@@ -129,27 +130,114 @@ void zebra_vxlan_if_vlan_take(struct zebra_if *zif, struct zebra_vxlan_vni *vnip
 	vni_vlan_ref_step(zif, vnip, ZEVPN_VLAN_REF_TAKE);
 }
 
-struct vni_carriers_find {
+PREDECL_RBTREE_UNIQ(vni_carrier_tree);
+PREDECL_RBTREE_UNIQ(vlan_carrier_tree);
+
+/*
+ * A device that has the VNI, also one that is leaving it: by the VNI, and by the
+ * VLAN that it has there if any (vlan). zebra_vxlan_if_vni_written() and
+ * vni_carrier_drop() alone write them.
+ */
+struct vni_carrier {
+	struct vni_carrier_tree_item item;
+	struct vlan_carrier_tree_item vlan_item;
 	vni_t vni;
-	const struct interface *except;
-	void (*func)(struct interface *ifp, struct zebra_vxlan_vni *vnip, void *arg);
-	void *arg;
+	vlanid_t vlan;
+	ifindex_t ifindex;
+	struct interface *ifp;
 };
 
-static int vni_carriers_ns(struct interface *ifp, void *arg)
+static int vni_carrier_cmp(const struct vni_carrier *a, const struct vni_carrier *b)
 {
-	struct vni_carriers_find *find = arg;
-	struct zebra_if *zif = ifp->info;
+	return numcmp(a->vni, b->vni) ?: numcmp(a->ifindex, b->ifindex)
+	       ?: numcmp((uintptr_t)a->ifp, (uintptr_t)b->ifp);
+}
+
+DECLARE_RBTREE_UNIQ(vni_carrier_tree, struct vni_carrier, item, vni_carrier_cmp);
+static struct vni_carrier_tree_head vni_carriers = INIT_RBTREE_UNIQ(vni_carriers);
+
+static int vlan_carrier_cmp(const struct vni_carrier *a, const struct vni_carrier *b)
+{
+	return numcmp(a->vlan, b->vlan) ?: vni_carrier_cmp(a, b);
+}
+
+DECLARE_RBTREE_UNIQ(vlan_carrier_tree, struct vni_carrier, vlan_item, vlan_carrier_cmp);
+static struct vlan_carrier_tree_head vlan_carriers = INIT_RBTREE_UNIQ(vlan_carriers);
+
+static struct vni_carrier *vni_carrier_first(vni_t vni)
+{
+	const struct vni_carrier from = { .vni = vni };
+	struct vni_carrier *at = vni_carrier_tree_find_gteq(&vni_carriers, &from);
+
+	return at && at->vni == vni ? at : NULL;
+}
+
+static struct vni_carrier *vni_carrier_next(struct vni_carrier *at)
+{
+	struct vni_carrier *next = vni_carrier_tree_next(&vni_carriers, at);
+
+	return next && next->vni == at->vni ? next : NULL;
+}
+
+static struct vni_carrier *vni_carrier_of(const struct interface *ifp, vni_t vni)
+{
+	struct vni_carrier *at = vni_carrier_first(vni);
+
+	while (at && at->ifp != ifp)
+		at = vni_carrier_next(at);
+	return at;
+}
+
+void zebra_vxlan_if_vni_written(const struct zebra_if *zif, const struct zebra_vxlan_vni *vnip)
+{
+	struct vni_carrier *carrier = vni_carrier_of(zif->ifp, vnip->vni);
+
+	/* zero is no VNI: the ID of a traditional device made without one */
+	if (!vnip->vni)
+		return;
+	if (!carrier) {
+		carrier = XCALLOC(MTYPE_VNI_CARRIER, sizeof(*carrier));
+		carrier->vni = vnip->vni;
+		carrier->ifindex = zif->ifp->ifindex;
+		carrier->ifp = zif->ifp;
+		vni_carrier_tree_add(&vni_carriers, carrier);
+	} else if (carrier->vlan)
+		vlan_carrier_tree_del(&vlan_carriers, carrier);
+	carrier->vlan = vnip->access_vlan;
+	if (carrier->vlan)
+		vlan_carrier_tree_add(&vlan_carriers, carrier);
+}
+
+/* What hung on the VNI of the device is through, or the device goes */
+static void vni_carrier_drop(const struct interface *ifp, vni_t vni)
+{
+	struct vni_carrier *at = vni_carrier_of(ifp, vni);
+
+	if (!at)
+		return;
+	if (at->vlan)
+		vlan_carrier_tree_del(&vlan_carriers, at);
+	vni_carrier_tree_del(&vni_carriers, at);
+	XFREE(MTYPE_VNI_CARRIER, at);
+}
+
+void zebra_vxlan_if_own_vni_end(const struct zebra_if *zif)
+{
+	if (IS_ZEBRA_VXLAN_IF_VNI(zif))
+		vni_carrier_drop(zif->ifp, VNI_INFO_FROM_ZEBRA_IF(zif)->vni.vni);
+}
+
+/* The entry of the device, NULL if it is leaving */
+static struct zebra_vxlan_vni *vni_carried(const struct vni_carrier *at)
+{
+	const struct zebra_if *zif = at->ifp->info;
 	struct zebra_vxlan_vni *vnip;
 
-	if (ifp == find->except || !zif || zif->zif_type != ZEBRA_IF_VXLAN)
-		return ZNS_WALK_CONTINUE;
-	if (IS_ZEBRA_VXLAN_IF_SVD(zif) && !VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table)
-		return ZNS_WALK_CONTINUE;
-	vnip = zebra_vxlan_if_vni_find(zif, find->vni);
-	if (vnip && !vnip->leaving)
-		find->func(ifp, vnip, find->arg);
-	return ZNS_WALK_CONTINUE;
+	if (!zif || zif->zif_type != ZEBRA_IF_VXLAN ||
+	    (IS_ZEBRA_VXLAN_IF_SVD(zif) && !VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table))
+		return NULL;
+	vnip = zebra_vxlan_if_vni_find(zif, at->vni);
+	return vnip && !vnip->leaving ? vnip : NULL;
 }
 
 void zebra_vxlan_vni_carriers_walk(vni_t vni, const struct interface *except,
@@ -157,17 +245,30 @@ void zebra_vxlan_vni_carriers_walk(vni_t vni, const struct interface *except,
 						struct zebra_vxlan_vni *vnip, void *arg),
 				   void *arg)
 {
-	struct vni_carriers_find find = {
-		.vni = vni,
-		.except = except,
-		.func = func,
-		.arg = arg,
-	};
+	struct zebra_vxlan_vni *vnip;
 
-	/* zero is no VNI: the ID of a traditional device made without one */
-	if (!vni)
-		return;
-	zebra_ns_ifp_walk_all(vni_carriers_ns, &find);
+	for (struct vni_carrier *at = vni_carrier_first(vni); at; at = vni_carrier_next(at)) {
+		vnip = at->ifp != except ? vni_carried(at) : NULL;
+		if (vnip)
+			func(at->ifp, vnip, arg);
+	}
+}
+
+void zebra_vxlan_vlan_carriers_walk(vlanid_t vlan,
+				    int (*func)(struct zebra_if *zif, struct zebra_vxlan_vni *vnip,
+						void *arg),
+				    void *arg)
+{
+	const struct vni_carrier from = { .vlan = vlan };
+	struct zebra_vxlan_vni *vnip;
+	struct vni_carrier *at;
+
+	for (at = vlan ? vlan_carrier_tree_find_gteq(&vlan_carriers, &from) : NULL;
+	     at && at->vlan == vlan; at = vlan_carrier_tree_next(&vlan_carriers, at)) {
+		vnip = vni_carried(at);
+		if (vnip)
+			func(at->ifp->info, vnip, arg);
+	}
 }
 
 static void vni_carrier_count(struct interface *ifp, struct zebra_vxlan_vni *vnip, void *arg)
@@ -668,6 +769,7 @@ static void vnis_leave(struct zebra_if *zif, struct zebra_vxlan_vni **leaving)
 	darr_foreach_p (leaving, vni) {
 		zebra_vxlan_if_vni_entry_del(zif, *vni);
 		hash_release(vni_info->vni_table, *vni);
+		vni_carrier_drop(zif->ifp, (*vni)->vni);
 		zebra_vxlan_vni_free(*vni);
 	}
 	darr_free(leaving);
@@ -1039,6 +1141,7 @@ int zebra_vxlan_if_vni_table_add_update(struct interface *ifp, struct hash *vni_
 	struct zebra_vxlan_vni_info *vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
 	struct vni_table_change change = { .before = vni_info->vni_table, .now = vni_table };
 	struct zebra_vxlan_vni **vnis = NULL, **vni;
+	const struct zebra_vxlan_vni *was;
 	struct zebra_vxlan_if_update_ctx ctx = {};
 
 	if (change.before)
@@ -1050,6 +1153,11 @@ int zebra_vxlan_if_vni_table_add_update(struct interface *ifp, struct hash *vni_
 	zebra_vxlan_if_vni_iterate(zif, vni_take, &vnis);
 	if (darr_len(vnis) > 1)
 		qsort(vnis, darr_len(vnis), sizeof(*vnis), vni_ptr_cmp);
+	darr_foreach_p (vnis, vni) {
+		was = change.before ? hash_lookup(change.before, *vni) : NULL;
+		if (!was || was->access_vlan != (*vni)->access_vlan)
+			zebra_vxlan_if_vni_written(zif, *vni);
+	}
 	darr_foreach_p (vnis, vni)
 		zebra_vxlan_if_add_update_vni(zif, *vni, &ctx);
 	darr_free(vnis);
@@ -1297,6 +1405,7 @@ int zebra_vxlan_if_del(struct interface *ifp)
 	 * no single VXLAN device is left without its table and no traditional
 	 * one still claims its VNI, whatever type it has next.
 	 */
+	zebra_vxlan_if_own_vni_end(zif);
 	memset(vni_info, 0, sizeof(*vni_info));
 	return 0;
 }
@@ -1341,6 +1450,7 @@ int zebra_vxlan_if_add(struct interface *ifp)
 
 	if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
 		vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
+		zebra_vxlan_if_vni_written(zif, &vni_info->vni);
 		zebra_evpn_vl_vxl_ref(vni_info->vni.access_vlan,
 				      vni_info->vni.vni, zif);
 		return zebra_vxlan_if_add_vni(ifp, &vni_info->vni, NULL);

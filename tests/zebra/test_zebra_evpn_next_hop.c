@@ -2107,6 +2107,7 @@ static void rmac_no_vlan(const char *device)
 	if (is_svd(device)) {
 		/* as the device's table of VNIs says it */
 		zebra_vxlan_if_vni_find(vx->info, RED_L3VNI)->access_vlan = 0;
+		zebra_vxlan_if_vni_written(vx->info, zebra_vxlan_if_vni_find(vx->info, RED_L3VNI));
 		device_looked_at(vx);
 	} else {
 		zebra_l2_vxlanif_update_access_vlan(vx, 0);

@@ -193,6 +193,7 @@ static void devices_make(void)
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	zif->l2info.vxl.vni_info.vni.vni = BD_VNI;
 	zif->l2info.vxl.vni_info.vni.access_vlan = BD_VLAN;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = bridge->ifindex;
 	zebra_l2_port_bridge_set(zif, bridge);

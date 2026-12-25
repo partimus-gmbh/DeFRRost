@@ -5008,7 +5008,7 @@ static void zevpn_replay_ipvrf(const struct zapi_evpn_name *name)
 	struct zebra_l3vni *zl3vni = zl3vni_of_name(name);
 
 	if (zl3vni)
-		zevpn_l3_look(zl3vni, true, NULL);
+		zevpn_l3_look(zl3vni, true);
 }
 
 /*

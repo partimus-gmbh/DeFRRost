@@ -103,13 +103,8 @@ struct zfdb_br_speakers {
  * one with the lowest VNI. Everybody who asks whose a row is asks this.
  */
 extern struct zfdb_br_speakers zfdb_br_speakers(const struct interface *br_if, vlanid_t vlan);
-/*
- * The L2 one alone, for a host in the VLAN or a neighbor on its SVI: asked for
- * each of them, and one look through the instances is enough for a VLAN.
- */
+/* The L2 one alone, for a host in the VLAN or a neighbor on its SVI: asked for each of them */
 extern struct zebra_evpn *zfdb_br_listener(const struct interface *br_if, vlanid_t vlan);
-/* Another instance may have a VLAN of a bridge now: the kicks here and those of a device say it */
-extern void zfdb_br_listeners_changed(void);
 
 /*
  * The bridge's row of the MAC may have to be another one. unlearn: it has to

@@ -231,6 +231,8 @@ static void zebra_if_kind_release(struct zebra_if *zif)
 		/* a traditional device's one VNI is a value in the table's place */
 		if (IS_ZEBRA_VXLAN_IF_SVD(zif))
 			zebra_vxlan_if_vni_table_destroy(zif);
+		else
+			zebra_vxlan_if_own_vni_end(zif);
 		break;
 	case ZEBRA_IF_OTHER:
 	case ZEBRA_IF_VRF:

@@ -353,6 +353,7 @@ static struct interface *vxlan_new(vni_t vni, vlanid_t vid, struct interface *br
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	zif->l2info.vxl.vni_info.vni.vni = vni;
 	zif->l2info.vxl.vni_info.vni.access_vlan = vid;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	if (br)
 		enslave(vx, br);
 	return vx;
@@ -376,6 +377,7 @@ static void svd_carry(struct interface *svd, vni_t vni, vlanid_t vid)
 	struct zebra_vxlan_vni tmp = { .vni = vni, .access_vlan = vid };
 
 	hash_get(zif->l2info.vxl.vni_info.vni_table, &tmp, zebra_vxlan_vni_alloc);
+	zebra_vxlan_if_vni_written(zif, &tmp);
 }
 
 /* zevpn bound to vx as a device's add binds it: device, bridge, VLAN */
