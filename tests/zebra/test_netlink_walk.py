@@ -22,7 +22,7 @@ CASES = [
     "ten dumps that fail are the end",
     "a table that loses rows all the time is dumped twice",
     "every mix: zebra ends with no row that the kernel has not",
-    "every mix: with the rows behind the words it would",
+    "every mix: with rows that the kernel has told of it would",
     "every mix: no row is passed over that a read in one go has",
     "every mix: fewer are passed over than by a read in one go",
     "every mix: with zebra's own writes during the first dump others would be",

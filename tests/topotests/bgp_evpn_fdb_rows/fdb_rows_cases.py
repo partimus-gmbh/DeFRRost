@@ -635,11 +635,28 @@ def held(leaf, *changes):
         slow.stop()
 
 
+def filters_are_looked_at(leaf):
+    """zebra of leaf looks at the filters of its segments every 30 s, with several
+    messages for each device. The next look is over, so none falls into what a
+    test holds now."""
+
+    def looked():
+        return leaf.vtysh_cmd("show evpn es-filter json", isjson=True).get("seenTo")
+
+    before = looked()
+    expect(
+        lambda: None if looked() != before else "no look since %s" % before,
+        "a look at the filters",
+        45,
+    )
+
+
 def test_a_host_comes_while_the_peers_row_is_written(leaves, device):
     """leaf2 has a host, and while zebra's rows for it are on their way to the
     kernel the host comes to leaf1's port."""
     leaf1, leaf2, _ = leaves
     mac = "00:00:5e:00:53:10"
+    filters_are_looked_at(leaf1)
     held(
         leaf1,
         (

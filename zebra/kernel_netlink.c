@@ -421,7 +421,7 @@ static int dplane_netlink_information_fetch(struct nlmsghdr *h, int startup, voi
 	case RTM_NEWNEIGH:
 	case RTM_DELNEIGH:
 	case RTM_GETNEIGH:
-		netlink_table_read_told(h);
+		netlink_row_told(h);
 		return netlink_neigh_change(h);
 
 	case RTM_NEWQDISC:
