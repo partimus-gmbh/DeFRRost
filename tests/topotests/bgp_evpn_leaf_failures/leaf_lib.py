@@ -393,13 +393,15 @@ class Stream:
             [sys.executable, ECHO_SENDER, target, str(seconds)],
         )
 
-    def lost(self):
-        "How many requests had no reply, of how many."
+    def lost(self, behind=0):
+        """How many requests had no reply, of how many. Of the lost ones only those
+        sent later than behind seconds after the first."""
         out, err = self.process.communicate(timeout=self.seconds + 30)
         assert self.process.returncode == 0, "%s: %s" % (self.what, err)
         out = out.decode() if isinstance(out, bytes) else out
         result = json.loads(out)
-        return len(result["lost"]), result["sent"]
+        late = [number for number in result["lost"] if number > behind * 10]
+        return len(late), result["sent"]
 
 
 #

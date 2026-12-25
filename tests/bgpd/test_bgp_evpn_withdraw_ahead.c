@@ -434,26 +434,21 @@ static void goes_with_the_mac_left(const struct route *r)
 	withdraw(r);
 }
 
-static void goes_and_is_here(const struct route *r)
+/* zebra has learned the host on a port of this node, with the next number */
+static void is_here(const struct route *r)
 {
 	struct ipaddr ip, no_ip = {};
 
 	given("an address of a route", !str2ipaddr(r->address, &ip));
 	bgp_evpn_local_macip_add(base, L2VNI, &host_mac, &no_ip, 0, 0, 1, zero_esi);
 	bgp_evpn_local_macip_add(base, L2VNI, &host_mac, &ip, 0, 0, 1, zero_esi);
-	turn();
-	withdraw(r);
 }
 
-static void came_here_and_goes_back(const struct route *r)
+static void goes_and_is_here(const struct route *r)
 {
-	struct route again = *r;
-
-	goes_and_is_here(r);
+	is_here(r);
 	turn();
-	told[0] = '\0';
-	again.number = 2;
-	receive(&again);
+	withdraw(r);
 }
 
 static void goes_before_end_of_rib(const struct route *r)
@@ -529,8 +524,6 @@ static const struct {
 	{ "its leaf withdraws the address and keeps the MAC", goes_with_the_mac_left,
 	  "-address 192.0.2.2, -route 192.0.2.2", "+MAC 192.0.2.2" },
 	{ "its leaf withdraws it, it is here now", goes_and_is_here, "-route 192.0.2.2", "" },
-	{ "it came here and goes back to its leaf", came_here_and_goes_back,
-	  "+address 192.0.2.2, +MAC 192.0.2.2", NULL },
 	{ "on a segment, a leaf of it withdraws it", goes_on_a_segment, "", NULL },
 	{ "its leaf withdraws it before its End-of-RIB", goes_before_end_of_rib, "", "" },
 	{ "the session of its leaf ends", goes_with_the_session, "", "" },
@@ -540,6 +533,94 @@ static const struct {
 	{ "a commit adds an import route target", one_more_target, "", NULL },
 	{ "a leaf withdraws a prefix", prefix_goes, "", "" },
 };
+
+/*
+ * The host comes here in the wait, then leaf 2 announces it again with a higher
+ * number: again. The selection waits, so zebra keeps the host as its own and
+ * this node goes on announcing it, whatever is heard of the leaf until then.
+ * Only the tenant's host route to the leaf can go, it is no route of this node.
+ */
+
+static void stays_there(const struct route *again)
+{
+}
+
+static void is_said_with_the_mac_alone(const struct route *again)
+{
+	const struct route mac = { .leaf = 2, .number = again->number };
+
+	receive(&mac);
+}
+
+static void goes_on_to_another_leaf(const struct route *again)
+{
+	struct route other = *again;
+
+	other.leaf = 3;
+	other.number++;
+	receive(&other);
+	turn();
+	withdraw(again);
+}
+
+#define LEAF_2_HAS_IT "+MAC 192.0.2.2, +address 192.0.2.2, +route 192.0.2.2"
+
+static const struct {
+	const char *name;
+	void (*happens)(const struct route *again);
+	/* the leaf has not learned the address again, it announces the MAC */
+	bool mac_alone;
+	const char *in_the_wait;
+	/* what zebra hears when the wait ends, and what is announced then */
+	const char *at_the_end;
+	const char *announced;
+} back_cases[] = {
+	{ "it stays there", stays_there, false, "", LEAF_2_HAS_IT, "" },
+	/* the address goes when zebra has made the MAC the leaf's and says so */
+	{ "its leaf announces the MAC alone", stays_there, true, "", "+MAC 192.0.2.2", "address" },
+	{ "its leaf announces the MAC alone too", is_said_with_the_mac_alone, false, "",
+	  LEAF_2_HAS_IT, "" },
+	{ "its leaf announces it with other communities", changes, false, "", LEAF_2_HAS_IT, "" },
+	{ "its leaf withdraws it and announces it again", goes_and_comes_back, false, "",
+	  LEAF_2_HAS_IT, "" },
+	{ "a commit adds an import route target", one_more_target, false, "", LEAF_2_HAS_IT, "" },
+	{ "it goes on to another leaf", goes_on_to_another_leaf, false, "",
+	  "+MAC 192.0.2.3, +address 192.0.2.3, +route 192.0.2.3", "" },
+	{ "its leaf withdraws it", goes, false, "-route 192.0.2.2", "", "MAC, address" },
+	{ "the session of its leaf ends", goes_with_the_session, false, "", "", "MAC, address" },
+	{ "the next hop to its leaf is lost", loses_its_next_hop, false, "", "", "MAC, address" },
+};
+
+/* The routes of the host that this node announces, as text. */
+static const char *announced_here(const struct route *r)
+{
+	static char text[32];
+	const char *const addresses[] = { NULL, r->address };
+
+	text[0] = '\0';
+	for (size_t i = 0; i < array_size(addresses); i++) {
+		struct bgp_path_info *pi = NULL;
+		struct bgp_dest *dest;
+		struct prefix_evpn p;
+		struct ipaddr ip = {};
+
+		if (addresses[i])
+			given("an address of a route", !str2ipaddr(addresses[i], &ip));
+		build_evpn_type2_prefix(&p, 0, &host_mac, &ip);
+		dest = bgp_evpn_global_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN, &p,
+						   &bd100->evi->prd, NULL);
+		if (!dest)
+			continue;
+		bgp_dest_unlock_node(dest);
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (pi->peer == base->peer_self && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+				break;
+		if (pi)
+			snprintfrr(text + strlen(text), sizeof(text) - strlen(text), "%s%s",
+				   text[0] ? ", " : "", addresses[i] ? "address" : "MAC");
+	}
+	return text;
+}
 
 static void check(const char *title, const char *want)
 {
@@ -572,17 +653,17 @@ static void clean_up(const struct route *r)
 	told[0] = '\0';
 }
 
+static const struct route hosts[] = {
+	{ .leaf = 2, .address = "10.1.1.5" },
+	{ .leaf = 2, .address = "2001:db8:1::5" },
+};
+static const char *const family[] = { "an IPv4 host", "an IPv6 host" };
+
 static void host_cases(void)
 {
-	static const struct route hosts[] = {
-		{ .leaf = 2, .address = "10.1.1.5" },
-		{ .leaf = 2, .address = "2001:db8:1::5" },
-	};
 	char title[160];
 
 	for (size_t f = 0; f < array_size(hosts); f++) {
-		const char *family = f ? "an IPv6 host" : "an IPv4 host";
-
 		for (size_t i = 0; i < array_size(cases); i++) {
 			wait_open();
 			receive(&hosts[f]);
@@ -590,7 +671,7 @@ static void host_cases(void)
 			given("a route in the wait tells zebra nothing", !told[0]);
 			cases[i].happens(&hosts[f]);
 			turn();
-			snprintfrr(title, sizeof(title), "in the wait, %s: %s", family,
+			snprintfrr(title, sizeof(title), "in the wait, %s: %s", family[f],
 				   cases[i].name);
 			check(title, cases[i].want);
 			told[0] = '\0';
@@ -609,9 +690,65 @@ static void host_cases(void)
 		withdraw(&hosts[f]);
 		turn();
 		snprintfrr(title, sizeof(title), "behind the wait, %s: its leaf withdraws it",
-			   family);
+			   family[f]);
 		check(title, "-address 192.0.2.2, -MAC 192.0.2.2, -route of any leaf");
 		clean_up(&hosts[f]);
+	}
+}
+
+static void check_announced(const char *title, const struct route *r, const char *want)
+{
+	const char *got = announced_here(r);
+
+	if (strmatch(got, want)) {
+		printf("%s, announced here: OK\n", title);
+		return;
+	}
+	printf("%s, announced here: failed\n  got:  %s\n  want: %s\n", title, got, want);
+	failed = 1;
+}
+
+static void back_host_cases(void)
+{
+	char title[200];
+
+	for (size_t f = 0; f < array_size(hosts); f++) {
+		const struct route mac = { .leaf = 2, .number = 2 };
+		struct route again = hosts[f];
+
+		again.number = 2;
+		for (size_t i = 0; i < array_size(back_cases) * 2; i++) {
+			/* the word of the leaf that the host left came, or did not */
+			bool withdrawn = i % 2 == 0;
+
+			/* else the address of the life before is still the leaf's */
+			if (back_cases[i / 2].mac_alone && !withdrawn)
+				continue;
+			wait_open();
+			receive(&hosts[f]);
+			turn();
+			is_here(&hosts[f]);
+			turn();
+			if (withdrawn)
+				withdraw(&hosts[f]);
+			turn();
+			told[0] = '\0';
+			receive(back_cases[i / 2].mac_alone ? &mac : &again);
+			turn();
+			back_cases[i / 2].happens(&again);
+			turn();
+			snprintfrr(title, sizeof(title),
+				   "in the wait, %s came here%s and goes back: %s", family[f],
+				   withdrawn ? "" : " unnoticed", back_cases[i / 2].name);
+			check(title, back_cases[i / 2].in_the_wait);
+			check_announced(title, &again, "MAC, address");
+			told[0] = '\0';
+			wait_end();
+			strlcat(title, ", the wait ends", sizeof(title));
+			check(title, back_cases[i / 2].at_the_end);
+			check_announced(title, &again, back_cases[i / 2].announced);
+			clean_up(&again);
+		}
 	}
 }
 
@@ -673,6 +810,7 @@ int main(int argc, char **argv)
 	start();
 
 	host_cases();
+	back_host_cases();
 
 	from->connection->status = Idle;
 	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
