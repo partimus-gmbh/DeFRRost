@@ -509,6 +509,19 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 	zneigh_table_heard(table, &key, row, what == ZNEIGH_NEWS_NONE ? &facts : NULL);
 }
 
+void zneigh_svi_deleted(struct interface *svi)
+{
+	struct zebra_evpn *zevpn = l2_on(svi);
+	struct zebra_neigh *n;
+
+	if (!zevpn)
+		return;
+	/* what the table of the rows has of the device ended with its record */
+	frr_each_safe (zebra_neigh_db, zevpn->neigh_table, n)
+		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) && n->ifindex == svi->ifindex)
+			zebra_evpn_neigh_del_ip(zevpn, &n->ip);
+}
+
 /* ---- the ends ---- */
 
 void zneigh_start_ends(void)

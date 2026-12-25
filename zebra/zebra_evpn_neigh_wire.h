@@ -82,6 +82,13 @@ extern void zneigh_show(struct vty *vty, struct json_object *json,
 extern void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip,
 			     const struct zneigh_row *row, bool local_inactive);
 
+/*
+ * The kernel has deleted the device, that still has all it had: the hosts here
+ * lose the addresses that zebra has from its rows, as if the end of each row
+ * had been told.
+ */
+extern void zneigh_svi_deleted(struct interface *svi);
+
 /* ---- the turns and the ends, for zebra_evpn_fdb_wire.c ---- */
 
 /* NULL once zebra has ended */
