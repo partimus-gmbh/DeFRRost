@@ -88,6 +88,7 @@ for check in [
     "no L3VNI: zebra is asked for nothing",
     "no L3VNI: RED's tables wait for the EVPN routes after a restart",
     "no L3VNI: zebra's add of one gives RED none",
+    "no L3VNI: a show says that RED needs no RD",
     "no L3VNI: RED's VRF away takes the routes",
     "no L3VNI: a route that comes while RED's VRF is away waits",
     "no L3VNI: RED's VRF back brings the routes, zebra is asked for nothing",

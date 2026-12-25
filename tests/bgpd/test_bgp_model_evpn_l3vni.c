@@ -1231,6 +1231,7 @@ static void back(vrf_id_t id)
 
 static void consumer_cases(void)
 {
+	char text[160] = "";
 	struct peer *peer;
 	bool taken, had;
 
@@ -1261,6 +1262,10 @@ static void consumer_cases(void)
 	      bgp_model_evpn_ipvrf_declared(red()));
 	add(4000, RED_ID);
 	check("no L3VNI: zebra's add of one gives RED none", taken && holds("RED", 0));
+	bgp_model_evpn_vrf_rd_none(red(), text, sizeof(text));
+	printf("RED has no RD: %s\n", text);
+	check("no L3VNI: a show says that RED needs no RD",
+	      strmatch(text, "not needed: originates nothing"));
 
 	/* what takes the routes says something only where they were */
 	drain(red());
