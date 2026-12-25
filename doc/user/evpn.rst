@@ -4357,6 +4357,41 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    answer, and ``nexthopState`` is as ``nexthopGroupState`` of ``show evpn es``,
    without ``kept``.
 
+.. clicmd:: show bgp l2vpn evpn es-lease [json]
+
+   Display how long a neighbor is certain to hold this node, for the ports of
+   single-active Ethernet segments. Another node of a segment takes a VLAN 3 s
+   after its last path to this node is gone, so the port is open only while bgpd
+   knows that a neighbor has the routes of this node.
+
+   - ``running``: a local segment is single-active. Else nothing is published.
+   - ``held`` and ``heldForMsecs``, or ``heldWithoutEnd`` with a hold time of 0. The
+     end is the hold time behind the last KEEPALIVE or UPDATE that a neighbor has
+     acknowledged, the latest one of all neighbors.
+   - ``neighbors``: those whose sessions count. They are up with L2VPN EVPN, are in
+     the instance that runs EVPN, have the first routes of this node, and their
+     address is not known as down. ``messageAgeMsecs`` is the age of the last
+     message that the neighbor has. ``deaf``: its EVPN routes are ignored since a
+     malformed one, it holds this node all the same.
+   - ``breaks`` counts the moments since the start of bgpd from which no neighbor was
+     certain to hold this node, and ``lastBreak`` says why. After one the ports close
+     and are asked for anew, also when a neighbor is back at once.
+   - ``fileError``: why zebra cannot be told. All these ports are closed then.
+
+   It is certain when all route reflectors of the nodes of a segment give out the
+   same routes. With different ones a node can lose the routes of this one while
+   another reflector still holds it, and two nodes forward.
+
+   The port is closed before another node opens when one thing fails: a line, a
+   neighbor, bgpd or zebra. Two nodes can forward for a time in these cases:
+
+   - bgpd and zebra are killed at the same moment: until the stop script or a new
+     zebra closes the ports.
+   - The machine sleeps for longer than the hold time: until zebra has looked
+     once behind its return.
+   - bgpd and zebra both hang, seen with a hold time of 3 s: until zebra goes on or
+     is ended.
+
 .. clicmd:: show evpn es-filter [json]
 
    Display what zebra has seen of the filters of the Ethernet segments at its
