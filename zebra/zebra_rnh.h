@@ -114,13 +114,6 @@ enum zebra_rnh_look_step {
 
 extern enum zebra_rnh_look_step zebra_rnh_look_step(const struct zebra_rnh_look *look);
 
-/* What the kernel has of a prefix beside the entry that zebra has */
-struct zebra_rnh_node {
-	bool has;     /* a route of zebra */
-	bool refused; /* the replacement of it was refused */
-	bool passed;  /* it took one since the last answer that zebra let go of before */
-};
-
 /*
  * The result of a request for a route of the prefix. entry: of the entry that
  * zebra has now, not of one that it let go of since.

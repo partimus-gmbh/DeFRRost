@@ -4506,6 +4506,11 @@ void zebra_nhg_install_kernel(struct nhg_hash_entry *nhe, uint8_t type)
 
 void zebra_nhg_uninstall_kernel(struct nhg_hash_entry *nhe)
 {
+	if (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_KEEPS_ROUTE)) {
+		UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_KEEPS_ROUTE);
+		zebra_rib_queue_nht_look();
+	}
+
 	/*
 	 * Clearly if the nexthop group is installed we should
 	 * remove it.  Additionally If the nexthop is already
@@ -4764,6 +4769,24 @@ void zebra_nhg_enable_kernel_nexthops(bool set)
 bool zebra_nhg_kernel_nexthops_enabled(void)
 {
 	return g_nexthops_enabled;
+}
+
+void zebra_nhg_route_kept(uint32_t id)
+{
+	struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
+
+	if (nhe)
+		SET_FLAG(nhe->flags, NEXTHOP_GROUP_KEEPS_ROUTE);
+}
+
+bool zebra_nhg_keeps_route(uint32_t id)
+{
+	const struct nhg_hash_entry *nhe;
+
+	if (!g_nexthops_enabled || (proto_nexthops_only && id < ZEBRA_NHG_PROTO_LOWER))
+		return true;
+	nhe = zebra_nhg_lookup_id(id);
+	return nhe && CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_KEEPS_ROUTE);
 }
 
 /* Global control for use of activated backups for recursive resolution. */

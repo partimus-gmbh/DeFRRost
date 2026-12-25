@@ -212,6 +212,12 @@ struct nhg_hash_entry {
  * that tells them (zebra_nhg_told()).
  */
 #define NEXTHOP_GROUP_TELLS (1 << 14)
+
+/*
+ * The kernel has a route by this group that zebra let go of: it refused the one
+ * that was to take its place. The kernel drops the route with the group.
+ */
+#define NEXTHOP_GROUP_KEEPS_ROUTE (1 << 15)
 };
 
 /* Upper 4 bits of the NHG are reserved for indicating the NHG type */
@@ -297,6 +303,15 @@ struct nhg_ctx {
  */
 void zebra_nhg_enable_kernel_nexthops(bool set);
 bool zebra_nhg_kernel_nexthops_enabled(void);
+
+/*
+ * The kernel keeps a route by the group id that zebra has none for. Its end is
+ * the end of the group, where routes go by groups: who tracks a next hop is
+ * looked at then.
+ */
+extern void zebra_nhg_route_kept(uint32_t id);
+/* That route is there still */
+extern bool zebra_nhg_keeps_route(uint32_t id);
 
 /* Global control for zebra to only use proto-owned nexthops */
 void zebra_nhg_set_proto_nexthops_only(bool set);

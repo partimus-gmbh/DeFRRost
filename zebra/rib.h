@@ -257,6 +257,13 @@ struct meta_queue {
 	_Atomic uint32_t max_re_subq[MQ_SIZE]; /* Max RE in sub queue */
 };
 
+/* What the kernel has of a prefix beside the entry that zebra has */
+struct zebra_rnh_node {
+	bool has;     /* a route of zebra */
+	bool refused; /* the replacement of it was refused */
+	bool passed;  /* it took one since the last answer that zebra let go of before */
+};
+
 /*
  * Structure that represents a single destination (prefix).
  */
@@ -288,6 +295,10 @@ typedef struct rib_dest_t_ {
 	 * on these prefixes.
 	 */
 	struct rnh_list_head nht;
+
+	/* The results of the requests for a route, written by rib_node_result() */
+	struct zebra_rnh_node kernel;
+	uint32_t kernel_nhe_id; /* the group of the route that it took last */
 } rib_dest_t;
 
 DECLARE_LIST(rnh_list, struct rnh, rnh_list_item);
