@@ -85,14 +85,16 @@ extern unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const st
 extern struct lyd_node *yang_dnode_dup_engine(const struct lyd_node *tree, enum cli_engine engine);
 
 /* Replace the top-level trees of *dst that engine owns with a copy of those
- * of src, as yang_dnode_replace_engine().
+ * of src, as src has them: for a copy between datastores, which have their
+ * implicit default nodes. None is added, for that costs more than the copy
+ * itself. Data that may lack them goes through yang_dnode_replace_engine().
  */
 extern void yang_dnode_copy_engine(struct lyd_node **dst, const struct lyd_node *src,
 				   enum cli_engine engine);
 
 /* Replace the top-level trees of *tree that engine owns with src, which is
  * consumed and may be NULL. The nodes of src keep their flags, LYD_NEW
- * included. The implicit default nodes are added again.
+ * included. The implicit default nodes that src lacks are added.
  */
 extern void yang_dnode_replace_engine(struct lyd_node **tree, struct lyd_node *src,
 				      enum cli_engine engine);

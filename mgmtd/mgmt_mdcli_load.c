@@ -383,7 +383,9 @@ int mdcli_cmd_rollback(struct mdcli_session *s, struct mdcli_word *w, int n)
 		lyd_free_all(tree);
 		return CMD_WARNING;
 	}
-	yang_dnode_copy_engine(&candidate->dnode, tree, CLI_ENGINE_MD);
+	/* a record has no defaults */
+	yang_dnode_replace_engine(&candidate->dnode, yang_dnode_dup_engine(tree, CLI_ENGINE_MD),
+				  CLI_ENGINE_MD);
 	lyd_free_all(tree);
 	return change_end(s, backup, NULL);
 }

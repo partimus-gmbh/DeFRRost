@@ -13,6 +13,10 @@
  *   not have belongs to no engine.
  * - the split, the replace and the comparison by engine follow the
  *   top-level nodes.
+ * - a copy from one datastore to another (yang_dnode_copy_engine()) is what
+ *   the source has, its defaults and its flags included, and asks libyang for
+ *   no default again: that costs more than the copy itself, for every entry
+ *   the datastore has.
  * - yang_dnode_select() copies every node an xpath selects with its
  *   parents: every entry of a list for its path without keys, key-only
  *   entries included, one entry for a keyed path, nothing for none, the
@@ -23,6 +27,8 @@
  */
 
 #include <zebra.h>
+
+#include <dlfcn.h>
 
 #include "command.h"
 #include "debug.h"
@@ -41,6 +47,23 @@ static int failed;
 static const struct frr_yang_module_info *const modules[] = {
 	ROOT_LIST_MODULE_INFOS,
 };
+
+/* the top-level trees that libyang was asked to add the defaults to */
+static size_t completed;
+
+LY_ERR lyd_new_implicit_all(struct lyd_node **tree, const struct ly_ctx *ctx, uint32_t options,
+			    struct lyd_node **diff)
+{
+	static LY_ERR (*real)(struct lyd_node **, const struct ly_ctx *, uint32_t,
+			      struct lyd_node **);
+	struct lyd_node *node;
+
+	if (!real)
+		real = dlsym(RTLD_NEXT, "lyd_new_implicit_all");
+	LY_LIST_FOR (*tree, node)
+		completed++;
+	return real(tree, ctx, options, diff);
+}
 
 static void check(const char *name, bool ok)
 {
@@ -203,6 +226,76 @@ static void engines(struct lyd_node *tree)
 	lyd_free_all(other);
 }
 
+static bool same(const struct lyd_node *a, const struct lyd_node *b)
+{
+	return !lyd_compare_siblings(a, b, LYD_COMPARE_FULL_RECURSION | LYD_COMPARE_DEFAULTS);
+}
+
+/* entries more beside those of the tree, as a datastore has them: with their defaults */
+static struct lyd_node *datastore(const struct lyd_node *tree, unsigned int entries)
+{
+	struct lyd_node *store = yang_dnode_dup(tree), *entry;
+	char xpath[XPATH_MAXLEN], name[16];
+	unsigned int i;
+
+	for (i = 0; i < entries; i++) {
+		snprintfrr(name, sizeof(name), "n%u", i);
+		snprintfrr(xpath, sizeof(xpath), RLM_ENTRIES "[name=%pSX]/label", name);
+		if (lyd_new_path(store, ly_native_ctx, xpath, "x", 0, &entry)) /* dflt-ok */
+			return NULL;
+	}
+	if (lyd_new_implicit_all(&store, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL))
+		return NULL;
+	return store;
+}
+
+static void copies(const struct lyd_node *tree)
+{
+	struct lyd_node *src = datastore(tree, 100), *dst = yang_dnode_dup(tree), *node;
+	struct lyd_node *classic = yang_dnode_dup_engine(dst, CLI_ENGINE_LEGACY), *part;
+
+	check("copy: a datastore with 100 entries more", count(src, RLM_ENTRIES) == 103);
+	node = yang_dnode_get(src, RLM_ENTRY("n7") "/label");
+	node->flags |= LYD_NEW;
+	yang_dnode_get(src, RLM_ENTRY("n8") "/label")->flags &= ~LYD_NEW;
+
+	completed = 0;
+	yang_dnode_copy_engine(&dst, src, CLI_ENGINE_MD);
+	printf("   %zu top-level trees asked for their defaults\n", completed);
+	check("copy: no entry is asked for its defaults again", completed == 0);
+	check("copy: the model-driven engine is that of the source",
+	      yang_dnode_engines_differ(src, dst) == 0 && count(dst, RLM_ENTRIES) == 103);
+	check("copy: a node keeps its flags",
+	      yang_dnode_get(dst, RLM_ENTRY("n7") "/label")->flags & LYD_NEW &&
+		      !(yang_dnode_get(dst, RLM_ENTRY("n8") "/label")->flags & LYD_NEW));
+	part = yang_dnode_dup_engine(dst, CLI_ENGINE_LEGACY);
+	check("copy: the classic engine is what it was", same(part, classic));
+	lyd_free_all(part);
+	lyd_free_all(dst);
+
+	dst = NULL;
+	yang_dnode_copy_engine(&dst, src, CLI_ENGINE_MD);
+	part = yang_dnode_dup_engine(src, CLI_ENGINE_MD);
+	check("copy: into nothing, the engine alone", dst && same(dst, part));
+	lyd_free_all(part);
+	yang_dnode_copy_engine(&dst, NULL, CLI_ENGINE_MD);
+	check("copy: of nothing, the engine is empty", count(dst, RLM_ENTRIES) == 0);
+	lyd_free_all(dst);
+
+	/* data that comes from a file has no defaults: a replace adds them */
+	dst = yang_dnode_dup(tree);
+	part = NULL;
+	check("replace: an entry without its defaults",
+	      !lyd_new_path(NULL, ly_native_ctx, RLM_ENTRY("file") "/label", "f", 0, /* dflt-ok */
+			    &part));
+	yang_dnode_replace_engine(&dst, part, CLI_ENGINE_MD);
+	check("replace: the entry has them",
+	      count(dst, RLM_ENTRIES) == 1 && has(dst, RLM_ENTRY("file") "/kind"));
+	lyd_free_all(dst);
+	lyd_free_all(src);
+	lyd_free_all(classic);
+}
+
 static void selection(struct lyd_node *tree)
 {
 	struct lyd_node *sel = NULL;
@@ -253,6 +346,7 @@ int main(int argc, char **argv)
 	check("the data parses", tree != NULL);
 	if (tree) {
 		engines(tree);
+		copies(tree);
 		selection(tree);
 	}
 	lyd_free_all(tree);

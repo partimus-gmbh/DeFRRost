@@ -199,13 +199,8 @@ struct lyd_node *yang_dnode_dup_engine(const struct lyd_node *tree, enum cli_eng
 	return root;
 }
 
-void yang_dnode_copy_engine(struct lyd_node **dst, const struct lyd_node *src,
-			    enum cli_engine engine)
-{
-	yang_dnode_replace_engine(dst, yang_dnode_dup_engine(src, engine), engine);
-}
-
-void yang_dnode_replace_engine(struct lyd_node **tree, struct lyd_node *src, enum cli_engine engine)
+/* The top-level trees of *tree that engine owns become src, which is consumed. */
+static void engine_trees_move(struct lyd_node **tree, struct lyd_node *src, enum cli_engine engine)
 {
 	struct lyd_node *first = *tree ? lyd_first_sibling(*tree) : NULL;
 	struct lyd_node *node, *next;
@@ -225,8 +220,8 @@ void yang_dnode_replace_engine(struct lyd_node **tree, struct lyd_node *src, enu
 	 * mark every node it adds as new. Validation takes a choice's case as
 	 * replaced only when the other case is not new, so the flags of src
 	 * must stay as they are. The top-level trees of one engine never
-	 * collide with those of another: inserting them and their implicit
-	 * nodes fails only when memory does.
+	 * collide with those of another: inserting them fails only when memory
+	 * does.
 	 */
 	for (node = src ? lyd_first_sibling(src) : NULL; node; node = next) {
 		next = node->next;
@@ -235,6 +230,20 @@ void yang_dnode_replace_engine(struct lyd_node **tree, struct lyd_node *src, enu
 		assert(!err);
 	}
 	*tree = first;
+}
+
+void yang_dnode_copy_engine(struct lyd_node **dst, const struct lyd_node *src,
+			    enum cli_engine engine)
+{
+	engine_trees_move(dst, yang_dnode_dup_engine(src, engine), engine);
+}
+
+void yang_dnode_replace_engine(struct lyd_node **tree, struct lyd_node *src, enum cli_engine engine)
+{
+	LY_ERR err;
+
+	engine_trees_move(tree, src, engine);
+	/* fails only when memory does */
 	err = lyd_new_implicit_all(tree, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL);
 	assert(!err);
 }
