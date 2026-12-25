@@ -789,6 +789,8 @@ zebra/zebra_evpn_undeclared_wire.c
 zebra/zebra_evpn_undeclared_wire.h
 zebra/zebra_evpn_vlan.c
 zebra/zebra_evpn_vlan.h
+zebra/zebra_evpn_way.c
+zebra/zebra_evpn_way.h
 zebra/zebra_fec_label.c
 zebra/zebra_fec_label.h
 zebra/zebra_fpm_conf.c

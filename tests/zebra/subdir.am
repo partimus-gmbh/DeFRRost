@@ -210,6 +210,7 @@ tests_zebra_test_zebra_evpn_way_LDADD = $(ALL_TESTS_LDADD)
 tests_zebra_test_zebra_evpn_way_SOURCES = \
 	tests/zebra/test_zebra_evpn_way.c \
 	tests/zebra/test_zebra_evpn_way.h \
+	zebra/zebra_evpn_way.c \
 	# end
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_way.py \
