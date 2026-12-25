@@ -3984,7 +3984,6 @@ static int bgp_zebra_process_local_es_add(ZAPI_CALLBACK_ARGS)
 	uint8_t active;
 	uint8_t bypass;
 	uint64_t number, newest;
-	struct bgp_evpn_es *es;
 	bool locked;
 
 	bgp = bgp_lookup_by_vrf_id(vrf_id);
@@ -4012,10 +4011,7 @@ static int bgp_zebra_process_local_es_add(ZAPI_CALLBACK_ARGS)
 	frrtrace(4, frr_bgp, evpn_mh_local_es_add_zrecv, &esi, &originator_ip, active, bypass);
 
 	bgp_evpn_local_es_add(bgp, &esi, originator_ip, active, number, !!bypass);
-	es = bgp_evpn_es_find(&esi);
-	if (es && bgp_evpn_is_es_local(es))
-		es->port_lock.locked = locked;
-	bgp_evpn_df_newest(&esi, newest);
+	bgp_evpn_df_es_port(&esi, locked, newest);
 
 	return 0;
 }

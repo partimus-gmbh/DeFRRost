@@ -2612,8 +2612,18 @@ bgpd has heard the other PEs. A node without any EVPN session that is up never h
 them: there one commit is enough to close the port, and it opens when a session is
 up or when the entry is deleted.
 
+While a PE hears another mode from another PE of the segment, an all-active one closes
+its whole port, and a single-active one the VLANs that both have. No VLAN opens before
+all say the same, so the site is dark between the two commits of a change. ``show bgp
+l2vpn evpn es`` names the PEs under ``Mismatch`` and lists the segment with the flag
+``M``, and the log has one warning.
+
+In a bridge that does not filter VLANs a single-active port opens and closes as a
+whole, for each tag: such a bridge is one bridge domain.
+
 LACP bypass has no effect on the port of a segment that is single-active or
-disabled.
+disabled. ``ead-evi-send`` and ``ead-evi-receive`` do not hold for a single-active
+segment of this PE: its EAD-per-EVI routes say who can serve a VLAN.
 
 Type-1 (EAD-per-ES and EAD-per-EVI) routes are used to advertise the locally
 attached ESs and to learn off remote ESs in the network. Local Type-2/MAC-IP

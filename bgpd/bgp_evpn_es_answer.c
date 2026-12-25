@@ -9,9 +9,9 @@
 
 #include "bgpd/bgp_evpn_es_answer.h"
 
-bool bgp_evpn_es_answer_local(bool known, bool local, bool bypass)
+bool bgp_evpn_es_answer_local(bool known, bool local, bool bypass, bool closed)
 {
-	return known && local && !bypass;
+	return known && local && !bypass && !closed;
 }
 
 enum bgp_evpn_es_group bgp_evpn_es_answer_group(bool setting, bool macip,

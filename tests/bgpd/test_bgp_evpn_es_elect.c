@@ -65,21 +65,24 @@
 #define ABOVE "192.0.2.9"
 #define OTHER "192.0.2.7"
 
-/* How many EVIs the passes looked at: each is asked for the rest of its wait. */
+static esi_t segment;
+
+/* How many EVIs the passes looked at: each is asked for the rest of its wait, as is the port. */
 static unsigned int evis_looked_at;
 unsigned int __real_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);
 unsigned int __wrap_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);
 
 unsigned int __wrap_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now)
 {
-	evis_looked_at++;
+	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+
+	evis_looked_at += !es || wait != &es->port_wait;
 	return __real_evpn_df_wait_rest(wait, now);
 }
 
 static struct bgp *base;
 static void neighbor_told(bool all);
 static struct peer *from;
-static esi_t segment;
 static int failed;
 
 #define EVIS 2
@@ -147,7 +150,7 @@ static enum zclient_send_status sent_as = ZCLIENT_SEND_SUCCESS;
 
 static void words_read(struct stream *s)
 {
-	static const char *const words[] = { "none", "not", "forwarder", "alone" };
+	static const char *const words[] = { "none", "not", "forwarder", "alone", "open" };
 	struct zapi_evpn_es_role role;
 	uint16_t count;
 	esi_t esi;
@@ -164,6 +167,30 @@ static void words_read(struct stream *s)
 	given("nothing is behind the last word", STREAM_READABLE(s) == 0);
 }
 
+/*
+ * What it was told of the port, "free 7, a member", the last being the newest number.
+ * In the place of the words: "| shut 7" is behind one message of them, "shut 7 |" in
+ * front.
+ */
+static char told_port[256];
+
+static void port_read(struct stream *s)
+{
+	struct zapi_evpn_es_port said;
+	esi_t esi;
+
+	stream_get(&esi, s, sizeof(esi));
+	if (memcmp(&esi, &segment, sizeof(esi)))
+		return;
+	given("the word for the port can be read", zapi_evpn_es_port_decode(s, &said));
+	snprintfrr(told_port + strlen(told_port), sizeof(told_port) - strlen(told_port),
+		   "%s%s %" PRIu64 "%s",
+		   strpbrk(told_zebra, "0123456789") ? "| "
+		   : told_port[0]		     ? ", "
+						     : "",
+		   evpn_port_word_text(said.word), said.newest, said.member ? " member" : "");
+}
+
 enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 {
 	struct zmsghdr hdr;
@@ -171,9 +198,14 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 
 	if (!messages_left)
 		return ZCLIENT_SEND_FAILURE;
-	messages_left--;
 	s = stream_dup(zclient->obuf);
 	given("the message has a header", zapi_parse_header(s, &hdr));
+	if (hdr.command == ZEBRA_EVPN_ES_PORT) {
+		port_read(s);
+		stream_free(s);
+		return sent_as;
+	}
+	messages_left--;
 	if (hdr.command == ZEBRA_EVPN_ES_ROLE || hdr.command == ZEBRA_REMOTE_ES_VTEP_ADD) {
 		if (told_zebra[0])
 			strlcat(told_zebra, " | ", sizeof(told_zebra));
@@ -245,6 +277,10 @@ static uint32_t evi[EVIS];
 static const char *entry_esi = ESI;
 /* the entries of other segments, behind the one of the segment */
 static char beside[512];
+/* more leaves of the entry, each behind a comma */
+static const char *leaves = "";
+#define SINGLE_ACTIVE ",\"mode\":\"single-active\""
+#define DISABLED      ",\"admin-state\":\"disable\""
 /* the second bridge domain is not in the configuration */
 static bool one_domain;
 /* more entries behind the neighbor */
@@ -268,9 +304,9 @@ static bool configured(const char *is)
 	}
 	if (df)
 		snprintfrr(entry, sizeof(entry),
-			   ",\"ethernet-segment\":[{\"name\":\"z\",\"esi\":\"%s\",\"df-election\":{%s%s%s}}%s]",
-			   entry_esi, ac_influenced, ac_influenced[0] && df[0] ? "," : "", df,
-			   beside);
+			   ",\"ethernet-segment\":[{\"name\":\"z\",\"esi\":\"%s\"%s,\"df-election\":{%s%s%s}}%s]",
+			   entry_esi, leaves, ac_influenced, ac_influenced[0] && df[0] ? "," : "",
+			   df, beside);
 	snprintfrr(json, sizeof(json),
 		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],\"vpls\":[%s%s%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
 		   "\",\"neighbor\":[{\"address\":\"" NEIGHBOR
@@ -411,6 +447,10 @@ static void node_goes(const char *originator)
 /* in place of the number of an EVI */
 #define PER_ES EVIS
 
+/* What the routes per ES say: the mode, and the EVIs that have them, a bit for each */
+static bool says_single_active;
+static unsigned int per_es_evis = (1U << EVIS) - 1;
+
 static void put_ad_nlri(struct stream *s, const char *originator, int i)
 {
 	struct in_addr addr;
@@ -448,9 +488,15 @@ static void node_route(const char *originator, int i, bool there)
 	put_attributes(s, NULL, 0);
 	/* the route targets of the EVIs, and nothing else */
 	stream_set_endp(s, stream_get_endp(s) - 8 - 1);
-	stream_putc(s, 8 * (i == PER_ES ? EVIS : 1));
+	stream_putc(s, 8 * (i == PER_ES ? __builtin_popcount(per_es_evis) + 1 : 1));
+	if (i == PER_ES) {
+		stream_putc(s, ECOMMUNITY_ENCODE_EVPN);
+		stream_putc(s, ECOMMUNITY_EVPN_SUBTYPE_ESI_LABEL);
+		stream_putc(s, says_single_active);
+		stream_put(s, NULL, 5);
+	}
 	for (int j = 0; j < EVIS; j++)
-		if (i == j || i == PER_ES) {
+		if (i == j || (i == PER_ES && per_es_evis & 1U << j)) {
 			stream_putc(s, ECOMMUNITY_ENCODE_AS);
 			stream_putc(s, ECOMMUNITY_ROUTE_TARGET);
 			stream_putw(s, 65001);
@@ -611,7 +657,9 @@ static void check(const char *name, bool ok)
 static void start_over(void)
 {
 	evi[0] = evi[1] = 0;
-	one_domain = false;
+	one_domain = says_single_active = false;
+	leaves = "";
+	per_es_evis = (1U << EVIS) - 1;
 	node_goes(ABOVE);
 	node_goes(OTHER);
 	for (int i = 0; i < EVIS; i++) {
@@ -1140,13 +1188,26 @@ static void zebra_names_segment(uint64_t number, bool up)
 
 	str2ipaddr(US, &itself);
 	bgp_evpn_local_es_add(base, &segment, itself, up, number, false);
+	bgp_evpn_df_newest(&segment, number);
 }
 
 static void zebra_names_evi(int i, uint64_t number, enum evpn_df_older older)
 {
 	const struct zapi_evpn_es_evi told = { .number = number, .older = older };
 
+	bgp_evpn_df_newest(&segment, number);
 	bgp_evpn_local_es_evi_add(base, &segment, vnis[i], &told);
+}
+
+/* The same for the word for the port, which has numbers of its own message */
+static bool port_heard(const char *want)
+{
+	const bool right = strmatch(told_port, want);
+
+	if (!right)
+		printf("zebra heard of the port \"%s\", not \"%s\"\n", told_port, want);
+	told_port[0] = '\0';
+	return right;
 }
 
 /* The segment comes with both EVIs, as on a port that was given one. */
@@ -1200,6 +1261,9 @@ static bool time_passes(int i)
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 		if (i < 0 || es_evi->vpn->vni == vnis[i])
 			es_evi->df_wait.since -= EVPN_DF_WAIT_MS;
+	/* the wait of the port began with the first of them */
+	if (i <= 0)
+		es->port_wait.since -= EVPN_DF_WAIT_MS;
 	if (!es->t_df_wait) {
 		printf("the segment does not wait\n");
 		return false;
@@ -1216,13 +1280,21 @@ static bool wait_ends(void)
 	return time_passes(-1);
 }
 
+/* An EVI of the segment waits, or its port */
 static bool waits(void)
 {
-	return bgp_evpn_es_find(&segment)->t_df_wait;
+	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	const struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		if (es_evi->df_wait.wait == EVPN_DF_WAIT_RUNS)
+			return true;
+	return es->port_wait.wait == EVPN_DF_WAIT_RUNS;
 }
 
 /*
- * No EVI of the segment waits, and nothing else happens: the beginning ends by its own
+ * No EVI of the segment waits, nor its port, and nothing else happens: the beginning ends by its own
  * time, and not with whatever asks for a look the next time.
  */
 static bool beginning_ends_by_itself(void)
@@ -1236,6 +1308,7 @@ static bool beginning_ends_by_itself(void)
 	settled();
 	zebra_names_segment(5, true);
 	settled();
+	given("the wait of the port", wait_ends());
 	told_zebra[0] = '\0';
 	es = bgp_evpn_es_find(&segment);
 	if (es->df_first.wait != EVPN_DF_WAIT_RUNS || !es->t_df_wait) {
@@ -1531,6 +1604,7 @@ static bool said_beside_a_route(void)
 	es = bgp_evpn_es_find(&segment);
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 		es_evi->df_wait.since -= EVPN_DF_WAIT_MS;
+	es->port_wait.since -= EVPN_DF_WAIT_MS;
 	node_route(OTHER, 1, true);
 	/* the time of the other one is in the timer that runs */
 	return zebra_heard("200 forwarder 7") && waits() && wait_ends() &&
@@ -1575,6 +1649,133 @@ static bool said_behind_the_import(void)
 	/* and one that nobody else has */
 	node_route(ABOVE, 0, false);
 	return right && words_heard("100 forwarder 8");
+}
+
+/* The number of a message of zebra about the segment, whatever else it says */
+static void zebra_draws(uint64_t number)
+{
+	bgp_evpn_df_newest(&segment, number);
+	settled();
+}
+
+/* The port of an all-active segment: free behind the wait, and with each new number. */
+static bool port_is_free(void)
+{
+	bool right;
+
+	segment_comes(false);
+	/* the last look before the wait is behind this node's own route */
+	right = strstr(told_port, "wait 7 member");
+	told_port[0] = '\0';
+	right &= wait_ends() && zebra_heard("100 forwarder 6, 200 forwarder 7") &&
+		 port_heard("| free 7 member");
+	settled();
+	right &= port_heard("");
+	zebra_draws(8);
+	right &= port_heard("free 8 member") && zebra_heard("");
+	/* an EVI that waits for its routes holds it back, and closes nothing */
+	bgp_evpn_local_vni_del(base, vnis[0]);
+	settled();
+	told_port[0] = told_zebra[0] = '\0';
+	domain_comes(0);
+	zebra_names_evi(0, 9, false);
+	settled();
+	right &= port_heard("| wait 9 member");
+	bgp_evpn_import_finish(base);
+	settled();
+	return right && port_heard("| free 9 member") && zebra_heard("100 forwarder 9");
+}
+
+/* Another node says the other mode: the whole port closes, and its hosts are elsewhere. */
+static bool port_is_shut(void)
+{
+	bool right;
+
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_port[0] = told_zebra[0] = '\0';
+	right = bgp_evpn_es_answers_local(&segment);
+	node_says(OTHER, &below_us, 1, false);
+	right &= port_heard("");
+	told_zebra[0] = '\0';
+	says_single_active = true;
+	per_es_evis = 1U << 1;
+	node_route(OTHER, PER_ES, true);
+	/* in front of the words, and the EVI alone that both have is not served */
+	right &= port_heard("shut 7 member") && words_heard("200 not 7");
+	right &= !bgp_evpn_es_answers_local(&segment);
+	right &= SHOWN("election", "\"why\":\"another node says single-active\"") &&
+		 SHOWN("mismatch", "\"modes\":");
+	/* the last EVI of the difference goes, and takes it along */
+	bgp_evpn_local_es_evi_del(base, &segment, vnis[1]);
+	settled();
+	right &= port_heard("| free 7 member") && bgp_evpn_es_answers_local(&segment);
+	told_zebra[0] = '\0';
+	zebra_names_evi(1, 8, false);
+	settled();
+	right &= port_heard("shut 8 member") && words_heard("200 not 8");
+	/* it changes its mind */
+	says_single_active = false;
+	node_route(OTHER, PER_ES, true);
+	right &= port_heard("| free 8 member") && words_heard("200 forwarder 8");
+	per_es_evis = (1U << EVIS) - 1;
+	return right;
+}
+
+/* A single-active segment opens each EVI by its word, behind a wait each time. */
+static bool single_active_opens(void)
+{
+	bool right;
+
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_port[0] = told_zebra[0] = '\0';
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	/* zebra has not read the commit: the port is shut, and no word opens it */
+	right = port_heard("shut 7 member") && zebra_heard("") && waits();
+	right &= !bgp_evpn_es_answers_local(&segment);
+	zebra_names_segment(9, true);
+	settled();
+	right &= port_heard("shut 9 member") && zebra_heard("");
+	right &= wait_ends() && zebra_heard("100 open 9, 200 open 9") && port_heard("");
+	/* the port goes and comes: another wait, though it had one */
+	zebra_names_segment(10, false);
+	settled();
+	right &= zebra_heard("100 not 10, 200 not 10");
+	zebra_names_segment(10, true);
+	settled();
+	right &= zebra_heard("") && wait_ends() && zebra_heard("100 open 10, 200 open 10");
+	/* one that says all-active closes both EVIs of this node at once */
+	node_says(OTHER, &below_us, 1, false);
+	told_zebra[0] = '\0';
+	node_route(OTHER, PER_ES, true);
+	right &= words_heard("100 not 10, 200 not 10");
+	says_single_active = true;
+	node_route(OTHER, PER_ES, true);
+	says_single_active = false;
+	return right && words_heard("100 open 10, 200 open 10");
+}
+
+/* A disabled segment is closed and announces nothing. Enabled it begins anew. */
+static bool disabled_is_shut(void)
+{
+	bool right;
+
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_port[0] = told_zebra[0] = '\0';
+	leaves = DISABLED;
+	given("the state", configured(""));
+	right = zebra_heard("100 not 6, 200 not 7") && !strncmp(told_port, "shut 7", 6);
+	told_port[0] = '\0';
+	right &= !bgp_evpn_es_answers_local(&segment) && evi_shows(0, true, false, "\"primary\"");
+	leaves = "";
+	given("the state", configured(""));
+	right &= zebra_heard("") && waits();
+	told_port[0] = '\0';
+	right &= wait_ends() && zebra_heard("100 forwarder 6, 200 forwarder 7");
+	return right && port_heard("| free 7 member") && bgp_evpn_es_answers_local(&segment);
 }
 
 static bool said_in_two_messages(void)
@@ -2768,6 +2969,10 @@ int main(int argc, char **argv)
 		{ "the wait begins when updates may leave", said_when_updates_leave },
 		{ "an EVI without its bridge domain is not told", said_when_the_domain_is_there },
 		{ "what zebra was told and what is waited for are shown", said_is_shown },
+		{ "the port of an all-active segment is free behind the wait", port_is_free },
+		{ "a node with the other mode shuts it until it goes", port_is_shut },
+		{ "single-active opens behind a wait each time", single_active_opens },
+		{ "a disabled segment is shut and begins anew", disabled_is_shut },
 	};
 
 	model_process_startup();

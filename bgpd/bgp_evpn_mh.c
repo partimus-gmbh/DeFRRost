@@ -1433,7 +1433,7 @@ static unsigned int bgp_evpn_es_peers_single_active(const struct bgp_evpn_es *es
 }
 
 /* The EAD-per-ES routes of the ES do not say the same, which is a wrong configuration. */
-static bool bgp_evpn_es_mode_mismatch(const struct bgp_evpn_es *es)
+bool bgp_evpn_es_mode_mismatch(const struct bgp_evpn_es *es)
 {
 	const unsigned int says = bgp_evpn_es_peers_single_active(es);
 
@@ -2304,7 +2304,6 @@ static void bgp_evpn_es_local_info_set(struct bgp *bgp, struct bgp_evpn_es *es, 
 static void bgp_evpn_es_local_info_clear(struct bgp_evpn_es *es, bool finish)
 {
 	const esi_t esi = es->esi;
-	bool was_local;
 
 	if (!CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL))
 		return;
@@ -2313,15 +2312,14 @@ static void bgp_evpn_es_local_info_clear(struct bgp_evpn_es *es, bool finish)
 	bgp_evpn_es_frag_evi_update_all(es, false);
 	bgp_evpn_es_frag_free_all(es);
 
-	was_local = bgp_evpn_es_answers_local(&esi);
 	UNSET_FLAG(es->flags, BGP_EVPNES_LOCAL | BGP_EVPNES_ENDS);
 	bgp_evpn_df_es_end(es);
 
 	/* remove from the ES local list */
 	list_delete_node(bgp_mh_info->local_es_list, &es->es_listnode);
 
-	if (!finish && bgp_evpn_es_ask_local(was_local, bgp_evpn_es_answers_local(&esi)))
-		bgp_evpn_es_ask(&esi);
+	if (!finish)
+		bgp_evpn_es_hosts_look(&esi);
 
 	/* with the last host on it the segment has ended in between */
 	es = bgp_evpn_es_find(&esi);
@@ -2558,6 +2556,17 @@ static void bgp_evpn_es_ask(const esi_t *esi)
 	bgp_path_dest_selections_check();
 }
 
+void bgp_evpn_es_hosts_look(const esi_t *esi)
+{
+	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
+	const bool local = bgp_evpn_es_answers_local(esi);
+
+	if (!es || !bgp_evpn_es_ask_local(es->hosts_local, local))
+		return;
+	es->hosts_local = local;
+	bgp_evpn_es_ask(esi);
+}
+
 /*
  * What zebra says of the port of a local segment. In LACP bypass a node cannot
  * advertise reachability to the segment, as with the port down.
@@ -2638,7 +2647,9 @@ bool bgp_evpn_es_answers_local(const esi_t *esi)
 		return false;
 	es = bgp_evpn_es_find(esi);
 	return bgp_evpn_es_answer_local(es, es && CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL),
-					es && CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS));
+					es && CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS),
+					es && evpn_port_closed(&es->port_lock,
+							       bgp_evpn_df_entry(esi)));
 }
 
 int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi)
@@ -2667,7 +2678,6 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
 	struct ipaddr endpoint;
 	bool new_es = true;
-	bool was_local;
 	bool known;
 
 	/*
@@ -2676,7 +2686,6 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 	 */
 	if (es && bgp_evpn_is_es_local(es) && bgp_evpn_local_es_bgp(es) != bgp)
 		bgp_evpn_local_es_do_del(bgp_evpn_local_es_bgp(es), es);
-	was_local = bgp_evpn_es_answers_local(esi);
 
 	/* create the new es */
 	es = bgp_evpn_es_find(esi);
@@ -2708,8 +2717,7 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 	bgp_evpn_local_es_port_set(es, oper_up, bypass);
 
 	/* last: the routes of a host say what the segment and its port are now */
-	if (bgp_evpn_es_ask_local(was_local, bgp_evpn_es_answers_local(esi)))
-		bgp_evpn_es_ask(esi);
+	bgp_evpn_es_hosts_look(esi);
 
 	return 0;
 }
@@ -3011,8 +3019,6 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 		json_object_string_add(json, "redundancyMode",
 				       bgp_evpn_es_peers_single_active(es) ? "single-active"
 									   : "all-active");
-		json_object_boolean_add(json, "redundancyModeMismatch",
-					bgp_evpn_es_mode_mismatch(es));
 		json_object_int_add(json, "remoteVniCount",
 				es->remote_es_evi_cnt);
 		json_object_int_add(json, "vrfCount",
@@ -4551,7 +4557,8 @@ static enum zclient_send_status bgp_evpn_es_evi_vtep_ead_set(struct bgp *bgp,
 
 	bgp_evpn_es_evi_vtep_said_set(evi_vtep, said);
 	changed = bgp_evpn_es_evi_vtep_ead_count(evi_vtep, ead, single_active);
-	if (!mismatch && bgp_evpn_es_mode_mismatch(es))
+	/* at a segment of this node the pass of the election says it (bgp_evpn_df.c) */
+	if (!mismatch && bgp_evpn_es_mode_mismatch(es) && !bgp_evpn_is_es_local(es))
 		zlog_warn("es %s: only some of its nodes say that it is single-active, it is used as single-active",
 			  es->esi_str);
 

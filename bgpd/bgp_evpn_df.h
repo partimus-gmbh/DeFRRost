@@ -124,6 +124,8 @@ extern void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi,
  * is said of the port stands on it, so the segment is looked at again.
  */
 extern void bgp_evpn_df_newest(const esi_t *esi, uint64_t newest);
+/* The same, and whether zebra has the port locked (lib/evpn_port_step.h). */
+extern void bgp_evpn_df_es_port(const esi_t *esi, bool locked, uint64_t newest);
 /* The local half of the segment ends, behind those of its EVIs. */
 extern void bgp_evpn_df_es_end(struct bgp_evpn_es *es);
 /* The memory of a segment, or of an EVI of one, local or not. */

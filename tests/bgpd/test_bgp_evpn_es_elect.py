@@ -105,5 +105,9 @@ for case in [
     "the wait begins when updates may leave",
     "an EVI without its bridge domain is not told",
     "what zebra was told and what is waited for are shown",
+    "the port of an all-active segment is free behind the wait",
+    "a node with the other mode shuts it until it goes",
+    "single-active opens behind a wait each time",
+    "a disabled segment is shut and begins anew",
 ]:
     TestBgpEvpnEsElect.okfail(case)
