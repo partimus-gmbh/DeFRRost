@@ -22,6 +22,7 @@
 
 enum rule {
 	RULE_BOUND,
+	RULE_BINDS,
 	RULE_IGNORE,
 	RULE_CONFLICT,
 	RULE_ORDER,
@@ -32,6 +33,7 @@ enum rule {
 
 static const char *const rules[] = {
 	[RULE_BOUND] = "a path is bound when its MAC is",
+	[RULE_BINDS] = "one path binds each MAC that is bound",
 	[RULE_IGNORE] = "ignore binds nothing",
 	[RULE_CONFLICT] = "two received MACs are a conflict, the own gateway is none",
 	[RULE_ORDER] = "the order of the paths changes nothing",
@@ -60,6 +62,7 @@ static struct bgp_evpn_binding_path path_of(unsigned int kind)
 		.own = kind & 4,
 		/* what an earlier look left */
 		.bound = true,
+		.binds = true,
 	};
 }
 
@@ -90,6 +93,26 @@ static bool mac_bound(const unsigned int *kinds, size_t n, unsigned int mac)
 	return false;
 }
 
+/* One path of each MAC that is bound binds it: a received one with I, else the own gateway's. */
+static bool one_binds(const struct bgp_evpn_binding_path *paths, const unsigned int *kinds,
+		      size_t n)
+{
+	unsigned int binds[3] = {};
+
+	for (size_t i = 0; i < n; i++) {
+		if (!paths[i].binds)
+			continue;
+		if ((kinds[i] & 7) != 3 &&
+		    ((kinds[i] & 5) != 5 || received_binds(kinds, n, kinds[i] / 8)))
+			return false;
+		binds[kinds[i] / 8]++;
+	}
+	for (unsigned int mac = 0; mac < array_size(binds); mac++)
+		if (binds[mac] != mac_bound(kinds, n, mac))
+			return false;
+	return true;
+}
+
 static void judge_set(const unsigned int *kinds, size_t n)
 {
 	struct bgp_evpn_binding_path paths[PATHS], turned[PATHS];
@@ -104,6 +127,8 @@ static void judge_set(const unsigned int *kinds, size_t n)
 	for (size_t i = 0; i < n; i++)
 		hold(RULE_BOUND, paths[i].bound == mac_bound(kinds, n, kinds[i] / 8), what);
 
+	hold(RULE_BINDS, one_binds(paths, kinds, n), what);
+
 	for (size_t by = 1; by < n; by++) {
 		for (size_t i = 0; i < n; i++)
 			turned[i] = path_of(kinds[(i + by) % n]);
@@ -115,7 +140,7 @@ static void judge_set(const unsigned int *kinds, size_t n)
 	conflict = bgp_evpn_binding_judge(paths, n, false);
 	hold(RULE_IGNORE, !conflict, what);
 	for (size_t i = 0; i < n; i++)
-		hold(RULE_IGNORE, !paths[i].bound, what);
+		hold(RULE_IGNORE, !paths[i].bound && !paths[i].binds, what);
 	cases++;
 }
 

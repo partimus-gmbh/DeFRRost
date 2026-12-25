@@ -11,6 +11,7 @@ class TestBgpEvpnBinding(frrtest.TestMultiOut):
 
 for rule in [
     "a path is bound when its MAC is",
+    "one path binds each MAC that is bound",
     "ignore binds nothing",
     "two received MACs are a conflict, the own gateway is none",
     "the order of the paths changes nothing",
