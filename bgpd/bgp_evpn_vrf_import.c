@@ -37,6 +37,8 @@ enum evpn_vrf_import_answer evpn_vrf_import_judge(const struct evpn_vrf_import_f
 	 */
 	if (!facts->macip && facts->overlay == EVPN_VRF_IMPORT_OVERLAY_GATEWAY)
 		return EVPN_VRF_IMPORT;
+	if (!facts->macip && facts->overlay == EVPN_VRF_IMPORT_OVERLAY_GATEWAY_UNUSABLE)
+		return EVPN_VRF_IMPORT_BAD_GATEWAY;
 
 	/*
 	 * RFC 8365 6: only if the sets of both ends intersect. A route that
@@ -93,6 +95,8 @@ const char *evpn_vrf_import_answer_name(enum evpn_vrf_import_answer answer)
 		return "noRouterMac";
 	case EVPN_VRF_IMPORT_GROUP_MAC:
 		return "groupRouterMac";
+	case EVPN_VRF_IMPORT_BAD_GATEWAY:
+		return "unusableGateway";
 	}
 	return "unknown";
 }
@@ -122,6 +126,8 @@ const char *evpn_vrf_import_answer_text(enum evpn_vrf_import_answer answer)
 		return "router MAC missing or zero";
 	case EVPN_VRF_IMPORT_GROUP_MAC:
 		return "router MAC is a group address";
+	case EVPN_VRF_IMPORT_BAD_GATEWAY:
+		return "gateway IP is no address of a remote host";
 	}
 	return "unknown";
 }

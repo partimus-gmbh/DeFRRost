@@ -4073,9 +4073,13 @@ static enum evpn_vrf_import_overlay evpn_vrf_import_overlay(const struct attr *a
 
 	if (!bre)
 		return EVPN_VRF_IMPORT_OVERLAY_NONE;
-	if (bre->type == OVERLAY_INDEX_GATEWAY_IP)
-		return ipaddr_is_zero(&bre->gw_ip) ? EVPN_VRF_IMPORT_OVERLAY_GATEWAY_ZERO
-						   : EVPN_VRF_IMPORT_OVERLAY_GATEWAY;
+	if (bre->type == OVERLAY_INDEX_GATEWAY_IP) {
+		if (ipaddr_is_zero(&bre->gw_ip))
+			return EVPN_VRF_IMPORT_OVERLAY_GATEWAY_ZERO;
+		return ipaddr_is_remote_host(&bre->gw_ip)
+			       ? EVPN_VRF_IMPORT_OVERLAY_GATEWAY
+			       : EVPN_VRF_IMPORT_OVERLAY_GATEWAY_UNUSABLE;
+	}
 	if (bgp_evpn_is_esi_valid(&bre->eth_s_id))
 		return EVPN_VRF_IMPORT_OVERLAY_ESI;
 	return EVPN_VRF_IMPORT_OVERLAY_NONE;

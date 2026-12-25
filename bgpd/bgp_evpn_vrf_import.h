@@ -32,6 +32,8 @@ enum evpn_vrf_import_overlay {
 	EVPN_VRF_IMPORT_OVERLAY_GATEWAY,
 	/* said to be a gateway IP, and the address is zero */
 	EVPN_VRF_IMPORT_OVERLAY_GATEWAY_ZERO,
+	/* a gateway IP that is no address of one host, seen from another node */
+	EVPN_VRF_IMPORT_OVERLAY_GATEWAY_UNUSABLE,
 	EVPN_VRF_IMPORT_OVERLAY_ESI,
 };
 
@@ -65,7 +67,7 @@ struct evpn_vrf_import_facts {
 	enum evpn_vrf_import_overlay overlay;
 };
 
-/* The first that applies, in this order. */
+/* The first that applies, in the order of evpn_vrf_import_judge(). */
 enum evpn_vrf_import_answer {
 	/* a copy, with the router MAC the judge gives */
 	EVPN_VRF_IMPORT = 0,
@@ -81,9 +83,11 @@ enum evpn_vrf_import_answer {
 	EVPN_VRF_IMPORT_NOT_DIRECT,
 	EVPN_VRF_IMPORT_NO_MAC,
 	EVPN_VRF_IMPORT_GROUP_MAC,
+	/* IP prefix: nothing can be reached through its gateway IP */
+	EVPN_VRF_IMPORT_BAD_GATEWAY,
 };
 
-#define EVPN_VRF_IMPORT_ANSWERS (EVPN_VRF_IMPORT_GROUP_MAC + 1)
+#define EVPN_VRF_IMPORT_ANSWERS (EVPN_VRF_IMPORT_BAD_GATEWAY + 1)
 
 /* rmac: the router MAC of the copy, zero for a refusal and for a gateway IP. */
 extern enum evpn_vrf_import_answer evpn_vrf_import_judge(const struct evpn_vrf_import_facts *facts,
