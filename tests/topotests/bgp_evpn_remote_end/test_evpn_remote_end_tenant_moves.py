@@ -74,7 +74,8 @@ def fixture_tenants(tgen):
 
 
 def heard(pe4, since):
-    "{(RD, route): [withdrawals, announcements]} of pe1 in pe4's log behind since"
+    """{(RD, route): [withdrawals, announcements]} of pe1 in pe4's log behind since. An
+    update that says what pe4 has is none of the two, its route is there with it."""
     path = os.path.join(pe4.logdir, pe4.name, "bgpd.log")
     routes = {}
     with open(path, "rb") as log:
@@ -85,7 +86,8 @@ def heard(pe4, since):
             if found and not line.endswith("flapped quicker than processing"):
                 rd, route, rest = found.groups()
                 seen = routes.setdefault((rd, route), [0, 0])
-                seen[0 if rest.endswith("withdrawn") else 1] += 1
+                if not rest.endswith("duplicate ignored"):
+                    seen[0 if rest.endswith("withdrawn") else 1] += 1
     return routes
 
 
@@ -104,7 +106,7 @@ def move(pe1, order, vrf):
 def test_peer_hears_one_move(tgen, tenants, order):
     """bd100 goes to T2 and back, five times: at each move pe4 loses each of its
     routes once and gets it once, and hears nothing of the segment's route. A route
-    that is back before pe1 has sent its withdrawal is not told at all."""
+    that is back before pe1 has sent its withdrawal is not told, or as a duplicate."""
     pe4 = tgen.gears["pe4"]
     size = functools.partial(
         os.path.getsize, os.path.join(pe4.logdir, pe4.name, "bgpd.log")
@@ -128,7 +130,7 @@ def test_peer_hears_one_move(tgen, tenants, order):
         topotest.sleep(2, "a second end would be heard")
         for (rd, route), seen in heard(pe4, since).items():
             # the address of a host goes with the neighbor, which the host has to bring back
-            told = max(seen) == 1 if HOST in route else seen == [1, 1]
+            told = max(seen) <= 1 if HOST in route else seen in ([0, 0], [1, 1])
             if route.startswith("[4]") or (rd == RD and not told):
                 wrong.append((look, vrf, rd, route, seen))
     assert not wrong, "(move, VRF, RD, route, [withdrawn, announced]): %s" % wrong
