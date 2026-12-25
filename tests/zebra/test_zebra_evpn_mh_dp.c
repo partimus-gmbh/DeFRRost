@@ -1915,10 +1915,42 @@ static const char *device_name(ifindex_t ifindex)
 	return ifindex < BR || ifindex >= BR + DEVS ? "?" : names[ifindex - BR];
 }
 
-/* "put port jump, del vx peer-marker 1", a clear with its hook */
+/* " +10,20" */
+static size_t vlans_text(char *buf, size_t len, char sign, const struct zebra_tc_vlans *vlans)
+{
+	size_t at = 0;
+
+	for (unsigned int vid = 0; vid <= VLANID_MAX && at < len; vid++) {
+		if (!zebra_tc_vlans_has(vlans, vid))
+			continue;
+		if (at)
+			at += snprintfrr(buf + at, len - at, ",%u", vid);
+		else
+			at += snprintfrr(buf + at, len - at, " %c%u", sign, vid);
+	}
+	return at;
+}
+
+/* " in +10,20 -30 out +10", what is put and what goes at each place */
+static size_t accepts_text(char *buf, size_t len, const struct zebra_tc_vlans_write *vlans)
+{
+	static const char *const places[] = { " in", " out", " chain" };
+	size_t at = 0;
+
+	for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES && at < len; p++) {
+		if (zebra_tc_vlans_none(&vlans[p].put) && zebra_tc_vlans_none(&vlans[p].del))
+			continue;
+		at += snprintfrr(buf + at, len - at, "%s", places[p]);
+		at += vlans_text(buf + at, len - at, '+', &vlans[p].put);
+		at += vlans_text(buf + at, len - at, '-', &vlans[p].del);
+	}
+	return at;
+}
+
+/* "put port jump, del vx peer-marker 1", what can stand at both hooks with its hook */
 static void plan_text(char *buf, size_t len, const struct zevpn_dp_plan *plan)
 {
-	static const char *const ops[] = { "put", "del", "clsact" };
+	static const char *const ops[] = { "put", "del", "clsact", "vlans" };
 	size_t at = 0;
 
 	buf[0] = '\0';
@@ -1929,12 +1961,16 @@ static void plan_text(char *buf, size_t len, const struct zevpn_dp_plan *plan)
 
 		at += snprintfrr(buf + at, len - at, "%s%s %s", i ? ", " : "", ops[w->op],
 				 device_name(w->ifindex));
-		if (w->op == ZEVPN_DP_CLSACT || at >= len)
+		if (w->op == ZEVPN_DP_VLANS && at < len)
+			at += accepts_text(buf + at, len - at, w->vlans);
+		if (w->op == ZEVPN_DP_CLSACT || w->op == ZEVPN_DP_VLANS || at >= len)
 			continue;
 		at += snprintfrr(buf + at, len - at, " %s", zebra_tc_row2str(id.row));
 		if (id.index && at < len)
 			at += snprintfrr(buf + at, len - at, " %u", id.index);
-		if (id.row == ZEBRA_TC_ROW_CLEAR && at < len)
+		if ((id.row == ZEBRA_TC_ROW_CLEAR || id.row == ZEBRA_TC_ROW_TAGGED_DROP ||
+		     id.row == ZEBRA_TC_ROW_ALL_DROP) &&
+		    at < len)
 			at += snprintfrr(buf + at, len - at, " %s", hook == IN ? "in" : "out");
 	}
 }
@@ -2359,6 +2395,218 @@ static bool plan_holds(void)
 	       plan_held(PORT, 10 * SEC, false, all, 0) &&
 	       plan_held(PORT, SEC / 2, true, all, 0) &&
 	       plan_held(VX, SEC / 2, false, no_vx, SEC) && plan_held(VX, SEC, false, all, 0);
+}
+
+/* ---- the rows for single VLANs ---- */
+
+static struct zebra_tc_vlans vids(vlanid_t a, vlanid_t b, vlanid_t c)
+{
+	struct zebra_tc_vlans vlans = {};
+
+	zebra_tc_vlans_set(&vlans, a);
+	zebra_tc_vlans_set(&vlans, b);
+	zebra_tc_vlans_set(&vlans, c);
+	return vlans;
+}
+
+static void show_accept(struct scene *s, ifindex_t ifindex, enum zebra_tc_vlan_place place,
+			vlanid_t vid)
+{
+	struct zebra_tc_seen seen = {};
+	struct zebra_tc_own own;
+
+	assert(zebra_tc_own_make_vlan(&own,
+				      place == ZEBRA_TC_VLANS_CHAIN ? ZEBRA_TC_ROW_OVERLAY_ACCEPT
+								    : ZEBRA_TC_ROW_ACCEPT,
+				      place == ZEBRA_TC_VLANS_IN ? IN : OUT, vid));
+	seen.key = own.key;
+	seen.kind = own.kind;
+	seen.content = own.content;
+	zebra_tc_look_add(look_of(s, ifindex), &seen);
+}
+
+/* The drops only a closed port has. */
+static void show_closed(struct scene *s)
+{
+	show(s, PORT, ZEBRA_TC_ROW_TAGGED_DROP, IN, 0, 0);
+	show(s, PORT, ZEBRA_TC_ROW_ALL_DROP, IN, 0, 0);
+	show(s, PORT, ZEBRA_TC_ROW_TAGGED_DROP, OUT, 0, 0);
+	show(s, PORT, ZEBRA_TC_ROW_ALL_DROP, OUT, 0, 0);
+}
+
+static void show_open(struct scene *s, vlanid_t vid)
+{
+	show_accept(s, PORT, ZEBRA_TC_VLANS_IN, vid);
+	show_accept(s, PORT, ZEBRA_TC_VLANS_OUT, vid);
+}
+
+#define CLOSES                                                                                    \
+	"put port tagged-drop in, put port all-drop in, put port tagged-drop out, put port all-drop out"
+#define PATH_GOES "del port jump, del port bias-drop 1, del port bias-drop 2, del port non-df-drop"
+
+/* VLAN 10 and 20 are open, 30 has an EVI and is not, 1 is native and has none. */
+static void close_port(struct scene *s)
+{
+	s->es.closed = true;
+	s->es.vlans = (struct zevpn_dp_vlans){
+		.answers = vids(10, 20, 20),
+		.evis = vids(10, 20, 30),
+		.port_seen = true,
+		.pvid = 1,
+		.untagged = vids(1, 1, 1),
+	};
+}
+
+/* A closed port needs no bridge, no address and no VXLAN device, and tells no peer apart. */
+static bool plan_closes(void)
+{
+	bool ok = true;
+
+	for (int without = 0; without < 6; without++) {
+		struct scene s = scene_bare();
+
+		close_port(&s);
+		if (without == 1)
+			s.es.role.reason = ZEVPN_ROLE_BYPASS;
+		else if (without == 2)
+			s.es.role.reason = ZEVPN_ROLE_NOT_READY;
+		else if (without == 3)
+			s.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+		else if (without == 4)
+			s.devs[VX - BR].kind = s.devs[VX_2 - BR].kind = ZEVPN_DP_KIND_VXLAN_PER_VNI;
+		else if (without == 5)
+			s.devs[VX - BR].bridge = s.devs[VX_2 - BR].bridge = IFINDEX_INTERNAL;
+		ok = plan_is(&s, CLOSES ", vlans port in +10,20 out +10,20") && ok;
+	}
+	return ok;
+}
+
+/* One VLAN closes, another one opens. A port in doubt opens none. */
+static bool plan_vlan_changes(void)
+{
+	struct scene right = scene_bare(), other = scene_bare(), doubt = scene_bare(),
+		     native = scene_bare(), changed = scene_bare();
+	struct scene *all[] = { &right, &other, &doubt, &native, &changed };
+	struct zebra_tc_seen seen;
+	bool ok;
+
+	for (size_t i = 0; i < array_size(all); i++) {
+		close_port(all[i]);
+		show_closed(all[i]);
+		show_open(all[i], 10);
+		if (i != 4)
+			show_open(all[i], 20);
+	}
+	ok = plan_is(&right, "");
+	other.es.vlans.answers = vids(20, 30, 30);
+	doubt.es.vlans = other.es.vlans;
+	doubt.es.vlans.doubt = ZEVPN_ROWS_DOUBT_ASKED;
+	ok = plan_is(&other, "vlans port in +30 -10 out +30 -10") && ok;
+	ok = plan_is(&doubt, "vlans port in -10 out -10") && ok;
+	/* the native one opens: what has no tag goes with it */
+	native.es.vlans.pvid = 10;
+	native.es.vlans.untagged = vids(10, 10, 10);
+	ok = plan_is(&native, "del port all-drop in, del port all-drop out, vlans port in +0") &&
+	     ok;
+	/* somebody has changed one: it goes, and as long as it is there no other comes */
+	seen = shown_row(ZEBRA_TC_ROW_TAGGED_DROP, IN, 0, 0);
+	seen.key.pref--;
+	seen.key.handle += 20;
+	zebra_tc_look_add(look_of(&changed, PORT), &seen);
+	return plan_is(&changed, "vlans port in -20 out +20") && ok;
+}
+
+/* From all-active to closed: the path stays until the new drops were seen. */
+static bool plan_path_waits(void)
+{
+	struct scene first = scene_right(), seen = scene_right();
+	bool ok;
+
+	close_port(&first);
+	ok = plan_is(&first, CLOSES ", vlans port in +10,20 out +10,20");
+	close_port(&seen);
+	show_closed(&seen);
+	show_open(&seen, 10);
+	show_open(&seen, 20);
+	return plan_is(&seen, PATH_GOES ", " NO_MARKERS) && ok;
+}
+
+/* And back: the port stays closed until all of the path was seen. */
+static bool plan_closed_waits(void)
+{
+	struct scene first = scene_bare(), marks = scene_right(), seen = scene_right();
+	bool ok;
+
+	show_closed(&first);
+	show_open(&first, 10);
+	ok = plan_is(&first,
+		     "put br clear in, put br clear out, put port bias-drop 1, put port bias-drop 2, put port non-df-drop, put port jump, vlans port in -10 out -10");
+	marks.es.role.role = ZEVPN_ROLE_DF;
+	show_closed(&marks);
+	darr_setlen(look_of(&marks, VX_2)->own, 2);
+	ok = plan_is(&marks, "put vx2 peer-marker 2") && ok;
+	show_closed(&seen);
+	return plan_is(&seen,
+		       "del port tagged-drop in, del port all-drop in, del port tagged-drop out, del port all-drop out") &&
+	       ok;
+}
+
+/* The answers of the EVIs differ: the drop of today, with accepts in front. */
+static bool plan_split(void)
+{
+	struct scene was_all = scene_right(), was_none = scene_right(), all = scene_right();
+	bool ok;
+
+	was_all.es.role.role = ZEVPN_ROLE_DF;
+	was_all.es.vlans.evis = vids(10, 20, 20);
+	was_all.es.vlans.answers = vids(10, 10, 10);
+	was_all.es.vlans.port_seen = true;
+	was_none.es = all.es = was_all.es;
+	darr_setlen(look_of(&was_all, PORT)->own, 3);
+	/* the open VLAN does not lose its broadcast in between */
+	ok = plan_is(&was_all, "vlans port chain +10, put port non-df-drop");
+	ok = plan_is(&was_none, "vlans port chain +10") && ok;
+	all.es.vlans.answers = vids(10, 20, 20);
+	show_accept(&all, PORT, ZEBRA_TC_VLANS_CHAIN, 10);
+	return plan_is(&all, "del port non-df-drop, vlans port chain -10") && ok;
+}
+
+/* A port that an earlier run had closed is closed before any segment is known. */
+static bool plan_start_closed(void)
+{
+	struct scene drop = scene_bare(), accept = scene_bare(), young = scene_bare(),
+		     over = scene_bare();
+	struct scene *all[] = { &drop, &accept, &young, &over };
+	bool ok;
+
+	for (size_t i = 0; i < array_size(all); i++) {
+		all[i]->es.port = IFINDEX_INTERNAL;
+		all[i]->loop.start_over = all[i] == &over;
+		all[i]->looked[PORT - BR] = all[i] == &young;
+		show_open(all[i], 10);
+		if (all[i] != &accept)
+			show(all[i], PORT, ZEBRA_TC_ROW_TAGGED_DROP, IN, 0, 0);
+	}
+	ok = plan_is(&drop,
+		     "put port all-drop in, put port tagged-drop out, put port all-drop out, vlans port in -10 out -10");
+	/* the last trace of it stays until a drop was seen */
+	ok = plan_is(&accept, CLOSES) && ok;
+	ok = plan_is(&young, "del port tagged-drop in, vlans port in -10 out -10") && ok;
+	return plan_is(&over, "del port tagged-drop in, vlans port in -10 out -10") && ok;
+}
+
+/* An accept is at home on a bond alone. Without a record nobody knows what the device is. */
+static bool plan_accept_elsewhere(void)
+{
+	struct scene s = scene_right(), gone = scene_right();
+	bool ok;
+
+	show_accept(&s, ACC, ZEBRA_TC_VLANS_IN, 10);
+	show_accept(&s, VX, ZEBRA_TC_VLANS_CHAIN, 20);
+	ok = plan_is(&s, "vlans acc in -10, vlans vx chain -20");
+	show_accept(&gone, ACC, ZEBRA_TC_VLANS_IN, 10);
+	forget_record(&gone, ACC);
+	return plan_is(&gone, "") && ok;
 }
 
 /* Until the qdiscs are read any device could mark. */
@@ -3778,6 +4026,13 @@ int main(void)
 	check("plan: other wishes", plan_other_wishes());
 	check("plan: holds", plan_holds());
 	check("plan: the qdiscs are not read", plan_qdiscs_not_read());
+	check("plan: a closed port, whatever the bridge has", plan_closes());
+	check("plan: a VLAN closes, another one opens", plan_vlan_changes());
+	check("plan: the path of a port that closes waits", plan_path_waits());
+	check("plan: a port that was closed waits for the path", plan_closed_waits());
+	check("plan: single VLANs of an all-active port", plan_split());
+	check("plan: a closed port of the run before, in the start", plan_start_closed());
+	check("plan: accepts where there is no port", plan_accept_elsewhere());
 	check("loop: every order of eight events", loop_every_order());
 	check("loop: a put that never holds", loop_rival());
 	check("loop: a marker whose clear goes again and again", loop_marker_without_clear());
