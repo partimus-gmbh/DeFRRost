@@ -225,6 +225,7 @@ struct zsvc_anycast {
 	uint8_t vrrp_vrid;
 	uint8_t vrrp_version4;
 	bool vrrp_ipv4_over_ipv6; /* vrrp/ipv4/advertisement-family ipv6 */
+	bool standby_forwarding;  /* vrrp/standby-forwarding */
 	enum zsvc_routes routes;
 	uint8_t override;      /* advertise/override-flag, as zsvc_settings */
 	struct in_addr *addr4; /* darr */
@@ -3380,6 +3381,7 @@ struct zsvc_delivery {
 	struct zsvc_real cur;
 	struct zsvc_real *retired; /* darr */
 	enum zsvc_goal goal;	   /* what cur is driven to */
+	enum zsvc_why why;	   /* and why it is closed, if it is */
 	/* cur has come to the filter of its SVI, see zsvc_step_filter_due() */
 	bool filter_due;
 	uint64_t made; /* its number in the order they were made */
@@ -3396,6 +3398,8 @@ struct zsvc_delivery {
 	/* what this node is for it, and whether the device can be the gateway's */
 	enum zsvc_vrrp_state pass_role;
 	bool pass_device;
+	/* its set lets a backup route for the MAC */
+	bool pass_standby;
 	ifindex_t pass_dev;
 	/* the parts' addresses on the device, length 0 where no subnet holds one */
 	struct prefix *pass_addrs; /* darr */
@@ -3993,6 +3997,31 @@ static void zsvc_dev_drive(struct zsvc_real *r, bool serving, bool done, bool ow
 }
 
 /*
+ * What the kernel has refused of a realization that is no gateway's, from what
+ * its objects keep: nothing remembers it beside them, so it ends with them. A
+ * request without an answer has not failed, one that the dataplane dropped has.
+ */
+static void zsvc_real_failures(const struct zsvc_delivery *d, const struct zsvc_real *r,
+			       enum zsvc_goal goal, struct zsvc_known *known)
+{
+	const struct zfdb_gw *e = zsvc_real_e(r, &d->mac);
+	const struct zsvc_kobj *f = zsvc_real_f(r);
+	bool failed = f && f->error;
+
+	switch (goal) {
+	case ZSVC_GOAL_FORWARDING:
+		known->entry_refused = e && e->word == ZFDB_GW_ON && !e->wait && e->err;
+		known->filter_stays = failed && !f->error_want && f->seen != ZSVC_K_OUT;
+		break;
+	case ZSVC_GOAL_CLOSED:
+		known->filter_refused = failed && (f->error_want || f->seen == ZSVC_K_OTHER);
+		break;
+	case ZSVC_GOAL_SERVING:
+		break;
+	}
+}
+
+/*
  * Drive a realization to its goal: each object is asked in the goal's order
  * for the word that zebra_services_step.h has for it. One that waits keeps what
  * it wanted before and sends nothing, except to put back protection it keeps
@@ -4004,6 +4033,8 @@ static void zsvc_real_drive(struct zsvc_delivery *d, struct zsvc_real *r, enum z
 {
 	struct zsvc_known known = {};
 
+	if (own && d->pass_standby)
+		zsvc_real_failures(d, r, goal, &known);
 	for (unsigned int i = 0; i < ZSVC_OBJS; i++) {
 		enum zsvc_obj obj = zsvc_step_order(goal, i);
 		enum zsvc_word word = zsvc_step_word(goal, obj, &known);
@@ -4081,7 +4112,7 @@ static void zsvc_delivery_want(struct zsvc_delivery *d, struct interface *dev, b
 			       bool vrrp, enum zsvc_vrrp_state role, bool usable)
 {
 	if (!d->seen) {
-		d->pass_routes = d->pass_vrrp = d->pass_device = false;
+		d->pass_routes = d->pass_vrrp = d->pass_device = d->pass_standby = false;
 		d->pass_role = ZSVC_VRRP_INITIALIZE;
 		d->pass_dev = 0;
 		darr_reset(d->pass_addrs);
@@ -4177,6 +4208,12 @@ static void zsvc_real_addrs(struct zsvc_real *r, const struct prefix *want)
 	}
 }
 
+/* Whether d is one of a backup whose set lets it route for the MAC */
+static bool zsvc_delivery_backup(const struct zsvc_delivery *d)
+{
+	return d->pass_standby && d->pass_role == ZSVC_VRRP_BACKUP;
+}
+
 /* d's realization for this pass on the bridge domain's binding. */
 static void zsvc_delivery_bind(struct zsvc_delivery *d, const struct zsvc_vpls *vpls)
 {
@@ -4221,8 +4258,9 @@ static void zsvc_delivery_bind(struct zsvc_delivery *d, const struct zsvc_vpls *
 		d->bound = true;
 	}
 	zsvc_real_addrs(&d->cur, d->pass_addrs);
-	/* a device is held at once, it serves only once its filter can be named */
-	if (d->pass_role == ZSVC_VRRP_MASTER && d->pass_device && d->cur.routes)
+	/* a device is held at once, it takes frames only once its filter can be named */
+	if (d->pass_device && d->cur.routes &&
+	    (d->pass_role == ZSVC_VRRP_MASTER || zsvc_delivery_backup(d)))
 		(void)zsvc_real_handle(d, &d->cur);
 }
 
@@ -4250,7 +4288,7 @@ static void zsvc_delivery_part(const struct zsvc_vpls *vpls, struct interface *s
 
 /*
  * The devices of a vrrp set's instances: each is held while its instance
- * is not master. A device that carries a part's MAC has the entry and the
+ * is not master, also that of a backup that routes for the MAC. A device that carries a part's MAC has the entry and the
  * filter too; the address-less carrier of the advertisements (3.11) only
  * protodown. Serving is the master's report alone, with the device up by
  * the operator and in the SVI's VRF: no state of protodown decides it.
@@ -4278,6 +4316,7 @@ static void zsvc_delivery_vrrp(const struct zsvc_vpls *vpls, struct interface *s
 			d = zsvc_delivery_get(vpls, mac);
 			zsvc_delivery_want(d, dev, part, true, role,
 					   if_is_up(dev) && dev->vrf == svi->vrf);
+			d->pass_standby = d->pass_standby || set->standby_forwarding;
 			if (set->has4 && !memcmp(mac, &set->mac4, ETH_ALEN))
 				for (uint k = 0; k < darr_len(set->addr4); k++)
 					zsvc_delivery_addr(d, vpls, svi, AF_INET, &set->addr4[k]);
@@ -4541,6 +4580,14 @@ static bool zsvc_tc_replacing(const struct zsvc_kobj *o)
 	return false;
 }
 
+/* Whether o may hold frames back from d, which has not come to its own filter yet */
+static bool zsvc_tc_holds_back(const struct zsvc_delivery *d, const struct zsvc_kobj *o)
+{
+	return d->bound && !d->filter_due &&
+	       (d->cur.svi == o->ifindex || zsvc_above(d, o->ifindex)) &&
+	       zsvc_f_may_drop(o, &d->mac);
+}
+
 /*
  * Whether o may hold frames back from a gateway that has not come to its own
  * filter yet: it is let go behind the same steps (zsvc_real_drive()).
@@ -4550,9 +4597,23 @@ static bool zsvc_tc_early(const struct zsvc_kobj *o)
 	struct zsvc_delivery **i;
 
 	darr_foreach_p (zsvc_deliveries, i)
-		if ((*i)->bound && !(*i)->filter_due &&
-		    ((*i)->cur.svi == o->ifindex || zsvc_above(*i, o->ifindex)) &&
-		    zsvc_f_may_drop(o, &(*i)->mac))
+		if (zsvc_tc_holds_back(*i, o))
+			return true;
+	return false;
+}
+
+/*
+ * The same for a filter of zebra's own whose delivery has gone, by the
+ * configuration or for want of its device: what it had on the bridge is the only
+ * protection of the others there until each has its own. Only a backup that may
+ * route for the MAC goes by that.
+ */
+static bool zsvc_tc_early_standby(const struct zsvc_kobj *o)
+{
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		if ((*i)->pass_standby && zsvc_tc_holds_back(*i, o))
 			return true;
 	return false;
 }
@@ -4727,6 +4788,11 @@ static bool zsvc_kobj_release(struct zsvc_kobj *o, struct interface *ifp)
 	case ZSVC_KF:
 		if (!o->claimed)
 			return zsvc_tc_orphan(o, ifp);
+		if (zsvc_tc_early_standby(o)) {
+			if (zsvc_kobj_protects(o))
+				zsvc_kobj_push(o, ifp);
+			return true;
+		}
 		break;
 	case ZSVC_KA:
 		if (!o->claimed)
@@ -4840,20 +4906,70 @@ static void zsvc_kobj_sweep(void)
 	}
 }
 
+/*
+ * Whether no other bridge domain has d's MAC on the same SVI, or on the same
+ * bridge and VLAN: both would be one in the kernel. Of the pass that runs, one
+ * that no part wants any more is still in the list.
+ */
+static bool zsvc_delivery_alone(const struct zsvc_delivery *d)
+{
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		if (*i != d && (*i)->seen && (*i)->bound && (*i)->cur.routes &&
+		    !memcmp(&(*i)->mac, &d->mac, ETH_ALEN) &&
+		    ((*i)->cur.svi == d->cur.svi ||
+		     ((*i)->cur.br == d->cur.br && (*i)->cur.vid == d->cur.vid)))
+			return false;
+	return true;
+}
+
+/*
+ * Whether a filter on ifindex other than d's own may drop the frames to its MAC,
+ * for all that is known. The number of a filter says nothing without the device:
+ * a VRRP MAC has the same one on the bridge and on each SVI.
+ */
+static bool zsvc_tc_other_drops(const struct zsvc_delivery *d, ifindex_t ifindex)
+{
+	const struct zsvc_kobj *own = zsvc_real_f(&d->cur);
+	struct zsvc_kobj **i;
+
+	if (!zebra_tc_filters_known_on(ifindex))
+		return true;
+	darr_foreach_p (zsvc_kobjs, i) {
+		if ((*i)->kind != ZSVC_KF || (*i)->ifindex != ifindex || *i == own)
+			continue;
+		if (zsvc_f_may_drop(*i, &d->mac))
+			return true;
+		/* one that zebra only heard of, and has lost sight of since */
+		if ((*i)->seen == ZSVC_K_UNKNOWN && is_zero_mac(&(*i)->mac))
+			return true;
+	}
+	return false;
+}
+
 /* What d's current realization is to be in the pass, once all are bound */
 static void zsvc_delivery_goal(struct zsvc_delivery *d)
 {
-	const struct zsvc_goal_facts facts = {
+	struct zsvc_goal_facts facts = {
 		.role = d->pass_role,
 		.routes = d->cur.routes,
 		.device = d->pass_device,
 		.handle = d->cur.handle != 0,
 	};
 	enum zsvc_goal goal = ZSVC_GOAL_CLOSED;
-	enum zsvc_why why;
 
+	/* what only a backup that forwards has to know */
+	if (d->bound && zsvc_delivery_backup(d)) {
+		facts.standby_forwarding = true;
+		facts.alone = zsvc_delivery_alone(d);
+		facts.other_filter = zsvc_tc_other_drops(d, d->cur.svi) ||
+				     (zsvc_above(d, d->cur.br) &&
+				      zsvc_tc_other_drops(d, d->cur.br));
+	}
+	d->why = ZSVC_WHY_NO_BACKUP;
 	if (d->bound)
-		goal = zsvc_goal(&facts, &why);
+		goal = zsvc_goal(&facts, &d->why);
 	if ((d->goal == ZSVC_GOAL_SERVING) != (goal == ZSVC_GOAL_SERVING))
 		d->changed = true;
 	d->goal = goal;
@@ -5745,6 +5861,7 @@ static void zsvc_vpls_load_anycast(struct zsvc_vpls *vpls, const struct lyd_node
 		set->vrrp_ipv4_over_ipv6 =
 			strmatch(yang_dnode_get_string(anode, "vrrp/ipv4/advertisement-family"),
 				 "ipv6");
+		set->standby_forwarding = yang_dnode_get_bool(anode, "vrrp/standby-forwarding");
 		vpls->vrrp_sets++;
 		zsvc_vrrp_count++;
 	} else if (set->redundancy == ZSVC_EXTERNAL_VRRP) {

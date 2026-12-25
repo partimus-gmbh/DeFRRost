@@ -2102,7 +2102,8 @@ The standby's dataplane
 A set with ``redundancy-mode vrrp`` or ``external-vrrp`` has standby nodes:
 nodes that hold a device with the set's MAC but do not serve the set. Such a
 node must not route for the MAC, and must bridge frames for it to the node
-that serves.
+that serves. A VRRP backup can be told to route for it all the same
+(:ref:`evpn-irb-standby-forwarding`).
 
 Why a standby would route
 """""""""""""""""""""""""
@@ -2270,6 +2271,62 @@ zebra's filters
 
 The filters need the kernel's ``sch_ingress`` (for ``clsact``),
 ``cls_flower`` and ``act_gact`` modules.
+
+.. _evpn-irb-standby-forwarding:
+
+A VRRP backup that routes
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With ``vrrp standby-forwarding true`` on a ``redundancy-mode vrrp`` set the
+node routes, while it is backup, what the hosts on its own access ports send to
+the set's virtual MACs, in place of bridging it to the master::
+
+  anycast gw {
+      redundancy-mode vrrp;
+      vrrp {
+          group-id 1;
+          standby-forwarding true;
+      }
+  }
+
+The default is ``false``, and each node goes by its own setting.
+
+Such a backup has the bridge's own local entry of the MAC and no drop filter, as
+the master has. All else is as on any backup: its devices are protodown and have
+none of the set's addresses, it answers no ARP request and no neighbor
+solicitation for them, and it advertises nothing. The other nodes send to the
+master, before and after. When the node becomes master, or backup again, the
+entry stays and no filter comes, so the hosts behind it are routed all the time.
+
+- A packet to the gateway's own address is routed like any other. With an L3 VNI
+  the master's host route takes it there and it is answered. Without one it is
+  lost. A host that asks the virtual MAC directly has no answer from a backup,
+  it asks everybody a few seconds later and the master answers.
+- The backup does not look at its uplinks. One without a way to the destination
+  drops what the master would have routed.
+- A frame to the MAC that another node floods, for want of an entry, is routed by
+  the master and by each such backup. This is the moment between the withdrawal
+  of one master and the routes of the next. So the set's MACs have to be in
+  EVPN: ``advertise routes none`` of the set and ``evpn mac-ip advertise
+  disable`` of the bridge domain are refused together with the setting.
+- RFC 9568 section 6.4.2 has a backup discard what is sent to the virtual router
+  MAC, and has it accept nothing for the virtual addresses. The setting gives up
+  the first of the two and keeps the second.
+
+The node is closed as any backup, and its frames go to the master, while it is
+neither master nor backup (no vrrpd, for example), while the device is down or in
+another VRF, while another bridge domain has the MAC on the same SVI, and while
+another drop filter of zebra's may be in front of the SVI, as for a moment after
+the bridge began to filter by VLAN. If the kernel refuses the local entry the
+filter comes in. If it refuses to take the filter out, or to put it in where the
+node cannot route any more, the entry goes out. Each is tried again as long as it
+is wanted.
+
+If zebra stops on such a backup and the set is taken away, or gets another MAC,
+before it runs again, the bridge's own entry of the MAC stays: nothing tells zebra
+whose it was. The same can happen on a master. Remove it by hand,
+``bridge fdb del MAC dev BRIDGE self local vlan VID``, or bring the set back and
+take it away while zebra runs.
 
 .. _evpn-irb-keepalived:
 

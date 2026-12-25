@@ -2665,6 +2665,28 @@ module frr-services {
                  first (priority 0), and the set serves on no node of
                  this configuration.";
             }
+            leaf standby-forwarding {
+              type boolean;
+              default "false";
+              must ". = 'false' or not(../../advertise/routes = 'none')" {
+                error-message
+                  "standby-forwarding needs the set's MACs advertised: advertise routes must not be none.";
+              }
+              description
+                "true: while this node is backup it takes the frames to
+                 the set's virtual MACs from its own access ports and
+                 routes them, in place of bridging them to the master.
+                 It has none of the set's addresses, answers for none of
+                 them and advertises nothing, as any backup. The setting
+                 of this node alone counts. It does not look at the
+                 node's uplinks: a backup that has no way to the
+                 destination drops what the master would route. Without
+                 the MACs in EVPN every other node floods the frames to
+                 them, and the master and each such backup route a copy:
+                 so both switches of the advertisement must be on. RFC
+                 9568 section 6.4.2 has a backup discard frames to the
+                 virtual router MAC, which this leaf gives up.";
+            }
             container ipv4 {
               description
                 "The IPv4 instance.";
