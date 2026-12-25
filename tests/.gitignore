@@ -234,6 +234,7 @@ frr_northbound*
 /zebra/test_nhg_evpn_labels
 /zebra/test_nhg_resolved
 /zebra/test_rib_update
+/zebra/test_zebra_services_commit
 /zebra/test_zebra_services_rules
 /zebra/test_zebra_evpn_adapter
 /zebra/test_zebra_evpn_member

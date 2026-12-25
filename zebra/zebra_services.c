@@ -669,6 +669,7 @@ static int zsvc_tc_filter_event(const struct zebra_tc_filter_event *ev);
 static int zsvc_tc_ingress_deleted(ifindex_t ifindex);
 static int zsvc_tc_result(const struct zebra_tc_result *r);
 static int zsvc_tc_reads_done(void);
+static int zsvc_transaction_applied(const struct nb_transaction_applied_args *args);
 static void zsvc_delivery_terminate(void);
 
 void zebra_services_init(void)
@@ -681,6 +682,7 @@ void zebra_services_init(void)
 	hook_register(zserv_client_close, zsvc_vrrp_client_close);
 	hook_register(zserv_client_hello, zsvc_bgp_client_change);
 	hook_register(zserv_client_close, zsvc_bgp_client_change);
+	hook_register(nb_transaction_applied, zsvc_transaction_applied);
 }
 
 void zebra_services_terminate(void)
@@ -707,6 +709,7 @@ void zebra_services_terminate(void)
 	hook_unregister(zserv_client_close, zsvc_vrrp_client_close);
 	hook_unregister(zserv_client_hello, zsvc_bgp_client_change);
 	hook_unregister(zserv_client_close, zsvc_bgp_client_change);
+	hook_unregister(nb_transaction_applied, zsvc_transaction_applied);
 	event_cancel(&zsvc_irb_devices_ev);
 	darr_free(zsvc_vni_devs);
 	darr_free(zsvc_vlan_svis);
@@ -4901,17 +4904,36 @@ static void zsvc_nd_none_check(void)
 	}
 }
 
+/* a finish of the open transaction may have changed a setting in use */
+static bool zsvc_settings_due;
+
 /*
  * A commit may have changed a setting of evpn-community-settings in use,
  * at any level and for any bridge domain: whatever follows one looks
- * again. The IRB's routes follow through the advertisement engine, which
- * the callers schedule.
+ * again, at the end of the transaction (zsvc_transaction_applied()). The
+ * IRB's routes follow through the advertisement engine, which the callers
+ * schedule.
  */
 static void zsvc_settings_changed(void)
 {
+	zsvc_settings_due = true;
+}
+
+/*
+ * Behind the last finish of a transaction: what follows from all bridge
+ * domains together is done here, once. A finish sees the bridge domains of
+ * the commit in part: those whose turn is later are still as before, and a
+ * VNI that changes its bridge domain is in none.
+ */
+static int zsvc_transaction_applied(const struct nb_transaction_applied_args *args)
+{
+	if (!zsvc_settings_due)
+		return 0;
+	zsvc_settings_due = false;
 	zebra_evpn_rcv_settings_reconcile();
 	zebra_evpn_neigh_arp_nd_reconcile();
 	zsvc_nd_none_check();
+	return 0;
 }
 
 /*

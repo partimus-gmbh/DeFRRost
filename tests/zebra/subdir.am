@@ -742,6 +742,23 @@ tests_zebra_test_zebra_evpn_mh_SOURCES = tests/zebra/test_zebra_evpn_mh.c
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_mh.py \
 	# end
+# what one commit of frr-services does for the whole node, all of zebra but its main()
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_services_commit
+endif
+tests_zebra_test_zebra_services_commit_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_services_commit_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_services_commit_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=zebra_evpn_services_declare \
+	-Wl,--wrap=zebra_evpn_rcv_settings_reconcile \
+	-Wl,--wrap=zebra_evpn_neigh_arp_nd_reconcile
+tests_zebra_test_zebra_services_commit_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_services_commit_SOURCES = tests/zebra/test_zebra_services_commit.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_services_commit.py \
+	# end
 # what is written to the VXLAN device for a MAC, all of zebra but its main()
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_fdb_wire
