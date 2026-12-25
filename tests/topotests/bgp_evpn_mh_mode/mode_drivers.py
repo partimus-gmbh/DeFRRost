@@ -27,6 +27,7 @@ from mode_lab import (
     no_segment,
     run,
     within,
+    zebra_segment,
 )
 from downstream import ES_PORT
 from numbered_frames import NOBODY
@@ -87,6 +88,15 @@ class Configured:
             )
 
         within(10, check, "what %s says of the modes" % name)
+
+    def tells_locked(self, name, locked):
+        "zebra of the leaf says whether the port waits for bgpd."
+
+        def check():
+            shown = zebra_segment(self.tgen.gears[name]).get("portLocked")
+            return None if shown == locked else "%s: portLocked %s" % (name, shown)
+
+        within(10, check, "what %s says of the port" % name)
 
     def warnings(self, name):
         "How often bgpd of the leaf wrote of a mismatch of the segment."
@@ -166,6 +176,9 @@ class ByHand:
         self.apply()
 
     def tells_mismatch(self, name, others):
+        pass
+
+    def tells_locked(self, name, locked):
         pass
 
     def warnings(self, name):

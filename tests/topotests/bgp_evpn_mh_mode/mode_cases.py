@@ -286,6 +286,57 @@ def admin_state(tgen, driver, mode):
     within(10, good, "leaf1 is a member again")
 
 
+def closed_port_waits_for_bgpd(tgen, driver, settings):
+    """A port that settings closed becomes all-active and enabled while bgpd of
+    the leaf is away. It opens by a word of the next bgpd and not by time."""
+    leaf1 = tgen.gears["leaf1"]
+    start(tgen, driver)
+    names = BOTH if "mode" in settings else ("leaf1",)
+    for name in names:
+        driver.set(name, **settings)
+    # with the mode leaf1 is the forwarder, and closed for the wait of the election alone
+    ready = one_forwarder if "mode" in settings else closed
+    within(20, ready(tgen, "leaf1"), "the settings are in")
+    end_daemons(tgen, "leaf1", ["bgpd"])
+    driver.event("leaf1", "ends bgpd")
+    try:
+        within(10, closed(tgen, "leaf1"), "the port of leaf1 closes")
+        for name in names:
+            driver.set(name, **dict.fromkeys(settings))
+        began = time.monotonic()
+        while time.monotonic() - began < 30:
+            assert closed(tgen, "leaf1")() is None, "open without bgpd"
+        driver.tells_locked("leaf1", True)
+    finally:
+        start_daemons(tgen, "leaf1", ["bgpd"])
+        driver.event("leaf1", "starts bgpd")
+    within(60, known_unicast_passes(tgen, "leaf1"), "bgpd frees the port")
+    driver.tells_locked("leaf1", False)
+
+
+def closed_port_outlives_zebra(tgen, driver):
+    """zebra of a leaf ends with a closed port, and starts with an entry that is
+    all-active and enabled, without a bgpd. What it finds at the port is of a
+    port that was closed, so it stays closed: also behind the time in which zebra
+    leaves what it finds as it is."""
+    start(tgen, driver)
+    driver.set("leaf1", admin_state="disable")
+    within(10, closed(tgen, "leaf1"), "the port of leaf1 closes")
+    end_daemons(tgen, "leaf1", ["bgpd", "zebra"])
+    driver.event("leaf1", "ends bgpd")
+    try:
+        driver.set("leaf1", admin_state=None)
+        start_daemons(tgen, "leaf1", ["zebra"])
+        began = time.monotonic()
+        while time.monotonic() - began < 75:
+            assert closed(tgen, "leaf1")() is None, "open without bgpd"
+        driver.tells_locked("leaf1", True)
+    finally:
+        start_daemons(tgen, "leaf1", ["bgpd"])
+        driver.event("leaf1", "starts bgpd")
+    within(60, known_unicast_passes(tgen, "leaf1"), "bgpd frees the port")
+
+
 def disable_then_delete(tgen, driver):
     "What is left after disable, the cable out and the delete is an ordinary port."
     start(tgen, driver, "single-active")

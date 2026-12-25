@@ -136,3 +136,16 @@ def test_with_each_election(tgen, driver, election):
             each.set(name, df_election=dict(election))
 
     cases.with_other_settings(tgen, driver, change)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    ({"mode": "single-active"}, {"admin_state": "disable"}),
+    ids=("single-active", "disable"),
+)
+def test_closed_port_waits_for_bgpd(tgen, driver, settings):
+    cases.closed_port_waits_for_bgpd(tgen, driver, settings)
+
+
+def test_closed_port_outlives_zebra(tgen, driver):
+    cases.closed_port_outlives_zebra(tgen, driver)
