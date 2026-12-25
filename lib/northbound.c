@@ -1276,10 +1276,73 @@ int nb_candidate_edit(struct nb_config *candidate, const struct nb_node *nb_node
 		}
 		break;
 	case NB_OP_MOVE:
-		/* TODO: update configuration. */
-		break;
+		/* needs a place: nb_candidate_move() */
+		return NB_ERR;
 	}
 
+	return NB_OK;
+}
+
+/*
+ * The instance that xpath names, of a list or leaf-list the user orders.
+ * NULL for another node, and for a value that only the schema gives:
+ * nobody set it, so it has no place somebody chose.
+ */
+static struct lyd_node *nb_user_ordered_instance(const struct nb_config *config, const char *xpath)
+{
+	struct lyd_node *dnode = NULL;
+
+	if (!xpath || !config->dnode || lyd_find_path(config->dnode, xpath, false, &dnode) ||
+	    !dnode)
+		return NULL;
+	if (!lysc_is_userordered(dnode->schema) || CHECK_FLAG(dnode->flags, LYD_DEFAULT))
+		return NULL;
+	return dnode;
+}
+
+enum nb_error nb_candidate_move(struct nb_config *candidate, const char *xpath,
+				enum nb_move_place place, const char *anchor)
+{
+	struct lyd_node *dnode, *at;
+	LY_ERR err;
+
+	dnode = nb_user_ordered_instance(candidate, xpath);
+	if (!dnode)
+		return NB_ERR_NOT_FOUND;
+
+	/* the instances of one list are next to each other */
+	at = dnode;
+	switch (place) {
+	case NB_MOVE_FIRST:
+		/* the first sibling's prev is the last one, whose next is NULL */
+		while (at->prev->next && at->prev->schema == dnode->schema)
+			at = at->prev;
+		break;
+	case NB_MOVE_LAST:
+		while (at->next && at->next->schema == dnode->schema)
+			at = at->next;
+		break;
+	case NB_MOVE_BEFORE:
+	case NB_MOVE_AFTER:
+		at = nb_user_ordered_instance(candidate, anchor);
+		if (!at)
+			return NB_ERR_NOT_FOUND;
+		if (at == dnode || at->schema != dnode->schema ||
+		    lyd_parent(at) != lyd_parent(dnode))
+			return NB_ERR;
+		break;
+	}
+	if (at == dnode)
+		return NB_OK;
+
+	if (place == NB_MOVE_FIRST || place == NB_MOVE_BEFORE)
+		err = lyd_insert_before(at, dnode);
+	else
+		err = lyd_insert_after(at, dnode);
+	if (err)
+		return NB_ERR;
+	/* the tree is held by its first top-level node */
+	candidate->dnode = lyd_first_sibling(candidate->dnode);
 	return NB_OK;
 }
 
@@ -2128,8 +2191,15 @@ size_t nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 		struct nb_cfg_change *change = &cfg_changes[i];
 
 		nb_change_xpath(change, xpath_base, xpath, sizeof(xpath));
-		result = nb_candidate_edit_config_change(candidate_config, change->operation, xpath,
-							 change->value, in_backend);
+		if (change->operation != NB_OP_MOVE)
+			result = nb_candidate_edit_config_change(candidate_config,
+								 change->operation, xpath,
+								 change->value, in_backend);
+		else if (nb_candidate_move(candidate_config, xpath, change->place,
+					   change->anchor) == NB_OK)
+			result = NB_CHANGE_OK;
+		else
+			result = NB_CHANGE_ERR_CONT;
 		if (result == NB_CHANGE_OK)
 			applied++;
 		else

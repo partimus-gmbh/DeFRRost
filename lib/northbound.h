@@ -1226,6 +1226,24 @@ extern int nb_candidate_edit(struct nb_config *candidate, const struct nb_node *
 			     enum nb_operation operation, const char *xpath, const char *value);
 
 /*
+ * Move an entry of a list or leaf-list the user orders to another place
+ * among the entries of the same list. It keeps what is in it.
+ *
+ * xpath
+ *    The data path of the entry.
+ *
+ * place, anchor
+ *    See struct nb_cfg_change.
+ *
+ * Returns:
+ *    - NB_OK on success, also when the entry is at that place already.
+ *    - NB_ERR_NOT_FOUND when one of the two is no entry somebody set.
+ *    - NB_ERR when the anchor is the entry itself or one of another list.
+ */
+extern enum nb_error nb_candidate_move(struct nb_config *candidate, const char *xpath,
+				       enum nb_move_place place, const char *anchor);
+
+/*
  * Edit a candidate configuration. Value is given as JSON/XML.
  *
  * candidate
