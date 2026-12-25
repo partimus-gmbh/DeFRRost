@@ -284,6 +284,8 @@ class UnbufferedStderr:
 
 ORIGINAL_INSTALL = install_module.install
 ORIGINAL_SEND_REFRESH = None
+# all that take_raw() took so far
+RAW_MESSAGES = []
 
 
 def take_raw():
@@ -300,9 +302,15 @@ def take_raw():
 async def send_refresh_and_raw(peer):
     """ExaBGP's step that sends its queued ROUTE-REFRESH messages, run on
     each turn of an established session's loop, and then the messages of
-    the file RAW."""
+    the file RAW: the first session whose turn it is takes the file, all that
+    are established send what is in it."""
     await ORIGINAL_SEND_REFRESH(peer)
-    for message in take_raw():
+    session, sent = getattr(peer, "raw_sent", (None, 0))
+    if session is not peer.proto:
+        sent = len(RAW_MESSAGES)
+    RAW_MESSAGES.extend(take_raw())
+    peer.raw_sent = (peer.proto, len(RAW_MESSAGES))
+    for message in RAW_MESSAGES[sent:]:
         await peer.proto.send(message)
 
 
