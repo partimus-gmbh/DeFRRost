@@ -54,20 +54,21 @@ static inline int advertise_type5_routes_bestpath(const struct bgp *bgp_vrf, afi
 	return 0;
 }
 
-static inline int advertise_type5_routes_multipath(const struct bgp *bgp_vrf, afi_t afi,
-						   safi_t safi)
+/* The setting for every path (gateway-ip), with an L3VNI or without one. */
+static inline bool bgp_evpn_type5_gateway_set(const struct bgp *bgp_vrf, afi_t afi, safi_t safi)
 {
 	uint16_t flags = bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN];
 
-	if (safi != SAFI_UNICAST || !bgp_vrf->l3vni)
-		return 0;
+	if (safi != SAFI_UNICAST)
+		return false;
+	return (afi == AFI_IP && CHECK_FLAG(flags, BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP)) ||
+	       (afi == AFI_IP6 && CHECK_FLAG(flags, BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP));
+}
 
-	if (afi == AFI_IP && CHECK_FLAG(flags, BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP))
-		return 1;
-	if (afi == AFI_IP6 && CHECK_FLAG(flags, BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP))
-		return 1;
-
-	return 0;
+static inline int advertise_type5_routes_multipath(const struct bgp *bgp_vrf, afi_t afi,
+						   safi_t safi)
+{
+	return bgp_vrf->l3vni && bgp_evpn_type5_gateway_set(bgp_vrf, afi, safi);
 }
 
 static inline bool bgp_evpn_suppress_import_from_evpn(struct bgp *bgp_vrf, afi_t afi)

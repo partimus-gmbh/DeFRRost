@@ -2447,7 +2447,8 @@ static struct bgp_evpn_type5_facts type5_path_facts(struct bgp_evpn_type5_facts 
  * Ask the paths of dest, of the unicast table of afi, or only the one of them
  * that is given. setting: for a setting of bgp_vrf that can have changed, else
  * for changes that the paths are marked with, but for mark_taken, whose mark is
- * gone.
+ * gone. It gives the paths no path ids: the selection does, or the caller that
+ * asks without one.
  */
 static void type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *dest,
 			    struct bgp_path_info *only, bool setting,
@@ -2470,10 +2471,6 @@ static void type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *des
 	/* held: the release asks again, with the final configuration */
 	if (bgp_evpn_hold_note_type5(bgp_vrf, afi, bgp_dest_get_prefix(dest)))
 		return;
-	/* the path ids of the routes, which the selection gives the paths later */
-	if (family.mode == BGP_EVPN_TYPE5_GATEWAY)
-		bgp_addpath_update_ids(bgp_vrf, dest, afi, SAFI_UNICAST);
-
 	for (pi = only ? only : bgp_dest_get_bgp_path_info(dest); pi; pi = only ? NULL : pi->next) {
 		struct type5_ask ask = {
 			.bgp_evpn = bgp_evpn,
@@ -2520,8 +2517,11 @@ void bgp_evpn_type5_dest_selected(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 void bgp_evpn_type5_dest_deferred(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 				  struct bgp_dest *dest, struct bgp_path_info *changed)
 {
-	if (type5_has_sources(afi, safi) && type5_mode(bgp_vrf, afi) == BGP_EVPN_TYPE5_GATEWAY)
-		type5_dest_pass(bgp_vrf, afi, dest, changed, false, NULL);
+	if (!type5_has_sources(afi, safi) || type5_mode(bgp_vrf, afi) != BGP_EVPN_TYPE5_GATEWAY)
+		return;
+	/* the path ids that the selection would have given */
+	bgp_addpath_update_ids(bgp_vrf, dest, afi, safi);
+	type5_dest_pass(bgp_vrf, afi, dest, changed, false, NULL);
 }
 
 /*
@@ -2536,10 +2536,14 @@ static void type5_dest_ask(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *dest
 {
 	if (type5_mode(bgp_vrf, afi) == BGP_EVPN_TYPE5_BEST_PATH &&
 	    CHECK_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED) && dest->selected &&
-	    CHECK_FLAG(dest->selected->flags, BGP_PATH_REMOVED))
+	    CHECK_FLAG(dest->selected->flags, BGP_PATH_REMOVED)) {
 		bgp_path_info_set_flag(dest, dest->selected, BGP_PATH_ATTR_CHANGED);
-	else
-		type5_dest_pass(bgp_vrf, afi, dest, NULL, true, NULL);
+		return;
+	}
+	/* the path ids: the selection of a new path can still wait */
+	if (type5_mode(bgp_vrf, afi) == BGP_EVPN_TYPE5_GATEWAY)
+		bgp_addpath_update_ids(bgp_vrf, dest, afi, SAFI_UNICAST);
+	type5_dest_pass(bgp_vrf, afi, dest, NULL, true, NULL);
 }
 
 void bgp_evpn_type5_unsourced_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
