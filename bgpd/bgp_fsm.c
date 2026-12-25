@@ -23,6 +23,7 @@
 #include "zclient.h"
 #include "lib/json.h"
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_accept_decide.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
@@ -97,6 +98,7 @@ void bgp_event(struct event *event);
 /* BGP thread functions. */
 static void bgp_start_timer(struct event *event);
 static void bgp_connect_timer(struct event *event);
+static void bgp_dial_wait_timer(struct event *event);
 static void bgp_holdtime_timer(struct event *event);
 static void bgp_delayopen_timer(struct event *event);
 static void bgp_graceful_deferral_timer_expire(struct event *event);
@@ -507,12 +509,16 @@ void bgp_timer_set(struct peer_connection *connection)
 		event_cancel(&connection->t_start);
 		/* If peer is passive mode or held by BFD strict mode, do not set
 		 * connect timer. Nor when the next attempt is queued already: it
-		 * sets the timer itself, for its whole time.
+		 * sets the timer itself, for its whole time. A dial that waits
+		 * for the accepted connection has a time of its own.
 		 */
-		if (event_is_scheduled(connection->t_nht_retry) ||
-		    CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE) ||
-		    CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) ||
-		    CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD)) {
+		if (connection->dial_waits) {
+			BGP_TIMER_ON(connection->t_connect, bgp_dial_wait_timer,
+				     bgp_dial_wait_time(peer->v_connect));
+		} else if (event_is_scheduled(connection->t_nht_retry) ||
+			   CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE) ||
+			   CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) ||
+			   CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD)) {
 			event_cancel(&connection->t_connect);
 		} else {
 			if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER_DELAYOPEN))
@@ -665,6 +671,43 @@ static void bgp_connect_timer(struct event *event)
 		EVENT_VAL(event) = ConnectRetry_timer_expired;
 		bgp_event(event); /* bgp_event unlocks peer */
 	}
+}
+
+/* The accepted connection is still not the session: dial beside it. */
+static void bgp_dial_wait_timer(struct event *event)
+{
+	EVENT_VAL(event) = ConnectRetry_timer_expired;
+	bgp_event(event);
+}
+
+static bool bgp_dial_must_wait(struct peer *peer, bool time_over)
+{
+	struct peer *accepted = peer_incoming(peer);
+
+	return bgp_dial_waits(accepted ? accepted->connection->status : Idle, time_over);
+}
+
+static void bgp_dial_released(struct event *event)
+{
+	struct peer_connection *connection = EVENT_ARG(event);
+
+	/*
+	 * The next connection of the peer may have replaced the one that ended,
+	 * or the neighbor was shut down with it.
+	 */
+	if (connection->status != Active || !connection->dial_waits ||
+	    !bgp_peer_may_start(connection) || bgp_dial_must_wait(connection->peer, false))
+		return;
+
+	event_cancel(&connection->t_connect);
+	EVENT_VAL(event) = ConnectRetry_timer_expired;
+	bgp_event(event);
+}
+
+void bgp_dial_accepted_ended(struct peer *peer)
+{
+	if (peer->connection->dial_waits)
+		event_add_event(bm->master, bgp_dial_released, peer->connection, 0, NULL);
 }
 
 /* BGP holdtime timer. */
@@ -2283,6 +2326,7 @@ enum bgp_fsm_state_progress bgp_stop(struct peer_connection *connection)
 	event_cancel(&connection->t_delayopen);
 
 	UNSET_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD);
+	connection->dial_waits = false;
 
 	/* Clear input and output buffer.  */
 	frr_with_mutex (&connection->io_mtx) {
@@ -2592,7 +2636,8 @@ static void bgp_fsm_nht_react(struct peer_connection *connection, struct peer *p
 	struct bgp_nht_listener listener = {
 		.status = status,
 		.has_socket = connection->fd >= 0,
-		.retry_queued = event_is_scheduled(connection->t_nht_retry),
+		.retry_queued = event_is_scheduled(connection->t_nht_retry) ||
+				connection->dial_waits,
 		.passive = CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE),
 		.bfd_held = CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD),
 		.may_start = bgp_peer_may_start(connection),
@@ -2680,8 +2725,10 @@ static void bgp_connect_in_progress_update_connection(struct peer_connection *co
 static enum bgp_fsm_state_progress bgp_start(struct peer_connection *connection)
 {
 	struct peer *peer = connection->peer;
+	bool waited = connection->dial_waits;
 	enum connect_result status;
 
+	connection->dial_waits = false;
 	bgp_peer_conf_if_to_su_update(connection);
 
 	if (connection->su.sa.sa_family == AF_UNSPEC) {
@@ -2754,6 +2801,14 @@ static enum bgp_fsm_state_progress bgp_start(struct peer_connection *connection)
 		peer_set_last_reset(peer, PEER_DOWN_WAITING_NHT);
 		BGP_EVENT_ADD(connection, TCP_connection_open_failed);
 		return BGP_FSM_SUCCESS;
+	}
+
+	/* a passive neighbor is not dialled at all (bgp_connect()) */
+	if (!CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE) && bgp_dial_must_wait(peer, waited)) {
+		if (bgp_debug_neighbor_events(peer))
+			zlog_debug("%s [FSM] No dial beside the accepted connection", peer->host);
+		connection->dial_waits = true;
+		return BGP_FSM_SUCCESS_ACTIVE;
 	}
 
 	assert(!connection->t_write);
@@ -3448,8 +3503,12 @@ int bgp_event_update(struct peer_connection *connection,
 		ret = (*(FSM[connection->status - 1][event - 1].func))(
 			connection);
 
+	if (ret == BGP_FSM_SUCCESS_ACTIVE)
+		next = Active;
+
 	switch (ret) {
 	case BGP_FSM_SUCCESS:
+	case BGP_FSM_SUCCESS_ACTIVE:
 	case BGP_FSM_SUCCESS_STATE_TRANSFER:
 		if (ret == BGP_FSM_SUCCESS_STATE_TRANSFER &&
 		    next == Established) {

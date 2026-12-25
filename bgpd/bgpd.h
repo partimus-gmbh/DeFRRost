@@ -1753,6 +1753,13 @@ struct peer_connection {
 	 */
 	bool open_waits;
 
+	/*
+	 * Not dialled, in Active: an accepted connection of the neighbor comes
+	 * up (bgp_dial_waits()). The end of that one (bgp_dial_accepted_ended())
+	 * or t_connect starts the dial.
+	 */
+	bool dial_waits;
+
 	/* Thread flags */
 	_Atomic uint32_t thread_flags;
 #define PEER_THREAD_WRITES_ON (1U << 0)

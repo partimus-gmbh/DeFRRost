@@ -6,7 +6,8 @@
 /*
  * Breadth first through what can happen to a neighbor and its next hop, on
  * bgpd's own entries, requests, starts and stops: which entry the neighbor
- * holds, what it is told, to which of its connections, and when it dials.
+ * holds, what it is told, to which of its connections, and when it dials: with
+ * a good next hop, and beside an incoming connection only after a wait.
  *
  * The process is a model bgpd (test_bgp_model_process.h). Zebra is a table of
  * questions, whose answers come when the search gives them. The events of
@@ -152,12 +153,15 @@ static void answer(struct question *q)
 
 static bool searching;
 
-/* an event of a connection, or without one the request of the neighbor */
+/*
+ * An event of a connection, or the end of what its dial waits for, or without
+ * a connection the request of the neighbor.
+ */
 static struct queued {
 	struct peer_connection *connection;
 	int event;
 	struct event **ref;
-	void (*request)(struct event *event);
+	void (*fn)(struct event *event);
 } queue[16];
 static unsigned int nqueue;
 static struct event scheduled;
@@ -172,14 +176,17 @@ void __wrap__event_add_event(const struct xref_eventsched *xref, struct event_lo
 		__real__event_add_event(xref, master, fn, arg, val, ref);
 		return;
 	}
-	if ((fn != bgp_event && arg != peer) || (ref && *ref))
+	/* the end of what the dial waits for */
+	if (!connection && arg == peer->connection && peer->connection->dial_waits)
+		connection = arg;
+	if ((!connection && arg != peer) || (ref && *ref))
 		return;
 	if (ref)
 		*ref = &scheduled;
-	if (connection && val == ConnectRetry_timer_expired)
+	if (fn == bgp_event && val == ConnectRetry_timer_expired)
 		check("no retry for a connection with a socket", connection->fd < 0);
 	assert(nqueue < array_size(queue));
-	queue[nqueue++] = (struct queued){ connection, val, ref, connection ? NULL : fn };
+	queue[nqueue++] = (struct queued){ connection, val, ref, fn == bgp_event ? NULL : fn };
 }
 
 void __wrap__event_add_read_write(const struct xref_eventsched *xref, struct event_loop *master,
@@ -434,11 +441,14 @@ static bool perform(enum act act)
 			return false;
 		next = queue[0];
 		unqueue(0);
-		if (next.request) {
-			struct event event = { .arg = peer };
+		if (next.fn) {
+			struct event event = { .arg = next.connection };
 
-			next.request(&event);
-			check("the request asks by the rule of now", asks_by_rule());
+			if (!next.connection)
+				event.arg = peer;
+			next.fn(&event);
+			if (!next.connection)
+				check("the request asks by the rule of now", asks_by_rule());
 			return true;
 		}
 		if (next.event == ConnectRetry_timer_expired)
@@ -595,20 +605,24 @@ static void queue_check(void)
 		retries += queue[i].connection == peer->connection &&
 			   queue[i].event == ConnectRetry_timer_expired;
 	for (unsigned int i = 0; i < nqueue; i++)
-		requests += !!queue[i].request;
+		requests += queue[i].fn && !queue[i].connection;
 	check("at most one request is queued", requests <= 1);
 	check("the slot of the request says so", requests == !!peer->t_nht_request);
 	check("a neighbor with a request holds an entry", !requests || peer->nht_entry);
 	check("at most one retry is queued", retries <= 1);
 	check("the slot of the retry says so", retries == !!peer->connection->t_nht_retry);
 	check("a connection with a retry waits", !retries || peer->connection->status == Active);
+	if (peer->connection->dial_waits)
+		check("a dial that waits has no socket, no retry and a time",
+		      peer->connection->status == Active && peer->connection->fd < 0 && !retries &&
+			      event_is_scheduled(peer->connection->t_connect));
 }
 
 /* what the act did is what is due, before being the neighbor's state before it */
 static void step_check(enum act act, const struct bgp_nexthop_cache *entry_before,
 		       enum bgp_nht_known told_before, struct peer_connection *own_before,
 		       struct peer_connection *incoming_before, unsigned int dials_before,
-		       bool starts, bool requested, bool settles)
+		       bool starts, bool waits, bool requested, bool settles)
 {
 	enum bgp_nht_known now = known();
 	bool took = act == TAKEOVER;
@@ -640,9 +654,12 @@ static void step_check(enum act act, const struct bgp_nexthop_cache *entry_befor
 	else
 		check("nobody else is told", all == own);
 	/* a start that found the entry unknown or down does not dial */
-	if (starts && zebra_seen && peer->connection == own_before)
+	if (starts && zebra_seen && peer->connection == own_before) {
 		check("a start dials with a good next hop and only then",
-		      ndials - dials_before == (now == BGP_NHT_UP));
+		      ndials - dials_before == (now == BGP_NHT_UP && !waits));
+		check("a dial waits with a good next hop beside an incoming connection",
+		      own_before->dial_waits == (now == BGP_NHT_UP && waits));
+	}
 }
 
 static unsigned int starts_queued(const struct peer_connection *connection)
@@ -720,9 +737,9 @@ static uint32_t signature(uint32_t seed)
 	uint32_t words[64] = {};
 	unsigned int n = 0;
 
-	words[n++] = own->status << 8 | (own->fd >= 0) << 4 | own->nht_ask_again << 3 |
-		     !!own->t_nht_retry << 2 | owed << 1 | !!path->nexthop |
-		     needs_connected() << 16;
+	words[n++] = own->dial_waits << 17 | own->status << 8 | (own->fd >= 0) << 4 |
+		     own->nht_ask_again << 3 | !!own->t_nht_retry << 2 | owed << 1 |
+		     !!path->nexthop | needs_connected() << 16;
 	words[n++] = incoming ? incoming->connection->status : 0;
 	words[n++] = peer->nht_told << 8 | peer->nht_was_up << 2 | is_at(0) << 1 | is_at(1);
 	words[n++] = zebra_up << 3 | zebra_seen << 2 | vrf_there << 1 | !!peer->nht_entry;
@@ -737,7 +754,7 @@ static uint32_t signature(uint32_t seed)
 		words[n++] = questions[i].address << 2 | questions[i].connected << 1 |
 			     questions[i].due;
 	for (unsigned int i = 0; i < nqueue; i++)
-		words[n++] = queue[i].event << 2 | !!queue[i].request << 1 |
+		words[n++] = queue[i].event << 2 | !!queue[i].fn << 1 |
 			     (queue[i].connection == own);
 	return jhash2(words, n, seed);
 }
@@ -753,13 +770,17 @@ static void step(enum act act, bool checked, bool *fits)
 	enum bgp_fsm_status status = own->status;
 	unsigned int dials = ndials;
 	unsigned int starts_before = starts_queued(own);
-	bool next_starts = act == TIMER ||
-			   (act == RUN && nqueue && queue[0].connection == own &&
+	/* the incoming one can be the session, or none is there */
+	bool beside = in && (in->status == Active || in->status == OpenConfirm);
+	bool waits = beside && !own->dial_waits;
+	bool released = act == RUN && nqueue && queue[0].connection == own && queue[0].fn;
+	bool next_starts = act == TIMER || (released && own->dial_waits && !beside) ||
+			   (act == RUN && nqueue && queue[0].connection == own && !released &&
 			    ((queue[0].event == BGP_Start && status == Idle) ||
 			     (queue[0].event == ConnectRetry_timer_expired && status == Active)));
 	bool starts = next_starts && !is_at(-1) && vrf_there;
 	bool requested = peer->t_nht_request;
-	bool settles = act == RUN && nqueue && queue[0].request;
+	bool settles = act == RUN && nqueue && queue[0].fn && !queue[0].connection;
 
 	snprintfrr(acts_so_far + strlen(acts_so_far), sizeof(acts_so_far) - strlen(acts_so_far),
 		   " %d", act);
@@ -777,8 +798,8 @@ static void step(enum act act, bool checked, bool *fits)
 	else if (own->status == Idle || own->status > Active)
 		owed = false;
 	if (checked)
-		step_check(act, entry_before, told_before, own, in, dials, starts, requested,
-			   settles);
+		step_check(act, entry_before, told_before, own, in, dials, starts, waits,
+			   requested, settles);
 	if (peer->nht_entry != entry_before)
 		was_up = false;
 	/* a word to an idle connection, whose start timer runs */
@@ -811,6 +832,8 @@ static const enum act beginnings[][12] = {
 	/* and has become the session */
 	{ ROUTE_TO, TIMER, ANSWER, RUN, RUN, DIAL_SUCCEEDS, ACCEPT, INCOMING_OPENS, TAKEOVER, RUN,
 	  ACTS },
+	/* it waits with its dial for an incoming connection */
+	{ ROUTE_TO, ACCEPT, INCOMING_OPENS, TIMER, ANSWER, RUN, RUN, ACTS },
 	/* it asks at its second address, and a path knows the first, both without a route */
 	{ PATH_COMES_BY_ANY, ANSWER, ROUTE_TO_SECOND, TIMER, ADDRESS_SECOND, ACTS },
 	/* it dials while zebra was never seen, and the first answer is a loss */
@@ -824,7 +847,7 @@ static const enum act beginnings[][12] = {
 	{ ROUTE_TO, TIMER, ANSWER, RUN, RUN, ACCEPT, INCOMING_OPENS, RULE_TURNS, ACTS },
 };
 
-#define FIRST_TURN 6
+#define FIRST_TURN 7
 
 struct found {
 	uint8_t beginning;
