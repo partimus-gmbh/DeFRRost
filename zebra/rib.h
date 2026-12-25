@@ -575,6 +575,8 @@ int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr 
 				      int flood_control, const struct zserv *client);
 int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
 				      const struct zserv *client);
+/* bgpd's end of what it told of a VNI, behind what waits (zebra_evpn_remote_end_vni()) */
+extern int zebra_rib_queue_evpn_remote_end(vni_t vni, const struct zserv *client);
 /* The session client ended: the remote EVPN adds it queued are not applied. */
 extern void zebra_rib_queue_evpn_client_gone(const struct zserv *client);
 

@@ -211,11 +211,16 @@ extern bool zebra_evpn_rcv_names(struct zebra_evpn *zevpn, const struct ethaddr 
 				 const struct ipaddr *ip, int64_t cut);
 
 /*
- * What no session behind the cut said goes (rib_session_is_stale()): a route
- * kept as at a withdrawal, the peers' paths for an IRB MAC. left: the rows it
- * may still end, as in struct l2vni_walk_ctx.
+ * What no session behind the cut said goes (rib_session_is_stale()). The
+ * routes kept, each as at a withdrawal, left: the rows it may still end, as in
+ * struct l2vni_walk_ctx.
  */
-extern void zebra_evpn_rcv_sweep(struct zebra_evpn *zevpn, int64_t cut, unsigned int *left);
+extern void zebra_evpn_rcv_routes_end(struct zebra_evpn *zevpn, int64_t cut, unsigned int *left);
+/*
+ * And the peers' paths for the IRB MACs. They are taken when their message is
+ * read, the routes from zebra's queue: what ends both does each at its place.
+ */
+extern void zebra_evpn_rcv_peers_end(struct zebra_evpn *zevpn, int64_t cut);
 
 /*
  * BGP withdrew a peer route, see above: the session's own goes whatever the

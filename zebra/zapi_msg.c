@@ -4231,6 +4231,7 @@ void (*const zserv_handlers[])(ZAPI_HANDLER_ARGS) = {
 	[ZEBRA_REMOTE_ES_VTEP_DEL] = zebra_evpn_proc_remote_es,
 	[ZEBRA_REMOTE_VTEP_ADD] = zebra_vxlan_remote_vtep_add_zapi,
 	[ZEBRA_REMOTE_VTEP_DEL] = zebra_vxlan_remote_vtep_del_zapi,
+	[ZEBRA_EVPN_REMOTE_END] = zebra_vxlan_remote_end_zapi,
 	[ZEBRA_REMOTE_MACIP_ADD] = zebra_vxlan_remote_macip_add,
 	[ZEBRA_REMOTE_MACIP_PEERS] = zebra_evpn_rcv_zapi_peers,
 	[ZEBRA_REMOTE_MACIP_DEL] = zebra_vxlan_remote_macip_del,
@@ -4297,6 +4298,7 @@ static bool zapi_is_marked_state(uint16_t command)
 	case ZEBRA_REMOTE_MACIP_DEL:
 	case ZEBRA_EVPN_REMOTE_NH_ADD:
 	case ZEBRA_EVPN_REMOTE_NH_DEL:
+	case ZEBRA_EVPN_REMOTE_END:
 		return true;
 	default:
 		return false;

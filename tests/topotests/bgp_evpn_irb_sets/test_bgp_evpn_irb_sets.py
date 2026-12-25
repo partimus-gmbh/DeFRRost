@@ -584,6 +584,34 @@ def test_device_down_and_protodown():
     expect(check_route, spine, leaf1, 100, VMAC4, VIP, True)
 
 
+def anycast_peers(leaf, vpls, name):
+    "The VTEPs that leaf shows as peers of an anycast set."
+    out = json.loads(
+        leaf.vtysh_cmd("show mgmt get-data %s with-config json" % VPLS.format(vpls))
+    )
+    sets = out[MODULE]["vpls"][0].get("irb", {}).get("anycast", [])
+    found = next((a for a in sets if a["name"] == name), {})
+    return sorted(peer["vtep"] for peer in found.get("peer", []))
+
+
+def check_anycast_peers(leaf, vpls, name, want):
+    got = anycast_peers(leaf, vpls, name)
+    return None if got == want else "peers of %s: %s, not %s" % (name, got, want)
+
+
+def test_anycast_peers_over_the_vxlan_device():
+    """The peers of an anycast set go with the VXLAN device and are shown again
+    once it is back."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+    peer = [LEAF_LO["leaf2"]]
+    expect(check_anycast_peers, leaf1, "web", "gw", peer)
+    leaf1.cmd_raises("ip link set vxlan0 down")
+    expect(check_anycast_peers, leaf1, "web", "gw", [])
+    leaf1.cmd_raises("ip link set vxlan0 up")
+    expect(check_anycast_peers, leaf1, "web", "gw", peer)
+
+
 def test_advertise_routes():
     """advertise/routes mac replaces the MAC/IP routes of a set by one
     MAC-only route, none withdraws everything of the set."""

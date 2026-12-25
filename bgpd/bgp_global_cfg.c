@@ -480,7 +480,7 @@ enum bgp_cfg_result bgp_global_instance_unset(struct bgp *bgp, struct bgp_cfg_ou
 		struct listnode *node, *nnode;
 		struct bgp *tmp_bgp;
 		enum bgp_cfg_result ret;
-		bool evpn_advertise;
+		bool evpn, evpn_advertise;
 
 		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, tmp_bgp)) {
 			if (tmp_bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
@@ -497,11 +497,11 @@ enum bgp_cfg_result bgp_global_instance_unset(struct bgp *bgp, struct bgp_cfg_ou
 			 * so far, which stay: the facts are read now, not
 			 * before the walk.
 			 */
-			evpn_advertise = bgp == bgp_get_evpn() &&
-					 bgp_instance_evpn_advertise(tmp_bgp);
+			evpn = bgp == bgp_get_evpn();
+			evpn_advertise = evpn && bgp_instance_evpn_advertise(tmp_bgp);
 			ret = bgp_instance_dependent_vrf_rule(vpn_leak_uses_default(tmp_bgp),
-							      evpn_advertise, tmp_bgp->l3vni != 0,
-							      out);
+							      evpn_advertise,
+							      evpn && tmp_bgp->l3vni != 0, out);
 			if (ret != BGP_CFG_OK)
 				return ended ? BGP_CFG_STORED_REFUSED : BGP_CFG_REFUSED;
 		}

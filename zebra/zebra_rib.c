@@ -205,9 +205,10 @@ struct wq_evpn_wrapper {
 #define WQ_EVPN_WRAPPER_TYPE_VRFROUTE     0x01
 #define WQ_EVPN_WRAPPER_TYPE_REM_ES       0x02
 #define WQ_EVPN_WRAPPER_TYPE_REM_MACIP    0x03
-#define WQ_EVPN_WRAPPER_TYPE_REM_VTEP     0x04
+#define WQ_EVPN_WRAPPER_TYPE_REM_VTEP	  0x04
 #define WQ_EVPN_WRAPPER_TYPE_NEXT_HOP	  0x05
 #define WQ_EVPN_WRAPPER_TYPE_LEAF	  0x06
+#define WQ_EVPN_WRAPPER_TYPE_REMOTE_END	  0x07
 
 enum wq_label_types {
 	WQ_LABEL_FTN_UNINSTALL,
@@ -2644,6 +2645,8 @@ static void process_subq_evpn(struct listnode *lnode)
 						    w->session);
 		else
 			zebra_vxlan_remote_vtep_del(w->vrf_id, w->vni, &w->vtep_ip);
+	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REMOTE_END) {
+		zebra_evpn_remote_end_vni(w->vni, w->session);
 	}
 
 
@@ -4124,6 +4127,24 @@ int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr 
 bool zebra_rib_queue_evpn_empty(void)
 {
 	return !zrouter.mq || !listcount(zrouter.mq->subq[META_QUEUE_EVPN]);
+}
+
+int zebra_rib_queue_evpn_remote_end(vni_t vni, const struct zserv *client)
+{
+	struct wq_evpn_wrapper *w;
+
+	w = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(struct wq_evpn_wrapper));
+
+	w->type = WQ_EVPN_WRAPPER_TYPE_REMOTE_END;
+	/* a delete: the close of the session does not drop it */
+	w->add_p = false;
+	w->vni = vni;
+	w->session = zserv_client_number(client);
+
+	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+		zlog_debug("%s: VNI %u enqueued", __func__, vni);
+
+	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
 void zebra_rib_queue_evpn_client_gone(const struct zserv *client)

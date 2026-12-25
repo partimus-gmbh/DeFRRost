@@ -1007,10 +1007,9 @@ static void zebra_evpn_rcv_paths_set(struct zebra_evpn *zevpn, const struct etha
 	zebra_evpn_adv_schedule(zevpn, false);
 }
 
-void zebra_evpn_rcv_sweep(struct zebra_evpn *zevpn, int64_t cut, unsigned int *left)
+void zebra_evpn_rcv_routes_end(struct zebra_evpn *zevpn, int64_t cut, unsigned int *left)
 {
 	struct zebra_evpn_rcv_route *r;
-	struct zebra_evpn_rcv_mac *m;
 
 	frr_each_safe (zebra_evpn_rcv_bymac, &zevpn->rcv.bymac, r) {
 		struct zebra_evpn_rcv_route gone = *r;
@@ -1024,6 +1023,11 @@ void zebra_evpn_rcv_sweep(struct zebra_evpn *zevpn, int64_t cut, unsigned int *l
 					  IS_IPADDR_NONE(&gone.ip) ? NULL : &gone.ip, &gone.vtep,
 					  gone.session);
 	}
+}
+
+void zebra_evpn_rcv_peers_end(struct zebra_evpn *zevpn, int64_t cut)
+{
+	struct zebra_evpn_rcv_mac *m;
 
 	frr_each_safe (zebra_evpn_rcv_macs, &zevpn->rcv.macs, m) {
 		struct ethaddr mac = m->mac;

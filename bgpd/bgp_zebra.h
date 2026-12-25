@@ -170,6 +170,8 @@ extern void bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *
 					  uint32_t id);
 /* bgpd has a connection to zebra */
 extern bool bgp_zebra_evpn_connected(void);
+/* All that zebra was told of vni so far ends (ZEBRA_EVPN_REMOTE_END). */
+extern void bgp_zebra_evpn_remote_end(vni_t vni);
 extern int bgp_zebra_srv6_manager_get_locator_chunk(const char *name);
 extern int bgp_zebra_srv6_manager_release_locator_chunk(const char *name);
 extern int bgp_zebra_srv6_manager_get_locator(const char *name);

@@ -232,8 +232,9 @@ def bgpd_took_delete_first(router, at):
 def check_bgpd_owner(router, vni, vrf):
     """bgpd's VNI vni belongs to the tenant vrf and checks its binding
     against vrf's VRF. The device's bridge, its SVI, is in the default VRF in this
-    fixture, so bgpd holds the object back for wrong VRF and names the new
-    owner's VRF."""
+    fixture. r1 has the VRF BLUE: bgpd holds the object back for wrong VRF and
+    names the new owner's VRF. It has no VRF RED: bgpd publishes the object
+    without its tenant."""
     try:
         out = json.loads(router.vtysh_cmd("show bgp l2vpn evpn vni %d json" % vni))
     except ValueError:
@@ -243,6 +244,9 @@ def check_bgpd_owner(router, vni, vrf):
         "modelReason": "wrong VRF",
         "modelReasonDetail": "its SVI is in VRF default, the tenant's VRF is %s" % vrf,
     }
+    if vrf == "RED":
+        want["modelReason"] = "no tenant VRF"
+        want["modelReasonDetail"] = "the tenant's VRF RED is missing"
     return topotest.json_cmp(out, want)
 
 

@@ -19,11 +19,11 @@ FACTS = [
     "exports IPv6 to the VPN table",
     "exports IPv4 to a VRF",
     "exports IPv6 to a VRF",
-    "has an L3VNI",
 ]
 
 # The same, only while the default instance is the EVPN instance.
 EVPN_FACTS = [
+    "has an L3VNI",
     "advertises IPv4 unicast in EVPN",
     "advertises IPv4 unicast in EVPN with a gateway",
     "advertises IPv6 unicast in EVPN",
