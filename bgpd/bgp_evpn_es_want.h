@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Which routes of its own a node has out for a local Ethernet segment.
+ *
+ * There are three kinds: the ES route (one, under the RD of the base
+ * fragment), the EAD per ES routes (one for each fragment, under its RD) and
+ * the EAD per EVI routes (one for each EVI of this node on the segment, in the
+ * table of its VNI). Whether one is out follows from the facts of the moment
+ * and from nothing that was before.
+ *
+ * The key of a route is in the object it belongs to: the originator address in
+ * the segment, the RD and its number in the fragment. So such a value is
+ * written only while nothing is out under it. Who changes one, or frees the
+ * object, asks first with "stays" false, which withdraws.
+ *
+ * Nothing here reads a table or sends anything: see bgp_evpn_es_settle() for
+ * that.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _FRR_BGP_EVPN_ES_WANT_H
+#define _FRR_BGP_EVPN_ES_WANT_H
+
+#include <stdbool.h>
+
+struct bgp_evpn_es_facts {
+	/* the segment is one of this node, and does not end */
+	bool local;
+	bool up;
+	/* LACP bypass: the port forwards for the one device behind it alone */
+	bool bypass;
+	/* EAD per EVI routes are sent at all, and also while the segment is not reachable */
+	bool evi_tx;
+	bool evi_down_links;
+};
+
+/* What the segment gives its routes. A zeroed one wants nothing. */
+struct bgp_evpn_es_want {
+	/* the ES route and the EAD per ES routes */
+	bool reach;
+	/* the EAD per EVI routes */
+	bool evis;
+};
+
+extern struct bgp_evpn_es_want bgp_evpn_es_want(const struct bgp_evpn_es_facts *facts);
+
+/* rd: the fragment, of the ES route the base one, holds an RD and it stays */
+extern bool bgp_evpn_es_want_es(const struct bgp_evpn_es_want *want, bool rd);
+/* evis: those in the fragment. An empty one has no route, the base one neither. */
+extern bool bgp_evpn_es_want_ead_es(const struct bgp_evpn_es_want *want, bool rd,
+				    unsigned int evis);
+/* stays: the EVI is one of this node on the segment and does not leave. live: its VNI is */
+extern bool bgp_evpn_es_want_ead_evi(const struct bgp_evpn_es_want *want, bool stays, bool live);
+
+enum bgp_evpn_es_act {
+	BGP_EVPN_ES_ACT_NOTHING = 0,
+	BGP_EVPN_ES_ACT_WITHDRAW,
+	/* made, or compared with what the facts say it holds and replaced in place */
+	BGP_EVPN_ES_ACT_ORIGINATE,
+};
+
+/* out: the route is in the table under the key its object has */
+extern enum bgp_evpn_es_act bgp_evpn_es_act(bool wanted, bool out);
+
+#endif /* _FRR_BGP_EVPN_ES_WANT_H */
