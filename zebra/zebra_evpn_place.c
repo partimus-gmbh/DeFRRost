@@ -137,26 +137,28 @@ static enum zevpn_word l2_svi_word(const struct zevpn_place_facts *f, const stru
  * first, so the word is that of what has to be changed. A device without a local
  * address does not have the endpoint's: the kernel picks one for each packet.
  */
-static enum zevpn_word endpoint_word(const struct zevpn_place_facts *f)
+enum zevpn_word zevpn_endpoint_word(const struct zevpn_inst_endpoint *want,
+				    enum zevpn_fact source_fact, const struct ipaddr *source,
+				    enum zevpn_fact udp_port_fact, uint16_t udp_port)
 {
-	const struct zevpn_inst_endpoint *want = &f->endpoint;
-	const bool source_read = f->vxlan.source_fact != ZEVPN_FACT_UNKNOWN;
-	const bool port_read = f->vxlan.udp_port_fact != ZEVPN_FACT_UNKNOWN;
+	const bool source_read = source_fact != ZEVPN_FACT_UNKNOWN;
+	const bool port_read = udp_port_fact != ZEVPN_FACT_UNKNOWN;
 
 	if (IS_IPADDR_NONE(&want->source))
 		return ZEVPN_PLACE_UP;
-	if (source_read && (f->vxlan.source_fact == ZEVPN_FACT_NONE ||
-			    !ipaddr_is_same(&f->vxlan.source, &want->source)))
+	if (source_read &&
+	    (source_fact == ZEVPN_FACT_NONE || !ipaddr_is_same(source, &want->source)))
 		return ZEVPN_PLACE_ENDPOINT_ADDRESS;
-	if (port_read &&
-	    (f->vxlan.udp_port_fact == ZEVPN_FACT_NONE || f->vxlan.udp_port != want->udp_port))
+	if (port_read && (udp_port_fact == ZEVPN_FACT_NONE || udp_port != want->udp_port))
 		return ZEVPN_PLACE_ENDPOINT_PORT;
 	return source_read && port_read ? ZEVPN_PLACE_UP : ZEVPN_PLACE_ENDPOINT_UNREAD;
 }
 
 static enum zevpn_word word_of(const struct zevpn_place_facts *f, const struct svi *svi)
 {
-	const enum zevpn_word endpoint = endpoint_word(f);
+	const enum zevpn_word endpoint =
+		zevpn_endpoint_word(&f->endpoint, f->vxlan.source_fact, &f->vxlan.source,
+				    f->vxlan.udp_port_fact, f->vxlan.udp_port);
 	bool l2 = f->kind == ZEVPN_INST_L2;
 
 	if (!f->evpn)
