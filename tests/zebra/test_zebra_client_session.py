@@ -62,6 +62,7 @@ CASES = [
     "the next session's queued EVPN work stays at the old one's close",
     "a replay waits for the words of the session before",
     "it goes on when that session closes and takes them",
+    "zebra ends: its first VRF takes the words, and no replay goes on",
     "the labels a session queued go with its graceful end",
     "the labels a session queued go with its end",
     "the label manager session's close closes the ordinary session first",

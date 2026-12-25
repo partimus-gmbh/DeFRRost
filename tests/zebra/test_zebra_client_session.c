@@ -619,6 +619,32 @@ static void replay_goes_on_behind_a_closed_session(void)
 }
 
 /*
+ * zebra ends: the first VRF takes the words of all sessions from the queue, and
+ * the replay that waited for them is not answered from tables that go.
+ */
+static void replay_ends_with_zebra(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	struct zserv *new;
+	bool waits;
+
+	default_vrf();
+	zebra_rib_queue_evpn_es_role(100, 1, &segment, 7, EVPN_DF_WORD_FORWARDER, old);
+	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	waits = zebra_evpn_df_words_ahead();
+	flushes = 0;
+	atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
+	meta_queue_free(zrouter.mq, &zvrf_default);
+	event_add_event(zrouter.master, turn_is_over, NULL, 0, NULL);
+	run_events_to("turn_is_over");
+	atomic_store_explicit(&zrouter.in_shutdown, false, memory_order_relaxed);
+	check("zebra ends: its first VRF takes the words, and no replay goes on",
+	      waits && !zebra_evpn_df_words_ahead() && !flushes);
+	close_without_gr(old);
+	close_without_gr(new);
+}
+
+/*
  * ospfd with graceful restart ends its restart in the default VRF, for
  * all address families. zebra's EVPN state is bgpd's: a remote MAC that
  * bgpd has not refreshed since some earlier time is not ospfd's to sweep.
@@ -2073,6 +2099,7 @@ int main(int argc, char **argv)
 	gr_to_the_next_asynchronous_session();
 	queued_remote_work_of_a_closed_session();
 	replay_goes_on_behind_a_closed_session();
+	replay_ends_with_zebra();
 	/* zebra has no next-hop group */
 	zrouter.nhgs_id = hash_create(zebra_nhg_id_key, zebra_nhg_hash_id_equal, "test");
 	queued_labels_of_a_closed_session(true);
