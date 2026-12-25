@@ -326,6 +326,132 @@ static void test_vlans(void)
 	check("each accept goes by its key", ok && look_empty());
 }
 
+/* The accepts of one request, and what the kernel says to them. */
+static struct zebra_tc_vlans_result ask_vlans(const struct zebra_tc_vlans_write vlans[], int *error)
+{
+	struct zebra_dplane_ctx *ctx = dplane_tagged_tc_vlans_ctx(port, vlans, 1, 1);
+	struct zebra_tc_vlans_result result;
+
+	kernel_tc_own(ctx);
+	result = dplane_ctx_get_tc_own(ctx)->result;
+	*error = dplane_ctx_get_tc_own(ctx)->error;
+	dplane_ctx_fini(&ctx);
+	return result;
+}
+
+static bool vlans_answered(const char *what, const struct zebra_tc_vlans_write vlans[],
+			   unsigned int taken, unsigned int refused, int refused_error,
+			   vlanid_t refused_vid)
+{
+	struct zebra_tc_vlans_result r;
+	int error;
+
+	r = ask_vlans(vlans, &error);
+	if (r.taken == taken && r.refused == refused && r.refused_error == refused_error &&
+	    (!refused || r.refused_row.vid == refused_vid) && !r.lost && !r.unsent &&
+	    error == refused_error)
+		return true;
+	printf("  %s: %u taken, %u refused (%d, VLAN %u), %u lost (%d), %u not sent, error %d\n",
+	       what, r.taken, r.refused, r.refused_error, r.refused_row.vid, r.lost, r.lost_error,
+	       r.unsent, error);
+	return false;
+}
+
+/* The look shows these accepts as right at each place and nothing else. */
+static bool look_shows(const struct zebra_tc_vlans_write vlans[])
+{
+	struct zebra_tc_look look = look_now();
+	bool ok = look_whole(&look) && !darr_len(look.own) &&
+		  (look.vlans || !zebra_tc_vlans_count(vlans));
+
+	for (int p = 0; look.vlans && p < ZEBRA_TC_VLANS_PLACES; p++)
+		ok &= !memcmp(&look.vlans[p].right, &vlans[p].put, sizeof(vlans[p].put)) &&
+		      zebra_tc_vlans_none(&look.vlans[p].other);
+	zebra_tc_look_fini(&look);
+	return ok;
+}
+
+static void test_vlans_together(void)
+{
+	static const unsigned int counts[] = { 1, 99, 100, 101, 200, DPLANE_TC_OWN_ACCEPTS };
+	struct zebra_tc_vlans_write w[ZEBRA_TC_VLANS_PLACES] = {}, rest[ZEBRA_TC_VLANS_PLACES],
+				    del[ZEBRA_TC_VLANS_PLACES] = {}, all[ZEBRA_TC_VLANS_PLACES];
+	struct zebra_ns *zns = zebra_ns_get();
+	size_t len = zns->netlink_dplane_out.buflen;
+	struct zebra_tc_vlans_result r;
+	int64_t began, written;
+	bool ok = true;
+	int error;
+
+	for (size_t i = 0; i < array_size(counts); i++) {
+		memset(rest, 0xff, sizeof(rest));
+		for (int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++) {
+			memset(&rest[p].del, 0, sizeof(rest[p].del));
+			zebra_tc_vlans_unset(&rest[p].put, VLANID_MAX);
+		}
+		zebra_tc_vlans_take(w, rest, counts[i]);
+		ok &= zebra_tc_vlans_count(w) == counts[i];
+		ok &= vlans_answered("puts", w, counts[i], 0, 0, 0) && look_shows(w);
+		/* the kernel has them all: not one is taken */
+		ok &= vlans_answered("puts again", w, 0, counts[i], EEXIST, 0) && look_shows(w);
+		for (int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++)
+			del[p].del = w[p].put;
+		ok &= vlans_answered("deletes", del, counts[i], 0, 0, 0) && look_empty();
+	}
+	check("accepts are written together, up to a full request", ok);
+
+	/* the first, one in the middle and the last of a call */
+	ok = true;
+	memset(w, 0, sizeof(w));
+	memset(del, 0, sizeof(del));
+	for (vlanid_t vid = 1; vid <= 250; vid++) {
+		zebra_tc_vlans_set(&w[ZEBRA_TC_VLANS_OUT].put, vid);
+		if (vid == 1 || vid == 50 || vid == 100 || vid == 250)
+			zebra_tc_vlans_set(&del[ZEBRA_TC_VLANS_OUT].put, vid);
+	}
+	ok &= vlans_answered("some", del, 4, 0, 0, 0);
+	ok &= vlans_answered("all, some are there", w, 246, 4, EEXIST, 1) && look_shows(w);
+	/* one goes and one comes in the same request, what closes is first */
+	memset(del, 0, sizeof(del));
+	zebra_tc_vlans_set(&del[ZEBRA_TC_VLANS_OUT].del, 50);
+	zebra_tc_vlans_set(&del[ZEBRA_TC_VLANS_OUT].del, 300);
+	zebra_tc_vlans_set(&del[ZEBRA_TC_VLANS_OUT].put, 50);
+	ok &= vlans_answered("out and in", del, 2, 1, ENOENT, 300) && look_shows(w);
+	check("a refused accept is told with its VLAN and stops no other", ok);
+
+	/* an answer that cannot be read whole: what is behind that call is not sent */
+	for (int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++) {
+		del[p].del = w[p].put;
+		memset(&del[p].put, 0, sizeof(del[p].put));
+	}
+	zns->netlink_dplane_out.buflen = 8;
+	r = ask_vlans(del, &error);
+	zns->netlink_dplane_out.buflen = len;
+	ok = r.lost == 100 && r.unsent == 150 && !r.taken && !r.refused &&
+	     r.lost_error == EMSGSIZE && error == EMSGSIZE;
+	if (!ok)
+		printf("  %u lost (%d), %u not sent, %u taken\n", r.lost, r.lost_error, r.unsent,
+		       r.taken);
+	/* they arrived all the same: only a look can tell */
+	ok &= vlans_answered("the rest", del, 150, 100, ENOENT, 1) && look_empty();
+	check("a call without its answer ends the request", ok);
+
+	memset(all, 0xff, sizeof(all));
+	for (int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++)
+		memset(&all[p].del, 0, sizeof(all[p].del));
+	zebra_tc_vlans_take(w, all, DPLANE_TC_OWN_ACCEPTS);
+	began = now();
+	ask_vlans(w, &error);
+	written = now();
+	for (int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++) {
+		del[p].del = w[p].put;
+		memset(&del[p].put, 0, sizeof(del[p].put));
+	}
+	ask_vlans(del, &error);
+	printf("%d accepts in one request: written in %" PRId64 " us, deleted in %" PRId64 " us\n",
+	       DPLANE_TC_OWN_ACCEPTS, written - began, now() - written);
+}
+
 /* a type of its own, for frames of no other program */
 #define ETH_TEST 0x88b5
 
@@ -450,6 +576,7 @@ int main(void)
 	check("the device gets its clsact", !ask(DPLANE_TC_OWN_CLSACT, NULL) && look_empty());
 	test_single();
 	test_vlans();
+	test_vlans_together();
 	test_frames();
 	fflush(stdout);
 	_exit(failed);
