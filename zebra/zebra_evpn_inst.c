@@ -295,19 +295,43 @@ bool zevpn_l3_live(const struct zevpn_l3_elem *elem)
 	return elem->vrf.object != NULL;
 }
 
-/* The VRF an entry should be bound to now, no object for none. */
-static struct zevpn_vrf_ref l3_due(const struct zevpn_l3_world *world,
-				   const struct zevpn_inst_entry *entry)
+static int vrf_facts_cmp(const void *a, const void *b)
 {
+	const struct zevpn_vrf_facts *const *x = a;
+	const struct zevpn_vrf_facts *const *y = b;
+
+	return strcmp((*x)->name, (*y)->name);
+}
+
+static int vrf_name_cmp(const void *name, const void *facts)
+{
+	return strcmp(name, (*(const struct zevpn_vrf_facts *const *)facts)->name);
+}
+
+/* The world's VRFs in the order of their names (darr): one is looked up for each entry */
+static const struct zevpn_vrf_facts **vrfs_sorted(const struct zevpn_l3_world *world)
+{
+	const struct zevpn_vrf_facts **sorted = NULL;
 	unsigned int i;
 
-	if (!world->asked.object || !world->transport)
-		return (struct zevpn_vrf_ref){};
 	for (i = 0; i < world->n_vrfs; i++)
-		if (!strcmp(world->vrfs[i].name, entry->linux_vrf))
-			return zevpn_vrf_facts_usable(&world->vrfs[i]) ? world->vrfs[i].ref
-								       : (struct zevpn_vrf_ref){};
-	return (struct zevpn_vrf_ref){};
+		*darr_append(sorted) = &world->vrfs[i];
+	if (world->n_vrfs > 1)
+		qsort(sorted, world->n_vrfs, sizeof(*sorted), vrf_facts_cmp);
+	return sorted;
+}
+
+/* The VRF an entry should be bound to now, no object for none. vrfs: vrfs_sorted() */
+static struct zevpn_vrf_ref l3_due(const struct zevpn_l3_world *world,
+				   const struct zevpn_vrf_facts *const *vrfs,
+				   const struct zevpn_inst_entry *entry)
+{
+	const struct zevpn_vrf_facts *const *facts;
+
+	if (!world->asked.object || !world->transport || !world->n_vrfs)
+		return (struct zevpn_vrf_ref){};
+	facts = bsearch(entry->linux_vrf, vrfs, world->n_vrfs, sizeof(*vrfs), vrf_name_cmp);
+	return facts && zevpn_vrf_facts_usable(*facts) ? (*facts)->ref : (struct zevpn_vrf_ref){};
 }
 
 static void l3_action(struct zevpn_l3_action **phase, enum zevpn_l3_action_kind kind,
@@ -328,7 +352,8 @@ static void l3_action(struct zevpn_l3_action **phase, enum zevpn_l3_action_kind 
 
 /* One key: its element before (NULL: none) and its entry (NULL: none), into the four phases. */
 static void l3_plan_key(const struct zevpn_l3_elem *before, const struct zevpn_inst_entry *entry,
-			const struct zevpn_l3_world *world, struct zevpn_l3_action **phases,
+			const struct zevpn_l3_world *world,
+			const struct zevpn_vrf_facts *const *vrfs, struct zevpn_l3_action **phases,
 			struct zevpn_l3_elem **after)
 {
 	struct zevpn_l3_elem *elem;
@@ -345,7 +370,7 @@ static void l3_plan_key(const struct zevpn_l3_elem *before, const struct zevpn_i
 	elem = darr_append(*after);
 	memset(elem, 0, sizeof(*elem));
 	elem->entry = *entry;
-	elem->vrf = l3_due(world, entry);
+	elem->vrf = l3_due(world, vrfs, entry);
 	if (elem->vrf.object)
 		elem->selection = world->asked;
 	if (!stays)
@@ -364,6 +389,7 @@ void zevpn_l3_plan(const struct zevpn_l3_elem *set, unsigned int n_set,
 		   const struct zevpn_l3_world *world, struct zevpn_l3_plan *plan)
 {
 	const struct zevpn_inst_entry **sorted = inv_sorted(world->entries, world->n_entries);
+	const struct zevpn_vrf_facts **vrfs = vrfs_sorted(world);
 	struct zevpn_l3_action *phases[ZEVPN_L3_GAIN + 1] = {}, *a;
 	unsigned int i = 0, j = 0;
 	int cmp;
@@ -377,8 +403,8 @@ void zevpn_l3_plan(const struct zevpn_l3_elem *set, unsigned int n_set,
 		      : j == world->n_entries
 			      ? -1
 			      : zevpn_inst_key_cmp(&set[i].entry.key, &sorted[j]->key);
-		l3_plan_key(cmp <= 0 ? &set[i] : NULL, cmp >= 0 ? sorted[j] : NULL, world, phases,
-			    &plan->after);
+		l3_plan_key(cmp <= 0 ? &set[i] : NULL, cmp >= 0 ? sorted[j] : NULL, world, vrfs,
+			    phases, &plan->after);
 		if (cmp <= 0)
 			i++;
 		if (cmp >= 0)
@@ -390,6 +416,7 @@ void zevpn_l3_plan(const struct zevpn_l3_elem *set, unsigned int n_set,
 		darr_free(phases[i]);
 	}
 	darr_free(sorted);
+	darr_free(vrfs);
 }
 
 void zevpn_l3_plan_free(struct zevpn_l3_plan *plan)

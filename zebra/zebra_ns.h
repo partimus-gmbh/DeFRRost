@@ -44,9 +44,11 @@ struct nlsock {
 
 /* Tree of interfaces: external linkage struct, and rbtree */
 PREDECL_RBTREE_UNIQ(ifp_tree);
+PREDECL_RBTREE_UNIQ(ifp_names);
 
 struct ifp_tree_link {
 	struct ifp_tree_item link;
+	struct ifp_names_item name_link;
 
 	ifindex_t ifindex;
 
@@ -72,6 +74,8 @@ struct zebra_ns {
 
 	/* Tree of interfaces in this ns */
 	struct ifp_tree_head ifp_tree;
+	/* the same ones by their names, which no interface changes */
+	struct ifp_names_head ifp_names;
 };
 
 /* The one network namespace */

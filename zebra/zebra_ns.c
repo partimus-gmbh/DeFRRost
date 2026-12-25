@@ -30,11 +30,23 @@ static int ifp_tree_cmp(const struct ifp_tree_link *a, const struct ifp_tree_lin
 
 DECLARE_RBTREE_UNIQ(ifp_tree, struct ifp_tree_link, link, ifp_tree_cmp);
 
+static int ifp_names_cmp(const struct ifp_tree_link *a, const struct ifp_tree_link *b);
+
+DECLARE_RBTREE_UNIQ(ifp_names, struct ifp_tree_link, name_link, ifp_names_cmp);
+
 static struct zebra_ns zns_default;
 
 static int ifp_tree_cmp(const struct ifp_tree_link *a, const struct ifp_tree_link *b)
 {
 	return (a->ifindex - b->ifindex);
+}
+
+/* Two can have one name while the kernel's messages about them are on their way */
+static int ifp_names_cmp(const struct ifp_tree_link *a, const struct ifp_tree_link *b)
+{
+	int r = strcmp(a->ifp->name, b->ifp->name);
+
+	return r ? r : numcmp(a->ifindex, b->ifindex);
 }
 
 /*
@@ -73,6 +85,7 @@ void zebra_ns_link_ifp(struct zebra_ns *zns, struct interface *ifp)
 	link->ifindex = ifp->ifindex;
 
 	ifp_tree_add(&zns->ifp_tree, link);
+	ifp_names_add(&zns->ifp_names, link);
 
 	zif->ns_tree_link = link;
 }
@@ -90,6 +103,7 @@ void zebra_ns_unlink_ifp(struct interface *ifp)
 		link = zif->ns_tree_link;
 
 		ifp_tree_del(&zns_default.ifp_tree, link);
+		ifp_names_del(&zns_default.ifp_names, link);
 
 		zif->ns_tree_link = NULL;
 
@@ -115,34 +129,18 @@ struct interface *zebra_ns_lookup_ifp(struct zebra_ns *zns, uint32_t ifindex)
 	return ifp;
 }
 
-static int lookup_ifp_name_cb(struct interface *ifp, void *arg);
-
-struct ifp_name_ctx {
-	const char *ifname;
-	struct interface *ifp;
-};
-
 struct interface *zebra_ns_lookup_ifp_name(struct zebra_ns *zns, const char *ifname)
 {
-	struct ifp_name_ctx ctx = {};
+	struct interface named = {};
+	struct ifp_tree_link key = { .ifp = &named };
+	const struct ifp_tree_link *link;
 
-	/* Hand context struct into walker function for use in its callback */
-	ctx.ifname = ifname;
-	zebra_ns_ifp_walk(zns, lookup_ifp_name_cb, &ctx);
-
-	return ctx.ifp;
-}
-
-static int lookup_ifp_name_cb(struct interface *ifp, void *arg)
-{
-	struct ifp_name_ctx *pctx = arg;
-
-	if (strcmp(ifp->name, pctx->ifname) == 0) {
-		pctx->ifp = ifp;
-		return ZNS_WALK_STOP;
-	}
-
-	return ZNS_WALK_CONTINUE;
+	/* no interface has a longer one */
+	if (strlcpy(named.name, ifname, sizeof(named.name)) >= sizeof(named.name))
+		return NULL;
+	/* of two with the name the one with the lower index */
+	link = ifp_names_find_gteq(&zns->ifp_names, &key);
+	return link && strmatch(link->ifp->name, ifname) ? link->ifp : NULL;
 }
 
 /* Iterate collection of ifps, calling application's callback. Callback uses
@@ -230,6 +228,7 @@ void zebra_ns_startup_continue(struct zebra_dplane_ctx *ctx)
 void zebra_ns_init(void)
 {
 	ifp_tree_init(&zns_default.ifp_tree);
+	ifp_names_init(&zns_default.ifp_names);
 
 	/* Register zebra VRF callbacks, create and activate default VRF. */
 	zebra_vrf_init();
@@ -262,10 +261,13 @@ void zebra_ns_final_shutdown(void)
 	struct ifp_tree_link *link;
 	struct zebra_if *zif;
 
+	while (ifp_names_pop(&zns_default.ifp_names))
+		;
 	while ((link = ifp_tree_pop(&zns_default.ifp_tree)) != NULL) {
 		zif = link->ifp->info;
 		zif->ns_tree_link = NULL;
 		XFREE(MTYPE_ZNS_IFP, link);
 	}
 	ifp_tree_fini(&zns_default.ifp_tree);
+	ifp_names_fini(&zns_default.ifp_names);
 }
