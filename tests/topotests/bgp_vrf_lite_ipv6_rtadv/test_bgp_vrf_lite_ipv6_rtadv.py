@@ -26,7 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import (
     create_interface_in_kernel,
@@ -85,13 +85,9 @@ def setup_module(mod):
         create_interface_in_kernel(tgen, rname, "loop1", vrf="{}-cust1".format(rname))
 
     for rname, router in router_list.items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_BGP,
-            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
-            "--model",
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            ["zebra", ("bgpd", "--model")],
         )
 
     # Initialize all routers.

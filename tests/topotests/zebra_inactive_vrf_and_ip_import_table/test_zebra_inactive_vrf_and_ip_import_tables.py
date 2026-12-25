@@ -9,7 +9,7 @@
 
 """
 test_zebra_inactive_vrf_and_ip_import_tables.py: test crash that happened when
-there was inactive VRF and ip import-table
+there was inactive VRF and a kernel table import
 """
 
 import os
@@ -62,9 +62,7 @@ def test_zebra_inactive_vrf_and_ip_import_tables():
     static_rmapfile = f"{thisDir}/r1/foo_rmap.ref"
     expected = open(static_rmapfile).read().rstrip()
     expected = ("\n".join(expected.splitlines()) + "\n").rstrip()
-    logger.info(
-        "Wait till route map is processed"
-    )
+    logger.info("Wait till route map is processed")
 
     def check_static_map_correct_runs():
         actual = r1.vtysh_cmd("show route-map foo-map-in")

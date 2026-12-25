@@ -131,14 +131,11 @@ static const struct frr_yang_module_info frr_vrf_info = {
 	}
 };
 
+/* for the nodes frr-zebra augments, which the paths above reach */
 static const struct frr_yang_module_info frr_zebra_info = {
 	.name = "frr-zebra",
 	.ignore_cfg_cbs = true,
 	.nodes = {
-		{
-			.xpath = "/frr-zebra:zebra",
-			.cbs.notify = async_notification,
-		},
 		{
 			.xpath = NULL,
 		}

@@ -20,6 +20,7 @@ import time
 
 from functools import partial
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.checkping import check_ping
@@ -85,7 +86,12 @@ def test_no_forwarding():
     check_ping("r1", "10:1::1:3", False, 10, 1)
 
     logger.info("Turning on Forwarding")
-    r2.vtysh_cmd("conf\nip forwarding\nipv6 forwarding")
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-router:router",
+        {"frr-router:router": {"forwarding": {"ipv4": True, "ipv6": True}}},
+    )
 
     test_func = partial(_no_forwarding, "v4 Forwarding", "On")
     _, result = topotest.run_and_expect(test_func, 0, count=15, wait=1)

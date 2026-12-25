@@ -478,9 +478,9 @@ Settings affected by the profile
 +--------+---------------------------------------------+-----------------+----------------+
 | bgpd   | ``bgp default dynamic-capability``          | off             | on             |
 +--------+---------------------------------------------+-----------------+----------------+
-| zebra  | ``ip nht resolve-via-default``              | on              | off            |
+| zebra  | IPv4 next hops resolve via default          | on              | off            |
 +--------+---------------------------------------------+-----------------+----------------+
-| zebra  | ``ipv6 nht resolve-via-default``            | on              | off            |
+| zebra  | IPv6 next hops resolve via default          | on              | off            |
 +--------+---------------------------------------------+-----------------+----------------+
 
 .. note::

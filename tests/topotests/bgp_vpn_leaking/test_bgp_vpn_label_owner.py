@@ -43,6 +43,7 @@ import os
 import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [
@@ -401,7 +402,16 @@ def test_next_hop_label_granted_after_export_off():
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
 
     # two labels: the pool's chunk of 128 does not fit
-    configure(r1, "mpls label dynamic-block 2000 2001")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-router:router",
+        {
+            "frr-router:router": {
+                "mpls": {"dynamic-label-block": {"start": 2000, "end": 2001}}
+            }
+        },
+    )
     expect(functools.partial(dynamic_block, r1, 2000), "the dynamic block")
 
     af_config(
@@ -435,7 +445,7 @@ def test_next_hop_label_granted_after_export_off():
             "{} gone at r2 with RED's export".format(prefix),
         )
 
-    configure(r1, "no mpls label dynamic-block")
+    edit_ok(r1, "remove", "/frr-router:router/mpls/dynamic-label-block")
 
     def granted_and_clean():
         "The pool served RED (its per-VRF label), nothing of a next hop is left."

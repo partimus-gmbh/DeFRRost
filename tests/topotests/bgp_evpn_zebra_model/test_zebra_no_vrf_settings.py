@@ -5,12 +5,14 @@
 #
 
 """
-no vrf GREEN while GREEN's kernel device stays removes zebra's settings of
-GREEN, not only their configuration: zebra no longer applies GREEN's
-router-id, its route-map filter of static routes, its L3VNI record, its
-fec-nexthop-resolution and its no ip nht resolve-via-default (the
-traditional profile of the topotests resolves over the default route
-unless told not to), and all of them set again apply again.
+no vrf GREEN and the removal of the l3vpn GREEN while GREEN's kernel
+device stays remove zebra's settings of GREEN, not only their
+configuration: zebra no longer applies GREEN's L3VNI record (vrf GREEN's
+vni) and the router of the l3vpn GREEN: its router-id, its install filter
+of static routes, its mpls-fec-nexthop-resolution and its IPv4
+resolve-via-default false (the traditional profile of the topotests
+resolves over the default route unless told not to). All of them set
+again apply again.
 
 r1 has the kernel VRF GREEN with the VXLAN device of VNI 4005 in br4005,
 a static route 10.99.0.0/24 in GREEN that the route-map DENY filters, and a
@@ -27,7 +29,8 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import config
+from lib.mgmt_edit import config, edit_ok
+from lib.router_model import SERVICES, install_filter, l3vpn_router_merge
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -46,15 +49,14 @@ VRF = "GREEN"
 ROUTER_ID = "10.9.9.9"
 PREFIX = "10.99.0.0/24"
 L3VNI = 4005
-SETTINGS = (
-    "configure terminal\n"
-    "vrf %s\n"
-    " ip router-id %s\n"
-    " ip protocol static route-map DENY\n"
-    " vni %d\n"
-    " mpls fec nexthop-resolution\n"
-    " no ip nht resolve-via-default\n"
-    "exit-vrf\n" % (VRF, ROUTER_ID, L3VNI)
+VNI = "configure terminal\nvrf %s\n vni %d\nexit-vrf\n" % (VRF, L3VNI)
+ROUTER = dict(
+    install_filter("static", "DENY"),
+    **{
+        "router-id": ROUTER_ID,
+        "mpls-fec-nexthop-resolution": True,
+        "next-hop-tracking": {"ipv4-resolve-via-default": False},
+    }
 )
 FEC_LOG = "VRF %s: FEC nexthop resolution %%s, reevaluate FECs" % VRF
 
@@ -146,26 +148,33 @@ def check_applied(router, at):
 
 
 def test_settings_applied(tgen):
-    """GREEN's router-id, filter and L3VNI record set: zebra applies all
-    three."""
+    """GREEN's L3VNI record and the router of the l3vpn GREEN set: zebra
+    applies all of it."""
     r1 = tgen.gears["r1"]
     expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
     expect(check_l3vni_record, r1, False)
     expect(check_filtered, r1, False)
     expect(check_nht, r1, True)
     at = log_length(r1)
-    config(r1, SETTINGS)
+    set_settings(r1)
     check_applied(r1, at)
 
 
+def set_settings(router):
+    config(router, VNI)
+    l3vpn_router_merge(router, VRF, ROUTER)
+
+
 def test_no_vrf_removes_the_settings(tgen):
-    """no vrf GREEN while its kernel device stays: zebra has no router-id
-    of GREEN, selects its static route, has no L3VNI record of GREEN, resolves
-    GREEN's next hops over the default route again, as the profile does,
-    and has turned FEC nexthop resolution of GREEN off."""
+    """no vrf GREEN and the l3vpn GREEN removed while GREEN's kernel device
+    stays: zebra has no router-id of GREEN, selects its static route, has
+    no L3VNI record of GREEN, resolves GREEN's next hops over the default
+    route again, as the profile does, and has turned FEC nexthop resolution
+    of GREEN off."""
     r1 = tgen.gears["r1"]
     at = log_length(r1)
     config(r1, "configure terminal\nno vrf %s\n" % VRF)
+    edit_ok(r1, "delete", "%s/l3vpn[name='%s']" % (SERVICES, VRF))
     expect(check_router_id, r1, None)
     expect(check_filtered, r1, False)
     expect(check_l3vni_record, r1, False)
@@ -177,7 +186,7 @@ def test_settings_set_again(tgen):
     "All set again: zebra applies them again."
     r1 = tgen.gears["r1"]
     at = log_length(r1)
-    config(r1, SETTINGS)
+    set_settings(r1)
     check_applied(r1, at)
 
 

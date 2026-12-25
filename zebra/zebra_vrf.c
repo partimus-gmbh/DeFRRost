@@ -24,6 +24,7 @@
 #include "zebra/zapi_msg.h"
 #include "zebra/rib.h"
 #include "zebra/zebra_vrf.h"
+#include "zebra/zebra_router_model.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/router-id.h"
 #include "zebra/interface.h"
@@ -106,6 +107,9 @@ static int zebra_vrf_new(struct vrf *vrf)
 
 	/* Initiate Table Manager per ZNS */
 	table_manager_enable(zvrf);
+
+	/* the settings of an l3vpn's router that wait for the VRF */
+	zebra_router_vrf_changed();
 
 	return 0;
 }
@@ -351,6 +355,9 @@ static int zebra_vrf_delete(struct vrf *vrf)
 
 	vrf->info = NULL;
 
+	/* the settings of an l3vpn's router went with it */
+	zebra_router_vrf_changed();
+
 	return 0;
 }
 
@@ -489,9 +496,12 @@ struct zebra_vrf *zebra_vrf_alloc(struct vrf *vrf)
 {
 	struct zebra_vrf *zvrf;
 
+	static uint64_t generations;
+
 	zvrf = XCALLOC(MTYPE_ZEBRA_VRF, sizeof(struct zebra_vrf));
 
 	zvrf->vrf = vrf;
+	zvrf->generation = ++generations;
 	vrf->info = zvrf;
 
 	zebra_vxlan_init_tables(zvrf);
@@ -631,6 +641,19 @@ void zebra_vrf_device_gone(struct vrf *vrf)
 
 	if (zvrf)
 		zvrf->refused_table_id = 0;
+}
+
+/*
+ * The kernel renamed the VRF device of vrf, and vrf took the new name with
+ * all it holds (vrf_update()): no new or delete callback runs for it.
+ */
+void zebra_vrf_renamed(struct vrf *vrf)
+{
+	if (IS_ZEBRA_DEBUG_EVENT)
+		zlog_debug("VRF %s renamed, id %u", vrf->name, vrf->vrf_id);
+
+	/* the settings of an l3vpn's router follow the name, not the VRF */
+	zebra_router_vrf_changed();
 }
 
 /* table_id is no VRF's own any more: the first VRF that waits for it takes it. */

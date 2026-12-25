@@ -30,11 +30,13 @@ from lib import topotest
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import datastore, edit_ok, edits_ok
 from time import sleep
 
 
 pytestmark = [pytest.mark.sharpd, pytest.mark.staticd]
+
+ALLOW_EXTERNAL = "/frr-router:router/rib/allow-external-route-update"
 krel = platform.release()
 
 
@@ -477,11 +479,11 @@ def test_route_map_usage():
 
     r1 = tgen.gears["r1"]
     # set the delay timer to 1 to improve test coverage (HA)
-    r1.vtysh_cmd(
-        """
-        conf
-        zebra route-map delay-timer 1
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-router:router",
+        {"frr-router:router": {"rib": {"route-map-delay": 1}}},
     )
     edits_ok(
         r1,
@@ -527,17 +529,29 @@ def test_route_map_usage():
             }
         },
     )
-    r1.vtysh_cmd(
-        """
-        conf
-        ip protocol static route-map static
-        """
-    )
-    r1.vtysh_cmd(
-        """
-        conf
-        ip protocol sharp route-map sharp
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-router:router": {
+                            "install-filter": {
+                                "ipv4": {
+                                    "protocol": [
+                                        {"name": "static", "route-map": "static"},
+                                        {"name": "sharp", "route-map": "sharp"},
+                                    ]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
     sleep(4)
     r1.vtysh_cmd(
@@ -692,14 +706,13 @@ def test_allow_external_route_update_kernel_delete_behavior():
             prefix, expected_present
         )
 
-    def check_allow_external_route_update_in_show_run(expected_present):
-        output = r1.vtysh_cmd("show running")
-        present = "allow-external-route-update" in output
-        if present == expected_present:
+    def check_allow_external_route_update_held(expected_on):
+        data = datastore(r1, "running", ALLOW_EXTERNAL)
+        on = data.get("frr-router:allow-external-route-update", False)
+        if on == expected_on:
             return None
-        return (
-            "show running allow-external-route-update mismatch "
-            "(expected_present={})".format(expected_present)
+        return "mgmtd holds allow-external-route-update {}, not {}".format(
+            on, expected_on
         )
 
     # Make sure the test starts from a clean state.
@@ -717,14 +730,14 @@ def test_allow_external_route_update_kernel_delete_behavior():
     #    kernel delete should be accepted and FRR route should stay deleted.
     #
     step("Enable allow-external-route-update and install static route")
-    r1.vtysh_cmd(
-        """
-        conf
-        allow-external-route-update
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-router:router",
+        {"frr-router:router": {"rib": {"allow-external-route-update": True}}},
     )
 
-    test_func = partial(check_allow_external_route_update_in_show_run, True)
+    test_func = partial(check_allow_external_route_update_held, True)
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, result
 
@@ -761,14 +774,9 @@ def test_allow_external_route_update_kernel_delete_behavior():
     #    external delete should not be accepted and zebra should restore route.
     #
     step("Disable allow-external-route-update")
-    r1.vtysh_cmd(
-        """
-        conf
-        no allow-external-route-update
-        """
-    )
+    edit_ok(r1, "delete", ALLOW_EXTERNAL)
 
-    test_func = partial(check_allow_external_route_update_in_show_run, False)
+    test_func = partial(check_allow_external_route_update_held, False)
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, result
 
@@ -808,12 +816,6 @@ def test_allow_external_route_update_kernel_delete_behavior():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, result
 
-    r1.vtysh_cmd(
-        """
-        conf
-        no allow-external-route-update
-        """
-    )
     r1.vtysh_cmd(
         """
         conf

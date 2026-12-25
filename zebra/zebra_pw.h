@@ -22,7 +22,6 @@ extern "C" {
 
 struct zebra_dplane_ctx;
 struct zebra_vrf;
-struct lyd_node;
 
 #define PW_INSTALL_RETRY_INTERVAL	30
 
@@ -60,8 +59,28 @@ void zebra_pw_change(struct zebra_pw *pw, ifindex_t ifindex, int type, int af,
 		     union g_addr *nexthop, uint32_t local_label, uint32_t remote_label,
 		     uint8_t flags, union pw_protocol_fields *data);
 struct zebra_pw *zebra_pw_find(struct zebra_vrf *zvrf, const char *ifname);
-void zebra_pw_static_apply(const struct lyd_node *dnode);
-void zebra_pw_static_del(const char *ifname);
+/* The settings of a static pseudowire of the configuration */
+struct zebra_pw_static_conf {
+	char ifname[IFNAMSIZ];
+	/* AF_UNSPEC without a neighbor */
+	int af;
+	union g_addr nexthop;
+	/* MPLS_INVALID_LABEL without labels */
+	uint32_t local_label;
+	uint32_t remote_label;
+	uint8_t flags;
+};
+
+/*
+ * The configuration sets or changes the static pseudowire of conf->ifname,
+ * of the default VRF, or removes it. While a client holds the name, the
+ * static pseudowire waits and takes the name when the client lets it go.
+ */
+void zebra_pw_static_set(const struct zebra_pw_static_conf *conf);
+void zebra_pw_static_unset(const char *ifname);
+/* A client's pseudowire of ifname: NULL when the name is held. */
+struct zebra_pw *zebra_pw_client_add(struct zebra_vrf *zvrf, const char *ifname, uint8_t protocol,
+				     struct zserv *client);
 void zebra_pw_client_del(struct zebra_vrf *zvrf, struct zebra_pw *pw);
 void zebra_pw_update(struct zebra_pw *pw);
 void zebra_pw_install_failure(struct zebra_pw *pw, int pwstatus);

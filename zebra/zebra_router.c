@@ -251,6 +251,16 @@ void zebra_router_terminate(void)
 	kernel_router_terminate();
 }
 
+void zebra_router_allow_delete_set(bool allow)
+{
+	zrouter.allow_delete_config = allow;
+}
+
+bool zebra_router_allow_delete(void)
+{
+	return zrouter.allow_delete_option || zrouter.allow_delete_config;
+}
+
 bool zebra_router_notify_on_ack(void)
 {
 	return !zrouter.zav.asic_offloaded || zrouter.zav.notify_on_ack;
@@ -263,7 +273,8 @@ void zebra_router_init(bool asic_offload, bool notify_on_ack, bool v6_with_v4_ne
 
 	zrouter.protodown_r_bit = FRR_PROTODOWN_REASON_DEFAULT_BIT;
 
-	zrouter.allow_delete = false;
+	/* the start option -a was read before */
+	zrouter.allow_delete_config = false;
 
 	zrouter.packets_to_process = ZEBRA_ZAPI_PACKETS_TO_PROCESS;
 

@@ -44,7 +44,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.bgpd]
 
-MPLS = "/frr-zebra:zebra/mpls"
+MPLS = "/frr-router:router/mpls"
 FRR_CONF = "/etc/frr/frr.conf"
 
 A = "10.10.1.0/24"
@@ -191,8 +191,7 @@ def bind(router, bindings, global_block=False):
     """mgmtd's bindings are those of bindings, and its global label block
     global_block ((start, end), None for the default, False for the one it
     has), after one commit: a native replace of mpls with all of it and
-    the dynamic block of frr.conf. frr-zebra is configured through the
-    classic CLI otherwise, which commits each line alone."""
+    the dynamic block of frr.conf."""
     if global_block is not False:
         _global[0] = global_block
     mpls = {"dynamic-label-block": {"start": 5000, "end": 5999}}
@@ -203,7 +202,7 @@ def bind(router, bindings, global_block=False):
         ]
     if _global[0]:
         mpls["global-label-block"] = {"start": _global[0][0], "end": _global[0][1]}
-    native_edit_ok(router, "replace", MPLS, {"frr-zebra:mpls": mpls})
+    native_edit_ok(router, "replace", MPLS, {"frr-router:mpls": mpls})
     _bindings.clear()
     _bindings.update(bindings)
 
@@ -245,16 +244,16 @@ def test_rotate_bindings(r1):
 
 
 def restart_mgmtd_with(router, bindings):
-    """mgmtd restarts alone with r1's frr.conf and the lines of bindings.
-    Its first configuration of zebra exchanges what zebra holds."""
+    """mgmtd restarts alone with r1's frr.conf whose frr-router holds
+    bindings. Its first configuration of zebra exchanges what zebra holds."""
     with open(os.path.join(CWD, "r1/frr.conf")) as conf:
-        text = conf.read()
-    lines = "".join(
-        "mpls label bind %s %s\n" % (prefix, label)
+        head, divider, section = conf.read().partition("yang-config json\n")
+    data = json.loads(section)
+    data["frr-router:router"]["mpls"]["fec-binding"] = [
+        {"prefix": prefix, "label": int(label)}
         for prefix, label in sorted(bindings.items())
-    )
-    # the lines go before the tree of BGP, which runs to the end
-    text = text.replace("yang-config json\n", lines + "!\nyang-config json\n", 1)
+    ]
+    text = head + divider + json.dumps(data, indent=2) + "\n"
     write_daemon_file(router, FRR_CONF, text)
     router.net.killRouterDaemons(["mgmtd"])
     error = router.net.startRouterDaemons(["mgmtd"])

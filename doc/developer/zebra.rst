@@ -259,8 +259,8 @@ eliminates the case, in which a message is encoded twice.
 
 The buffer used in the batching is global, since allocating that big amount of
 memory every time wouldn't be most effective. However, its size can be changed
-dynamically, using hidden vtysh command: 
-``zebra kernel netlink batch-tx-buf (1-1048576) (1-1048576)``. This feature is
+dynamically, through the router wide setting
+``/configure router kernel netlink-batch`` (``size`` and ``send-threshold``). This feature is
 only used in tests and shouldn't be utilized in any other place.
 
 For every failed message in the batch, the kernel responds with an error

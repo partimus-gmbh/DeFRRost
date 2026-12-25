@@ -39,15 +39,6 @@ int zebra_workqueue_hold_timer_modify(struct nb_cb_modify_args *args);
 struct yang_data *zebra_ipv6_forwarding_get_elem(struct nb_cb_get_elem_args *args);
 struct yang_data *zebra_state_mpls_forwarding_get_elem(struct nb_cb_get_elem_args *args);
 int zebra_zapi_packets_modify(struct nb_cb_modify_args *args);
-int zebra_import_kernel_table_create(struct nb_cb_create_args *args);
-int zebra_import_kernel_table_destroy(struct nb_cb_destroy_args *args);
-void zebra_import_kernel_table_apply_finish(struct nb_cb_apply_finish_args *args);
-int zebra_import_kernel_table_distance_modify(struct nb_cb_modify_args *args);
-int zebra_import_kernel_table_route_map_modify(struct nb_cb_modify_args *args);
-int zebra_import_kernel_table_route_map_destroy(
-	struct nb_cb_destroy_args *args);
-int zebra_allow_external_route_update_create(struct nb_cb_create_args *args);
-int zebra_allow_external_route_update_destroy(struct nb_cb_destroy_args *args);
 int zebra_dplane_queue_limit_modify(struct nb_cb_modify_args *args);
 int zebra_nexthop_group_resilience_create(struct nb_cb_create_args *args);
 int zebra_nexthop_group_resilience_destroy(struct nb_cb_destroy_args *args);
@@ -90,49 +81,11 @@ int zebra_mpls_dynamic_label_block_destroy(struct nb_cb_destroy_args *args);
 void zebra_mpls_dynamic_label_block_apply_finish(struct nb_cb_apply_finish_args *args);
 int zebra_mpls_label_block_bound_modify(struct nb_cb_modify_args *args);
 int zebra_mpls_pseudowire_create(struct nb_cb_create_args *args);
-int zebra_mpls_pseudowire_destroy(struct nb_cb_destroy_args *args);
-void zebra_mpls_pseudowire_apply_finish(struct nb_cb_apply_finish_args *args);
-int zebra_mpls_pseudowire_labels_create(struct nb_cb_create_args *args);
 int zebra_mpls_pseudowire_part_destroy(struct nb_cb_destroy_args *args);
 int zebra_mpls_pseudowire_part_modify(struct nb_cb_modify_args *args);
 #if HAVE_BFDD == 0
-int zebra_ptm_enable_modify(struct nb_cb_modify_args *args);
 #endif
 int zebra_route_map_delay_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_events_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_events_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_zapi_send_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_zapi_send_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_zapi_recv_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_zapi_recv_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_zapi_detail_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_zapi_detail_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_kernel_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_kernel_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_kernel_msg_send_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_kernel_msg_send_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_kernel_msg_recv_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_kernel_msg_recv_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_rib_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_rib_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_rib_detail_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_rib_detail_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_fpm_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_fpm_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_nht_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_nht_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_nht_detail_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_nht_detail_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_mpls_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_mpls_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_vxlan_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_vxlan_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_pw_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_pw_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_dplane_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_dplane_destroy(struct nb_cb_destroy_args *args);
-int zebra_debugs_debug_dplane_detail_modify(struct nb_cb_modify_args *args);
-int zebra_debugs_debug_dplane_detail_destroy(struct nb_cb_destroy_args *args);
 int lib_interface_zebra_ipv4_addrs_create(struct nb_cb_create_args *args);
 int lib_interface_zebra_ipv4_addrs_destroy(struct nb_cb_destroy_args *args);
 int lib_interface_zebra_ipv4_addrs_label_modify(struct nb_cb_modify_args *args);
@@ -351,37 +304,10 @@ struct yang_data *lib_interface_zebra_state_remote_vtep_get_elem(
 struct yang_data *lib_interface_zebra_state_mcast_group_get_elem(
 	struct nb_cb_get_elem_args *args);
 struct yang_data *lib_interface_zebra_state_bond_get_elem(struct nb_cb_get_elem_args *args);
-int lib_vrf_zebra_router_id_modify(struct nb_cb_modify_args *args);
-int lib_vrf_zebra_router_id_destroy(struct nb_cb_destroy_args *args);
 enum nb_error lib_vrf_zebra_router_id_get(const struct nb_node *nb_node, const void *list_entry,
 					  struct lyd_node *parent);
-int lib_vrf_zebra_ipv6_router_id_modify(struct nb_cb_modify_args *args);
-int lib_vrf_zebra_ipv6_router_id_destroy(struct nb_cb_destroy_args *args);
 enum nb_error lib_vrf_zebra_ipv6_router_id_get(const struct nb_node *nb_node,
 					       const void *list_entry, struct lyd_node *parent);
-int lib_vrf_zebra_filter_protocol_create(struct nb_cb_create_args *args);
-int lib_vrf_zebra_filter_protocol_destroy(struct nb_cb_destroy_args *args);
-void lib_vrf_zebra_filter_protocol_apply_finish(
-	struct nb_cb_apply_finish_args *args);
-int lib_vrf_zebra_filter_protocol_route_map_modify(
-	struct nb_cb_modify_args *args);
-int lib_vrf_zebra_filter_nht_create(struct nb_cb_create_args *args);
-int lib_vrf_zebra_filter_nht_destroy(struct nb_cb_destroy_args *args);
-void lib_vrf_zebra_filter_nht_apply_finish(struct nb_cb_apply_finish_args *args);
-int lib_vrf_zebra_filter_nht_route_map_modify(struct nb_cb_modify_args *args);
-int lib_vrf_zebra_resolve_via_default_modify(struct nb_cb_modify_args *args);
-int lib_vrf_zebra_resolve_via_default_destroy(struct nb_cb_destroy_args *args);
-int lib_vrf_zebra_ipv6_resolve_via_default_modify(struct nb_cb_modify_args *args);
-int lib_vrf_zebra_ipv6_resolve_via_default_destroy(
-	struct nb_cb_destroy_args *args);
-int lib_vrf_zebra_table_range_create(struct nb_cb_create_args *args);
-int lib_vrf_zebra_table_range_destroy(struct nb_cb_destroy_args *args);
-int lib_vrf_zebra_table_range_start_modify(struct nb_cb_modify_args *args);
-int lib_vrf_zebra_table_range_end_modify(struct nb_cb_modify_args *args);
-int lib_vrf_zebra_mpls_fec_nexthop_resolution_modify(
-	struct nb_cb_modify_args *args);
-int lib_vrf_zebra_mpls_fec_nexthop_resolution_destroy(
-	struct nb_cb_destroy_args *args);
 const void *lib_vrf_zebra_ribs_rib_get_next(struct nb_cb_get_next_args *args);
 int lib_vrf_zebra_ribs_rib_get_keys(struct nb_cb_get_keys_args *args);
 const void *

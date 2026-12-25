@@ -23,7 +23,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.mgmt_edit import edit_ok
 
@@ -51,8 +51,10 @@ def setup_module(mod):
     shutdown_bringup_interface_in_kernel(router.tgen, router.name, "vrf1", True)
     router.cmd_raises("ip link add vrf2 type vrf table 20")
     shutdown_bringup_interface_in_kernel(router.tgen, router.name, "vrf2", True)
-    router.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r1/zebra.conf"))
-    router.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r1/bgpd.conf"))
+    router.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"),
+        ["zebra", "bgpd"],
+    )
     router.start()
 
 

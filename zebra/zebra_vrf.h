@@ -59,6 +59,9 @@ struct zebra_vrf {
 	/* Back pointer */
 	struct vrf *vrf;
 
+	/* another for each zebra_vrf zebra makes, so a VRF made again differs */
+	uint64_t generation;
+
 	/* Description.  */
 	char *desc;
 
@@ -248,6 +251,7 @@ extern struct zebra_vrf *zebra_vrf_lookup_by_name(const char *);
 extern vrf_id_t zebra_vrf_lookup_by_table(uint32_t table_id);
 extern void zebra_vrf_device_table(struct vrf *vrf, uint32_t table_id);
 extern void zebra_vrf_device_gone(struct vrf *vrf);
+extern void zebra_vrf_renamed(struct vrf *vrf);
 extern const char *zebra_vrf_table_refusal(struct zebra_vrf *zvrf, char *buf, size_t size);
 extern struct zebra_vrf *zebra_vrf_alloc(struct vrf *vrf);
 extern struct route_table *zebra_vrf_table(afi_t afi, safi_t safi, vrf_id_t vrf_id);

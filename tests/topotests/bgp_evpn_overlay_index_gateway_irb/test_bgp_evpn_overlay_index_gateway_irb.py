@@ -193,12 +193,18 @@ sysctl -w net.ipv6.neigh.h2-eth0.base_reachable_time_ms=3600000
     # Send the routes with their nexthops inline rather than as nexthop
     # groups, so that each route message carries the nexthop encapsulation.
     for rname in FPM_ROUTERS:
-        tgen.gears[rname].vtysh_cmd(
-            """
-configure terminal
- fpm address 127.0.0.1
- no fpm use-next-hop-groups
-"""
+        edit_ok(
+            tgen.gears[rname],
+            "merge",
+            "/frr-router:router",
+            {
+                "frr-router:router": {
+                    "fpm": {
+                        "server": {"address": "127.0.0.1"},
+                        "use-next-hop-groups": False,
+                    }
+                }
+            },
         )
 
 

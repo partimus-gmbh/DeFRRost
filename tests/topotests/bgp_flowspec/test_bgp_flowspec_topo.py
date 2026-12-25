@@ -51,7 +51,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.mgmt_edit import datastore, edit_ok
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
 # Required to instantiate the topology builder class.
@@ -98,11 +98,9 @@ def setup_module(module):
     # Get r1 reference and run Daemons
     logger.info("Launching BGP and ZEBRA on r1")
     router = tgen.gears["r1"]
-    router.load_config(
-        TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format("r1"))
-    )
-    router.load_config(
-        TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format("r1")), "--model"
+    router.load_frr_config(
+        os.path.join(CWD, "{}/frr.conf".format("r1")),
+        ["zebra", ("bgpd", "--model")],
     )
     router.start()
 

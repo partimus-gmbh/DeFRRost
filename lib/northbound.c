@@ -1895,22 +1895,43 @@ static bool nb_changes_touch_module(const struct nb_config_cbs *changes,
 	return false;
 }
 
-int nb_candidate_validate_modules(const struct nb_config *candidate,
+enum nb_runtime nb_runtime_check(const struct nb_context *context, bool runtime_ok)
+{
+	if (runtime_ok)
+		return NB_RUNTIME_APPLY;
+	return context && context->snapshot ? NB_RUNTIME_INACTIVE : NB_RUNTIME_REFUSE;
+}
+
+/* the transaction of the validate_candidate hooks that run now */
+static const struct nb_context *nb_validating;
+
+const struct nb_context *nb_validate_candidate_context(void)
+{
+	return nb_validating;
+}
+
+int nb_candidate_validate_modules(const struct nb_context *context,
+				  const struct nb_config *candidate,
 				  const struct nb_config_cbs *changes, char *errmsg,
 				  size_t errmsg_len)
 {
 	struct yang_module *module;
+	int ret = NB_OK;
 
+	nb_validating = context;
 	RB_FOREACH (module, yang_modules, &yang_modules) {
 		if (!module->frr_info || !module->frr_info->validate_candidate)
 			continue;
 		if (!nb_changes_touch_module(changes, module->info, module->frr_info->validate_on))
 			continue;
 		if (module->frr_info->validate_candidate(candidate, changes, errmsg, errmsg_len) !=
-		    NB_OK)
-			return NB_ERR_VALIDATION;
+		    NB_OK) {
+			ret = NB_ERR_VALIDATION;
+			break;
+		}
 	}
-	return NB_OK;
+	nb_validating = NULL;
+	return ret;
 }
 
 int nb_candidate_validate_code(struct nb_context *context,
@@ -1922,7 +1943,7 @@ int nb_candidate_validate_code(struct nb_context *context,
 	struct lyd_node *root, *child;
 	int ret;
 
-	if (nb_candidate_validate_modules(candidate, changes, errmsg, errmsg_len) != NB_OK)
+	if (nb_candidate_validate_modules(context, candidate, changes, errmsg, errmsg_len) != NB_OK)
 		return NB_ERR_VALIDATION;
 
 	/* First validate the candidate as a whole. */

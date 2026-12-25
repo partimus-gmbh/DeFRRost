@@ -858,10 +858,44 @@ struct nb_context {
 	 * that needs the process's runtime does not refuse it: mgmtd took
 	 * the configuration while the process was away, what the process
 	 * cannot apply is left inactive, and a later commit that changes it
-	 * is refused as usual.
+	 * is refused as usual. Checks ask nb_runtime_check().
 	 */
 	bool snapshot;
 };
+
+/* What a check that depends on the process does with a configuration. */
+enum nb_runtime {
+	/* the process can apply it */
+	NB_RUNTIME_APPLY,
+	/* a proposed configuration the process cannot apply: refuse it */
+	NB_RUNTIME_REFUSE,
+	/*
+	 * mgmtd's snapshot of what is committed, which the process cannot
+	 * apply: take it, leave what it cannot apply inactive and say so
+	 */
+	NB_RUNTIME_INACTIVE,
+};
+
+/*
+ * The verdict of a check that depends on the process and not on the
+ * configuration (a module the process loaded, an option it was started
+ * with): runtime_ok is whether the process can apply the configuration of
+ * the transaction of context. A proposed configuration the process cannot
+ * apply is refused. mgmtd's snapshot of what is committed is not
+ * (nb_context.snapshot): mgmtd took it while the process was away or ran
+ * with what it needs, and a refusal would keep all the rest of it from the
+ * process too, at every new connection. context NULL is a proposed
+ * configuration. The rule for every such check, a node's validate callback
+ * (args->context) or a module's validate_candidate hook
+ * (nb_validate_candidate_context()).
+ */
+extern enum nb_runtime nb_runtime_check(const struct nb_context *context, bool runtime_ok);
+
+/*
+ * The context of the transaction whose validate_candidate hooks
+ * nb_candidate_validate_modules() runs now, NULL outside them.
+ */
+extern const struct nb_context *nb_validate_candidate_context(void);
 
 /* Northbound configuration callback. */
 struct nb_config_cb {
@@ -1433,7 +1467,8 @@ extern int nb_candidate_validate_code(struct nb_context *context,
  * Returns:
  *    NB_OK on success, NB_ERR_VALIDATION otherwise
  */
-extern int nb_candidate_validate_modules(const struct nb_config *candidate,
+extern int nb_candidate_validate_modules(const struct nb_context *context,
+					 const struct nb_config *candidate,
 					 const struct nb_config_cbs *changes, char *errmsg,
 					 size_t errmsg_len);
 

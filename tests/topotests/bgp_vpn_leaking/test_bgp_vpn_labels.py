@@ -43,6 +43,7 @@ import os
 
 import pytest
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [
@@ -288,7 +289,16 @@ def test_refused_range_asked_again():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
 
-    configure(r1, "mpls label dynamic-block 1000 1100")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-router:router",
+        {
+            "frr-router:router": {
+                "mpls": {"dynamic-label-block": {"start": 1000, "end": 1100}}
+            }
+        },
+    )
     expect(functools.partial(dynamic_block, r1, 1000), "the dynamic block")
 
     af_config(r1, RED, "ipv4", ["label vpn export 1050"])
@@ -314,7 +324,7 @@ def test_refused_range_asked_again():
     )
     assert chunk_held(r1, 1050, False) is None, "a range in the dynamic block"
 
-    configure(r1, "no mpls label dynamic-block")
+    edit_ok(r1, "remove", "/frr-router:router/mpls/dynamic-label-block")
     expect(functools.partial(chunk_held, r1, 1050, True), "RED's range at last")
     expect(functools.partial(chunk_held, r1, 1051, True), "the default's range")
     expect(
@@ -353,7 +363,16 @@ def test_auto_label_waits_per_route():
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
 
     # two labels: the pool's chunk of 128 does not fit
-    configure(r1, "mpls label dynamic-block 2000 2001")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-router:router",
+        {
+            "frr-router:router": {
+                "mpls": {"dynamic-label-block": {"start": 2000, "end": 2001}}
+            }
+        },
+    )
     expect(functools.partial(dynamic_block, r1, 2000), "the dynamic block")
 
     af_config(r1, RED, "ipv4", ["label vpn export auto"])
@@ -388,7 +407,7 @@ def test_auto_label_waits_per_route():
         "RED's connected route waiting for its fallback label",
     )
 
-    configure(r1, "no mpls label dynamic-block")
+    edit_ok(r1, "remove", "/frr-router:router/mpls/dynamic-label-block")
     expect(
         functools.partial(vpn_labels, r2, "ipv4", RED_RD, RED4, "one"),
         "RED's route at r2 once the pool has its chunk",

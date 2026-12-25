@@ -28,7 +28,6 @@
 #include "isisd/isis_nb.h"
 #include "staticd/static_vty.h"
 #include "zebra/zebra_cli.h"
-#include "zebra/dplane_fpm_nl_cli.h"
 #include "vrrpd/vrrp_vty.h"
 
 DEFPY(show_mgmt_be_adapter,
@@ -459,7 +458,6 @@ void mgmt_vty_init(void)
 	 * here one by one.
 	 */
 	zebra_cli_init();
-	zebra_fpm_cli_init();
 	vrrp_cli_init();
 	isis_cli_init();
 #ifdef HAVE_STATICD

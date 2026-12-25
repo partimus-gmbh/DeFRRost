@@ -5,12 +5,12 @@
 #
 """
 zebra's static MPLS configuration held by mgmtd under
-/frr-zebra:zebra/mpls: static LSPs, FEC to label bindings, the global and
-the dynamic label block, and static pseudowires.
+/frr-router:router/mpls: static LSPs, FEC to label bindings, the global
+and the dynamic label block, and static pseudowires.
 
-Each list and block is created, changed and deleted, and every state is
-checked three times: in mgmtd's running datastore, in the running
-configuration, and in zebra's own state:
+Each list and block is created, changed and deleted in the MD-CLI, and
+every state is checked twice: in mgmtd's running datastore and in zebra's
+own state:
 
 - a static LSP by its nexthops in "show mpls table json",
 - a FEC binding by its label in "show mpls fec",
@@ -19,8 +19,9 @@ configuration, and in zebra's own state:
 - a static pseudowire by "show mpls pseudowires detail json".
 
 frr.conf sets one entry of each at the start. A mgmtd restarted alone with
-a changed frr.conf replaces zebra's entries: an entry the file no longer
-has goes, a changed one takes the file's values, a new one comes.
+a frr.conf whose frr-router holds other entries replaces zebra's entries:
+an entry the file no longer has goes, a changed one takes the file's
+values, a new one comes.
 
 A static pseudowire and an LDP pseudowire may name one interface. The one
 zebra holds first keeps it, the static one waits for the name and comes
@@ -36,15 +37,16 @@ import re
 import signal
 
 import pytest
+from lib.md_cli import md_ok
 from lib.mgmt_edit import (
-    _config,
     config,
     config_loads_ok,
     datastore,
     native_edit_ok,
     native_edit_refused,
-    rejections,
 )
+from lib.mgmt_edit import refused as refused_answer
+from lib.mgmt_edit import vtysh_lines
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
 from munet.testing.util import retry
@@ -53,7 +55,9 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.ldpd]
 
-MPLS = "/frr-zebra:zebra/mpls"
+MPLS = "/frr-router:router/mpls"
+# the MD-CLI path of MPLS
+MD = "/configure router mpls"
 FRR_CONF = "/etc/frr/frr.conf"
 
 # the interface configuration frr.conf always has
@@ -134,12 +138,12 @@ def label_text(value):
 
 
 def datastore_state(router):
-    "What mgmtd's running datastore holds under /frr-zebra:zebra/mpls."
-    data = datastore(router, "running", MPLS).get("frr-zebra:mpls", {})
+    "What mgmtd's running datastore holds under /frr-router:router/mpls."
+    data = datastore(router, "running", MPLS).get("frr-router:mpls", {})
     got = copy(EMPTY)
     for lsp in data.get("static-lsp", []):
         got["lsp"][int(lsp["in-label"])] = {
-            nh["address"]: label_text(nh["out-label"]) for nh in lsp.get("nexthop", [])
+            nh["address"]: label_text(nh["out-label"]) for nh in lsp.get("next-hop", [])
         }
     for fec in data.get("fec-binding", []):
         got["fec"][fec["prefix"]] = label_text(fec["label"])
@@ -150,77 +154,58 @@ def datastore_state(router):
         if name in data:
             got[key] = (int(data[name]["start"]), int(data[name]["end"]))
     for entry in data.get("pseudowire", []):
-        labels = entry.get("labels")
-        got["pw"][entry["name"]] = pw(
-            (int(labels["local"]), int(labels["remote"])) if labels else None,
+        labels = entry.get("local-label"), entry.get("remote-label")
+        got["pw"][entry["interface"]] = pw(
+            (int(labels[0]), int(labels[1])) if labels[0] is not None else None,
             entry.get("neighbor"),
             entry.get("control-word", True),
         )
     return got
 
 
-def running_lines(router):
-    "The lines of the running configuration, indentation kept."
-    return [
-        line.rstrip()
-        for line in router.vtysh_cmd("show running-config").splitlines()
-        if line.strip()
-    ]
+def label_data(label):
+    "A label of the state as frr-router's data holds it."
+    return int(label) if label.isdigit() else label
 
 
-def config_state(lines):
-    "The state the configuration lines give."
-    got = copy(EMPTY)
-    current = None
-    for line in lines:
-        words = line.split()
-        if current is not None:
-            if line == "exit":
-                current = None
-            elif words[:3] == ["mpls", "label", "local"]:
-                current["labels"] = (int(words[3]), int(words[5]))
-            elif words[0] == "neighbor":
-                current["neighbor"] = words[1]
-            elif words[0] == "control-word":
-                current["cword"] = words[1] == "include"
-            else:
-                current.setdefault("other", []).append(line)
-            continue
-        if words[0] == "pseudowire":
-            current = got["pw"].setdefault(words[1], pw())
-        elif words[:2] == ["mpls", "lsp"]:
-            got["lsp"].setdefault(int(words[2]), {})[words[3]] = words[4]
-        elif words[:3] == ["mpls", "label", "bind"]:
-            got["fec"][words[3]] = words[4]
-        elif words[:3] == ["mpls", "label", "global-block"]:
-            got["global"] = (int(words[3]), int(words[4]))
-        elif words[:3] == ["mpls", "label", "dynamic-block"]:
-            got["dynamic"] = (int(words[3]), int(words[4]))
-    return got
-
-
-def config_lines(state):
-    "The configuration lines of state."
-    lines = []
-    for label in sorted(state["lsp"]):
-        for nexthop, out in sorted(state["lsp"][label].items()):
-            lines.append("mpls lsp %d %s %s" % (label, nexthop, out))
-    for prefix, label in sorted(state["fec"].items()):
-        lines.append("mpls label bind %s %s" % (prefix, label))
-    if state["global"]:
-        lines.append("mpls label global-block %d %d" % state["global"])
-    if state["dynamic"]:
-        lines.append("mpls label dynamic-block %d %d" % state["dynamic"])
+def mpls_data(state):
+    "frr-router's mpls holding state."
+    data = {}
+    if state["lsp"]:
+        data["static-lsp"] = [
+            {
+                "in-label": label,
+                "next-hop": [
+                    {"address": nh, "out-label": label_data(out)}
+                    for nh, out in sorted(nexthops.items())
+                ],
+            }
+            for label, nexthops in sorted(state["lsp"].items())
+        ]
+    if state["fec"]:
+        data["fec-binding"] = [
+            {"prefix": prefix, "label": label_data(label)}
+            for prefix, label in sorted(state["fec"].items())
+        ]
+    for key, name in (
+        ("global", "global-label-block"),
+        ("dynamic", "dynamic-label-block"),
+    ):
+        if state[key]:
+            data[name] = {"start": state[key][0], "end": state[key][1]}
+    pws = []
     for name, entry in sorted(state["pw"].items()):
-        lines.append("pseudowire %s" % name)
+        item = {"interface": name}
         if entry["labels"]:
-            lines.append(" mpls label local %d remote %d" % entry["labels"])
+            item["local-label"], item["remote-label"] = entry["labels"]
         if entry["neighbor"]:
-            lines.append(" neighbor %s" % entry["neighbor"])
+            item["neighbor"] = entry["neighbor"]
         if not entry["cword"]:
-            lines.append(" control-word exclude")
-        lines.append("exit")
-    return lines
+            item["control-word"] = False
+        pws.append(item)
+    if pws:
+        data["pseudowire"] = pws
+    return data
 
 
 def out_label(label, nexthop):
@@ -339,11 +324,10 @@ def zebra_wrong(router, state, ldp_names=()):
 
 @retry(retry_timeout=30)
 def wait_state(router, state, ldp_names):
-    """mgmtd's running datastore, the running configuration and zebra hold
-    state. zebra holds the pseudowires of ldp_names as LDP's."""
+    """mgmtd's running datastore and zebra hold state. zebra holds the
+    pseudowires of ldp_names as LDP's."""
     wrong = []
     compare("datastore", datastore_state(router), state, wrong)
-    compare("running config", config_state(running_lines(router)), state, wrong)
     wrong += zebra_wrong(router, state, ldp_names)
     return None if not wrong else "; ".join(wrong)
 
@@ -360,21 +344,45 @@ def current():
 
 
 def configure(router, *lines):
+    "Configure lines of ldpd and of debugging through vtysh."
     config(router, "configure terminal\n%s\nend\n" % "\n".join(lines))
 
 
-def refused(router, line, why):
-    """mgmtd refuses line with why in its answer, and nothing changes."""
-    before = current()
-    status, out = _config(router, "configure terminal\n%s\nend\n" % line)
-    assert (
-        status == 0 and rejections(out) and why in out
-    ), "%s: %s taken or refused for another reason, vtysh exit %s\n%s" % (
-        router.name,
-        line,
-        status,
-        out,
+def md(router, *lines):
+    """Commit lines below the MD-CLI's mpls of frr-router ("delete" before
+    one deletes it) in an exclusive session of their own."""
+    full = [
+        "delete %s %s" % (MD, line[7:])
+        if line.startswith("delete ")
+        else MD + " " + line
+        for line in lines
+    ]
+    md_ok(
+        router, ["edit-config exclusive"] + full + ["commit", "exit all", "quit-config"]
     )
+
+
+def block(kind, start, end):
+    "The MD-CLI lines that set the kind (global or dynamic) label block."
+    return [
+        "%s-label-block start %d" % (kind, start),
+        "%s-label-block end %d" % (kind, end),
+    ]
+
+
+def refused(router, lines, why):
+    """mgmtd refuses the line or lines below the MD-CLI's mpls, committed
+    at once, with why in its answer, and nothing changes."""
+    if isinstance(lines, str):
+        lines = [lines]
+    before = current()
+    status, out = vtysh_lines(
+        router,
+        ["/!md-cli", "edit-config exclusive"]
+        + [MD + " " + line for line in lines]
+        + ["commit", "quit-config"],
+    )
+    refused_answer(router, " and ".join(lines), status, out, why)
     state_ok(router, before)
 
 
@@ -386,34 +394,34 @@ def test_start(r1):
 def test_static_lsp(r1):
     """Static LSPs: a nexthop added, its out-label changed, both kinds of
     null labels, one nexthop deleted, an LSP deleted, and the last nexthop
-    deleted takes the LSP with it."""
+    deleted with its LSP."""
     state = current()
-    configure(r1, "mpls lsp 100 2001:db8::2 implicit-null")
+    md(r1, "static-lsp 100 next-hop 2001:db8::2 out-label implicit-null")
     state["lsp"][100]["2001:db8::2"] = "implicit-null"
     state_ok(r1, state)
 
-    configure(r1, "mpls lsp 100 192.0.2.2 201")
+    md(r1, "static-lsp 100 next-hop 192.0.2.2 out-label 201")
     state["lsp"][100]["192.0.2.2"] = "201"
     state_ok(r1, state)
 
-    configure(
+    md(
         r1,
-        "mpls lsp 101 192.0.2.3 explicit-null",
-        "mpls lsp 102 2001:db8::3 explicit-null",
+        "static-lsp 101 next-hop 192.0.2.3 out-label explicit-null",
+        "static-lsp 102 next-hop 2001:db8::3 out-label explicit-null",
     )
     state["lsp"][101] = {"192.0.2.3": "explicit-null"}
     state["lsp"][102] = {"2001:db8::3": "explicit-null"}
     state_ok(r1, state)
 
-    configure(r1, "no mpls lsp 100 192.0.2.2")
+    md(r1, "delete static-lsp 100 next-hop 192.0.2.2")
     del state["lsp"][100]["192.0.2.2"]
     state_ok(r1, state)
 
-    configure(r1, "no mpls lsp 101")
+    md(r1, "delete static-lsp 101")
     del state["lsp"][101]
     state_ok(r1, state)
 
-    configure(r1, "no mpls lsp 100 2001:db8::2 implicit-null")
+    md(r1, "delete static-lsp 100")
     del state["lsp"][100]
     state_ok(r1, state)
 
@@ -421,142 +429,156 @@ def test_static_lsp(r1):
 def test_fec_binding(r1):
     """FEC bindings: one added per family, a label changed, explicit-null,
     a prefix with host bits stored as its network, a label two prefixes
-    would share refused, and deletes with and without the label."""
+    would share refused, and deletes."""
     state = current()
-    configure(r1, "mpls label bind 2001:db8:5::/64 implicit-null")
+    md(r1, "fec-binding 2001:db8:5::/64 label implicit-null")
     state["fec"]["2001:db8:5::/64"] = "implicit-null"
     state_ok(r1, state)
 
-    configure(r1, "mpls label bind 10.1.1.0/24 301")
+    md(r1, "fec-binding 10.1.1.0/24 label 301")
     state["fec"]["10.1.1.0/24"] = "301"
     state_ok(r1, state)
 
-    configure(r1, "mpls label bind 10.1.2.0/24 explicit-null")
+    md(r1, "fec-binding 10.1.2.0/24 label explicit-null")
     state["fec"]["10.1.2.0/24"] = "explicit-null"
     state_ok(r1, state)
 
-    configure(r1, "mpls label bind 10.1.4.1/24 400")
+    md(r1, "fec-binding 10.1.4.1/24 label 400")
     state["fec"]["10.1.4.0/24"] = "400"
     state_ok(r1, state)
 
-    refused(r1, "mpls label bind 10.1.3.0/24 301", "bound to another prefix")
+    refused(r1, "fec-binding 10.1.3.0/24 label 301", "bound to another prefix")
 
-    configure(r1, "no mpls label bind 10.1.2.0/24")
+    md(r1, "delete fec-binding 10.1.2.0/24")
     del state["fec"]["10.1.2.0/24"]
     state_ok(r1, state)
 
-    configure(r1, "no mpls label bind 10.1.4.0/24 400")
+    md(r1, "delete fec-binding 10.1.4.0/24")
     del state["fec"]["10.1.4.0/24"]
     state_ok(r1, state)
 
 
 def test_global_label_block(r1):
     """The global label block: changed, deleted (zebra back at the
-    default), set to the default (the same as not set), set again, and an
-    end below the start refused."""
+    default), set to the default, set again, and an end below the start
+    refused."""
     state = current()
-    configure(r1, "mpls label global-block 18000 18999")
+    md(r1, *block("global", 18000, 18999))
     state["global"] = (18000, 18999)
     state_ok(r1, state)
 
-    configure(r1, "no mpls label global-block")
+    md(r1, "delete global-label-block")
     state["global"] = None
     state_ok(r1, state)
 
-    configure(r1, "mpls label global-block %d %d" % GLOBAL_DEFAULT)
+    md(r1, *block("global", *GLOBAL_DEFAULT))
+    state["global"] = GLOBAL_DEFAULT
     state_ok(r1, state)
 
-    configure(r1, "mpls label global-block 17000 17999")
+    md(r1, *block("global", 17000, 17999))
     state["global"] = (17000, 17999)
     state_ok(r1, state)
 
-    refused(r1, "mpls label global-block 18000 17000", "below its start")
+    refused(r1, block("global", 18000, 17000), "below its start")
 
 
 def test_dynamic_label_block(r1):
-    """The dynamic label block: changed, set to the full range (the same as
-    not set), set again, deleted, set again, and an end below the start
-    refused."""
+    """The dynamic label block: changed, set to the full range, set again,
+    deleted, set again, and an end below the start refused."""
     state = current()
-    configure(r1, "mpls label dynamic-block 6000 6999")
+    md(r1, *block("dynamic", 6000, 6999))
     state["dynamic"] = (6000, 6999)
     state_ok(r1, state)
 
-    configure(r1, "mpls label dynamic-block %d %d" % DYNAMIC_DEFAULT)
-    state["dynamic"] = None
+    md(r1, *block("dynamic", *DYNAMIC_DEFAULT))
+    state["dynamic"] = DYNAMIC_DEFAULT
     state_ok(r1, state)
 
-    configure(r1, "mpls label dynamic-block 7000 7999")
+    md(r1, *block("dynamic", 7000, 7999))
     state["dynamic"] = (7000, 7999)
     state_ok(r1, state)
 
-    configure(r1, "no mpls label dynamic-block")
+    md(r1, "delete dynamic-label-block")
     state["dynamic"] = None
     state_ok(r1, state)
 
-    configure(r1, "mpls label dynamic-block 5000 5999")
+    md(r1, *block("dynamic", 5000, 5999))
     state["dynamic"] = (5000, 5999)
     state_ok(r1, state)
 
-    refused(r1, "mpls label dynamic-block 7000 6000", "below its start")
+    refused(r1, block("dynamic", 7000, 6000), "below its start")
 
 
 def pw_lines(name, *lines):
-    return ["pseudowire %s" % name] + list(lines) + ["exit"]
+    "The MD-CLI lines that set lines below the pseudowire name."
+    path = 'pseudowire "%s"' % name
+    if not lines:
+        return [path]
+    return [
+        "delete %s %s" % (path, line[7:])
+        if line.startswith("delete ")
+        else "%s %s" % (path, line)
+        for line in lines
+    ]
 
 
 def test_pseudowire(r1):
     """Static pseudowires: one created without anything, its labels and
-    neighbor set and changed in both families, the control word excluded,
-    included and unset, labels and neighbor deleted, the pseudowire
-    deleted."""
+    neighbor set and changed in both families, the control word off, on
+    and deleted, labels and neighbor deleted, the pseudowire deleted."""
     state = current()
-    configure(r1, *pw_lines("mpw1"))
+    md(r1, *pw_lines("mpw1"))
     state["pw"]["mpw1"] = pw()
     state_ok(r1, state)
 
-    configure(
+    md(
         r1,
-        *pw_lines("mpw1", "mpls label local 1100 remote 2100", "neighbor 2001:db8::2")
+        *pw_lines(
+            "mpw1", "local-label 1100", "remote-label 2100", "neighbor 2001:db8::2"
+        )
     )
     state["pw"]["mpw1"] = pw((1100, 2100), "2001:db8::2")
     state_ok(r1, state)
 
-    configure(
-        r1, *pw_lines("mpw1", "mpls label local 1101 remote 2101", "neighbor 192.0.2.3")
+    md(
+        r1,
+        *pw_lines("mpw1", "local-label 1101", "remote-label 2101", "neighbor 192.0.2.3")
     )
     state["pw"]["mpw1"] = pw((1101, 2101), "192.0.2.3")
     state_ok(r1, state)
 
-    configure(r1, *pw_lines("mpw1", "control-word exclude"))
+    md(r1, *pw_lines("mpw1", "control-word false"))
     state["pw"]["mpw1"]["cword"] = False
     state_ok(r1, state)
 
-    configure(r1, *pw_lines("mpw1", "control-word include"))
+    md(r1, *pw_lines("mpw1", "control-word true"))
     state["pw"]["mpw1"]["cword"] = True
     state_ok(r1, state)
 
-    configure(r1, *pw_lines("mpw1", "control-word exclude"))
+    md(r1, *pw_lines("mpw1", "control-word false"))
     state["pw"]["mpw1"]["cword"] = False
     state_ok(r1, state)
 
-    configure(r1, *pw_lines("mpw1", "no control-word"))
+    md(r1, *pw_lines("mpw1", "delete control-word"))
     state["pw"]["mpw1"]["cword"] = True
     state_ok(r1, state)
 
-    configure(
+    md(
         r1,
         *pw_lines(
-            "mpw1", "no mpls label local 1101 remote 2101", "no neighbor 192.0.2.3"
+            "mpw1", "delete local-label", "delete remote-label", "delete neighbor"
         )
     )
     state["pw"]["mpw1"] = pw()
     state_ok(r1, state)
 
-    configure(r1, "no pseudowire mpw1")
+    md(r1, 'delete pseudowire "mpw1"')
     del state["pw"]["mpw1"]
     state_ok(r1, state)
 
+
+# the static pseudowire mpw2
+PW2 = pw_lines("mpw2", "local-label 1200", "remote-label 2200", "neighbor 192.0.2.4")
 
 LDP = """mpls ldp
  router-id 1.1.1.1
@@ -604,9 +626,7 @@ def test_pseudowire_name_held_by_ldp(r1):
     ldp_member(r1, True)
     state_ok(r1, state, ldp_names=("mpw2",))
 
-    configure(
-        r1, *pw_lines("mpw2", "mpls label local 1200 remote 2200", "neighbor 192.0.2.4")
-    )
+    md(r1, *PW2)
     state["pw"]["mpw2"] = pw((1200, 2200), "192.0.2.4")
     state_ok(r1, state, ldp_names=("mpw2",))
 
@@ -626,27 +646,24 @@ def test_pseudowire_name_held_by_ldp(r1):
     )
     state_ok(r1, state)
 
+    md(r1, 'delete pseudowire "mpw2"')
     configure(
-        r1,
-        "no pseudowire mpw2",
-        "no l2vpn CUST type vpls",
-        "no mpls ldp",
-        "no debug zebra pseudowires",
+        r1, "no l2vpn CUST type vpls", "no mpls ldp", "no debug zebra pseudowires"
     )
     del state["pw"]["mpw2"]
     state_ok(r1, state)
 
 
 def mpls_tree(**lists):
-    "An edit's data below /frr-zebra:zebra/mpls."
-    return {"frr-zebra:mpls": lists}
+    "An edit's data below /frr-router:router/mpls."
+    return {"frr-router:mpls": lists}
 
 
 def test_static_lsp_has_a_nexthop(r1):
     """mgmtd refuses a static LSP without a nexthop: one created so, and one
     left so by the removal of its last nexthop."""
     state = current()
-    configure(r1, "mpls lsp 150 192.0.2.2 250")
+    md(r1, "static-lsp 150 next-hop 192.0.2.2 out-label 250")
     state["lsp"][150] = {"192.0.2.2": "250"}
     state_ok(r1, state)
 
@@ -661,14 +678,14 @@ def test_static_lsp_has_a_nexthop(r1):
     native_edit_refused(
         r1,
         "remove",
-        "%s/static-lsp[in-label='150']/nexthop[address='192.0.2.2']" % MPLS,
+        "%s/static-lsp[in-label='150']/next-hop[address='192.0.2.2']" % MPLS,
         None,
         "Too few",
         [MPLS],
     )
     state_ok(r1, state)
 
-    configure(r1, "no mpls lsp 150")
+    md(r1, "delete static-lsp 150")
     del state["lsp"][150]
     state_ok(r1, state)
 
@@ -689,7 +706,7 @@ def test_addresses_have_no_zone(r1):
                 "static-lsp": [
                     {
                         "in-label": 152,
-                        "nexthop": [{"address": ZONED, "out-label": 252}],
+                        "next-hop": [{"address": ZONED, "out-label": 252}],
                     }
                 ]
             }
@@ -701,7 +718,7 @@ def test_addresses_have_no_zone(r1):
         r1,
         "merge",
         MPLS,
-        mpls_tree(pseudowire=[{"name": "mpw0", "neighbor": ZONED}]),
+        mpls_tree(pseudowire=[{"interface": "mpw0", "neighbor": ZONED}]),
         ZONED,
         [MPLS],
     )
@@ -719,27 +736,31 @@ def test_pseudowire_name_fits_an_interface(r1):
             r1,
             "merge",
             MPLS,
-            mpls_tree(pseudowire=[{"name": name}]),
+            mpls_tree(pseudowire=[{"interface": name}]),
             "Unsatisfied pattern",
             [MPLS],
         )
     state_ok(r1, state)
 
     name = "pw_A-9.x+y@z=,1"
-    native_edit_ok(r1, "merge", MPLS, mpls_tree(pseudowire=[{"name": name}]))
+    native_edit_ok(r1, "merge", MPLS, mpls_tree(pseudowire=[{"interface": name}]))
     state["pw"][name] = pw()
     state_ok(r1, state)
 
-    configure(r1, "no pseudowire %s" % name)
+    md(r1, 'delete pseudowire "%s"' % name)
     del state["pw"][name]
     state_ok(r1, state)
 
 
 def restart_mgmtd_with(router, state):
-    """mgmtd restarts alone with a frr.conf of the interface lines and
-    state's lines. Its first configuration of zebra replaces the entries
-    zebra holds."""
-    conf = BASE + "\n".join(config_lines(state)) + "\n"
+    """mgmtd restarts alone with a frr.conf of the interface lines and a
+    YANG section whose frr-router holds state. Its first configuration of
+    zebra replaces the entries zebra holds."""
+    mpls = mpls_data(state)
+    data = {"frr-router:router": {"mpls": mpls}} if mpls else {}
+    conf = BASE
+    if data:
+        conf += "yang-config json\n" + json.dumps(data, indent=2) + "\n"
     write_daemon_file(router, FRR_CONF, conf)
     router.net.killRouterDaemons(["mgmtd"])
     error = router.net.startRouterDaemons(["mgmtd"])
@@ -764,12 +785,8 @@ SET_ALL = {
 
 
 def set_state(router, state):
-    "Configure state through vtysh over what zebra holds."
-    lines = ["no mpls lsp %d" % label for label in _state["lsp"]]
-    lines += ["no mpls label bind %s" % prefix for prefix in _state["fec"]]
-    lines += ["no mpls label global-block", "no mpls label dynamic-block"]
-    lines += ["no pseudowire %s" % name for name in _state["pw"]]
-    configure(router, *(lines + config_lines(state)))
+    "Configure state in place of what zebra holds, in one commit."
+    native_edit_ok(router, "replace", MPLS, {"frr-router:mpls": mpls_data(state)})
     state_ok(router, state)
 
 
@@ -821,14 +838,12 @@ def test_shutdown_hands_no_name_over(r1):
     take the name on the way out."""
     state = current()
     if "mpw2" in state["pw"]:
-        configure(r1, "no pseudowire mpw2")
+        md(r1, 'delete pseudowire "mpw2"')
         del state["pw"]["mpw2"]
         state_ok(r1, state)
     configure(r1, "debug zebra pseudowires")
     ldp_member(r1, True)
-    configure(
-        r1, *pw_lines("mpw2", "mpls label local 1200 remote 2200", "neighbor 192.0.2.4")
-    )
+    md(r1, *PW2)
     state["pw"]["mpw2"] = pw((1200, 2200), "192.0.2.4")
     state_ok(r1, state, ldp_names=("mpw2",))
 

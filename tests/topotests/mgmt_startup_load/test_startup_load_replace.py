@@ -16,8 +16,7 @@ state the one before left.
 - mgmtd restarts alone and `vtysh -b -d mgmtd` loads a file that gives a
   prefix staticd holds as blackhole a gateway next hop: the load is
   applied, staticd has the gateway alone.
-- Files that omit the static routes or zebra's `no ip nht resolve-via-default`
-  of a VRF: once loaded after a restart of mgmtd, staticd and zebra no
+- Files that omit the static routes or zebra's `vni` of a VRF: once loaded after a restart of mgmtd, staticd and zebra no
   longer hold them.
 - A file that omits the block of r1-eth0, which the kernel has: zebra takes
   it as its first configuration, r1-eth0 stays and loses the address.
@@ -78,7 +77,8 @@ P_NEW = "10.1.3.0/24"
 P_FINAL = "10.1.2.0/24"
 GATEWAY = "192.0.2.1"
 IFACE = "interface r1-eth0\n ip address 192.0.2.2/24\nexit\n"
-RED_OFF = "vrf red\n no ip nht resolve-via-default\nexit-vrf\n"
+RED_VNI = 4200
+RED_OFF = "vrf red\n vni %d\nexit-vrf\n" % RED_VNI
 
 
 def statics(*lines):
@@ -155,19 +155,19 @@ def daemon_running(router, daemon):
         raise AssertionError("%s: no JSON (%s):\n%s" % (command, error, out))
 
 
-def red_resolve(router):
-    "zebra's own leaf resolve-via-default of VRF red, None where unset."
+def red_vni(router):
+    "zebra's own leaf l3vni-id of VRF red, None where unset."
     vrfs = daemon_running(router, "zebra").get("frr-vrf:lib", {}).get("vrf", [])
     for vrf in vrfs:
         if vrf.get("name") == "red":
-            return vrf.get("frr-zebra:zebra", {}).get("resolve-via-default")
+            return vrf.get("frr-zebra:zebra", {}).get("l3vni-id")
     return None
 
 
-def red_resolve_ok(router, want):
+def red_vni_ok(router, want):
     def check():
-        got = red_resolve(router)
-        return None if got == want else "zebra's red resolve-via-default %s" % got
+        got = red_vni(router)
+        return None if got == want else "zebra's red l3vni-id %s" % got
 
     ok, why = topotest.run_and_expect(check, None, count=60, wait=0.5)
     assert ok, why
@@ -226,7 +226,7 @@ def test_first_load(tgen):
     wait_first_config(r1)
     assert startup_config(r1) == LOADED
     routes_ok(r1, {P_MIX: ["blackhole"], P_GONE: ["blackhole"]})
-    red_resolve_ok(r1, False)
+    red_vni_ok(r1, RED_VNI)
 
 
 def test_gateway_for_a_blackhole_route(tgen):
@@ -259,7 +259,7 @@ def test_omitted_vrf_setting_goes(tgen):
     restart_mgmtd(r1)
     wait_connected(r1, ["zebra", "staticd"])
     load_ok(r1, WITHOUT_RED, "vtysh -b -d mgmtd")
-    red_resolve_ok(r1, None)
+    red_vni_ok(r1, None)
     in_sync_ok(r1)
 
 
@@ -305,7 +305,7 @@ def test_refused_load_keeps_backends(tgen):
     # at run time, while in sync: applied
     load_ok(r1, KEEP, "vtysh -f " + FRR_CONF)
     routes_ok(r1, {P_KEEP: ["blackhole"]})
-    red_resolve_ok(r1, False)
+    red_vni_ok(r1, RED_VNI)
 
     restart_mgmtd(r1)
     wait_connected(r1, ["zebra", "staticd"])
@@ -317,7 +317,7 @@ def test_refused_load_keeps_backends(tgen):
     assert ok, why
     not_in_sync_ok(r1)
     routes_ok(r1, {P_KEEP: ["blackhole"], P_TEXT: []})
-    red_resolve_ok(r1, False)
+    red_vni_ok(r1, RED_VNI)
 
 
 def test_adapters_json(tgen):
@@ -346,7 +346,7 @@ def test_manual_edit_applies_nothing(tgen):
     run_ok(r1, "vtysh -c 'configure terminal' -c 'ip route %s Null0'" % P_NEW)
     not_in_sync_ok(r1)
     routes_ok(r1, {P_KEEP: ["blackhole"], P_NEW: []})
-    red_resolve_ok(r1, False)
+    red_vni_ok(r1, RED_VNI)
 
 
 def test_later_load_brings_into_sync(tgen):
@@ -366,7 +366,7 @@ def test_later_load_brings_into_sync(tgen):
             P_MIX: [],
         },
     )
-    red_resolve_ok(r1, None)
+    red_vni_ok(r1, None)
 
 
 def test_without_a_load(tgen):
@@ -377,7 +377,7 @@ def test_without_a_load(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     load_ok(r1, KEEP, "vtysh -f " + FRR_CONF)
-    red_resolve_ok(r1, False)
+    red_vni_ok(r1, RED_VNI)
     r1.net.killRouterDaemons(["mgmtd", "staticd"])
     started = time.monotonic()
     error = r1.net.startRouterDaemons(["mgmtd", "staticd"], replay_config=False)
@@ -394,5 +394,5 @@ def test_without_a_load(tgen):
     state = running_config(r1)
     assert state and state.startswith(NOT_WHOLE), state
     not_in_sync_ok(r1, ["zebra"])
-    red_resolve_ok(r1, False)
+    red_vni_ok(r1, RED_VNI)
     assert running_config(r1) != WHOLE

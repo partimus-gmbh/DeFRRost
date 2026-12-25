@@ -47,6 +47,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -141,8 +142,20 @@ def test_ospf6_link_lsa_reoriginated_on_router_id_change():
         pytest.skip(tgen.errors)
 
     # r1 has no neighbour yet, so ospf6d accepts the router-id change.
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\nip router-id {}\n".format(NEW_ROUTER_ID)
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-router:router": {"router-id": NEW_ROUTER_ID},
+                    }
+                ]
+            }
+        },
     )
 
     logger.info("waiting for r1 to re-originate its Link-LSA as %s", NEW_ROUTER_ID)
@@ -156,9 +169,10 @@ def test_ospf6_link_lsa_reoriginated_on_router_id_change():
     # The Link-LSA advertised under the old router-id must be gone, not left
     # behind for the neighbours to trip over.
     adv_routers = _link_lsa_adv_routers("r1")
-    assert OLD_ROUTER_ID not in adv_routers, (
-        "r1 still holds a Link-LSA advertised by the old router-id {}: "
-        "{}".format(OLD_ROUTER_ID, adv_routers)
+    assert (
+        OLD_ROUTER_ID not in adv_routers
+    ), "r1 still holds a Link-LSA advertised by the old router-id {}: " "{}".format(
+        OLD_ROUTER_ID, adv_routers
     )
 
 
@@ -185,9 +199,10 @@ def test_ospf6_neighbor_sees_new_link_lsa():
     )
 
     adv_routers = _link_lsa_adv_routers("r2")
-    assert OLD_ROUTER_ID not in adv_routers, (
-        "r2 holds a stale Link-LSA advertised by r1's old router-id {}: "
-        "{}".format(OLD_ROUTER_ID, adv_routers)
+    assert (
+        OLD_ROUTER_ID not in adv_routers
+    ), "r2 holds a stale Link-LSA advertised by r1's old router-id {}: " "{}".format(
+        OLD_ROUTER_ID, adv_routers
     )
 
 

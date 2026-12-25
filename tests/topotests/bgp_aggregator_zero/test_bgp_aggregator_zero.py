@@ -22,7 +22,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -41,8 +41,10 @@ def setup_module(mod):
     tgen.start_topology()
 
     router = tgen.gears["r1"]
-    router.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r1/zebra.conf"))
-    router.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r1/bgpd.conf"), "--model")
+    router.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"),
+        ["zebra", ("bgpd", "--model")],
+    )
     router.start()
 
     peer = tgen.gears["peer1"]

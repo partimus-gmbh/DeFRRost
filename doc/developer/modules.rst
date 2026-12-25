@@ -90,8 +90,7 @@ the daemon's own, so the daemon implements them exactly while the module
 is loaded. mgmtd sends the configuration of a YANG module only to the
 backends that implement it: the YANG module must be one mgmtd always
 loads, and a daemon started without the module never sees its
-configuration while mgmtd keeps it. ``dplane_fpm_nl`` (``frr-zebra-fpm``)
-does so.
+configuration while mgmtd keeps it.
 
 Compiler & Linker magic
 -----------------------

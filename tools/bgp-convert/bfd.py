@@ -618,10 +618,6 @@ def trees(res):
     return top, per_vrf
 
 
-def _l3vpn_vrf(entry):
-    return entry.get("vrf", entry["name"])
-
-
 def merge(doc, top, per_vrf):
     "doc with frr-bfd's trees: the l3vpn of each VRF made where it is missing."
     if top:
@@ -631,7 +627,7 @@ def merge(doc, top, per_vrf):
     l3vpns = doc.setdefault(SERVICES, {}).setdefault("l3vpn", [])
     for vrf, tree in per_vrf.items():
         for entry in l3vpns:
-            if _l3vpn_vrf(entry) == vrf:
+            if model.l3vpn_vrf(entry) == vrf:
                 break
         else:
             entry = {"name": vrf}

@@ -70,7 +70,7 @@ def test_regression_disconnect_after_abort(tgen):
         show vrf
         conf t
         vrf red
-        router-id 1.1.1.1
+        vni 4242
         exit-vrf
         end
         """

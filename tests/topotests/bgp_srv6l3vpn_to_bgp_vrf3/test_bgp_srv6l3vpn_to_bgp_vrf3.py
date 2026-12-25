@@ -19,7 +19,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.bgp import bgp_vpn_router_json_cmp_exact_filter
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import (
     required_linux_kernel_version,
@@ -72,11 +72,9 @@ def setup_module(mod):
     for rname, router in tgen.routers().items():
         if os.path.exists("{}/{}/setup.sh".format(CWD, rname)):
             router.run("/bin/bash {}/{}/setup.sh".format(CWD, rname))
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            ["zebra", "bgpd"],
         )
 
     tgen.gears["r1"].run("sysctl net.vrf.strict_mode=1")

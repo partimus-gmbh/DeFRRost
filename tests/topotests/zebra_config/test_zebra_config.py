@@ -17,8 +17,9 @@ from pathlib import Path
 import pytest
 from lib import topotest
 from lib.common_config import retry, step
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import datastore, edit_ok
 from lib.policy_model import running
+from lib.router_model import check_table_imports
 from lib.topogen import Topogen, TopoRouter
 
 pytestmark = [pytest.mark.staticd, pytest.mark.mgmtd]
@@ -77,70 +78,40 @@ def import_filter():
     }
 
 
+RIB = "/frr-router:router/rib"
+
+
+def rib(router):
+    "frr-router's rib in mgmtd's running datastore."
+    return datastore(router, "running", RIB).get("frr-router:rib", {})
+
+
 @pytest.fixture(autouse=True, scope="function")
-def cleanup_config(r1, router):
+def cleanup_config(router):
     yield
 
-    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no allow-external-route-update'")
-    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no router-id 1.2.3.4'")
-    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no ip table range 2 3'")
-    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no ip import-table 10'")
-    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no ipv6 import-table 10 mrib'")
-    r1.cmd_nostatus(
-        "vtysh -c 'conf t' -c 'no ip import-table 11 route-map IMPORT-FILTER'"
-    )
-    r1.cmd_nostatus(
-        "vtysh -c 'conf t' -c 'no ipv6 import-table 11 mrib route-map IMPORT-FILTER'"
-    )
+    if rib(router):
+        edit_ok(router, "delete", RIB)
     edit_ok(router, "remove", "/frr-route-map:lib/route-map[name='IMPORT-FILTER']")
-    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no zebra work-queue'")
-    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no zebra zapi-packets'")
-    r1.cmd_nostatus("vtysh -c 'conf t' -c 'no zebra dplane limit'")
-    expect_show_running(
-        r1,
-        absent=[
-            "ip table range 2 3",
-            "ip import-table 10",
-            "ipv6 import-table 10 mrib",
-            "ip import-table 11 route-map IMPORT-FILTER",
-            "ipv6 import-table 11 mrib route-map IMPORT-FILTER",
-            "zebra work-queue",
-            "zebra zapi-packets",
-            "zebra dplane limit",
-        ],
-    )
+    assert rib(router) == {}
     assert "IMPORT-FILTER" not in route_maps(router)
 
 
-def check_show_running(r1, present=None, absent=None):
-    showrun = r1.cmd_nostatus("vtysh -c 'show running'")
-
-    for entry in present or []:
-        if entry not in showrun:
-            return f"Missing '{entry}' in show running:\n{showrun}"
-
-    for entry in absent or []:
-        if entry in showrun:
-            return f"Unexpected '{entry}' in show running:\n{showrun}"
-
-    return None
-
-
-def expect_show_running(r1, present=None, absent=None):
-    test_func = lambda: check_show_running(r1, present=present, absent=absent)
+def expect_table_imports(router, present):
+    test_func = lambda: check_table_imports(router, present=present)
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, result
 
 
 def test_zebra_import_table_file(r1, router, confdir):
-    conf = "import-table-zebra.conf"
+    conf = "import-table-frr.conf"
     step(f"load {conf} file with vtysh -f ")
     output = r1.cmd_nostatus(f"vtysh -f {confdir / conf}")
     print(output)
 
-    expect_show_running(
-        r1,
-        present=["ip import-table 10", "ipv6 import-table 10 mrib"],
+    expect_table_imports(
+        router,
+        [("ipv4-unicast", 10, None, None), ("ipv6-multicast", 10, None, None)],
     )
     assert "IMPORT-FILTER" not in route_maps(router)
 
@@ -149,48 +120,38 @@ def test_zebra_import_table_route_map_file(r1, router, confdir):
     step("create route-map IMPORT-FILTER in mgmtd")
     edit_ok(router, "merge", "/frr-route-map:lib", import_filter())
 
-    conf = "import-table-route-map-zebra.conf"
+    conf = "import-table-route-map-frr.conf"
     step(f"load {conf} file with vtysh -f ")
     output = r1.cmd_nostatus(f"vtysh -f {confdir / conf}")
     print(output)
 
-    expect_show_running(
-        r1,
-        present=[
-            "ip import-table 11 route-map IMPORT-FILTER",
-            "ipv6 import-table 11 mrib route-map IMPORT-FILTER",
+    expect_table_imports(
+        router,
+        [
+            ("ipv4-unicast", 11, None, "IMPORT-FILTER"),
+            ("ipv6-multicast", 11, None, "IMPORT-FILTER"),
         ],
     )
     assert "IMPORT-FILTER" in route_maps(router)
 
 
-def test_zebra_mgmt_frontend_smoke(r1):
-    step("Configure mgmt-fronted zebra smoke commands")
-    r1.cmd_nostatus(
-        "vtysh -c 'conf t' -c 'zebra work-queue 123' "
-        "-c 'zebra zapi-packets 456' -c 'zebra dplane limit 789'"
-    )
+def test_zebra_mgmt_frontend_smoke(router):
+    step("Configure the RIB's work queue, ZAPI packets and dataplane queue limit")
+    values = {
+        "work-queue-hold-time": 123,
+        "zapi-packets": 456,
+        "dataplane-queue-limit": 789,
+    }
+    edit_ok(router, "merge", RIB, {"frr-router:rib": values})
 
-    expect_show_running(
-        r1,
-        present=[
-            "zebra work-queue 123",
-            "zebra zapi-packets 456",
-            "zebra dplane limit 789",
-        ],
-    )
+    @retry(retry_timeout=20)
+    def held(want):
+        got = {leaf: rib(router).get(leaf) for leaf in values}
+        return None if got == want else "rib holds %s, not %s" % (got, want)
 
-    step("Remove mgmt-fronted zebra smoke commands")
-    r1.cmd_nostatus(
-        "vtysh -c 'conf t' -c 'no zebra work-queue' "
-        "-c 'no zebra zapi-packets' -c 'no zebra dplane limit'"
-    )
+    assert held(values) is None
 
-    expect_show_running(
-        r1,
-        absent=[
-            "zebra work-queue",
-            "zebra zapi-packets",
-            "zebra dplane limit",
-        ],
-    )
+    step("Remove them")
+    for leaf in values:
+        edit_ok(router, "delete", "%s/%s" % (RIB, leaf))
+    assert held(dict.fromkeys(values)) is None

@@ -86,6 +86,7 @@ frr_northbound*
 /lib/northbound/test_cli_apply
 /lib/northbound/test_owned_paths
 /lib/northbound/test_finish_object
+/lib/northbound/test_runtime_check
 /lib/northbound/test_validate_on
 /lib/northbound/test_edit_undo
 /lib/northbound/test_default_flag

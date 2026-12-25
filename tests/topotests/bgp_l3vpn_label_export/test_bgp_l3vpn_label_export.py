@@ -584,7 +584,16 @@ def test_vpn_label_configure_dynamic_range():
 
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    tgen.gears["r2"].vtysh_cmd("conf\n" "mpls label dynamic-block 500 1000\n")
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-router:router",
+        {
+            "frr-router:router": {
+                "mpls": {"dynamic-label-block": {"start": 500, "end": 1000}}
+            }
+        },
+    )
     label_commit(tgen.gears["r2"], "auto")
     step("Check that label vpn export auto starting at 500 is OK")
     test_func = functools.partial(check_bgp_vpn_prefix, 500, rname="r2", rd="102:1")
@@ -650,7 +659,7 @@ def test_vpn_label_unconfigure_dynamic_range():
 
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    tgen.gears["r2"].vtysh_cmd("conf\n" "no mpls label dynamic-block 500 1000\n")
+    edit_ok(tgen.gears["r2"], "remove", "/frr-router:router/mpls/dynamic-label-block")
     step("Check that unconfiguring label vpn export auto will remove BGP label chunk")
     label_unset_commit(tgen.gears["r2"])
 

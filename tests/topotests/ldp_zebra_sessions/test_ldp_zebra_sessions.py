@@ -32,7 +32,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.ldpd]
 
@@ -74,10 +74,10 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
     for name, router in tgen.routers().items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "%s/zebra.conf" % name)
+        router.load_frr_config(
+            os.path.join(CWD, "%s/frr.conf" % name),
+            ["zebra", "ldpd"],
         )
-        router.load_config(TopoRouter.RD_LDP, os.path.join(CWD, "%s/ldpd.conf" % name))
     tgen.start_router()
     if tgen.routers_have_failure():
         return

@@ -34,6 +34,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -124,12 +125,18 @@ ip link set vxlan-{0} up type bridge_slave learning off flood off mcast_flood of
 
     # Send the routes with their nexthops inline rather than as nexthop
     # groups, so that each route message carries the nexthop encapsulation.
-    tgen.gears["r2"].vtysh_cmd(
-        """
-configure terminal
- fpm address 127.0.0.1
- no fpm use-next-hop-groups
-"""
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-router:router",
+        {
+            "frr-router:router": {
+                "fpm": {
+                    "server": {"address": "127.0.0.1"},
+                    "use-next-hop-groups": False,
+                }
+            }
+        },
     )
 
 

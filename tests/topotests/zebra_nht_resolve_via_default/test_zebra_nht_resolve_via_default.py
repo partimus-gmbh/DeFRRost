@@ -4,9 +4,11 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-ip nht resolve-via-default and ipv6 nht resolve-via-default against the
-profile of defaults (the leaf /frr-defaults:defaults/profile): on in
-traditional, off in datacenter, for every VRF whose leaf is unset.
+The ipv4-resolve-via-default and ipv6-resolve-via-default leaves of an
+l3vpn's router (next-hop-tracking) against the profile of defaults (the
+leaf /frr-defaults:defaults/profile): on in traditional, off in
+datacenter, for every VRF whose leaf is unset. The l3vpn of a VRF here has
+the VRF's name, the default VRF's is the l3vpn default.
 
 r1 has a default route and a static route over a next hop that only the
 default route covers, in IPv4 and IPv6, in the default VRF and in each
@@ -22,19 +24,17 @@ route being installed or not.
   is set to both values, one against the profile, one equal to it.
 - The profile changes at run time: every unset VRF follows, no set one
   moves. A VRF made after the profile takes it as well.
-- The running configuration writes a set leaf, also when it equals the
+- mgmtd's running datastore holds a set leaf, also when it equals the
   profile's value, and never an unset one.
-- One transaction that changes the profile and a VRF's leaves leaves the
-  VRF at its leaves. Only mgmtd restarting alone with a changed file gives
-  zebra such a transaction: a commit holds either the legacy leaf or the
-  profile.
+- One commit that changes the profile and a VRF's leaves leaves the VRF at
+  its leaves.
 - A route whose recursive gateway only the default route covers and that
   nobody tracks (a sharpd route) follows a change of the profile, as does
   the multicast next hop tracking (show ip nht mrib).
-- frr-reload.py: a running line the file no longer has, `ip ...` or
-  `no ip ...`, returns its leaf to unset, and the VRF follows the profile.
-  A line the file has, `no` or not, sets its leaf. A second reload of the
-  same file changes nothing.
+- frr-reload.py: a leaf the file's YANG section no longer has, true or
+  false, returns to unset, and the VRF follows the profile. A leaf the
+  file has, true or false, is set. A second reload of the same file leaves
+  every VRF as it was.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -43,7 +43,12 @@ import json
 import os
 
 import pytest
-from lib.mgmt_edit import config, config_loads_ok, datastore, edit_ok
+from lib.mgmt_edit import config, datastore, edit_ok, edits_ok
+from lib.router_model import (
+    SERVICES,
+    l3vpn_router_delete,
+    l3vpn_router_merge,
+)
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
 from munet.testing.util import retry
@@ -80,6 +85,8 @@ SET = {
 }
 FRR_CONF = "/etc/frr/frr.conf"
 DIVIDER = "yang-config json"
+# the leaf of each family below next-hop-tracking
+LEAF = {4: "ipv4-resolve-via-default", 6: "ipv6-resolve-via-default"}
 TABLES = {"blue": 1001, "green": 1002, "red": 1003}
 _late = []
 
@@ -187,67 +194,33 @@ def profile_edit(profile):
     return ("merge", DEFAULTS, value)
 
 
-def restart_mgmtd_with(router, profile, leaves):
-    """mgmtd restarts alone with a frr.conf that differs from running in
-    the profile and red's leaves (leaves: {family: on} of the ones set).
-    Its first configuration of zebra is one transaction with both, the
-    only way the legacy leaf and the model-driven profile change together."""
-    router.vtysh_cmd("write memory")
-    saved = router.cmd_raises("cat " + FRR_CONF)
-    text, _, data = saved.partition("\n" + DIVIDER + "\n")
-    lines = []
-    vrf = None
-    for line in text.splitlines():
-        if line.startswith("vrf "):
-            vrf = line.split()[1]
-        elif line.startswith("exit-vrf"):
-            vrf = None
-        if vrf == "red" and "nht resolve-via-default" in line:
-            continue
-        lines.append(line)
-        if line == "vrf red":
-            for family, on in sorted(leaves.items()):
-                keyword = FAMILY[family][0]
-                lines.append(
-                    " %s%s nht resolve-via-default" % ("" if on else "no ", keyword)
-                )
-    data = json.loads(data) if data.strip() else {}
-    data["frr-defaults:defaults"] = {"profile": "frr-defaults:" + profile}
-    conf = "\n".join(lines) + "\n" + DIVIDER + "\n" + json.dumps(data, indent=2) + "\n"
-    write_daemon_file(router, FRR_CONF, conf)
-    router.net.killRouterDaemons(["mgmtd"])
-    error = router.net.startRouterDaemons(["mgmtd"])
-    assert error == "", error
-    config_loads_ok(router)
+def nht_tree(families):
+    "The router's tree of the leaves of families ({family: on})."
+    return {"next-hop-tracking": {LEAF[f]: on for f, on in families.items()}}
 
 
-def written(router):
-    """The resolve-via-default lines of the running configuration, per VRF
-    ("default" for the lines outside a vrf block)."""
-    lines = {}
-    vrf = "default"
-    for line in router.vtysh_cmd("show running-config").splitlines():
-        if line.startswith("vrf "):
-            vrf = line.split()[1]
-        elif line.startswith("exit-vrf"):
-            vrf = "default"
-        elif "nht resolve-via-default" in line:
-            lines.setdefault(vrf, []).append(line.strip())
-    # the order of the lines of one VRF is not configuration
-    return {vrf: sorted(found) for vrf, found in lines.items()}
+def set_leaves(router, vrf, families):
+    "Set the leaves of families in the router of vrf's l3vpn, one commit."
+    l3vpn_router_merge(router, vrf, nht_tree(families))
 
 
-def written_ok(router):
-    "The set leaves are written, whatever the profile, the unset ones not."
-    expect = {}
-    for vrf, families in SET.items():
-        for family, on in sorted(families.items()):
-            keyword = FAMILY[family][0]
-            line = "%s%s nht resolve-via-default" % ("" if on else "no ", keyword)
-            expect.setdefault(vrf, []).append(line)
-    expect = {vrf: sorted(lines) for vrf, lines in expect.items()}
-    got = written(router)
-    assert got == expect, "the running configuration writes %s, not %s" % (got, expect)
+def held(router):
+    """The leaves mgmtd's running datastore holds, per VRF:
+    {vrf: {family: on}}."""
+    data = datastore(router, "running", SERVICES).get("frr-services:services", {})
+    got = {}
+    for entry in data.get("l3vpn", []):
+        nht = entry.get("frr-router:router", {}).get("next-hop-tracking", {})
+        families = {f: nht[leaf] for f, leaf in LEAF.items() if leaf in nht}
+        if families:
+            got[entry["name"]] = families
+    return got
+
+
+def held_ok(router):
+    "The set leaves are held, whatever the profile, the unset ones not."
+    got = held(router)
+    assert got == SET, "mgmtd holds %s, not %s" % (got, SET)
 
 
 def add_late(router):
@@ -266,7 +239,7 @@ def test_start_in_datacenter(tgen):
     assert running_profile(r1) == "datacenter"
     add_vrf(r1, "red", TABLES["red"])
     assert wait_state(r1, "datacenter") is None
-    written_ok(r1)
+    held_ok(r1)
 
 
 def test_vrf_made_in_datacenter(tgen):
@@ -285,7 +258,7 @@ def test_change_to_traditional(tgen):
     set_profile(r1, None)
     assert running_profile(r1) is None
     assert wait_state(r1, "traditional") is None
-    written_ok(r1)
+    held_ok(r1)
 
 
 def test_vrf_made_in_traditional(tgen):
@@ -297,24 +270,20 @@ def test_vrf_made_in_traditional(tgen):
 
 
 def test_unset_after_set(tgen):
-    """no vrf green deletes its leaves: green follows the profile, and set
-    again it holds its leaves again."""
+    """The router of green deleted with its leaves: green follows the
+    profile, and set again it holds its leaves again."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     leaves = SET.pop("green")
-    config(r1, "configure terminal\nno vrf green\nvrf green\n%sexit-vrf\n" % ROUTES)
+    l3vpn_router_delete(r1, "green", "")
     assert wait_state(r1, "traditional") is None
-    written_ok(r1)
+    held_ok(r1)
 
     SET["green"] = leaves
-    config(
-        r1,
-        "configure terminal\nvrf green\n no ip nht resolve-via-default\n"
-        " ipv6 nht resolve-via-default\nexit-vrf\n",
-    )
+    set_leaves(r1, "green", leaves)
     assert wait_state(r1, "traditional") is None
-    written_ok(r1)
+    held_ok(r1)
 
 
 def test_change_to_datacenter(tgen):
@@ -324,7 +293,7 @@ def test_change_to_datacenter(tgen):
     set_profile(r1, "datacenter")
     assert running_profile(r1) == "datacenter"
     assert wait_state(r1, "datacenter") is None
-    written_ok(r1)
+    held_ok(r1)
 
 
 MRIB_NEXTHOP = "198.51.100.9"
@@ -370,43 +339,58 @@ def test_mrib_tracking(tgen):
         set_profile(r1, profile)
         assert wait_mrib(r1, profile) is None
         assert wait_state(r1, profile) is None
-    written_ok(r1)
+    held_ok(r1)
 
 
 def test_default_vrf_set(tgen):
     """The default VRF set, IPv4 equal to datacenter, IPv6 against it: both
-    written, and traditional moves neither."""
+    held, and traditional moves neither."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     SET["default"] = {4: False, 6: True}
-    config(
-        r1,
-        "configure terminal\nno ip nht resolve-via-default\n"
-        "ipv6 nht resolve-via-default\n",
-    )
+    set_leaves(r1, "default", SET["default"])
     assert wait_state(r1, "datacenter") is None
-    written_ok(r1)
+    held_ok(r1)
 
     set_profile(r1, "traditional")
     assert running_profile(r1) == "traditional"
     assert wait_state(r1, "traditional") is None
-    written_ok(r1)
+    held_ok(r1)
 
 
 def test_profile_and_leaves_in_one_transaction(tgen):
     """The profile and red's leaves, set to the new profile's value, in one
-    transaction: red ends at its leaves, in both directions and families."""
+    commit: red ends at its leaves, in both directions and families."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     for profile in ("datacenter", "traditional"):
         on = RESOLVE[profile]
         SET["red"] = {4: on, 6: on}
-        restart_mgmtd_with(r1, profile, SET["red"])
+        edits_ok(
+            r1,
+            [
+                profile_edit(profile),
+                (
+                    "merge",
+                    SERVICES,
+                    {
+                        "frr-services:services": {
+                            "l3vpn": [
+                                {
+                                    "name": "red",
+                                    "frr-router:router": nht_tree(SET["red"]),
+                                }
+                            ]
+                        }
+                    },
+                ),
+            ],
+        )
         assert running_profile(r1) == profile
         assert wait_state(r1, profile) is None
-        written_ok(r1)
+        held_ok(r1)
 
 
 def sharp_state(router, vrf):
@@ -464,39 +448,35 @@ RELOAD = "/usr/lib/frr/frr-reload.py"
 RELOAD_FILE = "/tmp/nht-reload.conf"
 
 
-def nht_line(family, on):
-    return "%s%s nht resolve-via-default" % ("" if on else "no ", FAMILY[family][0])
-
-
 def reload_file(router, profile, drop, add):
-    """The saved configuration as a file to reload: without the
-    resolve-via-default lines of the VRFs of drop ("default" for the lines
-    outside a vrf block), with the lines of add ({vrf: {family: on}}), and
-    the profile in the section (None: no leaf)."""
+    """The saved configuration as a file to reload: without the leaves of
+    the VRFs of drop, with the leaves of add ({vrf: {family: on}}), and the
+    profile in the section (None: no leaf)."""
     router.vtysh_cmd("write memory")
     saved = router.cmd_raises("cat " + FRR_CONF)
     text, _, data = saved.partition("\n" + DIVIDER + "\n")
-    lines = []
-    vrf = "default"
-    for line in text.splitlines():
-        if line.startswith("vrf "):
-            vrf = line.split()[1]
-        elif line.startswith("exit-vrf"):
-            vrf = "default"
-        if vrf in drop and "nht resolve-via-default" in line:
-            continue
-        lines.append(line)
-        if line.startswith("vrf ") and vrf in add:
-            for family, on in sorted(add[vrf].items()):
-                lines.append(" " + nht_line(family, on))
-    for family, on in sorted(add.get("default", {}).items()):
-        lines.insert(0, nht_line(family, on))
     data = json.loads(data) if data.strip() else {}
+    l3vpns = data.setdefault("frr-services:services", {}).setdefault("l3vpn", [])
+    for vrf in sorted(set(drop) | set(add)):
+        entry = next((e for e in l3vpns if e["name"] == vrf), None)
+        if entry is None:
+            entry = {"name": vrf}
+            l3vpns.append(entry)
+        tree = entry.setdefault("frr-router:router", {})
+        nht = tree.setdefault("next-hop-tracking", {})
+        if vrf in drop:
+            for leaf in LEAF.values():
+                nht.pop(leaf, None)
+        for family, on in add.get(vrf, {}).items():
+            nht[LEAF[family]] = on
+        if not nht:
+            del tree["next-hop-tracking"]
+        if not tree:
+            del entry["frr-router:router"]
     data.pop("frr-defaults:defaults", None)
     if profile:
         data["frr-defaults:defaults"] = {"profile": "frr-defaults:" + profile}
-    section = DIVIDER + "\n" + json.dumps(data, indent=2) + "\n" if data else ""
-    return "\n".join(lines) + "\n" + section
+    return text + "\n" + DIVIDER + "\n" + json.dumps(data, indent=2) + "\n"
 
 
 def reload(router, mode, text):
@@ -512,8 +492,8 @@ def reload(router, mode, text):
 def reload_ok(router, profile, drop, add):
     """Reload the saved configuration changed by drop and add (reload_file()):
     a VRF of drop has its leaves unset and follows profile, one of add has
-    the leaves of its lines, an explicit `no` line among them. A second
-    reload of the same file finds nothing to change."""
+    the leaves of the file, a false one among them. A second reload of the
+    same file leaves every VRF as it was."""
     text = reload_file(router, profile, drop, add)
     reload(router, "reload", text)
     for vrf in drop:
@@ -522,22 +502,19 @@ def reload_ok(router, profile, drop, add):
         SET.setdefault(vrf, {}).update(families)
     assert running_profile(router) == (profile if profile else None)
     assert wait_state(router, profile or "traditional") is None
-    written_ok(router)
+    held_ok(router)
 
-    out = reload(router, "test", text)
-    changes = [line for line in out.splitlines() if "nht resolve-via-default" in line]
-    assert changes == [], out
     reload(router, "reload", text)
     assert wait_state(router, profile or "traditional") is None
-    written_ok(router)
+    held_ok(router)
 
 
 def test_reload_unsets_dropped_leaves_to_datacenter(tgen):
     """A reload of a file that no longer has a VRF's resolve-via-default
-    lines, `ip ...` or `no ip ...`, in the default VRF and in a named one,
-    returns their leaves to unset: under datacenter they resolve as the
-    profile says, and nothing is written for them. The explicit lines the
-    file adds, a `no` line among them, set their leaves."""
+    leaves, true or false, in the default VRF and in a named one, returns
+    them to unset: under datacenter they resolve as the profile says, and
+    mgmtd holds nothing for them. The leaves the file adds, a false one
+    among them, are set."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -548,9 +525,8 @@ def test_reload_unsets_dropped_leaves_to_datacenter(tgen):
 
 
 def test_reload_unsets_dropped_leaves_to_traditional(tgen):
-    """The other way: to traditional, the lines of red, green and the late
-    VRF dropped, an `ip ...` and a `no ipv6 ...` line added in the default
-    VRF."""
+    """The other way: to traditional, the leaves of red, green and the late
+    VRF dropped, IPv4 true and IPv6 false added in the default VRF."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
