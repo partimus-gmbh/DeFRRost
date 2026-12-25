@@ -12,6 +12,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn_import.h"
+#include "bgpd/bgp_evpn_import_plan.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
 #include "bgpd/bgp_rib_key.h"
 
@@ -569,6 +570,8 @@ struct bgp_evpn_info {
 	 * route is imported (bgp_evpn_vrf_rt2_strip_symmetric_set())
 	 */
 	bool rt2_strip_symmetric;
+	/* a tenant: the walk that is on its way is for it (evpn_vrfs_import()), else false */
+	bool import_marked;
 
 	/* PIP feature knob */
 	bool advertise_pip;
@@ -1162,9 +1165,9 @@ extern void bgp_evpn_unmap_vrf_from_its_rts(struct bgp *bgp_vrf);
 /*
  * The route targets of the IP-VRF bgp_vrf become want (the manual lists and
  * the auto modes) with the RFC 8365 form of its auto route targets per
- * direction, each direction in one transition: an import change uninstalls
- * what the old set imported and unmaps the VRF once, then maps the final
- * set and installs once; an export change updates the VRF's routes once
+ * direction, each direction in one transition: an import change maps the VRF
+ * to the final set, and one walk ends what that does not name and brings what
+ * it does; an export change updates the VRF's routes once
  * under the final set. A direction equal to what the VRF holds does
  * nothing. The entries of a changed list move into the VRF and want gets
  * the old ones: the caller frees what want holds after the call.
@@ -1251,6 +1254,12 @@ extern int update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_vni_advertise_global(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_vni_type3_originate(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
+/*
+ * One walk makes the imports of all the IP-VRFs of the list what their route
+ * targets and settings say now: prefixes, of the IP prefix routes too, not of
+ * the MAC/IP routes alone.
+ */
+extern void bgp_evpn_vrfs_import(const struct list *vrfs, bool prefixes);
 extern void bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf);
 /*
  * The local path of dest that publisher published (bgp_route.h,
@@ -1301,15 +1310,38 @@ extern struct bgp_dest *evpn_bd_node_get(struct evpn_bd *vpn, const struct prefi
 extern struct bgp_dest *evpn_bd_node_lookup(const struct evpn_bd *vpn, const struct prefix_evpn *p,
 					    const struct bgp_path_info *parent_pi);
 
-extern void bgp_evpn_import_route_in_vrfs(struct bgp_path_info *pi, int import);
+/* The ways an EVI or an IP-VRF is found by a route target of a route. */
+#define EVPN_RT_WAYS 2
+extern void evpn_evis_of_rt(struct bgp *bgp, const struct ecommunity *ecom, uint32_t i,
+			    struct list *evis[EVPN_RT_WAYS]);
+extern void evpn_vrfs_of_rt(struct bgp *bgp, const struct ecommunity *ecom, uint32_t i,
+			    struct list *vrfs[EVPN_RT_WAYS]);
+extern bool bgp_evpn_route_matches_macvrf_soo(struct bgp_path_info *pi,
+					      const struct prefix_evpn *evp);
+extern bool bgp_evpn_type5_route_is_vpn(const struct prefix_evpn *evp,
+					const struct bgp_path_info *pi);
+/*
+ * The copies of a received route, each written or ended in its place: for
+ * bgp_evpn_import_pass.c alone.
+ */
+extern void evpn_bd_copy_write(struct evpn_bd *vpn, enum evpn_import_part part,
+			       const struct prefix_evpn *p, struct bgp_path_info *parent_pi);
+extern void evpn_bd_copy_end(struct evpn_bd *vpn, enum evpn_import_part part,
+			     struct bgp_path_info *pi);
+extern bool evpn_vrf_takes(const struct bgp *bgp_vrf, const struct prefix_evpn *evp,
+			   struct bgp_path_info *parent_pi, struct ethaddr *rmac);
+extern void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
+				struct bgp_path_info *parent_pi, const struct ethaddr *rmac);
+extern void evpn_vrf_copy_end(struct bgp *bgp_vrf, struct bgp_path_info *pi);
+extern void evpn_type5_vpn_update(struct bgp *bgp, const struct prefix_evpn *evp,
+				  struct bgp_path_info *pi);
+extern void evpn_type5_vpn_end(const struct prefix_evpn *evp, struct bgp_path_info *pi);
 extern void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn,
 					      struct bgp_dest *rn, struct bgp_path_info *local_pi,
 					      const char *caller);
 extern bool bgp_evpn_vrf_import_ask(struct bgp *bgp_vrf, struct bgp_path_info *pi,
 				    enum evpn_vrf_import_answer *answer, struct ethaddr *rmac,
 				    bool *copy);
-extern void bgp_evpn_route_entry_install_if_vrf_match(struct bgp *bgp_vrf,
-						      struct bgp_path_info *pi, int install);
 extern void bgp_evpn_xxport_delete_ecomm(void *val);
 extern int bgp_evpn_route_target_cmp(struct ecommunity *ecom1,
 				     struct ecommunity *ecom2);

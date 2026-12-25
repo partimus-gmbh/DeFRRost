@@ -268,19 +268,9 @@ extern enum bgp_evpn_update_disposition bgp_evpn_update_validate(struct peer *pe
 								 const struct bgp_nlri *unreach);
 extern int bgp_nlri_parse_evpn(struct peer *peer, struct attr *attr, const struct bgp_nlri *packet,
 			       bool withdraw);
-extern int bgp_evpn_import_route(struct bgp *bgp, afi_t afi, safi_t safi,
-				 const struct prefix *p,
-				 struct bgp_path_info *ri);
-extern int bgp_evpn_unimport_route(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p,
-				   struct bgp_path_info *ri);
-extern void
-bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
-						struct ecommunity *old_soo,
-						struct ecommunity *new_soo);
 extern void bgp_evpn_own_address_gone(struct event *event);
-extern void
-bgp_filter_evpn_routes_upon_martian_change(struct bgp *bgp,
-					   enum bgp_martian_type martian_type);
+extern void bgp_filter_evpn_routes_upon_martian_change(struct bgp *bgp,
+						       enum bgp_martian_type martian_type);
 extern int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni,
 				    struct ethaddr *mac, struct ipaddr *ip,
 					int state);
@@ -348,8 +338,6 @@ extern enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_
 extern enum zclient_send_status evpn_zebra_uninstall(struct bgp *bgp, struct evpn_bd *vpn,
 						     const struct prefix_evpn *p,
 						     struct bgp_path_info *pi, bool is_sync);
-void uninstall_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
-				       struct bgp_path_info *parent_pi);
 extern void bgp_zebra_evpn_pop_items_from_announce_fifo(struct evpn_bd *vpn);
 extern void bgp_evpn_fill_rmac_nh_to_attr(struct bgp *bgp_vrf, struct attr *attr,
 					  struct prefix_evpn *evp, struct ipaddr *vtep_ip);
