@@ -53,6 +53,9 @@ CASES = [
     "not where EVPN went off while bgpd was away: the sweep of that VRF does nothing",
     "the stale time is over in a VRF: the client waits for the queue",
     "the VRF ends before that: nothing is left of the client",
+    "the end of a stale time leaves what the client said anew",
+    "that goes with its own time",
+    "in every order of sessions the end of a stale time ends its own restart alone",
 ]
 
 for case in CASES:

@@ -12,6 +12,9 @@
  * starts again. What zebra told the RIB is taken by the linker's wrap and
  * compared with what the kernel's messages call for.
  *
+ * What becomes of a route the kernel has of its own is asked for every pair of
+ * states of the addresses on its interface, beside those on another one.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -29,6 +32,7 @@
 #include "lib/vrf.h"
 
 #include "zebra/connected.h"
+#include "zebra/connected_rules.h"
 #include "zebra/interface.h"
 #include "zebra/redistribute.h"
 #include "zebra/rib.h"
@@ -55,6 +59,7 @@ void zebra_finalize(struct event *event)
 
 #define SLOTS	3
 #define IFINDEX 7
+#define ANOTHER 8
 #define RED	5
 
 /* an address of a scenario */
@@ -63,6 +68,8 @@ struct address {
 	const char *peer;
 	bool noprefixroute;
 	uint32_t metric;
+	/* IPv6: the kernel made it from another one of its subnet */
+	bool temporary;
 };
 
 struct scenario {
@@ -114,6 +121,8 @@ struct told {
 static struct told rib[32];
 static unsigned int nrib;
 static bool said_again;
+/* how often zebra looked for unicast routes of the kernel that are to make way */
+static unsigned int claims;
 
 /* what the RIB does wrong with what it is told, to see that the test sees it */
 enum fault {
@@ -206,8 +215,11 @@ void __wrap_rib_delete(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type, unsign
 
 /* zebra makes way for its own route */
 void __wrap_rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_t safi,
-					       vrf_id_t vrf_id, uint32_t table, int type)
+					       vrf_id_t vrf_id, uint32_t table, int type,
+					       ifindex_t ifindex)
 {
+	assert(ifindex == IFINDEX);
+	claims += safi == SAFI_UNICAST;
 	if (fault != KERNEL_KEPT)
 		rib_forget(rib_find(vrf_id, safi, type, p));
 }
@@ -299,13 +311,16 @@ static bool same_subnet(int i, int j)
 
 /* what the messages call for */
 
-/* IPv4: the first of its subnet that came. The others follow it. */
+/*
+ * IPv4: the first of its subnet that came. The others follow it. IPv6: each
+ * one but a temporary one, which has no route but that of its origin.
+ */
 static bool is_primary(int i)
 {
 	if (said.slot[i].heard == NOT_THERE)
 		return false;
 	if (subnet_of(i).family == AF_INET6)
-		return true;
+		return !scenario->address[i].temporary;
 	for (int j = 0; j < SLOTS && scenario->address[j].prefix; j++)
 		if (j != i && said.slot[j].heard != NOT_THERE && same_subnet(i, j) &&
 		    said.slot[j].since < said.slot[i].since)
@@ -316,16 +331,23 @@ static bool is_primary(int i)
 /* the address i asks for the route of its subnet, usable or not */
 static bool asks(int i)
 {
+	bool declined = false;
+
 	if (said.slot[i].heard == NOT_THERE && !said.slot[i].configured)
 		return false;
 	if (said.slot[i].heard != NOT_THERE && scenario->address[i].noprefixroute)
 		return false;
 	if (is_primary(i))
 		return true;
-	for (int j = 0; j < SLOTS && scenario->address[j].prefix; j++)
-		if (same_subnet(i, j) && is_primary(j) && scenario->address[j].noprefixroute)
-			return false;
-	return true;
+	for (int j = 0; j < SLOTS && scenario->address[j].prefix; j++) {
+		if (!same_subnet(i, j) || !is_primary(j))
+			continue;
+		if (!scenario->address[j].noprefixroute)
+			return true;
+		declined = true;
+	}
+	/* a secondary becomes the primary, a temporary address does not */
+	return !declined && !(said.slot[i].heard != NOT_THERE && scenario->address[i].temporary);
 }
 
 static bool usable(int i)
@@ -368,6 +390,15 @@ static bool subnet_asked(int i)
 {
 	for (int j = 0; j < SLOTS && scenario->address[j].prefix; j++)
 		if (same_subnet(i, j) && asks(j))
+			return true;
+	return false;
+}
+
+/* a usable address of the subnet leaves the route to the kernel */
+static bool subnet_left(int i)
+{
+	for (int j = 0; j < SLOTS && scenario->address[j].prefix; j++)
+		if (same_subnet(i, j) && usable(j) && !asks(j))
 			return true;
 	return false;
 }
@@ -466,7 +497,10 @@ static void kernel_says(int i, enum heard heard)
 	int flags = (a->noprefixroute ? ZEBRA_IFA_NOPREFIXROUTE : 0) |
 		    (has_peer ? ZEBRA_IFA_PEER : 0) |
 		    (heard == TENTATIVE ? ZEBRA_IFA_TENTATIVE : 0) |
-		    (heard == DUPLICATE ? ZEBRA_IFA_DADFAILED : 0);
+		    (heard == DUPLICATE ? ZEBRA_IFA_DADFAILED : 0) |
+		    (a->temporary ? ZEBRA_IFA_SECONDARY : 0);
+	/* zebra hears nothing new when the kernel says it again */
+	bool again = p.family == AF_INET6 && said.slot[i].heard == heard;
 
 	if (said.slot[i].heard != heard) {
 		said.slot[i].heard = heard;
@@ -482,7 +516,8 @@ static void kernel_says(int i, enum heard heard)
 	} else {
 		connected_add_ipv6(ifp, flags, &p.u.prefix6, NULL, p.prefixlen, NULL, a->metric);
 	}
-	up_event(i);
+	if (!again)
+		up_event(i);
 }
 
 static void kernel_deletes(int i)
@@ -555,7 +590,7 @@ static void kernel_route_comes(void)
 							   0, 0, 0, zvrf->table_id, 0, 0, 0, 0);
 
 	said.kernel_has = true;
-	if (!subnet_asked(0) && route_from(0) < 0) {
+	if ((!subnet_asked(0) || subnet_left(0)) && route_from(0) < 0) {
 		if (subnet_known(0))
 			said.kernel_route = ADOPTED_ROUTE;
 		else if (said.kernel_route == NO_ROUTE)
@@ -886,7 +921,125 @@ static const struct scenario scenarios[] = {
 	  .kernel_route = true },
 	{ "the IPv6 subnet of zeros",
 	  { { "::5/64", NULL, false, NONE }, { "::6/64", NULL, false, NONE } } },
+	{ "IPv6, a temporary address beside two others, one asks for no route",
+	  { { "2001:db8::1/64", NULL, true, NONE },
+	    { "2001:db8::2/64", NULL, false, NONE },
+	    { "2001:db8::3/64", NULL, false, NONE, true } },
+	  .dad = true,
+	  .kernel_route = true },
 };
+
+/* the states an address can be in, for the addresses of an interface */
+enum standing { NONE_THERE, USABLE, IN_DAD, DAD_FAILED, IS_DOWN, UNCONFIRMED, NSTANDINGS };
+
+static const char *const standing_names[NSTANDINGS] = {
+	"none", "usable", "tentative", "duplicate", "down", "unconfirmed",
+};
+
+/* one address that asks for its subnet's route, and one that asks for none */
+struct standings {
+	enum standing asks, declines;
+};
+
+/* the next of all of them, false: that was the last */
+static bool next_standings(struct standings *s)
+{
+	if (++s->asks < NSTANDINGS)
+		return true;
+	s->asks = NONE_THERE;
+	/* what the kernel said of an address goes with it */
+	return ++s->declines < UNCONFIRMED;
+}
+
+static void add_standing(struct interface *i, const char *prefix, enum standing standing, int flags)
+{
+	static const int confs[NSTANDINGS] = {
+		[USABLE] = ZEBRA_IFC_REAL,
+		[IN_DAD] = ZEBRA_IFC_REAL,
+		[DAD_FAILED] = ZEBRA_IFC_REAL,
+		[IS_DOWN] = ZEBRA_IFC_REAL | ZEBRA_IFC_DOWN,
+		[UNCONFIRMED] = ZEBRA_IFC_CONFIGURED,
+	};
+	struct connected *ifc;
+
+	if (standing == NONE_THERE)
+		return;
+	ifc = connected_new();
+	ifc->ifp = i;
+	ifc->conf = confs[standing];
+	ifc->flags = flags | (standing == IN_DAD ? ZEBRA_IFA_TENTATIVE : 0) |
+		     (standing == DAD_FAILED ? ZEBRA_IFA_DADFAILED : 0);
+	ifc->address = prefix_new();
+	assert(str2prefix(prefix, ifc->address));
+	if_connected_add_tail(i->connected, ifc);
+}
+
+static void set_standings(struct interface *i, const struct standings *s, bool ipv4)
+{
+	struct connected *ifc;
+
+	while ((ifc = if_connected_pop(i->connected)))
+		connected_free(&ifc);
+	add_standing(i, ipv4 ? "192.0.2.1/24" : "2001:db8::1/64", s->declines,
+		     ZEBRA_IFA_NOPREFIXROUTE);
+	/* for IPv4 it is the secondary of the other one */
+	add_standing(i, ipv4 ? "192.0.2.2/24" : "2001:db8::2/64", s->asks,
+		     ipv4 && s->declines ? ZEBRA_IFA_SECONDARY : 0);
+}
+
+/* what becomes of the kernel's route out of an interface with these addresses */
+static enum connected_kernel_route call_for(const struct standings *s, bool ipv4)
+{
+	/* beside one that asks for none a secondary has no say, nor has one not confirmed */
+	bool asks = s->asks && !(s->declines && (ipv4 || s->asks == UNCONFIRMED));
+
+	if (!s->asks && !s->declines)
+		return CONNECTED_KERNEL_KEEP;
+	if (asks && s->asks == USABLE)
+		return CONNECTED_KERNEL_DROP;
+	if (asks && s->declines != USABLE)
+		return CONNECTED_KERNEL_DROP;
+	return CONNECTED_KERNEL_ADOPT;
+}
+
+static bool every_pair(struct interface *another, bool ipv4)
+{
+	struct standings here, there;
+	struct prefix subnet;
+	bool ok = true;
+
+	assert(str2prefix(ipv4 ? "192.0.2.0/24" : "2001:db8::/64", &subnet));
+	memset(&here, 0, sizeof(here));
+	do {
+		set_standings(ifp, &here, ipv4);
+		memset(&there, 0, sizeof(there));
+		do {
+			enum connected_kernel_route route;
+
+			set_standings(another, &there, ipv4);
+			route = connected_kernel_route(vrfs[0], &subnet, IFINDEX);
+			if (ok && route != call_for(&here, ipv4)) {
+				printf("  %d, not %d: here %s asks, %s does not, there %s asks, %s does not\n",
+				       route, call_for(&here, ipv4), standing_names[here.asks],
+				       standing_names[here.declines], standing_names[there.asks],
+				       standing_names[there.declines]);
+				ok = false;
+			}
+			/* a gateway's, or one of several nexthops */
+			if (ok &&
+			    connected_kernel_route(vrfs[0], &subnet, 0) != CONNECTED_KERNEL_KEEP) {
+				printf("  a route of no single interface: here %s asks, there %s asks\n",
+				       standing_names[here.asks], standing_names[there.asks]);
+				ok = false;
+			}
+		} while (next_standings(&there));
+	} while (next_standings(&here));
+
+	memset(&here, 0, sizeof(here));
+	set_standings(ifp, &here, ipv4);
+	set_standings(another, &here, ipv4);
+	return ok;
+}
 
 /* a RIB that loses or keeps what it should not is seen, and named */
 static const struct {
@@ -912,6 +1065,7 @@ static void make_vrf(int i, vrf_id_t vrf_id, const char *name, uint32_t table_id
 
 int main(int argc, char **argv)
 {
+	struct interface *another;
 	unsigned int total = 0;
 
 	/* a crash keeps the results before it */
@@ -929,12 +1083,26 @@ int main(int argc, char **argv)
 	zif.ifp = ifp;
 	zif.ipv4_subnets = route_table_init();
 	ifp->info = &zif;
+	another = if_get_by_name("eth1", VRF_DEFAULT, VRF_DEFAULT_NAME);
+	if_set_index(another, ANOTHER);
 
 	for (size_t i = 0; i < array_size(scenarios); i++) {
 		check(scenarios[i].name, !walk(&scenarios[i]));
 		total += nstates;
 	}
 	printf("%u states\n", total);
+
+	check("IPv4: the addresses of its own interface decide on a route of the kernel",
+	      every_pair(another, true));
+	check("IPv6: the addresses of its own interface decide on a route of the kernel",
+	      every_pair(another, false));
+
+	parse(&scenarios[0]);
+	start();
+	claims = 0;
+	kernel_says(0, CONFIRMED);
+	check("the kernel's routes are looked for once when an address comes", claims == 1);
+	start();
 
 	for (fault = NO_FAULT + 1; fault < NFAULTS; fault++) {
 		const char *seen = walk(&scenarios[0]);

@@ -302,7 +302,8 @@ tests_zebra_test_zebra_client_queue_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_client_queue_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_client_queue_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_handle_commands \
 	-Wl,--wrap=frr_pthread_run -Wl,--wrap=frr_pthread_stop \
-	-Wl,--wrap=dplane_get_in_queue_len -Wl,--wrap=zebra_dplane_init
+	-Wl,--wrap=dplane_get_in_queue_len -Wl,--wrap=zebra_dplane_init \
+	-Wl,--wrap=yang_dnode_get_uint32
 tests_zebra_test_zebra_client_queue_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
