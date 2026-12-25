@@ -403,9 +403,12 @@ void rib_update_finish(void);
 int route_entry_update_nhe(struct route_entry *re,
 			   struct nhg_hash_entry *new_nhghe);
 
-/* NHG replace has happened, we have to update route_entry pointers to new one */
-int rib_handle_nhg_replace(struct nhg_hash_entry *old_entry,
-			   struct nhg_hash_entry *new_entry);
+/*
+ * The routes on old_entry are on new_entry from here on, which has its number. tell:
+ * they are decided and written again too, see nhg_life_tells().
+ */
+int rib_handle_nhg_replace(struct nhg_hash_entry *old_entry, struct nhg_hash_entry *new_entry,
+			   bool tell);
 
 #define route_entry_dump(prefix, src, re) _route_entry_dump(__func__, prefix, src, re)
 extern void _route_entry_dump(const char *func, union prefixconstptr pp,
@@ -555,8 +558,8 @@ extern void zebra_rib_queue_evpn_look(vrf_id_t tenant, unsigned int work);
 /*
  * The table of rn is the default VRF's again, and that VRF lends the device of
  * a downstream VNI from here on: an entry whose next hops name their tenants is
- * decided again. False for any other entry, nothing is done with it. One on a
- * group of a daemon is what the daemon says. The other way round a VRF that
+ * decided again, and one on a group of a daemon, which it stays on. False for
+ * any other entry, nothing is done with it. The other way round a VRF that
  * starts asks for a look at all that is in its tables.
  */
 extern bool rib_evpn_way_moved(struct route_node *rn, struct route_entry *re);

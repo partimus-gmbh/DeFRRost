@@ -1479,7 +1479,7 @@ static int nhg_ctx_process_new(struct nhg_ctx *ctx)
 		 * and we can unconditionally clean it up ourselves.
 		 */
 		old->refcnt++;
-		rib_handle_nhg_replace(old, nhe);
+		rib_handle_nhg_replace(old, nhe, false);
 
 		/*
 		 * Only the id table was released above.  `old` may also live
@@ -3402,6 +3402,17 @@ void nexthop_vrf_update(struct route_node *rn, struct route_entry *re, vrf_id_t 
 
 	re->vrf_id = vrf_id;
 
+	/*
+	 * The group of a daemon is what the daemon says, in every VRF, and a copy
+	 * would hear of no change of it. The route stays on it and is decided
+	 * again in the VRF that it is in now.
+	 */
+	if (re->nhe && PROTO_OWNED(re->nhe)) {
+		SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
+		rib_queue_add(rn);
+		return;
+	}
+
 	/* Make a local copy of the existing nhe, so we don't work on/modify
 	 * the shared nhe.
 	 */
@@ -4775,6 +4786,40 @@ bool zebra_nhg_proto_del(uint32_t id, int type)
 	return true;
 }
 
+/*
+ * Whether the group has the member in use. One that lost its device counts: the
+ * routes were decided with it, and nobody told them of the loss.
+ */
+static bool nhg_has_in_use(const struct nexthop *member)
+{
+	return CHECK_FLAG(member->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_LOST);
+}
+
+/* The first member in use from member on, NULL without one */
+static const struct nexthop *nhg_next_in_use(const struct nexthop *member)
+{
+	while (member && !nhg_has_in_use(member))
+		member = member->next;
+	return member;
+}
+
+/* Whether the routes on old, a daemon's group, have to be told that new is in its place */
+static bool nhg_replacement_tells(const struct nhg_hash_entry *old,
+				  const struct nhg_hash_entry *new)
+{
+	const struct nexthop *was = nhg_next_in_use(old->nhg.nexthop);
+	const struct nexthop *is = nhg_next_in_use(new->nhg.nexthop);
+	bool could = was, can = is, same;
+
+	while (was && is && nexthop_same(was, is)) {
+		was = nhg_next_in_use(was->next);
+		is = nhg_next_in_use(is->next);
+	}
+	same = !was && !is;
+	return nhg_life_tells(could, can, same,
+			      zrouter.zav.supports_nhgs && zebra_nhg_kernel_nexthops_enabled());
+}
+
 /* Add NHE from upper level proto */
 struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t instance,
 					   uint32_t zapi_session, uint32_t session,
@@ -4902,7 +4947,7 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t insta
 		 * and release `new` from the ID table.
 		 */
 		old->refcnt++;
-		rib_handle_nhg_replace(old, new);
+		rib_handle_nhg_replace(old, new, nhg_replacement_tells(old, new));
 
 		/*
 		 * Every reference left on `old` besides the pin (daemon

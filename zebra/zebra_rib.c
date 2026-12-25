@@ -556,24 +556,31 @@ done:
 	return ret;
 }
 
-int rib_handle_nhg_replace(struct nhg_hash_entry *old_entry,
-			   struct nhg_hash_entry *new_entry)
+int rib_handle_nhg_replace(struct nhg_hash_entry *old_entry, struct nhg_hash_entry *new_entry,
+			   bool tell)
 {
 	struct zebra_router_table *zrt;
 	struct route_node *rn;
 	struct route_entry *re, *next;
+	bool told;
 	int ret = 0;
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED || IS_ZEBRA_DEBUG_NHG_DETAIL)
-		zlog_debug("%s: replacing routes nhe (%u) OLD %p NEW %p",
-			   __func__, new_entry->id, new_entry, old_entry);
+		zlog_debug("%s: replacing routes nhe (%u) OLD %p NEW %p, %s", __func__,
+			   new_entry->id, old_entry, new_entry,
+			   tell ? "they are decided again" : "they stay as they are");
 
 	/* We have to do them ALL */
 	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables) {
 		for (rn = route_top(zrt->table); rn;
 		     rn = srcdest_route_next(rn)) {
+			told = false;
 			RNODE_FOREACH_RE_SAFE (rn, re, next) {
 				if (re->nhe && re->nhe == old_entry) {
+					if (tell) {
+						SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
+						told = true;
+					}
 					/*
 					 * If nhe_received points to old_entry,
 					 * migrate it to new_entry before
@@ -594,6 +601,9 @@ int rib_handle_nhg_replace(struct nhg_hash_entry *old_entry,
 								      new_entry);
 				}
 			}
+			/* also a prefix that waits: an entry is resolved only if it is marked */
+			if (told)
+				rib_queue_add(rn);
 		}
 	}
 
@@ -4132,7 +4142,7 @@ bool rib_evpn_way_moved(struct route_node *rn, struct route_entry *re)
 
 	while (nh && !CHECK_FLAG(nh->flags, NEXTHOP_FLAG_EVPN_NAMED))
 		nh = nh->next;
-	if (!nh || PROTO_OWNED(re->nhe))
+	if (!nh && !(re->nhe && PROTO_OWNED(re->nhe)))
 		return false;
 	SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 	rib_queue_add(rn);
