@@ -260,6 +260,7 @@ TestZebraServicesEntry.okfail("an address leaves a set, refused once: it goes")
 TestZebraServicesEntry.okfail(
     "an address leaves a set, refused once: one that somebody puts there stays"
 )
+TestZebraServicesEntry.okfail("a refusal behind an answer that was not clear")
 TestZebraServicesEntry.okfail("a filter that drops some frames: the node was ready")
 TestZebraServicesEntry.okfail(
     "a filter that drops some frames: the node waits if it may drop"

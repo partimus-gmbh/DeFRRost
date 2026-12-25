@@ -983,6 +983,7 @@ static const char *settle(const struct start *s)
 /* ---- one set ---- */
 
 static const struct start one_serves = { &addr, 1, 1 };
+static const struct start one_stands_by = { &addr, 1, 0 };
 
 static void state_is(const char *name, enum zsvc_mac_delivery want)
 {
@@ -2560,6 +2561,35 @@ static void addresses_change_hands(void)
 	same_mac_elsewhere(ZSVC_ALL_ACTIVE, "an all-active set elsewhere");
 }
 
+/*
+ * The answer to an add is not clear, and the next one is refused: nobody knows
+ * what filter is there
+ */
+static void refusal_behind_unclear(void)
+{
+	struct zsvc_kobj *o = NULL, **i;
+	char buf[256] = "";
+
+	begin(&one_stands_by);
+	pass();
+	darr_foreach_p (zsvc_kobjs, i)
+		if ((*i)->kind == ZSVC_KF && (*i)->req.op && (*i)->op_want)
+			o = *i;
+	if (o) {
+		zreq_track_sent(o->track);
+		zsvc_kobj_seen(o, ZSVC_K_OUT, NULL);
+		zsvc_kobj_result(o, 0);
+		pass();
+		if (o->req.op && o->op_want) {
+			zsvc_kobj_result(o, EBUSY);
+			zsvc_kobj_refusal(o, buf, sizeof(buf));
+		}
+	}
+	say("a refusal behind an answer that was not clear",
+	    strstr(buf, "this node may drop the frames for the MAC"));
+	services_reset();
+}
+
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
 int main(int argc, char **argv)
@@ -2598,6 +2628,7 @@ int main(int argc, char **argv)
 	entry_unclear();
 	entry_other_way();
 	addresses_leave();
+	refusal_behind_unclear();
 	filter_of_unknown_match(false);
 	filter_of_unknown_match(true);
 	filter_left_and_served("a left filter and a set that serves", false, false);

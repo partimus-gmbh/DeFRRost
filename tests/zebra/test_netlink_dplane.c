@@ -171,10 +171,24 @@ static pthread_mutex_t clock_mtx = PTHREAD_MUTEX_INITIALIZER;
 static bool clock_held;
 static int64_t clock_usec;
 
+/*
+ * What withdrawn_late is for has gone while the batch with it is under way: once
+ * the kernel is said to have the message in front of it, that of late_behind
+ */
+static struct zreq_track *late_behind, *withdrawn_late;
+
+static void withdraw_late(void)
+{
+	if (late_behind && withdrawn_late && zreq_track_look(late_behind).place == ZREQ_SENT)
+		zreq_track_withdraw(&withdrawn_late);
+}
+
 int clock_gettime(clockid_t id, struct timespec *ts)
 {
 	int64_t usec;
 	bool held;
+
+	withdraw_late();
 
 	pthread_mutex_lock(&clock_mtx);
 	held = clock_held;
@@ -6172,6 +6186,37 @@ static void request_withdrawn(void)
 	free_results(r, 4);
 }
 
+/* The same for one whose message is in the batch already */
+static void request_withdrawn_in_a_batch(void)
+{
+	struct zebra_tc_filter f[4] = { filter(20), filter(21), filter(22), filter(23) };
+	struct zebra_dplane_ctx *r[5];
+
+	fk_clear(fk_default);
+	gate_hold();
+	for (int i = 0; i < 4; i++) {
+		f[i].track = zreq_track_new();
+		dplane_tc_filter_add(&f[i]);
+	}
+	late_behind = f[0].track;
+	withdrawn_late = f[2].track;
+	gate_open();
+	take_results(r, 5);
+	assert(!withdrawn_late);
+	late_behind = NULL;
+	for (int i = 0; i < fk[FK_OUT].nlog; i++)
+		assert(fk[FK_OUT].log[i].handle != 22);
+	assert(fk[FK_OUT].sends == 2);
+	for (int i = 0; i < 4; i++) {
+		assert(dplane_ctx_tc_filter_get_handle(r[1 + i]) == 20u + i);
+		assert(dplane_ctx_get_status(r[1 + i]) ==
+		       (i == 2 ? ZEBRA_DPLANE_REQUEST_FAILURE : ZEBRA_DPLANE_REQUEST_SUCCESS));
+		if (i != 2)
+			zreq_track_leave(&f[i].track);
+	}
+	free_results(r, 5);
+}
+
 static void fdb_br_events(void)
 {
 	const struct zfdb_br_operation op = { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } };
@@ -8014,6 +8059,7 @@ static const struct {
 	{ "request_tracked", request_tracked },
 	{ "request_tracked_behind_a_batch", request_tracked_behind_a_batch },
 	{ "request_withdrawn", request_withdrawn },
+	{ "request_withdrawn_in_a_batch", request_withdrawn_in_a_batch },
 	{ "fdb_dev_rows_heard", fdb_dev_rows_heard },
 	{ "bridge_read_vlans", bridge_read_vlans },
 	{ "fdb_br_rows_heard", fdb_br_rows_heard },
