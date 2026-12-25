@@ -125,6 +125,9 @@ static void dp_fact_dev(const struct zevpn_dev_record *rec, void *arg)
 	dev->ifindex = rec->ifindex;
 	dev->record = rec->incarnation;
 	dev->kind = dp_kind(rec);
+	if ((rec->kind == ZEBRA_IF_VLAN || rec->kind == ZEBRA_IF_MACVLAN) &&
+	    rec->link_state == ZEVPN_LINK_INDEX)
+		dev->lower = rec->link;
 	switch (rec->attachment.state) {
 	case ZEVPN_MASTER_NONE:
 		dev->bridge_known = true;
@@ -449,11 +452,15 @@ static struct zevpn_dp_view dp_view(void)
 	};
 }
 
-/* A state that is not in force and lasts gets a line in the log, one for each reason. */
-static void dp_tell_lasting(const struct zevpn_dp_view *view)
+/*
+ * A state that is not in force and lasts gets a line in the log, one for each
+ * reason. What the filters do not cover gets one at once, and one when it is over.
+ */
+static void dp_tell_log(const struct zevpn_dp_view *view)
 {
 	const struct zevpn_dp_es *fact;
 	struct zevpn_dp_verdict verdict;
+	enum zevpn_dp_warning warning;
 	struct zebra_evpn_es *es;
 	struct listnode *node;
 
@@ -464,6 +471,9 @@ static void dp_tell_lasting(const struct zevpn_dp_view *view)
 		zevpn_dp_verdict(&verdict, view, fact, dp.now);
 		if (zevpn_dp_lasting_step(&es->dp_lasting, &verdict, dp.loop.start_over))
 			zebra_evpn_mh_dp_es_log(es, &verdict);
+		warning = zevpn_dp_warned_step(&es->dp_warned, &verdict.uncovered);
+		if (warning != ZEVPN_DP_WARNING_NONE)
+			zebra_evpn_mh_dp_es_warn(es, &verdict.uncovered);
 	}
 }
 
@@ -520,7 +530,7 @@ static void dp_pass_end(void)
 		zlog_debug("segment filters: a pass over %u devices took %" PRId64 " us, %u writes",
 			   dp.pass.look_count, dp.pass.ended - dp.pass.began,
 			   (unsigned int)darr_len(plan.writes));
-	dp_tell_lasting(&view);
+	dp_tell_log(&view);
 	zevpn_dp_sending_begin(&dp.sending, &plan, view.facts);
 	event.plan = &dp.sending.plan;
 	event.facts = view.facts;
@@ -731,8 +741,10 @@ static int dp_qdiscs_listed(bool done)
 void zebra_evpn_mh_dp_es_changed(struct zebra_evpn_es *es)
 {
 	/* a peer can keep it, and what lasts when it comes back is told anew */
-	if (!CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL))
+	if (!CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL)) {
 		zevpn_dp_lasting_over(&es->dp_lasting);
+		es->dp_warned = ZEVPN_DP_REASON_START;
+	}
 	es->dp_changes.now = ++dp.changes;
 	dp.facts.stale = true;
 	dp.ring_change = true;
