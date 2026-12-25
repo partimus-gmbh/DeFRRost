@@ -3,162 +3,117 @@
 Fuzzing
 =======
 
-This page describes the fuzzing targets and supported fuzzers available in FRR
-and how to use them. Familiarity with fuzzing techniques and tools is assumed.
+This page describes the fuzzing harnesses of the packet parsers, how to run
+them and how to add one. Familiarity with fuzzing techniques and with
+`libFuzzer <https://llvm.org/docs/LibFuzzer.html>`_ is assumed.
 
 Overview
 --------
 
-It is well known that networked applications tend to be difficult to fuzz on
-their network-facing attack surfaces. Approaches involving actual network
-transmission tend to be slow and are subject to intermediate devices and
-networking stacks which tend to drop fuzzed packets, especially if the fuzzing
-surface covers IP itself. Some time was spent on fuzzing FRR this way with some
-mediocre results but attention quickly turned towards skipping the actual
-networking and instead adding fuzzing targets directly in the packet processing
-code for use by more traditional in- and out-of-process fuzzers. Results from
-this approach have been very fruitful.
+A harness is a small program under :file:`tests/fuzz/` that calls one parser of
+one daemon in process. It opens no socket and starts no daemon. The daemon's
+code is unchanged and holds no code for the fuzzer.
 
-The patches to add fuzzing targets are kept in a separate git branch. Typically
-it is better to keep them in the main branch so they are kept up to date and do
-not need to be constantly synchronized with the main codebase. Unfortunately,
-changes to FRR to support fuzzing necessarily extend far beyond the
-entrypoints. Checksums must be disarmed, interactions with the kernel must be
-skipped, sockets and files must be avoided, desired under/overflows must be
-marked, etc. There are the usual ``LD_PRELOAD`` libraries to emulate these
-things (preeny et al) but FRR is a very kernel-reliant program and these
-libraries tend to create annoying problems when used with FRR for whatever
-reason. Keeping this code in the main codebase is cluttering, difficult to work
-with / around, and runs the risk of accidentally introducing bugs even if
-``#ifdef``'d out. Consequently it's in a separate branch that is rebased on
-``master`` from time to time.
+The program is built in one of two ways:
 
+* With ``--enable-fuzzing`` it is a libFuzzer program, and all of FRR is
+  instrumented for coverage and built with AddressSanitizer and
+  UndefinedBehaviorSanitizer. This needs clang.
+* In every other build it is an ordinary unit program.
+  :file:`tests/fuzz/replay.c` is its ``main()`` and gives it the stored inputs, so
+  ``make check`` runs every input that once was a finding. Such a build
+  reports a memory error only if it was configured with
+  ``--enable-address-sanitizer``, and undefined behavior only with
+  ``--enable-undefined-sanitizer``.
 
-Code
-----
+Files
+-----
 
-The git branch with fuzzing targets is located here:
+.. code-block:: none
 
-https://github.com/FRRouting/frr/tree/fuzz
+   tests/fuzz/common.am             what all harnesses share, includes DAEMON.am
+   tests/fuzz/DAEMON.am             the harnesses of one daemon
+   tests/fuzz/fuzz.h, fuzz.c        helpers: logging off, allocation counters
+   tests/fuzz/replay.c              main() without libFuzzer
+   tests/fuzz/test_fuzz_TARGET.c    a harness
+   tests/fuzz/test_fuzz_TARGET.py   its replay with the unit programs
+   tests/fuzz/TARGET.dict           its dictionary, if it has one
+   tests/fuzz/seeds/TARGET/         valid inputs a run starts from
+   tests/fuzz/regressions/TARGET/   minimized inputs that once were a finding
 
-To build libFuzzer targets, pass ``--enable-libfuzzer`` to ``configure``.
-To build AFL targets, compile with ``afl-clang`` as usual.
+Running a harness
+-----------------
 
-Fuzzing with sanitizers is strongly recommended, especially ASAN, which you can
-enable by passing ``--enable-address-sanitizer`` to ``configure``.
+.. code-block:: console
 
-Suggested UBSAN flags: ``-fsanitize-recover=unsigned-integer-overflow,implicit-conversion -fsanitize=unsigned-integer-overflow,implicit-conversion,nullability-arg,nullability-assign,nullability-return``
-Recommended cflags: ``-Wno-all -g3 -O3 -funroll-loops``
+   CC=clang ./configure --enable-fuzzing ...
+   make
+   make tests/fuzz/test_fuzz_TARGET
+   mkdir corpus
+   tests/fuzz/test_fuzz_TARGET -max_total_time=900 -max_len=4096 \
+       -dict=tests/fuzz/TARGET.dict corpus tests/fuzz/seeds/TARGET
 
-Design
-------
+New inputs go into the first directory, :file:`corpus`. If the ``clippy`` that
+the build makes for itself stops in a sanitizer, give the build one of an
+ordinary build with ``--with-clippy=PATH``.
 
-All fuzzing targets have support for libFuzzer and AFL. This is done by writing
-the target as a libFuzzer entrypoint (``LLVMFuzzerTestOneInput()``) and calling
-it from the AFL entrypoint in ``main()``. New targets should use this rule.
+Undefined behavior ends the process, like a memory error does: the harness sets
+``halt_on_error=1`` for UndefinedBehaviorSanitizer itself. Four of its checks
+are off because FRR's libraries fail them by design, :file:`configure.ac` names
+them with the reason.
 
-When adding AFL entrypoints, it's a good idea to use AFL persistent mode for
-better performance. Grep ``bgpd/bgp_main.c`` for ``__AFL_INIT()`` for an
-example of how to do this in FRR. Typically it involves moving all internal
-daemon setup into a setup function. Then this setup function is called exactly
-once for the lifetime of the process. In ``LLVMFuzzerTestOneInput()`` this
-means you need to call it at the start of the function protected by a static
-boolean that is set to true, since that function is your entrypoint. You also
-need to call it prior to ``__AFL_INIT()`` in ``main()`` because ``main()`` is
-your entrypoint in the AFL case.
+A finding is written to a file ``crash-...``. The same program replays it, with
+libFuzzer or without:
 
-Adding support to daemons
-^^^^^^^^^^^^^^^^^^^^^^^^^
+.. code-block:: console
 
-This section describes how to add entrypoints to daemons that do not have any
-yet.
+   tests/fuzz/test_fuzz_TARGET crash-...
+   tests/fuzz/test_fuzz_TARGET -minimize_crash=1 -max_total_time=60 crash-...
 
-Because libFuzzer has its own ``main()`` function, when adding fuzzing support
-to a daemon that doesn't have any targets already, ``main()`` needs to be
-``#ifdef``'d out like so:
+The minimized input goes into :file:`tests/fuzz/regressions/TARGET/`, with a name
+that says what it is, in the commit that fixes the defect.
 
-.. code:: c
+Adding a harness
+----------------
 
-   #ifndef FUZZING_LIBFUZZER
+:file:`tests/fuzz/test_fuzz_prefix.c` is the smallest example. A harness has two
+functions:
 
-   int main(int argc, char **argv)
-   {
-   ...
-   }
+``LLVMFuzzerInitialize()``
+   runs once. It calls ``fuzz_init()`` and then sets up what the parser needs of
+   the daemon, for example a BGP instance and a peer.
 
-   #endif /* FUZZING_LIBFUZZER */
+``LLVMFuzzerTestOneInput()``
+   runs once for each input and returns 0. Everything one input leaves behind is
+   freed or reset before it returns. If it is not, a finding depends on the
+   inputs before it and the stored file does not show it again.
 
+If the parser takes options besides the packet (negotiated capabilities, the
+address family), take them from the first bytes of the input, and say so in the
+comment at the top of the harness.
 
-The ``FUZZING_LIBFUZZER`` macro is set by ``--enable-libfuzzer``.
+``fuzz_mem_mark()`` and ``fuzz_mem_check()`` around the parser compare FRR's own
+allocation counters and abort with the names of the memory types that hold more
+or less than before the input. This finds objects that AddressSanitizer's leak
+check does not report because a table still refers to them. A type that may keep
+memory by design, for example the bucket array of a hash that grew, is excluded
+in ``LLVMFuzzerInitialize()`` with ``fuzz_mem_ignore()``.
 
-Because libFuzzer can only be linked into daemons that have
-``LLVMFuzzerTestOneInput()`` implemented, we can't pass ``-fsanitize=fuzzer``
-to all daemons in ``AM_CFLAGS``. It needs to go into a variable specific to
-each daemon. Since it can be thought of as a kind of sanitizer, for daemons
-that have libFuzzer support there are now individual flags variables for those
-daemons named ``DAEMON_SAN_FLAGS`` (e.g. ``BGPD_SAN_FLAGS``,
-``ZEBRA_SAN_FLAGS``). This variable has the contents of the generic
-``SAN_FLAGS`` plus any fuzzing-related flags. It is used in daemons'
-``subdir.am`` in place of ``SAN_FLAGS``. Daemons that don't support libFuzzer
-still use ``SAN_FLAGS``. If you want to add fuzzing support to a daemon you
-need to do this flag variable conversion; look at ``configure.ac`` for
-examples, it is fairly straightforward. Remember to update ``subdir.am`` to use
-the new variable.
+In :file:`tests/fuzz/DAEMON.am`:
 
-Do note that when fuzzing is enabled, ``SAN_FLAGS`` gains
-``-fsanitize=fuzzer-no-link``; the result is that all daemons are instrumented
-for fuzzing but only the ones with ``LLVMFuzzerTestOneInput()`` actually get
-linked with libFuzzer.
+.. code-block:: make
 
+   if BGPD
+   check_PROGRAMS += tests/fuzz/test_fuzz_TARGET
+   else
+   PYTEST_IGNORE += --ignore=fuzz/test_fuzz_TARGET.py
+   endif
+   tests_fuzz_test_fuzz_TARGET_CFLAGS = $(FUZZ_CFLAGS)
+   tests_fuzz_test_fuzz_TARGET_CPPFLAGS = $(FUZZ_CPPFLAGS)
+   tests_fuzz_test_fuzz_TARGET_LDFLAGS = $(FUZZ_LDFLAGS)
+   tests_fuzz_test_fuzz_TARGET_LDADD = $(BGP_TEST_LDADD)
+   tests_fuzz_test_fuzz_TARGET_SOURCES = tests/fuzz/test_fuzz_TARGET.c $(FUZZ_SOURCES)
+   EXTRA_DIST += tests/fuzz/test_fuzz_TARGET.py
 
-Targets
--------
-
-A given daemon can have lots of different paths that are interesting to fuzz.
-There's not really a great way to handle this, most fuzzers assume the program
-has one entrypoint. The approach taken in FRR for multiple entrypoints is to
-control which path is taken within ``LLVMFuzzerTestOneInput()`` using
-``#ifdef`` and passing whatever controlling macro definition you want. Take a
-look at that function for the daemon you're interested in fuzzing, pick the
-target, add ``#define MY_TARGET 1`` somewhere before the ``#ifdef`` switch,
-recompile.
-
-.. list-table:: Fuzzing Targets
-
-   * - Daemon
-     - Target
-     - Fuzzers
-   * - bgpd
-     - packet parser
-     - libfuzzer, afl
-   * - ospfd
-     - packet parser
-     - libfuzzer, afl
-   * - pimd
-     - packet parser
-     - libfuzzer, afl
-   * - vrrpd
-     - packet parser
-     - libfuzzer, afl
-   * - vrrpd
-     - zapi parser
-     - libfuzzer, afl
-   * - zebra
-     - netlink
-     - libfuzzer, afl
-   * - zebra
-     - zserv / zapi
-     - libfuzzer, afl
-
-
-Fuzzer Notes
-------------
-
-Some interesting seed corpuses for various daemons are available `here
-<https://github.com/qlyoung/frr-fuzz/tree/master/samples>`_.
-
-For libFuzzer, you need to pass ``-rss_limit_mb=0`` if you are fuzzing with
-ASAN enabled, as you should.
-
-For AFL, afl++ is strongly recommended; afl proper isn't really maintained
-anymore.
+A dictionary is added to ``EXTRA_DIST`` as well. The Python file is a copy of :file:`tests/fuzz/test_fuzz_prefix.py`. It takes the
+target from its own name and fails if the target has no stored input.

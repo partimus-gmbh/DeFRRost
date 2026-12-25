@@ -1,0 +1,160 @@
+# IS-IS PDUs, see test_fuzz_isisd_pdu.c
+
+# fixed headers
+# L1 LAN hello
+"\x83\x1b\x01\x00\x0f\x01\x00\x00"
+# L2 LAN hello
+"\x83\x1b\x01\x00\x10\x01\x00\x00"
+# point-to-point hello
+"\x83\x14\x01\x00\x11\x01\x00\x00"
+# L1 LSP
+"\x83\x1b\x01\x00\x12\x01\x00\x00"
+# L2 LSP
+"\x83\x1b\x01\x00\x14\x01\x00\x00"
+# L1 CSNP
+"\x83\x21\x01\x00\x18\x01\x00\x00"
+# L2 CSNP
+"\x83\x21\x01\x00\x19\x01\x00\x00"
+# L1 PSNP
+"\x83\x11\x01\x00\x1a\x01\x00\x00"
+# L2 PSNP
+"\x83\x11\x01\x00\x1b\x01\x00\x00"
+
+# system IDs of the neighbor and of the router
+"\x00\x00\x00\x00\x00\x02"
+"\x00\x00\x00\x00\x00\x01"
+
+# type and length of each TLV
+# area addresses
+"\x01\x04"
+# narrow reach
+"\x02\x0c"
+# LAN neighbors
+"\x06\x06"
+# padding
+"\x08\x08"
+# LSP entries
+"\x09\x10"
+# authentication
+"\x0a\x11"
+# ESN
+"\x0b\x0c"
+# purge originator
+"\x0d\x07"
+# extended reach
+"\x16\x0b"
+# SRv6 locator
+"\x1b\x12"
+# narrow IP reach
+"\x80\x0c"
+# protocols
+"\x81\x02"
+# narrow external IP reach
+"\x82\x0c"
+# IPv4 address
+"\x84\x04"
+# TE router ID
+"\x86\x04"
+# extended IP reach
+"\x87\x08"
+# hostname
+"\x89\x08"
+# SRLG
+"\x8a\x14"
+# IPv6 SRLG
+"\x8b\x2c"
+# IPv6 TE router ID
+"\x8c\x10"
+# spine-leaf
+"\x96\x05"
+# MT reach
+"\xde\x0d"
+# MT router info
+"\xe5\x04"
+# IPv6 address
+"\xe8\x10"
+# global IPv6 address
+"\xe9\x10"
+# MT IP reach
+"\xeb\x0a"
+# IPv6 reach
+"\xec\x0e"
+# MT IPv6 reach
+"\xed\x10"
+# three-way adjacency
+"\xf0\x0f"
+# router capability
+"\xf2\x05"
+
+# type and length of the sub-TLVs
+# admin group
+"\x03\x04"
+# link identifiers
+"\x04\x08"
+# SRv6 End SID
+"\x05\x14"
+# local address
+"\x06\x04"
+# remote address
+"\x08\x04"
+# maximum bandwidth
+"\x09\x04"
+# reservable bandwidth
+"\x0a\x04"
+# unreserved bandwidth
+"\x0b\x20"
+# local IPv6 address
+"\x0c\x10"
+# remote IPv6 address
+"\x0d\x10"
+# extended admin group
+"\x0e\x04"
+# ASLA
+"\x10\x08"
+# TE metric
+"\x12\x03"
+# algorithms
+"\x13\x01"
+# SRLB
+"\x16\x09"
+# MSD
+"\x17\x02"
+# remote AS
+"\x18\x04"
+# remote ASBR
+"\x19\x04"
+# flex-algo definition
+"\x1a\x04"
+# adjacency SID
+"\x1f\x05"
+# LAN adjacency SID
+"\x20\x0b"
+# delay
+"\x21\x04"
+# delay range
+"\x22\x08"
+# delay variation
+"\x23\x04"
+# loss
+"\x24\x04"
+# residual bandwidth
+"\x25\x04"
+# available bandwidth
+"\x26\x04"
+# utilized bandwidth
+"\x27\x04"
+# SRv6 End.X SID
+"\x2b\x16"
+# SRv6 LAN End.X SID
+"\x2c\x1c"
+# SRGB
+"\x02\x09"
+# SID or label
+"\x01\x03"
+# SID structure
+"\x01\x04"
+
+# authentication types: cleartext, RFC 5310, HMAC-MD5
+"\x0a\x05\x01fuzz"
+"\x0a\x23\x03\x00\x01"
+"\x0a\x11\x36"

@@ -3819,6 +3819,13 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 	if (bgp_evpn_route_rmac_self_check(bgp_vrf, evp, parent_pi))
 		return uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, parent_pi);
 
+	/*
+	 * A host on a segment of this node is reached there. The segment can
+	 * have become local after the route was imported.
+	 */
+	if (bgp_evpn_skip_vrf_import_of_local_es(bgp_vrf, evp, parent_pi, 1))
+		return uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, parent_pi);
+
 	memset(pp, 0, sizeof(struct prefix));
 	ip_prefix_from_evpn_prefix(evp, pp);
 
@@ -4716,10 +4723,7 @@ int bgp_evpn_route_entry_install_if_vrf_match(struct bgp *bgp_vrf,
 		return 0;
 
 	if (is_route_matching_for_vrf(bgp_vrf, pi)) {
-		/* don't import hosts that are locally attached */
-		if (install && (bgp_evpn_skip_vrf_import_of_local_es(
-					bgp_vrf, evp, pi, install) ||
-				bgp_evpn_route_matches_macvrf_soo(pi, evp)))
+		if (install && bgp_evpn_route_matches_macvrf_soo(pi, evp))
 			return 0;
 
 		if (install)
@@ -5136,11 +5140,6 @@ static int install_uninstall_route_in_vrfs(struct bgp *bgp_def, afi_t afi,
 
 	for (ALL_LIST_ELEMENTS(vrfs, node, nnode, bgp_vrf)) {
 		int ret;
-
-		/* don't import hosts that are locally attached */
-		if (install && bgp_evpn_skip_vrf_import_of_local_es(
-				       bgp_vrf, evp, pi, install))
-			return 0;
 
 		if (install)
 			ret = install_evpn_route_entry_in_vrf(bgp_vrf, evp, pi);

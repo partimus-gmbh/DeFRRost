@@ -96,7 +96,8 @@ static void *cluster_hash_alloc(void *p)
 
 	if (cluster->length) {
 		cluster->list = XMALLOC(MTYPE_CLUSTER_VAL, val->length);
-		memcpy(cluster->list, val->list, val->length);
+		/* the key's list is the received octets, which have no alignment */
+		memcpy(cluster->list, (const uint8_t *)val->list, val->length);
 	} else
 		cluster->list = NULL;
 

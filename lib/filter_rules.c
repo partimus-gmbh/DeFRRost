@@ -6,8 +6,8 @@
 /*
  * The rules of frr-filter that read the tree only, see filter_rules.h.
  * They walk the nodes of a list, never an XPath made of its keys: a name
- * may hold any character. mgmtd runs them on the lists a commit changes
- * (lib/filter_nb.c, frr_filter_cli_info).
+ * may hold any character. mgmtd and every process with the lists run them on
+ * those a commit changes (filter_validate_candidate() of lib/filter_nb.c).
  */
 
 #include <zebra.h>
@@ -112,25 +112,6 @@ static int acl_values_pos_qsort(const void *a, const void *b)
 static bool acl_values_same(const struct acl_values *a, const struct acl_values *b)
 {
 	return !a->overflow && !b->overflow && acl_values_cmp(a, b) == 0;
-}
-
-bool filter_rules_acl_dup(const struct lyd_node *entry, int64_t *seq)
-{
-	struct acl_values own, other;
-	const struct lyd_node *sibling;
-
-	acl_values_get(entry, 0, &own);
-	LY_LIST_FOR (lyd_first_sibling(entry), sibling) {
-		if (sibling == entry || sibling->schema != entry->schema)
-			continue;
-		acl_values_get(sibling, 0, &other);
-		if (!acl_values_same(&own, &other))
-			continue;
-		if (seq)
-			*seq = other.sequence;
-		return true;
-	}
-	return false;
 }
 
 bool filter_rules_plist_lengths_ok(const struct lyd_node *entry, char *errmsg, size_t errmsg_len)

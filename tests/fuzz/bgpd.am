@@ -1,0 +1,93 @@
+# fuzzing harnesses of bgpd
+
+FUZZ_BGP_LDFLAGS = $(FUZZ_LDFLAGS) \
+	-Wl,--wrap=bgp_event_update \
+	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_getsockname \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=_event_add_event \
+	-Wl,--wrap=_event_add_timer \
+	-Wl,--wrap=_event_add_timer_msec \
+	# end
+FUZZ_BGP_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/fuzz/bgp_world.c \
+	$(FUZZ_SOURCES) \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+FUZZ_BGP_SCHEMA = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+noinst_HEADERS += tests/fuzz/bgp_world.h
+
+
+if BGPD
+check_PROGRAMS += tests/fuzz/test_fuzz_bgp_open
+else
+PYTEST_IGNORE += --ignore=fuzz/test_fuzz_bgp_open.py
+endif
+tests_fuzz_test_fuzz_bgp_open_CFLAGS = $(FUZZ_CFLAGS)
+tests_fuzz_test_fuzz_bgp_open_CPPFLAGS = $(FUZZ_CPPFLAGS)
+tests_fuzz_test_fuzz_bgp_open_LDFLAGS = $(FUZZ_BGP_LDFLAGS)
+tests_fuzz_test_fuzz_bgp_open_LDADD = $(BGP_TEST_LDADD)
+tests_fuzz_test_fuzz_bgp_open_SOURCES = tests/fuzz/test_fuzz_bgp_open.c $(FUZZ_BGP_SOURCES)
+nodist_tests_fuzz_test_fuzz_bgp_open_SOURCES = $(FUZZ_BGP_SCHEMA)
+EXTRA_DIST += \
+	tests/fuzz/bgp_open.dict \
+	tests/fuzz/test_fuzz_bgp_open.py \
+	# end
+
+
+if BGPD
+check_PROGRAMS += tests/fuzz/test_fuzz_bgp_attr
+else
+PYTEST_IGNORE += --ignore=fuzz/test_fuzz_bgp_attr.py
+endif
+tests_fuzz_test_fuzz_bgp_attr_CFLAGS = $(FUZZ_CFLAGS)
+tests_fuzz_test_fuzz_bgp_attr_CPPFLAGS = $(FUZZ_CPPFLAGS)
+tests_fuzz_test_fuzz_bgp_attr_LDFLAGS = $(FUZZ_BGP_LDFLAGS)
+tests_fuzz_test_fuzz_bgp_attr_LDADD = $(BGP_TEST_LDADD)
+tests_fuzz_test_fuzz_bgp_attr_SOURCES = tests/fuzz/test_fuzz_bgp_attr.c $(FUZZ_BGP_SOURCES)
+nodist_tests_fuzz_test_fuzz_bgp_attr_SOURCES = $(FUZZ_BGP_SCHEMA)
+EXTRA_DIST += \
+	tests/fuzz/bgp_attr.dict \
+	tests/fuzz/test_fuzz_bgp_attr.py \
+	# end
+
+
+if BGPD
+check_PROGRAMS += tests/fuzz/test_fuzz_bgp_update
+else
+PYTEST_IGNORE += --ignore=fuzz/test_fuzz_bgp_update.py
+endif
+tests_fuzz_test_fuzz_bgp_update_CFLAGS = $(FUZZ_CFLAGS)
+tests_fuzz_test_fuzz_bgp_update_CPPFLAGS = $(FUZZ_CPPFLAGS)
+tests_fuzz_test_fuzz_bgp_update_LDFLAGS = $(FUZZ_BGP_LDFLAGS)
+tests_fuzz_test_fuzz_bgp_update_LDADD = $(BGP_TEST_LDADD)
+tests_fuzz_test_fuzz_bgp_update_SOURCES = tests/fuzz/test_fuzz_bgp_update.c $(FUZZ_BGP_SOURCES)
+nodist_tests_fuzz_test_fuzz_bgp_update_SOURCES = $(FUZZ_BGP_SCHEMA)
+EXTRA_DIST += \
+	tests/fuzz/bgp_update.dict \
+	tests/fuzz/test_fuzz_bgp_update.py \
+	# end
+
+
+if BGPD
+check_PROGRAMS += tests/fuzz/test_fuzz_bgp_nlri
+else
+PYTEST_IGNORE += --ignore=fuzz/test_fuzz_bgp_nlri.py
+endif
+tests_fuzz_test_fuzz_bgp_nlri_CFLAGS = $(FUZZ_CFLAGS)
+tests_fuzz_test_fuzz_bgp_nlri_CPPFLAGS = $(FUZZ_CPPFLAGS)
+tests_fuzz_test_fuzz_bgp_nlri_LDFLAGS = $(FUZZ_BGP_LDFLAGS)
+tests_fuzz_test_fuzz_bgp_nlri_LDADD = $(BGP_TEST_LDADD)
+tests_fuzz_test_fuzz_bgp_nlri_SOURCES = tests/fuzz/test_fuzz_bgp_nlri.c $(FUZZ_BGP_SOURCES)
+nodist_tests_fuzz_test_fuzz_bgp_nlri_SOURCES = $(FUZZ_BGP_SCHEMA)
+EXTRA_DIST += \
+	tests/fuzz/bgp_nlri.dict \
+	tests/fuzz/test_fuzz_bgp_nlri.py \
+	# end

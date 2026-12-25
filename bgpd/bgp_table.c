@@ -137,8 +137,9 @@ static void bgp_dest_free(struct bgp_table *rt, struct route_node *rn, struct bg
 
 	if (dest->ls_nlri) {
 		if (rt && rt->bgp && rt->bgp->ls_info)
-			bgp_ls_nlri_hash_del(&rt->bgp->ls_info->nlri_hash, dest->ls_nlri);
-		bgp_ls_nlri_free(dest->ls_nlri);
+			bgp_ls_nlri_drop(rt->bgp->ls_info, dest->ls_nlri);
+		else
+			bgp_ls_nlri_free(dest->ls_nlri);
 	}
 
 	/*

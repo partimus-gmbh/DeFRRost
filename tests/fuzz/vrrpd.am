@@ -1,0 +1,17 @@
+# fuzzing harnesses of vrrpd
+
+if VRRPD
+check_PROGRAMS += tests/fuzz/test_fuzz_vrrp
+else
+PYTEST_IGNORE += --ignore=fuzz/test_fuzz_vrrp.py
+endif
+tests_fuzz_test_fuzz_vrrp_CFLAGS = $(FUZZ_CFLAGS)
+tests_fuzz_test_fuzz_vrrp_CPPFLAGS = $(FUZZ_CPPFLAGS)
+tests_fuzz_test_fuzz_vrrp_LDFLAGS = $(FUZZ_LDFLAGS)
+tests_fuzz_test_fuzz_vrrp_LDADD = $(ALL_TESTS_LDADD)
+tests_fuzz_test_fuzz_vrrp_SOURCES = \
+	tests/fuzz/test_fuzz_vrrp.c \
+	vrrpd/vrrp_packet.c \
+	$(FUZZ_SOURCES) \
+	# end
+EXTRA_DIST += tests/fuzz/test_fuzz_vrrp.py

@@ -18,16 +18,6 @@
 #include "lib/plist_int.h"
 #include "lib/routemap.h"
 
-/* the tree-only rules live in lib/filter_rules.c */
-static enum nb_error prefix_list_length_validate(struct nb_cb_modify_args *args)
-{
-	const struct lyd_node *entry = yang_dnode_get_parent(args->dnode, "entry");
-
-	if (filter_rules_plist_lengths_ok(entry, args->errmsg, args->errmsg_len))
-		return NB_OK;
-	return NB_ERR_VALIDATION;
-}
-
 /**
  * Sets prefix list entry to blank value.
  *
@@ -156,12 +146,6 @@ static void cisco_unset_addr_mask(struct in_addr *addr, struct in_addr *mask)
 {
 	addr->s_addr = INADDR_ANY;
 	mask->s_addr = CISCO_BIN_HOST_WILDCARD_MASK;
-}
-
-/* The entry of the value dnode repeats another entry of its list. */
-static bool acl_entry_is_dup(const struct lyd_node *dnode)
-{
-	return filter_rules_acl_dup(yang_dnode_get_parent(dnode, "entry"), NULL);
 }
 
 /*
@@ -323,17 +307,6 @@ lib_access_list_entry_ipv4_prefix_modify(struct nb_cb_modify_args *args)
 	struct filter_zebra *fz;
 	struct filter *f;
 
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -370,17 +343,6 @@ lib_access_list_entry_ipv4_exact_match_modify(struct nb_cb_modify_args *args)
 	struct filter_zebra *fz;
 	struct filter *f;
 
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -415,17 +377,6 @@ lib_access_list_entry_host_modify(struct nb_cb_modify_args *args)
 {
 	struct filter_cisco *fc;
 	struct filter *f;
-
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -490,17 +441,6 @@ lib_access_list_entry_network_address_modify(struct nb_cb_modify_args *args)
 	struct filter_cisco *fc;
 	struct filter *f;
 
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -522,17 +462,6 @@ lib_access_list_entry_network_mask_modify(struct nb_cb_modify_args *args)
 	struct filter_cisco *fc;
 	struct filter *f;
 
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -553,17 +482,6 @@ lib_access_list_entry_source_any_create(struct nb_cb_create_args *args)
 {
 	struct filter_cisco *fc;
 	struct filter *f;
-
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -603,17 +521,6 @@ static int lib_access_list_entry_destination_host_modify(
 {
 	struct filter_cisco *fc;
 	struct filter *f;
-
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -682,17 +589,6 @@ static int lib_access_list_entry_destination_network_address_modify(
 	struct filter_cisco *fc;
 	struct filter *f;
 
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -714,17 +610,6 @@ static int lib_access_list_entry_destination_network_mask_modify(
 	struct filter_cisco *fc;
 	struct filter *f;
 
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -745,17 +630,6 @@ static int lib_access_list_entry_destination_any_create(
 {
 	struct filter_cisco *fc;
 	struct filter *f;
-
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -795,17 +669,6 @@ static int lib_access_list_entry_ipv6_host_modify(struct nb_cb_modify_args *args
 {
 	struct filter_cisco *fc;
 	struct filter *f;
-
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -872,17 +735,6 @@ static int lib_access_list_entry_ipv6_network_address_modify(struct nb_cb_modify
 	struct filter_cisco *fc;
 	struct filter *f;
 
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -903,17 +755,6 @@ static int lib_access_list_entry_ipv6_network_mask_modify(struct nb_cb_modify_ar
 	struct filter_cisco *fc;
 	struct filter *f;
 
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -933,17 +774,6 @@ static int lib_access_list_entry_ipv6_source_any_create(struct nb_cb_create_args
 {
 	struct filter_cisco *fc;
 	struct filter *f;
-
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -982,17 +812,6 @@ static int lib_access_list_entry_ipv6_destination_host_modify(struct nb_cb_modif
 {
 	struct filter_cisco *fc;
 	struct filter *f;
-
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -1061,17 +880,6 @@ lib_access_list_entry_ipv6_destination_network_address_modify(struct nb_cb_modif
 	struct filter_cisco *fc;
 	struct filter *f;
 
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -1092,17 +900,6 @@ static int lib_access_list_entry_ipv6_destination_network_mask_modify(struct nb_
 	struct filter_cisco *fc;
 	struct filter *f;
 
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
-
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -1122,17 +919,6 @@ static int lib_access_list_entry_ipv6_destination_any_create(struct nb_cb_create
 {
 	struct filter_cisco *fc;
 	struct filter *f;
-
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -1173,17 +959,6 @@ static int lib_access_list_entry_any_create(struct nb_cb_create_args *args)
 	struct filter_zebra *fz;
 	struct filter *f;
 	int type;
-
-	/* Don't allow duplicated values. */
-	if (args->event == NB_EV_VALIDATE) {
-		if (acl_entry_is_dup(args->dnode)) {
-			snprintfrr(args->errmsg, args->errmsg_len,
-				   "duplicated access list value: %s",
-				   yang_dnode_get_string(args->dnode, NULL));
-			return NB_ERR_VALIDATION;
-		}
-		return NB_OK;
-	}
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -1483,10 +1258,6 @@ lib_prefix_list_entry_ipv6_prefix_destroy(struct nb_cb_destroy_args *args)
 static int lib_prefix_list_entry_ipv4_prefix_length_greater_or_equal_modify(
 	struct nb_cb_modify_args *args)
 {
-	if (args->event == NB_EV_VALIDATE
-	    && prefix_list_length_validate(args) != NB_OK)
-		return NB_ERR_VALIDATION;
-
 	if (args->event == NB_EV_VALIDATE) {
 		const struct lyd_node *plist_dnode =
 			yang_dnode_get_parent(args->dnode, "prefix-list");
@@ -1520,10 +1291,6 @@ static int lib_prefix_list_entry_ipv4_prefix_length_greater_or_equal_destroy(
 static int lib_prefix_list_entry_ipv4_prefix_length_lesser_or_equal_modify(
 	struct nb_cb_modify_args *args)
 {
-	if (args->event == NB_EV_VALIDATE
-	    && prefix_list_length_validate(args) != NB_OK)
-		return NB_ERR_VALIDATION;
-
 	if (args->event == NB_EV_VALIDATE) {
 		const struct lyd_node *plist_dnode =
 			yang_dnode_get_parent(args->dnode, "prefix-list");
@@ -1557,10 +1324,6 @@ static int lib_prefix_list_entry_ipv4_prefix_length_lesser_or_equal_destroy(
 static int lib_prefix_list_entry_ipv6_prefix_length_greater_or_equal_modify(
 	struct nb_cb_modify_args *args)
 {
-	if (args->event == NB_EV_VALIDATE
-	    && prefix_list_length_validate(args) != NB_OK)
-		return NB_ERR_VALIDATION;
-
 	if (args->event == NB_EV_VALIDATE) {
 		const struct lyd_node *plist_dnode =
 			yang_dnode_get_parent(args->dnode, "prefix-list");
@@ -1594,10 +1357,6 @@ static int lib_prefix_list_entry_ipv6_prefix_length_greater_or_equal_destroy(
 static int lib_prefix_list_entry_ipv6_prefix_length_lesser_or_equal_modify(
 	struct nb_cb_modify_args *args)
 {
-	if (args->event == NB_EV_VALIDATE
-	    && prefix_list_length_validate(args) != NB_OK)
-		return NB_ERR_VALIDATION;
-
 	if (args->event == NB_EV_VALIDATE) {
 		const struct lyd_node *plist_dnode =
 			yang_dnode_get_parent(args->dnode, "prefix-list");
@@ -1687,8 +1446,13 @@ static int lib_prefix_list_entry_any_destroy(struct nb_cb_destroy_args *args)
 }
 
 /* clang-format off */
+static int filter_validate_candidate(const struct nb_config *candidate,
+				     const struct nb_config_cbs *changes, char *errmsg,
+				     size_t errmsg_len);
+
 const struct frr_yang_module_info frr_filter_info = {
 	.name = "frr-filter",
+	.validate_candidate = filter_validate_candidate,
 	.nodes = {
 		{
 			.xpath = "/frr-filter:lib/access-list",
@@ -2026,10 +1790,11 @@ static const struct lyd_node *filter_changed_list(const struct nb_config *candid
 }
 
 /*
- * mgmtd holds the lists without callbacks and hands them to every process
- * that applies them: it refuses what each of them would refuse, also when
- * no process is connected yet (a start from per-daemon files). A list the
- * commit does not change is not checked again.
+ * The rules of lib/filter_rules.h, for mgmtd, which holds the lists without
+ * callbacks, and for every process that applies them: mgmtd refuses what each
+ * of them would refuse, also when no process is connected yet (a start from
+ * per-daemon files). A list is checked once in a commit, not once for each of
+ * its entries, and one the commit does not change is not checked.
  */
 static int filter_validate_candidate(const struct nb_config *candidate,
 				     const struct nb_config_cbs *changes, char *errmsg,

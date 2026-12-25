@@ -1,0 +1,2 @@
+The inputs that once ended a fuzzing harness, one directory per target.
+See doc/developer/fuzzing.rst.

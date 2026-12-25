@@ -34,12 +34,14 @@
  * none. The values and the route targets also in every pair inside one
  * hold of a commit. The value set and set back before the removed copies are
  * reaped. Then routes whose copy is not what an import would make now: an IP
- * prefix route that goes to the VPN table and has no copy in the tenant, and
- * the MAC/IP route of a host that moved to a local Ethernet segment, which
- * keeps the copy of before. Then hosts whose segment becomes local or ends
- * while their routes are unreachable, left out by the site of origin or
- * stored: the received path says it once it is imported. Last the value as the commit of a tree writes it,
- * alone and together with the import route targets.
+ * prefix route that goes to the VPN table and has no copy in the tenant.
+ * Then the hosts of a local Ethernet segment, of which no tenant holds a
+ * copy: the host moved there, or the segment became local under it, with an
+ * EVI or without one, or left LACP bypass. Then hosts whose segment becomes
+ * local or ends while their routes are unreachable, left out by the site of
+ * origin or stored: the received path says it once it is imported, and the
+ * path selected is the one that wins with it. Last the value as the commit of
+ * a tree writes it, alone and together with the import route targets.
  */
 
 #include <zebra.h>
@@ -113,6 +115,12 @@ struct route {
 	const esi_t *esi;
 	/* an IP prefix route without the encapsulation, it goes to the VPN table */
 	bool vpn;
+	/* one of the neighbor's paths of the route, 0: its only one */
+	uint32_t path_id;
+	/* 0: 100 */
+	uint32_t local_pref;
+	/* the neighbor knows the host by proxy */
+	bool proxy;
 
 	/* the received path and what it held at the last check */
 	struct bgp_path_info *pi;
@@ -278,6 +286,8 @@ static void put_nlri(struct stream *s, const struct route *r)
 		length = 8 + 10 + 4 + 1 + bytes + bytes + 3;
 	else
 		length = 8 + 10 + 4 + 1 + 6 + 1 + bytes + 3 + (r->l3label ? 3 : 0);
+	if (r->path_id)
+		stream_putl(s, r->path_id);
 	stream_putc(s, evp.prefix.route_type);
 	stream_putc(s, length);
 	stream_put(s, prd.val, 8);
@@ -341,7 +351,7 @@ static void put_attributes(struct stream *s, const struct route *r)
 	stream_putc(s, BGP_ATTR_FLAG_TRANS);
 	stream_putc(s, BGP_ATTR_LOCAL_PREF);
 	stream_putc(s, 4);
-	stream_putl(s, 100);
+	stream_putl(s, r->local_pref ? r->local_pref : 100);
 
 	stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS);
 	stream_putc(s, BGP_ATTR_EXT_COMMUNITIES);
@@ -363,6 +373,12 @@ static void put_attributes(struct stream *s, const struct route *r)
 		stream_putc(s, ECOMMUNITY_ENCODE_EVPN);
 		stream_putc(s, ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC);
 		stream_put(s, r->rmac, ETH_ALEN);
+	}
+	if (r->proxy) {
+		stream_putc(s, ECOMMUNITY_ENCODE_EVPN);
+		stream_putc(s, ECOMMUNITY_EVPN_SUBTYPE_ND);
+		stream_putc(s, ECOMMUNITY_EVPN_SUBTYPE_PROXY_FLAG);
+		stream_put(s, NULL, 5);
 	}
 	stream_putc_at(s, at, stream_get_endp(s) - start);
 
@@ -896,8 +912,7 @@ static void vpn_prefix_cases(void)
 
 /*
  * Hosts whose peer moves them to an Ethernet segment that is local here and
- * linked to the tenant already: an accepting tenant keeps the copies of
- * before, a tenant that strips has none.
+ * linked to the tenant already: no tenant holds a copy of them there.
  */
 static struct route moving_hosts[] = {
 	{ .name = "MAC/IP IPv4 of a moving host",
@@ -928,7 +943,7 @@ static bool host_copies(const char *what, unsigned int due)
 	return beside_copies(what, moving_hosts, array_size(moving_hosts), due);
 }
 
-/* An accepting tenant with a copy of each host, which is on the local segment. */
+/* An accepting tenant that had a copy of each host, which is on the local segment. */
 static void hosts_moved(void)
 {
 	restart(false);
@@ -937,7 +952,6 @@ static void hosts_moved(void)
 	hosts_receive(&local_esi);
 	given("the hosts on the local segment",
 	      CHECK_FLAG(bgp_attr_get_es_flags(moving_hosts[0].pi->attr), ATTR_ES_IS_LOCAL));
-	given("the copies of before the move", host_copies("the move", 1));
 }
 
 static void local_segment_cases(void)
@@ -963,6 +977,11 @@ static void local_segment_cases(void)
 	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
 	es = bgp_evpn_es_find(&local_esi);
 	given("a local segment linked to the tenant", es && listcount(es->es_vrf_list) == 1);
+
+	restart(false);
+	hosts_receive(NULL);
+	hosts_receive(&local_esi);
+	check("a host that moved to a local segment", host_copies("the move", 0));
 
 	hosts_moved();
 	strip();
@@ -1081,6 +1100,136 @@ static void segment_change_cases(void)
 		beside_withdraw(&moving_hosts[i]);
 	UNSET_FLAG(from->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
 	bgp_evpn_local_es_del(base, &esi);
+}
+
+/*
+ * A segment that becomes local or ends under the copies of its hosts: with
+ * the EVI of a bridge domain or without one, and by LACP bypass, in which the
+ * segment counts as remote.
+ */
+static void segment_copies_cases(void)
+{
+	struct ipaddr vtep;
+	char name[200];
+	esi_t esi;
+
+	str2ipaddr("192.0.2.1", &vtep);
+	str_to_esi("03:00:00:5e:00:53:00:00:00:03", &esi);
+	restart(false);
+	hosts_receive(&esi);
+	given("a copy of each host on a remote segment", host_copies("the start", 1));
+
+	for (int evi = 0; evi < 2; evi++) {
+		const char *with = evi ? "with an EVI" : "without an EVI";
+
+		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true);
+		if (evi)
+			bgp_evpn_local_es_evi_add(base, &esi, L2VNI);
+		snprintfrr(name, sizeof(name), "a segment %s in LACP bypass", with);
+		check(name, host_copies("the bypass", 1));
+		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+		snprintfrr(name, sizeof(name), "the end of LACP bypass of a segment %s", with);
+		check(name, host_copies("the end of the bypass", 0));
+		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true);
+		snprintfrr(name, sizeof(name), "LACP bypass again of a segment %s", with);
+		check(name, host_copies("the bypass", 1));
+		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+		if (evi)
+			bgp_evpn_local_es_evi_del(base, &esi, L2VNI);
+		bgp_evpn_local_es_del(base, &esi);
+		snprintfrr(name, sizeof(name), "the end of a local segment %s", with);
+		check(name, host_copies("the end of the segment", 1));
+	}
+
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	check("a segment that becomes local without an EVI", host_copies("the add", 0));
+	bgp_evpn_local_es_del(base, &esi);
+
+	for (size_t i = 0; i < array_size(moving_hosts); i++)
+		beside_withdraw(&moving_hosts[i]);
+	drain(base);
+	drain(red);
+}
+
+/* The path of r that the EVPN table selected, by its identifier: 0 for none. */
+static uint32_t selected_path(const struct route *r)
+{
+	struct bgp_path_info *pi;
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+	struct bgp_dest *dest;
+	uint32_t id = 0;
+
+	drain(base);
+	key_of(r, &evp, &prd);
+	dest = bgp_safi_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN,
+				    (struct prefix *)&evp, &prd);
+	for (pi = dest ? bgp_dest_get_bgp_path_info(dest) : NULL; pi; pi = pi->next)
+		if (bgp_path_is_selected(pi))
+			id = pi->addpath_rx_id;
+	if (dest)
+		bgp_dest_unlock_node(dest);
+	return id;
+}
+
+/*
+ * Two paths of one host on one segment, of a neighbor that knows it by proxy
+ * and one that has it. The first is preferred, but on a local segment the
+ * second wins: a change of the segment selects again.
+ */
+static void segment_selection_cases(void)
+{
+	enum { ITSELF = 1, BY_PROXY = 2 };
+	static struct route paths[] = {
+		{ .name = "MAC/IP of the host itself",
+		  .address = "10.1.1.7/32",
+		  .mac = 7,
+		  .l3label = L3VNI,
+		  .rmac = &peer_rmac,
+		  .path_id = ITSELF },
+		{ .name = "MAC/IP of the host by proxy",
+		  .address = "10.1.1.7/32",
+		  .mac = 7,
+		  .l3label = L3VNI,
+		  .rmac = &peer_rmac,
+		  .path_id = BY_PROXY,
+		  .local_pref = 200,
+		  .proxy = true },
+	};
+	const uint32_t add_path = PEER_CAP_ADDPATH_AF_RX_ADV | PEER_CAP_ADDPATH_AF_TX_RCV;
+	struct ipaddr vtep;
+	esi_t esi;
+
+	str2ipaddr("192.0.2.1", &vtep);
+	str_to_esi("03:00:00:5e:00:53:00:00:00:04", &esi);
+	restart(false);
+	SET_FLAG(from->af_cap[AFI_L2VPN][SAFI_EVPN], add_path);
+	for (size_t i = 0; i < array_size(paths); i++) {
+		paths[i].esi = &esi;
+		receive(&paths[i]);
+	}
+	given("the preferred path selected on a remote segment",
+	      selected_path(&paths[0]) == BY_PROXY);
+
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	check("a segment becomes local: the path of the host itself is selected",
+	      selected_path(&paths[0]) == ITSELF);
+	bgp_evpn_local_es_del(base, &esi);
+	check("the segment ends: the preferred path is selected",
+	      selected_path(&paths[0]) == BY_PROXY);
+
+	site_own();
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	site_none();
+	check("a segment local since the site of origin left the paths out: the selection",
+	      selected_path(&paths[0]) == ITSELF);
+
+	for (size_t i = 0; i < array_size(paths); i++)
+		withdraw(&paths[i]);
+	UNSET_FLAG(from->af_cap[AFI_L2VPN][SAFI_EVPN], add_path);
+	bgp_evpn_local_es_del(base, &esi);
+	drain(base);
+	drain(red);
 }
 
 /* A value set while the instance has no L3VNI decides the first import of its add. */
@@ -1280,6 +1429,8 @@ int main(int argc, char **argv)
 	vpn_prefix_cases();
 	local_segment_cases();
 	segment_change_cases();
+	segment_copies_cases();
+	segment_selection_cases();
 	commit_both_cases();
 	commit_cases();
 

@@ -1,0 +1,35 @@
+# fuzzing harnesses of isisd
+
+if ISISD
+check_PROGRAMS += tests/fuzz/test_fuzz_isisd_tlvs
+else
+PYTEST_IGNORE += --ignore=fuzz/test_fuzz_isisd_tlvs.py
+endif
+tests_fuzz_test_fuzz_isisd_tlvs_CFLAGS = $(FUZZ_CFLAGS)
+tests_fuzz_test_fuzz_isisd_tlvs_CPPFLAGS = $(FUZZ_CPPFLAGS)
+tests_fuzz_test_fuzz_isisd_tlvs_LDFLAGS = $(FUZZ_LDFLAGS)
+tests_fuzz_test_fuzz_isisd_tlvs_LDADD = $(ISISD_TEST_LDADD)
+tests_fuzz_test_fuzz_isisd_tlvs_SOURCES = tests/fuzz/test_fuzz_isisd_tlvs.c $(FUZZ_SOURCES)
+EXTRA_DIST += \
+	tests/fuzz/test_fuzz_isisd_tlvs.py \
+	tests/fuzz/isisd_tlvs.dict \
+	# end
+
+
+if ISISD
+check_PROGRAMS += tests/fuzz/test_fuzz_isisd_pdu
+else
+PYTEST_IGNORE += --ignore=fuzz/test_fuzz_isisd_pdu.py
+endif
+tests_fuzz_test_fuzz_isisd_pdu_CFLAGS = $(FUZZ_CFLAGS)
+tests_fuzz_test_fuzz_isisd_pdu_CPPFLAGS = $(FUZZ_CPPFLAGS)
+tests_fuzz_test_fuzz_isisd_pdu_LDFLAGS = $(FUZZ_LDFLAGS) \
+	-Wl,--wrap=frr_daemon_state_load,--wrap=frr_daemon_state_save
+tests_fuzz_test_fuzz_isisd_pdu_LDADD = $(ISISD_TEST_LDADD)
+tests_fuzz_test_fuzz_isisd_pdu_SOURCES = tests/fuzz/test_fuzz_isisd_pdu.c $(FUZZ_SOURCES)
+nodist_tests_fuzz_test_fuzz_isisd_pdu_SOURCES = yang/frr-isisd.yang.c
+noinst_HEADERS += tests/fuzz/test_fuzz_isisd_pdu.h
+EXTRA_DIST += \
+	tests/fuzz/test_fuzz_isisd_pdu.py \
+	tests/fuzz/isisd_pdu.dict \
+	# end

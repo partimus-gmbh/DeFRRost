@@ -799,7 +799,7 @@ static void format_item_ext_subtlvs(struct isis_ext_subtlvs *exts, struct sbuf *
 
 			arr_adj_json = json_object_new_array();
 			json_object_object_add(json, "lanAdjSid", arr_adj_json);
-			for (lan = (struct isis_lan_adj_sid *)exts->adj_sid.head; lan;
+			for (lan = (struct isis_lan_adj_sid *)exts->lan_sid.head; lan;
 			     lan = lan->next) {
 				if (((mtid == ISIS_MT_IPV4_UNICAST) && (lan->family != AF_INET)) ||
 				    ((mtid == ISIS_MT_IPV6_UNICAST) && (lan->family != AF_INET6)))
@@ -1379,7 +1379,7 @@ static int unpack_item_ext_subtlv_asla(uint16_t mtid, uint8_t subtlv_len, struct
 	readable -= ISIS_SUBSUBTLV_HDR_SIZE;
 	if (readable < asla->standard_apps_length + asla->user_def_apps_length) {
 		TLV_SIZE_MISMATCH(log, indent, "ASLA");
-		XFREE(MTYPE_ISIS_SUBTLV, asla);
+		isis_tlvs_del_asla_free(asla);
 		stream_forward_getp(s, readable);
 		return -1;
 	}
@@ -1390,7 +1390,7 @@ static int unpack_item_ext_subtlv_asla(uint16_t mtid, uint8_t subtlv_len, struct
 			 ASLA_APP_IDENTIFIER_BIT_MAX_LENGTH, asla->standard_apps_length,
 			 asla->user_def_apps_length);
 		stream_forward_getp(s, readable);
-		XFREE(MTYPE_ISIS_SUBTLV, asla);
+		isis_tlvs_del_asla_free(asla);
 		return -1;
 	}
 
@@ -1408,7 +1408,7 @@ static int unpack_item_ext_subtlv_asla(uint16_t mtid, uint8_t subtlv_len, struct
 		if (readable < ISIS_SUBSUBTLV_HDR_SIZE) {
 			TLV_SIZE_MISMATCH(log, indent, "ASLA Sub TLV");
 			stream_forward_getp(s, readable);
-			XFREE(MTYPE_ISIS_SUBTLV, asla);
+			isis_tlvs_del_asla_free(asla);
 			return -1;
 		}
 
@@ -1419,7 +1419,7 @@ static int unpack_item_ext_subtlv_asla(uint16_t mtid, uint8_t subtlv_len, struct
 		if (subsubtlv_len > readable) {
 			TLV_SIZE_MISMATCH(log, indent, "ASLA Sub TLV");
 			stream_forward_getp(s, readable);
-			XFREE(MTYPE_ISIS_SUBTLV, asla);
+			isis_tlvs_del_asla_free(asla);
 			return -1;
 		}
 
@@ -3374,7 +3374,7 @@ static void format_item_oldstyle_ip_reach(uint16_t mtid, struct isis_item *i, st
 		json_object_object_get_ex(json, "oldIpReachStyle", &array_json);
 		if (!array_json) {
 			array_json = json_object_new_array();
-			json_object_object_add(json, "oldIpReachStyle", old_json);
+			json_object_object_add(json, "oldIpReachStyle", array_json);
 		}
 		json_object_array_add(array_json, old_json);
 		json_object_string_add(old_json, "prefix",
@@ -7904,6 +7904,15 @@ bool isis_tlvs_area_addresses_match(struct isis_tlvs *tlvs, struct iso_address_l
 	return false;
 }
 
+/* An array of the adjacency for as many entries as the hello has, NULL for none. */
+static void *adj_info_resize(void *array, size_t size)
+{
+	if (size)
+		return XREALLOC(MTYPE_ISIS_ADJACENCY_INFO, array, size);
+	XFREE(MTYPE_ISIS_ADJACENCY_INFO, array);
+	return NULL;
+}
+
 static void tlvs_area_addresses_to_adj(struct isis_tlvs *tlvs, struct isis_adjacency *adj,
 				       bool *changed)
 {
@@ -7913,8 +7922,8 @@ static void tlvs_area_addresses_to_adj(struct isis_tlvs *tlvs, struct isis_adjac
 		*changed = true;
 		adj->area_address_count = tlvs->area_addresses.count;
 		adj->area_addresses =
-			XREALLOC(MTYPE_ISIS_ADJACENCY_INFO, adj->area_addresses,
-				 adj->area_address_count * sizeof(*adj->area_addresses));
+			adj_info_resize(adj->area_addresses,
+					adj->area_address_count * sizeof(*adj->area_addresses));
 
 		for (; oc < adj->area_address_count; oc++) {
 			adj->area_addresses[oc].addr_len = 0;
@@ -8001,8 +8010,8 @@ static void tlvs_ipv4_addresses_to_adj(struct isis_tlvs *tlvs, struct isis_adjac
 		*changed = true;
 		adj->ipv4_address_count = tlvs->ipv4_address.count;
 		adj->ipv4_addresses =
-			XREALLOC(MTYPE_ISIS_ADJACENCY_INFO, adj->ipv4_addresses,
-				 adj->ipv4_address_count * sizeof(*adj->ipv4_addresses));
+			adj_info_resize(adj->ipv4_addresses,
+					adj->ipv4_address_count * sizeof(*adj->ipv4_addresses));
 
 		for (; oc < adj->ipv4_address_count; oc++)
 			memset(&adj->ipv4_addresses[oc], 0, sizeof(adj->ipv4_addresses[oc]));
@@ -8041,8 +8050,9 @@ static void tlvs_ipv6_addresses_to_adj(struct isis_tlvs *tlvs, struct isis_adjac
 
 		*changed = true;
 		adj->ll_ipv6_count = tlvs->ipv6_address.count;
-		adj->ll_ipv6_addrs = XREALLOC(MTYPE_ISIS_ADJACENCY_INFO, adj->ll_ipv6_addrs,
-					      adj->ll_ipv6_count * sizeof(*adj->ll_ipv6_addrs));
+		adj->ll_ipv6_addrs =
+			adj_info_resize(adj->ll_ipv6_addrs,
+					adj->ll_ipv6_count * sizeof(*adj->ll_ipv6_addrs));
 
 		for (; oc < adj->ll_ipv6_count; oc++)
 			memset(&adj->ll_ipv6_addrs[oc], 0, sizeof(adj->ll_ipv6_addrs[oc]));
@@ -8083,8 +8093,8 @@ static void tlvs_global_ipv6_addresses_to_adj(struct isis_tlvs *tlvs, struct isi
 		*changed = true;
 		adj->global_ipv6_count = tlvs->global_ipv6_address.count;
 		adj->global_ipv6_addrs =
-			XREALLOC(MTYPE_ISIS_ADJACENCY_INFO, adj->global_ipv6_addrs,
-				 adj->global_ipv6_count * sizeof(*adj->global_ipv6_addrs));
+			adj_info_resize(adj->global_ipv6_addrs,
+					adj->global_ipv6_count * sizeof(*adj->global_ipv6_addrs));
 
 		for (; oc < adj->global_ipv6_count; oc++)
 			memset(&adj->global_ipv6_addrs[oc], 0, sizeof(adj->global_ipv6_addrs[oc]));

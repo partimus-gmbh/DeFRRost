@@ -60,6 +60,7 @@ CHECKS += [
     )
 ]
 CHECKS += [
+    "a host that moved to a local segment",
     "a host that moved to a local segment: strip-symmetric",
     "accept-symmetric while it is there",
     "the host off the segment",
@@ -76,6 +77,18 @@ CHECKS += [
     "a segment local since its hosts were received unreachable",
     "a segment local since its hosts were left out by the site of origin",
     "a segment local since its hosts were stored",
+    "a segment without an EVI in LACP bypass",
+    "the end of LACP bypass of a segment without an EVI",
+    "LACP bypass again of a segment without an EVI",
+    "the end of a local segment without an EVI",
+    "a segment with an EVI in LACP bypass",
+    "the end of LACP bypass of a segment with an EVI",
+    "LACP bypass again of a segment with an EVI",
+    "the end of a local segment with an EVI",
+    "a segment that becomes local without an EVI",
+    "a segment becomes local: the path of the host itself is selected",
+    "the segment ends: the preferred path is selected",
+    "a segment local since the site of origin left the paths out: the selection",
     "committed: another import route target and strip-symmetric",
     "committed: the import route target back and accept-symmetric",
     "committed: another import route target and accept-symmetric",
