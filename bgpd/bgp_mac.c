@@ -26,10 +26,37 @@
 DEFINE_MTYPE_STATIC(BGPD, BSM, "Mac Hash Entry");
 DEFINE_MTYPE_STATIC(BGPD, BSM_STRING, "Mac Hash Entry Intf String");
 
+PREDECL_HASH(self_names);
+PREDECL_DLIST(mac_names);
+
 struct bgp_self_mac {
 	struct ethaddr macaddr;
-	struct list *ifp_list;
+	/* the interfaces that have it, in the order they came: never none */
+	struct mac_names_head names;
 };
+
+/* The name of an interface and the one MAC it has. */
+struct bgp_self_name {
+	struct self_names_item names_item;
+	struct mac_names_item mac_item;
+	struct bgp_self_mac *bsm;
+	char ifname[IFNAMSIZ];
+};
+
+DECLARE_DLIST(mac_names, struct bgp_self_name, mac_item);
+
+static int self_names_cmp(const struct bgp_self_name *a, const struct bgp_self_name *b)
+{
+	return strcmp(a->ifname, b->ifname);
+}
+
+static uint32_t self_names_hash(const struct bgp_self_name *name)
+{
+	return jhash(name->ifname, strlen(name->ifname), 0xa5a5dead);
+}
+
+DECLARE_HASH(self_names, struct bgp_self_name, names_item, self_names_cmp, self_names_hash);
+static struct self_names_head self_names;
 
 static unsigned int bgp_mac_hash_key_make(const void *data)
 {
@@ -53,14 +80,19 @@ void bgp_mac_init(void)
 {
 	bm->self_mac_hash = hash_create(bgp_mac_hash_key_make, bgp_mac_hash_cmp,
 					"BGP MAC Hash");
+	self_names_init(&self_names);
 }
 
 static void bgp_mac_hash_free(void *data)
 {
 	struct bgp_self_mac *bsm = data;
+	struct bgp_self_name *name;
 
-	if (bsm->ifp_list)
-		list_delete(&bsm->ifp_list);
+	while ((name = mac_names_pop(&bsm->names))) {
+		self_names_del(&self_names, name);
+		XFREE(MTYPE_BSM_STRING, name);
+	}
+	mac_names_fini(&bsm->names);
 
 	XFREE(MTYPE_BSM, bsm);
 }
@@ -68,13 +100,7 @@ static void bgp_mac_hash_free(void *data)
 void bgp_mac_finish(void)
 {
 	hash_clean_and_free(&bm->self_mac_hash, bgp_mac_hash_free);
-}
-
-static void bgp_mac_hash_interface_string_del(void *val)
-{
-	char *data = val;
-
-	XFREE(MTYPE_BSM_STRING, data);
+	self_names_fini(&self_names);
 }
 
 static void *bgp_mac_hash_alloc(void *p)
@@ -84,69 +110,32 @@ static void *bgp_mac_hash_alloc(void *p)
 
 	bsm = XCALLOC(MTYPE_BSM, sizeof(struct bgp_self_mac));
 	memcpy(&bsm->macaddr, &orig->macaddr, ETH_ALEN);
-
-	bsm->ifp_list = list_new();
-	bsm->ifp_list->del = bgp_mac_hash_interface_string_del;
+	mac_names_init(&bsm->names);
 
 	return bsm;
 }
 
-struct bgp_mac_find_internal {
-	struct bgp_self_mac *bsm;
-	const char *ifname;
-};
-
-static void bgp_mac_find_ifp_internal(struct hash_bucket *bucket, void *arg)
+static struct bgp_self_name *self_name_find(const char *ifname)
 {
-	struct bgp_mac_find_internal *bmfi = arg;
-	struct bgp_self_mac *bsm = bucket->data;
-	struct listnode *node;
-	char *name;
+	struct bgp_self_name key;
 
-	for (ALL_LIST_ELEMENTS_RO(bsm->ifp_list, node, name)) {
-		if (strcmp(name, bmfi->ifname) == 0) {
-			bmfi->bsm = bsm;
-			return;
-		}
-	}
+	strlcpy(key.ifname, ifname, sizeof(key.ifname));
+	return self_names_find(&self_names, &key);
 }
 
-static struct bgp_self_mac *bgp_mac_find_interface_name(const char *ifname)
+/* name leaves its MAC, which goes with the last one that has it */
+static void self_name_leave(struct bgp_self_name *name)
 {
-	struct bgp_mac_find_internal bmfi;
+	struct bgp_self_mac *bsm = name->bsm;
+	struct ethaddr mac = bsm->macaddr;
 
-	bmfi.bsm = NULL;
-	bmfi.ifname = ifname;
-	hash_iterate(bm->self_mac_hash, bgp_mac_find_ifp_internal, &bmfi);
-
-	return bmfi.bsm;
-}
-
-static void bgp_mac_remove_ifp_internal(struct bgp_self_mac *bsm, char *ifname,
-					struct ethaddr *macaddr)
-{
-	struct listnode *node = NULL;
-	char *name;
-
-	for (ALL_LIST_ELEMENTS_RO(bsm->ifp_list, node, name)) {
-		if (strcmp(name, ifname) == 0)
-			break;
-	}
-
-	if (node) {
-		list_delete_node(bsm->ifp_list, node);
-		XFREE(MTYPE_BSM_STRING, name);
-	}
-
-	if (bsm->ifp_list->count == 0) {
-		struct ethaddr mac = *macaddr;
-
-		hash_release(bm->self_mac_hash, bsm);
-		list_delete(&bsm->ifp_list);
-		XFREE(MTYPE_BSM, bsm);
-
-		bgp_evpn_self_mac_changed(&mac);
-	}
+	mac_names_del(&bsm->names, name);
+	name->bsm = NULL;
+	if (mac_names_count(&bsm->names))
+		return;
+	hash_release(bm->self_mac_hash, bsm);
+	bgp_mac_hash_free(bsm);
+	bgp_evpn_self_mac_changed(&mac);
 }
 
 /* Add/Update entry of the 'bgp mac hash' table.
@@ -160,9 +149,8 @@ static void bgp_mac_remove_ifp_internal(struct bgp_self_mac *bsm, char *ifname,
 void bgp_mac_add_mac_entry(struct interface *ifp)
 {
 	struct bgp_self_mac lookup;
+	struct bgp_self_name *name = self_name_find(ifp->name);
 	struct bgp_self_mac *bsm;
-	struct bgp_self_mac *old_bsm;
-	char *ifname;
 	bool mac_added = false;
 
 	memcpy(&lookup.macaddr, &ifp->hw_addr, ETH_ALEN);
@@ -173,34 +161,20 @@ void bgp_mac_add_mac_entry(struct interface *ifp)
 		mac_added = true;
 	}
 
-	/*
-	 * Does this happen to be a move
-	 */
-	old_bsm = bgp_mac_find_interface_name(ifp->name);
-	ifname = XSTRDUP(MTYPE_BSM_STRING, ifp->name);
+	/* the interface has it already */
+	if (name && name->bsm == bsm)
+		return;
 
-	if (bsm->ifp_list->count == 0) {
-
-		listnode_add(bsm->ifp_list, ifname);
-		if (old_bsm)
-			bgp_mac_remove_ifp_internal(old_bsm, ifname,
-						    &old_bsm->macaddr);
+	/* a move, or an interface that is new */
+	if (name) {
+		self_name_leave(name);
 	} else {
-		/*
-		 * If old mac address is the same as the new,
-		 * then there is nothing to do here
-		 */
-		if (old_bsm == bsm) {
-			XFREE(MTYPE_BSM_STRING, ifname);
-			return;
-		}
-
-		if (old_bsm)
-			bgp_mac_remove_ifp_internal(old_bsm, ifp->name,
-						    &old_bsm->macaddr);
-
-		listnode_add(bsm->ifp_list, ifname);
+		name = XCALLOC(MTYPE_BSM_STRING, sizeof(*name));
+		strlcpy(name->ifname, ifp->name, sizeof(name->ifname));
+		self_names_add(&self_names, name);
 	}
+	name->bsm = bsm;
+	mac_names_add_tail(&bsm->names, name);
 
 	if (mac_added)
 		bgp_evpn_self_mac_changed(&bsm->macaddr);
@@ -208,19 +182,18 @@ void bgp_mac_add_mac_entry(struct interface *ifp)
 
 void bgp_mac_del_mac_entry(struct interface *ifp)
 {
-	struct bgp_self_mac lookup;
-	struct bgp_self_mac *bsm;
+	struct bgp_self_name *name = self_name_find(ifp->name);
 
-	memcpy(&lookup.macaddr, &ifp->hw_addr, ETH_ALEN);
-	bsm = hash_lookup(bm->self_mac_hash, &lookup);
-	if (!bsm)
+	if (!name || memcmp(&name->bsm->macaddr, ifp->hw_addr, ETH_ALEN))
 		return;
 
 	/*
 	 * Write code to allow old mac address to no-longer
 	 * win if we happen to have received it from a peer.
 	 */
-	bgp_mac_remove_ifp_internal(bsm, ifp->name, &bsm->macaddr);
+	self_name_leave(name);
+	self_names_del(&self_names, name);
+	XFREE(MTYPE_BSM_STRING, name);
 }
 
 /* Whether mac is the MAC of any local interface. The VRF import of EVPN
@@ -247,15 +220,14 @@ static void bgp_mac_show_mac_entry(struct hash_bucket *bucket, void *arg)
 {
 	struct vty *vty = arg;
 	struct bgp_self_mac *bsm = bucket->data;
-	struct listnode *node;
-	char *name;
+	const struct bgp_self_name *name;
 	char buf_mac[ETHER_ADDR_STRLEN];
 
 	vty_out(vty, "Mac Address: %s ",
 		prefix_mac2str(&bsm->macaddr, buf_mac, sizeof(buf_mac)));
 
-	for (ALL_LIST_ELEMENTS_RO(bsm->ifp_list, node, name))
-		vty_out(vty, "%s ", name);
+	frr_each (mac_names, &bsm->names, name)
+		vty_out(vty, "%s ", name->ifname);
 
 	vty_out(vty, "\n");
 }
