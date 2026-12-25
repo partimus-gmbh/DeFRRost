@@ -7959,11 +7959,8 @@ static wq_item_status bgp_clear_route_node(struct work_queue *wq, void *data)
 	/* It is possible that we have multiple paths for a prefix from a peer
 	 * if that peer is using AddPath.
 	 */
-	bgp_path_walk_start(&walk, dest);
+	bgp_path_walk_start_peer(&walk, dest, peer);
 	while ((pi = bgp_path_walk_next(&walk))) {
-		if (pi->peer != peer)
-			continue;
-
 		/* graceful restart STALE flag set.
 		 * Note: we intentionally do NOT check for BGP_PATH_STALE here.
 		 * A route may already be stale (e.g., from a prior enhanced
@@ -8151,29 +8148,31 @@ static void bgp_clear_route_table(struct peer *peer, afi_t afi, safi_t safi,
 			assert(dest);
 		}
 
-		bgp_path_walk_start(&walk, dest);
-		while ((pi = bgp_path_walk_next(&walk))) {
-			if (pi->peer != peer)
+		if (!force) {
+			struct bgp_clear_node_queue *cnq;
+
+			/* the queue walks the paths of peer, one of them is enough here */
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+				if (pi->peer == peer)
+					break;
+			if (!pi)
 				continue;
 
-			if (force) {
-				dest = bgp_path_info_reap(dest, pi);
-				assert(dest);
-			} else {
-				struct bgp_clear_node_queue *cnq;
+			/* both unlocked in bgp_clear_node_queue_del */
+			bgp_table_lock(bgp_dest_table(dest));
+			bgp_dest_lock_node(dest);
+			cnq = XCALLOC(MTYPE_BGP_CLEAR_NODE_QUEUE,
+				      sizeof(struct bgp_clear_node_queue));
+			cnq->dest = dest;
+			cnq->disposition = disposition;
+			work_queue_add(peer->clear_node_queue, cnq);
+			continue;
+		}
 
-				/* both unlocked in bgp_clear_node_queue_del */
-				bgp_table_lock(bgp_dest_table(dest));
-				bgp_dest_lock_node(dest);
-				cnq = XCALLOC(
-					MTYPE_BGP_CLEAR_NODE_QUEUE,
-					sizeof(struct bgp_clear_node_queue));
-				cnq->dest = dest;
-				cnq->disposition = disposition;
-				work_queue_add(peer->clear_node_queue, cnq);
-				bgp_path_walk_end(&walk);
-				break;
-			}
+		bgp_path_walk_start_peer(&walk, dest, peer);
+		while ((pi = bgp_path_walk_next(&walk))) {
+			dest = bgp_path_info_reap(dest, pi);
+			assert(dest);
 		}
 	}
 	return;
@@ -8565,10 +8564,8 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 
 			/* look for neighbor in tables */
 			for (rm = bgp_table_top(table); rm; rm = bgp_route_next(rm)) {
-				bgp_path_walk_start(&walk, rm);
+				bgp_path_walk_start_peer(&walk, rm, peer);
 				while ((pi = bgp_path_walk_next(&walk))) {
-					if (pi->peer != peer)
-						continue;
 					if (CHECK_FLAG(
 						    peer->af_sflags[afi][safi],
 						    PEER_STATUS_LLGR_WAIT) &&
@@ -8613,10 +8610,8 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 
 		for (dest = bgp_table_top(peer->bgp->rib[afi][rib_safi]); dest;
 		     dest = bgp_route_next(dest)) {
-			bgp_path_walk_start(&walk, dest);
+			bgp_path_walk_start_peer(&walk, dest, peer);
 			while ((pi = bgp_path_walk_next(&walk))) {
-				if (pi->peer != peer)
-					continue;
 				if (CHECK_FLAG(peer->af_sflags[afi][safi],
 					       PEER_STATUS_LLGR_WAIT) &&
 				    bgp_attr_get_community(pi->attr) &&
@@ -10554,6 +10549,74 @@ static void bgp_aggregate_med_update(struct bgp_aggregate *aggregate, struct bgp
 	aggr_toggle_suppressed(aggregate, bgp, p, afi, safi, false, leaving);
 }
 
+/* The totals of the aggregate as without a contributor. */
+static void bgp_aggregate_totals_reset(struct bgp_aggregate *aggregate)
+{
+	aggregate->count = 0;
+	aggregate->incomplete_origin_count = 0;
+	aggregate->egp_origin_count = 0;
+	hash_clean_and_free(&aggregate->aspath_hash, bgp_aggr_aspath_remove);
+	hash_clean_and_free(&aggregate->community_hash, bgp_aggr_community_remove);
+	hash_clean_and_free(&aggregate->ecommunity_hash, bgp_aggr_ecommunity_remove);
+	hash_clean_and_free(&aggregate->lcommunity_hash, bgp_aggr_lcommunity_remove);
+}
+
+/*
+ * The aggregate counts pi. The values it makes of an AS set are not computed
+ * again here (bgp_compute_aggregate_aspath_val() and its siblings).
+ */
+static void bgp_aggregate_totals_add(struct bgp_aggregate *aggregate,
+				     const struct bgp_path_info *pi)
+{
+	aggregate->count++;
+	if (pi->attr->origin == BGP_ORIGIN_INCOMPLETE)
+		aggregate->incomplete_origin_count++;
+	else if (pi->attr->origin == BGP_ORIGIN_EGP)
+		aggregate->egp_origin_count++;
+
+	if (!aggregate->as_set)
+		return;
+
+	bgp_compute_aggregate_aspath_hash(aggregate, pi->attr->aspath);
+	if (bgp_attr_get_community(pi->attr))
+		bgp_compute_aggregate_community_hash(aggregate, bgp_attr_get_community(pi->attr));
+	if (bgp_attr_get_ecommunity(pi->attr))
+		bgp_compute_aggregate_ecommunity_hash(aggregate, bgp_attr_get_ecommunity(pi->attr));
+	if (bgp_attr_get_lcommunity(pi->attr))
+		bgp_compute_aggregate_lcommunity_hash(aggregate, bgp_attr_get_lcommunity(pi->attr));
+}
+
+/*
+ * The aggregate suppresses the contributors that its configuration wants
+ * suppressed. A MED mismatch, which a step can bring or end, suppresses none:
+ * neither the summary nor the routes would be announced otherwise.
+ */
+static void bgp_aggregate_suppress(struct bgp_aggregate *aggregate, struct bgp *bgp,
+				   const struct prefix *p, afi_t afi, safi_t safi)
+{
+	struct bgp_table *table = bgp->rib[afi][safi];
+	struct bgp_dest *dest, *top;
+	struct bgp_path_walk walk;
+	struct bgp_path_info *pi;
+
+	top = bgp_node_get(table, p);
+	for (dest = bgp_node_get(table, p); dest; dest = bgp_route_next_until(dest, top)) {
+		if (bgp_dest_get_prefix(dest)->prefixlen <= p->prefixlen)
+			continue;
+
+		bgp_path_walk_start(&walk, dest);
+		while ((pi = bgp_path_walk_next(&walk))) {
+			if (!AGGREGATE_MED_VALID(aggregate) || !bgp_aggregate_counts(bgp, pi))
+				continue;
+			if (!aggregate->summary_only && !aggr_suppress_map_test(bgp, aggregate, pi))
+				continue;
+			if (aggr_suppress_path(aggregate, pi))
+				aggr_contributor_suppressed(bgp, dest, pi, afi, safi);
+		}
+	}
+	bgp_dest_unlock_node(top);
+}
+
 /* Update an aggregate as routes are added/removed from the BGP table */
 bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 			 safi_t safi, struct bgp_aggregate *aggregate)
@@ -10566,7 +10629,6 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 	struct community *community = NULL;
 	struct ecommunity *ecommunity = NULL;
 	struct lcommunity *lcommunity = NULL;
-	struct bgp_path_walk walk;
 	struct bgp_path_info *pi;
 	uint8_t atomic_aggregate = 0;
 
@@ -10582,14 +10644,12 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 		bgp_aggregate_test_all_med(aggregate, bgp, p, afi, safi, NULL);
 
 	/*
-	 * Reset aggregate count: we might've been called from route map
+	 * Reset the totals: we might've been called from route map
 	 * update so in that case we must retest all more specific routes.
 	 *
 	 * \see `bgp_route_map_process_update`.
 	 */
-	aggregate->count = 0;
-	aggregate->incomplete_origin_count = 0;
-	aggregate->egp_origin_count = 0;
+	bgp_aggregate_totals_reset(aggregate);
 
 	/* ORIGIN attribute: If at least one route among routes that are
 	   aggregated has ORIGIN with the value INCOMPLETE, then the
@@ -10603,6 +10663,12 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 
 	table = bgp->rib[afi][safi];
 
+	/*
+	 * Every contributor is counted before the first one is suppressed. What
+	 * a suppression sets off (a withdrawal from the VPN, and what other VRFs
+	 * do on it) adds and removes other contributors at once, and that adds
+	 * to and takes from the totals: they must be complete by then.
+	 */
 	top = bgp_node_get(table, p);
 	for (dest = bgp_node_get(table, p); dest;
 	     dest = bgp_route_next_until(dest, top)) {
@@ -10611,107 +10677,19 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 		if (dest_p->prefixlen <= p->prefixlen)
 			continue;
 
-		bgp_path_walk_start(&walk, dest);
-		while ((pi = bgp_path_walk_next(&walk))) {
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
 			if (BGP_PATH_HOLDDOWN(pi))
 				continue;
 
 			if (bgp_attr_exists(pi->attr, BGP_ATTR_ATOMIC_AGGREGATE))
 				atomic_aggregate = 1;
 
-			if (!bgp_aggregate_counts(bgp, pi))
-				continue;
-
-			/*
-			 * summary-only aggregate route suppress
-			 * aggregated route announcements.
-			 *
-			 * MED matching:
-			 * Don't create summaries if MED didn't match
-			 * otherwise neither the specific routes and the
-			 * aggregation will be announced.
-			 */
-			if (aggregate->summary_only
-			    && AGGREGATE_MED_VALID(aggregate)) {
-				if (aggr_suppress_path(aggregate, pi))
-					aggr_contributor_suppressed(bgp, dest, pi, afi, safi);
-			}
-
-			/*
-			 * Suppress more specific routes that match the route
-			 * map results.
-			 *
-			 * MED matching:
-			 * Don't suppress routes if MED matching is enabled and
-			 * it mismatched otherwise we might end up with no
-			 * routes for this path.
-			 */
-			if (aggregate->suppress_map_name
-			    && AGGREGATE_MED_VALID(aggregate)
-			    && aggr_suppress_map_test(bgp, aggregate, pi)) {
-				if (aggr_suppress_path(aggregate, pi))
-					aggr_contributor_suppressed(bgp, dest, pi, afi, safi);
-			}
-
-			aggregate->count++;
-
-			/*
-                        * If at least one route among routes that are
-                        * aggregated has ORIGIN with the value INCOMPLETE,
-                        * then the aggregated route MUST have the ORIGIN
-                        * attribute with the value INCOMPLETE.  Otherwise, if
-                        * at least one route among routes that are aggregated
-                        * has ORIGIN with the value EGP, then the aggregated
-                        * route MUST have the ORIGIN attribute with the value
-                        * EGP.
-                        */
-			switch (pi->attr->origin) {
-			case BGP_ORIGIN_INCOMPLETE:
-				aggregate->incomplete_origin_count++;
-			break;
-			case BGP_ORIGIN_EGP:
-				aggregate->egp_origin_count++;
-			break;
-			default:
-				/*Do nothing.
-				 */
-			break;
-			}
-
-			if (!aggregate->as_set)
-				continue;
-
-			/*
-			 * as-set aggregate route generate origin, as path,
-			 * and community aggregation.
-			 */
-			/* Compute aggregate route's as-path.
-			 */
-			bgp_compute_aggregate_aspath_hash(aggregate,
-							  pi->attr->aspath);
-
-			/* Compute aggregate route's community.
-			 */
-			if (bgp_attr_get_community(pi->attr))
-				bgp_compute_aggregate_community_hash(
-					aggregate,
-					bgp_attr_get_community(pi->attr));
-
-			/* Compute aggregate route's extended community.
-			 */
-			if (bgp_attr_get_ecommunity(pi->attr))
-				bgp_compute_aggregate_ecommunity_hash(
-					aggregate,
-					bgp_attr_get_ecommunity(pi->attr));
-
-			/* Compute aggregate route's large community.
-			 */
-			if (bgp_attr_get_lcommunity(pi->attr))
-				bgp_compute_aggregate_lcommunity_hash(
-					aggregate,
-					bgp_attr_get_lcommunity(pi->attr));
+			if (bgp_aggregate_counts(bgp, pi))
+				bgp_aggregate_totals_add(aggregate, pi);
 		}
 	}
+	bgp_dest_unlock_node(top);
+
 	if (aggregate->as_set) {
 		bgp_compute_aggregate_aspath_val(aggregate);
 		bgp_compute_aggregate_community_val(aggregate);
@@ -10719,9 +10697,8 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 		bgp_compute_aggregate_lcommunity_val(aggregate);
 	}
 
-
-	bgp_dest_unlock_node(top);
-
+	if (aggregate->summary_only || aggregate->suppress_map_name)
+		bgp_aggregate_suppress(aggregate, bgp, p, afi, safi);
 
 	if (aggregate->incomplete_origin_count > 0)
 		origin = BGP_ORIGIN_INCOMPLETE;
@@ -10763,107 +10740,23 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 	return true;
 }
 
+/*
+ * The aggregate gives every route back that it suppresses. Its totals stay:
+ * where its route-map denies the summary, the routes still contribute, and
+ * the next one that comes or goes is added to them or taken from them.
+ */
 void bgp_aggregate_delete(struct bgp *bgp, const struct prefix *p, afi_t afi,
 			  safi_t safi, struct bgp_aggregate *aggregate)
 {
-	struct bgp_table *table;
-	struct bgp_dest *top;
-	struct bgp_dest *dest;
-	struct bgp_path_walk walk;
-	struct bgp_path_info *pi;
-
 	/* Withdraw all UPA routes if UPA was enabled on this aggregate */
-	if (aggregate && aggregate->upa_enabled) {
+	if (aggregate->upa_enabled) {
 		if (BGP_DEBUG(upa, UPA))
 			zlog_debug("%s: Aggregate %pFX being deleted, withdrawing all UPA routes",
 				   __func__, p);
 		bgp_upa_withdraw_all(bgp, p, afi, safi);
 	}
 
-	table = bgp->rib[afi][safi];
-
-	/* If routes exists below this node, generate aggregate routes. */
-	top = bgp_node_get(table, p);
-	for (dest = bgp_node_get(table, p); dest;
-	     dest = bgp_route_next_until(dest, top)) {
-		const struct prefix *dest_p = bgp_dest_get_prefix(dest);
-
-		if (dest_p->prefixlen <= p->prefixlen)
-			continue;
-
-		bgp_path_walk_start(&walk, dest);
-		while ((pi = bgp_path_walk_next(&walk))) {
-			if (!bgp_aggregate_counts(bgp, pi))
-				continue;
-
-			/*
-			 * This route is suppressed: attempt to unsuppress it.
-			 *
-			 * `aggr_unsuppress_path` will fail if this particular
-			 * aggregate route was not the suppressor.
-			 */
-			if (pi->extra && pi->extra->aggr_suppressors &&
-			    listcount(pi->extra->aggr_suppressors)) {
-				if (aggr_unsuppress_path(aggregate, pi))
-					aggr_contributor_restored(bgp, dest, pi, afi, safi);
-			}
-
-			if (!aggregate)
-				continue;
-
-			if (aggregate->count > 0)
-				aggregate->count--;
-
-			if (pi->attr->origin == BGP_ORIGIN_INCOMPLETE)
-				aggregate->incomplete_origin_count--;
-			else if (pi->attr->origin == BGP_ORIGIN_EGP)
-				aggregate->egp_origin_count--;
-
-			if (aggregate->as_set) {
-				/* Remove as-path from aggregate.
-				 */
-				bgp_remove_aspath_from_aggregate_hash(
-							aggregate,
-							pi->attr->aspath);
-
-				if (bgp_attr_get_community(pi->attr))
-					/* Remove community from aggregate.
-					 */
-					bgp_remove_comm_from_aggregate_hash(
-						aggregate,
-						bgp_attr_get_community(
-							pi->attr));
-
-				if (bgp_attr_get_ecommunity(pi->attr))
-					/* Remove ecommunity from aggregate.
-					 */
-					bgp_remove_ecomm_from_aggregate_hash(
-						aggregate,
-						bgp_attr_get_ecommunity(
-							pi->attr));
-
-				if (bgp_attr_get_lcommunity(pi->attr))
-					/* Remove lcommunity from aggregate.
-					 */
-					bgp_remove_lcomm_from_aggregate_hash(
-						aggregate,
-						bgp_attr_get_lcommunity(
-							pi->attr));
-			}
-		}
-	}
-	if (aggregate && aggregate->as_set) {
-		aspath_free(aggregate->aspath);
-		aggregate->aspath = NULL;
-		if (aggregate->community)
-			community_free(&aggregate->community);
-		if (aggregate->ecommunity)
-			ecommunity_free(&aggregate->ecommunity);
-		if (aggregate->lcommunity)
-			lcommunity_free(&aggregate->lcommunity);
-	}
-
-	bgp_dest_unlock_node(top);
+	aggr_toggle_suppressed(aggregate, bgp, p, afi, safi, false, NULL);
 }
 
 static void bgp_add_route_to_aggregate(struct bgp *bgp,

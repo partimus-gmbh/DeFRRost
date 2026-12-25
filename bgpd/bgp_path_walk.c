@@ -15,7 +15,9 @@
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_PATH_WALK, "BGP path walk");
 
-void bgp_path_walk_start(struct bgp_path_walk *walk, struct bgp_dest *dest)
+/* The paths of dest that peer sent, all of them with NULL. */
+static void bgp_path_walk_take(struct bgp_path_walk *walk, struct bgp_dest *dest,
+			       const struct peer *peer)
 {
 	struct bgp_path_info *pi;
 	unsigned int i = 0;
@@ -25,11 +27,26 @@ void bgp_path_walk_start(struct bgp_path_walk *walk, struct bgp_dest *dest)
 	walk->count = 0;
 	walk->given = 0;
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		walk->count++;
+		walk->count += !peer || pi->peer == peer;
+	if (!walk->count)
+		return;
 	if (walk->count > array_size(walk->few))
 		walk->paths = XCALLOC(MTYPE_BGP_PATH_WALK, walk->count * sizeof(*walk->paths));
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		walk->paths[i++] = bgp_path_info_lock(pi);
+	for (pi = bgp_dest_get_bgp_path_info(dest); i < walk->count; pi = pi->next)
+		if (!peer || pi->peer == peer)
+			walk->paths[i++] = bgp_path_info_lock(pi);
+}
+
+void bgp_path_walk_start(struct bgp_path_walk *walk, struct bgp_dest *dest)
+{
+	bgp_path_walk_take(walk, dest, NULL);
+}
+
+void bgp_path_walk_start_peer(struct bgp_path_walk *walk, struct bgp_dest *dest,
+			      const struct peer *peer)
+{
+	assert(peer);
+	bgp_path_walk_take(walk, dest, peer);
 }
 
 /* pi is in the list of dest: a reap takes a path out of it and clears its links. */

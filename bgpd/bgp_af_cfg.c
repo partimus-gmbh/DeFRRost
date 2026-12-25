@@ -295,19 +295,19 @@ enum bgp_cfg_result bgp_af_aggregate_unset(struct bgp *bgp, afi_t afi, safi_t sa
 	if (aggregate->upa_enabled)
 		bgp_upa_withdraw_all(bgp, p, afi, safi);
 
+	/*
+	 * Off its node before it gives its routes back: a route that comes on
+	 * that, an import of what another VRF frees in turn, must not find an
+	 * aggregate that suppresses it and is freed below.
+	 */
+	bgp_dest_set_bgp_aggregate_info(dest, NULL);
+
 	bgp_aggregate_delete(bgp, p, afi, safi, aggregate);
 
-	/*
-	 * Ensure count is 0 to force bgp_aggregate_install() to uninstall.
-	 * bgp_aggregate_delete() should have already decremented the count,
-	 * but we set it explicitly to be certain.
-	 */
+	/* without a contributor bgp_aggregate_install() takes the summary away */
 	aggregate->count = 0;
 
 	bgp_aggregate_install(bgp, afi, safi, p, 0, NULL, NULL, NULL, NULL, 0, aggregate);
-
-	/* Unlock aggregate address configuration. */
-	bgp_dest_set_bgp_aggregate_info(dest, NULL);
 
 	bgp_free_aggregate_info(aggregate);
 	dest = bgp_dest_unlock_node(dest);
