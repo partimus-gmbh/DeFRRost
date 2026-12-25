@@ -89,7 +89,9 @@ extern void bgp_path_info_note_unset(struct bgp_path_info *pi, uint32_t flags);
  * new_select (a path of dest, or NULL) is the selected path of dest: the
  * one writer of the selection of the three selections (bgp_process_main_one(),
  * the selections of EVPN's VNI and ES tables). In development builds it
- * asserts bgp_dest_selected_consistent() after the write.
+ * asserts bgp_dest_selected_consistent() after the write. An export
+ * route-map reads the selection: both exits of bgp_process_main_one() pass
+ * the old and the new selected path to the VPN export, in the same event.
  */
 extern void bgp_dest_select(struct bgp_dest *dest, struct bgp_path_info *new_select);
 
