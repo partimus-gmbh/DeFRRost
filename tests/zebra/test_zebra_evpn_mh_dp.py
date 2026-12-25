@@ -62,6 +62,7 @@ for case in [
     "plan: accepts where there is no port",
     "plan: what closes a port is held a second at most",
     "plan: a drop of an index nobody marks with",
+    "index: none for the peers of a closed port",
     "loop: every order of eight events",
     "loop: a put that never holds",
     "loop: a marker whose clear goes again and again",

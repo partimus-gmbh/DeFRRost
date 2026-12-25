@@ -2540,7 +2540,8 @@ static bool plan_path_waits(void)
 /* And back: the port stays closed until all of the path was seen. */
 static bool plan_closed_waits(void)
 {
-	struct scene first = scene_bare(), marks = scene_right(), seen = scene_right();
+	struct scene first = scene_bare(), marks = scene_right(), seen = scene_right(),
+		     unread = scene_right();
 	bool ok;
 
 	show_closed(&first);
@@ -2552,7 +2553,13 @@ static bool plan_closed_waits(void)
 	darr_setlen(look_of(&marks, VX_2)->own, 2);
 	ok = plan_is(&marks, "put vx2 peer-marker 2") && ok;
 	show_closed(&seen);
-	return plan_is(&seen,
+	ok = plan_is(&seen,
+		     "del port tagged-drop in, del port all-drop in, del port tagged-drop out, del port all-drop out") &&
+	     ok;
+	/* the bridge was not read: nothing touches the markers, and they mark */
+	show_closed(&unread);
+	look_of(&unread, BR)->error = EIO;
+	return plan_is(&unread,
 		       "del port tagged-drop in, del port all-drop in, del port tagged-drop out, del port all-drop out") &&
 	       ok;
 }
@@ -2560,7 +2567,8 @@ static bool plan_closed_waits(void)
 /* The answers of the EVIs differ: the drop of today, with accepts in front. */
 static bool plan_split(void)
 {
-	struct scene was_all = scene_right(), was_none = scene_right(), all = scene_right();
+	struct scene was_all = scene_right(), was_none = scene_right(), all = scene_right(),
+		     lost = scene_right();
 	bool ok;
 
 	was_all.es.role.role = ZEVPN_ROLE_DF;
@@ -2574,15 +2582,21 @@ static bool plan_split(void)
 	ok = plan_is(&was_none, "vlans port chain +10") && ok;
 	all.es.vlans.answers = vids(10, 20, 20);
 	show_accept(&all, PORT, ZEBRA_TC_VLANS_CHAIN, 10);
-	return plan_is(&all, "del port non-df-drop, vlans port chain -10") && ok;
+	ok = plan_is(&all, "del port non-df-drop, vlans port chain -10") && ok;
+	/* nobody can say which bridge it is in: what is open stays so */
+	lost.es = was_none.es;
+	show_accept(&lost, PORT, ZEBRA_TC_VLANS_CHAIN, 10);
+	lost.devs[PORT - BR].bridge_known = false;
+	return plan_is(&lost, NO_MARKERS) && ok;
 }
 
 /* A port that an earlier run had closed is closed before any segment is known. */
 static bool plan_start_closed(void)
 {
 	struct scene drop = scene_bare(), accept = scene_bare(), young = scene_bare(),
-		     over = scene_bare();
+		     over = scene_bare(), changed = scene_bare();
 	struct scene *all[] = { &drop, &accept, &young, &over };
+	struct zebra_tc_seen seen;
 	bool ok;
 
 	for (size_t i = 0; i < array_size(all); i++) {
@@ -2598,7 +2612,16 @@ static bool plan_start_closed(void)
 	/* the last trace of it stays until a drop was seen */
 	ok = plan_is(&accept, CLOSES) && ok;
 	ok = plan_is(&young, "del port tagged-drop in, vlans port in -10 out -10") && ok;
-	return plan_is(&over, "del port tagged-drop in, vlans port in -10 out -10") && ok;
+	ok = plan_is(&over, "del port tagged-drop in, vlans port in -10 out -10") && ok;
+	/* somebody has changed the one row that is left: it is the last trace */
+	changed.es.port = IFINDEX_INTERNAL;
+	changed.loop.start_over = changed.looked[PORT - BR] = false;
+	seen = shown_row(ZEBRA_TC_ROW_TAGGED_DROP, IN, 0, 0);
+	seen.content.act = ZEBRA_TC_ACT_PASS;
+	zebra_tc_look_add(look_of(&changed, PORT), &seen);
+	return plan_is(&changed,
+		       "put port all-drop in, put port tagged-drop out, put port all-drop out") &&
+	       ok;
 }
 
 /* An accept is at home on a bond alone. Without a record nobody knows what the device is. */
@@ -2675,6 +2698,7 @@ static bool plan_holds_vlans(void)
 	look_of(&gone, PORT)->place = ZEBRA_TC_PLACE_NONE;
 	ok = plan_held_vlans(&gone, SEC, "clsact port", 0) && ok;
 	/* all-active with one answer: a missing drop is held as ever */
+	split.es.vlans.evis = vids(10, 20, 20);
 	darr_setlen(look_of(&split, PORT)->own, 3);
 	return plan_held_vlans(&split, SEC, "", 10 * SEC) && ok;
 }
@@ -2695,6 +2719,33 @@ static bool plan_unmarked_index(void)
 	show(&marked, PORT, ZEBRA_TC_ROW_BIAS_DROP, OUT, 9, 0);
 	show(&marked, VX, ZEBRA_TC_ROW_PEER_MARKER, IN, 9, 9);
 	return plan_is(&marked, CLOSES ", vlans port in +10,20 out +10,20") && ok;
+}
+
+/* The frames of its peers are not told apart, so none of them takes an index. */
+static bool closed_no_index(void)
+{
+	bool ok = true;
+
+	for (int closed = 0; closed < 2; closed++) {
+		struct scene s = scene_bare();
+		struct seen_by v;
+
+		if (closed)
+			close_port(&s);
+		memset(s.indexes.idx, 0, sizeof(s.indexes.idx));
+		/* each is free for long */
+		for (unsigned int i = 1; i <= s.indexes.pool; i++) {
+			s.indexes.idx[i].free_since = 1;
+			s.indexes.idx[i].free_passes = 9;
+		}
+		scene_enter(&s);
+		view_make(&v, &s);
+		zevpn_dp_index_step(&s.indexes, v.view.facts, v.view.evidence, v.view.pass);
+		ok &= (zevpn_dp_index_of(&s.indexes, &s.es.role.peers[0]) == 0) == closed;
+		darr_free(v.evidence.devs);
+		scene_fini(&s);
+	}
+	return ok;
 }
 
 /* Until the qdiscs are read any device could mark. */
@@ -4234,6 +4285,7 @@ int main(void)
 	check("plan: accepts where there is no port", plan_accept_elsewhere());
 	check("plan: what closes a port is held a second at most", plan_holds_vlans());
 	check("plan: a drop of an index nobody marks with", plan_unmarked_index());
+	check("index: none for the peers of a closed port", closed_no_index());
 	check("loop: every order of eight events", loop_every_order());
 	check("loop: a put that never holds", loop_rival());
 	check("loop: a marker whose clear goes again and again", loop_marker_without_clear());
