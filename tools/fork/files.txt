@@ -110,6 +110,8 @@ bgpd/bgp_model_rules.c
 bgpd/bgp_model_vpn.c
 bgpd/bgp_neighbor_cfg.c
 bgpd/bgp_neighbor_cfg.h
+bgpd/bgp_nhg_wait.c
+bgpd/bgp_nhg_wait.h
 bgpd/bgp_path.c
 bgpd/bgp_path.h
 bgpd/bgp_path_walk.c
@@ -382,6 +384,7 @@ tests/bgpd/test_bgp_neighbor_cfg_rules_lifecycle.c
 tests/bgpd/test_bgp_neighbor_cfg_rules_transport.c
 tests/bgpd/test_bgp_neighbor_routes.c
 tests/bgpd/test_bgp_nhc_nexthop.c
+tests/bgpd/test_bgp_nhg_wait.c
 tests/bgpd/test_bgp_nht_device.c
 tests/bgpd/test_bgp_nht_device.h
 tests/bgpd/test_bgp_nht_neighbor.c
