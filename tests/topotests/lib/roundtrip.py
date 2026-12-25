@@ -33,7 +33,8 @@ RESULT_OK = "committed, unchanged, equal"
 UNAVAILABLE = "the replace is not available"
 NO_FIRST_LOAD = "no first load"
 EXPLICIT_DEFAULTS = "committed, values equal, explicit defaults differ"
-LISTED = (EXPLICIT_DEFAULTS, NO_FIRST_LOAD)
+EMPTY_BLOCKS = "committed, values equal, empty blocks not written"
+LISTED = (EXPLICIT_DEFAULTS, EMPTY_BLOCKS, NO_FIRST_LOAD)
 PATH_CAP = 50
 DETAIL_CAP = 1000
 QUIET_BOUND = 60
@@ -191,6 +192,45 @@ def xpath_diff(before, after):
     return sorted(set(out), key=lambda d: (d[1], d[0]))
 
 
+def _key_width(entries):
+    """The number of leaves that are the key of the entries of a list, None
+    when no leaves tell them apart."""
+    keys, _, by_position = _list_keys(entries, [])
+    if by_position or not keys:
+        return None
+    return len(keys[0])
+
+
+def _without_empty(value):
+    """(value without its empty blocks, whether that took everything it
+    held). A container or list that held nothing before stays."""
+    if isinstance(value, dict):
+        out = {}
+        for name, child in value.items():
+            kept, emptied = _without_empty(child)
+            if not emptied:
+                out[name] = kept
+        return out, bool(value) and not out
+    if isinstance(value, list) and not all(_is_scalar(v) for v in value):
+        width = _key_width(value)
+        out = []
+        for entry in value:
+            kept = _without_empty(entry)[0]
+            if not isinstance(entry, dict) or width is None or len(kept) != width:
+                out.append(kept)
+        return out, not out
+    return value, False
+
+
+def without_empty_blocks(tree):
+    """tree without the list entries that hold their keys and nothing else,
+    and without what holds nothing but such entries. A written file has no
+    line for them. The key of an entry is taken as the fewest leading leaves
+    that tell the entries of its list apart, so an entry is kept when that
+    is fewer leaves than it holds."""
+    return _without_empty(tree)[0]
+
+
 def schema_path(path):
     """path without its predicates: the place in the schema."""
     out = []
@@ -318,14 +358,19 @@ def replace_unavailable(output):
     return "unrecognized option" in output or "invalid option" in output
 
 
-def decide(status, output, equal, values_equal=None):
+def decide(status, output, equal, values_equal=None, blocks_equal=None):
     """The result of a router from the exit status and output of the replace
-    and whether running is the same after it (None: not read after)."""
+    and whether running is the same after it (None: not read after). When
+    it is not, values_equal says whether the trimmed copies are the same,
+    and blocks_equal whether they are without their empty blocks."""
     if replace_unavailable(output):
         return UNAVAILABLE
     kind, unchanged = read_answer(output)
-    if status == 0 and kind == "committed" and equal is False and values_equal:
-        return EXPLICIT_DEFAULTS
+    if status == 0 and kind == "committed" and equal is False:
+        if values_equal:
+            return EXPLICIT_DEFAULTS
+        if blocks_equal:
+            return EMPTY_BLOCKS
     if status == 0:
         if kind == "committed":
             outcome = "committed, unchanged" if unchanged else "committed, changed"
@@ -433,13 +478,18 @@ def roundtrip_router(
         diffs = xpath_diff(before, after)
         equal = not diffs
         values_equal = None
+        blocks_equal = None
         if not equal and trimmed_before is not None:
             trimmed_after = _running(run, TRIMMED_CMD)[0]
             if trimmed_after is not None:
                 values_equal = not xpath_diff(trimmed_before, trimmed_after)
+                blocks_equal = not xpath_diff(
+                    without_empty_blocks(trimmed_before),
+                    without_empty_blocks(trimmed_after),
+                )
         return _record(
             name,
-            decide(status, output, equal, values_equal),
+            decide(status, output, equal, values_equal, blocks_equal),
             said,
             status,
             answer,
@@ -499,7 +549,7 @@ def module_verdict(records):
     # purpose, and routers whose values are equal after the replace
     listed = [r for r in records if r["result"] in LISTED]
     checked = [r for r in records if r["result"] != NO_FIRST_LOAD]
-    bad = [r for r in checked if r["result"] not in (RESULT_OK, EXPLICIT_DEFAULTS)]
+    bad = [r for r in checked if r["result"] not in (RESULT_OK,) + LISTED]
     ok = sum(1 for r in checked if r["result"] == RESULT_OK)
     if bad:
         head = "config round trip: %d of %d routers not %s" % (
@@ -539,15 +589,17 @@ def report_rows(modules):
     return rows
 
 
-def distinct_paths(modules, explicit_defaults=False):
+def distinct_paths(modules, listed=None):
     """Each difference by its place in the schema (kind and path without
     predicates) with the number of routers that have it, most first: of
-    the routers whose values differ, or with explicit_defaults of those
-    whose values are equal."""
+    the routers with the result listed, or without it of the routers whose
+    result is none of LISTED."""
     routers = {}
     for m in modules:
         for r in m["records"]:
-            if (r["result"] == EXPLICIT_DEFAULTS) != explicit_defaults:
+            if listed is None and r["result"] in LISTED:
+                continue
+            if listed is not None and r["result"] != listed:
                 continue
             for p in r["paths"]:
                 kind, path = p.split(" ", 1)
@@ -579,6 +631,9 @@ def format_report(modules):
     lines.append("")
     lines.append("paths that differ only in explicit defaults, routers:")
     lines.extend(
-        "%6d  %s" % (n, k) for k, n in distinct_paths(modules, explicit_defaults=True)
+        "%6d  %s" % (n, k) for k, n in distinct_paths(modules, EXPLICIT_DEFAULTS)
     )
+    lines.append("")
+    lines.append("empty blocks not written, routers:")
+    lines.extend("%6d  %s" % (n, k) for k, n in distinct_paths(modules, EMPTY_BLOCKS))
     return "\n".join(lines) + "\n"

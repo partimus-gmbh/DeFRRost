@@ -426,6 +426,10 @@ IS-IS writes its three LSP timers together on one ``lsp-timers`` line, so a
 file that set only one of them sets all three when the written file is loaded,
 two of them to their defaults.
 
+A written file has no line for a block that holds nothing, for example an
+``interface`` block without a line in it. Loading the written file as a
+replace removes that entry from the configuration. No value changes with it.
+
 A load or a reload is refused while the global candidate holds uncommitted
 changes: commit or discard them first.
 
