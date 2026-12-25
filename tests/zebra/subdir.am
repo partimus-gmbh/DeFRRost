@@ -940,6 +940,20 @@ tests_zebra_test_evpn_nhg_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_nhg.py \
 	# end
+# who has which number of them
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_nhg_number
+endif
+tests_zebra_test_evpn_nhg_number_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_nhg_number_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_nhg_number_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_nhg_number_SOURCES = \
+	tests/zebra/test_evpn_nhg_number.c \
+	zebra/zebra_evpn_nhg_number.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_nhg_number.py \
+	# end
 # the neighbor row of an address on an SVI, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_neigh_row
