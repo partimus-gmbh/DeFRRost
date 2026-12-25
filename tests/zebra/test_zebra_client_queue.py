@@ -28,6 +28,8 @@ CASES = [
     "the queue goes on when the dataplane hands back work",
     "the queue gets its turn between one result of the dataplane and the next",
     "a plugged queue stays plugged",
+    "the queue waits while too much of the dataplane's work waits for zebra",
+    "the queue goes on when zebra has taken it",
     "every order of four steps on two clients",
     "every order of three steps on three clients",
 ]

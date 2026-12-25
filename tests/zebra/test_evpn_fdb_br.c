@@ -1,0 +1,2846 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The bridge's row of a MAC, without I/O: the wish, the operation, what a
+ * message says, what a remote FIB is told, and all of them together against
+ * a bridge that learns, moves and ages by itself.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <errno.h>
+
+#include "lib/memory.h"
+
+#include "zebra/zebra_evpn_fdb_br.h"
+
+/* the memory group of the rows, zebra/main.c has it in zebra */
+DEFINE_MGROUP(ZEBRA, "zebra");
+
+#define PORT_A 1
+#define PORT_B 2
+#define PORT_C 3
+#define NET    8
+#define NET2   9
+#define BRIDGE 10
+
+/* the VNI of the L3 instance, that of the L2 one is 100 */
+#define VNI_L3 200
+
+static int failures;
+
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	failures += !ok;
+}
+
+static const struct zfdb_dev_wish vtep = { .to = ZFDB_DEV_TO_ADDRESS,
+					   .vtep = { .ipa_type = IPADDR_V4, .ip.addr = 5 } };
+
+static struct zfdb_br_row row_make(ifindex_t port, enum zfdb_br_row_state state, bool sticky,
+				   bool ext, bool watched, bool inactive)
+{
+	return (struct zfdb_br_row){ .port = port,
+				     .state = state,
+				     .sticky = sticky,
+				     .extern_learn = ext,
+				     .watched = watched,
+				     .inactive = inactive,
+				     .on_bridge = port == BRIDGE };
+}
+
+#define DYN ZFDB_BR_ROW_DYNAMIC
+#define STA ZFDB_BR_ROW_STATIC
+#define LOC ZFDB_BR_ROW_LOCAL
+
+/* ---- planted faults ---- */
+
+enum fault {
+	FAULT_NONE,
+	/* the wish */
+	FAULT_ONE_INSTANCE_ALONE,
+	FAULT_ROUTER_FIRST,
+	FAULT_FROZEN_HAS_ACCESS,
+	/* the operation */
+	FAULT_ACCESS_FOLLOWS_THE_HOST,
+	FAULT_ACTIVE_STANDS,
+	FAULT_NOT_ON_OWN_PORT_IS_NOT_KNOWN,
+	FAULT_NO_PLACE_IS_TRIED_AGAIN,
+	FAULT_NO_MEMORY_ENDS_THE_HOST,
+	FAULT_UNLEARN_IS_LOST,
+	FAULT_UNLEARN_STAYS_FOR_NO_PORT,
+	FAULT_UNLEARN_HITS_ANY_PORT,
+	FAULT_NO_BIT,
+	/* what a message says */
+	FAULT_ACTIVE_IS_AN_ECHO,
+	FAULT_INACTIVE_MOVES,
+	FAULT_READ_MOVES_A_REMOTE_MAC,
+	FAULT_READ_COUNTS,
+	FAULT_DELETE_COUNTS_ON_ANY_PORT,
+	FAULT_DELETE_COUNTS_WHILE_OUT,
+	/* what a remote FIB is told */
+	FAULT_STICKY_IS_KEPT,
+	FAULT_AGAIN_IS_TOLD,
+	FAULT_OLD_PLACE_NAMES_THE_NEW,
+	FAULT_SHARED_ROW_DELETED,
+	FAULT_UNLEARNED_IS_ADDED,
+	/* the object, and who calls all of this */
+	FAULT_KICK_DROPS_THE_REQUEST,
+	FAULT_OWN_SURVIVES,
+	FAULT_NET_ENDS,
+	FAULT_ROUTER_KEEPS_NOTHING,
+	FAULT_NOT_READ_AGAIN,
+	FAULT_ANSWER_FIRST,
+	FAULT_VLAN0_OPENS_ITSELF_ALONE,
+	FAULT_VLAN0_IS_SENT,
+	FAULT_OLD_PLACE_ASKS_THE_NEW,
+	FAULT_OVERLAP_GOES_TOGETHER,
+	FAULT_PLAIN_HOST_NOT_KICKED,
+	FAULT_LONE_ROW_KICKS_NOBODY,
+	FAULT_UNWANTED_ENTRY_HOLDS,
+	FAULT_ENTRY_COMES_IS_SENT,
+	FAULT_ENTRY_PASSES,
+	FAULT_DEVICES_ROW_DOES_NOT_SLEEP,
+	FAULT_BGPD_AWAY,
+	FAULT_UNMAPPED_HAS_A_KEY,
+	FAULT_STOP_ASKS_THE_GATEWAY,
+	FAULT_STOP_WANTS_NONE,
+	FAULT_STOP_COMES_LATE,
+	FAULT_STOP_SENDS_VLAN0,
+	FAULT_MAX,
+};
+static enum fault fault;
+
+/* ---- one bridge ---- */
+
+struct knl_msg {
+	bool gone;
+	/* the write of an operation made it */
+	bool own;
+	uint8_t vlan;
+	struct zfdb_br_row row;
+};
+
+#define MSGS 8
+
+struct knl {
+	bool there[2];
+	struct zfdb_br_row row[2];
+	bool down[4];
+	/* the port is not in the bridge */
+	bool left[4];
+	bool filtering;
+	/* a write without a VLAN writes the row in the other one too */
+	bool copies;
+	/* the next put fails with this */
+	int refuse;
+	/* told and not read yet */
+	uint8_t n_msg;
+	bool overrun;
+	struct knl_msg msg[MSGS];
+};
+
+static void knl_tell(struct knl *k, int vlan, bool gone, bool own)
+{
+	if (k->n_msg == MSGS) {
+		k->overrun = true;
+		return;
+	}
+	k->msg[k->n_msg++] = (struct knl_msg){
+		.gone = gone,
+		.own = own,
+		.vlan = vlan,
+		.row = k->row[vlan],
+	};
+}
+
+static void knl_remove(struct knl *k, int vlan, bool own)
+{
+	knl_tell(k, vlan, true, own);
+	k->there[vlan] = false;
+	memset(&k->row[vlan], 0, sizeof(k->row[vlan]));
+}
+
+static void knl_put_one(struct knl *k, int vlan, const struct zfdb_br_row *put)
+{
+	struct zfdb_br_row now = *put, *old = &k->row[vlan];
+
+	/* what a put leaves of the row that is there */
+	if (k->there[vlan]) {
+		now.sticky |= old->sticky;
+		now.extern_learn |= old->extern_learn;
+		now.watched |= old->watched;
+		now.inactive |= old->inactive && old->watched;
+		if (put->state == DYN && (old->state == LOC || put->extern_learn))
+			now.state = old->state;
+		if (!memcmp(&now, old, sizeof(now)) && now.state != STA)
+			return;
+	}
+	k->there[vlan] = true;
+	*old = now;
+	knl_tell(k, vlan, false, true);
+}
+
+/* vlan 0: without a VLAN, for the copy in the other one too */
+static struct zfdb_br_answer knl_do(struct knl *k, int vlan, enum zfdb_br_msg msg,
+				    const struct zfdb_br_operation *op)
+{
+	struct zfdb_br_answer answer = { .kind = ZFDB_DEV_ANSWER_ERROR, .err = ENOENT };
+
+	ifindex_t port = op->port;
+
+	if (fault == FAULT_UNLEARN_HITS_ANY_PORT && op->phase == ZFDB_BR_PHASE_UNLEARN &&
+	    k->there[vlan] && k->row[vlan].port <= PORT_C)
+		port = k->row[vlan].port;
+	switch (msg) {
+	case ZFDB_BR_MSG_END:
+		break;
+	case ZFDB_BR_MSG_LOOK:
+		if (!k->there[vlan])
+			break;
+		answer.kind = ZFDB_DEV_ANSWER_ROW;
+		answer.row = k->row[vlan];
+		break;
+	case ZFDB_BR_MSG_PUT:
+		answer.err = k->refuse;
+		k->refuse = 0;
+		if (op->port <= PORT_C && k->left[op->port])
+			answer.err = EOPNOTSUPP;
+		else if (!answer.err && op->port <= PORT_C && k->down[op->port] &&
+			 op->put.state != STA)
+			answer.err = EPERM;
+		if (answer.err)
+			break;
+		answer.kind = ZFDB_DEV_ANSWER_TAKEN;
+		knl_put_one(k, vlan, &op->put);
+		if (!vlan && k->copies)
+			knl_put_one(k, 1, &op->put);
+		break;
+	case ZFDB_BR_MSG_DELETE:
+		if (op->port <= PORT_C && k->left[op->port])
+			answer.err = EOPNOTSUPP;
+		for (int v = vlan; v < (vlan ? vlan + 1 : 2); v++) {
+			if (!k->there[v] || k->row[v].port != port)
+				continue;
+			knl_remove(k, v, true);
+			answer.kind = ZFDB_DEV_ANSWER_TAKEN;
+		}
+		break;
+	}
+	return answer;
+}
+
+static void knl_host(struct knl *k, ifindex_t port)
+{
+	int v = k->filtering;
+	struct zfdb_br_row *row = &k->row[v];
+
+	if (k->down[port] || k->left[port] || (k->there[v] && (row->state == LOC || row->sticky)))
+		return;
+	if (!k->there[v])
+		*row = row_make(port, DYN, false, false, false, false);
+	else if (row->port == port && !row->inactive)
+		return;
+	else if (row->port != port)
+		row->extern_learn = false;
+	k->there[v] = true;
+	row->port = port;
+	row->inactive = false;
+	knl_tell(k, v, false, false);
+}
+
+static void knl_age(struct knl *k, ifindex_t port)
+{
+	for (int v = 0; v < 2; v++)
+		if (k->there[v] && k->row[v].state == DYN && !k->row[v].extern_learn &&
+		    (!port || k->row[v].port == port))
+			knl_remove(k, v, false);
+}
+
+/* The bridge's own entry for the MAC of a gateway: it takes the place of any row */
+static bool knl_entry(struct knl *k, int vlan, bool add)
+{
+	int refuse = k->refuse;
+
+	k->refuse = 0;
+	if (refuse)
+		return false;
+	if (add) {
+		k->there[vlan] = true;
+		k->row[vlan] = row_make(BRIDGE, LOC, false, false, false, false);
+		knl_tell(k, vlan, false, false);
+	} else if (k->there[vlan] && k->row[vlan].state == LOC && k->row[vlan].on_bridge) {
+		knl_remove(k, vlan, false);
+	}
+	return true;
+}
+
+/* ---- the functions, each with its planted faults ---- */
+
+static struct zfdb_br_wish the_wish(const struct zfdb_br_facts *facts, bool *asleep)
+{
+	struct zfdb_br_facts f = *facts;
+
+	if (fault == FAULT_ONE_INSTANCE_ALONE && f.l2.there)
+		f.l3.there = false;
+	if (fault == FAULT_ROUTER_FIRST && f.l3.there && f.l3.place == ZFDB_DEV_PLACE_REMOTE)
+		f.l2 = f.l3;
+	if (fault == FAULT_FROZEN_HAS_ACCESS)
+		f.l2.frozen = false;
+	return zfdb_br_wish(&f, asleep);
+}
+
+static enum zfdb_br_msg next_msg(struct zfdb_br_operation *op, const struct zfdb_br_answer *answer)
+{
+	enum zfdb_br_phase phase = op->phase;
+	struct zfdb_br_answer got = {};
+	enum zfdb_br_msg msg;
+
+	if (answer)
+		got = *answer;
+	if (phase == ZFDB_BR_PHASE_LOOK && got.kind == ZFDB_DEV_ANSWER_ROW &&
+	    op->wish.want == ZFDB_BR_ACCESS && got.row.state == STA && got.row.watched) {
+		if (fault == FAULT_ACCESS_FOLLOWS_THE_HOST)
+			got.row.port = op->wish.port;
+		if (fault == FAULT_ACTIVE_STANDS)
+			got.row.inactive = true;
+	}
+	if (phase == ZFDB_BR_PHASE_DELETE_OWN && got.err == ENOENT &&
+	    fault == FAULT_NOT_ON_OWN_PORT_IS_NOT_KNOWN)
+		got.err = EIO;
+	msg = zfdb_br_next(op, answer ? &got : NULL);
+	if (fault == FAULT_NO_BIT && msg == ZFDB_BR_MSG_PUT)
+		op->put.watched = op->put.state == STA && op->put.watched;
+	if (phase == ZFDB_BR_PHASE_UNLEARN && fault == FAULT_UNLEARN_STAYS_FOR_NO_PORT &&
+	    got.err == EOPNOTSUPP)
+		op->result.unlearn_again = true;
+	if (msg != ZFDB_BR_MSG_END)
+		return msg;
+	if (fault == FAULT_UNLEARN_IS_LOST)
+		op->result.unlearn_again = false;
+	if (fault == FAULT_NO_PLACE_IS_TRIED_AGAIN && op->result.outcome == ZFDB_BR_NO_PLACE)
+		op->result.outcome = ZFDB_BR_REFUSED;
+	if (fault == FAULT_NO_MEMORY_ENDS_THE_HOST && op->wish.want == ZFDB_BR_HOST &&
+	    op->result.outcome == ZFDB_BR_REFUSED)
+		op->result.outcome = ZFDB_BR_NO_PLACE;
+	return msg;
+}
+
+static enum zfdb_br_heard the_heard(const struct zfdb_br_word *word,
+				    const struct zfdb_br_known *known,
+				    const struct zfdb_br_has *has)
+{
+	const struct zfdb_br_wish *out = known->out;
+	bool open = out || known->out_vlan0;
+
+	if (word->read && open && fault == FAULT_READ_COUNTS)
+		return ZFDB_BR_HEARD_HOST;
+	if (word->read && word->watched && !open && !known->unsettled &&
+	    fault == FAULT_READ_MOVES_A_REMOTE_MAC)
+		return ZFDB_BR_HEARD_HOST;
+	if (!word->read && word->watched && fault == FAULT_ACTIVE_IS_AN_ECHO && out &&
+	    out->want == ZFDB_BR_ACCESS && word->port == out->port && word->is_static)
+		return ZFDB_BR_HEARD_ECHO;
+	if (!word->read && word->watched && word->inactive && !open &&
+	    fault == FAULT_INACTIVE_MOVES)
+		return ZFDB_BR_HEARD_HOST;
+	return zfdb_br_heard(word, known, has);
+}
+
+static bool heard_end(ifindex_t port, const struct zfdb_br_known *known,
+		      const struct zfdb_br_has *has)
+{
+	const struct zfdb_br_known nothing = {};
+	struct zfdb_br_has any = *has;
+
+	if (fault == FAULT_DELETE_COUNTS_WHILE_OUT)
+		known = &nothing;
+	if (fault == FAULT_DELETE_COUNTS_ON_ANY_PORT)
+		any.port = port;
+	return zfdb_br_heard_end(port, known, &any);
+}
+
+/* ---- the operation alone ---- */
+
+enum { F_WORKS, F_NO_PLACE, F_NOT_NOW, F_LOST, F_MAX };
+
+static const struct zfdb_br_row rows[] = {
+	{},
+	{ .port = PORT_A },
+	{ .port = PORT_B },
+	{ .port = PORT_A, .state = STA, .watched = true },
+	{ .port = PORT_B, .state = STA, .watched = true },
+	{ .port = PORT_A, .state = STA, .watched = true, .inactive = true },
+	{ .port = PORT_A, .watched = true },
+	{ .port = PORT_B, .watched = true, .inactive = true },
+	{ .port = PORT_A, .state = STA, .watched = true, .extern_learn = true },
+	{ .port = PORT_A, .state = STA },
+	{ .port = NET, .extern_learn = true },
+	{ .port = NET, .state = STA, .sticky = true },
+	{ .port = NET, .state = STA, .sticky = true, .extern_learn = true },
+	{ .port = NET, .extern_learn = true, .watched = true },
+	{ .port = NET, .state = LOC, .extern_learn = true },
+	{ .port = NET2, .extern_learn = true },
+	{ .port = NET2, .state = STA, .sticky = true },
+	{ .port = BRIDGE, .state = LOC, .on_bridge = true },
+	{ .port = PORT_B, .state = LOC },
+	{ .port = NET, .state = LOC },
+};
+
+static const struct zfdb_br_wish wishes[] = {
+	{ .want = ZFDB_BR_NONE },
+	{ .want = ZFDB_BR_RELEASE },
+	{ .want = ZFDB_BR_NET, .port = NET },
+	{ .want = ZFDB_BR_NET, .port = NET, .sticky = true },
+	{ .want = ZFDB_BR_ACCESS, .port = PORT_A },
+	{ .want = ZFDB_BR_ACCESS, .port = PORT_A, .inactive = true },
+	{ .want = ZFDB_BR_HOST, .port = PORT_A },
+	{ .want = ZFDB_BR_HOST, .port = PORT_A, .inactive = true },
+	{ .want = ZFDB_BR_HOST, .port = PORT_B },
+};
+
+struct op_run {
+	struct knl k;
+	struct zfdb_br_operation op;
+	struct zfdb_br_row start;
+	bool was_there;
+	/* a message met with something else than the kernel's own answer */
+	bool lost;
+	bool failed;
+	/* a learned row went, and with which message */
+	bool learned_put_over;
+	bool learned_deleted;
+	/* something may still happen between two messages, it did behind the look */
+	bool acts;
+	bool looked;
+	bool blind;
+};
+
+/* one act of the bridge or of another program is between two messages */
+static bool op_acts;
+static unsigned long op_starts, op_ends;
+
+/* Whether the row is zebra's by its marks */
+static bool row_ours(const struct zfdb_br_row *row)
+{
+	if (row->port == NET || row->port == NET2)
+		return row->extern_learn || (row->sticky && row->state != LOC);
+	return row->watched && row->state != LOC;
+}
+
+/* The row at the end of an operation against what the operation says of it */
+static const char *op_result_wrong(const struct op_run *r)
+{
+	const struct zfdb_br_operation *op = &r->op;
+	const struct zfdb_br_row *row = &r->k.row[1];
+	enum zfdb_br_want want = op->wish.want;
+	bool there = r->k.there[1];
+	bool ages = want == ZFDB_BR_HOST || want == ZFDB_BR_RELEASE;
+	bool right = false;
+
+	switch (op->result.outcome) {
+	case ZFDB_BR_STANDS:
+		right = there && row->port == op->wish.port;
+		if (want == ZFDB_BR_NET)
+			right &= row->state == (op->wish.sticky ? STA : DYN) &&
+				 row->sticky == op->wish.sticky &&
+				 row->extern_learn == !op->wish.sticky;
+		else if (want == ZFDB_BR_ACCESS)
+			right &= row->state == STA && row->watched &&
+				 (row->inactive || !op->wish.inactive) &&
+				 op->result.inactive == row->inactive;
+		else
+			right &= want == ZFDB_BR_HOST && (row->state == DYN || !row->watched) &&
+				 (!row->watched || row->inactive || !op->wish.inactive);
+		return right ? NULL : "a row is said to stand that does not";
+	case ZFDB_BR_NO_ROW:
+		/* a host has moved it from the VXLAN port, it ages */
+		if (there && op->own && row->port <= PORT_C && row->state == DYN)
+			return NULL;
+		fallthrough;
+	case ZFDB_BR_REFUSED:
+	case ZFDB_BR_NO_PLACE:
+		return !there || !row_ours(row) ? NULL : "a row of zebra is left and not told of";
+	case ZFDB_BR_LEFT:
+		right = there && (!row_ours(row) || (ages && row->state == DYN));
+		return right ? NULL : "the row that is left is zebra's";
+	case ZFDB_BR_NOT_KNOWN:
+		return r->lost || r->failed ? NULL : "not known though each answer came";
+	case ZFDB_BR_OUTCOME_NONE:
+	case ZFDB_BR_NO_KERNEL:
+		break;
+	}
+	return "no result";
+}
+
+static const char *op_wrong(const struct op_run *r)
+{
+	const struct zfdb_br_operation *op = &r->op;
+	const struct zfdb_br_row *row = &r->k.row[1], *was = &r->start;
+	enum zfdb_br_want want = op->wish.want;
+
+	/* a local row of somebody else, but for one on the bridge that may go */
+	if (r->was_there && was->state == LOC && !row_ours(was) &&
+	    !(was->on_bridge && op->local_goes)) {
+		/* one that came behind the look is not seen */
+		if (r->blind)
+			return NULL;
+		if (!r->k.there[1] || memcmp(row, was, sizeof(*row)))
+			return "a local row of somebody else is not left";
+		return op->result.outcome != ZFDB_BR_STANDS ? NULL : "a local row is said to stand";
+	}
+	/* a learned row makes room for a destination and a peer's row alone */
+	if (r->learned_deleted && was->port != op->unlearn)
+		return "the row of a host was deleted";
+	if (r->learned_put_over && want != ZFDB_BR_NET && want != ZFDB_BR_ACCESS && !r->blind)
+		return "a row was written over that of a host";
+	return r->blind ? NULL : op_result_wrong(r);
+}
+
+/* What the bridge or another program does between two messages of an operation */
+enum act {
+	ACT_HOST_A,
+	ACT_HOST_B,
+	ACT_AGE,
+	ACT_PORT_DOWN,
+	ACT_PORT_LEAVES,
+	ACT_GONE,
+	ACT_STATIC,
+	ACT_LOCAL,
+	ACT_MAX,
+};
+
+static bool op_act(struct op_run *r, enum act act)
+{
+	struct knl *k = &r->k;
+	struct knl before = *k;
+
+	switch (act) {
+	case ACT_HOST_A:
+	case ACT_HOST_B:
+		knl_host(k, act == ACT_HOST_A ? PORT_A : PORT_B);
+		break;
+	case ACT_AGE:
+		knl_age(k, 0);
+		break;
+	case ACT_PORT_DOWN:
+		k->down[PORT_A] = true;
+		knl_age(k, PORT_A);
+		break;
+	case ACT_PORT_LEAVES:
+		k->left[PORT_A] = true;
+		if (k->there[1] && k->row[1].port == PORT_A)
+			knl_remove(k, 1, false);
+		break;
+	case ACT_GONE:
+		if (k->there[1])
+			knl_remove(k, 1, false);
+		break;
+	case ACT_STATIC:
+	case ACT_LOCAL:
+		k->there[1] = true;
+		k->row[1] = act == ACT_STATIC ? row_make(PORT_A, STA, false, false, false, false)
+					      : row_make(BRIDGE, LOC, false, false, false, false);
+		break;
+	case ACT_MAX:
+		break;
+	}
+	k->n_msg = 0;
+	memset(k->msg, 0, sizeof(k->msg));
+	if (!memcmp(k, &before, sizeof(before)))
+		return false;
+	r->start = k->row[1];
+	r->was_there = k->there[1];
+	r->learned_deleted = r->learned_put_over = false;
+	r->acts = false;
+	/* what was looked at, or "own", is another row now, until it is looked at again */
+	r->blind = r->looked || r->op.own;
+	return true;
+}
+
+static const char *op_walk(struct op_run r, const struct zfdb_br_answer *answer, int n)
+{
+	enum zfdb_br_msg msg = next_msg(&r.op, answer);
+	const char *why = NULL;
+
+	if (msg == ZFDB_BR_MSG_END) {
+		op_ends++;
+		return op_wrong(&r);
+	}
+	if (n == ZFDB_BR_MSG_MAX)
+		return "more messages than the most";
+	for (int act = r.acts ? ACT_HOST_A : ACT_MAX; !why && act <= ACT_MAX; act++) {
+		struct op_run met = r;
+		bool learned;
+
+		if (act < ACT_MAX && !op_act(&met, act))
+			continue;
+		learned = met.k.there[1] && met.k.row[1].state == DYN && !met.k.row[1].watched &&
+			  !met.k.row[1].extern_learn;
+		for (int fate = 0; !why && fate < F_MAX; fate++) {
+			struct zfdb_br_answer got = { .kind = ZFDB_DEV_ANSWER_ERROR };
+			struct op_run next = met;
+
+			/* with an act between, the kernel's own answers are enough */
+			if (fate && op_acts)
+				break;
+			next.k.n_msg = 0;
+			next.looked |= msg == ZFDB_BR_MSG_LOOK || msg == ZFDB_BR_MSG_DELETE;
+			next.blind &= msg != ZFDB_BR_MSG_LOOK;
+			if (fate == F_WORKS) {
+				got = knl_do(&next.k, 1, msg, &r.op);
+				next.learned_deleted |= learned && !next.k.there[1];
+				next.learned_put_over |= learned && msg == ZFDB_BR_MSG_PUT &&
+							 got.kind == ZFDB_DEV_ANSWER_TAKEN;
+			} else if (fate == F_LOST) {
+				got.kind = ZFDB_DEV_ANSWER_LOST;
+				next.lost = true;
+			} else {
+				got.err = fate == F_NO_PLACE ? EPERM : ENOMEM;
+				/* a delete says so only behind the end of the port, with its rows */
+				if (msg != ZFDB_BR_MSG_PUT && fate == F_NO_PLACE)
+					continue;
+				next.failed |= msg != ZFDB_BR_MSG_PUT;
+			}
+			why = op_walk(next, &got, n + 1);
+		}
+	}
+	return why;
+}
+
+/* Every row that can be found, wish, hint and port to unlearn */
+static const char *check_operations(void)
+{
+	static const ifindex_t owns[] = { 0, NET, NET2 }, unlearns[] = { 0, PORT_A, PORT_B };
+
+	op_starts = op_ends = 0;
+	for (unsigned int at = 0; at < array_size(rows) * array_size(wishes) * 18; at++) {
+		struct op_run r = { .acts = op_acts };
+		unsigned int n = at;
+		const char *why;
+
+		r.start = rows[n % array_size(rows)];
+		n /= array_size(rows);
+		r.op.wish = wishes[n % array_size(wishes)];
+		n /= array_size(wishes);
+		r.op.own = owns[n % 3];
+		n /= 3;
+		r.op.unlearn = unlearns[n % 3];
+		r.op.local_goes = n / 3;
+		r.was_there = r.k.there[1] = r.start.port;
+		r.k.row[1] = r.start;
+		/* the port of a sticky row is known from what was written before */
+		r.op.before[0] = r.start.port == NET || r.start.port == NET2 ? r.start.port : 0;
+		/* "own" is what the last answer said: only a host moves such a row */
+		if (r.op.own && r.start.port != r.op.own &&
+		    (!r.was_there || r.start.port > PORT_C || r.start.state != DYN))
+			continue;
+		/* nobody writes a local row over one of zebra */
+		if (r.op.own && r.start.port == r.op.own && !row_ours(&r.start))
+			continue;
+		/* zebra has had a host on the port it unlearns */
+		if (r.op.unlearn && r.start.port == r.op.unlearn && r.start.state == LOC)
+			continue;
+		op_starts++;
+		why = op_walk(r, NULL, 0);
+		if (why)
+			return why;
+	}
+	return NULL;
+}
+
+static const char *check_acts(void)
+{
+	const char *why;
+
+	op_acts = true;
+	why = check_operations();
+	op_acts = false;
+	return why;
+}
+
+/* ---- the wish ---- */
+
+static struct zfdb_br_claim claim_make(enum zfdb_dev_place place)
+{
+	return (struct zfdb_br_claim){
+		.there = true,
+		.place = place,
+		.vxlan = NET,
+		.vni = 100,
+		.to = vtep,
+		.place_known = true,
+		.port = PORT_A,
+	};
+}
+
+/* The rows of the table of wishes in their order, the first that applies */
+static struct zfdb_br_wish wish_ref(const struct zfdb_br_facts *f, bool *asleep)
+{
+	const struct zfdb_br_claim *l2 = &f->l2, *l3 = &f->l3, *net = NULL;
+	struct zfdb_br_wish wish = { .want = ZFDB_BR_NONE };
+	bool local = l2->there && l2->place == ZFDB_DEV_PLACE_LOCAL;
+	bool shared = local && l2->peer_static && !l2->gateway;
+
+	*asleep = f->no_vlan || (!f->stopping && f->gateway == ZFDB_BR_GATEWAY_COMES);
+	if (*asleep || f->stopping || f->gateway == ZFDB_BR_GATEWAY_IN ||
+	    (!l2->there && !l3->there) || (local && l2->gateway) ||
+	    (shared && (l2->frozen || !l2->place_known))) {
+		wish.want = ZFDB_BR_RELEASE;
+		return wish;
+	}
+	if (local && !(shared && l2->segment_by_network))
+		return (struct zfdb_br_wish){ .want = shared ? ZFDB_BR_ACCESS : ZFDB_BR_HOST,
+					      .port = l2->port,
+					      .inactive = l2->inactive };
+	if ((shared || (l2->there && l2->place == ZFDB_DEV_PLACE_REMOTE && !l2->frozen)) &&
+	    l2->to.to != ZFDB_DEV_TO_NONE && !l2->to_refused)
+		net = l2;
+	else if (l3->there && l3->place == ZFDB_DEV_PLACE_REMOTE &&
+		 l3->to.to != ZFDB_DEV_TO_NONE && !l3->to_refused)
+		net = l3;
+	if (net) {
+		wish.want = ZFDB_BR_NET;
+		wish.port = net->vxlan;
+		wish.sticky = net->is_static;
+		wish.vni = net->vni;
+	}
+	return wish;
+}
+
+static unsigned long wish_starts;
+
+/* Every value of the inputs */
+static const char *check_wishes(void)
+{
+	static const enum zfdb_dev_place places[] = { ZFDB_DEV_PLACE_NONE, ZFDB_DEV_PLACE_REMOTE,
+						      ZFDB_DEV_PLACE_LOCAL };
+
+	wish_starts = 0;
+	for (unsigned int at = 0; at < 3 * 1024 * 5 * 3 * 4; at++) {
+		unsigned int bits = at % 1024, n = at / 1024;
+		struct zfdb_br_facts f = {};
+		struct zfdb_br_wish wish, ref;
+		bool asleep, ref_asleep;
+
+		f.l2 = claim_make(places[n % 3]);
+		n /= 3;
+		f.l2.there = !(bits & 1);
+		f.l2.frozen = bits & 2;
+		f.l2.gateway = bits & 4;
+		f.l2.peer_static = bits & 8;
+		f.l2.place_known = bits & 16;
+		f.l2.segment_by_network = bits & 32;
+		f.l2.to_refused = bits & 64;
+		if (bits & 128)
+			f.l2.to.to = ZFDB_DEV_TO_NONE;
+		f.l2.is_static = bits & 256;
+		f.l2.inactive = bits & 512;
+		/* no L3 instance, one without the MAC, one without a target, refused, with one */
+		f.l3 = claim_make(n % 5 > 1 ? ZFDB_DEV_PLACE_REMOTE : ZFDB_DEV_PLACE_NONE);
+		f.l3.there = n % 5;
+		f.l3.vni = VNI_L3;
+		f.l3.vxlan = NET2;
+		if (n % 5 == 2)
+			f.l3.to.to = ZFDB_DEV_TO_NONE;
+		f.l3.to_refused = n % 5 == 3;
+		n /= 5;
+		f.gateway = n % 3;
+		n /= 3;
+		f.stopping = n & 1;
+		f.no_vlan = n & 2;
+
+		wish_starts++;
+		wish = the_wish(&f, &asleep);
+		ref = wish_ref(&f, &ref_asleep);
+		if (asleep != ref_asleep)
+			return "a key sleeps or does not";
+		if (!asleep && (!zfdb_br_wish_same(&wish, &ref) || wish.vni != ref.vni))
+			return "another wish";
+	}
+	return NULL;
+}
+
+/* ---- what a message says ---- */
+
+/* The row that the operation of a wish can have written on the port */
+static bool wish_writes(const struct zfdb_br_wish *wish, const struct zfdb_br_word *word)
+{
+	if (!wish || !word->watched)
+		return false;
+	if (wish->want == ZFDB_BR_RELEASE)
+		return !word->is_static;
+	/* a put takes "inactive" from no row */
+	return (wish->want == ZFDB_BR_ACCESS || wish->want == ZFDB_BR_HOST) &&
+	       word->port == wish->port && word->is_static == (wish->want == ZFDB_BR_ACCESS) &&
+	       (word->inactive || !wish->inactive);
+}
+
+static const char *word_wrong(const struct zfdb_br_word *word, const struct zfdb_br_known *known,
+			      const struct zfdb_br_has *has)
+{
+	enum zfdb_br_heard heard = the_heard(word, known, has);
+	bool open = known->out || known->out_vlan0;
+	bool at_home = has->local && word->port == has->port;
+	bool may_be_own = wish_writes(known->out, word) || wish_writes(known->out_vlan0, word);
+
+	if (word->read) {
+		if (open || known->unsettled)
+			return heard == ZFDB_BR_HEARD_AGAIN ? NULL : "a read of an open key counts";
+		if (word->watched && has->other && known->object)
+			return heard == ZFDB_BR_HEARD_KICK ? NULL : "a read moves a remote MAC";
+		return heard == ZFDB_BR_HEARD_HOST ? NULL : "a read finds no host";
+	}
+	if (heard == ZFDB_BR_HEARD_AGAIN)
+		return "a message is read again";
+	if (!word->watched)
+		return heard == ZFDB_BR_HEARD_HOST ? NULL : "the word of a host is dropped";
+	if (heard == ZFDB_BR_HEARD_ECHO && !may_be_own)
+		return "the word of a host is an echo";
+	if (heard == ZFDB_BR_HEARD_HOST && !at_home && may_be_own)
+		return "an echo is a host";
+	if (heard == ZFDB_BR_HEARD_HOST && !at_home && word->inactive)
+		return "a host where nobody has spoken";
+	if (heard == ZFDB_BR_HEARD_KICK && (at_home || (!word->inactive && !may_be_own)))
+		return "the word of a host is a kick alone";
+	return NULL;
+}
+
+static unsigned long word_starts;
+
+static const char *check_heard(void)
+{
+	/* and the end of a row on the port of the word */
+	for (unsigned int at = 0; at < 2 * 2 * 3 * 2 * 2 * 10 * 10 * 6 * 3; at++) {
+		unsigned int n = at, out, out_vlan0, mac;
+		struct zfdb_br_word word;
+		struct zfdb_br_known known = {};
+		struct zfdb_br_has has = {};
+		const char *why;
+		bool ends;
+
+		word.read = n & 1;
+		word.watched = n & 2;
+		word.is_static = n & 4;
+		word.inactive = n & 8;
+		n /= 16;
+		word.port = PORT_A + n % 3;
+		n /= 3;
+		out = n % 10;
+		n /= 10;
+		out_vlan0 = n % 10;
+		n /= 10;
+		mac = n % 6;
+		n /= 6;
+		if (out)
+			known.out = &wishes[out - 1];
+		if (out_vlan0)
+			known.out_vlan0 = &wishes[out_vlan0 - 1];
+		known.object = n || out;
+		known.unsettled = n == 2 && !out;
+		has.local = mac >= 3;
+		has.other = mac == 1 || mac == 2;
+		has.port = has.local ? mac - 2 : 0;
+
+		word_starts++;
+		why = word_wrong(&word, &known, &has);
+		if (why)
+			return why;
+		ends = heard_end(word.port, &known, &has);
+		if (ends && (out || out_vlan0))
+			return "the end of a row counts for an open key";
+		if (ends != (has.local && has.port == word.port && !out && !out_vlan0))
+			return "the end of a row counts on another port";
+	}
+	return NULL;
+}
+
+/* ---- what a remote FIB is told ---- */
+
+/* The FIB as a kernel would have it */
+struct fib {
+	/* of the L2 and of the L3 instance: its key has the VNI and no VLAN */
+	bool dev[2];
+	bool dev_sticky[2];
+	enum zfdb_dev_to dev_to[2];
+	/* 0: none, NET, or the access port */
+	ifindex_t row[2];
+	bool is_static[2];
+};
+
+static void fib_apply(struct fib *fib, int vlan, const struct zfdb_br_say *say, unsigned int n)
+{
+	for (unsigned int i = 0; i < n; i++) {
+		int vni = say[i].row.vni == VNI_L3;
+
+		if (say[i].bridge) {
+			if (say[i].install)
+				fib->row[vlan] = say[i].row.port;
+			else if (fib->row[vlan] == say[i].row.port)
+				fib->row[vlan] = 0;
+			fib->is_static[vlan] = say[i].install && say[i].is_static;
+		}
+		if (!say[i].device)
+			continue;
+		/* the bridge's row is that of a host from here on */
+		if (!say[i].bridge && !say[i].install)
+			fib->row[vlan] = 0;
+		/* what a kernel keeps under an add */
+		if (say[i].install && fib->dev[vni] && fib->dev_to[vni] != say[i].row.to.to)
+			continue;
+		fib->dev_sticky[vni] = say[i].install &&
+				       (say[i].row.sticky || fib->dev_sticky[vni]);
+		fib->dev[vni] = say[i].install;
+		fib->dev_to[vni] = say[i].row.to.to;
+	}
+}
+
+static unsigned long words_starts;
+
+static const char *check_words(void)
+{
+	static const struct zfdb_dev_wish tos[] = {
+		{ .to = ZFDB_DEV_TO_ADDRESS, .vtep = { .ipa_type = IPADDR_V4 } },
+		{ .to = ZFDB_DEV_TO_GROUP, .group = 7 },
+	};
+	struct zfdb_br_wish list[12];
+	unsigned int n = 0;
+	bool ok = true;
+
+	for (int i = 0; i < 4; i++)
+		list[n++] = (struct zfdb_br_wish){ .want = ZFDB_BR_NET,
+						   .port = NET,
+						   .vni = 100,
+						   .sticky = i & 1,
+						   .to = tos[i >> 1] };
+	for (int i = 0; i < 2; i++) {
+		list[n++] = (struct zfdb_br_wish){ .want = ZFDB_BR_ACCESS, .port = PORT_A + i };
+		list[n++] = (struct zfdb_br_wish){ .want = ZFDB_BR_HOST, .port = PORT_A + i };
+	}
+	list[n++] = (struct zfdb_br_wish){ .want = ZFDB_BR_RELEASE };
+	list[n++] = (struct zfdb_br_wish){ .want = ZFDB_BR_NONE };
+
+	words_starts = n * n * n * 3 * 2;
+	/* every row of three wishes, the last one with each port to unlearn */
+	for (unsigned int at = 0; at < n * n * n * 3 * 2; at++) {
+		const struct zfdb_br_wish *seq[] = { &list[at % n], &list[at / n % n],
+						     &list[at / n / n % n] };
+		ifindex_t unlearn = at / (n * n * n) % 3;
+		bool lives = at / (n * n * n * 3);
+		struct zfdb_br_told told = {};
+		struct zfdb_br_say say[ZFDB_BR_SAY_MAX];
+		struct fib fib = {};
+		const struct zfdb_br_wish *last = seq[2];
+		unsigned int said;
+
+		for (int i = 0; i < 3; i++) {
+			said = zfdb_br_words(&told, seq[i], i == 2 ? unlearn : 0, false, lives,
+					     say);
+			fib_apply(&fib, 0, say, said);
+		}
+		if (last->want == ZFDB_BR_NET)
+			ok &= fib.dev[0] && fib.dev_sticky[0] == last->sticky &&
+			      fib.dev_to[0] == last->to.to && fib.row[0] == NET;
+		else
+			ok &= !fib.dev[0];
+		if (last->want == ZFDB_BR_ACCESS)
+			ok &= fib.row[0] == last->port && fib.is_static[0];
+		/* behind a host its row is the FIB's own matter */
+		if (seq[0]->want != ZFDB_BR_HOST && seq[1]->want != ZFDB_BR_HOST) {
+			if (last->want == ZFDB_BR_NONE && seq[1]->want != ZFDB_BR_RELEASE)
+				ok &= !fib.row[0];
+			/* an unlearned port does not come back */
+			if (last->want == ZFDB_BR_RELEASE && seq[1]->want == ZFDB_BR_ACCESS)
+				ok &= !unlearn || fib.row[0] != unlearn;
+			if (last->want == ZFDB_BR_RELEASE)
+				ok &= fib.row[0] != NET;
+		}
+		ok &= last->want == ZFDB_BR_ACCESS || !fib.is_static[0];
+		/* the same wish again says nothing */
+		if (last->want == ZFDB_BR_NET || last->want == ZFDB_BR_ACCESS)
+			ok &= !zfdb_br_words(&told, last, 0, false, lives, say);
+	}
+	return ok ? NULL : "a FIB has not the last wish";
+}
+
+/* ---- all together ---- */
+
+enum route {
+	ROUTE_NONE,
+	ROUTE_REMOTE,
+	ROUTE_STICKY,
+	/* a segment, + its port - 1 */
+	ROUTE_A,
+};
+
+enum item_kind { I_MSG, I_READ, I_ANSWER, I_FILTER, I_PORT, I_ENTRY };
+
+/* What zebra's main thread has not read yet, in order */
+struct item {
+	enum item_kind kind;
+	/* I_READ: the host has spoken since the last route */
+	bool fresh;
+	/* I_FILTER: the bridge filters now. I_ENTRY: the kernel took it */
+	bool on;
+	/* I_PORT: msg.row.port is not in the bridge, is down. I_ENTRY: left, it has gone */
+	bool left;
+	bool down;
+	int key;
+	struct knl_msg msg;
+	struct zfdb_br_result result;
+};
+
+enum work_kind { W_OPERATION, W_READ, W_ENTRY_ADD, W_ENTRY_DELETE };
+
+/* What the dataplane thread has not carried out yet, in order */
+struct work {
+	enum work_kind kind;
+	int key;
+	/* sent since zebra stops */
+	bool stop;
+	/* planted: the first message went together with the operation in front */
+	bool begun;
+	struct zfdb_br_answer first;
+	struct zfdb_br_operation op;
+};
+
+#define ITEMS 20
+#define WORKS 10
+
+struct world {
+	struct knl k;
+	/* the next message of an operation has no answer: 1 it is not carried out, 2 it is */
+	int lose;
+	bool host_fresh;
+	struct fib fib;
+
+	/* zebra's main thread: the route, the MAC, and the bridge as it knows it */
+	enum route route;
+	bool local;
+	bool inactive;
+	ifindex_t port;
+	bool filtering;
+	bool left[4];
+	bool down[4];
+	/* the MAC is a router's in the L3 instance of the VLAN */
+	bool router;
+	/* the kernel refuses the device's row */
+	bool refused;
+	/* the MAC is a gateway's, and the entry of the services code */
+	bool gateway;
+	enum zfdb_br_gateway entry;
+	int entries_out;
+	/* the device's rows of the L2 and of the L3 instance */
+	bool dev_due;
+	bool dev[2];
+	bool stopping;
+	bool stopped;
+	/*
+	 * Nobody had the MAC in the bridge's VLAN when zebra stopped: a copy may
+	 * be there. Or zebra did not know of the last switch.
+	 */
+	bool nobody;
+	/* only in orders: bgpd is away, the VNI has no VLAN */
+	bool bgpd_away;
+	bool unmapped;
+
+	struct zfdb_br_obj obj[2];
+	int n_item;
+	struct item item[ITEMS];
+	int n_work;
+	struct work work[WORKS];
+	/* operations that this event has sent */
+	int sent[2];
+	const char *wrong;
+	bool overrun;
+	/*
+	 * A remote FIB was told of a destination at VLAN 0 that went while the
+	 * filtering went on, or whose mark changed then, or that one key took
+	 * away and the other has told of
+	 */
+	bool stray;
+	/* and has still a row at VLAN 0 */
+	bool stale;
+};
+
+static void wrong(struct world *w, const char *why)
+{
+	if (!w->wrong)
+		w->wrong = why;
+}
+
+static void push(struct world *w, struct item item)
+{
+	/* a zebra that stops reads nothing any more */
+	if (w->stopping)
+		return;
+	if (w->n_item == ITEMS)
+		w->overrun = true;
+	else
+		w->item[w->n_item++] = item;
+}
+
+static void work_push(struct world *w, struct work work)
+{
+	if (w->n_work == WORKS)
+		w->overrun = true;
+	else
+		w->work[w->n_work++] = work;
+}
+
+/* The messages of what the kernel has just done. Those of a VXLAN port are heard by nobody */
+static void collect(struct world *w)
+{
+	w->overrun |= w->k.overrun;
+	for (int i = 0; i < w->k.n_msg; i++)
+		if (w->k.msg[i].row.port <= PORT_C)
+			push(w, (struct item){ .kind = I_MSG, .msg = w->k.msg[i] });
+	w->k.n_msg = 0;
+	memset(w->k.msg, 0, sizeof(w->k.msg));
+}
+
+static bool remote(const struct world *w)
+{
+	return !w->local && (w->route == ROUTE_REMOTE || w->route == ROUTE_STICKY);
+}
+
+static bool synced(const struct world *w)
+{
+	return w->local && w->route >= ROUTE_A &&
+	       w->port == (ifindex_t)(w->route - ROUTE_A + PORT_A);
+}
+
+/* A peer has the MAC on this segment too, and the port has no link: the others have it */
+static bool by_network(const struct world *w)
+{
+	return synced(w) && !w->left[w->port] && w->down[w->port];
+}
+
+static struct zfdb_br_wish wish_now(const struct world *w, int key, bool *asleep)
+{
+	struct zfdb_br_facts f = {
+		.no_vlan = !key && w->filtering && fault != FAULT_VLAN0_IS_SENT,
+		.gateway = w->entry,
+		.stopping = w->stopping,
+	};
+	struct zfdb_br_wish wish;
+
+	if (fault == FAULT_STOP_COMES_LATE)
+		f.stopping = w->stopped;
+	if (fault == FAULT_STOP_SENDS_VLAN0 && w->stopped)
+		f.no_vlan = false;
+	if (fault == FAULT_STOP_ASKS_THE_GATEWAY && w->entry != ZFDB_BR_GATEWAY_NONE)
+		f.stopping = false;
+	if (fault == FAULT_ENTRY_COMES_IS_SENT && w->entry == ZFDB_BR_GATEWAY_COMES)
+		f.gateway = ZFDB_BR_GATEWAY_NONE;
+	if ((key == w->filtering || fault == FAULT_OLD_PLACE_ASKS_THE_NEW) &&
+	    (!w->unmapped || fault == FAULT_UNMAPPED_HAS_A_KEY) &&
+	    (!w->bgpd_away || fault != FAULT_BGPD_AWAY)) {
+		f.l2 = claim_make(w->local || w->gateway ? ZFDB_DEV_PLACE_LOCAL
+				  : remote(w)		 ? ZFDB_DEV_PLACE_REMOTE
+							 : ZFDB_DEV_PLACE_NONE);
+		f.l2.port = w->port;
+		f.l2.gateway = w->gateway;
+		f.l2.peer_static = synced(w);
+		f.l2.place_known = !w->left[w->port];
+		f.l2.segment_by_network = by_network(w);
+		f.l2.is_static = remote(w) && w->route == ROUTE_STICKY;
+		f.l2.inactive = w->inactive;
+		f.l2.to_refused = w->refused;
+		f.l3 = claim_make(w->router ? ZFDB_DEV_PLACE_REMOTE : ZFDB_DEV_PLACE_NONE);
+		f.l3.vxlan = NET2;
+		f.l3.vni = VNI_L3;
+	}
+	wish = the_wish(&f, asleep);
+	if (fault == FAULT_STOP_WANTS_NONE && w->stopping)
+		wish.want = ZFDB_BR_NONE;
+	return wish;
+}
+
+static bool key_is_out(const struct world *w, int key)
+{
+	for (int i = 0; i < w->n_work; i++)
+		if (w->work[i].kind == W_OPERATION && w->work[i].key == key)
+			return true;
+	for (int i = 0; i < w->n_item; i++)
+		if (w->item[i].kind == I_ANSWER && w->item[i].key == key)
+			return true;
+	return false;
+}
+
+/* The words for a remote FIB go with the operation, so in the order of sending */
+static void say(struct world *w, int key, const struct zfdb_br_do *todo,
+		const struct zfdb_br_told *before)
+{
+	const struct zfdb_br_say *words = todo->say;
+	unsigned int n = todo->n_say;
+	ifindex_t unlearn = todo->op.unlearn;
+
+	if (n && !unlearn && !memcmp(before, &w->obj[key].tells, sizeof(*before)))
+		wrong(w, "a remote FIB is told what it was told");
+	if (fault == FAULT_STICKY_IS_KEPT && n == 2 && words[0].row.what == ZFDB_BR_NET &&
+	    words[1].install && words[1].row.what == ZFDB_BR_NET) {
+		words++;
+		n--;
+	}
+	if (!key && n && words[n - 1].install)
+		w->stale = false;
+	fib_apply(&w->fib, fault == FAULT_OLD_PLACE_NAMES_THE_NEW ? w->filtering : key, words, n);
+	if (fault == FAULT_UNLEARNED_IS_ADDED && unlearn && n && !words[0].install)
+		w->fib.row[key] = unlearn;
+	if (unlearn && before->what == ZFDB_BR_ACCESS && before->port == unlearn &&
+	    w->fib.row[key] == unlearn && todo->op.wish.port != unlearn)
+		wrong(w, "a remote FIB has the port that was unlearned");
+}
+
+static void step(struct world *w, int key, struct zfdb_br_event *ev)
+{
+	struct zfdb_br_obj *obj = &w->obj[key];
+	struct zfdb_br_told told = obj->told;
+	ifindex_t own = obj->own;
+	struct zfdb_br_do todo;
+
+	if (ev->kind == ZFDB_EV_KICK && fault == FAULT_KICK_DROPS_THE_REQUEST &&
+	    obj->state == ZFDB_OUT) {
+		obj->state = ZFDB_DUE;
+		obj->request = 0;
+	}
+	if (ev->kind == ZFDB_EV_SEND && fault == FAULT_AGAIN_IS_TOLD && obj->pause)
+		memset(&obj->told, 0, sizeof(obj->told));
+	ev->keep = w->router && !w->stopping && fault != FAULT_ROUTER_KEEPS_NOTHING;
+	todo = zfdb_br_step(obj, ev);
+	if (fault == FAULT_OWN_SURVIVES && ev->kind == ZFDB_EV_ANSWER && !obj->own &&
+	    obj->state != ZFDB_NONE)
+		obj->own = own;
+
+	if (todo.send) {
+		struct work work = { .kind = W_OPERATION, .key = key, .op = todo.op };
+		struct zfdb_br_event queued = { .kind = ZFDB_EV_QUEUED, .request = 1 };
+
+		if (!w->stopped && key_is_out(w, key))
+			wrong(w, "two operations of a key are out");
+		if (!key && w->filtering)
+			wrong(w, "an operation without a VLAN while the bridge filters");
+		if (!w->stopping && w->entry == ZFDB_BR_GATEWAY_COMES)
+			wrong(w, "an operation while the entry of a gateway comes");
+		say(w, key, &todo, &told);
+		work.stop = w->stopping;
+		work.op.local_goes = !w->gateway;
+		work_push(w, work);
+		w->sent[key]++;
+		zfdb_br_step(obj, &queued);
+		if (fault == FAULT_OWN_SURVIVES)
+			obj->own = own;
+	}
+	if (todo.read && fault != FAULT_NOT_READ_AGAIN && !w->stopping)
+		work_push(w, (struct work){ .kind = W_READ, .key = key });
+	if (todo.host_ends && key == w->filtering && w->local && !synced(w) &&
+	    w->port == obj->sent.port) {
+		struct zfdb_br_event kick = { .kind = ZFDB_EV_KICK, .device_lives = true };
+
+		if (ev->result.err == ENOMEM)
+			wrong(w, "a host ended for want of memory");
+		w->local = false;
+		zfdb_br_step(obj, &kick);
+	}
+	if (fault == FAULT_NET_ENDS && ev->kind == ZFDB_EV_ANSWER && obj->state == ZFDB_SETTLED &&
+	    obj->sent.want == ZFDB_BR_NET)
+		obj->state = ZFDB_NONE;
+	if (obj->state == ZFDB_NONE)
+		memset(obj, 0, sizeof(*obj));
+	else if (obj->state != ZFDB_OUT)
+		memset(&obj->tells, 0, sizeof(obj->tells));
+}
+
+/* The device's row and the bridge's hear of the same changes */
+static void kick(struct world *w, int key, ifindex_t unlearn, bool again)
+{
+	struct zfdb_br_event ev = {
+		.kind = ZFDB_EV_KICK, .device_lives = true, .unlearn = unlearn, .read_again = again
+	};
+
+	w->dev_due = true;
+	step(w, key, &ev);
+}
+
+static bool port_lives(const struct world *w, int key)
+{
+	const struct zfdb_br_told *told = &w->obj[key].told;
+
+	return told->what != ZFDB_BR_ACCESS || !w->left[told->port];
+}
+
+/* The device's rows are as wished when all is sent: their way there has a program of its own */
+static void send_dev(struct world *w)
+{
+	if (w->entry == ZFDB_BR_GATEWAY_COMES && fault != FAULT_DEVICES_ROW_DOES_NOT_SLEEP)
+		return;
+	w->dev_due = false;
+	/* the bridge's row stays until the kernel has the entry, or for good */
+	if (w->entry == ZFDB_BR_GATEWAY_COMES && w->dev[0])
+		wrong(w, "the bridge sends frames to a device that has no row");
+	w->dev[0] = !w->gateway && !w->refused && (remote(w) || by_network(w));
+	w->dev[1] = w->router;
+}
+
+static void name_ports(const struct world *w, int key, struct zfdb_br_event *ev)
+{
+	if (key != w->filtering || w->unmapped)
+		return;
+	ev->vxlan[0] = NET;
+	ev->vxlan[1] = NET2;
+}
+
+/* The key has told of no destination, or a remote FIB has the mark it told */
+static bool told_as_is(const struct world *w, int key)
+{
+	const struct zfdb_br_told *told = &w->obj[key].told;
+
+	return told->what != ZFDB_BR_NET || told->sticky == w->fib.dev_sticky[0];
+}
+
+static void send_due(struct world *w)
+{
+	send_dev(w);
+	for (int key = 0; key < 2; key++) {
+		struct zfdb_br_event ev = { .kind = ZFDB_EV_SEND };
+		bool others, sticky;
+
+		if (w->obj[key].state != ZFDB_DUE)
+			continue;
+		ev.port_lives = port_lives(w, key);
+		ev.wish = wish_now(w, key, &ev.asleep);
+		name_ports(w, key, &ev);
+		ev.no_vlan = !key && w->filtering;
+		if (ev.no_vlan && w->obj[0].told.what == ZFDB_BR_NET)
+			w->stray = true;
+		if (ev.no_vlan && w->obj[0].told.what != ZFDB_BR_NONE)
+			w->stale = true;
+		ev.shared = key != w->filtering && w->obj[w->filtering].told.what == ZFDB_BR_NET &&
+			    w->obj[w->filtering].told.vni == w->obj[key].told.vni &&
+			    fault != FAULT_SHARED_ROW_DELETED;
+		/* told of by the other key, and with another mark */
+		others = w->obj[!key].told.what == ZFDB_BR_NET && w->fib.dev[0];
+		sticky = w->obj[!key].told.sticky;
+		step(w, key, &ev);
+		if (others &&
+		    ((!w->fib.dev[0] && key == w->filtering) ||
+		     (w->obj[key].told.what == ZFDB_BR_NET && w->obj[key].told.sticky != sticky)))
+			w->stray = true;
+	}
+	/* made good: each key that has told of the destination told the mark it has */
+	if (w->fib.dev[0] && w->obj[w->filtering].told.what == ZFDB_BR_NET && told_as_is(w, 0) &&
+	    told_as_is(w, 1))
+		w->stray = false;
+}
+
+/* zebra stops. The tables go first, and what is due may be sent meanwhile */
+static void stop_begins(struct world *w)
+{
+	w->stopping = true;
+	w->nobody = w->obj[1].state == ZFDB_NONE || w->filtering != w->k.filtering;
+	w->local = false;
+	w->inactive = false;
+	w->port = 0;
+	w->route = ROUTE_NONE;
+	w->router = false;
+	w->lose = 0;
+	/* nothing is read any more */
+	w->n_item = 0;
+	memset(w->item, 0, sizeof(w->item));
+	for (int key = 0; key < 2; key++)
+		if (w->obj[key].state != ZFDB_NONE)
+			kick(w, key, 0, false);
+}
+
+static void stop_ends(struct world *w)
+{
+	w->stopped = true;
+	for (int key = 0; key < 2; key++) {
+		struct zfdb_br_event ev = { .kind = ZFDB_EV_STOP };
+
+		if (w->obj[key].state == ZFDB_NONE)
+			continue;
+		ev.port_lives = port_lives(w, key);
+		ev.wish = wish_now(w, key, &ev.asleep);
+		name_ports(w, key, &ev);
+		ev.no_vlan = !key && w->filtering;
+		step(w, key, &ev);
+		memset(&w->obj[key], 0, sizeof(w->obj[key]));
+	}
+}
+
+static void operate(struct world *w, struct work *work)
+{
+	struct item answer = { .kind = I_ANSWER, .key = work->key };
+	struct zfdb_br_row *row = &w->k.row[work->key], was = *row;
+	bool there = w->k.there[work->key], put_failed = false;
+	int behind = w->n_item;
+	enum zfdb_br_msg msg = next_msg(&work->op, work->begun ? &work->first : NULL);
+
+	while (msg != ZFDB_BR_MSG_END) {
+		struct zfdb_br_answer got = { .kind = ZFDB_DEV_ANSWER_LOST };
+
+		if (w->lose != 1)
+			got = knl_do(&w->k, work->key, msg, &work->op);
+		if (w->lose)
+			got = (struct zfdb_br_answer){ .kind = ZFDB_DEV_ANSWER_LOST };
+		w->lose = 0;
+		put_failed |= msg == ZFDB_BR_MSG_PUT && got.kind != ZFDB_DEV_ANSWER_TAKEN;
+		msg = next_msg(&work->op, &got);
+	}
+	if (work->stop && there && work->key == w->k.filtering && work->key == w->filtering &&
+	    was.port <= PORT_C && !put_failed && !work->op.unlearn &&
+	    (!w->k.there[work->key] || row->port != was.port))
+		wrong(w, "the stop took a host's row");
+	answer.result = work->op.result;
+	collect(w);
+	push(w, answer);
+	/* planted: the answer is read in front of its messages */
+	if (fault == FAULT_ANSWER_FIRST && !w->overrun && !w->stopping) {
+		memmove(&w->item[behind + 1], &w->item[behind],
+			sizeof(answer) * (w->n_item - behind - 1));
+		w->item[behind] = answer;
+	}
+}
+
+/*
+ * One work of the dataplane thread. The messages of an operation are in front
+ * of its answer. The row of a read is handed on at once, so it passes those
+ * messages that still wait on the socket: any number behind the last answer.
+ */
+static bool work_one(struct world *w, int passes)
+{
+	struct work work = w->work[0];
+	const struct zfdb_br_row *row = &w->k.row[work.key];
+	struct item read = { .kind = I_READ, .fresh = w->host_fresh, .key = work.key };
+	int at = w->n_item - passes;
+
+	if (passes) {
+		if (!w->n_work || work.kind != W_READ || at < 0 || !w->k.there[work.key] ||
+		    row->port > PORT_C)
+			return false;
+		for (int i = at; i < w->n_item; i++)
+			if (w->item[i].kind == I_ANSWER || w->item[i].kind == I_READ ||
+			    w->item[i].kind == I_ENTRY)
+				return false;
+	}
+	if (!w->n_work)
+		return false;
+	if (fault == FAULT_ENTRY_PASSES && w->n_work > 1 && w->work[1].kind == W_ENTRY_ADD &&
+	    work.kind == W_OPERATION) {
+		struct work first = w->work[1];
+
+		w->work[1] = work;
+		work = first;
+	}
+	memmove(&w->work[0], &w->work[1], sizeof(w->work[0]) * (WORKS - 1));
+	memset(&w->work[WORKS - 1], 0, sizeof(w->work[0]));
+	w->n_work--;
+
+	switch (work.kind) {
+	case W_READ:
+		if (!w->k.there[work.key] || row->port > PORT_C)
+			break;
+		read.msg = (struct knl_msg){ .vlan = work.key, .row = *row };
+		push(w, read);
+		if (w->overrun)
+			break;
+		memmove(&w->item[at + 1], &w->item[at], sizeof(read) * passes);
+		w->item[at] = read;
+		break;
+	case W_ENTRY_ADD:
+		push(w, (struct item){ .kind = I_ENTRY,
+				       .key = work.key,
+				       .on = knl_entry(&w->k, work.key, true) });
+		break;
+	case W_ENTRY_DELETE:
+		/* the services code tries again what the kernel refused */
+		if (!knl_entry(&w->k, work.key, false) && !w->gateway)
+			work_push(w, work);
+		else
+			push(w, (struct item){ .kind = I_ENTRY, .key = work.key, .left = true });
+		break;
+	case W_OPERATION:
+		for (int i = 0; i < w->n_work && fault == FAULT_OVERLAP_GOES_TOGETHER; i++) {
+			struct work *next = &w->work[i];
+
+			if (next->kind != W_OPERATION || next->begun)
+				continue;
+			next->first = knl_do(&w->k, next->key, next_msg(&next->op, NULL),
+					     &next->op);
+			next->begun = true;
+		}
+		operate(w, &work);
+		break;
+	}
+	return true;
+}
+
+static void take_host(struct world *w, const struct item *item)
+{
+	const struct zfdb_br_row *row = &item->msg.row;
+	bool moves = !w->local || w->port != row->port;
+
+	/* a host that uses the MAC of a gateway is none, and a sticky MAC does not move */
+	if (w->gateway || (!w->local && w->route == ROUTE_STICKY))
+		return;
+	/* an inactive row that a read finds is a host's too, one of which nothing is told */
+	if (moves && item->kind == I_MSG && item->msg.own)
+		wrong(w, "zebra took its own write for a host");
+	if (moves && item->kind == I_MSG && row->inactive)
+		wrong(w, "a MAC moved to where nobody has spoken");
+	/* a MAC of a peer that the device refuses leaves a host's row where it is */
+	if (moves && item->kind == I_READ && remote(w) && !item->fresh && !w->refused)
+		wrong(w, "an old row of a read claims the peer's MAC");
+	/* from here on zebra's word about the MAC is newer than the route */
+	if (item->kind == I_MSG)
+		w->host_fresh = true;
+	w->local = true;
+	w->port = row->port;
+	w->inactive = row->inactive;
+}
+
+static void hear(struct world *w, const struct item *item)
+{
+	const struct knl_msg *msg = &item->msg;
+	int key = w->filtering;
+	struct zfdb_br_obj *obj = &w->obj[key];
+	struct zfdb_br_has has = { .local = w->local,
+				   .other = !w->local && w->route != ROUTE_NONE,
+				   .port = w->port };
+	struct zfdb_br_known known = { .object = obj->state != ZFDB_NONE,
+				       .unsettled = obj->state == ZFDB_DUE ||
+						    obj->state == ZFDB_HOLD };
+	struct zfdb_br_word word = { .read = item->kind == I_READ,
+				     .port = msg->row.port,
+				     .is_static = msg->row.state == STA,
+				     .watched = msg->row.watched,
+				     .inactive = msg->row.inactive };
+	enum zfdb_br_heard heard;
+	bool lone;
+
+	/* a copy, a row that no frame finds, or one of a port that has left */
+	if (msg->vlan != key || w->left[msg->row.port] || w->unmapped)
+		return;
+	if (obj->state == ZFDB_OUT)
+		known.out = &obj->sent;
+	if (key && w->obj[0].state == ZFDB_OUT && fault != FAULT_VLAN0_OPENS_ITSELF_ALONE)
+		known.out_vlan0 = &w->obj[0].sent;
+
+	if (msg->gone) {
+		bool ends = heard_end(msg->row.port, &known, &has);
+
+		if (ends && msg->own)
+			wrong(w, "zebra's own delete ended a MAC");
+		if (ends && msg->row.port != w->port)
+			wrong(w, "the end of a row on another port ended a MAC");
+		if (ends && synced(w))
+			w->inactive = true;
+		else if (ends)
+			w->local = false;
+		if (known.object || known.out || known.out_vlan0 || (ends && remote(w)))
+			kick(w, key, 0, false);
+		return;
+	}
+	heard = the_heard(&word, &known, &has);
+	if (heard == ZFDB_BR_HEARD_ECHO)
+		return;
+	if (heard == ZFDB_BR_HEARD_HOST)
+		take_host(w, item);
+	lone = msg->row.state == STA && msg->row.watched && !synced(w) &&
+	       fault != FAULT_LONE_ROW_KICKS_NOBODY;
+	if (heard != ZFDB_BR_HEARD_HOST || known.object || known.out || known.out_vlan0 || lone ||
+	    synced(w))
+		kick(w, key, 0, heard == ZFDB_BR_HEARD_AGAIN);
+}
+
+static void read_one(struct world *w)
+{
+	struct item item = w->item[0];
+	struct zfdb_br_event ev = { .kind = ZFDB_EV_ANSWER, .request = 1, .result = item.result };
+	ifindex_t port = item.msg.row.port;
+
+	memmove(&w->item[0], &w->item[1], sizeof(w->item[0]) * (ITEMS - 1));
+	memset(&w->item[ITEMS - 1], 0, sizeof(w->item[0]));
+	w->n_item--;
+
+	switch (item.kind) {
+	case I_MSG:
+	case I_READ:
+		hear(w, &item);
+		break;
+	case I_ANSWER:
+		step(w, item.key, &ev);
+		break;
+	case I_FILTER:
+		w->filtering = item.on;
+		for (int key = 0; key < 2; key++)
+			if (w->obj[key].state != ZFDB_NONE)
+				kick(w, key, 0, false);
+		if ((w->local && (synced(w) || fault != FAULT_PLAIN_HOST_NOT_KICKED)) ||
+		    remote(w) || w->router)
+			kick(w, w->filtering, 0, false);
+		/* copies of rows stand at the new key that nobody has told of */
+		work_push(w, (struct work){ .kind = W_READ, .key = w->filtering });
+		break;
+	case I_PORT:
+		w->left[port] = item.left;
+		w->down[port] = item.down;
+		if (w->local && w->port == port)
+			kick(w, w->filtering, 0, false);
+		break;
+	case I_ENTRY:
+		if (item.left) {
+			kick(w, item.key, 0, false);
+			break;
+		}
+		if (--w->entries_out || !w->gateway)
+			break;
+		w->entry = item.on ? ZFDB_BR_GATEWAY_IN : ZFDB_BR_GATEWAY_NONE;
+		kick(w, item.key, 0, false);
+		break;
+	}
+}
+
+static void set_route(struct world *w, enum route route)
+{
+	enum route was = w->route;
+
+	w->route = route;
+	w->host_fresh = false;
+	for (int i = 0; i < w->n_item; i++)
+		w->item[i].fresh = false;
+	/* a peer's route for the MAC of a gateway is not taken */
+	if (w->gateway)
+		return;
+	if (route >= ROUTE_A) {
+		ifindex_t port = route - ROUTE_A + PORT_A;
+
+		w->inactive = !w->local || w->port != port || w->inactive;
+		w->local = true;
+		w->port = port;
+	} else if (route != ROUTE_NONE || (was >= ROUTE_A && w->inactive)) {
+		w->local = false;
+	}
+	if (!w->local) {
+		w->inactive = false;
+		w->port = 0;
+	}
+	kick(w, w->filtering, 0, false);
+	/* the kernel may have a host that the route has hidden */
+	if (route == ROUTE_NONE && !w->local)
+		work_push(w, (struct work){ .kind = W_READ, .key = w->filtering });
+}
+
+static void set_gateway(struct world *w, bool on)
+{
+	int key = w->filtering;
+	ifindex_t unlearn = w->local ? w->port : 0;
+
+	w->gateway = on;
+	w->local = false;
+	w->inactive = false;
+	w->port = 0;
+	w->entry = on ? ZFDB_BR_GATEWAY_COMES : ZFDB_BR_GATEWAY_NONE;
+	w->entries_out += on;
+	work_push(w, (struct work){ .kind = on ? W_ENTRY_ADD : W_ENTRY_DELETE, .key = key });
+	if (on)
+		kick(w, key, unlearn, false);
+	else
+		set_route(w, w->route);
+	if (!on && fault == FAULT_UNWANTED_ENTRY_HOLDS)
+		w->entry = ZFDB_BR_GATEWAY_IN;
+}
+
+/* zebra starts anew and finds what is in the kernel */
+static void restart(struct world *w)
+{
+	struct world now = { .k = w->k, .filtering = w->k.filtering };
+	int key = now.filtering;
+
+	/* the start takes such rows away, that has a program of its own */
+	if (now.k.there[key] && now.k.row[key].port > PORT_C)
+		knl_remove(&now.k, key, false);
+	now.k.n_msg = 0;
+	memset(now.k.msg, 0, sizeof(now.k.msg));
+
+	*w = now;
+	work_push(w, (struct work){ .kind = W_READ, .key = w->filtering });
+}
+
+enum event_name {
+	/* from inside: a pause is over, zebra sends, stops to the end, reads one thing */
+	E_PAUSE,
+	E_SEND,
+	E_LAST,
+	E_READ_ONE,
+	/* the dataplane thread, a row of a read passes that many messages */
+	E_WORK,
+	E_PASS_1,
+	E_PASS_2,
+	E_PASS_3,
+	E_PASS_4,
+	/* from here on from outside */
+	E_ROUTE_NONE,
+	E_ROUTE_REMOTE,
+	E_ROUTE_STICKY,
+	E_ROUTE_A,
+	E_ROUTE_B,
+	E_ROUTE_C,
+	E_HOST_A,
+	E_HOST_B,
+	E_HOST_C,
+	E_AGE,
+	/* a port goes down or up, leaves the bridge or comes back */
+	E_LINK_A,
+	E_LINK_B,
+	E_LINK_C,
+	E_LEAVE_A,
+	E_LEAVE_B,
+	E_LEAVE_C,
+	/* the port of the host is flushed */
+	E_FLUSH,
+	/* the device's row is refused, or no more */
+	E_REFUSED,
+	E_ROUTER,
+	/* the MAC becomes a gateway's, or is no more */
+	E_GATEWAY,
+	E_FILTER,
+	/* the hosts of the VLAN are forgotten and read again */
+	E_REFRESH,
+	E_NO_MEMORY,
+	E_LOST,
+	E_LOST_DONE,
+	E_STOP,
+	/* in orders alone */
+	E_BGPD,
+	E_UNMAP,
+	E_RESTART,
+	E_MAX,
+};
+
+static const char *const event_names[] = {
+	"pause",   "send",	"last",	   "read",	    "work",	    "pass 1",
+	"pass 2",  "pass 3",	"pass 4",  "route none",    "route remote", "route sticky",
+	"route A", "route B",	"route C", "host A",	    "host B",	    "host C",
+	"age",	   "link A",	"link B",  "link C",	    "leave A",	    "leave B",
+	"leave C", "flush",	"refused", "router",	    "gateway",	    "filter",
+	"refresh", "no memory", "lost",	   "lost but done", "stop",	    "bgpd",
+	"unmap",   "restart",
+};
+
+static bool event_inside(struct world *w, int event)
+{
+	bool any = false;
+
+	switch (event) {
+	case E_PAUSE:
+		for (int key = 0; key < 2; key++) {
+			struct zfdb_br_event ev = { .kind = ZFDB_EV_PAUSE_OVER, .now = INT64_MAX };
+
+			if (w->obj[key].state != ZFDB_HOLD || w->stopping)
+				continue;
+			step(w, key, &ev);
+			w->obj[key].next_try = 0;
+			any = true;
+		}
+		return any;
+	case E_SEND:
+		if (w->stopped || (w->obj[0].state != ZFDB_DUE && w->obj[1].state != ZFDB_DUE &&
+				   (!w->dev_due || w->entry == ZFDB_BR_GATEWAY_COMES)))
+			return false;
+		send_due(w);
+		return true;
+	case E_LAST:
+		if (!w->stopping || w->stopped)
+			return false;
+		stop_ends(w);
+		return true;
+	case E_READ_ONE:
+		if (!w->n_item || w->stopping)
+			return false;
+		read_one(w);
+		return true;
+	default:
+		return work_one(w, event - E_WORK);
+	}
+}
+
+static void link_event(struct world *w, ifindex_t port, bool link, bool leave)
+{
+	bool *down = &w->k.down[port], *left = &w->k.left[port];
+
+	*down ^= link;
+	*left ^= leave;
+	/* the messages of rows without a mark are in front, those of the others behind */
+	if (*down || *left)
+		knl_age(&w->k, port);
+	collect(w);
+	push(w,
+	     (struct item){
+		     .kind = I_PORT, .left = *left, .down = *down, .msg = { .row.port = port } });
+	for (int v = 0; *left && v < 2; v++)
+		if (w->k.there[v] && w->k.row[v].port == port)
+			knl_remove(&w->k, v, false);
+	collect(w);
+}
+
+static bool event_outside(struct world *w, int event)
+{
+	if (w->stopping)
+		return false;
+	switch (event) {
+	case E_ROUTE_NONE:
+	case E_ROUTE_REMOTE:
+	case E_ROUTE_STICKY:
+	case E_ROUTE_A:
+	case E_ROUTE_B:
+	case E_ROUTE_C:
+		if (w->route == (enum route)(event - E_ROUTE_NONE))
+			return false;
+		set_route(w, (enum route)(event - E_ROUTE_NONE));
+		break;
+	case E_HOST_A:
+	case E_HOST_B:
+	case E_HOST_C:
+		w->host_fresh = true;
+		knl_host(&w->k, event - E_HOST_A + PORT_A);
+		break;
+	case E_AGE:
+		knl_age(&w->k, 0);
+		break;
+	case E_LINK_A:
+	case E_LINK_B:
+	case E_LINK_C:
+		link_event(w, event - E_LINK_A + PORT_A, true, false);
+		break;
+	case E_LEAVE_A:
+	case E_LEAVE_B:
+	case E_LEAVE_C:
+		link_event(w, event - E_LEAVE_A + PORT_A, false, true);
+		break;
+	case E_FLUSH: {
+		ifindex_t port = w->port;
+
+		if (!w->local)
+			return false;
+		w->local = w->inactive = synced(w);
+		if (!w->local)
+			w->port = 0;
+		kick(w, w->filtering, port, false);
+		break;
+	}
+	case E_REFUSED:
+		w->refused = !w->refused;
+		/* the object is kicked, if there is one, and a MAC that wants the row */
+		if (w->obj[w->filtering].state == ZFDB_NONE && !remote(w) && !by_network(w))
+			break;
+		kick(w, w->filtering, 0, false);
+		break;
+	case E_ROUTER:
+		w->router = !w->router;
+		kick(w, w->filtering, 0, false);
+		break;
+	case E_GATEWAY:
+		set_gateway(w, !w->gateway);
+		break;
+	case E_FILTER:
+		w->k.filtering = !w->k.filtering;
+		push(w, (struct item){ .kind = I_FILTER, .on = w->k.filtering });
+		break;
+	case E_REFRESH:
+		w->local = w->inactive = synced(w);
+		if (!w->local)
+			w->port = 0;
+		/* what the peers have is installed anew */
+		if (w->obj[w->filtering].state != ZFDB_NONE || remote(w))
+			kick(w, w->filtering, 0, false);
+		work_push(w, (struct work){ .kind = W_READ, .key = w->filtering });
+		break;
+	case E_NO_MEMORY:
+		w->k.refuse = ENOMEM;
+		break;
+	case E_LOST:
+	case E_LOST_DONE:
+		w->lose = event - E_LOST + 1;
+		break;
+	case E_STOP:
+		stop_begins(w);
+		break;
+	case E_BGPD:
+		w->bgpd_away = !w->bgpd_away;
+		kick(w, w->filtering, 0, false);
+		break;
+	case E_UNMAP:
+		w->unmapped = !w->unmapped;
+		w->local = false;
+		w->port = 0;
+		w->inactive = false;
+		kick(w, w->filtering, 0, false);
+		break;
+	case E_RESTART:
+		restart(w);
+		break;
+	}
+	collect(w);
+	return true;
+}
+
+static bool world_event(struct world *w, int event)
+{
+	w->sent[0] = w->sent[1] = 0;
+	return event < E_ROUTE_NONE ? event_inside(w, event) : event_outside(w, event);
+}
+
+/* What has to be at any time */
+static void world_always(struct world *w)
+{
+	int key = w->filtering;
+	const struct zfdb_br_row *row = &w->k.row[key];
+
+	if (w->obj[key].state != ZFDB_SETTLED || !w->k.there[key] || !row->extern_learn ||
+	    key_is_out(w, key) || w->k.filtering != w->filtering || w->stopping ||
+	    w->entry == ZFDB_BR_GATEWAY_COMES)
+		return;
+	if ((row->port == NET && !w->dev[0]) || (row->port == NET2 && !w->dev[1]))
+		wrong(w, "the bridge sends frames to a device that has no row");
+}
+
+/* What the row has to be, from the tables alone */
+static void check_row(struct world *w, const struct zfdb_br_row *row)
+{
+	bool learned = row && row->port <= PORT_C;
+	bool at_net = row && (row->port == NET || row->port == NET2);
+
+	if (w->entry == ZFDB_BR_GATEWAY_IN) {
+		if (!row || row->port != BRIDGE || row->state != LOC)
+			wrong(w, "the entry of a gateway is not there");
+		return;
+	}
+	if (w->gateway || w->unmapped) {
+		if (at_net || (learned && row->state != DYN))
+			wrong(w, "a row of zebra that nobody wants");
+		return;
+	}
+	if (w->local && !synced(w)) {
+		if (!learned || row->port != w->port)
+			wrong(w, "a host is known and has no row on its port");
+		else if (row->state != DYN)
+			wrong(w, "a host's row does not age");
+	} else if (synced(w) && w->left[w->port]) {
+		if (at_net || (learned && row->state != DYN))
+			wrong(w, "a row of zebra that nobody wants");
+	} else if (synced(w) && !w->down[w->port]) {
+		if (!learned || row->port != w->port || row->state != STA || !row->watched)
+			wrong(w, "a peer's host has no static row on the port");
+	} else if ((remote(w) || synced(w)) && !w->refused) {
+		bool sticky = remote(w) && w->route == ROUTE_STICKY;
+
+		if (!row || row->port != NET || row->state != (sticky ? STA : DYN) ||
+		    row->sticky != sticky || (!sticky && !row->extern_learn))
+			wrong(w, "a remote MAC has no such row on the VXLAN port");
+	} else if (w->router) {
+		if (!row || row->port != NET2 || row->state != DYN || !row->extern_learn)
+			wrong(w, "the MAC of a router has no row");
+	} else if (at_net || (learned && row_ours(row) && row->state == STA)) {
+		wrong(w, "a row of zebra that nobody wants");
+	} else if (learned && !row_ours(row) && !remote(w)) {
+		/* a remote MAC without a row on the device takes no host's row away */
+		wrong(w, "a host that the kernel has is not known");
+	}
+	if (w->local && w->inactive && learned && row->port == w->port && !row->inactive)
+		wrong(w, "a host has spoken and zebra does not know");
+}
+
+/* What has to be once nothing is left to do */
+static void world_check(struct world *w)
+{
+	int key = w->k.filtering;
+	const struct zfdb_br_row *row = w->k.there[key] ? &w->k.row[key] : NULL;
+	bool net = remote(w) || by_network(w), port;
+
+	if (w->stopped) {
+		if (w->nobody && w->k.copies)
+			return;
+		if (row && (row->port == NET || row->port == NET2))
+			wrong(w, "the stop left a row on a VXLAN port");
+		if (row && row->port <= PORT_C && row->state != DYN)
+			wrong(w, "the stop left a static row");
+		return;
+	}
+	if (w->filtering != w->k.filtering)
+		wrong(w, "the switch was not heard");
+	/* a copy in a VLAN in which nobody had the MAC when the filtering went on */
+	if (key && w->obj[key].state == ZFDB_NONE && row && row_ours(row) && !w->local && !net &&
+	    !w->router)
+		return;
+	check_row(w, row);
+
+	net = net && !w->gateway && !w->refused && !w->unmapped;
+	port = synced(w) && !by_network(w) && !w->left[w->port] && !w->unmapped;
+	if (w->stray)
+		return;
+	if (w->fib.dev[0] != net || (net && w->fib.dev_sticky[0] != (w->route == ROUTE_STICKY)))
+		wrong(w, "a remote FIB has another destination");
+	if (w->fib.dev[1] !=
+	    (w->router && !net && !w->gateway && !w->unmapped && (!w->local || by_network(w))))
+		wrong(w, "a remote FIB has another router's destination");
+	if (!key && (w->fib.row[1] == NET || w->fib.is_static[1]))
+		wrong(w, "a remote FIB has a row at the old place");
+	if (!key && w->stale)
+		return;
+	if (w->fib.is_static[key] != port || (port && w->fib.row[key] != w->port))
+		wrong(w, "a remote FIB has another port");
+}
+
+/* Everything is sent, carried out and read until nothing is left */
+static void settle(struct world *w)
+{
+	static const int turn[] = { E_READ_ONE, E_SEND, E_WORK, E_LAST, E_PAUSE };
+	int n = 0;
+
+	for (unsigned int i = 0; i < array_size(turn) && !w->wrong; i++) {
+		if (!world_event(w, turn[i]))
+			continue;
+		if (++n > 200)
+			wrong(w, "it does not become quiet");
+		world_always(w);
+		i = -1;
+	}
+	if (!w->wrong)
+		world_check(w);
+}
+
+/* A host that speaks now is heard */
+static const char *world_hears(const struct world *start, ifindex_t port)
+{
+	struct world w = *start;
+	bool deaf = w.gateway || w.unmapped || w.route == ROUTE_STICKY || w.stopping;
+
+	/* its row is there and nothing changes, the MAC of a peer has none on the device */
+	/* a sticky copy in a VLAN in which nobody has the MAC does not move */
+	deaf |= w.k.filtering && w.k.there[1] && w.k.row[1].sticky && w.obj[1].state == ZFDB_NONE;
+	deaf |= (w.refused && remote(&w)) || (synced(&w) && w.left[w.port]);
+
+	if (w.k.left[port])
+		world_event(&w, E_LEAVE_A + port - PORT_A);
+	if (w.k.down[port])
+		world_event(&w, E_LINK_A + port - PORT_A);
+	world_event(&w, E_HOST_A + port - PORT_A);
+	settle(&w);
+	if (!w.wrong && !deaf && (!w.local || w.port != port))
+		wrong(&w, "a host spoke and was not heard");
+	return w.overrun ? "the lists are too short" : w.wrong;
+}
+
+/*
+ * What of a world counts for what comes, in few bytes. The ports are alike:
+ * each gets its number where it is named first, so worlds that differ only
+ * in the names of ports are one.
+ */
+struct packed {
+	uint8_t byte[400];
+	unsigned int n;
+	uint8_t label[4];
+	uint8_t labels;
+};
+
+static void pack(struct packed *p, unsigned int value)
+{
+	assert(p->n < sizeof(p->byte));
+	p->byte[p->n++] = value;
+}
+
+static void pack_port(struct packed *p, ifindex_t port)
+{
+	if (port && port <= PORT_C) {
+		if (!p->label[port])
+			p->label[port] = ++p->labels;
+		port = p->label[port];
+	}
+	pack(p, port);
+}
+
+#define BITS(a, b, c, d) ((a) | (b) << 1 | (c) << 2 | (d) << 3)
+
+static void pack_row(struct packed *p, const struct zfdb_br_row *row)
+{
+	pack_port(p, row->port);
+	pack(p, row->state | BITS(row->sticky, row->extern_learn, row->watched, row->inactive)
+				     << 4);
+}
+
+static void pack_wish(struct packed *p, const struct zfdb_br_wish *wish)
+{
+	pack(p, wish->want | BITS(wish->sticky, wish->inactive, false, false) << 4);
+	pack_port(p, wish->port);
+}
+
+static void pack_obj(struct packed *p, const struct zfdb_br_obj *obj)
+{
+	pack(p, obj->state | BITS(obj->changed, obj->asleep, obj->read_again, obj->pause > 0) << 4);
+	if (obj->state == ZFDB_NONE)
+		return;
+	if (obj->state == ZFDB_OUT || obj->pause)
+		pack_wish(p, &obj->sent);
+	pack(p, obj->next_try > 0);
+	pack(p, obj->own);
+	pack(p, obj->before[0] | obj->before[1] << 4);
+	pack_port(p, obj->unlearn);
+	pack_port(p, obj->unlearn_out);
+	pack(p, obj->told.what | BITS(obj->told.sticky, obj->told.inactive, false, false) << 4);
+	pack_port(p, obj->told.port);
+}
+
+static void pack_world(struct packed *p, const struct world *w)
+{
+	uint8_t rest[4] = {};
+	unsigned int n_rest = 0;
+
+	pack(p, BITS(w->local, w->inactive, w->filtering, w->router) |
+			BITS(w->refused, w->gateway, w->stopping, w->stopped) << 4);
+	pack(p, w->entry | w->entries_out << 2);
+	pack(p, BITS(w->dev_due, w->dev[0], w->dev[1], w->stray | w->nobody) |
+			BITS(w->host_fresh, w->k.refuse > 0, w->k.filtering, w->stale) << 4);
+	pack(p, w->lose | (w->route < ROUTE_A ? w->route : ROUTE_A) << 4);
+	pack_port(p, w->route < ROUTE_A ? 0 : w->route - ROUTE_A + PORT_A);
+	pack_port(p, w->port);
+	for (int key = 0; key < 2; key++) {
+		pack(p, BITS(w->k.there[key], w->fib.is_static[key], w->fib.dev[key],
+			     w->fib.dev_sticky[key]));
+		pack_port(p, w->fib.row[key]);
+		if (w->k.there[key])
+			pack_row(p, &w->k.row[key]);
+		pack_obj(p, &w->obj[key]);
+	}
+	pack(p, w->n_work << 4 | w->n_item);
+	for (int i = 0; i < w->n_work; i++) {
+		const struct work *work = &w->work[i];
+
+		pack(p, work->kind | BITS(work->key, work->stop, work->op.local_goes, false) << 4);
+		if (work->kind != W_OPERATION)
+			continue;
+		pack_wish(p, &work->op.wish);
+		pack(p, work->op.own);
+		pack(p, work->op.before[0] | work->op.before[1] << 4);
+		pack(p, work->op.vxlan[0]);
+		pack_port(p, work->op.unlearn);
+	}
+	for (int i = 0; i < w->n_item; i++) {
+		const struct item *item = &w->item[i];
+
+		pack(p, item->kind | BITS(item->fresh, item->on, item->left, item->down) << 4);
+		if (item->kind == I_ANSWER) {
+			pack(p, item->result.outcome | BITS(item->key, item->result.unlearn_again,
+							    item->result.err == ENOMEM, false)
+							       << 4);
+			continue;
+		}
+		pack(p, BITS(item->msg.vlan, item->msg.gone, item->msg.own, item->key));
+		pack_row(p, &item->msg.row);
+	}
+	/* how each port is, the ones that are named nowhere in the order of that */
+	for (int port = PORT_A; port <= PORT_C; port++) {
+		uint8_t how = BITS(w->k.down[port], w->k.left[port], w->down[port], w->left[port]);
+		unsigned int at = n_rest;
+
+		if (p->label[port]) {
+			p->byte[p->n + p->label[port] - 1] = how;
+			continue;
+		}
+		for (; at && rest[at - 1] > how; at--)
+			rest[at] = rest[at - 1];
+		rest[at] = how;
+		n_rest++;
+	}
+	memcpy(&p->byte[p->n + p->labels], rest, n_rest);
+	p->n += 3;
+}
+
+/*
+ * The worlds that were seen: a hash, and with how many events from outside
+ * left. Behind the last of its events from inside: how many operations of
+ * each key they can send at most.
+ */
+#define SEEN_BITS 22
+struct seen {
+	uint64_t hash : 50;
+	/* + 1, 0: the place is free */
+	uint64_t left : 4;
+	uint64_t open : 1;
+	uint64_t after_quiet : 1;
+	uint64_t sends0 : 4;
+	uint64_t sends1 : 4;
+};
+static struct seen *seen;
+static unsigned long n_seen;
+
+static struct seen *seen_find(const struct world *w)
+{
+	struct packed p = {};
+	uint64_t hash = 0x9e3779b97f4a7c15ULL, part;
+	unsigned long slot;
+
+	pack_world(&p, w);
+	for (unsigned int i = 0; i < p.n; i += 8) {
+		memcpy(&part, &p.byte[i], 8);
+		hash = (hash ^ part) * 0xff51afd7ed558ccdULL;
+		hash ^= hash >> 32;
+	}
+	hash = (hash ^ p.n) * 0xc4ceb9fe1a85ec53ULL;
+	hash ^= hash >> 29;
+	slot = hash >> (64 - SEEN_BITS);
+	hash &= (1ULL << 50) - 1;
+	for (;; slot = (slot + 1) % (1UL << SEEN_BITS)) {
+		if (!seen[slot].left)
+			break;
+		if (seen[slot].hash == hash)
+			return &seen[slot];
+	}
+	assert(++n_seen < (1UL << SEEN_BITS) / 4 * 3);
+	seen[slot].hash = hash;
+	return &seen[slot];
+}
+
+#define PATH 160
+static int path[PATH];
+static uint64_t walk_events;
+static const char *walk_wrong;
+static unsigned int walk_sends;
+static int path_len;
+
+static struct seen walk(const struct world *w, int depth, int outside, bool after_quiet)
+{
+	struct seen *at = seen_find(w);
+	struct world next;
+	bool is_quiet = true;
+
+	if (at->left > outside) {
+		/* the same with nothing from outside between */
+		if (at->open && at->left == outside + 1)
+			walk_wrong = "it does not become quiet";
+		at->after_quiet |= after_quiet;
+		if (after_quiet && !at->open && MAX(at->sends0, at->sends1) > walk_sends)
+			walk_sends = MAX(at->sends0, at->sends1);
+		return *at;
+	}
+	at->left = outside + 1;
+	at->open = 1;
+	at->after_quiet |= after_quiet;
+	if (depth == PATH)
+		walk_wrong = "the path is too long";
+
+	for (int event = 0; event < E_ROUTE_NONE && !walk_wrong; event++) {
+		struct seen got;
+
+		next = *w;
+		if (!world_event(&next, event))
+			continue;
+		is_quiet = false;
+		path[depth] = event;
+		world_always(&next);
+		walk_wrong = next.overrun ? "the lists are too short" : next.wrong;
+		if (walk_wrong)
+			break;
+		got = walk(&next, depth + 1, outside, false);
+		at->sends0 = MAX(at->sends0, MIN(15, got.sends0 + next.sent[0]));
+		at->sends1 = MAX(at->sends1, MIN(15, got.sends1 + next.sent[1]));
+	}
+	if (is_quiet && !walk_wrong) {
+		next = *w;
+		world_check(&next);
+		walk_wrong = next.wrong;
+		for (int port = PORT_A; port <= PORT_C && !walk_wrong; port++)
+			if (walk_events & 1ULL << (E_HOST_A + port - PORT_A))
+				walk_wrong = world_hears(w, port);
+		path[depth] = E_MAX;
+	}
+	for (int event = E_ROUTE_NONE; event < E_MAX && outside && !walk_wrong; event++) {
+		if (!(walk_events & 1ULL << event))
+			continue;
+		next = *w;
+		if (!world_event(&next, event))
+			continue;
+		path[depth] = event;
+		walk_wrong = next.overrun ? "the lists are too short" : next.wrong;
+		if (!walk_wrong)
+			walk(&next, depth + 1, outside - 1, is_quiet);
+	}
+	if (walk_wrong && !path_len)
+		path_len = depth + 1;
+	at->open = 0;
+	if (at->after_quiet && MAX(at->sends0, at->sends1) > walk_sends)
+		walk_sends = MAX(at->sends0, at->sends1);
+	return *at;
+}
+
+#define EVENT(e) (1ULL << (e))
+#define PORTS(e) (EVENT(e) | EVENT((e) + 1) | EVENT((e) + 2))
+/* in each walk */
+#define EVENTS (EVENT(E_ROUTE_NONE) | EVENT(E_ROUTE_REMOTE) | EVENT(E_ROUTE_A) | EVENT(E_HOST_A))
+
+static const struct walk_of {
+	const char *name;
+	uint64_t events;
+	/* so many events from outside, in every order with those from inside */
+	int outside;
+	bool copies;
+	unsigned long states;
+} walks[] = {
+	{ "all: three segments, a host and a flush",
+	  EVENTS | PORTS(E_ROUTE_A) | PORTS(E_HOST_A) | EVENT(E_AGE) | EVENT(E_FLUSH), 6, false,
+	  580846 },
+	{ "all: a port that goes down or leaves the bridge",
+	  EVENTS | PORTS(E_HOST_A) | EVENT(E_LINK_A) | EVENT(E_LEAVE_A) | EVENT(E_FLUSH) |
+		  EVENT(E_AGE),
+	  6, false, 1907361 },
+	{ "all: a gateway and the stop",
+	  EVENTS | EVENT(E_GATEWAY) | EVENT(E_NO_MEMORY) | EVENT(E_REFUSED) | EVENT(E_STOP), 6,
+	  false, 437826 },
+	{ "all: the MAC of a router, a sticky one and the stop",
+	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_ROUTER) | EVENT(E_NO_MEMORY) |
+		  EVENT(E_REFUSED) | EVENT(E_STOP),
+	  6, false, 433462 },
+	{ "all: answers that do not come",
+	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_HOST_B) | EVENT(E_FLUSH) | EVENT(E_ROUTER) |
+		  EVENT(E_LOST) | EVENT(E_LOST_DONE),
+	  6, false, 1145447 },
+	{ "all: bgpd is away, a VNI without a VLAN, a restart",
+	  EVENTS | EVENT(E_AGE) | EVENT(E_BGPD) | EVENT(E_UNMAP) | EVENT(E_RESTART), 5, false,
+	  32158 },
+	/* two keys of the MAC, and copies */
+	{ "all: filtering, a refresh and the stop",
+	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_FLUSH) | EVENT(E_FILTER) |
+		  EVENT(E_REFRESH) | EVENT(E_NO_MEMORY) | EVENT(E_STOP),
+	  5, true, 1516825 },
+};
+
+static bool walk_all(const struct walk_of *of)
+{
+	struct world w = { .k.copies = of->copies };
+
+	seen = calloc(1UL << SEEN_BITS, sizeof(*seen));
+	assert(seen);
+	n_seen = 0;
+	walk_events = of->events;
+	walk_wrong = NULL;
+	walk_sends = 0;
+	path_len = 0;
+	walk(&w, 0, of->outside, false);
+	free(seen);
+	return !walk_wrong;
+}
+
+/* ---- the orders that are written down ---- */
+
+/* the event, and then all is read and sent */
+#define DONE(e) (E_MAX + (e))
+
+static const char *run_events(const int *events, int n)
+{
+	struct world w = {};
+	uint64_t used = 0;
+
+	for (int i = 0; i < n; i++)
+		used |= 1ULL << (events[i] % E_MAX);
+	w.k.copies = used & 1ULL << E_FILTER;
+	for (int i = 0; i < n && !w.wrong; i++) {
+		if (!world_event(&w, events[i] % E_MAX))
+			return "an event of the list cannot be";
+		world_always(&w);
+		if (events[i] >= E_MAX)
+			settle(&w);
+	}
+	if (!w.wrong)
+		settle(&w);
+	if (w.overrun)
+		return "the lists are too short";
+	return w.wrong ? w.wrong : world_hears(&w, PORT_A);
+}
+
+static const struct {
+	const char *name;
+	enum fault fault;
+	/* what the check says of the fault */
+	const char *why;
+	int events[8];
+	int n;
+} orders[] = {
+#define ORDER(name_, fault_, why_, ...)                                                           \
+	{ .name = name_,                                                                          \
+	  .fault = fault_,                                                                        \
+	  .why = why_,                                                                            \
+	  .events = { __VA_ARGS__ },                                                              \
+	  .n = array_size(((int[]){ __VA_ARGS__ })) }
+	ORDER("the MAC of a router alone", FAULT_ONE_INSTANCE_ALONE,
+	      "the MAC of a router has no row", DONE(E_ROUTER)),
+	ORDER("a host with the MAC of a router", FAULT_ROUTER_FIRST,
+	      "a host is known and has no row on its port", DONE(E_ROUTER)),
+	ORDER("a route to one segment and then to another", FAULT_ACCESS_FOLLOWS_THE_HOST,
+	      "a peer's host has no static row on the port", DONE(E_ROUTE_A), DONE(E_ROUTE_B)),
+	ORDER("the row of a host that a port does not take any more",
+	      FAULT_NO_PLACE_IS_TRIED_AGAIN, "it does not become quiet", DONE(E_ROUTE_REMOTE),
+	      E_HOST_A, E_READ_ONE, E_SEND, DONE(E_LINK_A)),
+	ORDER("a host has its row back and there is no memory", FAULT_NO_MEMORY_ENDS_THE_HOST,
+	      "a host ended for want of memory", E_ROUTE_REMOTE, E_SEND, E_HOST_A, E_WORK,
+	      DONE(E_NO_MEMORY)),
+	ORDER("a flush of which no answer comes", FAULT_UNLEARN_IS_LOST,
+	      "a host that the kernel has is not known", DONE(E_HOST_A), E_FLUSH, DONE(E_LOST)),
+	ORDER("a flush of a port that has left", FAULT_UNLEARN_STAYS_FOR_NO_PORT,
+	      "it does not become quiet", DONE(E_ROUTE_A), DONE(E_LEAVE_A), DONE(E_FLUSH)),
+	ORDER("a host's row that was put back, and a peer's route", FAULT_NO_BIT,
+	      "zebra took its own write for a host", E_ROUTE_REMOTE, E_SEND, E_HOST_A, E_READ_ONE,
+	      E_WORK, E_READ_ONE, E_SEND, DONE(E_ROUTE_B)),
+	ORDER("a read is older than the peer's route", FAULT_READ_COUNTS,
+	      "an old row of a read claims the peer's MAC", DONE(E_ROUTE_A), E_ROUTE_NONE,
+	      DONE(E_ROUTE_REMOTE)),
+	ORDER("a host moves and its old row ends", FAULT_DELETE_COUNTS_ON_ANY_PORT,
+	      "the end of a row on another port ended a MAC", DONE(E_HOST_A), E_ROUTE_B,
+	      DONE(E_AGE)),
+	ORDER("a delete arrives while a write is out", FAULT_DELETE_COUNTS_WHILE_OUT,
+	      "zebra's own delete ended a MAC", DONE(E_ROUTE_A), DONE(E_FLUSH)),
+	ORDER("a sticky route becomes one that is not", FAULT_STICKY_IS_KEPT,
+	      "a remote FIB has another destination", DONE(E_ROUTE_STICKY), DONE(E_ROUTE_REMOTE)),
+	ORDER("a row that is refused and tried again", FAULT_AGAIN_IS_TOLD,
+	      "a remote FIB is told what it was told", E_ROUTE_REMOTE, DONE(E_NO_MEMORY)),
+	ORDER("the row of the old VLAN goes", FAULT_OLD_PLACE_NAMES_THE_NEW,
+	      "a remote FIB has a row at the old place", DONE(E_ROUTE_REMOTE), DONE(E_FILTER),
+	      DONE(E_FILTER)),
+	ORDER("the late end of the old VLAN and the destination of the new one",
+	      FAULT_SHARED_ROW_DELETED, "a remote FIB has another destination",
+	      DONE(E_ROUTE_REMOTE), DONE(E_FILTER), DONE(E_FILTER)),
+	ORDER("the segment of a flushed port", FAULT_UNLEARNED_IS_ADDED,
+	      "a remote FIB has the port that was unlearned", DONE(E_ROUTE_A), DONE(E_GATEWAY)),
+	ORDER("a route while an operation is out", FAULT_KICK_DROPS_THE_REQUEST,
+	      "two operations of a key are out", E_ROUTE_REMOTE, E_SEND, DONE(E_ROUTE_NONE)),
+	ORDER("a row that went from the VXLAN port and back", FAULT_OWN_SURVIVES,
+	      "a row of zebra that nobody wants", DONE(E_ROUTE_REMOTE), E_ROUTE_A, E_SEND,
+	      E_HOST_B, E_READ_ONE, DONE(E_FLUSH)),
+	ORDER("a route that is withdrawn", FAULT_NET_ENDS, "a remote FIB has another destination",
+	      DONE(E_ROUTE_REMOTE)),
+	ORDER("a host with the MAC of a router goes", FAULT_ROUTER_KEEPS_NOTHING,
+	      "the MAC of a router has no row", DONE(E_HOST_A), DONE(E_ROUTER), DONE(E_AGE)),
+	ORDER("a host behind a route that comes and goes", FAULT_NOT_READ_AGAIN,
+	      "a host that the kernel has is not known", DONE(E_HOST_A), E_ROUTE_REMOTE,
+	      DONE(E_ROUTE_NONE)),
+	ORDER("a message in front of an answer", FAULT_ANSWER_FIRST,
+	      "zebra's own delete ended a MAC", DONE(E_HOST_A), E_FLUSH, E_ROUTE_A, E_SEND, E_WORK),
+	ORDER("a write without a VLAN takes the row of a host in one",
+	      FAULT_VLAN0_OPENS_ITSELF_ALONE, "zebra's own delete ended a MAC", DONE(E_ROUTE_A),
+	      E_FLUSH, E_SEND, E_FILTER, E_WORK),
+	ORDER("a key without a VLAN sleeps", FAULT_VLAN0_IS_SENT,
+	      "an operation without a VLAN while the bridge filters", DONE(E_ROUTE_REMOTE),
+	      DONE(E_FILTER)),
+	ORDER("the old VLAN of a remote MAC", FAULT_OLD_PLACE_ASKS_THE_NEW,
+	      "a remote FIB has a row at the old place", DONE(E_ROUTE_REMOTE), DONE(E_FILTER),
+	      DONE(E_FILTER)),
+	ORDER("a late delete without a VLAN and the look in one", FAULT_OVERLAP_GOES_TOGETHER,
+	      "a remote MAC has no such row on the VXLAN port", DONE(E_ROUTE_REMOTE), E_ROUTE_NONE,
+	      E_SEND, E_FILTER, E_ROUTE_REMOTE, E_READ_ONE),
+	ORDER("a silent host and a switch of the filtering", FAULT_PLAIN_HOST_NOT_KICKED,
+	      "a host is known and has no row on its port", DONE(E_HOST_A), DONE(E_FILTER)),
+	ORDER("a static row behind a restart", FAULT_LONE_ROW_KICKS_NOBODY,
+	      "a host's row does not age", DONE(E_ROUTE_A), DONE(E_RESTART)),
+	ORDER("a gateway that is none any more", FAULT_UNWANTED_ENTRY_HOLDS,
+	      "the entry of a gateway is not there", DONE(E_GATEWAY), DONE(E_GATEWAY)),
+	ORDER("a gateway's entry that comes", FAULT_ENTRY_COMES_IS_SENT,
+	      "an operation while the entry of a gateway comes", DONE(E_GATEWAY)),
+	ORDER("the entry behind an operation that is out", FAULT_ENTRY_PASSES,
+	      "the entry of a gateway is not there", E_ROUTE_REMOTE, E_SEND, DONE(E_GATEWAY)),
+	ORDER("the device's row while the entry comes", FAULT_DEVICES_ROW_DOES_NOT_SLEEP,
+	      "the bridge sends frames to a device that has no row", DONE(E_ROUTE_REMOTE),
+	      DONE(E_GATEWAY)),
+	ORDER("bgpd is away", FAULT_BGPD_AWAY, "a remote MAC has no such row on the VXLAN port",
+	      DONE(E_ROUTE_REMOTE), DONE(E_BGPD)),
+	ORDER("a VNI without a VLAN", FAULT_UNMAPPED_HAS_A_KEY, "a row of zebra that nobody wants",
+	      DONE(E_ROUTE_REMOTE), DONE(E_UNMAP)),
+	ORDER("the stop while an entry is refused", FAULT_STOP_ASKS_THE_GATEWAY,
+	      "the stop left a row on a VXLAN port", DONE(E_ROUTE_REMOTE), E_GATEWAY, E_NO_MEMORY,
+	      DONE(E_STOP)),
+	ORDER("the stop with the host of a segment", FAULT_STOP_WANTS_NONE,
+	      "the stop took a host's row", DONE(E_ROUTE_A), DONE(E_STOP)),
+	ORDER("the tables go in front of the last sending", FAULT_STOP_COMES_LATE,
+	      "the stop took a host's row", DONE(E_ROUTE_A), DONE(E_STOP)),
+	ORDER("the stop with a key without a VLAN", FAULT_STOP_SENDS_VLAN0,
+	      "an operation without a VLAN while the bridge filters", DONE(E_ROUTE_REMOTE),
+	      DONE(E_FILTER), DONE(E_STOP)),
+};
+
+static const struct {
+	enum fault fault;
+	const char *(*all)(void);
+	const char *why;
+} planted[] = {
+	{ FAULT_ONE_INSTANCE_ALONE, check_wishes, "another wish" },
+	{ FAULT_ROUTER_FIRST, check_wishes, "another wish" },
+	{ FAULT_FROZEN_HAS_ACCESS, check_wishes, "another wish" },
+	{ FAULT_ACCESS_FOLLOWS_THE_HOST, check_operations, "a row is said to stand that does not" },
+	{ FAULT_ACTIVE_STANDS, check_operations, "a row is said to stand that does not" },
+	{ FAULT_NOT_ON_OWN_PORT_IS_NOT_KNOWN, check_operations,
+	  "not known though each answer came" },
+	{ FAULT_UNLEARN_HITS_ANY_PORT, check_operations, "the row of a host was deleted" },
+	{ FAULT_ACTIVE_IS_AN_ECHO, check_heard, "the word of a host is an echo" },
+	{ FAULT_INACTIVE_MOVES, check_heard, "a host where nobody has spoken" },
+	{ FAULT_READ_MOVES_A_REMOTE_MAC, check_heard, "a read moves a remote MAC" },
+	{ FAULT_READ_COUNTS, check_heard, "a read of an open key counts" },
+	{ FAULT_DELETE_COUNTS_ON_ANY_PORT, check_heard, "the end of a row counts on another port" },
+	{ FAULT_DELETE_COUNTS_WHILE_OUT, check_heard, "the end of a row counts for an open key" },
+};
+
+static bool found_as(const char *name, const char *why, const char *found)
+{
+	if (found && !strcmp(why, found))
+		return true;
+	printf("%s: its fault is found as: %s\n", name, found ? found : "nothing");
+	return false;
+}
+
+static void test_faults(void)
+{
+	bool found[FAULT_MAX] = { [FAULT_NONE] = true };
+	bool right = true, ok = true, all = true;
+
+	for (unsigned int i = 0; i < array_size(orders); i++) {
+		const char *why = run_events(orders[i].events, orders[i].n);
+
+		if (why)
+			printf("%s: %s\n", orders[i].name, why);
+		right &= !why;
+		fault = orders[i].fault;
+		found[fault] = true;
+		ok &= found_as(orders[i].name, orders[i].why,
+			       run_events(orders[i].events, orders[i].n));
+		fault = FAULT_NONE;
+	}
+	for (unsigned int i = 0; i < array_size(planted); i++) {
+		fault = planted[i].fault;
+		found[fault] = true;
+		ok &= found_as("a function alone", planted[i].why, planted[i].all());
+		fault = FAULT_NONE;
+	}
+	for (int i = 0; i < FAULT_MAX; i++)
+		all &= found[i];
+	check("orders: each that is written down", right);
+	check("faults: each is found, by the check it is meant for", ok && all);
+}
+
+/*
+ * The limit of a remote FIB: the mark changes while the operation of the old
+ * key is out and the filtering goes off. An add takes no mark away, and only
+ * the key that told of the sticky one would delete it first. Two switches
+ * more change nothing about it.
+ */
+static void test_limit(void)
+{
+	/*
+	 * A write at VLAN 0 moves the static row of the old VLAN to the VXLAN
+	 * port. The key of that VLAN lets it go behind that: no row that ages
+	 * may stay there
+	 */
+	static const int moved[] = {
+		E_ROUTE_A,  E_FILTER,	E_READ_ONE,   E_SEND,	      E_WORK,
+		E_WORK,	    E_READ_ONE, E_READ_ONE,   E_ROUTE_REMOTE, E_FILTER,
+		E_READ_ONE, E_SEND,	E_ROUTE_NONE, E_FILTER,
+	};
+	static const int events[] = {
+		DONE(E_ROUTE_STICKY), E_FILTER, E_READ_ONE, E_SEND,	E_ROUTE_REMOTE, E_FILTER,
+		E_READ_ONE,	      E_SEND,	E_FILTER,   E_READ_ONE, E_SEND,		E_FILTER,
+	};
+	const char *why = run_events(events, array_size(events));
+
+	if (why)
+		printf("%s\n", why);
+	check("a mark that changes in the moment of a switch, and two switches more", !why);
+	why = run_events(moved, array_size(moved));
+	if (why)
+		printf("%s\n", why);
+	check("a static row that a write without a VLAN moved to the VXLAN port", !why);
+}
+
+static void test_overlap(void)
+{
+	struct zfdb_key a = { .ifindex = 7, .incarnation = 1, .vlan = 10 }, b = a;
+	bool ok = zfdb_br_keys_overlap(&a, &b);
+
+	b.vlan = 20;
+	ok &= !zfdb_br_keys_overlap(&a, &b);
+	b.vlan = 0;
+	ok &= zfdb_br_keys_overlap(&a, &b) && zfdb_br_keys_overlap(&b, &a);
+	b.mac.octet[5] = 1;
+	ok &= !zfdb_br_keys_overlap(&a, &b);
+	b = a;
+	b.incarnation = 2;
+	ok &= !zfdb_br_keys_overlap(&a, &b);
+	check("operation: one without a VLAN meets those of its MAC in every VLAN", ok);
+}
+
+/* ---- the table of the rows ---- */
+
+/* What the table asks for, in words, and what it is told */
+static char asked[256];
+static struct zfdb_br_event tab_send;
+static uint32_t tab_request;
+static bool tab_keep;
+static unsigned int tab_keep_asked;
+static int64_t tab_now;
+
+static void ask(const char *what, const struct zfdb_key *key, int more)
+{
+	size_t len = strlen(asked);
+
+	snprintfrr(asked + len, sizeof(asked) - len, "%s %u/%u %d, ", what, key->vlan,
+		   key->mac.octet[5], more);
+}
+
+static bool asked_is(const char *what)
+{
+	bool same = !strcmp(asked, what);
+
+	if (!same)
+		printf("\"%s\", wanted \"%s\"\n", asked, what);
+	asked[0] = '\0';
+	return same;
+}
+
+static int64_t tab_call_now(void *arg)
+{
+	return tab_now;
+}
+
+static bool tab_call_lives(void *arg, ifindex_t ifindex, int64_t incarnation)
+{
+	return incarnation == 1;
+}
+
+static void tab_call_forget(void *arg, uint32_t request)
+{
+}
+
+/* the table has asked to be sent */
+static bool tab_woken;
+
+static void tab_call_wake(void *arg)
+{
+	tab_woken = true;
+}
+
+static void tab_call_wake_at(void *arg, int64_t when)
+{
+}
+
+static void tab_call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
+			  struct zfdb_br_event *ev)
+{
+	ev->wish = tab_send.wish;
+	ev->asleep = tab_send.asleep;
+	ev->port_lives = true;
+}
+
+static uint32_t tab_call_send(void *arg, const struct zfdb_key *key, struct zfdb_br_do *todo)
+{
+	ask("send", key, todo->op.unlearn);
+	return ++tab_request;
+}
+
+static bool tab_call_keep(void *arg, const struct zfdb_key *key)
+{
+	tab_keep_asked++;
+	return tab_keep;
+}
+
+static void tab_call_read(void *arg, const struct zfdb_key *key)
+{
+	ask("read", key, 0);
+}
+
+static void tab_call_host_ends(void *arg, const struct zfdb_key *key, ifindex_t port)
+{
+	ask("ends", key, port);
+	/* as zebra's tables do it */
+	zfdb_br_table_kick(arg, key, 0, false);
+}
+
+static void tab_call_refused(void *arg, const struct zfdb_key *key,
+			     const struct zfdb_br_wish *wish, int err)
+{
+	ask("refused", key, err);
+}
+
+static const struct zfdb_br_calls tab_calls = {
+	.now = tab_call_now,
+	.device_lives = tab_call_lives,
+	.forget = tab_call_forget,
+	.wake = tab_call_wake,
+	.wake_at = tab_call_wake_at,
+	.wish = tab_call_wish,
+	.send = tab_call_send,
+	.keep = tab_call_keep,
+	.read = tab_call_read,
+	.host_ends = tab_call_host_ends,
+	.refused = tab_call_refused,
+};
+
+static void test_table(void)
+{
+	const struct zfdb_br_result stands = { .outcome = ZFDB_BR_STANDS },
+				    no_row = { .outcome = ZFDB_BR_NO_ROW },
+				    refused = { .outcome = ZFDB_BR_REFUSED, .err = ENOSPC },
+				    no_place = { .outcome = ZFDB_BR_NO_PLACE, .err = EPERM };
+	struct zfdb_key a = { .ifindex = BRIDGE, .incarnation = 1, .vlan = 10 }, b, zero;
+	struct zfdb_br_known known;
+	struct zfdb_table table;
+	bool ok = true;
+
+	a.mac.octet[5] = 1;
+	b = a;
+	b.mac.octet[5] = 2;
+	zero = a;
+	zero.vlan = 0;
+	zfdb_br_table_init(&table, &tab_calls, &table);
+
+	/* one at a time: what comes meanwhile waits, and the read for the end of it */
+	tab_send.wish = (struct zfdb_br_wish){ .want = ZFDB_BR_NET, .port = NET, .to = vtep };
+	zfdb_table_kick(&table, &a);
+	zfdb_table_kick(&table, &zero);
+	zfdb_table_kick(&table, &b);
+	zfdb_table_send_due(&table);
+	ok &= asked_is("send 10/1 0, send 0/1 0, send 10/2 0, ");
+	known = zfdb_br_table_known(&table, &a);
+	ok &= known.out && known.out_vlan0 && known.object && known.unsettled;
+	tab_woken = false;
+	zfdb_br_table_kick(&table, &a, PORT_A, true);
+	ok &= tab_woken;
+	zfdb_table_send_due(&table);
+	ok &= asked_is("");
+	zfdb_br_table_answer(&table, &a, 1, &stands);
+	zfdb_table_send_due(&table);
+	ok &= asked_is("send 10/1 1, ");
+	/* a late answer is none */
+	zfdb_br_table_answer(&table, &a, 1, &no_row);
+	ok &= asked_is("");
+	zfdb_br_table_answer(&table, &a, 4, &stands);
+	ok &= asked_is("read 10/1 0, ");
+	known = zfdb_br_table_known(&table, &a);
+	ok &= !known.out && known.out_vlan0 && known.object && !known.unsettled;
+	zfdb_br_table_answer(&table, &zero, 2, &stands);
+	ok &= !zfdb_br_table_known(&table, &a).out_vlan0;
+	check("table: one operation of a key, a port to unlearn and a read behind it", ok);
+
+	/* the first refusal of a kind is told, and tried again behind a pause */
+	zfdb_br_table_answer(&table, &b, 3, &refused);
+	ok = asked_is("refused 10/2 28, ");
+	zfdb_table_kick(&table, &a);
+	zfdb_table_send_due(&table);
+	zfdb_br_table_answer(&table, &a, 5, &refused);
+	ok &= asked_is("send 10/1 0, ");
+	tab_now += ZFDB_PAUSE_MAX;
+	zfdb_table_turn(&table);
+	ok &= asked_is("send 10/2 0, send 10/1 0, ");
+	zfdb_br_table_answer(&table, &b, 6, &stands);
+	zfdb_br_table_answer(&table, &a, 7, &stands);
+	check("table: a refusal is told once and tried again", ok && asked_is(""));
+	check("table: a wished row keeps its object, nobody is asked for a router MAC",
+	      !tab_keep_asked);
+
+	/* a port that takes no row of a host ends it, but not behind a change */
+	tab_send.wish = (struct zfdb_br_wish){ .want = ZFDB_BR_HOST, .port = PORT_B };
+	zfdb_table_kick(&table, &a);
+	zfdb_table_send_due(&table);
+	zfdb_table_kick(&table, &a);
+	zfdb_br_table_answer(&table, &a, 8, &no_place);
+	zfdb_table_send_due(&table);
+	ok = asked_is("send 10/1 0, send 10/1 0, ");
+	zfdb_br_table_answer(&table, &a, 9, &no_place);
+	ok &= asked_is("ends 10/1 2, ");
+	tab_send.wish = (struct zfdb_br_wish){ .want = ZFDB_BR_NONE };
+	zfdb_table_send_due(&table);
+	ok &= asked_is("send 10/1 0, ");
+	/* a router MAC keeps the object */
+	tab_keep = true;
+	zfdb_br_table_answer(&table, &a, 10, &no_row);
+	ok &= !!zfdb_br_table_find(&table, &a);
+	zfdb_table_kick(&table, &a);
+	zfdb_table_send_due(&table);
+	tab_keep = false;
+	zfdb_br_table_kick(&table, &a, 0, false);
+	zfdb_br_table_answer(&table, &a, 11, &no_row);
+	zfdb_table_send_due(&table);
+	zfdb_br_table_kick(&table, &a, 0, true);
+	zfdb_br_table_answer(&table, &a, 12, &no_row);
+	zfdb_table_send_due(&table);
+	ok &= asked_is("send 10/1 0, send 10/1 0, send 10/1 0, ");
+	/* the object ends, and the read is asked for */
+	zfdb_br_table_answer(&table, &a, 13, &no_row);
+	ok &= asked_is("read 10/1 0, ") && !zfdb_br_table_find(&table, &a);
+	known = zfdb_br_table_known(&table, &a);
+	ok &= !known.object && !known.unsettled;
+	check("table: the end of a host and of an object", ok);
+
+	/* a key that falls asleep reads, and the stop sends what is not settled */
+	tab_send.asleep = true;
+	zfdb_br_table_kick(&table, &b, 0, true);
+	zfdb_table_send_due(&table);
+	ok = asked_is("read 10/2 0, ") && zfdb_br_table_find(&table, &b)->asleep;
+	tab_send.asleep = false;
+	zfdb_table_kick(&table, &zero);
+	zfdb_table_send_due(&table);
+	ok &= asked_is("send 0/1 0, ");
+	zfdb_table_stop(&table);
+	ok &= asked_is("send 0/1 0, send 10/2 0, ");
+	zfdb_br_table_kick(&table, &a, PORT_A, true);
+	ok &= !zfdb_br_table_find(&table, &a) && asked_is("");
+	zfdb_table_fini(&table);
+	check("table: asleep, and the stop", ok);
+}
+
+static void check_alone(const char *name, const char *(*all)(void), const unsigned long *size,
+			unsigned long expected)
+{
+	const char *why = all();
+
+	if (why)
+		printf("%s\n", why);
+	if (*size != expected)
+		printf("%lu starts and not %lu\n", *size, expected);
+	check(name, !why && *size == expected);
+}
+
+static void walk_print(void)
+{
+	printf("%s:", walk_wrong);
+	for (int i = 0; i < path_len && path[i] < E_MAX; i++)
+		printf(" %s,", event_names[path[i]]);
+	printf("\n");
+}
+
+int main(int argc, char **argv)
+{
+	check_alone("operation: every found row, wish, hint and fate of each message",
+		    check_operations, &op_starts, 1872);
+	check_alone("operation: something happens between two of its messages", check_acts,
+		    &op_starts, 1872);
+	test_limit();
+	test_overlap();
+	test_table();
+	check_alone("wish: every value of what it is made of", check_wishes, &wish_starts, 184320);
+	check_alone("message: every one, operation that is out and place of the MAC", check_heard,
+		    &word_starts, 86400);
+	check_alone("words: three wishes in any order, a FIB has the last one", check_words,
+		    &words_starts, 6000);
+	test_faults();
+	for (unsigned int i = 0; i < array_size(walks); i++) {
+		bool ok = walk_all(&walks[i]);
+
+		if (!ok)
+			walk_print();
+		/* fewer: something is not walked any more. The operations of a key behind one event */
+		if (n_seen != walks[i].states || walk_sends > 3)
+			printf("%lu states and not %lu, %u operations\n", n_seen, walks[i].states,
+			       walk_sends);
+		check(walks[i].name, ok && n_seen == walks[i].states && walk_sends <= 3);
+	}
+	return failures ? 1 : 0;
+}

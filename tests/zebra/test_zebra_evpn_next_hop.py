@@ -178,6 +178,7 @@ for device in ["own device", "svd"]:
 for device in ["own device", "svd"]:
     for case in [
         "router MAC: no VLAN: a route's next hop",
+        "router MAC: no VLAN: its row goes from the old one",
         "router MAC: no VLAN: it leaves",
         "the cases of no VLAN ran to their end",
     ]:
@@ -223,7 +224,7 @@ for device in ["own device", "svd"]:
 for device in ["own device", "svd"]:
     for family in ["IPv4", "IPv6", "mapped IPv4"]:
         for case in [
-            "a route is not written",
+            "a route's router MAC is written",
             "a route, then up",
             "a second next hop takes the row",
             "a second next hop, then up",

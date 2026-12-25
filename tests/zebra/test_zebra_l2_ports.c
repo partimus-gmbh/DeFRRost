@@ -64,6 +64,21 @@ static bool asking;
 static const struct interface *asked[512];
 static unsigned int nr_asked;
 
+/* the devices whose VNIs were looked through */
+static unsigned int nr_walked;
+
+__typeof__(zebra_vxlan_if_vni_iterate) __real_zebra_vxlan_if_vni_iterate;
+__typeof__(zebra_vxlan_if_vni_iterate) __wrap_zebra_vxlan_if_vni_iterate;
+
+void __wrap_zebra_vxlan_if_vni_iterate(struct zebra_if *zif,
+				       int (*func)(struct zebra_if *, struct zebra_vxlan_vni *,
+						   void *),
+				       void *arg)
+{
+	nr_walked++;
+	__real_zebra_vxlan_if_vni_iterate(zif, func, arg);
+}
+
 bool __wrap_if_is_operative(const struct interface *ifp)
 {
 	if (!asking)
@@ -392,10 +407,10 @@ static void cost_with(unsigned int n, unsigned int *neigh, unsigned int *mac)
 	ask(true);
 	zebra_vxlan_handle_kernel_neigh_del(br, br, &ip);
 	*neigh = nr_asked;
-	ask(true);
-	zebra_vxlan_local_mac_del(br, br, &addr, 0);
-	*mac = nr_asked;
 	ask(false);
+	nr_walked = 0;
+	zebra_vxlan_local_mac_del(br, br, &addr, 0);
+	*mac = nr_walked;
 
 	for (i = 0; i < n; i++) {
 		snprintfrr(name, sizeof(name), "vx%u", i);

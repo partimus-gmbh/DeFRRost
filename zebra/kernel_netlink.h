@@ -273,7 +273,8 @@ extern void netlink_startup_stop(const char *what, int err) __attribute__((noret
  * usually bring back, up to three events for each of 100 contexts.
  *
  * kernel_dplane_read() reads until none waits (0) or until this bound (1:
- * more may wait). A lost event ends zebra in it.
+ * more may wait). A lost event ends zebra in it. kernel_dplane_read_waiting()
+ * goes on until it has read what waited when it was called.
  */
 #define NETLINK_EVENTS_MAX 1000
 

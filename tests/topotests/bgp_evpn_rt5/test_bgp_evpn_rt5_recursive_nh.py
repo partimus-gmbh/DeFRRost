@@ -11,7 +11,8 @@
 """
 test_bgp_evpn_rt5_recursive_nh.py: Check that a route whose gateway resolves
 recursively through an EVPN type-5 route is sent to the FPM with the VXLAN
-encapsulation of the L3VNI, like the EVPN route itself.
+encapsulation of the L3VNI, like the EVPN route itself. And that a listener
+that connects late hears of a router MAC what an early one hears.
 
 The kernel route is the same whether or not the resolved nexthop keeps its
 EVPN attributes, so the check is done on the route messages an FPM listener
@@ -19,9 +20,11 @@ receives from r2, with the nexthops inline the way a hardware dataplane
 consumes them.
 """
 
+import json
 import os
 import platform
 import re
+import subprocess
 import sys
 from functools import partial
 
@@ -50,6 +53,54 @@ REMOTE_VTEP = "192.168.1.1"
 L3VNI = 101
 # Static route on r2 whose gateway resolves through the type-5 route.
 RECURSIVE_PREFIX = "10.199.1.0/24"
+
+# An FPM listener on its own port, for the bridge neighbors fpm_listener does
+# not log: a line of JSON for each message, "connection" counts the peers.
+NEIGHBOR_PORT = 2621
+NEIGHBOR_LISTENER = """
+import ipaddress, json, socket, struct, sys
+
+def neighbor(kind, body):
+    family, port, state, flags = struct.unpack("=B3xiHBx", body[:12])
+    if family != socket.AF_BRIDGE:
+        return None
+    attrs, at = {}, 12
+    while at + 4 <= len(body):
+        size, what = struct.unpack("=HH", body[at : at + 4])
+        attrs[what & 0x3FFF] = body[at + 4 : at + size]
+        at += (size + 3) & ~3
+    return {
+        "add": kind == 28,
+        "port": port,
+        "state": state,
+        "flags": flags,
+        "mac": attrs[2].hex(":"),
+        "vtep": str(ipaddress.ip_address(attrs[1])) if 1 in attrs else None,
+        "vlan": struct.unpack("=H", attrs[5])[0] if 5 in attrs else None,
+        "vni": struct.unpack("=I", attrs[11])[0] if 11 in attrs else None,
+        "others": sorted(set(attrs) - {1, 2, 5, 11}),
+    }
+
+server = socket.create_server(("127.0.0.1", int(sys.argv[1])))
+print("listening", flush=True)
+connection = 0
+with open(sys.argv[2], "w", buffering=1) as log:
+    while True:
+        peer, _ = server.accept()
+        connection += 1
+        stream = peer.makefile("rb")
+        while len(head := stream.read(4)) == 4:
+            frame = stream.read(struct.unpack("!BBH", head)[2] - 4)
+            while len(frame) >= 16:
+                size, kind = struct.unpack("=IH", frame[:6])
+                if kind in (28, 29):
+                    found = neighbor(kind, frame[16:size])
+                    if found:
+                        found["connection"] = connection
+                        log.write(json.dumps(found) + "\\n")
+                frame = frame[(size + 3) & ~3 :]
+        peer.close()
+"""
 
 
 def build_topo(tgen):
@@ -159,6 +210,18 @@ def _create_rmac(router, vrf):
 def _fpm_log_path(router):
     "Path of the file the FPM listener logs the messages it receives to."
     return os.path.join(router.gearlogdir, "fpm_listener_messages.log")
+
+
+def _fpm_neighbor_path(router):
+    "Path of the file NEIGHBOR_LISTENER writes the messages it receives to."
+    return os.path.join(router.gearlogdir, "fpm_neighbors.json")
+
+
+def _fpm_neighbor(router, mac):
+    "The messages for mac that NEIGHBOR_LISTENER received, oldest first."
+    with open(_fpm_neighbor_path(router), "r") as f:
+        messages = [json.loads(line) for line in f if line.endswith("\n")]
+    return [m for m in messages if m["mac"] == mac]
 
 
 def _fpm_route_messages(router, prefix):
@@ -388,6 +451,74 @@ configure terminal
     _, result = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert result is None, result
     bgp_copies.check("test_recursive_route_fpm_withdraw")
+
+
+def test_router_mac_fpm_late_listener():
+    """
+    An FPM listener that connects when r1's router MAC is in place hears of it
+    what a listener hears that is there when a router MAC comes.
+    """
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    late, live = _create_rmac(1, L3VNI), "52:54:00:00:01:aa"
+    device = json.loads(r2.cmd_raises("ip -j link show dev vxlan-%d" % L3VNI))[0]
+    row = {
+        "add": True,
+        "port": device["ifindex"],
+        "state": 0x02,  # NUD_REACHABLE
+        "flags": 0x02 | 0x04 | 0x10,  # NTF_SELF, NTF_MASTER, NTF_EXT_LEARNED
+        "vtep": REMOTE_VTEP,
+        "vlan": None,
+        "vni": L3VNI,
+        "others": [9, 12],  # NDA_MASTER, NDA_PROTOCOL
+        "connection": 1,
+    }
+
+    def heard(mac):
+        messages = _fpm_neighbor(r2, mac)
+        return None if messages == [dict(row, mac=mac)] else messages
+
+    listener = r2.popen(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            NEIGHBOR_LISTENER,
+            str(NEIGHBOR_PORT),
+            _fpm_neighbor_path(r2),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert listener.stdout.readline() == "listening\n"
+        edit_ok(
+            r2,
+            "merge",
+            "/frr-router:router",
+            {
+                "frr-router:router": {
+                    "fpm": {"server": {"address": "127.0.0.1", "port": NEIGHBOR_PORT}}
+                }
+            },
+        )
+        _, result = topotest.run_and_expect(
+            partial(heard, late), None, count=30, wait=1
+        )
+        assert result is None, "the late listener heard {}".format(result)
+
+        r1.cmd_raises("ip link set dev bridge-{} address {}".format(L3VNI, live))
+        _, result = topotest.run_and_expect(
+            partial(heard, live), None, count=60, wait=1
+        )
+        assert result is None, "the new router MAC was told as {}".format(result)
+    finally:
+        listener.kill()
+        listener.wait(timeout=60)
 
 
 def test_memory_leak():

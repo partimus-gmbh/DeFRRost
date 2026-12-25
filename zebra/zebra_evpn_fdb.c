@@ -150,7 +150,7 @@ const char *zfdb_dev_outcome_name(enum zfdb_dev_outcome outcome)
 	case ZFDB_DEV_STANDS:
 		return "stands";
 	case ZFDB_DEV_NO_ROW:
-		return "noRow";
+		return "none";
 	case ZFDB_DEV_LEFT:
 		return "left";
 	case ZFDB_DEV_REFUSED:
@@ -311,465 +311,164 @@ enum zfdb_dev_msg zfdb_dev_next(struct zfdb_dev_operation *op, const struct zfdb
 	}
 	return op_not_known(op, answer);
 }
-
 /* ---- the object ---- */
-
-/* The last operation's wish did not get its row: again behind a pause */
-static void obj_hold(struct zfdb_dev_obj *obj, int64_t now)
-{
-	obj->pause = zevpn_pace_hold(obj->pause, ZFDB_DEV_PAUSE_MAX);
-	obj->next_try = now + obj->pause;
-	obj->state = ZFDB_DEV_HOLD;
-}
-
-/* The number that is out is not waited for any more */
-static uint32_t obj_forget(struct zfdb_dev_obj *obj)
-{
-	uint32_t request = obj->request;
-
-	obj->request = 0;
-	return request;
-}
-
-static void obj_answer(struct zfdb_dev_obj *obj, const struct zfdb_dev_event *ev)
-{
-	obj->request = 0;
-	obj->last = ev->result;
-	obj->since = ev->now;
-
-	switch (ev->result.outcome) {
-	case ZFDB_DEV_STANDS:
-		obj->ours = true;
-		obj->pause = 0;
-		obj->state = ZFDB_DEV_SETTLED;
-		return;
-	case ZFDB_DEV_NO_KERNEL:
-		obj->pause = 0;
-		obj->state = ZFDB_DEV_SETTLED;
-		return;
-	case ZFDB_DEV_NO_ROW:
-	case ZFDB_DEV_LEFT:
-		obj->state = ZFDB_DEV_NONE;
-		return;
-	case ZFDB_DEV_REFUSED:
-	case ZFDB_DEV_NOT_KNOWN:
-	case ZFDB_DEV_OUTCOME_NONE:
-		break;
-	}
-	obj_hold(obj, ev->now);
-}
 
 struct zfdb_dev_do zfdb_dev_step(struct zfdb_dev_obj *obj, const struct zfdb_dev_event *ev)
 {
+	struct zfdb_event base = ev->base;
 	struct zfdb_dev_do todo = {};
-	bool again;
+	bool queued = ev->kind == ZFDB_EV_QUEUED && obj->state == ZFDB_OUT && !obj->request;
 
 	switch (ev->kind) {
-	case ZFDB_DEV_EV_KICK:
-		if (obj->state == ZFDB_DEV_STOPPED)
-			break;
-		if (obj->state == ZFDB_DEV_NONE) {
-			if (!ev->device_lives)
-				break;
+	case ZFDB_EV_KICK:
+		if (obj->state == ZFDB_NONE && ev->device_lives)
 			*obj = (struct zfdb_dev_obj){};
-		}
-		todo.forget = obj_forget(obj);
-		obj->state = ZFDB_DEV_DUE;
 		break;
+	case ZFDB_EV_SEND:
+		base.same = zfdb_dev_wish_same(&obj->sent, &ev->wish);
+		break;
+	case ZFDB_EV_ANSWER:
+		base.stands = ev->result.outcome == ZFDB_DEV_STANDS;
+		base.failed = zfdb_dev_failed(ev->result.outcome) ||
+			      ev->result.outcome == ZFDB_DEV_OUTCOME_NONE;
+		base.ends = ev->result.outcome == ZFDB_DEV_NO_ROW ||
+			    ev->result.outcome == ZFDB_DEV_LEFT;
+		break;
+	case ZFDB_EV_QUEUED:
+	case ZFDB_EV_PAUSE_OVER:
+	case ZFDB_EV_DEVICE_ENDED:
+	case ZFDB_EV_STOP:
+		break;
+	}
 
-	case ZFDB_DEV_EV_SEND:
-		if (obj->state != ZFDB_DEV_DUE)
-			break;
-		again = obj->pause && zfdb_dev_wish_same(&obj->sent, &ev->wish);
-		if (again && ev->now < obj->next_try) {
-			obj->state = ZFDB_DEV_HOLD;
-			break;
-		}
-		if (!again)
-			obj->pause = 0;
-		obj->sent = ev->wish;
-		obj->state = ZFDB_DEV_OUT;
-		todo.send = true;
+	todo.base = zfdb_step(&obj->base, &base);
+
+	if (todo.send) {
 		todo.wish = ev->wish;
 		todo.ours = obj->ours;
-		break;
-
-	case ZFDB_DEV_EV_QUEUED:
-		if (obj->state != ZFDB_DEV_OUT || obj->request)
-			break;
-		if (!ev->request) {
-			obj->last = (struct zfdb_dev_result){ .outcome = ZFDB_DEV_NOT_KNOWN };
-			obj->since = ev->now;
-			obj_hold(obj, ev->now);
-			break;
-		}
-		obj->request = ev->request;
+		obj->sent = ev->wish;
+	}
+	if (queued && ev->request)
 		obj->ours = false;
-		break;
-
-	case ZFDB_DEV_EV_ANSWER:
-		if (obj->state != ZFDB_DEV_OUT || !ev->request || ev->request != obj->request)
-			break;
-		todo.answered = true;
-		obj_answer(obj, ev);
-		break;
-
-	case ZFDB_DEV_EV_PAUSE_OVER:
-		if (obj->state == ZFDB_DEV_HOLD && ev->now >= obj->next_try)
-			obj->state = ZFDB_DEV_DUE;
-		break;
-
-	case ZFDB_DEV_EV_DEVICE_ENDED:
-		todo.forget = obj_forget(obj);
-		obj->state = ZFDB_DEV_NONE;
-		break;
-
-	case ZFDB_DEV_EV_STOP:
-		if (obj->state == ZFDB_DEV_NONE || obj->state == ZFDB_DEV_STOPPED)
-			break;
-		if (obj->state != ZFDB_DEV_SETTLED) {
-			todo.send = true;
-			todo.wish = ev->wish;
-			todo.ours = obj->ours;
-		}
-		todo.forget = obj_forget(obj);
-		obj->state = ZFDB_DEV_STOPPED;
-		break;
+	else if (queued)
+		obj->last = (struct zfdb_dev_result){ .outcome = ZFDB_DEV_NOT_KNOWN };
+	if (todo.answered) {
+		obj->last = ev->result;
+		if (base.stands)
+			obj->ours = true;
 	}
 	return todo;
 }
 
 /* ---- the table ---- */
 
-static int key_cmp(const struct zfdb_dev_key *a, const struct zfdb_dev_key *b)
-{
-	int ret = numcmp(a->ifindex, b->ifindex);
+struct dev_entry {
+	struct zfdb_entry entry;
+	struct zfdb_dev_obj obj;
+};
 
-	if (!ret)
-		ret = numcmp(a->incarnation, b->incarnation);
-	if (!ret)
-		ret = numcmp(a->vni, b->vni);
-	if (!ret)
-		ret = memcmp(&a->mac, &b->mac, sizeof(a->mac));
-	return ret;
+static struct zfdb_entry *dev_make(void)
+{
+	struct dev_entry *dev = XCALLOC(MTYPE_ZFDB_DEV, sizeof(*dev));
+
+	dev->entry.obj = &dev->obj.base;
+	return &dev->entry;
 }
 
-bool zfdb_dev_key_same(const struct zfdb_dev_key *a, const struct zfdb_dev_key *b)
+static void dev_free(struct zfdb_entry *entry)
 {
-	return !key_cmp(a, b);
+	struct dev_entry *dev = container_of(entry, struct dev_entry, entry);
+
+	XFREE(MTYPE_ZFDB_DEV, dev);
 }
 
-static int entry_cmp(const struct zfdb_dev_entry *a, const struct zfdb_dev_entry *b)
+static void dev_step(struct zfdb_entry *entry, const struct zfdb_event *ev, struct zfdb_do *todo)
 {
-	return key_cmp(&a->key, &b->key);
-}
+	struct dev_entry *dev = container_of(entry, struct dev_entry, entry);
+	struct zfdb_dev_event plain = {};
 
-static int entry_held_cmp(const struct zfdb_dev_entry *a, const struct zfdb_dev_entry *b)
-{
-	int ret = numcmp(a->obj.next_try, b->obj.next_try);
-
-	return ret ? ret : numcmp(a->order, b->order);
-}
-
-DECLARE_RBTREE_UNIQ(zfdb_dev_rows, struct zfdb_dev_entry, rows_item, entry_cmp);
-DECLARE_DLIST(zfdb_dev_due, struct zfdb_dev_entry, due_item);
-DECLARE_RBTREE_UNIQ(zfdb_dev_held, struct zfdb_dev_entry, held_item, entry_held_cmp);
-
-void zfdb_dev_table_init(struct zfdb_dev_table *table, const struct zfdb_dev_calls *calls,
-			 void *arg)
-{
-	memset(table, 0, sizeof(*table));
-	table->calls = calls;
-	table->arg = arg;
-	zfdb_dev_rows_init(&table->rows);
-	zfdb_dev_due_init(&table->due);
-	zfdb_dev_held_init(&table->held);
-}
-
-/*
- * One event of an entry. The lists follow its state, and an entry without
- * an object is freed: it is gone behind this if the answer is false.
- */
-static bool entry_step(struct zfdb_dev_table *table, struct zfdb_dev_entry *entry,
-		       struct zfdb_dev_event *ev, struct zfdb_dev_do *todo)
-{
-	enum zfdb_dev_state state;
-
-	/* one that is due keeps its place */
-	if (ev->kind == ZFDB_DEV_EV_KICK && entry->obj.state == ZFDB_DEV_DUE)
-		return true;
-
-	if (entry->obj.state == ZFDB_DEV_DUE)
-		zfdb_dev_due_del(&table->due, entry);
-	else if (entry->obj.state == ZFDB_DEV_HOLD)
-		zfdb_dev_held_del(&table->held, entry);
-
-	ev->now = table->calls->now(table->arg);
-	*todo = zfdb_dev_step(&entry->obj, ev);
-	if (todo->forget)
-		table->calls->forget(table->arg, todo->forget);
-
-	state = entry->obj.state;
-	if (state == ZFDB_DEV_NONE) {
-		zfdb_dev_rows_del(&table->rows, entry);
-		XFREE(MTYPE_ZFDB_DEV, entry);
-		return false;
+	/* what the table makes itself has no wish and no result */
+	if (ev->kind == ZFDB_EV_SEND || ev->kind == ZFDB_EV_STOP || ev->kind == ZFDB_EV_ANSWER) {
+		*todo = zfdb_dev_step(&dev->obj, container_of(ev, struct zfdb_dev_event, base)).base;
+		return;
 	}
-	if (state == ZFDB_DEV_DUE)
-		zfdb_dev_due_add_tail(&table->due, entry);
-	else if (state == ZFDB_DEV_HOLD) {
-		entry->order = ++table->orders;
-		zfdb_dev_held_add(&table->held, entry);
-	}
-	return true;
+	plain.base = *ev;
+	*todo = zfdb_dev_step(&dev->obj, &plain).base;
 }
 
-/* The timer is for the one that has been on hold for longest */
-static void table_wake_at(struct zfdb_dev_table *table)
+static void dev_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfdb_event_kind kind)
 {
-	const struct zfdb_dev_entry *first = zfdb_dev_held_first(&table->held);
+	const struct zfdb_dev_calls *calls = container_of(table->calls, struct zfdb_dev_calls,
+							  base);
+	const struct zfdb_dev_obj *obj = &container_of(entry, struct dev_entry, entry)->obj;
+	struct zfdb_dev_event ev = { .kind = kind };
+	bool ours = obj->ours;
+	struct zfdb_do todo;
 
-	if (first && !table->stopped)
-		table->calls->wake_at(table->arg, MAX(first->obj.next_try, table->turn_from));
-}
-
-/* Send what the step asked for and tell the object what came of it */
-static void entry_queue(struct zfdb_dev_table *table, struct zfdb_dev_entry *entry,
-			const struct zfdb_dev_do *todo)
-{
-	struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_QUEUED };
-	struct zfdb_dev_do queued;
-
-	ev.request = table->calls->send(table->arg, &entry->key, &todo->wish, todo->ours);
-	entry_step(table, entry, &ev, &queued);
-}
-
-static void entry_send(struct zfdb_dev_table *table, struct zfdb_dev_entry *entry)
-{
-	struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_SEND };
-	struct zfdb_dev_do todo;
-
-	ev.wish = table->calls->wish(table->arg, &entry->key);
-	entry_step(table, entry, &ev, &todo);
+	if (kind != ZFDB_EV_STOP || obj->state != ZFDB_SETTLED || obj->asleep)
+		ev.wish = calls->wish(table->arg, &entry->key);
+	if (kind == ZFDB_EV_SEND && calls->asleep)
+		ev.asleep = calls->asleep(table->arg, &entry->key);
+	zfdb_table_step(table, entry, &ev.base, &todo);
 	if (todo.send)
-		entry_queue(table, entry, &todo);
+		zfdb_table_queued(table, entry,
+				  calls->send(table->arg, &entry->key, &ev.wish, ours));
 }
 
-static struct zfdb_dev_entry *entry_find(struct zfdb_dev_table *table,
-					 const struct zfdb_dev_key *key)
+static bool dev_to_group(const struct zfdb_entry *entry, uint32_t group)
 {
-	struct zfdb_dev_entry ref = { .key = *key };
+	const struct zfdb_dev_wish *sent = &container_of(entry, struct dev_entry, entry)->obj.sent;
 
-	return zfdb_dev_rows_find(&table->rows, &ref);
+	return sent->to == ZFDB_DEV_TO_GROUP && sent->group == group;
 }
 
-/* The first entry of the device from the VNI on */
-static struct zfdb_dev_entry *entry_find_from(struct zfdb_dev_table *table, ifindex_t ifindex,
-					      int64_t incarnation, vni_t vni)
-{
-	struct zfdb_dev_entry ref = {
-		.key = { .ifindex = ifindex, .incarnation = incarnation, .vni = vni },
-	};
+static const struct zfdb_kind dev_kind = {
+	.make = dev_make,
+	.free = dev_free,
+	.step = dev_step,
+	.send = dev_send,
+	.to_group = dev_to_group,
+};
 
-	return zfdb_dev_rows_find_gteq(&table->rows, &ref);
+void zfdb_dev_table_init(struct zfdb_table *table, const struct zfdb_dev_calls *calls, void *arg)
+{
+	zfdb_table_setup(table, &dev_kind, &calls->base, arg);
 }
 
-static bool entry_of(const struct zfdb_dev_entry *entry, ifindex_t ifindex, int64_t incarnation)
+void zfdb_dev_table_answer(struct zfdb_table *table, const struct zfdb_key *key, uint32_t request,
+			   const struct zfdb_dev_result *result)
 {
-	return entry && entry->key.ifindex == ifindex && entry->key.incarnation == incarnation;
-}
-
-/* The entry behind the kick, NULL if there is none */
-static struct zfdb_dev_entry *table_kick(struct zfdb_dev_table *table,
-					 const struct zfdb_dev_key *key)
-{
-	struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_KICK };
-	struct zfdb_dev_entry *entry;
-	struct zfdb_dev_do todo;
-
-	/* a flood entry or a group's is no row of a station */
-	if (table->stopped || is_zero_mac(&key->mac) || is_mcast_mac(&key->mac))
-		return NULL;
-	entry = entry_find(table, key);
-	if (!entry) {
-		if (!table->calls->device_lives(table->arg, key->ifindex, key->incarnation))
-			return NULL;
-		ev.device_lives = true;
-		entry = XCALLOC(MTYPE_ZFDB_DEV, sizeof(*entry));
-		entry->key = *key;
-		zfdb_dev_rows_add(&table->rows, entry);
-	}
-	return entry_step(table, entry, &ev, &todo) ? entry : NULL;
-}
-
-void zfdb_dev_table_kick(struct zfdb_dev_table *table, const struct zfdb_dev_key *key)
-{
-	if (table_kick(table, key))
-		table->calls->wake(table->arg);
-}
-
-void zfdb_dev_table_write(struct zfdb_dev_table *table, const struct zfdb_dev_key *key)
-{
-	struct zfdb_dev_entry *entry = table_kick(table, key);
-
-	if (!entry)
-		return;
-	entry_send(table, entry);
-	table_wake_at(table);
-}
-
-unsigned int zfdb_dev_table_open(struct zfdb_dev_table *table, ifindex_t ifindex,
-				 int64_t incarnation, vni_t vni)
-{
-	struct zfdb_dev_entry *entry = entry_find_from(table, ifindex, incarnation, vni);
-	unsigned int n = 0;
-
-	while (entry_of(entry, ifindex, incarnation) && entry->key.vni == vni) {
-		if (entry->obj.state != ZFDB_DEV_SETTLED ||
-		    entry->obj.last.outcome != ZFDB_DEV_STANDS)
-			n++;
-		entry = zfdb_dev_rows_next(&table->rows, entry);
-	}
-	return n;
-}
-
-void zfdb_dev_table_kick_vni(struct zfdb_dev_table *table, ifindex_t ifindex, int64_t incarnation,
-			     vni_t vni)
-{
-	struct zfdb_dev_entry *entry = entry_find_from(table, ifindex, incarnation, vni);
-
-	/* a kick frees and makes no entry here */
-	while (entry_of(entry, ifindex, incarnation) && entry->key.vni == vni) {
-		zfdb_dev_table_kick(table, &entry->key);
-		entry = zfdb_dev_rows_next(&table->rows, entry);
-	}
-}
-
-void zfdb_dev_table_send_due(struct zfdb_dev_table *table)
-{
-	struct zfdb_dev_entry *entry;
-
-	/* one that was sent is out or on hold */
-	while ((entry = zfdb_dev_due_first(&table->due)))
-		entry_send(table, entry);
-	table_wake_at(table);
-}
-
-void zfdb_dev_table_turn(struct zfdb_dev_table *table)
-{
-	struct zfdb_dev_entry *entry;
-	unsigned int sent = 0;
-	int64_t now;
-
-	if (table->stopped)
-		return;
-	now = table->calls->now(table->arg);
-	while (now >= table->turn_from && sent < ZFDB_DEV_TURN) {
-		struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_PAUSE_OVER };
-		struct zfdb_dev_do todo;
-
-		entry = zfdb_dev_held_first(&table->held);
-		if (!entry || entry->obj.next_try > now)
-			break;
-		entry_step(table, entry, &ev, &todo);
-		entry_send(table, entry);
-		sent++;
-	}
-	if (sent)
-		table->turn_from = now + sent * ZFDB_DEV_TURN_EACH;
-	table_wake_at(table);
-}
-
-/* Count a refusal by its errno and tell of the first one */
-static void table_refused(struct zfdb_dev_table *table, const struct zfdb_dev_entry *entry)
-{
-	int err = entry->obj.last.err;
-	unsigned int i;
-
-	for (i = 0; i < ZFDB_DEV_KINDS - 1; i++)
-		if (!table->refusals[i].count || table->refusals[i].err == err)
-			break;
-	table->refusals[i].err = err;
-	if (!table->refusals[i].count++)
-		table->calls->refused(table->arg, &entry->key, &entry->obj.sent, err);
-}
-
-void zfdb_dev_table_answer(struct zfdb_dev_table *table, const struct zfdb_dev_key *key,
-			   uint32_t request, const struct zfdb_dev_result *result)
-{
+	const struct zfdb_dev_calls *calls = container_of(table->calls, struct zfdb_dev_calls,
+							  base);
 	struct zfdb_dev_event ev = {
-		.kind = ZFDB_DEV_EV_ANSWER,
+		.kind = ZFDB_EV_ANSWER,
 		.request = request,
 		.result = *result,
 	};
-	struct zfdb_dev_entry *entry = entry_find(table, key);
-	struct zfdb_dev_do todo;
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+	struct zfdb_do todo;
+	bool refused, stays;
 
-	if (!entry || !entry_step(table, entry, &ev, &todo))
+	if (!entry)
 		return;
-	if (todo.answered && result->outcome == ZFDB_DEV_REFUSED)
-		table_refused(table, entry);
-	table_wake_at(table);
-}
-
-void zfdb_dev_table_device_ended(struct zfdb_dev_table *table, ifindex_t ifindex,
-				 int64_t incarnation)
-{
-	struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_DEVICE_ENDED };
-	struct zfdb_dev_entry *entry, *next;
-	struct zfdb_dev_do todo;
-
-	for (entry = entry_find_from(table, ifindex, incarnation, 0);
-	     entry_of(entry, ifindex, incarnation); entry = next) {
-		next = zfdb_dev_rows_next(&table->rows, entry);
-		entry_step(table, entry, &ev, &todo);
-	}
-}
-
-void zfdb_dev_table_stop(struct zfdb_dev_table *table)
-{
-	struct zfdb_dev_entry *entry;
-
-	if (table->stopped)
+	refused = container_of(entry, struct dev_entry, entry)->obj.last.outcome ==
+		  ZFDB_DEV_REFUSED;
+	stays = zfdb_table_step(table, entry, &ev.base, &todo);
+	if (todo.answered && calls->turned && refused != (result->outcome == ZFDB_DEV_REFUSED))
+		calls->turned(table->arg, key);
+	if (!stays)
 		return;
-	table->stopped = true;
-	frr_each (zfdb_dev_rows, &table->rows, entry) {
-		struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_STOP };
-		struct zfdb_dev_do todo;
-
-		if (entry->obj.state != ZFDB_DEV_SETTLED)
-			ev.wish = table->calls->wish(table->arg, &entry->key);
-		entry_step(table, entry, &ev, &todo);
-		if (todo.send)
-			entry_queue(table, entry, &todo);
-	}
+	if (todo.answered && result->outcome == ZFDB_DEV_REFUSED &&
+	    zfdb_table_refused(table, result->err))
+		calls->refused(table->arg, key,
+			       &container_of(entry, struct dev_entry, entry)->obj.sent,
+			       result->err);
+	zfdb_table_answered(table);
 }
 
-const struct zfdb_dev_obj *zfdb_dev_table_find(struct zfdb_dev_table *table,
-					       const struct zfdb_dev_key *key)
+const struct zfdb_dev_obj *zfdb_dev_table_find(struct zfdb_table *table, const struct zfdb_key *key)
 {
-	const struct zfdb_dev_entry *entry = entry_find(table, key);
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
 
-	return entry ? &entry->obj : NULL;
-}
-
-size_t zfdb_dev_table_count(const struct zfdb_dev_table *table)
-{
-	return zfdb_dev_rows_count(&table->rows);
-}
-
-void zfdb_dev_table_fini(struct zfdb_dev_table *table)
-{
-	struct zfdb_dev_entry *entry;
-
-	while ((entry = zfdb_dev_due_pop(&table->due)))
-		;
-	while ((entry = zfdb_dev_held_pop(&table->held)))
-		;
-	while ((entry = zfdb_dev_rows_pop(&table->rows)))
-		XFREE(MTYPE_ZFDB_DEV, entry);
-	zfdb_dev_rows_fini(&table->rows);
-	zfdb_dev_due_fini(&table->due);
-	zfdb_dev_held_fini(&table->held);
-	memset(table, 0, sizeof(*table));
+	return entry ? &container_of(entry, struct dev_entry, entry)->obj : NULL;
 }

@@ -463,55 +463,6 @@ void zebra_evpn_l3vni_membership_sync(struct zebra_evpn *zevpn)
 		listnode_delete(zl3vni->l2vnis, zevpn);
 }
 
-/* Callback for map_vlan's walk over the bridge's ports */
-static int zebra_evpn_map_vlan_port(struct interface *tmp_if, void *_in_param)
-{
-	bool found = false;
-	struct interface *br_if;
-	struct zebra_evpn *zevpn;
-	struct zebra_if *zif;
-	struct zebra_from_svi_param *in_param = _in_param;
-	vni_t vni_id = 0;
-
-	assert(in_param);
-
-	br_if = in_param->br_if;
-	assert(br_if);
-	zif = in_param->zif;
-	assert(zif);
-
-	/*
-	 * See if this interface (or interface plus VLAN Id) maps to a
-	 * VxLAN
-	 */
-	zif = tmp_if->info;
-	if (!zif || zif->zif_type != ZEBRA_IF_VXLAN)
-		goto done;
-	if (!if_is_operative(tmp_if))
-		goto done;
-
-	if (zif->brslave_info.br_if != br_if)
-		goto done;
-
-	vni_id = zebra_vxlan_if_access_vlan_vni_find(zif, br_if);
-	if (vni_id)
-		found = true;
-
-done:
-	if (!found)
-		return ZNS_WALK_CONTINUE;
-
-	zevpn = zebra_evpn_lookup(vni_id);
-	/*
-	 * the EVPN of its bound device only: a device whose VNI has none
-	 * bound to it reaches nothing, another port may
-	 */
-	if (!zevpn || zevpn->binding->vxlan_if != tmp_if)
-		return ZNS_WALK_CONTINUE;
-	in_param->zevpn = zevpn;
-	return ZNS_WALK_STOP;
-}
-
 /*
  * The EVPN of vni reached from the bridge br_if and its VLAN vid, through
  * its bound device only (zebra_vxlan_bound_via()).
@@ -524,43 +475,6 @@ static struct zebra_evpn *zebra_evpn_bridge_vlan_lookup(vni_t vni, struct interf
 	if (zevpn && zebra_vxlan_bound_via(zevpn->binding->vxlan_if, vni, br_if, vid))
 		return zevpn;
 	return NULL;
-}
-
-/*
- * Map port or (port, VLAN) to an EVPN. This is invoked upon getting MAC
- * notifications, to see if they are of interest.
- */
-struct zebra_evpn *zebra_evpn_map_vlan(struct interface *ifp,
-				       struct interface *br_if, vlanid_t vid)
-{
-	struct zebra_if *zif;
-	struct zebra_from_svi_param in_param = {};
-	vni_t vni_id = 0;
-
-	/* Determine if bridge is VLAN-aware or not */
-	zif = br_if->info;
-	assert(zif);
-
-	/* Special case for vlan */
-	if (IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(zif)) {
-		vni_id = zebra_l2_bridge_if_vni_find(zif, vid);
-		if (vni_id)
-			return zebra_evpn_bridge_vlan_lookup(vni_id, br_if, vid);
-
-		/* Don't need to search in this case. The walk below resolves
-		 * the VNI with zebra_vxlan_if_access_vlan_vni_find(), which
-		 * takes no VLAN id and is only valid for vlan-unaware bridges.
-		 */
-		return NULL;
-	}
-
-	in_param.vid = vid;
-	in_param.br_if = br_if;
-	in_param.zif = zif;
-
-	zebra_l2_bridge_port_walk(br_if, zebra_evpn_map_vlan_port, &in_param);
-
-	return in_param.zevpn;
 }
 
 /* Callback for from_svi's walk over the bridge's ports */
@@ -734,73 +648,6 @@ struct interface *zebra_evpn_map_to_macvlan(struct interface *br_if,
 	/* Identify corresponding VLAN interface. */
 	zebra_ns_ifp_walk_all(zvni_map_to_macvlan_ns, &in_param);
 	return in_param.ret_ifp;
-}
-
-/*
- * Uninstall MAC hash entry - called upon access VLAN change.
- */
-static void zebra_evpn_uninstall_mac_hash(struct hash_bucket *bucket,
-					  void *ctxt)
-{
-	struct zebra_mac *mac;
-	struct mac_walk_ctx *wctx = ctxt;
-
-	mac = (struct zebra_mac *)bucket->data;
-
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE))
-		zebra_evpn_rem_mac_uninstall(wctx->zevpn, mac, false);
-}
-
-/*
- * Install MAC hash entry - called upon access VLAN change.
- */
-static void zebra_evpn_install_mac_hash(struct hash_bucket *bucket, void *ctxt)
-{
-	struct zebra_mac *mac;
-	struct mac_walk_ctx *wctx = ctxt;
-
-	mac = (struct zebra_mac *)bucket->data;
-
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE))
-		zebra_evpn_rem_mac_install(wctx->zevpn, mac, false);
-}
-
-/*
- * Uninstall remote MAC entries for this EVPN.
- */
-void zebra_evpn_rem_mac_uninstall_all(struct zebra_evpn *zevpn)
-{
-	struct mac_walk_ctx wctx;
-
-	if (!zevpn->mac_table)
-		return;
-
-	memset(&wctx, 0, sizeof(struct mac_walk_ctx));
-	wctx.zevpn = zevpn;
-	wctx.uninstall = 1;
-	wctx.upd_client = 0;
-	wctx.flags = ZEBRA_MAC_REMOTE;
-
-	hash_iterate(zevpn->mac_table, zebra_evpn_uninstall_mac_hash, &wctx);
-}
-
-/*
- * Install remote MAC entries for this EVPN.
- */
-void zebra_evpn_rem_mac_install_all(struct zebra_evpn *zevpn)
-{
-	struct mac_walk_ctx wctx;
-
-	if (!zevpn->mac_table)
-		return;
-
-	memset(&wctx, 0, sizeof(struct mac_walk_ctx));
-	wctx.zevpn = zevpn;
-	wctx.uninstall = 0;
-	wctx.upd_client = 0;
-	wctx.flags = ZEBRA_MAC_REMOTE;
-
-	hash_iterate(zevpn->mac_table, zebra_evpn_install_mac_hash, &wctx);
 }
 
 /*

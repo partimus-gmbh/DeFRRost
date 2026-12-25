@@ -63,6 +63,8 @@ static void check(const char *name, bool ok)
 
 #define MSG_SIZE (ZEBRA_HEADER_SIZE + 5)
 #define ROUNDS	 100
+/* more results than zebra lets wait beside a meta queue that runs */
+#define RESULTS_MANY 2000
 
 static struct zebra_vrf zvrf_default;
 
@@ -599,6 +601,43 @@ static void dataplane_makes_room(void)
 	zrouter.ribq->spec.hold = hold;
 }
 
+/* What the dataplane has done waits for the thread that the meta queue holds */
+static void results_wait(void)
+{
+	unsigned int retry = zrouter.ribq->spec.retry, hold = zrouter.ribq->spec.hold;
+	struct dplane_ctx_list_head done;
+	struct zebra_dplane_ctx *ctx;
+
+	dplane_ctx_q_init(&done);
+	/* zebra takes some of them in front of the queue's turn */
+	for (unsigned int i = 0; i < RESULTS_MANY; i++) {
+		ctx = dplane_ctx_alloc();
+		dplane_ctx_set_op(ctx, DPLANE_OP_NONE);
+		dplane_ctx_enqueue_tail(&done, ctx);
+	}
+	zrouter.ribq->spec.retry = 600000;
+	zrouter.ribq->spec.hold = 0;
+	start(1, 4);
+	send_messages(&peers[0], 10, 1);
+	run_until_idle();
+
+	hand_back(&done);
+	work_queue_unplug(zrouter.ribq);
+	run_queue_once();
+	check("the queue waits while too much of the dataplane's work waits for zebra",
+	      zebra_rib_dplane_results_count() > RESULTS_MANY / 2 &&
+		      zebra_rib_meta_queue_size() == 4 && peers[0].handled == 4);
+	for (unsigned int i = 0; i < ROUNDS; i++)
+		run_zebra();
+	check("the queue goes on when zebra has taken it",
+	      !zebra_rib_dplane_results_count() && zebra_rib_meta_queue_size() == 0 &&
+		      peers[0].handled == 10 && !disorder);
+	work_queue_plug(zrouter.ribq);
+	stop();
+	zrouter.ribq->spec.retry = retry;
+	zrouter.ribq->spec.hold = hold;
+}
+
 /*
  * Every order of up to depth of these, on n clients. After each: zebra
  * comes to rest, at rest nobody waits while there is room, and with the
@@ -763,6 +802,7 @@ int main(int argc, char **argv)
 	messages_without_work();
 	limit_is_raised();
 	dataplane_makes_room();
+	results_wait();
 	every_order("every order of four steps on two clients", 2, 4);
 	every_order("every order of three steps on three clients", 3, 3);
 

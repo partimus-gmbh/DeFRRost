@@ -46,6 +46,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/kernel_netlink.h"
 #include "zebra/rt_netlink.h"
 #include "fpm/fpm.h"
@@ -821,6 +822,7 @@ static int fpm_nl_enqueue(struct fpm_nl_ctx *fnc, struct zebra_dplane_ctx *ctx)
 	size_t nl_buf_len;
 	ssize_t rv;
 	uint64_t obytes, obytes_peak;
+	const struct dplane_fdb_br *br;
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
 
 	/*
@@ -881,7 +883,7 @@ static int fpm_nl_enqueue(struct fpm_nl_ctx *fnc, struct zebra_dplane_ctx *ctx)
 
 	case DPLANE_OP_MAC_INSTALL:
 	case DPLANE_OP_MAC_DELETE:
-		rv = netlink_macfdb_update_ctx(ctx, NETLINK_MACFDB_BOTH, nl_buf, sizeof(nl_buf));
+		rv = netlink_macfdb_update_ctx(ctx, nl_buf, sizeof(nl_buf));
 		if (rv <= 0) {
 			flog_err(EC_ZEBRA_FPM_ENCODE_FAIL, "%s: netlink_macfdb_update_ctx failed",
 				 __func__);
@@ -890,6 +892,20 @@ static int fpm_nl_enqueue(struct fpm_nl_ctx *fnc, struct zebra_dplane_ctx *ctx)
 		}
 
 		nl_buf_len = (size_t)rv;
+		break;
+
+	case DPLANE_OP_FDB_BR_SET:
+		br = dplane_ctx_get_fdb_br(ctx);
+		for (unsigned int i = 0; i < br->n_say; i++) {
+			rv = netlink_fdb_br_say_encode(br, &br->say[i], &nl_buf[nl_buf_len],
+						       sizeof(nl_buf) - nl_buf_len);
+			if (rv <= 0) {
+				flog_err(EC_ZEBRA_FPM_ENCODE_FAIL,
+					 "%s: netlink_fdb_br_say_encode failed", __func__);
+				return 0;
+			}
+			nl_buf_len += (size_t)rv;
+		}
 		break;
 
 	case DPLANE_OP_NH_DELETE:
@@ -1237,26 +1253,30 @@ struct fpm_rmac_arg {
 static void fpm_enqueue_rmac_table(struct hash_bucket *bucket, void *arg)
 {
 	struct fpm_rmac_arg *fra = arg;
-	struct zebra_mac *zrmac = bucket->data;
-	struct zebra_if *zif = fra->zl3vni->binding->vxlan_if->info;
-	struct zebra_vxlan_vni *vni;
-	struct ipaddr row;
-	vlanid_t vid;
-	bool sticky;
+	const struct zebra_mac *zrmac = bucket->data;
+	const struct zevpn_binding *binding = fra->zl3vni->binding;
+	const struct zfdb_br_obj *obj;
+	struct zevpn_facts facts;
+	struct zfdb_key key;
 
 	/* Entry already sent. */
 	if (CHECK_FLAG(zrmac->flags, ZEBRA_MAC_FPM_SENT) || !fra->complete)
 		return;
 
-	row = zl3vni_rmac_row(fra->zl3vni, zrmac);
-	sticky = !!CHECK_FLAG(zrmac->flags, (ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW));
-	vni = zebra_vxlan_if_vni_find(zif, fra->zl3vni->vni);
-	vid = zebra_vxlan_if_fdb_vid(zif, vni);
+	/* Of a row that was not told of yet the peer hears when it is written. */
+	obj = zfdb_br_find(binding, &zrmac->macaddr);
+	if (!obj)
+		return;
 
+	/* It is found by them: they have a bridge. */
+	facts = zevpn_dev_facts(binding->vxlan_if, fra->zl3vni->vni);
+	key = (struct zfdb_key){
+		.ifindex = facts.br_ifp->ifindex,
+		.vlan = facts.fdb_vid,
+		.mac = zrmac->macaddr,
+	};
 	dplane_ctx_reset(fra->ctx);
-	dplane_ctx_set_op(fra->ctx, DPLANE_OP_MAC_INSTALL);
-	dplane_mac_init(fra->ctx, fra->zl3vni->binding->vxlan_if, zif->brslave_info.br_if, vid,
-			&zrmac->macaddr, vni->vni, &row, sticky, 0 /*nhg*/, 0 /*update_flags*/);
+	dplane_fdb_br_told_init(fra->ctx, &key, &obj->told);
 	if (fpm_nl_enqueue(fra->fnc, fra->ctx) == -1) {
 		event_add_timer(zrouter.master, fpm_rmac_send, fra->fnc, 1,
 				&fra->fnc->t_rmacwalk);

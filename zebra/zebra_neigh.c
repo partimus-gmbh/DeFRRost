@@ -31,6 +31,7 @@
 #include "zebra/zebra_pbr.h"
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_services.h"
 
@@ -738,8 +739,17 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 			return;
 		}
 
-		zebra_vxlan_local_mac_add_update(ifp, br_if, &mac, vid, sticky, local_inactive,
-						 dp_static);
+		const struct zfdb_br_word word = {
+			.read = dplane_ctx_mac_get_of_read(ctx),
+			.port = ifp->ifindex,
+			.is_static = dp_static,
+			.watched = dplane_ctx_mac_get_dp_watched(ctx),
+			.inactive = local_inactive,
+		};
+
+		if (zfdb_br_row_heard(br_if, vid, &mac, &word))
+			zebra_vxlan_local_mac_add_update(ifp, br_if, &mac, vid, sticky,
+							 local_inactive, dp_static);
 		return;
 	}
 
@@ -788,5 +798,6 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 		return;
 	}
 
-	zebra_vxlan_local_mac_del(ifp, br_if, &mac, vid);
+	if (zfdb_br_row_gone(br_if, vid, &mac, ifp))
+		zebra_vxlan_local_mac_del(ifp, br_if, &mac, vid);
 }

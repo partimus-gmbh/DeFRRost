@@ -282,6 +282,7 @@ static struct zebra_mac *zebra_evpn_adv_mac_set(struct zebra_evpn *zevpn,
 	mac->fwd_info.local.vid = zebra_vxlan_if_fdb_vid(zif, vni);
 	/* a set's MAC is static, it does not move: sequence 0, as its routes say */
 	mac->loc_seq = 0;
+	zebra_evpn_mac_fwd_changed(mac);
 	/* the peers' routes on the MAC are refused from now on */
 	if (!was_irb)
 		zebra_evpn_rcv_owner_changed(zevpn, &entry->macaddr, NULL);
@@ -310,6 +311,8 @@ static void zebra_evpn_adv_mac_release(struct zebra_evpn *zevpn, struct zebra_ma
 	if (zebra_evpn_adv_mac_in_use(mac))
 		return;
 	UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB | ZEBRA_MAC_IRB_ANYCAST);
+	/* a neighbor may keep it */
+	zebra_evpn_mac_fwd_changed(mac);
 	zebra_evpn_deref_ip2mac(zevpn, mac);
 	/* the peers' routes kept for the MAC may go in now */
 	zebra_evpn_rcv_owner_changed(zevpn, &macaddr, NULL);

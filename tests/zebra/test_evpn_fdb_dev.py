@@ -23,6 +23,7 @@ CASES = [
     "claims: two of one owner, static, then sequence, then address",
     "table: what is due is sent once, in the order it became so, as it is then",
     "table: one key can be sent alone",
+    "table: a key that another row waits for is sent if it is due",
     "table: a flood address, a group and a device without a record have no object",
     "table: a row that was withdrawn leaves no object",
     "table: an answer to an operation before the last one changes nothing",

@@ -247,11 +247,15 @@ frr_northbound*
 /zebra/test_zebra_evpn_binding
 /zebra/test_zebra_evpn_device
 /zebra/test_zebra_evpn_endpoint
+/zebra/test_evpn_fdb_br
 /zebra/test_zebra_evpn_es_vtep_said
 /zebra/test_evpn_fdb_dev
+/zebra/test_evpn_fdb_turns
 /zebra/test_zebra_evpn_full
 /zebra/test_zebra_evpn_inst
 /zebra/test_zebra_evpn_fdb_wire
+/zebra/test_zebra_fpm_router_mac
+/zebra/test_zebra_services_entry
 /zebra/test_zebra_evpn_mh
 /zebra/test_zebra_evpn_mh_dp
 /zebra/test_zebra_evpn_port

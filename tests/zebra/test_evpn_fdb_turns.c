@@ -1,0 +1,616 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The turns in which zebra sends the rows of its MACs, without I/O: every
+ * sequence of kicks, turns, answers and refusals over a few keys of two tables.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib/memory.h"
+
+#include "zebra/zebra_evpn_fdb_obj.h"
+
+/* the memory group of the rows, zebra/main.c has it in zebra */
+DEFINE_MGROUP(ZEBRA, "zebra");
+DEFINE_MTYPE_STATIC(ZEBRA, TEST_ROW, "row of a test");
+
+/* the list of a table's rows that are due, as the table has it */
+DECLARE_DLIST(zfdb_due, struct zfdb_entry, due_item);
+
+#define KEYS	 2
+#define KEYS_BIG 2500
+
+struct row {
+	struct zfdb_entry entry;
+	struct zfdb_obj obj;
+	int half;
+};
+
+/* one of the two tables, and what the kernel was last told for each key */
+struct half {
+	struct zfdb_table table;
+	struct {
+		int wish;
+		/* 0 for none */
+		int sent;
+		bool asleep;
+	} *key;
+};
+
+static struct {
+	struct half half[2];
+	struct zfdb_turns turns;
+	int64_t now;
+	unsigned int planned;
+	bool timer;
+	/* the next one is not queued */
+	bool refuse;
+	/* a row of the first bridge's key takes that of the first device's along in front */
+	bool along;
+	/* that is being done */
+	bool taken;
+
+	unsigned int n_out;
+	uint32_t requests;
+
+	/* in a turn and at a group's end: what a send may not do */
+	bool in_turn;
+	bool group_ends;
+	/* sent since it was last set to 0 */
+	unsigned int sends;
+	const char *wrong;
+} b;
+
+/* the operations that are out, the oldest first */
+static struct {
+	int half, key;
+	uint32_t request;
+} out[2 * KEYS_BIG];
+
+static int failures;
+static unsigned long sequences;
+
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failures++;
+}
+
+static void wrong(const char *why)
+{
+	if (!b.wrong)
+		b.wrong = why;
+}
+
+/* ---- the kind of row, the least that the table asks for ---- */
+
+static struct zfdb_entry *row_make(void)
+{
+	struct row *row = XCALLOC(MTYPE_TEST_ROW, sizeof(*row));
+
+	row->entry.obj = &row->obj;
+	return &row->entry;
+}
+
+static void row_free(struct zfdb_entry *entry)
+{
+	struct row *row = container_of(entry, struct row, entry);
+
+	XFREE(MTYPE_TEST_ROW, row);
+}
+
+static void row_step(struct zfdb_entry *entry, const struct zfdb_event *ev, struct zfdb_do *todo)
+{
+	*todo = zfdb_step(entry->obj, ev);
+}
+
+static int key_nr(const struct zfdb_entry *entry)
+{
+	return entry->key.mac.octet[4] << 8 | entry->key.mac.octet[5];
+}
+
+/* every other wish of a key has the group */
+static bool row_to_group(const struct zfdb_entry *entry, uint32_t group)
+{
+	int h = container_of(entry, struct row, entry)->half;
+
+	return b.half[h].key[key_nr(entry)].sent % 2 == 1;
+}
+
+/* A row of the table that was sent last with the group is due */
+static bool group_due(int h)
+{
+	const struct zfdb_entry *entry;
+
+	frr_each (zfdb_due_const, &b.half[h].table.due, entry)
+		if (row_to_group(entry, 1))
+			return true;
+	return false;
+}
+
+static struct zfdb_key key_of(int key)
+{
+	struct zfdb_key k = { .ifindex = 1, .incarnation = 1, .vni = 1 };
+
+	k.mac.octet[4] = key >> 8;
+	k.mac.octet[5] = key;
+	/* no zero address */
+	k.mac.octet[0] = 2;
+	return k;
+}
+
+static void row_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfdb_event_kind kind)
+{
+	int h = table == &b.half[1].table, key = key_nr(entry);
+	struct half *half = &b.half[h];
+	struct zfdb_event ev = {
+		.kind = kind,
+		.asleep = half->key[key].asleep,
+		.same = half->key[key].sent == half->key[key].wish,
+	};
+	struct zfdb_key first = key_of(0);
+	struct zfdb_do todo;
+
+	if (!h && !key && b.along && !half->key[key].asleep) {
+		b.taken = true;
+		zfdb_table_send_key(&b.half[1].table, &first);
+		b.taken = false;
+	}
+	if (b.in_turn && h && !b.taken && zfdb_due_count(&b.half[0].table.due))
+		wrong("a row of the device goes in front of the bridge's");
+	if (b.group_ends && !b.taken && !row_to_group(entry, 1))
+		wrong("a row of no group goes at a group's end");
+	if (b.group_ends && !b.taken && h && group_due(0))
+		wrong("a device's row goes in front of a bridge's at a group's end");
+	if (b.in_turn && b.n_out > b.turns.out_max)
+		wrong("a turn sends though as many as allowed are out");
+	if (!zfdb_table_step(table, entry, &ev, &todo))
+		return;
+	if (!todo.send)
+		return;
+	half->key[key].sent = half->key[key].wish;
+	b.sends++;
+	if (b.refuse) {
+		b.refuse = false;
+		zfdb_table_queued(table, entry, 0);
+		return;
+	}
+	out[b.n_out].half = h;
+	out[b.n_out].key = key;
+	out[b.n_out++].request = ++b.requests;
+	zfdb_table_queued(table, entry, b.requests);
+}
+
+static struct zfdb_entry *row_make_device(void)
+{
+	struct zfdb_entry *entry = row_make();
+
+	container_of(entry, struct row, entry)->half = 1;
+	return entry;
+}
+
+/* a bridge's row waits for the answer, a device's does not */
+static const struct zfdb_kind kinds[2] = {
+	{
+		.make = row_make,
+		.free = row_free,
+		.step = row_step,
+		.send = row_send,
+		.to_group = row_to_group,
+		.waits = true,
+	},
+	{
+		.make = row_make_device,
+		.free = row_free,
+		.step = row_step,
+		.send = row_send,
+		.to_group = row_to_group,
+	},
+};
+
+/* ---- the caller ---- */
+
+static int64_t call_now(void *arg)
+{
+	return b.now;
+}
+
+static bool call_lives(void *arg, ifindex_t ifindex, int64_t incarnation)
+{
+	return true;
+}
+
+/* its answer comes all the same, and is out until then */
+static void call_forget(void *arg, uint32_t request)
+{
+}
+
+static void call_wake(void *arg)
+{
+	zfdb_turns_look(&b.turns);
+}
+
+static void call_wake_at(void *arg, int64_t when)
+{
+	b.timer = true;
+}
+
+static const struct zfdb_calls calls = {
+	.now = call_now,
+	.device_lives = call_lives,
+	.forget = call_forget,
+	.wake = call_wake,
+	.wake_at = call_wake_at,
+};
+
+static unsigned int call_out(void *arg)
+{
+	return b.n_out;
+}
+
+static void call_plan(void *arg)
+{
+	if (b.planned++)
+		wrong("a turn is planned twice");
+}
+
+static const struct zfdb_turns_calls turns_calls = {
+	.out = call_out,
+	.plan = call_plan,
+};
+
+static void begin(int keys, unsigned int out_max, bool along)
+{
+	memset(&b, 0, sizeof(b));
+	b.now = 1;
+	b.along = along;
+	for (int h = 0; h < 2; h++) {
+		zfdb_table_setup(&b.half[h].table, &kinds[h], &calls, NULL);
+		b.half[h].key = XCALLOC(MTYPE_TEST_ROW, keys * sizeof(*b.half[h].key));
+	}
+	b.turns = (struct zfdb_turns){
+		.calls = &turns_calls,
+		.out_max = out_max,
+		.bridge = &b.half[0].table,
+		.device = &b.half[1].table,
+	};
+}
+
+static void end(void)
+{
+	for (int h = 0; h < 2; h++) {
+		zfdb_table_fini(&b.half[h].table);
+		XFREE(MTYPE_TEST_ROW, b.half[h].key);
+	}
+}
+
+/* ---- the events ---- */
+
+static void kick(int h, int key)
+{
+	struct zfdb_key k = key_of(key);
+
+	b.half[h].key[key].wish++;
+	zfdb_table_kick(&b.half[h].table, &k);
+}
+
+static void take(void)
+{
+	b.planned--;
+	b.in_turn = true;
+	zfdb_turns_take(&b.turns);
+	b.in_turn = false;
+}
+
+/* As zebra's requests are answered: the table first, then there is room */
+static void answer(unsigned int i, bool failed)
+{
+	struct zfdb_event ev = {
+		.kind = ZFDB_EV_ANSWER,
+		.request = out[i].request,
+		.stands = !failed,
+		.failed = failed,
+	};
+	struct zfdb_key k = key_of(out[i].key);
+	struct zfdb_table *table = &b.half[out[i].half].table;
+	struct zfdb_entry *entry = zfdb_table_entry(table, &k);
+	struct zfdb_do todo;
+
+	memmove(&out[i], &out[i + 1], (--b.n_out - i) * sizeof(out[0]));
+	if (entry && zfdb_table_step(table, entry, &ev, &todo) && todo.answered)
+		zfdb_table_answered(table);
+	zfdb_turns_look(&b.turns);
+}
+
+static void timer(void)
+{
+	b.timer = false;
+	b.now += 2 * ZFDB_PAUSE_MAX;
+	zfdb_table_turn(&b.half[0].table);
+	zfdb_table_turn(&b.half[1].table);
+}
+
+enum {
+	E_KICK,			     /* one for each key */
+	E_SLEEP = E_KICK + 2 * KEYS, /* the first key of each table falls asleep or wakes up */
+	E_TURN = E_SLEEP + 2,
+	E_OK,
+	E_OK_LAST,
+	E_FAILS,
+	E_REFUSE,
+	E_TIMER,
+	E_GROUP,
+	E_STOP,
+	E_MAX,
+};
+
+/* false: it cannot happen now */
+static bool event(int e)
+{
+	int h;
+
+	if (e < E_SLEEP) {
+		kick(e / KEYS, e % KEYS);
+		return true;
+	}
+	switch (e) {
+	case E_SLEEP:
+	case E_SLEEP + 1:
+		h = e - E_SLEEP;
+		b.half[h].key[0].asleep = !b.half[h].key[0].asleep;
+		/* one that falls asleep says so when it is sent */
+		if (!b.half[h].key[0].asleep)
+			kick(h, 0);
+		return true;
+	case E_TURN:
+		if (!b.planned)
+			return false;
+		take();
+		return true;
+	case E_OK:
+	case E_FAILS:
+		if (!b.n_out)
+			return false;
+		answer(0, e == E_FAILS);
+		return true;
+	case E_OK_LAST:
+		if (b.n_out < 2)
+			return false;
+		answer(b.n_out - 1, false);
+		return true;
+	case E_REFUSE:
+		if (b.refuse)
+			return false;
+		b.refuse = true;
+		return true;
+	case E_TIMER:
+		if (!b.timer)
+			return false;
+		timer();
+		return true;
+	case E_GROUP:
+		b.group_ends = true;
+		zfdb_turns_group(&b.turns, 1);
+		b.group_ends = false;
+		if (group_due(0) || group_due(1))
+			wrong("a row of the group is due behind its end");
+		return true;
+	default:
+		if (b.half[0].table.stopped)
+			return false;
+		zfdb_table_stop(&b.half[1].table);
+		zfdb_table_stop(&b.half[0].table);
+		return true;
+	}
+}
+
+static bool due(void)
+{
+	return zfdb_due_count(&b.half[0].table.due) || zfdb_due_count(&b.half[1].table.due);
+}
+
+static void always(void)
+{
+	if (due() && !b.planned && b.n_out < b.turns.out_max)
+		wrong("a key waits, there is room, and no turn is planned");
+}
+
+/* Nothing happens but the turns that are planned */
+static void no_answer_comes(void)
+{
+	unsigned int n = 0;
+
+	while (b.planned && !b.wrong) {
+		take();
+		always();
+		if (++n > 2 * KEYS + 1)
+			wrong("turns without an end while nothing happens");
+	}
+}
+
+/* The kernel answers all, and the pauses end */
+static void settle(void)
+{
+	unsigned int n = 0, most = 50 + 4 * (b.n_out + zfdb_due_count(&b.half[0].table.due) +
+					     zfdb_due_count(&b.half[1].table.due));
+
+	b.refuse = false;
+	while (!b.wrong && (b.planned || b.n_out || b.timer)) {
+		if (b.planned)
+			take();
+		else if (b.n_out)
+			answer(0, false);
+		else
+			timer();
+		always();
+		if (++n > most)
+			wrong("it does not come to rest");
+	}
+	for (int h = 0; h < 2 && !b.half[0].table.stopped; h++) {
+		for (int key = 0; key < KEYS; key++) {
+			struct zfdb_key k = key_of(key);
+			struct zfdb_entry *entry = zfdb_table_entry(&b.half[h].table, &k);
+
+			if (!entry || (b.half[h].key[key].asleep && entry->obj->asleep))
+				continue;
+			if (entry->obj->state != ZFDB_SETTLED ||
+			    b.half[h].key[key].sent != b.half[h].key[key].wish)
+				wrong("the kernel does not have the last wish");
+		}
+	}
+	if (due())
+		wrong("something is due at the end");
+}
+
+/* The sequence from the start. false: its last event cannot happen there */
+static bool run(const int *events, int n, unsigned int out_max, bool along, bool answers)
+{
+	bool can = true;
+
+	begin(KEYS, out_max, along);
+	for (int i = 0; i < n && can && !b.wrong; i++) {
+		can = event(events[i]);
+		always();
+	}
+	if (can && !b.wrong) {
+		no_answer_comes();
+		if (answers)
+			settle();
+	}
+	end();
+	return can;
+}
+
+static bool walk(int *events, int n, int depth, unsigned int out_max, bool along)
+{
+	for (int e = 0; e < E_MAX; e++) {
+		events[n] = e;
+		if (!run(events, n + 1, out_max, along, true))
+			continue;
+		sequences++;
+		if (b.wrong) {
+			printf("%s, at most %u out:", b.wrong, out_max);
+			for (int i = 0; i <= n; i++)
+				printf(" %d", events[i]);
+			printf("\n");
+			return false;
+		}
+		if (n + 1 < depth && !walk(events, n + 1, depth, out_max, along))
+			return false;
+	}
+	return true;
+}
+
+/* Both rows of a key were sent with the group, and are to go elsewhere */
+static void test_group(void)
+{
+	static const int events[] = { E_KICK, E_KICK + KEYS, E_TURN, E_OK,
+				      E_KICK, E_KICK + KEYS, E_GROUP };
+	bool can = run(events, array_size(events), 2, false, true);
+
+	check("group: the bridge's row goes in front of the device's at its end", can && !b.wrong);
+}
+
+/* ---- many keys ---- */
+
+static void many(int h, int n)
+{
+	for (int key = 0; key < n; key++)
+		kick(h, key);
+}
+
+static void test_many(void)
+{
+	bool ok;
+
+	begin(KEYS_BIG, 1000, false);
+	many(0, KEYS_BIG);
+	take();
+	ok = b.n_out == 1000 && !b.planned;
+	/* one that goes makes room for one, whether it is waited for or not */
+	answer(0, false);
+	ok &= b.planned == 1;
+	take();
+	ok &= b.n_out == 1000 && !b.planned && b.sends == 1001;
+	check("many: as many as allowed are out, one answer makes room for one", ok && !b.wrong);
+
+	/* the wish of one that waits changes twice */
+	b.sends = 0;
+	kick(0, KEYS_BIG - 1);
+	kick(0, KEYS_BIG - 1);
+	settle();
+	check("many: a key that waits is sent once, with its last wish",
+	      b.sends == KEYS_BIG - 1001 &&
+		      b.half[0].key[KEYS_BIG - 1].sent == b.half[0].key[KEYS_BIG - 1].wish &&
+		      !b.wrong);
+	end();
+
+	begin(KEYS_BIG, 1000, false);
+	many(1, 700);
+	many(0, 700);
+	take();
+	ok = b.n_out == 1000 && zfdb_due_count(&b.half[1].table.due) == 400 &&
+	     !zfdb_due_count(&b.half[0].table.due);
+	check("many: the bound is that of both tables, and the bridge's rows go first",
+	      ok && !b.wrong);
+	end();
+
+	/* the device's answers are not waited for once a key changes, but they are out */
+	begin(KEYS_BIG, 1000, false);
+	many(1, 1000);
+	take();
+	many(1, 1000);
+	ok = !b.planned && b.n_out == 1000;
+	for (int i = 0; i < 1000; i++)
+		answer(0, false);
+	ok &= b.planned == 1 && !b.n_out;
+	take();
+	check("many: an answer that nobody waits for makes room too",
+	      ok && b.n_out == 1000 && !due() && !b.wrong);
+	end();
+
+	begin(KEYS_BIG, 1000, false);
+	for (int key = 0; key < KEYS_BIG; key++)
+		b.half[0].key[key].asleep = true;
+	many(0, KEYS_BIG);
+	take();
+	ok = b.planned == 1 && zfdb_due_count(&b.half[0].table.due) == KEYS_BIG - 1000;
+	take();
+	ok &= b.planned == 1;
+	take();
+	check("many: a turn of keys that sleep plans the next one, and the last one none",
+	      ok && !b.planned && !b.sends && !due() && !b.wrong);
+	end();
+}
+
+int main(int argc, char **argv)
+{
+	static const struct {
+		const char *name;
+		unsigned int out_max;
+		bool along;
+		unsigned long sequences;
+	} walks[] = {
+		{ "every sequence of five events, one may be out", 1, false, 81785 },
+		{ "every sequence of five events, two may be out", 2, false, 82733 },
+		{ "every sequence of five events, a row takes another one along", 1, true, 81862 },
+	};
+	int events[8];
+
+	for (unsigned int i = 0; i < array_size(walks); i++) {
+		bool ok;
+
+		sequences = 0;
+		ok = walk(events, 0, 5, walks[i].out_max, walks[i].along);
+		/* fewer: something is not walked any more */
+		if (sequences != walks[i].sequences)
+			printf("%lu sequences and not %lu\n", sequences, walks[i].sequences);
+		check(walks[i].name, ok && sequences == walks[i].sequences);
+	}
+	test_group();
+	test_many();
+	return failures ? 1 : 0;
+}

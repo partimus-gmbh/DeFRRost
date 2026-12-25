@@ -94,10 +94,7 @@ static void *zl3vni_rmac_alloc(void *p);
 static struct zebra_mac *zl3vni_rmac_add(struct zebra_l3vni *zl3vni,
 					 const struct ethaddr *rmac);
 static int zl3vni_rmac_del(struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac);
-static int zl3vni_rmac_install(struct zebra_l3vni *zl3vni,
-			       struct zebra_mac *zrmac);
-static int zl3vni_rmac_uninstall(struct zebra_l3vni *zl3vni,
-				 struct zebra_mac *zrmac);
+static void zl3vni_rmac_write(struct zebra_l3vni *zl3vni, const struct zebra_mac *zrmac);
 
 /* l3-vni related APIs*/
 static void *zl3vni_alloc(void *p);
@@ -1198,133 +1195,29 @@ static int zl3vni_rmac_del(struct zebra_l3vni *zl3vni, struct zebra_mac *zrmac)
 	list_delete(&zrmac->nh_list);
 
 	tmp_rmac = hash_release(zl3vni->rmac_table, zrmac);
-	/* behind the change: the VXLAN device's row follows the table */
+	/* behind the change: both rows follow the table */
 	zfdb_dev_kick(zl3vni->binding->vxlan_if, zl3vni->vni, &zrmac->macaddr);
+	zfdb_br_kick_mac(zl3vni->binding, &zrmac->macaddr, 0, true);
 	XFREE(MTYPE_L3VNI_MAC, tmp_rmac);
 
 	return 0;
 }
 
 /*
- * Install remote RMAC into the forwarding plane.
+ * A router MAC is new or has another VTEP: both rows are written at once, the
+ * route behind it needs them and an L3 VNI floods nothing.
  */
-static int zl3vni_rmac_install(struct zebra_l3vni *zl3vni,
-			       struct zebra_mac *zrmac)
+static void zl3vni_rmac_write(struct zebra_l3vni *zl3vni, const struct zebra_mac *zrmac)
 {
-	const struct zebra_if *zif = NULL;
-	const struct zebra_vxlan_vni *vni;
-	const struct interface *br_ifp;
-	enum zebra_dplane_result res;
-	struct ipaddr row = zl3vni_rmac_row(zl3vni, zrmac);
-	vlanid_t vid;
+	const struct ipaddr row = zl3vni_rmac_row(zl3vni, zrmac);
 
-	if (!(CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE))
-	    || !(CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE_RMAC)))
-		return 0;
-
-	if (!zl3vni->binding->vxlan_if) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("RMAC %pEA on L3-VNI %u install in dplane failed as vni has no vxlan_if",
-				   &zrmac->macaddr, zl3vni->vni);
-		return -1;
-	}
-
-	zif = zl3vni->binding->vxlan_if->info;
-	if (!zif)
-		return -1;
-
-	br_ifp = zif->brslave_info.br_if;
-	if (br_ifp == NULL)
-		return -1;
-
-	vni = zebra_vxlan_if_vni_find(zif, zl3vni->vni);
-
-	vid = zebra_vxlan_if_fdb_vid(zif, vni);
-
-	frrtrace(5, frr_zebra, evpn_dplane_remote_rmac_add, zrmac, &row, vni->vni, vid,
-		 zl3vni->binding->vxlan_if);
-
-	/* the device's row first: no frame finds the bridge's without it */
-	zfdb_dev_write(zl3vni->binding->vxlan_if, vni->vni, &zrmac->macaddr);
-	res = dplane_rem_mac_add(zl3vni->binding->vxlan_if, br_ifp, vid, &zrmac->macaddr, vni->vni,
-				 &row, 0, 0, false /*was_static*/);
-	if (res != ZEBRA_DPLANE_REQUEST_FAILURE)
-		return 0;
-	else
-		return -1;
-}
-
-/*
- * Uninstall remote RMAC from the forwarding plane.
- */
-static int zl3vni_rmac_uninstall(struct zebra_l3vni *zl3vni,
-				 struct zebra_mac *zrmac)
-{
-	const struct zebra_if *zif = NULL, *br_zif;
-	const struct zebra_vxlan_vni *vni;
-	const struct interface *br_ifp;
-	struct ipaddr row = zl3vni_rmac_row(zl3vni, zrmac);
-	vlanid_t vid;
-	bool no_vlan = false;
-	enum zebra_dplane_result res;
-
-	if (!(CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE))
-	    || !(CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE_RMAC)))
-		return 0;
-
-	if (!zl3vni->binding->vxlan_if) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"RMAC %pEA on L3-VNI %u hash %p couldn't be uninstalled - no vxlan_if",
-				&zrmac->macaddr, zl3vni->vni, zl3vni);
-		return -1;
-	}
-
-	zif = zl3vni->binding->vxlan_if->info;
-	if (!zif)
-		return -1;
-
-	vni = zebra_vxlan_if_vni_find(zif, zl3vni->vni);
-	if (!vni)
-		return -1;
-
-	/*
-	 * through the bridge and VLAN the L3VNI is bound to, which the
-	 * device may have left already (zl3vni_remote_flush() before the
-	 * binding ends)
-	 */
-	br_ifp = zl3vni->binding->bridge_if;
-	vid = zl3vni->binding->vid;
-	if (!br_ifp) {
-		br_ifp = zif->brslave_info.br_if;
-		vid = vni->access_vlan;
-	}
-	if (br_ifp == NULL)
-		return -1;
-
-	br_zif = (const struct zebra_if *)br_ifp->info;
-	if (!br_zif || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
-		vid = 0;
-	else
-		no_vlan = !vid && IS_ZEBRA_VXLAN_IF_SVD(zif);
-
-	frrtrace(5, frr_zebra, evpn_dplane_remote_rmac_del, zrmac, &row, vni->vni, vid,
-		 zl3vni->binding->vxlan_if);
-
-	/*
-	 * On a single device a delete without a VLAN would reach the VLANs of
-	 * other VNIs, see zebra_evpn_rem_mac_uninstall(): FPM alone is told.
-	 */
-	if (no_vlan)
-		res = dplane_rem_mac_net_del(zl3vni->binding->vxlan_if, br_ifp, &zrmac->macaddr,
-					     vni->vni, &row);
-	else
-		res = dplane_rem_mac_del(zl3vni->binding->vxlan_if, br_ifp, vid, &zrmac->macaddr,
-					 vni->vni, &row);
-	if (res != ZEBRA_DPLANE_REQUEST_FAILURE)
-		return 0;
-	else
-		return -1;
+	if (!CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE) ||
+	    !CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE_RMAC))
+		return;
+	frrtrace(5, frr_zebra, evpn_dplane_remote_rmac_add, zrmac, &row, zl3vni->vni,
+		 zl3vni->binding->vid, zl3vni->binding->vxlan_if);
+	zfdb_dev_write(zl3vni->binding->vxlan_if, zl3vni->vni, &zrmac->macaddr);
+	zfdb_br_write(zl3vni->binding, &zrmac->macaddr);
 }
 
 /* The next hop a remote router MAC is behind, its next hops being in nh_list */
@@ -1364,7 +1257,7 @@ static void rmac_source_changed(struct hash_bucket *bucket, void *arg)
 	struct zevpn_rmac rmac = rmac_get(zrmac);
 
 	if (zevpn_rmac_source(change->before, &change->zl3vni->pair.source, &rmac))
-		zl3vni_rmac_install(change->zl3vni, zrmac);
+		zl3vni_rmac_write(change->zl3vni, zrmac);
 }
 
 void zl3vni_rmacs_source_changed(struct zebra_l3vni *zl3vni, const struct ipaddr *before)
@@ -1427,9 +1320,6 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni, const struct zebra
 
 			frrtrace(4, frr_zebra, l3vni_remote_rmac_update, zl3vni->vni, &row,
 				 (struct ipaddr *)vtep_ip, rmac);
-
-			if (!up)
-				zl3vni_rmac_uninstall(zl3vni, zrmac);
 		}
 		rmac_set(zrmac, &at);
 	}
@@ -1438,9 +1328,12 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni, const struct zebra
 		zlog_debug("%s RMAC %pEA L3VNI %u VTEP %pIA nh_list count %u", __func__, rmac,
 			   zl3vni->vni, vtep_ip, listcount(zrmac->nh_list));
 
-	/* install rmac in kernel */
-	if (up && (write || claimed))
-		zl3vni_rmac_install(zl3vni, zrmac);
+	if (up && (write || claimed)) {
+		zl3vni_rmac_write(zl3vni, zrmac);
+	} else if (write) {
+		zfdb_dev_kick(zl3vni->binding->vxlan_if, zl3vni->vni, rmac);
+		zfdb_br_kick_mac(zl3vni->binding, rmac, 0, true);
+	}
 
 	return 0;
 }
@@ -1496,14 +1389,11 @@ static void zl3vni_rmac_nh_left(struct zebra_l3vni *zl3vni, struct zebra_mac *zr
 		frrtrace(4, frr_zebra, l3vni_remote_vtep_nh_upd, zl3vni->vni,
 			 (struct ipaddr *)vtep_ip, &row, zrmac->macaddr);
 
-		zl3vni_rmac_install(zl3vni, zrmac);
+		zl3vni_rmac_write(zl3vni, zrmac);
 	}
 
 	if (first)
 		return;
-
-	/* uninstall from kernel */
-	zl3vni_rmac_uninstall(zl3vni, zrmac);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("L3VNI %u RMAC %pEA vtep_ip %pIA delete", zl3vni->vni, &zrmac->macaddr,
@@ -2544,7 +2434,7 @@ static void zl3vni_rmac_install_iter(struct hash_bucket *bucket, void *arg)
 	struct zebra_l3vni *zl3vni = arg;
 
 	if (zl3vni_rmac_claimed_nh(zl3vni, zrmac))
-		zl3vni_rmac_install(zl3vni, zrmac);
+		zl3vni_rmac_write(zl3vni, zrmac);
 }
 
 /*
@@ -2669,8 +2559,6 @@ static int zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
 		return HASHWALK_CONTINUE;
 	zebra_evpn_sweep_row_ends(wctx->left);
 
-	zl3vni_rmac_uninstall(zl3vni, zrmac);
-
 	zl3vni_rmac_del(zl3vni, zrmac);
 	return HASHWALK_CONTINUE;
 }
@@ -2713,7 +2601,7 @@ void zl3vni_remote_flush(struct zebra_l3vni *zl3vni)
 
 /*
  * 1 when the router-MAC was queued for install, 0 when zebra has no
- * such MAC, -1 when the install could not be queued.
+ * such MAC.
  */
 static int zebra_vxlan_readd_remote_rmac(struct zebra_l3vni *zl3vni, struct ethaddr *rmac)
 {
@@ -2723,9 +2611,7 @@ static int zebra_vxlan_readd_remote_rmac(struct zebra_l3vni *zl3vni, struct etha
 	if (!zrmac)
 		return 0;
 
-	if (zl3vni_rmac_install(zl3vni, zrmac) != 0)
-		return -1;
-
+	zl3vni_rmac_write(zl3vni, zrmac);
 	return 1;
 }
 
@@ -4871,7 +4757,7 @@ int zebra_vxlan_dp_network_mac_add(struct interface *ifp, struct interface *br_i
 	 * when it is dynamic or sticky when it is static, is one zebra
 	 * installed for a remote MAC, not something the dataplane
 	 * learnt. Seen for a MAC that is local, it is a leftover of the MAC
-	 * moving back (see zebra_evpn_rem_mac_net_entry_del()), from this
+	 * moving back, from this
 	 * zebra or a previous one - never a move. Remove it and keep the
 	 * local MAC. This is also the backstop for a failed delete on the
 	 * remote-to-local transition.
@@ -4891,7 +4777,7 @@ int zebra_vxlan_dp_network_mac_add(struct interface *ifp, struct interface *br_i
 	 */
 	if (!nhg_id && (dp_static || sticky) && vtep_ip && !ipaddr_is_zero(vtep_ip) &&
 	    zebra_vxlan_leftover_of_local_mac(ifp, vni, macaddr)) {
-		zebra_evpn_rem_mac_net_entry_del(zebra_evpn_lookup(vni), macaddr, vtep_ip);
+		zfdb_dev_kick(ifp, vni, macaddr);
 		return 0;
 	}
 
@@ -4947,7 +4833,7 @@ int zebra_vxlan_local_mac_del(struct interface *ifp, struct interface *br_if,
 	/* We are interested in MACs only on ports or (port, VLAN) that
 	 * map to a VNI.
 	 */
-	zevpn = zebra_evpn_map_vlan(ifp, br_if, vid);
+	zevpn = zfdb_br_listener(br_if, vid);
 	if (!zevpn)
 		return 0;
 	if (!zevpn->binding->vxlan_if) {
@@ -4987,7 +4873,7 @@ int zebra_vxlan_local_mac_add_update(struct interface *ifp,
 	/* We are interested in MACs only on ports or (port, VLAN) that
 	 * map to an EVPN.
 	 */
-	zevpn = zebra_evpn_map_vlan(ifp, br_if, vid);
+	zevpn = zfdb_br_listener(br_if, vid);
 	if (!zevpn) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug(
@@ -7188,7 +7074,9 @@ bool zebra_vxlan_stale_row_ambiguous(const struct interface *ifp, vni_t vni,
 			return true;
 		}
 	}
-	dplane_rem_mac_del(ifp, br_ifp, vid, mac, vni, (struct ipaddr *)vtep_ip);
+	/* a remote FIB was told of the row, it hears that it goes */
+	zfdb_br_take_in(br_ifp, vid, mac, ifp, vni, vtep_ip, false);
+	zfdb_br_kick(br_ifp, vid, mac, 0, false);
 	return true;
 }
 
@@ -7245,6 +7133,7 @@ void zebra_vxlan_stale_remote_mac_add_l3vni(struct zebra_l3vni *zl3vni, struct e
 					    struct ipaddr vtep_ip)
 {
 	struct zebra_mac *zrmac = NULL;
+	struct zevpn_facts facts;
 
 	zrmac = zl3vni_rmac_lookup(zl3vni, macaddr);
 	if (zrmac) {
@@ -7270,6 +7159,10 @@ void zebra_vxlan_stale_remote_mac_add_l3vni(struct zebra_l3vni *zl3vni, struct e
 	/* the destination of the kernel's row, bgpd has not sent a next hop yet */
 	zrmac->fwd_info.r_vtep_ip = vtep_ip;
 	SET_FLAG(zrmac->flags, ZEBRA_MAC_RMAC_RESTORED);
+	facts = zevpn_dev_facts(zl3vni->binding->vxlan_if, zl3vni->vni);
+	if (facts.gap == ZEVPN_GAP_NONE)
+		zfdb_br_take_in(facts.br_ifp, facts.fdb_vid, macaddr, facts.ifp, zl3vni->vni,
+				&vtep_ip, false);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("EVPN-GR: Added stale RMAC %pEA (%p) zl3vni %p, VTEP %pIA L3VNI %d",

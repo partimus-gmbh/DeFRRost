@@ -19,6 +19,7 @@
 #define _ZEBRA_EVPN_FDB_WIRE_H
 
 #include "zebra/zebra_evpn_fdb.h"
+#include "zebra/zebra_evpn_fdb_br.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,21 +43,122 @@ extern void zfdb_dev_kick_device(const struct interface *ifp);
 
 /* A kick, and the operation is sent at once: the bridge's row comes behind it */
 extern void zfdb_dev_write(const struct interface *ifp, vni_t vni, const struct ethaddr *mac);
-/* Send all that is due: something the rows name goes behind them */
-extern void zfdb_dev_send_due(void);
+/* The same without a kick, if it is due: the bridge's row that leads there comes behind it */
+extern void zfdb_dev_send_first(const struct interface *ifp, vni_t vni, const struct ethaddr *mac);
+/*
+ * The rows of both kinds are sent in turns, see zfdb_turns_take(). An answer
+ * has come, or something is due.
+ */
+extern void zfdb_rows_look(void *arg);
+/* One turn, now. The event that is planned does it */
+extern void zfdb_rows_take(void);
+/*
+ * The nexthop group is about to end: the kernel drops the rows that name it and
+ * says nothing. Those that are to go elsewhere go in front of that.
+ */
+extern void zfdb_rows_group_ends(uint32_t group);
 
 /* The object of the MAC's row on the device, NULL if there is none */
 extern const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni_t vni,
 						const struct ethaddr *mac);
 
 /*
- * The row for the show of a MAC, as "vxlanRow" of json or as a line of text:
- * whether it stands, else what the kernel said and when it is tried again.
+ * A row of either kind for the show of a MAC, as a part of json or as a line of
+ * text: whether it stands, else what the kernel said and when it is tried again.
  */
+struct zfdb_shown {
+	/* the part of json, and whose row it is for the text */
+	const char *name;
+	const char *whose;
+	/* NULL: zebra has nothing to do with a row of the MAC */
+	const struct zfdb_obj *obj;
+	/* what the last answer said, NULL if there was none, and its errno or 0 */
+	const char *answer;
+	int err;
+};
+
+extern void zfdb_row_show(struct vty *vty, struct json_object *json, const struct zfdb_shown *row);
+/* The device's row, "vxlanRow" */
 extern void zfdb_dev_show(struct vty *vty, struct json_object *json, const struct interface *ifp,
 			  vni_t vni, const struct ethaddr *mac);
 /* How many MACs of the VNI have a row of the device in work or refused */
 extern unsigned int zfdb_dev_open(const struct interface *ifp, vni_t vni);
+
+/* What is wished on the device for the MAC now, and whether the kernel has refused its row */
+extern struct zfdb_dev_wish zfdb_dev_wished(const struct interface *ifp, vni_t vni,
+					    const struct ethaddr *mac, bool *refused);
+
+/* ---- the bridge's row of the same MACs ---- */
+
+/* The instances that speak for a VLAN of a bridge, 0 without filtering: one of a kind */
+struct zfdb_br_speakers {
+	struct zebra_evpn *l2;
+	struct zebra_l3vni *l3;
+};
+
+/*
+ * Of each kind the instance that the bridge's table of VLANs names, else the
+ * one with the lowest VNI. Everybody who asks whose a row is asks this.
+ */
+extern struct zfdb_br_speakers zfdb_br_speakers(const struct interface *br_if, vlanid_t vlan);
+/*
+ * The L2 one alone, for a host in the VLAN. A VLAN without a VNI can have many
+ * hosts, so nothing is searched for it.
+ */
+extern struct zebra_evpn *zfdb_br_listener(const struct interface *br_if, vlanid_t vlan);
+
+/*
+ * The bridge's row of the MAC may have to be another one. unlearn: it has to
+ * go from this port. read_again: a read said something that cannot count yet.
+ */
+extern void zfdb_br_kick(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac,
+			 ifindex_t unlearn, bool read_again);
+/* The same at the instance's place. make: also if zebra has written no row there */
+extern void zfdb_br_kick_mac(const struct zevpn_binding *binding, const struct ethaddr *mac,
+			     ifindex_t unlearn, bool make);
+/* The same for each row zebra has written in the VLAN, or in the bridge */
+extern void zfdb_br_kick_vlan(const struct interface *br_if, vlanid_t vlan);
+extern void zfdb_br_kick_bridge(const struct interface *br_if);
+/*
+ * The kernel has told of a row on an access port, or that it has gone. True if
+ * that is a host's word, only then the tables hear it. Else it is zebra's own
+ * write, or older than one: the key is looked at where the two may differ.
+ */
+extern bool zfdb_br_row_heard(const struct interface *br_if, vlanid_t vlan,
+			      const struct ethaddr *mac, const struct zfdb_br_word *word);
+extern bool zfdb_br_row_gone(const struct interface *br_if, vlanid_t vlan,
+			     const struct ethaddr *mac, const struct interface *port);
+/* The bridge filters by VLAN now, or no more: all its keys are other ones */
+extern void zfdb_br_filtering_switched(struct interface *br_if);
+/* The bridge's own entry of a gateway has changed: both rows of its MAC */
+extern void zfdb_kick_entry(const struct interface *br_if, vlanid_t vlan,
+			    const struct ethaddr *mac);
+/* A row on the VXLAN port that an earlier zebra wrote was read: a remote FIB was told of it */
+extern void zfdb_br_take_in(const struct interface *br_if, vlanid_t vlan,
+			    const struct ethaddr *mac, const struct interface *vxlan_if, vni_t vni,
+			    const struct ipaddr *vtep, bool sticky);
+/* A kick, and the operation is sent at once, behind that of the device's row */
+extern void zfdb_br_write(const struct zevpn_binding *binding, const struct ethaddr *mac);
+
+/* What to know of the key when the kernel says something about a row */
+extern struct zfdb_br_known zfdb_br_known(const struct interface *br_if, vlanid_t vlan,
+					  const struct ethaddr *mac);
+extern const struct zfdb_br_obj *zfdb_br_find(const struct zevpn_binding *binding,
+					      const struct ethaddr *mac);
+/* The bridge's row for the show of a MAC, "bridgeRow" */
+extern void zfdb_br_show(struct vty *vty, struct json_object *json,
+			 const struct zevpn_binding *binding, const struct ethaddr *mac);
+
+/* The table, how many of its operations are out, and what sends them asks for each VLAN once */
+extern struct zfdb_table *zfdb_br_table(void);
+extern unsigned int zfdb_br_out(void);
+extern void zfdb_br_round(bool begins);
+/* As those of the device's rows, which call them */
+extern void zfdb_br_device_ended(ifindex_t ifindex, int64_t incarnation);
+extern void zfdb_br_stop(void);
+extern void zfdb_br_terminate(void);
+
+/* ---- the ends of both ---- */
 
 /* The kernel's device of this incarnation is gone, its rows with it */
 extern void zfdb_dev_device_ended(ifindex_t ifindex, int64_t incarnation);

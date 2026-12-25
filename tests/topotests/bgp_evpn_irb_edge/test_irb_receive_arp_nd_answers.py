@@ -359,13 +359,14 @@ def test_ipv4_route_flags_ignored(default):
 
 
 def mac_state(leaf, mac):
-    "zebra's entry of mac without its name, its age and that of its row's answer."
+    "zebra's entry of mac without its name, its age and that of its rows' answers."
     m = dict(zebra_mac(leaf, VNI, mac) or {})
     for key in ("mac", "uptime"):
         m.pop(key, None)
-    if "vxlanRow" in m:
-        m["vxlanRow"] = dict(m["vxlanRow"])
-        m["vxlanRow"].pop("answeredSecondsAgo", None)
+    for row in ("vxlanRow", "bridgeRow"):
+        if row in m:
+            m[row] = dict(m[row])
+            m[row].pop("answeredSecondsAgo", None)
     return m
 
 
