@@ -502,6 +502,15 @@ Do not write flood entries (MAC ``00:00:00:00:00:00``) on the device by hand or
 with another program: after a graceful start (``zebra -K``) zebra cannot tell
 them from its own and removes those bgpd does not announce.
 
+The next hops and nexthop groups that such entries name have numbers of zebra's
+own: 268435457 to 268451839 for a next hop and 536870913 to 536887295 for a group,
+as ``ip nexthop`` shows them. Give the next hops of another program numbers
+outside of both ranges. While zebra runs it leaves a number alone that another
+program has. When it starts, a number that the zebra before had is taken for a left
+over of that one until it is deleted, at the end of the start or after the time
+given with ``zebra -K``. If another program has written its own next hop there in
+between, it loses it.
+
 bgpd, zebra and mgmtd of one node have to be of the same build. Upgrade and
 restart them together, also on the way back to an older build.
 
