@@ -784,6 +784,19 @@ static void be_adapter_conn_init(struct event *event)
 	}
 }
 
+void mgmt_be_adapter_send_cfg_init_done(struct mgmt_be_client_adapter *adapter)
+{
+	struct mgmt_msg_cfg_init_done *msg;
+
+	_dbg("initial config of adapter %s complete", adapter->name);
+	msg = mgmt_msg_native_alloc_msg(struct mgmt_msg_cfg_init_done, 0,
+					MTYPE_MSG_NATIVE_CFG_INIT_DONE);
+	msg->code = MGMT_MSG_CODE_CFG_INIT_DONE;
+	if (mgmt_be_adapter_send(adapter, msg))
+		msg_conn_disconnect(adapter->conn, false);
+	mgmt_msg_native_free_msg(msg);
+}
+
 /*
  * Schedule the initialization of the BE client connection.
  */

@@ -323,6 +323,27 @@ def test_svi_recreated_under_config():
     teardown_case(tgen)
 
 
+def test_last_vni_unmapped():
+    """Removing the only VLAN to VNI mapping of vxlan0 under a standing
+    configuration withdraws the routes and unbinds the bridge domain
+    (no-vxlan-device), like any other way of losing the VNI."""
+    tgen = _tgen()
+    leaf1, spine = tgen.gears[L1], tgen.gears["spine"]
+    svi(leaf1)
+    svi_addr(leaf1)
+    gw(leaf1)
+    gw_addr(leaf1)
+    config(leaf1)
+    check_end_state(tgen)
+    rd = vni_rd(leaf1, VNI)
+    vni_map(leaf1, VNI, add=False)
+    expect(check_svi_state, leaf1, "no-vxlan-device")
+    expect(check_type2, spine, leaf1, VNI, (), exact=True, rd=rd)
+    vni_map(leaf1, VNI)
+    check_end_state(tgen)
+    teardown_case(tgen)
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))

@@ -689,7 +689,7 @@ netlink_put_tc_filter_update_msg(struct nl_batch *bth,
 /*
  * Request queue discipline from the kernel
  */
-static int netlink_request_qdiscs(struct nlsock *nl, int family, int type)
+static int netlink_request_qdiscs(const struct netlink_table *t, struct netlink_read *rd)
 {
 	struct {
 		struct nlmsghdr n;
@@ -697,12 +697,12 @@ static int netlink_request_qdiscs(struct nlsock *nl, int family, int type)
 	} req;
 
 	memset(&req, 0, sizeof(req));
-	req.n.nlmsg_type = type;
+	req.n.nlmsg_type = t->type;
 	req.n.nlmsg_flags = NLM_F_ROOT | NLM_F_MATCH | NLM_F_REQUEST;
 	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct tcmsg));
-	req.tc.tcm_family = family;
+	req.tc.tcm_family = t->family;
 
-	return netlink_request(nl, &req);
+	return netlink_request(t->nl, &req, rd);
 }
 
 int netlink_qdisc_change(struct nlmsghdr *h, int startup, void *arg)
@@ -809,9 +809,18 @@ int netlink_tfilter_change(struct nlmsghdr *h, int startup, void *arg)
 void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx)
 {
 	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	struct netlink_table t = {
+		.what = "qdiscs",
+		.dp_info = dp_info,
+		.seq = dp_info->seq,
+		.request = netlink_request_qdiscs,
+		.family = AF_UNSPEC,
+		.type = RTM_GETQDISC,
+		.filter = netlink_qdisc_change,
+		.startup = true,
+	};
 	struct nlsock *nl;
-	int ret;
-	int nl_err = 0;
+	int nl_err;
 
 	nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
 	if (!nl) {
@@ -820,18 +829,20 @@ void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx)
 		return;
 	}
 
-	ret = netlink_request_qdiscs(nl, AF_UNSPEC, RTM_GETQDISC);
-	if (ret >= 0)
-		netlink_parse_info(netlink_qdisc_change, nl, dp_info, 0, true, NULL, &nl_err);
+	t.nl = nl;
+	nl_err = netlink_table_read(&t);
 
 	/* Pass any error reported by the kernel up to the main pthread. */
 	if (nl_err)
 		dplane_ctx_set_errno(ctx, -nl_err);
 
-	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_SUCCESS);
+	/* a read that did not get the whole table failed, and took no qdisc */
+	dplane_ctx_set_status(ctx, nl_err ? ZEBRA_DPLANE_REQUEST_FAILURE
+					  : ZEBRA_DPLANE_REQUEST_SUCCESS);
 
 	/*
-	 * Signal that startup reads are finished. Any platform-specific
+	 * Signal that startup reads are finished, also after a failed read:
+	 * zebra keeps no state from the qdiscs. Any platform-specific
 	 * implementation of this function must do the same once it has
 	 * finished reading all TC data, so that zebra can advance from
 	 * ZEBRA_DPLANE_ADDRESSES_READ to ZEBRA_DPLANE_FINISHED_READING.

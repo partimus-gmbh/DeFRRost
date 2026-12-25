@@ -285,7 +285,7 @@ extern bool debug_memstats_at_exit;
 
 const char *frr_vers2str(uint32_t version, char *buf, int buflen);
 
-void frr_exit_with_buffer_flush(int status);
+FRR_NORETURN void frr_exit_with_buffer_flush(int status);
 
 /* Config for free-memory release: rate in MB/sec */
 #define FRR_MEM_RELEASE_MB_DEFAULT 1

@@ -117,6 +117,9 @@ extern void mgmt_be_adapter_destroy(void);
 /* Fetch backend adapter given an client ID. */
 extern struct mgmt_be_client_adapter *mgmt_be_get_adapter_by_id(mgmt_be_client_id_t id);
 
+/* The initial configuration of adapter is applied, or there is none. */
+extern void mgmt_be_adapter_send_cfg_init_done(struct mgmt_be_client_adapter *adapter);
+
 /* Toggle debug on or off for connected clients. */
 extern void mgmt_be_adapter_toggle_client_debug(bool set);
 

@@ -75,6 +75,7 @@ struct bgpevpn {
 /* Attach both L2-VNI and L3-VNI if needed for this VPN */
 #define VNI_FLAG_USE_TWO_LABELS 0x20
 #define VNI_FLAG_ADD		0x40 /* L2VNI Add */
+#define VNI_FLAG_ZEBRA_LOST	0x80 /* zebra lost its state, replay on add */
 
 	struct bgp *bgp_vrf; /* back pointer to the vrf instance */
 
@@ -377,6 +378,16 @@ extern void bgp_evpn_format_fq_rt_ecom_val(char *buf, size_t buflen,
 struct bgp_evpn_info {
 	/* enable disable dup detect */
 	bool dup_addr_detect;
+
+	/*
+	 * The prefixes zebra had BGP advertise as type-5 routes
+	 * (advertise-subnet), and those of them an earlier zebra gave that the
+	 * new one did not give yet. darrs.
+	 */
+	struct prefix *zebra_prefixes;
+	struct prefix *zebra_stale;
+	/* zebra's replay read the kernel's tables completely */
+	bool zebra_reads_complete;
 
 	/* Detection time(M) */
 	int dad_time;

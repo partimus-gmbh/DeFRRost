@@ -176,6 +176,8 @@ struct bgp_sid_info {
 /* new structure for EVPN */
 struct bgp_path_info_extra_evpn {
 #define BGP_EVPN_MACIP_TYPE_SVI_IP (1 << 0)
+/* a local route from an earlier zebra, not replayed by the new one yet */
+#define BGP_EVPN_MACIP_ZEBRA_STALE (1 << 1)
 	/* af specific flags */
 	uint16_t af_flags;
 	union {

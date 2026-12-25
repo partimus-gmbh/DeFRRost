@@ -17,6 +17,7 @@
 #include "zclient.h"
 
 #include "lib/printfrr.h"
+#include "lib/darr.h"
 
 #include "bgpd/bgp_attr_evpn.h"
 #include "bgpd/bgpd.h"
@@ -8311,6 +8312,18 @@ void bgp_reimport_evpn_routes_upon_martian_change(
 /*
  * Handle del of a local MACIP.
  */
+/* A local type-2 path: MAC/IP in the IP table, MAC-only in the MAC table. */
+static struct bgp_path_info *bgp_evpn_local_type2_path(struct bgp *bgp, struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP &&
+		    pi->sub_type == BGP_ROUTE_STATIC)
+			return pi;
+	return NULL;
+}
+
 int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 			     struct ipaddr *ip, int state)
 {
@@ -8363,7 +8376,16 @@ int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 
 	/* Create EVPN type-2 route and schedule for processing. */
 	build_evpn_type2_prefix(&p, mac, ip);
-	if (update_evpn_route(bgp, vpn, &p, flags, seq, esi)) {
+	if (update_evpn_route(bgp, vpn, &p, flags, seq, esi) == 0) {
+		struct bgp_dest *dest = bgp_evpn_vni_node_lookup(vpn, &p, NULL);
+		struct bgp_path_info *pi = dest ? bgp_evpn_local_type2_path(bgp, dest) : NULL;
+
+		/* zebra has it: not stale (bgp_evpn_zebra_replay_synced) */
+		if (pi && pi->extra && pi->extra->evpn)
+			UNSET_FLAG(pi->extra->evpn->af_flags, BGP_EVPN_MACIP_ZEBRA_STALE);
+		if (dest)
+			bgp_dest_unlock_node(dest);
+	} else {
 		flog_err(
 			EC_BGP_EVPN_ROUTE_CREATE,
 			"%u:Failed to create Type-2 route, VNI %u %s MAC %pEA IP %pIA (flags: 0x%x)",
@@ -8648,6 +8670,14 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	 * vrf */
 	install_routes_for_vrf(bgp_vrf);
 
+	/* A new zebra: what install_routes_for_vrf() skipped as unchanged */
+	if (CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC)) {
+		UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
+		bgp_evpn_mh_zebra_replay_vrf(bgp_vrf);
+		bgp_zebra_announce_table(bgp_vrf, AFI_IP, SAFI_UNICAST);
+		bgp_zebra_announce_table(bgp_vrf, AFI_IP6, SAFI_UNICAST);
+	}
+
 	return 0;
 }
 
@@ -8826,6 +8856,248 @@ int bgp_evpn_local_vni_del(struct bgp *bgp, vni_t vni)
  * Handle add (or update) of a local VNI. The VNI changes we care
  * about are for the local-tunnel-ip and the (tenant) VRF.
  */
+static void bgp_evpn_local_type2_mark(struct bgp *bgp, struct bgp_table *table, bool mac_table)
+{
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+
+	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
+		pi = bgp_evpn_local_type2_path(bgp, dest);
+		/* the MAC table also mirrors the MAC/IP routes */
+		if (!pi || (mac_table && !IS_IPADDR_NONE(evpn_type2_path_info_get_ip(pi))))
+			continue;
+		SET_FLAG(bgp_evpn_path_info_extra_get(pi)->evpn->af_flags,
+			 BGP_EVPN_MACIP_ZEBRA_STALE);
+	}
+}
+
+/*
+ * zebra (re)connected: the VNI and its local MACs and neighbors came from
+ * the old zebra. The new one replays what still exists, see
+ * bgp_evpn_zebra_replay_synced().
+ */
+static void bgp_evpn_vni_zebra_lost(struct hash_bucket *bucket, void *arg)
+{
+	struct bgpevpn *vpn = bucket->data;
+	struct bgp *bgp = arg;
+
+	SET_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST);
+	bgp_evpn_local_type2_mark(bgp, vpn->ip_table, false);
+	bgp_evpn_local_type2_mark(bgp, vpn->mac_table, true);
+}
+
+/*
+ * zebra (re)connected and knows nothing of the EVPN state bgpd installed.
+ * Each object is replayed once zebra knows what it depends on:
+ * - now: the remote ES VTEPs (EVPN instance), they need EVPN enabled only,
+ * - on the L2VNI add: flooding mode, remote VTEPs and MAC/IP routes,
+ * - on the L3VNI add: ES nexthop groups, EVPN nexthops and the VRF's
+ *   routes, which use the groups.
+ * The adds find the VNIs live and unchanged, so mark them.
+ */
+static int bgp_evpn_prefix_idx(const struct prefix *ps, const struct prefix *p)
+{
+	for (uint i = 0; i < darr_len(ps); i++)
+		if (prefix_same(&ps[i], p))
+			return i;
+	return -1;
+}
+
+/* zebra added (or deleted) a type-5 prefix of bgp_vrf. */
+void bgp_evpn_zebra_prefix_seen(struct bgp *bgp_vrf, const struct prefix *p, bool add)
+{
+	struct bgp_evpn_info *info = bgp_vrf->evpn_info;
+	int i;
+
+	if (!info)
+		return;
+	i = bgp_evpn_prefix_idx(info->zebra_stale, p);
+	if (i >= 0)
+		darr_remove(info->zebra_stale, i);
+	i = bgp_evpn_prefix_idx(info->zebra_prefixes, p);
+	if (add && i < 0)
+		*darr_append(info->zebra_prefixes) = *p;
+	else if (!add && i >= 0)
+		darr_remove(info->zebra_prefixes, i);
+}
+
+/* zebra's replay is complete: withdraw the type-5 prefixes it left out. */
+static void bgp_evpn_zebra_prefix_sweep(struct bgp *bgp_vrf)
+{
+	struct bgp_evpn_info *info = bgp_vrf->evpn_info;
+	struct prefix p;
+
+	while (info && darr_len(info->zebra_stale)) {
+		p = info->zebra_stale[0];
+		if (bgp_debug_zebra(NULL))
+			zlog_debug("%s: prefix %pFX gone with the old zebra", bgp_vrf->name_pretty,
+				   &p);
+		bgp_evpn_zebra_prefix_seen(bgp_vrf, &p, false);
+		bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, &p,
+					      p.family == AF_INET ? AFI_IP : AFI_IP6, SAFI_UNICAST,
+					      0);
+	}
+}
+
+void bgp_evpn_zebra_connected(struct bgp *bgp)
+{
+	SET_FLAG(bgp->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
+	if (bgp->evpn_info) {
+		darr_free(bgp->evpn_info->zebra_stale);
+		for (uint i = 0; i < darr_len(bgp->evpn_info->zebra_prefixes); i++)
+			*darr_append(bgp->evpn_info->zebra_stale) =
+				bgp->evpn_info->zebra_prefixes[i];
+	}
+	if (bgp != bgp_get_evpn())
+		return;
+	/* instance policy, zebra has EVPN enabled by now */
+	bgp_zebra_dup_addr_detection(bgp);
+	if (bgp->vnihash)
+		hash_iterate(bgp->vnihash, bgp_evpn_vni_zebra_lost, bgp);
+	bgp_evpn_mh_zebra_mark_stale();
+	bgp_evpn_mh_zebra_replay_es(bgp);
+}
+
+/*
+ * The local type-2 routes of vpn the new zebra did not replay, unmarked
+ * only if its reads were incomplete: their absence proves nothing then.
+ */
+static void bgp_evpn_local_type2_sweep(struct bgp *bgp, struct bgpevpn *vpn, bool drop)
+{
+	struct prefix_evpn *stale = NULL, *p;
+	struct bgp_table *tables[] = { vpn->ip_table, vpn->mac_table };
+	const struct prefix_evpn *key;
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	struct ethaddr mac;
+	struct ipaddr ip;
+
+	for (uint t = 0; t < array_size(tables); t++) {
+		for (dest = bgp_table_top(tables[t]); dest; dest = bgp_route_next(dest)) {
+			pi = bgp_evpn_local_type2_path(bgp, dest);
+			if (!pi || !pi->extra || !pi->extra->evpn ||
+			    !CHECK_FLAG(pi->extra->evpn->af_flags, BGP_EVPN_MACIP_ZEBRA_STALE))
+				continue;
+			UNSET_FLAG(pi->extra->evpn->af_flags, BGP_EVPN_MACIP_ZEBRA_STALE);
+			key = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
+			mac = t == 0 ? *evpn_type2_path_info_get_mac(pi)
+				     : key->prefix.macip_addr.mac;
+			ip = t == 0 ? key->prefix.macip_addr.ip : *evpn_type2_path_info_get_ip(pi);
+			build_evpn_type2_prefix(darr_append(stale), &mac, &ip);
+		}
+	}
+	darr_foreach_p (stale, p) {
+		if (!drop)
+			continue;
+		if (bgp_debug_zebra(NULL))
+			zlog_debug("VNI %u: %pFX gone with the old zebra", vpn->vni, p);
+		delete_evpn_route(bgp, vpn, p);
+	}
+	darr_free(stale);
+}
+
+static void bgp_evpn_vni_collect(struct hash_bucket *bucket, void *arg)
+{
+	struct bgpevpn ***vpns = arg;
+
+	*darr_append(*vpns) = bucket->data;
+}
+
+/*
+ * zebra replayed all of its EVPN state (ZEBRA_EVPN_REPLAY_DONE). Its
+ * replies to the policies bgpd sent on its VNI adds (advertise-subnet) may
+ * still be on their way: ask for an echo, which follows them, and sweep
+ * once it is there.
+ */
+void bgp_evpn_zebra_replay_done(struct bgp *bgp, bool complete)
+{
+	if (bgp->evpn_info)
+		bgp->evpn_info->zebra_reads_complete = complete;
+	if (!complete)
+		zlog_warn(
+			"EVPN: zebra could not read all of the kernel's MACs and neighbors, keeping the local ones it did not replay");
+	bgp_zebra_evpn_replay_sync(bgp);
+}
+
+/*
+ * zebra echoed the replay (ZEBRA_EVPN_REPLAY_SYNC): what it left out went
+ * away while it was down. Drop the L2VNIs and L3VNIs it did not announce,
+ * the local MACs and neighbors of the others it did not send if it read
+ * them completely, the type-5 prefixes it did not advertise, and the local
+ * ESs and ES-EVIs.
+ */
+void bgp_evpn_zebra_replay_synced(struct bgp *bgp)
+{
+	struct bgpevpn **vpns = NULL, **vpnp;
+	struct listnode *node;
+	struct bgp *bgp_vrf;
+	bool complete = bgp->evpn_info && bgp->evpn_info->zebra_reads_complete;
+
+	if (bgp->vnihash)
+		hash_iterate(bgp->vnihash, bgp_evpn_vni_collect, &vpns);
+	darr_foreach_p (vpns, vpnp) {
+		struct bgpevpn *vpn = *vpnp;
+
+		if (!CHECK_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST)) {
+			if (is_vni_live(vpn))
+				bgp_evpn_local_type2_sweep(bgp, vpn, complete);
+			continue;
+		}
+		UNSET_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST);
+		if (is_vni_live(vpn)) {
+			if (bgp_debug_zebra(NULL))
+				zlog_debug("VNI %u gone with the old zebra", vpn->vni);
+			/* may free vpn */
+			bgp_evpn_local_vni_del(bgp, vpn->vni);
+		}
+	}
+	darr_free(vpns);
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
+		bgp_evpn_zebra_prefix_sweep(bgp_vrf);
+		if (!CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC))
+			continue;
+		UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
+		if (bgp_vrf->l3vni) {
+			if (bgp_debug_zebra(NULL))
+				zlog_debug("L3VNI %u of %s gone with the old zebra",
+					   bgp_vrf->l3vni, bgp_vrf->name_pretty);
+			bgp_evpn_local_l3vni_del(bgp_vrf->l3vni, bgp_vrf->vrf_id);
+		}
+	}
+
+	bgp_evpn_mh_zebra_sweep_stale(bgp);
+}
+
+/*
+ * The per-VNI policy zebra keeps for BGP: the flooding mode and
+ * advertise-subnet. zebra knows the VNI by now, a setting sent while it
+ * did not (configuration read before the VNI came up, or an earlier zebra)
+ * was lost.
+ */
+static void bgp_evpn_vni_zebra_policy(struct bgp *bgp, struct bgpevpn *vpn)
+{
+	bgp_zebra_vxlan_flood_control(bgp, vpn);
+	if (vpn->advertise_subnet)
+		bgp_zebra_advertise_subnet(bgp, 1, vpn->vni);
+}
+
+/*
+ * Send the selected remote routes of a live VNI to zebra again: the remote
+ * VTEPs (type-3) and MAC/IP routes, and the flooding mode. A re-import
+ * would not do it, it skips paths whose attributes did not change.
+ */
+static void bgp_evpn_vni_zebra_replay(struct bgp *bgp, struct bgpevpn *vpn)
+{
+	struct bgp_dest *dest;
+
+	bgp_evpn_vni_zebra_policy(bgp, vpn);
+	for (dest = bgp_table_top(vpn->mac_table); dest; dest = bgp_route_next(dest))
+		evpn_zebra_reinstall_best_route(bgp, vpn, dest);
+	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest))
+		evpn_zebra_reinstall_best_route(bgp, vpn, dest);
+}
+
 int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 			   struct ipaddr *originator_ip,
 			   vrf_id_t tenant_vrf_id,
@@ -8838,6 +9110,11 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 
 	/* Lookup VNI. If present and no change, exit. */
 	vpn = bgp_evpn_lookup_vni(bgp, vni);
+	if (vpn && CHECK_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST)) {
+		UNSET_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST);
+		if (is_vni_live(vpn))
+			bgp_evpn_vni_zebra_replay(bgp, vpn);
+	}
 	if (vpn) {
 
 		if (is_vni_live(vpn)
@@ -8956,11 +9233,11 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 		}
 	}
 
-	/* The flooding mode of the VNI must be conveyed to zebra too, inherit
-	 * included: zebra may still have a mode of its own for the VNI that was
-	 * removed while the VNI was down, or by a bgpd restart.
+	/* The VNI's policy must be conveyed to zebra too, the flooding mode
+	 * inherit included: zebra may still have a mode of its own for the VNI
+	 * that was removed while the VNI was down, or by a bgpd restart.
 	 */
-	bgp_zebra_vxlan_flood_control(bgp, vpn);
+	bgp_evpn_vni_zebra_policy(bgp, vpn);
 
 	bgp_evpn_l2vni_remote_route_processing(vpn);
 
@@ -9068,6 +9345,8 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 
 	if (bgp->evpn_info) {
 		ecommunity_free(&bgp->evpn_info->soo);
+		darr_free(bgp->evpn_info->zebra_prefixes);
+		darr_free(bgp->evpn_info->zebra_stale);
 		XFREE(MTYPE_BGP_EVPN_INFO, bgp->evpn_info);
 	}
 

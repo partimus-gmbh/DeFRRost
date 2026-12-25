@@ -515,6 +515,9 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 	bool success, apply_op, accept_changes, discard_changes;
 	struct txn_req *txn_req = as_txn_req(ccreq);
 	struct mgmt_txn *txn = txn_req->txn;
+	struct mgmt_be_client_adapter *adapter;
+	mgmt_be_client_id_t id;
+	uint64_t retry = 0;
 	int ret = 0;
 
 	success = (result == MGMTD_SUCCESS || result == MGMTD_NO_CFG_CHANGES);
@@ -574,6 +577,17 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		 */
 		if (!--txn_init_readers)
 			mgmt_ds_unlock(ccreq->dst_ds_ctx, 0);
+		/*
+		 * A backend that applied the configuration has all of it, see
+		 * struct mgmt_msg_cfg_init_done. One that rejected it gets it
+		 * again on a new connection, one that did not answer the apply
+		 * in time is disconnected for that by the cleanup.
+		 */
+		if (success)
+			FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->clients & ~ccreq->clients_wait)
+				mgmt_be_adapter_send_cfg_init_done(adapter);
+		else
+			retry = ccreq->clients;
 		TXN_DECREF(txn);
 	} else if (ccreq->rollback) {
 		/*
@@ -605,6 +619,12 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 
 	ccreq->cmt_stats = NULL;
 	txn_req_free(txn_req);
+
+	FOREACH_BE_ADAPTER_BITS (id, adapter, retry) {
+		_log_warn("Initial config of '%s' failed, it gets it again on reconnect",
+			  adapter->name);
+		msg_conn_disconnect(adapter->conn, false);
+	}
 }
 
 /* ---------------------- */
@@ -912,6 +932,8 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 	if (RB_EMPTY(nb_config_cbs, &adapter_cfgs)) {
 		if (!--txn_init_readers)
 			mgmt_ds_unlock(ds_ctx, 0);
+		/* nothing to wait for: the backend has its (empty) config */
+		mgmt_be_adapter_send_cfg_init_done(adapter);
 		return 0;
 	}
 

@@ -77,6 +77,10 @@ extern void zebra_vxlan_remote_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipadd
 extern void zebra_vxlan_flood_control(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_advertise_subnet(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS);
+extern void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx);
+extern void zebra_vxlan_evpn_replay_sync(ZAPI_HANDLER_ARGS);
+/* Send the echo BGP waits for once nothing is pending any more. */
+extern void zebra_vxlan_evpn_replay_sync_flush(void);
 extern void zebra_vxlan_dup_addr_detection(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_sg_replay(ZAPI_HANDLER_ARGS);
 
