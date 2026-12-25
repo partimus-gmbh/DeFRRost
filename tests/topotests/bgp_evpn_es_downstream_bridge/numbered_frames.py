@@ -158,6 +158,8 @@ class Seen:
         self.lines = 0
         self.arrived = set()
         self.count = {"returned": 0, "twice": 0}
+        # those of them that went to a MAC nobody has
+        self.unknown = {"returned": 0, "twice": 0}
         # frames, the last arrival, the longest time without one, the first arrival
         self.flows = {}
 
@@ -179,6 +181,8 @@ class Seen:
         if what is None:
             return
         self.count[what] += 1
+        if KINDS[kind] == "unknown":
+            self.unknown[what] += 1
         if self.lines < MAX_LINES:
             self.lines += 1
             line = {
@@ -205,7 +209,13 @@ class Seen:
             }
             for (port, sender, vlan), f in sorted(self.flows.items())
         ]
-        return dict(self.count, lost=lost, flows=flows, time=time.monotonic())
+        return dict(
+            self.count,
+            unknown=self.unknown,
+            lost=lost,
+            flows=flows,
+            time=time.monotonic(),
+        )
 
 
 def watch(args):

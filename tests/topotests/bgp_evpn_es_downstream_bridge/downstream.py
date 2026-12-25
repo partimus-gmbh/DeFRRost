@@ -367,6 +367,7 @@ class Ruler:
         self._stop("seen")
         seen = self._read("sw", "seen")
         self.returned, self.twice = seen["returned"], seen["twice"]
+        self.unknown = seen["unknown"]
         self.lost = seen["lost"] + self._read(FAR, "seen")["lost"]
         self.filtered = filter_count(self.tgen.gears["sw"]) - self.before
         topotest.logger.info("the ruler: %s", self)

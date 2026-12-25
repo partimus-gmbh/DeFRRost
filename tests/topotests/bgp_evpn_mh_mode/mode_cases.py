@@ -56,11 +56,20 @@ def start(tgen, driver, mode=None):
         within(20, wait or known_unicast_passes(tgen, *BOTH), "both are " + mode)
 
 
-def quiet(ruler):
-    "No frame returned to the switch and none came to it twice."
+def quiet(ruler, all_active=False):
+    """No frame returned to the switch and none came to it twice, in each phase
+    and in all. all_active: outside of the phases both ports were open for a
+    while. Each node lets unknown unicast of the overlay out then, for a bundle
+    that takes a frame once, and this switch has none."""
     check_sound(ruler)
-    assert ruler.returned == 0, str(ruler)
-    assert ruler.twice == 0, "%d frames came twice, %s" % (ruler.twice, ruler)
+    for name, seen in ruler.phases.items():
+        assert (seen["returned"], seen["twice"]) == (0, 0), "%s: %s" % (name, ruler)
+    may = ruler.unknown if all_active else {"returned": 0, "twice": 0}
+    assert ruler.returned == may["returned"], str(ruler)
+    assert ruler.twice == may["twice"], "%d frames came twice, %s" % (
+        ruler.twice,
+        ruler,
+    )
 
 
 def end_daemons(tgen, name, daemons):
@@ -101,21 +110,27 @@ def standby_is_closed_both_ways(tgen, driver):
 
 def mode_changes_one_by_one(tgen, driver, mode, first):
     """Both leaves go to mode, first and then the other, while frames run. No
-    frame comes back at any moment. 5 s behind the second commit each VLAN
-    passes again."""
+    frame comes back at any moment, but for what an all-active segment lets
+    through. 5 s behind the second commit each VLAN passes again."""
     before = "all-active" if mode == "single-active" else "single-active"
     second = BOTH[1 - BOTH.index(first)]
     start(tgen, driver, before)
     with Ruler(tgen, VLANS) as ruler:
-        ruler.passes("h3 hears h1 before", frames=100)
+        ruler.passes("h3 hears h1 before", frames=100, to_end=True)
         driver.set(first, mode=mode)
         within(10, closed(tgen, *BOTH), "both ports close")
+        with ruler.phase("two modes"):
+            within(10, closed(tgen, *BOTH), "both ports are closed")
         driver.set(second, mode=mode)
         changed = time.monotonic()
         ruler.passes("h3 hears h1 again", frames=20, to_end=True)
         dark = time.monotonic() - changed
-        ruler.passes("h3 hears h1 after", frames=300)
-    quiet(ruler)
+        if mode == "single-active":
+            with ruler.phase("both are single-active"):
+                ruler.passes("h3 hears h1 after", frames=300, to_end=True)
+        else:
+            ruler.passes("h3 hears h1 after", frames=300, to_end=True)
+    quiet(ruler, all_active=True)
     assert dark < 5, "dark for %.1f s behind the second commit" % dark
     if mode == "single-active":
         within(10, one_forwarder(tgen, "leaf1"), "both are single-active")
@@ -280,10 +295,11 @@ def admin_state(tgen, driver, mode):
     driver.set("leaf1", admin_state="enable")
     within(10, good, "enable is the default")
     with Ruler(tgen, VLANS) as ruler:
-        ruler.passes("h3 hears h1", frames=100)
+        ruler.passes("h3 hears h1", frames=100, to_end=True)
         driver.set("leaf1", admin_state="disable")
         within(10, closed(tgen, "leaf1"), "the port of leaf1 closes")
-        ruler.passes("leaf2 serves", frames=300, to_end=True)
+        with ruler.phase("leaf2 alone"):
+            ruler.passes("leaf2 serves", frames=300, to_end=True)
         driver.withdrawn("leaf1")
         state = tgen.gears["leaf1"].cmd_raises(
             "cat /sys/class/net/%s/operstate" % ES_PORT
@@ -291,7 +307,7 @@ def admin_state(tgen, driver, mode):
         assert state.strip() == "up", state
         driver.set("leaf1", admin_state="enable")
         ruler.passes("leaf1 is back", frames=500, to_end=True)
-    quiet(ruler)
+    quiet(ruler, all_active=mode != "single-active")
     within(10, good, "leaf1 is a member again")
 
 
