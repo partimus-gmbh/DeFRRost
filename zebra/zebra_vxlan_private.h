@@ -17,6 +17,7 @@
 #include "zebra_evpn.h"
 #include "zebra_evpn_mac.h"
 #include "zebra_evpn_neigh.h"
+#include "zebra/zebra_evpn_adapter_dev.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,20 +37,11 @@ struct zebra_l3vni {
 	uint32_t filter;
 #define PREFIX_ROUTES_ONLY	(1 << 0) /* l3-vni used for prefix routes only */
 
-	/* Corresponding Bridge information */
-	vlanid_t vid;
-	struct interface *bridge_if;
+	/* The devices it is realized on, see zebra_evpn_adapter.h */
+	const struct zevpn_binding *binding;
 
 	/* Local IP */
 	struct ipaddr local_vtep_ip;
-
-	/* kernel interface for l3vni */
-	struct interface *vxlan_if;
-
-	/* SVI interface corresponding to the l3vni */
-	struct interface *svi_if;
-
-	struct interface *mac_vlan_if;
 
 	/* list of L2 VNIs associated with the L3 VNI */
 	struct list *l2vnis;
@@ -85,20 +77,20 @@ extern struct interface *zl3vni_anycast_if(const struct zebra_l3vni *zl3vni);
  */
 extern void zl3vni_remote_flush(struct zebra_l3vni *zl3vni);
 
-#define IS_ZL3VNI_SVD_BACKED(zl3vni)                                           \
-	(zl3vni->vxlan_if && zl3vni->vxlan_if->info &&                         \
-	 IS_ZEBRA_VXLAN_IF_SVD((struct zebra_if *)zl3vni->vxlan_if->info))
+#define IS_ZL3VNI_SVD_BACKED(zl3vni)                                                              \
+	(zl3vni->binding->vxlan_if && zl3vni->binding->vxlan_if->info &&                          \
+	 IS_ZEBRA_VXLAN_IF_SVD((struct zebra_if *)zl3vni->binding->vxlan_if->info))
 
 /* get the vx-intf name for l3vni */
 static inline const char *zl3vni_vxlan_if_name(struct zebra_l3vni *zl3vni)
 {
-	return zl3vni->vxlan_if ? zl3vni->vxlan_if->name : "None";
+	return zl3vni->binding->vxlan_if ? zl3vni->binding->vxlan_if->name : "None";
 }
 
 /* get the svi intf name for l3vni */
 static inline const char *zl3vni_svi_if_name(struct zebra_l3vni *zl3vni)
 {
-	return zl3vni->svi_if ? zl3vni->svi_if->name : "None";
+	return zl3vni->binding->svi_if ? zl3vni->binding->svi_if->name : "None";
 }
 
 /* get the vrf name for l3vni */
@@ -122,21 +114,20 @@ static inline const char *zl3vni_rmac2str(struct zebra_l3vni *zl3vni, char *buf,
 
 	if (zl3vni_anycast_if(zl3vni))
 		snprintf(ptr, (ETHER_ADDR_STRLEN), "%02x:%02x:%02x:%02x:%02x:%02x",
-			 (uint8_t)zl3vni->mac_vlan_if->hw_addr[0],
-			 (uint8_t)zl3vni->mac_vlan_if->hw_addr[1],
-			 (uint8_t)zl3vni->mac_vlan_if->hw_addr[2],
-			 (uint8_t)zl3vni->mac_vlan_if->hw_addr[3],
-			 (uint8_t)zl3vni->mac_vlan_if->hw_addr[4],
-			 (uint8_t)zl3vni->mac_vlan_if->hw_addr[5]);
-	else if (zl3vni->svi_if)
-		snprintf(ptr, (ETHER_ADDR_STRLEN),
-			 "%02x:%02x:%02x:%02x:%02x:%02x",
-			 (uint8_t)zl3vni->svi_if->hw_addr[0],
-			 (uint8_t)zl3vni->svi_if->hw_addr[1],
-			 (uint8_t)zl3vni->svi_if->hw_addr[2],
-			 (uint8_t)zl3vni->svi_if->hw_addr[3],
-			 (uint8_t)zl3vni->svi_if->hw_addr[4],
-			 (uint8_t)zl3vni->svi_if->hw_addr[5]);
+			 (uint8_t)zl3vni->binding->mac_vlan_if->hw_addr[0],
+			 (uint8_t)zl3vni->binding->mac_vlan_if->hw_addr[1],
+			 (uint8_t)zl3vni->binding->mac_vlan_if->hw_addr[2],
+			 (uint8_t)zl3vni->binding->mac_vlan_if->hw_addr[3],
+			 (uint8_t)zl3vni->binding->mac_vlan_if->hw_addr[4],
+			 (uint8_t)zl3vni->binding->mac_vlan_if->hw_addr[5]);
+	else if (zl3vni->binding->svi_if)
+		snprintf(ptr, (ETHER_ADDR_STRLEN), "%02x:%02x:%02x:%02x:%02x:%02x",
+			 (uint8_t)zl3vni->binding->svi_if->hw_addr[0],
+			 (uint8_t)zl3vni->binding->svi_if->hw_addr[1],
+			 (uint8_t)zl3vni->binding->svi_if->hw_addr[2],
+			 (uint8_t)zl3vni->binding->svi_if->hw_addr[3],
+			 (uint8_t)zl3vni->binding->svi_if->hw_addr[4],
+			 (uint8_t)zl3vni->binding->svi_if->hw_addr[5]);
 	else
 		snprintf(ptr, ETHER_ADDR_STRLEN, "None");
 
@@ -156,15 +147,14 @@ static inline const char *zl3vni_sysmac2str(struct zebra_l3vni *zl3vni,
 		ptr = buf;
 	}
 
-	if (zl3vni->svi_if)
-		snprintf(ptr, (ETHER_ADDR_STRLEN),
-			 "%02x:%02x:%02x:%02x:%02x:%02x",
-			 (uint8_t)zl3vni->svi_if->hw_addr[0],
-			 (uint8_t)zl3vni->svi_if->hw_addr[1],
-			 (uint8_t)zl3vni->svi_if->hw_addr[2],
-			 (uint8_t)zl3vni->svi_if->hw_addr[3],
-			 (uint8_t)zl3vni->svi_if->hw_addr[4],
-			 (uint8_t)zl3vni->svi_if->hw_addr[5]);
+	if (zl3vni->binding->svi_if)
+		snprintf(ptr, (ETHER_ADDR_STRLEN), "%02x:%02x:%02x:%02x:%02x:%02x",
+			 (uint8_t)zl3vni->binding->svi_if->hw_addr[0],
+			 (uint8_t)zl3vni->binding->svi_if->hw_addr[1],
+			 (uint8_t)zl3vni->binding->svi_if->hw_addr[2],
+			 (uint8_t)zl3vni->binding->svi_if->hw_addr[3],
+			 (uint8_t)zl3vni->binding->svi_if->hw_addr[4],
+			 (uint8_t)zl3vni->binding->svi_if->hw_addr[5]);
 	else
 		snprintf(ptr, ETHER_ADDR_STRLEN, "None");
 
@@ -254,8 +244,8 @@ static inline void zl3vni_get_svi_rmac(struct zebra_l3vni *zl3vni,
 	if (!is_l3vni_oper_up(zl3vni))
 		return;
 
-	if (zl3vni->svi_if && if_is_operative(zl3vni->svi_if))
-		memcpy(rmac->octet, zl3vni->svi_if->hw_addr, ETH_ALEN);
+	if (zl3vni->binding->svi_if && if_is_operative(zl3vni->binding->svi_if))
+		memcpy(rmac->octet, zl3vni->binding->svi_if->hw_addr, ETH_ALEN);
 }
 
 

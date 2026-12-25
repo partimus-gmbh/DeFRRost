@@ -30,28 +30,22 @@ zebra_get_vrr_intf_for_svi(struct interface *ifp)
 	return NULL;
 }
 
-/* EVPN<=>vxlan_zif association */
+/*
+ * EVPN<=>vxlan_zif association. The clear writes the device only: the
+ * destructor released the access bridge domains by the instance before
+ * (zebra_evpn_acc_bd_evpn_release()).
+ */
 static inline void zevpn_vxlan_if_set(struct zebra_evpn *zevpn,
 				      struct interface *ifp, bool set)
 {
-	struct zebra_if *zif;
-
-	if (set) {
-		if (zevpn->vxlan_if == ifp)
-			return;
-		zevpn->vxlan_if = ifp;
-	} else {
-		if (!zevpn->vxlan_if)
-			return;
-		zevpn->vxlan_if = NULL;
+	if (!set) {
+		zevpn_set_vxlan(zevpn->binding, NULL);
+		return;
 	}
-
-	if (ifp)
-		zif = ifp->info;
-	else
-		zif = NULL;
-
-	zebra_evpn_vxl_evpn_set(zif, zevpn, set);
+	if (zevpn->binding->vxlan_if == ifp)
+		return;
+	zevpn_set_vxlan(zevpn->binding, ifp);
+	zebra_evpn_vxl_evpn_set(ifp ? ifp->info : NULL, zevpn);
 }
 
 /* EVPN<=>Bridge interface association */
@@ -59,13 +53,13 @@ static inline void zevpn_bridge_if_set(struct zebra_evpn *zevpn,
 				       struct interface *ifp, bool set)
 {
 	if (set) {
-		if (zevpn->bridge_if == ifp)
+		if (zevpn->binding->bridge_if == ifp)
 			return;
-		zevpn->bridge_if = ifp;
+		zevpn_set_bridge(zevpn->binding, ifp);
 	} else {
-		if (!zevpn->bridge_if)
+		if (!zevpn->binding->bridge_if)
 			return;
-		zevpn->bridge_if = NULL;
+		zevpn_set_bridge(zevpn->binding, NULL);
 	}
 }
 
@@ -74,12 +68,12 @@ static inline void zl3vni_bridge_if_set(struct zebra_l3vni *zl3vni,
 					struct interface *ifp, bool set)
 {
 	if (set) {
-		if (zl3vni->bridge_if == ifp)
+		if (zl3vni->binding->bridge_if == ifp)
 			return;
-		zl3vni->bridge_if = ifp;
+		zevpn_set_bridge(zl3vni->binding, ifp);
 	} else {
-		if (!zl3vni->bridge_if)
+		if (!zl3vni->binding->bridge_if)
 			return;
-		zl3vni->bridge_if = NULL;
+		zevpn_set_bridge(zl3vni->binding, NULL);
 	}
 }

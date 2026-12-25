@@ -534,6 +534,10 @@ struct zebra_dplane_ctx {
 	 */
 	uint32_t zd_req_id;
 
+	/* the requester class and its id of a tagged request, 0 for none */
+	uint8_t zd_tag_class;
+	uint32_t zd_tag_id;
+
 	/* Dplane provider id */
 	uint32_t zd_provider;
 
@@ -1205,6 +1209,20 @@ uint32_t dplane_ctx_get_req_id(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->zd_req_id;
+}
+
+uint8_t dplane_ctx_get_tag_class(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->zd_tag_class;
+}
+
+uint32_t dplane_ctx_get_tag_id(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->zd_tag_id;
 }
 
 void dplane_ctx_set_errno(struct zebra_dplane_ctx *ctx, int err)
@@ -6340,6 +6358,56 @@ enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
 
 	return mac_update_common(op, br_ifp, br_ifp, vid, mac, 0, &vtep_ip, false, 0,
 				 DPLANE_MAC_BRIDGE_LOCAL, req_id);
+}
+
+/*
+ * A tagged MAC request: built, not published. A request without a bridge
+ * is a device-only remote one and carries exactly DPLANE_MAC_REMOTE and
+ * DPLANE_MAC_SELF_ONLY with VLAN 0: the encoder sets NTF_SELF without
+ * NTF_MASTER for that alone, and the device fills NDA_MASTER. Any other
+ * request without a bridge, an op other than a MAC install or delete, and
+ * class 0 are refused: NULL.
+ */
+struct zebra_dplane_ctx *dplane_tagged_mac_ctx(enum dplane_op_e op, uint32_t update_flags,
+					       const struct interface *ifp,
+					       const struct interface *br_ifp, vlanid_t vid,
+					       const struct ethaddr *mac, vni_t vni,
+					       const struct ipaddr *vtep_ip, bool sticky,
+					       uint32_t nhg_id, uint8_t tag_class, uint32_t tag_id)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	if (op != DPLANE_OP_MAC_INSTALL && op != DPLANE_OP_MAC_DELETE)
+		return NULL;
+	if (tag_class == 0 || !ifp)
+		return NULL;
+	if (!br_ifp) {
+		if (update_flags != (DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY) || vid != 0)
+			return NULL;
+		br_ifp = ifp;
+	}
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = op;
+	ctx->zd_tag_class = tag_class;
+	ctx->zd_tag_id = tag_id;
+	dplane_mac_init(ctx, ifp, br_ifp, vid, mac, vni, vtep_ip, sticky, nhg_id, update_flags);
+	return ctx;
+}
+
+/*
+ * Publish a tagged request: it is on the update list when this returns,
+ * whatever the wake-up of the dataplane answers, and its result comes
+ * back. The context belongs to the dataplane from here.
+ */
+void dplane_tagged_enqueue(struct zebra_dplane_ctx **pctx)
+{
+	struct zebra_dplane_ctx *ctx = *pctx;
+
+	*pctx = NULL;
+	if (dplane_update_enqueue(ctx) != AOK)
+		atomic_fetch_add_explicit(&zdplane_info.dg_mac_errors, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&zdplane_info.dg_macs_in, 1, memory_order_relaxed);
 }
 
 /*

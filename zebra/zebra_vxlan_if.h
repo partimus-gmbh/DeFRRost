@@ -81,6 +81,11 @@ extern int zebra_vxlan_if_vni_update(struct interface *ifp,
 extern int zebra_vxlan_if_update(struct interface *ifp,
 				 struct zebra_vxlan_if_update_ctx *ctx);
 extern int zebra_vxlan_if_add(struct interface *ifp);
+/*
+ * Device ifp no longer carries vni, or it is freed (freed, every VNI):
+ * the L2 instances bound to it end, in every table.
+ */
+extern void zevpn_device_end(struct interface *ifp, vni_t vni, bool freed);
 
 /*
  * The device of a VNI. An EVPN object of a VNI (an L2VNI's zevpn, an

@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The realization seam of zebra's EVPN instances: one interface between
+ * the instances (an L2 instance of a bridge domain, an L3 instance of a
+ * VRF) and the adapter that realizes them on devices.
+ *
+ * Each instance holds one binding from its allocation to its free. The
+ * binding holds every device the instance is realized on. It has no key
+ * and no lookup: it records its instance, and every live binding sits on
+ * one list the adapter walks.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _ZEBRA_EVPN_ADAPTER_H
+#define _ZEBRA_EVPN_ADAPTER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "lib/ipaddr.h"
+#include "lib/prefix.h"
+#include "lib/vlan.h"
+#include "lib/vxlan.h"
+
+#include "zebra/zebra_dplane.h"
+/* enum zevpn_inst_kind */
+#include "zebra/zebra_evpn_inst.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct interface;
+struct zebra_evpn;
+struct zebra_l3vni;
+struct zevpn_binding;
+
+/*
+ * The binding of an instance being allocated: the instance holds it until
+ * zevpn_binding_end() right before its free, nobody else frees it.
+ */
+extern const struct zevpn_binding *zevpn_binding_start_l2(struct zebra_evpn *zevpn);
+extern const struct zevpn_binding *zevpn_binding_start_l3(struct zebra_l3vni *zl3vni);
+extern void zevpn_binding_end(const struct zevpn_binding **binding);
+
+/*
+ * The only writers of a binding's fields. A write of the VXLAN device,
+ * the bridge or the VLAN with another value takes a new change mark.
+ */
+extern void zevpn_set_vxlan(const struct zevpn_binding *binding, struct interface *ifp);
+extern void zevpn_set_bridge(const struct zevpn_binding *binding, struct interface *ifp);
+extern void zevpn_set_vid(const struct zevpn_binding *binding, vlanid_t vid);
+extern void zevpn_set_svi(const struct zevpn_binding *binding, struct interface *ifp);
+extern void zevpn_set_macvlan(const struct zevpn_binding *binding, struct interface *ifp);
+/* The EVPN table an L2 instance was put in, which releases it */
+struct hash;
+extern void zevpn_set_table(const struct zevpn_binding *binding, struct hash *table);
+/*
+ * bgpd holds one instance of a VNI, the selected table's: whether zevpn
+ * was put in that table. Nothing of another is sent to bgpd.
+ */
+extern bool zevpn_bgp_holds(const struct zebra_evpn *zevpn);
+/* The instance is withdrawn because its VLAN became unmapped */
+extern void zevpn_mark_unmapped(const struct zevpn_binding *binding);
+/*
+ * The facts of the L2 bindings whose device is a port of bridge br_ifp,
+ * or which name it, may have changed outside their writes (the bridge's
+ * VLAN filtering, its link going or coming): each takes a new change
+ * mark where what its pull answers changed.
+ */
+extern void zevpn_bridge_settle(const struct interface *br_ifp);
+
+/*
+ * The L2 instances that end with device ifp: those bound to it with VNI
+ * vni, or with any VNI at the interface free hook (freed), in every
+ * table. zevpn_end_rule() decides on the facts of every binding gathered
+ * before the first end. Each with its answer, those answered first before
+ * the one answered last: a darr the caller frees.
+ */
+struct zevpn_end_item;
+extern struct zevpn_end_item *zevpn_device_ends(const struct interface *ifp, vni_t vni, bool freed);
+
+/*
+ * The free walk of interface ifp, after its zebra_if is released: each
+ * binding's fields that name it are cleared, as zevpn_end_rule() answers,
+ * a bridge with its VLAN, an L2 instance's SVI unbound with its effects.
+ * An L2 binding that names it as VXLAN device, or has none, is a
+ * violation: its instance ended with its device before.
+ */
+extern void zevpn_free_walk(const struct interface *ifp);
+
+struct zebra_vrf;
+/* The only writer of zrouter.evpn_vrf, then zevpn_source_settle() */
+extern void zevpn_evpn_vrf_set(struct zebra_vrf *zvrf);
+/*
+ * Whether EVPN is on may have changed: the selection takes a new change
+ * mark where the source of the pulls (the effective EVPN table, EVPN on)
+ * changed since the last settle.
+ */
+extern void zevpn_source_settle(void);
+
+/*
+ * What the remote MAC writes of a VXLAN device and a VNI use, each fact
+ * given wherever it exists, and the first gap in today's order. With no
+ * gap, tuple names (bridge ifindex, FDB VLAN, VXLAN ifindex, VNI), else it
+ * is all zero (NONE).
+ */
+enum zevpn_gap {
+	ZEVPN_GAP_NONE,
+	ZEVPN_GAP_NO_DEVICE,
+	ZEVPN_GAP_NO_INFO,
+	ZEVPN_GAP_NO_BRIDGE,
+	ZEVPN_GAP_NO_VNI_ENTRY,
+	ZEVPN_GAP_VLAN_UNMAPPED,
+	/* the pulls only */
+	ZEVPN_GAP_NO_INSTANCE,
+	ZEVPN_GAP_EVPN_OFF,
+};
+
+struct zevpn_tuple {
+	ifindex_t bridge;
+	vlanid_t vid;
+	ifindex_t vxlan;
+	vni_t vni;
+};
+
+struct zebra_if;
+struct zebra_vxlan_vni;
+
+struct zevpn_facts {
+	struct interface *ifp;
+	struct zebra_if *zif;
+	struct interface *br_ifp;
+	struct zebra_vxlan_vni *vnip;
+	vlanid_t fdb_vid;
+	bool vlan_unmapped;
+	enum zevpn_gap gap;
+	struct zevpn_tuple tuple;
+};
+
+extern struct zevpn_facts zevpn_dev_facts(struct interface *ifp, vni_t vni);
+/* zevpn_dev_facts() over the instance's VXLAN device and VNI */
+extern struct zevpn_facts zevpn_l2_dev_facts(const struct zebra_evpn *zevpn);
+
+/*
+ * The pulls. zevpn_l2_target(): the facts of the VNI's current instance
+ * with its change mark, the gap "no instance" or, while EVPN is off,
+ * "EVPN off" with the selection's mark. zevpn_dev_target(): the facts of
+ * the interface of that index in zebra's namespace, no mark.
+ */
+struct zevpn_target {
+	struct zevpn_facts facts;
+	uint64_t mark;
+};
+
+extern struct zevpn_target zevpn_l2_target(vni_t vni);
+extern struct zevpn_facts zevpn_dev_target(ifindex_t ifindex, vni_t vni);
+
+/*
+ * The last call of zebra's EVPN end: every binding still live ends, the
+ * requester classes end with no callback, later requests are refused and
+ * later results dropped.
+ */
+extern void zevpn_adapter_terminate(void);
+
+/*
+ * Tagged dataplane requests. A requester class registers once, at start,
+ * with the function its results go to: the class number, 0 when the table
+ * is full or zebra ends (the requester then has no class). Each request
+ * gets an id of its class, never 0, and its one result goes to result
+ * with that id, after the result loop's translation and before scripting
+ * and today's dispatch. result may publish again. It must not keep the
+ * context. A NULL result is refused: no class.
+ */
+typedef void (*zevpn_req_result_fn)(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg);
+
+extern uint8_t zevpn_req_register(zevpn_req_result_fn result, void *arg);
+
+/*
+ * A MAC install or delete of class cls (dplane_tagged_mac_ctx() for the
+ * arguments): its id, 0 when it was refused, in which case nothing was
+ * published and no result comes.
+ */
+extern uint32_t zevpn_req_mac(uint8_t cls, enum dplane_op_e op, uint32_t update_flags,
+			      const struct interface *ifp, const struct interface *br_ifp,
+			      vlanid_t vid, const struct ethaddr *mac, vni_t vni,
+			      const struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id);
+
+/* The requester lost interest in id: its result is counted and dropped */
+extern void zevpn_req_forget(uint8_t cls, uint32_t id);
+
+/*
+ * The result loop's routing point: true when ctx carries a class, which
+ * then went to its registration or was counted and dropped. The context
+ * stays the caller's.
+ */
+extern bool zevpn_req_route(struct zebra_dplane_ctx *ctx);
+
+/* Results of cls counted and dropped (cls 0: of no registered class) */
+extern uint64_t zevpn_req_discarded(uint8_t cls);
+/* Ids of cls still owed a result */
+extern uint32_t zevpn_req_held(uint8_t cls);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _ZEBRA_EVPN_ADAPTER_H */

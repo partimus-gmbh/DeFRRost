@@ -290,3 +290,44 @@ EXTRA_DIST += \
 	tests/zebra/test_netlink_dplane.py \
 	tests/zebra/test_lm_plugin.refout \
 	# end
+# the registrations of tagged dataplane requests, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_req
+endif
+tests_zebra_test_zebra_evpn_req_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_req_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_req_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_req_SOURCES = \
+	tests/zebra/test_zebra_evpn_req.c \
+	zebra/zebra_evpn_req.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_req.py \
+	# end
+# the change mark and the device end of an EVPN binding, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_binding
+endif
+tests_zebra_test_zebra_evpn_binding_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_binding_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_binding_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_binding_SOURCES = \
+	tests/zebra/test_zebra_evpn_binding.c \
+	zebra/zebra_evpn_binding.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_binding.py \
+	# end
+# the adapter of zebra's EVPN instances, all of zebra but its main()
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_adapter
+endif
+tests_zebra_test_zebra_evpn_adapter_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_adapter_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_adapter_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_evpn_adapter_SOURCES = tests/zebra/test_zebra_evpn_adapter.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_adapter.py \
+	# end
