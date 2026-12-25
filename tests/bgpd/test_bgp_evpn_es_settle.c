@@ -136,10 +136,20 @@ static void committed(const char *json)
 	exit(2);
 }
 
+/* The VRF of the domain's underlay. Another one than the default takes the EVPN role along. */
+static const char *underlay = "default";
+
+#define OTHER_VRF                                                                                 \
+	",{\"name\":\"OTHER\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}}"
+
+/* only in the instance that has the role */
+#define EVPN_OF_NEIGHBOR ",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}"
+
 /* The configuration of the settings of now. */
 static void configured(void)
 {
 	char bd[EVIS][512], mh[256] = "", all[160] = "", json[2560];
+	const bool moved = strcmp(underlay, "default");
 
 	for (int i = 0; i < EVIS; i++)
 		snprintfrr(bd[i], sizeof(bd[i]),
@@ -153,8 +163,9 @@ static void configured(void)
 		   ",\"evpn\":{\"multihoming\":{\"ead-es-route-evi-limit\":%u,\"ead-evi-send\":\"%s\"%s}}",
 		   now.limit, now.no_evi_send ? "disable" : "enable", all);
 	snprintfrr(json, sizeof(json),
-		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}%s}],\"vpls\":[%s,%s]},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"%s\",\"neighbor\":[{\"address\":\"%s\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
-		   mh, bd[0], bd[1], addresses[now.router], NEIGHBOR);
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{\"vxlan\":{}}%s}],\"vpls\":[%s,%s]},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"%s\",\"neighbor\":[{\"address\":\"%s\",\"remote-as\":65001%s}]}},{\"name\":\"RED\",\"type\":\"tenant\"}%s]}",
+		   underlay, mh, bd[0], bd[1], addresses[now.router], NEIGHBOR,
+		   moved ? "" : EVPN_OF_NEIGHBOR, moved ? OTHER_VRF : "");
 	committed(json);
 }
 
@@ -724,6 +735,20 @@ static bool events_go_on(size_t count, unsigned int steps)
 	return true;
 }
 
+/* A commit takes the domain and its settings away. Its VNIs are still the kernel's. */
+static void domain_goes(void)
+{
+	char json[512];
+
+	snprintfrr(json, sizeof(json),
+		   "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{\"address\":\"%s\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
+		   NEIGHBOR);
+	committed(json);
+	drain();
+	bgp_model_evpn_rd_pass_due();
+	drain();
+}
+
 /*
  * The domain goes in one commit and comes in another, and with it the EVPN role
  * and the settings, which were not the defaults. zebra has said nothing of the
@@ -732,19 +757,12 @@ static bool events_go_on(size_t count, unsigned int steps)
 static bool domain_comes_back(void)
 {
 	static const size_t before[] = { 0, 19, 22, 9 }, behind[] = { 14, 9, 10 };
-	char json[512];
 
 	if (!runs(before, array_size(before)))
 		return false;
 	for (int i = 0; i < EVIS; i++)
 		happens(&(struct event_of){ .kind = VNI_GOES, .value = i });
-	snprintfrr(json, sizeof(json),
-		   "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{\"address\":\"%s\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
-		   NEIGHBOR);
-	committed(json);
-	drain();
-	bgp_model_evpn_rd_pass_due();
-	drain();
+	domain_goes();
 	if (own_paths(base->rib[AFI_L2VPN][SAFI_EVPN])) {
 		printf("a route is out without the domain\n");
 		return false;
@@ -754,6 +772,42 @@ static bool domain_comes_back(void)
 	configured();
 	vni_comes(1);
 	return runs(behind, array_size(behind));
+}
+
+/*
+ * The EVPN role goes to another instance in the commit that takes the limit
+ * back, while the segment has a fragment for each of its EVIs: under the limit
+ * of now one fragment has them all.
+ */
+static bool limit_goes_with_the_role(void)
+{
+	static const size_t before[] = { 0, 9, 10, 17 };
+	unsigned int fragments, evis;
+	struct bgp_evpn_es *es;
+
+	if (!runs(before, array_size(before)))
+		return false;
+	es = bgp_evpn_es_find(&segment);
+	given("a fragment for each EVI", es && listcount(es->es_frag_list) == EVIS);
+
+	/* the neighbor has no EVPN in an instance without the role */
+	from->connection->status = Idle;
+	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
+	now.limit = 128;
+	underlay = "OTHER";
+	configured();
+	given("another instance has the role", bgp_get_evpn() && bgp_get_evpn() != base);
+	es = bgp_evpn_es_find(&segment);
+	given("the segment of the one before", !!es);
+	fragments = listcount(es->es_frag_list);
+	evis = listcount(es->es_evi_list);
+	printf("%u EVIs of the segment in %u fragments\n", evis, fragments);
+
+	underlay = "default";
+	configured();
+	given("the role is back", bgp_get_evpn() == base);
+	drain();
+	return evis == EVIS && fragments == 1;
 }
 
 static void process_start(void)
@@ -834,12 +888,15 @@ int main(int argc, char **argv)
 	}
 	start_over();
 	check("the domain goes and comes back", domain_comes_back());
+	start_over();
 	check("every event behind every other one", events_go_on(EVENTS_OF_OURS, 2000));
 	for (size_t i = 0; i < array_size(foreign); i++) {
 		start_over();
 		check(foreign[i].name, runs(foreign[i].order, foreign[i].n));
 	}
 	check("the same with the routes of the neighbor", events_go_on(EVENTS, 2000));
+	start_over();
+	check("the limit of a fragment goes with the role", limit_goes_with_the_role());
 	printf("paths in one row at most: %u\n", multipath_most);
 	check("no multipath in the table of the segment", !multipath_left && multipath_most == 1);
 	process_stop();
