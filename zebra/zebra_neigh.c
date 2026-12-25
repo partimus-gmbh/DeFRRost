@@ -630,14 +630,6 @@ static void zebra_neigh_flood_row(const struct zebra_dplane_ctx *ctx, struct int
 	vni_t vni = dplane_ctx_mac_get_vni(ctx);
 	struct ipaddr vtep;
 
-	/* a bridge that is told and not there yet: the instance reads the group behind it */
-	if (IS_ZEBRA_IF_BRIDGE_SLAVE(vxlan_if) && !zif->brslave_info.br_if) {
-		if (IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("%s AF_BRIDGE IF %s(%u) brIF %u - no bridge master",
-				   dplane_op2str(dplane_ctx_get_op(ctx)), vxlan_if->name,
-				   vxlan_if->ifindex, zif->brslave_info.bridge_ifindex);
-		return;
-	}
 	if (!dplane_ctx_mac_get_dst_present(ctx) || !is_zero_mac(dplane_ctx_mac_get_addr(ctx)))
 		return;
 	/* the kernel names no VNI that is the device's own */
