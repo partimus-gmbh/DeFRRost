@@ -14,6 +14,10 @@
  * route as it is selected. A difference between them is in the shows for as long
  * as it lasts, and in the log once when it comes, changes and ends.
  *
+ * The outcome for each EVI goes to zebra in one message for each segment and turn,
+ * with the number zebra gave the EVI, and again when it is another one. The
+ * messages are read as zebra reads them.
+ *
  * The events come as in the daemon: a commit, what zebra says of the segment,
  * and UPDATE octets through the parsers.
  */
@@ -78,9 +82,11 @@ struct says {
 /* the stand-ins                                                      */
 /* ------------------------------------------------------------------ */
 
+static bool zebra_there = true;
+
 bool __wrap_bgp_zebra_evpn_connected(void)
 {
-	return true;
+	return zebra_there;
 }
 
 void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
@@ -96,11 +102,6 @@ int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nextho
 	return 1;
 }
 
-enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
-{
-	return ZCLIENT_SEND_SUCCESS;
-}
-
 /* What a case stands on, not under test: without it the case says nothing. */
 static void given(const char *what, bool holds)
 {
@@ -108,6 +109,55 @@ static void given(const char *what, bool holds)
 		return;
 	printf("setup failed: %s\n", what);
 	exit(2);
+}
+
+/*
+ * What zebra was told of the segment: "peer" for each VTEP and "100 not 7" for each
+ * word, the last being its number. " | " is between two messages.
+ */
+static char told_zebra[1024];
+/* so many messages go out before the connection breaks, below 0: it holds */
+static int messages_left = -1;
+static enum zclient_send_status sent_as = ZCLIENT_SEND_SUCCESS;
+
+static void words_read(struct stream *s)
+{
+	static const char *const words[] = { "none", "not", "forwarder" };
+	struct zapi_evpn_es_role role;
+	uint16_t count;
+	esi_t esi;
+
+	stream_get(&esi, s, sizeof(esi));
+	given("the words are of the segment", !memcmp(&esi, &segment, sizeof(esi)));
+	for (count = stream_getw(s); count; count--) {
+		given("a word can be read", zapi_evpn_es_role_decode(s, &role));
+		snprintfrr(told_zebra + strlen(told_zebra), sizeof(told_zebra) - strlen(told_zebra),
+			   "%u %s %" PRIu64 "%s", role.name.wire.vni, words[role.word],
+			   role.number, count > 1 ? ", " : "");
+	}
+	given("nothing is behind the last word", STREAM_READABLE(s) == 0);
+}
+
+enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
+{
+	struct zmsghdr hdr;
+	struct stream *s;
+
+	if (!messages_left)
+		return ZCLIENT_SEND_FAILURE;
+	messages_left--;
+	s = stream_dup(zclient->obuf);
+	given("the message has a header", zapi_parse_header(s, &hdr));
+	if (hdr.command == ZEBRA_EVPN_ES_ROLE || hdr.command == ZEBRA_REMOTE_ES_VTEP_ADD) {
+		if (told_zebra[0])
+			strlcat(told_zebra, " | ", sizeof(told_zebra));
+		if (hdr.command == ZEBRA_EVPN_ES_ROLE)
+			words_read(s);
+		else
+			strlcat(told_zebra, "peer", sizeof(told_zebra));
+	}
+	stream_free(s);
+	return sent_as;
 }
 
 /* the lines of the log that name the segment */
@@ -463,6 +513,7 @@ static void start_over(void)
 	settled();
 	mismatch_lines = other_lines = 0;
 	last_line[0] = '\0';
+	told_zebra[0] = '\0';
 }
 
 /* the settings in the ES route */
@@ -849,6 +900,314 @@ static bool evis_in_a_range(void)
 	return configured(df) && elected(0, ABOVE, US) && elected(1, US, ABOVE);
 }
 
+/* a preference that no other node reads is configured all the same */
+static bool preference_without_effect(void)
+{
+	static const struct {
+		const char *setting;
+		bool without;
+	} of[] = {
+		{ "\"algorithm\":\"modulo\",\"preference\":300", true },
+		{ "\"algorithm\":\"hrw\",\"preference\":300", true },
+		{ "\"algorithm\":\"preference\",\"preference\":300", false },
+		{ "\"algorithm\":\"lowest-preference\",\"preference\":300", false },
+	};
+	bool right = true;
+	struct vty *vty;
+	char *all;
+
+	for (size_t i = 0; i < array_size(of); i++) {
+		given("the preference 300", configured(of[i].setting));
+		vty = vty_new();
+		vty->type = VTY_TERM;
+		bgp_evpn_df_es_show(vty, bgp_evpn_es_find(&segment));
+		all = buffer_getstr(vty->obuf);
+		right &= strstr(all, "preference 300") &&
+			 !!strstr(all, "(without effect)") == of[i].without;
+		XFREE(MTYPE_TMP, all);
+		vty_close(vty);
+	}
+	return right;
+}
+
+/* what zebra is told of the EVIs */
+
+/* zebra was told this since the last call */
+static bool zebra_heard(const char *want)
+{
+	const bool right = strmatch(told_zebra, want);
+
+	if (!right)
+		printf("zebra heard \"%s\", not \"%s\"\n", told_zebra, want);
+	told_zebra[0] = '\0';
+	return right;
+}
+
+/* zebra has the segment, with the number of its life. It says so again when its port moves. */
+static void zebra_names_segment(uint64_t number, bool up)
+{
+	struct ipaddr itself;
+
+	str2ipaddr(US, &itself);
+	bgp_evpn_local_es_add(base, &segment, itself, up, number, false);
+}
+
+static void zebra_names_evi(int i, uint64_t number, bool held)
+{
+	const struct zapi_evpn_es_evi told = { .number = number, .held = held };
+
+	bgp_evpn_local_es_evi_add(base, &segment, vnis[i], &told);
+}
+
+/* The segment comes with both EVIs, as on a port that was given one. */
+static void segment_comes(bool held)
+{
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	told_zebra[0] = '\0';
+	zebra_names_segment(5, true);
+	zebra_names_evi(0, 6, held);
+	zebra_names_evi(1, 7, held);
+	settled();
+}
+
+/* The segment waits for the routes of the others: they had their time. */
+static bool wait_ends(void)
+{
+	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct event over = { .arg = es };
+	void (*func)(struct event *event);
+
+	if (!es->t_df_wait) {
+		printf("the segment does not wait\n");
+		return false;
+	}
+	func = es->t_df_wait->func;
+	event_cancel(&es->t_df_wait);
+	func(&over);
+	settled();
+	return true;
+}
+
+static bool waits(void)
+{
+	return bgp_evpn_es_find(&segment)->t_df_wait;
+}
+
+/* bgpd's connection to zebra ends, and one to a zebra that has just started comes */
+static void zebra_restarts(void)
+{
+	zebra_there = false;
+	bgp_evpn_df_mark_all();
+	settled();
+	given("nothing is said without a zebra", !told_zebra[0]);
+	messages_left = -1;
+	zebra_there = true;
+	bgp_evpn_mh_zebra_mark_stale();
+	bgp_evpn_df_mark_all();
+	settled();
+}
+
+/* Room for one word in a message, NULL: as much as there was */
+static struct stream *narrow_buffer(struct stream *was)
+{
+	struct stream *s = bgp_zclient->obuf;
+
+	if (was)
+		stream_free(s);
+	bgp_zclient->obuf =
+		was ? was
+		    : stream_new(ZEBRA_HEADER_SIZE + sizeof(esi_t) + 2 + ZAPI_EVPN_ES_ROLE_MAX);
+	return s;
+}
+
+static const struct says above_us = { .alg = 2, .pref = 40000 };
+static const struct says below_us = { .alg = 2, .pref = 7 };
+
+static bool said_behind_the_wait(void)
+{
+	segment_comes(false);
+	if (!zebra_heard("") || !wait_ends() || !zebra_heard("100 forwarder 6, 200 forwarder 7"))
+		return false;
+	/* a node that comes takes over, one that goes gives back, without another wait */
+	node_says(ABOVE, &above_us, 1, false);
+	if (!zebra_heard("peer | 100 not 6, 200 not 7"))
+		return false;
+	node_goes(ABOVE);
+	return zebra_heard("100 forwarder 6, 200 forwarder 7") && !waits();
+}
+
+static bool said_not_at_once(void)
+{
+	node_says(ABOVE, &above_us, 1, false);
+	segment_comes(false);
+	/* the peer with the segment, and again in front of the first word */
+	return zebra_heard("peer | peer | 100 not 6, 200 not 7") && wait_ends() && zebra_heard("");
+}
+
+static bool said_when_it_changes(void)
+{
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	bgp_evpn_df_mark_all();
+	settled();
+	if (!zebra_heard("") || !configured("\"preference\":300") || !zebra_heard(""))
+		return false;
+	/* one of two */
+	evi[0] = 10;
+	evi[1] = 11;
+	node_says(ABOVE, &below_us, 1, false);
+	told_zebra[0] = '\0';
+	return configured("\"evi-range\":[{\"start\":11,\"end\":11}]") && zebra_heard("200 not 7");
+}
+
+static bool said_for_the_life(void)
+{
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	/* the port goes down: another life of all, and this node's route goes */
+	zebra_names_segment(8, false);
+	settled();
+	if (!zebra_heard("100 not 8, 200 not 8"))
+		return false;
+	zebra_names_segment(8, true);
+	settled();
+	if (!zebra_heard("100 forwarder 8, 200 forwarder 8"))
+		return false;
+	/* one EVI goes and comes, the other one is named again as it is and gets its word again */
+	bgp_evpn_local_es_evi_del(base, &segment, vnis[0]);
+	zebra_names_evi(0, 9, false);
+	zebra_names_evi(1, 7, false);
+	settled();
+	return zebra_heard("100 none 8 | 200 forwarder 8, 100 forwarder 9") && !waits();
+}
+
+static bool said_in_two_messages(void)
+{
+	struct stream *wide = narrow_buffer(NULL);
+	bool right;
+
+	segment_comes(false);
+	right = wait_ends() && zebra_heard("100 forwarder 6 | 200 forwarder 7");
+	bgp_evpn_df_mark_all();
+	settled();
+	right = right && zebra_heard("");
+	narrow_buffer(wide);
+	return right;
+}
+
+/* A word that waits in the buffer of the socket is said. */
+static bool said_into_the_buffer(void)
+{
+	bool right;
+
+	segment_comes(false);
+	sent_as = ZCLIENT_SEND_BUFFERED;
+	right = wait_ends() && zebra_heard("100 forwarder 6, 200 forwarder 7");
+	sent_as = ZCLIENT_SEND_SUCCESS;
+	bgp_evpn_df_mark_all();
+	settled();
+	return right && zebra_heard("");
+}
+
+static bool said_until_the_connection_breaks(void)
+{
+	struct stream *wide = narrow_buffer(NULL);
+	bool right;
+
+	segment_comes(false);
+	messages_left = 1;
+	right = wait_ends() && zebra_heard("100 forwarder 6");
+	zebra_restarts();
+	/* it has not named the segment, and then one EVI of it */
+	right = right && zebra_heard("");
+	zebra_names_segment(1, true);
+	zebra_names_evi(1, 2, false);
+	settled();
+	right = right && zebra_heard("200 forwarder 2");
+	zebra_names_evi(0, 3, false);
+	settled();
+	right = right && zebra_heard("100 forwarder 3") && !waits();
+	narrow_buffer(wide);
+	return right;
+}
+
+static bool said_to_a_new_zebra(void)
+{
+	node_says(ABOVE, &below_us, 1, false);
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	zebra_restarts();
+	if (!zebra_heard(""))
+		return false;
+	/* the same numbers as before: the count began anew */
+	zebra_names_segment(5, true);
+	zebra_names_evi(0, 6, false);
+	settled();
+	if (!zebra_heard("peer | 100 forwarder 6"))
+		return false;
+	/* what it does not name went with the one before */
+	bgp_evpn_mh_zebra_sweep_stale(base);
+	settled();
+	return zebra_heard("200 none 7") && !waits();
+}
+
+static bool said_no_more(void)
+{
+	segment_comes(false);
+	/* one EVI goes before a word for it went out */
+	bgp_evpn_local_es_evi_del(base, &segment, vnis[0]);
+	settled();
+	return zebra_heard("100 none 6") && wait_ends() && zebra_heard("200 forwarder 7");
+}
+
+static bool said_nothing_at_the_end(void)
+{
+	bool right;
+
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	bm->terminating = true;
+	bgp_evpn_local_es_evi_del(base, &segment, vnis[0]);
+	settled();
+	right = zebra_heard("");
+	bm->terminating = false;
+	return right;
+}
+
+/* zebra has the words of the bgpd before: nothing is waited for with them, and all are said. */
+static bool said_behind_a_restart(void)
+{
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	told_zebra[0] = '\0';
+	zebra_names_segment(5, true);
+	zebra_names_evi(0, 6, true);
+	zebra_names_evi(1, 7, false);
+	if (!bgp_evpn_df_words_unsaid())
+		return false;
+	settled();
+	return zebra_heard("100 forwarder 6") && !bgp_evpn_df_words_unsaid() && wait_ends() &&
+	       zebra_heard("200 forwarder 7");
+}
+
+static bool said_when_updates_leave(void)
+{
+	bool right;
+
+	base->main_peers_update_hold = true;
+	segment_comes(false);
+	right = !waits() && zebra_heard("");
+	base->main_peers_update_hold = false;
+	bgp_evpn_df_ask();
+	settled();
+	return right && wait_ends() && zebra_heard("100 forwarder 6, 200 forwarder 7");
+}
+
 static void process_start(void)
 {
 	struct in_addr no_group = {};
@@ -925,6 +1284,19 @@ int main(int argc, char **argv)
 		{ "the EVIs in a range", evis_in_a_range },
 		{ "the EVIs without a number", evis_without_a_number },
 		{ "the EVIs by their VLAN", evis_by_vlan },
+		{ "a preference without effect is shown as one", preference_without_effect },
+		{ "zebra is told behind the wait", said_behind_the_wait },
+		{ "zebra is told at once that another node forwards", said_not_at_once },
+		{ "zebra is told when a word is another one", said_when_it_changes },
+		{ "zebra is told for the life it named", said_for_the_life },
+		{ "zebra is told in two messages", said_in_two_messages },
+		{ "zebra is told into the socket's buffer", said_into_the_buffer },
+		{ "the connection breaks between two EVIs", said_until_the_connection_breaks },
+		{ "a new zebra is told what it names", said_to_a_new_zebra },
+		{ "an EVI goes before its word", said_no_more },
+		{ "the end of bgpd takes nothing back", said_nothing_at_the_end },
+		{ "a new bgpd says the words of the one before", said_behind_a_restart },
+		{ "the wait begins when updates may leave", said_when_updates_leave },
 	};
 
 	model_process_startup();

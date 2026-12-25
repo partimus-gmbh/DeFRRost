@@ -40,5 +40,18 @@ for case in [
     "the EVIs in a range",
     "the EVIs without a number",
     "the EVIs by their VLAN",
+    "a preference without effect is shown as one",
+    "zebra is told behind the wait",
+    "zebra is told at once that another node forwards",
+    "zebra is told when a word is another one",
+    "zebra is told for the life it named",
+    "zebra is told in two messages",
+    "zebra is told into the socket's buffer",
+    "the connection breaks between two EVIs",
+    "a new zebra is told what it names",
+    "an EVI goes before its word",
+    "the end of bgpd takes nothing back",
+    "a new bgpd says the words of the one before",
+    "the wait begins when updates may leave",
 ]:
     TestBgpEvpnEsElect.okfail(case)
