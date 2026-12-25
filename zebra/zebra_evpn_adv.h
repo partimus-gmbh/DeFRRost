@@ -30,9 +30,9 @@ extern "C" {
  * point also sees an address delete completed.
  *
  * Every route carries the static flag (MAC Mobility sticky, seq 0) and no
- * Default Gateway community. Only an EVPN announced to bgpd is
- * reconciled: the VNI-up path replays the desired set once the EVPN is
- * announced again.
+ * Default Gateway community. The MACs and addresses of the sets are the
+ * node's in zebra's tables whether bgpd has the EVPN or not, only their
+ * routes wait: the EVPN's announcement replays the desired set.
  */
 
 struct zebra_evpn;
@@ -84,6 +84,13 @@ void zebra_evpn_adv_cleanup(struct zebra_evpn *zevpn);
 void zebra_evpn_adv_schedule(struct zebra_evpn *zevpn, bool replay);
 void zebra_evpn_adv_schedule_vni(vni_t vni, bool commit);
 void zebra_evpn_adv_schedule_all(bool commit);
+
+/*
+ * Whose an address or a MAC is has to be known before a host with it is
+ * looked at or told: a pass that is due for the EVPN runs now. It can change
+ * and free MACs and neighbors, none may be held over it.
+ */
+void zebra_evpn_adv_settle(const struct zebra_evpn *zevpn);
 
 /*
  * Note whether the bridge domain advertises MAC/IP routes now

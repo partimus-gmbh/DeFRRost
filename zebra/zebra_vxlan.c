@@ -4470,6 +4470,7 @@ int zebra_vxlan_handle_kernel_neigh_update(struct interface *ifp, struct interfa
 			   local_inactive ? "local_inactive " : "", dp_static ? "peer_sync " : "",
 			   zevpn->vni);
 
+	zebra_evpn_adv_settle(zevpn);
 	/* Is this about a local neighbor or a remote one? */
 	if (!is_own)
 		return zebra_evpn_local_neigh_update(zevpn, ifp, ip, macaddr,
@@ -4945,6 +4946,7 @@ int zebra_vxlan_local_mac_add_update(struct interface *ifp,
 				zevpn->vni, zevpn);
 		return -1;
 	}
+	zebra_evpn_adv_settle(zevpn);
 	if (zebra_vxlan_mac_is_irb(zevpn, macaddr, ifp, "ADD"))
 		return 0;
 
@@ -6050,7 +6052,7 @@ static void zevpn_tenant_follow(struct zebra_evpn *zevpn, void *arg)
 	struct interface *svi = zevpn->binding->svi_if;
 
 	if (svi && zebra_evpn_svi_bind(zevpn, svi) && zevpn->binding->vxlan_if &&
-	    if_is_operative(zevpn->binding->vxlan_if) && !zebra_evpn_full_read_ahead())
+	    if_is_operative(zevpn->binding->vxlan_if))
 		zebra_evpn_send_add_to_client(zevpn);
 	zebra_evpn_l3vni_membership_sync(zevpn);
 	zebra_evpn_subnets_sync(zevpn);
@@ -6819,9 +6821,9 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 		zebra_rib_queue_evpn_client_gone(client);
 		/*
 		 * The EVPN state belongs to bgpd's asynchronous session: it
-		 * sends the mode and the remote MACs and VTEPs. The synchronous one (the label manager) owns
-		 * none of it: its close, a GR-less client by
-		 * DYNAMIC_CLIENT_GR_DISABLED(), would clean it all up while
+		 * sends the remote MACs and VTEPs. The synchronous one (the
+		 * label manager) owns none of it: its close, a GR-less client
+		 * by DYNAMIC_CLIENT_GR_DISABLED(), would clean it all up while
 		 * the owner is alive (and it can close after a restarted
 		 * bgpd's new session had its replay).
 		 */

@@ -27,6 +27,7 @@
 #include <linux/if.h>
 #include <linux/neighbour.h>
 #include <linux/rtnetlink.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 
 #include "lib/command.h"
@@ -187,15 +188,34 @@ int __wrap_zebra_evpn_del(struct zebra_evpn *zevpn)
 	return __real_zebra_evpn_del(zevpn);
 }
 
-/* a commit runs the finish of each bridge domain too, which has its settings */
+/* a commit runs the finish of each VRF, domain and bridge domain too, which has its settings */
 static bool vpls_finishes;
+
+/* The finish of each entry of the list at path, a path names all of them */
+static void finish_each(struct lyd_node *tree, const char *path)
+{
+	const struct nb_node *node = nb_node_find(path);
+	struct nb_cb_apply_finish_args args = { .tree = tree };
+	struct ly_set *entries;
+	uint32_t i;
+
+	if (lyd_find_xpath(tree, path, &entries)) {
+		printf("cannot look for %s\n", path);
+		exit(1);
+	}
+	for (i = 0; i < entries->count; i++) {
+		args.dnode = entries->dnodes[i];
+		node->cbs.apply_finish(&args);
+	}
+	ly_set_free(entries, NULL);
+}
 
 /* A commit's declaration, given to zebra as the backend gives it a tree. */
 static void declare_json(const char *json)
 {
 	const struct nb_node *node = nb_node_find("/frr-services:services/evpn");
 	struct nb_cb_apply_finish_args args = { .deleted = true };
-	struct lyd_node *tree = NULL, *vpls;
+	struct lyd_node *tree = NULL;
 
 	/* unvalidated: the model refuses subnet routes without a tenant */
 	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0,
@@ -206,13 +226,10 @@ static void declare_json(const char *json)
 	}
 	args.tree = tree;
 	node->cbs.apply_finish(&args);
-	node = nb_node_find("/frr-services:services/vpls");
-	vpls = vpls_finishes ? yang_dnode_get(tree, "/frr-services:services/vpls") : NULL;
-	for (; vpls; vpls = vpls->next) {
-		if (!strmatch(vpls->schema->name, "vpls"))
-			continue;
-		args = (struct nb_cb_apply_finish_args){ .dnode = vpls, .tree = tree };
-		node->cbs.apply_finish(&args);
+	if (vpls_finishes) {
+		finish_each(tree, "/frr-vrf:vrf");
+		finish_each(tree, "/frr-services:services/domain");
+		finish_each(tree, "/frr-services:services/vpls");
 	}
 	lyd_free_all(tree);
 }
@@ -312,6 +329,15 @@ static struct interface *vxlan_new(const char *name, vni_t vni, vlanid_t vid, bo
 	link_told(vx);
 	zebra_vxlan_if_add(vx);
 	return vx;
+}
+
+/* A link message changed what chgflags says of the device */
+static void vxlan_changed(struct interface *vx, uint16_t chgflags)
+{
+	struct zebra_vxlan_if_update_ctx ctx = { .chgflags = chgflags };
+
+	link_told(vx);
+	zebra_vxlan_if_update(vx, &ctx);
 }
 
 static void vxlan_free(struct interface *vx)
@@ -1005,6 +1031,16 @@ static void check_bgpd_has(const char *name, vni_t vni, const char *want)
 	zebra_settle();
 	bgpd_bd_text(vni, got, sizeof(got));
 	check(name, got, want);
+}
+
+/* Whether bgpd has the host of vni: "02:00:00:00:01:01", an address behind it or none */
+static void check_bgpd_host(const char *name, vni_t vni, const char *host, const char *want)
+{
+	char got[1024];
+
+	zebra_settle();
+	bgpd_bd_text(vni, got, sizeof(got));
+	check(name, strstr(got, host) ? "there" : "not there", want);
 }
 
 static struct zserv *bgpd_session(void)
@@ -1935,6 +1971,565 @@ static void silent_bgpd_rows(void)
 	kernel_reads_end();
 	check_dones("bgpd is silent: that answers it", first, "done");
 	check_kernel_reads("bgpd is silent: no third one", 0);
+}
+
+/* What happens to the device of a VNI, or to its SVI, before the configuration is whole */
+enum early {
+	EARLY_UP,
+	EARLY_AGAIN,
+	EARLY_MOVED,
+	EARLY_SVI_UP,
+	EARLY_SVI_DOWN,
+	EARLY_SVI_VRF,
+	EARLY_ASKED,
+	EARLY_GONE,
+};
+
+static const char *const early_names[] = {
+	[EARLY_UP] = "it goes down and up",
+	[EARLY_AGAIN] = "it is told again",
+	[EARLY_MOVED] = "it comes to the bridge once more",
+	[EARLY_SVI_UP] = "the SVI comes up",
+	[EARLY_SVI_DOWN] = "the SVI goes down",
+	[EARLY_SVI_VRF] = "the SVI comes to another VRF",
+	[EARLY_ASKED] = "bgpd asks for the VNI",
+	[EARLY_GONE] = "it goes",
+};
+static enum early early;
+
+static void early_event(struct interface *vx, struct interface *svi)
+{
+	switch (early) {
+	case EARLY_UP:
+		vxlan_up(vx, false);
+		vxlan_up(vx, true);
+		break;
+	case EARLY_AGAIN:
+		zebra_vxlan_if_add(vx);
+		break;
+	case EARLY_MOVED:
+		vxlan_changed(vx, ZEBRA_VXLIF_MASTER_CHANGE | ZEBRA_VXLIF_MASTER_UP);
+		break;
+	case EARLY_SVI_UP:
+		svi_up(svi, true);
+		break;
+	case EARLY_SVI_DOWN:
+		svi_up(svi, false);
+		break;
+	case EARLY_SVI_VRF:
+		if_update_to_new_vrf(svi, BLUE_ID);
+		zebra_vxlan_svi_vrf_changed(svi, false);
+		break;
+	case EARLY_ASKED:
+		bgpd_ask_l2vni(102);
+		break;
+	case EARLY_GONE:
+		vxlan_free(vx);
+		break;
+	}
+}
+
+/*
+ * bgpd is there and the configuration is not whole: an instance a device's
+ * event made is told by the read behind the configuration, once and with its
+ * host, whatever happens to the device until then.
+ */
+static void early_rows(void)
+{
+	struct interface *vx, *svi;
+	unsigned int first;
+	const char *want;
+	char name[160];
+
+	host_port = port_new();
+	zrouter.mgmt_config_ready = false;
+	declare_as("dc", "U", true, "", BD("bd1", "101") "," BD("bd2", "102"));
+	zebra_settle();
+	first = sent_count();
+	/* the SVI first: its own coming up finds no instance */
+	svi = svi_new("svi12", 12, RED_ID, "10.1.0.254/24");
+	if (early == EARLY_SVI_UP)
+		svi_up(svi, false);
+	vx = vxlan_new("vx102", 102, 12, false);
+	mac_told(12, 1);
+	neigh_told(svi, 1);
+	zebra_settle();
+	early_event(vx, svi);
+	/* no carrier: a VNI bgpd may have of the zebra before this one goes */
+	want = early == EARLY_UP || early == EARLY_GONE ? "VNI gone" : "";
+	snprintfrr(name, sizeof(name), "early, %s: bgpd is not told of it", early_names[early]);
+	check_hosts(name, first, 102, want);
+	mac_told(12, 2);
+	snprintfrr(name, sizeof(name), "early, %s: nor of a host behind it", early_names[early]);
+	check_hosts(name, first, 102, want);
+	first = sent_count();
+	configuration_read();
+	kernel_reads_end();
+	snprintfrr(name, sizeof(name), "early, %s: told behind the configuration, once",
+		   early_names[early]);
+	check_told(name, first, early == EARLY_GONE ? "" : "start 102");
+	snprintfrr(name, sizeof(name), "early, %s: bgpd has the host", early_names[early]);
+	check_bgpd_host(name, 102, "02:00:00:00:01:02",
+			early == EARLY_GONE ? "not there" : "there");
+}
+
+/* ------------------------------------------------------------------ */
+/* the gateway's own address                                          */
+/* ------------------------------------------------------------------ */
+
+/* The anycast gateway 10.1.0.1 of bd1, on the SVI of VLAN 11, which has the set's MAC */
+#define GATEWAY_BD                                                                                \
+	BD_JSON("bd1",                                                                            \
+		"\"vrf\":\"RED\",\"irb\":{\"anycast\":[{\"name\":\"gw\","                         \
+		"\"mac\":\"02:00:00:00:00:0b\",\"ipv4\":[\"10.1.0.1\"]}]},",                      \
+		"dc", "101", "")
+#define GATEWAY "02:00:00:00:00:0b 10.1.0.1 sticky"
+
+/* What bgpd was told of the gateway's address or MAC from first on, in the order it was told */
+static void check_gateway(const char *name, unsigned int first, const char *want)
+{
+	char got[1024] = "";
+	const struct sent *m;
+	unsigned int i;
+
+	zebra_settle();
+	for (i = first; i < sent_count(); i++) {
+		m = sent_at(i);
+		if (!strstr(m->host, " 10.1.0.1") && !strstr(m->host, ":0b"))
+			continue;
+		snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%s%s%s",
+			   got[0] ? ", " : "", m->command == ZEBRA_MACIP_ADD ? "+" : "-", m->host);
+	}
+	check(name, got, want);
+}
+
+/* when the kernel tells that a host has the gateway's address */
+enum claim {
+	/* zebra has done all it had to do */
+	CLAIM_SETTLED,
+	/* the read of the tables has begun, and nothing ran since */
+	CLAIM_AT_ONCE,
+	/* a bgpd is there and has the VNI, the gateway was declared just now */
+	CLAIM_DECLARED,
+	/* the host had it first, the gateway was declared behind it */
+	CLAIM_BEFORE,
+};
+
+static const char *const claim_names[] = {
+	[CLAIM_SETTLED] = "behind the read",
+	[CLAIM_AT_ONCE] = "in front of all else",
+	[CLAIM_DECLARED] = "right behind the commit",
+	[CLAIM_BEFORE] = "before the commit",
+};
+static enum claim claim;
+
+/*
+ * A host has the address of the anycast gateway. The address is the gateway's
+ * before the host is looked at and before bgpd is told anything, also where no
+ * bgpd is there yet: no host with it is ever told.
+ */
+static void gateway_rows(void)
+{
+	bool late = claim == CLAIM_DECLARED || claim == CLAIM_BEFORE;
+	struct zebra_evpn *zevpn;
+	struct interface *svi;
+	struct zebra_neigh *n;
+	unsigned int first;
+	char name[160];
+	struct ipaddr ip = { .ipa_type = IPADDR_V4 };
+
+	inet_pton(AF_INET, "10.1.0.1", &ip.ipaddr_v4);
+	vpls_finishes = true;
+	host_port = port_new();
+	if (claim != CLAIM_DECLARED)
+		bgpd_disconnect(bgpd_session());
+	vxlan_new("vx101", 101, 11, false);
+	svi = svi_new("svi11", 11, RED_ID, "10.1.0.1/24");
+	declare(late ? RED_BD("bd1", "101") : GATEWAY_BD);
+	if (claim != CLAIM_AT_ONCE) {
+		kernel_reads_end();
+		host_reads_end(0);
+		zebra_settle();
+	}
+	first = sent_count();
+	if (claim == CLAIM_DECLARED)
+		declare(GATEWAY_BD);
+	mac_told(11, 1);
+	neigh_told(svi, 1);
+	if (claim == CLAIM_BEFORE)
+		declare(GATEWAY_BD);
+	if (claim != CLAIM_DECLARED) {
+		bgpd_connect();
+		bgpd_ask_all();
+		kernel_reads_end();
+	}
+	snprintfrr(name, sizeof(name), "gateway, a host has its address %s: it alone is told",
+		   claim_names[claim]);
+	check_gateway(name, first, "+" GATEWAY);
+	zevpn = zebra_evpn_lookup(101);
+	n = zebra_evpn_neigh_lookup(zevpn, &ip);
+	snprintfrr(name, sizeof(name), "gateway, a host has its address %s: it is the gateway's",
+		   claim_names[claim]);
+	check(name, n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB) ? "yes" : "no", "yes");
+	snprintfrr(name, sizeof(name), "gateway, a host has its address %s: the host's MAC",
+		   claim_names[claim]);
+	check_bgpd_host(name, 101, "02:00:00:00:01:01", "there");
+}
+
+/* What brings the host up in the turn of zebra in which the gateway is declared */
+enum turn {
+	TURN_NEIGH,
+	TURN_MAC,
+	TURN_ALL,
+	TURN_ONE,
+	TURN_SVI,
+};
+
+static const char *const turn_names[] = {
+	[TURN_NEIGH] = "the neighbor of a MAC it has",
+	[TURN_MAC] = "the MAC of a neighbor it has",
+	[TURN_ALL] = "a new bgpd asks for all",
+	[TURN_ONE] = "a new bgpd asks for the VNI",
+	[TURN_SVI] = "the SVI is told before the first bgpd asks",
+};
+static enum turn turn;
+
+/*
+ * The gateway is declared, and before zebra ran what the commit left to do
+ * something else has it look at the host with the gateway's address or tell it.
+ */
+static void gateway_turn_rows(void)
+{
+	unsigned int first, i;
+	struct interface *svi;
+	bool told = false;
+	char name[160];
+
+	vpls_finishes = true;
+	host_port = port_new();
+	if (turn == TURN_SVI)
+		bgpd_disconnect(bgpd_session());
+	vxlan_new("vx101", 101, 11, false);
+	svi = svi_new("svi11", 11, RED_ID, "10.1.0.1/24");
+	declare(RED_BD("bd1", "101"));
+	kernel_reads_end();
+	host_reads_end(0);
+	zebra_settle();
+	if (turn != TURN_NEIGH)
+		neigh_told(svi, 1);
+	if (turn != TURN_MAC)
+		mac_told(11, 1);
+	zebra_settle();
+	if (turn == TURN_ALL || turn == TURN_ONE)
+		bgpd_disconnect(bgpd_session());
+	if (turn == TURN_ALL || turn == TURN_ONE || turn == TURN_SVI)
+		bgpd_connect();
+	first = sent_count();
+	declare(GATEWAY_BD);
+	switch (turn) {
+	case TURN_NEIGH:
+		neigh_told(svi, 1);
+		break;
+	case TURN_MAC:
+		mac_told(11, 1);
+		break;
+	case TURN_ALL:
+		bgpd_ask_all();
+		kernel_reads_end();
+		break;
+	case TURN_ONE:
+		bgpd_ask_l2vni(101);
+		break;
+	case TURN_SVI:
+		svi_up(svi, true);
+		break;
+	}
+	zebra_settle();
+	for (i = first; i < sent_count(); i++)
+		told |= sent_at(i)->command == ZEBRA_MACIP_ADD &&
+			strmatch(sent_at(i)->host, "02:00:00:00:01:01 10.1.0.1");
+	snprintfrr(name, sizeof(name),
+		   "gateway just declared, %s: no host is told with its address", turn_names[turn]);
+	check(name, told ? "told" : "not told", "not told");
+	snprintfrr(name, sizeof(name), "gateway just declared, %s: bgpd has the gateway",
+		   turn_names[turn]);
+	check_bgpd_host(name, 101, GATEWAY, "there");
+}
+
+/* Without a bgpd the gateway is this node's too, and its end gives the address free. */
+static void gateway_alone_rows(void)
+{
+	struct ipaddr ip = { .ipa_type = IPADDR_V4 };
+	const struct zebra_neigh *n;
+	struct interface *svi;
+
+	inet_pton(AF_INET, "10.1.0.1", &ip.ipaddr_v4);
+	vpls_finishes = true;
+	host_port = port_new();
+	bgpd_disconnect(bgpd_session());
+	vxlan_new("vx101", 101, 11, false);
+	svi = svi_new("svi11", 11, RED_ID, "10.1.0.1/24");
+	declare(GATEWAY_BD);
+	kernel_reads_end();
+	zebra_settle();
+	n = zebra_evpn_neigh_lookup(zebra_evpn_lookup(101), &ip);
+	check("gateway, no bgpd: its address is this node's",
+	      n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB) ? "yes" : "no", "yes");
+	declare(RED_BD("bd1", "101"));
+	zebra_settle();
+	check("gateway, no bgpd: undeclared, it has no neighbor",
+	      zebra_evpn_neigh_lookup(zebra_evpn_lookup(101), &ip) ? "one" : "none", "none");
+	mac_told(11, 1);
+	neigh_told(svi, 1);
+	bgpd_connect();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_bgpd_has("gateway, no bgpd: a host has the address then", 101, BGPD_HOST1);
+}
+
+/*
+ * Every order of what happens around the start of a bridge domain with an
+ * anycast gateway, a host with the gateway's address and a bgpd. Each order is
+ * run by processes that fork where two orders part, what they find goes into
+ * memory they share.
+ */
+enum start_event {
+	START_DEVICE,	/* the VXLAN device comes */
+	START_CHANGE,	/* it goes down and up */
+	START_GONE,	/* it goes */
+	START_HOST,	/* the kernel tells a host with the gateway's address */
+	START_GATEWAY,	/* a commit declares the gateway */
+	START_COMPLETE, /* the configuration is whole */
+	START_BGPD,	/* a bgpd connects and asks for everything */
+	START_READ,	/* the kernel's tables are read */
+	START_RUN,	/* zebra runs what is due: elsewhere nothing runs between two events */
+	START_EVENTS,
+};
+
+static const char *const start_names[START_EVENTS] = {
+	[START_DEVICE] = "device",    [START_CHANGE] = "device changes",
+	[START_GONE] = "device goes", [START_HOST] = "host",
+	[START_GATEWAY] = "gateway",  [START_COMPLETE] = "configuration whole",
+	[START_BGPD] = "bgpd asks",   [START_READ] = "tables read",
+	[START_RUN] = "zebra runs",
+};
+
+enum start_rule {
+	RULE_VNI_EARLY,
+	RULE_HOST_OF_GATEWAY,
+	RULE_HOST_EARLY,
+	RULE_AT_THE_END,
+	RULE_RAN,
+	START_RULES,
+};
+
+static const char *const start_rules[START_RULES] = {
+	[RULE_VNI_EARLY] = "no VNI is told before the configuration is whole",
+	[RULE_HOST_OF_GATEWAY] = "no host with the gateway's address is told",
+	[RULE_HOST_EARLY] = "no host is told before its VNI",
+	[RULE_AT_THE_END] = "at the end bgpd has the VNI, the gateway and the host's MAC",
+	[RULE_RAN] = "each order ran to its end",
+};
+
+/* how many events an order has at most, what did not come by then comes at its end */
+#define START_LEN 5
+
+/* shared by all processes: the number of orders and the shortest one that breaks each rule */
+static struct start_found {
+	unsigned int orders;
+	struct {
+		unsigned int len;
+		char text[512];
+	} broken[START_RULES];
+} *start_found;
+
+static struct {
+	enum start_event seq[START_LEN];
+	unsigned int n;
+	struct interface *vx, *svi;
+	bool gateway, told;
+} start;
+
+static void start_broken(enum start_rule rule, const char *what)
+{
+	char *text = start_found->broken[rule].text;
+	size_t size = sizeof(start_found->broken[rule].text);
+	unsigned int i;
+
+	if (start_found->broken[rule].len && start_found->broken[rule].len <= start.n)
+		return;
+	start_found->broken[rule].len = start.n;
+	text[0] = '\0';
+	for (i = 0; i < start.n; i++)
+		csnprintfrr(text, size, "%s%s", i ? ", " : "", start_names[start.seq[i]]);
+	csnprintfrr(text, size, ": %s", what);
+}
+
+static void start_sent(const struct sent *m)
+{
+	if (m->command == ZEBRA_VNI_ADD && m->vni == 101) {
+		start.told = true;
+		if (!zrouter.mgmt_config_ready)
+			start_broken(RULE_VNI_EARLY, m->text);
+	} else if (m->command == ZEBRA_VNI_DEL && m->vni == 101) {
+		start.told = false;
+	} else if (m->command == ZEBRA_MACIP_ADD) {
+		if (!start.told)
+			start_broken(RULE_HOST_EARLY, m->host);
+		if (start.gateway && strmatch(m->host, "02:00:00:00:01:01 10.1.0.1"))
+			start_broken(RULE_HOST_OF_GATEWAY, m->host);
+	}
+}
+
+static bool start_may(enum start_event ev)
+{
+	unsigned int i;
+
+	/* a turn of zebra comes again, but not behind another one, the rest once */
+	if (ev == START_RUN)
+		return start.n && start.seq[start.n - 1] != START_RUN;
+	for (i = 0; i < start.n; i++)
+		if (start.seq[i] == ev && ev != START_DEVICE)
+			return false;
+	switch (ev) {
+	case START_DEVICE:
+		return !start.vx;
+	case START_CHANGE:
+	case START_GONE:
+	case START_HOST:
+		return start.vx;
+	case START_READ:
+		return kernel_reads_out();
+	case START_GATEWAY:
+	case START_COMPLETE:
+	case START_BGPD:
+	case START_RUN:
+	case START_EVENTS:
+		break;
+	}
+	return true;
+}
+
+static void start_happens(enum start_event ev)
+{
+	switch (ev) {
+	case START_DEVICE:
+		start.vx = vxlan_new("vx101", 101, 11, false);
+		break;
+	case START_CHANGE:
+		vxlan_up(start.vx, false);
+		vxlan_up(start.vx, true);
+		break;
+	case START_GONE:
+		vxlan_free(start.vx);
+		start.vx = NULL;
+		break;
+	case START_HOST:
+		mac_told(11, 1);
+		neigh_told(start.svi, 1);
+		break;
+	case START_GATEWAY:
+		start.gateway = true;
+		declare_as("dc", "U", true, "", GATEWAY_BD);
+		break;
+	case START_COMPLETE:
+		configuration_read();
+		break;
+	case START_BGPD:
+		bgpd_connect();
+		bgpd_ask_all();
+		break;
+	case START_READ:
+		kernel_reads_end();
+		break;
+	case START_RUN:
+		zebra_settle();
+		break;
+	case START_EVENTS:
+		break;
+	}
+}
+
+static bool start_was(enum start_event ev)
+{
+	unsigned int i;
+
+	for (i = 0; i < start.n; i++)
+		if (start.seq[i] == ev)
+			return true;
+	return false;
+}
+
+/* What did not happen yet does, then bgpd has what this node has. */
+static void start_ends(void)
+{
+	char got[1024];
+
+	if (!start_was(START_GATEWAY))
+		start_happens(START_GATEWAY);
+	if (!start.vx)
+		start_happens(START_DEVICE);
+	if (!start_was(START_COMPLETE))
+		start_happens(START_COMPLETE);
+	if (!start_was(START_BGPD))
+		start_happens(START_BGPD);
+	start_happens(START_HOST);
+	zebra_settle();
+	kernel_reads_end();
+	zebra_settle();
+	bgpd_bd_text(101, got, sizeof(got));
+	if (strncmp(got, "there", strlen("there")) || !strstr(got, GATEWAY) ||
+	    !strstr(got, "02:00:00:00:01:01") || strstr(got, "02:00:00:00:01:01 10.1.0.1"))
+		start_broken(RULE_AT_THE_END, got);
+}
+
+/* Each order that goes on from here, in a process of its own */
+static void start_orders(void)
+{
+	enum start_event ev;
+	int status;
+	pid_t pid;
+
+	for (ev = 0; ev < START_EVENTS; ev++) {
+		if (!start_may(ev))
+			continue;
+		pid = fork();
+		if (!pid) {
+			start.seq[start.n++] = ev;
+			start_happens(ev);
+			if (start.n < START_LEN)
+				start_orders();
+			start_found->orders++;
+			start_ends();
+			_exit(0);
+		}
+		if (pid < 0 || waitpid(pid, &status, 0) != pid || status)
+			start_broken(RULE_RAN, start_names[ev]);
+	}
+}
+
+static void every_start_rows(void)
+{
+	enum start_rule rule;
+	char name[160];
+
+	start_found = mmap(NULL, sizeof(*start_found), PROT_READ | PROT_WRITE,
+			   MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	assert(start_found != MAP_FAILED);
+	vpls_finishes = true;
+	host_port = port_new();
+	bgpd_disconnect(bgpd_session());
+	zrouter.mgmt_config_ready = false;
+	declare_as("dc", "U", true, "", RED_BD("bd1", "101"));
+	start.svi = svi_new("svi11", 11, RED_ID, "10.1.0.1/24");
+	zebra_settle();
+	sent_hook = start_sent;
+	start_orders();
+	printf("%u orders\n", start_found->orders);
+	for (rule = 0; rule < START_RULES; rule++) {
+		snprintfrr(name, sizeof(name), "every start: %s", start_rules[rule]);
+		check(name, start_found->broken[rule].text, "");
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -3001,6 +3596,56 @@ static bool neighbor_on(const struct interface *ifp)
 }
 
 /*
+ * The kernel tells the neighbor of a peer's host, as zebra wrote it before,
+ * when the address is a host's of this node by now, or the gateway's (of_gateway).
+ */
+static bool of_gateway;
+
+static void own_neighbor_late_rows(void)
+{
+	struct ipaddr ip = { .ipa_type = IPADDR_V4 };
+	struct ethaddr mac = remote_mac;
+	struct zebra_neigh *n;
+	struct interface *svi;
+	unsigned int first;
+	char name[160];
+
+	inet_pton(AF_INET, "10.1.0.1", &ip.ipaddr_v4);
+	vpls_finishes = true;
+	host_port = port_new();
+	vxlan_new("vx101", 101, 11, false);
+	svi = svi_new("svi11", 11, RED_ID, "10.1.0.1/24");
+	declare(of_gateway ? GATEWAY_BD : RED_BD("bd1", "101"));
+	remote_told(101);
+	queue_settle();
+	if (!of_gateway) {
+		mac_told(11, 1);
+		neigh_told(svi, 1);
+	}
+	zebra_settle();
+	first = sent_count();
+	row_new(ROW_NEIGH, svi, 0);
+	zebra_vxlan_handle_kernel_neigh_update(svi, bridge, &ip, &mac, NUD_NOARP, true, false,
+					       false, false);
+	snprintfrr(name, sizeof(name),
+		   "a peer's neighbor told late, %s: the address is this node's",
+		   of_gateway ? "the gateway" : "a host");
+	n = zebra_evpn_neigh_lookup(zebra_evpn_lookup(101), &ip);
+	check(name,
+	      n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) &&
+			      !CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)
+		      ? "yes"
+		      : "no",
+	      "yes");
+	snprintfrr(name, sizeof(name), "a peer's neighbor told late, %s: the peer's row goes",
+		   of_gateway ? "the gateway" : "a host");
+	check(name, neighbor_on(svi) ? "there" : "gone", "gone");
+	snprintfrr(name, sizeof(name), "a peer's neighbor told late, %s: bgpd is told nothing",
+		   of_gateway ? "the gateway" : "a host");
+	check_hosts(name, first, 101, "");
+}
+
+/*
  * The bridge filters and the VNI has no VLAN, so zebra has no SVI for its
  * hosts and writes no neighbor for a new one. The bridge itself has one of
  * the same address, which the kernel learned or an operator made: it stays,
@@ -3861,6 +4506,17 @@ int main(int argc, char **argv)
 	in_child("nobody asks: ran to the end", nobody_asks_rows);
 	in_child("asked early: ran to the end", many_asked_early_rows);
 	in_child("bgpd is silent: ran to the end", silent_bgpd_rows);
+	for (early = EARLY_UP; early <= EARLY_GONE; early++)
+		in_child("early: ran to the end", early_rows);
+	for (claim = CLAIM_SETTLED; claim <= CLAIM_BEFORE; claim++)
+		in_child("gateway: ran to the end", gateway_rows);
+	for (turn = TURN_NEIGH; turn <= TURN_SVI; turn++)
+		in_child("gateway just declared: ran to the end", gateway_turn_rows);
+	in_child("gateway, no bgpd: ran to the end", gateway_alone_rows);
+	in_child("every start: ran to the end", every_start_rows);
+	in_child("a peer's neighbor told late: ran to the end", own_neighbor_late_rows);
+	of_gateway = true;
+	in_child("a peer's neighbor told late: ran to the end", own_neighbor_late_rows);
 	in_child("domain gone: ran to the end", domain_gone_rows);
 	in_child("read fails: ran to the end", read_fails_rows);
 	in_child("host read fails: ran to the end", host_read_fails_rows);

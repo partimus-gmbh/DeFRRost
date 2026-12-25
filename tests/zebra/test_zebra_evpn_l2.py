@@ -378,7 +378,65 @@ for case in [
 ]:
     TestZebraEvpnL2.okfail(case)
 
+for event in [
+    "it goes down and up",
+    "it is told again",
+    "it comes to the bridge once more",
+    "the SVI comes up",
+    "the SVI goes down",
+    "the SVI comes to another VRF",
+    "bgpd asks for the VNI",
+    "it goes",
+]:
+    for case in [
+        "bgpd is not told of it",
+        "nor of a host behind it",
+        "told behind the configuration, once",
+        "bgpd has the host",
+    ]:
+        TestZebraEvpnL2.okfail("early, %s: %s" % (event, case))
+    TestZebraEvpnL2.okfail("early: ran to the end")
+
+for claim in [
+    "behind the read",
+    "in front of all else",
+    "right behind the commit",
+    "before the commit",
+]:
+    for case in ["it alone is told", "it is the gateway's", "the host's MAC"]:
+        TestZebraEvpnL2.okfail("gateway, a host has its address %s: %s" % (claim, case))
+    TestZebraEvpnL2.okfail("gateway: ran to the end")
+
+for turn in [
+    "the neighbor of a MAC it has",
+    "the MAC of a neighbor it has",
+    "a new bgpd asks for all",
+    "a new bgpd asks for the VNI",
+    "the SVI is told before the first bgpd asks",
+]:
+    for case in ["no host is told with its address", "bgpd has the gateway"]:
+        TestZebraEvpnL2.okfail("gateway just declared, %s: %s" % (turn, case))
+    TestZebraEvpnL2.okfail("gateway just declared: ran to the end")
+
 for case in [
+    "gateway, no bgpd: its address is this node's",
+    "gateway, no bgpd: undeclared, it has no neighbor",
+    "gateway, no bgpd: a host has the address then",
+    "gateway, no bgpd: ran to the end",
+    "every start: no VNI is told before the configuration is whole",
+    "every start: no host with the gateway's address is told",
+    "every start: no host is told before its VNI",
+    "every start: at the end bgpd has the VNI, the gateway and the host's MAC",
+    "every start: each order ran to its end",
+    "every start: ran to the end",
+    "a peer's neighbor told late, a host: the address is this node's",
+    "a peer's neighbor told late, a host: the peer's row goes",
+    "a peer's neighbor told late, a host: bgpd is told nothing",
+    "a peer's neighbor told late: ran to the end",
+    "a peer's neighbor told late, the gateway: the address is this node's",
+    "a peer's neighbor told late, the gateway: the peer's row goes",
+    "a peer's neighbor told late, the gateway: bgpd is told nothing",
+    "a peer's neighbor told late: ran to the end",
     "domain gone: every bridge domain ends",
     "domain gone: none is left",
     "domain gone: the read that ran is not complete",

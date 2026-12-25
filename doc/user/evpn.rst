@@ -3577,9 +3577,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    is a number that changes exactly when the VNI or the tenant changes or
    the instance is declared anew, a change of the Linux VRF keeps it. The
    state is ``live``, or ``pending`` with the first reason that holds: the
-   domain's, ``declaration not applied`` (the mode is not model mode),
-   ``transport disabled``, then for an L2 instance ``not admitted``, ``no
-   carrier`` (no VXLAN device carries the VNI), ``several carriers`` (with
+   domain's, ``transport disabled``, then for an L2 instance ``not admitted``,
+   ``no carrier`` (no VXLAN device carries the VNI), ``several carriers`` (with
    their count), ``sole carrier linked in another namespace``, ``no EVPN
    VRF``, ``no instance``, ``carrier down``,
    ``carrier not a bridge port``, ``no access VLAN`` (the carrier's bridge

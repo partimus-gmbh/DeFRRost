@@ -402,6 +402,7 @@ void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn)
 	/* as a full read announces it (zevpn_l2_replay()) */
 	if (!zif || !if_is_operative(ifp) || !zif->brslave_info.br_if)
 		return;
+	zebra_evpn_adv_settle(zevpn);
 	/*
 	 * The ES-EVIs and the hosts: a first add sends them. After it a READY
 	 * ES-EVI is sent again, which no evaluation does (the flag does not
@@ -968,6 +969,17 @@ bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 		return false;
 	}
 
+	/*
+	 * Whether bgpd may be told of a VNI is asked here alone, whichever
+	 * event asks for it. The full read tells each one, with its hosts.
+	 */
+	if (zebra_evpn_full_read_ahead()) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u: a full read is still to begin, not announced",
+				   zevpn->vni);
+		return false;
+	}
+
 	if (!zevpn->pair.held) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("VNI %u waits for the bridge of its device, not announced",
@@ -1017,6 +1029,9 @@ bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 	zserv_send_message(client, s);
 
 	if (!CHECK_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP)) {
+		/* a new instance has no host yet, and needs no pass of its own */
+		if (zebra_neigh_db_count(zevpn->neigh_table) || hashcount(zevpn->mac_table))
+			zebra_evpn_adv_settle(zevpn);
 		SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
 		/* once the EVPN is sent the ES-EVIs can also be replayed
 		 * to BGP
@@ -1029,6 +1044,7 @@ bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 		 * out before, and the read of the kernel that follows finds them
 		 * unchanged. The IRB routes come with zebra_evpn_adv's replay.
 		 */
+		zebra_evpn_adv_schedule(zevpn, true /* replay */);
 		zebra_evpn_adv_mac_ip_changed(zevpn);
 		zebra_evpn_send_mac_list_to_client(zevpn);
 		zebra_evpn_send_neigh_to_client(zevpn);

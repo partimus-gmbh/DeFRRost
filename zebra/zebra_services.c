@@ -1966,7 +1966,8 @@ static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, 
 	if (hold && !cb)
 		return ZSVC_ADV_DISABLED;
 	state = zsvc_vpls_gate(vpls, dom);
-	if (state != ZSVC_ADV_ADVERTISED)
+	/* cb is told what the node holds, also while EVPN is not ready for the VNI */
+	if (state != ZSVC_ADV_ADVERTISED && !(cb && state == ZSVC_ADV_EVPN_NOT_READY))
 		return state;
 	svi = zsvc_vpls_svi(vpls);
 
@@ -2446,6 +2447,9 @@ void zsvc_adv_begin(bool all, bool commit)
 bool zsvc_adv_desired(vni_t vni, zsvc_adv_cb cb, void *arg)
 {
 	struct zsvc_vni *v = zsvc_vni_find(vni);
+	/* a set that waits for EVPN is no disagreement, whatever its devices are */
+	bool told = zebra_evpn_adv_vni_ready(vni);
+	enum zsvc_adv_state state;
 	struct zsvc_vpls *vpls;
 	char why[160];
 
@@ -2458,15 +2462,15 @@ bool zsvc_adv_desired(vni_t vni, zsvc_adv_cb cb, void *arg)
 	zsvc_vpls_resolve(vpls);
 	zsvc_apply_learning(vpls);
 
-	zsvc_warn(vpls, "unique", &vpls->unique.warn,
-		  zsvc_set_eval(vpls, -1, cb, arg, why, sizeof(why)), why);
+	state = zsvc_set_eval(vpls, -1, cb, arg, why, sizeof(why));
+	zsvc_warn(vpls, "unique", &vpls->unique.warn, told ? state : ZSVC_ADV_EVPN_NOT_READY, why);
 	for (uint i = 0; i < darr_len(vpls->anycasts); i++) {
 		struct zsvc_anycast *set = &vpls->anycasts[i];
 		char name[ZSVC_NAMSIZ + 8];
 
 		snprintfrr(name, sizeof(name), "anycast %s", set->name);
-		zsvc_warn(vpls, name, &set->warn,
-			  zsvc_set_eval(vpls, i, cb, arg, why, sizeof(why)), why);
+		state = zsvc_set_eval(vpls, i, cb, arg, why, sizeof(why));
+		zsvc_warn(vpls, name, &set->warn, told ? state : ZSVC_ADV_EVPN_NOT_READY, why);
 	}
 	return true;
 }
