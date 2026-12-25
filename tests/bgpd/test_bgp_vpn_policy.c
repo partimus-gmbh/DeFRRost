@@ -279,6 +279,8 @@ static const char *leak[3] = { "", "", "" };
 static bool red_made = true;
 static bool green_made = true;
 static bool default_made = true;
+/* the neighbors of vrf default */
+static bool neighbors_made = true;
 static bool retain = true;
 
 static void l3vpn_text(char *to, size_t size, int inst)
@@ -296,16 +298,19 @@ static const char *tree_text(void)
 {
 	static char text[4096];
 	char inst[3][1024], base[1024];
+	const char *neighbors = "";
 	int i;
 
 	for (i = L_RED; i <= L_GREEN; i++)
 		l3vpn_text(inst[i], sizeof(inst[i]), i);
-	snprintfrr(base, sizeof(base),
-		   ",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"neighbor\":["
-		   "{\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":"
-		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\",\"accept-own\":true}}},"
-		   "{\"address\":\"192.0.2.3\",\"remote-as\":65001,\"address-family\":"
-		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}]%s}",
+	if (neighbors_made)
+		neighbors = ",\"neighbor\":["
+			    "{\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":"
+			    "{\"ipv4-vpn\":{\"admin-state\":\"enable\",\"accept-own\":true}}},"
+			    "{\"address\":\"192.0.2.3\",\"remote-as\":65001,\"address-family\":"
+			    "{\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}]";
+	snprintfrr(base, sizeof(base), ",\"frr-bgp:bgp\":{\"autonomous-system\":65001%s%s}",
+		   neighbors,
 		   retain ? ""
 			  : ",\"address-family\":{\"ipv4-vpn\":{\"retain-all-vpn-routes\":false}}");
 	snprintfrr(text, sizeof(text),
@@ -863,7 +868,7 @@ static void walk_event(const char *when, int start, int event)
 	default_made = false;
 	probe_due(at, "the commit being refused", tree_commit(), true);
 	probe_due(at, "a default instance", bgp_get_default() != NULL, false);
-	probe_due(at, "the instances of the process", listcount(bm->bgp), 3);
+	probe_due(at, "the instances of the process", listcount(bm->bgp), 2);
 	walk_due(at, W_NONE);
 	default_made = true;
 	leak[L_BLUE] = WALK_SOURCE;
@@ -876,8 +881,12 @@ static void import_walk_case(void)
 	int history, state, event;
 
 	leak[L_BLUE] = WALK_SOURCE;
-	tree_setup();
+	/* not used here, and each costs in every commit */
+	green_made = false;
 	for (event = 0; event < E_EVENTS; event++) {
+		/* the neighbors are there where the default instance ends with them */
+		neighbors_made = event == E_DEFAULT_ENDS;
+		tree_setup();
 		probe_call(walk_event_name(event));
 		for (history = 0; history < W_STATES; history++)
 			for (state = 0; state < W_STATES; state++) {
@@ -894,6 +903,7 @@ static void import_walk_case(void)
 		probe_end_case("the import walk", start);
 	}
 	leak[L_RED] = leak[L_BLUE] = "";
+	green_made = true;
 	tree_setup();
 	fixture_find();
 }
