@@ -55,6 +55,9 @@ struct zebra_gr_todo zebra_gr_record_step(struct zebra_gr_record *record, enum z
 	case ZEBRA_GR_ENABLED:
 		record->asked = true;
 		break;
+	case ZEBRA_GR_SESSION_BACK_WITHOUT:
+		record->away = false;
+		fallthrough;
 	case ZEBRA_GR_DISABLED:
 		todo.sweep = EVERY_FAMILY;
 		timer_ends(record, &todo);

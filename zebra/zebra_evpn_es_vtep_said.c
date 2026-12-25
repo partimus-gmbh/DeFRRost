@@ -27,7 +27,7 @@ static void next_hop_ends(struct zevpn_es_vtep_facts *facts)
 
 void zevpn_es_vtep_hear(struct zevpn_es_vtep_facts *facts, const struct zevpn_es_vtep_word *word)
 {
-	const bool gives = !word->ended && word->session >= facts->session;
+	const bool gives = word->session >= facts->session;
 
 	if (gives)
 		facts->session = word->session;

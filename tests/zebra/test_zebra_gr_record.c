@@ -44,8 +44,8 @@ struct state {
 #define NCHOICES (ZEBRA_GR_NEVENTS * ZEBRA_GR_NFAMILIES)
 
 static const char *const event_names[] = {
-	"pending", "complete",	"enabled", "disabled",	 "ends",
-	"back",	   "time over", "end due", "older ends",
+	"pending", "complete", "enabled",   "disabled", "ends",
+	"back",	   "given up", "time over", "end due",	"older ends",
 };
 
 static unsigned int state_number(const struct state *s)
@@ -69,6 +69,7 @@ static bool can_happen(const struct history *h, enum zebra_gr_event event)
 	case ZEBRA_GR_SESSION_ENDS:
 		return !h->away;
 	case ZEBRA_GR_SESSION_BACK:
+	case ZEBRA_GR_SESSION_BACK_WITHOUT:
 		return h->away;
 	case ZEBRA_GR_TIME_OVER:
 		return h->timer;
@@ -96,6 +97,7 @@ static void happens(struct history *h, enum zebra_gr_event event, uint8_t family
 		h->stale = EVERY;
 		break;
 	case ZEBRA_GR_SESSION_BACK:
+	case ZEBRA_GR_SESSION_BACK_WITHOUT:
 		h->away = false;
 		break;
 	case ZEBRA_GR_TIME_OVER:
@@ -137,6 +139,8 @@ static const char *wrong(const struct zebra_gr_record *record, struct history *h
 	if (todo->end_waits != (event == ZEBRA_GR_TIME_OVER))
 		return "the end of a stale time";
 
+	if (event == ZEBRA_GR_SESSION_BACK_WITHOUT && !(todo->ends && todo->sweep == EVERY))
+		return "the next session gave it up and something is kept";
 	if (todo->ends && event != ZEBRA_GR_DISABLED && h->asked)
 		return "the record of a session that asked for it ends";
 	if (h->timer && todo->ends)

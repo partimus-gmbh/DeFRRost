@@ -19,13 +19,10 @@ CASES = [
     "once",
     "a later session has the next hop alone, the ES route stays",
     "a late word of the session before changes nothing",
-    "what a session took back goes when it ended",
-    "nothing comes by its words",
     "the last fact",
     "every order of five events",
     "fault: a word of a later session takes what it does not have",
-    "fault: the words of a session that ended give",
-    "fault: the words of a session that ended are dropped",
+    "fault: a late word of the session before gives",
     "fault: a sweep asks for the last word alone",
 ]
 

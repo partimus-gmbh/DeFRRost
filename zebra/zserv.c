@@ -149,6 +149,7 @@ void zserv_client_delete(struct zserv *client)
 		client->delete_pending = true;
 		return;
 	}
+	zebra_gr_given_up_free(client);
 	XFREE(MTYPE_ZSERV_CLIENT, client);
 }
 

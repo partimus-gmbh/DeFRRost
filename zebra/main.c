@@ -166,6 +166,16 @@ static void sigint(void)
 
 	zebra_dplane_pre_finish();
 
+	/* before the clients: the end of a session takes its routes and groups */
+	if (retain_mode) {
+		zebra_nhg_mark_keep();
+		RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
+			zvrf = vrf->info;
+			if (zvrf)
+				SET_FLAG(zvrf->flags, ZEBRA_VRF_RETAIN);
+		}
+	}
+
 	/* Clean up GR related info. */
 	zebra_gr_stale_client_cleanup();
 
@@ -179,15 +189,6 @@ static void sigint(void)
 	zebra_opaque_finish();
 
 	zebra_ptm_finish();
-
-	if (retain_mode) {
-		zebra_nhg_mark_keep();
-		RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-			zvrf = vrf->info;
-			if (zvrf)
-				SET_FLAG(zvrf->flags, ZEBRA_VRF_RETAIN);
-		}
-	}
 
 	if (zrouter.lsp_process_q)
 		work_queue_free_and_null(&zrouter.lsp_process_q);

@@ -378,13 +378,10 @@ extern void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn);
 extern void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS);
 /*
  * What a session of bgpd says of a VTEP of the segment (zevpn_es_vtep_hear()).
- * flags: ZAPI_ES_VTEP_FLAG_*. zebra_evpn_remote_es_take_back() is for a message
- * whose session ended before zebra got to it: only what it does not have counts.
+ * flags: ZAPI_ES_VTEP_FLAG_*.
  */
 int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t flags,
 			     uint8_t df_alg, uint16_t df_pref, uint32_t session);
-void zebra_evpn_remote_es_take_back(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t flags,
-				    uint32_t session);
 int zebra_evpn_remote_es_del(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t session);
 extern void zebra_evpn_es_evi_show(struct vty *vty, bool uj, int detail);
 extern void zebra_evpn_es_evi_show_vni(struct vty *vty, bool uj,

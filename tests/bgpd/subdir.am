@@ -1899,6 +1899,8 @@ tests_bgpd_test_bgp_gr_vrf_record_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=zclient_capabilities_send \
 	-Wl,--wrap=bgp_config_inprocess \
 	-Wl,--wrap=mgmt_be_client_config_awaited \
+	-Wl,--wrap=cmd_init_config_callbacks \
+	-Wl,--wrap=_event_add_timer \
 	# end
 tests_bgpd_test_bgp_gr_vrf_record_SOURCES = \
 	tests/bgpd/test_bgp_gr_vrf_record.c \

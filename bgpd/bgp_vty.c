@@ -10378,6 +10378,7 @@ static void bgp_config_end_timeout(struct event *t)
 {
 	flog_err(EC_BGP_CONFIG_TIMEOUT, "BGP configuration end timer expired after %d seconds.",
 		 BGP_PRE_CONFIG_MAX_WAIT_SECONDS);
+	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED);
 	bgp_config_finish(t);
 }
 
