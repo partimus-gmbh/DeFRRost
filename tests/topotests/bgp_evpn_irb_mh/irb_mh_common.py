@@ -842,6 +842,17 @@ def case_bum(tgen, what):
     assert n >= 1, out
 
 
+def case_bum_once(tgen):
+    """Each broadcast of h2 into VLAN 100 reaches hm once: leaf2 bridges it
+    onto the segment from its local port, and leaf1, which has it from
+    leaf2, a VTEP of the same segment, does not put it there."""
+    expect(check_es_both, tgen, count=60)
+    set_active(tgen, "leaf2")
+    n, out = bum_dups(tgen)
+    assert n >= 1, out
+    assert n == 1, "hm answered each broadcast of h2 up to %d times: %s" % (n, out)
+
+
 def segment_down_checks(tgen, mode, down, leaf_pings):
     """down has lost the segment: the other leaf has it with no ES peer and
     is DF, the IRB routes of both leaves are unchanged, hm is advertised

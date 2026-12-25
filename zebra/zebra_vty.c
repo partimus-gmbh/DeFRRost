@@ -38,6 +38,7 @@
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_vty_clippy.c"
 #include "zebra/zserv.h"
 #include "zebra/router-id.h"
@@ -2973,6 +2974,18 @@ DEFPY(show_evpn_es_peer, show_evpn_es_peer_cmd,
 	return CMD_SUCCESS;
 }
 
+DEFPY(show_evpn_es_filter, show_evpn_es_filter_cmd,
+      "show evpn es-filter [json$json]",
+      SHOW_STR
+      "EVPN\n"
+      "Kernel filters of the Ethernet Segments\n"
+      JSON_STR)
+{
+	zebra_evpn_mh_dp_show(vty, !!json);
+
+	return CMD_SUCCESS;
+}
+
 DEFPY(show_evpn_es_evi,
       show_evpn_es_evi_cmd,
       "show evpn es-evi [vni (1-16777215)$vni] [detail$detail] [json$json]",
@@ -4621,6 +4634,7 @@ void zebra_vty_init(void)
 	install_element(VIEW_NODE, &show_evpn_l2_nh_cmd);
 	install_element(VIEW_NODE, &show_evpn_es_cmd);
 	install_element(VIEW_NODE, &show_evpn_es_peer_cmd);
+	install_element(VIEW_NODE, &show_evpn_es_filter_cmd);
 	install_element(VIEW_NODE, &show_evpn_es_evi_cmd);
 	install_element(VIEW_NODE, &show_evpn_access_vlan_cmd);
 	install_element(VIEW_NODE, &show_evpn_rmac_vni_mac_cmd);
