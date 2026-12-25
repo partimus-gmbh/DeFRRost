@@ -87,6 +87,12 @@ def run(node, *commands):
         node.cmd_raises(command)
 
 
+def has_sanitizer(leaf):
+    "bgpd is built with the address sanitizer, and takes several times as long."
+    bgpd = os.path.join(leaf.net.daemondir, "bgpd")
+    return leaf.cmd("grep -c __asan_init %s" % bgpd).strip() not in ("", "0")
+
+
 def build_topo(tgen):
     "See the picture above."
     s1 = tgen.add_switch("s1")
