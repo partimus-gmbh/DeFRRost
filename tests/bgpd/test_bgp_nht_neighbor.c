@@ -240,13 +240,13 @@ static struct {
 static unsigned int ntold;
 
 void __wrap_bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
-			       bool has_valid_nexthops)
+			       bool has_valid_nexthops, bool was_up)
 {
 	assert(ntold < array_size(told));
 	told[ntold].connection = connection;
 	told[ntold].up = has_valid_nexthops;
 	ntold++;
-	__real_bgp_fsm_nht_update(connection, peer, has_valid_nexthops);
+	__real_bgp_fsm_nht_update(connection, peer, has_valid_nexthops, was_up);
 }
 
 /* how often the connection was told that its next hop is up, or lost */
@@ -639,6 +639,44 @@ static void rules_case(void)
 		snprintfrr(what, sizeof(what), "%s, after", rules[i].name);
 		check(what, asked(NEIGHBOR, rules[i].connected_after) &&
 				    !asked(NEIGHBOR, !rules[i].connected_after));
+	}
+	end();
+}
+
+/*
+ * The same settings on a session, over a route that is good before and after.
+ * One that resets the session leaves the next attempt to the start timer:
+ * that the next hop is still up is no news for a neighbor that did not wait
+ * for it.
+ */
+static void rules_on_session_case(void)
+{
+	struct peer_connection *connection;
+	struct peer *peer;
+	char what[80];
+	int after;
+
+	begin("each of these settings on a session that is up");
+	for (unsigned int i = 0; i < array_size(rules); i++) {
+		fixture_as(rules[i].instance, rules[i].neighbor);
+		peer = neighbor(NEIGHBOR);
+		starts(peer);
+		session_up(peer);
+		ndialed = 0;
+		changed(rules[i].instance_after, rules[i].neighbor_after, "");
+		events_run();
+		zebra_answers();
+		events_run();
+		connection = neighbor(NEIGHBOR)->connection;
+		after = connection->status;
+		snprintfrr(what, sizeof(what), "%s, it asks by the new rule", rules[i].name);
+		check(what, asked(NEIGHBOR, rules[i].connected_after));
+		snprintfrr(what, sizeof(what), "%s, no dial before the start timer", rules[i].name);
+		check(what, ndialed == 0);
+		snprintfrr(what, sizeof(what), "%s, it stays or the start timer runs",
+			   rules[i].name);
+		check(what, after == Established ||
+				    (after == Idle && event_is_scheduled(connection->t_start)));
 	}
 	end();
 }
@@ -1366,6 +1404,7 @@ int main(void)
 	unchecked_case();
 	instance_check_case();
 	rules_case();
+	rules_on_session_case();
 	instance_many_case();
 	instance_delete_case();
 	loss_beside_change_case();

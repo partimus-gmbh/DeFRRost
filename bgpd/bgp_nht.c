@@ -94,7 +94,11 @@ struct bgp_nht_reach_step bgp_nht_reach_step(enum bgp_nht_reach reach, enum bgp_
 struct bgp_peer_nht_step bgp_peer_nht_step(const struct bgp_peer_nht_facts *facts,
 					   enum bgp_peer_nht_event ev)
 {
-	struct bgp_peer_nht_step step = { .told = facts->told, .ask_again = facts->ask_again };
+	struct bgp_peer_nht_step step = {
+		.told = facts->told,
+		.ask_again = facts->ask_again,
+		.was_up = facts->was_up,
+	};
 	bool lost = facts->known == BGP_NHT_DOWN && facts->told != BGP_NHT_DOWN;
 
 	switch (ev) {
@@ -135,6 +139,8 @@ struct bgp_peer_nht_step bgp_peer_nht_step(const struct bgp_peer_nht_facts *fact
 	case BGP_PEER_NHT_EVENT_MAX:
 		break;
 	}
+	if (step.told != BGP_NHT_UNKNOWN)
+		step.was_up = step.told == BGP_NHT_UP;
 	return step;
 }
 
@@ -142,7 +148,13 @@ enum bgp_nht_reaction bgp_nht_reaction(const struct bgp_nht_listener *listener, 
 {
 	switch (listener->status) {
 	case Idle:
-		return up && listener->may_start ? BGP_NHT_REACT_START : BGP_NHT_REACT_NOTHING;
+		/*
+		 * The start timer runs. Only a next hop that comes is a reason
+		 * to pass it: a session that a setting or a failure ended over
+		 * a good next hop waits for the timer.
+		 */
+		return up && listener->may_start && !listener->was_up ? BGP_NHT_REACT_START
+								      : BGP_NHT_REACT_NOTHING;
 	case Connect:
 		return up ? BGP_NHT_REACT_NOTHING : BGP_NHT_REACT_END;
 	case Active:
@@ -423,19 +435,21 @@ struct bgp_peer_nht_step bgp_peer_nht_event(struct peer *peer, enum bgp_peer_nht
 		.zebra_seen = bgp_zebra_num_connects() != 0,
 		.ask_again = connection->nht_ask_again,
 		.request_queued = event_is_scheduled(peer->t_nht_request),
+		.was_up = peer->nht_was_up,
 	};
 	struct bgp_peer_nht_step step = bgp_peer_nht_step(&facts, ev);
 	bool up = facts.known == BGP_NHT_UP;
 
 	peer->nht_told = step.told;
+	peer->nht_was_up = step.was_up;
 	connection->nht_ask_again = step.ask_again;
 	if (BGP_DEBUG(nht, NHT) && (step.tell || step.tell_incoming))
 		zlog_debug("%s: next hop of peer %s(%s) is %s", __func__, peer->host,
 			   peer->bgp->name_pretty, up ? "up" : "lost");
 	if (step.tell)
-		bgp_fsm_nht_update(connection, peer, up);
+		bgp_fsm_nht_update(connection, peer, up, facts.was_up);
 	if (step.tell_incoming && incoming)
-		bgp_fsm_nht_update(incoming->connection, peer, up);
+		bgp_fsm_nht_update(incoming->connection, peer, up, facts.was_up);
 	return step;
 }
 
@@ -450,6 +464,7 @@ void peer_nh_map(struct peer *peer, struct bgp_nexthop_cache *bnc)
 		event_cancel(&peer->t_nht_request);
 	/* what it was told was about the other entry */
 	bgp_peer_nht_event(peer, BGP_PEER_NHT_LOST);
+	peer->nht_was_up = false;
 	/* and so is the attempt under way */
 	if (peer->connection->status == Connect)
 		peer->connection->nht_ask_again = true;

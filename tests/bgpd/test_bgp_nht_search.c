@@ -259,11 +259,11 @@ static struct told {
 static unsigned int ntold;
 
 void __wrap_bgp_fsm_nht_update(struct peer_connection *connection, struct peer *to,
-			       bool has_valid_nexthops)
+			       bool has_valid_nexthops, bool was_up)
 {
 	assert(ntold < array_size(told));
 	told[ntold++] = (struct told){ connection, has_valid_nexthops };
-	__real_bgp_fsm_nht_update(connection, to, has_valid_nexthops);
+	__real_bgp_fsm_nht_update(connection, to, has_valid_nexthops, was_up);
 }
 
 static unsigned int told_of(const struct peer_connection *connection, bool up)
@@ -309,6 +309,8 @@ enum act {
 
 /* the attempt that runs began without a good next hop, or its neighbor moved */
 static bool owed;
+/* the last word of its entry was that the next hop is up, whatever is known now */
+static bool was_up;
 
 static enum bgp_nht_known known(void)
 {
@@ -633,6 +635,15 @@ static void step_check(enum act act, const struct bgp_nexthop_cache *entry_befor
 		      ndials - dials_before == (now == BGP_NHT_UP));
 }
 
+static unsigned int starts_queued(const struct peer_connection *connection)
+{
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < nqueue; i++)
+		n += queue[i].connection == connection && queue[i].event == BGP_Start;
+	return n;
+}
+
 /* an event of the neighbor's connection is queued. Its request is no part of an attempt */
 static bool attempt_goes_on(void)
 {
@@ -688,6 +699,7 @@ static void world_begins(bool seen)
 	reach[1] = ROUTE;
 	ntold = 0;
 	owed = false;
+	was_up = false;
 }
 
 static uint32_t signature(uint32_t seed)
@@ -702,7 +714,7 @@ static uint32_t signature(uint32_t seed)
 		     !!own->t_nht_retry << 2 | owed << 1 | !!path->nexthop |
 		     needs_connected() << 16;
 	words[n++] = incoming ? incoming->connection->status : 0;
-	words[n++] = peer->nht_told << 8 | is_at(0) << 1 | is_at(1);
+	words[n++] = peer->nht_told << 8 | peer->nht_was_up << 2 | is_at(0) << 1 | is_at(1);
 	words[n++] = zebra_up << 3 | zebra_seen << 2 | vrf_there << 1 | !!peer->nht_entry;
 	words[n++] = reach[0] << 4 | reach[1];
 	frr_each (bgp_nexthop_cache, &red->nexthop_cache_table[AFI_IP], bnc) {
@@ -729,6 +741,7 @@ static void step(enum act act, bool *fits)
 	struct peer_connection *in = incoming ? incoming->connection : NULL;
 	enum bgp_fsm_status status = own->status;
 	unsigned int dials = ndials;
+	unsigned int starts_before = starts_queued(own);
 	bool next_starts = act == TIMER ||
 			   (act == RUN && nqueue && queue[0].connection == own &&
 			    ((queue[0].event == BGP_Start && status == Idle) ||
@@ -753,6 +766,14 @@ static void step(enum act act, bool *fits)
 	else if (own->status == Idle || own->status > Active)
 		owed = false;
 	step_check(act, entry_before, told_before, own, in, dials, starts, requested, settles);
+	if (peer->nht_entry != entry_before)
+		was_up = false;
+	/* a word to an idle connection, whose start timer runs */
+	if (peer->connection == own && status == Idle && own->status == Idle && told_of(own, true))
+		check("only a next hop that comes passes the start timer",
+		      starts_queued(own) == starts_before + !was_up);
+	if (peer->nht_told != BGP_NHT_UNKNOWN)
+		was_up = peer->nht_told == BGP_NHT_UP;
 	entries_check();
 	queue_check();
 	quiet_check();

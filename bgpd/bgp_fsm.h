@@ -106,10 +106,11 @@ enum bgp_fsm_state_progress {
 /*
  * Tell a connection of the neighbor peer, its own or its incoming one, that
  * the next hop is up or lost. State and socket are the connection's, the
- * settings the neighbor's.
+ * settings the neighbor's. was_up: the neighbor knew it as up before, so an
+ * idle connection waits for its start timer.
  */
-extern void bgp_fsm_nht_update(struct peer_connection *connection,
-			       struct peer *peer, bool has_valid_nexthops);
+extern void bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
+			       bool has_valid_nexthops, bool was_up);
 extern void bgp_event(struct event *event);
 extern void bgp_event_stop_with_notify(struct event *event);
 extern int bgp_event_update(struct peer_connection *connection,

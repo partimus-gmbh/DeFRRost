@@ -2491,7 +2491,7 @@ bgp_connect_success_w_delayopen(struct peer_connection *connection)
 
 /* What a connection in status does when it is told about the next hop of the neighbor peer */
 static void bgp_fsm_nht_react(struct peer_connection *connection, struct peer *peer,
-			      enum bgp_fsm_status status, bool up)
+			      enum bgp_fsm_status status, bool up, bool was_up)
 {
 	struct bgp_nht_listener listener = {
 		.status = status,
@@ -2502,6 +2502,7 @@ static void bgp_fsm_nht_react(struct peer_connection *connection, struct peer *p
 		.may_start = bgp_peer_may_start(connection),
 		.ends_at_loss = peer->gtsm_hops == BGP_GTSM_HOPS_CONNECTED ||
 				peer->bgp->fast_convergence,
+		.was_up = was_up,
 	};
 
 	switch (bgp_nht_reaction(&listener, up)) {
@@ -2526,9 +2527,9 @@ static void bgp_fsm_nht_react(struct peer_connection *connection, struct peer *p
 }
 
 void bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
-			bool has_valid_nexthops)
+			bool has_valid_nexthops, bool was_up)
 {
-	bgp_fsm_nht_react(connection, peer, connection->status, has_valid_nexthops);
+	bgp_fsm_nht_react(connection, peer, connection->status, has_valid_nexthops, was_up);
 }
 
 /* TCP connect fail */
@@ -2556,7 +2557,7 @@ bgp_connect_fail(struct peer_connection *connection)
 	 */
 	if (ret == BGP_FSM_SUCCESS && peer->cur_event == TCP_connection_open_failed &&
 	    bgp_peer_nht_event(peer, BGP_PEER_NHT_FAILED).retry)
-		bgp_fsm_nht_react(connection, peer, Active, true);
+		bgp_fsm_nht_react(connection, peer, Active, true, false);
 	return ret;
 }
 

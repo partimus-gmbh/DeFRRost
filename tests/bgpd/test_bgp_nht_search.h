@@ -31,7 +31,7 @@ extern void __wrap__event_add_read_write(const struct xref_eventsched *xref,
 extern void __wrap_event_cancel(struct event **event);
 extern void __wrap_event_cancel_event_ready(struct event_loop *master, void *arg);
 extern void __wrap_bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
-				      bool has_valid_nexthops);
+				      bool has_valid_nexthops, bool was_up);
 
 /* what the linker keeps of the functions wrapped */
 extern void __real__event_add_event(const struct xref_eventsched *xref, struct event_loop *master,
@@ -43,6 +43,6 @@ extern void __real__event_add_read_write(const struct xref_eventsched *xref,
 extern void __real_event_cancel(struct event **event);
 extern void __real_event_cancel_event_ready(struct event_loop *master, void *arg);
 extern void __real_bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
-				      bool has_valid_nexthops);
+				      bool has_valid_nexthops, bool was_up);
 
 #endif /* _FRR_TEST_BGP_NHT_SEARCH_H */
