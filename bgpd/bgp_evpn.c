@@ -35,6 +35,7 @@
 #include "bgpd/bgp_evpn_bd_link.h"
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_gateway_owner.h"
+#include "bgpd/bgp_evpn_handover.h"
 #include "bgpd/bgp_evpn_router_mac.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_ecommunity.h"
@@ -7734,6 +7735,7 @@ void bgp_evpn_map_vni_to_its_rts(struct bgp *bgp, struct evpn_bd *vpn)
 		/* Add VNI to the hash list for this RT. */
 		listnode_add(fq_irt->evis, vpn->evi);
 	}
+	bgp_evpn_handover_targets_changed(vpn);
 }
 
 /*

@@ -256,6 +256,8 @@ struct bgp_evpn_es {
 	struct evpn_df_own df_own;
 	uint64_t df_back;
 	struct event *t_df_back;
+	/* routes of others whose question or answer does not count (bgp_evpn_handover_write()) */
+	uint32_t handover_ignored;
 
 	QOBJ_FIELDS;
 };
@@ -403,6 +405,8 @@ struct bgp_evpn_es_evi {
 	struct ipaddr df_other;
 	/* and its VLAN ID, the number of the EVI unless one is set. 0: none */
 	vlanid_t df_vid;
+	/* [EVI_LOCAL] while the segment is single-active: what it and the others say (bgp_evpn_handover.h) */
+	struct bgp_evpn_handover *handover;
 };
 
 /* PE attached to an ES for a VNI. This entry is created when an EAD-per-ES
@@ -601,6 +605,8 @@ extern int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi);
 extern int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni,
 				     const struct zapi_evpn_es_evi *told);
 extern int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni);
+/* The A-D per EVI route of a local EVI is out as it is now, if it is out at all. */
+extern void bgp_evpn_es_evi_say(struct bgp_evpn_es_evi *es_evi);
 extern enum zclient_send_status bgp_evpn_remote_es_evi_add(struct bgp *bgp, struct evpn_bd *vpn,
 							   const struct prefix_evpn *p,
 							   struct bgp_path_info *pi);

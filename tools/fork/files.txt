@@ -80,6 +80,8 @@ bgpd/bgp_evpn_gateway_judge.c
 bgpd/bgp_evpn_gateway_judge.h
 bgpd/bgp_evpn_gateway_owner.c
 bgpd/bgp_evpn_gateway_owner.h
+bgpd/bgp_evpn_handover.c
+bgpd/bgp_evpn_handover.h
 bgpd/bgp_evpn_hold.c
 bgpd/bgp_evpn_hold.h
 bgpd/bgp_evpn_immutable.c

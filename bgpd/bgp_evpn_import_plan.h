@@ -35,14 +35,16 @@ enum evpn_import_part {
 	/* a tenant's unicast table */
 	EVPN_IMPORT_TENANT,
 	EVPN_IMPORT_SEGMENT,
+	/* no table: what the route says of an EVI as a node of its segment (bgp_evpn_handover.h) */
+	EVPN_IMPORT_MEMBER,
 };
 
 /* Where one copy of a route can stand: the rest of its key is the route's. */
 struct evpn_import_place {
-	/* the bridge domain, tenant or segment, compared as an address alone */
+	/* the bridge domain, tenant, segment or record, compared as an address alone */
 	const void *target;
 	enum evpn_import_part part;
-	/* of an Ethernet A-D route in a bridge domain: its next hop is in the key */
+	/* of an Ethernet A-D route in a bridge domain or a record: its next hop is in the key */
 	struct ipaddr vtep;
 };
 
@@ -78,8 +80,9 @@ struct evpn_import_plan {
 
 /*
  * Orders both arrays. The ends: within a bridge domain the IP table before the
- * MAC table, the bridge domains before the tenants, these before the segment.
- * The steps: the bridge domains, then the tenants, then the segment, and
+ * MAC table, the bridge domains before the tenants, these before the segment,
+ * the records last. The steps: the bridge domains, then the tenants, then the
+ * segment, then the records, and
  * within each the order the places were named in.
  */
 extern struct evpn_import_plan evpn_import_plan(struct evpn_import_want *want, size_t n_want,

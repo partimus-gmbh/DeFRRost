@@ -138,6 +138,12 @@ extern void bgp_evpn_df_es_new(struct bgp_evpn_es *es);
 extern void bgp_evpn_df_es_free(struct bgp_evpn_es *es);
 extern void bgp_evpn_df_evi_free(struct bgp_evpn_es_evi *es_evi);
 
+/*
+ * The number of an EVI in the election: the `evi' of its bridge domain, else its
+ * VLAN ID. 0: it has none, and is elected as 0.
+ */
+extern uint32_t bgp_evpn_df_evi_number(const struct bgp_evpn_es_evi *es_evi);
+
 /* The local half of the EVI ends: so does what zebra was told of it. */
 extern void bgp_evpn_df_evi_end(struct bgp_evpn_es_evi *es_evi);
 

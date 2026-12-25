@@ -21,6 +21,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_first_routes.h"
+#include "bgpd/bgp_evpn_handover.h"
 #include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
@@ -175,11 +176,7 @@ void bgp_evpn_df_confs_set(struct bgp_evpn_df_conf *confs)
 	df_confs_free(was);
 }
 
-/*
- * The number of an EVI in the election: the `evi' of its bridge domain, else its
- * VLAN ID. 0: it has none, and is elected as 0.
- */
-static uint32_t df_evi_number(const struct bgp_evpn_es_evi *es_evi)
+uint32_t bgp_evpn_df_evi_number(const struct bgp_evpn_es_evi *es_evi)
 {
 	const uint32_t evi = bgp_model_evpn_vni_evi(es_evi->vpn->vni);
 
@@ -960,19 +957,21 @@ struct df_finding {
 	bool differs;
 	/* the next hop of another node that forwards, NULL without one */
 	const struct ipaddr *other;
+	/* the number it was elected by */
+	uint32_t number;
 };
 
 /* What this node does for the EVI by the members m. */
 static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df_members *m)
 {
 	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es_evi->es->esi);
-	const uint32_t v = df_evi_number(es_evi);
+	const uint32_t v = bgp_evpn_df_evi_number(es_evi);
 	struct evpn_port_evi_facts facts = {
 		.entry = bgp_evpn_df_entry(&es_evi->es->esi),
 		.first_routes = df_first_routes(m->table_waits),
 		.open = es_evi->df.told == EVPN_DF_WORD_OPEN,
 	};
-	struct df_finding found = {};
+	struct df_finding found = { .number = v };
 	struct evpn_df_answer answer;
 	struct df_routes own;
 
@@ -1335,6 +1334,7 @@ static void df_evi_look(struct df_look *look, struct bgp_evpn_es_evi *es_evi)
 	/* an all-active one waits for it in the beginning of its segment alone */
 	if (look->segment.single_active)
 		df_received_look(look->received, &es_evi->df_wait);
+	bgp_evpn_handover_elected(es_evi, found.number);
 	evpn_df_wait_look(&es_evi->df_wait, &look->es->df_first, look->segment.single_active,
 			  found.stands, df_other_left(es_evi, look->m), &look->received->what,
 			  look->now);
@@ -2405,7 +2405,7 @@ static void df_stand_show(struct vty *vty, const struct bgp_evpn_es_evi *es_evi,
 void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_object *json)
 {
 	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es_evi->es->esi);
-	const uint32_t v = df_evi_number(es_evi);
+	const uint32_t v = bgp_evpn_df_evi_number(es_evi);
 	const bool lowest = conf && df_conf_lowest(conf, v);
 	struct evpn_df_answer answer;
 	json_object *json_df;
@@ -2455,4 +2455,5 @@ void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_
 		df_told_show(vty, es_evi, &m, NULL);
 	}
 	df_members_free(&m);
+	bgp_evpn_handover_evi_show(vty, es_evi, json);
 }
