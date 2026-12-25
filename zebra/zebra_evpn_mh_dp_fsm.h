@@ -757,6 +757,28 @@ struct zevpn_dp_verdict {
 	int64_t seen_to;
 };
 
+/* What the log says of the state of a segment's filters, a pass at a time. */
+struct zevpn_dp_lasting {
+	/* the reason of the last pass, and the passes in a row that had it */
+	enum zevpn_dp_reason_kind kind;
+	ifindex_t device;
+	unsigned int passes;
+	/* what a line was written for last, until the filters are in force */
+	bool said;
+	enum zevpn_dp_reason_kind said_kind;
+	ifindex_t said_device;
+};
+
+/* A state lasts when so many passes in a row gave the same reason for it. */
+#define ZEVPN_DP_LASTING_PASSES 4
+
+/*
+ * The verdict of a pass that has ended. true: the filters are not in force, or
+ * nobody knows, it lasts, and no line has said so yet for this reason.
+ */
+extern bool zevpn_dp_lasting_step(struct zevpn_dp_lasting *lasting,
+				  const struct zevpn_dp_verdict *verdict, bool start_over);
+
 /*
  * Whether the filters of the segment es, one of the view's facts, are in force.
  * Its devices are its port, its bridge, the VXLAN devices there, and each other

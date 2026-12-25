@@ -446,6 +446,24 @@ static struct zevpn_dp_view dp_view(void)
 	};
 }
 
+/* A state that is not in force and lasts gets a line in the log, one for each reason. */
+static void dp_tell_lasting(const struct zevpn_dp_view *view)
+{
+	const struct zevpn_dp_es *fact;
+	struct zevpn_dp_verdict verdict;
+	struct zebra_evpn_es *es;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
+		fact = zebra_evpn_mh_dp_es_of(view->facts, es);
+		if (!fact)
+			continue;
+		zevpn_dp_verdict(&verdict, view, fact, dp.now);
+		if (zevpn_dp_lasting_step(&es->dp_lasting, &verdict, dp.loop.start_over))
+			zebra_evpn_mh_dp_es_log(es, &verdict);
+	}
+}
+
 static void dp_pass_end(void)
 {
 	struct zevpn_dp_loop_event event = { .kind = ZEVPN_DP_LOOP_DECIDED };
@@ -499,6 +517,7 @@ static void dp_pass_end(void)
 		zlog_debug("segment filters: a pass over %u devices took %" PRId64 " us, %u writes",
 			   dp.pass.look_count, dp.pass.ended - dp.pass.began,
 			   (unsigned int)darr_len(plan.writes));
+	dp_tell_lasting(&view);
 	zevpn_dp_sending_begin(&dp.sending, &plan, view.facts);
 	event.plan = &dp.sending.plan;
 	event.facts = view.facts;

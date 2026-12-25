@@ -3050,3 +3050,32 @@ void zevpn_dp_verdict(struct zevpn_dp_verdict *verdict, const struct zevpn_dp_vi
 					       : ZEVPN_DP_ENFORCED;
 	judge_fini(&j);
 }
+
+bool zevpn_dp_lasting_step(struct zevpn_dp_lasting *lasting,
+			   const struct zevpn_dp_verdict *verdict, bool start_over)
+{
+	const struct zevpn_dp_reason *reason = &verdict->reasons[0];
+	bool wrong = verdict->state == ZEVPN_DP_NOT_ENFORCED || verdict->state == ZEVPN_DP_UNKNOWN;
+
+	/* what is in progress says neither that it is over nor that it lasts */
+	if (!start_over || !wrong || !verdict->reason_count) {
+		lasting->passes = 0;
+		if (verdict->state == ZEVPN_DP_ENFORCED || verdict->state == ZEVPN_DP_NONE)
+			lasting->said = false;
+		return false;
+	}
+	if (!lasting->passes || lasting->kind != reason->kind || lasting->device != reason->device)
+		lasting->passes = 0;
+	lasting->kind = reason->kind;
+	lasting->device = reason->device;
+	if (lasting->passes < ZEVPN_DP_LASTING_PASSES)
+		lasting->passes++;
+	if (lasting->passes < ZEVPN_DP_LASTING_PASSES ||
+	    (lasting->said && lasting->said_kind == reason->kind &&
+	     lasting->said_device == reason->device))
+		return false;
+	lasting->said = true;
+	lasting->said_kind = reason->kind;
+	lasting->said_device = reason->device;
+	return true;
+}
