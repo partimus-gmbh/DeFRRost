@@ -715,19 +715,22 @@ void bgp_evpn_df_es_end(struct bgp_evpn_es *es)
 #define DF_BUFFER_LOOK_MS 10
 
 static struct event *t_df_pass;
-/* zebra keeps words that this process cannot replace before its table is complete */
+/* a word, or what may open at all, stands on the table to be complete */
 static bool df_table_awaited;
 
 /* What an entry says once its segment is at the port, for the waits that begin with it. */
 static const struct evpn_df_timer df_begun = { .wait = EVPN_DF_WAIT_RUNS };
 
 /*
- * The peers of this node have sent what they had when its sessions began. So a
- * port that opens has heard of an open one. Nobody watches that: it counts as so.
+ * The peers of this node have sent what they had when its sessions began, and that is
+ * in the tables of the bridge domains. So a port that opens has heard of an open one:
+ * a node with an ES route and no A-D routes there does not serve the EVI, instead of
+ * not being seen yet. Behind a restart it is so once the table has ended its wait.
+ * Nobody watches the peers outside of that: they count as heard.
  */
-static bool df_first_routes_in(void)
+static bool df_first_routes_in(const struct bgp_evpn_es *es)
 {
-	return true;
+	return !df_table_waits(es);
 }
 
 static uint64_t df_now(void)
@@ -915,7 +918,7 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 	const uint32_t v = df_evi_number(es_evi);
 	struct evpn_port_evi_facts facts = {
 		.entry = bgp_evpn_df_entry(&es_evi->es->esi),
-		.first_routes = df_first_routes_in(),
+		.first_routes = df_first_routes_in(es_evi->es),
 	};
 	struct df_finding found = {};
 	struct evpn_df_answer answer;
@@ -949,7 +952,7 @@ static struct evpn_df_tell_facts df_tell_facts(const struct bgp_evpn_es *es)
 {
 	return (struct evpn_df_tell_facts){
 		.single_active = bgp_evpn_df_entry(&es->esi) == EVPN_ES_ENTRY_SINGLE_ACTIVE,
-		.first_routes = df_first_routes_in(),
+		.first_routes = df_first_routes_in(es),
 		.stale = CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE),
 		.rd_awaited = !(es->es_base_frag && es->es_base_frag->rd_held) &&
 			      bgp_model_evpn_rd_pass_waits(),
@@ -1139,7 +1142,7 @@ static struct evpn_port_facts df_port_look(struct bgp_evpn_es *es, bool connecte
 	struct evpn_port_facts facts = {
 		.entry = bgp_evpn_df_entry(&es->esi),
 		.replayed = connected && !bgp_model_evpn_replay_open(),
-		.first_routes = df_first_routes_in(),
+		.first_routes = df_first_routes_in(es),
 	};
 
 	df_received_look(received, &es->port_wait);
