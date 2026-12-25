@@ -3700,6 +3700,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    left the segment and one other node is there, or ``none``: frames are flooded
    then, because nothing says which of the others forwards.
 
+   A segment that is configured and not attached is shown too, with its ``name``
+   and ``attachmentState``, whether other nodes have it or not. In the list its
+   row has the configured interface, and the attachment state as ``State``.
+
    ``redirect`` is ``not enforced``: the kernel does not send the frames of a
    port that goes down to the segment's other nodes by itself. Zebra does it, MAC
    by MAC: the entry of a MAC that another node has too leads to the segment's

@@ -299,8 +299,13 @@ def convert_text(text, path="<text>", skip_invalid_segments=False):
     fres = FileResult(path, text)
     segments = es.read(text)
     entries = None
-    if segments.taken and fres.ok:
-        entries = es.join(segments, split_section(text)[1] or {}, skip_invalid_segments)
+    if segments.taken:
+        try:
+            section = split_section(text)[1] or {}
+        except classic.SectionError:
+            # refused already, the segments are looked at without it
+            section = {}
+        entries = es.join(segments, section, skip_invalid_segments)
     fres.skipped_segments = segments.skipped
     fres.refusals += [r + (False,) for r in sorted(segments.refusals)]
     notes = [

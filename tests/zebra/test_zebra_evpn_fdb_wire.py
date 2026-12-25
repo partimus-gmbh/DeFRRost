@@ -37,6 +37,7 @@ for case in [
     "one node forwards, no group and no nexthop is left",
     "one node forwards, every order of four events",
     "one node forwards, every order of four events at once",
+    "one node forwards, every order of four events, none answered before the last",
 ]:
     TestZebraEvpnFdbWire.okfail(case)
 
@@ -199,6 +200,10 @@ for case in [
     "bridge, the port's row is told to be gone",
     "bridge, the row to the group is told",
     "bridge, a row to another group is told",
+    "bridge, a static row to the group is told",
+    "bridge, a row to the group that does not age is told",
+    "bridge, a row to the group without a mark is told",
+    "bridge, a permanent row to the group is told",
     "bridge, a gateway here has the MAC meanwhile",
     "bridge, the gateway has gone again",
     "bridge, the link is back",

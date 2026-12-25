@@ -84,7 +84,8 @@ extern struct bgp_rd_want bgp_rd_want_of(bool automatic, uint32_t number,
 					 const struct prefix_rd *rd, struct in_addr router_id);
 
 /*
- * One answer per want, no number (1 to max) twice.
+ * One answer per want, no number (1 to max) twice. What the wants name is at
+ * most max too: their numbers, and the starts, which are at least 1.
  *
  * The configuration comes first, automatic before configured, so its answers
  * do not depend on the fragments. Of two that need one number the first in

@@ -969,6 +969,8 @@ struct bgp {
 	/* DB for all local tunnel-ips - used mainly for martian checks
 	   Currently it only has all VxLan tunnel IPs*/
 	struct hash *tip_hash;
+	/* one of them has gone that routes were dropped for */
+	struct event *t_tip_gone;
 
 	/* Static route configuration.  */
 	struct bgp_table *static_routes[AFI_MAX][SAFI_MAX];
