@@ -136,7 +136,8 @@ struct evi {
 	uint8_t last[NODES];
 	/* what a wait for each member began with: enum awaited */
 	uint8_t awaits[NODES];
-	uint8_t pad;
+	/* the last question, also behind its end */
+	uint8_t newest;
 	uint16_t out;
 };
 
@@ -333,7 +334,7 @@ static void evi_hears(struct world *w, unsigned int i, unsigned int j, unsigned 
 		/* it counts from here on, also if it goes before the pass */
 		if (v && (f == e || !node->evi[e].known))
 			node->evi[f].heard |= 1U << j;
-		if (form == WRITTEN_LAST && f == e && v && ASKS(v))
+		if (form == WRITTEN_LAST && f == e && v && ASKS(v) && !ANSWER(v))
 			node->evi[f].last[j] = r;
 	}
 }
@@ -512,6 +513,7 @@ static struct evpn_ho_state state_of(const struct world *w, unsigned int i, unsi
 		.word = 5,
 		.said_at = NOW - (evi->past & SAID ? LONG : 0),
 		.question = asked_with(w, i, e),
+		.last = evi->newest ? number(e, i + 1, evi->newest) : 0,
 		.asked_at = NOW - (evi->past & ASKED ? LONG : 0),
 		.answer = evi->answer ? number(e, evi->whose, evi->answer) : 0,
 		.won_at = evi->won ? NOW - (evi->past & WON ? LONG : 0) : 0,
@@ -608,14 +610,19 @@ static void opens(struct world *w, unsigned int i, unsigned int e,
 	for (unsigned int m = 0; m < row->nodes; m++) {
 		enum evpn_ho_clear by = EVPN_HO_UNHEARD;
 		uint16_t all = 0;
+		bool asks = false;
 		int64_t due;
 
-		for (unsigned int r = 0; r < row->paths; r++)
-			all |= w->node[i].path[m][r][e];
+		for (unsigned int r = 0; r < row->paths; r++) {
+			const uint16_t v = w->node[i].path[m][r][e];
+
+			all |= v;
+			asks |= ASKS(v) && !ANSWER(v);
+		}
 		if (m == i || !(evi->late >> m & 1))
 			continue;
 		/* a node of ours waits for these whatever time it is */
-		if (state && (all & OPENS || ASKS(all) ||
+		if (state && (all & OPENS || asks ||
 			      evpn_ho_clear(state, facts, m, &due) == EVPN_HO_ANSWERED))
 			continue;
 		if (!state)
@@ -657,6 +664,7 @@ static void ends(struct world *w, unsigned int i, unsigned int e)
 	evi->look = was.look;
 	evi->open = was.open;
 	evi->early = was.early;
+	evi->newest = was.newest;
 }
 
 /* an SR OS: it closes when it hears of a better one, and opens 3 s behind its election */
@@ -772,7 +780,9 @@ static bool evi_pass(struct world *w, unsigned int i, unsigned int e)
 		evi->past &= ~WON;
 	if (state.where != EVPN_HO_ASKING)
 		evi->past &= ~ASKED;
-	asks = evi->question = state.question & 0xffff;
+	evi->question = state.question & 0xffff;
+	evi->newest = state.last & 0xffff;
+	asks = out.question & 0xffff;
 	evi->answer = state.answer & 0xffff;
 	evi->whose = (state.answer & EVPN_HO_COUNT_MASK) >> 16;
 	if (node->waits)
@@ -1011,6 +1021,7 @@ static bool happens(struct world *w, unsigned int i, enum event event)
 		for (unsigned int e = 0; e < row->evis; e++) {
 			ends(w, i, e);
 			node->evi[e].word = NONE;
+			node->evi[e].newest = 0;
 			node->evi[e].look = node->zebra;
 			node->evi[e].leaves = 0;
 		}
@@ -1217,7 +1228,8 @@ static bool step(struct world *w, unsigned int i, unsigned int n)
 static uint8_t numbers_in_use(const struct world *w, unsigned int i, unsigned int e)
 {
 	const struct node *node = &w->node[i];
-	uint8_t used = 1U << node->evi[e].question | 1U << ASKS(node->evi[e].out);
+	uint8_t used = 1U << node->evi[e].question | 1U << node->evi[e].newest |
+		       1U << ASKS(node->evi[e].out);
 
 	for (unsigned int j = 0; j < row->nodes; j++) {
 		const struct evi *other = &w->node[j].evi[e];
@@ -1282,6 +1294,8 @@ static void renumber(struct world *w)
 
 			if (evi->question)
 				evi->question = rank(used[e][j], evi->question);
+			if (evi->newest)
+				evi->newest = rank(used[e][j], evi->newest);
 			if (evi->answer)
 				evi->answer = rank(used[e][evi->whose - 1], evi->answer);
 			evi->out = ranked(used[e], j, evi->out);
@@ -1641,7 +1655,7 @@ static void opened_behind_an_answer(struct world *w)
 	struct node *opened = &w->node[0], *asks = &w->node[1];
 	struct evi *evi = &asks->evi[0];
 
-	opened->evi[0].question = 2;
+	opened->evi[0].question = opened->evi[0].newest = 2;
 	opened->evi[0].out = WORD(1, 2, 0, 0);
 	asks->path[0][0][0] = WORD(1, 2, 0, 0);
 	/* the number beside an answer is the last one of the node that gives it */
@@ -1652,7 +1666,7 @@ static void opened_behind_an_answer(struct world *w)
 	es_sends(w, 1, asks->pref + 1);
 	evi->where = EVPN_HO_ASKING;
 	evi->won = 1;
-	evi->question = 1;
+	evi->question = evi->newest = 1;
 	evi->past |= OWN;
 	evi_sends(w, 1, 0, WORD(0, 1, 0, 0));
 	passes(asks);
@@ -1769,7 +1783,16 @@ static const struct row rows[] = {
 	  .same_targets = true,
 	  .events = BOTH(ON(PREFERENCE)),
 	  .count = 1,
-	  .fails = { ONE_NUMBER_FOR_ALL, ANSWERS_ANY_EVI } },
+	  .fails = { ONE_NUMBER_FOR_ALL } },
+	{ .name = "two EVIs with the same route targets, and a VLAN leaves",
+	  .nodes = 2,
+	  .evis = 2,
+	  .paths = 1,
+	  .foreign = -1,
+	  .same_targets = true,
+	  .events = BOTH(ON(VLAN)),
+	  .count = 1,
+	  .fails = { ANSWERS_ANY_EVI } },
 	{ .name = "two reflectors, and one stands",
 	  .nodes = 2,
 	  .evis = 1,

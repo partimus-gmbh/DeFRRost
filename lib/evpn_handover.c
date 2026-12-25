@@ -63,9 +63,30 @@ bool evpn_ho_wanted(const struct evpn_ho_path *path, uint32_t v, bool other_here
 	return !path->mark || evpn_ho_names(path->question) == v || !other_here;
 }
 
+/*
+ * Whether one of paths has the answer to ours, and it was given behind what path says: a
+ * node that answers is closed, so its question with that last number is over. One that
+ * answers for this EVI speaks for another one by a path that names another.
+ */
+static bool evpn_ho_is_over(const struct evpn_ho_path *path, const struct evpn_ho_path *paths,
+			    unsigned int count, uint32_t v, uint64_t ours)
+{
+	for (unsigned int i = 0; path->mark && evpn_ho_asks(ours) && i < count; i++) {
+		if (!paths[i].mark || evpn_ho_names(paths[i].question) != v ||
+		    paths[i].answer != ours)
+			continue;
+		if (evpn_ho_names(path->question) != v ||
+		    (evpn_ho_asks(path->question) && path->question == paths[i].question))
+			return true;
+	}
+	return false;
+}
+
 void evpn_ho_hear(struct evpn_ho_member *member, const struct evpn_ho_path *paths,
 		  unsigned int count, uint32_t v, uint64_t ours)
 {
+	bool answered = false;
+
 	member->here = count;
 	member->heard |= member->here;
 	member->mark = member->p = false;
@@ -73,21 +94,19 @@ void evpn_ho_hear(struct evpn_ho_member *member, const struct evpn_ho_path *path
 
 	for (unsigned int i = 0; i < count; i++) {
 		const struct evpn_ho_path *path = &paths[i];
+		const bool named = path->mark && evpn_ho_names(path->question) == v;
 
 		member->mark |= path->mark;
-		member->p |= path->p;
-		if (!path->mark || evpn_ho_names(path->question) != v)
+		answered |= named && evpn_ho_asks(ours) && path->answer == ours;
+		if (evpn_ho_is_over(path, paths, count, v, ours))
 			continue;
-		if (evpn_ho_asks(path->question) &&
+		member->p |= path->p;
+		if (named && evpn_ho_asks(path->question) && !evpn_ho_asks(path->answer) &&
 		    (!member->question || evpn_ho_later(path->question, member->question)))
 			member->question = path->question;
-		if (evpn_ho_asks(ours) && path->answer == ours)
-			member->answer = ours;
 	}
-	if (member->answer) {
-		member->p = false;
-		member->question = 0;
-	}
+	if (answered && !member->p && !member->question)
+		member->answer = ours;
 }
 
 enum evpn_ho_clear evpn_ho_clear(const struct evpn_ho_state *state,
@@ -240,7 +259,7 @@ static void evpn_ho_wins(struct evpn_ho_state *state, const struct evpn_ho_facts
 	if (state->where == EVPN_HO_CLOSING || state->where == EVPN_HO_CLOSED) {
 		state->unseen = state->where == EVPN_HO_CLOSING;
 		state->where = EVPN_HO_ASKING;
-		state->question = facts->fresh;
+		state->question = state->last = facts->fresh;
 		state->asked_at = facts->now;
 	}
 	if (state->where == EVPN_HO_ASKING && evpn_ho_all_clear(state, facts, out)) {
@@ -289,7 +308,8 @@ void evpn_ho_step(struct evpn_ho_state *state, const struct evpn_ho_facts *facts
 		out->answer = state->answer;
 	}
 	out->p = state->where == EVPN_HO_CLOSING || state->where == EVPN_HO_OPEN || state->unseen;
-	out->question = state->question;
+	/* beside an answer it is the last one, and asks nothing */
+	out->question = evpn_ho_asks(out->answer) ? state->last : state->question;
 }
 
 void evpn_ho_es_step(struct evpn_ho_es *es, const struct evpn_ho_es_facts *facts,

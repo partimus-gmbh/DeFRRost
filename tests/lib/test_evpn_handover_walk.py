@@ -55,6 +55,7 @@ for line in (
     "two nodes start",
     "two EVIs with the same route targets, their routes one by one",
     "planted: all EVIs of a pass ask with one number",
+    "two EVIs with the same route targets, and a VLAN leaves",
     "planted: a question does not name its EVI",
     "two reflectors, and one stands",
     "planted: one path of a member counts",

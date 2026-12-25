@@ -96,7 +96,10 @@ struct evpn_ho_path {
 	bool mark;
 	/* it says that it is open */
 	bool p;
-	/* with the mark. Of the answer 0: there is none */
+	/*
+	 * with the mark. The number of an answer is one that asks (evpn_ho_asks()), or there is
+	 * no answer. Beside an answer question is the last one of that node, and asks nothing
+	 */
 	uint64_t question;
 	uint64_t answer;
 };
@@ -119,7 +122,7 @@ struct evpn_ho_member {
 	bool lower;
 	/* that it asks with, 0: nothing */
 	uint64_t question;
-	/* this node's number, if it answered that one */
+	/* this node's number, if it answered that one and says nothing else */
 	uint64_t answer;
 	/* a path of it was written or ended last */
 	int64_t changed_at;
@@ -127,8 +130,9 @@ struct evpn_ho_member {
 
 /*
  * mark, p, question and answer of a member from all its paths, and whether it is here.
- * One path can be behind another. So what holds a node back counts on any of them. But an
- * answer with the number this node asks with, ours, was given behind all that is old.
+ * One path can be behind another. So what holds a node back counts on any of them, but for
+ * what an answer with the number this node asks with, ours, shows to be over. The answer
+ * counts only if nothing holds back.
  */
 extern void evpn_ho_hear(struct evpn_ho_member *member, const struct evpn_ho_path *paths,
 			 unsigned int count, uint32_t v, uint64_t ours);
@@ -159,6 +163,8 @@ struct evpn_ho_state {
 	uint32_t word;
 	int64_t said_at;
 	uint64_t question;
+	/* the last one it asked with, also when that is over, 0: it never did */
+	uint64_t last;
 	int64_t asked_at;
 	uint64_t answer;
 	/* 0: this node is not elected */
