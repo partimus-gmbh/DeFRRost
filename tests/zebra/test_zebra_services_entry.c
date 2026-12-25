@@ -1494,6 +1494,7 @@ static void refusal_text(void)
 			.seen_mac = addr,
 			.error = cases[i].error,
 			.error_want = cases[i].want,
+			.unclear = cases[i].error == ECANCELED,
 		};
 		char buf[256];
 

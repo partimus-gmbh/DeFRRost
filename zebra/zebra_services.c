@@ -2912,6 +2912,11 @@ struct zsvc_kobj {
 	int want; /* 1 in, 0 out */
 
 	enum zsvc_kstate seen;
+	/*
+	 * of a seen that is ZSVC_K_UNKNOWN: since an answer that was not clear or
+	 * did not come, not because the kernel has told of nothing at the key
+	 */
+	bool unclear;
 	struct ethaddr seen_mac; /* F: the MAC the filter seen there matches whole, else zero */
 	uint8_t seen_len;	 /* A: the length the device last had it with */
 	uint32_t seen_flags;	 /* A: ZSVC_ADDR_FLAGS of the address seen in */
@@ -3295,6 +3300,7 @@ static enum zreq_verdict zsvc_kobj_result(struct zsvc_kobj *o, int error)
 		o->error = 0;
 		o->backoff = 0;
 		o->seen = verdict != ZREQ_DONE ? ZSVC_K_UNKNOWN : in ? ZSVC_K_IN : ZSVC_K_OUT;
+		o->unclear = verdict != ZREQ_DONE;
 		if (o->kind == ZSVC_KF && in)
 			o->seen_mac = o->op_mac;
 		if (o->kind == ZSVC_KA && verdict == ZREQ_DONE) {
@@ -4769,6 +4775,7 @@ static void zsvc_kobj_looks(void)
 			zreq_track_leave(&o->track);
 			zsvc_kobj_refused(o, ECANCELED);
 			o->seen = ZSVC_K_UNKNOWN;
+			o->unclear = true;
 			if (o->kind == ZSVC_KF)
 				zebra_tc_filter_read(o->ifindex);
 			continue;
@@ -5112,7 +5119,7 @@ static const char *zsvc_f_leaves(const struct zsvc_kobj *o)
 			       : ": this node drops the frames for the MAC";
 	case ZSVC_K_UNKNOWN:
 		/* the filters were read and had none there, and the kernel took none */
-		if (o->error_want && o->error != ECANCELED && zebra_tc_filters_known_on(o->ifindex))
+		if (o->error_want && !o->unclear && zebra_tc_filters_known_on(o->ifindex))
 			return routes;
 		break;
 	case ZSVC_K_OTHER:
