@@ -46,7 +46,7 @@ static void role_peers(const struct zevpn_role_facts *facts, struct zevpn_role_a
 	unsigned int i;
 
 	for (i = 0; i < facts->peer_count; i++) {
-		if (facts->peers[i].leaving)
+		if (facts->peers[i].leaving || !facts->peers[i].es_route)
 			continue;
 		if (answer->peer_count < ES_VTEP_MAX_CNT)
 			answer->peers[answer->peer_count] = facts->peers[i].vtep_ip;

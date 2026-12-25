@@ -73,8 +73,8 @@ struct zevpn_role_answer {
 	enum zevpn_role role;
 	enum zevpn_role_reason reason;
 	/*
-	 * The split horizon peers: broadcast that comes from them does not go
-	 * to the port, whatever the role is. Above ES_VTEP_MAX_CNT there are too
+	 * The split horizon peers, those with an ES route: broadcast that comes
+	 * from them does not go to the port, whatever the role is. Above ES_VTEP_MAX_CNT there are too
 	 * many to filter, then peers holds none.
 	 */
 	unsigned int peer_count;

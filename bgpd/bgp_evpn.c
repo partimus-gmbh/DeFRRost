@@ -5383,6 +5383,7 @@ static int bgp_evpn_install_uninstall_table(struct bgp *bgp, afi_t afi, safi_t s
 	struct attr *attr;
 	struct bgp *bgp_evpn = bgp_get_evpn();
 	struct ecommunity *ecom;
+	struct bgp_evpn_es *es;
 	uint32_t i;
 	struct prefix_evpn ad_evp;
 
@@ -5397,6 +5398,17 @@ static int bgp_evpn_install_uninstall_table(struct bgp *bgp, afi_t afi, safi_t s
 	      evp->prefix.route_type == BGP_EVPN_AD_ROUTE ||
 	      evp->prefix.route_type == BGP_EVPN_IP_PREFIX_ROUTE))
 		return 0;
+
+	/*
+	 * The ESI alone names the table of an ES route, that of an ES of this
+	 * node.
+	 */
+	if (evp->prefix.route_type == BGP_EVPN_ES_ROUTE) {
+		es = bgp_evpn_es_find(&evp->prefix.es_addr.esi);
+		if (es && bgp_evpn_is_es_local(es))
+			bgp_evpn_es_route_install_uninstall(bgp, es, afi, safi, evp, pi, import);
+		return 0;
+	}
 
 	/* If we don't have Route Target, nothing much to do. */
 	if (!bgp_attr_exists(attr, BGP_ATTR_EXT_COMMUNITIES))
@@ -5421,8 +5433,8 @@ static int bgp_evpn_install_uninstall_table(struct bgp *bgp, afi_t afi, safi_t s
 	if (bgp_evpn_type5_route_is_vpn(evp, pi))
 		return install_uninstall_type5_route_in_vpn_rib(bgp, evp, pi, import);
 
-	/* An EVPN route belongs to a VNI or a VRF or an ESI based on the RTs
-	 * attached to the route */
+	/* An EVPN route belongs to a VNI or a VRF based on the RTs attached to
+	 * the route */
 	for (i = 0; i < ecom->size; i++) {
 		uint8_t *pnt;
 		uint8_t type, sub_type;
@@ -5434,7 +5446,6 @@ static int bgp_evpn_install_uninstall_table(struct bgp *bgp, afi_t afi, safi_t s
 		/* import rts for l3vni */
 		struct bgp_evpn_vrf_fq_irt_node *vrf_fq_irt;
 		struct bgp_evpn_vrf_wildcard_irt_node *vrf_wildcard_irt;
-		struct bgp_evpn_es *es;
 
 		/* Only deal with RTs */
 		pnt = (ecom->val + (i * ecom->unit_size));
@@ -5511,17 +5522,6 @@ static int bgp_evpn_install_uninstall_table(struct bgp *bgp, afi_t afi, safi_t s
 			if (vrf_wildcard_irt)
 				install_uninstall_route_in_vrfs(evp, pi, vrf_wildcard_irt->vrfs,
 								import);
-		}
-
-		/* es route is imported into the es table */
-		if (evp->prefix.route_type == BGP_EVPN_ES_ROUTE) {
-			/* we will match based on the entire esi to avoid
-			 * import of an es route for esi2 into esi1
-			 */
-			es = bgp_evpn_es_find(&evp->prefix.es_addr.esi);
-			if (es && bgp_evpn_is_es_local(es))
-				bgp_evpn_es_route_install_uninstall(bgp, es, afi, safi, evp, pi,
-								    import);
 		}
 	}
 

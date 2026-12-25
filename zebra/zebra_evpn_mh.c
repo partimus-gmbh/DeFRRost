@@ -1818,9 +1818,6 @@ static struct zebra_evpn_es_vtep *zebra_evpn_es_vtep_new(struct zebra_evpn_es *e
 	listnode_init(&es_vtep->es_listnode, es_vtep);
 	listnode_add_sort(es->es_vtep_list, &es_vtep->es_listnode);
 
-	if (es->flags & ZEBRA_EVPNES_LOCAL)
-		zebra_evpn_es_vtep_local_set(es_vtep);
-
 	return es_vtep;
 }
 
@@ -1936,6 +1933,15 @@ static void zebra_evpn_es_vtep_local_clear(struct zebra_evpn_es_vtep *es_vtep)
 		zebra_evpn_mh_vtep_free(mh_vtep);
 }
 
+/* The peers of this node are those that have the ES route of a segment it has. */
+static void zebra_evpn_es_vtep_local_sync(struct zebra_evpn_es_vtep *es_vtep)
+{
+	if (CHECK_FLAG(es_vtep->es->flags, ZEBRA_EVPNES_LOCAL) && es_vtep->facts.es_route)
+		zebra_evpn_es_vtep_local_set(es_vtep);
+	else
+		zebra_evpn_es_vtep_local_clear(es_vtep);
+}
+
 /*
  * The dataplane is told what the segment's port is to have when that is not
  * what it was told before. A segment that is not on this node has no port.
@@ -2000,9 +2006,9 @@ static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *call
 
 		peer->vtep_ip = es_vtep->vtep_ip;
 		peer->leaving = CHECK_FLAG(es_vtep->flags, ZEBRA_EVPNES_VTEP_DEL_IN_PROG);
-		peer->es_route = CHECK_FLAG(es_vtep->flags, ZEBRA_EVPNES_VTEP_RXED_ESR);
-		peer->df_alg = es_vtep->df_alg;
-		peer->df_pref = es_vtep->df_pref;
+		peer->es_route = es_vtep->facts.es_route;
+		peer->df_alg = es_vtep->facts.df_alg;
+		peer->df_pref = es_vtep->facts.df_pref;
 	}
 	facts.peers = peers;
 	zevpn_role_decide(&facts, &es->role);
@@ -2056,40 +2062,6 @@ void zebra_evpn_es_ports_release(void)
 		zebra_evpn_es_port_sync(es, __func__);
 }
 
-/* flags: ZAPI_ES_VTEP_FLAG_* */
-static void zebra_evpn_es_vtep_add(struct zebra_evpn_es *es, struct ipaddr *vtep_ip, uint32_t flags,
-				   uint8_t df_alg, uint16_t df_pref, uint32_t session)
-{
-	struct zebra_evpn_es_vtep *es_vtep;
-
-	es_vtep = zebra_evpn_es_vtep_find(es, vtep_ip);
-	if (es_vtep && session < es_vtep->session)
-		return;
-
-	if (!es_vtep) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-			zlog_debug("es %s vtep %pIA add", es->esi_str, vtep_ip);
-		es_vtep = zebra_evpn_es_vtep_new(es, vtep_ip);
-	}
-
-	es_vtep->session = session;
-	if (CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_ESR_RXED))
-		es_vtep->flags |= ZEBRA_EVPNES_VTEP_RXED_ESR;
-	else
-		es_vtep->flags &= ~ZEBRA_EVPNES_VTEP_RXED_ESR;
-	es_vtep->df_alg = df_alg;
-	es_vtep->df_pref = df_pref;
-
-	/* the role goes first: the group tells the port when it is the first next hop */
-	zebra_evpn_es_role_update(es, __func__);
-	/* update the L2-NHG associated with the ES */
-	if (CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_NEXT_HOP))
-		zebra_evpn_l2_nh_es_vtep_ref(es_vtep);
-	else
-		zebra_evpn_l2_nh_es_vtep_deref(es_vtep);
-	zebra_evpn_es_port_sync(es, __func__);
-}
-
 /* Whether the group of the segment's peers stays without es_vtep */
 static bool zebra_evpn_es_nhg_outlasts(const struct zebra_evpn_es *es,
 				       const struct zebra_evpn_es_vtep *es_vtep)
@@ -2120,6 +2092,28 @@ static void zebra_evpn_es_vtep_del(struct zebra_evpn_es *es, struct ipaddr *vtep
 		zebra_evpn_es_vtep_free(es_vtep);
 		zebra_evpn_es_port_sync(es, __func__);
 	}
+}
+
+/* The facts of es_vtep are facts from now on. Without any it is freed. */
+static void zebra_evpn_es_vtep_facts_set(struct zebra_evpn_es *es,
+					 struct zebra_evpn_es_vtep *es_vtep,
+					 const struct zevpn_es_vtep_facts *facts)
+{
+	if (!zevpn_es_vtep_there(facts)) {
+		zebra_evpn_es_vtep_del(es, &es_vtep->vtep_ip);
+		return;
+	}
+
+	es_vtep->facts = *facts;
+	zebra_evpn_es_vtep_local_sync(es_vtep);
+	/* the role goes first: the group tells the port when it is the first next hop */
+	zebra_evpn_es_role_update(es, __func__);
+	/* update the L2-NHG associated with the ES */
+	if (facts->next_hop)
+		zebra_evpn_l2_nh_es_vtep_ref(es_vtep);
+	else
+		zebra_evpn_l2_nh_es_vtep_deref(es_vtep);
+	zebra_evpn_es_port_sync(es, __func__);
 }
 
 /* compare ES-IDs for the global ES RB tree */
@@ -2630,7 +2624,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
 
 	/* Set the VTEPs as local ES peers (link existing es_vteps to mh_vtep_list) */
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, zvtep))
-		zebra_evpn_es_vtep_local_set(zvtep);
+		zebra_evpn_es_vtep_local_sync(zvtep);
 }
 
 static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
@@ -2805,27 +2799,6 @@ static void zebra_evpn_local_es_update(struct zebra_if *zif)
 		zebra_evpn_es_local_info_set(es, zif);
 }
 
-int zebra_evpn_remote_es_del(const esi_t *esi, struct ipaddr *vtep_ip)
-{
-	char buf[ESI_STR_LEN];
-	struct zebra_evpn_es *es;
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("remote es %s vtep %pIA del", esi_to_str(esi, buf, sizeof(buf)), vtep_ip);
-
-	es = zebra_evpn_es_find(esi);
-	if (!es) {
-		zlog_warn("remote es %s vtep %pIA del failed, es missing",
-			  esi_to_str(esi, buf, sizeof(buf)), vtep_ip);
-		return -1;
-	}
-
-	zebra_evpn_es_vtep_del(es, vtep_ip);
-	zebra_evpn_es_remote_info_re_eval(&es);
-
-	return 0;
-}
-
 /* force delete a remote ES on the way down */
 static void zebra_evpn_remote_es_flush(struct zebra_evpn_es **esp)
 {
@@ -2848,30 +2821,87 @@ static void zebra_evpn_remote_es_flush(struct zebra_evpn_es **esp)
 	zebra_evpn_es_remote_info_re_eval(esp);
 }
 
+/* bgpd said word of a VTEP of the segment. Only a word that gives something makes either. */
+static int zebra_evpn_remote_es_hear(const esi_t *esi, struct ipaddr *vtep_ip,
+				     const struct zevpn_es_vtep_word *word)
+{
+	const bool makes = !word->ended && (word->es_route || word->next_hop);
+	struct zebra_evpn_es_vtep *es_vtep;
+	struct zevpn_es_vtep_facts facts;
+	char buf[ESI_STR_LEN];
+	struct zebra_evpn_es *es;
+
+	es = zebra_evpn_es_find(esi);
+	if (!es && makes)
+		es = zebra_evpn_es_new(esi);
+	if (!es) {
+		if (!word->ended)
+			zlog_warn("remote es %s vtep %pIA %s failed, es missing",
+				  esi_to_str(esi, buf, sizeof(buf)), vtep_ip,
+				  makes ? "add" : "del");
+		return -1;
+	}
+
+	es_vtep = zebra_evpn_es_vtep_find(es, vtep_ip);
+	if (!es_vtep && makes) {
+		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+			zlog_debug("es %s vtep %pIA add", es->esi_str, vtep_ip);
+		es_vtep = zebra_evpn_es_vtep_new(es, vtep_ip);
+	}
+	if (es_vtep) {
+		facts = es_vtep->facts;
+		zevpn_es_vtep_hear(&facts, word);
+		zebra_evpn_es_vtep_facts_set(es, es_vtep, &facts);
+	}
+	zebra_evpn_es_remote_info_re_eval(&es);
+
+	return 0;
+}
+
 int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t flags,
 			     uint8_t df_alg, uint16_t df_pref, uint32_t session)
 {
+	const struct zevpn_es_vtep_word word = {
+		.session = session,
+		.es_route = CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_ESR_RXED),
+		.df_alg = df_alg,
+		.df_pref = df_pref,
+		.next_hop = CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_NEXT_HOP),
+	};
 	char buf[ESI_STR_LEN];
-	struct zebra_evpn_es *es;
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("remote es %s vtep %pIA add flags 0x%x df_alg %d df_pref %d",
 			   esi_to_str(esi, buf, sizeof(buf)), vtep_ip, flags, df_alg, df_pref);
+	return zebra_evpn_remote_es_hear(esi, vtep_ip, &word);
+}
 
-	es = zebra_evpn_es_find(esi);
-	if (!es) {
-		es = zebra_evpn_es_new(esi);
-		if (!es) {
-			zlog_warn("remote es %s vtep %pIA add failed, es missing",
-				  esi_to_str(esi, buf, sizeof(buf)), vtep_ip);
-			return -1;
-		}
-	}
+void zebra_evpn_remote_es_take_back(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t flags,
+				    uint32_t session)
+{
+	const struct zevpn_es_vtep_word word = {
+		.session = session,
+		.ended = true,
+		.es_route = CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_ESR_RXED),
+		.next_hop = CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_NEXT_HOP),
+	};
+	char buf[ESI_STR_LEN];
 
-	zebra_evpn_es_vtep_add(es, vtep_ip, flags, df_alg, df_pref, session);
-	zebra_evpn_es_remote_info_re_eval(&es);
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("remote es %s vtep %pIA flags 0x%x of a session that ended",
+			   esi_to_str(esi, buf, sizeof(buf)), vtep_ip, flags);
+	(void)zebra_evpn_remote_es_hear(esi, vtep_ip, &word);
+}
 
-	return 0;
+int zebra_evpn_remote_es_del(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t session)
+{
+	const struct zevpn_es_vtep_word word = { .session = session };
+	char buf[ESI_STR_LEN];
+
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("remote es %s vtep %pIA del", esi_to_str(esi, buf, sizeof(buf)),
+			   vtep_ip);
+	return zebra_evpn_remote_es_hear(esi, vtep_ip, &word);
 }
 
 void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS)
@@ -3048,8 +3078,8 @@ void zebra_evpn_es_cleanup(void)
 }
 
 /*
- * Remote ES VTEPs are programmed only by bgpd over ZAPI. Clear those that no
- * session behind the cut said (rib_session_is_stale()): when that client
+ * Remote ES VTEPs are programmed only by bgpd over ZAPI. Clear what no session
+ * behind the cut said of them (zevpn_es_vtep_sweep()): when that client
  * disappears and GR is not holding them, at the end of its restart, and all of
  * them when the EVPN VRF they were told to is not selected any more. Local ES
  * and ES-EVI state stays. left: the rows it may still end, as in struct
@@ -3078,12 +3108,14 @@ void zebra_evpn_remote_es_cleanup(int64_t cut, unsigned int *left)
 		bool went = false;
 
 		for (ALL_LIST_ELEMENTS(es->es_vtep_list, node, nnode, es_vtep)) {
+			struct zevpn_es_vtep_facts facts = es_vtep->facts;
+
 			if (zebra_evpn_sweep_turn_over(left))
 				break;
-			if (!rib_session_is_stale(es_vtep->session, cut))
+			if (!zevpn_es_vtep_sweep(&facts, cut))
 				continue;
 			zebra_evpn_sweep_row_ends(left);
-			zebra_evpn_es_vtep_del(es, &es_vtep->vtep_ip);
+			zebra_evpn_es_vtep_facts_set(es, es_vtep, &facts);
 			went = true;
 		}
 		if (!went)
@@ -3403,13 +3435,12 @@ static void zebra_evpn_es_json_vtep_fill(struct zebra_evpn_es *es,
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep)) {
 		json_vtep_entry = json_object_new_object();
 		json_object_string_addf(json_vtep_entry, "vtep", "%pIA", &es_vtep->vtep_ip);
-		if (es_vtep->flags & ZEBRA_EVPNES_VTEP_RXED_ESR) {
-			json_object_string_add(
-				json_vtep_entry, "dfAlgorithm",
-				evpn_es_df_alg2str(es_vtep->df_alg, alg_buf,
-						   sizeof(alg_buf)));
+		if (es_vtep->facts.es_route) {
+			json_object_string_add(json_vtep_entry, "dfAlgorithm",
+					       evpn_es_df_alg2str(es_vtep->facts.df_alg, alg_buf,
+								  sizeof(alg_buf)));
 			json_object_int_add(json_vtep_entry, "dfPreference",
-					    es_vtep->df_pref);
+					    es_vtep->facts.df_pref);
 		}
 		if (es_vtep->nh)
 			json_object_int_add(json_vtep_entry, "nexthopId",
@@ -3594,12 +3625,11 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		vty_out(vty, " VTEPs:\n");
 		for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep)) {
 			vty_out(vty, "     %pIA", &es_vtep->vtep_ip);
-			if (es_vtep->flags & ZEBRA_EVPNES_VTEP_RXED_ESR)
+			if (es_vtep->facts.es_route)
 				vty_out(vty, " df_alg: %s df_pref: %d",
-					evpn_es_df_alg2str(es_vtep->df_alg,
-							   alg_buf,
+					evpn_es_df_alg2str(es_vtep->facts.df_alg, alg_buf,
 							   sizeof(alg_buf)),
-					es_vtep->df_pref);
+					es_vtep->facts.df_pref);
 			vty_out(vty, " nh: %u\n",
 				es_vtep->nh ? es_vtep->nh->nh_id : 0);
 		}

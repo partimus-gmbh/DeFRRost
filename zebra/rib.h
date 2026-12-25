@@ -555,7 +555,8 @@ extern void rib_evpn_next_hops_moved(const struct route_node *rn, const struct r
 /*
  * The remote EVPN state a client session sent (ESs, MAC/IP routes, VTEPs, the
  * next hops of ESs), queued for processing. It belongs to that session: its close drops the
- * adds still queued and keeps the deletes (zebra_rib_queue_evpn_client_gone()).
+ * adds still queued and keeps the deletes (zebra_rib_queue_evpn_client_gone()),
+ * and of an add of an ES VTEP what the session took back with it.
  */
 /* No such message waits in zebra's queue. */
 bool zebra_rib_queue_evpn_empty(void);

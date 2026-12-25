@@ -278,6 +278,7 @@ tests/bgpd/test_bgp_evpn_domain.c
 tests/bgpd/test_bgp_evpn_domain_status.c
 tests/bgpd/test_bgp_evpn_es_answer.c
 tests/bgpd/test_bgp_evpn_es_no_role.c
+tests/bgpd/test_bgp_evpn_es_peers.c
 tests/bgpd/test_bgp_evpn_es_told.c
 tests/bgpd/test_bgp_evpn_imet_receive.c
 tests/bgpd/test_bgp_evpn_import_walk.c
@@ -544,6 +545,7 @@ tests/zebra/test_zebra_evpn_bgpd.h
 tests/zebra/test_zebra_evpn_binding.c
 tests/zebra/test_zebra_evpn_device.c
 tests/zebra/test_zebra_evpn_endpoint.c
+tests/zebra/test_zebra_evpn_es_vtep_said.c
 tests/zebra/test_zebra_evpn_fdb_wire.c
 tests/zebra/test_zebra_evpn_full.c
 tests/zebra/test_zebra_evpn_inst.c
@@ -631,6 +633,8 @@ zebra/zebra_evpn_domain.c
 zebra/zebra_evpn_domain.h
 zebra/zebra_evpn_endpoint.c
 zebra/zebra_evpn_endpoint.h
+zebra/zebra_evpn_es_vtep_said.c
+zebra/zebra_evpn_es_vtep_said.h
 zebra/zebra_evpn_fdb.c
 zebra/zebra_evpn_fdb.h
 zebra/zebra_evpn_fdb_wire.c
