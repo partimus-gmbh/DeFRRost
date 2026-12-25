@@ -103,9 +103,9 @@ enum row {
 #define ACCEPTS                                                                                   \
 	(BIT(IN_N) | BIT(IN_V) | BIT(IN_PRIO) | BIT(OUT_N) | BIT(OUT_V) | BIT(CHAIN_N) |          \
 	 BIT(CHAIN_V))
-#define HOOK_IN	  (BIT(OUT_N) - 1)
-#define HOOK_OUT  ((BIT(MARKER) - 1) & ~HOOK_IN)
-#define CHAIN0	  (BIT(JUMP) - 1)
+#define HOOK_IN	 (BIT(OUT_N) - 1)
+#define HOOK_OUT ((BIT(MARKER) - 1) & ~HOOK_IN)
+#define CHAIN0	 (BIT(JUMP) - 1)
 /* only where the answers of the VLANs differ */
 #define SPLIT	  (BIT(CHAIN_N) | BIT(CHAIN_V) | BIT(CHAIN_TAGGED))
 #define PATH	  (BIT(JUMP) | BIT(INDEX_DROP) | BIT(MARKER) | BIT(PEER_MARKER))

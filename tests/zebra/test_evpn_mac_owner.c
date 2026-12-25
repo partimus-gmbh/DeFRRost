@@ -51,6 +51,8 @@ struct world {
 	 * stays on its segment while the port is away.
 	 */
 	bool excused;
+	/* the last time the route was put in force it got the MAC, and has it since */
+	bool took;
 	struct route route;
 
 	/* bgpd */
@@ -158,6 +160,7 @@ static uint32_t run(struct zevpn_mac_event ev, uint8_t where);
 static void in_force(bool remote_alone)
 {
 	struct route *r = &w.route;
+	uint32_t todo;
 
 	if (remote_alone && r->said == SAID_PEER) {
 		w.excused = true;
@@ -169,12 +172,13 @@ static void in_force(bool remote_alone)
 		return;
 	r->applied = true;
 	w.excused = false;
-	run((struct zevpn_mac_event){ .type = r->said == SAID_PEER ? ZEVPN_MAC_PEER_SAYS
-								   : ZEVPN_MAC_REMOTE_SAYS,
-				      .is_static = r->is_static,
-				      .proxy = r->proxy,
-				      .seq = r->seq },
-	    r->where);
+	todo = run((struct zevpn_mac_event){ .type = r->said == SAID_PEER ? ZEVPN_MAC_PEER_SAYS
+									  : ZEVPN_MAC_REMOTE_SAYS,
+					     .is_static = r->is_static,
+					     .proxy = r->proxy,
+					     .seq = r->seq },
+		   r->where);
+	w.took = !(todo & (ZEVPN_MAC_REFUSED | ZEVPN_MAC_LOST));
 }
 
 static uint32_t run(struct zevpn_mac_event ev, uint8_t where)
@@ -218,7 +222,7 @@ static void route_comes(struct route r)
 	if (old != SAID_NOTHING && old != now)
 		run((struct zevpn_mac_event){ .type = ZEVPN_MAC_ROUTE_ENDS }, 0);
 	w.route = r;
-	w.excused = false;
+	w.excused = w.took = false;
 	if (now != SAID_NOTHING)
 		in_force(false);
 	/* on the MAC's own segment the numbers do not decide */
@@ -241,7 +245,7 @@ static void route_goes(void)
 	bool applied = w.route.applied;
 
 	memset(&w.route, 0, sizeof(w.route));
-	w.excused = false;
+	w.excused = w.took = false;
 	if (applied)
 		run((struct zevpn_mac_event){ .type = ZEVPN_MAC_ROUTE_ENDS }, 0);
 }
@@ -291,6 +295,9 @@ static void rules(void)
 	CHECK(!w.peer_active || w.hold || (r->said == SAID_PEER && !r->proxy),
 	      "a peer is active that nobody says, and no timer ends it");
 	CHECK(!stale_came, "a route of an ended session was put in force");
+	CHECK(zevpn_mac_route_has(&own, w.hold) == w.took,
+	      w.took ? "the route has the MAC, and it is said that it does not"
+		     : "it is said that the route has the MAC, and it does not");
 
 	/* a route that is kept is in force, or there is what it lost against */
 	if (r->said == SAID_NOTHING || w.gateway || r->old || w.excused)
@@ -372,6 +379,9 @@ static void host_speaks(uint8_t where, bool silent, bool is_static)
 		CHECK(!memcmp(&w, &before, sizeof(w)), "a refused host has changed something");
 		return;
 	}
+	/* one at the segment of the peer that says the MAC takes nothing from it */
+	if (before.host == ZEVPN_MAC_HOST_NONE || before.where != where)
+		w.took = false;
 	if (silent) {
 		w.excused = !zevpn_mac_is_ready(&(struct zevpn_mac_owners){
 				    .host = w.host, .peer_active = w.peer_active }) &&
@@ -435,6 +445,14 @@ static void host_ends(void)
 	      "a host's end took bgpd's route with it");
 }
 
+/* The port's row goes with what the peers of its segment said. A remote route is not there */
+static void port_forgets(void)
+{
+	if (w.host != ZEVPN_MAC_HOST_NONE)
+		w.took = false;
+	run((struct zevpn_mac_event){ .type = ZEVPN_MAC_HOST_FLUSHED }, 0);
+}
+
 static void withdrawn(void)
 {
 	route_goes();
@@ -446,7 +464,7 @@ static void withdrawn(void)
 static void instance_ends(void)
 {
 	memset(&w.route, 0, sizeof(w.route));
-	w.excused = false;
+	w.excused = w.took = false;
 	run((struct zevpn_mac_event){ .type = ZEVPN_MAC_HOST_FLUSHED }, 0);
 	w.needed = false;
 	run((struct zevpn_mac_event){ .type = ZEVPN_MAC_ROUTE_ENDS }, 0);
@@ -474,6 +492,7 @@ static void set_takes(void)
 	run((struct zevpn_mac_event){ .type = ZEVPN_MAC_HOST_FLUSHED }, 0);
 	w.needed = false;
 	run((struct zevpn_mac_event){ .type = ZEVPN_MAC_ROUTE_ENDS }, 0);
+	w.took = false;
 	own = owners();
 	was = zevpn_mac_word(&own);
 	w.gateway = true;
@@ -503,7 +522,7 @@ static void explore(const struct world *from)
 			TRY(i & 1 ? "a silent row" : "a host speaks",
 			    host_speaks(at, i & 1, i & 2));
 	TRY("a host ends", host_ends());
-	TRY("a port forgets", run((struct zevpn_mac_event){ .type = ZEVPN_MAC_HOST_FLUSHED }, 0));
+	TRY("a port forgets", port_forgets());
 	TRY("the port is away", port_away());
 
 	/* bgpd */

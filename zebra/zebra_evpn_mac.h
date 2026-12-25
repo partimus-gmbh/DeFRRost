@@ -270,6 +270,8 @@ uint32_t num_dup_detected_macs(struct zebra_evpn *zevi);
  * recovery clears it. Warn-only detection (no freeze) holds nothing.
  */
 bool zebra_evpn_mac_frozen(const struct zebra_mac *mac);
+/* The route that zebra put in force for mac has it still (zevpn_mac_route_has()) */
+bool zebra_evpn_mac_route_has(const struct zebra_mac *mac);
 /* The port of a local MAC, that of its segment if it has one. NULL if zebra has none */
 struct interface *zebra_evpn_mac_access_port(struct zebra_mac *mac);
 /*
