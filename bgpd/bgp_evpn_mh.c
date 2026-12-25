@@ -1482,6 +1482,16 @@ static enum zclient_send_status bgp_zebra_send_remote_es_vtep(struct bgp *bgp,
 	return zclient_send_message(bgp_zclient);
 }
 
+void bgp_evpn_es_peers_say(struct bgp_evpn_es *es)
+{
+	struct bgp_evpn_es_vtep *es_vtep;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
+		if (es_vtep->told.there)
+			bgp_zebra_send_remote_es_vtep(bgp_evpn_local_es_bgp(es), es_vtep);
+}
+
 /* es_vtep or the mode of its ES changed: whether it is a next hop now, and what
  * zebra is told.
  */
@@ -4644,6 +4654,7 @@ bgp_evpn_es_evi_local_info_clear(struct bgp_evpn_es_evi *es_evi)
 {
 	struct evpn_bd *vpn = es_evi->vpn;
 
+	bgp_evpn_df_evi_end(es_evi);
 	UNSET_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL | BGP_EVPNES_EVI_ZEBRA_STALE);
 	list_delete_node(vpn->local_es_evi_list, &es_evi->l2vni_listnode);
 

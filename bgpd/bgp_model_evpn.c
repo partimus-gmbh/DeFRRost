@@ -968,8 +968,11 @@ static void mevpn_rd_pass(void)
 	struct mevpn_bd *bd;
 	unsigned int i = 0;
 
-	if (mevpn.t_rd_pass)
+	if (mevpn.t_rd_pass) {
 		event_cancel(&mevpn.t_rd_pass);
+		/* the election at a segment waits for its RD */
+		bgp_evpn_df_ask();
+	}
 	monotime(&mevpn.rd_passed);
 	if (base) {
 		frr_each (mevpn_bds, &mevpn.bds, bd)
@@ -1025,6 +1028,11 @@ void bgp_model_evpn_rd_pass_ask(void)
 	event_add_timer_msec(bm->master, mevpn_rd_pass_event, NULL,
 			     gap < MEVPN_RD_PASS_GAP_MS ? MEVPN_RD_PASS_GAP_MS - gap : 0,
 			     &mevpn.t_rd_pass);
+}
+
+bool bgp_model_evpn_rd_pass_waits(void)
+{
+	return mevpn.t_rd_pass != NULL;
 }
 
 void bgp_model_evpn_rd_pass_due(void)
@@ -2375,7 +2383,8 @@ static void mevpn_domain_objects_apply(const struct lyd_node *new)
 	struct evpn_bd *vpn;
 	struct mevpn_at at;
 	struct mevpn_bd *bd;
-	bool made;
+	bool made, evis_moved = false;
+	uint32_t evi;
 
 	/* the underlay of the final tree, its instance made by now */
 	strlcpy(mevpn.underlay_vrf, mevpn_tree_underlay_vrf(new), sizeof(mevpn.underlay_vrf));
@@ -2430,10 +2439,14 @@ static void mevpn_domain_objects_apply(const struct lyd_node *new)
 			bd->rd_held = true;
 		}
 		mevpn_rd_read(&bd->rd, d->entry, bd->vni, base->asnotation);
-		bd->evi = yang_dnode_exists(d->entry, "evpn/evi")
-				  ? yang_dnode_get_uint32(d->entry, "evpn/evi")
-				  : 0;
+		evi = yang_dnode_exists(d->entry, "evpn/evi")
+			      ? yang_dnode_get_uint32(d->entry, "evpn/evi")
+			      : 0;
+		evis_moved |= evi != bd->evi;
+		bd->evi = evi;
 	}
+	if (evis_moved)
+		bgp_evpn_df_mark_all();
 	/*
 	 * The IP-VRFs the commit declares are made here, after their tenant
 	 * instances (the model makes a tenant with an l3vni, never zebra). A

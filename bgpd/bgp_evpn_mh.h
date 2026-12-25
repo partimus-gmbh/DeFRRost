@@ -199,6 +199,10 @@ struct bgp_evpn_es {
 	struct bgp_evpn_df_told df_told;
 	/* of zebra's last add (evpn_df_life()) */
 	uint64_t df_number;
+	/* zebra gets the other nodes in front of its first word */
+	bool df_peers_due;
+	enum evpn_df_wait df_wait;
+	struct event *t_df_wait;
 
 	QOBJ_FIELDS;
 };
@@ -505,6 +509,8 @@ static inline bool bgp_evpn_local_es_is_active(struct bgp_evpn_es *es)
 /****************************************************************************/
 /* The instance a local ES is in. */
 extern struct bgp *bgp_evpn_local_es_bgp(const struct bgp_evpn_es *es);
+/* Tell zebra all other nodes of es, whether it was told of them or not. */
+extern void bgp_evpn_es_peers_say(struct bgp_evpn_es *es);
 extern bool evpn_attr_has_route_target(const struct attr *attr);
 /* The copy of a received ES route in the table of the ES, for bgp_evpn_import_pass.c alone. */
 extern void bgp_evpn_es_copy_write(struct bgp_evpn_es *es, const struct prefix_evpn *p,

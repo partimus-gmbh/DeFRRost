@@ -28,6 +28,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
@@ -1302,6 +1303,8 @@ void bgp_start_routeadv(struct bgp *bgp)
 
 	if (bgp->main_peers_update_hold)
 		return;
+	/* the ES routes can leave now: the segments wait 3 s from here */
+	bgp_evpn_df_mark_all();
 
 	frr_timestamp(3, bgp->update_delay_peers_resume_time,
 		      sizeof(bgp->update_delay_peers_resume_time));

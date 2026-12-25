@@ -17,6 +17,7 @@
 #include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
@@ -190,6 +191,11 @@ static bool own_ended(struct bgp *bgp, afi_t afi, safi_t safi)
 }
 
 /* As vrf_import_instance() finds an instance by its name, but without a search. */
+bool bgp_gr_table_waits(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	return !own_ended(bgp, afi, safi);
+}
+
 static bool has_import_name(const struct bgp *bgp, const char *name)
 {
 	if (!strcmp(name, VRF_DEFAULT_NAME))
@@ -486,6 +492,8 @@ static struct bgp_gr_due word_facts(struct bgp *bgp, afi_t afi, safi_t safi,
 		due.work_open = work_open_for(bgp, afi, safi, open);
 		/* bgp_zebra_route_install() passes no route on meanwhile, but EVPN's */
 		due.held_back = bgp->main_zebra_update_hold && afi != AFI_L2VPN;
+		due.words_unsaid = afi == AFI_L2VPN && safi == SAFI_EVPN &&
+				   bgp == bgp_get_evpn() && bgp_evpn_df_words_unsaid();
 		due.told = gr_info->zebra_word.told;
 		due.pending_can_go = pending_can_go(bgp, afi, safi);
 		due.complete_can_go = complete_can_go(bgp, afi, safi);
@@ -837,6 +845,9 @@ static void look_at_all(bool by_itself)
 		if (owed && bgp_zebra_gr_connected() &&
 		    !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			work_ended(bgp);
+
+	bgp = bgp_get_evpn();
+	bgp_evpn_df_table_look(bgp && bgp_gr_table_waits(bgp, AFI_L2VPN, SAFI_EVPN));
 
 	open_tables_find(&open, owed);
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {

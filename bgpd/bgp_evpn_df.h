@@ -91,8 +91,22 @@ extern void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi,
 /* The local half of the segment ends, behind those of its EVIs. */
 extern void bgp_evpn_df_es_end(struct bgp_evpn_es *es);
 
-/* An ES route in the table of es was selected, changed or went. */
+/* The local half of the EVI ends: so does what zebra was told of it. */
+extern void bgp_evpn_df_evi_end(struct bgp_evpn_es_evi *es_evi);
+
+/*
+ * The election runs again behind this turn for the marked segments, and zebra is
+ * told where its outcome is another one. What an answer is made of marks its
+ * segment: an ES route in its table, a setting, zebra's add.
+ */
 extern void bgp_evpn_df_mark(struct bgp_evpn_es *es);
+extern void bgp_evpn_df_mark_all(void);
+/* What held a word back is over. The segment kept its mark. */
+extern void bgp_evpn_df_ask(void);
+/* waits: the table of L2VPN EVPN still does, after a restart (bgp_gr_table_waits()) */
+extern void bgp_evpn_df_table_look(bool waits);
+/* zebra holds a word of an earlier session which this one has not said anew. */
+extern bool bgp_evpn_df_words_unsaid(void);
 extern void bgp_evpn_df_finish(void);
 
 /* The shows. All write nothing for a segment that is not local. */

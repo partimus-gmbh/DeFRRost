@@ -335,6 +335,8 @@ extern void bgp_model_evpn_endpoints_follow(struct bgp *bgp);
 extern void bgp_model_evpn_rd_pass_ask(void);
 /* The pass, now, if it is due: at the end of zebra's replay. */
 extern void bgp_model_evpn_rd_pass_due(void);
+/* The pass is asked for and has not run. */
+extern bool bgp_model_evpn_rd_pass_waits(void);
 
 /*
  * The vrf entry of the IP-VRF vpn is linked to, "" for none, and why it is

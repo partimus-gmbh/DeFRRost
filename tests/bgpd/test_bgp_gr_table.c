@@ -176,7 +176,7 @@ static void word_due_table(void)
 {
 	bool ok = true;
 
-	for (unsigned int bits = 0; bits < 512; bits++) {
+	for (unsigned int bits = 0; bits < 1024; bits++) {
 		const bool said = (bits & (1 | 2 | 4)) == 1;
 		struct bgp_gr_due due = {
 			.hearer = BGP_GR_ZEBRA,
@@ -189,10 +189,11 @@ static void word_due_table(void)
 			.complete_can_go = bits & 64,
 			.work_open = bits & 128,
 			.installing = bits & 256,
+			.words_unsaid = bits & 512,
 		};
 
-		ok &= bgp_gr_word_due(&due) ==
-		      ((bits & (1 | 2 | 8 | 64 | 128)) == (1 | 64) && (bits & (16 | 32)) != 32);
+		ok &= bgp_gr_word_due(&due) == ((bits & (1 | 2 | 8 | 64 | 128 | 512)) == (1 | 64) &&
+						(bits & (16 | 32)) != 32);
 		ok &= !bgp_gr_word_waits_for_install(&due);
 		due.hearer = BGP_GR_NEIGHBORS;
 		ok &= bgp_gr_word_due(&due) == (said && !(bits & 256));
