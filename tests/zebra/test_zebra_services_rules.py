@@ -122,6 +122,12 @@ CASES += [
     "inventory: unvalidated, a vpls domain entry without its VNI is skipped",
     "irb: a bridge domain without irb has no irb node, defaults added",
     "irb: a bridge domain with irb has it",
+    "standby-forwarding: the bridge domain's MACs are advertised by default",
+    "standby-forwarding: mac-ip advertise enable",
+    "standby-forwarding: a bridge domain in no domain",
+    "standby-forwarding unset: mac-ip advertise disable",
+    "standby-forwarding false: mac-ip advertise disable",
+    "standby-forwarding: mac-ip advertise disable",
 ]
 
 for case in CASES:
