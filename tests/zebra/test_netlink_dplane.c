@@ -4562,6 +4562,44 @@ static void fdb_dev_order(void)
 }
 
 /*
+ * An operation that takes four messages wishes a group, the next one takes its
+ * row away, the group ends and its number is another group's. All messages of
+ * the first two are in front of the end, so no row gets to the other group.
+ */
+static void fdb_dev_group_ends(void)
+{
+	static const uint16_t types[] = {
+		RTM_NEWTFILTER,				      /* the gate */
+		RTM_NEWNEXTHOP,				      /* the group */
+		RTM_NEWNEIGH,	RTM_GETNEIGH,		      /* the first operation */
+		RTM_DELNEIGH,	RTM_NEWNEIGH,	RTM_DELNEIGH, /* and the second */
+		RTM_DELNEXTHOP, RTM_NEWNEXTHOP,		      /* the other group */
+		RTM_NEWNEIGH,				      /* a row of its own */
+	};
+	static const struct fdb_word words[] = { { EEXIST }, { 0, fdb_row_address },
+						 { 0 },	     { 0 },
+						 { 0 },	     { 0 } };
+	const struct zfdb_dev_wish group = { .to = ZFDB_DEV_TO_GROUP, .group = 41 }, none = {};
+	const struct fk_msg *log = fk[FK_OUT].log;
+	struct zebra_dplane_ctx *r[7];
+
+	fdb_reset(words, array_size(words));
+	gate_hold();
+	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_send(&group, false, 1);
+	fdb_send(&none, true, 2);
+	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_send(&group, false, 3);
+	gate_open();
+	take_results(r, 7);
+	assert(fk[FK_OUT].nlog == array_size(types));
+	for (size_t i = 0; i < array_size(types); i++)
+		assert(log[i].type == types[i]);
+	free_results(r, 7);
+}
+
+/*
  * Operations on several MACs, from 1 on by the last byte. This kernel keeps
  * the rows itself: whether there is one, its VTEP, and whether it has
  * zebra's marks. What it says to a write is an errno per MAC.
@@ -6445,6 +6483,7 @@ static const struct {
 	{ "fdb_dev_rows", fdb_dev_rows },
 	{ "fdb_dev_errors", fdb_dev_errors },
 	{ "fdb_dev_order", fdb_dev_order },
+	{ "fdb_dev_group_ends", fdb_dev_group_ends },
 	{ "fdb_dev_together", fdb_dev_together },
 	{ "fdb_dev_together_order", fdb_dev_together_order },
 	{ "fdb_dev_together_lost", fdb_dev_together_lost },

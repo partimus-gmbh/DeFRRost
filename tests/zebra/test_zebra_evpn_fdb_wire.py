@@ -37,6 +37,7 @@ for case in [
     "one node forwards, no group and no nexthop is left",
     "one node forwards, every order of four events",
     "one node forwards, every order of four events at once",
+    "one node forwards, every order of four events, none answered before the last",
 ]:
     TestZebraEvpnFdbWire.okfail(case)
 
