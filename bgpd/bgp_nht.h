@@ -55,6 +55,7 @@ struct bgp_peer_nht_facts {
 	enum bgp_nht_known known; /* of the entry it holds, UNKNOWN without one */
 	bool zebra_seen;	  /* zebra was connected at least once */
 	bool ask_again;		  /* the attempt may ask again when it fails */
+	bool request_queued;	  /* its rule changed, and it has not asked by it yet */
 };
 
 /* What is told is always what is known */
@@ -70,7 +71,9 @@ struct bgp_peer_nht_step {
 /*
  * Each change of what is known is told once. What is not known is told to
  * nobody, a loss also to the incoming connection. A start reads what is
- * known in place of being told.
+ * known in place of being told. A change while a request is queued answers
+ * the question of before: it passes the neighbor over, and the request tells
+ * what is known when it has asked.
  */
 extern struct bgp_peer_nht_step bgp_peer_nht_step(const struct bgp_peer_nht_facts *facts,
 						  enum bgp_peer_nht_event ev);

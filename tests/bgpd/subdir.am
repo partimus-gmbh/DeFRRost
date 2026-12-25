@@ -2455,8 +2455,10 @@ tests_bgpd_test_bgp_nht_search_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_num_connects \
 	-Wl,--wrap=bgp_connect \
 	-Wl,--wrap=bgp_getsockname \
+	-Wl,--wrap=bgp_set_socket_ttl \
 	-Wl,--wrap=_event_add_event \
 	-Wl,--wrap=_event_add_read_write \
+	-Wl,--wrap=event_cancel \
 	-Wl,--wrap=event_cancel_event_ready \
 	-Wl,--wrap=bgp_fsm_nht_update \
 	# end
@@ -2488,6 +2490,7 @@ tests_bgpd_test_bgp_nht_neighbor_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_num_connects \
 	-Wl,--wrap=bgp_fsm_nht_update \
 	-Wl,--wrap=bgp_connect \
+	-Wl,--wrap=bgp_getsockname \
 	-Wl,--wrap=bgp_zebra_request_label_range \
 	-Wl,--wrap=if_get_vrf_loopback \
 	# end
