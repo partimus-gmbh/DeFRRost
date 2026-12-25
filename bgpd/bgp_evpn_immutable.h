@@ -24,10 +24,32 @@
 
 #include <stdbool.h>
 
+#include "json.h"
+#include "typesafe.h"
+
+#include "bgpd/bgp_evpn_binding.h"
+
 struct bgp;
 struct bgp_dest;
 struct bgp_path_info;
+struct event;
 struct evpn_bd;
+struct vty;
+
+PREDECL_HASH(bgp_evpn_conflicts);
+
+/*
+ * The addresses of a bridge domain that received routes with I bind to more
+ * than one MAC, and what the operator was told of them. A selection only notes
+ * the address, one event of the bridge domain looks at it when the work in hand
+ * is done and judges it anew: a route that is replaced, or a commit that takes
+ * the imports out and in again, ends no conflict that is there behind it.
+ */
+struct bgp_evpn_immutable_bd {
+	struct bgp_evpn_conflicts_head conflicts;
+	struct event *t_look;
+	struct bgp_evpn_binding_log log;
+};
 
 /*
  * Marks the paths of dest, a destination of a table of vpn (or of none: NULL).
@@ -53,5 +75,12 @@ extern bool bgp_evpn_immutable_told_other(const struct bgp_path_info *pi);
 
 /* receive-immutable-flag of vpn is another one now: the addresses with I are selected again. */
 extern void bgp_evpn_immutable_setting_changed(struct bgp *bgp, struct evpn_bd *vpn);
+
+/* A bridge domain comes, and ends or gives its routes back: nothing is said of what it had. */
+extern void bgp_evpn_immutable_bd_init(struct evpn_bd *vpn);
+extern void bgp_evpn_immutable_bd_end(struct evpn_bd *vpn);
+
+/* The conflicts of vpn into json, the object of the bridge domain, or to vty without one. */
+extern void bgp_evpn_immutable_show(struct vty *vty, json_object *json, struct evpn_bd *vpn);
 
 #endif /* _FRR_BGP_EVPN_IMMUTABLE_H */

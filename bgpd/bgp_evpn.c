@@ -1514,7 +1514,7 @@ static struct bgp_path_info *bgp_evpn_sync_peer_path(struct bgp *bgp, const esi_
 }
 
 /* The VTEP of pi: its next hop. */
-static void bgp_evpn_path_vtep(const struct bgp_path_info *pi, struct ipaddr *vtep)
+void bgp_evpn_path_vtep(const struct bgp_path_info *pi, struct ipaddr *vtep)
 {
 	switch (NEXTHOP_FAMILY(pi->attr->mp_nexthop_len)) {
 	case AF_INET:
@@ -6080,6 +6080,7 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	evpn_bd_import_leave(bgp, vpn);
 	delete_routes_for_vni(bgp, vpn);
 	bgp_evpn_vni_es_evi_end(vpn);
+	bgp_evpn_immutable_bd_end(vpn);
 	bgp_evpn_es_words_bd_end(vpn);
 	bgp_evpn_es_words_ask_all(vpn);
 	bgp_evpn_irb_flush(vpn);
@@ -7860,6 +7861,7 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 	vpn->incarnation = bgp_evpn_incarnation_next();
 
 	bgp_evpn_es_words_bd_init(vpn);
+	bgp_evpn_immutable_bd_init(vpn);
 
 	/* Set values - RD and RT set to defaults. */
 	vpn->vni = vni;
@@ -7921,6 +7923,7 @@ void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_evpn_vni_es_cleanup(vpn);
 	evpn_bd_unlink_from_l3vni(vpn);
 	bgp_evpn_es_words_bd_end(vpn);
+	bgp_evpn_immutable_bd_end(vpn);
 	vpn->ip_table->evpn_bd = NULL;
 	vpn->mac_table->evpn_bd = NULL;
 	bgp_table_unlock(vpn->ip_table);

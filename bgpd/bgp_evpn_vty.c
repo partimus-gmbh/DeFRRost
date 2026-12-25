@@ -24,6 +24,7 @@
 #include "bgpd/bgp_vpn.h"
 #include "bgpd/bgp_evpn_vty.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_immutable.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
 #include "bgpd/bgp_evpn_cfg.h"
@@ -550,6 +551,8 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 			&vpn->evi->effective_fq_import_rts);
 	display_rt_list(vty, json, "exportRts", "Export Route Target", NULL,
 			&vpn->evi->effective_fq_export_rts);
+
+	bgp_evpn_immutable_show(vty, json, vpn);
 
 	ecommunity_strfree(&soo_str);
 }
