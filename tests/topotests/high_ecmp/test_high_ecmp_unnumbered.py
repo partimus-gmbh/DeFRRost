@@ -446,6 +446,30 @@ def test_bgp_route_cleanup():
     # BGP Graceful Restart test with interface down on r2
     logger.info("Testing BGP Graceful Restart")
 
+    # The commit resets every session of r2 that is up. It waits for all of
+    # them, each with all routes of its families, so that every run clears
+    # the full number of paths. 201 of the neighbors have IPv6 unicast.
+    def _sessions_with_all_routes():
+        summary = json.loads(net["r2"].cmd('vtysh -c "show bgp summary json"'))
+        return [
+            sum(
+                1
+                for peer in summary.get(family, {}).get("peers", {}).values()
+                if peer.get("state") == "Established"
+                and peer.get("pfxRcd", 0) >= expected_route_count
+            )
+            for family in ("ipv4Unicast", "ipv6Unicast")
+        ]
+
+    all_sessions = [len(interfaces), 201]
+    success, result = topotest.run_and_expect(
+        _sessions_with_all_routes, all_sessions, count=60, wait=3
+    )
+    assert success, (
+        "r2: sessions up with all routes before graceful restart is set "
+        f"(IPv4, IPv6): {result}, expected {all_sessions}"
+    )
+
     # Enable BGP Graceful Restart on r2
     bgp_merge(get_topogen().gears["r2"], {"graceful-restart": {"mode": "restarter"}})
     net["r2"].cmd('vtysh -c "clear bgp *"')

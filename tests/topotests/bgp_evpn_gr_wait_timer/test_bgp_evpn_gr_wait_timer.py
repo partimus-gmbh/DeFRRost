@@ -11,11 +11,13 @@ unicast and L2VPN EVPN in vrf default). Both have the tenant RED with an
 L3VNI and the bridge domain bd200. A route of RED that r1 imports from EVPN
 while its L2VPN EVPN table waits is selected when that wait has ended.
 
-No End-of-RIB comes in the wait: r2 was quick, it sent the only one before
-the load of r1's configuration has ended, which opens the waits, or r2 is
-away. The timer (select-defer-time) ends the wait. A host of r1 goes in the
-wait, so r1 withdraws a route of its own: the timer ends the wait all the
-same.
+A quick r2 sends its only End-of-RIB before the load of r1's configuration
+has ended. That ends the wait, and the end of the load opens no other one: no
+End-of-RIB would come to end it.
+
+An r2 that is away sends none in the wait that the end of the load opens. The
+timer (select-defer-time) ends it. A host of r1 goes in the wait, so r1
+withdraws a route of its own: the timer ends the wait all the same.
 """
 
 import os
@@ -44,6 +46,7 @@ KEPT = "10.30.9.0/24"
 DEFER = 15
 SELECTION = 15
 EVPN = "L2VPN EVPN"
+LOADED = "All peers in VRF default are ADMIN down"
 OPENS = "VRF default: Started path-select deferral timer for %s" % EVPN
 ENDS = "VRF default afi: 3 safi: 5 Command ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE"
 END_OF_RIB = "rcvd End-of-RIB for %s from %s in vrf default" % (EVPN, ADDRESS["r2"])
@@ -181,13 +184,17 @@ def start_bgpd(r1, options="", load=True):
         r1.net.daemons_options["bgpd"] = old
 
 
+def host_goes(r1):
+    expect(lambda: has_own_host(r1), True, "r1 has its host")
+    host(r1, "del")
+    expect(lambda: has_own_host(r1), False, "r1 withdraws its host")
+
+
 def in_the_wait(r1, log, goes):
     "The wait is open and a host of r1 goes, or nothing happens."
     expect(lambda: log.has(OPENS), True, "the end of the load opens the wait")
     if goes:
-        expect(lambda: has_own_host(r1), True, "r1 has its host in the wait")
-        host(r1, "del")
-        expect(lambda: has_own_host(r1), False, "r1 withdraws its host")
+        host_goes(r1)
     assert not log.has(ENDS, log.find(OPENS)), "the wait ended before the timer"
     assert not log.has(END_OF_RIB, log.find(OPENS)), "an End-of-RIB in the wait"
 
@@ -206,8 +213,8 @@ def test_start(tgen):
 
 @pytest.mark.parametrize("goes", [False, True], ids=["nothing", "host"])
 def test_quick_neighbor(tgen, goes):
-    """r2's End-of-RIB is there before the load has ended. After the timer r1
-    has a new network of its tenant that came in the wait."""
+    """r2's End-of-RIB is there before the load has ended. r1 has a new network
+    of its tenant without another wait."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     network = "10.30.%d.0/24" % (11 + goes)
     log = stop_bgpd(tgen)
@@ -220,15 +227,17 @@ def test_quick_neighbor(tgen, goes):
     with open(path, "w") as f:
         f.write("debug bgp graceful-restart\n")
     r1.cmd_raises("vtysh -f %s" % path)
-    in_the_wait(r1, log, goes)
+    expect(lambda: log.has(LOADED), True, "the end of the load")
+    if goes:
+        host_goes(r1)
     add_network(r2, network)
     topotest.expect_within(
         lambda: kernel_has(r1, network),
         True,
-        DEFER + SELECTION,
-        desc="r1 has %s of the tenant after the timer" % network,
+        SELECTION,
+        desc="r1 has %s of the tenant" % network,
     )
-    assert log.has(ENDS, log.find(OPENS)), "r1 told zebra no end of the wait"
+    assert not log.has(OPENS), "the end of the load opened another wait"
 
 
 @pytest.mark.parametrize("goes", [False, True], ids=["nothing", "host"])

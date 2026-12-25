@@ -1559,6 +1559,55 @@ nodist_tests_bgpd_test_bgp_gr_deferred_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_gr_deferred.py
 
+# a local MAC/IP route while a graceful restart defers its selection
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_local_deferred
+endif
+tests_bgpd_test_bgp_evpn_local_deferred_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_local_deferred_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_local_deferred_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_local_deferred_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_zebra_route_install \
+	# end
+tests_bgpd_test_bgp_evpn_local_deferred_SOURCES = \
+	tests/bgpd/test_bgp_evpn_local_deferred.c \
+	tests/bgpd/test_bgp_evpn_local_deferred.h \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_evpn_local_deferred_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_local_deferred.py
+
+# the outbound maximum of a neighbor and the count it is held against
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_prefix_out_count
+endif
+tests_bgpd_test_bgp_prefix_out_count_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_prefix_out_count_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_prefix_out_count_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_prefix_out_count_SOURCES = \
+	tests/bgpd/test_bgp_prefix_out_count.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_bgp_prefix_out_count_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_prefix_out_count.py
+
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bmp_fanq
 endif

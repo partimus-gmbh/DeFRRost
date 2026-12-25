@@ -37,6 +37,12 @@ CASES = [
     "a deleted segment leaves no valid EAD per ES publication",
     "nor a valid EAD per EVI publication of bd100 for it",
     "the segment made again holds the only valid EAD per ES path",
+    "bd100 has local routes of each type",
+    "the MAC and the hosts wait for zebra's replay",
+    "the IMET route does not",
+    "nor does the EAD per EVI route",
+    "the sweep takes the MAC and the host zebra did not send again",
+    "and leaves the IMET and the EAD per EVI route",
 ]
 
 for case in CASES:

@@ -1782,6 +1782,7 @@ static void update_subgroup_copy_adj_out(struct update_subgroup *source,
 			aout_copy->adv = adv;
 			bgp_adv_fifo_add_tail(&dest->sync->withdraw, adv);
 		}
+		bgp_adj_out_count(aout_copy, aout_copy->attr && !aout_copy->adv);
 	}
 
 	dest->scount = source->scount;

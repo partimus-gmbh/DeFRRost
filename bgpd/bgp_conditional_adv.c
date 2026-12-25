@@ -136,9 +136,6 @@ static void bgp_conditional_adv_routes(struct peer *peer, afi_t afi, safi_t safi
 	if (!walk.subgrp)
 		return;
 
-	walk.subgrp->pscount = 0;
-	SET_FLAG(walk.subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
-
 	bgp_cond_adv_debug("%s: %s routes to/from %s for %s", __func__,
 			   update_type == UPDATE_TYPE_ADVERTISE ? "Advertise" : "Withdraw",
 			   peer->host, get_afi_safi_str(afi, safi, false));
@@ -147,7 +144,6 @@ static void bgp_conditional_adv_routes(struct peer *peer, afi_t afi, safi_t safi
 
 	SET_FLAG(walk.subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
 	bgp_family_tables_walk(peer->bgp, afi, safi, bgp_conditional_adv_table, &walk);
-	UNSET_FLAG(walk.subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
 }
 
 /*

@@ -425,6 +425,14 @@ tests_lib_test_vrf_info_SOURCES = tests/lib/test_vrf_info.c
 EXTRA_DIST += tests/lib/test_vrf_info.py
 
 
+check_PROGRAMS += tests/lib/test_work_queue_free
+tests_lib_test_work_queue_free_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_work_queue_free_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_work_queue_free_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_work_queue_free_SOURCES = tests/lib/test_work_queue_free.c
+EXTRA_DIST += tests/lib/test_work_queue_free.py
+
+
 check_PROGRAMS += tests/lib/test_vni_transport
 tests_lib_test_vni_transport_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_vni_transport_CPPFLAGS = $(TESTS_CPPFLAGS)

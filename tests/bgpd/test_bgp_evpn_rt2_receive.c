@@ -43,6 +43,9 @@
  * path selected is the one that wins with it. Then the value as the commit of
  * a tree writes it, alone and together with the import route targets.
  *
+ * And routes of every type that come in one UPDATE: each has the segment it
+ * names itself, whatever route stands before it.
+ *
  * Last the tenant BLUE, with an L3VNI of its own, which imports RED's routes
  * and advertises them as its own IP prefix routes: the overlay index and the
  * segment of a received route say how to reach the VTEP or the gateway of that
@@ -135,6 +138,10 @@ struct route {
 	bool proxy;
 	/* a MAC/IP route of a MAC alone under bd100's own RD: its MAC Mobility sequence number */
 	uint32_t mobility;
+	/* a MAC/IP route of a group MAC, which bgpd ignores */
+	bool group;
+	/* an EAD, IMET or Ethernet segment route with address as the originator, 0: none of them */
+	uint8_t other_type;
 
 	/* the received path and what it held at the last check */
 	struct bgp_path_info *pi;
@@ -272,23 +279,36 @@ static void key_of(const struct route *r, struct prefix_evpn *evp, struct prefix
 {
 	struct prefix p;
 	struct ipaddr ip = {};
+	esi_t esi = {};
 
 	address_of(r, &p);
 	if (p.family == AF_INET)
 		ipaddr_set_v4(&ip, p.u.prefix4);
 	else
 		ipaddr_set_v6(&ip, &p.u.prefix6);
+	if (r->esi)
+		esi = *r->esi;
 	memset(evp, 0, sizeof(*evp));
 	evp->family = AF_EVPN;
 	evp->prefixlen = EVPN_ROUTE_PREFIXLEN;
-	if (r->prefix_route) {
+	if (r->other_type == BGP_EVPN_AD_ROUTE) {
+		/* its key has no originator */
+		ipaddr_set_v4(&ip, (struct in_addr){});
+		build_evpn_type1_prefix(evp, BGP_EVPN_AD_EVI_ETH_TAG, &esi, ip);
+	} else if (r->other_type == BGP_EVPN_IMET_ROUTE) {
+		build_evpn_type3_prefix(evp, 0, &ip);
+		/* a received one is keyed without the length */
+		evp->prefix.imet_addr.ip_prefix_length = 0;
+	} else if (r->other_type == BGP_EVPN_ES_ROUTE) {
+		build_evpn_type4_prefix(evp, &esi, ip);
+	} else if (r->prefix_route) {
 		evp->prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE;
 		evp->prefix.prefix_addr.ip = ip;
 		evp->prefix.prefix_addr.ip_prefix_length = p.prefixlen;
 	} else {
 		evp->prefix.route_type = BGP_EVPN_MAC_IP_ROUTE;
-		evp->prefix.macip_addr.mac =
-			(struct ethaddr){ .octet = { 0x02, 0, 0, 0, 4, r->mac } };
+		evp->prefix.macip_addr.mac = (struct ethaddr){ .octet = { r->group ? 0x03 : 0x02,
+									  0, 0, 0, 4, r->mac } };
 		if (!r->mobility)
 			evp->prefix.macip_addr.ip = ip;
 	}
@@ -319,7 +339,13 @@ static void put_nlri(struct stream *s, const struct route *r)
 	key_of(r, &evp, &prd);
 	address_of(r, &p);
 	bytes = p.family == AF_INET ? 4 : 16;
-	if (r->prefix_route)
+	if (r->other_type == BGP_EVPN_AD_ROUTE)
+		length = 8 + 10 + 4 + 3;
+	else if (r->other_type == BGP_EVPN_IMET_ROUTE)
+		length = 8 + 4 + 1 + bytes;
+	else if (r->other_type == BGP_EVPN_ES_ROUTE)
+		length = 8 + 10 + 1 + bytes;
+	else if (r->prefix_route)
 		length = 8 + 10 + 4 + 1 + bytes + bytes + 3;
 	else if (r->mobility)
 		length = 8 + 10 + 4 + 1 + 6 + 1 + 3;
@@ -331,8 +357,19 @@ static void put_nlri(struct stream *s, const struct route *r)
 	stream_putc(s, length);
 	stream_put(s, prd.val, 8);
 	/* the ESI, Ethernet Tag 0 */
-	stream_put(s, r->esi, ESI_BYTES);
-	stream_putl(s, 0);
+	if (r->other_type != BGP_EVPN_IMET_ROUTE)
+		stream_put(s, r->esi, ESI_BYTES);
+	if (r->other_type != BGP_EVPN_ES_ROUTE)
+		stream_putl(s, 0);
+	if (r->other_type == BGP_EVPN_AD_ROUTE) {
+		put_label(s, L2VNI);
+		return;
+	}
+	if (r->other_type) {
+		stream_putc(s, bytes * 8);
+		stream_put(s, &p.u, bytes);
+		return;
+	}
 	if (r->prefix_route) {
 		stream_putc(s, p.prefixlen);
 		stream_put(s, &p.u, bytes);
@@ -368,11 +405,10 @@ static void put_site(struct stream *s)
 	stream_putl(s, 77);
 }
 
-/* The path attributes of an UPDATE that advertises r. */
+/* The path attributes of an UPDATE as r wants them, up to its MP_REACH_NLRI. */
 static void put_attributes(struct stream *s, const struct route *r)
 {
 	size_t at, start;
-	struct in_addr nexthop;
 
 	stream_putc(s, BGP_ATTR_FLAG_TRANS);
 	stream_putc(s, BGP_ATTR_ORIGIN);
@@ -427,37 +463,59 @@ static void put_attributes(struct stream *s, const struct route *r)
 		stream_put(s, NULL, 5);
 	}
 	stream_putc_at(s, at, stream_get_endp(s) - start);
+}
 
-	stream_putc(s, BGP_ATTR_FLAG_OPTIONAL);
+/* The MP_REACH_NLRI up to its routes. Where its length stands, for reach_end(). */
+static size_t reach_begin(struct stream *s)
+{
+	struct in_addr nexthop;
+	size_t at;
+
+	stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_EXTLEN);
 	stream_putc(s, BGP_ATTR_MP_REACH_NLRI);
 	at = stream_get_endp(s);
-	stream_putc(s, 0);
-	start = stream_get_endp(s);
+	stream_putw(s, 0);
 	stream_putw(s, IANA_AFI_L2VPN);
 	stream_putc(s, IANA_SAFI_EVPN);
 	inet_pton(AF_INET, "192.0.2.2", &nexthop);
 	stream_putc(s, 4);
 	stream_put_in_addr(s, &nexthop);
 	stream_putc(s, 0);
-	put_nlri(s, r);
-	stream_putc_at(s, at, stream_get_endp(s) - start);
+	return at;
 }
 
-/* The neighbor sends r. */
-static void receive(const struct route *r)
+static void reach_end(struct stream *s, size_t at)
+{
+	stream_putw_at(s, at, stream_get_endp(s) - at - 2);
+}
+
+/* The neighbor sends the UPDATE that its stream holds. */
+static void update_receive(void)
 {
 	struct stream *s = from->connection->curr;
 	struct bgp_nlri update = {}, withdraw = {};
 	struct attr attr = {};
 
-	stream_reset(s);
-	put_attributes(s, r);
 	given("the attributes of an UPDATE parse",
 	      bgp_attr_parse(from->connection, &attr, stream_get_endp(s), &update, &withdraw,
 			     false) == BGP_ATTR_PARSE_PROCEED);
 	given("the EVPN NLRI of an UPDATE parses",
 	      update.length && bgp_nlri_parse(from, &attr, &update, false) == BGP_NLRI_PARSE_OK);
 	bgp_attr_unintern_sub(&attr);
+}
+
+/* The neighbor sends r. */
+static void receive(const struct route *r)
+{
+	struct stream *s = from->connection->curr;
+	size_t at;
+
+	stream_reset(s);
+	put_attributes(s, r);
+	at = reach_begin(s);
+	put_nlri(s, r);
+	reach_end(s, at);
+	update_receive();
 }
 
 static void withdraw(const struct route *r)
@@ -1568,6 +1626,125 @@ static void commit_cases(void)
 	check("committed: the IP-VRF back without a value", now.l3vni && promise("the add", false));
 }
 
+/* Routes of every type, each with the segment that is its own and with none. */
+static esi_t peer_esi;
+
+static struct route together[] = {
+	{ .name = "a host on a local segment",
+	  .address = "10.1.7.1/32",
+	  .mac = 71,
+	  .l3label = L3VNI,
+	  .esi = &local_esi },
+	{ .name = "a host on another segment",
+	  .address = "10.1.7.2/32",
+	  .mac = 72,
+	  .l3label = L3VNI,
+	  .esi = &peer_esi },
+	{ .name = "a host on no segment", .address = "10.1.7.3/32", .mac = 73, .l3label = L3VNI },
+	{ .name = "an IP prefix route",
+	  .address = "10.7.1.0/24",
+	  .prefix_route = true,
+	  .l3label = L3VNI },
+	{ .name = "an IP prefix route with a segment as overlay index",
+	  .address = "2001:db8:7:1::/64",
+	  .prefix_route = true,
+	  .l3label = L3VNI,
+	  .esi = &peer_esi },
+	{ .name = "an EAD per EVI route",
+	  .address = "192.0.2.2/32",
+	  .esi = &peer_esi,
+	  .other_type = BGP_EVPN_AD_ROUTE },
+	{ .name = "an IMET route", .address = "192.0.2.2/32", .other_type = BGP_EVPN_IMET_ROUTE },
+	{ .name = "an Ethernet segment route",
+	  .address = "192.0.2.2/32",
+	  .esi = &peer_esi,
+	  .other_type = BGP_EVPN_ES_ROUTE },
+};
+
+/*
+ * The attributes of the received path of r: the segment and the flag of a
+ * local one are r's own, and only a MAC/IP route has them. The proxy flag is
+ * the UPDATE's.
+ */
+static bool own_segment(const char *what, const struct route *r)
+{
+	static const esi_t none;
+	const esi_t *own = r->esi && !r->prefix_route && !r->other_type ? r->esi : &none;
+	const struct bgp_path_info *pi = received(r);
+	const char *wrong = NULL;
+	uint16_t es_flags;
+
+	given("a route of the UPDATE is stored", !!pi);
+	es_flags = bgp_attr_get_es_flags(pi->attr);
+	if (memcmp(bgp_attr_get_esi(pi->attr), own, sizeof(none)))
+		wrong = "the segment";
+	else if (!!CHECK_FLAG(es_flags, ATTR_ES_IS_LOCAL) != (own == &local_esi))
+		wrong = "the flag of a local segment";
+	else if (!CHECK_FLAG(es_flags, ATTR_ES_PROXY_ADVERT))
+		wrong = "the proxy flag";
+	if (wrong)
+		printf("  %s: %s of %s\n", what, wrong, r->name);
+	return !wrong;
+}
+
+/*
+ * Two routes in one UPDATE, every one of them before every other one, side by
+ * side and with a route between them that bgpd ignores. The UPDATE's
+ * attributes are the same for both.
+ */
+static void one_update_cases(void)
+{
+	static const struct route update = { .rmac = &peer_rmac, .proxy = true };
+	static const struct route ignored = {
+		.address = "10.1.7.9/32", .mac = 79, .l3label = L3VNI, .group = true
+	};
+	struct stream *s = from->connection->curr;
+	struct ipaddr vtep;
+	char name[200];
+	size_t at;
+	bool ok;
+
+	str2ipaddr("192.0.2.1", &vtep);
+	given("the segments", str_to_esi("03:00:00:5e:00:53:00:00:00:01", &local_esi) &&
+				      str_to_esi("03:00:00:5e:00:53:00:00:00:07", &peer_esi));
+	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
+
+	for (size_t i = 0; i < array_size(together) * 2; i++) {
+		const struct route *first = &together[i / 2];
+		bool between = i % 2;
+
+		snprintfrr(name, sizeof(name), "in one UPDATE behind %s%s", first->name,
+			   between ? " and an ignored route" : "");
+		ok = true;
+		for (size_t j = 0; j < array_size(together); j++) {
+			const struct route *second = &together[j];
+
+			if (first == second)
+				continue;
+			stream_reset(s);
+			put_attributes(s, &update);
+			at = reach_begin(s);
+			put_nlri(s, first);
+			if (between)
+				put_nlri(s, &ignored);
+			put_nlri(s, second);
+			reach_end(s, at);
+			update_receive();
+			given("the ignored route is not stored", !received(&ignored));
+			ok &= own_segment(name, first);
+			ok &= own_segment(name, second);
+			withdraw(first);
+			withdraw(second);
+			drain(base);
+		}
+		check(name, ok);
+	}
+
+	bgp_evpn_local_es_evi_del(base, &local_esi, L2VNI);
+	bgp_evpn_local_es_del(base, &local_esi);
+}
+
 /* RED can be imported from, BLUE's two families do: its import and its routes with settings */
 static bool blue_committed(const char *import, const char *advertise)
 {
@@ -1829,6 +2006,7 @@ int main(int argc, char **argv)
 	moved_mac_case();
 	commit_both_cases();
 	commit_cases();
+	one_update_cases();
 	own_index_cases();
 
 	stop();

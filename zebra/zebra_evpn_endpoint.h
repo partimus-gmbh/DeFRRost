@@ -265,26 +265,6 @@ enum zevpn_ep_base_answer {
  */
 extern enum zevpn_ep_base_answer zevpn_ep_base(const struct zevpn_ep_base_facts *facts);
 
-/* What is there when the originator has become empty */
-struct zevpn_ep_empty_facts {
-	/*
-	 * An instance is announced whose device is operative, the one that was
-	 * the base included. One on a device that goes down goes too.
-	 */
-	bool announced;
-	/* the device of the one that was the base: operative, its source of now */
-	bool operative;
-	enum zevpn_fact source_fact;
-};
-
-/*
- * Whether the election of the designated forwarder runs for each local
- * segment when the originator has become empty. It does, but for the last
- * instance that goes down: no other one stays announced, and it was not its
- * source that went. Then the segments keep the state they have.
- */
-extern bool zevpn_ep_base_elects(const struct zevpn_ep_empty_facts *facts);
-
 /* ---- remote router MACs ---- */
 
 /*

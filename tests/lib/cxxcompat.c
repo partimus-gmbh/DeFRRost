@@ -79,7 +79,7 @@
 #include "lib/vty.h"
 #include "lib/vxlan.h"
 #include "lib/wheel.h"
-/* #include "lib/workqueue.h"		-- macro problem with STAILQ_LAST */
+#include "lib/workqueue.h"
 #include "lib/yang.h"
 #include "lib/yang_translator.h"
 #include "lib/yang_wrappers.h"

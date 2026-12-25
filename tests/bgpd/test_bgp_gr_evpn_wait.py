@@ -24,6 +24,8 @@ for case in [
     "a route that goes in an open wait leaves its timer, fib suppress",
     "a route the kernel got in an open wait leaves its timer",
     "the last route the kernel got completes a wait that ended",
+    "the end of the EVPN wait selects the imports",
+    "the end of the EVPN wait selects the imports, fib suppress",
     "an open wait can end in every order of events",
 ]:
     TestBgpGrEvpnWait.okfail("gr evpn wait, %s" % case)

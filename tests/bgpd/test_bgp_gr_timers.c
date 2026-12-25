@@ -23,6 +23,19 @@
  * end of the wait takes a neighbor of a listen range away. It has no route
  * here, so nothing but the timer's own code can still refer to it: a use
  * after the delete is a use of freed memory (AddressSanitizer).
+ *
+ * The wait of a family has two tiers, one for the neighbors that are directly
+ * connected and one behind it for the multihop ones, with a timer each. A
+ * table with a neighbor of both kinds is taken through every sequence of
+ * EVENTS_IN_A_ROW events, with and without the routes that are advertised
+ * only once they are installed. After each event:
+ *
+ * - a tier that has ended does not open again, also not at the end of a load;
+ * - the timer of the first tier runs no longer than its tier, or than the
+ *   installations that it waits for, so it defers no route of a table that is
+ *   complete;
+ * - when nothing but the timers goes on, each expires once at most and the
+ *   table is complete.
  */
 
 #include <zebra.h>
@@ -33,9 +46,12 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vty.h"
 
 #include "tests/bgpd/test_bgp_model_process.h"
 
@@ -319,6 +335,291 @@ static void deferral_expires_case(void)
 		exit(1);
 }
 
+/* what happens to a table with a direct and a multihop neighbor around a restart */
+enum tier_event {
+	LOAD_ENDS,
+	DIRECT_END_OF_RIB,
+	MULTIHOP_END_OF_RIB,
+	/* a neighbor without the family comes up */
+	OTHER_NEIGHBOR_UP,
+	FIRST_TIMER_EXPIRES,
+	SECOND_TIMER_EXPIRES,
+	/* these three in the IPv4 table only */
+	ROUTE_COMES,
+	INSTALLATION_ASKED,
+	INSTALLED,
+	TIER_EVENTS
+};
+
+static const char *const tier_event_names[TIER_EVENTS] = {
+	"the load ends",
+	"End-of-RIB of the direct neighbor",
+	"End-of-RIB of the multihop neighbor",
+	"another neighbor comes up",
+	"the first timer expires",
+	"the second timer expires",
+	"a route comes",
+	"a route is given to zebra",
+	"a route is installed",
+};
+
+#define EVENTS_IN_A_ROW 5
+
+struct tiers {
+	struct bgp *bgp;
+	struct peer *direct, *multihop;
+	/* one gets routes that can be deferred, one waits for its installation */
+	struct bgp_dest *route, *installing;
+	afi_t afi;
+	safi_t safi;
+};
+
+static struct graceful_restart_info *tiers_info(struct tiers *t)
+{
+	return &t->bgp->gr_info[t->afi][t->safi];
+}
+
+static void tiers_reset(struct tiers *t, bool suppress)
+{
+	struct peer *peers[] = { t->direct, t->multihop };
+	afi_t afi;
+	safi_t safi;
+
+	bgp_dest_defer_end(t->route);
+	UNSET_FLAG(t->installing->flags, BGP_NODE_FIB_INSTALL_PENDING);
+	FOREACH_AFI_SAFI_GR (afi, safi)
+		bgp_gr_info_timers_cancel(&t->bgp->gr_info[afi][safi]);
+	memset(t->bgp->gr_info, 0, sizeof(t->bgp->gr_info));
+	t->bgp->gr_route_sync_pending = false;
+	t->bgp->gr_multihop_peer_exists = true;
+	COND_FLAG(t->bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING, suppress);
+	SET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
+	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
+	for (size_t i = 0; i < array_size(peers); i++) {
+		SET_FLAG(peers[i]->flags, PEER_FLAG_GRACEFUL_RESTART);
+		peers[i]->afc[t->afi][t->safi] = 1;
+		SET_FLAG(peers[i]->af_sflags[t->afi][t->safi], PEER_STATUS_GR_WAIT_EOR);
+		UNSET_FLAG(peers[i]->af_sflags[t->afi][t->safi], PEER_STATUS_EOR_RECEIVED);
+	}
+}
+
+/* as bgp_update_receive_eor() takes it */
+static void end_of_rib(struct tiers *t, struct peer *peer)
+{
+	SET_FLAG(peer->af_sflags[t->afi][t->safi], PEER_STATUS_EOR_RECEIVED);
+	UNSET_FLAG(peer->af_sflags[t->afi][t->safi], PEER_STATUS_GR_WAIT_EOR);
+	if (!tiers_info(t)->select_defer_over || BGP_MULTIHOP_GR_PENDING(t->bgp, t->afi, t->safi))
+		bgp_gr_check_path_select(t->bgp, t->afi, t->safi);
+}
+
+/* The time of a timer has come. false: it does not run. */
+static bool expired(struct event **timer)
+{
+	struct event event;
+
+	if (!event_is_scheduled(*timer))
+		return false;
+	event = **timer;
+	event_cancel(timer);
+	event_call(&event);
+	return true;
+}
+
+static void tier_event_do(struct tiers *t, enum tier_event now)
+{
+	struct graceful_restart_info *gr_info = tiers_info(t);
+
+	switch (now) {
+	case LOAD_ENDS:
+		bgp_gr_start_all_deferral_timers(t->bgp);
+		break;
+	case DIRECT_END_OF_RIB:
+		end_of_rib(t, t->direct);
+		break;
+	case MULTIHOP_END_OF_RIB:
+		end_of_rib(t, t->multihop);
+		break;
+	case OTHER_NEIGHBOR_UP:
+		bgp_gr_check_path_select(t->bgp, t->afi, t->safi);
+		break;
+	case FIRST_TIMER_EXPIRES:
+		expired(&gr_info->t_select_deferral);
+		break;
+	case SECOND_TIMER_EXPIRES:
+		expired(&gr_info->t_select_deferral_tier2);
+		break;
+	case ROUTE_COMES:
+		if (BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(t->bgp, t->afi, t->safi))
+			bgp_dest_defer(t->route);
+		break;
+	case INSTALLATION_ASKED:
+		bgp_dest_increment_gr_fib_install_pending_count(t->installing);
+		SET_FLAG(t->installing->flags, BGP_NODE_FIB_INSTALL_PENDING);
+		break;
+	case INSTALLED:
+		if (!CHECK_FLAG(t->installing->flags, BGP_NODE_FIB_INSTALL_PENDING))
+			break;
+		bgp_dest_decrement_gr_fib_install_pending_count(t->installing);
+		UNSET_FLAG(t->installing->flags, BGP_NODE_FIB_INSTALL_PENDING);
+		break;
+	case TIER_EVENTS:
+		break;
+	}
+}
+
+/* what is wrong after the event now, NULL: nothing */
+static const char *tier_event_wrong(struct tiers *t, bool first_over, bool second_over)
+{
+	const struct graceful_restart_info *gr_info = tiers_info(t);
+
+	if (first_over && !gr_info->select_defer_over)
+		return "the first tier is open again";
+	if (second_over && (!gr_info->select_defer_over_tier2 ||
+			    event_is_scheduled(gr_info->t_select_deferral_tier2)))
+		return "the second tier is open again";
+	if (event_is_scheduled(gr_info->t_select_deferral) && gr_info->select_defer_over &&
+	    !gr_info->gr_deferred && !gr_info->gr_route_fib_install_pending_cnt)
+		return "the first timer runs on";
+	return NULL;
+}
+
+/* what is wrong when nothing but the timers goes on, NULL: nothing */
+static const char *timers_left_wrong(struct tiers *t)
+{
+	struct graceful_restart_info *gr_info = tiers_info(t);
+
+	/* no wait has begun */
+	if (!gr_info->af_enabled && !gr_info->select_defer_over)
+		return NULL;
+	expired(&gr_info->t_select_deferral);
+	if (event_is_scheduled(gr_info->t_select_deferral))
+		return "the first timer starts itself again";
+	expired(&gr_info->t_select_deferral_tier2);
+	if (BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(t->bgp, t->afi, t->safi))
+		return "the second timer starts itself again";
+	/* the end of the instance's other waits completes an EVPN table that opened none */
+	if (t->afi == AFI_L2VPN && !gr_info->af_enabled)
+		return NULL;
+	return gr_info->route_sync_tier2 ? NULL : "the table is not complete";
+}
+
+static void tier_sequences(struct tiers *t, bool suppress)
+{
+	int kinds = t->afi == AFI_IP ? TIER_EVENTS : ROUTE_COMES;
+	const char *wrongs[4] = {};
+	char line[128];
+	int orders = 1;
+
+	for (int i = 0; i < EVENTS_IN_A_ROW; i++)
+		orders *= kinds;
+	for (int order = 0; order < orders; order++) {
+		const char *wrong = NULL;
+		int rest = order;
+		int steps;
+
+		tiers_reset(t, suppress);
+		for (steps = 0; steps < EVENTS_IN_A_ROW && !wrong; steps++, rest /= kinds) {
+			const struct graceful_restart_info *gr_info = tiers_info(t);
+			bool first_over = gr_info->select_defer_over;
+			bool second_over = gr_info->select_defer_over_tier2;
+
+			tier_event_do(t, rest % kinds);
+			wrong = tier_event_wrong(t, first_over, second_over);
+		}
+		if (!wrong)
+			wrong = timers_left_wrong(t);
+		if (!wrong)
+			continue;
+
+		/* the first sequence of each kind of fault */
+		for (size_t i = 0; i < array_size(wrongs) && wrongs[i] != wrong; i++) {
+			if (wrongs[i])
+				continue;
+			wrongs[i] = wrong;
+			printf("  %s:", wrong);
+			rest = order;
+			for (int step = 0; step < steps; step++, rest /= kinds)
+				printf("%s %s", step ? "," : "", tier_event_names[rest % kinds]);
+			printf("\n");
+			break;
+		}
+	}
+	snprintfrr(line, sizeof(line), "two tiers, %s%s", get_afi_safi_str(t->afi, t->safi, false),
+		   suppress ? ", routes wait for their installation" : "");
+	check(line, !wrongs[0]);
+}
+
+static struct bgp_dest *tier_dest(struct bgp *bgp, const char *prefix)
+{
+	struct prefix p;
+
+	if (!str2prefix(prefix, &p))
+		exit(1);
+	return bgp_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+}
+
+/* A route of bgpd's own, which zebra is not asked to install. */
+static void own_path(struct bgp *bgp, struct bgp_dest *dest)
+{
+	struct attr attr = {};
+	struct bgp_path_info *pi;
+
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0, bgp->peer_self,
+		       bgp_attr_intern(&attr), dest);
+	bgp_path_info_add(dest, pi);
+	bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
+	bgp_attr_flush(&attr);
+}
+
+static struct peer *tier_neighbor(struct bgp *bgp, const char *address, bool multihop)
+{
+	union sockunion su;
+	struct peer *peer;
+
+	if (str2sockunion(address, &su) < 0)
+		exit(1);
+	peer = peer_lookup(bgp, &su);
+	if (!peer || !!PEER_IS_MULTIHOP(peer) != multihop) {
+		printf("no such neighbor %s\n", address);
+		exit(1);
+	}
+	return peer;
+}
+
+static void tier_cases(void)
+{
+	struct tiers t = {
+		.bgp = made(BGP(",\"neighbor\":["
+				"{\"address\":\"198.51.100.9\",\"remote-as\":65002},"
+				"{\"address\":\"203.0.113.9\",\"remote-as\":65001}]")),
+	};
+
+	t.direct = tier_neighbor(t.bgp, "198.51.100.9", false);
+	t.multihop = tier_neighbor(t.bgp, "203.0.113.9", true);
+	t.route = tier_dest(t.bgp, "192.0.2.0/25");
+	t.installing = tier_dest(t.bgp, "192.0.2.128/25");
+	own_path(t.bgp, t.route);
+	t.bgp->select_defer_time = 3600;
+
+	t.afi = AFI_IP;
+	t.safi = SAFI_UNICAST;
+	tier_sequences(&t, false);
+	tier_sequences(&t, true);
+	tiers_reset(&t, false);
+	t.afi = AFI_L2VPN;
+	t.safi = SAFI_EVPN;
+	tier_sequences(&t, false);
+	tier_sequences(&t, true);
+	tiers_reset(&t, false);
+
+	UNSET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
+	bgp_dest_unlock_node(t.route);
+	bgp_dest_unlock_node(t.installing);
+	if (!model_committed(NULL))
+		exit(1);
+}
+
 /* The session of peer ends as one that can restart, with a restart time of 0. */
 static void session_ends_with_restart(struct peer *peer, uint32_t llgr_stale_time)
 {
@@ -383,6 +684,7 @@ int main(void)
 	walk_at_the_end_case();
 	start_after_the_end_case();
 	deferral_expires_case();
+	tier_cases();
 	restart_expiry_case(false, 0);
 	restart_expiry_case(false, 1);
 	restart_expiry_case(true, 0);

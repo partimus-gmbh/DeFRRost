@@ -98,11 +98,9 @@ void work_queue_free_and_null(struct work_queue **wqp)
 
 	event_cancel(&wq->event);
 
-	while (!work_queue_empty(wq)) {
-		struct work_queue_item *item = work_queue_last_item(wq);
-
-		work_queue_item_remove(wq, item);
-	}
+	/* from the front: an item elsewhere is found by a walk */
+	while (!work_queue_empty(wq))
+		work_queue_item_remove(wq, STAILQ_FIRST(&wq->items));
 
 	listnode_delete(work_queues, wq);
 
