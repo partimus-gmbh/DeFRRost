@@ -399,7 +399,7 @@ void zfdb_dev_kick_instance(const struct zevpn_binding *binding, const struct in
 	if (facts.gap == ZEVPN_GAP_NONE) {
 		walk.br_if = facts.br_ifp;
 		walk.vlan = facts.fdb_vid;
-		zfdb_br_kick_vlan(walk.br_if, walk.vlan);
+		zfdb_br_kick_vlan_rows(walk.br_if, walk.vlan);
 	}
 
 	macs = binding->kind == ZEVPN_INST_L2 ? binding->inst.l2->mac_table

@@ -514,7 +514,8 @@ static void rows_kick(const struct zevpn_binding *b)
 	const struct zebra_if *zif = b->bridge_if ? b->bridge_if->info : NULL;
 
 	if (zif)
-		zfdb_br_kick_vlan(b->bridge_if, IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(zif) ? b->vid : 0);
+		zfdb_br_kick_vlan_rows(b->bridge_if,
+				       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(zif) ? b->vid : 0);
 	if (b->vxlan_if)
 		zfdb_dev_kick_instance(b, b->vxlan_if);
 }
