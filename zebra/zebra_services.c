@@ -34,6 +34,7 @@
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_bd_tenant.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_services_step.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
@@ -1554,12 +1555,6 @@ void zsvc_vrrp_subscribe(struct zserv *client)
 }
 
 /* vrrp/ipv4-state, vrrp/ipv6-state */
-enum zsvc_vrrp_state {
-	ZSVC_VRRP_INITIALIZE,
-	ZSVC_VRRP_BACKUP,
-	ZSVC_VRRP_MASTER,
-};
-
 static const char *const zsvc_vrrp_state_names[] = {
 	[ZSVC_VRRP_INITIALIZE] = "initialize",
 	[ZSVC_VRRP_BACKUP] = "backup",
@@ -3384,11 +3379,8 @@ struct zsvc_delivery {
 	bool bound; /* cur is valid */
 	struct zsvc_real cur;
 	struct zsvc_real *retired; /* darr */
-	bool serving;		   /* what cur is driven to */
-	/*
-	 * cur has come to the filter of its SVI: the node stands by and it is
-	 * in, or the node serves and all that goes before it is done
-	 */
+	enum zsvc_goal goal;	   /* what cur is driven to */
+	/* cur has come to the filter of its SVI, see zsvc_step_filter_due() */
 	bool filter_due;
 	uint64_t made; /* its number in the order they were made */
 	/* the EVPN instance whose received routes it decides, see zsvc_delivery_vni_set() */
@@ -3398,9 +3390,12 @@ struct zsvc_delivery {
 	/* the state EVPN was last told of, see zsvc_delivery_state() */
 	enum zsvc_mac_delivery class;
 
-	/* the pass that runs: a part with the MAC wants it, one serves */
+	/* the pass that runs: a part with the MAC wants it */
 	bool seen;
-	bool pass_serving, pass_routes, pass_vrrp;
+	bool pass_routes, pass_vrrp;
+	/* what this node is for it, and whether the device can be the gateway's */
+	enum zsvc_vrrp_state pass_role;
+	bool pass_device;
 	ifindex_t pass_dev;
 	/* the parts' addresses on the device, length 0 where no subnet holds one */
 	struct prefix *pass_addrs; /* darr */
@@ -3998,34 +3993,44 @@ static void zsvc_dev_drive(struct zsvc_real *r, bool serving, bool done, bool ow
 }
 
 /*
- * Drive a realization: serving or not. A step that adds protection goes at
- * once, one that removes protection waits until the steps before it are
- * confirmed: meanwhile it keeps what it wanted before and sends nothing,
- * except to put back protection it keeps (zsvc_kobj_want()). Becoming serving:
- * the set's addresses on the device, then the entry in, then the filter
- * out, then protodown off. Leaving: the filter in and protodown on at
- * once, then the entry and the addresses out once the filter is in: a
- * protodown macvlan still takes the frames for its MAC, and without the
- * set's addresses this node would route those for them back out.
+ * Drive a realization to its goal: each object is asked in the goal's order
+ * for the word that zebra_services_step.h has for it. One that waits keeps what
+ * it wanted before and sends nothing, except to put back protection it keeps
+ * (zsvc_kobj_want()). The device's protodown goes with it: held at once where the
+ * node leaves, let go as the last step where it serves.
  */
-static void zsvc_real_drive(struct zsvc_delivery *d, struct zsvc_real *r, bool serving, bool own)
+static void zsvc_real_drive(struct zsvc_delivery *d, struct zsvc_real *r, enum zsvc_goal goal,
+			    bool own)
 {
-	bool f, e, a;
+	struct zsvc_known known = {};
 
-	if (!serving) {
-		f = zsvc_f_drive(d, r, 1, own);
-		if (own)
-			d->filter_due = f;
-		zsvc_dev_drive(r, false, false, own);
-		(void)zsvc_e_drive(d, r, f ? 0 : -1, own);
-		(void)zsvc_a_drive(d, r, f ? 0 : -1, own);
-		return;
+	for (unsigned int i = 0; i < ZSVC_OBJS; i++) {
+		enum zsvc_obj obj = zsvc_step_order(goal, i);
+		enum zsvc_word word = zsvc_step_word(goal, obj, &known);
+
+		switch (obj) {
+		case ZSVC_OBJ_ADDR:
+			known.done[obj] = zsvc_a_drive(d, r, word, own);
+			break;
+		case ZSVC_OBJ_ENTRY:
+			known.done[obj] = zsvc_e_drive(d, r, word, own);
+			break;
+		case ZSVC_OBJ_FILTER:
+			known.done[obj] = zsvc_f_drive(d, r, word, own);
+			if (goal == ZSVC_GOAL_CLOSED)
+				zsvc_dev_drive(r, false, false, own);
+			break;
+		case ZSVC_OBJS:
+			break;
+		}
 	}
-	a = zsvc_a_drive(d, r, 1, own);
-	e = zsvc_e_drive(d, r, a ? 1 : -1, own);
-	d->filter_due = a && e;
-	f = zsvc_f_drive(d, r, a && e ? 0 : -1, own);
-	zsvc_dev_drive(r, true, a && e && f, own);
+	if (own)
+		d->filter_due = zsvc_step_filter_due(goal, &known);
+	if (goal != ZSVC_GOAL_CLOSED)
+		zsvc_dev_drive(r, goal == ZSVC_GOAL_SERVING,
+			       known.done[ZSVC_OBJ_ADDR] && known.done[ZSVC_OBJ_ENTRY] &&
+				       known.done[ZSVC_OBJ_FILTER],
+			       own);
 }
 
 /* Whether a retired realization holds nothing beyond the current ones. */
@@ -4068,19 +4073,24 @@ static void zsvc_delivery_retire(struct zsvc_delivery *d)
 /*
  * A part or a device of a vrrp instance with d's MAC wants it in this pass:
  * dev carries the MAC, routes says it is a part's (entry and filter), vrrp
- * a vrrp set's device (protodown). A MAC two parts share is delivered while
+ * a vrrp set's device (protodown). role: what this node is for the part, usable:
+ * the device can be the gateway's. A MAC two parts share is delivered while
  * either serves.
  */
 static void zsvc_delivery_want(struct zsvc_delivery *d, struct interface *dev, bool routes,
-			       bool vrrp, bool serving)
+			       bool vrrp, enum zsvc_vrrp_state role, bool usable)
 {
 	if (!d->seen) {
-		d->pass_serving = d->pass_routes = d->pass_vrrp = false;
+		d->pass_routes = d->pass_vrrp = d->pass_device = false;
+		d->pass_role = ZSVC_VRRP_INITIALIZE;
 		d->pass_dev = 0;
 		darr_reset(d->pass_addrs);
 	}
 	d->seen = true;
-	d->pass_serving = d->pass_serving || serving;
+	if (role > d->pass_role || (role == d->pass_role && usable)) {
+		d->pass_role = role;
+		d->pass_device = usable;
+	}
 	d->pass_routes = d->pass_routes || routes;
 	d->pass_vrrp = d->pass_vrrp || vrrp;
 	d->pass_dev = dev->ifindex;
@@ -4180,7 +4190,7 @@ static void zsvc_delivery_bind(struct zsvc_delivery *d, const struct zsvc_vpls *
 		.vrrp = d->pass_vrrp,
 	};
 	vni_t vni = darr_len(vpls->domains) ? vpls->domains[0].vni : 0;
-	bool back = false, serving;
+	bool back = false;
 
 	if (d->vni != vni) {
 		struct zebra_evpn *old = d->vni ? zebra_evpn_lookup(d->vni) : NULL;
@@ -4212,10 +4222,8 @@ static void zsvc_delivery_bind(struct zsvc_delivery *d, const struct zsvc_vpls *
 	}
 	zsvc_real_addrs(&d->cur, d->pass_addrs);
 	/* a device is held at once, it serves only once its filter can be named */
-	serving = d->pass_serving && (!d->cur.routes || zsvc_real_handle(d, &d->cur));
-	if (d->serving != serving)
-		d->changed = true;
-	d->serving = serving;
+	if (d->pass_role == ZSVC_VRRP_MASTER && d->pass_device && d->cur.routes)
+		(void)zsvc_real_handle(d, &d->cur);
 }
 
 /*
@@ -4234,8 +4242,10 @@ static void zsvc_delivery_part(const struct zsvc_vpls *vpls, struct interface *s
 	owned = zsvc_part_owned(svi, part, &dev, &present, why, sizeof(why));
 	if (owned == ZSVC_ADV_NO_DEVICE)
 		return;
+	/* the node that has the addresses serves, and no other says what it is */
 	zsvc_delivery_want(zsvc_delivery_get(vpls, &part->mac), dev, true, false,
-			   owned == ZSVC_ADV_ADVERTISED);
+			   owned == ZSVC_ADV_ADVERTISED ? ZSVC_VRRP_MASTER : ZSVC_VRRP_INITIALIZE,
+			   true);
 }
 
 /*
@@ -4254,7 +4264,7 @@ static void zsvc_delivery_vrrp(const struct zsvc_vpls *vpls, struct interface *s
 	char why[160];
 
 	for (uint i = 0; i < n; i++) {
-		bool master = zsvc_vrrp_master(set, insts[i].family, why, sizeof(why));
+		enum zsvc_vrrp_state role = zsvc_vrrp_state(set, insts[i].family, why, sizeof(why));
 
 		for (uint j = 0; j < insts[i].n; j++) {
 			const struct ethaddr *mac = insts[i].macs[j];
@@ -4266,8 +4276,8 @@ static void zsvc_delivery_vrrp(const struct zsvc_vpls *vpls, struct interface *s
 			if (!dev)
 				continue;
 			d = zsvc_delivery_get(vpls, mac);
-			zsvc_delivery_want(d, dev, part, true,
-					   master && if_is_up(dev) && dev->vrf == svi->vrf);
+			zsvc_delivery_want(d, dev, part, true, role,
+					   if_is_up(dev) && dev->vrf == svi->vrf);
 			if (set->has4 && !memcmp(mac, &set->mac4, ETH_ALEN))
 				for (uint k = 0; k < darr_len(set->addr4); k++)
 					zsvc_delivery_addr(d, vpls, svi, AF_INET, &set->addr4[k]);
@@ -4321,9 +4331,6 @@ static void zsvc_delivery_eval(struct zsvc_vpls *vpls)
 			if (!zsvc_delivery_of(*i, vpls) || !zsvc_vpls_has_mac(vpls, &(*i)->mac))
 				continue;
 			(*i)->seen = true;
-			if ((*i)->serving)
-				(*i)->changed = true;
-			(*i)->serving = false;
 			zsvc_delivery_retire(*i);
 		}
 		return;
@@ -4451,7 +4458,7 @@ static enum zsvc_mac_delivery zsvc_delivery_state(const struct zsvc_delivery *d)
 	if (f_out && zsvc_above(d, d->cur.br))
 		f_out = zebra_tc_filters_known_on(d->cur.br) && !zsvc_tc_drops(d->cur.br, &d->mac);
 	dev = d->cur.dev ? zsvc_if_lookup(d->cur.dev) : NULL;
-	if (d->serving && f_out && dev && zsvc_if_up(dev))
+	if (d->goal == ZSVC_GOAL_SERVING && f_out && dev && zsvc_if_up(dev))
 		return ZSVC_MAC_READY;
 	return ZSVC_MAC_ENTRY;
 }
@@ -4833,6 +4840,25 @@ static void zsvc_kobj_sweep(void)
 	}
 }
 
+/* What d's current realization is to be in the pass, once all are bound */
+static void zsvc_delivery_goal(struct zsvc_delivery *d)
+{
+	const struct zsvc_goal_facts facts = {
+		.role = d->pass_role,
+		.routes = d->cur.routes,
+		.device = d->pass_device,
+		.handle = d->cur.handle != 0,
+	};
+	enum zsvc_goal goal = ZSVC_GOAL_CLOSED;
+	enum zsvc_why why;
+
+	if (d->bound)
+		goal = zsvc_goal(&facts, &why);
+	if ((d->goal == ZSVC_GOAL_SERVING) != (goal == ZSVC_GOAL_SERVING))
+		d->changed = true;
+	d->goal = goal;
+}
+
 /*
  * d ends its realization r. The kernel puts the bridge's own entry without a VLAN
  * into each VLAN as well. So where the bridge has begun to filter by VLAN since,
@@ -4864,6 +4890,9 @@ static void zsvc_real_strays(const struct zsvc_delivery *d, const struct zsvc_re
 static void zsvc_delivery_sweep(void)
 {
 	zsvc_kobj_looks();
+	for (uint idx = 0; idx < darr_len(zsvc_deliveries); idx++)
+		if (zsvc_deliveries[idx]->seen)
+			zsvc_delivery_goal(zsvc_deliveries[idx]);
 	for (uint idx = 0; idx < darr_len(zsvc_deliveries);) {
 		struct zsvc_delivery *d = zsvc_deliveries[idx];
 		struct zebra_evpn *zevpn;
@@ -4890,14 +4919,14 @@ static void zsvc_delivery_sweep(void)
 
 		d->filter_due = false;
 		if (d->bound)
-			zsvc_real_drive(d, &d->cur, d->serving, true);
+			zsvc_real_drive(d, &d->cur, d->goal, true);
 	}
 	/* what becomes of an old place follows from all current ones */
 	for (uint idx = 0; idx < darr_len(zsvc_deliveries); idx++) {
 		struct zsvc_delivery *d = zsvc_deliveries[idx];
 
 		for (uint r = 0; r < darr_len(d->retired); r++)
-			zsvc_real_drive(d, &d->retired[r], false, false);
+			zsvc_real_drive(d, &d->retired[r], ZSVC_GOAL_CLOSED, false);
 		for (uint r = 0; r < darr_len(d->retired);) {
 			if (zsvc_real_empty(d, &d->retired[r])) {
 				zsvc_real_strays(d, &d->retired[r]);
@@ -5303,7 +5332,7 @@ static bool zsvc_delivery_detail(const struct zsvc_vpls *vpls, const struct zsvc
 				return true;
 			if (zsvc_real_waits(r, &d->mac, buf, len))
 				return true;
-			if (r != &d->cur || !d->serving)
+			if (r != &d->cur || d->goal != ZSVC_GOAL_SERVING)
 				continue;
 			o = zsvc_real_unusable(r);
 			if (o) {

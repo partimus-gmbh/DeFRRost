@@ -833,6 +833,8 @@ zebra/zebra_services.h
 zebra/zebra_services_model.c
 zebra/zebra_services_resolve.c
 zebra/zebra_services_resolve.h
+zebra/zebra_services_step.c
+zebra/zebra_services_step.h
 zebra/zebra_tc_ident.c
 zebra/zebra_tc_ident.h
 zebra/zebra_vlan_set.h
