@@ -983,8 +983,6 @@ void zserv_client_connected(struct zserv *client)
 static struct zserv *zserv_client_create(int sock)
 {
 	struct zserv *client;
-	size_t stream_size =
-		MAX(ZEBRA_MAX_PACKET_SIZ, sizeof(struct zapi_route));
 	int i;
 	afi_t afi;
 
@@ -994,8 +992,8 @@ static struct zserv *zserv_client_create(int sock)
 	client->sock = sock;
 	client->ibuf_fifo = stream_fifo_new();
 	client->obuf_fifo = stream_fifo_new();
-	client->ibuf_work = stream_new(stream_size);
-	client->obuf_work = stream_new(stream_size);
+	client->ibuf_work = stream_new(ZAPI_MESSAGE_MAX);
+	client->obuf_work = stream_new(ZAPI_MESSAGE_MAX);
 	client->connect_time = monotime(NULL);
 	pthread_mutex_init(&client->ibuf_mtx, NULL);
 	pthread_mutex_init(&client->obuf_mtx, NULL);
