@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * Who forwards broadcast to an Ethernet segment, for one EVI: the election of
+ * RFC 7432 section 8.5 (modulo), RFC 8584 section 3.2 (HRW) and RFC 9785
+ * section 4.1 (highest and lowest preference).
+ *
+ * Every node of the segment computes it from the ES routes of all of them, its
+ * own one among them, and all have to come to one answer. So the functions here
+ * know no "this node", ask nothing but their arguments, and the order of the
+ * members does not count.
+ */
+
+#ifndef _FRR_EVPN_DF_ELECTION_H
+#define _FRR_EVPN_DF_ELECTION_H
+
+#include "lib/ipaddr.h"
+#include "lib/prefix.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The numbers on the wire. 4 to 30 are not assigned, 31 is for experiments. */
+enum evpn_df_alg {
+	EVPN_DF_ALG_MODULO = 0,
+	EVPN_DF_ALG_HRW = 1,
+	EVPN_DF_ALG_HIGHEST = 2,
+	EVPN_DF_ALG_LOWEST = 3,
+};
+
+/* The bits of the capabilities that have a meaning here, in host order. */
+#define EVPN_DF_CAP_DONT_PREEMPT  0x8000
+#define EVPN_DF_CAP_AC_INFLUENCED 0x4000
+
+/* The octets of the DF Election extended community, its type among them. */
+#define EVPN_DF_SAY_OCTETS 8
+
+/* What an ES route says. A zeroed one is what a route without the community says. */
+struct evpn_df_say {
+	uint8_t alg;
+	uint16_t caps;
+	/* 0 with an algorithm that has none */
+	uint16_t pref;
+};
+
+/*
+ * False, and nothing written, if octets is another community. A route with more
+ * than one of them says what a route with none does (RFC 8584 section 2.2): the
+ * caller counts.
+ */
+extern bool evpn_df_say_decode(const uint8_t *octets, struct evpn_df_say *say);
+extern void evpn_df_say_encode(const struct evpn_df_say *say, uint8_t *octets);
+
+/* One for each originator address. */
+struct evpn_df_member {
+	struct ipaddr originator;
+	struct evpn_df_say say;
+};
+
+/* Why the algorithm in use is the one it is. */
+enum evpn_df_reason {
+	EVPN_DF_NO_MEMBER,
+	/* all say it */
+	EVPN_DF_AGREED,
+	/* these three are modulo in place of what is said */
+	EVPN_DF_ALGS_DIFFER,
+	EVPN_DF_ALG_UNKNOWN,
+	EVPN_DF_HRW_CAPS_DIFFER,
+};
+
+/* In place of an index */
+#define EVPN_DF_NONE UINT_MAX
+
+struct evpn_df_answer {
+	uint8_t alg;
+	enum evpn_df_reason reason;
+	/* the bits that some of the members say and others do not, whatever the algorithm is */
+	uint16_t caps_differ;
+	/* indexes of members */
+	unsigned int forwarder;
+	/* who forwards when the forwarder leaves */
+	unsigned int backup;
+};
+
+/*
+ * v: the number of the EVI in the election. lowest_here: this node's settings
+ * let the lowest preference win for v (RFC 9785 section 4.2), which counts only
+ * while all say the highest.
+ */
+extern void evpn_df_elect(const struct evpn_df_member *members, unsigned int count,
+			  const esi_t *esi, uint32_t v, bool lowest_here,
+			  struct evpn_df_answer *answer);
+
+/*
+ * HRW: the weight of an originator for the digest of (v, esi). Addresses that
+ * have the same low 31 bits have the same weight for every v, so that the lower
+ * one forwards every EVI.
+ */
+extern uint32_t evpn_df_digest(const esi_t *esi, uint32_t v);
+extern uint32_t evpn_df_weight(uint32_t digest, const struct ipaddr *originator);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _FRR_EVPN_DF_ELECTION_H */
