@@ -326,6 +326,8 @@ tests/bgpd/test_bgp_neighbor_cfg_rules_lifecycle.c
 tests/bgpd/test_bgp_neighbor_cfg_rules_transport.c
 tests/bgpd/test_bgp_neighbor_routes.c
 tests/bgpd/test_bgp_nhc_nexthop.c
+tests/bgpd/test_bgp_nht_device.c
+tests/bgpd/test_bgp_nht_device.h
 tests/bgpd/test_bgp_nht_paths.c
 tests/bgpd/test_bgp_nht_paths.h
 tests/bgpd/test_bgp_nht_question.c

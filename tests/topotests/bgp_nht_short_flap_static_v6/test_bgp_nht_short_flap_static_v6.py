@@ -11,8 +11,8 @@ The IPv6 counterpart of bgp_nht_short_flap_static.
 
 A nexthop that is a global IPv6 address is keyed the same way an IPv4 one is:
 bgpd only records an ifindex for it when the address is link-local, so a global
-nexthop reached through a gateway is zebra's to resolve and cannot be
-revalidated by the interface up event alone.  A link-local nexthop, as used by
+nexthop reached through a gateway is zebra's to resolve, and the interface up
+event only takes back what the down event did.  A link-local nexthop, as used by
 an unnumbered peer, does keep its ifindex and recovers by itself, which is why
 this test deliberately peers over global addresses.
 

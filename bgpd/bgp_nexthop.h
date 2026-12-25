@@ -88,6 +88,14 @@ struct bgp_nexthop_cache {
  */
 #define BGP_NEXTHOP_EVPN_INCOMPLETE (1 << 8)
 
+/*
+ * The one device zebra resolves the next hop through went down after
+ * zebra's answer, and is not back. A finding of bgpd, kept beside the
+ * answer: nexthop, nexthop_num and metric are still what zebra said, and
+ * VALID and INCOMPLETE are clear. bgp_nht_reach_step() says what ends it.
+ */
+#define BGP_NEXTHOP_DEVICE_DOWN (1 << 9)
+
 	uint32_t srte_color;
 
 	/* Back pointer to the cache tree this entry belongs to. */
