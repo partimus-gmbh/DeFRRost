@@ -312,6 +312,13 @@ static struct zevpn_mac_owners zebra_evpn_mac_owners(const struct zebra_mac *mac
 	return own;
 }
 
+bool zebra_evpn_mac_route_has(const struct zebra_mac *mac)
+{
+	const struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
+
+	return zevpn_mac_route_has(&own, event_is_scheduled(mac->hold_timer));
+}
+
 /*
  * And back into the row, the one place that writes them, with the timer of the
  * hold. The marks of a remote route are for the caller that has the route.

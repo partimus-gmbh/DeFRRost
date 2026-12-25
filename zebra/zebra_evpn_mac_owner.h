@@ -117,6 +117,17 @@ static inline bool zevpn_mac_is_ready(const struct zevpn_mac_owners *own)
 	return zevpn_mac_is_here(own) && (own->host == ZEVPN_MAC_HOST_HEARD || own->peer_active);
 }
 
+/*
+ * A route has the MAC, a remote node's or a peer's. held: the timer runs that
+ * ZEVPN_MAC_HOLD asked for. A peer that was active is believed for a while when its
+ * route is over or has lost, and no route has the MAC then.
+ */
+static inline bool zevpn_mac_route_has(const struct zevpn_mac_owners *own, bool held)
+{
+	return own->remote == ZEVPN_MAC_REMOTE_SAID || own->peer_proxy ||
+	       (own->peer_active && !held);
+}
+
 /* What bgpd is to have of this node */
 struct zevpn_mac_word {
 	bool said;
