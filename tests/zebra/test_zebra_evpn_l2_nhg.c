@@ -357,6 +357,31 @@ static void change_is_refused(void)
 	      "its next hop stays");
 }
 
+/* Nobody says that the kernel would take it now: the timer brings the next try */
+static void refused_group_is_tried_again(void)
+{
+	char got[128];
+	struct event event;
+
+	peer_comes(1, 2);
+	kernel_runs();
+	refuses_changes = true;
+	peer_comes(1, 3);
+	kernel_runs();
+	peers_text(1, got, sizeof(got));
+	check("a group's change is refused, a peer has come", got, "es1 192.0.2.2");
+	refuses_changes = false;
+	/* what has no timer would be waited for */
+	alarm(30);
+	for (int i = 0; i < 100 && strcmp(got, "es1 192.0.2.2 192.0.2.3"); i++) {
+		if (event_fetch(zrouter.master, &event))
+			event_call(&event);
+		kernel_runs();
+		peers_text(1, got, sizeof(got));
+	}
+	check("the kernel takes it later", got, "es1 192.0.2.2 192.0.2.3");
+}
+
 /* Of what a next hop's end does, zebra hears the one message: that it is gone */
 static void group_is_not_heard(void)
 {
@@ -613,6 +638,7 @@ int main(int argc, char **argv)
 	in_child("waiting deletes", deletes_wait);
 	in_child("refused deletes", deletes_are_refused);
 	in_child("a refused change", change_is_refused);
+	in_child("the next try", refused_group_is_tried_again);
 	in_child("a lost message", group_is_not_heard);
 	in_child("numbers", numbers_come_back);
 	in_child("read, configured, swept, a peer", read_first_sweep_first);
