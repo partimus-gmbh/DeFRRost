@@ -27,7 +27,9 @@
  * - bgpd has nothing of a host that zebra took back;
  * - a host that only a peer has is behind that peer in zebra;
  * - a route is a proxy's if the host was not heard here, and only then;
- * - a host that a peer's static route beats is not announced.
+ * - a host that a peer's static route beats is not announced;
+ * - of a host on a segment that a peer of the segment has too, bgpd's path and
+ *   zebra know it.
  */
 
 #include <zebra.h>
@@ -612,12 +614,17 @@ static struct prefix_evpn host_key(void)
 	return p;
 }
 
-/* bgpd has a path of the host from zebra */
-static bool known(void)
+/* the path of the host that bgpd has from zebra */
+static struct bgp_path_info *own_path(void)
 {
 	struct prefix_evpn p = host_key();
 
-	return !!local_path(evpn_bd_node_lookup(bd100, &p, NULL));
+	return local_path(evpn_bd_node_lookup(bd100, &p, NULL));
+}
+
+static bool known(void)
+{
+	return !!own_path();
 }
 
 /* and announces it: its route in the global table */
@@ -638,6 +645,7 @@ enum rule {
 	RULE_FOLLOWS,
 	RULE_PROXY,
 	RULE_BEATEN,
+	RULE_SYNC,
 	RULE_COUNT
 };
 
@@ -648,7 +656,26 @@ static const char *const rule_names[RULE_COUNT] = {
 	[RULE_FOLLOWS] = "a host only a peer has is behind that peer",
 	[RULE_PROXY] = "a proxy's route is one of a host not heard here",
 	[RULE_BEATEN] = "a host that a static route beats is not announced",
+	[RULE_SYNC] = "the path and zebra know that a peer of the segment has the host",
 };
+
+/* What a peer of the segment says is in the attributes of the path, and zebra was told it. */
+static bool peer_is_known(void)
+{
+	bool peer = said != S_END && steps[said].segment;
+	struct bgp_path_info *own = own_path();
+
+	if (!own || !on_segment())
+		return true;
+	if (bgp_evpn_attr_is_sync(own->attr) != peer)
+		return false;
+	if (!peer)
+		return !bgp_evpn_attr_get_sync_seq(own->attr) && zebra.applied != O_SYNC;
+	return bgp_evpn_attr_get_sync_seq(own->attr) ==
+		       MAX(bgp_attr_get_mm_seqnum(own->attr), steps[said].number) &&
+	       CHECK_FLAG(bgp_attr_get_es_flags(own->attr), ATTR_ES_PEER_ACTIVE) &&
+	       (steps[said].sticky || (zebra.applied == O_SYNC && zebra.peer_active));
+}
 
 static bool rule_holds(enum rule rule)
 {
@@ -669,6 +696,8 @@ static bool rule_holds(enum rule rule)
 		return !pi || bgp_evpn_attr_is_proxy(pi->attr) == !zebra.active;
 	case RULE_BEATEN:
 		return !pi || said == S_END || !steps[said].sticky || way.configured;
+	case RULE_SYNC:
+		return peer_is_known();
 	case RULE_REST:
 	case RULE_COUNT:
 		break;
@@ -762,6 +791,12 @@ static const struct story stories[] = {
 	  .announced = true },
 	{ .name = "the routes are built again while a peer's static route is there, the host is announced behind it",
 	  .order = { S_SPEAKS, S_SEGMENT_STATIC, S_BUILT, S_WITHDRAWN },
+	  .announced = true },
+	{ .name = "a peer of the segment has the host too, and its route changes",
+	  .order = { S_SPEAKS, S_SEGMENT_0, S_SEGMENT_2, S_BUILT },
+	  .announced = true },
+	{ .name = "the host of a peer of the segment speaks here too",
+	  .order = { S_SEGMENT_2, S_SPEAKS, S_RD },
 	  .announced = true },
 	/* these hold with a path that is kept and with one that is not */
 	{ .name = "the RD changes while a peer's static route is there, the host is not announced",

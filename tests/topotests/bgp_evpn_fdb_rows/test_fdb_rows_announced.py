@@ -196,6 +196,34 @@ def test_an_operator_writes_a_static_row_and_takes_it_back(leaves, peer):
     expect(is_here(leaf2, mac, 100, **proxies), "leaf2 has leaf1's host")
 
 
+def test_two_leaves_of_a_segment_hear_a_host(leaves, peer):
+    """A host on the segment of leaf1 and leaf2 is heard by both. zebra of each
+    knows that the other one has it too, also behind each word of its own: the
+    host goes from one leaf and is heard there again."""
+    leaf1, leaf2, leaf3 = leaves
+    mac = "00:00:5e:00:53:67"
+    both = {"intf": "es1", "peerActive": True, "localInactive": None}
+    peer.says()
+    host_on_the_segment(leaves, mac)
+    expect(is_here(leaf2, mac, 100, intf="es1"), "leaf2 has leaf1's host")
+
+    def heard():
+        speak(leaf2, mac, port="es1")
+        return is_here(leaf2, mac, 100, **both)()
+
+    expect(heard, "leaf2 hears the host, leaf1 has it too")
+    expect(is_here(leaf1, mac, 100, **both), "leaf1 has the host, leaf2 too")
+    for leaf in (leaf1, leaf2):
+        stays(is_here(leaf, mac, 100, **both), "%s with both" % leaf.name)
+        expect(announced_by(leaf3, mac, leaf.name), "the route of %s" % leaf.name)
+    forget(leaf2, mac, port="es1")
+    proxies = {"localInactive": True, "peerActive": True}
+    expect(is_here(leaf2, mac, 100, **proxies), "leaf2 has leaf1's host alone")
+    stays(is_here(leaf2, mac, 100, **proxies), "leaf2 with leaf1's host")
+    expect(heard, "leaf2 hears the host again")
+    stays(is_here(leaf2, mac, 100, **both), "leaf2 with both again")
+
+
 def test_a_peer_keeps_a_lower_number(leaves, peer):
     """A peer of the segment has the host and says so with a lower number than
     before. leaf1 goes on with its route for the peer: over a minute zebra and

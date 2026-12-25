@@ -24,6 +24,8 @@ ON_A_SEGMENT = [
     "a proxy's route meets the word that the host is elsewhere",
     "the RD changes while a peer's static route is there, the host is announced behind it",
     "the routes are built again while a peer's static route is there, the host is announced behind it",
+    "a peer of the segment has the host too, and its route changes",
+    "the host of a peer of the segment speaks here too",
     "the RD changes while a peer's static route is there, the host is not announced",
     "a host that moved away from the segment stays unannounced",
     "a proxy's route ends when the hold does",
@@ -36,6 +38,7 @@ RULES = [
     "a host only a peer has is behind that peer",
     "a proxy's route is one of a host not heard here",
     "a host that a static route beats is not announced",
+    "the path and zebra know that a peer of the segment has the host",
 ]
 
 # The cases in the order the program prints them.
