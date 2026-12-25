@@ -69,12 +69,10 @@ pimd_pimd_SOURCES = \
 	pimd/pim_igmpv2.c \
 	pimd/pim_igmpv3.c \
 	pimd/pim_main.c \
-	pimd/pim_mlag.c \
 	pimd/pim_msdp.c \
 	pimd/pim_msdp_packet.c \
 	pimd/pim_msdp_socket.c \
 	pimd/pim_signals.c \
-	pimd/pim_zpthread.c \
 	# end
 
 nodist_pimd_pimd_SOURCES = \
@@ -122,7 +120,6 @@ noinst_HEADERS += \
 	pimd/pim_jp_agg.h \
 	pimd/pim_macro.h \
 	pimd/pim_memory.h \
-	pimd/pim_mlag.h \
 	pimd/pim_mroute.h \
 	pimd/pim_msdp.h \
 	pimd/pim_msdp_packet.h \

@@ -156,7 +156,7 @@ elif test "$host" != "$build"; then
       fi
     done
     cd hosttools
-    "${abssrc}/configure" "--host=$build" "--build=$build" "--enable-clippy-only" "--disable-nhrpd" "--disable-vtysh"
+    "${abssrc}/configure" "--host=$build" "--build=$build" "--enable-clippy-only" "--disable-vtysh"
   ) || exit 1
 
   AC_MSG_NOTICE([...])
@@ -728,22 +728,12 @@ AC_ARG_ENABLE([mgmtd_test_be_client],
   AS_HELP_STRING([--enable-mgmtd-test-be-client], [build test backend client]))
 AC_ARG_ENABLE([fpm_listener],
   AS_HELP_STRING([--enable-fpm-listener], [build fpm listener test program]))
-AC_ARG_ENABLE([ripd],
-  AS_HELP_STRING([--disable-ripd], [do not build ripd]))
-AC_ARG_ENABLE([ripngd],
-  AS_HELP_STRING([--disable-ripngd], [do not build ripngd]))
 AC_ARG_ENABLE([ospfd],
   AS_HELP_STRING([--disable-ospfd], [do not build ospfd]))
 AC_ARG_ENABLE([ospf6d],
   AS_HELP_STRING([--disable-ospf6d], [do not build ospf6d]))
 AC_ARG_ENABLE([ldpd],
   AS_HELP_STRING([--disable-ldpd], [do not build ldpd]))
-AC_ARG_ENABLE([nhrpd],
-  AS_HELP_STRING([--disable-nhrpd], [do not build nhrpd]))
-AC_ARG_ENABLE([eigrpd],
-  AS_HELP_STRING([--disable-eigrpd], [do not build eigrpd]))
-AC_ARG_ENABLE([babeld],
-  AS_HELP_STRING([--disable-babeld], [do not build babeld]))
 AC_ARG_ENABLE([watchfrr],
   AS_HELP_STRING([--disable-watchfrr], [do not build watchfrr]))
 AC_ARG_ENABLE([isisd],
@@ -1826,14 +1816,6 @@ AS_IF([test "$enable_fpm_listener" = "yes"], [
   AC_DEFINE([HAVE_FPM_LISTENER], [1], [fpm_listener])
 ])
 
-AS_IF([test "$enable_ripd" != "no"], [
-  AC_DEFINE([HAVE_RIPD], [1], [ripd])
-])
-
-AS_IF([test "$enable_ripngd" != "no"], [
-  AC_DEFINE([HAVE_RIPNGD], [1], [ripngd])
-])
-
 AS_IF([test "$enable_ospfd" != "no"], [
   AC_DEFINE([HAVE_OSPFD], [1], [ospfd])
 ])
@@ -1844,18 +1826,6 @@ AS_IF([test "$enable_ospf6d" != "no"], [
 
 AS_IF([test "$enable_ldpd" != "no"], [
   AC_DEFINE([HAVE_LDPD], [1], [ldpd])
-])
-
-AS_IF([test "$enable_nhrpd" != "no"], [
-  AC_DEFINE([HAVE_NHRPD], [1], [nhrpd])
-])
-
-AS_IF([test "$enable_eigrpd" != "no"], [
-  AC_DEFINE([HAVE_EIGRPD], [1], [eigrpd])
-])
-
-AS_IF([test "$enable_babeld" != "no"], [
-  AC_DEFINE([HAVE_BABELD], [1], [babeld])
 ])
 
 AS_IF([test "$enable_isisd" != "no"], [
@@ -1915,34 +1885,6 @@ AS_IF([test "$enable_pathd" != "no"], [
 if test "$ac_cv_lib_json_c_json_object_get" = "no" -a "$BFDD" = "bfdd"; then
   AC_MSG_ERROR(["you must use json-c library to use bfdd"])
 fi
-
-NHRPD=""
-case "$host_os" in
-  linux*)
-    case "${enable_nhrpd}" in
-      no)
-        ;;
-      yes)
-	if test "$enable_clippy_only" != "yes"; then
-        if test "$c_ares_found" != "true" ; then
-          AC_MSG_ERROR([nhrpd requires libcares.  Please install c-ares and its -dev headers.])
-        fi
-	fi
-        NHRPD="nhrpd"
-        ;;
-      *)
-        if test "$c_ares_found" = "true" ; then
-          NHRPD="nhrpd"
-        fi
-        ;;
-    esac
-    ;;
-  *)
-    if test "$enable_nhrpd" = "yes"; then
-      AC_MSG_ERROR([nhrpd requires kernel APIs that are only present on Linux.])
-    fi
-    ;;
-esac
 
 if test "$enable_watchfrr" = "no";then
   WATCHFRR=""
@@ -2798,16 +2740,11 @@ AM_CONDITIONAL([BGPD], [test "$enable_bgpd" != "no"])
 AM_CONDITIONAL([MGMTD], [test "$enable_mgmtd" != "no"])
 AM_CONDITIONAL([MGMTD_TESTC], [test "$enable_mgmtd_test_be_client" = "yes"])
 AM_CONDITIONAL([FPM_LISTENER], [test "enable_fpm_listener" = "yes"])
-AM_CONDITIONAL([RIPD], [test "$enable_ripd" != "no"])
 AM_CONDITIONAL([OSPFD], [test "$enable_ospfd" != "no"])
 AM_CONDITIONAL([LDPD], [test "$enable_ldpd" != "no"])
 AM_CONDITIONAL([BFDD], [test "$BFDD" = "bfdd"])
-AM_CONDITIONAL([NHRPD], [test "$NHRPD" = "nhrpd"])
-AM_CONDITIONAL([EIGRPD], [test "$enable_eigrpd" != "no"])
 AM_CONDITIONAL([WATCHFRR], [test "$WATCHFRR" = "watchfrr"])
 AM_CONDITIONAL([OSPFCLIENT], [test "$OSPFCLIENT" = "ospfclient"])
-AM_CONDITIONAL([RIPNGD], [test "$enable_ripngd" != "no"])
-AM_CONDITIONAL([BABELD], [test "$enable_babeld" != "no"])
 AM_CONDITIONAL([OSPF6D], [test "$enable_ospf6d" != "no"])
 AM_CONDITIONAL([ISISD], [test "$enable_isisd" != "no"])
 AM_CONDITIONAL([PIMD], [test "$enable_pimd" != "no"])
@@ -2841,8 +2778,7 @@ AC_CONFIG_FILES([
 	  lib/config_paths.h
 	  tests/lib/cli/test_cli.refout pkgsrc/mgmtd.sh
 	  pkgsrc/bgpd.sh pkgsrc/ospf6d.sh pkgsrc/ospfd.sh
-	  pkgsrc/ripd.sh pkgsrc/ripngd.sh pkgsrc/zebra.sh
-	  pkgsrc/eigrpd.sh])
+	  pkgsrc/zebra.sh])
 
 AC_CONFIG_FILES([tools/frr], [chmod +x tools/frr])
 AC_CONFIG_FILES([tools/watchfrr.sh], [chmod +x tools/watchfrr.sh])

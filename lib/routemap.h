@@ -553,7 +553,7 @@ extern void _route_map_install_match(struct route_map_rule_cmd_proxy *proxy);
  * of bad cli inputted(return NULL) -vs- this particular daemon cannot use
  * this form of the command(return a pointer and handle it appropriately
  * in the apply command).  See 'set metric' command
- * as it is handled in ripd/ripngd and ospfd.
+ * as it is handled in ospfd.
  */
 extern void _route_map_install_set(struct route_map_rule_cmd_proxy *proxy);
 

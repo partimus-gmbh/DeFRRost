@@ -111,4 +111,24 @@ module frr-test-config {
       }
     }
   }
+
+  rpc test-rpc {
+    description
+      "A test RPC: mgmtd_testc prints its input and sends
+       test-notification with the same data.";
+    input {
+      leaf data {
+        type string;
+        description "Data the RPC carries";
+      }
+    }
+  }
+
+  notification test-notification {
+    description "A test notification, sent by mgmtd_testc on test-rpc";
+    leaf data {
+      type string;
+      description "The data of the test-rpc that caused it";
+    }
+  }
 }

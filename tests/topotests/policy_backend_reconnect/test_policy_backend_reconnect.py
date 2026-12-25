@@ -6,11 +6,10 @@
 """
 A daemon that keeps running while mgmtd restarts alone ends the reconnect
 with exactly the route-maps, access-lists and prefix-lists that mgmtd
-holds, whatever client it has: zebra, ripd and ripngd subscribe to the
-policy roots with their own clients, ospfd gets them through the policy
-client of the library.
+holds, whatever client it has: zebra subscribes to the policy roots with
+its own client, ospfd gets them through the policy client of the library.
 
-r1 runs mgmtd, zebra, staticd, ripd, ripngd and ospfd from one frr.conf.
+r1 runs mgmtd, zebra, staticd and ospfd from one frr.conf.
 mgmtd is stopped, frr.conf changed and mgmtd started again, the other
 daemons keep running. Each one's own show output must then follow the
 file: an entry deleted from a list, a route-map deleted, and at last no
@@ -30,8 +29,6 @@ from munet.testing.util import retry
 
 pytestmark = [
     pytest.mark.mgmtd,
-    pytest.mark.ripd,
-    pytest.mark.ripngd,
     pytest.mark.ospfd,
 ]
 
@@ -42,7 +39,7 @@ FILTER = "frr-filter:lib"
 ROUTE_MAP = "frr-route-map:lib"
 
 # the daemons that outlive mgmtd's restart and hold the policy
-SURVIVORS = ["zebra", "ripd", "ripngd", "ospfd"]
+SURVIVORS = ["zebra", "ospfd"]
 
 # what each survivor holds after the start, as held() reports it
 STARTED = {
@@ -72,7 +69,7 @@ def tgen(request):
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(
         os.path.join(CWD, "r1/frr.conf"),
-        extra_daemons=["staticd", "ripd", "ripngd", "ospfd"],
+        extra_daemons=["staticd", "ospfd"],
     )
     tgen.start_router()
     yield tgen

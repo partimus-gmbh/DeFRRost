@@ -4648,7 +4648,6 @@ static int zclient_capability_decode(ZAPI_CALLBACK_ARGS)
 	STREAM_GETC(s, mpls_enabled);
 	cap.mpls_enabled = !!mpls_enabled;
 	STREAM_GETL(s, cap.ecmp);
-	STREAM_GETC(s, cap.role);
 	STREAM_GETC(s, cap.v6_with_v4_nexthop);
 
 	if (zclient->zebra_capabilities)
@@ -4656,42 +4655,6 @@ static int zclient_capability_decode(ZAPI_CALLBACK_ARGS)
 
 stream_failure:
 	return 0;
-}
-
-enum zclient_send_status zclient_send_mlag_register(struct zclient *client,
-						    uint32_t bit_map)
-{
-	struct stream *s;
-
-	s = client->obuf;
-	stream_reset(s);
-
-	zclient_create_header(s, ZEBRA_MLAG_CLIENT_REGISTER, VRF_DEFAULT);
-	stream_putl(s, bit_map);
-
-	stream_putw_at(s, 0, stream_get_endp(s));
-	return zclient_send_message(client);
-}
-
-enum zclient_send_status zclient_send_mlag_deregister(struct zclient *client)
-{
-	return zebra_message_send(client, ZEBRA_MLAG_CLIENT_UNREGISTER,
-				  VRF_DEFAULT);
-}
-
-enum zclient_send_status zclient_send_mlag_data(struct zclient *client,
-						struct stream *client_s)
-{
-	struct stream *s;
-
-	s = client->obuf;
-	stream_reset(s);
-
-	zclient_create_header(s, ZEBRA_MLAG_FORWARD_MSG, VRF_DEFAULT);
-	stream_put(s, client_s->data, client_s->endp);
-
-	stream_putw_at(s, 0, stream_get_endp(s));
-	return zclient_send_message(client);
 }
 
 /*
@@ -5494,24 +5457,6 @@ int zclient_neigh_ip_decode(struct stream *s, struct zapi_neigh_ip *api)
 	return 0;
  stream_failure:
 	return -1;
-}
-
-int zclient_send_zebra_gre_request(struct zclient *client,
-				   struct interface *ifp)
-{
-	struct stream *s;
-
-	if (!client || client->sock < 0) {
-		zlog_err("%s : zclient not ready", __func__);
-		return -1;
-	}
-	s = client->obuf;
-	stream_reset(s);
-	zclient_create_header(s, ZEBRA_GRE_GET, ifp->vrf->vrf_id);
-	stream_putl(s, ifp->ifindex);
-	stream_putw_at(s, 0, stream_get_endp(s));
-	zclient_send_message(client);
-	return 0;
 }
 
 

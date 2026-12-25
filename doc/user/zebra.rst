@@ -148,7 +148,7 @@ Standard Commands
    stays and keeps working without that configuration, and FRR forgets it
    when it leaves the kernel. An interface the kernel does not have is
    removed. Configuration a daemon keeps outside of the YANG model (the
-   interface commands of ospfd, ospf6d, babeld, nhrpd and pbrd) stays.
+   interface commands of ospfd, ospf6d and pbrd) stays.
 
 .. clicmd:: interface IFNAME vrf VRF
 
@@ -451,21 +451,13 @@ the same distances that other routing suites have chosen.
 +------------+-----------+
 | Static     | 1         |
 +------------+-----------+
-| NHRP       | 10        |
-+------------+-----------+
 | EBGP       | 20        |
-+------------+-----------+
-| EIGRP      | 90        |
-+------------+-----------+
-| BABEL      | 100       |
 +------------+-----------+
 | OSPF       | 110       |
 +------------+-----------+
 | ISIS       | 115       |
 +------------+-----------+
 | OPENFABRIC | 115       |
-+------------+-----------+
-| RIP        | 120       |
 +------------+-----------+
 | Table      | 150       |
 +------------+-----------+
@@ -651,9 +643,9 @@ ECMP can be inspected in zebra by doing a ``show ip route X`` command.
 .. code-block:: shell
 
    eva# show ip route 4.4.4.4/32
-   Codes: K - kernel route, C - connected, S - static, R - RIP,
-          O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
-          T - Table, A - Babel, D - SHARP,
+   Codes: K - kernel route, C - connected, S - static,
+          O - OSPF, I - IS-IS, B - BGP,
+          T - Table, D - SHARP,
           F - PBR, f - OpenFabric,
           > - selected route, * - FIB route, q - queued, r - rejected, b - backup
           t - trapped, o - offload failure
@@ -790,9 +782,9 @@ in routing entry, and can be configured like a route:
 
       zebra(configure)# ip route 1.1.1.1/32 10.0.1.1 label 777
       zebra# show ip route
-      Codes: K - kernel route, C - connected, S - static, R - RIP,
-      O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
-      T - Table, A - Babel, D - SHARP,
+      Codes: K - kernel route, C - connected, S - static,
+      O - OSPF, I - IS-IS, B - BGP,
+      T - Table, D - SHARP,
       F - PBR,
       > - selected route, * - FIB route
 
@@ -1268,18 +1260,13 @@ kernel.
    be:
 
    - any,
-   - babel,
    - bgp,
-   - eigrp,
    - isis,
-   - nhrp,
    - openfabric,
    - ospf,
    - ospf6,
-   - rip,
    - sharp,
    - static,
-   - ripng,
    - table.
 
    If you choose any as the option that will cause all protocols that are sending
@@ -1295,7 +1282,7 @@ kernel.
 
 The following creates a prefix-list that matches all addresses, a route-map
 that sets the preferred source address, and applies the route-map to all
-*rip* routes.
+*ospf* routes.
 
 .. code-block:: frr
 
@@ -1304,7 +1291,7 @@ that sets the preferred source address, and applies the route-map to all
      match ip address prefix-list ANY
      set src 10.0.0.1
 
-   ip protocol rip route-map RM1
+   ip protocol ospf route-map RM1
 
 IPv6 example for OSPFv3.
 
@@ -1619,8 +1606,8 @@ zebra Terminal Mode Commands
 
     Router# show ip route
     Codes: K - kernel route, C - connected, L - local, S - static,
-           R - RIP, O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
-           T - Table, A - Babel, D - SHARP,
+           O - OSPF, I - IS-IS, B - BGP,
+           T - Table, D - SHARP,
            F - PBR, f - OpenFabric, t - Table-Direct,
            > - selected route, * - FIB route, q - queued, r - rejected, b - backup
            t - trapped, o - offload failure
@@ -1768,8 +1755,8 @@ zebra Terminal Mode Commands
 
       Router# show ip route failed
       Codes: K - kernel route, C - connected, L - local, S - static,
-             R - RIP, O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
-             T - Table, A - Babel, F - PBR,
+             O - OSPF, I - IS-IS, B - BGP,
+             T - Table, F - PBR,
              f - OpenFabric, t - Table-Direct,
              > - selected route, * - FIB route, q - queued, r - rejected, b - backup
              t - trapped, o - offload failure
@@ -2067,10 +2054,6 @@ Debugging
 
    PBR (policy-based routing) events.
 
-.. clicmd:: debug zebra mlag
-
-   MLAG events.
-
 .. clicmd:: debug zebra evpn mh <es|mac|neigh|nh>
 
    EVPN multi-hop events.
@@ -2235,18 +2218,6 @@ const struct zebra_dplane_ctx
      * integer sph_filter_cnt
      * integer flags
      * integer backup_nhg_id
-
-   * table neightable (if zd_op is DPLANE_OP_NEIGH_TABLE_UPDATE)
-
-     * integer family
-     * integer app_probes
-     * integer ucast_probes
-     * integer mcast_probes
-
-   * table gre (if zd_op is DPLANE_OP_GRE_SET)**
-
-     * integer link_ifindex
-     * integer mtu
 
 
 .. _const-struct-nh-grp:

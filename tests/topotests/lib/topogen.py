@@ -908,20 +908,15 @@ class TopoRouter(TopoGear):
     # Router Daemon enumeration definition.
     RD_FRR = 0  # not a daemon, but use to setup unified configs
     RD_ZEBRA = 1
-    RD_RIP = 2
-    RD_RIPNG = 3
     RD_OSPF = 4
     RD_OSPF6 = 5
     RD_ISIS = 6
     RD_BGP = 7
     RD_LDP = 8
     RD_PIM = 9
-    RD_EIGRP = 10
-    RD_NHRP = 11
     RD_STATIC = 12
     RD_BFD = 13
     RD_SHARP = 14
-    RD_BABEL = 15
     RD_PBRD = 16
     RD_PATH = 17
     RD_SNMP = 18
@@ -933,8 +928,6 @@ class TopoRouter(TopoGear):
     RD = {
         RD_FRR: "frr",
         RD_ZEBRA: "zebra",
-        RD_RIP: "ripd",
-        RD_RIPNG: "ripngd",
         RD_OSPF: "ospfd",
         RD_OSPF6: "ospf6d",
         RD_ISIS: "isisd",
@@ -942,12 +935,9 @@ class TopoRouter(TopoGear):
         RD_PIM: "pimd",
         RD_PIM6: "pim6d",
         RD_LDP: "ldpd",
-        RD_EIGRP: "eigrpd",
-        RD_NHRP: "nhrpd",
         RD_STATIC: "staticd",
         RD_BFD: "bfdd",
         RD_SHARP: "sharpd",
-        RD_BABEL: "babeld",
         RD_PBRD: "pbrd",
         RD_PATH: "pathd",
         RD_SNMP: "snmpd",
@@ -1063,8 +1053,8 @@ class TopoRouter(TopoGear):
 
     def load_config(self, daemon, source=None, param=None, instance=None):
         """Loads daemon configuration from the specified source
-        Possible daemon values are: TopoRouter.RD_ZEBRA, TopoRouter.RD_RIP,
-        TopoRouter.RD_RIPNG, TopoRouter.RD_OSPF, TopoRouter.RD_OSPF6,
+        Possible daemon values are: TopoRouter.RD_ZEBRA,
+        TopoRouter.RD_OSPF, TopoRouter.RD_OSPF6,
         TopoRouter.RD_ISIS, TopoRouter.RD_BGP, TopoRouter.RD_LDP,
         TopoRouter.RD_PIM, TopoRouter.RD_PIM6, TopoRouter.RD_PBR,
         TopoRouter.RD_SNMP, TopoRouter.RD_MGMTD, TopoRouter.RD_TRAP,
@@ -1665,8 +1655,6 @@ def diagnose_env_linux(rundir):
             "ospfd",
             "ospf6d",
             "bgpd",
-            "ripd",
-            "ripngd",
             "isisd",
             "pimd",
             "pim6d",

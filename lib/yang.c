@@ -92,8 +92,6 @@ static const char *const frr_native_modules[] = {
 	"frr-logging",
 	"frr-nexthop",
 	"frr-pathd",
-	"frr-ripd",
-	"frr-ripngd",
 	"frr-route-map",
 	"frr-routing",
 	"frr-vrf",

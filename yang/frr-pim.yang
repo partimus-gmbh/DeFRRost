@@ -695,13 +695,6 @@ module frr-pim {
         "Accept/Send unicast BSM on the interface.";
     }
 
-    leaf active-active {
-      type boolean;
-      default "false";
-      description
-        "Mark interface as Active-Active for MLAG operations.";
-    }
-
     leaf allow-rp {
       type boolean;
       default "false";

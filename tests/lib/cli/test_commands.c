@@ -43,13 +43,6 @@ static struct cmd_node bgp_node = {
 	.prompt = "%s(config-router)# ",
 };
 
-static struct cmd_node rip_node = {
-	.name = "rip",
-	.node = RIP_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
 static struct cmd_node isis_node = {
 	.name = "isis",
 	.node = ISIS_NODE,
@@ -116,13 +109,6 @@ static struct cmd_node bgp_ipv6m_node = {
 static struct cmd_node ospf_node = {
 	.name = "ospf",
 	.node = OSPF_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
-static struct cmd_node ripng_node = {
-	.name = "ripng",
-	.node = RIPNG_NODE,
 	.parent_node = CONFIG_NODE,
 	.prompt = "%s(config-router)# ",
 };
@@ -200,7 +186,6 @@ static void test_init(void)
 	nb_init(master, NULL, 0, false);
 
 	install_node(&bgp_node);
-	install_node(&rip_node);
 	install_node(&interface_node);
 	install_node(&rmap_node);
 	install_node(&zebra_node);
@@ -210,7 +195,6 @@ static void test_init(void)
 	install_node(&bgp_ipv6_node);
 	install_node(&bgp_ipv6m_node);
 	install_node(&ospf_node);
-	install_node(&ripng_node);
 	install_node(&ospf6_node);
 	install_node(&keychain_node);
 	install_node(&keychain_key_node);

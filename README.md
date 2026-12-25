@@ -20,17 +20,13 @@ FRR currently supports the following protocols:
 * OSPFv3
 * RIPv1
 * RIPv2
-* RIPng
 * IS-IS
 * PIM (SM, DM, SSM, MSDP)
 * LDP
 * BFD
-* Babel
 * PBR
 * OpenFabric
 * VRRP
-* EIGRP (alpha)
-* NHRP (alpha)
 
 Not every protocol or feature is available on every platform; see the
 [feature matrix](https://docs.frrouting.org/en/latest/about.html#feature-matrix)

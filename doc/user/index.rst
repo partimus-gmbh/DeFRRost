@@ -2,7 +2,7 @@ FRRouting User Guide
 ====================
 
 FRR is a fully featured, high performance, free software IP routing suite.  It
-implements all standard routing protocols such as BGP, RIP, OSPF, IS-IS and
+implements all standard routing protocols such as BGP, OSPF, IS-IS and
 more (see :ref:`feature-matrix`), as well as many of their extensions. It can
 handle full Internet routing tables and is suitable for use on hardware ranging
 from cheap SBCs to commercial grade routers, and is actively used in production

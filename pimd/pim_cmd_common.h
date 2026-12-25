@@ -53,7 +53,6 @@ int pim_process_no_ip_pim_drprio_cmd(struct vty *vty);
 int pim_process_ip_pim_hello_cmd(struct vty *vty, const char *hello_str,
 				 const char *hold_str);
 int pim_process_no_ip_pim_hello_cmd(struct vty *vty);
-int pim_process_ip_pim_activeactive_cmd(struct vty *vty, const char *no);
 int pim_process_ip_pim_allowrp_cmd(struct vty *vty, const char *no, const char *plist);
 int pim_process_ip_pim_boundary_oil_cmd(struct vty *vty, const char *oil);
 int pim_process_no_ip_pim_boundary_oil_cmd(struct vty *vty);
@@ -103,14 +102,13 @@ void pim_show_membership(struct pim_instance *pim, struct vty *vty, bool uj);
 void pim_show_channel(struct pim_instance *pim, struct vty *vty, bool uj);
 int pim_show_channel_cmd_helper(const char *vrf, struct vty *vty, bool uj);
 int pim_show_interface_cmd_helper(const char *vrf, struct vty *vty, bool uj,
-				  bool mlag, const char *interface);
-int pim_show_interface_vrf_all_cmd_helper(struct vty *vty, bool uj, bool mlag,
+				  const char *interface);
+int pim_show_interface_vrf_all_cmd_helper(struct vty *vty, bool uj,
 					  const char *interface);
-void pim_show_interfaces(struct pim_instance *pim, struct vty *vty, bool mlag,
+void pim_show_interfaces(struct pim_instance *pim, struct vty *vty,
 			 json_object *json);
 void pim_show_interfaces_single(struct pim_instance *pim, struct vty *vty,
-				const char *ifname, bool mlag,
-				json_object *json);
+				const char *ifname, json_object *json);
 void ip_pim_ssm_show_group_range(struct pim_instance *pim, struct vty *vty,
 				 bool uj);
 int pim_show_nexthop_lookup_cmd_helper(const char *vrf, struct vty *vty,

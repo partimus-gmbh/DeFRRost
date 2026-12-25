@@ -166,14 +166,13 @@ def test_policy_text_leaves_every_daemon_file(tmp_path):
     assert sres.ok, sres.refusals
     files = {
         rel: sres.outputs.get(rel) or (root / rel).read_text()
-        for rel in ("r1/bgpd.conf", "r1/ripd.conf", "r1/ripngd.conf", "r1/zebra.conf")
+        for rel in ("r1/bgpd.conf", "r1/zebra.conf")
     }
-    for rel in ("r1/bgpd.conf", "r1/ripd.conf", "r1/ripngd.conf"):
+    for rel in ("r1/bgpd.conf",):
         assert "route-map" not in files[rel], rel
         assert "prefix-list" not in files[rel], rel
     zebra = files["r1/zebra.conf"].split("\nyang-config json\n")[0]
     assert "route-map" not in zebra
-    assert "router rip" in files["r1/ripd.conf"]
 
 
 def test_the_same_name_defined_differently_stops_the_conversion(tmp_path):
@@ -1406,11 +1405,6 @@ def test_the_forms_the_schema_does_not_hold_are_refused():
     ):
         res = policy.read(text, "f")
         assert res.refusals and res.refusals[0][2].startswith(policy.UNMAPPED), text
-
-
-def test_a_route_map_binding_of_rip_is_no_policy_line():
-    res = policy.read("router ripng\n route-map R in r1-eth0\n", "f")
-    assert res.refusals == [] and res.objects == {} and res.lines == set()
 
 
 def test_a_list_a_set_clause_deletes_from_is_an_extended_community_list():

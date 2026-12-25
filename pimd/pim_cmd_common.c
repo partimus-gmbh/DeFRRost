@@ -419,23 +419,6 @@ int pim_process_no_ip_pim_hello_cmd(struct vty *vty)
 				    FRR_PIM_AF_XPATH_VAL);
 }
 
-int pim_process_ip_pim_activeactive_cmd(struct vty *vty, const char *no)
-{
-	if (no)
-		nb_cli_enqueue_change(vty, "./active-active", NB_OP_MODIFY,
-				      "false");
-	else {
-		nb_cli_enqueue_change(vty, "./pim-enable", NB_OP_MODIFY,
-				      "true");
-
-		nb_cli_enqueue_change(vty, "./active-active", NB_OP_MODIFY,
-				      "true");
-	}
-
-	return nb_cli_apply_changes(vty, FRR_PIM_INTERFACE_XPATH,
-				    FRR_PIM_AF_XPATH_VAL);
-}
-
 int pim_process_ip_pim_allowrp_cmd(struct vty *vty, const char *no, const char *plist)
 {
 	if (no) {
@@ -922,12 +905,6 @@ void json_object_pim_upstream_add(json_object *json, struct pim_upstream *up)
 	json_object_boolean_add(
 		json, "sourceVxlanTermination",
 		CHECK_FLAG(up->flags, PIM_UPSTREAM_FLAG_MASK_SRC_VXLAN_TERM));
-	json_object_boolean_add(
-		json, "mlagVxlan",
-		CHECK_FLAG(up->flags, PIM_UPSTREAM_FLAG_MASK_MLAG_VXLAN));
-	json_object_boolean_add(
-		json, "mlagNonDesignatedForwarder",
-		CHECK_FLAG(up->flags, PIM_UPSTREAM_FLAG_MASK_MLAG_NON_DF));
 }
 
 static const char *
@@ -2297,7 +2274,7 @@ int pim_show_channel_cmd_helper(const char *vrf, struct vty *vty, bool uj)
 }
 
 int pim_show_interface_cmd_helper(const char *vrf, struct vty *vty, bool uj,
-				  bool mlag, const char *interface)
+				  const char *interface)
 {
 	struct vrf *v;
 	json_object *json_parent = NULL;
@@ -2311,10 +2288,9 @@ int pim_show_interface_cmd_helper(const char *vrf, struct vty *vty, bool uj,
 		json_parent = json_object_new_object();
 
 	if (interface)
-		pim_show_interfaces_single(v->info, vty, interface, mlag,
-					   json_parent);
+		pim_show_interfaces_single(v->info, vty, interface, json_parent);
 	else
-		pim_show_interfaces(v->info, vty, mlag, json_parent);
+		pim_show_interfaces(v->info, vty, json_parent);
 
 	if (uj)
 		vty_json(vty, json_parent);
@@ -2322,7 +2298,7 @@ int pim_show_interface_cmd_helper(const char *vrf, struct vty *vty, bool uj,
 	return CMD_SUCCESS;
 }
 
-int pim_show_interface_vrf_all_cmd_helper(struct vty *vty, bool uj, bool mlag,
+int pim_show_interface_vrf_all_cmd_helper(struct vty *vty, bool uj,
 					  const char *interface)
 {
 	struct vrf *v;
@@ -2339,10 +2315,9 @@ int pim_show_interface_vrf_all_cmd_helper(struct vty *vty, bool uj, bool mlag,
 			json_vrf = json_object_new_object();
 
 		if (interface)
-			pim_show_interfaces_single(v->info, vty, interface,
-						   mlag, json_vrf);
+			pim_show_interfaces_single(v->info, vty, interface, json_vrf);
 		else
-			pim_show_interfaces(v->info, vty, mlag, json_vrf);
+			pim_show_interfaces(v->info, vty, json_vrf);
 
 		if (uj)
 			json_object_object_add(json_parent, v->name, json_vrf);
@@ -2353,7 +2328,7 @@ int pim_show_interface_vrf_all_cmd_helper(struct vty *vty, bool uj, bool mlag,
 	return CMD_SUCCESS;
 }
 
-void pim_show_interfaces(struct pim_instance *pim, struct vty *vty, bool mlag,
+void pim_show_interfaces(struct pim_instance *pim, struct vty *vty,
 			 json_object *json)
 {
 	struct interface *ifp;
@@ -2377,9 +2352,6 @@ void pim_show_interfaces(struct pim_instance *pim, struct vty *vty, bool mlag,
 		pim_ifp = ifp->info;
 
 		if (!pim_ifp)
-			continue;
-
-		if (mlag == true && pim_ifp->activeactive == false)
 			continue;
 
 		pim_nbrs = pim_ifp->pim_neighbor_list->count;
@@ -2467,8 +2439,7 @@ void pim_show_interfaces(struct pim_instance *pim, struct vty *vty, bool mlag,
 }
 
 void pim_show_interfaces_single(struct pim_instance *pim, struct vty *vty,
-				const char *ifname, bool mlag,
-				json_object *json)
+				const char *ifname, json_object *json)
 {
 	pim_addr ifaddr;
 	struct interface *ifp;
@@ -2504,9 +2475,6 @@ void pim_show_interfaces_single(struct pim_instance *pim, struct vty *vty,
 		pim_ifp = ifp->info;
 
 		if (!pim_ifp)
-			continue;
-
-		if (mlag == true && pim_ifp->activeactive == false)
 			continue;
 
 		if (strcmp(ifname, "detail") && strcmp(ifname, ifp->name))
@@ -3790,12 +3758,9 @@ void pim_cmd_show_ip_multicast_helper(struct pim_instance *pim, struct vty *vty)
 	struct vrf *vrf = pim->vrf;
 	time_t now = pim_time_monotonic_sec();
 	char uptime[10];
-	char mlag_role[80];
 
 	pim = vrf->info;
 
-	vty_out(vty, "Router MLAG Role: %s\n",
-		mlag_role2str(router->mlag_role, mlag_role, sizeof(mlag_role)));
 	vty_out(vty, "Mroute socket descriptor:");
 
 	vty_out(vty, " %d(%s)\n", pim->mroute_socket, vrf->name);

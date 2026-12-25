@@ -227,20 +227,14 @@ static int proto_trans(int type)
 		return 2;
 	case ZEBRA_ROUTE_STATIC:
 		return 3; /* static route */
-	case ZEBRA_ROUTE_RIP:
-		return 8; /* rip */
 	case ZEBRA_ROUTE_ISIS:
 		return 9;
-	case ZEBRA_ROUTE_RIPNG:
-		return 1; /* shouldn't happen */
 	case ZEBRA_ROUTE_OSPF:
 		return 13; /* ospf */
 	case ZEBRA_ROUTE_OSPF6:
 		return 1; /* shouldn't happen */
 	case ZEBRA_ROUTE_BGP:
 		return 14; /* bgp */
-	case ZEBRA_ROUTE_EIGRP:
-		return 16;
 	default:
 		return 1; /* other */
 	}

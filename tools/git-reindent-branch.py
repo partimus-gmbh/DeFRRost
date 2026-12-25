@@ -86,7 +86,7 @@ for rev in revs:
         elif typ in ["A", "M"]:
             run(["git", "checkout", rev, "--", name])
             if name.endswith(".c") or name.endswith(".h"):
-                for d in ["babeld/", "ldpd/", "nhrpd/"]:
+                for d in ["ldpd/"]:
                     if name.startswith(d):
                         break
                 else:

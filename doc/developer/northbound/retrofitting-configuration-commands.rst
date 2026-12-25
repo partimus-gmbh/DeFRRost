@@ -4,6 +4,12 @@
 Retrofitting Configuration Commands
 ===================================
 
+.. note::
+
+   The examples on this page come from the *ripd* northbound conversion.
+   *ripd* is not part of this tree any more; the page stays for the method it
+   shows.
+
 .. contents:: Table of contents
     :local:
     :backlinks: entry

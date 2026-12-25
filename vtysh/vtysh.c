@@ -113,24 +113,15 @@ static void vtysh_pager_envdef(bool fallback)
 
 /* --- */
 
-/*
- * When updating this array, remember to change the array size here and in
- * vtysh.h
- */
 struct vtysh_client vtysh_client[] = {
 	{.name = "mgmtd", .flag = VTYSH_MGMTD},
 	{.name = "zebra", .flag = VTYSH_ZEBRA},
-	{.name = "ripd", .flag = VTYSH_RIPD},
-	{.name = "ripngd", .flag = VTYSH_RIPNGD},
 	{.name = "ospfd", .flag = VTYSH_OSPFD},
 	{.name = "ospf6d", .flag = VTYSH_OSPF6D},
 	{.name = "ldpd", .flag = VTYSH_LDPD},
 	{.name = "bgpd", .flag = VTYSH_BGPD},
 	{.name = "isisd", .flag = VTYSH_ISISD},
 	{.name = "pimd", .flag = VTYSH_PIMD},
-	{.name = "nhrpd", .flag = VTYSH_NHRPD},
-	{.name = "eigrpd", .flag = VTYSH_EIGRPD},
-	{.name = "babeld", .flag = VTYSH_BABELD},
 	{.name = "sharpd", .flag = VTYSH_SHARPD},
 	{.name = "fabricd", .flag = VTYSH_FABRICD},
 	{.name = "pbrd", .flag = VTYSH_PBRD},
@@ -141,6 +132,8 @@ struct vtysh_client vtysh_client[] = {
 	{.name = "pim6d", .flag = VTYSH_PIM6D},
 	{.name = "watchfrr", .flag = VTYSH_WATCHFRR},
 };
+
+const unsigned int vtysh_client_count = array_size(vtysh_client);
 
 /* Searches for client by name, returns index */
 static int vtysh_client_lookup(const char *name)
@@ -1328,13 +1321,6 @@ static char **new_completion(const char *text, int start, int end)
 }
 
 /* Vty node structures. */
-static struct cmd_node rip_node = {
-	.name = "rip",
-	.node = RIP_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
 static struct cmd_node isis_node = {
 	.name = "isis",
 	.node = ISIS_NODE,
@@ -1539,27 +1525,6 @@ static struct cmd_node zebra_node = {
 static struct cmd_node ospf_node = {
 	.name = "ospf",
 	.node = OSPF_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
-static struct cmd_node eigrp_node = {
-	.name = "eigrp",
-	.node = EIGRP_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
-static struct cmd_node babel_node = {
-	.name = "babel",
-	.node = BABEL_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-router)# ",
-};
-
-static struct cmd_node ripng_node = {
-	.name = "ripng",
-	.node = RIPNG_NODE,
 	.parent_node = CONFIG_NODE,
 	.prompt = "%s(config-router)# ",
 };
@@ -1802,24 +1767,6 @@ DEFUNSH(VTYSH_KEYS, key, key_cmd, "key (0-2147483647)",
 	return CMD_SUCCESS;
 }
 
-#ifdef HAVE_RIPD
-DEFUNSH(VTYSH_MGMTD, router_rip, router_rip_cmd, "router rip [vrf NAME]",
-	ROUTER_STR "RIP\n" VRF_CMD_HELP_STR)
-{
-	vty->node = RIP_NODE;
-	return CMD_SUCCESS;
-}
-#endif /* HAVE_RIPD */
-
-#ifdef HAVE_RIPNGD
-DEFUNSH(VTYSH_MGMTD, router_ripng, router_ripng_cmd, "router ripng [vrf NAME]",
-	ROUTER_STR "RIPng\n" VRF_CMD_HELP_STR)
-{
-	vty->node = RIPNG_NODE;
-	return CMD_SUCCESS;
-}
-#endif /* HAVE_RIPNGD */
-
 #ifdef HAVE_OSPFD
 DEFUNSH(VTYSH_OSPFD, router_ospf, router_ospf_cmd,
 	"router ospf [(1-65535)] [vrf NAME]",
@@ -1833,29 +1780,7 @@ DEFUNSH(VTYSH_OSPFD, router_ospf, router_ospf_cmd,
 }
 #endif /* HAVE_OSPFD */
 
-#ifdef HAVE_EIGRPD
-DEFUNSH(VTYSH_EIGRPD, router_eigrp, router_eigrp_cmd,
-	"router eigrp <(1-65535)|WORD> [vrf NAME]",
-	"Enable a routing process\n"
-	"Start EIGRP configuration\n"
-	"AS number to use\n"
-	"EIGRP named-mode instance name\n"
-	VRF_CMD_HELP_STR)
-{
-	vty->node = EIGRP_NODE;
-	return CMD_SUCCESS;
-}
-#endif /* HAVE_EIGRPD */
 
-#ifdef HAVE_BABELD
-DEFUNSH(VTYSH_BABELD, router_babel, router_babel_cmd, "router babel",
-	"Enable a routing process\n"
-	"Make Babel instance command\n")
-{
-	vty->node = BABEL_NODE;
-	return CMD_SUCCESS;
-}
-#endif /* HAVE_BABELD */
 
 #ifdef HAVE_OSPF6D
 DEFUNSH(VTYSH_OSPF6D, router_ospf6, router_ospf6_cmd, "router ospf6 [vrf NAME]",
@@ -2379,34 +2304,6 @@ DEFUNSH(VTYSH_ZEBRA, exit_srv6_sid_format, exit_srv6_sid_format_cmd,
 	return CMD_SUCCESS;
 }
 
-#ifdef HAVE_RIPD
-DEFUNSH(VTYSH_MGMTD, vtysh_exit_ripd, vtysh_exit_ripd_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-
-DEFUNSH(VTYSH_MGMTD, vtysh_quit_ripd, vtysh_quit_ripd_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit_ripd(self, vty, argc, argv);
-}
-#endif /* HAVE_RIPD */
-
-#ifdef HAVE_RIPNGD
-DEFUNSH(VTYSH_MGMTD, vtysh_exit_ripngd, vtysh_exit_ripngd_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-
-DEFUNSH(VTYSH_MGMTD, vtysh_quit_ripngd, vtysh_quit_ripngd_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit_ripngd(self, vty, argc, argv);
-}
-#endif /* HAVE_RIPNGD */
-
 #ifdef HAVE_PBRD
 DEFUNSH(VTYSH_PBRD, vtysh_exit_pbr_map, vtysh_exit_pbr_map_cmd, "exit",
 	"Exit current mode and down to previous mode\n")
@@ -2435,33 +2332,7 @@ DEFUNSH(VTYSH_OSPFD, vtysh_quit_ospfd, vtysh_quit_ospfd_cmd, "quit",
 }
 #endif /* HAVE_OSPFD */
 
-#ifdef HAVE_EIGRPD
-DEFUNSH(VTYSH_EIGRPD, vtysh_exit_eigrpd, vtysh_exit_eigrpd_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
 
-DEFUNSH(VTYSH_EIGRPD, vtysh_quit_eigrpd, vtysh_quit_eigrpd_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-#endif /* HAVE_EIGRPD */
-
-#ifdef HAVE_BABELD
-DEFUNSH(VTYSH_BABELD, vtysh_exit_babeld, vtysh_exit_babeld_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-
-DEFUNSH(VTYSH_BABELD, vtysh_quit_babeld, vtysh_quit_babeld_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-#endif /* HAVE_BABELD */
 
 #ifdef HAVE_OSPF6D
 DEFUNSH(VTYSH_OSPF6D, vtysh_exit_ospf6d, vtysh_exit_ospf6d_cmd, "exit",
@@ -5114,9 +4985,6 @@ void vtysh_init_vty(void)
 	cmd_init(0);
 	cmd_variable_handler_register(vtysh_var_handler);
 
-	install_node(&babel_node);
-	install_node(&rip_node);
-	install_node(&ripng_node);
 	install_node(&ospf_node);
 	install_node(&ospf6_node);
 	install_node(&ldp_node);
@@ -5126,7 +4994,6 @@ void vtysh_init_vty(void)
 	install_node(&ldp_ipv6_iface_node);
 	install_node(&ldp_l2vpn_node);
 	install_node(&ldp_pseudowire_node);
-	install_node(&eigrp_node);
 	install_node(&isis_node);
 	install_node(&isis_flex_algo_node);
 	install_node(&isis_srv6_node);
@@ -5167,22 +5034,6 @@ void vtysh_init_vty(void)
 	install_node(&srv6_sid_format_uncompressed_f4024_node);
 
 	vtysh_init_cmd();
-
-	/* ripd */
-#ifdef HAVE_RIPD
-	install_element(CONFIG_NODE, &router_rip_cmd);
-	install_element(RIP_NODE, &vtysh_exit_ripd_cmd);
-	install_element(RIP_NODE, &vtysh_quit_ripd_cmd);
-	install_element(RIP_NODE, &vtysh_end_all_cmd);
-#endif /* HAVE_RIPD */
-
-	/* ripngd */
-#ifdef HAVE_RIPNGD
-	install_element(CONFIG_NODE, &router_ripng_cmd);
-	install_element(RIPNG_NODE, &vtysh_exit_ripngd_cmd);
-	install_element(RIPNG_NODE, &vtysh_quit_ripngd_cmd);
-	install_element(RIPNG_NODE, &vtysh_end_all_cmd);
-#endif /* HAVE_RIPNGD */
 
 	/* ospfd */
 #ifdef HAVE_OSPFD
@@ -5239,26 +5090,6 @@ void vtysh_init_vty(void)
 	install_element(LDP_PSEUDOWIRE_NODE, &vtysh_quit_ldpd_cmd);
 	install_element(LDP_PSEUDOWIRE_NODE, &vtysh_end_all_cmd);
 #endif
-
-	/* eigrpd */
-#ifdef HAVE_EIGRPD
-	install_element(CONFIG_NODE, &router_eigrp_cmd);
-	/* Allow `router eigrp ...` to re-enter global router mode directly from
-	 * any EIGRP submode.  The daemon owns the XPath/context rewind.
-	 */
-	install_element(EIGRP_NODE, &router_eigrp_cmd);
-	install_element(EIGRP_NODE, &vtysh_exit_eigrpd_cmd);
-	install_element(EIGRP_NODE, &vtysh_quit_eigrpd_cmd);
-	install_element(EIGRP_NODE, &vtysh_end_all_cmd);
-#endif /* HAVE_EIGRPD */
-
-	/* babeld */
-#ifdef HAVE_BABELD
-	install_element(CONFIG_NODE, &router_babel_cmd);
-	install_element(BABEL_NODE, &vtysh_exit_babeld_cmd);
-	install_element(BABEL_NODE, &vtysh_quit_babeld_cmd);
-	install_element(BABEL_NODE, &vtysh_end_all_cmd);
-#endif /* HAVE_BABELD */
 
 	/* isisd */
 #ifdef HAVE_ISISD

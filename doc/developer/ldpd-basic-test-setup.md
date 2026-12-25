@@ -621,7 +621,7 @@ linux# show mpls table
       25      LDP         10.0.3.2         3
 
 linux# show ip route ldp
-Codes: K - kernel route, C - connected, S - static, R - RIP,
+Codes: K - kernel route, C - connected, S - static,
        O - OSPF, I - IS-IS, B - BGP, P - PIM, A - Babel, L - LDP,
        > - selected route, * - FIB route
 

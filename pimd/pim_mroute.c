@@ -1366,8 +1366,8 @@ int pim_mroute_msg_wrvifwhole(int fd, struct interface *ifp, const char *buf,
 	if (pim_if_connected_to_source(ifp, sg.src)) {
 		/*
 		 * Per RFC 7761 only the DR on the incoming interface is the
-		 * FHR for a directly-connected source. On a non-DR (e.g.
-		 * MLAG active-active peer, or any shared-LAN neighbor), an
+		 * FHR for a directly-connected source. On a non-DR (any
+		 * shared-LAN neighbor), an
 		 * FHR-flagged upstream would later trip pim_upstream_switch()
 		 * into silently adding pimreg to the channel_oil OIF, causing
 		 * every data packet on the (S,G) to be CPU-punted forever.

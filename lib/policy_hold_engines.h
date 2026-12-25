@@ -21,7 +21,7 @@ extern "C" {
  * and other processes that load the modules without the engines record
  * nothing from their transactions. What an engine records itself
  * (policy_hold_record()) is always released: it has the object, so it
- * runs, also in a process that never called its init (nhrpd and pbrd keep
+ * runs, also in a process that never called its init (pbrd keeps
  * prefix-lists without prefix_list_init()).
  */
 extern void policy_hold_engine_set(enum policy_object kind, bool on);

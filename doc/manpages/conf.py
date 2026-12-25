@@ -49,18 +49,18 @@ source_suffix = ".rst"
 master_doc = "index"
 
 # General information about the project.
-project = u"FRR"
-copyright = u"2017, FRR"
-author = u"FRR authors"
+project = "FRR"
+copyright = "2017, FRR"
+author = "FRR authors"
 
 # The version info for the project you're documenting, acts as replacement for
 # |version| and |release|, also used in various other places throughout the
 # built documents.
 
 # The short X.Y version.
-version = u"?.?"
+version = "?.?"
 # The full version, including alpha/beta/rc tags.
-release = u"?.?-?"
+release = "?.?-?"
 
 
 # -----------------------------------------------------------------------------
@@ -273,7 +273,7 @@ latex_elements = {
 # (source start file, target name, title,
 #  author, documentclass [howto, manual, or own class]).
 latex_documents = [
-    (master_doc, "FRR.tex", u"FRR User Manual", u"FRR", "manual"),
+    (master_doc, "FRR.tex", "FRR User Manual", "FRR", "manual"),
 ]
 
 # The name of an image file (relative to this directory) to place at the top of
@@ -310,18 +310,14 @@ fwfrr = "{0} routing engine for use with FRRouting."
 man_pages = [
     ("frr-bfdd", "frr-bfdd", fwfrr.format("a bfd"), [], 8),
     ("frr-bgpd", "frr-bgpd", fwfrr.format("a BGPv4, BGPv4+, BGPv4-"), [], 8),
-    ("frr-eigrpd", "frr-eigrpd", fwfrr.format("an EIGRP"), [], 8),
     ("frr-fabricd", "frr-fabricd", fwfrr.format("an OpenFabric"), [], 8),
     ("frr-isisd", "frr-isisd", fwfrr.format("an IS-IS"), [], 8),
     ("frr-ldpd", "frr-ldpd", fwfrr.format("an LDP"), [], 8),
-    ("frr-nhrpd", "frr-nhrpd", fwfrr.format("a Next Hop Routing Protocol"), [], 8),
     ("frr-ospf6d", "frr-ospf6d", fwfrr.format("an OSPFv3"), [], 8),
     ("frr-ospfclient", "frr-ospfclient", "an example ospf-api client", [], 8),
     ("frr-ospfd", "frr-ospfd", fwfrr.format("an OSPFv2"), [], 8),
     ("frr-pbrd", "frr-pbrd", fwfrr.format("a PBR"), [], 8),
     ("frr-pimd", "frr-pimd", fwfrr.format("a PIM"), [], 8),
-    ("frr-ripd", "frr-ripd", fwfrr.format("a RIP"), [], 8),
-    ("frr-ripngd", "frr-ripngd", fwfrr.format("a RIPNG"), [], 8),
     ("frr-sharpd", "frr-sharpd", fwfrr.format("a SHARP"), [], 8),
     ("frr-staticd", "frr-staticd", fwfrr.format("a static route manager"), [], 8),
     ("frr-vrrpd", "frr-vrrpd", fwfrr.format("a VRRP"), [], 8),

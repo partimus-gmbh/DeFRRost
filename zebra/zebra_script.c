@@ -375,38 +375,6 @@ void lua_pushzebra_dplane_ctx(lua_State *L, const struct zebra_dplane_ctx *ctx)
 		}
 		lua_setfield(L, -2, "br_port");
 		break;
-	case DPLANE_OP_NEIGH_TABLE_UPDATE:
-		/* neightable */
-		lua_newtable(L);
-		{
-			lua_pushinteger(L,
-					dplane_ctx_neightable_get_family(ctx));
-			lua_setfield(L, -2, "family");
-			lua_pushinteger(
-				L, dplane_ctx_neightable_get_app_probes(ctx));
-			lua_setfield(L, -2, "app_probes");
-			lua_pushinteger(
-				L, dplane_ctx_neightable_get_mcast_probes(ctx));
-			lua_setfield(L, -2, "ucast_probes");
-			lua_pushinteger(
-				L, dplane_ctx_neightable_get_ucast_probes(ctx));
-			lua_setfield(L, -2, "mcast_probes");
-		}
-		lua_setfield(L, -2, "neightable");
-		break;
-	case DPLANE_OP_GRE_SET:
-		/* gre */
-		lua_newtable(L);
-		{
-			lua_pushinteger(L,
-					dplane_ctx_gre_get_link_ifindex(ctx));
-			lua_setfield(L, -2, "link_ifindex");
-			lua_pushinteger(L, dplane_ctx_gre_get_mtu(ctx));
-			lua_setfield(L, -2, "mtu");
-		}
-		lua_setfield(L, -2, "gre");
-		break;
-
 	case DPLANE_OP_ADDR_INSTALL:
 	case DPLANE_OP_ADDR_UNINSTALL:
 	case DPLANE_OP_INTF_ADDR_ADD:

@@ -1921,7 +1921,7 @@ def test_frr_reload_daemon_policy_held_by_mgmtd(tgen):
             refused_for(r1, fname, ("staticd",), ("frr-filter",))
         fname = topotest.get_file(with_section(text, lists))
         files.append(fname)
-        refused_for(r1, fname, ("ospfd", "isisd", "pimd", "ripd"), ("frr-route-map",))
+        refused_for(r1, fname, ("ospfd", "isisd", "pimd"), ("frr-route-map",))
         for daemon in ("staticd", "bfdd", "pbrd"):
             status, out, err = reload_daemon(r1, "test", fname, daemon)
             assert "frr-route-map" not in err, (daemon, out, err)

@@ -1,6 +1,11 @@
 Architecture
 ============
 
+.. note::
+
+   This page uses *ripd* and the *ietf-rip* model as examples. *ripd* is not
+   part of this tree any more; the page stays for the design it explains.
+
 Introduction
 ------------
 

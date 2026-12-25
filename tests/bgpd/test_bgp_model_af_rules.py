@@ -200,8 +200,6 @@ CASES += [
     "rule: table-direct of the main table",
     "rule: table-direct of the local table in IPv6",
     "rule: table-direct of table 253",
-    "rule: eigrp in IPv6 is not of the family",
-    "rule: eigrp in IPv4",
     "rule: label-index 0",
     "rule: label-index 1",
     "rule: an install-interface of 16 characters",
@@ -247,7 +245,6 @@ CASES += [
     "tenant family: an aggregate of an IPv4 host route in a tenant",
     "tenant family: an IPv6 link-local network in a tenant",
     "tenant family: table-direct of the main table in a tenant",
-    "tenant family: eigrp in IPv6 of a tenant",
     "tenant family: export-srv6-sid of a tenant is not built",
     "tenant family: a family of a tenant without an AS, taken by its table, then the rule of its AS",
     "tenant family: a tenant without an AS of its own redistributes with the AS of l3vpn "

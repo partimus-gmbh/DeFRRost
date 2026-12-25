@@ -29,7 +29,6 @@ struct access_list;
 
 #define PIM_I_am_DR(pim_ifp)                                                   \
 	!pim_addr_cmp((pim_ifp)->pim_dr_addr, (pim_ifp)->primary_address)
-#define PIM_I_am_DualActive(pim_ifp) (pim_ifp)->activeactive == true
 
 /* Macros for interface flags */
 
@@ -172,8 +171,6 @@ struct pim_interface {
 	char *boundary_acl;
 	struct access_list *boundary_acl_p;
 
-	/* Turn on Active-Active for this interface */
-	bool activeactive;
 	bool am_i_dr;
 
 	/* Turn on allow-rp for this interface */

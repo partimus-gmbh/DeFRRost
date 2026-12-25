@@ -193,6 +193,8 @@ static void print_others(void)
 		       missing_names[reader->missing]);
 	}
 	for (i = 0; i < ROUTEMAP_CTX_END; i++) {
+		if (!routemap_contexts[i].reader)
+			continue;
 		space = strchr(routemap_contexts[i].reader, ' ');
 		if (!space)
 			continue;
@@ -722,7 +724,8 @@ static void table_cases(void)
 	for (i = 0; i < routemap_clauses_count; i++) {
 		row = &routemap_clauses[i];
 		if (!row->rule || !row->rule[0] || !row->daemons ||
-		    row->daemons >= ROUTEMAP_DAEMON_END || !list_ok(row) ||
+		    row->daemons >= ROUTEMAP_DAEMON_END ||
+		    CHECK_FLAG(row->daemons, ROUTEMAP_DAEMON_RETIRED) || !list_ok(row) ||
 		    row->hook >= ROUTEMAP_HOOK_END ||
 		    (row->hook != ROUTEMAP_HOOK_NONE) != !strcmp(row->module, "frr-route-map")) {
 			printf("   %s:%s: not a whole row\n", row->module, row->identity);
@@ -746,7 +749,7 @@ static void table_cases(void)
 	      rows_ok && routemap_clauses_count > 0);
 
 	for (bit = 1; bit < ROUTEMAP_DAEMON_END; bit <<= 1)
-		if (!routemap_daemon_name(bit))
+		if (!routemap_daemon_name(bit) != !!CHECK_FLAG(ROUTEMAP_DAEMON_RETIRED, bit))
 			lookups_ok = false;
 	check("table: every lookup has a defined answer, none where no row or daemon is",
 	      lookups_ok && !routemap_clause_find(NULL, "match-tag") &&
@@ -1179,6 +1182,9 @@ static void context_cases(void)
 
 	for (c = 0; c < ROUTEMAP_CTX_END; c++) {
 		ctx = &routemap_contexts[c];
+		/* a retired value: an empty slot */
+		if (!ctx->name && !ctx->reader && !ctx->daemon)
+			continue;
 		if (!ctx->name || !ctx->reader || !strchr(ctx->reader, ' ') ||
 		    !routemap_daemon_name(ctx->daemon)) {
 			printf("   context %d: not whole\n", c);
@@ -1292,9 +1298,9 @@ static void reader_process_cases(void)
 				procs_ok = false;
 			}
 	}
-	if (daemons != ROUTEMAP_DAEMON_END - 1) {
+	if (daemons != ((ROUTEMAP_DAEMON_END - 1) & ~ROUTEMAP_DAEMON_RETIRED)) {
 		printf("   daemons of the processes 0x%x, of the rows 0x%x\n", daemons,
-		       ROUTEMAP_DAEMON_END - 1);
+		       (ROUTEMAP_DAEMON_END - 1) & ~ROUTEMAP_DAEMON_RETIRED);
 		procs_ok = false;
 	}
 	if (routemap_process_find(NULL) || routemap_process_find("watchfrr")) {

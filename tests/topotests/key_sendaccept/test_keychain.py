@@ -7,14 +7,15 @@
 # Copyright (c) 2024, LabN Consulting, L.L.C.
 #
 """
-Test static route functionality
+Test the send and accept lifetimes of a key chain, served by mgmtd_testc
 """
 import json
 
 import pytest
+from lib.common_config import retry
 from lib.topogen import Topogen
 
-pytestmark = [pytest.mark.ripd, pytest.mark.mgmtd]
+pytestmark = [pytest.mark.mgmtd]
 
 
 @pytest.fixture(scope="module")
@@ -31,8 +32,28 @@ def tgen(request):
         router.load_frr_config()
 
     tgen.start_router()
+
+    # The backend test client serves the key chains.
+    r1 = tgen.gears["r1"]
+    be_client_path = "/usr/lib/frr/mgmtd_testc"
+    rc, _, _ = r1.net.cmd_status(be_client_path + " --help")
+    if rc:
+        tgen.stop_topology()
+        pytest.skip("No mgmtd_testc")
+    testc = r1.popen([be_client_path, "--log", "file:mgmt_testc.log"])
+    assert check_client_connect(r1) is None
+
     yield tgen
+    testc.terminate()
+    testc.wait()
     tgen.stop_topology()
+
+
+# Verify the backend test client has connected
+@retry(retry_timeout=30)
+def check_client_connect(r1):
+    out = r1.vtysh_cmd("show mgmt backend-adapter all")
+    return None if "mgmtd-testc" in out else "missing mgmtd-testc"
 
 
 DIR_SEND = 0

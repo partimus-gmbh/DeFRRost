@@ -530,7 +530,7 @@ Usage of *ospfd6*'s route-map support.
 Redistribute routes to OSPF6
 ============================
 
-.. clicmd:: redistribute <babel|bgp|connected|isis|kernel|openfabric|ripng|sharp|static|table> [metric-type (1-2)] [metric (0-16777214)] [route-map WORD]
+.. clicmd:: redistribute <bgp|connected|isis|kernel|openfabric|sharp|static|table> [metric-type (1-2)] [metric (0-16777214)] [route-map WORD]
 
    Redistribute routes of the specified protocol or kind into OSPFv3, with the
    metric type and metric set if specified, filtering the routes using the

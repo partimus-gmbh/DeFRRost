@@ -17,7 +17,7 @@ import time
 import pytest
 from functools import partial
 
-pytestmark = [pytest.mark.pimd, pytest.mark.ripd]
+pytestmark = [pytest.mark.pimd, pytest.mark.staticd]
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -179,7 +179,7 @@ def teardown_module(_mod):
 
 
 def test_pim_convergence():
-    "Basic test to verify topology is up and RIP has converged"
+    "Basic test to verify topology is up and the static routes are installed"
     tgen = get_topogen()
     # Don't run this test if we have any failure.
     if tgen.routers_have_failure():
@@ -187,8 +187,8 @@ def test_pim_convergence():
 
     logger.info("Test PIM slow convergence topology is operational")
 
-    # Wait for RIP to converge - critical for RP to reach source network
-    logger.info("Waiting for RIP convergence...")
+    # The RP must reach the source network
+    logger.info("Waiting for the route to the source network...")
     time.sleep(15)
 
     # Verify RP has route to source network (10.0.14.0/24)
@@ -197,9 +197,9 @@ def test_pim_convergence():
     logger.info(f"RP route to 10.0.14.0/24:\n{rp_routes}")
 
     if "Network not in table" in rp_routes:
-        pytest.fail("RP has no route to source network 10.0.14.0/24 - RIP not converged!")
+        pytest.fail("RP has no route to source network 10.0.14.0/24")
 
-    logger.info("RIP converged - RP can reach source network")
+    logger.info("RP can reach source network")
 
 
 def test_sgrpt_prune_race_condition():
@@ -243,7 +243,9 @@ def test_sgrpt_prune_race_condition():
 
     # STEP 1: Start multicast receivers FIRST (IGMP joins → (*,G) joins)
     # Like SSIM: All hosts are receivers (hd11, hd21, hd31 all receive)
-    logger.info("STEP 1: Starting multicast receivers (like SSIM - all hosts receive)...")
+    logger.info(
+        "STEP 1: Starting multicast receivers (like SSIM - all hosts receive)..."
+    )
 
     mcast_tester = os.path.join(CWD, "../lib/mcast-tester.py")
 
@@ -257,7 +259,9 @@ def test_sgrpt_prune_race_condition():
     # FHR (torc11) will have local receiver → sends (S,G,rpt) prune
     cmd_rx_host11 = [mcast_tester, group, "host11-eth1"]
     p_rx_host11 = host11.popen(cmd_rx_host11)
-    logger.info(f"  Started receiver on host11 for {group} (FHR will have local receiver - triggers bug)")
+    logger.info(
+        f"  Started receiver on host11 for {group} (FHR will have local receiver - triggers bug)"
+    )
 
     # STEP 2: Wait for (*,G) joins to propagate and settle
     logger.info("STEP 2: Waiting 1 second for (*,G) joins to settle...")
@@ -276,14 +280,38 @@ def test_sgrpt_prune_race_condition():
 
     # Start source on host_rp (RP pod) - traffic reaches all receivers via native RPT
     # This creates (S,G) state at torc21 for (host_rp_source, group)
-    cmd_tx_rp = [mcast_tx, "--ttl", "10", "--count", "5000", "--interval", "10000", group, "host_rp-eth0"]
+    cmd_tx_rp = [
+        mcast_tx,
+        "--ttl",
+        "10",
+        "--count",
+        "5000",
+        "--interval",
+        "10000",
+        group,
+        "host_rp-eth0",
+    ]
     p_tx_rp = host_rp.popen(cmd_tx_rp)
-    logger.info(f"  Started source on host_rp for {group} (RP pod source - traffic via native RPT)")
+    logger.info(
+        f"  Started source on host_rp for {group} (RP pod source - traffic via native RPT)"
+    )
 
     # Start source on host11 - FHR has local receiver, triggers (S,G,rpt) prune
-    cmd_tx = [mcast_tx, "--ttl", "10", "--count", "5000", "--interval", "10000", group, "host11-eth0"]
+    cmd_tx = [
+        mcast_tx,
+        "--ttl",
+        "10",
+        "--count",
+        "5000",
+        "--interval",
+        "10000",
+        group,
+        "host11-eth0",
+    ]
     p_tx = host11.popen(cmd_tx)
-    logger.info(f"  Started source on host11 for {group} (FHR with local receiver - triggers bug)")
+    logger.info(
+        f"  Started source on host11 for {group} (FHR with local receiver - triggers bug)"
+    )
 
     # STEP 4: Wait for PIM processing and SPT switchover
     logger.info("STEP 4: Waiting for PIM state to process and SPT switchover...")
@@ -309,7 +337,9 @@ def test_sgrpt_prune_race_condition():
 
     # STEP 6: MAIN TEST - Check spine2's (S,G) state for host11's source
     # If OIL has entries, the fix is working! (inherited_olist correctly computed)
-    logger.info(f"STEP 6: [MAIN TEST] Checking spine2's (S,G) for host11 source ({source_host11})...")
+    logger.info(
+        f"STEP 6: [MAIN TEST] Checking spine2's (S,G) for host11 source ({source_host11})..."
+    )
     spine2_mroute_json = spine2.vtysh_cmd("show ip mroute json")
     logger.info(f"  spine2 mroute: {spine2_mroute_json}")
 
@@ -321,8 +351,12 @@ def test_sgrpt_prune_race_condition():
             if oil:
                 # FIX VERIFIED - spine2 has OIFs, inherited_olist was correctly computed!
                 fix_verified = True
-                logger.info(f"  [STEP 6 PASSED] spine2 (S,G) for host11 has OIFs: {list(oil.keys())} - inherited_olist correctly computed!")
-                logger.info(f"  FIX VERIFIED: spine2 did NOT send incorrect (S,G,rpt) prune")
+                logger.info(
+                    f"  [STEP 6 PASSED] spine2 (S,G) for host11 has OIFs: {list(oil.keys())} - inherited_olist correctly computed!"
+                )
+                logger.info(
+                    f"  FIX VERIFIED: spine2 did NOT send incorrect (S,G,rpt) prune"
+                )
             else:
                 # BUG DETECTED - empty OIL means inherited_olist was not computed!
                 bug_detected = True
@@ -334,7 +368,9 @@ def test_sgrpt_prune_race_condition():
         elif group in spine2_mroute and "*" in spine2_mroute[group]:
             star_g = spine2_mroute[group]["*"]
             star_g_oil = star_g.get("oil", {})
-            logger.info(f"  spine2 has (*,G) but no (S,G) for host11 source yet. (*,G) OIL: {list(star_g_oil.keys())}")
+            logger.info(
+                f"  spine2 has (*,G) but no (S,G) for host11 source yet. (*,G) OIL: {list(star_g_oil.keys())}"
+            )
         else:
             logger.info(f"  spine2 has no (S,G) or (*,G) state for {group} yet")
     except json.JSONDecodeError as e:
@@ -346,7 +382,9 @@ def test_sgrpt_prune_race_condition():
     if bug_detected:
         logger.info("STEP 7: SKIPPED - STEP 6 already detected bug")
     else:
-        logger.info(f"STEP 7: Checking torc21 (S,G) state for host_rp source ({source_host_rp})...")
+        logger.info(
+            f"STEP 7: Checking torc21 (S,G) state for host_rp source ({source_host_rp})..."
+        )
 
         # Poll for (S,G) state - like SSIM's wait_for_spt_set
         max_retries = 10
@@ -354,7 +392,9 @@ def test_sgrpt_prune_race_condition():
         step7_passed = False
 
         for attempt in range(1, max_retries + 1):
-            logger.info(f"  Attempt {attempt}/{max_retries}: Checking torc21 (S,G) state...")
+            logger.info(
+                f"  Attempt {attempt}/{max_retries}: Checking torc21 (S,G) state..."
+            )
             torc21_mroute_json = torc21.vtysh_cmd("show ip mroute json")
 
             try:
@@ -364,19 +404,29 @@ def test_sgrpt_prune_race_condition():
                     # Has (S,G) state from host_rp - traffic is reaching torc21!
                     sg_mroute = torc21_mroute[group][source_host_rp]
                     oil = sg_mroute.get("oil", {})
-                    iif = sg_mroute.get("iif", sg_mroute.get("incomingInterface", "unknown"))
+                    iif = sg_mroute.get(
+                        "iif", sg_mroute.get("incomingInterface", "unknown")
+                    )
                     if oil:
-                        logger.info(f"  [STEP 7 PASSED] torc21 has (S,G) for host_rp source with OIL: {list(oil.keys())}, IIF: {iif}")
-                        logger.info(f"  Traffic from RP pod reaching torc21 - like SSIM!")
+                        logger.info(
+                            f"  [STEP 7 PASSED] torc21 has (S,G) for host_rp source with OIL: {list(oil.keys())}, IIF: {iif}"
+                        )
+                        logger.info(
+                            f"  Traffic from RP pod reaching torc21 - like SSIM!"
+                        )
                         step7_passed = True
                         break
                     else:
-                        logger.info(f"  torc21 has (S,G) for host_rp but OIL is empty, waiting...")
+                        logger.info(
+                            f"  torc21 has (S,G) for host_rp but OIL is empty, waiting..."
+                        )
                 elif group in torc21_mroute and "*" in torc21_mroute[group]:
                     # Has (*,G) but not (S,G) yet - waiting for traffic to arrive
                     star_g = torc21_mroute[group]["*"]
                     star_oil = star_g.get("oil", {})
-                    logger.info(f"  torc21 has (*,G) with OIL: {list(star_oil.keys())}, waiting for (S,G) from host_rp...")
+                    logger.info(
+                        f"  torc21 has (*,G) with OIL: {list(star_oil.keys())}, waiting for (S,G) from host_rp..."
+                    )
                 else:
                     logger.info(f"  torc21 has no state for {group} yet, waiting...")
             except json.JSONDecodeError as e:
@@ -424,12 +474,17 @@ def test_sgrpt_prune_race_condition():
             f"This causes traffic blackholing to receivers behind spine2 (torc21)."
         )
     elif fix_verified:
-        logger.info("=== TEST PASSED: Fix verified - inherited_olist correctly computed ===")
-        logger.info("=== spine2 has (S,G) with OIFs, no incorrect (S,G,rpt) prune sent ===")
+        logger.info(
+            "=== TEST PASSED: Fix verified - inherited_olist correctly computed ==="
+        )
+        logger.info(
+            "=== spine2 has (S,G) with OIFs, no incorrect (S,G,rpt) prune sent ==="
+        )
     else:
         # No bug detected but also not verified - inconclusive
-        logger.warning("=== TEST INCONCLUSIVE: Could not verify fix (no (S,G) state on spine2) ===")
-
+        logger.warning(
+            "=== TEST INCONCLUSIVE: Could not verify fix (no (S,G) state on spine2) ==="
+        )
 
 
 if __name__ == "__main__":

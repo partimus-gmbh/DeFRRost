@@ -23,7 +23,6 @@ unsigned long zebra_debug_vxlan;
 unsigned long zebra_debug_pw;
 unsigned long zebra_debug_dplane;
 unsigned long zebra_debug_dplane_dpdk;
-unsigned long zebra_debug_mlag;
 unsigned long zebra_debug_nexthop;
 unsigned long zebra_debug_evpn_mh;
 unsigned long zebra_debug_pbr;
@@ -100,8 +99,6 @@ DEFUN_NOSH (show_debugging_zebra,
 			"  Zebra detailed dpdk dataplane debugging is on\n");
 	else if (IS_ZEBRA_DEBUG_DPLANE_DPDK)
 		vty_out(vty, "  Zebra dataplane dpdk debugging is on\n");
-	if (IS_ZEBRA_DEBUG_MLAG)
-		vty_out(vty, "  Zebra mlag debugging is on\n");
 	if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 		vty_out(vty, "  Zebra detailed nexthop debugging is on\n");
 	else if (IS_ZEBRA_DEBUG_NHG)
@@ -444,24 +441,6 @@ DEFPY(debug_zebra_srv6,
 	return CMD_SUCCESS;
 }
 
-DEFPY (debug_zebra_mlag,
-       debug_zebra_mlag_cmd,
-       "[no$no] debug zebra mlag",
-       NO_STR
-       DEBUG_STR
-       "Zebra configuration\n"
-       "Debug option set for mlag events\n")
-{
-	if (no) {
-		UNSET_FLAG(zebra_debug_mlag, ZEBRA_DEBUG_MLAG);
-		vty_out(vty, "Zebra mlag debugging is off\n");
-	} else {
-		SET_FLAG(zebra_debug_mlag, ZEBRA_DEBUG_MLAG);
-		vty_out(vty, "Zebra mlag debugging is on\n");
-	}
-	return CMD_SUCCESS;
-}
-
 DEFPY (debug_zebra_evpn_mh,
        debug_zebra_evpn_mh_cmd,
        "[no$no] debug zebra evpn mh <es$es|mac$mac|neigh$neigh|nh$nh>",
@@ -798,10 +777,6 @@ static int config_write_debug(struct vty *vty)
 		vty_out(vty, "debug zebra vxlan\n");
 		write++;
 	}
-	if (IS_ZEBRA_DEBUG_MLAG) {
-		vty_out(vty, "debug zebra mlag\n");
-		write++;
-	}
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES) {
 		vty_out(vty, "debug zebra evpn mh es\n");
 		write++;
@@ -879,7 +854,6 @@ void zebra_debug_init(void)
 	zebra_debug_pw = 0;
 	zebra_debug_dplane = 0;
 	zebra_debug_dplane_dpdk = 0;
-	zebra_debug_mlag = 0;
 	zebra_debug_evpn_mh = 0;
 	zebra_debug_nht = 0;
 	zebra_debug_nexthop = 0;
@@ -904,7 +878,6 @@ void zebra_debug_init(void)
 	install_element(ENABLE_NODE, &debug_zebra_fpm_cmd);
 	install_element(ENABLE_NODE, &debug_zebra_dplane_cmd);
 	install_element(ENABLE_NODE, &debug_zebra_srv6_cmd);
-	install_element(ENABLE_NODE, &debug_zebra_mlag_cmd);
 	install_element(ENABLE_NODE, &debug_zebra_nexthop_cmd);
 	install_element(ENABLE_NODE, &debug_zebra_pbr_cmd);
 	install_element(ENABLE_NODE, &debug_zebra_neigh_cmd);
@@ -957,7 +930,6 @@ void zebra_debug_init(void)
 	install_element(CONFIG_NODE, &no_debug_zebra_dplane_cmd);
 	install_element(CONFIG_NODE, &no_debug_zebra_pbr_cmd);
 	install_element(CONFIG_NODE, &debug_zebra_srv6_cmd);
-	install_element(CONFIG_NODE, &debug_zebra_mlag_cmd);
 	install_element(CONFIG_NODE, &debug_zebra_evpn_mh_cmd);
 
 	/* Init mgmtd backend client debug commands. */

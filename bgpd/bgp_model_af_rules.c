@@ -832,11 +832,6 @@ static int af_lists_validate(const struct lyd_node *family, enum bgp_model_af af
 			}
 		} else if (!strcmp(name, "distance-by-source")) {
 			ret = prefix_validate(entry, af, false, errmsg, errmsg_len);
-		} else if (!strcmp(name, "redistribute")) {
-			/* EIGRP routes are IPv4 only (lib/route_types.txt) */
-			if (af_is_ipv6(af) && bgp_model_value_is(entry, "protocol", "eigrp"))
-				ret = entry_refused(entry, BGP_MODEL_NOT_OF_FAMILY, errmsg,
-						    errmsg_len);
 		} else if (!strcmp(name, "install-interface")) {
 			/* bgp_pbr_interfaces_set() keeps the name in IFNAMSIZ bytes */
 			len = strlen(yang_dnode_get_string(entry, NULL));

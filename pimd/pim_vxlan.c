@@ -23,7 +23,6 @@
 #include "pim_nht.h"
 #include "pim_zebra.h"
 #include "pim_vxlan.h"
-#include "pim_mlag.h"
 
 /* pim-vxlan global info */
 struct pim_vxlan vxlan_info, *pim_vxlan_p = &vxlan_info;
@@ -660,37 +659,6 @@ static void pim_vxlan_term_mr_oif_del(struct pim_vxlan_sg *vxlan_sg)
 	pim_upstream_inherited_olist(vxlan_sg->pim, vxlan_sg->up);
 }
 
-static void pim_vxlan_update_sg_entry_mlag(struct pim_instance *pim,
-		struct pim_upstream *up, bool inherit)
-{
-	bool is_df = true;
-
-	if (inherit && up->parent &&
-			PIM_UPSTREAM_FLAG_TEST_MLAG_VXLAN(up->parent->flags) &&
-			PIM_UPSTREAM_FLAG_TEST_MLAG_NON_DF(up->parent->flags))
-		is_df = false;
-
-	pim_mlag_up_df_role_update(pim, up, is_df, "inherit_xg_df");
-}
-
-/* We run MLAG DF election only on mroutes that have the termination
- * device ipmr-lo in the immediate OIL. This is only (*, G) entries at the
- * moment. For (S, G) entries that (with ipmr-lo in the inherited OIL) we
- * inherit the DF role from the (*, G) entry.
- */
-void pim_vxlan_inherit_mlag_flags(struct pim_instance *pim,
-		struct pim_upstream *up, bool inherit)
-{
-	struct listnode *listnode;
-	struct pim_upstream *child;
-
-	for (ALL_LIST_ELEMENTS_RO(up->sources, listnode,
-				child)) {
-		pim_vxlan_update_sg_entry_mlag(pim,
-				child, true /* inherit */);
-	}
-}
-
 static void pim_vxlan_term_mr_up_add(struct pim_vxlan_sg *vxlan_sg)
 {
 	struct pim_upstream *up;
@@ -706,8 +674,6 @@ static void pim_vxlan_term_mr_up_add(struct pim_vxlan_sg *vxlan_sg)
 			   PIM_DEBUG_VRF(vxlan_sg->pim->vrf), vxlan_sg->sg_str);
 
 	PIM_UPSTREAM_FLAG_SET_SRC_VXLAN_TERM(flags);
-	/* enable MLAG designated-forwarder election on termination mroutes */
-	PIM_UPSTREAM_FLAG_SET_MLAG_VXLAN(flags);
 
 	up = pim_upstream_add(vxlan_sg->pim, &vxlan_sg->sg, NULL /* iif */,
 			      flags, __func__, NULL);
@@ -718,9 +684,6 @@ static void pim_vxlan_term_mr_up_add(struct pim_vxlan_sg *vxlan_sg)
 			  PIM_DEBUG_VRF(vxlan_sg->pim->vrf), vxlan_sg->sg_str);
 		return;
 	}
-
-	/* update existing SG entries with the parent's MLAG flag */
-	pim_vxlan_inherit_mlag_flags(vxlan_sg->pim, up, true /*enable*/);
 }
 
 static void pim_vxlan_term_mr_up_del(struct pim_vxlan_sg *vxlan_sg)
@@ -735,13 +698,8 @@ static void pim_vxlan_term_mr_up_del(struct pim_vxlan_sg *vxlan_sg)
 			   PIM_DEBUG_VRF(vxlan_sg->pim->vrf), vxlan_sg->sg_str);
 	vxlan_sg->up = NULL;
 	if (up->flags & PIM_UPSTREAM_FLAG_MASK_SRC_VXLAN_TERM) {
-		/* update SG entries that are inheriting from this XG entry */
-		pim_vxlan_inherit_mlag_flags(vxlan_sg->pim, up,
-				false /*enable*/);
 		/* clear out all the vxlan related flags */
-		up->flags &= ~(PIM_UPSTREAM_FLAG_MASK_SRC_VXLAN_TERM |
-			PIM_UPSTREAM_FLAG_MASK_MLAG_VXLAN);
-		pim_mlag_up_local_del(vxlan_sg->pim, up);
+		up->flags &= ~PIM_UPSTREAM_FLAG_MASK_SRC_VXLAN_TERM;
 		pim_upstream_del(vxlan_sg->pim, up, __func__);
 	}
 }
@@ -807,14 +765,6 @@ static struct pim_vxlan_sg *pim_vxlan_sg_new(struct pim_instance *pim,
 
 	vxlan_sg = hash_get(pim->vxlan.sg_hash, vxlan_sg, hash_alloc_intern);
 
-	/* we register with the MLAG daemon in the first VxLAN SG and never
-	 * de-register during that life of the pimd
-	 */
-	if (pim->vxlan.sg_hash->count == 1) {
-		vxlan_mlag.flags |= PIM_VXLAN_MLAGF_DO_REG;
-		pim_mlag_register();
-	}
-
 	return vxlan_sg;
 }
 
@@ -876,11 +826,6 @@ void pim_vxlan_sg_del(struct pim_instance *pim, pim_sgaddr *sg)
 }
 
 /******************************* MLAG handling *******************************/
-bool pim_vxlan_do_mlag_reg(void)
-{
-	return (vxlan_mlag.flags & PIM_VXLAN_MLAGF_DO_REG);
-}
-
 /* The peerlink sub-interface is added as an OIF to the origination-mroute.
  * This is done to send a copy of the multicast-vxlan encapsulated traffic
  * to the MLAG peer which may mroute it over the underlay if there are any
@@ -921,9 +866,8 @@ bool pim_vxlan_get_register_src(struct pim_instance *pim,
 	return true;
 }
 
-void pim_vxlan_mlag_update(bool enable, bool peer_state, uint32_t role,
-				struct interface *peerlink_rif,
-				struct in_addr *reg_addr)
+void pim_vxlan_mlag_update(bool enable, struct interface *peerlink_rif,
+			   struct in_addr *reg_addr)
 {
 	struct pim_instance *pim;
 	char addr_buf[INET_ADDRSTRLEN];
@@ -932,10 +876,8 @@ void pim_vxlan_mlag_update(bool enable, bool peer_state, uint32_t role,
 	if (PIM_DEBUG_VXLAN) {
 		inet_ntop(AF_INET, reg_addr,
 				addr_buf, INET_ADDRSTRLEN);
-		zlog_debug("vxlan MLAG update %s state %s role %d rif %s addr %s",
+		zlog_debug("vxlan MLAG update %s rif %s addr %s",
 				enable ? "enable" : "disable",
-				peer_state ? "up" : "down",
-				role,
 				peerlink_rif ? peerlink_rif->name : "-",
 				addr_buf);
 	}
@@ -958,8 +900,6 @@ void pim_vxlan_mlag_update(bool enable, bool peer_state, uint32_t role,
 		vxlan_mlag.peerlink_rif = peerlink_rif;
 
 	vxlan_mlag.reg_addr = *reg_addr;
-	vxlan_mlag.peer_state = peer_state;
-	vxlan_mlag.role = role;
 
 	/* process changes */
 	if (vxlan_mlag.peerlink_rif)
@@ -1009,57 +949,10 @@ static void pim_vxlan_set_default_iif(struct pim_instance *pim,
 				pim_vxlan_orig_mr_iif_update, NULL);
 }
 
-static void pim_vxlan_up_cost_update(struct pim_instance *pim,
-		struct pim_upstream *up,
-		struct interface *old_peerlink_rif)
-{
-	if (!PIM_UPSTREAM_FLAG_TEST_MLAG_VXLAN(up->flags))
-		return;
-
-	if (up->rpf.source_nexthop.interface &&
-			((up->rpf.source_nexthop.interface ==
-			  pim->vxlan.peerlink_rif) ||
-			 (up->rpf.source_nexthop.interface ==
-			  old_peerlink_rif))) {
-		if (PIM_DEBUG_VXLAN)
-			zlog_debug("RPF cost adjust for (%s:%u:%u)%s on peerlink-rif (old: %s, new: %s) change",
-				   PIM_DEBUG_VRF(up->pim->vrf), up->sg_str,
-				   old_peerlink_rif ? old_peerlink_rif->name : "-",
-				   pim->vxlan.peerlink_rif ? pim->vxlan.peerlink_rif->name : "-");
-		pim_mlag_up_local_add(pim, up);
-	}
-}
-
-static void pim_vxlan_term_mr_cost_update(struct hash_bucket *bucket, void *arg)
-{
-	struct interface *old_peerlink_rif = (struct interface *)arg;
-	struct pim_vxlan_sg *vxlan_sg = (struct pim_vxlan_sg *)bucket->data;
-	struct pim_upstream *up;
-	struct listnode *listnode;
-	struct pim_upstream *child;
-
-	if (pim_vxlan_is_orig_mroute(vxlan_sg))
-		return;
-
-	/* Lookup all XG and SG entries with RPF-interface peerlink_rif */
-	up = vxlan_sg->up;
-	if (!up)
-		return;
-
-	pim_vxlan_up_cost_update(vxlan_sg->pim, up,
-			old_peerlink_rif);
-
-	for (ALL_LIST_ELEMENTS_RO(up->sources, listnode,
-				child))
-		pim_vxlan_up_cost_update(vxlan_sg->pim, child,
-				old_peerlink_rif);
-}
-
 static void pim_vxlan_sg_peerlink_rif_update(struct hash_bucket *bucket,
 					     void *arg)
 {
 	pim_vxlan_orig_mr_iif_update(bucket, NULL);
-	pim_vxlan_term_mr_cost_update(bucket, arg);
 }
 
 static void pim_vxlan_set_peerlink_rif(struct pim_instance *pim,

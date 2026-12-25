@@ -23,17 +23,13 @@ from time import sleep
 from lib.topolog import logger
 
 pytestmark = [
-    pytest.mark.babeld,
     pytest.mark.bgpd,
     pytest.mark.isisd,
     pytest.mark.ldpd,
     pytest.mark.mgmtd,
-    pytest.mark.nhrpd,
     pytest.mark.ospf6d,
     pytest.mark.ospfd,
     pytest.mark.pbrd,
-    pytest.mark.ripd,
-    pytest.mark.ripngd,
     pytest.mark.sharpd,
 ]
 
@@ -97,8 +93,6 @@ def setup_module(module):
     for i in range(1, 2):
         net["r{}".format(i)].loadConf("mgmtd", "{}/r{}/zebra.conf".format(thisDir, i))
         net["r{}".format(i)].loadConf("zebra", "{}/r{}/zebra.conf".format(thisDir, i))
-        net["r{}".format(i)].loadConf("ripd", "{}/r{}/ripd.conf".format(thisDir, i))
-        net["r{}".format(i)].loadConf("ripngd", "{}/r{}/ripngd.conf".format(thisDir, i))
         net["r{}".format(i)].loadConf("ospfd", "{}/r{}/ospfd.conf".format(thisDir, i))
         if net["r1"].checkRouterVersion("<", "4.0"):
             net["r{}".format(i)].loadConf(
@@ -116,8 +110,6 @@ def setup_module(module):
             # Only test LDPd if it's installed and Kernel >= 4.5
             net["r{}".format(i)].loadConf("ldpd", "{}/r{}/ldpd.conf".format(thisDir, i))
         net["r{}".format(i)].loadConf("sharpd")
-        net["r{}".format(i)].loadConf("nhrpd", "{}/r{}/nhrpd.conf".format(thisDir, i))
-        net["r{}".format(i)].loadConf("babeld", "{}/r{}/babeld.conf".format(thisDir, i))
         net["r{}".format(i)].loadConf("pbrd", "{}/r{}/pbrd.conf".format(thisDir, i))
         tgen.gears["r{}".format(i)].start()
 
@@ -234,14 +226,6 @@ def test_error_messages_daemons():
     error_logs = ""
 
     for i in range(1, 2):
-        log = net["r{}".format(i)].getStdErr("ripd")
-        if log:
-            error_logs += "r{} RIPd StdErr Output:\n".format(i)
-            error_logs += log
-        log = net["r{}".format(i)].getStdErr("ripngd")
-        if log:
-            error_logs += "r{} RIPngd StdErr Output:\n".format(i)
-            error_logs += log
         log = net["r{}".format(i)].getStdErr("ospfd")
         if log:
             error_logs += "r{} OSPFd StdErr Output:\n".format(i)
@@ -266,19 +250,6 @@ def test_error_messages_daemons():
             if log:
                 error_logs += "r{} LDPd StdErr Output:\n".format(i)
                 error_logs += log
-
-        log = net["r1"].getStdErr("nhrpd")
-        # NHRPD shows YANG model not embedded messages
-        # Ignore these
-        log = re.sub(r".*YANG model.*not embedded.*", "", log).rstrip()
-        if log:
-            error_logs += "r{} NHRPd StdErr Output:\n".format(i)
-            error_logs += log
-
-        log = net["r1"].getStdErr("babeld")
-        if log:
-            error_logs += "r{} BABELd StdErr Output:\n".format(i)
-            error_logs += log
 
         log = net["r1"].getStdErr("pbrd")
         if log:
@@ -698,132 +669,6 @@ def test_nexthop_groups():
     net["r1"].cmd('vtysh -c "sharp remove routes 5.5.5.1 1"')
     net["r1"].cmd('vtysh -c "sharp remove routes 6.6.6.1 4"')
     net["r1"].cmd('vtysh -c "c t" -c "no ip route 6.6.6.0/24 1.1.1.1"')
-
-
-def test_rip_status():
-    global fatal_error
-    net = get_topogen().net
-
-    # Skip if previous fatal error condition is raised
-    if fatal_error != "":
-        pytest.skip(fatal_error)
-
-    thisDir = os.path.dirname(os.path.realpath(__file__))
-
-    print("\n\n** Verifying RIP status")
-    print("******************************************\n")
-    failures = 0
-    for i in range(1, 2):
-        refTableFile = "{}/r{}/rip_status.ref".format(thisDir, i)
-        if os.path.isfile(refTableFile):
-            # Read expected result from file
-            with open(refTableFile) as file:
-                expected = file.read().rstrip()
-            # Fix newlines (make them all the same)
-            expected = ("\n".join(expected.splitlines()) + "\n").splitlines(1)
-
-            # Actual output from router
-            actual = (
-                net["r{}".format(i)]
-                .cmd('vtysh -c "show ip rip status" 2> /dev/null')
-                .rstrip()
-            )
-            # Drop time in next due
-            actual = re.sub(r"in [0-9]+ seconds", "in XX seconds", actual)
-            # Drop time in last update
-            actual = re.sub(r" [0-2][0-9]:[0-5][0-9]:[0-5][0-9]", " XX:XX:XX", actual)
-            # Fix newlines (make them all the same)
-            actual = ("\n".join(actual.splitlines()) + "\n").splitlines(1)
-
-            # Generate Diff
-            diff = topotest.get_textdiff(
-                actual,
-                expected,
-                title1="actual IP RIP status",
-                title2="expected IP RIP status",
-            )
-
-            # Empty string if it matches, otherwise diff contains unified diff
-            if diff:
-                sys.stderr.write(
-                    "r{} failed IP RIP status check:\n{}\n".format(i, diff)
-                )
-                failures += 1
-            else:
-                print("r{} ok".format(i))
-
-            assert failures == 0, "IP RIP status failed for router r{}:\n{}".format(
-                i, diff
-            )
-
-    # Make sure that all daemons are running
-    for i in range(1, 2):
-        fatal_error = net["r{}".format(i)].checkRouterRunning()
-        assert fatal_error == "", fatal_error
-
-
-def test_ripng_status():
-    global fatal_error
-    net = get_topogen().net
-
-    # Skip if previous fatal error condition is raised
-    if fatal_error != "":
-        pytest.skip(fatal_error)
-
-    thisDir = os.path.dirname(os.path.realpath(__file__))
-
-    print("\n\n** Verifying RIPng status")
-    print("******************************************\n")
-    failures = 0
-    for i in range(1, 2):
-        refTableFile = "{}/r{}/ripng_status.ref".format(thisDir, i)
-        if os.path.isfile(refTableFile):
-            # Read expected result from file
-            with open(refTableFile) as file:
-                expected = file.read().rstrip()
-            # Fix newlines (make them all the same)
-            expected = ("\n".join(expected.splitlines()) + "\n").splitlines(1)
-
-            # Actual output from router
-            actual = (
-                net["r{}".format(i)]
-                .cmd('vtysh -c "show ipv6 ripng status" 2> /dev/null')
-                .rstrip()
-            )
-            # Mask out Link-Local mac address portion. They are random...
-            actual = re.sub(r" fe80::[0-9a-f:]+", " fe80::XXXX:XXXX:XXXX:XXXX", actual)
-            # Drop time in next due
-            actual = re.sub(r"in [0-9]+ seconds", "in XX seconds", actual)
-            # Drop time in last update
-            actual = re.sub(r" [0-2][0-9]:[0-5][0-9]:[0-5][0-9]", " XX:XX:XX", actual)
-            # Fix newlines (make them all the same)
-            actual = ("\n".join(actual.splitlines()) + "\n").splitlines(1)
-
-            # Generate Diff
-            diff = topotest.get_textdiff(
-                actual,
-                expected,
-                title1="actual IPv6 RIPng status",
-                title2="expected IPv6 RIPng status",
-            )
-
-            # Empty string if it matches, otherwise diff contains unified diff
-            if diff:
-                sys.stderr.write(
-                    "r{} failed IPv6 RIPng status check:\n{}\n".format(i, diff)
-                )
-                failures += 1
-            else:
-                print("r{} ok".format(i))
-
-            assert failures == 0, "IPv6 RIPng status failed for router r{}:\n{}".format(
-                i, diff
-            )
-
-    # Make sure that all daemons are running
-    for i in range(1, 2):
-        fatal_error = net["r{}".format(i)].checkRouterRunning()
-        assert fatal_error == "", fatal_error
 
 
 def test_ospfv2_interfaces():
@@ -2146,12 +1991,6 @@ def test_shutdown_check_stderr():
 
     net["r1"].stopRouter()
 
-    log = net["r1"].getStdErr("ripd")
-    if log:
-        print("\nRIPd StdErr Log:\n" + log)
-    log = net["r1"].getStdErr("ripngd")
-    if log:
-        print("\nRIPngd StdErr Log:\n" + log)
     log = net["r1"].getStdErr("ospfd")
     if log:
         print("\nOSPFd StdErr Log:\n" + log)
@@ -2165,17 +2004,9 @@ def test_shutdown_check_stderr():
     if log:
         print("\nBGPd StdErr Log:\n" + log)
 
-    log = net["r1"].getStdErr("nhrpd")
-    if log:
-        print("\nNHRPd StdErr Log:\n" + log)
-
     log = net["r1"].getStdErr("pbrd")
     if log:
         print("\nPBRd StdErr Log:\n" + log)
-
-    log = net["r1"].getStdErr("babeld")
-    if log:
-        print("\nBABELd StdErr Log:\n" + log)
 
     if net["r1"].daemon_available("ldpd"):
         log = net["r1"].getStdErr("ldpd")

@@ -45,8 +45,8 @@ struct pim_interface;
  * must not be forwarded onto that LAN until the Assert is over.
  *
  * This deliberately does not reuse `PIM_OIF_FLAG_MUTE`: that bit is recomputed
- * from scratch by `pim_channel_update_oif_mute()` whenever the MLAG DF role or
- * the VXLAN termination state changes, and that computation knows nothing
+ * from scratch by `pim_channel_update_oif_mute()` whenever the VXLAN
+ * termination state changes, and that computation knows nothing
  * about the Assert. Sharing a single bit lets either owner drop the other's
  * suppression and resume forwarding a duplicate onto the LAN.
  */

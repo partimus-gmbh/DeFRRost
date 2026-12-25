@@ -430,8 +430,6 @@ Example good commit titles:
 
       lib,bgpd: clean up clang warnings
 
-      babeld: convert all code to use our code formatting rules
-
       doc: add commit message guidelines to the dev guide`
 
 
@@ -1003,8 +1001,6 @@ rather than falling back to the old code.
 
 In order of likelihood of removal, these are the old containers:
 
-- :file:`nhrpd/list.*`, ``hlist_*`` ⇒ ``DECLARE_LIST``
-- :file:`nhrpd/list.*`, ``list_*`` ⇒ ``DECLARE_DLIST``
 - :file:`lib/skiplist.*`, ``skiplist_*`` ⇒ ``DECLARE_SKIPLIST``
 - :file:`lib/*_queue.h` (BSD), ``SLIST_*`` ⇒ ``DECLARE_LIST``
 - :file:`lib/*_queue.h` (BSD), ``LIST_*`` ⇒ ``DECLARE_DLIST``
@@ -1231,12 +1227,6 @@ BSD coding style applies to:
 
 -  ``ldpd/``
 
-``babeld`` uses, approximately, the following style:
-
--  K&R style braces
--  Indents are 4 spaces
--  Function return types are on their own line
-
 For ``stable/3.0`` and ``stable/2.0``:
 
 GNU coding style apply to the following parts:
@@ -1247,8 +1237,6 @@ GNU coding style apply to the following parts:
 -  ``ospfd/``
 -  ``ospf6d/``
 -  ``isisd/``
--  ``ripd/``
--  ``ripngd/``
 -  ``vtysh/``
 
 BSD coding style applies to:

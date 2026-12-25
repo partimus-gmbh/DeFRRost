@@ -881,10 +881,8 @@ def _top(res, lineno, line):
             _entries(obj).append(entry)
         entry["action"] = m[2]
         return (obj, entry)
-    if re.match(r"route-map vpn ", line) or re.fullmatch(
-        r"route-map \S+ (in|out) \S+", line
-    ):
-        # a binding of BGP's VPN leaking, or of RIP to an interface
+    if re.match(r"route-map vpn ", line):
+        # a binding of BGP's VPN leaking
         return None
     if re.match(r"route-map ", line):
         raise ValueError("a route-map line the converter does not know")

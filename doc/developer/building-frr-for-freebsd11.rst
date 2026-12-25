@@ -101,19 +101,14 @@ For individual config files:
 
 .. code-block:: shell
 
-   sudo touch /usr/local/etc/frr/babeld.conf
    sudo touch /usr/local/etc/frr/bfdd.conf
    sudo touch /usr/local/etc/frr/bgpd.conf
-   sudo touch /usr/local/etc/frr/eigrpd.conf
    sudo touch /usr/local/etc/frr/isisd.conf
    sudo touch /usr/local/etc/frr/ldpd.conf
-   sudo touch /usr/local/etc/frr/nhrpd.conf
    sudo touch /usr/local/etc/frr/ospf6d.conf
    sudo touch /usr/local/etc/frr/ospfd.conf
    sudo touch /usr/local/etc/frr/pbrd.conf
    sudo touch /usr/local/etc/frr/pimd.conf
-   sudo touch /usr/local/etc/frr/ripd.conf
-   sudo touch /usr/local/etc/frr/ripngd.conf
    sudo touch /usr/local/etc/frr/staticd.conf
    sudo touch /usr/local/etc/frr/zebra.conf
    sudo chown -R frr:frr /usr/local/etc/frr/

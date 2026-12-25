@@ -38,14 +38,9 @@ systemd. The file initially looks like this:
    bgpd=no
    ospfd=no
    ospf6d=no
-   ripd=no
-   ripngd=no
    isisd=no
    pimd=no
    ldpd=no
-   nhrpd=no
-   eigrpd=no
-   babeld=no
    sharpd=no
    staticd=no
    pbrd=no
@@ -62,14 +57,9 @@ systemd. The file initially looks like this:
    bgpd_options="   --daemon -A 127.0.0.1"
    ospfd_options="  --daemon -A 127.0.0.1"
    ospf6d_options=" --daemon -A ::1"
-   ripd_options="   --daemon -A 127.0.0.1"
-   ripngd_options=" --daemon -A ::1"
    isisd_options="  --daemon -A 127.0.0.1"
    pimd_options="  --daemon -A 127.0.0.1"
    ldpd_options="  --daemon -A 127.0.0.1"
-   nhrpd_options="  --daemon -A 127.0.0.1"
-   eigrpd_options="  --daemon -A 127.0.0.1"
-   babeld_options="  --daemon -A 127.0.0.1"
    sharpd_options="  --daemon -A 127.0.0.1"
    staticd_options="  --daemon -A 127.0.0.1"
    pbrd_options="  --daemon -A 127.0.0.1"
@@ -170,18 +160,13 @@ add the following entries to :file:`/etc/services`.
 
    zebrasrv      2600/tcp		  # zebra service
    zebra         2601/tcp		  # zebra vty
-   ripd          2602/tcp		  # RIPd vty
-   ripngd        2603/tcp		  # RIPngd vty
    ospfd         2604/tcp		  # OSPFd vty
    bgpd          2605/tcp		  # BGPd vty
    ospf6d        2606/tcp		  # OSPF6d vty
    ospfapi       2607/tcp		  # ospfapi
    isisd         2608/tcp		  # ISISd vty
-   babeld        2609/tcp                 # BABELd vty
-   nhrpd         2610/tcp		  # nhrpd vty
    pimd          2611/tcp		  # PIMd vty
    ldpd          2612/tcp                 # LDPd vty
-   eigprd        2613/tcp                 # EIGRPd vty
    bfdd          2617/tcp                 # bfdd vty
    fabricd       2618/tcp                 # fabricd vty
    vrrpd         2619/tcp                 # vrrpd vty

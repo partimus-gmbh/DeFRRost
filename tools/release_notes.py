@@ -52,16 +52,11 @@ def main(argv):
 
     chnglist = []
     daemons = [
-        "babel",
         "bgp",
-        "eigrp",
-        "nhrp",
         "ospf",
         "ospf6",
         "pbr",
         "pim",
-        "rip",
-        "ripng",
         "sharp",
         "vrrp",
         "zebra",

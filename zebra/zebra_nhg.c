@@ -2884,10 +2884,6 @@ static int nexthop_active(struct nexthop *nexthop, struct nhg_hash_entry *nhe,
 				goto continue_up_tree;
 			}
 
-			/* NHRP special case: need to indicate onlink */
-			if (match->type == ZEBRA_ROUTE_NHRP)
-				SET_FLAG(nexthop->flags, NEXTHOP_FLAG_ONLINK);
-
 			if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 				zlog_debug(
 					"%s: CONNECT match %p (%pNG), newhop %pNHv",

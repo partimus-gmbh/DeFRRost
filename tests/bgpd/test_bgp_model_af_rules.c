@@ -21,7 +21,7 @@
  * - the dampening rule: suppress-threshold not below reuse-threshold;
  * - the rules on the entries of the lists: the prefix of the family, no
  *   link-local network, no aggregate of a host route, no table-direct of
- *   the main or local table, no eigrp in IPv6, no label-index 0;
+ *   the main or local table, no label-index 0;
  * - labeled unicast not of the family in a view and a tenant,
  *   every node bgpd builds there in l3vpn default included; an l3vpn
  *   without BGP taken;
@@ -1196,11 +1196,6 @@ static void list_rule_cases(void)
 		"ipv6-unicast/redistribute-table-direct[table-id='255']: table-direct cannot take routing table 255");
 	accepted("rule: table-direct of table 253",
 		 BGP(AF("\"ipv4-unicast\":{\"redistribute-table-direct\":[{\"table-id\":253}]}")));
-	refused("rule: eigrp in IPv6 is not of the family",
-		BGP(AF("\"ipv6-unicast\":{\"redistribute\":[{\"protocol\":\"eigrp\"}]}")),
-		BASE_AF "ipv6-unicast/redistribute[protocol='eigrp']: " BGP_MODEL_NOT_OF_FAMILY);
-	accepted("rule: eigrp in IPv4",
-		 BGP(AF("\"ipv4-unicast\":{\"redistribute\":[{\"protocol\":\"eigrp\"}]}")));
 	refused("rule: label-index 0",
 		BGP(AF("\"ipv4-labeled-unicast\":{\"network\":[{" P4 ",\"label-index\":0}]}")),
 		BASE_AF
@@ -1429,9 +1424,6 @@ static void tenant_family_cases(void)
 		TENANT(AF("\"ipv4-unicast\":{\"redistribute-table-direct\":[{\"table-id\":254}]}")),
 		TENANT_AF
 		"ipv4-unicast/redistribute-table-direct[table-id='254']: table-direct cannot take routing table 254");
-	refused("tenant family: eigrp in IPv6 of a tenant",
-		TENANT(AF("\"ipv6-unicast\":{\"redistribute\":[{\"protocol\":\"eigrp\"}]}")),
-		TENANT_AF "ipv6-unicast/redistribute[protocol='eigrp']: " BGP_MODEL_NOT_OF_FAMILY);
 	refused("tenant family: export-srv6-sid of a tenant is not built",
 		TENANT(AF("\"ipv6-unicast\":{\"vpn-leaking\":{\"export-srv6-sid\":\"auto\"}}")),
 		TENANT_AF "ipv6-unicast/vpn-leaking/export-srv6-sid: " BGP_MODEL_NOT_BUILT);

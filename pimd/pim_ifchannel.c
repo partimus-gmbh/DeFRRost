@@ -31,7 +31,6 @@
 #include "pim_upstream.h"
 #include "pim_ssm.h"
 #include "pim_rp.h"
-#include "pim_mlag.h"
 #include "pim_dm.h"
 
 RB_GENERATE(pim_ifchannel_rb, pim_ifchannel, pim_ifp_rb, pim_ifchannel_compare);
@@ -124,18 +123,6 @@ void pim_ifchannel_delete(struct pim_ifchannel *origch)
 	if (PIM_DEBUG_PIM_TRACE)
 		zlog_debug("%s: ifchannel entry (%s:%u:%u)%s(%s) del start", __func__,
 			   PIM_DEBUG_VRF(origch->interface->vrf), origch->sg_str, ifp->name);
-
-	if (PIM_I_am_DualActive(pim_ifp)) {
-		if (PIM_DEBUG_MLAG)
-			zlog_debug("%s: if-chnanel-(%s:%u:%u)%s is deleted from a Dual active Interface",
-				   __func__, PIM_DEBUG_VRF(origch->interface->vrf), origch->sg_str);
-		/* Post Delete only if it is the last Dual-active Interface */
-		if (up->dualactive_ifchannel_count == 1) {
-			pim_mlag_up_local_del(pim_ifp->pim, up);
-			PIM_UPSTREAM_FLAG_UNSET_MLAG_INTERFACE(up->flags);
-		}
-		up->dualactive_ifchannel_count--;
-	}
 
 	parent = origch->parent;
 
@@ -634,22 +621,6 @@ struct pim_ifchannel *pim_ifchannel_add(struct interface *ifp, pim_sgaddr *sg,
 		PIM_IF_FLAG_SET_ASSERT_TRACKING_DESIRED(ch->flags);
 	else
 		PIM_IF_FLAG_UNSET_ASSERT_TRACKING_DESIRED(ch->flags);
-
-	/*
-	 * advertise MLAG Data to MLAG peer
-	 */
-	if (PIM_I_am_DualActive(pim_ifp)) {
-		up->dualactive_ifchannel_count++;
-		/* Sync once for upstream */
-		if (up->dualactive_ifchannel_count == 1) {
-			PIM_UPSTREAM_FLAG_SET_MLAG_INTERFACE(up->flags);
-			pim_mlag_up_local_add(pim_ifp->pim, up);
-		}
-		if (PIM_DEBUG_MLAG)
-			zlog_debug("%s: New Dual active if-chnanel is added to upstream:(%s:%u:%u)%s count:%d, flags:0x%x",
-				   __func__, PIM_DEBUG_VRF(up->pim->vrf), up->sg_str,
-				   up->dualactive_ifchannel_count, up->flags);
-	}
 
 	if (up_flags == PIM_UPSTREAM_FLAG_MASK_SRC_PIM)
 		PIM_IF_FLAG_SET_PROTO_PIM(ch->flags);

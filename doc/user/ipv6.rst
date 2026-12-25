@@ -4,7 +4,7 @@
 IPv6 Support
 ************
 
-FRR fully supports IPv6 routing.  As described so far, FRR supports RIPng,
+FRR fully supports IPv6 routing.  As described so far, FRR supports
 OSPFv3, and BGP-4+.  You can give IPv6 addresses to an interface and configure
 static IPv6 routing information.  FRR IPv6 also provides automatic address
 configuration via a feature called ``address auto configuration``.  To do it,

@@ -22,20 +22,15 @@ from lib.topolog import logger
 # TODO: select markers based on daemons used during test
 # pytest module level markers
 pytestmark = [
-    # pytest.mark.babeld,
     # pytest.mark.bfdd,
     # pytest.mark.bgpd,
-    # pytest.mark.eigrpd,
     # pytest.mark.isisd,
     # pytest.mark.ldpd,
-    # pytest.mark.nhrpd,
     # pytest.mark.ospf6d,
     pytest.mark.ospfd,
     # pytest.mark.pathd,
     # pytest.mark.pbrd,
     # pytest.mark.pimd,
-    # pytest.mark.ripd,
-    # pytest.mark.ripngd,
     # pytest.mark.sharpd,
     # pytest.mark.staticd,
     # pytest.mark.vrrpd,

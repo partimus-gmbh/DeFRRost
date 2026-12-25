@@ -409,7 +409,7 @@ mgmtd
    represents it's client ID (i.e., 0x06 == client id's 1 and 2). If a client
    is unknown ``unknown-cliend-id-%d`` is substituted.
 
-   :frrfmtout:`zebra|ripd|staticd`
+   :frrfmtout:`zebra|ospfd|staticd`
 
 
 pimd/pim6d

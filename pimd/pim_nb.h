@@ -164,8 +164,6 @@ int lib_interface_pim_address_family_bfd_profile_destroy(
 int lib_interface_pim_address_family_bsm_modify(struct nb_cb_modify_args *args);
 int lib_interface_pim_address_family_unicast_bsm_modify(
 	struct nb_cb_modify_args *args);
-int lib_interface_pim_address_family_active_active_modify(
-	struct nb_cb_modify_args *args);
 int lib_interface_pim_address_family_use_source_modify(
 	struct nb_cb_modify_args *args);
 int lib_interface_pim_address_family_use_source_destroy(

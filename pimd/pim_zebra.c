@@ -33,7 +33,6 @@
 #include "pim_nht.h"
 #include "pim_ssm.h"
 #include "pim_vxlan.h"
-#include "pim_mlag.h"
 
 #undef PIM_DEBUG_IFADDR_DUMP
 #define PIM_DEBUG_IFADDR_DUMP
@@ -432,10 +431,6 @@ static zclient_handler *const pim_handlers[] = {
 #if PIM_IPV == 4
 	[ZEBRA_VXLAN_SG_ADD] = pim_zebra_vxlan_sg_proc,
 	[ZEBRA_VXLAN_SG_DEL] = pim_zebra_vxlan_sg_proc,
-
-	[ZEBRA_MLAG_PROCESS_UP] = pim_zebra_mlag_process_up,
-	[ZEBRA_MLAG_PROCESS_DOWN] = pim_zebra_mlag_process_down,
-	[ZEBRA_MLAG_FORWARD_MSG] = pim_zebra_mlag_handle_msg,
 #endif
 };
 

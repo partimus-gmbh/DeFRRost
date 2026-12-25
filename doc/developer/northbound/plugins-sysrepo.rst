@@ -115,9 +115,6 @@ Install FRR YANG modules in Sysrepo datastore:
    sudo sysrepoctl -i frr-bfdd.yang -o frr -g frr
    sudo sysrepoctl -i ./ietf/ietf-routing-types.yang -o frr -g frr
    sudo sysrepoctl -i  frr-nexthop.yang -o frr -g frr
-   sudo sysrepoctl -i  frr-if-rmap.yang -o frr -g frr
-   sudo sysrepoctl -i  frr-ripd.yang -o frr -g frr
-   sudo sysrepoctl -i  frr-ripngd.yang -o frr -g frr
    sudo sysrepoctl -i  frr-affinity-map.yang -o frr -g frr
    sudo sysrepoctl -i ./ietf/frr-deviations-ietf-interfaces.yang -o frr -g frr
 

@@ -99,13 +99,13 @@ extern const char *zlog_sanitize(char *buf, size_t bufsz, const void *in,
  * corresponding {command,route}_types[] table in lib/log.c MUST be
  * updated! */
 
-/* Map a route type to a string.  For example, ZEBRA_ROUTE_RIPNG -> "ripng". */
+/* Map a route type to a string.  For example, ZEBRA_ROUTE_OSPF6 -> "ospf6". */
 extern const char *zebra_route_string(unsigned int route_type);
 /* True for a number that names a route type: below ZEBRA_ROUTE_MAX and
  * not one of the reserved numbers of route_types.txt.
  */
 extern bool zebra_route_type_valid(unsigned int route_type);
-/* Map a route type to a char.  For example, ZEBRA_ROUTE_RIPNG -> 'R'. */
+/* Map a route type to a char.  For example, ZEBRA_ROUTE_OSPF6 -> 'O'. */
 extern char zebra_route_char(unsigned int route_type);
 /* Map a zserv command type to the same string,
  * e.g. ZEBRA_INTERFACE_ADD -> "ZEBRA_INTERFACE_ADD" */

@@ -11,6 +11,11 @@
 MGMTD Development
 =================
 
+.. note::
+
+   The back-end client examples on this page come from *ripd*, which is not
+   part of this tree any more. The page stays for the method it shows.
+
 Overview
 --------
 
@@ -40,16 +45,12 @@ Fully Converted To MGMTD
 """"""""""""""""""""""""
 
 - lib/affinitymap
-- lib/distribute
 - lib/filter
 - lib/if
-- lib/if_rmap
 - lib/keychain
 - lib/log_vty
 - lib/routemap
 - lib/vrf
-- ripd
-- ripngd
 - staticd
 - zebra
 
@@ -62,18 +63,15 @@ Converted To Northbound
 
 Converted To Northbound With Issues
 """""""""""""""""""""""""""""""""""
-- eigrp
 - isisd
 
 Unconverted
 """""""""""
-- babel
 - bgpd
 - ldpd
 - lib/event
 - lib/nexthop_group
 - lib/zlog_5424_cli
-- nhrpd
 - ospfd
 - ospf6d
 - pceplib
