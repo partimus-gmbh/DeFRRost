@@ -112,10 +112,16 @@ struct zebra_if {
 	uint8_t rtadv_enable;
 
 	/*
-	 * When the last IPv4 address went while the link was there, a number of
-	 * zebra_router_get_next_sequence(). 0: not since the link came.
+	 * The last time the nexthops over the device were dead that the
+	 * kernel's own IPv4 routes carry themselves: from the loss of the last
+	 * IPv4 address or of the link until there is one again. In numbers of
+	 * zebra_router_get_next_sequence().
 	 */
-	uint32_t ipv4_lost_at;
+	struct {
+		uint64_t from; /* 0: never */
+		uint64_t to;   /* 0: they are still */
+		bool with_link;
+	} ipv4_dead;
 
 	/* Installed addresses chains tree. */
 	struct route_table *ipv4_subnets;

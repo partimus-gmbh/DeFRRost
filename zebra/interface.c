@@ -969,6 +969,7 @@ void if_up(struct interface *ifp, bool install_connected)
 	zif = ifp->info;
 	zif->up_count++;
 	frr_timestamp(2, zif->up_last, sizeof(zif->up_last));
+	connected_ipv4_alive(ifp, true);
 
 	/* Notify the protocol daemons. */
 	if (ifp->ptm_enable && (ifp->ptm_status == ZEBRA_PTM_STATUS_DOWN)) {
@@ -1088,9 +1089,8 @@ void if_down(struct interface *ifp)
 
 	if_handle_bond_speed_change(ifp);
 
-	/* with the link the kernel takes up again what went with an address */
 	if (!if_is_up(ifp))
-		zif->ipv4_lost_at = 0;
+		connected_ipv4_dead(ifp, true);
 
 	rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
 }

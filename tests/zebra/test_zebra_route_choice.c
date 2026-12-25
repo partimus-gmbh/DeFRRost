@@ -1,0 +1,1374 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Which next hops of a route are active and which entry of a prefix is in the
+ * kernel is what the processing of the prefix decides. What devices, addresses
+ * and answers of the dataplane do in between never says it another way:
+ *
+ * - A next hop that a route map denies stays denied when its device or an
+ *   address of that comes back.
+ * - An answer has a prefix looked at only when that changes something, for
+ *   every pair of entries.
+ * - The kernel's own route is there when the kernel has it, also where the last
+ *   address of its device is back, or the route is, before zebra looks.
+ * - A daemon that gives its group a new content under the same id changes
+ *   nothing in what is known of the routes that go by it.
+ * - The numbers that say what came first go on past 32 bits.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <linux/if.h>
+#include <linux/rtnetlink.h>
+
+#include "lib/command.h"
+#include "lib/debug.h"
+#include "lib/frrevent.h"
+#include "lib/hash.h"
+#include "lib/if.h"
+#include "lib/lib_vty.h"
+#include "lib/nexthop.h"
+#include "lib/nexthop_group.h"
+#include "lib/northbound.h"
+#include "lib/privs.h"
+#include "lib/srcdest_table.h"
+#include "lib/vrf.h"
+#include "lib/wheel.h"
+
+#include "zebra/connected.h"
+#include "zebra/interface.h"
+#include "zebra/rib.h"
+#include "zebra/router-id.h"
+#include "zebra/rt.h"
+#include "zebra/table_manager.h"
+#include "zebra/zebra_backend.h"
+#include "zebra/zebra_dplane.h"
+#include "zebra/zebra_evpn.h"
+#include "zebra/zebra_neigh.h"
+#include "zebra/zebra_nhg.h"
+#include "zebra/zebra_nhg_private.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zserv.h"
+
+#include "tests/zebra/test_zebra_route_choice.h"
+
+/* what zebra/main.c has for the rest of zebra */
+struct zebra_privs_t zserv_privs;
+uint32_t rt_table_main_id = RT_TABLE_MAIN;
+uint32_t rcvbufsize = 128 * 1024;
+
+void zebra_main_router_started(void)
+{
+}
+
+void zebra_finalize(struct event *event)
+{
+	_exit(1);
+}
+
+enum device { A, B, DEVICES };
+#define IFINDEX(device) (10 + (int)(device))
+#define DEVICE_UP	(IFF_UP | IFF_RUNNING | IFF_LOWER_UP)
+
+/* a set of devices */
+typedef uint8_t devices_t;
+#define DEVICE_BIT(device) ((devices_t)(1 << (device)))
+#define BOTH		   (DEVICE_BIT(A) | DEVICE_BIT(B))
+
+static struct interface *devices[DEVICES];
+
+/* the address of zebra on each device, the gateways are one above */
+static const char *const addresses[2][DEVICES] = {
+	{ "192.0.2.1", "198.51.100.1" },
+	{ "2001:db8:a::1", "2001:db8:b::1" },
+};
+/* one more, in a subnet of its own */
+static const char *const more_addresses[2] = { "192.0.2.129", "2001:db8:c::1" };
+
+/* The subnets of the first, a protocol has a route for them too. */
+static const char *const subnets[2] = { "192.0.2.0/25", "2001:db8:a::/64" };
+
+/* the prefix every case is about */
+static const char *const subjects[2] = { "203.0.113.7/32", "2001:db8:7::7/128" };
+static afi_t afi;
+static struct prefix subject;
+#define V6 (afi == AFI_IP6)
+
+/* what the route map of the protocol denies */
+static devices_t denied;
+
+/* the group a daemon has */
+#define GROUP_ID (ZEBRA_NHG_PROTO_LOWER + 1)
+/* the objects of zebra's own, the one of the daemon has the last place */
+#define OBJECTS (1 << 20)
+#define QUEUE	1024
+
+struct request {
+	struct zebra_dplane_ctx *ctx;
+	bool taken;
+	uint64_t seq, old_seq;
+};
+
+static struct {
+	bool objects;	    /* routes go by objects */
+	bool refuses_route; /* that of the subject */
+	devices_t object[OBJECTS + 1];
+	struct {
+		bool there;
+		uint32_t object;
+		devices_t by, dead; /* it carries its next hops itself */
+		unsigned int requests;
+	} route;
+	struct request request[QUEUE];
+	size_t first, end;
+} kernel;
+
+/* the numbers of the answer zebra is at */
+static uint64_t answer_seq, answer_old_seq;
+static int (*results)(struct dplane_ctx_list_head *ctxs);
+
+__typeof__(dplane_ctx_get_seq(NULL)) __wrap_dplane_ctx_get_seq(const struct zebra_dplane_ctx *ctx)
+{
+	return answer_seq;
+}
+
+__typeof__(dplane_ctx_get_old_seq(NULL))
+__wrap_dplane_ctx_get_old_seq(const struct zebra_dplane_ctx *ctx)
+{
+	return answer_old_seq;
+}
+
+void __wrap_zebra_dplane_init(int (*results_fp)(struct dplane_ctx_list_head *))
+{
+	__real_zebra_dplane_init(results_fp);
+	results = results_fp;
+}
+
+/* how often zebra looked for the next hops of the daemon's route */
+static unsigned int decisions;
+
+int __wrap_nexthop_active_update(struct route_node *rn, struct route_entry *re,
+				 struct route_entry *old_re)
+{
+	if (re->type == ZEBRA_ROUTE_BGP && prefix_same(&rn->p, &subject))
+		decisions++;
+	return __real_nexthop_active_update(rn, re, old_re);
+}
+
+route_map_result_t __wrap_zebra_route_map_check(afi_t family, struct route_entry *re,
+						const struct prefix *p, struct nexthop *nexthop,
+						struct zebra_vrf *zvrf)
+{
+	/* the device of a gateway alone is not known while there is no way to it */
+	if (!nexthop->ifindex)
+		return RMAP_PERMITMATCH;
+	return CHECK_FLAG(denied, DEVICE_BIT(nexthop->ifindex - IFINDEX(0))) ? RMAP_DENYMATCH
+									     : RMAP_PERMITMATCH;
+}
+
+static devices_t *object_by(uint32_t id)
+{
+	assert(id < OBJECTS || id == GROUP_ID);
+	return &kernel.object[MIN(id, OBJECTS)];
+}
+
+static devices_t active_devices(const struct nexthop_group *nhg)
+{
+	const struct nexthop *nexthop;
+	devices_t by = 0;
+
+	for (ALL_NEXTHOPS_PTR(nhg, nexthop))
+		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE))
+			SET_FLAG(by, DEVICE_BIT(nexthop->ifindex - IFINDEX(0)));
+	return by;
+}
+
+/* what the kernel has the route of the subject go by */
+static devices_t kernel_goes_by(void)
+{
+	if (!kernel.route.there)
+		return 0;
+	return kernel.objects ? *object_by(kernel.route.object)
+			      : kernel.route.by & ~kernel.route.dead;
+}
+
+static void kernel_loses(enum device device)
+{
+	size_t i;
+
+	for (i = 0; kernel.objects && i < array_size(kernel.object); i++)
+		UNSET_FLAG(kernel.object[i], DEVICE_BIT(device));
+	SET_FLAG(kernel.route.dead, DEVICE_BIT(device));
+	kernel.route.there = kernel_goes_by();
+}
+
+static devices_t up_of(devices_t by)
+{
+	enum device device;
+
+	for (device = 0; device < DEVICES; device++)
+		if (!if_is_operative(devices[device]))
+			UNSET_FLAG(by, DEVICE_BIT(device));
+	return by;
+}
+
+static bool takes_object(const struct zebra_dplane_ctx *ctx)
+{
+	uint16_t count = dplane_ctx_get_nhe_nh_grp_count(ctx), i;
+	const struct nh_grp *grp = dplane_ctx_get_nhe_nh_grp(ctx);
+	devices_t by = 0;
+
+	if (!kernel.objects || dplane_ctx_is_skip_kernel(ctx))
+		return true;
+	if (!count)
+		by = up_of(DEVICE_BIT(dplane_ctx_get_nhe_ng(ctx)->nexthop->ifindex - IFINDEX(0)));
+	for (i = 0; i < count; i++)
+		SET_FLAG(by, *object_by(grp[i].id));
+	if (!by)
+		return false;
+	*object_by(dplane_ctx_get_nhe_id(ctx)) = by;
+	return true;
+}
+
+static bool takes_route(const struct zebra_dplane_ctx *ctx)
+{
+	if (!prefix_same(dplane_ctx_get_dest(ctx), &subject))
+		return true;
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_ROUTE_DELETE) {
+		kernel.route.there = false;
+		return true;
+	}
+	if (kernel.refuses_route)
+		return false;
+	kernel.route.object = dplane_ctx_get_nhe_id(ctx);
+	kernel.route.by = active_devices(dplane_ctx_get_ng(ctx));
+	kernel.route.dead = 0;
+	if (!kernel.objects && up_of(kernel.route.by) != kernel.route.by)
+		return false;
+	kernel.route.there = true;
+	kernel.route.there = kernel_goes_by();
+	return kernel.route.there;
+}
+
+static void put(struct zebra_dplane_ctx *ctx, uint64_t seq, uint64_t old_seq)
+{
+	assert(kernel.end < QUEUE);
+	kernel.request[kernel.end++] =
+		(struct request){ .ctx = ctx, .seq = seq, .old_seq = old_seq };
+}
+
+static void kernel_takes(void)
+{
+	struct request *request = &kernel.request[kernel.first];
+	struct zebra_dplane_ctx *ctx = request->ctx;
+	bool good;
+
+	if (request->taken)
+		return;
+	request->taken = true;
+	good = dplane_ctx_get_op(ctx) == DPLANE_OP_NH_INSTALL ? takes_object(ctx)
+							      : takes_route(ctx);
+	dplane_ctx_set_status(ctx,
+			      good ? ZEBRA_DPLANE_REQUEST_SUCCESS : ZEBRA_DPLANE_REQUEST_FAILURE);
+}
+
+static void zebra_hears(void)
+{
+	struct request request = kernel.request[kernel.first++];
+	struct dplane_ctx_list_head ctxs;
+
+	answer_seq = request.seq;
+	answer_old_seq = request.old_seq;
+	dplane_ctx_q_init(&ctxs);
+	dplane_ctx_enqueue_tail(&ctxs, request.ctx);
+	if (kernel.first == kernel.end)
+		kernel.first = kernel.end = 0;
+	results(&ctxs);
+}
+
+enum zebra_dplane_result __wrap_dplane_nexthop_add(struct nhg_hash_entry *nhe)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	assert(dplane_ctx_nexthop_init(ctx, DPLANE_OP_NH_INSTALL, nhe) == 0);
+	put(ctx, 0, 0);
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+/* the objects of routes that are gone, and the speed of a device, are of no interest */
+enum zebra_dplane_result __wrap_dplane_nexthop_delete(struct nhg_hash_entry *nhe)
+{
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+enum zebra_dplane_result __wrap_dplane_intf_speed_get(const struct interface *ifp)
+{
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+/* as dplane_route_update_internal() */
+static enum zebra_dplane_result route_request(enum dplane_op_e op, struct route_node *rn,
+					      struct route_entry *re, struct route_entry *old_re)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	if (dplane_ctx_route_init(ctx, op, rn, re) != 0) {
+		dplane_ctx_fini(&ctx);
+		return ZEBRA_DPLANE_REQUEST_FAILURE;
+	}
+	re->dplane_sequence = zebra_router_get_next_sequence();
+	if (old_re && old_re != re)
+		old_re->dplane_sequence = zebra_router_get_next_sequence();
+	else
+		old_re = NULL;
+	kernel.route.requests += prefix_same(&rn->p, &subject);
+	put(ctx, re->dplane_sequence, old_re ? old_re->dplane_sequence : 0);
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+enum zebra_dplane_result __wrap_dplane_route_add(struct route_node *rn, struct route_entry *re)
+{
+	return route_request(DPLANE_OP_ROUTE_INSTALL, rn, re, NULL);
+}
+
+enum zebra_dplane_result __wrap_dplane_route_update(struct route_node *rn, struct route_entry *re,
+						    struct route_entry *old_re)
+{
+	return route_request(DPLANE_OP_ROUTE_UPDATE, rn, re, old_re);
+}
+
+enum zebra_dplane_result __wrap_dplane_route_delete(struct route_node *rn, struct route_entry *re)
+{
+	return route_request(DPLANE_OP_ROUTE_DELETE, rn, re, NULL);
+}
+
+static void turn_over(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/* zebra does what it has to do before it hears of the next thing */
+static void settle(void)
+{
+	struct event ev;
+	unsigned int i;
+	bool over;
+
+	/* an event can ask for one more, twice is enough */
+	for (i = 0; i < 2; i++) {
+		over = false;
+		event_add_event(zrouter.master, turn_over, &over, 0, NULL);
+		while ((!over || zrouter.mq->size) && event_fetch(zrouter.master, &ev))
+			event_call(&ev);
+	}
+}
+
+/* the kernel takes all there is and zebra hears of it, false: it does not end */
+static bool rest(void)
+{
+	unsigned int rounds;
+
+	settle();
+	for (rounds = 0; kernel.first != kernel.end; rounds++) {
+		if (rounds == 200)
+			return false;
+		kernel_takes();
+		zebra_hears();
+		settle();
+	}
+	return true;
+}
+
+static void address(enum device device, const char *text, bool comes)
+{
+	struct ipaddr addr;
+
+	assert(str2ipaddr(text, &addr) == 0);
+	if (V6 && comes)
+		connected_add_ipv6(devices[device], 0, &addr.ipaddr_v6, NULL, 64, NULL, 0);
+	else if (V6)
+		connected_delete_ipv6(devices[device], &addr.ipaddr_v6, NULL, 64);
+	else if (comes)
+		connected_add_ipv4(devices[device], 0, &addr.ipaddr_v4, 25, NULL, NULL, 0);
+	else
+		connected_delete_ipv4(devices[device], 0, &addr.ipaddr_v4, 25, NULL);
+}
+
+static void link_changes(enum device device, bool up)
+{
+	if (up) {
+		UNSET_FLAG(kernel.route.dead, DEVICE_BIT(device));
+		SET_FLAG(devices[device]->flags, DEVICE_UP);
+		if_up(devices[device], true);
+	} else {
+		kernel_loses(device);
+		UNSET_FLAG(devices[device]->flags, DEVICE_UP);
+		if_down(devices[device]);
+	}
+}
+
+/* the daemon names the gateways alone, the device is that of their subnet */
+static bool gateways_alone;
+
+static struct nexthop *gateway_on(enum device device)
+{
+	struct nexthop *nexthop;
+	struct ipaddr addr;
+
+	assert(str2ipaddr(addresses[V6][device], &addr) == 0);
+	if (V6) {
+		addr.ipaddr_v6.s6_addr[15]++;
+		nexthop = nexthop_from_ipv6(&addr.ipaddr_v6, VRF_DEFAULT);
+	} else {
+		addr.ipaddr_v4.s_addr = htonl(ntohl(addr.ipaddr_v4.s_addr) + 1);
+		nexthop = nexthop_from_ipv4(&addr.ipaddr_v4, NULL, VRF_DEFAULT);
+	}
+	if (!gateways_alone) {
+		nexthop->type = V6 ? NEXTHOP_TYPE_IPV6_IFINDEX : NEXTHOP_TYPE_IPV4_IFINDEX;
+		nexthop->ifindex = IFINDEX(device);
+	}
+	return nexthop;
+}
+
+static void gateways_on(struct nexthop_group *nhg, devices_t by)
+{
+	enum device device;
+
+	for (device = 0; device < DEVICES; device++)
+		if (CHECK_FLAG(by, DEVICE_BIT(device)))
+			nexthop_group_add_sorted(nhg, gateway_on(device));
+}
+
+static struct route_node *node(void)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	struct route_node *rn;
+
+	rn = srcdest_rnode_lookup(zvrf->table[afi][SAFI_UNICAST], &subject, NULL);
+	if (rn)
+		route_unlock_node(rn);
+	return rn;
+}
+
+/* the first entry of the prefix, NULL: there is none */
+static struct route_entry *entry(void)
+{
+	struct route_node *rn = node();
+	rib_dest_t *dest = rn ? rib_dest_from_rnode(rn) : NULL;
+
+	return dest ? re_list_first(&dest->routes) : NULL;
+}
+
+/* a daemon sends the route, with its next hops or by its group */
+static void daemon_sends(devices_t by, uint32_t group)
+{
+	struct nexthop_group nhg = {};
+	struct route_entry *re;
+
+	re = zebra_rib_route_entry_new(VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 0, group, RT_TABLE_MAIN, 0,
+				       0, 20, 0);
+	gateways_on(&nhg, by);
+	rib_add_multipath(afi, SAFI_UNICAST, &subject, NULL, re, &nhg, false, false);
+	nexthops_free(nhg.nexthop);
+}
+
+static void daemon_has_group(devices_t by)
+{
+	struct nexthop_group nhg = {};
+
+	gateways_on(&nhg, by);
+	assert(zebra_nhg_proto_add(GROUP_ID, ZEBRA_ROUTE_BGP, 0, 0, &nhg, afi));
+	nexthops_free(nhg.nexthop);
+}
+
+static void route_goes(int type)
+{
+	unsigned int times;
+
+	/* one that zebra keeps wrongly can stand beside the one given again */
+	for (times = 0; entry() && times < 10; times++) {
+		rib_delete(afi, SAFI_UNICAST, VRF_DEFAULT, type, 0, 0, &subject, NULL, NULL, 0,
+			   RT_TABLE_MAIN, 0, 0, type == ZEBRA_ROUTE_KERNEL);
+		assert(rest());
+	}
+	assert(!entry());
+	kernel.route.there = false;
+}
+
+/* What zebra has and what the kernel has go by these devices and no other. */
+static bool goes_by(devices_t by)
+{
+	const struct route_entry *re = entry();
+	devices_t active = re ? active_devices(&re->nhe->nhg) : 0;
+	bool installed = re && CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
+
+	if (re && active == by && kernel_goes_by() == by && installed == !!by)
+		return true;
+	printf("  to go by 0x%x, active 0x%x, %sinstalled, in the kernel by 0x%x\n", by, active,
+	       installed ? "" : "not ", kernel_goes_by());
+	return false;
+}
+
+/* What brings a next hop back. */
+enum comes { ONE_MORE_ADDRESS, ON_LINK_ROUTE, LINK, COMES };
+static const char *const comes_names[COMES] = { "an address", "a route on link", "the link" };
+
+static void something_comes(enum comes what)
+{
+	struct nexthop on_link = { .type = NEXTHOP_TYPE_IFINDEX, .ifindex = IFINDEX(A) };
+	struct prefix subnet;
+
+	switch (what) {
+	case ONE_MORE_ADDRESS:
+		address(A, more_addresses[V6], true);
+		break;
+	case ON_LINK_ROUTE:
+		assert(str2prefix(V6 ? "2001:db8:d::/64" : "198.18.0.0/24", &subnet));
+		connected_kernel_route_comes(VRF_DEFAULT, RT_TABLE_MAIN, &subnet, &on_link);
+		break;
+	case LINK:
+		link_changes(A, false);
+		assert(rest());
+		link_changes(A, true);
+		break;
+	case COMES:
+		break;
+	}
+	assert(rest());
+}
+
+static void nothing_came(enum comes what)
+{
+	if (what == ONE_MORE_ADDRESS)
+		address(A, more_addresses[V6], false);
+	assert(rest());
+}
+
+static bool denied_stays_denied(enum comes what, devices_t by)
+{
+	bool good;
+
+	denied = DEVICE_BIT(A);
+	daemon_sends(by, 0);
+	assert(rest() && goes_by(by & ~denied));
+	something_comes(what);
+	good = goes_by(by & ~denied);
+	/* and it is the map alone that holds it */
+	denied = 0;
+	rib_update(RIB_UPDATE_RMAP_CHANGE, ZEBRA_ROUTE_BGP);
+	assert(rest());
+	good = good && goes_by(by);
+	nothing_came(what);
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* the route comes while the link is down, and has next hops there and elsewhere */
+static bool sent_while_down(devices_t denies)
+{
+	bool good;
+
+	denied = denies;
+	link_changes(A, false);
+	daemon_sends(BOTH, 0);
+	assert(rest());
+	good = goes_by(DEVICE_BIT(B));
+	link_changes(A, true);
+	good = rest() && good && goes_by(BOTH & ~denies);
+	denied = 0;
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* the map changes its mind on a next hop whose link is down */
+static bool denied_while_down(void)
+{
+	bool good;
+
+	daemon_sends(BOTH, 0);
+	assert(rest() && goes_by(BOTH));
+	link_changes(A, false);
+	assert(rest());
+	denied = DEVICE_BIT(A);
+	rib_update(RIB_UPDATE_RMAP_CHANGE, ZEBRA_ROUTE_BGP);
+	assert(rest());
+	link_changes(A, true);
+	good = rest() && goes_by(DEVICE_BIT(B));
+	denied = 0;
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/*
+ * The kernel had the route by the other device alone. That goes, and the one of
+ * the next hop that is denied is there, without a carrier.
+ */
+static bool denied_without_a_carrier(void)
+{
+	bool good;
+
+	denied = DEVICE_BIT(A);
+	daemon_sends(BOTH, 0);
+	assert(rest() && goes_by(DEVICE_BIT(B)));
+	SET_FLAG(devices[A]->status, ZEBRA_INTERFACE_LINKDETECTION);
+	UNSET_FLAG(devices[A]->flags, IFF_RUNNING | IFF_LOWER_UP);
+	if_down(devices[A]);
+	assert(rest());
+	link_changes(B, false);
+	good = rest() && !CHECK_FLAG(entry()->status, ROUTE_ENTRY_INSTALLED);
+	link_changes(B, true);
+	good = rest() && good && goes_by(DEVICE_BIT(B));
+	link_changes(A, true);
+	UNSET_FLAG(devices[A]->status, ZEBRA_INTERFACE_LINKDETECTION);
+	good = rest() && good && goes_by(DEVICE_BIT(B));
+	denied = 0;
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* The daemon sends the route again while the link of a next hop is down. */
+static bool sent_again_while_down(void)
+{
+	bool good;
+
+	daemon_sends(BOTH, 0);
+	assert(rest() && goes_by(BOTH));
+	link_changes(A, false);
+	assert(rest());
+	daemon_sends(BOTH, 0);
+	good = rest() && goes_by(DEVICE_BIT(B));
+	link_changes(A, true);
+	good = rest() && good && goes_by(BOTH);
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* It sends the route again without the next hop whose link is down. */
+static bool taken_back_while_down(void)
+{
+	bool good;
+
+	daemon_sends(BOTH, 0);
+	assert(rest() && goes_by(BOTH));
+	link_changes(A, false);
+	assert(rest());
+	daemon_sends(DEVICE_BIT(B), 0);
+	good = rest() && goes_by(DEVICE_BIT(B));
+	link_changes(A, true);
+	good = rest() && good && goes_by(DEVICE_BIT(B));
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* It sends the route again without the next hop that the map denied, the map then permits it. */
+static bool taken_back_while_denied(void)
+{
+	bool good;
+
+	denied = DEVICE_BIT(A);
+	daemon_sends(BOTH, 0);
+	assert(rest() && goes_by(DEVICE_BIT(B)));
+	daemon_sends(DEVICE_BIT(B), 0);
+	good = rest() && goes_by(DEVICE_BIT(B));
+	denied = 0;
+	rib_update(RIB_UPDATE_RMAP_CHANGE, ZEBRA_ROUTE_BGP);
+	good = rest() && good && goes_by(DEVICE_BIT(B));
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/*
+ * The route is for a subnet that is connected, by a gateway in it. The other
+ * device that comes does not make it a way to its own gateway.
+ */
+static bool own_subnet_waits_for_nothing(void)
+{
+	bool good;
+
+	assert(str2prefix(subnets[V6], &subject));
+	daemon_sends(DEVICE_BIT(A), 0);
+	assert(rest() && decisions);
+	link_changes(B, false);
+	assert(rest());
+	decisions = 0;
+	link_changes(B, true);
+	good = rest() && !decisions;
+	if (!good)
+		printf("  decided %u times\n", decisions);
+	rib_delete(afi, SAFI_UNICAST, VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 0, &subject, NULL, NULL, 0,
+		   RT_TABLE_MAIN, 0, 0, false);
+	assert(rest());
+	assert(str2prefix(subjects[V6], &subject));
+	return good;
+}
+
+/* It sends the route again after the map changed, zebra has not looked at the old one since. */
+static bool sent_again_when_denied(void)
+{
+	bool good;
+
+	daemon_sends(BOTH, 0);
+	assert(rest() && goes_by(BOTH));
+	denied = DEVICE_BIT(A);
+	daemon_sends(BOTH, 0);
+	good = rest() && goes_by(DEVICE_BIT(B));
+	denied = 0;
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* The same while the link of that next hop is down. */
+static bool denied_and_sent_again_while_down(void)
+{
+	bool good;
+
+	daemon_sends(BOTH, 0);
+	assert(rest() && goes_by(BOTH));
+	link_changes(A, false);
+	assert(rest());
+	denied = DEVICE_BIT(A);
+	daemon_sends(BOTH, 0);
+	good = rest() && goes_by(DEVICE_BIT(B));
+	link_changes(A, true);
+	good = rest() && good && goes_by(DEVICE_BIT(B));
+	denied = 0;
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+static bool comes_back_with_the_link(devices_t by)
+{
+	bool good;
+
+	daemon_sends(by, 0);
+	assert(rest() && goes_by(by));
+	link_changes(A, false);
+	assert(rest());
+	good = kernel_goes_by() == (by & ~DEVICE_BIT(A));
+	link_changes(A, true);
+	good = rest() && good && goes_by(by);
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* Another program's objects: the kernel drops them with the link, zebra puts them back. */
+static bool objects_of_others(void)
+{
+	struct nh_grp group[DEVICES] = { { .id = 5000 + A }, { .id = 5000 + B } };
+	enum device device;
+	bool good;
+
+	for (device = 0; device < DEVICES; device++) {
+		*object_by(group[device].id) = DEVICE_BIT(device);
+		zebra_nhg_kernel_find(group[device].id, gateway_on(device), NULL, 0, VRF_DEFAULT,
+				      afi, ZEBRA_ROUTE_KERNEL, true, NULL);
+	}
+	*object_by(6000) = BOTH;
+	zebra_nhg_kernel_find(6000, NULL, group, DEVICES, VRF_DEFAULT, afi, ZEBRA_ROUTE_KERNEL,
+			      true, NULL);
+	assert(rest());
+	link_changes(A, false);
+	good = rest() && *object_by(6000) == DEVICE_BIT(B);
+	link_changes(A, true);
+	good = rest() && good && *object_by(6000) == BOTH &&
+	       *object_by(group[A].id) == DEVICE_BIT(A);
+	if (!good)
+		printf("  the group by 0x%x, its member by 0x%x\n", *object_by(6000),
+		       *object_by(group[A].id));
+	zebra_nhg_kernel_del(6000, VRF_DEFAULT);
+	for (device = 0; device < DEVICES; device++)
+		zebra_nhg_kernel_del(group[device].id, VRF_DEFAULT);
+	assert(rest());
+	return good;
+}
+
+/* What happens to a route of the kernel's own before zebra looks at it. */
+enum kernel_event {
+	A_ADDRESS, /* goes or comes back, so do the next two */
+	B_ADDRESS,
+	A_LINK,
+	GIVEN_AGAIN,
+	ZEBRA_LOOKS,
+	KERNEL_EVENTS,
+};
+#define KERNEL_EVENTS_IN_A_ROW 6
+
+static void kernel_gives(devices_t by)
+{
+	struct nexthop_group nhg = {};
+	struct route_entry *re;
+	enum device device;
+	struct nexthop *nh;
+
+	re = zebra_rib_route_entry_new(VRF_DEFAULT, ZEBRA_ROUTE_KERNEL, 0, 0, 0, RT_TABLE_MAIN, 0,
+				       0, 0, 0);
+	for (device = 0; device < DEVICES; device++) {
+		if (!CHECK_FLAG(by, DEVICE_BIT(device)))
+			continue;
+		nh = nexthop_from_ifindex(IFINDEX(device), VRF_DEFAULT);
+		nexthop_group_add_sorted(&nhg, nh);
+	}
+	rib_add_multipath(afi, SAFI_UNICAST, &subject, NULL, re, &nhg, false, false);
+	nexthops_free(nhg.nexthop);
+}
+
+/*
+ * The kernel's side of it (net/ipv4/fib_frontend.c, fib_semantics.c): a next
+ * hop dies with the last address and with the link, lives with an address and
+ * with the link, and the route goes when none is alive.
+ */
+static bool own_route_after(devices_t by, const enum kernel_event *row)
+{
+	bool address_there[DEVICES] = { true, true }, up = true, there = true, good;
+	devices_t dead = 0;
+	size_t i;
+
+	kernel_gives(by);
+	assert(rest() && entry());
+	for (i = 0; i < KERNEL_EVENTS_IN_A_ROW; i++) {
+		enum device device = row[i] == B_ADDRESS ? B : A;
+
+		switch (row[i]) {
+		case A_ADDRESS:
+		case B_ADDRESS:
+			address_there[device] = !address_there[device];
+			if (device == B || up)
+				COND_FLAG(dead, DEVICE_BIT(device), !address_there[device]);
+			there = there && (by & ~dead);
+			address(device, addresses[V6][device], address_there[device]);
+			break;
+		case A_LINK:
+			up = !up;
+			COND_FLAG(dead, DEVICE_BIT(A), !up);
+			there = there && (by & ~dead);
+			link_changes(A, up);
+			break;
+		case GIVEN_AGAIN:
+			if (there || !up)
+				break;
+			there = true;
+			dead = 0;
+			kernel_gives(by);
+			break;
+		case ZEBRA_LOOKS:
+			assert(rest());
+			break;
+		case KERNEL_EVENTS:
+			break;
+		}
+	}
+	good = rest() && !entry() == !there;
+
+	if (!up)
+		link_changes(A, true);
+	for (i = 0; i < DEVICES; i++)
+		if (!address_there[i])
+			address(i, addresses[V6][i], true);
+	assert(rest());
+	if (entry())
+		route_goes(ZEBRA_ROUTE_KERNEL);
+	return good;
+}
+
+static void addresses_are_configured(bool configured)
+{
+	struct connected *ifc;
+	enum device device;
+
+	for (device = 0; device < DEVICES; device++)
+		frr_each (if_connected, devices[device]->connected, ifc)
+			COND_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED, configured);
+}
+
+static bool own_routes(devices_t by)
+{
+	static const char *const names[KERNEL_EVENTS] = { "address of a", "address of b",
+							  "link of a", "given again",
+							  "zebra looks" };
+	enum kernel_event row[KERNEL_EVENTS_IN_A_ROW] = {};
+	unsigned int bad = 0;
+	size_t i;
+
+	do {
+		if (!own_route_after(by, row) && !bad++) {
+			printf("  not so after:");
+			for (i = 0; i < array_size(row); i++)
+				printf(" %s,", names[row[i]]);
+			printf("\n");
+		}
+		for (i = 0; i < array_size(row); i++) {
+			row[i] = (row[i] + 1) % KERNEL_EVENTS;
+			if (row[i])
+				break;
+		}
+	} while (i < array_size(row));
+	if (bad)
+		printf("  %u rows\n", bad);
+	return !bad;
+}
+
+/*
+ * The kernel took the route by the daemon's group and lost it with the link of
+ * the group's only member. The daemon gives the group a member elsewhere
+ * before zebra hears that the route was taken.
+ */
+static bool group_replaced_before_the_answer(void)
+{
+	bool good;
+
+	daemon_has_group(DEVICE_BIT(A));
+	assert(rest());
+	daemon_sends(0, GROUP_ID);
+	settle();
+	assert(kernel.end - kernel.first == 1);
+	kernel_takes();
+	assert(kernel_goes_by() == DEVICE_BIT(A));
+	link_changes(A, false);
+	daemon_has_group(DEVICE_BIT(B));
+	good = rest() && goes_by(DEVICE_BIT(B));
+	link_changes(A, true);
+	good = rest() && good && goes_by(DEVICE_BIT(B));
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* the kernel refused the route, and takes the group with its new content */
+static bool group_replaced_after_a_refusal(void)
+{
+	bool good;
+
+	daemon_has_group(DEVICE_BIT(A));
+	assert(rest());
+	kernel.refuses_route = true;
+	daemon_sends(0, GROUP_ID);
+	assert(rest() && !kernel_goes_by());
+	kernel.refuses_route = false;
+	daemon_has_group(DEVICE_BIT(B));
+	good = rest() && goes_by(DEVICE_BIT(B));
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* the group gets a member more while the kernel has the route by the old one */
+static bool group_replaced_and_a_member_lost(void)
+{
+	bool good;
+
+	daemon_has_group(DEVICE_BIT(B));
+	daemon_sends(0, GROUP_ID);
+	assert(rest() && goes_by(DEVICE_BIT(B)));
+	kernel.route.requests = 0;
+	daemon_has_group(BOTH);
+	link_changes(A, false);
+	good = rest() && goes_by(DEVICE_BIT(B)) && !kernel.route.requests;
+	link_changes(A, true);
+	good = rest() && good && goes_by(BOTH);
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* so many things happen that the number of the next one is this */
+static void numbers_go_on(uint64_t number)
+{
+	atomic_store_explicit(&zrouter.sequence_num, number, memory_order_relaxed);
+}
+
+static bool long_lived(uint64_t later)
+{
+	bool good;
+
+	/* the kernel's own route, and the address of its device after long */
+	kernel_gives(DEVICE_BIT(A));
+	assert(rest() && entry());
+	numbers_go_on(later);
+	address(A, addresses[V6][A], false);
+	good = rest() && !entry();
+	address(A, addresses[V6][A], true);
+	assert(rest());
+	if (!good)
+		route_goes(ZEBRA_ROUTE_KERNEL);
+
+	/* the request for a daemon's route, and the link after long */
+	numbers_go_on(1000);
+	daemon_sends(DEVICE_BIT(A), 0);
+	settle();
+	while (kernel.end - kernel.first > 1) {
+		kernel_takes();
+		zebra_hears();
+		settle();
+	}
+	kernel_takes();
+	assert(kernel_goes_by());
+	numbers_go_on(later);
+	link_changes(A, false);
+	good = rest() && good && !CHECK_FLAG(entry()->status, ROUTE_ENTRY_INSTALLED);
+	link_changes(A, true);
+	good = rest() && good && goes_by(DEVICE_BIT(A));
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* An entry of a prefix as far as it counts for which one is in the kernel. */
+struct shape {
+	int type;
+	uint8_t distance;
+	bool override, active;
+	uint32_t status;
+};
+
+static struct nhg_hash_entry *group_on(enum device device, bool active)
+{
+	static struct nhg_hash_entry *held[DEVICES][2];
+	struct nexthop_group nhg = {};
+	struct nhg_hash_entry lookup, *nhe;
+
+	if (held[device][active])
+		return held[device][active];
+
+	gateways_on(&nhg, DEVICE_BIT(device));
+	COND_FLAG(nhg.nexthop->flags, NEXTHOP_FLAG_ACTIVE, active);
+	zebra_nhe_init(&lookup, afi, nhg.nexthop);
+	lookup.type = ZEBRA_ROUTE_NHG;
+	lookup.nhg.nexthop = nhg.nexthop;
+	nhe = zebra_nhg_rib_find_nhe(&lookup, afi);
+	assert(nhe);
+	nexthops_free(nhg.nexthop);
+	zebra_nhg_increment_ref(nhe);
+	held[device][active] = nhe;
+	return nhe;
+}
+
+static struct route_entry *entry_of(const struct shape *shape, enum device device)
+{
+	struct route_entry *re;
+
+	re = zebra_rib_route_entry_new(VRF_DEFAULT, shape->type, 0,
+				       shape->override ? ZEBRA_FLAG_FIB_OVERRIDE : 0, 0,
+				       RT_TABLE_MAIN, 0, 0, shape->distance, 0);
+	route_entry_update_nhe(re, group_on(device, true));
+	zebra_nhg_install_kernel(re->nhe, ZEBRA_ROUTE_MAX);
+	re->status = shape->status;
+	return re;
+}
+
+enum pair_promise { ASKS_FOR_A_CHANGE, ASKS_FOR_THE_WINNER, ENDS, PAIR_PROMISES };
+static const char *const pair_promises[PAIR_PROMISES] = {
+	"an answer has a prefix looked at only for a change",
+	"the prefix is looked at when another entry is to take over",
+	"refused again and again it comes to an end",
+};
+static unsigned int pairs_broken[PAIR_PROMISES][2];
+
+static void pair_breaks(enum pair_promise promise, const struct shape *asked,
+			const struct shape *other, const char *fib, bool taken)
+{
+	const struct shape *shapes[] = { asked, other };
+	size_t i;
+
+	if (pairs_broken[promise][taken]++)
+		return;
+	printf("  not so: %s was in the FIB, the request was %s;", fib,
+	       taken ? "taken" : "refused");
+	for (i = 0; i < 2; i++)
+		printf(" %s, distance %u,%s%s status 0x%x;", zebra_route_string(shapes[i]->type),
+		       shapes[i]->distance, shapes[i]->override ? " override," : "",
+		       shapes[i]->active ? "" : " inactive,", shapes[i]->status);
+	printf("\n");
+}
+
+/* The answer to a request for one entry comes while another is there. */
+static void pair(const struct shape *asked, const struct shape *other, size_t fib, bool taken)
+{
+	static const char *const fibs[] = { "nothing", "the entry asked for", "the other" };
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	struct route_entry *first, *second, *before, *re;
+	struct route_node *rn;
+	uint32_t first_was, second_was, there;
+	unsigned int requests;
+	struct event ev;
+	rib_dest_t *dest;
+	bool looks;
+
+	rn = srcdest_rnode_get(zvrf->table[afi][SAFI_UNICAST], &subject, NULL);
+	dest = zebra_rib_create_dest(rn);
+	first = entry_of(asked, A);
+	second = entry_of(other, B);
+	re_list_add_head(&dest->routes, first);
+	re_list_add_tail(&dest->routes, second);
+	while (kernel.first != kernel.end) {
+		kernel_takes();
+		zebra_hears();
+	}
+	before = dest->selected_fib = fib == 0 ? NULL : fib == 1 ? first : second;
+
+	assert(dplane_ctx_route_init(ctx, DPLANE_OP_ROUTE_INSTALL, rn, first) == 0);
+	dplane_ctx_set_status(ctx,
+			      taken ? ZEBRA_DPLANE_REQUEST_SUCCESS : ZEBRA_DPLANE_REQUEST_FAILURE);
+	/* since then */
+	if (!asked->active)
+		route_entry_update_nhe(first, group_on(A, false));
+	if (!other->active)
+		route_entry_update_nhe(second, group_on(B, false));
+	first->dplane_sequence = zebra_router_get_next_sequence();
+	put(ctx, first->dplane_sequence, 0);
+	zebra_hears();
+	/* the answer waits for its event, what it asks for is an event behind that */
+	while (CHECK_FLAG(first->status, ROUTE_ENTRY_QUEUED) && event_fetch(zrouter.master, &ev))
+		event_call(&ev);
+
+	first_was = first->status;
+	second_was = second->status;
+	looks = CHECK_FLAG(dest->flags, MQ_BIT_MASK);
+	requests = kernel.route.requests;
+	if (!looks)
+		rib_queue_add(rn);
+	settle();
+	requests = kernel.route.requests - requests;
+	/* the prefix can be gone with its last entry */
+	dest = rib_dest_from_rnode(rn);
+	if (looks && !requests)
+		pair_breaks(ASKS_FOR_A_CHANGE, asked, other, fibs[fib], taken);
+	/* the kernel had it, or was to have it, and zebra's request for it is one more */
+	there = ROUTE_ENTRY_INSTALLED | ROUTE_ENTRY_QUEUED;
+	if (!looks && requests && dest && dest->selected_fib && dest->selected_fib != before &&
+	    !RIB_SYSTEM_ROUTE(dest->selected_fib) &&
+	    !CHECK_FLAG(dest->selected_fib == first ? first_was : second_was, there))
+		pair_breaks(ASKS_FOR_THE_WINNER, asked, other, fibs[fib], taken);
+	kernel.refuses_route = !taken;
+	if (!rest())
+		pair_breaks(ENDS, asked, other, fibs[fib], taken);
+	kernel.refuses_route = false;
+	while (kernel.first != kernel.end) {
+		kernel_takes();
+		zebra_hears();
+	}
+
+	while ((dest = rib_dest_from_rnode(rn)) && (re = re_list_first(&dest->routes)))
+		rib_unlink(rn, re);
+	assert(rest());
+	route_unlock_node(rn);
+}
+
+static void every_pair(void)
+{
+	static const uint32_t states[] = { 0, ROUTE_ENTRY_INSTALLED, ROUTE_ENTRY_QUEUED,
+					   ROUTE_ENTRY_FAILED, ROUTE_ENTRY_REMOVED };
+	static const uint32_t asked_states[] = { ROUTE_ENTRY_QUEUED,
+						 ROUTE_ENTRY_QUEUED | ROUTE_ENTRY_REMOVED };
+	static const uint8_t distances[] = { 0, 1, 254, 255 };
+	static const int types[] = { ZEBRA_ROUTE_OSPF, ZEBRA_ROUTE_KERNEL, ZEBRA_ROUTE_CONNECT };
+	enum { D1, O1, A1, S1, T2, D2, O2, A2, S2, FIB, TAKEN, FIELDS };
+	static const size_t values[FIELDS] = {
+		[D1] = array_size(distances),
+		[O1] = 2,
+		[A1] = 2,
+		[S1] = array_size(asked_states),
+		[T2] = array_size(types),
+		[D2] = array_size(distances),
+		[O2] = 2,
+		[A2] = 2,
+		[S2] = array_size(states),
+		[FIB] = 3,
+		[TAKEN] = 2,
+	};
+	size_t at[FIELDS] = {}, i;
+
+	do {
+		struct shape asked = { ZEBRA_ROUTE_BGP, distances[at[D1]], at[O1], !at[A1],
+				       asked_states[at[S1]] };
+		struct shape other = { types[at[T2]], distances[at[D2]], at[O2], !at[A2],
+				       states[at[S2]] };
+
+		pair(&asked, &other, at[FIB], at[TAKEN]);
+		for (i = 0; i < FIELDS; i++) {
+			at[i] = (at[i] + 1) % values[i];
+			if (at[i])
+				break;
+		}
+	} while (i < FIELDS);
+}
+
+static int failed;
+
+static void says(const char *mode, const char *what, bool good)
+{
+	printf("%s: %s: %s\n", mode, what, good ? "OK" : "failed");
+	failed |= !good;
+}
+
+static void every_case(const char *mode)
+{
+	enum comes comes;
+	char what[128];
+
+	for (comes = 0; comes < COMES; comes++) {
+		snprintfrr(what, sizeof(what), "denied in a group, back comes %s",
+			   comes_names[comes]);
+		says(mode, what, denied_stays_denied(comes, BOTH));
+		snprintfrr(what, sizeof(what), "denied alone, back comes %s", comes_names[comes]);
+		says(mode, what, denied_stays_denied(comes, DEVICE_BIT(A)));
+	}
+	says(mode, "permitted in a group, the link flaps", comes_back_with_the_link(BOTH));
+	says(mode, "permitted alone, the link flaps", comes_back_with_the_link(DEVICE_BIT(A)));
+	says(mode, "permitted, sent while the link is down", sent_while_down(0));
+	says(mode, "denied, sent while the link is down", sent_while_down(DEVICE_BIT(A)));
+	says(mode, "denied while the link is down", denied_while_down());
+	says(mode, "denied on a device without a carrier", denied_without_a_carrier());
+	says(mode, "sent again while the link is down", sent_again_while_down());
+	gateways_alone = true;
+	says(mode, "by the gateways alone, the link flaps", comes_back_with_the_link(BOTH));
+	says(mode, "by the gateways alone, sent while the link is down", sent_while_down(0));
+	says(mode, "by the gateways alone, sent again while the link is down",
+	     sent_again_while_down());
+	gateways_alone = false;
+	says(mode, "sent again while the link is down, now one is denied",
+	     denied_and_sent_again_while_down());
+	says(mode, "sent again, now one is denied", sent_again_when_denied());
+	says(mode, "sent again without the one whose link is down", taken_back_while_down());
+	says(mode, "sent again without the denied one", taken_back_while_denied());
+	says(mode, "for the gateway's own subnet, another link flaps",
+	     own_subnet_waits_for_nothing());
+	/* a daemon's group is an object */
+	if (!kernel.objects)
+		return;
+	says(mode, "objects of another program, the link flaps", objects_of_others());
+	says(mode, "a group replaced before the answer", group_replaced_before_the_answer());
+	says(mode, "a group replaced after a refusal", group_replaced_after_a_refusal());
+	says(mode, "a group replaced, its new member lost", group_replaced_and_a_member_lost());
+}
+
+static void start_devices(void)
+{
+	enum device device;
+
+	for (device = 0; device < DEVICES; device++) {
+		link_changes(device, true);
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++)
+			address(device, addresses[V6][device], true);
+	}
+	assert(rest());
+}
+
+static unsigned int ra_key(const void *arg)
+{
+	return 0;
+}
+
+static void ra_run(void *arg)
+{
+}
+
+static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
+
+static void setup(void)
+{
+	static const char *const names[DEVICES] = { "a", "b" };
+	struct zebra_vrf *zvrf;
+	enum device device;
+	struct vrf *def;
+
+	zrouter.master = event_master_create("test");
+	zserv_client_list_init(&zrouter.client_list);
+	zserv_stale_client_list_init(&zrouter.stale_client_list);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(zrouter.master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(zrouter.master, modules, array_size(modules), false);
+	zebra_if_init();
+	zrouter.zav.multipath_num = MULTIPATH_NUM;
+	zrouter.nhgs = hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal,
+					"test next-hop groups");
+	zrouter.nhgs_id = hash_create_size(8, zebra_nhg_id_key, zebra_nhg_hash_id_equal,
+					   "test next-hop groups by id");
+	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
+	zebra_rib_init();
+	zebra_evpn_init();
+	zebra_vxlan_init();
+	zebra_neigh_init();
+	/* before zebra's callbacks are there: they open a socket for it */
+	def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
+	table_manager_enable(zebra_vrf_alloc(def));
+	vrf_enable(def);
+	zebra_vrf_init();
+	router_id_init(def->info);
+	zvrf = def->info;
+	zvrf->table_id = RT_TABLE_MAIN;
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++)
+		zvrf->table[afi][SAFI_UNICAST] = zebra_router_get_table(zvrf, RT_TABLE_MAIN, afi,
+									SAFI_UNICAST);
+	/* nothing else takes the requests, the route queue is not to wait for that */
+	dplane_set_in_queue_limit(UINT32_MAX, true);
+	zrouter.ribq->spec.hold = 0;
+
+	for (device = 0; device < DEVICES; device++) {
+		devices[device] = if_get_by_name(names[device], VRF_DEFAULT, VRF_DEFAULT_NAME);
+		if_set_index(devices[device], IFINDEX(device));
+		SET_FLAG(devices[device]->status, ZEBRA_INTERFACE_ACTIVE);
+	}
+}
+
+static const struct mode {
+	const char *name;
+	afi_t afi;
+	bool objects;
+} modes[] = {
+	{ "IPv4, objects", AFI_IP, true },
+	{ "IPv6, objects", AFI_IP6, true },
+	{ "IPv4, next hops in the routes", AFI_IP, false },
+};
+
+static void look_at(const struct mode *mode)
+{
+	afi = mode->afi;
+	assert(str2prefix(subjects[V6], &subject));
+	kernel.objects = mode->objects;
+	zebra_nhg_enable_kernel_nexthops(mode->objects);
+}
+
+int main(int argc, char **argv)
+{
+	enum pair_promise promise;
+	size_t mode;
+
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	setup();
+	start_devices();
+
+	for (mode = 0; mode < array_size(modes); mode++) {
+		look_at(&modes[mode]);
+		every_case(modes[mode].name);
+	}
+
+	/* they carry their next hops themselves */
+	look_at(&modes[2]);
+	says("the kernel's own", "by one device", own_routes(DEVICE_BIT(A)));
+	says("the kernel's own", "by two devices", own_routes(BOTH));
+	addresses_are_configured(true);
+	says("the kernel's own", "by one device, with a configured address",
+	     own_routes(DEVICE_BIT(A)));
+	says("the kernel's own", "by two devices, with configured addresses", own_routes(BOTH));
+	addresses_are_configured(false);
+	look_at(&modes[0]);
+
+	every_pair();
+	for (promise = 0; promise < PAIR_PROMISES; promise++) {
+		const unsigned int *broken = pairs_broken[promise];
+
+		if (broken[false] || broken[true])
+			printf("  %u pairs refused, %u taken\n", broken[false], broken[true]);
+		says("every pair of entries", pair_promises[promise],
+		     !broken[false] && !broken[true]);
+	}
+
+	says("long lived", "2^31 numbers later", long_lived(1ULL << 31 | 1ULL << 16));
+	says("long lived", "2^32 numbers later", long_lived(1ULL << 32 | 1ULL << 8));
+	printf("end.\n");
+	/* the dataplane's provider and the requests it queued stay: no thread runs it */
+	_exit(failed);
+}

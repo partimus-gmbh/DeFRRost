@@ -565,9 +565,11 @@ static bool nhg_compare_nexthops(const struct nexthop *nh1,
 	 * Without checking each individual one, they would hash to
 	 * the same group and both have 1.1.1.1 dummy1 marked inactive.
 	 *
+	 * One that waits for its device is not one that was decided to be
+	 * inactive: only the first is active when the device is back.
 	 */
-	if (CHECK_FLAG(nh1->flags, NEXTHOP_FLAG_ACTIVE)
-	    != CHECK_FLAG(nh2->flags, NEXTHOP_FLAG_ACTIVE))
+	if (CHECK_FLAG(nh1->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_LOST) !=
+	    CHECK_FLAG(nh2->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_LOST))
 		return false;
 
 	return nexthop_same(nh1, nh2) && nexthop_same_rmac(nh1, nh2);
@@ -1153,6 +1155,28 @@ static void nhg_fib_member_ready(struct nhg_hash_entry *nhe, const struct nhg_ha
 static void nhg_fib_member_lost(struct nhg_hash_entry *nhe);
 static void nhg_fib_gone(struct nhg_hash_entry *nhe);
 
+/*
+ * Which nexthops of a route are active is decided when the route is processed
+ * (nexthop_active_check()): what is reachable, what a route map permits and how
+ * many there may be. A device that goes takes its nexthops from those, and
+ * gives back what it took and nothing else.
+ */
+static void nexthop_lost(struct nexthop *nexthop)
+{
+	if (!CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE))
+		return;
+	UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+	SET_FLAG(nexthop->flags, NEXTHOP_FLAG_LOST);
+}
+
+static void nexthop_is_back(struct nexthop *nexthop)
+{
+	if (!CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_LOST))
+		return;
+	UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_LOST);
+	SET_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+}
+
 static void zebra_nhg_set_valid(struct nhg_hash_entry *nhe, bool valid)
 {
 	struct nhg_connected *rb_node_dep;
@@ -1178,13 +1202,13 @@ static void zebra_nhg_set_valid(struct nhg_hash_entry *nhe, bool valid)
 			 * Grab the first nexthop from the depending nexthop group
 			 * then let's find the nexthop in that group that matches
 			 * my individual nexthop and mark it as no longer ACTIVE
+			 * until its device is back
 			 */
 			struct nexthop *nexthop = rb_node_dep->nhe->nhg.nexthop;
 
 			while (nexthop) {
 				if (nexthop_same_no_weight(nexthop, nhe->nhg.nexthop)) {
-					/* Invalid Nexthop */
-					UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+					nexthop_lost(nexthop);
 				} else {
 					/*
 					 * If other nexthops in the nexthop
@@ -1232,7 +1256,7 @@ void zebra_nhg_check_valid(struct nhg_hash_entry *nhe)
 	 */
 	if (ZEBRA_NHG_IS_SINGLETON(nhe) && zebra_nhg_depends_is_empty(nhe)) {
 		UNSET_FLAG(nhe->nhg.nexthop->flags, NEXTHOP_FLAG_FIB);
-		UNSET_FLAG(nhe->nhg.nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+		nexthop_lost(nhe->nhg.nexthop);
 	}
 
 	/* If anything else in the group is valid, the group is valid */
@@ -1415,9 +1439,11 @@ static int nhg_ctx_process_new(struct nhg_ctx *ctx)
 
 		/* These got copied over in zebra_nhg_alloc() */
 		nexthop_group_delete(&nhg);
-	} else
-		nhe = zebra_nhg_find_nexthop(id, nhg_ctx_get_nh(ctx), afi, type,
-					     true);
+	} else {
+		/* the kernel has it, so its device can take it and give it back */
+		SET_FLAG(nhg_ctx_get_nh(ctx)->flags, NEXTHOP_FLAG_ACTIVE);
+		nhe = zebra_nhg_find_nexthop(id, nhg_ctx_get_nh(ctx), afi, type, true);
+	}
 
 	if (!nhe) {
 		flog_err(
@@ -1437,6 +1463,7 @@ static int nhg_ctx_process_new(struct nhg_ctx *ctx)
 	if (old) {
 		restore_old_id = false;
 		zebra_nhg_release_all_deps(old);
+		nhg_fib_take_over(&nhe->fib, &old->fib);
 
 		/*
 		 * Pin `old` for the duration of the rib walk.  Routes handing
@@ -3043,6 +3070,44 @@ done_with_match:
 	return 0;
 }
 
+/*
+ * The route is for a subnet that is connected, by a gateway in it, as a routing
+ * protocol has one for each of its links. It is no way to its own gateway, and
+ * no device that comes makes it one.
+ */
+static bool nexthop_is_in_own_subnet(struct route_node *rn, const struct nexthop *nexthop)
+{
+	const struct prefix *p, *src_p;
+	const struct route_entry *re;
+	struct prefix gateway = {};
+
+	switch (nexthop->type) {
+	case NEXTHOP_TYPE_IPV4:
+	case NEXTHOP_TYPE_IPV4_IFINDEX:
+		gateway.family = AF_INET;
+		gateway.prefixlen = IPV4_MAX_BITLEN;
+		gateway.u.prefix4 = nexthop->gate.ipv4;
+		break;
+	case NEXTHOP_TYPE_IPV6:
+	case NEXTHOP_TYPE_IPV6_IFINDEX:
+		gateway.family = AF_INET6;
+		gateway.prefixlen = IPV6_MAX_BITLEN;
+		gateway.u.prefix6 = nexthop->gate.ipv6;
+		break;
+	case NEXTHOP_TYPE_IFINDEX:
+	case NEXTHOP_TYPE_BLACKHOLE:
+		return false;
+	}
+
+	srcdest_rnode_prefixes(rn, &p, &src_p);
+	if (p->family != gateway.family || !prefix_match(p, &gateway))
+		return false;
+	RNODE_FOREACH_RE (rn, re)
+		if (re->type == ZEBRA_ROUTE_CONNECT && !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			return true;
+	return false;
+}
+
 /* This function verifies reachability of one given nexthop, which can be
  * numbered or unnumbered, IPv4 or IPv6. The result is unconditionally stored
  * in nexthop->flags field. The nexthop->ifindex will be updated
@@ -3136,6 +3201,8 @@ skip_check:
 		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 			zlog_debug("        %s: Unable to find active nexthop",
 				   __func__);
+		if (!nexthop_is_in_own_subnet(rn, nexthop))
+			SET_FLAG(re->status, ROUTE_ENTRY_NO_WAY);
 		return 0;
 	}
 
@@ -3338,6 +3405,8 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 		prev_index = nexthop->ifindex;
 		prev_tunnel_src = nexthop->tunnel_src;
 		prev_tunnel_src_status = nexthop->tunnel_src_status;
+		/* what follows is decided anew, and not by the device alone */
+		UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_LOST);
 
 		/* Include the containing nhe for primary nexthops: if there's
 		 * recursive resolution, we capture the backup info also.
@@ -3393,6 +3462,7 @@ static uint32_t proto_nhg_nexthop_active_update(struct nexthop_group *nhg)
 	/* Assume all active for now */
 
 	for (nh = nhg->nexthop; nh; nh = nh->next) {
+		UNSET_FLAG(nh->flags, NEXTHOP_FLAG_LOST);
 		SET_FLAG(nh->flags, NEXTHOP_FLAG_ACTIVE);
 		curr_active++;
 	}
@@ -3497,27 +3567,26 @@ static bool zebra_nhg_nexthop_compare(const struct nexthop *nhop,
 				   CHECK_FLAG(nhop->flags, NEXTHOP_FLAG_ACTIVE), old_nhop,
 				   old_nhop->flags, CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE),
 				   nexthop_same_no_ifindex(nhop, old_nhop));
-		if (!CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE)) {
-			if (IS_ZEBRA_DEBUG_NHG_DETAIL)
-				zlog_debug("%s: (%s:%u:%u)%pRN Old is not active going to the next one",
-					   __func__, vrf_name, vrf_id, table_id, rn);
+		/*
+		 * The route takes a group that has its nexthops and no other,
+		 * each as it was decided for the route. Any other nexthop would
+		 * be one of the route when it is back or permitted, and one that
+		 * waits for its device comes back whatever was decided here.
+		 */
+		if (CHECK_FLAG(nhop->flags, NEXTHOP_FLAG_ACTIVE) !=
+			    CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE) ||
+		    CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_LOST)) {
+			same = false;
+			break;
+		}
 
-			/*
-			 * If the new nexthop is not active and the old nexthop is also not active,
-			 * then we know that we can skip both the old and new nexthops.
-			 */
-			if (!CHECK_FLAG(nhop->flags, NEXTHOP_FLAG_ACTIVE) &&
-			    nexthop_same_no_ifindex(nhop, old_nhop) &&
-			    nexthop_same_rmac(nhop, old_nhop)) {
-				if (IS_ZEBRA_DEBUG_NHG_DETAIL)
-					zlog_debug("%s: (%s:%u:%u)%pRN new is not active going to the next one",
-						   __func__, vrf_name, vrf_id, table_id, rn);
-				nhop = nhop->next;
-			} else if (CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_EVPN)) {
-				/* not one of the new route, which would hold it from here on */
+		if (!CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE)) {
+			if (!nexthop_same_no_ifindex(nhop, old_nhop) ||
+			    !nexthop_same_rmac(nhop, old_nhop)) {
 				same = false;
 				break;
 			}
+			nhop = nhop->next;
 			old_nhop = old_nhop->next;
 			continue;
 		}
@@ -3571,20 +3640,7 @@ static bool zebra_nhg_nexthop_compare(const struct nexthop *nhop,
 		}
 	}
 
-	if (nhop)
-		same = false;
-	else if (old_nhop) {
-		while (old_nhop) {
-			if (CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_EVPN))
-				break;
-			old_nhop = old_nhop->next;
-		}
-
-		if (old_nhop)
-			same = false;
-	}
-
-	return same;
+	return same && !nhop && !old_nhop;
 }
 
 static struct nhg_hash_entry *zebra_nhg_rib_compare_old_nhe(
@@ -3667,7 +3723,7 @@ int nexthop_active_update(struct route_node *rn, struct route_entry *re,
 
 	afi_t rt_afi = family2afi(rn->p.family);
 
-	UNSET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
+	UNSET_FLAG(re->status, ROUTE_ENTRY_CHANGED | ROUTE_ENTRY_NO_WAY);
 
 	/* Make a local copy of the existing nhe, so we don't work on/modify
 	 * the shared nhe.
@@ -4185,19 +4241,13 @@ struct interface *zebra_nhg_walk_interface(struct nhg_walk *walk, const struct n
 	return device->ifp;
 }
 
-/* seq is a number zebra_router_get_next_sequence() gave before it gave the other. 0: never */
-static bool sequence_is_before(uint32_t seq, uint32_t other)
-{
-	return other && (int32_t)(seq - other) < 0;
-}
-
 /*
  * The kernel dropped, or may have dropped, what the entry has there after the
  * request for a route with this number: it has the route no more by it.
  */
-bool zebra_nhg_lost_since(struct nhg_hash_entry *nhe, uint32_t asked)
+bool zebra_nhg_lost_since(struct nhg_hash_entry *nhe, uint64_t asked)
 {
-	return sequence_is_before(asked, zebra_nhg_resolve(nhe)->fib.lost_at);
+	return asked < zebra_nhg_resolve(nhe)->fib.lost_at;
 }
 
 /*
@@ -4216,7 +4266,7 @@ void zebra_nhg_route_refused(struct nhg_hash_entry *nhe)
  * unlike nexthop objects (fib_sync_down_dev() in net/ipv4/fib_semantics.c,
  * fib6_ifdown() in net/ipv6/route.c).
  */
-bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, struct nhg_hash_entry *nhe, uint32_t asked)
+bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, struct nhg_hash_entry *nhe, uint64_t asked)
 {
 	bool objects = g_nexthops_enabled && (!proto_nexthops_only || PROTO_OWNED(nhe));
 	const struct interface *ifp;
@@ -4236,11 +4286,8 @@ bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, struct nhg_hash_entry *
 		ifp = zebra_nhg_walk_interface(walk, nexthop);
 		if (!device_keeps_nexthop(ifp, false))
 			continue;
-		/*
-		 * Zebra takes ACTIVE from the nexthops of a device that is not
-		 * operative. One without it on another device was never sent.
-		 */
-		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE) || !if_is_operative(ifp))
+		/* one that was not active before its device went was never sent */
+		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_LOST))
 			return true;
 	}
 	return false;
@@ -4252,12 +4299,15 @@ bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, struct nhg_hash_entry *
  * with the object. A nexthop that an IPv4 route carries itself goes with the
  * last IPv4 address of its device too, until an address or the link comes
  * back. Nothing was taken from a route given after that, or over a device that
- * never had one (fib_inetaddr_event() in net/ipv4/fib_frontend.c).
+ * never had one (fib_inetaddr_event() in net/ipv4/fib_frontend.c). What is back
+ * by now was dead before: the route is gone when all were at one time.
  */
 bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk, const struct nhg_hash_entry *nhe,
-				      int family, uint32_t given_at)
+				      int family, uint64_t given_at)
 {
 	bool object = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_RECEIVED_FROM_EXTERNAL);
+	bool one_is_alive = false, one_never_died = false, alive, died;
+	uint64_t all_dead_from = 0, one_back_at = UINT64_MAX;
 	const struct zebra_if *zif;
 	const struct nexthop *nexthop;
 	struct interface *ifp;
@@ -4267,15 +4317,21 @@ bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk, const struct nhg_ha
 			return true;
 
 		ifp = zebra_nhg_walk_interface(walk, nexthop);
-		if (!device_keeps_nexthop(ifp, object))
-			continue;
-		zif = ifp->info;
-		if (family != AF_INET || object || !zif ||
-		    !sequence_is_before(given_at, zif->ipv4_lost_at) ||
-		    if_has_connected_with_family(ifp, AF_INET))
+		zif = ifp ? ifp->info : NULL;
+		died = family == AF_INET && !object && zif && given_at < zif->ipv4_dead.from;
+		alive = device_keeps_nexthop(ifp, object) && !(died && !zif->ipv4_dead.to);
+		if (alive && !died)
 			return true;
+
+		one_is_alive = one_is_alive || alive;
+		one_never_died = one_never_died || !died;
+		if (!died)
+			continue;
+		all_dead_from = MAX(all_dead_from, zif->ipv4_dead.from);
+		if (zif->ipv4_dead.to)
+			one_back_at = MIN(one_back_at, zif->ipv4_dead.to);
 	}
-	return false;
+	return one_is_alive && (one_never_died || all_dead_from > one_back_at);
 }
 
 /* Whether a route through the entry can be sent: a nexthop is active on an operative device */
@@ -4291,6 +4347,29 @@ bool zebra_nhg_has_way_out(struct nhg_walk *walk, const struct nhg_hash_entry *n
 		if (nexthop->type == NEXTHOP_TYPE_BLACKHOLE)
 			return true;
 
+		ifp = zebra_nhg_walk_interface(walk, nexthop);
+		if (ifp && if_is_operative(ifp))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Whether there may be a way now to a nexthop that is not active: its device is
+ * operative or not known. To say so of one that is denied does no harm, the route is
+ * decided again and stays what it is.
+ */
+bool zebra_nhg_way_may_be_back(struct nhg_walk *walk, const struct nhg_hash_entry *nhe)
+{
+	const struct interface *ifp;
+	const struct nexthop *nexthop;
+
+	for (nexthop = nhe->nhg.nexthop; nexthop; nexthop = nexthop->next) {
+		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE))
+			continue;
+		/* which device a gateway is behind is found when it is decided */
+		if (!nexthop->ifindex)
+			return true;
 		ifp = zebra_nhg_walk_interface(walk, nexthop);
 		if (ifp && if_is_operative(ifp))
 			return true;
@@ -4758,8 +4837,11 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
 
 	/*
 	 * Under this id the dataplane has the old group, or will have it, until
-	 * it takes the new one.
+	 * it takes the new one. The routes go by the id: what happened to them
+	 * with the old group happened to them.
 	 */
+	if (old)
+		nhg_fib_take_over(&new->fib, &old->fib);
 	if (old && CHECK_FLAG(old->flags, NEXTHOP_GROUP_INSTALLED | NEXTHOP_GROUP_QUEUED)) {
 		SET_FLAG(new->flags, NEXTHOP_GROUP_INSTALLED);
 		nhg_fib_event(new, NHG_FIB_OUTDATED);
@@ -4994,13 +5076,11 @@ void zebra_interface_nhg_reinstall(struct interface *ifp)
 		if (rb_node_dep->nhe->nhg.nexthop->vrf_id != ifp->vrf->vrf_id)
 			continue;
 
-		/*
-		 * The nexthop associated with this was set as !ACTIVE
-		 * so we need to turn it back to active when we get to
-		 * this point again
-		 */
-		SET_FLAG(rb_node_dep->nhe->nhg.nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+		/* One that is not active for another reason stays so. */
 		nh = rb_node_dep->nhe->nhg.nexthop;
+		nexthop_is_back(nh);
+		if (!CHECK_FLAG(nh->flags, NEXTHOP_FLAG_ACTIVE))
+			continue;
 
 		if (zebra_nhg_set_valid_if_active(rb_node_dep->nhe)) {
 			frrtrace(3, frr_zebra, zebra_interface_nhg_reinstall, ifp,
@@ -5046,15 +5126,12 @@ void zebra_interface_nhg_reinstall(struct interface *ifp)
 			frr_each_safe (nhg_connected_tree,
 				       &rb_node_dep->nhe->nhg_dependents,
 				       rb_node_dependent) {
-				struct nexthop *nhop_dependent =
-					rb_node_dependent->nhe->nhg.nexthop;
+				struct nexthop *nhop_dependent;
 
-				while (nhop_dependent && !nexthop_same_no_weight(nhop_dependent, nh))
-					nhop_dependent = nhop_dependent->next;
-
-				if (nhop_dependent)
-					SET_FLAG(nhop_dependent->flags,
-						 NEXTHOP_FLAG_ACTIVE);
+				for (nhop_dependent = rb_node_dependent->nhe->nhg.nexthop;
+				     nhop_dependent; nhop_dependent = nhop_dependent->next)
+					if (nexthop_same_no_weight(nhop_dependent, nh))
+						nexthop_is_back(nhop_dependent);
 
 				if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 					zlog_debug("%s dependent nhe (%pNG) flags (0x%x) Setting Reinstall flag",
