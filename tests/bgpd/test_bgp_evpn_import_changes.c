@@ -131,6 +131,9 @@ void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
 {
 }
 
+/* whether there is a way to the next hop of a new route */
+static bool resolves = true;
+
 bool __wrap_bgp_nht_peer_ask(struct peer *asking)
 {
 	return true;
@@ -138,7 +141,7 @@ bool __wrap_bgp_nht_peer_ask(struct peer *asking)
 
 struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi)
 {
-	return (struct bgp_path_nht_result){ .says = true, .valid = true };
+	return (struct bgp_path_nht_result){ .says = true, .valid = resolves };
 }
 
 /* zebra starts without a peer. */
@@ -1629,6 +1632,23 @@ static struct route route_now(uint8_t type)
 	return r;
 }
 
+/* The live copies of all routes, in the tables of the bridge domain and in all others. */
+struct copies {
+	unsigned int bd, segment, tenant, vpn;
+};
+
+static struct copies copies_now(void)
+{
+	struct evpn_bd *bd = evpn_bd_lookup(base, L2VNI);
+
+	return (struct copies){
+		.bd = table_copies(bd->ip_table) + table_copies(bd->mac_table),
+		.segment = segment_copies(),
+		.tenant = tenant_copies(),
+		.vpn = vpn_copies(),
+	};
+}
+
 /* What the tracking of the next hop does with each route. */
 static void routes_valid_set(bool valid)
 {
@@ -1644,6 +1664,52 @@ static void routes_valid_set(bool valid)
 		bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
 	}
 	settle();
+}
+
+/*
+ * New routes of each type whose next hop has no way: nothing takes them, and nothing is
+ * undone for them. When there is one, each place has them once.
+ */
+static void unresolved_cases(void)
+{
+	static const struct copies none;
+	struct copies then, want;
+
+	/* the VPN table has a copy of a prefix without an encapsulation */
+	now[NO_VXLAN] = true;
+	segment_local();
+	for (uint8_t type = BGP_EVPN_AD_ROUTE; type <= BGP_EVPN_IP_PREFIX_ROUTE; type++)
+		receive(route_now(type));
+	want = copies_now();
+	given("each kind of place takes a route",
+	      want.bd && want.segment && want.tenant && want.vpn);
+	for (uint8_t type = BGP_EVPN_AD_ROUTE; type <= BGP_EVPN_IP_PREFIX_ROUTE; type++)
+		withdraw(route_now(type));
+	then = copies_now();
+	given("all are gone", !memcmp(&then, &none, sizeof(none)));
+
+	resolves = false;
+	listen_anew();
+	for (uint8_t type = BGP_EVPN_AD_ROUTE; type <= BGP_EVPN_IP_PREFIX_ROUTE; type++) {
+		receive(route_now(type));
+		given("the route is there and not valid",
+		      received(type) && !CHECK_FLAG(received(type)->flags, BGP_PATH_VALID));
+	}
+	then = copies_now();
+	check("new routes without a way to the next hop: no copies",
+	      !memcmp(&then, &none, sizeof(none)));
+	check("new routes without a way to the next hop: nothing is told or undone",
+	      !n_told && !marked && !withdrawn);
+
+	resolves = true;
+	routes_valid_set(true);
+	then = copies_now();
+	check("the way is there: each place has its copy", !memcmp(&then, &want, sizeof(want)));
+	check("the way is there: none is made twice", !marked && !withdrawn);
+	for (uint8_t type = BGP_EVPN_AD_ROUTE; type <= BGP_EVPN_IP_PREFIX_ROUTE; type++)
+		withdraw(route_now(type));
+	segment_ends();
+	now[NO_VXLAN] = false;
 }
 
 static void routes_sent(void)
@@ -2268,6 +2334,7 @@ int main(int argc, char **argv)
 	commit_cases();
 	site_cases();
 	old_instance_cases();
+	unresolved_cases();
 	order_cases();
 	late_default_case();
 

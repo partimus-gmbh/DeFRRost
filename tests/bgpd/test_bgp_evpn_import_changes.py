@@ -115,6 +115,12 @@ for change in (
         TestBgpEvpnImportChanges.okfail("%s: %s:" % (change, what))
 for what in ("a host", "an ES route"):
     TestBgpEvpnImportChanges.okfail("%s in the table of another instance:" % what)
+for what in ("no copies", "nothing is told or undone"):
+    TestBgpEvpnImportChanges.okfail(
+        "new routes without a way to the next hop: %s:" % what
+    )
+for what in ("each place has its copy", "none is made twice"):
+    TestBgpEvpnImportChanges.okfail("the way is there: %s:" % what)
 for first in (
     "a color",
     "a higher mobility sequence",
