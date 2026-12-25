@@ -2875,6 +2875,15 @@ static void replaced_cases(void)
 #define THREE_BRIDGE_DOMAINS(tenant)                                                              \
 	BRIDGE_DOMAIN("50", "BLUE")                                                               \
 	"," BRIDGE_DOMAIN("100", tenant) "," BRIDGE_DOMAIN("200", "RED")
+/* BLUE beside RED */
+#define BLUE_TREE                                                                                 \
+	",{\"name\":\"BLUE\",\"linux-vrf\":\"BLUE\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"        \
+	"\"autonomous-system\":65001},\"frr-services:l3vpn\":{"                                   \
+	"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]}}"
+/* RED's bd100 imports 65001:300 alone */
+#define BD100_IMPORTS_300                                                                         \
+	"{\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100," \
+	"\"route-target\":{\"import\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":300}]}}}}]}"
 static const char *bridge_domains = BRIDGE_DOMAIN("100", "RED");
 
 /* The tree with node ahead of the domains of services and tenant as RED's l3vpn block. */
@@ -4515,12 +4524,108 @@ static void word_told_cases(void)
 	check("bd200 is back: zebra has its word again", heard[2].there && words_agree());
 }
 
+/*
+ * The selection of the hosts in bd100 waits, as a graceful restart has it, or
+ * not. While it does, a withdrawn copy of a host stays in its table.
+ */
+static void bd100_defers(bool defers)
+{
+	const struct evpn_bd *vpn = evpn_bd_lookup(base, 100);
+	struct bgp_table *const tables[] = { vpn->ip_table, vpn->mac_table };
+	struct bgp_dest *dest;
+
+	for (size_t i = 0; i < array_size(tables); i++)
+		for (dest = bgp_table_top(tables[i]); dest; dest = bgp_route_next(dest)) {
+			const struct prefix_evpn *evp =
+				(const struct prefix_evpn *)bgp_dest_get_prefix(dest);
+
+			if (!bgp_dest_has_bgp_path_info_data(dest) ||
+			    evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
+				continue;
+			if (defers)
+				SET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
+			else
+				UNSET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
+		}
+}
+
+/* The copies of the hosts in bd100: all of them are withdrawn, or none is. */
+static bool bd100_copies(bool gone)
+{
+	const struct evpn_bd *vpn = evpn_bd_lookup(base, 100);
+	const struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	size_t copies = 0, others = 0;
+
+	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+			if (!memcmp(bgp_attr_get_esi(pi->attr), &peer_esi, sizeof(peer_esi)) &&
+			    ((const struct prefix_evpn *)bgp_dest_get_prefix(dest))
+					    ->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
+				copies++;
+				others += !!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) != gone;
+			}
+		}
+	if (!copies || others)
+		printf("  %zu copies of hosts in bd100, %zu are not %s\n", copies, others,
+		       gone ? "withdrawn" : "live");
+	return copies && !others;
+}
+
+/*
+ * A copy that is withdrawn is no copy any more, also while it is still in its
+ * table: with the update of the route, and when the bridge domain alone lets it
+ * go and neither the tenant's copy nor a word changes.
+ */
+static void word_withdrawn_copy_cases(void)
+{
+	static const vni_t without_100[] = { 50, 200, 0 }, bd100_twice[] = { 100, 300, 0 };
+	static const vni_t all_twice[] = { 50, 100, 200, 300, 0 };
+	static const char blue_tree[] = BLUE_TREE;
+	const char *const before = bridge_domains;
+
+	bd100_defers(true);
+	hosts_in(without_100);
+	drain_to_zebra();
+	given("the withdrawn copies of bd100 are in its table", bd100_copies(true));
+	all_go("withdrawn from bd100, its selection waits: all to the primary of bd200", NODE_X);
+	hosts_in(all_evis);
+	drain_to_zebra();
+	given("the copies of bd100 live again", bd100_copies(false));
+	all_go("bd100 has the hosts again, its selection waits: all to its primary", NODE_W);
+
+	segment_in(all_twice);
+	sayers[NODE_V].per_evi[1].vnis = bd100_twice;
+	sayers[NODE_W].per_evi[1].vnis = bd100_twice;
+	sayers[NODE_X].per_evi[1].vnis = bd100_twice;
+	evi_primary(1, NODE_W);
+	all_go("the A-D routes of bd100 have a second route target: all to its primary", NODE_W);
+	bridge_domains = BRIDGE_DOMAIN("50", "BLUE") "," BD100_IMPORTS_300
+						     "," BRIDGE_DOMAIN("200", "RED");
+	given("bd100 committed with the second one", tree_committed("", "", IPVRF(""), blue_tree));
+	bgp_evpn_import_finish(base);
+	drain_to_zebra();
+	given("bd100 has withdrawn copies and its word", bd100_copies(true) && heard[1].there);
+	all_go("bd100 lets the hosts go, its selection waits: all to the primary of bd200", NODE_X);
+	bridge_domains = before;
+	given("bd100 committed as before", tree_committed("", "", IPVRF(""), blue_tree));
+	bgp_evpn_import_finish(base);
+	drain_to_zebra();
+	given("the copies of bd100 are back", bd100_copies(false));
+	all_go("bd100 takes the hosts back, its selection waits: all to its primary", NODE_W);
+
+	bd100_defers(false);
+	for (size_t i = 0; i < NODES; i++)
+		sayers[i].per_evi[1].vnis = evi_of[1];
+	segment_in(all_evis);
+	evi_primary(1, NODE_W);
+	hosts_in(all_evis);
+	all_go("the selection of bd100 goes on: all to its primary", NODE_W);
+}
+
 static void segment_word_cases(void)
 {
-	static const char red_tree[] =
-		",{\"name\":\"BLUE\",\"linux-vrf\":\"BLUE\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
-		"\"autonomous-system\":65001},\"frr-services:l3vpn\":{"
-		"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]}}";
+	static const char red_tree[] = BLUE_TREE;
 	static const vni_t without_100[] = { 50, 200, 0 }, only_50[] = { 50, 0 };
 	const char *const before = bridge_domains;
 	int sock = bgp_zclient->sock;
@@ -4576,6 +4681,7 @@ static void segment_word_cases(void)
 	bridge_domain_of(100, "RED", RED_ID);
 	all_go("the SVI of bd100 is in RED again: all to its primary", NODE_W);
 
+	word_withdrawn_copy_cases();
 	word_end_cases();
 	word_setting_cases();
 	word_told_cases();
