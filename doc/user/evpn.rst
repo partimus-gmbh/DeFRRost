@@ -1691,6 +1691,15 @@ neighbor suppression on the VXLAN port. A router flag in that answer
 follows the master's ARP/ND community, or the backup's
 ``default-router-flag`` where the route carries none.
 
+An address that the set no longer has goes from the macvlan of the master too,
+also when the whole set goes or moves to another MAC. An adopted one goes with
+it. It stays where the set that has it leaves the addresses to the operator or
+to another program: the set turns to ``all-active`` or ``external-vrrp``, or
+another set of that kind has the address and the MAC. An address that is put on
+the macvlan by hand afterwards is not zebra's and stays. The kernel can take the
+other IPv4 addresses of a subnet with the first one while
+``promote_secondaries`` is off: zebra puts those of the set back.
+
 The states of a vrrp set
 """"""""""""""""""""""""
 
@@ -2012,8 +2021,6 @@ Limits of this version
   tells a receiver to ignore. It pairs with another node of this mode and
   with keepalived's ``native_ipv6`` and ``no_virtual_ipaddress`` form, not
   with a peer that follows the RFC.
-- An address removed from a set's configuration stays on the device as it
-  is, and a set that goes leaves its devices' addresses as they are.
 - A vrrp set takes the first domain of its bridge domain. A bridge domain
   in two domains (a DC gateway) is not tested with a vrrp set, nor is a
   third gateway node.
@@ -2180,6 +2187,9 @@ zebra's filters
   refusal, ``advertise-detail`` of the set names it ("the kernel refused the
   drop filter for MAC on SVI (error): a filter of another holds preference
   16, this node routes for the MAC"), and that node routes for the MAC.
+- What ``advertise-detail`` says of the frames behind a refused filter is what
+  zebra knows of the kernel: the node routes for the MAC, drops the frames, or
+  "may drop the frames" while that is not known.
 - A step waits for the kernel's answer to the one before it for as long as that
   takes. After 10 seconds ``advertise-detail`` says where the request is: it
   "is queued behind other work of zebra", so the kernel has not got it yet, or
