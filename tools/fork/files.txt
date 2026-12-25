@@ -54,6 +54,8 @@ bgpd/bgp_evpn_bd_bind.c
 bgpd/bgp_evpn_bd_bind.h
 bgpd/bgp_evpn_bd_link.c
 bgpd/bgp_evpn_bd_link.h
+bgpd/bgp_evpn_binding.c
+bgpd/bgp_evpn_binding.h
 bgpd/bgp_evpn_cfg.c
 bgpd/bgp_evpn_cfg.h
 bgpd/bgp_evpn_df.c
@@ -72,6 +74,8 @@ bgpd/bgp_evpn_es_word.c
 bgpd/bgp_evpn_es_word.h
 bgpd/bgp_evpn_hold.c
 bgpd/bgp_evpn_hold.h
+bgpd/bgp_evpn_immutable.c
+bgpd/bgp_evpn_immutable.h
 bgpd/bgp_evpn_import.c
 bgpd/bgp_evpn_import.h
 bgpd/bgp_evpn_import_pass.c
@@ -314,6 +318,7 @@ tests/bgpd/test_bgp_evpn_base_fate.c
 tests/bgpd/test_bgp_evpn_bd_bind.c
 tests/bgpd/test_bgp_evpn_bd_import.c
 tests/bgpd/test_bgp_evpn_bd_link.c
+tests/bgpd/test_bgp_evpn_binding.c
 tests/bgpd/test_bgp_evpn_df_tell.c
 tests/bgpd/test_bgp_evpn_domain.c
 tests/bgpd/test_bgp_evpn_domain_status.c
@@ -326,6 +331,8 @@ tests/bgpd/test_bgp_evpn_es_told.c
 tests/bgpd/test_bgp_evpn_es_want.c
 tests/bgpd/test_bgp_evpn_es_word.c
 tests/bgpd/test_bgp_evpn_imet_receive.c
+tests/bgpd/test_bgp_evpn_immutable.c
+tests/bgpd/test_bgp_evpn_immutable.h
 tests/bgpd/test_bgp_evpn_import_changes.c
 tests/bgpd/test_bgp_evpn_import_changes.h
 tests/bgpd/test_bgp_evpn_import_order.c

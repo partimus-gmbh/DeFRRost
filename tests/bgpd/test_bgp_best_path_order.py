@@ -36,5 +36,6 @@ for case in [
     "the order of insertion, LLGR_STALE",
     "the paths of a MAC",
     "the paths of a MAC behind one segment, two by two",
+    "the paths of an address, two MACs bound",
 ]:
     TestBgpBestPathOrder.okfail("best path order, %s" % case)

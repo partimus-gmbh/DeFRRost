@@ -9,6 +9,8 @@
  *   deciding; a tenant without an IP-VRF in the domain; both leaves
  *   written, each decided at another level;
  * - flooding of a bridge domain: BD > domain/evpn > head-end-replication;
+ * - receive-immutable-flag of a bridge domain: BD > domain/evpn > services/evpn >
+ *   honor;
  * - auto-route-target-format per direction of a bridge domain and of an
  *   IP-VRF: route-target/<dir> > domain/evpn > as-vni, the other direction's
  *   leaf not taken;
@@ -326,6 +328,45 @@ static enum zsvc_flooding flooding_of(const char *bd, const char *domain, bool *
 	got = zsvc_resolve_flooding(node_at(tree, X_BD));
 	lyd_free_all(tree);
 	return got;
+}
+
+/*
+ * receive-immutable-flag of a bridge domain.
+ */
+
+static bool honor_immutable(const char *bd, const char *domain, const char *node, bool *ok)
+{
+	const char *const values[] = { bd, domain, node };
+	char bodies[3][128] = {};
+	struct lyd_node *tree;
+	bool got;
+
+	for (size_t i = 0; i < array_size(values); i++)
+		if (values[i])
+			snprintfrr(bodies[i], sizeof(bodies[i]),
+				   "\"arp-nd-community\":{\"receive-immutable-flag\":\"%s\"}",
+				   values[i]);
+	tree = tree_of(node ? bodies[2] : NULL, domain ? bodies[1] : NULL, NULL, NULL, bodies[0]);
+	*ok = tree != NULL;
+	got = zsvc_resolve_honor_immutable(node_at(tree, X_BD));
+	lyd_free_all(tree);
+	return got;
+}
+
+static void immutable_cases(void)
+{
+	static const char *const values[] = { NULL, "honor", "ignore" };
+	char name[128];
+
+	for (int i = 0; i < 27; i++) {
+		const char *bd = values[i / 9], *domain = values[i / 3 % 3], *node = values[i % 3];
+		const char *want = bd ? bd : domain ? domain : node ? node : "honor";
+		bool ok, got = honor_immutable(bd, domain, node, &ok);
+
+		snprintfrr(name, sizeof(name), "receive-immutable-flag: BD %s, domain %s, node %s",
+			   bd ? bd : "unset", domain ? domain : "unset", node ? node : "unset");
+		check(name, ok && got == !strcmp(want, "honor"));
+	}
 }
 
 static void flooding_cases(void)
@@ -681,6 +722,7 @@ int main(int argc, char **argv)
 
 	rt2_cases();
 	flooding_cases();
+	immutable_cases();
 	format_cases();
 	autort_cases();
 	dad_cases();

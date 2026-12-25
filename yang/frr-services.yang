@@ -378,14 +378,18 @@ module frr-services {
       enum honor {
         description
           "A peer's IP binding with I 1 is an immutable binding (RFC 9047
-           section 3.2): a host of this node that claims the address with
-           another MAC does not take it, the binding never counts as an
-           address move for duplicate address detection (RFC 9161 section
-           3.7), and when BGP selects a second peer binding with I 1 for
-           the address and another MAC in its place, a warning goes to the
-           log, at most one a minute per bridge domain (RFC 9047 section
-           3.2 asks to alert the operator). A route without an address
-           ignores I.";
+           section 3.2): the address goes to its MAC, whatever the MAC
+           Mobility sequence and the static flag of the routes and hosts
+           with another MAC. Those lose the address and keep their MAC.
+           Among the routes of the MAC the sequence decides where it is.
+           The binding never counts as an address move for duplicate
+           address detection (RFC 9161 section 3.7). Two peers' bindings
+           with I 1 for one address and two MACs are a conflict: the
+           static flag, the sequence and then the lower next hop decide,
+           and a warning goes to the log when it begins and when it is
+           over, at most ten lines a minute per bridge domain (RFC 9047
+           section 3.2 asks to alert the operator). A route without an
+           address ignores I.";
       }
       enum ignore {
         description
@@ -521,15 +525,11 @@ module frr-services {
       leaf receive-immutable-flag {
         type arp-nd-receive-immutable;
         description
-          "What I of a received route means. This node keeps one binding
-           per address, the one of the latest peer route for it: a peer's
-           route with I 0 for the address and another MAC still replaces
-           an I 1 binding, though RFC 9047 section 3.2 asks to keep the
-           I 1 binding and to install only the MAC of the I 0 route. BGP
-           selects between a host's binding of this node and a peer's
-           binding of one address by MAC Mobility sequence and does not
-           read I: a host with a higher sequence keeps the address against
-           a peer's I 1 route. Unset at every level: honor.";
+          "What I of a received route means where BGP selects the MAC of an
+           address. A change applies at once to the routes that are there.
+           It does not reach the host routes in the tenant's VRF: a host
+           route there follows the unicast steps of BGP's selection.
+           Unset at every level: honor.";
       }
       leaf anycast-override-flag {
         type override-flag-setting;

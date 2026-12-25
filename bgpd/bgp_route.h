@@ -470,6 +470,11 @@ struct bgp_path_info {
  * session withdraws it (bgp_redistribute_sweep()). Not shown.
  */
 #define BGP_PATH_REDIST_UNCONFIRMED (1 << 25)
+/*
+ * A path of an address of a bridge domain whose MAC has the address by an
+ * immutable binding: bgp_evpn_immutable_mark().
+ */
+#define BGP_PATH_EVPN_BOUND (1 << 26)
 
 	/* BGP route type.  This can be static, RIP, OSPF, BGP etc.  */
 	uint8_t type;
@@ -1268,6 +1273,11 @@ extern struct bgp_dest *bgp_safi_node_lookup(struct bgp_table *table, safi_t saf
 extern void bgp_attr_add_llgr_community(struct attr *attr);
 extern void bgp_attr_add_gshut_community(struct attr *attr);
 
+/*
+ * Whether the selection of bgp sets pi aside: its peer left Established and no
+ * graceful restart retains its paths.
+ */
+extern bool bgp_path_peer_down(const struct bgp *bgp, const struct bgp_path_info *pi);
 extern void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 			       struct bgp_maxpaths_cfg *mpath_cfg,
 			       struct bgp_path_info_pair *result, afi_t afi,

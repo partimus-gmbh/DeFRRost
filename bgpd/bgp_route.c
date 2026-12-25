@@ -83,6 +83,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_hold.h"
+#include "bgpd/bgp_evpn_immutable.h"
 #include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_vty.h"
 #include "bgpd/bgp_flowspec.h"
@@ -1078,7 +1079,7 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	char exist_buf[PATH_ADDPATH_STR_BUFFER];
 	uint32_t new_mm_seq;
 	uint32_t exist_mm_seq;
-	int nh_cmp;
+	int nh_cmp, mac_cmp;
 	const esi_t *exist_esi;
 	const esi_t *new_esi;
 	bool same_esi;
@@ -1192,6 +1193,18 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	 */
 	if ((safi == SAFI_EVPN)
 	    && (new_p->u.prefix_evpn.route_type == BGP_EVPN_MAC_IP_ROUTE)) {
+		bool new_bound = bgp_evpn_immutable_bound(new);
+
+		/* an address goes to the MAC it is bound to, whatever comes below */
+		if (new_bound != bgp_evpn_immutable_bound(exist)) {
+			*reason = bgp_path_selection_evpn_immutable;
+			if (debug)
+				zlog_debug("%s: %s %s %s due to the immutable binding", pfx_buf,
+					   new_buf, new_bound ? "wins over" : "loses to",
+					   exist_buf);
+			return new_bound;
+		}
+
 		/* This is an error condition described in RFC 7432 Section
 		 * 15.2. The RFC
 		 * states that in this scenario "the PE MUST alert the operator"
@@ -1902,6 +1915,20 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 					   new_buf, exist_buf);
 			return 0;
 		}
+	}
+
+	/*
+	 * Two MACs that both have the address by an immutable binding: the step
+	 * below asks for the older path, and the MAC would depend on the order
+	 * of arrival. The mark is the copy's in the bridge domain, not its source's.
+	 */
+	mac_cmp = bgp_evpn_immutable_mac_cmp(new_imported, exist_imported);
+	if (mac_cmp) {
+		*reason = bgp_path_selection_evpn_lower_mac;
+		if (debug)
+			zlog_debug("%s: %s %s %s due to the MAC of the immutable binding", pfx_buf,
+				   new_buf, mac_cmp < 0 ? "wins over" : "loses to", exist_buf);
+		return mac_cmp < 0;
 	}
 
 	/* 14. If both paths are external, prefer the path that was received
@@ -3762,7 +3789,7 @@ void bgp_route_select_timer_expire(struct event *event)
  * Whether the selection of bgp sets pi aside: its peer left Established and
  * no graceful restart retains its paths. The clearing of the peer removes pi.
  */
-static bool bgp_path_peer_down(const struct bgp *bgp, const struct bgp_path_info *pi)
+bool bgp_path_peer_down(const struct bgp *bgp, const struct bgp_path_info *pi)
 {
 	return pi->peer && pi->peer != bgp->peer_self &&
 	       !CHECK_FLAG(pi->peer->sflags, PEER_STATUS_NSF_WAIT) &&
@@ -11878,12 +11905,16 @@ const char *bgp_path_selection_reason2str(enum bgp_path_selection_reason reason)
 		return "Nothing to Select";
 	case bgp_path_selection_first:
 		return "First path received";
+	case bgp_path_selection_evpn_immutable:
+		return "EVPN immutable binding";
 	case bgp_path_selection_evpn_sticky_mac:
 		return "EVPN Sticky Mac";
 	case bgp_path_selection_evpn_seq:
 		return "EVPN sequence number";
 	case bgp_path_selection_evpn_lower_ip:
 		return "EVPN lower IP";
+	case bgp_path_selection_evpn_lower_mac:
+		return "EVPN lower MAC";
 	case bgp_path_selection_evpn_local_path:
 		return "EVPN local ES path";
 	case bgp_path_selection_evpn_non_proxy:

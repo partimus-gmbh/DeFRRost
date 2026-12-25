@@ -2703,6 +2703,13 @@ A received I, on an IPv4 or IPv6 route, makes the binding immutable
 (RFC 9047 section 3.2) with ``receive-immutable-flag honor``, the
 default:
 
+- The address goes to the MAC of the route, whatever the MAC Mobility
+  sequence and the static flag of routes with another MAC, and of a host
+  of this node. Those lose the address and keep their MAC. Among the
+  routes with that MAC, also those without I, the sequence decides where
+  it is. ``show bgp l2vpn evpn route`` gives the reason as ``EVPN immutable
+  binding``. The own addresses of an IRB are bound as well, so a peer's
+  route does not take them.
 - A host of this node does not take the address with another MAC. The
   kernel already keeps the NOARP entry zebra installs for a peer's
   binding against a host's ARP and neighbor advertisements, a learn that
@@ -2713,17 +2720,41 @@ default:
   9161 section 3.7). An address that is a duplicate already stays one
   until it recovers or is cleared: an EVPN-learned entry does not update
   an entry in duplicate state (section 3.7 c.1).
-- Two peer routes with I for one address and different MACs (RFC 9047
-  section 3.2 asks for the latest and an alert): BGP selects one per
-  address, by MAC Mobility sequence first, and zebra installs that one.
-  When the selection moves the address from one such route to the other,
-  zebra logs ``EC_ZEBRA_EVPN_IMMUTABLE_CONFLICT`` with the address, both
-  MACs and VTEPs, at most once a minute per bridge domain, the next
-  message counting those left out. A route that loses the selection is
-  not reported. A peer that changes its binding withdraws the old route
+- Two peer routes with I for one address and different MACs are a conflict
+  (RFC 9047 section 3.2 asks for the latest and an alert). The latest is
+  another one on each node and after a restart, so the usual order decides:
+  the static flag, the higher sequence, the lower next hop, and at the end
+  the lower MAC. A peer that changes its binding withdraws the old route
   first, which is no conflict.
 
-``ignore`` reads I as 0. A route without an address ignores I.
+  bgpd writes one line when a conflict begins, with the warning
+  ``EC_BGP_EVPN_IMMUTABLE_CONFLICT``, and one when it is over::
+
+     VNI 100: 10.0.0.5 has two immutable bindings, MAC 02:00:00:00:00:03 from VTEP 192.0.2.3 is used, MAC 02:00:00:00:00:01 from VTEP 192.0.2.2 is not
+     VNI 100: 10.0.0.5 has one immutable binding at most, MAC 02:00:00:00:00:03 is used
+
+  A bridge domain writes at most ten such lines a minute, the next one ends
+  with the number of those left out, ``(5 more not logged)``. A third MAC or
+  another winner writes no line. Where no route is left for the address, the
+  second line ends with ``no MAC is used``. ``show bgp l2vpn evpn vni 100``
+  lists the addresses with a conflict now (``immutableConflicts`` in JSON)::
+
+       Addresses with two immutable bindings:
+         10.0.0.5
+           MAC 02:00:00:00:00:03 VTEP 192.0.2.3 sequence 1, used
+           MAC 02:00:00:00:00:01 VTEP 192.0.2.2 sequence 0
+
+  The address of an anycast gateway can be in it: the other nodes with the
+  gateway announce it with I, and so does the peer that claims it. The MAC
+  of this node's own gateway is listed with them.
+
+A host of this node that lost its address to such a route has it again when
+the peer's route is gone and the host speaks. That holds after a change to
+``ignore`` as well: the kernel keeps the peer's neighbor until then.
+
+``ignore`` reads I as 0. A route without an address ignores I. The host
+routes in the tenant's VRF do not follow I: BGP selects them by the unicast
+steps.
 
 Four settings in ``evpn arp-nd-community``, at the node
 (``/services/evpn``), a domain and a bridge domain in a domain. A bridge

@@ -1542,6 +1542,15 @@ tests_bgpd_test_bgp_evpn_nlri_label_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_nlri_label_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_nlri_label_SOURCES = tests/bgpd/test_bgp_evpn_nlri_label.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_nlri_label.py
+# immutable bindings of an address: every set of paths and every sequence of two events
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_binding
+endif
+tests_bgpd_test_bgp_evpn_binding_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_binding_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_binding_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_binding_SOURCES = tests/bgpd/test_bgp_evpn_binding.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_binding.py
 # the route of a host of this node beside a peer's: every state and sequence
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_own
@@ -1796,6 +1805,35 @@ nodist_tests_bgpd_test_bgp_evpn_withdraw_ahead_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_withdraw_ahead.py
+
+# the immutable flag in the choice of an address's MAC and toward zebra
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_immutable
+endif
+tests_bgpd_test_bgp_evpn_immutable_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_immutable_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_immutable_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_immutable_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=zclient_send_message \
+	# end
+tests_bgpd_test_bgp_evpn_immutable_SOURCES = \
+	tests/bgpd/test_bgp_evpn_immutable.c \
+	tests/bgpd/test_bgp_evpn_immutable.h \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_evpn_immutable_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_immutable.py
 
 # the routes a neighbor has by the UPDATEs that were made for it
 if BGPD

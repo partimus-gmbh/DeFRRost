@@ -156,7 +156,7 @@ enum zebra_log_refs {
 	EC_ZEBRA_EVPN_RECEIVE_CONFLICT,
 	EC_ZEBRA_SVC_IRB_PEER_MISMATCH,
 	EC_ZEBRA_SVC_ARP_ND_NONE_ROUTER,
-	EC_ZEBRA_EVPN_IMMUTABLE_CONFLICT,
+	/* EC_ZEBRA_SVC_ARP_ND_NONE_ROUTER + 1 is retired, do not reuse */
 };
 
 void zebra_error_init(void);

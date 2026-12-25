@@ -1074,8 +1074,9 @@ static inline const char *zapi_srv6_sid_notify2str(enum zapi_srv6_sid_notify not
  * The ARP/ND extended community (RFC 9047) of a MAC/IP route, one byte
  * after the ESI. ZEBRA_MACIP_ADD: zebra decides whether bgpd's route
  * carries one and its flags. ZEBRA_REMOTE_MACIP_ADD: whether the peer's
- * route carried one (for a sync path: the ES peer's route) and its flags,
- * zebra decides what the neighbor is. ZEBRA_REMOTE_MACIP_ADD continues
+ * route carried one (for a sync path: the ES peer's route) and its R and O,
+ * zebra decides what the neighbor is. I is about the binding, also without
+ * the community: a route binds the address to this MAC immutably. ZEBRA_REMOTE_MACIP_ADD continues
  * with the VTEP of the peer whose route it is (the ES peer's for a sync
  * path), for zebra's reports: the VTEP before the flags is the forwarding
  * next hop, zero when the ESI is.
