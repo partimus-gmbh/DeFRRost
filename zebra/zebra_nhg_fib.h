@@ -13,6 +13,12 @@
  *   kernel took it out of its groups when it dropped it;
  * - when the members are no longer the ones named, the group is sent again.
  *
+ * A second one is for the routes that go by the group. The kernel drops them
+ * with the group, and that goes with its last member. So it has them still as
+ * long as one member stays that was in it all the time: named by the last
+ * request it took and by each one since, and not lost since. When none is
+ * left, what was asked of the kernel for a route before says nothing any more.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -30,6 +36,8 @@ struct nhg_fib_member {
 	uint16_t weight;
 	/* the member's own request when the group was sent */
 	uint64_t request;
+	/* the kernel had it in the group before this request, or took it since */
+	bool held;
 };
 
 /* The last request of an entry. */
@@ -41,6 +49,13 @@ struct nhg_fib {
 	uint16_t count;
 	/* the kernel has what the next request names already, only others are told */
 	bool skip_kernel;
+	/* the kernel refused a route by the object since it last took it */
+	bool route_refused;
+	/*
+	 * When the kernel last dropped the object, or may have, in the numbers
+	 * of the requests for routes. 0: never.
+	 */
+	uint32_t lost_at;
 };
 
 /* What zebra knows of the dataplane's object under a group's id. */
@@ -104,6 +119,19 @@ extern bool nhg_fib_names(const struct nhg_fib *fib, uint32_t id, uint64_t reque
  */
 extern bool nhg_fib_left(const struct nhg_fib *fib, const struct nhg_fib_member *members,
 			 uint16_t count, bool (*dropped)(uint32_t id));
+
+/* The members of the next request: those that were in the group all the time stay so. */
+extern void nhg_fib_hold(const struct nhg_fib *fib, struct nhg_fib_member *members, uint16_t count);
+
+/* The kernel took the last request. members: those as they are now. */
+extern void nhg_fib_taken(struct nhg_fib *fib, const struct nhg_fib_member *members,
+			  uint16_t count);
+
+/*
+ * The kernel dropped nexthops. Whether it has the group still, without a gap
+ * since it took it.
+ */
+extern bool nhg_fib_holds(struct nhg_fib *fib, bool (*dropped)(uint32_t id));
 
 #ifdef __cplusplus
 }

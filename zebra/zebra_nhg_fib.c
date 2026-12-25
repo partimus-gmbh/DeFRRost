@@ -115,3 +115,53 @@ bool nhg_fib_left(const struct nhg_fib *fib, const struct nhg_fib_member *member
 	}
 	return left == count;
 }
+
+/* The member of this id, NULL: the last request did not name it as it is. */
+static struct nhg_fib_member *named_member(const struct nhg_fib *fib,
+					   const struct nhg_fib_member *member)
+{
+	uint16_t i;
+
+	for (i = 0; i < fib->count; i++)
+		if (fib->members[i].id == member->id && fib->members[i].request == member->request)
+			return &fib->members[i];
+	return NULL;
+}
+
+void nhg_fib_hold(const struct nhg_fib *fib, struct nhg_fib_member *members, uint16_t count)
+{
+	const struct nhg_fib_member *before;
+	uint16_t i;
+
+	for (i = 0; i < count; i++) {
+		before = named_member(fib, &members[i]);
+		members[i].held = before && before->held;
+	}
+}
+
+void nhg_fib_taken(struct nhg_fib *fib, const struct nhg_fib_member *members, uint16_t count)
+{
+	struct nhg_fib_member *named;
+	uint16_t i;
+
+	/* one that was lost since is not among them, or was sent again */
+	for (i = 0; i < count; i++) {
+		named = named_member(fib, &members[i]);
+		if (named)
+			named->held = true;
+	}
+}
+
+bool nhg_fib_holds(struct nhg_fib *fib, bool (*dropped)(uint32_t id))
+{
+	bool holds = false;
+	uint16_t i;
+
+	for (i = 0; i < fib->count; i++) {
+		struct nhg_fib_member *member = &fib->members[i];
+
+		member->held = member->held && !dropped(member->id);
+		holds = holds || member->held;
+	}
+	return holds;
+}

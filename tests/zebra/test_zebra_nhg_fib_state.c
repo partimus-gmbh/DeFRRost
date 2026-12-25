@@ -304,12 +304,131 @@ static bool what_was_left(void)
 	return ok && !nhg_fib_left(&fib, others, 2, second_drops);
 }
 
+/*
+ * Whether the kernel had a group without a gap: every row of what can happen to
+ * three nexthops and to one request for the group at a time. The kernel comes
+ * to a request at any time before its answer, so the group is there for sure
+ * only when it is whether it came to it already or not.
+ */
+#define MEMBERS 3
+
+enum holding {
+	DROP,			/* the kernel drops a nexthop, one for each */
+	AGAIN = DROP + MEMBERS, /* zebra sends one again, one for each */
+	SEND = AGAIN + MEMBERS, /* zebra sends the group with those there are */
+	TAKEN,			/* the kernel took it */
+	REFUSED,		/* the kernel did not */
+	HOLDINGS,
+};
+
+#define IN_A_ROW 6
+
+struct holder {
+	struct nhg_fib fib;
+	struct nhg_fib_member sent[MEMBERS];
+	uint64_t request[MEMBERS], last; /* 0: zebra has it not */
+	bool kernel[MEMBERS];		 /* the group's in the kernel */
+	bool asked[MEMBERS];		 /* those of the request that stayed */
+	bool queued;
+	bool exact; /* nothing but losses since the request that was taken */
+};
+
+static uint32_t dropped_one;
+
+static bool one_drops(uint32_t id)
+{
+	return id == dropped_one;
+}
+
+static bool none_drops(uint32_t id)
+{
+	return false;
+}
+
+static uint16_t members_there(const struct holder *h, struct nhg_fib_member *members)
+{
+	uint16_t count = 0;
+
+	for (uint32_t i = 0; i < MEMBERS; i++)
+		if (h->request[i])
+			members[count++] = (struct nhg_fib_member){ .id = i + 1,
+								    .weight = 1,
+								    .request = h->request[i] };
+	return count;
+}
+
+static bool any_of(const bool *of)
+{
+	return of[0] || of[1] || of[2];
+}
+
+/* false: what is said after it is wrong */
+static bool holding_step(struct holder *h, unsigned int what)
+{
+	struct nhg_fib_member now[MEMBERS];
+	uint16_t count = members_there(h, now);
+	bool holds, there;
+	unsigned int i;
+
+	if (what < AGAIN) {
+		h->request[what] = 0;
+		h->kernel[what] = h->asked[what] = false;
+		dropped_one = what + 1;
+		nhg_fib_holds(&h->fib, one_drops);
+	} else if (what < SEND) {
+		h->request[what - AGAIN] = ++h->last;
+		h->exact = false;
+	} else if (what == SEND && !h->queued && count) {
+		nhg_fib_hold(&h->fib, now, count);
+		memcpy(h->sent, now, sizeof(now));
+		h->fib.members = h->sent;
+		h->fib.count = count;
+		h->fib.request = ++h->last;
+		h->queued = h->exact = true;
+		for (i = 0; i < MEMBERS; i++)
+			h->asked[i] = h->request[i];
+	} else if (what == TAKEN && h->queued) {
+		nhg_fib_taken(&h->fib, now, count);
+		memcpy(h->kernel, h->asked, sizeof(h->kernel));
+		h->queued = false;
+	} else if (what == REFUSED && h->queued) {
+		h->queued = h->exact = false;
+	}
+
+	holds = nhg_fib_holds(&h->fib, none_drops);
+	there = any_of(h->kernel) && (!h->queued || any_of(h->asked));
+	/* it may take it for gone when it is not, but not the other way round */
+	return h->exact && !h->queued ? holds == there : !holds || there;
+}
+
+static bool what_is_held(void)
+{
+	unsigned int all = 1, n, rest, i;
+
+	for (i = 0; i < IN_A_ROW; i++)
+		all *= HOLDINGS;
+	for (n = 0; n < all; n++) {
+		struct holder h = {};
+
+		/* it begins with three nexthops the kernel took */
+		for (i = AGAIN; i < SEND; i++)
+			holding_step(&h, i);
+		for (i = 0, rest = n; i < IN_A_ROW; i++, rest /= HOLDINGS)
+			if (!holding_step(&h, rest % HOLDINGS)) {
+				printf("  not so: row %u, step %u\n", n, i);
+				return false;
+			}
+	}
+	return true;
+}
+
 int main(int argc, char **argv)
 {
 	report("every event in every state", every_event());
 	report("every two events in every state", every_two_events());
 	report("a request names ids, weights and requests", what_was_named());
 	report("what is left of a request is known", what_was_left());
+	report("a group that went and came again does not count as held", what_is_held());
 	printf("end.\n");
 	return failed;
 }

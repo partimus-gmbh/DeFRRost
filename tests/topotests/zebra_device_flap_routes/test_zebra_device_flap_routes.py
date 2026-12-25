@@ -234,6 +234,172 @@ def test_device_is_set_down_and_loses_its_addresses(router):
         router.cmd_raises(keep % 1)
 
 
+def _kernel_devices(router, prefix):
+    "The devices the kernel's route to prefix goes by, with a live nexthop"
+
+    def show(what):
+        return json.loads(router.cmd_raises("ip -j " + what))
+
+    def devices_of(ident):
+        return [
+            device
+            for shown in show("nexthop show id %d" % ident)
+            for device in (
+                [
+                    found
+                    for member in shown["group"]
+                    for found in devices_of(member["id"])
+                ]
+                if "group" in shown
+                else [shown["dev"]]
+            )
+        ]
+
+    devices = []
+    option = "-6" if _family(prefix) == "ipv6" else "-4"
+    for route in show("%s route show %s" % (option, prefix)):
+        if "nhid" in route:
+            devices += devices_of(route["nhid"])
+            continue
+        devices += [
+            nexthop["dev"]
+            for nexthop in route.get("nexthops", [route])
+            if not {"dead", "linkdown"} & set(nexthop.get("flags", []))
+        ]
+    return sorted(devices)
+
+
+@each_router
+def test_worse_route_takes_over(router):
+    """The route of one daemon goes with its device, and the worse one of
+    another daemon has a device: it takes its place, until the device is back"""
+    prefix, address = "203.0.113.4/32", "203.0.113.4"
+    link = ROUTERS[router.name]
+    eth0, eth1 = ("%s-eth%d" % (router.name, port) for port in range(2))
+    get_topogen().gears["peer"].cmd_raises("ip addr replace %s dev lo" % prefix)
+
+    def goes_by():
+        zebra = _zebra_has(router, prefix)
+        return {"zebra": zebra, "kernel": _kernel_devices(router, prefix)}
+
+    router.vtysh_cmd("sharp install routes %s nexthop 10.0.%d.2 1" % (address, link))
+    better, worse = ({"zebra": True, "kernel": [device]} for device in (eth0, eth1))
+    _, got = topotest.run_and_expect(goes_by, better, count=30, wait=1)
+    assert got == better, "the better route is there: %s" % got
+
+    router.cmd_raises("ip link set %s down" % eth0)
+    topotest.expect_within(goes_by, worse, SOON, "the worse route, device down")
+    assert _reaches(router, address)
+    router.cmd_raises("ip link set %s up" % eth0)
+    topotest.expect_within(goes_by, better, SOON, "the better route, device up again")
+    topotest.expect_within(
+        lambda: _missing(router), {}, SOON, "missing routes, device up again"
+    )
+
+
+@pytest.mark.parametrize("name", ["r1"])
+def test_group_gets_its_nexthop_back(router):
+    """The kernel takes a nexthop out of a group with its device, and refuses it
+    when the device is up without the gateway's subnet. It is in the group again
+    when the address is back, and the route stays when the other device goes"""
+    tgen = get_topogen()
+    prefix, address = "2001:db8:100::4/128", "2001:db8:100::4"
+    link = ROUTERS[router.name]
+    devices = ["%s-eth%d" % (router.name, port) for port in range(2)]
+    subnets = ["2001:db8:3%d::" % (link + port) for port in range(2)]
+    keep = "sysctl -w net.ipv6.conf.all.keep_addr_on_down=%d"
+
+    def add(port):
+        router.cmd_raises(
+            "ip addr add %s1/64 dev %s nodad" % (subnets[port], devices[port])
+        )
+
+    def goes_by():
+        zebra = _zebra_has(router, prefix)
+        return {"zebra": zebra, "kernel": _kernel_devices(router, prefix)}
+
+    peer = tgen.gears["peer"]
+    peer.cmd_raises("ip addr replace %s dev lo" % prefix)
+    for port in range(2):
+        peer.cmd_raises(
+            "ip addr replace %s2/64 dev peer-eth%d nodad"
+            % (subnets[port], link - 1 + port)
+        )
+        add(port)
+    router.vtysh_cmd("sharp install routes %s nexthop-group both6 1" % address)
+    both, first, second = (
+        {"zebra": True, "kernel": by} for by in (devices, devices[:1], devices[1:])
+    )
+    _, got = topotest.run_and_expect(goes_by, both, count=30, wait=1)
+    assert got == both, "the route over both: %s" % got
+
+    router.cmd_raises(keep % 0)
+    try:
+        router.cmd_raises("ip link set %s down" % devices[0])
+        topotest.expect_within(goes_by, second, SOON, "the first device is down")
+        router.cmd_raises("ip link set %s up" % devices[0])
+        topotest.expect_within(
+            lambda: _missing(router), {}, SOON, "missing routes, device up again"
+        )
+        assert goes_by() == second, "the route without the address"
+        add(0)
+        topotest.expect_within(goes_by, both, SOON, "the address is back")
+        router.cmd_raises("ip link set %s down" % devices[1])
+        topotest.expect_within(goes_by, first, SOON, "the second device is down")
+        assert _reaches(router, address)
+        router.cmd_raises("ip link set %s up" % devices[1])
+        add(1)
+        topotest.expect_within(goes_by, both, SOON, "all is back")
+    finally:
+        router.cmd_raises(keep % 1)
+        router.vtysh_cmd("sharp remove routes %s 1" % address)
+        for port in range(2):
+            router.cmd_raises(
+                "ip addr del %s1/64 dev %s" % (subnets[port], devices[port])
+            )
+            peer.cmd_raises(
+                "ip addr del %s2/64 dev peer-eth%d" % (subnets[port], link - 1 + port)
+            )
+
+
+@each_router
+def test_subnet_route_comes_back_after_the_device(router):
+    """The address is there without a prefix route, somebody writes the route
+    of the subnet, and again when the device has long been up"""
+    peer = get_topogen().gears["peer"]
+    link = ROUTERS[router.name]
+    device = router.name + "-eth0"
+    subnet = "2001:db8:2%d::" % link
+    prefix, address = "2001:db8:100::5/128", "2001:db8:100::5"
+    write = "ip -6 route add %s/64 dev %s" % (subnet, device)
+
+    def has_route():
+        return {
+            "zebra": _zebra_has(router, prefix),
+            "kernel": _kernel_has(router, prefix),
+        }
+
+    peer.cmd_raises("ip addr replace %s dev lo" % prefix)
+    peer.cmd_raises("ip addr add %s2/64 dev peer-eth%d nodad" % (subnet, link - 1))
+    router.cmd_raises(
+        "ip addr add %s1/64 dev %s nodad noprefixroute" % (subnet, device)
+    )
+    router.cmd_raises(write)
+    router.vtysh_cmd("sharp install routes %s nexthop %s2 1" % (address, subnet))
+    there = {"zebra": True, "kernel": True}
+    _, got = topotest.run_and_expect(has_route, there, count=30, wait=1)
+    assert got == there, "the route to %s: %s" % (prefix, got)
+
+    router.cmd_raises("ip link set %s down && ip link set %s up" % (device, device))
+    topotest.expect_within(
+        lambda: _missing(router), {}, SOON, "missing routes, device up again"
+    )
+    assert has_route() == {"zebra": False, "kernel": False}, "without the subnet"
+    router.cmd_raises(write)
+    topotest.expect_within(has_route, there, SOON, "the subnet's route is back")
+    assert _reaches(router, address)
+
+
 @each_router
 def test_address_comes_back_after_the_device(router):
     """A route whose gateway is in the subnet of an address that zebra does

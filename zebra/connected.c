@@ -26,6 +26,7 @@
 #include "zebra/connected_rules.h"
 #include "zebra/rtadv.h"
 #include "zebra/zebra_mpls.h"
+#include "zebra/zebra_nhg.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_trace.h"
@@ -130,6 +131,17 @@ static struct connected_routes connected_routes_of(const struct connected *ifc,
 }
 
 /*
+ * The gateways of a subnet of ifp can be reached now. The groups that go on
+ * without one of them get it back, the routes by it are asked for.
+ */
+static void connected_subnet_comes(struct interface *ifp)
+{
+	if (if_is_operative(ifp))
+		zebra_interface_nhg_reinstall(ifp);
+	rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
+}
+
+/*
  * An address of ifp changed. The RIB hears of what is other than before, and
  * hears of a connected or local route from nowhere else.
  */
@@ -152,7 +164,7 @@ static void connected_routes_changed(struct interface *ifp, struct connected_rou
 	 */
 	if (subnet && after->subnet_from &&
 	    !(after->subnet.family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&after->subnet.u.prefix6)))
-		rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
+		connected_subnet_comes(ifp);
 	if (host)
 		connected_route_tell(ifp, ZEBRA_ROUTE_LOCAL, &after->host, after->host_from, 0);
 
@@ -504,9 +516,20 @@ enum connected_kernel_route connected_kernel_route_comes(vrf_id_t vrf_id, uint32
 							 const struct prefix *p,
 							 const struct nexthop *nh)
 {
+	enum connected_kernel_route what;
+	struct interface *ifp;
+	ifindex_t ifindex;
+
 	if (!connected_table(vrf_id, table_id))
 		return CONNECTED_KERNEL_KEEP;
-	return connected_kernel_route(vrf_lookup_by_id(vrf_id), p, connected_route_ifindex(nh));
+
+	ifindex = connected_route_ifindex(nh);
+	what = connected_kernel_route(vrf_lookup_by_id(vrf_id), p, ifindex);
+	ifp = ifindex ? if_lookup_by_index(ifindex, vrf_id) : NULL;
+	/* that of an address comes with it, any other brings its subnet by itself */
+	if (ifp && what != CONNECTED_KERNEL_DROP)
+		connected_subnet_comes(ifp);
+	return what;
 }
 
 /*
@@ -581,7 +604,9 @@ void connected_delete_ipv4(struct interface *ifp, int flags,
 	if (!if_has_connected_with_family(ifp, AF_INET)) {
 		struct zebra_if *zif = ifp->info;
 
-		zif->ipv4_lost = true;
+		/* of a device that is down they are gone already */
+		if (if_is_up(ifp))
+			zif->ipv4_lost_at = zebra_router_get_next_sequence();
 		rib_update(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED, ZEBRA_ROUTE_ALL);
 	}
 }

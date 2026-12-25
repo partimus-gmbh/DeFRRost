@@ -15,6 +15,7 @@ those: the kernel routes through other interfaces stay, including a kernel
 route for the same prefix and metric through another interface.
 """
 
+import json
 import os
 import sys
 from functools import partial
@@ -170,6 +171,74 @@ def test_two_paths_end_with_the_last():
     r1.cmd_raises("ip link set dev dummy9 down")
     expect_interfaces(r1, prefix, [], "with both down")
     expect_interfaces(r1, beside, [], "with both down")
+
+
+def kernel_has(r1, prefix):
+    return bool(json.loads(r1.cmd_raises("ip -j route show {}".format(prefix))))
+
+
+# what happens between the loss of a's address and the loss of b's link, and
+# whether a's path is alive after it
+@pytest.mark.parametrize(
+    "between,alive",
+    [
+        ("nothing", False),
+        ("replaced by the same", False),
+        ("replaced by another", True),
+        ("another address", True),
+        ("link down and up", True),
+        ("given then", True),
+    ],
+)
+def test_two_paths_lost_one_after_the_other(between, alive):
+    """A path is dead from the loss of the last IPv4 address on, until an address
+    or the link comes back. A path given without an address is alive, also one of a
+    route that replaces another, unless it is the very same route. The kernel tells
+    of none of it, and drops the route with the last path that is alive"""
+    r1 = get_topogen().gears["r1"]
+    number = len(test_two_paths_lost_one_after_the_other.runs) + 1
+    test_two_paths_lost_one_after_the_other.runs.append(between)
+    prefix = "10.99.20.{}/32".format(number)
+    a, b = "a{}".format(number), "b{}".format(number)
+    address = "10.11.{}.1/24".format(number)
+
+    create_interface(r1, a, address)
+    create_interface(r1, b, "10.12.{}.1/24".format(number))
+    paths = "{} metric 100 nexthop dev {} nexthop dev {}".format(prefix, a, b)
+    if between != "given then":
+        r1.cmd_raises("ip route add " + paths)
+        expect_interfaces(r1, prefix, [a, b], "with both paths")
+
+    r1.cmd_raises("ip address del {} dev {}".format(address, a))
+    if between == "replaced by the same":
+        r1.cmd_raises("ip route replace " + paths)
+    elif between == "replaced by another":
+        r1.cmd_raises("ip route replace " + paths.replace("metric", "mtu 1400 metric"))
+    elif between == "another address":
+        r1.cmd_raises("ip address add 10.13.{}.1/24 dev {}".format(number, a))
+    elif between == "link down and up":
+        r1.cmd_raises("ip link set dev {} down".format(a))
+        r1.cmd_raises("ip link set dev {} up".format(a))
+    elif between == "given then":
+        r1.cmd_raises("ip route add " + paths)
+    # what comes later is through the queue later
+    mark = "10.99.21.{}/32".format(number)
+    r1.cmd_raises("ip route add {} dev {}".format(mark, b))
+    expect_interfaces(r1, mark, [b], "after the first loss")
+    assert kernel_route_interfaces(r1, prefix) == [a, b]
+    assert kernel_has(r1, prefix)
+
+    r1.cmd_raises("ip link set dev {} down".format(b))
+    expect_interfaces(r1, mark, [], "with {} down".format(b))
+    assert kernel_has(r1, prefix) == alive, "what the kernel does"
+    expect_interfaces(
+        r1, prefix, [a, b] if alive else [], "with {} down, {}".format(b, between)
+    )
+    r1.cmd_raises("ip link del {}".format(a))
+    r1.cmd_raises("ip link del {}".format(b))
+
+
+test_two_paths_lost_one_after_the_other.runs = []
 
 
 def test_memory_leak():
