@@ -2325,6 +2325,10 @@ static uint32_t rows_right(const struct sys *s, unsigned int e)
 		rows |= ROW(NOT_BRIDGED);
 	if (known && bridge && !vxlan)
 		rows |= ROW(NO_VXLAN);
+	/* one that nobody can place could be in the bridge */
+	for (d = 1; known && bridge && !vxlan && d < MDL_DEVS; d++)
+		if (s->heard.links[d].kind == MDL_VXLAN && s->unplaced[d])
+			rows |= ROW(NOT_KNOWN);
 	if (es->bypass)
 		rows |= ROW(BYPASS);
 	else if (es->peer_count > MDL_PEERS_FILTERED)
@@ -2369,7 +2373,6 @@ static enum zevpn_dp_state state_of(unsigned int kind)
 		return ZEVPN_DP_UNKNOWN;
 	case ZEVPN_DP_REASON_NOT_BRIDGED:
 	case ZEVPN_DP_REASON_NO_VXLAN:
-	case ZEVPN_DP_REASON_BYPASS:
 		return ZEVPN_DP_NONE;
 	}
 	return ZEVPN_DP_NOT_ENFORCED;

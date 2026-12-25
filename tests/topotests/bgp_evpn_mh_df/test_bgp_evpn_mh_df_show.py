@@ -14,7 +14,8 @@ What zebra says of the tc filters of an all-active Ethernet segment
   of others, the devices under a hold and the indexes.
 - A filter of somebody else at a hook makes the state "unknown", one that keeps
   a filter of zebra's out "not enforced". Both name it.
-- A port in no bridge and one in bypass need no filter, and have none.
+- A port in no bridge needs no filter, and has none. One in bypass has none
+  either, and the state is "not enforced": its frames reach the VXLAN device.
 - An interface with a segment's configuration that is no bond is named.
 """
 
@@ -271,7 +272,7 @@ def test_a_port_in_bypass():
     text = "configure terminal\ninterface %s\n%s evpn mh bypass\n"
     config(leaf, text % (ES_IF, ""))
     try:
-        state_is(leaf, ("none", "bypass"))
+        state_is(leaf, ("not enforced", "bypass"))
         filters_are(leaf, [])
     finally:
         config(leaf, text % (ES_IF, " no"))
