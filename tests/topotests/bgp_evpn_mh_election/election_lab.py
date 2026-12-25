@@ -33,7 +33,7 @@ import time
 import pytest
 from lib import evpn_wire as wire
 from lib import exabgp6_peer, topotest
-from lib.evpn_df_election import HIGHEST, HRW, LOWEST, MODULO, elect, say
+from lib.evpn_df_election import AC_DF, HIGHEST, HRW, LOWEST, MODULO, elect, say
 from lib.evpn_segment import segment_entry, segment_path
 from lib.mgmt_edit import edits_ok
 from lib.topogen import Topogen
@@ -386,6 +386,66 @@ def _send(tgen, node, what, args, leaves):
         settled = now
 
 
+class Stream:
+    """Broadcasts of the overlay to both leaves, one in each of vlans every so many ms,
+    and what comes out at the two ports of h1. vlans: {VLAN: VNI}."""
+
+    def __init__(self, tgen, vlans, every):
+        self.path = tgen.heard["h1"]
+        self.vlans, self.every = vlans, every
+        tgen.probes += 1
+        self.first = tgen.probes << 16
+        self.sender = tgen.gears["peer"].popen(
+            "exec python3 -I %s stream %d %d %s %s %s"
+            % (
+                shlex.quote(FRAMES),
+                self.first,
+                every,
+                PROBE,
+                ",".join("%d:%d" % pair for pair in vlans.items()),
+                " ".join(LO[name] for name in PAIR),
+            )
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.sender.send_signal(signal.SIGTERM)
+        self.sender.wait(timeout=10)
+
+    def rounds(self):
+        "{VLAN: for each round so far the ports of h1 that had it}, but for the last ones."
+        got = {vlan: {} for vlan in self.vlans}
+        last = self.first
+        with open(self.path, encoding="utf-8") as lines:
+            for line in lines:
+                words = line.split()
+                if len(words) != 3 or not line.endswith("\n"):
+                    continue
+                port, number, vlan = words[0], int(words[1]), int(words[2])
+                if number >= self.first and vlan in got:
+                    got[vlan].setdefault(number, []).append(port)
+                    last = max(last, number)
+        ends = last - max(2, 100 // self.every)
+        return {
+            vlan: [ports.get(number, []) for number in range(self.first, ends)]
+            for vlan, ports in got.items()
+        }
+
+    def steady(self, port=None):
+        """None when h1 had each round of the last second once in each VLAN, and at
+        port, if one is given. Else how many VLANs are not so."""
+        count = max(2, 1000 // self.every)
+        bad = 0
+        for rounds in self.rounds().values():
+            end = rounds[-count:]
+            bad += len(end) < count or any(
+                len(ports) != 1 or port not in (None, ports[0]) for ports in end
+            )
+        return bad or None
+
+
 def openings(tgen, names=PAIR):
     "{(leaf, host): the VLANs whose broadcast from the overlay leaves the port}."
     vnis = ",".join("%d:%d" % pair for pair in VNI.items())
@@ -478,10 +538,10 @@ def elected(members, segment=ONE, numbers=None, ranges=()):
 
 
 def own_say(name, segment=ONE, algorithm=None, preference=None):
-    "The communities of a leaf with these settings."
+    "The communities of a leaf with these settings, it says AC-DF by default."
     if preference is None:
         preference = PREFERENCE[segment][name]
-    return [say(ALGORITHM[algorithm], 0, preference)]
+    return [say(ALGORITHM[algorithm], AC_DF, preference)]
 
 
 def said(body):

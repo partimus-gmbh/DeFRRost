@@ -10,18 +10,22 @@ Broadcasts that each say their VLAN, to see which port lets which VLAN out.
     vlan_frames.py listen FILE PORT...
     vlan_frames.py vxlan TAG SOURCE VLAN:VNI,... LEAF...
     vlan_frames.py tagged TAG PORT VLAN,...
+    vlan_frames.py stream TAG EVERY SOURCE VLAN:VNI,... LEAF...
 
 listen writes one line "PORT TAG VLAN" for each such frame that comes in at a
 PORT, until SIGTERM. vxlan sends one broadcast in each VNI straight to the VXLAN
 device of each LEAF, as a VTEP with the address SOURCE. tagged sends one from
-PORT in each VLAN.
+PORT in each VLAN. stream is vxlan every EVERY ms until SIGTERM, each round with the
+next TAG: how many rounds a host got twice, or not at all, is a time.
 """
 
 import errno
+import itertools
 import select
 import socket
 import struct
 import sys
+import time
 
 MAGIC = b"FRR-vlan"
 BODY = struct.Struct("!8sIH")
@@ -63,13 +67,21 @@ def listen(path, *ports):
 
 
 def vxlan(tag, source, vlans, *leaves):
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind((source, 0))
-    for leaf in leaves:
-        for pair in vlans.split(","):
-            vlan, vni = map(int, pair.split(":"))
-            header = struct.pack("!II", 0x08000000, vni << 8)
-            sock.sendto(header + frame(int(tag), vlan, False), (leaf, 4789))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind((source, 0))
+        for leaf in leaves:
+            for pair in vlans.split(","):
+                vlan, vni = map(int, pair.split(":"))
+                header = struct.pack("!II", 0x08000000, vni << 8)
+                sock.sendto(header + frame(int(tag), vlan, False), (leaf, 4789))
+
+
+def stream(tag, every, source, vlans, *leaves):
+    due = time.monotonic()
+    for number in itertools.count(int(tag)):
+        vxlan(number, source, vlans, *leaves)
+        due += int(every) / 1000
+        time.sleep(max(0, due - time.monotonic()))
 
 
 def tagged(tag, port, vlans):
@@ -80,4 +92,6 @@ def tagged(tag, port, vlans):
 
 
 if __name__ == "__main__":
-    {"listen": listen, "vxlan": vxlan, "tagged": tagged}[sys.argv[1]](*sys.argv[2:])
+    {"listen": listen, "vxlan": vxlan, "tagged": tagged, "stream": stream}[sys.argv[1]](
+        *sys.argv[2:]
+    )

@@ -10,6 +10,7 @@ are there, as soon as one node of the segment says so (AC-DF, RFC 8584 section 4
 election_lab.py for the topology.
 """
 
+import collections
 import ipaddress
 import json
 import os
@@ -17,6 +18,7 @@ import sys
 
 import pytest
 from lib import topotest
+from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.evpn_df_election import HIGHEST, MODULO, say
 from lib.mgmt_edit import edit_ok, edits_ok
 
@@ -24,12 +26,13 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 import election_lab as lab
-from election_lab import ALL, LO, NONE, ONE, OTHER, PAIR, SOON, SROS1, VLANS
+from election_lab import ALL, ASN, LO, NONE, ONE, OTHER, PAIR, SOON, SROS1, VLANS
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 SERVICES = "/frr-services:services"
-SEND = SERVICES + "/domain[name='dc']/evpn/multihoming/ead-evi-send"
+MULTIHOMING = SERVICES + "/domain[name='dc']/evpn/multihoming/"
+SEND = MULTIHOMING + "ead-evi-send"
 AC_DF = 0x4000
 LONE = VLANS[4]
 
@@ -183,6 +186,55 @@ def test_modulo_counts_who_has_the_vlan(tgen):
     lab.opened(tgen, {**want, **OTHER}, "modulo of those that have the VLAN")
 
 
+@pytest.mark.parametrize(
+    "influenced, send, receive",
+    (
+        (None, None, None),
+        (True, None, None),
+        (False, None, None),
+        (None, "disable", None),
+        (None, None, "disable"),
+        (True, "enable", "enable"),
+        (True, "disable", "disable"),
+        (False, "enable", "enable"),
+    ),
+)
+def test_who_says_ac_df(tgen, influenced, send, receive):
+    """The route of leaf1 has the bit unless it is set not to, or this node sends no
+    Ethernet A-D routes per EVI, or was told that the others send none."""
+    lab.start(tgen)
+    leaf = tgen.gears["leaf1"]
+    multihoming = {
+        name: value
+        for name, value in (("ead-evi-send", send), ("ead-evi-receive", receive))
+        if value
+    }
+    says = influenced is not False and "disable" not in (send, receive)
+    try:
+        if influenced is not None:
+            lab.edit_segment(leaf, ONE, **{"ac-influenced": influenced})
+        if multihoming:
+            domain = {"name": "dc", "evpn": {"multihoming": multihoming}}
+            edit_ok(
+                leaf, "merge", SERVICES, {"frr-services:services": {"domain": [domain]}}
+            )
+        topotest.expect_within(
+            lambda: lab.sent(tgen, "leaf1"),
+            [say(HIGHEST, AC_DF if says else 0, lab.PREFERENCE[ONE]["leaf1"])],
+            SOON,
+            "the route of leaf1",
+        )
+        why = lab.bgp_segment(leaf)["election"].get("acDfNotSaid")
+        assert bool(why) == (not says), why
+        lab.stays(
+            tgen, ports(NONE, ALL) if send == "disable" else ports(ALL, NONE), "one"
+        )
+    finally:
+        for name in multihoming:
+            edit_ok(leaf, "remove", MULTIHOMING + name)
+        lab.edit_segment(leaf, ONE)
+
+
 @pytest.mark.parametrize("members", (2, 3))
 @pytest.mark.parametrize("algorithm", ("preference", "modulo"))
 def test_ac_df_mismatch_is_told(tgen, algorithm, members):
@@ -254,13 +306,22 @@ def test_ac_df_mismatch_is_told(tgen, algorithm, members):
         assert "over" in lines(name)[1], lines(name)
 
 
-NEW = range(1001, 1201)
+def vid_range(first, last):
+    "As ip and bridge take it: a range has two ends."
+    return "%d-%d" % (first, last) if last > first else str(first)
 
 
-def new_vlans(tgen, vpls):
+def new_vlans(tgen, new):
     "VLANs of a commit at both leaves: their devices are there, bgpd is not told yet."
-    vids = "%d-%d" % (NEW[0], NEW[-1])
-    vnis = "%d-%d" % (NEW[0] + 5000, NEW[-1] + 5000)
+    vpls = [
+        {
+            "name": "bd%d" % vlan,
+            "domain": [{"name": "dc", "evpn": {"vni": vlan + 5000}}],
+        }
+        for vlan in new
+    ]
+    vids = vid_range(new[0], new[-1])
+    vnis = vid_range(new[0] + 5000, new[-1] + 5000)
     for name in PAIR:
         leaf = tgen.gears[name]
         lab.run(
@@ -283,10 +344,35 @@ def new_vlans(tgen, vpls):
         )
 
 
+def no_new_vlans(tgen, new):
+    for name in PAIR:
+        edits_ok(
+            tgen.gears[name],
+            [("remove", SERVICES + "/vpls[name='bd%d']" % vlan, None) for vlan in new],
+        )
+        lab.run(
+            tgen.gears[name],
+            "bridge vlan del dev %s vid %s" % (ONE.port, vid_range(new[0], new[-1])),
+            "bridge vlan del dev vxlan0 vid " + vid_range(new[0], new[-1]),
+        )
+
+
+def told(leaf, new):
+    "How many EVIs of ONE leaf has of new, and for how many it told zebra each word."
+    out = leaf.vtysh_cmd("show bgp l2vpn evpn es-evi json detail", isjson=True)
+    words = collections.Counter(
+        evi["election"].get("told")
+        for evi in out
+        if evi["esi"] == ONE.esi and evi["vni"] - 5000 in new and "election" in evi
+    )
+    return dict(words)
+
+
 def test_many_vlans_in_one_commit(tgen):
     """200 bridge domains come in one commit, on leaf1 first: leaf2 has the routes of
     leaf1 before it has the domains. It imports them, and opens none meanwhile."""
     lab.start(tgen)
+    new = range(1001, 1201)
     leaf = tgen.gears["leaf2"]
     path = os.path.join(leaf.gearlogdir, "zebra.log")
 
@@ -295,45 +381,182 @@ def test_many_vlans_in_one_commit(tgen):
             return [line for line in lines if "df-change es " + ONE.esi in line]
 
     before = len(roles())
-    vpls = [
-        {
-            "name": "bd%d" % vlan,
-            "domain": [{"name": "dc", "evpn": {"vni": vlan + 5000}}],
-        }
-        for vlan in NEW
-    ]
-    new_vlans(tgen, vpls)
-
-    def elected():
-        out = leaf.vtysh_cmd("show bgp l2vpn evpn es-evi json detail", isjson=True)
-        mine = [
-            evi for evi in out if evi["esi"] == ONE.esi and evi["vni"] >= NEW[0] + 5000
-        ]
-        done = [
-            evi
-            for evi in mine
-            if evi.get("election", {}).get("primary") == LO["leaf1"]
-            and evi["election"].get("told") == "not forwarder"
-        ]
-        return len(mine), len(done)
-
     try:
+        new_vlans(tgen, new)
         topotest.expect_within(
-            elected, (len(NEW), len(NEW)), 60, "leaf1 forwards them all"
+            lambda: told(leaf, new),
+            {"not forwarder": len(new)},
+            60,
+            "leaf1 forwards them all",
         )
         opened = [line for line in roles()[before:] if "for 0 of" not in line]
         assert not opened, "leaf2 opened some: %s" % opened
     finally:
+        no_new_vlans(tgen, new)
+
+
+def test_ad_per_es_that_the_domain_does_not_import(tgen):
+    """The Ethernet A-D per ES routes of leaf1 have a route target that leaf2 imports and
+    leaf1 itself does not: to be out is what counts for a node's own routes."""
+    lab.start(tgen)
+    target = {"as2": [{"global-admin": ASN, "local-admin": 999}]}
+    per_es = {"ead-es-route-target": target}
+    domain = {"name": "dc", "evpn": {"multihoming": per_es}}
+    imports = {"import": {**target, "auto-route-target": "always"}}
+    try:
+        edits_ok(
+            tgen.gears["leaf2"],
+            [
+                (
+                    "merge",
+                    SERVICES
+                    + "/vpls[name='bd%d']/domain[name='dc']/evpn/route-target" % vlan,
+                    {"frr-services:route-target": imports},
+                )
+                for vlan in VLANS
+            ],
+        )
+        edit_ok(
+            tgen.gears["leaf1"],
+            "merge",
+            SERVICES,
+            {"frr-services:services": {"domain": [domain]}},
+        )
+        lab.stays(tgen, ports(ALL, NONE), "leaf1 has the preference")
         for name in PAIR:
-            edits_ok(
-                tgen.gears[name],
-                [
-                    ("remove", SERVICES + "/vpls[name='%s']" % bd["name"], None)
-                    for bd in vpls
-                ],
+            out = tgen.gears[name].vtysh_cmd(
+                "show bgp l2vpn evpn es-evi json detail", isjson=True
             )
-            lab.run(
-                tgen.gears[name],
-                "bridge vlan del dev %s vid %d-%d" % (ONE.port, NEW[0], NEW[-1]),
-                "bridge vlan del dev vxlan0 vid %d-%d" % (NEW[0], NEW[-1]),
+            lacks = [
+                (evi["vni"], member["originator"])
+                for evi in out
+                if evi["esi"] == ONE.esi
+                for member in evi["election"]["members"]
+                if not member["stands"]
+            ]
+            assert not lacks, "%s: %s" % (name, lacks)
+    finally:
+        edit_ok(
+            tgen.gears["leaf1"],
+            "remove",
+            MULTIHOMING + "ead-es-route-target",
+        )
+        edits_ok(
+            tgen.gears["leaf2"],
+            [
+                (
+                    "remove",
+                    SERVICES
+                    + "/vpls[name='bd%d']/domain[name='dc']/evpn/route-target" % vlan,
+                    None,
+                )
+                for vlan in VLANS
+            ],
+        )
+
+
+@pytest.mark.parametrize("count", (1, 1000))
+def test_how_long_two_are_open(tgen, count):
+    """The port of the forwarder flaps, long after its segment came: it opens at once, and
+    the other one closes when it has the routes. The time with two, and the one with
+    none, are measured in one VLAN of count that the change is about."""
+    lab.start(tgen)
+    new = range(1001, 1001 + count)
+    leaf = tgen.gears["leaf1"]
+    host = tgen.gears["h1"]
+    try:
+        new_vlans(tgen, new)
+        for name, word in (("leaf1", "forwarder"), ("leaf2", "not forwarder")):
+            topotest.expect_within(
+                lambda at=name: told(tgen.gears[at], new), {word: count}, 120, name
             )
+
+        def flap():
+            lab.run(host, "ip link set h1-eth0 down")
+            topotest.expect_within(
+                lambda: told(tgen.gears["leaf2"], new),
+                {"forwarder": count},
+                30,
+                "leaf2",
+            )
+            lab.run(host, "ip link set h1-eth0 up")
+
+        with lab.Stream(tgen, {new[-1]: new[-1] + 5000}, 2) as stream:
+            topotest.expect_within(stream.steady, None, 20, "one of each before")
+            before = len(stream.rounds()[new[-1]])
+            flap()
+            topotest.expect_within(stream.steady, None, 30, "one of each behind it")
+            seen = [len(ports) for ports in stream.rounds()[new[-1]][before:]]
+        double = sum(count > 1 for count in seen) * stream.every
+        dark = sum(count == 0 for count in seen) * stream.every
+        told_ms = "%d VLANs: twice for %d ms, not at all for %d ms" % (
+            count,
+            double,
+            dark,
+        )
+        topotest.logger.info(told_ms)
+        print(told_ms)
+        assert double < 1500, told_ms
+        assert dark < 3000, told_ms
+        assert told(leaf, new) == {"forwarder": count}
+    finally:
+        no_new_vlans(tgen, new)
+
+
+@pytest.mark.parametrize("count", (1000,))
+def test_a_start_beside_a_forwarder(tgen, count):
+    """leaf1 starts with count VLANs on the segment and takes over from leaf2, which has
+    the lower preference. Each of them opens when leaf2 has the routes for it: none is
+    open at both, however long the routes of all take."""
+    lab.start(tgen)
+    new = range(1001, 1001 + count)
+    ports = {name: "h1-eth%d" % at for at, name in enumerate(PAIR)}
+    stopped = False
+    try:
+        new_vlans(tgen, new)
+        for name, word in (("leaf1", "forwarder"), ("leaf2", "not forwarder")):
+            topotest.expect_within(
+                lambda at=name: told(tgen.gears[at], new), {word: count}, 120, name
+            )
+        kill_router_daemons(tgen, "leaf1", ["bgpd", "zebra"], save_config=False)
+        stopped = True
+        topotest.expect_within(
+            lambda: told(tgen.gears["leaf2"], new), {"forwarder": count}, 60, "leaf2"
+        )
+        with lab.Stream(tgen, {vlan: vlan + 5000 for vlan in new}, 250) as stream:
+            topotest.expect_within(
+                lambda: stream.steady(ports["leaf2"]), None, 60, "leaf2 forwards all"
+            )
+            before = len(stream.rounds()[new[0]])
+            start_router_daemons(tgen, "leaf1", ["zebra", "bgpd"])
+            stopped = False
+            topotest.expect_within(
+                lambda: stream.steady(ports["leaf1"]), None, 180, "leaf1 forwards all"
+            )
+            seen = {vlan: got[before:] for vlan, got in stream.rounds().items()}
+        opened = {
+            vlan: next(at for at, had in enumerate(got) if ports["leaf1"] in had)
+            for vlan, got in seen.items()
+        }
+        double = [
+            vlan for vlan, got in seen.items() if any(len(had) > 1 for had in got)
+        ]
+        dark = max(sum(not had for had in got) for got in seen.values())
+        result = (
+            "%d VLANs: leaf1 opened the first %d ms behind its start and the last %d ms, "
+            "%d VLANs were open at both, one was dark for %d ms at most"
+            % (
+                count,
+                min(opened.values()) * stream.every,
+                max(opened.values()) * stream.every,
+                len(double),
+                dark * stream.every,
+            )
+        )
+        topotest.logger.info(result)
+        print(result)
+        assert not double, result
+    finally:
+        if stopped:
+            start_router_daemons(tgen, "leaf1", ["zebra", "bgpd"])
+        no_new_vlans(tgen, new)

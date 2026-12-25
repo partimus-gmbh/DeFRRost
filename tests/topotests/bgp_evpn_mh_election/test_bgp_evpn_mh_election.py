@@ -16,7 +16,7 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.evpn_df_election import HIGHEST, HRW, LOWEST, MODULO, say
+from lib.evpn_df_election import AC_DF, HIGHEST, HRW, LOWEST, MODULO, say
 from lib.evpn_segment import no_segment_ok
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -226,7 +226,7 @@ def test_a_mismatch_is_told(tgen):
         )
         assert all(word in lines[-1] for word in words), lines[-1]
 
-    lab.announce(tgen, *lab.member(lab.recorded_route(recorded.PREFERENCE)))
+    lab.announce(tgen, *lab.member(lab.recorded_route(recorded.PREFERENCE_NO_AC_DF)))
     joined(tgen, SROS1)
     topotest.expect_within(
         lambda: shown(SROS1, "AC-DF"), None, SOON, "the bit is shown"
@@ -239,7 +239,7 @@ def test_a_mismatch_is_told(tgen):
     }
 
     # nothing new: the same UPDATE once more, and our port for a moment
-    lab.say_again(tgen, recorded.PREFERENCE)
+    lab.say_again(tgen, recorded.PREFERENCE_NO_AC_DF)
     host = tgen.gears["h1"]
     lab.run(host, "ip link set h1-eth0 down")
     lab.opened(tgen, both(NONE, ALL), "leaf1's port is down")
@@ -252,7 +252,7 @@ def test_a_mismatch_is_told(tgen):
         lambda: shown(SROS1, "modulo"), None, SOON, "the algorithm is shown"
     )
     told(2, SROS1, "modulo")
-    lab.announce(tgen, *lab.member(lab.recorded_route(recorded.PREFERENCE_NO_AC_DF)))
+    lab.announce(tgen, *lab.member(lab.recorded_route(recorded.PREFERENCE)))
     topotest.expect_within(
         lambda: "mismatch" in lab.bgp_segment(leaf), False, SOON, "all say the same"
     )
@@ -260,11 +260,11 @@ def test_a_mismatch_is_told(tgen):
 
 
 def test_what_our_routes_say(tgen):
-    "With nothing set but the preference: algorithm 2, no capability, the preference."
+    "With nothing set but the preference: algorithm 2, AC-DF, the preference."
     lab.start(tgen)
     for name in PAIR:
         for segment in (ONE, lab.TWO):
-            want = [say(HIGHEST, 0, lab.PREFERENCE[segment][name])]
+            want = [say(HIGHEST, AC_DF, lab.PREFERENCE[segment][name])]
             topotest.expect_within(
                 lambda at=(name, segment): lab.sent(tgen, *at),
                 want,

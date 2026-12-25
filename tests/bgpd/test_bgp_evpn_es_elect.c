@@ -216,6 +216,9 @@ static void settled(void)
 
 /* df: what the entry has in df-election, NULL: there is no entry */
 static const char *df = "";
+/* whether this node says that the A-D routes count, "": it is unset */
+static const char *ac_influenced = "";
+#define AC_OFF "\"ac-influenced\":false"
 static uint32_t evi[EVIS];
 /* the entries of other segments, behind the one of the segment */
 static char beside[512];
@@ -238,8 +241,8 @@ static bool configured(const char *is)
 	if (df)
 		snprintfrr(entry, sizeof(entry),
 			   ",\"ethernet-segment\":[{\"name\":\"z\",\"esi\":\"" ESI
-			   "\",\"df-election\":{%s}}%s]",
-			   df, beside);
+			   "\",\"df-election\":{%s%s%s}}%s]",
+			   ac_influenced, ac_influenced[0] && df[0] ? "," : "", df, beside);
 	snprintfrr(json, sizeof(json),
 		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],\"vpls\":[%s%s%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
 		   "\",\"neighbor\":[{\"address\":\"" NEIGHBOR
@@ -374,6 +377,76 @@ static void node_goes(const char *originator)
 	nlri.length = stream_get_endp(s);
 	given("the EVPN NLRI of a withdrawal parses",
 	      bgp_nlri_parse(from, NULL, &nlri, true) == BGP_NLRI_PARSE_OK);
+	settled();
+}
+
+/* in place of the number of an EVI */
+#define PER_ES EVIS
+
+static void put_ad_nlri(struct stream *s, const char *originator, int i)
+{
+	struct in_addr addr;
+
+	inet_pton(AF_INET, originator, &addr);
+	stream_putc(s, BGP_EVPN_AD_ROUTE);
+	stream_putc(s, 8 + ESI_BYTES + 4 + 3);
+	stream_putw(s, 1);
+	stream_put_in_addr(s, &addr);
+	stream_putw(s, i == PER_ES ? 1 : vnis[i]);
+	stream_put(s, &segment, ESI_BYTES);
+	stream_putl(s, i == PER_ES ? BGP_EVPN_AD_ES_ETH_TAG : BGP_EVPN_AD_EVI_ETH_TAG);
+	stream_put3(s, i == PER_ES ? 0 : vnis[i]);
+}
+
+/* A node has an A-D route of the segment, or withdraws it: for the EVI i, or per ES. */
+static void node_route(const char *originator, int i, bool there)
+{
+	struct bgp_nlri nlri = { .afi = AFI_L2VPN, .safi = SAFI_EVPN }, withdraw = {};
+	struct stream *s = from->connection->curr;
+	struct in_addr nexthop;
+	struct attr attr = {};
+	size_t at;
+
+	stream_reset(s);
+	if (!there) {
+		put_ad_nlri(s, originator, i);
+		nlri.nlri = STREAM_DATA(s);
+		nlri.length = stream_get_endp(s);
+		given("the withdrawal of an A-D route parses",
+		      bgp_nlri_parse(from, NULL, &nlri, true) == BGP_NLRI_PARSE_OK);
+		settled();
+		return;
+	}
+	put_attributes(s, NULL, 0);
+	/* the route targets of the EVIs, and nothing else */
+	stream_set_endp(s, stream_get_endp(s) - 8 - 1);
+	stream_putc(s, 8 * (i == PER_ES ? EVIS : 1));
+	for (int j = 0; j < EVIS; j++)
+		if (i == j || i == PER_ES) {
+			stream_putc(s, ECOMMUNITY_ENCODE_AS);
+			stream_putc(s, ECOMMUNITY_ROUTE_TARGET);
+			stream_putw(s, 65001);
+			stream_putl(s, vnis[j]);
+		}
+	stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_EXTLEN);
+	stream_putc(s, BGP_ATTR_MP_REACH_NLRI);
+	at = stream_get_endp(s);
+	stream_putw(s, 0);
+	stream_putw(s, IANA_AFI_L2VPN);
+	stream_putc(s, IANA_SAFI_EVPN);
+	inet_pton(AF_INET, originator, &nexthop);
+	stream_putc(s, 4);
+	stream_put_in_addr(s, &nexthop);
+	stream_putc(s, 0);
+	put_ad_nlri(s, originator, i);
+	stream_putw_at(s, at, stream_get_endp(s) - at - 2);
+	nlri.length = 0;
+	given("the attributes of an A-D route parse",
+	      bgp_attr_parse(from->connection, &attr, stream_get_endp(s), &nlri, &withdraw,
+			     false) == BGP_ATTR_PARSE_PROCEED);
+	given("the A-D route parses",
+	      nlri.length && bgp_nlri_parse(from, &attr, &nlri, false) == BGP_NLRI_PARSE_OK);
+	bgp_attr_unintern_sub(&attr);
 	settled();
 }
 
@@ -513,7 +586,14 @@ static void start_over(void)
 	one_domain = false;
 	node_goes(ABOVE);
 	node_goes(OTHER);
+	for (int i = 0; i < EVIS; i++) {
+		node_route(ABOVE, i, false);
+		node_route(OTHER, i, false);
+	}
+	node_route(ABOVE, PER_ES, false);
+	node_route(OTHER, PER_ES, false);
 	given("the entry with the defaults", configured(""));
+	bgp_evpn_import_finish(base);
 	port(true);
 	/* zebra says it again, a segment that ended has lost them */
 	for (int i = 0; i < EVIS; i++)
@@ -1154,6 +1234,135 @@ static bool said_behind_its_own_wait(void)
 	return zebra_heard("100 not 9, 200 not 9 | 100 forwarder 9, 200 forwarder 9") && !waits();
 }
 
+/* who counts for an EVI */
+
+static void domain_comes(int i)
+{
+	struct in_addr no_group = {};
+	struct ipaddr itself;
+
+	str2ipaddr(US, &itself);
+	given("the VNI",
+	      bgp_evpn_local_vni_add(base, vnis[i], &itself, VRF_DEFAULT, no_group, 0) == 0);
+}
+
+static bool route_says_ac_df(void)
+{
+	bool right = own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
+
+	ac_influenced = AC_OFF;
+	right &= configured("") && own_says(&(struct says){ .alg = 2, .pref = 32767 });
+	ac_influenced = "\"ac-influenced\":true";
+	right &= configured("") &&
+		 own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
+	/* one that sends or takes no A-D routes per EVI does not ask for them */
+	bgp_mh_info->enable_ead_evi_tx = false;
+	bgp_evpn_switch_ead_evi_tx();
+	settled();
+	right &= own_says(&(struct says){ .alg = 2, .pref = 32767 });
+	bgp_mh_info->enable_ead_evi_tx = true;
+	bgp_evpn_switch_ead_evi_tx();
+	bgp_mh_info->enable_ead_evi_rx = false;
+	bgp_evpn_switch_ead_evi_rx();
+	settled();
+	right &= own_says(&(struct says){ .alg = 2, .pref = 32767 });
+	bgp_mh_info->enable_ead_evi_rx = true;
+	bgp_evpn_switch_ead_evi_rx();
+	settled();
+	return right && own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
+}
+
+/* Both of its A-D routes, whichever comes first, for one EVI alone. */
+static bool counts_with_its_routes(void)
+{
+	bool right;
+
+	node_says(ABOVE, &above_us, 1, false);
+	right = elected(0, US, NULL) && elected(1, US, NULL);
+	node_route(ABOVE, 0, true);
+	right &= elected(0, US, NULL);
+	node_route(ABOVE, PER_ES, true);
+	right &= elected(0, ABOVE, US) && elected(1, US, NULL);
+	node_route(ABOVE, 1, true);
+	right &= elected(1, ABOVE, US);
+	node_route(ABOVE, 0, false);
+	right &= elected(0, US, NULL) && elected(1, ABOVE, US);
+	node_route(ABOVE, PER_ES, false);
+	return right && elected(1, US, NULL);
+}
+
+static bool counts_without_the_bit(void)
+{
+	bool right;
+
+	ac_influenced = AC_OFF;
+	right = configured("");
+	node_says(ABOVE, &above_us, 1, false);
+	right &= elected(0, ABOVE, US);
+	/* the bit of one node is enough */
+	node_says(OTHER, &(struct says){ .alg = 2, .caps = AC_DF, .pref = 7 }, 1, false);
+	return right && elected(0, US, NULL);
+}
+
+/* Without its own A-D route per EVI this node does not count either. */
+static bool counts_with_our_routes(void)
+{
+	bool right;
+
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF, .pref = 7 }, 1, false);
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	bgp_mh_info->enable_ead_evi_tx = false;
+	bgp_evpn_switch_ead_evi_tx();
+	settled();
+	right = zebra_heard("100 not 6, 200 not 7");
+	bgp_mh_info->enable_ead_evi_tx = true;
+	bgp_evpn_switch_ead_evi_tx();
+	settled();
+	return right && zebra_heard("100 forwarder 6, 200 forwarder 7") && elected(0, US, NULL);
+}
+
+static bool said_of_one_evi(void)
+{
+	node_says(ABOVE, &above_us, 1, false);
+	node_route(ABOVE, PER_ES, true);
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	node_route(ABOVE, 1, true);
+	if (!zebra_heard("200 not 7"))
+		return false;
+	node_route(ABOVE, 1, false);
+	return zebra_heard("200 forwarder 7");
+}
+
+/* Until the routes that came before are imported this node may be alone in its own eyes only. */
+static bool said_behind_the_import(void)
+{
+	bool right;
+
+	segment_comes(false);
+	given("the wait", wait_ends());
+	node_says(ABOVE, &above_us, 1, false);
+	node_route(ABOVE, PER_ES, true);
+	node_route(ABOVE, 0, true);
+	told_zebra[0] = '\0';
+	/* a new life of the domain's routes: they go, and come with a walk */
+	bgp_evpn_local_vni_del(base, vnis[0]);
+	domain_comes(0);
+	zebra_names_evi(0, 8, false);
+	settled();
+	right = !strstr(told_zebra, "100 forwarder");
+	told_zebra[0] = '\0';
+	bgp_evpn_import_finish(base);
+	settled();
+	right &= zebra_heard("100 not 8") || elected(0, ABOVE, US);
+	/* and one that nobody else has */
+	node_route(ABOVE, 0, false);
+	return right && zebra_heard("100 forwarder 8");
+}
+
 static bool said_in_two_messages(void)
 {
 	struct stream *wide = narrow_buffer(NULL);
@@ -1356,8 +1565,6 @@ static bool said_is_shown(void)
 
 static void process_start(void)
 {
-	struct in_addr no_group = {};
-	struct ipaddr itself;
 	union sockunion su;
 
 	str_to_esi(ESI, &segment);
@@ -1378,10 +1585,8 @@ static void process_start(void)
 	SET_FLAG(from->cap, PEER_CAP_AS4_RCV);
 	SET_FLAG(from->cap, PEER_CAP_AS4_ADV);
 
-	str2ipaddr(US, &itself);
 	for (int i = 0; i < EVIS; i++)
-		given("the VNI", bgp_evpn_local_vni_add(base, vnis[i], &itself, VRF_DEFAULT,
-							no_group, 0) == 0);
+		domain_comes(i);
 }
 
 static void process_stop(void)
@@ -1436,6 +1641,12 @@ int main(int argc, char **argv)
 		{ "zebra is told when a word is another one", said_when_it_changes },
 		{ "zebra is told for the life it named", said_for_the_life },
 		{ "each EVI has a wait of its own", said_behind_its_own_wait },
+		{ "the route says that A-D routes count", route_says_ac_df },
+		{ "a node counts with both its A-D routes", counts_with_its_routes },
+		{ "A-D routes count when one node says so", counts_without_the_bit },
+		{ "our own A-D routes count too", counts_with_our_routes },
+		{ "an A-D route is about one EVI", said_of_one_evi },
+		{ "an EVI waits for its import", said_behind_the_import },
 		{ "zebra is told in two messages", said_in_two_messages },
 		{ "zebra is told into the socket's buffer", said_into_the_buffer },
 		{ "the connection breaks between two EVIs", said_until_the_connection_breaks },
@@ -1454,6 +1665,7 @@ int main(int argc, char **argv)
 	zlog_target_replace(NULL, &capture);
 	process_start();
 	for (size_t i = 0; i < array_size(cases); i++) {
+		ac_influenced = "";
 		start_over();
 		check(cases[i].name, cases[i].holds());
 	}

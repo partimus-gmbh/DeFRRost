@@ -64,11 +64,11 @@ def test_preference_has_no_effect(driver, algorithm):
 @pytest.mark.parametrize(
     "algorithm, community",
     (
-        (None, "06060200000000c8"),
-        ("preference", "06060200000000c8"),
-        ("lowest-preference", "06060300000000c8"),
-        ("modulo", "0606000000000000"),
-        ("hrw", "0606010000000000"),
+        (None, "06060240000000c8"),
+        ("preference", "06060240000000c8"),
+        ("lowest-preference", "06060340000000c8"),
+        ("modulo", "0606004000000000"),
+        ("hrw", "0606014000000000"),
     ),
     ids=lambda value: value or "unset",
 )
