@@ -10,6 +10,7 @@
 #include <zebra.h>
 
 #include "lib/memory.h"
+#include "lib/printfrr.h"
 
 #include "zebra/zebra_evpn_fdb_obj.h"
 
@@ -656,6 +657,193 @@ static void test_many(void)
 	end();
 }
 
+/* ---- what the rows name goes in front ---- */
+
+enum { HOPS, GROUPS, BRIDGE, DEVICE, FRONTS };
+
+static struct {
+	struct zfdb_table table[FRONTS];
+	struct zfdb_turns turns;
+	int64_t now;
+	uint32_t requests;
+	unsigned int out;
+	bool planned;
+	/* a row of the bridge lets go of a group */
+	bool lets_go;
+	char sent[32];
+} f;
+
+static struct zfdb_key front_key(int t)
+{
+	struct zfdb_key key = {};
+
+	if (t == HOPS || t == GROUPS)
+		key.number = 1;
+	else
+		key.mac.octet[5] = 1;
+	return key;
+}
+
+static void front_kick(int t)
+{
+	const struct zfdb_key key = front_key(t);
+
+	zfdb_table_kick(&f.table[t], &key);
+}
+
+static void front_send(struct zfdb_table *table, struct zfdb_entry *entry,
+		       enum zfdb_event_kind kind)
+{
+	struct zfdb_event ev = { .kind = kind, .same = true };
+	struct zfdb_do todo;
+	int t = table - f.table;
+
+	zfdb_table_step(table, entry, &ev, &todo);
+	if (!todo.send)
+		return;
+	f.sent[strlen(f.sent)] = "hgbd"[t];
+	zfdb_table_queued(table, entry, ++f.requests);
+	if (t == BRIDGE && f.lets_go)
+		front_kick(GROUPS);
+}
+
+static bool front_is_key(const struct zfdb_key *key)
+{
+	return true;
+}
+
+static int64_t front_now(void *arg)
+{
+	return f.now;
+}
+
+static void front_wake(void *arg)
+{
+	zfdb_turns_look(&f.turns);
+}
+
+static void front_wake_at(void *arg, int64_t when)
+{
+}
+
+static unsigned int front_out(void *arg)
+{
+	return f.out;
+}
+
+static void front_plan(void *arg)
+{
+	f.planned = true;
+}
+
+static void front_begin(void)
+{
+	static const struct zfdb_kind kind = {
+		.is_key = front_is_key,
+		.make = row_make,
+		.free = row_free,
+		.step = row_step,
+		.send = front_send,
+		.waits = true,
+	};
+	/* none of the keys has a device */
+	static const struct zfdb_calls front_calls = {
+		.now = front_now,
+		.forget = call_forget,
+		.wake = front_wake,
+		.wake_at = front_wake_at,
+	};
+	static const struct zfdb_turns_calls front_turns = {
+		.out = front_out,
+		.plan = front_plan,
+	};
+
+	memset(&f, 0, sizeof(f));
+	f.now = 1;
+	for (int t = 0; t < FRONTS; t++)
+		zfdb_table_setup(&f.table[t], &kind, &front_calls, NULL);
+	f.turns = (struct zfdb_turns){
+		.calls = &front_turns,
+		.out_max = 10,
+		.bridge = &f.table[BRIDGE],
+		.device = &f.table[DEVICE],
+	};
+	zfdb_turns_things(&f.turns, &f.table[HOPS], &f.table[GROUPS]);
+}
+
+/* What was sent, each by a letter: next hops, groups, the bridge's rows, the device's */
+static void front_check(const char *name, const char *want)
+{
+	char title[128];
+	bool ok = strmatch(f.sent, want);
+
+	snprintfrr(title, sizeof(title), "in front of the rows, %s", name);
+	if (!ok)
+		printf("  got: %s, want: %s\n", f.sent, want);
+	check(title, ok);
+	for (int t = 0; t < FRONTS; t++)
+		zfdb_table_fini(&f.table[t]);
+}
+
+static void things_in_front(void)
+{
+	const struct zfdb_key row = front_key(DEVICE);
+	struct zfdb_event refused = { .kind = ZFDB_EV_ANSWER, .failed = true };
+	struct zfdb_entry *entry;
+	struct zfdb_do todo;
+
+	front_begin();
+	for (int t = FRONTS - 1; t >= 0; t--)
+		front_kick(t);
+	zfdb_turns_take(&f.turns);
+	front_check("in a turn", "hgbd");
+
+	front_begin();
+	f.out = f.turns.out_max;
+	front_kick(BRIDGE);
+	check("in front of the rows, no turn without room", !f.planned);
+	front_kick(GROUPS);
+	front_kick(HOPS);
+	check("in front of the rows, a turn without room for what they name", f.planned);
+	zfdb_turns_take(&f.turns);
+	front_check("without room for a row", "hg");
+
+	front_begin();
+	front_kick(GROUPS);
+	front_kick(HOPS);
+	zfdb_table_write(&f.table[BRIDGE], &row);
+	front_check("at a write", "hgb");
+
+	front_begin();
+	front_kick(DEVICE);
+	front_kick(GROUPS);
+	zfdb_table_send_key(&f.table[DEVICE], &row);
+	front_check("at a key that is sent now", "gd");
+
+	front_begin();
+	front_kick(DEVICE);
+	front_kick(HOPS);
+	zfdb_table_send_due(&f.table[DEVICE]);
+	front_check("at all that is due", "hd");
+
+	front_begin();
+	zfdb_table_write(&f.table[DEVICE], &row);
+	entry = zfdb_table_entry(&f.table[DEVICE], &row);
+	refused.request = entry->obj->request;
+	zfdb_table_step(&f.table[DEVICE], entry, &refused, &todo);
+	front_kick(GROUPS);
+	f.now += ZFDB_PAUSE_MAX;
+	zfdb_table_turn(&f.table[DEVICE]);
+	front_check("at the end of a pause", "dgd");
+
+	front_begin();
+	f.lets_go = true;
+	front_kick(DEVICE);
+	front_kick(BRIDGE);
+	zfdb_turns_take(&f.turns);
+	front_check("when a row lets go of a group", "bgd");
+}
+
 int main(int argc, char **argv)
 {
 	static const struct {
@@ -683,5 +871,6 @@ int main(int argc, char **argv)
 	}
 	test_group();
 	test_many();
+	things_in_front();
 	return failures ? 1 : 0;
 }
