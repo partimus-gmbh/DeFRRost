@@ -2578,10 +2578,8 @@ int zebra_evpn_neigh_del_ip(struct zebra_evpn *zevpn, const struct ipaddr *ip)
 	/* Delete this neighbor entry. */
 	zebra_evpn_neigh_del(zevpn, n);
 
-	/* see if the AUTO mac needs to be deleted */
-	if (CHECK_FLAG(zmac->flags, ZEBRA_MAC_AUTO)
-	    && !zebra_evpn_mac_in_use(zmac))
-		zebra_evpn_mac_del(zevpn, zmac);
+	/* a MAC held for its neighbors alone goes with the last, and its rows with it */
+	zebra_evpn_deref_ip2mac(zevpn, zmac);
 
 	return 0;
 }

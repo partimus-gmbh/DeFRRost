@@ -464,8 +464,10 @@ static void zebra_evpn_mac_remote_ends(struct zebra_mac *mac)
 }
 
 /*
- * Decrement neighbor refcount of MAC; uninstall and free it if
- * appropriate.
+ * A neighbor on the MAC went, or the word on one of its addresses: what that
+ * means for the MAC is said here alone. A MAC with a word of its own, bgpd's
+ * or a local host's, stays. One that is held for its neighbors goes with the
+ * last of them, its rows with the last remote one.
  */
 void zebra_evpn_deref_ip2mac(struct zebra_evpn *zevpn, struct zebra_mac *mac)
 {

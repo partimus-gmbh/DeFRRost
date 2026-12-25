@@ -5134,6 +5134,7 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 		/* Refresh entry */
 		restored = zebra_evpn_is_restored(zvtep->gr_refresh_time);
 		zvtep->gr_refresh_time = monotime(NULL);
+		zvtep->flood_chosen = true;
 
 		/* If the remote VTEP already exists check if
 		 * the flood mode has changed
@@ -5160,12 +5161,13 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 				   __func__, vtep_ip, vni, flood_control);
 
 		zvtep = zebra_evpn_vtep_add(zevpn, vtep_ip, flood_control);
-		if (zvtep)
+		if (zvtep) {
+			zvtep->flood_chosen = true;
 			zebra_evpn_vtep_install(zevpn, zvtep);
-		else
+		} else {
 			flog_err(EC_ZEBRA_VTEP_ADD_FAILED,
-				 "Failed to add remote VTEP, VNI %u zevpn %p",
-				 vni, zevpn);
+				 "Failed to add remote VTEP, VNI %u zevpn %p", vni, zevpn);
+		}
 	}
 }
 
@@ -7108,7 +7110,9 @@ void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_
 
 	zvtep = zebra_evpn_vtep_find(zevpn, &vtep_ip);
 	if (zvtep) {
-		if (!zebra_evpn_flooding_head_end(zevpn)) {
+		/* a row the settings or bgpd's choice do not want */
+		if (!zebra_evpn_flooding_head_end(zevpn) ||
+		    (zvtep->flood_chosen && zvtep->flood_control != VXLAN_FLOOD_HEAD_END_REPL)) {
 			zebra_evpn_vtep_uninstall(zevpn, &vtep_ip);
 			return;
 		}

@@ -1507,50 +1507,49 @@ void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethad
 		return;
 	}
 
-	if (n && !mac) {
-		zlog_warn(
-			"Failed to locate MAC %pEA for Neigh %pIA VNI %u upon remote MACIP DEL",
-			macaddr, ipaddr, vni);
+	/* If the remote MAC doesn't exist there is nothing more to do. */
+	if (!mac) {
+		if (n)
+			zlog_warn("Failed to locate MAC %pEA for Neigh %pIA VNI %u upon remote MACIP DEL",
+				  macaddr, ipaddr, vni);
+		else if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("Failed to locate MAC %pEA & Neigh %pIA VNI %u upon remote MACIP DEL",
+				   macaddr, ipaddr, vni);
 		return;
 	}
 
-	/* If the remote mac or neighbor doesn't exist there is nothing
-	 * more to do. Otherwise, uninstall the entry and then remove it.
+	/*
+	 * bgpd says a MAC and each of its addresses in routes of their own. The
+	 * withdrawal of an address is no word on the MAC, also where its neighbor
+	 * is gone or was never there: a MAC held for neighbors alone goes with
+	 * the last of them.
 	 */
-	if (!mac && !n) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"Failed to locate MAC %pEA & Neigh %pIA VNI %u upon remote MACIP DEL",
-				macaddr, ipaddr, vni);
+	if (ipa_len) {
+		if (n)
+			zebra_evpn_neigh_remote_uninstall(zevpn, n, mac, ipaddr);
+		else
+			zebra_evpn_deref_ip2mac(zevpn, mac);
 		return;
 	}
 
-	/* Uninstall remote neighbor or MAC. */
-	if (n)
-		zebra_evpn_neigh_remote_uninstall(zevpn, n, mac, ipaddr);
-	else {
-		/* DAD: when MAC is freeze state as remote learn event,
-		 * remote mac-ip delete event is received will result in freeze
-		 * entry removal, first fetch kernel for the same entry present
-		 * as LOCAL and reachable, avoid deleting this entry instead
-		 * use kerenel local entry to update during unfreeze time.
-		 */
-		if (zebra_evpn_mac_frozen(mac) && CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE)) {
-			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug(
-					"%s: MAC %pEA (flags 0x%x) is remote and duplicate, read kernel for local entry",
-					__func__, macaddr, mac->flags);
-			dplane_fdb_read_specific_mac(zns, zif->brslave_info.br_if, macaddr,
-						     vnip->access_vlan);
-		}
-
-		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
-			if (!ipa_len)
-				zebra_evpn_sync_mac_del(mac);
-		} else if (CHECK_FLAG(mac->flags, ZEBRA_NEIGH_REMOTE)) {
-			zebra_evpn_rem_mac_del(zevpn, mac);
-		}
+	/* DAD: when MAC is freeze state as remote learn event,
+	 * remote mac-ip delete event is received will result in freeze
+	 * entry removal, first fetch kernel for the same entry present
+	 * as LOCAL and reachable, avoid deleting this entry instead
+	 * use kerenel local entry to update during unfreeze time.
+	 */
+	if (zebra_evpn_mac_frozen(mac) && CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE)) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("%s: MAC %pEA (flags 0x%x) is remote and duplicate, read kernel for local entry",
+				   __func__, macaddr, mac->flags);
+		dplane_fdb_read_specific_mac(zns, zif->brslave_info.br_if, macaddr,
+					     vnip->access_vlan);
 	}
+
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+		zebra_evpn_sync_mac_del(mac);
+	else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE))
+		zebra_evpn_rem_mac_del(zevpn, mac);
 }
 
 /************************** EVPN BGP config management ************************/

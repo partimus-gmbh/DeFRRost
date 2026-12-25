@@ -2619,6 +2619,73 @@ static void restored_macip_first_rows(void)
 	check_restored("restored behind a MAC/IP route: the flood entry goes", "MAC neighbor");
 }
 
+/*
+ * The type-3 route of the VTEP came first and asks for no copies: the row the
+ * kernel still has goes at once, and what bgpd said of the VTEP stays.
+ */
+static void restored_flood_refused_rows(void)
+{
+	const struct zebra_vtep *zvtep;
+
+	graceful_start();
+	kernel.on = kernel.flood = true;
+	zebra_vxlan_remote_vtep_add(VRF_DEFAULT, BD_VNI, &restored_vtep, VXLAN_FLOOD_PIM_SM);
+	restore_flood();
+	zvtep = zebra_evpn_vtep_find(zebra_evpn_lookup(BD_VNI), &restored_vtep);
+	check("restored behind a type-3 route without copies: bgpd's choice stays",
+	      zvtep && zvtep->flood_control == VXLAN_FLOOD_PIM_SM ? "stays" : "overwritten",
+	      "stays");
+	check("restored behind a type-3 route without copies: the kernel's row goes at once",
+	      kernel.flood ? "there" : "gone", "gone");
+	grace_ends();
+	check_restored("restored behind a type-3 route without copies: the VTEP stays", "flood");
+}
+
+/* bgpd says the MAC by its own route */
+static void send_mac_alone(void)
+{
+	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, 0, NULL, 0, 0, 0, &restored_vtep, zero_esi,
+				 &restored_vtep);
+	queue_settle();
+}
+
+/*
+ * bgpd withdraws the MAC with its address: also without having said it, when
+ * the peer took the route back while it was still in bgpd's queue.
+ */
+static void withdraw_unsaid_address(void)
+{
+	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host,
+				 &restored_vtep);
+	queue_settle();
+}
+
+/* The sweep took the neighbor: the withdrawal of its address ends no MAC that bgpd said */
+static void address_withdrawn_swept_rows(void)
+{
+	graceful_start();
+	restore_all();
+	send_mac_alone();
+	grace_ends();
+	check_restored("the MAC said, its address not: the sweep leaves the MAC", "MAC");
+	withdraw_unsaid_address();
+	check_restored("the MAC said, its address swept and withdrawn: the MAC stays", "MAC");
+}
+
+/*
+ * The same where no neighbor was there before: a start that is not graceful. The
+ * VTEP is there by the MAC's route.
+ */
+static void address_withdrawn_unsaid_rows(void)
+{
+	graceful_start();
+	zrouter.graceful_restart = false;
+	send_mac_alone();
+	check_restored("the MAC said, its address never: the MAC is there", "flood MAC");
+	withdraw_unsaid_address();
+	check_restored("the MAC said, its address withdrawn unsaid: the MAC stays", "flood MAC");
+}
+
 /* What came after the grace is swept a second later, whatever read brought it */
 static void restored_late_rows(void)
 {
@@ -3076,7 +3143,9 @@ static struct walked {
 	 * no VTEP, so zebra never takes it in
 	 */
 	bool alone_mac, alone_rmac;
+	/* bgpd's word on the flooding to the VTEP stands, and what it chose */
 	bool flood;
+	enum vxlan_flood_control choice;
 	bool prefix;
 	/* zebra took a row in between two turns of a sweep, and the next turn came at once */
 	bool young, hurried;
@@ -3240,11 +3309,7 @@ static void withdraw_mac(void)
 	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep);
 }
 
-static bool may_withdraw_address(void)
-{
-	return walked.address;
-}
-
+/* also one that was never said, when the peer took it back while bgpd still held the word */
 static void withdraw_address(void)
 {
 	walked.address = false;
@@ -3321,10 +3386,26 @@ static void host_here(void)
 		withdraw_address();
 }
 
-static void order_say_flood(void)
+static void order_say_vtep(enum vxlan_flood_control flood)
 {
 	walked.flood = true;
-	say_flood();
+	walked.choice = flood;
+	zebra_vxlan_remote_vtep_add(VRF_DEFAULT, BD_VNI, &restored_vtep, flood);
+}
+
+static void order_say_flood(void)
+{
+	order_say_vtep(VXLAN_FLOOD_HEAD_END_REPL);
+}
+
+static void order_say_no_flood(void)
+{
+	order_say_vtep(VXLAN_FLOOD_DISABLED);
+}
+
+static void order_say_group(void)
+{
+	order_say_vtep(VXLAN_FLOOD_PIM_SM);
 }
 
 static bool may_withdraw_flood(void)
@@ -3335,6 +3416,7 @@ static bool may_withdraw_flood(void)
 static void withdraw_flood(void)
 {
 	walked.flood = false;
+	walked.choice = 0;
 	zebra_vxlan_remote_vtep_del(VRF_DEFAULT, BD_VNI, &restored_vtep);
 }
 
@@ -3448,7 +3530,7 @@ static const struct order_event mac_events[] = {
 	{ "bgpd says the MAC", may_say, say_mac },
 	{ "bgpd says the address", may_say, say_address },
 	{ "bgpd withdraws the MAC", may_withdraw_mac, withdraw_mac },
-	{ "bgpd withdraws the address", may_withdraw_address, withdraw_address },
+	{ "bgpd withdraws the address", NULL, withdraw_address },
 	{ "the device's row is deleted", may_lose_mac, lose_mac },
 	{ "the bridge's row is deleted", may_lose_bridge_mac, lose_bridge_mac },
 	{ "the neighbor is deleted", may_lose_neighbor, lose_neighbor },
@@ -3459,9 +3541,11 @@ static const struct order_event mac_events[] = {
 static const struct order_event flood_events[] = {
 	ORDER_RESTART,
 	{ "bgpd says the VTEP", NULL, order_say_flood },
+	{ "bgpd says the VTEP, no copies", NULL, order_say_no_flood },
+	{ "bgpd says the VTEP, by a group", NULL, order_say_group },
 	{ "bgpd withdraws the VTEP", may_withdraw_flood, withdraw_flood },
 	{ "bgpd says an address", may_say, say_address },
-	{ "bgpd withdraws the address", may_withdraw_address, withdraw_address },
+	{ "bgpd withdraws the address", NULL, withdraw_address },
 	{ "the flood entry is deleted", may_lose_flood, lose_flood },
 	{ "another setting of the flooding", NULL, turn_flooding },
 };
@@ -3548,6 +3632,7 @@ enum order_rule {
 	ENDED_MAC,
 	HOST_TOLD,
 	YOUNG_WAITS,
+	CHOICE_STAYS,
 	ORDER_RULES
 };
 
@@ -3558,14 +3643,20 @@ static const char *const rule_names[] = {
 	[ENDED_MAC] = "a held MAC has nothing of a peer's",
 	[HOST_TOLD] = "a host that came here is this node's",
 	[YOUNG_WAITS] = "a row read between two turns of a sweep has its second",
+	[CHOICE_STAYS] = "what bgpd chose for the flooding stays",
 };
 
 /* What holds in every state, and with ended at the end of all */
 static void order_rules(bool ended, const char **broken)
 {
 	const struct zebra_mac *mac = order_mac();
-	bool copies = zebra_evpn_flooding_head_end(zebra_evpn_lookup(BD_VNI));
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(BD_VNI);
+	const struct zebra_vtep *vtep = zebra_evpn_vtep_find(zevpn, &restored_vtep);
+	bool copies = zebra_evpn_flooding_head_end(zevpn) &&
+		      walked.choice == VXLAN_FLOOD_HEAD_END_REPL;
 
+	if (walked.flood && (!vtep || vtep->flood_control != (int)walked.choice))
+		broken[CHOICE_STAYS] = vtep ? "another choice" : "no VTEP";
 	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO) && list_isempty(mac->neigh_list))
 		broken[HELD_ALONE] = "a MAC";
 	if (mac && !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_REMOTE) &&
@@ -3881,6 +3972,12 @@ int main(int argc, char **argv)
 		 restored_flood_deleted_rows);
 	in_child("restored behind a MAC/IP route: the cases ran to their end",
 		 restored_macip_first_rows);
+	in_child("restored behind a type-3 route without copies: the cases ran to their end",
+		 restored_flood_refused_rows);
+	in_child("address withdrawn, swept: the cases ran to their end",
+		 address_withdrawn_swept_rows);
+	in_child("address withdrawn, unsaid: the cases ran to their end",
+		 address_withdrawn_unsaid_rows);
 	in_child("restored late: the cases ran to their end", restored_late_rows);
 	in_child("restored late, the timer: the cases ran to their end", restored_late_timer_rows);
 	in_child("restored late, said: the cases ran to their end", restored_late_said_rows);
