@@ -1,0 +1,205 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+What zebra shows of each VNI that is declared, whether it has an instance or
+not. zebra runs without bgpd: nothing here is asked of it.
+
+r1 declares the bridge domains
+- 100, which is served,
+- 110, which no device carries,
+- 120, which two devices carry,
+- 140, whose device is down,
+and the tenants red (L3VNI 3001, served) and blue (3002, without a VRF in the
+kernel).
+"""
+
+import json
+import os
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+sys.path.append(os.path.join(CWD, "../"))
+
+# pylint: disable=C0413
+from lib import topotest
+from lib.mgmt_edit import SERVICES, SERVICES_TOP, edits_ok
+from lib.topogen import Topogen, get_topogen
+
+pytestmark = [pytest.mark.evpn, pytest.mark.mgmtd]
+
+TRANSPORT = SERVICES + "/domain[name='dc']/transport/vxlan/admin-state"
+# each declared VNI: its kind and why it is down, None: it is up
+WANT = {
+    100: ("L2", None),
+    110: ("L2", "no-vxlan-device"),
+    120: ("L2", "ambiguous"),
+    140: ("L2", "vxlan-device-down"),
+    3001: ("L3", None),
+    3002: ("L3", "no-vrf"),
+}
+
+
+def device(vni, name=None, port=4789, vrf=None):
+    "A VXLAN device for vni in a bridge of its own."
+    name = name or "vxlan%d" % vni
+    bridge = "br" + name[5:]
+    commands = [
+        "ip link add %s type bridge stp_state 0" % bridge,
+        "ip link add %s type vxlan id %d dstport %d local 10.0.0.1 nolearning"
+        % (name, vni, port),
+        "ip link set %s master %s" % (name, bridge),
+    ]
+    if vrf:
+        commands.append("ip link set %s master %s" % (bridge, vrf))
+    return commands + ["ip link set %s up" % link for link in (bridge, name)]
+
+
+def run(router, commands):
+    router.cmd_raises("set -e; " + "; ".join(commands))
+
+
+@pytest.fixture(scope="module", name="tgen")
+def fixture_tgen(request):
+    tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
+    tgen.start_topology()
+    r1 = tgen.gears["r1"]
+    run(
+        r1,
+        ["ip link add red type vrf table 1001", "ip link set red up"]
+        + device(100)
+        + device(120)
+        + device(120, "vxlan120b", 4790)
+        + device(140)
+        + ["ip link set vxlan140 down"]
+        + device(3001, vrf="red"),
+    )
+    r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"), daemons=["zebra"])
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+@pytest.fixture(name="r1")
+def fixture_r1(tgen):
+    "A failed case stops no other one: each makes the state it needs."
+    return tgen.gears["r1"]
+
+
+def answer(router, command):
+    return json.loads(router.vtysh_cmd(command + " json"))
+
+
+def vni_list(router):
+    return {int(vni): entry for vni, entry in answer(router, "show evpn vni").items()}
+
+
+def vni_details(router):
+    entries = answer(router, "show evpn vni detail")
+    result = {entry["vni"]: entry for entry in entries}
+    assert len(result) == len(entries), "a VNI twice: %s" % entries
+    return result
+
+
+def one_by_one(router):
+    return {vni: answer(router, "show evpn vni %d" % vni) for vni in WANT}
+
+
+def word(entry):
+    "The kind and the reason of an entry, which is up without a reason."
+    up = entry.get("state") == "Up"
+    return entry.get("type"), None if up else entry.get("downReason", "no reason")
+
+
+def domain_words(router):
+    return {
+        entry["vni"]: (entry["kind"], entry.get("reason"))
+        for entry in answer(router, "show evpn domain")["instances"]
+    }
+
+
+def expect(get, want, what, limit=20):
+    topotest.expect_within(get, want, limit, what)
+
+
+def test_the_device_side_is_settled(r1):
+    "The L3VNIs, the served bridge domain and the one on two devices are known."
+
+    def known():
+        shown = vni_list(r1)
+        return {vni: vni in shown for vni in (100, 120, 140, 3001, 3002)}
+
+    expect(known, dict.fromkeys((100, 120, 140, 3001, 3002), True), "the VNIs", 60)
+
+
+def test_the_list_has_each_declared_vni(r1):
+    expect(lambda: set(vni_list(r1)), set(WANT), "the VNIs of show evpn vni")
+
+
+def test_the_details_have_each_declared_vni(r1):
+    expect(lambda: set(vni_details(r1)), set(WANT), "show evpn vni detail")
+
+
+def test_the_list_says_why_a_vni_is_down(r1):
+    expect(
+        lambda: {vni: word(entry) for vni, entry in vni_list(r1).items()},
+        WANT,
+        "show evpn vni",
+    )
+
+
+def test_one_vni_says_why_it_is_down(r1):
+    expect(
+        lambda: {vni: word(entry) for vni, entry in one_by_one(r1).items()},
+        WANT,
+        "show evpn vni N",
+    )
+
+
+def test_the_domain_has_the_same_words(r1):
+    expect(lambda: domain_words(r1), WANT, "show evpn domain")
+
+
+def test_a_device_comes_and_goes(r1):
+    "The VNI without a device gets one, and the instance goes with it again."
+    want = {**WANT, 110: ("L2", None)}
+
+    def words():
+        return {vni: word(entry) for vni, entry in vni_list(r1).items()}
+
+    run(r1, device(110))
+    try:
+        expect(lambda: word(one_by_one(r1)[110]), want[110], "110 with a device")
+        expect(words, want, "the list with it")
+    finally:
+        run(r1, ["ip link del vxlan110", "ip link del br110"])
+    expect(words, WANT, "the list without it")
+
+
+def test_the_transport_is_disabled(r1):
+    "None is served, each is declared."
+    transport = {"vxlan": {"admin-state": "disable"}}
+    domain = {"domain": [{"name": "dc", "transport": transport}]}
+    want = {vni: (kind, "transport-disabled") for vni, (kind, _) in WANT.items()}
+    edits_ok(r1, [("merge", SERVICES, {SERVICES_TOP: domain})])
+    try:
+        expect(
+            lambda: {vni: word(entry) for vni, entry in vni_list(r1).items()},
+            want,
+            "the transport is disabled",
+        )
+    finally:
+        edits_ok(r1, [("remove", TRANSPORT, None)])
+
+
+def test_memory_leak():
+    tgen = get_topogen()
+    if not tgen.is_memleak_enabled():
+        pytest.skip("Memory leak test/report is disabled")
+    tgen.report_memory_leaks()
