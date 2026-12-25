@@ -308,6 +308,10 @@ struct zebra_evpn_mh_info {
 	bool es_overlay;
 	/* the last number of a segment or of an EVI at one (evpn_df_life()) */
 	uint64_t df_numbers;
+	/* the end of the words that are kept, which are all of one session */
+	struct event *t_df_kept;
+	/* the last session of bgpd that ended, of all that did the one that came last */
+	uint32_t df_ended;
 	/*
 	 * above 0: elections tell no port, and a base that is lost keeps its
 	 * address, zebra_evpn_es_ports_release() makes up for both
@@ -424,6 +428,12 @@ extern void zebra_evpn_update_all_es(struct zebra_evpn *zevpn);
 extern void zebra_evpn_es_role_zapi(ZAPI_HANDLER_ARGS);
 extern void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number,
 				    enum evpn_df_word word, uint32_t session);
+/*
+ * The session of bgpd is over, and none of its queue is dropped yet. held: it restarts
+ * gracefully, and its words stand. Otherwise they go, but where it said that this node is
+ * alone at a segment.
+ */
+extern void zebra_evpn_es_roles_session_ends(struct zserv *client, bool held);
 /*
  * Words of an earlier session of bgpd wait to be applied. What zebra tells the
  * session of now of an EVI says whether it holds one, so that comes behind them.

@@ -5734,6 +5734,8 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 		 * next hop that waits here. Not kept, it would come behind the
 		 * cleanup below and nobody would end it.
 		 */
+		if (!client->synchronous && !client->instance)
+			zebra_evpn_es_roles_session_ends(client, kept);
 		if (!kept)
 			zebra_rib_queue_evpn_client_gone(client);
 		/*

@@ -771,6 +771,126 @@ static void say_gateway_path(struct zserv *client, const struct ethaddr *mac,
 	stream_fifo_free(fifo);
 }
 
+/* a message as an encoder left it goes through zebra's handling of commands */
+static void say(struct zserv *client, const struct stream *message)
+{
+	struct stream_fifo *fifo = stream_fifo_new();
+
+	stream_fifo_push(fifo, stream_dup(message));
+	zserv_handle_commands(client, fifo);
+	stream_fifo_free(fifo);
+}
+
+/* what the handlers of the longest messages read, while a case listens */
+static bool listens;
+static unsigned int words_read, hops_read;
+
+__typeof__(zebra_rib_queue_evpn_es_role) __real_zebra_rib_queue_evpn_es_role,
+	__wrap_zebra_rib_queue_evpn_es_role;
+
+int __wrap_zebra_rib_queue_evpn_es_role(vni_t vni, uint64_t incarnation, const esi_t *esi,
+					uint64_t number, enum evpn_df_word word,
+					const struct zserv *client)
+{
+	if (!listens)
+		return __real_zebra_rib_queue_evpn_es_role(vni, incarnation, esi, number, word,
+							   client);
+	words_read++;
+	return 0;
+}
+
+__typeof__(zapi_route_decode) __real_zapi_route_decode, __wrap_zapi_route_decode;
+
+/* the route is read, and goes no further than that */
+int __wrap_zapi_route_decode(struct stream *s, struct zapi_route *api)
+{
+	int ret = __real_zapi_route_decode(s, api);
+
+	if (!listens)
+		return ret;
+	hops_read = ret < 0 ? 0 : api->nexthop_num + api->backup_nexthop_num;
+	return -1;
+}
+
+static void hops_of(struct zapi_nexthop *hops, unsigned int count, unsigned int segs)
+{
+	for (unsigned int i = 0; i < count; i++) {
+		hops[i] = (struct zapi_nexthop){
+			.type = NEXTHOP_TYPE_IPV6_IFINDEX,
+			.ifindex = i + 1,
+			.weight = 1,
+			.label_num = MPLS_MAX_LABELS,
+			.seg_num = segs,
+		};
+		hops[i].gate.ipv6.s6_addr[15] = i;
+		if (segs)
+			SET_FLAG(hops[i].flags, ZAPI_NEXTHOP_FLAG_SEG6);
+	}
+}
+
+/*
+ * zebra takes each message that a client can send, however long: the words of so many
+ * EVIs that the client's buffer is full, and a route with as many next hops as there
+ * can be. A route that no message has room for is refused where it is made.
+ */
+static void longest_messages(void)
+{
+	static struct zapi_route route;
+	struct zclient *zclient = zclient_new(zrouter.master, &zclient_options_default, NULL, 0);
+	struct zserv *client = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	struct zapi_evpn_es_role role = { .number = 1, .word = EVPN_DF_WORD_FORWARDER };
+	struct stream *s = zclient->obuf;
+	unsigned int words = 0;
+	char name[16];
+	size_t count_at;
+
+	default_vrf();
+	listens = true;
+	zclient_create_header(s, ZEBRA_EVPN_ES_ROLE, VRF_DEFAULT);
+	stream_put(s, &segment, sizeof(segment));
+	stream_putw(s, EVPN_DF_KEEP_SEC);
+	count_at = stream_get_endp(s);
+	stream_putw(s, 0);
+	while (STREAM_WRITEABLE(s) >= ZAPI_EVPN_ES_ROLE_MAX) {
+		words++;
+		snprintfrr(name, sizeof(name), "bd%u", words);
+		zapi_evpn_name_l2(&role.name, "dc", name, "RED", words);
+		zapi_evpn_es_role_encode(s, &role);
+	}
+	stream_putw_at(s, count_at, words);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	say(client, s);
+	printf("%u words in %zu octets\n", words, stream_get_endp(s));
+	check("the length of a full buffer can be said", stream_get_endp(s) <= UINT16_MAX);
+	check("zebra reads each word of a full buffer", words > 1000 && words_read == words);
+
+	zapi_route_init(&route);
+	route.type = ZEBRA_ROUTE_BGP;
+	route.safi = SAFI_UNICAST;
+	route.prefix.family = AF_INET6;
+	SET_FLAG(route.message, ZAPI_MESSAGE_NEXTHOP);
+	route.nexthop_num = MULTIPATH_NUM;
+	hops_of(route.nexthops, MULTIPATH_NUM, 0);
+	check("a route with all next hops and labels is made",
+	      zapi_route_encode(ZEBRA_ROUTE_ADD, s, &route) == 0);
+	say(client, s);
+	printf("%zu octets\n", stream_get_endp(s));
+	check("zebra reads each of its next hops", hops_read == MULTIPATH_NUM);
+
+	SET_FLAG(route.message, ZAPI_MESSAGE_BACKUP_NEXTHOPS);
+	route.backup_nexthop_num = MULTIPATH_NUM;
+	hops_of(route.nexthops, MULTIPATH_NUM, SRV6_MAX_SEGS);
+	hops_of(route.backup_nexthops, MULTIPATH_NUM, SRV6_MAX_SEGS);
+	check("a route that no message has room for is refused",
+	      zapi_route_encode(ZEBRA_ROUTE_ADD, s, &route) < 0);
+	s = stream_new_expandable(ZEBRA_MAX_PACKET_SIZ);
+	check("also into a buffer that grows", zapi_route_encode(ZEBRA_ROUTE_ADD, s, &route) < 0);
+	stream_free(s);
+	listens = false;
+	unlist(client);
+	zclient_free(zclient);
+}
+
 /* what client says of EVPN: a host, a peer of a segment and a path of a gateway MAC */
 struct evpn_words {
 	struct ethaddr host, gateway;
@@ -1806,6 +1926,7 @@ int main(int argc, char **argv)
 	another_protocols_restart_keeps_evpn_state();
 	handed_over_restart_sweeps_evpn_state();
 	what_a_life_said_goes_with_it();
+	longest_messages();
 	sweeps_of_more_than_one_turn();
 	peer_of_a_segment_over_a_restart();
 	every_word_that_waits_over_the_end();

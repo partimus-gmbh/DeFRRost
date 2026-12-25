@@ -711,6 +711,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "ethernet-segment/interface", SVC_Z },
 	{ "ethernet-segment/df-election/preference", SVC_B },
 	{ "ethernet-segment/df-election/algorithm", SVC_B },
+	{ "ethernet-segment/df-election/ac-influenced", SVC_B },
 	{ "ethernet-segment/df-election/evi-range", SVC_B },
 	{ "ethernet-segment/df-election/evi-range/end", SVC_B },
 

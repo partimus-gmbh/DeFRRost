@@ -2349,6 +2349,8 @@ static void mevpn_segments_apply(const struct lyd_node *new)
 			*conf = (struct bgp_evpn_df_conf){
 				.alg = yang_dnode_get_enum(child, "df-election/algorithm"),
 				.pref = yang_dnode_get_uint16(child, "df-election/preference"),
+				.ac_influenced = yang_dnode_get_bool(child,
+								     "df-election/ac-influenced"),
 			};
 			str_to_esi(yang_dnode_get_string(child, "esi"), &conf->esi);
 			election = yang_dnode_get(child, "df-election");

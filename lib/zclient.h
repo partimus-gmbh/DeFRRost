@@ -44,7 +44,13 @@ typedef uint16_t zebra_size_t;
  */
 #define ZEBRA_HEADER_MARKER              254
 
-/* For input/output buffer to zebra. */
+/*
+ * The longest message, by the 16 bits that say its length. The buffer that a client
+ * fills and the one that zebra reads into have room for it, so whatever can be sent can
+ * be taken. ZEBRA_MAX_PACKET_SIZ is room enough for one that is known to be short, and
+ * what a buffer that grows begins with.
+ */
+#define ZAPI_MESSAGE_MAX	      UINT16_MAX
 #define ZEBRA_MAX_PACKET_SIZ          16384U
 #define ZEBRA_SMALL_PACKET_SIZE       200U
 

@@ -76,13 +76,11 @@ struct zclient *zclient_new(struct event_loop *master,
 			    zclient_handler *const *handlers, size_t n_handlers)
 {
 	struct zclient *zclient;
-	size_t stream_size =
-		MAX(ZEBRA_MAX_PACKET_SIZ, sizeof(struct zapi_route));
 
 	zclient = XCALLOC(MTYPE_ZCLIENT, sizeof(struct zclient));
 
-	zclient->ibuf = stream_new(stream_size);
-	zclient->obuf = stream_new(stream_size);
+	zclient->ibuf = stream_new(ZAPI_MESSAGE_MAX);
+	zclient->obuf = stream_new(ZAPI_MESSAGE_MAX);
 	zclient->wb = buffer_new(0);
 	zclient->master = master;
 
@@ -1372,6 +1370,9 @@ static void zapi_nexthop_group_sort(struct zapi_nexthop *nh_grp,
 	      &zapi_nexthop_cmp);
 }
 
+/* the most that a message has behind its next hops: a route's numbers and its opaque data */
+#define ZAPI_BEHIND_NEXTHOPS_MAX (ZAPI_MESSAGE_OPAQUE_LENGTH + 64)
+
 /*
  * Encode a single zapi nexthop
  */
@@ -1476,6 +1477,24 @@ int zapi_nexthop_encode(struct stream *s, const struct zapi_nexthop *api_nh,
 		zapi_evpn_hop_encode(s, &api_nh->evpn);
 done:
 	return ret;
+}
+
+/*
+ * The same for a message with a list of them, which can be longer than any message:
+ * the encoded form is no longer than the struct, and what comes behind the last one
+ * has room too. A stream that has none would leave out a part and say nothing.
+ */
+static int zapi_nexthop_encode_in(struct stream *s, const struct zapi_nexthop *api_nh,
+				  uint32_t api_flags, uint32_t api_message)
+{
+	const size_t end = s->allow_expansion ? ZAPI_MESSAGE_MAX : STREAM_SIZE(s);
+
+	if (stream_get_endp(s) + sizeof(*api_nh) + ZAPI_BEHIND_NEXTHOPS_MAX > end) {
+		flog_err(EC_LIB_ZAPI_ENCODE,
+			 "%s: the next hops are more than a message has room for", __func__);
+		return -1;
+	}
+	return zapi_nexthop_encode(s, api_nh, api_flags, api_message);
 }
 
 int zapi_srv6_locator_chunk_encode(struct stream *s,
@@ -1613,14 +1632,15 @@ static int zapi_nhg_encode(struct stream *s, int cmd, struct zapi_nhg *api_nhg)
 		stream_putw(s, api_nhg->nexthop_num);
 
 		for (i = 0; i < api_nhg->nexthop_num; i++)
-			zapi_nexthop_encode(s, &api_nhg->nexthops[i], 0, 0);
+			if (zapi_nexthop_encode_in(s, &api_nhg->nexthops[i], 0, 0) < 0)
+				return -1;
 
 		/* Backup nexthops */
 		stream_putw(s, api_nhg->backup_nexthop_num);
 
 		for (i = 0; i < api_nhg->backup_nexthop_num; i++)
-			zapi_nexthop_encode(s, &api_nhg->backup_nexthops[i], 0,
-					    0);
+			if (zapi_nexthop_encode_in(s, &api_nhg->backup_nexthops[i], 0, 0) < 0)
+				return -1;
 	}
 
 	stream_putw_at(s, 0, stream_get_endp(s));
@@ -1750,9 +1770,7 @@ int zapi_route_encode(uint8_t cmd, struct stream *s, struct zapi_route *api)
 
 			if (CHECK_FLAG(api->message, ZAPI_MESSAGE_TABLEID))
 				SET_FLAG(api->flags, ZEBRA_FLAG_TABLEID);
-			if (zapi_nexthop_encode(s, api_nh, api->flags,
-						api->message)
-			    != 0)
+			if (zapi_nexthop_encode_in(s, api_nh, api->flags, api->message) != 0)
 				return -1;
 		}
 	}
@@ -1792,9 +1810,7 @@ int zapi_route_encode(uint8_t cmd, struct stream *s, struct zapi_route *api)
 			if (CHECK_FLAG(api->message, ZAPI_MESSAGE_TABLEID))
 				SET_FLAG(api->flags, ZEBRA_FLAG_TABLEID);
 
-			if (zapi_nexthop_encode(s, api_nh, api->flags,
-						api->message)
-			    != 0)
+			if (zapi_nexthop_encode_in(s, api_nh, api->flags, api->message) != 0)
 				return -1;
 		}
 	}
@@ -4756,7 +4772,7 @@ int zapi_labels_encode(struct stream *s, int cmd, struct zapi_labels *zl)
 	for (int i = 0; i < zl->nexthop_num; i++) {
 		znh = &zl->nexthops[i];
 
-		if (zapi_nexthop_encode(s, znh, 0, 0) < 0)
+		if (zapi_nexthop_encode_in(s, znh, 0, 0) < 0)
 			return -1;
 	}
 
@@ -4775,7 +4791,7 @@ int zapi_labels_encode(struct stream *s, int cmd, struct zapi_labels *zl)
 		for (int i = 0; i < zl->backup_nexthop_num; i++) {
 			znh = &zl->backup_nexthops[i];
 
-			if (zapi_nexthop_encode(s, znh, 0, 0) < 0)
+			if (zapi_nexthop_encode_in(s, znh, 0, 0) < 0)
 				return -1;
 		}
 

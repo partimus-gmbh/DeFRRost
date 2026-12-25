@@ -23,6 +23,7 @@
 
 #include <zebra.h>
 
+#include "evpn_df_election.h"
 #include "evpn_df_word.h"
 #include "jhash.h"
 #include "memory.h"
@@ -48,7 +49,20 @@ enum fault {
 	REPLAY_BEFORE_QUEUE,
 	PEER_NOT_IN_FRONT,
 	WAIT_BEFORE_LEAVE,
+	NO_IMPORT_HOLD,
+	RELEASED_FROM_IMPORT,
 	MARK_LOST,
+	UNSEEN_NOT_COUNTED,
+	SEEN_NOT_ASKED,
+	KEPT_BESIDE_PEER,
+	UNREAD_NOT_ASKED,
+	ALONE_UNSURE,
+	ALONE_NOT_TAKEN_BACK,
+	KEPT_OF_ANOTHER,
+	KEPT_AS_HELD,
+	KEPT_BEHIND_PEER,
+	KEPT_FOR_GOOD,
+	KEPT_IS_LATE,
 	FAULTS,
 };
 
@@ -68,7 +82,20 @@ static const char *const fault_text[] = {
 	[REPLAY_BEFORE_QUEUE] = "zebra tells what it holds before it has read what waits",
 	[PEER_NOT_IN_FRONT] = "a new zebra gets the word without the peer in front",
 	[WAIT_BEFORE_LEAVE] = "the 3 s begin before the own route may leave",
+	[NO_IMPORT_HOLD] = "this node opens before the routes of the peers are imported",
+	[RELEASED_FROM_IMPORT] = "a life that waited for the hold waits for no import",
 	[MARK_LOST] = "the pass forgets an EVI it could not tell",
+	[UNSEEN_NOT_COUNTED] = "a peer whose routes are not selected yet does not count",
+	[SEEN_NOT_ASKED] = "the end of the hold asks for no pass",
+	[KEPT_BESIDE_PEER] = "a forwarder with a peer is kept too",
+	[UNREAD_NOT_ASKED] = "what zebra did not read of the session does not count",
+	[ALONE_UNSURE] = "bgpd says alone before it heard its neighbors",
+	[ALONE_NOT_TAKEN_BACK] = "a word that waits leaves the one before, alone, at zebra",
+	[KEPT_OF_ANOTHER] = "a kept word outlives a second session that said nothing",
+	[KEPT_AS_HELD] = "a kept word is replaced by the first answer of a new bgpd",
+	[KEPT_BEHIND_PEER] = "a kept word stays when the new bgpd knows a peer",
+	[KEPT_FOR_GOOD] = "a kept word has no end of its own",
+	[KEPT_IS_LATE] = "bgpd takes a word for kept that its own replaced",
 };
 
 static enum fault fault;
@@ -92,7 +119,8 @@ struct msg {
 	uint8_t value;
 	uint8_t number;
 	uint8_t ours;
-	uint8_t held;
+	/* enum evpn_df_older */
+	uint8_t older;
 	/* of a word: the life it was made for, and that it was made with a peer */
 	uint8_t life;
 	uint8_t peer;
@@ -106,18 +134,28 @@ struct msg {
  * and of the sessions are made small again in canon().
  */
 struct state {
-	/* the configuration and the network. ours: we win the EVI against the peer */
-	uint8_t attached, up, ready, ours, entry, rd_free, bound, peer;
+	/*
+	 * the configuration and the network. ours: we win the EVI against the peer.
+	 * peer_ad: the peer has its A-D routes for the EVI, without them it does not count
+	 */
+	uint8_t attached, up, ready, ours, entry, rd_free, bound, peer, peer_ad;
 
 	/* zebra. evpn: it takes messages of bgpd. told: bgpd knows of the EVI */
 	uint8_t evpn, replay_due, count, es_number, evi_number, word, word_session, told, told_ours;
+	/* the word is kept */
+	uint8_t kept;
 	uint8_t session, z_peer, z_peer_session;
 
 	/* bgpd. hold: its table waits. held_back: its updates may not leave yet */
 	uint8_t alive, sessions, hold, held_back, replay_open, complete_owed, rd_pass, rd, marked;
-	uint8_t peer_known, peers_to_all, peers_to_es;
-	uint8_t es, es_up, es_stale, b_es_number, wait, out;
-	uint8_t evi, evi_stale, b_ours, t_number, t_held, t_told, t_released;
+	/*
+	 * ad_known: the A-D routes of the peer are received. They are selected behind the hold.
+	 * heard: the neighbors have told all that they have
+	 */
+	uint8_t peer_known, ad_known, heard, peers_to_all, peers_to_es;
+	uint8_t es, es_up, es_stale, b_es_number, first, wait, out;
+	/* importing: the bridge domain has no routes of the peers yet */
+	uint8_t importing, evi, evi_stale, b_ours, t_number, t_older, t_told, t_released, t_said;
 
 	/*
 	 * For the checks: the life now, the one the word was made for, the role that
@@ -152,13 +190,14 @@ static void z_say(struct state *s, struct msg msg)
 
 static struct evpn_df_said said_get(const struct state *s)
 {
-	return (struct evpn_df_said){ s->evi_number, s->word, s->word_session };
+	return (struct evpn_df_said){ s->evi_number, s->word, s->word_session, s->kept };
 }
 
 static void said_put(struct state *s, const struct evpn_df_said *said)
 {
 	s->word = said->word;
 	s->word_session = said->session;
+	s->kept = said->kept;
 	if (said->word == EVPN_DF_WORD_NONE)
 		s->word_life = 0;
 }
@@ -175,6 +214,7 @@ static bool z_opens(const struct state *s)
 		.port_up = s->up,
 		.announced = s->told,
 		.word = s->word,
+		.kept = s->kept,
 	};
 
 	return evpn_df_role(&facts).forwards;
@@ -200,11 +240,14 @@ static void z_say_evi(struct state *s)
 {
 	const struct evpn_df_said said = said_get(s);
 
+	uint8_t older = evpn_df_older(&said, s->session);
+
+	if (fault == KEPT_AS_HELD && older == EVPN_DF_OLDER_KEPT)
+		older = EVPN_DF_OLDER_HELD;
 	s->told_ours = s->ours;
-	z_say(s, (struct msg){ .kind = EVI_ADD,
-			       .number = s->evi_number,
-			       .ours = s->ours,
-			       .held = evpn_df_held(&said, s->session) });
+	z_say(s,
+	      (struct msg){
+		      .kind = EVI_ADD, .number = s->evi_number, .ours = s->ours, .older = older });
 }
 
 /* behind each change of the EVI, of its VLAN and of the segment */
@@ -238,7 +281,8 @@ static void z_sweep(struct state *s, uint8_t cut)
 {
 	struct evpn_df_said said = said_get(s);
 
-	if (s->word && s->word_session < cut && s->graceful && s->told && s->bound && s->entry)
+	if (s->word && s->word_session < cut && !s->kept && s->graceful && s->told && s->bound &&
+	    s->entry)
 		bad("the end of the restart takes a word that bgpd did not say again");
 	evpn_df_sweep(&said, s->word && s->word_session < cut);
 	said_put(s, &said);
@@ -258,7 +302,7 @@ static void z_hear(struct state *s, const struct msg *msg)
 		     msg->value, msg->session);
 	if (said.word == s->word && said.session == was)
 		return;
-	if (msg->value == EVPN_DF_WORD_FORWARDER) {
+	if (evpn_df_opens(msg->value)) {
 		if (msg->life != s->life)
 			bad("a word opens a life it was not made for");
 		if (msg->peer && !s->z_peer)
@@ -335,15 +379,30 @@ static void b_say(struct state *s, struct msg msg)
 
 static struct evpn_df_teller teller_get(const struct state *s)
 {
-	return (struct evpn_df_teller){ s->t_number, s->t_held, s->t_told, s->t_released };
+	return (struct evpn_df_teller){ s->t_number, s->t_older, s->t_told, s->t_released,
+					s->t_said };
 }
 
 static void teller_put(struct state *s, const struct evpn_df_teller *teller)
 {
 	s->t_number = teller->number;
-	s->t_held = teller->held;
+	s->t_older = teller->older;
 	s->t_told = teller->told;
 	s->t_released = teller->released;
+	s->t_said = teller->said;
+}
+
+/* The looks at the two times. Each began at 0, now is the time that went by since. */
+static void b_look(struct state *s, uint64_t now)
+{
+	struct evpn_df_timer first = { .wait = s->first }, wait = { .wait = s->wait };
+
+	evpn_df_first_look(&first, s->out, !s->held_back || fault == WAIT_BEFORE_LEAVE, now);
+	evpn_df_wait_look(&wait, &first, s->evi && s->out, now);
+	evpn_df_first_end(&first, s->evi, wait.wait == EVPN_DF_WAIT_OVER && !s->importing,
+			  !s->hold && !s->replay_open);
+	s->first = first.wait;
+	s->wait = wait.wait;
 }
 
 static void b_route_settle(struct state *s)
@@ -353,25 +412,41 @@ static void b_route_settle(struct state *s)
 	if (out != s->out)
 		s->marked = true;
 	s->out = out;
-	if (evpn_df_wait_begins(s->wait, s->out, !s->held_back || fault == WAIT_BEFORE_LEAVE))
-		s->wait = EVPN_DF_WAIT_RUNS;
+	b_look(s, 0);
 }
 
-static uint8_t b_elect(const struct state *s)
+static bool b_elect(const struct state *s)
 {
-	return s->out && (!s->peer_known || s->b_ours) ? EVPN_DF_WORD_FORWARDER : EVPN_DF_WORD_NOT;
+	const bool here = s->ad_known && !s->hold && !s->importing;
+	const enum evpn_df_seen seen = evpn_df_seen(here, here,
+						    s->hold && fault != UNSEEN_NOT_COUNTED);
+	const bool counts = s->peer_known && seen != EVPN_DF_SEEN_NOT;
+
+	return s->out && (!counts || s->b_ours);
 }
 
-static bool b_may_tell(const struct state *s, const struct evpn_df_teller *teller, uint8_t word)
+static struct evpn_df_tell_facts b_facts(const struct state *s, const struct evpn_df_teller *teller)
 {
-	const struct evpn_df_tell_facts facts = {
+	return (struct evpn_df_tell_facts){
 		.stale = (s->es_stale || s->evi_stale) && fault != TOLD_WHILE_STALE,
 		.rd_awaited = s->rd_pass && !s->rd && fault != HOLD_WITHOUT_RD,
 		.table_waits = s->hold && fault != NO_HOLD,
+		.import_waits = s->importing && fault != NO_IMPORT_HOLD &&
+				(!teller->released || fault != RELEASED_FROM_IMPORT),
 		.wait = s->wait,
+		.other = (s->peer_known || s->ad_known) && (fault != KEPT_BEHIND_PEER || !s->kept),
+		.sure = s->heard || fault == ALONE_UNSURE,
 	};
+}
 
-	return evpn_df_may_tell(teller, &facts, word);
+static bool b_may_tell(const struct evpn_df_teller *teller, const struct evpn_df_tell_facts *facts,
+		       uint8_t word)
+{
+	struct evpn_df_teller seen = *teller;
+
+	if (fault == ALONE_NOT_TAKEN_BACK && seen.told == EVPN_DF_WORD_ALONE)
+		seen.told = EVPN_DF_WORD_FORWARDER;
+	return evpn_df_may_tell(&seen, facts, word);
 }
 
 /* bgpd's half of the EVI ends, whatever ends it */
@@ -386,7 +461,7 @@ static void b_evi_ends(struct state *s)
 				       .value = EVPN_DF_WORD_NONE,
 				       .number = evpn_df_life(s->b_es_number, s->t_number) });
 	teller_put(s, &none);
-	s->evi = s->evi_stale = s->b_ours = s->served = 0;
+	s->evi = s->evi_stale = s->b_ours = s->served = s->wait = s->importing = 0;
 }
 
 static void b_es_ends(struct state *s)
@@ -394,7 +469,7 @@ static void b_es_ends(struct state *s)
 	s->es = s->es_up = s->es_stale = s->rd = 0;
 	b_route_settle(s);
 	b_evi_ends(s);
-	s->wait = EVPN_DF_WAIT_BEFORE;
+	s->first = EVPN_DF_WAIT_BEFORE;
 	s->b_es_number = s->peers_to_es = 0;
 }
 
@@ -409,7 +484,7 @@ static void b_es_add(struct state *s, const struct msg *msg)
 		s->served = false;
 	if (!s->es) {
 		s->es = s->rd_pass = true;
-		s->wait = EVPN_DF_WAIT_BEFORE;
+		s->first = EVPN_DF_WAIT_BEFORE;
 	}
 	evpn_df_teller_segment(&teller, same || fault == TOLD_KEPT);
 	teller_put(s, &teller);
@@ -429,13 +504,15 @@ static void b_evi_add(struct state *s, const struct msg *msg)
 		return;
 	if (s->t_number != msg->number || s->evi_stale)
 		s->served = false;
-	evpn_df_teller_add(&teller, msg->number, msg->held, s->evi && !s->evi_stale);
+	evpn_df_teller_add(&teller, msg->number, msg->older, s->evi && !s->evi_stale);
 	teller_put(s, &teller);
 	if (fault == TOLD_KEPT)
 		s->t_told = told;
+	s->importing |= !s->evi;
 	s->evi = s->marked = true;
 	s->evi_stale = false;
 	s->b_ours = msg->ours;
+	b_look(s, 0);
 }
 
 static bool step_bgpd_reads(struct state *s)
@@ -478,7 +555,9 @@ static bool step_bgpd_reads(struct state *s)
 static bool step_pass(struct state *s)
 {
 	struct evpn_df_teller teller = teller_get(s);
-	const uint8_t word = b_elect(s);
+	const struct evpn_df_tell_facts facts = b_facts(s, &teller);
+	const uint8_t word = evpn_df_due(&teller, &facts, b_elect(s));
+	const bool held = teller.older == EVPN_DF_OLDER_HELD;
 
 	if (!s->marked || !s->evpn)
 		return false;
@@ -486,14 +565,16 @@ static bool step_pass(struct state *s)
 		s->marked = false;
 		return true;
 	}
-	if (!b_may_tell(s, &teller, word)) {
+	if (!b_may_tell(&teller, &facts, word)) {
 		/* what ends the reason asks for the pass again */
 		if (fault == MARK_LOST)
 			s->marked = false;
 		return fault == MARK_LOST;
 	}
-	if (word == EVPN_DF_WORD_FORWARDER && !teller.held && !teller.released && s->held_back)
+	if (evpn_df_opens(word) && !held && !teller.released && s->held_back)
 		bad("this node forwards before its own route can leave");
+	if (evpn_df_opens(word) && s->importing && teller.told != EVPN_DF_WORD_ALONE)
+		bad("this node forwards before it can see the others");
 	if (s->peers_to_es && s->peer_known)
 		b_say(s, (struct msg){ .kind = PEER, .value = true });
 	s->peers_to_es = false;
@@ -507,11 +588,14 @@ static bool step_pass(struct state *s)
 					       : 0,
 			       .peer = s->peer_known });
 	evpn_df_teller_told(&teller, word);
-	s->served |= teller.held;
+	s->served |= held;
 	if (fault == RELEASED_ONCE_ONLY)
 		teller.released = false;
+	if (fault == KEPT_IS_LATE)
+		teller.said = false;
 	teller_put(s, &teller);
-	s->marked = false;
+	/* closed for its wait alone: the end of that asks again */
+	s->marked = word == EVPN_DF_WORD_NOT && b_elect(s);
 	return true;
 }
 
@@ -535,6 +619,25 @@ static bool step_peer_route(struct state *s)
 	return true;
 }
 
+static bool step_peer_ad(struct state *s)
+{
+	if (!s->alive || s->ad_known == s->peer_ad)
+		return false;
+	s->ad_known = s->peer_ad;
+	/* what is not selected asks for nothing */
+	s->marked |= !s->hold;
+	return true;
+}
+
+/* The last End-of-RIB: what the neighbors had is here, and may not be selected yet. */
+static bool step_neighbors_told(struct state *s)
+{
+	if (!s->alive || s->heard || s->peer_known != s->peer || s->ad_known != s->peer_ad)
+		return false;
+	s->heard = s->marked = true;
+	return true;
+}
+
 static bool step_bgpd_starts(struct state *s)
 {
 	if (s->alive)
@@ -555,20 +658,52 @@ static bool step_updates_leave(struct state *s)
 	return true;
 }
 
-/* The times are long enough: the peer's route is here when they end. */
+/* The times are long enough: the peer's routes are here when they end. */
 static bool step_wait_over(struct state *s)
 {
-	if (s->wait != EVPN_DF_WAIT_RUNS || s->peer_known != s->peer)
+	if (s->wait != EVPN_DF_WAIT_RUNS || s->peer_known != s->peer || s->ad_known != s->peer_ad)
 		return false;
-	s->wait = EVPN_DF_WAIT_OVER;
+	b_look(s, EVPN_DF_WAIT_MS);
+	return true;
+}
+
+/* By its time, which is longer than the wait of an EVI that began with it. */
+static bool step_first_over(struct state *s)
+{
+	if (s->first != EVPN_DF_WAIT_RUNS || s->wait == EVPN_DF_WAIT_RUNS)
+		return false;
+	b_look(s, EVPN_DF_FIRST_MS);
 	return true;
 }
 
 static bool step_hold_over(struct state *s)
 {
-	if (!s->hold || s->peer_known != s->peer)
+	if (!s->hold || s->peer_known != s->peer || s->ad_known != s->peer_ad)
 		return false;
 	s->hold = false;
+	s->marked |= fault != SEEN_NOT_ASKED;
+	return true;
+}
+
+static bool step_import_over(struct state *s)
+{
+	if (!s->importing)
+		return false;
+	s->importing = false;
+	s->marked = true;
+	return true;
+}
+
+/* The time for a kept word. In a drain it is the last step of all. */
+static bool step_kept_over(struct state *s)
+{
+	struct evpn_df_said said = said_get(s);
+
+	if (!s->kept || fault == KEPT_FOR_GOOD)
+		return false;
+	evpn_df_kept_ends(&said);
+	said_put(s, &said);
+	s->quiet = 0;
 	return true;
 }
 
@@ -587,9 +722,10 @@ static bool step_complete(struct state *s)
 typedef bool (*step_fn)(struct state *s);
 
 static const step_fn steps[] = {
-	step_bgpd_reads,    step_zebra_reads, step_peer_route, step_rd_pass,
-	step_pass,	    step_bgpd_starts, step_evpn_runs,  step_replay,
-	step_updates_leave, step_complete,    step_wait_over,  step_hold_over,
+	step_bgpd_reads,     step_zebra_reads, step_peer_route, step_rd_pass,	    step_pass,
+	step_bgpd_starts,    step_evpn_runs,   step_replay,	step_updates_leave, step_complete,
+	step_wait_over,	     step_first_over,  step_hold_over,	step_import_over,   step_peer_ad,
+	step_neighbors_told, step_kept_over,
 };
 
 /* ------------------------------------------------------------------ */
@@ -608,28 +744,72 @@ static bool settled(const struct state *s)
 	return true;
 }
 
+/* The pass is due, and has something to say. */
+static bool pass_says(const struct state *s)
+{
+	struct state t = *s;
+
+	return step_pass(&t) && t.n_b != s->n_b;
+}
+
+/* The session ends. If it is not held, what is still in the queue goes unread. */
+static void z_session_ends(struct state *s, bool held)
+{
+	struct evpn_df_said said = said_get(s);
+	struct evpn_df_end end = { .session = s->session, .held = held, .other = s->z_peer };
+
+	for (unsigned int i = 0; i < s->n_b && fault != UNREAD_NOT_ASKED; i++)
+		if (s->to_zebra[i].session == s->session &&
+		    ((s->to_zebra[i].kind == PEER && s->to_zebra[i].value) ||
+		     (s->to_zebra[i].kind == WORD && s->to_zebra[i].value != EVPN_DF_WORD_ALONE)))
+			end.other = true;
+	if (fault == KEPT_BESIDE_PEER && !held) {
+		end.other = false;
+		if (said.word == EVPN_DF_WORD_FORWARDER)
+			said.word = EVPN_DF_WORD_ALONE;
+	}
+	if (fault == KEPT_OF_ANOTHER && said.kept)
+		return;
+	evpn_df_session_ends(&said, &end);
+	said_put(s, &said);
+}
+
 static void bgpd_ends(struct state *s, bool graceful)
 {
-	const bool quiet = graceful && settled(s);
+	/* alone: its role stays without a graceful restart too, for the time of a kept word */
+	const bool quiet = settled(s) &&
+			   (graceful || (s->word == EVPN_DF_WORD_ALONE && !s->peer && !s->peer_ad));
+
+	/*
+	 * This bgpd knew a peer that is there, or had not heard its neighbors. One that ends
+	 * in the turn between the route and the pass that says so did not know it yet.
+	 */
+	const bool knew = (s->peer || s->peer_ad) &&
+			  (((s->peer_known || s->ad_known) && !pass_says(s)) || !s->heard);
+
+	z_session_ends(s, graceful);
+	if (s->kept && knew)
+		bad("a word is kept for a node that was not alone");
 
 	s->alive = s->hold = s->held_back = s->replay_open = s->complete_owed = 0;
-	s->rd_pass = s->rd = s->marked = s->peer_known = s->peers_to_all = s->peers_to_es = 0;
-	s->es = s->es_up = s->es_stale = s->b_es_number = s->wait = s->out = 0;
+	s->rd_pass = s->rd = s->marked = s->peers_to_all = s->peers_to_es = 0;
+	s->peer_known = s->ad_known = s->heard = 0;
+	s->es = s->es_up = s->es_stale = s->b_es_number = s->first = s->wait = s->out =
+		s->importing = 0;
 	s->evi = s->evi_stale = s->b_ours = s->served = s->let_go = 0;
-	s->t_number = s->t_held = s->t_told = s->t_released = 0;
+	s->t_number = s->t_older = s->t_told = s->t_released = s->t_said = 0;
 	s->session = s->replay_due = 0;
 	memset(s->to_bgpd, 0, sizeof(s->to_bgpd));
 	s->n_z = 0;
 	s->graceful = graceful;
 	s->quiet = quiet;
-	s->role = z_opens(s);
+	s->role = graceful ? z_opens(s) : quiet;
 	if (graceful)
 		return;
 	/* zebra keeps nothing of a session that has not asked for it */
 	memset(s->to_zebra, 0, sizeof(s->to_zebra));
 	s->n_b = 0;
 	s->z_peer = s->z_peer_session = 0;
-	s->word = s->word_session = s->word_life = 0;
 }
 
 static void zebra_starts(struct state *s)
@@ -638,7 +818,7 @@ static void zebra_starts(struct state *s)
 	memset(s->to_zebra, 0, sizeof(s->to_zebra));
 	s->n_z = s->n_b = 0;
 	s->evpn = s->replay_due = s->told = s->told_ours = 0;
-	s->word = s->word_session = s->word_life = s->z_peer = s->z_peer_session = 0;
+	s->word = s->word_session = s->word_life = s->kept = s->z_peer = s->z_peer_session = 0;
 	s->count = s->es_number = s->evi_number = 0;
 	s->life = ++s->lives;
 	if (s->attached)
@@ -660,8 +840,11 @@ enum event {
 	EV_ENTRY,
 	EV_RD,
 	EV_BINDING,
+	/* the route targets are others: the table of the bridge domain is filled anew */
+	EV_IMPORT,
 	EV_REPLAY,
 	EV_PEER,
+	EV_PEER_AD,
 	EV_BGPD_ENDS_GRACEFULLY,
 	EV_BGPD_ENDS,
 	EV_ZEBRA_STARTS,
@@ -747,6 +930,11 @@ static bool event_do(struct state *s, enum event event)
 	case EV_BINDING:
 		binding_changes(s);
 		return true;
+	case EV_IMPORT:
+		if (!s->evi || s->importing)
+			return false;
+		s->importing = s->marked = true;
+		return true;
 	case EV_REPLAY:
 		if (!s->told)
 			return false;
@@ -754,6 +942,9 @@ static bool event_do(struct state *s, enum event event)
 		return true;
 	case EV_PEER:
 		s->peer = !s->peer;
+		return true;
+	case EV_PEER_AD:
+		s->peer_ad = !s->peer_ad;
 		return true;
 	case EV_BGPD_ENDS_GRACEFULLY:
 	case EV_BGPD_ENDS:
@@ -786,18 +977,20 @@ static void check_step(const struct state *s)
 	if (z_opens(s) && s->word_life != s->life)
 		bad("an EVI is open by the word of an earlier life");
 	if (s->quiet && z_opens(s) != s->role)
-		bad("a graceful restart of bgpd moves the role");
+		bad(s->graceful ? "a graceful restart of bgpd moves the role"
+				: "a node that is alone closes while bgpd is away");
 }
 
-/* All steps until none is left, but without the end of the 3 s, or of the hold. */
-static void drain(struct state *s, bool wait_ends, bool hold_ends)
+/* All steps until none is left, but without the end of the 3 s, of the hold, or of a kept word. */
+static void drain(struct state *s, bool wait_ends, bool hold_ends, bool kept_ends)
 {
 	unsigned int i;
 
 	for (unsigned int n = 0; n < 300; n++) {
 		for (i = 0; i < array_size(steps); i++) {
 			if ((steps[i] == step_wait_over && !wait_ends) ||
-			    (steps[i] == step_hold_over && !hold_ends))
+			    (steps[i] == step_hold_over && !hold_ends) ||
+			    (steps[i] == step_kept_over && !kept_ends))
 				continue;
 			if (steps[i](s))
 				break;
@@ -809,30 +1002,40 @@ static void drain(struct state *s, bool wait_ends, bool hold_ends)
 	bad("the steps do not end");
 }
 
-/* What zebra is to do at the end, by the facts of the world alone. */
+/*
+ * What zebra is to do at the end, by the facts of the world alone. In the hold bgpd cannot
+ * see whether the peer has its A-D routes, and leaves the EVI to it.
+ */
 static bool wanted(const struct state *s)
 {
 	return s->attached && s->up && s->ready && s->entry && s->rd_free && s->bound &&
-	       (!s->peer || s->ours);
+	       (!s->peer || s->ours || (!s->peer_ad && !s->hold));
 }
 
 static void check_end(const struct state *from)
 {
 	struct state s = *from;
 
+	/* a peer that is known closes a kept word before its time is over */
+	drain(&s, true, false, false);
+	if (s.kept && s.evi && s.peer_known)
+		bad("a kept word stays beside a peer that bgpd knows");
 	/* in the hold: what zebra has no older word for is served */
-	drain(&s, true, false);
-	if (s.evi && !s.t_held && z_opens(&s) != wanted(&s))
-		bad("an EVI without an older word waits for the end of the hold");
+	drain(&s, true, false, true);
+	if (s.evi && s.t_older != EVPN_DF_OLDER_HELD && z_opens(&s) != wanted(&s))
+		bad(z_opens(&s) ? "this node forwards beside a peer it has not seen all routes of"
+				: "an EVI without an older word waits for the end of the hold");
 	if (s.let_go && s.alive && z_opens(&s))
 		bad("an EVI is open that bgpd serves no more");
 	s = *from;
 	/* neither the hold nor the wait ends: who was served waits for neither */
-	drain(&s, false, false);
+	drain(&s, false, false, true);
 	if (s.evi && s.served && s.out && z_opens(&s) != wanted(&s))
 		bad("an EVI waits twice in one life");
 	s = *from;
-	drain(&s, true, true);
+	drain(&s, true, true, true);
+	if (s.kept)
+		bad("a kept word never ends");
 	if (z_opens(&s) != wanted(&s))
 		bad(wanted(&s) ? "an EVI stays closed" : "an EVI stays open");
 	if (s.z_peer != s.peer)
@@ -921,28 +1124,40 @@ static void seen_put(struct seen *seen, struct state *s, uint8_t events)
 }
 
 /* Those with fewer events are looked at first, so a state is met by its shortest way. */
-static unsigned int explore(unsigned int events)
+static unsigned int explore_from(unsigned int kind, unsigned int events)
 {
 	struct seen now = { .mask = (1 << 23) - 1 }, next;
-	const struct state node = {
-		.attached = 1, .up = 1, .ready = 1, .entry = 1, .rd_free = 1, .bound = 1, .peer = 1
-	};
+	const struct state node = { .attached = 1,
+				    .up = 1,
+				    .ready = 1,
+				    .entry = 1,
+				    .rd_free = 1,
+				    .bound = 1,
+				    .peer = 1,
+				    .peer_ad = 1 };
 	unsigned int count = 0;
 	struct state s;
 
 	now.slots = XCALLOC(MTYPE_STATES, ((size_t)now.mask + 1) * sizeof(*now.slots));
-	for (unsigned int ours = 0; ours < 2; ours++) {
-		s = node;
-		s.ours = ours;
-		zebra_starts(&s);
-		seen_put(&now, &s, 0);
-		drain(&s, true, true);
-		seen_put(&now, &s, 0);
-		/* a new bgpd whose hold is over and whose 3 s are not */
-		event_do(&s, EV_BGPD_ENDS_GRACEFULLY);
-		drain(&s, false, true);
-		seen_put(&now, &s, 0);
-	}
+	s = node;
+	s.ours = kind == 1;
+	s.peer = s.peer_ad = kind < 2;
+	zebra_starts(&s);
+	seen_put(&now, &s, 0);
+	drain(&s, true, true, true);
+	seen_put(&now, &s, 0);
+	/* and in the walk of an import */
+	event_do(&s, EV_IMPORT);
+	seen_put(&now, &s, 0);
+	drain(&s, true, true, true);
+	/* bgpd is away, and a word is kept if it was alone */
+	event_do(&s, EV_BGPD_ENDS);
+	seen_put(&now, &s, 0);
+	drain(&s, true, true, true);
+	/* a new bgpd whose hold is over and whose 3 s are not */
+	event_do(&s, EV_BGPD_ENDS_GRACEFULLY);
+	drain(&s, false, true, true);
+	seen_put(&now, &s, 0);
 	for (unsigned int round = 0; round <= events && !found; round++) {
 		next = (struct seen){ .mask = now.mask };
 		next.slots = XCALLOC(MTYPE_STATES, ((size_t)next.mask + 1) * sizeof(*next.slots));
@@ -969,6 +1184,20 @@ static unsigned int explore(unsigned int events)
 	XFREE(MTYPE_STATES, now.states);
 	XFREE(MTYPE_STATES, now.events);
 	XFREE(MTYPE_STATES, now.slots);
+	return count;
+}
+
+/*
+ * The peer wins the EVI, or this node does, or there is no peer. Each is walked by itself,
+ * the last one first for the faults about a node that is alone.
+ */
+static unsigned int explore(unsigned int events)
+{
+	const unsigned int first = fault >= KEPT_BESIDE_PEER ? 2 : 0;
+	unsigned int count = 0;
+
+	for (unsigned int i = 0; i < 3 && !found; i++)
+		count += explore_from((first + i) % 3, events);
 	return count;
 }
 

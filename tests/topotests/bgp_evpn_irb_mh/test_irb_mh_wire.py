@@ -108,7 +108,7 @@ sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 # pylint: disable=C0413
 from lib import evpn_wire as wire
 from lib import exabgp6_peer, topotest
-from lib.evpn_segment import preference_ok
+from lib.evpn_segment import ac_influenced_ok, preference_ok
 from lib.topogen import get_topogen
 from lib.topolog import logger
 
@@ -197,6 +197,8 @@ state = {
     "es_cfg": set(LEAVES),
     "es": set(LEAVES),
     "pref": dict(DF_PREF),
+    # the leaves that say AC-DF, all do so without configuration
+    "ac_df": set(LEAVES),
     # {leaf: VNIs} the leaf attaches to the ES (hostbond1 in their VLANs)
     "es_vnis": {leaf: (ES_VNI,) for leaf in LEAVES},
     # {leaf: proxy} of the leaves whose hm routes are compared, proxy when
@@ -325,10 +327,11 @@ def es_want(leaf):
     vtep = LEAF_LO[leaf]
     rd = es_rd(leaf)
     pref = state["pref"].get(leaf, DF_PREF_DEFAULT)
+    bitmap = wire.DF_CAP_AC_INFLUENCED if leaf in state["ac_df"] else 0
     es_ecs = [
         wire.encap_ec(wire.TUNNEL_VXLAN),
         wire.es_import_ec(ES_IMPORT_MAC),
-        wire.df_election_ec(wire.DF_ALG_HIGHEST_PREFERENCE, pref),
+        wire.df_election_ec(wire.DF_ALG_HIGHEST_PREFERENCE, pref, bitmap),
     ]
     want[(wire.ES, wire.rd_key(rd), ESI, vtep)] = (
         wire.type4_nlri(rd, ESI_RAW, vtep),
@@ -497,6 +500,21 @@ def test_df_preference():
     preference_ok(leaf2, ES_IF, None)
     del state["pref"]["leaf2"]
     check_state()
+
+
+def test_ac_influenced():
+    """The DF Election community says AC-DF (RFC 8584 section 2.2) without
+    configuration and with ac-influenced true, and not with false. The other leaf's
+    community stays as it is."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    for value in (False, True, False, None):
+        ac_influenced_ok(leaf2, ES_IF, value)
+        if value is False:
+            state["ac_df"].discard("leaf2")
+        else:
+            state["ac_df"].add("leaf2")
+        check_state()
 
 
 def hm_speaks(tgen, via):

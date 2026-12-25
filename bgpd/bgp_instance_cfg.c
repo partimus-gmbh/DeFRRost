@@ -23,6 +23,7 @@
 #include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_conditional_adv.h"
 #include "bgpd/bgp_debug.h"
+#include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_instance_cfg.h"
@@ -243,6 +244,7 @@ enum bgp_cfg_result bgp_instance_gr_rib_stale_time_set(struct bgp *bgp, uint32_t
 	 * classic CLI has it. No refusal: the result says so.
 	 */
 	bgp->rib_stale_time = stale_time;
+	bgp_evpn_df_keep_say(bgp);
 	/* Send the stale timer update message to RIB */
 	if (bgp_zebra_stale_timer_update(bgp))
 		return BGP_CFG_STORED_WARNED;

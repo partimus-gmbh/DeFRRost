@@ -232,19 +232,19 @@ void zapi_evpn_es_evi_encode(struct stream *s, const struct zapi_evpn_es_evi *ev
 {
 	stream_putq(s, evi->number);
 	stream_putw(s, evi->vid);
-	stream_putc(s, evi->held);
+	stream_putc(s, evi->older);
 }
 
 bool zapi_evpn_es_evi_decode(struct stream *s, struct zapi_evpn_es_evi *evi)
 {
-	uint8_t held;
+	uint8_t older;
 
 	memset(evi, 0, sizeof(*evi));
 	if (!stream_getq2(s, &evi->number) || !stream_getw2(s, &evi->vid) ||
-	    !stream_getc2(s, &held))
+	    !stream_getc2(s, &older))
 		return false;
-	evi->held = held;
-	return evi->number && evi->vid < VLANID_MAX && held <= 1;
+	evi->older = older;
+	return evi->number && evi->vid < VLANID_MAX && older <= EVPN_DF_OLDER_KEPT;
 }
 
 void zapi_evpn_es_role_encode(struct stream *s, const struct zapi_evpn_es_role *role)
@@ -262,7 +262,7 @@ bool zapi_evpn_es_role_decode(struct stream *s, struct zapi_evpn_es_role *role)
 	if (!zapi_evpn_name_decode(s, &role->name) || role->name.kind != ZAPI_EVPN_L2 ||
 	    !stream_getq2(s, &role->number) || !stream_getc2(s, &word))
 		return false;
-	if (!role->number || word > EVPN_DF_WORD_FORWARDER)
+	if (!role->number || word > EVPN_DF_WORD_ALONE)
 		return false;
 	role->word = word;
 	return true;

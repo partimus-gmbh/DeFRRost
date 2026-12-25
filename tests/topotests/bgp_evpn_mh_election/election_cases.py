@@ -11,7 +11,7 @@ import election_lab as lab
 import recorded
 from election_drivers import numbers
 from election_lab import ALL, NONE, ONE, PAIR, SROS1, TWO, VLANS
-from lib.evpn_df_election import HRW, say
+from lib.evpn_df_election import AC_DF, HRW, say
 
 ALGORITHMS = (None, "preference", "lowest-preference", "modulo", "hrw")
 PAIRS = [(one, other) for one in ALGORITHMS for other in ALGORITHMS]
@@ -131,7 +131,7 @@ def a_peer_with_hrw(driver):
         driver.elect(name, algorithm="hrw")
     before = driver.want()
     driver.elected("two members")
-    community = say(HRW)
+    community = say(HRW, AC_DF)
     route = {"originator": SROS1, "route": lab.scripted_route(SROS1, community)}
     driver.hears(route, community)
     after = driver.want()
