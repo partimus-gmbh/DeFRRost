@@ -38,6 +38,7 @@
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
@@ -2914,6 +2915,11 @@ struct zsvc_kobj {
 	int error_want;	  /* what that operation asked */
 	int64_t retry_at; /* monotonic ms */
 	uint32_t backoff; /* ms */
+
+	/* E: what the bridge's row of the MAC was last told of the entry */
+	enum zfdb_br_gateway told;
+	int told_want;
+	enum zsvc_kstate told_seen;
 };
 
 static struct zsvc_kobj **zsvc_kobjs; /* darr */
@@ -3055,8 +3061,49 @@ static struct zsvc_kobj *zsvc_kobj_get(const struct zsvc_kobj *key)
 	return o;
 }
 
+/*
+ * Whether the entry o holds the bridge's row of its MAC. An add that has no
+ * answer in time holds it no longer, nor does one that was refused.
+ */
+static enum zfdb_br_gateway zsvc_entry_state(const struct zsvc_kobj *o)
+{
+	if (!o->want)
+		return ZFDB_BR_GATEWAY_NONE;
+	if (o->op)
+		return o->op_want && zsvc_now_ms() < o->op_deadline ? ZFDB_BR_GATEWAY_COMES
+								    : ZFDB_BR_GATEWAY_NONE;
+	return o->seen == ZSVC_K_IN ? ZFDB_BR_GATEWAY_IN : ZFDB_BR_GATEWAY_NONE;
+}
+
+/* Both rows of the MAC follow the entry of the same key */
+static void zsvc_entry_tell(struct zsvc_kobj *o, bool gone)
+{
+	enum zfdb_br_gateway now = gone ? ZFDB_BR_GATEWAY_NONE : zsvc_entry_state(o);
+
+	if (o->kind != ZSVC_KE)
+		return;
+	if (!gone && now == o->told && o->want == o->told_want && o->seen == o->told_seen)
+		return;
+	o->told = now;
+	o->told_want = o->want;
+	o->told_seen = o->seen;
+	zfdb_kick_entry(zsvc_if_lookup(o->ifindex), o->vid, &o->mac);
+}
+
+enum zfdb_br_gateway zsvc_bridge_entry(ifindex_t bridge, vlanid_t vid, const struct ethaddr *mac,
+				       bool *unwanted)
+{
+	struct zsvc_kobj key = { .kind = ZSVC_KE, .ifindex = bridge, .vid = vid, .mac = *mac };
+	const struct zsvc_kobj *o = zsvc_kobj_find(&key);
+
+	if (unwanted)
+		*unwanted = o && !o->want;
+	return o ? zsvc_entry_state(o) : ZFDB_BR_GATEWAY_NONE;
+}
+
 static void zsvc_kobj_free(uint idx)
 {
+	zsvc_entry_tell(zsvc_kobjs[idx], true);
 	XFREE(MTYPE_ZSVC_KOBJ, zsvc_kobjs[idx]);
 	darr_remove(zsvc_kobjs, idx);
 }
@@ -3240,10 +3287,12 @@ static bool zsvc_kobj_want(struct zsvc_kobj *o, int want)
 	if (zsvc_kobj_confirmed(o)) {
 		o->error = 0;
 		o->backoff = 0;
+		zsvc_entry_tell(o, false);
 		return true;
 	}
 	if (!wait || zsvc_kobj_protects(o))
 		zsvc_kobj_push(o, ifp);
+	zsvc_entry_tell(o, false);
 	return false;
 }
 
@@ -3290,6 +3339,7 @@ static void zsvc_kobj_result(struct zsvc_kobj *o, int error)
 		}
 	}
 	o->op_contradicted = false;
+	zsvc_entry_tell(o, false);
 	zsvc_irb_devices_schedule();
 }
 
@@ -3306,6 +3356,7 @@ static void zsvc_kobj_seen(struct zsvc_kobj *o, enum zsvc_kstate st, const struc
 	o->seen = st;
 	if (mac)
 		o->seen_mac = *mac;
+	zsvc_entry_tell(o, false);
 }
 
 /*
@@ -4287,6 +4338,7 @@ static bool zsvc_kobj_release(struct zsvc_kobj *o, struct interface *ifp)
 	if (zsvc_kobj_confirmed(o))
 		return false;
 	zsvc_kobj_push(o, ifp);
+	zsvc_entry_tell(o, false);
 	return true;
 }
 
@@ -4314,6 +4366,7 @@ static void zsvc_kobj_deadlines(void)
 		o->op = 0;
 		o->op_contradicted = false;
 		o->seen = ZSVC_K_UNKNOWN;
+		zsvc_entry_tell(o, false);
 		ifp = zsvc_if_lookup(o->ifindex);
 		if (o->kind == ZSVC_KF)
 			zebra_tc_filter_read(o->ifindex);

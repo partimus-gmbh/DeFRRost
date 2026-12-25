@@ -34,6 +34,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -53,6 +54,8 @@
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zserv.h"
+
+#include "tests/zebra/test_evpn_fdb_answer.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -277,33 +280,6 @@ static void the_mark(void)
 	zevpn_set_vxlan(zevpn->binding, NULL);
 	zevpn_set_bridge(zevpn->binding, NULL);
 	zebra_evpn_del(zevpn);
-	evpn_declared(false);
-}
-
-static void install_without_device(void)
-{
-	struct ethaddr addr = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x07 } };
-	struct zebra_evpn *zevpn;
-	struct zebra_mac *mac;
-	bool ok;
-
-	default_vrf();
-	evpn_declared(true);
-	zevpn_domain_select(&zvrf_default);
-	zevpn = zebra_evpn_add(6101);
-	mac = zebra_evpn_mac_add(zevpn, &addr);
-	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
-	/* a frozen duplicate is decided first: nothing to install, done */
-	zvrf_default.dad_freeze = true;
-	mac->dad_duplicate = true;
-	ok = zebra_evpn_rem_mac_install(zevpn, mac, false) == 0;
-	zvrf_default.dad_freeze = false;
-	mac->dad_duplicate = false;
-	ok = ok && zebra_evpn_rem_mac_install(zevpn, mac, false) == -1;
-	check("install: without a VXLAN device -1, after the frozen-MAC decision", ok);
-	zebra_evpn_mac_del(zevpn, mac);
-	zebra_evpn_del(zevpn);
-	zevpn_domain_select(NULL);
 	evpn_declared(false);
 }
 
@@ -3196,18 +3172,38 @@ static void ep_vxlan(ifindex_t index, const char *name, const struct ep_says *sa
 /* The destination zebra last asked the kernel for with a remote MAC address */
 static struct ipaddr ep_mac_dst;
 
-__typeof__(dplane_rem_mac_add) __real_dplane_rem_mac_add;
-__typeof__(dplane_rem_mac_add) __wrap_dplane_rem_mac_add;
+/* What zebra has asked for of the rows of MACs, not answered yet */
+static struct dplane_ctx_list_head ep_asked;
 
-enum zebra_dplane_result __wrap_dplane_rem_mac_add(const struct interface *ifp,
-						   const struct interface *bridge_ifp,
-						   vlanid_t vid, const struct ethaddr *mac,
-						   vni_t vni, struct ipaddr *vtep_ip, bool sticky,
-						   uint32_t nhg_id, bool was_static)
+__typeof__(dplane_tagged_enqueue) __real_dplane_tagged_enqueue;
+__typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
+
+void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
-	ep_mac_dst = *vtep_ip;
-	return __real_dplane_rem_mac_add(ifp, bridge_ifp, vid, mac, vni, vtep_ip, sticky, nhg_id,
-					 was_static);
+	if (!fdb_asked(*ctx)) {
+		__real_dplane_tagged_enqueue(ctx);
+		return;
+	}
+	dplane_ctx_enqueue_tail(&ep_asked, *ctx);
+	*ctx = NULL;
+}
+
+/* zebra sends what is due and the kernel takes it all */
+static void ep_mac_rows_settle(void)
+{
+	const struct zfdb_dev_wish *wish;
+	struct zebra_dplane_ctx *ctx;
+
+	zfdb_rows_take();
+	while ((ctx = dplane_ctx_dequeue(&ep_asked))) {
+		if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET) {
+			wish = &dplane_ctx_get_fdb_dev(ctx)->wish;
+			if (wish->to == ZFDB_DEV_TO_ADDRESS)
+				ep_mac_dst = wish->vtep;
+		}
+		fdb_answer(&ctx);
+		zfdb_rows_take();
+	}
 }
 
 static bool ep_mac_to(const char *want)
@@ -3216,6 +3212,7 @@ static bool ep_mac_to(const char *want)
 	struct ipaddr ip;
 
 	assert(str2ipaddr(want, &ip) == 0);
+	ep_mac_rows_settle();
 	if (!ipaddr_is_same(&ip, &ep_mac_dst))
 		fprintf(stderr, "the kernel was asked for %s, not %s\n",
 			ipaddr2str(&ep_mac_dst, buf, sizeof(buf)), want);
@@ -3712,6 +3709,7 @@ int main(int argc, char **argv)
 	cmd_init(1);
 	zebra_if_init();
 	zebra_dplane_init(no_results);
+	dplane_ctx_q_init(&ep_asked);
 	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
 	zebra_rib_init();
 	zrouter.nhgs = hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal, "groups");
@@ -3725,7 +3723,6 @@ int main(int argc, char **argv)
 
 	facts_of_a_device();
 	the_mark();
-	install_without_device();
 	access_bd_released_by_instance();
 	access_bd_release_cost();
 	device_end();

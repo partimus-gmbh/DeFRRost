@@ -67,6 +67,7 @@
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_zebra_evpn_bgpd.h"
+#include "tests/zebra/test_evpn_fdb_answer.h"
 #include "tests/zebra/test_zebra_evpn_member.h"
 
 /* what zebra/main.c has for the rest of zebra */
@@ -182,6 +183,7 @@ static void devices_make(void)
 	zif = bridge->info;
 	zif->l2info.br.bridge.vlan_aware = true;
 	zebra_l2_bridge_if_add(bridge);
+	link_told(bridge);
 	vx = dev_new("vx", ZEBRA_IF_VXLAN, VRF_DEFAULT);
 	zif = vx->info;
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
@@ -2611,11 +2613,6 @@ static struct kernel_rows {
 	bool rmac, bridge_rmac, nh;
 } kernel;
 
-static bool of_mac(const struct interface *ifp, const struct ethaddr *mac)
-{
-	return ifp == bd_vx() && !memcmp(mac, &restored_mac, ETH_ALEN);
-}
-
 enum zebra_dplane_result __wrap_dplane_vtep_add(const struct interface *ifp,
 						const struct ipaddr *ip, vni_t vni)
 {
@@ -2631,37 +2628,6 @@ enum zebra_dplane_result __wrap_dplane_vtep_delete(const struct interface *ifp,
 	if (!kernel.on)
 		return __real_dplane_vtep_delete(ifp, ip, vni);
 	kernel.flood = false;
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-enum zebra_dplane_result __wrap_dplane_rem_mac_add(const struct interface *ifp,
-						   const struct interface *bridge_ifp,
-						   vlanid_t vid, const struct ethaddr *mac,
-						   vni_t vni, struct ipaddr *vtep_ip, bool sticky,
-						   uint32_t nhg_id, bool was_static)
-{
-	if (!kernel.on)
-		return __real_dplane_rem_mac_add(ifp, bridge_ifp, vid, mac, vni, vtep_ip, sticky,
-						 nhg_id, was_static);
-	/* the bridge's row, the device's own is asked for by itself: device_rows_settle() */
-	if (of_mac(ifp, mac))
-		kernel.bridge_mac = ROW_VXLAN;
-	else
-		kernel.bridge_rmac = true;
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-enum zebra_dplane_result __wrap_dplane_rem_mac_del(const struct interface *ifp,
-						   const struct interface *bridge_ifp,
-						   vlanid_t vid, const struct ethaddr *mac,
-						   vni_t vni, struct ipaddr *vtep_ip)
-{
-	if (!kernel.on)
-		return __real_dplane_rem_mac_del(ifp, bridge_ifp, vid, mac, vni, vtep_ip);
-	if (of_mac(ifp, mac) && kernel.bridge_mac == ROW_VXLAN)
-		kernel.bridge_mac = ROW_NONE;
-	else if (!of_mac(ifp, mac))
-		kernel.bridge_rmac = false;
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
@@ -2702,7 +2668,7 @@ enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
-/* What zebra has asked for of the VXLAN devices' own rows, not answered yet */
+/* What zebra has asked for of the rows of MACs, not answered yet */
 static struct dplane_ctx_list_head asked;
 
 __typeof__(dplane_tagged_enqueue) __real_dplane_tagged_enqueue;
@@ -2710,7 +2676,7 @@ __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
 
 void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
-	if (!kernel.on || dplane_ctx_get_op(*ctx) != DPLANE_OP_FDB_DEV_SET) {
+	if (!kernel.on || !fdb_asked(*ctx)) {
 		__real_dplane_tagged_enqueue(ctx);
 		return;
 	}
@@ -2718,24 +2684,39 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 	*ctx = NULL;
 }
 
+/* The bridge puts or takes a row of zebra, a host's own stays unless one is put */
+static void bridge_row_set(const struct dplane_fdb_br *br)
+{
+	bool has = fdb_br_has_row(&br->op.wish);
+
+	if (memcmp(&br->key.mac, &restored_mac, ETH_ALEN))
+		kernel.bridge_rmac = has;
+	else if (has)
+		kernel.bridge_mac = br->op.wish.want == ZFDB_BR_NET ? ROW_VXLAN : ROW_HOST;
+	else if (kernel.bridge_mac == ROW_VXLAN)
+		kernel.bridge_mac = ROW_NONE;
+}
+
 /* zebra sends what is due for those rows and the kernel takes it all */
 static void device_rows_settle(void)
 {
 	struct zebra_dplane_ctx *ctx;
 	struct dplane_fdb_dev *op;
-	bool wished;
 
-	zfdb_dev_send_due();
+	zfdb_rows_take();
 	while ((ctx = dplane_ctx_dequeue(&asked))) {
-		op = dplane_ctx_get_fdb_dev(ctx);
-		wished = op->wish.to != ZFDB_DEV_TO_NONE;
-		if (op->key.ifindex == bd_vx()->ifindex && op->key.vni == BD_VNI)
-			kernel.mac = wished;
-		else
-			kernel.rmac = wished;
-		op->result.outcome = wished ? ZFDB_DEV_STANDS : ZFDB_DEV_NO_ROW;
-		zevpn_req_route(ctx);
-		dplane_ctx_fini(&ctx);
+		if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET) {
+			bridge_row_set(dplane_ctx_get_fdb_br(ctx));
+		} else {
+			op = dplane_ctx_get_fdb_dev(ctx);
+			if (op->key.ifindex == bd_vx()->ifindex && op->key.vni == BD_VNI)
+				kernel.mac = op->wish.to != ZFDB_DEV_TO_NONE;
+			else
+				kernel.rmac = op->wish.to != ZFDB_DEV_TO_NONE;
+		}
+		fdb_answer(&ctx);
+		/* what has changed meanwhile */
+		zfdb_rows_take();
 	}
 }
 
@@ -3231,9 +3212,8 @@ static void restored_no_vlan_rows(void)
 	kernel.on = kernel.mac = kernel.rmac = kernel.bridge_rmac = true;
 	kernel.bridge_mac = ROW_VXLAN;
 	restore_fdb();
-	zebra_vxlan_if_vni_find(bd_vx()->info, BD_VNI)->access_vlan = 0;
-	zebra_vxlan_if_vni_find(red_vx->info, RED_L3VNI)->access_vlan = 0;
-	zevpn_set_vid(zl3vni_lookup(RED_L3VNI)->binding, 0);
+	zebra_l2_vxlanif_update_access_vlan(bd_vx(), 0);
+	zebra_l2_vxlanif_update_access_vlan(red_vx, 0);
 	grace_ends();
 	device_rows_settle();
 	check("restored, no VLAN: the device's row of the MAC goes", kernel.mac ? "there" : "gone",
@@ -4069,8 +4049,7 @@ static void order_rules(bool ended, const char **broken)
 	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO) && list_isempty(mac->neigh_list))
 		broken[HELD_ALONE] = "a MAC";
 	if (mac && !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_REMOTE) &&
-	    CHECK_FLAG(mac->flags,
-		       ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW | ZEBRA_MAC_REMOTE_DP_STATIC))
+	    CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW))
 		broken[ENDED_MAC] = "a flag of the peer's";
 	if (walked.hurried)
 		broken[YOUNG_WAITS] = "a row";
@@ -4282,6 +4261,55 @@ static void ra_run(void *arg)
 /* zebra's modules with its callbacks, as zebra/main.c has them */
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
+#define FLUSH_HOSTS 3000
+
+/* How many of the hosts zebra keeps a route of: their MACs, or their addresses */
+static unsigned int kept_hosts(struct zebra_evpn *zevpn, bool address, bool say)
+{
+	struct ethaddr host_mac = { { 2, 0, 0, 1 } };
+	struct ipaddr host = { .ipa_type = IPADDR_V4 };
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < FLUSH_HOSTS; i++) {
+		host_mac.octet[4] = i >> 8;
+		host_mac.octet[5] = i;
+		host.ipaddr_v4.s_addr = htonl(0x0a200000 + i);
+		if (say)
+			zebra_evpn_rcv_remote_add(zevpn, &host_mac, address ? &host : NULL, 0, 0,
+						  0, &restored_vtep, zero_esi, &restored_vtep, 1);
+		if (zebra_evpn_rcv_names(zevpn, &host_mac, address ? &host : NULL, 0))
+			n++;
+	}
+	return n;
+}
+
+static void check_kept(const char *name, bool say, const char *want)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(BD_VNI);
+	unsigned int macs = kept_hosts(zevpn, false, say);
+	char got[64];
+
+	snprintfrr(got, sizeof(got), "%u MACs, %u addresses", macs, kept_hosts(zevpn, true, say));
+	check(name, got, want);
+}
+
+/* bgpd sends all of its routes again behind the end of what it said */
+static void flushed_rows(void)
+{
+	struct zebra_evpn *zevpn;
+
+	graceful_start();
+	zevpn = zebra_evpn_lookup(BD_VNI);
+	check_kept("flushed: bgpd says the hosts", true, "3000 MACs, 3000 addresses");
+	zebra_evpn_rcv_flush(zevpn);
+	check_kept("flushed: no route is left", false, "0 MACs, 0 addresses");
+	zebra_evpn_rcv_flush(zevpn);
+	check_kept("flushed: a second end finds nothing", false, "0 MACs, 0 addresses");
+	check_kept("flushed: bgpd says them again", true, "3000 MACs, 3000 addresses");
+	zebra_evpn_rcv_flush(zevpn);
+	check_kept("flushed: and they end again", false, "0 MACs, 0 addresses");
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -4427,6 +4455,7 @@ int main(int argc, char **argv)
 		 static_mac_withdrawn_held_rows);
 	in_child("a peer's static MAC, its address withdrawn last: the cases ran to their end",
 		 static_mac_address_last_rows);
+	in_child("flushed: the cases ran to their end", flushed_rows);
 	in_child("every order, a MAC: the cases ran to their end", every_order_mac_rows);
 	in_child("every order, a static MAC: the cases ran to their end",
 		 every_order_static_mac_rows);

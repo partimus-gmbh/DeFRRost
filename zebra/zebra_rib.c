@@ -3457,8 +3457,20 @@ static unsigned int process_subq(struct list *subq,
 	return 1;
 }
 
-/* The meta queue stopped since the dataplane had too much in front of it. */
+/* The meta queue stopped since the dataplane had too much in front of it or behind it. */
 static bool meta_queue_blocked;
+
+/*
+ * The dataplane has too much in front of it, or too much of what it has done
+ * waits for this thread: each has its context until then. Neither lasts, the
+ * dataplane takes the first and rib_process_dplane_results() the second. That
+ * has an event of its own and waits for nothing in the meta queue.
+ */
+static bool meta_queue_waits(void)
+{
+	return dplane_get_in_queue_len() > dplane_get_in_queue_limit() ||
+	       zebra_rib_dplane_results_count() > ZEBRA_DPLANE_RESULTS_MAX;
+}
 
 /*
  * The dataplane handed back what is done, so it took work from its queue:
@@ -3466,7 +3478,7 @@ static bool meta_queue_blocked;
  */
 static void meta_queue_resume(void)
 {
-	if (!meta_queue_blocked || dplane_get_in_queue_len() > dplane_get_in_queue_limit())
+	if (!meta_queue_blocked || meta_queue_waits())
 		return;
 
 	/* not one that is plugged */
@@ -3486,16 +3498,13 @@ static wq_item_status meta_queue_process(struct work_queue *dummy, void *data)
 {
 	struct meta_queue *mq = data;
 	unsigned i;
-	uint32_t queue_len, queue_limit;
 
 	/* Ensure there's room for more dataplane updates */
-	queue_limit = dplane_get_in_queue_limit();
-	queue_len = dplane_get_in_queue_len();
-	if (queue_len > queue_limit) {
+	if (meta_queue_waits()) {
 		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-			zlog_debug(
-				"rib queue: dplane queue len %u, limit %u, retrying",
-				queue_len, queue_limit);
+			zlog_debug("rib queue: dplane queue len %u, limit %u, results %u, retrying",
+				   dplane_get_in_queue_len(), dplane_get_in_queue_limit(),
+				   zebra_rib_dplane_results_count());
 
 		/* Ensure that the meta-queue is actually enqueued */
 		if (work_queue_empty(zrouter.ribq))
@@ -6272,6 +6281,7 @@ static void rib_process_dplane_results(struct event *event)
 				break;
 			case DPLANE_OP_TC_OWN:
 			case DPLANE_OP_FDB_DEV_SET:
+			case DPLANE_OP_FDB_BR_SET:
 				/* a tagged one, its requester had it above */
 				break;
 			case DPLANE_OP_INTF_PROTODOWN_READ:

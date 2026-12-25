@@ -817,7 +817,7 @@ static void zebra_evpn_rcv_default_gateway_apply(struct zebra_evpn *zevpn)
 		    CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) || zebra_evpn_mac_frozen(mac))
 			continue;
 		done = mac;
-		zebra_evpn_rem_mac_install(zevpn, mac, false /*was_static*/);
+		zebra_evpn_mac_fwd_changed(mac);
 	}
 	darr_free(rs);
 }
@@ -910,16 +910,32 @@ static void zebra_evpn_rcv_mac_free(struct zebra_evpn_rcv_mac *m)
 	XFREE(MTYPE_ZEVPN_RCV_MAC, m);
 }
 
-void zebra_evpn_rcv_flush(struct zebra_evpn *zevpn)
+/* Go on from the bucket of the last one: from the first each time costs by the square */
+static void zebra_evpn_rcv_empty(struct zebra_evpn *zevpn)
 {
 	struct zebra_evpn_rcv_mac *m;
 	struct zebra_evpn_rcv_route *r;
+	uint32_t bucket = 0;
+
+	while ((m = zebra_evpn_rcv_macs_pop_all(&zevpn->rcv.macs, &bucket)))
+		zebra_evpn_rcv_mac_free(m);
+	zebra_evpn_rcv_macs_fini(&zevpn->rcv.macs);
+
+	bucket = 0;
+	while ((r = zebra_evpn_rcv_routes_pop_all(&zevpn->rcv.routes, &bucket))) {
+		zebra_evpn_rcv_bymac_del(&zevpn->rcv.bymac, r);
+		XFREE(MTYPE_ZEVPN_RCV_ROUTE, r);
+	}
+	zebra_evpn_rcv_routes_fini(&zevpn->rcv.routes);
+}
+
+void zebra_evpn_rcv_flush(struct zebra_evpn *zevpn)
+{
 	bool had = zebra_evpn_rcv_macs_count(&zevpn->rcv.macs);
 
-	while ((m = zebra_evpn_rcv_macs_pop(&zevpn->rcv.macs)))
-		zebra_evpn_rcv_mac_free(m);
-	while ((r = zebra_evpn_rcv_routes_first(&zevpn->rcv.routes)))
-		zebra_evpn_rcv_route_free(zevpn, r);
+	zebra_evpn_rcv_empty(zevpn);
+	zebra_evpn_rcv_macs_init(&zevpn->rcv.macs);
+	zebra_evpn_rcv_routes_init(&zevpn->rcv.routes);
 	/* the anycast sets compare their peers again */
 	if (had)
 		zebra_evpn_adv_schedule(zevpn, false);
@@ -927,15 +943,7 @@ void zebra_evpn_rcv_flush(struct zebra_evpn *zevpn)
 
 void zebra_evpn_rcv_cleanup(struct zebra_evpn *zevpn)
 {
-	struct zebra_evpn_rcv_mac *m;
-	struct zebra_evpn_rcv_route *r;
-
-	while ((m = zebra_evpn_rcv_macs_pop(&zevpn->rcv.macs)))
-		zebra_evpn_rcv_mac_free(m);
-	zebra_evpn_rcv_macs_fini(&zevpn->rcv.macs);
-	while ((r = zebra_evpn_rcv_routes_first(&zevpn->rcv.routes)))
-		zebra_evpn_rcv_route_free(zevpn, r);
-	zebra_evpn_rcv_routes_fini(&zevpn->rcv.routes);
+	zebra_evpn_rcv_empty(zevpn);
 	zebra_evpn_rcv_bymac_fini(&zevpn->rcv.bymac);
 }
 

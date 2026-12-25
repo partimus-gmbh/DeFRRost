@@ -190,6 +190,11 @@ struct zebra_evpn_es_evi *zebra_evpn_es_evi_find(struct zebra_evpn_es *es,
 /* Tell BGP about an ES-EVI deletion and then delete it */
 static void zebra_evpn_local_es_evi_do_del(struct zebra_evpn_es_evi *es_evi)
 {
+	struct zebra_evpn_es *es = es_evi->es;
+	const struct zebra_evpn *zevpn = es_evi->zevpn;
+	struct zebra_mac *mac;
+	struct listnode *node;
+
 	if (!(es_evi->flags & ZEBRA_EVPNES_EVI_LOCAL))
 		return;
 
@@ -209,6 +214,10 @@ static void zebra_evpn_local_es_evi_do_del(struct zebra_evpn_es_evi *es_evi)
 
 	es_evi->flags &= ~ZEBRA_EVPNES_EVI_LOCAL;
 	zebra_evpn_es_evi_free(es_evi);
+	/* the segment's port has no rows of the VLAN any more */
+	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
+		if (mac->zevpn == zevpn)
+			zebra_evpn_mac_fwd_changed(mac);
 }
 static void zebra_evpn_local_es_evi_del(struct zebra_evpn_es *es,
 					struct zebra_evpn *zevpn)
@@ -244,7 +253,7 @@ static void zebra_evpn_es_evi_mac_install(struct zebra_evpn_es_evi *es_evi)
 		if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
 			continue;
 
-		zebra_evpn_sync_mac_dp_install(mac, false, false, __func__);
+		zebra_evpn_mac_fwd_changed(mac);
 	}
 }
 
@@ -1497,46 +1506,10 @@ bool zebra_evpn_nhg_is_local_es(uint32_t nhg_id,
 /* update remote macs associated with the ES */
 static void zebra_evpn_nhg_mac_update(struct zebra_evpn_es *es)
 {
-	struct zebra_mac *mac;
-	struct listnode *node;
-	bool local_via_nw;
-
 	zfdb_dev_kick_es(es);
-	local_via_nw = zebra_evpn_es_local_mac_via_network_port(es);
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES || IS_ZEBRA_DEBUG_EVPN_MH_MAC)
 		zlog_debug("mac update on es %s nhg %s", es->esi_str,
-			   (es->flags & ZEBRA_EVPNES_NHG_ACTIVE)
-				   ? "activate"
-				   : "de-activate");
-
-	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac)) {
-		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE)
-		    || (local_via_nw && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)
-			&& zebra_evpn_mac_is_static(mac))) {
-			if (es->flags & ZEBRA_EVPNES_NHG_ACTIVE) {
-				if (IS_ZEBRA_DEBUG_EVPN_MH_MAC)
-					zlog_debug(
-						"%smac %pEA install via es %s nhg 0x%x",
-						(mac->flags & ZEBRA_MAC_REMOTE)
-							? "rem"
-							: "local-nw",
-						&mac->macaddr, es->esi_str,
-						es->nhg_id);
-				zebra_evpn_rem_mac_install(
-					mac->zevpn, mac, false /*was_static*/);
-			} else {
-				if (IS_ZEBRA_DEBUG_EVPN_MH_MAC)
-					zlog_debug(
-						"%smac %pEA un-install es %s",
-						(mac->flags & ZEBRA_MAC_REMOTE)
-							? "rem"
-							: "local-nw",
-						&mac->macaddr, es->esi_str);
-				zebra_evpn_rem_mac_uninstall(mac->zevpn, mac,
-							     true /*force*/);
-			}
-		}
-	}
+			   (es->flags & ZEBRA_EVPNES_NHG_ACTIVE) ? "activate" : "de-activate");
 }
 
 /* The MAC ECMP group is activated on the first VTEP */
@@ -1594,8 +1567,7 @@ static void zebra_evpn_nhg_update(struct zebra_evpn_es *es)
 			/* remove backup NHG from the br-port */
 			zebra_evpn_es_port_sync(es, __func__);
 			zebra_evpn_nhg_mac_update(es);
-			/* the kernel drops a group's rows and says nothing */
-			zfdb_dev_send_due();
+			zfdb_rows_group_ends(es->nhg_id);
 			dplane_nh_fdb_del(es->nhg_id);
 		}
 	}
@@ -2235,7 +2207,7 @@ static void zebra_evpn_es_free(struct zebra_evpn_es **esp)
 	/* If the NHG is still installed uninstall it and free the id */
 	if (es->flags & ZEBRA_EVPNES_NHG_ACTIVE) {
 		es->flags &= ~ZEBRA_EVPNES_NHG_ACTIVE;
-		zfdb_dev_send_due();
+		zfdb_rows_group_ends(es->nhg_id);
 		dplane_nh_fdb_del(es->nhg_id);
 	}
 	zebra_evpn_nhid_free(es->nhg_id, es);
@@ -2418,19 +2390,16 @@ static void zebra_evpn_es_setup_evis(struct zebra_evpn_es *es)
 static void zebra_evpn_flush_local_mac(struct zebra_mac *mac,
 				       struct interface *ifp)
 {
-	struct zebra_if *zif;
-	struct interface *br_ifp;
+	const struct zebra_if *zif = ifp->info;
 
-	zif = ifp->info;
-	br_ifp = zif->brslave_info.br_if;
-	if (!br_ifp)
+	if (!zif->brslave_info.br_if)
 		return;
 
 	/*
-	 * delete the local mac from the dataplane, so that the kernel
-	 * relearns it and tells zebra about it again
+	 * the port forgets the MAC, so that the kernel relearns it and tells
+	 * zebra about it again
 	 */
-	dplane_local_mac_del(ifp, br_ifp, zebra_evpn_fdb_vid(mac->zevpn), &mac->macaddr);
+	zebra_evpn_mac_unlearn(mac, ifp);
 	/* delete the local mac in zebra */
 	zebra_evpn_del_local_mac(mac->zevpn, mac, true);
 }
@@ -3326,69 +3295,6 @@ void zebra_evpn_if_es_print(struct vty *vty, json_object *json,
 	}
 }
 
-static void zebra_evpn_local_mac_oper_state_change(struct zebra_evpn_es *es)
-{
-	struct zebra_mac *mac;
-	struct listnode *node;
-
-	/* If fast-failover is supported by the dataplane via the use
-	 * of an ES backup NHG there is nothing to be done in the
-	 * control plane
-	 */
-	if (!(zmh_info->flags & ZEBRA_EVPN_MH_REDIRECT_OFF))
-		return;
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES || IS_ZEBRA_DEBUG_EVPN_MH_MAC)
-		zlog_debug("mac slow-fail on es %s %s ", es->esi_str,
-			   (es->flags & ZEBRA_EVPNES_OPER_UP) ? "up" : "down");
-
-	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac)) {
-		if (!(mac->flags & ZEBRA_MAC_LOCAL)
-		    || !zebra_evpn_mac_is_static(mac))
-			continue;
-
-		if (es->flags & ZEBRA_EVPNES_OPER_UP) {
-			if (IS_ZEBRA_DEBUG_EVPN_MH_MAC)
-				zlog_debug(
-					"VNI %u mac %pEA move to acc %s es %s %s ",
-					mac->zevpn->vni,
-					&mac->macaddr,
-					es->zif->ifp->name, es->esi_str,
-					(es->flags & ZEBRA_EVPNES_OPER_UP)
-						? "up"
-						: "down");
-			/* switch the local macs to access port */
-			if (zebra_evpn_sync_mac_dp_install(
-				    mac, false /*set_inactive*/,
-				    false /*force_clear_static*/, __func__)
-			    < 0)
-				/* if the local mac install fails get rid of the
-				 * old rem entry
-				 */
-				zebra_evpn_rem_mac_uninstall(mac->zevpn, mac,
-							     true /*force*/);
-		} else {
-			/* switch the local macs to network port. if there
-			 * is no active NHG we don't bother deleting the MAC;
-			 * that is left up to the dataplane to handle.
-			 */
-			if (!(es->flags & ZEBRA_EVPNES_NHG_ACTIVE))
-				continue;
-			if (IS_ZEBRA_DEBUG_EVPN_MH_MAC)
-				zlog_debug(
-					"VNI %u mac %pEA move to nhg %u es %s %s ",
-					mac->zevpn->vni,
-					&mac->macaddr,
-					es->nhg_id, es->esi_str,
-					(es->flags & ZEBRA_EVPNES_OPER_UP)
-						? "up"
-						: "down");
-			zebra_evpn_rem_mac_install(mac->zevpn, mac,
-						   true /*was_static*/);
-		}
-	}
-}
-
 void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 {
 	struct zebra_evpn_es *es = zif->es_info.es;
@@ -3405,12 +3311,10 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 		es->flags |= ZEBRA_EVPNES_OPER_UP;
 	else
 		es->flags &= ~ZEBRA_EVPNES_OPER_UP;
-	/* without the switch the link says nothing about where a MAC goes */
-	if (CHECK_FLAG(zmh_info->flags, ZEBRA_EVPN_MH_REDIRECT_OFF))
-		zfdb_dev_kick_es(es);
+	/* the port takes rows again, or none. By the switch they go to the network */
+	zfdb_dev_kick_es(es);
 
 	zebra_evpn_es_role_eval(es, __func__);
-	zebra_evpn_local_mac_oper_state_change(es);
 
 	/* inform BGP of the ES oper state change */
 	if (es->flags & ZEBRA_EVPNES_READY_FOR_BGP)

@@ -325,6 +325,10 @@ struct dplane_mac_info {
 	int dst_present;
 	bool local_inactive;
 	bool dp_static;
+	/* the kernel tells of its activity, static or not */
+	bool dp_watched;
+	/* it came in a read and in no message */
+	bool of_read;
 	uint16_t ndm_state;
 	uint8_t ndm_flags;
 };
@@ -618,6 +622,7 @@ struct zebra_dplane_ctx {
 		struct dplane_port_vlan_read_info port_vlan_read;
 		struct dplane_tc_own *tc_own;
 		struct dplane_fdb_dev fdb_dev;
+		struct dplane_fdb_br fdb_br;
 		struct dplane_tc_qdisc_notify_info tc_qdisc_notify;
 		struct dplane_tc_filter_notify_info tc_filter_notify;
 		struct dplane_tunnel_notify_info tunnel_notify;
@@ -1104,6 +1109,7 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 		XFREE(MTYPE_DP_TC_OWN, ctx->u.tc_own);
 		break;
 	case DPLANE_OP_FDB_DEV_SET:
+	case DPLANE_OP_FDB_BR_SET:
 		break;
 	}
 }
@@ -1467,6 +1473,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 		return "FDB_DEV_SET";
 	case DPLANE_OP_INTF_PROTODOWN_READ:
 		return "INTF_PROTODOWN_READ";
+	case DPLANE_OP_FDB_BR_SET:
+		return "FDB_BR_SET";
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		return "TC_QDISC_NOTIFY";
 	case DPLANE_OP_TC_FILTER_NOTIFY:
@@ -3524,6 +3532,34 @@ void dplane_ctx_mac_set_dp_static(struct zebra_dplane_ctx *ctx, bool dp_static)
 	ctx->u.macinfo.dp_static = dp_static;
 }
 
+void dplane_ctx_mac_set_dp_watched(struct zebra_dplane_ctx *ctx, bool watched)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	ctx->u.macinfo.dp_watched = watched;
+}
+
+bool dplane_ctx_mac_get_dp_watched(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.macinfo.dp_watched;
+}
+
+void dplane_ctx_mac_set_of_read(struct zebra_dplane_ctx *ctx, bool of_read)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	ctx->u.macinfo.of_read = of_read;
+}
+
+bool dplane_ctx_mac_get_of_read(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.macinfo.of_read;
+}
+
 bool dplane_ctx_mac_get_dp_static(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -4353,6 +4389,13 @@ struct dplane_fdb_dev *dplane_ctx_get_fdb_dev(struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return &ctx->u.fdb_dev;
+}
+
+struct dplane_fdb_br *dplane_ctx_get_fdb_br(struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.fdb_br;
 }
 
 ifindex_t dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx *ctx)
@@ -6435,47 +6478,6 @@ enum zebra_dplane_result dplane_intf_speed_get(const struct interface *ifp)
 }
 
 /*
- * Enqueue vxlan/evpn mac add (or update).
- */
-enum zebra_dplane_result dplane_rem_mac_add(const struct interface *ifp,
-					    const struct interface *bridge_ifp, vlanid_t vid,
-					    const struct ethaddr *mac, vni_t vni,
-					    struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id,
-					    bool was_static)
-{
-	enum zebra_dplane_result result;
-	uint32_t update_flags = 0;
-
-	update_flags |= DPLANE_MAC_REMOTE;
-	if (was_static)
-		update_flags |= DPLANE_MAC_WAS_STATIC;
-
-	/* Use common helper api */
-	result = mac_update_common(DPLANE_OP_MAC_INSTALL, ifp, bridge_ifp, vid, mac, vni, vtep_ip,
-				   sticky, nhg_id, update_flags, 0);
-	return result;
-}
-
-/*
- * Enqueue vxlan/evpn mac delete.
- */
-enum zebra_dplane_result dplane_rem_mac_del(const struct interface *ifp,
-					    const struct interface *bridge_ifp, vlanid_t vid,
-					    const struct ethaddr *mac, vni_t vni,
-					    struct ipaddr *vtep_ip)
-{
-	enum zebra_dplane_result result;
-	uint32_t update_flags = 0;
-
-	update_flags |= DPLANE_MAC_REMOTE;
-
-	/* Use common helper api */
-	result = mac_update_common(DPLANE_OP_MAC_DELETE, ifp, bridge_ifp, vid, mac, vni, vtep_ip,
-				   false, 0, update_flags, 0);
-	return result;
-}
-
-/*
  * Enqueue the news that the VXLAN device's own FDB entry for a remote MAC goes
  * alone, for the providers behind the kernel: it passes the kernel by, whose
  * row DPLANE_OP_FDB_DEV_SET removes.
@@ -6491,50 +6493,6 @@ enum zebra_dplane_result dplane_rem_mac_net_del(const struct interface *ifp,
 				 false, 0, update_flags, 0);
 }
 
-/*
- * Enqueue local mac add (or update).
- */
-enum zebra_dplane_result dplane_local_mac_add(const struct interface *ifp,
-					const struct interface *bridge_ifp,
-					vlanid_t vid,
-					const struct ethaddr *mac,
-					bool sticky,
-					uint32_t set_static,
-					uint32_t set_inactive)
-{
-	enum zebra_dplane_result result;
-	uint32_t update_flags = 0;
-	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
-
-	if (set_static)
-		update_flags |= DPLANE_MAC_SET_STATIC;
-
-	if (set_inactive)
-		update_flags |= DPLANE_MAC_SET_INACTIVE;
-
-	/* Use common helper api */
-	result = mac_update_common(DPLANE_OP_MAC_INSTALL, ifp, bridge_ifp, vid, mac, 0, &vtep_ip,
-				   sticky, 0, update_flags, 0);
-	return result;
-}
-
-/*
- * Enqueue local mac del
- */
-enum zebra_dplane_result
-dplane_local_mac_del(const struct interface *ifp,
-		     const struct interface *bridge_ifp, vlanid_t vid,
-		     const struct ethaddr *mac)
-{
-	enum zebra_dplane_result result;
-	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
-
-	/* Use common helper api */
-	result = mac_update_common(DPLANE_OP_MAC_DELETE, ifp, bridge_ifp, vid, mac, 0, &vtep_ip,
-				   false, 0, 0, 0);
-	return result;
-}
-
 enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
 							const struct interface *br_ifp,
 							vlanid_t vid, const struct ethaddr *mac,
@@ -6544,36 +6502,6 @@ enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
 
 	return mac_update_common(op, br_ifp, br_ifp, vid, mac, 0, &vtep_ip, false, 0,
 				 DPLANE_MAC_BRIDGE_LOCAL, req_id);
-}
-
-/*
- * A tagged MAC request: built, not published. A request without a bridge or
- * for the VXLAN device's row alone (DPLANE_MAC_SELF_ONLY, that row has
- * DPLANE_OP_FDB_DEV_SET), an op other than a MAC install or delete, and
- * class 0 are refused: NULL.
- */
-struct zebra_dplane_ctx *dplane_tagged_mac_ctx(enum dplane_op_e op, uint32_t update_flags,
-					       const struct interface *ifp,
-					       const struct interface *br_ifp, vlanid_t vid,
-					       const struct ethaddr *mac, vni_t vni,
-					       const struct ipaddr *vtep_ip, bool sticky,
-					       uint32_t nhg_id, uint8_t tag_class, uint32_t tag_id)
-{
-	struct zebra_dplane_ctx *ctx;
-
-	if (op != DPLANE_OP_MAC_INSTALL && op != DPLANE_OP_MAC_DELETE)
-		return NULL;
-	if (tag_class == 0 || !ifp || !br_ifp)
-		return NULL;
-	if (CHECK_FLAG(update_flags, DPLANE_MAC_SELF_ONLY))
-		return NULL;
-
-	ctx = dplane_ctx_alloc();
-	ctx->zd_op = op;
-	ctx->zd_tag_class = tag_class;
-	ctx->zd_tag_id = tag_id;
-	dplane_mac_init(ctx, ifp, br_ifp, vid, mac, vni, vtep_ip, sticky, nhg_id, update_flags);
-	return ctx;
 }
 
 struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifindex_t ifindex,
@@ -6607,7 +6535,7 @@ struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifinde
 	return ctx;
 }
 
-struct zebra_dplane_ctx *dplane_tagged_fdb_dev_ctx(const struct zfdb_dev_key *key,
+struct zebra_dplane_ctx *dplane_tagged_fdb_dev_ctx(const struct zfdb_key *key,
 						   const struct zfdb_dev_wish *wish, bool ours,
 						   uint8_t tag_class, uint32_t tag_id)
 {
@@ -6633,6 +6561,54 @@ struct zebra_dplane_ctx *dplane_tagged_fdb_dev_ctx(const struct zfdb_dev_key *ke
 	return ctx;
 }
 
+struct zebra_dplane_ctx *dplane_tagged_fdb_br_ctx(const struct zfdb_key *key,
+						  const struct zfdb_br_operation *op,
+						  const struct zfdb_br_say *say, unsigned int n_say,
+						  uint8_t tag_class, uint32_t tag_id)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	assert(n_say <= ZFDB_BR_SAY_MAX);
+	if (tag_class == 0)
+		return NULL;
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = DPLANE_OP_FDB_BR_SET;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	ctx->zd_tag_class = tag_class;
+	ctx->zd_tag_id = tag_id;
+	/* each message has an answer of its own */
+	dplane_ctx_ns_init_requests(ctx, zebra_ns_get(), ZFDB_BR_MSG_MAX);
+
+	ctx->u.fdb_br = (struct dplane_fdb_br){ .key = *key, .op = *op, .n_say = n_say };
+	ctx->u.fdb_br.op.result = (struct zfdb_br_result){
+		.outcome = ZFDB_BR_NOT_KNOWN,
+		.unlearn_again = op->unlearn,
+	};
+	for (unsigned int i = 0; i < n_say; i++)
+		ctx->u.fdb_br.say[i] = say[i];
+	return ctx;
+}
+
+void dplane_fdb_br_told_init(struct zebra_dplane_ctx *ctx, const struct zfdb_key *key,
+			     const struct zfdb_br_told *told)
+{
+	const struct zfdb_br_wish wish = {
+		.want = told->what,
+		.port = told->port,
+		.sticky = told->sticky,
+		.inactive = told->inactive,
+		.vni = told->vni,
+		.to = told->to,
+	};
+	struct zfdb_br_told nothing = {};
+
+	ctx->zd_op = DPLANE_OP_FDB_BR_SET;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	ctx->u.fdb_br = (struct dplane_fdb_br){ .key = *key };
+	ctx->u.fdb_br.n_say = zfdb_br_words(&nothing, &wish, 0, false, true, ctx->u.fdb_br.say);
+}
+
 /*
  * Publish a tagged request: it is on the update list when this returns,
  * whatever the wake-up of the dataplane answers, and its result comes
@@ -6653,14 +6629,11 @@ void dplane_tagged_enqueue(struct zebra_dplane_ctx **pctx)
 	atomic_fetch_add_explicit(&zdplane_info.dg_macs_in, 1, memory_order_relaxed);
 }
 
-/*
- * Public api to init an empty context - either newly-allocated or
- * reset/cleared - for a MAC update.
- */
-void dplane_mac_init(struct zebra_dplane_ctx *ctx, const struct interface *ifp,
-		     const struct interface *br_ifp, vlanid_t vid, const struct ethaddr *mac,
-		     vni_t vni, const struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id,
-		     uint32_t update_flags)
+/* The MAC-specific part of a new context: update_flags say which row it is */
+static void dplane_mac_init(struct zebra_dplane_ctx *ctx, const struct interface *ifp,
+			    const struct interface *br_ifp, vlanid_t vid,
+			    const struct ethaddr *mac, vni_t vni, const struct ipaddr *vtep_ip,
+			    bool sticky, uint32_t nhg_id, uint32_t update_flags)
 {
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_vrf_id = ifp->vrf->vrf_id;
@@ -8299,6 +8272,12 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 			   dplane_op2str(dplane_ctx_get_op(ctx)), dplane_ctx_get_ifname(ctx),
 			   dplane_ctx_get_ifindex(ctx), dplane_ctx_get_intf_pd_seq(ctx));
 		break;
+	case DPLANE_OP_FDB_BR_SET:
+		zlog_debug("Dplane %s, bridge %u, VLAN %u, MAC %pEA, wish %u, port %u",
+			   dplane_op2str(dplane_ctx_get_op(ctx)), ctx->u.fdb_br.key.ifindex,
+			   ctx->u.fdb_br.key.vlan, &ctx->u.fdb_br.key.mac,
+			   ctx->u.fdb_br.op.wish.want, ctx->u.fdb_br.op.wish.port);
+		break;
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		zlog_debug("Dplane %s, ifindex %u, %s, major 0x%x, startup %d",
 			   dplane_op2str(dplane_ctx_get_op(ctx)),
@@ -8417,6 +8396,13 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 		if (res != ZEBRA_DPLANE_REQUEST_SUCCESS)
 			atomic_fetch_add_explicit(&zdplane_info.dg_mac_errors,
 						  1, memory_order_relaxed);
+		break;
+
+	/* it never fails, so that the providers behind have it */
+	case DPLANE_OP_FDB_BR_SET:
+		if (zfdb_br_failed(ctx->u.fdb_br.op.result.outcome))
+			atomic_fetch_add_explicit(&zdplane_info.dg_mac_errors, 1,
+						  memory_order_relaxed);
 		break;
 
 	case DPLANE_OP_NEIGH_INSTALL:
@@ -8635,20 +8621,63 @@ static void kernel_dplane_flush(struct zebra_dplane_provider *prov,
 	}
 }
 
-/* Carry out the operations collected on VXLAN devices' rows and hand them on */
-static void kernel_dplane_flush_fdb_dev(struct zebra_dplane_provider *prov,
-					struct dplane_ctx_list_head *fdb_dev_list)
+/* The operations on rows of MACs that are collected: they go in front of all of work_list */
+struct kernel_dplane_fdb {
+	/* on the VXLAN devices' rows, and on the bridges' */
+	struct dplane_ctx_list_head dev;
+	struct dplane_ctx_list_head br;
+};
+
+/*
+ * Carry them out and hand them on. The devices' rows go first: a MAC has its
+ * destination before the bridge sends frames there.
+ */
+static void kernel_dplane_flush_fdb(struct zebra_dplane_provider *prov,
+				    struct kernel_dplane_fdb *fdb)
 {
 	struct zebra_dplane_ctx *ctx;
 
-	kernel_fdb_dev_set(fdb_dev_list);
-	while ((ctx = dplane_ctx_list_pop(fdb_dev_list)) != NULL) {
+	kernel_fdb_set(&fdb->dev);
+	while ((ctx = dplane_ctx_list_pop(&fdb->dev)) != NULL) {
 		dplane_ctx_set_status(ctx, zfdb_dev_failed(ctx->u.fdb_dev.result.outcome)
 						   ? ZEBRA_DPLANE_REQUEST_FAILURE
 						   : ZEBRA_DPLANE_REQUEST_SUCCESS);
 		kernel_dplane_handle_result(ctx);
 		dplane_provider_enqueue_out_ctx(prov, ctx);
 	}
+
+	kernel_fdb_set(&fdb->br);
+	while ((ctx = dplane_ctx_list_pop(&fdb->br)) != NULL) {
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_SUCCESS);
+		kernel_dplane_handle_result(ctx);
+		dplane_provider_enqueue_out_ctx(prov, ctx);
+	}
+}
+
+/* The list for the operation, NULL for one that is on no row of a MAC */
+static struct dplane_ctx_list_head *kernel_dplane_fdb_list(struct kernel_dplane_fdb *fdb,
+							   const struct zebra_dplane_ctx *ctx)
+{
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET)
+		return &fdb->dev;
+	return dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET ? &fdb->br : NULL;
+}
+
+/* An operation of the same kind that may touch the row of this one is collected */
+static bool kernel_dplane_fdb_meets(struct kernel_dplane_fdb *fdb, struct zebra_dplane_ctx *ctx)
+{
+	struct zebra_dplane_ctx *other;
+
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET) {
+		frr_each (dplane_ctx_list, &fdb->dev, other)
+			if (zfdb_key_same(&other->u.fdb_dev.key, &ctx->u.fdb_dev.key))
+				return true;
+		return false;
+	}
+	frr_each (dplane_ctx_list, &fdb->br, other)
+		if (zfdb_br_keys_overlap(&other->u.fdb_br.key, &ctx->u.fdb_br.key))
+			return true;
+	return false;
 }
 
 /*
@@ -8667,42 +8696,35 @@ static void kernel_dplane_process_protodown_read(struct zebra_dplane_provider *p
 /*
  * An operation is several messages, each depends on the answer before it, so
  * operations go to the kernel together and in no batch with others. They
- * are about different keys: a second one for a key begins behind the first.
+ * are about different rows: a second one for a row begins behind the first.
  * What was queued in front of the first of them goes before all: a group its
  * row names has to be there.
  */
-static void kernel_dplane_collect_fdb_dev(struct zebra_dplane_provider *prov,
-					  struct zebra_dplane_ctx *ctx,
-					  struct dplane_ctx_list_head *fdb_dev_list,
-					  struct dplane_ctx_list_head *work_list)
+static void kernel_dplane_collect_fdb(struct zebra_dplane_provider *prov,
+				      struct zebra_dplane_ctx *ctx, struct kernel_dplane_fdb *fdb,
+				      struct dplane_ctx_list_head *work_list)
 {
-	struct zebra_dplane_ctx *other;
-
-	frr_each (dplane_ctx_list, fdb_dev_list, other)
-		if (zfdb_dev_key_same(&other->u.fdb_dev.key, &ctx->u.fdb_dev.key)) {
-			kernel_dplane_flush_fdb_dev(prov, fdb_dev_list);
-			break;
-		}
-	if (!dplane_ctx_list_count(fdb_dev_list))
+	if (kernel_dplane_fdb_meets(fdb, ctx))
+		kernel_dplane_flush_fdb(prov, fdb);
+	if (!dplane_ctx_list_count(&fdb->dev) && !dplane_ctx_list_count(&fdb->br))
 		kernel_dplane_flush(prov, work_list);
-	dplane_ctx_list_add_tail(fdb_dev_list, ctx);
+	dplane_ctx_list_add_tail(kernel_dplane_fdb_list(fdb, ctx), ctx);
 }
 
 /*
- * What an operation on a VXLAN device's row may pass on its way to the one in
- * front of it: an entry of the bridge or a neighbor, which no such row names
- * and which names none. A group it does not pass: the row of one that goes
- * leaves before the group.
+ * What an operation on a row of a MAC may pass on its way to the one in front
+ * of it: a neighbor, which no such row names and which names none. A group it
+ * does not pass: the row of one that goes leaves before the group. An entry of
+ * the bridge itself neither: a MAC can have it in place of the row.
  */
-static bool kernel_dplane_fdb_dev_passes(const struct zebra_dplane_ctx *ctx)
+static bool kernel_dplane_fdb_passes(const struct zebra_dplane_ctx *ctx)
 {
 	switch (dplane_ctx_get_op(ctx)) {
-	case DPLANE_OP_MAC_INSTALL:
-	case DPLANE_OP_MAC_DELETE:
 	case DPLANE_OP_NEIGH_INSTALL:
 	case DPLANE_OP_NEIGH_UPDATE:
 	case DPLANE_OP_NEIGH_DELETE:
 	case DPLANE_OP_FDB_DEV_SET:
+	case DPLANE_OP_FDB_BR_SET:
 		return true;
 	default:
 		return false;
@@ -8712,11 +8734,12 @@ static bool kernel_dplane_fdb_dev_passes(const struct zebra_dplane_ctx *ctx)
 static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 {
 	struct zebra_dplane_ctx *ctx;
-	/* the operations on VXLAN devices' rows go in front of all of work_list */
-	struct dplane_ctx_list_head fdb_dev_list, work_list;
+	struct dplane_ctx_list_head work_list;
+	struct kernel_dplane_fdb fdb;
 	int counter, limit;
 
-	dplane_ctx_list_init(&fdb_dev_list);
+	dplane_ctx_list_init(&fdb.dev);
+	dplane_ctx_list_init(&fdb.br);
 	dplane_ctx_list_init(&work_list);
 
 	limit = dplane_provider_get_work_limit(prov);
@@ -8732,8 +8755,8 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 		if (IS_ZEBRA_DEBUG_DPLANE_DETAIL)
 			kernel_dplane_log_detail(ctx);
 
-		if (!kernel_dplane_fdb_dev_passes(ctx))
-			kernel_dplane_flush_fdb_dev(prov, &fdb_dev_list);
+		if (!kernel_dplane_fdb_passes(ctx))
+			kernel_dplane_flush_fdb(prov, &fdb);
 
 		/*
 		 * A previous provider plugin may have asked to skip the
@@ -8742,10 +8765,9 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 		 * Route the rest through work_list so the FIFO order
 		 * (and therefore NHG dependency order) is preserved when
 		 * the ctx is forwarded to downstream providers like FPM. An
-		 * operation on a device's row goes with the others of its kind.
+		 * operation on a MAC's row goes with the others of its kind.
 		 */
-		if (dplane_ctx_is_skip_kernel(ctx) &&
-		    dplane_ctx_get_op(ctx) != DPLANE_OP_FDB_DEV_SET) {
+		if (dplane_ctx_is_skip_kernel(ctx) && !kernel_dplane_fdb_list(&fdb, ctx)) {
 			dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_SUCCESS);
 			if (kernel_dplane_answers_zebra(ctx))
 				dplane_provider_enqueue_to_zebra(ctx);
@@ -8778,15 +8800,15 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 			kernel_dplane_process_protodown_read(prov, ctx, &work_list);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_TC_OWN)
 			kernel_dplane_process_tc_own(ctx);
-		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET)
-			kernel_dplane_collect_fdb_dev(prov, ctx, &fdb_dev_list, &work_list);
+		else if (kernel_dplane_fdb_list(&fdb, ctx))
+			kernel_dplane_collect_fdb(prov, ctx, &fdb, &work_list);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_SPEED_GET)
 			kernel_dplane_process_if_speed(prov, ctx);
 		else
 			dplane_ctx_list_add_tail(&work_list, ctx);
 	}
 
-	kernel_dplane_flush_fdb_dev(prov, &fdb_dev_list);
+	kernel_dplane_flush_fdb(prov, &fdb);
 	kernel_dplane_flush(prov, &work_list);
 
 	/* Ensure that we'll run the work loop again if there's still
@@ -9411,6 +9433,19 @@ static void dplane_thread_loop(struct event *event)
 			   counter, error_counter);
 
 	/*
+	 * The kernel tells of a write before it answers it, and this pthread is
+	 * the one that takes both off their sockets. Read what it has told in
+	 * front of handing the answers on: so zebra has every message that an
+	 * operation caused when it gets the operation's answer. It is before
+	 * the next writes too, else the messages pile up until the kernel drops
+	 * some.
+	 * No entry: not started yet, or a shutdown has stopped the reading.
+	 */
+	zi = zdplane_info.dg_zns;
+	if (zdplane_info.dg_run && zi)
+		kernel_dplane_read_waiting(&zi->info);
+
+	/*
 	 * Hand lists through the api to zebra main,
 	 * to reduce the number of lock/unlock cycles
 	 */
@@ -9424,16 +9459,6 @@ static void dplane_thread_loop(struct event *event)
 	(zdplane_info.dg_results_cb)(&work_list);
 
 	dplane_ctx_list_init(&work_list);
-
-	/*
-	 * The kernel answers many of the writes with events, and this pthread
-	 * is the one that takes them off their socket: read them before the
-	 * next writes, else they pile up there until the kernel drops some.
-	 * No entry: not started yet, or a shutdown has stopped the reading.
-	 */
-	zi = zdplane_info.dg_zns;
-	if (zdplane_info.dg_run && zi)
-		kernel_dplane_read(&zi->info);
 }
 
 /*

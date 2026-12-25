@@ -774,7 +774,7 @@ static struct zfdb_dev_do world_step(struct world *w, struct zfdb_dev_event *ev)
 	todo = zfdb_dev_step(&w->obj, ev);
 	if (fault == FAULT_OURS_SURVIVES)
 		w->obj.ours |= ours;
-	if (w->obj.state == ZFDB_DEV_NONE)
+	if (w->obj.state == ZFDB_NONE)
 		memset(&w->obj, 0, sizeof(w->obj));
 	else
 		w->had = true;
@@ -783,7 +783,7 @@ static struct zfdb_dev_do world_step(struct world *w, struct zfdb_dev_event *ev)
 
 static void world_kick(struct world *w)
 {
-	struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_KICK };
+	struct zfdb_dev_event ev = { .kind = ZFDB_EV_KICK };
 
 	w->owed = false;
 	/* the table of the objects lets no kick through behind a stop */
@@ -801,7 +801,7 @@ static bool world_room(const struct world *w)
 
 static void world_queue(struct world *w, const struct zfdb_dev_do *todo, bool fails)
 {
-	struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_QUEUED };
+	struct zfdb_dev_event ev = { .kind = ZFDB_EV_QUEUED };
 	struct op_out *op = &w->ops[w->n];
 
 	if (!wish_is(&todo->wish, w->table))
@@ -819,8 +819,8 @@ static void world_queue(struct world *w, const struct zfdb_dev_do *todo, bool fa
 
 static void world_send(struct world *w, bool fails)
 {
-	struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_SEND };
-	bool stopped = w->obj.state == ZFDB_DEV_STOPPED, settled = w->obj.state == ZFDB_DEV_SETTLED;
+	struct zfdb_dev_event ev = { .kind = ZFDB_EV_SEND };
+	bool stopped = w->obj.state == ZFDB_STOPPED, settled = w->obj.state == ZFDB_SETTLED;
 	struct zfdb_dev_do todo;
 
 	ev.wish = wish_of(fault == FAULT_WISH_AT_THE_KICK ? w->kicked : w->table);
@@ -865,7 +865,7 @@ static void world_work(struct world *w, enum fate fate)
 
 static void world_read(struct world *w, bool newest)
 {
-	struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_ANSWER };
+	struct zfdb_dev_event ev = { .kind = ZFDB_EV_ANSWER };
 	int i, at = -1;
 
 	for (i = 0; i < w->n; i++)
@@ -874,7 +874,7 @@ static void world_read(struct world *w, bool newest)
 	if (at < 0)
 		return;
 	ev.request = w->ops[at].number;
-	if (fault == FAULT_OLDER_ANSWER_COUNTS && w->obj.state == ZFDB_DEV_OUT)
+	if (fault == FAULT_OLDER_ANSWER_COUNTS && w->obj.state == ZFDB_OUT)
 		ev.request = w->obj.request;
 	ev.result.outcome = w->ops[at].outcome;
 	ev.result.err = w->ops[at].err;
@@ -888,11 +888,11 @@ static void world_read(struct world *w, bool newest)
 
 static void world_stop(struct world *w)
 {
-	struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_STOP };
-	bool out = w->obj.state == ZFDB_DEV_OUT;
+	struct zfdb_dev_event ev = { .kind = ZFDB_EV_STOP };
+	bool out = w->obj.state == ZFDB_OUT;
 	struct zfdb_dev_do todo;
 
-	w->open = w->obj.state != ZFDB_DEV_NONE && w->obj.state != ZFDB_DEV_SETTLED;
+	w->open = w->obj.state != ZFDB_NONE && w->obj.state != ZFDB_SETTLED;
 	ev.wish = wish_of(w->table);
 	todo = world_step(w, &ev);
 	w->stopped = true;
@@ -903,7 +903,7 @@ static void world_stop(struct world *w)
 
 static void world_device_ends(struct world *w, bool kernel_too)
 {
-	struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_DEVICE_ENDED };
+	struct zfdb_dev_event ev = { .kind = ZFDB_EV_DEVICE_ENDED };
 
 	world_step(w, &ev);
 	if (!kernel_too)
@@ -966,9 +966,9 @@ static bool world_event(struct world *w, enum event e)
 		world_read(w, e == E_READ_NEWEST);
 		break;
 	case E_PAUSE_OVER: {
-		struct zfdb_dev_event ev = { .kind = ZFDB_DEV_EV_PAUSE_OVER };
+		struct zfdb_dev_event ev = { .kind = ZFDB_EV_PAUSE_OVER };
 
-		if (w->obj.state == ZFDB_DEV_HOLD)
+		if (w->obj.state == ZFDB_HOLD)
 			w->now = w->obj.next_try;
 		world_step(w, &ev);
 		break;
@@ -1022,12 +1022,11 @@ static bool world_right(const struct world *w)
 
 	if (w->bad)
 		return false;
-	if (obj->state == ZFDB_DEV_HOLD &&
-	    (obj->next_try > w->now + ZFDB_DEV_PAUSE_MAX || !obj->pause))
+	if (obj->state == ZFDB_HOLD && (obj->next_try > w->now + ZFDB_PAUSE_MAX || !obj->pause))
 		return false;
-	if (obj->state == ZFDB_DEV_NONE && w->had && w->lives && !w->stopped && marked(&w->k))
+	if (obj->state == ZFDB_NONE && w->had && w->lives && !w->stopped && marked(&w->k))
 		return false;
-	if (obj->state == ZFDB_DEV_HOLD && !w->n && obj->last.outcome == ZFDB_DEV_REFUSED &&
+	if (obj->state == ZFDB_HOLD && !w->n && obj->last.outcome == ZFDB_DEV_REFUSED &&
 	    marked(&w->k))
 		return false;
 	return true;
@@ -1049,7 +1048,7 @@ static bool world_drains(const struct world *from)
 		return w.bad || !w.lives || w.hurt || !w.open || world_row_right(&w, w.kicked);
 	}
 	if (!w.lives)
-		return w.obj.state == ZFDB_DEV_NONE;
+		return w.obj.state == ZFDB_NONE;
 	if (w.owed)
 		world_kick(&w);
 	for (i = 0; i < 4 * QUEUE; i++) {
@@ -1063,7 +1062,7 @@ static bool world_drains(const struct world *from)
 		return false;
 	if (!w.had)
 		return true;
-	if (w.obj.state != (w.table == W_NONE ? ZFDB_DEV_NONE : ZFDB_DEV_SETTLED))
+	if (w.obj.state != (w.table == W_NONE ? ZFDB_NONE : ZFDB_SETTLED))
 		return false;
 	return world_row_right(&w, w.table);
 }
@@ -1081,7 +1080,7 @@ static void world_normal(struct world *w)
 	if (w->obj.request)
 		w->obj.request -= base;
 	w->numbers -= base;
-	if (w->obj.state != ZFDB_DEV_NONE) {
+	if (w->obj.state != ZFDB_NONE) {
 		w->obj.since = 0;
 		w->obj.next_try = w->obj.next_try > w->now ? w->obj.next_try - w->now : 0;
 	}
@@ -1204,7 +1203,7 @@ struct sent {
 
 /* What the table is given, and what it asked for */
 static struct bench {
-	struct zfdb_dev_table table;
+	struct zfdb_table table;
 	int64_t now;
 	int64_t lives;
 	uint8_t wish[KEYS];
@@ -1220,9 +1219,9 @@ static struct bench {
 	unsigned int refusals;
 } b;
 
-static struct zfdb_dev_key bench_key(int n)
+static struct zfdb_key bench_key(int n)
 {
-	struct zfdb_dev_key key = { .ifindex = 7, .incarnation = 3, .vni = 100 + n % 2 };
+	struct zfdb_key key = { .ifindex = 7, .incarnation = 3, .vni = 100 + n % 2 };
 
 	key.mac.octet[2] = 1;
 	key.mac.octet[4] = n >> 8;
@@ -1230,7 +1229,7 @@ static struct zfdb_dev_key bench_key(int n)
 	return key;
 }
 
-static int bench_number(const struct zfdb_dev_key *key)
+static int bench_number(const struct zfdb_key *key)
 {
 	return key->mac.octet[4] << 8 | key->mac.octet[5];
 }
@@ -1245,15 +1244,15 @@ static bool bench_lives(void *arg, ifindex_t ifindex, int64_t incarnation)
 	return ifindex == 7 && incarnation == b.lives;
 }
 
-static struct zfdb_dev_wish bench_wish(void *arg, const struct zfdb_dev_key *key)
+static struct zfdb_dev_wish bench_wish(void *arg, const struct zfdb_key *key)
 {
 	if (b.claim && bench_number(key) == 0)
 		return zfdb_dev_wish(b.claim, 1);
 	return wish_of(b.wish[bench_number(key)]);
 }
 
-static uint32_t bench_send(void *arg, const struct zfdb_dev_key *key,
-			   const struct zfdb_dev_wish *wish, bool ours)
+static uint32_t bench_send(void *arg, const struct zfdb_key *key, const struct zfdb_dev_wish *wish,
+			   bool ours)
 {
 	struct sent *sent = &b.sent[b.n];
 
@@ -1283,8 +1282,8 @@ static void bench_wake_at(void *arg, int64_t when)
 	b.wake_at = when;
 }
 
-static void bench_refused(void *arg, const struct zfdb_dev_key *key,
-			  const struct zfdb_dev_wish *wish, int err)
+static void bench_refused(void *arg, const struct zfdb_key *key, const struct zfdb_dev_wish *wish,
+			  int err)
 {
 	b.refusals++;
 }
@@ -1310,27 +1309,27 @@ static void bench_begin(void)
 
 static void kick(int key, enum wish_name name)
 {
-	struct zfdb_dev_key k = bench_key(key);
+	struct zfdb_key k = bench_key(key);
 
 	b.wish[key] = name;
-	zfdb_dev_table_kick(&b.table, &k);
+	zfdb_table_kick(&b.table, &k);
 }
 
 /* The answer to the operation sent as number i of the list */
 static void answer(unsigned int i, enum zfdb_dev_outcome outcome, int err)
 {
 	struct zfdb_dev_result result = { .outcome = outcome, .err = err };
-	struct zfdb_dev_key key = bench_key(b.sent[i].key);
+	struct zfdb_key key = bench_key(b.sent[i].key);
 
 	zfdb_dev_table_answer(&b.table, &key, b.sent[i].number, &result);
 }
 
-static enum zfdb_dev_state state(int key)
+static enum zfdb_state state(int key)
 {
-	struct zfdb_dev_key k = bench_key(key);
+	struct zfdb_key k = bench_key(key);
 	const struct zfdb_dev_obj *obj = zfdb_dev_table_find(&b.table, &k);
 
-	return obj ? obj->state : ZFDB_DEV_NONE;
+	return obj ? obj->state : ZFDB_NONE;
 }
 
 static bool was_sent(unsigned int i, int key, enum wish_name name)
@@ -1344,7 +1343,7 @@ static void run_until(int64_t end)
 	while (b.wake_at && b.wake_at <= end) {
 		b.now = MAX(b.now, b.wake_at);
 		b.wake_at = 0;
-		zfdb_dev_table_turn(&b.table);
+		zfdb_table_turn(&b.table);
 	}
 	b.now = end;
 }
@@ -1354,64 +1353,96 @@ static bool seq_order(void)
 	kick(2, W_A);
 	kick(1, W_B);
 	kick(2, W_GROUP1);
-	zfdb_dev_table_send_due(&b.table);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	return b.wakes == 3 && b.n == 2 && was_sent(0, 2, W_GROUP1) && was_sent(1, 1, W_B) &&
-	       state(1) == ZFDB_DEV_OUT;
+	       state(1) == ZFDB_OUT;
 }
 
 static bool seq_one_key(void)
 {
-	struct zfdb_dev_key two = bench_key(2), three = bench_key(3);
+	struct zfdb_key two = bench_key(2), three = bench_key(3);
 
 	kick(1, W_A);
 	kick(2, W_B);
 	/* one that is due already, and one without an object */
 	b.wish[3] = W_GROUP1;
-	zfdb_dev_table_write(&b.table, &two);
-	zfdb_dev_table_write(&b.table, &three);
+	zfdb_table_write(&b.table, &two);
+	zfdb_table_write(&b.table, &three);
 	return b.n == 2 && was_sent(0, 2, W_B) && was_sent(1, 3, W_GROUP1) && b.wakes == 2 &&
-	       state(1) == ZFDB_DEV_DUE && state(2) == ZFDB_DEV_OUT && state(3) == ZFDB_DEV_OUT;
+	       state(1) == ZFDB_DUE && state(2) == ZFDB_OUT && state(3) == ZFDB_OUT;
+}
+
+/* Another row waits for this one: it goes if it is due, and nothing else does */
+static bool seq_key_if_due(void)
+{
+	struct zfdb_key one = bench_key(1), two = bench_key(2);
+
+	zfdb_table_send_key(&b.table, &one);
+	if (b.n || zfdb_table_count(&b.table) || b.wakes)
+		return false;
+	kick(1, W_A);
+	kick(2, W_B);
+	zfdb_table_send_key(&b.table, &two);
+	zfdb_table_send_key(&b.table, &two);
+	if (b.n != 1 || !was_sent(0, 2, W_B) || state(1) != ZFDB_DUE || state(2) != ZFDB_OUT)
+		return false;
+	answer(0, ZFDB_DEV_REFUSED, ENOSPC);
+	zfdb_table_send_key(&b.table, &two);
+	if (b.n != 1 || state(2) != ZFDB_HOLD)
+		return false;
+	/* a kick with the wish that was refused: it is back on hold, and the timer knows */
+	kick(2, W_B);
+	b.wake_at = 0;
+	zfdb_table_send_key(&b.table, &two);
+	if (b.n != 1 || state(2) != ZFDB_HOLD || !b.wake_at)
+		return false;
+	zfdb_table_send_due(&b.table);
+	if (b.n != 2 || !was_sent(1, 1, W_A))
+		return false;
+	answer(1, ZFDB_DEV_STANDS, 0);
+	zfdb_table_send_key(&b.table, &one);
+	return b.n == 2 && state(1) == ZFDB_SETTLED;
 }
 
 static bool seq_no_key(void)
 {
-	struct zfdb_dev_key key = bench_key(1);
+	struct zfdb_key key = bench_key(1);
 
 	memset(&key.mac, 0, sizeof(key.mac));
-	zfdb_dev_table_kick(&b.table, &key);
+	zfdb_table_kick(&b.table, &key);
 	key.mac.octet[0] = 1;
-	zfdb_dev_table_kick(&b.table, &key);
+	zfdb_table_kick(&b.table, &key);
 	key = bench_key(1);
 	key.incarnation = 2;
-	zfdb_dev_table_kick(&b.table, &key);
-	return zfdb_dev_table_count(&b.table) == 0 && !b.wakes;
+	zfdb_table_kick(&b.table, &key);
+	return zfdb_table_count(&b.table) == 0 && !b.wakes;
 }
 
 static bool seq_withdrawn(void)
 {
 	kick(1, W_A);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	answer(0, ZFDB_DEV_STANDS, 0);
-	if (state(1) != ZFDB_DEV_SETTLED)
+	if (state(1) != ZFDB_SETTLED)
 		return false;
 	kick(1, W_NONE);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	answer(1, ZFDB_DEV_NO_ROW, 0);
-	return !b.sent[0].ours && b.sent[1].ours && zfdb_dev_table_count(&b.table) == 0;
+	return !b.sent[0].ours && b.sent[1].ours && zfdb_table_count(&b.table) == 0;
 }
 
 static bool seq_older_answer(void)
 {
 	kick(1, W_NONE);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	kick(1, W_A);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	answer(0, ZFDB_DEV_NO_ROW, 0);
-	if (state(1) != ZFDB_DEV_OUT || b.forgotten != 1)
+	if (state(1) != ZFDB_OUT || b.forgotten != 1)
 		return false;
 	answer(1, ZFDB_DEV_STANDS, 0);
-	return state(1) == ZFDB_DEV_SETTLED;
+	return state(1) == ZFDB_SETTLED;
 }
 
 /* 200 ms, doubled up to 10 s, and the kick with the same wish waits too */
@@ -1422,17 +1453,17 @@ static bool seq_pauses(void)
 	int64_t last;
 
 	kick(1, W_A);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	for (i = 0; i < array_size(pauses); i++) {
 		last = b.now;
 		answer(i, ZFDB_DEV_REFUSED, ENOSPC);
 		kick(1, W_A);
-		zfdb_dev_table_send_due(&b.table);
+		zfdb_table_send_due(&b.table);
 		run_until(last + pauses[i] * 1000 - 1);
-		if (b.n != i + 1 || state(1) != ZFDB_DEV_HOLD)
+		if (b.n != i + 1 || state(1) != ZFDB_HOLD)
 			return false;
 		run_until(last + pauses[i] * 1000);
-		if (b.n != i + 2 || state(1) != ZFDB_DEV_OUT)
+		if (b.n != i + 2 || state(1) != ZFDB_OUT)
 			return false;
 	}
 	return b.refusals == 1;
@@ -1443,17 +1474,17 @@ static bool seq_other_wish(void)
 	int64_t last;
 
 	kick(1, W_A);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	answer(0, ZFDB_DEV_REFUSED, ENOSPC);
 	run_until(b.now + 200000);
 	answer(1, ZFDB_DEV_REFUSED, ENOSPC);
 	kick(1, W_B);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	if (!was_sent(2, 1, W_B))
 		return false;
 	/* back to the first one, while the second may be written: no pause */
 	kick(1, W_A);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	if (!was_sent(3, 1, W_A))
 		return false;
 	last = b.now;
@@ -1469,24 +1500,24 @@ static bool seq_queue_full(void)
 {
 	b.queue_full = true;
 	kick(1, W_A);
-	zfdb_dev_table_send_due(&b.table);
-	if (b.n || state(1) != ZFDB_DEV_HOLD)
+	zfdb_table_send_due(&b.table);
+	if (b.n || state(1) != ZFDB_HOLD)
 		return false;
 	b.queue_full = false;
 	run_until(b.now + 200000);
-	return b.n == 1 && state(1) == ZFDB_DEV_OUT;
+	return b.n == 1 && state(1) == ZFDB_OUT;
 }
 
 static bool seq_no_kernel(void)
 {
 	kick(1, W_A);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	answer(0, ZFDB_DEV_NO_KERNEL, 0);
 	run_until(b.now + 60000000);
-	if (b.n != 1 || state(1) != ZFDB_DEV_SETTLED)
+	if (b.n != 1 || state(1) != ZFDB_SETTLED)
 		return false;
 	kick(1, W_A);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	return b.n == 2 && !b.sent[1].ours;
 }
 
@@ -1498,24 +1529,24 @@ static bool seq_oldest_first(void)
 
 	for (i = 0; i < 150; i++)
 		kick(i, W_A);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	for (i = 0; i < 150; i++) {
 		b.now++;
 		answer(149 - i, ZFDB_DEV_REFUSED, ENOSPC);
 	}
 	end = b.now + 200000;
 	b.now = end;
-	zfdb_dev_table_turn(&b.table);
-	if (b.n != 150 + ZFDB_DEV_TURN)
+	zfdb_table_turn(&b.table);
+	if (b.n != 150 + ZFDB_TURN)
 		return false;
-	for (i = 0; i < ZFDB_DEV_TURN; i++)
+	for (i = 0; i < ZFDB_TURN; i++)
 		if (b.sent[150 + i].key != (int)(149 - i))
 			return false;
 	/* the rest is behind a pause, and what is kicked does not wait for it */
-	zfdb_dev_table_turn(&b.table);
+	zfdb_table_turn(&b.table);
 	kick(200, W_B);
-	zfdb_dev_table_send_due(&b.table);
-	if (b.n != 151 + ZFDB_DEV_TURN || b.wake_at != end + ZFDB_DEV_TURN * ZFDB_DEV_TURN_EACH)
+	zfdb_table_send_due(&b.table);
+	if (b.n != 151 + ZFDB_TURN || b.wake_at != end + ZFDB_TURN * ZFDB_TURN_EACH)
 		return false;
 	run_until(b.wake_at);
 	return b.n == 301;
@@ -1529,11 +1560,11 @@ static bool seq_rate(void)
 
 	for (i = 0; i < 3000; i++)
 		kick(i, W_A);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	for (i = 0; i < 3000; i++)
 		answer(i, ZFDB_DEV_REFUSED, ENOSPC);
 	run_until(b.now + 5000000);
-	if (b.n != 6000 || state(0) != ZFDB_DEV_OUT)
+	if (b.n != 6000 || state(0) != ZFDB_OUT)
 		return false;
 	memset(times, 0, sizeof(times));
 	for (i = 3000; i < b.n; i++) {
@@ -1556,14 +1587,14 @@ static bool seq_group_goes(void)
 	b.claim = &claim;
 	kick(0, W_GROUP1);
 	kick(1, W_GROUP1);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	answer(0, ZFDB_DEV_STANDS, 0);
 	answer(1, ZFDB_DEV_STANDS, 0);
 	claim.group_active = false;
 	kick(0, W_NONE);
 	kick(1, W_NONE);
 	/* all that is due goes in front of the group's delete */
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	return b.n == 4 && was_sent(2, 0, W_NONE) && was_sent(3, 1, W_NONE) && b.sent[2].ours &&
 	       b.sent[3].ours;
 }
@@ -1577,17 +1608,17 @@ static bool seq_mac_goes(void)
 	claim.vtep = address(2);
 	b.claim = &claim;
 	kick(0, W_NONE);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	answer(0, ZFDB_DEV_STANDS, 0);
 	if (fault == FAULT_KICK_BEFORE_THE_CHANGE)
 		kick(0, W_NONE);
 	claim.has_segment = false;
 	/* another caller sends all that is due right now */
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	memset(&claim.vtep, 0, sizeof(claim.vtep));
 	if (fault != FAULT_KICK_BEFORE_THE_CHANGE)
 		kick(0, W_NONE);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	return was_sent(b.n - 1, 0, W_NONE);
 }
 
@@ -1596,33 +1627,33 @@ static bool seq_kick_vni(void)
 	kick(0, W_A);
 	kick(1, W_A);
 	kick(2, W_A);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	answer(0, ZFDB_DEV_STANDS, 0);
 	answer(1, ZFDB_DEV_STANDS, 0);
 	answer(2, ZFDB_DEV_STANDS, 0);
-	zfdb_dev_table_kick_vni(&b.table, 7, 3, 100);
-	zfdb_dev_table_kick_vni(&b.table, 7, 2, 101);
-	zfdb_dev_table_kick_vni(&b.table, 6, 3, 101);
-	return state(0) == ZFDB_DEV_DUE && state(1) == ZFDB_DEV_SETTLED && state(2) == ZFDB_DEV_DUE;
+	zfdb_table_kick_vni(&b.table, 7, 3, 100);
+	zfdb_table_kick_vni(&b.table, 7, 2, 101);
+	zfdb_table_kick_vni(&b.table, 6, 3, 101);
+	return state(0) == ZFDB_DUE && state(1) == ZFDB_SETTLED && state(2) == ZFDB_DUE;
 }
 
 static bool seq_device_ends(void)
 {
 	kick(0, W_A);
 	kick(1, W_A);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	kick(2, W_A);
 	answer(1, ZFDB_DEV_REFUSED, EINVAL);
-	zfdb_dev_table_device_ended(&b.table, 7, 2);
-	if (zfdb_dev_table_count(&b.table) != 3)
+	zfdb_table_device_ended(&b.table, 7, 2);
+	if (zfdb_table_count(&b.table) != 3)
 		return false;
 	b.lives = 0;
-	zfdb_dev_table_device_ended(&b.table, 7, 3);
+	zfdb_table_device_ended(&b.table, 7, 3);
 	kick(0, W_A);
 	answer(0, ZFDB_DEV_STANDS, 0);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	run_until(b.now + 1000000);
-	return zfdb_dev_table_count(&b.table) == 0 && b.n == 2 && b.forgotten == 1;
+	return zfdb_table_count(&b.table) == 0 && b.n == 2 && b.forgotten == 1;
 }
 
 /* One settled, one due, one out, one on hold */
@@ -1632,12 +1663,12 @@ static bool seq_stop(void)
 
 	for (i = 0; i < 3; i++)
 		kick(i, W_A);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	answer(0, ZFDB_DEV_STANDS, 0);
 	answer(2, ZFDB_DEV_REFUSED, ENOSPC);
 	kick(3, W_B);
 	b.wish[1] = W_NONE;
-	zfdb_dev_table_stop(&b.table);
+	zfdb_table_stop(&b.table);
 	if (b.n != 6)
 		return false;
 	for (i = 3; i < 6; i++)
@@ -1650,10 +1681,10 @@ static bool seq_stop(void)
 	kick(0, W_NONE);
 	kick(8, W_A);
 	answer(1, ZFDB_DEV_REFUSED, ENOSPC);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	run_until(b.now + 60000000);
-	zfdb_dev_table_turn(&b.table);
-	zfdb_dev_table_stop(&b.table);
+	zfdb_table_turn(&b.table);
+	zfdb_table_stop(&b.table);
 	return b.n == 6;
 }
 
@@ -1662,7 +1693,7 @@ static bool seq_refusals(void)
 	kick(0, W_A);
 	kick(1, W_A);
 	kick(2, W_A);
-	zfdb_dev_table_send_due(&b.table);
+	zfdb_table_send_due(&b.table);
 	answer(0, ZFDB_DEV_REFUSED, ENOSPC);
 	answer(1, ZFDB_DEV_REFUSED, ENOSPC);
 	answer(2, ZFDB_DEV_REFUSED, EINVAL);
@@ -1675,6 +1706,7 @@ static const struct {
 } sequences[] = {
 	{ "table: what is due is sent once, in the order it became so, as it is then", seq_order },
 	{ "table: one key can be sent alone", seq_one_key },
+	{ "table: a key that another row waits for is sent if it is due", seq_key_if_due },
 	{ "table: a flood address, a group and a device without a record have no object",
 	  seq_no_key },
 	{ "table: a row that was withdrawn leaves no object", seq_withdrawn },
@@ -1701,7 +1733,7 @@ static bool run_sequence(bool (*run)(void))
 
 	bench_begin();
 	ok = run();
-	zfdb_dev_table_fini(&b.table);
+	zfdb_table_fini(&b.table);
 	return ok;
 }
 
@@ -1758,7 +1790,7 @@ static bool ours_ends_with_a_refusal(void)
 	     written_event(&w, E_READ_OLDEST);
 	w.k.there = row_of(R_NO_MARK, &w.k.row);
 	written_event(&w, DONE(0));
-	return ok && w.k.there && w.obj.state == ZFDB_DEV_NONE;
+	return ok && w.k.there && w.obj.state == ZFDB_NONE;
 }
 
 /* A restored MAC of a segment, without its address and its segment yet */

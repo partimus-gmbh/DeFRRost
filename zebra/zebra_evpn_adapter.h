@@ -119,6 +119,10 @@ extern void zevpn_bindings_walk(const struct interface *ifp,
 				void (*fn)(const struct zevpn_binding *binding,
 					   const struct interface *ifp));
 
+/* fn for each instance, L2 and L3 */
+extern void zevpn_bindings_each(void (*fn)(const struct zevpn_binding *binding, void *arg),
+				void *arg);
+
 /*
  * The selection of the EVPN VRF may have changed (zevpn_domain_select()): it
  * takes a new change mark where the source of the pulls (its number, EVPN
@@ -284,21 +288,17 @@ extern bool zevpn_port_view_of(ifindex_t ifindex, struct zevpn_port_view *view);
 typedef void (*zevpn_req_result_fn)(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg);
 
 extern uint8_t zevpn_req_register(zevpn_req_result_fn result, void *arg);
-
 /*
- * A MAC install or delete of class cls (dplane_tagged_mac_ctx() for the
- * arguments): its id, 0 when it was refused, in which case nothing was
- * published and no result comes.
+ * room is called behind each result of the class, also behind one that nobody
+ * waits for any more: one request less is out, see zevpn_req_held().
  */
-extern uint32_t zevpn_req_mac(uint8_t cls, enum dplane_op_e op, uint32_t update_flags,
-			      const struct interface *ifp, const struct interface *br_ifp,
-			      vlanid_t vid, const struct ethaddr *mac, vni_t vni,
-			      const struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id);
+extern void zevpn_req_on_room(uint8_t cls, void (*room)(void *arg));
 
 /*
- * The same for one request about zebra's own tc filters at the hooks of the
- * device ifindex: filter for a put and a delete, else NULL. The answer is in
- * dplane_ctx_get_tc_own() of the result's context.
+ * A request of class cls: its id, 0 when it was refused, in which case nothing
+ * was published and no result comes. This one is about zebra's own tc filters
+ * at the hooks of the device ifindex: filter for a put and a delete, else
+ * NULL. The answer is in dplane_ctx_get_tc_own() of the result's context.
  */
 extern uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex,
 			     const struct zebra_tc_own *filter);
@@ -307,8 +307,16 @@ extern uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t 
  * The same for the VXLAN device's row of a MAC. The answer is in
  * dplane_ctx_get_fdb_dev() of the result's context.
  */
-extern uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_dev_key *key,
+extern uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_key *key,
 				  const struct zfdb_dev_wish *wish, bool ours);
+
+/*
+ * The same for the bridge's row, with the words for a remote FIB. The answer
+ * is in dplane_ctx_get_fdb_br() of the result's context.
+ */
+extern uint32_t zevpn_req_fdb_br(uint8_t cls, const struct zfdb_key *key,
+				 const struct zfdb_br_operation *op, const struct zfdb_br_say *say,
+				 unsigned int n_say);
 
 /* The requester lost interest in id: its result is counted and dropped */
 extern void zevpn_req_forget(uint8_t cls, uint32_t id);

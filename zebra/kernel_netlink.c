@@ -1034,7 +1034,8 @@ static int netlink_read_datagram(struct nlsock *nl, struct netlink_reply *r, boo
 	return status;
 }
 
-int kernel_dplane_read(struct zebra_dplane_info *info)
+/* One reading, see kernel_dplane_read(). *bytes: what was read, added */
+static int read_events(struct zebra_dplane_info *info, size_t *bytes)
 {
 	struct nlsock *nl = kernel_netlink_nlsock_lookup(info->sock);
 	struct netlink_parse_error_arg earg = { .nl = nl, .is_cmd = info->is_cmd };
@@ -1057,8 +1058,10 @@ int kernel_dplane_read(struct zebra_dplane_info *info)
 		 * Each datagram stands for itself: one that zebra cannot read
 		 * (logged) does not end the reading of those behind it.
 		 */
-		if (status > 0)
+		if (status > 0) {
+			*bytes += status;
 			continue;
+		}
 		/*
 		 * The kernel sends its events once and unasked. After an error
 		 * of the socket (ENOBUFS: its buffer overran, events were
@@ -1072,6 +1075,28 @@ int kernel_dplane_read(struct zebra_dplane_info *info)
 		frr_exit_with_buffer_flush(1);
 	}
 	return 1;
+}
+
+int kernel_dplane_read(struct zebra_dplane_info *info)
+{
+	size_t bytes = 0;
+
+	return read_events(info, &bytes);
+}
+
+void kernel_dplane_read_waiting(struct zebra_dplane_info *info)
+{
+	uint32_t holds = 0;
+	socklen_t len = sizeof(holds);
+	size_t bytes = 0;
+
+	if (!read_events(info, &bytes))
+		return;
+	/* a sender that never stops: what was there at the start is no more than the buffer */
+	if (getsockopt(info->sock, SOL_SOCKET, SO_RCVBUF, &holds, &len) < 0)
+		return;
+	while (bytes < holds && read_events(info, &bytes))
+		;
 }
 
 /*
@@ -1791,6 +1816,7 @@ static enum netlink_msg_status nl_put_msg(struct nl_batch *bth,
 	case DPLANE_OP_TC_OWN:
 	case DPLANE_OP_FDB_DEV_SET:
 	case DPLANE_OP_INTF_PROTODOWN_READ:
+	case DPLANE_OP_FDB_BR_SET:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:

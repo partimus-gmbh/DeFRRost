@@ -12,10 +12,12 @@
 #include "prefix.h"
 #include "ipaddr.h"
 #include "vxlan.h"
+#include "vlan.h"
 /* VRF_NAMSIZ */
 #include "vrf.h"
 
 /* the inventory's entries */
+#include "zebra/zebra_evpn_fdb_br.h"
 #include "zebra/zebra_evpn_inst.h"
 
 #ifdef __cplusplus
@@ -281,6 +283,14 @@ extern void zsvc_vrrp_subscribe(struct zserv *client);
  */
 struct zapi_svc_vrrp_state;
 extern void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_state *st);
+
+/*
+ * The bridge's own entry for a gateway's MAC at a key of its FDB, which the
+ * device's MAC has: whether it holds the row. *unwanted, unless NULL: there
+ * may be one that is to go.
+ */
+extern enum zfdb_br_gateway zsvc_bridge_entry(ifindex_t bridge, vlanid_t vid,
+					      const struct ethaddr *mac, bool *unwanted);
 
 /*
  * The inventory of the EVPN instances declared in the tree of any node of

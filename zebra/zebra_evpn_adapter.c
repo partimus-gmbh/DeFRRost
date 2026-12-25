@@ -488,6 +488,14 @@ void zevpn_bindings_walk(const struct interface *ifp,
 			fn(b, ifp);
 }
 
+void zevpn_bindings_each(void (*fn)(const struct zevpn_binding *binding, void *arg), void *arg)
+{
+	struct zevpn_binding *b;
+
+	frr_each (zevpn_bindings, &bindings, b)
+		fn(b, arg);
+}
+
 void zevpn_set_vxlan(const struct zevpn_binding *binding, struct interface *ifp)
 {
 	struct zevpn_binding *b = writable(binding);
@@ -829,6 +837,7 @@ static bool req_table_made;
 
 static struct {
 	zevpn_req_result_fn result;
+	void (*room)(void *arg);
 	void *arg;
 } req_classes[REQ_CLASSES + 1];
 
@@ -869,25 +878,10 @@ uint8_t zevpn_req_register(zevpn_req_result_fn result, void *arg)
 	return ans.cls;
 }
 
-uint32_t zevpn_req_mac(uint8_t cls, enum dplane_op_e op, uint32_t update_flags,
-		       const struct interface *ifp, const struct interface *br_ifp, vlanid_t vid,
-		       const struct ethaddr *mac, vni_t vni, const struct ipaddr *vtep_ip,
-		       bool sticky, uint32_t nhg_id)
+void zevpn_req_on_room(uint8_t cls, void (*room)(void *arg))
 {
-	struct zevpn_req_answer ans = req_step(ZEVPN_REQ_RESERVE, cls, 0);
-	struct zebra_dplane_ctx *ctx;
-
-	if (ans.verdict != ZEVPN_REQ_DONE)
-		return 0;
-	ctx = dplane_tagged_mac_ctx(op, update_flags, ifp, br_ifp, vid, mac, vni, vtep_ip, sticky,
-				    nhg_id, cls, ans.id);
-	if (!ctx) {
-		/* refused before publication: the id is FREE again, no result */
-		req_step(ZEVPN_REQ_REFUSED, cls, ans.id);
-		return 0;
-	}
-	dplane_tagged_enqueue(&ctx);
-	return ans.id;
+	if (cls != ZEVPN_REQ_CLASS_NONE)
+		req_classes[cls].room = room;
 }
 
 uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex,
@@ -904,7 +898,7 @@ uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex
 	return ans.id;
 }
 
-uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_dev_key *key,
+uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_key *key,
 			   const struct zfdb_dev_wish *wish, bool ours)
 {
 	struct zevpn_req_answer ans = req_step(ZEVPN_REQ_RESERVE, cls, 0);
@@ -914,6 +908,21 @@ uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_dev_key *key,
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_fdb_dev_ctx(key, wish, ours, cls, ans.id);
+	dplane_tagged_enqueue(&ctx);
+	return ans.id;
+}
+
+uint32_t zevpn_req_fdb_br(uint8_t cls, const struct zfdb_key *key,
+			  const struct zfdb_br_operation *op, const struct zfdb_br_say *say,
+			  unsigned int n_say)
+{
+	struct zevpn_req_answer ans = req_step(ZEVPN_REQ_RESERVE, cls, 0);
+	struct zebra_dplane_ctx *ctx;
+
+	if (ans.verdict != ZEVPN_REQ_DONE)
+		return 0;
+	/* only class 0 is refused, and that has no id */
+	ctx = dplane_tagged_fdb_br_ctx(key, op, say, n_say, cls, ans.id);
 	dplane_tagged_enqueue(&ctx);
 	return ans.id;
 }
@@ -934,6 +943,8 @@ bool zevpn_req_route(struct zebra_dplane_ctx *ctx)
 	ans = req_step(ZEVPN_REQ_RESULT, cls, id);
 	if (ans.verdict == ZEVPN_REQ_DELIVER && req_classes[cls].result)
 		req_classes[cls].result(id, ctx, req_classes[cls].arg);
+	if (cls <= REQ_CLASSES && req_classes[cls].room)
+		req_classes[cls].room(req_classes[cls].arg);
 	return true;
 }
 
