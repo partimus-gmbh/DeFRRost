@@ -43,6 +43,8 @@ zebra_vxlan_if_vni_find(const struct zebra_if *zif, vni_t vni);
  * for a NULL zif, a device on no bridge or on one without VLAN filtering.
  */
 extern bool zebra_vxlan_if_vlan_unmapped(const struct zebra_if *zif, vni_t vni);
+/* The bridge that the last message of the device named, NULL for none or if zebra does not have it */
+extern struct interface *zebra_vxlan_if_bridge(const struct zebra_if *zif);
 /* Whether the kernel blocks the access VLAN of vni on zif's port. */
 extern bool zebra_vxlan_if_vlan_blocked(const struct zebra_if *zif, vni_t vni);
 extern vlanid_t zebra_vxlan_if_fdb_vid(const struct zebra_if *zif,

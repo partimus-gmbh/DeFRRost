@@ -64,6 +64,7 @@
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_evpn_fdb_answer.h"
+#include "tests/zebra/test_evpn_l3_place.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -742,14 +743,14 @@ static void world(void)
 	tenant = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 }, 301);
 	tenant->vrf_id = VRF_DEFAULT;
 	zebra_vrf_lookup_by_id(VRF_DEFAULT)->l3vni = tenant->vni;
-	zevpn_set_vxlan(tenant->binding, vx3);
+	l3_on_vxlan(tenant, vx3);
 	filtering(true);
 	vlan_of(vx, 100, 10);
 	vlan_of(vx2, 200, 20);
 	vlan_of(vx3, 301, 30);
 	zevpn_set_svi(evpn->binding, svi10);
 	zevpn_set_svi(evpn2->binding, svi20);
-	zevpn_set_svi(tenant->binding, svi30);
+	l3_on_svi(tenant, svi30);
 	/* its address is known */
 	tenant->pair.held = true;
 	assert(zl3vni_oper_up(tenant));
@@ -761,7 +762,7 @@ static void world(void)
 static void tenant_on_svi10(void)
 {
 	vlan_of(vx3, 301, 10);
-	zevpn_set_svi(tenant->binding, svi10);
+	l3_on_svi(tenant, svi10);
 	assert(zl3vni_oper_up(tenant));
 }
 
@@ -914,8 +915,6 @@ static void rows_go(const struct interface *ifp)
 
 static void svi_in_vrf(struct vrf *vrf, bool deletes_first)
 {
-	const bool was_up = zebra_vxlan_svi_l3vni_up(svi10);
-
 	if (deletes_first)
 		rows_go(svi10);
 	else
@@ -923,7 +922,7 @@ static void svi_in_vrf(struct vrf *vrf, bool deletes_first)
 			if (kernel[i].there && kernel[i].ifp == svi10)
 				kernel[i].there = false;
 	svi10->vrf = vrf;
-	zebra_vxlan_svi_vrf_changed(svi10, was_up);
+	zebra_vxlan_svi_vrf_changed(svi10);
 	for (uint8_t last = 1; !deletes_first && last <= 3; last++) {
 		const struct zneigh_row row = {
 			.whose = ZNEIGH_REMOTE,
@@ -1504,7 +1503,7 @@ static void behind_the_tenant(void)
 	struct interface *svi40 = svi_new("svi40", 40);
 
 	vlan_of(vx3, 301, 40);
-	zevpn_set_svi(tenant->binding, svi40);
+	l3_on_svi(tenant, svi40);
 	assert(zl3vni_oper_up(tenant));
 	vlan_of(vx, 100, 40);
 	zevpn_set_svi(evpn->binding, svi40);

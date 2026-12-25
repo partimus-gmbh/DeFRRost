@@ -70,6 +70,7 @@
 
 #include "tests/zebra/test_zebra_evpn_bgpd.h"
 #include "tests/zebra/test_evpn_fdb_answer.h"
+#include "tests/zebra/test_evpn_l3_place.h"
 #include "tests/zebra/test_zebra_evpn_member.h"
 
 /* what zebra/main.c has for the rest of zebra */
@@ -460,6 +461,7 @@ static void vxlan_up(struct interface *vx, bool up)
 		zebra_vxlan_if_up(vx);
 	else
 		zebra_vxlan_if_down(vx);
+	device_looked_at(vx);
 }
 
 static void svi_up(struct interface *svi, bool up)
@@ -469,6 +471,7 @@ static void svi_up(struct interface *svi, bool up)
 		zebra_vxlan_svi_up(svi, bridge);
 	else
 		zebra_vxlan_svi_down(svi, bridge);
+	device_looked_at(svi);
 }
 
 /*
@@ -908,7 +911,7 @@ static void vlan_l2_to_l3(bool svd)
 	check_vlan(name, 60, "vni 4020 count 1");
 	/* as the SVI's events and a neighbor on it look the instance up */
 	zevpn = zebra_evpn_from_svi(svi, bridge);
-	snprintfrr(got, sizeof(got), "VNI %u, SVI %s", vni_id_from_svi(svi, bridge),
+	snprintfrr(got, sizeof(got), "VNI %u, SVI %s", zevpn ? zevpn->vni : 0,
 		   zevpn && zevpn->binding->svi_if == svi ? "bound" : "not bound");
 	snprintfrr(name, sizeof(name), "%s: its SVI finds the instance", kind(svd));
 	check(name, got, "VNI 4020, SVI bound");
@@ -927,6 +930,7 @@ static void vlan_next_vni(void)
 {
 	struct interface *vx = vxlan_new("vx-old", true, 4030, 70), *vx2;
 	struct interface *svi = red_svi_new("svi-next", 70);
+	struct zebra_evpn *zevpn;
 	char got[64];
 
 	declare_red(RED_L3_JSON("4030"), "");
@@ -937,7 +941,8 @@ static void vlan_next_vni(void)
 	check_vlan("the retired L3VNI's device gone, the VLAN stays the next VNI's", 70,
 		   "vni 4031 count 1");
 	svi_up(svi, true);
-	snprintfrr(got, sizeof(got), "VNI %u", vni_id_from_svi(svi, bridge));
+	zevpn = zebra_evpn_from_svi(svi, bridge);
+	snprintfrr(got, sizeof(got), "VNI %u", zevpn ? zevpn->vni : 0);
 	check("the SVI that comes last finds the next VNI", got, "VNI 4031");
 
 	declare_red(RED_JSON, "");
@@ -1264,8 +1269,7 @@ static void readdressed_rows(void)
 	red_l3svi->hw_addr[5] = 0x29;
 	vxlan_changed(red_vx, ZEBRA_VXLIF_MASTER_MAC_CHANGE);
 	red_add_text("02:00:00:00:00:29", "192.0.2.1", "02:00:00:00:00:29", add, sizeof(add));
-	snprintfrr(want, sizeof(want), "L3VNI_DEL vrf 10 vni 4001; %s", add);
-	check_sent("readdressed: another MAC of the bridge", first, want);
+	check_sent("readdressed: another MAC of the bridge", first, add);
 
 	first = sent_count();
 	inet_pton(AF_INET, "192.0.2.9", &vxl->vtep_ip.ipaddr_v4);
@@ -1283,13 +1287,13 @@ static void readdressed_rows(void)
 	vrr->hw_addr_len = ETH_ALEN;
 	set_up(vrr, true);
 	first = sent_count();
-	zebra_vxlan_macvlan_up(vrr);
+	device_looked_at(vrr);
 	red_add_text("02:00:00:00:00:29", "192.0.2.9", "02:00:00:00:00:99 anycast", want,
 		     sizeof(want));
 	check_sent("readdressed: a MAC-VLAN up", first, want);
 	first = sent_count();
 	set_up(vrr, false);
-	zebra_vxlan_macvlan_down(vrr);
+	device_looked_at(vrr);
 	check_sent("readdressed: the MAC-VLAN down", first, add);
 
 	/* held: the values are those of the gain */
@@ -1353,7 +1357,7 @@ static void session_end_rows(void)
 	check_l3("session end: the loss is the VRF's", RED_L3VNI, "held:");
 }
 
-/* A held L3VNI on a single VXLAN device: its shared next hops hear of the port, bgpd does not. */
+/* A held L3VNI has no device: neither the next hops nor bgpd hear of a port with its VNI */
 static void held_svd_rows(void)
 {
 	struct interface *vx = vxlan_new("vx-svd", true, 4010, 50);
@@ -1361,13 +1365,12 @@ static void held_svd_rows(void)
 
 	declare_red(RED_L3_JSON("4010"), "");
 	vrf_device_gone("RED");
-	/* its loss forgot the device, an event of the device maps it */
 	vxlan_up(vx, true);
 	first = sent_count();
 	notices = svd_notices();
 	vxlan_up(vx, false);
-	check("held: a single VXLAN device's port down is told to its next hops",
-	      svd_notices() == notices + 1 ? "once" : "not once", "once");
+	check("held: a single VXLAN device's port down is not told to its next hops",
+	      svd_notices() == notices ? "not told" : "told", "not told");
 	check_sent("held: and to no bgpd", first, "");
 }
 
@@ -1632,13 +1635,17 @@ static void session_rows(void)
 	second = bgpd_connect();
 	first = sent_count();
 	svi_up(red_l3svi, false);
-	check_sent("sessions: an SVI down is told", first, "L3VNI_DEL vrf 10 vni 4001");
+	check_sent("sessions: an end is not told to one that was told nothing", first, "");
+	svi_up(red_l3svi, true);
 	check("sessions: the newest session is told",
 	      sent_at(first) && sent_at(first)->to == second ? "yes" : "no", "yes");
 	first = sent_count();
+	svi_up(red_l3svi, false);
+	check_sent("sessions: an SVI down is told", first, "L3VNI_DEL vrf 10 vni 4001");
+	first = sent_count();
 	vrf_device_gone("RED");
-	check_sent("sessions: a loss of an instance that was down is told once more", first,
-		   "L3VNI_DEL vrf 10 vni 4001; VRF_DELETE vrf 10; VRF_DELETE vrf 10");
+	check_sent("sessions: a loss of an instance that was down is not told again", first,
+		   "VRF_DELETE vrf 10; VRF_DELETE vrf 10");
 	first = sent_count();
 	declare_red(RED_JSON, "");
 	check_sent("sessions: the end of a held instance is not told", first, "");
@@ -1938,7 +1945,7 @@ static void check_count(const char *name, unsigned int first, uint16_t command, 
 
 static void check_reason(const char *name, vni_t vni, const char *want)
 {
-	const char *reason = zl3vni_down_reason2str(zl3vni_down_reason(zl3vni_lookup(vni)));
+	const char *reason = zevpn_l3_word_name(zl3vni_down_reason(zl3vni_lookup(vni)));
 
 	check(name, reason ? reason : "up", want);
 }
@@ -2398,7 +2405,10 @@ static void start_rows(void)
 	zebra_evpn_start();
 	check_l3("start: the last commit's instance", 4002, "in VRF 10:");
 	check_l3("start: none of a commit before it", RED_L3VNI, "none");
-	check("start: it is announced once", sent_count() == first + 1 ? "yes" : "no", "yes");
+	check_sent("start: nothing is announced before the configuration is read", first, "");
+	zrouter.mgmt_config_ready = true;
+	zebra_vxlan_evpn_replay_sync_flush();
+	check_count("start: it is announced once", first, ZEBRA_L3VNI_ADD, 1);
 }
 
 /*
@@ -4458,10 +4468,9 @@ static void ra_run(void *arg)
 /* The kernel moves an SVI to another VRF: what if_handle_vrf_change() does for its instances */
 static void svi_moved(struct interface *svi, vrf_id_t vrf_id)
 {
-	bool l3vni_up = zebra_vxlan_svi_l3vni_up(svi);
-
 	if_update_to_new_vrf(svi, vrf_id);
-	zebra_vxlan_svi_vrf_changed(svi, l3vni_up);
+	zebra_vxlan_svi_vrf_changed(svi);
+	device_looked_at(svi);
 }
 
 /*

@@ -1026,6 +1026,7 @@ tests_zebra_test_zebra_evpn_fdb_wire_SOURCES = tests/zebra/test_zebra_evpn_fdb_w
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_fdb_wire.py \
 	tests/zebra/test_evpn_fdb_answer.h \
+	tests/zebra/test_evpn_l3_place.h \
 	# end
 
 # what zebra's neighbor table makes of the kernel's messages, all of zebra but

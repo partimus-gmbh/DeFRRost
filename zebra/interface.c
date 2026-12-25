@@ -278,6 +278,8 @@ static int if_zebra_delete_hook(struct interface *ifp)
 
 	if (ifp->info) {
 		zebra_if = ifp->info;
+		/* at shutdown no delete came before */
+		zevpn_interface_ends(ifp);
 
 		/*
 		 * A device's protodown stays as it is, FRR's reason with its
@@ -801,11 +803,8 @@ void if_delete_update(struct interface **pifp)
 void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id)
 {
 	vrf_id_t old_vrf_id;
-	bool l3vni_up;
 
 	old_vrf_id = ifp->vrf->vrf_id;
-	/* an SVI serves its L3VNI only in the L3VNI's VRF */
-	l3vni_up = zebra_vxlan_svi_l3vni_up(ifp);
 
 	/* Uninstall connected routes. */
 	if_uninstall_connected(ifp);
@@ -830,8 +829,9 @@ void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id)
 	/* This is to issue an ADD, if needed. */
 	zebra_interface_vrf_update_add(ifp, old_vrf_id);
 
-	zebra_vxlan_svi_vrf_changed(ifp, l3vni_up);
-	zebra_vxlan_macvlan_vrf_changed(ifp);
+	zebra_vxlan_svi_vrf_changed(ifp);
+	/* an SVI serves its L3VNI only in the L3VNI's VRF, a MAC-VLAN only in the SVI's */
+	zevpn_touched(ifp->ifindex);
 
 	/* An SVI in another VRF no longer binds its bridge domain. */
 	zebra_evpn_adv_schedule_if(ifp);
@@ -1016,9 +1016,8 @@ void if_up(struct interface *ifp, bool install_connected)
 		link_if = zif->link;
 		if (link_if)
 			zebra_vxlan_svi_up(ifp, link_if);
-	} else if (IS_ZEBRA_IF_MACVLAN(ifp)) {
-		zebra_vxlan_macvlan_up(ifp);
 	}
+	zevpn_touched(ifp->ifindex);
 	zebra_evpn_adv_schedule_if(ifp);
 
 	if (zif->es_info.es)
@@ -1067,9 +1066,8 @@ static void if_down_users(struct interface *ifp)
 		link_if = zif->link;
 		if (link_if)
 			zebra_vxlan_svi_down(ifp, link_if);
-	} else if (IS_ZEBRA_IF_MACVLAN(ifp)) {
-		zebra_vxlan_macvlan_down(ifp);
 	}
+	zevpn_touched(ifp->ifindex);
 	zebra_evpn_adv_schedule_if(ifp);
 
 	if (zif->es_info.es)
@@ -2183,6 +2181,9 @@ void zebra_if_bridge_vlans_del(struct zebra_dplane_ctx *ctx)
  */
 static void zebra_if_device_gone(struct interface *ifp)
 {
+	/* the L3 instances on it, while everything of it is still there */
+	zevpn_interface_ends(ifp);
+
 	if (if_is_up(ifp)) {
 		UNSET_FLAG(ifp->flags, LINK_IS_UP_FLAGS);
 		if_down(ifp);
@@ -2833,7 +2834,10 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 	if (zebra_if_carries_vnis(&dev))
 		zevpn_undeclared_bell();
 
+	/* what stands on the device now, and behind the message what stands on it then */
+	zevpn_touched(ifindex);
 	zebra_if_dplane_ifp_named(ctx);
+	zevpn_touched(ifindex);
 
 	/* whatever it says of the device, it can be about its protodown too */
 	if (op != DPLANE_OP_INTF_DELETE && dplane_ctx_get_ifp_family(ctx) != AF_BRIDGE) {
@@ -2851,6 +2855,7 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 	if (op != DPLANE_OP_INTF_DELETE && ((dev.had_record && dev.before.kind == ZEBRA_IF_VXLAN) ||
 					    (dev.has_record && dev.after.kind == ZEBRA_IF_VXLAN)))
 		zevpn_ep_link_message(ifindex);
+	zevpn_look_due();
 }
 
 void zebra_if_dplane_result(struct zebra_dplane_ctx *ctx)

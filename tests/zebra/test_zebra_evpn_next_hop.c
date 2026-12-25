@@ -77,6 +77,7 @@
 
 #include "tests/zebra/test_zebra_evpn_bgpd.h"
 #include "tests/zebra/test_evpn_fdb_answer.h"
+#include "tests/zebra/test_evpn_l3_place.h"
 #include "tests/zebra/test_zebra_evpn_next_hop.h"
 
 /* what zebra/main.c has for the rest of zebra */
@@ -398,15 +399,18 @@ static void svi_up(struct interface *svi, bool up)
 		zebra_vxlan_svi_up(svi, bridge);
 	else
 		zebra_vxlan_svi_down(svi, bridge);
+	device_looked_at(svi);
 }
 
 static void vxlan_up(struct interface *vx, bool up)
 {
 	set_up(vx, up);
+	link_told(vx);
 	if (up)
 		zebra_vxlan_if_up(vx);
 	else
 		zebra_vxlan_if_down(vx);
+	device_looked_at(vx);
 }
 
 /* a device that was down has lost all, and gets it from zebra */
@@ -438,6 +442,7 @@ static struct interface *vxlan_new(const char *name, bool svd, vni_t vni, vlanid
 		zif->l2info.vxl.vni_info.vni = carried;
 		link_told(vx);
 		zebra_vxlan_if_add(vx);
+		device_looked_at(vx);
 		return vx;
 	}
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_SVD;
@@ -446,15 +451,18 @@ static struct interface *vxlan_new(const char *name, bool svd, vni_t vni, vlanid
 	vnis = zebra_vxlan_vni_table_create();
 	(void)hash_get(vnis, &carried, zebra_vxlan_vni_alloc);
 	zebra_vxlan_if_vni_table_add_update(vx, vnis);
+	device_looked_at(vx);
 	return vx;
 }
 
 static void vxlan_free(struct interface *vx)
 {
 	kernel_drop(vx);
+	zevpn_interface_ends(vx);
 	zebra_vxlan_if_del(vx);
 	kernel_drop(vx);
 	if_delete(&vx);
+	zevpn_look_due();
 }
 
 /* A commit's declaration, given to zebra as the backend gives it a tree. */
@@ -2097,8 +2105,7 @@ static void rmac_no_vlan(const char *device)
 	if (is_svd(device)) {
 		/* as the device's table of VNIs says it */
 		zebra_vxlan_if_vni_find(vx->info, RED_L3VNI)->access_vlan = 0;
-		zevpn_set_vid(zl3vni_lookup(RED_L3VNI)->binding, 0);
-		zfdb_br_kick_vlan(bridge, RED_VLAN);
+		device_looked_at(vx);
 	} else {
 		zebra_l2_vxlanif_update_access_vlan(vx, 0);
 	}
@@ -2335,6 +2342,7 @@ static void device_carries(struct interface *vx, bool red, bool blue)
 	if (blue)
 		(void)hash_get(vnis, &of_blue, zebra_vxlan_vni_alloc);
 	zebra_vxlan_if_vni_table_add_update(vx, vnis);
+	device_looked_at(vx);
 }
 
 /*

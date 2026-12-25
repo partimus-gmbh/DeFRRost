@@ -70,6 +70,7 @@
 
 #include "tests/zebra/test_evpn_fdb_answer.h"
 #include "tests/zebra/test_zebra_evpn_bgpd.h"
+#include "tests/zebra/test_evpn_l3_place.h"
 #include "tests/zebra/test_zebra_evpn_l2.h"
 
 struct zebra_privs_t zserv_privs;
@@ -293,6 +294,7 @@ static void vxlan_up(struct interface *vx, bool up)
 		zebra_vxlan_if_up(vx);
 	else
 		zebra_vxlan_if_down(vx);
+	device_looked_at(vx);
 }
 
 static void svi_up(struct interface *svi, bool up)
@@ -302,6 +304,7 @@ static void svi_up(struct interface *svi, bool up)
 		zebra_vxlan_svi_up(svi, bridge);
 	else
 		zebra_vxlan_svi_down(svi, bridge);
+	device_looked_at(svi);
 }
 
 /* An operative VXLAN device in the bridge that zebra was not told of yet */
@@ -2030,7 +2033,7 @@ static void early_event(struct interface *vx, struct interface *svi)
 		break;
 	case EARLY_SVI_VRF:
 		if_update_to_new_vrf(svi, BLUE_ID);
-		zebra_vxlan_svi_vrf_changed(svi, false);
+		zebra_vxlan_svi_vrf_changed(svi);
 		break;
 	case EARLY_ASKED:
 		bgpd_ask_l2vni(102);
@@ -3192,8 +3195,7 @@ static void ep_move_rows(void)
 	ep_l3.source = EP_B;
 	ep_l3.in = 706;
 	link_message(&ep_l3);
-	check_ep("move: so has an L3VNI", first,
-		 "+4001 " EP_A " svi 705, -4001, +4001 " EP_B " svi 706");
+	check_ep("move: so has an L3VNI", first, "-4001, +4001 " EP_B " svi 706");
 
 	first = sent_count();
 	ep_101.source = ep_l3.source = EP_A;
@@ -3204,7 +3206,7 @@ static void ep_move_rows(void)
 	check_pim("move: PIM has the new address all the same", 4, EP_A "*1");
 	first = sent_count();
 	link_message(&ep_l3);
-	check_ep("move: an L3VNI too", first, "+4001 " EP_B " svi 706, -4001");
+	check_ep("move: an L3VNI too", first, "-4001");
 
 	/* into a VRF: the handler ends before the bridge is looked at */
 	first = sent_count();
@@ -3220,7 +3222,7 @@ static void ep_move_rows(void)
 
 static const char *l3_reason(void)
 {
-	const char *reason = zl3vni_down_reason2str(zl3vni_down_reason(zl3vni_lookup(RED_L3VNI)));
+	const char *reason = zevpn_l3_word_name(zl3vni_down_reason(zl3vni_lookup(RED_L3VNI)));
 
 	return reason ? reason : "up";
 }
@@ -3275,7 +3277,7 @@ static void ep_wait_rows(void)
 		 "-102, +102 " EP_B " " EP_G " svi 704 vrf 20");
 	first = sent_count();
 	link_message(&ep_l3);
-	check_ep("wait: so is the L3VNI", first, "-4001, +4001 " EP_B " svi 706");
+	check_ep("wait: so is the L3VNI", first, "+4001 " EP_B " svi 706");
 	check("wait: it is up", l3_reason(), "up");
 	check_pim("wait: PIM has the new address for both", 2, EP_B "*2");
 }
@@ -3297,7 +3299,8 @@ static void ep_late_bridge_rows(void)
 		 "+101 " EP_A " " EP_G " svi 701 vrf 10");
 	first = sent_count();
 	link_message(&ep_l3);
-	check_ep("late bridge: so does an L3VNI", first, "+4001 " EP_A " svi 705");
+	check_ep("late bridge: an L3VNI has none and ends", first, "-4001");
+	check("late bridge: it says why it is down", l3_reason(), "no-bridge");
 	link_message(&ep_102);
 	first = sent_count();
 	ep_declare(true, BD("bd1", "101") "," BD("bd2", "102"));
@@ -3312,7 +3315,7 @@ static void ep_late_bridge_rows(void)
 		 "-102, +102 " EP_B " " EP_G " svi 722 vrf 20");
 	first = sent_count();
 	ep_bridge(723, RED_ID);
-	check_ep("late bridge: the L3VNI moves too", first, "-4001, +4001 " EP_B " svi 723");
+	check_ep("late bridge: the L3VNI is on it", first, "+4001 " EP_B " svi 723");
 
 	/* the old bridge is named again before the new one was seen */
 	ep_101.in = 731;
@@ -3348,23 +3351,20 @@ static void ep_filter_rows(void)
 
 	ep_devices();
 	ep_declare(true, BD("bd1", "101"));
+	first = sent_count();
 	ep_filters(705, RED_ID, true);
+	check_ep("filters: an L3VNI has no VLAN and ends with the bridge's message", first,
+		 "-4001");
+	check("filters: it says why it is down", l3_reason(), "no-vlan");
 	first = sent_count();
 	ep_l3.source = EP_B;
 	ep_l3.change = ep_filter_change;
 	link_message(&ep_l3);
-	check_ep("filters: an L3VNI without an SVI gets another address: withdrawn", first,
-		 "-4001");
-	check("filters: it says why it is down", l3_reason(), "no-svi");
-	first = sent_count();
-	ep_l3.source = EP_A;
-	link_message(&ep_l3);
-	check_ep("filters: another one, it is not withdrawn twice", first, "");
+	check_ep("filters: another address, it is not withdrawn twice", first, "");
 	ep_l3.change = 0;
-	ep_l3.source = EP_B;
-	ep_filters(705, RED_ID, false);
-	first = sent_count();
 	link_message(&ep_l3);
+	first = sent_count();
+	ep_filters(705, RED_ID, false);
 	check_ep("filters: the bridge is its SVI again, announced with the address of now", first,
 		 "+4001 " EP_B " svi 705");
 
@@ -3395,7 +3395,7 @@ static void ep_filter_mac_rows(void)
 	first = sent_count();
 	link_message(&says);
 	check_ep("filters: another router MAC, the L3VNI is told anew", first,
-		 "+4001 " EP_A " svi 705, -4001, +4001 " EP_A " svi 705");
+		 "+4001 " EP_A " svi 705");
 	zebra_l2_vxlanif_update_access_vlan(if_lookup_by_name(ep_l3.name, VRF_DEFAULT), 10);
 	check_bgpd_ep("filters: bgpd has the L3VNI", RED_L3VNI, EP_A " svi 705");
 	says.filters = true;
@@ -3441,11 +3441,9 @@ static void ep_filter_late_close_rows(void)
 	bgpd_ask_all();
 	kernel_reads_end();
 	zebra_settle();
-	ep_filters(705, RED_ID, true);
 	bgpd_close(before, true);
 	first = sent_count();
-	ep_l3.source = EP_B;
-	link_message(&ep_l3);
+	ep_filters(705, RED_ID, true);
 	check_ep("filters: the old bgpd closes late, the L3VNI is withdrawn from the new one",
 		 first, "-4001");
 }

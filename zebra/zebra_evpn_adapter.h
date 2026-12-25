@@ -49,7 +49,7 @@ extern const struct zevpn_binding *zevpn_binding_start_l3(struct zebra_l3vni *zl
 extern void zevpn_binding_end(const struct zevpn_binding **binding);
 
 /*
- * The only writers of a binding's fields. A write of the VXLAN device,
+ * The only writers of an L2 binding's fields. A write of the VXLAN device,
  * the bridge or the VLAN with another value takes a new change mark.
  * Another VXLAN device also has a look (zevpn_ep_look()), which announces
  * nothing: who binds an instance does that afterwards.
@@ -59,14 +59,64 @@ extern void zevpn_set_bridge(const struct zevpn_binding *binding, struct interfa
 extern void zevpn_set_vid(const struct zevpn_binding *binding, vlanid_t vid);
 extern void zevpn_set_svi(const struct zevpn_binding *binding, struct interface *ifp);
 extern void zevpn_set_macvlan(const struct zevpn_binding *binding, struct interface *ifp);
+
+/* The devices of an L3 instance, NULL and 0 for none */
+struct zevpn_l3_devices {
+	struct interface *vxlan;
+	struct interface *bridge;
+	vlanid_t vlan;
+	struct interface *svi;
+	struct interface *macvlan;
+};
+/*
+ * The one writer of an L3 binding's fields, all at once: zevpn_l3_look()
+ * decides them. other_device: the VXLAN device is another one, or the same
+ * interface for another device of the kernel. The instance gives back the pair
+ * it has of the one before, and is withdrawn with that.
+ */
+extern void zevpn_l3_bind(const struct zevpn_binding *binding, const struct zevpn_l3_devices *to,
+			  bool other_device);
+
+/*
+ * The look behind an event. Whoever changes a device, or learns that one has
+ * changed, marks the instances that may stand on it and does nothing else.
+ * Behind the event, when zebra is through with all of it, each marked instance
+ * has one look, which decides anew where it stands. So what an instance has
+ * does not depend on the order of the events, nor of what one event brings.
+ *
+ * The mark is a part of the instance's binding: an instance that ends takes it
+ * along. A mark plans an event of its own too, for who has no zevpn_look_due()
+ * behind it. An L2 instance has no such look, nobody marks one.
+ *
+ * zevpn_due(): one instance. zevpn_due_vni(): that of the VNI, a device has it
+ * now, or has it no more, or has something else of it.
+ * zevpn_due_all(): each. asked: bgpd wants to be told again.
+ * zevpn_touched(): each that may stand on the device: it is one of its devices
+ * or is below its tunnels, it is the bridge that its VXLAN device names, it can
+ * be its SVI or the MAC-VLAN on that, it is a VXLAN device with its VNI. To be
+ * asked in front of a change and behind it.
+ * zevpn_look_due(): the looks at the marked ones, now.
+ */
+extern void zevpn_due(const struct zevpn_binding *binding);
+extern void zevpn_due_vni(vni_t vni);
+extern void zevpn_due_all(bool asked);
+extern void zevpn_touched(ifindex_t ifindex);
+extern void zevpn_look_due(void);
+/*
+ * The interface is about to end, its index and its zebra_if are still there. The
+ * L3 instances that stand on it let it go and are marked. bgpd hears of it by
+ * the look, and nothing if they stand on its successor then.
+ */
+extern void zevpn_interface_ends(const struct interface *ifp);
+
 /* The instance is withdrawn because its VLAN became unmapped */
 extern void zevpn_mark_unmapped(const struct zevpn_binding *binding);
 /*
  * The facts of the L2 bindings whose device is a port of bridge br_ifp,
  * or which name it, may have changed outside their writes (the bridge's
  * VLAN filtering, its link going or coming): each takes a new change
- * mark where what its pull answers changed. An instance of either kind
- * whose device waited for this bridge is bound to it.
+ * mark where what its pull answers changed. An L2 instance whose device
+ * waited for this bridge is bound to it.
  */
 extern void zevpn_bridge_settle(const struct interface *br_ifp);
 
@@ -84,7 +134,8 @@ extern void zevpn_bridge_settle(const struct interface *br_ifp);
  * who announces the instance then. It is the one writer of the pair, can be
  * called at any time and does nothing without a difference.
  * zevpn_ep_link_message(): zebra is through with a link message of the
- * VXLAN device ifindex, each instance on it has a look.
+ * VXLAN device ifindex, each L2 instance on it has a look. An L3 instance
+ * has it with zevpn_l3_look().
  * zevpn_ep_show(): the endpoint of now as the object "endpoint" of json, or
  * as text if that is NULL. no_device is the reason why the instance has no
  * device, if it has none.
@@ -108,9 +159,10 @@ extern struct zevpn_end_item *zevpn_device_ends(const struct interface *ifp, vni
 /*
  * The free walk of interface ifp, after its zebra_if is released: each
  * binding's fields that name it are cleared, as zevpn_end_rule() answers,
- * a bridge with its VLAN, an L2 instance's SVI unbound with its effects.
- * An L2 binding that names it as VXLAN device, or has none, is a
- * violation: its instance ended with its device before.
+ * a bridge with its VLAN, its SVI unbound with its effects. A binding that
+ * names it as VXLAN device, or has none, is a violation: its instance ended
+ * with its device before. An L3 binding let it go before
+ * (zevpn_interface_ends()).
  */
 extern void zevpn_free_walk(const struct interface *ifp);
 

@@ -56,6 +56,7 @@
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_evpn_fdb_answer.h"
+#include "tests/zebra/test_evpn_l3_place.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -1403,7 +1404,7 @@ static void free_walk(void)
 	l3vx = vxlan_new(7211, 0, NULL);
 	/* an instance bound to its device, as one is that is held or live */
 	zl3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 }, 7211);
-	zevpn_set_vxlan(zl3vni->binding, l3vx);
+	l3_on_vxlan(zl3vni, l3vx);
 
 	/* the pointers' values only, if_delete() clears them */
 	gone = svi;

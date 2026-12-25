@@ -8,6 +8,7 @@
 #include <zebra.h>
 
 #include "lib/darr.h"
+#include "lib/frrevent.h"
 #include "lib/jhash.h"
 #include "lib/json.h"
 #include "lib/memory.h"
@@ -215,8 +216,9 @@ static bool up_but_for_pair(const struct zevpn_binding *b)
 {
 	const struct zebra_if *zif;
 
+	/* the look of an L3 instance asks for the pair and decides behind it */
 	if (b->kind == ZEVPN_INST_L3)
-		return zl3vni_up_but_for_pair(b->inst.l3);
+		return zl3vni_oper_up(b->inst.l3);
 	zif = b->vxlan_if ? b->vxlan_if->info : NULL;
 	return zebra_evpn_on() && zif && zif->brslave_info.br_if && if_is_operative(b->vxlan_if) &&
 	       !zebra_vxlan_if_vlan_unmapped(zif, binding_vni(b)) &&
@@ -241,25 +243,18 @@ static bool device_is_single(const struct interface *ifp)
  * The SVI and the tenant go out with the pair. No link message maps them when
  * the bridge begins or stops to filter VLANs, so they are mapped here.
  */
-static void announce_by_look(const struct zevpn_binding *b)
+static void announce_by_look(struct zebra_evpn *zevpn)
 {
-	bool announced;
+	bool announced = zebra_evpn_send_to_client_ok(zevpn);
 
-	if (b->kind == ZEVPN_INST_L3) {
-		zl3vni_device_map(b->inst.l3);
-		if (zl3vni_oper_up(b->inst.l3))
-			zebra_vxlan_process_l3vni_oper_up(b->inst.l3);
-		return;
-	}
-	announced = zebra_evpn_send_to_client_ok(b->inst.l2);
-	zebra_evpn_svi_bind(b->inst.l2, zevpn_map_to_svi(b->inst.l2, false));
+	zebra_evpn_svi_bind(zevpn, zevpn_map_to_svi(zevpn, false));
 	/* the IRB routes follow a first add, its hosts go with it */
-	if (zebra_evpn_send_add_to_client(b->inst.l2) && !announced)
-		zebra_evpn_adv_schedule(b->inst.l2, true /* replay */);
+	if (zebra_evpn_send_add_to_client(zevpn) && !announced)
+		zebra_evpn_adv_schedule(zevpn, true /* replay */);
 }
 
 /* A look. device: the one the instance has, or had until now. */
-static bool ep_look(const struct zevpn_binding *b, enum zevpn_ep_announcer announcer,
+static bool ep_look(struct zevpn_binding *b, enum zevpn_ep_announcer announcer,
 		    const struct interface *device)
 {
 	struct zevpn_ep_pair *pair = b->kind == ZEVPN_INST_L2 ? &b->inst.l2->pair
@@ -277,6 +272,7 @@ static bool ep_look(const struct zevpn_binding *b, enum zevpn_ep_announcer annou
 	};
 	struct zevpn_ep_look look = zevpn_ep_effects(pair, &ep, &state);
 
+	b->chain = ep.chain;
 	if (look.changed && IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("%s-VNI %u intf %s: local IP %pIA to %pIA, group %pI4 to %pI4%s",
 			   b->kind == ZEVPN_INST_L2 ? "L2" : "L3", binding_vni(b),
@@ -288,7 +284,7 @@ static bool ep_look(const struct zevpn_binding *b, enum zevpn_ep_announcer annou
 		switch (look.effects[i]) {
 		case ZEVPN_EP_WITHDRAW:
 			if (b->kind == ZEVPN_INST_L3)
-				zebra_vxlan_process_l3vni_oper_down(b->inst.l3);
+				zl3vni_withdraw(b->inst.l3);
 			else
 				zevpn_l2_withdraw(b->inst.l2, true, true);
 			break;
@@ -308,7 +304,9 @@ static bool ep_look(const struct zevpn_binding *b, enum zevpn_ep_announcer annou
 			zebra_evpn_es_set_base_evpn(b->inst.l2);
 			break;
 		case ZEVPN_EP_ANNOUNCE:
-			announce_by_look(b);
+			/* an L3 instance is announced by its own look */
+			assert(b->kind == ZEVPN_INST_L2);
+			announce_by_look(b->inst.l2);
 			break;
 		case ZEVPN_EP_NEXTHOPS:
 			zebra_nhg_svd_changed(device);
@@ -320,7 +318,7 @@ static bool ep_look(const struct zevpn_binding *b, enum zevpn_ep_announcer annou
 
 bool zevpn_ep_look(const struct zevpn_binding *binding, enum zevpn_ep_announcer announcer)
 {
-	return ep_look(binding, announcer, binding->vxlan_if);
+	return ep_look(writable(binding), announcer, binding->vxlan_if);
 }
 
 void zevpn_ep_link_message(ifindex_t ifindex)
@@ -328,7 +326,7 @@ void zevpn_ep_link_message(ifindex_t ifindex)
 	struct zevpn_binding *b;
 
 	frr_each (zevpn_bindings, &bindings, b)
-		if (b->vxlan_if && b->vxlan_if->ifindex == ifindex)
+		if (b->kind == ZEVPN_INST_L2 && b->vxlan_if && b->vxlan_if->ifindex == ifindex)
 			zevpn_ep_look(b, ZEVPN_EP_BY_LOOK);
 }
 
@@ -458,6 +456,12 @@ void zevpn_ep_show(const struct zevpn_binding *binding, const char *no_device, s
 	json_object_object_add(json, "endpoint", json_ep);
 }
 
+static struct zevpn_binding *writable_l2(const struct zevpn_binding *binding)
+{
+	assert(binding->kind == ZEVPN_INST_L2);
+	return writable(binding);
+}
+
 static void vxlan_write(struct zevpn_binding *b, struct interface *ifp)
 {
 	const struct interface *device = ifp ? ifp : b->vxlan_if;
@@ -500,7 +504,7 @@ void zevpn_bindings_each(void (*fn)(const struct zevpn_binding *binding, void *a
 
 void zevpn_set_vxlan(const struct zevpn_binding *binding, struct interface *ifp)
 {
-	struct zevpn_binding *b = writable(binding);
+	struct zevpn_binding *b = writable_l2(binding);
 
 	/* another device has no part in what the one before gave */
 	if (b->vxlan_if && ifp && b->vxlan_if != ifp)
@@ -510,7 +514,7 @@ void zevpn_set_vxlan(const struct zevpn_binding *binding, struct interface *ifp)
 
 void zevpn_set_bridge(const struct zevpn_binding *binding, struct interface *ifp)
 {
-	struct zevpn_binding *b = writable(binding);
+	struct zevpn_binding *b = writable_l2(binding);
 
 	field_written(b, ZEVPN_FIELD_BRIDGE, !zevpn_on_bridge(b, ifp));
 	b->bridge_if = ifp;
@@ -520,7 +524,7 @@ void zevpn_set_bridge(const struct zevpn_binding *binding, struct interface *ifp
 
 void zevpn_set_vid(const struct zevpn_binding *binding, vlanid_t vid)
 {
-	struct zevpn_binding *b = writable(binding);
+	struct zevpn_binding *b = writable_l2(binding);
 	bool differs = b->vid != vid;
 
 	field_written(b, ZEVPN_FIELD_VLAN, differs);
@@ -532,7 +536,7 @@ void zevpn_set_vid(const struct zevpn_binding *binding, vlanid_t vid)
 
 void zevpn_set_svi(const struct zevpn_binding *binding, struct interface *ifp)
 {
-	struct zevpn_binding *b = writable(binding);
+	struct zevpn_binding *b = writable_l2(binding);
 
 	field_written(b, ZEVPN_FIELD_SVI, b->svi_if != ifp);
 	b->svi_if = ifp;
@@ -540,10 +544,34 @@ void zevpn_set_svi(const struct zevpn_binding *binding, struct interface *ifp)
 
 void zevpn_set_macvlan(const struct zevpn_binding *binding, struct interface *ifp)
 {
-	struct zevpn_binding *b = writable(binding);
+	struct zevpn_binding *b = writable_l2(binding);
 
 	field_written(b, ZEVPN_FIELD_MACVLAN, b->mac_vlan_if != ifp);
 	b->mac_vlan_if = ifp;
+}
+
+void zevpn_l3_bind(const struct zevpn_binding *binding, const struct zevpn_l3_devices *to,
+		   bool other_device)
+{
+	struct zevpn_binding *b = writable(binding);
+	const struct interface *before = b->vxlan_if;
+
+	assert(b->kind == ZEVPN_INST_L3);
+	if (other_device) {
+		b->vxlan_if = NULL;
+		ep_look(b, ZEVPN_EP_BY_CALLER, before);
+	}
+	field_written(b, ZEVPN_FIELD_VXLAN, other_device || b->vxlan_if != to->vxlan);
+	field_written(b, ZEVPN_FIELD_BRIDGE, !zevpn_on_bridge(b, to->bridge));
+	field_written(b, ZEVPN_FIELD_VLAN, b->vid != to->vlan);
+	field_written(b, ZEVPN_FIELD_SVI, b->svi_if != to->svi);
+	field_written(b, ZEVPN_FIELD_MACVLAN, b->mac_vlan_if != to->macvlan);
+	b->vxlan_if = to->vxlan;
+	b->bridge_if = to->bridge;
+	b->bridge_ifindex = to->bridge ? to->bridge->ifindex : 0;
+	b->vid = to->vlan;
+	b->svi_if = to->svi;
+	b->mac_vlan_if = to->macvlan;
 }
 
 void zevpn_mark_unmapped(const struct zevpn_binding *binding)
@@ -565,7 +593,8 @@ void zevpn_bridge_settle(const struct interface *br_ifp)
 		    (zif && zif->brslave_info.bridge_ifindex == br_ifp->ifindex))
 			l2_settle(b);
 		/* its device was a port of the bridge before zebra knew that */
-		if (!zevpn_on_bridge(b, br_ifp) && zif && zif->brslave_info.br_if == br_ifp &&
+		if (b->kind == ZEVPN_INST_L2 && !zevpn_on_bridge(b, br_ifp) && zif &&
+		    zif->brslave_info.br_if == br_ifp &&
 		    zif->brslave_info.bridge_ifindex == br_ifp->ifindex)
 			zebra_vxlan_if_bridge_seen(b->vxlan_if, binding_vni(b));
 	}
@@ -635,36 +664,6 @@ struct zevpn_end_item *zevpn_device_ends(const struct interface *ifp, vni_t vni,
 	return ends;
 }
 
-/* A field cleared by the free walk: its mark through zevpn_mark_step() */
-static void field_clear(struct zevpn_binding *b, enum zevpn_mark_field field)
-{
-	switch (field) {
-	case ZEVPN_FIELD_VXLAN:
-		field_written(b, field, b->vxlan_if != NULL);
-		b->vxlan_if = NULL;
-		/* the interface is on its way out, nothing of it is read */
-		ep_look(b, ZEVPN_EP_BY_CALLER, NULL);
-		break;
-	case ZEVPN_FIELD_BRIDGE:
-		field_written(b, field, b->bridge_if != NULL);
-		b->bridge_if = NULL;
-		b->bridge_ifindex = 0;
-		break;
-	case ZEVPN_FIELD_VLAN:
-		field_written(b, field, b->vid != 0);
-		b->vid = 0;
-		break;
-	case ZEVPN_FIELD_SVI:
-		field_written(b, field, b->svi_if != NULL);
-		b->svi_if = NULL;
-		break;
-	case ZEVPN_FIELD_MACVLAN:
-		field_written(b, field, b->mac_vlan_if != NULL);
-		b->mac_vlan_if = NULL;
-		break;
-	}
-}
-
 void zevpn_free_walk(const struct interface *ifp)
 {
 	struct zevpn_end_answer answer;
@@ -677,18 +676,136 @@ void zevpn_free_walk(const struct interface *ifp)
 		assert(answer.action != ZEVPN_END_VIOLATION);
 		if (answer.action != ZEVPN_END_CLEAR)
 			continue;
-		if (answer.clear_vxlan)
-			field_clear(b, ZEVPN_FIELD_VXLAN);
-		if (answer.clear_svi && b->kind == ZEVPN_INST_L2)
+		/* zevpn_interface_ends() was in front */
+		assert(b->kind == ZEVPN_INST_L2 && !answer.clear_vxlan && !answer.clear_macvlan);
+		if (answer.clear_svi)
 			zebra_evpn_svi_bind(b->inst.l2, NULL);
-		else if (answer.clear_svi)
-			field_clear(b, ZEVPN_FIELD_SVI);
-		if (answer.clear_macvlan)
-			field_clear(b, ZEVPN_FIELD_MACVLAN);
 		if (answer.clear_bridge) {
-			field_clear(b, ZEVPN_FIELD_BRIDGE);
-			field_clear(b, ZEVPN_FIELD_VLAN);
+			field_written(b, ZEVPN_FIELD_BRIDGE, b->bridge_if != NULL);
+			b->bridge_if = NULL;
+			b->bridge_ifindex = 0;
+			field_written(b, ZEVPN_FIELD_VLAN, b->vid != 0);
+			b->vid = 0;
 		}
+	}
+}
+
+/* ---- the look behind an event ---- */
+
+/* for who marks and has no zevpn_look_due() behind it */
+static struct event *look_event;
+
+static void look_event_run(struct event *event)
+{
+	zevpn_look_due();
+}
+
+void zevpn_due(const struct zevpn_binding *binding)
+{
+	assert(binding->kind == ZEVPN_INST_L3);
+	writable(binding)->due = true;
+	/* at its end zebra takes every tenant away, there is nothing behind that */
+	if (!zebra_router_in_shutdown())
+		event_add_event(zrouter.master, look_event_run, NULL, 0, &look_event);
+}
+
+void zevpn_due_vni(vni_t vni)
+{
+	const struct zebra_l3vni *zl3vni = zl3vni_lookup(vni);
+
+	if (zl3vni)
+		zevpn_due(zl3vni->binding);
+}
+
+void zevpn_due_all(bool asked)
+{
+	struct zevpn_binding *b;
+
+	frr_each (zevpn_bindings, &bindings, b) {
+		if (b->kind != ZEVPN_INST_L3)
+			continue;
+		b->asked |= asked;
+		zevpn_due(b);
+	}
+}
+
+/* zif: of the device, NULL if zebra does not have it */
+static bool stands_on(const struct zevpn_binding *b, ifindex_t ifindex, const struct zebra_if *zif)
+{
+	const struct zebra_if *vxlan_zif = b->vxlan_if ? b->vxlan_if->info : NULL;
+	/* what the last message of the VXLAN device named, seen or not */
+	ifindex_t bridge = vxlan_zif ? vxlan_zif->brslave_info.bridge_ifindex : 0;
+
+	if ((b->vxlan_if && b->vxlan_if->ifindex == ifindex) || bridge == ifindex ||
+	    b->bridge_ifindex == ifindex || (b->svi_if && b->svi_if->ifindex == ifindex) ||
+	    (b->mac_vlan_if && b->mac_vlan_if->ifindex == ifindex) ||
+	    zevpn_ep_chain_has(&b->chain, ifindex))
+		return true;
+	if (!zif || !zif->link_ifindex)
+		return false;
+	if (zif->zif_type == ZEBRA_IF_VLAN)
+		return zif->l2info.vl.vid == b->vid &&
+		       (zif->link_ifindex == bridge || zif->link_ifindex == b->bridge_ifindex);
+	return zif->zif_type == ZEBRA_IF_MACVLAN && b->svi_if &&
+	       zif->link_ifindex == b->svi_if->ifindex;
+}
+
+static int due_vni_of(struct zebra_if *zif, struct zebra_vxlan_vni *vnip, void *arg)
+{
+	if (vnip)
+		zevpn_due_vni(vnip->vni);
+	return 0;
+}
+
+void zevpn_touched(ifindex_t ifindex)
+{
+	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
+	struct zebra_if *zif = ifp ? ifp->info : NULL;
+	struct zevpn_binding *b;
+
+	/* an instance without a device hears of one that has its VNI */
+	if (zif && zif->zif_type == ZEBRA_IF_VXLAN &&
+	    (!IS_ZEBRA_VXLAN_IF_SVD(zif) || VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table))
+		zebra_vxlan_if_vni_iterate(zif, due_vni_of, NULL);
+	frr_each (zevpn_bindings, &bindings, b)
+		if (b->kind == ZEVPN_INST_L3 && !b->due && stands_on(b, ifindex, zif))
+			zevpn_due(b);
+}
+
+void zevpn_look_due(void)
+{
+	struct zevpn_l3_round *round = NULL;
+	struct zevpn_binding *b;
+	unsigned int due = 0;
+	bool asked;
+
+	event_cancel(&look_event);
+	frr_each (zevpn_bindings, &bindings, b)
+		due += b->due;
+	if (!due)
+		return;
+	round = zevpn_l3_round_begin(due);
+	/* no look makes or ends an instance */
+	frr_each (zevpn_bindings, &bindings, b) {
+		if (!b->due)
+			continue;
+		asked = b->asked;
+		b->due = b->asked = false;
+		zevpn_l3_look(b->inst.l3, asked, round);
+	}
+	zevpn_l3_round_end(&round);
+}
+
+void zevpn_interface_ends(const struct interface *ifp)
+{
+	struct zevpn_binding *b;
+
+	frr_each (zevpn_bindings, &bindings, b) {
+		if (b->kind != ZEVPN_INST_L3 || (b->vxlan_if != ifp && b->bridge_if != ifp &&
+						 b->svi_if != ifp && b->mac_vlan_if != ifp))
+			continue;
+		zevpn_l3_let_go(b->inst.l3, ifp);
+		zevpn_due(b);
 	}
 }
 
@@ -990,6 +1107,7 @@ void zevpn_adapter_terminate(void)
 {
 	struct zevpn_binding *binding;
 
+	event_cancel(&look_event);
 	while ((binding = zevpn_bindings_pop(&bindings)))
 		XFREE(MTYPE_ZEVPN_BINDING, binding);
 

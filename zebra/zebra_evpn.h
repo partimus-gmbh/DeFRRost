@@ -195,9 +195,7 @@ void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn);
  * and neighbors, its IRB routes and holds (scheduled).
  */
 void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn);
-struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp,
-				       struct interface *br_if);
-struct interface *zebra_evpn_map_to_macvlan(struct interface *br_if, struct interface *svi_if);
+struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp, struct interface *br_if);
 void zebra_evpn_read_mac_neigh(struct zebra_evpn *zevpn, struct interface *ifp);
 int zebra_evpn_list_cmp(void *p1, void *p2);
 struct zebra_evpn *zebra_evpn_lookup(vni_t vni);

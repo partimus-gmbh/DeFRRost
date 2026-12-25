@@ -863,8 +863,8 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		vty_out(vty, "  State: %s\n", zl3vni_state2str(zl3vni));
 		if (!is_l3vni_oper_up(zl3vni))
 			vty_out(vty, "  Down Reason: %s\n",
-				zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)));
-		if (zl3vni_down_reason(zl3vni) == ZL3VNI_AMBIGUOUS)
+				zevpn_l3_word_name(zl3vni_down_reason(zl3vni)));
+		if (zl3vni_down_reason(zl3vni) == ZEVPN_L3_AMBIGUOUS)
 			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, vty, NULL);
 		vty_out(vty, "  System MAC: %s\n",
 			zl3vni_sysmac2str(zl3vni, buf, sizeof(buf)));
@@ -898,8 +898,8 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		json_object_string_add(json, "state", zl3vni_state2str(zl3vni));
 		if (!is_l3vni_oper_up(zl3vni))
 			json_object_string_add(json, "downReason",
-					       zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)));
-		if (zl3vni_down_reason(zl3vni) == ZL3VNI_AMBIGUOUS)
+					       zevpn_l3_word_name(zl3vni_down_reason(zl3vni)));
+		if (zl3vni_down_reason(zl3vni) == ZEVPN_L3_AMBIGUOUS)
 			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, NULL, json);
 		json_object_string_add(
 			json, "sysMac",
@@ -915,8 +915,7 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		json_object_int_add(json, "numArpNd", zebra_neigh_db_count(zl3vni->nh_table));
 		json_object_object_add(json, "l2Vnis", json_evpn_list);
 	}
-	zevpn_ep_show(zl3vni->binding, zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)), vty,
-		      json);
+	zevpn_ep_show(zl3vni->binding, zevpn_l3_word_name(zl3vni_down_reason(zl3vni)), vty, json);
 }
 
 /* print a L3 VNI hash entry */
@@ -1549,7 +1548,8 @@ static int svd_nh_uninstall(struct zebra_neigh *n)
 	    || !(n->flags & ZEBRA_NEIGH_REMOTE_NH))
 		return 0;
 
-	if (!ifp || !if_is_operative(ifp))
+	/* one that has ended took it along, any other has it, up or down */
+	if (!ifp || !zevpn_dev_live_incarnation(ifp->ifindex))
 		return 0;
 
 	frrtrace(3, frr_zebra, evpn_dplane_remote_nh_del, &n->emac, &n->ip, ifp);
@@ -1804,8 +1804,7 @@ struct zebra_l3vni *zl3vni_add(const struct zevpn_inst_key *key, vni_t vni)
 
 	zl3vni->key = *key;
 	zl3vni->vrf_id = VRF_UNKNOWN;
-	zevpn_set_svi(zl3vni->binding, NULL);
-	zevpn_set_vxlan(zl3vni->binding, NULL);
+	zl3vni->held.place.word = ZEVPN_L3_NO_VRF;
 	zl3vni->misplaced_svi = IFINDEX_INTERNAL;
 	zl3vni->l2vnis = list_new();
 	zl3vni->l2vnis->cmp = zebra_evpn_list_cmp;
@@ -1846,167 +1845,6 @@ void zl3vni_del(struct zebra_l3vni *zl3vni)
 	if (tmp_zl3vni)
 		zevpn_binding_end(&tmp_zl3vni->binding);
 	XFREE(MTYPE_ZL3VNI, tmp_zl3vni);
-}
-
-/*
- * The device of the L3VNI's VNI (zebra_vxlan_vni_device()): NULL if none or
- * several devices carry it, or the one has its link in another namespace
- * than the EVPN instance.
- */
-struct interface *zl3vni_map_to_vxlan_if(struct zebra_l3vni *zl3vni)
-{
-	if (zebra_vrf_get_evpn() == NULL)
-		return NULL;
-	return zebra_vxlan_vni_device(zl3vni->vni, NULL);
-}
-
-struct interface *zl3vni_map_to_svi_if(struct zebra_l3vni *zl3vni)
-{
-	struct zebra_if *zif = NULL;	   /* zebra_if for vxlan_if */
-	struct zebra_vxlan_vni *vni = NULL; /* vni info in vxlan_if */
-
-	if (!zl3vni)
-		return NULL;
-
-	if (!zl3vni->binding->vxlan_if)
-		return NULL;
-
-	zif = zl3vni->binding->vxlan_if->info;
-	if (!zif)
-		return NULL;
-
-	vni = zebra_vxlan_if_vni_find(zif, zl3vni->vni);
-	if (!vni)
-		return NULL;
-
-	return zvni_map_to_svi(vni->access_vlan, zif->brslave_info.br_if);
-}
-
-struct interface *zl3vni_map_to_mac_vlan_if(struct zebra_l3vni *zl3vni)
-{
-	struct zebra_if *zif = NULL;	   /* zebra_if for vxlan_if */
-
-	if (!zl3vni)
-		return NULL;
-
-	if (!zl3vni->binding->vxlan_if)
-		return NULL;
-
-	zif = zl3vni->binding->vxlan_if->info;
-	if (!zif)
-		return NULL;
-
-	return zebra_evpn_map_to_macvlan(zif->brslave_info.br_if, zl3vni->binding->svi_if);
-}
-
-struct interface *zl3vni_anycast_if(const struct zebra_l3vni *zl3vni)
-{
-	struct interface *ifp = zl3vni->binding->mac_vlan_if;
-	const struct zebra_if *zif = ifp ? ifp->info : NULL;
-	const struct interface *svi = zl3vni->binding->svi_if;
-
-	if (!zif || !svi || zif->link != svi || ifp->vrf != svi->vrf || !if_is_operative(ifp))
-		return NULL;
-	return ifp;
-}
-
-void zl3vni_device_map(struct zebra_l3vni *zl3vni)
-{
-	/* the MAC-VLAN is one on the SVI, which comes first */
-	zevpn_set_svi(zl3vni->binding, zl3vni_map_to_svi_if(zl3vni));
-	zevpn_set_macvlan(zl3vni->binding, zl3vni_map_to_mac_vlan_if(zl3vni));
-	zl3vni_svi_vrf_check(zl3vni);
-}
-
-static struct interface *svi_bridge(struct interface *svi);
-
-/* Whether the L3VNI's SVI is the one its bound device reaches now. */
-static bool zl3vni_svi_bound(const struct zebra_l3vni *zl3vni)
-{
-	struct interface *svi = zl3vni->binding->svi_if;
-	const struct zebra_if *zif = svi->info;
-	vlanid_t vid = 0;
-
-	if (!zif)
-		return false;
-	if (IS_ZEBRA_IF_VLAN(svi))
-		vid = zif->l2info.vl.vid;
-	return zebra_vxlan_bound_via(zl3vni->binding->vxlan_if, zl3vni->vni, svi_bridge(svi), vid);
-}
-
-/* explain: tell ZL3VNI_AMBIGUOUS from ZL3VNI_NO_VXLAN_DEVICE */
-static enum zl3vni_down_reason zl3vni_down_reason_why(const struct zebra_l3vni *zl3vni,
-						      bool explain)
-{
-	const struct zebra_if *zif;
-	struct zebra_vni_carriers c;
-
-	if (!is_evpn_enabled())
-		return ZL3VNI_EVPN_DISABLED;
-	if (zl3vni->vrf_id == VRF_UNKNOWN)
-		return zevpn_domain_transport() ? ZL3VNI_NO_VRF : ZL3VNI_TRANSPORT_DISABLED;
-	if (!zl3vni->binding->vxlan_if) {
-		if (!explain)
-			return ZL3VNI_NO_VXLAN_DEVICE;
-		zebra_vxlan_vni_carriers(zl3vni->vni, NULL, &c);
-		return c.count > 1 ? ZL3VNI_AMBIGUOUS : ZL3VNI_NO_VXLAN_DEVICE;
-	}
-	if (!if_is_operative(zl3vni->binding->vxlan_if))
-		return ZL3VNI_VXLAN_DEVICE_DOWN;
-	zif = zl3vni->binding->vxlan_if->info;
-	if (!zif || zif->brslave_info.bridge_ifindex == IFINDEX_INTERNAL ||
-	    !zif->brslave_info.br_if)
-		return ZL3VNI_NO_BRIDGE;
-	if (zebra_vxlan_if_vlan_blocked(zif, zl3vni->vni))
-		return ZL3VNI_VLAN_BLOCKED;
-	if (!zl3vni->binding->svi_if || !zl3vni_svi_bound(zl3vni))
-		return ZL3VNI_NO_SVI;
-	if (!if_is_operative(zl3vni->binding->svi_if))
-		return ZL3VNI_SVI_DOWN;
-	/* the VRF itself, not its number: two VRFs can have one id, the bound one is found by it */
-	if (zl3vni->binding->svi_if->vrf != vrf_lookup_by_id(zl3vni->vrf_id))
-		return ZL3VNI_VRF_MISMATCH;
-	if (!zl3vni->pair.held)
-		return ZL3VNI_BRIDGE_UNSETTLED;
-	return ZL3VNI_UP;
-}
-
-enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3vni)
-{
-	return zl3vni_down_reason_why(zl3vni, true);
-}
-
-bool zl3vni_oper_up(const struct zebra_l3vni *zl3vni)
-{
-	return zl3vni_down_reason_why(zl3vni, false) == ZL3VNI_UP;
-}
-
-bool zl3vni_up_but_for_pair(const struct zebra_l3vni *zl3vni)
-{
-	enum zl3vni_down_reason reason = zl3vni_down_reason_why(zl3vni, false);
-
-	return reason == ZL3VNI_UP || reason == ZL3VNI_BRIDGE_UNSETTLED;
-}
-
-static const char *const zl3vni_down_reason_names[] = {
-	[ZL3VNI_UP] = NULL,
-	[ZL3VNI_EVPN_DISABLED] = "evpn-disabled",
-	[ZL3VNI_TRANSPORT_DISABLED] = "transport-disabled",
-	[ZL3VNI_NO_VRF] = "no-vrf",
-	[ZL3VNI_NO_VXLAN_DEVICE] = "no-vxlan-device",
-	[ZL3VNI_AMBIGUOUS] = "ambiguous",
-	[ZL3VNI_VXLAN_DEVICE_DOWN] = "vxlan-device-down",
-	[ZL3VNI_NO_BRIDGE] = "no-bridge",
-	[ZL3VNI_VLAN_BLOCKED] = "vlan-blocked",
-	[ZL3VNI_NO_SVI] = "no-svi",
-	[ZL3VNI_SVI_DOWN] = "svi-down",
-	[ZL3VNI_VRF_MISMATCH] = "vrf-mismatch",
-	[ZL3VNI_BRIDGE_UNSETTLED] = "bridge-unsettled",
-};
-
-const char *zl3vni_down_reason2str(enum zl3vni_down_reason reason)
-{
-	return zl3vni_down_reason_names[reason];
 }
 
 static void vni_carrier_name_json(struct interface *ifp, struct zebra_vxlan_vni *vnip, void *arg)
@@ -2076,195 +1914,39 @@ struct zebra_l3vni *zl3vni_from_vrf(vrf_id_t vrf_id)
 	return zl3vni_lookup(zvrf->l3vni);
 }
 
-/* whether a port of the SVI's bridge is the device of an L3VNI */
-static int zl3vni_from_svi_port(struct interface *tmp_if, void *_in_param)
+/* The session of bgpd that zebra talks to, 0 for none */
+static uint32_t bgpd_session(void)
 {
-	int found = 0;
-	vni_t vni_id = 0;
-	struct zebra_from_svi_param *in_param = _in_param;
-	struct zebra_if *zif = NULL;
+	/* the newest one, the one the messages go to */
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 
-	assert(in_param);
-
-	zif = tmp_if->info;
-	if (!zif || zif->zif_type != ZEBRA_IF_VXLAN)
-		goto done;
-	if (!if_is_operative(tmp_if))
-		goto done;
-
-	if (zif->brslave_info.br_if != in_param->br_if)
-		goto done;
-
-	vni_id = zebra_vxlan_if_access_vlan_vni_find(zif, in_param->br_if);
-	if (vni_id) {
-		in_param->zl3vni = zl3vni_lookup(vni_id);
-		/*
-		 * the L3VNI of its bound device only: a device whose VNI has
-		 * none bound to it reaches nothing, another port may
-		 */
-		if (in_param->zl3vni && in_param->zl3vni->binding->vxlan_if != tmp_if)
-			in_param->zl3vni = NULL;
-		found = in_param->zl3vni != NULL;
-	}
-
-done:
-	if (!found)
-		return ZNS_WALK_CONTINUE;
-
-	return ZNS_WALK_STOP;
-}
-
-/*
- * Map SVI and associated bridge to a VNI. This is invoked upon getting
- * neighbor notifications, to see if they are of interest.
- */
-static struct zebra_l3vni *zl3vni_from_svi(struct interface *ifp,
-					   struct interface *br_if)
-{
-	struct zebra_if *zif = NULL;
-	vni_t vni_id = 0;
-	struct zebra_if *br_zif = NULL;
-	struct zebra_from_svi_param in_param = {};
-	struct zebra_l2info_vlan *vl;
-
-	if (!br_if)
-		return NULL;
-
-	/* Make sure the linked interface is a bridge. */
-	if (!IS_ZEBRA_IF_BRIDGE(br_if))
-		return NULL;
-
-	in_param.br_if = br_if;
-
-	/* Determine if bridge is VLAN-aware or not */
-	br_zif = br_if->info;
-	assert(br_zif);
-
-	in_param.bridge_vlan_aware = IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif);
-	if (in_param.bridge_vlan_aware) {
-		if (!IS_ZEBRA_IF_VLAN(ifp))
-			return NULL;
-
-		zif = ifp->info;
-		assert(zif);
-		vl = &zif->l2info.vl;
-		in_param.vid = vl->vid;
-
-		vni_id = zebra_l2_bridge_if_vni_find(br_zif, in_param.vid);
-		if (vni_id) {
-			struct zebra_l3vni *zl3vni = zl3vni_lookup(vni_id);
-
-			if (zl3vni && zebra_vxlan_bound_via(zl3vni->binding->vxlan_if, vni_id,
-							    br_if, in_param.vid))
-				return zl3vni;
-			return NULL;
-		}
-
-		/* Don't need to search in this case. The walk below resolves
-		 * the VNI with zebra_vxlan_if_access_vlan_vni_find(), which
-		 * takes no VLAN id and is only valid for vlan-unaware bridges.
-		 */
-		return NULL;
-	}
-
-	/* a bridge that is not VLAN-aware is its own SVI (zvni_map_to_svi()) */
-	if (ifp != br_if)
-		return NULL;
-
-	/* See if this interface maps to a VxLAN: ask the bridge's ports */
-	zebra_l2_bridge_port_walk(br_if, zl3vni_from_svi_port, &in_param);
-
-	return in_param.zl3vni;
-}
-
-vni_t vni_id_from_svi(struct interface *ifp, struct interface *br_if)
-{
-	vni_t vni = 0;
-	struct zebra_evpn *zevpn = NULL;
-	struct zebra_l3vni *zl3vni = NULL;
-
-	/* Check if an L3VNI belongs to this SVI interface.
-	 * If not, check if an L2VNI belongs to this SVI interface.
-	 */
-	zl3vni = zl3vni_from_svi(ifp, br_if);
-	if (zl3vni)
-		vni = zl3vni->vni;
-	else {
-		zevpn = zebra_evpn_from_svi(ifp, br_if);
-		if (zevpn)
-			vni = zevpn->vni;
-	}
-
-	return vni;
-}
-
-static inline void zl3vni_get_vrr_rmac(struct zebra_l3vni *zl3vni,
-				       struct ethaddr *rmac)
-{
-	if (!zl3vni)
-		return;
-
-	if (!is_l3vni_oper_up(zl3vni))
-		return;
-
-	if (zl3vni_anycast_if(zl3vni))
-		memcpy(rmac->octet, zl3vni->binding->mac_vlan_if->hw_addr, ETH_ALEN);
+	return client ? client->generation : 0;
 }
 
 bool zl3vni_told(const struct zebra_l3vni *zl3vni)
 {
-	/* the newest session, the one the messages go to */
-	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	uint32_t session = bgpd_session();
 
-	return client && zl3vni->told_session && zl3vni->told_session == client->generation;
+	return session && zl3vni->told.there && zl3vni->told.session == session;
 }
 
-/*
- * Inform BGP about l3-vni.
- */
-static int zl3vni_send_add_to_client(struct zebra_l3vni *zl3vni)
+/* What bgpd is told of an L3VNI that is up, as it is now */
+static struct zevpn_l3_content zl3vni_content(const struct zebra_l3vni *zl3vni)
 {
-	struct stream *s = NULL;
-	struct zserv *client = NULL;
-	struct ethaddr svi_rmac, vrr_rmac = {.octet = {0} };
-	struct zebra_vrf *zvrf;
-	bool is_anycast_mac = true;
-	struct ipaddr source;
+	const struct zevpn_l3_stand *held = &zl3vni->held;
+	const struct interface *macvlan = zl3vni->binding->mac_vlan_if;
+	struct zevpn_l3_content content = {
+		.vrf_id = zl3vni->vrf_id,
+		.svi = held->place.svi.ifindex,
+		.svi_mac = held->svi_mac,
+		/* without a MAC-VLAN the SVI's MAC is the anycast one too */
+		.anycast_mac = held->svi_mac,
+		.is_anycast = !!macvlan,
+		.source = zl3vni->pair.source,
+	};
 
-	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	/* BGP may not be running. */
-	if (!client)
-		return 0;
-
-	if (!zebra_evpn_l3vni_admitted(zl3vni->vni)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("L3VNI %u is held, not sent", zl3vni->vni);
-		return 0;
-	}
-
-	zvrf = zebra_vrf_lookup_by_id(zl3vni->vrf_id);
-	assert(zvrf);
-
-	/* get the svi and vrr rmac values */
-	memset(&svi_rmac, 0, sizeof(svi_rmac));
-	zl3vni_get_svi_rmac(zl3vni, &svi_rmac);
-	zl3vni_get_vrr_rmac(zl3vni, &vrr_rmac);
-
-	/* In absence of vrr mac use svi mac as anycast MAC value */
-	if (is_zero_mac(&vrr_rmac)) {
-		memcpy(&vrr_rmac, &svi_rmac, ETH_ALEN);
-		is_anycast_mac = false;
-	}
-
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
-
-	/* The message is used for both vni add and/or update like
-	 * vrr mac is added for l3vni SVI.
-	 */
-	zclient_create_header(s, ZEBRA_L3VNI_ADD, zl3vni_vrf_id(zl3vni));
-	zl3vni_name_put(s, zl3vni);
-	stream_put(s, &svi_rmac, sizeof(struct ethaddr));
-
+	if (macvlan)
+		memcpy(&content.anycast_mac, macvlan->hw_addr, ETH_ALEN);
 	/* Without an explicit local address on the VXLAN interface, the kernel
 	 * selects the source address and defaults to IPv4 (AF_INET). Send an
 	 * unspecified IPv4 address to BGP in that case.
@@ -2273,82 +1955,124 @@ static int zl3vni_send_add_to_client(struct zebra_l3vni *zl3vni)
 	 * supported: the kernel does not report this address over netlink, so
 	 * the VTEP is wrongly considered as IPv4.
 	 */
-	source = zl3vni->pair.source;
-	if (IS_IPADDR_NONE(&source)) {
-		SET_IPADDR_V4(&source);
-		source.ipaddr_v4.s_addr = INADDR_ANY;
+	if (IS_IPADDR_NONE(&content.source)) {
+		SET_IPADDR_V4(&content.source);
+		content.source.ipaddr_v4.s_addr = INADDR_ANY;
 	}
-	stream_put_ipaddr(s, &source);
+	return content;
+}
+
+/*
+ * Inform BGP about l3-vni.
+ */
+static void zl3vni_send_add_to_client(const struct zebra_l3vni *zl3vni,
+				      const struct zevpn_l3_content *content)
+{
+	struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
+
+	/* The message is used for both vni add and/or update like
+	 * vrr mac is added for l3vni SVI.
+	 */
+	zclient_create_header(s, ZEBRA_L3VNI_ADD, content->vrf_id);
+	zl3vni_name_put(s, zl3vni);
+	stream_put(s, &content->svi_mac, sizeof(struct ethaddr));
+	stream_put_ipaddr(s, &content->source);
 	/* the reserved field of the body, zero (lib/zclient.h) */
 	stream_putl(s, 0);
-	stream_putl(s, zl3vni->binding->svi_if->ifindex);
-	stream_put(s, &vrr_rmac, sizeof(struct ethaddr));
-	stream_putl(s, is_anycast_mac);
+	stream_putl(s, content->svi);
+	stream_put(s, &content->anycast_mac, sizeof(struct ethaddr));
+	stream_putl(s, content->is_anycast);
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("Send L3VNI ADD %u VRF %s RMAC %pEA VRR %pEA local-ip %pIA to %s",
-			   zl3vni->vni, vrf_id_to_name(zl3vni_vrf_id(zl3vni)), &svi_rmac,
-			   &vrr_rmac, &source, zebra_route_string(client->proto));
+			   zl3vni->vni, vrf_id_to_name(content->vrf_id), &content->svi_mac,
+			   &content->anycast_mac, &content->source,
+			   zebra_route_string(client->proto));
+	frrtrace(3, frr_zebra, send_l3vni_oper_to_client, content->vrf_id, zl3vni->vni, 0);
 
 	client->l3vniadd_cnt++;
-	zl3vni->told_session = client->generation;
-	return zserv_send_message(client, s);
+	zserv_send_message(client, s);
 }
 
 /*
  * Inform BGP about local l3-VNI deletion.
  */
-static int zl3vni_send_del_to_client(struct zebra_l3vni *zl3vni)
+static void zl3vni_send_del_to_client(const struct zebra_l3vni *zl3vni, vrf_id_t vrf_id)
 {
-	struct stream *s = NULL;
-	struct zserv *client = NULL;
+	struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
 
-	zl3vni->told_session = 0;
-
-	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	/* BGP may not be running. */
-	if (!client)
-		return 0;
-
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
-
-	zclient_create_header(s, ZEBRA_L3VNI_DEL, zl3vni_vrf_id(zl3vni));
+	zclient_create_header(s, ZEBRA_L3VNI_DEL, vrf_id);
 	zl3vni_name_put(s, zl3vni);
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Send L3VNI DEL %u VRF %s to %s", zl3vni->vni,
-			   vrf_id_to_name(zl3vni_vrf_id(zl3vni)),
+		zlog_debug("Send L3VNI DEL %u VRF %s to %s", zl3vni->vni, vrf_id_to_name(vrf_id),
 			   zebra_route_string(client->proto));
+	frrtrace(3, frr_zebra, send_l3vni_oper_to_client, vrf_id, zl3vni->vni, 1);
 
 	client->l3vnidel_cnt++;
-	return zserv_send_message(client, s);
+	zserv_send_message(client, s);
 }
 
-static void zl3vni_rmac_install_iter(struct hash_bucket *bucket, void *arg)
+static void zl3vni_tell_state(struct zebra_l3vni *zl3vni, bool up, bool asked)
 {
-	struct zebra_mac *zrmac = bucket->data;
-	struct zebra_l3vni *zl3vni = arg;
+	const struct zevpn_l3_content now = up ? zl3vni_content(zl3vni)
+					       : (struct zevpn_l3_content){};
+	struct zevpn_l3_told *told = &zl3vni->told;
+	uint32_t session = bgpd_session();
+	enum zevpn_l3_tell tell;
 
-	if (listcount(zrmac->nh_list))
-		zl3vni_rmac_write(zl3vni, zrmac);
+	/* BGP may not be running. */
+	if (!session)
+		return;
+	tell = zevpn_l3_tell(told, session, &now, up, asked);
+	if (tell == ZEVPN_L3_TELL_DEL) {
+		zl3vni_send_del_to_client(zl3vni, told->content.vrf_id);
+		told->there = false;
+		/* under another VRF it begins anew */
+		tell = zevpn_l3_tell(told, session, &now, up, asked);
+	}
+	if (tell == ZEVPN_L3_TELL_ADD) {
+		zl3vni_send_add_to_client(zl3vni, &now);
+		*told = (struct zevpn_l3_told){ .there = true, .session = session, .content = now };
+	}
+}
+
+void zl3vni_tell(struct zebra_l3vni *zl3vni, bool asked)
+{
+	/* a full read tells every L3VNI, as one that was asked for */
+	if (!asked && zebra_evpn_full_read_ahead())
+		return;
+	zl3vni_tell_state(zl3vni, zl3vni_oper_up(zl3vni), asked);
+}
+
+void zl3vni_withdraw(struct zebra_l3vni *zl3vni)
+{
+	zl3vni_tell_state(zl3vni, false, false);
+}
+
+void zl3vni_svd_release(struct zebra_l3vni *zl3vni)
+{
+	struct zebra_neigh *n;
+
+	frr_each (zebra_neigh_db, zl3vni->nh_table, n)
+		zl3vni_nh_svd_release(zl3vni, n);
 }
 
 /*
- * Write what the L3VNI has of its remote VTEPs to its devices: the next hops
- * to a single VXLAN device, the router MACs to the VXLAN device. The kernel
- * drops them from a device that goes down, and takes none for one that is down.
- *
  * A next hop that was named while the L3VNI was down gets its SVD neighbor
  * here: other L3VNIs can have that one too, one that is down changes nothing
- * of it.
+ * of it. The kernel drops the neighbors of a device that goes down or gets
+ * another MAC, and takes none for one that is down.
  */
-static void zl3vni_remote_install(struct zebra_l3vni *zl3vni)
+void zl3vni_svd_hold(struct zebra_l3vni *zl3vni, bool write)
 {
 	const struct host_rb_entry *hle;
 	struct zebra_neigh *n;
@@ -2359,42 +2083,9 @@ static void zl3vni_remote_install(struct zebra_l3vni *zl3vni)
 			continue;
 		if (!n->svd_nh)
 			zl3vni_nh_svd_hold(zl3vni, n, &n->emac, &hle->holder.p);
-		if (n->svd_nh && !is_zero_mac(&n->svd_nh->emac))
+		if (write && n->svd_nh && !is_zero_mac(&n->svd_nh->emac))
 			svd_nh_install(zl3vni, n->svd_nh);
 	}
-	hash_iterate(zl3vni->rmac_table, zl3vni_rmac_install_iter, zl3vni);
-}
-
-/*
- * The one place an L3VNI comes up, whichever of its devices was the last:
- * its tables are what the kernel has to have, no event is told to repair it.
- */
-void zebra_vxlan_process_l3vni_oper_up(struct zebra_l3vni *zl3vni)
-{
-	if (!zl3vni)
-		return;
-
-	zl3vni_remote_install(zl3vni);
-
-	/* send l3vni add to BGP */
-	frrtrace(3, frr_zebra, send_l3vni_oper_to_client, zl3vni->vrf_id, zl3vni->vni, 0);
-	zl3vni_send_add_to_client(zl3vni);
-	if (IS_ZL3VNI_SVD_BACKED(zl3vni))
-		zebra_nhg_svd_changed(zl3vni->binding->vxlan_if);
-}
-
-void zebra_vxlan_process_l3vni_oper_down(struct zebra_l3vni *zl3vni)
-{
-	if (!zl3vni)
-		return;
-
-	/* bgpd was told of the end of a held one when it lost its VRF */
-	if (zebra_evpn_l3vni_admitted(zl3vni->vni)) {
-		frrtrace(3, frr_zebra, send_l3vni_oper_to_client, zl3vni->vrf_id, zl3vni->vni, 1);
-		zl3vni_send_del_to_client(zl3vni);
-	}
-	if (IS_ZL3VNI_SVD_BACKED(zl3vni))
-		zebra_nhg_svd_changed(zl3vni->binding->vxlan_if);
 }
 
 struct l3vni_walk_ctx {
@@ -3012,9 +2703,8 @@ void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 		vty_out(vty, "%-37s %-10u %-20s %-20s %-5s %-18s %s\n", zvrf_name(zvrf),
 			zl3vni->vni, zl3vni_vxlan_if_name(zl3vni), zl3vni_svi_if_name(zl3vni),
 			zl3vni_state2str(zl3vni), zl3vni_rmac2str(zl3vni, buf, sizeof(buf)),
-			is_l3vni_oper_up(zl3vni)
-				? "-"
-				: zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)));
+			is_l3vni_oper_up(zl3vni) ? "-"
+						 : zevpn_l3_word_name(zl3vni_down_reason(zl3vni)));
 	} else {
 		json_object *json_vrf = NULL;
 
@@ -3029,8 +2719,8 @@ void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 				       zl3vni_state2str(zl3vni));
 		if (!is_l3vni_oper_up(zl3vni))
 			json_object_string_add(json_vrf, "downReason",
-					       zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)));
-		if (zl3vni_down_reason(zl3vni) == ZL3VNI_AMBIGUOUS)
+					       zevpn_l3_word_name(zl3vni_down_reason(zl3vni)));
+		if (zl3vni_down_reason(zl3vni) == ZEVPN_L3_AMBIGUOUS)
 			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, NULL, json_vrf);
 		json_object_string_add(
 			json_vrf, "routerMac",
@@ -4802,237 +4492,80 @@ stream_failure:
 }
 
 /*
- * Handle SVI interface going down.
- * SVI can be associated to either L3-VNI or L2-VNI.
- * For L2-VNI: At this point, this is a NOP since
- *	the kernel deletes the neighbor entries on this SVI (if any).
- *      We only need to update the vrf corresponding to zevpn.
- * For L3-VNI: L3-VNI is operationally down, update mac-ip routes and delete
- *	from bgp
+ * Handle SVI interface going down, for the L2-VNI of its VLAN: the kernel
+ * deletes the neighbor entries on this SVI, its tenant is none any more. An
+ * L3-VNI has its look (zebra_evpn_adapter.h).
  */
 int zebra_vxlan_svi_down(struct interface *ifp, struct interface *link_if)
 {
-	struct zebra_l3vni *zl3vni = NULL;
+	struct zebra_evpn *zevpn;
 
-	zl3vni = zl3vni_from_svi(ifp, link_if);
-	if (zl3vni) {
+	/* Unlink the SVI from the access VLAN */
+	zebra_evpn_acc_bd_svi_set(ifp->info, link_if->info, false);
 
-		/* process l3-vni down */
-		zebra_vxlan_process_l3vni_oper_down(zl3vni);
+	/* since we dont have svi corresponding to zevpn, we associate it
+	 * to default vrf. Note: the corresponding neigh entries on the
+	 * SVI would have already been deleted */
+	zevpn = zebra_evpn_from_svi(ifp, link_if);
 
-		/* remove association with svi-if */
-		zevpn_set_svi(zl3vni->binding, NULL);
-	} else {
-		struct zebra_evpn *zevpn = NULL;
-
-		/* Unlink the SVI from the access VLAN */
-		zebra_evpn_acc_bd_svi_set(ifp->info, link_if->info, false);
-
-		/* since we dont have svi corresponding to zevpn, we associate it
-		 * to default vrf. Note: the corresponding neigh entries on the
-		 * SVI would have already been deleted */
-		zevpn = zebra_evpn_from_svi(ifp, link_if);
-
-		/* off the SVI, update the tenant vrf in BGP */
-		if (zevpn && zebra_evpn_svi_bind(zevpn, NULL) && zevpn->binding->vxlan_if &&
-		    if_is_operative(zevpn->binding->vxlan_if))
-			zebra_evpn_send_add_to_client(zevpn);
-	}
+	/* off the SVI, update the tenant vrf in BGP */
+	if (zevpn && zebra_evpn_svi_bind(zevpn, NULL) && zevpn->binding->vxlan_if &&
+	    if_is_operative(zevpn->binding->vxlan_if))
+		zebra_evpn_send_add_to_client(zevpn);
 	return 0;
 }
 
 /*
- * Handle SVI interface coming up.
- * SVI can be associated to L3-VNI (l3vni vxlan interface) or L2-VNI (l2-vni
- * vxlan intf).
- * For both: the rows of their neighbors went when it was down
- * For L3-VNI: SVI will be used to get the rmac to be used with L3-VNI
+ * Handle SVI interface coming up, for the L2-VNI of its VLAN. The rows of the
+ * neighbors on it, of an L3-VNI too, went when it was down.
  */
 int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
 {
-	struct zebra_evpn *zevpn = NULL;
-	struct zebra_l3vni *zl3vni = NULL;
+	struct zebra_evpn *zevpn;
 
 	zneigh_svi_changed(ifp);
-	zl3vni = zl3vni_from_svi(ifp, link_if);
-	if (zl3vni) {
-		/* associate with svi, and with the MAC-VLAN (VRR) interface on it */
-		zevpn_set_svi(zl3vni->binding, ifp);
-		zevpn_set_macvlan(zl3vni->binding, zl3vni_map_to_mac_vlan_if(zl3vni));
-		zl3vni_svi_vrf_check(zl3vni);
 
-		/* process oper-up */
-		if (is_l3vni_oper_up(zl3vni))
-			zebra_vxlan_process_l3vni_oper_up(zl3vni);
-	} else {
-		/* process SVI up for l2-vni */
-		zevpn = zebra_evpn_from_svi(ifp, link_if);
-		if (!zevpn)
-			return 0;
+	/* Link the SVI from the access VLAN */
+	zebra_evpn_acc_bd_svi_set(ifp->info, link_if->info, true);
 
-		if (!zevpn->binding->vxlan_if) {
-			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug("VNI %u hash %p doesn't have intf upon SVI up",
-					   zevpn->vni, zevpn);
-			return -1;
-		}
+	zevpn = zebra_evpn_from_svi(ifp, link_if);
+	if (!zevpn)
+		return 0;
 
+	if (!zevpn->binding->vxlan_if) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("SVI %s(%u) VNI %u VRF %s is UP", ifp->name, ifp->ifindex,
-				   zevpn->vni, ifp->vrf->name);
-
-		/* update the vrf information for l2-vni and inform bgp */
-		zebra_evpn_svi_bind(zevpn, ifp);
-		if (if_is_operative(zevpn->binding->vxlan_if))
-			zebra_evpn_send_add_to_client(zevpn);
-
-		/* Link the SVI from the access VLAN */
-		zebra_evpn_acc_bd_svi_set(ifp->info, link_if->info, true);
+			zlog_debug("VNI %u hash %p doesn't have intf upon SVI up", zevpn->vni,
+				   zevpn);
+		return -1;
 	}
 
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("SVI %s(%u) VNI %u VRF %s is UP", ifp->name, ifp->ifindex, zevpn->vni,
+			   ifp->vrf->name);
+
+	/* update the vrf information for l2-vni and inform bgp */
+	zebra_evpn_svi_bind(zevpn, ifp);
+	if (if_is_operative(zevpn->binding->vxlan_if))
+		zebra_evpn_send_add_to_client(zevpn);
 	return 0;
 }
 
-bool zebra_vxlan_svi_l3vni_up(struct interface *svi)
+void zebra_vxlan_svi_vrf_changed(struct interface *svi)
 {
 	struct zebra_if *zif = svi->info;
-
-	if (!zif || (!IS_ZEBRA_IF_VLAN(svi) && !IS_ZEBRA_IF_BRIDGE(svi)))
-		return false;
-	return is_l3vni_oper_up(zl3vni_from_svi(svi, svi_bridge(svi)));
-}
-
-void zebra_vxlan_svi_vrf_changed(struct interface *svi, bool was_up)
-{
-	struct zebra_if *zif = svi->info;
-	struct zebra_l3vni *zl3vni;
+	struct interface *bridge;
 	struct zebra_evpn *zevpn;
 
 	if (!zif || (!IS_ZEBRA_IF_VLAN(svi) && !IS_ZEBRA_IF_BRIDGE(svi)))
 		return;
 	zneigh_svi_changed(svi);
-	zl3vni = zl3vni_from_svi(svi, svi_bridge(svi));
-	if (!zl3vni) {
-		/* an L2VNI's tenant is its SVI's VRF, bgpd is told the new one */
-		zevpn = zebra_evpn_from_svi(svi, svi_bridge(svi));
-		if (zevpn && zevpn->binding->svi_if == svi && zebra_evpn_svi_bind(zevpn, svi) &&
-		    zevpn->binding->vxlan_if && if_is_operative(zevpn->binding->vxlan_if))
-			zebra_evpn_send_add_to_client(zevpn);
-		return;
-	}
-	if (!zl3vni->binding->svi_if && if_is_operative(svi))
-		zevpn_set_svi(zl3vni->binding, svi);
-	/* the MAC-VLANs that qualify are those in the SVI's VRF */
-	if (zl3vni->binding->svi_if == svi)
-		zevpn_set_macvlan(zl3vni->binding, zl3vni_map_to_mac_vlan_if(zl3vni));
-	zl3vni_svi_vrf_check(zl3vni);
-	if (is_l3vni_oper_up(zl3vni)) {
-		if (!was_up)
-			zebra_vxlan_process_l3vni_oper_up(zl3vni);
-	} else if (was_up)
-		zebra_vxlan_process_l3vni_oper_down(zl3vni);
-}
-
-/*
- * The bridge an SVI svi belongs to: a bridge that is not VLAN-aware is its
- * own SVI, a VLAN device names its bridge as its link (as if_up() and
- * if_down() pass them to zebra_vxlan_svi_up() and zebra_vxlan_svi_down()).
- */
-static struct interface *svi_bridge(struct interface *svi)
-{
-	struct zebra_if *zif = svi->info;
-
-	assert(zif);
-	if (IS_ZEBRA_IF_BRIDGE(svi))
-		return svi;
-	return zif->link;
-}
-
-/*
- * Handle MAC-VLAN interface going down.
- * L3VNI: When MAC-VLAN interface goes down,
- * find its associated SVI and update type2/type-5 routes
- * with SVI as RMAC
- */
-void zebra_vxlan_macvlan_down(struct interface *ifp)
-{
-	struct zebra_l3vni *zl3vni = NULL;
-	struct zebra_if *zif;
-	struct interface *link_ifp;
-
-	zif = ifp->info;
-	assert(zif);
-	link_ifp = zif->link;
-	if (!link_ifp) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"macvlan parent link is not found. Parent index %d ifp %s",
-				zif->link_ifindex,
-				ifindex2ifname(zif->link_ifindex,
-					       ifp->vrf->vrf_id));
-		return;
-	}
-
-	zl3vni = zl3vni_from_svi(link_ifp, svi_bridge(link_ifp));
-	if (zl3vni && zl3vni->binding->mac_vlan_if == ifp) {
-		/* another MAC-VLAN of the SVI that is up keeps the anycast MAC */
-		zevpn_set_macvlan(zl3vni->binding, zl3vni_map_to_mac_vlan_if(zl3vni));
-		if (zl3vni->binding->mac_vlan_if == ifp)
-			zevpn_set_macvlan(zl3vni->binding, NULL);
-		if (is_l3vni_oper_up(zl3vni))
-			zebra_vxlan_process_l3vni_oper_up(zl3vni);
-	}
-}
-
-/*
- * Handle MAC-VLAN interface going up.
- * L3VNI: When MAC-VLAN interface comes up,
- * find its associated SVI and update type-2 routes
- * with MAC-VLAN's MAC as RMAC and for type-5 routes
- * use SVI's MAC as RMAC.
- */
-void zebra_vxlan_macvlan_up(struct interface *ifp)
-{
-	struct zebra_l3vni *zl3vni = NULL;
-	struct zebra_if *zif;
-	struct interface *link_ifp;
-
-	zif = ifp->info;
-	assert(zif);
-
-	link_ifp = zif->link;
-	if (!link_ifp) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"macvlan parent link is not found. Parent index %d ifp %s",
-				zif->link_ifindex,
-				ifindex2ifname(zif->link_ifindex,
-					       ifp->vrf->vrf_id));
-		return;
-	}
-
-	zl3vni = zl3vni_from_svi(link_ifp, svi_bridge(link_ifp));
-	/* only one in the SVI's VRF gives the anycast MAC */
-	if (zl3vni && ifp->vrf == link_ifp->vrf) {
-		/* associate with macvlan (VRR) interface */
-		zevpn_set_macvlan(zl3vni->binding, ifp);
-
-		/* process oper-up */
-		if (is_l3vni_oper_up(zl3vni))
-			zebra_vxlan_process_l3vni_oper_up(zl3vni);
-	}
-}
-
-void zebra_vxlan_macvlan_vrf_changed(struct interface *ifp)
-{
-	struct zebra_if *zif = ifp->info;
-
-	if (!zif || !IS_ZEBRA_IF_MACVLAN(ifp) || !zif->link)
-		return;
-	/* as if it went down and came up in its new VRF */
-	zebra_vxlan_macvlan_down(ifp);
-	if (if_is_operative(ifp))
-		zebra_vxlan_macvlan_up(ifp);
+	/* a bridge that is not VLAN-aware is its own SVI, a VLAN device names its bridge as its link */
+	bridge = IS_ZEBRA_IF_BRIDGE(svi) ? svi : zif->link;
+	zevpn = zebra_evpn_from_svi(svi, bridge);
+	/* an L2VNI's tenant is its SVI's VRF, bgpd is told the new one */
+	if (zevpn && zevpn->binding->svi_if == svi && zebra_evpn_svi_bind(zevpn, svi) &&
+	    zevpn->binding->vxlan_if && if_is_operative(zevpn->binding->vxlan_if))
+		zebra_evpn_send_add_to_client(zevpn);
 }
 
 /* An interface is freed: no binding of any table names it after this */
@@ -5347,7 +4880,7 @@ static void zevpn_full_run(struct zebra_vrf *zvrf)
 	zevpn_book_begin(&zevpn_full, zserv_find_client(ZEBRA_ROUTE_BGP, 0), zvrf_id(zvrf),
 			 zevpn_selection());
 
-	zevpn_l3_replay(carriers);
+	zevpn_l3_replay();
 	zevpn_l2_replay();
 	darr_free(carriers);
 
@@ -5474,9 +5007,8 @@ static void zevpn_replay_ipvrf(const struct zapi_evpn_name *name)
 {
 	struct zebra_l3vni *zl3vni = zl3vni_of_name(name);
 
-	if (zl3vni && zebra_evpn_on() && zebra_evpn_l3vni_admitted(zl3vni->vni) &&
-	    is_l3vni_oper_up(zl3vni))
-		zl3vni_send_add_to_client(zl3vni);
+	if (zl3vni)
+		zevpn_l3_look(zl3vni, true, NULL);
 }
 
 /*
@@ -6583,6 +6115,7 @@ void zebra_vlan_dplane_result(struct zebra_dplane_ctx *ctx)
 		vlan_id_range_state_change(ifp, vid, (vrange ? vrange : vid),
 					   state);
 	}
+	zevpn_look_due();
 }
 
 /*
