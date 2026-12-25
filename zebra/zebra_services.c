@@ -368,6 +368,8 @@ struct zsvc_vrf {
 	struct zsvc_vrfs_item item;
 	char name[ZSVC_NAMSIZ];
 	bool declared;
+	/* a finish of the open transaction ended its entry */
+	bool ended;
 	unsigned int holds;
 	bool vrf_configured;
 	char vrf[IFNAMSIZ]; /* the Linux VRF, while declared */
@@ -5134,9 +5136,11 @@ static void zsvc_tenants_missing(void)
 	if (!zsvc_tenants_due)
 		return;
 	zsvc_tenants_due = false;
-	frr_each (zsvc_vrfs, &zsvc_vrfs, vrf)
-		if (!vrf->declared)
+	frr_each (zsvc_vrfs, &zsvc_vrfs, vrf) {
+		if (vrf->ended && !vrf->declared)
 			zsvc_bd_tenant_event(ZSVC_BD_EV_TENANT_MISSING, vrf->name);
+		vrf->ended = false;
+	}
 }
 
 /*
@@ -5287,6 +5291,7 @@ static void zsvc_vrf_finish(struct nb_cb_apply_finish_args *args)
 	if (args->deleted) {
 		if (vrf) {
 			vrf->declared = false;
+			vrf->ended = true;
 			zsvc_bd_tenant_event(ZSVC_BD_EV_TENANT_END, vrf->name);
 			zsvc_tenants_due = true;
 			zsvc_vrf_drop_if_unused(vrf);
