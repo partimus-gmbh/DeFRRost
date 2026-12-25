@@ -6,6 +6,7 @@
 #ifndef _BGP_NHT_H
 #define _BGP_NHT_H
 
+#include "bgpd/bgp_path_nht.h"
 #include "bgpd/bgp_zebra_assoc.h"
 
 /**
@@ -128,6 +129,15 @@ struct bgp_path_nht_result {
  * or is added to it next. The caller writes the flag and publishes.
  */
 extern struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi);
+
+/*
+ * Whoever changes what the next-hop question of paths depends on beside the
+ * paths says so here, after the change: for the paths that peer sent and their
+ * copies, or with NULL for all of the instance bgp. Once the commit or the
+ * event is through, the paths that read it are asked again, and a changed
+ * verdict is published. Nothing else is to do.
+ */
+extern void bgp_nht_input_changed(struct bgp *bgp, struct peer *peer, enum bgp_nht_input input);
 
 /* The entry pi holds has a valid answer for it. Nothing is asked. */
 extern bool bgp_path_nht_reachable(struct bgp_path_info *pi);

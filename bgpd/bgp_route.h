@@ -1141,6 +1141,11 @@ extern void bgp_withdraw(struct peer *peer, const struct prefix *p,
 			 uint32_t addpath_id, afi_t afi, safi_t safi, int type,
 			 int sub_type, struct prefix_rd *prd,
 			 mpls_label_t *label, uint8_t num_labels);
+/*
+ * A received L3VPN route comes in the encapsulation that is configured for its
+ * neighbor. True for every other path.
+ */
+extern bool bgp_path_encapsulation_accepted(const struct bgp_path_info *pi);
 extern void bgp_update_check_valid_flags(struct peer *peer, struct bgp_dest *dest, afi_t afi,
 					 safi_t safi, struct bgp_path_info *pi, bool accept_own);
 

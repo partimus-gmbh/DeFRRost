@@ -5232,6 +5232,7 @@ int bgp_delete(struct bgp *bgp)
 
 	bgp_revalidate_end(bgp);
 
+	event_cancel(&bgp->t_nht_inputs);
 	event_cancel(&bgp->t_condition_check);
 	event_cancel(&bgp->t_startup);
 	event_cancel(&bgp->t_maxmed_onstartup);

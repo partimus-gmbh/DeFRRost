@@ -986,6 +986,13 @@ struct bgp {
 	struct bgp_path_nht_list nht_by_neighbor;
 	struct bgp_path_nht_list nht_by_check;
 
+	/*
+	 * The inputs of next-hop questions that changed for the whole instance
+	 * (1 << enum bgp_nht_input), until their readers are asked again.
+	 */
+	uint8_t nht_inputs;
+	struct event *t_nht_inputs;
+
 	struct bgp_table *connected_table[AFI_MAX];
 
 	struct hash *address_hash;
@@ -2019,6 +2026,9 @@ struct peer {
 	bool nht_was_up;
 	/* it asks again (bgp_peer_nht_request()), only while it holds an entry */
 	struct event *t_nht_request;
+
+	/* what changed for the paths it sent (bgp_nht_input_changed()), a bit each */
+	uint8_t nht_inputs;
 
 	/* in the list of that entry (bgp_nexthop_cache.peers) */
 	LIST_ENTRY(peer) nht_thread;

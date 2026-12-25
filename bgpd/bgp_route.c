@@ -6644,15 +6644,19 @@ static struct bgp_path_info *bgp_received_path_find(struct bgp_dest *dest, struc
 	return pi;
 }
 
-/* An L3VPN route of peer comes in the encapsulation that is configured for it */
-static bool bgp_vpn_encapsulation_accepted(struct peer *peer, afi_t afi,
-					   const struct bgp_path_info *pi)
+bool bgp_path_encapsulation_accepted(const struct bgp_path_info *pi)
 {
-	bool srv6 = peergroup_af_flag_check(peer, afi, SAFI_MPLS_VPN,
-					    PEER_FLAG_CONFIG_ENCAPSULATION_SRV6);
-	bool mpls = peergroup_af_flag_check(peer, afi, SAFI_MPLS_VPN,
-					    PEER_FLAG_CONFIG_ENCAPSULATION_MPLS);
+	const struct bgp_table *table = bgp_dest_table(pi->net);
+	struct peer *peer = pi->peer;
+	bool srv6, mpls;
 
+	if (table->safi != SAFI_MPLS_VPN || pi->sub_type == BGP_ROUTE_IMPORTED ||
+	    peer->bgp->peer_self == peer)
+		return true;
+	srv6 = peergroup_af_flag_check(peer, table->afi, SAFI_MPLS_VPN,
+				       PEER_FLAG_CONFIG_ENCAPSULATION_SRV6);
+	mpls = peergroup_af_flag_check(peer, table->afi, SAFI_MPLS_VPN,
+				       PEER_FLAG_CONFIG_ENCAPSULATION_MPLS);
 	if (bgp_attr_get_srv6_l3service(pi->attr) || bgp_attr_get_srv6_vpn(pi->attr))
 		return srv6 || !mpls;
 	return mpls || !srv6;
@@ -6678,11 +6682,10 @@ void bgp_update_check_valid_flags(struct peer *peer, struct bgp_dest *dest, afi_
 	}
 	if (accept_own)
 		bgp_path_info_note_set(pi, BGP_PATH_ACCEPT_OWN);
-	if (safi == SAFI_MPLS_VPN && pi->sub_type != BGP_ROUTE_IMPORTED &&
-	    pi->peer->bgp->peer_self != pi->peer && !bgp_vpn_encapsulation_accepted(peer, afi, pi))
-		bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
-	else
+	if (bgp_path_encapsulation_accepted(pi))
 		bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
+	else
+		bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
 }
 
 /*

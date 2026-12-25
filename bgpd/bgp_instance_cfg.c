@@ -29,6 +29,7 @@
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_io.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
@@ -1149,6 +1150,7 @@ enum bgp_cfg_result bgp_instance_network_import_check_set(struct bgp *bgp)
 	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK)) {
 		SET_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK);
 		bgp_static_redo_import_check(bgp);
+		bgp_nht_input_changed(bgp, NULL, BGP_NHT_INPUT_IMPORT_CHECK);
 	}
 
 	return BGP_CFG_OK;
@@ -1159,6 +1161,7 @@ enum bgp_cfg_result bgp_instance_network_import_check_unset(struct bgp *bgp)
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK)) {
 		UNSET_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK);
 		bgp_static_redo_import_check(bgp);
+		bgp_nht_input_changed(bgp, NULL, BGP_NHT_INPUT_IMPORT_CHECK);
 	}
 
 	return BGP_CFG_OK;
