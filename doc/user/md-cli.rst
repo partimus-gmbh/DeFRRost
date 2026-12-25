@@ -346,19 +346,19 @@ Each loader treats the section as it treats the text:
    model-driven configuration, a file without one has none.
 
 ``frr-reload.py --reload``
-   Replaces. The section replaces the model-driven configuration, a file
-   without a section removes it. ``--test`` prints the section to load under
-   ``YANG Section To Load``. With ``--daemon`` other than ``mgmtd`` the
-   section is not handled. A section that is not one JSON object is not
-   loaded: the text part is, the reload fails and keeps the section in
-   ``FILE.yang-rejected``. After a text stage that failed, the section is
-   not sent and is kept there as well (:ref:`frr-reload`).
+   Replaces. mgmtd's share of the file, the section included, replaces the
+   model-driven configuration first, a file without a section removes it;
+   the rest of the text follows. ``--test`` says that mgmtd's share is
+   replaced whole and does not show its change. ``--daemon`` is refused
+   for mgmtd and every daemon that takes configuration from mgmtd. A share
+   that mgmtd refuses changes nothing, the text included, and the reload
+   ends 1. After a text stage that failed, the replace stays in running
+   (:ref:`frr-reload`).
 
 ``vtysh -f``
    Merges. The section is merged into the model-driven configuration, a file
    without one changes none of it. A file whose divider is
-   ``yang-config json replace`` replaces instead: frr-reload hands the
-   section to vtysh so, and ``--test-reset`` prints it so.
+   ``yang-config json replace`` replaces instead.
 
 ``vtysh -d DAEMON`` with ``-b`` or ``-f``
    With a ``DAEMON`` other than ``mgmtd`` the section is not handled: the text

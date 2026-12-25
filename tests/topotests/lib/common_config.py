@@ -544,6 +544,25 @@ def save_initial_config_on_routers(tgen):
             )
 
 
+def reset_target(start, running):
+    """The configuration a reset reloads a router to: its start, with the
+    debug lines it runs with. A debug line is a setting of the test run,
+    not of the test: a reset keeps it, as it keeps the log files the
+    daemons were started with."""
+    lines = start.rstrip("\n").split("\n")
+    at = len(lines)
+    for i, line in enumerate(lines):
+        if line.split()[:2] == YANG_SECTION_DIVIDER.split():
+            at = i
+            break
+    keep = [
+        line
+        for line in running.split("\n")
+        if line.startswith("debug ") and line not in lines[:at]
+    ]
+    return "\n".join(lines[:at] + keep + lines[at:]) + "\n"
+
+
 def reset_config_on_routers(tgen, routerName=None):
     """
     Resets configuration on routers to the snapshot created using input JSON
@@ -572,7 +591,7 @@ def reset_config_on_routers(tgen, routerName=None):
             return True
         router_list = {routerName: router_list[routerName]}
 
-    delta_fmt = tgen.logdir + "/{}/delta-{}.conf"
+    reload_cfg_fmt = tgen.logdir + "/{}/reset-{}.conf"
     # FRRCFG_BKUP_FILE
     target_cfg_fmt = tgen.logdir + "/{}/frr_json_initial.conf"
     run_cfg_fmt = tgen.logdir + "/{}/frr-{}.sav"
@@ -600,7 +619,7 @@ def reset_config_on_routers(tgen, routerName=None):
                 "vtysh show running error on {}: {}".format(rname, error)
             )
 
-    # The model data of a router goes back to the start with the delta
+    # The model data of a router goes back to the start with the reload
     # below, which replaces it with the start's in one commit: mgmtd sends
     # the daemons only what differs. A BGP instance that runs with another
     # AS than the start's cannot take it in that commit: it goes first.
@@ -617,73 +636,46 @@ def reset_config_on_routers(tgen, routerName=None):
         bgp_model_config.remove_changed_as(tgen, rname, start, running)
 
     #
-    # Get all delta's in parallel
+    # Reload every router to its start in parallel
     #
     procs = {}
     for rname in router_list:
-        logger.debug(
-            "Generating delta for router %s to new configuration (gen %d)", rname, gen
-        )
-        with open(delta_fmt.format(rname, gen), "w") as delta_fd:
-            procs[rname] = tgen.net.popen(
-                [
-                    "/usr/lib/frr/frr-reload.py",
-                    "--test-reset",
-                    "--input",
-                    run_cfg_fmt.format(rname, gen),
-                    "--test",
-                    target_cfg_fmt.format(rname),
-                ],
-                stdin=None,
-                stdout=delta_fd,
-                stderr=subprocess.PIPE,
-            )
-    for rname, p in procs.items():
-        _, error = p.communicate()
-        if p.returncode:
-            logger.error(
-                "Delta file creation for %s failed %d: %s", rname, p.returncode, error
-            )
-            raise InvalidCLIError("frr-reload error for {}: {}".format(rname, error))
-
-    #
-    # Apply all the deltas in parallel
-    #
-    procs = {}
-    for rname in router_list:
-        logger.debug("Applying delta config on router %s", rname)
-
+        reload_cfg = reload_cfg_fmt.format(rname, gen)
+        with open(target_cfg_fmt.format(rname), encoding="utf-8") as f:
+            start = f.read()
+        with open(run_cfg_fmt.format(rname, gen), encoding="utf-8") as f:
+            running = f.read()
+        with open(reload_cfg, "w", encoding="utf-8") as f:
+            f.write(reset_target(start, running))
+        logger.debug("Reloading router %s to its start (gen %d)", rname, gen)
         procs[rname] = router_list[rname].popen(
-            ["/usr/bin/env", "vtysh", "-f", delta_fmt.format(rname, gen)],
+            ["/usr/lib/frr/frr-reload.py", "--reload", "--stdout", reload_cfg],
             stdin=None,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
+    errors = []
     for rname, p in procs.items():
         output, _ = p.communicate()
-        vtysh_command = "vtysh -f {}".format(delta_fmt.format(rname, gen))
+        reload_command = "frr-reload.py --reload {}".format(
+            reload_cfg_fmt.format(rname, gen)
+        )
         if not p.returncode:
             router_list[rname].logger.debug(
-                '\nvtysh config apply => "{}"\nvtysh output <= "{}"'.format(
-                    vtysh_command, output
-                )
+                '\nreload => "{}"\nreload output <= "{}"'.format(reload_command, output)
             )
         else:
             router_list[rname].logger.warning(
-                '\nvtysh config apply failed => "{}"\nvtysh output <= "{}"'.format(
-                    vtysh_command, output
+                '\nreload failed => "{}"\nreload output <= "{}"'.format(
+                    reload_command, output
                 )
             )
-            logger.error(
-                "Delta file apply for %s failed %d: %s", rname, p.returncode, output
-            )
-
-            # We really need to enable this failure; however, currently frr-reload.py
-            # producing invalid "no" commands as it just preprends "no", but some of the
-            # command forms lack matching values (e.g., final values). Until frr-reload
-            # is fixed to handle this (or all the CLI no forms are adjusted) we can't
-            # fail tests.
-            # raise InvalidCLIError("frr-reload error for {}: {}".format(rname, output))
+            logger.error("Reset of %s failed %d: %s", rname, p.returncode, output)
+            errors.append(rname)
+    if errors:
+        raise InvalidCLIError(
+            "frr-reload --reload to the start failed on {}".format(", ".join(errors))
+        )
 
     #
     # Optionally log all new running config if "show_router_config" is defined in

@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import OrderedDict
+from collections import OrderedDict, namedtuple
 from contextlib import contextmanager
 from ipaddress import IPv6Address, ip_network
 from pprint import pformat
@@ -51,8 +51,7 @@ def timing_print(msg):
 # The line that ends the text configuration. The rest of the file is the
 # configuration of the model-driven YANG modules as one JSON document,
 # which vtysh hands to mgmtd as a whole (vtysh/vtysh_config.c). vtysh -f
-# merges it, unless the divider is followed by "replace": the files a reload
-# hands to vtysh replace with it.
+# merges it, unless the divider is followed by "replace".
 YANG_SECTION_DIVIDER = "yang-config json"
 YANG_SECTION_REPLACE = YANG_SECTION_DIVIDER + " replace"
 
@@ -61,45 +60,468 @@ YANG_SECTION_REPLACE = YANG_SECTION_DIVIDER + " replace"
 MGMT_CLIENT_DAEMONS = "@MGMT_CLIENT_DAEMONS@".split()
 
 
-def backends_not_in_sync(vtysh):
-    """The names of the backends that mgmtd shows not in sync, from `show mgmt
-    backend-adapter all json`. Empty when mgmtd does not answer: then there
-    is nothing it holds back."""
+#
+# The decisions of a reload. They do no I/O: what they need is handed in
+# (tests/tools/test_frr_reload.py goes over their inputs).
+#
+
+# The stages of a reload, in this order: read the file and mgmtd's status
+# of its backends, replace mgmtd's share of the file, wait for every backend
+# in sync, the text of the file to the other daemons, write the file.
+STAGE_READ = "read"
+STAGE_REPLACE = "replace"
+STAGE_IN_SYNC = "in sync"
+STAGE_TEXT = "text"
+STAGE_WRITE = "write"
+RELOAD_STAGES = (STAGE_READ, STAGE_REPLACE, STAGE_IN_SYNC, STAGE_TEXT, STAGE_WRITE)
+
+# The results a stage of the reload hands to the decisions
+RESULT_OK = "ok"
+RESULT_NOT_IN_SYNC = "not in sync"
+RESULT_STATUS_UNPARSEABLE = "status does not parse"
+RESULT_COMMITTED = "committed"
+RESULT_WITH_PROBLEMS = "committed with problems"
+RESULT_REFUSED = "refused"
+RESULT_UNKNOWN = "unknown"
+RESULT_TIMEOUT = "timeout"
+RESULT_FAILED = "failed"
+# The file has lines that running does not have after every stage, the file
+# not written, or written from running without them
+RESULT_NOT_APPLIED = "lines not applied"
+RESULT_SAVED_WITHOUT = "saved without lines"
+
+# What a reload hands to vtysh and gets back from it. The load of mgmtd's
+# share of a file alone, whole in place of running, its direct lines not
+# run, and the delivery of a file's text to every daemon but mgmtd.
+VTYSH_LOAD_MGMTD_REPLACE = "--load-mgmtd-replace"
+VTYSH_DELIVER_NOT_MGMTD = "--deliver-not-mgmtd"
+# The load's exit code: its answer. Busy past vtysh's bound is a refusal.
+VTYSH_LOAD_EXIT = {
+    0: RESULT_COMMITTED,
+    2: RESULT_WITH_PROBLEMS,
+    1: RESULT_REFUSED,
+    3: RESULT_UNKNOWN,
+}
+
+# The line in which vtysh's load prints mgmtd's answer (lib/config_load.c):
+# "load-answer KIND [unchanged] [reason=R] [line=N] [names=A,B]
+# [holder=H]"
+LOAD_ANSWER = "load-answer"
+LOAD_ANSWER_KINDS = ("committed", "committed-with-problems", "refused", "busy")
+# What each reason of a refusal says after "mgmtd refused the file: "
+LOAD_REFUSAL_REASONS = {
+    "dirty": "the candidate has changes not committed",
+    "request": "the request is not valid",
+    "classic-line": "a line it does not take in a load",
+    "section": "its YANG section is not valid",
+    "validation": "validation failed",
+    "backend": "refused by",
+    "terminating": "mgmtd is ending",
+}
+
+
+def load_answer(line):
+    """The fields of mgmtd's answer line as a dict (kind, unchanged, reason,
+    line, names, holder), None when the line is no answer that vtysh
+    prints."""
+    words = line.split(" ")
+    if len(words) < 2 or words[0] != LOAD_ANSWER or words[1] not in LOAD_ANSWER_KINDS:
+        return None
+    answer = {"kind": words[1], "unchanged": False, "reason": None}
+    answer.update(line=None, names=[], holder=None)
+    for word in words[2:]:
+        key, eq, value = word.partition("=")
+        if not eq and key == "unchanged":
+            answer["unchanged"] = True
+        elif key == "reason" and value in LOAD_REFUSAL_REASONS:
+            answer["reason"] = value
+        elif key == "line" and value.isdigit():
+            answer["line"] = int(value)
+        elif key == "names" and value:
+            answer["names"] = value.split(",")
+        elif key == "holder" and value:
+            answer["holder"] = value
+        else:
+            return None
+    return answer
+
+
+def load_said(output):
+    """What vtysh's load of mgmtd's share said, as the names of the replace
+    stage's end: mgmtd's answer as words, vtysh's other lines as they are
+    without their "% "."""
+    names = []
+    for line in said_lines(output):
+        answer = load_answer(line)
+        if answer is None:
+            names.append(line[2:] if line.startswith("% ") else line)
+        elif answer["kind"] == "refused":
+            said = LOAD_REFUSAL_REASONS.get(answer["reason"], "refused")
+            if answer["names"]:
+                joint = " " if answer["reason"] == "backend" else " in "
+                said += joint + ", ".join(answer["names"])
+            if answer["line"]:
+                said += " at line %d" % answer["line"]
+            names.append(said)
+        elif answer["kind"] == "busy":
+            names.append("busy, held by %s" % answer["holder"])
+        elif answer["kind"] == "committed-with-problems":
+            if answer["line"]:
+                names.append("line %d" % answer["line"])
+            names.extend(answer["names"])
+    return names
+
+
+# How long a reload waits for every backend in sync after mgmtd committed
+# its share, in seconds: the bound of a configuration's wait for mgmtd
+# (VTY_NB_WAIT_SEC, lib/vty.h)
+RELOAD_SYNC_WAIT_SEC = 60
+# How often it asks mgmtd for their state meanwhile, in seconds
+RELOAD_SYNC_POLL_SEC = 0.5
+# How long one query of that state may take, in seconds: a query that does
+# not answer within it failed
+RELOAD_STATUS_SEC = 10
+
+# The states of a backend's first configuration from mgmtd, the member
+# initialConfig of `show mgmt backend-adapter all json`
+# (mgmtd/mgmt_be_adapter.c). In sync: mgmtd sent it, or the backend takes
+# none. Not in sync: held until the complete configuration is loaded, kept
+# from before mgmtd started, being sent, or a connection that has not said
+# yet which backend it is.
+BACKEND_IN_SYNC = ("sent", "none")
+BACKEND_NOT_IN_SYNC = ("held", "not in sync", "sending", "not subscribed")
+
+BackendSync = namedtuple("BackendSync", ["error", "waiting", "present"])
+BackendSync.__doc__ = """mgmtd's status of its backends. error says why the
+status does not parse (None when it does), waiting lists (name, state) of
+every backend that is not in sync, present the names of every backend, both
+in mgmtd's order."""
+
+
+def parse_backend_sync(text):
+    """The BackendSync of the text of `show mgmt backend-adapter all json`,
+    None when vtysh gave none. A status that does not parse is no answer,
+    never one that every backend is in sync: no JSON object with a list of
+    adapters, an adapter without a name or with a state that is none of the
+    six."""
+    if not text:
+        return BackendSync("mgmtd gave no status", [], [])
     try:
-        out = vtysh("show mgmt backend-adapter all json")
-        adapters = json.loads(out).get("adapters", [])
-    except (VtyshException, ValueError, AttributeError):
-        return []
-    return [
-        a.get("name", "?")
-        for a in adapters
-        if isinstance(a, dict) and a.get("initialConfig") == "not in sync"
-    ]
+        data = json.loads(text)
+    except ValueError as e:
+        return BackendSync("no JSON (%s)" % e, [], [])
+    adapters = data.get("adapters") if isinstance(data, dict) else None
+    if not isinstance(adapters, list):
+        return BackendSync("no list of adapters", [], [])
+    waiting = []
+    present = []
+    for member in adapters:
+        name = member.get("name") if isinstance(member, dict) else None
+        if not isinstance(name, str) or not name:
+            return BackendSync("an adapter without a name", [], [])
+        if "initialConfig" not in member:
+            return BackendSync("adapter %s without initialConfig" % name, [], [])
+        state = member["initialConfig"]
+        if state in BACKEND_NOT_IN_SYNC:
+            waiting.append((name, state))
+        elif state not in BACKEND_IN_SYNC:
+            return BackendSync(
+                "adapter %s with initialConfig %s" % (name, json.dumps(state)), [], []
+            )
+        present.append(name)
+    return BackendSync(None, waiting, present)
 
 
-def refuse_backends_not_in_sync(vtysh):
-    """A backend that is not in sync with mgmtd keeps what it held before mgmtd
-    started and takes no change until the complete configuration is loaded
-    (`vtysh -b`): a reload would change running, not the backend, so it is
-    refused until then."""
-    names = backends_not_in_sync(vtysh)
-    if not names:
-        return
-    msg = (
-        "frr-reload.py does not run while a backend is not in sync with mgmtd: %s."
-        " %s the configuration %s held before mgmtd started and %s no change"
-        " until the complete configuration is loaded. Run `vtysh -b` to load it,"
-        " then reload."
-        % (
-            ", ".join(names),
-            "It keeps" if len(names) == 1 else "They keep",
-            "it" if len(names) == 1 else "they",
-            "takes" if len(names) == 1 else "take",
+def sync_result(sync, backends=None):
+    """The result of a stage that asked mgmtd for its BackendSync, and the
+    names it says: the reason it does not parse, or each backend that is
+    not in sync with its state. backends are the names of the backends that
+    were in sync when the reload began, None at its beginning: one of them
+    missing from sync is gone, and not in sync. mgmtd is a backend of its
+    own, so a status without any backend is not in sync either."""
+    if sync.error:
+        return RESULT_STATUS_UNPARSEABLE, [sync.error]
+    names = ["%s (%s)" % waiting for waiting in sync.waiting]
+    names += ["%s (gone)" % b for b in backends or () if b not in sync.present]
+    if not sync.present and not names:
+        names = ["no backend is connected to mgmtd"]
+    if names:
+        return RESULT_NOT_IN_SYNC, names
+    return RESULT_OK, []
+
+
+def wait_backends_in_sync(
+    poll,
+    now,
+    sleep,
+    backends,
+    bound=RELOAD_SYNC_WAIT_SEC,
+    interval=RELOAD_SYNC_POLL_SEC,
+):
+    """Wait until mgmtd shows every backend in sync, up to bound seconds: the
+    result of the in-sync stage and what it names. backends are the names of
+    the backends in sync when the reload began: each must be present and in
+    sync in one poll, besides every other backend of that poll. poll() gives
+    the text of `show mgmt backend-adapter all json` (None when vtysh gave
+    none in its time), now() the time in seconds and sleep(seconds) waits.
+    The last poll is at the bound, and an answer that arrives after the
+    bound is no answer that every backend is in sync. A status that does
+    not parse ends the wait at once, as it ends the read stage: it is never
+    taken as in sync, nor waited out."""
+    deadline = now() + bound
+    while True:
+        result, names = sync_result(parse_backend_sync(poll()), backends)
+        left = deadline - now()
+        if result == RESULT_OK and left < 0:
+            return RESULT_TIMEOUT, ["mgmtd's status came after the bound"]
+        if result != RESULT_NOT_IN_SYNC:
+            return result, names
+        if left <= 0:
+            return RESULT_TIMEOUT, names
+        sleep(min(interval, left))
+
+
+def replace_result(code):
+    """The result of the replace stage from the exit code of vtysh's load,
+    None when vtysh gave none. Any code but the load's answers is an answer
+    that did not arrive: running may or may not have changed."""
+    return VTYSH_LOAD_EXIT.get(code, RESULT_UNKNOWN)
+
+
+# What the preview (--test) says of mgmtd's share of the file: it does not
+# show the change of the replace, mgmtd validates and commits it
+PREVIEW_SHARE_REPLACED = (
+    "mgmtd's share of the file is replaced whole: --reload loads it as one"
+    " replace that mgmtd validates, this preview does not show its change."
+)
+
+# mgmtd's own lines (debug, vty and password lines, the lines mgmtd runs
+# after an accepted load) are not reloaded: the replace does not run them
+# and the text stage leaves mgmtd out. vtysh does not say which lines of a
+# file they are, so a line of the file that running lacks after every stage
+# is said to be possibly one of them.
+_NOT_RELOADED = "mgmtd's own lines such as debug and vty settings are not reloaded."
+PREVIEW_NOT_RELOADED = (
+    _NOT_RELOADED + " A line of them among the lines to add stays out of running"
+    " after --reload, and a file written after it no longer has the line."
+)
+
+_NOTHING_CHANGED = " Nothing changed."
+_SHARE_REPLACED = (
+    " mgmtd's share of the file is in running, the rest of the file was not"
+    " applied and the file was not saved."
+)
+
+# (stage, result): the end code (None: the next stage runs), whether the
+# text stage runs after it, whether the write runs after it, and what is
+# said ({names}: what the stage named)
+STAGE_TABLE = {
+    (STAGE_READ, RESULT_OK): (None, True, True, None),
+    (STAGE_READ, RESULT_NOT_IN_SYNC): (
+        1,
+        False,
+        False,
+        "frr-reload.py does not run while a backend is not in sync with mgmtd:"
+        " {names}. A held or not-in-sync backend keeps the configuration it held"
+        " before mgmtd started and takes no change until the complete"
+        " configuration is loaded: run `vtysh -b` to load it. A sending backend"
+        " is being given its configuration, a not subscribed one has not said yet"
+        " which backend it is: reload when every backend is in sync."
+        + _NOTHING_CHANGED,
+    ),
+    (STAGE_READ, RESULT_STATUS_UNPARSEABLE): (
+        1,
+        False,
+        False,
+        "frr-reload.py does not run: mgmtd's status of its backends (`show mgmt"
+        " backend-adapter all json`) does not parse: {names}." + _NOTHING_CHANGED,
+    ),
+    (STAGE_READ, RESULT_FAILED): (
+        1,
+        False,
+        False,
+        "frr-reload.py could not read the file: {names}." + _NOTHING_CHANGED,
+    ),
+    (STAGE_REPLACE, RESULT_COMMITTED): (None, True, True, None),
+    (STAGE_REPLACE, RESULT_REFUSED): (
+        1,
+        False,
+        False,
+        "mgmtd refused the file: {names}." + _NOTHING_CHANGED,
+    ),
+    (STAGE_REPLACE, RESULT_WITH_PROBLEMS): (
+        2,
+        False,
+        False,
+        "mgmtd committed the file with problems: {names}." + _SHARE_REPLACED,
+    ),
+    (STAGE_REPLACE, RESULT_UNKNOWN): (
+        3,
+        False,
+        False,
+        "mgmtd's answer to the file did not arrive: {names}. Whether its share of"
+        " the file is in running is not known: see `show mgmt datastore-contents"
+        " running`. The rest of the file was not applied and the file was not"
+        " saved.",
+    ),
+    (STAGE_IN_SYNC, RESULT_OK): (None, True, True, None),
+    (STAGE_IN_SYNC, RESULT_TIMEOUT): (
+        1,
+        False,
+        False,
+        "Backends still not in sync with mgmtd %d s after it committed the file"
+        " (gone: not connected to mgmtd any more): {names}." % RELOAD_SYNC_WAIT_SEC
+        + _SHARE_REPLACED,
+    ),
+    (STAGE_IN_SYNC, RESULT_STATUS_UNPARSEABLE): (
+        1,
+        False,
+        False,
+        "mgmtd's status of its backends does not parse after it committed the"
+        " file: {names}." + _SHARE_REPLACED,
+    ),
+    (STAGE_TEXT, RESULT_OK): (None, False, True, None),
+    (STAGE_TEXT, RESULT_FAILED): (
+        1,
+        False,
+        False,
+        "The text of the file failed: {names}. mgmtd's share of the file and the"
+        " text before the failure are in running, the file was not saved.",
+    ),
+    (STAGE_WRITE, RESULT_OK): (0, False, False, None),
+    (STAGE_WRITE, RESULT_NOT_APPLIED): (
+        0,
+        False,
+        False,
+        _NOT_RELOADED + " Running does not have these lines of the file: {names}.",
+    ),
+    (STAGE_WRITE, RESULT_SAVED_WITHOUT): (
+        0,
+        False,
+        False,
+        _NOT_RELOADED + " The file was saved from running and no longer has: {names}.",
+    ),
+    (STAGE_WRITE, RESULT_FAILED): (
+        1,
+        False,
+        False,
+        "Running is changed and the file was not saved: {names}.",
+    ),
+}
+
+StageDecision = namedtuple("StageDecision", ["end", "text", "write", "say"])
+StageDecision.__doc__ = """What a stage's result ends in: end is the exit code,
+None when the next stage runs, text and write say whether the text stage and
+the write run after it, say is the message, None when there is none."""
+
+
+def stage_decision(stage, result, names):
+    """The StageDecision of a stage's result, names being what the stage
+    named (backends, a daemon and its line). A result its stage cannot have
+    raises ValueError."""
+    row = STAGE_TABLE.get((stage, result))
+    if row is None:
+        raise ValueError("stage %s has no result %s" % (stage, result))
+    end, text, write, say = row
+    if say is not None:
+        say = say.format(names=", ".join(names) if names else "none named")
+    return StageDecision(end, text, write, say)
+
+
+def write_result(left, due):
+    """The result of the write stage that wrote the file when due (True) or
+    left it alone: left says whether the file has lines that running does
+    not have after every stage."""
+    if not left:
+        return RESULT_OK
+    return RESULT_SAVED_WITHOUT if due else RESULT_NOT_APPLIED
+
+
+def said_lines(text):
+    "The lines vtysh said, without blanks: what a stage names."
+    return [line.strip() for line in (text or "").splitlines() if line.strip()]
+
+
+ReadState = namedtuple("ReadState", ["delta", "backends"])
+ReadState.__doc__ = """What the read stage hands to the stages after it.
+backends are the names of mgmtd's backends, every one in sync, at the read:
+the wait needs each of them in sync again.
+delta is the (lines to add, lines to delete) of the file's text against
+running before the replace: the first pass of the text stage applies it to
+every daemon but mgmtd. Taken after the replace, a line that mgmtd and
+another daemon both take would show as present once mgmtd prints it, and
+the other daemon would never get it."""
+
+ReloadEffects = namedtuple(
+    "ReloadEffects",
+    ["read", "replace", "poll", "now", "sleep", "text", "write", "say"],
+)
+ReloadEffects.__doc__ = """What a reload does to the routers and the files.
+read() runs its stage and gives its (result, names, ReadState), the state
+None when the result is not ok. text(state) runs its stage with the read's
+ReadState, write() runs its stage, both give its (result, names).
+replace() loads mgmtd's share of the file and gives vtysh's (exit code,
+output), the code None when vtysh gave none. poll(), now() and sleep() are
+those of wait_backends_in_sync(). say(message) tells how the reload ended."""
+
+
+def run_reload(effects, stages=RELOAD_STAGES):
+    """Run the stages of a reload in order over effects (ReloadEffects) and
+    give its exit code. The end of each stage is its stage_decision(): the
+    reload ends at the first stage that has an end, and a stage runs only
+    when every decision before it lets it run. Nothing undoes what an
+    earlier stage did: a replace stays when a later stage fails."""
+    runs = {STAGE_TEXT: True, STAGE_WRITE: True}
+    read = None
+    for stage in stages:
+        if not runs.get(stage, True):
+            continue
+        if stage == STAGE_READ:
+            result, names, read = effects.read()
+        elif stage == STAGE_REPLACE:
+            code, output = effects.replace()
+            result = replace_result(code)
+            names = load_said(output)
+        elif stage == STAGE_IN_SYNC:
+            result, names = wait_backends_in_sync(
+                effects.poll, effects.now, effects.sleep, read.backends
+            )
+        elif stage == STAGE_TEXT:
+            result, names = effects.text(read)
+        elif stage == STAGE_WRITE:
+            result, names = effects.write()
+        else:
+            raise ValueError("a reload has no stage %s" % stage)
+        decision = stage_decision(stage, result, names)
+        runs[STAGE_TEXT] = runs[STAGE_TEXT] and decision.text
+        runs[STAGE_WRITE] = runs[STAGE_WRITE] and decision.write
+        if decision.say is not None:
+            effects.say(decision.say)
+        if decision.end is not None:
+            return decision.end
+    raise ValueError("stages %s end in no exit code" % (stages,))
+
+
+def daemon_option_refusal(daemon, clients):
+    """Why a reload of one daemon is refused, None when it is not. daemon is
+    the value of --daemon ("" for none), clients the daemons that can have a
+    client of mgmtd. A reload replaces mgmtd's share of the file whole: it
+    has no part of one daemon, and a client of mgmtd has no share of its own
+    that a reload could take alone."""
+    if not daemon:
+        return None
+    if daemon == "mgmtd":
+        return (
+            "--daemon mgmtd is refused: a reload replaces mgmtd's share of the"
+            " file whole. Reload without --daemon."
         )
-    )
-    print(msg, file=sys.stderr)
-    log.error(msg)
-    sys.exit(1)
+    if daemon in clients:
+        return (
+            "--daemon %s is refused: %s takes configuration from mgmtd, and a"
+            " reload replaces mgmtd's share of the file whole. Reload without"
+            " --daemon." % (daemon, daemon)
+        )
+    return "Daemon %s is not a valid option for 'show running-config'" % daemon
 
 
 def unique_members(pairs):
@@ -114,18 +536,13 @@ def unique_members(pairs):
 
 
 class YangSection(object):
-    """The YANG section of a configuration: its text as the file has it, and
-    its data, {} for an empty section. error says why the text is no
-    configuration: mgmtd takes one JSON object or nothing."""
+    """The YANG section of a configuration: its text as the file has it.
+    error says why the text is no configuration (None when it is one):
+    mgmtd takes one JSON object or nothing."""
 
-    def __init__(self, text, replace=False):
+    def __init__(self, text):
         self.text = text
-        # the file's divider asks for replacement
-        self.replace = replace
-        self.data = {}
         self.error = None
-        # the data in the form mgmtd prints running in, None while unknown
-        self.canonical = None
         # JSON's white space only: a form feed is no empty section
         if not text.strip(" \t\n\r"):
             return
@@ -139,46 +556,8 @@ class YangSection(object):
         except ValueError as e:
             self.error = "it is not JSON: %s" % e
             return
-        if isinstance(data, dict):
-            self.data = data
-        else:
+        if not isinstance(data, dict):
             self.error = "it is not a JSON object"
-
-    def canonicalize(self, vtysh):
-        """Have mgmtd parse the section and print it back as it prints
-        running: only the schema tells an identity, which a file may name
-        with or without its module, from a string. Without mgmtd, or for a
-        section it does not parse, the data stay as the file has them, so
-        a comparison finds a difference rather than missing one."""
-        if self.error or not self.data:
-            self.canonical = self.data
-            return
-        fd, path = cli_word_tempfile("frr-reload-yang-")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(self.text)
-            out = vtysh("XFRR_yang_section_canonical " + path)
-            data = json.loads(out)
-            if isinstance(data, dict):
-                self.canonical = data
-        except (VtyshException, ValueError) as e:
-            log.debug("mgmtd gave no canonical form of a YANG section: %s", e)
-        finally:
-            os.unlink(path)
-
-    def compared(self):
-        "The data a comparison takes: the canonical form where known."
-        return self.data if self.canonical is None else self.canonical
-
-
-def cli_word_tempfile(prefix):
-    """A temporary file (fd, path) whose path vtysh takes as one word of a
-    command. vtysh splits a command at whitespace and knows no quotes, so a
-    temporary directory whose path holds whitespace gives way to /tmp."""
-    tmpdir = tempfile.gettempdir()
-    if any(c.isspace() for c in tmpdir):
-        tmpdir = "/tmp"
-    return tempfile.mkstemp(prefix=prefix, dir=tmpdir)
 
 
 @contextmanager
@@ -214,8 +593,7 @@ def split_yang_section(text):
     lines = text.split("\n")
     for i, line in enumerate(lines):
         if line.split() in (YANG_SECTION_DIVIDER.split(), YANG_SECTION_REPLACE.split()):
-            replace = line.split() == YANG_SECTION_REPLACE.split()
-            return "\n".join(lines[:i]), YangSection("\n".join(lines[i + 1 :]), replace)
+            return "\n".join(lines[:i]), YangSection("\n".join(lines[i + 1 :]))
     return text, None
 
 
@@ -242,26 +620,6 @@ def utf8_arg(arg):
     """A command for vtysh -c as the bytes vtysh gets: Python would encode
     an argument with the locale's encoding."""
     return arg.encode("utf-8", errors="surrogateescape")
-
-
-def save_rejected_yang_section(filename, section):
-    """Keep a section the reload did not load next to the file it came from,
-    as vtysh does, so that a later write cannot lose it, behind the divider
-    the file had. The copy is configuration: the owner's alone, whatever
-    the umask and an older copy had."""
-    rejected = filename + ".yang-rejected"
-    divider = YANG_SECTION_REPLACE if section.replace else YANG_SECTION_DIVIDER
-    fd = os.open(rejected, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.fchmod(fd, 0o600)
-    except OSError:
-        os.close(fd)
-        raise
-    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
-        fh.write(divider + "\n" + section.text)
-    log.error(
-        "The YANG section of %s was not loaded, it is saved in %s", filename, rejected
-    )
 
 
 class VtyshException(Exception):
@@ -301,12 +659,13 @@ class Vtysh(object):
             args = ["-c", utf8_arg(command)]
         return self._call(args, stdin, stdout, stderr)
 
-    def __call__(self, command):
+    def __call__(self, command, timeout=None):
         """
         Call a CLI command (e.g. "show running-config")
 
         Output text is automatically redirected, decoded and returned.
-        Multiple commands may be passed as list.
+        Multiple commands may be passed as list. A vtysh that has not ended
+        after timeout seconds (None: no limit) is killed and raises.
         """
         # vtysh splits its diagnostics over both streams: it writes its own
         # errors ("line N: % Unknown command: ...", "Failed to connect to
@@ -316,7 +675,14 @@ class Vtysh(object):
         # both. communicate() reads the two pipes concurrently; a plain
         # wait() would hang once either pipe buffer fills.
         proc = self._call_cmd(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        stdout, stderr = proc.communicate()
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise VtyshException(
+                'vtysh did not answer within %s s to "%s"' % (timeout, command)
+            )
         # errors="replace": vtysh echoes the running config back verbatim and
         # those bytes are not guaranteed to be UTF-8 (interface descriptions,
         # route-map and peer-group names are free-form). Strict decoding would
@@ -339,6 +705,28 @@ class Vtysh(object):
             sys.stderr.write(err)
             sys.stderr.flush()
         return out
+
+    def with_options(self, options):
+        "A Vtysh whose every call has options as well."
+        other = Vtysh.__new__(Vtysh)
+        other.__dict__.update(self.__dict__)
+        other.common_args = self.common_args + list(options)
+        return other
+
+    def run_file(self, options, filename):
+        """vtysh's (exit code, output) of options with -f filename. The code
+        is vtysh's answer: it is neither checked nor raised. A vtysh that
+        does not start submitted nothing: 1."""
+        try:
+            child = self._call(
+                list(options) + ["-f", filename],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+        except OSError as e:
+            return 1, "vtysh did not start: %s" % e
+        stdout, _ = child.communicate()
+        return child.returncode, (stdout or b"").decode("UTF-8", errors="replace")
 
     def is_config_available(self):
         """
@@ -410,7 +798,7 @@ class Vtysh(object):
             )
 
         # surrogateescape: a byte of the YANG section that is no UTF-8 stays
-        # as it is for the sidecar (YangSection refuses it)
+        # as it is, and YangSection refuses it
         return stdout.decode("UTF-8", errors="surrogateescape")
 
     def mark_show_run(self, daemon=None):
@@ -852,8 +1240,6 @@ class Config(object):
         t0 = time.monotonic()
         file_output = self.vtysh.mark_file(filename)
         file_output, self.yang_section = split_yang_section(file_output)
-        if self.yang_section:
-            self.yang_section.canonicalize(self.vtysh)
 
         vrf_context = None
         pim_vrfs = []
@@ -1667,245 +2053,41 @@ def ignore_unconfigurable_lines(lines_to_add, lines_to_del):
     return (lines_to_add, lines_to_del)
 
 
-def yang_section_handled(daemon):
-    "mgmtd holds the YANG section: a reload of another daemon leaves it alone."
-    return daemon in ("", "mgmtd")
-
-
-def yang_section_keyed_part(keyed):
-    """The part (yang_section_part()) that a path of mgmtd's registry in
-    its keyed form selects: "/m:a/l[k]/x" is {"m:a": {"l[k]": {"x": True}}}."""
-    part = True
-    for name in reversed(keyed.strip("/").split("/")):
-        part = {name: part}
-    return part
-
-
-def yang_section_merge(a, b):
-    "Two parts (yang_section_part()) as one: what either selects."
-    if a is True or b is True:
-        return True
-    out = dict(a)
-    for name, below in b.items():
-        out[name] = yang_section_merge(out[name], below) if name in out else below
-    return out
-
-
-def yang_section_daemons(vtysh):
-    """The daemons mgmtd hands the configuration of each module of the YANG
-    section to, as they subscribed to it at mgmtd (its registry of config
-    paths, every client that registered since mgmtd started): {module:
-    {daemon: part}}, each daemon with the parts of the module it takes
-    (yang_section_part()). An instance counts for its daemon (ospfd-2 for
-    ospfd). A module missing is one no client subscribed to (frr-cli, or
-    one of a daemon that has not subscribed yet).
-    None when mgmtd cannot tell."""
-    try:
-        registry = json.loads(
-            vtysh("show mgmt backend-yang-xpath-registry config json")
-        )["config"]
-    except (VtyshException, ValueError, KeyError, TypeError) as e:
-        log.warning("mgmtd did not tell which daemon takes which path: %s", e)
-        return None
-    daemons = {}
-    for entry in registry:
-        keyed = entry["keyed"]
-        module = keyed.strip("/").split("/")[0].split(":")[0]
-        part = yang_section_keyed_part(keyed)
-        takes = daemons.setdefault(module, {})
-        for client in entry["clients"]:
-            daemon = re.sub(r"-[0-9]+$", "", client)
-            if daemon in takes:
-                takes[daemon] = yang_section_merge(takes[daemon], part)
-            else:
-                takes[daemon] = part
-    return daemons
-
-
-def yang_section_part(data, part):
-    """What part (yang_section_daemons()) selects of JSON data. Data that do
-    not have the shape of the schema are taken whole: a comparison finds a
-    difference in them rather than missing one."""
-    if part is True or not isinstance(data, dict):
-        return data
-    out = {}
-    for member, below in part.items():
-        name, _, keys = member.partition("[")
-        keys = [k for k in keys.rstrip("]").split(",") if k]
-        if name not in data:
-            continue
-        value = data[name]
-        if keys and isinstance(value, list):
-            out[name] = [
-                dict(yang_section_part(entry, below), **{k: entry.get(k) for k in keys})
-                if isinstance(entry, dict)
-                else entry
-                for entry in value
-            ]
-        else:
-            out[name] = yang_section_part(value, below)
-    return out
-
-
-def yang_section_module(data, module):
-    "The top-level members of a section's data that belong to module."
-    return {name: v for name, v in data.items() if name.split(":")[0] == module}
-
-
-def yang_section_modules_changed(new, running):
-    """The modules whose top-level members differ between two sections'
-    data, each in the form a comparison takes (YangSection.compared())."""
-    return set(
-        name.split(":")[0]
-        for name in set(new) | set(running)
-        if json_text({name: new.get(name)}) != json_text({name: running.get(name)})
-    )
-
-
-def yang_section_unknown(daemon, daemons):
-    """Why mgmtd's registry (daemons, yang_section_daemons()) does not tell
-    what daemon takes of the YANG section, None when it does. The registry
-    holds what clients subscribed to since mgmtd started: a daemon that can
-    have a client and has not subscribed since may take any module, also
-    one nobody subscribed to yet. A daemon that cannot have a client takes
-    nothing, whatever the registry says."""
-    if daemon not in MGMT_CLIENT_DAEMONS:
-        return None
-    if daemons is None:
-        return "mgmtd did not tell which daemon takes which module"
-    if not any(daemon in t for t in daemons.values()):
-        return (
-            "%s has not subscribed at mgmtd since mgmtd started, so each changed"
-            " module may be its own" % daemon
-        )
-    return None
-
-
-def yang_section_left_out(newconf, running_section, daemon, daemons):
-    """The modules of the file's YANG section that change configuration of
-    the one daemon a reload targets. mgmtd holds them, so that reload would
-    apply none of them. daemons tells which daemon takes what of each module
-    (yang_section_daemons()). A daemon that cannot have a client of mgmtd
-    takes nothing. When mgmtd's registry does not tell what the daemon takes
-    (yang_section_unknown()), every changed module may hold its
-    configuration. A file without a section means no model-driven
-    configuration, as it does for the full reload (yang_section_target()):
-    every running module of the daemon is one it changes. Both sections
-    are configuration (yang_section_not_compared()). Of a section
-    mgmtd gave no canonical form of, a daemon's modules are compared
-    whole: its member names may not be the ones the parts name."""
-    new = newconf.yang_section
-    if yang_section_handled(daemon) or daemon not in MGMT_CLIENT_DAEMONS:
-        return []
-    new_data = new.compared() if new else {}
-    running = running_section.compared() if running_section else {}
-    exact = new is None or new.canonical is not None
-    unknown = yang_section_unknown(daemon, daemons) is not None
-    left_out = []
-    for module in yang_section_modules_changed(new_data, running):
-        if unknown:
-            takes = {daemon: True}
-        else:
-            takes = daemons.get(module, {})
-        if daemon not in takes:
-            continue
-        part = takes[daemon] if exact else True
-        if json_text(
-            yang_section_part(yang_section_module(new_data, module), part)
-        ) != json_text(yang_section_part(yang_section_module(running, module), part)):
-            left_out.append(module)
-    return sorted(left_out)
-
-
-def yang_section_not_compared(newconf, running_section):
-    """Why the file's YANG section cannot be compared with the running one,
-    None when it can: one of them is no configuration."""
-    for what, section in (
-        ("the file's", newconf.yang_section),
-        ("the running configuration's", running_section),
-    ):
-        if section and section.error:
-            return "%s YANG section is no configuration: %s" % (what, section.error)
-    return None
-
-
-def load_running_yang_section(vtysh, args):
-    """The running YANG section. mgmtd holds it whatever daemon a reload
-    targets, so show running-config of that daemon does not have it."""
-    running = Config(vtysh)
-    if args.test and args.input:
-        what = "the running configuration %s" % args.input
-        load_config(what, running.load_from_file, args.input)
-    else:
-        what = "the running configuration of mgmtd"
-        load_config(what, running.load_from_show_running, "mgmtd")
-    return running.yang_section
-
-
-def yang_section_target(newconf):
-    """The text of the YANG section the reload makes running. A reload
-    replaces the configuration with the file's, so a file without a section
-    means no model-driven configuration, an empty one."""
-    return newconf.yang_section.text if newconf.yang_section else "{}\n"
-
-
-def yang_section_changed(newconf, running, daemon):
-    """True when the YANG section the reload makes running differs from the
-    running one. A section that is no configuration changes nothing. The
-    comparison keeps JSON's types: 100.0 is not 100 and true is not 1 to the
-    schema, so such a section goes to mgmtd, which decides."""
-    if not yang_section_handled(daemon):
-        return False
-    new = newconf.yang_section
-    if new and new.error:
-        return False
-    return json_text(new.compared() if new else {}) != json_text(
-        running.yang_section.compared() if running.yang_section else {}
-    )
-
-
-def json_text(data):
-    """JSON data as text to compare: object members sorted, types kept. A
-    value is compared as written: the forms that mean one value are mgmtd's
-    to unify (YangSection.canonicalize())."""
-    return json.dumps(data, sort_keys=True)
-
-
-def yang_section_refused(newconf, daemon):
+def yang_section_refused(newconf):
     "The reason the file's YANG section is no configuration, None if it is one."
-    if not yang_section_handled(daemon) or not newconf.yang_section:
+    if not newconf.yang_section:
         return None
     return newconf.yang_section.error
 
 
 def load_config(what, load, *args):
-    """Load a configuration or end the run. A delta is computed only from
-    configurations that loaded: against a Config that stayed empty every
-    running line is a line to delete and the model-driven configuration is
-    replaced with {}."""
+    """Load a configuration, or raise VtyshException. A delta is computed
+    only from configurations that loaded: against a Config that stayed
+    empty every running line is a line to delete and the model-driven
+    configuration is replaced with {}."""
     try:
         load(*args)
     except VtyshException as e:
-        log.error("vtysh failed to process %s: %s", what, e)
-        sys.exit(1)
+        raise VtyshException("vtysh failed to process %s: %s" % (what, e))
 
 
 def load_running(vtysh, args):
     """The running configuration: of --input for --test, of show
-    running-config otherwise. The run ends when it does not load, and when
-    its YANG section is no configuration, which nothing can be compared
-    with."""
+    running-config otherwise. VtyshException when it does not load, and
+    when its YANG section is no configuration, which nothing can be
+    compared with."""
     running = Config(vtysh)
     if args.test and args.input:
         what = "the running configuration %s" % args.input
         load_config(what, running.load_from_file, args.input)
     else:
         what = "the running configuration"
-        load_config(what, running.load_from_show_running, args.daemon)
+        load_config(what, running.load_from_show_running, None)
     section = running.yang_section
-    if yang_section_handled(args.daemon) and section and section.error:
-        log.error("The YANG section of %s is no configuration: %s", what, section.error)
-        sys.exit(1)
+    if section and section.error:
+        raise VtyshException(
+            "The YANG section of %s is no configuration: %s" % (what, section.error)
+        )
     return running
 
 
@@ -2178,6 +2360,71 @@ class LogFmtFormatter(logging.Formatter):
                 continue
             logfmt += f" {key}={value}"
         return logfmt
+
+
+said_log = log.getChild("said")
+
+
+def say(message, level=logging.ERROR):
+    """Tell the operator MESSAGE: once on stderr, and once in the log. The
+    log's handlers that write to a terminal leave it out (setup_logging()),
+    so it is never printed twice."""
+    print(message, file=sys.stderr)
+    said_log.log(level, message)
+
+
+class NotSaid(logging.Filter):
+    "Leaves out what say() printed on stderr already."
+
+    def filter(self, record):
+        return record.name != said_log.name
+
+
+def setup_logging(args):
+    """The handlers of the tool's log: --stdout logs to stdout, --reload to
+    its log file (with its errors copied to stdout), anything else to
+    stderr. What say() said reaches a terminal once, through say()."""
+    for old in log.handlers[:]:
+        old.close()
+        log.removeHandler(old)
+    formatter = logging.Formatter("%(asctime)s %(levelname)5s: %(message)s")
+    if args.logfmt:
+        formatter = LogFmtFormatter()
+    elif args.test or args.stdout:
+        # Color the errors and warnings in red
+        for level in (logging.ERROR, logging.WARNING):
+            name = logging.getLevelName(level)
+            if "\033" not in name:
+                pad = "  " if level == logging.ERROR else ""
+                logging.addLevelName(level, "\033[91m%s%s\033[0m" % (pad, name))
+    if args.stdout:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.addFilter(NotSaid())
+    elif args.reload:
+        if not os.path.isdir(os.path.dirname(args.logfile)):
+            os.makedirs(os.path.dirname(args.logfile), mode=0o0755)
+        handler = logging.FileHandler(args.logfile, encoding="utf-8")
+    else:
+        handler = logging.StreamHandler()
+        handler.addFilter(NotSaid())
+    handler.setFormatter(formatter)
+    log.addHandler(handler)
+
+    if args.debug:
+        log.setLevel(logging.DEBUG)
+    else:
+        log.setLevel(args.log_level.upper())
+
+    if args.reload and not args.stdout:
+        # Additionally send errors and above to STDOUT, with no metadata,
+        # when we are logging to a file. This specifically does not follow
+        # args.log_level, and is analogous to behaviour in earlier versions
+        # which additionally logged most errors using print().
+        stdout_hdlr = logging.StreamHandler(sys.stdout)
+        stdout_hdlr.setLevel(logging.ERROR)
+        stdout_hdlr.setFormatter(logging.Formatter())
+        stdout_hdlr.addFilter(NotSaid())
+        log.addHandler(stdout_hdlr)
 
 
 def is_vrf_context_delete(ctx_keys, line):
@@ -2511,20 +2758,26 @@ def exec_delete_lines(vtysh, rundir, entries):
     return exec_success
 
 
-def apply_reload(vtysh, args, newconf):
-    """Make running the configuration newconf: its text in two passes of
-    deletes and adds, then its YANG section. A text stage that fails does
-    not stop the text stages after it, but the YANG section is not sent
-    after it. True when every step succeeded. A failure of vtysh that no
-    step handles, or of a file of the run, raises (VtyshException,
+def apply_text(vtysh, deliver, args, newconf, delta):
+    """Make running the text of newconf: two passes of deletes and adds,
+    sent through deliver (a Vtysh that delivers to every daemon but mgmtd). The
+    first pass applies delta, the (lines to add, lines to delete) of newconf
+    against running before mgmtd's share was replaced. The second pass
+    compares newconf with running read through vtysh after the first, and
+    adds what it finds missing and the adds of the first pass again: a line
+    only mgmtd takes finds no recipient and changes nothing, which is right
+    as the replace applied it. A part that fails does not stop the parts
+    after it. What failed and was not recovered, in order: each part and
+    what vtysh said of it, [] when every part succeeded. A failure of vtysh
+    that no part handles, or of a file of the run, raises (VtyshException,
     OSError)."""
-    # the text stages that failed and were not recovered, in order
     failed = []
     lines_to_configure = []
 
-    def stage_failed(stage):
+    def stage_failed(stage, said=()):
         if stage not in failed:
             failed.append(stage)
+        failed.extend(line for line in said if line not in failed)
 
     log.debug(f"New Frr Config\n{newconf.get_lines()}")
 
@@ -2566,11 +2819,13 @@ def apply_reload(vtysh, args, newconf):
     lines_to_add_first_pass = []
 
     for x in range(2):
-        running = load_running(vtysh, args)
-        log.debug(f"Running Frr Config (Pass #{x})\n{running.get_lines()}")
-
         t0 = time.monotonic()
-        lines_to_add, lines_to_del = compare_context_objects(newconf, running)
+        if x == 0:
+            lines_to_add, lines_to_del = list(delta[0]), list(delta[1])
+        else:
+            running = load_running(vtysh, args)
+            log.debug(f"Running Frr Config (Pass #{x})\n{running.get_lines()}")
+            lines_to_add, lines_to_del = compare_context_objects(newconf, running)
         timing_print(
             "pass %d compare_context_objects: %.3fs (add=%d del=%d)"
             % (x, time.monotonic() - t0, len(lines_to_add), len(lines_to_del))
@@ -2657,7 +2912,7 @@ def apply_reload(vtysh, args, newconf):
             # with token trimming so a "picky" no still gets applied.
             if batch_lines_to_del:
                 exc = write_and_exec_batch_deletes(
-                    vtysh, args.rundir, batch_lines_to_del
+                    deliver, args.rundir, batch_lines_to_del
                 )
                 if exc is not None:
                     log.warning(
@@ -2665,14 +2920,14 @@ def apply_reload(vtysh, args, newconf):
                         "delete:\n%s" % (exc,)
                     )
                     for ctx_keys, line in batch_lines_to_del:
-                        if not delete_line_with_vtysh(vtysh, ctx_keys, line):
+                        if not delete_line_with_vtysh(deliver, ctx_keys, line):
                             stage_failed("the deletes")
 
             # Apply the remaining deletes as one ordered vtysh -f file,
             # retrying only the lines vtysh rejected per line (see
             # exec_delete_lines). This includes "router bgp ... vrf NAME",
             # which delete_move_lines() pushes to the end of lines_to_del.
-            if not exec_delete_lines(vtysh, args.rundir, lines_to_del):
+            if not exec_delete_lines(deliver, args.rundir, lines_to_del):
                 stage_failed("the deletes")
 
             # "no interface NAME" and "no vrf NAME" last, as their own
@@ -2680,14 +2935,14 @@ def apply_reload(vtysh, args, newconf):
             # not roll back the deletes above. On failure, retry one by
             # one so one refused entry does not keep the rest configured.
             if entry_batch:
-                exc = write_and_exec_batch_deletes(vtysh, args.rundir, entry_batch)
+                exc = write_and_exec_batch_deletes(deliver, args.rundir, entry_batch)
                 if exc is not None:
                     log.warning(
                         "batch delete failed, falling back to "
                         "per-line delete:\n%s" % (exc,)
                     )
                     for ctx_keys, line in entry_batch:
-                        if not delete_line_with_vtysh(vtysh, ctx_keys, line):
+                        if not delete_line_with_vtysh(deliver, ctx_keys, line):
                             stage_failed("the deletes of interfaces and VRFs")
             timing_print(
                 "pass %d apply deletes (vtysh -f): %.3fs (%d commands)"
@@ -2721,64 +2976,109 @@ def apply_reload(vtysh, args, newconf):
                     args.rundir, "reload-", file_text(lines_to_configure)
                 ) as filename:
                     try:
-                        vtysh.exec_file(filename)
+                        deliver.exec_file(filename)
                     except VtyshException as e:
                         log.warning(f"frr-reload.py failed due to\n{e}")
-                        stage_failed("the adds of pass %d" % (x + 1))
+                        said = said_lines((e.stderr or "") + (e.stdout or ""))
+                        stage_failed("the adds of pass %d" % (x + 1), said[:10])
             timing_print(
                 "pass %d apply adds (vtysh -f): %.3fs (%d commands)"
                 % (x, time.monotonic() - t0, len(add_entries))
             )
 
-    # A YANG section after a text stage that failed would make half of
-    # the file running: the reload fails here, the model-driven
-    # configuration stays as it was and the section is kept next to the
-    # file.
-    if failed:
-        log.error("The reload failed in %s", ", ".join(failed))
-        if yang_section_handled(args.daemon):
-            log.error(
-                "The YANG section of %s is not sent after a failed text stage, "
-                "the model-driven configuration stays as it was",
-                args.filename,
+    for stage in failed:
+        log.error("The text of the file failed: %s", stage)
+    return failed
+
+
+def run_reload_of_file(vtysh, args):
+    """Reload args.filename through the stages of a reload (run_reload())
+    and give the exit code. The file is read once, into a copy that every
+    stage reads: a change of the file during the run changes nothing."""
+    state = {"copy": None, "newconf": None}
+
+    def status():
+        try:
+            return vtysh("show mgmt backend-adapter all json", RELOAD_STATUS_SEC)
+        except VtyshException as e:
+            log.warning("%s", e)
+            return None
+
+    def read():
+        # A held or not-in-sync backend keeps what it held before mgmtd
+        # started and takes no change until the complete configuration is
+        # loaded (`vtysh -b`), a sending one is being given running now: a
+        # reload would change running, not the backend.
+        sync = parse_backend_sync(status())
+        result, names = sync_result(sync)
+        if result != RESULT_OK:
+            return result, names, None
+        try:
+            if not vtysh.is_config_available():
+                return RESULT_FAILED, ["the configuration is locked"], None
+            fd, state["copy"] = tempfile.mkstemp(
+                prefix="reload-file-", suffix=".conf", dir=args.rundir
             )
-            if newconf.yang_section:
-                save_rejected_yang_section(args.filename, newconf.yang_section)
-        return False
+            with os.fdopen(fd, "wb") as out, open(args.filename, "rb") as src:
+                out.write(src.read())
+            newconf = Config(vtysh)
+            load_config("new configuration", newconf.load_from_file, state["copy"])
+            running = load_running(vtysh, args)
+            delta = compare_context_objects(newconf, running)
+        except (VtyshException, OSError) as e:
+            return RESULT_FAILED, said_lines(str(e)), None
+        state["newconf"] = newconf
+        return RESULT_OK, [], ReadState(delta=delta, backends=sync.present)
 
-    # The YANG section replaces the configuration of all its modules
-    # in one commit when vtysh loads it (vtysh_yang_section_load()), as
-    # the file has it.
-    reload_ok = True
-    running = load_running(vtysh, args)
-    refused = yang_section_refused(newconf, args.daemon)
-    if refused:
-        log.error("The YANG section of %s is not loaded: %s", args.filename, refused)
-        save_rejected_yang_section(args.filename, newconf.yang_section)
-        reload_ok = False
-    elif yang_section_changed(newconf, running, args.daemon) or (
-        newconf.yang_section and yang_section_handled(args.daemon)
-    ):
-        # a section the file has goes to mgmtd even when it equals
-        # running: mgmtd refuses it next to pending MD-CLI changes and
-        # validates it
-        text = YANG_SECTION_REPLACE + "\n" + yang_section_target(newconf)
-        with reload_file(args.rundir, "reload-yang-", text, False) as filename:
-            rejected = filename + ".yang-rejected"
-            try:
-                vtysh.exec_file(filename)
-            except VtyshException as e:
-                log.warning(f"frr-reload.py failed to load the YANG section\n{e}")
-                # vtysh kept it next to the file it read: move it next
-                # to the operator's file
-                if newconf.yang_section and os.path.exists(rejected):
-                    save_rejected_yang_section(args.filename, newconf.yang_section)
-                reload_ok = False
-            finally:
-                if os.path.exists(rejected):
-                    os.unlink(rejected)
+    def replace():
+        code, output = vtysh.run_file([VTYSH_LOAD_MGMTD_REPLACE], state["copy"])
+        log.info("vtysh %s exited with %s:\n%s", VTYSH_LOAD_MGMTD_REPLACE, code, output)
+        return code, output
 
-    return reload_ok
+    def text(read):
+        deliver = vtysh.with_options([VTYSH_DELIVER_NOT_MGMTD])
+        try:
+            failed = apply_text(vtysh, deliver, args, state["newconf"], read.delta)
+        except (VtyshException, OSError) as e:
+            return RESULT_FAILED, said_lines(str(e))
+        return (RESULT_FAILED, failed) if failed else (RESULT_OK, [])
+
+    def write():
+        # Make the changes persistent when the file is not the one vtysh
+        # writes, or when asked to. The lines of the file that running does
+        # not have after every stage are said, and so is a written file
+        # that no longer has them.
+        target = str(args.confdir + "/frr.conf")
+        due = args.overwrite or args.filename != target
+        try:
+            running = load_running(vtysh, args)
+            adds = compare_context_objects(state["newconf"], running)[0]
+            left = [
+                "\n".join(lines_to_config(keys, line, False))
+                for keys, line in adds
+                if line != "!"
+            ]
+            if due:
+                vtysh("write")
+        except VtyshException as e:
+            return RESULT_FAILED, said_lines(str(e))
+        return write_result(bool(left), due), left
+
+    effects = ReloadEffects(
+        read=read,
+        replace=replace,
+        poll=status,
+        now=time.monotonic,
+        sleep=time.sleep,
+        text=text,
+        write=write,
+        say=say,
+    )
+    try:
+        return run_reload(effects)
+    finally:
+        if state["copy"]:
+            os.unlink(state["copy"])
 
 
 if __name__ == "__main__":
@@ -2848,11 +3148,6 @@ if __name__ == "__main__":
         "--daemon", help="daemon for which want to replace the config", default=""
     )
     parser.add_argument(
-        "--test-reset",
-        action="store_true",
-        help="Used by topotest to not delete debug or log file commands",
-    )
-    parser.add_argument(
         "--logfmt",
         action="store_true",
         help="Use logfmt as log format",
@@ -2884,29 +3179,6 @@ if __name__ == "__main__":
         else:
             args.logfile = "/var/log/frr/frr-reload.log"
 
-    # Logging
-    # For --test log to stdout
-    # For --reload log to --logfile (default: "/var/log/frr/frr-reload.log")
-    # If --logfmt, use the logfmt format
-    formatter = logging.Formatter("%(asctime)s %(levelname)5s: %(message)s")
-    handler = logging.StreamHandler()
-    if args.logfmt:
-        formatter = LogFmtFormatter()
-    elif args.test or args.stdout:
-        # Color the errors and warnings in red
-        logging.addLevelName(
-            logging.ERROR, "\033[91m  %s\033[0m" % logging.getLevelName(logging.ERROR)
-        )
-        logging.addLevelName(
-            logging.WARNING, "\033[91m%s\033[0m" % logging.getLevelName(logging.WARNING)
-        )
-    if args.reload:
-        if not os.path.isdir(os.path.dirname(args.logfile)):
-            os.makedirs(os.path.dirname(args.logfile), mode=0o0755)
-        handler = logging.FileHandler(args.logfile, encoding="utf-8")
-    if args.stdout:
-        handler = logging.StreamHandler(sys.stdout)
-
     # In topotest context, clear any pre-existing handlers to avoid duplicates
     if os.environ.get("PYTEST_CURRENT_TEST"):
         root = logging.getLogger()
@@ -2914,25 +3186,7 @@ if __name__ == "__main__":
             h.close()
             root.removeHandler(h)
 
-    handler.setFormatter(formatter)
-    log = logging.getLogger(__name__)
-    log.addHandler(handler)
-
-    if args.debug:
-        log.setLevel(logging.DEBUG)
-    else:
-        log.setLevel(args.log_level.upper())
-
-    if args.reload and not args.stdout:
-        # Additionally send errors and above to STDOUT, with no metadata,
-        # when we are logging to a file. This specifically does not follow
-        # args.log_level, and is analogous to behaviour in earlier versions
-        # which additionally logged most errors using print().
-
-        stdout_hdlr = logging.StreamHandler(sys.stdout)
-        stdout_hdlr.setLevel(logging.ERROR)
-        stdout_hdlr.setFormatter(logging.Formatter())
-        log.addHandler(stdout_hdlr)
+    setup_logging(args)
 
     # Verify the new config file is valid
     if not os.path.isfile(args.filename):
@@ -2958,34 +3212,13 @@ if __name__ == "__main__":
         log.error(f"vty_socket {args.vty_socket} is not a valid path")
         sys.exit(1)
 
-    # verify that the daemon, if specified, is valid
-    if args.daemon and args.daemon not in [
-        "zebra",
-        "bgpd",
-        "fabricd",
-        "isisd",
-        "ospf6d",
-        "ospfd",
-        "pbrd",
-        "pimd",
-        "pim6d",
-        "sharpd",
-        "staticd",
-        "vrrpd",
-        "ldpd",
-        "pathd",
-        "bfdd",
-        "mgmtd",
-    ]:
-        msg = "Daemon %s is not a valid option for 'show running-config'" % args.daemon
-        print(msg)
-        log.error(msg)
+    # every daemon is refused: a reload has no share of one daemon
+    refusal = daemon_option_refusal(args.daemon, MGMT_CLIENT_DAEMONS)
+    if refusal:
+        say(refusal)
         sys.exit(1)
 
     vtysh = Vtysh(args.bindir, args.confdir, args.vty_socket, args.pathspace)
-
-    if args.reload:
-        refuse_backends_not_in_sync(vtysh)
 
     # Verify that 'service integrated-vtysh-config' is configured
     if args.pathspace:
@@ -3003,7 +3236,7 @@ if __name__ == "__main__":
                     service_integrated_vtysh_config = False
                     break
 
-    if not args.test and not service_integrated_vtysh_config and not args.daemon:
+    if not args.test and not service_integrated_vtysh_config:
         log.error(
             "'service integrated-vtysh-config' is not configured, this is required for 'service frr reload'"
         )
@@ -3011,151 +3244,55 @@ if __name__ == "__main__":
 
     log.info(f'Called via "{args}"')
 
-    # Create a Config object from the config generated by newconf
-    # Both the preview and the reload need a target that loaded
-    newconf = Config(vtysh)
-    load_config("new configuration", newconf.load_from_file, args.filename)
+    if args.reload:
+        sys.exit(run_reload_of_file(vtysh, args))
+
+    # The preview compares the file with running: both must load
+    try:
+        newconf = Config(vtysh)
+        load_config("new configuration", newconf.load_from_file, args.filename)
+        running = load_running(vtysh, args)
+    except VtyshException as e:
+        log.error("%s", e)
+        sys.exit(1)
     reload_ok = True
 
-    # A reload of one daemon applies only that daemon's text: refuse it
-    # when the file changes configuration of the daemon that mgmtd holds
-    left_out = []
-    unknown = None
-    if not yang_section_handled(args.daemon):
-        running_section = load_running_yang_section(vtysh, args)
-        why = yang_section_not_compared(newconf, running_section)
-        if why:
-            msg = (
-                "%s: %s, so a reload of %s cannot tell what the file changes of"
-                " its configuration that mgmtd holds"
-                % (args.filename, why, args.daemon)
-            )
-            print(msg, file=sys.stderr)
-            log.error(msg)
-            sys.exit(1)
-        daemons = yang_section_daemons(vtysh)
-        left_out = yang_section_left_out(newconf, running_section, args.daemon, daemons)
-        unknown = yang_section_unknown(args.daemon, daemons)
-    if left_out:
-        what = (
-            "changes configuration of %s in its YANG section"
-            if newconf.yang_section
-            else "has no YANG section, which removes the configuration of %s"
-        )
-        msg = (
-            "%s %s (%s), which mgmtd holds%s: reload with --daemon mgmtd or without --daemon"
-            % (
-                args.filename,
-                what % args.daemon,
-                ", ".join(left_out),
-                " (%s)" % unknown if unknown else "",
-            )
-        )
-        print(msg, file=sys.stderr)
-        log.error(msg)
-        sys.exit(1)
-
     if args.test:
-        # Create a Config object from the running config
-        running = load_running(vtysh, args)
-
         lines_to_add, lines_to_del = compare_context_objects(newconf, running)
 
         if lines_to_del:
-            if not args.test_reset:
-                print("\nLines To Delete")
-                print("===============")
+            print("\nLines To Delete")
+            print("===============")
 
             for ctx_keys, line in lines_to_del:
                 if line == "!":
                     continue
 
                 nolines = lines_to_config(ctx_keys, line, True)
-
-                if args.test_reset:
-                    # For topotests the original code stripped the lines, and omitted blank lines
-                    # after, do that here
-                    nolines = [x.strip() for x in nolines]
-                    # For topotests leave these lines in (don't delete them)
-                    # [chopps: why is "log file" more special than other "log" commands?]
-                    nolines = [
-                        x for x in nolines if "debug" not in x and "log file" not in x
-                    ]
-                    if not nolines:
-                        continue
-
                 cmd = "\n".join(nolines)
                 print(cmd)
 
         if lines_to_add:
-            if not args.test_reset:
-                print("\nLines To Add")
-                print("============")
+            print("\nLines To Add")
+            print("============")
 
             for ctx_keys, line in lines_to_add:
                 if line == "!":
                     continue
 
                 lines = lines_to_config(ctx_keys, line, False)
-
-                if args.test_reset:
-                    # For topotests the original code stripped the lines, and omitted blank lines
-                    # after, do that here
-                    lines = [x.strip() for x in lines if x.strip()]
-                    if not lines:
-                        continue
-
                 cmd = "\n".join(lines)
                 print(cmd)
 
-        refused = yang_section_refused(newconf, args.daemon)
+        refused = yang_section_refused(newconf)
         if refused:
             msg = "The YANG section of %s is not loaded: %s" % (args.filename, refused)
-            print(msg, file=sys.stderr)
-            log.error(msg)
+            say(msg)
             reload_ok = False
-        elif yang_section_changed(newconf, running, args.daemon):
-            # only a changed section is part of the delta: an actual
-            # --reload sends every section to mgmtd (see there)
-            # --test-reset prints input for vtysh -f, which loads the
-            # section behind the divider and replaces with it
-            if args.test_reset:
-                print(YANG_SECTION_REPLACE)
-                sys.stdout.write(yang_section_target(newconf))
-            else:
-                print("\nYANG Section To Load")
-                print("====================")
-                print(
-                    json.dumps(
-                        newconf.yang_section.data if newconf.yang_section else {},
-                        indent=2,
-                    )
-                )
-
-    elif args.reload:
-        # A failure of vtysh or of a file of the run that no step handles
-        # ends the run with its message, before running is saved
-        try:
-            # We will not be able to do anything, go ahead and exit(1)
-            if not vtysh.is_config_available() or not reload_ok:
-                sys.exit(1)
-
-            reload_ok = apply_reload(vtysh, args, newconf)
-
-            # Make these changes persistent: what every step made running,
-            # never what a failed step left of it
-            target = str(args.confdir + "/frr.conf")
-            if args.overwrite or (not args.daemon and args.filename != target):
-                if reload_ok:
-                    vtysh("write")
-                else:
-                    log.error(
-                        "A step of the reload failed: running is not saved, %s stays as it was",
-                        target,
-                    )
-        except (VtyshException, OSError) as e:
-            log.error("frr-reload.py failed: %s", e)
-            sys.exit(1)
+        else:
+            print("\n" + PREVIEW_SHARE_REPLACED)
+            if lines_to_add:
+                print(PREVIEW_NOT_RELOADED)
 
     if not reload_ok:
         sys.exit(1)

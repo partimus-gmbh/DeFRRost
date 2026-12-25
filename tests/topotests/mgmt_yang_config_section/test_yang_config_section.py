@@ -64,6 +64,8 @@ GW = "10.0.100.1"
 
 T20 = {MODULE: {"l3vpn": [{"name": "T20", "vrf": "t20"}]}}
 RELOAD = "/usr/lib/frr/frr-reload.py"
+# what frr-reload --test says of mgmtd's share of the file, whatever it holds
+SHARE_REPLACED = "mgmtd's share of the file is replaced whole"
 
 EXPECTED = {
     MODULE: {
@@ -373,8 +375,8 @@ def test_mark_file(tgen):
 def test_replace_divider_kept(tgen):
     """The operator's divider survives: vtysh -m copies
     "yang-config json replace" and the marked file still replaces (T10 is
-    gone after a load of {}), and a refused section is saved behind the
-    divider the file had, by vtysh -f and by frr-reload."""
+    gone after a load of {}), and a section mgmtd refuses changes nothing
+    and is kept nowhere, by vtysh -f and by frr-reload."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     replace = DIVIDER + " replace"
@@ -383,17 +385,13 @@ def test_replace_divider_kept(tgen):
     del invalid[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"]
     invalid = json.dumps(invalid, indent=2) + "\n"
     try:
-        for section, loader in (
-            (invalid, "vtysh -f "),
-            (invalid, RELOAD + " --reload "),
-        ):
-            r1.cmd("rm -f %s.yang-rejected" % path)
-            write_daemon_file(r1, path, text + "\n" + replace + "\n" + section)
-            status, out, err = r1.net.cmd_status(loader + path, warn=False)
-            assert status != 0, "%s of an invalid section succeeded" % loader
-            kept = r1.cmd_raises("cat %s.yang-rejected" % path)
-            assert kept == replace + "\n" + section, (loader, kept)
-            assert {MODULE: services(r1)} == EXPECTED
+        write_daemon_file(r1, path, text + "\n" + replace + "\n" + invalid)
+        status, out = vtysh_status(r1, "-f " + path)
+        assert status != 0, "vtysh -f of an invalid section succeeded"
+        assert no_sidecar(r1, path)
+        assert {MODULE: services(r1)} == EXPECTED
+        reload_refused(r1, path)
+        assert {MODULE: services(r1)} == EXPECTED
 
         write_daemon_file(r1, path, text + "\n" + replace + "\n{}\n")
         status, out = vtysh_status(r1, "-m -f " + path)
@@ -406,7 +404,6 @@ def test_replace_divider_kept(tgen):
         vtysh_ok(r1, "vtysh -f", status, out)
         assert services(r1) == {}, "the marked file merged instead of replacing"
     finally:
-        r1.cmd("rm -f %s.yang-rejected" % path)
         configure(r1, EXPECTED)
     assert {MODULE: services(r1)} == EXPECTED
 
@@ -449,6 +446,23 @@ BAD_BYTES = [
 ]
 
 
+def no_sidecar(node, path):
+    "No FILE.yang-rejected is next to path."
+    return node.cmd("ls %s.yang-rejected 2>/dev/null" % path).strip() == ""
+
+
+def reload_refused(node, path, env=""):
+    """A reload of path that mgmtd's load refuses: it ends 1 and says that
+    nothing changed, and leaves no file next to path."""
+    status, out, err = node.net.cmd_status(
+        "%s%s --reload %s" % (env, RELOAD, path), warn=False
+    )
+    assert status == 1, (path, status, out + err)
+    assert "Nothing changed." in err, (path, out + err)
+    assert no_sidecar(node, path), path
+    return err
+
+
 def same_bytes(node, cmd, section):
     "The bytes cmd prints are those of section."
     node.cmd_raises("rm -f /tmp/section.bin")
@@ -459,8 +473,8 @@ def same_bytes(node, cmd, section):
 def test_section_bytes(tgen):
     """A section with a NUL byte or a byte that is no UTF-8, behind the
     replace divider, over running T10: vtysh -C refuses it, vtysh -m keeps
-    its bytes, vtysh -f and a reload are refused with its bytes in the
-    sidecar, and T10 stays."""
+    its bytes, vtysh -f and a reload are refused and keep it nowhere, and
+    T10 stays."""
     r1 = tgen.gears["r1"]
     text = text_part(r1).encode()
     path = "/tmp/bytes.conf"
@@ -487,12 +501,7 @@ def test_section_bytes(tgen):
             assert status != 0, (cmd, section, out + err)
             assert {MODULE: services(r1)} == EXPECTED, (cmd, section)
             assert {MODULE: services(r1, "candidate")} == EXPECTED, (cmd, section)
-            first = r1.cmd("head -1 %s.yang-rejected" % path).strip()
-            assert first == REPLACE_DIVIDER, (cmd, first)
-            assert same_bytes(r1, "tail -n +2 %s.yang-rejected" % path, section), (
-                cmd,
-                r1.cmd("cat -v %s.yang-rejected" % path),
-            )
+            assert no_sidecar(r1, path), (cmd, section)
     r1.cmd(
         "rm -f %s %s.yang-rejected /tmp/bytes-marked.conf /tmp/section.bin"
         % (path, path)
@@ -858,7 +867,10 @@ def test_file_load_refused_with_global_edits(tgen):
                 out, running, cand = res[3 + 3 * k : 6 + 3 * k]
                 assert "rc=0" not in out, "%s was not refused: %s" % (cmd, out)
                 if cmd.startswith("vtysh"):
-                    assert "changes that are not committed" in out, out
+                    assert "load-answer refused reason=dirty names=md-cli" in out, out
+                else:
+                    assert "changes not committed in md-cli" in out, out
+                    assert "Nothing changed." in out, out
                 assert json.loads(running) == EXPECTED, (cmd, running)
                 assert json.loads(cand) == candidate, (cmd, cand)
     finally:
@@ -1316,8 +1328,8 @@ def test_section_read_error(tgen):
     vtysh -m and vtysh -f fail with status 13, vtysh -m with the message of
     its reader, a load (-C, -f) with the one of its input, read whole before
     anything is sent: nothing of the file is applied, its text part
-    included. A reload (vtysh -m on its file) fails before it changes
-    anything, its new SID included. Running keeps T10. In the text part the
+    included. A reload (vtysh -m on its copy of the file) fails before it
+    changes anything, its new SID included. Running keeps T10. In the text part the
     reader has three lines of the file by then: a reload that took them for
     the file would remove the rest of the text (the static SID of
     r1/frr.conf) and all of frr-services, so the reload goes first there.
@@ -1331,17 +1343,20 @@ def test_section_read_error(tgen):
     sockdir = "/tmp/vtysh-staticd"
     path = "/tmp/read-error.conf"
     inject = "python3 %s %s " % (script, fifo)
-    # frr-reload's vtysh: its vtysh -m of the file reads the FIFO instead
+    # frr-reload's vtysh: its vtysh -m of its copy of the file (the only
+    # file the reload reads after the copy) reads the FIFO instead
     vtysh = r1.cmd_raises("command -v vtysh").strip()
     wrapper = (
         "#!/usr/bin/env python3\n"
         "import os, sys\n"
         "args = sys.argv[1:]\n"
-        "if '-m' in args and %r in args:\n"
-        "    args = ['{}' if a == %r else a for a in args]\n"
+        "def copy(a):\n"
+        "    return os.path.basename(a).startswith('reload-file-')\n"
+        "if '-m' in args and any(copy(a) for a in args):\n"
+        "    args = ['{}' if copy(a) else a for a in args]\n"
         "    cmd = %r.split() + ['spawn', '/tmp/part-a', '/tmp/part-b', %r]\n"
         "    os.execvp('python3', cmd + args)\n"
-        "os.execv(%r, [%r] + args)\n" % (path, path, inject, vtysh, vtysh, vtysh)
+        "os.execv(%r, [%r] + args)\n" % (inject, vtysh, vtysh, vtysh)
     )
     try:
         r1.cmd_raises("mkdir -p %s" % wrapdir)
@@ -1462,8 +1477,8 @@ def test_section_control_bytes(tgen):
 def test_frr_reload_c_locale(tgen):
     """frr-reload in the C locale with Python's UTF-8 mode off keeps the
     bytes of the section: a section with a literal non-ASCII string loads,
-    a refused one with UTF-8 text and a byte that is no UTF-8 is kept in
-    the sidecar byte for byte."""
+    one with UTF-8 text and a byte that is no UTF-8 is refused and changes
+    nothing."""
     r1 = tgen.gears["r1"]
     text = text_part(r1).encode()
     path = "/tmp/locale.conf"
@@ -1487,14 +1502,11 @@ def test_frr_reload_c_locale(tgen):
         write_daemon_file(
             r1, path, text + b"\n" + REPLACE_DIVIDER.encode() + b"\n" + bad
         )
-        r1.cmd("rm -f %s.yang-rejected" % path)
-        status, out, err = r1.net.cmd_status(reload, warn=False)
-        assert status != 0, out + err
-        first = r1.cmd("head -1 %s.yang-rejected" % path).strip()
-        assert first == REPLACE_DIVIDER, (first, out + err)
-        assert same_bytes(r1, "tail -n +2 %s.yang-rejected" % path, bad), r1.cmd(
-            "cat -v %s.yang-rejected" % path
-        )
+        err = reload_refused(r1, path, "LC_ALL=C PYTHONUTF8=0 ")
+        assert "Traceback" not in err and "Logging error" not in err, err
+        value = datastore(r1, "running", TEST_ROOT)
+        value = value.get("frr-test-config:frr-test-config", {}).get("test-value")
+        assert value == "caf\u00e9", value
     finally:
         r1.cmd("rm -f %s %s.yang-rejected /tmp/section.bin" % (path, path))
         configure(r1, EXPECTED)
@@ -1520,7 +1532,7 @@ def test_frr_reload_c_locale_text(tgen):
     process. In the C locale with Python's UTF-8 mode off, with text that is
     not ASCII (a description, a string of the section, the names of a
     prefix-list and a route-map of the section, a comment in vtysh.conf):
-    --test-reset prints its delta byte for byte, a reload adds the three
+    --test prints the text's delta and the replace, a reload adds the three
     (the description by the file of lines to add, the lists by the
     section), a reload removes them again, neither with a logging error,
     and a command goes to vtysh -c."""
@@ -1583,27 +1595,21 @@ def test_frr_reload_c_locale_text(tgen):
             problems.append("%s: status %d\n%s%s" % (what, status, out, err))
 
     try:
-        # the whole output of --test-reset: the lines to add, then the
-        # section behind the divider that asks for replacement
+        # the preview: the description among the lines to add, and that
+        # mgmtd's share is replaced whole
         now = r1.vtysh_cmd("show running-config no-header")
         write_daemon_file(r1, "/tmp/locale-running.conf", now.encode())
         write_daemon_file(r1, path, (more + "\n" + DIVIDER + "\n" + section).encode())
         status = r1.cmd(
-            "%s%s --test-reset --input /tmp/locale-running.conf --test %s"
-            " > /tmp/locale-reset.out 2> /tmp/locale-reset.err; echo $?"
+            "%s%s --input /tmp/locale-running.conf --test %s"
+            " > /tmp/locale-test.out 2> /tmp/locale-test.err; echo $?"
             % (env, RELOAD, path)
         ).strip()
-        expected = "interface lo\n%s\nexit\n%s\n%s" % (desc, REPLACE_DIVIDER, section)
-        if status != "0" or not same_bytes(
-            r1, "cat /tmp/locale-reset.out", expected.encode()
-        ):
+        out = r1.cmd("cat /tmp/locale-test.out")
+        if status != "0" or " " + desc not in out or "replaced whole" not in out:
             problems.append(
-                "--test-reset: status %s, stdout:\n%s\nstderr:\n%s"
-                % (
-                    status,
-                    r1.cmd("cat -v /tmp/locale-reset.out"),
-                    r1.cmd("cat /tmp/locale-reset.err"),
-                )
+                "--test: status %s, stdout:\n%s\nstderr:\n%s"
+                % (status, out, r1.cmd("cat /tmp/locale-test.err"))
             )
 
         reload("reload that adds", "\n".join([more, DIVIDER, policy_section]))
@@ -1675,14 +1681,14 @@ def test_frr_reload(tgen):
         return out
 
     out = reload("test", with_section(text, new))
-    assert "YANG Section To Load" in out, out
+    assert SHARE_REPLACED in out and "YANG Section To Load" not in out, out
     assert {MODULE: services(r1)} == EXPECTED
 
     # staticd reads the vrf of every l3vpn: a reload of staticd alone cannot
     # add one, it is refused and leaves the section as it was
     fname = topotest.get_file(with_section(text, new))
     try:
-        refused_for(r1, fname, ("staticd",), ("frr-services",))
+        refused_for(r1, fname, ("staticd",))
     finally:
         os.unlink(fname)
     assert {MODULE: services(r1)} == EXPECTED
@@ -1693,7 +1699,7 @@ def test_frr_reload(tgen):
     assert "YANG Section To Load" not in out, out
 
     out = reload("test", text + "\n")
-    assert "YANG Section To Load" in out, out
+    assert SHARE_REPLACED in out and "YANG Section To Load" not in out, out
     assert {MODULE: services(r1)} == new
     reload("reload", text + "\n")
     assert services(r1) == {}
@@ -1710,8 +1716,9 @@ def test_frr_reload(tgen):
 def test_frr_reload_strings_as_written(tgen):
     """Only an identity may name its module or not: a string that starts
     with the name of its module is another string than the one without
-    it, and the preview finds the change. The same section finds nothing.
-    The string is only previewed: a VRF device cannot have the name."""
+    it. The preview does not compare mgmtd's share: it says the share is
+    replaced whole. The string is only previewed: a VRF device cannot have
+    the name."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     plain = copy(EXPECTED)
@@ -1732,7 +1739,7 @@ def test_frr_reload_strings_as_written(tgen):
     reload("reload", plain)
     assert {MODULE: services(r1)} == plain
     out = reload("test", prefixed)
-    assert "YANG Section To Load" in out, out
+    assert SHARE_REPLACED in out and "YANG Section To Load" not in out, out
     out = reload("test", plain)
     assert "YANG Section To Load" not in out, out
 
@@ -1790,88 +1797,23 @@ def test_frr_reload_empty_containers(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
-def test_frr_reload_daemon_held_by_mgmtd(tgen):
-    """A reload of one daemon whose configuration in the file's YANG section
-    changed fails and names mgmtd, as preview and as reload: the section is
-    mgmtd's, so that reload would apply none of it. A daemon whose
-    configuration the change leaves alone reloads: staticd takes nothing of
-    a bridge domain."""
-    r1 = tgen.gears["r1"]
-    text = text_part(r1)
-    new = copy(EXPECTED)
-    new[MODULE]["l3vpn"].append({"name": "T31", "vrf": "t31"})
-    fname = topotest.get_file(with_section(text, new))
-    try:
-        for daemon in ("bgpd", "zebra", "staticd"):
-            for mode in ("test", "reload"):
-                cmd = "%s --%s %s --daemon %s" % (RELOAD, mode, fname, daemon)
-                status, out, err = r1.net.cmd_status(cmd, warn=False)
-                assert status == 1, (cmd, out, err)
-                assert "mgmtd" in err and "frr-services" in err, (cmd, err)
-                assert "YANG Section To Load" not in out, (cmd, out)
-                assert {MODULE: services(r1)} == EXPECTED
-
-        vni = copy(EXPECTED)
-        vni[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"] = 101
-        other = topotest.get_file(with_section(text, vni))
-        try:
-            r1.cmd_raises("%s --reload %s --daemon staticd" % (RELOAD, other))
-        finally:
-            os.unlink(other)
-        assert {MODULE: services(r1)} == EXPECTED
-
-        r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
-        assert {MODULE: services(r1)} == new
-        # the section equals running now: nothing is left out
-        r1.cmd_raises("%s --test %s --daemon bgpd" % (RELOAD, fname))
-    finally:
-        os.unlink(fname)
-
-    fname = topotest.get_file(with_section(text, EXPECTED))
-    try:
-        r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
-    finally:
-        os.unlink(fname)
-    assert {MODULE: services(r1)} == EXPECTED
-    expect(check_irb_resolved, r1)
-
-
-def test_frr_reload_daemon_file_without_section(tgen):
-    """A file without a YANG section means no model-driven configuration:
-    a reload of one daemon whose configuration running holds there would
-    remove it, so it fails and names mgmtd, as preview and as reload, and
-    the configuration stays."""
-    r1 = tgen.gears["r1"]
-    fname = topotest.get_file(text_part(r1) + "\n")
-    try:
-        for daemon in ("bgpd", "zebra", "staticd"):
-            for mode in ("test", "reload"):
-                cmd = "%s --%s %s --daemon %s" % (RELOAD, mode, fname, daemon)
-                status, out, err = r1.net.cmd_status(cmd, warn=False)
-                assert status == 1, (cmd, out, err)
-                assert "mgmtd" in err and "frr-services" in err, (cmd, err)
-                assert {MODULE: services(r1)} == EXPECTED
-    finally:
-        os.unlink(fname)
-    expect(check_irb_resolved, r1)
-
-
 def reload_daemon(node, mode, fname, daemon):
     "frr-reload of one daemon: (status, stdout, stderr)."
     cmd = "%s --%s %s --daemon %s" % (RELOAD, mode, fname, daemon)
     return node.net.cmd_status(cmd, warn=False)
 
 
-def refused_for(node, fname, daemons, modules):
-    """A reload of each of daemons fails and names mgmtd and modules, as
-    preview and as reload."""
+def refused_for(node, fname, daemons):
+    """A reload of each of daemons is refused before it reads anything, as
+    preview and as reload: mgmtd and every daemon that takes configuration
+    from it have no share of the file a reload could take alone."""
     for daemon in daemons:
         for mode in ("test", "reload"):
             status, out, err = reload_daemon(node, mode, fname, daemon)
             assert status == 1, (daemon, mode, out, err)
-            assert "mgmtd" in err, (daemon, mode, err)
-            for module in modules:
-                assert module in err, (daemon, mode, module, err)
+            assert "--daemon %s is refused" % daemon in err, (daemon, mode, err)
+            assert "without --daemon" in err, (daemon, mode, err)
+            assert "Lines To" not in out, (daemon, mode, out)
 
 
 POLICY = {
@@ -1891,38 +1833,38 @@ POLICY = {
     },
 }
 
+# mgmtd and the daemons here that take configuration from it, running or not
+CLIENTS = ("mgmtd", "bgpd", "zebra", "staticd", "ospfd", "isisd", "pimd", "bfdd")
 
-def test_frr_reload_daemon_policy_held_by_mgmtd(tgen):
-    """A daemon that takes the route-maps or the lists from mgmtd, as a
-    backend or through its policy client, may not reload alone a file that
-    removes them, with or without a section. mgmtd tells which daemon takes
-    what, by what each subscribed: a daemon that does not run (ospfd, isisd,
-    pimd, bfdd, pbrd here) subscribed nothing and may take any module some
-    daemon takes. staticd takes the lists and no route-map."""
+
+def test_frr_reload_daemon_of_a_client(tgen):
+    """A reload of mgmtd or of one of its clients alone is refused whatever
+    the file holds: a changed section, none, one without the policy that
+    running has, one that is no JSON, and running as it is. Nothing
+    changes."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
+    new = copy(EXPECTED)
+    new[MODULE]["l3vpn"].append({"name": "T31", "vrf": "t31"})
     policy = copy(EXPECTED)
     policy.update(copy(POLICY))
-    lists = copy(policy)
-    del lists["frr-route-map:lib"]
     files = []
     try:
         fname = topotest.get_file(with_section(text, policy))
         files.append(fname)
         r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
-        both = ("frr-filter", "frr-route-map")
-        for target in (text + "\n", with_section(text, EXPECTED)):
+        for target in (
+            with_section(text, new),
+            text + "\n",
+            with_section(text, EXPECTED),
+            with_section(text, '{\n  "frr-route-map:lib": \n'),
+            with_section(text, policy),
+        ):
             fname = topotest.get_file(target)
             files.append(fname)
-            refused_for(r1, fname, ("ospfd", "zebra", "bgpd"), both)
-            refused_for(r1, fname, ("staticd",), ("frr-filter",))
-        fname = topotest.get_file(with_section(text, lists))
-        files.append(fname)
-        not_running = ("ospfd", "isisd", "pimd", "bfdd", "pbrd")
-        refused_for(r1, fname, not_running, ("frr-route-map",))
-        status, out, err = reload_daemon(r1, "test", fname, "staticd")
-        assert "frr-route-map" not in err, ("staticd", out, err)
-        assert datastore(r1, "running", "/frr-route-map:lib")
+            refused_for(r1, fname, CLIENTS)
+            assert datastore(r1, "running", "/frr-route-map:lib")
+            assert {MODULE: services(r1)} == EXPECTED
     finally:
         fname = topotest.get_file(with_section(text, EXPECTED))
         files.append(fname)
@@ -1931,63 +1873,7 @@ def test_frr_reload_daemon_policy_held_by_mgmtd(tgen):
             os.unlink(fname)
     assert not datastore(r1, "running", "/frr-route-map:lib")
     assert {MODULE: services(r1)} == EXPECTED
-
-
-def test_frr_reload_daemon_services_part(tgen):
-    """Of frr-services bgpd takes the parts it subscribes to: a change of
-    the IRB of a bridge domain is zebra's alone, a change of the VNI of a
-    bridge domain is bgpd's as well."""
-    r1 = tgen.gears["r1"]
-    text = text_part(r1)
-    irb = copy(EXPECTED)
-    vpls = irb[MODULE]["l3vpn"][0]["vpls"][0]
-    vpls["irb"]["unsolicited-neighbor-learning"] = "disable"
-    vni = copy(EXPECTED)
-    vni[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"] = 200
-    files = []
-    try:
-        fname = topotest.get_file(with_section(text, irb))
-        files.append(fname)
-        refused_for(r1, fname, ("zebra",), ("frr-services",))
-        r1.cmd_raises("%s --test %s --daemon bgpd" % (RELOAD, fname))
-        fname = topotest.get_file(with_section(text, vni))
-        files.append(fname)
-        refused_for(r1, fname, ("zebra", "bgpd"), ("frr-services",))
-    finally:
-        for fname in files:
-            os.unlink(fname)
-    assert {MODULE: services(r1)} == EXPECTED
-
-
-def test_frr_reload_daemon_section_not_compared(tgen):
-    """A reload of one daemon whose file's section is no configuration
-    cannot tell what the file changes of that daemon: it fails and names
-    the section, as preview and as reload, with route-maps running."""
-    r1 = tgen.gears["r1"]
-    text = text_part(r1)
-    policy = copy(EXPECTED)
-    policy.update(copy(POLICY))
-    files = []
-    try:
-        fname = topotest.get_file(with_section(text, policy))
-        files.append(fname)
-        r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
-        fname = topotest.get_file(with_section(text, '{\n  "frr-route-map:lib": \n'))
-        files.append(fname)
-        for daemon in ("bgpd", "zebra", "staticd"):
-            for mode in ("test", "reload"):
-                status, out, err = reload_daemon(r1, mode, fname, daemon)
-                assert status == 1, (daemon, mode, out, err)
-                assert "YANG section" in err and "not JSON" in err, (daemon, err)
-                assert "YANG Section To Load" not in out, (daemon, mode, out)
-        assert datastore(r1, "running", "/frr-route-map:lib")
-    finally:
-        fname = topotest.get_file(with_section(text, EXPECTED))
-        files.append(fname)
-        r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
-        for fname in files:
-            os.unlink(fname)
-    assert {MODULE: services(r1)} == EXPECTED
+    expect(check_irb_resolved, r1)
 
 
 # A mgmtd vty socket that takes one connection, answers its commands with
@@ -2017,8 +1903,9 @@ conn.close()
 def test_running_config_without_mgmtd_answer(tgen):
     """show running-config fails when mgmtd is lost while it answers and
     another daemon answers: what it prints lacks the model-driven
-    configuration. A reload, of one daemon or of all, then has no running
-    configuration to compare with and fails, as preview and as reload."""
+    configuration. The preview then has no running configuration to compare
+    with and fails; the reload gets no status of mgmtd's backends and ends
+    before it changes anything."""
     r1 = tgen.gears["r1"]
     sockdir = "/tmp/lostvty"
     fname = topotest.get_file(text_part(r1) + "\n")
@@ -2047,19 +1934,16 @@ def test_running_config_without_mgmtd_answer(tgen):
         args = "--vty_socket %s -c 'show running-config zebra'" % sockdir
         status, out = with_lost_mgmtd(vtysh_status, r1, args)
         assert status == 0, out
-        for daemon in ("", " --daemon zebra"):
-            for mode in ("test", "reload"):
-                cmd = "%s --vty_socket %s --%s %s%s" % (
-                    RELOAD,
-                    sockdir,
-                    mode,
-                    fname,
-                    daemon,
-                )
-                status, out, err = with_lost_mgmtd(r1.net.cmd_status, cmd, warn=False)
-                assert status == 1, (cmd, out, err)
+        for mode in ("test", "reload"):
+            cmd = "%s --vty_socket %s --%s %s" % (RELOAD, sockdir, mode, fname)
+            status, out, err = with_lost_mgmtd(r1.net.cmd_status, cmd, warn=False)
+            assert status == 1, (cmd, out, err)
+            if mode == "test":
                 assert "running configuration" in out + err, (cmd, out, err)
-                assert "YANG Section To Load" not in out, (cmd, out)
+            else:
+                # the reload asks mgmtd for its backends' status first
+                assert "does not parse" in err and "Nothing changed." in err, err
+            assert "YANG Section To Load" not in out, (cmd, out)
     finally:
         stop_held(r1, fake)
         os.unlink(script)
@@ -2068,68 +1952,12 @@ def test_running_config_without_mgmtd_answer(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
-def test_frr_reload_test_reset(tgen):
-    """The delta of frr-reload.py --test-reset, which the topotests' reset
-    of a router to its configuration file (lib/common_config.py) applies
-    with vtysh -f: it carries the section the file asks for, behind a divider
-    that asks for replacement. A file with an equal section adds none, a
-    changed one replaces frr-services, and a file without a section removes
-    it, as the reset replaces the configuration."""
-    r1 = tgen.gears["r1"]
-    text = text_part(r1)
-    new = copy(EXPECTED)
-    new[MODULE]["l3vpn"].append({"name": "T30", "vrf": "t30"})
-
-    def reset(content):
-        running = r1.vtysh_cmd("show running-config no-header")
-        rname = topotest.get_file(running)
-        tname = topotest.get_file(content)
-        try:
-            delta = r1.cmd_raises(
-                "/usr/lib/frr/frr-reload.py --test-reset --input %s --test %s"
-                % (rname, tname)
-            )
-        finally:
-            os.unlink(rname)
-            os.unlink(tname)
-        logger.info("delta:\n%s", delta)
-        dname = topotest.get_file(delta)
-        try:
-            status, out = vtysh_status(r1, "-f " + dname)
-        finally:
-            os.unlink(dname)
-        vtysh_ok(r1, "vtysh -f of the delta", status, out)
-        return delta
-
-    assert {MODULE: services(r1)} == EXPECTED
-    delta = reset(with_section(text, EXPECTED))
-    assert DIVIDER not in delta, delta
-    assert {MODULE: services(r1)} == EXPECTED
-
-    delta = reset(with_section(text, new))
-    assert DIVIDER + " replace" in delta.splitlines(), delta
-    assert {MODULE: services(r1)} == new
-
-    delta = reset(text + "\n")
-    assert DIVIDER + " replace" in delta.splitlines(), delta
-    assert services(r1) == {}
-    expect(check_text_config, r1)
-
-    delta = reset(text + "\n")
-    assert DIVIDER not in delta, delta
-
-    reset(with_section(text, EXPECTED))
-    assert {MODULE: services(r1)} == EXPECTED
-    expect(check_irb_resolved, r1)
-
-
 def test_frr_reload_test_target_not_loaded(tgen):
     """frr-reload.py --test computes no delta from a configuration that did
     not load. With a target that vtysh -m refuses and a running input that
-    has the text and frr-services, --test and --test --test-reset fail and
-    print nothing: a delta against the empty target would delete every line
-    and replace frr-services with {}, and the topotests' reset applies what
-    --test-reset prints. The same for a running input that vtysh -m refuses
+    has the text and frr-services, --test fails and prints nothing: a delta
+    against the empty target would delete every line. The same for a
+    running input that vtysh -m refuses
     and for one whose section is no configuration."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
@@ -2146,7 +1974,7 @@ def test_frr_reload_test_target_not_loaded(tgen):
         rname = topotest.get_file(run)
         tname = topotest.get_file(target)
         try:
-            for mode in ("--test", "--test --test-reset"):
+            for mode in ("--test",):
                 status, out, err = r1.net.cmd_status(
                     "%s %s --input %s %s" % (RELOAD, mode, rname, tname), warn=False
                 )
@@ -2194,15 +2022,15 @@ def test_frr_reload_marker_rejects_early(tgen):
     """frr-reload ends when vtysh -m refuses a line early in a large running
     configuration. The marker leaves at that line, and show running-config
     still has megabytes to write into the pipe between the two: the reload
-    must not wait for it. --test and --test --test-reset fail within the
-    timeout and print no delta, --reload fails and changes nothing."""
+    must not wait for it. --test fails within the timeout and prints no
+    delta, --reload fails and changes nothing."""
     r1 = tgen.gears["r1"]
     wrapdir = "/tmp/vtysh-big"
     path = "/tmp/big-running.conf"
     try:
         bindir(r1, wrapdir, BIG_RUNNING)
         write_daemon_file(r1, path, with_section(text_part(r1), EXPECTED))
-        for mode in ("--test", "--test --test-reset", "--reload"):
+        for mode in ("--test", "--reload"):
             # 124 is the timeout: the reload waited for show running-config
             status, out, err = r1.net.cmd_status(
                 "timeout 60 %s %s --bindir %s %s" % (RELOAD, mode, wrapdir, path),
@@ -2233,7 +2061,7 @@ if "-f" in args:
     if os.path.dirname(path) == RUNDIR:
         with open(RUNDIR + ".log", "a") as fh:
             fh.write("%s %o\n" % (name, stat.S_IMODE(os.stat(path).st_mode)))
-        if STOP and name.startswith("reload-yang"):
+        if STOP and "--load-mgmtd-replace" in args:
             open(RUNDIR + ".reached", "w").close()
             deadline = time.time() + 120
             while not os.path.exists(RUNDIR + ".release") and time.time() < deadline:
@@ -2244,17 +2072,22 @@ os.execv(VTYSH, [VTYSH] + args)
 
 
 def test_frr_reload_apply_files(tgen):
-    """The files a reload hands to vtysh -f, of lines to add, of lines to
-    delete and of the YANG section, are the owner's alone whatever the
-    umask, and none is left in the run directory, also when the reload is
-    interrupted while vtysh reads one."""
+    """The files a reload hands to vtysh -f, its copy of the file (for
+    mgmtd's share and the text) and those of the text's lines to add and to
+    delete, are the owner's alone whatever the umask, and none is left in
+    the run directory, also when the reload is interrupted while vtysh
+    loads mgmtd's share. A locator of zebra is text no daemon takes from
+    mgmtd: only the text stage adds and deletes it."""
     r1 = tgen.gears["r1"]
     wrapdir = "/tmp/vtysh-apply"
     rundir = "/tmp/reload-apply-run"
     text = text_part(r1)
-    line = BASE_TEXT_LINE + "\n"
-    assert line in text, text
-    more = text.replace(line, line + BASE_TEXT_LINE.replace("fe00", "fe01") + "\n", 1)
+    locator = ["configure terminal", "segment-routing", " srv6", "  locators"]
+    r1.vtysh_cmd("\n".join(locator + ["   locator LAF", "    prefix fcbb:aaaf:1::/48"]))
+    more = r1.vtysh_cmd("show running-config no-header")
+    more = more.partition("\n" + DIVIDER + "\n")[0]
+    r1.vtysh_cmd("\n".join(locator + ["   no locator LAF"]))
+    assert " locator LAF\n" in more, more
     new = copy(EXPECTED)
     new[MODULE]["l3vpn"].append({"name": "T31", "vrf": "t31"})
     files = []
@@ -2289,7 +2122,7 @@ def test_frr_reload_apply_files(tgen):
         seen = r1.cmd_raises("cat %s.log" % rundir).split("\n")
         seen = [line.split() for line in seen if line]
         kinds = {name.rsplit("-", 1)[0] for name, _ in seen}
-        assert {"reload", "reload-yang"} <= kinds, seen
+        assert {"reload", "reload-file"} <= kinds, seen
         assert any(kind.endswith("-del") for kind in kinds), seen
         assert all(mode == "600" for _, mode in seen), seen
         assert r1.cmd_raises("ls -A %s" % rundir) == "", seen
@@ -2325,37 +2158,13 @@ def test_frr_reload_apply_files(tgen):
         assert r1.cmd_raises("ls -A %s" % rundir) == "", (out, err)
         assert {MODULE: services(r1)} == EXPECTED
     finally:
+        r1.vtysh_cmd("\n".join(locator + ["   no locator LAF"]))
         r1.cmd(
             "rm -rf %s %s %s.log %s %s %s"
             % (wrapdir, rundir, rundir, reached, release, pidfile)
         )
         for fname in files:
             os.unlink(fname)
-    expect(check_text_config, r1)
-
-
-def test_rejected_section_kept_private(tgen):
-    """A section mgmtd refuses is kept next to its file, by vtysh -f and by
-    frr-reload, the owner's alone whatever the umask, also where an older
-    copy was readable by others."""
-    r1 = tgen.gears["r1"]
-    path = "/tmp/rejected-private.conf"
-    section = copy(EXPECTED)
-    section["frr-routing:routing"] = {}
-    write_daemon_file(r1, path, with_section(text_part(r1), section))
-    try:
-        for cmd in ("vtysh -f %s" % path, "%s --reload %s" % (RELOAD, path)):
-            r1.cmd("rm -f %s.yang-rejected" % path)
-            for older in (False, True):
-                if older:
-                    r1.cmd_raises("chmod 0644 %s.yang-rejected" % path)
-                status, out, err = r1.net.cmd_status("umask 022; " + cmd, warn=False)
-                assert status != 0, (cmd, out, err)
-                mode = r1.cmd_raises("stat -c %%a %s.yang-rejected" % path).strip()
-                assert mode == "600", (cmd, older, mode)
-    finally:
-        r1.cmd("rm -f %s %s.yang-rejected" % (path, path))
-    assert {MODULE: services(r1)} == EXPECTED
     expect(check_text_config, r1)
 
 
@@ -2430,10 +2239,10 @@ def test_frr_reload_running_not_utf8(tgen):
 def test_frr_reload_section_equal_to_running(tgen):
     """A reload sends a section to mgmtd even when it equals running: with
     T31 pending in a global session, the reload of a file with a new SID
-    and running's section T10 is refused (status, sidecar), the SID is
-    applied, running keeps T10 and the candidate T31. A section with a
-    duplicate member ("vni" twice) is no configuration: the reload fails
-    with the section in the sidecar, running and the candidate keep T10."""
+    and running's section T10 is refused for the candidate's changes, the
+    SID is not applied, running keeps T10 and the candidate T31. A section
+    with a duplicate member ("vni" twice) is no configuration: the reload
+    is refused and changes nothing, running and the candidate keep T10."""
     r1 = tgen.gears["r1"]
     new_sid = "fcbb:bbbb:1:fe21::/64"
     path = "/tmp/equal.conf"
@@ -2460,21 +2269,18 @@ def test_frr_reload_section_equal_to_running(tgen):
             ],
         )
         out, running, cand = res[3:6]
-        assert "rc=0" not in out, "the reload was not refused: " + out
+        assert "rc=1" in out, "the reload was not refused: " + out
+        assert "the candidate has changes not committed" in out, out
+        assert "Nothing changed." in out, out
         assert json.loads(running) == EXPECTED, running
         assert json.loads(cand) == t31, cand
-        kept = r1.cmd_raises("cat %s.yang-rejected" % path)
-        assert kept == DIVIDER + "\n" + section, kept
-        assert sid_appears(r1, new_sid)
+        assert no_sidecar(r1, path)
+        assert not has_sid(r1, new_sid)
 
-        r1.cmd("rm -f %s.yang-rejected" % path)
         dup = section.replace('"vni": 100', '"vni": "invalid", "vni": 100')
         assert dup != section
         write_daemon_file(r1, path, with_section(text_part(r1), dup))
-        status, out, err = r1.net.cmd_status(RELOAD + " --reload " + path, warn=False)
-        assert status != 0, out + err
-        kept = r1.cmd_raises("cat %s.yang-rejected" % path)
-        assert kept == DIVIDER + "\n" + dup, kept
+        reload_refused(r1, path)
         assert {MODULE: services(r1)} == EXPECTED
         assert {MODULE: services(r1, "candidate")} == EXPECTED
     finally:
@@ -2493,13 +2299,12 @@ BAD_SECTIONS = [
 
 
 def test_frr_reload_bad_section(tgen):
-    """A reload of a file whose section is no configuration applies the
-    text, leaves the model-driven configuration alone, fails, and keeps the
-    section as the file has it in FILE.yang-rejected. A section mgmtd
-    refuses is kept there too, not in the run directory: one that does not
-    validate, and one that equals running as Python data but not as JSON
-    (VNI 100.0 for running's 100). A reload of staticd alone cannot tell
-    what such a section changes of staticd: it fails and applies nothing."""
+    """A reload of a file whose section is no configuration is refused for
+    its section and changes nothing, the text included, and keeps the file
+    nowhere, not in the run directory either. So is one that equals running
+    as Python data but not as JSON (VNI 100.0 for running's 100). One that
+    parses but does not validate is refused for validation. A reload of
+    staticd alone is refused and applies nothing."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     new_sid = "fcbb:bbbb:1:fe50::/64"
@@ -2516,34 +2321,33 @@ def test_frr_reload_bad_section(tgen):
         return None if has_sid(r1, new_sid) else "no SID %s" % new_sid
 
     try:
-        for bad in BAD_SECTIONS + [invalid, as_float]:
-            r1.cmd("rm -f %s.yang-rejected /var/run/frr/reload-yang-*" % path)
+        section_refused = "its YANG section is not valid"
+        refusals = [(bad, section_refused) for bad in BAD_SECTIONS]
+        refusals.append((as_float, section_refused))
+        refusals.append((invalid, "validation failed"))
+        for bad, said in refusals:
+            r1.cmd("rm -f /var/run/frr/reload-*")
             r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
             content = with_section(text + "\n" + sid_text(new_sid), bad)
             write_daemon_file(r1, path, content)
-            status, out, err = r1.net.cmd_status(
-                "%s --reload %s" % (RELOAD, path), warn=False
-            )
-            logger.info("reload of section %r: %d\n%s%s", bad, status, out, err)
-            assert status != 0, "a reload of section %r succeeded" % bad
-            expect(sid_there)
+            err = reload_refused(r1, path)
+            assert "mgmtd refused the file: " in err, (bad, err)
+            assert said in err, (bad, err)
+            assert sid_there() is not None, bad
             assert {MODULE: services(r1)} == EXPECTED, bad
-            kept = r1.cmd_raises("cat %s.yang-rejected" % path)
-            assert kept == DIVIDER + "\n" + bad, kept
-            left = r1.cmd("ls /var/run/frr/ | grep reload-yang")
+            left = r1.cmd("ls /var/run/frr/ | grep '^reload-'")
             assert not left.strip(), left
 
         r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
         static = text + "\n" + sid_text(new_sid)
-        r1.cmd("rm -f %s.yang-rejected" % path)
         write_daemon_file(r1, path, with_section(static, BAD_SECTIONS[-1]))
         status, out, err = r1.net.cmd_status(
             "%s --reload --daemon staticd %s" % (RELOAD, path), warn=False
         )
         assert status == 1, (out, err)
-        assert "no configuration" in err, err
+        assert "--daemon staticd is refused" in err, err
         assert sid_there() is not None
-        assert r1.cmd("ls %s.yang-rejected 2>/dev/null" % path).strip() == ""
+        assert no_sidecar(r1, path)
         assert {MODULE: services(r1)} == EXPECTED
     finally:
         r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
@@ -2572,21 +2376,40 @@ os.execv(VTYSH, [VTYSH] + args)
 """
 
 
+def set_locators(node, add=(), remove=()):
+    """Locators of zebra in running: text no daemon takes from mgmtd, so
+    only the text stage of a reload adds or deletes one."""
+    for name in add:
+        node.vtysh_cmd(
+            "\n".join(
+                SRV6_LOCATORS
+                + ["   locator %s" % name, "    prefix %s" % LOCATOR_PREFIX[name]]
+            )
+        )
+    for name in remove:
+        node.vtysh_cmd("\n".join(SRV6_LOCATORS + ["   no locator %s" % name]))
+
+
+SRV6_LOCATORS = ["configure terminal", "segment-routing", " srv6", "  locators"]
+LOCATOR_PREFIX = {"LFA": "fcbb:aafa:1::/48", "LFB": "fcbb:aafb:1::/48"}
+
+
 def test_frr_reload_failed_step_not_saved(tgen):
     """A reload of a file other than frr.conf saves running into frr.conf
-    only when every step succeeded. When vtysh refuses the lines to add
-    after the lines to delete were applied, frr.conf stays as it was and
-    the reload fails. A vtysh that fails the check that the configuration
-    is available, or the save, ends the reload with a message and status
-    1, no traceback, frr.conf as it was."""
+    only when every step succeeded. When vtysh refuses the text's lines to
+    add after its lines to delete were applied, frr.conf stays as it was
+    and the reload fails. A vtysh that fails the check that the
+    configuration is available, or the save, ends the reload with a message
+    and status 1, no traceback, frr.conf as it was. The text's lines are
+    locators of zebra: the file adds LFA, running has LFB to delete."""
     r1 = tgen.gears["r1"]
     wrapdir = "/tmp/vtysh-refusing"
     path = "/tmp/failed-step.conf"
-    text = text_part(r1)
-    new_sid = BASE_LINE
-    added = SID_LINE % "fcbb:bbbb:1:fe50::/64"
-    assert BASE_TEXT_LINE + "\n" in text, text
-    new_text = text.replace(BASE_TEXT_LINE + "\n", "   " + added + "\n", 1)
+    set_locators(r1, add=["LFA"])
+    new_text = r1.vtysh_cmd("show running-config no-header")
+    new_text = new_text.partition("\n" + DIVIDER + "\n")[0]
+    set_locators(r1, remove=["LFA"])
+    assert " locator LFA\n" in new_text, new_text
     saved = r1.cmd_raises("cat " + CONF)
 
     def reload(refuse):
@@ -2604,16 +2427,15 @@ def test_frr_reload_failed_step_not_saved(tgen):
         ]
 
     def restore():
-        r1.vtysh_cmd(
-            "configure terminal\n"
-            + sid_text(BASE_SID)
-            + sid_text("fcbb:bbbb:1:fe50::/64", no=True)
-        )
+        set_locators(r1, add=["LFB"], remove=["LFA"])
         write_daemon_file(r1, CONF, saved)
 
     try:
+        restore()
+        assert "locator LFB" in running()
         status, out = reload("adds")
-        assert new_sid not in running() and added not in running(), out
+        assert "locator LFA" not in running(), out
+        assert "locator LFB" not in running(), "the deletes were not applied"
         now = r1.cmd_raises("cat " + CONF)
         assert now == saved, "a reload whose lines to add were refused saved:\n" + now
         assert status != 0, out
@@ -2626,31 +2448,31 @@ def test_frr_reload_failed_step_not_saved(tgen):
             assert refuse in out, (refuse, out)
             assert r1.cmd_raises("cat " + CONF) == saved, refuse
 
+        restore()
         status, out = reload(None)
         assert status == 0, out
         now = [line.strip() for line in r1.cmd_raises("cat " + CONF).splitlines()]
-        assert added in now and new_sid not in now, now
+        assert "locator LFA" in now and "locator LFB" not in now, now
     finally:
-        restore()
+        set_locators(r1, remove=["LFA", "LFB"])
+        write_daemon_file(r1, CONF, saved)
         r1.cmd("rm -rf %s %s" % (wrapdir, path))
     expect(check_text_config, r1)
 
 
 def test_frr_reload_daemon_mgmtd(tgen):
-    """frr-reload --daemon mgmtd reaches the YANG section: --test shows a
-    changed one, --reload loads it. The text is the whole configuration."""
+    """frr-reload --daemon mgmtd is refused, as preview and as reload: a
+    reload replaces mgmtd's share of the file whole."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     new = copy(EXPECTED)
     new[MODULE]["l3vpn"].append({"name": "T30", "vrf": "t30"})
     path = "/tmp/mgmtd.conf"
     write_daemon_file(r1, path, with_section(text, new))
-    out = r1.cmd_raises("%s --test --daemon mgmtd %s" % (RELOAD, path))
-    assert "YANG Section To Load" in out, out
-    r1.cmd_raises("%s --reload --daemon mgmtd %s" % (RELOAD, path))
-    assert {MODULE: services(r1)} == new
-    write_daemon_file(r1, path, with_section(text, EXPECTED))
-    r1.cmd_raises("%s --reload --daemon mgmtd %s" % (RELOAD, path))
+    try:
+        refused_for(r1, path, ("mgmtd",))
+    finally:
+        r1.cmd("rm -f %s" % path)
     assert {MODULE: services(r1)} == EXPECTED
 
 
@@ -3158,22 +2980,17 @@ def test_a_load_waits_for_the_initial_configuration_of_a_backend(tgen):
 
 
 def test_frr_reload_client_not_running(tgen):
-    """sharpd can have a client of mgmtd and does not run here, so it has
-    not subscribed since mgmtd started: a reload of sharpd alone that
-    changes a module other daemons take is refused, as preview and as
-    reload, and leaves the section alone."""
+    """sharpd can have a client of mgmtd and does not run here: a reload of
+    sharpd alone is refused as for every client of mgmtd, as preview and as
+    reload, and mgmtd's share of the file stays as it was."""
     r1 = tgen.gears["r1"]
     new = copy(EXPECTED)
     new[MODULE]["l3vpn"].append({"name": "T32", "vrf": "t32"})
     fname = topotest.get_file(with_section(text_part(r1), new))
     try:
-        assert any(x.startswith(ROOT) for x in config_subscribers(r1))
         assert "sharpd" not in [name for name, _ in r1.net.listDaemons()]
-        for mode in ("test", "reload"):
-            status, out, err = reload_daemon(r1, mode, fname, "sharpd")
-            assert status == 1 and "mgmtd holds" in err, (mode, out, err)
-            assert "frr-services" in err and "sharpd" in err, (mode, err)
-            assert {MODULE: services(r1)} == EXPECTED
+        refused_for(r1, fname, ["sharpd"])
+        assert {MODULE: services(r1)} == EXPECTED
     finally:
         os.unlink(fname)
     expect(check_irb_resolved, r1)
@@ -3221,7 +3038,7 @@ def test_frr_reload_daemon_not_subscribed(tgen):
         for mode in ("reload --overwrite", "test"):
             status, out, err = reload_daemon(r1, mode, CONF, "bgpd")
             kept = r1.cmd_raises("cat " + CONF) == written
-            assert status == 1 and "mgmtd holds" in err and "frr-bgp" in err, (
+            assert status == 1 and "--daemon bgpd is refused" in err, (
                 mode,
                 status,
                 "file kept" if kept else "file overwritten",

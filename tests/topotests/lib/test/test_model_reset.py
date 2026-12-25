@@ -10,15 +10,14 @@ differs: a reset with nothing to undo commits nothing to mgmtd, and what a
 test changed is taken back in one commit.
 
 The routers here are stand-ins that keep their text and their model data
-as vtysh shows and loads them. The delta is computed by the tree's own
-frr-reload.py.in, with a vtysh that hands a file back as it is.
+as vtysh shows and loads them, and that a reload replaces with a file's, its
+YANG section in one commit.
 """
 
 import copy
 import json
 import logging
 import os
-import subprocess
 import sys
 
 import pytest
@@ -30,7 +29,6 @@ sys.path.append(os.path.join(CWD, "../../"))
 from lib import bgp_model_config, common_config, mgmt_edit, topojson
 from lib.common_config import FRRCFG_BKUP_FILE, FRRCFG_FILE
 
-RELOAD = os.path.join(CWD, "..", "..", "..", "..", "tools", "frr-reload.py.in")
 DIVIDER = "yang-config json"
 TEXT = "service integrated-vtysh-config\n!\n"
 
@@ -125,10 +123,20 @@ class Router:
         assert cmd == "show running-config no-header", cmd
         return self.running()
 
+    def reload(self, path):
+        with open(path, encoding="utf-8") as f:
+            classic, data = common_config.split_yang_section(f.read())
+        self.text = classic.rstrip("\n") + "\n"
+        result = self.commit(data)
+        return Proc() if result is True else Proc(1, result)
+
     def popen(self, cmd, stdin=None, stdout=None, stderr=None):
         if cmd[-2:] == ["-c", "show running-config no-header"]:
             stdout.write(self.running())
             return Proc()
+        if cmd[0] == "/usr/lib/frr/frr-reload.py":
+            assert "--reload" in cmd, cmd
+            return self.reload(cmd[-1])
         assert cmd[-2] == "-f", cmd
         with open(cmd[-1], encoding="utf-8") as f:
             lines = f.read().split("\n")
@@ -147,40 +155,11 @@ class Router:
         return Proc()
 
 
-class Net:
-    """frr-reload of the tree, with a vtysh that marks a file as it is."""
-
-    def __init__(self, routers, bindir):
-        self.routers = routers
-        self.bindir = bindir
-
-    def __getitem__(self, name):
-        return self.routers[name]
-
-    def popen(self, cmd, stdin=None, stdout=None, stderr=None):
-        assert cmd[0] == "/usr/lib/frr/frr-reload.py", cmd
-        cmd = [sys.executable, RELOAD] + cmd[1:]
-        cmd += ["--bindir", self.bindir, "--confdir", self.bindir]
-        cmd += ["--rundir", self.bindir]
-        return subprocess.Popen(cmd, stdin=stdin, stdout=stdout, stderr=stderr)
-
-
 class Tgen:
     def __init__(self, logdir):
         self.logdir = logdir
         self.cfg_gen = 0
         self.gears = {}
-        bindir = os.path.join(logdir, "bin")
-        os.makedirs(bindir)
-        vtysh = os.path.join(bindir, "vtysh")
-        with open(vtysh, "w") as f:
-            f.write(
-                "#!/bin/sh\n"
-                'while [ $# -gt 0 ]; do [ "$1" = -f ] && exec cat "$2"; shift; done\n'
-                "exit 1\n"
-            )
-        os.chmod(vtysh, 0o755)
-        self.net = Net(self.gears, bindir)
 
     def add_router(self, name):
         self.gears[name] = Router(name)
@@ -332,3 +311,13 @@ def test_a_build_takes_away_what_its_input_removes(tgen):
     ]["dest_link"]["r1"] = {"no_password": "secret"}
     build(tgen, other, save_bkup=False)
     assert "tcp-md5-password" not in _neighbor(r1.model), r1.model
+
+
+def test_a_reset_keeps_the_debug_lines_the_router_runs_with():
+    start = "frr defaults traditional\n!\n%s\n{}\n" % DIVIDER
+    running = "frr defaults traditional\ndebug bgp updates\n!\nrouter bgp 100\n"
+    target = common_config.reset_target(start, running)
+    assert target == (
+        "frr defaults traditional\n!\ndebug bgp updates\n%s\n{}\n" % DIVIDER
+    )
+    assert common_config.reset_target("!\n", "!\n") == "!\n"

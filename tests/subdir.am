@@ -78,6 +78,7 @@ include tests/ospf6d/subdir.am
 include tests/pathd/subdir.am
 include tests/pimd/subdir.am
 include tests/staticd/subdir.am
+include tests/tools/subdir.am
 include tests/vrrpd/subdir.am
 include tests/vtysh/subdir.am
 include tests/zebra/subdir.am
