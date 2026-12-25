@@ -56,6 +56,8 @@ bgpd/bgp_evpn_bd_link.c
 bgpd/bgp_evpn_bd_link.h
 bgpd/bgp_evpn_cfg.c
 bgpd/bgp_evpn_cfg.h
+bgpd/bgp_evpn_df.c
+bgpd/bgp_evpn_df.h
 bgpd/bgp_evpn_domain.c
 bgpd/bgp_evpn_domain.h
 bgpd/bgp_evpn_domain_status.c

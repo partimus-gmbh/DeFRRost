@@ -28,6 +28,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_evpn_mh.h"
@@ -1646,8 +1647,7 @@ static void bgp_evpn_es_peer_settle(struct bgp *bgp, struct bgp_evpn_es *es,
 {
 	const struct bgp_path_info *pi;
 	struct bgp_evpn_es_vtep *es_vtep;
-	uint16_t df_pref;
-	uint8_t df_alg;
+	struct evpn_df_say say;
 	bool peer;
 	int zret = 0;
 
@@ -1662,10 +1662,9 @@ static void bgp_evpn_es_peer_settle(struct bgp *bgp, struct bgp_evpn_es *es,
 			bgp_evpn_es_vtep_do_del(bgp, es_vtep, true);
 		return;
 	}
-	df_alg = bgp_attr_get_df_alg(pi->attr);
-	df_pref = bgp_attr_get_df_pref(pi->attr);
-	if (!peer || es_vtep->df_alg != df_alg || es_vtep->df_pref != df_pref)
-		bgp_evpn_es_vtep_add(bgp, es, *vtep_ip, true /*esr*/, df_alg, df_pref, &zret);
+	say = bgp_evpn_df_attr_say(pi->attr);
+	if (!peer || es_vtep->df_alg != say.alg || es_vtep->df_pref != say.pref)
+		bgp_evpn_es_vtep_add(bgp, es, *vtep_ip, true /*esr*/, say.alg, say.pref, &zret);
 }
 
 /* The ES table was emptied without a selection: its peers go. */
