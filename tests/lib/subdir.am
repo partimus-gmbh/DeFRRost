@@ -200,6 +200,14 @@ EXTRA_DIST += \
 	tests/lib/northbound/test_default_flag.refout \
 	# end
 
+check_PROGRAMS += tests/lib/northbound/test_candidate_defaults
+tests_lib_northbound_test_candidate_defaults_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_candidate_defaults_CPPFLAGS = $(TESTS_CPPFLAGS) \
+	-DYANG_DIR=\"$(abs_top_srcdir)/yang\"
+tests_lib_northbound_test_candidate_defaults_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_northbound_test_candidate_defaults_SOURCES = tests/lib/northbound/test_candidate_defaults.c
+EXTRA_DIST += tests/lib/northbound/test_candidate_defaults.py
+
 check_PROGRAMS += tests/lib/northbound/test_edit_undo
 tests_lib_northbound_test_edit_undo_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_edit_undo_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -706,7 +714,7 @@ EXTRA_DIST += tests/lib/test_keychain_model.py
 check_PROGRAMS += tests/lib/test_model_driven_node
 tests_lib_test_model_driven_node_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_model_driven_node_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_model_driven_node_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_model_driven_node_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(LIBDL)
 tests_lib_test_model_driven_node_SOURCES = tests/lib/test_model_driven_node.c
 EXTRA_DIST += tests/lib/test_model_driven_node.py
 
@@ -858,6 +866,14 @@ tests_lib_test_privs_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_privs_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_privs_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_privs_SOURCES = tests/lib/test_privs.c
+
+
+check_PROGRAMS += tests/lib/test_if_names
+tests_lib_test_if_names_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_if_names_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_if_names_LDADD = $(ALL_TESTS_LDADD) $(LIBDL)
+tests_lib_test_if_names_SOURCES = tests/lib/test_if_names.c
+EXTRA_DIST += tests/lib/test_if_names.py
 
 
 check_PROGRAMS += tests/lib/test_hash_tables
