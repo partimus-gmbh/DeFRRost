@@ -60,13 +60,7 @@ from lib.bgp import (
 from lib.topojson import build_config_from_json
 from lib import bgp_copies
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.staticd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: a route-map naming community-list COMM, which does not exist, and deleting bound route-maps"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
 # Global variables
 NETWORK1_1 = {"ipv4": "11.11.11.1/32", "ipv6": "11:11::1/128"}
@@ -857,6 +851,7 @@ def test_modify_route_map_match_set_clauses_p1(request):
             tc_name, result
         )
 
+    # The list keeps an entry: a route-map names it, so it cannot be deleted.
     step("Change community-list to match a different value then " "100:100.")
 
     input_dict_cl = {
@@ -868,7 +863,13 @@ def test_modify_route_map_match_set_clauses_p1(request):
                     "name": "COMM",
                     "value": "100:100",
                     "delete": True,
-                }
+                },
+                {
+                    "community_type": "expanded",
+                    "action": "permit",
+                    "name": "COMM",
+                    "value": "500:500",
+                },
             ]
         }
     }

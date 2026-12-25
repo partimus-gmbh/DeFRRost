@@ -7934,6 +7934,21 @@ bool bgp_soft_reconfig_in(struct peer *peer, afi_t afi, safi_t safi)
 }
 
 
+/*
+ * Whether pi, a path of the RIB of one family, is a route peer sent in that
+ * family. A copy that the route of another RIB made there can have the peer
+ * of that route: the import of an EVPN route into a VRF, its projection into
+ * the VPN RIB. It comes, changes and goes with its route alone, and an update
+ * that repeats the route does not make it again. So every walk that ends,
+ * refreshes or marks what a peer sent in a family asks here, not for the peer
+ * of the path.
+ */
+bool bgp_path_sent_by(const struct bgp_path_info *pi, const struct peer *peer)
+{
+	return pi->peer == peer && !vpn_path_is_evpn_projection(pi) &&
+	       !(pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->parent);
+}
+
 struct bgp_clear_node_queue {
 	struct bgp_dest *dest;
 	enum bgp_clear_disposition disposition;
@@ -8151,9 +8166,9 @@ static void bgp_clear_route_table(struct peer *peer, afi_t afi, safi_t safi,
 		if (!force) {
 			struct bgp_clear_node_queue *cnq;
 
-			/* the queue walks the paths of peer, one of them is enough here */
+			/* the queue walks the paths peer sent, one of them is enough here */
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-				if (pi->peer == peer)
+				if (bgp_path_sent_by(pi, peer))
 					break;
 			if (!pi)
 				continue;
@@ -8367,7 +8382,8 @@ static int walk_batch_table_helper(struct bgp_clearing_info *cinfo, struct bgp_t
 
 		bgp_path_walk_start(&walk, dest);
 		while ((pi = bgp_path_walk_next(&walk))) {
-			if (!bgp_clearing_batch_check_peer(cinfo, pi->peer))
+			if (!bgp_clearing_batch_check_peer(cinfo, pi->peer) ||
+			    !bgp_path_sent_by(pi, pi->peer))
 				continue;
 
 			processed++;
@@ -8654,10 +8670,7 @@ void bgp_set_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 			     ndest = bgp_route_next(ndest)) {
 				for (pi = bgp_dest_get_bgp_path_info(ndest); pi;
 				     pi = pi->next) {
-					if (pi->peer != peer)
-						continue;
-					/* the peer's EVPN route, not its VPN one, holds it */
-					if (vpn_path_is_evpn_projection(pi))
+					if (!bgp_path_sent_by(pi, peer))
 						continue;
 
 					if ((CHECK_FLAG(
@@ -8691,7 +8704,7 @@ void bgp_set_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 		     dest = bgp_route_next(dest)) {
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi;
 			     pi = pi->next) {
-				if (pi->peer != peer)
+				if (!bgp_path_sent_by(pi, peer))
 					continue;
 
 				if ((CHECK_FLAG(peer->af_sflags[afi][safi],
@@ -17344,8 +17357,7 @@ static void bgp_peer_count_proc(struct bgp_dest *rn, struct peer_pcounts *pc)
 			pc->count[PCOUNT_ADJ_IN]++;
 
 	for (pi = bgp_dest_get_bgp_path_info(rn); pi; pi = pi->next) {
-
-		if (pi->peer != peer)
+		if (!bgp_path_sent_by(pi, peer))
 			continue;
 
 		pc->count[PCOUNT_ALL]++;

@@ -13,19 +13,21 @@ the route came.
 
 r1 has the eBGP peer r2 in IPv4 unicast with inbound soft
 reconfiguration and the inbound route-map LP, which sets the local
-preference. A change of a route-map does not reprocess routes at r1
-(route-map delay-timer 0).
+preference. The commit that changes a route-map replays the routes it
+decides, so a replay that is asked for shows in the time of the path's last
+update.
 
 - A route of r2 (its network 10.8.8.0/24), the only route of r1's IPv4
   unicast table, comes in with LP's local preference 111. LP is changed
-  to set 222: the route keeps 111 until an inbound soft reconfiguration
-  replays it, and has 222 after. Then the route is withdrawn.
+  to set 222 and the route has 222. An inbound soft reconfiguration then
+  replays it once more. Then the route is withdrawn.
 """
 
 import functools
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -34,15 +36,10 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config, edit_ok, rejections
+from lib.mgmt_edit import edit_ok, rejections, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: the route-map delay timer (r1/frr.conf:5)"
-    ),
-]
+pytestmark = [pytest.mark.bgpd]
 
 R2 = "192.168.1.2"
 R2_PREFIX = "10.8.8.0/24"
@@ -122,6 +119,28 @@ def check_local_pref(router, prefix, want):
     )
 
 
+def last_update(router, prefix):
+    """When the first path of prefix in router's IPv4 unicast table came in or
+    was replayed last, in seconds since the epoch, one more or less. None where
+    bgpd did not answer with a path of it."""
+    out = show_json(router, "show bgp ipv4 unicast {} json".format(prefix))
+    paths = (out or {}).get("paths")
+    return paths[0]["lastUpdate"]["epoch"] if paths else None
+
+
+def check_replayed(router, prefix, before):
+    "A check: the path of prefix at router was updated after the time before."
+    got = last_update(router, prefix)
+    if got is not None and got >= before + 2:
+        return None
+    return "last update of {} at {}, before {}".format(prefix, got, before)
+
+
+def check_clock(limit):
+    "A check: the clock is at limit."
+    return None if time.time() >= limit else "too early"
+
+
 def memory_counts(router):
     """How many objects of the memory types "BGP table" and "BGP node"
     router's bgpd holds (show memory bgpd json: {"bgpd": {"bgpd": [...],
@@ -190,19 +209,20 @@ def test_soft_reconfig_keeps_no_destination():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     show = "show bgp ipv4 unicast json"
-    network = (
-        "configure terminal\nrouter bgp 65002\naddress-family ipv4 unicast\n"
-        "{}network " + R2_PREFIX + "\n"
-    )
+    unicast = "/frr-bgp:bgp/address-family/ipv4-unicast"
 
     expect(functools.partial(check_route, r1, show, R2_PREFIX, False), "r2's route")
     before = settled_counts(r1)
 
-    config(r2, network.format(""))
+    family = {"network": [{"prefix": R2_PREFIX}]}
+    entry = {
+        "name": "default",
+        "frr-bgp:bgp": {"address-family": {"ipv4-unicast": family}},
+    }
+    edit_ok(r2, "merge", vrf_xpath("default"), {"frr-vrf:vrf": [entry]})
     expect(functools.partial(check_route, r1, show, R2_PREFIX, True), "no route")
     expect(functools.partial(check_local_pref, r1, R2_PREFIX, 111), "LP not applied")
 
-    # the changed route-map takes effect only when the route is replayed
     edit_ok(
         r1,
         "merge",
@@ -230,19 +250,25 @@ def test_soft_reconfig_keeps_no_destination():
             }
         },
     )
-    got = local_pref(r1, R2_PREFIX)
-    assert got == 111, "r1 applied the changed LP without a replay: {}".format(got)
+    expect(functools.partial(check_local_pref, r1, R2_PREFIX, 222), "LP not changed")
 
+    # far enough from the last update to tell the next one from it
+    updated = last_update(r1, R2_PREFIX)
+    assert updated is not None, "r1 lost the route"
+    expect(functools.partial(check_clock, updated + 3), "the clock stands")
+    assert last_update(r1, R2_PREFIX) < updated + 2, "a replay nobody asked for"
     out = r1.vtysh_cmd("clear bgp ipv4 unicast {} soft in".format(R2))
     assert not rejections(out), "r1 refused the soft reconfiguration: {}".format(out)
     expect(
-        functools.partial(check_local_pref, r1, R2_PREFIX, 222),
+        functools.partial(check_replayed, r1, R2_PREFIX, updated),
         "the soft reconfiguration did not replay the route",
     )
+    expect(functools.partial(check_local_pref, r1, R2_PREFIX, 222), "LP went")
     expect(functools.partial(check_established, r1, R2), "the session went")
     expect(functools.partial(check_route, r1, show, R2_PREFIX, True), "route went")
 
-    config(r2, network.format("no "))
+    network = "{}/network[prefix='{}']".format(unicast, R2_PREFIX)
+    edit_ok(r2, "delete", vrf_xpath("default", network))
     expect(functools.partial(check_route, r1, show, R2_PREFIX, False), "route stays")
     expect(counts_are(r1, before), "the tables and nodes after the route went")
 

@@ -28,6 +28,7 @@ endif
 zebra_zebra_LDADD = lib/libfrr.la $(LIBCAP) $(LIBYANG_LIBS) $(UST_LIBS)
 zebra_zebra_SOURCES = \
 	zebra/connected.c \
+	zebra/connected_rules.c \
 	zebra/debug.c \
 	zebra/if_netlink.c \
 	zebra/interface.c \
@@ -138,6 +139,7 @@ clippy_scan += \
 
 nobase_pkginclude_HEADERS += \
 	zebra/connected.h \
+	zebra/connected_rules.h \
 	zebra/debug.h \
 	zebra/if_netlink.h \
 	zebra/interface.h \

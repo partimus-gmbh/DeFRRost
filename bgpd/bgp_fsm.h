@@ -136,7 +136,8 @@ extern void bgp_gr_info_timers_cancel(struct graceful_restart_info *gr_info);
 /*
  * The long-lived stale period of peer began in afi/safi: its retained paths
  * get LLGR_STALE, all but those with NO_LLGR. The VPN exports and the VRF
- * imports of such a path are decided again with it.
+ * imports of such a path, and the copies of an EVPN route, are decided again
+ * with it.
  */
 extern void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi);
 

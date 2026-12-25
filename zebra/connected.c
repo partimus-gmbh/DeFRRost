@@ -6,6 +6,8 @@
 
 #include <zebra.h>
 
+#include <linux/rtnetlink.h>
+
 #include "prefix.h"
 #include "linklist.h"
 #include "if.h"
@@ -21,11 +23,163 @@
 #include "zebra/redistribute.h"
 #include "zebra/interface.h"
 #include "zebra/connected.h"
+#include "zebra/connected_rules.h"
 #include "zebra/rtadv.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_trace.h"
+
+/*
+ * This function goes through and handles the deletion of a kernel route that happened
+ * to be the exact same as the connected route, so that the connected route wins.
+ * This can happen during processing if we happen to receive events in a slightly
+ * unexpected order.  This is similar to code in the other direction where if we
+ * have a kernel route don't install it if it perfectly matches a connected route.
+ */
+static void connected_remove_kernel_for_connected(afi_t afi, safi_t safi, struct zebra_vrf *zvrf,
+						  struct prefix *p, struct nexthop *nh)
+{
+	struct route_node *rn;
+	struct route_entry *re;
+	rib_dest_t *dest;
+	struct route_table *table = zebra_vrf_table(afi, SAFI_UNICAST, zvrf->vrf->vrf_id);
+
+	/*
+	 * Needs to be early as that the actual route_node may not exist yet
+	 */
+	rib_meta_queue_early_route_cleanup(p, afi, safi, zvrf->vrf->vrf_id, zvrf->table_id,
+					   ZEBRA_ROUTE_KERNEL);
+
+	if (!table)
+		return;
+
+	rn = route_node_match(table, p);
+	if (!rn)
+		return;
+
+	if (!prefix_same(&rn->p, p))
+		goto done;
+
+	dest = rib_dest_from_rnode(rn);
+	if (!dest || !dest->selected_fib)
+		goto done;
+
+	re = dest->selected_fib;
+	if (re->type != ZEBRA_ROUTE_KERNEL)
+		goto done;
+
+	rib_delete(afi, SAFI_UNICAST, zvrf->vrf->vrf_id, ZEBRA_ROUTE_KERNEL, re->instance,
+		   re->flags, p, NULL, nh, 0, zvrf->table_id, re->metric, re->distance, false);
+
+done:
+	route_unlock_node(rn);
+}
+
+/* The route of type for p, out of ifp, comes with metric or goes, for unicast and multicast. */
+static void connected_route_tell(const struct interface *ifp, int type, struct prefix *p, bool add,
+				 uint32_t metric)
+{
+	static const safi_t safis[] = { SAFI_UNICAST, SAFI_MULTICAST };
+	struct zebra_vrf *zvrf = ifp->vrf->info;
+	afi_t afi = family2afi(p->family);
+	uint32_t flags = 0;
+	struct nexthop nh = {
+		.type = NEXTHOP_TYPE_IFINDEX,
+		.ifindex = ifp->ifindex,
+		.vrf_id = ifp->vrf->vrf_id,
+		.weight = add ? 1 : 0,
+	};
+
+	/*
+	 * Since we are hand creating the connected routes
+	 * in our main routing table, *if* we are working
+	 * in an offloaded environment then we need to
+	 * pretend like the route is offloaded so everything
+	 * else will work
+	 */
+	if (add && zrouter.zav.asic_offloaded)
+		flags |= ZEBRA_FLAG_OFFLOADED;
+
+	for (size_t i = 0; i < array_size(safis); i++) {
+		if (add)
+			rib_add(afi, safis[i], ifp->vrf->vrf_id, type, 0, flags, p, NULL, &nh, 0,
+				zvrf->table_id, metric, 0, 0, 0, false, true);
+		else
+			rib_delete(afi, safis[i], ifp->vrf->vrf_id, type, 0, 0, p, NULL, &nh, 0,
+				   zvrf->table_id, 0, 0, false);
+	}
+}
+
+/* The kernel's own routes for the subnet make way for the connected one. */
+static void connected_subnet_claim(struct interface *ifp, struct prefix *subnet)
+{
+	struct nexthop nh = {
+		.type = NEXTHOP_TYPE_IFINDEX,
+		.ifindex = ifp->ifindex,
+		.vrf_id = ifp->vrf->vrf_id,
+		.weight = 1,
+	};
+	afi_t afi = family2afi(subnet->family);
+
+	connected_remove_kernel_for_connected(afi, SAFI_UNICAST, ifp->vrf->info, subnet, &nh);
+	connected_remove_kernel_for_connected(afi, SAFI_MULTICAST, ifp->vrf->info, subnet, &nh);
+}
+
+/* What the subnet and the host of an address call for, at one moment. */
+struct connected_routes {
+	bool has_subnet, has_host;
+	struct prefix subnet, host;
+	/* the addresses the connected and the local route come from, NULL: there is none */
+	const struct connected *subnet_from, *host_from;
+	uint32_t metric;
+};
+
+static struct connected_routes connected_routes_of(const struct connected *ifc,
+						   const struct connected *without)
+{
+	struct connected_routes routes = {};
+
+	routes.has_subnet = connected_subnet(ifc, &routes.subnet);
+	routes.has_host = connected_host(ifc, &routes.host);
+	if (routes.has_subnet)
+		routes.subnet_from = connected_subnet_source(ifc->ifp, &routes.subnet, without);
+	if (routes.subnet_from)
+		routes.metric = connected_metric(routes.subnet_from);
+	if (routes.has_host)
+		routes.host_from = connected_host_source(ifc->ifp, &routes.host, without);
+	return routes;
+}
+
+/*
+ * An address of ifp changed. The RIB hears of what is other than before, and
+ * hears of a connected or local route from nowhere else.
+ */
+static void connected_routes_changed(struct interface *ifp, struct connected_routes *before,
+				     struct connected_routes *after)
+{
+	struct zebra_vrf *zvrf = ifp->vrf->info;
+	bool subnet = !before->subnet_from != !after->subnet_from ||
+		      before->metric != after->metric;
+	bool host = !before->host_from != !after->host_from;
+
+	if (subnet && after->subnet_from)
+		connected_subnet_claim(ifp, &after->subnet);
+	if (subnet)
+		connected_route_tell(ifp, ZEBRA_ROUTE_CONNECT, &after->subnet, after->subnet_from,
+				     after->metric);
+	if (host)
+		connected_route_tell(ifp, ZEBRA_ROUTE_LOCAL, &after->host, after->host_from, 0);
+
+	/* Schedule LSP forwarding entries for processing, if appropriate. */
+	if ((subnet || host) && ifp->vrf->vrf_id == VRF_DEFAULT) {
+		if (IS_ZEBRA_DEBUG_MPLS)
+			zlog_debug("IF %s (%s:%u:%u)%pFX address change, scheduling MPLS processing",
+				   ifp->name, ifp->vrf->name, ifp->vrf->vrf_id, zvrf->table_id,
+				   &after->subnet);
+		mpls_mark_lsps_for_processing(zvrf, &after->subnet);
+	}
+}
 
 /* communicate the withdrawal of a connected address */
 static void connected_withdraw(struct connected *ifc)
@@ -35,14 +189,19 @@ static void connected_withdraw(struct connected *ifc)
 
 	/* Update interface address information to protocol daemon. */
 	if (CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL)) {
+		/* the next address of the subnet may become its primary */
+		struct connected_routes before = connected_routes_of(ifc, NULL), after;
+
 		zebra_interface_address_delete_update(ifc->ifp, ifc);
 
 		if (ifc->address->family == AF_INET)
 			if_subnet_delete(ifc->ifp, ifc);
 
-		connected_down(ifc->ifp, ifc);
-
+		SET_FLAG(ifc->conf, ZEBRA_IFC_DOWN);
 		UNSET_FLAG(ifc->conf, ZEBRA_IFC_REAL);
+		after = connected_routes_of(ifc, ifc);
+		if (ifc->ifp->vrf->info)
+			connected_routes_changed(ifc->ifp, &before, &after);
 	}
 
 	/* The address is not in the kernel anymore, so clear the flag */
@@ -75,6 +234,8 @@ static void connected_announce(struct interface *ifp, struct connected *ifc)
 	zebra_interface_address_add_update(ifp, ifc);
 
 	if (if_is_operative(ifp)) {
+		/* up from here on, connected_up() takes it as new */
+		SET_FLAG(ifc->conf, ZEBRA_IFC_DOWN);
 		connected_up(ifp, ifc);
 	}
 }
@@ -178,70 +339,15 @@ static void connected_update(struct interface *ifp, struct connected *ifc)
 }
 
 /*
- * This function goes through and handles the deletion of a kernel route that happened
- * to be the exact same as the connected route, so that the connected route wins.
- * This can happen during processing if we happen to receive events in a slightly
- * unexpected order.  This is similar to code in the other direction where if we
- * have a kernel route don't install it if it perfectly matches a connected route.
+ * The address counts from now on. One that did already has its routes told
+ * again: the RIB may have lost them with its table.
  */
-static void connected_remove_kernel_for_connected(afi_t afi, safi_t safi, struct zebra_vrf *zvrf,
-						  struct prefix *p, struct nexthop *nh)
-{
-	struct route_node *rn;
-	struct route_entry *re;
-	rib_dest_t *dest;
-	struct route_table *table = zebra_vrf_table(afi, SAFI_UNICAST, zvrf->vrf->vrf_id);
-
-	/*
-	 * Needs to be early as that the actual route_node may not exist yet
-	 */
-	rib_meta_queue_early_route_cleanup(p, afi, safi, zvrf->vrf->vrf_id, zvrf->table_id,
-					   ZEBRA_ROUTE_KERNEL);
-
-	if (!table)
-		return;
-
-	rn = route_node_match(table, p);
-	if (!rn)
-		return;
-
-	if (!prefix_same(&rn->p, p))
-		goto done;
-
-	dest = rib_dest_from_rnode(rn);
-	if (!dest || !dest->selected_fib)
-		goto done;
-
-	re = dest->selected_fib;
-	if (re->type != ZEBRA_ROUTE_KERNEL)
-		goto done;
-
-	rib_delete(afi, SAFI_UNICAST, zvrf->vrf->vrf_id, ZEBRA_ROUTE_KERNEL, re->instance,
-		   re->flags, p, NULL, nh, 0, zvrf->table_id, re->metric, re->distance, false);
-
-done:
-	route_unlock_node(rn);
-}
-
-/* Called from if_up(). */
 void connected_up(struct interface *ifp, struct connected *ifc)
 {
-	afi_t afi;
-	struct prefix p, plocal;
-	struct nexthop nh = {
-		.type = NEXTHOP_TYPE_IFINDEX,
-		.ifindex = ifp->ifindex,
-		.vrf_id = ifp->vrf->vrf_id,
-		.weight = 1,
-	};
-	struct zebra_vrf *zvrf;
-	uint32_t metric;
-	uint32_t flags = 0;
-	uint32_t count = 0;
-	struct connected *c;
-	bool install_local = true;
+	struct zebra_vrf *zvrf = ifp->vrf->info;
+	struct connected_routes before, after;
+	bool was_up;
 
-	zvrf = ifp->vrf->info;
 	if (!zvrf) {
 		flog_err(
 			EC_ZEBRA_VRF_NOT_FOUND,
@@ -252,129 +358,36 @@ void connected_up(struct interface *ifp, struct connected *ifc)
 	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL))
 		return;
 
-	/* Ensure 'down' flag is cleared */
+	was_up = !CHECK_FLAG(ifc->conf, ZEBRA_IFC_DOWN);
 	UNSET_FLAG(ifc->conf, ZEBRA_IFC_DOWN);
 
-	prefix_copy(&p, CONNECTED_PREFIX(ifc));
-	prefix_copy(&plocal, ifc->address);
-
-	/* Apply mask to the network. */
-	apply_mask(&p);
-
-	afi = family2afi(p.family);
-
-	switch (afi) {
-	case AFI_IP:
-		/*
-		 * In case of connected address is 0.0.0.0/0 we treat it tunnel
-		 * address.
-		 */
-		if (prefix_ipv4_any((struct prefix_ipv4 *)&p))
-			return;
-
-		plocal.prefixlen = IPV4_MAX_BITLEN;
-		break;
-	case AFI_IP6:
-
-		if (IN6_IS_ADDR_LINKLOCAL(&plocal.u.prefix6))
-			install_local = false;
-
-		plocal.prefixlen = IPV6_MAX_BITLEN;
-		break;
-	case AFI_UNSPEC:
-	case AFI_L2VPN:
-	case AFI_BGP_LS:
-	case AFI_MAX:
-		flog_warn(EC_ZEBRA_CONNECTED_AFI_UNKNOWN,
-			  "Received unknown AFI: %s", afi2str(afi));
-		return;
-		break;
+	after = connected_routes_of(ifc, NULL);
+	before = was_up ? after : connected_routes_of(ifc, ifc);
+	if (was_up && before.subnet_from == ifc) {
+		before.subnet_from = NULL;
+		before.metric = 0;
 	}
-
-	metric = (ifc->metric < (uint32_t)METRIC_MAX) ?
-				ifc->metric : ifp->metric;
+	if (was_up && before.host_from == ifc)
+		before.host_from = NULL;
 
 	/*
-	 * Since we are hand creating the connected routes
-	 * in our main routing table, *if* we are working
-	 * in an offloaded environment then we need to
-	 * pretend like the route is offloaded so everything
-	 * else will work
+	 * So if we have a kernel route that would match this connected route,
+	 * let's just go ahead and remove it now. That is so for an address in
+	 * duplicate address detection too: we don't want upper level protocols
+	 * to be using it either since the prefix is still tentative.
 	 */
-	if (zrouter.zav.asic_offloaded)
-		flags |= ZEBRA_FLAG_OFFLOADED;
+	if (after.has_subnet && connected_subnet_asked(ifp, &after.subnet))
+		connected_subnet_claim(ifp, &after.subnet);
 
-	/*
-	 * It's possible to add the same network and mask
-	 * to an interface over and over.  This would
-	 * result in an equivalent number of connected
-	 * routes.  Just add one connected route in
-	 * for all the addresses on an interface that
-	 * resolve to the same network and mask
-	 */
-	frr_each (if_connected, ifp->connected, c) {
-		struct prefix cp;
+	if (IS_ZEBRA_DEBUG_KERNEL &&
+	    CHECK_FLAG(ifc->flags, ZEBRA_IFA_TENTATIVE | ZEBRA_IFA_DADFAILED))
+		zlog_debug("interface %s (%s:%u:%u)%pFX is in %s%s state, no route comes from it",
+			   ifp->name, ifp->vrf->name, ifp->vrf->vrf_id, zvrf->table_id,
+			   ifc->address,
+			   CHECK_FLAG(ifc->flags, ZEBRA_IFA_TENTATIVE) ? "tentative" : "",
+			   CHECK_FLAG(ifc->flags, ZEBRA_IFA_DADFAILED) ? " DAD failed" : "");
 
-		prefix_copy(&cp, CONNECTED_PREFIX(c));
-		apply_mask(&cp);
-
-		if (prefix_same(&cp, &p) && !CHECK_FLAG(c->conf, ZEBRA_IFC_DOWN) &&
-		    !(CHECK_FLAG(c->flags, ZEBRA_IFA_TENTATIVE) ||
-		      CHECK_FLAG(c->flags, ZEBRA_IFA_DADFAILED)))
-			count++;
-
-		if (count >= 2)
-			return;
-	}
-
-	if (CHECK_FLAG(ifc->flags, ZEBRA_IFA_TENTATIVE) ||
-	    CHECK_FLAG(ifc->flags, ZEBRA_IFA_DADFAILED)) {
-		/*
-		 * So if we have a kernel route that would match this connected route
-		 * that we are deciding to not install at this point in time, let's just
-		 * go ahead and remove it now, we don't want upper level protocols to be
-		 * using it either since the prefix is still tentative.
-		 */
-		if (!CHECK_FLAG(ifc->flags, ZEBRA_IFA_NOPREFIXROUTE)) {
-			connected_remove_kernel_for_connected(afi, SAFI_UNICAST, zvrf, &p, &nh);
-			connected_remove_kernel_for_connected(afi, SAFI_MULTICAST, zvrf, &p, &nh);
-		}
-
-		if (IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("interface %s (%s:%u:%u)%pFX is in %s%s state, not installing connected route",
-				   ifp->name, ifp->vrf->name, ifp->vrf->vrf_id, zvrf->table_id, &p,
-				   CHECK_FLAG(ifc->flags, ZEBRA_IFA_TENTATIVE) ? "tentative" : "",
-				   CHECK_FLAG(ifc->flags, ZEBRA_IFA_DADFAILED) ? " DAD failed"
-									       : "");
-		return;
-	}
-
-	if (!CHECK_FLAG(ifc->flags, ZEBRA_IFA_NOPREFIXROUTE)) {
-		connected_remove_kernel_for_connected(afi, SAFI_UNICAST, zvrf, &p, &nh);
-
-		rib_add(afi, SAFI_UNICAST, zvrf->vrf->vrf_id, ZEBRA_ROUTE_CONNECT, 0, flags, &p,
-			NULL, &nh, 0, zvrf->table_id, metric, 0, 0, 0, false, true);
-
-		connected_remove_kernel_for_connected(afi, SAFI_MULTICAST, zvrf, &p, &nh);
-		rib_add(afi, SAFI_MULTICAST, zvrf->vrf->vrf_id, ZEBRA_ROUTE_CONNECT, 0, flags, &p,
-			NULL, &nh, 0, zvrf->table_id, metric, 0, 0, 0, false, true);
-	}
-
-	if (install_local) {
-		rib_add(afi, SAFI_UNICAST, zvrf->vrf->vrf_id, ZEBRA_ROUTE_LOCAL, 0, flags, &plocal,
-			NULL, &nh, 0, zvrf->table_id, 0, 0, 0, 0, false, true);
-		rib_add(afi, SAFI_MULTICAST, zvrf->vrf->vrf_id, ZEBRA_ROUTE_LOCAL, 0, flags,
-			&plocal, NULL, &nh, 0, zvrf->table_id, 0, 0, 0, 0, false, true);
-	}
-
-	/* Schedule LSP forwarding entries for processing, if appropriate. */
-	if (zvrf->vrf->vrf_id == VRF_DEFAULT) {
-		if (IS_ZEBRA_DEBUG_MPLS)
-			zlog_debug("IF %s (%s:%u:%u)%pFX address add/up, scheduling MPLS processing",
-				   ifp->name, zvrf->vrf->name, zvrf->vrf->vrf_id, zvrf->table_id,
-				   &p);
-		mpls_mark_lsps_for_processing(zvrf, &p);
-	}
+	connected_routes_changed(ifp, &before, &after);
 }
 
 /* Add connected IPv4 route to the interface. */
@@ -449,21 +462,12 @@ void connected_add_ipv4(struct interface *ifp, int flags,
 	connected_update(ifp, ifc);
 }
 
+/* The address counts no more, until it is up again or gone. */
 void connected_down(struct interface *ifp, struct connected *ifc)
 {
-	afi_t afi;
-	struct prefix p, plocal;
-	struct nexthop nh = {
-		.type = NEXTHOP_TYPE_IFINDEX,
-		.ifindex = ifp->ifindex,
-		.vrf_id = ifp->vrf->vrf_id,
-	};
-	struct zebra_vrf *zvrf;
-	uint32_t count = 0;
-	struct connected *c;
-	bool remove_local = true;
+	struct zebra_vrf *zvrf = ifp->vrf->info;
+	struct connected_routes before, after;
 
-	zvrf = ifp->vrf->info;
 	if (!zvrf) {
 		flog_err(
 			EC_ZEBRA_VRF_NOT_FOUND,
@@ -486,100 +490,46 @@ void connected_down(struct interface *ifp, struct connected *ifc)
 		return;
 	}
 
-	prefix_copy(&p, CONNECTED_PREFIX(ifc));
-	prefix_copy(&plocal, ifc->address);
-
-	/* Apply mask to the network. */
-	apply_mask(&p);
-
-	afi = family2afi(p.family);
-
-	switch (afi) {
-	case AFI_IP:
-		/*
-		 * In case of connected address is 0.0.0.0/0 we treat it tunnel
-		 *  address.
-		 */
-		if (prefix_ipv4_any((struct prefix_ipv4 *)&p))
-			return;
-
-		plocal.prefixlen = IPV4_MAX_BITLEN;
-		break;
-	case AFI_IP6:
-		if (IN6_IS_ADDR_UNSPECIFIED(&p.u.prefix6))
-			return;
-
-		plocal.prefixlen = IPV6_MAX_BITLEN;
-
-		if (IN6_IS_ADDR_LINKLOCAL(&plocal.u.prefix6))
-			remove_local = false;
-
-		break;
-	case AFI_UNSPEC:
-	case AFI_L2VPN:
-	case AFI_BGP_LS:
-	case AFI_MAX:
-		zlog_warn("Unknown AFI: %s", afi2str(afi));
-		break;
-	}
-
-	/* Mark the address as 'down' */
+	before = connected_routes_of(ifc, NULL);
 	SET_FLAG(ifc->conf, ZEBRA_IFC_DOWN);
+	after = connected_routes_of(ifc, NULL);
+	connected_routes_changed(ifp, &before, &after);
+}
 
-	/*
-	 * It's possible to have X number of addresses
-	 * on a interface that all resolve to the same
-	 * network and mask.  Find them and just
-	 * allow the deletion when are removing the last
-	 * one.
-	 */
-	frr_each (if_connected, ifp->connected, c) {
-		struct prefix cp;
+/* The routes of addresses are in the table of their VRF, and in no other. */
+static bool connected_table(vrf_id_t vrf_id, uint32_t table_id)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(vrf_id);
 
-		prefix_copy(&cp, CONNECTED_PREFIX(c));
-		apply_mask(&cp);
+	return zvrf && (table_id == zvrf->table_id || table_id == RT_TABLE_MAIN);
+}
 
-		if (prefix_same(&p, &cp) && !CHECK_FLAG(c->conf, ZEBRA_IFC_DOWN) &&
-		    !(CHECK_FLAG(c->flags, ZEBRA_IFA_TENTATIVE) ||
-		      CHECK_FLAG(c->flags, ZEBRA_IFA_DADFAILED)))
-			count++;
+/* The kernel has a route of its own for p, its first nexthop is nh (NULL: not known). */
+enum connected_kernel_route connected_kernel_route_comes(vrf_id_t vrf_id, uint32_t table_id,
+							 const struct prefix *p,
+							 const struct nexthop *nh)
+{
+	if (!connected_table(vrf_id, table_id))
+		return CONNECTED_KERNEL_KEEP;
+	return connected_kernel_route(vrf_lookup_by_id(vrf_id), p, nh ? nh->ifindex : 0);
+}
 
-		if (count >= 1)
-			return;
-	}
+/*
+ * The kernel deleted a route of its own for p. Where it did for the connected
+ * route of an address that asks for none, that goes with it.
+ */
+void connected_kernel_route_goes(vrf_id_t vrf_id, uint32_t table_id, afi_t afi,
+				 const struct prefix *p, const struct nexthop *nh)
+{
+	struct interface *ifp;
 
-	/*
-	 * Same logic as for connected_up(): push the changes into the
-	 * head.
-	 */
-	if (!CHECK_FLAG(ifc->flags, ZEBRA_IFA_NOPREFIXROUTE)) {
-		rib_delete(afi, SAFI_UNICAST, zvrf->vrf->vrf_id,
-			   ZEBRA_ROUTE_CONNECT, 0, 0, &p, NULL, &nh, 0,
-			   zvrf->table_id, 0, 0, false);
-
-		rib_delete(afi, SAFI_MULTICAST, zvrf->vrf->vrf_id,
-			   ZEBRA_ROUTE_CONNECT, 0, 0, &p, NULL, &nh, 0,
-			   zvrf->table_id, 0, 0, false);
-	}
-
-	if (remove_local) {
-		rib_delete(afi, SAFI_UNICAST, zvrf->vrf->vrf_id,
-			   ZEBRA_ROUTE_LOCAL, 0, 0, &plocal, NULL, &nh, 0,
-			   zvrf->table_id, 0, 0, false);
-
-		rib_delete(afi, SAFI_MULTICAST, zvrf->vrf->vrf_id,
-			   ZEBRA_ROUTE_LOCAL, 0, 0, &plocal, NULL, &nh, 0,
-			   zvrf->table_id, 0, 0, false);
-	}
-
-	/* Schedule LSP forwarding entries for processing, if appropriate. */
-	if (zvrf->vrf->vrf_id == VRF_DEFAULT) {
-		if (IS_ZEBRA_DEBUG_MPLS)
-			zlog_debug("IF %s (%s:%u:%u)%pFX address down, scheduling MPLS processing",
-				   ifp->name, zvrf->vrf->name, zvrf->vrf->vrf_id, zvrf->table_id,
-				   &p);
-		mpls_mark_lsps_for_processing(zvrf, &p);
-	}
+	if (!nh || !nh->ifindex || !connected_table(vrf_id, table_id))
+		return;
+	ifp = if_lookup_by_index(nh->ifindex, vrf_id);
+	if (!ifp || connected_subnet_source(ifp, p, NULL))
+		return;
+	rib_delete(afi, SAFI_UNICAST, vrf_id, ZEBRA_ROUTE_CONNECT, 0, 0, p, NULL, nh, 0, table_id,
+		   0, 0, false);
 }
 
 static void connected_delete_helper(struct connected *ifc, struct prefix *p)

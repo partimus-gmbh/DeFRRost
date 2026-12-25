@@ -326,6 +326,7 @@ tests/bgpd/test_bgp_nht_question.h
 tests/bgpd/test_bgp_nht_vrf_link.c
 tests/bgpd/test_bgp_nht_vrf_link.h
 tests/bgpd/test_bgp_path_set.c
+tests/bgpd/test_bgp_peer_family_clear.c
 tests/bgpd/test_bgp_peer_timers.c
 tests/bgpd/test_bgp_process_queue.c
 tests/bgpd/test_bgp_profile_defaults.c
@@ -478,6 +479,7 @@ tests/zebra/test_nhg_resolved.c
 tests/zebra/test_rib_update.c
 tests/zebra/test_zebra_bd_tenant.c
 tests/zebra/test_zebra_client_session.c
+tests/zebra/test_zebra_connected.c
 tests/zebra/test_zebra_errors.c
 tests/zebra/test_zebra_evpn_adapter.c
 tests/zebra/test_zebra_evpn_bgpd.c
@@ -527,6 +529,8 @@ vtysh/vtysh_load.c
 vtysh/vtysh_load.h
 vtysh/vtysh_mdcli.c
 vtysh/vtysh_mdcli.h
+zebra/connected_rules.c
+zebra/connected_rules.h
 zebra/netlink_reply.c
 zebra/zebra_backend.h
 zebra/zebra_bd_tenant.c

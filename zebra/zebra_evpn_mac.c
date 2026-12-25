@@ -267,7 +267,7 @@ int zebra_evpn_rem_mac_uninstall(struct zebra_evpn *zevpn,
 				 struct zebra_mac *mac, bool force)
 {
 	struct zevpn_facts facts;
-	struct ipaddr vtep_ip;
+	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
 	enum zebra_dplane_result res;
 
 	/* If the MAC was not installed there is no need to uninstall it */
@@ -302,7 +302,9 @@ int zebra_evpn_rem_mac_uninstall(struct zebra_evpn *zevpn,
 		return -1;
 	}
 
-	vtep_ip = mac->fwd_info.r_vtep_ip;
+	/* a local MAC has its port in the VTEP's place */
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE))
+		vtep_ip = mac->fwd_info.r_vtep_ip;
 
 	res = dplane_rem_mac_del(facts.ifp, facts.br_ifp, facts.fdb_vid, &mac->macaddr,
 				 facts.vnip->vni, &vtep_ip);
@@ -2279,9 +2281,11 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 			zebra_evpn_mac_clear_sync_info(mac);
 			zebra_evpn_mac_send_del_to_client(mac, false);
 			if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY)) {
+				/* a MAC of a local ES is linked to no port */
 				zlog_warn("Received remote mac add for MAC %pEA VNI %u VTEP %pIA, "
 					  "but it is already learnt as local sticky MAC on Intf %s",
-					  macaddr, zevpn->vni, vtep_ip, mac->ifp->name);
+					  macaddr, zevpn->vni, vtep_ip,
+					  mac->ifp ? mac->ifp->name : "-");
 			}
 		}
 

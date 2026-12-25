@@ -162,10 +162,15 @@ static bool bgp_path_flags_holddown(uint32_t flags)
 	return !CHECK_FLAG(flags, BGP_PATH_VALID) || CHECK_FLAG(flags, BGP_PATH_UNUSEABLE);
 }
 
-/* Adjust pcount as required */
+/*
+ * The prefix count of a peer in a family, which its maximum-prefix asks, is
+ * what the peer sent in that family: a copy of its EVPN route in the RIB of
+ * another family does not count there.
+ */
 static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
 {
 	struct bgp_table *table;
+	bool counts;
 
 	assert(dest && bgp_dest_table(dest));
 	assert(pi && pi->peer && pi->peer->bgp);
@@ -175,7 +180,8 @@ static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
 	if (pi->peer == pi->peer->bgp->peer_self)
 		return;
 
-	if (!BGP_PATH_COUNTABLE(pi) && CHECK_FLAG(pi->flags, BGP_PATH_COUNTED)) {
+	counts = BGP_PATH_COUNTABLE(pi) && bgp_path_sent_by(pi, pi->peer);
+	if (!counts && CHECK_FLAG(pi->flags, BGP_PATH_COUNTED)) {
 		UNSET_FLAG(pi->flags_w, BGP_PATH_COUNTED);
 
 		/* slight hack, but more robust against errors. */
@@ -183,7 +189,7 @@ static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
 			pi->peer->pcount[table->afi][table->safi]--;
 		else
 			flog_err(EC_LIB_DEVELOPMENT, "Asked to decrement 0 prefix count for peer");
-	} else if (BGP_PATH_COUNTABLE(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_COUNTED)) {
+	} else if (counts && !CHECK_FLAG(pi->flags, BGP_PATH_COUNTED)) {
 		SET_FLAG(pi->flags_w, BGP_PATH_COUNTED);
 		pi->peer->pcount[table->afi][table->safi]++;
 	}

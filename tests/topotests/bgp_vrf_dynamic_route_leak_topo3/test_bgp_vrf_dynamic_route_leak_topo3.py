@@ -59,13 +59,7 @@ from lib.bgp import (
 )
 from lib.topojson import build_config_from_json
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.staticd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: a route-map naming community-list COMM, which does not exist, and deleting bound route-maps"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
 # Global variables
 NETWORK1_1 = {"ipv4": "11.11.11.1/32", "ipv6": "11:11::1/128"}
@@ -888,9 +882,10 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
                     tc_name, result
                 )
 
-    for action, value in zip(["Delete", "Re-add"], [True, False]):
+    # A route-map in use cannot be deleted: its entry denies and permits again.
+    for action, value in zip(["Deny", "Permit again"], [True, False]):
         step(
-            "{} route-map IMP from global config when import and route-maps "
+            "{} in route-map IMP when import and route-maps "
             "are applied in vrf GREEN".format(action)
         )
         for addr_type in ADDR_TYPES:
@@ -899,11 +894,10 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
                     "route_maps": {
                         "rmap_IMP_{}".format(addr_type): [
                             {
-                                "action": "permit",
+                                "action": "deny" if value else "permit",
                                 "seq_id": 10,
                                 "match": {"community_list": {"id": "COMM"}},
                                 "set": {"community": {"num": COMM_VAL_2}},
-                                "delete": value,
                             }
                         ]
                     }

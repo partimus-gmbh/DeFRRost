@@ -43,6 +43,14 @@ from lib.common_config import (
     step,
     shutdown_bringup_interface_in_kernel,
 )
+from lib.mgmt_edit import (
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    edits_refused,
+    typed_merge,
+    vrf_xpath,
+)
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
@@ -51,11 +59,43 @@ from lib.bgp import (
     verify_bgp_convergence_from_running_config,
 )
 
-pytestmark = pytest.mark.skip(
-    reason="needs a form the model refuses by decision: a group without remote-as (test lines about 370 to 400)"
-)
 
 # Required to instantiate the topology builder class.
+
+
+CUST_BGP = vrf_xpath("r1-cust", "/frr-bgp:bgp")
+VIEW = "/frr-bgp:bgp/view[name='%s']"
+
+
+def cust_edit(router, bgp):
+    "The edit that merges bgp into the BGP instance of vrf r1-cust."
+    return typed_merge(router, "r1-cust", {"frr-bgp:bgp": bgp})
+
+
+def cust_merge(router, bgp):
+    edits_ok(router, [cust_edit(router, bgp)])
+
+
+def view_merge(router, view, bgp):
+    "Merge bgp into the BGP view of that name."
+    data = {"frr-bgp:bgp": {"view": [dict({"name": view}, **bgp)]}}
+    edit_ok(router, "merge", "/frr-bgp:bgp", data)
+
+
+def view_bgp(neighbor):
+    "A view with the group rrserver and neighbor in it."
+    group = {
+        "name": "rrserver",
+        "remote-as": 64500,
+        "transport": {"source-interface": "lo"},
+        "timers": {"connect-retry": 2},
+    }
+    return {
+        "router-id": "192.0.2.1",
+        "ebgp-requires-policy": False,
+        "group": [group],
+        "neighbor": [{"address": neighbor, "group": "rrserver"}],
+    }
 
 
 def check_port_179_open(vrf):
@@ -210,21 +250,17 @@ def test_add_vrf():
 
     step("setting bgp on r1-cust")
 
-    r3.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64500 view one
-           neighbor 192.0.102.1 peer-group rlisten
-        """
+    view_merge(
+        r3, "one", {"neighbor": [{"address": "192.0.102.1", "group": "rlisten"}]}
     )
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64600 vrf r1-cust
-          bgp router-id 192.0.102.1
-          no bgp ebgp-requires-policy
-          no bgp network import-check
-        """
+    cust_merge(
+        r1,
+        {
+            "autonomous-system": 64600,
+            "router-id": "192.0.102.1",
+            "ebgp-requires-policy": False,
+            "network-requires-rib-route": False,
+        },
     )
 
     test_func = functools.partial(check_port_179_open, "r1-cust")
@@ -237,13 +273,7 @@ def test_add_vrf():
 
     step("add a neighbor on r1-cust BGP")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64600 vrf r1-cust
-         neighbor 192.0.2.3 remote-as 64500
-        """
-    )
+    cust_merge(r1, {"neighbor": [{"address": "192.0.2.3", "remote-as": 64500}]})
 
     check_bgp_convergence()
 
@@ -254,13 +284,7 @@ def test_add_vrf():
 
     step("remove the neighbor from r1-cust")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64600 vrf r1-cust
-         no neighbor 192.0.2.3 remote-as 64600
-        """
-    )
+    edit_ok(r1, "delete", CUST_BGP + "/neighbor[address='192.0.2.3']")
 
     test_func = functools.partial(check_port_179_open, "r1-cust")
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
@@ -269,13 +293,7 @@ def test_add_vrf():
 
     step("add a neighbor on r1-cust BGP for the second time")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64600 vrf r1-cust
-         neighbor 192.0.2.4 remote-as 64600
-        """
-    )
+    cust_merge(r1, {"neighbor": [{"address": "192.0.2.4", "remote-as": 64600}]})
 
     test_func = functools.partial(check_port_179_open, "r1-cust")
     _, res = topotest.run_and_expect(test_func, "r1-cust", count=30, wait=1)
@@ -284,13 +302,7 @@ def test_add_vrf():
 
     step("remove the neighbor from r1-cust for the second time")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64600 vrf r1-cust
-         no neighbor 192.0.2.4 remote-as 64600
-        """
-    )
+    edit_ok(r1, "delete", CUST_BGP + "/neighbor[address='192.0.2.4']")
 
     test_func = functools.partial(check_port_179_open, "r1-cust")
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
@@ -299,14 +311,13 @@ def test_add_vrf():
 
     step("add a listen range  ot r1-cust")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64600 vrf r1-cust
-          neighbor rlisten peer-group
-          neighbor rlisten remote-as 64500
-          bgp listen range 192.0.2.0/24 peer-group rlisten
-        """
+    listen = {"prefix": "192.0.2.0/24", "group": "rlisten"}
+    cust_merge(
+        r1,
+        {
+            "group": [{"name": "rlisten", "remote-as": 64500}],
+            "dynamic-neighbors": {"range": [listen]},
+        },
     )
 
     test_func = functools.partial(check_port_179_open, "r1-cust")
@@ -316,13 +327,7 @@ def test_add_vrf():
 
     step("remove the listen range on r1-cust")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64600 vrf r1-cust
-          no bgp listen range 192.0.2.0/24 peer-group rlisten
-        """
-    )
+    edit_ok(r1, "delete", CUST_BGP + "/dynamic-neighbors/range[prefix='192.0.2.0/24']")
 
     test_func = functools.partial(check_port_179_open, "r1-cust")
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
@@ -331,13 +336,7 @@ def test_add_vrf():
 
     step("configure neighbor with peer-group in vrf r1-cust")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64600 vrf r1-cust
-          neighbor 192.0.2.3 peer-group rlisten
-        """
-    )
+    cust_merge(r1, {"neighbor": [{"address": "192.0.2.3", "group": "rlisten"}]})
 
     test_func = functools.partial(check_port_179_open, "r1-cust")
     _, res = topotest.run_and_expect(test_func, "r1-cust", count=30, wait=1)
@@ -346,13 +345,7 @@ def test_add_vrf():
 
     step("remove neighbor with peer-group in vrf r1-cust")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64600 vrf r1-cust
-          no neighbor 192.0.2.3
-        """
-    )
+    edit_ok(r1, "delete", CUST_BGP + "/neighbor[address='192.0.2.3']")
 
     test_func = functools.partial(check_port_179_open, "r1-cust")
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
@@ -361,31 +354,32 @@ def test_add_vrf():
 
     step("configure neighbor with peer-group without remote-as in vrf r1-cust")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64600 vrf r1-cust
-          neighbor nopgas peer-group
-          neighbor 192.0.2.3 peer-group nopgas
-        """
+    # A neighbor needs a remote-as, its own or its group's: the commit is refused
+    cust_merge(r1, {"group": [{"name": "nopgas"}]})
+    neighbor = {"address": "192.0.2.3", "group": "nopgas"}
+    edits_refused(
+        r1,
+        [cust_edit(r1, {"neighbor": [neighbor]})],
+        "neither the neighbor nor its group nopgas sets it",
+        [CUST_BGP],
     )
 
     test_func = functools.partial(check_port_179_open, "r1-cust")
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assertmsg = (
-        "BGP port related to r1-cust listening when neighbor is bound "
-        "to peer-group without remote-as"
+        "BGP port related to r1-cust listening when binding a neighbor "
+        "to peer-group without remote-as is refused"
     )
     assert res is None, assertmsg
 
     step("give the peer-group of the neighbor a remote-as in vrf r1-cust")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64600 vrf r1-cust
-          neighbor nopgas remote-as 64500
-        """
+    cust_merge(
+        r1,
+        {
+            "group": [{"name": "nopgas", "remote-as": 64500}],
+            "neighbor": [neighbor],
+        },
     )
 
     test_func = functools.partial(check_port_179_open, "r1-cust")
@@ -398,32 +392,38 @@ def test_add_vrf():
 
     step("remove the remote-as of the peer-group in vrf r1-cust")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64600 vrf r1-cust
-          no neighbor nopgas remote-as 64500
-        """
+    # refused as long as the neighbor has no remote-as of its own, the port stays
+    edit_refused(
+        r1,
+        "delete",
+        CUST_BGP + "/group[name='nopgas']/remote-as",
+        None,
+        "neither the neighbor nor its group nopgas sets it",
+        CUST_BGP,
+    )
+
+    test_func = functools.partial(check_port_179_open, "r1-cust")
+    _, res = topotest.run_and_expect(test_func, "r1-cust", count=30, wait=1)
+    assertmsg = (
+        "BGP port related to r1-cust not listening after a refused change of "
+        "the peer-group of the neighbor"
+    )
+    assert res == "r1-cust", assertmsg
+
+    step("cleanup neighbor and peer-group without remote-as")
+
+    edits_ok(
+        r1,
+        [
+            ("delete", CUST_BGP + "/neighbor[address='192.0.2.3']", None),
+            ("delete", CUST_BGP + "/group[name='nopgas']", None),
+        ],
     )
 
     test_func = functools.partial(check_port_179_open, "r1-cust")
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assertmsg = (
-        "BGP port related to r1-cust listening when the peer-group of "
-        "the neighbor lost its remote-as"
-    )
+    assertmsg = "BGP port related to r1-cust listening when neighbor is removed"
     assert res is None, assertmsg
-
-    step("cleanup neighbor and peer-group without remote-as")
-
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64600 vrf r1-cust
-          no neighbor 192.0.2.3
-          no neighbor nopgas peer-group
-        """
-    )
 
     step("remove bgp on vrf default")
 
@@ -432,12 +432,7 @@ def test_add_vrf():
     assertmsg = "default BGP port not listening when default bgp is set"
     assert res == "0.0.0.0", assertmsg
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         no router bgp 64500
-        """
-    )
+    edit_ok(r1, "delete", vrf_xpath("default", "/frr-bgp:bgp"))
 
     test_func = functools.partial(check_port_179_open, "default")
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
@@ -446,12 +441,8 @@ def test_add_vrf():
 
     step("add bgp on vrf default")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64500
-        """
-    )
+    base = {"frr-bgp:bgp": {"autonomous-system": 64500}}
+    edits_ok(r1, [typed_merge(r1, "default", base)])
 
     test_func = functools.partial(check_port_179_open, "default")
     _, res = topotest.run_and_expect(test_func, "0.0.0.0", count=15, wait=1)
@@ -460,12 +451,7 @@ def test_add_vrf():
 
     step("remove bgp on vrf default again")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         no router bgp 64500
-        """
-    )
+    edit_ok(r1, "delete", vrf_xpath("default", "/frr-bgp:bgp"))
 
     test_func = functools.partial(check_port_179_open, "default")
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
@@ -474,19 +460,7 @@ def test_add_vrf():
 
     step("add one bgp view")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64700 view V_ONE
-         bgp router-id 192.0.2.1
-         no bgp ebgp-requires-policy
-         neighbor rrserver peer-group
-         neighbor rrserver remote-as 64500
-         neighbor rrserver update-source lo
-         neighbor rrserver timers connect 2
-         neighbor 192.0.2.3 peer-group rrserver
-        """
-    )
+    view_merge(r1, "V_ONE", dict(view_bgp("192.0.2.3"), **{"autonomous-system": 64700}))
 
     test_func = functools.partial(check_port_179_open, "default")
     _, res = topotest.run_and_expect(test_func, "0.0.0.0", count=30, wait=1)
@@ -499,19 +473,7 @@ def test_add_vrf():
     # address of the default VRF as a neighbor of one instance only (the base
     # instance and the views share one listening socket), so V_TWO takes its
     # own neighbor address.
-    r1.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 64800 view V_TWO
-         bgp router-id 192.0.2.1
-         no bgp ebgp-requires-policy
-         neighbor rrserver peer-group
-         neighbor rrserver remote-as 64500
-         neighbor rrserver update-source lo
-         neighbor rrserver timers connect 2
-         neighbor 192.0.2.4 peer-group rrserver
-        """
-    )
+    view_merge(r1, "V_TWO", dict(view_bgp("192.0.2.4"), **{"autonomous-system": 64800}))
 
     test_func = functools.partial(check_view_neighbor, "V_TWO", "192.0.2.4")
     _, res = topotest.run_and_expect(test_func, None, count=15, wait=1)
@@ -524,12 +486,7 @@ def test_add_vrf():
 
     step("remove neighbor on first bgp view")
 
-    r1.vtysh_cmd(
-        """
-        configure terminal
-          no router bgp 64700 view V_ONE
-        """
-    )
+    edit_ok(r1, "delete", VIEW % "V_ONE")
 
     test_func = functools.partial(check_port_179_open, "default")
     _, res = topotest.run_and_expect(test_func, "0.0.0.0", count=30, wait=1)
@@ -539,13 +496,7 @@ def test_add_vrf():
     step("remove second  bgp view")
 
     # Differs from upstream: V_TWO's neighbor address, see "add second bgp view".
-    r1.vtysh_cmd(
-        """
-        configure terminal
-          router bgp 64800 view V_TWO
-          no neighbor 192.0.2.4 peer-group rrserver
-        """
-    )
+    edit_ok(r1, "delete", VIEW % "V_TWO" + "/neighbor[address='192.0.2.4']")
 
     test_func = functools.partial(check_port_179_open, "default")
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)

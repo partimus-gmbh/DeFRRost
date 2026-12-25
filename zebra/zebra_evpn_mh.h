@@ -411,6 +411,7 @@ extern void zebra_evpn_acc_bd_svi_set(struct zebra_if *vlan_zif, struct zebra_if
 extern void
 zebra_evpn_access_bd_bridge_cleanup(vlanid_t vid, struct interface *br_if,
 				    struct zebra_evpn_access_bd *acc_bd);
+extern void zebra_evpn_acc_bd_bridge_take(struct zebra_if *br_zif);
 extern void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,
 					struct interface *ifp, bool bypass);
 extern void zebra_evpn_proc_remote_nh(ZAPI_HANDLER_ARGS);
