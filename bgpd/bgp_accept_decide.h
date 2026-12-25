@@ -37,4 +37,12 @@ extern enum bgp_accept_action bgp_accept_decide(const struct bgp_accept_facts *f
  */
 extern bool bgp_accept_waits(enum bgp_fsm_status own);
 
+/*
+ * The neighbor's own connection is not dialled beside an accepted one that can
+ * become the session. accepted is the status of that one, Idle without one.
+ * time_over: the dial has waited for bgp_dial_wait_time() seconds.
+ */
+extern bool bgp_dial_waits(enum bgp_fsm_status accepted, bool time_over);
+extern uint32_t bgp_dial_wait_time(uint32_t connect_retry);
+
 #endif /* _FRR_BGP_ACCEPT_DECIDE_H */
