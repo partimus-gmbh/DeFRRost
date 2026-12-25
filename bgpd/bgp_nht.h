@@ -50,6 +50,52 @@ struct bgp_nht_reach_step {
 extern struct bgp_nht_reach_step bgp_nht_reach_step(enum bgp_nht_reach reach,
 						    enum bgp_nht_reach_event ev);
 
+struct bgp_peer_nht_facts {
+	enum bgp_nht_known told;  /* what the neighbor was told last */
+	enum bgp_nht_known known; /* of the entry it holds, UNKNOWN without one */
+	bool zebra_seen;	  /* zebra was connected at least once */
+	bool ask_again;		  /* the attempt may ask again when it fails */
+};
+
+/* What is told is always what is known */
+struct bgp_peer_nht_step {
+	enum bgp_nht_known told;
+	bool go;	    /* START only: the attempt goes on, else it waits */
+	bool tell;	    /* the neighbor's own connection */
+	bool tell_incoming; /* its incoming connection, if there is one */
+	bool ask_again;
+	bool retry; /* FAILED only: the next hop came while the attempt ran */
+};
+
+/*
+ * Each change of what is known is told once. What is not known is told to
+ * nobody, a loss also to the incoming connection. A start reads what is
+ * known in place of being told.
+ */
+extern struct bgp_peer_nht_step bgp_peer_nht_step(const struct bgp_peer_nht_facts *facts,
+						  enum bgp_peer_nht_event ev);
+
+enum bgp_nht_reaction {
+	BGP_NHT_REACT_NOTHING,
+	BGP_NHT_REACT_START, /* queue the start of an idle connection */
+	BGP_NHT_REACT_RETRY, /* dial now, not when the connect timer is out */
+	BGP_NHT_REACT_END,   /* end the attempt or the session */
+};
+
+/* A connection that is told about the next hop. The settings are the configured neighbor's. */
+struct bgp_nht_listener {
+	enum bgp_fsm_status status;
+	bool has_socket;   /* an accepted connection has one in Active, too */
+	bool retry_queued; /* by an earlier word about the next hop */
+	bool passive;
+	bool bfd_held;	   /* by the strict mode of BFD */
+	bool may_start;	   /* where the start timer of an idle neighbor would run */
+	bool ends_at_loss; /* fast convergence, or ttl-security for a connected neighbor */
+};
+
+/* What a connection does when it is told that the next hop is up, or lost */
+extern enum bgp_nht_reaction bgp_nht_reaction(const struct bgp_nht_listener *listener, bool up);
+
 /**
  * bgp_find_or_add_nexthop() - lookup the nexthop cache table for the bnc
  *  object. If not found, create a new object and register with ZEBRA for
@@ -60,7 +106,8 @@ extern struct bgp_nht_reach_step bgp_nht_reach_step(enum bgp_nht_reach reach,
  *   a - afi: AFI_IP or AF_IP6
  *   safi - safi: to check which table nhs are being imported to
  *   p - path for which the nexthop object is being looked up
- *   peer - The BGP peer associated with this NHT
+ *   peer - The neighbor that asks for its own address, with p NULL: it holds
+ *          the entry after it, or none where it has no address to ask for
  *   connected - True if NH MUST be a connected route
  */
 extern int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
@@ -74,17 +121,21 @@ extern int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nextho
  *   p - path structure.
  */
 extern void bgp_unlink_nexthop(struct bgp_path_info *p);
-void bgp_unlink_nexthop_by_peer(struct peer *peer);
-void bgp_replace_nexthop_by_peer(struct peer_connection *from, struct peer_connection *to);
-/**
- * bgp_delete_connected_nexthop() - Reset the 'peer' pointer for a connected
- * nexthop entry. If no paths reference the nexthop, it will be unregistered
- * and freed.
- * ARGUMENTS:
- *   afi - afi: AFI_IP or AF_IP6
- *   peer - Ptr to peer
+
+/*
+ * A neighbor holds the entry of its address: the entry it holds has it in its
+ * list, and nobody finds the one from the other by the address. Asked by
+ * bgp_find_or_add_nexthop() for the neighbor, let go here.
  */
-extern void bgp_delete_connected_nexthop(afi_t afi, struct peer *peer);
+extern void bgp_nht_peer_release(struct peer *peer);
+/* As path_nh_map() for a path: both sides of the reference, NULL for none. Frees no entry. */
+extern void peer_nh_map(struct peer *peer, struct bgp_nexthop_cache *bnc);
+
+/*
+ * Something happened to the neighbor or to the entry it holds: decided by
+ * bgp_peer_nht_step(), remembered, and told to its connections.
+ */
+extern struct bgp_peer_nht_step bgp_peer_nht_event(struct peer *peer, enum bgp_peer_nht_event ev);
 
 /*
  * Cleanup nexthop registration and status information for BGP nexthops
@@ -152,8 +203,6 @@ extern void evaluate_paths(struct bgp_nexthop_cache *bnc);
 
 extern void bgp_nht_ifp_up(struct interface *ifp);
 extern void bgp_nht_ifp_down(struct interface *ifp);
-
-extern void bgp_nht_interface_events(struct peer *peer);
 
 /* called when a path becomes valid or invalid, because of nexthop tracking */
 DECLARE_HOOK(bgp_nht_path_update, (struct bgp *bgp, struct bgp_path_info *pi, bool valid),

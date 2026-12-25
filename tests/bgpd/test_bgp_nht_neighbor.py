@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestBgpNhtNeighbor(frrtest.TestMultiOut):
+    program = "./test_bgp_nht_neighbor"
+
+
+# the cases of test_bgp_nht_neighbor.c, in the order it runs them
+CASES = [
+    "a VPN copy and its source, a single-hop neighbor's route",
+    "the connected check ends for a neighbor on a connected route",
+    "a neighbor with automatic AS that is external",
+    "a neighbor behind a blackhole",
+    "the route to a neighbor turns into a blackhole and back",
+    "the same loss answered twice",
+    "a loss while an incoming connection opens",
+    "an incoming connection before the first start ends",
+    "the next hop comes back in the round of the loop that starts",
+    "a link-local neighbor asks before its interface is there",
+    "a neighbor of a view",
+]
+
+for case in CASES:
+    TestBgpNhtNeighbor.okfail(case)

@@ -1701,9 +1701,8 @@ static void peer_free(struct peer *peer)
 	assert(!connection->t_write);
 	assert(!connection->t_read);
 
-	/* Free connected nexthop, if present */
-	if (peer_is_config_node(peer) && !peer_dynamic_neighbor(peer))
-		bgp_delete_connected_nexthop(family2afi(connection->su.sa.sa_family), peer);
+	/* peer_delete() made it let go of its next hop */
+	assert(!peer->nht_entry);
 
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (peer->filter[afi][safi].advmap.aname)
@@ -2524,30 +2523,20 @@ void bgp_peer_conf_if_to_su_update(struct peer_connection *connection)
 			 * su if needed.
 			 */
 			connection->su = old_su;
-			/* Let's clean up the bnc attached to
-			 * this peer. Since the connection->su
-			 * has changed, a new bnc will be created
-			 * and attached to the peer, the bnc that
-			 * is attached to the peer will be stale.
-			 * In this case, when peer is deleted it
-			 * just gets the bnc with the connection->su
-			 * and deletes that bnc. The other bnc will
-			 * remain there. So unlink the bnc from the
-			 * peer here. In some cases when 2 bnc entries are
-			 * present for the same peer, and say peer is
-			 * deconfigured and then interface down event comes
-			 * only one bnc is detached from the peer.
-			 * Although the peer is deleted, the other stale
-			 * bnc still holds the previous peer pointer
-			 * and while accessing the peer it crashes.
-			 */
-			bgp_unlink_nexthop_by_peer(peer);
 			bgp_connection_hash_del(connection);
 			listnode_delete(peer->bgp->peer, peer);
 
 			connection->su = new_su;
 			bgp_connection_hash_add(connection);
 			listnode_add_sort(peer->bgp->peer, peer);
+			/*
+			 * A neighbor that tracks its address tracks the new one
+			 * from now on, and nothing without one. The peer of an
+			 * incoming connection comes here when that ends, and
+			 * holds nothing.
+			 */
+			if (peer->nht_entry)
+				bgp_peer_nht_sync(peer, BGP_PEER_NHT_ATTACHED);
 			/* the address it held is free: who waits for it derives again */
 			if (old_su.sa.sa_family != AF_UNSPEC)
 				peer_address_free(peer);
@@ -3784,8 +3773,7 @@ int peer_delete(struct peer *peer)
 	bgp_fsm_change_status(peer->connection, Deleted);
 
 	/* Remove from NHT */
-	if (peer_is_config_node(peer))
-		bgp_unlink_nexthop_by_peer(peer);
+	bgp_nht_peer_release(peer);
 
 	/* Password configuration */
 	if (CHECK_FLAG(peer->flags, PEER_FLAG_PASSWORD)) {

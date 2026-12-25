@@ -294,9 +294,12 @@ static uint32_t igp_metric(const struct bgp_path_info *pi)
 static void neighbor_asks(const char *address, bool connected)
 {
 	struct peer *peer = neighbor(address);
+	int ttl = peer->ttl;
 
-	bgp_find_or_add_nexthop(def, def, family2afi(sockunion_family(&peer->connection->su)),
-				SAFI_UNICAST, NULL, peer, connected, NULL, NULL);
+	if (connected)
+		peer->ttl = BGP_DEFAULT_TTL;
+	bgp_peer_nht_sync(peer, BGP_PEER_NHT_START);
+	peer->ttl = ttl;
 	settle();
 }
 

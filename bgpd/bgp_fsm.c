@@ -101,20 +101,30 @@ static void bgp_graceful_deferral_timer_expire(struct event *event);
 static void bgp_gr_fib_install_timer_expire(struct event *event);
 static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool multihop);
 
-/* Register peer with NHT */
-int bgp_peer_connection_reg_with_nht(struct peer_connection *connection)
+bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev)
 {
 	int connected = 0;
-	struct peer *peer = connection->peer;
 	struct bgp *bgp = peer->bgp;
+
+	/*
+	 * The peer of an incoming connection, or the one a takeover leaves
+	 * behind: the configured neighbor is tracked. A start queued for the
+	 * connection it got by the takeover does not dial.
+	 */
+	if (!peer_is_config_node(peer))
+		return false;
+
+	if (ev == BGP_PEER_NHT_TAKEOVER && !peer->nht_entry)
+		ev = BGP_PEER_NHT_TAKEOVER_ATTACHED;
 
 	if (peer->sort == BGP_PEER_EBGP && peer->ttl == BGP_DEFAULT_TTL &&
 	    !CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK) &&
 	    !CHECK_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK))
 		connected = 1;
 
-	return bgp_find_or_add_nexthop(bgp, bgp, family2afi(connection->su.sa.sa_family),
-				       SAFI_UNICAST, NULL, peer, connected, NULL, NULL);
+	bgp_find_or_add_nexthop(bgp, bgp, family2afi(peer->connection->su.sa.sa_family),
+				SAFI_UNICAST, NULL, peer, connected, NULL, NULL);
+	return bgp_peer_nht_event(peer, ev).go;
 }
 
 static void peer_xfer_stats(struct peer *peer_dst, struct peer *peer_src)
@@ -370,12 +380,12 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	if (from_peer)
 		peer_xfer_stats(peer, from_peer);
 
-	/* Register peer for NHT. This is to allow RAs to be enabled when
-	 * needed, even on a passive connection.
+	/*
+	 * The neighbor asks again, so that RAs are enabled when needed even
+	 * on a passive connection. What is new since it was told goes to the
+	 * connection that is kept.
 	 */
-	bgp_peer_connection_reg_with_nht(keeper);
-	if (from_peer)
-		bgp_replace_nexthop_by_peer(from_peer->connection, peer->connection);
+	bgp_peer_nht_sync(peer, BGP_PEER_NHT_TAKEOVER);
 
 	bgp_reads_on(keeper);
 	bgp_writes_on(keeper);
@@ -411,6 +421,15 @@ static void bgp_refresh_stalepath_timers_stop(struct peer_connection *connection
 	}
 }
 
+/* An idle connection of the peer waits for its start timer, no other does */
+static bool bgp_peer_may_start(struct peer_connection *connection)
+{
+	struct peer *peer = connection->peer;
+
+	return !BGP_PEER_START_SUPPRESSED(peer) && peer_active(connection) == BGP_PEER_ACTIVE &&
+	       peer->bgp->vrf_id != VRF_UNKNOWN;
+}
+
 /* Hook function called after bgp event is occered.  And vty's
    neighbor command invoke this function after making neighbor
    structure. */
@@ -426,8 +445,7 @@ void bgp_timer_set(struct peer_connection *connection)
 		/* First entry point of peer's finite state machine.  In Idle
 		   status start timer is on unless peer is shutdown or peer is
 		   inactive.  All other timer must be turned off */
-		if (BGP_PEER_START_SUPPRESSED(peer) || peer_active(connection) != BGP_PEER_ACTIVE ||
-		    peer->bgp->vrf_id == VRF_UNKNOWN) {
+		if (!bgp_peer_may_start(connection)) {
 			event_cancel(&connection->t_start);
 		} else {
 			BGP_TIMER_ON(connection->t_start, bgp_start_timer,
@@ -2373,12 +2391,6 @@ bgp_connect_success(struct peer_connection *connection)
 		return BGP_FSM_FAILURE;
 	}
 
-	/*
-	 * If we are doing nht for a peer that ls v6 LL based
-	 * massage the event system to make things happy
-	 */
-	bgp_nht_interface_events(peer);
-
 	bgp_reads_on(connection);
 
 	if (bgp_debug_neighbor_events(peer)) {
@@ -2424,12 +2436,6 @@ bgp_connect_success_w_delayopen(struct peer_connection *connection)
 		return BGP_FSM_FAILURE;
 	}
 
-	/*
-	 * If we are doing nht for a peer that ls v6 LL based
-	 * massage the event system to make things happy
-	 */
-	bgp_nht_interface_events(peer);
-
 	bgp_reads_on(connection);
 
 	if (bgp_debug_neighbor_events(peer)) {
@@ -2461,10 +2467,53 @@ bgp_connect_success_w_delayopen(struct peer_connection *connection)
 	return BGP_FSM_SUCCESS;
 }
 
+/* What a connection in status does when it is told about the next hop of the neighbor peer */
+static void bgp_fsm_nht_react(struct peer_connection *connection, struct peer *peer,
+			      enum bgp_fsm_status status, bool up)
+{
+	struct bgp_nht_listener listener = {
+		.status = status,
+		.has_socket = connection->fd >= 0,
+		.retry_queued = event_is_scheduled(connection->t_nht_retry),
+		.passive = CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE),
+		.bfd_held = CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD),
+		.may_start = bgp_peer_may_start(connection),
+		.ends_at_loss = peer->gtsm_hops == BGP_GTSM_HOPS_CONNECTED ||
+				peer->bgp->fast_convergence,
+	};
+
+	switch (bgp_nht_reaction(&listener, up)) {
+	case BGP_NHT_REACT_NOTHING:
+		break;
+	case BGP_NHT_REACT_START:
+		BGP_EVENT_ADD(connection, BGP_Start);
+		break;
+	case BGP_NHT_REACT_RETRY:
+		event_cancel(&connection->t_connect);
+		event_add_event(bm->master, bgp_event, connection, ConnectRetry_timer_expired,
+				&connection->t_nht_retry);
+		break;
+	case BGP_NHT_REACT_END:
+		if (status == Connect)
+			event_cancel(&connection->t_connect);
+		else
+			peer_set_last_reset(connection->peer, PEER_DOWN_WAITING_NHT);
+		BGP_EVENT_ADD(connection, TCP_fatal_error);
+		break;
+	}
+}
+
+void bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
+			bool has_valid_nexthops)
+{
+	bgp_fsm_nht_react(connection, peer, connection->status, has_valid_nexthops);
+}
+
 /* TCP connect fail */
 static enum bgp_fsm_state_progress
 bgp_connect_fail(struct peer_connection *connection)
 {
+	enum bgp_fsm_state_progress ret;
 	struct peer *peer = connection->peer;
 
 	if (peer_dynamic_neighbor_no_nsf(peer)) {
@@ -2476,13 +2525,17 @@ bgp_connect_fail(struct peer_connection *connection)
 		return BGP_FSM_FAILURE_AND_DELETE;
 	}
 
+	ret = bgp_stop(connection);
 	/*
-	 * No report of the link-local next hop here (bgp_nht_interface_events()):
-	 * after a failed attempt the peer waits for its connect timer, and the
-	 * report would restart it at once (bgp_fsm_nht_update()). The peer that
-	 * waits for its next hop has it from bgp_start().
+	 * "Open failed" leads to Active, where a next hop that is up starts the
+	 * next attempt. One that came up while this one ran was told in Connect,
+	 * where it does nothing. An attempt that began with a good next hop
+	 * waits for the connect timer. The end by "fatal error" leads to Idle.
 	 */
-	return bgp_stop(connection);
+	if (ret == BGP_FSM_SUCCESS && peer->cur_event == TCP_connection_open_failed &&
+	    bgp_peer_nht_event(peer, BGP_PEER_NHT_FAILED).retry)
+		bgp_fsm_nht_react(connection, peer, Active, true);
+	return ret;
 }
 
 /* after connect is called(), getpeername is able to return
@@ -2569,29 +2622,19 @@ static enum bgp_fsm_state_progress bgp_start(struct peer_connection *connection)
 		return BGP_FSM_FAILURE;
 	}
 
-	/* Register peer for NHT. If next hop is already resolved, proceed
-	 * with connection setup, else wait.
+	/*
+	 * If the next hop is known to be up, or zebra was never there to ask,
+	 * go on with the connection setup, else wait.
 	 */
-	if (!bgp_peer_connection_reg_with_nht(connection)) {
-		if (bgp_zebra_num_connects()) {
-			frrtrace(2, frr_bgp, session_state_change, peer, 8);
-			if (bgp_debug_neighbor_events(peer))
-				zlog_debug("%s [FSM] Waiting for NHT, no path to neighbor present for %s",
-					   peer->host,
-					   bgp_peer_get_connection_direction_string(connection));
-			peer_set_last_reset(peer, PEER_DOWN_WAITING_NHT);
-			BGP_EVENT_ADD(connection, TCP_connection_open_failed);
-			/*
-			 * A next hop on a link-local address is known from the
-			 * interface, not from zebra: report it once the event
-			 * above has moved the peer to Active, where a valid
-			 * next hop starts it (bgp_fsm_nht_update()). Only
-			 * here: a report after a failed attempt restarted the
-			 * peer without a timer between the attempts.
-			 */
-			bgp_nht_interface_events(peer);
-			return BGP_FSM_SUCCESS;
-		}
+	if (!bgp_peer_nht_sync(peer, BGP_PEER_NHT_START)) {
+		frrtrace(2, frr_bgp, session_state_change, peer, 8);
+		if (bgp_debug_neighbor_events(peer))
+			zlog_debug("%s [FSM] Waiting for NHT, no path to neighbor present for %s",
+				   peer->host,
+				   bgp_peer_get_connection_direction_string(connection));
+		peer_set_last_reset(peer, PEER_DOWN_WAITING_NHT);
+		BGP_EVENT_ADD(connection, TCP_connection_open_failed);
+		return BGP_FSM_SUCCESS;
 	}
 
 	assert(!connection->t_write);
@@ -3071,51 +3114,6 @@ bgp_fsm_exception(struct peer_connection *connection)
 		 bgp_event_str[peer->last_event], bgp_event_str[peer->last_major_event],
 		 connection->fd);
 	return bgp_stop(connection);
-}
-
-void bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
-			bool has_valid_nexthops)
-{
-	if (!peer)
-		return;
-
-	switch (connection->status) {
-	case Idle:
-		if (has_valid_nexthops)
-			BGP_EVENT_ADD(connection, BGP_Start);
-		break;
-	case Connect:
-		if (!has_valid_nexthops) {
-			event_cancel(&connection->t_connect);
-			BGP_EVENT_ADD(connection, TCP_fatal_error);
-		}
-		break;
-	case Active:
-		/*
-		 * Do not disturb a connection held by BFD strict mode. A passive
-		 * peer makes no attempt: Active is where it waits, without a
-		 * connect timer (bgp_timer_set()).
-		 */
-		if (has_valid_nexthops && !CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD) &&
-		    !CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE)) {
-			event_cancel(&connection->t_connect);
-			BGP_EVENT_ADD(connection, ConnectRetry_timer_expired);
-		}
-		break;
-	case OpenSent:
-	case OpenConfirm:
-	case Established:
-		if (!has_valid_nexthops &&
-		    (peer->gtsm_hops == BGP_GTSM_HOPS_CONNECTED || peer->bgp->fast_convergence)) {
-			BGP_EVENT_ADD(connection, TCP_fatal_error);
-			peer_set_last_reset(peer, PEER_DOWN_WAITING_NHT);
-		}
-		break;
-	case Clearing:
-	case Deleted:
-	case BGP_STATUS_MAX:
-		break;
-	}
 }
 
 /* Finite State Machine structure */
