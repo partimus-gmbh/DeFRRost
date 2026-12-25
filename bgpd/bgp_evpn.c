@@ -9212,7 +9212,7 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	 */
 	bgp_vrf = bgp_lookup_by_vrf_id(vrf_id);
 	if (bgp_vrf && bgp_vrf->l3vni && bgp_vrf->l3vni != l3vni) {
-		bgp_evpn_local_l3vni_del(bgp_vrf->l3vni, vrf_id);
+		bgp_evpn_local_l3vni_del_bgp(bgp_vrf, bgp_vrf->l3vni);
 		bgp_vrf = bgp_lookup_by_vrf_id(vrf_id);
 	}
 
@@ -9313,21 +9313,13 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	return 0;
 }
 
-int bgp_evpn_local_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
+int bgp_evpn_local_l3vni_del_bgp(struct bgp *bgp_vrf, vni_t l3vni)
 {
-	struct bgp *bgp_vrf = NULL;  /* bgp vrf instance */
 	struct bgp *bgp_evpn = NULL; /* EVPN bgp instance */
 	struct listnode *node = NULL;
 	struct listnode *next = NULL;
 	struct evpn_bd *vpn = NULL;
 	struct list *unlinked;
-
-	bgp_vrf = bgp_lookup_by_vrf_id(vrf_id);
-	if (!bgp_vrf) {
-		flog_err(EC_BGP_NO_DFLT,
-			 "Cannot process L3VNI %u Del - Could not find BGP instance", l3vni);
-		return -1;
-	}
 
 	bgp_evpn = bgp_get_evpn();
 	if (!bgp_evpn) {
@@ -9418,6 +9410,18 @@ int bgp_evpn_local_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 	return 0;
 }
 
+int bgp_evpn_local_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
+{
+	struct bgp *bgp_vrf = bgp_lookup_by_vrf_id(vrf_id);
+
+	if (!bgp_vrf) {
+		flog_err(EC_BGP_NO_DFLT,
+			 "Cannot process L3VNI %u Del - Could not find BGP instance", l3vni);
+		return -1;
+	}
+	return bgp_evpn_local_l3vni_del_bgp(bgp_vrf, l3vni);
+}
+
 static void bgp_evpn_l2vni_remote_route_processing(struct evpn_bd *vpn)
 {
 	/*
@@ -9465,7 +9469,7 @@ void bgp_evpn_instance_down(struct bgp *bgp)
 {
 	/* If we have a stale local vni, delete it */
 	if (bgp->l3vni)
-		bgp_evpn_local_l3vni_del(bgp->l3vni, bgp->vrf_id);
+		bgp_evpn_local_l3vni_del_bgp(bgp, bgp->l3vni);
 }
 
 /*
@@ -9734,12 +9738,8 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 		if (!CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC))
 			continue;
 		UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
-		if (bgp_vrf->l3vni) {
-			if (bgp_debug_zebra(NULL))
-				zlog_debug("L3VNI %u of %s gone with the old zebra",
-					   bgp_vrf->l3vni, bgp_vrf->name_pretty);
-			bgp_model_evpn_l3vni_del(bgp_vrf->l3vni, bgp_vrf->vrf_id);
-		}
+		if (bgp_vrf->l3vni)
+			bgp_model_evpn_ipvrf_synced(bgp_vrf);
 	}
 
 	bgp_evpn_mh_zebra_sweep_stale(bgp);

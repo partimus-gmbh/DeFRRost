@@ -1717,6 +1717,16 @@ tests_bgpd_test_bgp_evpn_bd_bind_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_bd_bind_SOURCES = tests/bgpd/test_bgp_evpn_bd_bind.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_bd_bind.py
 
+# the binding of an IP-VRF to zebra, every state against every input
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_link_bind
+endif
+tests_bgpd_test_bgp_evpn_link_bind_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_link_bind_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_link_bind_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_link_bind_SOURCES = tests/bgpd/test_bgp_evpn_link_bind.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_link_bind.py
+
 # a model bridge domain's binding through zebra's messages
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_zebra
@@ -1739,6 +1749,36 @@ nodist_tests_bgpd_test_bgp_model_evpn_zebra_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_zebra.py
+
+# a model IP-VRF's binding through zebra's L3VNI messages
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_l3vni
+endif
+tests_bgpd_test_bgp_model_evpn_l3vni_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_evpn_l3vni_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_evpn_l3vni_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_evpn_l3vni_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_lookup_vrf_instance \
+	-Wl,--wrap=bgp_get_default \
+	-Wl,--wrap=bgp_find_or_add_nexthop \
+	# end
+tests_bgpd_test_bgp_model_evpn_l3vni_SOURCES = \
+	tests/bgpd/test_bgp_model_evpn_l3vni.c \
+	tests/bgpd/test_bgp_model_evpn_l3vni.h \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_model_evpn_l3vni_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_l3vni.py
 
 # the import of MAC/IP routes into an IP-VRF that strips or accepts them
 if BGPD

@@ -1127,7 +1127,13 @@ struct bgp {
 	struct bgp_evpn_vrf_fq_irt_head vrf_fq_irt_nodes;
 	struct bgp_evpn_vrf_wildcard_irt_head vrf_wildcard_irt_nodes;
 
-	/* L3-VNI corresponding to this vrf */
+	/*
+	 * L3-VNI corresponding to this vrf. For an instance with an IP-VRF
+	 * the IP-VRF's binding to zebra is the one writer: it sets it through
+	 * bgp_evpn_local_l3vni_add() and clears it through
+	 * bgp_evpn_local_l3vni_del_bgp(). Everyone else reads it, or deletes
+	 * one that no IP-VRF publishes through the same function.
+	 */
 	vni_t l3vni;
 
 	/* router-mac to be used in mac-ip routes for this vrf */

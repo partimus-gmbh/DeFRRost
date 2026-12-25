@@ -1,0 +1,892 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The binding of a model IP-VRF to zebra through zebra's L3VNI messages:
+ * vrf default 65001 and the tenant RED with its own instance and an
+ * IP-VRF of L3VNI 4000, made by commits of a model bgpd
+ * (test_bgp_model_process.h). The connection to zebra is a flag and the
+ * requests of replays are recorded (test_bgp_model_evpn_zebra.h); the log
+ * is kept line by line. Each case starts from an empty configuration.
+ *
+ * No VRF hook of bgpd runs here: RED has VRF id 10 before the first
+ * commit, which links its instance, and the cases rename, delete and link
+ * VRFs themselves. No message of zebra leads to a VRF id that moved: the
+ * add that shows one ends bgpd (zclient_options_vrf_state). The cases build
+ * those states by hand to pin which instance an L3VNI goes to and from:
+ * lib renames RED's object to GREEN, which keeps pointing at RED's
+ * instance, and makes another object for RED. The reference that object
+ * holds of the instance is given back by hand when it goes.
+ *
+ * The cases:
+ * - add, delete and add with other MACs, a VRF away and back, an L3VNI not
+ *   declared, the DONE of the IP-VRF's replay;
+ * - zebra connected again: with its add, without it, with a delete first;
+ * - VRF ids that moved: adds, deletes, the echo, a new L3VNI and a VRF away
+ *   act on the instance the IP-VRF is published in, whatever VRF its id
+ *   names, and no add goes where the id leads to no instance;
+ * - an L3VNI added where the instance may still hold the one declared before:
+ *   RED imports by the new one's route target alone, and no route target
+ *   leads to RED's instance after its end;
+ * - the instance made again, the IP-VRF ended in every published state;
+ * - the instance lookups of a connect, a DONE and an echo do not grow with
+ *   the number of IP-VRFs.
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "json.h"
+#include "linklist.h"
+#include "printfrr.h"
+#include "vrf.h"
+#include "vty.h"
+#include "workqueue.h"
+#include "lib/zclient.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_rd.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_zebra.h"
+
+#include "tests/bgpd/test_bgp_model_evpn_l3vni.h"
+#include "tests/bgpd/test_bgp_model_evpn_zebra.h"
+#include "tests/bgpd/test_bgp_model_process.h"
+
+#define RED_ID	    10
+#define BLUE_ID	    11
+#define RED_ID_NEXT 12
+#define GREEN_ID    13
+
+static struct bgp *base;
+static int failed;
+
+/* the tree of the next commit: RED's L3VNI (0: no IP-VRF), BLUE and GREEN beside RED */
+static vni_t red_l3vni;
+static bool three;
+
+/* the connection to zebra, and the requests of replays sent over it */
+static bool connected = true;
+struct request {
+	uint8_t scope;
+	uint32_t id;
+};
+static struct request requests[64];
+static unsigned int nrequests;
+
+/* the lookups of an instance by the default role or by a VRF's name */
+static unsigned int lookups;
+
+/* the lines logged since log_reset() */
+static struct zlog_target capture;
+static char lines[512][200];
+static unsigned int nlines;
+
+bool __wrap_bgp_zebra_evpn_connected(void)
+{
+	return connected;
+}
+
+void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
+					  uint32_t id)
+{
+	assert(nrequests < array_size(requests));
+	requests[nrequests++] = (struct request){ .scope = scope, .id = id };
+}
+
+/* every next hop is reachable, none is tracked */
+int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t afi,
+				   safi_t safi, struct bgp_path_info *pi, struct peer *peer,
+				   int connected_nh, const struct prefix *orig_prefix,
+				   struct bgp_path_info *source_pi)
+{
+	return 1;
+}
+
+struct bgp *__wrap_bgp_lookup_vrf_instance(const char *name, bool filter_auto)
+{
+	lookups++;
+	return __real_bgp_lookup_vrf_instance(name, filter_auto);
+}
+
+struct bgp *__wrap_bgp_get_default(void)
+{
+	lookups++;
+	return __real_bgp_get_default();
+}
+
+static void capture_log(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
+{
+	const char *text;
+	size_t len;
+
+	for (size_t i = 0; i < nmsgs; i++) {
+		text = zlog_msg_text(msgs[i], &len);
+		assert(nlines < array_size(lines));
+		snprintfrr(lines[nlines++], sizeof(lines[0]), "%.*s", (int)len, text);
+	}
+}
+
+static void log_reset(void)
+{
+	nlines = 0;
+}
+
+/* The lines logged since log_reset() that hold text. */
+static unsigned int logged(const char *text)
+{
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < nlines; i++)
+		if (strstr(lines[i], text))
+			n++;
+	return n;
+}
+
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* What a case stands on, not under test: without it the case says nothing. */
+static void given(const char *what, bool holds)
+{
+	if (holds)
+		return;
+	printf("setup failed: %s\n", what);
+	exit(2);
+}
+
+static void debug_command(const char *line)
+{
+	struct vty *vty = vty_new();
+	int ret;
+
+	vty->type = VTY_TERM;
+	vty->node = ENABLE_NODE;
+	ret = cmd_execute(vty, line, NULL, 0);
+	vty_close(vty);
+	given(line, ret == CMD_SUCCESS);
+}
+
+/* The vrf entry of a tenant with its instance and, with an l3vni, its IP-VRF. */
+static void tenant_text(char *text, size_t size, const char *name, vni_t l3vni)
+{
+	char ipvrf[128] = "";
+
+	if (l3vni)
+		snprintfrr(ipvrf, sizeof(ipvrf),
+			   ",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\",\"evpn\":{"
+			   "\"l3vni\":%u}}]}",
+			   l3vni);
+	/* every line but the last ends with an opening brace */
+	snprintfrr(text, size,
+		   ",{"
+		   "\"name\":\"%s\",\"linux-vrf\":\"%s\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
+		   "\"autonomous-system\":65001}%s}",
+		   name, name, ipvrf);
+}
+
+static void commit(void)
+{
+	char red_text[512], blue_text[512] = "", green_text[512] = "";
+	char text[2048];
+
+	tenant_text(red_text, sizeof(red_text), "RED", red_l3vni);
+	if (three) {
+		tenant_text(blue_text, sizeof(blue_text), "BLUE", 5000);
+		tenant_text(green_text, sizeof(green_text), "GREEN", 6000);
+	}
+	snprintfrr(text, sizeof(text),
+		   "{\"frr-services:services\":{"
+		   "\"domain\":[{"
+		   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
+		   "\"vxlan\":{}}}]},\"frr-vrf:vrf\":[{"
+		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+		   "\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"}}%s%s%s]}",
+		   red_text, blue_text, green_text);
+	if (model_committed(text))
+		return;
+	printf("refused: %s\n", model_refusal());
+	exit(2);
+}
+
+/* The instance of the VRF name, one flagged automatic too. */
+static struct bgp *instance(const char *vrf)
+{
+	return bgp_lookup_by_name_filter(vrf, false);
+}
+
+static struct bgp *red(void)
+{
+	return instance("RED");
+}
+
+static bool holds(const char *vrf, vni_t l3vni)
+{
+	struct bgp *bgp = instance(vrf);
+
+	return bgp && bgp->l3vni == l3vni;
+}
+
+static bool marked(const struct bgp *bgp)
+{
+	return CHECK_FLAG(bgp->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
+}
+
+/* RED's IP-VRF: whether the tree declares it, whether its replay is pending. */
+static bool shown(const char *key, bool *value)
+{
+	json_object *json = json_object_new_object();
+	json_object *member;
+	bool found;
+
+	bgp_model_evpn_vrf_json(red(), json);
+	found = json_object_object_get_ex(json, key, &member);
+	if (found && value)
+		*value = json_object_get_boolean(member);
+	json_object_free(json);
+	return found;
+}
+
+static bool pending(void)
+{
+	bool out = false;
+
+	return shown("replayPending", &out) && out;
+}
+
+/* The requests recorded of scope. */
+static unsigned int asked(uint8_t scope)
+{
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < nrequests; i++)
+		if (requests[i].scope == scope)
+			n++;
+	return n;
+}
+
+static uint32_t last_id(uint8_t scope)
+{
+	for (unsigned int i = nrequests; i > 0; i--)
+		if (requests[i - 1].scope == scope)
+			return requests[i - 1].id;
+	return 0;
+}
+
+/* zebra's add of l3vni with its MACs ending in mac, and its delete. */
+static int add_macs(vni_t l3vni, vrf_id_t vrf_id, uint8_t mac)
+{
+	struct ethaddr svi_rmac = { .octet = { 0x02, 0, 0, 0, 1, mac } };
+	struct ethaddr vrr_rmac = { .octet = { 0x02, 0, 0, 0, 2, mac } };
+	struct ipaddr originator;
+
+	str2ipaddr("10.0.0.1", &originator);
+	return bgp_model_evpn_l3vni_add(l3vni, vrf_id, &svi_rmac, &vrr_rmac, &originator, 1000,
+					false);
+}
+
+static int add(vni_t l3vni, vrf_id_t vrf_id)
+{
+	return add_macs(l3vni, vrf_id, 1);
+}
+
+static int del(vni_t l3vni, vrf_id_t vrf_id)
+{
+	return bgp_model_evpn_l3vni_del(l3vni, vrf_id);
+}
+
+static bool red_macs(uint8_t mac)
+{
+	const struct bgp *bgp = red();
+
+	return bgp->rmac.octet[4] == 2 && bgp->rmac.octet[5] == mac &&
+	       bgp->evpn_info->pip_rmac_zebra.octet[4] == 1 &&
+	       bgp->evpn_info->pip_rmac_zebra.octet[5] == mac;
+}
+
+/* bgpd connected to zebra again, in bgp_zebra_connected()'s order. */
+static void reconnect(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		if (IS_BGP_INST_KNOWN_TO_ZEBRA(bgp))
+			bgp_evpn_zebra_connected(bgp);
+	bgp_model_evpn_zebra_connected();
+}
+
+/* The DONE of the last full request, complete: bgpd takes it and sends a SYNC. */
+static void done(void)
+{
+	bool taken = bgp_model_evpn_replay_all_done(base->vrf_id, 1, true,
+						    last_id(ZAPI_EVPN_REPLAY_ALL));
+
+	given("the DONE of the full replay taken", taken);
+	bgp_evpn_zebra_replay_done(base, true);
+}
+
+/* The echo of the SYNC that done() sent. */
+static void echo(void)
+{
+	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+}
+
+/* lib deletes the VRF name; a hold it has on an instance is given back. */
+static void vrf_gone(const char *name)
+{
+	struct vrf *vrf = vrf_lookup_by_name(name);
+	struct bgp *bgp;
+
+	if (!vrf)
+		return;
+	bgp = vrf->info;
+	vrf_delete(vrf);
+	if (bgp)
+		bgp_unlock(bgp);
+}
+
+/* RED's VRF object becomes GREEN and leads to RED's instance on. */
+static void red_renamed(void)
+{
+	vrf_get(RED_ID, "GREEN");
+	given("RED's VRF id leads to its instance under another name",
+	      !vrf_lookup_by_name("RED") && bgp_lookup_by_vrf_id(RED_ID) == red() &&
+		      red()->vrf_id == RED_ID);
+}
+
+/* RED's VRF object becomes GREEN, another one is RED under the next id. */
+static void red_moved(void)
+{
+	red_renamed();
+	vrf_get(RED_ID_NEXT, "RED");
+	given("RED's new VRF id leads to no instance",
+	      vrf_lookup_by_id(RED_ID_NEXT) && !bgp_lookup_by_vrf_id(RED_ID_NEXT));
+}
+
+/* RED's VRF object becomes GREEN and goes: no VRF has the instance's id. */
+static void red_lost(void)
+{
+	red_renamed();
+	vrf_gone("GREEN");
+	given("no VRF has the VRF id of RED's instance",
+	      !vrf_lookup_by_id(RED_ID) && red()->vrf_id == RED_ID);
+}
+
+/* The same, then RED made again under the instance's id, not linked to it. */
+static void red_unlinked(void)
+{
+	red_lost();
+	vrf_get(RED_ID, "RED");
+	given("RED's VRF has the instance's id and leads to no instance",
+	      vrf_lookup_by_id(RED_ID) && !bgp_lookup_by_vrf_id(RED_ID) && red()->vrf_id == RED_ID);
+}
+
+/* RED's VRF goes away, in bgp_vrf_disable()'s order. */
+static void away(void)
+{
+	struct vrf *vrf = vrf_lookup_by_name("RED");
+	struct bgp *bgp = red();
+
+	bgp_model_evpn_vrf_away(bgp);
+	bgp_evpn_instance_down(bgp);
+	bgp_vrf_unlink(bgp, vrf);
+}
+
+/* RED's VRF is back under id, as bgp_vrf_enable() links it. */
+static void red_link(vrf_id_t id)
+{
+	bgp_vrf_link(red(), vrf_lookup_by_id(id));
+	given("RED's VRF linked", bgp_lookup_by_vrf_id(id) == red() && red()->vrf_id == id);
+}
+
+/* Everything of the case before gone, then the first commit: its full request is out. */
+static void fresh(void)
+{
+	three = false;
+	red_l3vni = 4000;
+	given("the empty configuration", model_committed(NULL) && !red());
+	vrf_gone("RED");
+	vrf_gone("BLUE");
+	vrf_gone("GREEN");
+	vrf_get(RED_ID, "RED");
+	nrequests = 0;
+	commit();
+	base = bgp_get_default();
+	given("RED's VRF id leads to its instance",
+	      red() && bgp_lookup_by_vrf_id(RED_ID) == red() && red()->vrf_id == RED_ID);
+}
+
+/* RED published, no request out, nothing logged. */
+static void live(void)
+{
+	fresh();
+	add(4000, RED_ID);
+	done();
+	echo();
+	given("RED holds its L3VNI", holds("RED", 4000) && !marked(red()));
+	nrequests = 0;
+	log_reset();
+}
+
+static void commit_l3vni(vni_t l3vni)
+{
+	red_l3vni = l3vni;
+	commit();
+}
+
+/* Messages of one connection, VRF ids unmoved. */
+static void message_cases(void)
+{
+	int ret;
+	bool ok;
+
+	fresh();
+	check("the first commit asks one full replay, RED holds no L3VNI",
+	      asked(ZAPI_EVPN_REPLAY_ALL) == 1 && nrequests == 1 && holds("RED", 0));
+	add(4000, RED_ID);
+	check("zebra's add of the L3VNI publishes it", holds("RED", 4000) && red_macs(1));
+	add_macs(4000, RED_ID, 2);
+	check("an add with another VRR MAC and SVI MAC moves both",
+	      holds("RED", 4000) && red_macs(2));
+
+	live();
+	ret = del(4000, RED_ID);
+	check("zebra's delete takes the L3VNI from RED", ret == 0 && holds("RED", 0));
+	commit();
+	check("a commit after the delete asks the IP-VRF's replay",
+	      asked(ZAPI_EVPN_REPLAY_IPVRF) == 1 && nrequests == 1 && holds("RED", 0));
+	bgp_model_evpn_replay_done(ZAPI_EVPN_REPLAY_IPVRF, 4000, 1,
+				   last_id(ZAPI_EVPN_REPLAY_IPVRF) + 1);
+	ok = pending();
+	bgp_model_evpn_replay_done(ZAPI_EVPN_REPLAY_IPVRF, 4000, 1,
+				   last_id(ZAPI_EVPN_REPLAY_IPVRF));
+	check("only the DONE of its own request ends the IP-VRF's pending replay",
+	      ok && !pending());
+
+	live();
+	away();
+	check("RED's VRF away takes the L3VNI", holds("RED", 0));
+	red_link(RED_ID);
+	bgp_model_evpn_vrf_back(red());
+	check("RED's VRF back asks the IP-VRF's replay",
+	      asked(ZAPI_EVPN_REPLAY_IPVRF) == 1 && nrequests == 1);
+
+	live();
+	ret = add(4001, RED_ID);
+	check("an add of an L3VNI not declared is dropped and logged",
+	      ret == 0 && holds("RED", 4000) && nrequests == 0 &&
+		      logged("Rx L3VNI ADD VRF RED VNI 4001 dropped, the IP-VRF declares another L3VNI") ==
+			      1);
+	log_reset();
+	ret = del(4001, RED_ID);
+	check("a delete of an L3VNI not declared changes and logs nothing",
+	      ret == 0 && holds("RED", 4000) && nrequests == 0 && nlines == 0);
+}
+
+/* zebra connected again, VRF ids unmoved. */
+static void connect_cases(void)
+{
+	live();
+	reconnect();
+	check("zebra connected again marks both instances and asks one full replay, RED keeps the L3VNI",
+	      marked(base) && marked(red()) && asked(ZAPI_EVPN_REPLAY_ALL) == 1 &&
+		      nrequests == 1 && holds("RED", 4000));
+	add(4000, RED_ID);
+	given("the add before the echo", !marked(red()));
+	done();
+	echo();
+	check("zebra's add takes RED's mark, the echo leaves the L3VNI",
+	      holds("RED", 4000) && !marked(red()));
+
+	live();
+	reconnect();
+	done();
+	echo();
+	check("the echo of a replay without the add takes the L3VNI and the mark",
+	      holds("RED", 0) && !marked(red()));
+	commit();
+	check("a commit after that asks no replay, zebra has no device",
+	      asked(ZAPI_EVPN_REPLAY_IPVRF) == 0);
+
+	live();
+	reconnect();
+	del(4000, RED_ID);
+	given("the delete before the add", holds("RED", 0));
+	add(4000, RED_ID);
+	given("the add before the echo", holds("RED", 4000) && !marked(red()));
+	done();
+	echo();
+	check("after a connect a delete and an add before the echo leave the L3VNI",
+	      holds("RED", 4000));
+}
+
+#define GONE_LINE      "L3VNI 4000 of VRF RED gone with the old zebra"
+#define NO_DEVICE_LINE "IP-VRF VNI 4000 done, zebra has no device of it"
+#define DEL_DROP_LINE  "VNI 4000 dropped, no IP-VRF is declared"
+#define NO_INSTANCE    "Could not find BGP instance"
+
+static void log_cases(void)
+{
+	bool ok;
+
+	live();
+	reconnect();
+	done();
+	ok = logged(NO_DEVICE_LINE) == 1;
+	echo();
+	check("the echo logs the L3VNI gone with the old zebra once", logged(GONE_LINE) == 1);
+	reconnect();
+	done();
+	check("every full replay without the add logs that zebra has no device",
+	      ok && logged(NO_DEVICE_LINE) == 2);
+	echo();
+
+	debug_command("debug bgp zebra prefix 192.0.2.0/24");
+	live();
+	add(4001, RED_ID);
+	reconnect();
+	done();
+	echo();
+	check("debugging of a prefix logs the dropped add and the missing device, not the L3VNI gone",
+	      logged("VNI 4001 dropped, the IP-VRF declares another L3VNI") == 1 &&
+		      logged(NO_DEVICE_LINE) == 1 && logged(GONE_LINE) == 0 && holds("RED", 0));
+	debug_command("no debug bgp zebra");
+	debug_command("debug bgp zebra");
+}
+
+/* RED's VRF object renamed to GREEN, RED under the next id. */
+static void moved_cases(void)
+{
+	fresh();
+	add(4000, RED_ID);
+	given("the full replay out, no other", nrequests == 1 && !pending());
+	red_moved();
+	del(4000, RED_ID_NEXT);
+	check("a delete naming RED's new VRF id leaves the L3VNI with the instance",
+	      holds("RED", 4000));
+	done();
+	del(4000, RED_ID);
+	commit();
+	check("the delete naming the instance's VRF id then takes it, a commit asks no replay",
+	      holds("RED", 0) && asked(ZAPI_EVPN_REPLAY_IPVRF) == 0);
+
+	live();
+	reconnect();
+	red_moved();
+	add(4000, RED_ID_NEXT);
+	check("after a connect an add naming RED's new VRF id leaves the L3VNI and the mark",
+	      holds("RED", 4000) && marked(red()));
+	done();
+	echo();
+	given("the echo clears the mark", !marked(red()));
+	commit();
+	check("the echo then takes the L3VNI, a commit asks the IP-VRF's replay",
+	      holds("RED", 0) && asked(ZAPI_EVPN_REPLAY_IPVRF) == 1);
+}
+
+/* The instance made again, the IP-VRF ended. */
+static void life_cases(void)
+{
+	struct bgp *made = NULL;
+	as_t asn = 65001;
+	int ret;
+
+	live();
+	bgp_delete(red());
+	ret = bgp_get(&made, &asn, "RED", BGP_INSTANCE_TYPE_VRF, NULL, ASNOTATION_PLAIN);
+	given("RED's instance made again",
+	      ret >= 0 && red() == made && bgp_lookup_by_vrf_id(RED_ID) == made && holds("RED", 0));
+	commit();
+	check("RED's instance made again is published by a commit from zebra's add",
+	      red() == made && holds("RED", 4000));
+
+	live();
+	commit_l3vni(0);
+	check("the end of a published IP-VRF takes the L3VNI",
+	      red() && holds("RED", 0) && !shown("modelL3vpn", NULL));
+
+	live();
+	reconnect();
+	commit_l3vni(0);
+	check("the end of an IP-VRF published before a connect takes the L3VNI",
+	      red() && holds("RED", 0) && !shown("modelL3vpn", NULL));
+
+	live();
+	red_moved();
+	del(4000, RED_ID_NEXT);
+	given("the L3VNI without zebra's add", holds("RED", 4000));
+	commit_l3vni(0);
+	check("the end of an IP-VRF published without zebra's add takes the L3VNI",
+	      red() && holds("RED", 0) && !shown("modelL3vpn", NULL));
+}
+
+/* The lookups of a connect, of the DONE and of the echo. */
+struct walks {
+	unsigned int connect;
+	unsigned int done;
+	unsigned int echo;
+};
+
+static struct walks walks_of(bool all)
+{
+	struct walks walks;
+
+	live();
+	if (all) {
+		three = true;
+		vrf_get(BLUE_ID, "BLUE");
+		vrf_get(GREEN_ID, "GREEN");
+		commit();
+		add(5000, BLUE_ID);
+		add(6000, GREEN_ID);
+		given("BLUE and GREEN hold their L3VNIs",
+		      holds("BLUE", 5000) && holds("GREEN", 6000));
+	}
+	lookups = 0;
+	reconnect();
+	walks.connect = lookups;
+	given("every IP-VRF marked",
+	      marked(red()) && (!all || (marked(instance("BLUE")) && marked(instance("GREEN")))));
+	add(4000, RED_ID);
+	if (all) {
+		add(5000, BLUE_ID);
+		add(6000, GREEN_ID);
+	}
+	reconnect();
+	lookups = 0;
+	done();
+	walks.done = lookups;
+	lookups = 0;
+	echo();
+	walks.echo = lookups;
+	given("every IP-VRF gone",
+	      holds("RED", 0) && (!all || (holds("BLUE", 0) && holds("GREEN", 0))));
+	return walks;
+}
+
+static void lookup_cases(void)
+{
+	struct walks one = walks_of(false);
+	struct walks all = walks_of(true);
+
+	printf("instance lookups of one IP-VRF and of three: connect %u %u, DONE %u %u, echo %u %u\n",
+	       one.connect, all.connect, one.done, all.done, one.echo, all.echo);
+	check("zebra's connect looks up as many instances for three IP-VRFs as for one",
+	      one.connect == all.connect);
+	check("the end of a full replay looks up as many instances for three IP-VRFs as for one",
+	      one.done == all.done);
+	check("the echo looks up as many instances for three IP-VRFs as for one",
+	      one.echo == all.echo);
+}
+
+/* The VRF id of RED's instance leads to no VRF, or to one that does not point back. */
+static void lost_cases(void)
+{
+	live();
+	reconnect();
+	red_lost();
+	done();
+	log_reset();
+	echo();
+	check("RED's VRF id gone, the echo logs the L3VNI gone and drops its delete",
+	      logged(GONE_LINE) == 1 && logged(DEL_DROP_LINE) == 1);
+	check("RED's VRF id gone, the echo takes the L3VNI", holds("RED", 0));
+	commit();
+	check("RED's VRF id gone, a commit after the echo asks no replay",
+	      asked(ZAPI_EVPN_REPLAY_IPVRF) == 0);
+
+	live();
+	reconnect();
+	red_moved();
+	add(4000, RED_ID_NEXT);
+	given("an add of another VRF id leaves the mark", marked(red()));
+	vrf_gone("GREEN");
+	given("no VRF has the VRF id of RED's instance", !vrf_lookup_by_id(RED_ID));
+	done();
+	check("RED's VRF id gone after an add naming the new one, the end of the replay finds the add",
+	      logged(NO_DEVICE_LINE) == 0);
+	echo();
+	check("RED's VRF id gone after an add naming the new one, the echo logs the L3VNI gone and drops its delete",
+	      logged(GONE_LINE) == 1 && logged(DEL_DROP_LINE) == 1);
+	check("RED's VRF id gone after an add naming the new one, the echo takes the L3VNI",
+	      holds("RED", 0));
+	red_link(RED_ID_NEXT);
+	commit();
+	check("RED linked to the new VRF id, a commit publishes the add the echo kept and asks no replay",
+	      holds("RED", 4000) && asked(ZAPI_EVPN_REPLAY_IPVRF) == 0);
+
+	live();
+	red_lost();
+	commit_l3vni(4001);
+	check("RED's VRF id gone, a commit of another L3VNI takes the old one", holds("RED", 0));
+	check("RED's VRF id gone, a commit of another L3VNI logs no missing instance",
+	      logged(NO_INSTANCE) == 0);
+	nrequests = 0;
+	commit_l3vni(4000);
+	check("the first L3VNI declared again is not published and its replay asked",
+	      holds("RED", 0) && asked(ZAPI_EVPN_REPLAY_IPVRF) == 1);
+
+	live();
+	red_unlinked();
+	away();
+	check("a VRF away whose id leads to no instance takes the L3VNI", holds("RED", 0));
+	check("a VRF away whose id leads to no instance logs no missing instance",
+	      logged(NO_INSTANCE) == 0);
+
+	fresh();
+	red_unlinked();
+	add(4000, RED_ID);
+	check("an add naming a VRF id that leads to no instance leaves RED the model's",
+	      !CHECK_FLAG(red()->vrf_flags, BGP_VRF_AUTO));
+	check("an add naming a VRF id that leads to no instance publishes nothing",
+	      holds("RED", 0));
+}
+
+/* The work queue of bgp run to its end: best paths, and removed paths reaped. */
+static void drain(struct bgp *bgp)
+{
+	struct event ev = { .arg = bgp->process_queue, .master = bm->master };
+
+	while (bgp->process_queue && !work_queue_empty(bgp->process_queue)) {
+		event_cancel(&bgp->process_queue->event);
+		work_queue_run(&ev);
+	}
+}
+
+/* An IP prefix route to prefix of a remote VTEP, with the route target of L3VNI 4000. */
+static void remote_route(struct peer *peer, const char *prefix)
+{
+	struct ecommunity_val vxlan = { .val = { ECOMMUNITY_ENCODE_OPAQUE,
+						 ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP, 0, 0, 0, 0, 0,
+						 BGP_ENCAP_TYPE_VXLAN } };
+	mpls_label_t label = {};
+	struct prefix_evpn evp = {};
+	struct attr attr = {};
+	struct ecommunity *ecom;
+	struct prefix_rd prd;
+	struct prefix p;
+
+	str2prefix(prefix, &p);
+	str2prefix_rd("192.0.2.1:1", &prd);
+	build_type5_prefix_from_ip_prefix(&evp, &p);
+	bgp_attr_default_set(&attr, base, BGP_ORIGIN_IGP);
+	inet_pton(AF_INET, "192.0.2.1", &attr.mp_nexthop_global_in);
+	attr.nexthop = attr.mp_nexthop_global_in;
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+	ecom = ecommunity_str2com("65001:4000", ECOMMUNITY_ROUTE_TARGET, 0);
+	ecommunity_add_val(ecom, &vxlan, false, false);
+	/* interned, as an UPDATE's are */
+	bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
+	vni2label(4000, &label);
+	bgp_update(peer, (struct prefix *)&evp, 0, &attr, AFI_L2VPN, SAFI_EVPN, ZEBRA_ROUTE_BGP,
+		   BGP_ROUTE_NORMAL, &prd, &label, 1, 0, NULL, NULL);
+	bgp_attr_unintern_sub(&attr);
+}
+
+/* The tenant instances that have a path to prefix. */
+static unsigned int importers(const char *prefix)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct listnode *node;
+	unsigned int n = 0;
+	struct prefix p;
+	struct bgp *bgp;
+
+	str2prefix(prefix, &p);
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (bgp == base)
+			continue;
+		dest = bgp_node_lookup(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+		if (!dest)
+			continue;
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+				break;
+		bgp_dest_unlock_node(dest);
+		if (pi)
+			n++;
+	}
+	return n;
+}
+
+/*
+ * Another L3VNI is declared while the VRF id of RED's instance leads to no
+ * VRF, then RED is linked to its next VRF id and zebra adds that L3VNI.
+ */
+static void replaced_cases(void)
+{
+	union sockunion su;
+	struct peer *peer;
+
+	live();
+	str2sockunion("192.0.2.1", &su);
+	peer = peer_create(&su, NULL, base, 65001, AS_SPECIFIED, NULL, true, NULL,
+			   CONNECTION_OUTGOING);
+	given("a remote VTEP's peer", peer != NULL);
+	peer->connection->status = Established;
+	remote_route(peer, "198.51.100.0/24");
+	given("a route of the first L3VNI's route target imported",
+	      importers("198.51.100.0/24") == 1);
+	drain(red());
+
+	red_lost();
+	commit_l3vni(4001);
+	vrf_get(RED_ID_NEXT, "RED");
+	red_link(RED_ID_NEXT);
+	add(4001, RED_ID_NEXT);
+	given("RED holds the other L3VNI", holds("RED", 4001));
+	check("another L3VNI in the place of RED's: no route of the first one's route target stays",
+	      importers("198.51.100.0/24") == 0);
+	remote_route(peer, "203.0.113.0/24");
+	check("another L3VNI in the place of RED's: no route of the first one's route target comes in",
+	      importers("203.0.113.0/24") == 0);
+
+	drain(red());
+	bgp_delete(red());
+	remote_route(peer, "203.0.113.128/25");
+	check("RED's instance ended after that, a route of the first L3VNI's route target reads no instance",
+	      !red() && importers("203.0.113.128/25") == 0);
+	drain(base);
+}
+
+int main(int argc, char **argv)
+{
+	model_process_startup();
+	capture.prio_min = LOG_DEBUG;
+	capture.logfn = capture_log;
+	zlog_target_replace(NULL, &capture);
+	debug_command("debug bgp zebra");
+
+	message_cases();
+	connect_cases();
+	log_cases();
+	moved_cases();
+	life_cases();
+	lookup_cases();
+	lost_cases();
+	replaced_cases();
+
+	zlog_target_replace(&capture, NULL);
+	model_committed(NULL);
+	vrf_gone("RED");
+	vrf_gone("GREEN");
+	vrf_gone("BLUE");
+	printf("end.\n");
+	model_process_shutdown();
+	return failed;
+}

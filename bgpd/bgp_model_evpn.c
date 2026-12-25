@@ -39,6 +39,7 @@
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_bd_bind.h"
+#include "bgpd/bgp_evpn_link_bind.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_rd.h"
@@ -182,9 +183,16 @@ struct mevpn_ipvrf {
 	/* rt2-irb-model send resolved: asymmetric-only, the tree's, not zebra's filter */
 	bool asymmetric;
 
-	/* bound: zebra's last L3VNI add of the VRF */
-	bool bound;
-	vni_t bound_l3vni;
+	/*
+	 * The binding to zebra, changed only through the step of
+	 * bgp_evpn_link_bind.h: whether zebra's last add of the L3VNI holds
+	 * and whether the tenant instance has the L3VNI from it. The
+	 * generation of the instance it is published in (0: none). zebra's
+	 * last add (its observation: VRF, MACs, originator, SVI), read only
+	 * to publish it.
+	 */
+	struct bgp_evpn_link_bind_state bind;
+	uint64_t incarnation;
 	vrf_id_t vrf_id;
 	struct ethaddr svi_rmac;
 	struct ethaddr vrr_rmac;
@@ -201,12 +209,6 @@ struct mevpn_ipvrf {
 	bool replay_wanted;
 	/* the id of the request of the IP-VRF's replay asked and not done, 0: none */
 	uint32_t replay_pending;
-	/*
-	 * zebra answered the last replay without the declared L3VNI: it has
-	 * no device of it. Not asked again; zebra sends the L3VNI's add by
-	 * itself when the device comes.
-	 */
-	bool absent;
 };
 
 static int mevpn_ipvrf_cmp(const struct mevpn_ipvrf *a, const struct mevpn_ipvrf *b)
@@ -1064,27 +1066,24 @@ static struct mevpn_ipvrf *mevpn_ipvrf_of(const struct bgp *bgp)
 	return NULL;
 }
 
-/* ip is published: its tenant instance holds the declared L3VNI. */
-static bool mevpn_ipvrf_live(const struct mevpn_ipvrf *ip)
+/*
+ * bgp_vrf runs as its IP-VRF's instance: mevpn_instance_of_vrf() of its
+ * VRF's name for an instance at hand, without a walk of the instances.
+ */
+static bool mevpn_ipvrf_instance_runs(const struct bgp *bgp_vrf)
 {
-	struct bgp *bgp = mevpn_ipvrf_instance(ip);
-
-	return bgp && bgp->l3vni && bgp->l3vni == ip->l3vni;
+	return !CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_AUTO) &&
+	       !CHECK_FLAG(bgp_vrf->flags, BGP_FLAG_DELETE_IN_PROGRESS);
 }
 
 /*
- * ip's local routes withdrawn and its imports uninstalled: the tenant
- * instance gives up its L3VNI. ip stays declared and keeps zebra's binding.
- * For an IP-VRF that ends; one without its RD stays published
- * (mevpn_ipvrf_rd_leave()).
+ * Where an IP-VRF's binding acts: its tenant instance
+ * (mevpn_ipvrf_instance()), NULL while none runs. An entry of the binding
+ * resolves it once, or takes it from a caller that holds it.
  */
-static void mevpn_ipvrf_unpublish(const struct mevpn_ipvrf *ip)
-{
-	struct bgp *bgp = mevpn_ipvrf_instance(ip);
-
-	if (bgp && bgp->l3vni && bgp->vrf_id != VRF_UNKNOWN)
-		bgp_evpn_local_l3vni_del(bgp->l3vni, bgp->vrf_id);
-}
+struct mevpn_ipvrf_at {
+	struct bgp *bgp_vrf;
+};
 
 /* ip holds the index its RD uses, or its RD uses none. */
 static bool mevpn_ipvrf_rd_holds(const struct mevpn_ipvrf *ip)
@@ -1167,56 +1166,157 @@ static void mevpn_ipvrf_reason_set(struct mevpn_ipvrf *ip, enum mevpn_reason rea
 	ip->reason = reason;
 }
 
-/*
- * ip published from zebra's binding: the tenant instance takes the L3VNI,
- * its RD is derived, its routes are originated (none while it has no RD,
- * bgp_evpn_vrf_held_rd()) and its imports installed.
- * The L3 attributes of the RT-2 follow rt2-irb-model send of the tree, so
- * the tree's value goes where zebra's filter went. false where ip cannot be
- * published: no binding of the declared L3VNI, no instance, or an instance
- * of another VRF id than the one zebra bound (a VRF made again).
- */
-static bool mevpn_ipvrf_publish(struct mevpn_ipvrf *ip)
+/* zebra's observation names the VRF of ip's instance: it can be published there. */
+static bool mevpn_ipvrf_fits(const struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at *at)
 {
-	struct bgp *bgp = mevpn_ipvrf_instance(ip);
+	return at->bgp_vrf && at->bgp_vrf->vrf_id != VRF_UNKNOWN &&
+	       at->bgp_vrf->vrf_id == ip->vrf_id;
+}
 
-	if (!ip->bound || ip->bound_l3vni != ip->l3vni || !bgp || bgp->vrf_id == VRF_UNKNOWN ||
-	    bgp->vrf_id != ip->vrf_id)
+/*
+ * ip published from zebra's observation, which fits: the tenant instance
+ * takes the L3VNI, its RD is derived, its routes are originated (none
+ * while it has no RD, bgp_evpn_vrf_held_rd()) and its imports installed.
+ * The L3 attributes of the RT-2 follow rt2-irb-model send of the tree, so
+ * the tree's value goes where zebra's filter went.
+ * The add finds its instance by the VRF id and makes one where it finds
+ * none: it is called only where that id leads to ip's instance. Whether
+ * the instance has the L3VNI from it.
+ */
+static bool mevpn_ipvrf_publish(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at *at)
+{
+	if (bgp_lookup_by_vrf_id(ip->vrf_id) != at->bgp_vrf)
 		return false;
-	bgp_evpn_local_l3vni_add(ip->l3vni, ip->vrf_id, &ip->svi_rmac, &ip->vrr_rmac,
-				 &ip->originator, ip->asymmetric, ip->svi_ifindex,
-				 ip->is_anycast_mac);
-	return true;
+	return bgp_evpn_local_l3vni_add(ip->l3vni, ip->vrf_id, &ip->svi_rmac, &ip->vrr_rmac,
+					&ip->originator, ip->asymmetric, ip->svi_ifindex,
+					ip->is_anycast_mac) == 0;
+}
+
+/* The debug line of an L3VNI that the echo of the full replay ends. */
+static void mevpn_l3vni_gone_log(const struct bgp *bgp_vrf)
+{
+	if (bgp_debug_zebra(NULL))
+		zlog_debug("L3VNI %u of %s gone with the old zebra", bgp_vrf->l3vni,
+			   bgp_vrf->name_pretty);
+}
+
+/* One step of ip's binding, its actions the caller's. */
+static struct bgp_evpn_link_bind_out mevpn_ipvrf_bind_step(struct mevpn_ipvrf *ip,
+							   enum bgp_evpn_link_bind_input input)
+{
+	struct bgp_evpn_link_bind_out out = bgp_evpn_link_bind_step(ip->bind, input);
+
+	assert(!out.refused);
+	ip->bind = out.next;
+	return out;
+}
+
+/* the generation of the instance at, 0: none */
+static uint64_t mevpn_ipvrf_incarnation(const struct mevpn_ipvrf_at *at)
+{
+	return at->bgp_vrf ? at->bgp_vrf->generation : 0;
+}
+
+/*
+ * The first part of every entry of ip's binding that has its instance: an
+ * instance that is not the one the binding is published in (that one
+ * ended) holds nothing of it. zebra's observation stays, it names a VRF.
+ * zebra's connect and the end of a replay do without: they change nothing
+ * the instance has, and the next entry finds the same.
+ */
+static void mevpn_ipvrf_bind_current(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at *at)
+{
+	uint64_t now = mevpn_ipvrf_incarnation(at);
+
+	if (ip->incarnation == now)
+		return;
+	mevpn_ipvrf_bind_step(ip, BGP_EVPN_LINK_IN_NEW_INCARNATION);
+	ip->incarnation = now;
+}
+
+/* ip freed, see mevpn_ipvrf_retire() */
+static void mevpn_ipvrf_free(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at *at);
+
+/*
+ * One input of ip's binding after mevpn_ipvrf_bind_current(), where at
+ * says: the step, then its actions in their order. The outcome of an add
+ * or a delete is stepped at once: the binding is a publication exactly
+ * while the instance holds the L3VNI. The return value is the delete's, 0
+ * without one.
+ */
+static int mevpn_ipvrf_bind_do(struct mevpn_ipvrf *ip, enum bgp_evpn_link_bind_input input,
+			       const struct mevpn_ipvrf_at *at)
+{
+	struct bgp_evpn_link_bind_out out = mevpn_ipvrf_bind_step(ip, input);
+	int ret = 0;
+
+	for (int k = 0; k < out.n; k++) {
+		switch (out.actions[k]) {
+		case BGP_EVPN_LINK_DO_PUBLISH:
+			if (mevpn_ipvrf_publish(ip, at))
+				mevpn_ipvrf_bind_step(ip, BGP_EVPN_LINK_IN_PUBLISHED);
+			break;
+		case BGP_EVPN_LINK_DO_UNPUBLISH:
+			ret = bgp_evpn_local_l3vni_del_bgp(at->bgp_vrf, ip->l3vni);
+			/* a binding that ended takes no outcome */
+			if (input != BGP_EVPN_LINK_IN_RETIRE && at->bgp_vrf->l3vni != ip->l3vni)
+				mevpn_ipvrf_bind_step(ip, BGP_EVPN_LINK_IN_WITHDRAWN);
+			break;
+		case BGP_EVPN_LINK_DO_WANT:
+			ip->replay_wanted = true;
+			break;
+		case BGP_EVPN_LINK_DO_NO_DEVICE:
+			/* only of the end of a replay, mevpn_ipvrf_replay_ended() */
+			break;
+		case BGP_EVPN_LINK_DO_GONE:
+			mevpn_l3vni_gone_log(at->bgp_vrf);
+			break;
+		case BGP_EVPN_LINK_DO_FREE:
+			mevpn_ipvrf_free(ip, at);
+			return ret;
+		}
+	}
+	ip->incarnation = mevpn_ipvrf_incarnation(at);
+	return ret;
+}
+
+/* One input of ip's binding that carries no observation, where at says. */
+static int mevpn_ipvrf_bind(struct mevpn_ipvrf *ip, enum bgp_evpn_link_bind_input input,
+			    const struct mevpn_ipvrf_at *at)
+{
+	mevpn_ipvrf_bind_current(ip, at);
+	return mevpn_ipvrf_bind_do(ip, input, at);
 }
 
 /*
  * ip as its identities allow, with its reason shown: where it is not
- * published, published from its binding, or a replay of it asked where
- * its binding does not serve. An RD conflict keeps it published, without
- * IP prefix routes (mevpn_ipvrf_rd_leave()).
+ * published, published from zebra's observation, or a replay of it asked
+ * where that does not serve. An RD conflict keeps it published, without
+ * IP prefix routes (mevpn_ipvrf_rd_leave()). It acts where at says.
  */
-static void mevpn_ipvrf_evaluate(struct mevpn_ipvrf *ip)
+static void mevpn_ipvrf_evaluate(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at *at)
 {
-	enum mevpn_reason reason = mevpn_ipvrf_check(ip);
-
-	mevpn_ipvrf_reason_set(ip, reason);
-	if (mevpn_ipvrf_live(ip))
-		return;
-	if (!mevpn_ipvrf_publish(ip) && !ip->absent)
-		ip->replay_wanted = true;
+	mevpn_ipvrf_bind_current(ip, at);
+	mevpn_ipvrf_reason_set(ip, mevpn_ipvrf_check(ip));
+	mevpn_ipvrf_bind_do(ip,
+			    bgp_evpn_link_bind_observed(ip->bind.bind) && mevpn_ipvrf_fits(ip, at)
+				    ? BGP_EVPN_LINK_IN_REVALIDATE_FIT
+				    : BGP_EVPN_LINK_IN_REVALIDATE_UNFIT,
+			    at);
 }
 
 /*
  * A replay of ip ended (its own, or a full one that ip asked nothing
- * beside): its add precedes the DONE, so without a binding of the declared
- * L3VNI zebra has no device of it.
+ * beside): its add precedes the DONE, so without an observation zebra has
+ * no device of the declared L3VNI. Not asked again: zebra sends the add by
+ * itself when the device comes.
  */
 static void mevpn_ipvrf_replay_ended(struct mevpn_ipvrf *ip, const char *what, uint32_t id)
 {
-	if (ip->bound && ip->bound_l3vni == ip->l3vni)
-		return;
-	ip->absent = true;
-	if (BGP_DEBUG(zebra, ZEBRA))
+	struct bgp_evpn_link_bind_out out = mevpn_ipvrf_bind_step(ip, BGP_EVPN_LINK_IN_NONE);
+
+	/* its one action is BGP_EVPN_LINK_DO_NO_DEVICE */
+	if (out.n && BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("EVPN %s %u: IP-VRF VNI %u done, zebra has no device of it", what, id,
 			   ip->l3vni);
 }
@@ -1247,9 +1347,8 @@ static void mevpn_ipvrf_request(struct mevpn_ipvrf *ip)
  * grant of its index): the RD left, the auto RD derived and moved with
  * the instance's own settings, entered.
  */
-static void mevpn_ipvrf_rd_bind(struct mevpn_ipvrf *ip)
+static void mevpn_ipvrf_rd_bind(struct mevpn_ipvrf *ip, struct bgp *bgp_vrf)
 {
-	struct bgp *bgp_vrf = mevpn_ipvrf_instance(ip);
 	struct bgp_evpn_vrf_want want;
 	struct prefix_rd prd_was;
 
@@ -1272,6 +1371,7 @@ static void mevpn_ipvrf_rd_bind(struct mevpn_ipvrf *ip)
 static void mevpn_retry(struct event *event)
 {
 	struct bgp *base = mevpn_base();
+	struct mevpn_ipvrf_at ip_at;
 	struct mevpn_ipvrf *ip;
 	struct mevpn_at at;
 	struct mevpn_bd *bd;
@@ -1285,8 +1385,9 @@ static void mevpn_retry(struct event *event)
 		mevpn_evaluate(bd, &at);
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
-		mevpn_ipvrf_rd_bind(ip);
-		mevpn_ipvrf_evaluate(ip);
+		ip_at.bgp_vrf = mevpn_ipvrf_instance(ip);
+		mevpn_ipvrf_rd_bind(ip, ip_at.bgp_vrf);
+		mevpn_ipvrf_evaluate(ip, &ip_at);
 	}
 	frr_each (mevpn_bds, &mevpn.bds, bd)
 		if (bd->replay_wanted)
@@ -2059,14 +2160,18 @@ struct evpn_domain_status bgp_model_evpn_domain_status(const struct bgp_evpn_dom
  */
 static void mevpn_ipvrf_retire(struct mevpn_ipvrf *ip)
 {
-	struct bgp *bgp_vrf = mevpn_ipvrf_instance(ip);
+	struct mevpn_ipvrf_at at = { .bgp_vrf = mevpn_ipvrf_instance(ip) };
 
-	mevpn_ipvrf_unpublish(ip);
+	mevpn_ipvrf_bind(ip, BGP_EVPN_LINK_IN_RETIRE, &at);
+}
+
+static void mevpn_ipvrf_free(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at *at)
+{
 	mevpn_ipvrf_claim_release(ip);
 	mevpn_ipvrfs_del(&mevpn_ipvrfs_list, ip);
 	mevpn_ipvrfs_l3vni_del(&mevpn_ipvrfs_by_l3vni, ip);
-	if (bgp_vrf)
-		mevpn_ipvrf_settings_apply(bgp_vrf, NULL, NULL, NULL);
+	if (at->bgp_vrf)
+		mevpn_ipvrf_settings_apply(at->bgp_vrf, NULL, NULL, NULL);
 	XFREE(MTYPE_BGP_MODEL_EVPN_IPVRF, ip);
 }
 
@@ -2252,6 +2357,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	struct bgp_evpn_vni_want want;
 	struct mevpn_decl *decls, *d;
 	struct mevpn_ipdecl *ipdecls, *ipd;
+	struct mevpn_ipvrf_at ip_at;
 	struct mevpn_ipvrf *ip;
 	struct prefix_rd prd_was;
 	struct bgp *bgp_vrf;
@@ -2329,7 +2435,9 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 			ip->rd_held = true;
 			mevpn_ipvrfs_add(&mevpn_ipvrfs_list, ip);
 			mevpn_ipvrfs_l3vni_add(&mevpn_ipvrfs_by_l3vni, ip);
-			ip->replay_wanted = true;
+			/* published in no instance yet: its first evaluation finds one */
+			ip_at.bgp_vrf = NULL;
+			mevpn_ipvrf_bind_do(ip, BGP_EVPN_LINK_IN_MADE, &ip_at);
 		}
 		mevpn_rd_parse(ipd->entry, ipd->l3vni, base->asnotation, &ip->rd_auto, &ip->prd,
 			       ip->rd_pretty, sizeof(ip->rd_pretty), &ip->want_index);
@@ -2373,7 +2481,8 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 		mevpn_ipvrf_rd_leave(ip, bgp_vrf, &prd_was);
 		mevpn_ipvrf_settings_apply(bgp_vrf, ip, ipd->vrf_node, ipd->entry);
 		mevpn_ipvrf_rd_enter(ip, bgp_vrf, &prd_was);
-		mevpn_ipvrf_evaluate(ip);
+		ip_at.bgp_vrf = bgp_vrf;
+		mevpn_ipvrf_evaluate(ip, &ip_at);
 	}
 	darr_free(ipdecls);
 	mevpn_apply_end();
@@ -2425,14 +2534,14 @@ void bgp_model_evpn_router_id_changed(struct bgp *bgp)
 		mevpn_evaluate(bd, &at);
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
-		struct bgp *bgp_vrf = mevpn_ipvrf_instance(ip);
+		struct mevpn_ipvrf_at at = { .bgp_vrf = mevpn_ipvrf_instance(ip) };
 
-		if (bgp_vrf)
-			mevpn_ipvrf_rd_leave(ip, bgp_vrf, &prd_was);
+		if (at.bgp_vrf)
+			mevpn_ipvrf_rd_leave(ip, at.bgp_vrf, &prd_was);
 		else
 			mevpn_ipvrf_rd_follow(ip);
 		ip->rd_held = mevpn_ipvrf_rd_holds(ip);
-		mevpn_ipvrf_evaluate(ip);
+		mevpn_ipvrf_evaluate(ip, &at);
 	}
 	/*
 	 * The replays of the objects that may go live: inside a commit after
@@ -2684,7 +2793,7 @@ void bgp_model_evpn_zebra_connected(void)
 	 * A binding is the word of the zebra that gave it: what the new zebra
 	 * holds comes with the full replay and binds again. Kept, a binding
 	 * of a device that went while zebra was away would publish its
-	 * object again at the next evaluation (mevpn_ipvrf_publish()); an
+	 * object again at the next evaluation; an
 	 * object that is not live until the replay's add asks for its replay
 	 * (mevpn_ipvrf_evaluate()), and the full replay answers it.
 	 */
@@ -2702,8 +2811,7 @@ void bgp_model_evpn_zebra_connected(void)
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
 		ip->replay_wanted = false;
 		ip->replay_pending = 0;
-		ip->bound = false;
-		ip->absent = false;
+		mevpn_ipvrf_bind_step(ip, BGP_EVPN_LINK_IN_ZEBRA_UP);
 	}
 	/* EVPN off: asked when it goes on */
 	mevpn_request_all();
@@ -2763,7 +2871,7 @@ int bgp_model_evpn_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 {
 	struct vrf *vrf = vrf_lookup_by_id(vrf_id);
 	struct mevpn_ipvrf *ip = vrf ? mevpn_ipvrf_find(vrf->name) : NULL;
-	enum mevpn_reason reason;
+	struct mevpn_ipvrf_at at;
 
 	if (!ip || !mevpn.on || ip->l3vni != l3vni) {
 		if (BGP_DEBUG(zebra, ZEBRA))
@@ -2773,24 +2881,25 @@ int bgp_model_evpn_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 						  : "no IP-VRF is declared");
 		return 0;
 	}
-	ip->bound = true;
-	ip->absent = false;
-	ip->bound_l3vni = l3vni;
+	at.bgp_vrf = mevpn_ipvrf_instance(ip);
+	mevpn_ipvrf_bind_current(ip, &at);
 	ip->vrf_id = vrf_id;
 	ip->svi_rmac = *svi_rmac;
 	ip->vrr_rmac = *vrr_rmac;
 	ip->originator = *originator;
 	ip->svi_ifindex = svi_ifindex;
 	ip->is_anycast_mac = is_anycast_mac;
-	reason = mevpn_ipvrf_check(ip);
-	mevpn_ipvrf_reason_set(ip, reason);
+	mevpn_ipvrf_reason_set(ip, mevpn_ipvrf_check(ip));
 	/*
 	 * Published, or published again with what changed (the Router's MAC,
 	 * the SVI); without its RD it imports and originates nothing. Without
 	 * its tenant instance (the commit that makes it is not applied yet)
-	 * the apply publishes it from this binding.
+	 * the apply publishes it from this observation.
 	 */
-	mevpn_ipvrf_publish(ip);
+	mevpn_ipvrf_bind_do(ip,
+			    mevpn_ipvrf_fits(ip, &at) ? BGP_EVPN_LINK_IN_ADD_FIT
+						      : BGP_EVPN_LINK_IN_ADD_UNFIT,
+			    &at);
 	return 0;
 }
 
@@ -2799,6 +2908,7 @@ int bgp_model_evpn_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 	struct bgp *bgp = bgp_lookup_by_vrf_id(vrf_id);
 	struct vrf *vrf = vrf_lookup_by_id(vrf_id);
 	struct mevpn_ipvrf *ip = NULL;
+	struct mevpn_ipvrf_at at;
 
 	if (bgp)
 		ip = mevpn_ipvrf_of(bgp);
@@ -2810,23 +2920,49 @@ int bgp_model_evpn_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 				   vrf_id_to_name(vrf_id), l3vni);
 		return 0;
 	}
-	if (ip->bound && ip->bound_l3vni == l3vni)
-		ip->bound = false;
-	/* a late delete of an L3VNI the instance no longer holds acts on nothing */
+	if (ip->l3vni == l3vni) {
+		at.bgp_vrf = bgp && mevpn_ipvrf_instance_runs(bgp) ? bgp : mevpn_ipvrf_instance(ip);
+		if (bgp && at.bgp_vrf == bgp)
+			return mevpn_ipvrf_bind(ip, BGP_EVPN_LINK_IN_DEL_FIT, &at);
+		mevpn_ipvrf_bind(ip, BGP_EVPN_LINK_IN_DEL_UNFIT, &at);
+	}
+	/*
+	 * An L3VNI that is no publication of ip; a late delete of one the
+	 * instance no longer holds acts on nothing.
+	 */
 	if (!bgp || bgp->l3vni != l3vni)
 		return 0;
-	return bgp_evpn_local_l3vni_del(l3vni, vrf_id);
+	return bgp_evpn_local_l3vni_del_bgp(bgp, l3vni);
 }
 
 void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf)
 {
-	struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
+	struct mevpn_ipvrf *ip = mevpn_ipvrf_instance_runs(bgp_vrf) ? mevpn_ipvrf_of(bgp_vrf)
+								    : NULL;
+	struct mevpn_ipvrf_at at = { .bgp_vrf = bgp_vrf };
 
-	/* zebra's binding names the VRF's id: it goes with it */
+	/* zebra's observation names the VRF's id: it goes with it */
 	if (ip)
-		ip->bound = false;
-	if (bgp_vrf->l3vni && bgp_vrf->vrf_id != VRF_UNKNOWN)
-		bgp_evpn_local_l3vni_del(bgp_vrf->l3vni, bgp_vrf->vrf_id);
+		mevpn_ipvrf_bind(ip, BGP_EVPN_LINK_IN_AWAY, &at);
+	else if (bgp_vrf->l3vni)
+		bgp_evpn_local_l3vni_del_bgp(bgp_vrf, bgp_vrf->l3vni);
+}
+
+void bgp_model_evpn_ipvrf_synced(struct bgp *bgp_vrf)
+{
+	struct mevpn_ipvrf *ip = mevpn_ipvrf_instance_runs(bgp_vrf) ? mevpn_ipvrf_of(bgp_vrf)
+								    : NULL;
+	struct mevpn_ipvrf_at at = { .bgp_vrf = bgp_vrf };
+	vrf_id_t vrf_id = bgp_vrf->vrf_id;
+	vni_t l3vni = bgp_vrf->l3vni;
+
+	/* the withdrawal acts on the instance, whatever its VRF id leads to */
+	if (ip)
+		mevpn_ipvrf_bind(ip, BGP_EVPN_LINK_IN_SYNC, &at);
+	else
+		mevpn_l3vni_gone_log(bgp_vrf);
+	/* then as zebra's delete of the L3VNI: the observation ends where the id leads to it */
+	bgp_model_evpn_l3vni_del(l3vni, vrf_id);
 }
 
 void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf)
