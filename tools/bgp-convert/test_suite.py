@@ -11,6 +11,7 @@ per-daemon files. No FRR, no daemon.
 import ast
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1231,12 +1232,22 @@ def test_a_suite_without_bgp_loses_its_frr_lines(tmp_path):
     assert sres.written["r2/frr.conf"] == "hostname r2\n"
 
 
+BGPD = "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
+
+
+def _profile_refusals(refusals):
+    "The reasons of refusals that the profiles of a router's files differ."
+    return [r[3] for r in refusals if r[3].startswith(suite.PROFILES_DIFFER)]
+
+
 def test_the_frr_lines_of_daemon_files_go_into_the_section_of_zebra_conf(tmp_path):
+    """Every daemon file of the router runs with datacenter: the section of
+    zebra.conf sets it, the lines go."""
     sres = _tree(
         tmp_path,
         {
-            "r1/zebra.conf": "frr version 9.1\ninterface r1-eth0\n",
-            "r1/bgpd.conf": "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n",
+            "r1/zebra.conf": "frr version 9.1\nfrr defaults datacenter\ninterface r1-eth0\n",
+            "r1/bgpd.conf": "frr defaults datacenter\n" + BGPD,
             "r1/ospfd.conf": "frr defaults datacenter\nrouter ospf\n",
         },
     )
@@ -1246,6 +1257,48 @@ def test_the_frr_lines_of_daemon_files_go_into_the_section_of_zebra_conf(tmp_pat
     assert head.startswith("interface r1-eth0\n") and "frr " not in head, head
     assert doc["frr-defaults:defaults"] == DATACENTER
     assert "frr-services:services" in doc
+
+
+def test_a_profile_in_one_daemon_file_is_refused(tmp_path):
+    """Classic daemons read only their own file: ospfd.conf's datacenter
+    leaves bgpd and zebra at traditional. One profile for the router would
+    change what bgpd runs with, so the conversion is refused and names
+    every file with the profile it runs with."""
+    for bgpd in ("", BGPD):
+        files = {
+            "r1/zebra.conf": "interface r1-eth0\n",
+            "r1/ospfd.conf": "frr defaults datacenter\nrouter ospf\n",
+        }
+        if bgpd:
+            files["r1/bgpd.conf"] = bgpd
+        sres = _tree(tmp_path / str(len(bgpd)), files)
+        refusals = sres.refusals if bgpd else sres.policy_only.refusals
+        named = ", ".join(
+            "%s %s" % (rel, "datacenter" if "ospfd" in rel else "traditional")
+            for rel in sorted(files)
+        )
+        assert _profile_refusals(refusals) == [
+            "%s: %s" % (suite.PROFILES_DIFFER, named)
+        ], refusals
+        assert sres.written == {}
+
+
+def test_daemon_files_that_all_run_traditional_convert(tmp_path):
+    """An explicit traditional in one file and none in the others is one
+    profile: the conversion goes on and sets no leaf."""
+    for bgpd in ("", BGPD):
+        files = {
+            "r1/zebra.conf": "frr defaults traditional\ninterface r1-eth0\n",
+            "r1/ospfd.conf": "router ospf\n",
+        }
+        if bgpd:
+            files["r1/bgpd.conf"] = bgpd
+        sres = _tree(tmp_path / str(len(bgpd)), files)
+        refusals = sres.refusals if bgpd else sres.policy_only.refusals
+        assert refusals == [], refusals
+        head, doc = suite.conffile.split_section(sres.written["r1/zebra.conf"])
+        assert "frr " not in head, head
+        assert "frr-defaults:defaults" not in (doc or {}), doc
 
 
 def test_daemon_files_that_choose_different_profiles_are_refused(tmp_path):
@@ -1258,11 +1311,9 @@ def test_daemon_files_that_choose_different_profiles_are_refused(tmp_path):
             files["r1/bgpd.conf"] = bgpd
         sres = _tree(tmp_path / str(len(bgpd)), files)
         refusals = sres.refusals if bgpd else sres.policy_only.refusals
-        assert [r[3] for r in refusals] == [suite.PROFILES_DIFFER], refusals
+        assert len(_profile_refusals(refusals)) == 1, refusals
+        assert [r for r in refusals if r[3] not in _profile_refusals(refusals)] == []
         assert sres.written == {}
-
-
-BGPD = "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
 
 
 def _zebra_profile(sres):
@@ -1273,7 +1324,7 @@ def _zebra_profile(sres):
 
 def test_the_section_profile_of_bgpd_conf_goes_into_zebra_conf(tmp_path):
     files = {
-        "r1/zebra.conf": "interface r1-eth0\n",
+        "r1/zebra.conf": "frr defaults datacenter\ninterface r1-eth0\n",
         "r1/bgpd.conf": suite.conffile.with_section(
             BGPD, {"frr-defaults:defaults": DATACENTER}
         ),
@@ -1286,21 +1337,20 @@ def test_the_section_profile_of_bgpd_conf_goes_into_zebra_conf(tmp_path):
 def test_a_section_decides_for_its_file_before_files_are_compared(tmp_path):
     """The section of a file follows the file's lines: zebra.conf's
     traditional line is overridden by its datacenter section, which agrees
-    with ospfd.conf's datacenter line. An empty defaults container sets
-    nothing, the line decides."""
+    with the datacenter lines of the other files. An empty defaults
+    container sets nothing, the line decides."""
     for zsection in (DATACENTER, {}):
         for bgpd in ("", BGPD):
             files = {
                 "r1/zebra.conf": suite.conffile.with_section(
-                    "frr defaults traditional\ninterface r1-eth0\n"
-                    if zsection
-                    else "interface r1-eth0\n",
+                    "frr defaults %s\ninterface r1-eth0\n"
+                    % ("traditional" if zsection else "datacenter"),
                     {"frr-defaults:defaults": zsection},
                 ),
                 "r1/ospfd.conf": "frr defaults datacenter\nrouter ospf\n",
             }
             if bgpd:
-                files["r1/bgpd.conf"] = bgpd
+                files["r1/bgpd.conf"] = "frr defaults datacenter\n" + bgpd
             sres = _tree(tmp_path / ("%d-%d" % (len(zsection), len(bgpd))), files)
             refusals = sres.refusals if bgpd else sres.policy_only.refusals
             assert refusals == [], (zsection, bgpd, refusals)
@@ -1320,7 +1370,7 @@ def test_a_section_profile_against_another_files_line_is_refused(tmp_path):
             files["r1/bgpd.conf"] = bgpd
         sres = _tree(tmp_path / str(len(bgpd)), files)
         refusals = sres.refusals if bgpd else sres.policy_only.refusals
-        assert [r[3] for r in refusals] == [suite.PROFILES_DIFFER], refusals
+        assert len(_profile_refusals(refusals)) == 1, refusals
         assert sres.written == {}
 
 
@@ -1344,3 +1394,65 @@ def test_frr_lines_in_a_file_whose_pairing_is_not_known_are_refused(tmp_path):
     assert [r[:2] + r[3:4] for r in sres.policy_only.refusals] == [
         ("r1/ospfd_v2.conf", 0, suite.UNPAIRED_PROFILE)
     ]
+
+
+# A section that a reader of policy does not take whole: a member named
+# with its module and a list keyed by its components.
+KEPT_SECTION = """{
+  "frr-route-map:lib": {
+    "frr-route-map:route-map": [
+      {"name":"R","entry":[{"sequence":10,"action":"permit"}]}
+    ]
+  },
+  "frr-bgp-policy:bgp-policy": {
+    "community-alias": [
+      {"global-admin":65001,"local-admin":7,"alias":"BLUE"}
+    ]
+  }
+}
+"""
+
+
+PROFILE_MEMBER = re.compile(r'\s*"frr-defaults:defaults"\s*:\s*\{[^{}]*\}\s*,?')
+
+
+def _profile_set_in_place(old_body, new_text):
+    """The section of new_text is old_body with only the profile leaf set:
+    without their defaults member both are the same text, and the member
+    of new_text sets datacenter."""
+    _, new_body, _ = suite.conffile.split_text(new_text)
+    assert new_body is not None, new_text
+    assert PROFILE_MEMBER.sub("", new_body) == PROFILE_MEMBER.sub("", old_body), (
+        old_body,
+        new_body,
+    )
+    assert json.loads(new_body).get("frr-defaults:defaults") == DATACENTER, new_body
+
+
+def test_a_section_only_given_the_profile_keeps_its_modules(tmp_path):
+    """A router without BGP whose only conversion is its frr defaults line:
+    the section is not read back through the policy reader, every byte of
+    it stays and the profile leaf is set in place, in an integrated and in
+    a per-daemon file, with and without an empty defaults container."""
+    empty = KEPT_SECTION.replace("{\n", '{\n  "frr-defaults:defaults": {},\n', 1)
+    for n, body in enumerate((KEPT_SECTION, empty)):
+        text = "frr defaults datacenter\nhostname r1\n!\nyang-config json\n" + body
+        sres = _tree(
+            tmp_path / ("i%d" % n), {"r1/frr.conf": text}, START_PROGRAM + "    pass\n"
+        )
+        assert sres.policy_only.refusals == [] and sres.refusals == [], sres.refusals
+        out = sres.written["r1/frr.conf"]
+        assert out.startswith("hostname r1\n") and "frr " not in out, out
+        _profile_set_in_place(body, out)
+
+        sres = _tree(
+            tmp_path / ("d%d" % n),
+            {
+                "r1/zebra.conf": text.replace("hostname", "interface"),
+                "r1/ospfd.conf": "frr defaults datacenter\nrouter ospf\n",
+            },
+        )
+        assert sres.policy_only.refusals == [], sres.policy_only.refusals
+        out = sres.written["r1/zebra.conf"]
+        assert "frr " not in out, out
+        _profile_set_in_place(body, out)

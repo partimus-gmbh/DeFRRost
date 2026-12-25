@@ -3088,7 +3088,7 @@ module frr-zebra {
            through the default route ('ip nht resolve-via-default').
            Profile default: traditional true, datacenter false. Unset, the
            VRF follows the active profile, also when the profile
-           changes.";
+           changes ('default ip nht resolve-via-default' unsets it).";
       }
 
       leaf ipv6-resolve-via-default {
@@ -3104,7 +3104,7 @@ module frr-zebra {
            through the default route ('ipv6 nht resolve-via-default').
            Profile default: traditional true, datacenter false. Unset, the
            VRF follows the active profile, also when the profile
-           changes.";
+           changes ('default ipv6 nht resolve-via-default' unsets it).";
       }
 
       container table-range {

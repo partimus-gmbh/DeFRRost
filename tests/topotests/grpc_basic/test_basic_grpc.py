@@ -402,6 +402,67 @@ def test_get_path_of_several_nodes(tgen):
     assert sorted(names) == ["lo", "r1-eth0"], output
 
 
+LOCAL_ENTRY = (
+    "/frr-routing:routing/control-plane-protocols/control-plane-protocol"
+    "[type='frr-routing:routing-protocol'][name='%s'][vrf='default']"
+)
+PROFILE_LOAD = 'LOAD,{"frr-defaults:defaults":{"profile":"frr-defaults:datacenter"}}'
+
+
+def candidate_codes(router, actions):
+    "The status code of each action of one gRPC client of zebra, in order."
+    output = run_grpc_client(router, GRPCP_ZEBRA, actions)
+    return [line.split(": ", 1)[1] for line in output.splitlines() if ": " in line]
+
+
+def test_prepared_candidate_is_frozen(tgen):
+    """A candidate with a prepared transaction takes no change until the
+    transaction ends: neither an edit nor a load nor an update. The profile
+    is mgmtd's, so a transaction holding it does not prepare, and a load
+    after the prepare cannot bring it in past that check."""
+    r1 = tgen.gears["r1"]
+    codes = candidate_codes(r1, ["CANDIDATE", PROFILE_LOAD, "COMMIT,prepare"])
+    assert codes[:2] == ["OK", "OK"] and codes[2] != "OK", codes
+
+    codes = candidate_codes(
+        r1,
+        [
+            "CANDIDATE",
+            "EDIT,%s," % (LOCAL_ENTRY % "first"),
+            "COMMIT,prepare",
+            PROFILE_LOAD,
+            "EDIT,%s," % (LOCAL_ENTRY % "second"),
+            "UPDATE",
+            "COMMIT,abort",
+            "UPDATE",
+        ],
+    )
+    refused = "FAILED_PRECONDITION"
+    assert codes == ["OK", "OK", "OK", refused, refused, refused, "OK", "OK"], codes
+    profile = r1.vtysh_cmd("show mgmt get-data /frr-defaults:defaults json")
+    assert "datacenter" not in profile, profile
+
+
+def test_applied_candidate_takes_changes(tgen):
+    """A transaction ends with its abort or its apply: the candidate then
+    takes changes again, and a new transaction prepares."""
+    r1 = tgen.gears["r1"]
+    codes = candidate_codes(
+        r1,
+        [
+            "CANDIDATE",
+            "EDIT,%s," % (LOCAL_ENTRY % "third"),
+            "COMMIT,prepare",
+            "COMMIT,apply",
+            "UPDATE",
+            "EDIT,%s," % (LOCAL_ENTRY % "fourth"),
+            "COMMIT,prepare",
+            "COMMIT,abort",
+        ],
+    )
+    assert codes == ["OK"] * 8, codes
+
+
 def test_shutdown_checks(tgen):
     # Start a process rnuning that will fetch bunches of data then shut the routers down
     # and check for cores.

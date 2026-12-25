@@ -149,6 +149,44 @@ class GRPCClient:
             result += str(r.data.data)
         return result
 
+    def call(self, name, request):
+        "Call the RPC name: its status code name and the response or None."
+        try:
+            return "OK", getattr(self.stub, name)(request)
+        except grpc.RpcError as error:
+            logging.debug("%s: %s", name, error)
+            return error.code().name, None
+
+    def create_candidate(self):
+        code, reply = self.call(
+            "CreateCandidate", frr_northbound_pb2.CreateCandidateRequest()
+        )
+        return code, reply.candidate_id if reply else None
+
+    def edit_candidate(self, candidate, path, value):
+        request = frr_northbound_pb2.EditCandidateRequest(candidate_id=candidate)
+        request.update.append(frr_northbound_pb2.PathValue(path=path, value=value))
+        return self.call("EditCandidate", request)[0]
+
+    def load_to_candidate(self, candidate, data, encoding):
+        request = frr_northbound_pb2.LoadToCandidateRequest(
+            candidate_id=candidate,
+            type=frr_northbound_pb2.LoadToCandidateRequest.MERGE,
+            config=frr_northbound_pb2.DataTree(encoding=encoding, data=data),
+        )
+        return self.call("LoadToCandidate", request)[0]
+
+    def update_candidate(self, candidate):
+        request = frr_northbound_pb2.UpdateCandidateRequest(candidate_id=candidate)
+        return self.call("UpdateCandidate", request)[0]
+
+    def commit(self, candidate, phase):
+        request = frr_northbound_pb2.CommitRequest(
+            candidate_id=candidate,
+            phase=frr_northbound_pb2.CommitRequest.Phase.Value(phase.upper()),
+        )
+        return self.call("Commit", request)[0]
+
 
 def next_action(action_list=None):
     "Get next action from list or STDIN"
@@ -180,7 +218,10 @@ def main(*args):
     parser.add_argument(
         "actions",
         nargs="*",
-        help="GETCAP|GET,xpath|GET-CONFIG-DEFAULTS,xpath|HEALTH,service",
+        help="GETCAP|GET,xpath|GET-CONFIG-DEFAULTS,xpath|HEALTH,service|"
+        "CANDIDATE|EDIT,xpath,value|LOAD,json|UPDATE|COMMIT,phase: the"
+        " candidate actions act on the candidate CANDIDATE created last and"
+        " print the status code",
     )
     args = parser.parse_args(*args)
 
@@ -196,6 +237,7 @@ def main(*args):
     encoding = frr_northbound_pb2.XML if args.xml else frr_northbound_pb2.JSON
 
     c = GRPCClient(args.server, args.port)
+    candidate = None
 
     for action in next_action(args.actions):
         action_lower = action.casefold()
@@ -230,6 +272,20 @@ def main(*args):
             _, xpath = action.split(",", 1)
             logging.debug("Get State XPath: %s", xpath)
             print(c.get(xpath, encoding, gtype=frr_northbound_pb2.GetRequest.STATE))
+        elif action_lower == "candidate":
+            code, candidate = c.create_candidate()
+            print("CANDIDATE: %s" % code)
+        elif action_lower.startswith("edit,"):
+            _, xpath, value = action.split(",", 2)
+            print("EDIT: %s" % c.edit_candidate(candidate, xpath, value))
+        elif action_lower.startswith("load,"):
+            _, data = action.split(",", 1)
+            print("LOAD: %s" % c.load_to_candidate(candidate, data, encoding))
+        elif action_lower == "update":
+            print("UPDATE: %s" % c.update_candidate(candidate))
+        elif action_lower.startswith("commit,"):
+            _, phase = action.split(",", 1)
+            print("COMMIT %s: %s" % (phase.upper(), c.commit(candidate, phase)))
         elif action_lower.startswith("health"):
             # Check health status - preserve case for service name
             if "," in action:

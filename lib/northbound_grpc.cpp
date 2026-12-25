@@ -677,6 +677,20 @@ grpc::Status HandleUnaryDeleteCandidate(
 	return grpc::Status::OK;
 }
 
+/*
+ * A prepared transaction applies its candidate as a whole: a change to the
+ * candidate between the prepare and the apply would reach running past
+ * what the prepare validated and refused. Every call that changes a
+ * candidate is refused while it has one.
+ */
+static grpc::Status candidate_frozen(const struct candidate *candidate)
+{
+	if (candidate->transaction)
+		return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+				    "candidate is in the middle of a transaction");
+	return grpc::Status::OK;
+}
+
 grpc::Status HandleUnaryUpdateCandidate(
 	UnaryRpcState<frr::UpdateCandidateRequest, frr::UpdateCandidateResponse>
 		*tag)
@@ -692,10 +706,9 @@ grpc::Status HandleUnaryUpdateCandidate(
 	if (!candidate)
 		return grpc::Status(grpc::StatusCode::NOT_FOUND,
 				    "candidate configuration not found");
-	if (candidate->transaction)
-		return grpc::Status(
-			grpc::StatusCode::FAILED_PRECONDITION,
-			"candidate is in the middle of a transaction");
+	grpc::Status frozen = candidate_frozen(candidate);
+	if (!frozen.ok())
+		return frozen;
 	if (nb_candidate_update(candidate->config) != NB_OK)
 		return grpc::Status(grpc::StatusCode::INTERNAL,
 				    "failed to update candidate configuration");
@@ -717,6 +730,9 @@ grpc::Status HandleUnaryEditCandidate(
 	if (!candidate)
 		return grpc::Status(grpc::StatusCode::NOT_FOUND,
 				    "candidate configuration not found");
+	grpc::Status frozen = candidate_frozen(candidate);
+	if (!frozen.ok())
+		return frozen;
 
 	struct nb_config *candidate_tmp = nb_config_dup(candidate->config);
 
@@ -766,6 +782,9 @@ grpc::Status HandleUnaryLoadToCandidate(
 	if (!candidate)
 		return grpc::Status(grpc::StatusCode::NOT_FOUND,
 				    "candidate configuration not found");
+	grpc::Status frozen = candidate_frozen(candidate);
+	if (!frozen.ok())
+		return frozen;
 
 	struct lyd_node *dnode = dnode_from_data_tree(&config, true);
 	if (!dnode)
@@ -851,10 +870,14 @@ HandleUnaryCommit(UnaryRpcState<frr::CommitRequest, frr::CommitResponse> *tag)
 		grpc_debug("`-> Performing ABORT");
 		nb_candidate_commit_abort(candidate->transaction, errmsg,
 					  sizeof(errmsg));
+		/* the abort freed the transaction */
+		candidate->transaction = NULL;
 		break;
 	case frr::CommitRequest::APPLY:
 		grpc_debug("`-> Performing APPLY");
 		nb_candidate_commit_apply(candidate->transaction, errmsg, sizeof(errmsg));
+		/* the apply freed the transaction */
+		candidate->transaction = NULL;
 		break;
 	case frr::CommitRequest::ALL:
 		grpc_debug("`-> Performing ALL");

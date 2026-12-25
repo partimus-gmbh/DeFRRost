@@ -257,7 +257,7 @@ int mdcli_cmd_rollback(struct mdcli_session *s, struct mdcli_word *w, int n)
 	struct nb_config *candidate = mdcli_candidate(), *backup;
 	struct lyd_node *tree = NULL;
 	const char *path, *cmtid;
-	char errmsg[BUFSIZ];
+	char errmsg[BUFSIZ], what[64];
 	unsigned long slot;
 	char *end;
 
@@ -282,6 +282,12 @@ int mdcli_cmd_rollback(struct mdcli_session *s, struct mdcli_word *w, int n)
 		lyd_free_all(tree);
 		vty_out(s->vty, "%% The commit %s does not parse:\n%s\n", cmtid,
 			yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
+		return CMD_WARNING;
+	}
+	snprintfrr(what, sizeof(what), "The commit %s", cmtid);
+	if (yang_config_holds_default(tree, what, errmsg, sizeof(errmsg))) {
+		lyd_free_all(tree);
+		vty_out(s->vty, "%% %s\n", errmsg);
 		return CMD_WARNING;
 	}
 

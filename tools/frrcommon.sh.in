@@ -158,6 +158,8 @@ profile_chosen() {
 # configuration. A setting that used to choose it at the start fails the
 # start, so that a router never comes up with another profile than meant.
 # On a Cumulus system, a configuration must have chosen (profile_chosen()).
+# A command that starts daemons checks first, before it stops any: status
+# and stop list and reach the daemons whatever the setting.
 profile_check() {
 	local was
 
@@ -178,7 +180,6 @@ daemon_prep() {
 	local daemon inst cfg
 	daemon="$1"
 	inst="$2"
-	profile_check || return 1
 	[ "$daemon" = "watchfrr" ] && return 0
 	[ -x "$D_PATH/$daemon" ] || {
 		log_failure_msg "cannot start $daemon${inst:+ (instance $inst)}: daemon binary not installed"
@@ -211,6 +212,7 @@ daemon_start() {
 	eval daemon_max_fds="\$MAX_${daemon_uc}_FDS"
 	[ "$daemon_max_fds" = "" ] && daemon_max_fds="$MAX_FDS"
 	[ "$daemon_max_fds" != "" ] && ulimit -n "$daemon_max_fds" > /dev/null 2> /dev/null
+	profile_check || return 1
 	daemon_prep "$daemon" "$inst" || return 1
 	if test ! -d "$V_PATH"; then
 		install -g "$FRR_GROUP" -o "$FRR_USER" -m "$FRR_CONFIG_MODE" -d "$V_PATH"
@@ -410,6 +412,10 @@ frrcommon_main() {
 
 	cmd="$1"
 	shift
+
+	case "$cmd" in
+	start|restart) profile_check || return 1;;
+	esac
 
 	if [ "$1" = "all" ] || [ -z "$1" ]; then
 		case "$cmd" in

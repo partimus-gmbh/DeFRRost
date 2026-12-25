@@ -355,22 +355,27 @@ def edits_refused(node, edits, message, roots, unchanged=None):
 FE_CLIENT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "fe_client.py")
 
 
-def _native_edit(node, op, xpath, data):
-    """One native edit of running at xpath with data (a dict, None for
-    remove and delete): fe_client's exit status and output."""
-    cmd = "%s --edit %s %s" % (FE_CLIENT, op, shlex.quote(xpath))
+def _native_edit(node, op, xpath, data, fmt="json"):
+    """One native edit of running at xpath with data (a dict, or with fmt
+    "xml" the XML text, None for remove and delete): fe_client's exit
+    status and output."""
+    cmd = "%s --edit %s %s --format %s" % (FE_CLIENT, op, shlex.quote(xpath), fmt)
     if data is not None:
-        path = os.path.join(node.gearlogdir, "native-edit.json")
+        path = os.path.join(node.gearlogdir, "native-edit." + fmt)
         with open(path, "w", encoding="utf-8") as out:
-            json.dump(data, out)
+            if fmt == "json":
+                json.dump(data, out)
+            else:
+                out.write(data)
         cmd += " --data %s" % path
     return _client(node, cmd)
 
 
-def native_edit_ok(node, op, xpath, data=None):
+def native_edit_ok(node, op, xpath, data=None, fmt="json"):
     """A native edit of mgmtd's frontend at xpath, committed at once: it
-    must succeed and change the configuration. Returns the output."""
-    status, out = _native_edit(node, op, xpath, data)
+    must succeed and change the configuration. Returns the output. data
+    is as for _native_edit()."""
+    status, out = _native_edit(node, op, xpath, data, fmt)
     assert (
         status == 0 and "CHANGED" in out.split()
     ), "%s: native edit %s %s failed, exit %s\n%s" % (
@@ -390,10 +395,13 @@ def native_edit_result(node, op, xpath, data=None):
     return _native_edit(node, op, xpath, data)
 
 
-def native_edit_refused(node, op, xpath, data, message, roots, unchanged=None):
+def native_edit_refused(
+    node, op, xpath, data, message, roots, unchanged=None, fmt="json"
+):
     """A native edit that mgmtd must refuse with message in its text: the
     running and the candidate configuration below each of roots are as
-    before, and unchanged() passes as for edit_refused()."""
+    before, and unchanged() passes as for edit_refused(). data is as for
+    _native_edit()."""
     what = "native edit %s %s" % (op, xpath)
     assert message, "%s: the text of the refusal is needed" % what
     before = {
@@ -401,7 +409,7 @@ def native_edit_refused(node, op, xpath, data, message, roots, unchanged=None):
         for name in ("running", "candidate")
         for root in roots
     }
-    status, out = _native_edit(node, op, xpath, data)
+    status, out = _native_edit(node, op, xpath, data, fmt)
     assert status == 3 and "REFUSED" in out, "%s: %s was not refused, exit %s\n%s" % (
         node.name,
         what,
