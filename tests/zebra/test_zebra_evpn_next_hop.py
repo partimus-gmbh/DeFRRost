@@ -32,12 +32,15 @@ for device in ["own device", "svd", "svd, another VNI"]:
         "a new VXLAN device, the route is replaced",
         "a new VXLAN device, the route is gone",
         "a new VXLAN device, the route comes again",
+        "a route from before the start",
         "a route from before the start is replaced",
         "a route from before the start is gone",
         "a route from before the start has another router MAC",
         "a sweep, the route is there",
         "a sweep, the route is replaced",
         "a sweep, the route is gone",
+        "a route without a VXLAN device",
+        "the VXLAN device came, the route is replaced",
         "the show has the paths of both routes",
         "the show has the device's paths",
         "the leaked route is left",
@@ -63,6 +66,9 @@ for device in ["own device", "svd", "svd, another VNI"]:
         "read from the kernel, both devices were down",
         "both devices were down, a route names it",
         "both devices were down, the route is gone",
+        "read from the kernel, a route without a router MAC names it",
+        "named without a router MAC, the device was down",
+        "named without a router MAC, the route is gone",
         "a sweep, no route has named it",
         "the cases ran to their end",
     ]:
@@ -126,6 +132,24 @@ for device in ["own device", "svd"]:
             )
     TestZebraEvpnNextHop.okfail("%s: the cases of a read ran to their end" % device)
 
+for device in ["own device", "svd"]:
+    for family in ["IPv4", "IPv6", "mapped IPv4"]:
+        for case in [
+            "a route is not written",
+            "a route, then up",
+            "a second next hop takes the row",
+            "a second next hop, then up",
+            "a second next hop, both are withdrawn",
+            "both are withdrawn, then up",
+            "another router MAC",
+            "another router MAC, then up",
+            "another router MAC, withdrawn",
+        ]:
+            TestZebraEvpnNextHop.okfail(
+                "%s: while down, %s: %s" % (device, family, case)
+            )
+    TestZebraEvpnNextHop.okfail("%s: the cases of a down ran to their end" % device)
+
 for case in [
     "a route of the first",
     "a route of the second too",
@@ -144,17 +168,28 @@ for case in [
     "the first tenant has left the second device",
     "the first tenant is back",
     "the first tenant is back, its route is gone",
+    "one device, a route of the first, which is down",
+    "one device, a route of the second too",
+    "one device, another router MAC while down",
+    "one device, the second one's changes too",
+    "one device, the second one's is gone",
+    "one device, the first is up",
+    "one device, the first one's is gone too",
     "the cases ran to their end",
 ]:
     TestZebraEvpnNextHop.okfail("two devices: %s" % case)
 
-for case in [
-    "a route of a table",
-    "a VRF with its table comes",
-    "a VRF with its table came, the route is gone",
-    "the VRF with its table goes",
-    "the VRF with its table went, the route is replaced",
-    "the VRF with its table went, the route is gone",
-    "the cases of a table ran to their end",
-]:
-    TestZebraEvpnNextHop.okfail("own device: %s" % case)
+for device in ["own device", "svd"]:
+    for case in [
+        "a route of a table",
+        "a VRF with its table comes",
+        "a VRF with its table came, the route is gone",
+        "the VRF with its table goes",
+        "the VRF with its table went, the route is replaced",
+        "the VRF with its table went, the route is gone",
+        "a VRF with its table came while down",
+        "the VRF with its table went while down",
+        "came and went while down, the route is gone",
+        "the cases of a table ran to their end",
+    ]:
+        TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))

@@ -1617,12 +1617,17 @@ static void zl3vni_rmac_vtep_ip_get(const struct zebra_l3vni *zl3vni, const stru
  * The router MAC of the next hop nh, which bgpd named: its row points to nh
  * from here on. claimed: the first word that nh is behind this router MAC, the
  * kernel can have lost a row that zebra read before it.
+ *
+ * An L3VNI that is down gets no row, its up writes it. A row that the kernel
+ * can still have for another next hop is taken out: a delete names the
+ * destination, a later one would not find it.
  */
 static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni, const struct zebra_neigh *nh,
 				  bool claimed)
 {
 	const struct ethaddr *rmac = &nh->emac;
 	const struct ipaddr *vtep_ip = &nh->ip;
+	bool up = is_l3vni_oper_up(zl3vni);
 	struct zebra_mac *zrmac = NULL;
 	struct ipaddr ip_vtep;
 
@@ -1654,7 +1659,8 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni, const struct zebra
 				   zl3vni->vni, &ip_vtep);
 
 		/* install rmac in kernel */
-		zl3vni_rmac_install(zl3vni, zrmac);
+		if (up)
+			zl3vni_rmac_install(zl3vni, zrmac);
 	} else {
 		zrmac->gr_refresh_time = monotime(NULL);
 
@@ -1666,11 +1672,14 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni, const struct zebra
 			frrtrace(4, frr_zebra, l3vni_remote_rmac_update, zl3vni->vni,
 				 &zrmac->fwd_info.r_vtep_ip, (struct ipaddr *)vtep_ip, rmac);
 
+			if (!up)
+				zl3vni_rmac_uninstall(zl3vni, zrmac);
 			zrmac->fwd_info.r_vtep_ip = ip_vtep;
 
 			/* install rmac in kernel */
-			zl3vni_rmac_install(zl3vni, zrmac);
-		} else if (claimed) {
+			if (up)
+				zl3vni_rmac_install(zl3vni, zrmac);
+		} else if (claimed && up) {
 			zl3vni_rmac_install(zl3vni, zrmac);
 		}
 
@@ -2064,8 +2073,9 @@ static void zl3vni_remote_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh 
 
 /*
  * The SVD neighbor of the L3VNI next hop n, whose L3VNI is on a single VXLAN
- * device: made or updated to the router MAC of the route to host_prefix. The
- * next hop holds one reference to it, however many routes use the next hop.
+ * device: made with the router MAC of n, which it can have from the kernel, or
+ * updated to that of the route to host_prefix, if that names one. The next hop
+ * holds one reference to it, however many routes use the next hop.
  */
 static void zl3vni_nh_svd_hold(struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
 			       const struct ethaddr *rmac, const struct prefix *host_prefix)
@@ -2081,7 +2091,7 @@ static void zl3vni_nh_svd_hold(struct zebra_l3vni *zl3vni, struct zebra_neigh *n
 	/* Create the SVD next hop entry, or update its mac, if necessary. */
 	nh = n->svd_nh ? n->svd_nh : svd_nh_lookup(zl3vni->binding->vxlan_if, vtep_ip);
 	if (!nh) {
-		nh = svd_nh_add(zl3vni->binding->vxlan_if, vtep_ip, rmac);
+		nh = svd_nh_add(zl3vni->binding->vxlan_if, vtep_ip, &n->emac);
 	} else if (memcmp(&nh->emac, rmac, ETH_ALEN) != 0 && !is_zero_mac(rmac)) {
 		/*
 		 * The same VTEP-IP is advertising a different RMAC for a
@@ -2782,14 +2792,22 @@ static void zl3vni_rmac_install_iter(struct hash_bucket *bucket, void *arg)
  * VXLAN device. The kernel drops them from a device that goes down, and takes
  * none for one that is down. What was read from the kernel and no route or
  * segment has claimed is left out: the claim writes it.
+ *
+ * A next hop that was named while the L3VNI was down gets its SVD neighbor
+ * here: other L3VNIs can have that one too, one that is down changes nothing
+ * of it.
  */
 static void zl3vni_remote_install(struct zebra_l3vni *zl3vni)
 {
+	const struct host_rb_entry *hle;
 	struct zebra_neigh *n;
 
 	frr_each (zebra_neigh_db, zl3vni->nh_table, n) {
-		if (RB_EMPTY(host_rb_tree_entry, &n->host_rb))
+		hle = RB_ROOT(host_rb_tree_entry, &n->host_rb);
+		if (!hle)
 			continue;
+		if (!n->svd_nh)
+			zl3vni_nh_svd_hold(zl3vni, n, &n->emac, &hle->holder.p);
 		/* a segment's next hop whose router MAC no route has named yet */
 		if (!is_zero_mac(&n->emac))
 			zl3vni_nh_install(zl3vni, n);
@@ -3022,7 +3040,15 @@ void zebra_vxlan_check_readd_rmac(struct interface *ifp, struct ethaddr *mac, vl
 
 /* Public functions */
 
-/* handle evpn route in vrf table */
+/*
+ * handle evpn route in vrf table: holder has the next hop from here on.
+ *
+ * Who needs a next hop does not depend on the state of the L3VNI: the hold is
+ * taken also while that is down, and nothing is written then. The up writes
+ * what is held, bgpd does not always tell it again. A down leaves the holds.
+ * Without its VXLAN device an L3VNI has no next hops, zl3vni_remote_flush()
+ * ends the holds with the device.
+ */
 void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 				    const struct ipaddr *vtep_ip,
 				    const struct evpn_nh_holder *holder)
@@ -3032,7 +3058,7 @@ void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 	bool claimed;
 
 	zl3vni = zl3vni_from_vrf(vrf_id);
-	if (!zl3vni || !is_l3vni_oper_up(zl3vni))
+	if (!zl3vni || !zl3vni->binding->vxlan_if)
 		return;
 
 	nh = zl3vni_nh_lookup(zl3vni, vtep_ip);
@@ -3048,8 +3074,11 @@ void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 	if (!nh)
 		return;
 
-	/* and the SVD next hop neighbor it needs */
-	zl3vni_nh_svd_hold(zl3vni, nh, rmac, &holder->p);
+	/* and the SVD next hop neighbor it needs, which the up makes anew if it is another one */
+	if (is_l3vni_oper_up(zl3vni))
+		zl3vni_nh_svd_hold(zl3vni, nh, rmac, &holder->p);
+	else if (nh->svd_nh && !is_zero_mac(rmac) && memcmp(&nh->svd_nh->emac, rmac, ETH_ALEN))
+		zl3vni_nh_svd_release(zl3vni, nh);
 
 	/*
 	 * add the rmac - remote rmac to be installed is against the
