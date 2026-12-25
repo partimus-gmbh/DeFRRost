@@ -36,6 +36,7 @@
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
+#include "zebra/zebra_evpn_l3_bind.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -92,6 +93,9 @@ static void check(const char *name, const char *got, const char *want)
 #define VX2	  103
 #define SVI2	  104
 #define VX_AGAIN  105
+#define LOWER	  106
+#define ABOVE	  107
+#define STRANGER  108
 #define VLAN	  99
 #define OTHER_VID 98
 #define VTEP	  "192.0.2.2"
@@ -138,8 +142,26 @@ __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
 __typeof__(dplane_rem_neigh_add) __wrap_dplane_rem_neigh_add;
 __typeof__(dplane_rem_neigh_delete) __wrap_dplane_rem_neigh_delete;
 
+static void hop_off(ifindex_t index)
+{
+	for (size_t i = 0; i < array_size(hops); i++)
+		if (hops[i] == index)
+			hops[i] = 0;
+}
+
+static void hop_on(ifindex_t index)
+{
+	size_t at = 0;
+
+	hop_off(index);
+	while (hops[at])
+		at++;
+	hops[at] = index;
+}
+
 void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
+	const struct dplane_neigh_set *neigh;
 	const struct dplane_fdb_br *row;
 
 	if (!fdb_asked(*ctx)) {
@@ -149,16 +171,15 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 	if (dplane_ctx_get_op(*ctx) == DPLANE_OP_FDB_BR_SET) {
 		row = dplane_ctx_get_fdb_br(*ctx);
 		mac_in[row->key.vlan] = row->op.wish.want == ZFDB_BR_NET;
+	} else if (dplane_ctx_get_op(*ctx) == DPLANE_OP_NEIGH_SET) {
+		neigh = dplane_ctx_get_neigh_set(*ctx);
+		if (neigh_has_row(&neigh->wish))
+			hop_on(neigh->key.ifindex);
+		else
+			hop_off(neigh->key.ifindex);
 	}
 	dplane_ctx_enqueue_tail(&asked, *ctx);
 	*ctx = NULL;
-}
-
-static void hop_off(ifindex_t index)
-{
-	for (size_t i = 0; i < array_size(hops); i++)
-		if (hops[i] == index)
-			hops[i] = 0;
 }
 
 enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
@@ -166,12 +187,7 @@ enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp
 						     const struct ethaddr *mac, uint32_t flags,
 						     bool was_static)
 {
-	size_t at = 0;
-
-	hop_off(ifp->ifindex);
-	while (hops[at])
-		at++;
-	hops[at] = ifp->ifindex;
+	hop_on(ifp->ifindex);
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
@@ -180,6 +196,19 @@ enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *
 {
 	hop_off(ifp->ifindex);
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+/* How often zebra has decided where RED's L3VNI stands */
+static unsigned int looks;
+
+__typeof__(zevpn_l3_decide) __real_zevpn_l3_decide;
+__typeof__(zevpn_l3_decide) __wrap_zevpn_l3_decide;
+
+struct zevpn_l3_place __wrap_zevpn_l3_decide(const struct zevpn_l3_facts *facts)
+{
+	if (facts->tenant && facts->tenant->vrf_id == RED_ID)
+		looks++;
+	return __real_zevpn_l3_decide(facts);
 }
 
 /* zebra runs until nothing is due, the kernel takes each row it is asked for */
@@ -198,6 +227,7 @@ static void start_over(void)
 {
 	settle();
 	done[0] = '\0';
+	looks = 0;
 }
 
 static void check_told(const char *name, const char *want)
@@ -246,7 +276,7 @@ struct says {
 	/* the bridge it is a port of, or its VRF */
 	ifindex_t in;
 	vrf_id_t vrf;
-	/* of a VLAN device */
+	/* of a VLAN device, and the lower link of a VXLAN device */
 	ifindex_t link;
 	vlanid_t vlan;
 	/* of a bridge */
@@ -262,6 +292,23 @@ struct says {
 
 /* the last byte of the MAC each device has */
 static uint8_t mac_of[256];
+
+/* The kernel drops a device's neighbors with its old MAC, and says so of an SVI's */
+static void hops_drop(const struct says *s)
+{
+	struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), s->index);
+	bool had = false;
+	struct ipaddr ip;
+
+	for (size_t i = 0; i < array_size(hops); i++)
+		had |= hops[i] == s->index;
+	if (!had)
+		return;
+	hop_off(s->index);
+	assert(str2ipaddr(VTEP, &ip) == 0);
+	if (s->kind != ZEBRA_IF_VXLAN)
+		neigh_row_gone(ifp, &ip);
+}
 
 static void says(const struct says *s)
 {
@@ -280,9 +327,8 @@ static void says(const struct says *s)
 	};
 
 	memcpy(&f.mac, mac, ETH_ALEN);
-	/* the kernel drops a device's neighbors with its old MAC */
 	if (mac_of[s->index] != mac[5])
-		hop_off(s->index);
+		hops_drop(s);
 	mac_of[s->index] = mac[5];
 	dplane_ctx_set_op(ctx, DPLANE_OP_INTF_INSTALL);
 	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
@@ -309,6 +355,7 @@ static void says(const struct says *s)
 		dplane_ctx_set_ifp_link_ifindex(ctx, s->link);
 	} else if (s->kind == ZEBRA_IF_VXLAN) {
 		assert(str2ipaddr("192.0.2.1", &vxlan.vtep_ip) == 0);
+		vxlan.ifindex_link = s->link;
 		vxlan.vni_info.vni.vni = s->vni;
 		f.vxlan_mode = s->vni ? ZEVPN_VXLAN_MODE_PER_VNI : ZEVPN_VXLAN_MODE_SINGLE;
 		f.vni_fact = s->vni ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE;
@@ -753,7 +800,7 @@ static void two_vnis_change_places(void)
 	start_over();
 	vlans_say(&vx, crossed, 2);
 	check_told("exchange: each VLAN has the SVI of the other tenant, both ends are told",
-		   "del 4001; del 4002");
+		   "del 4002; del 4001");
 	start_over();
 	svi.vrf = BLUE_ID;
 	svi2.vrf = RED_ID;
@@ -761,7 +808,105 @@ static void two_vnis_change_places(void)
 	says(&svi2);
 	check_told("exchange: with the SVIs exchanged too both serve",
 		   "add 4002 on svi; add 4001 on svi2");
-	check_rows("exchange: RED's rows are at its new VLAN", "98 svi2,vx");
+	check_rows("exchange: RED's rows are at its new VLAN", "98 vx,svi2");
+}
+
+static void bridge_renamed(void)
+{
+	red_is_up(false);
+	br.name = "br-new";
+	says(&br);
+	check_told("bridge renamed: bgpd is told nothing", "nothing");
+	check("bridge renamed: it serves", reason(L3VNI), "Up");
+	check_rows("bridge renamed: the rows are there", "99 svi");
+}
+
+static void check_looked(const char *name, bool want)
+{
+	check(name, looks ? "looked" : "not looked", want ? "looked" : "not looked");
+	start_over();
+}
+
+/* The VRF that the tunnels start in follows from a link that is no device of the instance */
+static void link_below(void)
+{
+	struct says lower = { "lower", LOWER, ZEBRA_IF_OTHER };
+	struct says above = { "above", ABOVE, ZEBRA_IF_BRIDGE };
+	struct says stranger = { "stranger", STRANGER, ZEBRA_IF_OTHER };
+
+	says(&lower);
+	says(&above);
+	vx.link = LOWER;
+	red_is_up(false);
+	/* the bridge that the harness asks about is RED's */
+	br_filters = true;
+	stranger.mac = 0x11;
+	says(&stranger);
+	check_looked("link below: another device is none of the instance's business", false);
+	says(&above);
+	check_looked("link below: nor a bridge that it is no port of", false);
+	lower.vrf = BLUE_ID;
+	says(&lower);
+	check_looked("link below: it goes to another VRF", true);
+	lower.vrf = VRF_DEFAULT;
+	lower.in = ABOVE;
+	says(&lower);
+	check_looked("link below: it becomes a port of a bridge", true);
+	above.vrf = BLUE_ID;
+	says(&above);
+	check_looked("link below: the bridge above it goes to another VRF", true);
+	lower.in = 0;
+	says(&lower);
+	check_looked("link below: it leaves the bridge", true);
+	above.vrf = VRF_DEFAULT;
+	says(&above);
+	check_looked("link below: the bridge that it left is asked no more", false);
+	gone(&lower);
+	check_looked("link below: it is deleted", true);
+	lower.index = LOWER;
+	says(&lower);
+	check_looked("link below: a link of its index comes", true);
+	br_filters = true;
+	check("link below: it serves all the time", reason(L3VNI), "Up");
+}
+
+static void tenants_declared(bool red);
+
+/* A device goes down without a message, and before zebra has looked the instance is gone */
+static void mark_without_instance(void)
+{
+	red_is_up(false);
+	if_down(if_lookup_by_index_per_ns(zebra_ns_get(), SVI));
+	tenants_declared(false);
+	check_told("instance ends behind a mark: its end is told once", "del 4001");
+	check("instance ends behind a mark: it is no more",
+	      zl3vni_lookup(L3VNI) ? "there" : "gone", "gone");
+	start_over();
+	tenants_declared(true);
+	check_told("instance ends behind a mark: one with its VNI is another one",
+		   "add 4001 on svi");
+}
+
+/* bgpd names a next hop for its segments while RED is not there */
+static void segment_without_tenant(void)
+{
+	struct evpn_nh_holder holder = { .vrf_id = VRF_UNKNOWN };
+	struct vrf *vrf = vrf_lookup_by_id(RED_ID);
+	struct zebra_l3vni *zl3vni;
+	struct ipaddr vtep;
+
+	red_is_up(false);
+	zl3vni = zl3vni_lookup(L3VNI);
+	vrf_disable(vrf);
+	zebra_evpn_vrf_state_changed();
+	check_told("next hop without a tenant: the end is told", "del 4001");
+	check("next hop without a tenant: that is the reason", reason(L3VNI), "no-vrf");
+	assert(str2ipaddr(VTEP, &vtep) == 0);
+	assert(str2prefix("203.0.113.0/24", &holder.p));
+	zebra_vxlan_evpn_l3vni_nh_add(L3VNI, zl3vni->incarnation, &vtep_mac, &vtep, &holder,
+				      bgpd->number);
+	check("next hop without a tenant: it is not taken",
+	      zebra_neigh_db_count(zl3vni->nh_table) ? "taken" : "none", "none");
 }
 
 /* ------------------------------------------------------------------ */
@@ -774,9 +919,14 @@ static void two_vnis_change_places(void)
 #define DEFAULT_JSON "{\"name\":\"default\",\"type\":\"shared\"}"
 #define DOMAIN_JSON  "{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}"
 
-static void tenants_declared(void)
+static void tenants_declared(bool red)
 {
-	static const char json[] =
+	static const char blue_alone[] =
+		"{\"frr-vrf:vrf\":[" DEFAULT_JSON
+		"," TENANT_JSON("BLUE",
+				"4002") "],\"frr-services:services\":{\"domain\":[" DOMAIN_JSON
+					"]}}";
+	static const char both[] =
 		"{\"frr-vrf:vrf\":[" DEFAULT_JSON
 		"," TENANT_JSON("RED",
 				"4001") "," TENANT_JSON("BLUE",
@@ -784,6 +934,7 @@ static void tenants_declared(void)
 								"]}}";
 	const struct nb_node *node = nb_node_find("/frr-services:services/evpn");
 	struct nb_cb_apply_finish_args args = { .deleted = true };
+	const char *json = red ? both : blue_alone;
 	struct lyd_node *tree = NULL;
 
 	assert(!lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON,
@@ -793,7 +944,6 @@ static void tenants_declared(void)
 	node->cbs.apply_finish(&args);
 	lyd_free_all(tree);
 	kernel_reads_end();
-	settle();
 }
 
 /* Each case changes the devices as it likes: it runs in a child of its own. */
@@ -878,7 +1028,8 @@ int main(int argc, char **argv)
 	bgpd = bgpd_connect();
 	zebra_vxlan_evpn_declared_set(false, VRF_DEFAULT_NAME);
 	zrouter.mgmt_config_ready = true;
-	tenants_declared();
+	tenants_declared(true);
+	settle();
 
 	in_child("again: the case ran to its end", message_without_change);
 	in_child("MAC of the SVI: the case ran to its end", new_mac_of_svi);
@@ -903,6 +1054,10 @@ int main(int argc, char **argv)
 	in_child("two VNIs of a VLAN, the other one first: the case ran to its end",
 		 two_on_a_vlan_other_first);
 	in_child("exchange: the case ran to its end", two_vnis_change_places);
+	in_child("bridge renamed: the case ran to its end", bridge_renamed);
+	in_child("link below: the case ran to its end", link_below);
+	in_child("instance ends behind a mark: the case ran to its end", mark_without_instance);
+	in_child("next hop without a tenant: the case ran to its end", segment_without_tenant);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
