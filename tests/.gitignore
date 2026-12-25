@@ -306,6 +306,7 @@ frr_northbound*
 /zebra/test_zebra_evpn_mh_rows_wide
 /zebra/test_zebra_evpn_port
 /zebra/test_zebra_evpn_req
+/zebra/test_zebra_tc_kernel
 /zebra/test_zebra_client_queue
 /zebra/test_zebra_command_queues
 /zebra/test_zebra_zserv_turn

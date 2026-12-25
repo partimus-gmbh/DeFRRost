@@ -751,6 +751,17 @@ tests_zebra_test_zebra_tc_ident_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_tc_ident.py \
 	# end
+# the same filters and the kernel, in a network namespace of the program
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_tc_kernel
+endif
+tests_zebra_test_zebra_tc_kernel_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_tc_kernel_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_tc_kernel_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
+tests_zebra_test_zebra_tc_kernel_SOURCES = tests/zebra/test_zebra_tc_kernel.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_tc_kernel.py \
+	# end
 # the VXLAN device's row of a MAC, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_fdb_dev

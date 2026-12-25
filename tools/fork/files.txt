@@ -695,6 +695,7 @@ tests/zebra/test_zebra_services_step.c
 tests/zebra/test_zebra_tables.c
 tests/zebra/test_zebra_tc_ident.c
 tests/zebra/test_zebra_tc_ident.h
+tests/zebra/test_zebra_tc_kernel.c
 tests/zebra/test_zebra_vrf_inventory.c
 tests/zebra/test_zebra_vrf_settings.c
 tests/zebra/test_zebra_vrf_table.c
