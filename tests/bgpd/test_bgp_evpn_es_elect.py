@@ -76,6 +76,7 @@ for case in [
     "a node waits no more without the setting",
     "without the setting a node is back at once",
     "a neighbor that is new is waited for",
+    "a return waits anew when the neighbor that told goes",
     "a neighbor that is removed is waited for no more",
     "a neighbor that is shut down is waited for no more",
     "a neighbor without the family is waited for no more",

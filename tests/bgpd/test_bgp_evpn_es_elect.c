@@ -1833,6 +1833,53 @@ static bool neighbor_is_new(void)
 	return configured("") && right && bgp_evpn_first_routes_in();
 }
 
+static void session_is(struct peer *peer, bool up)
+{
+	peer->connection->status = up ? Established : Idle;
+	peer->afc_nego[AFI_L2VPN][SAFI_EVPN] = up;
+	peer->uptime = monotime(NULL);
+	bgp_evpn_df_neighbors_look();
+	settled();
+}
+
+/*
+ * A segment waits for its return, and the only session that gave its routes goes while a
+ * new neighbor is awaited. Both are heard anew then, and the route waits for both.
+ */
+static bool neighbor_that_told_goes(void)
+{
+	const bool back = is_back();
+	struct peer *another;
+	union sockunion su;
+	bool right;
+
+	neighbors = DOWN("enable", "enable");
+	right = back && configured(STAYS(",\"preference\":300")) && own_says(NULL);
+	str2sockunion("192.0.2.33", &su);
+	another = peer_lookup(base, &su);
+	given("a second neighbor", !!another);
+	session_is(another, true);
+	/* the commit has it shut down, and such a one counts only while it is up */
+	UNSET_FLAG(from->flags, PEER_FLAG_SHUTDOWN);
+	right &= time_since_back() && own_says(NULL);
+	session_is(from, false);
+	right &= !bgp_evpn_first_routes_in() && own_says(NULL);
+	SET_FLAG(another->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED);
+	bgp_evpn_df_neighbors_look();
+	settled();
+	right &= !bgp_evpn_first_routes_in() && own_says(NULL);
+	/* an End-of-RIB is of its session */
+	UNSET_FLAG(from->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED);
+	session_is(from, true);
+	SET_FLAG(from->flags, PEER_FLAG_SHUTDOWN);
+	right &= !bgp_evpn_first_routes_in() && own_says(NULL);
+	neighbor_told(true);
+	right &= bgp_evpn_first_routes_in() && own_says(&says_taken);
+	session_is(another, false);
+	neighbors = "";
+	return configured("") && right;
+}
+
 /* What was heard in one instance is nothing for another one. */
 static bool the_instance_moves(void)
 {
@@ -2152,6 +2199,8 @@ int main(int argc, char **argv)
 		{ "a node waits no more without the setting", waits_no_more_without_it, true },
 		{ "without the setting a node is back at once", returns_by_default, true },
 		{ "a neighbor that is new is waited for", neighbor_is_new },
+		{ "a return waits anew when the neighbor that told goes", neighbor_that_told_goes,
+		  true },
 		{ "a neighbor that is removed is waited for no more", neighbor_removed },
 		{ "a neighbor that is shut down is waited for no more", neighbor_shut_down },
 		{ "a neighbor without the family is waited for no more",
