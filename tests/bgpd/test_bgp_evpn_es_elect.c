@@ -1334,6 +1334,24 @@ static bool words_heard(const char *want)
 	return zebra_heard(want);
 }
 
+/*
+ * The waits of both EVIs are over, and before the segment's timer says so a route of one
+ * of them comes. The look at that one takes the timer and has to serve the other too.
+ */
+static bool said_beside_a_route(void)
+{
+	struct bgp_evpn_es *es;
+	struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	segment_comes(false);
+	es = bgp_evpn_es_find(&segment);
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		es_evi->df_wait.since -= EVPN_DF_WAIT_MS;
+	node_route(OTHER, 1, true);
+	return zebra_heard("100 forwarder 6, 200 forwarder 7") && !waits();
+}
+
 static bool said_of_one_evi(void)
 {
 	node_says(ABOVE, &above_us, 1, false);
@@ -1659,6 +1677,7 @@ int main(int argc, char **argv)
 		{ "A-D routes count when one node says so", counts_without_the_bit, true },
 		{ "our own A-D routes count too", counts_with_our_routes, true },
 		{ "an A-D route is about one EVI", said_of_one_evi, true },
+		{ "an EVI is not forgotten for the route of another", said_beside_a_route, true },
 		{ "an EVI waits for its import", said_behind_the_import, true },
 		{ "zebra is told in two messages", said_in_two_messages },
 		{ "zebra is told into the socket's buffer", said_into_the_buffer },

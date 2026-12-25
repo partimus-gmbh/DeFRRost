@@ -19,7 +19,7 @@ import sys
 import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.evpn_df_election import HIGHEST, MODULO, say
+from lib.evpn_df_election import HIGHEST, LOWEST, MODULO, say
 from lib.mgmt_edit import edit_ok, edits_ok
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -233,6 +233,44 @@ def test_who_says_ac_df(tgen, influenced, send, receive):
         for name in multihoming:
             edit_ok(leaf, "remove", MULTIHOMING + name)
         lab.edit_segment(leaf, ONE)
+
+
+@pytest.mark.parametrize(
+    "silent",
+    ((), ("leaf2",), ("leaf1",), PAIR),
+    ids=("both_say", "leaf1_says", "leaf2_says", "none_says"),
+)
+@pytest.mark.parametrize("algorithm", tuple(filter(None, lab.ALGORITHM)))
+def test_ac_influenced_with_each_algorithm(tgen, algorithm, silent):
+    """Each leaf lacks some VLANs at its port. Where one of them says AC-DF, the other
+    one has these. Where none does, a VLAN is dark whose forwarder lacks it."""
+    lab.start(tgen)
+    lacks = {"leaf1": frozenset(VLANS[:4]), "leaf2": frozenset(VLANS[-3:])}
+    number = lab.ALGORITHM[algorithm]
+    says = {}
+    try:
+        for name in PAIR:
+            leaf = tgen.gears[name]
+            for vlan in lacks[name]:
+                vlan_at_port(leaf, vlan, False)
+            lab.edit_segment(
+                leaf,
+                ONE,
+                algorithm=algorithm,
+                **{"ac-influenced": False} if name in silent else {}
+            )
+            preference = lab.PREFERENCE[ONE][name] if number in (HIGHEST, LOWEST) else 0
+            says[name] = [say(number, 0 if name in silent else AC_DF, preference)]
+        want = {}
+        for name, other in (PAIR, PAIR[::-1]):
+            mine = lab.elected(says)[(name, "h1")] - lacks[name]
+            want[(name, "h1")] = mine if silent == PAIR else mine | lacks[other]
+        lab.opened(tgen, {**want, **OTHER}, "%s, not said by %s" % (algorithm, silent))
+        lab.stays(tgen, {**want, **OTHER}, "at rest")
+    finally:
+        for name in PAIR:
+            for vlan in lacks[name]:
+                vlan_at_port(tgen.gears[name], vlan, True)
 
 
 @pytest.mark.parametrize("members", (2, 3))
