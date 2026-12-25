@@ -11,7 +11,10 @@
  * - the binding of the L3 instances: every world of two vrf entries, two
  *   VRFs and the mode, every event and every sequence of two in it, and
  *   every world to every other in one run, against what the worlds alone
- *   say.
+ *   say;
+ * - the L2 instances: every world of two bridge domains, what carries two
+ *   VNIs, the selection and the transport to every other in one run, and
+ *   the runs that keep the selection held.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -1423,6 +1426,783 @@ static void vrf_usable_table(void)
 	check("a VRF is usable with all of its four facts alone", ok);
 }
 
+/* ------------------------------------------------------------------ */
+/* the L2 instances                                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A world is an inventory of two bridge domains, what carries each of two
+ * VNIs, the selection (none, U1, U2) and the transport. There are two
+ * products:
+ * - identity: each key absent or with one of two VNIs and one of two
+ *   tenants, under one of two domain names, and every kind of carrier;
+ * - realization: each key absent or with one of two VNIs and no tenant,
+ *   tenant 1 in the Linux VRF A or in B, or tenant 2, and the carriers
+ *   none, device 1 and device 2.
+ */
+struct l2_key {
+	/* 0: the key is absent */
+	vni_t vni;
+	/* 0: none */
+	int tenant;
+	const char *linux_vrf;
+};
+
+struct l2_inv {
+	int domain;
+	struct l2_key keys[2];
+};
+
+/* the values of a VNI's carrier; device 1 is told of a carrier it does not count for too */
+enum l2_carried {
+	BY_NONE,
+	BY_DEVICE_1,
+	BY_DEVICE_2,
+	BY_FOREIGN,
+	BY_SEVERAL,
+};
+
+struct l2_space {
+	const char *name;
+	struct l2_inv invs[50];
+	int n_invs;
+	int n_carried;
+	int n_worlds;
+	/* the incarnations after each commit from nothing, and after each second one */
+	struct numbered first[50];
+	struct numbered second[50][50];
+};
+
+static struct l2_space l2_identity = { .name = "identity", .n_carried = 5 };
+static struct l2_space l2_realization = { .name = "realization", .n_carried = 3 };
+
+struct l2_world {
+	int inv;
+	enum l2_carried carried[2];
+	/* 0 none, 1 U1, 2 U2 */
+	int selection;
+	bool transport;
+};
+
+static const vni_t l2_vnis[2] = { V1, V2 };
+static const struct zevpn_vrf_ref l2_selections[3] = {
+	{},
+	{ OBJECT_U, ID_U },
+	{ OBJECT_OTHER, ID_U + 1 },
+};
+static const void *const l2_devices[2] = { &objects[0], &objects[1] };
+
+static void l2_space_init(struct l2_space *space, const struct l2_key *values, unsigned int n,
+			  int domains)
+{
+	unsigned int d, i, j;
+
+	for (d = 0; d < (unsigned int)domains; d++)
+		for (i = 0; i < n; i++)
+			for (j = 0; j < n; j++) {
+				/* a commit refuses two entries with one VNI, no entry has no domain */
+				if (values[i].vni == values[j].vni && (values[i].vni || d))
+					continue;
+				assert(space->n_invs < (int)array_size(space->invs));
+				space->invs[space->n_invs++] =
+					(struct l2_inv){ d, { values[i], values[j] } };
+			}
+	space->n_worlds = space->n_invs * space->n_carried * space->n_carried * 6;
+}
+
+static struct l2_world l2_world_of(const struct l2_space *space, int i)
+{
+	struct l2_world w;
+
+	w.transport = i % 2;
+	i /= 2;
+	w.selection = i % 3;
+	i /= 3;
+	w.carried[0] = i % space->n_carried;
+	i /= space->n_carried;
+	w.carried[1] = i % space->n_carried;
+	w.inv = i / space->n_carried;
+	return w;
+}
+
+/* The entries of inventory i with the incarnations given, in the order that is not the keys'. */
+static unsigned int l2_entries_of(const struct l2_space *space, int i,
+				  const uint64_t incarnations[2],
+				  struct zevpn_inst_entry entries[2])
+{
+	static const char *const domains[] = { "dc", "dc2" }, *const bds[] = { "bd1", "bd2" };
+	static const char *const names[] = { "", "T", "U" };
+	const struct l2_inv *inv = &space->invs[i];
+	struct zevpn_inst_key key = { .kind = ZEVPN_INST_L2 };
+	unsigned int n = 0;
+	int k;
+
+	strlcpy(key.domain, domains[inv->domain], sizeof(key.domain));
+	for (k = 1; k >= 0; k--) {
+		if (!inv->keys[k].vni)
+			continue;
+		strlcpy(key.entry, bds[k], sizeof(key.entry));
+		entries[n++] = entry_of(key, inv->keys[k].vni, names[inv->keys[k].tenant],
+					inv->keys[k].linux_vrf, incarnations ? incarnations[k] : 0);
+	}
+	return n;
+}
+
+/* what the worlds say, worked out here from the worlds alone */
+
+/* Whether the key k is the same instance in both inventories: no word of its Linux VRF. */
+static bool l2_same_key(const struct l2_inv *a, const struct l2_inv *b, int k)
+{
+	return a->domain == b->domain && a->keys[k].vni && a->keys[k].vni == b->keys[k].vni &&
+	       a->keys[k].tenant == b->keys[k].tenant;
+}
+
+/* The commit of inventory `to` after `from` (-1: none), by the production numbering. */
+static struct numbered l2_number(const struct l2_space *space, int from, const struct numbered *n,
+				 int to)
+{
+	struct zevpn_inst_entry before[2], after[2];
+	unsigned int n_before = 0, n_after, i;
+	struct zevpn_inst_action *acts = NULL;
+	struct numbered r = { .counter = n->counter };
+	int k;
+
+	if (from >= 0)
+		n_before = l2_entries_of(space, from, n->stored, before);
+	n_after = l2_entries_of(space, to, NULL, after);
+	zevpn_commit_plan(before, n_before, NULL, after, n_after, &acts);
+	zevpn_inventory_number(before, n_before, after, n_after, acts, darr_len(acts), &r.counter);
+	darr_free(acts);
+	for (i = 0; i < n_after; i++)
+		r.stored[strcmp(after[i].key.entry, "bd1") ? 1 : 0] = after[i].incarnation;
+	for (k = 0; k < 2; k++) {
+		bool there = space->invs[to].keys[k].vni != 0;
+		bool same = from >= 0 && l2_same_key(&space->invs[from], &space->invs[to], k);
+
+		if (!there != !r.stored[k] ||
+		    (there && same != (from >= 0 && r.stored[k] == n->stored[k])))
+			violation(space->name, "an incarnation", to);
+	}
+	return r;
+}
+
+static void l2_spaces_init(void)
+{
+	static const struct l2_key identity[] = {
+		{ 0 }, { V1, 1, "A" }, { V1, 2, "A" }, { V2, 1, "A" }, { V2, 2, "A" }
+	};
+	static const struct l2_key realization[] = {
+		{ 0 },	       { V1, 0, "" },  { V1, 1, "A" }, { V1, 1, "B" }, { V1, 2, "A" },
+		{ V2, 0, "" }, { V2, 1, "A" }, { V2, 1, "B" }, { V2, 2, "A" },
+	};
+	static const struct numbered none = { .counter = 1 };
+	struct l2_space *const spaces[] = { &l2_identity, &l2_realization };
+	struct l2_space *space;
+	unsigned int s;
+	int i, j;
+
+	l2_space_init(&l2_identity, identity, array_size(identity), 2);
+	l2_space_init(&l2_realization, realization, array_size(realization), 1);
+	violated = false;
+	for (s = 0; s < array_size(spaces); s++) {
+		space = spaces[s];
+		for (i = 0; i < space->n_invs; i++) {
+			space->first[i] = l2_number(space, -1, &none, i);
+			for (j = 0; j < space->n_invs; j++)
+				space->second[i][j] = l2_number(space, i, &space->first[i], j);
+		}
+	}
+	check("L2: a Linux VRF alone keeps an incarnation, a fixed value and a key do not",
+	      !violated && l2_identity.n_invs == 33 && l2_realization.n_invs == 49 &&
+		      l2_identity.n_worlds == 4950 && l2_realization.n_worlds == 2646);
+}
+
+/* The key whose instance VNI v (its index) should have in w, -1 for none, and its device. */
+static int l2_due_in(const struct l2_space *space, const struct l2_world *w, int v,
+		     const void **device)
+{
+	int k;
+
+	*device = NULL;
+	if (!w->selection || !w->transport ||
+	    (w->carried[v] != BY_DEVICE_1 && w->carried[v] != BY_DEVICE_2))
+		return -1;
+	for (k = 0; k < 2; k++)
+		if (space->invs[w->inv].keys[k].vni == l2_vnis[v]) {
+			*device = l2_devices[w->carried[v] == BY_DEVICE_2];
+			return k;
+		}
+	return -1;
+}
+
+/* zebra as the program drives it. */
+struct l2_state {
+	struct zevpn_l2_elem set[2];
+	unsigned int n_set;
+	/* the index of the selection held, its number and the next one */
+	int held;
+	uint64_t number;
+	uint64_t next;
+};
+
+static bool l2_elem_eq(const struct zevpn_l2_elem *a, const struct zevpn_l2_elem *b)
+{
+	return !zevpn_inst_key_cmp(&a->key, &b->key) && a->vni == b->vni &&
+	       a->incarnation == b->incarnation && a->selection == b->selection &&
+	       a->device == b->device;
+}
+
+static bool l2_elems_eq(const struct zevpn_l2_elem *a, unsigned int na,
+			const struct zevpn_l2_elem *b, unsigned int nb)
+{
+	unsigned int i;
+
+	if (na != nb)
+		return false;
+	for (i = 0; i < na; i++)
+		if (!l2_elem_eq(&a[i], &b[i]))
+			return false;
+	return true;
+}
+
+/* How a run is called: which one, for which VNI (its index), what is asked for, zebra ends. */
+struct l2_call {
+	enum zevpn_l2_run run;
+	int vni;
+	int asked;
+	bool ending;
+};
+
+/* The run's call of production, with the inventory's entries given. */
+static void l2_plan(const struct l2_state *z, const struct l2_world *w,
+		    const struct zevpn_inst_entry *entries, unsigned int n_entries,
+		    struct l2_call call, struct zevpn_l2_plan *plan)
+{
+	static const enum zevpn_l2_carrier_kind kinds[] = {
+		[BY_DEVICE_1] = ZEVPN_L2_CARRIER_ONE,
+		[BY_DEVICE_2] = ZEVPN_L2_CARRIER_ONE,
+		[BY_FOREIGN] = ZEVPN_L2_CARRIER_FOREIGN,
+		[BY_SEVERAL] = ZEVPN_L2_CARRIER_SEVERAL,
+	};
+	struct zevpn_l2_carrier carriers[2];
+	struct zevpn_l2_world world = {
+		.run = call.run,
+		.vni = l2_vnis[call.vni],
+		.entries = entries,
+		.n_entries = n_entries,
+		.carriers = carriers,
+		.held = l2_selections[z->held],
+		.asked = l2_selections[call.asked],
+		.held_number = z->number,
+		.transport = w->transport,
+		.ending = call.ending,
+	};
+	int v;
+
+	for (v = 0; v < 2; v++)
+		if (w->carried[v] != BY_NONE)
+			carriers[world.n_carriers++] = (struct zevpn_l2_carrier){
+				l2_vnis[v], kinds[w->carried[v]],
+				l2_devices[w->carried[v] == BY_DEVICE_2]
+			};
+	zevpn_l2_plan(z->set, z->n_set, &world, plan);
+}
+
+static int l2_elem_cmp(const void *a, const void *b)
+{
+	const struct zevpn_l2_elem *x = a, *y = b;
+
+	return numcmp(x->vni, y->vni);
+}
+
+/* The plan done: a pass takes the selection asked for between the ends and the starts. */
+static void l2_do(struct l2_state *z, const struct zevpn_l2_plan *plan, struct l2_call call,
+		  bool with_starts)
+{
+	const struct zevpn_l2_elem *e;
+	unsigned int i;
+
+	darr_foreach_p (plan->ends, e)
+		for (i = 0; i < z->n_set; i++)
+			if (z->set[i].vni == e->vni) {
+				z->set[i] = z->set[--z->n_set];
+				break;
+			}
+	if (call.run == ZEVPN_L2_RUN_PASS) {
+		int asked = call.ending ? 0 : call.asked;
+
+		if (asked != z->held)
+			z->number = z->next++;
+		z->held = asked;
+	}
+	darr_foreach_p (plan->starts, e) {
+		if (!with_starts)
+			break;
+		if (z->n_set == array_size(z->set)) {
+			violation("L2 instances", "a VNI starts and has an instance", e->vni);
+			break;
+		}
+		z->set[z->n_set] = *e;
+		if (!e->selection)
+			z->set[z->n_set].selection = z->number;
+		z->n_set++;
+	}
+	if (z->n_set == 2 && z->set[0].vni > z->set[1].vni)
+		qsort(z->set, z->n_set, sizeof(z->set[0]), l2_elem_cmp);
+}
+
+/* The element the world w has for VNI v, false for none. */
+static bool l2_elem_in(const struct l2_space *space, const struct l2_world *w, int v,
+		       const uint64_t incarnations[2], uint64_t selection,
+		       struct zevpn_l2_elem *elem)
+{
+	static const struct zevpn_inst_key keys[2][2] = {
+		{ { ZEVPN_INST_L2, "dc", "bd1" }, { ZEVPN_INST_L2, "dc", "bd2" } },
+		{ { ZEVPN_INST_L2, "dc2", "bd1" }, { ZEVPN_INST_L2, "dc2", "bd2" } },
+	};
+	const void *device;
+	int k = l2_due_in(space, w, v, &device);
+
+	if (k < 0)
+		return false;
+	elem->key = keys[space->invs[w->inv].domain][k];
+	elem->vni = l2_vnis[v];
+	elem->incarnation = incarnations[k];
+	elem->selection = selection;
+	elem->device = device;
+	return true;
+}
+
+/*
+ * What a pass from the settled world w0 to w1 has to do, by the worlds
+ * alone, against what it did (plan, from before to z), and nothing when it
+ * runs once more.
+ */
+static const char *l2_wrong(const struct l2_space *space, const struct l2_world *w0,
+			    const struct l2_world *w1, const uint64_t incarnations[2],
+			    const struct l2_state *before, const struct zevpn_l2_plan *plan,
+			    const struct l2_state *z)
+{
+	struct zevpn_l2_elem ends[2], starts[2], set[2], e;
+	unsigned int n_ends = 0, n_starts = 0, n = 0, at = 0;
+	bool moved = w0 && w0->selection != w1->selection, was, is, same;
+	const void *d0, *d1;
+	int v, k0, k1;
+
+	for (v = 0; v < 2; v++) {
+		k0 = w0 ? l2_due_in(space, w0, v, &d0) : -1;
+		k1 = l2_due_in(space, w1, v, &d1);
+		was = k0 >= 0;
+		is = l2_elem_in(space, w1, v, incarnations, z->number, &e);
+		same = was && k0 == k1 && !moved && d0 == d1 &&
+		       l2_same_key(&space->invs[w0->inv], &space->invs[w1->inv], k0);
+		if (was) {
+			if (at >= before->n_set || before->set[at].vni != l2_vnis[v])
+				return "the set before";
+			if (!same)
+				ends[n_ends++] = before->set[at];
+			at++;
+		}
+		if (!is)
+			continue;
+		set[n++] = e;
+		if (same)
+			continue;
+		if (moved || !w0)
+			e.selection = 0;
+		starts[n_starts++] = e;
+	}
+	if (!l2_elems_eq(plan->ends, darr_len(plan->ends), ends, n_ends))
+		return "what ends";
+	if (!l2_elems_eq(plan->starts, darr_len(plan->starts), starts, n_starts))
+		return "what starts";
+	if (!l2_elems_eq(z->set, z->n_set, set, n))
+		return "the set after";
+	return NULL;
+}
+
+static bool l2_plan_is(struct zevpn_l2_plan *plan, unsigned int ends, unsigned int starts)
+{
+	bool is = darr_len(plan->ends) == ends && darr_len(plan->starts) == starts;
+
+	zevpn_l2_plan_free(plan);
+	return is;
+}
+
+/* zebra that settled in w, its selection held. */
+static void l2_from_nothing(const struct l2_space *space, struct l2_state *z,
+			    const struct l2_world *w)
+{
+	struct l2_call call = { .run = ZEVPN_L2_RUN_PASS, .asked = w->selection };
+	const uint64_t *incarnations = space->first[w->inv].stored;
+	struct zevpn_inst_entry entries[2];
+	unsigned int n = l2_entries_of(space, w->inv, incarnations, entries);
+	struct zevpn_l2_plan plan;
+	const char *wrong;
+
+	*z = (struct l2_state){ .next = 7 };
+	l2_plan(z, w, entries, n, call, &plan);
+	l2_do(z, &plan, call, true);
+	wrong = l2_wrong(space, NULL, w, incarnations, z, &plan, z);
+	if (wrong)
+		violation(space->name, wrong, w->inv);
+	zevpn_l2_plan_free(&plan);
+	l2_plan(z, w, entries, n, call, &plan);
+	if (!l2_plan_is(&plan, 0, 0))
+		violation(space->name, "a second run acts", w->inv);
+}
+
+/* Every world to every world in one run. */
+static void l2_pairs(const struct l2_space *space, const char *name, unsigned long long want)
+{
+	int per_inv = space->n_worlds / space->n_invs, i, j, a, b;
+	struct l2_call call = { .run = ZEVPN_L2_RUN_PASS };
+	struct zevpn_inst_entry entries[2];
+	unsigned long long pairs = 0;
+	struct zevpn_l2_plan plan;
+	struct l2_state z0, z1;
+	struct l2_world w0, w1;
+	const char *wrong;
+	unsigned int n;
+
+	violated = false;
+	for (i = 0; i < space->n_worlds; i++) {
+		w0 = l2_world_of(space, i);
+		a = i / per_inv;
+		assert(a == w0.inv);
+		l2_from_nothing(space, &z0, &w0);
+		for (b = 0; b < space->n_invs; b++) {
+			const uint64_t *incarnations = space->second[a][b].stored;
+
+			n = l2_entries_of(space, b, incarnations, entries);
+			for (j = b * per_inv; j < (b + 1) * per_inv; j++) {
+				w1 = l2_world_of(space, j);
+				z1 = z0;
+				call.asked = w1.selection;
+				l2_plan(&z1, &w1, entries, n, call, &plan);
+				l2_do(&z1, &plan, call, true);
+				wrong = l2_wrong(space, &w0, &w1, incarnations, &z0, &plan, &z1);
+				if (wrong)
+					violation(space->name, wrong, pairs);
+				zevpn_l2_plan_free(&plan);
+				l2_plan(&z1, &w1, entries, n, call, &plan);
+				if (!l2_plan_is(&plan, 0, 0))
+					violation(space->name, "a second run acts", pairs);
+				pairs++;
+			}
+		}
+	}
+	if (pairs != want)
+		fprintf(stderr, "%s: %llu pairs\n", space->name, pairs);
+	check(name, !violated && pairs == want);
+}
+
+static bool l2_state_eq(const struct l2_state *a, const struct l2_state *b)
+{
+	return a->held == b->held && a->number == b->number &&
+	       l2_elems_eq(a->set, a->n_set, b->set, b->n_set);
+}
+
+/*
+ * The runs of the L2 instances alone, from every settled world, under each
+ * selection asked for: one VNI's carrier is another one, or nothing is.
+ */
+static void l2_alone(void)
+{
+	struct l2_call one = { .run = ZEVPN_L2_RUN_VNI }, all = { .run = ZEVPN_L2_RUN_ALL };
+	struct l2_call pass = { .run = ZEVPN_L2_RUN_PASS };
+	const struct l2_space *space = &l2_identity;
+	unsigned long long changes = 0, unchanged = 0;
+	struct l2_state z0, z_one, z_all, z_pass;
+	struct zevpn_inst_entry entries[2];
+	struct zevpn_l2_plan plan;
+	struct l2_world w0, w1;
+	const char *wrong;
+	unsigned int n;
+	int i, v, c;
+
+	violated = false;
+	for (i = 0; i < space->n_worlds; i++) {
+		w0 = l2_world_of(space, i);
+		l2_from_nothing(space, &z0, &w0);
+		n = l2_entries_of(space, w0.inv, space->first[w0.inv].stored, entries);
+		for (all.asked = 0; all.asked < 3; all.asked++) {
+			one.asked = all.asked;
+			l2_plan(&z0, &w0, entries, n, all, &plan);
+			if (!l2_plan_is(&plan, 0, 0))
+				violation("L2 alone", "the selection asked for", unchanged);
+			unchanged++;
+			for (v = 0; v < 2; v++)
+				for (c = 0; c < space->n_carried; c++) {
+					if (c == (int)w0.carried[v])
+						continue;
+					w1 = w0;
+					w1.carried[v] = c;
+					one.vni = v;
+					z_one = z_all = z_pass = z0;
+					l2_plan(&z0, &w1, entries, n, one, &plan);
+					l2_do(&z_one, &plan, one, true);
+					wrong = l2_wrong(space, &w0, &w1,
+							 space->first[w0.inv].stored, &z0, &plan,
+							 &z_one);
+					if (wrong)
+						violation("L2, one VNI", wrong, changes);
+					zevpn_l2_plan_free(&plan);
+					l2_plan(&z0, &w1, entries, n, all, &plan);
+					l2_do(&z_all, &plan, all, true);
+					zevpn_l2_plan_free(&plan);
+					pass.asked = z0.held;
+					l2_plan(&z0, &w1, entries, n, pass, &plan);
+					l2_do(&z_pass, &plan, pass, true);
+					zevpn_l2_plan_free(&plan);
+					if (!l2_state_eq(&z_one, &z_all) ||
+					    !l2_state_eq(&z_all, &z_pass))
+						violation("L2 alone", "the runs differ", changes);
+					changes++;
+				}
+		}
+	}
+	check("L2: a carrier is another one, its VNI's run and the run of all, any selection asked for",
+	      !violated && changes == 118800 && unchanged == 14850);
+}
+
+/*
+ * The run for each VNI alone from part, which has the instances of settled
+ * that keep names: it starts its own one if that is missing, and no other.
+ */
+static bool l2_missing_one(const struct l2_state *settled, const struct l2_state *part,
+			   unsigned int keep, const struct l2_world *w,
+			   const struct zevpn_inst_entry *entries, unsigned int n, int asked)
+{
+	struct l2_call call = { .run = ZEVPN_L2_RUN_VNI, .asked = asked };
+	struct zevpn_l2_plan plan;
+	bool missing, own, ok = true;
+	unsigned int k;
+
+	for (call.vni = 0; call.vni < 2; call.vni++) {
+		missing = false;
+		for (k = 0; k < settled->n_set; k++)
+			if (settled->set[k].vni == l2_vnis[call.vni])
+				missing = !(keep & 1U << k);
+		l2_plan(part, w, entries, n, call, &plan);
+		own = !missing ||
+		      (darr_len(plan.starts) == 1 && plan.starts[0].vni == l2_vnis[call.vni]);
+		ok = l2_plan_is(&plan, 0, missing) && own && ok;
+	}
+	return ok;
+}
+
+/*
+ * A selection is held and instances are missing under it, as a pass that
+ * moves the selection leaves them to the full read: every part of the set
+ * missing, every selection asked for.
+ */
+static void l2_missing(void)
+{
+	const struct l2_space *space = &l2_identity;
+	struct l2_state settled, part, z, z_pass;
+	struct zevpn_inst_entry entries[2];
+	struct l2_call call, pass = {};
+	unsigned long long parts = 0;
+	struct zevpn_l2_plan plan;
+	struct l2_world w;
+	unsigned int n, keep, k;
+	int i;
+
+	violated = false;
+	for (i = 0; i < space->n_worlds; i++) {
+		w = l2_world_of(space, i);
+		n = l2_entries_of(space, w.inv, space->first[w.inv].stored, entries);
+		/* the pass without its starts, then the run of all */
+		z = (struct l2_state){ .next = 7 };
+		pass.asked = w.selection;
+		l2_plan(&z, &w, entries, n, pass, &plan);
+		l2_do(&z, &plan, pass, false);
+		zevpn_l2_plan_free(&plan);
+		if (z.n_set)
+			violation("L2, missing", "a start that was not done", i);
+		l2_from_nothing(space, &settled, &w);
+		for (keep = 0; keep < 1U << settled.n_set; keep++) {
+			part = settled;
+			part.n_set = 0;
+			for (k = 0; k < settled.n_set; k++)
+				if (keep & 1U << k)
+					part.set[part.n_set++] = settled.set[k];
+			for (call.asked = 0; call.asked < 3; call.asked++) {
+				call = (struct l2_call){ .run = ZEVPN_L2_RUN_ALL,
+							 .asked = call.asked };
+				z = part;
+				l2_plan(&z, &w, entries, n, call, &plan);
+				l2_do(&z, &plan, call, true);
+				if (darr_len(plan.ends) || !l2_state_eq(&z, &settled))
+					violation("L2, missing", "the run of all", parts);
+				zevpn_l2_plan_free(&plan);
+				z_pass = part;
+				pass.asked = part.held;
+				l2_plan(&z_pass, &w, entries, n, pass, &plan);
+				l2_do(&z_pass, &plan, pass, true);
+				zevpn_l2_plan_free(&plan);
+				if (!l2_state_eq(&z_pass, &z))
+					violation("L2, missing", "the pass differs", parts);
+				if (!l2_missing_one(&settled, &part, keep, &w, entries, n,
+						    call.asked))
+					violation("L2, missing", "the run of one VNI", parts);
+				parts++;
+			}
+		}
+	}
+	if (parts != 18114)
+		fprintf(stderr, "%llu parts\n", parts);
+	check("L2: missing instances start under the selection held, by the run of all and of their VNI",
+	      !violated && parts == 18114);
+}
+
+/* No selection counts: a pass that is asked for none, and every run while zebra ends. */
+static void l2_no_selection(void)
+{
+	static const enum zevpn_l2_run runs[] = { ZEVPN_L2_RUN_PASS, ZEVPN_L2_RUN_ALL,
+						  ZEVPN_L2_RUN_VNI, ZEVPN_L2_RUN_VNI };
+	const struct l2_space *space = &l2_identity;
+	struct zevpn_inst_entry entries[2];
+	unsigned long long calls = 0;
+	struct zevpn_l2_plan plan;
+	struct l2_state z, after;
+	unsigned int n, r, k, ends;
+	struct l2_call call;
+	struct l2_world w;
+	int i;
+
+	violated = false;
+	for (i = 0; i < space->n_worlds; i++) {
+		w = l2_world_of(space, i);
+		l2_from_nothing(space, &z, &w);
+		n = l2_entries_of(space, w.inv, space->first[w.inv].stored, entries);
+		for (r = 0; r < array_size(runs); r++)
+			for (call.asked = 0; call.asked < 3; call.asked++) {
+				call = (struct l2_call){ runs[r], r == 3, call.asked, true };
+				ends = 0;
+				for (k = 0; k < z.n_set; k++)
+					ends += runs[r] != ZEVPN_L2_RUN_VNI ||
+						z.set[k].vni == l2_vnis[call.vni];
+				after = z;
+				l2_plan(&z, &w, entries, n, call, &plan);
+				l2_do(&after, &plan, call, true);
+				if (after.n_set != z.n_set - ends || !l2_plan_is(&plan, ends, 0))
+					violation("L2, zebra ends", "a run", calls);
+				calls++;
+			}
+		call = (struct l2_call){ .run = ZEVPN_L2_RUN_PASS };
+		l2_plan(&z, &w, entries, n, call, &plan);
+		if (!l2_plan_is(&plan, z.n_set, 0))
+			violation("L2, none asked for", "the pass", i);
+	}
+	check("L2: with no selection asked for, and while zebra ends, all end and none starts",
+	      !violated && calls == 12ULL * space->n_worlds);
+}
+
+/* An instance that is another one in one value alone ends, and the one that should be starts. */
+static void l2_one_value(void)
+{
+	const struct l2_space *space = &l2_identity;
+	struct zevpn_inst_entry entries[2];
+	struct zevpn_l2_plan plan;
+	struct l2_state z, other;
+	struct l2_call call = {};
+	unsigned int n, k, value, cases = 0;
+	struct l2_world w;
+	bool ok = true;
+	int i;
+
+	for (i = 0; i < space->n_worlds; i++) {
+		w = l2_world_of(space, i);
+		l2_from_nothing(space, &z, &w);
+		n = l2_entries_of(space, w.inv, space->first[w.inv].stored, entries);
+		call.asked = w.selection;
+		for (k = 0; k < z.n_set; k++)
+			for (value = 0; value < 3; value++) {
+				other = z;
+				if (value == 0)
+					other.set[k].incarnation += 100;
+				else if (value == 1)
+					other.set[k].selection--;
+				else
+					other.set[k].device = &objects[4];
+				l2_plan(&other, &w, entries, n, call, &plan);
+				ok = ok && darr_len(plan.ends) == 1 &&
+				     darr_len(plan.starts) == 1 &&
+				     l2_elem_eq(&plan.ends[0], &other.set[k]) &&
+				     l2_elem_eq(&plan.starts[0], &z.set[k]);
+				zevpn_l2_plan_free(&plan);
+				cases++;
+			}
+		/* the same VRF is selected again: another selection */
+		other = z;
+		other.number++;
+		l2_plan(&other, &w, entries, n, call, &plan);
+		ok = l2_plan_is(&plan, z.n_set, z.n_set) && ok;
+	}
+	check("L2: another incarnation, selection or device alone is another instance",
+	      ok && cases == 3 * 960);
+}
+
+/* A setting changes: the same incarnations, and no action. */
+static void l2_settings(void)
+{
+	struct zevpn_inst_entry before[2], after[2];
+	struct l2_world w = { .carried = { BY_DEVICE_1, BY_DEVICE_2 },
+			      .selection = 1,
+			      .transport = true };
+	const struct l2_space *space = &l2_identity;
+	struct zevpn_inst_action *acts = NULL;
+	struct l2_call call = { .asked = 1 };
+	struct zevpn_l2_plan plan;
+	unsigned int n, setting, i;
+	uint64_t counter;
+	struct l2_state z;
+	bool ok = true;
+
+	w.inv = space->n_invs - 1;
+	l2_from_nothing(space, &z, &w);
+	for (setting = 0; setting < 2; setting++) {
+		n = l2_entries_of(space, w.inv, space->first[w.inv].stored, before);
+		l2_entries_of(space, w.inv, NULL, after);
+		for (i = 0; i < n; i++)
+			*(setting ? &after[i].subnet : &after[i].flood_disable) = true;
+		counter = space->first[w.inv].counter;
+		zevpn_commit_plan(before, n, NULL, after, n, &acts);
+		zevpn_inventory_number(before, n, after, n, acts, darr_len(acts), &counter);
+		ok = ok && n == 2 && !darr_len(acts) && counter == space->first[w.inv].counter;
+		l2_plan(&z, &w, after, n, call, &plan);
+		ok = l2_plan_is(&plan, 0, 0) && z.n_set == 2 && ok;
+		darr_reset(acts);
+	}
+	darr_free(acts);
+	check("L2: flooding or the subnets alone change no instance", ok);
+}
+
+/* Two entries with one VNI: the first by its key has it, and no L3 entry has an L2 instance. */
+static void l2_shared_vni(void)
+{
+	struct zevpn_inst_entry entries[3] = {
+		entry_of((struct zevpn_inst_key){ ZEVPN_INST_L3, "dc", "aa" }, V1, "", "A", 1),
+		entry_of((struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "bd2" }, V1, "", "", 2),
+		entry_of((struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "bd1" }, V1, "", "", 3),
+	};
+	struct l2_world w = { .carried = { BY_DEVICE_1 }, .transport = true };
+	struct l2_state z = { .held = 1, .number = 7 };
+	struct l2_call call = { .run = ZEVPN_L2_RUN_ALL };
+	struct zevpn_l2_plan plan;
+	bool ok;
+
+	l2_plan(&z, &w, entries, array_size(entries), call, &plan);
+	ok = darr_len(plan.starts) == 1 && !strcmp(plan.starts[0].key.entry, "bd1") &&
+	     plan.starts[0].incarnation == 3;
+	ok = l2_plan_is(&plan, 0, 1) && ok;
+	l2_plan(&z, &w, entries, 1, call, &plan);
+	ok = l2_plan_is(&plan, 0, 0) && ok;
+	check("L2: of two entries with one VNI the first by its key has it, an L3 entry none", ok);
+}
+
 /* The blocked VLAN: every fact with every message, then every sequence of six. */
 static void vlan_blocked_cases(void)
 {
@@ -1540,6 +2320,16 @@ int main(int argc, char **argv)
 	l3_events();
 	l3_pairs();
 	l3_domain_renamed();
+	l2_spaces_init();
+	l2_pairs(&l2_identity, "L2: every world to every world in one run", 24502500);
+	l2_pairs(&l2_realization,
+		 "L2: every world to every world, no tenant and Linux VRFs among them", 7001316);
+	l2_alone();
+	l2_missing();
+	l2_no_selection();
+	l2_one_value();
+	l2_settings();
+	l2_shared_vni();
 	vlan_blocked_cases();
 	vlan_ref_cases();
 

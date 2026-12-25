@@ -4964,59 +4964,6 @@ static void zsvc_settings_changed(void)
 	zsvc_nd_none_check();
 }
 
-static int zsvc_bd_decl_cmp(const void *a, const void *b)
-{
-	const struct zebra_evpn_bd_decl *x = a, *y = b;
-	int r = numcmp(x->vni, y->vni);
-
-	return r ? r : strcmp(x->owner, y->owner);
-}
-
-/*
- * The bridge domains' VNIs of the tree, sorted, a VNI once (validation
- * refuses two). The owner names the tenant: a new tenant is a new owner. A
- * bridge domain whose tenant is not in the tree declares nothing.
- */
-static struct zebra_evpn_bd_decl *zsvc_bd_decls(const struct lyd_node *tree)
-{
-	const struct lyd_node *services = zsvc_services_of(tree), *vpls, *dom;
-	struct zebra_evpn_bd_decl *bds = NULL, *bd;
-	const char *linux_vrf, *name;
-	uint i, n = 0;
-
-	LY_LIST_FOR (services ? lyd_child(services) : NULL, vpls) {
-		if (strcmp(vpls->schema->name, "vpls"))
-			continue;
-		linux_vrf = zsvc_vpls_tenant_linux(vpls);
-		if (!linux_vrf)
-			continue;
-		name = yang_dnode_get_string(vpls, "name");
-		LY_LIST_FOR (lyd_child(vpls), dom) {
-			if (strcmp(dom->schema->name, "domain") ||
-			    !yang_dnode_exists(dom, "evpn/vni"))
-				continue;
-			bd = darr_append(bds);
-			memset(bd, 0, sizeof(*bd));
-			bd->vni = yang_dnode_get_uint32(dom, "evpn/vni");
-			if (yang_dnode_exists(vpls, "vrf"))
-				snprintfrr(bd->owner, sizeof(bd->owner), "vpls %s vrf %s", name,
-					   yang_dnode_get_string(vpls, "vrf"));
-			else
-				snprintfrr(bd->owner, sizeof(bd->owner), "vpls %s", name);
-			bd->flood_disable = zsvc_resolve_flooding(dom) == ZSVC_FLOOD_DISABLE;
-			bd->subnet = zsvc_resolve_advertise_subnet(dom);
-			strlcpy(bd->vrf, linux_vrf, sizeof(bd->vrf));
-		}
-	}
-	if (darr_len(bds) > 1)
-		qsort(bds, darr_len(bds), sizeof(*bds), zsvc_bd_decl_cmp);
-	for (i = 0; i < darr_len(bds); i++)
-		if (!n || bds[n - 1].vni != bds[i].vni)
-			bds[n++] = bds[i];
-	darr_setlen(bds, n);
-	return bds;
-}
-
 /*
  * Whether the domain dom carries traffic: its transport is not shut down
  * (transport/vxlan/admin-state, enable where unset). The one reading of the
@@ -5031,21 +4978,21 @@ static bool zsvc_domain_enabled(const struct lyd_node *dom)
 /*
  * The declared EVPN state, from the whole tree of the commit: the domain
  * (EVPN on in model mode; validation allows one), its transport's admin-state
- * (enable admits the VNIs, disable none), the bridge domains' VNIs with
- * their flooding and subnet advertisement, the vrf entries' L3VNIs by VRF name,
- * the domain's DAD and what only a model bgpd's mode applies (logged as
- * ignored otherwise). zebra_evpn_services_declare() stores it in every
- * mode and applies it in model mode only. Once per transaction, by the first
- * services finish, before that finish does anything: the finishes of the
- * domain, the vrf entry and the vpls run in the lib's order, and a VNI can
- * move between a bridge domain and a vrf entry's L3VNI in one commit.
+ * (enable admits the VNIs, disable none), the inventory of the bridge
+ * domains and the L3VNIs, the domain's DAD and what only a model bgpd's mode
+ * applies (logged as ignored otherwise). It is stored in every mode and
+ * applied in model mode only (zebra_evpn_services_declare()). Once per
+ * transaction, by the first services finish, before that finish does
+ * anything: the finishes of the domain, the vrf entry and the vpls run in
+ * the lib's order, and a VNI can move between a bridge domain and a vrf
+ * entry's L3VNI in one commit.
  */
 static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 {
 	static uint64_t done;
 	uint64_t transaction = nb_transaction_open();
 	const struct lyd_node *dom = NULL;
-	struct zebra_evpn_decl decl = { .enabled = true };
+	struct zebra_evpn_decl decl = {};
 
 	if (transaction && transaction == done)
 		return;
@@ -5053,12 +5000,6 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 
 	if (args->tree)
 		dom = yang_dnode_get(args->tree, "/frr-services:services/domain");
-	decl.domain = dom != NULL;
-	if (dom)
-		decl.enabled = zsvc_domain_enabled(dom);
-	zsvc_underlay_vrf(dom, decl.underlay_vrf, sizeof(decl.underlay_vrf));
-	decl.bds = zsvc_bd_decls(args->tree);
-	decl.l3vnis = zsvc_l3vni_declared(args->tree);
 	zsvc_resolve_dad(dom, &decl.dad);
 	if (dom) {
 		yang_dnode_get_path(dom, decl.dad_path, sizeof(decl.dad_path));
@@ -5066,11 +5007,9 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 	}
 	if (!zsvc_evpn_mode_owned(args->tree, decl.mode_owned, sizeof(decl.mode_owned)))
 		decl.mode_owned[0] = '\0';
-	/* the inventory of the same tree, read by nothing the declaration drives */
-	zevpn_domain_declare(args->tree, dom, decl.enabled);
+	/* the instances follow it in the pass of the declaration */
+	zevpn_domain_declare(args->tree, dom, dom && zsvc_domain_enabled(dom));
 	zebra_evpn_services_declare(&decl);
-	darr_free(decl.bds);
-	darr_free(decl.l3vnis);
 }
 
 /* /services/evpn, the node level */

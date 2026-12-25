@@ -85,6 +85,15 @@ void zebra_evpn_adv_schedule(struct zebra_evpn *zevpn, bool replay);
 void zebra_evpn_adv_schedule_vni(vni_t vni, bool commit);
 void zebra_evpn_adv_schedule_all(bool commit);
 
+/*
+ * Note whether the bridge domain advertises MAC/IP routes now
+ * (domain/evpn/mac-ip/advertise), true if that changed since the last note.
+ * Who sends or withdraws the hosts by the setting notes it first, else the
+ * next change is compared with a setting nothing was sent under. The IRB
+ * routes want a replay after a change, as they do after an announcement.
+ */
+bool zebra_evpn_adv_mac_ip_changed(struct zebra_evpn *zevpn);
+
 /* An SVI, bridge or macvlan changed (state, MAC, addresses, VRF). */
 void zebra_evpn_adv_schedule_if(struct interface *ifp);
 

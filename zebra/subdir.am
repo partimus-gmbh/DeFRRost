@@ -66,6 +66,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_bd_tenant.c \
 	zebra/zebra_evpn_inst.c \
 	zebra/zebra_evpn_domain.c \
+	zebra/zebra_evpn_l2.c \
 	zebra/zebra_evpn_l3.c \
 	zebra/zebra_vrrp_inst.c \
 	zebra/zebra_vrf_settings.c \
@@ -170,6 +171,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_bd_tenant.h \
 	zebra/zebra_evpn_inst.h \
 	zebra/zebra_evpn_domain.h \
+	zebra/zebra_evpn_l2.h \
 	zebra/zebra_evpn_l3.h \
 	zebra/zebra_vrrp_inst.h \
 	zebra/zebra_router_model.h \

@@ -43,8 +43,8 @@ The test verifies:
 * zebra's EVPN domain shows each declared instance, its incarnation and
   why it is not live: with no device, with the underlay VRF deleted or
   renamed, with a tenant set, with an L3VNI and its devices, with the
-  tenant's Linux VRF changed or renamed, and the instances zebra holds
-  outside the inventory or the EVPN VRF;
+  tenant's Linux VRF changed or renamed. zebra holds no VNI that none of
+  them declares;
 * the VPN route that the EVPN instance puts into the default instance's
   VPN table reaches a BMP collector of the default instance's Loc-RIB
   as a route of the default instance, live and in a sync, and its
@@ -571,6 +571,15 @@ def _expect_domain(pe, want, kind=None, entry=None, count=30):
     assert (
         got == want
     ), f"{pe.name}: EVPN domain {kind or ''} {entry or ''}: {got}, wanted {want}"
+
+
+def _expect_all_declared(pe):
+    "Every VNI zebra holds (show evpn vni json) is one of an instance of its domain."
+    dom = _domain(pe)
+    assert dom is not None, "pe1: show evpn domain json does not answer"
+    declared = {inst["vni"] for inst in dom["instances"]}
+    held = {int(vni) for vni in json.loads(pe.vtysh_cmd("show evpn vni json"))}
+    assert held <= declared, f"pe1: zebra holds {held}, the domain has {declared}"
 
 
 DOMAIN_ON = {
@@ -1298,9 +1307,7 @@ def test_domain_underlay_flap_leaves_nothing_outside():
         RED,
         count=60,
     )
-    dom = _domain(pe)
-    assert dom is not None, "pe1: show evpn domain json does not answer"
-    assert not dom.get("strays"), f"pe1: strays {dom.get('strays')}"
+    _expect_all_declared(pe)
 
 
 def test_domain_underlay_renamed_then_deleted():
@@ -1351,9 +1358,7 @@ def test_domain_vrf_renamed_into_the_underlay():
     pe.run(f"ip link set dev {UNDERLAY_VRF} up")
     _linux_vrf(pe, "OTHER", 1105)
     _expect_domain(pe, {"state": "on", "evpnVrf.name": UNDERLAY_VRF})
-    dom = _domain(pe)
-    assert dom is not None, "pe1: show evpn domain json does not answer"
-    assert not dom.get("strays"), f"pe1: strays {dom.get('strays')}"
+    _expect_all_declared(pe)
     # the devices back in it, as a new underlay VRF gets them
     pe.run(f"ip link del {UNDERLAY_VRF}")
     pe.run("ip link del OTHER")
@@ -1423,9 +1428,7 @@ def test_domain_cases_removed():
         pe.run(f"ip link del {dev}")
     _expect_underlay_works(tgen)
     _expect_domain(pe, DOMAIN_ON)
-    dom = _domain(pe)
-    assert dom is not None, "pe1: show evpn domain json does not answer"
-    assert not dom.get("strays"), f"pe1: strays {dom.get('strays')}"
+    _expect_all_declared(pe)
 
 
 RT_MAP = "RT5"

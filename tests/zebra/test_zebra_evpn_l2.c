@@ -1,0 +1,2192 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Which L2 instances (the instance of a bridge domain's VNI) zebra holds,
+ * and when one ends and starts: by the entry of the applied declaration,
+ * the selected underlay VRF and the one device that carries the VNI. The
+ * declarations are trees of the real schema, given to zebra's own finish of
+ * frr-services, and devices and VRFs come and go through zebra's own
+ * functions. What zebra sends is recorded (test_zebra_evpn_bgpd.h).
+ * - another entry is another instance: what bgpd told the one before it does
+ *   not stay, on a device per VNI and on a single one;
+ * - a commit that leaves the entry leaves the instance;
+ * - the order of what bgpd is told, in one commit and in a full read;
+ * - the devices: one that goes, a second one, one zebra may not use, one
+ *   that is told late, and the VLAN an instance has back from one before it;
+ * - the first word of the mode, by a bgpd that is new and by one that
+ *   outlived the last zebra;
+ * - the Linux VRF of a tenant changed alone.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <net/if.h>
+#include <linux/if.h>
+#include <linux/neighbour.h>
+#include <linux/rtnetlink.h>
+#include <sys/wait.h>
+
+#include "lib/command.h"
+#include "lib/debug.h"
+#include "lib/frrevent.h"
+#include "lib/if.h"
+#include "lib/lib_vty.h"
+#include "lib/northbound.h"
+#include "lib/printfrr.h"
+#include "lib/privs.h"
+#include "lib/stream.h"
+#include "lib/vrf.h"
+#include "lib/vty.h"
+#include "lib/wheel.h"
+#include "lib/yang.h"
+#include "lib/zlog.h"
+
+#include "zebra/interface.h"
+#include "zebra/rib.h"
+#include "zebra/table_manager.h"
+#include "zebra/zebra_backend.h"
+#include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_l2.h"
+#include "zebra/zebra_l2_bridge_if.h"
+#include "zebra/zebra_mpls.h"
+#include "zebra/zebra_neigh.h"
+#include "zebra/zebra_ns.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_vxlan_if.h"
+#include "zebra/zebra_vxlan_private.h"
+#include "zebra/zebra_evpn_vxlan.h"
+#include "zebra/zserv.h"
+
+#include "tests/zebra/test_zebra_evpn_bgpd.h"
+#include "tests/zebra/test_zebra_evpn_l2.h"
+
+struct zebra_privs_t zserv_privs;
+uint32_t rt_table_main_id = RT_TABLE_MAIN;
+uint32_t rcvbufsize = 128 * 1024;
+
+void zebra_main_router_started(void)
+{
+}
+
+void zebra_finalize(struct event *event)
+{
+	_exit(1);
+}
+
+static int failed;
+
+/* One case, on what is there as text */
+static void check(const char *name, const char *got, const char *want)
+{
+	bool ok = strmatch(got, want);
+
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  got:  %s\n  want: %s\n", got, want);
+		failed = 1;
+	}
+}
+
+#define RED_L3VNI 4001
+#define RED_ID	  10
+#define BLUE_ID	  20
+#define U_ID	  60
+#define L3_VLAN	  40
+
+/* An interface of zebra in the VRF vrf_id, which it makes where there is none. */
+static struct interface *dev_new(const char *name, enum zebra_iftype type, vrf_id_t vrf_id)
+{
+	static ifindex_t next_index = 100;
+	struct interface *ifp = if_get_by_name(name, vrf_id, NULL);
+	struct zebra_if *zif = ifp->info;
+
+	if_set_index(ifp, next_index++);
+	zebra_ns_link_ifp(zebra_ns_get(), ifp);
+	zif->zif_type = type;
+	return ifp;
+}
+
+/* The kernel's VRF device name with the id vrf_id and its table, as zebra takes a link of it */
+static void vrf_device(const char *name, vrf_id_t vrf_id, uint32_t table)
+{
+	struct vrf *had = vrf_lookup_by_id(vrf_id), *vrf;
+	bool renamed = had && !strmatch(had->name, name);
+
+	vrf = vrf_update(vrf_id, name);
+	assert(vrf);
+	if (renamed && vrf == had)
+		zebra_vrf_renamed(vrf);
+	zebra_vrf_device_table(vrf, table);
+}
+
+/* The VRF device goes; its VRF stays, as one the configuration holds. */
+static void vrf_device_gone(const char *name)
+{
+	struct vrf *vrf = vrf_lookup_by_name(name);
+
+	zebra_vrf_device_gone(vrf);
+	vrf_delete(vrf);
+}
+
+/*
+ * default, RED, BLUE and U enabled. The default VRF is enabled before
+ * zebra's callbacks are there: enabling it opens the socket of the router
+ * advertisements.
+ */
+static void vrfs_make(void)
+{
+	static const struct {
+		const char *name;
+		vrf_id_t vrf_id;
+	} vrfs[] = { { "RED", RED_ID }, { "BLUE", BLUE_ID }, { "U", U_ID } };
+	struct vrf *vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
+	size_t i;
+
+	table_manager_enable(zebra_vrf_alloc(vrf));
+	vrf_enable(vrf);
+	zebra_vrf_init();
+	for (i = 0; i < array_size(vrfs); i++) {
+		SET_FLAG(vrf_get(VRF_UNKNOWN, vrfs[i].name)->status, VRF_CONFIGURED);
+		vrf_device(vrfs[i].name, vrfs[i].vrf_id, 1000 + vrfs[i].vrf_id);
+	}
+}
+
+/* the VLAN-aware bridge of every device */
+static struct interface *bridge;
+
+static void bridge_make(void)
+{
+	struct zebra_if *zif;
+
+	bridge = dev_new("br", ZEBRA_IF_BRIDGE, VRF_DEFAULT);
+	zif = bridge->info;
+	zif->l2info.br.bridge.vlan_aware = true;
+	zebra_l2_bridge_if_add(bridge);
+}
+
+/* How often an instance was made and freed */
+static unsigned int nr_made, nr_freed;
+
+struct zebra_evpn *__wrap_zebra_evpn_add(vni_t vni)
+{
+	nr_made++;
+	return __real_zebra_evpn_add(vni);
+}
+
+int __wrap_zebra_evpn_del(struct zebra_evpn *zevpn)
+{
+	nr_freed++;
+	return __real_zebra_evpn_del(zevpn);
+}
+
+/* a commit runs the finish of each bridge domain too, which has its settings */
+static bool vpls_finishes;
+
+/* A commit's declaration, given to zebra as the backend gives it a tree. */
+static void declare_json(const char *json)
+{
+	const struct nb_node *node = nb_node_find("/frr-services:services/evpn");
+	struct nb_cb_apply_finish_args args = { .deleted = true };
+	struct lyd_node *tree = NULL, *vpls;
+
+	/* unvalidated: the model refuses subnet routes without a tenant */
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0,
+			       &tree) ||
+	    lyd_new_implicit_all(&tree, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL)) {
+		printf("cannot parse %s\n", json);
+		exit(1);
+	}
+	args.tree = tree;
+	node->cbs.apply_finish(&args);
+	node = nb_node_find("/frr-services:services/vpls");
+	vpls = vpls_finishes ? yang_dnode_get(tree, "/frr-services:services/vpls") : NULL;
+	for (; vpls; vpls = vpls->next) {
+		if (!strmatch(vpls->schema->name, "vpls"))
+			continue;
+		args = (struct nb_cb_apply_finish_args){ .dnode = vpls, .tree = tree };
+		node->cbs.apply_finish(&args);
+	}
+	lyd_free_all(tree);
+}
+
+#define L3VPN_JSON_OF(domain, l3vni)                                                              \
+	",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"" domain                                \
+	"\",\"evpn\":{\"l3vni\":" l3vni "}}]}"
+#define L3VPN_JSON(domain) L3VPN_JSON_OF(domain, "4001")
+/* a bridge domain, more: further leaves of it, evpn: further leaves of its EVPN block */
+#define BD_JSON(name, more, domain, vni, evpn)                                                    \
+	"{\"name\":\"" name "\"," more "\"domain\":[{\"name\":\"" domain                          \
+	"\",\"evpn\":{\"vni\":" vni evpn "}}]}"
+#define BD(name, vni)	  BD_JSON(name, "", "dc", vni, "")
+#define RED_BD(name, vni) BD_JSON(name, "\"vrf\":\"RED\",", "dc", vni, "")
+#define DC2_BDS                                                                                   \
+	BD_JSON("bd1", "\"vrf\":\"RED\",", "dc2", "101", "")                                      \
+	"," BD_JSON("bd2", "\"vrf\":\"RED\",", "dc2", "102", "")
+#define SUBNET_JSON ",\"advertise-subnet-prefix-route\":\"enable\""
+
+/* the VRFs, RED's l3vpn block, the domain, its underlay and transport, the bridge domains */
+#define DECLARED_JSON                                                                                  \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"},"                                \
+	"{\"name\":\"U\",\"type\":\"underlay\"},{\"name\":\"BLUE\",\"type\":\"tenant\"},"              \
+	"{\"name\":\"RED\",\"type\":\"tenant\"%s}],\"frr-services:services\":{\"domain\":["            \
+	"{\"name\":\"%s\",\"underlay-vrf\":\"%s\",\"transport\":{\"vxlan\":{\"admin-state\":\"%s\"}}}" \
+	"],\"vpls\":[%s]}}"
+#define NO_DOMAIN_JSON                                                                            \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"}],"                          \
+	"\"frr-services:services\":{}}"
+
+/* The domain over the VRF underlay, its transport, RED's l3vpn block, the bridge domains vpls */
+static void declare_as(const char *domain, const char *underlay, bool transport, const char *l3vpn,
+		       const char *vpls)
+{
+	char json[2048];
+
+	snprintfrr(json, sizeof(json), DECLARED_JSON, l3vpn, domain, underlay,
+		   transport ? "enable" : "disable", vpls);
+	declare_json(json);
+}
+
+static void declare(const char *vpls)
+{
+	declare_as("dc", "default", true, "", vpls);
+}
+
+static void set_up(struct interface *ifp, bool up)
+{
+	SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
+	ifp->flags = up ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0;
+	assert(if_is_operative(ifp) == up);
+}
+
+static void vxlan_up(struct interface *vx, bool up)
+{
+	set_up(vx, up);
+	if (up)
+		zebra_vxlan_if_up(vx);
+	else
+		zebra_vxlan_if_down(vx);
+}
+
+static void svi_up(struct interface *svi, bool up)
+{
+	set_up(svi, up);
+	if (up)
+		zebra_vxlan_svi_up(svi, bridge);
+	else
+		zebra_vxlan_svi_down(svi, bridge);
+}
+
+/* An operative VXLAN device in the bridge that zebra was not told of yet */
+static struct interface *vxlan_dev(const char *name, bool single)
+{
+	struct interface *vx = dev_new(name, ZEBRA_IF_VXLAN, VRF_DEFAULT);
+	struct zebra_if *zif = vx->info;
+
+	SET_IPADDR_V4(&zif->l2info.vxl.vtep_ip);
+	inet_pton(AF_INET, "192.0.2.1", &zif->l2info.vxl.vtep_ip.ipaddr_v4);
+	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
+	zif->brslave_info.bridge_ifindex = bridge->ifindex;
+	zif->brslave_info.br_if = bridge;
+	zif->l2info.vxl.vni_info.iftype = single ? ZEBRA_VXLAN_IF_SVD : ZEBRA_VXLAN_IF_VNI;
+	set_up(vx, true);
+	return vx;
+}
+
+/* A device that carries vni alone, on the VLAN vid; foreign: its link is in another namespace */
+static struct interface *vxlan_new(const char *name, vni_t vni, vlanid_t vid, bool foreign)
+{
+	struct interface *vx = vxlan_dev(name, false);
+	struct zebra_if *zif = vx->info;
+
+	zif->l2info.vxl.vni_info.vni.vni = vni;
+	zif->l2info.vxl.vni_info.vni.access_vlan = vid;
+	zif->l2info.vxl.link_other_ns = foreign;
+	zebra_vxlan_if_add(vx);
+	return vx;
+}
+
+static void vxlan_free(struct interface *vx)
+{
+	zebra_vxlan_if_del(vx);
+	if_delete(&vx);
+}
+
+/* The kernel tells the VLAN-to-VNI map of a single VXLAN device: n VNIs from vni on, VLAN 11 for 101 */
+static void vni_map_told_from(struct interface *vx, vni_t vni, unsigned int n)
+{
+	struct hash *vnis = zebra_vxlan_vni_table_create();
+	struct zebra_vxlan_vni carried = {};
+	unsigned int i;
+
+	for (i = 0; i < n; i++) {
+		carried.vni = vni + i;
+		carried.access_vlan = vni - 90 + i;
+		(void)hash_get(vnis, &carried, zebra_vxlan_vni_alloc);
+	}
+	zebra_vxlan_if_vni_table_add_update(vx, vnis);
+}
+
+static void vni_map_told(struct interface *vx, unsigned int n)
+{
+	vni_map_told_from(vx, 101, n);
+}
+
+/* The VNIs 101 and 102, on a device each or on a single one (svd) */
+static void devices_make(bool svd)
+{
+	struct interface *vx;
+
+	if (!svd) {
+		vxlan_new("vx101", 101, 11, false);
+		vxlan_new("vx102", 102, 12, false);
+		return;
+	}
+	vx = vxlan_dev("vxs", true);
+	zebra_vxlan_if_add(vx);
+	vni_map_told(vx, 2);
+}
+
+/* a VLAN device of the bridge on the VLAN vid, up, with an address */
+static struct interface *svi_new(const char *name, vlanid_t vid, vrf_id_t vrf_id,
+				 const char *address)
+{
+	struct interface *svi = dev_new(name, ZEBRA_IF_VLAN, vrf_id);
+	struct zebra_if *zif = svi->info;
+	struct connected *c;
+	struct prefix p;
+
+	zif->link = bridge;
+	zif->link_ifindex = bridge->ifindex;
+	zif->l2info.vl.vid = vid;
+	svi->hw_addr[0] = 0x02;
+	svi->hw_addr[5] = vid;
+	svi->hw_addr_len = ETH_ALEN;
+	str2prefix(address, &p);
+	c = connected_add_by_prefix(svi, &p, NULL);
+	SET_FLAG(c->conf, ZEBRA_IFC_REAL);
+	svi_up(svi, true);
+	return svi;
+}
+
+/* zebra works off what waits in its queue */
+static void queue_settle(void)
+{
+	zebra_settle();
+	while (zrouter.mq->size)
+		zebra_settle();
+}
+
+static const struct ethaddr remote_mac = { .octet = { 2, 0, 0, 0, 9, 9 } };
+
+/* bgpd tells the VTEP 192.0.2.2 and a MAC behind it, left in zebra's queue */
+static void remote_told(vni_t vni)
+{
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 }, no_ip = {};
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	esi_t no_esi = {};
+
+	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
+	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, vni, &vtep, VXLAN_FLOOD_HEAD_END_REPL,
+					  client);
+	zebra_rib_queue_evpn_rem_macip_add(vni, &remote_mac, &no_ip, 0, 0, 0, &vtep, &no_esi,
+					   &vtep, client);
+}
+
+/* Per VNI of vnis what zebra holds: "101 none" or "101 1 MACs, 1 VTEPs", joined by "; " */
+static void held_text(const vni_t *vnis, size_t n, char *buf, size_t size)
+{
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+	struct zebra_evpn *zevpn;
+	size_t i;
+
+	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
+	buf[0] = '\0';
+	for (i = 0; i < n; i++) {
+		zevpn = zebra_evpn_lookup(vnis[i]);
+		snprintfrr(buf + strlen(buf), size - strlen(buf), "%s%u ", i ? "; " : "", vnis[i]);
+		if (!zevpn)
+			snprintfrr(buf + strlen(buf), size - strlen(buf), "none");
+		else
+			snprintfrr(buf + strlen(buf), size - strlen(buf), "%u MACs, %u VTEPs",
+				   num_valid_macs(zevpn),
+				   zebra_evpn_vtep_find(zevpn, &vtep) ? 1 : 0);
+	}
+}
+
+/* "101 ...; 102 ..." (held_text()) */
+static void check_held(const char *name, const char *want)
+{
+	const vni_t vnis[] = { 101, 102 };
+	char got[256];
+
+	zebra_settle();
+	held_text(vnis, array_size(vnis), got, sizeof(got));
+	check(name, got, want);
+}
+
+/*
+ * What bgpd was told of L2 instances from first on: every end and start in
+ * the order of the VNIs, so that a table's order does not count, and
+ * whether an end came behind a start.
+ */
+static void check_told(const char *name, unsigned int first, const char *want)
+{
+	char got[256] = "";
+	bool started = false, late = false;
+	const struct sent *m;
+	unsigned int i;
+	vni_t vni;
+
+	zebra_settle();
+	for (i = first; i < sent_count(); i++) {
+		started |= sent_at(i)->command == ZEBRA_VNI_ADD;
+		late |= started && sent_at(i)->command == ZEBRA_VNI_DEL;
+	}
+	for (vni = 101; vni <= 103; vni++)
+		for (i = first; i < sent_count(); i++) {
+			m = sent_at(i);
+			if (m->vni != vni ||
+			    (m->command != ZEBRA_VNI_ADD && m->command != ZEBRA_VNI_DEL))
+				continue;
+			snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%s%s %u",
+				   got[0] ? ", " : "",
+				   m->command == ZEBRA_VNI_ADD ? "start" : "end", vni);
+		}
+	if (late)
+		strlcat(got, ", an end behind a start", sizeof(got));
+	check(name, got, want);
+}
+
+/* every EVPN message from first on, in order (sent_text()) */
+static void check_sent(const char *name, unsigned int first, const char *want)
+{
+	static char got[4096];
+
+	zebra_settle();
+	sent_text(first, got, sizeof(got));
+	check(name, got, want);
+}
+
+/* These cases leave the VRFs as they like: each runs in a child of its own. */
+static void in_child(const char *name, void (*rows)(void))
+{
+	int status = 0;
+	pid_t pid;
+
+	fflush(NULL);
+	pid = fork();
+	assert(pid >= 0);
+	if (!pid) {
+		rows();
+		fflush(NULL);
+		/* a status of its own for failed cases: a sanitizer's end has 1 */
+		_exit(failed ? 3 : 0);
+	}
+	waitpid(pid, &status, 0);
+	if (!WIFEXITED(status) || WEXITSTATUS(status))
+		failed = 1;
+	check(name, WIFEXITED(status) && WEXITSTATUS(status) != 1 ? "ended" : "died", "ended");
+}
+
+#define BOTH_TOLD "101 1 MACs, 1 VTEPs; 102 1 MACs, 1 VTEPs"
+/* and a host of zebra's own on VNI 101 */
+#define BOTH_TOLD_HOST "101 2 MACs, 1 VTEPs; 102 1 MACs, 1 VTEPs"
+#define BOTH_NEW       "101 0 MACs, 0 VTEPs; 102 0 MACs, 0 VTEPs"
+
+/* VNI 101 and 102 announced, each with a MAC and a VTEP bgpd told */
+static void both_told(bool svd)
+{
+	devices_make(svd);
+	declare(RED_BD("bd1", "101") "," RED_BD("bd2", "102"));
+	kernel_reads_end();
+	remote_told(101);
+	remote_told(102);
+	queue_settle();
+	check_held("before: both have what bgpd told", BOTH_TOLD);
+}
+
+/* One change of the declaration per row, with what is held and told after it */
+static const struct change {
+	const char *name;
+	const char *domain;
+	const char *vpls;
+	const char *held;
+	const char *told;
+} changes[] = {
+	{ "another tenant", "dc",
+	  BD_JSON("bd1", "\"vrf\":\"BLUE\",", "dc", "101", "") "," RED_BD("bd2", "102"),
+	  "101 0 MACs, 0 VTEPs; 102 1 MACs, 1 VTEPs", "end 101, start 101" },
+	{ "no tenant", "dc", BD("bd1", "101") "," RED_BD("bd2", "102"),
+	  "101 0 MACs, 0 VTEPs; 102 1 MACs, 1 VTEPs", "end 101, start 101" },
+	{ "another VNI", "dc", RED_BD("bd1", "103") "," RED_BD("bd2", "102"),
+	  "101 none; 102 1 MACs, 1 VTEPs", "end 101" },
+	{ "VNIs exchanged", "dc", RED_BD("bd1", "102") "," RED_BD("bd2", "101"), BOTH_NEW,
+	  "end 101, start 101, end 102, start 102" },
+	{ "a bridge domain renamed", "dc", RED_BD("bd3", "101") "," RED_BD("bd2", "102"),
+	  "101 0 MACs, 0 VTEPs; 102 1 MACs, 1 VTEPs", "end 101, start 101" },
+	{ "the domain renamed", "dc2", DC2_BDS, BOTH_NEW,
+	  "end 101, start 101, end 102, start 102" },
+};
+
+static const struct change *change;
+static bool change_svd;
+
+static void change_rows(void)
+{
+	char name[128];
+	unsigned int first;
+
+	both_told(change_svd);
+	first = sent_count();
+	declare_as(change->domain, "default", true, "", change->vpls);
+	snprintfrr(name, sizeof(name), "%s: told once, ends first", change->name);
+	check_told(name, first, change->told);
+	snprintfrr(name, sizeof(name), "%s: another entry has nothing of the one before",
+		   change->name);
+	check_held(name, change->held);
+	if (strmatch(change->name, "another VNI"))
+		return;
+	remote_told(101);
+	remote_told(102);
+	queue_settle();
+	snprintfrr(name, sizeof(name), "%s: it takes what bgpd tells", change->name);
+	check_held(name, BOTH_TOLD);
+}
+
+static void changes_all(void)
+{
+	char name[128];
+	size_t i;
+
+	for (i = 0; i < array_size(changes) * 2; i++) {
+		change = &changes[i / 2];
+		change_svd = i % 2;
+		printf("-- %s, %s\n", change->name,
+		       change_svd ? "a single device" : "a device per VNI");
+		snprintfrr(name, sizeof(name), "%s, %s: ran to the end", change->name,
+			   change_svd ? "a single device" : "a device per VNI");
+		in_child(name, change_rows);
+	}
+}
+
+/* The domain renamed together with something else */
+static void renamed_with_rows(void)
+{
+	unsigned int first;
+
+	both_told(false);
+	first = sent_count();
+	declare_as("dc2", "U", true, "", DC2_BDS);
+	check_held("renamed, the underlay moved: both are new", BOTH_NEW);
+	remote_told(101);
+	queue_settle();
+	first = sent_count();
+	declare_as("dc", "U", false, "", RED_BD("bd1", "101") "," RED_BD("bd2", "102"));
+	check_held("renamed, the transport disabled: none is left", "101 none; 102 none");
+	check_told("renamed, the transport disabled: both end", first, "end 101, end 102");
+	first = sent_count();
+	declare_as("dc2", "U", true, "", DC2_BDS);
+	check_held("renamed, the transport enabled: both are new", BOTH_NEW);
+	check_told("renamed, the transport enabled: both start", first, "start 101, start 102");
+}
+
+/* A commit that leaves the entries leaves the instances and says nothing. */
+static void unchanged_rows(void)
+{
+	const struct zebra_evpn *zevpn;
+	unsigned int first;
+
+	both_told(false);
+	zevpn = zebra_evpn_lookup(101);
+	first = sent_count();
+	nr_made = nr_freed = 0;
+	declare(RED_BD("bd1", "101") "," RED_BD("bd2", "102"));
+	check_sent("unchanged: the same tree again sends nothing", first, "");
+	declare(RED_BD("bd2", "102") "," RED_BD("bd1", "101"));
+	check_sent("unchanged: nor in another order", first, "");
+	declare(BD_JSON("bd1", "\"vrf\":\"RED\",", "dc", "101",
+			SUBNET_JSON) "," BD_JSON("bd2", "\"vrf\":\"RED\",", "dc", "102",
+						 ",\"flooding\":\"disable\""));
+	check_sent("unchanged: nor do settings without a subnet", first, "");
+	check_held("unchanged: they keep what bgpd told", BOTH_TOLD);
+	check("unchanged: it is the same instance",
+	      zebra_evpn_lookup(101) == zevpn && !nr_made && !nr_freed ? "yes" : "no", "yes");
+	check("unchanged: with the new setting",
+	      zebra_evpn_lookup(101)->advertise_subnet &&
+			      zebra_evpn_lookup(102)->flood_ctrl == VXLAN_FLOOD_DISABLED
+		      ? "yes"
+		      : "no",
+	      "yes");
+	declare(RED_BD("bd2", "102"));
+	check_held("unchanged: one entry gone, the other stays", "101 none; 102 1 MACs, 1 VTEPs");
+	check_told("unchanged: one entry gone, one end", first, "end 101");
+}
+
+/* The devices of a bridge domain with a subnet in RED and of RED's L3VNI, l2_first: made before */
+static void routed_devices(bool l2_first)
+{
+	if (l2_first)
+		vxlan_new("vx101", 101, 11, false);
+	vxlan_new("vx-l3", RED_L3VNI, L3_VLAN, false);
+	svi_new("svi-l3", L3_VLAN, RED_ID, "10.9.0.1/32");
+	if (!l2_first)
+		vxlan_new("vx101", 101, 11, false);
+	vxlan_new("vx102", 102, 12, false);
+	svi_new("svi11", 11, RED_ID, "10.1.0.1/24");
+}
+
+#define ROUTED_BD BD_JSON("bd1", "\"vrf\":\"RED\",", "dc", "101", SUBNET_JSON)
+
+/* A position in the messages from first on: of command about vni (0: any), -1 for none */
+static int sent_pos(unsigned int first, uint16_t command, vni_t vni)
+{
+	unsigned int i;
+
+	for (i = first; i < sent_count(); i++)
+		if (sent_at(i)->command == command && (!vni || sent_at(i)->vni == vni))
+			return i - first;
+	return -1;
+}
+
+static void check_before(const char *name, int a, int b)
+{
+	check(name, a < 0 || b < 0 ? "not both sent" : a < b ? "before" : "behind", "before");
+}
+
+/* One commit ends and starts instances of both kinds. */
+static void order_rows(void)
+{
+	unsigned int first;
+
+	routed_devices(true);
+	declare_as("dc", "default", true, L3VPN_JSON("dc"), ROUTED_BD);
+	kernel_reads_end();
+	zebra_settle();
+	first = sent_count();
+	declare_as("dc", "default", true, "", BD("bd2", "102"));
+	zebra_settle();
+	check_told("order: the bridge domains", first, "end 101, start 102");
+	check_before("order: the subnet's end before its bridge domain's",
+		     sent_pos(first, ZEBRA_IP_PREFIX_ROUTE_DEL, 0),
+		     sent_pos(first, ZEBRA_VNI_DEL, 101));
+	check_before("order: the bridge domain's end before its L3VNI's",
+		     sent_pos(first, ZEBRA_VNI_DEL, 101),
+		     sent_pos(first, ZEBRA_L3VNI_DEL, RED_L3VNI));
+	check_before("order: the L3VNI's end before a start",
+		     sent_pos(first, ZEBRA_L3VNI_DEL, RED_L3VNI),
+		     sent_pos(first, ZEBRA_VNI_ADD, 102));
+}
+
+/* The same with an underlay that moves */
+static void order_moved_rows(void)
+{
+	unsigned int first;
+
+	routed_devices(true);
+	declare_as("dc", "default", true, L3VPN_JSON("dc"), ROUTED_BD "," BD("bd2", "102"));
+	kernel_reads_end();
+	zebra_settle();
+	first = sent_count();
+	declare_as("dc", "U", true, "", BD("bd2", "102"));
+	zebra_settle();
+	check_told("order, moved: the bridge domains", first, "end 101, end 102, start 102");
+	check_before("order, moved: the subnet's end before its bridge domain's",
+		     sent_pos(first, ZEBRA_IP_PREFIX_ROUTE_DEL, 0),
+		     sent_pos(first, ZEBRA_VNI_DEL, 101));
+	check_before("order, moved: the bridge domain's end before its L3VNI's",
+		     sent_pos(first, ZEBRA_VNI_DEL, 101),
+		     sent_pos(first, ZEBRA_L3VNI_DEL, RED_L3VNI));
+	check_before("order, moved: the L3VNI's end before a start",
+		     sent_pos(first, ZEBRA_L3VNI_DEL, RED_L3VNI),
+		     sent_pos(first, ZEBRA_VNI_ADD, 102));
+}
+
+/* bgpd asks for all: the L3 instances, then the L2 instances, whichever device came first. */
+static bool replay_l2_first;
+
+static void replay_rows(void)
+{
+	unsigned int first;
+
+	routed_devices(replay_l2_first);
+	declare_as("dc", "default", true, L3VPN_JSON("dc"), ROUTED_BD "," BD("bd2", "102"));
+	kernel_reads_end();
+	vxlan_up(if_lookup_by_name("vx102", VRF_DEFAULT), false);
+	zebra_settle();
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	zebra_settle();
+	check_told("full read: a bridge domain whose device is up, once", first, "start 101");
+	check_before("full read: the L3VNI before the bridge domain",
+		     sent_pos(first, ZEBRA_L3VNI_ADD, RED_L3VNI),
+		     sent_pos(first, ZEBRA_VNI_ADD, 101));
+	check_before("full read: the bridge domain before the end of it",
+		     sent_pos(first, ZEBRA_VNI_ADD, 101),
+		     sent_pos(first, ZEBRA_EVPN_REPLAY_DONE, 0));
+	vrf_device_gone("RED");
+	zebra_settle();
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check("full read: a held L3VNI is not announced",
+	      sent_pos(first, ZEBRA_L3VNI_ADD, 0) < 0 ? "no" : "it is", "no");
+	check_told("full read: the bridge domain still is", first, "start 101");
+}
+
+/* The carriers of a VNI come and go under one declaration. */
+static void device_rows(void)
+{
+	struct interface *vx, *second;
+	unsigned int first;
+
+	declare(BD("bd1", "101"));
+	kernel_reads_end();
+	check_held("devices: none, no instance", "101 none; 102 none");
+	first = sent_count();
+	vx = vxlan_new("vx101", 101, 11, false);
+	vxlan_new("vx102", 102, 12, false);
+	check_told("devices: one comes, it starts, one nothing declares does not", first,
+		   "start 101");
+	check_held("devices: and is held", "101 0 MACs, 0 VTEPs; 102 none");
+	remote_told(101);
+	queue_settle();
+	first = sent_count();
+	second = vxlan_new("vx101b", 101, 21, false);
+	check_told("devices: a second one, it ends", first, "end 101");
+	check_held("devices: and is gone", "101 none; 102 none");
+	vxlan_free(second);
+	check_told("devices: the second one goes, it is back", first, "end 101, start 101");
+	check_held("devices: as a new one", "101 0 MACs, 0 VTEPs; 102 none");
+	second = vxlan_new("vx101b", 101, 21, false);
+	first = sent_count();
+	vxlan_free(vx);
+	check_told("devices: the first one goes, it is back on the other", first, "start 101");
+	check("devices: bound to that one",
+	      zebra_evpn_lookup(101) && zebra_evpn_lookup(101)->binding->vxlan_if == second ? "yes"
+											    : "no",
+	      "yes");
+	first = sent_count();
+	vxlan_free(second);
+	check_told("devices: the last one goes, it ends", first, "end 101");
+	check_held("devices: none is left", "101 none; 102 none");
+	vxlan_new("vx101", 101, 11, false);
+	check_told("devices: made again, it starts", first, "end 101, start 101");
+}
+
+/* A device whose link is in another namespace carries the VNI and is not used. */
+static void device_foreign_rows(void)
+{
+	struct interface *vx, *own;
+	unsigned int first;
+
+	declare(BD("bd1", "101"));
+	kernel_reads_end();
+	first = sent_count();
+	vx = vxlan_new("vx101", 101, 11, true);
+	declare(BD("bd1", "101") "," BD("bd2", "102"));
+	check_held("foreign: no instance on it", "101 none; 102 none");
+	own = vxlan_new("vx101b", 101, 21, false);
+	check_held("foreign: nor beside one of its own", "101 none; 102 none");
+	vxlan_free(own);
+	check_held("foreign: nor when that one goes", "101 none; 102 none");
+	check_told("foreign: nothing is told", first, "");
+	own = vxlan_new("vx101b", 101, 21, false);
+	vxlan_free(vx);
+	check_told("foreign: it goes, the other one is used", first, "start 101");
+	(void)own;
+}
+
+/* A single device gets a VNI before its declaration, another one after it. */
+static void device_single_rows(void)
+{
+	struct interface *vx = vxlan_dev("vxs", true);
+	unsigned int first;
+
+	zebra_vxlan_if_add(vx);
+	vni_map_told(vx, 1);
+	declare("");
+	kernel_reads_end();
+	first = sent_count();
+	declare(BD("bd1", "101") "," BD("bd2", "102"));
+	check_told("single device: the VNI before its declaration", first, "start 101");
+	first = sent_count();
+	vni_map_told(vx, 2);
+	check_held("single device: the VNI after its declaration", BOTH_NEW);
+	check("single device: it is told", sent_pos(first, ZEBRA_VNI_ADD, 102) < 0 ? "no" : "yes",
+	      "yes");
+	first = sent_count();
+	vni_map_told(vx, 1);
+	check_told("single device: a VNI leaves it", first, "end 102");
+	check_held("single device: and the instance goes", "101 0 MACs, 0 VTEPs; 102 none");
+}
+
+/* The underlay VRF has another name and no commit or VRF event followed: the selection stands. */
+static void device_underlay_renamed_rows(void)
+{
+	struct interface *vx;
+	unsigned int first;
+
+	vxlan_new("vx102", 102, 12, false);
+	vx = vxlan_new("vx101", 101, 11, false);
+	declare_as("dc", "U", true, "", BD("bd1", "101") "," BD("bd2", "102"));
+	kernel_reads_end();
+	vrf_device("U2", U_ID, 1060);
+	first = sent_count();
+	vxlan_free(vx);
+	vxlan_new("vx101", 101, 11, false);
+	check_told("underlay renamed: a device made again has its instance", first,
+		   "end 101, start 101");
+	check_held("underlay renamed: beside the others", BOTH_NEW);
+}
+
+/* The kernel tells the state of a VLAN on a bridge port. */
+static void vlan_told(struct interface *port, vlanid_t vid, uint8_t state)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	struct zebra_vxlan_vlan_array *vlans;
+
+	vlans = XCALLOC(MTYPE_VLAN_CHANGE_ARR, sizeof(*vlans) + sizeof(vlans->vlans[0]));
+	vlans->count = 1;
+	vlans->vlans[0].vid = vid;
+	vlans->vlans[0].state = state;
+	dplane_ctx_set_op(ctx, DPLANE_OP_VLAN_INSTALL);
+	dplane_ctx_set_vlan_ifindex(ctx, port->ifindex);
+	dplane_ctx_set_vxlan_vlan_array(ctx, vlans);
+	zebra_vlan_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/* An instance made again over a VLAN the kernel blocks is not announced until it forwards. */
+static void blocked_rows(void)
+{
+	struct interface *vx;
+	unsigned int first;
+
+	both_told(true);
+	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
+	first = sent_count();
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	check_told("blocked: its VNI goes", first, "end 101");
+	first = sent_count();
+	declare_as("dc2", "default", true, "",
+		   BD_JSON("bd1", "\"vrf\":\"RED\",", "dc2", "101", ""));
+	check("blocked: made again, not announced",
+	      sent_pos(first, ZEBRA_VNI_ADD, 101) < 0 ? "no" : "it is", "no");
+	first = sent_count();
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	check_told("blocked: forwarded, it is told", first, "start 101");
+}
+
+/* What bgpd told for the domain before is not taken by the next one. */
+static void domain_again_rows(void)
+{
+	both_told(false);
+	declare_as("dc", "default", false, "", "");
+	declare_json(NO_DOMAIN_JSON);
+	check_held("domain again: removed, none is left", "101 none; 102 none");
+	declare(BD("bd1", "101"));
+	remote_told(101);
+	declare_json(NO_DOMAIN_JSON);
+	declare(BD("bd1", "101"));
+	queue_settle();
+	check_held("domain again: what waited is not taken", "101 0 MACs, 0 VTEPs; 102 none");
+	remote_told(101);
+	queue_settle();
+	check_held("domain again: what is told now is", "101 1 MACs, 1 VTEPs; 102 none");
+}
+
+/* ------------------------------------------------------------------ */
+/* the hosts of an instance                                           */
+/* ------------------------------------------------------------------ */
+
+/* an access port of the bridge, where hosts are */
+static struct interface *port_new(void)
+{
+	struct interface *port = dev_new("host-port", ZEBRA_IF_OTHER, VRF_DEFAULT);
+	struct zebra_if *zif = port->info;
+
+	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
+	zif->brslave_info.bridge_ifindex = bridge->ifindex;
+	zif->brslave_info.br_if = bridge;
+	set_up(port, true);
+	return port;
+}
+
+static struct interface *host_port;
+
+static struct ethaddr host_mac(uint8_t host)
+{
+	return (struct ethaddr){ .octet = { 2, 0, 0, 0, 1, host } };
+}
+
+/* The kernel tells the MAC of a host on the VLAN vid. */
+static void mac_told_as(vlanid_t vid, uint8_t host, bool sticky, bool inactive)
+{
+	struct ethaddr mac = host_mac(host);
+
+	zebra_vxlan_local_mac_add_update(host_port, bridge, &mac, vid, sticky, inactive, false);
+}
+
+static void mac_told(vlanid_t vid, uint8_t host)
+{
+	mac_told_as(vid, host, false, false);
+}
+
+static int token_cmp(const void *a, const void *b)
+{
+	return strcmp(a, b);
+}
+
+/*
+ * What bgpd was told of vni from first on: "VNI", "VNI gone" and the hosts
+ * between them, "+1 10.1.0.1", "-1", sorted where they follow each other,
+ * for the order of a table does not count.
+ */
+static void hosts_text(unsigned int first, vni_t vni, char *buf, size_t size)
+{
+	static const char mac[] = "02:00:00:00:01:0";
+	char tokens[32][64];
+	unsigned int i, j, n = 0, run = 0;
+	const struct sent *m;
+	const char *vni_text;
+
+	for (i = first; i < sent_count(); i++) {
+		m = sent_at(i);
+		if (m->vni != vni)
+			continue;
+		vni_text = m->command == ZEBRA_VNI_ADD	 ? "VNI"
+			   : m->command == ZEBRA_VNI_DEL ? "VNI gone"
+							 : NULL;
+		if (!vni_text && !m->host[0])
+			continue;
+		assert(n < array_size(tokens));
+		if (vni_text) {
+			strlcpy(tokens[n++], vni_text, sizeof(tokens[0]));
+			run = n;
+			continue;
+		}
+		assert(!strncmp(m->host, mac, strlen(mac)));
+		snprintfrr(tokens[n++], sizeof(tokens[0]), "%s%s",
+			   m->command == ZEBRA_MACIP_ADD ? "+" : "-", m->host + strlen(mac));
+		qsort(tokens[run], n - run, sizeof(tokens[0]), token_cmp);
+	}
+	buf[0] = '\0';
+	for (j = 0; j < n; j++)
+		snprintfrr(buf + strlen(buf), size - strlen(buf), "%s%s", j ? ", " : "", tokens[j]);
+}
+
+static void check_hosts(const char *name, unsigned int first, vni_t vni, const char *want)
+{
+	char got[1024];
+
+	zebra_settle();
+	hosts_text(first, vni, got, sizeof(got));
+	check(name, got, want);
+}
+
+/* What bgpd has of vni (bgpd_bd_text()), its hosts by their numbers */
+static void check_bgpd_has(const char *name, vni_t vni, const char *want)
+{
+	char got[1024];
+
+	zebra_settle();
+	bgpd_bd_text(vni, got, sizeof(got));
+	check(name, got, want);
+}
+
+static struct zserv *bgpd_session(void)
+{
+	return zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+}
+
+static void state_the_mode(void)
+{
+	struct zmsghdr hdr = { .command = ZEBRA_EVPN_MODE };
+	struct stream *s = stream_new(16);
+
+	stream_putc(s, ZAPI_EVPN_MODE_MODEL);
+	zebra_vxlan_evpn_mode(bgpd_session(), &hdr, s, zebra_vrf_lookup_by_id(VRF_DEFAULT));
+	stream_free(s);
+}
+
+static void mac_gone(vlanid_t vid, uint8_t host)
+{
+	struct ethaddr mac = host_mac(host);
+
+	zebra_vxlan_local_mac_del(host_port, bridge, &mac, vid);
+}
+
+/* The kernel tells the address 10.1.0.<host> of a host on svi. */
+static void neigh_told(struct interface *svi, uint8_t host)
+{
+	struct ipaddr ip = { .ipa_type = IPADDR_V4 };
+	struct ethaddr mac = host_mac(host);
+
+	ip.ipaddr_v4.s_addr = htonl(0x0a010000 | host);
+	zebra_vxlan_handle_kernel_neigh_update(svi, bridge, &ip, &mac, NUD_REACHABLE, false, false,
+					       false, false);
+}
+
+static void bgpd_back(void)
+{
+	bgpd_connect();
+	state_the_mode();
+}
+
+#define HOST_1	   "+1, +1 10.1.0.1"
+#define BGPD_HOST1 "there: 02:00:00:00:01:01, 02:00:00:00:01:01 10.1.0.1"
+
+/* How an instance is made again: another tenant, or another domain name */
+static bool again_renamed;
+
+static void made_again(void)
+{
+	if (again_renamed)
+		declare_as("dc2", "default", true, "", DC2_BDS);
+	else
+		declare(BD_JSON("bd1", "\"vrf\":\"BLUE\",", "dc", "101", "") "," RED_BD("bd2",
+											"102"));
+}
+
+/* what is asked for or lost while the VNI is not announced */
+enum gap {
+	GAP_NOTHING,
+	GAP_ASK_ALL,
+	GAP_ASK_VNI,
+	GAP_NO_CLIENT,
+};
+
+static const char *const gap_names[] = {
+	[GAP_NOTHING] = "nothing else",
+	[GAP_ASK_ALL] = "all asked for",
+	[GAP_ASK_VNI] = "the VNI asked for",
+	[GAP_NO_CLIENT] = "no bgpd",
+};
+static enum gap gap;
+static bool gap_down;
+
+/*
+ * An instance is made while its VLAN is blocked, or its device down, and a
+ * host is learned before the VNI is announced: the host goes to bgpd behind
+ * the VNI, once.
+ */
+static void hosts_gap_rows(void)
+{
+	struct interface *vx, *svi;
+	char name[128];
+	unsigned int first;
+
+	both_told(!gap_down);
+	host_port = port_new();
+	svi = svi_new("svi11", 11, RED_ID, "10.1.0.254/24");
+	zebra_settle();
+	vx = if_lookup_by_name(gap_down ? "vx101" : "vxs", VRF_DEFAULT);
+	if (gap_down)
+		vxlan_up(vx, false);
+	else
+		vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	made_again();
+	zebra_settle();
+	first = sent_count();
+	mac_told(11, 1);
+	neigh_told(svi, 1);
+	zebra_settle();
+	switch (gap) {
+	case GAP_NOTHING:
+		break;
+	case GAP_ASK_ALL:
+		bgpd_ask_all();
+		kernel_reads_end();
+		break;
+	case GAP_ASK_VNI:
+		bgpd_ask_l2vni(101);
+		break;
+	case GAP_NO_CLIENT:
+		bgpd_close(bgpd_session(), false);
+		break;
+	}
+	snprintfrr(name, sizeof(name), "hosts, %s: none before its VNI", gap_names[gap]);
+	check_hosts(name, first, 101, "");
+	if (gap_down)
+		vxlan_up(vx, true);
+	else
+		vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	if (gap == GAP_NO_CLIENT) {
+		check_hosts("hosts, no bgpd: nothing is told", first, 101, "");
+		bgpd_back();
+		bgpd_ask_all();
+		kernel_reads_end();
+	}
+	snprintfrr(name, sizeof(name), "hosts, %s: behind its VNI, once", gap_names[gap]);
+	check_hosts(name, first, 101, "VNI, " HOST_1);
+	snprintfrr(name, sizeof(name), "hosts, %s: bgpd has them", gap_names[gap]);
+	check_bgpd_has(name, 101, BGPD_HOST1);
+}
+
+static void hosts_gap_all(void)
+{
+	char name[160];
+	unsigned int i;
+
+	for (i = 0; i < 4; i++) {
+		again_renamed = i / 2;
+		gap_down = i % 2;
+		for (gap = GAP_NOTHING; gap <= GAP_NO_CLIENT; gap++) {
+			snprintfrr(name, sizeof(name), "hosts, %s, %s, %s: ran to the end",
+				   again_renamed ? "the domain renamed" : "another tenant",
+				   gap_down ? "the device down" : "the VLAN blocked",
+				   gap_names[gap]);
+			printf("-- %s\n", name);
+			in_child(name, hosts_gap_rows);
+		}
+	}
+	again_renamed = false;
+	gap_down = false;
+	gap = GAP_NOTHING;
+}
+
+/* VNI 101 made again over its blocked VLAN, on the single device that is returned */
+static struct interface *blocked_again(void)
+{
+	struct interface *vx;
+
+	both_told(true);
+	host_port = port_new();
+	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	made_again();
+	zebra_settle();
+	return vx;
+}
+
+/* Which hosts of the gap go: no frozen duplicate, no inactive one, a sticky one as sticky. */
+static void hosts_kinds_rows(void)
+{
+	struct interface *vx = blocked_again(), *svi;
+	struct ethaddr mac = host_mac(4);
+	unsigned int first = sent_count();
+
+	svi = svi_new("svi11", 11, RED_ID, "10.1.0.254/24");
+	mac_told_as(11, 2, true, false);
+	mac_told_as(11, 3, false, true);
+	mac_told(11, 4);
+	zebra_vrf_get_evpn()->dad_freeze = true;
+	zebra_evpn_mac_lookup(zebra_evpn_lookup(101), &mac)->dad_duplicate = true;
+	/* a neighbor before its MAC, and one whose MAC never comes */
+	neigh_told(svi, 5);
+	mac_told(11, 5);
+	neigh_told(svi, 6);
+	check_hosts("hosts, kinds: none before its VNI", first, 101, "");
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	check_hosts("hosts, kinds: those bgpd may have", first, 101,
+		    "VNI, +2 sticky, +5, +5 10.1.0.5");
+}
+
+/*
+ * The VNI is announced and withdrawn, its port comes up while the VLAN is
+ * blocked, and hosts come and go before it is announced again: the same
+ * instance.
+ */
+static void hosts_same_instance_rows(void)
+{
+	struct interface *vx;
+	const struct zebra_evpn *zevpn;
+	unsigned int first;
+
+	both_told(true);
+	host_port = port_new();
+	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
+	zevpn = zebra_evpn_lookup(101);
+	first = sent_count();
+	mac_told(11, 1);
+	check_hosts("hosts, one instance: told while it is announced", first, 101, "+1");
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	vxlan_up(vx, true);
+	zebra_settle();
+	first = sent_count();
+	mac_told(11, 2);
+	mac_told(11, 3);
+	mac_gone(11, 3);
+	zebra_settle();
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	/* a host that goes is withdrawn, told or not */
+	check_hosts("hosts, one instance: the one that is there behind its VNI, once", first, 101,
+		    "-3, VNI, +2");
+	check_bgpd_has("hosts, one instance: bgpd has the one that is there", 101,
+		       "there: 02:00:00:00:01:02");
+	check("hosts, one instance: it is the same",
+	      zebra_evpn_lookup(101) == zevpn ? "yes" : "no", "yes");
+}
+
+/* A bgpd goes and another one comes while the VNI is announced. */
+static void hosts_new_bgpd_rows(void)
+{
+	unsigned int first;
+
+	both_told(true);
+	host_port = port_new();
+	mac_told(11, 1);
+	zebra_settle();
+	bgpd_close(bgpd_session(), false);
+	mac_told(11, 2);
+	bgpd_back();
+	mac_told(11, 3);
+	zebra_settle();
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_hosts("hosts, a new bgpd: each once behind its VNI", first, 101, "VNI, +1, +2, +3");
+	first = sent_count();
+	bgpd_ask_l2vni(101);
+	check_hosts("hosts, a new bgpd: the VNI asked for once more", first, 101,
+		    "VNI, +1, +2, +3");
+}
+
+/* The request for one VNI is the first to announce it. */
+static void hosts_first_ask_rows(void)
+{
+	unsigned int first;
+
+	both_told(true);
+	host_port = port_new();
+	bgpd_close(bgpd_session(), false);
+	made_again();
+	mac_told(11, 1);
+	zebra_settle();
+	bgpd_back();
+	mac_told(11, 2);
+	zebra_settle();
+	first = sent_count();
+	bgpd_ask_l2vni(101);
+	check_hosts("hosts, one VNI asked for first: each once behind its VNI", first, 101,
+		    "VNI, +1, +2");
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_hosts("hosts, then all: each once", first, 101, "VNI, +1, +2");
+}
+
+#define BLUE_BD1(advertise)                                                                       \
+	BD_JSON("bd1", "\"vrf\":\"BLUE\",", "dc", "101",                                          \
+		",\"mac-ip\":{\"advertise\":\"" advertise "\"}")
+
+/*
+ * mac-ip/advertise is off when the instance starts, and goes on after its
+ * VNI is announced, before zebra's pass over what it advertises (on_first)
+ * or after it.
+ */
+static bool on_first;
+
+static void hosts_advertise_rows(void)
+{
+	struct interface *vx;
+	unsigned int first;
+
+	vpls_finishes = true;
+	both_told(true);
+	host_port = port_new();
+	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	declare(BLUE_BD1("disable"));
+	zebra_settle();
+	first = sent_count();
+	mac_told(11, 1);
+	zebra_settle();
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	if (!on_first)
+		check_hosts("hosts, advertise off: the VNI alone", first, 101, "VNI");
+	declare(BLUE_BD1("enable"));
+	check_bgpd_has("hosts, advertise on: bgpd has the host", 101, "there: 02:00:00:00:01:01");
+	declare(BLUE_BD1("disable"));
+	check_bgpd_has("hosts, advertise off again: bgpd has none", 101, "there");
+}
+
+/* A full read says a VNI and its hosts, and no host of a VNI it does not say. */
+static void replay_hosts_rows(void)
+{
+	struct interface *vx = blocked_again();
+	unsigned int first;
+
+	mac_told(11, 1);
+	mac_told(12, 2);
+	zebra_settle();
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_hosts("full read: no host of a VNI over a blocked VLAN", first, 101, "");
+	check_hosts("full read: a host of the other one, once", first, 102, "VNI, +2");
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	zebra_settle();
+	first = sent_count();
+	bgpd_ask_all();
+	/* the next one is asked for while this one reads */
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_bgpd_has("full read: both have their host", 101, "there: 02:00:00:00:01:01");
+	check_hosts("full read: twice asked for, twice told", first, 102, "VNI, +2, VNI, +2");
+}
+
+/* ------------------------------------------------------------------ */
+/* the first word of the mode                                         */
+/* ------------------------------------------------------------------ */
+
+/* bgpd outlived the last zebra: it has a binding and a host of it */
+static bool bgpd_outlived;
+
+/* Run before the mode is stated. */
+static void first_mode_rows(void)
+{
+	struct zserv *was = bgpd_session();
+	unsigned int first;
+
+	vxlan_new("vx101", 101, 11, false);
+	host_port = port_new();
+	bgpd_evpn_set("default");
+	if (bgpd_outlived) {
+		bgpd_disconnect(was);
+		bgpd_bd_outlived(101, VRF_DEFAULT, "02:00:00:00:01:07");
+		bgpd_connect();
+	}
+	declare(BD("bd1", "101") "," BD("bd2", "102"));
+	first = sent_count();
+	state_the_mode();
+	check_held("first mode: no instance", "101 none; 102 none");
+	check_told("first mode: nothing is told of one", first, "");
+	mac_told(11, 1);
+	check_hosts("first mode: no host is told", first, 101, "");
+	check_bgpd_has("first mode: bgpd has what it had", 101,
+		       bgpd_outlived ? "stale: 02:00:00:00:01:07" : "none");
+	vxlan_new("vx102", 102, 12, false);
+	check_held("first mode: a device comes, its VNI alone starts",
+		   "101 none; 102 0 MACs, 0 VTEPs");
+	mac_told(12, 2);
+	check_hosts("first mode: a host behind its VNI", first, 102, "VNI, +2");
+	first = sent_count();
+	bgpd_ask_all();
+	/* the kernel's answer has the host of VNI 101 */
+	mac_told(11, 1);
+	kernel_reads_end();
+	check_hosts("first mode: all asked for, a VNI that starts", first, 101, "VNI, +1");
+	check_hosts("first mode: all asked for, the one that is there", first, 102, "VNI, +2");
+	check_before("first mode: all asked for, the end behind them",
+		     sent_pos(first, ZEBRA_VNI_ADD, 101),
+		     sent_pos(first, ZEBRA_EVPN_REPLAY_DONE, 0));
+	bgpd_sync();
+	check_bgpd_has("first mode: in step", 101, "there: 02:00:00:00:01:01");
+}
+
+/* ------------------------------------------------------------------ */
+/* the Linux VRF of a tenant                                          */
+/* ------------------------------------------------------------------ */
+
+/* two tenants, their Linux VRFs, and the L3VNI of the second */
+#define LINUX_JSON                                                                                \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"},"                           \
+	"{\"name\":\"one\",\"type\":\"tenant\",\"linux-vrf\":\"%s\"},"                            \
+	"{\"name\":\"two\",\"type\":\"tenant\",\"linux-vrf\":\"%s\"%s}],"                         \
+	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\"}]," \
+	"\"vpls\":[" BD_JSON("bd1", "\"vrf\":\"one\",", "dc", "101", SUBNET_JSON) "]}}"
+
+static int members_at_l3vni = -1;
+
+/* the members of the L3VNI when bgpd is told of it */
+static void count_members(const struct sent *m)
+{
+	if (m->command == ZEBRA_L3VNI_ADD)
+		members_at_l3vni = listcount(zl3vni_lookup(m->vni)->l2vnis);
+}
+
+static void check_members(const char *name, int want)
+{
+	char got[16], text[16];
+
+	snprintfrr(got, sizeof(got), "%d", members_at_l3vni);
+	snprintfrr(text, sizeof(text), "%d", want);
+	check(name, got, text);
+}
+
+/*
+ * A tenant's Linux VRF is another one, its SVI stays where it is, and
+ * another tenant gets an L3VNI there in the same commit.
+ */
+static void linux_vrf_rows(void)
+{
+	const struct zebra_evpn *zevpn;
+	char json[2048];
+	unsigned int first;
+
+	routed_devices(true);
+	snprintfrr(json, sizeof(json), LINUX_JSON, "RED", "BLUE", "");
+	declare_json(json);
+	kernel_reads_end();
+	zebra_settle();
+	zevpn = zebra_evpn_lookup(101);
+	check("Linux VRF: its subnet is told",
+	      bgpd_sent_prefix(RED_ID, "10.1.0.0/24") ? "yes" : "no", "yes");
+	first = sent_count();
+	sent_hook = count_members;
+	snprintfrr(json, sizeof(json), LINUX_JSON, "BLUE", "RED", L3VPN_JSON("dc"));
+	declare_json(json);
+	zebra_settle();
+	sent_hook = NULL;
+	check_told("Linux VRF: no bridge domain ends or starts", first, "");
+	check("Linux VRF: it is the same instance", zebra_evpn_lookup(101) == zevpn ? "yes" : "no",
+	      "yes");
+	check_before("Linux VRF: the subnet leaves the VRF before its L3VNI comes",
+		     sent_pos(first, ZEBRA_IP_PREFIX_ROUTE_DEL, 0),
+		     sent_pos(first, ZEBRA_L3VNI_ADD, RED_L3VNI));
+	check("Linux VRF: the subnet is in no VRF",
+	      bgpd_sent_prefix(RED_ID, "10.1.0.0/24") || bgpd_sent_prefix(BLUE_ID, "10.1.0.0/24")
+		      ? "it is"
+		      : "none",
+	      "none");
+	check_members("Linux VRF: no member of the other tenant's L3VNI when it comes", 0);
+}
+
+/* The subnets are switched off and the tenant gets an L3VNI in one commit. */
+static void subnet_off_rows(void)
+{
+	unsigned int first;
+
+	routed_devices(true);
+	declare_as("dc", "default", true, "", ROUTED_BD);
+	kernel_reads_end();
+	zebra_settle();
+	first = sent_count();
+	sent_hook = count_members;
+	declare_as("dc", "default", true, L3VPN_JSON("dc"), RED_BD("bd1", "101"));
+	zebra_settle();
+	sent_hook = NULL;
+	check_told("subnets off: no bridge domain ends or starts", first, "");
+	check_members("subnets off: a member of its tenant's L3VNI when it comes", 1);
+	check_before("subnets off: the subnet goes behind the L3VNI",
+		     sent_pos(first, ZEBRA_L3VNI_ADD, RED_L3VNI),
+		     sent_pos(first, ZEBRA_IP_PREFIX_ROUTE_DEL, 0));
+	check("subnets off: it is gone", bgpd_sent_prefix(RED_ID, "10.1.0.0/24") ? "no" : "yes",
+	      "yes");
+}
+
+/* ------------------------------------------------------------------ */
+/* the VLAN and the devices of an instance that starts                */
+/* ------------------------------------------------------------------ */
+
+/* The VLAN 11: the VNI it names, how many the device counts, and whether its reference is there */
+static void check_vlan(const char *name, const struct interface *vx, const char *want)
+{
+	const struct zebra_l2_bridge_vlan *vlan = zebra_l2_bridge_if_vlan_find(bridge->info, 11);
+	const struct zebra_evpn_access_bd *bd = vlan ? vlan->access_bd : NULL;
+	const struct zebra_vxlan_vni *vnip = zebra_vxlan_if_vni_find(vx->info, 101);
+	char got[64];
+
+	snprintfrr(got, sizeof(got), "VNI %u, count %u%s", bd ? bd->vni : 0,
+		   bd ? bd->vni_refcnt : 0, vnip->vlan_given_back ? ", given back" : "");
+	check(name, got, want);
+}
+
+/* A VLAN given back, by a blocked port and by an L3VNI: an instance that starts has it, once. */
+static void vlan_rows(void)
+{
+	struct interface *vx;
+	int round;
+
+	both_told(true);
+	host_port = port_new();
+	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
+	check_vlan("VLAN: held by the first instance", vx, "VNI 101, count 1");
+	for (round = 0; round < 2; round++) {
+		vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+		check_vlan("VLAN: blocked, it is given back", vx, "VNI 0, count 0, given back");
+		declare(round ? RED_BD("bd1", "101") : BD("bd1", "101"));
+		zebra_settle();
+		check_vlan("VLAN: made again, held once", vx, "VNI 101, count 1");
+		check("VLAN: the lookup by it finds the instance",
+		      zebra_evpn_map_vlan(host_port, bridge, 11) &&
+				      zebra_evpn_map_vlan(host_port, bridge, 11) ==
+					      zebra_evpn_lookup(101)
+			      ? "yes"
+			      : "no",
+		      "yes");
+		vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+		check_vlan("VLAN: forwarding, held once", vx, "VNI 101, count 1");
+	}
+	for (round = 0; round < 2; round++) {
+		declare_as("dc", "default", true, L3VPN_JSON_OF("dc", "101"), "");
+		zebra_settle();
+		declare(RED_BD("bd1", "101"));
+		zebra_settle();
+		check_vlan("VLAN: behind an L3VNI, held once", vx, "VNI 101, count 1");
+	}
+}
+
+/* The map of a single device again, and another one with a VNI in the place of two */
+static void device_map_rows(void)
+{
+	struct interface *vx;
+	const struct zebra_evpn *zevpn;
+	unsigned int first;
+
+	both_told(true);
+	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
+	zevpn = zebra_evpn_lookup(101);
+	first = sent_count();
+	vni_map_told(vx, 2);
+	check_told("map: the same again ends and starts nothing", first, "");
+	check("map: it is the same instance", zebra_evpn_lookup(101) == zevpn ? "yes" : "no",
+	      "yes");
+	check_held("map: with what bgpd told", BOTH_TOLD);
+	declare(RED_BD("bd1", "101") "," RED_BD("bd2", "102") "," RED_BD("bd3", "103"));
+	first = sent_count();
+	vni_map_told_from(vx, 103, 1);
+	check_held("map: one VNI in the place of two", "101 none; 102 none");
+	check("map: the two end, the one starts",
+	      sent_pos(first, ZEBRA_VNI_DEL, 101) >= 0 &&
+			      sent_pos(first, ZEBRA_VNI_DEL, 102) >= 0 &&
+			      sent_pos(first, ZEBRA_VNI_ADD, 103) >= 0
+		      ? "yes"
+		      : "no",
+	      "yes");
+}
+
+/* A device is told before it is in its bridge and has its VLAN. */
+static void device_bridge_late_rows(void)
+{
+	struct interface *vx = vxlan_dev("vx101", false);
+	struct zebra_if *zif = vx->info;
+	unsigned int first;
+
+	zif->brslave_info.bridge_ifindex = IFINDEX_INTERNAL;
+	zif->brslave_info.br_if = NULL;
+	zif->l2info.vxl.vni_info.vni.vni = 101;
+	declare(BD("bd1", "101"));
+	kernel_reads_end();
+	first = sent_count();
+	zebra_vxlan_if_add(vx);
+	check_told("bridge late: not told without one", first, "");
+	zebra_l2if_update_bridge_slave(vx, bridge->ifindex, 0);
+	zebra_l2_vxlanif_update_access_vlan(vx, 11);
+	check_told("bridge late: told with it", first, "start 101");
+	check_vlan("bridge late: its VLAN held once", vx, "VNI 101, count 1");
+}
+
+/* An interface goes without its deletion before it: the hook that frees it is all there is. */
+static void device_free_rows(void)
+{
+	struct interface *vx = vxlan_new("vx101", 101, 11, false), *second;
+	unsigned int first;
+
+	declare(BD("bd1", "101"));
+	kernel_reads_end();
+	zebra_settle();
+	first = sent_count();
+	if_delete(&vx);
+	check_told("freed: its instance ends", first, "end 101");
+	check_held("freed: and is gone", "101 none; 102 none");
+	vx = vxlan_new("vx101", 101, 11, false);
+	second = vxlan_new("vx101b", 101, 21, false);
+	check_held("freed: two devices, none", "101 none; 102 none");
+	first = sent_count();
+	if_delete(&second);
+	check_told("freed: the instance is back on the device that is left", first, "start 101");
+	check("freed: bound to that one",
+	      zebra_evpn_lookup(101) && zebra_evpn_lookup(101)->binding->vxlan_if == vx ? "yes"
+											: "no",
+	      "yes");
+}
+
+/* ------------------------------------------------------------------ */
+/* what several instances share                                       */
+/* ------------------------------------------------------------------ */
+
+static unsigned int sent_times(unsigned int first, uint16_t command)
+{
+	unsigned int i, n = 0;
+
+	for (i = first; i < sent_count(); i++)
+		n += sent_at(i)->command == command;
+	return n;
+}
+
+#define ROUTED_BD2 BD_JSON("bd2", "\"vrf\":\"RED\",", "dc", "102", SUBNET_JSON)
+
+/* Two bridge domains have one subnet: it goes with the last of them. */
+static void order_shared_rows(void)
+{
+	unsigned int first;
+
+	routed_devices(true);
+	svi_new("svi12", 12, RED_ID, "10.1.0.2/24");
+	declare_as("dc", "default", true, L3VPN_JSON("dc"), ROUTED_BD "," ROUTED_BD2);
+	kernel_reads_end();
+	zebra_settle();
+	first = sent_count();
+	declare_as("dc", "default", true, L3VPN_JSON("dc"), ROUTED_BD2);
+	zebra_settle();
+	check_told("order, a shared subnet: one ends", first, "end 101");
+	check("order, a shared subnet: the other one keeps it",
+	      sent_times(first, ZEBRA_IP_PREFIX_ROUTE_DEL) ? "no" : "yes", "yes");
+	declare_as("dc", "default", true, L3VPN_JSON("dc"), ROUTED_BD "," ROUTED_BD2);
+	zebra_settle();
+	first = sent_count();
+	declare_as("dc", "default", true, "", "");
+	zebra_settle();
+	check_told("order, a shared subnet: both end", first, "end 101, end 102");
+	check("order, a shared subnet: it goes once",
+	      sent_times(first, ZEBRA_IP_PREFIX_ROUTE_DEL) == 1 ? "yes" : "no", "yes");
+	check_before("order, a shared subnet: before the L3VNI",
+		     sent_pos(first, ZEBRA_IP_PREFIX_ROUTE_DEL, 0),
+		     sent_pos(first, ZEBRA_L3VNI_DEL, RED_L3VNI));
+}
+
+static void check_base(const char *name, const char *want)
+{
+	char got[64] = "none";
+
+	zebra_settle();
+	if (zmh_info->es_base_evpn)
+		snprintfrr(got, sizeof(got), "%u %pIA%s", zmh_info->es_base_evpn->vni,
+			   &zmh_info->es_originator_ip,
+			   CHECK_FLAG(zmh_info->es_base_evpn->flags, ZEVPN_READY_FOR_BGP)
+				   ? ""
+				   : " not announced");
+	check(name, got, want);
+}
+
+/* The base of the segments ends, another VNI has another address. */
+static void order_segment_rows(void)
+{
+	const esi_t told = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
+	struct interface *bond = dev_new("bond1", ZEBRA_IF_BOND, VRF_DEFAULT), *vx;
+	struct zebra_if *zif = bond->info;
+	esi_t esi = told;
+
+	vxlan_new("vx101", 101, 11, false);
+	vx = vxlan_dev("vx102", false);
+	inet_pton(AF_INET, "192.0.2.5",
+		  &((struct zebra_if *)vx->info)->l2info.vxl.vtep_ip.ipaddr_v4);
+	((struct zebra_if *)vx->info)->l2info.vxl.vni_info.vni.vni = 102;
+	((struct zebra_if *)vx->info)->l2info.vxl.vni_info.vni.access_vlan = 12;
+	zebra_vxlan_if_add(vx);
+	set_up(bond, true);
+	zebra_evpn_if_init(zif);
+	zebra_evpn_es_type0_esi_update(zif, &esi);
+	event_cancel(&zif->es_info.es->df_delay_timer);
+	declare(BD("bd1", "101"));
+	kernel_reads_end();
+	check_base("segments: the base", "101 192.0.2.1");
+	declare(BD("bd1", "101") "," BD("bd2", "102"));
+	check_base("segments: it stays beside another one", "101 192.0.2.1");
+	declare(BD("bd2", "102"));
+	check_base("segments: it ends, the other one is the base", "102 192.0.2.5");
+	declare(BD("bd1", "101"));
+	check_base("segments: one ends, one starts", "101 192.0.2.1");
+	declare(BD("bd1", "102") "," BD("bd2", "101"));
+	zebra_settle();
+	check("segments: two exchange their VNIs, the base is announced",
+	      zmh_info->es_base_evpn &&
+			      CHECK_FLAG(zmh_info->es_base_evpn->flags, ZEVPN_READY_FOR_BGP) &&
+			      ipaddr_is_same(&zmh_info->es_originator_ip,
+					     &zmh_info->es_base_evpn->local_vtep_ip)
+		      ? "yes"
+		      : "no",
+	      "yes");
+	declare("");
+	check_base("segments: all end, no base", "none");
+}
+
+/* A device of vni on the VLAN vid with the local address source, NULL: with none */
+static struct interface *vxlan_from(const char *name, vni_t vni, vlanid_t vid, const char *source)
+{
+	struct interface *vx = vxlan_dev(name, false);
+	struct zebra_if *zif = vx->info;
+
+	inet_pton(AF_INET, source ? source : "0.0.0.0", &zif->l2info.vxl.vtep_ip.ipaddr_v4);
+	zif->l2info.vxl.vni_info.vni.vni = vni;
+	zif->l2info.vxl.vni_info.vni.access_vlan = vid;
+	zebra_vxlan_if_add(vx);
+	return vx;
+}
+
+/* The kernel tells that a device has no local address any more. */
+static void vxlan_no_address(struct interface *vx)
+{
+	struct zebra_if *zif = vx->info;
+	struct zebra_vxlan_if_update_ctx ctx = {
+		.chgflags = ZEBRA_VXLIF_LOCAL_IP_CHANGE,
+		.old_vtep_ip = zif->l2info.vxl.vtep_ip,
+		.old_vni = zif->l2info.vxl.vni_info.vni,
+	};
+
+	SET_IPADDR_V4(&zif->l2info.vxl.vtep_ip);
+	zif->l2info.vxl.vtep_ip.ipaddr_v4.s_addr = INADDR_ANY;
+	zebra_vxlan_if_update(vx, &ctx);
+}
+
+/* What bgpd was told of the segment and its VNIs from first on */
+static void check_segment(const char *name, unsigned int first, const char *want)
+{
+	char got[128];
+
+	zebra_settle();
+	snprintfrr(got, sizeof(got), "+%u -%u segment, +%u -%u VNI",
+		   sent_times(first, ZEBRA_LOCAL_ES_ADD), sent_times(first, ZEBRA_LOCAL_ES_DEL),
+		   sent_times(first, ZEBRA_LOCAL_ES_EVI_ADD),
+		   sent_times(first, ZEBRA_LOCAL_ES_EVI_DEL));
+	check(name, got, want);
+}
+
+static const char *segment_df(const struct zebra_if *zif)
+{
+	return CHECK_FLAG(zif->es_info.es->flags, ZEBRA_EVPNES_NON_DF) ? "blocks" : "forwards";
+}
+
+/* The device of the VNI without an address is the first one of the kernel */
+static bool no_address_first;
+
+/*
+ * The lowest VNI has a device without a local address, the segment is on
+ * the VLAN of another one, and a peer of it is preferred.
+ */
+static void base_address_rows(void)
+{
+	static const char both[] = BD("bd1", "101") "," BD("bd2", "102");
+	const esi_t told = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
+	struct ipaddr peer = { .ipa_type = IPADDR_V4 };
+	struct interface *bond = port_new(), *vx;
+	struct zebra_if *zif = bond->info;
+	unsigned int first;
+	esi_t esi = told;
+
+	if (no_address_first)
+		vxlan_from("vx101", 101, 11, NULL);
+	vx = vxlan_from("vx102", 102, 12, "192.0.2.5");
+	if (!no_address_first)
+		vxlan_from("vx101", 101, 11, NULL);
+	zif->zif_type = ZEBRA_IF_BOND;
+	zebra_evpn_if_init(zif);
+	zebra_evpn_es_type0_esi_update(zif, &esi);
+	event_cancel(&zif->es_info.es->df_delay_timer);
+	zebra_evpn_vl_mbr_ref(12, zif);
+	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
+	zebra_evpn_remote_es_add(&esi, &peer, true, EVPN_MH_DF_ALG_PREF, 65535);
+
+	first = sent_count();
+	declare(both);
+	kernel_reads_end();
+	check_base("no address: the base has one", "102 192.0.2.5");
+	check_segment("no address: bgpd has the segment", first, "+1 -0 segment, +1 -0 VNI");
+	check("no address: the peer forwards", segment_df(zif), "blocks");
+
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_base("no address: asked for all, the same base", "102 192.0.2.5");
+	check_segment("no address: asked for all, the segment again", first,
+		      "+1 -0 segment, +1 -0 VNI");
+
+	first = sent_count();
+	declare_as("dc2", "default", true, "",
+		   BD_JSON("bd1", "", "dc2", "101", "") "," BD_JSON("bd2", "", "dc2", "102", ""));
+	kernel_reads_end();
+	check_base("no address: the domain renamed, the same base", "102 192.0.2.5");
+	check_segment("no address: the domain renamed, once gone and once back", first,
+		      "+1 -1 segment, +1 -1 VNI");
+	check("no address: the domain renamed, the peer forwards", segment_df(zif), "blocks");
+
+	declare(both);
+	declare(BD("bd1", "101"));
+	check_base("no address: the base ends, the one left has none", "none");
+	check("no address: the base ends, the segment does not stay blocked", segment_df(zif),
+	      "forwards");
+	first = sent_count();
+	declare(both);
+	check_base("no address: it starts again and is the base", "102 192.0.2.5");
+	check_segment("no address: it starts again, bgpd has the segment", first,
+		      "+1 -0 segment, +1 -0 VNI");
+
+	vxlan_from("vx103", 103, 13, "192.0.2.6");
+	declare(BD("bd1", "101") "," BD("bd2", "102") "," BD("bd3", "103"));
+	declare(BD("bd1", "101") "," BD("bd3", "103"));
+	check_base("no address: the base ends, the next one that has one", "103 192.0.2.6");
+	declare(both);
+	check_base("no address: that one ends, the first is back", "102 192.0.2.5");
+	vxlan_no_address(vx);
+	check_base("no address: the base loses its own", "none");
+	check("no address: the base loses its own, the segment does not stay blocked",
+	      segment_df(zif), "forwards");
+}
+
+/* The underlay VRF has another name, no commit followed, and bgpd asks for all. */
+static void replay_underlay_renamed_rows(void)
+{
+	const struct zebra_evpn *zevpn;
+	unsigned int first;
+
+	devices_make(false);
+	host_port = port_new();
+	declare_as("dc", "U", true, "", BD("bd1", "101") "," BD("bd2", "102"));
+	kernel_reads_end();
+	mac_told(11, 1);
+	zebra_settle();
+	zevpn = zebra_evpn_lookup(101);
+	vrf_device("U2", U_ID, 1060);
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_told("underlay renamed, all asked for: both are announced, none ends", first,
+		   "start 101, start 102");
+	check_hosts("underlay renamed, all asked for: with its host", first, 101, "VNI, +1");
+	check("underlay renamed, all asked for: it is the same instance",
+	      zebra_evpn_lookup(101) == zevpn ? "yes" : "no", "yes");
+	check("underlay renamed, all asked for: the selection stays",
+	      zebra_vrf_get_evpn_id() == U_ID ? "yes" : "no", "yes");
+}
+
+/* ------------------------------------------------------------------ */
+/* the domain goes, and EVPN while it is off                          */
+/* ------------------------------------------------------------------ */
+
+/* the answers to requests for all from first on, "DONE vrf 0 all vni 0 ..." without their start */
+static void check_dones(const char *name, unsigned int first, const char *want)
+{
+	static const char head[] = "all vni 0";
+	const char *text;
+	char got[256] = "";
+	unsigned int i;
+
+	zebra_settle();
+	for (i = first; i < sent_count(); i++) {
+		if (sent_at(i)->command != ZEBRA_EVPN_REPLAY_DONE)
+			continue;
+		text = strstr(sent_at(i)->text, head);
+		if (!text)
+			continue;
+		text += strlen(head);
+		snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%sdone%s",
+			   got[0] ? ", " : "", text);
+	}
+	check(name, got, want);
+}
+
+/* The domain is removed under a full read that runs, and declared again. */
+static void domain_gone_rows(void)
+{
+	uint64_t selection = zebra_evpn_selection_number();
+	unsigned int first;
+
+	both_told(false);
+	bgpd_ask_all();
+	first = sent_count();
+	declare_json(NO_DOMAIN_JSON);
+	check_told("domain gone: every bridge domain ends", first, "end 101, end 102");
+	check_held("domain gone: none is left", "101 none; 102 none");
+	check_dones("domain gone: the read that ran is not complete", first,
+		    "done incomplete not ready");
+	check("domain gone: no EVPN VRF", zebra_evpn_on() ? "on" : "off", "off");
+	first = sent_count();
+	kernel_reads_end();
+	check_sent("domain gone: the kernel's late answer says nothing", first, "");
+	declare(RED_BD("bd1", "101"));
+	kernel_reads_end();
+	check_told("domain gone: declared again, the request kept is answered", first, "start 101");
+	check_dones("domain gone: declared again, the read is complete", first, "done");
+	check_held("domain gone: declared again, nothing of before",
+		   "101 0 MACs, 0 VTEPs; 102 none");
+	check("domain gone: declared again, the selection has a number of its own",
+	      zebra_evpn_selection_number() > selection ? "yes" : "no", "yes");
+}
+
+/* A read of the kernel fails: the answer says so, and the next read is whole. */
+static void read_fails_rows(void)
+{
+	unsigned int first;
+
+	both_told(false);
+	host_port = port_new();
+	mac_told(11, 1);
+	zebra_settle();
+	first = sent_count();
+	zebra_vxlan_evpn_replay_reads_fail(true);
+	bgpd_ask_all();
+	kernel_reads_end();
+	zebra_vxlan_evpn_replay_reads_fail(false);
+	check_dones("read fails: the answer", first, "done incomplete");
+	check_hosts("read fails: the VNI with the hosts zebra has", first, 101, "VNI, +1");
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_dones("read fails: the next one", first, "done");
+	check_hosts("read fails: the next one, the same", first, 101, "VNI, +1");
+	check_held("read fails: they are the same instances", BOTH_TOLD_HOST);
+}
+
+static char *show_by(const char *cmd)
+{
+	struct vty *vty = vty_new();
+	static char *out;
+
+	vty->type = VTY_TERM;
+	vty->node = ENABLE_NODE;
+	assert(cmd_execute(vty, cmd, NULL, 0) == CMD_SUCCESS);
+	free(out);
+	out = strdup(vty->obuf ? buffer_getstr(vty->obuf) : "");
+	return out;
+}
+
+/* While EVPN is off no show has an instance to say, and none needs an EVPN VRF. */
+static void off_shows(const char *when)
+{
+	static const char *const shows[] = {
+		"show evpn mac vni all vtep 192.0.2.1",
+		"show evpn mac vni all vtep 192.0.2.1 json",
+		"show evpn mac vni all",
+		"show evpn mac vni all json",
+		"show evpn mac vni all detail",
+		"show evpn mac vni all detail json",
+		"show evpn mac vni all duplicate",
+		"show evpn mac vni 101",
+		"show evpn mac vni 101 json",
+		"show evpn mac vni 101 mac 02:00:00:00:01:01",
+		"show evpn mac vni 101 vtep 192.0.2.1",
+		"show evpn mac vni 101 duplicate",
+		"show evpn arp-cache vni all",
+		"show evpn arp-cache vni all json",
+		"show evpn arp-cache vni all detail",
+		"show evpn arp-cache vni all duplicate",
+		"show evpn arp-cache vni 101",
+		"show evpn arp-cache vni 101 ip 10.1.0.1",
+		"show evpn arp-cache vni 101 vtep 192.0.2.1",
+		"show evpn arp-cache vni 101 duplicate",
+		"show evpn vni",
+		"show evpn vni json",
+		"show evpn vni detail",
+		"show evpn vni 101",
+		"show evpn es-evi",
+		"show evpn es-evi json",
+		"show evpn es-evi vni 101",
+		"show evpn",
+		"show evpn json",
+		"show evpn domain",
+		"show evpn domain json",
+	};
+	char name[128];
+	size_t i;
+
+	for (i = 0; i < array_size(shows); i++) {
+		snprintfrr(name, sizeof(name), "off, %s: %s", when, shows[i]);
+		check(name, strstr(show_by(shows[i]), "02:00:00:00:01:01") ? "a host" : "no host",
+		      "no host");
+	}
+}
+
+/* A local segment is the first one while EVPN is off: detection of duplicates is off with it. */
+static void segment_off(const char *when)
+{
+	esi_t esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } }, no_esi = {};
+	struct interface *port = dev_new("es-port", ZEBRA_IF_BOND, VRF_DEFAULT);
+	struct zebra_if *zif = port->info;
+	char name[128];
+
+	set_up(port, true);
+	zebra_evpn_if_init(zif);
+
+	snprintfrr(name, sizeof(name), "off, %s: a segment made", when);
+	check(name, zebra_evpn_mh_do_dup_addr_detect() ? "detects" : "does not", "detects");
+	zebra_evpn_es_type0_esi_update(zif, &esi);
+	snprintfrr(name, sizeof(name), "off, %s: with it nothing detects duplicates", when);
+	check(name, zebra_evpn_mh_do_dup_addr_detect() ? "detects" : "does not", "does not");
+	zebra_evpn_es_type0_esi_update(zif, &no_esi);
+	snprintfrr(name, sizeof(name), "off, %s: without it they are detected", when);
+	check(name, zebra_evpn_mh_do_dup_addr_detect() ? "detects" : "does not", "detects");
+}
+
+/* pimd goes, with the groups of the default VRF asked for or not */
+static void pim_gone(const char *name)
+{
+	struct zebra_vrf *def = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	struct zserv pim = { .proto = ZEBRA_ROUTE_PIM };
+	const struct hookent *he;
+
+	SET_FLAG(def->flags, ZEBRA_PIM_SEND_VXLAN_SG);
+	/* zserv.c alone can call its hook by name */
+	for (he = _hook_zserv_client_close.entries; he; he = he->next)
+		((int (*)(struct zserv *))he->hookfn)(&pim);
+	check(name, CHECK_FLAG(def->flags, ZEBRA_PIM_SEND_VXLAN_SG) ? "told on" : "told no more",
+	      "told no more");
+}
+
+/* The segments are of no VRF: at zebra's end they go with the default one, EVPN is off by then. */
+static void segments_end(void)
+{
+	esi_t esi = { { 0x00, 9, 8, 7, 6, 5, 4, 3, 2, 1 } };
+	struct interface *port = dev_new("es-end", ZEBRA_IF_BOND, VRF_DEFAULT);
+	struct zebra_if *zif = port->info;
+
+	set_up(port, true);
+	zebra_evpn_if_init(zif);
+	zebra_evpn_es_type0_esi_update(zif, &esi);
+	zebra_vxlan_cleanup_tables(zebra_vrf_lookup_by_id(U_ID));
+	check("off: a segment stays over the end of another VRF",
+	      zebra_evpn_es_find(&esi) ? "there" : "gone", "there");
+	zebra_vxlan_cleanup_tables(zebra_vrf_lookup_by_id(VRF_DEFAULT));
+	check("off: a segment goes with the default VRF",
+	      zebra_evpn_es_find(&esi) ? "there" : "gone", "gone");
+}
+
+static void off_rows(void)
+{
+	off_shows("no domain yet");
+	segment_off("no domain yet");
+	pim_gone("off: pimd goes, no domain yet");
+	segments_end();
+	check("off: no instance is found", zebra_evpn_lookup(101) ? "one" : "none", "none");
+	both_told(false);
+	host_port = port_new();
+	mac_told(11, 1);
+	pim_gone("on: pimd goes");
+	declare_json(NO_DOMAIN_JSON);
+	off_shows("the domain gone");
+	pim_gone("off: pimd goes, the domain gone");
+	/* the domain is there, its underlay is not active */
+	vrf_device_gone("U");
+	declare_as("dc", "U", true, L3VPN_JSON("dc"), RED_BD("bd1", "101"));
+	off_shows("no underlay");
+	check("off: a held L3VNI is shown",
+	      strstr(show_by("show evpn vni 4001"), "4001") ? "yes" : "no", "yes");
+	mac_told(11, 1);
+	zebra_settle();
+	check("off: no instance for a host", zebra_evpn_lookup(101) ? "one" : "none", "none");
+}
+
+/* bgpd goes: what it told goes, of every tenant, and what zebra has stays. */
+static void bgpd_gone_rows(void)
+{
+	unsigned int first;
+
+	both_told(false);
+	host_port = port_new();
+	mac_told(11, 1);
+	zebra_settle();
+	check_held("bgpd gone: before", BOTH_TOLD_HOST);
+	bgpd_close(bgpd_session(), false);
+	check_held("bgpd gone: the host stays, what it told does not",
+		   "101 1 MACs, 0 VTEPs; 102 0 MACs, 0 VTEPs");
+	first = sent_count();
+	bgpd_back();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_hosts("bgpd gone: the next one has the host", first, 101, "VNI, +1");
+	remote_told(101);
+	queue_settle();
+	bgpd_close(bgpd_session(), true);
+	check_held("bgpd gone with graceful restart: what it told stays",
+		   "101 2 MACs, 1 VTEPs; 102 0 MACs, 0 VTEPs");
+}
+
+static int no_results(struct dplane_ctx_list_head *ctxs)
+{
+	return 0;
+}
+
+/* the router advertisement wheel an interface's down stops, never run */
+static unsigned int ra_key(const void *arg)
+{
+	return 0;
+}
+
+static void ra_run(void *arg)
+{
+}
+
+/* zebra's modules with its callbacks, as zebra/main.c has them */
+static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
+
+int main(int argc, char **argv)
+{
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	zrouter.master = event_master_create("test");
+	zserv_client_list_init(&zrouter.client_list);
+	zserv_stale_client_list_init(&zrouter.stale_client_list);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(zrouter.master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(zrouter.master, modules, array_size(modules), false);
+	zebra_if_init();
+	zebra_dplane_init(no_results);
+	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
+	zebra_rib_init();
+	zebra_evpn_init();
+	zebra_vxlan_init();
+	zebra_vty_init();
+	zebra_neigh_init();
+	vrfs_make();
+	bgpd_connect();
+	bridge_make();
+	zrouter.mgmt_config_ready = true;
+	declare("");
+	printf("-- a new bgpd\n");
+	in_child("first mode, a new bgpd: ran to the end", first_mode_rows);
+	printf("-- a bgpd that outlived the last zebra\n");
+	bgpd_outlived = true;
+	in_child("first mode, bgpd outlived the last zebra: ran to the end", first_mode_rows);
+	state_the_mode();
+	kernel_reads_end();
+
+	changes_all();
+	in_child("renamed with more: ran to the end", renamed_with_rows);
+	in_child("unchanged: ran to the end", unchanged_rows);
+	in_child("order: ran to the end", order_rows);
+	in_child("order, moved: ran to the end", order_moved_rows);
+	printf("-- the bridge domain's device first\n");
+	replay_l2_first = true;
+	in_child("full read, the bridge domain's device first: ran to the end", replay_rows);
+	printf("-- the L3VNI's device first\n");
+	replay_l2_first = false;
+	in_child("full read, the L3VNI's device first: ran to the end", replay_rows);
+	in_child("devices: ran to the end", device_rows);
+	in_child("foreign: ran to the end", device_foreign_rows);
+	in_child("single device: ran to the end", device_single_rows);
+	in_child("underlay renamed: ran to the end", device_underlay_renamed_rows);
+	in_child("blocked: ran to the end", blocked_rows);
+	in_child("domain again: ran to the end", domain_again_rows);
+	hosts_gap_all();
+	in_child("hosts, kinds: ran to the end", hosts_kinds_rows);
+	in_child("hosts, one instance: ran to the end", hosts_same_instance_rows);
+	in_child("hosts, a new bgpd: ran to the end", hosts_new_bgpd_rows);
+	in_child("hosts, one VNI asked for first: ran to the end", hosts_first_ask_rows);
+	printf("-- advertise on behind the pass\n");
+	in_child("hosts, advertise on behind the pass: ran to the end", hosts_advertise_rows);
+	printf("-- advertise on before the pass\n");
+	on_first = true;
+	in_child("hosts, advertise on before the pass: ran to the end", hosts_advertise_rows);
+	in_child("full read, hosts: ran to the end", replay_hosts_rows);
+	in_child("Linux VRF: ran to the end", linux_vrf_rows);
+	in_child("subnets off: ran to the end", subnet_off_rows);
+	in_child("VLAN: ran to the end", vlan_rows);
+	in_child("map: ran to the end", device_map_rows);
+	in_child("bridge late: ran to the end", device_bridge_late_rows);
+	in_child("freed: ran to the end", device_free_rows);
+	in_child("order, a shared subnet: ran to the end", order_shared_rows);
+	in_child("segments: ran to the end", order_segment_rows);
+	printf("-- the device with an address first\n");
+	in_child("no address, the device with one first: ran to the end", base_address_rows);
+	printf("-- the device without an address first\n");
+	no_address_first = true;
+	in_child("no address, the device without one first: ran to the end", base_address_rows);
+	in_child("underlay renamed, all asked for: ran to the end", replay_underlay_renamed_rows);
+	in_child("domain gone: ran to the end", domain_gone_rows);
+	in_child("read fails: ran to the end", read_fails_rows);
+	in_child("off: ran to the end", off_rows);
+	in_child("bgpd gone: ran to the end", bgpd_gone_rows);
+
+	printf("end.\n");
+	/* the dataplane's provider and the requests it queued stay: no thread runs it */
+	_exit(failed);
+}

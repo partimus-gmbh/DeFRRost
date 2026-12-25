@@ -1476,8 +1476,11 @@ int zebra_evpn_mac_send_add_to_client(const struct zebra_mac *mac)
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_IRB);
 
-	/* bgpd holds no other instance of the VNI than the selected one */
-	if (!zevpn_bgp_holds(mac->zevpn))
+	/*
+	 * bgpd takes no host before its VNI: the VNI's announcement sends the
+	 * hosts (zebra_evpn_send_add_to_client())
+	 */
+	if (!zebra_evpn_send_to_client_ok(mac->zevpn))
 		return 0;
 	/* a MAC-only route carries no ARP/ND community (RFC 9047 3.1) */
 	return zebra_evpn_macip_send_msg_to_client(mac->zevpn->vni, &mac->macaddr, NULL, flags, 0,
@@ -1508,8 +1511,6 @@ int zebra_evpn_mac_send_del_to_client(const struct zebra_mac *mac, bool force)
 			state = ZEBRA_NEIGH_INACTIVE;
 	}
 
-	if (!zevpn_bgp_holds(mac->zevpn))
-		return 0;
 	return zebra_evpn_macip_send_msg_to_client(mac->zevpn->vni, &mac->macaddr, NULL, 0, 0, 0,
 						   state, NULL, ZEBRA_MACIP_DEL);
 }

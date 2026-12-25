@@ -3041,11 +3041,9 @@ DEFUN (show_evpn_vni,
        "VxLAN Network Identifier\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	bool uj = use_json(argc, argv);
 
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_vnis(vty, zvrf, uj);
+	zebra_vxlan_print_vnis(vty, uj);
 	return CMD_SUCCESS;
 }
 
@@ -3449,11 +3447,9 @@ DEFUN (show_evpn_vni_detail, show_evpn_vni_detail_cmd,
        "Detailed Information On Each VNI\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	bool uj = use_json(argc, argv);
 
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_vnis_detail(vty, zvrf, uj);
+	zebra_vxlan_print_vnis_detail(vty, uj);
 	return CMD_SUCCESS;
 }
 
@@ -3466,13 +3462,11 @@ DEFUN (show_evpn_vni_vni,
        "VNI number\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	vni_t vni;
 	bool uj = use_json(argc, argv);
 
 	vni = strtoul(argv[3]->arg, NULL, 10);
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_vni(vty, zvrf, vni, uj, NULL);
+	zebra_vxlan_print_vni(vty, vni, uj, NULL);
 	return CMD_SUCCESS;
 }
 
@@ -3642,13 +3636,11 @@ DEFUN (show_evpn_mac_vni,
        "VNI number\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	vni_t vni;
 	bool uj = use_json(argc, argv);
 
 	vni = strtoul(argv[4]->arg, NULL, 10);
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_macs_vni(vty, zvrf, vni, uj, false);
+	zebra_vxlan_print_macs_vni(vty, vni, uj, false);
 	return CMD_SUCCESS;
 }
 
@@ -3663,11 +3655,9 @@ DEFPY (show_evpn_mac_vni_detail,
        "Detailed Information On Each VNI MAC\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	bool uj = use_json(argc, argv);
 
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_macs_vni(vty, zvrf, vni, uj, true);
+	zebra_vxlan_print_macs_vni(vty, vni, uj, true);
 	return CMD_SUCCESS;
 }
 
@@ -3681,11 +3671,9 @@ DEFUN (show_evpn_mac_vni_all,
        "All VNIs\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	bool uj = use_json(argc, argv);
 
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_macs_all_vni(vty, zvrf, false, uj);
+	zebra_vxlan_print_macs_all_vni(vty, false, uj);
 	return CMD_SUCCESS;
 }
 
@@ -3699,11 +3687,9 @@ DEFUN (show_evpn_mac_vni_all_detail, show_evpn_mac_vni_all_detail_cmd,
        "Detailed Information On Each VNI MAC\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	bool uj = use_json(argc, argv);
 
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_macs_all_vni_detail(vty, zvrf, false, uj);
+	zebra_vxlan_print_macs_all_vni_detail(vty, false, uj);
 	return CMD_SUCCESS;
 }
 
@@ -3720,7 +3706,6 @@ DEFPY (show_evpn_mac_vni_all_vtep,
        "Remote VTEP IPv6 address\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
 	bool uj = use_json(argc, argv);
 
@@ -3733,10 +3718,8 @@ DEFPY (show_evpn_mac_vni_all_vtep,
 
 	if (IS_IPADDR_NONE(&vtep_ip))
 		return vty_show_refuse(vty, uj, "Malformed VTEP IP address");
-	zvrf = zebra_vrf_get_evpn();
-	assert(zvrf);
 
-	zebra_vxlan_print_macs_all_vni_vtep(vty, zvrf, &vtep_ip, uj);
+	zebra_vxlan_print_macs_all_vni_vtep(vty, &vtep_ip, uj);
 
 	return CMD_SUCCESS;
 }
@@ -3755,7 +3738,6 @@ DEFUN (show_evpn_mac_vni_mac,
        JSON_STR)
 
 {
-	struct zebra_vrf *zvrf;
 	vni_t vni;
 	struct ethaddr mac;
 	bool uj = use_json(argc, argv);
@@ -3763,8 +3745,7 @@ DEFUN (show_evpn_mac_vni_mac,
 	vni = strtoul(argv[4]->arg, NULL, 10);
 	if (!prefix_str2mac(argv[6]->arg, &mac))
 		return vty_show_refuse(vty, uj, "Malformed MAC address");
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_specific_mac_vni(vty, zvrf, vni, &mac, uj);
+	zebra_vxlan_print_specific_mac_vni(vty, vni, &mac, uj);
 	return CMD_SUCCESS;
 }
 
@@ -3781,7 +3762,6 @@ DEFPY (show_evpn_mac_vni_vtep,
        "Remote VTEP IPv6 address\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
 	bool uj = use_json(argc, argv);
 
@@ -3795,8 +3775,7 @@ DEFPY (show_evpn_mac_vni_vtep,
 	if (IS_IPADDR_NONE(&vtep_ip))
 		return vty_show_refuse(vty, uj, "Malformed VTEP IP address");
 
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_macs_vni_vtep(vty, zvrf, vni, &vtep_ip, uj);
+	zebra_vxlan_print_macs_vni_vtep(vty, vni, &vtep_ip, uj);
 	return CMD_SUCCESS;
 }
 
@@ -3811,11 +3790,9 @@ DEFPY (show_evpn_mac_vni_all_dad,
        "Duplicate address list\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	bool uj = use_json(argc, argv);
 
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_macs_all_vni(vty, zvrf, true, uj);
+	zebra_vxlan_print_macs_all_vni(vty, true, uj);
 	return CMD_SUCCESS;
 }
 
@@ -3831,12 +3808,10 @@ DEFPY (show_evpn_mac_vni_dad,
        "Duplicate address list\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	bool uj = use_json(argc, argv);
 
-	zvrf = zebra_vrf_get_evpn();
 
-	zebra_vxlan_print_macs_vni_dad(vty, zvrf, vni, uj);
+	zebra_vxlan_print_macs_vni_dad(vty, vni, uj);
 
 	return CMD_SUCCESS;
 }
@@ -3852,11 +3827,9 @@ DEFPY (show_evpn_neigh_vni_dad,
        "Duplicate address list\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	bool uj = use_json(argc, argv);
 
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_neigh_vni_dad(vty, zvrf, vni, uj);
+	zebra_vxlan_print_neigh_vni_dad(vty, vni, uj);
 	return CMD_SUCCESS;
 }
 
@@ -3871,11 +3844,9 @@ DEFPY (show_evpn_neigh_vni_all_dad,
        "Duplicate address list\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	bool uj = use_json(argc, argv);
 
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_neigh_all_vni(vty, zvrf, true, uj);
+	zebra_vxlan_print_neigh_all_vni(vty, true, uj);
 	return CMD_SUCCESS;
 }
 
@@ -3890,13 +3861,11 @@ DEFUN (show_evpn_neigh_vni,
        "VNI number\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	vni_t vni;
 	bool uj = use_json(argc, argv);
 
 	vni = strtoul(argv[4]->arg, NULL, 10);
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_neigh_vni(vty, zvrf, vni, uj);
+	zebra_vxlan_print_neigh_vni(vty, vni, uj);
 	return CMD_SUCCESS;
 }
 
@@ -3910,11 +3879,9 @@ DEFUN (show_evpn_neigh_vni_all,
        "All VNIs\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	bool uj = use_json(argc, argv);
 
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_neigh_all_vni(vty, zvrf, false, uj);
+	zebra_vxlan_print_neigh_all_vni(vty, false, uj);
 	return CMD_SUCCESS;
 }
 
@@ -3927,11 +3894,9 @@ DEFUN (show_evpn_neigh_vni_all_detail, show_evpn_neigh_vni_all_detail_cmd,
        "All VNIs\n"
        "Neighbor details for all vnis in detail\n" JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	bool uj = use_json(argc, argv);
 
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_neigh_all_vni_detail(vty, zvrf, false, uj);
+	zebra_vxlan_print_neigh_all_vni_detail(vty, false, uj);
 	return CMD_SUCCESS;
 }
 
@@ -3947,7 +3912,6 @@ DEFUN (show_evpn_neigh_vni_neigh,
        "Neighbor address (IPv4 or IPv6 address)\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	vni_t vni;
 	struct ipaddr ip;
 	bool uj = use_json(argc, argv);
@@ -3955,8 +3919,7 @@ DEFUN (show_evpn_neigh_vni_neigh,
 	vni = strtoul(argv[4]->arg, NULL, 10);
 	if (str2ipaddr(argv[6]->arg, &ip) != 0)
 		return vty_show_refuse(vty, uj, "Malformed Neighbor address");
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_specific_neigh_vni(vty, zvrf, vni, &ip, uj);
+	zebra_vxlan_print_specific_neigh_vni(vty, vni, &ip, uj);
 	return CMD_SUCCESS;
 }
 
@@ -3973,7 +3936,6 @@ DEFPY (show_evpn_neigh_vni_vtep,
        "Remote VTEP IPv6 address\n"
        JSON_STR)
 {
-	struct zebra_vrf *zvrf;
 	struct ipaddr vtep_ip;
 	bool uj = use_json(argc, argv);
 
@@ -3989,8 +3951,7 @@ DEFPY (show_evpn_neigh_vni_vtep,
 	if (IS_IPADDR_NONE(&vtep_ip))
 		return vty_show_refuse(vty, uj, "Malformed VTEP IP address");
 
-	zvrf = zebra_vrf_get_evpn();
-	zebra_vxlan_print_neigh_vni_vtep(vty, zvrf, vni, &vtep_ip, uj);
+	zebra_vxlan_print_neigh_vni_vtep(vty, vni, &vtep_ip, uj);
 	return CMD_SUCCESS;
 }
 

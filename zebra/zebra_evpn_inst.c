@@ -397,6 +397,130 @@ void zevpn_l3_plan_free(struct zevpn_l3_plan *plan)
 	darr_free(plan->after);
 }
 
+static int l2_entry_cmp(const void *a, const void *b)
+{
+	const struct zevpn_inst_entry *const *x = a, *const *y = b;
+	int r = numcmp((*x)->vni, (*y)->vni);
+
+	return r ? r : zevpn_inst_key_cmp(&(*x)->key, &(*y)->key);
+}
+
+/* The L2 entries a run looks at, in the order of their VNIs, a VNI once (darr). */
+static const struct zevpn_inst_entry **l2_entries(const struct zevpn_l2_world *world)
+{
+	const struct zevpn_inst_entry **sorted = NULL, *e;
+	unsigned int i, n = 0;
+
+	for (i = 0; i < world->n_entries; i++) {
+		e = &world->entries[i];
+		if (e->key.kind == ZEVPN_INST_L2 &&
+		    (world->run != ZEVPN_L2_RUN_VNI || e->vni == world->vni))
+			*darr_append(sorted) = e;
+	}
+	if (darr_len(sorted) > 1)
+		qsort(sorted, darr_len(sorted), sizeof(*sorted), l2_entry_cmp);
+	for (i = 0; i < darr_len(sorted); i++)
+		if (!n || sorted[n - 1]->vni != sorted[i]->vni)
+			sorted[n++] = sorted[i];
+	darr_setlen(sorted, n);
+	return sorted;
+}
+
+const struct zevpn_l2_carrier *zevpn_l2_carrier_find(const struct zevpn_l2_carrier *carriers,
+						     unsigned int n, vni_t vni)
+{
+	unsigned int lo = 0, hi = n, mid;
+
+	while (lo < hi) {
+		mid = lo + (hi - lo) / 2;
+		if (carriers[mid].vni == vni)
+			return &carriers[mid];
+		if (carriers[mid].vni < vni)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return NULL;
+}
+
+/* The one device of vni that zebra may use, NULL if it has none. */
+static const void *l2_device(const struct zevpn_l2_world *world, vni_t vni)
+{
+	const struct zevpn_l2_carrier *c;
+
+	c = zevpn_l2_carrier_find(world->carriers, world->n_carriers, vni);
+	return c && c->kind == ZEVPN_L2_CARRIER_ONE ? c->device : NULL;
+}
+
+/* Whether a selection counts for the run, and its number, 0 for one that has none yet. */
+static bool l2_selection(const struct zevpn_l2_world *world, uint64_t *number)
+{
+	const struct zevpn_vrf_ref *counts = world->run == ZEVPN_L2_RUN_PASS ? &world->asked
+									     : &world->held;
+
+	*number = zevpn_vrf_ref_same(counts, &world->held) ? world->held_number : 0;
+	return !world->ending && counts->object;
+}
+
+/* One VNI: its element (NULL: none) and what should be there (NULL: nothing). */
+static void l2_plan_vni(const struct zevpn_l2_elem *held, const struct zevpn_l2_elem *due,
+			struct zevpn_l2_plan *plan)
+{
+	if (held && due && due->selection && held->selection == due->selection &&
+	    held->incarnation == due->incarnation && held->device == due->device)
+		return;
+	if (held)
+		*darr_append(plan->ends) = *held;
+	if (due)
+		*darr_append(plan->starts) = *due;
+}
+
+void zevpn_l2_plan(const struct zevpn_l2_elem *set, unsigned int n_set,
+		   const struct zevpn_l2_world *world, struct zevpn_l2_plan *plan)
+{
+	const struct zevpn_inst_entry **entries = l2_entries(world), *e;
+	unsigned int i = 0, j = 0, n = darr_len(entries);
+	const struct zevpn_l2_elem *held;
+	struct zevpn_l2_elem due;
+	uint64_t selection;
+	bool on = l2_selection(world, &selection) && world->transport;
+	int cmp;
+
+	memset(plan, 0, sizeof(*plan));
+	while (i < n_set || j < n) {
+		held = i < n_set ? &set[i] : NULL;
+		e = j < n ? entries[j] : NULL;
+		cmp = !held ? 1 : !e ? -1 : numcmp(held->vni, e->vni);
+		if (cmp <= 0)
+			i++;
+		else
+			held = NULL;
+		if (cmp >= 0)
+			j++;
+		else
+			e = NULL;
+		if (world->run == ZEVPN_L2_RUN_VNI && held && held->vni != world->vni)
+			continue;
+		memset(&due, 0, sizeof(due));
+		if (e && on)
+			due.device = l2_device(world, e->vni);
+		if (due.device) {
+			due.key = e->key;
+			due.vni = e->vni;
+			due.incarnation = e->incarnation;
+			due.selection = selection;
+		}
+		l2_plan_vni(held, due.device ? &due : NULL, plan);
+	}
+	darr_free(entries);
+}
+
+void zevpn_l2_plan_free(struct zevpn_l2_plan *plan)
+{
+	darr_free(plan->ends);
+	darr_free(plan->starts);
+}
+
 bool zevpn_vlan_blocked(bool blocked, enum zevpn_vlan_told told)
 {
 	switch (told) {

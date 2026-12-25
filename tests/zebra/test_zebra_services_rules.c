@@ -1043,54 +1043,6 @@ static void row_and_order_cases(void)
 	}
 }
 
-/* An L3VNI for the VRF vrf. */
-static struct zsvc_l3vni l3(const char *vrf, vni_t vni)
-{
-	struct zsvc_l3vni l = { .vni = vni };
-
-	strlcpy(l.vrf, vrf, sizeof(l.vrf));
-	return l;
-}
-
-/* whether l3s holds the L3VNI vni of the VRF vrf */
-static bool l3vni_in(const struct zsvc_l3vni *l3s, const char *vrf, vni_t vni)
-{
-	const struct zsvc_l3vni *l3;
-
-	darr_foreach_p (l3s, l3)
-		if (l3->vni == vni && strmatch(l3->vrf, vrf))
-			return true;
-	return false;
-}
-
-/* The operations as text: "-RED/4001 +BLUE/4002". */
-static void ops_text(const struct zsvc_l3op *ops, char *buf, size_t size)
-{
-	const struct zsvc_l3op *op;
-	size_t len;
-
-	buf[0] = '\0';
-	darr_foreach_p (ops, op) {
-		len = strlen(buf);
-		snprintfrr(buf + len, size - len, "%s%c%s/%u", len ? " " : "",
-			   op->kind == ZSVC_L3OP_REMOVE ? '-' : '+', op->l3.vrf, op->l3.vni);
-	}
-}
-
-static void plan_case(const char *name, const struct zsvc_l3vni *realized,
-		      const struct zsvc_l3vni *wanted, const char *want)
-{
-	struct zsvc_l3op *ops = NULL;
-	char got[512];
-
-	zsvc_l3vni_plan(realized, wanted, &ops);
-	ops_text(ops, got, sizeof(got));
-	if (strcmp(got, want))
-		printf("got '%s' where '%s' was due\n", got, want);
-	check(name, !strcmp(got, want));
-	darr_free(ops);
-}
-
 /* The first path only a model bgpd's mode applies on the tree of json: "" for none. */
 static void mode_owned_case(const char *name, const char *json, const char *want)
 {
@@ -1107,49 +1059,8 @@ static void mode_owned_case(const char *name, const char *json, const char *want
 	lyd_free_all(tree);
 }
 
-static void l3vni_cases(void)
+static void mode_owned_cases(void)
 {
-	struct zsvc_l3vni *realized = NULL, *wanted = NULL, *declared;
-	struct lyd_node *tree;
-	bool ok;
-
-	/* the L3VNIs declared, by Linux VRF */
-	tree = parsed(
-		TREE(VRF_DFLT_ENTRY
-		     ",{\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"vrf-red\","
-		     "\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\","
-		     "\"evpn\":{\"l3vni\":4001}}]}}," TENANT(
-			     "BLUE",
-			     "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4002}}]") "," TENANT_BARE("GREEN"),
-		     DOM_ONLY));
-	declared = tree ? zsvc_l3vni_declared(tree) : NULL;
-	/*
-	 * In the tree's order, which is libyang's: vrf is ordered-by system,
-	 * libyang keeps it sorted by name (BLUE, GREEN, RED), not as written.
-	 */
-	ok = darr_len(declared) == 2 && l3vni_in(declared, "vrf-red", 4001) &&
-	     l3vni_in(declared, "BLUE", 4002);
-	check("declared: the L3VNIs by Linux VRF, a vrf entry without one has none", ok);
-	darr_free(declared);
-	lyd_free_all(tree);
-
-	/* the realization: every removal before any add */
-	*darr_append(realized) = l3("RED", 4001);
-	*darr_append(realized) = l3("BLUE", 4002);
-	/* RED and BLUE swap, BLUE's VRF device is absent: BLUE is not wanted */
-	*darr_append(wanted) = l3("RED", 4002);
-	plan_case("plan: a RED/BLUE swap with BLUE's VRF absent takes both back before RED's add",
-		  realized, wanted, "-RED/4001 -BLUE/4002 +RED/4002");
-	darr_reset(realized);
-	*darr_append(realized) = l3("RED", 4002);
-	*darr_append(wanted) = l3("BLUE", 4001);
-	plan_case("plan: BLUE's VRF appears, its L3VNI is realized", realized, wanted,
-		  "+BLUE/4001");
-	plan_case("plan: nothing changed, nothing done", wanted, wanted, "");
-	darr_free(realized);
-	darr_free(wanted);
-
-	/* the first path only a model bgpd's mode applies */
 	mode_owned_case("mode owned: a bridge domain's rd",
 			BD("\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":100}}"),
 			X_BD "/evpn/rd/as2/administrator");
@@ -1366,7 +1277,7 @@ int main(int argc, char **argv)
 	rule_cases();
 	row_and_order_cases();
 	mac_cases();
-	l3vni_cases();
+	mode_owned_cases();
 	underlay_cases();
 	inventory_cases();
 	irb_presence_cases();

@@ -85,10 +85,6 @@ CASES += [
 ]
 
 CASES += [
-    "declared: the L3VNIs by Linux VRF, a vrf entry without one has none",
-    "plan: a RED/BLUE swap with BLUE's VRF absent takes both back before RED's add",
-    "plan: BLUE's VRF appears, its L3VNI is realized",
-    "plan: nothing changed, nothing done",
     "mode owned: a bridge domain's rd",
     "mode owned: a vrf entry's l3vni",
     "mode owned: the domain's DAD",
