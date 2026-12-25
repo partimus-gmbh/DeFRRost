@@ -23,6 +23,7 @@
 #include "nexthop.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_accept_decide.h"
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_fsm.h"
@@ -661,6 +662,8 @@ static void bgp_accept(struct event *event)
 	struct peer_connection *connection, *incoming;
 	char buf[SU_ADDRSTRLEN];
 	struct bgp *bgp = NULL;
+	struct bgp_accept_facts facts;
+	enum bgp_accept_action action;
 	enum bgp_peer_active active;
 	int bound;
 
@@ -936,6 +939,21 @@ static void bgp_accept(struct event *event)
 		zlog_debug("[Event] connection from %s fd %d, active peer status %d fd %d",
 			   inet_sutop(&su, buf), bgp_sock, connection->status, connection->fd);
 
+	facts = (struct bgp_accept_facts){
+		.own = connection->status,
+		.accepted = peer->doppelganger ? peer->doppelganger->connection->status : Idle,
+		.graceful = CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_MODE),
+		.closed = sockopt_tcp_peer_closed(bgp_sock),
+	};
+	action = bgp_accept_decide(&facts);
+	if (action == BGP_ACCEPT_DROP) {
+		if (bgp_debug_neighbor_events(peer))
+			zlog_debug("[Event] connection from %s fd %d dropped: the peer has closed it",
+				   inet_sutop(&su, buf), bgp_sock);
+		close(bgp_sock);
+		return;
+	}
+
 	/*
 	 * The socket goes into the instance's VRF and onto the neighbor's bind
 	 * interface (bgp_get_bound_name()), as an outgoing one does
@@ -1005,14 +1023,8 @@ static void bgp_accept(struct event *event)
 	bgp_fsm_change_status(incoming, Active);
 	event_cancel(&incoming->t_start); /* no start timer for an incoming connection */
 
-	/* Make dummy peer until read Open packet. */
-	if (peer_established(connection) && CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_MODE)) {
-		/* If we have an existing established connection with graceful
-		 * restart
-		 * capability announced with one or more address families, then
-		 * drop
-		 * existing established connection and move state to connect.
-		 */
+	/* The peer restarted: its session ends without a NOTIFICATION. */
+	if (action == BGP_ACCEPT_RESTART) {
 		peer_set_last_reset(peer, PEER_DOWN_NSF_CLOSE_SESSION);
 
 		if ((CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART) ||
