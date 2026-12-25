@@ -55,6 +55,7 @@ extern void kernel_read_neigh(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_port_vlans(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_tc_filters(struct zebra_dplane_ctx *ctx);
+extern void kernel_tc_own(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_intf_speed(struct zebra_dplane_ctx *ctx);
 extern void nexthop_read(struct zebra_ns *zns);
 extern void route_read(struct zebra_ns *zns);

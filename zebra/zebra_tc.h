@@ -165,6 +165,14 @@ void zebra_tc_dplane_result(struct zebra_dplane_ctx *ctx);
  */
 DECLARE_HOOK(zebra_tc_ingress_deleted, (ifindex_t ifindex), (ifindex));
 
+/*
+ * A device got a qdisc for its ingress that takes filters otherwise than a
+ * plain clsact: a plain ingress qdisc, or a clsact with a shared block. Not
+ * called for a plain clsact, which also a mere question about it makes the
+ * kernel tell, nor for what the read at startup finds.
+ */
+DECLARE_HOOK(zebra_tc_ingress_added, (ifindex_t ifindex), (ifindex));
+
 #ifdef __cplusplus
 }
 #endif

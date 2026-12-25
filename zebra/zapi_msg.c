@@ -46,6 +46,7 @@
 #include "zebra/zebra_trace.h"
 #include "zebra/zebra_pbr.h"
 #include "zebra/zebra_tc.h"
+#include "zebra/zebra_tc_ident.h"
 #include "zebra/table_manager.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_services.h"
@@ -3817,13 +3818,14 @@ static inline void zread_tc_filter(ZAPI_HANDLER_ARGS)
 		}
 
 		/*
-		 * zebra's own drop filters are no client's to add or remove,
-		 * and the kernel's preference has 16 bits: a wider one would
-		 * reach another preference than the one checked.
+		 * The filters zebra keeps for itself are no client's to add or
+		 * remove, and the kernel's preference has 16 bits: a wider one
+		 * would reach another preference than the one checked.
 		 */
 		if (filter.filter.priority > UINT16_MAX ||
 		    zebra_services_tc_reserved(&filter.filter,
-					       hdr->command != ZEBRA_TC_FILTER_ADD)) {
+					       hdr->command != ZEBRA_TC_FILTER_ADD) ||
+		    zebra_tc_mh_reserved(&filter.filter, hdr->command != ZEBRA_TC_FILTER_ADD)) {
 			struct zebra_tc_result refused = {
 				.op = hdr->command == ZEBRA_TC_FILTER_ADD
 					      ? DPLANE_OP_TC_FILTER_ADD

@@ -913,6 +913,109 @@ def case_no_chain():
     return out
 
 
+def groups(messages):
+    """[chain, pref, kind, heads, filters, head in front] of each group of a
+    dump, in the order of the dump."""
+    out = []
+    for f in messages:
+        key = [f["chain"], f["pref"], f["kind"]]
+        if not out or out[-1][:3] != key:
+            out.append(key + [0, 0, f["head"]])
+        out[-1][3 if f["head"] else 4] += 1
+    return out
+
+
+def case_heads():
+    """The head that a dump has for each chain and preference: with one
+    filter and with many, with the filters taken out again, and for a fw
+    group that somebody made without a filter."""
+    dummy("t0")
+    d = Dev("t0")
+    d.qdisc("qdisc")
+    whole(d)
+    full = d.read(INGRESS)
+    d.st["ingress"] = groups(full)
+    d.st["head"] = [f for f in full if f["head"]][0]
+    d.st["egress"] = groups(d.read(EGRESS))
+    for name, row in rows().items():
+        d.delete("delete_" + name, row, kind=attrs(row[4])[1].rstrip(b"\0"))
+    d.st["egress_after"] = groups(d.read(EGRESS))
+    d.st["ingress_after"] = groups(d.read(INGRESS))
+    # fw without a filter takes the frame's mark for a class
+    must("tc filter add dev t0 egress pref 20 protocol all fw")
+    d.st["empty"] = d.read(EGRESS)
+    d.put("put_jump", rows()["jump"])
+    d.delete("delete_jump", rows()["jump"], kind="flower")
+    d.st["empty_after"] = d.read(EGRESS)
+    return [d.st]
+
+
+def case_replaced():
+    """Each row of zebra's is read, then somebody else puts a filter of
+    another kind in its place, with the same handle, and zebra's delete and
+    put come after it. free: the same without the kind in the delete."""
+    out = []
+    for name, row in rows().items():
+        hook, chain, pref, handle = row[:4]
+        kind = attrs(row[4])[1].rstrip(b"\0").decode()
+        where = "dev t0 %s chain %d pref %d protocol all" % (PARENT[hook], chain, pref)
+        dummy("t0")
+        d = Dev("t0")
+        d.qdisc("qdisc")
+        d.st["row"] = name
+        d.put("put", row)
+        must(
+            "tc filter del " + where,
+            "tc filter add %s handle 0x%x matchall action ok" % (where, handle),
+        )
+        key = lambda f: [f["chain"], f["pref"], f["kind"], f["handle"]]
+        d.st["there"] = [key(f) for f in d.held(hook)]
+        d.delete("delete", row, kind=kind)
+        d.put("put_again", row)
+        d.st["left"] = [key(f) for f in d.held(hook)]
+        d.delete("free", row)
+        d.st["left_free"] = [key(f) for f in d.held(hook)]
+        out.append(d.st)
+        must("ip link del t0")
+    return out
+
+
+def case_u32():
+    """u32 at the keys of zebra's rows. A u32 handle is a table, a bucket
+    and a number, and its tables are entries of the dump with a handle too.
+    The first table of a preference is 800, which is the handle 0x80000000."""
+    out = []
+    for name, row in rows().items():
+        hook, chain, pref, handle = row[:4]
+        kind = attrs(row[4])[1].rstrip(b"\0").decode()
+        where = "dev t0 %s chain %d pref %d protocol all" % (PARENT[hook], chain, pref)
+        table, bucket, node = handle >> 20, handle >> 12 & 0xFF, handle & 0xFFF
+        dummy("t0")
+        d = Dev("t0")
+        d.qdisc("qdisc")
+        d.st["row"] = name
+        if node:
+            must(
+                "tc filter add %s handle %x: u32 divisor 256" % (where, table),
+                "tc filter add %s handle %x:%x:%x u32 ht %x:%x: match u32 0 0 action ok"
+                % (where, table, bucket, node, table, bucket),
+            )
+        elif table == 0x800:
+            must("tc filter add %s u32 match u32 0 0 action ok" % where)
+        else:
+            must("tc filter add %s handle %x: u32 divisor 1" % (where, table))
+        key = lambda f: [f["kind"], f["handle"]]
+        d.st["there"] = [key(f) for f in d.held(hook)]
+        d.delete("delete", row, kind=kind)
+        d.put("put", row)
+        d.st["left"] = [key(f) for f in d.held(hook)]
+        d.delete("free", row)
+        d.st["left_free"] = [key(f) for f in d.held(hook)]
+        out.append(d.st)
+        must("ip link del t0")
+    return out
+
+
 def case_action():
     """The action of a row changed and deleted by its own index, by the
     kind and index alone: what the dump shows and what is heard."""
@@ -1016,6 +1119,9 @@ def case_time(devices=100, rows_each=True):
 CASES = {
     "look": case_look,
     "no-chain": case_no_chain,
+    "heads": case_heads,
+    "replaced": case_replaced,
+    "u32": case_u32,
     "action": case_action,
     "time": case_time,
     "delay": case_delay,

@@ -2028,7 +2028,8 @@ static void check_segment(const char *name, const struct interface *port, const 
 
 	if (es)
 		snprintfrr(got, sizeof(got), "%s, %u peers",
-			   CHECK_FLAG(es->flags, ZEBRA_EVPNES_NON_DF) ? "non-DF" : "DF",
+			   zebra_evpn_es_role(es, NULL)->role == ZEVPN_ROLE_NOT_DF ? "non-DF"
+										   : "DF",
 			   listcount(es->es_vtep_list));
 	check(name, got, want);
 }

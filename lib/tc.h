@@ -142,6 +142,8 @@ enum tc_filter_parent {
 	TC_FILTER_PARENT_ZEBRA_HTB,
 	/* the ingress hook of the device's clsact qdisc */
 	TC_FILTER_PARENT_CLSACT_INGRESS,
+	/* the egress hook of the same clsact: no client's */
+	TC_FILTER_PARENT_CLSACT_EGRESS,
 	/* any other parent: only a filter seen in the kernel has it */
 	TC_FILTER_PARENT_OTHER,
 };

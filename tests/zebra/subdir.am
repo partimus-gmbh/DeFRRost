@@ -477,6 +477,22 @@ tests_zebra_test_zebra_evpn_binding_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_binding.py \
 	# end
+# zebra's own tc filters, their messages and the kernel's answers, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_tc_ident
+endif
+tests_zebra_test_zebra_tc_ident_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_tc_ident_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_tc_ident_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD)
+tests_zebra_test_zebra_tc_ident_SOURCES = \
+	tests/zebra/test_zebra_tc_ident.c \
+	tests/zebra/test_zebra_tc_ident.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_tc_ident.py \
+	# end
 # a kernel device's record by its index, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_device
@@ -504,6 +520,34 @@ tests_zebra_test_zebra_evpn_endpoint_SOURCES = \
 	# end
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_endpoint.py \
+	# end
+# the role of a node on an Ethernet segment and what its port is told, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_mh_dp
+endif
+tests_zebra_test_zebra_evpn_mh_dp_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_mh_dp_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_mh_dp_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_mh_dp_SOURCES = \
+	tests/zebra/test_zebra_evpn_mh_dp.c \
+	zebra/zebra_evpn_mh_dp_fsm.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_mh_dp.py \
+	# end
+# what the dataplane is told of a segment's port, all of zebra but its main()
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_mh
+endif
+tests_zebra_test_zebra_evpn_mh_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_mh_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_mh_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_br_port_update
+tests_zebra_test_zebra_evpn_mh_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_evpn_mh_SOURCES = tests/zebra/test_zebra_evpn_mh.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_mh.py \
 	# end
 # what was last seen of a VXLAN port's VLANs, and when it is asked, without I/O
 if ZEBRA

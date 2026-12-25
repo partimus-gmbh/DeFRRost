@@ -42,6 +42,7 @@
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_tc.h"
+#include "zebra/zebra_tc_ident.h"
 #include "zebra/zebra_vrrp_inst.h"
 #include "zebra/zserv.h"
 #include "jhash.h"
@@ -2845,9 +2846,6 @@ static void zsvc_ra_apply(struct zsvc_vpls *vpls)
  * lowest free one of the SVI from 0x5f000001 for any other MAC. zebra
  * removes no other filter and never a clsact.
  */
-#define ZSVC_TC_PREF	     16
-#define ZSVC_TC_HANDLE_MIN   0x5e000000u
-#define ZSVC_TC_HANDLE_MAX   0x5fffffffu
 #define ZSVC_TC_HANDLE_OTHER 0x5f000001u
 
 /* a refused request is sent again after this, doubling up to the second */
@@ -3081,7 +3079,7 @@ static const char *zsvc_kobj_str(const struct zsvc_kobj *o, int want, char *buf,
 	switch (o->kind) {
 	case ZSVC_KF:
 		snprintfrr(buf, len, "the drop filter for %pEA %s %s (preference %u handle 0x%08x)",
-			   &o->mac, want ? "onto" : "off", name, ZSVC_TC_PREF, o->handle);
+			   &o->mac, want ? "onto" : "off", name, ZEBRA_TC_SVC_PREF, o->handle);
 		break;
 	case ZSVC_KE:
 		snprintfrr(buf, len, "the bridge's own entry for %pEA %s %s vlan %u", &o->mac,
@@ -3626,7 +3624,7 @@ static uint32_t zsvc_delivery_handle(struct zsvc_delivery *d, ifindex_t svi)
 	uint32_t h;
 
 	if (zsvc_mac_vrrp(&d->mac))
-		return ZSVC_TC_HANDLE_MIN | (o[4] << 8) | o[5];
+		return ZEBRA_TC_SVC_HANDLE_MIN | (o[4] << 8) | o[5];
 	for (r = zsvc_real_next(d, NULL); r; r = zsvc_real_next(d, r))
 		if (r->svi == svi && r->handle)
 			return r->handle;
@@ -3635,7 +3633,7 @@ static uint32_t zsvc_delivery_handle(struct zsvc_delivery *d, ifindex_t svi)
 		    !memcmp(&(*k)->seen_mac, &d->mac, ETH_ALEN) &&
 		    (*k)->handle >= ZSVC_TC_HANDLE_OTHER && !zsvc_handle_real(d, svi, (*k)->handle))
 			return (*k)->handle;
-	for (h = ZSVC_TC_HANDLE_OTHER; h < ZSVC_TC_HANDLE_MAX; h++) {
+	for (h = ZSVC_TC_HANDLE_OTHER; h < ZEBRA_TC_SVC_HANDLE_MAX; h++) {
 		struct zsvc_kobj key = { .kind = ZSVC_KF, .ifindex = svi, .handle = h };
 		struct zsvc_kobj *f = zsvc_kobj_find(&key);
 
@@ -3663,16 +3661,16 @@ static bool zsvc_real_handle(struct zsvc_delivery *d, struct zsvc_real *r)
 /* A filter of zebra's: the identity above, whoever installed it. */
 static bool zsvc_tc_filter_zebras(const struct tc_filter *f)
 {
-	return f->parent == TC_FILTER_PARENT_CLSACT_INGRESS && f->priority == ZSVC_TC_PREF &&
-	       f->kind == TC_FILTER_FLOWER && f->handle >= ZSVC_TC_HANDLE_MIN &&
-	       f->handle <= ZSVC_TC_HANDLE_MAX;
+	return f->parent == TC_FILTER_PARENT_CLSACT_INGRESS && f->priority == ZEBRA_TC_SVC_PREF &&
+	       f->kind == TC_FILTER_FLOWER && f->handle >= ZEBRA_TC_SVC_HANDLE_MIN &&
+	       f->handle <= ZEBRA_TC_SVC_HANDLE_MAX;
 }
 
 bool zebra_services_tc_reserved(const struct tc_filter *f, bool delete)
 {
 	return f->parent == TC_FILTER_PARENT_CLSACT_INGRESS &&
-	       (f->priority == ZSVC_TC_PREF || (delete && !f->priority) ||
-		(f->handle >= ZSVC_TC_HANDLE_MIN && f->handle <= ZSVC_TC_HANDLE_MAX));
+	       (f->priority == ZEBRA_TC_SVC_PREF || (delete && !f->priority) ||
+		(f->handle >= ZEBRA_TC_SVC_HANDLE_MIN && f->handle <= ZEBRA_TC_SVC_HANDLE_MAX));
 }
 
 static void zsvc_tc_filter_init(struct zebra_tc_filter *f, ifindex_t svi, uint32_t handle,
@@ -3684,7 +3682,7 @@ static void zsvc_tc_filter_init(struct zebra_tc_filter *f, ifindex_t svi, uint32
 	f->filter.ifindex = svi;
 	f->filter.parent = TC_FILTER_PARENT_CLSACT_INGRESS;
 	f->filter.handle = handle;
-	f->filter.priority = ZSVC_TC_PREF;
+	f->filter.priority = ZEBRA_TC_SVC_PREF;
 	f->filter.protocol = TC_PROTOCOL_ALL;
 	f->filter.kind = TC_FILTER_FLOWER;
 	f->filter.u.flower.action = TC_FLOWER_ACTION_DROP;
@@ -4308,7 +4306,7 @@ static bool zsvc_tc_orphan(struct zsvc_kobj *o, struct interface *ifp)
 		return true;
 	if (IS_ZEBRA_DEBUG_VXLAN && !o->error)
 		zlog_debug("frr-services: removing filter 0x%08x of %pEA at preference %u of %s, no set wants it",
-			   o->handle, &o->seen_mac, ZSVC_TC_PREF, ifp->name);
+			   o->handle, &o->seen_mac, ZEBRA_TC_SVC_PREF, ifp->name);
 	o->want = 0;
 	zsvc_kobj_push(o, ifp);
 	return true;
@@ -4465,7 +4463,7 @@ static int zsvc_tc_filter_event(const struct zebra_tc_filter_event *ev)
 	const struct tc_filter *f = ev->filter;
 	struct zsvc_kobj **i;
 
-	if (f->parent != TC_FILTER_PARENT_CLSACT_INGRESS || f->priority != ZSVC_TC_PREF ||
+	if (f->parent != TC_FILTER_PARENT_CLSACT_INGRESS || f->priority != ZEBRA_TC_SVC_PREF ||
 	    ev->chain)
 		return 0;
 	if (!ev->deleted) {

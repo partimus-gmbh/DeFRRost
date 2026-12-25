@@ -493,6 +493,8 @@ tests/zebra/test_zebra_evpn_inst.c
 tests/zebra/test_zebra_evpn_l2.c
 tests/zebra/test_zebra_evpn_l2.h
 tests/zebra/test_zebra_evpn_member.c
+tests/zebra/test_zebra_evpn_mh.c
+tests/zebra/test_zebra_evpn_mh_dp.c
 tests/zebra/test_zebra_evpn_next_hop.c
 tests/zebra/test_zebra_evpn_next_hop.h
 tests/zebra/test_zebra_evpn_port.c
@@ -514,6 +516,8 @@ tests/zebra/test_zebra_router_rules.c
 tests/zebra/test_zebra_services_resolve.c
 tests/zebra/test_zebra_services_rules.c
 tests/zebra/test_zebra_tables.c
+tests/zebra/test_zebra_tc_ident.c
+tests/zebra/test_zebra_tc_ident.h
 tests/zebra/test_zebra_vrf_inventory.c
 tests/zebra/test_zebra_vrf_settings.c
 tests/zebra/test_zebra_vrf_told.c
@@ -559,6 +563,8 @@ zebra/zebra_evpn_l2.c
 zebra/zebra_evpn_l2.h
 zebra/zebra_evpn_l3.c
 zebra/zebra_evpn_l3.h
+zebra/zebra_evpn_mh_dp_fsm.c
+zebra/zebra_evpn_mh_dp_fsm.h
 zebra/zebra_evpn_pace.c
 zebra/zebra_evpn_pace.h
 zebra/zebra_evpn_port.c
@@ -585,6 +591,8 @@ zebra/zebra_services.h
 zebra/zebra_services_model.c
 zebra/zebra_services_resolve.c
 zebra/zebra_services_resolve.h
+zebra/zebra_tc_ident.c
+zebra/zebra_tc_ident.h
 zebra/zebra_vrf_settings.c
 zebra/zebra_vrf_settings.h
 zebra/zebra_vrrp_inst.c

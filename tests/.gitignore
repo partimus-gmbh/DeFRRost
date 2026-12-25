@@ -232,6 +232,8 @@ frr_northbound*
 /zebra/test_zebra_evpn_endpoint
 /zebra/test_zebra_evpn_full
 /zebra/test_zebra_evpn_inst
+/zebra/test_zebra_evpn_mh
+/zebra/test_zebra_evpn_mh_dp
 /zebra/test_zebra_evpn_port
 /zebra/test_zebra_evpn_req
 /zebra/test_zebra_client_session

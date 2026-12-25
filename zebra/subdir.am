@@ -111,12 +111,14 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_script.c \
 	zebra/zebra_srte.c \
 	zebra/zebra_tc.c \
+	zebra/zebra_tc_ident.c \
 	zebra/zebra_trace.c \
 	zebra/zebra_vrf.c \
 	zebra/zebra_vty.c \
 	zebra/zebra_vxlan.c \
 	zebra/zebra_vxlan_if.c \
 	zebra/zebra_evpn_mh.c \
+	zebra/zebra_evpn_mh_dp_fsm.c \
 	zebra/zebra_neigh.c \
 	zebra/zserv.c \
 	zebra/zebra_evpn_adapter.c \
@@ -214,11 +216,13 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_script.h \
 	zebra/zebra_srte.h \
 	zebra/zebra_tc.h \
+	zebra/zebra_tc_ident.h \
 	zebra/zebra_trace.h \
 	zebra/zebra_vrf.h \
 	zebra/zebra_vxlan.h \
 	zebra/zebra_vxlan_private.h \
 	zebra/zebra_evpn_mh.h \
+	zebra/zebra_evpn_mh_dp_fsm.h \
 	zebra/zebra_neigh.h \
 	zebra/zebra_l2_bridge_if.h \
 	zebra/zebra_vxlan_if.h \

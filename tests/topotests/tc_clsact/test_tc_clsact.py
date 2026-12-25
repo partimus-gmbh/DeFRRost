@@ -10,7 +10,7 @@ asked for by sharpd over ZAPI, and the tc events zebra decodes.
 
 r1 runs zebra and sharpd. Before they start, r1-eth1 gets an operator's
 clsact with a foreign filter at preference 1, and r1-eth2 an operator's
-clsact with a foreign filter at preference 20 for protocol ip. r1-eth0
+clsact with a foreign filter at preference 40 for protocol ip. r1-eth0
 has no clsact. r1-eth3 is changed by hand only, for the events. r1-eth4
 gets an operator's plain ingress qdisc before they start, r1-eth5 nothing.
 
@@ -70,7 +70,7 @@ from lib.topogen import Topogen, TopoRouter, get_topogen
 pytestmark = [pytest.mark.sharpd]
 
 # a client's preference and handles, outside those zebra keeps for itself
-PREF = 20
+PREF = 40
 MAC1, HANDLE1 = "00:00:5e:00:01:02", 0x102
 MAC2, HANDLE2 = "00:00:5e:00:02:02", 0x202
 # zebra's own drop filters: preference 16 of a clsact ingress, handles

@@ -25,9 +25,12 @@
 #define _LINUX_IP_H
 #include <linux/if_tunnel.h>
 #include <linux/if_ether.h>
+#include <linux/pkt_cls.h>
+#include <linux/pkt_sched.h>
 #include <linux/rtnetlink.h>
 #include <linux/seg6_genl.h>
 
+#include "lib/darr.h"
 #include "lib/frr_pthread.h"
 #include "lib/frrevent.h"
 #include "lib/if.h"
@@ -43,6 +46,7 @@
 #include "zebra/rt.h"
 #include "zebra/rt_netlink.h"
 #include "zebra/rule_netlink.h"
+#include "zebra/tc_netlink.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_device.h"
@@ -3546,6 +3550,376 @@ static void port_vlans_wait_in_queue(void)
 	free_results(r, 2);
 }
 
+/* ---- zebra's own tc filters ---- */
+
+/* What the kernel has at the hooks of device 5, and how it answers. */
+static struct {
+	const char *kind; /* NULL: no qdisc, place_err says why */
+	int place_err;
+	bool silent; /* an acknowledgement and nothing else */
+	bool shared[2];
+	/* the hook's filters: an error, how many dumps are interrupted, a stray device */
+	int hook_err[2];
+	int interrupted[2];
+	bool stray[2];
+	int write_err;
+} tck;
+
+static int tck_asked[2];
+
+static int tck_hook(const struct tcmsg *t)
+{
+	return t->tcm_parent == TC_H_MAKE(TC_H_CLSACT, TC_H_MIN_EGRESS);
+}
+
+/* The filter the hook has: the jump at the egress, a clear at the ingress. */
+static struct zebra_tc_own tck_filter(int hook)
+{
+	struct zebra_tc_own own;
+
+	assert(zebra_tc_own_make(&own, hook ? ZEBRA_TC_ROW_JUMP : ZEBRA_TC_ROW_CLEAR,
+				 hook ? TC_FILTER_PARENT_CLSACT_EGRESS
+				      : TC_FILTER_PARENT_CLSACT_INGRESS,
+				 0, NULL));
+	return own;
+}
+
+static void tck_place(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	union {
+		struct nlmsghdr n;
+		char data[256];
+	} m = {};
+	struct tcmsg *t = NLMSG_DATA(&m.n);
+
+	assert((h->nlmsg_flags & (NLM_F_ECHO | NLM_F_ACK)) == (NLM_F_ECHO | NLM_F_ACK));
+	if (!tck.kind) {
+		fk_error(f, h, h->nlmsg_seq, tck.place_err);
+		return;
+	}
+	m.n.nlmsg_len = NLMSG_LENGTH(sizeof(*t));
+	*t = *(const struct tcmsg *)NLMSG_DATA(h);
+	nl_attr_put(&m.n, sizeof(m), TCA_KIND, tck.kind, strlen(tck.kind) + 1);
+	for (int i = 0; i < 2; i++)
+		if (tck.shared[i])
+			nl_attr_put32(&m.n, sizeof(m), i ? TCA_EGRESS_BLOCK : TCA_INGRESS_BLOCK, 7);
+	if (!tck.silent)
+		fk_reply(f, RTM_NEWQDISC, 0, h->nlmsg_seq, t, m.n.nlmsg_len - NLMSG_HDRLEN);
+	fk_error(f, h, h->nlmsg_seq, 0);
+}
+
+static void tck_filters(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	const struct tcmsg *asked = NLMSG_DATA(h);
+	const int hook = tck_hook(asked);
+	const struct zebra_tc_own own = tck_filter(hook);
+	union {
+		struct nlmsghdr n;
+		char data[512];
+	} m;
+	struct tcmsg *t = NLMSG_DATA(&m.n);
+
+	tck_asked[hook]++;
+	if (tck.hook_err[hook]) {
+		fk_error(f, h, h->nlmsg_seq, tck.hook_err[hook]);
+		return;
+	}
+	assert(netlink_tc_own_put(&own, asked->tcm_ifindex + tck.stray[hook], &m, sizeof(m)));
+	fk_reply(f, RTM_NEWTFILTER, NLM_F_MULTI, h->nlmsg_seq, t, m.n.nlmsg_len - NLMSG_HDRLEN);
+	fk_done(f, h->nlmsg_seq, tck.interrupted[hook]-- > 0 ? NLM_F_DUMP_INTR : 0);
+}
+
+static void tc_own_kernel(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	switch (h->nlmsg_type) {
+	case RTM_GETQDISC:
+		tck_place(f, h);
+		break;
+	case RTM_GETTFILTER:
+		tck_filters(f, h);
+		break;
+	case RTM_NEWQDISC:
+	case RTM_NEWTFILTER:
+	case RTM_DELTFILTER:
+		assert(h->nlmsg_flags & NLM_F_ACK);
+		fk_error(f, h, h->nlmsg_seq, tck.write_err);
+		break;
+	default:
+		fk_default(f, h);
+		break;
+	}
+}
+
+static void tck_reset(const char *kind)
+{
+	memset(&tck, 0, sizeof(tck));
+	memset(tck_asked, 0, sizeof(tck_asked));
+	tck.kind = kind;
+	fk_clear(tc_own_kernel);
+}
+
+static void tc_own_send(enum dplane_tc_own_ask ask, const struct zebra_tc_own *own, uint32_t id)
+{
+	struct zebra_dplane_ctx *ctx = dplane_tagged_tc_ctx(ask, 5, own, 1, id);
+
+	assert(ctx);
+	dplane_tagged_enqueue(&ctx);
+	assert(!ctx);
+}
+
+static const struct dplane_tc_own *tc_own_answer(struct zebra_dplane_ctx *ctx, uint32_t id)
+{
+	assert(dplane_ctx_get_op(ctx) == DPLANE_OP_TC_OWN);
+	assert(dplane_ctx_get_tag_class(ctx) == 1 && dplane_ctx_get_tag_id(ctx) == id);
+	return dplane_ctx_get_tc_own(ctx);
+}
+
+/* One look with what tck holds: its errno, the look in *look if asked for. */
+static int tc_look_once(struct zebra_tc_look *look)
+{
+	const struct dplane_tc_own *own;
+	struct zebra_dplane_ctx *r[1];
+	int err;
+
+	tc_own_send(DPLANE_TC_OWN_LOOK, NULL, 9);
+	take_results(r, 1);
+	own = tc_own_answer(r[0], 9);
+	err = own->error;
+	assert(own->look.error == err && own->look.ifindex == 5);
+	/* nothing is left on the socket for the next reader */
+	assert(fk[FK_OUT].head == fk[FK_OUT].tail);
+	if (look) {
+		*look = own->look;
+		look->own = NULL;
+	}
+	free_results(r, 1);
+	return err;
+}
+
+static int tc_own_count(void *arg, struct memgroup *mg, struct memtype *mt)
+{
+	if (mt && !strcmp(mt->name, "DPlane own tc filters"))
+		*(size_t *)arg = mt->n_alloc;
+	return 0;
+}
+
+/*
+ * A look asks three questions, each with a number of its own, and tells what
+ * stands at both hooks. Its answer goes with the context.
+ */
+static void tc_look_both_hooks(void)
+{
+	const struct dplane_tc_own *own;
+	struct zebra_dplane_ctx *r[1];
+	size_t blocks = SIZE_MAX;
+
+	tck_reset("clsact");
+	tc_own_send(DPLANE_TC_OWN_LOOK, NULL, 3);
+	take_results(r, 1);
+	own = tc_own_answer(r[0], 3);
+	assert(!own->error && own->look.place == ZEBRA_TC_PLACE_CLSACT);
+	assert(darr_len(own->look.own) == 2 && !own->look.others_count);
+	for (int i = 0; i < 2; i++) {
+		struct zebra_tc_own want = tck_filter(i);
+
+		assert(zebra_tc_fits(&want, &own->look.own[i]) == ZEBRA_TC_FIT_RIGHT);
+	}
+	assert(fk[FK_OUT].nlog == 3 && fk[FK_OUT].log[0].type == RTM_GETQDISC);
+	assert(fk[FK_OUT].log[1].type == RTM_GETTFILTER);
+	assert(all_distinct(fk[FK_OUT].log, 3));
+	free_results(r, 1);
+	qmem_walk(tc_own_count, &blocks);
+	assert(blocks == 0);
+}
+
+/* Which hooks are asked depends on what stands at the ingress place. */
+static void tc_look_places(void)
+{
+	struct zebra_tc_look look;
+
+	tck_reset(NULL);
+	tck.place_err = -ENOENT;
+	assert(!tc_look_once(&look) && look.place == ZEBRA_TC_PLACE_NONE);
+	tck_reset(NULL);
+	tck.place_err = -ENODEV;
+	assert(!tc_look_once(&look) && look.place == ZEBRA_TC_PLACE_NO_DEVICE);
+	assert(!tck_asked[0] && !tck_asked[1]);
+
+	tck_reset("ingress");
+	assert(!tc_look_once(&look) && look.place == ZEBRA_TC_PLACE_INGRESS);
+	assert(tck_asked[0] == 1 && !tck_asked[1]);
+
+	for (int shared = 1; shared < 4; shared++) {
+		tck_reset("clsact");
+		tck.shared[0] = shared & 1;
+		tck.shared[1] = shared & 2;
+		assert(!tc_look_once(&look) && look.place == ZEBRA_TC_PLACE_CLSACT);
+		assert(look.shared_ingress == tck.shared[0] && look.shared_egress == tck.shared[1]);
+		assert(tck_asked[0] == !tck.shared[0] && tck_asked[1] == !tck.shared[1]);
+	}
+}
+
+/* No part of a look that failed counts as an answer. */
+static void tc_look_fails(void)
+{
+	tck_reset("clsact");
+	tck.silent = true;
+	assert(tc_look_once(NULL) == ENODATA && !tck_asked[0]);
+	tck_reset(NULL);
+	tck.place_err = -EPERM;
+	assert(tc_look_once(NULL) == EPERM && !tck_asked[0]);
+	tck_reset("htb");
+	assert(tc_look_once(NULL) == EBADMSG && !tck_asked[0]);
+
+	for (int hook = 0; hook < 2; hook++) {
+		tck_reset("clsact");
+		tck.hook_err[hook] = -ENOMEM;
+		assert(tc_look_once(NULL) == ENOMEM);
+		tck_reset("clsact");
+		tck.stray[hook] = true;
+		assert(tc_look_once(NULL) == EBADMSG);
+		/* one that is interrupted is read again, and at the end given up */
+		tck_reset("clsact");
+		tck.interrupted[hook] = NETLINK_TABLE_TRIES - 1;
+		assert(!tc_look_once(NULL));
+		assert(tck_asked[hook] == NETLINK_TABLE_TRIES);
+		assert(all_distinct(fk[FK_OUT].log, fk[FK_OUT].nlog));
+		tck_reset("clsact");
+		tck.interrupted[hook] = NETLINK_TABLE_TRIES;
+		assert(tc_look_once(NULL));
+	}
+}
+
+/* Writes and looks reach the kernel in their order, each has its answer. */
+static void tc_writes(void)
+{
+	static const int errs[] = { 0, -EEXIST, -EINVAL, -ENODEV };
+	const struct zebra_tc_own jump = tck_filter(1);
+	const struct fk_msg *log = fk[FK_OUT].log;
+	struct zebra_dplane_ctx *r[5];
+
+	assert(!dplane_tagged_tc_ctx(DPLANE_TC_OWN_LOOK, 5, NULL, 0, 1));
+	for (size_t e = 0; e < array_size(errs); e++) {
+		tck_reset("clsact");
+		tck.write_err = errs[e];
+		tc_own_send(DPLANE_TC_OWN_CLSACT, NULL, 1);
+		tc_own_send(DPLANE_TC_OWN_PUT, &jump, 2);
+		tc_own_send(DPLANE_TC_OWN_LOOK, NULL, 3);
+		tc_own_send(DPLANE_TC_OWN_DELETE, &jump, 4);
+		tc_own_send(DPLANE_TC_OWN_LOOK, NULL, 5);
+		take_results(r, 5);
+		for (int i = 0; i < 5; i++)
+			assert(tc_own_answer(r[i], i + 1)->error ==
+			       (i == 2 || i == 4 ? 0 : -errs[e]));
+		assert(fk[FK_OUT].nlog == 9 && all_distinct(log, 9));
+		assert(log[0].type == RTM_NEWQDISC && log[1].type == RTM_NEWTFILTER);
+		assert(log[1].flags == (NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL));
+		assert(log[2].type == RTM_GETQDISC && log[5].type == RTM_DELTFILTER);
+		assert(log[5].flags == (NLM_F_REQUEST | NLM_F_ACK));
+		assert(log[6].type == RTM_GETQDISC);
+		assert(fk[FK_OUT].head == fk[FK_OUT].tail);
+		free_results(r, 5);
+	}
+}
+
+/* A request of a class: its result goes to the class once, or is dropped. */
+static void tc_request_routed(void)
+{
+	const struct zebra_tc_own jump = tck_filter(1);
+	const uint8_t cls = tag_class();
+	const uint64_t dropped = zevpn_req_discarded(cls);
+	uint32_t look, put;
+
+	tck_reset("clsact");
+	tag_ngot = 0;
+	put = zevpn_req_tc(cls, DPLANE_TC_OWN_PUT, 5, &jump);
+	look = zevpn_req_tc(cls, DPLANE_TC_OWN_LOOK, 5, NULL);
+	assert(put && look && put != look && zevpn_req_held(cls) == 2);
+	tag_route(2, 2);
+	assert(tag_ngot == 2 && tag_got[0].id == put && tag_got[1].id == look);
+	assert(!zevpn_req_held(cls));
+
+	look = zevpn_req_tc(cls, DPLANE_TC_OWN_LOOK, 5, NULL);
+	zevpn_req_forget(cls, look);
+	tag_route(1, 1);
+	assert(tag_ngot == 2 && zevpn_req_discarded(cls) == dropped + 1);
+
+	/* no class of anybody: nothing is sent */
+	tck_reset("clsact");
+	assert(!zevpn_req_tc(0, DPLANE_TC_OWN_LOOK, 5, NULL));
+	assert(!zevpn_req_tc(cls + 1, DPLANE_TC_OWN_LOOK, 5, NULL));
+	assert(!fk[FK_OUT].nlog);
+}
+
+/*
+ * The kernel tells of a new qdisc: who looks at the hooks of the device hears
+ * of one that takes filters otherwise than a plain clsact, and of no other. The
+ * qdiscs of the read at the start are told by that read.
+ */
+static ifindex_t tcq_added, tcq_deleted;
+
+static int tcq_added_cb(ifindex_t ifindex)
+{
+	assert(!tcq_added);
+	tcq_added = ifindex;
+	return 0;
+}
+
+static int tcq_deleted_cb(ifindex_t ifindex)
+{
+	assert(!tcq_deleted);
+	tcq_deleted = ifindex;
+	return 0;
+}
+
+static void tc_qdisc_events(void)
+{
+	static const char *const kinds[] = { "clsact", "ingress", "noqueue", "fq_codel" };
+
+	hook_register(zebra_tc_ingress_added, tcq_added_cb);
+	hook_register(zebra_tc_ingress_deleted, tcq_deleted_cb);
+	fk_clear(fk_default);
+	/* bits: 1 deleted, 2 a block at the ingress, 4 one at the egress, 8 at the start */
+	for (size_t k = 0; k < array_size(kinds); k++)
+		for (int how = 0; how < 16; how++) {
+			const bool del = how & 1, blocks = how & 6, start = how & 8;
+			const bool hooks = k < 2;
+			struct zebra_dplane_ctx *r[1];
+			union {
+				struct nlmsghdr n;
+				char data[256];
+			} m = {};
+			struct tcmsg *t = NLMSG_DATA(&m.n);
+
+			/* a read has no deleted ones */
+			if (del && start)
+				continue;
+			m.n.nlmsg_type = del ? RTM_DELQDISC : RTM_NEWQDISC;
+			m.n.nlmsg_len = NLMSG_LENGTH(sizeof(*t));
+			t->tcm_ifindex = 5;
+			nl_attr_put(&m.n, sizeof(m), TCA_KIND, kinds[k], strlen(kinds[k]) + 1);
+			if (how & 2)
+				nl_attr_put32(&m.n, sizeof(m), TCA_INGRESS_BLOCK, 7);
+			if (how & 4)
+				nl_attr_put32(&m.n, sizeof(m), TCA_EGRESS_BLOCK, 8);
+			tcq_added = tcq_deleted = 0;
+			assert(!netlink_qdisc_change(&m.n, start, NULL));
+			take_results(r, 1);
+			zebra_tc_qdisc_handle_notify(r[0]);
+			free_results(r, 1);
+			assert(tcq_added ==
+			       (hooks && !del && !start && (k == 1 || blocks) ? 5 : 0));
+			assert(tcq_deleted == (hooks && del ? 5 : 0));
+			/* the start reads the filters of a device that can have some */
+			if (start && hooks) {
+				take_results(r, 1);
+				free_results(r, 1);
+			}
+		}
+	hook_unregister(zebra_tc_ingress_added, tcq_added_cb);
+	hook_unregister(zebra_tc_ingress_deleted, tcq_deleted_cb);
+}
+
 /* A provider in front of the kernel, and one behind it that counts what passes. */
 static enum { FRONT_PASS, FRONT_SKIP, FRONT_FAIL } front;
 static int behind;
@@ -3578,8 +3952,8 @@ static int behind_process(struct zebra_dplane_provider *prov)
 /*
  * The answer does not pass the providers behind the kernel. A question
  * that a provider in front keeps from the kernel, or fails, comes back
- * once as well, with no port reached. The last scenario: a provider
- * cannot be taken out again.
+ * once as well, with no port reached. Behind it only what needs these
+ * providers: they cannot be taken out again.
  */
 static void port_vlans_other_providers(void)
 {
@@ -3613,6 +3987,34 @@ static void port_vlans_other_providers(void)
 		assert(dplane_ctx_get_port_vlan_read_usec(r[0]) == 0);
 		assert(behind == (front == FRONT_SKIP));
 		free_results(r, 1);
+	}
+	front = FRONT_PASS;
+}
+
+/*
+ * The answer about a tc filter does not pass the providers behind the kernel.
+ * One that a provider in front kept from the kernel says so by its errno,
+ * whatever its status is. It needs the providers of the scenario before it.
+ */
+static void tc_own_other_providers(void)
+{
+	const struct zebra_tc_own jump = tck_filter(1);
+	struct zebra_dplane_ctx *r[2];
+
+	for (front = FRONT_PASS; front <= FRONT_FAIL; front++) {
+		behind = 0;
+		tck_reset("clsact");
+		tc_own_send(DPLANE_TC_OWN_PUT, &jump, 1);
+		tc_own_send(DPLANE_TC_OWN_LOOK, NULL, 2);
+		take_results(r, 2);
+		for (int i = 0; i < 2; i++)
+			assert(tc_own_answer(r[i], i + 1)->error ==
+			       (front == FRONT_PASS ? 0 : ENODATA));
+		assert(tc_own_answer(r[1], 2)->look.place ==
+		       (front == FRONT_PASS ? ZEBRA_TC_PLACE_CLSACT : ZEBRA_TC_PLACE_UNKNOWN));
+		assert(!fk[FK_OUT].nlog == (front != FRONT_PASS));
+		assert(behind == (front == FRONT_SKIP ? 2 : 0));
+		free_results(r, 2);
 	}
 	front = FRONT_PASS;
 }
@@ -3672,7 +4074,14 @@ static const struct {
 	{ "port_vlans_time", port_vlans_time },
 	{ "port_vlans_read_fails", port_vlans_read_fails },
 	{ "port_vlans_wait_in_queue", port_vlans_wait_in_queue },
+	{ "tc_look_both_hooks", tc_look_both_hooks },
+	{ "tc_look_places", tc_look_places },
+	{ "tc_look_fails", tc_look_fails },
+	{ "tc_writes", tc_writes },
+	{ "tc_request_routed", tc_request_routed },
+	{ "tc_qdisc_events", tc_qdisc_events },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
+	{ "tc_own_other_providers", tc_own_other_providers },
 };
 
 /* All scenarios in order, or the one named by the argument. */

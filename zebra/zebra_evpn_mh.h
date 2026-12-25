@@ -19,6 +19,7 @@
 #include "zebra_vxlan_private.h"
 #include "zebra_nhg.h"
 #include "zebra_nb.h"
+#include "zebra/zebra_evpn_mh_dp_fsm.h"
 
 /* Ethernet Segment entry -
  * - Local and remote ESs are maintained in a global RB tree,
@@ -40,11 +41,7 @@ struct zebra_evpn_es {
 #define ZEBRA_EVPNES_REMOTE        (1 << 1) /* added by bgp */
 #define ZEBRA_EVPNES_OPER_UP       (1 << 2) /* es->ifp is oper-up */
 #define ZEBRA_EVPNES_READY_FOR_BGP (1 << 3) /* ready to be sent to BGP */
-#define ZEBRA_EVPNES_NHG_ACTIVE    (1 << 4) /* NHG has been installed */
-/* This flag is only applicable to local ESs and signifies that this
- * VTEP is not the DF
- */
-#define ZEBRA_EVPNES_NON_DF (1 << 5)
+#define ZEBRA_EVPNES_NHG_ACTIVE	   (1 << 4) /* NHG has been installed */
 /* When the ES becomes a bridge port we need to activate the BUM non-DF
  * filter, SPH filter and backup NHG for fast-failover
  */
@@ -88,9 +85,25 @@ struct zebra_evpn_es {
 	 */
 #define ZEBRA_EVPN_MH_DF_DELAY_TIME 3 /* seconds */
 	struct event *df_delay_timer;
+
+	/* read with zebra_evpn_es_role() */
+	struct zevpn_role_answer role;
+	/* [EVPNES_LOCAL] what the dataplane was told of the bridge port */
+	struct zevpn_es_port port_told;
 };
 RB_HEAD(zebra_es_rb_head, zebra_evpn_es);
 RB_PROTOTYPE(zebra_es_rb_head, zebra_evpn_es, rb_node, zebra_es_rb_cmp);
+
+/*
+ * The role of this node for the segment's EVI of zevpn, NULL: for a filter
+ * that knows no EVI. A reader names the EVI it asks for, the answer is that of
+ * the segment for each of them.
+ */
+static inline const struct zevpn_role_answer *zebra_evpn_es_role(const struct zebra_evpn_es *es,
+								 const struct zebra_evpn *zevpn)
+{
+	return &es->role;
+}
 
 /* ES per-EVI info
  * - ES-EVIs are maintained per-EVPN (vni->es_evi_rb_tree)
