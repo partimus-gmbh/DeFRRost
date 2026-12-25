@@ -2903,6 +2903,7 @@ void zapi_nht_answer_header_encode(struct stream *s, const struct zapi_nht_answe
 	stream_putq(s, answer->id);
 	stream_putc(s, answer->producer);
 	stream_putl(s, answer->change);
+	stream_putc(s, answer->source);
 }
 
 /*
@@ -2950,6 +2951,7 @@ bool zapi_nexthop_update_decode(struct stream *s, struct prefix *match, struct z
 	STREAM_GETQ(s, answer->id);
 	STREAM_GETC(s, answer->producer);
 	STREAM_GETL(s, answer->change);
+	STREAM_GETC(s, answer->source);
 	if (CHECK_FLAG(nhr->message, ZAPI_MESSAGE_SRTE))
 		STREAM_GETL(s, nhr->srte_color);
 
@@ -5777,24 +5779,21 @@ char *zclient_dump_route_flags(uint32_t flags, char *buf, size_t len)
 		return buf;
 	}
 
-	snprintfrr(buf, len, "%s%s%s%s%s%s%s%s%s%s%s",
-		   CHECK_FLAG(flags, ZEBRA_FLAG_ALLOW_RECURSION) ? "Recursion "
-								 : "",
+	snprintfrr(buf, len, "%s%s%s%s%s%s%s%s%s%s%s%s",
+		   CHECK_FLAG(flags, ZEBRA_FLAG_ALLOW_RECURSION) ? "Recursion " : "",
 
 		   CHECK_FLAG(flags, ZEBRA_FLAG_SELFROUTE) ? "Self " : "",
 		   CHECK_FLAG(flags, ZEBRA_FLAG_IBGP) ? "iBGP " : "",
 		   CHECK_FLAG(flags, ZEBRA_FLAG_SELECTED) ? "Selected " : "",
 		   CHECK_FLAG(flags, ZEBRA_FLAG_FIB_OVERRIDE) ? "Override " : "",
 		   CHECK_FLAG(flags, ZEBRA_FLAG_EVPN_ROUTE) ? "Evpn " : "",
-		   CHECK_FLAG(flags, ZEBRA_FLAG_RR_USE_DISTANCE) ? "RR Distance "
-								 : "",
+		   CHECK_FLAG(flags, ZEBRA_FLAG_RR_USE_DISTANCE) ? "RR Distance " : "",
 
 		   CHECK_FLAG(flags, ZEBRA_FLAG_TRAPPED) ? "Trapped " : "",
 		   CHECK_FLAG(flags, ZEBRA_FLAG_OFFLOADED) ? "Offloaded " : "",
-		   CHECK_FLAG(flags, ZEBRA_FLAG_OFFLOAD_FAILED)
-			   ? "Offload Failed "
-			   : "",
-		   CHECK_FLAG(flags, ZEBRA_FLAG_OUTOFSYNC) ? "OutOfSync " : "");
+		   CHECK_FLAG(flags, ZEBRA_FLAG_OFFLOAD_FAILED) ? "Offload Failed " : "",
+		   CHECK_FLAG(flags, ZEBRA_FLAG_OUTOFSYNC) ? "OutOfSync " : "",
+		   CHECK_FLAG(flags, ZEBRA_FLAG_GATEWAY_SOURCE) ? "Gateway Source " : "");
 
 	return buf;
 }

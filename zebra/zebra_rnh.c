@@ -1002,6 +1002,15 @@ static enum zebra_rnh_entry_word rnh_entry_word(const struct route_node *rn,
 	return zebra_rnh_entry_word(&entry);
 }
 
+enum zapi_nht_source zebra_rnh_source(const struct route_entry *re)
+{
+	if (re->type == ZEBRA_ROUTE_BGP && (re->session == RIB_SESSION_KERNEL ||
+					    CHECK_FLAG(re->status, ROUTE_ENTRY_SOURCE_UNKNOWN)))
+		return ZAPI_NHT_SOURCE_UNKNOWN;
+	return CHECK_FLAG(re->flags, ZEBRA_FLAG_GATEWAY_SOURCE) ? ZAPI_NHT_SOURCE_YES
+								: ZAPI_NHT_SOURCE_NO;
+}
+
 /*
  * Determine appropriate route (route entry) resolving a tracked
  * nexthop, and its node. Without one *silent, where it is asked for, is the

@@ -59,10 +59,11 @@ typedef uint16_t zebra_size_t;
 
 /*
  * The header of a next-hop answer, after its two prefixes: the answered
- * registration's flags (1 byte), its id (8 bytes), the producer (1 byte) and
- * the count of the change (4 bytes).
+ * registration's flags (1 byte), its id (8 bytes), the producer (1 byte), the
+ * count of the change (4 bytes) and whether the route may lead to a gateway
+ * (1 byte).
  */
-#define ZAPI_NHT_ANSWER_HEADER_SIZE 14U
+#define ZAPI_NHT_ANSWER_HEADER_SIZE 15U
 /* what the stream of a policy's answer, which grows, begins with */
 #define ZEBRA_NHT_POLICY_PACKET_SIZE (ZEBRA_MAX_PACKET_SIZ + ZAPI_NHT_ANSWER_HEADER_SIZE)
 
@@ -101,6 +102,7 @@ struct zapi_nht_answer {
 	 * count for all registrations of a zebra, 0 before the first route.
 	 */
 	uint32_t change;
+	uint8_t source; /* enum zapi_nht_source */
 };
 
 /* special socket path name to use TCP
@@ -628,7 +630,7 @@ extern int zclient_bfd_session_update(ZAPI_CALLBACK_ARGS);
 #define ZAPI_MESSAGE_SRTE 0x0200
 #define ZAPI_MESSAGE_OPAQUE 0x0400
 
-#define ZSERV_VERSION 9
+#define ZSERV_VERSION 10
 /* Zserv protocol message header */
 struct zmsghdr {
 	uint16_t length;
@@ -807,6 +809,11 @@ struct zapi_route {
 #define ZEBRA_FLAG_TABLEID 0x800
 
 #define ZEBRA_FLAG_USE_RECURSIVE_WEIGHT 0x1000
+/*
+ * The route may lead to the gateway of an EVPN IP prefix route of its VRF, says
+ * its owner. zebra gives it back with the answers about a next hop.
+ */
+#define ZEBRA_FLAG_GATEWAY_SOURCE 0x2000
 
 	/* The older XXX_MESSAGE flags live here */
 	uint32_t message;

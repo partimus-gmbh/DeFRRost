@@ -121,6 +121,12 @@ extern enum zebra_rnh_look_step zebra_rnh_look_step(const struct zebra_rnh_look 
 extern void zebra_rnh_node_result(struct zebra_rnh_node *node, bool entry, bool taken);
 
 /*
+ * Whether the route may lead to a gateway (ZEBRA_FLAG_GATEWAY_SOURCE). Of a
+ * route of bgpd that no session sent to this zebra, nobody told it.
+ */
+extern enum zapi_nht_source zebra_rnh_source(const struct route_entry *re);
+
+/*
  * The registration of a prefix by a client session, NULL for the
  * pseudowires: one per question. zebra_add_rnh() finds or makes it.
  */

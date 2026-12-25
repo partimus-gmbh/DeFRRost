@@ -187,6 +187,11 @@ struct route_entry {
  * decides again when their device or a subnet of that comes.
  */
 #define ROUTE_ENTRY_NO_WAY 0x400
+/*
+ * It came in place of an entry that had other next hops, as an echo of the
+ * kernel: nobody knows whether it may lead to a gateway.
+ */
+#define ROUTE_ENTRY_SOURCE_UNKNOWN 0x800
 
 	/* Sequence value incremented for each dataplane operation */
 	uint64_t dplane_sequence;
