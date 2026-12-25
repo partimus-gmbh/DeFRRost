@@ -184,14 +184,14 @@ static const struct {
 } steps[] = {
 	{ 0, 0, false, {}, 0, false },
 	{ 0, 0, true, {}, 0, false },
-	{ 0, K, false, { DO_FIND, DO_LINK, DO_ASK, DO_METRIC }, 4, true },
-	{ 0, K, true, { DO_FIND, DO_LINK, DO_ASK, DO_METRIC }, 4, true },
+	{ 0, K, false, { DO_FIND, DO_ASK, DO_MOVE, DO_METRIC }, 4, true },
+	{ 0, K, true, { DO_FIND, DO_ASK, DO_MOVE, DO_METRIC }, 4, true },
 	{ K, K, false, { DO_ASK, DO_METRIC }, 2, false },
 	{ K, K, true, { DO_METRIC }, 1, false },
-	{ K, L, false, { DO_FIND, DO_LEAVE, DO_LINK, DO_ASK, DO_METRIC }, 5, true },
-	{ K, L, true, { DO_FIND, DO_LEAVE, DO_LINK, DO_ASK, DO_METRIC }, 5, true },
-	{ K, 0, false, { DO_LEAVE }, 1, true },
-	{ K, 0, true, { DO_LEAVE }, 1, true },
+	{ K, L, false, { DO_FIND, DO_ASK, DO_MOVE, DO_RELEASE, DO_METRIC }, 5, true },
+	{ K, L, true, { DO_FIND, DO_ASK, DO_MOVE, DO_RELEASE, DO_METRIC }, 5, true },
+	{ K, 0, false, { DO_MOVE, DO_RELEASE }, 2, true },
+	{ K, 0, true, { DO_MOVE, DO_RELEASE }, 2, true },
 };
 
 static bool every_step(void)
@@ -205,6 +205,123 @@ static bool every_step(void)
 		for (unsigned int a = 0; a < step.n; a++)
 			if (step.actions[a] != steps[s].actions[a])
 				return false;
+	}
+	return true;
+}
+
+/*
+ * A path moves from K to L, and nobody else holds either. With shared the two
+ * hold one request of zebra, their keys differ in the color alone. How many
+ * unregisters go out, or -1 where the path is on an entry that does not ask.
+ */
+static int unregisters_of_a_move(const enum bgp_path_nht_do *actions, unsigned int n, bool shared)
+{
+	/* the holders of the request of K, and of that of L if it is another */
+	int holders[2] = { 1, 0 };
+	int *of_l = &holders[shared ? 0 : 1];
+	bool there = false, on_l = false, released = false;
+	int sent = 0;
+
+	for (unsigned int a = 0; a < n; a++) {
+		switch (actions[a]) {
+		case DO_FIND:
+			there = true;
+			break;
+		case DO_ASK:
+			(*of_l)++;
+			break;
+		case DO_MOVE:
+			on_l = true;
+			break;
+		case DO_RELEASE:
+			released = true;
+			if (--holders[0] == 0)
+				sent++;
+			break;
+		case DO_METRIC:
+		case DO_NOTHING:
+			break;
+		}
+		if (on_l ? !there || !*of_l : released)
+			return -1;
+	}
+	return on_l && released ? sent : -1;
+}
+
+static bool a_shared_request_stays(void)
+{
+	static const enum bgp_path_nht_do early[] = { DO_FIND, DO_RELEASE, DO_MOVE, DO_ASK };
+	const struct bgp_path_nht_step step = bgp_path_nht_step(K, L, true);
+
+	return unregisters_of_a_move(step.actions, step.n, true) == 0 &&
+	       unregisters_of_a_move(step.actions, step.n, false) == 1 &&
+	       /* the order that lets go first is seen */
+	       unregisters_of_a_move(early, array_size(early), true) != 0;
+}
+
+/* what a user asks of an entry, a bit each */
+enum {
+	NEEDS = 1 << 0,
+	COLOR = 1 << 1,
+	INTERFACE = 1 << 2,
+	UNSPECIFIED = 1 << 3,
+	GATEWAY_IP = 1 << 4,
+	IMPORT = 1 << 5,
+	VIEW = 1 << 6,
+	ALL_NEEDS = 1 << 7,
+	/* never asked with the need */
+	EXEMPT = INTERFACE | UNSPECIFIED | GATEWAY_IP | IMPORT | VIEW,
+};
+
+static struct bgp_nht_need need_of(unsigned int bits)
+{
+	const struct bgp_nht_need_facts facts = {
+		.needs = bits & NEEDS,
+		.color = bits & COLOR,
+		.interface = bits & INTERFACE,
+		.unspecified = bits & UNSPECIFIED,
+		.gateway = bits & GATEWAY_IP,
+		.import = bits & IMPORT,
+		.view = bits & VIEW,
+	};
+
+	return bgp_nht_need(&facts);
+}
+
+static bool every_need(void)
+{
+	for (unsigned int bits = 0; bits < ALL_NEEDS; bits++) {
+		struct bgp_nht_need need = need_of(bits);
+		bool asks = (bits & NEEDS) && !(bits & EXEMPT);
+
+		if (need.key != (asks && !(bits & COLOR)) || need.raise != (asks && (bits & COLOR)))
+			return false;
+	}
+	return true;
+}
+
+/*
+ * Two users of one address that differ in nothing but the need come one behind
+ * the other. Without a color each has an entry whose question never changes.
+ * With one they share it: the question gets the need and never loses it, and
+ * zebra hears of the second user only when it brings the need.
+ */
+static bool every_two_users(void)
+{
+	for (unsigned int bits = 0; bits < ALL_NEEDS; bits++) {
+		struct bgp_nht_need first = need_of(bits), second = need_of(bits ^ NEEDS);
+		bool shared = first.key == second.key;
+		bool before = first.key || first.raise;
+		bool after = before || second.raise;
+
+		if (shared != ((bits & COLOR) || (bits & EXEMPT)))
+			return false;
+		if (!shared && (first.raise || second.raise))
+			return false;
+		if (shared && (after != before) != (second.raise && !first.raise))
+			return false;
+		if (shared && (bits & EXEMPT) && after)
+			return false;
 	}
 	return true;
 }
@@ -230,6 +347,9 @@ int main(int argc, char **argv)
 	printf("%lu inputs\n", inputs);
 	check("every line of the table is used", every_line_is_used());
 	check("the step is the table's for every pair of entries", every_step());
+	check("no unregister for a request that both entries share", a_shared_request_stays());
+	check("the need is in the key of an entry without a color alone", every_need());
+	check("two users with other needs share an entry only with a color", every_two_users());
 	check("a path of a view is valid on any entry", view_is_valid());
 	return failed;
 }

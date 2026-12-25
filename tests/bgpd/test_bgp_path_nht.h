@@ -192,10 +192,13 @@ static inline struct bgp_path_nht_want bgp_path_nht_want(const struct bgp_path_n
 /* what a path does that holds one entry or none and wants one or none */
 enum bgp_path_nht_do {
 	DO_NOTHING = 0,
+	/* the entry it wants is there, and asks */
 	DO_FIND,
-	DO_LEAVE,
-	DO_LINK,
 	DO_ASK,
+	/* the path goes from the list of the one to that of the other, or to none */
+	DO_MOVE,
+	/* the entry it held goes, with its request, if nobody holds it */
+	DO_RELEASE,
 	DO_METRIC,
 };
 
@@ -209,7 +212,9 @@ struct bgp_path_nht_step {
 
 /*
  * holds and wants: any key but 0, 0 for none. asked: the entry the path holds
- * was asked for on this connection to zebra.
+ * was asked for on this connection to zebra. The entry it wants asks before the
+ * one it held is released: two entries can share a request of zebra (another
+ * color alone), which would end and start again, with no answer in between.
  */
 static inline struct bgp_path_nht_step bgp_path_nht_step(unsigned int holds, unsigned int wants,
 							 bool asked)
@@ -222,16 +227,55 @@ static inline struct bgp_path_nht_step bgp_path_nht_step(unsigned int holds, uns
 		step.actions[step.n++] = DO_METRIC;
 		return step;
 	}
-	if (wants)
-		step.actions[step.n++] = DO_FIND;
-	if (holds)
-		step.actions[step.n++] = DO_LEAVE;
 	if (wants) {
-		step.actions[step.n++] = DO_LINK;
+		step.actions[step.n++] = DO_FIND;
 		step.actions[step.n++] = DO_ASK;
-		step.actions[step.n++] = DO_METRIC;
 	}
+	if (holds || wants)
+		step.actions[step.n++] = DO_MOVE;
+	if (holds)
+		step.actions[step.n++] = DO_RELEASE;
+	if (wants)
+		step.actions[step.n++] = DO_METRIC;
 	return step;
+}
+
+/* what a user asks of the entry at an address, a path or a neighbor */
+struct bgp_nht_need_facts {
+	/* the next hop has to be connected */
+	bool needs;
+	bool color;
+	/* tracked by its interface, or the unspecified address */
+	bool interface, unspecified;
+	/* a gateway of EVPN, the import check, in a view */
+	bool gateway, import, view;
+};
+
+struct bgp_nht_need {
+	/* the field "must be connected" of the key */
+	bool key;
+	/* the entry has it from now on, for all who hold it */
+	bool raise;
+};
+
+/*
+ * An entry with a color is not told apart by the need: a second question at
+ * the endpoint of a policy makes zebra evaluate the address again, and the
+ * entry with the color takes the answer of the routes for the policy's.
+ */
+static inline struct bgp_nht_need bgp_nht_need(const struct bgp_nht_need_facts *facts)
+{
+	struct bgp_nht_need need = {};
+
+	/* these ask zebra nothing, or never with the need */
+	if (!facts->needs || facts->interface || facts->unspecified || facts->gateway ||
+	    facts->import || facts->view)
+		return need;
+	if (facts->color)
+		need.raise = true;
+	else
+		need.key = true;
+	return need;
 }
 
 /* The verdict on a path that holds an entry. */

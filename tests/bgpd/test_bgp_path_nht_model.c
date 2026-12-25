@@ -208,11 +208,8 @@ static void ask(struct world *w, uint8_t key)
 		w->entry[key].answer = ASKED;
 }
 
-static void leave(struct world *w, unsigned int i)
+static void release(struct world *w, uint8_t key)
 {
-	uint8_t key = w->path[i].holds;
-
-	w->path[i].holds = 0;
 	if (!key)
 		return;
 	for (unsigned int j = 0; j < NPATH; j++)
@@ -220,6 +217,15 @@ static void leave(struct world *w, unsigned int i)
 			return;
 	w->entry[key].there = false;
 	w->entry[key].answer = UNASKED;
+}
+
+/* path i holds nothing any more */
+static void let_go(struct world *w, unsigned int i)
+{
+	uint8_t key = w->path[i].holds;
+
+	w->path[i].holds = 0;
+	release(w, key);
 }
 
 static void facts_of(const struct world *w, unsigned int i, struct bgp_path_nht_facts *facts)
@@ -276,20 +282,23 @@ static bool compare(struct world *w, unsigned int i)
 		wants = KEY(address_of(w), want.single_hop);
 
 	step = bgp_path_nht_step(held, wants, held && w->entry[held].answer != UNASKED);
-	if (fault == OLD_LEFT_FIRST && step.n > 2 && step.actions[1] == DO_LEAVE) {
-		step.actions[0] = DO_LEAVE;
-		step.actions[1] = DO_FIND;
+	if (fault == OLD_LEFT_FIRST && held && wants && step.moved) {
+		static const enum bgp_path_nht_do early[] = { DO_RELEASE, DO_FIND, DO_ASK, DO_MOVE,
+							      DO_METRIC };
+
+		w->path[i].holds = 0;
+		memcpy(step.actions, early, sizeof(early));
 	}
 	for (unsigned int a = 0; a < step.n; a++) {
 		switch (step.actions[a]) {
 		case DO_FIND:
 			w->entry[wants].there = true;
 			break;
-		case DO_LEAVE:
-			leave(w, i);
-			break;
-		case DO_LINK:
+		case DO_MOVE:
 			w->path[i].holds = wants;
+			break;
+		case DO_RELEASE:
+			release(w, held);
 			break;
 		case DO_ASK:
 			ask(w, wants);
@@ -321,7 +330,7 @@ static void mark(struct world *w, unsigned int i)
 	w->path[i].phase = MARKED;
 	w->path[i].valid = w->path[i].stale = false;
 	if (fault == MARK_RELEASES)
-		leave(w, i);
+		let_go(w, i);
 }
 
 /* Copy i is written from the path before it, or goes with it. */
@@ -380,7 +389,7 @@ static void instance_free(struct world *w)
 	w->life = FREED;
 	for (unsigned int i = 0; i < NPATH; i++)
 		if (fault != FREE_LEAVES_OTHERS || i == SOURCE)
-			leave(w, i);
+			let_go(w, i);
 }
 
 #define ANSWERS (NKEY * 2 * 2 * (NPATH + 1))
@@ -412,7 +421,7 @@ static bool event(struct world *w, unsigned int e)
 		if (w->path[e - 1].phase != MARKED)
 			return false;
 		if (fault != REAP_KEEPS || e - 1 != SOURCE)
-			leave(w, e - 1);
+			let_go(w, e - 1);
 		w->path[e - 1].phase = OUT;
 		if (e - 1 == SOURCE)
 			w->dampened = false;
