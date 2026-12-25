@@ -1191,6 +1191,335 @@ static void word_of_before_rows(void)
 	instance_ready(evpn_10, true);
 }
 
+/* ------------------------------------------------------------------ */
+/* words that arrive late                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * bgpd says one word for what it has read. Then one or two events happen in zebra, and the
+ * word is read behind them. Where what it is about has ended meanwhile it may change nothing:
+ * the port of a segment has a life from an attachment, or from the moment that bgpd is told
+ * of it, to its end, an EVI has one from each number that it was given. And a word that frees
+ * the port counts for the newest number alone.
+ */
+enum late_event {
+	L_PORT_DOWN,
+	L_PORT_UP,
+	L_PORT_FLAPS,
+	L_ATTACHED_ANEW,
+	L_OTHER_SEGMENT_AND_BACK,
+	L_EVI_GOES,
+	L_EVI_COMES,
+	L_INSTANCE_GOES,
+	L_INSTANCE_COMES,
+	L_INSTANCE_GOES_AND_COMES,
+	L_ALL_ACTIVE,
+	L_SINGLE_ACTIVE,
+	L_DISABLED,
+	L_BYPASS,
+	L_NO_BYPASS,
+	L_FOUND_CLOSED,
+	L_EVENTS,
+};
+
+static const char *const late_names[L_EVENTS] = {
+	[L_PORT_DOWN] = "the port goes down",
+	[L_PORT_UP] = "the port comes up",
+	[L_PORT_FLAPS] = "the port flaps",
+	[L_ATTACHED_ANEW] = "the segment is attached anew",
+	[L_OTHER_SEGMENT_AND_BACK] = "another segment is attached, then this one",
+	[L_EVI_GOES] = "the EVI goes",
+	[L_EVI_COMES] = "the EVI comes",
+	[L_INSTANCE_GOES] = "the last EVPN instance goes",
+	[L_INSTANCE_COMES] = "an EVPN instance comes",
+	[L_INSTANCE_GOES_AND_COMES] = "the last EVPN instance goes and returns",
+	[L_ALL_ACTIVE] = "commit: all-active",
+	[L_SINGLE_ACTIVE] = "commit: single-active",
+	[L_DISABLED] = "commit: disabled",
+	[L_BYPASS] = "LACP bypass begins",
+	[L_NO_BYPASS] = "LACP bypass ends",
+	[L_FOUND_CLOSED] = "rows of an earlier zebra are found",
+};
+
+enum late_start {
+	L_FROM_OPEN,
+	L_FROM_LOCKED,
+	L_FROM_LOCKED_NO_EVI,
+	L_FROM_SINGLE_ACTIVE,
+	L_STARTS,
+};
+
+static const char *const late_starts[L_STARTS] = {
+	[L_FROM_OPEN] = "all-active, free, forwarder",
+	[L_FROM_LOCKED] = "all-active, locked",
+	[L_FROM_LOCKED_NO_EVI] = "all-active, locked, no EVI is ready",
+	[L_FROM_SINGLE_ACTIVE] = "single-active, open",
+};
+
+static const struct late_word {
+	const char *name;
+	bool of_port, member;
+	enum evpn_port_word port;
+	enum evpn_df_word evi;
+} late_words[] = {
+	{ "port: free, a member", true, true, EVPN_PORT_FREE },
+	{ "port: free, no member", true, false, EVPN_PORT_FREE },
+	{ "port: wait, a member", true, true, EVPN_PORT_WAIT },
+	{ "port: wait, no member", true, false, EVPN_PORT_WAIT },
+	{ "port: shut, a member", true, true, EVPN_PORT_SHUT },
+	{ "EVI: forwarder", .evi = EVPN_DF_WORD_FORWARDER },
+	{ "EVI: alone", .evi = EVPN_DF_WORD_ALONE },
+	{ "EVI: open", .evi = EVPN_DF_WORD_OPEN },
+	{ "EVI: not", .evi = EVPN_DF_WORD_NOT },
+};
+
+/* the lives of the port and of the EVI, counted here and not in zebra */
+static unsigned int port_lives, evi_lives;
+static bool up, there, bypass;
+static struct interface *late_bridge;
+
+static struct zebra_evpn *late_evpn(void)
+{
+	return zebra_evpn_lookup(VNI_10);
+}
+
+static void late_attach(const esi_t *segment)
+{
+	esi_t mine = *segment;
+
+	if (port->es_info.es)
+		zebra_evpn_es_detach(port->es_info.es);
+	zebra_evpn_es_attach(port, &mine);
+	bridge_set(late_bridge);
+	zebra_evpn_update_all_es(late_evpn());
+	/* zebra asks the device, which is up here */
+	up = true;
+	port_lives++;
+	evi_lives++;
+}
+
+static bool instance_there(bool now)
+{
+	if (there == now)
+		return false;
+	there = now;
+	if (now) {
+		originator_set();
+	} else {
+		zmh_info->es_base_evpn = NULL;
+		zebra_evpn_es_base_seek();
+	}
+	port_lives++;
+	evi_lives++;
+	return true;
+}
+
+static bool entry_now(bool single_active, bool disabled)
+{
+	const struct zebra_evpn_es *es = port->es_info.es;
+	const enum evpn_es_entry was = es->entry;
+
+	configure(single_active, disabled);
+	/* what was said to the entry as it was */
+	evi_lives += es->entry != was;
+	return es->entry != was;
+}
+
+static bool late_does(enum late_event event)
+{
+	static const esi_t other = { { 0x00, 9, 9, 9, 9, 9, 9, 9, 9, 9 } };
+	const bool ready = CHECK_FLAG(late_evpn()->flags, ZEVPN_READY_FOR_BGP);
+
+	switch (event) {
+	case L_PORT_DOWN:
+	case L_PORT_UP:
+		if (up == (event == L_PORT_UP))
+			return false;
+		up = !up;
+		zebra_evpn_es_if_oper_state_change(port, up);
+		evi_lives++;
+		return true;
+	case L_PORT_FLAPS:
+		if (!up)
+			return false;
+		zebra_evpn_es_if_oper_state_change(port, false);
+		zebra_evpn_es_if_oper_state_change(port, true);
+		evi_lives++;
+		return true;
+	case L_ATTACHED_ANEW:
+		late_attach(&esi);
+		return true;
+	case L_OTHER_SEGMENT_AND_BACK:
+		late_attach(&other);
+		late_attach(&esi);
+		return true;
+	case L_EVI_GOES:
+	case L_EVI_COMES:
+		if (ready == (event == L_EVI_COMES))
+			return false;
+		instance_ready(late_evpn(), !ready);
+		evi_lives++;
+		return true;
+	case L_INSTANCE_GOES:
+		return instance_there(false);
+	case L_INSTANCE_COMES:
+		return instance_there(true);
+	case L_INSTANCE_GOES_AND_COMES:
+		return instance_there(false) && instance_there(true);
+	case L_ALL_ACTIVE:
+		return entry_now(false, false);
+	case L_SINGLE_ACTIVE:
+		return entry_now(true, false);
+	case L_DISABLED:
+		return entry_now(true, true);
+	case L_BYPASS:
+	case L_NO_BYPASS:
+		if (bypass == (event == L_BYPASS))
+			return false;
+		bypass = !bypass;
+		member_bypass(bypass);
+		return true;
+	case L_FOUND_CLOSED:
+		zebra_evpn_es_port_was_closed(port->es_info.es);
+		return true;
+	case L_EVENTS:
+		break;
+	}
+	return false;
+}
+
+static void late_begins(enum late_start start)
+{
+	const bool single = start == L_FROM_SINGLE_ACTIVE;
+
+	if (bypass)
+		late_does(L_NO_BYPASS);
+	instance_there(true);
+	if (!up)
+		late_does(L_PORT_UP);
+	if (!CHECK_FLAG(late_evpn()->flags, ZEVPN_READY_FOR_BGP))
+		instance_ready(late_evpn(), true);
+	configure(false, false);
+	late_attach(&esi);
+	if (single)
+		configure(true, false);
+	if (start == L_FROM_LOCKED || start == L_FROM_LOCKED_NO_EVI)
+		zebra_evpn_es_port_was_closed(port->es_info.es);
+	if (start == L_FROM_LOCKED_NO_EVI)
+		instance_ready(late_evpn(), false);
+	port_word(start == L_FROM_OPEN ? EVPN_PORT_FREE : EVPN_PORT_WAIT, 0);
+	if (start == L_FROM_OPEN)
+		word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	else if (single)
+		word(VNI_10, EVPN_DF_WORD_OPEN);
+}
+
+static const char *late_form(void)
+{
+	static char form[2][160];
+	static unsigned int at;
+	const struct zebra_evpn_es *es = port->es_info.es;
+	struct zevpn_dp_vlans vlans;
+
+	at = !at;
+	zebra_evpn_es_dp_answers(es, &vlans);
+	snprintfrr(form[at], sizeof(form[at]), "%s%s%s%s, %s, %u single-active",
+		   zebra_evpn_es_dp_closed(es) ? "closed" : "open",
+		   es->port_lock.locked ? ", locked" : ", free",
+		   zebra_tc_vlans_has(&vlans.answers, 10) ? ", 10" : "",
+		   vlans.whole_open ? ", whole" : "", es->member ? "member" : "no member",
+		   es->single_active_cnt);
+	return form[at];
+}
+
+/* What zebra keeps of the port is what its parts say now */
+static void late_judge_parts(enum late_start start, const char *one, const char *two)
+{
+	const struct zebra_evpn_es *es = port->es_info.es;
+	/* LACP bypass is a thing of an all-active segment alone */
+	const bool in_bypass = bypass && es->entry == EVPN_ES_ENTRY_ALL_ACTIVE;
+	const bool member = up && !in_bypass && es->entry != EVPN_ES_ENTRY_DISABLED &&
+			    es->port_said.member;
+
+	if (es->member != member ||
+	    es->single_active_cnt != (member && es->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE))
+		printf("red|%s|%s|%s||the member is not what its parts say: %s\n",
+		       late_starts[start], one, two, late_form());
+	if (!there && (es->port_said.member || es->port_said.newest))
+		printf("red|%s|%s|%s||a word stands without a segment at bgpd\n",
+		       late_starts[start], one, two);
+}
+
+static bool only_new;
+
+/* The two known ways for a word of an earlier life of the port are left out where only_new */
+static void late_run(enum late_start start, int one, int two, unsigned int more,
+		     const struct late_word *w)
+{
+	struct zapi_evpn_es_port said = { .word = w->port, .member = w->member };
+	unsigned int port_life, evi_life;
+	const char *before, *behind;
+	const struct zebra_evpn_es *es;
+	uint64_t evi;
+	bool counts;
+
+	late_begins(start);
+	port_life = port_lives;
+	evi_life = evi_lives;
+	said.newest = port->es_info.es->df_newest;
+	evi = life(VNI_10);
+	if (!late_does(one) || (two >= 0 && !late_does(two)))
+		return;
+	while (more--)
+		(void)late_does(random() % L_EVENTS);
+	es = port->es_info.es;
+	before = late_form();
+	late_judge_parts(start, late_names[one], two >= 0 ? late_names[two] : "");
+	if (w->of_port) {
+		counts = port_life == port_lives;
+		/* one that frees, with an older number, still says who is a member */
+		if (counts && w->port == EVPN_PORT_FREE && said.newest != es->df_newest &&
+		    es->port_lock.locked) {
+			zebra_evpn_es_port_said(&esi, &said, session);
+			if (!es->port_lock.locked)
+				printf("red|%s|%s|%s|%s|an older number frees the port\n",
+				       late_starts[start], late_names[one],
+				       two >= 0 ? late_names[two] : "", w->name);
+			return;
+		}
+		zebra_evpn_es_port_said(&esi, &said, session);
+	} else {
+		counts = evi_life == evi_lives;
+		zebra_evpn_es_role_said(VNI_10, &esi, evi, w->evi, session);
+	}
+	behind = late_form();
+	if (!counts && !strmatch(before, behind) && (!only_new || !w->of_port))
+		printf("red|%s|%s|%s|%s|%s -> %s\n", late_starts[start], late_names[one],
+		       two >= 0 ? late_names[two] : "", w->name, before, behind);
+	late_judge_parts(start, late_names[one], w->name);
+}
+
+static void late_walk(void)
+{
+	unsigned int runs = 0;
+
+	late_bridge = port->brslave_info.br_if;
+	up = there = true;
+	for (int start = 0; start < L_STARTS; start++)
+		for (size_t w = 0; w < array_size(late_words); w++)
+			for (int one = 0; one < L_EVENTS; one++)
+				for (int two = -1; two < L_EVENTS; two++, runs++)
+					late_run(start, one, two, 0, &late_words[w]);
+	printf("%u runs\n", runs);
+	fflush(stdout);
+	only_new = true;
+	srandom(1);
+	for (runs = 0; runs < 200000; runs++)
+		late_run(random() % L_STARTS, random() % L_EVENTS, random() % L_EVENTS,
+			 random() % 8, &late_words[random() % array_size(late_words)]);
+	printf("%u long runs\n", runs);
+}
+
 int main(int argc, char **argv)
 {
 	struct vrf *vrf;
@@ -1230,7 +1559,11 @@ int main(int argc, char **argv)
 	mode_rows();
 	one_domain_rows();
 	member_rows();
-	word_of_before_rows();
+	if (argc > 1 && strmatch(argv[1], "walk"))
+		late_walk();
+	else
+		word_of_before_rows();
+	fflush(stdout);
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

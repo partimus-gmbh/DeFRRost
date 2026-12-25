@@ -1415,6 +1415,84 @@ static bool closed_before(bool unheard)
 	return !red;
 }
 
+/*
+ * The same with a second thing behind it, before the port is seen or after: the bond is
+ * another one, with no row of anybody, or the port gets another segment. The segment is
+ * all-active, or it closes the port first and the other one is all-active.
+ */
+static unsigned int reached[2];
+
+static bool closed_and_then(enum happens to, bool other_device, bool closes_first,
+			    unsigned int then, unsigned int secs)
+{
+	uint32_t before;
+	struct world w;
+	int64_t begun;
+	bool done = false, seen = false;
+
+	runs++;
+	world_begin(&w, OPENS, false);
+	for (unsigned int i = 0; i < 60 && !w.red; i++)
+		world_step(&w);
+	before = passing(w.devs, &w.port);
+	zebra_ends(&w);
+	w.wish = wishes[closes_first ? CLOSES : to];
+	w.locks = !closes_first;
+	evpn_port_attach(&w.lock, EVPN_ES_ENTRY_ALL_ACTIVE);
+	w.port_unseen = true;
+	zebra_begins(&w);
+	configured(&w);
+	begun = w.now;
+	while (!w.red && w.now < begun + (int64_t)(MAX(then, secs) + 100) * SEC) {
+		if (!done && w.now >= begun + (int64_t)then * SEC) {
+			done = true;
+			w.wish = wishes[to];
+			w.locks = true;
+			evpn_port_attach(&w.lock, EVPN_ES_ENTRY_ALL_ACTIVE);
+			w.attachments++;
+			if (other_device)
+				happen(&w, REPLACED);
+			else
+				attached_anew(&w);
+		}
+		if (!seen && w.now >= begun + (int64_t)secs * SEC) {
+			seen = true;
+			w.port_unseen = false;
+		}
+		world_step(&w);
+		if (zevpn_dp_evidence_find(&w.evidence, PORT) &&
+		    zevpn_dp_evidence_find(&w.evidence, PORT)->closed_unseen)
+			reached[other_device]++;
+		if (!other_device && !closes_first && passing(w.devs, &w.port) & ~before)
+			redden(&w, "a port that was closed opens before bgpd frees it");
+	}
+	if (!w.red && other_device && w.lock.locked)
+		redden(&w, "a device without a row of an earlier zebra is locked");
+	if (!w.red && !other_device && !w.lock.locked)
+		redden(&w, "the port is not locked");
+	if (w.red)
+		printf("red|%s|%s|%s|behind %u s, seen behind %u s|%s\n",
+		       closes_first ? "closed by its first segment" : "all-active",
+		       other_device ? "another device" : "another segment", happens_names[to],
+		       then, secs, w.red);
+	world_end(&w);
+	return !w.red;
+}
+
+static void closed_and_then_all(void)
+{
+	static const enum happens tos[] = { SPLITS, SPLITS_OTHERWISE, NOT_FORWARDER, FORWARDER };
+	static const unsigned int secs[] = { 0, 1, 2, 5, 30, 61, 70 };
+
+	for (unsigned int i = 0; i < 4 * array_size(tos); i++)
+		for (unsigned int j = 0; j < array_size(secs); j++)
+			for (unsigned int k = 0; k < array_size(secs); k++)
+				closed_and_then(tos[i / 4], i & 1, i & 2, secs[j], secs[k]);
+	printf("steps with rows of this zebra in front of the first look: %u and %u\n", reached[0],
+	       reached[1]);
+	printf("%lu runs\n", runs);
+}
+
 /* Somebody opens the port behind each write: the next try is a second away at most. */
 static bool rival_for_ever(enum happens wish, enum happens what)
 {
@@ -1456,6 +1534,10 @@ int main(int argc, char **argv)
 	/* "wide": each step between each two things, minutes */
 	if (argc > 1 && !strcmp(argv[1], "wide"))
 		stride = 1;
+	if (argc > 1 && !strcmp(argv[1], "walk")) {
+		closed_and_then_all();
+		return 0;
+	}
 	check("closed with some open VLANs, every two things", every_two(OPENS));
 	check("closed as a whole, every two things", every_two(NO_VLAN));
 	check("all-active with answers that differ, every two things", every_two(SPLITS));

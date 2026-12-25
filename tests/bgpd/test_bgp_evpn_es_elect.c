@@ -30,6 +30,7 @@
 #include "frrevent.h"
 #include "json.h"
 #include "printfrr.h"
+#include "jhash.h"
 #include "stream.h"
 #include "vrf.h"
 #include "vty.h"
@@ -3071,6 +3072,630 @@ static void process_stop(void)
 	bgp_zclient->sock = -1;
 }
 
+/* ------------------------------------------------------------------ */
+/* every event by every second one                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Each event does what the daemon does at it, and what hangs on it runs. Then all segments
+ * are looked at once more, and nothing may come of it: what does was not asked for by the
+ * event. That is all that is judged here, not whether a word is the right one.
+ */
+
+static struct peer *second;
+static uint64_t last_number;
+static bool port_up, port_locked;
+static bool entry_stays;
+static const char *entry_mode;
+
+static void session(struct peer *peer, bool up)
+{
+	peer->connection->status = up ? Established : Idle;
+	peer->afc_nego[AFI_L2VPN][SAFI_EVPN] = up;
+	SET_FLAG(peer->cap, PEER_CAP_RESTART_RCV);
+	UNSET_FLAG(peer->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED);
+	peer->uptime = monotime(NULL);
+	/* bgp_fsm_change_status() */
+	bgp_evpn_df_neighbors_look();
+}
+
+static bool known_taken_out;
+
+static bool session_goes(struct peer *peer)
+{
+	if (!peer || !peer_established(peer->connection))
+		return false;
+	const bool heard = bgp_evpn_first_routes_heard();
+
+	session(peer, false);
+	/* the one that is known, taken out so that the long orders go on behind it */
+	if (known_taken_out && heard && !bgp_evpn_first_routes_heard())
+		bgp_evpn_df_mark_all();
+	return true;
+}
+
+static bool session_comes(struct peer *peer)
+{
+	if (!peer || peer_established(peer->connection))
+		return false;
+	session(peer, true);
+	return true;
+}
+
+static bool session_told(struct peer *peer)
+{
+	if (!peer || !peer_established(peer->connection) ||
+	    CHECK_FLAG(peer->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED))
+		return false;
+	/* bgp_update_receive() */
+	SET_FLAG(peer->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED);
+	bgp_evpn_df_neighbors_look();
+	return true;
+}
+
+/* a commit of what the entry and the neighbors are now */
+static bool commits(void)
+{
+	static char now[256];
+
+	leaves = entry_mode;
+	snprintfrr(now, sizeof(now), "%s\"preference\":300",
+		   entry_stays ? "\"non-revertive\":true," : "");
+	/*
+	 * The first neighbor is shut down in each commit, so that it does not begin a session.
+	 * Between them it is an ordinary one: one that is shut down is not waited for
+	 */
+	SET_FLAG(from->flags, PEER_FLAG_SHUTDOWN);
+	given("the commit", configured(now));
+	UNSET_FLAG(from->flags, PEER_FLAG_SHUTDOWN);
+	return true;
+}
+
+static bool mode_is(const char *mode)
+{
+	if (entry_mode == mode)
+		return false;
+	entry_mode = mode;
+	return commits();
+}
+
+/* ZEBRA_LOCAL_ES_ADD, as bgp_zebra_process_local_es_add() takes it */
+static void segment_told(void)
+{
+	struct ipaddr itself;
+
+	str2ipaddr(US, &itself);
+	bgp_evpn_local_es_add(base, &segment, itself, port_up, last_number, false);
+	bgp_evpn_df_es_port(&segment, port_locked, last_number);
+}
+
+static struct bgp_evpn_es *segment_here(void)
+{
+	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+
+	return es && bgp_evpn_is_es_local(es) ? es : NULL;
+}
+
+static bool evi_here(int i)
+{
+	const struct bgp_evpn_es *es = segment_here();
+	const struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es ? es->es_evi_list : NULL, node, es_evi))
+		if (es_evi->vpn->vni == vnis[i])
+			return CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL);
+	return false;
+}
+
+static void evi_told(int i, enum evpn_df_older older)
+{
+	zebra_names_evi(i, ++last_number, older);
+}
+
+enum walk_event {
+	W_FIRST_GOES,
+	W_FIRST_COMES,
+	W_FIRST_TOLD,
+	W_SECOND_CONFIGURED,
+	W_SECOND_REMOVED,
+	W_SECOND_GOES,
+	W_SECOND_COMES,
+	W_SECOND_TOLD,
+	W_LIMIT_OVER,
+	W_NODE_COMES,
+	W_NODE_GOES,
+	W_NODE_PER_ES,
+	W_NODE_PER_ES_OTHER_MODE,
+	W_NODE_PER_ES_GOES,
+	W_NODE_PER_EVI,
+	W_NODE_PER_EVI_GOES,
+	W_PORT_DOWN,
+	W_PORT_UP,
+	W_PORT_LOCKED,
+	W_PORT_UNLOCKED,
+	W_EVI_GOES,
+	W_EVI_COMES,
+	W_DOMAIN_ANEW,
+	W_IMPORT_OVER,
+	W_SEGMENT_GOES,
+	W_SEGMENT_COMES,
+	W_ZEBRA_GOES,
+	W_ZEBRA_TELLS,
+	W_ZEBRA_TOLD_ALL,
+	W_ALL_ACTIVE,
+	W_SINGLE_ACTIVE,
+	W_DISABLED,
+	W_STAYS,
+	W_AC_INFLUENCED,
+	W_SEND_PER_EVI,
+	W_RECEIVE_PER_EVI,
+	W_WAIT_OVER,
+	W_BACK_OVER,
+	W_TABLE_OVER,
+	W_EVENTS,
+};
+
+static const char *const walk_names[W_EVENTS] = {
+	[W_FIRST_GOES] = "the first neighbor goes",
+	[W_FIRST_COMES] = "the first neighbor comes",
+	[W_FIRST_TOLD] = "the first neighbor's End-of-RIB",
+	[W_SECOND_CONFIGURED] = "a second neighbor is configured",
+	[W_SECOND_REMOVED] = "the second neighbor is removed",
+	[W_SECOND_GOES] = "the second neighbor goes",
+	[W_SECOND_COMES] = "the second neighbor comes",
+	[W_SECOND_TOLD] = "the second neighbor's End-of-RIB",
+	[W_LIMIT_OVER] = "the limit of the neighbors is over",
+	[W_NODE_COMES] = "another node's ES route",
+	[W_NODE_GOES] = "another node's ES route goes",
+	[W_NODE_PER_ES] = "its A-D route per ES, the same mode",
+	[W_NODE_PER_ES_OTHER_MODE] = "its A-D route per ES, the other mode",
+	[W_NODE_PER_ES_GOES] = "its A-D route per ES goes",
+	[W_NODE_PER_EVI] = "its A-D route per EVI",
+	[W_NODE_PER_EVI_GOES] = "its A-D route per EVI goes",
+	[W_PORT_DOWN] = "the port goes down",
+	[W_PORT_UP] = "the port comes up",
+	[W_PORT_LOCKED] = "zebra locks the port",
+	[W_PORT_UNLOCKED] = "zebra unlocks the port",
+	[W_EVI_GOES] = "an EVI goes",
+	[W_EVI_COMES] = "an EVI comes",
+	[W_DOMAIN_ANEW] = "a bridge domain goes and comes, its import runs",
+	[W_IMPORT_OVER] = "the import is over",
+	[W_SEGMENT_GOES] = "the segment goes",
+	[W_SEGMENT_COMES] = "the segment comes",
+	[W_ZEBRA_GOES] = "zebra goes, another one is there",
+	[W_ZEBRA_TELLS] = "zebra names the segment and its EVIs",
+	[W_ZEBRA_TOLD_ALL] = "zebra has told all",
+	[W_ALL_ACTIVE] = "commit: all-active",
+	[W_SINGLE_ACTIVE] = "commit: single-active",
+	[W_DISABLED] = "commit: disabled",
+	[W_STAYS] = "commit: non-revertive the other way",
+	[W_AC_INFLUENCED] = "commit: ac-influenced the other way",
+	[W_SEND_PER_EVI] = "commit: ead-evi-send the other way",
+	[W_RECEIVE_PER_EVI] = "commit: ead-evi-receive the other way",
+	[W_WAIT_OVER] = "the 3 s are over",
+	[W_BACK_OVER] = "the 3 s of the return are over",
+	[W_TABLE_OVER] = "the table is complete",
+};
+
+static bool walk_does(enum walk_event event)
+{
+	struct event **table = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
+	struct bgp_evpn_es *es = segment_here();
+	char why[64];
+
+	switch (event) {
+	case W_FIRST_GOES:
+		return session_goes(from);
+	case W_FIRST_COMES:
+		return session_comes(from);
+	case W_FIRST_TOLD:
+		return session_told(from);
+	case W_SECOND_CONFIGURED:
+		if (second)
+			return false;
+		neighbors = DOWN("enable", "enable");
+		commits();
+		{
+			union sockunion su;
+
+			str2sockunion("192.0.2.33", &su);
+			second = peer_lookup(base, &su);
+		}
+		given("the second neighbor", !!second);
+		return true;
+	case W_SECOND_REMOVED:
+		if (!second)
+			return false;
+		session_goes(second);
+		neighbors = "";
+		second = NULL;
+		return commits();
+	case W_SECOND_GOES:
+		return session_goes(second);
+	case W_SECOND_COMES:
+		return session_comes(second);
+	case W_SECOND_TOLD:
+		return session_told(second);
+	case W_LIMIT_OVER:
+		bgp_evpn_first_routes_why(why, sizeof(why));
+		if (!strstr(why, " of "))
+			return false;
+		from->uptime -= 121;
+		from->evpn_counted -= MIN(from->evpn_counted, 121000);
+		if (second) {
+			second->uptime -= 121;
+			second->evpn_counted -= MIN(second->evpn_counted, 121000);
+		}
+		/* its own timer */
+		bgp_evpn_first_routes_heed();
+		return true;
+	case W_NODE_COMES:
+		node_says(ABOVE, &above_us, 1, false);
+		return true;
+	case W_NODE_GOES:
+		node_goes(ABOVE);
+		return true;
+	case W_NODE_PER_ES:
+	case W_NODE_PER_ES_OTHER_MODE:
+		says_single_active = (entry_mode[0] && strmatch(entry_mode, SINGLE_ACTIVE)) ==
+				     (event == W_NODE_PER_ES);
+		node_route(ABOVE, PER_ES, true);
+		return true;
+	case W_NODE_PER_ES_GOES:
+		node_route(ABOVE, PER_ES, false);
+		return true;
+	case W_NODE_PER_EVI:
+		node_route(ABOVE, 0, true);
+		return true;
+	case W_NODE_PER_EVI_GOES:
+		node_route(ABOVE, 0, false);
+		return true;
+	case W_PORT_DOWN:
+	case W_PORT_UP:
+		if (!es || port_up == (event == W_PORT_UP))
+			return false;
+		port_up = !port_up;
+		last_number++;
+		segment_told();
+		/* and each EVI has another number, for the port is another one */
+		for (int i = 0; i < EVIS; i++)
+			if (evi_here(i))
+				evi_told(i, EVPN_DF_OLDER_NONE);
+		return true;
+	case W_PORT_LOCKED:
+	case W_PORT_UNLOCKED:
+		if (!es || port_locked == (event == W_PORT_LOCKED))
+			return false;
+		port_locked = !port_locked;
+		segment_told();
+		return true;
+	case W_EVI_GOES:
+		if (!evi_here(0))
+			return false;
+		bgp_evpn_df_newest(&segment, ++last_number);
+		bgp_evpn_local_es_evi_del(base, &segment, vnis[0]);
+		return true;
+	case W_EVI_COMES:
+		if (!es || evi_here(0))
+			return false;
+		evi_told(0, EVPN_DF_OLDER_NONE);
+		return true;
+	case W_DOMAIN_ANEW:
+		if (!evi_here(0))
+			return false;
+		bgp_evpn_local_vni_del(base, vnis[0]);
+		domain_comes(0);
+		evi_told(0, EVPN_DF_OLDER_NONE);
+		return true;
+	case W_IMPORT_OVER:
+		bgp_evpn_import_finish(base);
+		return true;
+	case W_SEGMENT_GOES:
+		if (!es)
+			return false;
+		bgp_evpn_local_es_del(base, &segment);
+		return true;
+	case W_SEGMENT_COMES:
+		if (es)
+			return false;
+		last_number++;
+		segment_told();
+		evi_told(0, EVPN_DF_OLDER_NONE);
+		evi_told(1, EVPN_DF_OLDER_NONE);
+		return true;
+	case W_ZEBRA_GOES:
+		bgp_evpn_mh_zebra_mark_stale();
+		return true;
+	case W_ZEBRA_TELLS:
+		if (!es || !CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE))
+			return false;
+		/* the count of another zebra begins anew */
+		last_number = 1;
+		segment_told();
+		evi_told(0, EVPN_DF_OLDER_NONE);
+		return true;
+	case W_ZEBRA_TOLD_ALL:
+		bgp_evpn_mh_zebra_sweep_stale(base);
+		return true;
+	case W_ALL_ACTIVE:
+		return mode_is("");
+	case W_SINGLE_ACTIVE:
+		return mode_is(SINGLE_ACTIVE);
+	case W_DISABLED:
+		return mode_is(DISABLED);
+	case W_STAYS:
+		entry_stays = !entry_stays;
+		return commits();
+	case W_AC_INFLUENCED:
+		ac_influenced = ac_influenced[0] ? "" : AC_OFF;
+		return commits();
+	case W_SEND_PER_EVI:
+		evi_routes(!bgp_mh_info->enable_ead_evi_tx, bgp_mh_info->enable_ead_evi_rx);
+		return true;
+	case W_RECEIVE_PER_EVI:
+		evi_routes(bgp_mh_info->enable_ead_evi_tx, !bgp_mh_info->enable_ead_evi_rx);
+		return true;
+	case W_WAIT_OVER:
+		return es && es->t_df_wait && waits() && wait_ends();
+	case W_BACK_OVER:
+		return es && es->t_df_back && time_since_back();
+	case W_TABLE_OVER:
+		if (!*table)
+			return false;
+		event_cancel(table);
+		bgp_evpn_df_table_look(false);
+		return true;
+	case W_EVENTS:
+		break;
+	}
+	return false;
+}
+
+/* Where a walk begins. */
+enum walk_start {
+	FROM_ALL_ACTIVE,
+	FROM_SINGLE_ACTIVE_OPEN,
+	FROM_SINGLE_ACTIVE_CLOSED,
+	FROM_SINGLE_ACTIVE_WAITS,
+	FROM_RETURN,
+	FROM_GRACEFUL_RESTART,
+	FROM_GRACEFUL_RESTART_SINGLE_ACTIVE,
+	FROM_LOCKED,
+	FROM_NEW_NEIGHBOR,
+	WALK_STARTS,
+};
+
+static const char *const walk_starts[WALK_STARTS] = {
+	[FROM_ALL_ACTIVE] = "all-active, forwards",
+	[FROM_SINGLE_ACTIVE_OPEN] = "single-active, open",
+	[FROM_SINGLE_ACTIVE_CLOSED] = "single-active, another one is open",
+	[FROM_SINGLE_ACTIVE_WAITS] = "single-active, waits",
+	[FROM_RETURN] = "non-revertive, returns",
+	[FROM_GRACEFUL_RESTART] = "all-active, graceful restart, the table waits",
+	[FROM_GRACEFUL_RESTART_SINGLE_ACTIVE] = "single-active, graceful restart, the table waits",
+	[FROM_LOCKED] = "all-active, the port is locked",
+	[FROM_NEW_NEIGHBOR] = "single-active, open, a second neighbor owes its End-of-RIB",
+};
+
+static void walk_begins(enum walk_start start)
+{
+	struct event **table = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
+	const bool restarted = start == FROM_GRACEFUL_RESTART ||
+			       start == FROM_GRACEFUL_RESTART_SINGLE_ACTIVE;
+	const bool single = start != FROM_ALL_ACTIVE && start != FROM_RETURN &&
+			    start != FROM_GRACEFUL_RESTART && start != FROM_LOCKED;
+
+	event_cancel(table);
+	if (second)
+		session_goes(second);
+	second = NULL;
+	neighbors = "";
+	ac_influenced = "";
+	SET_FLAG(from->flags, PEER_FLAG_SHUTDOWN);
+	session(from, true);
+	if (!bgp_mh_info->enable_ead_evi_tx || !bgp_mh_info->enable_ead_evi_rx)
+		evi_routes(true, true);
+	port_locked = false;
+	bgp_evpn_mh_zebra_sweep_stale(base);
+	start_over();
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	entry_mode = single ? SINGLE_ACTIVE : "";
+	entry_stays = start == FROM_RETURN || start == FROM_GRACEFUL_RESTART;
+	commits();
+	neighbor_told(!restarted);
+	if (start == FROM_SINGLE_ACTIVE_CLOSED) {
+		walk_does(W_NODE_COMES);
+		walk_does(W_NODE_PER_ES);
+		walk_does(W_NODE_PER_EVI);
+	}
+	if (restarted)
+		event_add_timer(bm->master, no_time_is_up, NULL, 100, table);
+	port_up = true;
+	port_locked = start == FROM_LOCKED;
+	last_number = 5;
+	segment_told();
+	evi_told(0, restarted ? EVPN_DF_OLDER_HELD : EVPN_DF_OLDER_NONE);
+	evi_told(1, restarted ? EVPN_DF_OLDER_HELD : EVPN_DF_OLDER_NONE);
+	settled();
+	if (!restarted && start != FROM_SINGLE_ACTIVE_WAITS && start != FROM_RETURN)
+		walk_does(W_WAIT_OVER);
+	if (start == FROM_NEW_NEIGHBOR) {
+		walk_does(W_SECOND_CONFIGURED);
+		walk_does(W_SECOND_COMES);
+	}
+	settled();
+}
+
+/* This node's own routes, by what the others see of them */
+static uint32_t routes_out(void)
+{
+	const struct bgp_path_info *pi;
+	const struct prefix *p;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+	uint32_t sum = 0;
+
+	for (dest = bgp_rib_first(&it, base->rib[AFI_L2VPN][SAFI_EVPN]); dest;
+	     dest = bgp_rib_next(&it)) {
+		p = bgp_dest_get_prefix(dest);
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (pi->peer == base->peer_self && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+				sum += jhash_1word(prefix_hash_key(p), attrhash_key_make(pi->attr));
+	}
+	bgp_rib_iter_done(&it);
+	return sum;
+}
+
+/* What one more look brings, "": nothing */
+static const char *walk_owes(void)
+{
+	static char owes[2400];
+	struct bgp_evpn_es *es;
+	struct bgp_evpn_es_evi *es_evi;
+	unsigned int differ = 0, wait = 0;
+	struct listnode *node;
+	bool runs = false;
+	uint32_t routes;
+
+	/* an event asks for another turn, and that for one more */
+	for (unsigned int i = 0; i < 6; i++)
+		settled();
+	routes = routes_out();
+	owes[0] = told_zebra[0] = told_port[0] = '\0';
+	es = segment_here();
+	if (es) {
+		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi)) {
+			if (!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
+				continue;
+			differ += es_evi->df_differs;
+			wait += es_evi->df_waits;
+			runs |= es_evi->df_wait.wait == EVPN_DF_WAIT_RUNS;
+		}
+		if (differ != es->df_evis_differ || wait != es->df_evis_wait)
+			strlcat(owes, "a sum is wrong; ", sizeof(owes));
+		if ((runs || es->port_wait.wait == EVPN_DF_WAIT_RUNS) && !es->t_df_wait)
+			strlcat(owes, "a wait has no timer; ", sizeof(owes));
+		if (es->hosts_local != bgp_evpn_es_answers_local(&segment))
+			strlcat(owes, "the hosts were not asked; ", sizeof(owes));
+	}
+	bgp_evpn_df_mark_all();
+	settled();
+	settled();
+	if (told_zebra[0]) {
+		strlcat(owes, "words: ", sizeof(owes));
+		strlcat(owes, told_zebra, sizeof(owes));
+		strlcat(owes, "; ", sizeof(owes));
+	}
+	if (told_port[0]) {
+		strlcat(owes, "port: ", sizeof(owes));
+		strlcat(owes, told_port, sizeof(owes));
+		strlcat(owes, "; ", sizeof(owes));
+	}
+	es = segment_here();
+	if (es)
+		bgp_evpn_es_settle(es);
+	settled();
+	if (routes != routes_out())
+		strlcat(owes, "its own routes; ", sizeof(owes));
+	return owes;
+}
+
+/* One line for each pair that is red: start | first event | second event | what it owes */
+static int walk(int first, int step)
+{
+	unsigned int pairs = 0, red = 0;
+	const char *owes;
+
+	for (int start = first; start < WALK_STARTS; start += step) {
+		walk_begins(start);
+		owes = walk_owes();
+		if (owes[0])
+			printf("red|%s|||%s\n", walk_starts[start], owes);
+		for (int one = 0; one < W_EVENTS; one++) {
+			walk_begins(start);
+			if (!walk_does(one))
+				continue;
+			owes = walk_owes();
+			if (owes[0]) {
+				red++;
+				printf("red|%s|%s||%s\n", walk_starts[start], walk_names[one],
+				       owes);
+				continue;
+			}
+			for (int two = 0; two < W_EVENTS; two++) {
+				/* the second one comes at once, or when all of the first is done */
+				for (int at_once = 0; at_once < 2; at_once++) {
+					walk_begins(start);
+					walk_does(one);
+					if (!at_once)
+						(void)walk_owes();
+					if (!walk_does(two))
+						continue;
+					pairs++;
+					owes = walk_owes();
+					if (!owes[0])
+						continue;
+					red++;
+					printf("red|%s|%s|%s%s|%s\n", walk_starts[start],
+					       walk_names[one], walk_names[two],
+					       at_once ? " (at once)" : "", owes);
+				}
+			}
+			fflush(stdout);
+		}
+	}
+	printf("%u pairs, %u red\n", pairs, red);
+	return red != 0;
+}
+
+/* Long orders of events drawn from a seed, each judged behind every event */
+static int walk_long(unsigned int seed, unsigned int orders)
+{
+	enum { LONG = 40 };
+	unsigned int events = 0, red = 0, met[W_EVENTS] = {};
+	int done[LONG];
+	const char *owes;
+
+	known_taken_out = true;
+	srandom(seed);
+	for (unsigned int order = 0; order < orders; order++) {
+		const int start = random() % WALK_STARTS;
+		unsigned int count = 0;
+
+		walk_begins(start);
+		(void)walk_owes();
+		for (unsigned int draws = 0; draws < 200 && count < LONG; draws++) {
+			const int event = random() % W_EVENTS;
+
+			if (!walk_does(event))
+				continue;
+			done[count++] = event;
+			met[event]++;
+			events++;
+			/* some come at once behind the one before */
+			if (random() % 4 == 0)
+				continue;
+			owes = walk_owes();
+			if (!owes[0])
+				continue;
+			red++;
+			printf("red|%s|", walk_starts[start]);
+			for (unsigned int i = count > 8 ? count - 8 : 0; i < count; i++)
+				printf("%s%s", walk_names[done[i]], i + 1 < count ? " > " : "");
+			printf("|%s\n", owes);
+			break;
+		}
+		fflush(stdout);
+	}
+	printf("seed %u: %u orders, %u events, %u red\n", seed, orders, events, red);
+	for (int i = 0; i < W_EVENTS; i++)
+		if (!met[i])
+			printf("never: %s\n", walk_names[i]);
+	return red != 0;
+}
+
 int main(int argc, char **argv)
 {
 	static const struct {
@@ -3215,6 +3840,10 @@ int main(int argc, char **argv)
 	capture.logfn = capture_log;
 	zlog_target_replace(NULL, &capture);
 	process_start();
+	if (argc > 3 && strmatch(argv[1], "long"))
+		return walk_long(atoi(argv[2]), atoi(argv[3]));
+	if (argc > 1 && strmatch(argv[1], "walk"))
+		return argc > 3 ? walk(atoi(argv[2]), atoi(argv[3])) : walk(0, 1);
 	for (size_t i = 0; i < array_size(cases); i++) {
 		ac_influenced = "";
 		if (!cases[i].ac_df)
