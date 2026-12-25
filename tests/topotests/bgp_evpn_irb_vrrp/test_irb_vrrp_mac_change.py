@@ -53,6 +53,7 @@ from vrrp_common import (
     addr,
     adver_tx,
     anycast_oper,
+    check_addresses,
     check_remote_mac,
     check_set_state,
     check_vteps,
@@ -402,8 +403,8 @@ def check_detail(node, want):
 def test_one_device_and_two():
     """A set with advertisement-family ipv6 has two devices, then one for both
     families, then two again, both gateways in one step each. The one device
-    stays as the IPv6 one: on the master with the IPv4 address, which the set
-    names until it is gone."""
+    stays as the IPv6 one, without the IPv4 address. The set names one that
+    somebody puts there until it is gone."""
     tgen = _tgen()
     two = Setting(Layout(M, N, over6=True), mac4=M, mac6=N)
     one = Setting(Layout(N, N, over6=True), mac4="ipv6", mac6=N)
@@ -421,8 +422,11 @@ def test_one_device_and_two():
     for gw in ("gw2", "gw1"):
         add_macvlan(tgen.gears[gw], VRRP_DEV4, SVI, M, mode=VRRP_MODE)
         configure(tgen, gw, [two.set(PRIORITY[gw])])
-    # gw1 was master: its shared device keeps the IPv4 address, gw2's has none
+    # gw1 was master: zebra has taken the IPv4 address off its shared device
     gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    expect(check_addresses, gw1, "ipv4", False, dev=VRRP_DEV6)
+    expect(check_detail, gw1, None)
+    addr(gw1, VRRP_DEV6, vip(VNI) + "/32")
     expect(
         check_detail,
         gw1,
@@ -443,9 +447,9 @@ def test_one_device_and_two():
 
 
 def test_former_device_left_behind():
-    """The master gets new devices and the old ones stay: the set names the
-    one that still has an address of the set, until that one is gone. The
-    backup, whose old devices have none, names nothing."""
+    """The master gets new devices and the old ones stay: zebra takes the
+    addresses of the set off the one that is no device of it any more. The set
+    names it while it has one that somebody puts there."""
     tgen = _tgen()
     old = Setting(Layout(M, N, over6=True), mac4=M, mac6=N)
     new = Setting(
@@ -463,22 +467,10 @@ def test_former_device_left_behind():
         configure(tgen, gw, [new.set(PRIORITY[gw])])
     expect(check_set, tgen, "gw1", new.lay, count=60)
     gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
-    assert vip(VNI) in device_addrs(gw1, VRRP_DEV4)
-    expect(
-        check_detail,
-        gw1,
-        "%s (%s) has the set's address %s and is not a device of the set: remove it"
-        % (VRRP_DEV4, M, vip(VNI)),
-    )
-    expect(check_detail, gw2, None)
-    # the address goes and comes, then the device
-    addr(
-        gw1,
-        VRRP_DEV4,
-        "%s/%d" % (vip(VNI), device_addrs(gw1, VRRP_DEV4)[vip(VNI)]),
-        False,
-    )
+    expect(check_addresses, gw1, "ipv4", False, dev=VRRP_DEV4)
     expect(check_detail, gw1, None)
+    expect(check_detail, gw2, None)
+    # the address comes by hand and goes with the device
     addr(gw1, VRRP_DEV4, vip(VNI) + "/32")
     expect(
         check_detail,

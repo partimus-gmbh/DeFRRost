@@ -1290,6 +1290,13 @@ void dplane_ctx_to_kernel(const struct zebra_dplane_ctx *ctx)
 		zreq_track_sent(ctx->zd_track);
 }
 
+bool dplane_ctx_is_withdrawn(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return zreq_track_withdrawn(ctx->zd_track);
+}
+
 struct zreq_look dplane_ctx_look(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);

@@ -50,7 +50,6 @@ from vrrp_common import (
     check_addresses,
     check_protodown,
     check_vteps,
-    device_addrs,
     edit_ok,
     expect,
     gateway_dataplane,
@@ -358,10 +357,15 @@ def test_device_let_go(how):
             vni_map(gw1, VNI)
             mapped = True
         if moves:
-            # the set left its addresses there, zebra names them
-            for a in ADDRS["ipv4"]:
-                if a in device_addrs(gw1, CLASSIC_DEV):
-                    gw1.cmd_raises("ip addr del %s/24 dev %s" % (a, CLASSIC_DEV))
+            # zebra takes the set's addresses off there
+            expect(
+                check_addresses,
+                gw1,
+                "ipv4",
+                False,
+                dev=CLASSIC_DEV,
+                addrs=ADDRS["ipv4"],
+            )
             expect(check_node, gw1, MOVED.lay, "master", count=60)
     finally:
         if not mapped:
