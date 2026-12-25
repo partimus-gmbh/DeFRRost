@@ -623,12 +623,21 @@ bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
 	return zebra_evpn_rcv_flags_static(zevpn, flags);
 }
 
+bool zebra_evpn_rcv_neigh_bound(const struct zebra_evpn *zevpn, const struct zebra_neigh *n)
+{
+	return CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) &&
+	       ((n->mac && zebra_evpn_rcv_mac_is_remote_static(zevpn, n->mac)) ||
+		zebra_evpn_rcv_immutable(&n->ip, n->rem_arp_nd));
+}
+
 static void zebra_evpn_rcv_gateway_mac(struct hash_bucket *bucket, void *arg)
 {
 	struct zebra_mac *mac = bucket->data;
 
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW))
-		zebra_evpn_mac_fwd_changed(mac);
+	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW))
+		return;
+	zebra_evpn_mac_fwd_changed(mac);
+	zebra_evpn_neigh_of_mac_changed(mac);
 }
 
 /*

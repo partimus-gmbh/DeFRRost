@@ -707,6 +707,10 @@ static void rows(const char *name, const char *want)
 			    kernel[i].ifp->name, last_of(&kernel[i].ip),
 			    whose[kernel[i].row.whose], 'a' + kernel[i].row.mac.octet[5] - 0x0a,
 			    kernel[i].row.router ? " router" : "");
+	/* a remote row in which the kernel hears a host is told from one that keeps its MAC */
+	for (unsigned int i = 0; i < array_size(kernel) && kernel[i].there; i++)
+		if (kernel[i].row.whose == ZNEIGH_REMOTE && kernel[i].row.synced)
+			csnprintfrr(buf, sizeof(buf), ", %u heard", last_of(&kernel[i].ip));
 	ok = !strcmp(buf, want);
 	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, ok ? "OK" : "failed");
 	if (!ok) {
@@ -715,23 +719,34 @@ static void rows(const char *name, const char *want)
 	}
 }
 
-static void route_in(struct zebra_evpn *zevpn, uint8_t last, const struct ethaddr *mac,
-		     uint8_t flags)
+static void route_with(struct zebra_evpn *zevpn, uint8_t last, const struct ethaddr *mac,
+		       uint8_t flags, uint8_t arp_nd, uint32_t seq)
 {
 	const struct ipaddr addr = host(last);
 	struct ipaddr node = vtep(8);
 
-	zebra_evpn_rem_macip_add(zevpn->vni, mac, IPADDRSZ(&addr), &addr, flags, 0, ++sequence,
+	zebra_evpn_rem_macip_add(zevpn->vni, mac, IPADDRSZ(&addr), &addr, flags, arp_nd, seq,
 				 &node, zero_esi, &node, 1);
 }
 
+static void route_in(struct zebra_evpn *zevpn, uint8_t last, const struct ethaddr *mac,
+		     uint8_t flags)
+{
+	route_with(zevpn, last, mac, flags, 0, ++sequence);
+}
+
 /* The same node says that it has the MAC, of no address */
-static void mac_route_in(struct zebra_evpn *zevpn, const struct ethaddr *mac)
+static void mac_route_with(struct zebra_evpn *zevpn, const struct ethaddr *mac, uint8_t flags)
 {
 	struct ipaddr node = vtep(8);
 
-	zebra_evpn_rem_macip_add(zevpn->vni, mac, 0, NULL, 0, 0, ++sequence, &node, zero_esi,
+	zebra_evpn_rem_macip_add(zevpn->vni, mac, 0, NULL, flags, 0, ++sequence, &node, zero_esi,
 				 &node, 1);
+}
+
+static void mac_route_in(struct zebra_evpn *zevpn, const struct ethaddr *mac)
+{
+	mac_route_with(zevpn, mac, 0);
 }
 
 static void mac_route_ends(struct zebra_evpn *zevpn, const struct ethaddr *mac)
@@ -2015,6 +2030,109 @@ static void moves_and_returns(void)
 	rows("it moves back", "svi10 1 remote a");
 }
 
+/* The kernel asks a remote host, or somebody has put another MAC into the row it has for it */
+static void remote_row_told(uint8_t last, const struct ethaddr *mac, uint16_t state)
+{
+	const struct zneigh_row row = {
+		.whose = ZNEIGH_REMOTE,
+		.synced = true,
+		.state = state,
+		.mac = *mac,
+	};
+	const struct ipaddr addr = host(last);
+
+	kernel_put(svi10->ifindex, &addr, row);
+	row_told(svi10, &addr, &row, true);
+	settle();
+}
+
+/* The kernel hears the hosts of other nodes */
+static void comes_with_the_address(void)
+{
+	const struct ipaddr addr = host(1);
+	unsigned int before;
+	struct zebra_mac *mac;
+
+	ip = addr;
+	clean();
+	zrouter.zav.neigh_mark = true;
+	route_in(evpn, 1, &mac_a, 0);
+	mac_route_in(evpn, &mac_a);
+	next_hop(3, &mac_c, true);
+	settle();
+	rows("a host that is heard, a next hop", "svi10 1 remote a, svi30 3 remote c, 1 heard");
+
+	before = neigh_operations;
+	remote_row_told(1, &mac_a, NUD_DELAY);
+	remote_row_told(1, &mac_a, NUD_PROBE);
+	remote_row_told(1, &mac_a, NUD_STALE);
+	check("the kernel asks a remote host", "remote a");
+	printf("%s, nothing is written for that: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       neigh_operations == before ? "OK" : "failed");
+	failed |= neigh_operations != before;
+
+	remote_row_told(1, &mac_b, NUD_STALE);
+	check("another node's host says that it has the address", "remote a");
+	rows("the row is as before", "svi10 1 remote a, svi30 3 remote c, 1 heard");
+
+	mac = zebra_evpn_mac_add(evpn, &mac_b);
+	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
+	remote_row_told(1, &mac_b, NUD_STALE);
+	check("a host here says it", "local b not active");
+	rows("the row is the kernel's", "svi10 1 host b, svi30 3 remote c");
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	check("it answers the kernel", "local b");
+	printf("%s, its number is above the route's: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       mac->loc_seq == sequence + 1 ? "OK" : "failed");
+	failed |= mac->loc_seq != sequence + 1;
+
+	kernel_drop(kernel_find(svi10->ifindex, &addr));
+	settle();
+	check("it does not answer, the route has the address again", "remote a");
+	rows("so does its row", "svi10 1 remote a, svi30 3 remote c, 1 heard");
+	next_hop(3, &mac_c, false);
+	route_ends(evpn, 1, &mac_a);
+	settle();
+	check("the route ends", "none");
+	rows("nothing is left", "");
+}
+
+/* A binding that no host here can take is not up for one: the kernel keeps the MAC */
+static void bound_address(void)
+{
+	ip = host(1);
+	clean();
+	zrouter.zav.neigh_mark = true;
+	route_in(evpn, 1, &mac_a, 0);
+	settle();
+	mac_route_with(evpn, &mac_a, ZEBRA_MACIP_TYPE_STICKY);
+	settle();
+	rows("the MAC of an address is static", "svi10 1 remote a");
+	mac_route_in(evpn, &mac_a);
+	settle();
+	rows("its MAC is not static any more", "svi10 1 remote a, 1 heard");
+	route_with(evpn, 1, &mac_a, 0, ZEBRA_MACIP_ARP_ND_SEND | ZEBRA_MACIP_ARP_ND_IMMUTABLE,
+		   sequence);
+	settle();
+	rows("the address is immutable", "svi10 1 remote a");
+	route_with(evpn, 1, &mac_a, 0, 0, sequence);
+	settle();
+	rows("the address is not immutable any more", "svi10 1 remote a, 1 heard");
+}
+
+/* The kernel does not know the mark: it would refuse the row as a whole */
+static void kernel_without_the_mark(void)
+{
+	ip = host(1);
+	clean();
+	route_in(evpn, 1, &mac_a, 0);
+	settle();
+	rows("a kernel without the mark", "svi10 1 remote a");
+	printf("%s, the row keeps its MAC: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       kernel[0].row.state == NUD_NOARP ? "OK" : "failed");
+	failed |= kernel[0].row.state != NUD_NOARP;
+}
+
 /*
  * More rows than are out at a time: neighbor rows count with those of MACs, so
  * that the contexts of all kinds together have a bound.
@@ -2204,6 +2322,9 @@ int main(int argc, char **argv)
 		alone(behind_the_tenant);
 		alone(refused_host);
 		alone(moves_and_returns);
+		alone(comes_with_the_address);
+		alone(bound_address);
+		alone(kernel_without_the_mark);
 		alone(gateway_lets_go_late);
 		alone(gateway_lets_go_first);
 		alone(svi_moves);

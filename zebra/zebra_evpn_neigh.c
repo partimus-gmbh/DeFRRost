@@ -109,6 +109,18 @@ static void zebra_evpn_neigh_row_changed(const struct zebra_neigh *n)
 	zneigh_kick(n->zevpn->binding, &n->ip);
 }
 
+void zebra_evpn_neigh_of_mac_changed(const struct zebra_mac *mac)
+{
+	struct listnode *node;
+	struct zebra_neigh *n;
+
+	if (!mac->zevpn->binding)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(mac->neigh_list, node, n))
+		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE))
+			zebra_evpn_neigh_row_changed(n);
+}
+
 void zebra_evpn_neigh_remote_settle(struct zebra_neigh *n, bool has_svi)
 {
 	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) || zebra_evpn_neigh_frozen(n))
@@ -2014,6 +2026,9 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 			zneigh_given_up(zevpn->binding, &n->ip, &host_mac);
 		else
 			zebra_evpn_neigh_row_changed(n);
+	} else if (arp_nd != n->rem_arp_nd) {
+		/* the binding can be immutable now, or not any more */
+		zebra_evpn_neigh_row_changed(n);
 	}
 
 	/* Update seq number. */

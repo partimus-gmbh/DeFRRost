@@ -277,6 +277,12 @@ int remote_neigh_count(struct zebra_mac *zmac);
 bool zebra_evpn_neigh_frozen(const struct zebra_neigh *n);
 
 /*
+ * Whether the MAC is a peer's static one has changed: the rows of its remote
+ * neighbors follow from that, see zebra_evpn_rcv_neigh_bound().
+ */
+void zebra_evpn_neigh_of_mac_changed(const struct zebra_mac *mac);
+
+/*
  * A remote neighbor that is not frozen is active if its VLAN has an SVI: else
  * the kernel cannot have a row for it. Any other neighbor stays as it is.
  */

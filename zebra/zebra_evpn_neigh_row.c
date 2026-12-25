@@ -92,6 +92,7 @@ static struct zneigh_wish wish_of_entry(const struct zneigh_facts *facts)
 		wish.want = ZNEIGH_WANT_REMOTE;
 		wish.mac = facts->mac;
 		wish.router = facts->router;
+		wish.heard = facts->kernel_vouches && !facts->bound;
 	} else if (facts->kind == ZNEIGH_KIND_LOCAL && (facts->peer_active || facts->peer_proxy) &&
 		   has_mac) {
 		wish.want = ZNEIGH_WANT_SYNC;
@@ -148,8 +149,8 @@ struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts)
 bool zneigh_wish_same(const struct zneigh_wish *a, const struct zneigh_wish *b)
 {
 	return a->want == b->want && a->ask == b->ask && a->router == b->router &&
-	       a->router_stays == b->router_stays && mac_same(&a->mac, &b->mac) &&
-	       mac_same(&a->refused, &b->refused);
+	       a->router_stays == b->router_stays && a->heard == b->heard &&
+	       mac_same(&a->mac, &b->mac) && mac_same(&a->refused, &b->refused);
 }
 
 /* The wish is a row, not that there is none or none of zebra's */
@@ -192,8 +193,9 @@ bool zneigh_as_wished(const struct zneigh_row *row, const struct zneigh_wish *wi
 
 	switch (wish->want) {
 	case ZNEIGH_WANT_REMOTE:
-		return row->whose == ZNEIGH_REMOTE && !row->synced && row->state == NUD_NOARP &&
-		       same_mac && row->router == wish->router;
+		return row->whose == ZNEIGH_REMOTE && row->synced == wish->heard &&
+		       CHECK_FLAG(row->state, wish->heard ? STATES_KEPT : NUD_NOARP) && same_mac &&
+		       row->router == wish->router;
 	case ZNEIGH_WANT_SYNC:
 		return row->whose == ZNEIGH_SYNC && CHECK_FLAG(row->state, STATES_KEPT) &&
 		       same_mac && (wish->router_stays || row->router == wish->router);
@@ -328,12 +330,13 @@ static enum zfdb_dev_msg op_write(struct zneigh_operation *op, enum zneigh_phase
 {
 	const struct zneigh_wish *wish = &op->wish;
 	bool remote = wish->want == ZNEIGH_WANT_REMOTE;
+	bool kept = !remote || wish->heard;
 
 	op->write = (struct zneigh_write){
 		.learned = remote,
-		.synced = !remote,
+		.synced = kept,
 		.router = wish->router,
-		.state = remote ? NUD_NOARP : op_state(op, &wish->mac),
+		.state = kept ? op_state(op, &wish->mac) : NUD_NOARP,
 		.mac = wish->mac,
 	};
 	if (wish->router_stays && op->found.whose != ZNEIGH_NOBODYS)

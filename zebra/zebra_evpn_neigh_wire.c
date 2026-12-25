@@ -198,6 +198,8 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 	facts->active = !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
 	facts->router = CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 	facts->mac = n->emac;
+	facts->kernel_vouches = zrouter.zav.neigh_mark;
+	facts->bound = zebra_evpn_rcv_neigh_bound(zevpn, n);
 }
 
 /* ---- what the table asks for ---- */

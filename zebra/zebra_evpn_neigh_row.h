@@ -139,6 +139,10 @@ struct zneigh_facts {
 	struct ethaddr refused_mac;
 	/* a message: the MAC that its row names is at a port here */
 	bool said_here;
+	/* the kernel knows the mark of a row that zebra vouches for */
+	bool kernel_vouches;
+	/* remote: the peer binds the address to this MAC, a host here with another one is refused */
+	bool bound;
 };
 
 enum zneigh_owner {
@@ -173,6 +177,13 @@ struct zneigh_wish {
 	bool router;
 	/* sync: a row that is there keeps its own router flag, the host is active here */
 	bool router_stays;
+	/*
+	 * remote: the kernel hears the host of the address, and keeps the row
+	 * whether one answers or not. The row has the mark of a synchronized one
+	 * and is in any of the states in which the kernel asks. Without it the row
+	 * is NUD_NOARP, and nothing that a host says changes it
+	 */
+	bool heard;
 	/*
 	 * remote and sync. kernel: that of the host here, zero without one. A remote
 	 * row that the kernel keeps for a host goes to it, any other remote row goes
