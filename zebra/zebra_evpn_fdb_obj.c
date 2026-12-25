@@ -103,6 +103,15 @@ struct zfdb_do zfdb_step(struct zfdb_obj *obj, const struct zfdb_event *ev)
 		obj_send(obj, ev, &todo);
 		break;
 
+	case ZFDB_EV_PASS:
+		if (obj->state != ZFDB_OUT || ev->asleep || ev->same)
+			break;
+		todo.forget = obj_forget(obj);
+		todo.send = true;
+		obj->changed = false;
+		obj->pause = 0;
+		break;
+
 	case ZFDB_EV_QUEUED:
 		if (obj->state != ZFDB_OUT || obj->request)
 			break;
@@ -411,9 +420,14 @@ static bool turns_due(const struct zfdb_turns *turns)
 	return zfdb_due_count(&turns->bridge->due) || zfdb_due_count(&turns->device->due);
 }
 
+static bool turns_room(const struct zfdb_turns *turns)
+{
+	return turns->calls->out(turns->arg) + ZFDB_OUT_EACH <= turns->out_max;
+}
+
 void zfdb_turns_look(struct zfdb_turns *turns)
 {
-	if (turns->planned || !turns_due(turns) || turns->calls->out(turns->arg) >= turns->out_max)
+	if (turns->planned || !turns_due(turns) || !turns_room(turns))
 		return;
 	turns->planned = true;
 	turns->calls->plan(turns->arg);
@@ -426,9 +440,7 @@ void zfdb_turns_take(struct zfdb_turns *turns)
 
 	turns->planned = false;
 	/* a key that is asleep or on hold has its place in the turn too, and nothing is out for it */
-	for (n = 0; n < turns->out_max && turns_due(turns) &&
-		    turns->calls->out(turns->arg) < turns->out_max;
-	     n++) {
+	for (n = 0; n < turns->out_max && turns_due(turns) && turns_room(turns); n++) {
 		table = zfdb_due_count(&turns->bridge->due) ? turns->bridge : turns->device;
 		table->kind->send(table, zfdb_due_first(&table->due), ZFDB_EV_SEND);
 	}
@@ -462,6 +474,8 @@ void zfdb_table_device_ended(struct zfdb_table *table, ifindex_t ifindex, int64_
 	for (entry = entry_find_from(table, ifindex, incarnation, 0);
 	     entry_of(entry, ifindex, incarnation); entry = next) {
 		next = zfdb_rows_next(&table->rows, entry);
+		if (table->kind->ended)
+			table->kind->ended(table, entry);
 		zfdb_table_step(table, entry, &ev, &todo);
 	}
 }

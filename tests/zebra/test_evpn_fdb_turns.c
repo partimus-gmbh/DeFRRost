@@ -21,6 +21,8 @@ DECLARE_DLIST(zfdb_due, struct zfdb_entry, due_item);
 
 #define KEYS	 2
 #define KEYS_BIG 2500
+/* The bound under which so many are out if none takes another one along */
+#define ONLY(n) ((n) + ZFDB_OUT_EACH - 1)
 
 struct row {
 	struct zfdb_entry entry;
@@ -165,8 +167,6 @@ static void row_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zf
 		wrong("a row of no group goes at a group's end");
 	if (b.group_ends && !b.taken && h && group_due(0))
 		wrong("a device's row goes in front of a bridge's at a group's end");
-	if (b.in_turn && b.n_out > b.turns.out_max)
-		wrong("a turn sends though as many as allowed are out");
 	if (!zfdb_table_step(table, entry, &ev, &todo))
 		return;
 	if (!todo.send)
@@ -181,6 +181,8 @@ static void row_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zf
 	out[b.n_out].half = h;
 	out[b.n_out].key = key;
 	out[b.n_out++].request = ++b.requests;
+	if (b.in_turn && b.n_out > b.turns.out_max)
+		wrong("more than are allowed are out");
 	zfdb_table_queued(table, entry, b.requests);
 }
 
@@ -414,7 +416,7 @@ static bool due(void)
 
 static void always(void)
 {
-	if (due() && !b.planned && b.n_out < b.turns.out_max)
+	if (due() && !b.planned && b.n_out + ZFDB_OUT_EACH <= b.turns.out_max)
 		wrong("a key waits, there is room, and no turn is planned");
 }
 
@@ -509,7 +511,7 @@ static void test_group(void)
 {
 	static const int events[] = { E_KICK, E_KICK + KEYS, E_TURN, E_OK,
 				      E_KICK, E_KICK + KEYS, E_GROUP };
-	bool can = run(events, array_size(events), 2, false, true);
+	bool can = run(events, array_size(events), ONLY(2), false, true);
 
 	check("group: the bridge's row goes in front of the device's at its end", can && !b.wrong);
 }
@@ -526,7 +528,7 @@ static void test_many(void)
 {
 	bool ok;
 
-	begin(KEYS_BIG, 1000, false);
+	begin(KEYS_BIG, ONLY(1000), false);
 	many(0, KEYS_BIG);
 	take();
 	ok = b.n_out == 1000 && !b.planned;
@@ -548,7 +550,7 @@ static void test_many(void)
 		      !b.wrong);
 	end();
 
-	begin(KEYS_BIG, 1000, false);
+	begin(KEYS_BIG, ONLY(1000), false);
 	many(1, 700);
 	many(0, 700);
 	take();
@@ -559,7 +561,7 @@ static void test_many(void)
 	end();
 
 	/* the device's answers are not waited for once a key changes, but they are out */
-	begin(KEYS_BIG, 1000, false);
+	begin(KEYS_BIG, ONLY(1000), false);
 	many(1, 1000);
 	take();
 	many(1, 1000);
@@ -572,12 +574,12 @@ static void test_many(void)
 	      ok && b.n_out == 1000 && !due() && !b.wrong);
 	end();
 
-	begin(KEYS_BIG, 1000, false);
+	begin(KEYS_BIG, ONLY(1000), false);
 	for (int key = 0; key < KEYS_BIG; key++)
 		b.half[0].key[key].asleep = true;
 	many(0, KEYS_BIG);
 	take();
-	ok = b.planned == 1 && zfdb_due_count(&b.half[0].table.due) == KEYS_BIG - 1000;
+	ok = b.planned == 1 && zfdb_due_count(&b.half[0].table.due) == KEYS_BIG - ONLY(1000);
 	take();
 	ok &= b.planned == 1;
 	take();
@@ -594,9 +596,10 @@ int main(int argc, char **argv)
 		bool along;
 		unsigned long sequences;
 	} walks[] = {
-		{ "every sequence of five events, one may be out", 1, false, 81785 },
-		{ "every sequence of five events, two may be out", 2, false, 82733 },
-		{ "every sequence of five events, a row takes another one along", 1, true, 81862 },
+		{ "every sequence of five events, one may be out", ONLY(1), false, 81839 },
+		{ "every sequence of five events, two may be out", ONLY(2), false, 82733 },
+		{ "every sequence of five events, a row takes another one along", ZFDB_OUT_EACH,
+		  true, 81910 },
 	};
 	int events[8];
 

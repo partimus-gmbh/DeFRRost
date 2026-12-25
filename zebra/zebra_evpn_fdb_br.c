@@ -18,6 +18,13 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZFDB_BR, "EVPN FDB row of a bridge");
 
 /* ---- the wish ---- */
 
+static const struct zfdb_br_place no_place;
+
+static bool place_same(const struct zfdb_br_place *a, const struct zfdb_br_place *b)
+{
+	return a->port == b->port && a->entered == b->entered;
+}
+
 static struct zfdb_br_wish wish_net(const struct zfdb_br_claim *claim)
 {
 	/* without the device's row the frames would be lost, without this one they are flooded */
@@ -25,7 +32,7 @@ static struct zfdb_br_wish wish_net(const struct zfdb_br_claim *claim)
 		return (struct zfdb_br_wish){ .want = ZFDB_BR_NONE };
 	return (struct zfdb_br_wish){
 		.want = ZFDB_BR_NET,
-		.port = claim->vxlan,
+		.at = claim->vxlan,
 		.sticky = claim->is_static,
 		.vni = claim->vni,
 		.to = claim->to,
@@ -36,7 +43,7 @@ static struct zfdb_br_wish wish_on_port(const struct zfdb_br_claim *claim, enum 
 {
 	return (struct zfdb_br_wish){
 		.want = want,
-		.port = claim->port,
+		.at = claim->at,
 		.inactive = claim->inactive,
 	};
 }
@@ -44,6 +51,7 @@ static struct zfdb_br_wish wish_on_port(const struct zfdb_br_claim *claim, enum 
 static struct zfdb_br_wish claim_wish(const struct zfdb_br_claim *claim)
 {
 	const struct zfdb_br_wish release = { .want = ZFDB_BR_RELEASE };
+	const struct zfdb_br_wish gone = { .want = ZFDB_BR_RELEASE, .host_gone = true };
 	const struct zfdb_br_wish none = { .want = ZFDB_BR_NONE };
 
 	switch (claim->place) {
@@ -57,15 +65,16 @@ static struct zfdb_br_wish claim_wish(const struct zfdb_br_claim *claim)
 	/* a host that uses a gateway's MAC is none */
 	if (claim->gateway)
 		return release;
+	/* a write names the port alone: it would go to the bridge the port is in now */
 	if (!claim->peer_static)
-		return wish_on_port(claim, ZFDB_BR_HOST);
+		return claim->port ? wish_on_port(claim, ZFDB_BR_HOST) : gone;
 	if (claim->frozen)
 		return release;
 	switch (claim->goes.at) {
 	case ZFDB_PLACE_NOWHERE:
 		break;
 	case ZFDB_PLACE_PORT:
-		return wish_on_port(claim, ZFDB_BR_ACCESS);
+		return claim->port ? wish_on_port(claim, ZFDB_BR_ACCESS) : release;
 	case ZFDB_PLACE_NETWORK:
 		return wish_net(claim);
 	}
@@ -100,7 +109,7 @@ struct zfdb_br_wish zfdb_br_wish(const struct zfdb_br_facts *facts, bool *asleep
 bool zfdb_br_wish_same(const struct zfdb_br_wish *a, const struct zfdb_br_wish *b)
 {
 	/* the destination is for a remote FIB, the bridge's row is the same with another */
-	return a->want == b->want && a->port == b->port && a->sticky == b->sticky &&
+	return a->want == b->want && place_same(&a->at, &b->at) && a->sticky == b->sticky &&
 	       a->inactive == b->inactive;
 }
 
@@ -149,29 +158,34 @@ static bool answer_gone(const struct zfdb_br_answer *answer)
 		(answer->err == ENOENT || err_no_place(answer->err)));
 }
 
-/* The place of an instance, else an old one */
-static bool ports_named(const struct zfdb_br_operation *op)
+/* A VXLAN port that zebra knows of for this key */
+static bool port_is_vxlan(const struct zfdb_br_operation *op, ifindex_t port)
 {
-	return op->vxlan[0] || op->vxlan[1];
-}
-
-static bool port_is_vxlan(const struct zfdb_br_operation *op, const struct zfdb_br_row *row)
-{
-	/* no port is named by what it is in the kernel's row: by what zebra knows, or its mark */
-	if (op->wish.want == ZFDB_BR_NET && row->port == op->wish.port)
+	if (op->wish.want == ZFDB_BR_NET && port == op->wish.port)
 		return true;
 	for (unsigned int i = 0; i < ZFDB_BR_BEFORE; i++)
-		if (row->port && (row->port == op->before[i] || row->port == op->vxlan[i]))
+		if (port && (port == op->before[i] || port == op->vxlan[i]))
 			return true;
-	/* an old place, no instance names its port any more */
-	if (ports_named(op))
-		return false;
-	/*
-	 * Of zebra's rows there a static one is sticky. A static one that is not
-	 * was put on an access port over one of these, in a VLAN that was not
-	 * looked at: the mark stays.
-	 */
-	return row->extern_learn && (row->state != ZFDB_BR_ROW_STATIC || row->sticky);
+	return false;
+}
+
+static bool port_is_access(const struct zfdb_br_operation *op, ifindex_t port)
+{
+	bool wished = op->wish.want == ZFDB_BR_ACCESS || op->wish.want == ZFDB_BR_HOST;
+
+	return port == op->access || (wished && port == op->wish.port);
+}
+
+/*
+ * A row names its port and not what that is, and whose the row is depends on
+ * it: the marks of zebra's rows on a VXLAN port are an operator's on an access
+ * port. And one that ages says on a VXLAN port that a host is there.
+ */
+static bool port_matters(const struct zfdb_br_operation *op, const struct zfdb_br_row *row)
+{
+	return row->extern_learn || row->sticky ||
+	       (op->wish.want == ZFDB_BR_RELEASE && row->state == ZFDB_BR_ROW_STATIC &&
+		row->watched);
 }
 
 static enum zfdb_br_msg op_end(struct zfdb_br_operation *op, enum zfdb_br_outcome outcome, int err)
@@ -253,9 +267,9 @@ static enum zfdb_br_msg op_found_local(struct zfdb_br_operation *op, const struc
 	return op_end(op, ZFDB_BR_REFUSED, 0);
 }
 
-static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, const struct zfdb_br_row *row)
+static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, bool vxlan)
 {
-	bool vxlan = port_is_vxlan(op, row);
+	const struct zfdb_br_row *row = &op->row;
 	/* the put of a destination over a gateway's entry leaves "local" beside the mark */
 	bool ours = vxlan ? row->extern_learn || (row->sticky && row->state != ZFDB_BR_ROW_LOCAL)
 			  : row->watched && row->state != ZFDB_BR_ROW_LOCAL;
@@ -276,7 +290,8 @@ static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, const struct zfdb
 			return op_end(op, ZFDB_BR_STANDS, 0);
 		}
 		/* any mark stays under a put, and a sticky row does not move */
-		if (!vxlan && row->state == ZFDB_BR_ROW_DYNAMIC && !row->sticky)
+		if (!vxlan && row->state == ZFDB_BR_ROW_DYNAMIC && !row->sticky &&
+		    !(row->extern_learn && op->wish.sticky))
 			return op_put(op);
 		return op_delete(op, ZFDB_BR_PHASE_DELETE_FOUND, row->port);
 
@@ -294,18 +309,13 @@ static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, const struct zfdb
 		if (on_port && (row->state == ZFDB_BR_ROW_STATIC || row->port != op->wish.port ||
 				(op->wish.inactive && !row->inactive)))
 			return op_put(op);
-		return op_end(op, row->port == op->wish.port ? ZFDB_BR_STANDS : ZFDB_BR_LEFT, 0);
+		return op_end(op, on_port ? ZFDB_BR_STANDS : ZFDB_BR_LEFT, 0);
 
 	case ZFDB_BR_RELEASE:
 		if (vxlan && ours)
 			return op_delete(op, ZFDB_BR_PHASE_DELETE_FOUND, row->port);
 		if (on_port && (row->state == ZFDB_BR_ROW_STATIC || marked)) {
-			/*
-			 * With the mark at an old place it may as well be on a VXLAN
-			 * port, where a write without a VLAN moved a static row: one
-			 * that ages would say there that a host is behind the network.
-			 */
-			op->ages = marked && !ports_named(op) ? 0 : row->port;
+			op->ages = row->port;
 			return marked ? op_delete(op, ZFDB_BR_PHASE_DELETE_FOUND, row->port)
 				      : op_put(op);
 		}
@@ -323,6 +333,23 @@ static bool wish_has_row(const struct zfdb_br_wish *wish)
 {
 	return wish->want == ZFDB_BR_NET || wish->want == ZFDB_BR_ACCESS ||
 	       wish->want == ZFDB_BR_HOST;
+}
+
+static enum zfdb_br_msg op_found_none(struct zfdb_br_operation *op)
+{
+	return wish_has_row(&op->wish) ? op_put(op) : op_end(op, ZFDB_BR_NO_ROW, 0);
+}
+
+static enum zfdb_br_msg op_looked(struct zfdb_br_operation *op, const struct zfdb_br_row *row)
+{
+	op->row = *row;
+	if (port_is_vxlan(op, row->port))
+		return op_found(op, true);
+	if (row->on_bridge || port_is_access(op, row->port) || !port_matters(op, row))
+		return op_found(op, false);
+	op->phase = ZFDB_BR_PHASE_KIND;
+	op->port = row->port;
+	return ZFDB_BR_MSG_KIND;
 }
 
 static enum zfdb_br_msg op_end_refused(struct zfdb_br_operation *op)
@@ -352,15 +379,26 @@ enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op, const struct zfdb_br
 	case ZFDB_BR_PHASE_DELETE_OWN:
 		if (!answer_gone(answer))
 			break;
-		return op->wish.want == ZFDB_BR_RELEASE ? op_look(op)
-							: op_end(op, ZFDB_BR_NO_ROW, 0);
+		/* what is not there is elsewhere: a host has moved it, and the mark with it */
+		if (op->wish.want == ZFDB_BR_NONE && !op->all_vlans &&
+		    answer->kind == ZFDB_DEV_ANSWER_TAKEN)
+			return op_end(op, ZFDB_BR_NO_ROW, 0);
+		return op_look(op);
 
 	case ZFDB_BR_PHASE_LOOK:
 		if (answer->kind == ZFDB_DEV_ANSWER_ROW)
-			return op_found(op, &answer->row);
+			return op_looked(op, &answer->row);
 		if (answer->kind != ZFDB_DEV_ANSWER_ERROR || answer->err != ENOENT)
 			break;
-		return wish_has_row(&op->wish) ? op_put(op) : op_end(op, ZFDB_BR_NO_ROW, 0);
+		return op_found_none(op);
+
+	case ZFDB_BR_PHASE_KIND:
+		if (answer->kind == ZFDB_DEV_ANSWER_ROW)
+			return op_found(op, answer->vxlan);
+		/* the port has ended meanwhile, and its rows with it */
+		if (answer->kind != ZFDB_DEV_ANSWER_ERROR || answer->err != ENODEV)
+			break;
+		return op_found_none(op);
 
 	case ZFDB_BR_PHASE_DELETE_FOUND:
 		if (!answer_gone(answer))
@@ -415,7 +453,7 @@ static bool word_is_put(const struct zfdb_br_word *word, const struct zfdb_br_wi
 	       word->inactive == out->inactive;
 }
 
-/* A release writes the row where it finds it */
+/* A release writes the row where it finds it, and the answer does not say where that was */
 static bool word_may_be_released(const struct zfdb_br_word *word, const struct zfdb_br_wish *out)
 {
 	return out && out->want == ZFDB_BR_RELEASE && !word->is_static;
@@ -442,7 +480,7 @@ enum zfdb_br_heard zfdb_br_heard(const struct zfdb_br_word *word,
 	if (word->inactive)
 		return ZFDB_BR_HEARD_KICK;
 	if (word_may_be_released(word, known->out) || word_may_be_released(word, known->out_vlan0))
-		return ZFDB_BR_HEARD_KICK;
+		return ZFDB_BR_HEARD_AGAIN;
 	return ZFDB_BR_HEARD_HOST;
 }
 
@@ -506,7 +544,7 @@ unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish 
 	case ZFDB_BR_NET:
 		now = (struct zfdb_br_told){
 			.what = ZFDB_BR_NET,
-			.port = wish->port,
+			.at = wish->at,
 			.sticky = wish->sticky,
 			.vni = wish->vni,
 			.to = wish->to,
@@ -527,7 +565,7 @@ unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish 
 	case ZFDB_BR_ACCESS:
 		now = (struct zfdb_br_told){
 			.what = ZFDB_BR_ACCESS,
-			.port = wish->port,
+			.at = wish->at,
 			.inactive = wish->inactive,
 		};
 		if (told->what == ZFDB_BR_ACCESS && told->port == now.port &&
@@ -565,6 +603,15 @@ unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish 
 	return n;
 }
 
+unsigned int zfdb_br_last_words(const struct zfdb_br_told *told, bool shared,
+				struct zfdb_br_say say[ZFDB_BR_SAY_MAX])
+{
+	const struct zfdb_br_wish none = { .want = ZFDB_BR_NONE };
+	struct zfdb_br_told last = *told;
+
+	return zfdb_br_words(&last, &none, 0, shared, false, say);
+}
+
 /* ---- the object ---- */
 
 static bool wants_row(const struct zfdb_br_wish *wish)
@@ -575,31 +622,42 @@ static bool wants_row(const struct zfdb_br_wish *wish)
 /* No object is needed any more, if nothing has changed meanwhile */
 static bool obj_ends(const struct zfdb_br_obj *obj, const struct zfdb_br_event *ev)
 {
-	if (ev->keep || obj->unlearn || wants_row(&obj->sent))
+	if (ev->keep || obj->unlearn.port || wants_row(&obj->sent))
 		return false;
 	return obj->sent.want == ZFDB_BR_HOST || ev->result.outcome != ZFDB_BR_STANDS;
 }
 
-static void before_add(struct zfdb_br_obj *obj, ifindex_t port)
+static void before_add(struct zfdb_br_obj *obj, const struct zfdb_br_place *place)
 {
-	if (obj->before[0] == port || obj->before[1] == port)
+	if (place_same(&obj->before[0], place) || place_same(&obj->before[1], place))
 		return;
-	if (obj->before[0])
+	if (obj->before[0].port)
 		obj->before[1] = obj->before[0];
-	obj->before[0] = port;
+	obj->before[0] = *place;
+}
+
+bool zfdb_br_places_hold(struct zfdb_br_obj *obj,
+			 bool (*holds)(void *arg, const struct zfdb_br_place *place), void *arg)
+{
+	struct zfdb_br_place *places[] = { &obj->own, &obj->before[0], &obj->before[1],
+					   &obj->unlearn, &obj->unlearn_out };
+
+	for (unsigned int i = 0; i < array_size(places); i++)
+		if (places[i]->port && !holds(arg, places[i]))
+			*places[i] = no_place;
+	return obj->told.port && holds(arg, &obj->told.at);
 }
 
 static void obj_queued(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev)
 {
 	if (ev->request) {
-		obj->own = 0;
-		obj->told = obj->tells;
+		obj->own = no_place;
 		return;
 	}
 	obj->last = (struct zfdb_br_result){ .outcome = ZFDB_BR_NOT_KNOWN };
-	if (!obj->unlearn)
+	if (!obj->unlearn.port)
 		obj->unlearn = obj->unlearn_out;
-	obj->unlearn_out = 0;
+	obj->unlearn_out = no_place;
 }
 
 static void obj_answered(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev)
@@ -609,33 +667,42 @@ static void obj_answered(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev
 	obj->last = ev->result;
 	/* any answer but "not known" says that no other VXLAN port has a row of zebra */
 	if (ev->result.outcome != ZFDB_BR_NOT_KNOWN) {
-		obj->own = obj->before[0] = stands ? obj->sent.port : 0;
-		obj->before[1] = 0;
+		obj->own = obj->before[0] = stands ? obj->sent.at : no_place;
+		obj->before[1] = no_place;
 	}
 	/* a key has one row, and the newer port is where the kernel told it last */
-	if (ev->result.unlearn_again && !obj->unlearn)
+	if (ev->result.unlearn_again && !obj->unlearn.port)
 		obj->unlearn = obj->unlearn_out;
-	obj->unlearn_out = 0;
+	obj->unlearn_out = no_place;
 }
 
 static void obj_send(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev,
 		     struct zfdb_br_do *todo)
 {
 	if (ev->wish.want == ZFDB_BR_NET)
-		before_add(obj, ev->wish.port);
+		before_add(obj, &ev->wish.at);
 	todo->op = (struct zfdb_br_operation){
 		.wish = ev->wish,
-		.own = obj->own,
-		.before = { obj->before[0], obj->before[1] },
+		.own = obj->own.port,
+		.before = { obj->before[0].port, obj->before[1].port },
 		.vxlan = { ev->vxlan[0], ev->vxlan[1] },
-		.unlearn = obj->unlearn,
+		.access = ev->port_lives && obj->told.what == ZFDB_BR_ACCESS ? obj->told.port : 0,
+		.unlearn = obj->unlearn.port,
 	};
-	obj->tells = obj->told;
-	todo->n_say = zfdb_br_words(&obj->tells, &ev->wish, obj->unlearn, ev->shared,
+	todo->tells = obj->told;
+	todo->n_say = zfdb_br_words(&todo->tells, &ev->wish, obj->unlearn.port, ev->shared,
 				    ev->port_lives, todo->say);
 	obj->sent = ev->wish;
 	obj->unlearn_out = obj->unlearn;
-	obj->unlearn = 0;
+	obj->unlearn = no_place;
+}
+
+/* The host of the operation is on no port of the bridge */
+static bool host_is_gone(const struct zfdb_br_wish *sent, enum zfdb_br_outcome outcome)
+{
+	if (sent->want == ZFDB_BR_HOST)
+		return outcome == ZFDB_BR_NO_PLACE;
+	return sent->host_gone && !zfdb_br_failed(outcome);
 }
 
 struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev)
@@ -655,12 +722,20 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 		break;
 	case ZFDB_EV_SEND:
 		/* a port to unlearn does not wait for a wish that is refused */
-		base.same = !obj->unlearn && zfdb_br_wish_same(&obj->sent, &ev->wish);
+		base.same = !obj->unlearn.port && zfdb_br_wish_same(&obj->sent, &ev->wish);
 		if (ev->asleep && ev->no_vlan) {
 			memset(&obj->told, 0, sizeof(obj->told));
 			/* what becomes of the row meanwhile is not heard */
-			obj->own = 0;
+			obj->own = no_place;
 		}
+		break;
+	case ZFDB_EV_PASS:
+		/*
+		 * The words about an access port are judged by the operation that
+		 * is out: only one that writes no such row can be passed.
+		 */
+		base.same = obj->sent.want != ZFDB_BR_NET ||
+			    zfdb_br_wish_same(&obj->sent, &ev->wish);
 		break;
 	case ZFDB_EV_QUEUED:
 		if (queued)
@@ -671,10 +746,11 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 			break;
 		obj_answered(obj, ev);
 		base.stands = ev->result.outcome == ZFDB_BR_STANDS;
-		base.failed = zfdb_br_failed(ev->result.outcome) || ev->result.unlearn_again;
+		/* a kernel that is not asked says the same to a second try: the port waits for a kick */
+		base.failed = zfdb_br_failed(ev->result.outcome) ||
+			      (ev->result.unlearn_again && ev->result.outcome != ZFDB_BR_NO_KERNEL);
 		base.ends = obj_ends(obj, ev);
-		todo.host_ends = !changed && obj->sent.want == ZFDB_BR_HOST &&
-				 ev->result.outcome == ZFDB_BR_NO_PLACE;
+		todo.host_ends = !changed && host_is_gone(&obj->sent, ev->result.outcome);
 		break;
 	case ZFDB_EV_PAUSE_OVER:
 	case ZFDB_EV_DEVICE_ENDED:
@@ -684,10 +760,13 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 
 	todo.base = zfdb_step(&obj->base, &base);
 
+	/* whether the port was unlearned is not heard any more */
+	if (todo.send && ev->kind == ZFDB_EV_PASS && !obj->unlearn.port)
+		obj->unlearn = obj->unlearn_out;
 	if (todo.send)
 		obj_send(obj, ev, &todo);
 	if (ev->kind == ZFDB_EV_KICK && obj->state != ZFDB_NONE && obj->state != ZFDB_STOPPED) {
-		if (ev->unlearn)
+		if (ev->unlearn.port)
 			obj->unlearn = ev->unlearn;
 		obj->read_again |= ev->read_again;
 	}
@@ -742,7 +821,8 @@ static void br_step(struct zfdb_entry *entry, const struct zfdb_event *ev, struc
 	struct zfdb_br_event plain = {};
 
 	/* those made below come with what there is beside the common part */
-	if (ev->kind == ZFDB_EV_SEND || ev->kind == ZFDB_EV_STOP || ev->kind == ZFDB_EV_ANSWER) {
+	if (ev->kind == ZFDB_EV_SEND || ev->kind == ZFDB_EV_PASS || ev->kind == ZFDB_EV_STOP ||
+	    ev->kind == ZFDB_EV_ANSWER) {
 		*container_of(todo, struct zfdb_br_do, base) =
 			zfdb_br_step(br_obj(entry), container_of(ev, struct zfdb_br_event, base));
 		return;
@@ -752,20 +832,40 @@ static void br_step(struct zfdb_entry *entry, const struct zfdb_event *ev, struc
 	*todo = zfdb_br_step(br_obj(entry), &plain).base;
 }
 
+struct holds_arg {
+	const struct zfdb_table *table;
+	const struct zfdb_key *key;
+};
+
+static bool br_holds(void *arg, const struct zfdb_br_place *place)
+{
+	const struct holds_arg *ask = arg;
+
+	return br_calls(ask->table)->holds(ask->table->arg, ask->key, place);
+}
+
 static void br_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfdb_event_kind kind)
 {
 	const struct zfdb_br_calls *calls = br_calls(table);
-	const struct zfdb_br_obj *obj = br_obj(entry);
+	struct zfdb_br_obj *obj = br_obj(entry);
 	const struct zfdb_key key = entry->key;
+	struct holds_arg ask = { .table = table, .key = &key };
 	struct zfdb_br_event ev = { .kind = kind };
 	struct zfdb_br_do todo;
+	uint32_t request;
 
+	ev.port_lives = zfdb_br_places_hold(obj, br_holds, &ask);
 	if (kind != ZFDB_EV_STOP || obj->state != ZFDB_SETTLED || obj->asleep)
 		calls->wish(table->arg, &key, &obj->told, &ev);
 	if (!zfdb_table_step(table, entry, &ev.base, &todo.base))
 		entry = NULL;
-	if (entry && todo.send)
-		zfdb_table_queued(table, entry, calls->send(table->arg, &key, &todo));
+	if (entry && todo.send) {
+		todo.op.all_vlans = !key.vlan;
+		request = calls->send(table->arg, &key, &todo);
+		if (request)
+			obj->told = todo.tells;
+		zfdb_table_queued(table, entry, request);
+	}
 	if (todo.read)
 		calls->read(table->arg, &key);
 }
@@ -778,12 +878,21 @@ static bool br_to_group(const struct zfdb_entry *entry, uint32_t group)
 	       sent->to.group == group;
 }
 
+static void br_ended(struct zfdb_table *table, const struct zfdb_entry *entry)
+{
+	const struct zfdb_br_told *told = &container_of(entry, struct br_entry, entry)->obj.told;
+
+	if (told->what != ZFDB_BR_NONE)
+		br_calls(table)->ended(table->arg, &entry->key, told);
+}
+
 static const struct zfdb_kind br_kind = {
 	.make = br_make,
 	.free = br_free,
 	.step = br_step,
 	.send = br_send,
 	.to_group = br_to_group,
+	.ended = br_ended,
 	.waits = true,
 };
 
@@ -792,8 +901,8 @@ void zfdb_br_table_init(struct zfdb_table *table, const struct zfdb_br_calls *ca
 	zfdb_table_setup(table, &br_kind, &calls->base, arg);
 }
 
-void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *key, ifindex_t unlearn,
-			bool read_again)
+void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *key,
+			const struct zfdb_br_place *unlearn, bool read_again)
 {
 	struct zfdb_entry *entry = zfdb_table_kicked(table, key);
 
@@ -801,9 +910,20 @@ void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *key, if
 		return;
 	/* due or out now: both wait for the next sending, or for the end of what is open */
 	if (unlearn)
-		br_obj(entry)->unlearn = unlearn;
+		br_obj(entry)->unlearn = *unlearn;
 	br_obj(entry)->read_again |= read_again;
 	table->calls->wake(table->arg);
+}
+
+void zfdb_br_table_send_first(struct zfdb_table *table, const struct zfdb_key *key)
+{
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+	const struct zfdb_br_obj *obj = entry ? br_obj(entry) : NULL;
+
+	if (obj && obj->state == ZFDB_OUT && obj->sent.want == ZFDB_BR_NET)
+		br_send(table, entry, ZFDB_EV_PASS);
+	else
+		zfdb_table_send_key(table, key);
 }
 
 void zfdb_br_table_take_in(struct zfdb_table *table, const struct zfdb_key *key,
@@ -816,11 +936,11 @@ void zfdb_br_table_take_in(struct zfdb_table *table, const struct zfdb_key *key,
 		return;
 	obj = br_obj(entry);
 	obj->told = *told;
-	obj->before[0] = told->port;
+	obj->before[0] = told->at;
 	obj->last.outcome = ZFDB_BR_STANDS;
 	obj->sent = (struct zfdb_br_wish){
 		.want = ZFDB_BR_NET,
-		.port = told->port,
+		.at = told->at,
 		.sticky = told->sticky,
 		.vni = told->vni,
 		.to = told->to,

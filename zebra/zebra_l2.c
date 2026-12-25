@@ -49,9 +49,12 @@ DECLARE_RBTREE_NONUNIQ(zebra_brports, struct zebra_if, brport_item, brport_cmp);
  * entry in the ports of that bridge, so a question about one bridge is asked
  * of its ports and not of every interface there is. The broadcast domains
  * the port is in and what a VXLAN device has of remote MACs follow it too.
+ * Each stay of a port in a bridge has a number: the kernel's rows on the port
+ * end with it.
  */
 void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if)
 {
+	static uint32_t entries;
 	struct interface *old = zif->brslave_info.br_if;
 	struct zebra_if *br_zif;
 
@@ -66,6 +69,7 @@ void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if)
 
 	zif->brslave_info.br_if = br_if;
 	if (br_if) {
+		zif->brslave_info.entered = ++entries;
 		br_zif = br_if->info;
 		zebra_brports_add(br_zif->brports, zif);
 		zebra_evpn_port_bridge_join(zif);
