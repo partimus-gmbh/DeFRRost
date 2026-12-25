@@ -2527,8 +2527,8 @@ static void table_rows(const char *device)
 #define WAY_PREFIX "10.7.3.0/24"
 #define NEW_VNI	   4003
 
-/* bgpd's route of a table to WAY_PREFIX, its next hop is in tenant and is sent with DOWNSTREAM_VNI */
-static void way_add(vrf_id_t vrf_id, uint32_t table, uint64_t flags, vrf_id_t tenant)
+/* bgpd's route of a table to WAY_PREFIX, its next hop is in tenant and is sent with vni */
+static void way_add_vni(vrf_id_t vrf_id, uint32_t table, uint64_t flags, vrf_id_t tenant, vni_t vni)
 {
 	struct route_entry *re = zebra_rib_route_entry_new(vrf_id, ZEBRA_ROUTE_BGP, 0,
 							   ZEBRA_FLAG_EVPN_ROUTE | flags, 0, table,
@@ -2539,11 +2539,16 @@ static void way_add(vrf_id_t vrf_id, uint32_t table, uint64_t flags, vrf_id_t te
 	struct prefix p;
 
 	str2prefix(WAY_PREFIX, &p);
-	vni2label(DOWNSTREAM_VNI, &label);
+	vni2label(vni, &label);
 	nexthop_add_labels(nh, ZEBRA_LSP_EVPN, 1, &label);
 	nexthop_group_add_sorted(ng, nh);
 	rib_add_multipath(AFI_IP, SAFI_UNICAST, &p, NULL, re, ng, false, true);
 	queue_settle();
+}
+
+static void way_add(vrf_id_t vrf_id, uint32_t table, uint64_t flags, vrf_id_t tenant)
+{
+	way_add_vni(vrf_id, table, flags, tenant, DOWNSTREAM_VNI);
 }
 
 /* The interface, in its VRF, of the next hop of the route to prefix, and whether it is active */
@@ -2776,6 +2781,47 @@ static void way_svi_replaced(const char *device)
 	zebra_settle();
 	assert(zl3vni_lookup(RED_L3VNI)->binding->svi_if == svi);
 	check_way("the tenant has another SVI", RED_ID, RED_TABLE, P1, "by svi-new");
+
+	/* the interface is there for this moment alone, no look at the instance has run */
+	assert(!zrouter.mq->size);
+	zevpn_interface_ends(svi, false);
+	check("way out: the SVI ends, its routes are asked for at once",
+	      zrouter.mq->size ? "asked for" : "nothing asked for", "asked for");
+}
+
+/*
+ * An L3VNI goes and bgpd says nothing: the routes of its tenant, a route that
+ * waits for a tenant without one, and a route that only took its device.
+ */
+static void way_l3vni_goes(const char *device)
+{
+	(void)two_devices();
+	declare_red_and_blue();
+	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
+	assert(is_l3vni_oper_up(zl3vni_lookup(BLUE_L3VNI)));
+	way_add(BLUE_ID, BLUE_TABLE, 0, RED_ID);
+	check_way("the L3VNI that the route names", BLUE_ID, BLUE_TABLE, WAY_PREFIX, "by vx-red");
+	declare_blue();
+	check_way("the L3VNI that the route names goes", BLUE_ID, BLUE_TABLE, WAY_PREFIX,
+		  "inactive");
+
+	/* the next hop names no L3VNI, the tenant has one still, which is down */
+	red_is_bare = true;
+	svi_up(red_svi, false);
+	declare_red_and_blue();
+	assert(!is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
+	way_add(BLUE_ID, BLUE_TABLE, 0, RED_ID);
+	check_way("the tenant has an L3VNI that the route does not name", BLUE_ID, BLUE_TABLE,
+		  WAY_PREFIX, "inactive");
+	declare_blue();
+	check_way("it goes without having been up", BLUE_ID, BLUE_TABLE, WAY_PREFIX, "by vx-blue");
+
+	/* neither the table nor the tenant is BLUE's */
+	way_add_vni(RED_ID, RED_TABLE, 0, RED_ID, BLUE_L3VNI);
+	check_way("the L3VNI of a downstream VNI", RED_ID, RED_TABLE, WAY_PREFIX, "by vx-blue");
+	declare_tenants("{\"name\":\"BLUE\",\"type\":\"tenant\"}");
+	zebra_settle();
+	check_way("the L3VNI of a downstream VNI goes", RED_ID, RED_TABLE, WAY_PREFIX, "inactive");
 }
 
 /* How many next hops the L3VNI vni of RED holds */
@@ -3226,6 +3272,7 @@ int main(int argc, char **argv)
 	in_child("way out", way_table_moves, " of a table that moves");
 	in_child("way out", way_table_given_back, " of a table that is given back");
 	in_child("way out", way_svi_replaced, " of an SVI that is replaced");
+	in_child("way out", way_l3vni_goes, " of an L3VNI that goes");
 	in_child("way out", unnamed_hosts, " of a next hop without a name");
 	in_child(OWN_DEVICE, way_tenant_back, " of a tenant that is back");
 	in_child(SVD, way_tenant_back, " of a tenant that is back");
