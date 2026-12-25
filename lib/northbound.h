@@ -1256,8 +1256,16 @@ extern int nb_candidate_edit(struct nb_config *candidate, const struct nb_node *
  * errmsg_len
  *    Size of errmsg.
  *
+ * A delete or a remove frees the one node xpath names, with its subtree,
+ * or nothing: an implicit default and an xpath that names several nodes
+ * are nothing to free. The root ("" or "/") is the whole tree. On every
+ * result but NB_OK the candidate is unchanged.
+ *
  * Returns:
- *    - NB_OK on success.
+ *    - NB_OK on success, for a delete or a remove: it freed its node.
+ *    - NB_ERR_NO_CHANGES for a remove that found nothing to free, and for
+ *      a delete or a remove of the root of an empty tree.
+ *    - NB_ERR_NOT_FOUND for a delete that found nothing to free.
  *    - NB_ERR for other errors.
  */
 extern int nb_candidate_edit_tree(struct nb_config *candidate,
@@ -1265,6 +1273,9 @@ extern int nb_candidate_edit_tree(struct nb_config *candidate,
 				  const char *xpath, const char *data,
 				  bool *created, char *xpath_created,
 				  char *errmsg, size_t errmsg_len);
+
+/* True for the xpath of the root, the whole data tree: "" or "/". */
+extern bool nb_xpath_is_root(const char *xpath);
 
 /*
  * Create diff for configuration.

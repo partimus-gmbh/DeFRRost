@@ -1396,19 +1396,22 @@ static int nb_candidate_edit_tree_del(struct nb_config *candidate,
 	struct lyd_node *dnode;
 
 	/* deleting root - remove the whole config */
-	if (xpath[0] == 0 || (xpath[0] == '/' && xpath[1] == 0)) {
+	if (nb_xpath_is_root(xpath)) {
+		if (!candidate->dnode)
+			return NB_ERR_NO_CHANGES;
 		lyd_free_all(candidate->dnode);
 		candidate->dnode = NULL;
 		return NB_OK;
 	}
 
+	/* nothing to free: no node, an implicit default, or several nodes */
 	dnode = yang_dnode_get(candidate->dnode, xpath);
 	if (!dnode || (dnode->flags & LYD_DEFAULT)) {
 		if (operation == NB_OP_DELETE) {
 			snprintf(errmsg, errmsg_len, "Data missing");
 			return NB_ERR_NOT_FOUND;
-		} else
-			return NB_OK;
+		}
+		return NB_ERR_NO_CHANGES;
 	}
 
 	/* if it's the first top-level node, update candidate */
@@ -1418,6 +1421,11 @@ static int nb_candidate_edit_tree_del(struct nb_config *candidate,
 	lyd_free_tree(dnode);
 
 	return NB_OK;
+}
+
+bool nb_xpath_is_root(const char *xpath)
+{
+	return xpath[0] == '\0' || (xpath[0] == '/' && xpath[1] == '\0');
 }
 
 int nb_candidate_edit_tree(struct nb_config *candidate,
