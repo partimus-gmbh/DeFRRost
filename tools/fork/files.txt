@@ -410,6 +410,7 @@ tests/bgpd/test_bgp_vpn_leak.c
 tests/bgpd/test_bgp_vpn_leak.h
 tests/bgpd/test_bgp_vpn_policy.c
 tests/bgpd/test_bgp_vpn_policy.h
+tests/bgpd/test_bgp_vrf_device.c
 tests/bgpd/test_bgp_vrf_import_plan.c
 tests/bgpd/test_bgp_vty_return.c
 tests/bgpd/test_bgp_zebra_assoc.c

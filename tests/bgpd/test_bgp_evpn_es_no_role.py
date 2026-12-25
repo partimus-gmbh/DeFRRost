@@ -52,6 +52,10 @@ for case in [
     "both in one commit: nothing of the segment is left",
     "the VRF of the old instance goes ahead of it: nothing of the segment is left",
     "three segments, two of them of the old instance: they end, the third stays",
+    "its instance ends, a peer holds the segment: it is down",
+    "it comes back in ul2 as it was: its route is there",
+    "its VRF and its instance end, a peer holds the segment: it is down",
+    "it comes back in ul2 behind that: its route is there",
 ]:
     TestBgpEvpnEsNoRole.okfail(case)
 TestBgpEvpnEsNoRole.exit_cleanly()
