@@ -42,6 +42,7 @@
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_advertise.h"
@@ -1470,6 +1471,8 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 				   capability, iana_afi2str(pkt_afi), iana_safi2str(pkt_safi));
 
 		COND_FLAG(peer->cap, PEER_CAP_LINK_LOCAL_ADV, action == CAPABILITY_ACTION_SET);
+		/* the flag of the neighbor changed before, and a commit can hold this back */
+		bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_CAPABILITY);
 		break;
 	case CAPABILITY_CODE_SOFT_VERSION:
 		stream_putc(s, action);
