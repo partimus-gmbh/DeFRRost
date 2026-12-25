@@ -77,10 +77,17 @@ extern void zevpn_domain_l2_del(struct zebra_evpn *zevpn);
 /*
  * The inventory that is applied (darr, both kinds, in the tree's order) and
  * the transport's admin-state: that of the last commit, empty until zebra
- * has started. The only way to it: a declaration that is stored
- * and not applied is not to be taken for one that is.
+ * has started. Who makes something from it has no other way to it: a
+ * declaration that is stored and not applied is not to be taken for one
+ * that is.
  */
 extern const struct zevpn_inst_entry *zevpn_inventory_applied(bool *transport);
+/*
+ * The inventory of the last commit, empty without a domain. It asks nothing
+ * else: also before zebra has started, where it is not applied yet. For who
+ * compares with what is declared and makes nothing from it.
+ */
+extern const struct zevpn_inst_entry *zevpn_inventory_declared(void);
 /*
  * The applied entry of kind L2 with vni, NULL if none. Of two with one VNI
  * (a defect, validation refuses it) the first by its key, as the plan of the

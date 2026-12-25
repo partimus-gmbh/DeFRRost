@@ -44,6 +44,7 @@
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
@@ -2460,6 +2461,184 @@ static void port_many(void)
 	port_run();
 }
 
+/* How often something rang that can bring a VNI nobody declares */
+static unsigned int undeclared_bells;
+
+__typeof__(void(void)) __wrap_zevpn_undeclared_bell;
+
+void __wrap_zevpn_undeclared_bell(void)
+{
+	undeclared_bells++;
+}
+
+/* That often since the last call */
+static bool rang(unsigned int times)
+{
+	unsigned int bells = undeclared_bells;
+
+	undeclared_bells = 0;
+	if (bells != times)
+		printf("the bell: %u times, not %u\n", bells, times);
+	return bells == times;
+}
+
+#define UND_BR	  6201
+#define UND_VX	  6202
+#define UND_OTHER 6203
+
+static void undeclared_rings(void)
+{
+	bool ok;
+
+	/* the port is read before zebra knows its bridge */
+	port_wait(30000000);
+	if (question.ports)
+		port_answer(&vlan_10, 0, 1000);
+	rang(undeclared_bells);
+	rec_new(UND_VX, "uvx", ZEBRA_IF_VXLAN, UND_BR);
+	ok = rang(1);
+	port_wait(4000);
+	port_answer(&vlan_10, 0, 1000);
+	check("undeclared: a new VXLAN device rings, and what its port says first",
+	      ok && rang(1) && port_seen("uvx", ROW("10", "1")) &&
+		      port_is("uvx", "standing", NULL, "\"waiting\""));
+	rec_new(UND_BR, "ubr", ZEBRA_IF_BRIDGE, 0);
+	check("undeclared: the bridge of a port that was read before is seen, and rings",
+	      rang(1) && port_is("uvx", "standing", NULL, "\"current\""));
+
+	port_wait(30000000);
+	port_answer(&vlan_10, 0, 1000);
+	ok = rang(0);
+	port_wait(30000000);
+	port_answer(&vlan_20, 0, 1000);
+	check("undeclared: an answer about a port rings if it says something new", ok && rang(1));
+
+	rec_new(UND_VX, "uvx", ZEBRA_IF_VXLAN, UND_BR);
+	rec_new(UND_BR, "ubr", ZEBRA_IF_BRIDGE, 0);
+	rec_new(UND_OTHER, "uother", ZEBRA_IF_DUMMY, 0);
+	rec_del(UND_OTHER, "uother");
+	check("undeclared: a message without a change and another kind of device do not ring",
+	      rang(0));
+
+	rec_new(UND_VX, "uvx", ZEBRA_IF_DUMMY, UND_BR);
+	ok = rang(1);
+	rec_new(UND_VX, "uvx", ZEBRA_IF_VXLAN, UND_BR);
+	ok = ok && rang(1);
+	rec_del(UND_VX, "uvx");
+	ok = ok && rang(1);
+	rec_del(UND_BR, "ubr");
+	check("undeclared: a device that becomes or stops being one rings, and its end does",
+	      ok && rang(1));
+}
+
+#define UNDECLARED "/frr-services:services/undeclared-vni"
+
+/* The callbacks of a node of the services tree, none of them if it has no such node */
+static const struct nb_callbacks *services_cbs(const char *xpath)
+{
+	static const struct nb_callbacks none;
+
+	for (size_t i = 0; frr_services_info.nodes[i].xpath; i++)
+		if (!strcmp(frr_services_info.nodes[i].xpath, xpath))
+			return &frr_services_info.nodes[i].cbs;
+	return &none;
+}
+
+static const void *walk_next(const void *entry)
+{
+	struct nb_cb_get_next_args args = { .list_entry = entry };
+	const struct nb_callbacks *cbs = services_cbs(UNDECLARED);
+
+	return cbs->get_next ? cbs->get_next(&args) : NULL;
+}
+
+/* The entry of key, or with next the first one behind it */
+static const void *walk_lookup(const char *key, bool next)
+{
+	const struct nb_callbacks *cbs = services_cbs(UNDECLARED);
+	struct yang_list_keys keys = { .num = 1 };
+	struct nb_cb_lookup_entry_args args = { .keys = &keys };
+
+	strlcpy(keys.key[0], key, sizeof(keys.key[0]));
+	if (next)
+		return cbs->lookup_next ? cbs->lookup_next(&args) : NULL;
+	return cbs->lookup_entry ? cbs->lookup_entry(&args) : NULL;
+}
+
+/* An entry has this key, NULL for no entry */
+static bool walk_is(const void *entry, const char *key)
+{
+	const struct nb_callbacks *cbs = services_cbs(UNDECLARED);
+	struct yang_list_keys keys = {};
+	struct nb_cb_get_keys_args args = { .list_entry = entry, .keys = &keys };
+
+	if (!entry || !key || !cbs->get_keys)
+		return !entry && !key;
+	return cbs->get_keys(&args) == NB_OK && keys.num == 1 && !strcmp(keys.key[0], key);
+}
+
+/* How many devices an entry has */
+static unsigned int walk_devices(const void *entry)
+{
+	struct nb_cb_get_next_args args = { .parent_list_entry = entry };
+	const struct nb_callbacks *cbs = services_cbs(UNDECLARED "/device");
+	unsigned int count = 0;
+
+	while (cbs->get_next && (args.list_entry = cbs->get_next(&args)))
+		count++;
+	return count;
+}
+
+static void one_vni(ifindex_t ifindex, const char *name, vni_t vni)
+{
+	const struct zevpn_link_facts facts = { .vxlan_mode = ZEVPN_VXLAN_MODE_PER_VNI,
+						.vni_fact = ZEVPN_FACT_VALUE,
+						.vni = vni };
+
+	rec_facts(ifindex, name, ZEBRA_IF_VXLAN, &facts);
+}
+
+/* The list as the northbound walks it, which goes on behind a pause by the last key */
+static void undeclared_walk(void)
+{
+	bool ready = zrouter.mgmt_config_ready, ok;
+	const void *first, *second;
+
+	one_vni(6210, "u900", 900);
+	one_vni(6211, "u901", 901);
+	one_vni(6212, "u903", 903);
+	one_vni(6213, "u903b", 903);
+	zrouter.mgmt_config_ready = false;
+	check("undeclared: no entry before the first configuration, by none of the callbacks",
+	      services_cbs(UNDECLARED)->get_next && !walk_next(NULL) &&
+		      !walk_lookup("900", false) && !walk_lookup("900", true));
+
+	zrouter.mgmt_config_ready = true;
+	first = walk_next(NULL);
+	second = walk_next(first);
+	ok = walk_is(first, "900") && walk_is(second, "901") && walk_is(walk_next(second), "903");
+	check("undeclared: each VNI is one entry, with each of its devices",
+	      ok && walk_devices(second) == 1 && walk_devices(walk_next(second)) == 2 &&
+		      !walk_next(walk_next(second)));
+	check("undeclared: behind a pause an entry is itself, and the next one follows",
+	      ok && walk_lookup("901", false) == second && walk_is(walk_next(second), "903"));
+
+	rec_del(6211, "u901");
+	check("undeclared: an entry that went in a pause has a next one",
+	      ok && !walk_lookup("901", false) && walk_is(walk_lookup("901", true), "903"));
+	rec_del(6212, "u903");
+	rec_del(6213, "u903b");
+	check("undeclared: behind the last entry, which went, there is none",
+	      ok && !walk_lookup("903", false) && !walk_lookup("903", true));
+	one_vni(6214, "u904", 904);
+	check("undeclared: but one that came just above it",
+	      ok && walk_is(walk_lookup("903", true), "904"));
+
+	rec_del(6210, "u900");
+	rec_del(6214, "u904");
+	zrouter.mgmt_config_ready = ready;
+}
+
 /* zebra ends with a question out, its answer in the queue and one due */
 static void port_end_of_zebra(void)
 {
@@ -2505,6 +2684,8 @@ static void vxlan_ports(void)
 	port_moves();
 	port_refused();
 	port_many();
+	undeclared_rings();
+	undeclared_walk();
 	port_end_of_zebra();
 }
 

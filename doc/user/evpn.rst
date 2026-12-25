@@ -3509,6 +3509,39 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    the device has to go down and up. Until then the tunnel stays where it was,
    while the show already has the VRF of now.
 
+.. clicmd:: show evpn [json]
+
+   Display how many VNIs zebra serves and its global EVPN settings, while EVPN
+   is on. Then, also while EVPN is off, the VNIs that nobody declares: a VXLAN
+   device of the kernel carries them, and no bridge domain and no tenant of
+   ``frr-services`` names them. zebra makes no instance for such a VNI and
+   bgpd hears nothing of it.
+
+   - ``Undeclared VNIs`` (``undeclaredVnis``): each VNI (``vni``) with the
+     VXLAN devices that carry it (``devices``). The text has at most 32 of
+     them, the JSON all. A device for one VNI carries it whether it is up and in
+     a bridge or not. A device that takes the VNI from each packet's metadata
+     carries the VNIs that are mapped to a VLAN of its bridge port, as zebra has
+     last seen them (``show evpn device``), and none while it is in no bridge.
+     A VNI that is only in its VNI filter is not listed.
+   - ``VXLAN devices whose VNIs are not known`` (``undeclaredUnknownDevices``):
+     zebra has not read their VLANs yet, or cannot. Their VNIs are not in the
+     list.
+   - Before mgmtd's first configuration is applied there is no list. The
+     reason is shown in its place (``undeclaredVnisReason``).
+
+   A VNI is declared also while the domain's transport is disabled or its
+   instance is down for another reason, see ``show evpn domain``. Without a
+   domain every VNI is in the list.
+
+   The same list is the read-only list ``undeclared-vni`` of the services
+   tree, without the devices that are not known.
+
+   With a domain declared, a VNI that stays in the list for ten seconds is
+   named once in a warning in zebra's log. It is named again when it was
+   declared in between and is no longer, and by a new zebra. A VNI that goes and
+   comes back is not.
+
 .. clicmd:: show evpn domain [json]
 
    Display zebra's EVPN domain of ``frr-services``, the EVPN instances it

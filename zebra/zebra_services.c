@@ -41,6 +41,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
+#include "zebra/zebra_evpn_undeclared_wire.h"
 #include "zebra/zebra_tc.h"
 #include "zebra/zebra_tc_ident.h"
 #include "zebra/zebra_vrrp_inst.h"
@@ -694,6 +695,7 @@ void zebra_services_terminate(void)
 		XFREE(MTYPE_ZSVC_VRF, vrf);
 	while ((dom = zsvc_domains_pop(&zsvc_domains)))
 		XFREE(MTYPE_ZSVC_DOMAIN, dom);
+	zevpn_undeclared_terminate();
 	zevpn_domain_terminate();
 	while (darr_len(zsvc_vrrp_insts))
 		zsvc_vrrp_inst_free(0);
@@ -5004,6 +5006,7 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 	}
 	/* the instances follow it in the pass of the declaration */
 	zevpn_domain_declare(args->tree, dom, dom && zsvc_domain_enabled(dom));
+	zevpn_undeclared_bell();
 	zebra_evpn_services_declare(&decl);
 }
 
@@ -6197,6 +6200,69 @@ static const void *zsvc_unique_conflict_lookup_entry(struct nb_cb_lookup_entry_a
 	return zsvc_peer_find(vpls->unique.conflicts, args->keys->key[0]);
 }
 
+/*
+ * The VNIs that nobody declares. An entry is its VNI as a number, never 0: a
+ * read that goes on after a pause finds the same entry in the list of then.
+ */
+
+static const void *zsvc_undeclared_entry(vni_t vni)
+{
+	return (const void *)(uintptr_t)vni;
+}
+
+static vni_t zsvc_undeclared_vni(const void *list_entry)
+{
+	return (uintptr_t)list_entry;
+}
+
+static const void *zsvc_undeclared_get_next(struct nb_cb_get_next_args *args)
+{
+	if (!args->list_entry)
+		zevpn_undeclared_read();
+	return zsvc_undeclared_entry(
+		zevpn_undeclared_read_above(zsvc_undeclared_vni(args->list_entry)));
+}
+
+static int zsvc_undeclared_get_keys(struct nb_cb_get_keys_args *args)
+{
+	args->keys->num = 1;
+	snprintfrr(args->keys->key[0], sizeof(args->keys->key[0]), "%u",
+		   zsvc_undeclared_vni(args->list_entry));
+	return NB_OK;
+}
+
+static const void *zsvc_undeclared_lookup_entry(struct nb_cb_lookup_entry_args *args)
+{
+	vni_t vni = yang_str2uint32(args->keys->key[0]);
+
+	zevpn_undeclared_read();
+	return zsvc_undeclared_entry(zevpn_undeclared_read_has(vni) ? vni : 0);
+}
+
+/* The entry of the key went in a pause of the read */
+static const void *zsvc_undeclared_lookup_next(struct nb_cb_lookup_entry_args *args)
+{
+	zevpn_undeclared_read();
+	return zsvc_undeclared_entry(
+		zevpn_undeclared_read_above(yang_str2uint32(args->keys->key[0])));
+}
+
+static struct yang_data *zsvc_undeclared_vni_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return yang_data_new_uint32(args->xpath, zsvc_undeclared_vni(args->list_entry));
+}
+
+static const void *zsvc_undeclared_device_get_next(struct nb_cb_get_next_args *args)
+{
+	return zevpn_undeclared_read_device(zsvc_undeclared_vni(args->parent_list_entry),
+					    args->list_entry);
+}
+
+static struct yang_data *zsvc_undeclared_device_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return yang_data_new_string(args->xpath, args->list_entry);
+}
+
 /* ------------------------------------------------------------------ */
 /* northbound registration                                             */
 /* ------------------------------------------------------------------ */
@@ -6534,6 +6600,22 @@ const struct frr_yang_module_info frr_services_info = {
 			.xpath = SVC "/vpls/irb/anycast/peer/other-mac",
 			.cbs.get_next = zsvc_peer_macs_get_next,
 			.cbs.get_elem = zsvc_mac_get_elem,
+		},
+		{
+			.xpath = SVC "/undeclared-vni",
+			.cbs.get_next = zsvc_undeclared_get_next,
+			.cbs.get_keys = zsvc_undeclared_get_keys,
+			.cbs.lookup_entry = zsvc_undeclared_lookup_entry,
+			.cbs.lookup_next = zsvc_undeclared_lookup_next,
+		},
+		{
+			.xpath = SVC "/undeclared-vni/vni",
+			.cbs.get_elem = zsvc_undeclared_vni_get_elem,
+		},
+		{
+			.xpath = SVC "/undeclared-vni/device",
+			.cbs.get_next = zsvc_undeclared_device_get_next,
+			.cbs.get_elem = zsvc_undeclared_device_get_elem,
 		},
 		{
 			.xpath = NULL,
