@@ -4,6 +4,7 @@
 # Copyright 2026 6WIND S.A.
 
 import os
+import signal
 import sys
 import json
 import pytest
@@ -64,7 +65,7 @@ def teardown_module(mod):
     pid_file = os.path.join(log_dir, "bgp_injector.pid")
 
     logger.info("r1: sending SIGTERM to bgp_injector")
-    tgen.gears["r1"].cmd("kill $(cat {})".format(pid_file))
+    tgen.gears["r1"].signal_pidfile(pid_file, "bgp_injector.py", signal.SIGTERM)
     tgen.stop_topology()
 
 

@@ -165,13 +165,13 @@ class VxlanCapture:
         self.path = os.path.join(
             get_topogen().logdir, "vxlan-%s-%d.pcap" % (leaf.name, VxlanCapture.count)
         )
-        self.pid = start_capture(
+        self.proc = start_capture(
             leaf, "%s-eth0" % leaf.name, self.path, "udp port 4789"
         )
 
     def stop(self):
         "[(vni, icmp type, inner source, inner destination)] seen."
-        stop_capture(self.node, self.pid, self.path)
+        stop_capture(self.node, self.proc, self.path)
         out = []
         for p in rdpcap(self.path):
             if p.haslayer(VXLAN) and p.haslayer(ICMP):

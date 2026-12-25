@@ -58,10 +58,11 @@ def teardown_module(_mod):
 
 
 def _bgpd_alive(router):
-    return (
-        router.cmd("test -d /proc/$(cat /var/run/frr/bgpd.pid) && echo alive || true")
-        .strip()
-    )
+    bgpd = router.claim_locked_pidfile("/var/run/frr/bgpd.pid")
+    if bgpd is None:
+        return ""
+    bgpd.close()
+    return "alive"
 
 
 def _neighbor_json(router, neighbor):
@@ -141,10 +142,7 @@ def test_bgp_llgr_stale_timer_cancelled_on_peer_af_delete():
             return obs
         if obs["community"] != "llgr-stale":
             return obs
-        if (
-            obs["llgrSecondsRemaining"] is None
-            or obs["llgrSecondsRemaining"] < 2
-        ):
+        if obs["llgrSecondsRemaining"] is None or obs["llgrSecondsRemaining"] < 2:
             return obs
         return None
 

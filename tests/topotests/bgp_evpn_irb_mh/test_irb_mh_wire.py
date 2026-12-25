@@ -483,13 +483,25 @@ def test_host_routes():
     no route gets a MAC Mobility community (a move inside one segment is
     no move, RFC 7432 15)."""
     tgen = _tgen()
-    hm_speaks(tgen, "leaf1")
-    state["hm"] = {"leaf1": False, "leaf2": True}
-    check_state()
-    hm_speaks(tgen, "leaf2")
-    state["hm"]["leaf2"] = False
-    check_state()
-    state["hm"] = {}
+    leaves = [tgen.gears[n] for n in ("leaf1", "leaf2")]
+    dev = "vlan%d" % ES_VNI
+    # A check can take a minute on a loaded machine, longer than an entry
+    # stays REACHABLE (15-45 s, neigh_reachable_time): the entries of hm
+    # each leaf learnt stay REACHABLE for this test. The next test makes
+    # leaf2's go STALE itself.
+    for leaf in leaves:
+        topotest.neigh_reachable_time(leaf, ms=600000, devs=[dev])
+    try:
+        hm_speaks(tgen, "leaf1")
+        state["hm"] = {"leaf1": False, "leaf2": True}
+        check_state()
+        hm_speaks(tgen, "leaf2")
+        state["hm"]["leaf2"] = False
+        check_state()
+        state["hm"] = {}
+    finally:
+        for leaf in leaves:
+            topotest.neigh_reachable_time(leaf, devs=[dev])
 
 
 SEND = "arp-nd-community/send"

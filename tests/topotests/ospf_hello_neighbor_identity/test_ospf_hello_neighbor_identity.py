@@ -211,8 +211,14 @@ def _iface_mac(node, ifname):
     return node.cmd("cat /sys/class/net/%s/address" % ifname).strip()
 
 
-def _ospfd_pid(router):
-    return router.cmd("pidof ospfd || true").strip()
+def _ospfd_alive(router):
+    # pidof would see every ospfd on the machine, the nodes share its PID
+    # namespace
+    ospfd = router.claim_locked_pidfile("/var/run/frr/ospfd.pid")
+    if ospfd is None:
+        return False
+    ospfd.close()
+    return True
 
 
 def _sync_peer_hello(r1, ifname):
@@ -704,6 +710,6 @@ def test_final_full_convergence():
         pytest.skip(tgen.errors)
     r1 = tgen.gears[R1]
     r2 = tgen.gears[R2]
-    assert _ospfd_pid(r1), "ospfd not running on r1"
-    assert _ospfd_pid(r2), "ospfd not running on r2"
+    assert _ospfd_alive(r1), "ospfd not running on r1"
+    assert _ospfd_alive(r2), "ospfd not running on r2"
     _expect_baseline()

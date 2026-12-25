@@ -92,6 +92,7 @@ def setup_module(mod):
     probe = tgen.gears["r2"].vtysh_cmd("show rpki aspa")
     if "Unknown command" in probe:
         rtrd_process.kill()
+        rtrd_process.wait()
         tgen.stop_topology()
         pytest.skip(
             "FRR was built against a librtr without ASPA support",
@@ -104,6 +105,7 @@ def teardown_module(mod):
 
     logger.info("r1: sending SIGTERM to rtrd RPKI server")
     rtrd_process.kill()
+    rtrd_process.wait()
 
     tgen.stop_topology()
 

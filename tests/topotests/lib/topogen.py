@@ -35,6 +35,7 @@ import platform
 import pwd
 import re
 import shlex
+import signal
 import subprocess
 import sys
 from collections import OrderedDict
@@ -44,6 +45,7 @@ import lib.topolog as topolog
 from lib.micronet import Commander
 from lib.micronet_compat import Mininet
 from lib.topolog import logger
+from munet.cleanup import zombie_children
 from munet.testing.util import pause_test
 
 from lib import topotest
@@ -509,15 +511,11 @@ class Topogen(object):
             logger.info(error)
             logger.info("Exception ignored: switch is already stopped")
 
-        # Reap any mutini/nsenter children left as zombies under this process.
-        while True:
-            try:
-                wpid, status = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                break
-            if wpid == 0:
-                break
-            logger.debug("stop_topology: reaped child pid %s status %s", wpid, status)
+        # Each child is reaped by its owner (the node, a Popen of the
+        # test), a zombie left here is one whose owner never waits
+        zombies = zombie_children()
+        if zombies:
+            logger.warning("stop_topology: zombie children: %s", zombies)
 
         if len(errors) > 0:
             logger.error(
@@ -689,6 +687,30 @@ class TopoGear(object):
         return self.net.cmd_raises(command, **kwargs)
 
     run = cmd
+
+    def claim_process(self, pid, program):
+        "See munet's Commander.claim_process(): pid, held, if it is ours."
+        return self.net.claim_process(pid, program)
+
+    def claim_pidfile(self, pidfile, program):
+        "See munet's Commander.claim_pidfile()."
+        return self.net.claim_pidfile(pidfile, program)
+
+    def claim_locked_pidfile(self, pidfile):
+        "See munet's Commander.claim_locked_pidfile(): an FRR daemon, held."
+        return self.net.claim_locked_pidfile(pidfile)
+
+    def signal_locked_pidfile(self, pidfile, sig):
+        "See munet's Commander.signal_locked_pidfile()."
+        return self.net.signal_locked_pidfile(pidfile, sig)
+
+    def signal_process(self, proc, sig):
+        "See munet's Commander.signal_process()."
+        return self.net.signal_process(proc, sig)
+
+    def signal_pidfile(self, pidfile, program, sig):
+        "See munet's Commander.signal_pidfile()."
+        return self.net.signal_pidfile(pidfile, program, sig)
 
     def popen(self, *params, **kwargs):
         """
@@ -1423,7 +1445,7 @@ class TopoExaBGP(TopoHost):
 
     def stop(self, wait=True, assertOnError=True):
         "Stop ExaBGP peer and kill the daemon"
-        self.run("kill `cat /var/run/exabgp/exabgp.pid`")
+        self.signal_pidfile("/var/run/exabgp/exabgp.pid", "exabgp", signal.SIGTERM)
         return ""
 
 
@@ -1462,7 +1484,7 @@ class TopoBMPCollector(TopoHost):
             )
 
     def stop(self):
-        self.run(f"kill $(cat {self.pid_file}")
+        self.signal_pidfile(self.pid_file, "bmpserver.py", signal.SIGTERM)
         return ""
 
 

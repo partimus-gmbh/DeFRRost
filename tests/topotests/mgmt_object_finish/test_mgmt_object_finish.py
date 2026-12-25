@@ -67,6 +67,7 @@ def be(tgen):
     assert _check_client_connected(r1) is None, "mgmtd_testc did not connect"
     yield p
     p.kill()
+    p.wait()
 
 
 def _edit(r1, op, xpath, data=None):

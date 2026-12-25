@@ -15,6 +15,7 @@ test_fpm_topo1.py: Testing FPM module
 """
 import os
 import re
+import signal
 import sys
 import pytest
 import json
@@ -168,9 +169,10 @@ def _fpm_listener_dump(router):
     except FileNotFoundError:
         pass
 
-    rc, _, err = router.net.cmd_status("kill -USR1 {}".format(pid), warn=False)
-    if rc:
-        logger.info("fpm_listener (pid {}) not signalled: {}".format(pid, err.strip()))
+    if not router.signal_process(
+        router.claim_process(pid, "fpm_listener"), signal.SIGUSR1
+    ):
+        logger.info("fpm_listener (pid {}) not signalled: it does not run".format(pid))
         return None
 
     for _ in range(20):

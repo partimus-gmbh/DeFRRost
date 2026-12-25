@@ -12,6 +12,7 @@ Topology, fixtures and helpers: irb_router_advertisement_source_common.py.
 """
 
 import os
+import signal
 import sys
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -141,12 +142,20 @@ def test_svi_deleted_and_back():
     expect(check_ra_oper, leaf1, 200, "not-bound", pending_withdrawals=2)
     cap = Capture(h2, H2DEV)
     # zebra stands still meanwhile and reads both kernel messages together
-    pid = leaf1.cmd_raises("cat /var/run/frr/zebra.pid").strip()
-    leaf1.cmd_raises(
-        "kill -STOP %s; printf 'link del vlan200\\n"
-        "link add link bridge name vlan200 index %s type vlan id 200\\n'"
-        " | ip -batch -; rc=$?; kill -CONT %s; exit $rc" % (pid, index, pid)
-    )
+    zebra = leaf1.claim_locked_pidfile("/var/run/frr/zebra.pid")
+    assert zebra is not None, "zebra does not run on leaf1"
+    try:
+        assert zebra.signal(signal.SIGSTOP), "zebra on leaf1 exited"
+        try:
+            leaf1.cmd_raises(
+                "printf 'link del vlan200\\n"
+                "link add link bridge name vlan200 index %s type vlan id 200\\n'"
+                " | ip -batch -" % index
+            )
+        finally:
+            zebra.signal(signal.SIGCONT)
+    finally:
+        zebra.close()
     assert leaf1.cmd_raises("cat /sys/class/net/vlan200/ifindex").strip() == index
     leaf1.cmd_raises("ip link set vlan200 address %s addrgenmode none" % any_mac(200))
     leaf1.cmd_raises("ip link set vlan200 master t10")

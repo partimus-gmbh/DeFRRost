@@ -74,6 +74,7 @@ from irb_ra_common import (
     ra_oper,
     ra_sent,
     ra_sent_to_all,
+    stop_zebra,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -142,17 +143,6 @@ def refused(leaf, ra, message, **kwargs):
 def ping6(host, target):
     out = host.run("ping -6 -c 1 -W 1 %s" % target)
     return None if " 0% packet loss" in out else out
-
-
-def stop_zebra(leaf):
-    "Stop zebra the orderly way (SIGTERM) and wait until it is gone."
-    pid = leaf.cmd_raises("cat /var/run/frr/zebra.pid").strip()
-    leaf.cmd_raises("kill -TERM %s" % pid)
-
-    def gone():
-        return None if leaf.run("kill -0 %s 2>&1" % pid).strip() else "zebra still runs"
-
-    expect(gone, count=60)
 
 
 def wait_sent(leaf, more):

@@ -21,6 +21,11 @@ import re
 import signal
 import errno
 
+sys.path.insert(
+    0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+)
+from munet.ownedproc import OwnedProcess, ns_identity, runs_program  # noqa: E402
+
 AFI_IPV4 = 1
 SAFI_UNICAST = 1
 
@@ -673,20 +678,18 @@ def str2ip(ip_str):
 
 
 def check_pid(pid):
-    if pid < 0:  # user input error
+    """Whether pid is a bgp_injector of our network namespace. A pidfile left
+    behind names a process on the whole machine once its own is reaped."""
+    netns = ns_identity(os.getpid())
+    proc = OwnedProcess.claim(
+        pid,
+        lambda p: ns_identity(p) == netns
+        and runs_program(p, os.path.basename(__file__)),
+    )
+    if proc is None:
         return False
-    if pid == 0:  # all processes
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError as err:
-        if err.errno == errno.EPERM:  # a process we were denied access to
-            return True
-        if err.errno == errno.ESRCH:  # No such process
-            return False
-        # should never happen
-        return False
+    proc.close()
+    return True
 
 
 def savepid():
@@ -911,7 +914,9 @@ if __name__ == "__main__":
 
     log("Starting BGP injector ")
 
-    CONFIG_FILENAME = os.path.join(sys.path[0], "bgp_injector.cfg")
+    CONFIG_FILENAME = os.path.join(
+        os.path.dirname(os.path.realpath(__file__)), "bgp_injector.cfg"
+    )
 
     log("Reading config file " + CONFIG_FILENAME)
 
