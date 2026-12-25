@@ -33,7 +33,9 @@ from lib.topolog import logger
 # Required to instantiate the topology builder class.
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
-TEST_VRF_DELETED = False
+
+# Interfaces in rX-bfd-cust1, per router (default: eth0)
+VRF_INTERFACES = {"r2": ["eth0", "eth1", "eth2"]}
 
 
 def build_topo(tgen):
@@ -70,31 +72,17 @@ def setup_module(mod):
 
     router_list = tgen.routers()
 
-    # check for zebra capability
-    for router in router_list.values():
-        if router.check_capability(TopoRouter.RD_ZEBRA, "--vrfwnetns") == False:
-            return pytest.skip(
-                "Skipping BFD Topo1 VRF NETNS feature. VRF NETNS backend not available on FRR"
+    for rname, router in router_list.items():
+        # create VRF rx-bfd-cust1 and put rx-eth0 (r2: eth0 to eth2) in it
+        vrf = "{}-bfd-cust1".format(rname)
+        router.net.cmd_raises("ip link add {} type vrf table 10".format(vrf))
+        router.net.cmd_raises("ip link set {} up".format(vrf))
+        for intf in VRF_INTERFACES.get(rname, ["eth0"]):
+            router.net.cmd_raises(
+                "ip link set {}-{} master {}".format(rname, intf, vrf)
             )
 
-    if os.system("ip netns list") != 0:
-        return pytest.skip(
-            "Skipping BFD Topo1 VRF NETNS Test. NETNS not available on System"
-        )
-
-    logger.info("Testing with VRF Namespace support")
-
     for rname, router in router_list.items():
-        # create VRF rx-bfd-cust1 and link rx-eth0 to rx-bfd-cust1
-        ns = "{}-bfd-cust1".format(rname)
-        router.net.add_netns(ns)
-        router.net.set_intf_netns(rname + "-eth0", ns, up=True)
-        if rname == "r2":
-            router.net.set_intf_netns(rname + "-eth1", ns, up=True)
-            router.net.set_intf_netns(rname + "-eth2", ns, up=True)
-
-    for rname, router in router_list.items():
-        router.use_netns_vrf()
         router.load_config(
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
@@ -113,18 +101,6 @@ def teardown_module(_mod):
     "Teardown the pytest environment"
     tgen = get_topogen()
 
-    # Move interfaces out of vrf namespace and delete the namespace
-    router_list = tgen.routers()
-    for rname, router in router_list.items():
-        if rname == "r2":
-            if not TEST_VRF_DELETED:
-                router.net.reset_intf_netns(rname + "-eth2")
-                router.net.reset_intf_netns(rname + "-eth1")
-                router.net.reset_intf_netns(rname + "-eth0")
-                router.net.delete_netns("{}-bfd-cust1".format(rname))
-        else:
-            router.net.reset_intf_netns(rname + "-eth0")
-            router.net.delete_netns("{}-bfd-cust1".format(rname))
     tgen.stop_topology()
 
 
@@ -268,8 +244,6 @@ def test_bgp_fast_reconvergence():
 
 def test_vrf_disable_does_not_affect_same_peer_in_default_vrf():
     """A user-VRF down notification must not reset an identical default peer."""
-    global TEST_VRF_DELETED
-
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -304,8 +278,11 @@ def test_vrf_disable_does_not_affect_same_peer_in_default_vrf():
     # Removing the VRF generates a BFD down notification for this peer. The
     # default-VRF peer has the same source and destination addresses, so the
     # notification must retain its VRF context.
-    r2.net.delete_netns("r2-bfd-cust1")
-    TEST_VRF_DELETED = True
+    # The VRF's interfaces go first: released into the default VRF,
+    # r2-eth0 would share its address with r2-eth3.
+    for intf in VRF_INTERFACES["r2"]:
+        r2.net.cmd_raises("ip link del r2-{}".format(intf))
+    r2.net.cmd_raises("ip link del r2-bfd-cust1")
 
     def vrf_bfd_down():
         peers = r2.vtysh_cmd("show bfd peers json", isjson=True)

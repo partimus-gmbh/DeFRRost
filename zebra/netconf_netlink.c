@@ -10,7 +10,6 @@
 
 #ifdef HAVE_NETLINK /* Netlink OSes only */
 
-#include <ns.h>
 
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
@@ -35,17 +34,15 @@ static struct rtattr *netconf_rta(struct netconfmsg *ncm)
  * Handle netconf update about a single interface: create dplane
  * context, and enqueue for processing in the main zebra pthread.
  */
-static int
-netlink_netconf_dplane_update(ns_id_t ns_id, afi_t afi, ifindex_t ifindex,
-			      enum dplane_netconf_status_e mpls_on,
-			      enum dplane_netconf_status_e mcast_on,
-			      enum dplane_netconf_status_e linkdown_on)
+static int netlink_netconf_dplane_update(afi_t afi, ifindex_t ifindex,
+					 enum dplane_netconf_status_e mpls_on,
+					 enum dplane_netconf_status_e mcast_on,
+					 enum dplane_netconf_status_e linkdown_on)
 {
 	struct zebra_dplane_ctx *ctx;
 
 	ctx = dplane_ctx_alloc();
 	dplane_ctx_set_op(ctx, DPLANE_OP_INTF_NETCONFIG);
-	dplane_ctx_set_ns_id(ctx, ns_id);
 	dplane_ctx_set_afi(ctx, afi);
 	dplane_ctx_set_ifindex(ctx, ifindex);
 
@@ -62,7 +59,7 @@ netlink_netconf_dplane_update(ns_id_t ns_id, afi_t afi, ifindex_t ifindex,
 /*
  * Parse and process an incoming netlink netconf update.
  */
-int netlink_netconf_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+int netlink_netconf_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct netconfmsg *ncm;
 	struct rtattr *tb[NETCONFA_MAX + 1] = {};
@@ -143,8 +140,7 @@ int netlink_netconf_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void 
 			__func__, ifindex, mpls_on, mcast_on, linkdown_on);
 
 	/* Create a dplane context and pass it along for processing */
-	netlink_netconf_dplane_update(ns_id, afi, ifindex, mpls_on, mcast_on,
-				      linkdown_on);
+	netlink_netconf_dplane_update(afi, ifindex, mpls_on, mcast_on, linkdown_on);
 
 	return 0;
 }

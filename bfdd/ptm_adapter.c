@@ -720,7 +720,7 @@ static void bfdd_sessions_enable_interface(struct interface *ifp)
 			continue;
 
 		/* If Interface matches vrfname, then bypass iface check */
-		if (vrf_is_backend_netns() || strcmp(ifp->name, vrf->name)) {
+		if (strcmp(ifp->name, vrf->name)) {
 			/* Interface name mismatch. */
 			if (bs->key.ifname[0] &&
 			    strcmp(ifp->name, bs->key.ifname))

@@ -276,10 +276,9 @@ static void resolver_cb_literal(struct event *t)
 	callback(query, NULL, 1, &query->literal_addr);
 }
 
-void resolver_resolve(struct resolver_query *query, int af, vrf_id_t vrf_id,
-		      const char *hostname,
-		      void (*callback)(struct resolver_query *, const char *,
-				       int, union sockunion *))
+void resolver_resolve(struct resolver_query *query, int af, const char *hostname,
+		      void (*callback)(struct resolver_query *, const char *, int,
+				       union sockunion *))
 {
 	int ret;
 #if (ARES_VERSION >= 0x011c00)
@@ -322,35 +321,12 @@ void resolver_resolve(struct resolver_query *query, int af, vrf_id_t vrf_id,
 	if (resolver_debug)
 		zlog_debug("[%p] Resolving '%s'", query, hostname);
 
-	ret = vrf_switch_to_netns(vrf_id);
-	if (ret < 0) {
-		void (*cb)(struct resolver_query *query, const char *errstr,
-			   int numaddrs, union sockunion *addr);
-		const char *errstr;
-
-		errstr = safe_strerror(errno);
-		flog_err_sys(EC_LIB_SOCKET, "%s: Can't switch to VRF %u (%s)",
-			     __func__, vrf_id, errstr);
-
-		/* Call callback with error to prevent blocking retries */
-		cb = query->callback;
-		query->callback = NULL;
-		if (cb)
-			cb(query, errstr, -1, NULL);
-		return;
-	}
-
 #if (ARES_VERSION >= 0x011c00)
 	ares_getaddrinfo(state.channel, hostname, NULL, &hints, ares_address_cb,
 			 query);
 #else
 	ares_gethostbyname(state.channel, hostname, af, ares_address_cb, query);
 #endif
-	ret = vrf_switchback_to_initial();
-	if (ret < 0)
-		flog_err_sys(EC_LIB_SOCKET,
-			     "%s: Can't switchback from VRF %u (%s)", __func__,
-			     vrf_id, safe_strerror(errno));
 	resolver_update_timeouts(&state);
 }
 

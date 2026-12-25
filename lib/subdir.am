@@ -82,7 +82,6 @@ lib_libfrr_la_SOURCES = \
 	lib/netlink_parser.c \
 	lib/network.c \
 	lib/nexthop.c \
-	lib/netns.c \
 	lib/nexthop_group.c \
 	lib/northbound.c \
 	lib/northbound_cli.c \
@@ -277,7 +276,6 @@ nobase_pkginclude_HEADERS += \
 	lib/northbound.h \
 	lib/northbound_cli.h \
 	lib/northbound_db.h \
-	lib/ns.h \
 	lib/openbsd-queue.h \
 	lib/openbsd-tree.h \
 	lib/plist.h \

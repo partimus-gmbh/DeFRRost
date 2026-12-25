@@ -37,8 +37,6 @@ uint32_t zebra_dplane_get_work_limit(void);
 
 /* Key netlink info from zebra ns */
 struct zebra_dplane_info {
-	ns_id_t ns_id;
-
 #if defined(HAVE_NETLINK)
 	int sock;
 	int seq;
@@ -51,8 +49,6 @@ static inline void
 zebra_dplane_info_from_zns(struct zebra_dplane_info *zns_info,
 			   const struct zebra_ns *zns, bool is_cmd)
 {
-	zns_info->ns_id = zns->ns_id;
-
 #if defined(HAVE_NETLINK)
 	zns_info->is_cmd = is_cmd;
 	if (is_cmd) {
@@ -441,10 +437,7 @@ const struct zebra_l2info_gre *
 dplane_ctx_get_ifp_gre_info(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_ifp_zltype(struct zebra_dplane_ctx *ctx,
 			       enum zebra_link_type zlt);
-enum zebra_link_type
-dplane_ctx_get_ifp_zltype(const struct zebra_dplane_ctx *ctx);
-void dplane_ctx_set_ifp_link_nsid(struct zebra_dplane_ctx *ctx, ns_id_t ns_id);
-ns_id_t dplane_ctx_get_ifp_link_nsid(const struct zebra_dplane_ctx *ctx);
+enum zebra_link_type dplane_ctx_get_ifp_zltype(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_ifp_desc(struct zebra_dplane_ctx *ctx, const char *desc);
 char *dplane_ctx_get_ifp_desc(struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_ifp_mtu(struct zebra_dplane_ctx *ctx, uint32_t mtu);
@@ -550,8 +543,6 @@ void dplane_ctx_set_vrf(struct zebra_dplane_ctx *ctx, vrf_id_t vrf);
 vrf_id_t dplane_ctx_get_vrf(const struct zebra_dplane_ctx *ctx);
 
 /* In some paths we have only a namespace id */
-void dplane_ctx_set_ns_id(struct zebra_dplane_ctx *ctx, ns_id_t nsid);
-ns_id_t dplane_ctx_get_ns_id(const struct zebra_dplane_ctx *ctx);
 
 bool dplane_ctx_is_from_notif(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_notif_provider(struct zebra_dplane_ctx *ctx,
@@ -1121,8 +1112,7 @@ dplane_tc_filter_update(struct zebra_tc_filter *filter);
  * message type is translated into a generic dplane_tc_qdisc_notify_e
  * by the dplane decoder before this is called.
  */
-enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(ns_id_t ns_id,
-							enum dplane_tc_qdisc_notify_e notify_type,
+enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(enum dplane_tc_qdisc_notify_e notify_type,
 							bool startup, int kind, ifindex_t ifindex,
 							uint32_t major_handle);
 
@@ -1133,8 +1123,8 @@ enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(ns_id_t ns_id,
  * by the dplane decoder before this is called.
  */
 enum zebra_dplane_result
-dplane_tunnel_notify_enqueue(ns_id_t ns_id, enum dplane_tunnel_notify_e notify_type, bool startup,
-			     uint8_t family, ifindex_t ifindex, vni_t vni_start, vni_t vni_end,
+dplane_tunnel_notify_enqueue(enum dplane_tunnel_notify_e notify_type, bool startup, uint8_t family,
+			     ifindex_t ifindex, vni_t vni_start, vni_t vni_end,
 			     const struct in_addr *mcast_grp, const struct in6_addr *mcast_grp6);
 
 /*
@@ -1244,8 +1234,7 @@ dplane_gre_set(struct interface *ifp, struct interface *ifp_link,
 /*
  * Enqueue an SRv6 encap source address set
  */
-enum zebra_dplane_result
-dplane_srv6_encap_srcaddr_set(const struct in6_addr *addr, ns_id_t ns_id);
+enum zebra_dplane_result dplane_srv6_encap_srcaddr_set(const struct in6_addr *addr);
 
 /*
  * Enqueue EVPN FDB read requests for the dataplane.
@@ -1510,8 +1499,7 @@ void zebra_dplane_install_plug(void);
 void zebra_dplane_install_unplug(void);
 #endif
 
-void zebra_dplane_startup_stage(ns_id_t ns_id,
-				enum zebra_dplane_startup_notifications spot);
+void zebra_dplane_startup_stage(enum zebra_dplane_startup_notifications spot);
 
 enum zebra_dplane_startup_notifications
 dplane_ctx_get_startup_spot(struct zebra_dplane_ctx *ctx);

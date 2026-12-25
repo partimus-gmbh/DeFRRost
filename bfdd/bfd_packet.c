@@ -1274,12 +1274,9 @@ void bfd_recv_cb(struct event *t)
 	}
 
 	/*
-	 * With netns backend, we have a separate socket in each VRF. It means
-	 * that bvrf here is correct and we believe the bvrf->vrf->vrf_id.
-	 * With VRF-lite backend, we have a single socket in the default VRF.
-	 * It means that we can't believe the bvrf->vrf->vrf_id. But in
-	 * VRF-lite, the ifindex is globally unique, so we can retrieve the
-	 * correct vrf_id from the interface.
+	 * A socket in the default VRF receives the packets of all VRFs, so
+	 * bvrf->vrf->vrf_id may be wrong. The ifindex is unique across VRFs,
+	 * so the interface has the correct vrf_id.
 	 */
 	vrfid = bvrf->vrf->vrf_id;
 	if (ifindex) {
@@ -2005,9 +2002,8 @@ int bp_peer_socket(const struct bfd_session *bs)
 
 	if (bs->key.ifname[0])
 		device_to_bind = (const char *)bs->key.ifname;
-	else if ((!vrf_is_backend_netns() && bs->vrf->vrf_id != VRF_DEFAULT)
-		 || ((CHECK_FLAG(bs->flags, BFD_SESS_FLAG_MH)
-		      && bs->key.vrfname[0])))
+	else if (bs->vrf->vrf_id != VRF_DEFAULT ||
+		 (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_MH) && bs->key.vrfname[0]))
 		device_to_bind = (const char *)bs->key.vrfname;
 
 	frr_with_privs(&bglobal.bfdd_privs) {
@@ -2075,9 +2071,8 @@ int bp_peer_socketv6(const struct bfd_session *bs)
 
 	if (bs->key.ifname[0])
 		device_to_bind = (const char *)bs->key.ifname;
-	else if ((!vrf_is_backend_netns() && bs->vrf->vrf_id != VRF_DEFAULT)
-		 || ((CHECK_FLAG(bs->flags, BFD_SESS_FLAG_MH)
-		      && bs->key.vrfname[0])))
+	else if (bs->vrf->vrf_id != VRF_DEFAULT ||
+		 (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_MH) && bs->key.vrfname[0]))
 		device_to_bind = (const char *)bs->key.vrfname;
 
 	frr_with_privs(&bglobal.bfdd_privs) {

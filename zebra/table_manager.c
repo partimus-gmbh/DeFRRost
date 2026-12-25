@@ -44,8 +44,8 @@ void table_manager_enable(struct zebra_vrf *zvrf)
 
 	if (zvrf->tbl_mgr)
 		return;
-	if (!vrf_is_backend_netns()
-	    && strcmp(zvrf_name(zvrf), VRF_DEFAULT_NAME)) {
+	/* All VRFs share the default VRF's table manager. */
+	if (strcmp(zvrf_name(zvrf), VRF_DEFAULT_NAME)) {
 		struct zebra_vrf *def = zebra_vrf_lookup_by_id(VRF_DEFAULT);
 
 		zvrf->tbl_mgr = def->tbl_mgr;
@@ -224,7 +224,7 @@ int release_daemon_table_chunks(struct zserv *client)
 
 		if (!zvrf)
 			continue;
-		if (!vrf_is_backend_netns() && vrf->vrf_id != VRF_DEFAULT)
+		if (vrf->vrf_id != VRF_DEFAULT)
 			continue;
 		for (ALL_LIST_ELEMENTS_RO(zvrf->tbl_mgr->lc_list, node, tmc)) {
 			if (tmc->proto == proto && tmc->instance == instance) {
@@ -254,8 +254,7 @@ void table_manager_disable(struct zebra_vrf *zvrf)
 {
 	if (!zvrf->tbl_mgr)
 		return;
-	if (!vrf_is_backend_netns()
-	    && strcmp(zvrf_name(zvrf), VRF_DEFAULT_NAME)) {
+	if (strcmp(zvrf_name(zvrf), VRF_DEFAULT_NAME)) {
 		zvrf->tbl_mgr = NULL;
 		return;
 	}

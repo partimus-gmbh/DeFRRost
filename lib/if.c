@@ -281,12 +281,8 @@ static void if_update_state_remove(struct interface *ifp)
 	if (!if_notify_oper_changes || ifp->name[0] == 0)
 		return;
 
-	if (vrf_is_backend_netns())
-		nb_op_update_delete_pathf(NULL, "/frr-interface:lib/interface[name=\"%s:%s\"]/state",
-					  ifp->vrf->name, ifp->name);
-	else
-		nb_op_update_delete_pathf(NULL, "/frr-interface:lib/interface[name=\"%s\"]/state",
-					  ifp->name);
+	nb_op_update_delete_pathf(NULL, "/frr-interface:lib/interface[name=\"%s\"]/state",
+				  ifp->name);
 	if (ifp->state) {
 		lyd_free_all(ifp->state);
 		ifp->state = NULL;
@@ -298,14 +294,8 @@ static void if_update_state_add(struct interface *ifp)
 	if (!if_notify_oper_changes || ifp->name[0] == 0)
 		return;
 
-	if (vrf_is_backend_netns())
-		ifp->state = nb_op_update_pathf(NULL,
-						"/frr-interface:lib/interface[name=\"%s:%s\"]/state",
-						NULL, ifp->vrf->name, ifp->name);
-	else
-		ifp->state = nb_op_update_pathf(NULL,
-						"/frr-interface:lib/interface[name=\"%s\"]/state",
-						NULL, ifp->name);
+	ifp->state = nb_op_update_pathf(NULL, "/frr-interface:lib/interface[name=\"%s\"]/state",
+					NULL, ifp->name);
 }
 
 static struct interface *if_create_name(const char *name, struct vrf *vrf)
@@ -413,13 +403,8 @@ static struct interface *if_lookup_by_ifindex(ifindex_t ifindex,
 /* Interface existence check by index. */
 struct interface *if_lookup_by_index(ifindex_t ifindex, vrf_id_t vrf_id)
 {
-	switch (vrf_get_backend()) {
-	case VRF_BACKEND_NETNS:
-		return(if_lookup_by_ifindex(ifindex, vrf_id));
-	case VRF_BACKEND_VRF_LITE:
-		return(if_lookup_by_index_all_vrf(ifindex));
-	}
-	return NULL;
+	/* ifindexes are unique across VRFs */
+	return if_lookup_by_index_all_vrf(ifindex);
 }
 
 /* Interface existence check by index. */
@@ -498,7 +483,7 @@ struct interface *if_lookup_by_name_vrf(const char *name, struct vrf *vrf)
 	return RB_FIND(if_name_head, &vrf->ifaces_by_name, &if_tmp);
 }
 
-static struct interface *if_lookup_by_name_all_vrf(const char *name)
+struct interface *if_lookup_by_name_all_vrf(const char *name)
 {
 	struct vrf *vrf;
 	struct interface *ifp;
@@ -679,43 +664,22 @@ struct interface *if_get_vrf_loopback(vrf_id_t vrf_id)
 struct interface *if_get_by_name(const char *name, vrf_id_t vrf_id,
 				 const char *vrf_name)
 {
-	struct interface *ifp = NULL;
-	struct vrf *vrf = NULL;
+	struct interface *ifp;
+	struct vrf *vrf;
 
-	switch (vrf_get_backend()) {
-	case VRF_BACKEND_NETNS:
-		vrf = vrf_get(vrf_id, vrf_name);
-		assert(vrf);
+	ifp = if_lookup_by_name_all_vrf(name);
+	if (ifp) {
+		/* If it came from the kernel or by way of zclient,
+		 * believe it and update the ifp accordingly.
+		 */
+		if (ifp->vrf->vrf_id != vrf_id && vrf_id != VRF_UNKNOWN)
+			if_update_to_new_vrf(ifp, vrf_id);
 
-		ifp = if_lookup_by_name_vrf(name, vrf);
-		if (ifp) {
-			/* If it came from the kernel or by way of zclient,
-			 * believe it and update the ifp accordingly.
-			 */
-			if (ifp->vrf->vrf_id != vrf_id && vrf_id != VRF_UNKNOWN)
-				if_update_to_new_vrf(ifp, vrf_id);
-
-			return ifp;
-		}
-
-		break;
-	case VRF_BACKEND_VRF_LITE:
-		ifp = if_lookup_by_name_all_vrf(name);
-		if (ifp) {
-			/* If it came from the kernel or by way of zclient,
-			 * believe it and update the ifp accordingly.
-			 */
-			if (ifp->vrf->vrf_id != vrf_id && vrf_id != VRF_UNKNOWN)
-				if_update_to_new_vrf(ifp, vrf_id);
-
-			return ifp;
-		}
-
-		vrf = vrf_get(vrf_id, vrf_name);
-		assert(vrf);
-
-		break;
+		return ifp;
 	}
+
+	vrf = vrf_get(vrf_id, vrf_name);
+	assert(vrf);
 
 	return if_create_name(name, vrf);
 }
@@ -1256,25 +1220,6 @@ void if_link_params_free(struct interface *ifp)
 
 /* ----------- CLI commands ----------- */
 
-/* Guess the VRF of an interface. */
-static int vrfname_by_ifname(const char *ifname, const char **vrfname)
-{
-	struct vrf *vrf;
-	struct interface *ifp;
-	int count = 0;
-
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		FOR_ALL_INTERFACES (vrf, ifp) {
-			if (strmatch(ifp->name, ifname)) {
-				*vrfname = vrf->name;
-				count++;
-			}
-		}
-	}
-
-	return count;
-}
-
 /*
  * XPath: /frr-interface:lib/interface
  */
@@ -1287,28 +1232,9 @@ DEFPY_YANG_NOSH (interface,
 {
 	char xpath_list[XPATH_MAXLEN];
 	struct interface *ifp;
-	struct vrf *vrf;
-	int ret, count;
+	int ret;
 
-	if (vrf_is_backend_netns()) {
-		/*
-		 * For backward compatibility, if the VRF name is not specified
-		 * and there is exactly one interface with this name in the
-		 * system, use its VRF. Otherwise fallback to the default VRF.
-		 */
-		if (!vrf_name) {
-			count = vrfname_by_ifname(ifname, &vrf_name);
-			if (count != 1)
-				vrf_name = VRF_DEFAULT_NAME;
-		}
-
-		snprintf(xpath_list, XPATH_MAXLEN,
-			 "/frr-interface:lib/interface[name='%s:%s']", vrf_name,
-			 ifname);
-	} else {
-		snprintf(xpath_list, XPATH_MAXLEN,
-			 "/frr-interface:lib/interface[name='%s']", ifname);
-	}
+	snprintf(xpath_list, XPATH_MAXLEN, "/frr-interface:lib/interface[name='%s']", ifname);
 
 	nb_cli_enqueue_change(vty, ".", NB_OP_CREATE, NULL);
 	ret = nb_cli_apply_changes_clear_pending(vty, "%s", xpath_list);
@@ -1321,15 +1247,7 @@ DEFPY_YANG_NOSH (interface,
 		 * all interface-level commands are converted to the new
 		 * northbound model.
 		 */
-		if (vrf_is_backend_netns()) {
-			vrf = vrf_lookup_by_name(vrf_name);
-			if (vrf)
-				ifp = if_lookup_by_name_vrf(ifname, vrf);
-			else
-				ifp = NULL;
-		} else {
-			ifp = if_lookup_by_name_all_vrf(ifname);
-		}
+		ifp = if_lookup_by_name_all_vrf(ifname);
 		if (ifp)
 			VTY_PUSH_CONTEXT(INTERFACE_NODE, ifp);
 	}
@@ -1346,72 +1264,19 @@ DEFPY_YANG (no_interface,
        VRF_CMD_HELP_STR)
 {
 	char xpath_list[XPATH_MAXLEN];
-	int count;
 
-	if (vrf_is_backend_netns()) {
-		/*
-		 * For backward compatibility, if the VRF name is not specified
-		 * and there is exactly one interface with this name in the
-		 * system, use its VRF. Otherwise fallback to the default VRF.
-		 */
-		if (!vrf_name) {
-			count = vrfname_by_ifname(ifname, &vrf_name);
-			if (count != 1)
-				vrf_name = VRF_DEFAULT_NAME;
-		}
-
-		snprintf(xpath_list, XPATH_MAXLEN,
-			 "/frr-interface:lib/interface[name='%s:%s']", vrf_name,
-			 ifname);
-	} else {
-		snprintf(xpath_list, XPATH_MAXLEN,
-			 "/frr-interface:lib/interface[name='%s']", ifname);
-	}
+	snprintf(xpath_list, XPATH_MAXLEN, "/frr-interface:lib/interface[name='%s']", ifname);
 
 	nb_cli_enqueue_change(vty, ".", NB_OP_DESTROY, NULL);
 
 	return nb_cli_apply_changes(vty, "%s", xpath_list);
 }
 
-static void netns_ifname_split(const char *xpath, char *ifname, char *vrfname)
-{
-	const char *delim;
-	int len;
-
-	assert(vrf_is_backend_netns());
-
-	delim = strchr(xpath, ':');
-	assert(delim);
-
-	len = delim - xpath;
-	memcpy(vrfname, xpath, len);
-	vrfname[len] = 0;
-
-	strlcpy(ifname, delim + 1, XPATH_MAXLEN);
-}
-
 static void cli_show_interface(struct vty *vty, const struct lyd_node *dnode,
 			       bool show_defaults)
 {
 	vty_out(vty, "!\n");
-
-	if (vrf_is_backend_netns()) {
-		char ifname[XPATH_MAXLEN];
-		char vrfname[XPATH_MAXLEN];
-
-		netns_ifname_split(yang_dnode_get_string(dnode, "name"),
-				   ifname, vrfname);
-
-		vty_out(vty, "interface %s", ifname);
-		if (!strmatch(vrfname, VRF_DEFAULT_NAME))
-			vty_out(vty, " vrf %s", vrfname);
-	} else {
-		const char *ifname = yang_dnode_get_string(dnode, "name");
-
-		vty_out(vty, "interface %s", ifname);
-	}
-
-	vty_out(vty, "\n");
+	vty_out(vty, "interface %s\n", yang_dnode_get_string(dnode, "name"));
 }
 
 static void cli_show_interface_end(struct vty *vty,
@@ -1432,12 +1297,7 @@ static int cli_cmp_interface(const struct lyd_node *dnode1,
 void if_vty_config_start(struct vty *vty, struct interface *ifp)
 {
 	vty_frame(vty, "!\n");
-	vty_frame(vty, "interface %s", ifp->name);
-
-	if (vrf_is_backend_netns() && strcmp(ifp->vrf->name, VRF_DEFAULT_NAME))
-		vty_frame(vty, " vrf %s", ifp->vrf->name);
-
-	vty_frame(vty, "\n");
+	vty_frame(vty, "interface %s\n", ifp->name);
 }
 
 void if_vty_config_end(struct vty *vty)
@@ -1559,49 +1419,17 @@ static int lib_interface_create(struct nb_cb_create_args *args)
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		if (vrf_is_backend_netns()) {
-			char ifname_ns[XPATH_MAXLEN];
-			char vrfname_ns[XPATH_MAXLEN];
-
-			netns_ifname_split(ifname, ifname_ns, vrfname_ns);
-
-			if (strlen(ifname_ns) > 16) {
-				snprintf(
-					args->errmsg, args->errmsg_len,
-					"Maximum interface name length is 16 characters");
-				return NB_ERR_VALIDATION;
-			}
-			if (strlen(vrfname_ns) > 36) {
-				snprintf(
-					args->errmsg, args->errmsg_len,
-					"Maximum VRF name length is 36 characters");
-				return NB_ERR_VALIDATION;
-			}
-		} else {
-			if (strlen(ifname) > 16) {
-				snprintf(
-					args->errmsg, args->errmsg_len,
-					"Maximum interface name length is 16 characters");
-				return NB_ERR_VALIDATION;
-			}
+		if (strlen(ifname) > 16) {
+			snprintf(args->errmsg, args->errmsg_len,
+				 "Maximum interface name length is 16 characters");
+			return NB_ERR_VALIDATION;
 		}
 		break;
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
 	case NB_EV_APPLY:
-		if (vrf_is_backend_netns()) {
-			char ifname_ns[XPATH_MAXLEN];
-			char vrfname_ns[XPATH_MAXLEN];
-
-			netns_ifname_split(ifname, ifname_ns, vrfname_ns);
-
-			ifp = if_get_by_name(ifname_ns, VRF_UNKNOWN,
-					     vrfname_ns);
-		} else {
-			ifp = if_get_by_name(ifname, VRF_UNKNOWN,
-					     VRF_DEFAULT_NAME);
-		}
+		ifp = if_get_by_name(ifname, VRF_UNKNOWN, VRF_DEFAULT_NAME);
 
 		if (!ifp) {
 			snprintf(args->errmsg, args->errmsg_len, "failed to create interface '%s'",
@@ -1682,12 +1510,7 @@ static int lib_interface_get_keys(struct nb_cb_get_keys_args *args)
 
 	args->keys->num = 1;
 
-	if (vrf_is_backend_netns())
-		snprintf(args->keys->key[0], sizeof(args->keys->key[0]),
-			 "%s:%s", ifp->vrf->name, ifp->name);
-	else
-		snprintf(args->keys->key[0], sizeof(args->keys->key[0]), "%s",
-			 ifp->name);
+	snprintf(args->keys->key[0], sizeof(args->keys->key[0]), "%s", ifp->name);
 
 	return NB_OK;
 }
@@ -1695,19 +1518,7 @@ static int lib_interface_get_keys(struct nb_cb_get_keys_args *args)
 static const void *
 lib_interface_lookup_entry(struct nb_cb_lookup_entry_args *args)
 {
-	if (vrf_is_backend_netns()) {
-		char ifname[XPATH_MAXLEN];
-		char vrfname[XPATH_MAXLEN];
-		struct vrf *vrf;
-
-		netns_ifname_split(args->keys->key[0], ifname, vrfname);
-
-		vrf = vrf_lookup_by_name(vrfname);
-
-		return vrf ? if_lookup_by_name(ifname, vrf->vrf_id) : NULL;
-	} else {
-		return if_lookup_by_name_all_vrf(args->keys->key[0]);
-	}
+	return if_lookup_by_name_all_vrf(args->keys->key[0]);
 }
 
 /*

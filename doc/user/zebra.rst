@@ -50,20 +50,6 @@ Besides the common invocation options (:ref:`common-invocation-options`), the
    force zebra to limit the maximum ecmp allowed to X.  This number
    is bounded by what you compiled FRR with as the maximum number.
 
-.. option:: -n, --vrfwnetns
-
-   .. deprecated:: 10.3
-      Use the global :ref:`-w / --vrfwnetns <common-invocation-options>`
-      option instead, which applies to all daemons uniformly.
-
-   When *Zebra* starts with this option, the VRF backend is based on Linux
-   network namespaces. That implies that all network namespaces discovered by
-   ZEBRA will create an associated VRF. The other daemons will operate on the VRF
-   defined by *Zebra*, as usual. If this option is specified when running
-   *Zebra*, one must also specify the same option for *mgmtd*.
-
-   .. seealso:: :ref:`zebra-vrf`, :ref:`common-invocation-options`
-
 .. option:: -z <path_to_socket>, --socket <path_to_socket>
 
    If this option is supplied on the cli, the path to the zebra
@@ -535,10 +521,8 @@ interfaces can be configured by entering in interface configuration mode
 configures the VRF an interface belongs to. FRR simply uses whatever is
 provided by the OS.
 
-A VRF backend mode is chosen when running *Zebra*.
-
-If no option is chosen, then the *Linux VRF* implementation as references in
-https://www.kernel.org/doc/Documentation/networking/vrf.txt will be mapped over
+The *Linux VRF* implementation as described in
+https://www.kernel.org/doc/Documentation/networking/vrf.txt is mapped over
 the *Zebra* VRF. The routing table associated to that VRF is a Linux table
 identifier located in the same *Linux network namespace* where *Zebra* started.
 Please note when using the *Linux VRF* routing table it is expected that a
@@ -550,39 +534,21 @@ to find the next route table to use to look for a route match.  As such if
 your VRF table does not have a default blackhole route with a high metric
 VRF route lookup will leave the table specified by the VRF, which is undesirable.
 
-If the :ref:`-w <common-invocation-options>` option is chosen, then the *Linux network namespace* will
-be mapped over the *Zebra* VRF. That implies that *Zebra* is able to configure
-several *Linux network namespaces*.  The routing table associated to that VRF
-is the whole routing tables located in that namespace. For instance, this mode
-matches OpenStack Network Namespaces. It matches also OpenFastPath. The default
-behavior remains Linux VRF which is supported by the Linux kernel community,
-see https://www.kernel.org/doc/Documentation/networking/vrf.txt.
-
-Because of that difference, there are some subtle differences when running some
-commands in relationship to VRF. Here is an extract of some of those commands:
+Some commands in relationship to VRF:
 
 .. clicmd:: vrf VRF
 
    This command is available on configuration mode. By default, above command
-   permits accessing the VRF configuration mode. This mode is available for
-   both VRFs. It is to be noted that *Zebra* does not create Linux VRF.
+   permits accessing the VRF configuration mode. It is to be noted that
+   *Zebra* does not create Linux VRF.
    The network administrator can however decide to provision this command in
    configuration file to provide more clarity about the intended configuration.
 
 .. clicmd:: show ip route vrf VRF
 
-   The show command permits dumping the routing table associated to the VRF. If
-   *Zebra* is launched with default settings, this will be the ``TABLENO`` of
-   the VRF configured on the kernel, thanks to information provided in
-   https://www.kernel.org/doc/Documentation/networking/vrf.txt. If *Zebra* is
-   launched with :ref:`-w <common-invocation-options>` option, this will be the default routing table of
-   the *Linux network namespace* ``VRF``.
-
-.. clicmd:: show ip route vrf VRF table TABLENO
-
-   The show command is only available with :ref:`-w <common-invocation-options>` option. This command
-   will dump the routing table ``TABLENO`` of the *Linux network namespace*
-   ``VRF``.
+   The show command permits dumping the routing table associated to the VRF:
+   the ``TABLENO`` of the VRF configured on the kernel, thanks to information
+   provided in https://www.kernel.org/doc/Documentation/networking/vrf.txt.
 
 .. clicmd:: show ip route vrf VRF tables
 
@@ -1829,12 +1795,9 @@ zebra Terminal Mode Commands
    total number of route nodes in the table.  Which will be higher than
    the actual number of routes that are held.
 
-.. clicmd:: show nexthop-group rib [ID] [vrf NAME] [singleton [ip|ip6]] [type] [json [brief]]
+.. clicmd:: show nexthop-group rib [ID] [singleton [ip|ip6]] [type] [json [brief]]
 
-   Display nexthop groups created by zebra.  The [vrf NAME] option
-   is only meaningful if you have started zebra with the --vrfwnetns
-   option as that nexthop groups are per namespace in linux.
-   If you specify singleton you would like to see the singleton
+   Display nexthop groups created by zebra.  If you specify singleton you would like to see the singleton
    nexthop groups that do have an afi. [type] allows you to filter those
    only coming from a specific NHG type (protocol).  A nexthop group
    that has `Initial Delay`, means that this nexthop group entry

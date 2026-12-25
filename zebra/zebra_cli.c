@@ -2756,21 +2756,19 @@ DEFPY_YANG (ip_table_range, ip_table_range_cmd,
 		if (vty->node == CONFIG_NODE) {
 			start_node =
 				yang_dnode_getf(vty->candidate_config->dnode,
-						"/frr-vrf:lib/vrf[name='%s']/frr-zebra:zebra/netns/table-range/start",
+						"/frr-vrf:lib/vrf[name='%s']/frr-zebra:zebra/table-range/start",
 						VRF_DEFAULT_NAME);
 			end_node =
 				yang_dnode_getf(vty->candidate_config->dnode,
-						"/frr-vrf:lib/vrf[name='%s']/frr-zebra:zebra/netns/table-range/end",
+						"/frr-vrf:lib/vrf[name='%s']/frr-zebra:zebra/table-range/end",
 						VRF_DEFAULT_NAME);
 		} else {
-			start_node =
-				yang_dnode_getf(vty->candidate_config->dnode,
-						"%s/frr-zebra:zebra/netns/table-range/start",
-						VTY_CURR_XPATH);
-			end_node =
-				yang_dnode_getf(vty->candidate_config->dnode,
-						"%s/frr-zebra:zebra/netns/table-range/end",
-						VTY_CURR_XPATH);
+			start_node = yang_dnode_getf(vty->candidate_config->dnode,
+						     "%s/frr-zebra:zebra/table-range/start",
+						     VTY_CURR_XPATH);
+			end_node = yang_dnode_getf(vty->candidate_config->dnode,
+						   "%s/frr-zebra:zebra/table-range/end",
+						   VTY_CURR_XPATH);
 		}
 
 		if (start_node && end_node) {
@@ -2785,17 +2783,13 @@ DEFPY_YANG (ip_table_range, ip_table_range_cmd,
 			}
 		}
 
-		nb_cli_enqueue_change(vty, "./frr-zebra:zebra/netns/table-range",
-				      NB_OP_CREATE, NULL);
-		nb_cli_enqueue_change(vty,
-				      "./frr-zebra:zebra/netns/table-range/start",
-				      NB_OP_MODIFY, start_str);
-		nb_cli_enqueue_change(vty,
-				      "./frr-zebra:zebra/netns/table-range/end",
-				      NB_OP_MODIFY, end_str);
+		nb_cli_enqueue_change(vty, "./frr-zebra:zebra/table-range", NB_OP_CREATE, NULL);
+		nb_cli_enqueue_change(vty, "./frr-zebra:zebra/table-range/start", NB_OP_MODIFY,
+				      start_str);
+		nb_cli_enqueue_change(vty, "./frr-zebra:zebra/table-range/end", NB_OP_MODIFY,
+				      end_str);
 	} else {
-		nb_cli_enqueue_change(vty, "./frr-zebra:zebra/netns/table-range",
-				      NB_OP_DESTROY, NULL);
+		nb_cli_enqueue_change(vty, "./frr-zebra:zebra/table-range", NB_OP_DESTROY, NULL);
 	}
 
 	if (vty->node == CONFIG_NODE)
@@ -2805,8 +2799,8 @@ DEFPY_YANG (ip_table_range, ip_table_range_cmd,
 	return nb_cli_apply_changes(vty, NULL);
 }
 
-static void lib_vrf_zebra_netns_table_range_cli_write(
-	struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
+static void lib_vrf_zebra_table_range_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						bool show_defaults)
 {
 	uint32_t start = yang_dnode_get_uint32(dnode, "start");
 	uint32_t end = yang_dnode_get_uint32(dnode, "end");
@@ -3417,8 +3411,8 @@ const struct frr_yang_module_info frr_zebra_cli_info = {
 			.cbs.cli_show = lib_vrf_zebra_ipv6_resolve_via_default_cli_write,
 		},
 		{
-			.xpath = "/frr-vrf:lib/vrf/frr-zebra:zebra/netns/table-range",
-			.cbs.cli_show = lib_vrf_zebra_netns_table_range_cli_write,
+			.xpath = "/frr-vrf:lib/vrf/frr-zebra:zebra/table-range",
+			.cbs.cli_show = lib_vrf_zebra_table_range_cli_write,
 		},
 		{
 			.xpath = "/frr-vrf:lib/vrf/frr-zebra:zebra/mpls/fec-nexthop-resolution",

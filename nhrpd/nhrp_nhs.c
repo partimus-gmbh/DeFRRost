@@ -373,8 +373,7 @@ static void nhrp_nhs_resolve(struct event *t)
 {
 	struct nhrp_nhs *nhs = EVENT_ARG(t);
 
-	resolver_resolve(&nhs->dns_resolve, AF_INET, VRF_DEFAULT,
-			 nhs->nbma_fqdn, nhrp_nhs_resolve_cb);
+	resolver_resolve(&nhs->dns_resolve, AF_INET, nhs->nbma_fqdn, nhrp_nhs_resolve_cb);
 }
 
 int nhrp_nhs_add(struct interface *ifp, afi_t afi, union sockunion *proto_addr,

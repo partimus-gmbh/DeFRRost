@@ -24,7 +24,7 @@
 
 void nexthop_read(struct zebra_ns *zns)
 {
-	zebra_dplane_startup_stage(zns->ns_id, ZEBRA_DPLANE_NEXTHOPS_READ);
+	zebra_dplane_startup_stage(ZEBRA_DPLANE_NEXTHOPS_READ);
 }
 
 /* Kernel routing table read up by sysctl function. */
@@ -36,9 +36,6 @@ void route_read(struct zebra_ns *zns)
 
 #define MIBSIZ 6
 	int mib[MIBSIZ] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_DUMP, 0};
-
-	if (zns->ns_id != NS_DEFAULT)
-		return;
 
 	/* Get buffer size. */
 	if (sysctl(mib, MIBSIZ, NULL, &bufsiz, NULL, 0) < 0) {
@@ -93,8 +90,7 @@ void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx)
 	 * implementation must keep this final signal at the end after all
 	 * TC data has been read.
 	 */
-	zebra_dplane_startup_stage(dplane_ctx_get_ns_id(ctx),
-				   ZEBRA_DPLANE_FINISHED_READING);
+	zebra_dplane_startup_stage(ZEBRA_DPLANE_FINISHED_READING);
 }
 
 void vlan_read(struct zebra_ns *zns)

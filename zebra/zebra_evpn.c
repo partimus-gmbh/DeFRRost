@@ -659,11 +659,11 @@ static int zebra_evpn_map_vlan_ns(struct interface *tmp_if, void *_in_param)
 
 done:
 	if (!found)
-		return NS_WALK_CONTINUE;
+		return ZNS_WALK_CONTINUE;
 
 	zevpn = zebra_evpn_lookup(vni_id);
 	in_param->zevpn = zevpn;
-	return NS_WALK_STOP;
+	return ZNS_WALK_STOP;
 }
 
 /*
@@ -715,7 +715,7 @@ static int zebra_evpn_from_svi_ns(struct interface *tmp_if, void *_in_param)
 	vni_t vni_id = 0;
 
 	if (!in_param)
-		return NS_WALK_STOP;
+		return ZNS_WALK_STOP;
 
 	br_if = in_param->br_if;
 	zif = in_param->zif;
@@ -740,11 +740,11 @@ static int zebra_evpn_from_svi_ns(struct interface *tmp_if, void *_in_param)
 
 done:
 	if (!found)
-		return NS_WALK_CONTINUE;
+		return ZNS_WALK_CONTINUE;
 
 	zevpn = zebra_evpn_lookup(vni_id);
 	in_param->zevpn = zevpn;
-	return NS_WALK_STOP;
+	return ZNS_WALK_STOP;
 }
 
 /*
@@ -827,11 +827,11 @@ static int zvni_map_to_macvlan_ns(struct interface *tmp_if, void *_in_param)
 
 	if (zif->link == in_param->svi_if) {
 		in_param->ret_ifp = tmp_if;
-		return NS_WALK_STOP;
+		return ZNS_WALK_STOP;
 	}
 
 done:
-	return NS_WALK_CONTINUE;
+	return ZNS_WALK_CONTINUE;
 }
 
 /* Map to MAC-VLAN interface corresponding to specified SVI interface.
@@ -938,8 +938,7 @@ void zebra_evpn_rem_mac_install_all(struct zebra_evpn *zevpn)
  */
 void zebra_evpn_read_mac_neigh(struct zebra_evpn *zevpn, struct interface *ifp)
 {
-	struct zebra_ns *zns;
-	struct zebra_vrf *zvrf;
+	struct zebra_ns *zns = zebra_ns_get();
 	struct zebra_if *zif;
 	struct interface *vlan_if;
 	struct zebra_vxlan_vni *vni;
@@ -947,10 +946,6 @@ void zebra_evpn_read_mac_neigh(struct zebra_evpn *zevpn, struct interface *ifp)
 
 	zif = ifp->info;
 	vni = zebra_vxlan_if_vni_find(zif, zevpn->vni);
-	zvrf = zebra_vrf_lookup_by_id(zevpn->vrf_id);
-	if (!zvrf || !zvrf->zns)
-		return;
-	zns = zvrf->zns;
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug(
@@ -1588,7 +1583,7 @@ void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t
 				vni);
 		return;
 	}
-	zns = zebra_ns_lookup(NS_DEFAULT);
+	zns = zebra_ns_get();
 	vnip = zebra_vxlan_if_vni_find(zif, vni);
 	if (!vnip) {
 		if (IS_ZEBRA_DEBUG_VXLAN)

@@ -1494,16 +1494,15 @@ static void kernel_read(struct event *event)
 }
 
 /* Make routing socket. */
-static void routing_socket(struct zebra_ns *zns)
+static void routing_socket(void)
 {
 	uint32_t default_rcvbuf;
 	socklen_t optlen;
 
 	frr_with_privs(&zserv_privs) {
-		routing_sock = ns_socket(AF_ROUTE, SOCK_RAW, 0, zns->ns_id);
+		routing_sock = socket(AF_ROUTE, SOCK_RAW, 0);
 
-		dplane_routing_sock =
-			ns_socket(AF_ROUTE, SOCK_RAW, 0, zns->ns_id);
+		dplane_routing_sock = socket(AF_ROUTE, SOCK_RAW, 0);
 	}
 
 	if (routing_sock < 0) {
@@ -1556,19 +1555,19 @@ static void routing_socket(struct zebra_ns *zns)
 
 void interface_list_second(struct zebra_ns *zns)
 {
-	zebra_dplane_startup_stage(zns->ns_id, ZEBRA_DPLANE_ADDRESSES_READ);
+	zebra_dplane_startup_stage(ZEBRA_DPLANE_ADDRESSES_READ);
 }
 
 void interface_list_tunneldump(struct zebra_ns *zns)
 {
-	zebra_dplane_startup_stage(zns->ns_id, ZEBRA_DPLANE_TUNNELS_READ);
+	zebra_dplane_startup_stage(ZEBRA_DPLANE_TUNNELS_READ);
 }
 
 /* Exported interface function.  This function simply calls
    routing_socket (). */
 void kernel_init(struct zebra_ns *zns)
 {
-	routing_socket(zns);
+	routing_socket();
 }
 
 void kernel_terminate(struct zebra_ns *zns, bool complete)

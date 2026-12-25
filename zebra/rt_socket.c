@@ -391,8 +391,8 @@ int kernel_neigh_register(vrf_id_t vrf_id, struct zserv *client, bool reg)
 	return 0;
 }
 
-int kernel_neigh_update(int add, int ifindex, void *addr, char *lla, int llalen,
-			ns_id_t ns_id, uint8_t family, bool permanent)
+int kernel_neigh_update(int add, int ifindex, void *addr, char *lla, int llalen, uint8_t family,
+			bool permanent)
 {
 	/* TODO */
 	return 0;
