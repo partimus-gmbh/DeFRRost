@@ -77,6 +77,7 @@ tests_zebra_test_zebra_nhg_fib_LDADD = \
 tests_zebra_test_zebra_nhg_fib_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=dplane_nexthop_add \
 	-Wl,--wrap=dplane_nexthop_delete \
+	-Wl,--wrap=zserv_send_message \
 	# end
 tests_zebra_test_zebra_nhg_fib_SOURCES = \
 	tests/zebra/test_zebra_nhg_fib.c \
@@ -369,6 +370,8 @@ check_PROGRAMS += tests/zebra/test_zebra_client_session
 endif
 tests_zebra_test_zebra_client_session_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_client_session_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_client_session_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zebra_evpn_sweep_rows \
+	-Wl,--wrap=dplane_get_in_queue_len
 tests_zebra_test_zebra_client_session_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -413,13 +416,28 @@ check_PROGRAMS += tests/zebra/test_zebra_gr_sweep
 endif
 tests_zebra_test_zebra_gr_sweep_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_gr_sweep_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_gr_sweep_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_route_delete
+tests_zebra_test_zebra_gr_sweep_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_route_delete \
+	-Wl,--wrap=dplane_get_in_queue_len
 tests_zebra_test_zebra_gr_sweep_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
 tests_zebra_test_zebra_gr_sweep_SOURCES = tests/zebra/test_zebra_gr_sweep.c
 EXTRA_DIST += \
 	tests/zebra/test_zebra_gr_sweep.py \
+	# end
+# what the record of a client's restart says in every order of events
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_gr_record
+endif
+tests_zebra_test_zebra_gr_record_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_gr_record_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_gr_record_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_gr_record_SOURCES = \
+	tests/zebra/test_zebra_gr_record.c \
+	zebra/zebra_gr_record.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_gr_record.py \
 	# end
 # which VRFs zebra names to a client at its hello and in its interface dump
 if ZEBRA
@@ -875,7 +893,7 @@ tests_zebra_test_zebra_evpn_next_hop_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_se
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
 	-Wl,--wrap=dplane_rem_mac_add -Wl,--wrap=dplane_rem_mac_del \
 	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
-	-Wl,--wrap=clock_gettime -Wl,--wrap=zebra_evpn_sweep_rows
+	-Wl,--wrap=zebra_evpn_sweep_rows
 tests_zebra_test_zebra_evpn_next_hop_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

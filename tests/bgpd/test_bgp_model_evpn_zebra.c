@@ -18,7 +18,8 @@
  * - zebra connected again: the domain stays live until the echo of the
  *   full replay, which takes it down where zebra's add did not come; one
  *   in another VRF loses its reason at once and RED's enable asks
- *   nothing of it;
+ *   nothing of it; the peers of the segments are in front of the SYNC, so
+ *   its echo says that zebra has them;
  * - the VRF of an add gone, a commit takes the domain down with wrong VRF,
  *   the VRF known again asks its replay; a domain whose wrong VRF ended
  *   that way has no reason when the VRF goes again;
@@ -83,6 +84,10 @@ struct request {
 static struct request requests[64];
 static unsigned int nrequests;
 
+/* 'P' for the peers of all segments sent, 'S' for a SYNC, in their order */
+static char sent[16];
+static unsigned int nsent;
+
 /* the messages logged that hold the text watched (log_watch()) */
 static struct zlog_target capture;
 static const char *watched;
@@ -99,6 +104,24 @@ void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *
 {
 	assert(nrequests < array_size(requests));
 	requests[nrequests++] = (struct request){ .scope = scope, .vni = vni, .id = id };
+}
+
+void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp)
+{
+	assert(nsent + 1 < sizeof(sent));
+	sent[nsent++] = 'P';
+}
+
+void __wrap_bgp_zebra_evpn_replay_sync(struct bgp *bgp, uint32_t id)
+{
+	assert(nsent + 1 < sizeof(sent));
+	sent[nsent++] = 'S';
+}
+
+static void sent_forget(void)
+{
+	memset(sent, 0, sizeof(sent));
+	nsent = 0;
 }
 
 static void capture_log(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
@@ -299,6 +322,7 @@ static void del(vni_t vni)
 /* bgpd connected to zebra again, in bgp_zebra_connected()'s order. */
 static void reconnect(void)
 {
+	sent_forget();
 	bgp_evpn_zebra_connected(base);
 	bgp_model_evpn_zebra_connected();
 }
@@ -384,6 +408,8 @@ static void cases(void)
 	add(100, RED_ID);
 	echo();
 	check("zebra's add and the echo of its replay keep bd100 live", live(100));
+	check("the peers of the segments go at the connect, and in front of the SYNC once more",
+	      !strcmp(sent, "PPS"));
 
 	fresh();
 	reconnect();

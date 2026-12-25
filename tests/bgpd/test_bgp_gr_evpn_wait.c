@@ -37,6 +37,8 @@
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_table.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
@@ -92,10 +94,34 @@ static void instance(struct bgp *bgp, const char *name, enum bgp_instance_type t
 	bgp->l3vni = l3vni;
 	bgp->peer = list_new();
 	bgp->global_gr_present_state = GLOBAL_GR;
+	bgp->present_zebra_gr_state = ZEBRA_GR_ENABLE;
 	bgp->select_defer_time = 3600;
 	FOREACH_AFI_SAFI_GR (afi, safi)
 		bgp->rib[afi][safi] = bgp_table_init(bgp, afi, safi);
 	listnode_add(bm->bgp, bgp);
+}
+
+/* the marks in the selection queues, which no instance has here */
+static struct bgp_dest_queue marks = STAILQ_HEAD_INITIALIZER(marks);
+
+void __wrap_bgp_process_mark(struct bgp *bgp, struct bgp_dest *mark)
+{
+	STAILQ_INSERT_TAIL(&marks, mark, pq);
+}
+
+static void marks_go(void (*turn)(struct bgp_dest *mark))
+{
+	struct bgp_dest *mark;
+
+	while ((mark = STAILQ_FIRST(&marks))) {
+		STAILQ_REMOVE_HEAD(&marks, pq);
+		turn(mark);
+	}
+}
+
+static void mark_dropped(struct bgp_dest *mark)
+{
+	bgp_gr_item_free(container_of(mark, struct bgp_gr_item, dest));
 }
 
 /* every instance as a graceful restarter whose waits did not open yet */
@@ -103,6 +129,8 @@ static void reset(void)
 {
 	struct bgp *all[] = { &evpn, &red, &blue };
 
+	event_cancel(&bm->t_gr_words);
+	marks_go(mark_dropped);
 	for (size_t i = 0; i < array_size(all); i++) {
 		afi_t afi;
 		safi_t safi;
@@ -539,6 +567,7 @@ static void imports_every_order(bool neighbor, bool suppress)
 	red_neighbor.bgp = &red;
 	red_neighbor.connection = &red_connection;
 	red_neighbor.flags = PEER_FLAG_CONFIG_NODE | PEER_FLAG_GRACEFUL_RESTART;
+	red_neighbor.ttl = BGP_DEFAULT_TTL;
 	red_neighbor.afc[AFI_IP][SAFI_UNICAST] = 1;
 	red_neighbor.afc[AFI_IP6][SAFI_UNICAST] = 1;
 	/* the first bad order says enough */
@@ -686,11 +715,20 @@ static bool table_waits_for_zebra(void)
 		table.import != table.answered);
 }
 
-int __wrap_bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
-			    enum zserv_client_capabilities type)
+bool __wrap_bgp_zebra_gr_can_tell(const struct bgp *bgp)
 {
+	return true;
+}
+
+/* how often zebra was told that a table waits */
+static unsigned int pending_said;
+
+enum zclient_send_status __wrap_bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
+						 enum zserv_client_capabilities type)
+{
+	pending_said += type == ZEBRA_CLIENT_ROUTE_UPDATE_PENDING;
 	if (!table.runs || bgp != &red || afi != AFI_IP || safi != SAFI_UNICAST)
-		return BGP_GR_SUCCESS;
+		return ZCLIENT_SEND_SUCCESS;
 
 	table.pending = type == ZEBRA_CLIENT_ROUTE_UPDATE_PENDING;
 	table.complete = type == ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE;
@@ -698,7 +736,7 @@ int __wrap_bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 		table.wrong = "complete with a route left to select";
 	else if (table.complete && table_waits_for_zebra() && !table.gives_up)
 		table.wrong = "complete before zebra answered";
-	return BGP_GR_SUCCESS;
+	return ZCLIENT_SEND_SUCCESS;
 }
 
 /* The time of a timer has come. false: it does not run. */
@@ -714,6 +752,18 @@ static bool expired(struct event **timer)
 	return true;
 }
 
+/* what is asked for goes through the queues, until zebra heard all of it */
+static void words_go(void)
+{
+	bool more;
+
+	do {
+		more = expired(&bm->t_gr_words) || !STAILQ_EMPTY(&marks);
+		marks_go(bgp_gr_mark_turn);
+		more |= expired(&bm->t_bgp_zebra_route);
+	} while (more);
+}
+
 static void table_gets(struct bgp_dest *dest, bool defers)
 {
 	if (CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER))
@@ -724,15 +774,11 @@ static void table_gets(struct bgp_dest *dest, bool defers)
 		__wrap_bgp_process_main_one(&red, dest, AFI_IP, SAFI_UNICAST);
 }
 
-/* as bgp_update_receive_eor() takes it */
 static bool table_end_of_rib(struct peer *peer)
 {
 	if (!CHECK_FLAG(peer->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR))
 		return false;
-	UNSET_FLAG(peer->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR);
-	if (!red.gr_info[AFI_IP][SAFI_UNICAST].select_defer_over ||
-	    BGP_MULTIHOP_GR_PENDING((&red), AFI_IP, SAFI_UNICAST))
-		bgp_gr_check_path_select(&red, AFI_IP, SAFI_UNICAST);
+	bgp_gr_end_of_rib_received(peer, AFI_IP, SAFI_UNICAST);
 	return true;
 }
 
@@ -798,6 +844,7 @@ static bool table_happens(enum table_event now)
 
 		table.gives_up = true;
 		ran = expired(&gr_info->t_fib_install);
+		words_go();
 		table.gives_up = false;
 		return ran;
 	}
@@ -832,6 +879,19 @@ static bool table_can_end(void)
 	       BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&red), AFI_IP, SAFI_UNICAST) ||
 	       event_is_scheduled(red.gr_info[AFI_IP][SAFI_UNICAST].t_fib_install) ||
 	       bgp_gr_waits_for_evpn(&red, AFI_IP, SAFI_UNICAST);
+}
+
+static void table_other_families_end(void)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI_GR (afi, safi) {
+		if (afi == AFI_IP && safi == SAFI_UNICAST)
+			continue;
+		red.gr_info[afi][safi].select_defer_over = true;
+		bgp_do_deferred_path_selection(&red, afi, safi);
+	}
 }
 
 /* false: the order cannot happen */
@@ -873,8 +933,15 @@ static bool table_order(int order, bool late_l3vni, char *what, size_t len)
 		if (i)
 			strlcat(what, ", ", len);
 		strlcat(what, table_event_names[now], len);
+		/* and what zebra hears of it */
+		words_go();
 		if (!table.wrong && !table_can_end())
 			table.wrong = "nothing ends its wait";
+	}
+	if (can && !table.wrong && !table.complete) {
+		/* a neighbor can open the wait of a table without one until all others ended */
+		table_other_families_end();
+		words_go();
 	}
 	if (can && !table.wrong && !table.complete)
 		table.wrong = "zebra does not hear that it is complete";
@@ -892,8 +959,7 @@ static void table_neighbor(struct peer *peer, struct peer_connection *connection
 	peer->host = XSTRDUP(MTYPE_TMP, multihop ? "multihop neighbor of RED" : "neighbor of RED");
 	peer->bgp = &red;
 	peer->connection = connection;
-	peer->sort = BGP_PEER_IBGP;
-	peer->nexthop.shared_network = !multihop;
+	peer->ttl = multihop ? MAXTTL : BGP_DEFAULT_TTL;
 	peer->flags = PEER_FLAG_CONFIG_NODE | PEER_FLAG_GRACEFUL_RESTART;
 	peer->afc[AFI_IP][SAFI_UNICAST] = 1;
 }
@@ -1152,12 +1218,88 @@ static void family_and_answers(afi_t afi, safi_t safi)
 	blue.rib[afi][safi] = before;
 }
 
+/* a neighbor of BLUE, which gets the EVPN family by a commit in the wait */
+static struct peer blue_neighbor;
+static struct peer_connection blue_connection = { .peer = &blue_neighbor };
+
+/* a commit gives the domain to BLUE, and its neighbor the family */
+static void domain_moves_to_blue(void)
+{
+	blue_neighbor.afc[AFI_L2VPN][SAFI_EVPN] = 1;
+	bm->bgp_evpn = &blue;
+	bgp_gr_commit_ends();
+	bgp_gr_evpn_wait_check();
+	words_go();
+}
+
+/* default waits for EVPN and RED for its imports, BLUE has nobody with the family */
+static void blue_has_no_evpn_neighbor(void)
+{
+	reset();
+	XFREE(MTYPE_TMP, blue_neighbor.host);
+	memset(&blue_neighbor, 0, sizeof(blue_neighbor));
+	table_neighbor(&blue_neighbor, &blue_connection, false);
+	blue_neighbor.bgp = &blue;
+	SET_FLAG(blue_neighbor.af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR);
+	SET_FLAG(blue_neighbor.af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_GR_WAIT_EOR);
+	listnode_add(blue.peer, &blue_neighbor);
+
+	evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
+	bgp_gr_peerless_start(&red);
+	bgp_gr_start_all_deferral_timers(&blue);
+	bgp_gr_waits_ask(&blue);
+	words_go();
+	due("BLUE IPv4 waits for its neighbor",
+	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&blue), AFI_IP, SAFI_UNICAST), true);
+	due("BLUE EVPN waits",
+	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&blue), AFI_L2VPN, SAFI_EVPN), false);
+	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), false);
+}
+
+static void the_domain_moves(void)
+{
+	begin("a commit in the wait gives the domain to an instance");
+	blue_has_no_evpn_neighbor();
+	domain_moves_to_blue();
+	due("BLUE EVPN waits behind the commit",
+	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&blue), AFI_L2VPN, SAFI_EVPN), true);
+	due("the EVPN wait ended", bgp_gr_evpn_wait_ended(), false);
+	due("RED IPv4 complete behind the commit", completed(&red, AFI_IP, SAFI_UNICAST), false);
+	bgp_gr_end_of_rib_received(&blue_neighbor, AFI_L2VPN, SAFI_EVPN);
+	words_go();
+	due("the EVPN wait ended with End-of-RIB", bgp_gr_evpn_wait_ended(), true);
+	due("RED IPv4 complete with End-of-RIB", completed(&red, AFI_IP, SAFI_UNICAST), true);
+
+	/* its word is given, a neighbor that is new now is not waited for */
+	SET_FLAG(blue_neighbor.af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_GR_WAIT_EOR);
+	domain_moves_to_blue();
+	due("BLUE EVPN waits again",
+	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&blue), AFI_L2VPN, SAFI_EVPN), false);
+	list_delete_all_node(blue.peer);
+	end();
+
+	begin("a commit gives the domain to an instance when no import waits");
+	blue_has_no_evpn_neighbor();
+	wait_done(&evpn, AFI_L2VPN, SAFI_EVPN);
+	bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
+	words_go();
+	due("RED IPv4 complete before the commit", completed(&red, AFI_IP, SAFI_UNICAST), true);
+	domain_moves_to_blue();
+	due("BLUE EVPN waits",
+	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&blue), AFI_L2VPN, SAFI_EVPN), false);
+	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), true);
+	list_delete_all_node(blue.peer);
+	end();
+}
+
 int main(void)
 {
 	master = event_master_create(NULL);
 	bm = &test_bm;
 	bm->master = master;
 	bm->bgp = list_new();
+	zebra_announce_init(&bm->zebra_announce_head);
+	zebra_announce_init(&bm->zebra_announce_early_head);
 	instance(&evpn, "VRF default", BGP_INSTANCE_TYPE_DEFAULT, VRF_DEFAULT, 4000);
 	instance(&red, "VRF RED", BGP_INSTANCE_TYPE_VRF, 3, RED_L3VNI);
 	instance(&blue, "VRF BLUE", BGP_INSTANCE_TYPE_VRF, 4, 0);
@@ -1279,6 +1421,25 @@ int main(void)
 	due("RED IPv6 complete after the EVPN wait", completed(&red, AFI_IP6, SAFI_UNICAST), true);
 	end();
 
+	begin("a later load opens no wait again, no neighbor");
+	reset();
+	bgp_gr_peerless_start(&blue);
+	pending_said = 0;
+	bgp_gr_peerless_start(&blue);
+	due("zebra hears of a new wait", pending_said, false);
+	due("BLUE IPv4 complete", completed(&blue, AFI_IP, SAFI_UNICAST), true);
+	end();
+
+	begin("a load ends the wait for neighbors that are shut now");
+	reset();
+	bgp_gr_start_all_deferral_timers(&blue);
+	due("BLUE IPv4 complete", completed(&blue, AFI_IP, SAFI_UNICAST), false);
+	bgp_gr_peerless_start(&blue);
+	due("BLUE IPv4 complete", completed(&blue, AFI_IP, SAFI_UNICAST), true);
+	due("BLUE IPv4 waits for its timer",
+	    event_is_scheduled(blue.gr_info[AFI_IP][SAFI_UNICAST].t_select_deferral), false);
+	end();
+
 	begin("a route that goes in an open wait leaves its timer");
 	route_goes_in_open_wait(false, false);
 	end();
@@ -1354,6 +1515,8 @@ int main(void)
 	begin("the end of the EVPN wait leaves a tenant being deleted");
 	evpn_wait_end_leaves(true);
 	end();
+
+	the_domain_moves();
 
 	begin("a table waits for the answer for a route zebra got");
 	table_map_and_answers(false, false);

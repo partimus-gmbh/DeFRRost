@@ -1227,6 +1227,8 @@ static void bgp_model_gr_mode_apply(struct bgp *bgp, const struct lyd_node *inst
 	enum global_mode want = GLOBAL_HELPER;
 	enum bgp_cfg_result ret;
 
+	/* only its own word keeps a tenant from following the EVPN instance */
+	bgp->gr_mode_written = written(inst, "graceful-restart/mode");
 	if (value_is(from, "graceful-restart/mode", "restarter"))
 		want = GLOBAL_GR;
 	else if (value_is(from, "graceful-restart/mode", "disable"))

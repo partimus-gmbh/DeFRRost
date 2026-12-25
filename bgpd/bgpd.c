@@ -47,6 +47,8 @@
 #include "bgpd/bgp_regex.h"
 #include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_words.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_open.h"
@@ -2674,7 +2676,8 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
 	 */
 
 	bgp_peer_gr_flags_update(peer);
-	BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
+	bgp_gr_peer_expect(peer);
+	bgp_instance_gr_tell_zebra(bgp);
 
 	return peer;
 }
@@ -4699,8 +4702,10 @@ struct bgp *bgp_lookup_vrf_instance(const char *name, bool filter_auto)
 /* Link BGP instance to VRF. */
 void bgp_vrf_link(struct bgp *bgp, struct vrf *vrf)
 {
-	if (vrf->vrf_id != bgp->vrf_id)
+	if (vrf->vrf_id != bgp->vrf_id) {
 		bgp_nht_assoc_end(bgp, BGP_ZA_ID_CHANGE);
+		bgp_gr_relation_ends(bgp);
+	}
 	bgp->vrf_id = vrf->vrf_id;
 	if (vrf->info != (void *)bgp)
 		vrf->info = (void *)bgp_lock(bgp);
@@ -4709,8 +4714,10 @@ void bgp_vrf_link(struct bgp *bgp, struct vrf *vrf)
 /* Unlink BGP instance from VRF. */
 void bgp_vrf_unlink(struct bgp *bgp, struct vrf *vrf)
 {
-	if (bgp->vrf_id != VRF_UNKNOWN)
+	if (bgp->vrf_id != VRF_UNKNOWN) {
 		bgp_nht_assoc_end(bgp, BGP_ZA_ID_CHANGE);
+		bgp_gr_relation_ends(bgp);
+	}
 	bgp->vrf_id = VRF_UNKNOWN;
 	if (vrf->info == (void *)bgp) {
 		vrf->info = NULL;
@@ -5012,6 +5019,9 @@ int bgp_delete(struct bgp *bgp)
 	uint32_t a_ann_cnt = 0, a_l2_cnt = 0;
 
 	assert(bgp);
+
+	/* nothing in the queues stands for a table of bgp any more */
+	bgp_gr_words_instance_ends(bgp);
 
 	/*
 	 * Iterate the pending dest list and remove all the dest pertaining to
@@ -9979,7 +9989,7 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 	 * then return
 	 */
 	if ((!bgp_in_graceful_restart() && !event_is_scheduled(bgp->t_startup)) ||
-	    (global_gr_mode != GLOBAL_GR && !gr_cfgd_at_nbr))
+	    !bgp_gr_restarter(bgp))
 		return 0;
 
 	/*
@@ -9992,13 +10002,14 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 			zlog_debug("GR %s: All peers in %s are ADMIN down. Sending update_pending and complete to zebra",
 				   __func__, bgp->name_pretty);
 
-		/* Send GR capability to zebra for this VRF */
-		bgp_zebra_send_capabilities(bgp, false);
+		bgp_instance_gr_tell_zebra(bgp);
 		bgp_gr_peerless_start(bgp);
 	} else {
 		/* start select-deferral-timer for all GR supported afi safi */
 		bgp_gr_start_all_deferral_timers(bgp);
 	}
+	/* a table can have no neighbor to wait for, or multihop ones only */
+	bgp_gr_waits_ask(bgp);
 
 	return 0;
 }
@@ -10097,6 +10108,7 @@ void bgp_terminate(void)
 	if (bm->listen_sockets)
 		list_delete(&bm->listen_sockets);
 
+	bgp_gr_words_finish();
 	event_cancel(&bm->t_rmap_update);
 	event_cancel(&bm->t_bgp_sync_label_manager);
 	event_cancel(&bm->t_bgp_zebra_route);
@@ -10187,35 +10199,6 @@ struct peer *peer_lookup_in_view(struct vty *vty, struct bgp *bgp,
 	}
 
 	return peer;
-}
-
-void bgp_gr_apply_running_config(void)
-{
-	struct peer *peer = NULL;
-	struct bgp *bgp = NULL;
-	struct listnode *node, *nnode;
-	bool gr_router_detected = false;
-
-	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-		zlog_debug("[BGP_GR] %s called !", __func__);
-
-	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-			bgp_peer_gr_flags_update(peer);
-			if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
-				gr_router_detected = true;
-		}
-
-		if (gr_router_detected
-		    && bgp->present_zebra_gr_state == ZEBRA_GR_DISABLE) {
-			bgp_zebra_send_capabilities(bgp, true);
-		} else if (!gr_router_detected
-			   && bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE) {
-			bgp_zebra_send_capabilities(bgp, false);
-		}
-
-		gr_router_detected = false;
-	}
 }
 
 void bgp_gr_start_peers(void)

@@ -1127,7 +1127,7 @@ struct zebra_vtep *zebra_evpn_vtep_find(struct zebra_evpn *zevpn, struct ipaddr 
  * Add remote VTEP to EVPN hash table.
  */
 struct zebra_vtep *zebra_evpn_vtep_add(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip,
-				       int flood_control)
+				       int flood_control, uint32_t session)
 
 {
 	struct zebra_vtep *zvtep;
@@ -1136,7 +1136,7 @@ struct zebra_vtep *zebra_evpn_vtep_add(struct zebra_evpn *zevpn, struct ipaddr *
 
 	zvtep->vtep_ip = *vtep_ip;
 	zvtep->flood_control = flood_control;
-	zvtep->gr_refresh_time = monotime(NULL);
+	zvtep->session = session;
 
 	if (zevpn->vteps)
 		zevpn->vteps->prev = zvtep;
@@ -1184,7 +1184,7 @@ int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, int uninstall, struct l2vn
 		 * stale.
 		 */
 		if (l2_wctx && l2_wctx->gr_stale_cleanup &&
-		    (zvtep->gr_refresh_time >= l2_wctx->gr_cleanup_time))
+		    !rib_session_is_stale(zvtep->session, l2_wctx->stale_up_to))
 			continue;
 		if (l2_wctx)
 			zebra_evpn_sweep_row_ends(l2_wctx->left);
@@ -1324,7 +1324,7 @@ static void zebra_evpn_process_sync_macip_add(struct zebra_evpn *zevpn,
 void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
 			      const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
 			      uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi,
-			      const struct ipaddr *peer_vtep)
+			      const struct ipaddr *peer_vtep, uint32_t session)
 {
 	struct zebra_evpn *zevpn;
 	struct interface *ifp = NULL;
@@ -1355,7 +1355,7 @@ void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t
 	 * alike.
 	 */
 	zebra_evpn_rcv_remote_add(zevpn, macaddr, ipa_len ? ipaddr : NULL, flags, arp_nd, seq,
-				  vtep_ip, esi, peer_vtep);
+				  vtep_ip, esi, peer_vtep, session);
 }
 
 bool zebra_evpn_rem_macip_is_sync(uint8_t flags, const esi_t *esi)
@@ -1371,7 +1371,7 @@ bool zebra_evpn_rem_macip_is_sync(uint8_t flags, const esi_t *esi)
 void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
 				  uint16_t ipa_len, const struct ipaddr *ipaddr, uint8_t flags,
 				  uint8_t arp_nd, uint32_t seq, const struct ipaddr *vtep,
-				  const esi_t *esi)
+				  const esi_t *esi, uint32_t session)
 {
 	struct ipaddr vtep_copy = *vtep, *vtep_ip = &vtep_copy;
 	vni_t vni = zevpn->vni;
@@ -1412,7 +1412,7 @@ void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr
 	if (!ipaddr_is_zero(vtep_ip)) {
 		zvtep = zebra_evpn_vtep_find(zevpn, vtep_ip);
 		if (!zvtep) {
-			zvtep = zebra_evpn_vtep_add(zevpn, vtep_ip, VXLAN_FLOOD_DISABLED);
+			zvtep = zebra_evpn_vtep_add(zevpn, vtep_ip, VXLAN_FLOOD_DISABLED, session);
 			if (!zvtep) {
 				flog_err(
 					EC_ZEBRA_VTEP_ADD_FAILED,
@@ -1422,9 +1422,9 @@ void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr
 			}
 
 			zebra_evpn_vtep_install(zevpn, zvtep);
-		} else if (!zebra_evpn_is_restored(zvtep->gr_refresh_time)) {
+		} else if (zvtep->session != RIB_SESSION_KERNEL) {
 			/* of a flood entry the kernel had only the type-3 route is the word */
-			zvtep->gr_refresh_time = monotime(NULL);
+			zvtep->session = MAX(zvtep->session, session);
 		}
 	}
 
@@ -1590,6 +1590,10 @@ void zebra_evpn_cfg_cleanup(struct zebra_evpn *zevpn, void *ctxt)
 		zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 	}
 
+	/* first the routes kept: the entries made of one go as at its withdrawal */
+	if (wctx->gr_stale_cleanup)
+		zebra_evpn_rcv_sweep(zevpn, wctx->stale_up_to, wctx->left);
+	/* then the entries without a route: from the kernel, or left while the device was down */
 	zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_REMOTE_NEIGH, wctx);
 	zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_REMOTE_MAC | DEL_REMOTE_MAC_FROM_VTEP, wctx);
 	zebra_evpn_vtep_del_all(zevpn, 1, wctx);

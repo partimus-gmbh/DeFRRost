@@ -33,14 +33,17 @@
 #include "lib/privs.h"
 #include "lib/srcdest_table.h"
 #include "lib/vrf.h"
+#include "lib/zclient.h"
 
 #include "zebra/interface.h"
 #include "zebra/rib.h"
+#include "zebra/zapi_msg.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_nhg_private.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
+#include "zebra/zserv.h"
 
 #include "tests/zebra/test_zebra_nhg_fib.h"
 
@@ -355,7 +358,7 @@ static struct nhg_hash_entry *group_add(uint32_t id, unsigned int mask)
 	struct nexthop_group *nhg = nexthops(mask);
 	struct nhg_hash_entry *nhe;
 
-	nhe = zebra_nhg_proto_add(id, ZEBRA_ROUTE_SHARP, 0, 0, nhg, AFI_IP);
+	nhe = zebra_nhg_proto_add(id, ZEBRA_ROUTE_SHARP, 0, 0, 1, nhg, AFI_IP);
 	nexthop_group_delete(&nhg);
 	assert(nhe);
 	return nhe;
@@ -1095,7 +1098,7 @@ static bool taken_back_after_a_session(void)
 	group_add(GROUP_ID, READ_MASK);
 	group_route_add(GROUP_ID);
 	ok = settle();
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
 	ok = ok && group_stays(GROUP_ID, READ_MASK);
 	group_add(GROUP_ID, READ_MASK);
 	ok = ok && group_stays(GROUP_ID, READ_MASK);
@@ -1132,9 +1135,9 @@ static bool second_session_ends(void)
 	group_add(GROUP_ID, READ_MASK);
 	group_route_add(GROUP_ID);
 	ok = settle();
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
 	ok = ok &&
 	     expect(route.re->nhe == zebra_nhg_lookup_id(GROUP_ID),
 		    "the route's group is the one zebra has") &&
@@ -1153,8 +1156,8 @@ static bool session_ends_without_the_group(void)
 	start_held();
 	read_from_kernel(GROUP_ID);
 	group_route_add(GROUP_ID);
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
 	ok = expect(route.re->nhe == zebra_nhg_lookup_id(GROUP_ID),
 		    "the route's group is the one zebra has") &&
 	     group_stays(GROUP_ID, READ_MASK);
@@ -1226,7 +1229,7 @@ static bool one_order_of_holders(const enum holder_event *order, size_t depth, b
 			held = false;
 			break;
 		case SESSION_ENDS:
-			zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+			zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
 			held = false;
 			break;
 		case ROUTE_COMES:
@@ -1265,7 +1268,7 @@ static bool one_order_of_holders(const enum holder_event *order, size_t depth, b
 	}
 	if (used)
 		group_route_del();
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
 	return all_goes();
 }
 
@@ -1288,6 +1291,432 @@ static bool every_order_of_holders(void)
 	}
 	fprintf(stderr, "  %u orders of holders\n", ran);
 	return ran > 1000;
+}
+
+/*
+ * The sessions of the daemon, through zebra's queue: what each one says of a
+ * group, and what its end lets go.
+ */
+static struct zserv sessions[16384];
+static unsigned int nsessions;
+
+/* the daemon connects, with graceful restart or without */
+static struct zserv *session_starts(bool restarts)
+{
+	struct zserv *client = &sessions[nsessions++];
+	struct stream *s;
+
+	assert(nsessions < array_size(sessions));
+	/* zebra scales the weights of a message: the highest of READ_MASK stays 2 */
+	zrouter.nexthop_weight_scale_value = 2;
+	memset(client, 0, sizeof(*client));
+	client->stale_up_to = RIB_CUT_NONE;
+	client->sock = -1;
+	client->proto = ZEBRA_ROUTE_SHARP;
+	/* the test has the object: its session ends, and nobody frees it */
+	client->busy_count = 1;
+	TAILQ_INIT(&client->gr_info_queue);
+	zserv_client_connected(client);
+	zserv_client_identified(client);
+	zebra_gr_client_reconnect(client);
+	if (!restarts)
+		return client;
+
+	s = stream_new(64);
+	stream_putl(s, ZEBRA_CLIENT_GR_CAPABILITIES);
+	/* the stale time */
+	stream_putl(s, 1000);
+	stream_putl(s, VRF_DEFAULT);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+	assert(!TAILQ_EMPTY(&client->gr_info_queue));
+	return client;
+}
+
+/* the session says a group, or its end with a mask of 0: that waits in the queue */
+static void session_says(struct zserv *client, uint32_t id, unsigned int mask)
+{
+	struct stream_fifo *fifo = stream_fifo_new();
+	struct nexthop_group *nhg = nexthops(mask);
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	struct zapi_nexthop znh;
+	struct nexthop *nh;
+
+	zclient_create_header(s, mask ? ZEBRA_NHG_ADD : ZEBRA_NHG_DEL, VRF_DEFAULT);
+	stream_putw(s, ZEBRA_ROUTE_SHARP);
+	stream_putl(s, id);
+	/* the resilience, none */
+	stream_putw(s, 0);
+	stream_putl(s, 0);
+	stream_putl(s, 0);
+	if (mask) {
+		stream_putw(s, nexthop_group_nexthop_num(nhg));
+		for (ALL_NEXTHOPS_PTR(nhg, nh)) {
+			zapi_nexthop_from_nexthop(&znh, nh);
+			zapi_nexthop_encode(s, &znh, 0, 0);
+		}
+		stream_putw(s, 0);
+	}
+	stream_putw_at(s, 0, stream_get_endp(s));
+	stream_fifo_push(fifo, s);
+	zserv_handle_commands(client, fifo);
+	stream_fifo_free(fifo);
+	nexthop_group_delete(&nhg);
+}
+
+/* zebra comes to all that waits in its queue */
+static void queue_runs(void)
+{
+	while (zebra_rib_meta_queue_size())
+		zrouter.ribq->spec.workfunc(zrouter.ribq, zrouter.mq);
+}
+
+/* the restart of the daemon is over, it never came back */
+static void restart_is_over(void)
+{
+	struct zserv *client;
+
+	while ((client = zserv_stale_client_list_first(&zrouter.stale_client_list))) {
+		zserv_stale_client_list_del(&zrouter.stale_client_list, client);
+		zebra_gr_client_final_shutdown(client);
+	}
+}
+
+/* another client's route, which no end of a session of the daemon takes */
+static void others_route_add(uint32_t id)
+{
+	group_route_add(id);
+	route.re->session = RIB_SESSION_ZEBRA;
+}
+
+static bool is_held(uint32_t id)
+{
+	const struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
+
+	return nhe && CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD);
+}
+
+/* a daemon with graceful restart is gone: its group ends with the route that is kept on it */
+static bool kept_route_keeps_the_group(void)
+{
+	struct zserv *client;
+	bool ok;
+
+	start_held();
+	client = session_starts(true);
+	session_says(client, GROUP_ID, READ_MASK);
+	queue_runs();
+	others_route_add(GROUP_ID);
+	ok = settle();
+	zserv_close_client(client);
+	ok = ok && group_stays(GROUP_ID, READ_MASK) &&
+	     expect(!is_held(GROUP_ID), "a session that ended holds no group");
+	group_route_del();
+	return all_goes() && ok;
+}
+
+/* zebra sees the end of the old session behind what the new one said */
+static bool old_session_ends_last(void)
+{
+	struct zserv *old, *new;
+	bool ok;
+
+	start_held();
+	old = session_starts(false);
+	session_says(old, GROUP_ID, READ_MASK);
+	queue_runs();
+	new = session_starts(false);
+	session_says(new, OTHER_GROUP_ID, READ_MASK);
+	queue_runs();
+	zserv_close_client(old);
+	ok = settle() && expect(!is_held(GROUP_ID), "the old session holds its group no more") &&
+	     group_stays(OTHER_GROUP_ID, READ_MASK) &&
+	     expect(is_held(OTHER_GROUP_ID), "the new session holds its group");
+	zserv_close_client(new);
+	return all_goes() && ok;
+}
+
+/* the end of a session is seen before its last word of a group, a kept route needs that */
+static bool add_behind_the_end(bool restarts)
+{
+	struct zserv *client;
+	bool ok;
+
+	start_held();
+	/* one that nobody uses stays until the timers run */
+	client = session_starts(restarts);
+	session_says(client, GROUP_ID, READ_MASK);
+	zserv_close_client(client);
+	queue_runs();
+	ok = settle() && expect(zebra_nhg_lookup_id(GROUP_ID) != NULL, "zebra has the group") &&
+	     expect(!is_held(GROUP_ID), "a session that ended holds no group");
+	others_route_add(GROUP_ID);
+	ok = ok && group_stays(GROUP_ID, READ_MASK);
+	group_route_del();
+	return all_goes() && ok;
+}
+
+static bool add_behind_the_end_of_a_restarting_one(void)
+{
+	return add_behind_the_end(true);
+}
+
+static bool add_behind_the_end_of_another(void)
+{
+	return add_behind_the_end(false);
+}
+
+/* what two sessions of the daemon do, one behind the other, and a route */
+enum session_event {
+	OLD_SAYS,
+	OLD_DELETES,
+	OLD_ENDS,
+	NEW_SAYS,
+	NEW_DELETES,
+	NEW_ENDS,
+	QUEUE_RUNS,
+	ROUTE_IS_ADDED,
+	ROUTE_IS_DELETED,
+	TIMERS_RUN,
+	SESSION_EVENTS,
+};
+
+static const char *const session_event_names[SESSION_EVENTS] = {
+	[OLD_SAYS] = "old says",
+	[OLD_DELETES] = "old deletes",
+	[OLD_ENDS] = "old ends",
+	[NEW_SAYS] = "new says",
+	[NEW_DELETES] = "new deletes",
+	[NEW_ENDS] = "new ends",
+	[QUEUE_RUNS] = "queue runs",
+	[ROUTE_IS_ADDED] = "route added",
+	[ROUTE_IS_DELETED] = "route deleted",
+	[TIMERS_RUN] = "timers",
+};
+
+#define SESSION_DEPTH 5
+
+/* whose session it is */
+enum life { NOBODY, OLD, NEW };
+
+/*
+ * One order of these. The model beside it: the last word that waits, whose it
+ * is, and which session holds the group.
+ */
+static bool one_order_of_sessions(const enum session_event *order, bool restarts)
+{
+	enum life holder = NOBODY, waits = NOBODY;
+	struct zserv *clients[] = { [OLD] = session_starts(restarts), [NEW] = NULL };
+	bool ends = false, deletes, said = false, used = false, ok = true;
+	size_t i;
+
+	for (i = 0; i < SESSION_DEPTH && ok; i++) {
+		enum life who = order[i] >= NEW_SAYS && order[i] <= NEW_ENDS ? NEW : OLD;
+
+		switch (order[i]) {
+		case NEW_SAYS:
+		case NEW_DELETES:
+			/* it connects with its first word */
+			if (!said) {
+				clients[NEW] = session_starts(restarts);
+				said = true;
+			}
+			fallthrough;
+		case OLD_SAYS:
+		case OLD_DELETES:
+			if (!clients[who])
+				break;
+			deletes = order[i] == OLD_DELETES || order[i] == NEW_DELETES;
+			session_says(clients[who], GROUP_ID, deletes ? 0 : READ_MASK);
+			/* the old one again when nothing is left of the new one */
+			if (who == OLD && said && (clients[NEW] || restarts))
+				break;
+			waits = who;
+			ends = deletes;
+			break;
+		case OLD_ENDS:
+		case NEW_ENDS:
+			if (!clients[who])
+				break;
+			zserv_close_client(clients[who]);
+			clients[who] = NULL;
+			/* what the ones before it held goes too, they are at their end */
+			if (holder <= who)
+				holder = NOBODY;
+			break;
+		case QUEUE_RUNS:
+			queue_runs();
+			if (waits != NOBODY)
+				holder = !ends && clients[waits] ? waits : NOBODY;
+			waits = NOBODY;
+			break;
+		case ROUTE_IS_ADDED:
+			if (used || !zebra_nhg_lookup_id(GROUP_ID))
+				break;
+			others_route_add(GROUP_ID);
+			used = true;
+			break;
+		case ROUTE_IS_DELETED:
+			if (used)
+				group_route_del();
+			used = false;
+			break;
+		case TIMERS_RUN:
+			ok = timers_run();
+			break;
+		case SESSION_EVENTS:
+			break;
+		}
+		ok = ok && settle() &&
+		     expect(is_held(GROUP_ID) == (holder != NOBODY),
+			    "the group is %sheld by a session", holder == NOBODY ? "not " : "") &&
+		     (!used || kernel_has(GROUP_ID, READ_MASK));
+	}
+	queue_runs();
+	for (i = OLD; i <= NEW; i++)
+		if (clients[i])
+			zserv_close_client(clients[i]);
+	if (used)
+		group_route_del();
+	restart_is_over();
+	return all_goes() && ok;
+}
+
+static bool every_order_of_sessions(void)
+{
+	enum session_event order[SESSION_DEPTH];
+	unsigned int ran = 0;
+	size_t i;
+
+	start_held();
+	/* the queue runs when an order says so, the timers do not run it */
+	zrouter.ribq->spec.hold = 1000000;
+	for (int restarts = 0; restarts < 2; restarts++) {
+		memset(order, 0, sizeof(order));
+		do {
+			nsessions = 0;
+			ran++;
+			if (!one_order_of_sessions(order, restarts)) {
+				fprintf(stderr,
+					"  %s graceful restart:", restarts ? "with" : "without");
+				for (i = 0; i < SESSION_DEPTH; i++)
+					fprintf(stderr, " %s,", session_event_names[order[i]]);
+				fprintf(stderr, "\n");
+				return false;
+			}
+			for (i = 0; i < SESSION_DEPTH && ++order[i] == SESSION_EVENTS; i++)
+				order[i] = 0;
+		} while (i < SESSION_DEPTH);
+	}
+	fprintf(stderr, "  %u orders of sessions\n", ran);
+	return ran == 200000;
+}
+
+/*
+ * What zebra says of the numbers it holds no group of, in its last answer to a
+ * hello or word of a setting: the first and the last one, 0 0 when it says none.
+ */
+static struct {
+	unsigned int messages;
+	uint32_t first, last;
+} told;
+
+__typeof__(zserv_send_message) __wrap_zserv_send_message;
+
+int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
+{
+	/* the setting of MPLS, the multipath number, two more settings */
+	const size_t numbers = ZEBRA_HEADER_SIZE + 1 + 4 + 1 + 1;
+
+	if (stream_getw_from(msg, ZEBRA_HEADER_SIZE - 2) == ZEBRA_CAPABILITIES) {
+		told.messages++;
+		told.first = told.last = 0;
+		if (stream_get_endp(msg) >= numbers + 8) {
+			told.first = stream_getl_from(msg, numbers);
+			told.last = stream_getl_from(msg, numbers + 4);
+		}
+	}
+	stream_free(msg);
+	return 0;
+}
+
+/* a session says hello as proto */
+static void says_hello(uint8_t proto)
+{
+	struct zserv *client = &sessions[nsessions++];
+	struct stream_fifo *fifo = stream_fifo_new();
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+
+	client->stale_up_to = RIB_CUT_NONE;
+	client->sock = -1;
+	client->busy_count = 1;
+	TAILQ_INIT(&client->gr_info_queue);
+	zserv_client_connected(client);
+	zclient_create_header(s, ZEBRA_HELLO, VRF_DEFAULT);
+	stream_putc(s, proto);
+	stream_putw(s, 0);
+	stream_putl(s, 0);
+	stream_putc(s, 0);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	stream_fifo_push(fifo, s);
+	memset(&told, 0, sizeof(told));
+	zserv_handle_commands(client, fifo);
+	stream_fifo_free(fifo);
+}
+
+/* the numbers of SHARP from its place first to last were told */
+static bool numbers_told(const char *when, uint32_t first, uint32_t last)
+{
+	uint32_t start = zclient_get_nhg_start(ZEBRA_ROUTE_SHARP);
+
+	return expect(told.messages == 1, "%s: one message, not %u", when, told.messages) &&
+	       expect(told.first == start + first && told.last == start + last,
+		      "%s: %u to %u, not %d to %d", when, first, last, (int)(told.first - start),
+		      (int)(told.last - start));
+}
+
+/*
+ * The answer to a hello names a stretch of the protocol's numbers in which
+ * zebra has no group, whoever's it is, and none on its way.
+ */
+static bool free_numbers_are_told(void)
+{
+	const uint32_t start = zclient_get_nhg_start(ZEBRA_ROUTE_SHARP);
+	const uint32_t eighth = ZEBRA_NHG_PROTO_SPACING / 8;
+	struct zserv *client;
+	bool ok;
+
+	start_held();
+	says_hello(ZEBRA_ROUTE_SHARP);
+	ok = numbers_told("no group", 0, eighth - 1);
+
+	client = session_starts(true);
+	session_says(client, start + 7, READ_MASK);
+	queue_runs();
+	says_hello(ZEBRA_ROUTE_SHARP);
+	ok = numbers_told("a group", 8, 8 + eighth - 1) && ok;
+
+	client = session_starts(true);
+	session_says(client, start + 9, READ_MASK);
+	says_hello(ZEBRA_ROUTE_SHARP);
+	ok = numbers_told("a group on its way", 10, 10 + eighth - 1) && ok;
+	queue_runs();
+
+	read_from_kernel(start + 11);
+	says_hello(ZEBRA_ROUTE_SHARP);
+	ok = numbers_told("a group of the kernel", 12, 12 + eighth - 1) && ok;
+
+	/* a word of a setting is no answer to a hello, zebra may not know the protocol */
+	restart_is_over();
+	while ((client = zserv_client_list_first(&zrouter.client_list)))
+		zserv_client_list_del(&zrouter.client_list, client);
+	client = session_starts(false);
+	memset(&told, 0, sizeof(told));
+	told.first = 1;
+	zsend_capabilities_all_clients();
+	return expect(told.messages == 1 && !told.first && !told.last,
+		      "a setting: no numbers, not %u to %u", told.first, told.last) &&
+	       ok;
 }
 
 /* the events of the walk; one that cannot happen now ends its branch */
@@ -1471,6 +1900,15 @@ static const struct {
 	  session_ends_without_the_group },
 	{ "a delete of a group not taken back leaves the route's", delete_without_an_add },
 	{ "every order of holders keeps the group while it has one", every_order_of_holders },
+	{ "a kept route keeps the group of a session that ended, and nothing else",
+	  kept_route_keeps_the_group },
+	{ "an old session that ends last leaves the group of the new one", old_session_ends_last },
+	{ "a group added behind the end of its session is there for a route alone",
+	  add_behind_the_end_of_another },
+	{ "the same with graceful restart", add_behind_the_end_of_a_restarting_one },
+	{ "every order of two sessions: only a living one holds the group",
+	  every_order_of_sessions },
+	{ "the answer to a hello tells numbers without a group", free_numbers_are_told },
 };
 
 static void setup(void)

@@ -884,9 +884,7 @@ enum bgp_cfg_result bgp_neighbor_password_unset(struct peer *peer, struct bgp_cf
 /*
  * Behind a step that changed the mode of peer: the message to zebra when
  * due, the note when the command has one, and the result (see
- * bgp_neighbor_cfg.h). Upstream FRR: bgp_vty.c (the end of the six handlers,
- * VTY_BGP_GR_ROUTER_DETECT() and VTY_SEND_BGP_GR_CAPABILITY_TO_ZEBRA() for
- * the instance of peer, which bgp_instance_gr_tell_zebra() does alike).
+ * bgp_neighbor_cfg.h). Upstream FRR: bgp_vty.c (the end of the six handlers).
  */
 static enum bgp_cfg_result bgp_neighbor_gr_changed(struct peer *peer, bool note,
 						   struct bgp_cfg_out *out)

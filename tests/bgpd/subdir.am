@@ -721,6 +721,9 @@ endif
 tests_bgpd_test_bgp_gr_timers_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_gr_timers_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_gr_timers_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_gr_timers_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	# end
 tests_bgpd_test_bgp_gr_timers_SOURCES = \
 	tests/bgpd/test_bgp_gr_timers.c \
 	tests/bgpd/test_bgp_model_process.c \
@@ -1533,6 +1536,8 @@ tests_bgpd_test_bgp_gr_evpn_wait_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_gr_evpn_wait_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_gr_evpn_wait_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_process_main_one \
+	-Wl,--wrap=bgp_process_mark \
+	-Wl,--wrap=bgp_zebra_gr_can_tell \
 	-Wl,--wrap=bgp_zebra_update \
 	-Wl,--wrap=zclient_route_send \
 	-Wl,--wrap=bgp_distance_apply \
@@ -1812,6 +1817,46 @@ tests_bgpd_test_bgp_zebra_assoc_model_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_zebra_assoc_model_SOURCES = tests/bgpd/test_bgp_zebra_assoc_model.c
 EXTRA_DIST += tests/bgpd/test_bgp_zebra_assoc_model.py
 
+# whose routes zebra keeps over a restart of bgpd
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_gr_retention
+endif
+tests_bgpd_test_bgp_gr_retention_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_gr_retention_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_gr_retention_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_gr_retention_SOURCES = tests/bgpd/test_bgp_gr_retention.c
+EXTRA_DIST += tests/bgpd/test_bgp_gr_retention.py
+
+# the rules of a restarting table: each input, and every order of events of a
+# model of the router, then with one fault at a time
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_gr_table
+endif
+tests_bgpd_test_bgp_gr_table_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_gr_table_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_gr_table_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_gr_table_SOURCES = tests/bgpd/test_bgp_gr_table.c
+EXTRA_DIST += tests/bgpd/test_bgp_gr_table.py
+
+# what zebra hears of a graceful restart
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_gr_words
+endif
+tests_bgpd_test_bgp_gr_words_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_gr_words_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_gr_words_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_gr_words_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=zclient_capabilities_send \
+	-Wl,--wrap=zclient_route_send \
+	-Wl,--wrap=bgp_send_delayed_eor \
+	-Wl,--wrap=bgp_distance_apply \
+	# end
+tests_bgpd_test_bgp_gr_words_SOURCES = \
+	tests/bgpd/test_bgp_gr_words.c \
+	tests/bgpd/test_bgp_gr_words.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_gr_words.py
+
 # the slot of a destination in the queue to zebra: its table, and a host
 # through every sequence of changes with bgpd and zebra as models
 if BGPD
@@ -2006,6 +2051,8 @@ tests_bgpd_test_bgp_model_evpn_zebra_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_model_evpn_zebra_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_evpn_mh_zebra_replay_es \
+	-Wl,--wrap=bgp_zebra_evpn_replay_sync \
 	# end
 tests_bgpd_test_bgp_model_evpn_zebra_SOURCES = \
 	tests/bgpd/test_bgp_model_evpn_zebra.c \

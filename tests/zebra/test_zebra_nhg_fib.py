@@ -38,6 +38,12 @@ CASES = [
     "the end of a session that did not take the group back leaves the route's",
     "a delete of a group not taken back leaves the route's",
     "every order of holders keeps the group while it has one",
+    "a kept route keeps the group of a session that ended, and nothing else",
+    "an old session that ends last leaves the group of the new one",
+    "a group added behind the end of its session is there for a route alone",
+    "the same with graceful restart",
+    "every order of two sessions: only a living one holds the group",
+    "the answer to a hello tells numbers without a group",
 ]
 
 for case in CASES:

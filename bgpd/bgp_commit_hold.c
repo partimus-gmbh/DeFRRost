@@ -15,6 +15,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_evpn_hold.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_session_hold.h"
 
@@ -69,6 +70,9 @@ void bgp_commit_hold_release(void)
 	bgp_session_release();
 
 	bgp_commit_hold_depth = 0;
+
+	/* what the neighbors and modes of now mean for a graceful restart */
+	bgp_gr_commit_ends();
 
 	/* P6: the replay requests of a model bgpd, after this (bgp_model_evpn_requests()) */
 }

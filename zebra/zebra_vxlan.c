@@ -235,7 +235,7 @@ static struct host_rb_entry *nh_prefix_paths(const struct zebra_l3vni *zl3vni,
 
 	*paths = 0;
 	do {
-		*paths += rib_evpn_next_hop_paths(zl3vni->vrf_id, &n->ip, &hle->holder, NULL);
+		*paths += rib_evpn_next_hop_paths(zl3vni->vrf_id, &n->ip, &hle->holder, NULL, NULL);
 		hle = RB_NEXT(host_rb_tree_entry, hle);
 	} while (hle && !host_prefix_compare(p, &hle->holder.p));
 	return hle;
@@ -1068,9 +1068,9 @@ bool zebra_vxlan_bound_via(const struct interface *bound, vni_t vni, const struc
 	return vnip && vnip->access_vlan == vid;
 }
 
-/* holder has the next hop of the tree: once, however often it is told */
+/* holder has the next hop of the tree, session said so: once, however often it is told */
 static void rb_find_or_add_host(struct host_rb_tree_entry *hrbe,
-				const struct evpn_nh_holder *holder)
+				const struct evpn_nh_holder *holder, uint32_t session)
 {
 	struct host_rb_entry lookup = { .holder = *holder };
 	struct host_rb_entry *hle;
@@ -1081,7 +1081,18 @@ static void rb_find_or_add_host(struct host_rb_tree_entry *hrbe,
 		hle->holder = *holder;
 		RB_INSERT(host_rb_tree_entry, hrbe, hle);
 	}
-	hle->gr_refresh_time = monotime(NULL);
+	hle->session = MAX(hle->session, session);
+}
+
+/* the newest session that said that somebody has the next hop, 0 for none */
+static uint32_t zl3vni_nh_session(struct zebra_neigh *n)
+{
+	struct host_rb_entry *hle;
+	uint32_t session = 0;
+
+	RB_FOREACH (hle, host_rb_tree_entry, &n->host_rb)
+		session = MAX(session, hle->session);
+	return session;
 }
 
 static void rb_delete_host(struct host_rb_tree_entry *hrbe, const struct evpn_nh_holder *holder)
@@ -1166,8 +1177,6 @@ static struct zebra_mac *zl3vni_rmac_add(struct zebra_l3vni *zl3vni,
 
 	SET_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE);
 	SET_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE_RMAC);
-
-	zrmac->gr_refresh_time = monotime(NULL);
 
 	while ((n = zebra_neigh_wait_find_gteq(zl3vni->nh_waiting, &first)) &&
 	       !memcmp(&n->emac, rmac, ETH_ALEN)) {
@@ -1368,14 +1377,15 @@ void zl3vni_rmacs_source_changed(struct zebra_l3vni *zl3vni, const struct ipaddr
 /*
  * The router MAC of the next hop nh, which bgpd named: its row points to nh
  * from here on. claimed: the first word that nh is behind this router MAC, the
- * kernel can have lost a row that zebra read before it.
+ * kernel can have lost a row that zebra read before it. session said it: one
+ * before the session of the router MAC changes nothing.
  *
  * An L3VNI that is down gets no row, its up writes it. A row that the kernel
  * can still have for another next hop is taken out: a delete names the
  * destination, a later one would not find it.
  */
 static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni, const struct zebra_neigh *nh,
-				  bool claimed)
+				  bool claimed, uint32_t session)
 {
 	const struct ethaddr *rmac = &nh->emac;
 	const struct ipaddr *vtep_ip = &nh->ip;
@@ -1400,8 +1410,11 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni, const struct zebra
 
 		memset(&zrmac->fwd_info, 0, sizeof(zrmac->fwd_info));
 		zrmac->fwd_info.r_vtep_ip = *vtep_ip;
+		zrmac->session = session;
 	} else {
-		zrmac->gr_refresh_time = monotime(NULL);
+		if (session < zrmac->session)
+			return 0;
+		zrmac->session = session;
 
 		row = zl3vni_rmac_row(zl3vni, zrmac);
 		at = rmac_get(zrmac);
@@ -1570,8 +1583,6 @@ static struct zebra_neigh *_nh_add(struct zebra_neigh_db_head *table, struct int
 	SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
 	SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE_NH);
 
-	n->gr_refresh_time = monotime(NULL);
-
 	return n;
 }
 
@@ -1722,7 +1733,8 @@ static int svd_nh_uninstall(struct zebra_neigh *n)
 
 /* Add remote vtep as a neigh entry */
 static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr *vtep_ip,
-				const struct ethaddr *rmac, const struct evpn_nh_holder *holder)
+				const struct ethaddr *rmac, const struct evpn_nh_holder *holder,
+				uint32_t session)
 {
 	struct zebra_neigh *nh = NULL;
 
@@ -1745,8 +1757,6 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr 
 		if (!is_zero_mac(rmac))
 			zl3vni_nh_install(zl3vni, nh);
 	} else if (memcmp(&nh->emac, rmac, ETH_ALEN) != 0) {
-		nh->gr_refresh_time = monotime(NULL);
-
 		/*
 		 * Don't let a zero RMAC (e.g. from type-2 MAC/IP imports)
 		 * overwrite a valid RMAC previously installed by a type-5
@@ -1755,7 +1765,7 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr 
 		if (is_zero_mac(rmac)) {
 			if (RB_EMPTY(host_rb_tree_entry, &nh->host_rb))
 				zl3vni_nh_install(zl3vni, nh);
-			rb_find_or_add_host(&nh->host_rb, holder);
+			rb_find_or_add_host(&nh->host_rb, holder, session);
 			return 0;
 		}
 
@@ -1788,13 +1798,12 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr 
 		/* install (update) the nh neigh in kernel */
 		zl3vni_nh_install(zl3vni, nh);
 	} else {
-		nh->gr_refresh_time = monotime(NULL);
 		/* the first claim of one read from the kernel, which can have lost it since */
 		if (RB_EMPTY(host_rb_tree_entry, &nh->host_rb) && !is_zero_mac(rmac))
 			zl3vni_nh_install(zl3vni, nh);
 	}
 
-	rb_find_or_add_host(&nh->host_rb, holder);
+	rb_find_or_add_host(&nh->host_rb, holder, session);
 
 	return 0;
 }
@@ -2603,25 +2612,39 @@ void zebra_vxlan_process_l3vni_oper_down(struct zebra_l3vni *zl3vni)
 
 struct l3vni_walk_ctx {
 	struct zebra_l3vni *zl3vni;
-	bool gr_stale_cleanup;
-	uint64_t gr_cleanup_time;
 	/* as in struct l2vni_walk_ctx */
+	bool gr_stale_cleanup;
+	int64_t stale_up_to;
 	unsigned int *left;
 };
 
+/* Whether bgpd itself has the next hop, for its segments: a hold of no table of the RIB */
+static bool zl3vni_nh_is_bgpds(struct zebra_neigh *n)
+{
+	/* it names an EVPN prefix, which is behind those of the routes */
+	const struct host_rb_entry *hle = RB_MAX(host_rb_tree_entry, &n->host_rb);
+
+	return hle && hle->holder.vrf_id == VRF_UNKNOWN;
+}
+
 /*
- * bgpd's own holds on a next hop end that it did not tell again since
- * cleanup_time, whatever a route with the next hop did. Those of the RIB's
+ * bgpd's own holds on a next hop end that no session behind the cut told,
+ * whatever a route with the next hop did. Those of the RIB's
  * routes stay: the RIB sweeps its stale routes itself, and the next hop leaves
  * with the last.
  */
-static void zl3vni_nh_release_client(struct zebra_neigh *n, uint64_t cleanup_time)
+static void zl3vni_nh_release_client(struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
+				     int64_t stale_up_to)
 {
 	struct host_rb_entry *hle, *next;
+	bool had = zl3vni_nh_is_bgpds(n);
 
 	RB_FOREACH_SAFE (hle, host_rb_tree_entry, &n->host_rb, next)
-		if (hle->holder.vrf_id == VRF_UNKNOWN && hle->gr_refresh_time < cleanup_time)
+		if (hle->holder.vrf_id == VRF_UNKNOWN &&
+		    rib_session_is_stale(hle->session, stale_up_to))
 			rb_delete_host(&n->host_rb, &hle->holder);
+	if (had && !zl3vni_nh_is_bgpds(n))
+		zebra_rib_queue_evpn_leaf_look(zl3vni->vrf_id, &n->ip);
 }
 
 /* delete and uninstall rmac hash entry */
@@ -2641,8 +2664,8 @@ static int zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
 	 * If we are doing stale cleanup but this RMAC is not
 	 * marked stale, or a next hop that stays has it, then do not delete it
 	 */
-	if (wctx->gr_stale_cleanup &&
-	    (zrmac->gr_refresh_time >= wctx->gr_cleanup_time || listcount(zrmac->nh_list)))
+	if (wctx->gr_stale_cleanup && (!rib_session_is_stale(zrmac->session, wctx->stale_up_to) ||
+				       listcount(zrmac->nh_list)))
 		return HASHWALK_CONTINUE;
 	zebra_evpn_sweep_row_ends(wctx->left);
 
@@ -2659,22 +2682,17 @@ static void zl3vni_del_nh_hash_entry(struct l3vni_walk_ctx *wctx, struct zebra_n
 
 	zl3vni = (struct zebra_l3vni *)wctx->zl3vni;
 
-	/* before its holds end: without them its own age would decide in the next turn */
 	if (zebra_evpn_sweep_turn_over(wctx->left))
 		return;
 
 	/*
-	 * A stale cleanup leaves a next hop that somebody still has, and one
-	 * that nobody had yet, from the kernel, unless that is stale itself.
+	 * A stale cleanup leaves a next hop that somebody still has. One that
+	 * nobody has is from the kernel, and nobody said it since.
 	 */
 	if (wctx->gr_stale_cleanup) {
-		if (!RB_EMPTY(host_rb_tree_entry, &n->host_rb)) {
-			zl3vni_nh_release_client(n, wctx->gr_cleanup_time);
-			if (!RB_EMPTY(host_rb_tree_entry, &n->host_rb))
-				return;
-		} else if (n->gr_refresh_time >= wctx->gr_cleanup_time) {
+		zl3vni_nh_release_client(zl3vni, n, wctx->stale_up_to);
+		if (!RB_EMPTY(host_rb_tree_entry, &n->host_rb))
 			return;
-		}
 	}
 	zebra_evpn_sweep_row_ends(wctx->left);
 
@@ -2815,7 +2833,7 @@ void zebra_vxlan_check_readd_rmac(struct interface *ifp, struct ethaddr *mac, vl
  */
 void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 				    const struct ipaddr *vtep_ip,
-				    const struct evpn_nh_holder *holder)
+				    const struct evpn_nh_holder *holder, uint32_t session)
 {
 	struct zebra_l3vni *zl3vni = NULL;
 	struct zebra_neigh *nh;
@@ -2826,6 +2844,18 @@ void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 		return;
 
 	nh = zl3vni_nh_lookup(zl3vni, vtep_ip);
+
+	/*
+	 * A route of the session before can come out of the queue behind what
+	 * the new session said of its next hop: it has the next hop, the router
+	 * MAC is the one said last.
+	 */
+	if (nh && !is_zero_mac(rmac) && memcmp(&nh->emac, rmac, ETH_ALEN) &&
+	    session < zl3vni_nh_session(nh)) {
+		rb_find_or_add_host(&nh->host_rb, holder, session);
+		return;
+	}
+
 	claimed = !nh || RB_EMPTY(host_rb_tree_entry, &nh->host_rb) ||
 		  (!is_zero_mac(rmac) && memcmp(&nh->emac, rmac, ETH_ALEN));
 
@@ -2833,7 +2863,7 @@ void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 	 * add the next hop neighbor -
 	 * neigh to be installed is the ipv6 nexthop neigh
 	 */
-	zl3vni_remote_nh_add(zl3vni, vtep_ip, rmac, holder);
+	zl3vni_remote_nh_add(zl3vni, vtep_ip, rmac, holder, session);
 	nh = zl3vni_nh_lookup(zl3vni, vtep_ip);
 	if (!nh)
 		return;
@@ -2850,7 +2880,7 @@ void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 	 * MAC that the next hop has.
 	 */
 	if (claimed || !is_zero_mac(rmac))
-		zl3vni_remote_rmac_add(zl3vni, nh, claimed);
+		zl3vni_remote_rmac_add(zl3vni, nh, claimed, session);
 }
 
 /* handle evpn vrf route delete: holder no longer has the next hop, if it had it */
@@ -2873,6 +2903,34 @@ void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_i
 			   vtep_ip);
 	/* with the last route it ends */
 	zl3vni_remote_nh_del(zl3vni, nh, holder);
+	if (holder->vrf_id == VRF_UNKNOWN)
+		zebra_rib_queue_evpn_leaf_look(vrf_id, vtep_ip);
+}
+
+/* Whether bgpd has the leaf nh, a member of a group of the tenant of the L3VNI */
+static bool zl3vni_leaf_is_bgpds(const struct nexthop *nh, void *arg)
+{
+	struct zebra_neigh *n;
+	struct ipaddr vtep_ip;
+
+	if (!nexthop_leaf(nh, &vtep_ip))
+		return false;
+	n = zl3vni_nh_lookup(arg, &vtep_ip);
+	return n && zl3vni_nh_is_bgpds(n);
+}
+
+void zebra_vxlan_evpn_leaf_look(vrf_id_t tenant, const struct ipaddr *vtep_ip)
+{
+	struct zebra_l3vni *zl3vni = zl3vni_from_vrf(tenant);
+	struct zebra_neigh *n;
+
+	/* its groups go over the SVI */
+	if (!zl3vni || !zl3vni->binding->svi_if)
+		return;
+	n = zl3vni_nh_lookup(zl3vni, vtep_ip);
+	if (n && zl3vni_nh_is_bgpds(n))
+		return;
+	zebra_nhg_leaf_gone(zl3vni->binding->svi_if, vtep_ip, zl3vni_leaf_is_bgpds, zl3vni);
 }
 
 void zebra_vxlan_print_specific_rmac_l3vni(struct vty *vty, vni_t l3vni,
@@ -5062,8 +5120,6 @@ void zebra_vxlan_remote_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 	if (!zvtep)
 		return;
 
-	zvtep->gr_refresh_time = monotime(NULL);
-
 	zebra_evpn_vtep_uninstall(zevpn, vtep_ip);
 	zebra_evpn_vtep_del(zevpn, zvtep);
 }
@@ -5072,7 +5128,7 @@ void zebra_vxlan_remote_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
  * Handle message from client to add a remote VTEP for an EVPN.
  */
 void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
-				 int flood_control)
+				 int flood_control, uint32_t session)
 {
 	struct zebra_evpn *zevpn;
 	struct interface *ifp;
@@ -5133,9 +5189,10 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 			zlog_debug("%s: VTEP %pIA already exists for VNI %u flood_control %d (received flood_control %d)",
 				   __func__, vtep_ip, vni, zvtep->flood_control, flood_control);
 
-		/* Refresh entry */
-		restored = zebra_evpn_is_restored(zvtep->gr_refresh_time);
-		zvtep->gr_refresh_time = monotime(NULL);
+		if (session < zvtep->session)
+			return;
+		restored = zvtep->session == RIB_SESSION_KERNEL;
+		zvtep->session = session;
 		zvtep->flood_chosen = true;
 
 		/* If the remote VTEP already exists check if
@@ -5162,7 +5219,7 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 			zlog_debug("%s: VTEP %pIA does not exist for VNI %u flood_control %d, adding it",
 				   __func__, vtep_ip, vni, flood_control);
 
-		zvtep = zebra_evpn_vtep_add(zevpn, vtep_ip, flood_control);
+		zvtep = zebra_evpn_vtep_add(zevpn, vtep_ip, flood_control, session);
 		if (zvtep) {
 			zvtep->flood_chosen = true;
 			zebra_evpn_vtep_install(zevpn, zvtep);
@@ -5701,13 +5758,7 @@ void zebra_evpn_off_reason(struct zebra_evpn_why *why)
 		why->reason = "underlay VRF not taken up yet";
 }
 
-/*
- * The client of zebra's EVPN messages: bgpd's asynchronous session of
- * instance 0 (zserv_find_client(ZEBRA_ROUTE_BGP, 0)), which gets the
- * VNIs, the MACs and the replay answers. Only it asks for replays: a
- * bgpd -I N or the synchronous label-manager session gets none of them.
- */
-static bool zevpn_client_owns(const struct zserv *client)
+bool zevpn_client_owns(const struct zserv *client)
 {
 	return zebra_evpn_owner(client->proto, client->instance) &&
 	       client == zserv_find_client(ZEBRA_ROUTE_BGP, 0);
@@ -5980,7 +6031,7 @@ static void zevpn_full_abort(void)
 static void zevpn_segments_went_off(void)
 {
 	zebra_evpn_es_send_all_to_client(false /* add */);
-	zebra_evpn_remote_es_cleanup();
+	zebra_evpn_remote_es_cleanup(RIB_CUT_ALL, NULL);
 }
 
 static void zevpn_subnets_end_misplaced_one(struct zebra_evpn *zevpn, void *arg)
@@ -6652,12 +6703,11 @@ void zebra_vxlan_sg_replay(ZAPI_HANDLER_ARGS)
 
 
 /* What bgpd told of the L2 instances goes, of a stale sweep what it did not tell again. */
-static void zebra_evpn_l2_cfg_cleanup(bool stale_cleanup, uint64_t gr_cleanup_time,
-				      unsigned int *left)
+static void zebra_evpn_l2_cfg_cleanup(bool stale_cleanup, int64_t stale_up_to, unsigned int *left)
 {
 	struct l2vni_walk_ctx wctx = {
 		.gr_stale_cleanup = stale_cleanup,
-		.gr_cleanup_time = gr_cleanup_time,
+		.stale_up_to = stale_up_to,
 		.left = left,
 	};
 
@@ -6666,7 +6716,7 @@ static void zebra_evpn_l2_cfg_cleanup(bool stale_cleanup, uint64_t gr_cleanup_ti
 
 /* The same of the L3VNI of a specific VRF */
 static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanup,
-				       uint64_t gr_cleanup_time, unsigned int *left)
+				       int64_t stale_up_to, unsigned int *left)
 {
 	struct zebra_l3vni *zl3vni = NULL;
 
@@ -6680,7 +6730,7 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 
 		l3wctx.zl3vni = zl3vni;
 		l3wctx.gr_stale_cleanup = stale_cleanup;
-		l3wctx.gr_cleanup_time = gr_cleanup_time;
+		l3wctx.stale_up_to = stale_up_to;
 		l3wctx.left = left;
 
 		/* the next hops that bgpd did not tell again */
@@ -6699,10 +6749,10 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
  * meanwhile stays, and an instance or a device that ended has no rows.
  */
 static struct {
-	/* a row nobody said since goes: the latest time any start asked for, 0 at the end */
-	uint64_t up_to;
+	/* what no later session said goes: the highest cut any start asked for */
+	int64_t up_to;
 	struct event *turn;
-} zevpn_sweep;
+} zevpn_sweep = { .up_to = RIB_CUT_NONE };
 
 /*
  * zebra takes rows in for as long as it runs after a graceful start: a device,
@@ -6719,7 +6769,7 @@ static struct event *zevpn_late_sweep_timer;
 static void zebra_evpn_late_sweep(struct event *event)
 {
 	if (!zebra_router_in_shutdown())
-		zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+		zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
 }
 
 /*
@@ -6727,9 +6777,8 @@ static void zebra_evpn_late_sweep(struct event *event)
  * owner says it: older than any sweep. The kernel's row can go unnoticed
  * before that, so the first word on it writes the row, changed or not.
  */
-void zebra_evpn_restored(uint64_t *refreshed)
+void zebra_evpn_row_restored(void)
 {
-	*refreshed = 0;
 	if (zebra_router_in_shutdown())
 		return;
 	/* the sweep of the grace is still to come and takes it, unless one is under way */
@@ -6740,46 +6789,46 @@ void zebra_evpn_restored(uint64_t *refreshed)
 			&zevpn_late_sweep_timer);
 }
 
-bool zebra_evpn_is_restored(uint64_t refreshed)
-{
-	return !refreshed;
-}
-
 /*
  * Cleanup stale EVPN entries in all VRFs: the first turn of a sweep, or the
- * next one of the sweep under way, which then asks for the later of both times.
+ * next one of the sweep under way, which then asks for the higher of both cuts.
  */
-void zebra_evpn_stale_entries_cleanup(uint64_t gr_cleanup_time)
+void zebra_evpn_stale_entries_cleanup(int64_t stale_up_to)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
 	unsigned int left = zebra_evpn_sweep_rows();
 
-	zevpn_sweep.up_to = MAX(zevpn_sweep.up_to, gr_cleanup_time);
-	gr_cleanup_time = zevpn_sweep.up_to;
+	zevpn_sweep.up_to = MAX(zevpn_sweep.up_to, stale_up_to);
+	stale_up_to = zevpn_sweep.up_to;
+	if (stale_up_to == RIB_CUT_NONE)
+		return;
 
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("EVPN-GR: Cleaning up stale entries in all VRFs");
-	zebra_evpn_l2_cfg_cleanup(true, gr_cleanup_time, &left);
+	zebra_evpn_l2_cfg_cleanup(true, stale_up_to, &left);
 
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		if (IS_ZEBRA_DEBUG_EVENT)
 			zlog_debug("EVPN-GR: Cleaning up stale entries in  %s(%u)", vrf->name,
 				   vrf->vrf_id);
 		frrtrace(2, frr_zebra, gr_evpn_stale_entries_cleanup, VRF_LOGNAME(vrf),
-			 gr_cleanup_time);
+			 stale_up_to);
 
 		zvrf = vrf->info;
 		if (zvrf)
-			zebra_evpn_vrf_cfg_cleanup(zvrf, true, gr_cleanup_time, &left);
+			zebra_evpn_vrf_cfg_cleanup(zvrf, true, stale_up_to, &left);
 	}
+
+	/* last, as at the end of an EVPN VRF: the entries above can be on a segment */
+	zebra_evpn_remote_es_cleanup(stale_up_to, &left);
 
 	if (zebra_evpn_sweep_turn_over(&left)) {
 		event_add_event(zrouter.master, zebra_evpn_late_sweep, NULL, 0, &zevpn_sweep.turn);
 		return;
 	}
 	event_cancel(&zevpn_sweep.turn);
-	zevpn_sweep.up_to = 0;
+	zevpn_sweep.up_to = RIB_CUT_NONE;
 }
 
 /* Cleanup BGP EVPN configuration upon client disconnect */
@@ -6822,8 +6871,8 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 		/*
 		 * The EVPN state belongs to bgpd's asynchronous session: it
 		 * sends the remote MACs and VTEPs. The synchronous one (the
-		 * label manager) owns none of it: its close, a GR-less client
-		 * by DYNAMIC_CLIENT_GR_DISABLED(), would clean it all up while
+		 * label manager) owns none of it: its close, a client without
+		 * graceful restart, would clean it all up while
 		 * the owner is alive (and it can close after a restarted
 		 * bgpd's new session had its replay).
 		 */
@@ -6834,18 +6883,31 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 			return 0;
 		/* what it asked for and did not get yet goes with it, nothing of another session */
 		zevpn_book_client_gone(&zevpn_full, client);
-		if (DYNAMIC_CLIENT_GR_DISABLED(client)) {
+		if (!zebra_gr_keeps_evpn_state(client)) {
 			if (IS_ZEBRA_DEBUG_EVENT)
 				zlog_debug(
-					"EVPN-GR: client bgp has GR disabled. Cleaning up EVPN entries");
+					"EVPN-GR: client bgp has GR disabled in the EVPN VRF. Cleaning up EVPN entries");
+
+			/*
+			 * Only what this session said goes when bgpd is there again,
+			 * or a later session of it was, whose restart zebra waits
+			 * for. And when it has graceful restart in a tenant: a route
+			 * that is kept there keeps its next hop.
+			 */
+			if (zserv_find_client(client->proto, client->instance) ||
+			    zebra_gr_is_older_than_stale(client) ||
+			    !DYNAMIC_CLIENT_GR_DISABLED(client)) {
+				zebra_evpn_stale_entries_cleanup(zserv_client_number(client));
+				return 0;
+			}
 
 			/*
 			 * ES VTEPs are not L2VNI VTEPs, so the configuration cleanup
 			 * below does not remove them. bgpd's main ZAPI client owns
-			 * them. With GR enabled, leave the VTEPs installed. bgpd
-			 * does not replay them on reconnect.
+			 * them. With GR enabled, the VTEPs stay until the end of
+			 * the restart (zebra_evpn_stale_entries_cleanup()).
 			 */
-			zebra_evpn_remote_es_cleanup();
+			zebra_evpn_remote_es_cleanup(RIB_CUT_ALL, NULL);
 
 			zebra_evpn_bgp_cfg_clean_up(client);
 			/* the tree's settings are not the client's */
@@ -7129,7 +7191,8 @@ void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_
 		 * safe to set the flood_control type to
 		 * VXLAN_FLOOD_HEAD_END_REPL
 		 */
-		zvtep = zebra_evpn_vtep_add(zevpn, &vtep_ip, VXLAN_FLOOD_HEAD_END_REPL);
+		zvtep = zebra_evpn_vtep_add(zevpn, &vtep_ip, VXLAN_FLOOD_HEAD_END_REPL,
+					    RIB_SESSION_KERNEL);
 		if (!zvtep) {
 			zlog_debug("EVPN-GR: Failed to add HREP entry for %pIA, vni %u)", &vtep_ip,
 				   vni);
@@ -7140,7 +7203,8 @@ void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_
 			zlog_debug("EVPN-GR: Added stale HREP entry for %pIA, vni %u", &vtep_ip,
 				   vni);
 	}
-	zebra_evpn_restored(&zvtep->gr_refresh_time);
+	zvtep->session = RIB_SESSION_KERNEL;
+	zebra_evpn_row_restored();
 }
 
 void zebra_vxlan_stale_remote_mac_add_l3vni(struct zebra_l3vni *zl3vni, struct ethaddr *macaddr,
@@ -7168,7 +7232,7 @@ void zebra_vxlan_stale_remote_mac_add_l3vni(struct zebra_l3vni *zl3vni, struct e
 		return;
 	}
 
-	zebra_evpn_restored(&zrmac->gr_refresh_time);
+	zebra_evpn_row_restored();
 	/* the destination of the kernel's row, bgpd has not sent a next hop yet */
 	zrmac->fwd_info.r_vtep_ip = vtep_ip;
 	SET_FLAG(zrmac->flags, ZEBRA_MAC_RMAC_RESTORED);
@@ -7194,7 +7258,7 @@ static void zl3vni_stale_remote_nh_read_add(struct zebra_l3vni *zl3vni, struct i
 			   macaddr, zl3vni->vni);
 		return;
 	}
-	zebra_evpn_restored(&n->gr_refresh_time);
+	zebra_evpn_row_restored();
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("EVPN-GR: Added stale remote NH entry: IP %pIA MAC %pEA, L3VNI %u", ip,

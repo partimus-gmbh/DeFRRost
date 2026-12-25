@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The record of a client with graceful restart in a VRF, in every order of
+ * the events of its sessions, of its stale time and of zebra's queue. No I/O:
+ * the program walks every state that is reachable and does each event in it.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "zebra/zebra_gr_record.h"
+
+static int failed;
+
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* what happened, kept without a look at the record */
+struct history {
+	bool away, timer;
+	/* the session that is there asked for the record */
+	bool asked;
+	/* the end of a stale time waits in the queue, no later one started since */
+	bool waits;
+	/* the families the session that is there said complete, since it said pending */
+	uint8_t said;
+	/* the families with something stale that no sweep was asked for */
+	uint8_t stale;
+};
+
+struct state {
+	struct zebra_gr_record record;
+	struct history h;
+};
+
+#define EVERY	 ((1 << ZEBRA_GR_NFAMILIES) - 1)
+#define NSTATES	 (1 << 17)
+#define NCHOICES (ZEBRA_GR_NEVENTS * ZEBRA_GR_NFAMILIES)
+
+static const char *const event_names[] = {
+	"pending", "complete",	 "enabled",   "disabled", "ends",
+	"back",	   "older ends", "time over", "end due",
+};
+
+static unsigned int state_number(const struct state *s)
+{
+	unsigned int n = s->record.away | s->record.timer << 1 | s->record.over << 2 |
+			 s->h.away << 3 | s->h.timer << 4 | s->h.waits << 5 | s->h.said << 6 |
+			 s->h.stale << 9;
+
+	for (unsigned int f = 0; f < ZEBRA_GR_NFAMILIES; f++)
+		n |= s->record.complete[f] << (12 + f);
+	return n | s->record.asked << 15 | s->h.asked << 16;
+}
+
+static bool can_happen(const struct history *h, enum zebra_gr_event event)
+{
+	switch (event) {
+	case ZEBRA_GR_PENDING:
+	case ZEBRA_GR_COMPLETE:
+	case ZEBRA_GR_ENABLED:
+	case ZEBRA_GR_DISABLED:
+	case ZEBRA_GR_SESSION_ENDS:
+		return !h->away;
+	case ZEBRA_GR_SESSION_BACK:
+		return h->away;
+	case ZEBRA_GR_OLDER_SESSION_ENDS:
+		return true;
+	case ZEBRA_GR_TIME_OVER:
+		return h->timer;
+	case ZEBRA_GR_END_DUE:
+		return h->waits;
+	case ZEBRA_GR_NEVENTS:
+		break;
+	}
+	return false;
+}
+
+static void happens(struct history *h, enum zebra_gr_event event, uint8_t family)
+{
+	switch (event) {
+	case ZEBRA_GR_PENDING:
+		h->said &= ~family;
+		break;
+	case ZEBRA_GR_COMPLETE:
+		h->said |= family;
+		break;
+	case ZEBRA_GR_SESSION_ENDS:
+		h->away = true;
+		h->asked = false;
+		h->said = 0;
+		h->stale = EVERY;
+		break;
+	case ZEBRA_GR_SESSION_BACK:
+		h->away = false;
+		break;
+	case ZEBRA_GR_OLDER_SESSION_ENDS:
+		/* what it said is older than what the end of the later one made stale */
+		if (!h->away)
+			h->stale = EVERY;
+		break;
+	case ZEBRA_GR_TIME_OVER:
+		h->timer = false;
+		h->waits = true;
+		break;
+	case ZEBRA_GR_END_DUE:
+		h->waits = false;
+		break;
+	case ZEBRA_GR_ENABLED:
+		h->asked = true;
+		break;
+	case ZEBRA_GR_DISABLED:
+	case ZEBRA_GR_NEVENTS:
+		break;
+	}
+}
+
+/* what is wrong with the answer to the event, NULL: nothing. guarded: the families of the record */
+static const char *wrong(const struct zebra_gr_record *record, struct history *h,
+			 enum zebra_gr_event event, const struct zebra_gr_todo *todo,
+			 uint8_t guarded)
+{
+	bool every_one_said = !h->away && !(guarded & ~h->said);
+
+	if ((todo->timer_starts && h->timer) || (todo->timer_stops && !h->timer))
+		return "the timer starts twice, or stops and did not run";
+	if (event == ZEBRA_GR_OLDER_SESSION_ENDS && todo->sweep & ~h->said)
+		return "a family is swept that the session is not complete in";
+	h->stale &= ~todo->sweep;
+	h->timer = (h->timer || todo->timer_starts) && !todo->timer_stops;
+	if (todo->timer_starts)
+		h->waits = false;
+	if (todo->end_waits != (event == ZEBRA_GR_TIME_OVER))
+		return "the end of a stale time";
+
+	if (todo->ends && event != ZEBRA_GR_DISABLED && h->asked)
+		return "the record of a session that asked for it ends";
+	if (h->timer && todo->ends)
+		return "the record ends and its timer runs";
+	if (h->stale & guarded && !h->timer)
+		return "something is stale and no event ends it";
+	if (todo->ends)
+		return NULL;
+	if (!h->asked && !h->timer && !h->waits)
+		return "nobody asks for the record and it stays for good";
+	if (todo->timer_stops && !every_one_said)
+		return "the timer stops before the client is complete";
+	if (h->timer && every_one_said && event != ZEBRA_GR_SESSION_BACK)
+		return "the timer runs behind the end of the restart";
+	if (record->timer != h->timer || record->away != h->away)
+		return "the record says something else than what happened";
+	return NULL;
+}
+
+/*
+ * From the record of a new client on, every event in every state that some
+ * order of events leads to. evpn: 0 not the EVPN VRF, 1 the EVPN VRF, 2 it
+ * becomes that and stops being it at any time.
+ */
+static bool every_order(unsigned int evpn, unsigned int *nstates)
+{
+	static struct state states[NSTATES];
+	static bool known[NSTATES];
+	unsigned int done = 0, n = 1;
+
+	memset(known, 0, sizeof(known));
+	/* a client asks for its record: with that it begins */
+	memset(&states[0], 0, sizeof(states[0]));
+	zebra_gr_record_step(&states[0].record, ZEBRA_GR_ENABLED, 0, false);
+	states[0].h.asked = true;
+	known[0] = true;
+	for (; done < n; done++) {
+		for (unsigned int choice = 0; choice < NCHOICES * 2; choice++) {
+			enum zebra_gr_event event = choice % NCHOICES / ZEBRA_GR_NFAMILIES;
+			enum zebra_gr_family family = choice % ZEBRA_GR_NFAMILIES;
+			bool is_evpn = choice >= NCHOICES;
+			uint8_t guarded = evpn == 1 ? EVERY : EVERY & ~(1 << ZEBRA_GR_EVPN);
+			struct state next = states[done];
+			struct zebra_gr_todo todo;
+			const char *fault;
+
+			if ((evpn < 2 && is_evpn != evpn) || !can_happen(&next.h, event))
+				continue;
+			happens(&next.h, event, 1 << family);
+			todo = zebra_gr_record_step(&next.record, event, family, is_evpn);
+			fault = wrong(&next.record, &next.h, event, &todo, guarded);
+			/* the EVPN VRF changed: the time can go on for the EVPN state */
+			if (fault && !(evpn == 2 && strstr(fault, "behind the end"))) {
+				printf("  %s: %s, %s, EVPN VRF %d\n", fault, event_names[event],
+				       states[done].h.away ? "away" : "there", is_evpn);
+				return false;
+			}
+			if (todo.ends || known[state_number(&next)])
+				continue;
+			known[state_number(&next)] = true;
+			states[n++] = next;
+		}
+	}
+	*nstates = n;
+	return true;
+}
+
+/* a timer that a session took over goes on: the client has the stale time once */
+static void one_stale_time(void)
+{
+	struct zebra_gr_record r = {};
+	struct zebra_gr_todo first, second;
+
+	first = zebra_gr_record_step(&r, ZEBRA_GR_SESSION_ENDS, 0, false);
+	zebra_gr_record_step(&r, ZEBRA_GR_SESSION_BACK, 0, false);
+	second = zebra_gr_record_step(&r, ZEBRA_GR_SESSION_ENDS, 0, false);
+	check("a second end in the stale time does not start it anew",
+	      first.timer_starts && !second.timer_starts && r.timer);
+}
+
+/* what the last restart completed says nothing of the next one */
+static void nothing_complete_in_a_new_restart(void)
+{
+	struct zebra_gr_record r = {};
+	struct zebra_gr_todo todo;
+
+	zebra_gr_record_step(&r, ZEBRA_GR_COMPLETE, ZEBRA_GR_IPV4, false);
+	zebra_gr_record_step(&r, ZEBRA_GR_COMPLETE, ZEBRA_GR_IPV6, false);
+	zebra_gr_record_step(&r, ZEBRA_GR_SESSION_ENDS, 0, false);
+	zebra_gr_record_step(&r, ZEBRA_GR_SESSION_BACK, 0, false);
+	todo = zebra_gr_record_step(&r, ZEBRA_GR_COMPLETE, ZEBRA_GR_IPV4, false);
+	check("a family of the last restart is not complete in the next one",
+	      todo.sweep == 1 << ZEBRA_GR_IPV4 && !todo.timer_stops && r.timer);
+}
+
+int main(int argc, char **argv)
+{
+	unsigned int one = 0, two = 0, three = 0;
+
+	check("every order of events, a VRF without EVPN state", every_order(0, &one));
+	check("every order of events, the EVPN VRF", every_order(1, &two));
+	check("every order of events, the EVPN VRF changes", every_order(2, &three));
+	printf("  %u, %u and %u states\n", one, two, three);
+	check("the walks reached more than a few states", one > 20 && two > 20 && three > 20);
+	one_stale_time();
+	nothing_complete_in_a_new_restart();
+
+	printf("end.\n");
+	return failed;
+}

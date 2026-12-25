@@ -42,8 +42,8 @@ struct host_rb_entry {
 
 	struct evpn_nh_holder holder;
 
-	/* when it was told last, for the holds that bgpd has itself */
-	uint64_t gr_refresh_time;
+	/* the session that said it last (rib_session_is_stale()) */
+	uint32_t session;
 };
 
 /*
@@ -175,10 +175,14 @@ struct zebra_mac {
 	time_t uptime;
 
 	/*
-	 * Timestamp of when this entry was created/refreshed.
-	 * This field is used to do GR stale entry cleanup
+	 * A router MAC: the session that said it last (rib_session_is_stale()).
+	 * A MAC of an L2VNI has no mark, the routes kept for it are what bgpd
+	 * said (zebra_evpn_rcv_names()).
 	 */
-	uint64_t gr_refresh_time;
+	uint32_t session;
+
+	/* of an L2VNI, read from the kernel at a graceful start: nobody has said it yet */
+	bool restored;
 };
 
 /*
@@ -204,7 +208,7 @@ struct mac_walk_ctx {
 	struct json_object *json; /* Used for JSON Output */
 	bool print_dup;		  /* Used to print dup addr list */
 	bool gr_stale_cleanup;	  /* Used for cleaning up stale entries for GR */
-	uint64_t gr_cleanup_time;
+	int64_t stale_up_to;
 	unsigned int *left; /* as in struct l2vni_walk_ctx */
 
 	/* Fields for incremental json output */

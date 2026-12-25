@@ -665,7 +665,7 @@ static struct zebra_neigh *zebra_evpn_neigh_add(struct zebra_evpn *zevpn,
 	zebra_evpn_neigh_dad_clear(n);
 	n->flags = n_flags;
 	n->uptime = monotime(NULL);
-	n->gr_refresh_time = monotime(NULL);
+	n->restored = false;
 
 	if (!zmac)
 		zmac = zebra_evpn_mac_lookup(zevpn, mac);
@@ -1006,11 +1006,11 @@ void zebra_evpn_neigh_del_all(struct zebra_evpn *zevpn, int uninstall, int upd_c
 
 		/*
 		 * If we are doing stale cleanup of remote neighs
-		 * and if this neigh is not marked stale, then don't delete it.
+		 * and a route that stays is for its address, then don't delete it.
 		 */
 		if (l2_wctx && l2_wctx->gr_stale_cleanup &&
 		    CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) &&
-		    (n->gr_refresh_time >= l2_wctx->gr_cleanup_time))
+		    zebra_evpn_rcv_names(zevpn, NULL, &n->ip, l2_wctx->stale_up_to))
 			continue;
 		if (l2_wctx)
 			zebra_evpn_sweep_row_ends(l2_wctx->left);
@@ -1761,7 +1761,8 @@ static void zebra_evpn_stale_remote_neigh_add(struct zebra_evpn *zevpn,
 	ZEBRA_NEIGH_SET_ACTIVE(n);
 	n->written_to = ifp->ifindex;
 	n->r_vtep_ip = zmac->fwd_info.r_vtep_ip;
-	zebra_evpn_restored(&n->gr_refresh_time);
+	n->restored = true;
+	zebra_evpn_row_restored();
 
 	if (is_router)
 		SET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
@@ -2222,9 +2223,8 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 	 */
 	n = zebra_evpn_neigh_lookup(zevpn, ipaddr);
 	if (n) {
-		/* Refresh entry */
-		restored = zebra_evpn_is_restored(n->gr_refresh_time);
-		n->gr_refresh_time = monotime(NULL);
+		restored = n->restored;
+		n->restored = false;
 	}
 
 	if (!n || restored || !CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) ||

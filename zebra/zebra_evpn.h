@@ -56,10 +56,11 @@ struct zebra_vtep {
 	struct zebra_vtep *prev;
 
 	/*
-	 * Timestamp of when this entry was created/refreshed.
-	 * This field is used to do GR stale entry cleanup
+	 * The session that said it last (rib_session_is_stale()),
+	 * RIB_SESSION_KERNEL for one read from the kernel at a graceful start
+	 * that nobody has said yet.
 	 */
-	uint64_t gr_refresh_time;
+	uint32_t session;
 };
 
 /* for parsing evpn and vni contexts */
@@ -115,8 +116,9 @@ static inline struct interface *zevpn_map_to_svi(struct zebra_evpn *zevpn, bool 
 }
 
 struct l2vni_walk_ctx {
+	/* only what is stale goes: what no session behind stale_up_to said */
 	bool gr_stale_cleanup;
-	uint64_t gr_cleanup_time;
+	int64_t stale_up_to;
 	/* the rows a turn of the stale sweep may still end, NULL: no limit */
 	unsigned int *left;
 };
@@ -216,7 +218,7 @@ bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn);
 int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn);
 struct zebra_vtep *zebra_evpn_vtep_find(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip);
 struct zebra_vtep *zebra_evpn_vtep_add(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip,
-				       int flood_control);
+				       int flood_control, uint32_t session);
 int zebra_evpn_vtep_del(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep);
 int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, int uninstall,
 			    struct l2vni_walk_ctx *l2_wctx);
@@ -227,19 +229,20 @@ bool zebra_evpn_flooding_head_end(const struct zebra_evpn *zevpn);
 void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
 			      const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
 			      uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi,
-			      const struct ipaddr *peer_vtep);
+			      const struct ipaddr *peer_vtep, uint32_t session);
 void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
 			      const struct ipaddr *ipaddr, struct ipaddr *vtep_ip);
 /*
  * What zebra makes of a peer's route it keeps (zebra_evpn_rcv.h), without
- * keeping or dropping it: a remote or sync entry and its removal.
+ * keeping or dropping it: a remote or sync entry and its removal. session is
+ * the one that said the route.
  */
 /* A peer's route for a local ES (a sync route), ready to be synced. */
 bool zebra_evpn_rem_macip_is_sync(uint8_t flags, const esi_t *esi);
 void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
 				  uint16_t ipa_len, const struct ipaddr *ipaddr, uint8_t flags,
 				  uint8_t arp_nd, uint32_t seq, const struct ipaddr *vtep,
-				  const esi_t *esi);
+				  const esi_t *esi, uint32_t session);
 void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
 				    uint16_t ipa_len, const struct ipaddr *ipaddr,
 				    const struct ipaddr *vtep_ip);

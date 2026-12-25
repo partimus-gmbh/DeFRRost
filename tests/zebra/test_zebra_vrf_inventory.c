@@ -22,6 +22,8 @@
 
 #include "zebra/interface.h"
 #include "zebra/zapi_msg.h"
+#include "zebra/rib.h"
+#include "zebra/zebra_nhg.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zserv.h"
@@ -114,7 +116,7 @@ static struct zserv *session(void)
 	client = &sessions[nsessions++];
 	client->sock = -1;
 	TAILQ_INIT(&client->gr_info_queue);
-	zserv_client_list_add_tail(&zrouter.client_list, client);
+	zserv_client_connected(client);
 	return client;
 }
 
@@ -298,7 +300,7 @@ static void at_a_hello(void)
 	check("the hello's last message is the mark", strmatch(got, MARK "(0 +0)"), got,
 	      MARK "(0 +0)");
 	expect("the hello sends the mark once, right after the inventory", client, 0, ALL_KINDS,
-	       "ZEBRA_CAPABILITIES(0 +7) vrf(0 default 254) vrf(10 RED 1010) vrf(20 HELD 254) vrf(30  0) " MARK
+	       "ZEBRA_CAPABILITIES(0 +15) vrf(0 default 254) vrf(10 RED 1010) vrf(20 HELD 254) vrf(30  0) " MARK
 	       "(0 +0)");
 }
 
@@ -380,6 +382,9 @@ static void duplicate_id(void)
 int main(int argc, char **argv)
 {
 	zrouter.master = event_master_create("test");
+	zebra_rib_init();
+	/* the answer to a hello tells numbers without a group */
+	zrouter.nhgs_id = hash_create(zebra_nhg_id_key, zebra_nhg_hash_id_equal, "test");
 	zserv_client_list_init(&zrouter.client_list);
 	zserv_stale_client_list_init(&zrouter.stale_client_list);
 

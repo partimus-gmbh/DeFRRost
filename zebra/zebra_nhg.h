@@ -47,6 +47,12 @@ struct nhg_hash_entry {
 	uint16_t zapi_instance;
 	uint32_t zapi_session;
 
+	/*
+	 * The number of the session that said the group last (struct zserv's
+	 * number), RIB_SESSION_KERNEL for one no daemon said to this zebra.
+	 */
+	uint32_t session;
+
 	struct nexthop_group nhg;
 
 	/* If supported, a mapping of backup nexthops. */
@@ -371,12 +377,39 @@ zebra_nhg_rib_find_nhe(struct nhg_hash_entry *rt_nhe, afi_t rt_afi);
 /*
  * Add NHE. If already exists, Replace.
  *
+ * The daemon holds it from here on. session is the number of the one that said
+ * it: with the end of that the hold ends (zebra_nhg_session_ended()).
+ *
  * Returns allocated NHE on success, otherwise NULL.
  */
-struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
-					   uint16_t instance, uint32_t session,
-					   struct nexthop_group *nhg,
-					   afi_t afi);
+struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t instance,
+					   uint32_t zapi_session, uint32_t session,
+					   struct nexthop_group *nhg, afi_t afi);
+
+/*
+ * The daemon's hold on a group ends, if it has one: from then on the group is
+ * there for the routes on it alone. nhe can be gone behind it.
+ */
+void zebra_nhg_proto_release(struct nhg_hash_entry *nhe);
+
+/* The VTEP that a next hop over an SVI goes to, false for any other next hop. */
+bool nexthop_leaf(const struct nexthop *nh, struct ipaddr *vtep_ip);
+
+/*
+ * bgpd needs the leaf no more, a next hop over the SVI ifp of a tenant. Its
+ * groups over it that no session of it holds and that a route is on go on
+ * without the leaf, as long as bgpd needs another member of them, see
+ * nhg_kept_left(). needed: whether it needs that member.
+ */
+void zebra_nhg_leaf_gone(struct interface *ifp, const struct ipaddr *leaf,
+			 bool (*needed)(const struct nexthop *nh, void *arg), void *arg);
+
+/*
+ * The longest stretch of the numbers of a protocol that zebra has no group of,
+ * nor one on its way: whoever made them, with a route or without. An eighth of
+ * the numbers at most, so that several lives of a daemon have room.
+ */
+struct nhg_window zebra_nhg_free_window(uint8_t proto);
 
 /*
  * Del NHE.
@@ -388,12 +421,14 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
 struct nhg_hash_entry *zebra_nhg_proto_del(uint32_t id, int type);
 
 /*
- * Remove specific by proto NHGs.
+ * The session of a daemon with that number ended, with graceful restart or
+ * without: the holds end that it and those before it took. A route that is kept
+ * for the restart keeps the group it is on, and what no route is on goes after
+ * the time zebra keeps an unused group. Nobody has to sweep groups.
  *
- * Called after client disconnect.
- *
+ * Returns the number of holds.
  */
-unsigned long zebra_nhg_score_proto(int type);
+unsigned long zebra_nhg_session_ended(int type, uint16_t instance, uint32_t session);
 
 /* Reference counter functions */
 extern void zebra_nhg_decrement_ref(struct nhg_hash_entry *nhe);

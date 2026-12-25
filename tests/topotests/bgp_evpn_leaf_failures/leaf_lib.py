@@ -65,6 +65,8 @@ VTEP = {"r1": "10.255.0.1", "r2": "10.255.0.2", "r3": "10.255.0.3"}
 ESI = "03:02:00:00:00:00:01:00:00:01"
 # the neighbors of r1 that are not there
 AWAY = {"default": "10.0.0.4", "red": "10.11.0.9"}
+# the VRFs with BGP, of the leaves whose bgpd the tests start again
+INSTANCES = {"r1": {"default", "red", "blue"}, "r3": {"default", "red"}}
 # r1's select-defer-time
 DEFER = 40
 
@@ -433,6 +435,21 @@ def neighbor_away(r1, vrf, there):
     )
 
 
+def customer(tgen, there):
+    "c1 has its sessions to r1, or shuts them."
+    state = "enable" if there else "disable"
+    peers = [
+        {"address": address, "admin-state": state}
+        for address in ("10.11.0.1", "fd00:11::1")
+    ]
+    edit_ok(
+        tgen.gears["c1"],
+        "merge",
+        vrf_xpath("default"),
+        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": {"neighbor": peers}}]},
+    )
+
+
 def restart(router, daemon):
     "daemon is killed and starts again at once."
     kill(router, daemon)
@@ -444,8 +461,24 @@ def kill(router, daemon):
 
 
 def begin(router, daemon):
-    error = router.net.startRouterDaemons([daemon])
+    """daemon starts. bgpd takes what mgmtd holds and nothing of frr.conf: a load
+    of that would disable the neighbors again that a test has enabled. But the
+    end of a load opens the waits of bgpd's instances, so it gets one of a debug
+    when it has its instances."""
+    held = daemon != "bgpd"
+    error = router.net.startRouterDaemons([daemon], replay_config=held)
     assert not error, "%s: starting %s: %s" % (router.name, daemon, error)
+    if held:
+        return
+    poll(
+        lambda: INSTANCES[router.name] <= set(show(router, "bgp vrfs").get("vrfs", {})),
+        True,
+        "%s: whether bgpd has the instances of mgmtd" % router.name,
+    )
+    path = os.path.join(router.gearlogdir, "debugs.conf")
+    with open(path, "w") as f:
+        f.write("debug bgp graceful-restart\n")
+    router.cmd_raises("vtysh -f %s" % path)
 
 
 def fabric_is_whole(tgen, segment=True):

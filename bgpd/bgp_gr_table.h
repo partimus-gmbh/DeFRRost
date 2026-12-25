@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The rules of a restarting table: one family of one instance.
+ *
+ * After a restart a table waits for its neighbors before it selects, and two
+ * others wait for the table. zebra keeps the entries of the life before until
+ * it hears COMPLETE, a neighbor keeps the routes until it gets End-of-RIB. Who
+ * hears such a word throws away what was not said again, so a word may go only
+ * behind every route of the table, those included that bgpd makes from the
+ * routes of another table: a leaked route, a type 5 route.
+ *
+ * - The wait of a table opens and ends, and it is complete when its routes are
+ *   selected (bgp_gr_wait_opens(), bgp_gr_table_hold()).
+ * - Its own wait has ended when also the copies that its routes make in other
+ *   tables are in the queues of those (bgp_gr_own_ended()).
+ * - A word is due when the table and the tables that feed it have ended
+ *   (bgp_gr_word_due()). A due word goes the way of the routes, through the
+ *   selection queue and the queue to zebra (bgp_gr_word_step()).
+ *
+ * Nothing here reads or changes anything but its arguments.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _FRR_BGP_GR_TABLE_H
+#define _FRR_BGP_GR_TABLE_H
+
+#include <stdbool.h>
+
+/*
+ * What decides whether zebra keeps the routes of an instance over a restart of
+ * bgpd. Then the instance has a record at zebra, and its tables wait.
+ */
+struct bgp_gr_retention_facts {
+	/* the mode in effect is restarter, of the instance or of all instances */
+	bool mode_restarter;
+	/* the instance has a mode of its own written, whatever it says */
+	bool mode_written;
+	/* it has neighbors, and graceful restart is in effect at one */
+	bool neighbors;
+	bool neighbor_restarter;
+	/* the configuration makes its VRF an IP-VRF of EVPN */
+	bool evpn_tenant;
+	/* the EVPN instance keeps its state: that one never follows another */
+	bool evpn_retains;
+};
+
+enum bgp_gr_retention {
+	BGP_GR_RETAINS_NOTHING,
+	/* by its mode or a neighbor */
+	BGP_GR_RETAINS_BY_ITSELF,
+	/* as a tenant of an EVPN instance that does */
+	BGP_GR_RETAINS_BY_EVPN,
+};
+
+/*
+ * By itself an instance goes by what is in effect at its neighbors, and by the
+ * mode while it has none. With every neighbor disabled it restarts for nobody.
+ *
+ * The routes a tenant imports from EVPN come from the neighbors of the EVPN
+ * instance, so it follows that one unless its own mode is written. The mode of
+ * all instances or of a neighbor is no word of the tenant about that.
+ */
+extern enum bgp_gr_retention bgp_gr_retention(const struct bgp_gr_retention_facts *facts);
+
+/* Who asks whether the wait of a table opens. */
+enum bgp_gr_opener {
+	/* the end of a load of the configuration, with or without neighbors */
+	BGP_GR_OPENER_LOAD,
+	/* a neighbor with the family that comes up */
+	BGP_GR_OPENER_NEIGHBOR,
+	/* the end of the EVPN wait, for a table with deferred imports */
+	BGP_GR_OPENER_EVPN_WAIT,
+	/* the end of the first tier, for the wait for multihop neighbors */
+	BGP_GR_OPENER_SECOND_TIER,
+	/* the end of a commit, for the L2VPN EVPN table of the EVPN instance */
+	BGP_GR_OPENER_EVPN_ROLE,
+};
+
+struct bgp_gr_wait {
+	/* the wait has opened in this life of bgpd */
+	bool opened;
+	/* a tier has ended, its timer runs */
+	bool first_tier_over;
+	bool first_timer_runs;
+	bool second_tier_over;
+	bool second_timer_runs;
+	/* the table is complete */
+	bool complete;
+	/* the table waits for its own neighbors later: the load has not ended */
+	bool own_wait_to_come;
+	/* these for the end of a commit: a neighbor owes End-of-RIB */
+	bool owing;
+	/* zebra has not heard that the table is complete */
+	bool unsaid;
+	/* a table with imports of EVPN routes is not complete */
+	bool imports_wait;
+};
+
+/*
+ * Whether the wait opens, for the second tier whether its timer starts. A tier
+ * that has ended does not open again: no neighbor sends another End-of-RIB
+ * that would end it. A table that ended without a wait can still open one.
+ *
+ * The EVPN wait is that of the instance that has the role now. Its table can
+ * have ended with nobody to wait for, before a commit gave it the role or its
+ * neighbors the family: they owe what the imports wait for, so it opens again.
+ * Not when it has given its word, or when no import waits.
+ */
+extern bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait);
+
+/* The neighbors that a table waits for, by how far away they are. */
+struct bgp_gr_awaited {
+	bool direct;
+	bool multihop;
+};
+
+enum bgp_gr_wait_end {
+	BGP_GR_WAIT_GOES_ON,
+	/* only multihop neighbors are left: the second tier waits for them */
+	BGP_GR_FIRST_TIER_ENDS,
+	/* nobody is left */
+	BGP_GR_WAIT_ENDS,
+};
+
+/*
+ * What ends when those neighbors are left. In the second tier a neighbor is
+ * waited for whatever its distance: a session can show that it is near.
+ */
+extern enum bgp_gr_wait_end bgp_gr_wait_end(bool first_tier_over,
+					    const struct bgp_gr_awaited *awaited);
+
+/* What a table of a restarting instance still has open. */
+struct bgp_gr_table {
+	/* zebra heard that the table is complete */
+	bool complete;
+	/* the wait for the directly connected neighbors ended, and that for all */
+	bool first_tier_over;
+	bool tiers_over;
+	/* zebra has not answered for every route yet, and is still waited for */
+	bool installing;
+	/* deferred destinations are left */
+	bool deferred;
+	/* the EVPN wait is open, and the table is held by it */
+	bool evpn_wait;
+};
+
+/* What keeps a table open. Each has its own end, in brackets. */
+enum bgp_gr_table_hold {
+	/* the End-of-RIBs (or the timers of the two tiers) */
+	BGP_GR_HOLD_NEIGHBORS,
+	/* the answers of zebra (or t_fib_install) */
+	BGP_GR_HOLD_INSTALLATION,
+	/* the selection (t_route_select, or the end of what defers) */
+	BGP_GR_HOLD_SELECTION,
+	/* the EVPN wait (its End-of-RIBs or timers) */
+	BGP_GR_HOLD_EVPN,
+	/* nothing: zebra is told that the table is complete */
+	BGP_GR_HOLD_NONE,
+	/* nothing, and zebra knows */
+	BGP_GR_COMPLETE,
+};
+
+extern enum bgp_gr_table_hold bgp_gr_table_hold(const struct bgp_gr_table *table);
+
+struct bgp_gr_own {
+	bool opened;
+	bool complete;
+	/* what the table put behind its last selections had its turn */
+	bool mark_served;
+	/* a neighbor that comes up, or the end of the load, can open the wait */
+	bool can_open;
+	/* it holds imports of EVPN routes, and the EVPN wait has not ended */
+	bool waits_for_evpn;
+	/* one of its timers of the wait or of the selection runs */
+	bool timer_runs;
+};
+
+/* Whether every route of the wait is handed over, copies in other tables too. */
+extern bool bgp_gr_own_ended(const struct bgp_gr_own *own);
+
+/* Who hears a word: COMPLETE for zebra, End-of-RIB for the neighbors. */
+enum bgp_gr_hearer {
+	BGP_GR_ZEBRA,
+	BGP_GR_NEIGHBORS,
+};
+
+struct bgp_gr_due {
+	enum bgp_gr_hearer hearer;
+	/* bgp_gr_own_ended() of the table */
+	bool own_ended;
+	/* of the tables that feed it: whose own wait has not ended */
+	unsigned int feeds_open;
+	/* and whose word for the neighbors is not given (for the neighbors) */
+	unsigned int feeds_owing;
+	/* zebra only: the instance holds its routes back from zebra */
+	bool held_back;
+	/* zebra only: it was told of the wait, or can be told of it now */
+	bool told;
+	bool pending_can_go;
+	/* zebra only: there is a connection, and COMPLETE is for this table */
+	bool complete_can_go;
+};
+
+extern bool bgp_gr_word_due(const struct bgp_gr_due *due);
+
+/* Where a word is. */
+enum bgp_gr_word_state {
+	/* nothing is held back: given, or never owed */
+	BGP_GR_WORD_NONE = 0,
+	BGP_GR_WORD_OWED,
+	/* its mark is in the selection queue of the instance */
+	BGP_GR_WORD_MARKED,
+	/* zebra only: its entry is in the queue to zebra */
+	BGP_GR_WORD_QUEUED,
+};
+
+struct bgp_gr_word {
+	enum bgp_gr_word_state state;
+	/* zebra only: it was told of the wait in this connection */
+	bool told;
+};
+
+enum bgp_gr_word_event {
+	/* the table's wait opens */
+	BGP_GR_WORD_OPENS,
+	/* the table completed without a wait: zebra hears COMPLETE alone */
+	BGP_GR_WORD_COMPLETED_UNOPENED,
+	/*
+	 * The pass, or a neighbor's question, finds the word not due: a commit
+	 * can add a feed while the word is on its way, and that one can end
+	 * before the word has its turn, its routes behind it.
+	 */
+	BGP_GR_WORD_NOT_YET,
+	/* zebra can be told that the table waits */
+	BGP_GR_WORD_PENDING_CAN_GO,
+	/* what the last action sent failed */
+	BGP_GR_WORD_SEND_FAILED,
+	/* the pass found the word due */
+	BGP_GR_WORD_DUE,
+	/* the mark, or the entry, has its turn */
+	BGP_GR_WORD_MARK_TURN,
+	BGP_GR_WORD_ENTRY_TURN,
+	/* the connection to zebra, the VRF at zebra or the record there ends */
+	BGP_GR_WORD_RELATION_ENDS,
+	BGP_GR_WORD_INSTANCE_ENDS,
+	BGP_GR_WORD_EVENT_MAX,
+};
+
+/* What the caller does behind a step, the word has its new state then. */
+enum bgp_gr_word_action {
+	BGP_GR_ACT_NONE = 0,
+	/* tell zebra that the table waits, or that it is complete */
+	BGP_GR_ACT_SEND_PENDING,
+	BGP_GR_ACT_SEND_COMPLETE,
+	/* put a mark, or an entry, at the end of the queue */
+	BGP_GR_ACT_PUT_MARK,
+	BGP_GR_ACT_PUT_ENTRY,
+	/* the mark or the entry in a queue belongs to nobody any more */
+	BGP_GR_ACT_LET_GO,
+	/* the neighbors of the instance are asked for their End-of-RIB */
+	BGP_GR_ACT_ASK_NEIGHBORS,
+};
+
+/*
+ * The one place where a word changes. due: bgp_gr_word_due() at this moment,
+ * looked at in the turn of a mark or an entry, for the facts can have changed
+ * since the word was found due.
+ */
+extern enum bgp_gr_word_action bgp_gr_word_step(struct bgp_gr_word *word, enum bgp_gr_hearer hearer,
+						enum bgp_gr_word_event event, bool due);
+
+#endif /* _FRR_BGP_GR_TABLE_H */

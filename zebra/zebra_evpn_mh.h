@@ -195,6 +195,9 @@ struct zebra_evpn_es_vtep {
 	struct zebra_evpn_mh_vtep *mh_vtep;
 	struct mh_vtep_es_list_item vtep_listnode;
 
+	/* the session that said it last (rib_session_is_stale()) */
+	uint32_t session;
+
 	/* Parameters for DF election */
 	uint8_t df_alg;
 	uint16_t df_pref;
@@ -381,7 +384,7 @@ extern void zebra_evpn_update_all_es(struct zebra_evpn *zevpn);
 extern void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn);
 extern void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS);
 int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, bool esr_rxed,
-			     uint8_t df_alg, uint16_t df_pref);
+			     uint8_t df_alg, uint16_t df_pref, uint32_t session);
 int zebra_evpn_remote_es_del(const esi_t *esi, struct ipaddr *vtep_ip);
 extern void zebra_evpn_es_evi_show(struct vty *vty, bool uj, int detail);
 extern void zebra_evpn_es_evi_show_vni(struct vty *vty, bool uj,
@@ -402,7 +405,7 @@ zebra_evpn_acc_vl_find_index(vlanid_t vid, ifindex_t bridge_ifindex);
 extern void zebra_evpn_acc_vl_show_vid(struct vty *vty, bool uj, vlanid_t vid,
 				       struct interface *br_if);
 extern void zebra_evpn_es_cleanup(void);
-extern void zebra_evpn_remote_es_cleanup(void);
+extern void zebra_evpn_remote_es_cleanup(int64_t cut, unsigned int *left);
 extern int zebra_evpn_mh_mac_holdtime_update(struct vty *vty,
 		uint32_t duration, bool set_default);
 void zebra_evpn_mh_config_write(struct vty *vty);

@@ -1284,7 +1284,6 @@ struct zebra_mac *zebra_evpn_mac_add(struct zebra_evpn *zevpn,
 	mac->neigh_list->cmp = neigh_list_cmp;
 
 	mac->uptime = monotime(NULL);
-	mac->gr_refresh_time = monotime(NULL);
 
 	if (IS_ZEBRA_DEBUG_VXLAN || IS_ZEBRA_DEBUG_EVPN_MH_MAC) {
 		char mac_buf[MAC_BUF_SIZE];
@@ -1385,10 +1384,10 @@ static bool zebra_evpn_check_mac_del_from_db(struct mac_walk_ctx *wctx, struct z
 		if (wctx->gr_stale_cleanup) {
 			/*
 			 * If zebra is doing stale cleanup, then return true
-			 * only if this is a stale remote MAC entry.
-			 * Return false if this entry was refreshed.
+			 * only if no route that stays is for this remote MAC.
 			 */
-			if (mac->gr_refresh_time < wctx->gr_cleanup_time)
+			if (!zebra_evpn_rcv_names(wctx->zevpn, &mac->macaddr, NULL,
+						  wctx->stale_up_to))
 				return true;
 		} else {
 			return true;
@@ -1399,10 +1398,10 @@ static bool zebra_evpn_check_mac_del_from_db(struct mac_walk_ctx *wctx, struct z
 		if (wctx->gr_stale_cleanup) {
 			/*
 			 * If zebra is doing stale cleanup, then return true
-			 * only if this is a stale remote MAC entry.
-			 * Return false if this entry was refreshed.
+			 * only if no route that stays is for this remote MAC.
 			 */
-			if (mac->gr_refresh_time < wctx->gr_cleanup_time)
+			if (!zebra_evpn_rcv_names(wctx->zevpn, &mac->macaddr, NULL,
+						  wctx->stale_up_to))
 				return true;
 		} else {
 			return true;
@@ -1475,7 +1474,7 @@ void zebra_evpn_mac_del_all(struct zebra_evpn *zevpn, int uninstall, int upd_cli
 	wctx.flags = flags;
 	if (l2_wctx) {
 		wctx.gr_stale_cleanup = l2_wctx->gr_stale_cleanup;
-		wctx.gr_cleanup_time = l2_wctx->gr_cleanup_time;
+		wctx.stale_up_to = l2_wctx->stale_up_to;
 		wctx.left = l2_wctx->left;
 	}
 
@@ -2222,9 +2221,8 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 
 	mac = zebra_evpn_mac_lookup(zevpn, macaddr);
 	if (mac) {
-		/* Refresh the timestamp */
-		restored = zebra_evpn_is_restored(mac->gr_refresh_time);
-		mac->gr_refresh_time = monotime(NULL);
+		restored = mac->restored;
+		mac->restored = false;
 	}
 
 	/* Ignore if the mac belongs to a local IRB set */
@@ -2731,7 +2729,8 @@ static void zebra_vxlan_stale_remote_mac_add_l2vni(struct zebra_evpn *zevpn,
 		return;
 	}
 
-	zebra_evpn_restored(&mac->gr_refresh_time);
+	mac->restored = true;
+	zebra_evpn_row_restored();
 
 	/* Set "remote" forwarding info. */
 	UNSET_FLAG(mac->flags, ZEBRA_MAC_AUTO);

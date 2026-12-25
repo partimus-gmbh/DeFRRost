@@ -36,6 +36,8 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_nhc.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_gr_table.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_debug.h"
@@ -179,7 +181,6 @@ static const struct message bgp_pmsi_tnltype_str[] = {
 #define SOFT_RECONFIG_TASK_MAX_PREFIX 25000
 
 static int clear_batch_rib_helper(struct bgp_clearing_info *cinfo);
-static void bgp_gr_start_tier2_timer_if_required(struct bgp *bgp, afi_t afi, safi_t safi);
 static void bgp_upa_check_prefix_aggregates(struct bgp *bgp, struct bgp_dest *dest, afi_t afi,
 					    safi_t safi, struct bgp_path_info *new_select);
 
@@ -4540,6 +4541,8 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 			if (bgp_fibupd_safi(safi))
 				bgp_zebra_announce_table(bgp, afi, safi);
 		}
+		/* behind them */
+		bgp_gr_words_ask();
 
 		/* When both update-delay and advertisement-delay are
 		 * configured, advertisements are released at
@@ -4619,14 +4622,8 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 			if (bgp_fibupd_safi(safi)
 			    && !bgp_option_check(BGP_OPT_NO_FIB)) {
 				if (bgp_zebra_announce_eligible(new_select)) {
-					if (CHECK_FLAG(bgp->gr_info[afi][safi].flags,
-						       BGP_GR_SKIP_BP)) {
-						bgp_zebra_update_fib_install_pending(dest, bgp,
-										     true);
-						bgp_zebra_announce_actual(dest, old_select, bgp);
-					} else
-						bgp_zebra_route_install(dest, old_select, bgp,
-									true, NULL, false);
+					bgp_zebra_route_install(dest, old_select, bgp, true, NULL,
+								false);
 				}
 			}
 		}
@@ -4711,21 +4708,11 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 	if (bgp_fibupd_safi(safi) && (bgp->inst_type != BGP_INSTANCE_TYPE_VIEW)
 	    && !bgp_option_check(BGP_OPT_NO_FIB)) {
 		if (new_select && bgp_zebra_announce_eligible(new_select)) {
-			if (CHECK_FLAG(bgp->gr_info[afi][safi].flags, BGP_GR_SKIP_BP)) {
-				bgp_zebra_update_fib_install_pending(dest, bgp, true);
-				bgp_zebra_announce_actual(dest, new_select, bgp);
-			} else
-				bgp_zebra_route_install(dest, new_select, bgp, true, NULL, false);
+			bgp_zebra_route_install(dest, new_select, bgp, true, NULL, false);
 		} else {
 			/* Withdraw the route from the kernel. */
-			if (old_select && bgp_zebra_announce_eligible(old_select)) {
-				if (CHECK_FLAG(bgp->gr_info[afi][safi].flags, BGP_GR_SKIP_BP)) {
-					bgp_zebra_update_fib_install_pending(dest, bgp, false);
-					bgp_zebra_withdraw_actual(dest, old_select, bgp);
-				} else
-					bgp_zebra_route_install(dest, old_select, bgp, false, NULL,
-								false);
-			}
+			if (old_select && bgp_zebra_announce_eligible(old_select))
+				bgp_zebra_route_install(dest, old_select, bgp, false, NULL, false);
 		}
 	}
 
@@ -4769,30 +4756,16 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 
 /*
  * Whether a wait of bgp, that of the EVPN instance for EVPN above all, can
- * still open: bgp restarts as a graceful restarter (graceful restart configured
- * for the instance or a neighbor) and a peer that comes up still enters its
- * selection deferral, which opens the wait
+ * still open: bgp restarts as a graceful restarter (bgp_gr_restarter()) and a
+ * peer that comes up still enters its selection deferral, which opens the wait
  * (bgp_gr_select_deferral_applicable(): its startup or a graceful restart of
- * bgpd runs and a family has not ended its deferral). A wait that did not open by the time every family ended its
- * deferral never opens: also not for an instance that became a restarter
- * after that, in the same startup window.
+ * bgpd runs and a family has not ended its deferral). A wait that did not open
+ * by the time every family ended its deferral never opens: also not for an
+ * instance that became a restarter after that, in the same startup window.
  */
-static bool bgp_gr_wait_can_open(struct bgp *bgp)
+bool bgp_gr_wait_can_open(struct bgp *bgp)
 {
-	struct listnode *node;
-	struct peer *peer;
-
-	if (!bgp_gr_select_deferral_applicable(bgp))
-		return false;
-
-	if (bgp_global_gr_mode_get(bgp) == GLOBAL_GR)
-		return true;
-
-	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
-			return true;
-
-	return false;
+	return bgp_gr_select_deferral_applicable(bgp) && bgp_gr_restarter(bgp);
 }
 
 /*
@@ -4825,7 +4798,7 @@ static bool bgp_gr_holds_evpn_imports(const struct bgp *bgp, afi_t afi, safi_t s
 	if (safi != SAFI_UNICAST || (afi != AFI_IP && afi != AFI_IP6))
 		return false;
 
-	return bgp->l3vni || bgp_model_evpn_ipvrf_declared(bgp->vrf_id);
+	return bgp_gr_evpn_tenant(bgp);
 }
 
 bool bgp_gr_waits_for_evpn(const struct bgp *bgp, afi_t afi, safi_t safi)
@@ -4861,31 +4834,6 @@ static bool bgp_gr_own_wait_to_come(struct bgp *bgp, afi_t afi, safi_t safi)
 }
 
 /*
- * What keeps the wait of a table open, whoever ended its last part: the
- * neighbors, a route left to select or one that zebra has not answered for, or
- * the EVPN wait. zebra sweeps what was not sent again once it hears that the
- * table is complete, so that is said only when nothing does. The answers for
- * the routes of the first tier come before the wait for the second one: those
- * routes go to the neighbors then.
- */
-enum bgp_gr_table_hold bgp_gr_table_hold(const struct bgp_gr_table *table)
-{
-	if (table->complete)
-		return BGP_GR_COMPLETE;
-	if (!table->first_tier_over)
-		return BGP_GR_HOLD_NEIGHBORS;
-	if (table->installing)
-		return BGP_GR_HOLD_INSTALLATION;
-	if (!table->tiers_over)
-		return BGP_GR_HOLD_NEIGHBORS;
-	if (table->deferred)
-		return BGP_GR_HOLD_SELECTION;
-	if (table->evpn_wait)
-		return BGP_GR_HOLD_EVPN;
-	return BGP_GR_HOLD_NONE;
-}
-
-/*
  * bgp_gr_table_hold() of a table of bgp. The L2VPN EVPN table of a restarter is
  * the EVPN wait itself: it ends only after it opened, or when it can no longer
  * open.
@@ -4911,45 +4859,140 @@ static enum bgp_gr_table_hold bgp_gr_table_hold_get(struct bgp *bgp, afi_t afi, 
 	return bgp_gr_table_hold(&table);
 }
 
+/* Whether a table with imports of EVPN routes waits, for EVPN or for more. */
+static bool bgp_gr_evpn_imports_wait(void)
+{
+	const struct listnode *node;
+	const struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+			continue;
+		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			const struct graceful_restart_info *gr_info =
+				&bgp->gr_info[afi][SAFI_UNICAST];
+
+			if (gr_info->af_enabled && !gr_info->route_sync_tier2 &&
+			    bgp_gr_holds_evpn_imports(bgp, afi, SAFI_UNICAST))
+				return true;
+		}
+	}
+
+	return false;
+}
+
 /*
- * The wait of a table opens, and nothing of an earlier end is left: zebra keeps
- * the routes of the table until it hears that it is complete. The caller sees to
- * what ends the wait.
+ * The one place where a wait opens: that of a table for its neighbors, or that
+ * of the second tier for the multihop ones. bgp_gr_wait_opens() says whether
+ * opener may. A table that opens has nothing left of an earlier end, and zebra
+ * keeps its routes until it hears that it is complete. End-of-RIBs or the timer
+ * end the wait, or nobody is waited for (no neighbors): the first tier is over
+ * at once and the caller selects. false: nothing opened.
  */
-void bgp_gr_table_open(struct bgp *bgp, afi_t afi, safi_t safi)
+bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_opener opener,
+		      bool neighbors)
 {
 	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+	struct bgp_gr_wait wait = {
+		.opened = gr_info->af_enabled,
+		.first_tier_over = gr_info->select_defer_over,
+		.first_timer_runs = event_is_scheduled(gr_info->t_select_deferral),
+		.second_tier_over = gr_info->select_defer_over_tier2,
+		.second_timer_runs = event_is_scheduled(gr_info->t_select_deferral_tier2),
+		.complete = gr_info->route_sync_tier2,
+		.own_wait_to_come = bgp_gr_own_wait_to_come(bgp, afi, safi),
+	};
+	const bool second = opener == BGP_GR_OPENER_SECOND_TIER;
 
-	bgp_gr_info_timers_cancel(gr_info);
-	gr_info->select_defer_over = false;
-	gr_info->select_defer_over_tier2 = false;
-	gr_info->select_defer_tier2_required = false;
-	gr_info->route_sync = false;
-	gr_info->route_sync_tier2 = false;
-	gr_info->af_enabled = true;
-	bgp->gr_route_sync_pending = true;
-	bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
+	if (opener == BGP_GR_OPENER_EVPN_ROLE) {
+		const struct bgp_gr_awaited awaited = bgp_gr_awaited(bgp, afi, safi);
+
+		wait.owing = awaited.direct || awaited.multihop;
+		wait.unsaid = gr_info->zebra_word.state != BGP_GR_WORD_NONE;
+		wait.imports_wait = bgp_gr_evpn_imports_wait();
+	}
+
+	/* no wait opens in an instance that ends, it would have no timer */
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
+	    !bgp_gr_wait_opens(opener, &wait))
+		return false;
+
+	if (second) {
+		gr_info->select_defer_tier2_required = true;
+		bgp->gr_multihop_peer_exists = true;
+		(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral_tier2);
+	} else {
+		bgp_gr_info_timers_cancel(gr_info);
+		gr_info->select_defer_over = !neighbors;
+		gr_info->select_defer_over_tier2 = !neighbors;
+		gr_info->select_defer_tier2_required = false;
+		gr_info->route_sync = false;
+		gr_info->route_sync_tier2 = false;
+		gr_info->af_enabled = true;
+		bgp->gr_route_sync_pending = true;
+		bgp_gr_words_open(bgp, afi, safi);
+		if (!neighbors)
+			return true;
+		(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral);
+	}
+
+	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+		zlog_debug("%s: Started %spath-select deferral timer for %s, duration %ds",
+			   bgp->name_pretty, second ? "tier-2 " : "",
+			   get_afi_safi_str(afi, safi, false), bgp->select_defer_time);
+	frrtrace(5, frr_bgp, gr_deferral_timer_start, bgp->name_pretty, afi, safi,
+		 bgp->select_defer_time, second ? 2 : 1);
+	return true;
 }
 
 static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void);
 
 /*
- * A graceful restarter without a peer to wait for: the wait of every table
- * opens and ends at once, and what the table deferred is selected. A table that
- * holds imports of EVPN routes stays pending until the EVPN wait has ended.
+ * The end of a load leaves a graceful restarter without a peer to wait for: the
+ * wait of every table that has not ended opens and ends at once, or ends if it
+ * is open, and what the table deferred is selected. A table that holds imports
+ * of EVPN routes stays pending until the EVPN wait has ended.
  */
 void bgp_gr_peerless_start(struct bgp *bgp)
 {
+	bool ends[AFI_MAX][SAFI_MAX] = {};
 	afi_t afi;
 	safi_t safi;
 
 	FOREACH_AFI_SAFI_GR (afi, safi) {
-		bgp_gr_table_open(bgp, afi, safi);
+		ends[afi][safi] = !bgp->gr_info[afi][safi].select_defer_over;
+		(void)bgp_gr_wait_open(bgp, afi, safi, BGP_GR_OPENER_LOAD, false);
 		bgp->gr_info[afi][safi].select_defer_over = true;
 	}
 
 	FOREACH_AFI_SAFI_GR (afi, safi)
-		bgp_do_deferred_path_selection(bgp, afi, safi);
+		if (ends[afi][safi])
+			bgp_do_deferred_path_selection(bgp, afi, safi);
+}
+
+/*
+ * The restart of bgpd ends when no instance has a table left that waits. What it
+ * held back from the neighbors goes now, whatever instance was the last one.
+ */
+static void bgp_gr_restart_check(void)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	if (!bgp_in_graceful_restart())
+		return;
+
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		if (bgp->gr_route_sync_pending)
+			return;
+
+	SET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
+	bm->gr_completion_time = monotime(NULL);
+
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_send_delayed_eor(bgp);
+	/* no wait opens by the restart any more */
+	bgp_gr_words_ask();
 }
 
 static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool installation_wait_over)
@@ -4962,11 +5005,14 @@ static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool ins
 	if (gr_info->select_defer_over)
 		bgp_gr_timer_cancel(&gr_info->t_select_deferral);
 
-	/*
-	 * Check if tier2 timer needs to be started if this
-	 * afi-safi is enabled for multihop peer
-	 */
-	bgp_gr_start_tier2_timer_if_required(bgp, afi, safi);
+	/* the first tier can end by its timer: is a multihop neighbor left? */
+	if (gr_info->select_defer_over && !gr_info->select_defer_tier2_required &&
+	    !gr_info->select_defer_over_tier2) {
+		if (bgp_gr_awaited(bgp, afi, safi).multihop)
+			bgp_start_tier2_deferral_timer(bgp, afi, safi);
+		else
+			gr_info->select_defer_over_tier2 = true;
+	}
 
 	/* the last answer comes here again, or the timer */
 	hold = bgp_gr_table_hold_get(bgp, afi, safi, installation_wait_over);
@@ -4977,15 +5023,15 @@ static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool ins
 	}
 	bgp_gr_timer_cancel(&gr_info->t_fib_install);
 
-	bgp_send_delayed_eor(bgp);
-
-	/* Send route processing complete message to RIB */
+	/* zebra and the neighbors hear of it */
 	if (hold == BGP_GR_HOLD_NONE) {
-		bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
 		bgp->gr_info[afi][safi].route_sync_tier2 = true;
+		bgp_gr_words_completed(bgp, afi, safi);
 	}
 
 	bgp->gr_info[afi][safi].route_sync = true;
+	/* the updates of the table may go */
+	bgp_send_delayed_eor(bgp);
 	/*
 	 * If this instance is all done,
 	 * check for GR completion overall
@@ -5002,7 +5048,7 @@ static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool ins
 		bgp->gr_route_sync_pending = false;
 		/* Set bgp master GR COMPLETE flag */
 		frrtrace(3, frr_bgp, gr_update_complete, bgp->name_pretty, afi, safi);
-		bgp_update_gr_completion();
+		bgp_gr_restart_check();
 	}
 
 	/* the end of a deferral of the EVPN instance can end the EVPN wait */
@@ -5037,14 +5083,16 @@ void bgp_gr_evpn_wait_check(void)
 {
 	struct bgp *bgp_evpn = bgp_get_evpn();
 
+	/* what changed can end what a word waits for, whatever the EVPN wait does */
+	bgp_gr_words_ask();
+
 	if (!bgp_gr_evpn_wait_ended())
 		return;
 
 	if (bgp_evpn &&
 	    bgp_gr_table_hold_get(bgp_evpn, AFI_L2VPN, SAFI_EVPN, false) == BGP_GR_HOLD_NONE) {
-		bgp_zebra_update(bgp_evpn, AFI_L2VPN, SAFI_EVPN,
-				 ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
 		bgp_evpn->gr_info[AFI_L2VPN][SAFI_EVPN].route_sync_tier2 = true;
+		bgp_gr_words_completed(bgp_evpn, AFI_L2VPN, SAFI_EVPN);
 	}
 
 	bgp_evpn_handle_deferred_bestpath_for_vrfs();
@@ -5133,62 +5181,6 @@ void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *dest)
 }
 
 /*
- * If multihop peer is configured for this AFI SAFI and if
- * tier 2 timer has not been started yet, then this function
- * will start it.
- */
-static void bgp_gr_start_tier2_timer_if_required(struct bgp *bgp, afi_t afi, safi_t safi)
-{
-	struct listnode *node, *nnode;
-	struct peer *peer = NULL;
-
-	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-		zlog_debug("%s: Checking if tier 2 timer needs to be started for %s",
-			   bgp->name_pretty, get_afi_safi_str(afi, safi, false));
-
-	/*
-	 * If there's no multihop peer in this VRF or
-	 * if the tier2 timer has been started for this afi-safi or
-	 * if select_defer_tier2 timer was not started since it was
-	 * not required (This happens when multihop peers comeup before
-	 * directly connected peers) and if select_defer_over_tier2 was
-	 * set to true in bgp_gr_check_path_select()
-	 * there's nothing to do.
-	 */
-	if (!bgp->gr_multihop_peer_exists || bgp->gr_info[afi][safi].select_defer_tier2_required ||
-	    bgp->gr_info[afi][safi].select_defer_over_tier2)
-		return;
-
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-		if (!PEER_IS_MULTIHOP(peer))
-			continue;
-
-		if ((!peer->afc[afi][safi]) || !CHECK_FLAG(peer->flags, PEER_FLAG_CONFIG_NODE) ||
-		    CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) ||
-		    !CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
-			continue;
-
-		/*
-		 * Multihop peer has this GR AFI SAFI enabled. If
-		 * all the directly connected peers with this afi-safi
-		 * enabled, did not come up, then tier1 timer will
-		 * expire.
-		 *
-		 * But tier2 GR timer is started only after all the
-		 * directly connected peers come up.
-		 * So in case where all directly connected peers with
-		 * this afi-safi enabled did not come up, we did not
-		 * start tier2 GR timer even though multihop peer exists and
-		 * has this afi-safi enabled.
-		 *
-		 * So start the tier2 timer here.
-		 */
-		if (bgp->gr_info[afi][safi].select_defer_over)
-			bgp_start_tier2_deferral_timer(bgp, afi, safi);
-	}
-}
-
-/*
  * Starts GR route select timer to process remaining routes
  */
 static inline void bgp_gr_start_route_select_timer(struct bgp *bgp, afi_t afi, safi_t safi)
@@ -5238,13 +5230,9 @@ static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
 			}
 
 			/* the end of a wait still to come selects them */
-			if (bgp_gr_own_wait_to_come(bgp_vrf, afi, safi))
+			if (!bgp_gr_wait_open(bgp_vrf, afi, safi, BGP_GR_OPENER_EVPN_WAIT, false) &&
+			    !gr_info->af_enabled)
 				continue;
-
-			if (!gr_info->af_enabled) {
-				bgp_gr_table_open(bgp_vrf, afi, safi);
-				gr_info->select_defer_over = true;
-			}
 
 			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 				zlog_debug("%s: Starting GR route select timer for %s",
@@ -5347,6 +5335,7 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 	 */
 	if (!bgp->gr_info[afi][safi].gr_deferred) {
 		bgp_process_gr_deferral_complete(bgp, afi, safi);
+		bgp_gr_words_selected(bgp, afi, safi);
 	} else {
 		/*
 		 * Check if there are more routes to be processed
@@ -5394,7 +5383,14 @@ static void process_subq_early_route(struct bgp_dest *dest)
  */
 static void process_subq_other_route(struct bgp_dest *dest)
 {
-	struct bgp_table *table = bgp_dest_table(dest);
+	struct bgp_table *table;
+
+	if (CHECK_FLAG(dest->flags, BGP_NODE_MARK)) {
+		bgp_gr_mark_turn(dest);
+		return;
+	}
+
+	table = bgp_dest_table(dest);
 
 	if (bgp_debug_bestpath(dest)) {
 		struct bgp_debug_vrf dv = bgp_debug_vrf_get(table->bgp);
@@ -5518,7 +5514,7 @@ static int other_route_meta_queue_add(struct meta_queue *mq, void *data)
 	enum meta_queue_indexes qindex = META_QUEUE_OTHER_ROUTE;
 	struct bgp_dest *dest = data;
 
-	if (bgp_debug_bestpath(dest)) {
+	if (!CHECK_FLAG(dest->flags, BGP_NODE_MARK) && bgp_debug_bestpath(dest)) {
 		struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
 
 		zlog_debug("(%s:%u:%u)%pBD queued into sub-queue %s", dv.name, dv.id,
@@ -5579,6 +5575,11 @@ int other_route_process(struct bgp *bgp, struct bgp_dest *dest)
 	return mq_add_handler(bgp, dest, other_route_meta_queue_add);
 }
 
+void bgp_process_mark(struct bgp *bgp, struct bgp_dest *mark)
+{
+	(void)mq_add_handler(bgp, mark, other_route_meta_queue_add);
+}
+
 int eoiu_marker_process(struct bgp *bgp, struct bgp_dest *dest)
 {
 	if (!dest) {
@@ -5615,7 +5616,14 @@ static struct meta_queue *meta_queue_new(void)
  */
 static void bgp_process_dest_cancel(struct bgp_dest *dest)
 {
-	struct bgp_table *table = bgp_dest_table(dest);
+	struct bgp_table *table;
+
+	if (CHECK_FLAG(dest->flags, BGP_NODE_MARK)) {
+		bgp_gr_item_free(container_of(dest, struct bgp_gr_item, dest));
+		return;
+	}
+
+	table = bgp_dest_table(dest);
 
 	UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
 	UNSET_FLAG(dest->flags, BGP_NODE_ZEBRA_ANNOUNCE_EARLY);

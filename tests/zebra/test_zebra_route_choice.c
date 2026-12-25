@@ -480,7 +480,7 @@ static void daemon_has_group(devices_t by)
 	struct nexthop_group nhg = {};
 
 	gateways_on(&nhg, by);
-	assert(zebra_nhg_proto_add(GROUP_ID, ZEBRA_ROUTE_BGP, 0, 0, &nhg, afi));
+	assert(zebra_nhg_proto_add(GROUP_ID, ZEBRA_ROUTE_BGP, 0, 0, 0, &nhg, afi));
 	nexthops_free(nhg.nexthop);
 }
 

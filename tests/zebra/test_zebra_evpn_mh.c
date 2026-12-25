@@ -144,7 +144,7 @@ static void peer(uint8_t last, uint16_t pref)
 
 	ip.ipaddr_v4.s_addr = htonl(0xc0000200 | last);
 	if (pref)
-		zebra_evpn_remote_es_add(&esi, &ip, true, EVPN_MH_DF_ALG_PREF, pref);
+		zebra_evpn_remote_es_add(&esi, &ip, true, EVPN_MH_DF_ALG_PREF, pref, 1);
 	else
 		zebra_evpn_remote_es_del(&esi, &ip);
 }

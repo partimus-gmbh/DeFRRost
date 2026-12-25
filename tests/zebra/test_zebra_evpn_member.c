@@ -2253,16 +2253,17 @@ static void restore_all(void)
 /* bgpd's words for the kinds */
 static void say_flood(void)
 {
-	zebra_vxlan_remote_vtep_add(VRF_DEFAULT, BD_VNI, &restored_vtep, VXLAN_FLOOD_HEAD_END_REPL);
+	zebra_vxlan_remote_vtep_add(VRF_DEFAULT, BD_VNI, &restored_vtep, VXLAN_FLOOD_HEAD_END_REPL,
+				    1);
 }
 
 static void say_macip(void)
 {
 	/* bgpd says the MAC and the MAC with its address each */
 	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, 0, NULL, 0, 0, 0, &restored_vtep, zero_esi,
-				 &restored_vtep);
+				 &restored_vtep, 1);
 	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host, 0, 0, 0,
-				 &restored_vtep, zero_esi, &restored_vtep);
+				 &restored_vtep, zero_esi, &restored_vtep, 1);
 	queue_settle();
 }
 
@@ -2271,7 +2272,7 @@ static void say_prefix(void)
 	struct evpn_nh_holder route = { .vrf_id = RED_ID };
 
 	str2prefix("10.9.0.0/24", &route.p);
-	zebra_vxlan_evpn_vrf_route_add(RED_ID, &restored_rmac, &restored_vtep, &route);
+	zebra_vxlan_evpn_vrf_route_add(RED_ID, &restored_rmac, &restored_vtep, &route, 1);
 	queue_settle();
 }
 
@@ -2629,7 +2630,7 @@ static void restored_flood_refused_rows(void)
 
 	graceful_start();
 	kernel.on = kernel.flood = true;
-	zebra_vxlan_remote_vtep_add(VRF_DEFAULT, BD_VNI, &restored_vtep, VXLAN_FLOOD_PIM_SM);
+	zebra_vxlan_remote_vtep_add(VRF_DEFAULT, BD_VNI, &restored_vtep, VXLAN_FLOOD_PIM_SM, 1);
 	restore_flood();
 	zvtep = zebra_evpn_vtep_find(zebra_evpn_lookup(BD_VNI), &restored_vtep);
 	check("restored behind a type-3 route without copies: bgpd's choice stays",
@@ -2645,7 +2646,7 @@ static void restored_flood_refused_rows(void)
 static void send_mac_alone(void)
 {
 	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, 0, NULL, 0, 0, 0, &restored_vtep, zero_esi,
-				 &restored_vtep);
+				 &restored_vtep, 1);
 	queue_settle();
 }
 
@@ -2787,7 +2788,7 @@ static void sweep_turns_all_rows(void)
 	sweep_ends();
 	check_hosts("a sweep in turns: and all in the end", 0);
 	restore_hosts(9);
-	zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
 	check_hosts("a sweep in turns: that of a complete bgpd ends no more in one", 5);
 	sweep_ends();
 	check_hosts("a sweep in turns: and all in the end too", 0);
@@ -2847,7 +2848,7 @@ static void sweep_turns_older_rows(void)
 	sweep_ends();
 	check_restored("two sweeps: what the first one wanted to end is gone", "none");
 	say_flood();
-	zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
 	sweep_ends();
 	check_restored("two sweeps: the next one asks for no more than its own time", "flood");
 }
@@ -2858,7 +2859,7 @@ static void sweep_turns_young_rows(void)
 	graceful_start();
 	turn_rows = 4;
 	restore_hosts(9);
-	zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
 	restore_flood();
 	check("a row between two turns: the sweep waits with it", turn_due() ? "due" : "not due",
 	      "not due");
@@ -2915,7 +2916,7 @@ static void restored_in_time_rows(void)
 	check("restored in time: no sweep of its own", late_due() ? "due" : "not due", "not due");
 	grace_ends();
 	restore_neighbors();
-	zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
 	check_restored("restored in time: the sweep needs no timer", "none");
 }
 
@@ -3065,7 +3066,7 @@ static void static_mac_ends(bool restored, bool neighbor, const char *ended, con
 						 BD_VNI);
 	else
 		zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, 0, NULL, ZEBRA_MACIP_TYPE_STICKY,
-					 0, 0, &restored_vtep, zero_esi, &restored_vtep);
+					 0, 0, &restored_vtep, zero_esi, &restored_vtep, 1);
 	if (neighbor)
 		local_neighbor_told();
 	first = sent_count();
@@ -3111,10 +3112,10 @@ static void static_mac_address_last_rows(void)
 
 	graceful_start();
 	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, 0, NULL, ZEBRA_MACIP_TYPE_STICKY, 0, 0,
-				 &restored_vtep, zero_esi, &restored_vtep);
+				 &restored_vtep, zero_esi, &restored_vtep, 1);
 	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host,
 				 ZEBRA_MACIP_TYPE_STICKY, 0, 0, &restored_vtep, zero_esi,
-				 &restored_vtep);
+				 &restored_vtep, 1);
 	local_neighbor_told();
 	first = sent_count();
 	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep);
@@ -3167,7 +3168,7 @@ static struct zebra_mac *order_mac(void)
 /* an entry whose next word writes its rows */
 static bool next_word_writes(const struct zebra_mac *mac)
 {
-	return !mac || !CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) || !mac->gr_refresh_time;
+	return !mac || !CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) || mac->restored;
 }
 
 static void count_restored_mac(struct hash_bucket *bucket, void *arg)
@@ -3175,7 +3176,15 @@ static void count_restored_mac(struct hash_bucket *bucket, void *arg)
 	const struct zebra_mac *mac = bucket->data;
 	unsigned int *nr = arg;
 
-	*nr += CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) && !mac->gr_refresh_time;
+	*nr += CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) && mac->restored;
+}
+
+static void count_restored_rmac(struct hash_bucket *bucket, void *arg)
+{
+	const struct zebra_mac *mac = bucket->data;
+	unsigned int *nr = arg;
+
+	*nr += !mac->session;
 }
 
 static unsigned int count_restored_neighbors(struct zebra_neigh_db_head *neighbors)
@@ -3184,7 +3193,7 @@ static unsigned int count_restored_neighbors(struct zebra_neigh_db_head *neighbo
 	unsigned int nr = 0;
 
 	frr_each (zebra_neigh_db, neighbors, n)
-		nr += CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) && !n->gr_refresh_time;
+		nr += CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) && n->restored;
 	return nr;
 }
 
@@ -3194,12 +3203,14 @@ static unsigned int count_restored(void)
 	struct zebra_evpn *zevpn = zebra_evpn_lookup(BD_VNI);
 	struct zebra_l3vni *l3 = zl3vni_lookup(RED_L3VNI);
 	const struct zebra_vtep *vtep = zebra_evpn_vtep_find(zevpn, &restored_vtep);
-	unsigned int nr = vtep && !vtep->gr_refresh_time;
+	unsigned int nr = vtep && !vtep->session;
+	struct zebra_neigh *n;
 
 	hash_iterate(zevpn->mac_table, count_restored_mac, &nr);
-	hash_iterate(l3->rmac_table, count_restored_mac, &nr);
-	return nr + count_restored_neighbors(zevpn->neigh_table) +
-	       count_restored_neighbors(l3->nh_table);
+	hash_iterate(l3->rmac_table, count_restored_rmac, &nr);
+	frr_each (zebra_neigh_db, l3->nh_table, n)
+		nr += RB_EMPTY(host_rb_tree_entry, &n->host_rb);
+	return nr + count_restored_neighbors(zevpn->neigh_table);
 }
 
 /* as zebra_neigh_macfdb_update() has it for a row of a VXLAN device */
@@ -3258,7 +3269,7 @@ static void order_grace(void)
 static void order_complete(void)
 {
 	walked.young = false;
-	zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
 }
 
 static void order_second_over(void)
@@ -3287,7 +3298,7 @@ static void say_mac(void)
 	walked.alone_mac = false;
 	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, 0, NULL,
 				 peer_static ? ZEBRA_MACIP_TYPE_STICKY : 0, 0, 0, &restored_vtep,
-				 zero_esi, &restored_vtep);
+				 zero_esi, &restored_vtep, 1);
 }
 
 static void say_address(void)
@@ -3295,7 +3306,7 @@ static void say_address(void)
 	walked.address = true;
 	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host,
 				 peer_static ? ZEBRA_MACIP_TYPE_STICKY : 0, 0, 0, &restored_vtep,
-				 zero_esi, &restored_vtep);
+				 zero_esi, &restored_vtep, 1);
 }
 
 static bool may_withdraw_mac(void)
@@ -3390,7 +3401,7 @@ static void order_say_vtep(enum vxlan_flood_control flood)
 {
 	walked.flood = true;
 	walked.choice = flood;
-	zebra_vxlan_remote_vtep_add(VRF_DEFAULT, BD_VNI, &restored_vtep, flood);
+	zebra_vxlan_remote_vtep_add(VRF_DEFAULT, BD_VNI, &restored_vtep, flood, 1);
 }
 
 static void order_say_flood(void)
@@ -3608,20 +3619,20 @@ static void order_state(char *buf, size_t size)
 		len += snprintfrr(buf + len, size - len, "%x", *byte);
 	if (mac)
 		len += snprintfrr(buf + len, size - len, " mac %x %d %u %u", mac->flags,
-				  !mac->gr_refresh_time, mac->rem_seq, listcount(mac->neigh_list));
+				  mac->restored, mac->rem_seq, listcount(mac->neigh_list));
 	if (n)
-		len += snprintfrr(buf + len, size - len, " neighbor %x %d", n->flags,
-				  !n->gr_refresh_time);
+		len += snprintfrr(buf + len, size - len, " neighbor %x %d", n->flags, n->restored);
 	if (vtep)
 		len += snprintfrr(buf + len, size - len, " vtep %d %d", vtep->flood_control,
-				  !vtep->gr_refresh_time);
+				  !vtep->session);
 	len += snprintfrr(buf + len, size - len, " flooding %d",
 			  zebra_evpn_flooding_head_end(zevpn));
 	if (rmac)
 		len += snprintfrr(buf + len, size - len, " router MAC %x %d", rmac->flags,
-				  !rmac->gr_refresh_time);
+				  !rmac->session);
 	frr_each (zebra_neigh_db, l3->nh_table, n)
-		len += snprintfrr(buf + len, size - len, " next hop %d %d", !n->gr_refresh_time,
+		len += snprintfrr(buf + len, size - len, " next hop %d %d",
+				  !!RB_EMPTY(host_rb_tree_entry, &n->host_rb),
 				  !RB_EMPTY(host_rb_tree_entry, &n->host_rb));
 }
 
