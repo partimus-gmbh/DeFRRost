@@ -309,12 +309,11 @@ extern bool zebra_evpn_rcv_router(const struct zebra_evpn *zevpn, const struct i
 				  uint8_t flags, uint8_t arp_nd);
 
 /*
- * Whether a peer's binding of ip with arp_nd (ZEBRA_MACIP_ARP_ND_*) as the
- * route carried it is immutable, the one rule for zebra: an address, the
- * ARP/ND community with I, and the bridge
- * domain honors I (frr-services
- * evpn/arp-nd-community/receive-immutable-flag). A route without an
- * address ignores I (RFC 9047 section 3.2).
+ * Whether a peer's binding of ip with arp_nd (ZEBRA_MACIP_ARP_ND_*) is
+ * immutable, the one rule for zebra: an address, I, and the bridge domain
+ * honors I (frr-services evpn/arp-nd-community/receive-immutable-flag). I is
+ * about the MAC and the address: the route itself can have come without the
+ * community (RFC 9047 section 3.2). A route without an address ignores I.
  */
 extern bool zebra_evpn_rcv_immutable(const struct zebra_evpn *zevpn, const struct ipaddr *ip,
 				     uint8_t arp_nd);

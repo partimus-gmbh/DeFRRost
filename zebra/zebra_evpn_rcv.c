@@ -544,9 +544,9 @@ void zebra_evpn_rcv_place_changed(struct zebra_evpn *zevpn)
 
 /*
  * The route kept for ip that binds it immutably to another MAC than mac,
- * installed as a remote entry: it owns ip against a local learn. zebra's
- * neighbor of ip may have turned local in the meantime by a learn on the
- * route's own MAC, which moved nothing: BGP still has the route selected.
+ * installed as a remote or a sync entry: it owns ip against a local learn.
+ * zebra's neighbor of ip may have turned local in the meantime by a learn on
+ * the route's own MAC, which moved nothing: BGP still has the route selected.
  */
 static struct zebra_evpn_rcv_route *zebra_evpn_rcv_immutable_owner(struct zebra_evpn *zevpn,
 								   const struct ipaddr *ip,
@@ -554,7 +554,7 @@ static struct zebra_evpn_rcv_route *zebra_evpn_rcv_immutable_owner(struct zebra_
 {
 	struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_route_find(zevpn, NULL, ip);
 
-	if (!r || r->applied != ZEBRA_EVPN_RCV_REMOTE || !memcmp(&r->mac, mac, ETH_ALEN) ||
+	if (!r || r->applied == ZEBRA_EVPN_RCV_NONE || !memcmp(&r->mac, mac, ETH_ALEN) ||
 	    !zebra_evpn_rcv_immutable(zevpn, ip, r->arp_nd))
 		return NULL;
 	return r;
@@ -632,8 +632,7 @@ bool zebra_evpn_rcv_router(const struct zebra_evpn *zevpn, const struct ipaddr *
 bool zebra_evpn_rcv_immutable(const struct zebra_evpn *zevpn, const struct ipaddr *ip,
 			      uint8_t arp_nd)
 {
-	if (!ip || IS_IPADDR_NONE(ip) || !CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_SEND) ||
-	    !CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_IMMUTABLE))
+	if (!ip || IS_IPADDR_NONE(ip) || !CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_IMMUTABLE))
 		return false;
 	return zsvc_vni_arp_nd_honor_immutable(zevpn->vni);
 }
