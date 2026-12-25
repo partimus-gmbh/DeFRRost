@@ -651,6 +651,28 @@ static void bgp_accepted_socket_owner(struct peer *peer, int fd)
 	bgp_update_setsockopt_tcp_keepalive(peer->bgp, fd);
 }
 
+static void bgp_accepted_open(struct peer_connection *incoming)
+{
+	if (peer_active(incoming) != BGP_PEER_ACTIVE)
+		return;
+
+	if (CHECK_FLAG(incoming->peer->flags, PEER_FLAG_TIMER_DELAYOPEN))
+		BGP_EVENT_ADD(incoming, TCP_connection_open_w_delay);
+	else
+		BGP_EVENT_ADD(incoming, TCP_connection_open);
+}
+
+void bgp_accepted_open_waiting(struct peer *peer)
+{
+	struct peer *accepted = peer->doppelganger;
+
+	if (!accepted || !accepted->connection->open_waits)
+		return;
+
+	accepted->connection->open_waits = false;
+	bgp_accepted_open(accepted->connection);
+}
+
 /* Accept bgp connection. */
 static void bgp_accept(struct event *event)
 {
@@ -1035,12 +1057,9 @@ static void bgp_accept(struct event *event)
 		bgp_event_update(connection, TCP_connection_closed);
 	}
 
-	if (peer_active(incoming) == BGP_PEER_ACTIVE) {
-		if (CHECK_FLAG(doppelganger->flags, PEER_FLAG_TIMER_DELAYOPEN))
-			BGP_EVENT_ADD(incoming, TCP_connection_open_w_delay);
-		else
-			BGP_EVENT_ADD(incoming, TCP_connection_open);
-	}
+	incoming->open_waits = bgp_accept_waits(connection->status);
+	if (!incoming->open_waits)
+		bgp_accepted_open(incoming);
 }
 
 /* BGP socket bind. */

@@ -1745,6 +1745,14 @@ struct peer_connection {
 
 	int fd;
 
+	/*
+	 * Accepted from a restarted peer: the OPEN exchange begins when the
+	 * neighbor's own connection has left Clearing (bgp_accept_waits(),
+	 * bgp_accepted_open_waiting()). The socket is neither read nor written
+	 * until then.
+	 */
+	bool open_waits;
+
 	/* Thread flags */
 	_Atomic uint32_t thread_flags;
 #define PEER_THREAD_WRITES_ON (1U << 0)

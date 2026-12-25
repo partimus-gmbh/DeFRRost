@@ -33,6 +33,12 @@ extern enum connect_result bgp_connect(struct peer_connection *connection);
 extern int bgp_getsockname(struct peer_connection *connection);
 
 /*
+ * The own connection of the configured neighbor peer has left Clearing: the
+ * one that was accepted from it meanwhile begins its OPEN exchange.
+ */
+extern void bgp_accepted_open_waiting(struct peer *peer);
+
+/*
  * The TCP MD5 keys of every listener that serves bgp become what their
  * owners want (the listen ranges, the configured neighbors): -1 where a
  * socket refused one, which the next call tries again.

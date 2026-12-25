@@ -2140,6 +2140,9 @@ void bgp_fsm_change_status(struct peer_connection *connection,
 			   lookup_msg(bgp_status_msg, connection->ostatus, NULL),
 			   lookup_msg(bgp_status_msg, connection->status, NULL),
 			   bgp_peer_get_connection_direction_string(connection));
+
+	if (connection->ostatus == Clearing && status == Idle)
+		bgp_accepted_open_waiting(peer);
 }
 
 /* Flush the event queue and ensure the peer is shut down */
