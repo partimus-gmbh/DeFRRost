@@ -1688,6 +1688,51 @@ static void plan_puts(struct zevpn_dp_write **writes, const struct dp_ctx *ctx,
 	}
 }
 
+/* The accepts that are there and wanted by nobody: no port of a segment can be here. */
+static void vlans_all_go(struct zebra_tc_vlans_write vlans[], const struct zebra_tc_look *look)
+{
+	for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++)
+		for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++)
+			vlans[p].del.w[i] = look->vlans[p].right.w[i] | look->vlans[p].other.w[i];
+}
+
+/* A place gets its first drop. Accepts in front of it cost the open VLANs nothing. */
+static bool vlans_come_first(const struct zevpn_rows_plan *rows)
+{
+	const struct zevpn_rows *put = &rows->put[ZEBRA_TC_VLANS_CHAIN];
+
+	return !zebra_tc_vlans_none(&put->accept) && (put->tagged || put->all);
+}
+
+/*
+ * The accepts of the device, in one write. first: in front of the drops of the
+ * pass, or behind them.
+ */
+static void plan_vlans(struct zevpn_dp_write **writes, const struct dp_ctx *ctx,
+		       const struct zebra_tc_look *look, bool first)
+{
+	const struct dp_port *port = ctx_port(ctx, look->ifindex);
+	const struct dp_dev *dev = ctx_dev(ctx, look->ifindex);
+	struct zevpn_dp_write write = { .ifindex = look->ifindex, .op = ZEVPN_DP_VLANS };
+
+	/* without a record nobody knows whether it is a bond */
+	if (!port && (!look->vlans || !dev || dev->dev->kind == ZEVPN_DP_KIND_BOND))
+		return;
+	if (first != (port && vlans_come_first(&port->rows)))
+		return;
+	darr_append_nz(write.vlans, ZEBRA_TC_VLANS_PLACES);
+	if (!port)
+		vlans_all_go(write.vlans, look);
+	for (unsigned int p = 0; port && p < ZEBRA_TC_VLANS_PLACES; p++) {
+		write.vlans[p].put = port->rows.put[p].accept;
+		write.vlans[p].del = port->rows.del[p].accept;
+	}
+	if (zebra_tc_vlans_count(write.vlans))
+		darr_push(*writes, write);
+	else
+		darr_free(write.vlans);
+}
+
 static bool dev_wants(const struct dp_ctx *ctx, ifindex_t ifindex)
 {
 	for (unsigned int i = 0; i < darr_len(ctx->wants); i++)
@@ -1713,14 +1758,20 @@ static struct zevpn_dp_write *plan_dev(const struct dp_ctx *ctx, const struct ze
 	if (look->place == ZEBRA_TC_PLACE_NONE && dev_wants(ctx, look->ifindex))
 		darr_push(writes, clsact);
 	if (look->place == ZEBRA_TC_PLACE_CLSACT) {
+		plan_vlans(&writes, ctx, look, true);
 		plan_puts(&writes, ctx, look, false);
 		plan_puts(&writes, ctx, look, true);
+		plan_vlans(&writes, ctx, look, false);
 	}
 	return writes;
 }
 
 void zevpn_dp_plan_fini(struct zevpn_dp_plan *plan)
 {
+	struct zevpn_dp_write *write;
+
+	darr_foreach_p (plan->writes, write)
+		darr_free(write->vlans);
 	darr_free(plan->writes);
 	darr_free(plan->needing);
 }
@@ -1746,9 +1797,12 @@ static void plan_devs(struct zevpn_dp_plan *plan, const struct dp_ctx *ctx, bool
 			int64_t until = write_held(view, look->ifindex,
 						   uncleared && write_unmarks(&writes[j]), now);
 
-			if (!until)
+			if (!until) {
 				darr_push(plan->writes, writes[j]);
-			else if (!plan->held_until || until < plan->held_until)
+				continue;
+			}
+			darr_free(writes[j].vlans);
+			if (!plan->held_until || until < plan->held_until)
 				plan->held_until = until;
 		}
 		darr_free(writes);
@@ -2001,11 +2055,12 @@ static void loop_tries(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_ev
 		darr_setlen(loop->devs, kept);
 }
 
-/* A clsact is a key of its own on its device. */
+/* A clsact is a key of its own on its device, and so are the accepts. */
 static bool write_same(const struct zevpn_dp_write *a, const struct zevpn_dp_write *b)
 {
 	return a->ifindex == b->ifindex &&
 	       (a->op == ZEVPN_DP_CLSACT) == (b->op == ZEVPN_DP_CLSACT) &&
+	       (a->op == ZEVPN_DP_VLANS) == (b->op == ZEVPN_DP_VLANS) &&
 	       a->own.kind == b->own.kind && !key_cmp(&a->own.key, &b->own.key);
 }
 
@@ -2028,6 +2083,9 @@ static bool sent_settled(const struct zevpn_dp_write *write, const struct zebra_
 		return !look_find(look, &write->own);
 	case ZEVPN_DP_CLSACT:
 		return look->place != ZEBRA_TC_PLACE_NONE;
+	case ZEVPN_DP_VLANS:
+		/* others can be wanted now: it is done when the device needs nothing */
+		break;
 	}
 	return false;
 }
@@ -2061,6 +2119,8 @@ static void loop_sent(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_eve
 			.tried_for = tried_for(event->facts, plan->writes[i].ifindex),
 		};
 
+		/* the plan owns them */
+		sent.write.vlans = NULL;
 		if (!sent_find(loop, &sent.write))
 			darr_push(loop->sent, sent);
 	}

@@ -373,12 +373,16 @@ enum zevpn_dp_op {
 	ZEVPN_DP_DELETE,
 	/* own is all zeros */
 	ZEVPN_DP_CLSACT,
+	/* the accepts of a device, one write for all. own is all zeros */
+	ZEVPN_DP_VLANS,
 };
 
 struct zevpn_dp_write {
 	ifindex_t ifindex;
 	enum zevpn_dp_op op;
 	struct zebra_tc_own own;
+	/* VLANS: a darr by enum zebra_tc_vlan_place, only in a plan. Else NULL */
+	struct zebra_tc_vlans_write *vlans;
 };
 
 /* What is written behind a pass. */
