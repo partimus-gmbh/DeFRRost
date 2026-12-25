@@ -214,6 +214,41 @@ TestZebraServicesEntry.okfail(
     "the entry is to go while its put is late: the delete is late too"
 )
 TestZebraServicesEntry.okfail("the entry is to go while its put is late: it has gone")
+TestZebraServicesEntry.okfail("an address leaves a set: the device has it")
+TestZebraServicesEntry.okfail("an address leaves a set: it goes")
+TestZebraServicesEntry.okfail(
+    "an address leaves a set: one that somebody puts there stays"
+)
+TestZebraServicesEntry.okfail("a set goes: the device has it")
+TestZebraServicesEntry.okfail("a set goes: it goes")
+TestZebraServicesEntry.okfail("a set goes: one that somebody puts there stays")
+TestZebraServicesEntry.okfail("a set leaves vrrp: the device has it")
+TestZebraServicesEntry.okfail("a set leaves vrrp: it stays")
+TestZebraServicesEntry.okfail("a set leaves vrrp: one that somebody puts there stays")
+TestZebraServicesEntry.okfail("an IPv6 address leaves a set: the device has it")
+TestZebraServicesEntry.okfail("an IPv6 address leaves a set: it goes")
+TestZebraServicesEntry.okfail(
+    "an IPv6 address leaves a set: one that somebody puts there stays"
+)
+TestZebraServicesEntry.okfail("a set with an IPv6 address goes: the device has it")
+TestZebraServicesEntry.okfail("a set with an IPv6 address goes: it goes")
+TestZebraServicesEntry.okfail(
+    "a set with an IPv6 address goes: one that somebody puts there stays"
+)
+TestZebraServicesEntry.okfail(
+    "a set with an IPv6 address leaves vrrp: the device has it"
+)
+TestZebraServicesEntry.okfail("a set with an IPv6 address leaves vrrp: it stays")
+TestZebraServicesEntry.okfail(
+    "a set with an IPv6 address leaves vrrp: one that somebody puts there stays"
+)
+TestZebraServicesEntry.okfail(
+    "an address leaves a set, refused once: the device has it"
+)
+TestZebraServicesEntry.okfail("an address leaves a set, refused once: it goes")
+TestZebraServicesEntry.okfail(
+    "an address leaves a set, refused once: one that somebody puts there stays"
+)
 TestZebraServicesEntry.okfail("a filter that drops some frames: the node was ready")
 TestZebraServicesEntry.okfail(
     "a filter that drops some frames: the node waits if it may drop"

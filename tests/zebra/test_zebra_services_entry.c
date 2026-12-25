@@ -1865,6 +1865,99 @@ static void bds_new(void)
 	}
 }
 
+/* The kernel tells of an address of the first device, that is there or has gone */
+static void address_heard(struct connected *c, bool there)
+{
+	if (there)
+		SET_FLAG(c->conf, ZEBRA_IFC_REAL);
+	else
+		UNSET_FLAG(c->conf, ZEBRA_IFC_REAL);
+	zebra_services_addr_seen(c->ifp, c->address, there,
+				 c->address->family == AF_INET6 ? ZEBRA_IFA_NODAD : 0);
+}
+
+enum leaves {
+	/* the address is out of the set, which goes on */
+	ADDRESS_LEAVES,
+	/* the set goes */
+	SET_LEAVES,
+	/* it has the same address on, and needs no standby any more */
+	SET_LEAVES_VRRP,
+};
+
+/*
+ * zebra has put the address of a vrrp set on its device, because the node
+ * serves. What it no longer wants there goes, but for an address that the
+ * device has to have for another set. What somebody puts there later is theirs.
+ */
+static void address_leaves(const char *name, enum leaves how, bool ipv6, bool refused)
+{
+	const struct start s = { ipv6 ? &vrrp_mac6 : &addr, 1, 1, .vrrp = true, .ipv6 = ipv6 };
+	struct zsvc_anycast *set = &bds[0].vpls->anycasts[0];
+	const struct in6_addr old6 = set->addr6[0];
+	const struct in_addr old4 = set->addr4[0];
+	struct connected *c;
+	char what[128];
+
+	begin(&s);
+	(void)settle(&s);
+	work();
+	c = bds[0].addrs[0];
+	snprintfrr(what, sizeof(what), "%s: the device has it", name);
+	say(what, CHECK_FLAG(c->conf, ZEBRA_IFC_REAL));
+
+	switch (how) {
+	case ADDRESS_LEAVES:
+		darr_reset(set->addr4);
+		darr_reset(set->addr6);
+		break;
+	case SET_LEAVES:
+		set->has4 = set->has6 = false;
+		bds[0].vpls->vrrp_sets = 0;
+		break;
+	case SET_LEAVES_VRRP:
+		set->redundancy = ZSVC_ALL_ACTIVE;
+		bds[0].vpls->vrrp_sets = 0;
+		break;
+	}
+	pass();
+	if (refused) {
+		kernel_answers(EBUSY);
+		pass();
+	}
+	work();
+	snprintfrr(what, sizeof(what), "%s: %s", name,
+		   how == SET_LEAVES_VRRP ? "it stays" : "it goes");
+	say(what, CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) == (how == SET_LEAVES_VRRP));
+
+	address_heard(c, false);
+	pass();
+	address_heard(c, true);
+	work();
+	snprintfrr(what, sizeof(what), "%s: one that somebody puts there stays", name);
+	say(what, CHECK_FLAG(c->conf, ZEBRA_IFC_REAL));
+
+	if (!darr_len(set->addr4))
+		*darr_append(set->addr4) = old4;
+	if (!darr_len(set->addr6))
+		*darr_append(set->addr6) = old6;
+	services_reset();
+}
+
+static void addresses_leave(void)
+{
+	for (int ipv6 = 0; ipv6 < 2; ipv6++) {
+		address_leaves(ipv6 ? "an IPv6 address leaves a set" : "an address leaves a set",
+			       ADDRESS_LEAVES, ipv6, false);
+		address_leaves(ipv6 ? "a set with an IPv6 address goes" : "a set goes", SET_LEAVES,
+			       ipv6, false);
+		address_leaves(ipv6 ? "a set with an IPv6 address leaves vrrp"
+				    : "a set leaves vrrp",
+			       SET_LEAVES_VRRP, ipv6, false);
+	}
+	address_leaves("an address leaves a set, refused once", ADDRESS_LEAVES, false, true);
+}
+
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
 int main(int argc, char **argv)
@@ -1898,6 +1991,7 @@ int main(int argc, char **argv)
 	message_beside_request();
 	entry_unclear();
 	entry_other_way();
+	addresses_leave();
 	filter_of_unknown_match(false);
 	filter_of_unknown_match(true);
 	filter_left_and_served("a left filter and a set that serves", false, false);
