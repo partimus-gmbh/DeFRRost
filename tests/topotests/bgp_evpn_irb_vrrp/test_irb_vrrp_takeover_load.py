@@ -14,7 +14,8 @@ is backup, several times: while the routes load and are withdrawn, and while
 all the rows of these MACs have to be written again because their VLAN lost its
 VNI and got it back. Each time the bridge's own entry of the set's MAC comes
 and the row to gw1 comes back within a short time from vrrpd's word on, however
-many rows of others wait.
+many rows of others wait, and also while zebra takes no routes since its queue
+is full.
 """
 
 import json
@@ -68,6 +69,8 @@ INTERVAL = 20
 # from vrrpd's word to the row in the kernel. In its turn behind the rows of
 # the others it would take as long as they do
 LIMIT = 0.5
+# the messages zebra takes before it waits for its meta queue (rib zapi-packets)
+QUEUE = 1000
 
 DROP_ADVERTS = "protocol ip pref 8 u32 match ip protocol 112 0xff action drop"
 DROP_ADVERTS6 = "protocol ipv6 pref 9 u32 match ip6 protocol 112 0xff action drop"
@@ -312,7 +315,8 @@ def takeovers(gw2, busy):
     return found
 
 
-def judged(name, found):
+def judged(name, found, alone=False):
+    "Each word had its row in time. alone: no rows of others are written then."
     for what, seen in found.items():
         logger.info(
             "%s, %s: %s"
@@ -328,7 +332,10 @@ def judged(name, found):
     for what, seen in found.items():
         assert len(seen) == TAKEOVERS, "%s, %s: %s" % (name, what, seen)
         # one that met no other work says nothing
-        assert any(n for _, n in seen), "%s, %s: nothing else to do" % (name, what)
+        assert alone or any(n for _, n in seen), "%s, %s: nothing else to do" % (
+            name,
+            what,
+        )
         late = [s for s in seen if s[0] is None or s[0] > LIMIT]
         assert not late, "%s, %s: %s" % (name, what, late)
 
@@ -367,6 +374,34 @@ def test_takeover_while_routes_load():
 
     judged("routes load", takeovers(gw2, load))
     load(0)
+    expect(all_there, gw2, MACS, count=120)
+
+
+def queue_is_full(node):
+    "zebra's meta queue has no room for another message of bgpd."
+    size = json.loads(node.vtysh_cmd("show zebra metaq json"))["currentSize"]
+    return None if size >= QUEUE else "%s: %d items queued" % (node.name, size)
+
+
+def test_takeover_while_the_queue_is_full():
+    """zebra's meta queue is full of bgpd's words and does not get shorter, and
+    bgpd waits with more. vrrpd's word puts nothing there and does not wait."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    gw2.vtysh_cmd("zebra test metaq disable")
+    try:
+        tgen.speaker.stdin.write("withdraw\n")
+        tgen.speaker.stdin.flush()
+        expect(queue_is_full, gw2, count=60)
+        judged("the queue is full", takeovers(gw2, lambda _i: None), alone=True)
+        # it was full all the time
+        assert queue_is_full(gw2) is None
+        assert rows_there(gw2) > 0
+    finally:
+        gw2.vtysh_cmd("no zebra test metaq disable")
+    expect(all_there, gw2, 0, count=120)
+    tgen.speaker.stdin.write("announce\n")
+    tgen.speaker.stdin.flush()
     expect(all_there, gw2, MACS, count=120)
 
 

@@ -5081,6 +5081,28 @@ static void zsvc_settings_changed(void)
 	zsvc_settings_due = true;
 }
 
+static void zsvc_bd_tenant_event(enum zsvc_bd_event_kind kind, const char *name);
+
+/* a finish of the open transaction ended a vrf entry */
+static bool zsvc_tenants_due;
+
+/*
+ * An entry that ended and still has its object is held by a bridge domain: the
+ * commit left the bridge domain on an entry it removed (the leafref refuses
+ * it, so only a defect).
+ */
+static void zsvc_tenants_missing(void)
+{
+	struct zsvc_vrf *vrf;
+
+	if (!zsvc_tenants_due)
+		return;
+	zsvc_tenants_due = false;
+	frr_each (zsvc_vrfs, &zsvc_vrfs, vrf)
+		if (!vrf->declared)
+			zsvc_bd_tenant_event(ZSVC_BD_EV_TENANT_MISSING, vrf->name);
+}
+
 /*
  * Behind the last finish of a transaction: what follows from all bridge
  * domains together is done here, once. A finish sees the bridge domains of
@@ -5089,6 +5111,7 @@ static void zsvc_settings_changed(void)
  */
 static int zsvc_transaction_applied(const struct nb_transaction_applied_args *args)
 {
+	zsvc_tenants_missing();
 	if (!zsvc_settings_due)
 		return 0;
 	zsvc_settings_due = false;
@@ -5213,22 +5236,6 @@ static void zsvc_bd_tenant_event(enum zsvc_bd_event_kind kind, const char *name)
 }
 
 /*
- * Whether a bridge domain of the tree of tree names the vrf entry name: the
- * commit ends with the bridge domain on an entry it removed (the leafref
- * refuses it, so only a defect).
- */
-static bool zsvc_tree_names_tenant(const struct lyd_node *tree, const char *name)
-{
-	const struct lyd_node *services = zsvc_services_of(tree), *vpls;
-
-	LY_LIST_FOR (services ? lyd_child(services) : NULL, vpls)
-		if (!strcmp(vpls->schema->name, "vpls") && yang_dnode_exists(vpls, "vrf") &&
-		    !strcmp(yang_dnode_get_string(vpls, "vrf"), name))
-			return true;
-	return false;
-}
-
-/*
  * /frr-vrf:vrf, one priority before the bridge domains: made before their
  * finishes, deleted after them. An entry a bridge domain still holds stays
  * as its object until the bridge domain lets go.
@@ -5245,8 +5252,7 @@ static void zsvc_vrf_finish(struct nb_cb_apply_finish_args *args)
 		if (vrf) {
 			vrf->declared = false;
 			zsvc_bd_tenant_event(ZSVC_BD_EV_TENANT_END, vrf->name);
-			if (zsvc_tree_names_tenant(args->tree, name))
-				zsvc_bd_tenant_event(ZSVC_BD_EV_TENANT_MISSING, vrf->name);
+			zsvc_tenants_due = true;
 			zsvc_vrf_drop_if_unused(vrf);
 		}
 		zsvc_settings_changed();
@@ -5260,7 +5266,7 @@ static void zsvc_vrf_finish(struct nb_cb_apply_finish_args *args)
 	strlcpy(vrf->vrf, zsvc_vrf_linux(args->dnode, &vrf->vrf_configured), sizeof(vrf->vrf));
 
 	/* the settings of the entry's router follow its VRF */
-	zebra_router_vrf_reconcile(args->tree);
+	zebra_router_vrf_entry_changed();
 
 	/* The VRF binds the bridge domains to their SVIs. */
 	if (!was_declared)

@@ -4194,96 +4194,120 @@ static void zserv_error_invalid_msg_type(ZAPI_HANDLER_ARGS)
 	zsend_error_msg(client, ZEBRA_INVALID_MSG_TYPE, hdr);
 }
 
-void (*const zserv_handlers[])(ZAPI_HANDLER_ARGS) = {
-	[ZEBRA_ROUTER_ID_ADD] = zread_router_id_add,
-	[ZEBRA_ROUTER_ID_DELETE] = zread_router_id_delete,
-	[ZEBRA_INTERFACE_ADD] = zread_interface_add,
-	[ZEBRA_INTERFACE_DELETE] = zread_interface_delete,
-	[ZEBRA_INTERFACE_SET_PROTODOWN] = zread_interface_set_protodown,
-	[ZEBRA_ROUTE_ADD] = zread_route_add,
-	[ZEBRA_ROUTE_DELETE] = zread_route_del,
-	[ZEBRA_REDISTRIBUTE_ADD] = zebra_redistribute_add,
-	[ZEBRA_REDISTRIBUTE_DELETE] = zebra_redistribute_delete,
-	[ZEBRA_REDISTRIBUTE_DEFAULT_ADD] = zebra_redistribute_default_add,
-	[ZEBRA_REDISTRIBUTE_DEFAULT_DELETE] = zebra_redistribute_default_delete,
-	[ZEBRA_NEXTHOP_LOOKUP] = zread_nexthop_lookup,
-	[ZEBRA_HELLO] = zread_hello,
-	[ZEBRA_NEXTHOP_REGISTER] = zread_rnh_register,
-	[ZEBRA_NEXTHOP_UNREGISTER] = zread_rnh_unregister,
-	[ZEBRA_BFD_DEST_UPDATE] = zebra_ptm_bfd_dst_register,
-	[ZEBRA_BFD_DEST_REGISTER] = zebra_ptm_bfd_dst_register,
-	[ZEBRA_BFD_DEST_DEREGISTER] = zebra_ptm_bfd_dst_deregister,
-#if HAVE_BFDD > 0
-	[ZEBRA_BFD_DEST_REPLAY] = zebra_ptm_bfd_dst_replay,
-#endif /* HAVE_BFDD */
-	[ZEBRA_VRF_LABEL] = zread_vrf_label,
-	[ZEBRA_BFD_CLIENT_REGISTER] = zebra_ptm_bfd_client_register,
-	[ZEBRA_INTERFACE_ENABLE_RADV] = zebra_interface_radv_enable,
-	[ZEBRA_INTERFACE_DISABLE_RADV] = zebra_interface_radv_disable,
-	[ZEBRA_SR_POLICY_SET] = zread_sr_policy_set,
-	[ZEBRA_SR_POLICY_DELETE] = zread_sr_policy_delete,
-	[ZEBRA_MPLS_LABELS_ADD] = zread_mpls_labels_add,
-	[ZEBRA_MPLS_LABELS_DELETE] = zread_mpls_labels_delete,
-	[ZEBRA_MPLS_LABELS_REPLACE] = zread_mpls_labels_replace,
-	[ZEBRA_IPMR_ROUTE_STATS] = zebra_ipmr_route_stats,
-	[ZEBRA_LABEL_MANAGER_CONNECT] = zread_label_manager_request,
-	[ZEBRA_LABEL_MANAGER_CONNECT_ASYNC] = zread_label_manager_request,
-	[ZEBRA_GET_LABEL_CHUNK] = zread_label_manager_request,
-	[ZEBRA_RELEASE_LABEL_CHUNK] = zread_label_manager_request,
-	[ZEBRA_FEC_REGISTER] = zread_fec_register,
-	[ZEBRA_FEC_UNREGISTER] = zread_fec_unregister,
-	[ZEBRA_EVPN_REPLAY_SYNC] = zebra_vxlan_evpn_replay_sync,
-	[ZEBRA_EVPN_REPLAY] = zebra_vxlan_evpn_replay,
-	[ZEBRA_REMOTE_ES_VTEP_ADD] = zebra_evpn_proc_remote_es,
-	[ZEBRA_REMOTE_ES_VTEP_DEL] = zebra_evpn_proc_remote_es,
-	[ZEBRA_REMOTE_VTEP_ADD] = zebra_vxlan_remote_vtep_add_zapi,
-	[ZEBRA_REMOTE_VTEP_DEL] = zebra_vxlan_remote_vtep_del_zapi,
-	[ZEBRA_EVPN_REMOTE_END] = zebra_vxlan_remote_end_zapi,
-	[ZEBRA_REMOTE_MACIP_ADD] = zebra_vxlan_remote_macip_add,
-	[ZEBRA_REMOTE_MACIP_PEERS] = zebra_evpn_rcv_zapi_peers,
-	[ZEBRA_REMOTE_MACIP_DEL] = zebra_vxlan_remote_macip_del,
-	[ZEBRA_INTERFACE_SET_MASTER] = zread_interface_set_master,
-	[ZEBRA_INTERFACE_SET_ARP] = zread_interface_set_arp,
-	[ZEBRA_PW_ADD] = zread_pseudowire,
-	[ZEBRA_PW_DELETE] = zread_pseudowire,
-	[ZEBRA_PW_SET] = zread_pseudowire,
-	[ZEBRA_PW_UNSET] = zread_pseudowire,
-	[ZEBRA_RULE_ADD] = zread_rule,
-	[ZEBRA_RULE_DELETE] = zread_rule,
-	[ZEBRA_TABLE_MANAGER_CONNECT] = zread_table_manager_request,
-	[ZEBRA_GET_TABLE_CHUNK] = zread_table_manager_request,
-	[ZEBRA_RELEASE_TABLE_CHUNK] = zread_table_manager_request,
-	[ZEBRA_IPSET_CREATE] = zread_ipset,
-	[ZEBRA_IPSET_DESTROY] = zread_ipset,
-	[ZEBRA_IPSET_ENTRY_ADD] = zread_ipset_entry,
-	[ZEBRA_IPSET_ENTRY_DELETE] = zread_ipset_entry,
-	[ZEBRA_IPTABLE_ADD] = zread_iptable,
-	[ZEBRA_IPTABLE_DELETE] = zread_iptable,
-	[ZEBRA_VXLAN_SG_REPLAY] = zebra_vxlan_sg_replay,
-	[ZEBRA_SRV6_MANAGER_GET_LOCATOR_CHUNK] = zread_srv6_manager_request,
-	[ZEBRA_SRV6_MANAGER_RELEASE_LOCATOR_CHUNK] = zread_srv6_manager_request,
-	[ZEBRA_SRV6_MANAGER_GET_SRV6_SID] = zread_srv6_manager_request,
-	[ZEBRA_SRV6_MANAGER_RELEASE_SRV6_SID] = zread_srv6_manager_request,
-	[ZEBRA_SVC_VRRP_SUBSCRIBE] = zread_svc_vrrp_subscribe,
-	[ZEBRA_SVC_VRRP_STATE] = zread_svc_vrrp_state,
-	[ZEBRA_SRV6_MANAGER_GET_LOCATOR] = zread_srv6_manager_request,
-	[ZEBRA_CLIENT_CAPABILITIES] = zread_client_capabilities,
-	[ZEBRA_NEIGH_DISCOVER] = zread_neigh_discover,
-	[ZEBRA_NHG_ADD] = zread_nhg_add,
-	[ZEBRA_NHG_DEL] = zread_nhg_del,
-	[ZEBRA_ROUTE_NOTIFY_REQUEST] = zread_route_notify_request,
-	[ZEBRA_EVPN_REMOTE_NH_ADD] = zebra_evpn_proc_remote_nh,
-	[ZEBRA_EVPN_REMOTE_NH_DEL] = zebra_evpn_proc_remote_nh,
-	[ZEBRA_NEIGH_REGISTER] = zebra_neigh_register,
-	[ZEBRA_NEIGH_UNREGISTER] = zebra_neigh_unregister,
-	[ZEBRA_NEIGH_GET] = zebra_neigh_get,
-	[ZEBRA_TC_QDISC_INSTALL] = zread_tc_qdisc,
-	[ZEBRA_TC_QDISC_UNINSTALL] = zread_tc_qdisc,
-	[ZEBRA_TC_CLASS_ADD] = zread_tc_class,
-	[ZEBRA_TC_CLASS_DELETE] = zread_tc_class,
-	[ZEBRA_TC_FILTER_ADD] = zread_tc_filter,
-	[ZEBRA_TC_FILTER_DELETE] = zread_tc_filter,
+struct zserv_handler {
+	void (*handle)(ZAPI_HANDLER_ARGS);
+	/*
+	 * The handler can put something into the meta queue, itself or through
+	 * a function it calls: the message waits for room there. What it does
+	 * in an event of its own later does not count. The development build
+	 * ends at a handler that queues something and does not say so here.
+	 */
+	bool queues;
 };
+
+static const struct zserv_handler zserv_handlers[] = {
+	[ZEBRA_ROUTER_ID_ADD] = { zread_router_id_add },
+	[ZEBRA_ROUTER_ID_DELETE] = { zread_router_id_delete },
+	[ZEBRA_INTERFACE_ADD] = { zread_interface_add },
+	[ZEBRA_INTERFACE_DELETE] = { zread_interface_delete },
+	[ZEBRA_INTERFACE_SET_PROTODOWN] = { zread_interface_set_protodown },
+	[ZEBRA_ROUTE_ADD] = { zread_route_add, .queues = true },
+	[ZEBRA_ROUTE_DELETE] = { zread_route_del, .queues = true },
+	[ZEBRA_REDISTRIBUTE_ADD] = { zebra_redistribute_add },
+	[ZEBRA_REDISTRIBUTE_DELETE] = { zebra_redistribute_delete },
+	[ZEBRA_REDISTRIBUTE_DEFAULT_ADD] = { zebra_redistribute_default_add },
+	[ZEBRA_REDISTRIBUTE_DEFAULT_DELETE] = { zebra_redistribute_default_delete },
+	[ZEBRA_NEXTHOP_LOOKUP] = { zread_nexthop_lookup },
+	[ZEBRA_HELLO] = { zread_hello, .queues = true },
+	[ZEBRA_NEXTHOP_REGISTER] = { zread_rnh_register },
+	[ZEBRA_NEXTHOP_UNREGISTER] = { zread_rnh_unregister },
+	[ZEBRA_BFD_DEST_UPDATE] = { zebra_ptm_bfd_dst_register },
+	[ZEBRA_BFD_DEST_REGISTER] = { zebra_ptm_bfd_dst_register },
+	[ZEBRA_BFD_DEST_DEREGISTER] = { zebra_ptm_bfd_dst_deregister },
+#if HAVE_BFDD > 0
+	[ZEBRA_BFD_DEST_REPLAY] = { zebra_ptm_bfd_dst_replay },
+#endif /* HAVE_BFDD */
+	[ZEBRA_VRF_LABEL] = { zread_vrf_label },
+	[ZEBRA_BFD_CLIENT_REGISTER] = { zebra_ptm_bfd_client_register },
+	[ZEBRA_INTERFACE_ENABLE_RADV] = { zebra_interface_radv_enable },
+	[ZEBRA_INTERFACE_DISABLE_RADV] = { zebra_interface_radv_disable },
+	[ZEBRA_SR_POLICY_SET] = { zread_sr_policy_set },
+	[ZEBRA_SR_POLICY_DELETE] = { zread_sr_policy_delete },
+	[ZEBRA_MPLS_LABELS_ADD] = { zread_mpls_labels_add, .queues = true },
+	[ZEBRA_MPLS_LABELS_DELETE] = { zread_mpls_labels_delete, .queues = true },
+	[ZEBRA_MPLS_LABELS_REPLACE] = { zread_mpls_labels_replace, .queues = true },
+	[ZEBRA_IPMR_ROUTE_STATS] = { zebra_ipmr_route_stats },
+	[ZEBRA_LABEL_MANAGER_CONNECT] = { zread_label_manager_request },
+	[ZEBRA_LABEL_MANAGER_CONNECT_ASYNC] = { zread_label_manager_request },
+	[ZEBRA_GET_LABEL_CHUNK] = { zread_label_manager_request },
+	[ZEBRA_RELEASE_LABEL_CHUNK] = { zread_label_manager_request },
+	[ZEBRA_FEC_REGISTER] = { zread_fec_register },
+	[ZEBRA_FEC_UNREGISTER] = { zread_fec_unregister },
+	[ZEBRA_EVPN_REPLAY_SYNC] = { zebra_vxlan_evpn_replay_sync },
+	[ZEBRA_EVPN_REPLAY] = { zebra_vxlan_evpn_replay, .queues = true },
+	[ZEBRA_REMOTE_ES_VTEP_ADD] = { zebra_evpn_proc_remote_es, .queues = true },
+	[ZEBRA_REMOTE_ES_VTEP_DEL] = { zebra_evpn_proc_remote_es, .queues = true },
+	[ZEBRA_REMOTE_VTEP_ADD] = { zebra_vxlan_remote_vtep_add_zapi, .queues = true },
+	[ZEBRA_REMOTE_VTEP_DEL] = { zebra_vxlan_remote_vtep_del_zapi, .queues = true },
+	[ZEBRA_EVPN_REMOTE_END] = { zebra_vxlan_remote_end_zapi, .queues = true },
+	[ZEBRA_REMOTE_MACIP_ADD] = { zebra_vxlan_remote_macip_add, .queues = true },
+	[ZEBRA_REMOTE_MACIP_PEERS] = { zebra_evpn_rcv_zapi_peers },
+	[ZEBRA_REMOTE_MACIP_DEL] = { zebra_vxlan_remote_macip_del, .queues = true },
+	[ZEBRA_INTERFACE_SET_MASTER] = { zread_interface_set_master },
+	[ZEBRA_INTERFACE_SET_ARP] = { zread_interface_set_arp },
+	[ZEBRA_PW_ADD] = { zread_pseudowire },
+	[ZEBRA_PW_DELETE] = { zread_pseudowire },
+	[ZEBRA_PW_SET] = { zread_pseudowire },
+	[ZEBRA_PW_UNSET] = { zread_pseudowire },
+	[ZEBRA_RULE_ADD] = { zread_rule },
+	[ZEBRA_RULE_DELETE] = { zread_rule },
+	[ZEBRA_TABLE_MANAGER_CONNECT] = { zread_table_manager_request },
+	[ZEBRA_GET_TABLE_CHUNK] = { zread_table_manager_request },
+	[ZEBRA_RELEASE_TABLE_CHUNK] = { zread_table_manager_request },
+	[ZEBRA_IPSET_CREATE] = { zread_ipset },
+	[ZEBRA_IPSET_DESTROY] = { zread_ipset },
+	[ZEBRA_IPSET_ENTRY_ADD] = { zread_ipset_entry },
+	[ZEBRA_IPSET_ENTRY_DELETE] = { zread_ipset_entry },
+	[ZEBRA_IPTABLE_ADD] = { zread_iptable },
+	[ZEBRA_IPTABLE_DELETE] = { zread_iptable },
+	[ZEBRA_VXLAN_SG_REPLAY] = { zebra_vxlan_sg_replay },
+	[ZEBRA_SRV6_MANAGER_GET_LOCATOR_CHUNK] = { zread_srv6_manager_request },
+	[ZEBRA_SRV6_MANAGER_RELEASE_LOCATOR_CHUNK] = { zread_srv6_manager_request },
+	[ZEBRA_SRV6_MANAGER_GET_SRV6_SID] = { zread_srv6_manager_request },
+	[ZEBRA_SRV6_MANAGER_RELEASE_SRV6_SID] = { zread_srv6_manager_request },
+	[ZEBRA_SVC_VRRP_SUBSCRIBE] = { zread_svc_vrrp_subscribe },
+	[ZEBRA_SVC_VRRP_STATE] = { zread_svc_vrrp_state },
+	[ZEBRA_SRV6_MANAGER_GET_LOCATOR] = { zread_srv6_manager_request },
+	[ZEBRA_CLIENT_CAPABILITIES] = { zread_client_capabilities, .queues = true },
+	[ZEBRA_NEIGH_DISCOVER] = { zread_neigh_discover },
+	[ZEBRA_NHG_ADD] = { zread_nhg_add, .queues = true },
+	[ZEBRA_NHG_DEL] = { zread_nhg_del, .queues = true },
+	[ZEBRA_ROUTE_NOTIFY_REQUEST] = { zread_route_notify_request },
+	[ZEBRA_EVPN_REMOTE_NH_ADD] = { zebra_evpn_proc_remote_nh, .queues = true },
+	[ZEBRA_EVPN_REMOTE_NH_DEL] = { zebra_evpn_proc_remote_nh, .queues = true },
+	[ZEBRA_NEIGH_REGISTER] = { zebra_neigh_register },
+	[ZEBRA_NEIGH_UNREGISTER] = { zebra_neigh_unregister },
+	[ZEBRA_NEIGH_GET] = { zebra_neigh_get },
+	[ZEBRA_TC_QDISC_INSTALL] = { zread_tc_qdisc },
+	[ZEBRA_TC_QDISC_UNINSTALL] = { zread_tc_qdisc },
+	[ZEBRA_TC_CLASS_ADD] = { zread_tc_class },
+	[ZEBRA_TC_CLASS_DELETE] = { zread_tc_class },
+	[ZEBRA_TC_FILTER_ADD] = { zread_tc_filter },
+	[ZEBRA_TC_FILTER_DELETE] = { zread_tc_filter },
+};
+
+/* the handler that runs, NULL between two messages */
+static const struct zserv_handler *zserv_handler_runs;
+
+bool zapi_command_queues(uint16_t command)
+{
+	return command < array_size(zserv_handlers) && zserv_handlers[command].queues;
+}
+
+bool zapi_handler_may_queue(void)
+{
+	return !zserv_handler_runs || zserv_handler_runs->queues;
+}
 
 /*
  * Process a batch of zapi messages.
@@ -4352,13 +4376,15 @@ void zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo)
 			goto continue_loop;
 		}
 
-		if (hdr.command >= array_size(zserv_handlers)
-		    || zserv_handlers[hdr.command] == NULL) {
+		if (hdr.command >= array_size(zserv_handlers) ||
+		    zserv_handlers[hdr.command].handle == NULL) {
 			zserv_error_invalid_msg_type(client, &hdr, msg, zvrf);
 			goto continue_loop;
 		}
 
-		zserv_handlers[hdr.command](client, &hdr, msg, zvrf);
+		zserv_handler_runs = &zserv_handlers[hdr.command];
+		zserv_handler_runs->handle(client, &hdr, msg, zvrf);
+		zserv_handler_runs = NULL;
 
 continue_loop:
 		stream_free(msg);

@@ -710,6 +710,25 @@ tests_lib_test_model_driven_node_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_model_driven_node_SOURCES = tests/lib/test_model_driven_node.c
 EXTRA_DIST += tests/lib/test_model_driven_node.py
 
+# a node found by the names below another one, against libyang's XPath
+check_PROGRAMS += tests/lib/test_yang_child_names
+tests_lib_test_yang_child_names_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_yang_child_names_CPPFLAGS = $(TESTS_CPPFLAGS) \
+	-DVRF_MODEL_DATA=\"$(abs_top_srcdir)/tests/lib/vrf_model_data\"
+tests_lib_test_yang_child_names_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_yang_child_names_SOURCES = tests/lib/test_yang_child_names.c
+nodist_tests_lib_test_yang_child_names_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-bmp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-bgp-rpki.yang.c \
+	yang/frr-router.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-static.yang.c \
+	# end
+EXTRA_DIST += tests/lib/test_yang_child_names.py
+
 # frr-system applied by lib, commit by commit
 check_PROGRAMS += tests/lib/test_system_model
 tests_lib_test_system_model_CFLAGS = $(TESTS_CFLAGS)

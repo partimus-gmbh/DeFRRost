@@ -471,10 +471,164 @@ char *yang_dnode_get_path(const struct lyd_node *dnode, char *xpath,
 	return lyd_path(dnode, LYD_PATH_STD, xpath, xpath_len);
 }
 
+/*
+ * XPath does not read a tree that hangs nowhere, and an opaque node has no
+ * schema to look a name up in.
+ */
+static bool yang_dnode_in_whole_tree(const struct lyd_node *dnode)
+{
+	while (dnode->schema && dnode->parent)
+		dnode = lyd_parent(dnode);
+	return dnode->schema && !lysc_data_parent(dnode->schema);
+}
+
+/* one step of a path of names: a name with or without its module, or one or two dots */
+struct yang_path_step {
+	const char *module;
+	size_t module_len;
+	const char *name;
+	size_t name_len;
+	size_t dots;
+};
+
+static size_t yang_path_name_len(const char *p)
+{
+	if (!isalpha((unsigned char)*p) && *p != '_')
+		return 0;
+	return strspn(p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.");
+}
+
+/* Read the step at *path and pass over it, false when it is no step of a path of names. */
+static bool yang_path_step_read(const char **path, struct yang_path_step *step)
+{
+	const char *p = *path;
+
+	memset(step, 0, sizeof(*step));
+	step->dots = strspn(p, ".");
+	if (step->dots > 2)
+		return false;
+	p += step->dots;
+	if (!step->dots) {
+		step->name = p;
+		step->name_len = yang_path_name_len(p);
+		if (!step->name_len)
+			return false;
+		p += step->name_len;
+		if (*p == ':') {
+			step->module = step->name;
+			step->module_len = step->name_len;
+			step->name = ++p;
+			step->name_len = yang_path_name_len(p);
+			if (!step->name_len)
+				return false;
+			p += step->name_len;
+		}
+	}
+	if (*p == '/' && p[1])
+		p++;
+	else if (*p)
+		return false;
+	*path = p;
+	return true;
+}
+
+/* Find up to limit children of parent for a name, false when the name alone does not decide. */
+static bool yang_dnode_find_children(const struct lyd_node *parent,
+				     const struct yang_path_step *step, uint32_t limit,
+				     struct yang_dnode_hits *hits)
+{
+	const struct lyd_node *children = lyd_child(parent);
+	const struct lysc_node *schema = NULL, *own = NULL, *other = NULL;
+	uint32_t others = 0;
+	struct lyd_node *node;
+
+	hits->first = NULL;
+	hits->count = 0;
+
+	/* the names of an operation are in its input and in its output */
+	if (!CHECK_FLAG(parent->schema->nodetype, LYS_CONTAINER | LYS_LIST | LYS_NOTIF))
+		return false;
+	/* opaque nodes and data of an extension stand behind all others */
+	if (children && (!children->prev->schema ||
+			 lysc_data_parent(children->prev->schema) != parent->schema))
+		return false;
+
+	while ((schema = lys_getnext(schema, parent->schema, NULL, 0))) {
+		const struct lys_module *module = schema->module;
+
+		if (strncmp(schema->name, step->name, step->name_len) ||
+		    schema->name[step->name_len])
+			continue;
+		if (step->module ? !strncmp(module->name, step->module, step->module_len) &&
+					   !module->name[step->module_len]
+				 : module == parent->schema->module) {
+			own = schema;
+		} else if (!step->module) {
+			other = schema;
+			others++;
+		}
+	}
+	if (own && !CHECK_FLAG(own->nodetype, LYS_LIST | LYS_LEAFLIST)) {
+		/* hides the nodes of that name of other modules */
+		others = 0;
+	} else if (!own && others == 1) {
+		own = other;
+		others = 0;
+	}
+	/* no such name. The module of a name may not exist, which is an error */
+	if (!own && !others && !step->module)
+		return true;
+	if (!own || others || CHECK_FLAG(own->nodetype, LYS_RPC | LYS_ACTION | LYS_NOTIF))
+		return false;
+
+	hits->looked_at++;
+	if (lyd_find_sibling_val(children, own, NULL, 0, &node))
+		return true;
+	/* the entries of a list stand side by side */
+	for (hits->first = node; node && node->schema == own && hits->count < limit;
+	     node = node->next) {
+		if (CHECK_FLAG(node->flags, LYD_WHEN_FALSE))
+			return false;
+		hits->looked_at++;
+		hits->count++;
+	}
+	return true;
+}
+
+bool yang_dnode_find_by_names(const struct lyd_node *dnode, const char *path, uint32_t limit,
+			      struct yang_dnode_hits *hits)
+{
+	struct yang_path_step step;
+
+	memset(hits, 0, sizeof(*hits));
+	if (!dnode || !*path || !yang_dnode_in_whole_tree(dnode))
+		return false;
+
+	hits->first = (struct lyd_node *)dnode;
+	hits->count = 1;
+	while (*path) {
+		if (!yang_path_step_read(&path, &step) || hits->count > 1)
+			return false;
+		if (!hits->count) {
+			/* nothing is below nothing, but the module may not exist */
+			if (step.module)
+				return false;
+		} else if (step.name) {
+			if (!yang_dnode_find_children(hits->first, &step, *path ? 2 : limit, hits))
+				return false;
+		} else if (step.dots == 2) {
+			hits->first = lyd_parent(hits->first);
+			if (!hits->first || CHECK_FLAG(hits->first->flags, LYD_WHEN_FALSE))
+				return false;
+		}
+	}
+	return true;
+}
+
 struct lyd_node *yang_dnode_get(const struct lyd_node *dnode, const char *xpath)
 {
+	struct yang_dnode_hits hits;
 	struct ly_set *set = NULL;
-	struct lyd_node *dnode_ret = NULL;
 
 	/*
 	 * XXX a lot of the code uses this for style I guess. It shouldn't, as
@@ -483,31 +637,22 @@ struct lyd_node *yang_dnode_get(const struct lyd_node *dnode, const char *xpath)
 	if (xpath[0] == '.' && xpath[1] == '/')
 		xpath += 2;
 
-	if (lyd_find_xpath(dnode, xpath, &set)) {
-		/*
-		 * Commenting out the below assert failure as it crashes mgmtd
-		 * when bad xpath is passed.
-		 *
-		 * assert(0);  XXX replicates old libyang1 base code
-		 */
-		goto exit;
+	if (!yang_dnode_find_by_names(dnode, xpath, UINT32_MAX, &hits)) {
+		/* a bad xpath finds nothing: mgmtd is asked for them */
+		if (lyd_find_xpath(dnode, xpath, &set))
+			return NULL;
+		hits.count = set->count;
+		hits.first = set->count ? set->dnodes[0] : NULL;
+		ly_set_free(set, NULL);
 	}
-	if (set->count == 0)
-		goto exit;
 
-	if (set->count > 1) {
+	if (hits.count > 1) {
 		flog_warn(EC_LIB_YANG_DNODE_NOT_FOUND,
-			  "%s: found %u elements (expected 0 or 1) [xpath %s]",
-			  __func__, set->count, xpath);
-		goto exit;
+			  "%s: found %u elements (expected 0 or 1) [xpath %s]", __func__,
+			  hits.count, xpath);
+		return NULL;
 	}
-
-	dnode_ret = set->dnodes[0];
-
-exit:
-	ly_set_free(set, NULL);
-
-	return dnode_ret;
+	return hits.first;
 }
 
 struct lyd_node *yang_dnode_getf(const struct lyd_node *dnode,
@@ -525,11 +670,14 @@ struct lyd_node *yang_dnode_getf(const struct lyd_node *dnode,
 
 bool yang_dnode_exists(const struct lyd_node *dnode, const char *xpath)
 {
+	struct yang_dnode_hits hits;
 	struct ly_set *set = NULL;
 	bool exists = false;
 
 	if (xpath[0] == '.' && xpath[1] == '/')
 		xpath += 2;
+	if (yang_dnode_find_by_names(dnode, xpath, 1, &hits))
+		return hits.count > 0;
 	if (lyd_find_xpath(dnode, xpath, &set))
 		return false;
 	exists = set->count > 0;
@@ -556,13 +704,23 @@ void yang_dnode_iterate(yang_dnode_iter_cb cb, void *arg,
 {
 	va_list ap;
 	char xpath[XPATH_MAXLEN];
+	struct yang_dnode_hits hits;
 	struct ly_set *set;
+	LY_ERR err;
 
 	va_start(ap, xpath_fmt);
 	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
-	if (lyd_find_xpath(dnode, xpath, &set)) {
+	/* a set in both cases: cb may unlink the node it gets */
+	if (yang_dnode_find_by_names(dnode, xpath, UINT32_MAX, &hits)) {
+		err = ly_set_new(&set);
+		for (struct lyd_node *node = hits.first; !err && hits.count--; node = node->next)
+			err = ly_set_add(set, node, 1, NULL);
+	} else {
+		err = lyd_find_xpath(dnode, xpath, &set);
+	}
+	if (err) {
 		assert(0); /* XXX libyang2: ly1 code asserted success */
 		return;
 	}
@@ -582,6 +740,7 @@ uint32_t yang_dnode_count(const struct lyd_node *dnode, const char *xpath_fmt,
 {
 	va_list ap;
 	char xpath[XPATH_MAXLEN];
+	struct yang_dnode_hits hits;
 	struct ly_set *set = NULL;
 	uint32_t count;
 
@@ -589,6 +748,8 @@ uint32_t yang_dnode_count(const struct lyd_node *dnode, const char *xpath_fmt,
 	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
+	if (yang_dnode_find_by_names(dnode, xpath, UINT32_MAX, &hits))
+		return hits.count;
 	if (lyd_find_xpath(dnode, xpath, &set)) {
 		assert(0);
 		return 0;
