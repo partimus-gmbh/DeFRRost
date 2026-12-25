@@ -1478,7 +1478,9 @@ static void table_refused_in_words(struct fake_sock *f, const struct nlmsghdr *h
 /*
  * The kernel refuses a dump of VLANs with an error message, as for a port
  * that has just left its bridge: the read has the errno and zebra logs no
- * error, its asker tells of it. A refused neighbor dump is logged, the
+ * error, its asker tells of it. So it is with a device that has no qdisc or
+ * is gone, but not with the qdiscs of all devices, which are read as at the
+ * start. A refused neighbor dump is logged, the
  * errno and the kernel's words. Of a dump of VLANs at the start, for which
  * nobody else tells the words, these are. A family of generic netlink can
  * have the number of any of these types: its errors are logged as ever.
@@ -1497,6 +1499,10 @@ static void vlan_read_refused_quietly(void)
 		{ false, RTM_GETNEIGH, false, EINVAL, 2 },
 		{ false, RTM_GETVLAN, false, EINVAL, 0 },
 		{ false, RTM_GETVLAN, true, EINVAL, 1 },
+		{ false, RTM_GETQDISC, false, ENOENT, 0 },
+		{ false, RTM_GETQDISC, false, ENODEV, 0 },
+		{ false, RTM_GETQDISC, true, ENOENT, 2 },
+		{ false, RTM_GETQDISC, true, ENODEV, 2 },
 		{ false, RTM_GETNEXTHOP, true, EINVAL, 1 },
 		{ false, RTM_DELNEIGH, false, EINVAL, 1 },
 		{ false, RTM_NEWROUTE, false, ESRCH, 1 },
@@ -3573,10 +3579,15 @@ static struct {
 	int interrupted[2];
 	bool stray[2];
 	bool empty[2];
+	/* the acknowledgement behind the message about the place: an error, or none comes */
+	int place_ack;
+	bool no_ack;
 	int write_err;
 } tck;
 
 static int tck_asked[2];
+/* what somebody else does at the device once the place was told */
+static void (*tck_then)(void);
 
 static int tck_hook(const struct tcmsg *t)
 {
@@ -3618,7 +3629,8 @@ static void tck_place(struct fake_sock *f, const struct nlmsghdr *h)
 			nl_attr_put32(&m.n, sizeof(m), i ? TCA_EGRESS_BLOCK : TCA_INGRESS_BLOCK, 7);
 	if (!tck.silent)
 		fk_reply(f, RTM_NEWQDISC, 0, h->nlmsg_seq, t, m.n.nlmsg_len - NLMSG_HDRLEN);
-	fk_error(f, h, h->nlmsg_seq, 0);
+	if (!tck.no_ack)
+		fk_error(f, h, h->nlmsg_seq, tck.place_ack);
 }
 
 static void tck_filters(struct fake_sock *f, const struct nlmsghdr *h)
@@ -3647,9 +3659,15 @@ static void tck_filters(struct fake_sock *f, const struct nlmsghdr *h)
 static void tc_own_kernel(struct fake_sock *f, const struct nlmsghdr *h)
 {
 	switch (h->nlmsg_type) {
-	case RTM_GETQDISC:
+	case RTM_GETQDISC: {
+		void (*then)(void) = tck_then;
+
 		tck_place(f, h);
+		tck_then = NULL;
+		if (then)
+			then();
 		break;
+	}
 	case RTM_GETTFILTER:
 		tck_filters(f, h);
 		break;
@@ -3669,6 +3687,7 @@ static void tck_reset(const char *kind)
 {
 	memset(&tck, 0, sizeof(tck));
 	memset(tck_asked, 0, sizeof(tck_asked));
+	tck_then = NULL;
 	tck.kind = kind;
 	fk_clear(tc_own_kernel);
 }
@@ -3719,8 +3738,9 @@ static int tc_own_count(void *arg, struct memgroup *mg, struct memtype *mt)
 }
 
 /*
- * A look asks three questions, each with a number of its own, and tells what
- * stands at both hooks. Its answer goes with the context.
+ * A look asks for the qdisc, for the filters of both hooks and for the qdisc
+ * again, each with a number of its own, and tells what stands at both hooks.
+ * Its answer goes with the context.
  */
 static void tc_look_both_hooks(void)
 {
@@ -3739,9 +3759,10 @@ static void tc_look_both_hooks(void)
 
 		assert(zebra_tc_fits(&want, &own->look.own[i]) == ZEBRA_TC_FIT_RIGHT);
 	}
-	assert(fk[FK_OUT].nlog == 3 && fk[FK_OUT].log[0].type == RTM_GETQDISC);
+	assert(fk[FK_OUT].nlog == 4 && fk[FK_OUT].log[0].type == RTM_GETQDISC);
 	assert(fk[FK_OUT].log[1].type == RTM_GETTFILTER);
-	assert(all_distinct(fk[FK_OUT].log, 3));
+	assert(fk[FK_OUT].log[3].type == RTM_GETQDISC);
+	assert(all_distinct(fk[FK_OUT].log, 4));
 	free_results(r, 1);
 	qmem_walk(tc_own_count, &blocks);
 	assert(blocks == 0);
@@ -3784,6 +3805,90 @@ static void tc_look_places(void)
 		assert(!tc_look_once(&look) && look.place == ZEBRA_TC_PLACE_CLSACT);
 		assert(tck_asked[0] == 1 && tck_asked[1] == 1 && !look.others_count);
 	}
+}
+
+static void then_clsact(void)
+{
+	tck.kind = "clsact";
+}
+
+static void then_ingress(void)
+{
+	tck.kind = "ingress";
+}
+
+static void then_shared(void)
+{
+	tck.shared[1] = true;
+}
+
+static void then_deleted(void)
+{
+	tck.silent = true;
+}
+
+static void then_no_device(void)
+{
+	tck.kind = NULL;
+	tck.place_err = -ENODEV;
+}
+
+static void then_no_ack(void)
+{
+	tck.no_ack = true;
+}
+
+/*
+ * Somebody else changes what stands at the ingress place while zebra looks:
+ * the filters that were read are not those of the qdisc that was told. A look
+ * that asks for no filter has one question and cannot be of two.
+ */
+static void tc_look_of_two_qdiscs(void)
+{
+	static const struct {
+		const char *kind;
+		void (*then)(void);
+	} rows[] = {
+		{ "ingress", then_clsact },  { "clsact", then_ingress },
+		{ "clsact", then_shared },   { "clsact", then_deleted },
+		{ "ingress", then_deleted }, { "clsact", then_no_device },
+	};
+
+	for (size_t i = 0; i < array_size(rows); i++) {
+		tck_reset(rows[i].kind);
+		tck_then = rows[i].then;
+		assert(tc_look_once(NULL) == EAGAIN);
+		assert(tck_asked[0] == 1);
+		/* the next look has what stands there now */
+		assert(!tc_look_once(NULL));
+	}
+	tck_reset("clsact");
+	tck_then = then_clsact;
+	assert(!tc_look_once(NULL));
+
+	tck_reset("clsact");
+	tck.shared[0] = tck.shared[1] = true;
+	tck_then = then_deleted;
+	assert(!tc_look_once(NULL) && count_type(&fk[FK_OUT], RTM_GETQDISC) == 1);
+}
+
+/* The kernel tells the place, but its last word on the question is an error, or is missing. */
+static void tc_look_place_ends_badly(void)
+{
+	tck_reset("clsact");
+	tck.place_ack = -ENOBUFS;
+	assert(tc_look_once(NULL) == ENOBUFS && !tck_asked[0]);
+	tck_reset("clsact");
+	tck.no_ack = true;
+	assert(tc_look_once(NULL) == EIO && !tck_asked[0]);
+	/* the first fault is the one that is told */
+	tck_reset("htb");
+	tck.place_ack = -ENOBUFS;
+	assert(tc_look_once(NULL) == EBADMSG && !tck_asked[0]);
+	/* so it is with the question behind the filters */
+	tck_reset("clsact");
+	tck_then = then_no_ack;
+	assert(tc_look_once(NULL) == EIO && tck_asked[0] == 1 && tck_asked[1] == 1);
 }
 
 /* No part of a look that failed counts as an answer. */
@@ -3838,12 +3943,12 @@ static void tc_writes(void)
 		for (int i = 0; i < 5; i++)
 			assert(tc_own_answer(r[i], i + 1)->error ==
 			       (i == 2 || i == 4 ? 0 : -errs[e]));
-		assert(fk[FK_OUT].nlog == 9 && all_distinct(log, 9));
+		assert(fk[FK_OUT].nlog == 11 && all_distinct(log, 11));
 		assert(log[0].type == RTM_NEWQDISC && log[1].type == RTM_NEWTFILTER);
 		assert(log[1].flags == (NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL));
-		assert(log[2].type == RTM_GETQDISC && log[5].type == RTM_DELTFILTER);
-		assert(log[5].flags == (NLM_F_REQUEST | NLM_F_ACK));
-		assert(log[6].type == RTM_GETQDISC);
+		assert(log[2].type == RTM_GETQDISC && log[6].type == RTM_DELTFILTER);
+		assert(log[6].flags == (NLM_F_REQUEST | NLM_F_ACK));
+		assert(log[7].type == RTM_GETQDISC);
 		assert(fk[FK_OUT].head == fk[FK_OUT].tail);
 		free_results(r, 5);
 	}
@@ -4941,7 +5046,7 @@ static void port_vlans_other_providers(void)
 		}
 		assert(pv_nasked == (front == FRONT_PASS ? 4 : 0));
 		assert(dplane_ctx_get_port_vlan_read_usec(r[0]) == 0);
-		assert(behind == (front == FRONT_SKIP));
+		assert(!behind);
 		free_results(r, 1);
 	}
 	front = FRONT_PASS;
@@ -4969,7 +5074,7 @@ static void tc_own_other_providers(void)
 		assert(tc_own_answer(r[1], 2)->look.place ==
 		       (front == FRONT_PASS ? ZEBRA_TC_PLACE_CLSACT : ZEBRA_TC_PLACE_UNKNOWN));
 		assert(!fk[FK_OUT].nlog == (front != FRONT_PASS));
-		assert(behind == (front == FRONT_SKIP ? 2 : 0));
+		assert(!behind);
 		free_results(r, 2);
 	}
 	front = FRONT_PASS;
@@ -5110,6 +5215,8 @@ static const struct {
 	{ "port_vlans_wait_in_queue", port_vlans_wait_in_queue },
 	{ "tc_look_both_hooks", tc_look_both_hooks },
 	{ "tc_look_places", tc_look_places },
+	{ "tc_look_of_two_qdiscs", tc_look_of_two_qdiscs },
+	{ "tc_look_place_ends_badly", tc_look_place_ends_badly },
 	{ "tc_look_fails", tc_look_fails },
 	{ "tc_writes", tc_writes },
 	{ "tc_writes_refused_quietly", tc_writes_refused_quietly },

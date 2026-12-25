@@ -704,7 +704,7 @@ static void test_marks(void)
 	check("marks: what cannot be read, two writes and a program are told as unreadable", ok);
 }
 
-static struct nlmsghdr *head(uint32_t chain, uint16_t pref)
+static struct nlmsghdr *head_of(uint32_t chain, uint16_t pref, const char *kind, uint16_t protocol)
 {
 	struct tcmsg *t = NLMSG_DATA(&buf.n);
 
@@ -713,10 +713,47 @@ static struct nlmsghdr *head(uint32_t chain, uint16_t pref)
 	buf.n.nlmsg_type = RTM_NEWTFILTER;
 	t->tcm_ifindex = DEV;
 	t->tcm_parent = 0xfffffff3;
-	t->tcm_info = (uint32_t)pref << 16 | htons(ETH_P_ALL);
-	nl_attr_put(&buf.n, sizeof(buf), TCA_KIND, "fw", 3);
+	t->tcm_info = (uint32_t)pref << 16 | htons(protocol);
+	nl_attr_put(&buf.n, sizeof(buf), TCA_KIND, kind, strlen(kind) + 1);
 	nl_attr_put32(&buf.n, sizeof(buf), TCA_CHAIN, chain);
 	return &buf.n;
+}
+
+static struct nlmsghdr *head(uint32_t chain, uint16_t pref)
+{
+	return head_of(chain, pref, chain ? "fw" : "flower", ETH_P_ALL);
+}
+
+/*
+ * A preference went and came back for another protocol or kind while the
+ * kernel told its filters: the head is not that of the filter behind it.
+ */
+static void heads_of_another_group(void)
+{
+	static const struct {
+		const char *kind;
+		uint16_t protocol;
+	} heads[] = { { "flower", ETH_P_IP }, { "fw", ETH_P_ALL } };
+	struct zebra_tc_own jump;
+	bool ok = true;
+
+	zebra_tc_own_make(&jump, ZEBRA_TC_ROW_JUMP, EGRESS, 0, NULL);
+	for (size_t i = 0; i < array_size(heads); i++)
+		for (int behind = 0; behind < 2; behind++) {
+			look_begin(ZEBRA_TC_PLACE_CLSACT, DEV);
+			netlink_tc_look_hook(&rd, EGRESS);
+			if (behind)
+				netlink_tc_look_filter(told(&jump), 0, &rd);
+			netlink_tc_look_filter(head_of(0, 20, heads[i].kind, heads[i].protocol), 0,
+					       &rd);
+			if (!behind)
+				netlink_tc_look_filter(told(&jump), 0, &rd);
+			netlink_tc_look_hook_end(&rd);
+			ok &= !look.error && darr_len(look.own) == 1 && look.others_count == 1 &&
+			      !look.others[0].key.handle &&
+			      look.others[0].key.protocol == heads[i].protocol;
+		}
+	check("heads: one of another protocol or kind is none of the filter's", ok);
 }
 
 static void heads_and_others(void)
@@ -826,6 +863,7 @@ int main(void)
 	test_marks();
 	test_marks_several();
 	heads_and_others();
+	heads_of_another_group();
 	test_clients();
 	zebra_tc_look_fini(&look);
 	darr_free(all);

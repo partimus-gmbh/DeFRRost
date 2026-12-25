@@ -83,12 +83,12 @@ struct tc_look_read {
 	enum tc_filter_parent hook;
 	/*
 	 * The head of a preference, which the kernel tells before its filters,
-	 * until one of them came. filled: the preference that had one.
+	 * until one of them came. filled: filled_by was the last one that came.
 	 */
 	bool head_held;
 	struct zebra_tc_seen head;
 	bool filled;
-	struct zebra_tc_key filled_key;
+	struct zebra_tc_seen filled_by;
 };
 
 extern int netlink_tc_look_place(struct nlmsghdr *h, int startup, void *arg);

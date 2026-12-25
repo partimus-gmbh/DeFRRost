@@ -6569,9 +6569,9 @@ struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifinde
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_tag_class = tag_class;
 	ctx->zd_tag_id = tag_id;
-	/* a look asks for the qdisc and then for the filters of two hooks */
+	/* a look asks for the qdisc, for the filters of two hooks and for the qdisc again */
 	dplane_ctx_ns_init_requests(ctx, zebra_ns_get(),
-				    ask == DPLANE_TC_OWN_LOOK ? 1 + 2 * NETLINK_TABLE_TRIES : 1);
+				    ask == DPLANE_TC_OWN_LOOK ? 2 + 2 * NETLINK_TABLE_TRIES : 1);
 
 	own = XCALLOC(MTYPE_DP_TC_OWN, sizeof(*own));
 	own->ask = ask;
@@ -8538,9 +8538,20 @@ static void kernel_dplane_process_neigh_read(struct zebra_dplane_provider *prov,
 }
 
 /*
- * The answer goes the way of the kernel's events and not through the
+ * Whether the answer goes the way of the kernel's events and not through the
  * providers behind the kernel, which have no use for it.
  */
+static bool kernel_dplane_answers_zebra(const struct zebra_dplane_ctx *ctx)
+{
+	switch (dplane_ctx_get_op(ctx)) {
+	case DPLANE_OP_PORT_VLAN_READ:
+	case DPLANE_OP_TC_OWN:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static void kernel_dplane_process_port_vlan_read(struct zebra_dplane_ctx *ctx)
 {
 	kernel_read_port_vlans(ctx);
@@ -8682,7 +8693,9 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 
 		/*
 		 * A previous provider plugin may have asked to skip the
-		 * kernel update. Route through work_list so the FIFO order
+		 * kernel update. What goes to zebra alone goes there at
+		 * once: it does not wait behind a slow provider either.
+		 * Route the rest through work_list so the FIFO order
 		 * (and therefore NHG dependency order) is preserved when
 		 * the ctx is forwarded to downstream providers like FPM. An
 		 * operation on a device's row goes with the others of its kind.
@@ -8690,7 +8703,10 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 		if (dplane_ctx_is_skip_kernel(ctx) &&
 		    dplane_ctx_get_op(ctx) != DPLANE_OP_FDB_DEV_SET) {
 			dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_SUCCESS);
-			dplane_ctx_list_add_tail(&work_list, ctx);
+			if (kernel_dplane_answers_zebra(ctx))
+				dplane_provider_enqueue_to_zebra(ctx);
+			else
+				dplane_ctx_list_add_tail(&work_list, ctx);
 			continue;
 		}
 

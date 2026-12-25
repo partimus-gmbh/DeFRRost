@@ -353,6 +353,7 @@ extern void zebra_evpn_l2_nh_dplane_result(struct zebra_dplane_ctx *ctx);
 extern bool zebra_evpn_is_if_es_capable(struct zebra_if *zif);
 extern void zebra_evpn_if_init(struct zebra_if *zif);
 extern void zebra_evpn_if_cleanup(struct zebra_if *zif);
+extern void zebra_evpn_if_renamed(struct zebra_if *zif);
 extern void zebra_evpn_es_evi_init(struct zebra_evpn *zevpn);
 extern void zebra_evpn_es_evi_cleanup(struct zebra_evpn *zevpn);
 extern void zebra_evpn_vxl_evpn_set(struct zebra_if *zif, struct zebra_evpn *zevpn);

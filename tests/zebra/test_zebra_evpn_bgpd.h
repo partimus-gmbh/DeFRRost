@@ -64,7 +64,7 @@ extern void link_told_in(const struct interface *vx, ifindex_t in);
 /* the kernel has the device no more */
 extern void link_gone(const struct interface *vx);
 
-/* A link message of the kernel as zebra takes it, of a VXLAN device for one VNI or of a bridge */
+/* A link message of the kernel as zebra takes it, of a VXLAN device for one VNI, a bridge or a bond */
 struct link_says {
 	const char *name;
 	ifindex_t ifindex;
@@ -73,7 +73,9 @@ struct link_says {
 	/* a bridge: it filters VLANs, and its MAC address ends with mac, 0: with its index */
 	bool filters;
 	uint8_t mac;
-	/* 0: a bridge, else the VNI, the local address and the group, NULL for none */
+	/* it is a bond */
+	bool bond;
+	/* 0: a bridge or a bond, else the VNI, the local address and the group, NULL for none */
 	vni_t vni;
 	/* a single VXLAN device, which has no VNI and no group of its own */
 	bool single;
