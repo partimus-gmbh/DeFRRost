@@ -524,7 +524,8 @@ static void word_in(void)
 
 	memmove(zebra.words, zebra.words + 1, --zebra.n_words * sizeof(word));
 	if (!word.add) {
-		bgp_evpn_local_macip_del(bgp, VNI, &host_mac, &ip, ZEBRA_NEIGH_ACTIVE);
+		bgp_evpn_local_macip_del(bgp, VNI, &host_mac, &ip,
+					 word.taken ? ZEBRA_NEIGH_TAKEN : ZEBRA_NEIGH_ACTIVE);
 		return;
 	}
 	if (word.proxy)

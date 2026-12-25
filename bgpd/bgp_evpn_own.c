@@ -23,9 +23,15 @@ enum bgp_evpn_own_step bgp_evpn_own_step(const struct bgp_evpn_own *own)
 	return own->announced ? BGP_EVPN_OWN_WITHDRAW : BGP_EVPN_OWN_LEAVE;
 }
 
-bool bgp_evpn_own_tells_winner(const struct bgp_evpn_own *own, bool ends)
+bool bgp_evpn_own_tells_winner(const struct bgp_evpn_own *own, enum bgp_evpn_own_word word)
 {
-	if (ends)
+	switch (word) {
+	case BGP_EVPN_OWN_SAID:
+		return own->live && !own->waits && bgp_evpn_own_beaten(own);
+	case BGP_EVPN_OWN_GONE:
 		return own->other_best;
-	return own->live && !own->waits && bgp_evpn_own_beaten(own);
+	case BGP_EVPN_OWN_TAKEN:
+		break;
+	}
+	return false;
 }

@@ -156,11 +156,11 @@ static void selection(bool peer_changed)
 		now.heard = true;
 }
 
-static void tell(bool ends)
+static void tell(enum bgp_evpn_own_word word)
 {
 	struct bgp_evpn_own own = view();
 
-	told_again = bgp_evpn_own_tells_winner(&own, ends);
+	told_again = bgp_evpn_own_tells_winner(&own, word);
 	now.heard |= told_again;
 }
 
@@ -205,7 +205,7 @@ static void step(enum event_kind event)
 		now.heard = false;
 		selection(false);
 		settle();
-		tell(false);
+		tell(BGP_EVPN_OWN_SAID);
 		break;
 	case E_TAKEN_BACK:
 		now.heard = false;
@@ -214,7 +214,7 @@ static void step(enum event_kind event)
 			now.best = BEST_NONE;
 		settle();
 		selection(false);
-		tell(true);
+		tell(BGP_EVPN_OWN_GONE);
 		break;
 	case E_ROUTE_TAKES:
 		now.taken = true;
@@ -226,7 +226,7 @@ static void step(enum event_kind event)
 			now.best = BEST_NONE;
 		settle();
 		selection(false);
-		tell(true);
+		tell(BGP_EVPN_OWN_TAKEN);
 		break;
 	case E_PEER_GOES:
 	case E_PEER_LOSES:
@@ -247,7 +247,7 @@ static void step(enum event_kind event)
 		now.waits = false;
 		selection(true);
 		settle();
-		tell(false);
+		tell(BGP_EVPN_OWN_SAID);
 		break;
 	case E_GLOBAL_LOST:
 		now.announced = false;
@@ -404,6 +404,10 @@ static bool step_table(void)
 		else if (!own.announced)
 			want = BGP_EVPN_OWN_LEAVE;
 		ok &= bgp_evpn_own_step(&own) == want;
+		ok &= bgp_evpn_own_tells_winner(&own, BGP_EVPN_OWN_SAID) ==
+		      (own.live && !own.waits && beaten);
+		ok &= bgp_evpn_own_tells_winner(&own, BGP_EVPN_OWN_GONE) == own.other_best;
+		ok &= !bgp_evpn_own_tells_winner(&own, BGP_EVPN_OWN_TAKEN);
 	}
 	return ok;
 }
