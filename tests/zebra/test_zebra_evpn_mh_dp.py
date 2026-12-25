@@ -65,6 +65,7 @@ for case in [
     "index: none for the peers of a closed port",
     "loop: every order of eight events",
     "loop: a put that never holds",
+    "loop: a closed port that somebody opens again and again",
     "loop: a marker whose clear goes again and again",
     "loop: the count of the tries starts anew",
     "loop: a look that fails",

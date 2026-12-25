@@ -3007,6 +3007,48 @@ static bool loop_rival(void)
 	return ok;
 }
 
+/*
+ * What closes the port never holds: while a frame of a closed VLAN passes, the
+ * next try is a second away at most. An accept that never holds waits as ever.
+ */
+static bool loop_rival_closed(void)
+{
+	static const int64_t longest[] = { SEC, SEC, SEC, SEC, 10 * SEC };
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(longest); i++) {
+		struct scene s = scene_closed();
+		int64_t *tries, most = 0;
+		struct play p;
+
+		if (i == 0)
+			darr_setlen(look_of(&s, PORT)->own, 3);
+		else if (i == 1)
+			s.es.vlans.answers = vids(10, 10, 10);
+		else if (i == 2)
+			look_of(&s, PORT)->own[0].content.act = ZEBRA_TC_ACT_PASS;
+		else if (i == 3)
+			zebra_tc_look_fini(look_of(&s, PORT));
+		else
+			s.es.vlans.answers = vids(10, 20, 30);
+		if (i == 3)
+			look_of(&s, PORT)->place = ZEBRA_TC_PLACE_NONE;
+		play_begin(&p, s);
+		play_until(&p, p.s.now + 600 * SEC);
+		tries = p.tries[PORT - BR];
+		for (unsigned int n = 0; n + 1 < darr_len(tries); n++)
+			most = MAX(most, tries[n + 1] - tries[n]);
+		if (p.broken || !about(most, longest[i])) {
+			ok = false;
+			if (fault == FAULT_NONE)
+				printf("  case %u: %u tries, %" PRId64 " us between two\n", i,
+				       darr_len(tries), most);
+		}
+		play_end(&p);
+	}
+	return ok;
+}
+
 /* The clear is taken out again and again: no marker is without one for more than a second. */
 static bool loop_marker_without_clear(void)
 {
@@ -4288,6 +4330,7 @@ int main(void)
 	check("index: none for the peers of a closed port", closed_no_index());
 	check("loop: every order of eight events", loop_every_order());
 	check("loop: a put that never holds", loop_rival());
+	check("loop: a closed port that somebody opens again and again", loop_rival_closed());
 	check("loop: a marker whose clear goes again and again", loop_marker_without_clear());
 	check("loop: the count of the tries starts anew", loop_count_starts_anew());
 	check("loop: a look that fails", loop_look_fails());
