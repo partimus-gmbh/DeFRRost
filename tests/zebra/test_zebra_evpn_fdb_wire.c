@@ -2501,6 +2501,27 @@ static void own_and_peers(void)
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	check_told(bgpd, "the operator's row goes", "no MAC", "none");
 
+	/* the operator's row goes while a peer has the MAC: the peer's stays, and is not static */
+	told(6, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
+	check_told(bgpd, "a peer has a MAC before the operator writes it", "proxy",
+		   "bond1 static inactive");
+	zebra_evpn_add_update_local_mac(evpn, bond, &addr, 10, true, false, false, mac());
+	check_told(bgpd, "the operator writes the peer's MAC", "MAC", "bond1 static");
+	check_static("the operator's row on a peer's MAC is told as static");
+	zebra_evpn_del_local_mac(evpn, mac(), false);
+	check_told(bgpd, "the operator's row on a peer's MAC goes", "proxy",
+		   "bond1 static inactive");
+	result("the peer's MAC is told without the operator's mark", !told_static);
+	/* with the number it had */
+	sequence--;
+	told(6, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH | ZEBRA_MACIP_TYPE_PROXY_ADVERT, &own);
+	hold_over();
+	check_told(bgpd, "the peer has the MAC no more and proxies for it", "no MAC",
+		   "bond1 static inactive");
+	zebra_evpn_remote_end_vni(100, 6);
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	check_told(bgpd, "the peer's word on the MAC ends", "no MAC", "none");
+
 	/* a peer's static route changes nothing about a host of the segment */
 	row_told(bond, "learned");
 	check_told(bgpd, "a host on the segment", "MAC", "bond1");
