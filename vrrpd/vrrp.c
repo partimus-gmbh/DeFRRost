@@ -252,6 +252,25 @@ static struct list *vrrp_lookup_by_if_any(struct interface *ifp)
 	return l;
 }
 
+bool vrrp_device_has_classic(ifindex_t ifindex)
+{
+	struct list *l = hash_to_list(vrrp_vrouters_hash);
+	struct vrrp_vrouter *vr;
+	struct listnode *ln;
+	bool has = false;
+
+	/* a router that waits for its VRID is not in the table and has no device */
+	for (ALL_LIST_ELEMENTS_RO(l, ln, vr)) {
+		const struct interface *dev4 = vr->v4->mvl_ifp, *dev6 = vr->v6->mvl_ifp;
+
+		if (!vr->services)
+			has = has || (dev4 && dev4->ifindex == ifindex) ||
+			      (dev6 && dev6->ifindex == ifindex);
+	}
+	list_delete(&l);
+	return has;
+}
+
 /* Configuration controllers ----------------------------------------------- */
 
 #define VRRP_NOT_REPORTED "An interface zebra has not reported since it connected"
@@ -785,12 +804,12 @@ void vrrp_device_taken(struct interface *dev)
 	}
 	list_delete(&vrs);
 	/*
-	 * zebra holds the device protodown by itself and keeps a client's
-	 * reason to put it back when it lets the device go. What a classic
-	 * router asked for, one that waits for its VRID included, ends here.
+	 * zebra holds the device protodown by itself and keeps what a client
+	 * asks for until it lets the device go. What a classic router asked
+	 * for, one that waits for its VRID included, ends here.
 	 */
 	if (vrrp_dev_step(&use).withdraw)
-		vrrp_zclient_send_interface_protodown(dev, false);
+		vrrp_zebra_protodown_leave();
 }
 
 /* The classic router vr waits: it stops, lets go of its devices and leaves the table. */
@@ -804,6 +823,7 @@ static void vrrp_vrouter_hold(struct vrrp_vrouter *vr)
 	hash_release(vrrp_vrouters_hash, vr);
 	vr->held = true;
 	*darr_append(vrrp_held_vrouters) = vr;
+	vrrp_zebra_protodown_leave();
 }
 
 /* The classic router vr that was inactive holds its VRID again and may start. */
@@ -908,6 +928,7 @@ void vrrp_vrouter_destroy(struct vrrp_vrouter *vr)
 		vrrp_vrouter_unhold(vrrp_held_find(ifp, vrid));
 	/* a set may wait for the VRID */
 	vrrp_services_vrid_released();
+	vrrp_zebra_protodown_leave();
 }
 
 void vrrp_vrouter_apply(struct vrrp_vrouter *vr)
@@ -2307,6 +2328,8 @@ void vrrp_if_del(struct interface *ifp)
 {
 	vrrp_if_down(ifp);
 	vrrp_if_drop(ifp);
+	/* a device that moves to another VRF is reported as one that goes */
+	vrrp_zebra_protodown_leave();
 }
 
 void vrrp_if_freed(struct interface *ifp)

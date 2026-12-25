@@ -55,7 +55,7 @@ CASES = [
     "held: a new classic router leaves a set's device",
     "held: a classic router takes the device a set let go",
     "held: a classic router leaves the device of a set that is not bound",
-    "held: vrrpd lets the protodown of that device go",
+    "held: vrrpd leaves that device",
     "held: and does not take it when it comes up",
     "held: nor does a new classic router",
     "held: the device of a set that was never bound let go",
@@ -63,9 +63,9 @@ CASES = [
     "held: a device zebra holds for the other instance",
     "held: let go by both",
     "given up: the classic router of the set's VRID stops",
-    "given up: its device, which the set does not have, stays protodown",
+    "given up: vrrpd leaves its device, which the set does not have",
     "given up: it stays inactive when the set goes",
-    "given up: vrrpd lets the protodown of a device the set takes go",
+    "given up: vrrpd leaves a device the set takes",
     "given up: and asks for none when the set goes",
 ]
 

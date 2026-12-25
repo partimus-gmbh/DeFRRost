@@ -53,6 +53,7 @@ extern void kernel_terminate(struct zebra_ns *zns, bool complete);
 extern void kernel_read_macfdb(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_neigh(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_port_vlans(struct zebra_dplane_ctx *ctx);
+extern void kernel_read_intf_protodown(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_tc_filters(struct zebra_dplane_ctx *ctx);
 extern void kernel_tc_own(struct zebra_dplane_ctx *ctx);

@@ -15,6 +15,7 @@
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_nhg_private.h"
+#include "zebra/zebra_pd.h"
 #include "zebra/zebra_router.h"
 #include "zebra/rtadv.h"
 
@@ -203,6 +204,14 @@ struct zebra_if {
 		bool contradicted;
 	} pd_req;
 
+	/* who wants the device protodown, and the loop that sees to it */
+	struct zebra_pd pd;
+	struct event *pd_timer;
+	/* all reasons the kernel was last heard to hold, one bit each */
+	uint32_t pd_seen_reasons;
+	/* errno of the last protodown request that has a result, 0: done */
+	int pd_error;
+
 	/* list of zebra_mac entries using this interface as destination */
 	struct list *mac_list;
 
@@ -320,19 +329,21 @@ extern void cli_show_affinity(struct vty *vty, const struct lyd_node *dnode,
 			      bool show_defaults);
 
 /*
- * Ask the kernel for FRR's reason bitfield rc (no ZEBRA_PROTODOWN_EXTERNAL),
- * whatever zebra believes the kernel holds: req_id comes back with the
- * result. The flag is asked for as rc says; another program's reason, as
- * zebra last saw it, stays recorded.
+ * Who wants ifp's device protodown, see zebra/zebra_pd.h. The set of
+ * frr-services that has the device, decided by a whole pass over the sets,
+ * and a client in its session: ZEBRA_PD_EV_DOWN, _UP, _LEAVE or _SESSION_END.
  */
-extern void zebra_if_protodown_request(struct interface *ifp, uint32_t rc, uint32_t req_id);
+extern void zebra_if_pd_set(struct interface *ifp, enum zebra_pd_set set);
+extern void zebra_if_pd_client(struct interface *ifp, enum zebra_pd_client client,
+			       enum zebra_pd_event_type says, uint32_t session);
+extern void zebra_if_pd_look_result(struct zebra_dplane_ctx *ctx);
 /*
- * Add (hold true) or drop one reason of the interface's protodown. The
- * interface is protodown while any reason holds it: dropping one leaves
- * it down for the others.
+ * Why the kernel does not hold what is wanted of ifp's protodown, into buf.
+ * False if it does, or if nothing was tried yet.
  */
-extern int zebra_if_protodown_reason(struct interface *ifp, enum protodown_reasons reason,
-				     bool hold);
+extern bool zebra_if_pd_trouble(const struct interface *ifp, char *buf, size_t len);
+/* One of the two ends of zebra's start, or both: nothing is written before. */
+extern void zebra_if_pd_start(bool links, bool config);
 extern void if_ip_address_install(struct interface *ifp, struct prefix *prefix,
 				  const char *label, struct prefix *pp);
 extern void if_ip_address_uninstall(struct interface *ifp,

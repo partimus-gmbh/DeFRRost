@@ -978,9 +978,8 @@ zclient_send_interface_radv_req(struct zclient *zclient, vrf_id_t vrf_id,
 	return zclient_send_message(zclient);
 }
 
-enum zclient_send_status
-zclient_send_interface_protodown(struct zclient *zclient, vrf_id_t vrf_id,
-				 struct interface *ifp, bool down)
+static enum zclient_send_status zclient_send_protodown(struct zclient *zclient, vrf_id_t vrf_id,
+						       ifindex_t ifindex, enum zapi_protodown says)
 {
 	struct stream *s;
 
@@ -990,10 +989,24 @@ zclient_send_interface_protodown(struct zclient *zclient, vrf_id_t vrf_id,
 	s = zclient->obuf;
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_INTERFACE_SET_PROTODOWN, vrf_id);
-	stream_putl(s, ifp->ifindex);
-	stream_putc(s, !!down);
+	stream_putl(s, ifindex);
+	stream_putc(s, says);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	return zclient_send_message(zclient);
+}
+
+enum zclient_send_status zclient_send_interface_protodown(struct zclient *zclient, vrf_id_t vrf_id,
+							  struct interface *ifp, bool down)
+{
+	return zclient_send_protodown(zclient, vrf_id, ifp->ifindex,
+				      down ? ZAPI_PROTODOWN_DOWN : ZAPI_PROTODOWN_UP);
+}
+
+enum zclient_send_status zclient_send_interface_protodown_leave(struct zclient *zclient,
+								ifindex_t ifindex)
+{
+	/* the device's VRF can be gone with it, zebra goes by the ifindex */
+	return zclient_send_protodown(zclient, VRF_DEFAULT, ifindex, ZAPI_PROTODOWN_LEAVE);
 }
 
 /* Make connection to zebra daemon. */

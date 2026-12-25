@@ -213,16 +213,18 @@ def check_classic(node, status, dev=CLASSIC_DEV):
     return None
 
 
-def check_classic_down(node):
-    "The classic group's device is protodown for vrrpd's reason."
+def check_classic_down(node, asked=True):
+    """The classic group's device is protodown, for vrrpd's reason if a group
+    has it (asked), for nobody any more if none has."""
     kernel, zebra, reason = protodown(node, CLASSIC_DEV)
-    if not kernel or zebra != "on" or "vrrp" not in (reason or ""):
-        return "%s %s: kernel %s, zebra %s %s, expected protodown for vrrp" % (
+    if not kernel or zebra != "on" or ("vrrp" in (reason or "")) != asked:
+        return "%s %s: kernel %s, zebra %s %s, expected protodown for %s" % (
             node.name,
             CLASSIC_DEV,
             kernel,
             zebra,
             reason,
+            "vrrp" if asked else "nobody",
         )
     return None
 
@@ -282,7 +284,7 @@ def test_set_takes_the_vrid_not_the_device():
         return check_classic(gw1, "Initialize", None)
 
     expect(taken, count=60)
-    holds(lambda: check_classic_down(gw1), seconds=5)
+    holds(lambda: check_classic_down(gw1, asked=False), seconds=5)
     configure(tgen, "gw1", [])
     expect(
         lambda: None
@@ -290,7 +292,7 @@ def test_set_takes_the_vrid_not_the_device():
         else "gw1: the set's router is there",
         count=30,
     )
-    holds(lambda: check_classic_down(gw1), seconds=3)
+    holds(lambda: check_classic_down(gw1, asked=False), seconds=3)
     group(gw1, CLASSIC_PRIORITY["gw1"] + 1)
     expect(check_classic, gw1, "Backup", count=30)
     no_group(gw2)

@@ -233,6 +233,7 @@ frr_northbound*
 /zebra/test_zebra_services_rules
 /zebra/test_zebra_evpn_adapter
 /zebra/test_zebra_evpn_member
+/zebra/test_zebra_pd
 /zebra/test_zebra_evpn_next_hop
 /zebra/test_zebra_evpn_binding
 /zebra/test_zebra_evpn_device

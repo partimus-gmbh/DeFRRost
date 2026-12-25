@@ -52,6 +52,11 @@ CASES = [
     "the newest session is heard",
     "a session without a successor is heard",
     "an older session is not heard behind the end of the newer one",
+    "vrrpd wants its device up",
+    "a late up of the older vrrpd is dropped",
+    "neither its leave nor its end takes the new one's word",
+    "the new one leaves the device, it is held once more",
+    "its end takes its word",
 ]
 
 for case in CASES:
