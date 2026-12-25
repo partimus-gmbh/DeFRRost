@@ -45,8 +45,9 @@ extern void bgp_evpn_lease_session(struct peer *peer);
 extern void bgp_evpn_lease_routes_out(struct peer_af *paf);
 
 /*
- * EVPN leaves its instance, before it does. The sessions of the instance that
- * takes it count when that one's routes are out on them.
+ * EVPN leaves its instance: a break, and no session counts any more. Asked before
+ * the first of its routes is withdrawn. The sessions of the instance that takes it
+ * count when that one's routes are out on them.
  */
 extern void bgp_evpn_lease_instance_leaves(void);
 /* EVPN runs in another instance, or in none, or began. */

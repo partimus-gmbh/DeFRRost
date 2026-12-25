@@ -236,6 +236,17 @@ void bgp_evpn_lease_session(struct peer *peer)
 		bgp_keepalive_send(connection);
 }
 
+/* Under the mutex: no session counts, until it is asked for again. */
+static void lease_sessions_leave(void)
+{
+	struct evpn_lease_conn *conn;
+
+	frr_each_safe (evpn_lease_conns, &lm.lease.conns, conn) {
+		evpn_lease_conns_del(&lm.lease.conns, conn);
+		evpn_lease_set_counts(conn, false);
+	}
+}
+
 static void lease_sessions(void)
 {
 	struct listnode *node, *peer_node;
@@ -249,8 +260,6 @@ static void lease_sessions(void)
 
 void bgp_evpn_lease_want(bool want)
 {
-	struct evpn_lease_conn *conn;
-
 	if (want == lease_wanted())
 		return;
 
@@ -265,10 +274,7 @@ void bgp_evpn_lease_want(bool want)
 	}
 
 	frr_with_mutex (&lm.mtx) {
-		frr_each_safe (evpn_lease_conns, &lm.lease.conns, conn) {
-			evpn_lease_conns_del(&lm.lease.conns, conn);
-			evpn_lease_set_counts(conn, false);
-		}
+		lease_sessions_leave();
 		lease_step("no segment is single-active any more");
 		atomic_store_explicit(&lm.wanted, false, memory_order_relaxed);
 	}
@@ -290,6 +296,7 @@ void bgp_evpn_lease_instance_leaves(void)
 		return;
 	frr_with_mutex (&lm.mtx) {
 		lease_break("EVPN leaves its instance", false);
+		lease_sessions_leave();
 	}
 }
 

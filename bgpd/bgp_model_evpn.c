@@ -2208,6 +2208,9 @@ void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_c
 	struct mevpn_bd *bd;
 
 	mevpn_init();
+	/* before the first object ends, with what the neighbors have of it */
+	if (!keep && base && base->evpn_model_domain)
+		bgp_evpn_lease_instance_leaves();
 	/* one lookup per object: the declarations by VNI */
 	mevpn_decls_sort(decls);
 	/*
@@ -2234,7 +2237,6 @@ void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_c
 	mevpn.went_on = false;
 	if (!base || !base->evpn_model_domain)
 		return;
-	bgp_evpn_lease_instance_leaves();
 	base->evpn_model_domain = false;
 	bgp_evpn_lease_instance_changed();
 	/*
