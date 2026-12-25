@@ -217,6 +217,8 @@ mgmtd/mgmt_stage_lines.h
 mgmtd/mgmt_startup.c
 mgmtd/mgmt_startup.h
 mgmtd/mgmt_yang_section.c
+pbrd/pbr_rule_state.c
+pbrd/pbr_rule_state.h
 staticd/static_model.c
 staticd/static_model.h
 staticd/static_model_plan.c
