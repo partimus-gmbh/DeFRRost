@@ -42,6 +42,7 @@ from lib.mgmt_edit import (
     vrf_edits,
     vrf_xpath,
 )
+from lib import bgp_copies
 
 VRF = "/frr-vrf:vrf"
 
@@ -276,6 +277,7 @@ def test_protocols_convergence():
         _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
         assertmsg = '"{}" JSON output mismatches'.format(router.name)
         assert result is None, assertmsg
+    bgp_copies.check("test_protocols_convergence")
 
 
 def test_protocols_dump_info():
@@ -318,6 +320,7 @@ def test_protocols_dump_info():
     output = tgen.gears["r1"].vtysh_cmd("show evpn rmac vni all", isjson=False)
     logger.info("==== result from show evpn rmac vni all")
     logger.info(output)
+    bgp_copies.check("test_protocols_dump_info")
 
 
 def test_router_check_ip():
@@ -349,6 +352,7 @@ def test_router_check_ip():
     )
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, "ipv6 route check failed"
+    bgp_copies.check("test_router_check_ip")
 
 
 def _test_router_check_evpn_contexts(router):
@@ -387,6 +391,7 @@ def test_router_check_evpn_contexts():
         pytest.skip(tgen.errors)
 
     _test_router_check_evpn_contexts(tgen.gears["r1"])
+    bgp_copies.check("test_router_check_evpn_contexts")
 
 
 def test_evpn_ping():
@@ -398,6 +403,7 @@ def test_evpn_ping():
         pytest.skip(tgen.errors)
 
     _test_evpn_ping_router(tgen.gears["r1"])
+    bgp_copies.check("test_evpn_ping")
 
 
 def test_evpn_disable_routemap():
@@ -424,6 +430,7 @@ def test_evpn_disable_routemap():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assertmsg = '"{}" JSON output mismatches'.format(router.name)
     assert result is None, assertmsg
+    bgp_copies.check("test_evpn_disable_routemap")
 
 
 def test_evpn_remove_ip():
@@ -456,6 +463,7 @@ def test_evpn_remove_ip():
     output = tgen.gears["r1"].vtysh_cmd("show evpn rmac vni all", isjson=False)
     logger.info("==== result from show evpn next-hops vni all")
     logger.info(output)
+    bgp_copies.check("test_evpn_remove_ip")
 
 
 def test_router_check_evpn_contexts_again():
@@ -467,6 +475,7 @@ def test_router_check_evpn_contexts_again():
         pytest.skip(tgen.errors)
 
     _test_router_check_evpn_contexts(tgen.gears["r1"])
+    bgp_copies.check("test_router_check_evpn_contexts_again")
 
 
 def test_evpn_ping_again():
@@ -478,6 +487,7 @@ def test_evpn_ping_again():
         pytest.skip(tgen.errors)
 
     _test_evpn_ping_router(tgen.gears["r1"], ipv4_only=True)
+    bgp_copies.check("test_evpn_ping_again")
 
 
 def _test_wait_for_multipath_convergence(router):
@@ -564,6 +574,7 @@ def test_evpn_multipath():
         dut_peer.vtysh_cmd("clear bgp {0}".format(peer))
         _test_wait_for_multipath_convergence(dut)
         _test_rmac_present(dut)
+    bgp_copies.check("test_evpn_multipath")
 
 
 # r2 type-5 route that is still advertised after test_evpn_remove_ip
@@ -634,6 +645,7 @@ def test_evpn_pip_anycast_fallback():
     assert result is None, "r2: L3VNI 101 has no anycast MAC"
 
     _wait_r2_type5_on_r1(tgen, R2_VTEP_IP, R2_VRR_MAC)
+    bgp_copies.check("test_evpn_pip_anycast_fallback")
 
 
 def test_evpn_pip_loopback_address_add():
@@ -660,6 +672,7 @@ def test_evpn_pip_loopback_address_add():
     assert result is None, "r2: system IP not taken from the loopback"
 
     _wait_r2_type5_on_r1(tgen, R2_SYSTEM_IP, svi_mac)
+    bgp_copies.check("test_evpn_pip_loopback_address_add")
 
 
 def test_evpn_pip_loopback_address_del():
@@ -678,6 +691,7 @@ def test_evpn_pip_loopback_address_del():
     _wait_r2_type5_on_r1(tgen, R2_VTEP_IP, R2_VRR_MAC)
 
     r2.cmd_raises("ip -6 addr del {}/128 dev lo".format(R2_VTEP_IP))
+    bgp_copies.check("test_evpn_pip_loopback_address_del")
 
 
 def test_memory_leak():

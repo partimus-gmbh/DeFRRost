@@ -51,6 +51,7 @@ from lib.evpn import (
     get_l3vni_bridge_vlan,
     get_remote_macs,
 )
+from lib import bgp_copies
 
 VRF = "/frr-vrf:vrf"
 
@@ -290,6 +291,7 @@ def test_protocols_convergence():
         _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
         assertmsg = '"{}" JSON output mismatches'.format(router.name)
         assert result is None, assertmsg
+    bgp_copies.check("test_protocols_convergence")
 
 
 def _print_evpn_nexthop_rmac(router):
@@ -337,6 +339,7 @@ def test_protocols_dump_info():
     logger.info("==== result from show evpn vni detail")
     logger.info(output)
     _print_evpn_nexthop_rmac("r1")
+    bgp_copies.check("test_protocols_dump_info")
 
 
 def _test_bgp_vrf_routes(router, vrf, suffix=None):
@@ -372,6 +375,7 @@ def test_bgp_vrf_routes():
         for rname in ("r1", "r2"):
             router = tgen.gears[rname]
             _test_bgp_vrf_routes(router, vrf)
+    bgp_copies.check("test_bgp_vrf_routes")
 
 
 def test_router_check_ip():
@@ -403,6 +407,7 @@ def test_router_check_ip():
     )
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, "ipv6 route check failed"
+    bgp_copies.check("test_router_check_ip")
 
 
 def _test_router_check_evpn_next_hop(expected_paths=1):
@@ -497,6 +502,7 @@ def test_router_check_evpn_contexts():
 
     _test_router_check_evpn_contexts(tgen.gears["r1"])
     _test_router_check_evpn_next_hop()
+    bgp_copies.check("test_router_check_evpn_contexts")
 
 
 def test_evpn_ping():
@@ -508,6 +514,7 @@ def test_evpn_ping():
         pytest.skip(tgen.errors)
 
     _test_evpn_ping_router(tgen.gears["r1"], tgen.gears["r2"], 101, 101)
+    bgp_copies.check("test_evpn_ping")
 
 
 def test_evpn_disable_routemap():
@@ -532,6 +539,7 @@ def test_evpn_disable_routemap():
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assertmsg = '"{}" JSON output mismatches'.format(r1.name)
     assert result is None, assertmsg
+    bgp_copies.check("test_evpn_disable_routemap")
 
 
 def _check_evpn_routes(router, family, vrf, routes, expected=True):
@@ -570,6 +578,7 @@ def test_evpn_remove_ipv6():
     _test_router_check_evpn_next_hop()
     _test_evpn_ping_router(tgen.gears["r1"], tgen.gears["r2"], 101, 101, ipv4_only=True)
     _test_router_check_evpn_contexts(tgen.gears["r1"], ipv4_only=True)
+    bgp_copies.check("test_evpn_remove_ipv6")
 
 
 def test_evpn_remove_ipv4():
@@ -593,6 +602,7 @@ def test_evpn_remove_ipv4():
     _test_router_check_evpn_next_hop()
     _test_evpn_ping_router(tgen.gears["r1"], tgen.gears["r2"], 101, 101, ipv6_only=True)
     _test_router_check_evpn_contexts(tgen.gears["r1"], ipv6_only=True)
+    bgp_copies.check("test_evpn_remove_ipv4")
 
 
 def test_evpn_restore_ipv4():
@@ -611,6 +621,7 @@ def test_evpn_restore_ipv4():
     _test_router_check_evpn_next_hop()
     _test_evpn_ping_router(tgen.gears["r1"], tgen.gears["r2"], 101, 101)
     _test_router_check_evpn_contexts(tgen.gears["r1"])
+    bgp_copies.check("test_evpn_restore_ipv4")
 
 
 def _get_established_epoch(router, peer):
@@ -790,6 +801,7 @@ configure terminal
  no debug zebra dplane detailed
 """
     )
+    bgp_copies.check("test_evpn_multipath")
 
 
 def test_shutdown_multipath_check_next_hops():
@@ -806,6 +818,7 @@ def test_shutdown_multipath_check_next_hops():
     peers_down(tgen.gears["rr"], ["192.168.101.1", "192.168.102.2"])
     _test_wait_for_multipath_convergence(tgen.gears["r2"])
     _test_router_check_evpn_next_hop()
+    bgp_copies.check("test_shutdown_multipath_check_next_hops")
 
 
 RMAC = "frr-bgp-route-map:set-extcommunity-evpn-rmac"
@@ -881,6 +894,7 @@ def test_rmap_match_evpn_vni_105():
     )
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, f"r1 was expecting {nb_prefix} from r2"
+    bgp_copies.check("test_rmap_match_evpn_vni_105")
 
 
 def test_rmap_match_evpn_vni_101():
@@ -908,6 +922,7 @@ def test_rmap_match_evpn_vni_101():
     )
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, f"r1 was expecting {nb_prefix} from r2"
+    bgp_copies.check("test_rmap_match_evpn_vni_101")
 
 
 def test_rmap_set_extcommunity_evpn_rmac():
@@ -963,6 +978,7 @@ def test_rmap_set_extcommunity_evpn_rmac():
     )
 
     _test_evpn_rmac(tgen)
+    bgp_copies.check("test_rmap_set_extcommunity_evpn_rmac")
 
 
 def _assert_no_rmac_on_non_type5_routes(router, forbidden_rmacs):
@@ -1015,6 +1031,7 @@ def test_rmap_match_evpn_vni_101_deny():
     )
     _, result = topotest.run_and_expect(test_func, None, count=20, wait=1)
     assert result is None, f"r1 was expecting {nb_prefix} from r2"
+    bgp_copies.check("test_rmap_match_evpn_vni_101_deny")
 
 
 def test_no_rmap_match_evpn_vni():
@@ -1048,6 +1065,7 @@ def test_no_rmap_match_evpn_vni():
     )
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, f"r1 was expecting {nb_prefix} from r2"
+    bgp_copies.check("test_no_rmap_match_evpn_vni")
 
 
 def _validate_evpn_rmacs(router, expected):
@@ -1216,6 +1234,7 @@ def test_evpn_l3vpn_import():
 
     _test_evpn_rmac(tgen)
     _test_evpn_ping_router(tgen.gears["r1"], tgen.gears["r1"], 101, 102)
+    bgp_copies.check("test_evpn_l3vpn_import")
 
 
 def test_l3vni_rmac_reinstall_on_fdb_flush():
@@ -1290,6 +1309,7 @@ def test_l3vni_rmac_reinstall_on_fdb_flush():
             f"{dut.name}: VNI {vni} RMAC set changed after "
             f"bridge fdb flush dev {bridge}: before {macs}, after {still_there}"
         )
+    bgp_copies.check("test_l3vni_rmac_reinstall_on_fdb_flush")
 
 
 def test_memory_leak():

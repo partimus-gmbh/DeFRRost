@@ -38,6 +38,7 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_community.h"
+#include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_leak_hold.h"
@@ -1642,6 +1643,23 @@ static void rt_of_rd_case(void)
 	tree_reset();
 }
 
+/*
+ * After each group of cases: the record of copies agrees with the
+ * references of the copies the leak functions made (bgp_copy.h), and no
+ * copy was set twice and no source freed while copies held it.
+ */
+static void copy_audit(const char *after)
+{
+	struct bgp_copy_audit audit;
+
+	probe_call("the audit of the record of copies");
+	bgp_copy_audit(&audit, NULL, NULL);
+	probe_due(after, "the errors", bgp_copy_audit_errors(&audit), 0);
+	probe_due(after, "the copies set twice", audit.relinks, 0);
+	probe_due(after, "the sources freed while copies held them", audit.sources_freed, 0);
+	probe_end_case("the copy record", after);
+}
+
 static struct peer *lookup(struct bgp *bgp, const char *address)
 {
 	union sockunion su;
@@ -1669,25 +1687,44 @@ int main(void)
 	assert(CHECK_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL));
 
 	rd_removed_case();
+	copy_audit("the RD by its bytes");
 	rd_importer_case();
+	copy_audit("the RD of an importer");
 	prune_last_source_case();
+	copy_audit("the prune of the last import vrf");
 	prune_one_source_case();
+	copy_audit("the prune of one of two import vrf");
 	hold_route_case();
+	copy_audit("the leak hold");
 	one_replay_case();
+	copy_audit("one replay");
 	interest_kept_case();
+	copy_audit("the interest kept");
 	accept_own_case();
+	copy_audit("accept-own");
 	subtype_change_case();
+	copy_audit("a changed subtype");
 	last_extcommunity_case();
+	copy_audit("an UPDATE without its last extended community");
 	rd_owner_case();
+	copy_audit("an RD edit elsewhere");
 	rt_of_rd_case();
+	copy_audit("the route target of an RD");
 	two_transports_case();
+	copy_audit("two VPN paths of two transports");
 	aggregate_contributor_case();
+	copy_audit("a contributor of a summary-only aggregate");
 	history_path_case();
+	copy_audit("a path kept as history");
 	refused_import_case();
+	copy_audit("an import refused");
 	projection_case();
+	copy_audit("a projection of an EVPN route");
 	late_owner_vrf_case();
+	copy_audit("the VRF of an RD's owner");
 	/* last: BLUE ends and is made again */
 	importer_end_case();
+	copy_audit("the end of an importer");
 
 	model_process_shutdown();
 	return probe_failed();

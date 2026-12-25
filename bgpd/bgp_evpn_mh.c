@@ -294,7 +294,7 @@ static int bgp_evpn_es_route_install(struct bgp *bgp,
 			pi->extra->vrfleak =
 				XCALLOC(MTYPE_BGP_ROUTE_EXTRA_VRFLEAK,
 					sizeof(struct bgp_path_info_extra_vrfleak));
-		bgp_path_info_leak_parent_set(pi, parent_pi);
+		bgp_path_info_leak_parent_set(pi, parent_pi, BGP_COPY_ES_IMPORT);
 		bgp_path_info_add(dest, pi);
 	} else {
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&

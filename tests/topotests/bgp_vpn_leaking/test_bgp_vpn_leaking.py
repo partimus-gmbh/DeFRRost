@@ -71,6 +71,7 @@ from leaking_lib import (
     retain_all,
     rts,
 )
+from lib import bgp_copies
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -328,6 +329,7 @@ def test_start():
     expect(ce_has(r4, REMOTE_NET), "r2's route at r4")
     expect(vrf_has(r1, "GOLD", GREEN_NET), "GREEN's route in GOLD")
     expect(vpn_has(r3, NOBODY_RD, NOBODY_NET), "r2's other route at r3")
+    bgp_copies.check("test_start")
 
 
 def green_only_named(r1, r3, r4):
@@ -361,6 +363,7 @@ def test_named_only_export_stays_named():
     barrier(r1, r2)
     expect(ce_has(r4, REMOTE_NET), "r2's route still at r4")
     assert green_only_named(r1, r3, r4)() is None
+    bgp_copies.check("test_named_only_export_stays_named")
 
 
 def test_retain_off_asks_no_peer():
@@ -386,6 +389,7 @@ def test_retain_off_asks_no_peer():
     expect(vpn_has(r1, NOBODY_RD, NOBODY_NET), "retain-all on again at r1")
     expect(vpn_has(r3, NOBODY_RD, NOBODY_NET), "retain-all on again at r3")
     assert refreshes_at_r2(r2) > before, "retain-all on did not ask r2"
+    bgp_copies.check("test_retain_off_asks_no_peer")
 
 
 def test_staged_import_asks_no_peer():
@@ -409,6 +413,7 @@ def test_staged_import_asks_no_peer():
     assert connections(r1) == sessions, "a staged route-target reset r2's session"
     retain(r1, True)
     expect(vpn_has(r1, NOBODY_RD, NOBODY_NET), "retain-all on again")
+    bgp_copies.check("test_staged_import_asks_no_peer")
 
 
 def r2_policy(r1, data):
@@ -501,6 +506,7 @@ def test_retain_decided_as_stored():
     )
     r2_policy(r1, {"keep-pre-policy-routes": False})
     expect(vrf_has(r1, "BLUE", REMOTE_NET), "r2's route back in BLUE")
+    bgp_copies.check("test_retain_decided_as_stored")
 
 
 def r2_network(r2, prefix, rd, label, rmap, present):
@@ -568,6 +574,7 @@ def test_base_import_route_target_changed():
     expect(vpn_has(r1, NOBODY_RD, NOBODY_NET), "r2's route again at r1")
     assert base_has(r1, NOBODY_NET, False)() is None, "the base took it again"
     leaking_remove(r1, "default", "import-route-target")
+    bgp_copies.check("test_base_import_route_target_changed")
 
 
 def route_leak(r1, name):
@@ -612,6 +619,7 @@ def test_automatic_source_left_by_its_importer():
         return None
 
     expect(exports_to_none, "SVRF after the end of IMP")
+    bgp_copies.check("test_automatic_source_left_by_its_importer")
 
 
 if __name__ == "__main__":

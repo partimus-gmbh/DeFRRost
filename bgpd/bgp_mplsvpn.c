@@ -1348,10 +1348,11 @@ static void leak_type5_follow(struct bgp *to_bgp, struct bgp_dest *bn, struct bg
 static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn,
 					 struct attr *static_attr, /* not already interned */
 					 afi_t afi, safi_t safi, struct bgp_path_info *source_bpi,
-					 mpls_label_t *label, uint8_t num_labels,
-					 bool evpn_forwarding, struct bgp *bgp_orig,
-					 struct prefix *nexthop_orig, int nexthop_self_flag,
-					 int debug, const struct bgp_path_info *rmap_bpi)
+					 enum bgp_copy_kind kind, mpls_label_t *label,
+					 uint8_t num_labels, bool evpn_forwarding,
+					 struct bgp *bgp_orig, struct prefix *nexthop_orig,
+					 int nexthop_self_flag, int debug,
+					 const struct bgp_path_info *rmap_bpi)
 {
 	const struct prefix *p = bgp_dest_get_prefix(bn);
 	struct bgp_path_info *bpi;
@@ -1594,7 +1595,7 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 	if (bgp_labels.num_labels)
 		new->extra->labels = bgp_labels_intern(&bgp_labels);
 
-	bgp_path_info_leak_parent_set(new, source_bpi);
+	bgp_path_info_leak_parent_set(new, source_bpi, kind);
 
 	new->extra->vrfleak->bgp_orig = bgp_lock(bgp_orig);
 
@@ -2160,8 +2161,8 @@ static void _vpn_leak_from_vrf_update_leak_attr(struct attr *static_attr, struct
 
 	bn = bgp_afi_node_get(to_bgp->rib[afi][safi], afi, safi, p,
 			      &(from_bgp->vpn_policy[afi].tovpn_rd));
-	new_info = leak_update(to_bgp, bn, static_attr, afi, safi, path_vrf, label, 1, false,
-			       from_bgp, NULL, nexthop_self_flag, debug, rmap_bpi);
+	new_info = leak_update(to_bgp, bn, static_attr, afi, safi, path_vrf, BGP_COPY_VPN_EXPORT,
+			       label, 1, false, from_bgp, NULL, nexthop_self_flag, debug, rmap_bpi);
 	/*
 	 * Routes actually installed in the vpn RIB must also be
 	 * offered to all vrfs (because now they originate from
@@ -3195,7 +3196,8 @@ static bool vpn_leak_to_vrf_import_onevrf(struct bgp *to_bgp, struct bgp *from_b
 			   dv.table_id, path_vpn->net, num_labels);
 	}
 
-	if (!leak_update(to_bgp, bn, &static_attr, afi, safi, path_vpn, label_pnt, num_labels,
+	if (!leak_update(to_bgp, bn, &static_attr, afi, safi, path_vpn, BGP_COPY_VRF_IMPORT,
+			 label_pnt, num_labels,
 			 forwarding == VRF_IMPORT_FWD_EVPN_L3VNI ||
 				 forwarding == VRF_IMPORT_FWD_EVPN_DVNI,
 			 src_vrf, &nexthop_orig, nexthop_self_flag, debug,

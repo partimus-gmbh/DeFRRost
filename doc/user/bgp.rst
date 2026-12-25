@@ -2931,6 +2931,30 @@ incoming/outgoing directions.
 
    Display statistics of routes of all the afi and safi.
 
+.. clicmd:: show bgp copies [detail] [json]
+
+   Display the record of copies: for each path that copies in other tables
+   hold (a route of a VRF exported to the VPN RIB, a VPN route imported into
+   a VRF, an EVPN route imported into an IP-VRF, into the tables of a VNI or
+   into the table of an Ethernet segment), the copies that hold it, and an
+   audit of that record against the references the copies hold.
+
+   The audit walks the record and the tables of every instance, VNI and
+   Ethernet segment. It reports the errors it finds now, each due zero: a
+   record or a link that does not agree with the reference of its copy, and
+   a copy whose source was freed while it held it (an orphan). It reports
+   the events since bgpd started, each due zero: a copy whose reference was
+   set twice, and a source freed while copies held it, with the number of
+   those copies. It counts the records, the links of each kind, the links
+   whose copy is in no table the audit walks (a copy taken out of its table
+   and still held), the sources flagged removed, and the copies of one
+   source and kind in one destination beyond the first.
+
+   With ``detail``, one line per copy found in a table: where the copy is,
+   its kind and where its source is, or that its source was freed while it
+   held it. The audit runs at once and blocks bgpd for its length, as other
+   shows of whole tables do.
+
 .. clicmd:: show bgp attribute-info [summary]
 
    This command displays information about the attributes. If ``summary`` is

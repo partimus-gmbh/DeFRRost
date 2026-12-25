@@ -47,6 +47,7 @@ from lib.common_config import (
 )
 from lib.mgmt_edit import config_loads_ok
 from lib.topolog import logger
+from lib import bgp_copies
 
 # Required to instantiate the topology builder class.
 
@@ -163,6 +164,7 @@ def test_the_configuration_loads():
 
     for rname in ("PE1", "PE2"):
         config_loads_ok(tgen.gears[rname])
+    bgp_copies.check("test_the_configuration_loads")
 
 
 def test_pe1_converge_evpn():
@@ -202,6 +204,7 @@ def test_pe1_converge_evpn():
     if result:
         logger.warning("%s", result)
         assert None, '"{}" missing expected MACs'.format(pe1.name)
+    bgp_copies.check("test_pe1_converge_evpn")
 
 
 def test_pe2_converge_evpn():
@@ -232,6 +235,7 @@ def test_pe2_converge_evpn():
     if result:
         logger.warning("%s", result)
         assert None, '"{}" missing expected MACs'.format(pe2.name)
+    bgp_copies.check("test_pe2_converge_evpn")
 
 
 def test_learning_pe1():
@@ -245,6 +249,7 @@ def test_learning_pe1():
     host1 = tgen.gears["host1"]
     pe1 = tgen.gears["PE1"]
     evpn_mac_learn_test(host1, pe1)
+    bgp_copies.check("test_learning_pe1")
 
 
 def test_learning_pe2():
@@ -258,6 +263,7 @@ def test_learning_pe2():
     host2 = tgen.gears["host2"]
     pe2 = tgen.gears["PE2"]
     evpn_mac_learn_test(host2, pe2)
+    bgp_copies.check("test_learning_pe2")
 
 
 def test_local_remote_mac_pe1():
@@ -271,6 +277,7 @@ def test_local_remote_mac_pe1():
     pe1 = tgen.gears["PE1"]
     pe2 = tgen.gears["PE2"]
     evpn_mac_test_local_remote(pe1, pe2)
+    bgp_copies.check("test_local_remote_mac_pe1")
 
 
 def test_local_remote_mac_pe2():
@@ -284,6 +291,7 @@ def test_local_remote_mac_pe2():
     pe1 = tgen.gears["PE1"]
     pe2 = tgen.gears["PE2"]
     evpn_mac_test_local_remote(pe2, pe1)
+    bgp_copies.check("test_local_remote_mac_pe2")
 
     # Memory leak test template
 
@@ -304,6 +312,7 @@ def test_ip_pe1_learn():
     # lets populate that arp cache
     host1.run("ping -c1 10.10.1.1")
     evpn_ip_learn_test(tgen, host1, pe1, pe2, "10.10.1.55")
+    bgp_copies.check("test_ip_pe1_learn")
     # tgen.mininet_cli()
 
 
@@ -323,6 +332,7 @@ def test_ip_pe2_learn():
     # lets populate that arp cache
     host2.run("ping -c1 10.10.1.3")
     evpn_ip_learn_test(tgen, host2, pe2, pe1, "10.10.1.56")
+    bgp_copies.check("test_ip_pe2_learn")
     # tgen.mininet_cli()
 
 
@@ -363,6 +373,7 @@ def test_imet():
     _, result = topotest.run_and_expect(test_fn, None, count=10, wait=3)
     assertmsg = f"{dut_name} IMET not present/incorrect, result:{result}"
     assert result is None, assertmsg
+    bgp_copies.check("test_imet")
 
 
 def test_memory_leak():

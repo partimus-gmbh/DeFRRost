@@ -64,6 +64,7 @@ from lib.mgmt_edit import (
 )
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
+from lib import bgp_copies
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -809,6 +810,7 @@ def test_routes_converged():
                 prefixes["h1_subnet"],
                 vrf,
             )
+    bgp_copies.check("test_routes_converged")
 
 
 def _dump_state():
@@ -840,6 +842,7 @@ def test_hub_kernel_routes():
     for prefixes in FAMILIES.values():
         _expect_kernel(r1, "hub", prefixes["ordinary"], _kernel_form("ordinary"))
         _expect_kernel(r1, "hub", prefixes["dvni"], _kernel_form("direct"))
+    bgp_copies.check("test_hub_kernel_routes")
 
 
 def test_hub_bgp_routes():
@@ -864,6 +867,7 @@ def test_hub_bgp_routes():
                     "remoteLabels": None,
                 },
             )
+    bgp_copies.check("test_hub_bgp_routes")
 
 
 def test_default_source_instance():
@@ -876,6 +880,7 @@ def test_default_source_instance():
     _expect_leaked("t2", "source-instance")
     _expect_leaked("t3", "source-instance")
     _expect_t3_type5()
+    bgp_copies.check("test_default_source_instance")
 
 
 def test_ping_default_source_instance():
@@ -883,6 +888,7 @@ def test_ping_default_source_instance():
     filter in both directions."""
     _skip_on_failure()
     _expect_pings("source-instance")
+    bgp_copies.check("test_ping_default_source_instance")
 
 
 def test_family_direct():
@@ -894,6 +900,7 @@ def test_family_direct():
     before = _t3_updates()
     _set(family_value="direct")
     _expect_state("direct", before)
+    bgp_copies.check("test_family_direct")
 
 
 def test_family_direct_entry_source_instance():
@@ -902,6 +909,7 @@ def test_family_direct_entry_source_instance():
     before = _t3_updates()
     _set(family_value="direct", entry_value="source-instance")
     _expect_state("source-instance", before)
+    bgp_copies.check("test_family_direct_entry_source_instance")
 
 
 def test_family_source_instance_entry_direct():
@@ -910,6 +918,7 @@ def test_family_source_instance_entry_direct():
     before = _t3_updates()
     _set(family_value="source-instance", entry_value="direct")
     _expect_state("direct", before)
+    bgp_copies.check("test_family_source_instance_entry_direct")
 
 
 def test_entry_direct_family_unset():
@@ -918,6 +927,7 @@ def test_entry_direct_family_unset():
     before = _t3_updates()
     _set(entry_value="direct")
     _expect_state("direct", before)
+    bgp_copies.check("test_entry_direct_family_unset")
 
 
 def test_entry_unset_back_to_default():
@@ -927,6 +937,7 @@ def test_entry_unset_back_to_default():
     before = _t3_updates()
     _set()
     _expect_state("source-instance", before)
+    bgp_copies.check("test_entry_unset_back_to_default")
 
 
 def _withdraw_announce(form):
@@ -952,6 +963,7 @@ def test_withdraw_announce_source_instance():
     "The source route withdrawn and announced again with the default."
     _skip_on_failure()
     _withdraw_announce("source-instance")
+    bgp_copies.check("test_withdraw_announce_source_instance")
 
 
 def test_withdraw_announce_direct():
@@ -962,6 +974,7 @@ def test_withdraw_announce_direct():
     _withdraw_announce("direct")
     _set()
     _expect_leaked("t2", "source-instance")
+    bgp_copies.check("test_withdraw_announce_direct")
 
 
 # t3 advertising every path with its next hop as gateway IP
@@ -1054,6 +1067,7 @@ def test_gateway_ip_follows_the_form():
     _expect_t3_gateways(None)
     _t3_gateway_ip(False)
     _expect_t3_gateways(None)
+    bgp_copies.check("test_gateway_ip_follows_the_form")
 
 
 def test_destination_with_l3vni_direct():
@@ -1073,6 +1087,7 @@ def test_destination_with_l3vni_direct():
     for prefixes in FAMILIES.values():
         # what the L3VNI of t3 changes nothing of: hub's own route
         _expect_kernel(r1, "hub", prefixes["dvni"], _kernel_form("direct"))
+    bgp_copies.check("test_destination_with_l3vni_direct")
 
 
 # A second path of each of hub's routes
@@ -1191,6 +1206,7 @@ def test_two_paths_source_instance():
     _second_session(True)
     _expect_two_paths("source-instance")
     _expect_pings("source-instance")
+    bgp_copies.check("test_two_paths_source_instance")
 
 
 def test_two_paths_direct():
@@ -1200,6 +1216,7 @@ def test_two_paths_direct():
     _set(family_value="direct")
     _expect_two_paths("direct")
     _expect_pings("direct")
+    bgp_copies.check("test_two_paths_direct")
 
 
 def test_two_paths_back_to_default():
@@ -1214,6 +1231,7 @@ def test_two_paths_back_to_default():
         _expect_bgp_paths(r1, "hub", prefixes["dvni"], 1)
         _expect_bgp_paths(r1, "t2", prefixes["dvni"], 1)
     _expect_leaked("t2", "source-instance")
+    bgp_copies.check("test_two_paths_back_to_default")
 
 
 def _t3_imports_tenant(add):
@@ -1296,6 +1314,7 @@ def test_multipath_with_a_copy_through_the_source_vrf():
     for prefixes in FAMILIES.values():
         _expect_bgp_paths(r1, "t3", prefixes["dvni"], 1)
     _expect_leaked("t3", "source-instance")
+    bgp_copies.check("test_multipath_with_a_copy_through_the_source_vrf")
 
 
 def test_gateway_ip_withdraw_announce():
@@ -1316,6 +1335,7 @@ def test_gateway_ip_withdraw_announce():
     _expect_t3_gateways(None, kinds)
     _t3_gateway_ip(False)
     _expect_t3_type5()
+    bgp_copies.check("test_gateway_ip_withdraw_announce")
 
 
 def test_memory_leak():

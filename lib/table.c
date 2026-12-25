@@ -485,51 +485,43 @@ struct route_node *route_top(struct route_table *table)
 	return node;
 }
 
-/* Unlock current node and lock next node then return it. */
-struct route_node *route_next(struct route_node *node)
+/*
+ * The node after node in a walk of its table, without a lock: the order of
+ * route_next(). It takes no lock and gives none back, so it frees nothing:
+ * a walk by it must not run anything that can free a node of the table.
+ */
+struct route_node *route_next_nolock(struct route_node *node)
 {
-	struct route_node *next;
-	struct route_node *start;
-	struct route_table *table;
+	struct route_table *table = node->table;
 
-	table = node->table;
+	if (table->unique_mode)
+		return rn_tree_next(&table->tree, node);
 
-	if (table->unique_mode) {
-		next = rn_tree_next(&table->tree, node);
-		if (next)
-			route_lock_node(next);
-		route_unlock_node(node);
-		return next;
-	}
+	if (node->l_left)
+		return node->l_left;
+	if (node->l_right)
+		return node->l_right;
 
-	/* Node may be deleted from route_unlock_node so we have to preserve
-	   next node's pointer. */
-
-	if (node->l_left) {
-		next = node->l_left;
-		route_lock_node(next);
-		route_unlock_node(node);
-		return next;
-	}
-	if (node->l_right) {
-		next = node->l_right;
-		route_lock_node(next);
-		route_unlock_node(node);
-		return next;
-	}
-
-	start = node;
 	while (node->parent) {
-		if (node->parent->l_left == node && node->parent->l_right) {
-			next = node->parent->l_right;
-			route_lock_node(next);
-			route_unlock_node(start);
-			return next;
-		}
+		if (node->parent->l_left == node && node->parent->l_right)
+			return node->parent->l_right;
 		node = node->parent;
 	}
-	route_unlock_node(start);
 	return NULL;
+}
+
+/*
+ * Unlock current node and lock next node then return it. The next node is
+ * locked before the current one is given back, which may delete it.
+ */
+struct route_node *route_next(struct route_node *node)
+{
+	struct route_node *next = route_next_nolock(node);
+
+	if (next)
+		route_lock_node(next);
+	route_unlock_node(node);
+	return next;
 }
 
 /* Unlock current node and lock next node until limit. */

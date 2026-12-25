@@ -1476,3 +1476,23 @@ nodist_tests_bgpd_test_bgp_evpn_domain_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_domain.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_copy_core
+endif
+tests_bgpd_test_bgp_copy_core_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_copy_core_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_copy_core_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_copy_core_SOURCES = tests/bgpd/test_bgp_copy_core.c
+EXTRA_DIST += tests/bgpd/test_bgp_copy_core.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_copy_link
+endif
+tests_bgpd_test_bgp_copy_link_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_copy_link_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_copy_link_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_copy_link_SOURCES = tests/bgpd/test_bgp_copy_link.c
+EXTRA_DIST += tests/bgpd/test_bgp_copy_link.py
