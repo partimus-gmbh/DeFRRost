@@ -8,5 +8,5 @@
 #include <zebra.h>
 #include "command.h"
 
-extern const struct frr_yang_module_info frr_host_nb_info;
+extern struct frr_yang_module_info frr_host_nb_info;
 extern struct host host;

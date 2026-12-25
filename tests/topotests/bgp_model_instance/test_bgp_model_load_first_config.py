@@ -44,17 +44,20 @@ WAITS = "the first configuration from mgmtd is not applied yet"
 GAVE_UP = "the first configuration from mgmtd was not applied within"
 NO_MGMTD = "no connection to mgmtd"
 
-# the text part of frr.conf that the loads of this module read
-# (bgpd in model mode has no route-map or list commands: mgmtd owns them)
-TEXT = """log timestamp precision 4
-!
-interface r1-eth0
+# the text part of frr.conf that the loads of this module read (bgpd in
+# model mode has no route-map, list, host or log commands: mgmtd owns them).
+# The description of the interface is a command bgpd's vty holds itself.
+IFNAME = "r1-eth0"
+DESCRIPTION = "first-load"
+TEXT = """interface %s
  ip address 192.0.2.1/24
+ description %s
 exit
 !
-"""
-# the precision of TEXT, frr.conf of the topology has 6
-PRECISION = 4
+""" % (
+    IFNAME,
+    DESCRIPTION,
+)
 
 
 @pytest.fixture(scope="module")
@@ -101,16 +104,15 @@ def wait_state(router, lines):
     return "bgpd does not show %s: %s" % (missing, got) if missing else None
 
 
-def bgpd_precision(router):
-    "The timestamp precision bgpd logs with (lib/log_vty.c, show logging)."
-    out = router.vtysh_cmd("show logging", daemon="bgpd")
-    found = [
-        line.split(":", 1)[1].strip()
-        for line in out.splitlines()
-        if line.startswith("Timestamp precision:")
-    ]
-    assert len(found) == 1, out
-    return int(found[0])
+def bgpd_description(router):
+    """The description of IFNAME in bgpd's running configuration
+    (show configuration running), None without one."""
+    out = router.vtysh_cmd("show configuration running json bgpd")
+    tree = json.loads(out) if out.strip() else {}
+    for entry in tree.get("frr-interface:lib", {}).get("interface", []):
+        if entry.get("name") == IFNAME:
+            return entry.get("description")
+    return None
 
 
 def seed(router):
@@ -275,13 +277,13 @@ def test_a_service_load_waits_for_the_first_configuration(tgen):
         with open(path) as text:
             out = text.read()
         assert wait_local_as(r1, 65001) is None
-        precision = bgpd_precision(r1)
-        why = "precision: bgpd logs with %s, %s was due\nload:\n%s" % (
-            precision,
-            PRECISION,
+        description = bgpd_description(r1)
+        why = "description: bgpd holds %s, %s was due\nload:\n%s" % (
+            description,
+            DESCRIPTION,
             out,
         )
-        assert precision == PRECISION, why
+        assert description == DESCRIPTION, why
         bad = rejections(out)
         why = "loader output: the load reported %s\n%s" % (bad, out)
         assert not bad, why
@@ -319,11 +321,11 @@ def test_a_load_without_mgmtd_gives_up_once_and_says_why(tgen):
             gave_up = records(r1, "bgpd", offset, (GAVE_UP, NO_MGMTD))
             why = "record: %d records of a wait given up" % len(gave_up)
             assert len(gave_up) == 1, why
-            precision = bgpd_precision(r1)
-            why = "bgpd logs with precision %s, the file has %s" % (
-                precision,
-                PRECISION,
+            description = bgpd_description(r1)
+            why = "bgpd holds the description %s, the file has %s" % (
+                description,
+                DESCRIPTION,
             )
-            assert precision == PRECISION, why
+            assert description == DESCRIPTION, why
     finally:
         restore(r1)

@@ -9,8 +9,8 @@ middle of it.
 
 r1 runs bgpd --model. A session of bgpd's vty socket (the one vtysh uses,
 lib/vty_recorder.py) starts a batch (XFRR_start_configuration) and stages
-`log timestamp precision`: the command waits for its commit in the shared
-candidate. mgmtd commits a BGP change meanwhile, which bgpd applies to
+the description of an interface (frr-interface, which bgpd's vty holds
+itself): the command waits for its commit in the shared candidate. mgmtd commits a BGP change meanwhile, which bgpd applies to
 running and to its subtrees of the shared candidate
 (be_client_shared_candidate_sync(), lib/mgmt_be_client.c). Then the batch
 ends (XFRR_end_configuration), or the session closes with the batch still
@@ -39,25 +39,35 @@ BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
-# A classic command of bgpd's own vty, read back from bgpd's `show logging`:
-# the first test sets precision 5, the batches 3 and 4
-PRECISION = "log timestamp precision %d"
+# A classic command of bgpd's own vty that waits for its commit in a batch,
+# read back from bgpd's running configuration: the first test sets the
+# description five, the batches three and four
+IFNAME = "r1-eth0"
+
+
+def description_lines(text):
+    "The lines that set the description of IFNAME, back to the config node."
+    return ["interface %s" % IFNAME, "description %s" % text, "exit"]
+
+
 # bounds a FIFO step: it fails the test rather than hang it
 FIFO_WAIT = "timeout 120 "
 
 # The child: argv is the topotests directory, the FIFOs staged, go and
-# result, how the batch ends ("end" or "close") and the command it stages.
+# result, how the batch ends ("end" or "close") and the lines it stages,
+# separated by ";".
 SESSION = r"""
 import json, sys
 
 sys.path.insert(0, sys.argv[1])
 from lib.vty_recorder import Session, text
 
-staged, go, result, ending, command = sys.argv[2:7]
+staged, go, result, ending, commands = sys.argv[2:7]
 replies = {}
 session = Session.connect("bgpd")
 try:
-    for line in ("enable", "configure terminal", "XFRR_start_configuration", command):
+    starts = ["enable", "configure terminal", "XFRR_start_configuration"]
+    for line in starts + commands.split(";"):
         reply = session.run(line)
         replies[line] = [text(reply.output), reply.code]
     with open(staged, "w") as fifo:
@@ -101,16 +111,15 @@ def bgpd_session(router, lines):
     return [[vty_recorder.text(reply.output), reply.code] for reply in replies]
 
 
-def bgpd_precision(router):
-    "The timestamp precision bgpd logs with (lib/log_vty.c, show logging)."
-    out = bgpd_session(router, ["show logging"])[0][0]
-    found = [
-        line.split(":", 1)[1].strip()
-        for line in out.splitlines()
-        if line.startswith("Timestamp precision:")
-    ]
-    assert len(found) == 1, out
-    return int(found[0])
+def bgpd_description(router):
+    """The description of IFNAME in bgpd's running configuration
+    (show configuration running), None without one."""
+    out = bgpd_session(router, ["show configuration running json"])[0][0]
+    tree = json.loads(out) if out.strip() else {}
+    for entry in tree.get("frr-interface:lib", {}).get("interface", []):
+        if entry.get("name") == IFNAME:
+            return entry.get("description")
+    return None
 
 
 def state_text(router):
@@ -119,10 +128,10 @@ def state_text(router):
     return [line.strip() for line in out.splitlines()]
 
 
-def batch_around_a_commit(router, ending, command, path, data):
-    """The child stages command in a batch of bgpd's vty, mgmtd commits data
+def batch_around_a_commit(router, ending, lines, path, data):
+    """The child stages lines in a batch of bgpd's vty, mgmtd commits data
     (a merge at path), the batch ends as ending says. Returns the
-    child's replies and bgpd's timestamp precision between the staging and
+    child's replies and bgpd's description of IFNAME between the staging and
     the commit of mgmtd."""
     fifos = {
         name: "/tmp/shared-candidate.%s" % name for name in ("staged", "go", "result")
@@ -142,11 +151,11 @@ def batch_around_a_commit(router, ending, command, path, data):
             fifos["go"],
             fifos["result"],
             ending,
-            command,
+            ";".join(lines),
         )
     )
     router.cmd_raises(FIFO_WAIT + "cat " + fifos["staged"])
-    staged = bgpd_precision(router)
+    staged = bgpd_description(router)
     edit_ok(router, "merge", path, data)
     router.cmd_raises(FIFO_WAIT + "sh -c 'echo go > %s'" % fifos["go"])
     out = router.cmd_raises(FIFO_WAIT + "cat " + fifos["result"])
@@ -158,26 +167,30 @@ def test_bgpd_is_a_backend(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert wait_backend(r1) is None
-    # the start for the batches: bgpd holds precision 5
-    replies = bgpd_session(r1, ["configure terminal", PRECISION % 5, "end"])
-    for output, code in replies:
+    # the start for the batches: bgpd holds the description five
+    lines = ["configure terminal"] + description_lines("five") + ["end"]
+    for output, code in bgpd_session(r1, lines):
         assert code == 0, "code %s: %s" % (code, output)
-    assert bgpd_precision(r1) == 5
+    assert bgpd_description(r1) == "five"
 
 
 def test_a_batch_that_ends_after_a_commit_of_mgmtd(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    command = PRECISION % 3
     replies, staged = batch_around_a_commit(
-        r1, "end", command, BGP, {MODULE: {"autonomous-system": 65001}}
+        r1,
+        "end",
+        description_lines("three"),
+        BGP,
+        {MODULE: {"autonomous-system": 65001}},
     )
     for line, (output, code) in replies.items():
         assert code == 0, "%r: code %s: %s" % (line, code, output)
-    # the staged precision is not applied, the one committed before it is
-    assert staged == 5, "the staged command did not wait: precision %s" % staged
-    assert bgpd_precision(r1) == 3, "the batch was lost: %s" % replies
+    # the staged description is not applied, the one committed before it is
+    why = "the staged command did not wait: description %s" % staged
+    assert staged == "five", why
+    assert bgpd_description(r1) == "three", "the batch was lost: %s" % replies
     assert "router bgp 65001" in state_text(r1), "the commit of mgmtd was undone"
 
 
@@ -185,18 +198,18 @@ def test_a_session_that_closes_in_its_batch_after_a_commit_of_mgmtd(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    command = PRECISION % 4
     replies, staged = batch_around_a_commit(
         r1,
         "close",
-        command,
+        description_lines("four"),
         TOP,
         {MODULE: {"view": [{"name": "v1", "autonomous-system": 65010}]}},
     )
     for line, (output, code) in replies.items():
         assert code == 0, "%r: code %s: %s" % (line, code, output)
-    assert staged == 3, "the staged command did not wait: precision %s" % staged
-    assert bgpd_precision(r1) == 4, "the batch was lost: %s" % replies
+    why = "the staged command did not wait: description %s" % staged
+    assert staged == "three", why
+    assert bgpd_description(r1) == "four", "the batch was lost: %s" % replies
     shown = state_text(r1)
     assert "router bgp 65010 view v1" in shown, "the commit of mgmtd was undone"
     assert "router bgp 65001" in shown, "the commit of mgmtd was undone"

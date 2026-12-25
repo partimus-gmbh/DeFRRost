@@ -659,8 +659,18 @@ extern void cmd_exit(struct vty *vty);
 extern int cmd_list_cmds(struct vty *vty, int do_permute);
 extern int cmd_find_cmds(struct vty *vty, struct cmd_token **argv, int argc);
 
+/*
+ * The hostname and the domainname of this process. The configuration sets
+ * them (/frr-host:host, lib/host_nb.c), a reset gives them the system's
+ * names, as at the start (cmd_init()). Each change runs
+ * cmd_host_identity_changed: a daemon that keeps a copy or sent them
+ * refreshes it there.
+ */
 extern int cmd_domainname_set(const char *domainname);
 extern int cmd_hostname_set(const char *hostname);
+extern void cmd_domainname_reset(void);
+extern void cmd_hostname_reset(void);
+DECLARE_HOOK(cmd_host_identity_changed, (), ());
 extern const char *cmd_hostname_get(void);
 extern const char *cmd_domainname_get(void);
 extern const char *cmd_system_get(void);
@@ -703,7 +713,13 @@ extern void command_setup_early_logging(const char *dest, const char *level);
  */
 extern void cmd_show_lib_debugs(struct vty *vty);
 
-extern const struct frr_yang_module_info frr_host_cli_info;
+/*
+ * The host's commands, in a process that is not a backend of mgmtd for
+ * /frr-host (python/mgmt_backends.py, "owned"). mgmtd, which shows the
+ * host's configuration from its datastore and applies it to itself as
+ * well, takes the host's text into the callbacks of frr-host.
+ */
+extern void frr_host_merge_cli_to_nb_info(void);
 extern void host_cli_init(void);
 
 extern void log_cli_init(void);

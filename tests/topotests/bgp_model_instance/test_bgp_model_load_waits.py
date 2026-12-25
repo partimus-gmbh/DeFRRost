@@ -78,25 +78,32 @@ def wait_local_as(router, want):
     return None if got == want else "AS %s where %s was due" % (got, want)
 
 
-# the classic command of a load, by the precision it sets (frr.conf: 6)
-PRECISIONS = {"HELD": 2, "APPLIED": 3, "LOAD": 5}
+# The classic command of a load: the description of an interface
+# (frr-interface, which bgpd's vty holds itself), by the load that sets it.
+# It waits for its commit at the end of the batch.
+IFNAME = "r1-eth0"
+DESCRIPTIONS = {"HELD": "load-held", "APPLIED": "load-applied", "LOAD": "load-service"}
 
 
-def precision_line(name):
-    "The classic command of bgpd of the load name."
-    return "log timestamp precision %d" % PRECISIONS[name]
+def description_line(name):
+    "The classic command of bgpd of the load name, in the interface node."
+    return "description %s" % DESCRIPTIONS[name]
 
 
-def bgpd_precision(router):
-    "The timestamp precision bgpd logs with (lib/log_vty.c, show logging)."
-    out = router.vtysh_cmd("show logging", daemon="bgpd")
-    found = [
-        line.split(":", 1)[1].strip()
-        for line in out.splitlines()
-        if line.startswith("Timestamp precision:")
-    ]
-    assert len(found) == 1, out
-    return int(found[0])
+def description_lines(name):
+    "The lines of the load name, back to the config node."
+    return ["interface %s" % IFNAME, description_line(name), "exit"]
+
+
+def bgpd_description(router):
+    """The description of IFNAME in bgpd's running configuration
+    (show configuration running), None without one."""
+    out = router.vtysh_cmd("show configuration running json bgpd")
+    tree = json.loads(out) if out.strip() else {}
+    for entry in tree.get("frr-interface:lib", {}).get("interface", []):
+        if entry.get("name") == IFNAME:
+            return entry.get("description")
+    return None
 
 
 def seed(router):
@@ -311,9 +318,10 @@ def test_a_batch_of_a_load_outlives_mgmtd_s_commit(tgen, hold):
     name = "HELD" if hold else "APPLIED"
     offset = log_offset(r1, "bgpd")
     with held_testc(r1) as proc, pipe_load(r1, "batch-" + name) as (send, result):
-        send(precision_line(name))
+        for line in description_lines(name):
+            send(line)
         # bgpd logs a command when it runs it (--command-log-always)
-        assert wait_record(r1, "bgpd", offset, (precision_line(name),)) is None
+        assert wait_record(r1, "bgpd", offset, (description_line(name),)) is None
         if hold:
             with held_commit(r1, proc, 150):
                 send("XFRR_end_configuration")
@@ -325,9 +333,9 @@ def test_a_batch_of_a_load_outlives_mgmtd_s_commit(tgen, hold):
     bad = rejections(result["out"])
     why = "loader output: the load reported %s\n%s" % (bad, result["out"])
     assert not bad, why
-    precision = bgpd_precision(r1)
-    why = "bgpd does not run %r: precision %s" % (precision_line(name), precision)
-    assert precision == PRECISIONS[name], why
+    description = bgpd_description(r1)
+    why = "bgpd does not run %r: description %s" % (description_line(name), description)
+    assert description == DESCRIPTIONS[name], why
     if hold:
         # the command ran before mgmtd's commit: the wait is the end's
         waited = records(r1, "bgpd", offset, (WAITS,))
@@ -348,7 +356,7 @@ def test_the_service_load_waits_for_mgmtd_s_commit(tgen):
     seed(r1)
     original = r1.cmd_raises("cat " + CONF)
     fname = topotest.get_file(
-        original.rstrip("\n") + "\n" + precision_line("LOAD") + "\n"
+        original.rstrip("\n") + "\n" + "\n".join(description_lines("LOAD")) + "\n"
     )
     try:
         r1.cmd_raises("cp %s %s" % (fname, CONF))
@@ -374,10 +382,10 @@ def test_the_service_load_waits_for_mgmtd_s_commit(tgen):
         status = load.returncode
         why = "loader status: vtysh -b -d bgpd exited %s\n%s" % (status, out)
         assert status == 0, why
-        precision = bgpd_precision(r1)
-        line = precision_line("LOAD")
-        why = "bgpd does not run %r: precision %s" % (line, precision)
-        assert precision == PRECISIONS["LOAD"], why
+        description = bgpd_description(r1)
+        line = description_line("LOAD")
+        why = "bgpd does not run %r: description %s" % (line, description)
+        assert description == DESCRIPTIONS["LOAD"], why
         why = "the load did not meet mgmtd's transaction"
         assert records(r1, "bgpd", offset, (WAITS,)), why
     finally:

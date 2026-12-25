@@ -744,6 +744,50 @@ bool vtysh_mdcli_connected(void)
 	return mdcli_client.fd >= 0;
 }
 
+/*
+ * The prompt shows the hostname mgmtd holds: frr.conf's after a load, and
+ * one typed in the session from the next line on. vtysh has no hostname
+ * of its own (the command goes to mgmtd), it asks mgmtd on a connection of
+ * its own, whose node stays the view's whatever the session does. Without
+ * a connection to mgmtd the prompt keeps the name it showed last, the
+ * system's at the start, and says nothing: the connection is held, a lost
+ * one is not connected again inside the request (vtysh_reconnect() would
+ * print the attempt), the next prompt connects quietly.
+ */
+static struct vtysh_client hostname_client = {
+	.fd = -1,
+	.name = "mgmtd",
+	.flag = VTYSH_MGMTD,
+	.held = true,
+};
+
+static void hostname_line(void *arg, const char *line)
+{
+	char *name = arg;
+
+	if (!name[0] && line[0] && line[0] != '%')
+		strlcpy(name, line, HOSTNAME_LEN + 1);
+}
+
+static void vtysh_hostname_refresh(void)
+{
+	char name[HOSTNAME_LEN + 1] = {};
+	int idx = vtysh_client_lookup("mgmtd");
+	FILE *saved;
+	int ret;
+
+	if (idx < 0 || vtysh_client[idx].fd < 0)
+		return;
+	if (hostname_client.fd < 0 && vtysh_connect(&hostname_client) < 0)
+		return;
+	saved = gvty->of;
+	gvty->of = NULL;
+	ret = vtysh_client_run(&hostname_client, "XFRR_hostname", hostname_line, name, NULL);
+	gvty->of = saved;
+	if (ret == CMD_SUCCESS && name[0])
+		cmd_hostname_set(name);
+}
+
 int vtysh_execute_no_pager(const char *line)
 {
 	return vtysh_execute_func(line, 0);
@@ -4925,6 +4969,7 @@ char *vtysh_prompt(void)
 {
 	static char buf[512];
 
+	vtysh_hostname_refresh();
 	if (vtysh_mdcli_active())
 		return vtysh_mdcli_prompt();
 

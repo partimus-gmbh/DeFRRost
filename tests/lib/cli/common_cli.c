@@ -78,6 +78,8 @@ int main(int argc, char **argv)
 	     yangcount++)
 		;
 	nb_init(master, test_yang_modules, yangcount, false);
+	/* the host's commands, as a daemon that is no backend of mgmtd has them */
+	host_cli_init();
 
 	test_init(argc, argv);
 

@@ -428,6 +428,21 @@ static struct cmd_node mgmtd_node = {
 	.config_write = mgmtd_config_write,
 };
 
+/*
+ * The hostname for vtysh's prompt (vtysh/vtysh.c, vtysh_hostname_refresh()):
+ * mgmtd holds it (/frr-host:host/hostname, the system's name without the
+ * leaf) and applies it to itself.
+ */
+DEFUN_NOSH(mgmt_hostname, mgmt_hostname_cmd, "XFRR_hostname",
+	   "The hostname mgmtd holds, for vtysh's prompt\n")
+{
+	const char *name = cmd_hostname_get();
+
+	if (name)
+		vty_out(vty, "%s\n", name);
+	return CMD_SUCCESS;
+}
+
 void mgmt_vty_init(void)
 {
 	/*
@@ -460,6 +475,7 @@ void mgmt_vty_init(void)
 	install_element(VIEW_NODE, &show_mgmt_dump_data_cmd);
 	install_element(VIEW_NODE, &show_mgmt_map_xpath_cmd);
 	install_element(VIEW_NODE, &show_mgmt_cmt_hist_cmd);
+	install_element(VIEW_NODE, &mgmt_hostname_cmd);
 
 	install_element(CONFIG_NODE, &mgmt_rpc_cmd);
 	install_element(CONFIG_NODE, &mgmt_save_config_cmd);

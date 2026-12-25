@@ -35,13 +35,17 @@ Basic Config Commands
 
 .. clicmd:: hostname HOSTNAME
 
-   Set hostname of the router. It is only for current ``vtysh``, it will not be
-   saved to any configuration file even with ``write file``.
+   Set hostname of the router (``/frr-host:host/hostname``). mgmtd holds it
+   for the daemons whose host configuration it owns, the other daemons take
+   it from ``vtysh`` as well. Without it a daemon uses the system's name. A
+   BGP speaker advertises it in its FQDN capability, a session's peer learns
+   a change from the next OPEN. The prompt of ``vtysh`` shows the name mgmtd
+   holds.
 
 .. clicmd:: domainname DOMAINNAME
 
-   Set domainname of the router. It is only for current ``vtysh``, it will not
-   be saved to any configuration file even with ``write file``.
+   Set domainname of the router (``/frr-host:host/domainname``), held like
+   the hostname. Without it a daemon uses the system's domain name, if any.
 
 .. clicmd:: password PASSWORD
 
