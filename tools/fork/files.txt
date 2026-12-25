@@ -76,6 +76,8 @@ bgpd/bgp_evpn_es_word.c
 bgpd/bgp_evpn_es_word.h
 bgpd/bgp_evpn_first_routes.c
 bgpd/bgp_evpn_first_routes.h
+bgpd/bgp_evpn_gateway.c
+bgpd/bgp_evpn_gateway.h
 bgpd/bgp_evpn_hold.c
 bgpd/bgp_evpn_hold.h
 bgpd/bgp_evpn_immutable.c
@@ -344,6 +346,7 @@ tests/bgpd/test_bgp_evpn_es_told.c
 tests/bgpd/test_bgp_evpn_es_want.c
 tests/bgpd/test_bgp_evpn_es_word.c
 tests/bgpd/test_bgp_evpn_first_routes.c
+tests/bgpd/test_bgp_evpn_gateway.c
 tests/bgpd/test_bgp_evpn_imet_receive.c
 tests/bgpd/test_bgp_evpn_immutable.c
 tests/bgpd/test_bgp_evpn_immutable.h

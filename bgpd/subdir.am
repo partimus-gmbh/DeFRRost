@@ -123,6 +123,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_evpn_bd_link.c \
 	bgpd/bgp_evpn_link_bind.c \
 	bgpd/bgp_evpn_consumer.c \
+	bgpd/bgp_evpn_gateway.c \
 	bgpd/bgp_evpn_immutable.c \
 	bgpd/bgp_evpn_import.c \
 	bgpd/bgp_evpn_import_pass.c \
@@ -270,6 +271,7 @@ noinst_HEADERS += \
 	bgpd/bgp_evpn_bd_link.h \
 	bgpd/bgp_evpn_link_bind.h \
 	bgpd/bgp_evpn_consumer.h \
+	bgpd/bgp_evpn_gateway.h \
 	bgpd/bgp_evpn_immutable.h \
 	bgpd/bgp_evpn_import.h \
 	bgpd/bgp_evpn_import_pass.h \

@@ -58,6 +58,7 @@ frr_northbound*
 /bgpd/test_bgp_evpn_stored_routes
 /bgpd/test_bgp_peer_family_clear
 /bgpd/test_bgp_evpn_consumer
+/bgpd/test_bgp_evpn_gateway
 /bgpd/test_bgp_evpn_link_bind
 /bgpd/test_bgp_evpn_type5_safi
 /bgpd/test_bgp_evpn_names
