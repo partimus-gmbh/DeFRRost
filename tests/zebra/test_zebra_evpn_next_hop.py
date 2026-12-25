@@ -174,6 +174,18 @@ for case in [
 ]:
     TestZebraEvpnNextHop.okfail("own device: %s" % case)
 
+for case in [
+    "told: a leaf less, the kernel has the group",
+    "told: a leaf more, the route has them itself",
+    "told: another leaf, the route has them itself",
+    "told: the same leaves, the route has them itself",
+    "told: a VRF takes the table",
+    "told: the VRF of the table goes",
+    "told: leaves, ending: the group of a table that moved is deleted",
+    "told: the cases of a group that is told ran to their end",
+]:
+    TestZebraEvpnNextHop.okfail(case)
+
 for device in ["own device", "svd"]:
     for case in [
         "router MAC: a sweep, two forms: a route's next hop",

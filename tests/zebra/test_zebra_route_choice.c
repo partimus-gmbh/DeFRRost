@@ -1941,6 +1941,7 @@ static void look_at(const struct mode *mode)
 	afi = mode->afi;
 	assert(str2prefix(subjects[V6], &subject));
 	kernel.objects = mode->objects;
+	zebra_router_set_supports_nhgs(mode->objects);
 	zebra_nhg_enable_kernel_nexthops(mode->objects);
 }
 

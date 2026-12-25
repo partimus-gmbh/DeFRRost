@@ -839,6 +839,7 @@ int main(int argc, char **argv)
 
 	for (mode = 0; mode < array_size(modes); mode++) {
 		kernel.objects = modes[mode].objects;
+		zebra_router_set_supports_nhgs(modes[mode].objects);
 		zebra_nhg_enable_kernel_nexthops(modes[mode].objects);
 		if (!mode) {
 			start_devices();

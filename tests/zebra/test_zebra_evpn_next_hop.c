@@ -1815,19 +1815,32 @@ static void leaves_group_waits(unsigned int n, struct interface *svi, const char
 		rib_queue_nhe_del(nhe);
 }
 
-/* a host route of RED on group n, a prefix for each group. It waits in the queue. */
-static void host_route_waits(unsigned int n)
+/* the host whose route is on group n */
+static struct prefix host_of_group(unsigned int n)
 {
-	uint32_t id = zclient_get_nhg_start(ZEBRA_ROUTE_BGP) + n;
-	struct route_entry *re = zebra_rib_route_entry_new(RED_ID, ZEBRA_ROUTE_BGP, 0,
-							   ZEBRA_FLAG_EVPN_ROUTE, id, RED_TABLE, 0,
-							   0, 200, 0);
 	char text[32];
 	struct prefix p;
 
 	snprintfrr(text, sizeof(text), "10.99.0.%u/32", n);
 	str2prefix(text, &p);
+	return p;
+}
+
+/* a host route on group n in a table of vrf_id, a prefix for each group. It waits in the queue. */
+static void table_host_route_waits(unsigned int n, vrf_id_t vrf_id, uint32_t table, uint64_t flags)
+{
+	uint32_t id = zclient_get_nhg_start(ZEBRA_ROUTE_BGP) + n;
+	struct route_entry *re = zebra_rib_route_entry_new(vrf_id, ZEBRA_ROUTE_BGP, 0,
+							   ZEBRA_FLAG_EVPN_ROUTE | flags, id,
+							   table, 0, 0, 200, 0);
+	struct prefix p = host_of_group(n);
+
 	rib_add_multipath_nhe(AFI_IP, SAFI_UNICAST, &p, NULL, re, NULL, false, true);
+}
+
+static void host_route_waits(unsigned int n)
+{
+	table_host_route_waits(n, RED_ID, RED_TABLE, 0);
 }
 
 static void host_route_add(unsigned int n)
@@ -2014,6 +2027,86 @@ static void ending_groups(const char *device)
 		     "0 1 kept");
 	check_leaves(device, family, "the session ends while a group waits, without a route", 5,
 		     nh, "0 1 parked");
+}
+
+/* The host route on group n, in a table of vrf_id now: is it on the group, is it decided again */
+static void check_host_route(const char *name, unsigned int n, vrf_id_t vrf_id, uint32_t table,
+			     const char *want)
+{
+	struct route_table *rt = zebra_vrf_lookup_table_with_table_id(AFI_IP, SAFI_UNICAST, vrf_id,
+								      table);
+	uint32_t id = zclient_get_nhg_start(ZEBRA_ROUTE_BGP) + n;
+	struct prefix p = host_of_group(n);
+	char title[160], got[64] = "none";
+	struct route_node *rn;
+	struct route_entry *re;
+
+	rn = rt ? route_node_lookup(rt, &p) : NULL;
+	if (rn) {
+		RNODE_FOREACH_RE (rn, re)
+			snprintfrr(got, sizeof(got), "%s, %s",
+				   re->nhe == zebra_nhg_lookup_id(id) ? "on the group"
+								      : "on another group",
+				   CHECK_FLAG(re->status, ROUTE_ENTRY_CHANGED) && zrouter.mq->size
+					   ? "decided again"
+					   : "left alone");
+		route_unlock_node(rn);
+	}
+	snprintfrr(title, sizeof(title), "told: %s", name);
+	check(title, got, want);
+	queue_settle();
+}
+
+/*
+ * A group that a daemon replaces changes what the kernel has of its routes only
+ * where it has no objects: each route carries the members itself then. A table
+ * that gets another VRF leaves the group to its daemon.
+ */
+static void told_groups(const char *device)
+{
+	const char *const *nh = leaf_forms[0].nh;
+
+	declare_red();
+	(void)vxlan_new("vx-leaves", is_svd(device), RED_L3VNI, RED_VLAN);
+	svi_up(red_svi, true);
+	for (unsigned int i = 0; i < 3; i++)
+		segment_hold(nh[i], true);
+	queue_settle();
+	zebra_router_set_supports_nhgs(true);
+
+	leaves_group_add(1, red_svi, nh, 0x3);
+	host_route_add(1);
+	leaves_group_add(1, red_svi, nh, 0x1);
+	check_host_route("a leaf less, the kernel has the group", 1, RED_ID, RED_TABLE,
+			 "on the group, left alone");
+	zebra_nhg_enable_kernel_nexthops(false);
+	leaves_group_add(1, red_svi, nh, 0x3);
+	check_host_route("a leaf more, the route has them itself", 1, RED_ID, RED_TABLE,
+			 "on the group, decided again");
+	leaves_group_add(1, red_svi, nh, 0x6);
+	check_host_route("another leaf, the route has them itself", 1, RED_ID, RED_TABLE,
+			 "on the group, decided again");
+	leaves_group_add(1, red_svi, nh, 0x6);
+	check_host_route("the same leaves, the route has them itself", 1, RED_ID, RED_TABLE,
+			 "on the group, left alone");
+	zebra_nhg_enable_kernel_nexthops(true);
+
+	leaves_group_add(2, red_svi, nh, 0x3);
+	table_host_route_waits(2, VRF_DEFAULT, LATE_TABLE, ZEBRA_FLAG_TABLEID);
+	queue_settle();
+	vrf_device("LATE", LATE_ID, LATE_TABLE);
+	check_host_route("a VRF takes the table", 2, LATE_ID, LATE_TABLE,
+			 "on the group, decided again");
+	leaves_group_add(3, red_svi, nh, 0x3);
+	table_host_route_waits(3, BLUE_ID, BLUE_TABLE, ZEBRA_FLAG_TABLEID);
+	queue_settle();
+	vrf_disable(vrf_lookup_by_id(BLUE_ID));
+	check_host_route("the VRF of the table goes", 3, VRF_DEFAULT, BLUE_TABLE,
+			 "on the group, decided again");
+	leaves_group_waits(3, red_svi, nh, 0);
+	queue_settle();
+	check_leaves("told", "ending", "the group of a table that moved is deleted", 3, nh,
+		     "0 1 kept");
 }
 
 static void rmac_sweep_forms(const char *device)
@@ -3388,6 +3481,7 @@ int main(int argc, char **argv)
 	in_child(OWN_DEVICE, kept_groups, " of a leaf");
 	in_child(SVD, kept_groups, " of a leaf");
 	in_child(OWN_DEVICE, ending_groups, " of a group that ends");
+	in_child("told", told_groups, " of a group that is told");
 	in_child(OWN_DEVICE, rmac_sweep_forms, " of two forms");
 	in_child(SVD, rmac_sweep_forms, " of two forms");
 	in_child(OWN_DEVICE, rmac_no_vlan, " of no VLAN");
