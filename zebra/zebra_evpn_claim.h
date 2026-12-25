@@ -17,6 +17,7 @@
 #include <zebra.h>
 
 #include "lib/if.h"
+#include "lib/json.h"
 #include "lib/typesafe.h"
 #include "lib/vlan.h"
 
@@ -27,6 +28,7 @@
 extern "C" {
 #endif
 
+struct vty;
 struct zevpn_binding;
 struct zevpn_vlan;
 
@@ -41,6 +43,8 @@ struct zevpn_vlan_kind {
 	/* the bindings that claim it, by VNI */
 	struct zevpn_claims_head claims;
 	struct zevpn_vlan_hold state;
+	/* two or more claim it and none has it, which the log has */
+	bool unserved;
 	/* while the holder is not alone, in the order in which that began */
 	struct zevpn_vlan_times_item time_item;
 };
@@ -86,6 +90,17 @@ extern const struct zevpn_binding *zevpn_vlan_holder(const struct zevpn_vlan *vl
 						     enum zevpn_inst_kind kind);
 /* Others claim the place of the instance too, and it does not have it */
 extern bool zevpn_vlan_taken(const struct zevpn_binding *binding);
+
+/*
+ * zevpn_vlan_claims_show(): the others of its kind that claim the place of an
+ * instance, nothing without one. Of the one that has it also for how long.
+ * zevpn_vlan_vnis_show(): who claims a place, of a bridge without filtering
+ * (0) those whose VLAN is vid. How many, neither vty nor json is needed.
+ */
+extern void zevpn_vlan_claims_show(const struct zevpn_binding *binding, struct vty *vty,
+				   json_object *json);
+extern unsigned int zevpn_vlan_vnis_show(const struct zevpn_vlan *vlan, vlanid_t vid,
+					 struct vty *vty, json_object *json);
 
 #ifdef __cplusplus
 }

@@ -48,6 +48,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_claim.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_trace.h"
@@ -92,6 +93,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 		vty_out(vty, " Tenant VRF: %s\n", vrf_id_to_name(zevpn->vrf_id));
 		vty_out(vty, " State: %s%s%s%s\n", down ? "Down" : "Up", down ? " (" : "",
 			down ? down : "", down ? ")" : "");
+		zevpn_vlan_claims_show(zevpn->binding, vty, NULL);
 	} else {
 		json_object_int_add(json, "vni", zevpn->vni);
 		json_object_string_add(json, "type", "L2");
@@ -103,6 +105,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 		json_object_string_add(json, "state", down ? "Down" : "Up");
 		if (down)
 			json_object_string_add(json, "downReason", down);
+		zevpn_vlan_claims_show(zevpn->binding, NULL, json);
 	}
 
 	if (!zevpn->binding->vxlan_if) { // unexpected

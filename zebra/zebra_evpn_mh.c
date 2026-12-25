@@ -44,7 +44,6 @@
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_router.h"
-#include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
@@ -678,18 +677,24 @@ static void zebra_evpn_acc_bd_evpn_set(struct zebra_evpn_access_bd *acc_bd,
 	}
 }
 
-/* The instance that has the VLAN, or the bridge without filtering, if it serves with this VLAN */
-static struct zebra_evpn *zebra_evpn_acc_bd_server(const struct zebra_evpn_access_bd *acc_bd)
+/* The place of who is on this VLAN: the VLAN, or the whole bridge while that does not filter */
+static const struct zevpn_vlan *zebra_evpn_acc_bd_place(const struct zebra_evpn_access_bd *acc_bd)
 {
 	const struct interface *br_if = acc_bd->place.br_if;
-	const struct zebra_if *br_zif = br_if ? br_if->info : NULL;
-	const struct zevpn_binding *b;
 
-	if (!br_zif)
+	if (!br_if || !br_if->info)
 		return NULL;
-	b = zevpn_vlan_holder(IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif) ? &acc_bd->place
-								    : zevpn_vlan_at(br_if, 0),
-			      ZEVPN_INST_L2);
+	return IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info)
+		       ? &acc_bd->place
+		       : zevpn_vlan_at(br_if, 0);
+}
+
+/* The instance that has the place, if it serves with this VLAN */
+static struct zebra_evpn *zebra_evpn_acc_bd_server(const struct zebra_evpn_access_bd *acc_bd)
+{
+	const struct zevpn_binding *b = zevpn_vlan_holder(zebra_evpn_acc_bd_place(acc_bd),
+							  ZEVPN_INST_L2);
+
 	return b && b->inst.l2->access_bd == acc_bd ? b->inst.l2 : NULL;
 }
 
@@ -834,13 +839,27 @@ void zebra_evpn_port_bridge_leave(struct zebra_if *zif)
 			zebra_evpn_vl_mbr_deref(vid, zif);
 }
 
+/* The one of the kind that has the VLAN, NULL for none */
+static const struct zevpn_binding *
+zebra_evpn_acc_vl_holder(const struct zebra_evpn_access_bd *acc_bd, enum zevpn_inst_kind kind)
+{
+	const struct zevpn_binding *b = zevpn_vlan_holder(zebra_evpn_acc_bd_place(acc_bd), kind);
+
+	return b && b->vid == acc_bd->vid ? b : NULL;
+}
+
 /* The VXLAN device of the one that has the VLAN, an L2 instance first */
 static const char *zebra_evpn_acc_vl_vxlan_name(const struct zebra_evpn_access_bd *acc_bd)
 {
-	const struct zevpn_binding *b = zevpn_vlan_holder(&acc_bd->place, ZEVPN_INST_L2)
-						?: zevpn_vlan_holder(&acc_bd->place, ZEVPN_INST_L3);
+	const struct zevpn_binding *b = zebra_evpn_acc_vl_holder(acc_bd, ZEVPN_INST_L2)
+						?: zebra_evpn_acc_vl_holder(acc_bd, ZEVPN_INST_L3);
 
 	return b && b->vxlan_if ? b->vxlan_if->name : NULL;
+}
+
+static unsigned int zebra_evpn_acc_vl_vni_count(const struct zebra_evpn_access_bd *acc_bd)
+{
+	return zevpn_vlan_vnis_show(zebra_evpn_acc_bd_place(acc_bd), acc_bd->vid, NULL, NULL);
 }
 
 static const char *zebra_evpn_acc_vl_svi_name(const struct zebra_evpn_access_bd *acc_bd)
@@ -855,6 +874,7 @@ static void zebra_evpn_acc_vl_json_fill(struct zebra_evpn_access_bd *acc_bd,
 					json_object *json, bool detail)
 {
 	const char *vxlan = zebra_evpn_acc_vl_vxlan_name(acc_bd);
+	json_object *vnis;
 
 	json_object_int_add(json, "vlan", acc_bd->vid);
 	if (vxlan)
@@ -864,7 +884,10 @@ static void zebra_evpn_acc_vl_json_fill(struct zebra_evpn_access_bd *acc_bd,
 	if (acc_bd->mbr_zifs)
 		json_object_int_add(json, "memberIfCount",
 				    listcount(acc_bd->mbr_zifs));
-	json_object_int_add(json, "vniCount", zevpn_vlan_count(&acc_bd->place));
+	json_object_int_add(json, "vniCount", zebra_evpn_acc_vl_vni_count(acc_bd));
+	vnis = json_object_new_array();
+	zevpn_vlan_vnis_show(zebra_evpn_acc_bd_place(acc_bd), acc_bd->vid, NULL, vnis);
+	json_object_object_add(json, "vnis", vnis);
 
 	if (detail) {
 		json_object *json_mbrs;
@@ -887,6 +910,7 @@ static void zebra_evpn_acc_vl_json_fill(struct zebra_evpn_access_bd *acc_bd,
 static void zebra_evpn_acc_vl_show_entry_detail(struct vty *vty,
 		struct zebra_evpn_access_bd *acc_bd, json_object *json)
 {
+	const struct zevpn_binding *l3 = zebra_evpn_acc_vl_holder(acc_bd, ZEVPN_INST_L3);
 	struct zebra_if *zif;
 	struct listnode	*node;
 
@@ -900,12 +924,12 @@ static void zebra_evpn_acc_vl_show_entry_detail(struct vty *vty,
 			vty_out(vty, " L2-VNI: %d\n", acc_bd->zevpn->vni);
 		else {
 			vty_out(vty, " L2-VNI: 0\n");
-			vty_out(vty, " L3-VNI: %u\n",
-				acc_bd->place.kinds[ZEVPN_INST_L3].state.holder);
+			vty_out(vty, " L3-VNI: %u\n", l3 ? l3->inst.l3->vni : 0);
 		}
 		vty_out(vty, " Member Count: %d\n",
 				listcount(acc_bd->mbr_zifs));
-		vty_out(vty, " VNI-count: %u\n", zevpn_vlan_count(&acc_bd->place));
+		vty_out(vty, " VNI-count: %u\n", zebra_evpn_acc_vl_vni_count(acc_bd));
+		zevpn_vlan_vnis_show(zebra_evpn_acc_bd_place(acc_bd), acc_bd->vid, vty, NULL);
 		vty_out(vty, " Members: \n");
 		for (ALL_LIST_ELEMENTS_RO(acc_bd->mbr_zifs, node, zif))
 			vty_out(vty, "    %s\n", zif->ifp->name);
@@ -926,7 +950,7 @@ static void zebra_evpn_acc_vl_show_entry(struct vty *vty,
 		vty_out(vty, "%-21s %-15s %-8d %-15s %-15d %u\n", vlan_str,
 			zebra_evpn_acc_vl_svi_name(acc_bd), acc_bd->zevpn ? acc_bd->zevpn->vni : 0,
 			zebra_evpn_acc_vl_vxlan_name(acc_bd) ?: "-",
-			zevpn_vlan_count(&acc_bd->place), listcount(acc_bd->mbr_zifs));
+			zebra_evpn_acc_vl_vni_count(acc_bd), listcount(acc_bd->mbr_zifs));
 	}
 }
 

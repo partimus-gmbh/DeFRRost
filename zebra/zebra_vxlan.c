@@ -54,6 +54,7 @@
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_evpn_full.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_claim.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_trace.h"
@@ -867,6 +868,7 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 				zevpn_word_name(zl3vni_down_reason(zl3vni)));
 		if (zl3vni_down_reason(zl3vni) == ZEVPN_PLACE_AMBIGUOUS)
 			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, vty, NULL);
+		zevpn_vlan_claims_show(zl3vni->binding, vty, NULL);
 		vty_out(vty, "  System MAC: %s\n",
 			zl3vni_sysmac2str(zl3vni, buf, sizeof(buf)));
 		vty_out(vty, "  Router MAC: %s\n",
@@ -902,6 +904,7 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 					       zevpn_word_name(zl3vni_down_reason(zl3vni)));
 		if (zl3vni_down_reason(zl3vni) == ZEVPN_PLACE_AMBIGUOUS)
 			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, NULL, json);
+		zevpn_vlan_claims_show(zl3vni->binding, NULL, json);
 		json_object_string_add(
 			json, "sysMac",
 			zl3vni_sysmac2str(zl3vni, buf, sizeof(buf)));
@@ -2721,6 +2724,7 @@ void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 					       zevpn_word_name(zl3vni_down_reason(zl3vni)));
 		if (zl3vni_down_reason(zl3vni) == ZEVPN_PLACE_AMBIGUOUS)
 			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, NULL, json_vrf);
+		zevpn_vlan_claims_show(zl3vni->binding, NULL, json_vrf);
 		json_object_string_add(
 			json_vrf, "routerMac",
 			zl3vni_rmac2str(zl3vni, buf, sizeof(buf)));
