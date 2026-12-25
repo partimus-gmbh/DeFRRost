@@ -17,6 +17,7 @@ import sys
 
 import pytest
 from lib import topotest
+from lib.common_config import kill_router_daemons, start_router_daemons
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
@@ -102,6 +103,27 @@ def announced_by_nobody(leaf3, mac):
     def check():
         found = announcers(leaf3, mac)
         return "%s is announced by %s" % (mac, found) if found else None
+
+    return check
+
+
+def is_beaten(leaf1, mac):
+    "A check: leaf1's bgpd has its own path of mac, and a peer's one is the best."
+
+    def check():
+        out = leaf1.vtysh_cmd(
+            "show bgp l2vpn evpn route vni 100 mac %s json" % mac, isjson=True
+        )
+        paths = [
+            path
+            for some in (out or {}).get("paths", [])
+            for path in (some if isinstance(some, list) else [some])
+        ]
+        own = [path for path in paths if path.get("local")]
+        best = [path for path in paths if path.get("bestpath", {}).get("overall")]
+        if own and best and own[0] not in best:
+            return None
+        return "bgpd has %d own paths, best %s" % (len(own), best)
 
     return check
 
@@ -210,6 +232,28 @@ def test_the_hold_ends_the_route_for_a_peer(leaves, peer):
     peer.says(*segment_routes("es1"))
     expect(announced_by_nobody(leaf3, mac), "the route ends")
     stays(announced_by_nobody(leaf3, mac), "no route")
+
+
+@pytest.mark.parametrize("daemon", ["bgpd", "zebra"])
+def test_a_host_that_is_beaten_when_a_daemon_starts_again(leaves, peer, tgen, daemon):
+    """A peer's static route beats the host of leaf1, and a daemon of leaf1
+    starts again. The host stays unannounced, and is announced behind the end of
+    that route."""
+    leaf1, _, leaf3 = leaves
+    mac = {"bgpd": "00:00:5e:00:53:65", "zebra": "00:00:5e:00:53:66"}[daemon]
+    static = mac_route(mac, esi=ESI["es1"], static=True)
+    peer.says(*segment_routes("es1"))
+    host_on_the_segment(leaves, mac)
+    peer.says(*segment_routes("es1"), static)
+    expect(announced_by_nobody(leaf3, mac), "the static route beats the host")
+    expect(is_beaten(leaf1, mac), "leaf1 has both paths")
+    kill_router_daemons(tgen, "leaf1", [daemon], save_config=False)
+    start_router_daemons(tgen, "leaf1", [daemon])
+    expect(is_beaten(leaf1, mac), "leaf1 has the peer's route again", 120)
+    stays(announced_by_nobody(leaf3, mac), "the host unannounced", 10)
+    peer.says(*segment_routes("es1"))
+    expect(announced_by(leaf3, mac, "leaf1"), "the host is announced again")
+    expect(is_here(leaf1, mac, 100, intf="es1"), "the host is at leaf1")
 
 
 if __name__ == "__main__":
