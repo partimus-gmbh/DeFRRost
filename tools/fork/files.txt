@@ -626,6 +626,7 @@ tests/zebra/test_evpn_l3_place.h
 tests/zebra/test_evpn_mac_owner.c
 tests/zebra/test_evpn_neigh_row.c
 tests/zebra/test_evpn_neigh_table.c
+tests/zebra/test_evpn_nhg.c
 tests/zebra/test_evpn_own.c
 tests/zebra/test_evpn_own_ask.c
 tests/zebra/test_evpn_vlan.c
