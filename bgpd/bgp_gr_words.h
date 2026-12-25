@@ -138,12 +138,21 @@ extern bool bgp_gr_end_of_rib_may_go(struct bgp *bgp, afi_t afi, safi_t safi);
 extern void bgp_gr_item_free(struct bgp_gr_item *item);
 
 /*
+ * The tables of all instances that others may have to wait for, as they are
+ * now: found in one walk over the instances, for a show of any number of them.
+ */
+struct bgp_gr_open_tables;
+extern struct bgp_gr_open_tables *bgp_gr_open_tables_new(void);
+extern void bgp_gr_open_tables_free(struct bgp_gr_open_tables **open);
+
+/*
  * Whether zebra keeps the routes of bgp over a restart and by whose word, into
  * json as "gracefulRestartRetention". The words of bgp, and for each table the
- * first one it waits for, as "gracefulRestartTables". Without json as lines, none
- * for an instance that does not restart gracefully and waits for none.
+ * first one of open it waits for, as "gracefulRestartTables". Without json as
+ * lines, none for an instance that does not restart gracefully and waits for none.
  */
-extern void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json);
+extern void bgp_gr_words_show(struct vty *vty, struct bgp *bgp,
+			      const struct bgp_gr_open_tables *open, json_object *json);
 
 /* bgp ends and owes nothing. zebra has no record of it any more, unless bgpd ends. */
 extern void bgp_gr_words_instance_ends(struct bgp *bgp);
