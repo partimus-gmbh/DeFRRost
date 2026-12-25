@@ -401,6 +401,8 @@ struct op_run {
 	/* a message met with something else than the kernel's own answer */
 	bool lost;
 	bool failed;
+	/* a delete was refused, and the row stays where it is */
+	bool kept;
 	/* a learned row went, and with which message */
 	bool learned_put_over;
 	bool learned_deleted;
@@ -447,9 +449,12 @@ static const char *op_result_wrong(const struct op_run *r)
 			right &= want == ZFDB_BR_HOST && row->state == DYN && row->watched &&
 				 (row->inactive || !op->wish.inactive);
 		return right ? NULL : "a row is said to stand that does not";
-	case ZFDB_BR_NO_ROW:
 	case ZFDB_BR_REFUSED:
 	case ZFDB_BR_NO_PLACE:
+		if (r->kept && op->result.err)
+			return NULL;
+		fallthrough;
+	case ZFDB_BR_NO_ROW:
 		return !there || !row_ours(row) ? NULL : "a row of zebra is left and not told of";
 	case ZFDB_BR_LEFT:
 		right = there && (!row_ours(row) || (ages && row->port <= PORT_C &&
@@ -590,10 +595,15 @@ static const char *op_walk(struct op_run r, const struct zfdb_br_answer *answer,
 				next.lost = true;
 			} else {
 				got.err = fate == F_NO_PLACE ? EPERM : ENOMEM;
-				/* a delete says so only behind the end of the port, with its rows */
-				if (msg != ZFDB_BR_MSG_PUT && fate == F_NO_PLACE)
+				if (fate == F_NO_PLACE && msg == ZFDB_BR_MSG_DELETE) {
+					/* the port has lost the VLAN, and a row that does not age stays */
+					got.err = EINVAL;
+					next.kept |= r.op.phase != ZFDB_BR_PHASE_UNLEARN;
+				} else if (fate == F_NO_PLACE && msg != ZFDB_BR_MSG_PUT) {
 					continue;
-				next.failed |= msg != ZFDB_BR_MSG_PUT;
+				} else {
+					next.failed |= msg != ZFDB_BR_MSG_PUT;
+				}
 			}
 			why = op_walk(next, &got, n + 1);
 		}

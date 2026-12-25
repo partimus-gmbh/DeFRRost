@@ -125,8 +125,9 @@ enum how { WORKS, REFUSED, NOT_NOW, LOST, LOST_DONE, HOW_MAX };
 
 static bool how_can_be(enum zfdb_br_msg msg, enum how how)
 {
+	/* a delete too: the bridge or the port has lost the VLAN, and the row stays */
 	if (how == REFUSED)
-		return msg == ZFDB_BR_MSG_PUT;
+		return msg == ZFDB_BR_MSG_PUT || msg == ZFDB_BR_MSG_DELETE;
 	return how != LOST_DONE || msg == ZFDB_BR_MSG_PUT || msg == ZFDB_BR_MSG_DELETE;
 }
 
@@ -235,6 +236,8 @@ struct op_run {
 	struct zfdb_br_operation op;
 	/* the put of the entry had no clear answer */
 	bool lost;
+	/* a delete was refused */
+	bool kept;
 };
 
 static unsigned long op_starts, op_ends;
@@ -258,8 +261,11 @@ static const char *op_result_wrong(const struct op_run *r)
 	case ZFDB_BR_NOT_KNOWN:
 		return NULL;
 	case ZFDB_BR_OWN_ENTRY:
-		if (r->op.gateway != ZFDB_GW_ASK_ON && r->op.gateway != ZFDB_GW_ASK_LEAVE)
-			return "the entry is left where it is to go";
+		if (r->op.gateway == ZFDB_GW_ASK_OFF) {
+			if (!r->kept)
+				return "the entry is left where it is to go";
+			return stands && result->own_err ? NULL : "a refused delete is not said";
+		}
 		return stands && !result->own_err ? NULL : "the entry is said to stand";
 	case ZFDB_BR_OUTCOME_NONE:
 	case ZFDB_BR_NO_KERNEL:
@@ -268,10 +274,13 @@ static const char *op_result_wrong(const struct op_run *r)
 		if (!row_as_wished(&r->k, &r->op.wish))
 			return "a row is said to stand that does not";
 		break;
-	case ZFDB_BR_NO_ROW:
-	case ZFDB_BR_LEFT:
 	case ZFDB_BR_REFUSED:
 	case ZFDB_BR_NO_PLACE:
+		if (r->kept && result->err)
+			break;
+		fallthrough;
+	case ZFDB_BR_NO_ROW:
+	case ZFDB_BR_LEFT:
 		if (r->k.has && r->k.row.port == NET)
 			return "a row of zebra is left on the VXLAN port";
 		break;
@@ -310,6 +319,7 @@ static const char *op_walk(struct op_run r, const struct zfdb_br_answer *answer,
 			continue;
 		got = knl_do(&next.k, msg, &next.op, how);
 		next.lost = msg == ZFDB_BR_MSG_PUT && r.op.put.on_bridge && how >= LOST;
+		next.kept |= msg == ZFDB_BR_MSG_DELETE && how == REFUSED;
 		if (before && !entry_stands(&next.k) && !off)
 			return "the entry goes, and no set gave it up";
 		why = op_walk(next, &got, n + 1);
@@ -372,6 +382,7 @@ static struct world {
 	struct zfdb_key key;
 
 	struct knl k;
+	/* it takes no put and no delete of the own entry */
 	bool refuses;
 	/* what the other owners wish */
 	int beneath;
@@ -386,7 +397,7 @@ static struct world {
 	unsigned int sends;
 	bool in_answer;
 
-	/* the put was refused for this word: its next try, and the pause up to it */
+	/* what this word asks was refused: its next try, and the pause up to it */
 	int64_t next_try;
 	int64_t pause;
 	/* somebody else wrote the entry, or no record looked after it */
@@ -505,10 +516,10 @@ static uint32_t call_send(void *arg, const struct zfdb_key *key, struct zfdb_br_
 		work->op.gateway = ZFDB_GW_ASK_ON;
 	if (fault == STOP_READS_THE_WORD && w.table.stopped && gw_now())
 		work->op.gateway = zfdb_gw_asks(gw_now(), false);
-	if (work->op.gateway == ZFDB_GW_ASK_ON && w.now < w.next_try && gw_now()->err)
-		wrong("a refused put is tried in its pause");
+	if (work->op.gateway >= ZFDB_GW_ASK_ON && w.now < w.next_try && gw_now()->err)
+		wrong("what was refused is tried in its pause");
 	/* a try, whatever comes of it */
-	if (work->op.gateway == ZFDB_GW_ASK_ON)
+	if (work->op.gateway >= ZFDB_GW_ASK_ON)
 		w.next_try = 0;
 	if (key->vlan == 0 && w.filters && !w.table.stopped)
 		wrong("an operation for a key that sleeps");
@@ -658,12 +669,13 @@ static void operate(bool lost)
 	msg = next_msg(&work.op, NULL);
 	while (msg != ZFDB_BR_MSG_END) {
 		bool own_put = msg == ZFDB_BR_MSG_PUT && work.op.put.on_bridge;
+		bool own_delete = msg == ZFDB_BR_MSG_DELETE && work.op.port == BRIDGE;
 
 		written |= own_put;
 		answer = knl_do(&w.k, msg, &work.op,
-				lost		       ? LOST_DONE
-				: own_put && w.refuses ? REFUSED
-						       : WORKS);
+				lost				       ? LOST_DONE
+				: (own_put || own_delete) && w.refuses ? REFUSED
+								       : WORKS);
 		msg = next_msg(&work.op, &answer);
 	}
 	w.stranger = false;
@@ -697,7 +709,7 @@ static void take_answer(const struct item *item)
 	if (!obj->gw || !obj->gw->err || obj->gw->wait || in_pause ||
 	    item->result.outcome == ZFDB_BR_NOT_KNOWN || !item->result.own_err)
 		return;
-	/* the put was refused, for the word that holds */
+	/* it was refused, for the word that holds */
 	pause = obj->pause;
 	if (w.pause && pause < MIN(2 * w.pause, ZFDB_PAUSE_MAX))
 		wrong("a pause does not grow with the next refusal");
@@ -820,8 +832,8 @@ static void world_check(void)
 	const struct zfdb_br_obj *obj = obj_now();
 	const struct zfdb_gw *gw = obj ? obj->gw : NULL;
 
-	/* another word, or none: the pause is not that of a put any more */
-	if (!gw || gw->word != ZFDB_GW_ON || gw->wait || !gw->err)
+	/* another word, or none: the pause is not that of a refusal any more */
+	if (!gw || gw->wait || !gw->err)
 		w.next_try = w.pause = 0;
 	if (gw && !gw->there)
 		wrong("a record that has ended is kept");
@@ -835,12 +847,15 @@ static void world_check(void)
 	if (zfdb_gw_confirmed(gw) && !w.other && entry_stands(&w.k) != (gw->word == ZFDB_GW_ON))
 		wrong("a step is confirmed and the kernel has something else");
 	if (obj->state == ZFDB_HOLD && gw->err && !wish_beneath_is_sent(obj))
-		wrong("the row beneath waits for the pause of the refused put");
+		wrong("the row beneath waits for the pause of the refused entry");
 	if (obj->state == ZFDB_HOLD && !gw->wait && gw->word != ZFDB_GW_NONE && !gw->err &&
 	    gw->known != ZFDB_GW_UNKNOWN && !zfdb_gw_confirmed(gw))
 		wrong("a new word waits for the pause of the old one");
 	if (w.next_try && obj->state == ZFDB_HOLD && obj->next_try != w.next_try)
 		wrong("the row beneath changes the time of the next try");
+	if (gw->err && gw->word == ZFDB_GW_OFF && !gw->wait && !w.other &&
+	    obj->state == ZFDB_OUT && entry_stands(&w.k) && w.fib.what != ZFDB_BR_OWN)
+		wrong("a remote FIB is told that an entry goes whose delete is refused");
 	if (obj->last.outcome == ZFDB_BR_OWN_ENTRY && obj->state == ZFDB_SETTLED && obj->own.port)
 		wrong("a row is known on the VXLAN port, and the entry has its place");
 }
@@ -878,10 +893,9 @@ static void settle(void)
 		return wrong("it does not become quiet");
 	if (w.filters && !w.key.vlan)
 		return;
-	if (gw && gw->unasked)
+	if (gw && gw->unasked && !(w.refuses && gw->word == ZFDB_GW_OFF))
 		return wrong("a record that nobody asks for stays");
-	if (gw && !gw->wait && (gw->word == ZFDB_GW_OFF || !w.refuses) &&
-	    entry_stands(&w.k) != (gw->word == ZFDB_GW_ON))
+	if (gw && !gw->wait && !w.refuses && entry_stands(&w.k) != (gw->word == ZFDB_GW_ON))
 		return wrong("the entry is not as the last word wants it");
 	if (gw && !w.stranger && !entry_stands(&w.k) &&
 	    (w.beneath ? !row_as_wished(&w.k, &wish) : w.k.has))
