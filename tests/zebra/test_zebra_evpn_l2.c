@@ -3865,9 +3865,16 @@ static void device_row_set(const struct dplane_fdb_dev *dev)
 		row_new(ROW_DEVICE, ifp, dev->key.vni);
 }
 
+/* What was wished of the neighbors' rows since the last check */
+static char neigh_asked[256];
+
 static void neigh_row_set(const struct dplane_neigh_set *neigh)
 {
+	static const char *const wants[] = { "none", "kernel", "remote", "sync", "empty" };
 	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), neigh->key.ifindex);
+
+	snprintfrr(neigh_asked + strlen(neigh_asked), sizeof(neigh_asked) - strlen(neigh_asked),
+		   "%s%s", *neigh_asked ? ", " : "", wants[neigh->wish.want]);
 
 	if (neigh_has_row(&neigh->wish))
 		row_new(ROW_NEIGH, ifp, 0);
@@ -4580,6 +4587,47 @@ static void silent_host_rows(void)
 	check_bridge_asked("the peer has it before the read", "release, access");
 	shared_host(false, 0);
 	check_bridge_asked("the peer has it no more, the row is left to the kernel", "host");
+}
+
+static void check_neigh_asked(const char *what, const char *want)
+{
+	char name[160];
+
+	mac_rows_settle();
+	snprintfrr(name, sizeof(name), "silent neighbor, %s: %s", serves_again_name[serves_again],
+		   what);
+	check(name, neigh_asked, want);
+	neigh_asked[0] = '\0';
+}
+
+/* The host of a segment has an address, on the SVI: the row there is the peer's word too */
+static void silent_neighbor_rows(void)
+{
+	const struct ethaddr mac = host_mac(1);
+	struct ipaddr ip = { .ipa_type = IPADDR_V4 }, peer = { .ipa_type = IPADDR_V4 };
+
+	inet_pton(AF_INET, "10.1.0.1", &ip.ipaddr_v4);
+	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
+	ep_vlan();
+	ep_segment();
+	host_port = ep_es->zif->ifp;
+	host_reads_end(0);
+	mac_told(11, 1);
+	neigh_told(ep_svi, 1);
+	mac_rows_settle();
+	neigh_asked[0] = '\0';
+	zebra_rib_queue_evpn_rem_macip_add(101, bgpd_life(101), &mac, &ip,
+					   ZEBRA_MACIP_TYPE_SYNC_PATH, 0, 0, &peer, &ep_es->esi,
+					   &peer, bgpd_session());
+	queue_settle();
+	check_neigh_asked("a peer of the segment has the host too", "sync");
+	ep_serves_again();
+	check_neigh_asked("its row is left to the kernel", "kernel");
+	mac_told(11, 1);
+	neigh_told(ep_svi, 1);
+	host_reads_end(0);
+	check_bgpd_has("silent neighbor: the read brings it back", 101,
+		       "there: 02:00:00:00:01:01, 02:00:00:00:01:01 10.1.0.1");
 }
 
 /* The same for a host behind a tunnel: nobody else takes its row away */
@@ -5489,6 +5537,7 @@ int main(int argc, char **argv)
 	in_child("segment moves: ran to the end", ep_segment_move_rows);
 	for (serves_again = 0; serves_again < SERVES_AGAINS; serves_again++) {
 		in_child("silent host: ran to the end", silent_host_rows);
+		in_child("silent neighbor: ran to the end", silent_neighbor_rows);
 		in_child("remote host: ran to the end", remote_host_rows);
 	}
 	in_child("segment's port: ran to the end", segment_port_rows);

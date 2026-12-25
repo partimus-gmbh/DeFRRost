@@ -6427,6 +6427,7 @@ static struct ipaddr neigh_note(const struct nlmsghdr *h)
 		   ndm->ndm_state == NUD_NOARP	     ? "noarp"
 		   : ndm->ndm_state == NUD_REACHABLE ? "reachable"
 		   : ndm->ndm_state == NUD_STALE     ? "stale"
+		   : ndm->ndm_state == NUD_PROBE     ? "probe"
 						     : "?",
 		   ndm->ndm_flags & NTF_EXT_LEARNED ? " learned" : "",
 		   tb[NDA_EXT_FLAGS] ? " synced" : "",
@@ -6507,6 +6508,7 @@ static void neigh_messages(void)
 					    .mac = neigh_mac(0xa) };
 	const struct zneigh_wish sync = { .want = ZNEIGH_WANT_SYNC, .mac = neigh_mac(0xa) };
 	const struct zneigh_wish none = {}, kernel = { .want = ZNEIGH_WANT_KERNEL };
+	const struct zneigh_wish asked = { .want = ZNEIGH_WANT_KERNEL, .ask = true };
 	const struct {
 		const struct zneigh_wish *wish;
 		const char *address;
@@ -6585,6 +6587,11 @@ static void neigh_messages(void)
 		  "10.0.0.8",
 		  { NEIGH_SYNCED(NUD_DELAY, 0xb), { 0 } },
 		  "look 10.0.0.8, put 10.0.0.8 b stale",
+		  ZFDB_DEV_LEFT },
+		{ &asked,
+		  "10.0.0.8",
+		  { NEIGH_SYNCED(NUD_REACHABLE, 0xb), { 0 } },
+		  "look 10.0.0.8, put 10.0.0.8 b probe",
 		  ZFDB_DEV_LEFT },
 		{ &none,
 		  "10.0.0.8",

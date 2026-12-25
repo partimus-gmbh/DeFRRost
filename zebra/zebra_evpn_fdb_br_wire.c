@@ -288,7 +288,7 @@ static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_b
 	if (speakers.l2) {
 		send->service = speakers.l2->service;
 		facts.l2 = claim_mac(speakers.l2, key, br_if);
-		facts.l2.ended = zfdb_br_host_ended(obj, send->service);
+		facts.l2.known = zfdb_br_known_here(obj, send->service);
 		facts.l2.reads = zfdb_read_open(br_if);
 	}
 	if (speakers.l3)

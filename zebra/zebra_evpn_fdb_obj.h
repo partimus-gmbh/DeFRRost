@@ -349,6 +349,18 @@ extern unsigned int zfdb_table_open(struct zfdb_table *table, ifindex_t ifindex,
 
 /* ---- for the kinds ---- */
 
+/*
+ * Whether zebra knows what became of a row since the L2 instance began to serve
+ * as it does now (struct zebra_evpn.service): it has wished one in this service.
+ * wished is that of the last wish, 0 for none: no instance serves with it. As
+ * long as it does not know, neither a peer's route nor what zebra wrote before
+ * decides over the host here.
+ */
+static inline bool zfdb_row_known(uint32_t wished, uint32_t service)
+{
+	return wished == service;
+}
+
 extern void zfdb_table_setup(struct zfdb_table *table, const struct zfdb_kind *kind,
 			     const struct zfdb_calls *calls, void *arg);
 extern struct zfdb_entry *zfdb_table_entry(struct zfdb_table *table, const struct zfdb_key *key);
