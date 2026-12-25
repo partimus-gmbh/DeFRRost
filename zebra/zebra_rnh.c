@@ -1136,6 +1136,15 @@ static void zebra_rnh_process_pseudowires(vrf_id_t vrfid, struct rnh *rnh)
  * take appropriate action; this involves notifying any clients and/or
  * scheduling dependent static routes for processing.
  */
+/* Everybody who is on the registration hears what it has: the client, or the pseudowires */
+static void rnh_tell(struct zebra_vrf *zvrf, afi_t afi, struct route_node *nrn, struct rnh *rnh)
+{
+	const struct prefix *resolving = rnh->state ? &rnh->resolved_route : NULL;
+
+	zebra_rnh_notify_protocol_clients(zvrf, afi, nrn, rnh, resolving, rnh->state);
+	zebra_rnh_process_pseudowires(zvrf->vrf->vrf_id, rnh);
+}
+
 static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 					 int force, struct route_node *nrn,
 					 struct rnh *rnh,
@@ -1187,14 +1196,7 @@ static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 			zebra_rnh_notify_protocol_clients(zvrf, afi, nrn, &rnh_empty, resolving,
 							  NULL);
 		}
-		/* NOTE: Use the "copy" of resolving route stored in 'rnh' i.e.,
-		 * rnh->state.
-		 */
-		/* Notify registered protocol clients. */
-		zebra_rnh_notify_protocol_clients(zvrf, afi, nrn, rnh, resolving, rnh->state);
-
-		/* Process pseudowires attached to this nexthop */
-		zebra_rnh_process_pseudowires(zvrf->vrf->vrf_id, rnh);
+		rnh_tell(zvrf, afi, nrn, rnh);
 	}
 }
 
@@ -1242,8 +1244,7 @@ static void zebra_rnh_evaluate_one(struct zebra_vrf *zvrf, afi_t afi, int force,
 	}
 	rnh_silent_end(rnh);
 	if (step == ZEBRA_RNH_LOOK_REPEAT)
-		zebra_rnh_notify_protocol_clients(zvrf, afi, nrn, rnh, &rnh->resolved_route,
-						  rnh->state);
+		rnh_tell(zvrf, afi, nrn, rnh);
 	else if (step != ZEBRA_RNH_LOOK_NOTHING)
 		zebra_rnh_eval_nexthop_entry(zvrf, afi, step == ZEBRA_RNH_LOOK_TELL, nrn, rnh, prn,
 					     re);
