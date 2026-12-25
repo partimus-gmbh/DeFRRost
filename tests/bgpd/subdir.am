@@ -1542,6 +1542,15 @@ tests_bgpd_test_bgp_evpn_nlri_label_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_nlri_label_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_nlri_label_SOURCES = tests/bgpd/test_bgp_evpn_nlri_label.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_nlri_label.py
+# immutable bindings of an address: every set of paths and every sequence of two events
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_binding
+endif
+tests_bgpd_test_bgp_evpn_binding_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_binding_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_binding_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_binding_SOURCES = tests/bgpd/test_bgp_evpn_binding.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_binding.py
 # the route of a host of this node beside a peer's: every state and sequence
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_own
