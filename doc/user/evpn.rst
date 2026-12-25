@@ -3847,6 +3847,24 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    Display one MAC address of a VNI. ``forwardingVtep`` is the node that the
    frames for a MAC of a single-active Ethernet segment go to.
 
+   ``bgpRoute`` is the route that BGP selected for the MAC, whatever IP address it
+   has: the ``vtep`` that sent it, its Ethernet segment ``esi`` if it has one, and
+   its sequence number ``mmSeqNum``. It is not there if no other node has the MAC.
+   zebra keeps the route also while something else on this node has the MAC. Then
+   ``inForce`` is false, and ``reason`` says why:
+
+   - ``host``: a host with the MAC is at a port of this node, and it was heard later
+     than the route's. When the host is gone the route is in force at once.
+   - ``ownMac``: the MAC is one of this node's own, for example that of a gateway
+     set.
+   - ``staticOnSegment``: the other node has the MAC as a static one, on an
+     Ethernet segment that this node is on too. It says nothing about the host
+     here.
+   - ``segmentNotReady``: the route is of an Ethernet segment of this node that
+     BGP has not taken up yet.
+   - ``waiting``: nobody has the MAC, and the route is in force when BGP says it
+     again, for example after a restart of bgpd.
+
    A MAC behind the network has two entries in the kernel, one in the bridge
    and one in the VXLAN device, which names the VTEP or the nexthop group of an
    Ethernet segment. ``vxlanRow`` says what became of the device's, and

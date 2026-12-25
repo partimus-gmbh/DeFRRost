@@ -176,6 +176,12 @@ struct zebra_mac {
 	time_t uptime;
 
 	/*
+	 * bgpd has a path of this node for it. bgpd's path ends by zebra's word
+	 * alone, and the flags above may have changed since it was told.
+	 */
+	bool told;
+
+	/*
 	 * A router MAC: the session that said it last (rib_session_is_stale()).
 	 * A MAC of an L2VNI has no mark, the routes kept for it are what bgpd
 	 * said (zebra_evpn_rcv_names()).
@@ -249,13 +255,6 @@ void zebra_evpn_mac_stop_hold_timer(struct zebra_mac *mac);
  * row follows if the MAC was or is reached by that device.
  */
 void zebra_evpn_mac_fwd_changed(struct zebra_mac *mac);
-
-static inline void zebra_evpn_mac_clear_sync_info(struct zebra_mac *mac)
-{
-	UNSET_FLAG(mac->flags, ZEBRA_MAC_ALL_PEER_FLAGS);
-	zebra_evpn_mac_stop_hold_timer(mac);
-	zebra_evpn_mac_fwd_changed(mac);
-}
 
 static inline bool zebra_evpn_mac_in_use(struct zebra_mac *mac)
 {
@@ -336,9 +335,9 @@ void zebra_evpn_mac_del_all(struct zebra_evpn *zevi, int uninstall, int upd_clie
  * sent for a MAC the freeze holds (zebra_evpn_mac_frozen()): no caller
  * can advertise a frozen duplicate.
  */
-int zebra_evpn_mac_send_add_to_client(const struct zebra_mac *mac);
-/* Take the local MAC mac from BGP. */
-int zebra_evpn_mac_send_del_to_client(const struct zebra_mac *mac, bool force);
+int zebra_evpn_mac_send_add_to_client(struct zebra_mac *mac);
+/* Take the local MAC mac from BGP, if BGP was told of it */
+int zebra_evpn_mac_send_del_to_client(struct zebra_mac *mac);
 void zebra_evpn_send_mac_list_to_client(struct zebra_evpn *zevi);
 struct zebra_mac *zebra_evpn_proc_sync_mac_update(struct zebra_evpn *zevi,
 						  const struct ethaddr *macaddr,
