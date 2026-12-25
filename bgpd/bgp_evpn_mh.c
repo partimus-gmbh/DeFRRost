@@ -4142,7 +4142,7 @@ static void bgp_evpn_es_vrf_show_members(json_object *json, const char *key,
 	json_object_object_add(json, key, json_vteps);
 }
 
-/* Of a single-active ES: for each node that reports hosts the one that frames go to. */
+/* Of a single-active ES: the ways its hosts go, with the gateway each has now. */
 static void bgp_evpn_es_vrf_show_forwarders(json_object *json, const struct bgp_evpn_es_vrf *es_vrf)
 {
 	json_object *json_fwds = json_object_new_array();
@@ -4154,8 +4154,10 @@ static void bgp_evpn_es_vrf_show_forwarders(json_object *json, const struct bgp_
 	for (ALL_LIST_ELEMENTS_RO(es_vrf->fwd_list, node, fwd)) {
 		es_vtep = bgp_evpn_es_vtep_find(es_vrf->es, fwd->way.to);
 		json_fwd = json_object_new_object();
-		json_object_string_addf(json_fwd, "reporter", "%pIA", &fwd->way.to);
-		json_object_boolean_add(json_fwd, "reporterActive", es_vtep && es_vtep->active);
+		json_object_string_addf(json_fwd, "to", "%pIA", &fwd->way.to);
+		json_object_boolean_add(json_fwd, "toActive", es_vtep && es_vtep->active);
+		if (!IS_IPADDR_NONE(&fwd->way.then))
+			json_object_string_addf(json_fwd, "then", "%pIA", &fwd->way.then);
 		if (!IS_IPADDR_NONE(&fwd->member))
 			json_object_string_addf(json_fwd, "ipv4Gateway", "%pIA", &fwd->member);
 		if (!IS_IPADDR_NONE(&fwd->v6_member))
@@ -4981,9 +4983,124 @@ static char *bgp_evpn_es_evi_vteps_str(char *vtep_str,
 	return vtep_str;
 }
 
+/* Why the word of an EVI names the nodes it names (lib/evpn_es_forward.h). */
+enum es_evi_reason {
+	ES_EVI_BY_REPORTER,
+	ES_EVI_BY_PRIMARY,
+	ES_EVI_BY_LOWEST_PRIMARY,
+	ES_EVI_BY_BACKUP,
+	ES_EVI_MIXED_FAMILIES,
+};
+
+static enum es_evi_reason bgp_evpn_es_evi_reason(const struct bgp_evpn_es_evi *es_evi,
+						 const struct evpn_es_word *word,
+						 unsigned int *primaries)
+{
+	const struct bgp_evpn_es_evi_vtep *evi_vtep;
+	const struct bgp_evpn_es_vtep *es_vtep;
+	const struct listnode *node;
+	bool v4 = false, v6 = false;
+
+	*primaries = 0;
+	for (ALL_LIST_ELEMENTS_RO(es_evi->es_evi_vtep_list, node, evi_vtep))
+		*primaries += evi_vtep->active && evi_vtep->said.p;
+	for (ALL_LIST_ELEMENTS_RO(es_evi->es->es_vtep_list, node, es_vtep)) {
+		v4 |= es_vtep->active && IS_IPADDR_V4(&es_vtep->vtep_ip);
+		v6 |= es_vtep->active && IS_IPADDR_V6(&es_vtep->vtep_ip);
+	}
+	if (word && !IS_IPADDR_NONE(&word->first))
+		return *primaries > 1 ? ES_EVI_BY_LOWEST_PRIMARY : ES_EVI_BY_PRIMARY;
+	if (word && !IS_IPADDR_NONE(&word->second))
+		return ES_EVI_BY_BACKUP;
+	return v4 && v6 ? ES_EVI_MIXED_FAMILIES : ES_EVI_BY_REPORTER;
+}
+
+/* Which node the frames for the hosts of the EVI go to, in a single-active segment. */
+static void bgp_evpn_es_evi_show_forwarding(struct vty *vty, const struct bgp_evpn_es_evi *es_evi,
+					    json_object *json)
+{
+	static const char *const reasons[] = {
+		[ES_EVI_BY_REPORTER] = "reporter",
+		[ES_EVI_BY_PRIMARY] = "primary",
+		[ES_EVI_BY_LOWEST_PRIMARY] = "lowest-primary",
+		[ES_EVI_BY_BACKUP] = "backup",
+		[ES_EVI_MIXED_FAMILIES] = "mixed-families",
+	};
+	const struct evpn_es_word *word = bgp_evpn_es_word_kept(es_evi->vpn, &es_evi->es->esi);
+	unsigned int primaries;
+	enum es_evi_reason reason = bgp_evpn_es_evi_reason(es_evi, word, &primaries);
+	json_object *json_fwd;
+
+	if (!bgp_evpn_es_is_single_active(es_evi->es))
+		return;
+	if (json) {
+		json_fwd = json_object_new_object();
+		if (word && !IS_IPADDR_NONE(&word->first))
+			json_object_string_addf(json_fwd, "first", "%pIA", &word->first);
+		if (word && !IS_IPADDR_NONE(&word->second))
+			json_object_string_addf(json_fwd, "second", "%pIA", &word->second);
+		json_object_string_add(json_fwd, "reason", reasons[reason]);
+		json_object_object_add(json, "forwarding", json_fwd);
+		return;
+	}
+	vty_out(vty, " Forwards: ");
+	switch (reason) {
+	case ES_EVI_BY_REPORTER:
+		vty_out(vty, "the node that reports a host (nobody says it is primary)");
+		break;
+	case ES_EVI_BY_PRIMARY:
+		vty_out(vty, "%pIA (says it is primary)", &word->first);
+		break;
+	case ES_EVI_BY_LOWEST_PRIMARY:
+		vty_out(vty, "%pIA (lowest of %u that say they are primary)", &word->first,
+			primaries);
+		break;
+	case ES_EVI_BY_BACKUP:
+		vty_out(vty,
+			"%pIA (says it is backup), but a node without L2 attributes keeps its own hosts",
+			&word->second);
+		break;
+	case ES_EVI_MIXED_FAMILIES:
+		vty_out(vty,
+			"the node that reports a host (the nodes have IPv4 and IPv6 addresses)");
+		break;
+	}
+	if (word && !IS_IPADDR_NONE(&word->first) && !IS_IPADDR_NONE(&word->second))
+		vty_out(vty, ", then %pIA (says it is backup)", &word->second);
+	vty_out(vty, "\n");
+}
+
+/* What a node says in the L2 attributes of its A-D per EVI route. */
+static void bgp_evpn_es_evi_show_said(struct vty *vty, const struct bgp_evpn_es_evi *es_evi)
+{
+	const struct bgp_evpn_es_evi_vtep *evi_vtep;
+	const struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es_evi->es_evi_vtep_list, node, evi_vtep)) {
+		vty_out(vty, "   %pIA: ", &evi_vtep->vtep_ip);
+		switch (evi_vtep->said.l2) {
+		case EVPN_HO_L2_NONE:
+			vty_out(vty, "no L2 attributes\n");
+			break;
+		case EVPN_HO_L2_ONE:
+			vty_out(vty, "primary %s, backup %s\n", evi_vtep->said.p ? "yes" : "no",
+				evi_vtep->said.b ? "yes" : "no");
+			break;
+		case EVPN_HO_L2_SEVERAL:
+			vty_out(vty, "several L2 attributes that differ, none counts\n");
+			break;
+		}
+	}
+}
+
 static void bgp_evpn_es_evi_json_vtep_fill(json_object *json_vteps,
 		struct bgp_evpn_es_evi_vtep *evi_vtep)
 {
+	static const char *const l2_names[] = {
+		[EVPN_HO_L2_NONE] = "none",
+		[EVPN_HO_L2_ONE] = "one",
+		[EVPN_HO_L2_SEVERAL] = "several",
+	};
 	json_object *json_vtep_entry;
 	json_object *json_flags;
 
@@ -5000,6 +5117,9 @@ static void bgp_evpn_es_evi_json_vtep_fill(json_object *json_vteps,
 		json_object_object_add(json_vtep_entry,
 				"flags", json_flags);
 	}
+	json_object_string_add(json_vtep_entry, "layer2Attributes", l2_names[evi_vtep->said.l2]);
+	json_object_boolean_add(json_vtep_entry, "primary", evi_vtep->said.p);
+	json_object_boolean_add(json_vtep_entry, "backup", evi_vtep->said.b);
 
 	json_object_array_add(json_vteps,
 			json_vtep_entry);
@@ -5071,6 +5191,7 @@ static void bgp_evpn_es_evi_show_entry_detail(struct vty *vty,
 
 		/* Add the "brief" info first */
 		bgp_evpn_es_evi_show_entry(vty, es_evi, json);
+		bgp_evpn_es_evi_show_forwarding(vty, es_evi, json);
 		if (es_evi->es_frag)
 			bgp_evpn_rd_json(json, "esFragmentRd", "esFragmentRdNone",
 					 bgp_evpn_es_frag_rd(es_evi->es_frag), mode,
@@ -5108,6 +5229,8 @@ static void bgp_evpn_es_evi_show_entry_detail(struct vty *vty,
 				? "es-vtep-mismatch"
 				: "-");
 		vty_out(vty, " VTEPs: %s\n", vtep_str);
+		bgp_evpn_es_evi_show_forwarding(vty, es_evi, NULL);
+		bgp_evpn_es_evi_show_said(vty, es_evi);
 		vty_out(vty, "\n");
 	}
 }
