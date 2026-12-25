@@ -5011,12 +5011,15 @@ static bool rib_route_went_with_device(struct nhg_walk *walk, const struct route
 	       !zebra_nhg_kernel_keeps_route(walk, re->nhe, re->dplane_sequence);
 }
 
+/* The last walk that looked for routes with a nexthop whose device came. */
+static uint64_t ways_walked_at;
+
 /* A nexthop of the entry was not to be reached, and may be now: rib_process() says */
 static bool rib_route_may_find_way(struct nhg_walk *walk, const struct route_entry *re)
 {
 	return CHECK_FLAG(re->status, ROUTE_ENTRY_NO_WAY) &&
 	       !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) &&
-	       zebra_nhg_way_may_be_back(walk, re->nhe);
+	       zebra_nhg_way_may_be_back(walk, re->nhe, ways_walked_at);
 }
 
 /* The entry is not in the kernel nor on its way there, and has a device to go over */
@@ -5222,6 +5225,8 @@ static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_upd
 	if (event == RIB_UPDATE_INTERFACE_DOWN ||
 	    event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED)
 		own_routes_walked_at = zebra_router_get_next_sequence();
+	if (event == RIB_UPDATE_KERNEL)
+		ways_walked_at = zebra_router_get_next_sequence();
 }
 
 void rib_update_handle_vrf_all(enum rib_update_event event, int rtype)
