@@ -298,7 +298,7 @@ def test_renamed(tgen, role):
         if role in ("vlan-bridge", "single"):
             # the SVI finds its VNI by the VLAN of the bridge
             run(pe1, "ip link set vlan40 down")
-            expect(tgen, lambda: l3vni(pe1, "Down", "None", names["single"]), "down")
+            expect(tgen, lambda: l3vni(pe1, "Down", "vlan40", names["single"]), "down")
             run(pe1, "ip link set vlan40 up")
             expect(tgen, right(tgen, names), "up again")
     finally:

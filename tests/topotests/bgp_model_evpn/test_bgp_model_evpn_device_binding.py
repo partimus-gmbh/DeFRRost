@@ -376,8 +376,9 @@ def test_l3vni_svi_moves_to_another_vrf(tgen):
 
 
 def test_anycast_mac_stays_with_another_macvlan(tgen):
-    """Two MAC-VLANs on br4001, v1 up last: its MAC is the router MAC. v1
-    goes down while v0 stays up: v0's MAC is the router MAC, not the SVI's."""
+    """Two MAC-VLANs on br4001, v1 up last: the MAC of v0, the lower interface
+    index, stays the router MAC, as after a restart of zebra. v0 goes down while
+    v1 stays up: v1's MAC is the router MAC, not the SVI's. v0 up again: v0's."""
     r1 = tgen.gears["r1"]
     for name, mac in (("br4001-v0", MAC_V0), ("br4001-v1", MAC_V1)):
         r1.cmd_raises(
@@ -386,7 +387,13 @@ def test_anycast_mac_stays_with_another_macvlan(tgen):
         )
         r1.cmd_raises("ip link set %s master RED" % name)
         r1.cmd_raises("ip link set %s up" % name)
-        expect(lambda mac=mac: check_l3vni(r1, routerMac=mac), "router MAC %s" % mac)
+        expect(lambda: check_l3vni(r1, routerMac=MAC_V0), "router MAC v0")
+    kernel_marker(r1, "markv1")
+    assert check_l3vni(r1, state="Up", routerMac=MAC_V0) is None, l3vni(r1)
+    r1.cmd_raises("ip link set br4001-v0 down")
+    expect(lambda: check_l3vni(r1, state="Up", routerMac=MAC_V1), "router MAC v1")
+    r1.cmd_raises("ip link set br4001-v0 up")
+    expect(lambda: check_l3vni(r1, state="Up", routerMac=MAC_V0), "router MAC v0")
     r1.cmd_raises("ip link set br4001-v1 down")
     expect(lambda: check_l3vni(r1, state="Up", routerMac=MAC_V0), "router MAC v0")
 
@@ -1116,10 +1123,10 @@ def test_detached_device_takes_the_l3vni_down(tgen):
     )
 
 
-def test_device_moved_to_a_bridge_without_svi(tgen):
-    """br4001c in RED stays down, so it is no SVI. vxlan4001 moves from
-    br4001 to br4001c in one command: zebra sends bgpd an L3VNI delete and
-    has the L3VNI down for no-svi. Back in br4001: up again."""
+def test_device_moved_to_a_bridge_that_is_down(tgen):
+    """br4001c in RED stays down. vxlan4001 moves from br4001 to br4001c in
+    one command: zebra sends bgpd an L3VNI delete and has the L3VNI down for
+    svi-down, the SVI is br4001c. Back in br4001: up again."""
     r1 = tgen.gears["r1"]
     r1.cmd_raises("ip link add br4001c type bridge")
     r1.cmd_raises("ip link set br4001c master RED")
@@ -1130,9 +1137,13 @@ def test_device_moved_to_a_bridge_without_svi(tgen):
     try:
         expect(
             lambda: check_l3vni(
-                r1, state="Down", downReason="no-svi", bridge="br4001c", sviIntf="None"
+                r1,
+                state="Down",
+                downReason="svi-down",
+                bridge="br4001c",
+                sviIntf="br4001c",
             ),
-            "L3VNI down for no-svi",
+            "L3VNI down for svi-down",
         )
         expect(
             lambda: None if l3vni_counts(r1)[1] > deletes else "no L3VNI delete",
@@ -1346,7 +1357,8 @@ def test_survivor_with_its_link_in_another_namespace(tgen):
     link stays in r2's), in br4001b of RED: 4001 is ambiguous with
     vxlan4001. vxlan4001 deleted: vxfor is left alone, but a device whose
     link is in another namespace binds no VNI, as when the L3VNI is
-    declared over it or zebra builds its VNIs: 4001 has no device.
+    declared over it or zebra builds its VNIs: 4001 has no device, and
+    link-other-namespace is the reason.
     Restored: vxfor deleted, vxlan4001 made again in br4001."""
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
@@ -1374,7 +1386,7 @@ def test_survivor_with_its_link_in_another_namespace(tgen):
                 r1,
                 state="Down",
                 vxlanIntf="None",
-                downReason="no-vxlan-device",
+                downReason="link-other-namespace",
                 ambiguousVxlanIntfs=None,
             )
             is None

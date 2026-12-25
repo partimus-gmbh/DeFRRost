@@ -259,15 +259,10 @@ extern int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if);
 extern int zebra_vxlan_svi_down(struct interface *ifp,
 				struct interface *link_if);
 /*
- * An SVI moves to another VRF (if_handle_vrf_change()): the L3VNI it serves
- * is up only while its SVI is in its VRF, the L2VNI it serves has the SVI's
- * VRF as its tenant. zebra_vxlan_svi_l3vni_up() before the move,
- * zebra_vxlan_svi_vrf_changed() with that after it.
+ * An SVI has moved to another VRF (if_handle_vrf_change()): the L2VNI it serves
+ * has the SVI's VRF as its tenant. An L3VNI has its look (zevpn_touched()).
  */
-extern bool zebra_vxlan_svi_l3vni_up(struct interface *svi);
-extern void zebra_vxlan_svi_vrf_changed(struct interface *svi, bool was_up);
-/* A MAC-VLAN moves to another VRF: it gives an L3VNI's MAC only in its SVI's. */
-extern void zebra_vxlan_macvlan_vrf_changed(struct interface *ifp);
+extern void zebra_vxlan_svi_vrf_changed(struct interface *svi);
 extern int zebra_vxlan_local_mac_add_update(struct interface *ifp,
 					    struct interface *br_if,
 					    struct ethaddr *mac, vlanid_t vid,
@@ -321,8 +316,6 @@ extern int zebra_vxlan_clear_dup_detect_vni_all(struct zebra_vrf *zvrf);
 extern int zebra_vxlan_clear_dup_detect_vni(struct zebra_vrf *zvrf, vni_t vni);
 
 extern void zebra_evpn_init(void);
-extern void zebra_vxlan_macvlan_up(struct interface *ifp);
-extern void zebra_vxlan_macvlan_down(struct interface *ifp);
 extern int vni_list_cmp(void *p1, void *p2);
 extern void zebra_vlan_dplane_result(struct zebra_dplane_ctx *ctx);
 extern void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx);

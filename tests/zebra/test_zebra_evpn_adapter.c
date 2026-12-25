@@ -56,6 +56,7 @@
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_evpn_fdb_answer.h"
+#include "tests/zebra/test_evpn_l3_place.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -567,6 +568,8 @@ static void advertise_subnet(struct zebra_evpn *zevpn, struct interface *svi)
 
 static void device_end(void)
 {
+	struct zebra_vxlan_vni left = { .vni = 7205, .access_vlan = 25 };
+	struct hash *map;
 	struct interface *br, *vx, *svi;
 	uint32_t vnidel, prefixdel;
 
@@ -603,7 +606,9 @@ static void device_end(void)
 	svd_carry(vx, 7205, 25);
 	bind_to(zebra_evpn_add(7204), vx);
 	bind_to(zebra_evpn_add(7205), vx);
-	zebra_vxlan_if_vni_del(vx, 7204);
+	map = zebra_vxlan_vni_table_create();
+	(void)hash_get(map, &left, zebra_vxlan_vni_alloc);
+	zebra_vxlan_if_vni_table_add_update(vx, map);
 	check("device: a VNI removed from a single VXLAN device ends its instance, the other VNI's stays",
 	      !zebra_evpn_lookup(7204) && zebra_evpn_lookup(7205) &&
 		      zebra_evpn_lookup(7205)->binding->vxlan_if == vx);
@@ -1403,7 +1408,7 @@ static void free_walk(void)
 	l3vx = vxlan_new(7211, 0, NULL);
 	/* an instance bound to its device, as one is that is held or live */
 	zl3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 }, 7211);
-	zevpn_set_vxlan(zl3vni->binding, l3vx);
+	l3_on_vxlan(zl3vni, l3vx);
 
 	/* the pointers' values only, if_delete() clears them */
 	gone = svi;

@@ -81,6 +81,20 @@ static void decide_link(struct zevpn_ep *ep, const struct zevpn_ep_facts *f,
 	}
 }
 
+static void chain_add(struct zevpn_ep_chain *chain, ifindex_t ifindex)
+{
+	assert(chain->count < array_size(chain->at));
+	chain->at[chain->count++] = ifindex;
+}
+
+bool zevpn_ep_chain_has(const struct zevpn_ep_chain *chain, ifindex_t ifindex)
+{
+	for (unsigned int i = 0; i < chain->count; i++)
+		if (chain->at[i] == ifindex)
+			return true;
+	return false;
+}
+
 /*
  * The live record of the master that record is attached to, NULL if it is
  * not the device the attachment was made to: one that ended, or another
@@ -125,6 +139,8 @@ static void decide_vrf(struct zevpn_ep *ep, const struct zevpn_ep_facts *f)
 		ep->vrf = VRF_DEFAULT;
 		return;
 	}
+	if (ep->link)
+		chain_add(&ep->chain, ep->link);
 	if (ep->link_state != ZEVPN_EP_LINK_FOUND)
 		return;
 
@@ -142,6 +158,7 @@ static void decide_vrf(struct zevpn_ep *ep, const struct zevpn_ep_facts *f)
 		}
 		if (masters == ZEVPN_EP_MASTERS_MAX)
 			return;
+		chain_add(&ep->chain, at->attachment.master);
 		at = master_of(f, at);
 	}
 }

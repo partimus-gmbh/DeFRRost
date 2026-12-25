@@ -4080,15 +4080,21 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    down the reason (JSON key ``downReason``, also in ``show evpn vni``):
    ``evpn-disabled``, ``transport-disabled`` (the domain's VXLAN transport
    is disabled), ``no-vrf`` (no VRF of the name is active, or its ID leads to
-   another one), ``no-vxlan-device``, ``ambiguous``,
-   ``vxlan-device-down``, ``no-bridge`` (the VXLAN device is no port of a
-   bridge), ``vlan-blocked`` (the kernel blocks the VNI's VLAN on the VXLAN
+   another one), ``ambiguous``, ``no-vxlan-device``,
+   ``link-other-namespace`` (the lower link of the VXLAN device is in another
+   network namespace), ``vxlan-device-down``, ``no-bridge`` (the VXLAN device is
+   no port of a bridge), ``vlan-blocked`` (the kernel blocks the VNI's VLAN on the VXLAN
    device's port, as with spanning tree per VLAN: it stays down until the
-   kernel forwards the VLAN again), ``no-svi`` (no SVI up on the device's
-   bridge and VLAN),
-   ``svi-down``, ``vrf-mismatch`` (the SVI is in another VRF) or
+   kernel forwards the VLAN again), ``no-vlan`` (the bridge filters by VLAN and
+   the device has none for the VNI, or a single VXLAN device is in a bridge
+   that does not filter: no frame leaves it), ``no-svi`` (no SVI on the
+   device's bridge and VLAN), ``svi-down``, ``vrf-mismatch`` (the SVI is in
+   another VRF) or
    ``bridge-unsettled`` (the VXLAN device was bound while its last message
-   names a bridge that zebra does not know yet, or did not take yet).
+   names a bridge that zebra does not know yet, or did not take yet). It is the
+   first of these that applies, in this order. Of several SVIs in the VLAN the
+   L3VNI has one that is up in its VRF, of several MAC-VLANs on that one that
+   is up, each time the one with the lowest interface index.
 
    A VNI that two or more VXLAN devices carry (Linux allows this on
    different UDP ports) is bound to none of them: zebra takes it down as if
