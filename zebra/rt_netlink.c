@@ -428,19 +428,18 @@ parse_encap_seg6local(struct rtattr *tb,
 {
 	struct rtattr *tb_encap[SEG6_LOCAL_MAX + 1] = {};
 	enum seg6local_action_t act = ZEBRA_SEG6_LOCAL_ACTION_UNSPEC;
+	struct ipaddr addr;
 
 	netlink_parse_rtattr_nested(tb_encap, SEG6_LOCAL_MAX, tb);
 
 	if (tb_encap[SEG6_LOCAL_ACTION])
 		act = *(uint32_t *)RTA_DATA(tb_encap[SEG6_LOCAL_ACTION]);
 
-	if (tb_encap[SEG6_LOCAL_NH4])
-		ctx->nh4 = *(struct in_addr *)RTA_DATA(
-				tb_encap[SEG6_LOCAL_NH4]);
+	if (netlink_attr_ipaddr(tb_encap[SEG6_LOCAL_NH4], AF_INET, &addr))
+		ctx->nh4 = addr.ipaddr_v4;
 
-	if (tb_encap[SEG6_LOCAL_NH6])
-		ctx->nh6 = *(struct in6_addr *)RTA_DATA(
-				tb_encap[SEG6_LOCAL_NH6]);
+	if (netlink_attr_ipaddr(tb_encap[SEG6_LOCAL_NH6], AF_INET6, &addr))
+		ctx->nh6 = addr.ipaddr_v6;
 
 	if (tb_encap[SEG6_LOCAL_OIF])
 		ctx->ifindex = *(uint32_t *)RTA_DATA(tb_encap[SEG6_LOCAL_OIF]);
@@ -466,6 +465,7 @@ static int parse_encap_seg6(struct rtattr *tb, struct in6_addr *segs,
 {
 	struct rtattr *tb_encap[SEG6_IPTUNNEL_MAX + 1] = {};
 	struct seg6_iptunnel_encap *ipt = NULL;
+	struct ipaddr addr;
 	int i, ind_seg6;
 
 	netlink_parse_rtattr_nested(tb_encap, SEG6_IPTUNNEL_MAX, tb);
@@ -492,12 +492,9 @@ static int parse_encap_seg6(struct rtattr *tb, struct in6_addr *segs,
 			break;
 		}
 
-		if (tb_encap[SEG6_IPTUNNEL_SRC]) {
-			memcpy(encap_source, RTA_DATA(tb_encap[SEG6_IPTUNNEL_SRC]),
-			       sizeof(struct in6_addr));
-		} else {
-			memset(encap_source, 0, sizeof(struct in6_addr));
-		}
+		/* all zero if there is none */
+		netlink_attr_ipaddr(tb_encap[SEG6_IPTUNNEL_SRC], AF_INET6, &addr);
+		*encap_source = addr.ipaddr_v6;
 
 		ind_seg6 = ipt->srh[0].first_segment;
 		if (ind_seg6 >= SRV6_MAX_SIDS) {
@@ -786,7 +783,7 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, struct rtattr **tb
 	route_tag_t tag = 0;
 	uint32_t nhg_id = 0;
 	void *dest = NULL;
-	struct ipaddr gate;
+	struct ipaddr of_prefix, gate;
 	void *prefsrc = NULL; /* IPv4 preferred source host address */
 	int prefsrc_len;
 	void *src = NULL;     /* IPv6 srcdest   source prefix */
@@ -875,6 +872,13 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, struct rtattr **tb
 	}
 	if (tb[RTA_OIF])
 		index = *(int *)RTA_DATA(tb[RTA_OIF]);
+
+	if ((tb[RTA_DST] && !netlink_attr_ipaddr(tb[RTA_DST], rtm->rtm_family, &of_prefix)) ||
+	    (tb[RTA_SRC] && !netlink_attr_ipaddr(tb[RTA_SRC], rtm->rtm_family, &of_prefix))) {
+		if (IS_ZEBRA_DEBUG_KERNEL)
+			zlog_debug("%s: a prefix of a route is no address of its family", __func__);
+		return 0;
+	}
 
 	if (tb[RTA_DST])
 		dest = RTA_DATA(tb[RTA_DST]);
@@ -1213,6 +1217,8 @@ static struct mcast_route_data *mroute = NULL;
 
 static int netlink_route_change_read_multicast(struct nlmsghdr *h, int startup, void *arg)
 {
+	struct ipaddr addr;
+	int family;
 	int len;
 	struct rtmsg *rtm;
 	struct rtattr *tb[RTA_MAX + 1];
@@ -1244,23 +1250,11 @@ static int netlink_route_change_read_multicast(struct nlmsghdr *h, int startup, 
 	if (tb[RTA_IIF])
 		iif = *(int *)RTA_DATA(tb[RTA_IIF]);
 
-	if (tb[RTA_SRC]) {
-		if (rtm->rtm_family == RTNL_FAMILY_IPMR)
-			m->src.ipaddr_v4 =
-				*(struct in_addr *)RTA_DATA(tb[RTA_SRC]);
-		else
-			m->src.ipaddr_v6 =
-				*(struct in6_addr *)RTA_DATA(tb[RTA_SRC]);
-	}
-
-	if (tb[RTA_DST]) {
-		if (rtm->rtm_family == RTNL_FAMILY_IPMR)
-			m->grp.ipaddr_v4 =
-				*(struct in_addr *)RTA_DATA(tb[RTA_DST]);
-		else
-			m->grp.ipaddr_v6 =
-				*(struct in6_addr *)RTA_DATA(tb[RTA_DST]);
-	}
+	family = rtm->rtm_family == RTNL_FAMILY_IPMR ? AF_INET : AF_INET6;
+	if (netlink_attr_ipaddr(tb[RTA_SRC], family, &addr))
+		m->src.ip = addr.ip;
+	if (netlink_attr_ipaddr(tb[RTA_DST], family, &addr))
+		m->grp.ip = addr.ip;
 
 	if (tb[RTA_EXPIRES]) {
 		unsigned long long temporary;
@@ -3388,6 +3382,7 @@ netlink_put_route_update_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx)
 static int netlink_nexthop_parse_nh(struct rtattr **tb, unsigned char family, struct nexthop *nh,
 				    mpls_label_t *labels, uint16_t *label_count)
 {
+	struct ipaddr addr;
 	void *gate = NULL;
 	enum nexthop_types_t type = 0;
 	int if_index = 0;
@@ -3416,7 +3411,9 @@ static int netlink_nexthop_parse_nh(struct rtattr **tb, unsigned char family, st
 				  family);
 			return -1;
 		}
-		gate = RTA_DATA(tb[NHA_GATEWAY]);
+		if (!netlink_attr_ipaddr(tb[NHA_GATEWAY], family, &addr))
+			return -1;
+		gate = &addr.ip.addr;
 	} else if (if_index)
 		type = NEXTHOP_TYPE_IFINDEX;
 	else
@@ -3558,10 +3555,9 @@ int netlink_nexthop_change(struct nlmsghdr *h, int startup, void *arg)
 				   NLA_F_NESTED);
 
 
-	if (!tb[NHA_ID]) {
-		flog_warn(
-			EC_ZEBRA_BAD_NHG_MESSAGE,
-			"Nexthop group without an ID received from the kernel");
+	if (!tb[NHA_ID] || RTA_PAYLOAD(tb[NHA_ID]) != sizeof(id)) {
+		flog_warn(EC_ZEBRA_BAD_NHG_MESSAGE,
+			  "Nexthop group without an ID received from the kernel");
 		return -1;
 	}
 
@@ -3926,7 +3922,6 @@ static bool netlink_fdb_dev_row_read(const struct ndmsg *ndm, struct rtattr *con
 				     struct zfdb_dev_row *found)
 {
 	struct zfdb_dev_row row = {};
-	size_t dst;
 
 	row.extern_learn = ndm->ndm_flags & NTF_EXT_LEARNED;
 	row.sticky = ndm->ndm_flags & NTF_STICKY;
@@ -3942,15 +3937,9 @@ static bool netlink_fdb_dev_row_read(const struct ndmsg *ndm, struct rtattr *con
 		row.to = ZFDB_DEV_TO_GROUP;
 		row.group = *(uint32_t *)RTA_DATA(tb[NDA_NH_ID]);
 	} else if (tb[NDA_DST]) {
-		dst = RTA_PAYLOAD(tb[NDA_DST]);
-		if (dst != IPV4_MAX_BYTELEN && dst != IPV6_MAX_BYTELEN)
+		if (!netlink_attr_ipaddr(tb[NDA_DST], AF_UNSPEC, &row.vtep))
 			return false;
 		row.to = ZFDB_DEV_TO_ADDRESS;
-		if (dst == IPV4_MAX_BYTELEN)
-			SET_IPADDR_V4(&row.vtep);
-		else
-			SET_IPADDR_V6(&row.vtep);
-		memcpy(&row.vtep.ip.addr, RTA_DATA(tb[NDA_DST]), dst);
 	}
 	*found = row;
 	return true;
@@ -4009,20 +3998,6 @@ static struct netlink_told rows_told = { .rows = INIT_HASH(rows_told.rows) };
 /* the read whose rows are handed on now, a number of netlink_told_begin() */
 static uint64_t rows_began;
 
-static bool netlink_row_address(const struct rtattr *attr, struct ipaddr *ip)
-{
-	size_t len = attr ? RTA_PAYLOAD(attr) : 0;
-
-	if (len == IPV4_MAX_BYTELEN)
-		SET_IPADDR_V4(ip);
-	else if (len == IPV6_MAX_BYTELEN)
-		SET_IPADDR_V6(ip);
-	else
-		return false;
-	memcpy(&ip->ip.addr, RTA_DATA(attr), len);
-	return true;
-}
-
 /* The key of the row that a message, or an entry of a read, is about. False: none */
 static bool netlink_row_key_of(const struct nlmsghdr *h, struct netlink_row_key *key)
 {
@@ -4039,7 +4014,7 @@ static bool netlink_row_key_of(const struct nlmsghdr *h, struct netlink_row_key 
 		.ifindex = ndm->ndm_ifindex,
 	};
 	if (ndm->ndm_family != AF_BRIDGE)
-		return netlink_row_address(tb[NDA_DST], &key->ip);
+		return netlink_attr_ipaddr(tb[NDA_DST], ndm->ndm_family, &key->ip);
 
 	if (!tb[NDA_LLADDR] || RTA_PAYLOAD(tb[NDA_LLADDR]) != ETH_ALEN)
 		return false;
@@ -4056,7 +4031,7 @@ static bool netlink_row_key_of(const struct nlmsghdr *h, struct netlink_row_key 
 	/* and so has a VXLAN device for a station */
 	if (!is_zero_mac(&key->mac) && !is_mcast_mac(&key->mac))
 		return true;
-	netlink_row_address(tb[NDA_DST], &key->path.to);
+	netlink_attr_ipaddr(tb[NDA_DST], AF_UNSPEC, &key->path.to);
 	if (tb[NDA_NH_ID])
 		key->path.group = *(uint32_t *)RTA_DATA(tb[NDA_NH_ID]);
 	if (tb[NDA_VNI])
@@ -4135,17 +4110,16 @@ static int netlink_macfdb_change(struct nlmsghdr *h, int len, bool read,
 		snprintf(vid_buf, sizeof(vid_buf), " VLAN %u", vid);
 	}
 
-	if (tb[NDA_DST]) {
+	if (netlink_attr_ipaddr(tb[NDA_DST], AF_UNSPEC, &vtep_ip)) {
 		dst_present = 1;
-		memset(&vtep_ip, 0, sizeof(struct ipaddr));
-		if (RTA_PAYLOAD(tb[NDA_DST]) == sizeof(struct in_addr))
-			SET_IPADDR_V4(&vtep_ip);
-		else
-			SET_IPADDR_V6(&vtep_ip);
-		memcpy(&vtep_ip.ip.addr, RTA_DATA(tb[NDA_DST]), RTA_PAYLOAD(tb[NDA_DST]));
 		snprintfrr(dst_buf, sizeof(dst_buf), " dst %pIA", &vtep_ip);
-	} else
-		memset(&vtep_ip, 0, sizeof(vtep_ip));
+	} else if (tb[NDA_DST]) {
+		if (IS_ZEBRA_DEBUG_KERNEL)
+			zlog_debug("%s AF_BRIDGE IF %u - DST is no address, len %zu",
+				   nl_msg_type_to_str(h->nlmsg_type), ndm->ndm_ifindex,
+				   (size_t)RTA_PAYLOAD(tb[NDA_DST]));
+		return 0;
+	}
 
 	if (tb[NDA_NH_ID])
 		nhg_id = *(uint32_t *)RTA_DATA(tb[NDA_NH_ID]);
@@ -4541,6 +4515,15 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len)
 		return 0;
 	}
 
+	if (!netlink_attr_ipaddr(tb[NDA_DST], ndm->ndm_family, &ip)) {
+		if (IS_ZEBRA_DEBUG_KERNEL)
+			zlog_debug("%s family %s IF %u - DST is no address, len %zu",
+				   nl_msg_type_to_str(h->nlmsg_type),
+				   nl_family_to_str(ndm->ndm_family), ndm->ndm_ifindex,
+				   (size_t)RTA_PAYLOAD(tb[NDA_DST]));
+		return 0;
+	}
+
 	/* we send link layer information to client:
 	 * - nlmsg_type = RTM_DELNEIGH|NEWNEIGH|GETNEIGH
 	 * - struct ipaddr ( for DEL and GET)
@@ -4566,6 +4549,14 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len)
 
 	union sockunion link_layer_ipv4;
 
+	/* the clients get it in the place of an IP address */
+	if (l2_len > (int)(sizeof(link_layer_ipv4) - offsetof(struct sockaddr_in, sin_addr))) {
+		if (IS_ZEBRA_DEBUG_KERNEL)
+			zlog_debug("%s family %s IF %u - LLADDR is too long, len %d",
+				   nl_msg_type_to_str(h->nlmsg_type),
+				   nl_family_to_str(ndm->ndm_family), ndm->ndm_ifindex, l2_len);
+		return 0;
+	}
 	if (l2_len) {
 		sockunion_family(&link_layer_ipv4) = AF_INET;
 		memcpy((void *)sockunion_get_addr(&link_layer_ipv4),
@@ -4582,10 +4573,6 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len)
 	dplane_ctx_neigh_set_ndm_family(ctx, ndm->ndm_family);
 	dplane_ctx_neigh_set_ndm_state(ctx, ndm->ndm_state);
 	dplane_ctx_neigh_set_l2_len(ctx, l2_len);
-
-	memset(&ip, 0, sizeof(ip));
-	ip.ipa_type = (ndm->ndm_family == AF_INET) ? IPADDR_V4 : IPADDR_V6;
-	memcpy(&ip.ip.addr, RTA_DATA(tb[NDA_DST]), RTA_PAYLOAD(tb[NDA_DST]));
 
 	dplane_ctx_neigh_set_ipaddr(ctx, &ip);
 
@@ -5629,13 +5616,14 @@ static bool netlink_neigh_set_row(struct nlmsghdr *h, const struct zfdb_key *key
 	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct ndmsg));
 	const struct ndmsg *ndm = NLMSG_DATA(h);
 	struct rtattr *tb[NDA_MAX + 1];
+	struct ipaddr ip;
 
 	if (h->nlmsg_type != RTM_NEWNEIGH || len < 0)
 		return false;
 	netlink_parse_rtattr(tb, NDA_MAX, NDA_RTA(ndm), len);
 	if (ndm->ndm_family != ipaddr_family(&key->ip) || ndm->ndm_ifindex != key->ifindex ||
-	    !tb[NDA_DST] || RTA_PAYLOAD(tb[NDA_DST]) != (size_t)IPADDRSZ(&key->ip) ||
-	    memcmp(RTA_DATA(tb[NDA_DST]), &key->ip.ip.addr, IPADDRSZ(&key->ip)))
+	    !netlink_attr_ipaddr(tb[NDA_DST], ndm->ndm_family, &ip) ||
+	    !ipaddr_is_same(&ip, &key->ip))
 		return false;
 	*found = netlink_neigh_row(ndm, tb);
 	return true;

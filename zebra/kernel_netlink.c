@@ -554,6 +554,21 @@ void netlink_parse_rtattr_flags(struct rtattr **tb, int max, struct rtattr *rta,
 	}
 }
 
+bool netlink_attr_ipaddr(const struct rtattr *attr, int family, struct ipaddr *ip)
+{
+	size_t len = attr ? RTA_PAYLOAD(attr) : 0;
+
+	memset(ip, 0, sizeof(*ip));
+	if (len == IPV4_MAX_BYTELEN && family != AF_INET6)
+		SET_IPADDR_V4(ip);
+	else if (len == IPV6_MAX_BYTELEN && family != AF_INET)
+		SET_IPADDR_V6(ip);
+	else
+		return false;
+	memcpy(&ip->ip.addr, RTA_DATA(attr), len);
+	return true;
+}
+
 const char *nl_msg_type_to_str(uint16_t msg_type)
 {
 	return lookup_msg(nlmsg_str, msg_type, "");

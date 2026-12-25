@@ -270,6 +270,7 @@ int netlink_sr_tunsrc_reply_read(struct nlmsghdr *h, int startup, void *arg)
 	struct genlmsghdr *ghdr;
 	struct rtattr *tb[SEG6_ATTR_MAX + 1] = {};
 	struct rtattr *attrs;
+	struct ipaddr addr;
 
 	if (h->nlmsg_type != seg6_genl_family)
 		return 0;
@@ -290,18 +291,16 @@ int netlink_sr_tunsrc_reply_read(struct nlmsghdr *h, int startup, void *arg)
 	attrs = (struct rtattr *)((char *)ghdr + GENL_HDRLEN);
 	netlink_parse_rtattr(tb, SEG6_ATTR_MAX, attrs, len);
 
-	if (tb[SEG6_ATTR_DST] == NULL) {
+	if (!netlink_attr_ipaddr(tb[SEG6_ATTR_DST], AF_INET6, &addr)) {
 		flog_err(EC_ZEBRA_SRV6_NETLINK_MISSING_ATTR, "Missing tunsrc addr");
 		return -1;
 	}
 
-	zebra_srv6_encap_src_addr_set(
-		(struct in6_addr *)RTA_DATA(tb[SEG6_ATTR_DST]));
+	zebra_srv6_encap_src_addr_set(&addr.ipaddr_v6);
 
 	if (IS_ZEBRA_DEBUG_KERNEL)
-		zlog_debug("%s: SRv6 encap source address received from kernel: '%pI6'",
-			   __func__,
-			   (struct in6_addr *)RTA_DATA(tb[SEG6_ATTR_DST]));
+		zlog_debug("%s: SRv6 encap source address received from kernel: '%pI6'", __func__,
+			   &addr.ipaddr_v6);
 
 	return 0;
 }
