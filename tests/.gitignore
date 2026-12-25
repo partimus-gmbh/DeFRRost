@@ -260,6 +260,7 @@ frr_northbound*
 /zebra/test_zebra_services_rules
 /zebra/test_zebra_evpn_adapter
 /zebra/test_zebra_evpn_look
+/zebra/test_zebra_evpn_tenants
 /zebra/test_zebra_evpn_member
 /zebra/test_zebra_pd
 /zebra/test_zebra_evpn_next_hop
