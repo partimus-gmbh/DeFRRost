@@ -357,6 +357,7 @@ static bool shows(struct bgp *bgp, const char *text)
 static void a_tenant(void)
 {
 	struct graceful_restart_info *evpn_info = &dflt.gr_info[AFI_L2VPN][SAFI_EVPN];
+	static struct bgp_evpn_info evpn;
 	static struct evpn_bd vni;
 
 	begin("a tenant follows the EVPN instance");
@@ -419,7 +420,9 @@ static void a_tenant(void)
 	wait_opens(&dflt, AFI_L2VPN, SAFI_EVPN);
 	bgp_gr_peerless_start(&red);
 	zebra_hears("in the wait", "waits/evpn@0 waits/ipv4@3 waits/ipv6@3");
-	zebra_l2_vni_add_tail(&bm->zebra_l2_vni_head, &vni);
+	evpn_import_init(&evpn.import);
+	dflt.evpn_info = &evpn;
+	evpn_import_ask(&evpn.import, &vni.import);
 	/* its neighbors are done, the table itself waits for the VNI */
 	evpn_info->select_defer_over = true;
 	bgp_process_gr_deferral_complete(&dflt, AFI_L2VPN, SAFI_EVPN);
@@ -427,11 +430,13 @@ static void a_tenant(void)
 	zebra_hears("while a VNI has no routes", "");
 	due("RED names the VNI and the VRF", shows(&red, OPEN_WORK_OF_DEFAULT), true);
 	due("the EVPN instance names the VNI", shows(&dflt, OPEN_WORK_OF_ITSELF), true);
-	zebra_l2_vni_del(&bm->zebra_l2_vni_head, &vni);
+	evpn_import_leave(&evpn.import, &vni.import);
 	bgp_gr_words_ask();
 	zebra_hears("behind it", "complete/evpn@0 complete/ipv4@3 complete/ipv6@3");
 	due("the EVPN table is complete behind it", evpn_info->route_sync_tier2, true);
 	due("RED names no work", shows(&red, "openWork"), false);
+	dflt.evpn_info = NULL;
+	evpn_import_fini(&evpn.import);
 	end();
 }
 
@@ -994,7 +999,6 @@ int main(void)
 	zebra_announce_init(&bm->zebra_announce_head);
 	zebra_announce_init(&bm->zebra_announce_early_head);
 	peer_connection_fifo_init(&bm->connection_fifo);
-	zebra_l2_vni_init(&bm->zebra_l2_vni_head);
 	instance(&dflt, "VRF default", BGP_INSTANCE_TYPE_DEFAULT, VRF_DEFAULT);
 	instance(&red, "VRF RED", BGP_INSTANCE_TYPE_VRF, 3);
 	red_vrf.info = &red;

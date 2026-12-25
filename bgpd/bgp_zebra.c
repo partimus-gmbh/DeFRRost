@@ -3739,23 +3739,6 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 		bgp_redistribute_unconfirm(bgp);
 }
 
-void bgp_zebra_process_remote_routes_for_l2vni(struct event *e)
-{
-	/*
-	 * If we have learnt and retained remote routes (VTEPs, MACs)
-	 * for this VNI, install them.
-	 */
-	install_uninstall_routes_for_vni(NULL, NULL, true);
-
-	/*
-	 * If there are VNIs still pending to be processed, schedule them
-	 * after a small sleep so that CPU can be used for other purposes.
-	 */
-	if (zebra_l2_vni_count(&bm->zebra_l2_vni_head))
-		event_add_timer_msec(bm->master, bgp_zebra_process_remote_routes_for_l2vni, NULL,
-				     20, &bm->t_bgp_zebra_l2_vni);
-}
-
 /* zebra replayed all of its EVPN state, see bgp_evpn_zebra_replay_done() */
 static int bgp_zebra_process_evpn_replay_done(ZAPI_CALLBACK_ARGS)
 {
