@@ -2445,6 +2445,42 @@ static bool plan_closed_waits(void)
 	       ok;
 }
 
+/* A closed port of a bridge that is one domain, whose EVI is open: it needs no row. */
+static struct scene scene_whole_open(void)
+{
+	struct scene s = scene_bare();
+
+	close_port(&s);
+	s.es.vlans.answers = s.es.vlans.evis = (struct zebra_tc_vlans){};
+	s.es.vlans.whole_open = true;
+	return s;
+}
+
+static bool plan_whole_open(void)
+{
+	struct scene opens = scene_whole_open(), filtered = scene_whole_open(),
+		     rest = scene_whole_open(), closes = scene_whole_open(),
+		     asked = scene_whole_open();
+	bool ok;
+
+	show_closed(&opens);
+	ok = plan_is(&opens,
+		     "del port tagged-drop in, del port all-drop in, del port tagged-drop out, del port all-drop out");
+	/* the bridge had VLANs a moment ago */
+	show_closed(&filtered);
+	show_open(&filtered, 10);
+	ok = plan_is(&filtered,
+		     "del port tagged-drop in, del port all-drop in, del port tagged-drop out, del port all-drop out, vlans port in -10 out -10") &&
+	     ok;
+	ok = plan_is(&rest, "") && ok;
+	closes.es.vlans.whole_open = false;
+	ok = plan_is(&closes, CLOSES) && ok;
+	/* in doubt nothing opens */
+	show_closed(&asked);
+	asked.es.vlans.doubt = ZEVPN_ROWS_DOUBT_ASKED;
+	return plan_is(&asked, "") && ok;
+}
+
 /* The answers of the EVIs differ: the drop of today, with accepts in front. */
 static bool plan_split(void)
 {
@@ -4498,7 +4534,9 @@ static bool told_closed(void)
 	struct scene drop = scene_closed(), accept = scene_closed(), stray = scene_closed(),
 		     front = scene_closed(), behind = scene_closed(), asked = scene_closed(),
 		     no_answer = scene_closed(), known = scene_closed(), path = scene_right(),
-		     no_bond = scene_closed(), unread = scene_closed(), native = scene_closed();
+		     no_bond = scene_closed(), unread = scene_closed(), native = scene_closed(),
+		     whole = scene_whole_open(), shut = scene_whole_open(),
+		     in_front = scene_whole_open();
 	static const vlanid_t far[] = { 1, 2000, 4094 };
 	bool ok = true;
 
@@ -4545,6 +4583,12 @@ static bool told_closed(void)
 	ok = told_as(&no_bond, "not-enforced: stray port 18 in-work, no-bond port") && ok;
 	look_of(&unread, PORT)->error = EIO;
 	ok = told_as(&unread, "unknown: unreadable port 5") && ok;
+	/* the EVI of a bridge that is one domain is open: a drop is one too many */
+	ok = told_as(&whole, "enforced") && ok;
+	show_closed(&shut);
+	ok = told_as(&shut, "not-enforced: stray port 18 in-work") && ok;
+	show_foreign(&in_front, PORT, IN, 5);
+	ok = told_as(&in_front, "unknown: foreign port 5") && ok;
 	/* VLAN 10 leaves without a tag beside one that is closed: that is how it is configured */
 	native.es.vlans.untagged = vids(1, 10, 10);
 	return told_as(&native, "enforced") && ok;
@@ -5000,6 +5044,7 @@ int main(void)
 	check("plan: the qdiscs are not read", plan_qdiscs_not_read());
 	check("plan: a closed port, whatever the bridge has", plan_closes());
 	check("plan: a VLAN closes, another one opens", plan_vlan_changes());
+	check("plan: the whole port, where the bridge is one domain", plan_whole_open());
 	check("plan: the path of a port that closes waits", plan_path_waits());
 	check("plan: a port that was closed waits for the path", plan_closed_waits());
 	check("plan: single VLANs of an all-active port", plan_split());

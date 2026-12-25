@@ -172,6 +172,8 @@ struct zevpn_dp_vlans {
 	/* the VLANs whose EVI has the answer "forwarder", and those with an EVI */
 	struct zebra_tc_vlans answers;
 	struct zebra_tc_vlans evis;
+	/* a closed port: its bridge is one bridge domain, and the EVI of that is open */
+	bool whole_open;
 	/* what the kernel said of the port. An all-active one without an EVI needs none of it */
 	bool port_seen;
 	enum zevpn_rows_doubt doubt;

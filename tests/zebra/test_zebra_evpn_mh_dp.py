@@ -51,6 +51,7 @@ for case in [
     "plan: the qdiscs are not read",
     "plan: a closed port, whatever the bridge has",
     "plan: a VLAN closes, another one opens",
+    "plan: the whole port, where the bridge is one domain",
     "plan: the path of a port that closes waits",
     "plan: a port that was closed waits for the path",
     "plan: single VLANs of an all-active port",

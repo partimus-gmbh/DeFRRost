@@ -115,6 +115,12 @@ struct zevpn_rows_facts {
 	bool left;
 	/* the form: each VLAN is closed both ways unless it is opened. Else all-active */
 	bool closed;
+	/*
+	 * Closed: the port's bridge does not filter VLANs, so it is one bridge
+	 * domain with one EVI, and the answer of that is "forwarder". Each frame
+	 * passes both ways, and no VLAN is told.
+	 */
+	bool whole_open;
 	/* all-active: the answer for the segment as a whole is "forwarder" */
 	bool forwards;
 	/*

@@ -120,8 +120,38 @@ def leaf_setup(leaf):
     leaf_ports(leaf, VLANS)
 
 
-def lab(request, manual_eor=False):
-    "For a fixture tgen: everything up, the peer without a route."
+def one_domain_setup(leaf):
+    """The bridge does not filter VLANs, so it is one bridge domain, that of VNI 10.
+    leaf1 has VLANs at its ports all the same, for the day when it filters. leaf2
+    has only what the kernel gives each port."""
+    if leaf.name == "leaf1":
+        add_bridge(leaf)
+        run(leaf, "ip link set br0 type bridge vlan_filtering 0")
+    else:
+        run(
+            leaf,
+            "ip link add br0 type bridge",
+            "ip link set br0 addrgenmode none",
+            "ip link set br0 up",
+        )
+    vni = VLANS[0]
+    dev = "vxlan%d" % vni
+    run(
+        leaf,
+        "ip link add %s type vxlan id %d dstport 4789 local %s nolearning"
+        % (dev, vni, LO[leaf.name]),
+        "ip link set %s master br0 addrgenmode none" % dev,
+        "bridge link set dev %s learning off" % dev,
+    )
+    if leaf.name == "leaf1":
+        run(leaf, "bridge vlan add vid %d dev %s pvid untagged" % (vni, dev))
+    run(leaf, "ip link set %s up" % dev)
+    leaf_ports(leaf, VLANS if leaf.name == "leaf1" else ())
+
+
+def lab(request, manual_eor=False, setup=leaf_setup):
+    """For a fixture tgen: everything up, the peer without a route. setup: what
+    the kernel of a leaf has."""
     if not topotest.platform_has_evpn():
         pytest.skip("platform does not support EVPN")
     if not exabgp6_peer.installed():
@@ -129,7 +159,7 @@ def lab(request, manual_eor=False):
     tgen = Topogen(build_topo, request.module.__name__)
     tgen.start_topology()
     for name in LEAVES:
-        leaf_setup(tgen.gears[name])
+        setup(tgen.gears[name])
         tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model")])
     host_setup(tgen, VLANS)
     for port in TRUNK.values():
@@ -395,6 +425,13 @@ def _probe(tgen, names, known):
     return came
 
 
+def fdb_places(leaf):
+    "What names the bridge domains of the leaf in an entry of its FDB."
+    if leaf.cmd_raises("cat /sys/class/net/br0/bridge/vlan_filtering").strip() == "0":
+        return [""]
+    return [" vlan %d" % vlan for vlan in VLANS]
+
+
 def openings(tgen, names=tuple(TRUNK)):
     """{leaf: {VLAN: {"in": kinds, "out": kinds}}}: what passes the leaf's port to
     sw."""
@@ -403,27 +440,30 @@ def openings(tgen, names=tuple(TRUNK)):
         for direction, vlan, kind in seen:
             got[name][vlan][direction].add(kind)
     targets = [
-        (tgen.gears[name], vlan, mac, port)
+        (tgen.gears[name], at, mac, port)
         for name in names
-        for vlan in VLANS
+        for at in fdb_places(tgen.gears[name])
         for mac, port in (
             (AT_THE_SITE[name], ES_PORT),
             (AT_THE_LEAF[name], name + "-eth2"),
         )
     ]
-    for leaf, vlan, mac, port in targets:
-        run(
-            leaf,
-            "bridge fdb replace %s dev %s vlan %d master dynamic" % (mac, port, vlan),
-        )
+    entries = sorted(
+        {
+            (leaf.name, "%s dev %s%s" % (mac, port, at))
+            for leaf, at, mac, port in targets
+        }
+    )
+    for name, entry in entries:
+        run(tgen.gears[name], "bridge fdb replace %s master dynamic" % entry)
     try:
         for name, seen in _probe(tgen, names, True).items():
             for direction, vlan, kind in seen:
                 if kind == "unknown":
                     got[name][vlan][direction].add("known")
     finally:
-        for leaf, vlan, mac, port in targets:
-            leaf.run("bridge fdb del %s dev %s vlan %d master" % (mac, port, vlan))
+        for name, entry in entries:
+            tgen.gears[name].run("bridge fdb del %s master" % entry)
     return got
 
 
