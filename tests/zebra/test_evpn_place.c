@@ -132,6 +132,9 @@ static void places(void)
 		f.vxlan.blocked = true);
 	DECIDES("no VLAN", "vxlan 10 bridge 20 vlan 0 svi 0 macvlan 0 no-vlan", f.vxlan.vlan = 0,
 		f.vlan_ifs = no_vlan);
+	DECIDES("another VNI is on the VLAN",
+		"vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 vlan-claimed-twice",
+		f.vlan_taken = true);
 	DECIDES("a bridge without filtering is the SVI",
 		"vxlan 10 bridge 20 vlan 99 svi 20 macvlan 0 up", f.bridge.filters = false,
 		f.bridge.vrf = A);
@@ -157,6 +160,20 @@ static void places(void)
 }
 
 /* The same devices under an L2 instance */
+static void claim_words(void)
+{
+	static const bool want[ZEVPN_PLACE_WORDS] = {
+		[ZEVPN_PLACE_UP] = true,	   [ZEVPN_PLACE_VLAN_CLAIMED_TWICE] = true,
+		[ZEVPN_PLACE_NO_SVI] = true,	   [ZEVPN_PLACE_SVI_DOWN] = true,
+		[ZEVPN_PLACE_VRF_MISMATCH] = true, [ZEVPN_PLACE_BRIDGE_UNSETTLED] = true,
+	};
+	bool ok = true;
+
+	for (unsigned int word = 0; word < ZEVPN_PLACE_WORDS; word++)
+		ok &= zevpn_place_claims(word) == want[word];
+	result("claims: with each word that frames pass with", ok);
+}
+
 static void places_l2(void)
 {
 	static const struct zevpn_place_vlan own[] = { { V1, VID, true, A, true } };
@@ -188,6 +205,9 @@ static void places_l2(void)
 	   "vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 vrf-mismatch", f.vlan_ifs = shared_number);
 	L2("of two SVIs the one in its VRF", "vxlan 10 bridge 20 vlan 99 svi 32 macvlan 0 up",
 	   f.vlan_ifs = foreign_first, f.n_vlan_ifs = 2);
+	L2("another VNI is on the VLAN",
+	   "vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 vlan-claimed-twice", f.vlan_ifs = own,
+	   f.vlan_taken = true);
 	L2("the VRF of its entry is not there", "vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 up",
 	   f.tenant = NULL, f.vlan_ifs = in_default);
 	L2("a device for one VNI needs no filtering",
@@ -239,6 +259,7 @@ static enum zevpn_word word_of(const struct zevpn_place_facts *f,
 		{ ZEVPN_PLACE_VLAN_BLOCKED, f->vxlan.blocked },
 		{ ZEVPN_PLACE_NO_VLAN, f->bridge.filters && !f->vxlan.vlan },
 		{ ZEVPN_PLACE_NO_VLAN, !f->bridge.filters && f->vxlan.single },
+		{ ZEVPN_PLACE_VLAN_CLAIMED_TWICE, f->vlan_taken },
 		{ ZEVPN_PLACE_NO_SVI, !l2 && !svi },
 		{ ZEVPN_PLACE_SVI_DOWN, !l2 && svi && !svi->up },
 		{ ZEVPN_PLACE_VRF_MISMATCH, !l2 && svi && svi->vrf != f->tenant },
@@ -288,8 +309,13 @@ static bool decided_well(const struct zevpn_place_facts *f)
 	const struct zevpn_place_vlan *svi = device ? svi_wanted(f, &bridge) : NULL;
 	const struct zevpn_if_id none = {};
 	const struct zevpn_place p = zevpn_place_decide(f);
+	/* frames pass there, and nobody else has the VLAN */
+	const bool has = f->evpn && (f->tenant || f->kind == ZEVPN_INST_L2) && port &&
+			 f->vxlan.up && !f->vxlan.blocked &&
+			 (f->bridge.filters ? f->vxlan.vlan != 0 : !f->vxlan.single) &&
+			 !f->vlan_taken;
 
-	return same_if(p.vxlan, device ? f->vxlan.id : none) &&
+	return p.has == has && same_if(p.vxlan, device ? f->vxlan.id : none) &&
 	       same_if(p.bridge, device ? f->bridge.id : none) &&
 	       p.filters == (port && f->bridge.filters) && p.stay == (port ? f->vxlan.stay : 0) &&
 	       p.svi_up == (svi && svi->up) && p.vlan == (device ? f->vxlan.vlan : 0) &&
@@ -301,7 +327,7 @@ static void every_place(void)
 	const struct zevpn_if_id v1 = V1, v2 = V2;
 	unsigned int wrong = 0, n = 0;
 
-	for (unsigned int bits = 0; bits < 1 << 12; bits++)
+	for (unsigned int bits = 0; bits < 1 << 13; bits++)
 		for (unsigned int carriers = 0; carriers < 3; carriers++)
 			for (unsigned int svis = 0; svis < 2 * SVI_FORMS * SVI_FORMS; svis++) {
 				struct zevpn_place_facts f = serving;
@@ -318,6 +344,7 @@ static void every_place(void)
 				f.vxlan.link_other_ns = bits & 32;
 				f.vxlan.vlan = bits & 64 ? VID : 0;
 				f.vxlan.blocked = bits & 128;
+				f.vlan_taken = bits & 4096;
 				if (bits & 256)
 					f.bridge.id = (struct zevpn_if_id){};
 				f.bridge.filters = bits & 512;
@@ -494,7 +521,7 @@ static void every_tell(void)
 /* ---- what a look has to do ---- */
 
 /* Where an instance may stand: a device in two lives and a second one, and so on */
-#define STANDS (4 * 3 * 2 * 3 * 2 * 2 * 2)
+#define STANDS (4 * 3 * 2 * 3 * 2 * 2 * 2 * 2)
 
 static struct zevpn_stand stand_of(unsigned int n, unsigned int more)
 {
@@ -507,7 +534,10 @@ static struct zevpn_stand stand_of(unsigned int n, unsigned int more)
 			   .vlan = VID + n / 12 % 2,
 			   .svi = svis[n / 24 % 3],
 			   .macvlan = more & 1 ? 41 : 0,
-			   .word = n / 72 % 2 ? ZEVPN_PLACE_UP : ZEVPN_PLACE_VLAN_BLOCKED,
+			   .word = n / 72 % 2	 ? ZEVPN_PLACE_UP
+				   : n / 576 % 2 ? ZEVPN_PLACE_SVI_DOWN
+						 : ZEVPN_PLACE_VLAN_CLAIMED_TWICE,
+			   .has = n / 576 % 2,
 			   .filters = n / 144 % 2,
 			   .stay = n / 288 % 2 },
 		/* a device is of one kind as long as it lives */
@@ -528,13 +558,14 @@ static char moved_ill(const struct zevpn_stand *h, const struct zevpn_stand *n)
 	const bool svi = !same_if(h->place.svi, n->place.svi);
 	const bool rows = device || !same_if(h->place.bridge, n->place.bridge) ||
 			  h->place.vlan != n->place.vlan || h->place.filters != n->place.filters ||
-			  h->place.stay != n->place.stay;
+			  h->place.stay != n->place.stay || h->place.has != n->place.has;
+	const bool lost = h->place.has && !n->place.has;
 	/* the single device that carries it while it is up, nothing else is offered or held */
 	const bool on = h->place.word == ZEVPN_PLACE_UP && h->single && h->place.vxlan.ifindex;
 	const bool on_now = n->place.word == ZEVPN_PLACE_UP && n->single && n->place.vxlan.ifindex;
 	const bool new_mac = memcmp(&h->vxlan_mac, &n->vxlan_mac, ETH_ALEN);
 
-	if (m.release != (device && h->single && h->place.vxlan.ifindex))
+	if (m.release != ((device || lost) && h->single && h->place.vxlan.ifindex))
 		return 'r';
 	if (m.macs != rows)
 		return 'm';
@@ -556,17 +587,17 @@ static char moved_ill(const struct zevpn_stand *h, const struct zevpn_stand *n)
 	return 0;
 }
 
-/* an instance that is up has a device */
+/* an instance that is up has a device and its place */
 static bool stand_is(const struct zevpn_stand *s)
 {
-	return s->place.vxlan.ifindex || s->place.word != ZEVPN_PLACE_UP;
+	return (s->place.vxlan.ifindex && s->place.has) || s->place.word != ZEVPN_PLACE_UP;
 }
 
 static void every_move(void)
 {
 	static const char *const names[] = {
-		"r moves: the references are given back at the device that is left",
-		"m moves: the router MACs' rows go with the device, the bridge and the VLAN",
+		"r moves: the references are given back at the device that is left and at a loss",
+		"m moves: the router MACs' rows go with the device, the bridge and the VLAN it has",
 		"w moves: what differs is written",
 		"h moves: the next hops go with the SVI, its VRF and its MAC, and come with up",
 		"l moves: leftovers are looked for at a device that is new",
@@ -610,6 +641,7 @@ static struct zevpn_place l2_place(unsigned int n)
 		.svi = svis[n / 108 % 3],
 		.svi_up = n / 324 % 2,
 		.word = words[n / 648 % 3],
+		.has = n / 648 % 3 != 1,
 	};
 }
 
@@ -621,14 +653,15 @@ static bool l2_place_is(const struct zevpn_place *p)
 	return (vxlan || (!bridge && !p->vlan)) && (bridge || (!p->filters && !p->stay && !svi)) &&
 	       (svi || !p->svi_up) &&
 	       (p->word != ZEVPN_PLACE_UP || (bridge && !p->filters == !p->vlan)) &&
-	       (p->word != ZEVPN_PLACE_VRF_MISMATCH || p->svi_up);
+	       (p->word != ZEVPN_PLACE_VRF_MISMATCH || (p->svi_up && !p->filters == !p->vlan));
 }
 
 /* the port and the VLAN that MACs are learned at, none: no MACs are there */
 static bool l2_same_port(const struct zevpn_place *a, const struct zevpn_place *b)
 {
 	return same_if(a->vxlan, b->vxlan) && same_if(a->bridge, b->bridge) &&
-	       a->filters == b->filters && a->stay == b->stay && a->vlan == b->vlan;
+	       a->filters == b->filters && a->stay == b->stay && a->vlan == b->vlan &&
+	       a->has == b->has;
 }
 
 /* An instance with its hosts, and what bgpd has of it */
@@ -804,6 +837,7 @@ enum fault {
 	FAULT_ROUTE_WITHOUT_TENANT,
 	FAULT_ANY_SVI_ENDS,
 	FAULT_OLD_ROWS_STAY,
+	FAULT_NEXT_HOPS_LEFT,
 	FAULT_MOVE_EMPTIES,
 	FAULTS,
 };
@@ -821,6 +855,7 @@ static const char *const fault_names[] = {
 	[FAULT_ROUTE_WITHOUT_TENANT] = "fault: a route enters an instance without a tenant",
 	[FAULT_ANY_SVI_ENDS] = "fault: an SVI that is not the held one ends the instance",
 	[FAULT_OLD_ROWS_STAY] = "fault: the rows at the old place are not looked at",
+	[FAULT_NEXT_HOPS_LEFT] = "fault: the next hops are not looked at with the router MACs",
 	[FAULT_MOVE_EMPTIES] = "fault: a move empties the tables of routes",
 };
 
@@ -1026,7 +1061,7 @@ static uint16_t mac_bit(const struct zevpn_place *p, const struct node *n)
 {
 	const bool filters = n->ifs[p->bridge.ifindex].filters;
 
-	if (!p->vxlan.ifindex || !p->bridge.ifindex || (filters && !p->vlan))
+	if (!p->has || !p->vxlan.ifindex || !p->bridge.ifindex || (filters && !p->vlan))
 		return 0;
 	return 1 << ((p->vxlan.ifindex - VXLAN(0)) * 6 + (p->bridge.ifindex - BRIDGE(0)) * 3 +
 		     (filters ? p->vlan : 0));
@@ -1040,11 +1075,14 @@ static void macs_sent(struct node *n, unsigned int i, bool old_too)
 	it->macs = (old_too ? 0 : it->macs) | now;
 }
 
+/* The row stands while the instance has the VLAN, the kernel takes none on an SVI that is down */
 static uint16_t hop_bit(const struct node *n, unsigned int i)
 {
-	const struct zevpn_stand *s = &n->inst[i].held;
+	const struct zevpn_place *p = &n->inst[i].held.place;
 
-	return n->inst[i].entry && s->place.word == ZEVPN_PLACE_UP ? 1 << s->place.svi.ifindex : 0;
+	return n->inst[i].entry && p->has && p->svi.ifindex && n->ifs[p->svi.ifindex].up
+		       ? 1 << p->svi.ifindex
+		       : 0;
 }
 
 /* a reference on the neighbor of the single device that the instance has now */
@@ -1183,6 +1221,7 @@ static void fields_alone(struct inst *it)
 	to->place.vlan = from.place.vlan;
 	to->place.svi = if_alone(from.place.svi);
 	to->place.macvlan = from.place.macvlan;
+	to->place.has = from.place.has;
 	to->place.word = from.place.word;
 	to->single = from.single;
 	to->vxlan_mac = from.vxlan_mac;
@@ -1231,6 +1270,9 @@ static void look(struct node *n, unsigned int i, bool requested)
 		entry_set(n, i, false);
 	if (m.macs)
 		macs_sent(n, i, fault != FAULT_OLD_ROWS_STAY);
+	/* all rows of the instance are looked at then, those of the next hops too */
+	if (m.macs && fault != FAULT_NEXT_HOPS_LEFT)
+		it->hops = hop_bit(n, i);
 
 	/* the endpoint: another device or another source is another pair */
 	if (!same_if(it->pair, now.place.vxlan) || it->source != (vx->no_source ? 0 : vx->source)) {
@@ -1246,7 +1288,7 @@ static void look(struct node *n, unsigned int i, bool requested)
 	}
 
 	m = zevpn_l3_moves(&held, &now);
-	if (m.hops || held.place.word != now.place.word)
+	if (m.hops)
 		it->hops = hop_bit(n, i);
 	if (now.place.word == ZEVPN_PLACE_UP)
 		it->was_up = it->entry;
@@ -1363,6 +1405,8 @@ static void one_change(struct node *n, const struct happening *e)
 		return;
 	case UP_OR_DOWN:
 		dev->up = !dev->up;
+		if (!dev->up)
+			rows_go(n, e->of, false, true);
 		return;
 	case RENAMED:
 		/* zebra sees its end and another one with this index, the kernel keeps its rows */
@@ -1558,8 +1602,10 @@ static void holds(const struct node *n)
 			breaks("an end between two states that serve");
 		if (it->macs != (it->entry ? mac_bit(p, n) : 0))
 			breaks("a router MAC is not at the present place alone");
-		if (it->hops != hop_bit(n, i))
-			breaks("a next hop is not on the present SVI alone");
+		if (it->hops & ~hop_bit(n, i))
+			breaks("a next hop is where the instance has none");
+		if (up && it->hops != hop_bit(n, i))
+			breaks("a next hop is not on the present SVI");
 		if (it->entry && !it->tenant)
 			breaks("an entry in an instance without a tenant");
 		if (it->entry && it->held.single && it->was_up)
@@ -1786,6 +1832,7 @@ int main(int argc, char **argv)
 {
 	places();
 	places_l2();
+	claim_words();
 	every_place();
 	every_macvlan();
 	every_claim();
