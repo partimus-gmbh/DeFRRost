@@ -3983,13 +3983,16 @@ static bool netlink_fdb_br_row_read(const struct ndmsg *ndm, struct rtattr *cons
 	return true;
 }
 
-/* A VXLAN device's row has NTF_SELF and a destination, a bridge's has neither and names it */
+/*
+ * A device's own row has NTF_SELF, a bridge's has not and names the bridge. One
+ * of a VXLAN device to no address says no destination.
+ */
 static struct dplane_fdb_row netlink_fdb_row(const struct ndmsg *ndm, struct rtattr *const *tb)
 {
 	struct dplane_fdb_row row = {};
 
 	if (ndm->ndm_flags & NTF_SELF) {
-		if ((tb[NDA_DST] || tb[NDA_NH_ID]) && netlink_fdb_dev_row_read(ndm, tb, &row.dev))
+		if (netlink_fdb_dev_row_read(ndm, tb, &row.dev))
 			row.of = DPLANE_FDB_ROW_OF_DEVICE;
 	} else if (tb[NDA_MASTER] && RTA_PAYLOAD(tb[NDA_MASTER]) == sizeof(uint32_t) &&
 		   netlink_fdb_br_row_read(ndm, tb, *(uint32_t *)RTA_DATA(tb[NDA_MASTER]),
