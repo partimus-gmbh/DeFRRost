@@ -3514,9 +3514,13 @@ static void show_evpn_domain(struct vty *vty, const struct bgp_evpn_domain *dom,
 			vty_out(vty, "    VNI %u vpls %s tenant %s VRF %s\n", bd->vni, bd->vpls,
 				bd->tenant[0] ? bd->tenant : "(none)", bd->vrf);
 		vty_out(vty, "  IP-VRF links: %u\n", darr_len(dom->links));
-		darr_foreach_p (dom->links, link)
-			vty_out(vty, "    L3VNI %u tenant %s VRF %s\n", link->l3vni, link->tenant,
-				link->vrf);
+		darr_foreach_p (dom->links, link) {
+			if (link->l3vni)
+				vty_out(vty, "    L3VNI %u", link->l3vni);
+			else
+				vty_out(vty, "    no L3VNI,");
+			vty_out(vty, " tenant %s VRF %s\n", link->tenant, link->vrf);
+		}
 		return;
 	}
 	json_dom = json_object_new_object();
@@ -3543,7 +3547,9 @@ static void show_evpn_domain(struct vty *vty, const struct bgp_evpn_domain *dom,
 	json_list = json_object_new_array();
 	darr_foreach_p (dom->links, link) {
 		json_item = json_object_new_object();
-		json_object_int_add(json_item, "l3vni", link->l3vni);
+		/* one without only takes routes */
+		if (link->l3vni)
+			json_object_int_add(json_item, "l3vni", link->l3vni);
 		json_object_string_add(json_item, "tenant", link->tenant);
 		json_object_string_add(json_item, "vrf", link->vrf);
 		json_object_array_add(json_list, json_item);

@@ -620,7 +620,7 @@ one, and so is its underlay.
   runs with an autonomous system (its own, or that of ``vrf default`` for an
   entry without one). The VNIs are those zebra finds in the underlay's VRF.
 - With a non-default underlay, neither that VRF nor ``vrf default``
-  declares an ``l3vni``: an IP-VRF in the underlay VRF or in the default VRF
+  has an IP-VRF, with an ``l3vni`` or without: one in the underlay VRF or in the default VRF
   beside a VRF underlay is not supported. Bridge domains of other VRFs,
   ``vrf default`` included, are.
 - An entry named by ``underlay-vrf`` cannot be removed while the domain
@@ -746,13 +746,51 @@ withdrawn, and remote MACs, neighbors and flood entries leave the device.
   device, and write the endpoint with the new address.
 - A bridge domain does not take the endpoint of its tenant, nor the other way
   around.
-- The leaf of a tenant needs ``l3vni``. An endpoint that a leaf names cannot be
-  removed. An address that no VTEP can have is refused: an unspecified, a
+- An endpoint that a leaf names cannot be removed. An address that no VTEP can have is refused: an unspecified, a
   loopback, a multicast or a link-local one, 255.255.255.255, and an IPv4-mapped
   IPv6 address. The ``address`` of ``advertise-primary-ip`` has the same rule.
 
 The VRF of the tunnel is not compared: see ``underlayMismatch`` in ``show evpn
 domain``.
+
+.. _evpn-no-l3vni:
+
+A tenant without an L3VNI
+-------------------------
+
+The ``l3vni`` of a tenant's entry in a domain can be left out. Such a tenant only
+takes routes:
+
+.. code-block:: frr
+
+   /configure vrf "meta" l3vpn domain "dc" endpoint "default"
+
+With an import route target written below its ``evpn`` it imports the IP prefix
+routes and the host routes of its peers that match, and sends to each next hop with the VNI and the
+router MAC of the route (a downstream VNI). It announces nothing, and nobody can
+send to it through a tunnel: return traffic needs another way.
+
+- Without a written import route target it imports nothing. The automatic one is
+  made of the L3VNI.
+- It needs a single VXLAN device (``external`` and ``vnifilter``), as every
+  downstream VNI does. With an endpoint that is the device with its address and
+  its port. Without one it is the only single VXLAN device of the node: with
+  several the endpoint has to be written. The device needs no VNI and no bridge
+  for this.
+- A route to a VTEP of another address family than the device's local address is
+  not active.
+- What is written for the routes that a tenant announces, that is ``rd``,
+  ``route-target export``, ``ip-prefix-routes``, ``advertise-primary-ip`` and
+  ``rt2-irb-model send``, is kept and waits for an ``l3vni``. So an ``l3vni`` can
+  be removed and written again and nothing beside it is lost. While it is away
+  its RD is free for others.
+- When an ``l3vni`` is removed or written, the tenant's routes leave and come
+  back, and packets are lost for that time.
+
+``show evpn domain`` lists such a tenant as a ``consumer`` with the reason why it
+has no device: ``no-vrf``, ``no-vxlan-device``, ``ambiguous`` (several devices),
+``endpoint-address`` or ``endpoint-port`` (the only device is another one) or
+``vxlan-device-down``. The routes have the same reason in ``show ip route``.
 
 .. _evpn-default-vrf:
 
