@@ -47,6 +47,7 @@ LEAVES = ("leaf1", "leaf2", "leaf3")
 PAIR = ("leaf1", "leaf2")
 LO = {"leaf1": "10.0.0.11", "leaf2": "10.0.0.12", "leaf3": "10.0.0.13"}
 PEER, PROBE = "10.0.0.9", "10.0.0.8"
+ASN = 65000
 SROS1, SROS2 = "192.0.2.1", "192.0.2.2"
 VLANS = tuple(range(101, 121))
 ALL = frozenset(VLANS)
@@ -221,6 +222,33 @@ def scripted_route(originator, *communities, nexthop=None):
         "ecom": ecom.hex(),
         "nexthop": nexthop or originator,
     }
+
+
+def ad_routes(node, vlans=VLANS, per_es=True):
+    """The Ethernet A-D routes of node for ONE: per ES, for all VLANs, and per EVI for
+    vlans. Its Ethernet Segment route has the same next hop."""
+
+    def route(rd, etag, label, vnis, *communities):
+        targets = [wire.rt_ec(ASN, vni) for vni in vnis] + [wire.encap_ec()]
+        nlri = wire.type1_nlri(rd, wire.esi_bytes(ONE.esi), etag, label)
+        return {
+            "rd": rd,
+            "nlri": nlri.hex(),
+            "ecom": b"".join(targets + list(communities)).hex(),
+            "nexthop": node,
+        }
+
+    out = [
+        route("%s:%d" % (node, vlan), 0, VNI[vlan], (VNI[vlan],))
+        for vlan in sorted(vlans)
+    ]
+    if per_es:
+        out.append(
+            route(
+                node + ":5", wire.MAX_ET, 0, sorted(VNI.values()), wire.esi_label_ec()
+            )
+        )
+    return out
 
 
 def df_communities(attributes):
