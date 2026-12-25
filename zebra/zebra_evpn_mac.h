@@ -26,11 +26,21 @@ extern "C" {
 typedef struct json_object json_object;
 struct l2vni_walk_ctx;
 
+/*
+ * Who has an EVPN next hop of a tenant: the route to p in a table of the RIB,
+ * which may be of another VRF, or bgpd itself for its segments (p is of
+ * AF_EVPN then, vrf_id VRF_UNKNOWN).
+ */
+struct evpn_nh_holder {
+	struct prefix p;
+	vrf_id_t vrf_id;
+	uint32_t table_id;
+};
+
 struct host_rb_entry {
 	RB_ENTRY(host_rb_entry) hl_entry;
 
-	struct prefix p;
-	uint32_t pathcnt;
+	struct evpn_nh_holder holder;
 };
 
 /*

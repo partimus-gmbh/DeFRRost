@@ -64,8 +64,8 @@ struct zebra_neigh {
 	uint32_t refcnt;
 
 	/*
-	 * Of an L3VNI's next hop: the references it holds to the SVD
-	 * neighbor of its address, one per route that took one.
+	 * Of an L3VNI's next hop: the reference it holds to the SVD neighbor
+	 * of its address, one as long as the next hop is there.
 	 */
 	uint32_t svd_refs;
 

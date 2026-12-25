@@ -502,3 +502,26 @@ tests_zebra_test_zebra_evpn_member_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_member.py \
 	# end
+
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_next_hop
+endif
+tests_zebra_test_zebra_evpn_next_hop_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_next_hop_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_next_hop_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
+	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
+	-Wl,--wrap=dplane_rem_mac_add -Wl,--wrap=dplane_rem_mac_del \
+	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete
+tests_zebra_test_zebra_evpn_next_hop_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_evpn_next_hop_SOURCES = \
+	tests/zebra/test_zebra_evpn_next_hop.c \
+	tests/zebra/test_zebra_evpn_next_hop.h \
+	tests/zebra/test_zebra_evpn_bgpd.c \
+	tests/zebra/test_zebra_evpn_bgpd.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_next_hop.py \
+	# end

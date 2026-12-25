@@ -28,6 +28,7 @@ extern "C" {
 
 typedef struct json_object json_object;
 struct zebra_dplane_ctx;
+struct evpn_nh_holder;
 struct zebra_vxlan_if_update_ctx;
 
 /*
@@ -352,13 +353,11 @@ extern void zebra_vxlan_cleanup_tables(struct zebra_vrf *zvrf);
 extern void zebra_vxlan_init(void);
 extern void zebra_vxlan_terminate(void);
 extern void zebra_vxlan_disable(void);
-extern void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id,
-					   const struct ethaddr *rmac,
+extern void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 					   const struct ipaddr *ip,
-					   const struct prefix *host_prefix);
-extern void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id,
-					   struct ipaddr *vtep_ip,
-					   struct prefix *host_prefix);
+					   const struct evpn_nh_holder *holder);
+extern void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
+					   const struct evpn_nh_holder *holder);
 extern int zebra_vxlan_clear_dup_detect_vni_mac(struct zebra_vrf *zvrf,
 						vni_t vni,
 						struct ethaddr *macaddr,

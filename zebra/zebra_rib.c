@@ -46,6 +46,7 @@
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_evpn_mac.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_trace.h"
@@ -191,6 +192,9 @@ struct wq_evpn_wrapper {
 	struct prefix prefix;
 	struct ipaddr vtep_ip;
 	struct ipaddr peer_vtep; /* of a remote MAC/IP route, for reports */
+	/* the RIB table of the route to prefix (NEXT_HOP) */
+	vrf_id_t rib_vrf_id;
+	uint32_t rib_table_id;
 	/* zebra_evpn_selection_number() when it was queued */
 	uint64_t selection;
 	/* the session that sent remote state (REM_*), NULL for the others */
@@ -201,6 +205,7 @@ struct wq_evpn_wrapper {
 #define WQ_EVPN_WRAPPER_TYPE_REM_ES       0x02
 #define WQ_EVPN_WRAPPER_TYPE_REM_MACIP    0x03
 #define WQ_EVPN_WRAPPER_TYPE_REM_VTEP     0x04
+#define WQ_EVPN_WRAPPER_TYPE_NEXT_HOP	  0x05
 
 enum wq_label_types {
 	WQ_LABEL_FTN_UNINSTALL,
@@ -2411,6 +2416,87 @@ done:
 		route_unlock_node(rn);
 }
 
+/* The VTEP the next hop of an EVPN route points to; false for any other next hop */
+static bool nexthop_evpn_vtep(const struct nexthop *nh, struct ipaddr *vtep_ip)
+{
+	if (!CHECK_FLAG(nh->flags, NEXTHOP_FLAG_EVPN))
+		return false;
+
+	memset(vtep_ip, 0, sizeof(*vtep_ip));
+	switch (nh->type) {
+	case NEXTHOP_TYPE_IPV4_IFINDEX:
+		vtep_ip->ipa_type = IPADDR_V4;
+		vtep_ip->ipaddr_v4 = nh->gate.ipv4;
+		return true;
+	case NEXTHOP_TYPE_IPV6_IFINDEX:
+		vtep_ip->ipa_type = IPADDR_V6;
+		vtep_ip->ipaddr_v6 = nh->gate.ipv6;
+		return true;
+	case NEXTHOP_TYPE_IFINDEX:
+	case NEXTHOP_TYPE_IPV4:
+	case NEXTHOP_TYPE_IPV6:
+	case NEXTHOP_TYPE_BLACKHOLE:
+		break;
+	}
+	zlog_err("%s: unexpected EVPN nexthop type %u", __func__, nh->type);
+	return false;
+}
+
+unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
+				     const struct evpn_nh_holder *holder, struct ethaddr *rmac)
+{
+	struct route_table *table;
+	const struct route_entry *re;
+	const struct nexthop *nh;
+	struct route_node *rn;
+	struct ipaddr vtep_ip;
+	unsigned int paths = 0;
+
+	if (holder->vrf_id == VRF_UNKNOWN)
+		return 1;
+
+	table = zebra_vrf_lookup_table_with_table_id(family2afi(holder->p.family), SAFI_UNICAST,
+						     holder->vrf_id, holder->table_id);
+	rn = table ? srcdest_rnode_lookup(table, &holder->p, NULL) : NULL;
+	if (!rn)
+		return 0;
+
+	RNODE_FOREACH_RE (rn, re) {
+		if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) || !re->nhe)
+			continue;
+		for (ALL_NEXTHOPS(re->nhe->nhg, nh)) {
+			if (nh->vrf_id != vrf_id || !nexthop_evpn_vtep(nh, &vtep_ip) ||
+			    !ipaddr_is_same(&vtep_ip, vtep))
+				continue;
+			if (!paths++ && rmac)
+				*rmac = nh->rmac;
+		}
+	}
+	route_unlock_node(rn);
+	return paths;
+}
+
+/*
+ * The one rule for a tenant's EVPN next hops: the route to a prefix holds a
+ * next hop as long as the RIB has an entry with it. An event names the next
+ * hop, the RIB as it is now decides, so the order and the number of the
+ * events do not matter, nor what the L3VNI had before them.
+ */
+static void rib_evpn_next_hop_settle(const struct wq_evpn_wrapper *w)
+{
+	struct evpn_nh_holder holder = {
+		.p = w->prefix,
+		.vrf_id = w->rib_vrf_id,
+		.table_id = w->rib_table_id,
+	};
+	struct ethaddr rmac;
+
+	if (rib_evpn_next_hop_paths(w->vrf_id, &w->ip, &holder, &rmac))
+		zebra_vxlan_evpn_vrf_route_add(w->vrf_id, &rmac, &w->ip, &holder);
+	else
+		zebra_vxlan_evpn_vrf_route_del(w->vrf_id, &w->ip, &holder);
+}
+
 /*
  * Process a node from the EVPN/VXLAN subqueue.
  */
@@ -2425,7 +2511,7 @@ static void process_subq_evpn(struct listnode *lnode)
 	if (!w)
 		return;
 
-	if (w->type != WQ_EVPN_WRAPPER_TYPE_VRFROUTE &&
+	if (w->type != WQ_EVPN_WRAPPER_TYPE_VRFROUTE && w->type != WQ_EVPN_WRAPPER_TYPE_NEXT_HOP &&
 	    w->selection != zebra_evpn_selection_number()) {
 		/*
 		 * Remote state (REM_*) told to an EVPN VRF that is not
@@ -2434,13 +2520,16 @@ static void process_subq_evpn(struct listnode *lnode)
 		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 			zlog_debug("%s: remote EVPN %s of an earlier EVPN VRF dropped", __func__,
 				   w->add_p ? "add" : "delete");
+	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_NEXT_HOP) {
+		rib_evpn_next_hop_settle(w);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_VRFROUTE) {
+		/* bgpd's own hold on it, for a segment: no table of the RIB */
+		struct evpn_nh_holder holder = { .p = w->prefix, .vrf_id = VRF_UNKNOWN };
+
 		if (w->add_p)
-			zebra_vxlan_evpn_vrf_route_add(w->vrf_id, &w->macaddr,
-						       &w->ip, &w->prefix);
+			zebra_vxlan_evpn_vrf_route_add(w->vrf_id, &w->macaddr, &w->ip, &holder);
 		else
-			zebra_vxlan_evpn_vrf_route_del(w->vrf_id, &w->ip,
-						       &w->prefix);
+			zebra_vxlan_evpn_vrf_route_del(w->vrf_id, &w->ip, &holder);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_ES) {
 		if (w->add_p)
 			zebra_evpn_remote_es_add(&w->esi, &w->ip, w->esr_rxed, w->df_alg,
@@ -2694,8 +2783,6 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 			return;
 		}
 	} else {
-		struct nexthop *tmp_nh;
-
 		/* Lookup nhe from route information */
 		nhe = zebra_nhg_rib_find_nhe(ere->re_nhe, ere->afi);
 		if (!nhe) {
@@ -2712,31 +2799,6 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 
 			early_route_memory_free(ere);
 			return;
-		}
-		for (ALL_NEXTHOPS(ere->re_nhe->nhg, tmp_nh)) {
-			if (CHECK_FLAG(tmp_nh->flags, NEXTHOP_FLAG_EVPN)) {
-				struct ipaddr vtep_ip = {};
-
-				switch (tmp_nh->type) {
-				case NEXTHOP_TYPE_IPV4_IFINDEX:
-					vtep_ip.ipa_type = IPADDR_V4;
-					vtep_ip.ipaddr_v4 = tmp_nh->gate.ipv4;
-					break;
-				case NEXTHOP_TYPE_IPV6_IFINDEX:
-					vtep_ip.ipa_type = IPADDR_V6;
-					vtep_ip.ipaddr_v6 = tmp_nh->gate.ipv6;
-					break;
-				case NEXTHOP_TYPE_IFINDEX:
-				case NEXTHOP_TYPE_IPV4:
-				case NEXTHOP_TYPE_IPV6:
-				case NEXTHOP_TYPE_BLACKHOLE:
-					zlog_err("%s: unexpected EVPN nexthop type %u for route add %pFX",
-						 __func__, tmp_nh->type, &ere->p);
-					continue;
-				}
-				zebra_rib_queue_evpn_route_add(tmp_nh->vrf_id, &tmp_nh->rmac,
-							       &vtep_ip, &ere->p);
-			}
 		}
 	}
 
@@ -2868,28 +2930,6 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 	if (same) {
 		if (dest && same == dest->selected_fib)
 			SET_FLAG(same->status, ROUTE_ENTRY_ROUTE_REPLACING);
-
-		struct nexthop *tmp_nh;
-
-		/* Free up the evpn nhs of the re to be replaced.*/
-		for (ALL_NEXTHOPS(same->nhe->nhg, tmp_nh)) {
-			if (CHECK_FLAG(tmp_nh->flags, NEXTHOP_FLAG_EVPN)) {
-				struct ipaddr vtep_ip = {};
-
-				if (tmp_nh->type == NEXTHOP_TYPE_IPV4_IFINDEX) {
-					vtep_ip.ipa_type = IPADDR_V4;
-					vtep_ip.ipaddr_v4 = tmp_nh->gate.ipv4;
-				} else if (tmp_nh->type == NEXTHOP_TYPE_IPV6_IFINDEX) {
-					vtep_ip.ipa_type = IPADDR_V6;
-					vtep_ip.ipaddr_v6 = tmp_nh->gate.ipv6;
-				} else {
-					zlog_err("%s: unexpected EVPN nexthop type %u for route update %pFX",
-						 __func__, tmp_nh->type, &ere->p);
-					continue;
-				}
-				zebra_rib_queue_evpn_route_del(tmp_nh->vrf_id, &vtep_ip, &ere->p);
-			}
-		}
 
 		rib_delnode(rn, same);
 	}
@@ -3099,8 +3139,6 @@ static void process_subq_early_route_delete(struct zebra_early_route *ere)
 			return;
 		}
 	} else {
-		struct nexthop *tmp_nh;
-
 		if (ere->fromkernel && CHECK_FLAG(ere->re->flags, ZEBRA_FLAG_SELFROUTE) &&
 		    !zebra_router_allow_delete()) {
 			UNSET_FLAG(same->status, ROUTE_ENTRY_INSTALLED);
@@ -3110,29 +3148,6 @@ static void process_subq_early_route_delete(struct zebra_early_route *ere)
 
 			early_route_memory_free(ere);
 			return;
-		}
-
-		/* Special handling for IPv4 or IPv6 routes sourced from
-		 * EVPN - the nexthop (and associated MAC) need to be
-		 * uninstalled if no more refs.
-		 */
-		for (ALL_NEXTHOPS(re->nhe->nhg, tmp_nh)) {
-			if (CHECK_FLAG(tmp_nh->flags, NEXTHOP_FLAG_EVPN)) {
-				struct ipaddr vtep_ip = {};
-
-				if (tmp_nh->type == NEXTHOP_TYPE_IPV4_IFINDEX) {
-					vtep_ip.ipa_type = IPADDR_V4;
-					vtep_ip.ipaddr_v4 = tmp_nh->gate.ipv4;
-				} else if (tmp_nh->type == NEXTHOP_TYPE_IPV6_IFINDEX) {
-					vtep_ip.ipa_type = IPADDR_V6;
-					vtep_ip.ipaddr_v6 = tmp_nh->gate.ipv6;
-				} else {
-					zlog_err("%s: unexpected EVPN nexthop type %u for route delete %pFX",
-						 __func__, tmp_nh->type, &ere->p);
-					continue;
-				}
-				zebra_rib_queue_evpn_route_del(tmp_nh->vrf_id, &vtep_ip, &ere->p);
-			}
 		}
 
 		/* Notify dplane if system route changes */
@@ -3668,6 +3683,42 @@ int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id,
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
+/*
+ * The entry re joined rn, left it, or is there again: each EVPN next hop it
+ * has is looked at once the queue gets to it (rib_evpn_next_hop_settle()).
+ */
+static void rib_evpn_next_hops_changed(const struct route_node *rn, const struct route_entry *re)
+{
+	const struct prefix *p, *src_p;
+	struct wq_evpn_wrapper *w;
+	const struct nexthop *nh;
+	struct ipaddr vtep_ip;
+
+	/* no queue: zebra ends */
+	if (!re->nhe || !zrouter.ribq)
+		return;
+
+	srcdest_rnode_prefixes(rn, &p, &src_p);
+	for (ALL_NEXTHOPS(re->nhe->nhg, nh)) {
+		if (!nexthop_evpn_vtep(nh, &vtep_ip))
+			continue;
+
+		w = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(struct wq_evpn_wrapper));
+		w->type = WQ_EVPN_WRAPPER_TYPE_NEXT_HOP;
+		w->vrf_id = nh->vrf_id;
+		w->ip = vtep_ip;
+		w->prefix = *p;
+		w->rib_vrf_id = re->vrf_id;
+		w->rib_table_id = re->table;
+
+		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+			zlog_debug("%s: %pIA in VRF %u, %pFX of VRF %u table %u enqueued",
+				   __func__, &vtep_ip, nh->vrf_id, p, re->vrf_id, re->table);
+
+		mq_add_handler(w, rib_meta_queue_evpn_add);
+	}
+}
+
 /* Enqueue EVPN remote ES for processing */
 int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_ip, bool esr_rxed,
 				    uint8_t df_alg, uint16_t df_pref, const struct zserv *client)
@@ -4179,9 +4230,11 @@ static void rib_addnode(struct route_node *rn, struct route_entry *re)
 				    (void *)rn, (void *)re);
 
 		UNSET_FLAG(re->status, ROUTE_ENTRY_REMOVED);
+		rib_evpn_next_hops_changed(rn, re);
 		return;
 	}
 	rib_link(rn, re);
+	rib_evpn_next_hops_changed(rn, re);
 }
 
 /*
@@ -4202,6 +4255,10 @@ void rib_unlink(struct route_node *rn, struct route_entry *re)
 	if (IS_ZEBRA_DEBUG_RIB)
 		rnode_debug(rn, re->vrf_id, "rn %p, re %p", (void *)rn,
 			    (void *)re);
+
+	/* an entry that was marked removed was looked at then */
+	if (!CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+		rib_evpn_next_hops_changed(rn, re);
 
 	dest = rib_dest_from_rnode(rn);
 
@@ -4225,6 +4282,7 @@ void rib_delnode(struct route_node *rn, struct route_entry *re)
 		route_entry_dump(&rn->p, NULL, re);
 
 	SET_FLAG(re->status, ROUTE_ENTRY_REMOVED);
+	rib_evpn_next_hops_changed(rn, re);
 
 	rib_queue_add(rn);
 }

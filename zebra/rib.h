@@ -456,13 +456,26 @@ extern int rib_queue_nhg_ctx_add(struct nhg_ctx *ctx);
 extern int rib_queue_nhe_add(struct nhg_hash_entry *nhe);
 extern int rib_queue_nhe_del(struct nhg_hash_entry *nhe);
 
-/* Enqueue evpn route for processing */
+/*
+ * bgpd's own hold on an EVPN next hop, for a segment. The routes of the RIB
+ * are no callers: their next hops follow the entries of the RIB by themselves.
+ */
 int zebra_rib_queue_evpn_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 				   const struct ipaddr *vtep_ip,
 				   const struct prefix *host_prefix);
 int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id,
 				   const struct ipaddr *vtep_ip,
 				   const struct prefix *host_prefix);
+
+/*
+ * How many paths of holder's route go through vtep in the VRF vrf_id: read
+ * from the live entries of the RIB when asked, bgpd's own hold is one. rmac,
+ * unless it is NULL, gets the router MAC of the first one of the RIB.
+ */
+struct evpn_nh_holder;
+extern unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
+					    const struct evpn_nh_holder *holder,
+					    struct ethaddr *rmac);
 /*
  * The remote EVPN state a client session sent (ESs, MAC/IP routes, VTEPs),
  * queued for processing. It belongs to that session: its close drops the
