@@ -206,7 +206,7 @@ struct bgp_path_nht_again_facts {
 	bool moved;
 	/* dampening keeps it as history */
 	bool history;
-	/* a graceful restart of its neighbor that is open keeps it */
+	/* a graceful restart kept it, and the neighbor has not sent it again */
 	bool kept;
 };
 

@@ -223,6 +223,7 @@ enum rule {
 	INSTALLED_NOW,
 	OPEN_QUESTION_KEEPS,
 	OUT_IS_NOWHERE,
+	KEPT_COUNTS_OR_GOES,
 	RULES,
 };
 
@@ -231,6 +232,7 @@ static const char *const rule_names[RULES] = {
 	[INSTALLED_NOW] = "left alone, a valid path is installed over the link of now",
 	[OPEN_QUESTION_KEEPS] = "a question that is open takes no path away",
 	[OUT_IS_NOWHERE] = "a path out of its table is on no entry and no list",
+	[KEPT_COUNTS_OR_GOES] = "a kept route that stops being valid goes until it is sent again",
 };
 
 enum fault {
@@ -248,6 +250,8 @@ enum fault {
 	KEPT_LEFT_OUT,
 	SECOND_INPUT_LOST,
 	START_NOTES_NOTHING,
+	CONNECT_NOTES_NOTHING,
+	KEPT_BY_THE_SESSION,
 	FAULTS,
 };
 
@@ -270,6 +274,10 @@ static const struct {
 	[KEPT_LEFT_OUT] = { "a route kept over a restart is not asked", AS_A_ROUTE_NOW },
 	[SECOND_INPUT_LOST] = { "the second input of a commit is lost", AS_A_ROUTE_NOW },
 	[START_NOTES_NOTHING] = { "a session that is back asks for nothing", AS_A_ROUTE_NOW },
+	[CONNECT_NOTES_NOTHING] = { "a new connection on another link asks for nothing",
+				    AS_A_ROUTE_NOW },
+	[KEPT_BY_THE_SESSION] = { "a route is kept as long as its session is gone",
+				  KEPT_COUNTS_OR_GOES },
 };
 
 static enum fault fault;
@@ -308,8 +316,10 @@ struct world {
 	uint8_t link, known, up;
 	/* zebra has a route to the address, not a connected one. bgpd can ask */
 	uint8_t route, conn;
-	/* the session is gone and the route is kept */
+	/* the session is gone, a restart is open */
 	uint8_t restarting;
+	/* the route is kept over a restart, and was not sent again */
+	uint8_t stale;
 	uint8_t ended;
 	/* the inputs that the event will look at */
 	uint8_t inputs;
@@ -433,8 +443,15 @@ static void export(struct world *w)
 	}
 }
 
+/* the route is one that a restart keeps, now or when an event was scheduled */
+static bool is_kept(const struct world *w)
+{
+	return fault == KEPT_BY_THE_SESSION ? w->restarting && w->stale : w->stale;
+}
+
 static void publish(struct world *w, unsigned int p, bool valid)
 {
+	rule(KEPT_COUNTS_OR_GOES, p != SOURCE || !w->stale || !w->valid[p] || valid);
 	w->valid[p] = valid;
 	install(w, p);
 	if (p == SOURCE)
@@ -457,7 +474,7 @@ static void evaluate(struct world *w, unsigned int e, bool good)
 
 		if (w->entry[p] != e || w->phase[p] != IN)
 			continue;
-		if (w->valid[p] && !valid && p == SOURCE && w->restarting) {
+		if (w->valid[p] && !valid && p == SOURCE && is_kept(w)) {
 			end_route(w);
 			continue;
 		}
@@ -486,7 +503,7 @@ static void ask_again(struct world *w, unsigned int p, unsigned int inputs)
 		.valid = valid && (p != SOURCE || owner_accepts()),
 		.was_valid = was,
 		.moved = (moved && fault != MOVE_NOT_INSTALLED) || relinked,
-		.kept = p == SOURCE && w->restarting,
+		.kept = p == SOURCE && is_kept(w),
 	};
 	does = bgp_path_nht_again(&facts);
 	if (does == BGP_PNHT_AGAIN_VALID || does == BGP_PNHT_AGAIN_INVALID)
@@ -563,6 +580,8 @@ static void reap(struct world *w)
 			continue;
 		place(w, p, 0, fault == REAP_LEAVES_LIST ? w->by[p] : BGP_PNHT_BY_ITSELF);
 		w->phase[p] = OUT;
+		if (p == SOURCE)
+			w->stale = false;
 		w->valid[p] = false;
 		w->installed[p] = 0;
 	}
@@ -572,7 +591,8 @@ static void receive(struct world *w)
 {
 	bool says, valid;
 
-	/* a duplicate asks nothing */
+	/* a duplicate asks nothing, but is no kept route any more */
+	w->stale = false;
 	if (w->phase[SOURCE] == IN)
 		return;
 	w->phase[SOURCE] = IN;
@@ -601,7 +621,10 @@ enum event {
 	EV_REAP,
 	EV_RECEIVE,
 	EV_RESTART,
+	/* the neighbor opens a connection, its session is back, it has sent all */
+	EV_CONNECT,
 	EV_BACK,
+	EV_SENT,
 	EV_END,
 	EVENTS,
 };
@@ -707,6 +730,20 @@ static bool happens(struct world *w, enum event ev)
 		return !w->restarting;
 	case EV_RESTART:
 		w->restarting = true;
+		w->stale = w->phase[SOURCE] == IN;
+		return true;
+	case EV_CONNECT:
+		if (!w->restarting)
+			return false;
+		if (w->known != w->link && fault != CONNECT_NOTES_NOTHING)
+			input_changed(w, BGP_NHT_INPUT_LINK);
+		w->known = w->link;
+		return true;
+	case EV_SENT:
+		if (w->restarting || !w->stale)
+			return false;
+		end_route(w);
+		w->stale = false;
 		return true;
 	case EV_BACK:
 		if (!w->restarting)
@@ -719,7 +756,6 @@ static bool happens(struct world *w, enum event ev)
 			input_changed(w, BGP_NHT_INPUT_CONNECTED);
 			input_changed(w, BGP_NHT_INPUT_CLIENT);
 		}
-		receive(w);
 		return true;
 	case EV_END:
 		w->ended = true;

@@ -24,13 +24,16 @@ The settings, each switched both ways:
 - network-requires-rib-route of the instance of the route, of the VPN table
   and of the importing instance
 - ebgp-next-hop-connected-check of an instance, connected-check of a neighbor
-  the latter also while the neighbor restarts gracefully
+  the latter also while the neighbor restarts gracefully, and the former when
+  its session is back and its routes are not
 - the link-local next hop capability of a neighbor, on a running session
-And the interface of r1 that the next hops of a session are reached over.
+And the interface of r1 that the next hops of a session are reached over, with
+the session up and while the neighbor restarts.
 """
 
 import json
 import os
+import subprocess
 import sys
 from contextlib import contextmanager
 from functools import partial
@@ -357,9 +360,9 @@ def set_neighbor_check(r1, value):
     edit_ok(r1, "merge", bgp, {"frr-bgp:bgp": {"neighbor": [neighbor]}})
 
 
-def kept(r1):
-    "r1 has the route of r3 as one whose session is gone."
-    have = paths(r1, "blue", FAR_PREFIX)
+def kept(r1, prefix=FAR_PREFIX):
+    "r1 has the route of a neighbor as one whose session is gone."
+    have = paths(r1, "blue", prefix)
     return None if have and have[0].get("stale") else "not kept: {}".format(have)
 
 
@@ -413,6 +416,59 @@ def test_connected_check_switched_while_the_neighbor_restarts(r1, value):
                 assert kept(r1) is None
         finally:
             start_router_daemons(tgen, "r3", ["bgpd"])
+
+
+@contextmanager
+def replaced(name, address, asn, mode):
+    """bgpd of the router name ends without a word, and peer.py takes the
+    connections to its address meanwhile: gives its process, which the case
+    can end."""
+    tgen = get_topogen()
+    peer = tgen.gears[name].popen(
+        ["python3", os.path.join(CWD, "peer.py"), address, str(asn), mode],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        encoding="utf-8",
+    )
+    try:
+        assert peer.stdout.readline() == "waiting\n"
+        kill_router_daemons(tgen, name, ["bgpd"])
+        assert peer.stdout.readline() == "listening\n"
+        yield peer
+    finally:
+        peer.stdin.close()
+        peer.wait(timeout=10)
+        start_router_daemons(tgen, name, ["bgpd"])
+
+
+def in_state(r1, neighbor, state):
+    found = summary(r1, "blue")[neighbor]["state"]
+    return None if found == state else "{} is {}".format(neighbor, found)
+
+
+def test_kept_route_refused_before_it_is_sent_again(r1):
+    """The session is back and the neighbor has not sent the kept route again.
+    The check refuses it now: it goes, and does not come back with the setting.
+    Only the neighbor can bring it."""
+    set_leaf(r1, "blue", INSTANCE_CHECK, False)
+    try:
+        with announced(r1, "r3", FAR_PREFIX, "blue"):
+            expect(partial(usable, r1, FAR_PREFIX, "red", True))
+            starts = session_starts(r1, "10.0.2.3")
+            with replaced("r3", "10.0.2.3", 65003, "open"):
+                expect(partial(kept, r1), count=30)
+                expect(partial(in_state, r1, "10.0.2.3", "Established"), count=30)
+                assert kept(r1) is None
+                set_leaf(r1, "blue", INSTANCE_CHECK, True)
+                gone = partial(same, partial(paths, r1, "blue", FAR_PREFIX), [])
+                expect(gone, count=15)
+                set_leaf(r1, "blue", INSTANCE_CHECK, False)
+                expect(partial(same, partial(paths, r1, "red", FAR_PREFIX), []))
+                assert gone() is None
+            expect(partial(restarted, r1, starts), count=90)
+            expect(partial(usable, r1, FAR_PREFIX, "red", True))
+    finally:
+        set_leaf(r1, "blue", INSTANCE_CHECK, None)
 
 
 @pytest.mark.parametrize("value", [False, True])
@@ -498,6 +554,32 @@ def test_address_moved_to_another_interface(r1):
         move_address(r1, "r1-eth4", "uplink")
         r1.vtysh_cmd("clear bgp vrf blue 2001:db8:5::5")
         expect(partial(route_over, r1, "uplink"), count=90)
+
+
+def test_neighbor_back_over_another_interface(r1):
+    """The neighbor restarts, and the new connection is over another interface.
+    The kept route follows it at once, and not only when the session is up. The
+    old interface is still there with its address, so nothing else moves it."""
+    other = "2001:db8:5::2/96"
+    expect(partial(route_over, r1, "uplink"))
+    # the longer prefix has the neighbor: the next connection is over it
+    r1.cmd_raises("ip -6 addr add %s dev r1-eth4 nodad" % other)
+    try:
+        assert route_over(r1, "uplink") is None
+        with replaced("r5", "2001:db8:5::5", 65005, "silent") as peer:
+            expect(partial(in_state, r1, "2001:db8:5::5", "OpenSent"), count=30)
+            expect(partial(route_over, r1, "r1-eth4"), count=15)
+            expect(partial(installed_over, r1, "r1-eth4"), count=15)
+            assert in_state(r1, "2001:db8:5::5", "OpenSent") is None
+            assert kept(r1, LINK_ROUTE) is None
+            # r1 hears the end of the connection while it has the address
+            peer.stdin.close()
+            expect(partial(in_state, r1, "2001:db8:5::5", "Active"), count=15)
+            r1.cmd_raises("ip -6 addr del %s dev r1-eth4" % other)
+        expect(partial(sessions_up, r1), count=90)
+        expect(partial(route_over, r1, "uplink"), count=60)
+    finally:
+        r1.cmd("ip -6 addr del %s dev r1-eth4" % other)
 
 
 def test_interface_removed_and_made_again(r1):

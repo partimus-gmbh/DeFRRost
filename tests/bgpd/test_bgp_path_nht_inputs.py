@@ -18,6 +18,7 @@ for check in [
     "left alone, a valid path is installed over the link of now",
     "a question that is open takes no path away",
     "a path out of its table is on no entry and no list",
+    "a kept route that stops being valid goes until it is sent again",
     "fault found: the import check looks at entries alone",
     "fault found: a copy is asked before its source",
     "fault found: the copies are not asked",
@@ -31,5 +32,7 @@ for check in [
     "fault found: a route kept over a restart is not asked",
     "fault found: the second input of a commit is lost",
     "fault found: a session that is back asks for nothing",
+    "fault found: a new connection on another link asks for nothing",
+    "fault found: a route is kept as long as its session is gone",
 ]:
     TestBgpPathNhtInputs.okfail(check)
