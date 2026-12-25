@@ -894,13 +894,16 @@ static bool netlink_error_is_expected(const struct nlsock *nl, const struct nlms
  * req is the request as it was sent, NULL if not known: whether an error is
  * expected can depend on more than the header the kernel echoes.
  *
+ * told is set if who sent the request tells of its errors: each is expected.
+ *
  * If nl_errno is not NULL it is set to the errno (a positive value) reported
  * in the message, or 0 if the message is an ACK or could not be parsed. It is
  * set regardless of the return value, so callers can see the errno for errors
  * that are ignored as well.
  */
 static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h,
-			       const struct nlmsghdr *req, bool is_cmd, bool startup, int *nl_errno)
+			       const struct nlmsghdr *req, bool is_cmd, bool told, bool startup,
+			       int *nl_errno)
 {
 	struct nlmsgerr *err = (struct nlmsgerr *)NLMSG_DATA(h);
 	int errnum = err->error;
@@ -926,7 +929,8 @@ static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h,
 	 * Parse the extended information before we actually handle it. At this
 	 * point in time we do not do anything other than report the issue.
 	 */
-	expected = errnum && netlink_error_is_expected(nl, &err->msg, req, errnum, is_cmd, startup);
+	expected = errnum &&
+		   (told || netlink_error_is_expected(nl, &err->msg, req, errnum, is_cmd, startup));
 
 	if (h->nlmsg_flags & NLM_F_ACK_TLVS)
 		netlink_parse_extended_ack(h, nl->proto, expected);
@@ -995,13 +999,14 @@ static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h,
 struct netlink_parse_error_arg {
 	const struct nlsock *nl;
 	bool is_cmd;
+	bool told;
 };
 
 static int netlink_reply_error(void *arg, struct nlmsghdr *h, bool startup, int *nl_errno)
 {
 	const struct netlink_parse_error_arg *e = arg;
 
-	return netlink_parse_error(e->nl, h, NULL, e->is_cmd, startup, nl_errno);
+	return netlink_parse_error(e->nl, h, NULL, e->is_cmd, e->told, startup, nl_errno);
 }
 
 /*
@@ -1085,7 +1090,11 @@ int netlink_parse_read(netlink_parse_filter_t filter, struct nlsock *nl,
 		       const struct zebra_dplane_info *zns, struct netlink_read *rd, bool startup,
 		       void *arg, int *nl_err)
 {
-	struct netlink_parse_error_arg earg = { .nl = nl, .is_cmd = zns->is_cmd };
+	struct netlink_parse_error_arg earg = {
+		.nl = nl,
+		.is_cmd = zns->is_cmd,
+		.told = rd && rd->errors_told,
+	};
 	struct netlink_reply r = {
 		.name = nl->name,
 		.proto = nl->proto,
@@ -1425,7 +1434,7 @@ static void nl_batch_reply(struct nl_batch *bth, struct nlsock *nl, struct nlmsg
 	}
 
 	err = netlink_parse_error(nl, h, (const struct nlmsghdr *)((char *)bth->buf + m->offset),
-				  bth->zns->is_cmd, false, &nl_errno);
+				  bth->zns->is_cmd, false, false, &nl_errno);
 	if (!m->counts) {
 		/* still decoded, for the operator to understand what is going on */
 		zlog_debug("%s: netlink error message seq=%u %d, not counted", __func__,
@@ -1725,6 +1734,7 @@ static enum netlink_msg_status nl_put_msg(struct nl_batch *bth,
 	case DPLANE_OP_TC_FILTER_READ:
 	case DPLANE_OP_PORT_VLAN_READ:
 	case DPLANE_OP_TC_OWN:
+	case DPLANE_OP_FDB_DEV_SET:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:

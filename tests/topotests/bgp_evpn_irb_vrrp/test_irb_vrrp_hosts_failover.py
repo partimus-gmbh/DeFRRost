@@ -204,10 +204,11 @@ def becoming_steps(w, mac, dev):
 
 def leaving_steps(w, mac, dev):
     """(filter in, protodown on, entry out, address out) of the node
-    leaving master."""
+    leaving master. The entry goes out with a DEL of the bridge's own row,
+    or with the row replaced by one without local state on another port."""
     filt = w.first("filter", "new", SVI, delivery_handle(mac))
     down = w.first("link", dev, 1)
-    entry = w.first("fdb", "del", "bridge", mac, VNI)
+    entry = w.entry_out(mac, VNI)
     addr = addr_step(w, "del", dev)
     return filt, down, entry, addr
 
@@ -317,6 +318,8 @@ def through_transition(tgen, name, cause, settled, leaving, becoming, bound):
         "routed by": echo_by_mac(requests),
     }
     logger.info("transition %s: losses %s", name, losses)
+    # no duplicate proves nothing without a request that came through
+    assert requests, "%s: no request reached h4" % name
     dups = echo_duplicates(requests)
     assert not dups, "%s: requests at h4 twice: %s" % (name, dups)
     for h, loss in losses.items():

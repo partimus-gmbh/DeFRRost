@@ -989,11 +989,16 @@ def echo_by_mac(requests):
     return out
 
 
-# The node's link (protodown), bridge FDB and tc filter notifications until
-# stdin closes, then a JSON list of [time, kind, ...]:
+# The node's link (protodown), FDB and tc filter notifications until stdin
+# closes, then a JSON list of [time, kind, ...]:
 # [t, "link", ifindex, proto_down], [t, "fdb", "new"|"del", ifindex, mac,
-# vlan, ndm_flags], [t, "filter", "new"|"del", ifindex, handle, preference],
+# vlan, ndm_flags, row, master, ndm_state, vni, destination],
+# [t, "filter", "new"|"del", ifindex, handle, preference],
 # [t, "addr", "new"|"del", ifindex, address, prefix length].
+# An FDB row is "bridge" (a bridge's row: NDA_MASTER, ifindex its port) or
+# "device" (a VXLAN device's own row: NTF_SELF without NDA_MASTER). master
+# is NDA_MASTER or 0, vni NDA_SRC_VNI (else NDA_VNI) or 0, destination the
+# remote address of NDA_DST, "nhid N" for NDA_NH_ID, or None.
 NETLINK_WATCH = r"""
 import json, select, socket, struct, sys, time
 
@@ -1043,7 +1048,20 @@ while True:
                 mac = ":".join("%02x" % c for c in a[2])
                 vlan = struct.unpack("H", a[5][:2])[0] if 5 in a else 0
                 kind = "new" if typ == 28 else "del"
-                events.append([t, "fdb", kind, idx, mac, vlan, msg[10]])
+                master = struct.unpack("I", a[9][:4])[0] if 9 in a else 0
+                row = "device" if msg[10] & 0x2 and not master else "bridge"
+                state = struct.unpack("H", msg[8:10])[0]
+                vni = a.get(11, a.get(7))
+                vni = struct.unpack("I", vni[:4])[0] if vni else 0
+                dst = None
+                if 1 in a:
+                    fam = socket.AF_INET if len(a[1]) == 4 else socket.AF_INET6
+                    dst = socket.inet_ntop(fam, a[1])
+                elif 13 in a:
+                    dst = "nhid %d" % struct.unpack("I", a[13][:4])[0]
+                events.append(
+                    [t, "fdb", kind, idx, mac, vlan, msg[10], row, master, state, vni, dst]
+                )
         elif typ in (20, 21) and len(msg) >= 8:
             fam, plen = msg[0], msg[1]
             idx = struct.unpack("i", msg[4:8])[0]
@@ -1062,9 +1080,14 @@ print(json.dumps(events))
 """
 
 
+# ndm_state of a bridge's row that is local: frames to its MAC go up
+NUD_PERMANENT = 0x80
+
+
 class NetlinkWatch:
-    """The protodown changes, bridge FDB entries, tc filters and addresses
-    the kernel of node reports, from now until stop()."""
+    """The protodown changes, FDB rows of bridges and VXLAN devices, tc
+    filters and addresses the kernel of node reports, from now until
+    stop()."""
 
     def __init__(self, node):
         self.node = node
@@ -1094,6 +1117,32 @@ class NetlinkWatch:
         )
         self.events = json.loads(out)
         return self.events
+
+    def entry_in(self, ev, mac, vlan, bridge="bridge"):
+        """For an event of the bridge's row of mac on vlan: whether frames to
+        mac go up the bridge after it (a NEW of the row in local state, on
+        any port: the bridge's own entry). A DEL of the row, or a NEW of it
+        without local state, takes the entry out: the kernel replaces a row
+        on another port without a DEL. None for any other event."""
+        if (
+            ev[1] != "fdb"
+            or ev[7] != "bridge"
+            or ev[8] != self.ifindex[bridge]
+            or ev[4] != mac
+            or ev[5] != vlan
+        ):
+            return None
+        return ev[2] == "new" and bool(ev[9] & NUD_PERMANENT)
+
+    def entry_out(self, mac, vlan, after=None):
+        """The time of the first event that takes the bridge's own entry of
+        mac on vlan out, after the time after; None if none."""
+        for ev in self.events:
+            if self.entry_in(ev, mac, vlan) is False and (
+                after is None or ev[0] >= after
+            ):
+                return ev[0]
+        return None
 
     def first(self, *match, after=None):
         """The time of the first event whose leading fields are match (names

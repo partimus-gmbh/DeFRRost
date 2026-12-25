@@ -68,6 +68,7 @@ struct netlink_read {
 	bool truncated;		    /* a datagram was cut */
 	int status;		    /* the first error a message reported */
 	int sock_err;		    /* the errno of its send or receive that failed */
+	bool errors_told; /* set by who asks: it tells of errors, they are no error lines */
 };
 
 /* Account for a message of the read's reply. */

@@ -9,12 +9,17 @@ One bridge FDB key and its VXLAN device key, daemon-free.
 
 Run as root inside a fresh, empty network namespace:
 
-    fdbx.py PROGRAM
+    fdbx.py PROGRAM [DEVICE]
 
 PROGRAM is a JSON list of steps, each a list [verb, arg...]. Output is one
 JSON object: the kernel release and, per step, what the kernel did (the
 errno of a request, the notifications of the key's MAC up to a barrier,
 the rows of the MAC afterwards, the answer of a read).
+
+DEVICE is what vxlan0 is: single (the default, an external device whose rows
+name their VNI) or one (a device for VNI 100 alone), single6 or one6 for
+the same with IPv6 VTEPs. With "-full" behind it the device has room for
+one MAC.
 
 Every request is the netlink message zebra's netlink_macfdb_update_ctx()
 and netlink_neigh_update_msg_encode() build, plus NLM_F_ACK to read the
@@ -40,6 +45,10 @@ zero MAC, here for a unicast MAC.
 A command step names br0 or vxlan0 by the index setup gave it as {br0}
 or {vxlan0}. A bread_then step sends the bridge read and runs a command
 before it takes the read's answer.
+
+A dev step sends a request for the VXLAN device's row alone that names no
+VLAN and no bridge: put, create (create only) or delete, with a VTEP, a
+group or no destination at all. The VTEP "W" has the other address family.
 
 An ext step sends another writer's bridge-only write with
 NDA_FDB_EXT_ATTRS. A gone step waits for the row's DELNEIGH.
@@ -83,6 +92,7 @@ RTNLGRP_NEIGH = 3
 NTF_SELF, NTF_MASTER, NTF_EXT_LEARNED, NTF_STICKY = 0x02, 0x04, 0x10, 0x40
 NUD_REACHABLE, NUD_NOARP, NUD_PERMANENT = 0x02, 0x40, 0x80
 NDA_DST, NDA_LLADDR, NDA_VLAN, NDA_VNI = 1, 2, 5, 7
+NDA_PORT, NDA_IFINDEX = 6, 8
 NDA_MASTER, NDA_SRC_VNI, NDA_PROTOCOL, NDA_NH_ID = 9, 11, 12, 13
 NDA_FDB_EXT_ATTRS = 14
 NFEA_ACTIVITY_NOTIFY = 1
@@ -91,6 +101,7 @@ RTPROT_ZEBRA = 11
 
 VLAN, VNI = 100, 100
 DSTS = {"A": "10.0.0.2", "B": "10.0.0.3"}
+DSTS6 = {"A": "2001:db8::2", "B": "2001:db8::3"}
 M = "00:00:5e:00:02:02"
 MARK = "00:00:5e:00:02:fe"
 HOST = "02:00:00:00:aa:01"
@@ -236,6 +247,12 @@ def row(typ, body):
             r["nh"] = struct.unpack("I", a[NDA_NH_ID][:4])[0]
         if NDA_SRC_VNI in a:
             r["vni"] = struct.unpack("I", a[NDA_SRC_VNI][:4])[0]
+        if NDA_PORT in a:
+            r["port"] = struct.unpack("!H", a[NDA_PORT][:2])[0]
+        if NDA_VNI in a:
+            r["to_vni"] = struct.unpack("I", a[NDA_VNI][:4])[0]
+        if NDA_IFINDEX in a:
+            r["via"] = ifname(struct.unpack("I", a[NDA_IFINDEX][:4])[0])
     else:
         r["kind"] = "other"
     return r
@@ -384,6 +401,29 @@ class Harness:
             op, sticky=sticky, dst=dst, vid=vid, vni=vni, master=master
         )
         err, msg = self.ack(self.req.send(typ, fl, body))
+        return {"errno": err, "extack": msg, "ntf": self.barrier()}
+
+    def dev(self, op, dst=None, sticky=False, src_vni=True):
+        """The device's row alone: no VLAN and no bridge in the request."""
+        flags = NTF_SELF | (NTF_STICKY if sticky else NTF_EXT_LEARNED)
+        body = ndmsg(
+            port("vxlan0"), NUD_REACHABLE | (NUD_NOARP if sticky else 0), flags
+        )
+        body += attr(NDA_PROTOCOL, bytes([RTPROT_ZEBRA])) + attr(NDA_LLADDR, macb(M))
+        if isinstance(dst, int):
+            body += attr(NDA_NH_ID, struct.pack("I", dst))
+        elif dst is not None:
+            v = DSTS[dst]
+            family = socket.AF_INET6 if ":" in v else socket.AF_INET
+            body += attr(NDA_DST, socket.inet_pton(family, v))
+        if src_vni:
+            body += attr(NDA_SRC_VNI, struct.pack("I", VNI))
+        typ, fl = {
+            "put": (RTM_NEWNEIGH, NLM_F_CREATE | NLM_F_REPLACE),
+            "create": (RTM_NEWNEIGH, NLM_F_CREATE | NLM_F_EXCL),
+            "delete": (RTM_DELNEIGH, 0),
+        }[op]
+        err, msg = self.ack(self.req.send(typ, fl | NLM_F_REQUEST | NLM_F_ACK, body))
         return {"errno": err, "extack": msg, "ntf": self.barrier()}
 
     def ext(self, name, state, notify=None, norefresh=False):
@@ -625,25 +665,35 @@ class Harness:
                 got.append([socket.inet_ntoa(f[30:34]), vni])
 
 
-def setup():
+def setup(device="single"):
+    local, plen = "10.0.0.1", 24
+    device, _, full = device.partition("-")
+    if device.endswith("6"):
+        DSTS.update(DSTS6)
+        local, plen = "2001:db8::1", 64
+    DSTS["W"] = "10.0.0.9" if ":" in local else "2001:db8::9"
+    single = device.startswith("single")
     for c in [
         "ip link set lo up",
         "ip link add und type dummy",
-        "ip addr add 10.0.0.1/24 dev und",
+        "ip addr add %s/%d dev und" % (local, plen),
         "ip link set und up",
         "ip link add br0 type bridge stp_state 0 vlan_filtering 1 vlan_default_pvid 0"
         " mcast_snooping 0 ageing_time 8640000",
         "ip link set br0 address 02:00:00:00:00:01",
-        "ip link add vxlan0 type vxlan dstport 4789 local 10.0.0.1 nolearning external",
+        "ip link add vxlan0 type vxlan dstport 4789 local %s nolearning %s"
+        % (local, "external" if single else "id %d" % VNI)
+        + (" maxaddress 1" if full else ""),
         "ip link set vxlan0 master br0 addrgenmode none",
-        "bridge link set dev vxlan0 vlan_tunnel on",
+        "bridge link set dev vxlan0 vlan_tunnel %s" % ("on" if single else "off"),
         "bridge link set dev vxlan0 learning off",
         "ip link add h1 type veth peer name p1",
         "ip link add h2 type veth peer name p2",
         "ip link set p1 master br0",
         "ip link set p2 master br0",
         "bridge vlan add vid 100 dev vxlan0",
-        "bridge vlan add vid 100 dev vxlan0 tunnel_info id 100",
+        "bridge vlan add vid 100 dev vxlan0 "
+        + ("tunnel_info id 100" if single else "pvid untagged"),
         "bridge vlan add vid 100 dev br0 self",
         "bridge vlan add vid 100 dev p1 pvid untagged",
         "bridge vlan add vid 100 dev p2 pvid untagged",
@@ -655,11 +705,11 @@ def setup():
         "ip link set vxlan0 up",
         "ip link add brm type bridge vlan_default_pvid 0",
         "ip link set brm up",
-        "ip nexthop add id 1 via 10.0.0.2 fdb",
-        "ip nexthop add id 2 via 10.0.0.3 fdb",
+        "ip nexthop add id 1 via %s fdb" % DSTS["A"],
+        "ip nexthop add id 2 via %s fdb" % DSTS["B"],
         "ip nexthop add id 10 group 1 fdb",
         "ip nexthop add id 11 group 2 fdb",
-        "ip nexthop add id 20 via 10.0.0.2 dev und",
+        "ip nexthop add id 20 via %s dev und" % DSTS["A"],
     ]:
         rc, err = sh(c)
         if rc:
@@ -689,6 +739,8 @@ def step(h, verb, args):
         vid = args[1] if len(args) > 1 else VLAN
         master = args[2] if len(args) > 2 else "br0"
         out = h.write(verb, dst=dst, vid=vid, master=master)
+    elif verb == "dev":
+        out = h.dev(*args)
     elif verb == "bread":
         out = {"answer": h.bread(*args)}
         out["ntf"] = h.barrier()
@@ -733,7 +785,7 @@ def main():
     # one CPU: a marker frame is learnt after the frames sent before it
     os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
     h = Harness()
-    setup()
+    setup(*sys.argv[2:])
     h.barrier()
     res = {"kernel": os.uname().release, "steps": [step(h, s[0], s[1:]) for s in prog]}
     print(json.dumps(res))

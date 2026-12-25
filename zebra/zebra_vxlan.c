@@ -4765,8 +4765,9 @@ int zebra_vxlan_dp_network_mac_add(struct interface *ifp, struct interface *br_i
 		      : 0;
 
 	/*
-	 * An extern_learn entry to a VTEP, without a nexthop group, is one
-	 * zebra installed for a remote MAC, not something the dataplane
+	 * An entry to a VTEP, without a nexthop group, that has extern_learn
+	 * when it is dynamic or sticky when it is static, is one zebra
+	 * installed for a remote MAC, not something the dataplane
 	 * learnt. Seen for a MAC that is local, it is a leftover of the MAC
 	 * moving back (see zebra_evpn_rem_mac_net_entry_del()), from this
 	 * zebra or a previous one - never a move. Remove it and keep the
@@ -4777,7 +4778,7 @@ int zebra_vxlan_dp_network_mac_add(struct interface *ifp, struct interface *br_i
 	 *
 	 * The kernel records no owner for a VXLAN FDB entry, so "zebra
 	 * installed it" is an assumption: zebra is taken to be the only
-	 * control plane that installs extern_learn entries on this device.
+	 * control plane that installs entries with either flag on this device.
 	 * It also assumes the dataplane does not learn on the VXLAN port
 	 * ("learning off", as EVPN requires): a switchdev driver that learns
 	 * there installs the same flags and state with a VTEP, and such an
@@ -4787,7 +4788,7 @@ int zebra_vxlan_dp_network_mac_add(struct interface *ifp, struct interface *br_i
 	 * VTEP address, and never reach this function; see
 	 * zebra_evpn_rem_mac_net_entry_del().
 	 */
-	if (!nhg_id && dp_static && vtep_ip && !ipaddr_is_zero(vtep_ip)) {
+	if (!nhg_id && (dp_static || sticky) && vtep_ip && !ipaddr_is_zero(vtep_ip)) {
 		struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
 		/* the EVPN of this device only (its bound device) */
 		struct zebra_mac *mac = zevpn && zevpn->binding->vxlan_if == ifp
