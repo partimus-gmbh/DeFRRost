@@ -9,19 +9,15 @@ case $1 in
                 rm -f $SNAP_DATA/fpm.conf
                 echo "FPM module disabled. Please restart FRR"
                 ;;
-            protobuf)
-                echo "-M fpm:protobuf" > $SNAP_DATA/fpm.conf
-                echo "FPM enabled and set to protobuf mode. Please restart FRR"
-                ;;
-            netlink)
-                echo "-M fpm:netlink" > $SNAP_DATA/fpm.conf
-                echo "FPM enabled and set to netlink mode. Please restart FRR"
+            enable)
+                echo "-M dplane_fpm_nl" > $SNAP_DATA/fpm.conf
+                echo "FPM module enabled. Please restart FRR"
                 ;;
             *)
                 echo "Usage:"
-                echo "    ${SNAP_NAME}.set fpm {disable|protobuf|netlink}"
+                echo "    ${SNAP_NAME}.set fpm {disable|enable}"
                 echo ""
-                echo "    Disables FPM module or enables it with specified mode"
+                echo "    Disables FPM module or enables it"
                 echo "    Mode will be saved for next restart of zebra, but zebra"
                 echo "    is not automatically restarted"               
                 exit 1
@@ -51,10 +47,10 @@ case $1 in
         ;;
     *)
         echo "Usage:"
-        echo "    ${SNAP_NAME}.set fpm {disable|protobuf|netlink}"
+        echo "    ${SNAP_NAME}.set fpm {disable|enable}"
         echo "    ${SNAP_NAME}.set rpki {disable|enable}"
         echo ""
-        echo "    fpm: Disables FPM or enables FPM with selected mode"
+        echo "    fpm: Disables FPM or enables it"
         echo "    rpki: Disables BGP RPKI or enables it (default: enabled)"
         exit 1
         ;;

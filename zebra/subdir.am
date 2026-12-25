@@ -9,9 +9,6 @@ vtysh_daemons += zebra
 if SNMP
 module_LTLIBRARIES += zebra/zebra_snmp.la
 endif
-if FPM
-module_LTLIBRARIES += zebra/zebra_fpm.la
-endif
 
 #if FPM_LISTENER
 sbin_PROGRAMS += zebra/fpm_listener
@@ -153,7 +150,6 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn_mac.h \
 	zebra/zebra_evpn_neigh.h \
 	zebra/zebra_evpn_vxlan.h \
-	zebra/zebra_fpm_private.h \
 	zebra/zebra_l2.h \
 	zebra/zebra_mpls.h \
 	zebra/zebra_srv6.h \
@@ -197,20 +193,6 @@ zebra_zebra_snmp_la_CFLAGS = $(AM_CFLAGS) $(SNMP_CFLAGS) -std=gnu11
 zebra_zebra_snmp_la_LDFLAGS = $(MODULE_LDFLAGS)
 zebra_zebra_snmp_la_LIBADD = lib/libfrrsnmp.la
 
-zebra_zebra_fpm_la_LDFLAGS = $(MODULE_LDFLAGS)
-zebra_zebra_fpm_la_LIBADD =
-zebra_zebra_fpm_la_SOURCES = zebra/zebra_fpm.c
-zebra_zebra_fpm_la_SOURCES += zebra/zebra_fpm_netlink.c
-if HAVE_PROTOBUF
-zebra_zebra_fpm_la_LIBADD += fpm/libfrrfpm_pb.la qpb/libfrr_pb.la $(PROTOBUF_C_LIBS)
-zebra_zebra_fpm_la_SOURCES += zebra/zebra_fpm_protobuf.c
-zebra/zebra_fpm_protobuf.lo: fpm/fpm.pb-c.h qpb/qpb.pb-c.h
-if DEV_BUILD
-zebra_zebra_fpm_la_SOURCES += zebra/zebra_fpm_dt.c
-zebra/zebra_fpm_dt.lo: fpm/fpm.pb-c.h qpb/qpb.pb-c.h
-endif
-endif
-
 # Sample dataplane plugin
 if DEV_BUILD
 zebra_dplane_sample_plugin_la_SOURCES = zebra/sample_plugin.c
@@ -225,6 +207,7 @@ nodist_zebra_zebra_SOURCES = \
 module_LTLIBRARIES += zebra/dplane_fpm_nl.la
 
 zebra_dplane_fpm_nl_la_SOURCES = zebra/dplane_fpm_nl.c
+nodist_zebra_dplane_fpm_nl_la_SOURCES = yang/frr-zebra-fpm.yang.c
 zebra_dplane_fpm_nl_la_LDFLAGS = $(MODULE_LDFLAGS)
 zebra_dplane_fpm_nl_la_LIBADD  =
 

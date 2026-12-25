@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-zebra-fpm {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/zebra-fpm";
+  prefix frr-zebra-fpm;
+
+  import ietf-inet-types {
+    prefix inet;
+  }
+  import frr-zebra {
+    prefix frr-zebra;
+  }
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "The connection of zebra to a Forwarding Plane Manager (FPM). zebra
+     takes it with its module dplane_fpm_nl (-M dplane_fpm_nl). A zebra
+     started without the module ignores it, mgmtd keeps it.
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-15 {
+    description
+      "Initial revision.";
+  }
+
+  augment "/frr-zebra:zebra" {
+    description
+      "The FPM of zebra.";
+    container fpm {
+      description
+        "The FPM server zebra sends its routes, next hop groups, LSPs and
+         router MACs to, as netlink messages.";
+      container server {
+        presence
+          "zebra connects to the FPM server. Without it zebra closes its
+           connection and connects to none (no fpm address).";
+        description
+          "The FPM server (fpm address A.B.C.D|X:X::X:X [port (1-65535)]).
+           A change makes zebra connect again and send everything.";
+        leaf address {
+          type inet:ip-address-no-zone;
+          mandatory true;
+          description
+            "The address of the FPM server.";
+        }
+        leaf port {
+          type inet:port-number {
+            range "1..65535";
+          }
+          default "2620";
+          description
+            "The TCP port of the FPM server.";
+        }
+      }
+      leaf use-next-hop-groups {
+        type boolean;
+        default "true";
+        description
+          "Send next hop groups as RTM_NEWNEXTHOP and RTM_DELNEXTHOP and
+           name them in the routes, or put the next hops into each route
+           message (fpm use-next-hop-groups). A change makes zebra connect
+           again and send everything.";
+      }
+      leaf use-route-replace {
+        type boolean;
+        default "true";
+        description
+          "Update a route with one RTM_NEWROUTE that replaces it
+           (NLM_F_REPLACE), or with an RTM_DELROUTE and an RTM_NEWROUTE
+           (fpm use-route-replace). It applies to the updates after the
+           change.";
+      }
+    }
+  }
+}

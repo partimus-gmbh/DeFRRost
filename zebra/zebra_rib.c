@@ -71,10 +71,6 @@ static _Atomic uint32_t rib_dplane_q_max;
 static _Atomic bool dplane_results_plugged;
 #endif
 
-DEFINE_HOOK(rib_update, (struct route_node * rn, const char *reason),
-	    (rn, reason));
-DEFINE_HOOK(rib_shutdown, (struct route_node * rn), (rn));
-
 
 /*
  * Meta Q's specific names
@@ -687,12 +683,6 @@ void rib_install_kernel(struct route_node *rn, struct route_entry *re,
 	/* Update fib selection */
 	dest->selected_fib = re;
 
-	/*
-	 * Make sure we update the FPM any time we send new information to
-	 * the kernel.
-	 */
-	hook_call(rib_update, rn, "installing in kernel");
-
 	/* Send add or update */
 	if (old)
 		ret = dplane_route_update(rn, re, old);
@@ -733,12 +723,6 @@ void rib_uninstall_kernel(struct route_node *rn, struct route_entry *re)
 	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(re->vrf_id);
 
 	__attribute__((unused)) char buf[PREFIX2STR_BUFFER] = { 0 };
-
-	/*
-	 * Make sure we update the FPM any time we send new information to
-	 * the dataplane.
-	 */
-	hook_call(rib_update, rn, "uninstalling from kernel");
 
 	enum zebra_dplane_result result = dplane_route_delete(rn, re);
 
@@ -789,8 +773,7 @@ static int rib_can_delete_dest(rib_dest_t *dest)
 	 * Don't delete the dest if we have to update the FPM about this
 	 * prefix.
 	 */
-	if (CHECK_FLAG(dest->flags, RIB_DEST_UPDATE_FPM)
-	    || CHECK_FLAG(dest->flags, RIB_DEST_SENT_TO_FPM))
+	if (CHECK_FLAG(dest->flags, RIB_DEST_UPDATE_FPM))
 		return 0;
 
 	return 1;
@@ -1016,9 +999,6 @@ void zebra_node_info_cleanup(struct route_node *node)
 	if (node->info) {
 		rib_dest_t *dest = node->info;
 
-		/* Remove from update queue of FPM module */
-		hook_call(rib_shutdown, node);
-
 		rnh_list_fini(&dest->nht);
 		XFREE(MTYPE_RIB_DEST, node->info);
 	}
@@ -1027,8 +1007,6 @@ void zebra_node_info_cleanup(struct route_node *node)
 static void rib_process_add_fib(struct zebra_vrf *zvrf, struct route_node *rn,
 				struct route_entry *new)
 {
-	hook_call(rib_update, rn, "new route selected");
-
 	/* Update real nexthop. This may actually determine if nexthop is active
 	 * or not. */
 	if (!nexthop_group_active_nexthop_num(&(new->nhe->nhg))) {
@@ -1053,8 +1031,6 @@ static void rib_process_add_fib(struct zebra_vrf *zvrf, struct route_node *rn,
 static void rib_process_del_fib(struct zebra_vrf *zvrf, struct route_node *rn,
 				struct route_entry *old)
 {
-	hook_call(rib_update, rn, "removing existing route");
-
 	/* Uninstall from kernel. */
 	if (IS_ZEBRA_DEBUG_RIB)
 		zlog_debug("(%s:%u:%u)%pRN: Deleting route rn %p, re %p (%s)",
@@ -1090,8 +1066,6 @@ static void rib_process_update_fib(struct zebra_vrf *zvrf,
 	 * something has changed.
 	 */
 	if (new != old || CHECK_FLAG(new->status, ROUTE_ENTRY_CHANGED)) {
-		hook_call(rib_update, rn, "updating existing route");
-
 		/* Update the nexthop; we could determine here that nexthop is
 		 * inactive. */
 		if (nexthop_group_active_nexthop_num(&(new->nhe->nhg)))

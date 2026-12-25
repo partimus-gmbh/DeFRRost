@@ -12,6 +12,7 @@ vtysh_daemons += mgmtd
 
 clippy_scan += \
 	mgmtd/mgmt_vty.c \
+	zebra/dplane_fpm_nl_cli.c \
 	# end
 
 lib_LTLIBRARIES += mgmtd/libmgmt_be_nb.la
@@ -21,6 +22,7 @@ mgmtd_libmgmt_be_nb_la_SOURCES = \
 	bfdd/bfdd_nb_check.c \
 	bfdd/sbfd_reflector_range.c \
 	zebra/zebra_cli.c \
+	zebra/dplane_fpm_nl_cli.c \
 	zebra/zebra_services_model.c \
 	zebra/zebra_services_resolve.c \
 	bgpd/bgp_model_rules.c \
@@ -70,6 +72,7 @@ noinst_HEADERS += \
 	mgmtd/mgmt_txn.h \
 	mgmtd/mgmt_txn_priv.h \
 	zebra/zebra_cli.h \
+	zebra/dplane_fpm_nl_cli.h \
 	# end
 
 sbin_PROGRAMS += mgmtd/mgmtd
@@ -90,6 +93,7 @@ mgmtd_mgmtd_SOURCES = \
 nodist_mgmtd_mgmtd_SOURCES = \
 	yang/frr-zebra.yang.c \
 	yang/frr-bfdd.yang.c \
+	yang/frr-zebra-fpm.yang.c \
 	yang/frr-services.yang.c \
 	yang/frr-bgp.yang.c \
 	yang/frr-bgp-policy.yang.c \

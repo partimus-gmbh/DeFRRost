@@ -54,11 +54,6 @@ DEFINE_MTYPE_STATIC(ZEBRA, L3NEIGH, "EVPN Neighbor");
 DEFINE_MTYPE_STATIC(ZEBRA, ZVXLAN_SG, "zebra VxLAN multicast group");
 DEFINE_MTYPE_STATIC(ZEBRA, EVPN_VTEP, "zebra VxLAN VTEP IP");
 
-DEFINE_HOOK(zebra_rmac_update,
-	    (struct zebra_mac * rmac, struct zebra_l3vni *zl3vni, bool delete,
-	     const char *reason),
-	    (rmac, zl3vni, delete, reason));
-
 /* Single VXlan Device Global Neigh Table */
 struct zebra_neigh_db_head svd_nh_table[1];
 
@@ -1628,10 +1623,6 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni,
 		if (!listnode_add_sort_nodup(zrmac->nh_list, (void *)vtep))
 			XFREE(MTYPE_EVPN_VTEP, vtep);
 
-		/* Send RMAC for FPM processing */
-		hook_call(zebra_rmac_update, zrmac, zl3vni, false,
-			  "new RMAC added");
-
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("%s RMAC %pEA L3VNI %u Remote VTEP %pIA add", __func__, rmac,
 				   zl3vni->vni, &ip_vtep);
@@ -1650,9 +1641,6 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni,
 				 &zrmac->fwd_info.r_vtep_ip, (struct ipaddr *)vtep_ip, rmac);
 
 			zrmac->fwd_info.r_vtep_ip = ip_vtep;
-
-			/* Send RMAC for FPM processing */
-			hook_call(zebra_rmac_update, zrmac, zl3vni, false, "RMAC changed");
 
 			/* install rmac in kernel */
 			zl3vni_rmac_install(zl3vni, zrmac);
@@ -1711,9 +1699,6 @@ static void zl3vni_remote_rmac_del(struct zebra_l3vni *zl3vni,
 			frrtrace(4, frr_zebra, l3vni_remote_vtep_nh_upd, zl3vni->vni, vtep_ip,
 				 &zrmac->fwd_info.r_vtep_ip, zrmac->macaddr);
 
-			/* Send RMAC for FPM processing */
-			hook_call(zebra_rmac_update, zrmac, zl3vni, false, "RMAC changed");
-
 			/* install rmac in kernel */
 			zl3vni_rmac_install(zl3vni, zrmac);
 		}
@@ -1721,10 +1706,6 @@ static void zl3vni_remote_rmac_del(struct zebra_l3vni *zl3vni,
 		if (!listcount(zrmac->nh_list)) {
 			/* uninstall from kernel */
 			zl3vni_rmac_uninstall(zl3vni, zrmac);
-
-			/* Send RMAC for FPM processing */
-			hook_call(zebra_rmac_update, zrmac, zl3vni, true,
-				  "RMAC deleted");
 
 			if (IS_ZEBRA_DEBUG_VXLAN)
 				zlog_debug(
@@ -2014,10 +1995,6 @@ static void zl3vni_check_del_rmac(struct zebra_l3vni *zl3vni, const struct ethad
 						 zl3vni->vni, vtep_ip, &zrmac->fwd_info.r_vtep_ip,
 						 zrmac->macaddr);
 
-					/* Send RMAC for FPM processing */
-					hook_call(zebra_rmac_update, zrmac, zl3vni, false,
-						  "RMAC changed");
-
 					/* install rmac in kernel */
 					zl3vni_rmac_install(zl3vni, zrmac);
 				}
@@ -2036,9 +2013,6 @@ static void zl3vni_check_del_rmac(struct zebra_l3vni *zl3vni, const struct ethad
 				   zl3vni->vni, &old_rmac, vtep_ip);
 		/* Uninstall from kernel and rmac table */
 		zl3vni_rmac_uninstall(zl3vni, zrmac);
-
-		/* Send RMAC for FPM processing */
-		hook_call(zebra_rmac_update, zrmac, zl3vni, true, "RMAC deleted");
 
 		frrtrace(4, frr_zebra, l3vni_remote_rmac, 2, zl3vni->vni, &ip_vtep,
 			 &zrmac->macaddr);
@@ -3070,9 +3044,6 @@ static void zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
 		return;
 
 	zl3vni_rmac_uninstall(zl3vni, zrmac);
-
-	/* Send RMAC for FPM processing */
-	hook_call(zebra_rmac_update, zrmac, zl3vni, true, "RMAC deleted");
 
 	zl3vni_rmac_del(zl3vni, zrmac);
 }

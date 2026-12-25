@@ -842,14 +842,9 @@ information on its usage.
 The FPM Module
 --------------
 
-If FPM is enabled during compile-time and installed as part of the package, the
-``fpm`` module can be loaded for the *zebra* daemon. This provides the
-Forwarding Plane Manager ("FPM") API.
-
-The module expects its argument to be either ``Netlink`` or ``protobuf``,
-specifying the encapsulation to use. ``Netlink`` is the default, and
-``protobuf`` may not be available if the module was built without protobuf
-support. Refer to :ref:`zebra-fib-push-interface` for more information.
+The ``dplane_fpm_nl`` module can be loaded for the *zebra* daemon. This
+provides the Forwarding Plane Manager ("FPM") API, with netlink messages.
+Refer to :ref:`zebra-fib-push-interface` for more information.
 
 
 tcmalloc CLI Options

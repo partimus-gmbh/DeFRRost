@@ -9,7 +9,7 @@ Add packages:
 ::
 
    sudo apt-get install git autoconf automake libtool make \
-      libprotobuf-c-dev protobuf-c-compiler build-essential \
+      build-essential \
       python3-dev python3-pytest python3-sphinx libjson-c-dev \
       libelf-dev libreadline-dev cmake libcap-dev bison flex \
       pkg-config texinfo gdb
@@ -56,7 +56,6 @@ an example.)
         --enable-vty-group=frrvty \
         --enable-configfile-mask=0640 \
         --enable-logfile-mask=0640 \
-        --enable-fpm \
         --with-pkg-git-version \
         --with-pkg-extra-version=-MyOwnFRRVersion
     make

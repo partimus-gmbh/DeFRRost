@@ -651,6 +651,31 @@ static void _err_print(const void *cookie, const char *errstr)
 	fprintf(stderr, "%s: %s\n", prefix, errstr);
 }
 
+/*
+ * The northbound with the daemon's YANG modules and those of the loadable
+ * modules it loaded (struct frrmod_info).
+ */
+static void frr_nb_init(struct event_loop *loop)
+{
+	const struct frr_yang_module_info **yang_modules;
+	struct frrmod_runtime *module;
+	size_t n = di->n_yang_modules;
+
+	for (module = frrmod_list; module; module = module->next)
+		n += module->info->n_yang_modules;
+
+	yang_modules = XCALLOC(MTYPE_TMP, (n ? n : 1) * sizeof(*yang_modules));
+	n = 0;
+	for (size_t i = 0; i < di->n_yang_modules; i++)
+		yang_modules[n++] = di->yang_modules[i];
+	for (module = frrmod_list; module; module = module->next)
+		for (size_t i = 0; i < module->info->n_yang_modules; i++)
+			yang_modules[n++] = module->info->yang_modules[i];
+
+	nb_init(loop, yang_modules, n, (di->flags & FRR_LOAD_YANG_LIBRARY) != 0);
+	XFREE(MTYPE_TMP, yang_modules);
+}
+
 static struct event_loop *master;
 struct event_loop *frr_init(void)
 {
@@ -752,8 +777,7 @@ struct event_loop *frr_init(void)
 	log_ref_vty_init();
 	lib_error_init();
 
-	nb_init(master, di->yang_modules, di->n_yang_modules,
-		(di->flags & FRR_LOAD_YANG_LIBRARY) != 0);
+	frr_nb_init(master);
 
 	/*
 	 * The client exists before any configuration: the daemon's own vty

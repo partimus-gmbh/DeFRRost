@@ -106,7 +106,6 @@ CONFIGURE_ARGS=(
 	--localstatedir=/var
 	--sbindir=/usr/lib/frr
 	--enable-multipath=256
-	--enable-fpm
 	--enable-rpki
 	--enable-snmp
 	--enable-scripting

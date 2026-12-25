@@ -69,7 +69,6 @@ Tested on CentOS 6, CentOS 7, Rocky 8 and Fedora 24.
       # with-feature options
       %{!?with_bfdd:          %global  with_bfdd          1 }
       %{!?with_cumulus:       %global  with_cumulus       0 }
-      %{!?with_fpm:           %global  with_fpm           1 }
       %{!?with_mgmtd_test_be_client: %global with_mgmtd_test_be_client 0 }
       %{!?with_ldpd:          %global  with_ldpd          1 }
       %{!?with_multipath:     %global  with_multipath     256 }

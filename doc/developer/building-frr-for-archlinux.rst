@@ -11,7 +11,7 @@ Installing Dependencies
       git autoconf automake libtool make cmake pcre readline texinfo \
       pkg-config pam json-c bison flex python-pytest \
       c-ares python python2-ipaddress python-sphinx \
-      net-snmp perl libcap libelf libunwind protobuf-c
+      net-snmp perl libcap libelf libunwind
 
 .. include:: building-libunwind-note.rst
 
