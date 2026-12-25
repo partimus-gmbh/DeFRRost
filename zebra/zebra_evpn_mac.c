@@ -230,11 +230,25 @@ static bool zebra_evpn_mac_by_device(struct zebra_mac *mac)
 	       zebra_evpn_mac_place(mac).at == ZFDB_PLACE_NETWORK;
 }
 
-/* The row of a host whose MAC zebra only learned is the kernel's own matter */
+/*
+ * The row of a host whose MAC zebra only learned is the kernel's own matter,
+ * while its port is in the bridge. Behind that zebra has to look: the kernel
+ * may tell the end of the row behind that of the port, where nobody hears it.
+ */
 static bool zebra_evpn_mac_by_bridge(struct zebra_mac *mac)
 {
-	return mac->by_device ||
-	       (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) && zebra_evpn_mac_is_static(mac));
+	const struct interface *port;
+
+	if (mac->by_device)
+		return true;
+	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+		return false;
+	if (zebra_evpn_mac_is_static(mac))
+		return true;
+	/* one that is on its way out has no port any more */
+	port = zebra_evpn_mac_access_port(mac);
+	return port && !CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB) &&
+	       !zebra_evpn_port_in_bridge(mac->zevpn, port);
 }
 
 static void zebra_evpn_mac_reached_by(struct zebra_mac *mac)
@@ -261,7 +275,7 @@ void zebra_evpn_mac_unlearn(struct zebra_mac *mac, const struct interface *port)
 {
 	zebra_evpn_mac_fwd_changed(mac);
 	if (port && mac->zevpn->binding)
-		zfdb_br_kick_mac(mac->zevpn->binding, &mac->macaddr, port->ifindex, true);
+		zfdb_br_kick_mac(mac->zevpn->binding, &mac->macaddr, port, true);
 }
 
 void zebra_evpn_mac_not_here(struct zebra_mac *mac)
@@ -300,8 +314,10 @@ static void zebra_evpn_mac_write(struct zebra_mac *mac)
 	zebra_evpn_mac_reached_by(mac);
 	if (!mac->zevpn->binding)
 		return;
-	zfdb_dev_write(mac->zevpn->binding->vxlan_if, mac->zevpn->vni, &mac->macaddr);
+	/* the bridge's row has the device's in front of it if it comes, and behind it if it goes */
+	zfdb_dev_kick(mac->zevpn->binding->vxlan_if, mac->zevpn->vni, &mac->macaddr);
 	zfdb_br_write(mac->zevpn->binding, &mac->macaddr);
+	zfdb_dev_send_first(mac->zevpn->binding->vxlan_if, mac->zevpn->vni, &mac->macaddr);
 }
 
 /* A row of the VXLAN device has the mark too, also that of a local MAC */

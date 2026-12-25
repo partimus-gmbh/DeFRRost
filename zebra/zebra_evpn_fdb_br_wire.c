@@ -56,6 +56,21 @@ static struct {
 
 static struct zfdb_table *table_get(void);
 
+/* ---- places ---- */
+
+/* The port in the bridge as a place, or none if it is not in it */
+static struct zfdb_br_place place_in(const struct interface *port, const struct interface *br_if)
+{
+	const struct zebra_if *zif = port ? port->info : NULL;
+
+	if (!zif || !br_if || zif->brslave_info.br_if != br_if)
+		return (struct zfdb_br_place){};
+	return (struct zfdb_br_place){
+		.port = port->ifindex,
+		.entered = zif->brslave_info.entered,
+	};
+}
+
 /* ---- who speaks for a key ---- */
 
 struct speakers_walk {
@@ -209,12 +224,13 @@ static struct zfdb_key key_at(const struct zevpn_binding *binding, const struct 
 	return key_of(facts.br_ifp, facts.fdb_vid, mac);
 }
 
-static struct zfdb_br_claim claim_of(const struct zevpn_binding *binding, vni_t vni)
+static struct zfdb_br_claim claim_of(const struct zevpn_binding *binding, vni_t vni,
+				     const struct interface *br_if)
 {
 	return (struct zfdb_br_claim){
 		.there = true,
 		.vni = vni,
-		.vxlan = binding->vxlan_if ? binding->vxlan_if->ifindex : 0,
+		.vxlan = place_in(binding->vxlan_if, br_if),
 	};
 }
 
@@ -225,19 +241,18 @@ static void claim_device(struct zfdb_br_claim *claim, const struct zevpn_binding
 	claim->is_static = claim->to.is_static;
 }
 
-static struct zfdb_br_claim claim_mac(struct zebra_evpn *zevpn, const struct zfdb_key *key)
+static struct zfdb_br_claim claim_mac(struct zebra_evpn *zevpn, const struct zfdb_key *key,
+				      const struct interface *br_if)
 {
-	struct zfdb_br_claim claim = claim_of(zevpn->binding, zevpn->vni);
+	struct zfdb_br_claim claim = claim_of(zevpn->binding, zevpn->vni, br_if);
 	struct zebra_mac *mac = zevpn->mac_table ? zebra_evpn_mac_lookup(zevpn, &key->mac) : NULL;
-	struct interface *port;
 
 	if (!mac)
 		return claim;
 	claim.frozen = zebra_evpn_mac_frozen(mac);
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
-		port = zebra_evpn_mac_access_port(mac);
 		claim.place = ZFDB_DEV_PLACE_LOCAL;
-		claim.port = port ? port->ifindex : 0;
+		claim.at = place_in(zebra_evpn_mac_access_port(mac), br_if);
 		claim.gateway = CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB);
 		claim.peer_static = zebra_evpn_mac_is_static(mac);
 		claim.inactive = CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
@@ -251,9 +266,10 @@ static struct zfdb_br_claim claim_mac(struct zebra_evpn *zevpn, const struct zfd
 	return claim;
 }
 
-static struct zfdb_br_claim claim_router_mac(struct zebra_l3vni *zl3vni, const struct zfdb_key *key)
+static struct zfdb_br_claim claim_router_mac(struct zebra_l3vni *zl3vni, const struct zfdb_key *key,
+					     const struct interface *br_if)
 {
-	struct zfdb_br_claim claim = claim_of(zl3vni->binding, zl3vni->vni);
+	struct zfdb_br_claim claim = claim_of(zl3vni->binding, zl3vni->vni, br_if);
 	const struct zebra_mac *zrmac;
 
 	zrmac = zl3vni->rmac_table ? zl3vni_rmac_lookup(zl3vni, &key->mac) : NULL;
@@ -279,29 +295,36 @@ static bool call_device_lives(void *arg, ifindex_t ifindex, int64_t incarnation)
 	return incarnation && zevpn_dev_live_incarnation(ifindex) == incarnation;
 }
 
+/* The key of the MAC where the VNI is now, without an incarnation if it is nowhere */
+static struct zfdb_key key_of_vni(vni_t vni, const struct ethaddr *mac)
+{
+	const struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+	const struct zebra_l3vni *zl3vni = zevpn ? NULL : zl3vni_lookup(vni);
+	const struct zevpn_binding *binding = zevpn ? zevpn->binding
+						    : (zl3vni ? zl3vni->binding : NULL);
+
+	return binding ? key_at(binding, mac) : (struct zfdb_key){};
+}
+
 /* The place at which the VNI is now has told a remote FIB of the same row of the device */
 static bool told_elsewhere(const struct zfdb_key *key, const struct zfdb_br_told *told)
 {
-	const struct zebra_evpn *zevpn = zebra_evpn_lookup(told->vni);
-	const struct zebra_l3vni *zl3vni = zevpn ? NULL : zl3vni_lookup(told->vni);
+	const struct zfdb_key now = key_of_vni(told->vni, &key->mac);
 	const struct zfdb_br_obj *obj;
-	struct zfdb_key now;
 
-	if (!zevpn && !zl3vni)
-		return false;
-	now = key_at(zevpn ? zevpn->binding : zl3vni->binding, &key->mac);
 	if (!now.incarnation || zfdb_key_same(&now, key))
 		return false;
 	obj = zfdb_br_table_find(&br_rows.table, &now);
 	return obj && obj->told.what == ZFDB_BR_NET && obj->told.vni == told->vni;
 }
 
-static bool port_in_bridge(ifindex_t ifindex, ifindex_t bridge)
+/* The one question about a place, whoever is about to write there */
+static bool call_holds(void *arg, const struct zfdb_key *key, const struct zfdb_br_place *place)
 {
-	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
-	const struct zebra_if *zif = ifp ? ifp->info : NULL;
+	const struct interface *port = if_lookup_by_index_per_ns(zebra_ns_get(), place->port);
+	const struct zfdb_br_place now = place_in(port, bridge_of(key));
 
-	return zif && zif->brslave_info.br_if && zif->brslave_info.br_if->ifindex == bridge;
+	return now.port && now.entered == place->entered;
 }
 
 static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
@@ -318,16 +341,15 @@ static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_b
 		facts.gateway = zsvc_bridge_entry(key->ifindex, key->vlan, &key->mac, NULL);
 	}
 	if (speakers.l2)
-		facts.l2 = claim_mac(speakers.l2, key);
+		facts.l2 = claim_mac(speakers.l2, key, br_if);
 	if (speakers.l3)
-		facts.l3 = claim_router_mac(speakers.l3, key);
+		facts.l3 = claim_router_mac(speakers.l3, key, br_if);
 
 	send->wish = zfdb_br_wish(&facts, &send->asleep);
 	send->no_vlan = facts.no_vlan;
-	send->vxlan[0] = facts.l2.vxlan;
-	send->vxlan[1] = facts.l3.vxlan;
+	send->vxlan[0] = facts.l2.vxlan.port;
+	send->vxlan[1] = facts.l3.vxlan.port;
 	send->shared = told->what == ZFDB_BR_NET && told_elsewhere(key, told);
-	send->port_lives = told->what != ZFDB_BR_ACCESS || port_in_bridge(told->port, key->ifindex);
 }
 
 struct own_walk {
@@ -417,14 +439,25 @@ static void call_host_ends(void *arg, const struct zfdb_key *key, ifindex_t port
 	const struct interface *br_if = bridge_of(key);
 	struct zebra_evpn *zevpn = br_if ? zfdb_br_speakers(br_if, key->vlan).l2 : NULL;
 	struct zebra_mac *mac = zevpn ? zebra_evpn_mac_lookup(zevpn, &key->mac) : NULL;
-	const struct interface *ifp;
 
 	if (!mac || !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ||
 	    CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB) || zebra_evpn_mac_is_static(mac))
 		return;
-	ifp = zebra_evpn_mac_access_port(mac);
-	if ((ifp ? ifp->ifindex : 0) == port)
+	if (place_in(zebra_evpn_mac_access_port(mac), br_if).port == port)
 		zebra_evpn_del_local_mac(zevpn, mac, false);
+}
+
+/* No kernel is asked: the index may be another bridge's by now */
+static void call_ended(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told)
+{
+	bool shared = told->what == ZFDB_BR_NET && told_elsewhere(key, told);
+	const struct zfdb_br_operation op = { .wish.want = ZFDB_BR_RELEASE, .words_alone = true };
+	struct zfdb_br_say say[ZFDB_BR_SAY_MAX];
+	unsigned int n = zfdb_br_last_words(told, shared, say);
+
+	if (n)
+		zevpn_req_forget(br_rows.req_class,
+				 zevpn_req_fdb_br(br_rows.req_class, key, &op, say, n));
 }
 
 static void call_forget(void *arg, uint32_t request)
@@ -470,6 +503,7 @@ static void call_refused(void *arg, const struct zfdb_key *key, const struct zfd
 static const struct zfdb_br_calls calls = {
 	.now = call_now,
 	.device_lives = call_device_lives,
+	.holds = call_holds,
 	.forget = call_forget,
 	.wake = zfdb_rows_look,
 	.wake_at = call_wake_at,
@@ -479,6 +513,7 @@ static const struct zfdb_br_calls calls = {
 	.read = call_read,
 	.host_ends = call_host_ends,
 	.refused = call_refused,
+	.ended = call_ended,
 };
 
 static void answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
@@ -505,26 +540,30 @@ static struct zfdb_table *table_get(void)
 /* ---- the kicks ---- */
 
 void zfdb_br_kick(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac,
-		  ifindex_t unlearn, bool read_again)
+		  const struct interface *unlearn, bool read_again)
 {
 	struct zfdb_table *table = table_get();
 	struct zfdb_key key = key_of(br_if, vlan, mac);
+	const struct zfdb_br_place place = place_in(unlearn, br_if);
 
 	if (!table || !key.incarnation || is_zero_mac(mac) || is_mcast_mac(mac))
 		return;
-	zfdb_br_table_kick(table, &key, unlearn, read_again);
+	zfdb_br_table_kick(table, &key, place.port ? &place : NULL, read_again);
 }
 
 void zfdb_br_kick_mac(const struct zevpn_binding *binding, const struct ethaddr *mac,
-		      ifindex_t unlearn, bool make)
+		      const struct interface *unlearn, bool make)
 {
 	struct zfdb_table *table = table_get();
 	struct zfdb_key key = binding ? key_at(binding, mac) : (struct zfdb_key){};
+	struct zfdb_br_place place = {};
 
 	if (!table || !key.incarnation)
 		return;
-	if (make || unlearn || zfdb_br_table_find(table, &key))
-		zfdb_br_table_kick(table, &key, unlearn, false);
+	if (unlearn)
+		place = place_in(unlearn, bridge_of(&key));
+	if (make || place.port || zfdb_br_table_find(table, &key))
+		zfdb_br_table_kick(table, &key, place.port ? &place : NULL, false);
 }
 
 void zfdb_kick_entry(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac)
@@ -548,6 +587,15 @@ void zfdb_br_write(const struct zevpn_binding *binding, const struct ethaddr *ma
 
 	if (table && key.incarnation)
 		zfdb_table_write(table, &key);
+}
+
+void zfdb_br_send_first(vni_t vni, const struct ethaddr *mac)
+{
+	struct zfdb_table *table = table_get();
+	struct zfdb_key key = key_of_vni(vni, mac);
+
+	if (table && key.incarnation)
+		zfdb_br_table_send_first(table, &key);
 }
 
 void zfdb_br_kick_vlan(const struct interface *br_if, vlanid_t vlan)
@@ -617,7 +665,7 @@ void zfdb_br_take_in(const struct interface *br_if, vlanid_t vlan, const struct 
 	struct zfdb_key key = key_of(br_if, vlan, mac);
 	const struct zfdb_br_told told = {
 		.what = ZFDB_BR_NET,
-		.port = vxlan_if->ifindex,
+		.at = place_in(vxlan_if, br_if),
 		.sticky = sticky,
 		.vni = vni,
 		.to = { .to = ZFDB_DEV_TO_ADDRESS, .vtep = *vtep, .is_static = sticky },
@@ -721,15 +769,7 @@ void zfdb_br_device_ended(ifindex_t ifindex, int64_t incarnation)
 {
 	if (!br_rows.made)
 		return;
-	/*
-	 * The rows went with the bridge. A remote FIB hears that of each: the
-	 * kernel only says that there is no such place. All in one go: the
-	 * objects end below.
-	 */
-	zfdb_table_kick_device(&br_rows.table, ifindex, incarnation);
-	zfdb_br_round(true);
-	zfdb_table_send_due(&br_rows.table);
-	zfdb_br_round(false);
+	/* the rows went with the bridge, a remote FIB hears that of each */
 	zfdb_table_device_ended(&br_rows.table, ifindex, incarnation);
 }
 

@@ -6587,6 +6587,8 @@ struct zebra_dplane_ctx *dplane_tagged_fdb_br_ctx(const struct zfdb_key *key,
 	};
 	for (unsigned int i = 0; i < n_say; i++)
 		ctx->u.fdb_br.say[i] = say[i];
+	if (op->words_alone)
+		dplane_ctx_set_skip_kernel(ctx);
 	return ctx;
 }
 
@@ -8623,28 +8625,38 @@ static void kernel_dplane_flush(struct zebra_dplane_provider *prov,
 
 /* The operations on rows of MACs that are collected: they go in front of all of work_list */
 struct kernel_dplane_fdb {
-	/* on the VXLAN devices' rows, and on the bridges' */
+	/* on the VXLAN devices' rows that get a destination, and on those that go */
 	struct dplane_ctx_list_head dev;
+	struct dplane_ctx_list_head dev_ends;
+	/* on the bridges' */
 	struct dplane_ctx_list_head br;
 };
 
-/*
- * Carry them out and hand them on. The devices' rows go first: a MAC has its
- * destination before the bridge sends frames there.
- */
-static void kernel_dplane_flush_fdb(struct zebra_dplane_provider *prov,
-				    struct kernel_dplane_fdb *fdb)
+static void kernel_dplane_flush_fdb_dev(struct zebra_dplane_provider *prov,
+					struct dplane_ctx_list_head *list)
 {
 	struct zebra_dplane_ctx *ctx;
 
-	kernel_fdb_set(&fdb->dev);
-	while ((ctx = dplane_ctx_list_pop(&fdb->dev)) != NULL) {
+	kernel_fdb_set(list);
+	while ((ctx = dplane_ctx_list_pop(list)) != NULL) {
 		dplane_ctx_set_status(ctx, zfdb_dev_failed(ctx->u.fdb_dev.result.outcome)
 						   ? ZEBRA_DPLANE_REQUEST_FAILURE
 						   : ZEBRA_DPLANE_REQUEST_SUCCESS);
 		kernel_dplane_handle_result(ctx);
 		dplane_provider_enqueue_out_ctx(prov, ctx);
 	}
+}
+
+/*
+ * Carry them out and hand them on. The bridges' rows are in the middle: a MAC
+ * has its destination while the bridge sends frames there.
+ */
+static void kernel_dplane_flush_fdb(struct zebra_dplane_provider *prov,
+				    struct kernel_dplane_fdb *fdb)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	kernel_dplane_flush_fdb_dev(prov, &fdb->dev);
 
 	kernel_fdb_set(&fdb->br);
 	while ((ctx = dplane_ctx_list_pop(&fdb->br)) != NULL) {
@@ -8652,6 +8664,8 @@ static void kernel_dplane_flush_fdb(struct zebra_dplane_provider *prov,
 		kernel_dplane_handle_result(ctx);
 		dplane_provider_enqueue_out_ctx(prov, ctx);
 	}
+
+	kernel_dplane_flush_fdb_dev(prov, &fdb->dev_ends);
 }
 
 /* The list for the operation, NULL for one that is on no row of a MAC */
@@ -8659,7 +8673,7 @@ static struct dplane_ctx_list_head *kernel_dplane_fdb_list(struct kernel_dplane_
 							   const struct zebra_dplane_ctx *ctx)
 {
 	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET)
-		return &fdb->dev;
+		return ctx->u.fdb_dev.wish.to == ZFDB_DEV_TO_NONE ? &fdb->dev_ends : &fdb->dev;
 	return dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET ? &fdb->br : NULL;
 }
 
@@ -8670,6 +8684,9 @@ static bool kernel_dplane_fdb_meets(struct kernel_dplane_fdb *fdb, struct zebra_
 
 	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET) {
 		frr_each (dplane_ctx_list, &fdb->dev, other)
+			if (zfdb_key_same(&other->u.fdb_dev.key, &ctx->u.fdb_dev.key))
+				return true;
+		frr_each (dplane_ctx_list, &fdb->dev_ends, other)
 			if (zfdb_key_same(&other->u.fdb_dev.key, &ctx->u.fdb_dev.key))
 				return true;
 		return false;
@@ -8706,7 +8723,8 @@ static void kernel_dplane_collect_fdb(struct zebra_dplane_provider *prov,
 {
 	if (kernel_dplane_fdb_meets(fdb, ctx))
 		kernel_dplane_flush_fdb(prov, fdb);
-	if (!dplane_ctx_list_count(&fdb->dev) && !dplane_ctx_list_count(&fdb->br))
+	if (!dplane_ctx_list_count(&fdb->dev) && !dplane_ctx_list_count(&fdb->dev_ends) &&
+	    !dplane_ctx_list_count(&fdb->br))
 		kernel_dplane_flush(prov, work_list);
 	dplane_ctx_list_add_tail(kernel_dplane_fdb_list(fdb, ctx), ctx);
 }
@@ -8739,6 +8757,7 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 	int counter, limit;
 
 	dplane_ctx_list_init(&fdb.dev);
+	dplane_ctx_list_init(&fdb.dev_ends);
 	dplane_ctx_list_init(&fdb.br);
 	dplane_ctx_list_init(&work_list);
 
