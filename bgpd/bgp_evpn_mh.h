@@ -13,6 +13,7 @@
 #include "zapi_evpn.h"
 #include "bgpd/bgp_evpn_es_answer.h"
 #include "bgpd/bgp_evpn_es_told.h"
+#include "bgpd/bgp_nhg_wait.h"
 #include "bgpd.h"
 #include "bgp_evpn.h"
 #include "bgp_evpn_private.h"
@@ -241,6 +242,8 @@ struct bgp_evpn_es_vrf {
 
 	uint32_t nhg_id;
 	uint32_t v6_nhg_id;
+	/* waits while they are 0 */
+	struct bgp_nhg_waiter nhg_waiter;
 
 	/* Number of ES-EVI entries associated with this ES-VRF */
 	uint32_t ref_cnt;
@@ -260,9 +263,10 @@ struct bgp_evpn_es_fwd {
 	/* the next hop of the hosts' EVPN routes, which can be none of the ES's VTEPs */
 	struct ipaddr reporter;
 
-	/* for IPv4 and for IPv6 hosts, as in the ES-VRF. 0: no number was free */
+	/* for IPv4 and for IPv6 hosts, as in the ES-VRF. 0: it waits for numbers */
 	uint32_t nhg_id;
 	uint32_t v6_nhg_id;
+	struct bgp_nhg_waiter nhg_waiter;
 	/* the gateway in zebra's group for them, none: zebra does not have the group */
 	struct ipaddr member;
 	struct ipaddr v6_member;
@@ -591,12 +595,6 @@ extern void bgp_evpn_mh_config_reset(void);
  * per EAD-ES fragment. Equal to the setting: nothing.
  */
 extern void bgp_evpn_mh_use_l3nhg_change(bool use);
-
-/*
- * zebra said of which numbers it has no group. The first ones count for bgpd's
- * life: the L3 NHGs that have no number yet get theirs.
- */
-extern void bgp_evpn_mh_nhg_window_told(struct nhg_window window);
 extern void bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit);
 
 #endif /* _FRR_BGP_EVPN_MH_H */

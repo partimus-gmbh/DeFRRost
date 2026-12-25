@@ -1465,15 +1465,15 @@ static void group_number_cases(void)
 	check("a segment before zebra's first word has no group",
 	      !es_vrf->nhg_id && !es_vrf->v6_nhg_id);
 
-	bgp_evpn_mh_nhg_window_told((struct nhg_window){});
+	bgp_nhg_window_told((struct nhg_window){});
 	check("nor behind a word without numbers", !es_vrf->nhg_id);
 
-	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1008 });
+	bgp_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1008 });
 	check("it gets two of the first numbers zebra names",
 	      es_vrf->nhg_id == 1001 && es_vrf->v6_nhg_id == 1002);
 
 	/* zebra restarted alone, what bgpd said means the same to it */
-	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 2001, .last = 2008 });
+	bgp_nhg_window_told((struct nhg_window){ .first = 2001, .last = 2008 });
 	check("it keeps them when zebra names others",
 	      es_vrf->nhg_id == 1001 && es_vrf->v6_nhg_id == 1002);
 
@@ -2306,7 +2306,7 @@ static void segment_route_cases(void)
 	receive(&ad_routes[AD_PER_EVI]);
 	check("a group without a number: the host by next hop",
 	      tenant_route_by("before the numbers", BY_NEXT_HOP));
-	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1008 });
+	bgp_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1008 });
 	check("the group gets its number: the host by the group",
 	      tenant_route_by("the numbers", BY_GROUP));
 	withdraw(&ad_routes[AD_PER_ES]);
@@ -3374,7 +3374,7 @@ static void numbers_anew(unsigned int count)
 	events_run();
 	given("no group at the start", !nr_groups_told);
 	bgp_nhg_finish();
-	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1000 + count });
+	bgp_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1000 + count });
 	named_unknown_group = false;
 }
 
@@ -3571,7 +3571,7 @@ static void segment_tenant_cases(void)
 	drain_to_zebra();
 	check("single-active: no number for a group, each host by its reporter's next hop",
 	      hosts_go(false));
-	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1064 });
+	bgp_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1064 });
 	drain_to_zebra();
 	check("single-active: the numbers come, each host by its group", hosts_go(true));
 	segment_number_cases();
