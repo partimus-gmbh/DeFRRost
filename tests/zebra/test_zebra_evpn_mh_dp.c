@@ -3804,6 +3804,7 @@ static const char *const reason_names[ZEVPN_DP_REASON_MAX] = {
 	[ZEVPN_DP_REASON_BYPASS] = "bypass",
 	[ZEVPN_DP_REASON_NO_BOND] = "no-bond",
 	[ZEVPN_DP_REASON_PER_VNI] = "per-vni",
+	[ZEVPN_DP_REASON_ON_TOP] = "on-top",
 	[ZEVPN_DP_REASON_TOO_MANY_PEERS] = "too-many-peers",
 	[ZEVPN_DP_REASON_NO_INDEX] = "no-index",
 	[ZEVPN_DP_REASON_NO_CLEAR] = "no-clear",
@@ -4133,6 +4134,45 @@ static bool told_unsupported(void)
 	ok = told_as(&many, "not-enforced: too-many-peers port 11") && ok;
 	index.es.role.peers[index.es.role.peer_count++] = addr(33);
 	return told_as(&index, "not-enforced: no-index port") && ok;
+}
+
+/* A sub-interface of the port in a bridge: its frames pass the port's filters by. */
+static bool told_on_top(void)
+{
+	struct scene tagged = scene_bare(), deep = scene_bare(), no_vxlan = scene_bare(),
+		     alone = scene_bare(), unplaced = scene_bare(), beside = scene_right(),
+		     other = scene_right(), two = scene_right();
+	bool ok;
+
+	tagged.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+	tagged.devs[ACC - BR].lower = PORT;
+	tagged.devs[VX - BR].kind = tagged.devs[VX_2 - BR].kind = ZEVPN_DP_KIND_VXLAN_PER_VNI;
+	ok = told_as(&tagged, "not-enforced: on-top acc br");
+	deep.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+	deep.devs[VX_2 - BR] = (struct zevpn_dp_dev){ VX_2, 4, ZEVPN_DP_KIND_OTHER, true };
+	deep.devs[VX_2 - BR].lower = PORT;
+	deep.devs[ACC - BR].lower = VX_2;
+	ok = told_as(&deep, "not-enforced: on-top acc br") && ok;
+	no_vxlan.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+	no_vxlan.devs[ACC - BR].lower = PORT;
+	no_vxlan.devs[VX - BR].bridge = no_vxlan.devs[VX_2 - BR].bridge = IFINDEX_INTERNAL;
+	ok = told_as(&no_vxlan, "none: no-vxlan br") && ok;
+	alone.devs[PORT - BR].bridge = alone.devs[ACC - BR].bridge = IFINDEX_INTERNAL;
+	alone.devs[ACC - BR].lower = PORT;
+	ok = told_as(&alone, "none: not-bridged port") && ok;
+	unplaced.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+	unplaced.devs[ACC - BR].lower = PORT;
+	unplaced.devs[ACC - BR].bridge_known = false;
+	ok = told_as(&unplaced, "in-progress: not-known acc, not-bridged port") && ok;
+	/* the port's own filters are all there */
+	beside.devs[ACC - BR].lower = PORT;
+	ok = told_as(&beside, "not-enforced: on-top acc br") && ok;
+	other.devs[ACC - BR].lower = VX;
+	ok = told_as(&other, "enforced") && ok;
+	two.devs[ACC - BR].lower = PORT;
+	two.devs[VX_2 - BR].kind = ZEVPN_DP_KIND_VXLAN_PER_VNI;
+	darr_setlen(look_of(&two, VX_2)->own, 0);
+	return told_as(&two, "not-enforced: per-vni vx2, on-top acc br") && ok;
 }
 
 static bool told_missing(void)
@@ -4598,6 +4638,7 @@ int main(void)
 	check("verdict: facts nobody knows", told_facts());
 	check("verdict: nothing is wanted", told_nothing_wanted());
 	check("verdict: what is not supported", told_unsupported());
+	check("verdict: a sub-interface of the port in a bridge", told_on_top());
 	check("verdict: a filter is missing", told_missing());
 	check("verdict: filters of others", told_foreign());
 	check("verdict: an unknown attribute at another segment's filter",
