@@ -662,7 +662,11 @@ static void filtering(bool on)
 {
 	struct zebra_l2info_bridge info = { .bridge = { .vlan_aware = on } };
 
-	zebra_l2_bridge_add_update(br, &info);
+	/* the handler alone, the instances are where the cases put them */
+	(zebra_l2_bridge_add_update)(br, &info);
+	device_moved(vx);
+	device_moved(vx2);
+	device_moved(vx3);
 }
 
 static void vlan_of(struct interface *vxlan, vni_t vni, vlanid_t vlan)
@@ -676,6 +680,7 @@ static void vlan_of(struct interface *vxlan, vni_t vni, vlanid_t vlan)
 	vnip->access_vlan = vlan;
 	zebra_vxlan_if_vni_written(zif, vnip);
 	zebra_evpn_vl_vxl_ref(vlan, vni, zif);
+	device_moved(vxlan);
 	zfdb_br_kick_vlan(br, was);
 	zfdb_dev_kick_device(vxlan);
 }
@@ -708,15 +713,7 @@ static struct interface *svi_new(const char *name, vlanid_t vlan)
 /* How often all instances were looked through */
 static unsigned int walks;
 
-__typeof__(zevpn_bindings_each) __real_zevpn_bindings_each, __wrap_zevpn_bindings_each;
 __typeof__(hash_iterate) __real_hash_iterate, __wrap_hash_iterate;
-
-void __wrap_zevpn_bindings_each(void (*fn)(const struct zevpn_binding *binding, void *arg),
-				void *arg)
-{
-	walks++;
-	__real_zevpn_bindings_each(fn, arg);
-}
 
 void __wrap_hash_iterate(struct hash *hash, void (*fn)(struct hash_bucket *bucket, void *arg),
 			 void *arg)
@@ -742,7 +739,7 @@ static void world(void)
 	svi30 = svi_new("svi30", 30);
 	evpn2 = zebra_evpn_add(200);
 	evpn2->key = (struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "bd200" };
-	zevpn_set_vxlan(evpn2->binding, vx2);
+	l2_on_vxlan(evpn2, vx2);
 	tenant = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 }, 301);
 	tenant->vrf_id = VRF_DEFAULT;
 	zebra_vrf_lookup_by_id(VRF_DEFAULT)->l3vni = tenant->vni;
@@ -751,8 +748,8 @@ static void world(void)
 	vlan_of(vx, 100, 10);
 	vlan_of(vx2, 200, 20);
 	vlan_of(vx3, 301, 30);
-	zevpn_set_svi(evpn->binding, svi10);
-	zevpn_set_svi(evpn2->binding, svi20);
+	l2_on_svi(evpn, svi10);
+	l2_on_svi(evpn2, svi20);
 	l3_on_svi(tenant, svi30);
 	/* its address is known */
 	tenant->pair.held = true;
@@ -803,12 +800,12 @@ static void another_vlan(void)
 	route_in(evpn2, 2, &mac_b, 0);
 	settle();
 	vlan_of(vx, 100, 40);
-	zevpn_set_svi(evpn->binding, svi40);
+	l2_on_svi(evpn, svi40);
 	zfdb_dev_kick_instance(evpn->binding, vx);
 	settle();
 	rows("the VNI gets another VLAN", "svi20 2 remote b, svi40 1 remote a");
 	vlan_of(vx2, 200, 10);
-	zevpn_set_svi(evpn2->binding, svi10);
+	l2_on_svi(evpn2, svi10);
 	zfdb_dev_kick_instance(evpn2->binding, vx2);
 	settle();
 	rows("another VNI gets the VLAN it had", "svi10 2 remote b, svi40 1 remote a");
@@ -1006,7 +1003,7 @@ static void index_again(void)
 	route_in(evpn, 1, &mac_a, 0);
 	work();
 	svi10->flags = 0;
-	zevpn_set_svi(evpn->binding, NULL);
+	l2_on_svi(evpn, NULL);
 	device_ends(svi10);
 	((struct zebra_if *)svi10->info)->l2info.vl.vid = 40;
 	zebra_l2_upper_set(svi10->info);
@@ -1128,6 +1125,7 @@ static void active(const char *name, bool want)
 static void before_its_svi(void)
 {
 	const struct ipaddr addr = host(1);
+	struct interface *svi40;
 	struct zebra_neigh *n;
 
 	vlan_of(vx2, 200, 40);
@@ -1139,7 +1137,9 @@ static void before_its_svi(void)
 	zebra_evpn_neigh_dad_policy(evpn2, n, false);
 	zebra_evpn_neigh_dad_release(evpn2, n);
 	active("nor when it is held and let go", false);
-	zebra_vxlan_svi_up(svi_new("svi40", 40), br);
+	svi40 = svi_new("svi40", 40);
+	device_moved(vx2);
+	zebra_vxlan_svi_up(svi40, br);
 	active("it is when the SVI comes", true);
 	settle();
 	rows("the SVI comes behind the route", "svi40 1 remote a");
@@ -1417,7 +1417,7 @@ static void rows_of_the_second(const char *devices)
 	const struct ipaddr addr = host(1);
 	char name[128];
 
-	zevpn_set_svi(evpn2->binding, svi10);
+	l2_on_svi(evpn2, svi10);
 	zfdb_dev_kick_instance(evpn2->binding, evpn2->binding->vxlan_if);
 	route_in(evpn2, 1, &mac_a, 0);
 	settle();
@@ -1443,7 +1443,7 @@ static void two_in_a_vlan(void)
 {
 	const struct ipaddr addr = host(9);
 
-	zevpn_set_vxlan(evpn2->binding, NULL);
+	l2_on_vxlan(evpn2, NULL);
 	vlan_of(vx2, 200, 10);
 	vlan_of(vx, 100, 0);
 	vlan_of(vx, 100, 10);
@@ -1451,7 +1451,7 @@ static void two_in_a_vlan(void)
 	/* no instance yet has the device: nobody has this neighbor */
 	kernel_has(svi10, 9, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
 	kernel_drop(kernel_find(svi10->ifindex, &addr));
-	zevpn_set_vxlan(evpn2->binding, vx2);
+	l2_on_vxlan(evpn2, vx2);
 	rows_of_the_second("a device for each");
 }
 
@@ -1471,8 +1471,8 @@ static void two_in_a_vlan_single(void)
 	port_in(single);
 	vlan_of(vx, 100, 0);
 	vlan_of(vx2, 200, 0);
-	zevpn_set_vxlan(evpn->binding, single);
-	zevpn_set_vxlan(evpn2->binding, single);
+	l2_on_vxlan(evpn, single);
+	l2_on_vxlan(evpn2, single);
 	vlan_of(single, 100, 10);
 	vlan_of(single, 200, 10);
 	vlan_of(single, 100, 40);
@@ -1515,7 +1515,7 @@ static void behind_the_tenant(void)
 	l3_on_svi(tenant, svi40);
 	assert(zl3vni_oper_up(tenant));
 	vlan_of(vx, 100, 40);
-	zevpn_set_svi(evpn->binding, svi40);
+	l2_on_svi(evpn, svi40);
 	zfdb_dev_kick_instance(evpn->binding, vx);
 	route_in(evpn, 1, &mac_a, 0);
 	next_hop(3, &mac_c, true);
@@ -1667,7 +1667,7 @@ int main(int argc, char **argv)
 	port_in(vx);
 	evpn = zebra_evpn_add(100);
 	evpn->key = (struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "bd100" };
-	zevpn_set_vxlan(evpn->binding, vx);
+	l2_on_vxlan(evpn, vx);
 	segment_new();
 
 	for (unsigned int i = 0; i < array_size(addresses); i++) {

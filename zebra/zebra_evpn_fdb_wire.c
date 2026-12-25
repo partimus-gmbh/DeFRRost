@@ -53,12 +53,8 @@ static struct {
 /* The instance is bound to the device of the key, that has a bridge and the VNI */
 static bool claim_bound(const struct zevpn_binding *binding, const struct zfdb_key *key)
 {
-	struct zevpn_facts facts;
-
-	if (!binding || !binding->vxlan_if || binding->vxlan_if->ifindex != key->ifindex)
-		return false;
-	facts = zevpn_dev_facts(binding->vxlan_if, key->vni);
-	return facts.br_ifp && facts.vnip;
+	return binding && binding->vxlan_if && binding->vxlan_if->ifindex == key->ifindex &&
+	       binding->bridge_if;
 }
 
 static bool claim_mac(const struct zfdb_key *key, struct zfdb_dev_claim *claim)
@@ -394,8 +390,8 @@ void zfdb_dev_kick_instance(const struct zevpn_binding *binding, const struct in
 		return;
 	/* those that are in no table any more */
 	zfdb_table_kick_vni(table, key.ifindex, key.incarnation, key.vni);
-	facts = zevpn_dev_facts((struct interface *)ifp, walk.vni);
-	if (facts.gap == ZEVPN_GAP_NONE) {
+	facts = zevpn_binding_facts(binding);
+	if (facts.gap == ZEVPN_GAP_NONE && facts.ifp == ifp) {
 		walk.br_if = facts.br_ifp;
 		walk.vlan = facts.fdb_vid;
 		zfdb_br_kick_vlan_rows(walk.br_if, walk.vlan);

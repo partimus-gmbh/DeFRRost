@@ -174,36 +174,22 @@ extern ifindex_t zevpn_ep_record_bridge(const struct zevpn_dev_record *record);
  */
 extern bool zevpn_ep_settled(const struct zevpn_ep_bridges *bridges);
 
-/* Who announces an instance whose pair a look replaced */
-enum zevpn_ep_announcer {
-	/* the look itself */
-	ZEVPN_EP_BY_LOOK,
-	/* the function that looks, afterwards */
-	ZEVPN_EP_BY_CALLER,
-	/* the up the look is in front of, whether the pair changed or not */
-	ZEVPN_EP_BY_UP,
-};
-
+/* What the effects depend on beside the two pairs */
 struct zevpn_ep_state {
 	enum zevpn_inst_kind kind;
 	/* the instance has a device */
 	bool bound;
 	/* zevpn_ep_settled() */
 	bool settled;
-	/* it may be announced, but for the pair it has to hold */
-	bool up;
-	/* bgpd has it, with the pair it holds */
+	/* bgpd has the L3 instance, with the pair it holds */
 	bool told;
-	/* EVPN has a VRF */
-	bool selected;
 	/* the record says that the device is a single one */
 	bool single;
-	enum zevpn_ep_announcer announcer;
 };
 
 /* The effects of a look. A list of them has this order. */
 enum zevpn_ep_effect {
-	/* the instance is withdrawn, bgpd has it with the pair before */
+	/* the L3 instance is withdrawn, bgpd has it with the pair before */
 	ZEVPN_EP_WITHDRAW,
 	/* PIM's entry for the pair before is given back */
 	ZEVPN_EP_PIM_LEAVE,
@@ -215,8 +201,6 @@ enum zevpn_ep_effect {
 	ZEVPN_EP_RMACS,
 	/* the segments' base is asked for: zevpn_ep_base() */
 	ZEVPN_EP_BASE,
-	/* the instance is announced, if it may be, with what it holds and the SVI of now */
-	ZEVPN_EP_ANNOUNCE,
 	/* the next hops of downstream VNIs are made anew */
 	ZEVPN_EP_NEXTHOPS,
 };
@@ -254,8 +238,8 @@ struct zevpn_ep_base_facts {
 	/* the instance is the base, or another one is */
 	bool is_base;
 	bool other_base;
-	/* bgpd was told of the instance (ZEVPN_READY_FOR_BGP) */
-	bool announced;
+	/* its tunnel's end works, whether its tenant lets it serve or not (zevpn_place_claims()) */
+	bool serves;
 	const struct zevpn_ep_pair *held;
 	/* the source of its endpoint of now, and whether its bridge is settled */
 	enum zevpn_fact source_fact;
@@ -272,7 +256,7 @@ enum zevpn_ep_base_answer {
 };
 
 /*
- * The base is announced and holds a source. An instance does not become it
+ * The base's tunnel end works and it holds a source. An instance does not become it
  * when its next look takes the source away: a device that serves many
  * instances loses it for all of them, one look after the other.
  */

@@ -200,6 +200,8 @@ struct wq_evpn_wrapper {
 	 * the instance the message named.
 	 */
 	uint64_t incarnation;
+	/* and zebra_evpn_publication() then, of what it adds to an L2 instance */
+	uint32_t publication;
 	/* zebra_evpn_selection_number() when it was queued */
 	uint64_t selection;
 	/* the number of the session that said it, RIB_SESSION_KERNEL for NEXT_HOP */
@@ -2614,7 +2616,8 @@ static bool wq_evpn_is_bgpds(const struct wq_evpn_wrapper *w)
  * Whether what bgpd said still means something: the EVPN VRF is selected as
  * it was, and the instance is the one the message named. That one can have
  * ended while the word waited, and the VNI can have another by now, also one
- * of the same name. A next hop's L3VNI is asked where it is looked up.
+ * of the same name. What adds to it is not for one that was withdrawn since,
+ * a delete always is. A next hop's L3VNI is asked where it is looked up.
  */
 static bool wq_evpn_is_current(const struct wq_evpn_wrapper *w)
 {
@@ -2627,7 +2630,11 @@ static bool wq_evpn_is_current(const struct wq_evpn_wrapper *w)
 	case WQ_EVPN_WRAPPER_TYPE_REM_VTEP:
 	case WQ_EVPN_WRAPPER_TYPE_REMOTE_END:
 		zevpn = zebra_evpn_lookup(w->vni);
-		return zevpn && zevpn->incarnation == w->incarnation;
+		if (!zevpn || zevpn->incarnation != w->incarnation)
+			return false;
+		return !w->add_p ||
+		       (w->publication &&
+			w->publication == zebra_evpn_publication(w->vni, w->incarnation));
 	default:
 		return true;
 	}
@@ -2650,7 +2657,7 @@ static void process_subq_evpn(struct listnode *lnode)
 	if (wq_evpn_is_bgpds(w) && !wq_evpn_is_current(w)) {
 		/* that state ended with the selection or the instance */
 		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-			zlog_debug("%s: remote EVPN %s of VNI %u of an earlier instance or EVPN VRF dropped",
+			zlog_debug("%s: remote EVPN %s of VNI %u of an earlier instance, announcement or EVPN VRF dropped",
 				   __func__, w->add_p ? "add" : "delete", w->vni);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_NEXT_HOP) {
 		rib_evpn_next_hop_settle(w);
@@ -4124,6 +4131,7 @@ int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, uint64_t incarnation,
 	w->add_p = true;
 	w->vni = vni;
 	w->incarnation = incarnation;
+	w->publication = zebra_evpn_publication(vni, incarnation);
 	w->macaddr = *macaddr;
 	w->ip = *ipaddr;
 	w->flags = flags;
@@ -4186,6 +4194,7 @@ int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, uint64_t incar
 	w->vrf_id = vrf_id;
 	w->vni = vni;
 	w->incarnation = incarnation;
+	w->publication = zebra_evpn_publication(vni, incarnation);
 	w->vtep_ip = *vtep_ip;
 	w->flags = flood_control;
 	w->session = zserv_client_number(client);

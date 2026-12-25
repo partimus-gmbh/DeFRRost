@@ -409,8 +409,6 @@ static void vxlan_up(struct interface *vx, bool up)
 	link_told(vx);
 	if (up)
 		zebra_vxlan_if_up(vx);
-	else
-		zebra_vxlan_if_down(vx);
 	device_looked_at(vx);
 }
 
@@ -459,7 +457,7 @@ static struct interface *vxlan_new(const char *name, bool svd, vni_t vni, vlanid
 static void vxlan_free(struct interface *vx)
 {
 	kernel_drop(vx);
-	zevpn_interface_ends(vx);
+	zevpn_interface_ends(vx, false);
 	zebra_vxlan_if_del(vx);
 	kernel_drop(vx);
 	if_delete(&vx);

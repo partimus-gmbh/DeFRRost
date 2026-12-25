@@ -140,7 +140,7 @@ void zebra_l2_port_names_bridge(struct zebra_if *zif, ifindex_t bridge)
 }
 
 /* Link the ports that name the bridge with it, also those that came before it */
-static void map_slaves_to_bridge(struct interface *br_if, bool update_slave, uint8_t chgflags)
+static void map_slaves_to_bridge(struct interface *br_if)
 {
 	const struct zif_port from = { .bridge = br_if->ifindex };
 	struct zif_port *at, *next;
@@ -148,11 +148,8 @@ static void map_slaves_to_bridge(struct interface *br_if, bool update_slave, uin
 	for (at = zif_enslaved_find_gteq(&enslaved, &from); at && at->bridge == br_if->ifindex;
 	     at = next) {
 		next = zif_enslaved_next(&enslaved, at);
-		if (!IS_ZEBRA_IF_BRIDGE_SLAVE(at->zif->ifp))
-			continue;
-		zebra_l2_port_bridge_set(at->zif, br_if);
-		if (update_slave)
-			zebra_l2if_update_bridge_slave(at->zif->ifp, br_if->ifindex, chgflags);
+		if (IS_ZEBRA_IF_BRIDGE_SLAVE(at->zif->ifp))
+			zebra_l2_port_bridge_set(at->zif, br_if);
 	}
 }
 
@@ -332,9 +329,7 @@ void zebra_l2_bridge_add_update(struct interface *ifp,
 	zebra_l2_bridge_if_add(ifp);
 
 	/* Link all slaves to this bridge */
-	map_slaves_to_bridge(ifp, false, ZEBRA_BRIDGE_NO_ACTION);
-	/* its ports' EVPN instances see its VLAN filtering and its link */
-	zevpn_bridge_settle(ifp);
+	map_slaves_to_bridge(ifp);
 	if (switched)
 		zfdb_br_filtering_switched(ifp);
 }
@@ -348,14 +343,6 @@ void zebra_l2_bridge_del(struct interface *ifp)
 
 	/* Unlink all slaves to this bridge */
 	zebra_l2_bridge_ports_release(ifp->info);
-	zevpn_bridge_settle(ifp);
-}
-
-void zebra_l2if_update_bridge(struct interface *ifp, uint8_t chgflags)
-{
-	if (!chgflags)
-		return;
-	map_slaves_to_bridge(ifp, true, chgflags);
 }
 
 /*
@@ -474,8 +461,6 @@ void zebra_l2_vxlanif_add_update(struct interface *ifp,
 				 int add)
 {
 	struct zebra_if *zif;
-	uint16_t chgflags = 0;
-	struct zebra_vxlan_if_update_ctx ctx;
 
 	zif = ifp->info;
 	assert(zif);
@@ -486,28 +471,10 @@ void zebra_l2_vxlanif_add_update(struct interface *ifp,
 		return;
 	}
 
-	memset(&ctx, 0, sizeof(ctx));
-	ctx.old_vtep_ip = zif->l2info.vxl.vtep_ip;
-
-	if (!ipaddr_is_same(&ctx.old_vtep_ip, &vxlan_info->vtep_ip)) {
-		SET_FLAG(chgflags, ZEBRA_VXLIF_LOCAL_IP_CHANGE);
-		zif->l2info.vxl.vtep_ip = vxlan_info->vtep_ip;
-	}
-
-	if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
-		ctx.old_vni = vxlan_info->vni_info.vni;
-		if (!IPV4_ADDR_SAME(&zif->l2info.vxl.vni_info.vni.mcast_grp,
-				    &vxlan_info->vni_info.vni.mcast_grp)) {
-			SET_FLAG(chgflags, ZEBRA_VXLIF_MCAST_GRP_CHANGE);
-			zif->l2info.vxl.vni_info.vni.mcast_grp =
-				vxlan_info->vni_info.vni.mcast_grp;
-		}
-	}
-
-	if (chgflags) {
-		ctx.chgflags = chgflags;
-		zebra_vxlan_if_update(ifp, &ctx);
-	}
+	/* the look behind the message finds what follows from these */
+	zif->l2info.vxl.vtep_ip = vxlan_info->vtep_ip;
+	if (IS_ZEBRA_VXLAN_IF_VNI(zif))
+		zif->l2info.vxl.vni_info.vni.mcast_grp = vxlan_info->vni_info.vni.mcast_grp;
 }
 
 /*
@@ -519,8 +486,6 @@ void zebra_l2_vxlanif_update_access_vlan(struct interface *ifp,
 	struct zebra_if *zif;
 	vlanid_t old_access_vlan;
 	struct zebra_vxlan_vni *vni;
-	struct zebra_vxlan_if_update_ctx ctx;
-
 
 	zif = ifp->info;
 	assert(zif);
@@ -534,16 +499,13 @@ void zebra_l2_vxlanif_update_access_vlan(struct interface *ifp,
 	if (old_access_vlan == access_vlan)
 		return;
 
-	memset(&ctx, 0, sizeof(ctx));
 	vni = zebra_vxlan_if_vni_find(zif, 0);
-	ctx.old_vni = *vni;
-	ctx.chgflags = ZEBRA_VXLIF_VLAN_CHANGE;
 	vni->access_vlan = access_vlan;
 	zebra_vxlan_if_vni_written(zif, vni);
 
 	zebra_evpn_vl_vxl_deref(old_access_vlan, vni->vni, zif);
 	zebra_evpn_vl_vxl_ref(access_vlan, vni->vni, zif);
-	zebra_vxlan_if_update(ifp, &ctx);
+	zebra_vxlan_if_vlan_changed(ifp, old_access_vlan);
 }
 
 /*
@@ -564,53 +526,25 @@ void zebra_l2_vxlanif_del(struct interface *ifp)
  * NOTE: It is currently assumped that an interface has to be unmapped
  * from a bridge before it can be mapped to another bridge.
  */
-void zebra_l2if_update_bridge_slave(struct interface *ifp, ifindex_t bridge_ifindex,
-				    uint8_t chgflags)
+void zebra_l2if_update_bridge_slave(struct interface *ifp, ifindex_t bridge_ifindex)
 {
 	struct zebra_if *zif;
 	ifindex_t old_bridge_ifindex;
-	struct zebra_vxlan_if_update_ctx ctx;
-
-	memset(&ctx, 0, sizeof(ctx));
 
 	zif = ifp->info;
 	assert(zif);
 
-	if (zif->zif_type == ZEBRA_IF_VXLAN
-	    && chgflags != ZEBRA_BRIDGE_NO_ACTION) {
-		if (CHECK_FLAG(chgflags, ZEBRA_BRIDGE_MASTER_MAC_CHANGE)) {
-			ctx.chgflags = ZEBRA_VXLIF_MASTER_MAC_CHANGE;
-			zebra_vxlan_if_update(ifp, &ctx);
-		}
-		if (CHECK_FLAG(chgflags, ZEBRA_BRIDGE_MASTER_UP)) {
-			ctx.chgflags = ZEBRA_VXLIF_MASTER_CHANGE | ZEBRA_VXLIF_MASTER_UP;
-			zebra_vxlan_if_update(ifp, &ctx);
-		}
-	}
 	old_bridge_ifindex = zif->brslave_info.bridge_ifindex;
 	if (old_bridge_ifindex == bridge_ifindex)
 		return;
-
-	ctx.chgflags = ZEBRA_VXLIF_MASTER_CHANGE;
-
 
 	zebra_l2_port_names_bridge(zif, bridge_ifindex);
 	/* Set up or remove link with master */
 	if (bridge_ifindex != IFINDEX_INTERNAL) {
 		zebra_l2_map_slave_to_bridge(zif, zebra_ns_get());
-		/* In the case of VxLAN, invoke the handler for EVPN. */
-		if (zif->zif_type == ZEBRA_IF_VXLAN)
-			zebra_vxlan_if_update(ifp, &ctx);
 		if (zif->es_info.es)
 			zebra_evpn_es_local_br_port_update(zif);
 	} else if (old_bridge_ifindex != IFINDEX_INTERNAL) {
-		/*
-		 * In the case of VxLAN, invoke the handler for EVPN.
-		 * Note that this should be done *prior*
-		 * to unmapping the interface from the bridge.
-		 */
-		if (zif->zif_type == ZEBRA_IF_VXLAN)
-			zebra_vxlan_if_update(ifp, &ctx);
 		if (zif->es_info.es)
 			zebra_evpn_es_local_br_port_update(zif);
 

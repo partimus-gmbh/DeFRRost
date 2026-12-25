@@ -412,7 +412,18 @@ static void zevpn_l2_state(const struct zebra_evpn_why *why, const struct zevpn_
 	const struct zebra_evpn *zevpn = why->selection == ZEBRA_EVPN_SEL_LIVE
 						 ? zebra_evpn_lookup(e->vni)
 						 : NULL;
-	const struct zebra_if *zif;
+	static const char *const words[ZEVPN_PLACE_WORDS] = {
+		[ZEVPN_PLACE_EVPN_DISABLED] = "no EVPN VRF",
+		[ZEVPN_PLACE_AMBIGUOUS] = "several carriers",
+		[ZEVPN_PLACE_NO_VXLAN_DEVICE] = "no carrier",
+		[ZEVPN_PLACE_LINK_OTHER_NAMESPACE] = "sole carrier linked in another namespace",
+		[ZEVPN_PLACE_VXLAN_DEVICE_DOWN] = "carrier down",
+		[ZEVPN_PLACE_NO_BRIDGE] = "carrier not a bridge port",
+		[ZEVPN_PLACE_VLAN_BLOCKED] = "access VLAN blocked",
+		[ZEVPN_PLACE_NO_VLAN] = "no access VLAN",
+		[ZEVPN_PLACE_VRF_MISMATCH] = "SVI in the VRF of another tenant",
+		[ZEVPN_PLACE_BRIDGE_UNSETTLED] = "bridge unsettled",
+	};
 	struct zebra_vni_carriers c;
 
 	zevpn_l2_facts(e, zevpn, st);
@@ -427,6 +438,11 @@ static void zevpn_l2_state(const struct zebra_evpn_why *why, const struct zevpn_
 		st->reason = "not admitted";
 		return;
 	}
+	/* an instance has the word of its look, as "show evpn vni" says it */
+	if (zevpn) {
+		st->reason = words[zevpn->held.word];
+		return;
+	}
 	zebra_vxlan_vni_carriers(e->vni, NULL, &c);
 	if (!c.count) {
 		st->reason = "no carrier";
@@ -437,33 +453,11 @@ static void zevpn_l2_state(const struct zebra_evpn_why *why, const struct zevpn_
 		st->carriers = c.count;
 		return;
 	}
-	zif = c.ifp[0]->info;
-	if (!zif || zevpn_dev_link_is_away(c.ifp[0])) {
+	if (zevpn_dev_link_is_away(c.ifp[0])) {
 		st->reason = "sole carrier linked in another namespace";
 		return;
 	}
-	if (why->selection == ZEBRA_EVPN_SEL_NONE) {
-		st->reason = "no EVPN VRF";
-		return;
-	}
-	if (!zevpn) {
-		st->reason = "no instance";
-		return;
-	}
-	if (!if_is_operative(c.ifp[0])) {
-		st->reason = "carrier down";
-		return;
-	}
-	if (zif->brslave_info.bridge_ifindex == IFINDEX_INTERNAL || !zif->brslave_info.br_if) {
-		st->reason = "carrier not a bridge port";
-		return;
-	}
-	if (zebra_vxlan_if_vlan_unmapped(zif, e->vni)) {
-		st->reason = "no access VLAN";
-		return;
-	}
-	if (!zevpn->pair.held)
-		st->reason = "bridge unsettled";
+	st->reason = why->selection == ZEBRA_EVPN_SEL_NONE ? "no EVPN VRF" : "no instance";
 }
 
 static void zevpn_l3_state(const struct zebra_evpn_why *why, const struct zevpn_inst_entry *e,
@@ -471,7 +465,7 @@ static void zevpn_l3_state(const struct zebra_evpn_why *why, const struct zevpn_
 {
 	struct vrf *vrf;
 	struct zebra_l3vni *zl3vni;
-	enum zevpn_l3_word down;
+	enum zevpn_word down;
 
 	st->reason = zevpn_domain_reason(why);
 	if (st->reason)
@@ -484,8 +478,8 @@ static void zevpn_l3_state(const struct zebra_evpn_why *why, const struct zevpn_
 	/* live, also in a VRF the kernel renamed since */
 	if (zl3vni && zebra_evpn_l3vni_admitted(e->vni)) {
 		down = zl3vni_down_reason(zl3vni);
-		if (down != ZEVPN_L3_UP)
-			st->reason = zevpn_l3_word_name(down);
+		if (down != ZEVPN_PLACE_UP)
+			st->reason = zevpn_word_name(down);
 		return;
 	}
 	vrf = vrf_lookup_by_name(e->linux_vrf);

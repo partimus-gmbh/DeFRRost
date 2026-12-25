@@ -5,8 +5,8 @@
 import frrtest
 
 
-class TestEvpnL3Bind(frrtest.TestMultiOut):
-    program = "./test_evpn_l3_bind"
+class TestEvpnPlace(frrtest.TestMultiOut):
+    program = "./test_evpn_place"
 
 
 # the checks of the program, in the order it runs them
@@ -31,8 +31,21 @@ CASES = [
     "place: one in the tenant's VRF too",
     "place: of two alike the lowest index",
     "place: the MAC-VLAN is up on the SVI and in its VRF, the lowest index",
+    "place: L2, on the SVI of its VRF",
+    "place: L2, no transport is needed, and it has no MAC-VLAN",
+    "place: L2, without an SVI",
+    "place: L2, on an SVI that is down",
+    "place: L2, an SVI in the VRF of another tenant",
+    "place: L2, one of another tenant that is down",
+    "place: L2, an SVI that is in no VRF of its own",
+    "place: L2, an SVI in a VRF whose number leads to another one",
+    "place: L2, of two SVIs the one in its VRF",
+    "place: L2, the VRF of its entry is not there",
+    "place: L2, a device for one VNI needs no filtering",
+    "place: L2, a single device needs it",
     "place: every combination of the facts",
     "place: every pair of MAC-VLANs",
+    "claims: with each word that frames pass with",
     "words: each has a name of its own, up has none",
     "told: the same content again is told on request alone",
     "told: another SVI",
@@ -40,7 +53,9 @@ CASES = [
     "told: another anycast MAC",
     "told: the same MAC, now an anycast one",
     "told: another source",
+    "told: another group",
     "told: another VRF ends what was told first",
+    "told: an L2 instance is told each change without an end",
     "told: a session that was told nothing gets it",
     "told: the end goes once, to the session that was told",
     "moves: the references are given back at the device that is left",
@@ -51,6 +66,13 @@ CASES = [
     "moves: references are taken when it is up on a single device",
     "moves: a new MAC of the single device brings its neighbors again",
     "moves: the offer goes with up and with the device",
+    "L2 look: what is held is the place of now",
+    "L2 look: the MACs are those of the port and the VLAN of now",
+    "L2 look: the neighbors are those of the SVI that is in use now",
+    "L2 look: bgpd has it exactly if it serves, with the content of now",
+    "L2 look: a second one says and reads nothing",
+    "L2 look: leftovers are looked for on a new device and in a new VLAN",
+    "L2 look: rows are looked at exactly if the place is another one",
     "model: every sequence of three events",
     "fault: the SVI of the filtering before is kept",
     "fault: who is touched is asked behind the message alone",
@@ -67,6 +89,6 @@ CASES = [
 ]
 
 for case in CASES:
-    TestEvpnL3Bind.okfail(case)
+    TestEvpnPlace.okfail(case)
 
-TestEvpnL3Bind.onesimple("end.")
+TestEvpnPlace.onesimple("end.")

@@ -292,6 +292,7 @@ static void in_bridge(bool in)
 	zif->zif_slave_type = in ? ZEBRA_IF_SLAVE_BRIDGE : ZEBRA_IF_SLAVE_NONE;
 	zif->brslave_info.bridge_ifindex = in ? br->ifindex : IFINDEX_INTERNAL;
 	zebra_l2_port_bridge_set(zif, in ? br : NULL);
+	device_moved(vx);
 }
 
 static void has_vlan(bool has)
@@ -302,6 +303,7 @@ static void has_vlan(bool has)
 	zif = vx->info;
 	zif->l2info.vxl.vni_info.vni.access_vlan = has ? 10 : 0;
 	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
+	device_moved(vx);
 }
 
 /* The routes of a peer give its router MAC, behind the VTEP */

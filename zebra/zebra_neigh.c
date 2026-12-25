@@ -704,8 +704,9 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 		if (IS_ZEBRA_IF_VXLAN(ifp)) {
 			if (dst_present && vni_mcast_grp) {
 				if (IS_IPADDR_V4(vtep_ip)) {
-					zebra_vxlan_if_vni_mcast_group_add_update(ifp, vni,
-						  (struct in_addr *)&vtep_ip->ipaddr_v4.s_addr);
+					zebra_vxlan_if_vni_mcast_group_set(ifp, vni,
+									   &vtep_ip->ipaddr_v4,
+									   true);
 					/* IPV6 mcast is not supported with EVPNv6 */
 				} else if (IS_IPADDR_V6(vtep_ip)) {
 					if (IS_ZEBRA_DEBUG_KERNEL)
@@ -741,8 +742,8 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	if (dst_present) {
 		if (vni_mcast_grp) {
 			if (IS_IPADDR_V4(vtep_ip)) {
-				zebra_vxlan_if_vni_mcast_group_del(ifp, vni,
-					  (struct in_addr *)&vtep_ip->ipaddr_v4.s_addr);
+				zebra_vxlan_if_vni_mcast_group_set(ifp, vni, &vtep_ip->ipaddr_v4,
+								   false);
 				/* IPV6 mcast is not supported with EVPNv6 */
 			} else if (IS_IPADDR_V6(vtep_ip)) {
 				if (IS_ZEBRA_DEBUG_KERNEL)

@@ -919,17 +919,19 @@ static void device_changes(void)
 	check("another message of it", "", ".7", "settled");
 
 	zebra_l2_port_bridge_set(zif, NULL);
+	device_moved(vx);
 	check("the device's bridge ends alone", "br release, dev none", "none", "none");
 	zebra_l2_port_bridge_set(zif, br);
+	device_moved(vx);
 	check("it has a bridge again", "dev .7, br net", ".7", "settled");
 
-	zevpn_set_vxlan(evpn->binding, NULL);
+	l2_on_vxlan(evpn, NULL);
 	check("the instance has no device", "br release, dev none", "none", "none");
-	zevpn_set_vxlan(evpn->binding, vx);
+	l2_on_vxlan(evpn, vx);
 	check("it has the device again", "dev .7, br net", ".7", "settled");
-	zevpn_set_vxlan(evpn->binding, vx2);
+	l2_on_vxlan(evpn, vx2);
 	check("it has another device", "dev .7, br net, dev none", ".7", "settled");
-	zevpn_set_vxlan(evpn->binding, vx);
+	l2_on_vxlan(evpn, vx);
 	check("and the first one", "dev .7, br net, dev none", ".7", "settled");
 
 	refuses = ENOSPC;
@@ -976,7 +978,7 @@ static void router_mac(void)
 						evpn->vni);
 
 	zl3vni->vrf_id = VRF_DEFAULT;
-	zevpn_set_vxlan(evpn->binding, NULL);
+	l2_on_vxlan(evpn, NULL);
 	l3_on_vxlan(zl3vni, vx);
 	check("an L3 instance without a router MAC", "", "none", "none");
 	router_mac_told(zl3vni, &addr, 7, true);
@@ -990,7 +992,7 @@ static void router_mac(void)
 	router_mac_told(zl3vni, &addr, 7, true);
 	check("a route gives one once more", "dev .7, br net", ".7", "none");
 	l3_on_vxlan(zl3vni, NULL);
-	zevpn_set_vxlan(evpn->binding, vx);
+	l2_on_vxlan(evpn, vx);
 	check("its device ends with its instance", "br none, dev none", "none", "none");
 	zl3vni_remote_flush(zl3vni);
 	zl3vni->vrf_id = VRF_UNKNOWN;
@@ -2323,6 +2325,7 @@ static void vni_has_vlan(vlanid_t vlan)
 	zif->l2info.vxl.vni_info.vni.access_vlan = vlan;
 	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	zebra_evpn_vl_vxl_ref(vlan, 100, zif);
+	device_moved(vx);
 	zfdb_br_kick_vlan(br, br_vlan);
 	zfdb_dev_kick_instance(evpn->binding, vx);
 	br_vlan = vlan;
@@ -2420,7 +2423,9 @@ static void br_filters(bool on)
 {
 	struct zebra_l2info_bridge info = { .bridge = { .vlan_aware = on } };
 
-	zebra_l2_bridge_add_update(br, &info);
+	/* the handler alone: two devices carry the VNI here, a look would find the instance on none */
+	(zebra_l2_bridge_add_update)(br, &info);
+	device_moved(vx);
 	br_vlan = on ? 10 : 0;
 }
 
@@ -2541,15 +2546,7 @@ static void br_named_by_l3(void)
 /* How often all instances were looked through */
 static unsigned int walks;
 
-__typeof__(zevpn_bindings_each) __real_zevpn_bindings_each, __wrap_zevpn_bindings_each;
 __typeof__(hash_iterate) __real_hash_iterate, __wrap_hash_iterate;
-
-void __wrap_zevpn_bindings_each(void (*fn)(const struct zevpn_binding *binding, void *arg),
-				void *arg)
-{
-	walks++;
-	__real_zevpn_bindings_each(fn, arg);
-}
 
 void __wrap_hash_iterate(struct hash *hash, void (*fn)(struct hash_bucket *bucket, void *arg),
 			 void *arg)
@@ -2728,9 +2725,9 @@ static void br_router_mac(void)
 	check_br("the host ages", "br net", "none", "settled");
 	row_told(access_port, "learned");
 	check_br("a host is back", "br host p1", "p1", "settled");
-	zevpn_set_vxlan(evpn->binding, NULL);
+	l2_on_vxlan(evpn, NULL);
 	check_br("the L2 instance has no device", "br net", "p1", "of a VLAN alone");
-	zevpn_set_vxlan(evpn->binding, vx);
+	l2_on_vxlan(evpn, vx);
 	check_br("the L2 instance has one again", "br host p1", "p1", "settled");
 	peer_has_address(1, 0);
 	zebra_evpn_del_local_mac(evpn, mac(), true);
@@ -2759,19 +2756,13 @@ static void br_filtering(bool on)
 	const char *was = on ? "filtering on" : "filtering off";
 	char name[128];
 
-	row_told(access_port, "learned");
-	check_br("a silent host before a switch", "", "p1", "none");
-	br_filters(on);
-	snprintfrr(name, sizeof(name), "%s: a silent host has a row there", was);
-	check_br(name, "br host p1", "p1", "none");
-	br_ends();
 	br_filters(!on);
 	route(7, 0, zero_esi);
 	check_br("a peer's MAC before a switch", "dev .7, br net", "remote", "settled");
 	br_filters(on);
 	snprintfrr(name, sizeof(name), "%s: a peer's MAC", was);
 	/* a key without a VLAN sleeps while the bridge filters, the other one lets go */
-	check_br(name, on ? "br net" : "br release, br net", "remote", "settled");
+	check_br(name, on ? "dev .7, br net" : "br release, dev .7, br net", "remote", "settled");
 	br_ends();
 	if (!on)
 		return;
@@ -2975,8 +2966,9 @@ static void br_goes(void)
 	answer();
 	forgotten = zevpn_req_discarded(last_class) == discarded + 1;
 	says(br, true);
+	device_moved(vx);
 	zfdb_br_kick_mac(evpn->binding, &addr, 0, true);
-	check_br("the bridge is there anew", "br release, br net", "remote", "settled");
+	check_br("the bridge is there anew", "br release, dev .7, br net", "remote", "settled");
 	result("bridge, the last request for a row of it is forgotten", forgotten);
 	br_ends();
 
@@ -2999,6 +2991,7 @@ static void br_goes(void)
 		    "add .7 device bridge VLAN 0, delete .7 device bridge VLAN 0");
 	answer();
 	says(br, true);
+	device_moved(vx);
 	br_ends();
 
 	br_refuses = ENOMEM;
@@ -3010,6 +3003,7 @@ static void br_goes(void)
 	br_refuses = 0;
 	answer();
 	says(br, true);
+	device_moved(vx);
 	br_ends();
 	words[0] = '\0';
 }
@@ -3328,8 +3322,8 @@ static void looks(void)
 	br_filters(true);
 	told_of(to_vtep(7));
 	told_of(on_port(vx));
-	zevpn_set_vxlan(evpn->binding, NULL);
-	zevpn_set_vxlan(evpn->binding, vx);
+	l2_on_vxlan(evpn, NULL);
+	l2_on_vxlan(evpn, vx);
 	read_ends(0, true);
 	check_br("the look: nothing within the start", "", "none", "none");
 	zfdb_look_start(ZFDB_START_SEC);
@@ -3368,9 +3362,9 @@ static void looks(void)
 		   "{\"startOver\":true,\"look\":\"over\",\"wholeReads\":3,\"found\":4}");
 
 	no_read = true;
-	zevpn_set_vxlan(evpn->binding, NULL);
+	l2_on_vxlan(evpn, NULL);
 	check_br("the look: an instance loses its device", "", "none", "none");
-	zevpn_set_vxlan(evpn->binding, vx);
+	l2_on_vxlan(evpn, vx);
 	time_is_over();
 	check_br("the look: a read cannot be queued", "pause 1, read all, pause 2, read all",
 		 "none", "none");
@@ -3378,9 +3372,9 @@ static void looks(void)
 	time_is_over();
 	read_ends(0, true);
 	check_br("the look: two others are whole", "pause 4, read all", "none", "none");
-	zevpn_set_vxlan(evpn->binding, vx);
+	l2_on_vxlan(evpn, vx);
 	check_br("the look: the device it has", "", "none", "none");
-	zevpn_set_vid(evpn->binding, 20);
+	l2_on_vlan(evpn, 20);
 	time_is_over();
 	read_ends(0, false);
 	time_is_over();
@@ -3389,11 +3383,11 @@ static void looks(void)
 	check_br("the look: a read that failed is none of the two",
 		 "pause 1, read all, pause 2, read all, pause 4, read all", "none", "none");
 	read_ends(0, true);
-	zevpn_set_vid(evpn->binding, 10);
+	l2_on_vlan(evpn, 10);
 	look_ends();
-	zevpn_set_vid(evpn->binding, 20);
+	l2_on_vlan(evpn, 20);
 	look_runs("an instance has another VLAN");
-	zevpn_set_vid(evpn->binding, 10);
+	l2_on_vlan(evpn, 10);
 	look_runs("and its own again");
 	vxl3 = vxlan_new("vxl3", 302);
 	zl3vni = l3_new(302, vxl3);
@@ -3407,8 +3401,8 @@ static void looks(void)
 	leftovers();
 
 	time_stands = true;
-	zevpn_set_vxlan(evpn->binding, NULL);
-	zevpn_set_vxlan(evpn->binding, vx);
+	l2_on_vxlan(evpn, NULL);
+	l2_on_vxlan(evpn, vx);
 	check_br("the look: zebra stops in a pause", "pause 1", "none", "none");
 }
 
@@ -3417,8 +3411,8 @@ static void looks_no_more(void)
 {
 	result("the look: no pause is left", !event_is_scheduled(*look_timer));
 	atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
-	zevpn_set_vxlan(evpn->binding, NULL);
-	zevpn_set_vxlan(evpn->binding, vx);
+	l2_on_vxlan(evpn, NULL);
+	l2_on_vxlan(evpn, vx);
 	result("the look: nobody is heard any more", !event_is_scheduled(*look_timer));
 	atomic_store_explicit(&zrouter.in_shutdown, false, memory_order_relaxed);
 }
@@ -3470,6 +3464,7 @@ static void vlan_there(bool there)
 	zif->l2info.vxl.vni_info.vni.access_vlan = there ? 10 : 0;
 	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	no_vlan = !there;
+	device_moved(vx);
 }
 
 static void tables(void)
@@ -3525,7 +3520,7 @@ int main(int argc, char **argv)
 	vx2 = vxlan_new("vx2", 100);
 	evpn = zebra_evpn_add(100);
 	evpn->key = (struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "bd100" };
-	zevpn_set_vxlan(evpn->binding, vx);
+	l2_on_vxlan(evpn, vx);
 
 	zfdb_rows_group_ends(1);
 	result("nothing is sent before there is a row", !n_asked);

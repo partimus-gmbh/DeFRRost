@@ -930,17 +930,17 @@ EXTRA_DIST += \
 	# end
 # where an L3 instance stands and what bgpd is told of it, without I/O
 if ZEBRA
-check_PROGRAMS += tests/zebra/test_evpn_l3_bind
+check_PROGRAMS += tests/zebra/test_evpn_place
 endif
-tests_zebra_test_evpn_l3_bind_CFLAGS = $(TESTS_CFLAGS)
-tests_zebra_test_evpn_l3_bind_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_evpn_l3_bind_LDADD = $(ALL_TESTS_LDADD)
-tests_zebra_test_evpn_l3_bind_SOURCES = \
-	tests/zebra/test_evpn_l3_bind.c \
-	zebra/zebra_evpn_l3_bind.c \
+tests_zebra_test_evpn_place_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_place_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_place_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_place_SOURCES = \
+	tests/zebra/test_evpn_place.c \
+	zebra/zebra_evpn_place.c \
 	# end
 EXTRA_DIST += \
-	tests/zebra/test_evpn_l3_bind.py \
+	tests/zebra/test_evpn_place.py \
 	# end
 # a kernel device's record by its index, without I/O
 if ZEBRA
@@ -1064,7 +1064,7 @@ tests_zebra_test_zebra_evpn_fdb_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_t
 	-Wl,--wrap=dplane_fdb_read_specific_mac -Wl,--wrap=zsvc_vni_default_gateway_as_static -Wl,--wrap=zsvc_adv_begin \
 	-Wl,--wrap=zsvc_adv_warn_delay -Wl,--wrap=zsvc_adv_desired -Wl,--wrap=zebra_evpn_vni_admitted \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=_event_add_timer -Wl,--wrap=dplane_ctx_get_evpn_replay_read \
-	-Wl,--wrap=zevpn_bindings_each -Wl,--wrap=hash_iterate
+	-Wl,--wrap=hash_iterate
 tests_zebra_test_zebra_evpn_fdb_wire_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -1085,7 +1085,7 @@ tests_zebra_test_zebra_evpn_neigh_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_neigh_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
 	-Wl,--wrap=dplane_provider_enqueue_to_zebra -Wl,--wrap=dplane_rem_neigh_add \
 	-Wl,--wrap=dplane_local_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
-	-Wl,--wrap=zevpn_bindings_each -Wl,--wrap=hash_iterate
+	-Wl,--wrap=hash_iterate
 tests_zebra_test_zebra_evpn_neigh_wire_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -1255,7 +1255,8 @@ tests_zebra_test_zebra_evpn_l2_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_mes
 	-Wl,--wrap=dplane_ctx_get_macfdb_read_number \
 	-Wl,--wrap=dplane_ctx_get_neigh_read_ifindex \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
-	-Wl,--wrap=dplane_br_port_update -Wl,--wrap=_event_add_timer_msec
+	-Wl,--wrap=dplane_br_port_update -Wl,--wrap=_event_add_timer_msec \
+	-Wl,--wrap=dplane_vtep_add
 tests_zebra_test_zebra_evpn_l2_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -1304,12 +1305,15 @@ check_PROGRAMS += tests/zebra/test_zebra_evpn_look
 endif
 tests_zebra_test_zebra_evpn_look_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_look_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_evpn_look_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+tests_zebra_test_zebra_evpn_look_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message -Wl,--wrap=zevpn_bind \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
 	-Wl,--wrap=dplane_tagged_enqueue \
 	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
-	-Wl,--wrap=zevpn_l3_decide -Wl,--wrap=typed_rb_next
+	-Wl,--wrap=zevpn_place_decide -Wl,--wrap=typed_rb_next \
+	-Wl,--wrap=dplane_fdb_read_for_bridge -Wl,--wrap=dplane_neigh_read_for_vlan \
+	-Wl,--wrap=dplane_ctx_get_macfdb_read_ifindex -Wl,--wrap=dplane_ctx_get_macfdb_read_number \
+	-Wl,--wrap=dplane_ctx_get_neigh_read_ifindex
 tests_zebra_test_zebra_evpn_look_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -1331,7 +1335,7 @@ tests_zebra_test_zebra_evpn_tenants_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_tenants_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
-	-Wl,--wrap=zevpn_l3_decide -Wl,--wrap=typed_rb_next -Wl,--wrap=strcmp \
+	-Wl,--wrap=zevpn_place_decide -Wl,--wrap=typed_rb_next -Wl,--wrap=strcmp \
 	-Wl,--wrap=zevpn_touched -Wl,--wrap=zevpn_look_due
 tests_zebra_test_zebra_evpn_tenants_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
