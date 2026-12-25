@@ -86,6 +86,7 @@ frr_northbound*
 /bgpd/test_bgp_model_distance
 /bgpd/test_bgp_labelpool_retry
 /bgpd/test_bgp_vpn_leak
+/bgpd/test_bgp_instances_end
 /bgpd/test_bgp_vpn_policy
 /bgpd/test_capability
 /bgpd/test_community

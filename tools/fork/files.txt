@@ -349,6 +349,8 @@ tests/bgpd/test_bgp_instance_cfg_rules_soft_clear.c
 tests/bgpd/test_bgp_instance_cli_lifecycle.h
 tests/bgpd/test_bgp_instance_cli_process.h
 tests/bgpd/test_bgp_instance_life.c
+tests/bgpd/test_bgp_instances_end.c
+tests/bgpd/test_bgp_instances_end.h
 tests/bgpd/test_bgp_label_owner.c
 tests/bgpd/test_bgp_labelpool_retry.c
 tests/bgpd/test_bgp_labelpool_retry.h
