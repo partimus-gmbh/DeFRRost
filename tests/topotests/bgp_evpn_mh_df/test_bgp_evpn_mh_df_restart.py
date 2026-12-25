@@ -16,8 +16,9 @@ topology):
   frame of the overlay comes through this leaf.
 - With bgpd new and in the wait of a graceful restart a leaf keeps its filters,
   on the DF too. So it does while bgpd has no session to its neighbor yet.
-- bgpd alone, with and without graceful restart: the filters are right at the
-  end, and how long the host had frames twice is written down.
+- bgpd alone, killed or stopped, with and without graceful restart: the filters are
+  right at the end, what the host sends never comes back to it, and how long it had
+  the overlay's frames twice is written down.
 - bgpd of the only node in service: it forwards on, with graceful restart or without,
   until a new bgpd knows better or two minutes are over. One that had another node
   when bgpd ended does not.
@@ -25,6 +26,7 @@ topology):
   next hop all the time, though bgpd says its ES route first.
 """
 
+import functools
 import os
 import signal
 import subprocess
@@ -39,7 +41,11 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.common_config import (
+    kill_router_daemons,
+    start_router_daemons,
+    stop_router_daemons,
+)
 from lib.mgmt_edit import edit_ok
 from lib.topogen import get_topogen
 from lib.topolog import logger
@@ -491,33 +497,59 @@ def test_a_neighbor_that_is_late(name, own):
     state_is(leaf, ENFORCED)
 
 
+# how long a bgpd that ends is away, in seconds
+AWAY = 5
+
+
 @pytest.mark.parametrize("name", ES_LEAVES)
 @pytest.mark.parametrize("graceful", (False, True), ids=("plain", "graceful"))
-def test_bgpd_alone(graceful, name):
+@pytest.mark.parametrize(
+    "end",
+    # a kill that saves the configuration would leave the mode to the cases behind it
+    (functools.partial(kill_router_daemons, save_config=False), stop_router_daemons),
+    ids=("killed", "stopped"),
+)
+def test_bgpd_alone(end, graceful, name):
     """Without graceful restart zebra loses the other node with bgpd, and what bgpd
     said of the DF: the leaf lets nothing of the overlay out until it is back, and
-    the other one forwards. With it the leaf keeps both."""
+    the other one forwards. With it the leaf keeps both, whether bgpd was killed or
+    ended by itself, and what the host sends through the other leaf never comes back."""
     tgen = _whole()
     leaf = tgen.gears[name]
+    other = next(one for one in ES_LEAVES if one != name)
+    own = OF_DF if name == "leaf1" else OF_NON_DF
     if graceful:
         _restarter(tgen, leaf)
     stream = Stream(tgen, ES_LEAVES)
+    site = Stream(tgen, ES_LEAVES, via=other)
     try:
-        kill_router_daemons(tgen, name, ["bgpd"], save_config=False)
+        end(tgen, name, ["bgpd"])
         try:
-            if not graceful:
+            if graceful:
+                holds(_stay(leaf, own), seconds=AWAY)
+            else:
                 filters_are(leaf, OF_LONE_CLOSED)
-                peers = evpn_zebra_es(leaf, ESI)["bumFilter"]["splitHorizonVteps"]
-                assert peers == []
+            peers = evpn_zebra_es(leaf, ESI)["bumFilter"]["splitHorizonVteps"]
+            assert [peer["vtep"] for peer in peers] == (
+                [vtep(other)] if graceful else []
+            )
         finally:
             # the cases behind this one need it
             start_router_daemons(tgen, name, ["bgpd"])
         settled(tgen)
         state_is(leaf, ENFORCED)
     finally:
+        site.stop()
         stream.stop()
         if graceful:
             _no_restarter(tgen, leaf)
+    # without it a leaf that opens can be in front of its filters for a peer
+    assert not graceful or not site.through(
+        name
+    ), "what hm sent came back through %s: %s" % (
+        name,
+        site.came(name),
+    )
     lost, doubled = stream.lost_and_doubled()
     logger.info(
         "bgpd of %s starts again, %s: %.2f s lost, %.2f s doubled",
