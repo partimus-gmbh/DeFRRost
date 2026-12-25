@@ -166,6 +166,7 @@ struct zebra_if {
 	/* the entry in its bridge's ports, and the ports of a bridge */
 	struct zebra_brports_item brport_item;
 	struct zebra_brports_head brports[1];
+	struct zif_port port;
 
 	struct zebra_l2info_bondslave bondslave_info;
 	struct zebra_l2info_bond bond_info;
@@ -210,7 +211,11 @@ struct zebra_if {
 
 	/* Link fields - for sub-interfaces. */
 	ifindex_t link_ifindex;
+	/* zebra_if_link_set() writes it, and the place among the users of that link */
 	struct interface *link;
+	struct zif_link_users_item link_item;
+	/* the devices whose link this one is */
+	struct zif_link_users_head link_users;
 	struct zif_upper upper;
 
 #define INTERFACE_SPEED_ERROR_READ    -1
@@ -305,6 +310,8 @@ extern int if_subnet_add(struct interface *ifp, struct connected *ifc);
 extern int if_subnet_delete(struct interface *ifp, struct connected *ifc);
 extern void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id);
 /* link_ifindex is IFINDEX_INTERNAL for a link in another network namespace */
+/* The one writer of a device's pointer to its link, which has the device among its users */
+extern void zebra_if_link_set(struct zebra_if *zif, struct interface *link);
 extern void zebra_if_update_link(struct interface *ifp, ifindex_t link_ifindex);
 extern void zebra_if_update_all_links(struct zebra_ns *zns);
 /**

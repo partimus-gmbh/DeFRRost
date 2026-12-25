@@ -133,8 +133,7 @@ bool bgp_evpn_hold_note_type5(struct bgp *bgp_vrf, afi_t afi, const struct prefi
  */
 static bool evpn_hold_rec_alive(const struct bgp_evpn_hold_rec *rec)
 {
-	return listnode_lookup(bm->bgp, rec->bgp) != NULL &&
-	       rec->bgp->generation == rec->generation &&
+	return bgp_lookup_by_generation(rec->generation) &&
 	       !CHECK_FLAG(rec->bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
 }
 
