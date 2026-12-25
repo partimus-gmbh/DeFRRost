@@ -52,7 +52,7 @@ extern ssize_t netlink_route_multipath_msg_encode(int cmd,
 						  bool fpm, bool force_nhg,
 						  bool force_rr);
 /* A message of the kernel's own about a row, before zebra gets it. Dplane pthread */
-extern void netlink_table_read_told(const struct nlmsghdr *h);
+extern void netlink_row_told(const struct nlmsghdr *h);
 /* The bridge's own entry of a gateway. For a remote FIB also a remote MAC's rows, both in one */
 extern ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data, size_t datalen);
 

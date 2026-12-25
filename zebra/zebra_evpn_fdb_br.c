@@ -576,7 +576,7 @@ static bool word_may_be_released(const struct zfdb_br_word *word, const struct z
 enum zfdb_br_heard zfdb_br_heard(const struct zfdb_br_word *word,
 				 const struct zfdb_br_known *known, const struct zfdb_br_has *has)
 {
-	/* a read's rows are in front of messages and answers that are older */
+	/* a read's rows are in front of the answers to what was written before */
 	if (word->read && (key_open(known) || known->unsettled))
 		return ZFDB_BR_HEARD_AGAIN;
 	/* no put of zebra leaves such a row */

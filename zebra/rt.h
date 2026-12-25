@@ -66,6 +66,13 @@ extern bool kernel_read_table_still(bool neighbors);
 /* Drop the read that is under way, if any */
 extern void kernel_read_table_stop(void);
 extern void kernel_read_neigh(struct zebra_dplane_ctx *ctx);
+/*
+ * Hand on what the reads of one row have found, behind every message that the
+ * kernel has sent before. A row that one of these is about is dropped.
+ */
+extern void kernel_read_rows_give(void);
+/* zebra has written a neighbor. The kernel does not tell of that */
+extern void kernel_neighbor_written(ifindex_t ifindex, const struct ipaddr *ip);
 extern void kernel_read_port_vlans(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_intf_protodown(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx);
