@@ -472,6 +472,7 @@ tests/isisd/test_isis_pdu_counter.c
 tests/isisd/test_isis_te.c
 tests/isisd/test_isis_tilfa_max_metric.c
 tests/ldpd/test_ldp_label_message.c
+tests/lib/northbound/test_candidate_defaults.c
 tests/lib/northbound/test_cb_count.c
 tests/lib/northbound/test_cli_apply.c
 tests/lib/northbound/test_config_diff.c
