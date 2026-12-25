@@ -5062,6 +5062,36 @@ stream_failure:
 }
 
 /*
+ * bgpd's word that what it told of a VNI is over (ZEBRA_EVPN_REMOTE_END). Each
+ * kind ends where its adds are taken, so what bgpd tells behind the word stays:
+ * the peers of an IRB MAC here, the rest from the queue behind the adds and
+ * deletes that wait there.
+ */
+void zebra_vxlan_remote_end_zapi(ZAPI_HANDLER_ARGS)
+{
+	struct zebra_evpn *zevpn;
+	vni_t vni;
+
+	STREAM_GETL(msg, vni);
+	if (!zevpn_client_owns(client)) {
+		zlog_warn("EVPN_REMOTE_END from %s instance %u ignored: not the client of zebra's EVPN messages",
+			  zebra_route_string(client->proto), client->instance);
+		return;
+	}
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("Recv the end of the remote state of VNI %u from %s", vni,
+			   zebra_route_string(client->proto));
+
+	zevpn = zebra_evpn_lookup(vni);
+	if (zevpn)
+		zebra_evpn_rcv_peers_end(zevpn, zserv_client_number(client));
+	zebra_rib_queue_evpn_remote_end(vni, client);
+
+stream_failure:
+	return;
+}
+
+/*
  * Handle message from client to delete a remote VTEP for an EVPN.
  */
 void zebra_vxlan_remote_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip)

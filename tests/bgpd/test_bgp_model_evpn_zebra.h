@@ -7,13 +7,15 @@
  * The stand-ins of the unit program of a model bridge domain's binding
  * (test_bgp_model_evpn_zebra.c), linked in place of bgpd's connection to
  * zebra (--wrap, tests/bgpd/subdir.am): whether zebra is connected is a
- * flag of the program, the requests of replays, the SYNCs and the peers of
- * the segments are recorded.
+ * flag of the program, the requests of replays, the SYNCs, the peers of
+ * the segments and the ends of what zebra was told are recorded. The time of
+ * a held binding is counted and does not last.
  */
 
 #ifndef _FRR_TEST_BGP_MODEL_EVPN_ZEBRA_H
 #define _FRR_TEST_BGP_MODEL_EVPN_ZEBRA_H
 
+#include "frrevent.h"
 #include "vxlan.h"
 
 struct bgp;
@@ -21,7 +23,14 @@ struct bgp;
 extern bool __wrap_bgp_zebra_evpn_connected(void);
 extern void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
 						 uint32_t id);
+extern void __wrap_bgp_zebra_evpn_remote_end(vni_t vni);
 extern void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp);
 extern void __wrap_bgp_zebra_evpn_replay_sync(struct bgp *bgp, uint32_t id);
+extern void __real__event_add_timer(const struct xref_eventsched *xref, struct event_loop *loop,
+				    void (*func)(struct event *), void *arg, long timer,
+				    struct event **t_ptr);
+extern void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_loop *loop,
+				    void (*func)(struct event *), void *arg, long timer,
+				    struct event **t_ptr);
 
 #endif /* _FRR_TEST_BGP_MODEL_EVPN_ZEBRA_H */

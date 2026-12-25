@@ -1580,9 +1580,34 @@ unsigned int zebra_evpn_sweep_rows(void)
 	return ZEBRA_EVPN_SWEEP_ROWS;
 }
 
+void zebra_evpn_remote_end(struct zebra_evpn *zevpn, int64_t cut, unsigned int *left)
+{
+	struct l2vni_walk_ctx wctx = {
+		.gr_stale_cleanup = true,
+		.stale_up_to = cut,
+		.left = left,
+	};
+
+	/* first the routes kept: the entries made of one go as at its withdrawal */
+	zebra_evpn_rcv_routes_end(zevpn, cut, left);
+	/* then the entries without a route: from the kernel, or left while the device was down */
+	zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_REMOTE_NEIGH, &wctx);
+	zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_REMOTE_MAC | DEL_REMOTE_MAC_FROM_VTEP, &wctx);
+	zebra_evpn_vtep_del_all(zevpn, 1, &wctx);
+}
+
+void zebra_evpn_remote_end_vni(vni_t vni, uint32_t session)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+
+	if (zevpn)
+		zebra_evpn_remote_end(zevpn, session, NULL);
+}
+
 void zebra_evpn_cfg_cleanup(struct zebra_evpn *zevpn, void *ctxt)
 {
 	struct l2vni_walk_ctx *wctx = ctxt;
+	int64_t cut = wctx->gr_stale_cleanup ? wctx->stale_up_to : RIB_CUT_ALL;
 
 	if (!wctx->gr_stale_cleanup) {
 		zevpn->advertise_subnet = 0;
@@ -1590,14 +1615,6 @@ void zebra_evpn_cfg_cleanup(struct zebra_evpn *zevpn, void *ctxt)
 		zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 	}
 
-	/* first the routes kept: the entries made of one go as at its withdrawal */
-	if (wctx->gr_stale_cleanup)
-		zebra_evpn_rcv_sweep(zevpn, wctx->stale_up_to, wctx->left);
-	/* then the entries without a route: from the kernel, or left while the device was down */
-	zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_REMOTE_NEIGH, wctx);
-	zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_REMOTE_MAC | DEL_REMOTE_MAC_FROM_VTEP, wctx);
-	zebra_evpn_vtep_del_all(zevpn, 1, wctx);
-	/* what bgpd told about its paths goes with it */
-	if (!wctx->gr_stale_cleanup)
-		zebra_evpn_rcv_flush(zevpn);
+	zebra_evpn_remote_end(zevpn, cut, wctx->left);
+	zebra_evpn_rcv_peers_end(zevpn, cut);
 }

@@ -46,6 +46,8 @@ bgpd/bgp_community_wellknown.c
 bgpd/bgp_community_wellknown.h
 bgpd/bgp_copy.c
 bgpd/bgp_copy.h
+bgpd/bgp_evpn_base_fate.c
+bgpd/bgp_evpn_base_fate.h
 bgpd/bgp_evpn_bd_bind.c
 bgpd/bgp_evpn_bd_bind.h
 bgpd/bgp_evpn_bd_link.c
@@ -266,6 +268,7 @@ tests/bgpd/test_bgp_connected.c
 tests/bgpd/test_bgp_copy_core.c
 tests/bgpd/test_bgp_copy_link.c
 tests/bgpd/test_bgp_copy_link.h
+tests/bgpd/test_bgp_evpn_base_fate.c
 tests/bgpd/test_bgp_evpn_bd_bind.c
 tests/bgpd/test_bgp_evpn_bd_link.c
 tests/bgpd/test_bgp_evpn_domain.c
@@ -328,6 +331,8 @@ tests/bgpd/test_bgp_model_evpn_l3vni.c
 tests/bgpd/test_bgp_model_evpn_l3vni.h
 tests/bgpd/test_bgp_model_evpn_rd_wait.c
 tests/bgpd/test_bgp_model_evpn_rules.c
+tests/bgpd/test_bgp_model_evpn_underlay_end.c
+tests/bgpd/test_bgp_model_evpn_underlay_end.h
 tests/bgpd/test_bgp_model_evpn_zebra.c
 tests/bgpd/test_bgp_model_evpn_zebra.h
 tests/bgpd/test_bgp_model_families.c

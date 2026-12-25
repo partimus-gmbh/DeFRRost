@@ -63,6 +63,7 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn_vxlan.h"
+#include "zebra/zapi_msg.h"
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_zebra_evpn_bgpd.h"
@@ -2331,6 +2332,234 @@ static void grace_ends(void)
 }
 
 /*
+ * What bgpd told of the bridge domain, all kinds of it: a peer's MAC and
+ * neighbor, a VTEP to flood to, the marks of a peer that has two hosts of the
+ * segment too, active or as a proxy, the peers of an IRB MAC. Beside it a host
+ * that is local alone.
+ */
+static struct ethaddr local_mac = { .octet = { 2, 0, 0, 0, 9, 3 } };
+static struct ethaddr active_mac = { .octet = { 2, 0, 0, 0, 9, 4 } };
+static struct ethaddr proxy_mac = { .octet = { 2, 0, 0, 0, 9, 5 } };
+static const struct ethaddr irb_mac = { .octet = { 2, 0, 0, 0, 9, 6 } };
+static const struct ethaddr later_mac = { .octet = { 2, 0, 0, 0, 9, 7 } };
+
+static struct interface *bridge_port(struct interface *port)
+{
+	struct zebra_if *zif = port->info;
+
+	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
+	zif->brslave_info.bridge_ifindex = bridge->ifindex;
+	zif->brslave_info.br_if = bridge;
+	set_up(port, true);
+	return port;
+}
+
+static void tell_mac(const struct ethaddr *mac, const struct ipaddr *ip, uint8_t flags,
+		     const esi_t *esi)
+{
+	struct ipaddr vtep = restored_vtep, none = {};
+
+	zebra_rib_queue_evpn_rem_macip_add(BD_VNI, mac, ip ? ip : &none, flags, 0, 0, &vtep, esi,
+					   &vtep, zserv_find_client(ZEBRA_ROUTE_BGP, 0));
+}
+
+/* one peer has the IRB MAC too, in the hands of zebra's handler */
+static void tell_irb_peer(void)
+{
+	struct zmsghdr hdr = { .command = ZEBRA_REMOTE_MACIP_PEERS, .vrf_id = VRF_DEFAULT };
+	struct stream *s = stream_new(128);
+
+	stream_putl(s, BD_VNI);
+	stream_put(s, &irb_mac, ETH_ALEN);
+	stream_putw(s, 1);
+	stream_putc(s, 1);
+	stream_put_ipaddr(s, &restored_vtep);
+	stream_put(s, &irb_mac, ETH_ALEN);
+	stream_putw(s, 0);
+	stream_putc(s, 0);
+	stream_putl(s, 0);
+	zebra_evpn_rcv_zapi_peers(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &hdr, s,
+				  zebra_vrf_lookup_by_id(VRF_DEFAULT));
+	stream_free(s);
+}
+
+static void tell_all(void)
+{
+	struct ipaddr vtep = restored_vtep;
+
+	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, BD_VNI, &vtep, VXLAN_FLOOD_HEAD_END_REPL,
+					  zserv_find_client(ZEBRA_ROUTE_BGP, 0));
+	tell_mac(&restored_mac, NULL, 0, zero_esi);
+	tell_mac(&restored_mac, &restored_host, 0, zero_esi);
+	tell_mac(&active_mac, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH, &local_esi);
+	tell_mac(&proxy_mac, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH | ZEBRA_MACIP_TYPE_PROXY_ADVERT,
+		 &local_esi);
+	tell_irb_peer();
+}
+
+static void tell_begin(void)
+{
+	struct interface *host, *segment;
+	struct zebra_evpn_es *es;
+
+	graceful_start();
+	grace_ends();
+	segment = bridge_port(segment_new());
+	host = bridge_port(dev_new("host-port", ZEBRA_IF_OTHER, VRF_DEFAULT));
+	zebra_vxlan_local_mac_add_update(host, bridge, &local_mac, BD_VLAN, false, false, false);
+	zebra_vxlan_local_mac_add_update(segment, bridge, &active_mac, BD_VLAN, false, false,
+					 false);
+	zebra_vxlan_local_mac_add_update(segment, bridge, &proxy_mac, BD_VLAN, false, false, false);
+	/* as once bgpd was told of it: a peer's word on its hosts is a mark from then on */
+	es = zebra_evpn_es_find(&local_esi);
+	assert(es);
+	SET_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	tell_all();
+	queue_settle();
+}
+
+/* session's word that what it told of the VNI is over, read as from its socket */
+static void tell_end(struct zserv *session, vni_t vni)
+{
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	struct stream_fifo fifo;
+
+	zclient_create_header(s, ZEBRA_EVPN_REMOTE_END, VRF_DEFAULT);
+	stream_putl(s, vni);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	stream_fifo_init(&fifo);
+	stream_fifo_push(&fifo, s);
+	zserv_handle_commands(session, &fifo);
+	stream_fifo_deinit(&fifo);
+}
+
+/* "local" and what bgpd told, "holding": the hold time of a peer's mark runs */
+static void check_told(const char *name, const char *want)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(BD_VNI);
+	const struct zebra_vtep *vtep;
+	const struct zebra_mac *mac;
+	char got[128] = "";
+
+	assert(zevpn);
+	mac = zebra_evpn_mac_lookup(zevpn, &local_mac);
+	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+		strlcat(got, "local ", sizeof(got));
+	/* a MAC's VTEP that is not flooded to is no word of its own */
+	vtep = zebra_evpn_vtep_find(zevpn, &restored_vtep);
+	if (vtep && vtep->flood_control != VXLAN_FLOOD_DISABLED)
+		strlcat(got, "flood ", sizeof(got));
+	if (zebra_evpn_mac_lookup(zevpn, &restored_mac))
+		strlcat(got, "MAC ", sizeof(got));
+	if (zebra_evpn_mac_lookup(zevpn, &later_mac))
+		strlcat(got, "later-MAC ", sizeof(got));
+	if (zebra_evpn_neigh_lookup(zevpn, &restored_host))
+		strlcat(got, "neighbor ", sizeof(got));
+	mac = zebra_evpn_mac_lookup(zevpn, &active_mac);
+	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+		strlcat(got,
+			mac->hold_timer					   ? "holding "
+			: CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_ACTIVE) ? "active "
+									   : "own ",
+			sizeof(got));
+	mac = zebra_evpn_mac_lookup(zevpn, &proxy_mac);
+	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+		strlcat(got, CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_PROXY) ? "proxy " : "own ",
+			sizeof(got));
+	if (zebra_evpn_rcv_paths(zevpn, &irb_mac))
+		strlcat(got, "IRB-peer ", sizeof(got));
+	if (got[0])
+		got[strlen(got) - 1] = '\0';
+	check(name, got, want);
+}
+
+#define ALL_TOLD  "local flood MAC neighbor active proxy IRB-peer"
+#define NONE_TOLD "local holding own"
+
+/* bgpd ends what it told of the bridge domain, and tells all of it again. */
+static void told_end_rows(void)
+{
+	struct zserv *session = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	tell_begin();
+	check_told("told: all of it is there", ALL_TOLD);
+	tell_end(session, BD_VNI + 1);
+	queue_settle();
+	check_told("told: the end of another VNI changes nothing", ALL_TOLD);
+	tell_end(session, BD_VNI);
+	queue_settle();
+	check_told("told: its end leaves what is local", NONE_TOLD);
+	tell_end(session, BD_VNI);
+	queue_settle();
+	check_told("told: a second end finds nothing", NONE_TOLD);
+	tell_all();
+	queue_settle();
+	check_told("told: it is taken again", ALL_TOLD);
+}
+
+/* What waits in zebra's queue in front of the end goes with it, what is read behind it stays. */
+static void told_end_queued_rows(void)
+{
+	struct zserv *session = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	tell_begin();
+	tell_end(session, BD_VNI);
+	tell_irb_peer();
+	tell_mac(&later_mac, NULL, 0, zero_esi);
+	check_told("told, queued: the peers of an IRB MAC wait for nothing", ALL_TOLD);
+	queue_settle();
+	check_told("told, queued: what was read behind the end is there",
+		   "local later-MAC holding own IRB-peer");
+	tell_all();
+	tell_end(session, BD_VNI);
+	check_told("told, queued: the peers of an IRB MAC go at once",
+		   "local later-MAC holding own");
+	queue_settle();
+	check_told("told, queued: what waited in front of the end goes too", NONE_TOLD);
+}
+
+/* The end that a session of an earlier bgpd told, read behind the next one's words */
+static void told_end_older_rows(void)
+{
+	struct zserv *session = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	tell_begin();
+	bgpd_connect();
+	tell_all();
+	queue_settle();
+	tell_end(session, BD_VNI);
+	queue_settle();
+	check_told("told, an older session: its end takes nothing of the next one", ALL_TOLD);
+	bgpd_close(session, true);
+	queue_settle();
+	check_told("told, an older session: nor does its close", ALL_TOLD);
+}
+
+/* The end waits in the queue when the session closes and the next one speaks. */
+static void told_end_close_rows(void)
+{
+	struct zserv *session = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	tell_begin();
+	tell_end(session, BD_VNI);
+	bgpd_close(session, true);
+	bgpd_connect();
+	tell_mac(&later_mac, NULL, 0, zero_esi);
+	queue_settle();
+	check_told("told, a close behind it: the end is done, the next session's word stands",
+		   "local later-MAC holding own");
+}
+
+/* A close without graceful restart ends the same. */
+static void told_close_rows(void)
+{
+	tell_begin();
+	bgpd_close(zserv_find_client(ZEBRA_ROUTE_BGP, 0), false);
+	queue_settle();
+	check_told("told, a close: what is local stays", NONE_TOLD);
+}
+
+/*
  * Every order of what zebra reads, what bgpd says and withdraws, what ends the
  * grace and what somebody else does to the rows. The kernel's rows are those of
  * one VTEP: they are kept here, as zebra's own functions write them. The kinds
@@ -3054,7 +3283,7 @@ static void withdrawn_macip_rows(void)
 	say_macip_on_segment();
 	withdraws_macip(2, &restored_mac, restored_vtep);
 	check_restored("a host on a segment, a leaf withdraws it as its own", "MAC neighbor");
-	zebra_evpn_rcv_sweep(zebra_evpn_lookup(BD_VNI), 1, &left);
+	zebra_evpn_rcv_routes_end(zebra_evpn_lookup(BD_VNI), 1, &left);
 	queue_settle();
 	check_restored("a host on a segment, the sweep takes it", "none");
 
@@ -4104,6 +4333,11 @@ int main(int argc, char **argv)
 	in_child("restored late, the timer: the cases ran to their end", restored_late_timer_rows);
 	in_child("restored late, said: the cases ran to their end", restored_late_said_rows);
 	in_child("restored in time: the cases ran to their end", restored_in_time_rows);
+	in_child("told: the cases ran to their end", told_end_rows);
+	in_child("told, queued: the cases ran to their end", told_end_queued_rows);
+	in_child("told, an older session: the cases ran to their end", told_end_older_rows);
+	in_child("told, a close behind it: the cases ran to their end", told_end_close_rows);
+	in_child("told, a close: the cases ran to their end", told_close_rows);
 	in_child("a sweep in turns: the cases ran to their end", sweep_turns_rows);
 	in_child("a sweep in turns, all: the cases ran to their end", sweep_turns_all_rows);
 	in_child("a turn of one row: the cases ran to their end", sweep_turns_kinds_rows);

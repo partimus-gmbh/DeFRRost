@@ -1604,6 +1604,26 @@ static bool tenant_stays(const struct bgp_model_tenant_index *old,
 	return was && is && !strcmp(tenant_name(was), tenant_name(is));
 }
 
+/*
+ * One apply as the passes that end or keep an instance read it: the running
+ * tree and the one applied, each indexed once, and whether vrf default has
+ * BGP in each.
+ */
+struct bgp_model_change {
+	struct bgp_model_tenant_index *old_idx, *new_idx;
+	bool default_was, default_is;
+};
+
+bool bgp_model_instance_ends(const struct bgp_model_change *change, const struct bgp *bgp)
+{
+	if (!change)
+		return false;
+	/* the service of the default VRF is always the same */
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+		return change->default_was && !change->default_is;
+	return tenant_running(bgp) && !tenant_stays(change->old_idx, change->new_idx, bgp->name);
+}
+
 /* The AS of the BGP of a vrf entry (node) in the tree of root: its own, else the one of default. */
 static as_t tenant_as(const struct lyd_node *root, const struct lyd_node *node)
 {
@@ -1638,8 +1658,8 @@ void bgp_model_all_instances_shown(struct bgp_model_all_instances_shown *shown)
  * - An instance of a VRF that ends (its service goes, moves, or another
  *   service comes to its VRF) is never refused: its IP-VRF, the one thing
  *   the classic command refuses for, is unpublished by the apply before
- *   the instance ends (bgp_model_evpn_release()), and so are all IP-VRFs,
- *   the default VRF's among them, where the default instance ends.
+ *   the instance ends (bgp_model_evpn_release()), and so are all IP-VRFs
+ *   where the instance that runs EVPN ends.
  * - The AS of an instance that stays does not change while it runs, as
  *   for the default instance and the views: the end of the instance with
  *   all it holds is asked for by removing its BGP.
@@ -1689,11 +1709,11 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
  *   ending it with all it holds, and that is asked for by removing it, in
  *   a commit of its own.
  * - The end of the default instance is refused for nothing the apply
- *   ends before it: without the BGP of vrf default EVPN is off, and
- *   every IP-VRF, the default VRF's among them, is unpublished
- *   (bgp_model_evpn_release()) before the instance ends; the leaks of
- *   every tenant are written before as well. A tenant that would still
- *   need it (its AS, an import from it) is refused by the rules.
+ *   ends before it: where it runs EVPN, every IP-VRF is unpublished
+ *   (bgp_model_evpn_release()) before it ends, and where the BGP of
+ *   another VRF does, no IP-VRF depends on it. The leaks of every tenant
+ *   are written before as well. A tenant that would still need it (its
+ *   AS, an import from it) is refused by the rules.
  * - A bgpd started without the RIB is not told to install routes in it.
  * - A bgpd started without the snmp module (-M snmp), which registers the
  *   start of the AgentX subagent, is not told to start it.
@@ -1866,31 +1886,27 @@ static void applied_in(const struct timeval *start, const char *what)
  * bgp_model_leak_policies_apply() says (NULL: the instance ends or has no
  * node).
  */
-static void leak_instances_each(const struct bgp_model_tenant_index *old_idx,
+static void leak_instances_each(const struct bgp_model_change *change, bool ending,
 				const struct lyd_node *new,
 				void (*act)(struct bgp *bgp, const struct lyd_node *inst))
 {
-	const struct lyd_node *base = bgp_model_base(new);
-	struct bgp_model_tenant_index *new_idx = bgp_model_tenant_index_new(new);
 	const struct lyd_node *inst, *vrf;
 	struct listnode *node;
 	struct bgp *bgp;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
 		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
-			/* the service of the default VRF is always the same */
-			inst = base;
+			inst = bgp_model_base(new);
 		} else if (tenant_running(bgp)) { /* no lookup of the instance at hand */
-			vrf = bgp_model_tenant_index_find(new_idx, bgp->name);
-			if (old_idx && !tenant_stays(old_idx, new_idx, bgp->name))
-				vrf = NULL;
+			vrf = bgp_model_tenant_index_find(change->new_idx, bgp->name);
 			inst = vrf ? bgp_model_tenant_bgp(vrf) : NULL;
 		} else {
 			continue;
 		}
+		if (ending && bgp_model_instance_ends(change, bgp))
+			inst = NULL;
 		act(bgp, inst);
 	}
-	bgp_model_tenant_index_free(&new_idx);
 }
 
 /*
@@ -1902,17 +1918,15 @@ static void leak_instances_each(const struct bgp_model_tenant_index *old_idx,
  * refused here.
  *
  * The policy is the one of the tree
- * (bgp_model_vpn_apply(), bgpd/bgp_model_vpn.c). Pass R (old_idx: the
- * index of the running tree): every instance that runs gets its final
- * policy where it stays (the default instance where vrf default of new
- * has BGP, a tenant whose service keeps BGP on its VRF), the empty one
- * where it ends. Pass
- * I (old_idx NULL), after the makes: every instance that runs is the new
- * tree's, the made ones get theirs, the others find theirs in place. All
+ * (bgp_model_vpn_apply(), bgpd/bgp_model_vpn.c). Pass R (ending): every
+ * instance that runs gets its final policy where it stays, the empty one
+ * where it ends (bgp_model_instance_ends()). Pass I, after the makes:
+ * every instance that runs is the new tree's, the made ones get theirs,
+ * the others find theirs in place. All
  * inside the leak hold of the apply: what changed is withdrawn at once
  * and published once, at the release, under the final policies.
  */
-static void bgp_model_leak_policies_apply(const struct bgp_model_tenant_index *old_idx,
+static void bgp_model_leak_policies_apply(const struct bgp_model_change *change, bool ending,
 					  const struct lyd_node *new)
 {
 	/*
@@ -1922,11 +1936,11 @@ static void bgp_model_leak_policies_apply(const struct bgp_model_tenant_index *o
 	 * the policies first, then the imports, so that an import finds its
 	 * source with its RD and route targets (bgpd/bgp_model_vpn.c).
 	 */
-	if (old_idx)
-		leak_instances_each(old_idx, new, bgp_model_vpn_unimports_apply);
-	leak_instances_each(old_idx, new, bgp_model_vpn_apply);
-	if (!old_idx)
-		leak_instances_each(old_idx, new, bgp_model_vpn_imports_apply);
+	if (ending)
+		leak_instances_each(change, ending, new, bgp_model_vpn_unimports_apply);
+	leak_instances_each(change, ending, new, bgp_model_vpn_apply);
+	if (!ending)
+		leak_instances_each(change, ending, new, bgp_model_vpn_imports_apply);
 }
 
 /* Whether the BGP of vrf entry (an entry with BGP) is the default instance. */
@@ -1962,28 +1976,23 @@ const struct lyd_node *bgp_model_instance_node(const struct lyd_node *root, cons
 }
 
 /*
- * Pass R of the vrf entries: every instance of a VRF that the tree does not
- * keep for the same service ends, then the default instance where vrf
- * default of new has no BGP: last, after every tenant that leaked with it,
- * and before any instance is made, so a service that comes to a VRF finds
- * it free. was, is: whether vrf default of old and of new has BGP.
+ * Pass R of the vrf entries: every instance that the change ends
+ * (bgp_model_instance_ends()), the default instance last, after every
+ * tenant that leaked with it, and before any instance is made, so a
+ * service that comes to a VRF finds it free.
  */
-static void bgp_model_vrfs_end(const struct lyd_node *old, const struct lyd_node *new, bool was,
-			       bool is)
+static void bgp_model_vrfs_end(const struct bgp_model_change *change)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
 	char text[256];
-	/* each tree indexed once for the pass */
-	struct bgp_model_tenant_index *old_idx = bgp_model_tenant_index_new(old);
-	struct bgp_model_tenant_index *new_idx = bgp_model_tenant_index_new(new);
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 		struct bgp_cfg_out one = BGP_CFG_OUT_INIT;
 
-		/* the instance at hand, not found again by its name */
-		if (!tenant_running(bgp) || tenant_stays(old_idx, new_idx, bgp->name))
+		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT ||
+		    !bgp_model_instance_ends(change, bgp))
 			continue;
 		/* a refusal is a defect of the validation (bgp_model_tenants_validate()) */
 		if (bgp_global_instance_unset(bgp, &one) != BGP_CFG_OK) {
@@ -1993,12 +2002,11 @@ static void bgp_model_vrfs_end(const struct lyd_node *old, const struct lyd_node
 		}
 		bgp_cfg_out_fini(&one);
 	}
-	bgp_model_tenant_index_free(&old_idx);
-	bgp_model_tenant_index_free(&new_idx);
 
-	bgp = was && !is ? bgp_get_default() : NULL;
+	bgp = bgp_get_default();
 	/* a refusal is a defect of the validation (bgp_model_validate_candidate()) */
-	if (bgp && bgp_global_instance_unset(bgp, &out) != BGP_CFG_OK) {
+	if (bgp && bgp_model_instance_ends(change, bgp) &&
+	    bgp_global_instance_unset(bgp, &out) != BGP_CFG_OK) {
 		out_line(&out, text, sizeof(text));
 		zlog_err("BGP model: the BGP of vrf %s was not ended (%s)", BGP_MODEL_VRF_DEFAULT,
 			 text);
@@ -2233,27 +2241,31 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	const struct lyd_node *top = bgp_model_top(new);
 	const struct lyd_node *all = all_instances(new);
 
-	/* the running tree indexed once for pass R */
-	struct bgp_model_tenant_index *old_idx;
+	struct bgp_model_change change = {
+		.old_idx = bgp_model_tenant_index_new(old),
+		.new_idx = bgp_model_tenant_index_new(new),
+		.default_was = bgp_model_base(old) != NULL,
+		.default_is = bgp_model_base(new) != NULL,
+	};
 
 	/* the sessions and the leaks are held by the outer hold of the transaction */
 	assert(bgp_commit_held());
 	/* the RD indexes of the final tree, before anything ends or is made */
 	bgp_model_evpn_reserve(new);
 	/* the final policy of what stays, none of what ends */
-	old_idx = bgp_model_tenant_index_new(old);
-	bgp_model_leak_policies_apply(old_idx, new);
-	bgp_model_tenant_index_free(&old_idx);
+	bgp_model_leak_policies_apply(&change, true, new);
 	/* pass R: the EVPN objects the final tree ends, before the instances end */
-	bgp_model_evpn_release(new);
-	bgp_model_vrfs_end(old, new, bgp_model_base(old) != NULL, bgp_model_base(new) != NULL);
+	bgp_model_evpn_release(new, &change);
+	bgp_model_vrfs_end(&change);
 	bgp_model_views_end(top);
 
 	bgp_model_process_apply(all);
 	bgp_model_vrfs_apply(new);
 	bgp_model_views_apply(top);
 	/* the policies of the instances made, the rest in place */
-	bgp_model_leak_policies_apply(NULL, new);
+	bgp_model_leak_policies_apply(&change, false, new);
+	bgp_model_tenant_index_free(&change.old_idx);
+	bgp_model_tenant_index_free(&change.new_idx);
 	/* before the neighbors, whose next hops read the flags */
 	bgp_model_interfaces_apply(all);
 	/* pass I: the domain and the L2VNIs, after the instances, before the neighbors */

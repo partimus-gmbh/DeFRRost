@@ -133,7 +133,7 @@ static const struct fact facts[] = {
 	  BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT },
 	{ "exports IPv4 to a VRF", AFI_IP, SAFI_UNICAST, 0, false, false, true },
 	{ "exports IPv6 to a VRF", AFI_IP6, SAFI_UNICAST, 0, false, false, true },
-	{ "has an L3VNI", AFI_IP, SAFI_UNICAST, 0, true },
+	{ "has an L3VNI", AFI_IP, SAFI_UNICAST, 0, true, true },
 	{ "advertises IPv4 unicast in EVPN", AFI_L2VPN, SAFI_EVPN, BGP_L2VPN_EVPN_ADV_IPV4_UNICAST,
 	  false, true },
 	{ "advertises IPv4 unicast in EVPN with a gateway", AFI_L2VPN, SAFI_EVPN,
@@ -368,7 +368,7 @@ static void unset_cases(void)
 		snprintfrr(name, sizeof(name), "instance removal, a VRF that %s", facts[f].what);
 		unset_case(name, holder, 2, 0, 0, BGP_CFG_REFUSED, DEPENDENT, none, 0, left_012, 2);
 	}
-	/* what a VRF advertises in EVPN holds only the EVPN instance of the process */
+	/* an L3VNI and what a VRF advertises in EVPN hold only the EVPN instance of the process */
 	for (f = 0; f < array_size(facts); f++) {
 		if (!facts[f].evpn)
 			continue;
@@ -380,7 +380,7 @@ static void unset_cases(void)
 	}
 	/*
 	 * Another instance than the default one is the EVPN instance of the
-	 * process and stays it: what the VRF advertises does not hold the
+	 * process and stays it: what the VRF has in EVPN does not hold the
 	 * default instance. A walk that asked only whether the process has
 	 * an EVPN instance would refuse here.
 	 */

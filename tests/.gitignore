@@ -35,7 +35,9 @@ frr_northbound*
 /bgpd/test_bgp_model_evpn_zebra
 /bgpd/test_bgp_model_evpn_bd_tenant
 /bgpd/test_bgp_model_evpn_l3vni
+/bgpd/test_bgp_model_evpn_underlay_end
 /bgpd/test_bgp_evpn_local_macip
+/bgpd/test_bgp_evpn_base_fate
 /bgpd/test_bgp_evpn_bd_bind
 /bgpd/test_bgp_evpn_bd_link
 /bgpd/test_bgp_evpn_rt2_receive

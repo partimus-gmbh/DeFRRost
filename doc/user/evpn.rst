@@ -662,6 +662,21 @@ keeps the link it had and gets a new one only then). ``Tenant-Vrf`` is another
 thing, the VRF of the SVI when bgpd last published the VNI. After the SVI moved
 into a wrong VRF it still shows the one before.
 
+A bridge domain whose ``vrf`` names a VRF that this router does not have (its
+VRF device was deleted, or never made) keeps layer 2: MAC/IP routes and the
+flood route are announced and imported as in a bridge domain without ``vrf``,
+and frames go on. It is linked to no L3VNI, so its routes carry neither the
+second label nor the route targets of the tenant, and nothing is routed in the
+tenant. ``modelReason`` of ``show bgp l2vpn evpn vni VNI json`` is then
+``no tenant VRF``, and bgpd logs it once. The kernel puts the SVI of a deleted
+VRF into the default VRF, where it stays when the VRF is made again: put it
+back into the VRF. Outside of a VRF that is there, a bridge domain goes on for
+10 seconds, linked to no L3VNI (``SVI outside its VRF``), then bgpd takes it
+out of service until the SVI is back (``wrong VRF``). The addresses of such an
+SVI are in the default VRF as well, the kernel routes there what local hosts
+send to it. Take the SVI down if that must not be. An SVI in the VRF of another
+tenant takes its bridge domain out of service at once.
+
 A bridge domain without ``vrf`` is a pure layer 2 bridge domain, also where
 its SVI is in the default VRF: zebra makes it a member of no L3VNI and
 announces none of its subnets. A bridge domain that is routed in the default

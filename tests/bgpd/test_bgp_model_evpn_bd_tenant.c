@@ -436,8 +436,8 @@ static void fresh(void)
 	base = NULL;
 	vrf_gone("RED");
 	vrf_gone("BLUE");
-	vrf_get(RED_ID, "RED");
-	vrf_get(BLUE_ID, "BLUE");
+	vrf_enable(vrf_get(RED_ID, "RED"));
+	vrf_enable(vrf_get(BLUE_ID, "BLUE"));
 	for (size_t i = 0; i < array_size(bds); i++) {
 		bds[i].there = false;
 		bds[i].vrf = NULL;
@@ -925,7 +925,8 @@ static void vrf_number_case(void)
 	bgp_vrf_unlink(bgp, vrf);
 	vrf_gone("RED");
 	vrf = vrf_get(RED_ID_NEXT, "RED");
-	bgp_model_evpn_vrf_known(vrf);
+	vrf_enable(vrf);
+	bgp_model_evpn_vrf_changed(vrf);
 	bgp_vrf_link(bgp, vrf);
 	red.vrf_id = RED_ID_NEXT;
 	given("bd100 live, linked to none", live(100) && linked(100, NULL));
@@ -996,8 +997,8 @@ static void by_hand_cases(void)
 	fresh_bd100("RED");
 	l3vni_add(&red);
 	/* RED's VRF object becomes GREEN and leads to RED's instance on, a new one is RED */
-	vrf_get(RED_ID, "GREEN");
-	vrf_get(RED_ID_NEXT, "RED");
+	vrf_enable(vrf_get(RED_ID, "GREEN"));
+	vrf_enable(vrf_get(RED_ID_NEXT, "RED"));
 	given("RED's new VRF id leads to no instance",
 	      bgp_lookup_by_vrf_id(RED_ID) == instance(&red) &&
 		      !bgp_lookup_by_vrf_id(RED_ID_NEXT) && instance(&red)->l3vni == 4001);
@@ -1043,7 +1044,7 @@ static void walk_case(unsigned int tenants, unsigned int per_tenant)
 	many_bds = per_tenant;
 	for (unsigned int t = 0; t < tenants; t++) {
 		tenant = many_tenant(t, name);
-		vrf_get(tenant.vrf_id, tenant.name);
+		vrf_enable(vrf_get(tenant.vrf_id, tenant.name));
 	}
 	commit();
 	echo();
@@ -1112,7 +1113,7 @@ static void order_case(unsigned int per_tenant)
 	many_tenants = 1;
 	many_bds = per_tenant;
 	tenant = many_tenant(0, name);
-	vrf_get(tenant.vrf_id, tenant.name);
+	vrf_enable(vrf_get(tenant.vrf_id, tenant.name));
 	commit();
 	echo();
 	for (unsigned int b = 0; b < per_tenant; b++)
