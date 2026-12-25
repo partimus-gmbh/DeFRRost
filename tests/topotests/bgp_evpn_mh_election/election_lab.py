@@ -251,6 +251,11 @@ def ad_routes(node, vlans=VLANS, per_es=True):
     return out
 
 
+def member(route):
+    "An Ethernet Segment route with the Ethernet A-D routes of a node that has all VLANs."
+    return [route] + ad_routes(route["nexthop"])
+
+
 def df_communities(attributes):
     ecom = bytes(attributes[16][1])
     each = [ecom[at : at + 8] for at in range(0, len(ecom), 8)]

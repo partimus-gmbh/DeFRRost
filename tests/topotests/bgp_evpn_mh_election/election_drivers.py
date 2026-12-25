@@ -59,7 +59,7 @@ class Driver:
     def hears(self, route, *communities):
         "The peer has one route, of a member that says communities."
         self.peer = {route["originator"]: list(communities)} if route else {}
-        lab.announce(self.tgen, *([route["route"]] if route else []))
+        lab.announce(self.tgen, *(lab.member(route["route"]) if route else []))
         self.apply_peer()
 
     def members(self, segment):

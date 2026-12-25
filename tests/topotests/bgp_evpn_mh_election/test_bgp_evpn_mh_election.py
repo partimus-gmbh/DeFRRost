@@ -76,7 +76,7 @@ def test_peer_with_modulo_leaves_us_our_part(tgen, name, leaves):
     if "leaf2" not in leaves:
         no_segment_ok(tgen.gears["leaf2"], ONE.port)
     body = getattr(recorded, name)
-    lab.announce(tgen, lab.recorded_route(body))
+    lab.announce(tgen, *lab.member(lab.recorded_route(body)))
     joined(tgen, SROS1, leaves)
     says = ours()
     members = {leaf: says[leaf] for leaf in leaves}
@@ -105,7 +105,7 @@ def test_peer_with_modulo_leaves_us_our_part(tgen, name, leaves):
 def test_another_algorithm(tgen, communities):
     "Each algorithm that is not ours, and two communities, end in modulo for all."
     lab.start(tgen)
-    lab.announce(tgen, lab.scripted_route(SROS1, *communities))
+    lab.announce(tgen, *lab.member(lab.scripted_route(SROS1, *communities)))
     joined(tgen, SROS1)
     want = {**lab.elected({**ours(), SROS1: communities}), **OTHER}
     lab.opened(tgen, want, "modulo of three members")
@@ -126,7 +126,7 @@ def test_peer_with_preference(tgen, name):
     is a reason for modulo, and do not preempt is none against a higher one."""
     lab.start(tgen)
     body = getattr(recorded, name)
-    lab.announce(tgen, lab.recorded_route(body))
+    lab.announce(tgen, *lab.member(lab.recorded_route(body)))
     joined(tgen, SROS2 if name == "NON_REVERTIVE_500" else SROS1)
     higher = name in ("PREFERENCE_300", "NON_REVERTIVE_500")
     want = both(NONE if higher else ALL, NONE)
@@ -138,7 +138,7 @@ def test_equal_preference_goes_to_do_not_preempt(tgen):
     "The peer has the higher address, our preference and the bit: it forwards."
     lab.start(tgen)
     lab.edit_segment(tgen.gears["leaf1"], ONE, preference=100)
-    lab.announce(tgen, lab.recorded_route(recorded.NON_REVERTIVE))
+    lab.announce(tgen, *lab.member(lab.recorded_route(recorded.NON_REVERTIVE)))
     joined(tgen, SROS1)
     lab.opened(tgen, both(NONE, NONE), "the peer is not to be preempted")
 
@@ -147,12 +147,12 @@ def test_only_the_bits_change(tgen):
     "The peer sends its route again, with do not preempt set and taken away."
     lab.start(tgen)
     lab.edit_segment(tgen.gears["leaf1"], ONE, preference=100)
-    lab.announce(tgen, lab.recorded_route(recorded.PREFERENCE))
+    lab.announce(tgen, *lab.member(lab.recorded_route(recorded.PREFERENCE)))
     joined(tgen, SROS1)
     lab.opened(tgen, both(ALL, NONE), "equal in all, the lowest address")
-    lab.announce(tgen, lab.recorded_route(recorded.NON_REVERTIVE))
+    lab.announce(tgen, *lab.member(lab.recorded_route(recorded.NON_REVERTIVE)))
     lab.opened(tgen, both(NONE, NONE), "the bit is set")
-    lab.announce(tgen, lab.recorded_route(recorded.PREFERENCE))
+    lab.announce(tgen, *lab.member(lab.recorded_route(recorded.PREFERENCE)))
     lab.opened(tgen, both(ALL, NONE), "the bit is taken away")
 
 
@@ -167,7 +167,9 @@ def test_member_is_its_originator(tgen, originator, nexthop, want):
     lab.start(tgen)
     lab.edit_segment(tgen.gears["leaf1"], ONE, preference=100)
     community = lab.said(recorded.PREFERENCE)
-    lab.announce(tgen, lab.scripted_route(originator, *community, nexthop=nexthop))
+    lab.announce(
+        tgen, *lab.member(lab.scripted_route(originator, *community, nexthop=nexthop))
+    )
     joined(tgen, originator)
     lab.opened(
         tgen, both(want, NONE), "leaf1 is %s, the peer %s" % (LO["leaf1"], originator)
@@ -224,7 +226,7 @@ def test_a_mismatch_is_told(tgen):
         )
         assert all(word in lines[-1] for word in words), lines[-1]
 
-    lab.announce(tgen, lab.recorded_route(recorded.PREFERENCE))
+    lab.announce(tgen, *lab.member(lab.recorded_route(recorded.PREFERENCE)))
     joined(tgen, SROS1)
     topotest.expect_within(
         lambda: shown(SROS1, "AC-DF"), None, SOON, "the bit is shown"
@@ -245,12 +247,12 @@ def test_a_mismatch_is_told(tgen):
     lab.opened(tgen, both(ALL, NONE), "leaf1's port is back", lab.START)
     told(1)
 
-    lab.announce(tgen, lab.recorded_route(recorded.MODULO))
+    lab.announce(tgen, *lab.member(lab.recorded_route(recorded.MODULO)))
     topotest.expect_within(
         lambda: shown(SROS1, "modulo"), None, SOON, "the algorithm is shown"
     )
     told(2, SROS1, "modulo")
-    lab.announce(tgen, lab.recorded_route(recorded.PREFERENCE_NO_AC_DF))
+    lab.announce(tgen, *lab.member(lab.recorded_route(recorded.PREFERENCE_NO_AC_DF)))
     topotest.expect_within(
         lambda: "mismatch" in lab.bgp_segment(leaf), False, SOON, "all say the same"
     )
