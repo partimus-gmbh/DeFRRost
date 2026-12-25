@@ -668,6 +668,9 @@ static void rx(int cmd)
 }
 
 /* zebra's add or delete of the local segment's membership in vni. */
+/* the last number of zebra */
+static uint64_t es_number = 1;
+
 static void rx_es_evi(int cmd, const char *segment, vni_t vni)
 {
 	struct zapi_evpn_name name = name_of(vni);
@@ -680,6 +683,7 @@ static void rx_es_evi(int cmd, const char *segment, vni_t vni)
 	zapi_evpn_name_encode(s, &name);
 	if (cmd == ZEBRA_LOCAL_ES_EVI_ADD)
 		zapi_evpn_es_evi_encode(s, &(struct zapi_evpn_es_evi){ .number = 1 });
+	stream_putq(s, es_number);
 	rx(cmd);
 }
 
@@ -1345,6 +1349,15 @@ static void membership_cases(void)
 	play(PORT1_LEAVES);
 	check("the local half of an ES-EVI ends with its marks, the peer's half stays",
 	      ok && es_evi(SEGMENT1, 100) && !member(SEGMENT1, 100) && remote_halves_clean());
+
+	/* 999 is no VNI of bgpd: whatever becomes of its message, zebra has drawn the number */
+	es_number = 7;
+	rx_es_evi(ZEBRA_LOCAL_ES_EVI_DEL, SEGMENT1, 999);
+	ok = segment(SEGMENT1)->df_newest == 7;
+	es_number = 8;
+	rx_es_evi(ZEBRA_LOCAL_ES_EVI_DEL, SEGMENT1, 100);
+	check("the last number of zebra is kept, also from the end of an EVI bgpd does not have",
+	      ok && segment(SEGMENT1)->df_newest == 8);
 
 	segment_kind_cases();
 	sequences_from(sequence, 0);

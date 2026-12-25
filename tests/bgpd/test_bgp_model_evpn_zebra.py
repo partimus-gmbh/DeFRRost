@@ -66,6 +66,7 @@ for case in [
     "a membership of a segment that only a peer has is refused",
     "the segment goes with the peer's route",
     "the local half of an ES-EVI ends with its marks, the peer's half stays",
+    "the last number of zebra is kept, also from the end of an EVI bgpd does not have",
     "bd100 out of service: no peer is active on a segment through it",
     "bd100 out of service with an active peer: neither half of the ES-EVI is left",
     "bd100 went while zebra was away: its peer does not go in front of the SYNC",

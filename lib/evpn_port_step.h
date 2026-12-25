@@ -43,6 +43,8 @@ enum evpn_port_word {
 	EVPN_PORT_FREE = 2,
 };
 
+extern const char *evpn_port_word_text(enum evpn_port_word word);
+
 /* What bgpd's word for the port stands on. */
 struct evpn_port_facts {
 	enum evpn_es_entry entry;

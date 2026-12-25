@@ -61,6 +61,7 @@ DEFINE_MTYPE_STATIC(ZEBRA, MH_VTEP, "EVPN MH peer VTEP");
 
 static void zebra_evpn_es_get_one_base_evpn(void);
 static int zebra_evpn_es_evi_send_to_client(const struct zebra_evpn_es_evi *es_evi, bool add);
+static int zebra_evpn_es_send_add_to_client(struct zebra_evpn_es *es);
 static void zebra_evpn_local_es_del(struct zebra_evpn_es **esp);
 static void zebra_evpn_es_role_eval(struct zebra_evpn_es *es, const char *caller);
 static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi);
@@ -128,6 +129,13 @@ static struct zebra_evpn_es_evi *zebra_evpn_es_evi_new(struct zebra_evpn_es *es,
 	return es_evi;
 }
 
+/* For what begins now, or is over: a word that bgpd made before does not count for it. */
+static uint64_t zebra_evpn_es_number_draw(struct zebra_evpn_es *es)
+{
+	es->df_newest = ++zmh_info->df_numbers;
+	return es->df_newest;
+}
+
 /* Evaluate if the es_evi is ready to be sent BGP -
  * 1. If it is ready an add is sent to BGP
  * 2. If it is not ready a del is sent (if the ES had been previously added
@@ -158,8 +166,12 @@ static void zebra_evpn_es_evi_re_eval_send_to_client(
 
 	/* in front of the message: from here on bgpd's word is for what was */
 	evpn_df_forget(&es_evi->df_said);
-	if (new_ready)
-		es_evi->df_said.number = ++zmh_info->df_numbers;
+	/*
+	 * Also for one that ends: a word for the port may stand on it. But never a
+	 * number that bgpd does not hear of, the port could wait for it for good.
+	 */
+	if (old_ready || new_ready)
+		es_evi->df_said.number = zebra_evpn_es_number_draw(es_evi->es);
 	/* the port asks by the VLAN, and it is another one */
 	if (es_evi->df_vid != vid)
 		es_evi->es->df_moved = true;
@@ -181,7 +193,7 @@ static void zebra_evpn_es_df_life_begins(struct zebra_evpn_es *es)
 	struct zebra_evpn_es_evi *es_evi;
 	struct listnode *node;
 
-	es->df_number = ++zmh_info->df_numbers;
+	es->df_number = zebra_evpn_es_number_draw(es);
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi)) {
 		evpn_df_forget(&es_evi->df_said);
 		zebra_evpn_es_evi_count(es_evi);
@@ -240,6 +252,74 @@ void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number, enum 
 		zebra_evpn_es_role_eval(es, __func__);
 }
 
+void zebra_evpn_es_port_zapi(ZAPI_HANDLER_ARGS)
+{
+	struct zapi_evpn_es_port port;
+	esi_t esi;
+
+	STREAM_GET(&esi, msg, sizeof(esi));
+	if (!zevpn_client_owns(client)) {
+		zlog_warn("EVPN_ES_PORT from %s instance %u ignored: not the client of zebra's EVPN messages",
+			  zebra_route_string(client->proto), client->instance);
+		return;
+	}
+	if (!zapi_evpn_es_port_decode(msg, &port)) {
+		zlog_warn("EVPN_ES_PORT from %s cannot be read", zebra_route_string(client->proto));
+		return;
+	}
+	zebra_rib_queue_evpn_es_port(&esi, &port, client);
+
+stream_failure:
+	return;
+}
+
+/* The port is locked now, or free: its form is another one, and so is who forwards. */
+static void zebra_evpn_es_lock_moved(struct zebra_evpn_es *es, const char *caller)
+{
+	struct zebra_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("es %s: the port is %s; %s", es->esi_str,
+			   es->port_lock.locked ? "locked" : "free", caller);
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		zebra_evpn_es_evi_count(es_evi);
+	es->df_moved = true;
+}
+
+void zebra_evpn_es_port_said(const esi_t *esi, const struct zapi_evpn_es_port *port,
+			     uint32_t session)
+{
+	struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
+	bool newest;
+
+	if (!es || !CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL))
+		return;
+	newest = port->newest == es->df_newest;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("es %s: bgpd says %s of the port, %s, with number %" PRIu64
+			   " of %" PRIu64,
+			   es->esi_str, evpn_port_word_text(port->word),
+			   port->member ? "member" : "no member", port->newest, es->df_newest);
+	es->port_said = *port;
+	es->port_said_session = session;
+	if (!evpn_port_hear(&es->port_lock, es->entry, port->word, newest))
+		return;
+	zebra_evpn_es_lock_moved(es, __func__);
+	zebra_evpn_es_role_eval(es, __func__);
+}
+
+void zebra_evpn_es_port_was_closed(struct zebra_evpn_es *es)
+{
+	if (!evpn_port_found_closed(&es->port_lock))
+		return;
+	zebra_evpn_es_lock_moved(es, __func__);
+	zebra_evpn_es_role_eval(es, __func__);
+	/* bgpd counts the hosts of a locked port as remote ones */
+	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
+		zebra_evpn_es_send_add_to_client(es);
+}
+
 bool zebra_evpn_df_words_ahead(void)
 {
 	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
@@ -269,6 +349,9 @@ static void zebra_evpn_es_roles_sweep(int64_t cut, unsigned int *left)
 			zebra_evpn_sweep_row_ends(left);
 			zebra_evpn_es_evi_count(es_evi);
 		}
+		/* the lock outlives the session, what it said last does not */
+		if (es->port_said.newest && rib_session_is_stale(es->port_said_session, cut))
+			es->port_said = (struct zapi_evpn_es_port){};
 		if (es->df_moved)
 			zebra_evpn_es_role_eval(es, __func__);
 	}
@@ -414,6 +497,7 @@ static void zebra_evpn_local_es_evi_do_del(struct zebra_evpn_es_evi *es_evi)
 
 	if (es_evi->flags & ZEBRA_EVPNES_EVI_READY_FOR_BGP) {
 		/* send a del only if add was sent for it earlier */
+		es_evi->df_said.number = zebra_evpn_es_number_draw(es);
 		zebra_evpn_es_evi_send_to_client(es_evi, false /* add */);
 	}
 
@@ -1645,6 +1729,8 @@ static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi
 		.bypass = CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS),
 		.port_up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP),
 		.announced = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP),
+		.entry = es->entry,
+		.locked = es->port_lock.locked,
 		.word = es_evi->df_said.word,
 		.kept = es_evi->df_said.kept,
 	};
@@ -1660,13 +1746,14 @@ static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi
  */
 static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi)
 {
+	struct zebra_evpn_es *es = es_evi->es;
 	const bool attached = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_LOCAL);
 	const bool announced = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP);
-	const bool forwards = announced && evpn_df_opens(es_evi->df_said.word);
+	const bool forwards = announced &&
+			      evpn_port_forwards(&es->port_lock, es->entry, es_evi->df_said.word);
 	const bool said = announced && es_evi->df_said.word != EVPN_DF_WORD_NONE;
 	const bool moved = attached != es_evi->df_counted || forwards != es_evi->df_forwards;
 	const bool heard = said != es_evi->df_heard || announced != es_evi->df_announced;
-	struct zebra_evpn_es *es = es_evi->es;
 
 	es->df_evis += attached - es_evi->df_counted;
 	es->df_announced += announced - es_evi->df_announced;
@@ -1721,7 +1808,8 @@ uint32_t zebra_evpn_es_said_by(const struct zebra_evpn_es *es)
 
 bool zebra_evpn_es_dp_closed(const struct zebra_evpn_es *es)
 {
-	return false;
+	return CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL) &&
+	       evpn_port_closed(&es->port_lock, es->entry);
 }
 
 /*
@@ -1972,6 +2060,8 @@ static int zebra_evpn_es_send_add_to_client(struct zebra_evpn_es *es)
 	bypass = !!(es->flags & ZEBRA_EVPNES_BYPASS);
 	stream_putc(s, bypass);
 	stream_putq(s, es->df_number);
+	stream_putc(s, es->port_lock.locked);
+	stream_putq(s, es->df_newest);
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));
@@ -2252,6 +2342,8 @@ static bool zebra_evpn_if_bypass(const struct zebra_if *zif, enum evpn_es_entry 
 static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zebra_if *zif)
 {
 	es->entry = zebra_es_conf_kind(zebra_evpn_es_conf_find(&es->esi));
+	evpn_port_attach(&es->port_lock, es->entry);
+	es->port_said = (struct zapi_evpn_es_port){};
 	if (zebra_evpn_if_bypass(zif, es->entry))
 		SET_FLAG(es->flags, ZEBRA_EVPNES_BYPASS);
 }
@@ -2664,6 +2756,7 @@ static int zebra_evpn_es_evi_send_to_client(const struct zebra_evpn_es_evi *es_e
 		};
 		zapi_evpn_es_evi_encode(s, &evi);
 	}
+	stream_putq(s, es->df_newest);
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));
@@ -2802,8 +2895,11 @@ void zebra_evpn_es_settings(struct zebra_evpn_es *es)
 	if (es->entry == entry)
 		return;
 	es->entry = entry;
+	evpn_port_entry(&es->port_lock, entry);
 	/* what bgpd said was said to the entry as it was */
 	zebra_evpn_es_df_life_begins(es);
+	/* the form of the port goes by the entry too */
+	es->df_moved = true;
 	zebra_evpn_es_role_eval(es, __func__);
 	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
 		zebra_evpn_es_send_add_to_client(es);
@@ -3041,6 +3137,51 @@ static void zebra_evpn_es_conf_show(struct vty *vty, const struct zebra_es_conf 
 			entry->disabled ? ", disabled" : "");
 }
 
+/* Whether the port of a local segment is closed, and what it waits for */
+static void zebra_evpn_es_port_show(struct vty *vty, const struct zebra_evpn_es *es,
+				    json_object *json)
+{
+	const struct zapi_evpn_es_port *said = &es->port_said;
+	const bool closed = zebra_evpn_es_dp_closed(es);
+	const bool ignored = es->entry != EVPN_ES_ENTRY_ALL_ACTIVE &&
+			     zebra_evpn_if_bypass(es->zif->ifp->info, EVPN_ES_ENTRY_ALL_ACTIVE);
+
+	if (json) {
+		json_object_boolean_add(json, "portClosed", closed);
+		json_object_boolean_add(json, "portLocked", es->port_lock.locked);
+		json_object_int_add(json, "portNumber", es->df_newest);
+		if (said->newest) {
+			json_object_string_add(json, "portWord", evpn_port_word_text(said->word));
+			json_object_int_add(json, "portWordNumber", said->newest);
+			json_object_boolean_add(json, "member", said->member);
+		}
+		if (ignored)
+			json_object_boolean_true_add(json, "bypassIgnored");
+		return;
+	}
+	if (ignored)
+		vty_out(vty, " LACP bypass: ignored, the segment is not all-active\n");
+	if (!closed)
+		return;
+	switch (es->entry) {
+	case EVPN_ES_ENTRY_DISABLED:
+		vty_out(vty, " Port: closed, the segment is disabled\n");
+		return;
+	case EVPN_ES_ENTRY_SINGLE_ACTIVE:
+		vty_out(vty, " Port: closed but for the VLANs this node forwards for\n");
+		return;
+	case EVPN_ES_ENTRY_ALL_ACTIVE:
+		break;
+	}
+	vty_out(vty, " Port: closed until bgpd frees it, number %" PRIu64, es->df_newest);
+	if (said->newest)
+		vty_out(vty, ", bgpd says %s with number %" PRIu64,
+			evpn_port_word_text(said->word), said->newest);
+	else
+		vty_out(vty, ", bgpd says nothing");
+	vty_out(vty, "\n");
+}
+
 /*
  * An entry of the configuration that no segment stands for: not attached, and no
  * peer has it. Into the object json, or as text with all there is to say of it.
@@ -3223,8 +3364,10 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 						    ? es->df_announced
 						    : es->df_forwarding);
 		}
-		if (es->flags & ZEBRA_EVPNES_LOCAL)
+		if (es->flags & ZEBRA_EVPNES_LOCAL) {
+			zebra_evpn_es_port_show(vty, es, json);
 			zebra_evpn_mh_dp_es_show(vty, es, json);
+		}
 		json_object_int_add(json, "nexthopGroup", es->nhg_id);
 		zebra_evpn_group_show(vty, json, &es->group);
 		json_object_string_add(json, "redundancyMode",
@@ -3273,6 +3416,7 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 				CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS) ? es->df_announced
 									   : es->df_forwarding,
 				es->df_announced);
+			zebra_evpn_es_port_show(vty, es, NULL);
 			zebra_evpn_mh_dp_es_show(vty, es, NULL);
 		}
 		vty_out(vty, " Nexthop group: %u\n", es->nhg_id);

@@ -214,6 +214,10 @@ struct bgp_evpn_es {
 	struct bgp_evpn_df_told df_told;
 	/* of zebra's last add (evpn_df_life()) */
 	uint64_t df_number;
+	/* the last number of zebra that was read, of the segment or of one of its EVIs */
+	uint64_t df_newest;
+	/* zebra's port of the segment, as zebra told it last (lib/evpn_port_step.h) */
+	struct evpn_port_lock port_lock;
 	/* zebra gets the other nodes in front of its first word */
 	bool df_peers_due;
 	/* what the last pass knew of other nodes, which is of all EVIs */

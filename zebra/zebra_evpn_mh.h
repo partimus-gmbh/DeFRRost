@@ -16,6 +16,8 @@
 #include "bitfield.h"
 #include "lib/evpn_es_forward.h"
 #include "evpn_df_word.h"
+#include "lib/evpn_port_step.h"
+#include "lib/zapi_evpn.h"
 #include "typesafe.h"
 #include "zebra_vxlan.h"
 #include "zebra_vxlan_private.h"
@@ -103,8 +105,17 @@ struct zebra_evpn_es {
 	 * goes down.
 	 */
 	uint64_t df_number;
-	/* [EVPNES_LOCAL] what its entry says */
+	/*
+	 * [EVPNES_LOCAL] the last number drawn for the segment or for one of its
+	 * EVIs. Each message to bgpd about either of them ends with it.
+	 */
+	uint64_t df_newest;
+	/* [EVPNES_LOCAL] what its entry says, and whether the port is locked */
 	enum evpn_es_entry entry;
+	struct evpn_port_lock port_lock;
+	/* what bgpd said of the port last, newest 0: nothing, and its session */
+	struct zapi_evpn_es_port port_said;
+	uint32_t port_said_session;
 
 	/*
 	 * The EVIs at the port, those that bgpd was told of, those it has said a
@@ -449,6 +460,15 @@ extern void zebra_evpn_es_roles_session_ends(struct zserv *client, bool held);
  * session of now of an EVI says whether it holds one, so that comes behind them.
  */
 extern bool zebra_evpn_df_words_ahead(void);
+/* bgpd's word for the port of a segment: read, and applied */
+extern void zebra_evpn_es_port_zapi(ZAPI_HANDLER_ARGS);
+extern void zebra_evpn_es_port_said(const esi_t *esi, const struct zapi_evpn_es_port *port,
+				    uint32_t session);
+/*
+ * In zebra's start the port has rows that only a closed one has: an earlier zebra
+ * closed it. Until bgpd frees it, it stays so.
+ */
+extern void zebra_evpn_es_port_was_closed(struct zebra_evpn_es *es);
 /*
  * For the filters of the segment's port, both written whole: the VLANs of its EVIs,
  * and those among them that this node forwards for. An EVI in a bridge without
@@ -461,7 +481,7 @@ extern void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es,
  * its peers. 0: there is none, or more than one.
  */
 extern uint32_t zebra_evpn_es_said_by(const struct zebra_evpn_es *es);
-/* Each VLAN of the port is closed both ways unless it is opened. No all-active segment asks. */
+/* Each VLAN of the port is closed both ways unless it is opened (evpn_port_closed()). */
 extern bool zebra_evpn_es_dp_closed(const struct zebra_evpn_es *es);
 extern void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn);
 extern void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS);

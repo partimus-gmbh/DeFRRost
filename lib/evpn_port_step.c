@@ -14,6 +14,19 @@ enum evpn_es_entry evpn_es_entry(bool single_active, bool disabled)
 	return single_active ? EVPN_ES_ENTRY_SINGLE_ACTIVE : EVPN_ES_ENTRY_ALL_ACTIVE;
 }
 
+const char *evpn_port_word_text(enum evpn_port_word word)
+{
+	switch (word) {
+	case EVPN_PORT_WAIT:
+		return "wait";
+	case EVPN_PORT_SHUT:
+		return "shut";
+	case EVPN_PORT_FREE:
+		return "free";
+	}
+	return "unknown";
+}
+
 enum evpn_port_word evpn_port_say(const struct evpn_port_facts *facts)
 {
 	if (facts->entry != EVPN_ES_ENTRY_ALL_ACTIVE || facts->differ)

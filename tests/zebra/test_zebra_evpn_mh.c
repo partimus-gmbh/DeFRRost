@@ -34,6 +34,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
@@ -300,6 +301,53 @@ static void check_vlans(const char *name, const char *want)
 			snprintfrr(told + strlen(told), sizeof(told) - strlen(told), "%s%u %s",
 				   told[0] ? ", " : "", vid,
 				   zebra_tc_vlans_has(&answers, vid) ? "open" : "closed");
+	check(name, want);
+}
+
+/* The entry of the segment, as a commit has it. NULL: all-active and enabled. */
+static const struct zebra_es_conf *configured;
+
+__typeof__(zebra_evpn_es_conf_find) __wrap_zebra_evpn_es_conf_find;
+
+const struct zebra_es_conf *__wrap_zebra_evpn_es_conf_find(const esi_t *segment)
+{
+	return configured;
+}
+
+static void configure(bool single_active, bool disabled)
+{
+	static struct zebra_es_conf entry;
+
+	entry = (struct zebra_es_conf){
+		.name = "s1", .esi = esi, .single_active = single_active, .disabled = disabled
+	};
+	configured = &entry;
+	zebra_evpn_es_settings(port->es_info.es);
+}
+
+/* bgpd's word for the port, made age numbers before the last one that zebra told */
+static void port_word(enum evpn_port_word word, unsigned int age)
+{
+	const struct zapi_evpn_es_port said = {
+		.newest = port->es_info.es->df_newest - age,
+		.word = word,
+		.member = true,
+	};
+
+	zebra_evpn_es_port_said(&esi, &said, session);
+}
+
+/* The form of the port, the VLANs that bgpd's words open, and what the show says of VLAN 10 */
+static void check_form(const char *name, const char *want)
+{
+	const struct zebra_evpn_es *es = port->es_info.es;
+	struct zebra_tc_vlans answers, evis;
+
+	zebra_evpn_es_dp_answers(es, &answers, &evis);
+	snprintfrr(told, sizeof(told), "%s%s%s%s", zebra_evpn_es_dp_closed(es) ? "closed" : "open",
+		   es->port_lock.locked ? ", locked" : "",
+		   zebra_tc_vlans_has(&answers, 10) ? ", 10" : "",
+		   zebra_tc_vlans_has(&answers, 20) ? ", 20" : "");
 	check(name, want);
 }
 
@@ -919,6 +967,85 @@ static void line_rows(void)
 /* zebra's modules with its callbacks, as zebra/main.c has them */
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
+/* The settings of the entry, and what locks and frees the port (lib/evpn_port_step.h) */
+static void mode_rows(void)
+{
+	struct interface *bridge = port->brslave_info.br_if;
+	struct zebra_evpn *evpn_10 = zebra_evpn_lookup(VNI_10);
+	uint64_t number;
+
+	member_bypass(false);
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("mode: all-active, a forwarder", "open, 10");
+
+	number = port->es_info.es->df_newest;
+	configure(true, false);
+	check_form("mode: single-active, no word of before counts", "closed, locked");
+	check(port->es_info.es->df_newest > number ? "mode: the changed setting has a number"
+						   : "mode: no number for the changed setting",
+	      "");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("mode: a word for all-active opens no VLAN", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("mode: the word for single-active opens its VLAN", "closed, locked, 10");
+	port_word(EVPN_PORT_FREE, 0);
+	check_form("mode: nothing frees a single-active port", "closed, locked, 10");
+	member_bypass(true);
+	check_form("mode: LACP bypass opens nothing", "closed, locked, 10");
+	member_bypass(false);
+	word(VNI_10, EVPN_DF_WORD_NOT);
+	check_form("mode: another node serves the VLAN", "closed, locked");
+
+	configure(false, false);
+	check_form("mode: all-active again, the port waits for bgpd", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("mode: a word for an EVI frees no port", "closed, locked");
+	port_word(EVPN_PORT_FREE, 1);
+	check_form("mode: an answer to what was before frees no port", "closed, locked");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_form("mode: bgpd still waits", "closed, locked");
+	instance_ready(evpn_10, false);
+	port_word(EVPN_PORT_FREE, 1);
+	check_form("mode: an EVI went, the answer is older", "closed, locked");
+	port_word(EVPN_PORT_FREE, 0);
+	check_form("mode: bgpd has read that it went", "open");
+	instance_ready(evpn_10, true);
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("mode: the EVI is back", "open, 10");
+
+	port_word(EVPN_PORT_SHUT, 1);
+	check_form("mode: two modes on the segment, an old word locks too", "closed, locked");
+	zebra_evpn_es_if_oper_state_change(port, false);
+	zebra_evpn_es_if_oper_state_change(port, true);
+	check_form("mode: a port that flaps stays locked", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	port_word(EVPN_PORT_FREE, 0);
+	check_form("mode: the modes agree", "open, 10");
+	zebra_evpn_es_port_was_closed(port->es_info.es);
+	check_form("mode: rows of an earlier zebra behind the answer say nothing", "open, 10");
+
+	configure(false, true);
+	check_form("mode: disabled", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("mode: no word opens a disabled port", "closed, locked");
+	configure(false, false);
+	check_form("mode: enabled, the port waits for bgpd", "closed, locked");
+	zebra_evpn_remote_es_cleanup(session, NULL);
+	session++;
+	check_form("mode: the end of bgpd frees no port", "closed, locked");
+
+	zebra_evpn_es_detach(port->es_info.es);
+	configured = NULL;
+	segment_new();
+	bridge_set(bridge);
+	check_form("mode: attached anew, all-active", "open");
+	zebra_evpn_es_port_was_closed(port->es_info.es);
+	check_form("mode: an earlier zebra left it closed", "closed, locked");
+	port_word(EVPN_PORT_FREE, 0);
+	check_form("mode: and bgpd frees it", "open");
+}
+
 int main(int argc, char **argv)
 {
 	struct vrf *vrf;
@@ -955,6 +1082,7 @@ int main(int argc, char **argv)
 	replaced_rows();
 	configured_first_rows();
 	line_rows();
+	mode_rows();
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

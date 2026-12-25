@@ -116,6 +116,12 @@ extern void bgp_evpn_df_told_fini(struct bgp_evpn_df_told *told);
 extern void bgp_evpn_df_es_add(struct bgp_evpn_es *es, uint64_t number, bool known);
 extern void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi,
 				const struct zapi_evpn_es_evi *told, bool known);
+/*
+ * The last number that zebra drew for the segment, by any message about it or one
+ * of its EVIs: also one about an EVI that bgpd cannot serve or does not have. What
+ * is said of the port stands on it, so the segment is looked at again.
+ */
+extern void bgp_evpn_df_newest(const esi_t *esi, uint64_t newest);
 /* The local half of the segment ends, behind those of its EVIs. */
 extern void bgp_evpn_df_es_end(struct bgp_evpn_es *es);
 /* The memory of a segment, or of an EVI of one, local or not. */

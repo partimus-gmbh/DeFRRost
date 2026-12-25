@@ -549,9 +549,21 @@ void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi, const struct zapi_evpn_
 	bgp_evpn_df_mark(es_evi->es);
 }
 
+void bgp_evpn_df_newest(const esi_t *esi, uint64_t newest)
+{
+	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
+
+	if (!es || !bgp_evpn_is_es_local(es))
+		return;
+	es->df_newest = newest;
+	bgp_evpn_df_mark(es);
+}
+
 void bgp_evpn_df_es_end(struct bgp_evpn_es *es)
 {
 	bgp_evpn_df_own_away(es);
+	es->df_newest = 0;
+	es->port_lock = (struct evpn_port_lock){};
 	es->df_marked = es->df_waits = es->df_retry = false;
 	es->df_number = 0;
 	es->df_peers_due = false;

@@ -3983,7 +3983,9 @@ static int bgp_zebra_process_local_es_add(ZAPI_CALLBACK_ARGS)
 	struct ipaddr originator_ip = { .ipa_type = IPADDR_V4 };
 	uint8_t active;
 	uint8_t bypass;
-	uint64_t number;
+	uint64_t number, newest;
+	struct bgp_evpn_es *es;
+	bool locked;
 
 	bgp = bgp_lookup_by_vrf_id(vrf_id);
 	if (!bgp)
@@ -3999,6 +4001,8 @@ static int bgp_zebra_process_local_es_add(ZAPI_CALLBACK_ARGS)
 	active = stream_getc(s);
 	bypass = stream_getc(s);
 	number = stream_getq(s);
+	locked = stream_getc(s);
+	newest = stream_getq(s);
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("Rx add ESI %s originator-ip %pIA active %u number %" PRIu64 " %s",
@@ -4008,6 +4012,10 @@ static int bgp_zebra_process_local_es_add(ZAPI_CALLBACK_ARGS)
 	frrtrace(4, frr_bgp, evpn_mh_local_es_add_zrecv, &esi, &originator_ip, active, bypass);
 
 	bgp_evpn_local_es_add(bgp, &esi, originator_ip, active, number, !!bypass);
+	es = bgp_evpn_es_find(&esi);
+	if (es && bgp_evpn_is_es_local(es))
+		es->port_lock.locked = locked;
+	bgp_evpn_df_newest(&esi, newest);
 
 	return 0;
 }
@@ -4046,6 +4054,7 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 	struct stream *s;
 	struct zapi_evpn_name name;
 	struct zapi_evpn_es_evi evi;
+	uint64_t newest;
 	char buf[ESI_STR_LEN];
 
 	bgp = bgp_lookup_by_vrf_id(vrf_id);
@@ -4057,11 +4066,14 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 	if (!bgp_zebra_evpn_name_read(s, ZAPI_EVPN_L2, "ES-EVI", &name))
 		return -1;
 	vni = name.wire.vni;
-	if (cmd == ZEBRA_LOCAL_ES_EVI_ADD && !zapi_evpn_es_evi_decode(s, &evi)) {
-		zlog_err("Rx ES-EVI from zebra for ESI %s and VNI %u without its number",
+	if ((cmd == ZEBRA_LOCAL_ES_EVI_ADD && !zapi_evpn_es_evi_decode(s, &evi)) ||
+	    !stream_getq2(s, &newest)) {
+		zlog_err("Rx ES-EVI from zebra for ESI %s and VNI %u without its numbers",
 			 esi_to_str(&esi, buf, sizeof(buf)), vni);
 		return -1;
 	}
+	/* in front of each return: zebra waits for a word with it whatever becomes of the EVI */
+	bgp_evpn_df_newest(&esi, newest);
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("Rx %s ESI %s VNI %u", (cmd == ZEBRA_LOCAL_ES_EVI_ADD) ? "add" : "del",

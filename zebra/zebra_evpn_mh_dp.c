@@ -498,6 +498,14 @@ static void dp_lines_due(struct event *event)
 	zebra_evpn_mh_dp_lines_write();
 }
 
+/* An earlier zebra left rows there that only a closed port has. */
+static bool dp_was_closed(ifindex_t ifindex)
+{
+	const struct zevpn_dp_evidence_dev *dev = zevpn_dp_evidence_find(&dp.evidence, ifindex);
+
+	return dev && dev->old_closed;
+}
+
 static void dp_pass_end(void)
 {
 	struct zevpn_dp_loop_event event = { .kind = ZEVPN_DP_LOOP_DECIDED };
@@ -506,6 +514,12 @@ static void dp_pass_end(void)
 	struct zevpn_dp_plan plan = {};
 	struct zevpn_dp_write *w;
 	struct listnode *node;
+
+	/* in front of the plan, which would open what the look shows as closed */
+	if (!dp.loop.start_over)
+		for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+			if (es->zif && dp_was_closed(es->zif->ifp->ifindex))
+				zebra_evpn_es_port_was_closed(es);
 
 	dp_looks_free(&dp.last);
 	dp.last = dp.run;

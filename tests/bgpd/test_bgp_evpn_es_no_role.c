@@ -202,6 +202,9 @@ static void zebra_says_in(vrf_id_t vrf_id, const struct segment *seg)
 		stream_putc(s, seg->up);
 		stream_putc(s, seg->bypass);
 		stream_putq(s, 1);
+		/* not locked, and the newest number */
+		stream_putc(s, 0);
+		stream_putq(s, 1);
 	}
 	bgp_zclient->handlers[cmd](cmd, bgp_zclient, stream_get_endp(s), vrf_id);
 	bgp_model_evpn_rd_pass_due();
