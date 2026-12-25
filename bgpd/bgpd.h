@@ -24,6 +24,7 @@
 PREDECL_LIST(zebra_announce);
 PREDECL_LIST(bgp_emptied_rd_tables);
 PREDECL_HASH(bgp_upa_prefix_hash);
+PREDECL_HASH(bgp_generations);
 
 enum bgp_bp_install_type {
 	/* ptr: the destination */
@@ -151,6 +152,8 @@ PREDECL_LIST(peer_connection_fifo);
 struct bgp_master {
 	/* BGP instance list.  */
 	struct list *bgp;
+	/* the instances of that list by their generation (bgp_lookup_by_generation()) */
+	struct bgp_generations_head generations;
 
 	/* BGP thread master.  */
 	struct event_loop *master;
@@ -647,6 +650,13 @@ PREDECL_HASH(bgp_evpn_l2vni_wildcard_irt);
 PREDECL_HASH(bgp_evpn_vrf_fq_irt);
 PREDECL_HASH(bgp_evpn_vrf_wildcard_irt);
 
+/* An instance of bm->bgp under its generation. */
+struct bgp_by_generation {
+	struct bgp_generations_item item;
+	uint64_t generation;
+	struct bgp *bgp;
+};
+
 /* BGP instance structure.  */
 struct bgp {
 	/* AS number of this BGP instance.  */
@@ -673,9 +683,12 @@ struct bgp {
 	 * (bgp_create()): no two instances share it, whereas the address of
 	 * one that ended can be the address of a later one. Whoever keeps a pointer to
 	 * an instance across a point where instances end and are made (the
-	 * leak hold) keeps this beside it.
+	 * leak hold) keeps this beside it, and asks bgp_lookup_by_generation()
+	 * before it reads the instance.
 	 */
 	uint64_t generation;
+	/* its entry in bm->generations while it is in bm->bgp */
+	struct bgp_by_generation by_generation;
 
 	/* Reference count to allow peer_delete to finish after bgp_delete */
 	int lock;
@@ -3034,6 +3047,14 @@ extern struct bgp *bgp_lookup_by_name(const char *name);
 extern struct bgp *bgp_lookup_by_name_filter(const char *name, bool filter_auto);
 extern struct bgp *bgp_lookup_vrf_instance(const char *name, bool filter_auto);
 extern struct bgp *bgp_lookup_by_vrf_id(vrf_id_t vrf_id);
+/*
+ * The instance of bm->bgp with that generation, NULL: it ended. Costs the same
+ * however many instances there are.
+ */
+extern struct bgp *bgp_lookup_by_generation(uint64_t generation);
+/* The writers of bm->bgp: an instance that runs, it has its generation, and one that ended */
+extern void bgp_master_add(struct bgp *bgp);
+extern void bgp_master_del(struct bgp *bgp);
 extern struct bgp *bgp_get_evpn(void);
 extern void bgp_set_evpn(struct bgp *bgp);
 extern struct peer *peer_lookup(struct bgp *bgp, union sockunion *su);

@@ -284,7 +284,7 @@ static void fixture_make(void)
 	evpn.evpn_bd_hash = hash_create(vni_key, vni_same, "test VNIs");
 	evpn_self.bgp = &evpn;
 	evpn.peer_self = &evpn_self;
-	listnode_add(master.bgp, &evpn);
+	bgp_master_add(&evpn);
 
 	red.generation = 2;
 	/* BLUE's: 1 is EVPN's, 2 and 3 are RED's (ended_case()) */
@@ -293,7 +293,7 @@ static void fixture_make(void)
 	red.l3vni_svi_ifindex = 7; /* the L3VNI is live */
 	red.evpn_info = &red_info;
 	red.rib[AFI_IP][SAFI_UNICAST] = bgp_table_init(&red, AFI_IP, SAFI_UNICAST);
-	listnode_add(master.bgp, &red);
+	bgp_master_add(&red);
 
 	vni100.vni = 100;
 	vni100.incarnation = 1;
@@ -392,12 +392,12 @@ static void receive_case(void)
 			       "leak release", "session release"));
 
 	case_start();
-	listnode_add(master.bgp, &blue);
+	bgp_master_add(&blue);
 	bgp_commit_hold_take();
 	bgp_evpn_vrf_rt2_receive_apply(&red);
 	bgp_evpn_vrf_install_routes(&blue);
 	bgp_commit_hold_release();
-	listnode_delete(master.bgp, &blue);
+	bgp_master_del(&blue);
 	log_due("of two IP-VRFs",
 		LINES("session hold", "leak hold", "one import walk with prefixes", "for vrf RED",
 		      "for vrf BLUE", "leak release", "session release"));
@@ -458,9 +458,9 @@ static void ended_case(void)
 	bgp_evpn_type5_unsourced_ask(&red, AFI_IP, &p);
 	update_routes_for_vni(&evpn, &vni100);
 	/* RED ends; another instance is made at its address */
-	listnode_delete(master.bgp, &red);
+	bgp_master_del(&red);
 	red.generation = 3;
-	listnode_add(master.bgp, &red);
+	bgp_master_add(&red);
 	/* VNI 100 ends */
 	vni100_answer = NULL;
 	bgp_commit_hold_release();
