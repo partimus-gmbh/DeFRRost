@@ -569,6 +569,7 @@ extern bool rib_evpn_way_moved(struct route_node *rn, struct route_entry *re);
  * unless it is NULL, gets the router MAC of the first one of the RIB, of the
  * newest session if several said one, and session that session.
  */
+struct evpn_es_word;
 struct evpn_nh_holder;
 extern unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 					    const struct evpn_nh_holder *holder,
@@ -578,7 +579,7 @@ extern void rib_evpn_next_hops_moved(const struct route_node *rn, const struct r
 				     vrf_id_t old_vrf_id);
 /*
  * The remote EVPN state a client session sent (ESs, MAC/IP routes, VTEPs, the
- * next hops of ESs), queued for processing. It belongs to that session: its close asks of
+ * next hops of ESs, the words of ESs), queued for processing. It belongs to that session: its close asks of
  * the adds still queued what it asks of the state they make (zebra_gr_keeps_evpn_state()).
  * Kept, they are applied in their turn. Not kept, they are dropped and the deletes are done
  * (zebra_rib_queue_evpn_client_gone()).
@@ -607,6 +608,12 @@ int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, uint64_t incar
 				      const struct zserv *client);
 int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, uint64_t incarnation,
 				      struct ipaddr *vtep_ip, const struct zserv *client);
+/*
+ * bgpd's word of a segment in the instance vni (zebra_evpn_es_word_said()), NULL:
+ * its end. What word holds is the queue's then, and word says nothing.
+ */
+extern int zebra_rib_queue_evpn_es_word(vni_t vni, uint64_t incarnation, const esi_t *esi,
+					struct evpn_es_word *word, const struct zserv *client);
 /* bgpd's end of what it told of a VNI, behind what waits (zebra_evpn_remote_end_vni()) */
 extern int zebra_rib_queue_evpn_remote_end(vni_t vni, uint64_t incarnation,
 					   const struct zserv *client);

@@ -228,6 +228,7 @@ static FRR_NORETURN void bgp_exit(int status)
 	bgp_evpn_mh_finish();
 	bgp_nhg_finish();
 
+	bgp_zebra_announce_es_words_end();
 	zebra_announce_fini(&bm->zebra_announce_head);
 	zebra_announce_fini(&bm->zebra_announce_early_head);
 
