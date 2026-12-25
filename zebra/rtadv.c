@@ -2452,7 +2452,7 @@ void ipv6_nd_interval_set(struct interface *ifp, uint32_t interval)
 		SET_FLAG(zif->rtadv.ra_configured, VTY_RA_INTERVAL_CONFIGURED);
 		zif->rtadv.AdvIntervalTimer = 0;
 	} else {
-		if (CHECK_FLAG(zif->rtadv.ra_configured, BGP_RA_CONFIGURED))
+		if (CHECK_FLAG(zif->rtadv.ra_configured, CLIENT_RA_CONFIGURED))
 			zif->rtadv.MaxRtrAdvInterval = 10000;
 
 		UNSET_FLAG(zif->rtadv.ra_configured, VTY_RA_INTERVAL_CONFIGURED);
@@ -2460,12 +2460,18 @@ void ipv6_nd_interval_set(struct interface *ifp, uint32_t interval)
 	}
 }
 
+/* The bit in ra_configured of a client that asks for RAs: bgpd or vrrpd */
+static uint8_t rtadv_client_mark(const struct zserv *client)
+{
+	return client->proto == ZEBRA_ROUTE_VRRP ? VRRP_RA_CONFIGURED : BGP_RA_CONFIGURED;
+}
+
 /*
- * Handle client (BGP) message to enable or disable IPv6 RA on an interface.
- * Note that while the client could request RA on an interface on which the
- * operator has not enabled RA, RA won't be disabled upon client request
- * if the operator has explicitly enabled RA. The enable request can also
- * specify a RA interval (in seconds).
+ * Handle client (BGP, VRRP) message to enable or disable IPv6 RA on an
+ * interface. Note that while the client could request RA on an interface on
+ * which the operator has not enabled RA, RA won't be disabled upon client
+ * request if the operator has explicitly enabled RA, or while another client
+ * asks for it. The enable request can also specify a RA interval (in seconds).
  */
 static void zebra_interface_radv_set(ZAPI_HANDLER_ARGS, int enable)
 {
@@ -2474,6 +2480,7 @@ static void zebra_interface_radv_set(ZAPI_HANDLER_ARGS, int enable)
 	struct interface *ifp;
 	struct zebra_if *zif;
 	uint32_t ra_interval;
+	uint8_t mark = rtadv_client_mark(client);
 
 	s = msg;
 
@@ -2504,10 +2511,10 @@ static void zebra_interface_radv_set(ZAPI_HANDLER_ARGS, int enable)
 	}
 	zif = ifp->info;
 	if (enable) {
-		if (!CHECK_FLAG(zif->rtadv.ra_configured, BGP_RA_CONFIGURED))
+		if (mark == BGP_RA_CONFIGURED && !CHECK_FLAG(zif->rtadv.ra_configured, mark))
 			interfaces_configured_for_ra_from_bgp++;
 
-		SET_FLAG(zif->rtadv.ra_configured, BGP_RA_CONFIGURED);
+		SET_FLAG(zif->rtadv.ra_configured, mark);
 		ipv6_nd_suppress_ra_set(ifp, RA_ENABLE);
 		if (ra_interval
 		    && (ra_interval * 1000) < (unsigned int) zif->rtadv.MaxRtrAdvInterval
@@ -2515,10 +2522,14 @@ static void zebra_interface_radv_set(ZAPI_HANDLER_ARGS, int enable)
 				   VTY_RA_INTERVAL_CONFIGURED))
 			zif->rtadv.MaxRtrAdvInterval = ra_interval * 1000;
 	} else {
-		if (CHECK_FLAG(zif->rtadv.ra_configured, BGP_RA_CONFIGURED))
+		if (!CHECK_FLAG(zif->rtadv.ra_configured, mark))
+			return;
+		if (mark == BGP_RA_CONFIGURED)
 			interfaces_configured_for_ra_from_bgp--;
 
-		UNSET_FLAG(zif->rtadv.ra_configured, BGP_RA_CONFIGURED);
+		UNSET_FLAG(zif->rtadv.ra_configured, mark);
+		if (CHECK_FLAG(zif->rtadv.ra_configured, CLIENT_RA_CONFIGURED))
+			return;
 		if (!CHECK_FLAG(zif->rtadv.ra_configured,
 				VTY_RA_INTERVAL_CONFIGURED))
 			zif->rtadv.MaxRtrAdvInterval =
