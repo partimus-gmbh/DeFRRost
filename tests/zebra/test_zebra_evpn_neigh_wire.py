@@ -12,7 +12,40 @@ class TestZebraEvpnNeighWire(frrtest.TestMultiOut):
     program = "./test_zebra_evpn_neigh_wire"
 
 
+STATES = [
+    "reachable",
+    "noarp",
+    "permanent",
+    "stale",
+    "before a probe",
+    "in its probe",
+]
+
+
+def states_of_a_host(family, node, synchronized):
+    "Each state behind each other one. A synchronized row is never permanent."
+    left_out = ("noarp", "permanent") if synchronized else ()
+    for before in STATES + ["without a row"]:
+        for now in STATES:
+            if before in left_out or now in left_out:
+                continue
+            TestZebraEvpnNeighWire.okfail(
+                "%s, %s%s, %s behind %s"
+                % (
+                    family,
+                    node,
+                    ", a synchronized row" if synchronized else "",
+                    now,
+                    before,
+                )
+            )
+
+
 for family in ("IPv4", "IPv6"):
+    states_of_a_host(family, "a node without one", False)
+    states_of_a_host(family, "a node with a segment", False)
+    TestZebraEvpnNeighWire.okfail("%s, the probe is for another MAC" % family)
+    states_of_a_host(family, "a node with a segment", True)
     for case in [
         "a host of the segment",
         "its row is told as zebra wrote it",

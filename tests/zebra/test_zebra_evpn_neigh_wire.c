@@ -550,6 +550,90 @@ static void host_answers_here(void)
 	check("the address is a remote host's, a host here answers for it", "local a");
 }
 
+/* ---- which states say that a host answers ---- */
+
+static bool state_answers(uint16_t state)
+{
+	return state == NUD_REACHABLE || state == NUD_NOARP || state == NUD_PERMANENT;
+}
+
+/* The kernel asks the host. It has said nothing new so far */
+static bool state_asks(uint16_t state)
+{
+	return state == NUD_DELAY || state == NUD_PROBE;
+}
+
+/*
+ * Every state behind every other one, 0: no row before. On a node with a
+ * segment a host whose row is stale is not here any more, without one it is.
+ * One that is asked is what it was, and one that is asked before anything was
+ * heard of it has not answered.
+ */
+static void states_of_a_host(bool segment, bool synchronized)
+{
+	static const uint16_t states[] = {
+		NUD_REACHABLE, NUD_NOARP, NUD_PERMANENT, NUD_STALE, NUD_DELAY, NUD_PROBE, 0
+	};
+	static const char *const names[] = { "reachable",    "noarp",	       "permanent",
+					     "stale",	     "before a probe", "in its probe",
+					     "without a row" };
+	const uint32_t was = zmh_info->flags;
+	char name[128];
+	bool here;
+
+	if (segment)
+		SET_FLAG(zmh_info->flags, ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY);
+	else
+		UNSET_FLAG(zmh_info->flags, ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY);
+	for (unsigned int before = 0; before < array_size(states); before++)
+		for (unsigned int now = 0; now < array_size(states) - 1; now++) {
+			struct zneigh_row row = {
+				.whose = synchronized ? ZNEIGH_SYNC : ZNEIGH_HOSTS,
+				.synced = synchronized,
+				.state = states[before],
+				.mac = mac_a,
+			};
+
+			/* zebra writes no other state into a synchronized row */
+			if (synchronized &&
+			    (states[before] == NUD_NOARP || states[before] == NUD_PERMANENT ||
+			     states[now] == NUD_NOARP || states[now] == NUD_PERMANENT))
+				continue;
+			clean();
+			if (synchronized)
+				peer_route(&mac_a);
+			if (states[before])
+				row_told(br, &ip, &row, true);
+			row.state = states[now];
+			row_told(br, &ip, &row, true);
+			here = !segment || state_answers(states[now]) ||
+			       (state_asks(states[now]) && state_answers(states[before]));
+			snprintfrr(name, sizeof(name), "%s%s, %s behind %s",
+				   segment ? "a node with a segment" : "a node without one",
+				   synchronized ? ", a synchronized row" : "", names[now],
+				   names[before]);
+			check(name, synchronized ? here ? "local a by the peer"
+							: "local a by the peer not active"
+				    : here	 ? "local a"
+						 : "local a not active");
+		}
+
+	/* another host has the address now, what was heard is not of it */
+	if (segment && !synchronized) {
+		struct zneigh_row row = { .whose = ZNEIGH_HOSTS,
+					  .state = NUD_REACHABLE,
+					  .mac = mac_b };
+
+		clean();
+		row_told(br, &ip, &row, true);
+		row.mac = mac_a;
+		row.state = NUD_PROBE;
+		row_told(br, &ip, &row, true);
+		check("the probe is for another MAC", "local a not active");
+	}
+	zmh_info->flags = was;
+}
+
 /* ---- more than one address, more than one device ---- */
 
 static struct zebra_evpn *evpn2;
@@ -1762,6 +1846,9 @@ int main(int argc, char **argv)
 	for (unsigned int i = 0; i < array_size(addresses); i++) {
 		if (str2ipaddr(addresses[i], &ip))
 			return 2;
+		states_of_a_host(false, false);
+		states_of_a_host(true, false);
+		states_of_a_host(true, true);
 		clean();
 		host_of_the_segment();
 		old_row_told_late();
