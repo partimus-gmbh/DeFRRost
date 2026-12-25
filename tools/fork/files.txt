@@ -78,6 +78,8 @@ bgpd/bgp_evpn_first_routes.c
 bgpd/bgp_evpn_first_routes.h
 bgpd/bgp_evpn_gateway.c
 bgpd/bgp_evpn_gateway.h
+bgpd/bgp_evpn_gateway_judge.c
+bgpd/bgp_evpn_gateway_judge.h
 bgpd/bgp_evpn_hold.c
 bgpd/bgp_evpn_hold.h
 bgpd/bgp_evpn_immutable.c

@@ -78,6 +78,17 @@ enum zapi_nht_producer {
 	ZAPI_NHT_PRODUCER_POLICY_DOWN = 2,
 };
 
+/*
+ * Whether the route that answers may lead to the gateway of an EVPN IP prefix
+ * route. Its owner says so with the route. zebra does not know it of a route of
+ * bgpd that it read from the kernel, until bgpd sends the route again.
+ */
+enum zapi_nht_source {
+	ZAPI_NHT_SOURCE_NO = 0,
+	ZAPI_NHT_SOURCE_YES = 1,
+	ZAPI_NHT_SOURCE_UNKNOWN = 2,
+};
+
 struct zapi_nht_answer {
 	uint8_t flags;
 	/* the answered registration's lifetime id, 0 for a client that sends none */
