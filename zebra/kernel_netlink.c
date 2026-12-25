@@ -199,6 +199,8 @@ struct nl_batch {
 	/* the messages in buf, msgcnt of them (netlink_batch_add_msg()) */
 	struct netlink_batch_msg *msgs;
 	size_t msgs_size;
+	/* somebody asks for the context of one of them where it is */
+	bool tracked;
 
 	const struct zebra_dplane_info *zns;
 
@@ -1699,6 +1701,7 @@ static void nl_batch_reset(struct nl_batch *bth)
 	bth->buf_head = bth->buf;
 	bth->curlen = 0;
 	bth->msgcnt = 0;
+	bth->tracked = false;
 	bth->zns = NULL;
 
 	dplane_ctx_q_init(&(bth->ctx_list));
@@ -1763,6 +1766,10 @@ static void nl_batch_send(struct nl_batch *bth)
 			zlog_debug("%s: %s, batch size=%zu, msg cnt=%zu",
 				   __func__, nl->name, bth->curlen,
 				   bth->msgcnt);
+
+		/* not when they were encoded: a full batch was sent and answered since */
+		for (size_t i = 0; bth->tracked && i < bth->msgcnt; i++)
+			dplane_ctx_to_kernel(bth->msgs[i].owner);
 
 		/*
 		 * Through the messages' records, like a kernel error: they
@@ -1845,6 +1852,7 @@ enum netlink_msg_status netlink_batch_add_msg(
 	m->owner = ctx;
 	m->counts = !ignore_res;
 	m->offset = bth->curlen;
+	bth->tracked = bth->tracked || dplane_ctx_is_tracked(ctx);
 
 	bth->zns = dplane_ctx_get_ns(ctx);
 	bth->buf_head = ((char *)bth->buf_head) + size;

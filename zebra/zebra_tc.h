@@ -46,6 +46,8 @@ struct zebra_tc_filter {
 	int sock;
 	/* the requester's identity of the operation, in its result: 0 none */
 	uint32_t req_id;
+	/* tells the requester where the operation is, NULL if it does not ask */
+	struct zreq_track *track;
 
 	struct tc_filter filter;
 };

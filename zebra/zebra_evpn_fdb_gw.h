@@ -55,6 +55,11 @@ struct zfdb_gw {
 	int err;
 	/* when what is asked became so */
 	int64_t since;
+	/*
+	 * since when the kernel has had a request for the last word, monotonic ms. 0:
+	 * it has had none, or has answered clearly
+	 */
+	int64_t had;
 };
 
 enum zfdb_gw_event_kind {
@@ -70,6 +75,8 @@ enum zfdb_gw_event_kind {
 	ZFDB_GW_EV_PASS_ENDS,
 	/* an operation is sent, with what zfdb_gw_asks() said */
 	ZFDB_GW_EV_SENT,
+	/* there is an answer to one that asked for the last word, and is told next */
+	ZFDB_GW_EV_HAD,
 	/*
 	 * its answer: the own entry stands, does not, its put was refused and it
 	 * does not, or its delete was and it still does
@@ -100,6 +107,8 @@ struct zfdb_gw_event {
 	bool pause_runs;
 	/* refused, kept */
 	int err;
+	/* had: when the kernel got it, monotonic ms */
+	int64_t sent;
 };
 
 /* What becomes of the key */

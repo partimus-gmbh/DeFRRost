@@ -121,7 +121,8 @@ enum zebra_dplane_result __wrap_dplane_tc_filter_read(ifindex_t ifindex)
 
 enum zebra_dplane_result __wrap_dplane_intf_addr_request(const struct interface *ifp,
 							 const struct connected *ifc, bool install,
-							 bool nodad, uint32_t req_id)
+							 bool nodad, uint32_t req_id,
+							 struct zreq_track *track)
 {
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
@@ -320,7 +321,7 @@ static void filter_found(const struct interface *ifp, uint32_t handle, const str
 	struct zebra_tc_filter f;
 	struct zebra_tc_filter_event ev = { .read = true, .filter = &f.filter };
 
-	zsvc_tc_filter_init(&f, ifp->ifindex, handle, mac, 0);
+	zsvc_tc_filter_init(&f, ifp->ifindex, handle, mac, 0, NULL);
 	(void)zsvc_tc_filter_event(&ev);
 }
 
@@ -336,7 +337,7 @@ static bool filter_goes(const struct interface *ifp, uint32_t handle)
 {
 	const struct zsvc_kobj *o = filter_at(ifp, handle);
 
-	return o && o->op && !o->op_want;
+	return o && o->req.op && !o->op_want;
 }
 
 static void pass(void)
@@ -524,12 +525,12 @@ static bool kernel_answers(int error)
 	struct zsvc_kobj *first = NULL, **i;
 
 	darr_foreach_p (zsvc_kobjs, i)
-		if ((*i)->op && (!first || (*i)->op < first->op))
+		if ((*i)->req.op && (!first || (*i)->req.op < first->req.op))
 			first = *i;
 	if (!first && !n_rows)
 		return false;
 	kernel.refused = kernel.refused || error;
-	if (n_rows && (!first || rows[0].after < first->op)) {
+	if (n_rows && (!first || rows[0].after < first->req.op)) {
 		row_answers(error, false);
 		return true;
 	}
@@ -618,7 +619,7 @@ static bool filter_asked(const struct interface *ifp, bool in)
 	struct zsvc_kobj **i;
 
 	darr_foreach_p (zsvc_kobjs, i)
-		if ((*i)->kind == ZSVC_KF && (*i)->ifindex == ifp->ifindex && (*i)->op &&
+		if ((*i)->kind == ZSVC_KF && (*i)->ifindex == ifp->ifindex && (*i)->req.op &&
 		    (!in || (*i)->op_want))
 			return true;
 	return false;
@@ -950,6 +951,12 @@ static bool refusal_shown(void)
 	       strstr(why, "the kernel refused the bridge's own entry");
 }
 
+/* Since when the kernel has had a request about the entry without a clear answer, 0: not */
+static int64_t entry_had(void)
+{
+	return zfdb_gw_look(bridge->ifindex, 0, &kernel.mac).sent;
+}
+
 /* What the node announces by what the kernel has said of the entry */
 static void entry_steps(void)
 {
@@ -996,14 +1003,16 @@ static void entry_steps(void)
 	serves(0, true);
 	pass();
 	d = (struct zsvc_delivery *)delivery_of(0);
-	say("a new put is out", n_rows == 1 && d->cur.entry_from && !d->cur.entry_late);
-	d->cur.entry_from -= ZSVC_OP_DEADLINE_MS;
+	dplane_ctx_to_kernel(rows[0].ctx);
+	pass();
+	say("a new put is out", n_rows == 1 && entry_had() && !d->cur.entry_late);
+	clock_ahead += ZREQ_LATE_MS / 1000;
 	pass();
 	say("it is late, and that is said", n_rows == 1 && d->cur.entry_late);
 	state_is("it is still waited for", ZSVC_MAC_ENTRY);
 	work();
 	state_is("the late answer counts", ZSVC_MAC_READY);
-	say("nothing is waited for", !d->cur.entry_from);
+	say("nothing is waited for", !entry_had());
 }
 
 static void count_entry(const struct zsvc_adv_entry *e, void *arg)
@@ -1060,7 +1069,7 @@ static const struct zsvc_kobj *request_out(void)
 	struct zsvc_kobj **i;
 
 	darr_foreach_p (zsvc_kobjs, i)
-		if ((*i)->op)
+		if ((*i)->req.op)
 			return *i;
 	return NULL;
 }
@@ -1089,14 +1098,14 @@ static void queue_is_long(void)
 	pass();
 
 	o = request_out();
-	request = o ? o->op : 0;
+	request = o ? o->req.op : 0;
 	say("a long queue: the filter's delete is out", o && o->kind == ZSVC_KF && !o->op_want);
 	for (int i = 0; i < 3; i++) {
 		clock_ahead += 11;
 		pass();
 	}
 	o = request_out();
-	say("a long queue: the same request waits", o && o->op == request);
+	say("a long queue: the same request waits", o && o->req.op == request);
 	say("a long queue: nothing is said to be refused", o && !o->error);
 	state_is("a long queue: the step behind it waits", ZSVC_MAC_ENTRY);
 	if (o)
@@ -1118,7 +1127,7 @@ static void filter_found_other(const struct interface *ifp, uint32_t handle,
 	struct zebra_tc_filter f;
 	struct zebra_tc_filter_event ev = { .read = true, .filter = &f.filter };
 
-	zsvc_tc_filter_init(&f, ifp->ifindex, handle, mac, 0);
+	zsvc_tc_filter_init(&f, ifp->ifindex, handle, mac, 0, NULL);
 	f.filter.u.flower.action = action;
 	f.filter.u.flower.filter_bm = TC_FLOWER_OTHER | (mac ? TC_FLOWER_DST_MAC : 0);
 	(void)zsvc_tc_filter_event(&ev);
@@ -1421,12 +1430,12 @@ static void filter_left_case(const struct left *l)
 	filter_found(at, HANDLE, &addr);
 	pass();
 	snprintfrr(what, sizeof(what), "%s: it stays until the configuration is there", l->name);
-	say(what, filter_at(at, HANDLE) && !filter_at(at, HANDLE)->op);
+	say(what, filter_at(at, HANDLE) && !filter_at(at, HANDLE)->req.op);
 
 	zrouter.mgmt_config_ready = true;
 	pass();
 	snprintfrr(what, sizeof(what), "%s: it stays until all filters are read", l->name);
-	say(what, filter_at(at, HANDLE) && !filter_at(at, HANDLE)->op);
+	say(what, filter_at(at, HANDLE) && !filter_at(at, HANDLE)->req.op);
 
 	filters_known = true;
 	pass();
@@ -1476,7 +1485,7 @@ static void filter_left(void)
 	filters_known = true;
 	pass();
 	say("a left filter on no SVI: it stays",
-	    filter_at(other, HANDLE) && !filter_at(other, HANDLE)->op);
+	    filter_at(other, HANDLE) && !filter_at(other, HANDLE)->req.op);
 	say("a left filter on no SVI: nothing is asked of the bridge", !n_rows && !zfdb_gw_count());
 }
 

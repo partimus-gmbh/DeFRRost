@@ -459,6 +459,9 @@ struct zfdb_br_do {
 	bool host_ends;
 };
 
+/* The operation that is out asks for what a gateway set has asked last */
+extern bool zfdb_br_out_for_word(const struct zfdb_br_obj *obj);
+
 /* One event of an object, see zfdb_step(). A kick always waits */
 extern struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev);
 
@@ -518,6 +521,12 @@ extern void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *
 extern void zfdb_br_table_send_first(struct zfdb_table *table, const struct zfdb_key *key);
 extern void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key,
 				 uint32_t request, const struct zfdb_br_result *result);
+/*
+ * In front of the answer to one that zfdb_br_out_for_word() is true of: the
+ * kernel has had it since the monotonic ms sent
+ */
+extern void zfdb_br_table_had(struct zfdb_table *table, const struct zfdb_key *key,
+			      uint32_t request, int64_t sent);
 /*
  * A gateway set asks for the bridge's own entry of its MAC: ON, OFF or WAIT.
  * Or a filter of an earlier zebra goes, see zfdb_gw_event_kind. What follows
