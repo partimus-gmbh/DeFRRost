@@ -2127,6 +2127,7 @@ static struct bgp_evpn_es *bgp_evpn_es_new(struct bgp *bgp, const esi_t *esi)
 	/* Initialise the ES-EVI list */
 	es->es_evi_list = list_new();
 	listset_app_node_mem(es->es_evi_list);
+	bgp_evpn_df_es_new(es);
 
 	/* Initialise the ES-VRF list used for L3NHG management */
 	es->es_vrf_list = list_new();
@@ -2187,6 +2188,7 @@ static void bgp_evpn_es_free(struct bgp_evpn_es *es, const char *caller)
 		}
 		list_delete(&es->es_evi_list);
 	}
+	bgp_evpn_df_es_free(es);
 
 	/* The VTEPs are members of the list (node memory by app): dropping
 	 * the list frees none of them. None is due here once the ES table and
@@ -4616,6 +4618,7 @@ static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_
 	bgp_evpn_es_frag_evi_del(es_evi);
 	bgp_evpn_es_vrf_deref(es_evi);
 	bgp_evpn_es_word_evi_ends(es_evi);
+	bgp_evpn_df_evi_free(es_evi);
 
 	/* remove from the ES's VNI list */
 	list_delete_node(es->es_evi_list, &es_evi->es_listnode);

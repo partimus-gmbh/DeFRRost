@@ -195,11 +195,17 @@ struct bgp_evpn_es {
 
 	/*
 	 * [EVPNES_LOCAL] The election of the forwarder (bgp_evpn_df.h): the pass
-	 * has to look at the ES, and what the log knows.
+	 * has to look at all EVIs of the ES, and what the log knows.
 	 */
 	bool df_marked;
-	/* or at some of its EVIs alone */
-	bool df_evis_marked;
+	/* or at these alone: what they are made of is another one */
+	struct bgp_evpn_df_marks_head df_marks;
+	/*
+	 * The word of some EVI is due and held back, or its beginning runs. What ends
+	 * the reason for that sets df_retry, and the pass looks at those EVIs again.
+	 */
+	bool df_waits;
+	bool df_retry;
 	struct bgp_evpn_df_told df_told;
 	/* of zebra's last add (evpn_df_life()) */
 	uint64_t df_number;
@@ -348,7 +354,9 @@ struct bgp_evpn_es_evi {
 	/* [EVI_LOCAL] what zebra said of the EVI, and was told of the election */
 	struct evpn_df_teller df;
 	/* the pass has to look at it */
-	bool df_marked;
+	struct bgp_evpn_df_marks_item df_mark;
+	/* its word is due and held back */
+	bool df_waits;
 	/* its wait for the routes of the other nodes */
 	struct evpn_df_timer df_wait;
 	/* and its VLAN ID, the number of the EVI unless one is set. 0: none */

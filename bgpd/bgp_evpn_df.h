@@ -18,6 +18,7 @@
 
 #include "lib/evpn_df_election.h"
 #include "lib/json.h"
+#include "lib/typesafe.h"
 
 struct attr;
 struct bgp_evpn_es;
@@ -26,6 +27,8 @@ struct evpn_bd;
 struct prefix_evpn;
 struct vty;
 struct zapi_evpn_es_evi;
+
+PREDECL_DLIST(bgp_evpn_df_marks);
 
 /* EVIs for which the lowest preference forwards, both ends among them */
 struct bgp_evpn_df_range {
@@ -98,6 +101,10 @@ extern void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi,
 				const struct zapi_evpn_es_evi *told, bool known);
 /* The local half of the segment ends, behind those of its EVIs. */
 extern void bgp_evpn_df_es_end(struct bgp_evpn_es *es);
+/* The memory of a segment, or of an EVI of one, local or not. */
+extern void bgp_evpn_df_es_new(struct bgp_evpn_es *es);
+extern void bgp_evpn_df_es_free(struct bgp_evpn_es *es);
+extern void bgp_evpn_df_evi_free(struct bgp_evpn_es_evi *es_evi);
 
 /* The local half of the EVI ends: so does what zebra was told of it. */
 extern void bgp_evpn_df_evi_end(struct bgp_evpn_es_evi *es_evi);
@@ -117,7 +124,7 @@ extern void bgp_evpn_df_bd_mark(struct evpn_bd *vpn);
 extern void bgp_evpn_df_neighbors_look(void);
 /* bgp has another time for which zebra keeps what its bgpd said. */
 extern void bgp_evpn_df_keep_say(const struct bgp *bgp);
-/* What held a word back is over. The segment kept its mark. */
+/* What held words back is over: the pass looks again at the EVIs that wait. */
 extern void bgp_evpn_df_ask(void);
 /* waits: the table of L2VPN EVPN still does, after a restart (bgp_gr_table_waits()) */
 extern void bgp_evpn_df_table_look(bool waits);

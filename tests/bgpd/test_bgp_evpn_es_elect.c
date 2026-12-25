@@ -62,6 +62,17 @@
 #define ABOVE "192.0.2.9"
 #define OTHER "192.0.2.7"
 
+/* How many EVIs the passes looked at: each is asked for the rest of its wait. */
+static unsigned int evis_looked_at;
+unsigned int __real_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);
+unsigned int __wrap_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);
+
+unsigned int __wrap_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now)
+{
+	evis_looked_at++;
+	return __real_evpn_df_wait_rest(wait, now);
+}
+
 static struct bgp *base;
 static void neighbor_told(bool all);
 static struct peer *from;
@@ -1378,6 +1389,30 @@ static bool words_heard(const char *want)
  * The waits of both EVIs are over, and before the segment's timer says so a route of one
  * of them comes. The look at that one takes the timer and has to serve the other too.
  */
+static bool looks_at_one_evi(void)
+{
+	bool right;
+
+	/* both wait for their time, and the other node is known */
+	segment_comes(false);
+	node_says(ABOVE, &above_us, 1, false);
+	node_route(ABOVE, PER_ES, true);
+	node_route(ABOVE, 1, true);
+	evis_looked_at = 0;
+	node_route(ABOVE, 0, true);
+	right = evis_looked_at == 1;
+	printf("in the wait: %u EVIs looked at for a route of one\n", evis_looked_at);
+	/* and behind it */
+	if (waits() && !wait_ends())
+		return false;
+	node_route(ABOVE, 0, false);
+	given("the wait of this EVI is over", !waits() || wait_ends());
+	evis_looked_at = 0;
+	node_route(ABOVE, 0, true);
+	printf("behind it: %u EVIs looked at for a route of one\n", evis_looked_at);
+	return right && evis_looked_at == 1;
+}
+
 static bool said_beside_a_route(void)
 {
 	struct bgp_evpn_es *es;
@@ -1389,7 +1424,9 @@ static bool said_beside_a_route(void)
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 		es_evi->df_wait.since -= EVPN_DF_WAIT_MS;
 	node_route(OTHER, 1, true);
-	return zebra_heard("100 forwarder 6, 200 forwarder 7") && !waits();
+	/* the time of the other one is in the timer that runs */
+	return zebra_heard("200 forwarder 7") && waits() && wait_ends() &&
+	       zebra_heard("100 forwarder 6") && !waits();
 }
 
 static bool said_of_one_evi(void)
@@ -1803,6 +1840,7 @@ int main(int argc, char **argv)
 		{ "A-D routes count when one node says so", counts_without_the_bit, true },
 		{ "our own A-D routes count too", counts_with_our_routes, true },
 		{ "an A-D route is about one EVI", said_of_one_evi, true },
+		{ "an A-D route costs a look at one EVI", looks_at_one_evi, true },
 		{ "an EVI is not forgotten for the route of another", said_beside_a_route, true },
 		{ "an EVI waits for its import", said_behind_the_import, true },
 		{ "a node counts until its routes can be seen", said_while_the_table_waits, true },
