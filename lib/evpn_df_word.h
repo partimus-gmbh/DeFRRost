@@ -345,7 +345,8 @@ struct evpn_df_tell_facts {
 	bool sure;
 	/*
 	 * This node's ES route could be out, and waits until it is known who is in charge
-	 * (lib/evpn_df_own.h). So this node is not elected
+	 * (lib/evpn_df_own.h). So this node is not elected. The segment is all-active: a
+	 * single-active port stays closed until this node had its wait
 	 */
 	bool returns;
 };

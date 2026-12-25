@@ -951,13 +951,15 @@ static bool df_neighbors_told;
 /* What the words of a segment stand on, but for what is each EVI's own. */
 static struct evpn_df_tell_facts df_tell_facts(const struct bgp_evpn_es *es)
 {
+	const enum evpn_es_entry entry = bgp_evpn_df_entry(&es->esi);
+
 	return (struct evpn_df_tell_facts){
-		.single_active = bgp_evpn_df_entry(&es->esi) == EVPN_ES_ENTRY_SINGLE_ACTIVE,
+		.single_active = entry == EVPN_ES_ENTRY_SINGLE_ACTIVE,
 		.stale = CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE),
 		.rd_awaited = !(es->es_base_frag && es->es_base_frag->rd_held) &&
 			      bgp_model_evpn_rd_pass_waits(),
 		.table_waits = df_table_waits(es),
-		.returns = es->df_back,
+		.returns = entry == EVPN_ES_ENTRY_ALL_ACTIVE && es->df_back,
 	};
 }
 
