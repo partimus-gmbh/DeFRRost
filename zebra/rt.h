@@ -59,6 +59,8 @@ extern void kernel_read_macfdb(struct zebra_dplane_ctx *ctx);
 extern bool kernel_read_table_turn(struct zebra_dplane_ctx *ctx, bool room);
 /* The next turn hands on rows, and without room it does nothing */
 extern bool kernel_read_table_waits(bool room);
+/* A read is under way */
+extern bool kernel_read_table_begun(void);
 /* The read under way is of this table, and zebra's own writes to it wait */
 extern bool kernel_read_table_still(bool neighbors);
 /* Drop the read that is under way, if any */

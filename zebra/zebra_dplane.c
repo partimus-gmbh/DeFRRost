@@ -8757,8 +8757,11 @@ static struct dplane_ctx_list_head kernel_dplane_table_reads =
 	INIT_DLIST(kernel_dplane_table_reads);
 
 /*
- * Writes to the table that is read, until its first dump ended whole. The kernel
- * goes on with a dump by counting rows: one that zebra ends would hide another.
+ * Writes to a table that is read or is to be, from the moment the read is queued
+ * until its first dump ended whole. The kernel goes on with a dump by counting
+ * rows: one that zebra ends would hide another. And the read's rows go to zebra
+ * in front of the answers to these writes, so none of them may be in the dump.
+ * Another read of a whole table that comes while writes wait stays behind them.
  * And the read of the qdiscs at the start, whose end says that zebra has read
  * all: until the neighbors it starts with are there.
  */
@@ -8775,22 +8778,34 @@ static bool kernel_dplane_starts(void)
 	return false;
 }
 
-/*
- * zebra's own writes to this table wait: for the dump, and at the start behind
- * those that wait there until the start's read is over
- */
-static bool kernel_dplane_table_waits(bool neighbors)
+/* A read of this table was queued and has not begun. Only the first of all can have */
+static bool kernel_dplane_read_is_due(bool neighbors)
 {
-	return kernel_read_table_still(neighbors) ||
-	       (dplane_ctx_list_count(&kernel_dplane_table_writes) && kernel_dplane_starts());
+	const struct zebra_dplane_ctx *first = dplane_ctx_list_first(&kernel_dplane_table_reads);
+	struct zebra_dplane_ctx *ctx;
+
+	frr_each (dplane_ctx_list, &kernel_dplane_table_reads, ctx)
+		if ((dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_READ) == neighbors &&
+		    (ctx != first || !kernel_read_table_begun()))
+			return true;
+	return false;
 }
 
-/* A write to the table that is read, or one that has to stay behind such a write */
-static bool kernel_dplane_table_write(struct zebra_dplane_ctx *ctx)
+/* zebra's own writes to this table wait: for a read that is to come, and for the dump */
+static bool kernel_dplane_table_waits(bool neighbors)
 {
-	const struct zebra_dplane_ctx *other;
-	bool waits = false;
+	return kernel_read_table_still(neighbors) || kernel_dplane_read_is_due(neighbors);
+}
 
+enum kernel_dplane_table {
+	KERNEL_DPLANE_NO_TABLE,
+	KERNEL_DPLANE_FDB,
+	KERNEL_DPLANE_NEIGHBORS,
+};
+
+/* The table whose rows ctx reads or writes */
+static enum kernel_dplane_table kernel_dplane_table_of(const struct zebra_dplane_ctx *ctx)
+{
 	switch (dplane_ctx_get_op(ctx)) {
 	case DPLANE_OP_MAC_INSTALL:
 	case DPLANE_OP_MAC_DELETE:
@@ -8799,16 +8814,8 @@ static bool kernel_dplane_table_write(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_FDB_DEV_SET:
 	case DPLANE_OP_FDB_BR_SET:
 	case DPLANE_OP_NH_FDB_DELETE: /* the kernel ends the rows that name it */
-		waits = kernel_dplane_table_waits(false);
-		break;
 	case DPLANE_OP_FDB_READ:
-		waits = !dplane_ctx_reads_table(ctx) && kernel_dplane_table_waits(false);
-		break;
-	case DPLANE_OP_NH_FDB_INSTALL:
-		/* it passes the rows, the end of an older group of its number it does not */
-		frr_each (dplane_ctx_list, &kernel_dplane_table_writes, other)
-			waits = waits || dplane_ctx_get_op(other) == DPLANE_OP_NH_FDB_DELETE;
-		break;
+		return KERNEL_DPLANE_FDB;
 	case DPLANE_OP_NEIGH_INSTALL:
 	case DPLANE_OP_NEIGH_UPDATE:
 	case DPLANE_OP_NEIGH_DELETE:
@@ -8816,73 +8823,55 @@ static bool kernel_dplane_table_write(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_NEIGH_IP_INSTALL:
 	case DPLANE_OP_NEIGH_IP_DELETE:
 	case DPLANE_OP_NEIGH_SET:
-		waits = kernel_dplane_table_waits(true);
-		break;
 	case DPLANE_OP_NEIGH_READ:
-		waits = !dplane_ctx_reads_table(ctx) && kernel_dplane_table_waits(true);
-		break;
-	case DPLANE_OP_TC_QDISC_READ:
-		waits = kernel_dplane_starts();
-		break;
-	case DPLANE_OP_NONE:
-	case DPLANE_OP_ROUTE_INSTALL:
-	case DPLANE_OP_ROUTE_UPDATE:
-	case DPLANE_OP_ROUTE_DELETE:
-	case DPLANE_OP_ROUTE_NOTIFY:
-	case DPLANE_OP_NH_INSTALL:
-	case DPLANE_OP_NH_UPDATE:
-	case DPLANE_OP_NH_DELETE:
-	case DPLANE_OP_LSP_INSTALL:
-	case DPLANE_OP_LSP_UPDATE:
-	case DPLANE_OP_LSP_DELETE:
-	case DPLANE_OP_LSP_NOTIFY:
-	case DPLANE_OP_PW_INSTALL:
-	case DPLANE_OP_PW_UNINSTALL:
-	case DPLANE_OP_SYS_ROUTE_ADD:
-	case DPLANE_OP_SYS_ROUTE_DELETE:
-	case DPLANE_OP_ADDR_INSTALL:
-	case DPLANE_OP_ADDR_UNINSTALL:
-	case DPLANE_OP_RULE_ADD:
-	case DPLANE_OP_RULE_DELETE:
-	case DPLANE_OP_RULE_UPDATE:
-	case DPLANE_OP_BR_PORT_UPDATE:
-	case DPLANE_OP_IPTABLE_ADD:
-	case DPLANE_OP_IPTABLE_DELETE:
-	case DPLANE_OP_IPSET_ADD:
-	case DPLANE_OP_IPSET_DELETE:
-	case DPLANE_OP_IPSET_ENTRY_ADD:
-	case DPLANE_OP_IPSET_ENTRY_DELETE:
-	case DPLANE_OP_INTF_ADDR_ADD:
-	case DPLANE_OP_INTF_ADDR_DEL:
-	case DPLANE_OP_INTF_NETCONFIG:
-	case DPLANE_OP_INTF_SPEED_GET:
-	case DPLANE_OP_INTF_INSTALL:
-	case DPLANE_OP_INTF_UPDATE:
-	case DPLANE_OP_INTF_DELETE:
-	case DPLANE_OP_TC_QDISC_INSTALL:
-	case DPLANE_OP_TC_QDISC_UNINSTALL:
-	case DPLANE_OP_TC_CLASS_ADD:
-	case DPLANE_OP_TC_CLASS_DELETE:
-	case DPLANE_OP_TC_CLASS_UPDATE:
-	case DPLANE_OP_TC_FILTER_ADD:
-	case DPLANE_OP_TC_FILTER_DELETE:
-	case DPLANE_OP_TC_FILTER_UPDATE:
-	case DPLANE_OP_VLAN_INSTALL:
-	case DPLANE_OP_VLAN_DELETE:
-	case DPLANE_OP_STARTUP_STAGE:
-	case DPLANE_OP_SRV6_ENCAP_SRCADDR_SET:
-	case DPLANE_OP_TC_FILTER_READ:
-	case DPLANE_OP_TC_QDISC_NOTIFY:
-	case DPLANE_OP_TC_FILTER_NOTIFY:
-	case DPLANE_OP_TUNNEL_NOTIFY:
-	case DPLANE_OP_PORT_VLAN_READ:
-	case DPLANE_OP_TC_OWN:
-	case DPLANE_OP_INTF_PROTODOWN_READ:
-		break;
+		return KERNEL_DPLANE_NEIGHBORS;
+	default:
+		return KERNEL_DPLANE_NO_TABLE;
 	}
-	if (waits)
-		dplane_ctx_list_add_tail(&kernel_dplane_table_writes, ctx);
-	return waits;
+}
+
+/* Whether ctx has to wait for the reads of whole tables that are queued in front of it */
+static bool kernel_dplane_waits_for_read(const struct zebra_dplane_ctx *ctx)
+{
+	enum kernel_dplane_table table = kernel_dplane_table_of(ctx);
+
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_TC_QDISC_READ)
+		return kernel_dplane_starts();
+	return table != KERNEL_DPLANE_NO_TABLE && !dplane_ctx_reads_table(ctx) &&
+	       kernel_dplane_table_waits(table == KERNEL_DPLANE_NEIGHBORS);
+}
+
+/* How many of each table wait */
+static unsigned int kernel_dplane_waiting[KERNEL_DPLANE_NEIGHBORS + 1];
+
+/* Whether ctx has to stay behind one that waits */
+static bool kernel_dplane_stays_behind(const struct zebra_dplane_ctx *ctx)
+{
+	enum kernel_dplane_table table = kernel_dplane_table_of(ctx);
+	struct zebra_dplane_ctx *other;
+
+	if (table != KERNEL_DPLANE_NO_TABLE)
+		return kernel_dplane_waiting[table];
+	if (dplane_ctx_get_op(ctx) != DPLANE_OP_NH_FDB_INSTALL)
+		return false;
+	/* it passes the rows, the end of an older group of its number it does not */
+	frr_each (dplane_ctx_list, &kernel_dplane_table_writes, other)
+		if (dplane_ctx_get_op(other) == DPLANE_OP_NH_FDB_DELETE)
+			return true;
+	return false;
+}
+
+/* ctx was put to what waits. False: it need not wait */
+static bool kernel_dplane_table_write(struct zebra_dplane_ctx *ctx)
+{
+	/* what waits at the start waits for this read too */
+	if (dplane_ctx_reads_table(ctx) && dplane_ctx_is_startup_read(ctx))
+		return false;
+	if (!kernel_dplane_waits_for_read(ctx) && !kernel_dplane_stays_behind(ctx))
+		return false;
+	kernel_dplane_waiting[kernel_dplane_table_of(ctx)]++;
+	dplane_ctx_list_add_tail(&kernel_dplane_table_writes, ctx);
+	return true;
 }
 
 static bool kernel_dplane_writes_wait(void)
@@ -8890,21 +8879,24 @@ static bool kernel_dplane_writes_wait(void)
 	return dplane_ctx_list_count(&kernel_dplane_table_writes) > 0;
 }
 
-/* Some wait, and need not any more */
+/* Some wait, and the first of them need not any more */
 static bool kernel_dplane_writes_go(void)
 {
-	return kernel_dplane_writes_wait() && !kernel_read_table_still(false) &&
-	       !kernel_read_table_still(true) && !kernel_dplane_starts();
+	return kernel_dplane_writes_wait() && !kernel_dplane_starts() &&
+	       !kernel_dplane_waits_for_read(dplane_ctx_list_first(&kernel_dplane_table_writes));
 }
 
-/* What waited goes first, once it may */
-static struct zebra_dplane_ctx *kernel_dplane_next(struct zebra_dplane_provider *prov)
+/* What waited goes first, once it may, and does not begin to wait again */
+static struct zebra_dplane_ctx *kernel_dplane_next(struct zebra_dplane_provider *prov, bool *waited)
 {
-	struct zebra_dplane_ctx *ctx = NULL;
+	struct zebra_dplane_ctx *ctx;
 
-	if (kernel_dplane_writes_go())
-		ctx = dplane_ctx_list_pop(&kernel_dplane_table_writes);
-	return ctx ?: dplane_provider_dequeue_in_ctx(prov);
+	*waited = kernel_dplane_writes_go();
+	if (!*waited)
+		return dplane_provider_dequeue_in_ctx(prov);
+	ctx = dplane_ctx_list_pop(&kernel_dplane_table_writes);
+	kernel_dplane_waiting[kernel_dplane_table_of(ctx)]--;
+	return ctx;
 }
 
 /*
@@ -9164,6 +9156,7 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 	struct dplane_ctx_list_head work_list;
 	struct kernel_dplane_fdb fdb;
 	int counter, limit;
+	bool waited;
 
 	dplane_ctx_list_init(&fdb.dev);
 	dplane_ctx_list_init(&fdb.dev_ends);
@@ -9178,12 +9171,12 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 			   dplane_provider_get_name(prov));
 
 	for (counter = 0; counter < limit; counter++) {
-		ctx = kernel_dplane_next(prov);
+		ctx = kernel_dplane_next(prov, &waited);
 		if (ctx == NULL)
 			break;
 		if (IS_ZEBRA_DEBUG_DPLANE_DETAIL)
 			kernel_dplane_log_detail(ctx);
-		if (kernel_dplane_table_write(ctx))
+		if (!waited && kernel_dplane_table_write(ctx))
 			continue;
 
 		if (!kernel_dplane_fdb_passes(ctx))

@@ -4722,6 +4722,11 @@ bool kernel_read_table_still(bool neighbors)
 	       netlink_table_walk_still(table_walk);
 }
 
+bool kernel_read_table_begun(void)
+{
+	return table_walk;
+}
+
 bool kernel_read_table_waits(bool room)
 {
 	return table_walk && netlink_table_walk_waits(table_walk, room);
