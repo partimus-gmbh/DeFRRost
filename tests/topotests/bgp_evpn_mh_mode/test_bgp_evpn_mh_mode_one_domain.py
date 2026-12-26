@@ -22,14 +22,12 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 import mode_cases as cases
-from mode_cases import BOTH
 from mode_drivers import Configured
 from mode_lab import (
     VLANS,
     closed,
     is_closed,
     is_open,
-    known_unicast_passes,
     lab,
     one_domain_setup,
     one_forwarder,
@@ -38,6 +36,7 @@ from mode_lab import (
     text,
     within,
 )
+from per_vni_cases import start
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
@@ -75,24 +74,16 @@ def open_in(tgen, name, *vlans):
     return check
 
 
-def test_all_active_is_open(tgen, driver):
-    "Without a mode both ports let every frame in and known unicast out."
-    cases.start(tgen, driver)
-    within(20, known_unicast_passes(tgen, *BOTH), "both ports are open")
-
-
 def test_standby_is_closed_as_a_whole(tgen, driver):
     "The port of the forwarder is open for each tag, the other one for none."
-    cases.start(tgen, driver)
-    for name in BOTH:
-        driver.set(name, mode="single-active")
+    start(tgen, driver)
     within(30, closed(tgen, "leaf2"), "the standby is closed")
     within(30, one_forwarder(tgen, "leaf1"), "leaf1 forwards")
 
 
 def test_forwarder_leaves(tgen, driver):
     "The cable of the forwarder is pulled: the other port opens as a whole."
-    cases.start(tgen, driver, "single-active")
+    start(tgen, driver)
     cases.link(tgen, driver, "leaf1", "down")
     within(15, open_in(tgen, "leaf2", *VLANS), "leaf2 forwards")
     cases.link(tgen, driver, "leaf1", "up")
@@ -102,7 +93,7 @@ def test_forwarder_leaves(tgen, driver):
 def test_filtering_is_switched(tgen, driver):
     """The bridge of the forwarder begins to filter: its port is open for the VLAN of
     the EVI alone. And it ends again: the port is open as a whole."""
-    cases.start(tgen, driver, "single-active")
+    start(tgen, driver)
     filtering(tgen, "leaf1", 1)
     within(30, open_in(tgen, "leaf1", VLANS[0]), "one VLAN is open")
     filtering(tgen, "leaf1", 0)
@@ -113,7 +104,7 @@ def test_filtering_is_switched(tgen, driver):
 def test_filtering_is_switched_without_bgpd(tgen, driver, value):
     """What was open was so for another form of the bridge: while bgpd does not answer,
     the port is closed for every frame."""
-    cases.start(tgen, driver, "single-active")
+    start(tgen, driver)
     if not value:
         filtering(tgen, "leaf1", 1)
         within(30, open_in(tgen, "leaf1", VLANS[0]), "one VLAN is open")

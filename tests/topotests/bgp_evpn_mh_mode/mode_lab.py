@@ -176,7 +176,7 @@ def one_domain_setup(leaf):
     leaf_ports(leaf, VLANS if leaf.name == "leaf1" else ())
 
 
-def lab(request, manual_eor=False, setup=leaf_setup):
+def lab(request, manual_eor=False, setup=single_device_setup):
     """For a fixture tgen: everything up, the peer without a route. setup: what
     the kernel of a leaf has."""
     if not topotest.platform_has_evpn():
