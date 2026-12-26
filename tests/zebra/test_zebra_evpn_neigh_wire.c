@@ -60,6 +60,7 @@
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
@@ -99,6 +100,15 @@ static struct ipaddr ip;
 
 __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
 __typeof__(dplane_provider_enqueue_to_zebra) __wrap_dplane_provider_enqueue_to_zebra;
+__typeof__(zsvc_vni_default_gateway_as_static) __wrap_zsvc_vni_default_gateway_as_static;
+
+/* the MAC of a peer's default gateway counts as static in the bridge domain */
+static bool gateway_static;
+
+bool __wrap_zsvc_vni_default_gateway_as_static(vni_t vni)
+{
+	return gateway_static;
+}
 
 /* What is asked for a row, until the kernel answers */
 static struct zebra_dplane_ctx *asked[2 * ZFDB_OUT_MAX];
@@ -294,6 +304,9 @@ static int kernel_refuses;
 /* and to each that is deleted */
 static int kernel_keeps;
 
+/* An operation on a neighbor writes nothing if the row is there as wished */
+static unsigned int neigh_operations, neigh_writes;
+
 /* The one message of an operation, and what the kernel says to it */
 static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_dev_msg msg,
 					const struct zneigh_write *write)
@@ -320,15 +333,13 @@ static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_de
 					       .err = kernel_refuses };
 	if (msg == ZFDB_DEV_MSG_DELETE && kernel_keeps)
 		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR, .err = kernel_keeps };
+	neigh_writes++;
 	if (msg == ZFDB_DEV_MSG_DELETE)
 		kernel_drop(at);
 	else
 		kernel_put(key->ifindex, &key->ip, row);
 	return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_TAKEN };
 }
-
-/* an operation on a neighbor finds a device with its index */
-static unsigned int neigh_operations;
 
 static void answer_neigh(struct dplane_neigh_set *set, bool withdrawn)
 {
@@ -592,7 +603,7 @@ static bool state_asks(uint16_t state)
  * Every state behind every other one, 0: no row before. On a node with a
  * segment a host whose row is stale is not here any more, without one it is.
  * One that is asked is what it was, and one that is asked before anything was
- * heard of it has not answered.
+ * heard of it has not answered: without a segment nothing is known of it until then.
  */
 static void states_of_a_host(bool segment, bool synchronized)
 {
@@ -604,7 +615,7 @@ static void states_of_a_host(bool segment, bool synchronized)
 					     "without a row" };
 	const uint32_t was = zmh_info->flags;
 	char name[128];
-	bool here;
+	bool here, asked_alone;
 
 	if (segment)
 		SET_FLAG(zmh_info->flags, ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY);
@@ -633,14 +644,17 @@ static void states_of_a_host(bool segment, bool synchronized)
 			row_told(br, &ip, &row, true);
 			here = !segment || state_answers(states[now]) ||
 			       (state_asks(states[now]) && state_answers(states[before]));
+			asked_alone = !segment && !synchronized && states[now] == NUD_PROBE &&
+				      (!states[before] || states[before] == NUD_PROBE);
 			snprintfrr(name, sizeof(name), "%s%s, %s behind %s",
 				   segment ? "a node with a segment" : "a node without one",
 				   synchronized ? ", a synchronized row" : "", names[now],
 				   names[before]);
-			check(name, synchronized ? here ? "local a by the peer"
-							: "local a by the peer not active"
-				    : here	 ? "local a"
-						 : "local a not active");
+			check(name, synchronized  ? here ? "local a by the peer"
+							 : "local a by the peer not active"
+				    : asked_alone ? "none"
+				    : here	  ? "local a"
+						  : "local a not active");
 		}
 
 	/* another host has the address now, what was heard is not of it */
@@ -1962,12 +1976,15 @@ static void two_in_a_vlan_single(void)
 /* zebra stops in the time of its start: no route comes any more for the rows that wait */
 static void stops_early(void)
 {
-	kernel_has(svi10, 1, ZNEIGH_REMOTE, &mac_a, NUD_NOARP);
+	/* at no port here: the row of a host that can be here would be the kernel's */
+	static const struct ethaddr mac_d = { { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x0d } };
+
+	kernel_has(svi10, 1, ZNEIGH_REMOTE, &mac_d, NUD_NOARP);
 	kernel_has(svi10, 2, ZNEIGH_REMOTE, &mac_b, NUD_NOARP);
 	kernel_has(svi10, 3, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
 	route_in(evpn, 2, &mac_b, 0);
 	settle();
-	rows("rows from before the start", "svi10 1 remote a, svi10 2 remote b, svi10 3 host c");
+	rows("rows from before the start", "svi10 1 remote d, svi10 2 remote b, svi10 3 host c");
 	zfdb_dev_stop();
 	answer_all();
 	rows("a stop before the start is over", "svi10 2 remote b, svi10 3 host c");
@@ -2104,6 +2121,317 @@ static void comes_with_the_address(void)
 	settle();
 	check("the route ends", "none");
 	rows("nothing is left", "");
+}
+
+static void state_is(const char *name, uint16_t want)
+{
+	const struct kernel_row *row = kernel_find(svi10->ifindex, &ip);
+	bool ok = row && row->row.state == want;
+
+	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, ok ? "OK" : "failed");
+	failed |= !ok;
+}
+
+/* The MAC of the route comes to a port here, or leaves it. Nobody has said the address */
+static void mac_goes(bool here)
+{
+	struct zebra_mac *mac = zebra_evpn_mac_lookup(evpn, &mac_a);
+
+	UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE | ZEBRA_MAC_AUTO | ZEBRA_MAC_LOCAL);
+	SET_FLAG(mac->flags, here ? ZEBRA_MAC_LOCAL : ZEBRA_MAC_REMOTE);
+	if (here)
+		mac->fwd_info.local.ifindex = bond->ifindex;
+	zebra_evpn_mac_fwd_changed(mac);
+	settle();
+}
+
+/* Behind the marks: the operations there were, and none has changed a row */
+static void nothing_written(const char *name, unsigned int operations, unsigned int before,
+			    unsigned int writes)
+{
+	bool ok = neigh_operations == before + operations && neigh_writes == writes;
+
+	printf("%s, %s, nothing is written: %s\n", ipv6 ? "IPv6" : "IPv4", name,
+	       ok ? "OK" : "failed");
+	if (!ok)
+		printf("  %u operations, %u writes\n", neigh_operations - before,
+		       neigh_writes - writes);
+	failed |= !ok;
+}
+
+/*
+ * A host comes from another node with the MAC and the address it had there. Its
+ * request changes nothing in the row of the route, so the row is made the
+ * kernel's, which asks.
+ */
+static void comes_with_its_mac(bool mark)
+{
+	const char *remote = mark ? "svi10 1 remote a, 1 heard" : "svi10 1 remote a";
+	unsigned int before, writes;
+
+	ip = host(1);
+	clean();
+	zrouter.zav.neigh_mark = mark;
+	route_in(evpn, 1, &mac_a, 0);
+	settle();
+	zneigh_start_ends();
+	settle();
+	rows("a host of another node", remote);
+
+	mac_goes(true);
+	check("its MAC comes here", "remote a");
+	rows("the row is the kernel's while the route stands", "svi10 1 host a");
+	state_is("the kernel asks the host", NUD_PROBE);
+	before = neigh_operations;
+	writes = neigh_writes;
+	zneigh_kick(evpn->binding, &ip);
+	settle();
+	nothing_written("the MAC is told again while the kernel asks", 0, before, writes);
+	state_is("the kernel still asks the host", NUD_PROBE);
+
+	mac_goes(false);
+	rows("the MAC leaves, the row is the route's", remote);
+
+	mac_goes(true);
+	kernel_drop(kernel_find(svi10->ifindex, &ip));
+	settle();
+	check("nobody answers", "remote a");
+	rows("nothing is written while the MAC is here", "");
+	mac_goes(false);
+	rows("the MAC leaves again, the route has its row", remote);
+
+	mac_goes(true);
+	route_ends(evpn, 1, &mac_a);
+	settle();
+	check("the route ends", "none");
+	rows("the row stays", "svi10 1 host a");
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	check("the host answers behind the route", "local a");
+	clean();
+}
+
+/* A port here hears the MAC, by the way that the bridge's message takes */
+static void mac_heard_here(void)
+{
+	struct interface *port = if_lookup_by_name("port1", VRF_DEFAULT);
+
+	if (!port) {
+		port = dev_new("port1", ZEBRA_IF_OTHER);
+		port_in(port);
+	}
+	zebra_evpn_add_update_local_mac(evpn, port, &mac_a, 10, false, false, false,
+					zebra_evpn_mac_lookup(evpn, &mac_a));
+	settle();
+}
+
+/* The peer's MAC is no host's that could have moved, or the address is held still */
+static void is_no_move(void)
+{
+	const struct {
+		const char *name;
+		uint8_t flags;
+		bool frozen;
+		/* the route of the MAC has not come yet, that of the address has */
+		bool address_alone;
+		const char *rows;
+	} cases[] = {
+		{ "a peer's gateway that is static", ZEBRA_MACIP_TYPE_GW, false, false,
+		  ipv6 ? "svi10 1 remote a router" : "svi10 1 remote a" },
+		{ "a peer's static MAC", ZEBRA_MACIP_TYPE_STICKY, false, false,
+		  "svi10 1 remote a" },
+		{ "a peer's static MAC, the route of the address alone", ZEBRA_MACIP_TYPE_STICKY,
+		  false, true, "svi10 1 remote a" },
+		{ "a duplicate that is held still", 0, true, false, "" },
+	};
+	unsigned int before, writes;
+
+	gateway_static = true;
+	for (unsigned int i = 0; i < array_size(cases); i++) {
+		ip = host(1);
+		clean();
+		zrouter.zav.neigh_mark = true;
+		route_in(evpn, 1, &mac_a, cases[i].flags);
+		if (!cases[i].address_alone)
+			mac_route_with(evpn, &mac_a, cases[i].flags);
+		settle();
+		if (cases[i].frozen) {
+			zebra_vrf_get_evpn()->dad_freeze = true;
+			zebra_evpn_neigh_lookup(evpn, &ip)->dad_duplicate = true;
+			zneigh_kick(evpn->binding, &ip);
+			settle();
+		}
+		rows(cases[i].name, cases[i].rows);
+		before = neigh_operations;
+		writes = neigh_writes;
+		mac_heard_here();
+		check("its MAC is heard at a port here", "remote a");
+		rows("the rows are as before", cases[i].rows);
+		/* a MAC that nothing is known of is this node's: its row is looked at once */
+		nothing_written(cases[i].name, cases[i].address_alone, before, writes);
+	}
+
+	/* a port here has the MAC, and the address with it once the peer lets go of it */
+	clean();
+	route_with(evpn, 1, &mac_a, ZEBRA_MACIP_TYPE_STICKY, 0, 7);
+	settle();
+	mac_heard_here();
+	rows("a static MAC that is seen here", "svi10 1 remote a");
+	route_with(evpn, 1, &mac_a, 0, 0, 7);
+	settle();
+	rows("it is static no longer", "svi10 1 host a");
+	state_is("the kernel asks the host", NUD_PROBE);
+	route_with(evpn, 1, &mac_a, ZEBRA_MACIP_TYPE_STICKY, 0, 7);
+	settle();
+	rows("it is static again", "svi10 1 remote a");
+
+	/* where it is not static its MAC moves as any other */
+	gateway_static = false;
+	clean();
+	route_in(evpn, 1, &mac_a, ZEBRA_MACIP_TYPE_GW);
+	mac_route_with(evpn, &mac_a, ZEBRA_MACIP_TYPE_GW);
+	settle();
+	mac_heard_here();
+	rows("a peer's gateway that is not static, its MAC comes here",
+	     ipv6 ? "svi10 1 host a router" : "svi10 1 host a");
+	state_is("the kernel asks it", NUD_PROBE);
+	clean();
+}
+
+/*
+ * A peer's static MAC takes the address from a host here, and its route ends. The
+ * host is not asked for then: the row goes, and its next request brings it back.
+ */
+static void static_mac_takes_a_host(void)
+{
+	static const char *const names[] = {
+		"the MAC and the address, written",
+		"the MAC and the address, at once",
+		"the address alone, at once",
+		"the address alone, and static no longer, at once",
+	};
+	char name[128];
+
+	for (unsigned int i = 0; i < array_size(names); i++) {
+		ip = host(1);
+		clean();
+		mac_heard_here();
+		kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+		settle();
+		snprintfrr(name, sizeof(name), "a host here, a peer's static route: %s", names[i]);
+		check(name, "local a");
+		if (i < 2)
+			mac_route_with(evpn, &mac_a, ZEBRA_MACIP_TYPE_STICKY);
+		route_in(evpn, 1, &mac_a, ZEBRA_MACIP_TYPE_STICKY);
+		check("the address is the peer's", "remote a");
+		if (i == 0) {
+			settle();
+			rows("the row is the route's", "svi10 1 remote a");
+		}
+		if (i == 3)
+			route_in(evpn, 1, &mac_a, 0);
+		route_ends(evpn, 1, &mac_a);
+		if (i < 2)
+			mac_route_ends(evpn, &mac_a);
+		settle();
+		check("the static route has ended", "none");
+		rows("the row has gone with it", "");
+		kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+		settle();
+		check("the next request of the host", "local a");
+	}
+	clean();
+}
+
+/*
+ * zebra has asked for a host that does not answer, and reads the row meanwhile:
+ * the table is read, or another program has changed the row. That is no host.
+ */
+static void asked_and_heard(void)
+{
+	static const char *const names[] = {
+		"the table is read while the kernel asks",
+		"another program changes the row while the kernel asks",
+		"the route has ended, the table is read while the kernel asks",
+		"the start reads a row that the kernel asks for",
+	};
+	const uint32_t was = zmh_info->flags;
+	struct kernel_row *row;
+	const char *entry;
+
+	UNSET_FLAG(zmh_info->flags, ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY);
+	for (unsigned int i = 0; i < 2 * array_size(names); i++) {
+		unsigned int way = i / 2;
+		bool answers = i % 2;
+
+		ip = host(1);
+		clean();
+		entry = way < 2 ? "remote a" : "none";
+		if (way < 3) {
+			route_in(evpn, 1, &mac_a, 0);
+			settle();
+			mac_goes(true);
+			state_is("the kernel asks the host", NUD_PROBE);
+		} else {
+			mac_heard_here();
+			kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_PROBE);
+			settle();
+		}
+		if (way == 2) {
+			route_ends(evpn, 1, &mac_a);
+			settle();
+		}
+		row = kernel_find(svi10->ifindex, &ip);
+		if (way == 1)
+			row->row.router = !row->row.router;
+		row_told(svi10, &ip, &row->row, true);
+		settle();
+		check(names[way], entry);
+		state_is("the kernel still asks", NUD_PROBE);
+		if (answers) {
+			kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+			settle();
+			check("the host answers", "local a");
+			continue;
+		}
+		kernel_drop(kernel_find(svi10->ifindex, &ip));
+		settle();
+		check("the host does not answer", entry);
+		rows("nobody has the address", "");
+	}
+	clean();
+	zmh_info->flags = was;
+}
+
+/* The MAC is a static one of a port here, and no peer has said that */
+static void comes_with_a_static_mac(void)
+{
+	ip = host(1);
+	clean();
+	mac_heard_here();
+	clean();
+	route_in(evpn, 1, &mac_a, 0);
+	settle();
+	zebra_evpn_add_update_local_mac(evpn, if_lookup_by_name("port1", VRF_DEFAULT), &mac_a, 10,
+					true, false, false, zebra_evpn_mac_lookup(evpn, &mac_a));
+	settle();
+	check("a static MAC of a port here, a peer's route", "remote a");
+	rows("the row of its address is the kernel's", "svi10 1 host a");
+	state_is("the kernel asks for it", NUD_PROBE);
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	check("the host with the static MAC answers", "local a");
+	clean();
+}
+
+static void comes_with_its_mac_and_is_heard(void)
+{
+	comes_with_its_mac(true);
+}
+
+static void comes_with_its_mac_unheard(void)
+{
+	comes_with_its_mac(false);
 }
 
 /* The kernel tells more of the row than the answer: that is none, with a segment here or without */
@@ -2531,6 +2859,12 @@ int main(int argc, char **argv)
 		alone(refused_host);
 		alone(moves_and_returns);
 		alone(comes_with_the_address);
+		alone(comes_with_its_mac_and_is_heard);
+		alone(comes_with_its_mac_unheard);
+		alone(is_no_move);
+		alone(static_mac_takes_a_host);
+		alone(asked_and_heard);
+		alone(comes_with_a_static_mac);
 		alone(claims_with_a_segment);
 		alone(claims_without_one);
 		alone(mac_of_a_peer);

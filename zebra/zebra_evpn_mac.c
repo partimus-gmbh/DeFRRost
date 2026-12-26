@@ -264,6 +264,8 @@ void zebra_evpn_mac_fwd_changed(struct zebra_mac *mac)
 {
 	bool was = mac->by_device, was_by_bridge = mac->by_bridge;
 
+	/* whether a port here has the MAC: whose the neighbor rows are follows from that */
+	zebra_evpn_neigh_of_mac_changed(mac);
 	zebra_evpn_mac_reached_by(mac);
 	if (!mac->zevpn->binding)
 		return;

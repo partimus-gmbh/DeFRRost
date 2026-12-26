@@ -93,6 +93,10 @@ enum fault {
 	FAULT_LOST_IS_DONE,
 	FAULT_GIVEN_UP_NOT_NOTED,
 	FAULT_GIVEN_UP_UNTIL_ANY_ANSWER,
+	FAULT_MAC_HERE_IS_NO_NEWS,
+	FAULT_ROW_STAYS_THE_ROUTES,
+	FAULT_MAC_SEEN_IS_MAC_HERE,
+	FAULT_QUESTION_IS_AN_ANSWER,
 };
 
 static enum fault fault;
@@ -339,9 +343,9 @@ static bool row_right(const struct krow *k, enum wish_name name)
 		return !k->there;
 	if (name == W_NONE_NOT_A || name == W_KERNEL_NOT_A)
 		return !krow_hosts(k) || k->mac != A;
-	/* the kernel would not ask the host by itself */
+	/* the kernel would not ask the host by itself, or has told of the answer before */
 	if (name == W_KERNEL_CLAIMED)
-		return !krow_hosts(k) || k->state != NUD_STALE;
+		return !krow_hosts(k) || (k->state != NUD_STALE && k->state != NUD_REACHABLE);
 	return true;
 }
 
@@ -380,16 +384,24 @@ static const struct wish_line {
 	bool at_stop, if_known;
 	/* the kernel asks the host */
 	bool ask;
+	/* only if a port here has the MAC of the entry and can, or that the row had last */
+	bool if_here;
+	/* the MAC that the row had last */
+	bool of_left;
 } wish_lines[] = {
 	{ 1, X, X, X, X, X, X, ZNEIGH_WANT_REMOTE, .of_next_hop = true },
 	{ 0, 0, X, X, X, X, X, ZNEIGH_WANT_NONE, .at_stop = true },
 	{ 0, 0, X, X, X, X, X, ZNEIGH_WANT_KERNEL, .ask = true },
 	{ 0, 1, 1, X, X, X, X, ZNEIGH_WANT_EMPTY },
+	{ 0, 1, 0, ZNEIGH_KIND_REMOTE, 0, 1, X, ZNEIGH_WANT_KERNEL, .refusal = true, .ask = true,
+	  .if_here = true, .mac_of_entry = true },
 	{ 0, 1, 0, ZNEIGH_KIND_REMOTE, 0, 1, X, ZNEIGH_WANT_REMOTE, .of_entry = true },
 	{ 0, 1, 0, ZNEIGH_KIND_REMOTE, X, X, X, ZNEIGH_WANT_NONE, .refusal = true },
 	{ 0, 1, 0, ZNEIGH_KIND_LOCAL, X, 1, 1, ZNEIGH_WANT_SYNC, .of_entry = true },
 	{ 0, 1, 0, ZNEIGH_KIND_LOCAL, X, X, X, ZNEIGH_WANT_KERNEL, .refusal = true,
 	  .mac_of_entry = true },
+	{ 0, 1, 0, ZNEIGH_KIND_NONE, X, X, X, ZNEIGH_WANT_KERNEL, .refusal = true, .ask = true,
+	  .if_here = true, .of_left = true },
 	{ 0, 1, 0, ZNEIGH_KIND_NONE, X, X, X, ZNEIGH_WANT_NONE, .refusal = true, .if_known = true },
 	{ 0, 1, 0, ZNEIGH_KIND_NONE, X, X, X, ZNEIGH_WANT_KERNEL, .refusal = true, .ask = true },
 };
@@ -402,7 +414,7 @@ static bool fits(int line, int value)
 enum { L3_NONE, L3_NO_NEXT_HOP, L3_NO_MAC, L3_OTHER_VRF, L3_NEXT_HOP, L3_MAX };
 
 /* One set of what the tables have for each number */
-#define FACTS_L2 (2 * 2 * 2 * 2 * 2 * 2 * 3 << 8)
+#define FACTS_L2 (2 * 2 * 2 * 2 * 2 * 2 * 2 * 2 * 3 << 8)
 
 static struct zneigh_facts facts_of(unsigned int n, int l3)
 {
@@ -419,6 +431,9 @@ static struct zneigh_facts facts_of(unsigned int n, int l3)
 		.kernel_vouches = (n >> 8) / 3 & 8,
 		.bound = (n >> 8) / 3 & 16,
 		.claimed = (n >> 8) / 3 & 32,
+		.here = (n >> 8) / 3 & 64,
+		.peers_mac = (n >> 8) / 3 & 128,
+		.left_mac = mac_of(bits & 1 ? B : D),
 		.peer_active = bits & 2,
 		.peer_proxy = bits & 4,
 		.active = bits & 8,
@@ -435,16 +450,20 @@ static bool wish_line_right(const struct zneigh_facts *facts, int l3)
 {
 	/* one given up for a route has the address no more, and is not here again */
 	bool goes = facts->refused ||
-		    (facts->given_up && !facts->gateway && facts->kind == ZNEIGH_KIND_NONE);
+		    (facts->given_up && !facts->gateway && facts->kind == ZNEIGH_KIND_NONE &&
+		     !(facts->here && mac_number(&facts->left_mac) == B));
 	struct zneigh_wish got = wish_from(facts);
 	const struct wish_line *line = wish_lines;
+	/* a MAC that is a peer's static one can be seen here, and is not here */
+	bool here = facts->here && !(facts->peers_mac && facts->kind == ZNEIGH_KIND_REMOTE);
 
 	while (!(fits(line->next_hop, l3 == L3_NEXT_HOP) && fits(line->l2, facts->has_l2) &&
 		 fits(line->gateway, facts->gateway) && fits(line->kind, facts->kind) &&
 		 fits(line->frozen, facts->frozen) &&
 		 fits(line->has_mac, mac_number(&facts->mac) != NO_MAC) &&
 		 fits(line->peer, facts->peer_active || facts->peer_proxy) &&
-		 (!line->at_stop || facts->stopping) && (!line->if_known || facts->known)))
+		 (!line->at_stop || facts->stopping) && (!line->if_known || facts->known) &&
+		 (!line->if_here || here)))
 		line++;
 
 	if (got.want != line->want ||
@@ -459,7 +478,9 @@ static bool wish_line_right(const struct zneigh_facts *facts, int l3)
 	if (line->of_entry)
 		return mac_number(&got.mac) == A && got.router == facts->router &&
 		       got.router_stays == (line->want == ZNEIGH_WANT_SYNC && facts->active);
-	return mac_number(&got.mac) == (line->mac_of_entry ? mac_number(&facts->mac) : NO_MAC) &&
+	return mac_number(&got.mac) == (line->mac_of_entry ? mac_number(&facts->mac)
+					: line->of_left	   ? mac_number(&facts->left_mac)
+							   : NO_MAC) &&
 	       !got.router && !got.router_stays;
 }
 
@@ -505,6 +526,9 @@ static enum zneigh_news news_of(const struct zneigh_facts *facts, const struct z
 		known.shown = nobodys;
 	if (fault == FAULT_HOST_IS_NOT_HEARD)
 		known.shown = row->mac;
+	if (fault == FAULT_QUESTION_IS_AN_ANSWER && row->whose == ZNEIGH_HOSTS &&
+	    row->state == NUD_PROBE)
+		return ZNEIGH_NEWS_ANSWERED;
 	return zneigh_news(&seen, row, obj || fault != FAULT_NONE ? &known : NULL);
 }
 
@@ -598,8 +622,13 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 	bool local = entry == E_LOCAL || entry == E_SYNC;
 	bool answers = host_answers(k, whose, local, !segments && !claimed, active);
 	const struct news_line *line = news_lines;
+	/* zebra's question can be read before the answer, and nobody here has said the address */
+	bool asked = whose == ZNEIGH_HOSTS && k->state == NUD_PROBE && !local &&
+		     (entry == E_NONE || k->mac == A);
 
 	if (entry == E_NEXT_HOP || entry == E_NO_L2)
+		return news == ZNEIGH_NEWS_NONE;
+	if (asked && !segments)
 		return news == ZNEIGH_NEWS_NONE;
 	while (line->whose != whose || !fits(line->answers, answers) ||
 	       !fits(line->local, local) || !fits(line->newer, newer))
@@ -897,7 +926,8 @@ static bool operation_right(const struct krow *found, const struct krow *k, enum
 {
 	/* the host here gets the row of one elsewhere */
 	const bool to_host = (name == W_KERNEL_OF_A || name == W_KERNEL_CLAIMED) &&
-			     krow_kept_remote(found);
+			     (krow_kept_remote(found) ||
+			      (krow_zebras(found) && found->learned && found->mac == A));
 	const bool asked = name == W_KERNEL_ASKED || name == W_KERNEL_CLAIMED;
 	bool lost = false, no = false;
 
@@ -1129,10 +1159,11 @@ static const struct {
 	{ 25, W_KERNEL_OF_A, ".R", "LP", ZFDB_DEV_REFUSED },
 	{ 25, W_KERNEL_OF_A, ".L", "LP", ZFDB_DEV_NOT_KNOWN },
 	{ 26, W_KERNEL_OF_A, "", "LD", ZFDB_DEV_NO_ROW },
-	{ 5, W_KERNEL_OF_A, "", "LD", ZFDB_DEV_NO_ROW },
+	{ 5, W_KERNEL_OF_A, "", "LP", ZFDB_DEV_LEFT },
+	{ 5, W_KERNEL_CLAIMED, "", "LP", ZFDB_DEV_LEFT },
 	{ 3, W_KERNEL_CLAIMED, "", "LP", ZFDB_DEV_LEFT },
 	{ 3, W_KERNEL_CLAIMED, ".R", "LP", ZFDB_DEV_REFUSED },
-	{ 2, W_KERNEL_CLAIMED, "", "L", ZFDB_DEV_LEFT },
+	{ 2, W_KERNEL_CLAIMED, "", "LP", ZFDB_DEV_LEFT },
 	{ 22, W_KERNEL_CLAIMED, "", "L", ZFDB_DEV_LEFT },
 	{ 25, W_KERNEL_CLAIMED, "", "LP", ZFDB_DEV_LEFT },
 	{ 3, W_KERNEL_OF_A, "", "L", ZFDB_DEV_LEFT },
@@ -2521,6 +2552,550 @@ static bool claims_right(void)
 
 /* ---- sequences that are written down ---- */
 
+/* ---- a host that comes back with the MAC its row has ---- */
+
+/*
+ * The host has MAC A, and so has the peers' route. While there is a row with A
+ * its request changes nothing in it, and the kernel tells nobody. zebra hears of
+ * the MAC alone: the bridge has it at a port here.
+ */
+struct back_way {
+	bool answer;
+	/* the MAC has come to a port here or has gone */
+	bool mac;
+	bool here;
+	struct krow row;
+	struct zfdb_dev_result result;
+};
+
+struct back {
+	struct zneigh_obj obj;
+	struct krow row;
+	enum zneigh_kind kind;
+	/* bgpd has the host */
+	bool active;
+	/* the peers have the address, and the MAC as a static one */
+	bool route, bound;
+	/* it has been a static one: the host here is promised nothing any more */
+	bool was_static;
+	/* the host is behind a port here, and what zebra has read of that */
+	bool at, here;
+	/* the kernel knows the mark, and the host answers when it is asked */
+	bool vouches, answers;
+	/* it has asked for its gateway since it came, and it has ever said its address */
+	bool said, known;
+	int64_t now;
+	uint32_t requests;
+	/* an operation is out, was done, and was sent without the MAC being here */
+	bool out, done, blind;
+	/* one that was sent with the MAC being here has taken the row away */
+	bool took;
+	/* it was sent for a host that zebra has as its own, and a rule for that is broken */
+	bool own, broke;
+	struct zfdb_dev_result result;
+	unsigned int n;
+	struct back_way way[UNDER_WAY_MAX];
+};
+
+enum back_event {
+	BACK_COMES,
+	BACK_GOES,
+	BACK_ROUTE_COMES,
+	BACK_ROUTE_GOES,
+	/* the route's MAC is a static one now, or no longer */
+	BACK_BINDS,
+	BACK_SPEAKS,
+	BACK_USED,
+	/* what comes of the kernel's question */
+	BACK_ASKED,
+	/* the row is told while the kernel asks: the table is read, or a program has changed it */
+	BACK_HEARD_ASKED,
+	BACK_SEND,
+	BACK_WORK_REFUSED,
+	BACK_WORK,
+	BACK_ANSWER,
+	BACK_READ,
+	BACK_PAUSE_OVER,
+	BACK_MAX
+};
+
+static struct zneigh_facts back_facts(const struct back *w, const struct ethaddr *left)
+{
+	struct zneigh_facts facts = {
+		.has_l2 = true,
+		.known = true,
+		.kernel_vouches = w->vouches,
+		.kind = w->kind,
+		.active = w->active,
+		.given_up = w->obj.given_up,
+		.refused_mac = w->obj.noted,
+	};
+
+	if (w->kind == ZNEIGH_KIND_NONE)
+		facts.left_mac = *left;
+	else
+		facts.mac = mac_of(A);
+	facts.here = w->here && (w->kind == ZNEIGH_KIND_REMOTE || mac_number(&facts.left_mac) == A);
+	if (fault == FAULT_MAC_HERE_IS_NO_NEWS ||
+	    (fault == FAULT_ROW_STAYS_THE_ROUTES && w->kind == ZNEIGH_KIND_REMOTE))
+		facts.here = false;
+	facts.peers_mac = w->bound && w->kind == ZNEIGH_KIND_REMOTE;
+	facts.bound = facts.peers_mac;
+	if (fault == FAULT_MAC_SEEN_IS_MAC_HERE)
+		facts.peers_mac = false;
+	return facts;
+}
+
+static struct zneigh_wish back_wish(const struct back *w, const struct ethaddr *left)
+{
+	const struct zneigh_facts facts = back_facts(w, left);
+
+	return zneigh_wish(&facts);
+}
+
+static void back_step(struct back *w, enum zfdb_event_kind kind,
+		      const struct zfdb_dev_result *result)
+{
+	struct zneigh_event ev = { .kind = kind };
+
+	ev.now = w->now;
+	ev.waits = true;
+	ev.device_lives = true;
+	ev.start_over = true;
+	ev.request = w->requests;
+	ev.wish = back_wish(w, &w->obj.shown);
+	if (result)
+		ev.result = *result;
+	if (!zneigh_step(&w->obj, &ev).send)
+		return;
+	w->blind = !w->here;
+	w->own = w->kind == ZNEIGH_KIND_LOCAL;
+	w->out = true;
+	w->done = false;
+	ev.kind = ZFDB_EV_QUEUED;
+	ev.request = ++w->requests;
+	zneigh_step(&w->obj, &ev);
+}
+
+/* The tables have changed: a row that nothing was written for is looked at for a row alone */
+static void back_kick(struct back *w)
+{
+	const struct zneigh_wish wish = back_wish(w, &w->obj.shown);
+
+	if (w->obj.state != ZFDB_NONE || wish.want == ZNEIGH_WANT_REMOTE)
+		back_step(w, ZFDB_EV_KICK, NULL);
+}
+
+static void back_entry(struct back *w, enum zneigh_kind kind, bool active)
+{
+	const struct ethaddr mac = mac_of(A);
+	enum zneigh_kind was = w->kind;
+
+	w->kind = kind;
+	w->active = active;
+	/* bgpd is told of a host that nobody has heard */
+	w->broke = w->broke || (kind == ZNEIGH_KIND_LOCAL && active && !w->known);
+	if (was == kind)
+		return;
+	if (was != ZNEIGH_KIND_LOCAL || kind != ZNEIGH_KIND_REMOTE) {
+		back_kick(w);
+		return;
+	}
+	back_step(w, ZFDB_EV_KICK, NULL);
+	zneigh_give_up(&w->obj, &mac);
+}
+
+static void back_told(struct back *w)
+{
+	w->way[w->n++] = (struct back_way){ .row = w->row };
+}
+
+static void back_done(struct back *w, bool refused)
+{
+	const struct path path = { .no_writes = refused };
+	const bool marked = krow_marked(&w->row);
+	struct trace t = operate_wish(&w->row, w->obj.sent, &path);
+
+	w->done = true;
+	w->result = t.result;
+	/* a row whose mark the kernel does not let go is not written by the operation */
+	w->broke = w->broke || (w->own && (t.deleted || (!marked && krow_marked(&w->row))));
+	if (t.deleted) {
+		struct krow row = w->row;
+
+		/* the bridge's message was still to be read: the word went with the row */
+		if (w->blind)
+			w->said = false;
+		else
+			w->took = true;
+		w->row = (struct krow){};
+		back_told(w);
+		w->row = row;
+	}
+}
+
+static void back_read_mac(struct back *w, bool here)
+{
+	w->here = here;
+	switch (w->kind) {
+	case ZNEIGH_KIND_REMOTE:
+		back_kick(w);
+		break;
+	case ZNEIGH_KIND_LOCAL:
+		w->active = here;
+		/* the MAC is elsewhere, and the peers' route has the address again */
+		if (!here && w->route)
+			back_entry(w, ZNEIGH_KIND_REMOTE, false);
+		break;
+	case ZNEIGH_KIND_NONE:
+		break;
+	}
+}
+
+static void back_read(struct back *w)
+{
+	const struct back_way first = w->way[0];
+	const struct zneigh_row row = read_row(&first.row);
+	const struct zneigh_facts facts = back_facts(w, &row.mac);
+	struct zneigh_wish wish;
+
+	w->n--;
+	memmove(w->way, w->way + 1, w->n * sizeof(w->way[0]));
+	if (first.answer) {
+		back_step(w, ZFDB_EV_ANSWER, &first.result);
+		return;
+	}
+	if (first.mac) {
+		back_read_mac(w, first.here);
+		return;
+	}
+	switch (news_of(&facts, &row, w->obj.state == ZFDB_NONE ? NULL : &w->obj)) {
+	case ZNEIGH_NEWS_ANSWERED:
+	case ZNEIGH_NEWS_NOT_ACTIVE:
+		/* also while the route of the address alone says that the MAC is static */
+		back_entry(w, ZNEIGH_KIND_LOCAL, w->here);
+		break;
+	case ZNEIGH_NEWS_GONE:
+		if (w->kind == ZNEIGH_KIND_LOCAL)
+			back_entry(w, w->route ? ZNEIGH_KIND_REMOTE : ZNEIGH_KIND_NONE, false);
+		break;
+	case ZNEIGH_NEWS_NONE:
+		break;
+	}
+	if (w->obj.state != ZFDB_NONE)
+		zneigh_shown(&w->obj, &row);
+	wish = back_wish(w, w->obj.state != ZFDB_NONE ? &w->obj.shown : &row.mac);
+	if (!zneigh_as_wished(&row, &wish) ||
+	    (w->obj.state == ZFDB_NONE && krow_marked(&first.row))) {
+		back_step(w, ZFDB_EV_KICK, NULL);
+		zneigh_shown(&w->obj, &row);
+	}
+}
+
+/* A peer can say that the MAC is a static one */
+static bool walks_static;
+
+/* false: it cannot happen now */
+static bool back_event(struct back *w, enum back_event e)
+{
+	bool valid = w->row.there && state_has_mac(w->row.state);
+
+	/* an operation that is done can tell of a delete, and has an answer */
+	if (w->n + 2 > UNDER_WAY_MAX && e != BACK_READ && e != BACK_SEND && e != BACK_ANSWER)
+		return false;
+	switch (e) {
+	case BACK_COMES:
+	case BACK_GOES:
+		if (w->at == (e == BACK_COMES))
+			return false;
+		w->at = !w->at;
+		w->said = false;
+		w->way[w->n++] = (struct back_way){ .mac = true, .here = w->at };
+		return true;
+	case BACK_ROUTE_COMES:
+		if (w->route)
+			return false;
+		w->route = true;
+		/* a host here that has answered is newer than the route */
+		if (w->kind == ZNEIGH_KIND_LOCAL && w->here)
+			return true;
+		back_entry(w, ZNEIGH_KIND_REMOTE, false);
+		return true;
+	case BACK_ROUTE_GOES:
+		if (!w->route)
+			return false;
+		w->route = false;
+		w->bound = false;
+		if (w->kind == ZNEIGH_KIND_REMOTE)
+			back_entry(w, ZNEIGH_KIND_NONE, false);
+		return true;
+	case BACK_BINDS:
+		if (!w->route || !walks_static)
+			return false;
+		w->bound = !w->bound;
+		w->was_static = true;
+		/* a static MAC takes the address from the host here, whatever is newer */
+		if (w->bound && w->kind == ZNEIGH_KIND_LOCAL)
+			back_entry(w, ZNEIGH_KIND_REMOTE, false);
+		else
+			back_kick(w);
+		return true;
+	case BACK_SPEAKS:
+		if (!w->at || w->said)
+			return false;
+		w->said = true;
+		w->known = true;
+		if (valid)
+			return true;
+		w->row.there = true;
+		w->row.mac = A;
+		w->row.state = NUD_STALE;
+		back_told(w);
+		return true;
+	case BACK_USED:
+		if (!valid || w->row.state != NUD_STALE)
+			return false;
+		w->row.state = NUD_PROBE;
+		back_told(w);
+		return true;
+	case BACK_ASKED:
+		if (!valid || w->row.state != NUD_PROBE)
+			return false;
+		w->known |= w->at && w->answers;
+		if (w->at && w->answers)
+			w->row.state = NUD_REACHABLE;
+		else if (w->row.synced)
+			w->row.state = NUD_STALE;
+		else
+			w->row = (struct krow){};
+		back_told(w);
+		return true;
+	case BACK_HEARD_ASKED:
+		if (!valid || w->row.state != NUD_PROBE)
+			return false;
+		back_told(w);
+		return true;
+	case BACK_WORK_REFUSED:
+	case BACK_WORK:
+		if (!w->out || w->done)
+			return false;
+		back_done(w, e == BACK_WORK_REFUSED);
+		return true;
+	case BACK_SEND:
+		if (w->obj.state != ZFDB_DUE)
+			return false;
+		back_step(w, ZFDB_EV_SEND, NULL);
+		return true;
+	case BACK_ANSWER:
+		if (!w->out || !w->done)
+			return false;
+		w->out = false;
+		w->way[w->n++] = (struct back_way){ .answer = true, .result = w->result };
+		return true;
+	case BACK_READ:
+		if (!w->n)
+			return false;
+		back_read(w);
+		return true;
+	case BACK_PAUSE_OVER:
+		if (w->obj.state != ZFDB_HOLD)
+			return false;
+		w->now = MAX(w->now, w->obj.next_try);
+		back_step(w, ZFDB_EV_PAUSE_OVER, NULL);
+		return true;
+	case BACK_MAX:
+		break;
+	}
+	return false;
+}
+
+/* All is read, sent and answered, and the kernel's questions too */
+static bool back_settles(struct back *w)
+{
+	static const uint8_t order[] = { BACK_READ,   BACK_SEND,       BACK_WORK,
+					 BACK_ANSWER, BACK_PAUSE_OVER, BACK_ASKED };
+	bool happened = true;
+
+	for (unsigned int i = 0; i < 80 && happened; i++) {
+		happened = false;
+		for (unsigned int at = 0; at < array_size(order) && !happened; at++)
+			happened = back_event(w, order[at]);
+	}
+	return !happened;
+}
+
+/*
+ * Where it ends if no peer has called the MAC a static one. A host that has asked
+ * for its gateway once since it came, and that answers, has the address here,
+ * whatever row its request has met and whether a route stands or not. zebra has a
+ * row there for a route alone, and only while no port here has the MAC. No
+ * operation that knew that one has it took the row away.
+ */
+static bool back_promise_kept(const struct back *w)
+{
+	if (w->took)
+		return false;
+	return !w->said || !w->at || !w->answers || (w->kind == ZNEIGH_KIND_LOCAL && w->active);
+}
+
+/*
+ * Where it ends in any case: the row of a route is zebra's while its MAC is static
+ * or at no port here, and nothing of zebra's is left behind for anybody else. The
+ * row of a host that zebra has as its own is the kernel's, and no operation for it
+ * wrote one of zebra's or took it away. bgpd was told of no host that has said nothing.
+ */
+static bool back_is_safe(const struct back *w)
+{
+	bool heard = w->vouches && !w->bound;
+
+	if (w->broke)
+		return false;
+	switch (w->kind) {
+	case ZNEIGH_KIND_REMOTE:
+		if (!w->route)
+			return false;
+		if (w->here && !w->bound)
+			break;
+		return krow_zebras(&w->row) && w->row.learned && w->row.mac == A &&
+		       w->row.synced == heard;
+	case ZNEIGH_KIND_LOCAL:
+		return krow_hosts(&w->row);
+	case ZNEIGH_KIND_NONE:
+		if (w->route)
+			return false;
+		break;
+	}
+	return !krow_marked(&w->row);
+}
+
+static bool back_drains(const struct back *from)
+{
+	struct back w = *from;
+
+	/* the other walk has these */
+	if (walks_static && !w.was_static)
+		return true;
+	if (!w.was_static && w.took)
+		return false;
+	return back_settles(&w) && back_is_safe(&w) && (w.was_static || back_promise_kept(&w));
+}
+
+static uint64_t back_hash(const struct back *w)
+{
+	struct {
+		struct krow row, told[UNDER_WAY_MAX];
+		int64_t pause;
+		uint8_t kind, active, route, bound, was_static, at, here, said, out, done, outcome,
+			n, obj[14], macs[4];
+		uint8_t way[UNDER_WAY_MAX][4];
+	} c;
+
+	memset(&c, 0, sizeof(c));
+	c.row = w->row;
+	c.pause = w->obj.pause;
+	c.kind = w->kind;
+	c.active = w->active;
+	c.route = w->route;
+	c.bound = w->bound;
+	c.was_static = w->was_static;
+	c.at = w->at;
+	c.here = w->here;
+	c.said = w->said;
+	c.out = w->out;
+	c.done = w->done;
+	c.outcome = w->done ? w->result.outcome : 0;
+	c.n = w->n;
+	c.obj[0] = w->obj.state;
+	c.obj[1] = w->obj.changed;
+	c.obj[2] = w->obj.asleep;
+	c.obj[3] = w->obj.stands;
+	c.obj[4] = w->obj.sent_one;
+	c.obj[5] = w->obj.sent.want;
+	c.obj[6] = w->obj.told;
+	c.obj[7] = !is_zero_mac(&w->obj.sent.refused);
+	c.obj[8] = w->obj.last.outcome;
+	c.obj[9] = w->obj.sent.ask;
+	c.obj[10] = w->obj.next_try > w->now;
+	c.obj[11] = w->obj.sent.heard;
+	c.obj[12] = w->blind | w->own << 1 | w->broke << 2 | w->known << 3;
+	c.obj[13] = w->obj.given_up;
+	c.macs[3] = mac_number(&w->obj.noted);
+	c.macs[0] = mac_number(&w->obj.shown);
+	c.macs[1] = mac_number(&w->obj.wrote[0]);
+	c.macs[2] = mac_number(&w->obj.sent.mac);
+	for (unsigned int i = 0; i < w->n; i++) {
+		c.told[i] = w->way[i].row;
+		c.way[i][0] = w->way[i].answer;
+		c.way[i][1] = w->way[i].mac;
+		c.way[i][2] = w->way[i].here;
+		c.way[i][3] = w->way[i].result.outcome;
+	}
+	return ((uint64_t)jhash(&c, sizeof(c), 1) << 32 | jhash(&c, sizeof(c), 2)) | 1;
+}
+
+static bool walk_backs(const struct back *from, uint8_t left)
+{
+	bool new;
+
+	if (seen_before(back_hash(from), left, &new))
+		return true;
+	if (new && !back_drains(from)) {
+		if (!quiet)
+			printf("  the end is wrong\n");
+		return false;
+	}
+	for (int e = 0; left && e < BACK_MAX; e++) {
+		struct back w = *from;
+
+		if (back_event(&w, e) && !walk_backs(&w, left - 1)) {
+			if (!quiet)
+				printf("  event %d, %d to come\n", e, left - 1);
+			return false;
+		}
+	}
+	return true;
+}
+
+static unsigned int walk_every_back(bool with_static)
+{
+	unsigned int walked = 0;
+	bool ok = true;
+
+	walks_static = with_static;
+	for (int n = 0; n < 4 && ok; n++) {
+		/* the route has come, and its row is to be written */
+		struct back w = {
+			.now = 1000000,
+			.kind = ZNEIGH_KIND_REMOTE,
+			.route = true,
+			.vouches = n & 1,
+			.answers = n & 2,
+		};
+
+		walked_states = 0;
+		seen = XCALLOC(MTYPE_TEST_STATES, SEEN_SIZE * sizeof(*seen));
+		back_step(&w, ZFDB_EV_KICK, NULL);
+		ok = walk_backs(&w, 11);
+		XFREE(MTYPE_TEST_STATES, seen);
+		walked += walked_states;
+	}
+	return ok ? walked : 0;
+}
+
+static unsigned int walked_backs, walked_static_backs;
+
+static bool backs_right(void)
+{
+	walked_backs = walk_every_back(false);
+	return walked_backs;
+}
+
+static bool static_backs_right(void)
+{
+	walked_static_backs = walk_every_back(true);
+	return walked_static_backs;
+}
+
 static void turn(struct world *w)
 {
 	world_event(w, EV_SEND);
@@ -2851,6 +3426,10 @@ static const struct {
 	{ "object: the last two MACs that were written are known", seq_wrote },
 	{ "news: every order of a host, the peer, the row and a restart", sayings_right },
 	{ "news: every order of a host that comes, the peers' route and the row", claims_right },
+	{ "news: every order of a host that comes back with its MAC, the route and the row",
+	  backs_right },
+	{ "news: every order of the same where a peer can call the MAC a static one",
+	  static_backs_right },
 	{ "object: every order of the events", objects_right },
 };
 
@@ -2922,6 +3501,46 @@ static const struct {
 	{ FAULT_ASLEEP_FOR_GOOD, "what sleeps is not woken, in every order", objects_right },
 	{ FAULT_WISH_AT_THE_KICK, "the wish is the one of the kick, in every order",
 	  objects_right },
+	{ FAULT_MAC_HERE_IS_NO_NEWS, "the row of a host that is back goes with the route",
+	  backs_right },
+	{ FAULT_ROW_STAYS_THE_ROUTES, "the row stays the route's while the route stands",
+	  backs_right },
+	{ FAULT_EXISTS_IS_DONE,
+	  "a row that is there already is taken for the wished one, a host that comes back",
+	  backs_right },
+	{ FAULT_MARK_STAYS, "the mark is not taken off, a host that comes back", backs_right },
+	{ FAULT_NOT_ASKED, "nobody asks the host of a row that is let go, a host that comes back",
+	  backs_right },
+	{ FAULT_HOSTS_ROW_IS_DELETED,
+	  "the row of a host that has come here is deleted, a host that comes back", backs_right },
+	{ FAULT_DELETE_WITHOUT_LOOK, "a row is deleted without a look, a host that comes back",
+	  backs_right },
+	{ FAULT_REFUSED_UNMARK_DELETES,
+	  "the row goes if its mark cannot be taken off, a host that comes back", backs_right },
+	{ FAULT_EXISTS_IS_DONE,
+	  "a row that is there already is taken for the wished one, with a static MAC",
+	  static_backs_right },
+	{ FAULT_MARK_STAYS, "the mark is not taken off, with a static MAC", static_backs_right },
+	{ FAULT_HOSTS_ROW_IS_DELETED,
+	  "the row of a host that has come here is deleted, with a static MAC",
+	  static_backs_right },
+	{ FAULT_DELETE_WITHOUT_LOOK, "a row is deleted without a look, with a static MAC",
+	  static_backs_right },
+	{ FAULT_REFUSED_UNMARK_DELETES,
+	  "the row goes if its mark cannot be taken off, with a static MAC", static_backs_right },
+	{ FAULT_MAC_HERE_IS_NO_NEWS,
+	  "the row of a host that is back goes with the route, with a static MAC",
+	  static_backs_right },
+	{ FAULT_ROW_STAYS_THE_ROUTES,
+	  "the row stays the route's while the route stands, with a static MAC",
+	  static_backs_right },
+	{ FAULT_QUESTION_IS_AN_ANSWER, "a question is taken for the answer", news_right },
+	{ FAULT_QUESTION_IS_AN_ANSWER,
+	  "a question is taken for the answer, a host that comes back", backs_right },
+	{ FAULT_QUESTION_IS_AN_ANSWER, "a question is taken for the answer, with a static MAC",
+	  static_backs_right },
+	{ FAULT_MAC_SEEN_IS_MAC_HERE, "a peer's static MAC is taken for one that has moved here",
+	  static_backs_right },
 };
 
 int main(int argc, char **argv)
@@ -2931,14 +3550,16 @@ int main(int argc, char **argv)
 	for (unsigned int i = 0; i < array_size(checks); i++)
 		check(checks[i].name, checks[i].run());
 
-	printf("%u sets of facts, %u messages, %u starts, %u paths, %u with a writer, %u orders, %u states, %u of who has said a MAC, %u of who comes\n",
+	printf("%u sets of facts, %u messages, %u starts, %u paths, %u with a writer, %u orders, %u states, %u of who has said a MAC, %u of who comes, %u of who comes back, %u with a static MAC\n",
 	       walked_facts, walked_news, walked_starts, walked_paths, walked_writers,
-	       walked_orders, walked_states, walked_sayings, walked_claims);
+	       walked_orders, walked_states, walked_sayings, walked_claims, walked_backs,
+	       walked_static_backs);
 	check("the walks have the size they were written for",
-	      walked_facts == 491520 && walked_news == 311040 && walked_starts == 594 &&
-		      walked_paths == 15410 && walked_writers == 322436 &&
-		      walked_states == 593010 && walked_sayings == 111010 &&
-		      walked_claims == 253254);
+	      walked_facts == 1966080 && walked_news == 311040 && walked_starts == 594 &&
+		      walked_paths == 15414 && walked_writers == 322744 &&
+		      walked_states == 597481 && walked_sayings == 111010 &&
+		      walked_claims == 253254 && walked_backs == 59131 &&
+		      walked_static_backs == 143660);
 
 	quiet = true;
 	for (unsigned int i = 0; i < array_size(faults); i++) {

@@ -81,7 +81,7 @@ static void call_wake_at(void *arg, int64_t when)
 }
 
 static struct zneigh_facts call_facts(void *arg, const struct zfdb_key *key,
-				      const struct ethaddr *noted)
+				      const struct ethaddr *noted, const struct ethaddr *left)
 {
 	struct zneigh_facts facts = { .has_l2 = true };
 	unsigned int n = IS_IPADDR_V4(&key->ip) ? ntohl(key->ip.ipaddr_v4.s_addr) - 0x0a000001

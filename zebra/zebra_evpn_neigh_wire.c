@@ -197,8 +197,16 @@ static void facts_single(struct zneigh_facts *facts, const struct interface *vxl
 	facts->next_hop_mac = *mac;
 }
 
+/* A MAC that only a peer of its segment has is local too, without a port that can have it */
+static bool mac_is_here(struct zebra_evpn *zevpn, const struct ethaddr *mac)
+{
+	struct zebra_mac *zmac = zebra_evpn_mac_lookup(zevpn, mac);
+
+	return zmac && zebra_evpn_mac_place(zmac).at == ZFDB_PLACE_PORT;
+}
+
 static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const struct ipaddr *ip,
-		     const struct ethaddr *noted)
+		     const struct ethaddr *noted, const struct ethaddr *left)
 {
 	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, ip);
 
@@ -208,8 +216,11 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 		facts->refused = zebra_evpn_rcv_local_neigh_refusal(zevpn, n, ip, noted);
 		facts->refused_mac = *noted;
 	}
-	if (!n)
+	if (!n) {
+		facts->left_mac = *left;
+		facts->here = !is_zero_mac(left) && mac_is_here(zevpn, left);
 		return;
+	}
 	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL))
 		facts->kind = ZNEIGH_KIND_LOCAL;
 	else if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE))
@@ -221,6 +232,8 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 	facts->active = !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
 	facts->router = CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 	facts->mac = n->emac;
+	facts->here = facts->kind == ZNEIGH_KIND_REMOTE && mac_is_here(zevpn, &n->emac);
+	facts->peers_mac = zebra_evpn_rcv_neigh_static(zevpn, n);
 	facts->kernel_vouches = zrouter.zav.neigh_mark;
 	facts->bound = zebra_evpn_rcv_neigh_bound(zevpn, n);
 	facts->claimed = zebra_evpn_rcv_neigh_claimed(zevpn, n);
@@ -229,7 +242,7 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 /* ---- what the table asks for ---- */
 
 static struct zneigh_facts call_facts(void *arg, const struct zfdb_key *key,
-				      const struct ethaddr *noted)
+				      const struct ethaddr *noted, const struct ethaddr *left)
 {
 	const struct interface *svi = if_lookup_by_index_per_ns(zebra_ns_get(), key->ifindex);
 	struct zneigh_facts facts = { .stopping = zebra_router_in_shutdown() };
@@ -245,7 +258,7 @@ static struct zneigh_facts call_facts(void *arg, const struct zfdb_key *key,
 	facts_l3(&facts, svi, &key->ip);
 	zevpn = zneigh_claim(&facts) == ZNEIGH_OWNER_L3 ? NULL : l2_on(svi);
 	if (zevpn)
-		facts_l2(&facts, zevpn, &key->ip, noted);
+		facts_l2(&facts, zevpn, &key->ip, noted, left);
 	return facts;
 }
 
@@ -479,14 +492,6 @@ void zneigh_show(struct vty *vty, struct json_object *json, const struct zevpn_b
 
 /* ---- the messages ---- */
 
-/* A MAC that only a peer of its segment has is local too, without a port that can have it */
-static bool mac_is_here(struct zebra_evpn *zevpn, const struct ethaddr *mac)
-{
-	struct zebra_mac *zmac = zebra_evpn_mac_lookup(zevpn, mac);
-
-	return zmac && zebra_evpn_mac_place(zmac).at == ZFDB_PLACE_PORT;
-}
-
 /* What the L2 instance makes of the row */
 static void news(struct zebra_evpn *zevpn, struct interface *ifp, const struct ipaddr *ip,
 		 const struct zneigh_row *row, enum zneigh_news what)
@@ -538,7 +543,7 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		/* a gateway set that is to take the address or the MAC has it first */
 		if (row->whose != ZNEIGH_NOBODYS)
 			zebra_evpn_adv_settle(zevpn);
-		facts_l2(&facts, zevpn, ip, &none);
+		facts_l2(&facts, zevpn, ip, &none, &row->mac);
 		facts.segments = zebra_evpn_mh_do_adv_reachable_neigh_only();
 		/* the bridge tells of the host's MAC before the SVI hears the host */
 		if (row->whose == ZNEIGH_REMOTE && facts.kind == ZNEIGH_KIND_REMOTE &&

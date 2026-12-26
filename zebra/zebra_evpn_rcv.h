@@ -325,7 +325,16 @@ extern bool zebra_evpn_rcv_neigh_claimed(struct zebra_evpn *zevpn, const struct 
  * immutable: zebra_evpn_rcv_local_neigh_refused() lets no host here have the
  * address with another MAC. Who changes what this reads kicks the neighbor's row.
  */
-extern bool zebra_evpn_rcv_neigh_bound(const struct zebra_evpn *zevpn, const struct zebra_neigh *n);
+extern bool zebra_evpn_rcv_neigh_bound(struct zebra_evpn *zevpn, const struct zebra_neigh *n);
+
+/*
+ * Whether the MAC of a remote neighbor is its peer's static one, by the route of
+ * the MAC or by that of the address: either can be here before the other. The row
+ * of the neighbor is the route's then, wherever frames with the MAC are seen (RFC
+ * 7432 section 15.2). Whether a host's answer is refused is not asked here: that
+ * follows from the route of the MAC alone.
+ */
+extern bool zebra_evpn_rcv_neigh_static(struct zebra_evpn *zevpn, const struct zebra_neigh *n);
 
 /*
  * A receive setting changed somewhere (evpn/default-gateway-community/

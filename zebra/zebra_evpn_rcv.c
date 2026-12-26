@@ -341,6 +341,11 @@ void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *m
 		}
 	}
 	zebra_evpn_rcv_route_apply(zevpn, r, had ? &old : NULL);
+	/* the entry says nothing of it, the row of the address follows from it */
+	if (ip && had &&
+	    zebra_evpn_rcv_flags_static(zevpn, old.flags) !=
+		    zebra_evpn_rcv_flags_static(zevpn, flags))
+		zneigh_kick(zevpn->binding, ip);
 }
 
 /*
@@ -549,6 +554,19 @@ static struct zebra_evpn_rcv_route *zebra_evpn_rcv_immutable_owner(struct zebra_
 	return r;
 }
 
+bool zebra_evpn_rcv_neigh_static(struct zebra_evpn *zevpn, const struct zebra_neigh *n)
+{
+	const struct zebra_evpn_rcv_route *r;
+
+	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE))
+		return false;
+	if (n->mac && zebra_evpn_rcv_mac_is_remote_static(zevpn, n->mac))
+		return true;
+	r = zebra_evpn_rcv_route_find(zevpn, NULL, &n->ip);
+	return r && r->applied == ZEBRA_EVPN_RCV_REMOTE && !memcmp(&r->mac, &n->emac, ETH_ALEN) &&
+	       zebra_evpn_rcv_flags_static(zevpn, r->flags);
+}
+
 /* Why the kernel's neighbor is not learned, ZEBRA_EVPN_RCV_REASONS if it is */
 static enum zebra_evpn_rcv_reason zebra_evpn_rcv_local_neigh_reason(struct zebra_evpn *zevpn,
 								    struct zebra_neigh *n,
@@ -628,6 +646,9 @@ bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
 {
 	uint8_t flags = 0;
 
+	/* a MAC at a port here can be static too */
+	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE))
+		return false;
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW))
@@ -635,10 +656,10 @@ bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
 	return zebra_evpn_rcv_flags_static(zevpn, flags);
 }
 
-bool zebra_evpn_rcv_neigh_bound(const struct zebra_evpn *zevpn, const struct zebra_neigh *n)
+bool zebra_evpn_rcv_neigh_bound(struct zebra_evpn *zevpn, const struct zebra_neigh *n)
 {
-	return CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) &&
-	       ((n->mac && zebra_evpn_rcv_mac_is_remote_static(zevpn, n->mac)) ||
+	return zebra_evpn_rcv_neigh_static(zevpn, n) ||
+	       (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) &&
 		zebra_evpn_rcv_immutable(&n->ip, n->rem_arp_nd));
 }
 
@@ -680,6 +701,8 @@ static void zebra_evpn_rcv_default_gateway_apply(struct zebra_evpn *zevpn)
 		zebra_evpn_rcv_route_apply(zevpn, r, NULL);
 		if (r->applied != ZEBRA_EVPN_RCV_REMOTE)
 			continue;
+		if (!IS_IPADDR_NONE(&r->ip))
+			zneigh_kick(zevpn->binding, &r->ip);
 		mac = zebra_evpn_mac_lookup(zevpn, &r->mac);
 		if (!mac || mac == done || !CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ||
 		    CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) || zebra_evpn_mac_frozen(mac))
