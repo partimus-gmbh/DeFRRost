@@ -616,23 +616,23 @@ static bool vtep_is_peer(const struct zevpn_dp_facts *facts, const struct ipaddr
 }
 
 /*
- * A peer that is not in the list is none: bgpd is there and has said who forwards, and
+ * A peer that is not in the list is none: one session of bgpd has said who forwards, and
  * the list holds all. When bgpd ends its peers go too, and none of them said so.
  */
 static bool es_tells_peers(const struct zevpn_dp_es *es)
 {
-	return !es->closed && es->role.reason == ZEVPN_ROLE_ELECTED &&
+	return !es->closed && es->session && es->role.reason == ZEVPN_ROLE_ELECTED &&
 	       !zevpn_role_too_many_peers(&es->role);
 }
 
-/* What was heard is of this segment, at this device. */
+/* What was heard is of this segment, at this device, from the bgpd that speaks for it now. */
 static bool heard_of_es(const struct zevpn_dp_heard *heard, const struct zevpn_dp_facts *facts,
 			const struct zevpn_dp_es *es)
 {
 	const struct zevpn_dp_dev *dev = facts_dev(facts, heard->ifindex);
 
 	return es && es->port == heard->ifindex && dev && dev->record == heard->record &&
-	       !memcmp(&es->esi, &heard->esi, sizeof(es->esi));
+	       es->session == heard->session && !memcmp(&es->esi, &heard->esi, sizeof(es->esi));
 }
 
 static bool heard_find(const struct zevpn_dp_loop *loop, const struct zevpn_dp_facts *facts,
@@ -2791,6 +2791,7 @@ static void loop_heard(struct zevpn_dp_loop *loop, const struct zevpn_dp_facts *
 				.ifindex = es->port,
 				.record = dev->record,
 				.esi = es->esi,
+				.session = es->session,
 				.vtep = es->role.peers[p],
 			};
 

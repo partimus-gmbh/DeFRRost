@@ -427,6 +427,8 @@ struct zevpn_dp_heard {
 	ifindex_t ifindex;
 	int64_t record;
 	esi_t esi;
+	/* that told of it: another one that does not name it can still hear of it */
+	uint32_t session;
 	struct ipaddr vtep;
 };
 
