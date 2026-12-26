@@ -3556,7 +3556,7 @@ static void import_aspath_case(void)
 /* The EVPN route a projection stands for: only compared, never read. */
 static struct bgp_path_info type5_route;
 
-static struct bgp_path_info *project(void)
+static struct bgp_path_info *project(struct peer *from)
 {
 	struct bgp_dest *dest = bgp_afi_node_get(def->rib[AFI_IP][SAFI_MPLS_VPN], AFI_IP,
 						 SAFI_MPLS_VPN, &own_p, &own_rd);
@@ -3568,7 +3568,7 @@ static struct bgp_path_info *project(void)
 	bgp_attr_set_ecommunity(&attr,
 				ecommunity_intern(ecommunity_str2com("65001:1",
 								     ECOMMUNITY_ROUTE_TARGET, 0)));
-	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_IMPORTED, 0, peer3, bgp_attr_intern(&attr), dest);
+	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_IMPORTED, 0, from, bgp_attr_intern(&attr), dest);
 	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
 	bgp_evpn_path_info_extra_get(pi);
 	pi->extra->evpn->type5_originator = &type5_route;
@@ -3613,7 +3613,7 @@ static void projection_case(void)
 	leak[I_RED] = IMPORT_RT(RT(1)) "," IMPORT_ON;
 	tree_setup();
 	red->vrf_id = FAKE_VRF_ID;
-	pi = project();
+	pi = project(peer3);
 	vpn_leak_to_vrf_update(def, pi, &own_rd, peer3);
 
 	probe_call(
@@ -3668,6 +3668,60 @@ static void projection_case(void)
 		bgp_rib_remove(dest, pi, peer3, AFI_IP, SAFI_MPLS_VPN);
 	}
 	red->vrf_id = VRF_UNKNOWN;
+	tree_reset();
+}
+
+/* The live paths of own_p under own_rd that the peer from sent as VPN routes. */
+static unsigned int vpn_paths_sent(struct peer *from)
+{
+	struct bgp_dest *dest = bgp_safi_node_lookup(def->rib[AFI_IP][SAFI_MPLS_VPN],
+						     SAFI_MPLS_VPN, &own_p, &own_rd);
+	struct bgp_path_info *pi;
+	unsigned int n = 0;
+
+	if (!dest)
+		return 0;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (bgp_path_sent_by(pi, from) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			n++;
+	bgp_dest_unlock_node(dest);
+	return n;
+}
+
+/*
+ * An accept-own route is stored as imported too. Beside a projection of the
+ * same peer, RD and prefix it is a path of its own all the same: it is found
+ * when the peer sends it again and when the peer withdraws it. 192.0.2.2 is the
+ * peer, and RED exports 65001:1, by which its route is admitted.
+ */
+static void projection_beside_accept_own_case(void)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+
+	assert(str2prefix_rd("65001:1", &own_rd));
+	assert(str2prefix("10.10.16.0/24", &own_p));
+	leak[I_RED] = EXPORT_RT(RT(1));
+	tree_setup();
+	pi = project(peer2);
+
+	probe_call("192.0.2.2 sends an accept-own route of the projection's RD and prefix twice");
+	receive(true);
+	probe_due("after the receipt", "the received paths", vpn_paths_sent(peer2), 1);
+	receive(true);
+	probe_due("after the second", "the received paths", vpn_paths_sent(peer2), 1);
+	probe_due("after the second", "the projection intact", projection_intact(pi), true);
+	probe_end_case("a projection of an EVPN route", "an accept-own route sent again");
+
+	probe_call("192.0.2.2 withdraws the accept-own route");
+	withdraw();
+	probe_due("after the withdrawal", "the received paths", vpn_paths_sent(peer2), 0);
+	probe_due("after the withdrawal", "the projection intact", projection_intact(pi), true);
+	probe_end_case("a projection of an EVPN route", "an accept-own route withdrawn");
+
+	vpn_leak_to_vrf_withdraw(pi);
+	dest = pi->net;
+	bgp_rib_remove(dest, pi, peer2, AFI_IP, SAFI_MPLS_VPN);
 	tree_reset();
 }
 
@@ -8669,6 +8723,7 @@ int main(void)
 	import_aspath_case();
 	copy_audit("the AS path of an import");
 	projection_case();
+	projection_beside_accept_own_case();
 	copy_audit("a projection of an EVPN route");
 	late_owner_vrf_case();
 	copy_audit("the VRF of an RD's owner");

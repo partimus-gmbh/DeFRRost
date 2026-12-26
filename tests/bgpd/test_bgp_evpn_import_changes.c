@@ -23,6 +23,11 @@
  * commit that changes more of a tenant and another site of origin. An ES route
  * without a route target has the same answer in either order of the route and
  * the segment, and leaves nothing behind when it is withdrawn.
+ *
+ * An IP prefix route with a label and no encapsulation has a copy in the VPN
+ * table of the default instance while a VRF imports it from there, GREEN here:
+ * whichever of the two comes first. The neighbor does not send the route again,
+ * so what makes it wanted has to find it in the EVPN table.
  */
 
 #include <zebra.h>
@@ -52,6 +57,7 @@
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path.h"
@@ -67,6 +73,7 @@
 
 #define RED_ID	 10
 #define OLD_ID	 11
+#define GREEN_ID 12
 #define L2VNI	 100
 #define L3VNI	 4000
 #define BASE_VNI 5000
@@ -549,8 +556,8 @@ static unsigned int vpn_copies(void)
 		     dest = bgp_route_next(dest))
 			for (struct bgp_path_info *pi = bgp_dest_get_bgp_path_info(dest); pi;
 			     pi = pi->next)
-				if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) && pi->extra &&
-				    pi->extra->evpn && pi->extra->evpn->type5_originator)
+				if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+				    vpn_path_is_evpn_projection(pi))
 					n++;
 	return n;
 }
@@ -870,6 +877,17 @@ static const char other_targets[] =
 	"\"route-target\":{\"import\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":9}]}},";
 /* what the model has beside: of the tenants, and of the domain the site of origin 65001:77 */
 static bool tenant_other, tenant_strips, shared_other, own_site;
+/* and the VRF GREEN, which imports the route target of RED's L3VNI from the VPN or nothing */
+static bool has_green, green_imports;
+/* the VPN table keeps what nobody imports: the default of the leaf */
+static bool keeps_all = true;
+
+static const char green_begin[] =
+	",{\"name\":\"GREEN\",\"linux-vrf\":\"GREEN\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
+	"\"autonomous-system\":65001";
+static const char green_import[] = ",\"address-family\":{\"ipv4-unicast\":{\"vpn-leaking\":{"
+				   "\"import-from-vpn\":true,\"import-route-target\":{\"as2\":[{"
+				   "\"global-admin\":65001,\"local-admin\":4000}]}}}}}}";
 
 /* The model: bd100 with more settings of it, RED with its IP-VRF. */
 static bool committed(const char *bd)
@@ -883,26 +901,32 @@ static bool committed(const char *bd)
 		"\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{"
 		"\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{"
-		"\"admin-state\":\"enable\"}}}]},\"frr-services:l3vpn\":{"
+		"\"admin-state\":\"enable\"}}}]%s},\"frr-services:l3vpn\":{"
 		"\"domain\":[{\"name\":\"dc\",\"evpn\":{%s\"l3vni\":5000}}]}},{"
 		"\"name\":\"RED\",\"linux-vrf\":\"RED\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001},\"frr-services:l3vpn\":{"
 		"\"domain\":[{\"name\":\"dc\",\"evpn\":{%s%s\"l3vni\":4000}}]}},{"
 		"\"name\":\"OLD\",\"linux-vrf\":\"OLD\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001,\"neighbor\":[{"
-		"\"address\":\"192.0.2.9\",\"remote-as\":65001}]}}]}";
+		"\"address\":\"192.0.2.9\",\"remote-as\":65001}]}}%s%s]}";
 	static const char other[] =
 		",{\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"
 		"\"route-target\":{\"import\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":100}]}},"
 		"\"vni\":200}}]}";
 	static const char site[] =
 		",\"evpn\":{\"mac-vrf-site-of-origin\":{\"as2\":{\"global-admin\":65001,\"local-admin\":77}}}";
+	static const char drops[] =
+		",\"address-family\":{\"ipv4-vpn\":{\"retain-all-vpn-routes\":false}}";
 	static const char strips[] = "\"rt2-irb-model\":{\"receive\":\"strip-symmetric\"},";
-	char json[2048];
+	char json[3072];
 
 	snprintfrr(json, sizeof(json), tree, own_site ? site : "", bd, two_bds ? other : "",
-		   shared_other ? other_targets : "", tenant_other ? other_targets : "",
-		   tenant_strips ? strips : "");
+		   keeps_all ? "" : drops, shared_other ? other_targets : "",
+		   tenant_other ? other_targets : "", tenant_strips ? strips : "",
+		   has_green ? green_begin : "",
+		   !has_green	   ? ""
+		   : green_imports ? green_import
+				   : "}}");
 	return model_committed(json);
 }
 
@@ -912,6 +936,236 @@ static void bd_import_set(const char *targets)
 		return;
 	printf("refused: %s\n", model_refusal());
 	exit(2);
+}
+
+/*
+ * The copy of an IP prefix route in the VPN table.
+ */
+
+static void vrf_ends(const char *name);
+
+static struct bgp *green;
+
+static void green_set(bool imports)
+{
+	green_imports = imports;
+	bd_import_set("");
+	settle();
+	drain(green);
+}
+
+static void retain_set(bool all)
+{
+	keeps_all = all;
+	bd_import_set("");
+	settle();
+}
+
+/* The live copy in the VPN table, NULL if none. */
+static struct bgp_path_info *vpn_copy(void)
+{
+	struct bgp_path_info *found = NULL;
+	struct bgp_table *table;
+	struct bgp_rd_iter rds;
+
+	for (table = bgp_rd_first(&rds, base->rib[AFI_IP][SAFI_MPLS_VPN]); table;
+	     table = bgp_rd_next(&rds))
+		for (struct bgp_dest *dest = bgp_table_top(table); dest;
+		     dest = bgp_route_next(dest))
+			for (struct bgp_path_info *pi = bgp_dest_get_bgp_path_info(dest); pi;
+			     pi = pi->next)
+				if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+				    vpn_path_is_evpn_projection(pi))
+					found = pi;
+	/* the walk runs to its end, where it gives back what it holds */
+	return found;
+}
+
+static unsigned int green_copies(void)
+{
+	return table_copies(green->rib[AFI_IP][SAFI_UNICAST]);
+}
+
+/* The neighbor's route is a live path of the VPN table, and of GREEN, if wanted. */
+static void vpn_table_checks(const char *event, bool wanted)
+{
+	char name[160];
+
+	settle();
+	drain(green);
+	snprintfrr(name, sizeof(name), "%s: the copy in the VPN table", event);
+	check(name, vpn_copies() == (wanted ? 1 : 0));
+	snprintfrr(name, sizeof(name), "%s: the copy in the VRF", event);
+	check(name, green_copies() == (wanted ? 1 : 0));
+}
+
+/* The route is there first, then a VRF wants it, by each way a VRF begins to. */
+static void vpn_importer_cases(void)
+{
+	green_set(true);
+	receive(prefix_route(false));
+	vpn_table_checks("a VRF imports before the route comes", true);
+	green_set(false);
+	vpn_table_checks("the VRF stops", false);
+	green_set(true);
+	vpn_table_checks("the VRF imports again", true);
+	withdraw(prefix_route(false));
+	vpn_table_checks("the route is withdrawn", false);
+
+	green_set(false);
+	receive(prefix_route(false));
+	vpn_table_checks("no VRF imports the route that comes", false);
+	green_set(true);
+	vpn_table_checks("a VRF imports after the route came", true);
+	withdraw(prefix_route(false));
+
+	/* the instance is configured, the VRF of the kernel comes after the route */
+	green->vrf_id = VRF_UNKNOWN;
+	receive(prefix_route(false));
+	vpn_table_checks("the route comes while the VRF is not in the kernel", false);
+	green->vrf_id = GREEN_ID;
+	/* as bgp_vrf_enable() */
+	vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, base, green);
+	vpn_table_checks("the VRF comes in the kernel", true);
+	withdraw(prefix_route(false));
+}
+
+static void vpn_retain_cases(void)
+{
+	green_set(false);
+	receive(prefix_route(false));
+	given("no copy in the VPN table", !vpn_copies());
+	retain_set(true);
+	check("the VPN table keeps routes that nobody imports, after the route came",
+	      vpn_copies() == 1);
+	retain_set(false);
+	check("it keeps them no longer", !vpn_copies());
+	withdraw(prefix_route(false));
+
+	/* the default: whoever imports later finds the copy in the table */
+	retain_set(true);
+	receive(prefix_route(false));
+	check("it keeps the route that comes", vpn_copies() == 1 && !green_copies());
+	green_set(true);
+	vpn_table_checks("it keeps the route, and a VRF imports later", true);
+	withdraw(prefix_route(false));
+	green_set(false);
+}
+
+/* What the copy is while its route is there. */
+static void vpn_copy_cases(void)
+{
+	struct bgp_path_info *route;
+
+	green_set(true);
+	receive(prefix_route(false));
+	route = received(BGP_EVPN_IP_PREFIX_ROUTE);
+	given("a copy in the VPN table", route && vpn_copy());
+	given("nothing left to select", work_queue_empty(base->process_queue));
+	bgp_evpn_import_pass(route, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
+	check("the route is asked again and is the same: nothing to select in the VPN table",
+	      work_queue_empty(base->process_queue));
+	settle();
+	withdraw(prefix_route(false));
+	green_set(false);
+}
+
+static void vpn_table_cases(void)
+{
+	vrf_get(GREEN_ID, "GREEN");
+	has_green = true;
+	bd_import_set("");
+	green = bgp_lookup_by_vrf_id(GREEN_ID);
+	given("the VRF GREEN", !!green);
+	retain_set(false);
+	vpn_importer_cases();
+	vpn_retain_cases();
+	vpn_copy_cases();
+	has_green = false;
+	bd_import_set("");
+	vrf_ends("GREEN");
+}
+
+/*
+ * The EVPN instance is OLD. bgpd has a default instance and GREEN imports from the
+ * VPN, or neither: the model takes no import without the instance of the VPN table.
+ */
+static void underlay_committed(bool with_default)
+{
+	static const char tree[] =
+		"{\"frr-services:services\":{\"domain\":[{"
+		"\"name\":\"dc\",\"underlay-vrf\":\"OLD\",\"transport\":{\"vxlan\":{"
+		"}}}]},\"frr-vrf:vrf\":[%s{"
+		"\"name\":\"OLD\",\"linux-vrf\":\"OLD\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+		"\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{"
+		"\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{"
+		"\"admin-state\":\"enable\"}}}]}}%s%s]}";
+	char json[2048];
+
+	snprintfrr(json, sizeof(json), tree,
+		   with_default ? "{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
+				  "\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\"}},"
+				: "",
+		   green_begin, with_default ? green_import : "}}");
+	if (model_committed(json))
+		return;
+	printf("refused: %s\n", model_refusal());
+	exit(2);
+}
+
+/* The neighbor is one of bgp, and its session is as start() has it. */
+static void session_there(struct bgp *bgp)
+{
+	union sockunion su;
+
+	str2sockunion("192.0.2.2", &su);
+	from = peer_lookup(bgp, &su);
+	given("the neighbor", !!from);
+	from->connection->status = Established;
+	from->connection->curr = stream_new(BGP_MAX_PACKET_SIZE);
+	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 1;
+	SET_FLAG(from->cap, PEER_CAP_AS4_RCV);
+	SET_FLAG(from->cap, PEER_CAP_AS4_ADV);
+}
+
+/*
+ * The VPN table is the default instance's. A node whose EVPN runs in another VRF
+ * can get its default instance after the routes, with the VRF that imports. The
+ * VPN table keeps every route, as by default. Last: the model is another one.
+ */
+static void late_default_case(void)
+{
+	const int sock = bgp_zclient->sock;
+
+	settle();
+	from->connection->status = Idle;
+	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
+	/* without zebra no route waits for its withdrawal there, as in stop() */
+	bgp_zclient->sock = -1;
+	given("nothing is committed", model_committed(NULL));
+	bgp_zclient->sock = sock;
+	base = red = old = NULL;
+	vrf_get(GREEN_ID, "GREEN");
+	underlay_committed(false);
+	old = base = bgp_lookup_by_vrf_id(OLD_ID);
+	red = green = bgp_lookup_by_vrf_id(GREEN_ID);
+	given("the instances, and no default one", base && green && !bgp_get_default());
+	session_there(old);
+	receive(prefix_route(false));
+	given("the route", !!received(BGP_EVPN_IP_PREFIX_ROUTE));
+
+	underlay_committed(true);
+	base = bgp_get_default();
+	given("the default instance", !!base);
+	drain(base);
+	vpn_table_checks("the default instance comes after the route", true);
+	/* the same with the route behind it */
+	withdraw(prefix_route(false));
+	receive(prefix_route(false));
+	vpn_table_checks("the route comes after the default instance", true);
+	withdraw(prefix_route(false));
+	drain(base);
+	base = old;
 }
 
 static struct bgp_evpn_rt_config *other_import(void)
@@ -1780,6 +2034,7 @@ static void stop(void)
 	model_committed(NULL);
 	vrf_ends("RED");
 	vrf_ends("OLD");
+	vrf_ends("GREEN");
 	zclient_free(bgp_zclient);
 	bgp_zclient = NULL;
 }
@@ -1796,11 +2051,13 @@ int main(int argc, char **argv)
 	bare_route_cases(true);
 	host_cases();
 	prefix_cases();
+	vpn_table_cases();
 	target_cases();
 	commit_cases();
 	site_cases();
 	old_instance_cases();
 	order_cases();
+	late_default_case();
 
 	stop();
 	printf("end.\n");

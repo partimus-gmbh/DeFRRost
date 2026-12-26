@@ -59,6 +59,27 @@ for what in (
     "it is withdrawn without the encapsulation",
 ):
     TestBgpEvpnImportChanges.okfail("%s:" % what)
+for event in (
+    "a VRF imports before the route comes",
+    "the VRF stops",
+    "the VRF imports again",
+    "the route is withdrawn",
+    "no VRF imports the route that comes",
+    "a VRF imports after the route came",
+    "the route comes while the VRF is not in the kernel",
+    "the VRF comes in the kernel",
+):
+    for what in ("the copy in the VPN table", "the copy in the VRF"):
+        TestBgpEvpnImportChanges.okfail("%s: %s:" % (event, what))
+for what in (
+    "the VPN table keeps routes that nobody imports, after the route came",
+    "it keeps them no longer",
+    "it keeps the route that comes",
+    "it keeps the route, and a VRF imports later: the copy in the VPN table",
+    "it keeps the route, and a VRF imports later: the copy in the VRF",
+    "the route is asked again and is the same: nothing to select in the VPN table",
+):
+    TestBgpEvpnImportChanges.okfail("%s:" % what)
 for change in (
     "another import route target of the tenant",
     "the tenant's import route target back",
@@ -99,4 +120,10 @@ TestBgpEvpnImportChanges.okfail("the long order taken back:")
 TestBgpEvpnImportChanges.okfail("the neighbor restarts:")
 TestBgpEvpnImportChanges.okfail("its routes are back as they were:")
 TestBgpEvpnImportChanges.okfail("no copy is left:")
+for event in (
+    "the default instance comes after the route",
+    "the route comes after the default instance",
+):
+    for what in ("the copy in the VPN table", "the copy in the VRF"):
+        TestBgpEvpnImportChanges.okfail("%s: %s:" % (event, what))
 TestBgpEvpnImportChanges.onesimple("end.")
