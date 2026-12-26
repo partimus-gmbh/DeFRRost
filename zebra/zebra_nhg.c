@@ -4115,7 +4115,6 @@ static void nhg_fib_set_state(struct nhg_hash_entry *nhe, const struct nhg_fib_s
 /* Send the entry as it is now and remember what the request named. */
 static void nhg_fib_send(struct nhg_hash_entry *nhe)
 {
-	static uint64_t last_request;
 	struct nhg_fib_member members[MULTIPATH_NUM];
 	uint16_t count = nhg_fib_members_now(nhe, members);
 	const struct nhg_fib last = nhe->fib;
@@ -4144,7 +4143,7 @@ static void nhg_fib_send(struct nhg_hash_entry *nhe)
 		memcpy(nhe->fib.members, members, count * sizeof(members[0]));
 	}
 	nhe->fib.count = count;
-	nhe->fib.request = ++last_request;
+	nhe->fib.request = zebra_router_get_next_sequence();
 
 	ret = dplane_nexthop_add(nhe);
 	if (ret != ZEBRA_DPLANE_REQUEST_QUEUED) {
@@ -4254,15 +4253,14 @@ static void nhg_keep_as_sent(struct nhg_hash_entry *nhe)
 
 /*
  * The member of a request for a group that the kernel took: it is in use, unless the
- * kernel lost it since. One that was sent after the group had lost its device in
- * between.
+ * kernel lost it since.
  */
 static void nhg_kept_has(struct nhg_kept *kept, uint32_t id, uint64_t request)
 {
 	const struct nhg_hash_entry *single = zebra_nhg_lookup_id(id);
 	struct nexthop *nexthop;
 
-	if (!single || single->fib.request >= request || nhg_dropped_by_kernel(id))
+	if (!single || single->fib.lost_at > request || nhg_dropped_by_kernel(id))
 		return;
 	for (ALL_NEXTHOPS(kept->nhg, nexthop))
 		if (nexthop_same_no_weight(nexthop, single->nhg.nexthop))
