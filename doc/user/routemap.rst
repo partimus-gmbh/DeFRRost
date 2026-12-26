@@ -248,11 +248,11 @@ exist and a prefix list without an entry match nothing.
    The number is a range from (1-16777215). It only matches VXLAN routes of
    type-1 (EAD), type-2 (MAC/IP Advertisement) and type-5 (IP Prefix), and
    matches if any of their MPLS Label fields carries the VNI, so on type-2
-   routes both the L2VNI (MPLS Label1) and the L3VNI (MPLS Label2). Other
-   routes are ignored by this match rather than not matched: a route-map
-   entry whose matches all ignore a route is skipped, and if every entry
-   skips it, the route is permitted. The conditions below match a single
-   label field.
+   routes both the L2VNI (MPLS Label1) and the L3VNI (MPLS Label2). It does
+   not match a route outside of EVPN. Other EVPN routes are ignored by this
+   match rather than not matched: a route-map entry whose matches all ignore
+   a route is skipped, and if every entry skips it, the route is permitted.
+   The conditions below match a single label field.
 
 ``frr-bgp-route-map:evpn-l2vni``
    Matches the L2VNI, the MPLS Label1 field of a type-2 route. Only VXLAN
