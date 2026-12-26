@@ -599,12 +599,50 @@ uint8_t zevpn_dp_index_of(const struct zevpn_dp_indexes *indexes, const struct i
 	return 0;
 }
 
+static bool es_has_peer(const struct zevpn_dp_es *es, const struct ipaddr *vtep)
+{
+	for (unsigned int i = 0; i < es_peers(es); i++)
+		if (ipaddr_is_same(&es->role.peers[i], vtep))
+			return true;
+	return false;
+}
+
 static bool vtep_is_peer(const struct zevpn_dp_facts *facts, const struct ipaddr *vtep)
 {
 	for (unsigned int i = 0; i < facts->es_count; i++)
-		for (unsigned int j = 0; j < es_peers(&facts->ess[i]); j++)
-			if (ipaddr_is_same(&facts->ess[i].role.peers[j], vtep))
-				return true;
+		if (es_has_peer(&facts->ess[i], vtep))
+			return true;
+	return false;
+}
+
+/*
+ * A peer that is not in the list is none: bgpd is there and has said who forwards, and
+ * the list holds all. When bgpd ends its peers go too, and none of them said so.
+ */
+static bool es_tells_peers(const struct zevpn_dp_es *es)
+{
+	return !es->closed && es->role.reason == ZEVPN_ROLE_ELECTED &&
+	       !zevpn_role_too_many_peers(&es->role);
+}
+
+/* What was heard is of this segment, at this device. */
+static bool heard_of_es(const struct zevpn_dp_heard *heard, const struct zevpn_dp_facts *facts,
+			const struct zevpn_dp_es *es)
+{
+	const struct zevpn_dp_dev *dev = facts_dev(facts, heard->ifindex);
+
+	return es && es->port == heard->ifindex && dev && dev->record == heard->record &&
+	       !memcmp(&es->esi, &heard->esi, sizeof(es->esi));
+}
+
+static bool heard_find(const struct zevpn_dp_loop *loop, const struct zevpn_dp_facts *facts,
+		       const struct zevpn_dp_es *es, const struct ipaddr *vtep)
+{
+	const struct zevpn_dp_heard *heard;
+
+	darr_foreach_p (loop->heard, heard)
+		if (heard_of_es(heard, facts, es) && ipaddr_is_same(&heard->vtep, vtep))
+			return true;
 	return false;
 }
 
@@ -1743,6 +1781,22 @@ static enum dp_fate drop_fate(const struct dp_ctx *ctx, const struct dp_port *po
 		       : DP_STOPS;
 }
 
+/*
+ * The drop is for one peer, and that one was heard of in this run and has left the
+ * segment. No other filter is for one alone: a peer's marker serves each segment of the
+ * bridge, the jump leads to every drop, and any peer can be why all is dropped.
+ */
+static bool peer_left(const struct dp_ctx *ctx, ifindex_t ifindex, const struct zebra_tc_seen *seen)
+{
+	const struct zevpn_dp_es *es = facts_es(ctx->view->facts, ifindex);
+	const struct ipaddr *vtep = &ctx->view->indexes->idx[seen->id.index].vtep;
+
+	if (seen->id.row != ZEBRA_TC_ROW_BIAS_DROP || vtep_none(vtep) || !es ||
+	    !es_active(ctx, es) || !es_tells_peers(es) || es_has_peer(es, vtep))
+		return false;
+	return heard_find(ctx->view->loop, ctx->view->facts, es, vtep);
+}
+
 static enum dp_fate seen_fate(const struct dp_ctx *ctx, const struct zebra_tc_look *look,
 			      const struct zebra_tc_seen *seen, ifindex_t *who)
 {
@@ -1772,7 +1826,7 @@ static enum dp_fate seen_fate(const struct dp_ctx *ctx, const struct zebra_tc_lo
 		return DP_GOES;
 	if (unknown)
 		return DP_NOT_KNOWN;
-	if (!ctx->view->loop->start_over)
+	if (!ctx->view->loop->start_over && !peer_left(ctx, look->ifindex, seen))
 		return DP_START;
 	return path_needed(ctx, dev, &seen->id) ? DP_STOPS : DP_GOES;
 }
@@ -2428,6 +2482,7 @@ void zevpn_dp_loop_fini(struct zevpn_dp_loop *loop)
 	darr_free(loop->sent);
 	darr_free(loop->rows);
 	darr_free(loop->waits);
+	darr_free(loop->heard);
 }
 
 static struct zevpn_dp_loop_dev *loop_dev_get(struct zevpn_dp_loop *loop, ifindex_t ifindex)
@@ -2708,12 +2763,50 @@ static void loop_rows(struct zevpn_dp_loop *loop, const struct zevpn_dp_plan *pl
 		darr_push(loop->waits, *wait);
 }
 
+/*
+ * The peers of the segments, for as long as the start lasts. Where bgpd does not say who
+ * they are any more what was heard before counts no longer.
+ */
+static void loop_heard(struct zevpn_dp_loop *loop, const struct zevpn_dp_facts *facts)
+{
+	unsigned int left = 0;
+
+	if (loop->start_over) {
+		darr_free(loop->heard);
+		return;
+	}
+	for (unsigned int i = 0; i < darr_len(loop->heard); i++) {
+		const struct zevpn_dp_es *es = facts_es(facts, loop->heard[i].ifindex);
+
+		if (heard_of_es(&loop->heard[i], facts, es) && es_tells_peers(es))
+			loop->heard[left++] = loop->heard[i];
+	}
+	darr_setlen(loop->heard, left);
+	for (unsigned int i = 0; i < facts->es_count; i++) {
+		const struct zevpn_dp_es *es = &facts->ess[i];
+		const struct zevpn_dp_dev *dev = es->port_known ? facts_dev(facts, es->port) : NULL;
+
+		for (unsigned int p = 0; dev && es_tells_peers(es) && p < es_peers(es); p++) {
+			const struct zevpn_dp_heard heard = {
+				.ifindex = es->port,
+				.record = dev->record,
+				.esi = es->esi,
+				.vtep = es->role.peers[p],
+			};
+
+			if (!heard_find(loop, facts, es, &heard.vtep))
+				darr_push(loop->heard, heard);
+		}
+	}
+}
+
 static void loop_decided(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_event *event,
 			 int64_t now)
 {
 	loop_tries(loop, event, now);
 	loop_sent(loop, event);
 	loop_rows(loop, event->plan);
+	loop_heard(loop, event->facts);
 	loop->write_due = event->plan->held_until;
 	loop->index_due = event->index_due;
 	loop->counted = IFINDEX_INTERNAL;

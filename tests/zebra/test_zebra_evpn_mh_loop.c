@@ -1001,6 +1001,7 @@ static void sys_copy(struct sys *to, const struct sys *from)
 	DARR_COPY(struct zevpn_dp_sent, to->loop.sent, from->loop.sent);
 	DARR_COPY(struct zevpn_dp_row, to->loop.rows, from->loop.rows);
 	DARR_COPY(struct zevpn_dp_wait, to->loop.waits, from->loop.waits);
+	DARR_COPY(struct zevpn_dp_heard, to->loop.heard, from->loop.heard);
 	DARR_COPY(struct zevpn_dp_evidence_dev, to->evidence.devs, from->evidence.devs);
 	if (to->last)
 		to->last->refs++;

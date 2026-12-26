@@ -420,6 +420,14 @@ struct zevpn_dp_wait {
 	struct ipaddr peer;
 };
 
+/* A peer of the port's segment, told by bgpd in this run of zebra. It can have gone since. */
+struct zevpn_dp_heard {
+	ifindex_t ifindex;
+	int64_t record;
+	esi_t esi;
+	struct ipaddr vtep;
+};
+
 /* What is written behind a pass. */
 struct zevpn_dp_plan {
 	/* a darr in the order they go out, at most one write for a key */
@@ -559,8 +567,14 @@ struct zevpn_dp_loop {
 	int64_t write_due;
 	int64_t index_due;
 
-	/* the start: filters nobody wants yet are kept until it is over */
+	/*
+	 * The start: filters nobody wants yet are kept until it is over, for a peer that
+	 * is still to be heard of. The drop by index is for one peer alone: it goes when
+	 * that one was heard of and has left the segment.
+	 */
 	bool start_over;
+	/* a darr, of the start alone. In doubt a peer is not in it, and its drop stays */
+	struct zevpn_dp_heard *heard;
 	int64_t configured_since;
 	bool echoed;
 	bool queue_drained;
