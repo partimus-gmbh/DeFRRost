@@ -1385,20 +1385,19 @@ static void bgp_zebra_gateway_source(const struct prefix *p, safi_t safi, const 
  * The next hop of a path through a gateway: this address in the tenant, which
  * zebra resolves, and nothing else of the path. True: api_nh has it.
  */
-static bool bgp_zebra_gateway_hop(const struct bgp *bgp, const struct bgp_path_info *pi,
-				  struct zapi_nexthop *api_nh)
+static bool bgp_zebra_gateway_hop(const struct bgp_path_info *pi, struct zapi_nexthop *api_nh)
 {
-	const struct ipaddr *gateway = bgp_path_evpn_gateway(pi);
+	struct bgp_evpn_gateway gateway;
 
-	if (!gateway)
+	if (!bgp_path_evpn_gateway(pi, &gateway))
 		return false;
-	api_nh->vrf_id = bgp->vrf_id;
-	if (IS_IPADDR_V6(gateway)) {
+	api_nh->vrf_id = gateway.tenant->vrf_id;
+	if (IS_IPADDR_V6(gateway.address)) {
 		api_nh->type = NEXTHOP_TYPE_IPV6;
-		api_nh->gate.ipv6 = gateway->ipaddr_v6;
+		api_nh->gate.ipv6 = gateway.address->ipaddr_v6;
 	} else {
 		api_nh->type = NEXTHOP_TYPE_IPV4;
-		api_nh->gate.ipv4 = gateway->ipaddr_v4;
+		api_nh->gate.ipv4 = gateway.address->ipaddr_v4;
 	}
 	return true;
 }
@@ -1501,7 +1500,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 
 		zapi_nexthop_init(api_nh);
 
-		gateway = bgp_zebra_gateway_hop(bgp, mpinfo, api_nh);
+		gateway = bgp_zebra_gateway_hop(mpinfo, api_nh);
 		/*
 		 * the color of this path, which steers it, not the best path's.
 		 * A policy goes to an endpoint of the underlay, no gateway is one

@@ -888,6 +888,45 @@ static void derive_rd_rt_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_evpn_derive_auto_rt_export(bgp, vpn);
 }
 
+bool bgp_path_evpn_gateway(const struct bgp_path_info *pi, struct bgp_evpn_gateway *gateway)
+{
+	const struct bgp_path_info_extra_vrfleak *copy;
+
+	*gateway = (struct bgp_evpn_gateway){};
+	if (!is_route_nexthop_evpn_gateway_ip(pi) ||
+	    ipaddr_is_zero(&bgp_attr_get_evpn_overlay(pi->attr)->gw_ip))
+		return false;
+	copy = pi->extra->vrfleak;
+	gateway->address = &bgp_attr_get_evpn_overlay(pi->attr)->gw_ip;
+	/* a copy of a VRF's path has that VRF, an import from the EVPN table none */
+	gateway->tenant = copy->bgp_orig ? copy->bgp_orig : bgp_dest_table(pi->net)->bgp;
+	return true;
+}
+
+/*
+ * The gateway is the next hop of the prefix in the VRF, and the only one: no address
+ * of the VTEP stays in any of the fields, nor the link that one was on.
+ */
+static void evpn_attr_gateway(struct attr *attr, const struct ipaddr *gateway)
+{
+	memset(&attr->mp_nexthop_global, 0, sizeof(attr->mp_nexthop_global));
+	memset(&attr->mp_nexthop_local, 0, sizeof(attr->mp_nexthop_local));
+	attr->mp_nexthop_global_in.s_addr = INADDR_ANY;
+	attr->mp_nexthop_len = 0;
+	attr->nh_ifindex = attr->nh_lla_ifindex = IFINDEX_INTERNAL;
+	UNSET_FLAG(attr->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL);
+
+	if (IS_IPADDR_V6(gateway)) {
+		attr->nexthop.s_addr = INADDR_ANY;
+		bgp_attr_unset(attr, BGP_ATTR_NEXT_HOP);
+		attr->mp_nexthop_global = gateway->ipaddr_v6;
+		attr->mp_nexthop_len = IPV6_MAX_BYTELEN;
+	} else {
+		attr->nexthop = gateway->ipaddr_v4;
+		bgp_attr_set(attr, BGP_ATTR_NEXT_HOP);
+	}
+}
+
 /*
  * Convert nexthop (remote VTEP IP) into an IPv6 address.
  */
@@ -4214,11 +4253,6 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 	bre = bgp_attr_get_evpn_overlay(&attr);
 	gateway_ip = evpn_vrf_import_overlay(&attr) == EVPN_VRF_IMPORT_OVERLAY_GATEWAY;
 	if (gateway_ip) {
-		/*
-		 * If gateway IP overlay index is specified in the NLRI of
-		 * EVPN RT-5, this gateway IP should be used as the nexthop
-		 * for the prefix in the VRF
-		 */
 		if (bgp_debug_zebra(NULL)) {
 			zlog_debug("Install gateway IP %s as nexthop for prefix %pFX in vrf %s",
 				   inet_ntop(pp->family, &bre->gw_ip, buf1,
@@ -4226,17 +4260,7 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 				   pp, vrf_id_to_name(bgp_vrf->vrf_id));
 		}
 
-		if (afi == AFI_IP6) {
-			memcpy(&attr.mp_nexthop_global, &bre->gw_ip.ipaddr_v6,
-			       sizeof(struct in6_addr));
-			attr.mp_nexthop_len = IPV6_MAX_BYTELEN;
-		} else {
-			attr.nexthop = bre->gw_ip.ipaddr_v4;
-			bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
-			/* the VTEP can be an IPv6 address, the gateway is none then */
-			memset(&attr.mp_nexthop_global, 0, sizeof(attr.mp_nexthop_global));
-			attr.mp_nexthop_len = 0;
-		}
+		evpn_attr_gateway(&attr, &bre->gw_ip);
 	} else {
 		if (afi == AFI_IP) {
 			if (!BGP_ATTR_MP_NEXTHOP_LEN_IP6(&attr)) {
