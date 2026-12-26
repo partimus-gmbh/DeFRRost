@@ -29,6 +29,17 @@ struct nh_grp {
 
 PREDECL_RBTREE_UNIQ(nhg_connected_tree);
 PREDECL_RBTREE_UNIQ(nhg_named);
+PREDECL_DLIST(nhg_keepers);
+
+/* What the kernel has of a group beside the members of the entry */
+struct nhg_kept {
+	struct nexthop_group nhg;
+	/* the last of them went, and the group was not told yet */
+	bool gone;
+	/* the entries of those members, each with a reference of these */
+	uint16_t count;
+	uint32_t id[];
+};
 
 /*
  * Hashtables containing nhg entries is in `zebra_router`.
@@ -74,6 +85,16 @@ struct nhg_hash_entry {
 
 	/* The last request to the dataplane, what INSTALLED is said of. */
 	struct nhg_fib fib;
+
+	/*
+	 * The members the kernel forwards by, while it did not take those of nhg
+	 * or refused them. NULL: those of nhg, as far as zebra knows. They change
+	 * by what the kernel says of them alone: it took a request behind them, or
+	 * it dropped a device of theirs, whose member is not active then.
+	 */
+	struct nhg_kept *kept;
+	/* in the list of those that have some */
+	struct nhg_keepers_item keepers_item;
 
 	/* Dependency trees for other entries.
 	 * For instance a group with two
@@ -206,6 +227,12 @@ struct nhg_hash_entry {
  * that tells them (zebra_nhg_told()).
  */
 #define NEXTHOP_GROUP_TELLS (1 << 14)
+
+/*
+ * The kernel has a route by this group that zebra let go of: it refused the one
+ * that was to take its place. The kernel drops the route with the group.
+ */
+#define NEXTHOP_GROUP_KEEPS_ROUTE (1 << 15)
 };
 
 /* Upper 4 bits of the NHG are reserved for indicating the NHG type */
@@ -291,6 +318,17 @@ struct nhg_ctx {
  */
 void zebra_nhg_enable_kernel_nexthops(bool set);
 bool zebra_nhg_kernel_nexthops_enabled(void);
+
+/*
+ * The kernel keeps a route by the group id that zebra has none for. For who tracks
+ * a next hop it ends with the group: zebra deletes the object then, and where routes
+ * have their next hops themselves it knows no more by which devices this one goes.
+ */
+extern void zebra_nhg_route_kept(uint32_t id);
+/* That route is there still */
+extern bool zebra_nhg_keeps_route(uint32_t id);
+/* What the kernel forwards by it now, NULL where the route has its next hops itself */
+extern const struct nexthop_group *zebra_nhg_route_goes_by(uint32_t id);
 
 /* Global control for zebra to only use proto-owned nexthops */
 void zebra_nhg_set_proto_nexthops_only(bool set);
@@ -421,6 +459,20 @@ bool nexthop_leaf(const struct nexthop *nh, struct ipaddr *vtep_ip);
  * something to decide again (NEXTHOP_GROUP_TELLS).
  */
 bool zebra_nhg_evpn_look(vrf_id_t tenant);
+
+/* The device is gone, down or without a carrier: its nexthops leave the kept members */
+extern void zebra_nhg_kept_lose_device(const struct interface *ifp);
+/*
+ * Behind that, once the members of the groups know it too: the kernel drops a group
+ * with its last member, and the routes by it, also one that waits for others.
+ */
+extern void zebra_nhg_kept_gone(void);
+
+/* The members by which the kernel forwards what goes by the entry */
+static inline const struct nexthop_group *zebra_nhg_forwards(const struct nhg_hash_entry *nhe)
+{
+	return nhe->kept ? &nhe->kept->nhg : &nhe->nhg;
+}
 
 /* The walk over the routes told those on each group with NEXTHOP_GROUP_TELLS */
 void zebra_nhg_told(void);

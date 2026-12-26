@@ -282,9 +282,11 @@ draws both. The address part is encoded in the following way:
 
 
 ``ZEBRA_NEXTHOP_UPDATE`` message carries, after the prefix it answers and the
-route that resolves it, a header of ten bytes: the registration's flags, its
-lifetime id and the producer (the RIB, the policy up, the policy's
-fallback). The rest is encoded as follows:
+route that resolves it, a header of fifteen bytes: the registration's flags, its
+lifetime id, the producer (the RIB, the policy up, the policy's fallback), the
+number of the answer and whether its route may lead to an EVPN gateway. The
+number is another one when the route or its next hops are, also where a route-map
+keeps the difference from the client. The rest is encoded as follows:
 
 ::
 
