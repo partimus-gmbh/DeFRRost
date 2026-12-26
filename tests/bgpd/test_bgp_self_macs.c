@@ -5,7 +5,8 @@
  *
  * - a MAC is there from its first interface to its last, and the imports are
  *   told of these two alone;
- * - an interface has one MAC: with a new one it gives the old one up;
+ * - an interface has one MAC: with a new one it gives the old one up, and its
+ *   end takes the one it had, whatever MAC the message of the end has;
  * - an interface that comes, changes its MAC or goes is found by its name, not
  *   by a walk over the MACs of all others.
  *
@@ -126,8 +127,11 @@ static void who_has_which(void)
 	comes("b", 5);
 	check("two that part: the last to leave takes the MAC with it",
 	      there(4) && there(5) && !there(3) && hears("4 3-gone 5"));
-	goes("a", 5);
-	check("an interface goes with a MAC it does not have", there(4) && there(5) && hears(""));
+	goes("a", 6);
+	check("one goes with a MAC that nobody heard of: the one it had ends with it",
+	      !there(4) && there(5) && !there(6) && hears("4-gone"));
+	comes("a", 4);
+	check("and it comes again", there(4) && hears("4"));
 	goes("nobody", 4);
 	check("one goes that never came", there(4) && hears(""));
 	goes("a", 4);
