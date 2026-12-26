@@ -16,6 +16,9 @@
  * says nothing about the others then. And what is no MAC/IP route, or one of a
  * default gateway, is used beside them.
  *
+ * Last the copies of two tenants meet behind a leak: their numbers are not
+ * compared.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -77,6 +80,8 @@ struct leaf {
 	uint8_t flags;
 	/* the neighbor that sent it */
 	uint8_t neighbor;
+	/* the tenant that imports it, where the copies are behind a leak */
+	uint8_t tenant;
 };
 
 static struct attr *leaf_attr(const struct leaf *leaf, unsigned int i, bool llgr)
@@ -199,7 +204,8 @@ static void fabric_start(struct fabric *f, const struct leaf *leaves, unsigned i
 					     BGP_ROUTE_NORMAL, leaf_attr(&leaves[i], i, false),
 					     NULL, 0);
 		f->routes[1][i] =
-			source_add(bgp_node_get(tenants[0]->rib[AFI_IP][SAFI_UNICAST], &host),
+			source_add(bgp_node_get(tenants[leaves[i].tenant]->rib[AFI_IP][SAFI_UNICAST],
+						&host),
 				   peer, BGP_ROUTE_IMPORTED, leaf_attr(&leaves[i], i, false),
 				   f->routes[0][i], BGP_COPY_EVPN_IMPORT);
 		f->routes[2][i] = source_add(rd_dest(AFI_IP, SAFI_MPLS_VPN, &host, i),
@@ -444,6 +450,26 @@ static void changes_case(void)
 	end("a route changes its number", level_names[0]);
 }
 
+/* Behind a leak the copies of two tenants meet: each has its own newest one. */
+static void tenants_case(void)
+{
+	static const struct leaf leaves[] = {
+		{ .mac = 1, .number = 1 },
+		{ .mac = 1, .number = 5 },
+		{ .mac = 1, .number = 2, .tenant = 1 },
+	};
+	struct fabric f;
+
+	fabric_start(&f, leaves, array_size(leaves));
+	for (unsigned int level = 1; level < LEVELS; level++) {
+		for (unsigned int i = 0; i < array_size(leaves); i++)
+			come(&f, level, i);
+		check("two tenants", selected(&f, level), 6);
+		end("two tenants are not compared", level_names[level]);
+	}
+	fabric_end(&f);
+}
+
 int main(void)
 {
 	static const char *const tree[] = {
@@ -516,6 +542,7 @@ int main(void)
 	every_order("an IP prefix route is not judged", others, array_size(others));
 	unusable_cases();
 	changes_case();
+	tenants_case();
 
 	for (unsigned int i = 0; i < 2; i++) {
 		session(reflector[i], false);
