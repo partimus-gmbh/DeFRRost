@@ -47,21 +47,54 @@ enum rmap_walk_next {
  * with one exception: a route without an IP prefix passes when every entry
  * ignores it (RMAP_NOOP).
  */
-extern void rmap_walk_start(struct rmap_walk *walk, uint8_t family);
+static inline void rmap_walk_start(struct rmap_walk *walk, uint8_t family)
+{
+	walk->ret = family == AF_INET || family == AF_INET6 ? RMAP_DENYMATCH : RMAP_PERMITMATCH;
+}
 
 /* An entry of type was asked and gave answer. Only RMAP_MATCH is a match. */
-extern enum rmap_walk_next rmap_walk_asked(struct rmap_walk *walk, enum route_map_type type,
-					   enum route_map_cmd_result_t answer);
+static inline enum rmap_walk_next rmap_walk_asked(struct rmap_walk *walk, enum route_map_type type,
+						  enum route_map_cmd_result_t answer)
+{
+	if (answer == RMAP_NOOP)
+		return RMAP_WALK_ON;
+	if (answer != RMAP_MATCH) {
+		walk->ret = RMAP_DENYMATCH;
+		return RMAP_WALK_ON;
+	}
+	if (type == RMAP_PERMIT)
+		return RMAP_WALK_RUN;
+	walk->ret = RMAP_DENYMATCH;
+	return RMAP_WALK_END;
+}
 
 /* Entries were left out: each would have said RMAP_NOMATCH. */
-extern void rmap_walk_left_out(struct rmap_walk *walk);
+static inline void rmap_walk_left_out(struct rmap_walk *walk)
+{
+	(void)rmap_walk_asked(walk, RMAP_PERMIT, RMAP_NOMATCH);
+}
 
 /*
  * The sets of an entry ran, and the map it calls gave called
  * (RMAP_PERMITMATCH where it calls none).
  */
-extern enum rmap_walk_next rmap_walk_ran(struct rmap_walk *walk, route_map_end_t exitpolicy,
-					 route_map_result_t called);
+static inline enum rmap_walk_next rmap_walk_ran(struct rmap_walk *walk, route_map_end_t exitpolicy,
+						route_map_result_t called)
+{
+	walk->ret = called;
+	if (called == RMAP_DENYMATCH)
+		return RMAP_WALK_END;
+
+	switch (exitpolicy) {
+	case RMAP_EXIT:
+		return RMAP_WALK_END;
+	case RMAP_NEXT:
+		return RMAP_WALK_ON;
+	case RMAP_GOTO:
+		return RMAP_WALK_GOTO;
+	}
+	return RMAP_WALK_END;
+}
 
 struct rmap_index_entries;
 

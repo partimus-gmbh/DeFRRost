@@ -14,49 +14,6 @@
 
 DEFINE_MTYPE_STATIC(LIB, ROUTE_MAP_PFX_INDEX, "Route map prefix index");
 
-void rmap_walk_start(struct rmap_walk *walk, uint8_t family)
-{
-	walk->ret = family == AF_INET || family == AF_INET6 ? RMAP_DENYMATCH : RMAP_PERMITMATCH;
-}
-
-enum rmap_walk_next rmap_walk_asked(struct rmap_walk *walk, enum route_map_type type,
-				    enum route_map_cmd_result_t answer)
-{
-	if (answer == RMAP_NOOP)
-		return RMAP_WALK_ON;
-	if (answer != RMAP_MATCH) {
-		walk->ret = RMAP_DENYMATCH;
-		return RMAP_WALK_ON;
-	}
-	if (type == RMAP_PERMIT)
-		return RMAP_WALK_RUN;
-	walk->ret = RMAP_DENYMATCH;
-	return RMAP_WALK_END;
-}
-
-void rmap_walk_left_out(struct rmap_walk *walk)
-{
-	(void)rmap_walk_asked(walk, RMAP_PERMIT, RMAP_NOMATCH);
-}
-
-enum rmap_walk_next rmap_walk_ran(struct rmap_walk *walk, route_map_end_t exitpolicy,
-				  route_map_result_t called)
-{
-	walk->ret = called;
-	if (called == RMAP_DENYMATCH)
-		return RMAP_WALK_END;
-
-	switch (exitpolicy) {
-	case RMAP_EXIT:
-		return RMAP_WALK_END;
-	case RMAP_NEXT:
-		return RMAP_WALK_ON;
-	case RMAP_GOTO:
-		return RMAP_WALK_GOTO;
-	}
-	return RMAP_WALK_END;
-}
-
 /* Entries of one map in the order of their sequences, each once. */
 struct rmap_index_entries {
 	unsigned int count;
