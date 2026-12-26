@@ -13,6 +13,8 @@ class TestZclientInventory(frrtest.TestMultiOut):
 for line in (
     "what the next zebra does not name ends at its marks",
     "an address with another peer is another address",
+    "every link behind every other, another zebra",
+    "every link behind every other, one session",
     "every world behind every other",
     "the same with every name configured",
     "an inventory that breaks off anywhere between two worlds",

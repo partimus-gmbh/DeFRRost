@@ -3542,6 +3542,8 @@ static int zclient_interface_add(ZAPI_CALLBACK_ARGS)
 	char ifname_tmp[IFNAMSIZ + 1] = {};
 	struct stream *s = zclient->ibuf;
 	struct vrf *vrf;
+	uint32_t told;
+	bool was;
 
 	/* Read interface name. */
 	STREAM_GET(ifname_tmp, s, IFNAMSIZ);
@@ -3561,11 +3563,24 @@ static int zclient_interface_add(ZAPI_CALLBACK_ARGS)
 			       stream_getl_from(s, stream_get_getp(s)));
 
 	ifp = if_get_by_name(ifname_tmp, vrf_id, vrf->name);
+	told = ifp->zapi_session;
+	was = if_is_operative(ifp);
 	ifp->zapi_session = zapi_session;
 
 	zebra_interface_if_set_value(s, ifp);
 
+	/* in the order of a zebra that runs: the add, then what became of the link */
 	if_new_via_zapi(ifp);
+	switch (zapi_told_link(told, was, if_is_operative(ifp))) {
+	case ZAPI_LINK_SAME:
+		break;
+	case ZAPI_LINK_UP:
+		if_up_via_zapi(ifp);
+		break;
+	case ZAPI_LINK_DOWN:
+		if_down_via_zapi(ifp);
+		break;
+	}
 
 	return 0;
 stream_failure:

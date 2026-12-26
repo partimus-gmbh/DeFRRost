@@ -79,7 +79,8 @@ static void hears_add(struct client *c, int arg)
 	must(c->vrf[now.in], "an interface in a VRF the client does not have");
 	must(!c->has, "an interface is new twice");
 	c->has = true;
-	c->link = now.link;
+	/* protodown is in the add once zebra has all of the device's first message */
+	c->link = now.settled ? usable() : now.link;
 	c->up = false;
 }
 
@@ -110,9 +111,9 @@ static void hears_up(struct client *c, int arg)
 	memcpy(c->counts, c->address, sizeof(c->counts));
 }
 
-static void hears_down(struct client *c, int link)
+static void hears_down(struct client *c, int arg)
 {
-	c->link = link;
+	c->link = false;
 	c->up = false;
 	memset(c->counts, 0, sizeof(c->counts));
 }
@@ -120,7 +121,7 @@ static void hears_down(struct client *c, int link)
 static void hears_gone(struct client *c, int arg)
 {
 	must(c->has, "the end of an interface the client does not have");
-	hears_down(c, false);
+	hears_down(c, 0);
 	c->has = false;
 }
 
@@ -180,6 +181,8 @@ static void tell(enum zif_tell_event event, bool settled)
 	}
 	if (steps & ZIF_SAY_UP)
 		everyone(hears_up, 0);
+	if (steps & ZIF_SAY_DOWN)
+		everyone(hears_down, 0);
 	if (steps & ZIF_GIVE_ADDRESSES)
 		for (int a = 0; a < NADDRS; a++)
 			if (now.real[a])
@@ -203,7 +206,7 @@ static void link_up(void)
 static void link_down(void)
 {
 	if (now.told)
-		everyone(hears_down, now.link);
+		everyone(hears_down, 0);
 	take_addresses();
 }
 
@@ -381,7 +384,7 @@ static const char *broken(void)
 			return "a client has the interface while its VRF is up";
 		if (!now.settled)
 			continue;
-		if (c->has && c->up != usable())
+		if (c->has && (c->up != usable() || c->link != usable()))
 			return "a client knows whether the interface can be used";
 		for (int a = 0; a < NADDRS; a++) {
 			if (c->address[a] != now.told_address[a])
@@ -392,8 +395,8 @@ static const char *broken(void)
 				return "a client has every address that can be used";
 			if (in_vrf && usable() && c->counts[a] != c->address[a])
 				return "a client counts the addresses it has";
-			if (!usable() && c->counts[a] && !now.link)
-				return "a client counts none of a link that is down";
+			if (!usable() && c->counts[a])
+				return "a client counts none of a link that cannot be used";
 		}
 	}
 	for (int a = 0; a < NADDRS; a++)
@@ -483,7 +486,8 @@ static int every_answer(void)
 			.link_up = f & 8,
 			.protodown = f & 16,
 		};
-		unsigned int give = ZIF_SAY_ADD | ZIF_SAY_UP | ZIF_GIVE_ADDRESSES | ZIF_GIVE_ROUTES;
+		unsigned int give = ZIF_SAY_ADD | ZIF_SAY_UP | ZIF_SAY_DOWN | ZIF_GIVE_ADDRESSES |
+				    ZIF_GIVE_ROUTES;
 		unsigned int take = ZIF_TAKE_ADDRESSES | ZIF_SAY_GONE;
 
 		for (unsigned int ev = ZIF_TELL_JOINS; ev <= ZIF_TELL_LEAVES; ev++) {
@@ -497,6 +501,9 @@ static int every_answer(void)
 			bad += !(steps & ZIF_SAY_ADD) != !(steps & ZIF_GIVE_ADDRESSES);
 			bad += !(steps & ZIF_SAY_UP) != !(steps & ZIF_GIVE_ROUTES);
 			bad += (steps & ZIF_SAY_UP) && (facts.protodown || !facts.link_up);
+			/* down behind an add that said up */
+			bad += (steps & ZIF_SAY_DOWN) &&
+			       (ev != ZIF_TELL_SETTLED || !facts.protodown || !facts.link_up);
 			bad += !!(steps & (leaves ? give : take));
 		}
 	}

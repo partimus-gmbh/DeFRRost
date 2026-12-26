@@ -58,6 +58,8 @@ enum zif_tell_step {
 	ZIF_GIVE_ADDRESSES = 1 << 4,
 	/* the routes of its addresses */
 	ZIF_GIVE_ROUTES = 1 << 5,
+	/* the add went out before it was known that the device is held protodown */
+	ZIF_SAY_DOWN = 1 << 6,
 };
 
 /* The steps of the event, of enum zif_tell_step. */

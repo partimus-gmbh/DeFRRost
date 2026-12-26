@@ -85,7 +85,9 @@ struct zclient *static_zclient;
 /* Interface addition message from zebra. */
 static int static_ifp_create(struct interface *ifp)
 {
-	static_ifindex_update(ifp, true);
+	/* also an add that comes again, behind a down */
+	if (if_is_operative(ifp))
+		static_ifindex_update(ifp, true);
 
 	return 0;
 }

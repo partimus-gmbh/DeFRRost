@@ -17,6 +17,11 @@
  * to be the world too, and nothing may end that is in both worlds.
  *
  * An address with another peer is another address, behind another zebra as in one session.
+ *
+ * An interface that stays has another link behind an add: from each state of a link to each
+ * other one, by the flags, held protodown, link detection and PTM, behind another zebra and
+ * in one session, in its VRF and moved. The daemon hears one up or one down, and none when
+ * nothing changes, and what it has made of the hooks is what lib says of the interface.
  */
 
 #include <zebra.h>
@@ -80,7 +85,13 @@ static int peer = -1;
 
 /* What the daemon knows by its hooks and handlers, by name. */
 static struct device known[N_NAMES];
+/* it went down as one that ends, still up by what lib has of it */
 static bool went_down[N_NAMES];
+/* by the hooks alone */
+static bool link_up[N_NAMES];
+static unsigned int n_up, n_down;
+/* zebra says the state again: the daemon hears what it has */
+static bool says_again;
 /* in both worlds: must not end */
 static struct device stays[N_NAMES];
 static unsigned long n_ended, n_addresses_ended;
@@ -159,8 +170,26 @@ static int daemon_if_real(struct interface *ifp)
 			fail("two interfaces of a VRF with one index");
 	now.has = known[i].has;
 	now.peer = known[i].peer;
+	/* a new one comes with its state, one that is known has the state it had */
+	if (!known[i].there)
+		link_up[i] = if_is_operative(ifp);
 	known[i] = now;
 	went_down[i] = false;
+	return 0;
+}
+
+static int daemon_if_up(struct interface *ifp)
+{
+	int i = name_index(ifp->name);
+
+	n_up++;
+	if (!known[i].there)
+		fail("an interface the daemon does not have goes up");
+	if (!if_is_operative(ifp))
+		fail("an interface goes up and is not");
+	if (link_up[i] && !says_again)
+		fail("an interface that is up goes up");
+	link_up[i] = true;
 	return 0;
 }
 
@@ -170,9 +199,11 @@ static int daemon_if_down(struct interface *ifp)
 
 	if (!known[i].there)
 		fail("an interface the daemon does not have goes down");
-	if (!if_is_operative(ifp))
+	if (!link_up[i] && !says_again)
 		fail("an interface that is down goes down");
-	went_down[i] = true;
+	n_down++;
+	link_up[i] = false;
+	went_down[i] = if_is_operative(ifp);
 	return 0;
 }
 
@@ -185,7 +216,7 @@ static int daemon_if_unreal(struct interface *ifp)
 		fail("an interface ends twice");
 	if (known[i].has)
 		fail("an interface ends in front of its addresses");
-	if (if_is_operative(ifp) != went_down[i])
+	if (link_up[i])
 		fail("an interface that is up ends without going down");
 	if (stays[i].there)
 		fail("an interface ends that zebra still has");
@@ -297,25 +328,48 @@ static void send_mark(uint16_t command)
 	send_message(s);
 }
 
-static void send_interface(const struct device *device)
+/* What zebra says of a link. */
+struct link {
+	uint64_t flags;
+	bool held, detects;
+	bool ptm, ptm_ok;
+};
+
+static bool link_operative(const struct link *link)
+{
+	if (link->held || !(link->flags & IFF_UP))
+		return false;
+	return !link->detects || (link->flags == UP_FLAGS && (!link->ptm || link->ptm_ok));
+}
+
+static void send_state(uint16_t command, const struct device *device, const struct link *link)
 {
 	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
 	char ifname[IFNAMSIZ] = {};
 
 	strlcpy(ifname, names[device->name], sizeof(ifname));
-	zclient_create_header(s, ZEBRA_INTERFACE_ADD, device->vrf_id);
+	zclient_create_header(s, command, device->vrf_id);
 	stream_put(s, ifname, IFNAMSIZ);
 	stream_putl(s, device->ifindex);
-	stream_putc(s, ZEBRA_INTERFACE_ACTIVE | ZEBRA_INTERFACE_LINKDETECTION);
-	stream_putq(s, device->up ? UP_FLAGS : IFF_UP);
-	stream_putc(s, 0); /* PTM is off, no status */
-	stream_putc(s, 0);
+	stream_putc(s, ZEBRA_INTERFACE_ACTIVE |
+			       (link->detects ? ZEBRA_INTERFACE_LINKDETECTION : 0) |
+			       (link->held ? ZEBRA_INTERFACE_HELD_DOWN : 0));
+	stream_putq(s, link->flags);
+	stream_putc(s, link->ptm);
+	stream_putc(s, link->ptm_ok);
 	/* metric, speed, txqlen, MTU twice, bandwidth, lower device, kind, link type */
 	for (int i = 0; i < 9; i++)
 		stream_putl(s, 0);
 	stream_putl(s, 0); /* no hardware address */
 	stream_putc(s, 0); /* no link parameters */
 	send_message(s);
+}
+
+static void send_interface(const struct device *device)
+{
+	const struct link link = { .flags = device->up ? UP_FLAGS : IFF_UP, .detects = true };
+
+	send_state(ZEBRA_INTERFACE_ADD, device, &link);
 }
 
 static void send_address(const struct device *device, int a)
@@ -495,6 +549,8 @@ static void check_world(const struct world *world)
 		if (!same_place(&known[device->name], device) ||
 		    known[device->name].has != device->has)
 			fail("the daemon does not have an interface as told");
+		if (if_is_operative(ifp) != device->up || link_up[device->name] != device->up)
+			fail("the daemon does not have the link as told");
 	}
 	if (n != n_there)
 		fail("the client has an interface that zebra does not have");
@@ -619,6 +675,85 @@ static bool another_peer(void)
 	return ok;
 }
 
+/* The state of a link by its number, false behind the last one. */
+static bool link_state(int n, struct link *link)
+{
+	static const uint64_t flags[] = { UP_FLAGS, IFF_UP, 0 };
+
+	link->flags = flags[n % 3];
+	n /= 3;
+	link->held = n & 1;
+	link->detects = !(n & 2);
+	n /= 4;
+	link->ptm = n > 0;
+	link->ptm_ok = n > 1;
+	return n < 3;
+}
+
+/* How an interface that zebra tells with the one link is told with the other one. */
+static bool link_changes(const struct link *before, const struct link *after, bool new_session,
+			 bool moved)
+{
+	struct device device = { .there = true, .ifindex = 5 };
+	bool was = link_operative(before), is = link_operative(after);
+	const struct link *links[] = { before, after };
+
+	ok = true;
+	client_starts(false);
+	for (int i = 0; i < 2; i++) {
+		if (i == 0 || new_session) {
+			if (i)
+				client_loses();
+			client_connects();
+			send_vrf_add(VRF_DEFAULT_NAME, VRF_DEFAULT);
+			send_vrf_add(RED, RED_ID);
+			send_mark(ZEBRA_VRF_INVENTORY_DONE);
+		}
+		device.vrf_id = i && moved ? RED_ID : VRF_DEFAULT;
+		n_up = n_down = 0;
+		send_state(ZEBRA_INTERFACE_ADD, &device, links[i]);
+		if (link_up[0] != link_operative(links[i]))
+			fail("the daemon does not have the link of the add");
+		if (i == 0 && n_up + n_down)
+			fail("a new interface goes up or down");
+		if (i && !moved && (n_up != (!was && is) || n_down != (was && !is)))
+			fail("not one up or down for one change");
+		if (i == 0 || new_session)
+			send_mark(ZEBRA_INTERFACE_INVENTORY_DONE);
+	}
+	n_up = n_down = 0;
+	send_state(ZEBRA_INTERFACE_ADD, &device, after);
+	if (n_up + n_down)
+		fail("an interface goes up or down for the same link");
+	says_again = true;
+	for (int i = 0; i < 2; i++)
+		send_state(is ? ZEBRA_INTERFACE_UP : ZEBRA_INTERFACE_DOWN, &device, after);
+	says_again = false;
+	if (link_up[0] != is)
+		fail("the daemon does not have the link that is said again");
+	client_goes();
+	if (!ok)
+		printf("  flags %llx%s%s PTM %d/%d, then flags %llx%s%s PTM %d/%d%s%s\n",
+		       (unsigned long long)before->flags, before->held ? " held" : "",
+		       before->detects ? "" : " no detection", before->ptm, before->ptm_ok,
+		       (unsigned long long)after->flags, after->held ? " held" : "",
+		       after->detects ? "" : " no detection", after->ptm, after->ptm_ok,
+		       new_session ? ", another zebra" : "", moved ? ", moved" : "");
+	return ok;
+}
+
+static bool every_link(bool new_session)
+{
+	struct link before, after;
+	bool good = true;
+
+	for (int i = 0; link_state(i, &before); i++)
+		for (int j = 0; link_state(j, &after); j++)
+			for (int moved = 0; moved < 2; moved++)
+				good &= link_changes(&before, &after, new_session, moved);
+	return good;
+}
+
 static void add_worlds(bool red, const struct device *first)
 {
 	struct world world = { .red = red, .devices = { *first } };
@@ -652,6 +787,8 @@ static void list_worlds(void)
 		device = (struct device){ .there = true, .ifindex = 5, .up = true, .has = 1 };
 		for (device.peer = 1; device.peer < (int)array_size(peers); device.peer++)
 			add_worlds(red, &device);
+		device = (struct device){ .there = true, .ifindex = 5, .has = 1 };
+		add_worlds(red, &device);
 	}
 }
 
@@ -703,12 +840,15 @@ int main(int argc, char **argv)
 	master = event_master_create(NULL);
 	vrf_init(NULL, NULL, daemon_vrf_disable, NULL);
 	hook_register_prio(if_real, 0, daemon_if_real);
+	hook_register_prio(if_up, 0, daemon_if_up);
 	hook_register_prio(if_down, 0, daemon_if_down);
 	hook_register_prio(if_unreal, 0, daemon_if_unreal);
 	list_worlds();
 
 	result("what the next zebra does not name ends at its marks", ends_at_the_marks());
 	result("an address with another peer is another address", another_peer());
+	result("every link behind every other, another zebra", every_link(true));
+	result("every link behind every other, one session", every_link(false));
 	n_ended = 0;
 	result("every world behind every other", every_two_worlds(false) && n_ended > 0);
 	result("the same with every name configured", every_two_worlds(true));
