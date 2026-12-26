@@ -12,7 +12,8 @@
  *   for BGP. The setting reaches the import whether the next hop has one way
  *   or several.
  * - A route that a graceful restart kept goes when its next hop is lost, and
- *   what was made of it goes too: its BGP-LS prefix.
+ *   what was made of it goes too: its BGP-LS prefix. So it does when dampening
+ *   keeps a withdrawn route as history.
  * - An import map that writes the IGP metric into the route is run again
  *   when that metric changes.
  *
@@ -37,6 +38,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_label.h"
@@ -408,6 +410,36 @@ static void kept_link_state_case(void)
 	end();
 }
 
+/* a route that dampening suppresses when the distribution starts, and is withdrawn then */
+static void damped_link_state_case(void)
+{
+	const struct bgp_path_info *pi;
+	unsigned int before;
+
+	begin("the BGP-LS prefix of a withdrawn route that dampening keeps");
+	/* what a commit that switches the distribution on does */
+	bgp_ls_export_bgp_topology(def);
+	before = ls_routes();
+	bgp_damp_enable(def, AFI_IP, SAFI_UNICAST, 15 * 60, 750, 900, 60 * 60);
+	sent(EXTERNAL, OTHER, false);
+	answer(true, WAY_X, 0);
+	withdrawn(EXTERNAL, OTHER, false);
+	check("the prefix goes with the first withdrawal", ls_routes() == before);
+	sent(EXTERNAL, OTHER, false);
+	pi = path_in(def, OTHER);
+	check("the route is suppressed", pi && CHECK_FLAG(pi->flags, BGP_PATH_DAMPED) &&
+						 !CHECK_FLAG(pi->flags, BGP_PATH_HISTORY));
+	bgp_ls_export_bgp_topology(def);
+	check("the distribution takes it all the same", ls_routes() == before + 1);
+	withdrawn(EXTERNAL, OTHER, false);
+	pi = path_in(def, OTHER);
+	check("the withdrawn route is history", pi && CHECK_FLAG(pi->flags, BGP_PATH_HISTORY));
+	check("its prefix in BGP-LS is not there", ls_routes() == before);
+	bgp_damp_disable(def, AFI_IP, SAFI_UNICAST);
+	settle();
+	end();
+}
+
 /* ------------------------------------------------------------------ */
 /* the metric in an import map                                        */
 /* ------------------------------------------------------------------ */
@@ -447,6 +479,10 @@ static void import_map_case(bool aigp, const char *name)
 	answer(false, WAY_X | LABELLED, 20);
 	check("the map wrote the new metric into the first", written(ROUTE, aigp) == 20);
 	check("and into the second", written(OTHER, aigp) == 20);
+	answer(false, 0, 0);
+	answer(false, WAY_X | LABELLED, 20);
+	check("the metric is there again with the next hop",
+	      import_valid() && written(ROUTE, aigp) == 20);
 	withdrawn(INTERNAL, ROUTE, true);
 	withdrawn(INTERNAL, OTHER, true);
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
@@ -466,6 +502,7 @@ int main(void)
 	mpls_forwarding_case(WAY_X | WAY_Y,
 			     "MPLS forwarding on an interface of a next hop with two ways");
 	kept_link_state_case();
+	damped_link_state_case();
 	import_map_case(false, "the IGP metric that an import map writes as the MED");
 	import_map_case(true, "the IGP metric that an import map writes as the AIGP metric");
 

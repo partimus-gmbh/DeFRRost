@@ -14,6 +14,7 @@ CASES = [
     "MPLS forwarding on the interface of a next hop with one way",
     "MPLS forwarding on an interface of a next hop with two ways",
     "the BGP-LS prefix of a kept route whose next hop is lost",
+    "the BGP-LS prefix of a withdrawn route that dampening keeps",
     "the IGP metric that an import map writes as the MED",
     "the IGP metric that an import map writes as the AIGP metric",
 ]
