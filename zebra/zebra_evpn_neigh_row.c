@@ -293,6 +293,19 @@ static bool host_answers(const struct zneigh_facts *facts, const struct zneigh_r
 	       facts->active && mac_same(&row->mac, &facts->mac);
 }
 
+/*
+ * The kernel still asks for the host of its own row, and nobody has said here that
+ * the address is a host's: the question can be zebra's, of op_unmark(). A read of
+ * the table shows the row like that, or a message when another program changes it.
+ */
+static bool still_asked(const struct zneigh_facts *facts, const struct zneigh_row *row)
+{
+	if (!CHECK_FLAG(row->state, NUD_PROBE))
+		return false;
+	return facts->kind == ZNEIGH_KIND_NONE ||
+	       (facts->kind == ZNEIGH_KIND_REMOTE && mac_same(&row->mac, &facts->mac));
+}
+
 enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
 			     const struct zneigh_obj *obj)
 {
@@ -303,6 +316,9 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 	case ZNEIGH_NOBODYS:
 		return ZNEIGH_NEWS_GONE;
 	case ZNEIGH_HOSTS:
+		/* the answer is told, and so is the end of the row without one */
+		if (!facts->segments && still_asked(facts, row))
+			return ZNEIGH_NEWS_NONE;
 		return (!facts->segments && !facts->claimed) || host_answers(facts, row)
 			       ? ZNEIGH_NEWS_ANSWERED
 			       : ZNEIGH_NEWS_NOT_ACTIVE;
