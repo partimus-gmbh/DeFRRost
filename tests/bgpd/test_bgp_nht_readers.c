@@ -15,7 +15,8 @@
  *   what was made of it goes too: its BGP-LS prefix. So it does when dampening
  *   keeps a withdrawn route as history.
  * - An import map that writes the IGP metric into the route is run again
- *   when that metric changes.
+ *   when that metric changes, also because a setting moves the route to
+ *   another entry of its next hop.
  *
  * The process is a model bgpd without zebra (test_bgp_model_process.h) with
  * the stand-ins of test_bgp_nht_paths.h. Routes come through bgp_update(),
@@ -489,6 +490,77 @@ static void import_map_case(bool aigp, const char *name)
 	end();
 }
 
+/* a route of EXTERNAL needs a connected next hop, or not: it goes to the other entry of HOP */
+static void connected_check(bool on)
+{
+	struct event at = { .arg = def, .master = bm->master, .yield = ULONG_MAX };
+	struct peer *peer = neighbor(EXTERNAL);
+	void (*look)(struct event *event);
+
+	COND_FLAG(peer->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK, !on);
+	bgp_nht_input_changed(def, peer, BGP_NHT_INPUT_CONNECTED);
+	assert(def->t_nht_inputs);
+	look = def->t_nht_inputs->func;
+	event_cancel(&def->t_nht_inputs);
+	look(&at);
+	settle();
+}
+
+/*
+ * A setting of the neighbor moves its route to another entry of the next hop:
+ * the import has the metric there, as that of a route that comes now.
+ */
+static void import_map_move_case(void)
+{
+	struct route_map *map = route_map_get("RED-MOVE");
+	struct route_map_index *permit = route_map_index_get(map, RMAP_PERMIT, 10);
+
+	assert(route_map_add_set(permit, "metric", "igp") == RMAP_COMPILE_SUCCESS);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
+	/* the internal neighbor's route keeps the entry of any route */
+	sent(INTERNAL, OTHER, true);
+	answer(false, WAY_X | LABELLED, 20);
+	sent(EXTERNAL, ROUTE, true);
+	answer(true, WAY_X | LABELLED, 10);
+
+	begin("an import map that reads the metric, the route moves to an entry with an answer");
+	check("each has its metric", written(ROUTE, false) == 10 && written(OTHER, false) == 20);
+	connected_check(false);
+	check("the map wrote the metric there", import_valid() && written(ROUTE, false) == 20);
+	end();
+
+	begin("an import map that reads the metric, the route moves to an entry without an answer");
+	connected_check(true);
+	answer(true, WAY_X | LABELLED, 0);
+	check("the map wrote the metric 0", import_valid() && written(ROUTE, false) == 0);
+	answer(true, WAY_X | LABELLED, 10);
+	check("and the next one", import_valid() && written(ROUTE, false) == 10);
+	end();
+
+	begin("an import map that reads the metric, the route moves out of a lost next hop");
+	answer(true, 0, 0);
+	check("the import is not valid", !import_valid());
+	connected_check(false);
+	check("the map wrote the metric there", import_valid() && written(ROUTE, false) == 20);
+	end();
+
+	begin("an import map that reads the metric, the route moves to a lost next hop");
+	connected_check(true);
+	answer(true, WAY_X | LABELLED, 10);
+	answer(false, 0, 0);
+	connected_check(false);
+	check("the import is not valid", !import_valid());
+	answer(false, WAY_X | LABELLED, 30);
+	check("the map wrote the metric of the answer",
+	      import_valid() && written(ROUTE, false) == 30);
+	end();
+
+	connected_check(true);
+	withdrawn(EXTERNAL, ROUTE, true);
+	withdrawn(INTERNAL, OTHER, true);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+}
+
 int main(void)
 {
 	model_process_startup();
@@ -505,6 +577,7 @@ int main(void)
 	damped_link_state_case();
 	import_map_case(false, "the IGP metric that an import map writes as the MED");
 	import_map_case(true, "the IGP metric that an import map writes as the AIGP metric");
+	import_map_move_case();
 
 	session(INTERNAL, false);
 	session(EXTERNAL, false);
