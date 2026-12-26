@@ -189,6 +189,21 @@ extern uint32_t zapi_session_next(uint32_t session);
 /* Whether what a client has ends at the event. told: the session that told it last. */
 extern bool zapi_told_ends(enum zapi_told_event event, uint32_t told, uint32_t session);
 
+/* What an add of an interface says of its link, beside what the client has of it. */
+enum zapi_told_link {
+	ZAPI_LINK_SAME,
+	ZAPI_LINK_UP,
+	ZAPI_LINK_DOWN,
+};
+
+/*
+ * told: as above, of the interface before the add. was, is: if_is_operative() before and
+ * behind it. A zebra that runs says each change by a message of its own. One that comes
+ * back has the add alone, so a client makes the change of it, for an interface it has.
+ * One that is new to it comes with its state.
+ */
+extern enum zapi_told_link zapi_told_link(uint32_t told, bool was, bool is);
+
 #ifdef __cplusplus
 }
 #endif

@@ -255,3 +255,10 @@ bool zapi_told_ends(enum zapi_told_event event, uint32_t told, uint32_t session)
 	}
 	return false;
 }
+
+enum zapi_told_link zapi_told_link(uint32_t told, bool was, bool is)
+{
+	if (told == ZAPI_SESSION_NONE || was == is)
+		return ZAPI_LINK_SAME;
+	return is ? ZAPI_LINK_UP : ZAPI_LINK_DOWN;
+}
