@@ -89,8 +89,6 @@ struct bgp_path_nht_facts {
 	bool refused;
 	enum bgp_path_nht_source source;
 	bool source_valid;
-	/* its next hop is of another family than its source's */
-	bool other_family;
 	/* it is a unicast path with an MPLS label */
 	bool labeled;
 	enum bgp_path_nht_holds holds;

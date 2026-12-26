@@ -57,8 +57,6 @@ static struct bgp_path_nht_want bgp_path_nht_copy(const struct bgp_path_nht_fact
 	case BGP_PNHT_SOURCES:
 		break;
 	}
-	if (facts->other_family)
-		return invalid;
 	if (facts->no_link && facts->holds != BGP_PNHT_HOLDS_ADDRESS)
 		return bgp_path_nht_none(false, BGP_PNHT_BY_NEIGHBOR);
 	if (facts->untracked && facts->holds != BGP_PNHT_HOLDS_ADDRESS)

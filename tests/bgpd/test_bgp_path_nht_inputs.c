@@ -36,7 +36,7 @@
  * The functions alone
  */
 
-#define BITS 13
+#define BITS 12
 
 static struct bgp_path_nht_facts facts_of(unsigned int bits)
 {
@@ -50,10 +50,9 @@ static struct bgp_path_nht_facts facts_of(unsigned int bits)
 		.single_hop = bits & (1 << 6),
 		.refused = bits & (1 << 7),
 		.source_valid = bits & (1 << 8),
-		.other_family = bits & (1 << 9),
-		.labeled = bits & (1 << 10),
-		.entry_single_hop = bits & (1 << 11),
-		.no_link = bits & (1 << 12),
+		.labeled = bits & (1 << 9),
+		.entry_single_hop = bits & (1 << 10),
+		.no_link = bits & (1 << 11),
 	};
 }
 

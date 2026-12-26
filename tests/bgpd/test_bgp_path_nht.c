@@ -26,10 +26,9 @@ enum {
 	SINGLE = 1 << 6,
 	REFUSED = 1 << 7,
 	SOURCE_VALID = 1 << 8,
-	FOREIGN = 1 << 9,
-	LABELED = 1 << 10,
-	ENTRY_SINGLE = 1 << 11,
-	ALL_BITS = 1 << 12,
+	LABELED = 1 << 9,
+	ENTRY_SINGLE = 1 << 10,
+	ALL_BITS = 1 << 11,
 };
 
 #define BIT(value) (1U << (value))
@@ -76,8 +75,7 @@ static const struct {
 	  NEVER },
 	{ COPY, ANY, BIT(BGP_PNHT_SOURCE_AGGREGATE), ANY, 0, 0, BGP_PNHT_ASK_NONE, true, true,
 	  NEVER },
-	/* any other copy: another family, not tracked, its own next hop */
-	{ COPY, ANY, ANY, ANY, FOREIGN, FOREIGN, BGP_PNHT_ASK_NONE, true, false, NEVER },
+	/* any other copy: not tracked, its own next hop */
 	{ COPY, ANY, ANY, BIT(BGP_PNHT_HOLDS_NONE) | BIT(BGP_PNHT_HOLDS_OTHER), UNTRACKED,
 	  UNTRACKED, BGP_PNHT_ASK_NONE, true, true, NEVER },
 	{ COPY, ANY, ANY, ANY, ITSELF | CHECK, ITSELF | CHECK, BGP_PNHT_ASK_NONE, true, false,
@@ -144,7 +142,6 @@ static bool answers_are_the_table(struct bgp_path_nht_facts facts)
 		facts.single_hop = bits & SINGLE;
 		facts.refused = bits & REFUSED;
 		facts.source_valid = bits & SOURCE_VALID;
-		facts.other_family = bits & FOREIGN;
 		facts.labeled = bits & LABELED;
 		facts.entry_single_hop = bits & ENTRY_SINGLE;
 		want = bgp_path_nht_want(&facts);

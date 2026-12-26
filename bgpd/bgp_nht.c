@@ -987,10 +987,11 @@ static void bgp_path_nht_look(struct bgp_path_info *pi, struct bgp_path_nht_fact
 		return;
 	}
 
-	key->afi = bgp_nht_attr_afi(pi->attr);
+	/* the next hop of a copy is for others, and can be of another family than its source's */
+	key->afi = source && bgp_nht_copy_has_sid(pi, key->bgp, AFI_IP6)
+			   ? AFI_IP6
+			   : bgp_nht_attr_afi(source ? source->attr : pi->attr);
 	key->color = bgp_path_info_get_srte_color(pi);
-	facts->other_family = source && key->afi != bgp_nht_attr_afi(source->attr) &&
-			      !bgp_nht_copy_has_sid(pi, key->bgp, key->afi);
 	facts->untracked = !make_prefix(key->afi, pi, &key->p, key->bgp, source);
 	facts->own_next_hop = prefix_same(&key->p, p);
 	if (source && source->nexthop && source->nexthop->bgp == key->bgp) {

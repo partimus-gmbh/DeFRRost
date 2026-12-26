@@ -311,7 +311,9 @@ identity set-extcommunity-color {
   identity ipv6-nexthop-global {
     base frr-route-map:rmap-set-type;
     description
-      "Set IPv6 next-hop global address";
+      "Set IPv6 next-hop global address. In a map of a VRF's VPN
+       import or export it is told to neighbors alone: packets go
+       where the route goes that is imported or exported.";
   }
 
   identity ipv6-prefer-global {

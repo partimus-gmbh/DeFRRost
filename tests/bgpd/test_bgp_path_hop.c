@@ -330,13 +330,14 @@ static bool copy_valid(const struct world *w, const struct chain *c, const struc
 		.source_valid = source_valid(w),
 		.labeled = labeled,
 		.holds = BGP_PNHT_HOLDS_ADDRESS,
-		.other_family = fault == FAMILY_OF_THE_COPY && copy->is_v6 != c->source.is_v6,
 	};
 	const struct bgp_path_nht_want want = bgp_path_nht_want(&facts);
 	struct address asked = normal(attribute_hop(&c->source)), checked = asked;
 
 	if (want.ask == BGP_PNHT_ASK_NONE)
 		return want.valid;
+	if (fault == FAMILY_OF_THE_COPY && copy->is_v6 != c->source.is_v6)
+		return false;
 	if (want.ask == BGP_PNHT_ASK_NEXT_HOP)
 		return w->up;
 	if (fault == TRACKED_AS_TOLD)

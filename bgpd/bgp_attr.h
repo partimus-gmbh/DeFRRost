@@ -807,6 +807,22 @@ static inline uint64_t bgp_aigp_metric_add(uint64_t aigp, uint64_t value)
 	return aigp > UINT64_MAX - value ? UINT64_MAX : aigp + value;
 }
 
+/* what a route map says of a next hop, for the reader that comes behind it */
+#define BATTR_RMAP_OF_A_NEXT_HOP                                                                  \
+	(BATTR_RMAP_IPV4_NHOP_CHANGED | BATTR_RMAP_NEXTHOP_PEER_ADDRESS |                         \
+	 BATTR_RMAP_NEXTHOP_UNCHANGED | BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED |                     \
+	 BATTR_RMAP_IPV6_LL_NHOP_CHANGED | BATTR_RMAP_IPV6_PREFER_GLOBAL_CHANGED |                \
+	 BATTR_RMAP_VPNV4_NHOP_CHANGED | BATTR_RMAP_VPNV6_GLOBAL_NHOP_CHANGED)
+
+/*
+ * The next hop of attr is hop, an address without a link, and nothing is left of
+ * another one. family is that of the route's prefix: an IPv4 next hop of an IPv6
+ * route is written in its mapped form (RFC 4659, 3.2.1.2).
+ */
+extern void bgp_attr_next_hop_set(struct attr *attr, const struct prefix *hop, uint8_t family);
+/* The next hop of to is the one of from, every field of it. */
+extern void bgp_attr_next_hop_copy(struct attr *to, const struct attr *from);
+
 static inline void bgp_attr_set_med(struct attr *attr, uint32_t med)
 {
 	attr->med = med;

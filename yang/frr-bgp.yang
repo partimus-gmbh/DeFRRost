@@ -2221,20 +2221,30 @@ module frr-bgp {
       leaf export-route-map {
         type route-map-ref;
         description
-          "Applied to routes exported to the VPN table. Unset: none.";
+          "Applied to routes exported to the VPN table. A next hop that
+           it sets to an address is told to neighbors, as that of
+           export-next-hop, and does not say where packets go. Unset:
+           none.";
       }
       leaf import-route-map {
         type route-map-ref;
         description
           "Applied to routes imported from the VPN table or from other
-           instances (import-from-instance). Unset: none.";
+           instances (import-from-instance). A next hop that it sets to
+           an address is told to the neighbors of this instance, and
+           does not say where packets go. Without one they are told this
+           router. Unset: none.";
       }
       leaf export-next-hop {
         type inet:ip-address-no-zone;
         description
-          "Next hop of exported routes. Unset: this router's address
-           toward the VPN peers. A route whose own next hop is of the
-           other address family is not exported: its copy is not valid.";
+          "Next hop that neighbors are told for exported routes, of
+           either address family: an IPv4 one goes in its IPv4-mapped
+           form with an IPv6 prefix. It wins over one of
+           export-route-map. Unset: that one, else this router's address
+           toward the neighbor. It does not say where packets go: an
+           instance of this router that imports the route forwards by
+           the next hop of the route itself.";
       }
       leaf export-label {
         type union {
