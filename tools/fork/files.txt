@@ -728,6 +728,7 @@ tests/zebra/test_zebra_fpm_router_mac.c
 tests/zebra/test_zebra_gateway_answer.c
 tests/zebra/test_zebra_gr_record.c
 tests/zebra/test_zebra_gr_sweep.c
+tests/zebra/test_zebra_if_addr.c
 tests/zebra/test_zebra_if_told.c
 tests/zebra/test_zebra_l2_ports.c
 tests/zebra/test_zebra_l2_ports.h
