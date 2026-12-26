@@ -317,8 +317,9 @@ extern int if_subnet_add(struct interface *ifp, struct connected *ifc);
 extern int if_subnet_delete(struct interface *ifp, struct connected *ifc);
 extern void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id);
 /*
- * The kernel has a VRF device with the number, the name and the table. NULL if
- * no VRF can have the name.
+ * The kernel has a VRF device with the number, the name and the table. A known
+ * number with another name is the end of the VRF it was and the start of another
+ * one. NULL if no VRF can have the name.
  */
 extern struct vrf *zebra_vrf_device_told(vrf_id_t vrf_id, const char *name, uint32_t tableid);
 /* link_ifindex is IFINDEX_INTERNAL for a link in another network namespace */

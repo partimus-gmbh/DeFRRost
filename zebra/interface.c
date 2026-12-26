@@ -7,6 +7,7 @@
 #include <zebra.h>
 #include <linux/if.h>
 
+#include "darr.h"
 #include "if.h"
 #include "lib_errors.h"
 #include "vty.h"
@@ -821,13 +822,9 @@ void if_delete_update(struct interface **pifp)
 	}
 }
 
-/* VRF change for an interface */
-void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id)
+/* The interface leaves its VRF for vrf_id: what zebra has on it in the VRF, and its clients. */
+static void if_leave_vrf(struct interface *ifp, vrf_id_t vrf_id)
 {
-	vrf_id_t old_vrf_id;
-
-	old_vrf_id = ifp->vrf->vrf_id;
-
 	/* Uninstall connected routes. */
 	if_uninstall_connected(ifp);
 
@@ -840,10 +837,11 @@ void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id)
 	/* Send out notification on interface VRF change. */
 	/* This is to issue a DELETE, as appropriate. */
 	zebra_interface_vrf_update_del(ifp, vrf_id);
+}
 
-	if (if_is_vrf(ifp))
-		return;
-
+/* The other half: the interface is in the VRF of the number now. */
+static void if_join_vrf(struct interface *ifp, vrf_id_t vrf_id, vrf_id_t old_vrf_id)
+{
 	/* update VRF */
 	if_update_to_new_vrf(ifp, vrf_id);
 
@@ -857,6 +855,16 @@ void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id)
 
 	/* An SVI in another VRF no longer binds its bridge domain. */
 	zebra_evpn_adv_schedule_if(ifp);
+}
+
+/* VRF change for an interface */
+void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id)
+{
+	vrf_id_t old_vrf_id = ifp->vrf->vrf_id;
+
+	if_leave_vrf(ifp, vrf_id);
+	if (!if_is_vrf(ifp))
+		if_join_vrf(ifp, vrf_id, old_vrf_id);
 }
 
 static void ipv6_ll_address_to_mac(struct in6_addr *address, uint8_t *mac)
@@ -1769,16 +1777,77 @@ static void zebra_if_netconf_update_ctx(struct zebra_dplane_ctx *ctx,
 			(*linkdown_set ? "ON" : "OFF"));
 }
 
+/*
+ * The VRF device of vrf, which has another name or none, has the name now. What a
+ * VRF is, here, in every client and in the configuration, is what its name says:
+ * this is the end of the VRF of the old name and the start of the one of the new
+ * name, as with a deleted and a new device. The new one has the number and the table of the device, and its
+ * ports, of which the kernel says nothing more: they leave and join here. NULL if
+ * no VRF can have the name.
+ */
+static struct vrf *zebra_vrf_device_renamed(struct vrf *vrf, const char *name, uint32_t tableid)
+{
+	vrf_id_t vrf_id = vrf->vrf_id;
+	struct interface *ifp, **ports = NULL, **port;
+	struct vrf *old;
+
+	if (IS_ZEBRA_DEBUG_EVENT)
+		zlog_debug("VRF %s(%u) ends, its device is %s now", vrf->name, vrf_id, name);
+
+	/* lib keeps it without the number while it has an interface */
+	old = RB_EMPTY(if_name_head, &vrf->ifaces_by_name) ? NULL : vrf;
+	FOR_ALL_INTERFACES (vrf, ifp) {
+		/* one that is configured alone stays with the old name, unless it is the device's */
+		if (!CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE) && !strmatch(ifp->name, name))
+			continue;
+		*darr_append(ports) = ifp;
+	}
+
+	darr_foreach_p (ports, port)
+		if (CHECK_FLAG((*port)->status, ZEBRA_INTERFACE_ACTIVE))
+			if_leave_vrf(*port, VRF_UNKNOWN);
+	zebra_vrf_device_gone(vrf);
+	vrf_delete(vrf);
+
+	vrf = vrf_update(vrf_id, name);
+	if (vrf)
+		zebra_vrf_device_table(vrf, tableid);
+
+	darr_foreach_p (ports, port) {
+		ifp = *port;
+		if (!CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE)) {
+			if_update_to_new_vrf(ifp, vrf_id);
+			continue;
+		}
+		if_join_vrf(ifp, vrf_id, VRF_UNKNOWN);
+		if (if_is_operative(ifp))
+			if_install_connected(ifp);
+		zebra_if_usable_from_now(ifp);
+	}
+	darr_free(ports);
+
+	/* it has no port any more: gone, unless it is configured */
+	if (old)
+		vrf_delete(old);
+
+	return vrf;
+}
+
 struct vrf *zebra_vrf_device_told(vrf_id_t vrf_id, const char *name, uint32_t tableid)
 {
-	struct vrf *had = vrf_lookup_by_id(vrf_id), *vrf;
-	bool renamed = had && !strmatch(had->name, name);
+	struct vrf *had = vrf_lookup_by_id(vrf_id), *named = vrf_lookup_by_name(name), *vrf;
+	/* a port of it came before the device */
+	bool unnamed = had && !had->name[0];
+
+	/* also where the ports wait in a VRF without a name, and the one of the name is configured */
+	if (had && had != named && (!unnamed || named))
+		return zebra_vrf_device_renamed(had, name, tableid);
 
 	vrf = vrf_update(vrf_id, name);
 	if (!vrf)
 		return NULL;
-	if (renamed && vrf == had)
-		zebra_vrf_renamed(vrf);
+	if (unnamed && vrf == had)
+		zebra_vrf_named(vrf);
 
 	/*
 	 * This is the only place that we get the actual kernel table_id
