@@ -1269,6 +1269,106 @@ static void other_family_cases(void)
 	check("bgpd: a match of the other family is false, one with an empty list too", !wrong);
 }
 
+/*
+ * match evpn vni is false on a route outside of EVPN, also where the route
+ * was imported from EVPN with its VNI or its first octet reads as a route
+ * type. It ignores the EVPN routes that carry no VNI.
+ */
+static void vni_family_cases(void)
+{
+	static const struct {
+		const char *route;
+		bool vxlan;
+	} cases[] = {
+		{ "10.1.0.0/16", false },
+		{ "10.1.0.0/16", true },
+		{ "5.1.0.0/16", true },
+		{ "2001:db8::/32", true },
+	};
+	struct label_path lp;
+	unsigned int i;
+	bool ok = true;
+
+	for (i = 0; i < array_size(cases); i++) {
+		label_path_init(&lp, UNICAST);
+		if (cases[i].vxlan) {
+			lp.attr.encap_tunneltype = BGP_ENCAP_TYPE_VXLAN;
+			lp.labels.label[0] = label_coded(true, 20);
+		}
+		if (answer_about("evpn vni", "20", cases[i].route, false, &lp) != RMAP_NOMATCH) {
+			printf("   not false on %s, VXLAN %d\n", cases[i].route, cases[i].vxlan);
+			ok = false;
+		}
+	}
+	check("bgpd: match evpn vni is false on a route outside of EVPN", ok);
+
+	label_path_init(&lp, RT3_VXLAN);
+	ok = clause_answer("evpn vni", "20", &lp.prefix, &lp.path) == RMAP_NOOP;
+	((struct prefix_evpn *)&lp.prefix)->prefix.route_type = BGP_EVPN_ES_ROUTE;
+	ok &= clause_answer("evpn vni", "20", &lp.prefix, &lp.path) == RMAP_NOOP;
+	check("bgpd: match evpn vni ignores an EVPN route without a VNI", ok);
+}
+
+/*
+ * The same through a map: whether an entry takes a route that its prefix list
+ * has, and what is left where the VNI is all that each entry asks for.
+ */
+static void vni_map_cases(void)
+{
+	static const struct {
+		const char *name;
+		/* of the first entry. The second one is a permit */
+		enum route_map_type first;
+		bool listed;
+		/* the VNI of the second entry, NULL: it takes all routes, "": there is none */
+		const char *second;
+		route_map_result_t ipv4, type3;
+	} cases[] = {
+		{ "permit the list and VNI 100", RMAP_PERMIT, true, "", RMAP_DENYMATCH,
+		  RMAP_DENYMATCH },
+		{ "deny the list and VNI 100, permit", RMAP_DENY, true, NULL, RMAP_PERMITMATCH,
+		  RMAP_PERMITMATCH },
+		{ "permit VNI 100", RMAP_PERMIT, false, "", RMAP_DENYMATCH, RMAP_PERMITMATCH },
+		{ "permit VNI 100, permit VNI 200", RMAP_PERMIT, false, "200", RMAP_DENYMATCH,
+		  RMAP_PERMITMATCH },
+	};
+	struct route_map_index *entry;
+	struct route_map *map;
+	struct label_path lp;
+	unsigned int i;
+	bool four = true, three = true;
+
+	for (i = 0; i < array_size(cases); i++) {
+		map = route_map_get("VNI-MAP");
+		entry = route_map_index_get(map, cases[i].first, 10);
+		assert(!cases[i].listed ||
+		       route_map_add_match(entry, "ip address prefix-list", "FOUR",
+					   RMAP_EVENT_PLIST_ADDED) == RMAP_COMPILE_SUCCESS);
+		assert(route_map_add_match(entry, "evpn vni", "100", RMAP_EVENT_MATCH_ADDED) ==
+		       RMAP_COMPILE_SUCCESS);
+		if (!cases[i].second || *cases[i].second)
+			entry = route_map_index_get(map, RMAP_PERMIT, 20);
+		if (cases[i].second && *cases[i].second)
+			assert(route_map_add_match(entry, "evpn vni", cases[i].second,
+						   RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
+
+		label_path_init(&lp, UNICAST);
+		assert(str2prefix(FAMILY_ROUTE4, &lp.prefix));
+		if (route_map_apply(map, &lp.prefix, &lp.path) != cases[i].ipv4) {
+			printf("   %s: the wrong answer on an IPv4 route\n", cases[i].name);
+			four = false;
+		}
+		label_path_init(&lp, RT3_VXLAN);
+		if (route_map_apply(map, &lp.prefix, &lp.path) != cases[i].type3) {
+			printf("   %s: the wrong answer on a type 3 route\n", cases[i].name);
+			three = false;
+		}
+		route_map_delete(map);
+	}
+	check("bgpd: an entry with evpn vni does not take a route outside of EVPN", four);
+	check("bgpd: entries with evpn vni alone skip a type 3 route", three);
+}
+
 /* A match that has nothing to compare is false, no answer of its own. */
 static void nothing_to_compare_cases(void)
 {
@@ -1477,6 +1577,8 @@ int main(void)
 	vpn_map_reads_cases();
 	other_family_cases();
 	nothing_to_compare_cases();
+	vni_family_cases();
+	vni_map_cases();
 	alias_cases();
 	rd_cases();
 

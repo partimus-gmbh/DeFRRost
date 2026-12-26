@@ -936,6 +936,10 @@ route_match_vni(void *rule, const struct prefix *prefix, void *object)
 	struct bgp_path_info *path = NULL;
 	struct prefix_evpn *evp = (struct prefix_evpn *) prefix;
 
+	/* a route outside of EVPN has no VNI to compare */
+	if (prefix->family != AF_EVPN)
+		return RMAP_NOMATCH;
+
 	vni = *((vni_t *)rule);
 	path = (struct bgp_path_info *)object;
 
