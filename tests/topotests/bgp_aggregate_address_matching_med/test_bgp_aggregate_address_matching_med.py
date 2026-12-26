@@ -16,6 +16,7 @@ import sys
 import json
 import pytest
 import functools
+from lib import policy_model
 from lib.common_config import (
     step,
 )
@@ -93,27 +94,15 @@ def test_aggregate_address_matching_med():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "r2",
-                        "entry": [
-                            {
-                                "sequence": 20,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 300},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "r2",
+                policy_model.entry(
+                    20, actions=[policy_model.action("set-metric", 300)]
+                ),
+            )
+        ),
     )
 
     step("Check if 172.16.255.0/24 aggregated route was created and others suppressed")
@@ -138,27 +127,15 @@ def test_aggregate_address_matching_med():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "r2",
-                        "entry": [
-                            {
-                                "sequence": 20,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 400},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "r2",
+                policy_model.entry(
+                    20, actions=[policy_model.action("set-metric", 400)]
+                ),
+            )
+        ),
     )
     test_func = functools.partial(_bgp_converge)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=0.5)

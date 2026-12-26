@@ -22,6 +22,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import (
     edit_ok,
@@ -117,8 +118,7 @@ def test_bgp_route_map_match_source_protocol():
     edit_ok(
         tgen.gears["r1"],
         "delete",
-        "/frr-route-map:lib/route-map[name='r2']/entry[sequence='10']"
-        "/match-condition[condition='frr-bgp-route-map:source-protocol']",
+        policy_model.at_match("r2", 10, "source-protocol"),
     )
 
     tgen.gears["r1"].vtysh_cmd(
@@ -129,30 +129,17 @@ def test_bgp_route_map_match_source_protocol():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "r4",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-bgp-route-map:source-protocol",
-                                        "rmap-match-condition": {
-                                            "frr-bgp-route-map:source-protocol": "sharp"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "r4",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    matches=[policy_model.match("source-protocol", "sharp")],
+                ),
+            )
+        ),
     )
     edit_ok(
         tgen.gears["r1"],

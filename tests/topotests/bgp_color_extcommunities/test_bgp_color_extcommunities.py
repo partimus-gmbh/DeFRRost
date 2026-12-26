@@ -26,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import datastore, edit_ok
@@ -121,22 +122,16 @@ def test_bgp_color_extended_communities():
     ), "10.10.10.0/24 ext community is correctly not installed, but SHOULD be"
 
 
-POLICY = "/frr-bgp-policy:bgp-policy"
-MODULE = "frr-bgp-policy:bgp-policy"
+POLICY = policy_model.BGP_LISTS
+MODULE = policy_model.BGP_POLICY
 
 
 def color_list(name, co_bits, value):
-    return {
-        "name": name,
-        "type": "standard",
-        "entry": [
-            {
-                "sequence": 5,
-                "action": "permit",
-                "color": [{"co-bits": co_bits, "value": value}],
-            }
-        ],
-    }
+    return policy_model.community_list(
+        name,
+        policy_model.entry(5, "permit", color=[{"co-bits": co_bits, "value": value}]),
+        form="standard",
+    )
 
 
 def test_bgp_color_extcommunity_list_config_roundtrip():
@@ -152,14 +147,12 @@ def test_bgp_color_extcommunity_list_config_roundtrip():
         r1,
         "merge",
         POLICY,
-        {
-            MODULE: {
-                "extended-community-list": [
-                    color_list("COLOR1", 0, 100),
-                    color_list("COLOR2", 3, 55555),
-                ]
-            }
-        },
+        policy_model.bgp_lists(
+            extended_community=[
+                color_list("COLOR1", 0, 100),
+                color_list("COLOR2", 3, 55555),
+            ]
+        ),
     )
 
     def _held_line(name):
@@ -182,7 +175,7 @@ def test_bgp_color_extcommunity_list_config_roundtrip():
         got = [copy.deepcopy(lst) for lst in running if lst["name"] == name]
         assert len(got) == 1, "running data of {}: {}".format(name, running)
         got[0]["name"] = "RT_{}".format(name)
-        edit_ok(r1, "merge", POLICY, {MODULE: {"extended-community-list": got}})
+        edit_ok(r1, "merge", POLICY, policy_model.bgp_lists(extended_community=got))
         assert _held_line("RT_{}".format(name)) == _held_line(name)
 
 
@@ -209,11 +202,9 @@ def test_bgp_color_extcommunity_list_matches_its_color_only_bits():
             r2,
             "replace",
             POLICY,
-            {
-                MODULE: {
-                    "extended-community-list": [color_list("COLOR_IN", co_bits, 100)]
-                }
-            },
+            policy_model.bgp_lists(
+                extended_community=[color_list("COLOR_IN", co_bits, 100)]
+            ),
         )
         test_func = functools.partial(_r2_route_is, r2, there)
         _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)

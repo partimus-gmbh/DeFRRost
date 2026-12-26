@@ -20,6 +20,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import (
     edit_ok,
@@ -215,24 +216,16 @@ def test_bgp_addpath_paths_limit_filtered_paths():
         [
             (
                 "merge",
-                "/frr-bgp-policy:bgp-policy",
-                {
-                    "frr-bgp-policy:bgp-policy": {
-                        "as-path-list": [
-                            {
-                                "name": "r1-out",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "deny",
-                                        "regex": "^6500[56]$",
-                                    },
-                                    {"sequence": 10, "action": "permit", "regex": ".*"},
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.BGP_LISTS,
+                policy_model.bgp_lists(
+                    as_path=[
+                        policy_model.as_path_list(
+                            "r1-out",
+                            policy_model.entry(5, "deny", regex="^6500[56]$"),
+                            policy_model.entry(10, "permit", regex=".*"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
@@ -276,7 +269,7 @@ def test_bgp_addpath_paths_limit_filtered_paths():
                 "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/export-as-path-list",
                 None,
             ),
-            ("delete", "/frr-bgp-policy:bgp-policy/as-path-list[name='r1-out']", None),
+            ("delete", policy_model.at_as_path_list("r1-out"), None),
         ],
     )
 
@@ -395,24 +388,16 @@ def test_bgp_addpath_paths_limit_best_selected_filtered():
         [
             (
                 "merge",
-                "/frr-bgp-policy:bgp-policy",
-                {
-                    "frr-bgp-policy:bgp-policy": {
-                        "as-path-list": [
-                            {
-                                "name": "r1-out",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "deny",
-                                        "regex": "^65005$",
-                                    },
-                                    {"sequence": 10, "action": "permit", "regex": ".*"},
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.BGP_LISTS,
+                policy_model.bgp_lists(
+                    as_path=[
+                        policy_model.as_path_list(
+                            "r1-out",
+                            policy_model.entry(5, "deny", regex="^65005$"),
+                            policy_model.entry(10, "permit", regex=".*"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
@@ -458,7 +443,7 @@ def test_bgp_addpath_paths_limit_best_selected_filtered():
                 "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/export-as-path-list",
                 None,
             ),
-            ("delete", "/frr-bgp-policy:bgp-policy/as-path-list[name='r1-out']", None),
+            ("delete", policy_model.at_as_path_list("r1-out"), None),
             (
                 "delete",
                 "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/addpath/best-selected-count",

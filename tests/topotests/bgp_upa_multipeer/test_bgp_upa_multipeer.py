@@ -106,6 +106,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import static_model
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step, kill_router_daemons, start_router_daemons
 from lib.mgmt_edit import datastore, edit_ok, edits_ok, typed_merge
@@ -1834,52 +1835,35 @@ def test_route_refresh_upa_persistence():
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "FILTER_AGGREGATE",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "10.1.0.0/16",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "FILTER_AGGREGATE",
+                            policy_model.prefix(5, "permit", "10.1.0.0/16"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "TO_R2",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "deny",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "FILTER_AGGREGATE"
-                                                },
-                                            }
-                                        ],
-                                    },
-                                    {"sequence": 20, "action": "permit"},
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "TO_R2",
+                        policy_model.entry(
+                            10,
+                            "deny",
+                            matches=[
+                                policy_model.match(
+                                    "ipv4-prefix-list", "FILTER_AGGREGATE"
+                                )
+                            ],
+                        ),
+                        policy_model.entry(20, "permit"),
+                    )
+                ),
             ),
         ],
     )
@@ -1952,10 +1936,10 @@ def test_route_refresh_upa_persistence():
                 NEIGHBOR_IPV4_UNICAST.format("10.0.2.2") + "/export-route-map",
                 None,
             ),
-            ("delete", "/frr-route-map:lib/route-map[name='TO_R2']", None),
+            ("delete", policy_model.at_route_map("TO_R2"), None),
             (
                 "delete",
-                "/frr-filter:lib/prefix-list[type='ipv4'][name='FILTER_AGGREGATE']",
+                policy_model.at_prefix_list("ipv4", "FILTER_AGGREGATE"),
                 None,
             ),
         ],

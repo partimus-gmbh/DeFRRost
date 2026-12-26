@@ -17,6 +17,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -95,24 +96,16 @@ def test_bgp_addpath_disable_rx():
     edit_ok(
         r6,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "v4_our_to65200",
-                        "entry": [
-                            {
-                                "sequence": 2,
-                                "action": "permit",
-                                "ipv4-prefix": "10.0.0.0/24",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4",
+                    "v4_our_to65200",
+                    policy_model.prefix(2, "permit", "10.0.0.0/24"),
+                )
+            ]
+        ),
     )
 
     test_func = functools.partial(_bgp_check_aspath, "65200 65444")
@@ -125,7 +118,7 @@ def test_bgp_addpath_disable_rx():
     edit_ok(
         r6,
         "delete",
-        "/frr-filter:lib/prefix-list[type='ipv4'][name='v4_our_to65200']/entry[sequence='2']",
+        policy_model.at_prefix_list("ipv4", "v4_our_to65200", 2),
     )
 
     test_func = functools.partial(_bgp_check_aspath, "65100 65444 65444")

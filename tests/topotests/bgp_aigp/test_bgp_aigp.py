@@ -51,6 +51,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import retry
 from lib.mgmt_edit import (
@@ -401,12 +402,12 @@ def test_bgp_aigp_running_config():
         neighbors["192.168.7.101"].get("aigp") is True
     ), "r7, neighbor 192.168.7.101 aigp not in running: {}".format(bgp)
 
-    running = datastore(r7, "running", "/frr-route-map:lib")
+    running = datastore(r7, "running", policy_model.ROUTE_MAPS)
     metrics = {
-        (rmap["name"], entry["sequence"]): action["rmap-set-action"].get(
+        (rmap["name"], entry["sequence"]): policy_model.value_of(action).get(
             "frr-bgp-route-map:aigp-metric"
         )
-        for rmap in running["frr-route-map:lib"]["route-map"]
+        for rmap in running[policy_model.ROUTE_MAP]["route-map"]
         for entry in rmap.get("entry", [])
         for action in entry.get("set-action", [])
         if action["action"] == "frr-bgp-route-map:aigp-metric"
@@ -432,29 +433,15 @@ def test_bgp_aigp_metric_zero():
     edit_ok(
         r7,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "rmap",
-                        "entry": [
-                            {
-                                "sequence": 20,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:aigp-metric",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:aigp-metric": "0"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "rmap",
+                policy_model.entry(
+                    20, actions=[policy_model.action("aigp-metric", "0")]
+                ),
+            )
+        ),
     )
 
     result = check_aigp_metric(r6, "10.0.0.72/32", 0)
@@ -473,7 +460,7 @@ def test_bgp_aigp_no_set_metric():
     edit_ok(
         r7,
         "delete",
-        "/frr-route-map:lib/route-map[name='rmap']/entry[sequence='20']/set-action[action='frr-bgp-route-map:aigp-metric']",
+        policy_model.at_action("rmap", 20, "aigp-metric"),
     )
 
     result = check_aigp_metric(r6, "10.0.0.72/32", None)
@@ -492,29 +479,15 @@ def test_bgp_aigp_outbound_route_map():
     edit_ok(
         r6,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "set-nexthop",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:aigp-metric",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:aigp-metric": "100"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "set-nexthop",
+                policy_model.entry(
+                    10, actions=[policy_model.action("aigp-metric", "100")]
+                ),
+            )
+        ),
     )
 
     result = check_aigp_metric(r4, "10.0.0.71/32", 100)

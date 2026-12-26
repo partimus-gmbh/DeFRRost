@@ -27,6 +27,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import (
@@ -45,8 +46,8 @@ def set_metric_in_running(router, rmap, sequence):
     """The set-metric values of entry sequence of route-map rmap in mgmtd's
     running configuration, None if the map, the entry or its set-metric is
     not there."""
-    tree = datastore(router, "running", "/frr-route-map:lib")
-    for rm in tree.get("frr-route-map:lib", {}).get("route-map", []):
+    tree = datastore(router, "running", policy_model.ROUTE_MAPS)
+    for rm in tree.get(policy_model.ROUTE_MAP, {}).get("route-map", []):
         if rm["name"] != rmap:
             continue
         for entry in rm.get("entry", []):
@@ -55,7 +56,7 @@ def set_metric_in_running(router, rmap, sequence):
             for action in entry.get("set-action", []):
                 # mgmtd prints an identity of the list's own module bare
                 if action["action"].split(":")[-1] == "set-metric":
-                    return action.get("rmap-set-action")
+                    return policy_model.value_of(action)
     return None
 
 
@@ -580,153 +581,83 @@ def test_bgp_metric_config():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "net1",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "ipv4-prefix": "192.168.101.0/24",
-                            }
-                        ],
-                    },
-                    {
-                        "type": "ipv4",
-                        "name": "net2",
-                        "entry": [
-                            {
-                                "sequence": 20,
-                                "action": "permit",
-                                "ipv4-prefix": "192.168.1.0/24",
-                            }
-                        ],
-                    },
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4",
+                    "net1",
+                    policy_model.prefix(10, "permit", "192.168.101.0/24"),
+                ),
+                policy_model.prefix_list(
+                    "ipv4", "net2", policy_model.prefix(20, "permit", "192.168.1.0/24")
+                ),
+            ]
+        ),
     )
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "setmetric-in",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-route-map:ipv4-prefix-list",
-                                        "rmap-match-condition": {"list-name": "net1"},
-                                    }
-                                ],
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 111},
-                                    }
-                                ],
-                            },
-                            {"sequence": 20, "action": "permit"},
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "setmetric-in",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    matches=[policy_model.match("ipv4-prefix-list", "net1")],
+                    actions=[policy_model.action("set-metric", 111)],
+                ),
+                policy_model.entry(20, "permit"),
+            )
+        ),
     )
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "setmetric-out",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-route-map:ipv4-prefix-list",
-                                        "rmap-match-condition": {"list-name": "net2"},
-                                    }
-                                ],
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 1011},
-                                    }
-                                ],
-                            },
-                            {"sequence": 20, "action": "permit"},
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "setmetric-out",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    matches=[policy_model.match("ipv4-prefix-list", "net2")],
+                    actions=[policy_model.action("set-metric", 1011)],
+                ),
+                policy_model.entry(20, "permit"),
+            )
+        ),
     )
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "addmetric-in",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"add-metric": 11},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "addmetric-in",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    actions=[policy_model.action("set-metric", add_metric=11)],
+                ),
+            )
+        ),
     )
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "addmetric-out",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"add-metric": 12},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "addmetric-out",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    actions=[policy_model.action("set-metric", add_metric=12)],
+                ),
+            )
+        ),
     )
 
     edit_ok(
@@ -798,153 +729,83 @@ def test_bgp_metric_config():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "net1",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "ipv4-prefix": "192.168.201.0/24",
-                            }
-                        ],
-                    },
-                    {
-                        "type": "ipv4",
-                        "name": "net2",
-                        "entry": [
-                            {
-                                "sequence": 20,
-                                "action": "permit",
-                                "ipv4-prefix": "192.168.2.0/24",
-                            }
-                        ],
-                    },
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4",
+                    "net1",
+                    policy_model.prefix(10, "permit", "192.168.201.0/24"),
+                ),
+                policy_model.prefix_list(
+                    "ipv4", "net2", policy_model.prefix(20, "permit", "192.168.2.0/24")
+                ),
+            ]
+        ),
     )
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "setmetric-in",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-route-map:ipv4-prefix-list",
-                                        "rmap-match-condition": {"list-name": "net1"},
-                                    }
-                                ],
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 222},
-                                    }
-                                ],
-                            },
-                            {"sequence": 20, "action": "permit"},
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "setmetric-in",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    matches=[policy_model.match("ipv4-prefix-list", "net1")],
+                    actions=[policy_model.action("set-metric", 222)],
+                ),
+                policy_model.entry(20, "permit"),
+            )
+        ),
     )
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "setmetric-out",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-route-map:ipv4-prefix-list",
-                                        "rmap-match-condition": {"list-name": "net2"},
-                                    }
-                                ],
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 2022},
-                                    }
-                                ],
-                            },
-                            {"sequence": 20, "action": "permit"},
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "setmetric-out",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    matches=[policy_model.match("ipv4-prefix-list", "net2")],
+                    actions=[policy_model.action("set-metric", 2022)],
+                ),
+                policy_model.entry(20, "permit"),
+            )
+        ),
     )
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "subtractmetric-in",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"subtract-metric": 22},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "subtractmetric-in",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    actions=[policy_model.action("set-metric", subtract_metric=22)],
+                ),
+            )
+        ),
     )
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "subtractmetric-out",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"subtract-metric": 23},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "subtractmetric-out",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    actions=[policy_model.action("set-metric", subtract_metric=23)],
+                ),
+            )
+        ),
     )
 
     edit_ok(
@@ -1112,22 +973,14 @@ def test_bgp_remove_metric_rmaps():
     edits_ok(
         tgen.gears["r1"],
         [
-            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='net2']", None),
-            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='net1']", None),
+            ("delete", policy_model.at_prefix_list("ipv4", "net2"), None),
+            ("delete", policy_model.at_prefix_list("ipv4", "net1"), None),
         ],
     )
-    edit_ok(
-        tgen.gears["r1"], "delete", "/frr-route-map:lib/route-map[name='setmetric-in']"
-    )
-    edit_ok(
-        tgen.gears["r1"], "delete", "/frr-route-map:lib/route-map[name='setmetric-out']"
-    )
-    edit_ok(
-        tgen.gears["r1"], "delete", "/frr-route-map:lib/route-map[name='addmetric-in']"
-    )
-    edit_ok(
-        tgen.gears["r1"], "delete", "/frr-route-map:lib/route-map[name='addmetric-out']"
-    )
+    edit_ok(tgen.gears["r1"], "delete", policy_model.at_route_map("setmetric-in"))
+    edit_ok(tgen.gears["r1"], "delete", policy_model.at_route_map("setmetric-out"))
+    edit_ok(tgen.gears["r1"], "delete", policy_model.at_route_map("addmetric-in"))
+    edit_ok(tgen.gears["r1"], "delete", policy_model.at_route_map("addmetric-out"))
 
     edits_ok(
         tgen.gears["r2"],
@@ -1157,16 +1010,12 @@ def test_bgp_remove_metric_rmaps():
     edits_ok(
         tgen.gears["r2"],
         [
-            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='net2']", None),
-            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='net1']", None),
+            ("delete", policy_model.at_prefix_list("ipv4", "net2"), None),
+            ("delete", policy_model.at_prefix_list("ipv4", "net1"), None),
         ],
     )
-    edit_ok(
-        tgen.gears["r2"], "delete", "/frr-route-map:lib/route-map[name='setmetric-in']"
-    )
-    edit_ok(
-        tgen.gears["r2"], "delete", "/frr-route-map:lib/route-map[name='setmetric-out']"
-    )
+    edit_ok(tgen.gears["r2"], "delete", policy_model.at_route_map("setmetric-in"))
+    edit_ok(tgen.gears["r2"], "delete", policy_model.at_route_map("setmetric-out"))
 
     # Clear IN the bgp neighbors to make sure the route-maps are applied
     tgen.net["r1"].cmd(

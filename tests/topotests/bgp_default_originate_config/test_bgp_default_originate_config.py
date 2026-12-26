@@ -62,6 +62,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok, edits_ok
@@ -459,7 +460,7 @@ def test_rmap_delete_withdraw():
     assert _wait_for(_r2_has_default) is None
 
     step("Delete route-map from library")
-    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='SET_COMM']")
+    edit_ok(r1, "delete", policy_model.at_route_map("SET_COMM"))
 
     step("Verify default is withdrawn (route-map name configured but map gone)")
     assert _wait_for(_r2_has_no_default) is None
@@ -468,30 +469,17 @@ def test_rmap_delete_withdraw():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "SET_COMM",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-community",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:community-string": "65001:100"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "SET_COMM",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    actions=[policy_model.action("set-community", "65001:100")],
+                ),
+            )
+        ),
     )
 
 
@@ -532,18 +520,14 @@ def test_prefixlist_change_withdraw():
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "TRIGGER",
-                        "entry": [{"sequence": 5, "ipv4-prefix": "10.99.99.99/32"}],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "TRIGGER", policy_model.prefix(5, None, "10.99.99.99/32")
+                )
+            ]
+        ),
     )
 
     step("Verify default is withdrawn (condition no longer met)")
@@ -553,18 +537,14 @@ def test_prefixlist_change_withdraw():
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "TRIGGER",
-                        "entry": [{"sequence": 5, "ipv4-prefix": "10.10.10.10/32"}],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "TRIGGER", policy_model.prefix(5, None, "10.10.10.10/32")
+                )
+            ]
+        ),
     )
 
     step("Verify default is advertised again")
@@ -649,51 +629,32 @@ def test_cond_withdraw_from_table():
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "MATCH_2_0_0_0",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "2.0.0.0/8",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "MATCH_2_0_0_0",
+                            policy_model.prefix(5, "permit", "2.0.0.0/8"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "COND_NEVER_MET",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "permit",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "MATCH_2_0_0_0"
-                                                },
-                                            }
-                                        ],
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "COND_NEVER_MET",
+                        policy_model.entry(
+                            10,
+                            "permit",
+                            matches=[
+                                policy_model.match("ipv4-prefix-list", "MATCH_2_0_0_0")
+                            ],
+                        ),
+                    )
+                ),
             ),
         ],
     )
@@ -901,17 +862,10 @@ def test_suppress_duplicate_updates():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RMAP_ALWAYS",
-                        "entry": [{"sequence": 10, "action": "permit"}],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("RMAP_ALWAYS", policy_model.entry(10, "permit"))
+        ),
     )
     r1.vtysh_cmd(
         """
@@ -948,27 +902,15 @@ def test_suppress_duplicate_updates():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RMAP_LOCAL",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 200},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RMAP_LOCAL",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-metric", 200)]
+                ),
+            )
+        ),
     )
 
     step("Wait for route-map delay-timer (1s) + re-evaluation timer (1s) + margin")
@@ -994,27 +936,15 @@ def test_suppress_duplicate_updates():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RMAP_LOCAL",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 300},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RMAP_LOCAL",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-metric", 300)]
+                ),
+            )
+        ),
     )
 
     step("Wait for timers")

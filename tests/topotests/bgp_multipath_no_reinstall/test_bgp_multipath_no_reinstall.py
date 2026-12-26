@@ -38,6 +38,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import (
@@ -252,29 +253,15 @@ def test_aggregate_change_still_announced():
     edit_ok(
         tgen.gears["r3"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "r3-out",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-community",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:community-string": "65002:3"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "r3-out",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-community", "65002:3")]
+                ),
+            )
+        ),
     )
 
     step("r4 receives r1's aggregate with r3's community")

@@ -21,6 +21,7 @@ import pytest
 import glob
 from time import sleep
 from lib import static_model
+from lib import policy_model
 from lib.topolog import logger
 
 pytestmark = [
@@ -1370,30 +1371,15 @@ def test_nexthop_groups_with_route_maps():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "NH-SRC",
-                        "entry": [
-                            {
-                                "sequence": 111,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-zebra-route-map:src-address",
-                                        "rmap-set-action": {
-                                            "frr-zebra-route-map:ipv4-src-address": src_str
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "NH-SRC",
+                policy_model.entry(
+                    111, "permit", actions=[policy_model.action("src-address", src_str)]
+                ),
+            )
+        ),
     )
     vrf_router_merge(r1, "default", install_filter("sharp", "NH-SRC"))
 
@@ -1420,7 +1406,7 @@ def test_nexthop_groups_with_route_maps():
     # Remove NHG routes and route-map
     net["r1"].cmd('vtysh -c "sharp remove routes {} 1"'.format(route_str))
     vrf_router_delete(r1, "default", install_filter_xpath("sharp"))
-    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='NH-SRC']")
+    edit_ok(r1, "delete", policy_model.at_route_map("NH-SRC"))
 
     ## Route-Map Deny/Permit with same nexthop group
 
@@ -1432,52 +1418,33 @@ def test_nexthop_groups_with_route_maps():
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "NOPE",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "{}/32".format(permit_route_str),
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "NOPE",
+                            policy_model.prefix(
+                                5, "permit", "{}/32".format(permit_route_str)
+                            ),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "NOPE",
-                                "entry": [
-                                    {
-                                        "sequence": 111,
-                                        "action": "permit",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "NOPE"
-                                                },
-                                            }
-                                        ],
-                                    },
-                                    {"sequence": 222, "action": "deny"},
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "NOPE",
+                        policy_model.entry(
+                            111,
+                            "permit",
+                            matches=[policy_model.match("ipv4-prefix-list", "NOPE")],
+                        ),
+                        policy_model.entry(222, "deny"),
+                    )
+                ),
             ),
         ],
     )
@@ -1517,8 +1484,8 @@ def test_nexthop_groups_with_route_maps():
     edits_ok(
         r1,
         [
-            ("delete", "/frr-route-map:lib/route-map[name='NOPE']", None),
-            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='NOPE']", None),
+            ("delete", policy_model.at_route_map("NOPE"), None),
+            ("delete", policy_model.at_prefix_list("ipv4", "NOPE"), None),
         ],
     )
 

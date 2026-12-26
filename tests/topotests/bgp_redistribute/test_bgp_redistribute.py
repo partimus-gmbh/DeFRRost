@@ -36,6 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import static_model
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
@@ -198,28 +199,15 @@ def test_2c_attribute_change_causes_routemap_deny():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM_TAG100",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-route-map:match-tag",
-                                        "rmap-match-condition": {"tag": 100},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RM_TAG100",
+                policy_model.entry(
+                    10, "permit", matches=[policy_model.match("match-tag", 100)]
+                ),
+            )
+        ),
     )
     r1.vtysh_cmd(
         """
@@ -298,52 +286,31 @@ def test_3_add_denied_by_routemap():
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "PL_DENY",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "10.0.0.0/24",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "PL_DENY",
+                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "RM_DENY",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "deny",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "PL_DENY"
-                                                },
-                                            }
-                                        ],
-                                    },
-                                    {"sequence": 20, "action": "permit"},
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "RM_DENY",
+                        policy_model.entry(
+                            10,
+                            "deny",
+                            matches=[policy_model.match("ipv4-prefix-list", "PL_DENY")],
+                        ),
+                        policy_model.entry(20, "permit"),
+                    )
+                ),
             ),
         ],
     )
@@ -437,30 +404,17 @@ def test_5a_routemap_permit_to_deny():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM_PERMIT",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-route-map:ipv4-prefix-list",
-                                        "rmap-match-condition": {
-                                            "list-name": "PL_DENY"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RM_PERMIT",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    matches=[policy_model.match("ipv4-prefix-list", "PL_DENY")],
+                ),
+            )
+        ),
     )
     r1.vtysh_cmd(
         """
@@ -481,14 +435,10 @@ def test_5a_routemap_permit_to_deny():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {"name": "RM_PERMIT", "entry": [{"sequence": 10, "action": "deny"}]}
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("RM_PERMIT", policy_model.entry(10, "deny"))
+        ),
     )
 
     def _check_gone():
@@ -511,17 +461,10 @@ def test_5b_routemap_deny_to_permit():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM_PERMIT",
-                        "entry": [{"sequence": 10, "action": "permit"}],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("RM_PERMIT", policy_model.entry(10, "permit"))
+        ),
     )
 
     def _check():
