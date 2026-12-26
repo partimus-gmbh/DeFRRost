@@ -16,7 +16,10 @@ other none, each frame comes to the other side once and no frame of the site
 comes back to it. The Ruler counts all frames, at the site and at h3.
 """
 
+import json
 import os
+import re
+import shlex
 import time
 
 from lib import topotest
@@ -41,6 +44,7 @@ from mode_lab import (
     _probe,
     configure,
     end_the_loops,
+    members_are,
     sessions,
     within,
     zebra_segment,
@@ -124,6 +128,117 @@ def start(tgen, driver):
     # from the first commit: no filter covers an all-active segment on these devices
     driver.start(mode="single-active")
     within(20, forwards(tgen, "leaf1"), "leaf1 forwards")
+
+
+def _held(tgen):
+    """What holds the links of the segment's ports: for each leaf zebra's reasons, and
+    whether the kernel has the link set up."""
+    got = {}
+    for name in BOTH:
+        leaf, port = tgen.gears[name], name + "-eth1"
+        shown = json.loads(leaf.vtysh_cmd("show interface %s json" % port))[port]
+        flags = json.loads(leaf.cmd_raises("ip -j link show %s" % port))[0]["flags"]
+        got[name] = (shown.get("linkHeldDown", []), "UP" in flags)
+    return got
+
+
+HELD = (["evpn-segment-not-covered"], False)
+FREE = ([], True)
+# no leaf has this name: forwards() wants all ports closed then
+NOBODY_YET = "nobody"
+
+
+class LinkMoves:
+    """Each time the kernel sets the link of a segment's port up or down, in order, as
+    ip monitor tells it: also what is over before a look at the link could see it."""
+
+    def __init__(self, tgen):
+        self.tgen = tgen
+        self.outs, self.monitors, self.up, self.read = {}, {}, {}, {}
+
+    def __enter__(self):
+        for name, (_, up) in _held(self.tgen).items():
+            leaf = self.tgen.gears[name]
+            path = os.path.join(leaf.gearlogdir, "link-moves.log")
+            self.outs[name] = path
+            self.monitors[name] = leaf.popen(
+                "exec ip -o monitor link > %s" % shlex.quote(path)
+            )
+            self.up[name], self.read[name] = up, 0
+        time.sleep(1)
+        return self
+
+    def __exit__(self, *_):
+        for name, monitor in self.monitors.items():
+            monitor.terminate()
+            monitor.wait()
+
+    def take(self):
+        "For each leaf the moves since the last call."
+        moves = {}
+        for name in BOTH:
+            assert self.monitors[name].poll() is None, "%s: ip monitor ended" % name
+            moves[name] = []
+            with open(self.outs[name], encoding="utf-8") as told:
+                lines = told.read().splitlines()
+            for line in lines[self.read[name] :]:
+                found = re.match(r"\d+: %s-eth1(@\S+)?: <([^>]*)>" % name, line)
+                if not found:
+                    continue
+                up = "UP" in found.group(2).split(",")
+                if up != self.up[name]:
+                    moves[name].append("up" if up else "down")
+                self.up[name] = up
+            self.read[name] = len(lines)
+        return moves
+
+
+def single_active_is_the_way_out(tgen, driver):
+    """No filter covers an all-active segment on these devices, so its ports are held
+    down. Single-active needs no filter: the mode alone, by a commit, ends the hold.
+    All-active again begins it again. Nobody touches a link meanwhile.
+
+    The first commit ends the hold at both leaves: the other one hears of a
+    single-active node and locks its port, and a closed port doubles nothing. But no
+    frame passes while the modes differ, it takes the commit at the second leaf. As a
+    lock ends a hold, the port must not go on from there: each commit moves a link
+    once, or not at all."""
+
+    def links(moves, want, moved, what):
+        want = {name: want for name in BOTH}
+        began = time.monotonic()
+        topotest.expect_within(lambda: _held(tgen), want, 40, what)
+        topotest.logger.info("%s: after %.1f s", what, time.monotonic() - began)
+        time.sleep(8)
+        assert _held(tgen) == want, what
+        got = moves.take()
+        assert got == {name: moved for name in BOTH}, "%s: the links moved %s" % (
+            what,
+            got,
+        )
+
+    end_the_loops(tgen)
+    topotest.expect_within(
+        lambda: _held(tgen), {name: FREE for name in BOTH}, 20, "no segment"
+    )
+    with LinkMoves(tgen) as moves:
+        driver.begin()
+        links(moves, HELD, ["down"], "all-active at first")
+        for first, second in (BOTH, BOTH[::-1]):
+            driver.set(first, mode="single-active")
+            links(moves, FREE, ["up"], "%s is single-active" % first)
+            within(20, forwards(tgen, NOBODY_YET), "the modes differ")
+            driver.set(second, mode="single-active")
+            links(moves, FREE, [], "%s is single-active too" % second)
+            for name, other in (BOTH, BOTH[::-1]):
+                within(60, members_are(tgen, name, LO[other]), "the members")
+            within(20, forwards(tgen, "leaf1"), "leaf1 forwards")
+
+            driver.set(second, mode=None)
+            links(moves, FREE, [], "%s is all-active again" % second)
+            within(20, forwards(tgen, NOBODY_YET), "the modes differ")
+            driver.set(first, mode=None)
+            links(moves, HELD, ["down"], "%s is all-active again" % first)
 
 
 def once(ruler):

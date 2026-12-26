@@ -45,11 +45,15 @@ class Configured:
         self.tgen = tgen
         self.settings = {}
 
-    def start(self, **settings):
-        "Both leaves have the segment, without settings all-active with leaf1 as forwarder."
+    def begin(self, **settings):
+        "Both leaves get the segment, and nothing is waited for."
         self.settings = {name: dict(settings) for name in BOTH}
         for name in BOTH:
             self.write(name)
+
+    def start(self, **settings):
+        "Both leaves have the segment, without settings all-active with leaf1 as forwarder."
+        self.begin(**settings)
         for name, other in (BOTH, BOTH[::-1]):
             within(60, members_are(self.tgen, name, LO[other]), "the members")
 

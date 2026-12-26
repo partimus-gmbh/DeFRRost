@@ -43,6 +43,10 @@ def test_each_frame_comes_once(tgen, driver):
     cases.each_frame_comes_once(tgen, driver)
 
 
+def test_single_active_is_the_way_out(tgen, driver):
+    cases.single_active_is_the_way_out(tgen, driver)
+
+
 def test_preference_moves_it(tgen, driver):
     cases.preference_moves_it(tgen, driver)
 
