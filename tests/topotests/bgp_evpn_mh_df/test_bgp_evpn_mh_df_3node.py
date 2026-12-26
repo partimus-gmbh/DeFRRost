@@ -20,6 +20,10 @@ a VTEP without the segment (mh_df_common.py has the topology).
 - leaf1 losing its segment port: leaf2, the next by
   preference, is the DF, BUM from h4 and from h1 reaches hm once,
   through leaf2, and leaf3 still puts none on the segment.
+- zebra of leaf1 starts again while leaf3 is away. leaf2 leaves in the start: the
+  drop of what it sent goes at once, that for leaf3 stays until the start is over.
+- the same with zebra of leaf2, which does not forward: that leaf1 leaves does not
+  say what leaf3 does, so leaf2 drops all from the overlay until the start is over.
 
 Each test checks the state it starts from and restores what it changes,
 so one that fails does not decide the ones after it.
@@ -36,10 +40,13 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.topogen import get_topogen
 
 from mh_df_common import (
     BUM,
+    ES_IF,
+    ESI,
     case_bum_follows_df,
     case_bum_from_remote_once,
     case_bum_from_remote_reaches,
@@ -52,9 +59,23 @@ from mh_df_common import (
     case_local_port_bum_once,
     case_port_down_once,
     case_port_down_takeover,
+    evpn_zebra_es,
     running,
     start,
     stop,
+    vtep,
+)
+from mh_df_filters import (
+    BIAS_DROP,
+    JUMP,
+    OF_DF,
+    OF_LONE_DF,
+    OF_NON_DF,
+    PEER_MARKER,
+    SOON,
+    START,
+    es_filter,
+    filters_are,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -144,6 +165,64 @@ def test_port_down_once():
     """leaf1's member of the segment down: BUM from h4 and h1 reaches hm
     once, through leaf2."""
     case_port_down_once(_tgen(), ES_LEAVES, "member")
+
+
+def _start_is(leaf, over, limit):
+    topotest.expect_within(
+        lambda: es_filter(leaf)["start"] == "over",
+        over,
+        limit,
+        "%s: the start" % leaf.name,
+    )
+
+
+def _peers(leaf):
+    found = evpn_zebra_es(leaf, ESI).get("bumFilter", {})
+    return [peer["vtep"] for peer in found.get("splitHorizonVteps", [])]
+
+
+def _peer_leaves_in_start(tgen, name, peer, before, left, after):
+    """zebra of name starts again while leaf3 is away and has the filters before. peer is
+    there and leaves: left stays at once, and after when the start is over."""
+    leaf, other, leaf3 = (tgen.gears[n] for n in (name, peer, "leaf3"))
+    filters_are(leaf, before, START)
+    _start_is(leaf, True, START)
+    kill_router_daemons(tgen, name, ["zebra"], save_config=False)
+    leaf3.cmd_raises("ip link set %s down" % ES_IF)
+    start_router_daemons(tgen, name, ["zebra"])
+    try:
+        topotest.expect_within(
+            lambda: _peers(leaf),
+            [vtep(peer)],
+            START,
+            "%s: %s is its one peer" % (name, peer),
+        )
+        filters_are(leaf, before)
+        other.cmd_raises("ip link set %s down" % ES_IF)
+        topotest.expect_within(
+            lambda: _peers(leaf), [], SOON, "%s: %s has left" % (name, peer)
+        )
+        filters_are(leaf, left)
+        _start_is(leaf, False, 1)
+        filters_are(leaf, after, START + 30)
+        _start_is(leaf, True, SOON)
+    finally:
+        for gone in (other, leaf3):
+            gone.cmd_raises("ip link set %s up" % ES_IF)
+    filters_are(leaf, before, START)
+
+
+def test_a_peer_leaves_in_the_start():
+    "leaf1 forwards: only the drop for leaf2 goes, which was there and left."
+    before = sorted(OF_DF + [PEER_MARKER, BIAS_DROP])
+    left = sorted(OF_LONE_DF + [JUMP, PEER_MARKER, PEER_MARKER, BIAS_DROP])
+    _peer_leaves_in_start(_tgen(), "leaf1", "leaf2", before, left, OF_LONE_DF)
+
+
+def test_the_forwarder_leaves_in_the_start():
+    "leaf2 did not forward: leaf3 can be the forwarder, so the drop of all stays."
+    before = sorted(OF_NON_DF + [PEER_MARKER, BIAS_DROP])
+    _peer_leaves_in_start(_tgen(), "leaf2", "leaf1", before, before, OF_LONE_DF)
 
 
 def test_memory_leak():

@@ -1697,6 +1697,28 @@ void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es, struct zebra_tc_vl
 	}
 }
 
+uint32_t zebra_evpn_es_said_by(const struct zebra_evpn_es *es)
+{
+	const struct zebra_evpn_es_vtep *es_vtep;
+	const struct zebra_evpn_es_evi *es_evi;
+	const struct listnode *node;
+	uint32_t low = UINT32_MAX, high = 0;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi)) {
+		if (!es_evi->df_said.session)
+			continue;
+		low = MIN(low, es_evi->df_said.session);
+		high = MAX(high, es_evi->df_said.session);
+	}
+	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep)) {
+		if (!es_vtep->facts.es_route)
+			continue;
+		low = MIN(low, es_vtep->facts.es_route_session);
+		high = MAX(high, es_vtep->facts.es_route_session);
+	}
+	return low == high ? high : 0;
+}
+
 bool zebra_evpn_es_dp_closed(const struct zebra_evpn_es *es)
 {
 	return false;
