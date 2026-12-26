@@ -38,6 +38,13 @@ for line in (
     "planted: zebra is not told that this node is no member any more",
     "planted: bgpd takes the port for free because it said so",
     "planted: zebra does not tell that the port was locked or freed",
+    "planted: a word for the port counts from before the segment was away",
+    "planted: a segment that returns to bgpd draws no number",
+    "planted: the end of the last session that gave its routes wakes nobody",
+    "planted: the first routes count without a session that gave them",
+    "planted: a neighbor that is new is not waited for",
+    "planted: a new bgpd does not take back what the one before opened",
+    "planted: what bgpd said of the port outlives the segment",
 ):
     TestEvpnPortStep.okfail(line)
 TestEvpnPortStep.exit_cleanly()
