@@ -950,7 +950,7 @@ static void party_look(struct scene *scene, unsigned int i, uint64_t now)
 	if (delivery_fault == WAIT_FROM_ES)
 		stands = party->out & 1U << ES;
 	evpn_df_first_look(&first, party->out & 1U << ES, true, now);
-	evpn_df_wait_look(&wait, &first, stands, now);
+	evpn_df_wait_look(&wait, &first, stands, false, now);
 	if (delivery_fault == NO_WAIT && stands)
 		wait.wait = EVPN_DF_WAIT_OVER;
 
@@ -1305,14 +1305,14 @@ static bool one_beginning(const struct beginning *b)
 			evpn_df_first_end(&first, 1, 1, started);
 		if (beginning_fault == IN_FRONT_OF_THE_LOOKS) {
 			for (unsigned int i = 0; i < was_evis; i++) {
-				evpn_df_wait_look(&wait[i], &first, i || !b->never, now);
+				evpn_df_wait_look(&wait[i], &first, i || !b->never, false, now);
 				served += wait[i].wait == EVPN_DF_WAIT_OVER;
 			}
 			evpn_df_first_end(&first, was_evis, served, started);
 			served = 0;
 		}
 		for (unsigned int i = 0; i < BEGINNING_EVIS && now >= came[i]; i++) {
-			evpn_df_wait_look(&wait[i], &first, i || !b->never, now);
+			evpn_df_wait_look(&wait[i], &first, i || !b->never, false, now);
 			evis++;
 			served += wait[i].wait == EVPN_DF_WAIT_OVER;
 			if ((wait[i].wait == EVPN_DF_WAIT_OVER) !=

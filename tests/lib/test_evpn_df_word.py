@@ -47,6 +47,9 @@ for line in (
     "planted: a node that returns goes on beside a peer that it knows",
     "planted: a node that returns opens a life that had no word",
     "planted: a return that ends without the route asks for no pass",
+    "planted: an EVI opens when its 3 s are over, whatever was received",
+    "planted: bgpd says alone when the End-of-RIB is read",
+    "planted: work that does not end keeps an EVI closed for good",
 ):
     TestEvpnDfWord.okfail(line)
 TestEvpnDfWord.exit_cleanly()

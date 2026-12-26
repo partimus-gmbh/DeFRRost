@@ -140,19 +140,28 @@ unsigned int evpn_df_first_rest(const struct evpn_df_timer *first, uint64_t now)
 }
 
 void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first, bool stands,
-		       uint64_t now)
+		       bool open, uint64_t now)
 {
 	if (!stands)
 		*wait = (struct evpn_df_timer){};
 	else if (wait->wait == EVPN_DF_WAIT_BEFORE)
 		*wait = (struct evpn_df_timer){ first->wait, now };
 	else if (wait->wait == EVPN_DF_WAIT_RUNS && !evpn_df_wait_rest(wait, now))
+		wait->wait = EVPN_DF_WAIT_WORK;
+	if (wait->wait == EVPN_DF_WAIT_WORK && (!open || first->wait == EVPN_DF_WAIT_OVER))
 		wait->wait = EVPN_DF_WAIT_OVER;
 }
 
 unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now)
 {
+	if (wait->wait == EVPN_DF_WAIT_WORK)
+		return EVPN_DF_WORK_LOOK_MS;
 	return rest(wait, EVPN_DF_WAIT_MS, now);
+}
+
+bool evpn_df_neighbor_told(bool told, bool marker, bool open)
+{
+	return marker && (told || !open);
 }
 
 void evpn_df_teller_segment(struct evpn_df_teller *teller, bool same)

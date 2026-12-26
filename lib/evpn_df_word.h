@@ -182,8 +182,13 @@ extern enum evpn_df_extent evpn_df_extent(bool bypass, unsigned int evis, unsign
 enum evpn_df_wait {
 	EVPN_DF_WAIT_BEFORE = 0,
 	EVPN_DF_WAIT_RUNS,
+	/* its 3 s are over, and a route that was received by then can still come to count */
+	EVPN_DF_WAIT_WORK,
 	EVPN_DF_WAIT_OVER,
 };
+
+/* Who ends that work tells nobody: the ms until the next look. */
+#define EVPN_DF_WORK_LOOK_MS 100
 
 /* Zeroed: EVPN_DF_WAIT_BEFORE. The times are in ms, of any clock that never goes back. */
 struct evpn_df_timer {
@@ -210,11 +215,21 @@ extern unsigned int evpn_df_first_rest(const struct evpn_df_timer *first, uint64
 /*
  * One look at the wait of an EVI, behind the one at its segment. stands: this node
  * stands for the EVI, by its own routes. One that does no more has no wait.
+ *
+ * open: something that was received does not count yet, zebra has not answered about its
+ * next hop for one. The end of a time and an End-of-RIB say that a route was received, and
+ * not that the election knows it. So behind its 3 s an EVI waits until nothing is open, and
+ * until the beginning of the segment is over by its time at the latest.
  */
 extern void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
-			      bool stands, uint64_t now);
-/* The ms until a wait that runs is over, else 0. */
+			      bool stands, bool open, uint64_t now);
+/* The ms until the next look at a wait that is not over, else 0. */
 extern unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);
+/*
+ * Whether a neighbor has told all it has, and the election knows it. told: the answer of
+ * the look before in this session. marker: its End-of-RIB is read. open: as above.
+ */
+extern bool evpn_df_neighbor_told(bool told, bool marker, bool open);
 
 /* What bgpd keeps at a local EVI of a segment. */
 struct evpn_df_teller {

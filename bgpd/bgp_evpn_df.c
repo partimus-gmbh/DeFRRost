@@ -933,7 +933,7 @@ static void df_evi_look(struct df_look *look, struct bgp_evpn_es_evi *es_evi)
 
 	df_evi_unmark(es_evi);
 	elected = df_elected(es_evi, look->m, &stands);
-	evpn_df_wait_look(&es_evi->df_wait, &look->es->df_first, stands, look->now);
+	evpn_df_wait_look(&es_evi->df_wait, &look->es->df_first, stands, false, look->now);
 	facts = df_evi_tell_facts(&look->segment, es_evi, look->m);
 	one.word = evpn_df_due(&es_evi->df, &facts, elected);
 	/*
@@ -1408,6 +1408,8 @@ static const char *df_wait_text(enum evpn_df_wait wait)
 		return "not begun";
 	case EVPN_DF_WAIT_RUNS:
 		return "runs";
+	case EVPN_DF_WAIT_WORK:
+		return "for what is received and does not count yet";
 	case EVPN_DF_WAIT_OVER:
 		return "over";
 	}
@@ -1467,12 +1469,19 @@ static enum evpn_df_wait df_wait_of(const struct bgp_evpn_es *es, unsigned int *
 	const struct bgp_evpn_es_evi *es_evi;
 	const uint64_t now = df_now();
 	struct listnode *node;
+	bool work = false;
 
 	*rest = 0;
-	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
-		*rest = MAX(*rest, evpn_df_wait_rest(&es_evi->df_wait, now));
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi)) {
+		if (es_evi->df_wait.wait == EVPN_DF_WAIT_WORK)
+			work = true;
+		else
+			*rest = MAX(*rest, evpn_df_wait_rest(&es_evi->df_wait, now));
+	}
 	if (*rest)
 		return EVPN_DF_WAIT_RUNS;
+	if (work)
+		return EVPN_DF_WAIT_WORK;
 	return es->df_first.wait == EVPN_DF_WAIT_BEFORE ? EVPN_DF_WAIT_BEFORE : EVPN_DF_WAIT_OVER;
 }
 
