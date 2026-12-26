@@ -31,7 +31,10 @@ from host_move_common import (
     HOST,
     MAC,
     SOON,
+    SVI,
     add_address,
+    announced,
+    asked,
     check_behind,
     check_nobody,
     expect_behind,
@@ -115,14 +118,38 @@ def test_host_announces_itself(what, announced):
     expect_behind("pe2", announced)
 
 
-def test_host_without_the_address(family):
+def never_announced(leaf, family, looks, end=lambda: False):
+    "The leaf's bgpd has no route of its own for the address, look by look."
+    for _ in range(looks):
+        assert not announced(leaf, family), "nobody has answered for the address"
+        if end():
+            return True
+        topotest.sleep(0.1)
+    return False
+
+
+@pytest.mark.parametrize("told", [False, True], ids=["quiet", "row-is-told"])
+def test_host_without_the_address(family, told):
     """The host gives the address up on its way. Nobody answers for it, so no
-    leaf announces it, and pe2 has nothing left of it."""
-    get_topogen().net["h1"].cmd_raises("ip addr flush dev bond0")
+    leaf announces it at any time, and pe2 has nothing left of it. zebra does not
+    hear of its own question. It does if another program changes the row."""
+    tgen = get_topogen()
+    assert announced("pe1", family), "the route of a host here is found"
+    tgen.net["h1"].cmd_raises("ip addr flush dev bond0")
     try:
         move("pe2")
         speak(family, "rarp")
+        if told:
+            assert never_announced("pe2", family, 50, lambda: asked("pe2", family))
+            # a change of the flag, whatever it was: the kernel tells of it
+            flag = "" if "router" in kernel_row("pe2", HOST[family]) else "router"
+            tgen.net["pe2"].cmd_raises(
+                "ip neigh change %s lladdr %s dev %s nud probe %s"
+                % (HOST[family], MAC, SVI, flag)
+            )
+        never_announced("pe2", family, 60)
         topotest.expect_within(lambda: check_nobody("pe2", family), None, SOON)
+        never_announced("pe2", family, 5)
     finally:
         for each in HOST:
             add_address(each)

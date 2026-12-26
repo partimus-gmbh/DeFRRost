@@ -94,6 +94,9 @@ FAULTS = [
     "the row goes if its mark cannot be taken off, with a static MAC",
     "the row of a host that is back goes with the route, with a static MAC",
     "the row stays the route's while the route stands, with a static MAC",
+    "a question is taken for the answer",
+    "a question is taken for the answer, a host that comes back",
+    "a question is taken for the answer, with a static MAC",
     "a peer's static MAC is taken for one that has moved here",
 ]
 

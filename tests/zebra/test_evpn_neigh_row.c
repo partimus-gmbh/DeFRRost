@@ -96,6 +96,7 @@ enum fault {
 	FAULT_MAC_HERE_IS_NO_NEWS,
 	FAULT_ROW_STAYS_THE_ROUTES,
 	FAULT_MAC_SEEN_IS_MAC_HERE,
+	FAULT_QUESTION_IS_AN_ANSWER,
 };
 
 static enum fault fault;
@@ -525,6 +526,9 @@ static enum zneigh_news news_of(const struct zneigh_facts *facts, const struct z
 		known.shown = nobodys;
 	if (fault == FAULT_HOST_IS_NOT_HEARD)
 		known.shown = row->mac;
+	if (fault == FAULT_QUESTION_IS_AN_ANSWER && row->whose == ZNEIGH_HOSTS &&
+	    row->state == NUD_PROBE)
+		return ZNEIGH_NEWS_ANSWERED;
 	return zneigh_news(&seen, row, obj || fault != FAULT_NONE ? &known : NULL);
 }
 
@@ -618,8 +622,13 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 	bool local = entry == E_LOCAL || entry == E_SYNC;
 	bool answers = host_answers(k, whose, local, !segments && !claimed, active);
 	const struct news_line *line = news_lines;
+	/* zebra's question can be read before the answer, and nobody here has said the address */
+	bool asked = whose == ZNEIGH_HOSTS && k->state == NUD_PROBE && !local &&
+		     (entry == E_NONE || k->mac == A);
 
 	if (entry == E_NEXT_HOP || entry == E_NO_L2)
+		return news == ZNEIGH_NEWS_NONE;
+	if (asked && !segments)
 		return news == ZNEIGH_NEWS_NONE;
 	while (line->whose != whose || !fits(line->answers, answers) ||
 	       !fits(line->local, local) || !fits(line->newer, newer))
@@ -2573,15 +2582,15 @@ struct back {
 	bool at, here;
 	/* the kernel knows the mark, and the host answers when it is asked */
 	bool vouches, answers;
-	/* it has asked for its gateway since it came */
-	bool said;
+	/* it has asked for its gateway since it came, and it has ever said its address */
+	bool said, known;
 	int64_t now;
 	uint32_t requests;
 	/* an operation is out, was done, and was sent without the MAC being here */
 	bool out, done, blind;
 	/* one that was sent with the MAC being here has taken the row away */
 	bool took;
-	/* it was sent for a host that zebra has as its own, and what it did to its row */
+	/* it was sent for a host that zebra has as its own, and a rule for that is broken */
 	bool own, broke;
 	struct zfdb_dev_result result;
 	unsigned int n;
@@ -2599,6 +2608,8 @@ enum back_event {
 	BACK_USED,
 	/* what comes of the kernel's question */
 	BACK_ASKED,
+	/* the row is told while the kernel asks: the table is read, or a program has changed it */
+	BACK_HEARD_ASKED,
 	BACK_SEND,
 	BACK_WORK_REFUSED,
 	BACK_WORK,
@@ -2682,6 +2693,8 @@ static void back_entry(struct back *w, enum zneigh_kind kind, bool active)
 
 	w->kind = kind;
 	w->active = active;
+	/* bgpd is told of a host that nobody has heard */
+	w->broke = w->broke || (kind == ZNEIGH_KIND_LOCAL && active && !w->known);
 	if (was == kind)
 		return;
 	if (was != ZNEIGH_KIND_LOCAL || kind != ZNEIGH_KIND_REMOTE) {
@@ -2756,7 +2769,7 @@ static void back_read(struct back *w)
 		back_read_mac(w, first.here);
 		return;
 	}
-	switch (zneigh_news(&facts, &row, w->obj.state == ZFDB_NONE ? NULL : &w->obj)) {
+	switch (news_of(&facts, &row, w->obj.state == ZFDB_NONE ? NULL : &w->obj)) {
 	case ZNEIGH_NEWS_ANSWERED:
 	case ZNEIGH_NEWS_NOT_ACTIVE:
 		/* also while the route of the address alone says that the MAC is static */
@@ -2831,6 +2844,7 @@ static bool back_event(struct back *w, enum back_event e)
 		if (!w->at || w->said)
 			return false;
 		w->said = true;
+		w->known = true;
 		if (valid)
 			return true;
 		w->row.there = true;
@@ -2847,12 +2861,18 @@ static bool back_event(struct back *w, enum back_event e)
 	case BACK_ASKED:
 		if (!valid || w->row.state != NUD_PROBE)
 			return false;
+		w->known |= w->at && w->answers;
 		if (w->at && w->answers)
 			w->row.state = NUD_REACHABLE;
 		else if (w->row.synced)
 			w->row.state = NUD_STALE;
 		else
 			w->row = (struct krow){};
+		back_told(w);
+		return true;
+	case BACK_HEARD_ASKED:
+		if (!valid || w->row.state != NUD_PROBE)
+			return false;
 		back_told(w);
 		return true;
 	case BACK_WORK_REFUSED:
@@ -2922,7 +2942,7 @@ static bool back_promise_kept(const struct back *w)
  * Where it ends in any case: the row of a route is zebra's while its MAC is static
  * or at no port here, and nothing of zebra's is left behind for anybody else. The
  * row of a host that zebra has as its own is the kernel's, and no operation for it
- * wrote one of zebra's or took it away.
+ * wrote one of zebra's or took it away. bgpd was told of no host that has said nothing.
  */
 static bool back_is_safe(const struct back *w)
 {
@@ -2997,7 +3017,7 @@ static uint64_t back_hash(const struct back *w)
 	c.obj[9] = w->obj.sent.ask;
 	c.obj[10] = w->obj.next_try > w->now;
 	c.obj[11] = w->obj.sent.heard;
-	c.obj[12] = w->blind | w->own << 1 | w->broke << 2;
+	c.obj[12] = w->blind | w->own << 1 | w->broke << 2 | w->known << 3;
 	c.obj[13] = w->obj.given_up;
 	c.macs[3] = mac_number(&w->obj.noted);
 	c.macs[0] = mac_number(&w->obj.shown);
@@ -3514,6 +3534,11 @@ static const struct {
 	{ FAULT_ROW_STAYS_THE_ROUTES,
 	  "the row stays the route's while the route stands, with a static MAC",
 	  static_backs_right },
+	{ FAULT_QUESTION_IS_AN_ANSWER, "a question is taken for the answer", news_right },
+	{ FAULT_QUESTION_IS_AN_ANSWER,
+	  "a question is taken for the answer, a host that comes back", backs_right },
+	{ FAULT_QUESTION_IS_AN_ANSWER, "a question is taken for the answer, with a static MAC",
+	  static_backs_right },
 	{ FAULT_MAC_SEEN_IS_MAC_HERE, "a peer's static MAC is taken for one that has moved here",
 	  static_backs_right },
 };
@@ -3533,8 +3558,8 @@ int main(int argc, char **argv)
 	      walked_facts == 1966080 && walked_news == 311040 && walked_starts == 594 &&
 		      walked_paths == 15414 && walked_writers == 322744 &&
 		      walked_states == 597481 && walked_sayings == 111010 &&
-		      walked_claims == 253254 && walked_backs == 41398 &&
-		      walked_static_backs == 104509);
+		      walked_claims == 253254 && walked_backs == 59131 &&
+		      walked_static_backs == 143660);
 
 	quiet = true;
 	for (unsigned int i = 0; i < array_size(faults); i++) {

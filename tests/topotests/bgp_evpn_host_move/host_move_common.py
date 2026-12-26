@@ -253,6 +253,26 @@ def check_nobody(leaf, family):
     return there if there.get("state") == "active" else None
 
 
+def announced(leaf, family):
+    "bgpd of the leaf has a route of its own for the address."
+    routes = (
+        get_topogen()
+        .gears[leaf]
+        .vtysh_cmd("show bgp l2vpn evpn route type macip json", isjson=True)
+    )
+    return any(
+        "[%s]" % HOST[family] in prefix and VTEP[leaf] in json.dumps(route)
+        for block in (routes or {}).values()
+        if isinstance(block, dict)
+        for prefix, route in block.items()
+    )
+
+
+def asked(leaf, family):
+    "The leaf's kernel asks the host for the address."
+    return "PROBE" in (kernel_row(leaf, HOST[family]) or {}).get("state", [])
+
+
 def expect_behind(leaf, family, limit=SOON):
     expect_within(partial(check_behind, leaf, family), None, limit)
 
