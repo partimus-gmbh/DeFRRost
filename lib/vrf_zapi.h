@@ -9,6 +9,9 @@
  * A client finds a VRF by its name and by its number. A VRF add that pairs a
  * known name with another number, or a known number with another name, cannot
  * be applied: the state a daemon keeps for the VRF would pass to another one.
+ * And what a client keeps of an earlier zebra: what the next one does not tell
+ * again is gone.
+ *
  * The functions here decide, they read no table and write no log.
  */
 
@@ -157,6 +160,34 @@ extern struct zclient_vrf_result zclient_vrf_step(enum zclient_vrf_state state,
 						  enum zclient_vrf_event event,
 						  enum vrf_add_case add_case, bool ends,
 						  bool logged);
+
+/*
+ * What a client has from zebra: a VRF, an interface in its VRF, an address on its
+ * interface. Each carries the number of the session that told it last. An
+ * interface is told by its name, its index and its VRF, an address by itself and
+ * its peer: with one of them another it is another thing, and the known one is
+ * gone. zebra says neither of what went while it was away, so the client ends it
+ * as if zebra had: the addresses of an interface before it, the interfaces of a
+ * VRF before that.
+ */
+
+/* no zebra told it: the default VRF, one that is configured alone */
+#define ZAPI_SESSION_NONE 0
+
+enum zapi_told_event {
+	/* an add tells the same */
+	ZAPI_TOLD_SAME,
+	/* an add tells another thing in its place */
+	ZAPI_TOLD_OTHER,
+	/* the inventory it belongs to is complete */
+	ZAPI_TOLD_ALL,
+};
+
+/* The number of the next session: a client counts them, and none is ZAPI_SESSION_NONE. */
+extern uint32_t zapi_session_next(uint32_t session);
+
+/* Whether what a client has ends at the event. told: the session that told it last. */
+extern bool zapi_told_ends(enum zapi_told_event event, uint32_t told, uint32_t session);
 
 #ifdef __cplusplus
 }

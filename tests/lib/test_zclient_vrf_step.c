@@ -9,6 +9,10 @@
  * for a line written before or not, and compares the whole answer with a
  * table written by hand. Then it walks every sequence of up to four events
  * from the start and checks what must hold at each of them.
+ *
+ * zapi_told_ends() decides what a client ends of an earlier zebra: every answer, and
+ * every row of three sessions beside three things, each session's inventory complete or
+ * broken off, with a delete behind it.
  */
 
 #include <zebra.h>
@@ -216,6 +220,105 @@ static void walk_on(struct walk *total, struct walk walk, bool ends, int depth)
 	}
 }
 
+/* Every session that can have told a thing last, seen from every session. */
+static bool every_told(void)
+{
+	static const uint32_t sessions[] = { ZAPI_SESSION_NONE, 1, 2, 3, UINT32_MAX };
+	bool ok = true;
+
+	for (size_t told = 0; told < array_size(sessions); told++) {
+		for (size_t now = 1; now < array_size(sessions); now++) {
+			ok &= !zapi_told_ends(ZAPI_TOLD_SAME, sessions[told], sessions[now]);
+			ok &= zapi_told_ends(ZAPI_TOLD_OTHER, sessions[told], sessions[now]) ==
+			      (told != 0);
+			ok &= zapi_told_ends(ZAPI_TOLD_ALL, sessions[told], sessions[now]) ==
+			      (told != 0 && told != now);
+		}
+	}
+	ok &= zapi_session_next(ZAPI_SESSION_NONE) != ZAPI_SESSION_NONE;
+	ok &= zapi_session_next(UINT32_MAX) != ZAPI_SESSION_NONE;
+	ok &= zapi_session_next(UINT32_MAX) != UINT32_MAX;
+	return ok;
+}
+
+#define N_THINGS 3
+#define N_ROUNDS 3
+
+/* What a client has of three things and what it ended, beside what it should have. */
+struct known {
+	uint32_t session;
+	uint32_t told[N_THINGS];
+	bool has[N_THINGS];
+};
+
+/*
+ * Every row of sessions: an inventory of any of the three things, complete or broken
+ * off behind any of its adds, then the end of any of them by a delete. A thing that is
+ * configured alone (bit in alone) is told by no zebra and stays.
+ */
+static bool every_inventory(struct known known, int alone, int rounds)
+{
+	bool ok = true;
+
+	if (rounds == 0)
+		return true;
+
+	for (int named = 0; named < 1 << N_THINGS; named++) {
+		if (named & alone)
+			continue;
+		for (int complete = 0; complete < 2; complete++) {
+			struct known next = known;
+
+			next.session = zapi_session_next(next.session);
+			for (int i = 0; i < N_THINGS; i++) {
+				if (!(named & 1 << i))
+					continue;
+				next.told[i] = next.session;
+				next.has[i] = true;
+			}
+			for (int i = 0; complete && i < N_THINGS; i++) {
+				if (!next.has[i] ||
+				    !zapi_told_ends(ZAPI_TOLD_ALL, next.told[i], next.session))
+					continue;
+				next.told[i] = ZAPI_SESSION_NONE;
+				next.has[i] = false;
+			}
+			for (int i = 0; i < N_THINGS; i++) {
+				bool had = known.has[i], is_named = named & 1 << i;
+				bool stays = alone & 1 << i || !complete;
+
+				ok &= next.has[i] == (is_named || (had && stays));
+			}
+			ok &= every_inventory(next, alone, rounds - 1);
+			for (int i = 0; i < N_THINGS; i++) {
+				struct known less = next;
+
+				if (!less.has[i] || alone & 1 << i)
+					continue;
+				less.has[i] = false;
+				less.told[i] = ZAPI_SESSION_NONE;
+				ok &= every_inventory(less, alone, rounds - 1);
+			}
+		}
+	}
+	return ok;
+}
+
+static bool every_inventory_from_every_start(void)
+{
+	bool ok = true;
+
+	for (int alone = 0; alone < 1 << N_THINGS; alone++) {
+		/* the counter is about to wrap in the second walk */
+		struct known known = { .session = alone & 1 ? UINT32_MAX - 1 : 0 };
+
+		for (int i = 0; i < N_THINGS; i++)
+			known.has[i] = alone & 1 << i;
+		ok &= every_inventory(known, alone, N_ROUNDS);
+	}
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	struct walk with_rule = { .ok = true };
@@ -230,6 +333,10 @@ int main(int argc, char **argv)
 	walk_on(&without, start, false, 4);
 	result("every sequence of four events of a client without state per VRF",
 	       without.ok && without.ended == 0 && without.sequences > with_rule.sequences);
+
+	result("what a client has from zebra, by the session that told it", every_told());
+	result("every inventory of three sessions, complete or not",
+	       every_inventory_from_every_start());
 
 	return all_ok ? 0 : 1;
 }
