@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What a tenant knows of a gateway IP that its EVPN IP prefix routes name
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ *
+ * One object for each tenant and gateway, on the next-hop entry that asks zebra about
+ * the address. An event only puts it on the list of its tenant. One bgpd event judges
+ * what is on that list after the handlers that changed something have returned, by the
+ * functions of bgp_evpn_gateway_judge.h, and tells the paths of the entry.
+ */
+
+#ifndef _FRR_BGP_EVPN_GATEWAY_OWNER_H
+#define _FRR_BGP_EVPN_GATEWAY_OWNER_H
+
+#include <zebra.h>
+
+#include "lib/typesafe.h"
+
+#include "bgpd/bgp_evpn_gateway_judge.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct bgp;
+struct bgp_nexthop_cache;
+struct event;
+struct ipaddr;
+
+PREDECL_DLIST(evpn_gw_waiting);
+
+struct evpn_gw {
+	struct bgp_nexthop_cache *bnc;
+
+	/* the list that it is on, NULL: none */
+	struct evpn_gw_waiting_head *on;
+	struct evpn_gw_waiting_item item;
+
+	/* goes up when the next hops of zebra's answer are others */
+	uint32_t changes;
+
+	enum evpn_gw_verdict verdict;
+	/* by which answer it was RESOLVED */
+	enum evpn_gw_answer by;
+	/* what the paths know, one that is attached later as well */
+	struct evpn_gw_told told;
+};
+
+DECLARE_DLIST(evpn_gw_waiting, struct evpn_gw, item);
+
+/* The gateways of a tenant, there from the first one to the last */
+struct evpn_gw_work {
+	struct bgp *tenant;
+	unsigned int gateways;
+
+	/* what the next run judges */
+	struct evpn_gw_waiting_head waiting;
+	bool all;
+	struct event *t_judge;
+
+	/* what the run under way has not judged yet */
+	struct evpn_gw_waiting_head judging;
+	bool runs;
+};
+
+/* The entry begins or ends to track a gateway */
+extern struct evpn_gw *evpn_gw_new(struct bgp_nexthop_cache *bnc);
+extern void evpn_gw_free(struct evpn_gw **gw);
+
+/* zebra answered, others: by other next hops than before */
+extern void evpn_gw_answered(struct evpn_gw *gw, bool others);
+/* Anything else that a judgment reads has changed: of one gateway, or of all of a tenant */
+extern void evpn_gw_changed(struct evpn_gw *gw);
+extern void evpn_gw_address_changed(struct bgp *tenant, const struct ipaddr *address);
+extern void evpn_gw_tenant_changed(struct bgp *tenant);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _FRR_BGP_EVPN_GATEWAY_OWNER_H */

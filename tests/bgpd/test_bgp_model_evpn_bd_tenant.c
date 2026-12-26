@@ -49,6 +49,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
@@ -442,15 +443,12 @@ static bool resolves_gateway(const struct tenant *tenant)
 	struct ethaddr mac = { .octet = { 0x02, 0, 0, 0, 3, 1 } };
 	struct ipaddr ip;
 	esi_t esi = {};
-	bool out;
+	bool bound;
 
 	str2ipaddr("10.10.100.11", &ip);
 	str2prefix("10.10.100.11/32", &bnc.prefix);
 	given("the host added", bgp_evpn_local_macip_add(base, 100, &mac, &ip, 0, 0, 0, &esi) == 0);
-	base->resolve_overlay_index = true;
-	out = bgp_evpn_is_gateway_ip_resolved(&bnc);
-	base->resolve_overlay_index = false;
-	return out;
+	return bgp_evpn_gateway_place(&bnc, &bound) == EVPN_GW_PLACE_LINKED && bound;
 }
 
 /* Everything of the case before gone; the first commit is the case's. */
@@ -688,11 +686,21 @@ static void connect_l3vni_cases(void)
 	      linked(100, &red));
 }
 
-/*
- * nht's answer for the gateway IP 10.10.100.11 of a prefix route of RED,
- * over bd100's SVI or over the one of RED's L3VNI: reachable, and resolved
- * as bgpd says now.
- */
+/* The judgment that is due comes now. */
+static void judged(struct bgp *tenant)
+{
+	struct evpn_gw_work *work = tenant->evpn_gateways;
+	struct event ev = { .arg = work, .master = bm->master };
+	void (*run)(struct event *event);
+
+	if (!work || !work->t_judge)
+		return;
+	run = work->t_judge->func;
+	event_cancel(&work->t_judge);
+	run(&ev);
+}
+
+/* zebra's answer for the gateway IP 10.10.100.11 of a prefix route of RED: the subnet of ifindex. */
 static struct bgp_nexthop_cache *gateway_answer(ifindex_t ifindex)
 {
 	struct bgp *bgp = instance(&red);
@@ -702,18 +710,30 @@ static struct bgp_nexthop_cache *gateway_answer(ifindex_t ifindex)
 	str2prefix("10.10.100.11/32", &p);
 	bnc = bnc_new(&bgp->nexthop_cache_table[AFI_IP], &p, 0, 0, true, false);
 	bnc->bgp = bgp;
+	bnc->gateway = evpn_gw_new(bnc);
 	bnc->nexthop = nexthop_new();
 	bnc->nexthop->type = NEXTHOP_TYPE_IPV4_IFINDEX;
 	bnc->nexthop->ifindex = ifindex;
-	SET_FLAG(bnc->flags, bgp_evpn_is_gateway_ip_resolved(bnc) ? BGP_NEXTHOP_VALID
-								  : BGP_NEXTHOP_EVPN_INCOMPLETE);
+	bnc->nexthop_num = 1;
+	bnc->answer_type = ZEBRA_ROUTE_CONNECT;
+	str2prefix("10.10.100.0/24", &bnc->resolved_prefix);
+	evpn_gw_answered(bnc->gateway, true);
 	return bnc;
 }
 
-static bool resolved(const struct bgp_nexthop_cache *bnc)
+static bool resolved(struct bgp_nexthop_cache *bnc)
 {
-	return CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID) &&
+	judged(bnc->bgp);
+	return bnc->gateway->told.resolved && CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID) &&
 	       !CHECK_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
+}
+
+/* What the subnet's bridge domain says now, whatever was judged before */
+static bool known_in_the_subnet(const struct bgp_nexthop_cache *bnc)
+{
+	bool bound;
+
+	return bgp_evpn_gateway_place(bnc, &bound) == EVPN_GW_PLACE_LINKED && bound;
 }
 
 /* A host of bd100 that zebra reported is the gateway of a prefix route of RED. */
@@ -729,8 +749,8 @@ static void gateway_cases(void)
 	bgp_evpn_resolve_overlay_index_set(base);
 	given("the host added", bgp_evpn_local_macip_add(base, 100, &mac, &ip, 0, 0, 0, &esi) == 0);
 
-	bnc = gateway_answer(SVI(red.l3vni));
-	given("resolved over the SVI of RED's L3VNI", resolved(bnc));
+	bnc = gateway_answer(SVI(100));
+	given("resolved in the subnet of bd100", resolved(bnc));
 	add_svi(100, 0, VRF_DEFAULT);
 	given("bd100 live without an SVI", live(100) && linked(100, NULL));
 	check("a gateway known locally, its bridge domain loses its SVI: unresolved at once",
@@ -914,7 +934,7 @@ static void svi_walk_case(void)
 			for (size_t q = 0; q < array_size(svis); q++)
 				if (svi_holder(svis[q]) != (queues[q].n ? queues[q].vnis[0] : 0))
 					wrong_holder++;
-			if (resolved(bnc) != bgp_evpn_is_gateway_ip_resolved(bnc))
+			if (resolved(bnc) != known_in_the_subnet(bnc))
 				wrong_gateway++;
 			gateways += resolved(bnc);
 		}

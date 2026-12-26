@@ -1162,6 +1162,8 @@ struct bgp {
 	bool reject_as_sets;
 
 	struct bgp_evpn_info *evpn_info;
+	/* the gateway IPs that its routes name (bgp_evpn_gateway_owner.h), NULL: none */
+	struct evpn_gw_work *evpn_gateways;
 
 	/* EVPN - use RFC 8365 to auto-derive RT, per direction */
 	bool autort_rfc8365_import;

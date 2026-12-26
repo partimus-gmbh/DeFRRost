@@ -26,6 +26,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_zebra.h"
@@ -187,7 +188,7 @@ static enum bgp_nht_reach bgp_nht_entry_reach(const struct bgp_nexthop_cache *bn
 {
 	if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_DEVICE_DOWN))
 		return BGP_NHT_REACH_DEVICE_DOWN;
-	if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID | BGP_NEXTHOP_EVPN_INCOMPLETE))
+	if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID))
 		return BGP_NHT_REACH_ANSWERED;
 	return BGP_NHT_REACH_NONE;
 }
@@ -215,10 +216,17 @@ static void bgp_nht_entry_answer_ended(struct bgp_nexthop_cache *bnc)
 {
 	struct peer *peer;
 
+	/* its paths hear of that by the judgment */
+	if (bnc->gateway) {
+		bgp_nht_entry_drop(bnc);
+		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_ANSWERED);
+		bnc->answered_conn = 0;
+		evpn_gw_answered(bnc->gateway, true);
+		return;
+	}
 	if (bgp_nht_reach_step(bgp_nht_entry_reach(bnc), BGP_NHT_EV_ANSWER_ENDED).drop)
 		bgp_nht_entry_drop(bnc);
 	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
 	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_ANSWERED);
 	bnc->answered_conn = 0;
 	LIST_FOREACH (peer, &bnc->peers, nht_thread)
@@ -264,15 +272,6 @@ static void bgp_nht_entry_question_changed(struct bgp_nexthop_cache *bnc)
 {
 	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
 	bgp_nht_entry_answer_ended(bnc);
-}
-
-/* The resolution counts: L3 reachable, a gateway IP also needs its MAC/IP route */
-static void bgp_nht_entry_reachable(struct bgp_nexthop_cache *bnc)
-{
-	bool complete = !bnc->is_evpn_gwip_nexthop || bgp_evpn_is_gateway_ip_resolved(bnc);
-
-	COND_FLAG(bnc->flags, BGP_NEXTHOP_VALID, complete);
-	COND_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE, !complete);
 }
 
 static int bgp_isvalid_nexthop(struct bgp_nexthop_cache *bnc)
@@ -424,6 +423,8 @@ static bool bgp_path_nexthop_plain(struct bgp_path_info *path, safi_t safi)
 static bool bgp_path_nexthop_valid(struct bgp_nexthop_cache *bnc, struct bgp_path_info *path,
 				   safi_t safi)
 {
+	if (bnc->gateway)
+		return bnc->gateway->told.resolved;
 	if (safi == SAFI_UNICAST && bgp_path_has_l3vpn_labels(path))
 		return bgp_isvalid_nexthop_for_l3vpn(bnc, path);
 	if (!bgp_path_nexthop_plain(path, safi))
@@ -550,7 +551,9 @@ static bool bgp_path_igpmetric_take(struct bgp_path_info *path, struct bgp_nexth
 {
 	struct bgp_path_info *bpi_ultimate = bgp_get_imported_bpi_ultimate(path);
 	uint32_t before = bpi_ultimate->extra ? bpi_ultimate->extra->igpmetric : 0;
-	uint32_t metric = bgp_isvalid_nexthop(bnc) ? bnc->metric : 0;
+	uint32_t metric = bnc->gateway		     ? bnc->gateway->told.metric
+			  : bgp_isvalid_nexthop(bnc) ? bnc->metric
+						     : 0;
 
 	if (metric == before)
 		return false;
@@ -619,6 +622,8 @@ static struct bgp_nexthop_cache *bgp_nht_entry_make(struct bgp_nht_key *key)
 
 	bnc->afi = key->afi;
 	bnc->bgp = key->bgp;
+	if (key->gateway)
+		bnc->gateway = evpn_gw_new(bnc);
 	if (key->import)
 		SET_FLAG(bnc->flags, BGP_STATIC_ROUTE | BGP_STATIC_ROUTE_EXACT_MATCH);
 	if (BGP_DEBUG(nht, NHT))
@@ -1061,7 +1066,6 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc, struct zap
 	struct nexthop *nhlist_head = NULL;
 	struct nexthop *nhlist_tail = NULL;
 	int i;
-	bool evpn_resolved = false;
 	/* the network is announced for a route of its own prefix, not of BGP */
 	bool no_match = import_check &&
 			(nhr->type == ZEBRA_ROUTE_BGP || !prefix_same(&bnc->prefix, &nhr->prefix));
@@ -1106,6 +1110,7 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc, struct zap
 		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
 	bnc->answer_id = answer->id;
 	bnc->answer_change = answer->change;
+	bnc->answer_type = nhr->type;
 	bnc->answer_source = answer->source;
 	/* the route-map can leave the route without its next hop, the check can refuse it */
 	bnc->answer_place = ev == BGP_NHT_EV_ANSWER_ROUTE ? answer->place
@@ -1115,7 +1120,6 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc, struct zap
 		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
 		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
 		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_LABELED_VALID);
-		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
 
 		bnc->nexthop_num = 0;
 		bnc_nexthop_free(bnc);
@@ -1128,7 +1132,7 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc, struct zap
 	} else if (nhr->nexthop_num) {
 		prefix_copy(&bnc->resolved_prefix, &nhr->prefix);
 
-		if (!bnc->is_evpn_gwip_nexthop)
+		if (!bnc->gateway)
 			SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
 		bnc->metric = nhr->metric;
 		bnc->nexthop_num = nhr->nexthop_num;
@@ -1180,41 +1184,10 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc, struct zap
 		}
 		bnc_nexthop_free(bnc);
 		bnc->nexthop = nhlist_head;
-
-		/*
-		 * Gateway IP nexthop is L3 reachable. Mark it as
-		 * BGP_NEXTHOP_VALID only if it is recursively resolved with a
-		 * remote EVPN RT-2.
-		 * Else, mark it as BGP_NEXTHOP_EVPN_INCOMPLETE.
-		 * When its mapping with EVPN RT-2 is established, unset
-		 * BGP_NEXTHOP_EVPN_INCOMPLETE and set BGP_NEXTHOP_VALID.
-		 */
-		if (bnc->is_evpn_gwip_nexthop) {
-			evpn_resolved = bgp_evpn_is_gateway_ip_resolved(bnc);
-
-			if (BGP_DEBUG(nht, NHT))
-				zlog_debug(
-					"EVPN gateway IP %pFX recursive MAC/IP lookup %s",
-					&bnc->prefix,
-					(evpn_resolved ? "successful"
-						       : "failed"));
-
-			if (evpn_resolved) {
-				SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-				UNSET_FLAG(bnc->flags,
-					   BGP_NEXTHOP_EVPN_INCOMPLETE);
-				SET_FLAG(bnc->change_flags,
-					 BGP_NEXTHOP_MACIP_CHANGED);
-			} else {
-				SET_FLAG(bnc->flags,
-					 BGP_NEXTHOP_EVPN_INCOMPLETE);
-				UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-			}
-		}
 	} else {
 		memset(&bnc->resolved_prefix, 0, sizeof(bnc->resolved_prefix));
-		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
-		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
+		if (!bnc->gateway)
+			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
 		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_LABELED_VALID);
 		bnc->nexthop_num = nhr->nexthop_num;
 
@@ -1223,6 +1196,12 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc, struct zap
 	}
 
 	bgp_nht_entry_next_hops_changed(bnc);
+	if (bnc->gateway) {
+		/* the judgment tells the paths */
+		evpn_gw_answered(bnc->gateway, CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED));
+		bnc->change_flags = 0;
+		return;
+	}
 	evaluate_paths(bnc);
 }
 
@@ -1250,12 +1229,7 @@ static void bgp_nht_entry_device(struct bgp_nexthop_cache *bnc, bool up)
 			bgp_nht_entry_drop(bnc);
 		COND_FLAG(bnc->flags, BGP_NEXTHOP_DEVICE_DOWN,
 			  step.next == BGP_NHT_REACH_DEVICE_DOWN);
-		if (step.next == BGP_NHT_REACH_ANSWERED) {
-			bgp_nht_entry_reachable(bnc);
-		} else {
-			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
-		}
+		COND_FLAG(bnc->flags, BGP_NEXTHOP_VALID, step.next == BGP_NHT_REACH_ANSWERED);
 	}
 	evaluate_paths(bnc);
 }
@@ -1272,6 +1246,16 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 	}
 
 	frr_each (bgp_nexthop_cache, table, bnc) {
+		if (bnc->gateway) {
+			const struct nexthop *hop = bnc->nexthop;
+
+			while (hop && hop->ifindex != ifp->ifindex)
+				hop = hop->next;
+			if (hop)
+				evpn_gw_changed(bnc->gateway);
+			continue;
+		}
+
 		/* tracked by the events of ifp, never by zebra */
 		bool tracked_here = bnc->ifindex_ipv6_ll == ifp->ifindex;
 		bool through_ifp = bnc->nexthop_num == 1 && bnc->nexthop &&
@@ -1316,10 +1300,9 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 			bnc->nexthop = nh;
 			bnc->nexthop_num = 1;
 
-			bgp_nht_entry_reachable(bnc);
+			SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
 		} else {
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
 			SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
 			bnc_nexthop_free(bnc);
 			bnc->nexthop = NULL;
@@ -1979,7 +1962,8 @@ static bool bgp_path_nht_usable(struct bgp_nexthop_cache *bnc, struct bgp_path_i
 	const struct bgp_table *table = bgp_dest_table(dest);
 	afi_t afi = family2afi(bgp_dest_get_prefix(dest)->family);
 
-	if (bgp_path_nexthop_plain(path, table->safi) &&
+	/* what a gateway is, an address of this router too, zebra says */
+	if (!bnc->gateway && bgp_path_nexthop_plain(path, table->safi) &&
 	    bgp_update_martian_nexthop(bnc->bgp, afi, table->safi, path->type, path->sub_type,
 				       path->attr, dest)) {
 		if (BGP_DEBUG(nht, NHT)) {
@@ -2379,7 +2363,9 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 						 path);
 			exported_again = true;
 		} else if (old_path_valid != bnc_is_valid_nexthop) {
-			if (old_path_valid && bgp_nht_handle_gr_stale_nh_unreach(path))
+			/* a gateway can come back, and nobody would import the route again */
+			if (old_path_valid && !bnc->gateway &&
+			    bgp_nht_handle_gr_stale_nh_unreach(path))
 				continue;
 			bgp_path_nht_publish(path, bnc_is_valid_nexthop);
 		}

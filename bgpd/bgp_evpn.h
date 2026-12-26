@@ -10,6 +10,7 @@
 #include "bgpd.h"
 #include "bgp_attr.h"
 #include "bgp_attr_evpn.h"
+#include "bgpd/bgp_evpn_gateway_judge.h"
 
 #define EVPN_ROUTE_STRLEN 200 /* Must be >> MAC + IPv6 strings. */
 #define EVPN_AUTORT_VXLAN 0x10000000
@@ -335,8 +336,7 @@ extern bool bgp_evpn_is_prefix_nht_supported(const struct prefix *pfx);
 extern void bgp_evpn_show_remote_ip_hash(struct hash_bucket *bucket,
 					 void *args);
 extern void bgp_evpn_show_vni_svi_hash(struct hash_bucket *bucket, void *args);
-extern bool bgp_evpn_is_gateway_ip_resolved(struct bgp_nexthop_cache *bnc);
-extern void bgp_evpn_consumers_gateways_judge(void);
+extern enum evpn_gw_place bgp_evpn_gateway_place(const struct bgp_nexthop_cache *bnc, bool *bound);
 extern void
 bgp_evpn_handle_resolve_overlay_index_set(struct hash_bucket *bucket,
 					  void *arg);

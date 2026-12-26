@@ -25,6 +25,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_damp.h"
@@ -92,6 +93,7 @@ struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree, struct pr
 void bnc_free(struct bgp_nexthop_cache *bnc)
 {
 	bgp_nht_entry_release(bnc);
+	evpn_gw_free(&bnc->gateway);
 	bnc_nexthop_free(bnc);
 	bgp_nexthop_cache_del(bnc->tree, bnc);
 	XFREE(MTYPE_BGP_NEXTHOP_CACHE, bnc);
