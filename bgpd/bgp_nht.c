@@ -240,19 +240,7 @@ static void bgp_nht_entry_answered(struct bgp_nexthop_cache *bnc)
 	bnc->answered_conn = bgp_zebra_num_connects();
 }
 
-static bool bgp_nht_entry_waits_for(const struct bgp_nexthop_cache *bnc,
-				    bool (*counts)(const struct bgp_path_info *path))
-{
-	const struct bgp_path_info *path;
-
-	LIST_FOREACH (path, &bnc->paths, nh_thread)
-		if (counts(path))
-			return true;
-	return false;
-}
-
-const struct bgp_nexthop_cache *
-bgp_nht_question_open_for(struct bgp *bgp, bool (*counts)(const struct bgp_path_info *path))
+static const struct bgp_nexthop_cache *bgp_nht_first_open(struct bgp *bgp, bool election)
 {
 	const uint32_t conn = bgp_zebra_num_connects();
 
@@ -272,7 +260,7 @@ bgp_nht_question_open_for(struct bgp *bgp, bool (*counts)(const struct bgp_path_
 								    BGP_NEXTHOP_REGISTERED),
 							 bnc->answered_conn, conn,
 							 !LIST_EMPTY(&bnc->paths)) &&
-				    (!counts || bgp_nht_entry_waits_for(bnc, counts)))
+				    (!election || bnc->election_path_count))
 					return bnc;
 		}
 	}
@@ -282,7 +270,12 @@ bgp_nht_question_open_for(struct bgp *bgp, bool (*counts)(const struct bgp_path_
 
 const struct bgp_nexthop_cache *bgp_nht_question_open(struct bgp *bgp)
 {
-	return bgp_nht_question_open_for(bgp, NULL);
+	return bgp_nht_first_open(bgp, false);
+}
+
+const struct bgp_nexthop_cache *bgp_nht_election_question_open(struct bgp *bgp)
+{
+	return bgp_nht_first_open(bgp, true);
 }
 
 /* What the entry asks has changed: zebra is asked again, its answer ends */
@@ -2033,6 +2026,16 @@ static bool bgp_path_is_own_next_hop(const struct bgp_path_info *path,
 	return path->net && prefix_same(bgp_dest_get_prefix(path->net), &bnc->prefix);
 }
 
+/* The routes by which the election of a forwarder knows another node (bgp_evpn_df.c) */
+static bool bgp_path_is_of_election(const struct bgp_path_info *path)
+{
+	const struct prefix *p = path->net ? bgp_dest_get_prefix(path->net) : NULL;
+
+	return p && p->family == AF_EVPN &&
+	       (p->u.prefix_evpn.route_type == BGP_EVPN_ES_ROUTE ||
+		p->u.prefix_evpn.route_type == BGP_EVPN_AD_ROUTE);
+}
+
 /* A path is asked again for the inputs that it reads, a bit each */
 struct bgp_nht_reader {
 	struct bgp_path_info *path;
@@ -2436,6 +2439,8 @@ void path_nh_map(struct bgp_path_info *path, struct bgp_nexthop_cache *bnc,
 {
 	if (path->nexthop) {
 		path->nexthop->path_count--;
+		if (bgp_path_is_of_election(path))
+			path->nexthop->election_path_count--;
 		if (bgp_path_is_own_next_hop(path, path->nexthop))
 			path->nexthop->own_prefix_count--;
 		path->nexthop = NULL;
@@ -2450,6 +2455,8 @@ void path_nh_map(struct bgp_path_info *path, struct bgp_nexthop_cache *bnc,
 		path->nexthop->path_count++;
 		if (bgp_path_is_own_next_hop(path, bnc))
 			bnc->own_prefix_count++;
+		if (bgp_path_is_of_election(path))
+			bnc->election_path_count++;
 	}
 }
 

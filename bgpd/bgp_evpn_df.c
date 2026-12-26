@@ -1043,20 +1043,10 @@ static bool df_session_up(const struct peer *peer)
 	return peer_established(peer->connection) && peer->afc_nego[AFI_L2VPN][SAFI_EVPN];
 }
 
-/* The routes by which the election knows another node */
-static bool df_path_counts(const struct bgp_path_info *path)
-{
-	const struct prefix_evpn *p = (const struct prefix_evpn *)bgp_dest_get_prefix(path->net);
-
-	return bgp_dest_table(path->net)->safi == SAFI_EVPN &&
-	       (p->prefix.route_type == BGP_EVPN_ES_ROUTE ||
-		p->prefix.route_type == BGP_EVPN_AD_ROUTE);
-}
-
-/* zebra owes the answer about the next hop of one of them. Behind it they count at once. */
+/* zebra owes the answer about the next hop of an ES or A-D route. Behind it they count at once. */
 static bool df_answer_owed(struct bgp *bgp)
 {
-	return bgp_nht_question_open_for(bgp, df_path_counts);
+	return bgp_nht_election_question_open(bgp);
 }
 
 /* What was read up to then is parsed, of each neighbor with EVPN. */
