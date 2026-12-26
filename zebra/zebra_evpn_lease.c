@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * zebra's side of the lease of single-active ports: it looks at what bgpd says of
- * the neighbors, keeps the file that closes the ports of a dead zebra.
- * zebra_evpn_lease_fsm.h decides.
+ * the neighbors, keeps the file that closes the ports of a dead zebra, and closes
+ * them before it ends. zebra_evpn_lease_fsm.h decides.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -38,6 +38,11 @@ static struct {
 	struct event *t_look;
 
 	struct zevpn_closing closing;
+
+	/* zebra ends behind that */
+	void (*then)(void);
+	struct event *t_then;
+	struct event *t_waits;
 	/* the segments end with zebra from here on, which is no news of a port */
 	bool over;
 } zl = {
@@ -207,6 +212,24 @@ bool zebra_evpn_lease_opens(const struct zebra_evpn_es *es)
 		zevpn_closing_covers(&zl.closing, es->zif->ifp->name));
 }
 
+/* ---- the end ---- */
+
+static void lease_over(struct event *event)
+{
+	zl.then();
+}
+
+static void lease_waits(struct event *event)
+{
+	const struct zevpn_closing_port *port;
+
+	darr_foreach_p (zl.closing.ports, port)
+		if (!port->closed)
+			zlog_warn("EVPN: port %s of a single-active segment is not closed yet, zebra ends behind that",
+				  port->name);
+	event_add_timer(zrouter.master, lease_waits, NULL, 1, &zl.t_waits);
+}
+
 void zebra_evpn_lease_pass(const struct zevpn_dp_view *view, int64_t now)
 {
 	struct zevpn_closing_port *ports = NULL, *port;
@@ -223,6 +246,30 @@ void zebra_evpn_lease_pass(const struct zevpn_dp_view *view, int64_t now)
 	}
 	darr_free(ports);
 	closing_sync();
+	if (zl.then && !zl.t_then && zevpn_closing_over(&zl.closing)) {
+		zlog_info("EVPN: the ports of single-active segments are closed, zebra ends");
+		event_cancel(&zl.t_waits);
+		event_add_event(zrouter.master, lease_over, NULL, 0, &zl.t_then);
+	}
+}
+
+bool zebra_evpn_lease_end(void (*then)(void))
+{
+	const struct zevpn_lease_event event = { .kind = ZEVPN_LEASE_ENDS };
+
+	zevpn_closing_end(&zl.closing);
+	lease_step(&event);
+	/* the file goes if it names none, and stays for the script if nothing closes a port */
+	if (!darr_len(zl.closing.ports)) {
+		closing_sync();
+		return false;
+	}
+	if (!zebra_evpn_mh_dp_look())
+		return false;
+	zl.then = then;
+	zebra_evpn_es_lease_moved(false);
+	event_add_timer(zrouter.master, lease_waits, NULL, 1, &zl.t_waits);
+	return true;
 }
 
 /* ---- begin, end and show ---- */
@@ -235,8 +282,11 @@ void zebra_evpn_lease_init(void)
 void zebra_evpn_lease_fini(void)
 {
 	event_cancel(&zl.t_look);
+	event_cancel(&zl.t_waits);
+	event_cancel(&zl.t_then);
 	evpn_lease_reader_close(&zl.reader);
 	zevpn_closing_fini(&zl.closing);
+	zl.then = NULL;
 	zl.over = true;
 }
 
@@ -244,7 +294,9 @@ static void lease_reason(char *buf, size_t len, const struct zebra_evpn_es *es)
 {
 	const uint64_t now = evpn_lease_now();
 
-	if (zl.reader.error == ESRCH)
+	if (zl.lease.ends)
+		snprintfrr(buf, len, "zebra ends");
+	else if (zl.reader.error == ESRCH)
 		snprintfrr(buf, len, "bgpd is gone");
 	else if (zl.reader.error)
 		snprintfrr(buf, len, "no sign of bgpd: %s", safe_strerror(zl.reader.error));

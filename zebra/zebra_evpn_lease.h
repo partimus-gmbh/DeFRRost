@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * zebra's side of the lease of single-active ports: it looks at what bgpd says of
- * the neighbors, keeps the file that closes the ports of a dead zebra.
- * zebra_evpn_lease_fsm.h decides.
+ * the neighbors, keeps the file that closes the ports of a dead zebra, and closes
+ * them before it ends. zebra_evpn_lease_fsm.h decides.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -41,6 +41,13 @@ extern void zebra_evpn_lease_look(void);
 
 /* The loop has ended a pass. */
 extern void zebra_evpn_lease_pass(const struct zevpn_dp_view *view, int64_t now);
+
+/*
+ * zebra ends: nothing opens any more. True: a port may still be open, and then() is
+ * called once all of them are seen closed. The caller goes on as before until then.
+ * False: there is nothing to wait for.
+ */
+extern bool zebra_evpn_lease_end(void (*then)(void));
 
 /* Why no VLAN of a single-active segment may be open. */
 extern void zebra_evpn_lease_es_show(struct vty *vty, const struct zebra_evpn_es *es,

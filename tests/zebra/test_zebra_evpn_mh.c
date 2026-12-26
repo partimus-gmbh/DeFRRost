@@ -1643,9 +1643,42 @@ static void late_walk(void)
 	check("late: a word of before changes nothing that began since", "0 red");
 }
 
+static void no_end(void)
+{
+	assert(!"zebra waits for a loop that does not run");
+}
+
+static void end_rows(void)
+{
+	char file[MAXPATHLEN];
+	bool waits;
+
+	late_begins(L_FROM_SINGLE_ACTIVE);
+	check_form("end: the port is open", "closed, locked, whole");
+	waits = zebra_evpn_lease_end(no_end);
+	check("end: this node forwards for nobody", "closed, 0 peers");
+	check(waits ? "end: zebra waits" : "end: nothing looks at the port, the script closes it",
+	      "");
+	check_form("end: no VLAN is asked for any more", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("end: and no word opens one", "closed, locked");
+
+	/* the segments go last, one by one */
+	zebra_evpn_lease_fini();
+	snprintfrr(file, sizeof(file), "%s/evpn-closed.tc", frr_runstatedir);
+	assert(!unlink(file));
+	configure(false, false);
+	configure(true, false);
+	settle();
+	told[0] = '\0';
+	check(access(file, F_OK) ? "end: what goes with zebra leaves no file"
+				 : "end: there is a file again",
+	      "");
+}
+
 int main(int argc, char **argv)
 {
-	char dir[] = "/tmp/test_zebra_evpn_mh.XXXXXX", file[MAXPATHLEN];
+	char dir[] = "/tmp/test_zebra_evpn_mh.XXXXXX";
 	struct vrf *vrf;
 
 	assert(mkdtemp(dir));
@@ -1691,10 +1724,8 @@ int main(int argc, char **argv)
 	word_of_before_rows();
 	segment_leaves_rows();
 	late_walk();
+	end_rows();
 	fflush(stdout);
-	zebra_evpn_lease_fini();
-	snprintfrr(file, sizeof(file), "%s/evpn-closed.tc", dir);
-	unlink(file);
 	rmdir(dir);
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

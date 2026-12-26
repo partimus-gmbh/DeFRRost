@@ -222,5 +222,11 @@ for case in [
     "leaves: this node is one of the segment",
     "leaves: and is none without the port",
     "late: a word of before changes nothing that began since",
+    "end: the port is open",
+    "end: this node forwards for nobody",
+    "end: nothing looks at the port, the script closes it",
+    "end: no VLAN is asked for any more",
+    "end: and no word opens one",
+    "end: what goes with zebra leaves no file",
 ]:
     TestZebraEvpnMh.okfail(case)

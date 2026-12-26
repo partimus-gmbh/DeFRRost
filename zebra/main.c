@@ -133,20 +133,12 @@ static void sighup(void)
 	;
 }
 
-/* SIGINT handler. */
-static void sigint(void)
+/* The end, once no port of a single-active Ethernet segment is open */
+static void zebra_ends(void)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
 	struct zserv *client;
-	static bool sigint_done;
-
-	if (sigint_done)
-		return;
-
-	sigint_done = true;
-
-	zlog_notice("Terminating on signal");
 
 	nb_oper_cancel_all_walks();
 	mgmt_be_daemon_client_destroy();
@@ -228,6 +220,22 @@ static void sigint(void)
 
 	/* Clean up if any stale NHGs present */
 	zebra_nhg_sweep_table(zrouter.nhgs_id, true);
+}
+
+/* SIGINT handler. */
+static void sigint(void)
+{
+	static bool sigint_done;
+
+	if (sigint_done)
+		return;
+
+	sigint_done = true;
+
+	zlog_notice("Terminating on signal");
+
+	if (!zebra_evpn_lease_end(zebra_ends))
+		zebra_ends();
 }
 
 /*

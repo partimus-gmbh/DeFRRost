@@ -789,6 +789,12 @@ void zebra_evpn_mh_dp_start_bell(void)
 		dp_ring_soon();
 }
 
+bool zebra_evpn_mh_dp_look(void)
+{
+	dp_bell();
+	return dp.started;
+}
+
 void zebra_evpn_mh_dp_echoed(void)
 {
 	dp.echoed = true;
