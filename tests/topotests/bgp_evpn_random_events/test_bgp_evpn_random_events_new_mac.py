@@ -155,6 +155,50 @@ def settled(fab, place, mac, ips):
     )
 
 
+@pytest.mark.parametrize("state", ["probe", "delay", "stale"])
+@pytest.mark.parametrize("old, new", [("a3", "bonded"), ("bonded", "a3")])
+def test_kernel_asks_for_the_old_host(fabric, guests, old, new, state):  # noqa: F811
+    """The kernel of the old leaf still has a question to the host that is gone when
+    the route of the new one comes, and tells of it. That is no word of the host, and
+    nobody announces it again. The message comes within milliseconds of the route by
+    itself, so the row is written by hand here: the kernel tells the same of it."""
+    ips, first, second = guests.next()
+    guests.come("gA", old, first, ips)
+    settled(fabric, old, first, ips)
+    guests.go("gA")
+    guests.come("gB", new, second, ips)
+    want = bound(new, second, ips)
+    topotest.expect_within(
+        lambda: bindings(fabric, ips), want, SOON, "every leaf has the new MAC"
+    )
+    before = numbers(fabric, new, ips)
+    away = leaves_of(old)
+    for name in away:
+        shell_all(
+            fabric.leaves[name],
+            [
+                "ip neigh replace %s lladdr %s dev vlan%d nud %s"
+                % (ip, first, VID[BD], state)
+                for ip in ips
+            ],
+        )
+
+    def step():
+        have = bindings(fabric, ips)
+        lost = {
+            at: have[at] for at in have if at[0] not in away and have[at] != want[at]
+        }
+        assert not lost, "the host that is gone is announced: %s" % lost
+        return have
+
+    # as long as three questions of a second each and the first one's delay take
+    for _ in range(10):
+        step()
+        topotest.sleep(0.5, "the kernel asks")
+    topotest.expect_within(step, want, SOON, "the old leaf has the new MAC")
+    assert numbers(fabric, new, ips) == before, "the host has moved"
+
+
 @pytest.mark.parametrize("end", ["gone", "has another address"])
 @pytest.mark.parametrize(
     "old, new", [("a1", "a3"), ("a3", "a1"), ("a3", "bonded"), ("bonded", "a3")]
