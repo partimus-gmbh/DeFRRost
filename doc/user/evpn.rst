@@ -4439,12 +4439,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    The selection follows the underlay VRF at the end of zebra's start, at
    every commit of the services, at every VRF that becomes active or inactive
    and when bgpd asks for everything, which it does when it connects. No bgpd
-   is needed for it. The kernel's rename of
-   a VRF is no such event: EVPN runs on in a VRF renamed away, and starts in
-   one renamed to the underlay's name, at the next of them. bgpd hears of no
-   rename: until the VRF becomes inactive once it takes what zebra sends of
-   the VRF for the VRF of the old name, also the subnets of a bridge domain
-   whose ``vrf`` has the new name. A VRF that is
+   is needed for it. A VRF device that gets another name is a VRF that ends
+   and another one that starts (:ref:`zebra-vrf-renamed`): EVPN ends with the
+   underlay's name and starts with it, and so does the L3VNI of a tenant. A VRF that is
    not found by its ID is also named once in a warning in zebra's log.
    Beside it: the transport's admin-state, the underlay VRF, whether bgpd is connected, and the EVPN
    VRF (``evpnVrf``): ``none``, ``not listed`` (zebra holds an EVPN VRF that
