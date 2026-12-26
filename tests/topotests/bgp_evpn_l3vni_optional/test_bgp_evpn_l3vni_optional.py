@@ -95,7 +95,10 @@ def _vrf_commands(name, table):
 def _svd_commands(local, vlans):
     "br48 with vxlan48, vlans maps a VLAN to (VNI, the VRF of its SVI)."
     commands = [
-        "ip link add br48 type bridge stp_state 0 vlan_filtering 1",
+        # its own MAC: without one it takes the lowest of its ports, and a change of
+        # that takes the neighbors off its VLAN devices
+        "ip link add br48 address 02:00:00:00:48:%02x type bridge stp_state 0"
+        " vlan_filtering 1" % int(local.rsplit(".", 1)[1]),
         "ip link add vxlan48 type vxlan dstport 4789 local %s nolearning external ttl 64"
         % local,
         "ip link set dev vxlan48 master br48",
