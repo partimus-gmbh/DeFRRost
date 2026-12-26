@@ -1383,9 +1383,9 @@ def test_kernel_mark_of_another_writer_kept():
     entries of it, so zebra keeps no mark on them. Another program marks
     the kernel's entries (the same MAC, state and R written again with the
     extended flag): zebra reads the marked entries, the mark stays and
-    zebra writes neither entry. The entries then go stale with the mark, a
-    change of the neighbor that zebra takes up: the mark stays and zebra
-    still writes neither. h1's port leaves the bridge again afterwards.
+    zebra writes neither entry. The entries then go stale with the mark:
+    the port has no segment, so h1 is still there for zebra, which writes
+    neither. h1's port leaves the bridge again afterwards.
     Skipped on a kernel that cannot store the flag."""
     tgen = _tgen()
     need_kernel_mark(tgen)
@@ -1406,7 +1406,7 @@ def test_kernel_mark_of_another_writer_kept():
             expect(check_zebra_host, leaf1, vni, ip, mac=mac, active=True)
         since = len(zebra_log(leaf1))
         assert check_marks(tgen, leaf1, dev, ips, False, since, 0) is None
-        for nud, active in (("reachable", True), ("stale", False)):
+        for nud in ("reachable", "stale"):
             read_since = len(zebra_log(leaf1))
             for ip in ips:
                 out = leaf1.cmd_raises("ip -j neigh show %s dev %s" % (ip, dev))
@@ -1417,7 +1417,7 @@ def test_kernel_mark_of_another_writer_kept():
                 assert answer == 0, "%s %s: the kernel answers %d" % (dev, ip, answer)
             expect(check_marks_read, leaf1, read_since, ips)
             for ip in ips:
-                expect(check_zebra_host, leaf1, vni, ip, mac=mac, active=active)
+                expect(check_zebra_host, leaf1, vni, ip, mac=mac, active=True)
             holds(check_marks, tgen, leaf1, dev, ips, True, since, 0, seconds=3)
     finally:
         leaf1.cmd_raises("ip link set %s nomaster" % host["port"])
