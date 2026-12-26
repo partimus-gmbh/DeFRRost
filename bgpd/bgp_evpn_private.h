@@ -621,6 +621,15 @@ static inline bool evpn_bd_macip_carries_l3vni(struct evpn_bd *vpn)
 	       !CHECK_FLAG(vpn->bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY);
 }
 
+/*
+ * The router MAC of the MAC/IP routes of vpn, false: they have none. elsewhere: another
+ * address that routes of this node have beside it, IPADDR_NONE for none.
+ */
+extern bool bgp_evpn_bd_rmac(const struct evpn_bd *vpn, struct ethaddr *mac,
+			     struct ipaddr *elsewhere);
+/* The same address for the router MAC of a tenant (bgp_evpn_vrf_rmac()), false: none */
+extern bool bgp_evpn_tenant_rmac_elsewhere(const struct bgp *bgp_vrf, struct ipaddr *elsewhere);
+
 static inline struct bgp_evpn_effective_fq_rt_slu_head *
 evpn_bd_get_vrf_export_rtl(struct evpn_bd *vpn)
 {

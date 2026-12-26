@@ -855,12 +855,85 @@ static struct bgp_evpn_rmac_pair evpn_tenant_pair(const struct bgp *bgp_vrf, boo
 	return bgp_evpn_rmac_choose(&facts);
 }
 
+/*
+ * The pair of the MAC/IP routes of vpn, which is linked to a tenant with an L3VNI.
+ * primary: of a route that is this node's alone, if the tenant advertises the pair.
+ */
+static struct bgp_evpn_rmac_pair evpn_bd_pair(const struct evpn_bd *vpn, bool primary)
+{
+	struct bgp *bgp_vrf = vpn->bgp_vrf;
+	const struct bgp_evpn_rmac_pair own = evpn_primary_pair(bgp_vrf);
+	const struct bgp_evpn_rmac_facts facts = {
+		.instance = { .address = vpn->originator_ip, .mac = vpn->router_mac },
+		.tenant = &bgp_vrf->evpn_info->said,
+		.primary = primary && !bgp_evpn_primary_not_used(bgp_vrf, &vpn->originator_ip)
+				   ? &own
+				   : NULL,
+	};
+
+	return bgp_evpn_rmac_choose(&facts);
+}
+
+static bool pair_is_elsewhere(const struct bgp_evpn_rmac_pair *pair,
+			      const struct bgp_evpn_rmac_pair other, struct ipaddr *address)
+{
+	if (is_zero_mac(&pair->mac) || memcmp(&pair->mac, &other.mac, ETH_ALEN) ||
+	    ipaddr_is_same(&pair->address, &other.address))
+		return false;
+	*address = other.address;
+	return true;
+}
+
+/*
+ * Whether routes of this node have the router MAC of pair beside another address too: a
+ * peer sends the packets for both to one of them.
+ */
+static bool evpn_pair_elsewhere(const struct bgp_evpn_rmac_pair *pair, struct ipaddr *address)
+{
+	struct listnode *node, *vni_node;
+	struct bgp *bgp_vrf;
+	struct evpn_bd *vpn;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
+		if (!bgp_vrf->l3vni || !bgp_vrf->evpn_info)
+			continue;
+		if (pair_is_elsewhere(pair, evpn_tenant_pair(bgp_vrf, false), address))
+			return true;
+		if (!bgp_evpn_primary_not_used(bgp_vrf, &bgp_vrf->originator_ip) &&
+		    pair_is_elsewhere(pair, evpn_tenant_pair(bgp_vrf, true), address))
+			return true;
+		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, vni_node, vpn))
+			if (evpn_bd_is_live(vpn) &&
+			    pair_is_elsewhere(pair, evpn_bd_pair(vpn, false), address))
+				return true;
+	}
+	return false;
+}
+
+bool bgp_evpn_bd_rmac(const struct evpn_bd *vpn, struct ethaddr *mac, struct ipaddr *elsewhere)
+{
+	struct bgp_evpn_rmac_pair pair;
+
+	if (!vpn->bgp_vrf || !vpn->bgp_vrf->l3vni)
+		return false;
+	pair = evpn_bd_pair(vpn, false);
+	*mac = pair.mac;
+	if (!evpn_pair_elsewhere(&pair, elsewhere))
+		*elsewhere = (struct ipaddr){};
+	return true;
+}
+
+bool bgp_evpn_tenant_rmac_elsewhere(const struct bgp *bgp_vrf, struct ipaddr *elsewhere)
+{
+	const struct bgp_evpn_rmac_pair pair = evpn_tenant_pair(bgp_vrf, false);
+
+	return bgp_vrf->l3vni && evpn_pair_elsewhere(&pair, elsewhere);
+}
+
 static void bgp_evpn_get_rmac_nexthop(struct evpn_bd *vpn, const struct prefix_evpn *p,
 				      struct attr *attr, uint8_t flags)
 {
-	struct bgp *bgp_vrf = vpn->bgp_vrf;
-	struct bgp_evpn_rmac_facts facts;
-	struct bgp_evpn_rmac_pair primary, pair;
+	struct bgp_evpn_rmac_pair pair;
 
 	bgp_attr_set_rmac(attr, &(struct ethaddr){ 0 });
 	/* an IP-VRF without its L3VNI gives a route none of its attributes */
@@ -877,15 +950,7 @@ static void bgp_evpn_get_rmac_nexthop(struct evpn_bd *vpn, const struct prefix_e
 	 * Otherwise a host's route has the address of the bridge domain, and
 	 * the router MAC of its endpoint or else the anycast RMAC.
 	 */
-	primary = evpn_primary_pair(bgp_vrf);
-	facts = (struct bgp_evpn_rmac_facts){
-		.instance = { .address = vpn->originator_ip, .mac = vpn->router_mac },
-		.tenant = &bgp_vrf->evpn_info->said,
-	};
-	if (CHECK_FLAG(flags, BGP_EVPN_MACIP_TYPE_SVI_IP) &&
-	    !bgp_evpn_primary_not_used(bgp_vrf, &vpn->originator_ip))
-		facts.primary = &primary;
-	pair = bgp_evpn_rmac_choose(&facts);
+	pair = evpn_bd_pair(vpn, CHECK_FLAG(flags, BGP_EVPN_MACIP_TYPE_SVI_IP));
 	bgp_attr_set_rmac(attr, &pair.mac);
 	bgp_evpn_vtep_ip_to_attr_nh(&pair.address, attr);
 }
