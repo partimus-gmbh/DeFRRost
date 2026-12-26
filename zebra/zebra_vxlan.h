@@ -240,8 +240,7 @@ extern void zebra_vxlan_print_specific_neigh_vni(struct vty *vty, vni_t vni, str
 extern void zebra_vxlan_print_neigh_vni_vtep(struct vty *vty, vni_t vni, struct ipaddr *vtep_ip,
 					     bool use_json);
 extern void zebra_vxlan_print_neigh_vni_dad(struct vty *vty, vni_t vni, bool use_json);
-extern void zebra_vxlan_print_vni(struct vty *vty, vni_t vni, bool use_json,
-				  json_object *json_array);
+extern void zebra_vxlan_print_vni(struct vty *vty, vni_t vni, bool use_json);
 extern void zebra_vxlan_print_vnis(struct vty *vty, bool use_json);
 extern void zebra_vxlan_print_vnis_detail(struct vty *vty, bool use_json);
 extern void zebra_vxlan_print_rmacs_l3vni(struct vty *vty, vni_t vni,

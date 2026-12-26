@@ -27,6 +27,7 @@
 #include "zebra/zebra_evpn_consumer_wire.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_l3.h"
+#include "zebra/zebra_evpn_look.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
@@ -322,25 +323,51 @@ const struct zevpn_inst_entry *zevpn_entry_declared(enum zevpn_inst_kind kind, v
 	return entry_of(kind, vni, key);
 }
 
-/*
- * The show: the domain's state and each declared instance's, computed now
- * from the instances and the devices. It reads the EVPN VRF only through the
- * check of zebra_evpn_off_reason() and writes nothing.
- */
+struct zevpn_entry_look zevpn_entry_look(const struct zevpn_inst_entry *e)
+{
+	struct zevpn_entry_look look = {};
+	struct zebra_evpn *l2;
+	struct zebra_l3vni *l3;
 
-/* One declared instance's local state, with the facts beside it. */
-struct zevpn_entry_state {
-	/* NULL: live */
-	const char *reason;
-	/* with "several carriers" */
-	unsigned int carriers;
-	/* L2: it has an instance */
-	bool has_instance;
-	bool ready;
-	/* L2: not compared, same or different, with the instance's VRF */
-	const char *tenant_cmp;
-	char instance_vrf[VRF_NAMSIZ + 16];
-};
+	switch (e->key.kind) {
+	case ZEVPN_INST_L2:
+		l2 = zebra_evpn_lookup(e->vni);
+		if (l2 && l2->incarnation == e->incarnation &&
+		    !zevpn_inst_key_cmp(&l2->key, &e->key)) {
+			look.l2 = l2;
+			look.word = l2->held.word;
+			return look;
+		}
+		break;
+	case ZEVPN_INST_L3:
+		l3 = zl3vni_lookup(e->vni);
+		if (l3 && l3->incarnation == e->incarnation &&
+		    !zevpn_inst_key_cmp(&l3->key, &e->key)) {
+			look.l3 = l3;
+			look.word = zl3vni_down_reason(l3);
+			return look;
+		}
+		break;
+	case ZEVPN_INST_CONSUMER:
+		look.consumer = zevpn_consumer_named(e->linux_vrf);
+		if (look.consumer) {
+			look.word = look.consumer->held.word;
+			return look;
+		}
+		break;
+	}
+	look.word = zevpn_absent_word(e->key.kind,
+				      e->key.kind == ZEVPN_INST_L2 ? zevpn_l2_word_now(e->vni)
+								   : ZEVPN_PLACE_UP,
+				      zebra_evpn_started(), zebra_evpn_full_read_ahead());
+	return look;
+}
+
+/*
+ * The show: the domain's state and each declared instance's
+ * (zevpn_entry_look()). It reads the EVPN VRF only through the check of
+ * zebra_evpn_off_reason() and writes nothing.
+ */
 
 /* The name of the VRF of id, else its number. */
 static void zevpn_name_of_vrf(vrf_id_t id, char *buf, size_t size)
@@ -363,124 +390,44 @@ static const char *zevpn_domain_reason(const struct zebra_evpn_why *why)
 	return why->on ? NULL : why->reason;
 }
 
-/* The facts beside an L2 entry's state. */
-static void zevpn_l2_facts(const struct zevpn_inst_entry *e, const struct zebra_evpn *zevpn,
-			   struct zevpn_entry_state *st)
+/* Whether the instance is in its tenant's VRF */
+static const char *zevpn_tenant_cmp(const struct zevpn_inst_entry *e,
+				    const struct zebra_evpn *zevpn)
 {
-	struct vrf *tenant;
+	struct vrf *tenant = zevpn && e->tenant[0] ? vrf_lookup_by_name(e->linux_vrf) : NULL;
 
-	st->tenant_cmp = "not compared";
-	if (!zevpn)
-		return;
-	st->has_instance = true;
-	st->ready = CHECK_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
-	zevpn_name_of_vrf(zevpn->vrf_id, st->instance_vrf, sizeof(st->instance_vrf));
-	tenant = e->tenant[0] ? vrf_lookup_by_name(e->linux_vrf) : NULL;
 	if (!tenant || tenant->vrf_id == VRF_UNKNOWN)
-		return;
-	st->tenant_cmp = zevpn->vrf_id == tenant->vrf_id ? "same" : "different";
+		return "not compared";
+	return zevpn->vrf_id == tenant->vrf_id ? "same" : "different";
 }
 
-static void zevpn_l2_state(const struct zebra_evpn_why *why, const struct zevpn_inst_entry *e,
-			   struct zevpn_entry_state *st)
+/* What is wrong with the Linux VRF of an entry that has none */
+static const char *zevpn_no_vrf_detail(const struct zevpn_inst_entry *e)
 {
-	const struct zebra_evpn *zevpn = why->selection == ZEBRA_EVPN_SEL_LIVE
-						 ? zebra_evpn_lookup(e->vni)
-						 : NULL;
-	static const char *const words[ZEVPN_PLACE_WORDS] = {
-		[ZEVPN_PLACE_EVPN_DISABLED] = "no EVPN VRF",
-		[ZEVPN_PLACE_AMBIGUOUS] = "several carriers",
-		[ZEVPN_PLACE_NO_VXLAN_DEVICE] = "no carrier",
-		[ZEVPN_PLACE_LINK_OTHER_NAMESPACE] = "sole carrier linked in another namespace",
-		[ZEVPN_PLACE_ENDPOINT_ADDRESS] = "endpoint-address",
-		[ZEVPN_PLACE_ENDPOINT_PORT] = "endpoint-port",
-		[ZEVPN_PLACE_ENDPOINT_UNREAD] = "endpoint-unread",
-		[ZEVPN_PLACE_VXLAN_DEVICE_DOWN] = "carrier down",
-		[ZEVPN_PLACE_NO_BRIDGE] = "carrier not a bridge port",
-		[ZEVPN_PLACE_VLAN_BLOCKED] = "access VLAN blocked",
-		[ZEVPN_PLACE_NO_VLAN] = "no access VLAN",
-		[ZEVPN_PLACE_VLAN_CLAIMED_TWICE] = "other VNIs on its VLAN",
-		[ZEVPN_PLACE_VRF_MISMATCH] = "SVI in the VRF of another tenant",
-		[ZEVPN_PLACE_BRIDGE_UNSETTLED] = "bridge unsettled",
-	};
-	struct zebra_vni_carriers c;
+	struct vrf *vrf = vrf_lookup_by_name(e->linux_vrf);
 
-	zevpn_l2_facts(e, zevpn, st);
-	st->reason = zevpn_domain_reason(why);
-	if (st->reason)
-		return;
-	if (!zevpn_domain->enabled) {
-		st->reason = "transport disabled";
-		return;
-	}
-	if (!zebra_evpn_vni_admitted(e->vni)) {
-		st->reason = "not admitted";
-		return;
-	}
-	/* an instance has the word of its look, as "show evpn vni" says it */
-	if (zevpn) {
-		st->reason = words[zevpn->held.word];
-		return;
-	}
-	zebra_vxlan_vni_carriers(e->vni, NULL, &c);
-	if (!c.count) {
-		st->reason = "no carrier";
-		return;
-	}
-	if (c.count > 1) {
-		st->reason = "several carriers";
-		st->carriers = c.count;
-		return;
-	}
-	st->reason = why->selection == ZEBRA_EVPN_SEL_NONE ? "no EVPN VRF" : "no instance";
-}
-
-static void zevpn_l3_state(const struct zebra_evpn_why *why, const struct zevpn_inst_entry *e,
-			   struct zevpn_entry_state *st)
-{
-	struct vrf *vrf;
-	struct zebra_l3vni *zl3vni;
-	enum zevpn_word down;
-
-	st->reason = zevpn_domain_reason(why);
-	if (st->reason)
-		return;
-	if (!zevpn_domain->enabled) {
-		st->reason = "transport disabled";
-		return;
-	}
-	zl3vni = zl3vni_lookup(e->vni);
-	/* live, also in a VRF the kernel renamed since */
-	if (zl3vni && zebra_evpn_l3vni_admitted(e->vni)) {
-		down = zl3vni_down_reason(zl3vni);
-		if (down != ZEVPN_PLACE_UP)
-			st->reason = zevpn_word_name(down);
-		return;
-	}
-	vrf = vrf_lookup_by_name(e->linux_vrf);
 	if (!vrf || !vrf_is_enabled(vrf))
-		st->reason = "Linux VRF not active";
-	else if (!zevpn_vrf_usable(e->linux_vrf))
-		st->reason = "Linux VRF not found by its id";
-	else
-		st->reason = "Linux VRF not taken up yet";
-}
-
-static void zevpn_consumer_state(const struct zebra_evpn_why *why,
-				 const struct zevpn_inst_entry *e, struct zevpn_entry_state *st)
-{
-	const struct vrf *vrf = zevpn_vrf_usable(e->linux_vrf);
-	const struct zevpn_consumer *consumer = vrf ? zevpn_consumer_in(vrf->vrf_id) : NULL;
-
-	st->reason = zevpn_domain_reason(why);
-	if (!st->reason)
-		st->reason = zevpn_word_name(consumer ? consumer->held.word : ZEVPN_PLACE_NO_VRF);
+		return "Linux VRF not active";
+	return zevpn_vrf_usable(e->linux_vrf) ? "Linux VRF not taken up yet"
+					      : "Linux VRF not found by its id";
 }
 
 static void zevpn_show_entry(struct vty *vty, json_object *json_list,
-			     const struct zevpn_inst_entry *e, const struct zevpn_entry_state *st)
+			     const struct zevpn_inst_entry *e)
 {
+	const struct zevpn_entry_look look = zevpn_entry_look(e);
+	const char *reason = zevpn_word_name(look.word);
+	const char *detail = look.word == ZEVPN_PLACE_NO_VRF ? zevpn_no_vrf_detail(e) : NULL;
+	const bool ready = look.l2 && CHECK_FLAG(look.l2->flags, ZEVPN_READY_FOR_BGP);
+	struct zebra_vni_carriers carriers = {};
+	char instance_vrf[VRF_NAMSIZ + 16] = "";
 	json_object *j, *json_endpoint;
+
+	/* a consumer has no VNI, the devices that fit it are not counted */
+	if (look.word == ZEVPN_PLACE_AMBIGUOUS && e->vni)
+		zebra_vxlan_vni_carriers(e->vni, NULL, &carriers);
+	if (look.l2)
+		zevpn_name_of_vrf(look.l2->vrf_id, instance_vrf, sizeof(instance_vrf));
 
 	if (!json_list) {
 		vty_out(vty, "  %s %s/%s", zevpn_kind_name(e->key.kind), e->key.domain,
@@ -498,19 +445,21 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 		if (!is_zero_mac(&e->endpoint.router_mac))
 			vty_out(vty, " router MAC %pEA", &e->endpoint.router_mac);
 		vty_out(vty, " incarnation %" PRIu64 ": %s", e->incarnation,
-			st->reason ? "pending, " : "live");
-		if (st->reason)
-			vty_out(vty, "%s", st->reason);
-		if (st->carriers)
-			vty_out(vty, " (%u)", st->carriers);
+			reason ? "pending, " : "live");
+		if (reason)
+			vty_out(vty, "%s", reason);
+		if (carriers.count)
+			vty_out(vty, " (%u)", carriers.count);
+		if (detail)
+			vty_out(vty, " (%s)", detail);
 		vty_out(vty, "\n");
 		if (e->key.kind == ZEVPN_INST_L2)
 			vty_out(vty, "    ZEVPN_READY_FOR_BGP %s, tenant VRF %s%s%s\n",
-				!st->has_instance ? "-"
-				: st->ready	  ? "set"
-						  : "clear",
-				st->tenant_cmp, st->has_instance ? ", instance VRF " : "",
-				st->instance_vrf);
+				!look.l2 ? "-"
+				: ready	 ? "set"
+					 : "clear",
+				zevpn_tenant_cmp(e, look.l2), look.l2 ? ", instance VRF " : "",
+				instance_vrf);
 		return;
 	}
 	j = json_object_new_object();
@@ -535,17 +484,19 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 		json_object_object_add(j, "endpoint", json_endpoint);
 	}
 	json_object_int_add(j, "incarnation", e->incarnation);
-	json_object_string_add(j, "state", st->reason ? "pending" : "live");
-	if (st->reason)
-		json_object_string_add(j, "reason", st->reason);
-	if (st->carriers)
-		json_object_int_add(j, "carriers", st->carriers);
+	json_object_string_add(j, "state", reason ? "pending" : "live");
+	if (reason)
+		json_object_string_add(j, "reason", reason);
+	if (detail)
+		json_object_string_add(j, "detail", detail);
+	if (carriers.count)
+		json_object_int_add(j, "carriers", carriers.count);
 	if (e->key.kind == ZEVPN_INST_L2) {
-		if (st->has_instance) {
-			json_object_boolean_add(j, "readyForBgp", st->ready);
-			json_object_string_add(j, "instanceVrf", st->instance_vrf);
+		if (look.l2) {
+			json_object_boolean_add(j, "readyForBgp", ready);
+			json_object_string_add(j, "instanceVrf", instance_vrf);
 		}
-		json_object_string_add(j, "tenantVrf", st->tenant_cmp);
+		json_object_string_add(j, "tenantVrf", zevpn_tenant_cmp(e, look.l2));
 	}
 	json_object_array_add(json_list, j);
 }
@@ -555,16 +506,14 @@ static vni_t *zevpn_vnis_beside_underlay(const struct zebra_evpn_why *why)
 {
 	const struct zevpn_inst_entry *e;
 	const struct zevpn_binding *b;
-	const struct zebra_l3vni *zl3vni;
-	const struct zebra_evpn *zevpn;
+	struct zevpn_entry_look look;
 	vni_t *vnis = NULL;
 
 	if (!zevpn_domain || why->selection != ZEBRA_EVPN_SEL_LIVE)
 		return NULL;
 	darr_foreach_p (zevpn_domain->inventory, e) {
-		zevpn = e->key.kind == ZEVPN_INST_L2 ? zebra_evpn_lookup(e->vni) : NULL;
-		zl3vni = e->key.kind == ZEVPN_INST_L3 ? zl3vni_lookup(e->vni) : NULL;
-		b = zevpn ? zevpn->binding : zl3vni ? zl3vni->binding : NULL;
+		look = zevpn_entry_look(e);
+		b = look.l2 ? look.l2->binding : look.l3 ? look.l3->binding : NULL;
 		if (b && zevpn_ep_now(b).underlay == ZEVPN_EP_UNDERLAY_MISMATCH)
 			*darr_append(vnis) = e->vni;
 	}
@@ -641,7 +590,6 @@ void zebra_evpn_domain_show(struct vty *vty, bool uj)
 	struct zebra_evpn_why why;
 	json_object *json = NULL, *list = NULL;
 	const struct zevpn_inst_entry *e;
-	struct zevpn_entry_state st;
 
 	/* the check of the selection comes before any other read */
 	zebra_evpn_off_reason(&why);
@@ -653,21 +601,8 @@ void zebra_evpn_domain_show(struct vty *vty, bool uj)
 	if (!json && zevpn_domain && darr_len(zevpn_domain->inventory))
 		vty_out(vty, "Instances:\n");
 	if (zevpn_domain)
-		darr_foreach_p (zevpn_domain->inventory, e) {
-			memset(&st, 0, sizeof(st));
-			switch (e->key.kind) {
-			case ZEVPN_INST_L2:
-				zevpn_l2_state(&why, e, &st);
-				break;
-			case ZEVPN_INST_L3:
-				zevpn_l3_state(&why, e, &st);
-				break;
-			case ZEVPN_INST_CONSUMER:
-				zevpn_consumer_state(&why, e, &st);
-				break;
-			}
-			zevpn_show_entry(vty, list, e, &st);
-		}
+		darr_foreach_p (zevpn_domain->inventory, e)
+			zevpn_show_entry(vty, list, e);
 	if (json)
 		json_object_object_add(json, "instances", list);
 	if (json)

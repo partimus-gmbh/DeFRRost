@@ -27,13 +27,6 @@ struct zapi_evpn_name;
 extern "C" {
 #endif
 
-/* Private Structure to pass callback data for hash iterator */
-struct zebra_evpn_show {
-	struct vty *vty;
-	json_object *json;
-	bool use_json;
-};
-
 /*
  * VTEP info
  *
@@ -117,9 +110,8 @@ void zebra_evpn_name_put(struct stream *s, const struct zebra_evpn *zevpn);
 void zebra_evpn_index_deleted(ifindex_t ifindex);
 
 void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt);
-/* zevpn_l2_walk() of the shows of all VNIs: arg the vty and the json, struct zebra_evpn_show in detail */
-void zebra_evpn_print_one(struct zebra_evpn *zevpn, void *arg);
-void zebra_evpn_print_one_detail(struct zebra_evpn *zevpn, void *arg);
+/* Its row in the list of all VNIs, or in json what the row has. The state is not in json */
+void zebra_evpn_print_one(struct zebra_evpn *zevpn, struct vty *vty, json_object *json);
 /*
  * The VRF of the SVI that the instance uses, the default one without an SVI. VRF_UNKNOWN: another VRF has the number of that VRF.
  */

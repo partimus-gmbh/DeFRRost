@@ -852,7 +852,7 @@ static void zl3vni_print_rmac_hash(struct hash_bucket *bucket, void *ctx)
 	}
 }
 
-/* print a specific L3 VNI entry */
+/* Print a specific L3VNI. The state is not in json, see zevpn_vni_state_json(). */
 static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 {
 	char buf[PREFIX_STRLEN];
@@ -910,14 +910,7 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		json_object_string_addf(json, "localVtepIp", "%pIA", &zl3vni->pair.source);
 		json_object_string_add(json, "vxlanIntf",
 				       zl3vni_vxlan_if_name(zl3vni));
-		json_object_string_add(json, "sviIntf",
-				       zl3vni_svi_if_name(zl3vni));
-		json_object_string_add(json, "state", zl3vni_state2str(zl3vni));
-		if (!is_l3vni_oper_up(zl3vni))
-			json_object_string_add(json, "downReason",
-					       zevpn_word_name(zl3vni_down_reason(zl3vni)));
-		if (zl3vni_down_reason(zl3vni) == ZEVPN_PLACE_AMBIGUOUS)
-			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, NULL, json);
+		json_object_string_add(json, "sviIntf", zl3vni_svi_if_name(zl3vni));
 		zevpn_vlan_claims_show(zl3vni->binding, NULL, json);
 		json_object_string_add(
 			json, "sysMac",
@@ -936,72 +929,28 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 	zevpn_ep_show(zl3vni->binding, zevpn_word_name(zl3vni_down_reason(zl3vni)), vty, json);
 }
 
-/* print a L3 VNI hash entry */
-static void zl3vni_print_hash(struct hash_bucket *bucket, void *ctx[])
+/* Its row in the list of all VNIs, or in json what the row has. The state is not in json */
+static void zl3vni_print_one(struct zebra_l3vni *zl3vni, struct vty *vty, json_object *json)
 {
-	struct vty *vty = NULL;
-	json_object *json = NULL;
-	json_object *json_evpn = NULL;
-	struct zebra_l3vni *zl3vni = NULL;
-
-	vty = (struct vty *)ctx[0];
-	json = (json_object *)ctx[1];
-
-	zl3vni = (struct zebra_l3vni *)bucket->data;
+	const char *bridge = zl3vni->binding->bridge_if ? zl3vni->binding->bridge_if->name : "-";
 
 	if (!json) {
-		/* clang-format off */
-		vty_out(vty,
-			"%-10u %-4s %-21s %-8lu %-8zu %-15s %-15s %-10u %-37s\n",
-			zl3vni->vni, "L3",
-			zl3vni_vxlan_if_name(zl3vni),
-			hashcount(zl3vni->rmac_table),
-			zebra_neigh_db_count(zl3vni->nh_table), "n/a",
-			zl3vni_vrf_name(zl3vni), zl3vni->binding->vid,
-			zl3vni->binding->bridge_if ? zl3vni->binding->bridge_if->name : "-");
-		/* clang-format on */
-	} else {
-		char vni_str[VNI_STR_LEN];
-
-		snprintf(vni_str, VNI_STR_LEN, "%u", zl3vni->vni);
-		json_evpn = json_object_new_object();
-		json_object_int_add(json_evpn, "vni", zl3vni->vni);
-		json_object_string_add(json_evpn, "vxlanIf",
-				       zl3vni_vxlan_if_name(zl3vni));
-		json_object_int_add(json_evpn, "vlan", zl3vni->binding->vid);
-		json_object_string_add(json_evpn, "bridge",
-				       (zl3vni->binding->bridge_if ? zl3vni->binding->bridge_if->name
-								   : "-"));
-		json_object_int_add(json_evpn, "numMacs",
-				    hashcount(zl3vni->rmac_table));
-		json_object_int_add(json_evpn, "numArpNd", zebra_neigh_db_count(zl3vni->nh_table));
-		json_object_string_add(json_evpn, "numRemoteVteps", "n/a");
-		json_object_string_add(json_evpn, "type", "L3");
-		json_object_string_add(json_evpn, "tenantVrf",
-				       zl3vni_vrf_name(zl3vni));
-		json_object_object_add(json, vni_str, json_evpn);
+		vty_out(vty, "%-10u %-4s %-21s %-8lu %-8zu %-15s %-15s %-10u %-37s %s\n",
+			zl3vni->vni, "L3", zl3vni_vxlan_if_name(zl3vni),
+			hashcount(zl3vni->rmac_table), zebra_neigh_db_count(zl3vni->nh_table),
+			"n/a", zl3vni_vrf_name(zl3vni), zl3vni->binding->vid, bridge,
+			zevpn_word_name(zl3vni_down_reason(zl3vni)) ?: "Up");
+		return;
 	}
-}
-
-/* print a L3 VNI hash entry in detail*/
-static void zl3vni_print_hash_detail(struct hash_bucket *bucket, void *data)
-{
-	struct vty *vty = NULL;
-	struct zebra_l3vni *zl3vni = NULL;
-	json_object *json_array = NULL;
-	bool use_json = false;
-	struct zebra_evpn_show *zes = data;
-
-	vty = zes->vty;
-	json_array = zes->json;
-	use_json = zes->use_json;
-
-	zl3vni = (struct zebra_l3vni *)bucket->data;
-
-	zebra_vxlan_print_vni(vty, zl3vni->vni, use_json, json_array);
-
-	if (!use_json)
-		vty_out(vty, "\n");
+	json_object_int_add(json, "vni", zl3vni->vni);
+	json_object_string_add(json, "vxlanIf", zl3vni_vxlan_if_name(zl3vni));
+	json_object_int_add(json, "vlan", zl3vni->binding->vid);
+	json_object_string_add(json, "bridge", bridge);
+	json_object_int_add(json, "numMacs", hashcount(zl3vni->rmac_table));
+	json_object_int_add(json, "numArpNd", zebra_neigh_db_count(zl3vni->nh_table));
+	json_object_string_add(json, "numRemoteVteps", "n/a");
+	json_object_string_add(json, "type", "L3");
+	json_object_string_add(json, "tenantVrf", zl3vni_vrf_name(zl3vni));
 }
 
 struct zebra_from_svi_param {
@@ -3532,109 +3481,92 @@ void zebra_vxlan_print_macs_vni_vtep(struct vty *vty, vni_t vni, struct ipaddr *
 	}
 }
 
+/* The kinds with a VNI, in the order of the shows */
+static const enum zevpn_inst_kind vni_kinds[] = { ZEVPN_INST_L2, ZEVPN_INST_L3 };
 
-/*
- * Display VNI information (VTY command handler).
- *
- * use_json flag indicates that output should be in JSON format.
- * json_array is non NULL when JSON output needs to be aggregated (by the
- * caller) and then printed, otherwise, JSON evpn vni info is printed
- * right away.
- */
-/*
- * Whether vni is an L2VNI without its object because several devices
- * carry it (zebra_vxlan_vni_device()): one that would have an object, an
- * admitted VNI that is no L3VNI. Every view shows it as such.
- */
-static bool zevpn_ambiguous(vni_t vni)
+static bool zevpn_look_has_instance(const struct zevpn_entry_look *look)
 {
-	struct zebra_vni_carriers c;
-
-	if (zl3vni_lookup(vni) || zebra_evpn_lookup(vni) || !zebra_evpn_vni_admitted(vni))
-		return false;
-	zebra_vxlan_vni_carriers(vni, NULL, &c);
-	return c.count > 1;
+	return look->l2 || look->l3;
 }
 
-/*
- * A VNI with no object: an L2VNI is down while several devices carry its
- * VNI (zevpn_ambiguous()), shown with the devices. Else it does not
- * exist.
- */
-static void zevpn_print_absent(vni_t vni, struct vty *vty, json_object *json)
+/* How a declared VNI stands, the same keys in every view */
+static void zevpn_vni_state_json(const struct zevpn_inst_entry *e,
+				 const struct zevpn_entry_look *look, json_object *json)
 {
-	if (!zevpn_ambiguous(vni)) {
-		if (!json)
-			vty_out(vty, "%% VNI %u does not exist\n", vni);
+	const char *down = zevpn_word_name(look->word);
+
+	json_object_string_add(json, "state", down ? "Down" : "Up");
+	if (down)
+		json_object_string_add(json, "downReason", down);
+	json_object_boolean_add(json, "instance", zevpn_look_has_instance(look));
+	if (look->word == ZEVPN_PLACE_AMBIGUOUS)
+		zebra_vxlan_vni_ambiguity_show(e->vni, NULL, json);
+}
+
+/* A declared VNI in full. One without an instance has its state alone */
+static void zevpn_print_entry(const struct zevpn_inst_entry *e, struct vty *vty, json_object *json)
+{
+	const struct zevpn_entry_look look = zevpn_entry_look(e);
+	const char *type = e->key.kind == ZEVPN_INST_L2 ? "L2" : "L3";
+	void *args[2] = { vty, json };
+
+	if (look.l2)
+		zebra_evpn_print(look.l2, args);
+	if (look.l3)
+		zl3vni_print(look.l3, args);
+	if (json) {
+		if (!zevpn_look_has_instance(&look)) {
+			json_object_int_add(json, "vni", e->vni);
+			json_object_string_add(json, "type", type);
+		}
+		zevpn_vni_state_json(e, &look, json);
 		return;
 	}
-	if (json) {
-		json_object_int_add(json, "vni", vni);
-		json_object_string_add(json, "type", "L2");
-		json_object_string_add(json, "state", "Down");
-		json_object_string_add(json, "downReason", "ambiguous");
-	} else {
-		vty_out(vty, "VNI: %u\n", vni);
-		vty_out(vty, "  Type: L2\n");
-		vty_out(vty, "  State: Down\n");
-		vty_out(vty, "  Down Reason: ambiguous\n");
-	}
-	zebra_vxlan_vni_ambiguity_show(vni, vty, json);
+	if (zevpn_look_has_instance(&look))
+		return;
+	vty_out(vty, "VNI: %u\n", e->vni);
+	vty_out(vty, "  Type: %s\n", type);
+	vty_out(vty, "  State: Down\n");
+	vty_out(vty, "  Down Reason: %s\n", zevpn_word_name(look.word));
+	if (look.word == ZEVPN_PLACE_AMBIGUOUS)
+		zebra_vxlan_vni_ambiguity_show(e->vni, vty, NULL);
 }
 
-void zebra_vxlan_print_vni(struct vty *vty, vni_t vni, bool use_json, json_object *json_array)
+void zebra_vxlan_print_vni(struct vty *vty, vni_t vni, bool use_json)
 {
-	json_object *json = NULL;
-	void *args[2];
-	struct zebra_l3vni *zl3vni = NULL;
-	struct zebra_evpn *zevpn = NULL;
+	json_object *json = use_json ? json_object_new_object() : NULL;
+	const struct zevpn_inst_entry *e = zevpn_entry_declared(ZEVPN_INST_L3, vni, NULL);
 
+	if (!e)
+		e = zevpn_entry_declared(ZEVPN_INST_L2, vni, NULL);
+	if (e)
+		zevpn_print_entry(e, vty, json);
+	else if (!use_json)
+		vty_out(vty, "%% VNI %u does not exist\n", vni);
 	if (use_json)
-		json = json_object_new_object();
-
-	/*
-	 * Also while EVPN is off: an L3VNI exists then (down for
-	 * evpn-disabled), as an L2VNI kept local.
-	 */
-	args[0] = vty;
-	args[1] = json;
-
-	zl3vni = zl3vni_lookup(vni);
-	if (zl3vni) {
-		zl3vni_print(zl3vni, (void *)args);
-	} else {
-		zevpn = zebra_evpn_lookup(vni);
-		if (zevpn)
-			zebra_evpn_print(zevpn, (void *)args);
-		else
-			zevpn_print_absent(vni, vty, json);
-	}
-
-	if (use_json) {
-		/*
-		 * Each "json" object contains info about 1 VNI.
-		 * When "json_array" is non-null, we aggregate the json output
-		 * into json_array and print it as a JSON array.
-		 */
-		if (json_array)
-			json_object_array_add(json_array, json);
-		else
-			vty_json(vty, json);
-	}
+		vty_json(vty, json);
 }
 
 /* Display all global details for EVPN */
 void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 {
-	int num_l2vnis = 0;
-	int num_l3vnis = 0;
-	int num_vnis = 0;
+	const unsigned int num_l2vnis = darr_len(zevpn_entries_declared(ZEVPN_INST_L2));
+	const unsigned int num_l3vnis = darr_len(zevpn_entries_declared(ZEVPN_INST_L3));
 	json_object *json = NULL;
 	struct zebra_vrf *zvrf = NULL;
 
 	if (uj)
 		json = json_object_new_object();
 
+	/* what is declared is known without a selected underlay */
+	if (zevpn_domain_declared() && uj) {
+		json_object_int_add(json, "numVnis", num_l2vnis + num_l3vnis);
+		json_object_int_add(json, "numL2Vnis", num_l2vnis);
+		json_object_int_add(json, "numL3Vnis", num_l3vnis);
+	} else if (zevpn_domain_declared()) {
+		vty_out(vty, "L2 VNIs: %u\n", num_l2vnis);
+		vty_out(vty, "L3 VNIs: %u\n", num_l3vnis);
+	}
 	if (!zebra_evpn_on()) {
 		zevpn_undeclared_show(vty, json);
 		if (uj)
@@ -3644,14 +3576,7 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 
 	zvrf = zebra_vrf_get_evpn();
 
-	num_l3vnis = hashcount(zrouter.l3vni_table);
-	num_l2vnis = zevpn_domain_l2_count();
-	num_vnis = num_l2vnis + num_l3vnis;
-
 	if (uj) {
-		json_object_int_add(json, "numVnis", num_vnis);
-		json_object_int_add(json, "numL2Vnis", num_l2vnis);
-		json_object_int_add(json, "numL3Vnis", num_l3vnis);
 		/* the VRF that holds the EVPN objects */
 		json_object_string_add(json, "evpnVrf", zvrf_name(zvrf));
 		json_object_boolean_add(json, "declaredDomain", zevpn_domain_declared());
@@ -3681,8 +3606,6 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		json_object_boolean_add(json, "kernelValidatesNeighbors", zrouter.zav.neigh_mark);
 		zebra_evpn_mh_json(json);
 	} else {
-		vty_out(vty, "L2 VNIs: %u\n", num_l2vnis);
-		vty_out(vty, "L3 VNIs: %u\n", num_l3vnis);
 		vty_out(vty, "Duplicate address detection: %s\n",
 			zebra_evpn_do_dup_addr_detect(zvrf) ? "Enable"
 							    : "Disable");
@@ -3712,85 +3635,54 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		vty_json(vty, json);
 }
 
-/*
- * Display VNI hash table (VTY command handler).
- */
-/* An ambiguous L2VNI (zevpn_ambiguous()) of zif, once: at its first device. */
-static int zevpn_print_ambiguous_vni(struct zebra_if *zif, struct zebra_vxlan_vni *vnip, void *arg)
+/* One line of the list, or one object of it, which has the VNI as its key */
+static void zevpn_print_row(const struct zevpn_inst_entry *e, struct vty *vty, json_object *json)
 {
-	void **args = arg;
-	struct vty *vty = args[0];
-	json_object *json = args[1];
-	struct zebra_vni_carriers c;
-	json_object *json_evpn;
-	char vni_str[VNI_STR_LEN];
+	const struct zevpn_entry_look look = zevpn_entry_look(e);
+	const char *type = e->key.kind == ZEVPN_INST_L2 ? "L2" : "L3";
+	json_object *json_evpn = json ? json_object_new_object() : NULL;
 
-	if (!zevpn_ambiguous(vnip->vni))
-		return 0;
-	zebra_vxlan_vni_carriers(vnip->vni, NULL, &c);
-	if (c.ifp[0] != zif->ifp)
-		return 0;
-	if (!json) {
-		vty_out(vty, "%-10u %-4s %-21s %-8u %-8u %-15u %-15s %-10u %-37s\n", vnip->vni,
-			"L2", "ambiguous", 0, 0, 0, "-", 0, "-");
-		return 0;
+	if (look.l2)
+		zebra_evpn_print_one(look.l2, vty, json_evpn);
+	else if (look.l3)
+		zl3vni_print_one(look.l3, vty, json_evpn);
+	else if (!json)
+		vty_out(vty, "%-10u %-4s %-21s %-8u %-8u %-15u %-15s %-10u %-37s %s\n", e->vni,
+			type, "None", 0, 0, 0, "-", 0, "-", zevpn_word_name(look.word));
+	else {
+		json_object_int_add(json_evpn, "vni", e->vni);
+		json_object_string_add(json_evpn, "type", type);
+		json_object_string_add(json_evpn, "vxlanIf", "None");
 	}
-	json_evpn = json_object_new_object();
-	json_object_int_add(json_evpn, "vni", vnip->vni);
-	json_object_string_add(json_evpn, "type", "L2");
-	json_object_string_add(json_evpn, "vxlanIf", "None");
-	json_object_string_add(json_evpn, "state", "Down");
-	json_object_string_add(json_evpn, "downReason", "ambiguous");
-	zebra_vxlan_vni_ambiguity_show(vnip->vni, NULL, json_evpn);
-	snprintfrr(vni_str, sizeof(vni_str), "%u", vnip->vni);
-	json_object_object_add(json, vni_str, json_evpn);
-	return 0;
-}
-
-static int zevpn_print_ambiguous_ns(struct interface *ifp, void *arg)
-{
-	struct zebra_if *zif = ifp->info;
-
-	if (!zif || zif->zif_type != ZEBRA_IF_VXLAN)
-		return ZNS_WALK_CONTINUE;
-	if (IS_ZEBRA_VXLAN_IF_SVD(zif) && !VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table)
-		return ZNS_WALK_CONTINUE;
-	zebra_vxlan_if_vni_iterate(zif, zevpn_print_ambiguous_vni, arg);
-	return ZNS_WALK_CONTINUE;
+	if (!json)
+		return;
+	zevpn_vni_state_json(e, &look, json_evpn);
+	json_object_object_addf(json, json_evpn, "%u", e->vni);
 }
 
 void zebra_vxlan_print_vnis(struct vty *vty, bool use_json)
 {
+	const struct zevpn_inst_entry *const *entries, *const *e;
 	json_object *json = NULL;
-	void *args[2];
 
-	if (use_json)
-		json = json_object_new_object();
-
-	if (!zebra_evpn_on()) {
+	if (!zevpn_domain_declared()) {
 		if (use_json)
-			vty_json_empty(vty, json);
+			vty_json_empty(vty, NULL);
 		return;
 	}
 
-	if (!use_json)
-		vty_out(vty, "%-10s %-4s %-21s %-8s %-8s %-15s %-15s %-10s %-37s\n", "VNI", "Type",
-			"VxLAN IF", "# MACs", "# ARPs", "# Remote VTEPs", "Tenant VRF", "VLAN",
-			"BRIDGE");
+	if (use_json)
+		json = json_object_new_object();
+	else
+		vty_out(vty, "%-10s %-4s %-21s %-8s %-8s %-15s %-15s %-10s %-37s %s\n", "VNI",
+			"Type", "VxLAN IF", "# MACs", "# ARPs", "# Remote VTEPs", "Tenant VRF",
+			"VLAN", "BRIDGE", "State");
 
-	args[0] = vty;
-	args[1] = json;
-
-	/* Display all L2-VNIs */
-	zevpn_l2_walk(zebra_evpn_print_one, args);
-
-	/* Display all L3-VNIs */
-	hash_iterate(zrouter.l3vni_table,
-		     (void (*)(struct hash_bucket *, void *))zl3vni_print_hash,
-		     args);
-
-	/* and the L2VNIs without their object, as their own view shows them */
-	zebra_ns_ifp_walk_all(zevpn_print_ambiguous_ns, args);
+	for (size_t i = 0; i < array_size(vni_kinds); i++) {
+		entries = zevpn_entries_declared(vni_kinds[i]);
+		darr_foreach_p (entries, e)
+			zevpn_print_row(*e, vty, json);
+	}
 
 	if (use_json)
 		vty_json(vty, json);
@@ -3852,15 +3744,12 @@ void zebra_vxlan_dad_apply(struct zebra_vrf *zvrf, bool detect, uint32_t time, u
 			   zvrf->dad_freeze_time);
 }
 
-/*
- * Display VNI hash table in detail(VTY command handler).
- */
 void zebra_vxlan_print_vnis_detail(struct vty *vty, bool use_json)
 {
-	json_object *json_array = NULL;
-	struct zebra_evpn_show zes;
+	const struct zevpn_inst_entry *const *entries, *const *e;
+	json_object *json_array = NULL, *json = NULL;
 
-	if (!zebra_evpn_on()) {
+	if (!zevpn_domain_declared()) {
 		if (use_json)
 			vty_json_empty(vty, NULL);
 		return;
@@ -3869,18 +3758,18 @@ void zebra_vxlan_print_vnis_detail(struct vty *vty, bool use_json)
 	if (use_json)
 		json_array = json_object_new_array();
 
-	zes.vty = vty;
-	zes.json = json_array;
-	zes.use_json = use_json;
-
-	/* Display all L2-VNIs */
-	zevpn_l2_walk(zebra_evpn_print_one_detail, &zes);
-
-	/* Display all L3-VNIs */
-	hash_iterate(zrouter.l3vni_table,
-		     (void (*)(struct hash_bucket *,
-			       void *))zl3vni_print_hash_detail,
-		     &zes);
+	for (size_t i = 0; i < array_size(vni_kinds); i++) {
+		entries = zevpn_entries_declared(vni_kinds[i]);
+		darr_foreach_p (entries, e) {
+			if (use_json) {
+				json = json_object_new_object();
+				json_object_array_add(json_array, json);
+			}
+			zevpn_print_entry(*e, vty, json);
+			if (!use_json)
+				vty_out(vty, "\n");
+		}
+	}
 
 	/*
 	 * This is an extremely expensive operation at scale
