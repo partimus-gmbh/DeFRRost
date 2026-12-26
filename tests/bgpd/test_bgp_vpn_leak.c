@@ -4454,6 +4454,14 @@ static void copy_moves_case(void)
 	source_moved(pi, had, true, "192.0.2.11/32");
 	probe_end_case("a copy with a next hop for others", "the source moves");
 
+	probe_call("the source over another interface");
+	bgp_redistribute_add(red, &p, &nexthop, 6, NEXTHOP_TYPE_IPV4_IFINDEX, 0, BLACKHOLE_UNSPEC,
+			     0, ZEBRA_ROUTE_KERNEL, 0, 0, 0, NULL);
+	probe_due("after it", "the interface that the copy names", the_copy(pi)->attr->nh_ifindex,
+		  0);
+	source_moved(pi, had, true, "192.0.2.11/32");
+	probe_end_case("a copy with a next hop for others", "the interface of the source alone");
+
 	probe_call("the source exported again, as it is");
 	vpn_leak_from_vrf_update(def, red, pi);
 	source_moved(pi, had, false, "192.0.2.11/32");
