@@ -303,6 +303,8 @@ static void connected_update(struct interface *ifp, struct connected *ifc)
 	if (current) {
 		if (CHECK_FLAG(current->conf, ZEBRA_IFC_CONFIGURED))
 			SET_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED);
+		/* the message can be about an older request than the one that is out */
+		ifc->request = current->request;
 
 		/* Avoid spurious withdraws, this might be just the kernel
 		 * 'reflecting'

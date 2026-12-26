@@ -248,7 +248,8 @@ void __wrap_rtadv_delete_prefix(struct zebra_if *z, const struct prefix *p)
 }
 
 enum zebra_dplane_result __wrap_dplane_intf_addr_unset(const struct interface *i,
-						       const struct connected *ifc)
+						       const struct connected *ifc,
+						       uint32_t request)
 {
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
