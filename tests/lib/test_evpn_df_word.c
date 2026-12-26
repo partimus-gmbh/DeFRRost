@@ -1782,7 +1782,7 @@ static void test_role(void)
 {
 	bool ok = true;
 
-	for (unsigned int bits = 0; bits < 96; bits++)
+	for (unsigned int bits = 0; bits < 192; bits++)
 		for (enum evpn_df_word word = 0; word <= EVPN_DF_WORD_OPEN; word++) {
 			const struct evpn_df_role_facts facts = {
 				.local = bits & 1,
@@ -1790,7 +1790,8 @@ static void test_role(void)
 				.port_up = bits & 4,
 				.announced = bits & 8,
 				.locked = bits & 16,
-				.entry = bits / 32,
+				.lapsed = bits & 32,
+				.entry = bits / 64,
 				.word = word,
 			};
 			const struct evpn_df_role role = evpn_df_role(&facts);
@@ -1798,15 +1799,18 @@ static void test_role(void)
 			const bool by_word = facts.local && !facts.bypass && facts.port_up &&
 					     facts.announced && word &&
 					     (single || (!facts.entry && !facts.locked));
+			/* a VLAN beside other ports of the segment asks nobody who holds this node */
+			const bool lapsed = by_word && facts.lapsed && word == EVPN_DF_WORD_OPEN;
 
 			ok = ok &&
-			     role.forwards ==
-				     (facts.local &&
-				      (facts.bypass ||
-				       (by_word && (single ? word == EVPN_DF_WORD_OPEN
-							   : word == EVPN_DF_WORD_FORWARDER ||
-								     word == EVPN_DF_WORD_ALONE))));
-			ok = ok && (role.reason == EVPN_DF_ROLE_SAID) == by_word;
+			     role.forwards == (facts.local &&
+					       (facts.bypass ||
+						(by_word && !(single && lapsed) &&
+						 (single ? word == EVPN_DF_WORD_OPEN
+							 : word == EVPN_DF_WORD_FORWARDER ||
+								   word == EVPN_DF_WORD_ALONE))));
+			ok = ok && (role.reason == EVPN_DF_ROLE_SAID) == (by_word && !lapsed);
+			ok = ok && (role.reason == EVPN_DF_ROLE_NOT_HELD) == lapsed;
 			ok = ok && (role.reason == EVPN_DF_ROLE_NOT_LOCAL) == !facts.local;
 		}
 	result("role: without a word nothing is let out but in LACP bypass", ok);

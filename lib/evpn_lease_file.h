@@ -72,6 +72,8 @@ struct evpn_lease_reader {
 	/* a break of this writer was told, with this count */
 	bool told;
 	uint32_t breaks;
+	/* the deadline of the last answer, 0: nobody holds, or there is no sign */
+	uint64_t until;
 	/* 0, or why there is no sign */
 	int error;
 };

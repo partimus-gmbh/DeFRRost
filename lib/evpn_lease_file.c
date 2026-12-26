@@ -187,6 +187,7 @@ enum evpn_lease_answer evpn_lease_reader_ask(struct evpn_lease_reader *reader, c
 		reader->error = -reader_writer_gone(reader);
 	if (!reader->error)
 		sign = sign_load(reader->sign);
+	reader->until = evpn_lease_sign_until(sign);
 
 	answer = evpn_lease_ask(!reader->error, reader->told, reader->breaks, sign, now);
 	if (answer == EVPN_LEASE_BROKEN) {

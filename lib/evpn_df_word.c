@@ -82,6 +82,8 @@ struct evpn_df_role evpn_df_role(const struct evpn_df_role_facts *facts)
 		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_LOCKED };
 	if (facts->word == EVPN_DF_WORD_NONE)
 		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_NO_WORD };
+	if (facts->word == EVPN_DF_WORD_OPEN && facts->lapsed)
+		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_NOT_HELD };
 	return (struct evpn_df_role){
 		.forwards = evpn_port_forwards(&lock, facts->entry, facts->word),
 		.reason = facts->kept ? EVPN_DF_ROLE_KEPT : EVPN_DF_ROLE_SAID,
@@ -105,6 +107,8 @@ const char *evpn_df_role_reason_text(enum evpn_df_role_reason reason)
 		return "port closed until bgpd frees it";
 	case EVPN_DF_ROLE_NO_WORD:
 		return "no word of bgpd";
+	case EVPN_DF_ROLE_NOT_HELD:
+		return "no neighbor is certain to hold this node";
 	case EVPN_DF_ROLE_KEPT:
 		return "alone when bgpd ended";
 	case EVPN_DF_ROLE_SAID:

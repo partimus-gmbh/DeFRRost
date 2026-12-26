@@ -144,6 +144,8 @@ enum evpn_df_role_reason {
 	/* the port of an all-active segment is closed until bgpd frees it */
 	EVPN_DF_ROLE_LOCKED,
 	EVPN_DF_ROLE_NO_WORD,
+	/* bgpd's word opens the VLAN, and the lease of open ports does not hold (lib/evpn_lease.h) */
+	EVPN_DF_ROLE_NOT_HELD,
 	EVPN_DF_ROLE_KEPT,
 	EVPN_DF_ROLE_SAID,
 };
@@ -166,6 +168,8 @@ struct evpn_df_role_facts {
 	bool locked;
 	enum evpn_df_word word;
 	bool kept;
+	/* no VLAN of a single-active segment may be open now, whatever the word */
+	bool lapsed;
 };
 
 /* The first reason that applies decides, in the order of the enum. */
