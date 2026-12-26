@@ -146,6 +146,18 @@ for kind in ("MAC/IP", "IP prefix"):
             TestBgpEvpnTenantImport.okfail(
                 "two paths, the usable %s route %s: %s:" % (kind, order, case)
             )
+for family in FAMILIES:
+    for case in (
+        "a new copy, it does not resolve",
+        "a copy that comes back, it does not resolve",
+        "a new copy, it resolves",
+        "another label",
+        "another gateway, that one does not resolve",
+        "a gateway where there was none, it does not resolve",
+    ):
+        TestBgpEvpnTenantImport.okfail(
+            "the word on a gateway, %s: %s:" % (family, case)
+        )
 for kind in ("MAC/IP", "IP prefix"):
     for case in (
         "the %s route loses the tenant's route target:",
