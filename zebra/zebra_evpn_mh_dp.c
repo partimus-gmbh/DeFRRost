@@ -146,6 +146,8 @@ static void dp_fact_dev(const struct zevpn_dev_record *rec, void *arg)
 		dev->bridge_known = true;
 		if (master->kind == ZEBRA_IF_BRIDGE)
 			dev->bridge = master->ifindex;
+		if (master->kind == ZEBRA_IF_BOND)
+			dev->bond = master->ifindex;
 		break;
 	case ZEVPN_MASTER_UNSEEN:
 	case ZEVPN_MASTER_LOST:

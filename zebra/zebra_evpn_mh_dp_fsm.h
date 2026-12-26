@@ -160,10 +160,12 @@ struct zevpn_dp_dev {
 	/* the number of the record: another one is another device. Never 0 */
 	int64_t record;
 	enum zevpn_dp_kind kind;
-	/* false: nobody can say in which bridge the device is, or whether */
+	/* false: nobody can say in which bridge the device is, or whether. No more of the bond */
 	bool bridge_known;
 	/* IFINDEX_INTERNAL: in none. Else a device of kind bridge */
 	ifindex_t bridge;
+	/* the bond it is a member of, IFINDEX_INTERNAL: of none */
+	ifindex_t bond;
 	/* a VLAN or MACVLAN device: the one beneath, whose frames it takes. Else IFINDEX_INTERNAL */
 	ifindex_t lower;
 	/* a member of a segment's bond: the rows for LACP it needs (struct zevpn_signal_wish) */

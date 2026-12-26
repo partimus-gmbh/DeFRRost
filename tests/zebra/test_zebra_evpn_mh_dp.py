@@ -85,6 +85,7 @@ for case in [
     "start: a drop of what a peer sent",
     "verdict: enforced",
     "verdict: a closed port",
+    "verdict: the rows for LACP at the links of the port",
     "verdict: a VLAN that stays dark, and why",
     "verdict: one line for a state that lasts",
     "verdict: one line for each reason, also when they take turns",

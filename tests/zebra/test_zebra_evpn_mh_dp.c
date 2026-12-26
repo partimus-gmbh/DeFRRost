@@ -1958,6 +1958,7 @@ static struct scene scene_member(bool out_of_sync, bool short_timeout)
 	struct scene s = scene_right();
 
 	s.devs[ACC - BR].bridge = IFINDEX_INTERNAL;
+	s.devs[ACC - BR].bond = PORT;
 	s.devs[ACC - BR].out_of_sync = out_of_sync;
 	s.devs[ACC - BR].short_timeout = short_timeout;
 	return s;
@@ -1992,11 +1993,22 @@ static bool plan_lacp(void)
 	s = scene_member(false, false);
 	show_lacp(&s, ACC);
 	ok &= plan_is(&s, go);
-	/* in the start nobody knows that yet */
+	/* in the start nobody knows that yet of a member, nor of what could be one */
 	s = scene_member(false, false);
 	show_lacp(&s, ACC);
 	s.loop.start_over = false;
 	ok &= plan_is(&s, "");
+	s = scene_member(false, false);
+	show_lacp(&s, ACC);
+	s.loop.start_over = s.devs[ACC - BR].bridge_known = false;
+	s.devs[ACC - BR].bond = IFINDEX_INTERNAL;
+	ok &= plan_is(&s, "");
+	/* what is in no bond is no member, whatever is still to be heard of */
+	s = scene_member(false, false);
+	show_lacp(&s, ACC);
+	s.loop.start_over = false;
+	s.devs[ACC - BR].bond = IFINDEX_INTERNAL;
+	ok &= plan_is(&s, go);
 
 	/* another bit is changed */
 	s = scene_member(true, true);
@@ -2742,8 +2754,8 @@ static bool plan_lacp_closed(void)
 {
 	struct scene none = scene_closed(), sign = scene_closed();
 
-	none.devs[ACC - BR].bridge = IFINDEX_INTERNAL;
-	sign.devs[ACC - BR].bridge = IFINDEX_INTERNAL;
+	none.devs[ACC - BR].bridge = sign.devs[ACC - BR].bridge = IFINDEX_INTERNAL;
+	none.devs[ACC - BR].bond = sign.devs[ACC - BR].bond = PORT;
 	sign.devs[ACC - BR].out_of_sync = true;
 	return plan_is(&none, "") & plan_is(&sign, "put acc lacp-out-of-sync");
 }
@@ -5119,6 +5131,70 @@ static bool told_closed(void)
 	return told_as(&native, "enforced") && ok;
 }
 
+/* The access port is a link of the segment's bond, and the host is told by LACP there. */
+static struct scene scene_told(bool closed, bool shown_too)
+{
+	struct scene s = closed ? scene_closed() : scene_right();
+
+	s.devs[ACC - BR].bridge = IFINDEX_INTERNAL;
+	s.devs[ACC - BR].bond = PORT;
+	s.devs[ACC - BR].out_of_sync = s.devs[ACC - BR].short_timeout = true;
+	if (shown_too)
+		show_lacp(&s, ACC);
+	return s;
+}
+
+/* What the links of the port need counts for the segment, whatever form the port has. */
+static bool told_members(void)
+{
+	bool ok = true;
+
+	for (int closed = 0; closed < 2; closed++) {
+		struct scene s = scene_told(closed, true);
+
+		ok = told_as(&s, "enforced") && ok;
+		/* none, one of the two, one with another content */
+		s = scene_told(closed, false);
+		ok = told_as(&s, "not-enforced: missing acc 25 in-work") && ok;
+		s = scene_told(closed, true);
+		darr_remove(look_of(&s, ACC)->own, 0);
+		ok = told_as(&s, "not-enforced: missing acc 24 in-work") && ok;
+		s = scene_told(closed, true);
+		look_of(&s, ACC)->own[0].content.edit_mask |= ZEBRA_TC_LACP_SHORT;
+		ok = told_as(&s, "not-enforced: stray acc 24 in-work, missing acc 24 in-work") &&
+		     ok;
+		/* one that nobody can read, or that has gone, and one that nobody asked yet */
+		s = scene_told(closed, true);
+		look_of(&s, ACC)->error = EIO;
+		ok = told_as(&s, "unknown: unreadable acc 5") && ok;
+		s = scene_told(closed, false);
+		look_of(&s, ACC)->place = ZEBRA_TC_PLACE_NO_DEVICE;
+		ok = told_as(&s, "in-progress: not-known acc, missing acc 25 no-device") && ok;
+		s = scene_told(closed, false);
+		s.arrived = ACC;
+		ok = told_as(&s, "in-progress: not-known acc") && ok;
+		/* a filter of somebody else takes the frames in front of the row, one behind does not */
+		s = scene_told(closed, true);
+		show_foreign(&s, ACC, OUT, 5);
+		ok = told_as(&s, "unknown: foreign acc 5") && ok;
+		s = scene_told(closed, true);
+		show_foreign(&s, ACC, OUT, 40);
+		ok = told_as(&s, "enforced") && ok;
+		s = scene_told(closed, true);
+		look_of(&s, ACC)->own[0].unknown = true;
+		ok = told_as(&s, "unknown: unknown-attribute acc 24") && ok;
+		/* the node serves the port, and the host is still told to go elsewhere */
+		s = scene_told(closed, true);
+		s.devs[ACC - BR].out_of_sync = false;
+		ok = told_as(&s, "not-enforced: stray acc 24 in-work") && ok;
+		/* a member of another bond is none of this segment's */
+		s = scene_told(closed, false);
+		s.devs[ACC - BR].bond = VX;
+		ok = told_as(&s, "enforced") && ok;
+	}
+	return ok;
+}
+
 /*
  * The answers differ, and VLAN 10 leaves without a tag beside one that is closed
  * here: the drop of all has to go for it, and stays where nobody knows what the
@@ -5647,6 +5723,7 @@ int main(void)
 	check("start: a drop of what a peer sent", start_split_horizon());
 	check("verdict: enforced", told_right());
 	check("verdict: a closed port", told_closed());
+	check("verdict: the rows for LACP at the links of the port", told_members());
 	check("verdict: a VLAN that stays dark, and why", told_dark());
 	check("verdict: one line for a state that lasts", told_once());
 	check("verdict: one line for each reason, also when they take turns", told_once_in_turns());
