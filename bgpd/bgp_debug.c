@@ -3014,7 +3014,6 @@ const char *bgp_debug_rdpfxpath2str(afi_t afi, safi_t safi,
 {
 	char tag_buf[sizeof(" label ") + BGP_MAX_LABEL_DIGITS];
 	char overlay_index_buf[INET6_ADDRSTRLEN + 14];
-	const struct prefix_evpn *evp;
 	int len = 0;
 
 	/* ' with addpath ID '          17
@@ -3034,20 +3033,9 @@ const char *bgp_debug_rdpfxpath2str(afi_t afi, safi_t safi,
 		snprintfrr(pathid_buf, sizeof(pathid_buf), " with addpath ID %u", addpath_id);
 
 	overlay_index_buf[0] = '\0';
-	if (overlay_index && overlay_index->type == OVERLAY_INDEX_GATEWAY_IP) {
-		char obuf[INET6_ADDRSTRLEN];
-
-		obuf[0] = '\0';
-		evp = pu.evp;
-		if (is_evpn_prefix_ipaddr_v4(evp))
-			inet_ntop(AF_INET, &overlay_index->gw_ip, obuf,
-				  sizeof(obuf));
-		else if (is_evpn_prefix_ipaddr_v6(evp))
-			inet_ntop(AF_INET6, &overlay_index->gw_ip, obuf,
-				  sizeof(obuf));
-
-		snprintfrr(overlay_index_buf, sizeof(overlay_index_buf), " gateway IP %s", obuf);
-	}
+	if (overlay_index && overlay_index->type == OVERLAY_INDEX_GATEWAY_IP)
+		snprintfrr(overlay_index_buf, sizeof(overlay_index_buf), " gateway IP %pIA",
+			   &overlay_index->gw_ip);
 
 	tag_buf[0] = '\0';
 	if (bgp_labeled_safi(safi) && num_labels) {

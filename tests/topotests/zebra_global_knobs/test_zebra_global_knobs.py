@@ -34,6 +34,7 @@ import os
 import re
 
 import pytest
+from lib.link_watch import LinkWatch
 from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
@@ -238,7 +239,7 @@ def install_and_check_nhid(router, nexthop, want_nhid):
         return None
 
     try:
-        check()
+        assert check() is None
     finally:
         router.vtysh_cmd("sharp remove routes %s 1" % prefix)
 
@@ -309,7 +310,7 @@ def time_to_deletion(router, nexthop):
             return "%s not installed" % prefix
         return None
 
-    group_id()
+    assert group_id() is None
     out = json.loads(router.vtysh_cmd("show ip route %s/32 json" % prefix))
     nhg = [r for r in out["%s/32" % prefix] if r.get("installed")][0]["nexthopGroupId"]
     router.vtysh_cmd("sharp remove routes %s 1" % prefix)
@@ -326,7 +327,7 @@ def time_to_deletion(router, nexthop):
         left["s"] = int(hours) * 3600 + int(minutes) * 60 + int(seconds)
         return None
 
-    kept()
+    assert kept() is None
     return left["s"]
 
 
@@ -362,7 +363,7 @@ def routes_through_batch(router, count):
         return None if got == count else "%d of %d routes in the kernel" % (got, count)
 
     try:
-        installed()
+        assert installed() is None
     finally:
         router.vtysh_cmd("sharp remove routes %s %d" % (prefix, count))
 
@@ -379,18 +380,9 @@ def test_netlink_batch(r1):
 
 
 def kernel_reasons(router):
-    """The protodown reasons the kernel holds for the macvlan, as bit
-    numbers (iproute2 shows a bit by the name its reasons files give it)."""
-    names = {}
-    out = router.net.cmd_status(
-        "cat /etc/iproute2/protodown_reasons.d/*.conf", warn=False
-    )[1]
-    for line in out.splitlines():
-        fields = line.split()
-        if len(fields) == 2 and fields[0].isdigit():
-            names[fields[1]] = fields[0]
-    link = json.loads(router.cmd_raises("ip -d -j link show %s" % MACVLAN))[0]
-    return [names.get(str(r), str(r)) for r in link.get("proto_down_reason", [])]
+    """The protodown reasons the kernel holds for the macvlan, as bit numbers.
+    iproute2 reads a byte of them: it shows no bit above 7."""
+    return LinkWatch(router, MACVLAN).stop()[0]["reasons"]
 
 
 def protodown_ok(router, bit):
@@ -400,7 +392,7 @@ def protodown_ok(router, bit):
     @retry(retry_timeout=20)
     def down():
         got = kernel_reasons(router)
-        return None if got == [str(bit)] else "reasons %s, not [%d]" % (got, bit)
+        return None if got == [bit] else "reasons %s, not [%d]" % (got, bit)
 
     @retry(retry_timeout=20)
     def up():
@@ -408,10 +400,10 @@ def protodown_ok(router, bit):
         return None if not got else "reasons %s left" % got
 
     try:
-        down()
+        assert down() is None
     finally:
         router.vtysh_cmd("no sharp interface %s protodown" % MACVLAN)
-    up()
+    assert up() is None
 
 
 def test_protodown_reason_bit(r1):
@@ -445,14 +437,14 @@ def script_ok(router, name):
     def installed():
         return None if kernel_route(router, prefix) else "%s not installed" % prefix
 
-    installed()
+    assert installed() is None
     router.vtysh_cmd("sharp remove routes %s 1" % prefix)
 
     @retry(retry_timeout=20)
     def removed():
         return None if not kernel_route(router, prefix) else "%s still there" % prefix
 
-    removed()
+    assert removed() is None
 
     @retry(retry_timeout=20)
     def ran():
@@ -461,7 +453,7 @@ def script_ok(router, name):
         want = [name] if name else []
         return None if grown == want else "scripts that ran: %s, not %s" % (grown, want)
 
-    ran()
+    assert ran() is None
 
 
 def test_on_rib_process_script(r1):
