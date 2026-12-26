@@ -2375,6 +2375,35 @@ static void zebra_if_device_rows_end(struct interface *ifp, ifindex_t ifindex)
 }
 
 /*
+ * A link message has the interface in another VRF than zebra. True: it is there now, and
+ * all else the message says is still to be applied. A VRF's own device goes nowhere.
+ */
+static bool zebra_if_dplane_vrf_change(struct zebra_dplane_ctx *ctx, struct interface *ifp)
+{
+	struct zebra_if *zif = ifp->info;
+	vrf_id_t vrf_id = dplane_ctx_get_ifp_vrf_id(ctx);
+	bool settled;
+
+	if (IS_ZEBRA_DEBUG_KERNEL)
+		zlog_debug("RTM_NEWLINK vrf-change for %s(%u) vrf_id %u -> %u", ifp->name,
+			   ifp->ifindex, ifp->vrf->vrf_id, vrf_id);
+
+	frrtrace(4, frr_zebra, if_dplane_ifp_handling_vrf_change, ifp->name, ifp->ifindex,
+		 ifp->vrf->vrf_id, vrf_id);
+
+	/* one that goes up or down in the message as well says so behind the move */
+	settled = CHECK_FLAG(dplane_ctx_get_ifp_flags(ctx), LINK_IS_UP_FLAGS) ==
+			  CHECK_FLAG(ifp->flags, LINK_IS_UP_FLAGS) &&
+		  (!dplane_ctx_get_ifp_protodown_set(ctx) ||
+		   dplane_ctx_get_ifp_protodown(ctx) == !!ZEBRA_IF_IS_PROTODOWN(zif));
+
+	if_handle_vrf_change(ifp, vrf_id, settled);
+	if (settled)
+		zebra_if_usable_from_now(ifp);
+	return ifp->vrf->vrf_id == vrf_id;
+}
+
+/*
  * A link message at the interface it names, the record of the device has it
  * already. An interface with a device has the index of the message, see
  * zebra_if_dplane_ifp_named().
@@ -2415,7 +2444,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 		uint64_t flags;
 		uint32_t mtu;
 		struct zebra_if *zif;
-		bool protodown, protodown_set, speed_set;
+		bool protodown, protodown_set, speed_set, moves;
 		uint32_t rc_bitfield, speed;
 		uint8_t old_hw_addr[INTERFACE_HWADDR_MAX];
 		char *desc;
@@ -2461,6 +2490,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 							 zif_type);
 
 		ifp = if_lookup_by_name_per_ns(zns, name);
+		moves = ifp && ifp->vrf->vrf_id != vrf_id;
 		if (ifp == NULL ||
 		    !CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE)) {
 			/* Add interface notification from kernel */
@@ -2562,25 +2592,8 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 			/* behind that: what is written now is a state to come */
 			if_apply_config(ifp);
 			zebra_if_usable_from_now(ifp);
-		} else if (ifp->vrf->vrf_id != vrf_id) {
-			/* VRF change for an interface. */
-			if (IS_ZEBRA_DEBUG_KERNEL)
-				zlog_debug(
-					"RTM_NEWLINK vrf-change for %s(%u) vrf_id %u -> %u",
-					name, ifp->ifindex, ifp->vrf->vrf_id,
-					vrf_id);
-
-			frrtrace(4, frr_zebra, if_dplane_ifp_handling_vrf_change, name,
-				 ifp->ifindex, ifp->vrf->vrf_id, vrf_id);
-
-			/* one that is down in the message as well says it when it comes up */
-			bool settled = CHECK_FLAG(flags, LINK_IS_UP_FLAGS) ==
-				       CHECK_FLAG(ifp->flags, LINK_IS_UP_FLAGS);
-
-			if_handle_vrf_change(ifp, vrf_id, settled);
-			if (settled)
-				zebra_if_usable_from_now(ifp);
-		} else {
+		} else if (!moves || zebra_if_dplane_vrf_change(ctx, ifp)) {
+			/* a device that is in another VRF now has news besides that */
 			bool was_bridge_slave, was_bond_slave;
 
 			zif = ifp->info;
@@ -2600,7 +2613,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 			 *
 			 * Check if only promiscuity flag changed (from netlink change mask)
 			 */
-			if (change_flags == IFF_PROMISC) {
+			if (change_flags == IFF_PROMISC && !moves) {
 				ifp->flags = flags;
 				/* Flags updated above, skip routing notifications */
 				if (IS_ZEBRA_DEBUG_KERNEL)
