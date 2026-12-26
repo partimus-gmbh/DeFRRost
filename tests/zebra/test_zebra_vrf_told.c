@@ -111,12 +111,17 @@ static struct watcher {
 	vrf_id_t port_in[NUMBERS];
 	/* what it has of the port: it is up, its address, and that it can be used */
 	bool up[NUMBERS], address[NUMBERS], counts[NUMBERS];
+	/* its callback for an interface that goes up ran last, or it asked for one that is up */
+	bool ran_up[NUMBERS], asks;
 	bool contradicted;
 	/* a VRF ended with a port in it, a port with an address */
 	bool left_behind;
 	/* told of a port it does not have, or the same twice */
 	bool confused;
 } watchers[2];
+
+/* the kernel says an address: none goes by that, also when it is said again */
+static bool address_comes;
 
 static struct watcher *watcher_of(const struct zserv *client)
 {
@@ -147,6 +152,8 @@ static void watcher_hears_port(struct watcher *w, uint16_t command, vrf_id_t vrf
 		w->confused = w->confused || w->port_in[port] != vrf_id;
 	}
 	w->up[port] = CHECK_FLAG(flags, IFF_UP) && command != ZEBRA_INTERFACE_DELETE;
+	w->ran_up[port] = command == ZEBRA_INTERFACE_UP ||
+			  (command == ZEBRA_INTERFACE_ADD && w->asks && w->up[port]);
 	/* the addresses it has already count from an up on, and no longer than until a down */
 	if (command == ZEBRA_INTERFACE_UP)
 		w->counts[port] = w->address[port];
@@ -164,7 +171,8 @@ static void watcher_hears_address(struct watcher *w, bool add, vrf_id_t vrf_id, 
 
 	if (port >= NUMBERS)
 		return;
-	w->confused = w->confused || w->port_in[port] != vrf_id || w->address[port] == add;
+	w->confused = w->confused || w->port_in[port] != vrf_id || w->address[port] == add ||
+		      (address_comes && !add);
 	w->address[port] = add;
 	if (w->up[port])
 		w->counts[port] = add;
@@ -711,15 +719,16 @@ static void every_order(void)
 /*
  * Every order of what the kernel says of two devices with a port each and three
  * names: a device is there by a name with its own table or the other one's, whether
- * it is new or had another name, a device goes, the first port gets an address and
- * loses it, its link and protodown come and go, a client connects. A name is one
+ * it is new or had another name, a device goes behind its port or in front of it, the
+ * first port gets an address and loses it, its link and protodown come and go, a client connects. A name is one
  * device's, so the end of the one that had it is ahead of it. The kernel says
  * nothing of a port when its VRF device is renamed.
  */
 enum {
 	SAID_NAME = 0,
 	SAID_GONE = SAID_NAME + 12,
-	SAID_ADDRESS = SAID_GONE + 2,
+	SAID_GONE_FIRST = SAID_GONE + 2,
+	SAID_ADDRESS,
 	SAID_NO_ADDRESS,
 	SAID_LINK,
 	SAID_NO_LINK,
@@ -814,6 +823,19 @@ static void device_and_port_gone(unsigned int device)
 	device_gone(vrf);
 }
 
+/* The device goes, and its port leaves the VRF then. */
+static void device_gone_first(unsigned int device)
+{
+	struct vrf *vrf = vrf_lookup_by_id(NUMBER(device));
+
+	if (!vrf)
+		return;
+	device_gone(vrf);
+	if_handle_vrf_change(port_of(device), VRF_DEFAULT, true);
+	/* lib kept it for the port */
+	vrf_delete(vrf);
+}
+
 /* A client that comes asks for the interfaces. */
 static void watcher_asks(struct watcher *w)
 {
@@ -825,7 +847,9 @@ static void watcher_asks(struct watcher *w)
 	zclient_create_header(s, ZEBRA_INTERFACE_ADD, VRF_DEFAULT);
 	stream_fifo_init(&fifo);
 	stream_fifo_push(&fifo, s);
+	w->asks = true;
 	zserv_handle_commands(&w->client, &fifo);
+	w->asks = false;
 	stream_fifo_deinit(&fifo);
 }
 
@@ -853,9 +877,14 @@ static void kernel_says(unsigned int ev)
 	case SAID_GONE + 1:
 		device_and_port_gone(ev - SAID_GONE);
 		break;
+	case SAID_GONE_FIRST:
+		device_gone_first(0);
+		break;
 	case SAID_ADDRESS:
 	case SAID_NO_ADDRESS:
-		port_address(port, ev == SAID_ADDRESS);
+		address_comes = ev == SAID_ADDRESS;
+		port_address(port, address_comes);
+		address_comes = false;
 		break;
 	case SAID_LINK:
 	case SAID_NO_LINK:
@@ -890,10 +919,37 @@ static bool watcher_right_with_ports(struct watcher *w)
 			return false;
 		if (usable && w->counts[i] != w->address[i])
 			return false;
+		/* the state of a link that is held protodown is up for a client that asks */
+		if (up && w->ran_up[i] != usable &&
+		    !(w == &watchers[1] && w->ran_up[i] && if_is_operative(port)))
+			return false;
 		if (route_in[i] != (up && usable && address ? port->vrf->vrf_id : VRF_UNKNOWN))
 			return false;
 	}
 	return watcher_right(w) && !w->left_behind && !w->confused;
+}
+
+/*
+ * The clients never heard of a VRF that is held down, so its end takes nothing back.
+ * What its ports gave the VRF itself goes with them all the same.
+ */
+static void renamed_with_a_port_while_held_down(void)
+{
+	struct interface *port = port_of(0);
+	struct zebra_vrf *one;
+
+	configured("ONE");
+	one = device(NUMBER(0), "ONE", TAKEN)->info;
+	if_handle_vrf_change(port, NUMBER(0), true);
+	port_address(port, true);
+	check("a VRF held down has the address of its port",
+	      listcount(one->rid_all_sorted_list) == 1);
+	device(NUMBER(0), "TWO", 1300);
+	check("its name's VRF has none when the device has another name",
+	      listcount(one->rid_all_sorted_list) == 0);
+	port_address(port, false);
+	device_and_port_gone(0);
+	not_configured("ONE");
 }
 
 static void every_name(void)
@@ -972,6 +1028,7 @@ int main(int argc, char **argv)
 	registrations_of_a_held_down_vrf();
 	configuration_goes_while_held_down();
 	every_order();
+	renamed_with_a_port_while_held_down();
 	every_name();
 
 	printf("end.\n");
