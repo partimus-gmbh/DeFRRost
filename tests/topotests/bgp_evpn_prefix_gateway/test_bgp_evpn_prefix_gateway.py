@@ -816,6 +816,65 @@ def test_prefix_that_hides_its_gateway(fabric):
     _expect_settled(r1, wanted, "with a longer prefix over the gateway")
 
 
+def _aggregate(vrf, net):
+    "The xpath of the aggregate net of vrf."
+    return vrf_xpath(
+        vrf,
+        "/frr-bgp:bgp/address-family/ipv4-unicast"
+        "/aggregate[prefix='{}']".format(net),
+    )
+
+
+@pytest.mark.parametrize("vrf", [VRF, "vrf-red"], ids=["own", "leaked"])
+def test_aggregate_that_hides_the_gateway(fabric, vrf):
+    """An aggregate inside the connected subnet covers the gateway. While a prefix asks
+    for the gateway, one of vrf-blue itself is announced and not installed, and one
+    that vrf-blue has from vrf-red is not valid there. Before and after they are."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net, aggregate = "10.20.0.140", "100.41.0.0/24", "10.20.0.128/27"
+    leaking = "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
+    back = vrf_xpath(VRF, leaking + "/import-from-instance[instance='vrf-red']")
+    leaf = "export-route-distinguisher"
+    rd = vrf_xpath("vrf-red", leaking + "/" + leaf)
+    as2 = {"administrator": 65000, "assigned-number": 77}
+    own = vrf == VRF
+    hops = [("on-link", None)] if own else []
+    there, hidden = [(True, True, ["0.0.0.0"])], [(own, own, ["0.0.0.0"])]
+    edits = [
+        (
+            "merge",
+            _aggregate(vrf, aggregate),
+            {"frr-bgp:aggregate": [{"prefix": aggregate}]},
+        )
+    ]
+    undo = [("remove", _aggregate(vrf, aggregate), None)]
+    if not own:
+        entry = {"frr-bgp:import-from-instance": [{"instance": "vrf-red"}]}
+        edits += [
+            ("merge", rd, {"frr-bgp:" + leaf: {"as2": as2}}),
+            ("merge", back, entry),
+        ]
+        undo += [("remove", back, None), ("remove", rd, None)]
+    edits_ok(r1, edits)
+    try:
+        leaves.announce("a", [host(gateway, l3vni=None)], rts=[L2VNI])
+        leaves.announce("b", [prefix("10.20.0.150/32")])
+        _expect_paths(r1, aggregate, there, "nobody asks for the gateway")
+        _expect_kernel(r1, aggregate, hops, "nobody asks for the gateway")
+
+        leaves.announce("c", [prefix(net, gateway)])
+        wanted = {net: [(gateway, L2_SVI)], aggregate: []}
+        _expect_settled(r1, wanted, "behind the gateway")
+        _expect_paths(r1, aggregate, hidden, "behind the gateway")
+
+        leaves.withdraw("c", [prefix(net, gateway)])
+        _expect_paths(r1, aggregate, there, "nobody asks for the gateway any more")
+        _expect_kernel(r1, aggregate, hops, "nobody asks for the gateway any more")
+    finally:
+        edits_ok(r1, undo)
+
+
 def test_static_route_does_not_vouch(fabric):
     """The bridge domain knows the gateway, but the tenant forwards it by a
     static route to another host of the subnet."""
