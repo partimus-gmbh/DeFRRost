@@ -144,8 +144,13 @@ static FRR_NORETURN void bgp_shutdown(int status)
 	/* Disable BFD events to avoid wasting processing. */
 	bfd_protocol_integration_set_shutdown(true);
 
-	bgp_zebra_end_retained();
+	/*
+	 * The neighbors hear of the end first: they still send here until then.
+	 * zebra hears of it as one event behind that, nothing is taken back of
+	 * it one by one below.
+	 */
 	bgp_terminate();
+	bgp_zebra_sessions_end();
 
 	bgp_exit(status);
 }

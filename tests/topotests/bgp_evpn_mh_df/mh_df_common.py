@@ -572,14 +572,14 @@ def send_frames(tgen, sender, iface, dst, points, witnesses, count=FRAMES):
 
 
 class Stream:
-    """Broadcast from h4, one frame every GAP seconds, counted at each member
+    """Broadcast from h4, one frame every gap seconds, counted at each member
     of hm, from now until stop(). via: hm sends it instead, on its member to that
-    leaf, and what it has back on the others is counted."""
+    leaf, and what it has back on the others is counted. A frame has a number of
+    16 bits, so a stream ends in front of 65536 gaps."""
 
-    GAP = 0.02
-
-    def __init__(self, tgen, es_leaves, via=None):
+    def __init__(self, tgen, es_leaves, via=None, gap=0.02):
         _TAG[0] += 1
+        self.gap = gap
         self.points = hm_points([leaf for leaf in es_leaves if leaf != via])
         self.receivers = [Receiver(tgen, n, ifc, _TAG[0]) for n, ifc in self.points]
         host = "hm" if via else HOST[REMOTE]
@@ -589,7 +589,7 @@ class Stream:
             ["python3", "-I", "-S", "-c", STREAM, iface]
             + [BROADCAST.replace(":", "")]
             + [mac_of(tgen.gears[host], iface).replace(":", "")]
-            + [MAGIC.hex(), str(_TAG[0]), str(self.GAP)],
+            + [MAGIC.hex(), str(_TAG[0]), str(gap)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -614,7 +614,7 @@ class Stream:
         up to a tenth of a second apart are of one stretch."""
         stretches = []
         for seq in self.through(leaf):
-            at = seq * self.GAP
+            at = seq * self.gap
             if stretches and at - stretches[-1][1] <= 0.1:
                 stretches[-1][1] = at
             else:
@@ -626,7 +626,7 @@ class Stream:
         c = copies(self.got, self.points, self.count)
         lost, doubled = c.count(0), sum(1 for n in c if n > 1)
         logger.info("%d frames: %d lost, %d doubled", self.count, lost, doubled)
-        return lost * self.GAP, doubled * self.GAP
+        return lost * self.gap, doubled * self.gap
 
 
 def copies(got, points, count=FRAMES):

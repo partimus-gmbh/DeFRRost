@@ -10168,14 +10168,19 @@ void bgp_terminate(void)
 	for (ALL_LIST_ELEMENTS(bm->bgp, mnode, mnnode, bgp)) {
 		bgp_close_vrf_socket(bgp);
 		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-			if (BGP_PEER_GRACEFUL_RESTART_CAPABLE(peer)) {
-				if (bgp_debug_neighbor_events(peer))
-					zlog_debug(
-						"%pBP configured Graceful-Restart, skipping unconfig notification",
-						peer);
-				continue;
-			}
-			peer_notify_unconfig(peer->connection);
+			if (!BGP_PEER_GRACEFUL_RESTART_CAPABLE(peer))
+				peer_notify_unconfig(peer->connection);
+			else if (bgp_debug_neighbor_events(peer))
+				zlog_debug("%pBP configured Graceful-Restart, skipping unconfig notification",
+					   peer);
+			/*
+			 * The end of the connection goes out now, behind the
+			 * NOTIFICATION or in its place: a neighbor without one
+			 * would send its traffic here until the teardown comes to
+			 * it. The descriptor stays, the I/O pthread may be at it.
+			 */
+			if (peer->connection->fd >= 0)
+				shutdown(peer->connection->fd, SHUT_WR);
 		}
 	}
 
@@ -10213,9 +10218,6 @@ void bgp_instances_end(void)
 	if (bgp_default)
 		bgp_delete(bgp_default);
 	vpn_leak_hold_release();
-
-	/* the connection to zebra is still there */
-	bgp_ra_finish();
 }
 
 /*
