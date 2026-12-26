@@ -36,7 +36,6 @@
 
 extern struct zebra_privs_t zserv_privs;
 
-static uint32_t interfaces_configured_for_ra_from_bgp;
 #define RTADV_ADATA_SIZE 1024
 
 #define PROC_IGMP6 "/proc/net/igmp6"
@@ -2479,9 +2478,6 @@ static void rtadv_client_stops(struct interface *ifp, uint8_t mark)
 
 	if (!CHECK_FLAG(zif->rtadv.ra_configured, mark))
 		return;
-	if (mark == BGP_RA_CONFIGURED)
-		interfaces_configured_for_ra_from_bgp--;
-
 	UNSET_FLAG(zif->rtadv.ra_configured, mark);
 	if (CHECK_FLAG(zif->rtadv.ra_configured, CLIENT_RA_CONFIGURED))
 		return;
@@ -2585,9 +2581,6 @@ static void zebra_interface_radv_set(ZAPI_HANDLER_ARGS, int enable)
 	}
 	zif = ifp->info;
 	if (enable) {
-		if (mark == BGP_RA_CONFIGURED && !CHECK_FLAG(zif->rtadv.ra_configured, mark))
-			interfaces_configured_for_ra_from_bgp++;
-
 		SET_FLAG(zif->rtadv.ra_configured, mark);
 		*rtadv_asked_by(zif, mark) = (struct rtadv_asked){
 			.session = zserv_client_number(client),
@@ -4142,8 +4135,6 @@ DEFPY(clear_ipv6_nd_prefix, clear_ipv6_nd_prefix_cmd,
 
 void rtadv_cmd_init(void)
 {
-	interfaces_configured_for_ra_from_bgp = 0;
-
 	hook_register(zebra_if_extra_info, nd_dump_vty);
 
 	install_element(VIEW_NODE, &show_ipv6_nd_ra_if_cmd);
@@ -4300,7 +4291,19 @@ bool rtadv_compiled_in(void)
 
 uint32_t rtadv_get_interfaces_configured_from_bgp(void)
 {
-	return interfaces_configured_for_ra_from_bgp;
+	const struct zebra_if *zif;
+	struct interface *ifp;
+	uint32_t count = 0;
+	struct vrf *vrf;
+
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name)
+		FOR_ALL_INTERFACES (vrf, ifp) {
+			zif = ifp->info;
+			if (zif && CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE) &&
+			    CHECK_FLAG(zif->rtadv.ra_configured, BGP_RA_CONFIGURED))
+				count++;
+		}
+	return count;
 }
 
 void rtadv_init(void)
