@@ -69,6 +69,8 @@ __typeof__(zfdb_gw_pass_ends) __wrap_zfdb_gw_pass_ends;
 __typeof__(zebra_evpn_adv_vni_ready) __wrap_zebra_evpn_adv_vni_ready;
 __typeof__(zserv_find_client) __wrap_zserv_find_client;
 __typeof__(zserv_send_message) __wrap_zserv_send_message;
+__typeof__(zebra_dplane_get_work_limit) __wrap_zebra_dplane_get_work_limit;
+__typeof__(zebra_rib_dplane_results_count) __wrap_zebra_rib_dplane_results_count;
 
 #define SETS_SMALL 500
 #define SETS	   (2 * SETS_SMALL)
@@ -518,6 +520,79 @@ static void run(unsigned int size)
 	}
 }
 
+/* ---- the results of the dataplane, a pass behind them ---- */
+
+#define RESULTS_AT_ONCE 100
+
+/* how many wait, and how many more come while they are read */
+static uint32_t results_wait, results_come;
+/* the passes that ran before the last result was read, and the results read before the first */
+static unsigned int passes_between, results_before;
+static struct event *t_results;
+
+uint32_t __wrap_zebra_dplane_get_work_limit(void)
+{
+	return RESULTS_AT_ONCE;
+}
+
+uint32_t __wrap_zebra_rib_dplane_results_count(void)
+{
+	return results_wait;
+}
+
+/* As rib_process_dplane_results(): a number of results, each about a device, then the others */
+static void results_read(struct event *ev)
+{
+	uint32_t n = MIN(results_wait, RESULTS_AT_ONCE), more = MIN(results_come, n);
+
+	passes_between = passes;
+	if (!passes)
+		results_before += n;
+	results_wait = results_wait - n + more;
+	results_come -= more;
+	while (n--)
+		zsvc_irb_devices_schedule();
+	if (results_wait)
+		event_add_event(zrouter.master, results_read, NULL, 0, &t_results);
+}
+
+/* The dataplane has results, and what is due runs until none waits and no pass is due */
+static void results_arrive(uint32_t n, uint32_t more)
+{
+	struct event ev;
+
+	results_wait = n;
+	results_come = more;
+	passes = passes_between = results_before = 0;
+	if (n)
+		event_add_event(zrouter.master, results_read, NULL, 0, &t_results);
+	while ((t_results || zsvc_irb_devices_ev) && event_fetch(zrouter.master, &ev))
+		event_call(&ev);
+}
+
+static void bursts(void)
+{
+	/* ten for each set, a half of them there already */
+	results_arrive(5 * n_bds, 5 * n_bds);
+	printf("  %u results, %u sets: %u passes\n", 10 * n_bds, n_bds, passes);
+	say("a pass for a set's worth of results at most", passes && passes <= 10 + 1);
+	say("the last result is seen by a pass", passes > passes_between);
+
+	results_arrive(200, 40 * n_bds);
+	printf("  the first pass after %u results\n", results_before);
+	say("a pass has its turn while more results come",
+	    passes_between && results_before <= n_bds + 2 * RESULTS_AT_ONCE);
+
+	results_arrive(1, 0);
+	say("one result, one pass", passes == 1);
+
+	/* vrrpd's word does not wait for what the dataplane has */
+	passes = 0;
+	zsvc_vpls_schedule(bds[0].vpls);
+	results_arrive(5 * n_bds, 0);
+	say("a commit and vrrpd do not wait for results", results_before <= RESULTS_AT_ONCE);
+}
+
 /* zebra as it was before the first pass */
 static void forget(void)
 {
@@ -569,6 +644,8 @@ int main(int argc, char **argv)
 		bd_new(n_bds++);
 	run(1);
 	say("the sets serve and stand by", !failed);
+	sets_come();
+	bursts();
 
 	for (unsigned int i = 0; i < array_size(events_of_all); i++) {
 		unsigned long small = cost[0][i], large = cost[1][i];

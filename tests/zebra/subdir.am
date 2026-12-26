@@ -1433,7 +1433,8 @@ tests_zebra_test_zebra_services_many_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=zebra_tc_filters_known_on -Wl,--wrap=zebra_if_pd_set \
 	-Wl,--wrap=zfdb_gw_ask -Wl,--wrap=zfdb_gw_find -Wl,--wrap=zfdb_gw_pass_ends \
 	-Wl,--wrap=zebra_evpn_adv_vni_ready -Wl,--wrap=zserv_find_client \
-	-Wl,--wrap=zserv_send_message
+	-Wl,--wrap=zserv_send_message -Wl,--wrap=zebra_dplane_get_work_limit \
+	-Wl,--wrap=zebra_rib_dplane_results_count
 tests_zebra_test_zebra_services_many_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT) zebra/zebra_services.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

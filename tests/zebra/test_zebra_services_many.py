@@ -12,6 +12,11 @@ class TestZebraServicesMany(frrtest.TestMultiOut):
 
 for name in (
     "the sets serve and stand by",
+    "a pass for a set's worth of results at most",
+    "the last result is seen by a pass",
+    "a pass has its turn while more results come",
+    "one result, one pass",
+    "a commit and vrrpd do not wait for results",
     "a start",
     "the answers to the start",
     "a pass with nothing new",
