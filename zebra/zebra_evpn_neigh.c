@@ -912,9 +912,8 @@ void zebra_evpn_process_neigh_on_local_mac_change(struct zebra_evpn *zevpn,
 
 	/* Walk all neighbors and mark any inactive local neighbors as
 	 * active and/or update sequence number upon a move, and inform BGP.
-	 * The action for remote neighbors is TBD.
-	 * NOTE: We can't simply uninstall remote neighbors as the kernel may
-	 * accidentally end up deleting a just-learnt local neighbor.
+	 * A remote neighbor stays one until the kernel hears its host here. Its
+	 * row is the kernel's from now on, see zneigh_wish().
 	 */
 	for (ALL_LIST_ELEMENTS_RO(zmac->neigh_list, node, n)) {
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {

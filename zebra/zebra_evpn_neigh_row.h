@@ -193,8 +193,9 @@ struct zneigh_wish {
 	 */
 	bool heard;
 	/*
-	 * remote and sync. kernel: that of the host here, zero without one. A remote
-	 * row that the kernel keeps for a host goes to it, any other remote row goes
+	 * remote and sync. kernel: that of the host here, or of one that can be here,
+	 * zero without one. It gets a remote row that has the MAC already, and one in
+	 * which the kernel hears a host. Any other remote row goes
 	 */
 	struct ethaddr mac;
 	/* none and kernel: a row with this MAC goes, whoever wrote it. Zero for none */

@@ -80,7 +80,15 @@ enum zneigh_owner zneigh_claim(const struct zneigh_facts *facts)
 	return facts->has_l2 ? ZNEIGH_OWNER_L2 : ZNEIGH_OWNER_NOBODY;
 }
 
-/* The wish of the L2 instance but for the refused MAC */
+/*
+ * The wish of the L2 instance but for the refused MAC.
+ *
+ * While a port here has the MAC of the address the row is the kernel's, whether a
+ * route stands or not. The host can be here, and with the MAC that the row has
+ * already it says so to nobody: its request changes nothing, and the kernel is
+ * silent. As the kernel's own the row is asked for, and an answer is told. A MAC
+ * that is a peer's static one moves to no port here, and its row stays the route's.
+ */
 static struct zneigh_wish wish_of_entry(const struct zneigh_facts *facts)
 {
 	struct zneigh_wish wish = {};
@@ -88,6 +96,15 @@ static struct zneigh_wish wish_of_entry(const struct zneigh_facts *facts)
 
 	if (facts->gateway) {
 		wish.want = ZNEIGH_WANT_EMPTY;
+	} else if (facts->kind == ZNEIGH_KIND_NONE && facts->here) {
+		wish.want = ZNEIGH_WANT_KERNEL;
+		wish.ask = true;
+		wish.mac = facts->left_mac;
+	} else if (facts->kind == ZNEIGH_KIND_REMOTE && !facts->frozen && has_mac && facts->here &&
+		   !facts->peers_mac) {
+		wish.want = ZNEIGH_WANT_KERNEL;
+		wish.ask = true;
+		wish.mac = facts->mac;
 	} else if (facts->kind == ZNEIGH_KIND_REMOTE && !facts->frozen && has_mac) {
 		wish.want = ZNEIGH_WANT_REMOTE;
 		wish.mac = facts->mac;
@@ -115,7 +132,10 @@ static struct zneigh_wish wish_of_entry(const struct zneigh_facts *facts)
  */
 static bool old_row_goes(const struct zneigh_facts *facts)
 {
-	return facts->refused || (facts->given_up && facts->kind == ZNEIGH_KIND_NONE);
+	/* it can be here again: the kernel asks it, and tells of the answer */
+	bool back = facts->here && mac_same(&facts->left_mac, &facts->refused_mac);
+
+	return facts->refused || (facts->given_up && facts->kind == ZNEIGH_KIND_NONE && !back);
 }
 
 struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts)
@@ -159,11 +179,14 @@ static bool wish_is_row(const struct zneigh_wish *wish)
 	return wish->want == ZNEIGH_WANT_REMOTE || wish->want == ZNEIGH_WANT_SYNC;
 }
 
-/* The kernel keeps zebra's row of a host elsewhere, and a host here has the address */
+/*
+ * zebra's row of a host elsewhere, and a host here has the address or can have it:
+ * the row has its MAC already, or the kernel hears a host in it
+ */
 static bool row_is_for_host(const struct zneigh_row *row, const struct zneigh_wish *wish)
 {
-	return row->whose == ZNEIGH_REMOTE && row->synced && wish->want == ZNEIGH_WANT_KERNEL &&
-	       !is_zero_mac(&wish->mac);
+	return row->whose == ZNEIGH_REMOTE && wish->want == ZNEIGH_WANT_KERNEL &&
+	       !is_zero_mac(&wish->mac) && (row->synced || mac_same(&row->mac, &wish->mac));
 }
 
 /* A row goes for a wish that is no row */
@@ -187,10 +210,14 @@ static bool row_loses_mark(const struct zneigh_row *row, const struct zneigh_wis
 	       wish->want == ZNEIGH_WANT_KERNEL && !row_goes(row, wish);
 }
 
-/* The kernel does not ask the host of its row by itself, and nobody knows whether it answers */
+/*
+ * The kernel does not ask the host of its row by itself, and the tables do not know
+ * whether it answers. In NUD_REACHABLE it has, and that was told while a route had
+ * the address: the kernel tells of it again behind the question.
+ */
 static bool row_to_ask(const struct zneigh_row *row, const struct zneigh_wish *wish)
 {
-	return row->whose == ZNEIGH_HOSTS && row->state == NUD_STALE &&
+	return row->whose == ZNEIGH_HOSTS && CHECK_FLAG(row->state, NUD_STALE | NUD_REACHABLE) &&
 	       wish->want == ZNEIGH_WANT_KERNEL && wish->ask && !is_zero_mac(&wish->mac) &&
 	       !row_goes(row, wish);
 }
