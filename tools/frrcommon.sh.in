@@ -236,22 +236,88 @@ daemon_start() {
 # zebra closes the ports of its single-active Ethernet segments before it ends.
 # While it has not, there is this file with the commands for tc that close them
 # (zebra/zebra_evpn_lease_fsm.h). They are for a zebra that is gone: behind them
-# nobody may open a port. Some fail where nothing is wrong, tc goes on then. The
-# file stays, the next zebra needs it.
+# nobody may open a port. Some fail where nothing is wrong, tc goes on then: what
+# counts is what the kernel has behind them. The file stays, the next zebra needs it.
 evpn_ports_open() {
 	[ -f "$V_PATH/evpn-closed.tc" ]
 }
 
-evpn_ports_close() {
-	evpn_ports_open || return 0
-	if ! command -v tc > /dev/null 2>&1; then
-		log_warning_msg "zebra left the ports of single-active Ethernet segments open, and there is no tc to close them"
-		return 0
-	fi
-	tc -force -batch "$V_PATH/evpn-closed.tc" > /dev/null 2>&1
-	log_warning_msg "zebra left the ports of single-active Ethernet segments open, they are closed now"
+# The kernel has each filter that the file puts at port $1, and none that it deletes
+evpn_port_closed() {
+	local words dev="$1" shown
+	[ -e "/sys/class/net/$dev" ] || return 0
+	while read -r -a words; do
+		[ "${words[0]}" = "filter" ] && [ "${words[3]}" = "$dev" ] || continue
+		# filter replace|del dev DEV HOOK chain CHAIN protocol PROTOCOL pref PREF [handle HANDLE ...]
+		shown="$(tc filter show dev "$dev" "${words[4]}" 2> /dev/null)" || return 1
+		if [ "${words[1]}" = "del" ]; then
+			! grep -q " pref ${words[10]} " <<< "$shown" || return 1
+		else
+			grep -qE " pref ${words[10]} flower chain ${words[6]} handle ${words[12]}( |$)" \
+				<<< "$shown" || return 1
+		fi
+	done < "$V_PATH/evpn-closed.tc"
+	return 0
 }
 
+evpn_link_is_down() {
+	[ $(( $(cat "/sys/class/net/$1/flags") & 1 )) -eq 0 ]
+}
+
+# As zebra holds the port of a segment down: the members of a bond, else the port
+# itself. By the altname, set in front of it, the next zebra knows that the link was up
+# and sets it up again (zebra/zebra_admin_if.c).
+evpn_port_down() {
+	local link links="$1" down=0
+	[ -s "/sys/class/net/$1/bonding/slaves" ] && links="$(cat "/sys/class/net/$1/bonding/slaves")"
+	for link in $links; do
+		evpn_link_is_down "$link" && continue
+		ip link property add dev "$link" altname "frr-held-$(cat "/sys/class/net/$link/ifindex")" \
+			> /dev/null 2>&1
+		ip link set dev "$link" down > /dev/null 2>&1
+		evpn_link_is_down "$link" || down=1
+	done
+	return $down
+}
+
+# False if a port may still be open
+evpn_ports_close() {
+	local dev ports open try left=0
+	evpn_ports_open || return 0
+	mapfile -t ports < <(sed -n 's/^# port //p' "$V_PATH/evpn-closed.tc")
+	if [ "${#ports[@]}" -eq 0 ]; then
+		log_failure_msg "$V_PATH/evpn-closed.tc names no port, a port of a single-active Ethernet segment may still be OPEN"
+		return 1
+	fi
+	open=("${ports[@]}")
+	if ! command -v tc > /dev/null 2>&1; then
+		log_warning_msg "zebra left the ports of single-active Ethernet segments open, and there is no tc to close them"
+	else
+		for try in 1 2; do
+			tc -force -batch "$V_PATH/evpn-closed.tc" > /dev/null 2>&1
+			open=()
+			for dev in "${ports[@]}"; do
+				evpn_port_closed "$dev" || open+=("$dev")
+			done
+			[ "${#open[@]}" -gt 0 ] || break
+		done
+	fi
+	if [ "${#open[@]}" -eq 0 ]; then
+		log_warning_msg "zebra left the ports of single-active Ethernet segments open, they are closed now"
+		return 0
+	fi
+	for dev in "${open[@]}"; do
+		if evpn_port_down "$dev"; then
+			log_failure_msg "The filters that close port $dev of a single-active Ethernet segment are not there. The links of port $dev are down instead, until the next zebra closes it"
+		else
+			log_failure_msg "The port $dev of a single-active Ethernet segment may still be OPEN beside the one of another node, which is a loop. Set its links down"
+			left=1
+		fi
+	done
+	return $left
+}
+
+# 3: zebra is gone, and a port may still be open that it left open
 daemon_stop() {
 	local dmninst daemon inst pidfile vtyfile pid cnt fail closes killed
 	daemon_inst "$1"
@@ -271,7 +337,7 @@ daemon_stop() {
 
 	[ -r "$pidfile" ] || fail="pid file not found"
 	if $all && [ -n "$fail" ]; then
-		$closes && evpn_ports_close
+		$closes && { evpn_ports_close || return 3; }
 		return 0
 	fi
 	[ -z "$fail" ] && pid="$(cat "$pidfile")"
@@ -279,8 +345,8 @@ daemon_stop() {
 	[ -n "$fail" ] || kill -0 "$pid" 2>/dev/null || fail="pid $pid not running"
 
 	if [ -n "$fail" ]; then
-		$closes && evpn_ports_close
 		[ "$2" = "--quiet" ] || log_failure_msg "Cannot stop $dmninst: $fail"
+		$closes && { evpn_ports_close || return 3; }
 		return 1
 	fi
 
@@ -309,9 +375,9 @@ daemon_stop() {
 		still_running=1
 		return 1
 	else
-		$closes && evpn_ports_close
 		[ "$2" = "--quiet" ] || log_success_msg "Stopped $dmninst"
 		rm -f "$pidfile"
+		$closes && { evpn_ports_close || return 3; }
 		return 0
 	fi
 }
@@ -369,6 +435,8 @@ all_stop() {
 	done
 	for pid in $pids; do
 		wait $pid
+		# the process that stopped it could not say it here itself
+		[ $? -eq 3 ] && still_running=1
 	done
 }
 
