@@ -50,6 +50,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import policy_model, topotest
+from lib.common_config import kill_router_daemons
 from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
@@ -1155,6 +1156,39 @@ ip route add vrf vrf-red {}/32 via 10.30.0.2 dev red0
     finally:
         edits_ok(r1, [("remove", direct, None)])
         r1.cmd("ip link del dev red0")
+
+
+def test_restart_of_zebra_that_keeps_the_routes(fabric):
+    """zebra is killed and a new one, started to keep the kernel's routes, does not know
+    at first which of them may lead to a gateway. ce sends to the prefix all the time:
+    each packet goes to the leaf, and ce does not hear of the prefix again."""
+    r1, ce = (get_topogen().gears[name] for name in ("r1", "ce"))
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.62", "100.46.0.0/24"
+    leaves.announce("a", [host(gateway)])
+    leaves.announce("c", [prefix(net, gateway)])
+    _expect_kernel(r1, net, over_l3vni("a"), "before the restart")
+    heard = "show bgp ipv4 unicast {} json".format(net)
+
+    def _heard():
+        paths = json.loads(ce.vtysh_cmd(heard)).get("paths", [])
+        return [path["lastUpdate"]["epoch"] for path in paths]
+
+    topotest.run_and_expect(lambda: len(_heard()), 1, count=30, wait=1)
+    before, told = _sent_packets(r1, "vxlan2234"), _heard()
+    count = 2500
+    ping = ce.popen("ping -q -i 0.01 -c {} -W 1 100.46.0.1".format(count))
+    kill_router_daemons(r1.tgen, "r1", ["zebra"], save_config=False)
+    r1.cmd_raises(
+        "cd {} && /usr/lib/frr/zebra -K20 --command-log-always --log file:zebra.log"
+        " --log-level debug -d </dev/null >/dev/null 2>&1".format(r1.gearlogdir)
+    )
+    ping.wait()
+    sent = _sent_packets(r1, "vxlan2234") - before
+    assert sent >= count, "{} of {} packets went to the leaf".format(sent, count)
+    assert _heard() == told, "ce heard of the prefix again"
+    _expect_shown(r1, gateway, "resolved", "by the host route of a MAC/IP route")
+    _expect_kernel(r1, net, over_l3vni("a"), "after the restart")
 
 
 def test_l3vni_moves_to_another_bridge(fabric):

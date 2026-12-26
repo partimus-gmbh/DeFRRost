@@ -54,6 +54,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_model_evpn_bd_tenant.h"
@@ -817,6 +818,56 @@ static void fresh_red_two(void)
 	given("both linked to RED", linked(100, &red) && linked(200, &red));
 }
 
+static struct interface *device(ifindex_t ifindex)
+{
+	char name[IFNAMSIZ];
+	struct interface *ifp;
+
+	snprintfrr(name, sizeof(name), "svi%u", ifindex);
+	ifp = if_get_by_name(name, RED_ID, "RED");
+	if_set_index(ifp, ifindex);
+	return ifp;
+}
+
+static void device_up(struct interface *ifp, bool up)
+{
+	ifp->status = ZEBRA_INTERFACE_ACTIVE;
+	COND_FLAG(ifp->flags, IFF_UP | IFF_RUNNING, up);
+	if (up)
+		bgp_nht_ifp_up(ifp);
+	else
+		bgp_nht_ifp_down(ifp);
+}
+
+/* The route to the gateway is over two devices: it is used while one of them is up. */
+static void device_cases(void)
+{
+	struct bgp_nexthop_cache *bnc;
+	struct interface *one, *two;
+
+	fresh_red_two();
+	one = device(SVI(100));
+	two = device(SVI(200));
+	device_up(one, true);
+	device_up(two, true);
+	bnc = gateway_answer(200);
+	bnc->nexthop->next = nexthop_new();
+	bnc->nexthop->next->type = NEXTHOP_TYPE_IPV4_IFINDEX;
+	bnc->nexthop->next->ifindex = SVI(100);
+	bnc->nexthop_num = 2;
+	given("resolved over two devices", resolved(bnc));
+	device_up(two, false);
+	check("one device of the route to a gateway goes down: a gateway still", resolved(bnc));
+	device_up(one, false);
+	check("the last device of the route to a gateway goes down: no gateway", !resolved(bnc));
+	device_up(two, true);
+	check("a device is up again and zebra says nothing: a gateway at once", resolved(bnc));
+	bnc_free(bnc);
+	if_delete(&one);
+	if_delete(&two);
+	bgp_evpn_resolve_overlay_index_unset(base);
+}
+
 /* The subnet of the gateway passes from one bridge domain to another. */
 static void subnet_cases(void)
 {
@@ -1131,6 +1182,7 @@ int main(int argc, char **argv)
 	connect_l3vni_cases();
 	gateway_cases();
 	subnet_cases();
+	device_cases();
 	subnet_walk_case();
 	vrf_number_case();
 	crossed_names_case();
