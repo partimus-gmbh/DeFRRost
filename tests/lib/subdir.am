@@ -731,6 +731,14 @@ tests_lib_test_routemap_set_order_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_routemap_set_order_SOURCES = tests/lib/test_routemap_set_order.c
 EXTRA_DIST += tests/lib/test_routemap_set_order.py
 
+# the walk over a map against a plain one, with the prefix index and without
+check_PROGRAMS += tests/lib/test_routemap_walk
+tests_lib_test_routemap_walk_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_routemap_walk_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_routemap_walk_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_routemap_walk_SOURCES = tests/lib/test_routemap_walk.c
+EXTRA_DIST += tests/lib/test_routemap_walk.py
+
 
 # the log destinations as a function of the settings and the start options
 check_PROGRAMS += tests/lib/test_log_plan
