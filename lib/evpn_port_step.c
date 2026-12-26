@@ -73,6 +73,11 @@ bool evpn_port_hear(struct evpn_port_lock *lock, enum evpn_es_entry entry,
 	return false;
 }
 
+bool evpn_port_word_counts(uint64_t told, uint64_t newest)
+{
+	return told && newest >= told;
+}
+
 bool evpn_port_found_closed(struct evpn_port_lock *lock)
 {
 	return !lock->freed && lock_set(lock, true);

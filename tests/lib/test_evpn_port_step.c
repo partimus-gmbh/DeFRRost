@@ -468,7 +468,8 @@ static void z_hears_port(struct node *n, const struct msg *msg)
 	const bool was = z->lock.locked;
 	const bool newest = msg->newest == z->count;
 
-	if (!z_told(z) || (msg->newest < z->announced && fault != EARLIER_LIFE_COUNTS))
+	if (!evpn_port_word_counts(z_told(z) ? z->announced : 0, msg->newest) &&
+	    (!z_told(z) || fault != EARLIER_LIFE_COUNTS))
 		return;
 	if (msg->life != z->life && (z->member != msg->member || msg->port != EVPN_PORT_WAIT))
 		bad("a word for the port counts from before the segment was away");
@@ -2022,6 +2023,11 @@ static void test_step(void)
 					ok &= port_event(&port, three);
 				}
 	result("step: every three events, a closed port opens by the newest answer alone", ok);
+
+	ok = !evpn_port_word_counts(0, 0) && !evpn_port_word_counts(0, 7) &&
+	     !evpn_port_word_counts(7, 0) && !evpn_port_word_counts(7, 6) &&
+	     evpn_port_word_counts(7, 7) && evpn_port_word_counts(7, 8);
+	result("step: a word counts from the number with which bgpd was told of the segment", ok);
 }
 
 static void orders(unsigned int runs)

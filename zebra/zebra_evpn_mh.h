@@ -113,6 +113,11 @@ struct zebra_evpn_es {
 	 * EVIs. Each message to bgpd about either of them ends with it.
 	 */
 	uint64_t df_newest;
+	/*
+	 * [EVPNES_READY_FOR_BGP] the number drawn when bgpd was told of the segment, which
+	 * it did not have. 0: it does not have it (evpn_port_word_counts())
+	 */
+	uint64_t df_told;
 	/* [EVPNES_LOCAL] what its entry says, and whether the port is locked */
 	enum evpn_es_entry entry;
 	struct evpn_port_lock port_lock;

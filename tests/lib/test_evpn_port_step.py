@@ -15,6 +15,7 @@ for line in (
     "word: it counts for the mode it names, and at a locked port nowhere",
     "word: who is elected opens by the mode, where all say the same",
     "step: every three events, a closed port opens by the newest answer alone",
+    "step: a word counts from the number with which bgpd was told of the segment",
     "nodes: every two events, the second behind each step of the first, and long orders",
     "planted: an EVI that is ready no more draws no number",
     "planted: the word of one EVI frees the port",

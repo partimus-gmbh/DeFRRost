@@ -297,8 +297,8 @@ void zebra_evpn_es_port_said(const esi_t *esi, const struct zapi_evpn_es_port *p
 	struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
 	bool newest;
 
-	/* one that bgpd was told is gone: the word was on its way */
-	if (!es || !CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
+	/* bgpd was told since that the segment is gone: the word was on its way */
+	if (!es || !evpn_port_word_counts(es->df_told, port->newest))
 		return;
 	newest = port->newest == es->df_newest;
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
@@ -2177,6 +2177,14 @@ static int zebra_evpn_es_send_del_to_client(struct zebra_evpn_es *es)
 	return zserv_send_message(client, s);
 }
 
+/* bgpd does not have the segment any more: what it said of the port is over. The lock stays. */
+static void zebra_evpn_es_told_ends(struct zebra_evpn_es *es)
+{
+	es->df_told = 0;
+	es->port_said = (struct zapi_evpn_es_port){};
+	zebra_evpn_es_member_look(es);
+}
+
 static void zebra_evpn_es_re_eval_send_to_client(struct zebra_evpn_es *es,
 		bool es_evi_re_reval)
 {
@@ -2196,8 +2204,10 @@ static void zebra_evpn_es_re_eval_send_to_client(struct zebra_evpn_es *es,
 	if (old_ready == new_ready)
 		return;
 
-	if (new_ready)
+	if (new_ready) {
+		es->df_told = zebra_evpn_es_number_draw(es);
 		zebra_evpn_es_send_add_to_client(es);
+	}
 
 	/* re-eval associated EVIs, a segment goes behind its own */
 	if (es_evi_re_reval) {
@@ -2211,9 +2221,7 @@ static void zebra_evpn_es_re_eval_send_to_client(struct zebra_evpn_es *es,
 	if (new_ready)
 		return;
 	zebra_evpn_es_send_del_to_client(es);
-	/* and what bgpd said of the port ends with it. The lock stays */
-	es->port_said = (struct zapi_evpn_es_port){};
-	zebra_evpn_es_member_look(es);
+	zebra_evpn_es_told_ends(es);
 }
 
 void zebra_evpn_es_send_all_to_client(bool add)
@@ -2421,7 +2429,6 @@ static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zeb
 {
 	es->entry = zebra_es_conf_kind(zebra_evpn_es_conf_find(&es->esi));
 	evpn_port_attach(&es->port_lock, es->entry);
-	es->port_said = (struct zapi_evpn_es_port){};
 	if (zebra_evpn_if_bypass(zif, es->entry))
 		SET_FLAG(es->flags, ZEBRA_EVPNES_BYPASS);
 }
@@ -2531,6 +2538,8 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	zebra_evpn_es_flush_local_macs(es, zif->ifp, "local ES del");
 
 	es->flags &= ~(ZEBRA_EVPNES_LOCAL | ZEBRA_EVPNES_READY_FOR_BGP);
+	/* a peer can hold the segment, for which this node is none of its nodes from here on */
+	zebra_evpn_es_told_ends(es);
 
 	/* clear EVPN protodown flags on the access port */
 	zebra_evpn_mh_clear_protodown_es(es);

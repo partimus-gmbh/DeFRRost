@@ -90,6 +90,12 @@ extern bool evpn_port_entry(struct evpn_port_lock *lock, enum evpn_es_entry entr
 /* newest: with the last number that zebra drew for the segment or for one of its EVIs */
 extern bool evpn_port_hear(struct evpn_port_lock *lock, enum evpn_es_entry entry,
 			   enum evpn_port_word word, bool newest);
+/*
+ * Whether a word for the port is for the segment as it is there now. told: the number that
+ * zebra drew when it told bgpd of the segment, or 0 without that. A word that bgpd made
+ * before is for nothing that is left, whatever it says. newest: the number of the word.
+ */
+extern bool evpn_port_word_counts(uint64_t told, uint64_t newest);
 /* The port has rows that only a closed one has, and this zebra did not write them. */
 extern bool evpn_port_found_closed(struct evpn_port_lock *lock);
 
