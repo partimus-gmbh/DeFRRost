@@ -247,28 +247,33 @@ void bgp_tip_del(struct bgp *bgp, struct ipaddr *tip)
 	}
 }
 
+/* An address of an interface: the name of that, and the connected prefix with it */
+struct bgp_addr_on {
+	struct prefix connected;
+	char ifname[];
+};
+
 /* BGP own address structure */
 struct bgp_addr {
 	struct prefix p;
-	struct list *ifp_name_list;
+	/* of struct bgp_addr_on, each once */
+	struct list *on;
 };
 
 static void show_address_entry(struct hash_bucket *bucket, void *args)
 {
 	struct vty *vty = (struct vty *)args;
 	struct bgp_addr *addr = (struct bgp_addr *)bucket->data;
-	char *name;
+	struct bgp_addr_on *on;
 	struct listnode *node;
 	char str[INET6_ADDRSTRLEN] = {0};
 
 	vty_out(vty, "addr: %s, count: %d : ",
-		inet_ntop(addr->p.family, &(addr->p.u.prefix),
-			  str, INET6_ADDRSTRLEN),
-		addr->ifp_name_list->count);
+		inet_ntop(addr->p.family, &(addr->p.u.prefix), str, INET6_ADDRSTRLEN),
+		addr->on->count);
 
-	for (ALL_LIST_ELEMENTS_RO(addr->ifp_name_list, node, name)) {
-		vty_out(vty, " %s,", name);
-	}
+	for (ALL_LIST_ELEMENTS_RO(addr->on, node, on))
+		vty_out(vty, " %s,", on->ifname);
 
 	vty_out(vty, "\n");
 }
@@ -280,11 +285,11 @@ void bgp_nexthop_show_address_hash(struct vty *vty, struct bgp *bgp)
 		     vty);
 }
 
-static void bgp_address_hash_string_del(void *val)
+static void bgp_address_on_free(void *val)
 {
-	char *data = val;
+	struct bgp_addr_on *on = val;
 
-	XFREE(MTYPE_MARTIAN_STRING, data);
+	XFREE(MTYPE_MARTIAN_STRING, on);
 }
 
 static void *bgp_address_hash_alloc(void *p)
@@ -295,8 +300,8 @@ static void *bgp_address_hash_alloc(void *p)
 	addr = XMALLOC(MTYPE_BGP_ADDR, sizeof(struct bgp_addr));
 	prefix_copy(&addr->p, &copy_addr->p);
 
-	addr->ifp_name_list = list_new();
-	addr->ifp_name_list->del = bgp_address_hash_string_del;
+	addr->on = list_new();
+	addr->on->del = bgp_address_on_free;
 
 	return addr;
 }
@@ -305,7 +310,7 @@ static void bgp_address_hash_free(void *data)
 {
 	struct bgp_addr *addr = data;
 
-	list_delete(&addr->ifp_name_list);
+	list_delete(&addr->on);
 	XFREE(MTYPE_BGP_ADDR, addr);
 }
 
@@ -336,68 +341,71 @@ void bgp_address_destroy(struct bgp *bgp)
 	hash_clean_and_free(&bgp->address_hash, bgp_address_hash_free);
 }
 
-static void bgp_address_add(struct bgp *bgp, struct connected *ifc,
-			    struct prefix *p)
+/* The address of ifc without its mask, as the key of the table of addresses */
+static struct bgp_addr bgp_address_key(const struct connected *ifc)
 {
-	struct bgp_addr tmp;
-	struct bgp_addr *addr;
-	struct listnode *node;
-	char *name;
+	struct bgp_addr key = { .p = *ifc->address };
 
-	tmp.p = *p;
-
-	if (tmp.p.family == AF_INET)
-		tmp.p.prefixlen = IPV4_MAX_BITLEN;
-	else if (tmp.p.family == AF_INET6)
-		tmp.p.prefixlen = IPV6_MAX_BITLEN;
-
-	addr = hash_get(bgp->address_hash, &tmp, bgp_address_hash_alloc);
-
-	for (ALL_LIST_ELEMENTS_RO(addr->ifp_name_list, node, name)) {
-		if (strcmp(ifc->ifp->name, name) == 0)
-			break;
-	}
-	if (!node) {
-		name = XSTRDUP(MTYPE_MARTIAN_STRING, ifc->ifp->name);
-		listnode_add(addr->ifp_name_list, name);
-	}
+	if (key.p.family == AF_INET)
+		key.p.prefixlen = IPV4_MAX_BITLEN;
+	else if (key.p.family == AF_INET6)
+		key.p.prefixlen = IPV6_MAX_BITLEN;
+	return key;
 }
 
-static void bgp_address_del(struct bgp *bgp, struct connected *ifc,
-			    struct prefix *p)
+static struct bgp_addr_on *bgp_address_on_lookup(const struct bgp_addr *addr, const char *ifname,
+						 const struct prefix *connected)
 {
-	struct bgp_addr tmp;
-	struct bgp_addr *addr;
+	struct bgp_addr_on *on;
 	struct listnode *node;
-	char *name;
 
-	tmp.p = *p;
+	for (ALL_LIST_ELEMENTS_RO(addr->on, node, on))
+		if (strmatch(on->ifname, ifname) && prefix_same(&on->connected, connected))
+			return on;
+	return NULL;
+}
 
-	if (tmp.p.family == AF_INET)
-		tmp.p.prefixlen = IPV4_MAX_BITLEN;
-	else if (tmp.p.family == AF_INET6)
-		tmp.p.prefixlen = IPV6_MAX_BITLEN;
+/* False: bgp has the address with this connected prefix on this interface already. */
+static bool bgp_address_add(struct bgp *bgp, const struct connected *ifc,
+			    const struct prefix *connected)
+{
+	struct bgp_addr key = bgp_address_key(ifc);
+	struct bgp_addr *addr = hash_get(bgp->address_hash, &key, bgp_address_hash_alloc);
+	size_t size = strlen(ifc->ifp->name) + 1;
+	struct bgp_addr_on *on;
 
-	addr = hash_lookup(bgp->address_hash, &tmp);
-	/* may have been deleted earlier by bgp_interface_down() */
-	if (addr == NULL)
-		return;
+	if (bgp_address_on_lookup(addr, ifc->ifp->name, connected))
+		return false;
 
-	for (ALL_LIST_ELEMENTS_RO(addr->ifp_name_list, node, name)) {
-		if (strcmp(ifc->ifp->name, name) == 0)
-			break;
-	}
+	on = XCALLOC(MTYPE_MARTIAN_STRING, sizeof(*on) + size);
+	prefix_copy(&on->connected, connected);
+	strlcpy(on->ifname, ifc->ifp->name, size);
+	listnode_add(addr->on, on);
+	return true;
+}
 
-	if (node) {
-		list_delete_node(addr->ifp_name_list, node);
-		XFREE(MTYPE_MARTIAN_STRING, name);
-	}
+/* False: bgp does not have it. */
+static bool bgp_address_del(struct bgp *bgp, const struct connected *ifc,
+			    const struct prefix *connected)
+{
+	struct bgp_addr key = bgp_address_key(ifc);
+	struct bgp_addr *addr = hash_lookup(bgp->address_hash, &key);
+	struct bgp_addr_on *on;
 
-	if (addr->ifp_name_list->count == 0) {
+	/* it went with the link, or with the VRF */
+	if (!addr)
+		return false;
+	on = bgp_address_on_lookup(addr, ifc->ifp->name, connected);
+	if (!on)
+		return false;
+
+	listnode_delete(addr->on, on);
+	bgp_address_on_free(on);
+	if (addr->on->count == 0) {
 		hash_release(bgp->address_hash, addr);
-		list_delete(&addr->ifp_name_list);
-		XFREE(MTYPE_BGP_ADDR, addr);
+		bgp_address_hash_free(addr);
 	}
+	return true;
 }
 
 /* Whether two sessions' next hops put their peers on the same link, or both on none. */
@@ -585,15 +593,19 @@ void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 	if (!bgp_connected_prefix(ifc, &p))
 		return;
 
-	bgp_address_add(bgp, ifc, ifc->address);
-
-	dest = bgp_node_get(bgp->connected_table[family2afi(p.family)], &p);
-	bc = bgp_dest_get_bgp_connected_ref_info(dest);
-	if (bc)
-		bgp_dest_unlock_node(dest);
-	else
-		bc = bgp_connected_ref_new(dest);
-	bc->refcnt++;
+	/*
+	 * zebra names an address again: with each message of a link that is up, and
+	 * when bgpd asks for the interfaces of a VRF. It counts once.
+	 */
+	if (bgp_address_add(bgp, ifc, &p)) {
+		dest = bgp_node_get(bgp->connected_table[family2afi(p.family)], &p);
+		bc = bgp_dest_get_bgp_connected_ref_info(dest);
+		if (bc)
+			bgp_dest_unlock_node(dest);
+		else
+			bc = bgp_connected_ref_new(dest);
+		bc->refcnt++;
+	}
 
 	/* If it's a BGP unnumbered get her flowing if necessary. */
 	bgp_connected_peers_start(bgp, ifc);
@@ -604,17 +616,20 @@ void bgp_connected_delete(struct bgp *bgp, struct connected *ifc)
 	struct prefix p;
 	struct bgp_dest *dest;
 	struct bgp_connected_ref *bc;
+	bool counted;
 
 	if (!bgp_connected_prefix(ifc, &p))
 		return;
 
-	bgp_address_del(bgp, ifc, ifc->address);
-
-	dest = bgp_node_lookup(bgp->connected_table[family2afi(p.family)], &p);
+	counted = bgp_address_del(bgp, ifc, &p);
 
 	/* as at an address added */
 	bgp_connected_peers_start(bgp, ifc);
 
+	if (!counted)
+		return;
+
+	dest = bgp_node_lookup(bgp->connected_table[family2afi(p.family)], &p);
 	if (!dest)
 		return;
 
