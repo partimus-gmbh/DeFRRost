@@ -2542,11 +2542,20 @@ forward BUM traffic received via the overlay network. The settings are in
    commit counts at once: that is how the role is moved back by hand.
 
    Everything that withdraws the ES route is such a return: the port that goes down, a
-   new RD or router ID, and each restart of bgpd, graceful or not. Before the ES route
-   goes out again the PE has to know who is in charge. It waits 3 seconds, and until all
-   EVPN neighbors have sent their End-of-RIB. A neighbor that is down, or that has no
-   graceful restart, is waited for 10 seconds at most, one that owes its End-of-RIB 120
-   seconds. A PE that is alone at the segment forwards nothing for that time. A graceful
+   new RD or router ID, and each restart of bgpd, graceful or not. Before the PE takes
+   part in the election again it has to know who is in charge. It waits 3 seconds, and
+   until all EVPN neighbors have sent their End-of-RIB. A neighbor that is down, or that
+   has no graceful restart, is waited for 10 seconds at most, one that owes its
+   End-of-RIB 120 seconds.
+
+   Its ES route is out meanwhile, so that the other PEs know its frames and do not send
+   the broadcasts of the site back to it. It says a preference that takes no role: 0, with
+   ``lowest-preference`` 65535. With an ``evi-range`` it is one that the PE takes from the
+   others, so there the ES route waits until the first one of them is known. After a graceful
+   restart of bgpd the other PEs have the ES route from before until the routes of the
+   neighbors are back. While the PEs say different algorithms nobody waits.
+
+   A PE that is alone at the segment forwards nothing for that time. A graceful
    restart of bgpd is the exception: it forwards on as long as it knows no other PE of
    the segment. If there is one, a graceful restart of the DF moves the role once, and
    nobody forwards for about half a second to a second: the DF closes when it has the

@@ -7,7 +7,9 @@
  * What a node says of its preference (lib/evpn_df_own.h), over two and three
  * nodes of a segment whose ES routes are under way one by one between each pair
  * of them. Every event in every state that a start leads to, every second event
- * at any moment behind it, and every order in which the routes arrive.
+ * at any moment behind it, and every order in which the routes arrive. A port that is
+ * open floods to the others, so the program asks at each moment that its route is out,
+ * and that no role is given to a node that waits.
  *
  * by_the_text() is the step once more, written from its table. With one planted
  * fault each it shows that the rules below would find it.
@@ -33,6 +35,14 @@ enum fault {
 	NO_D_NEEDED,
 	WORSE_TOO,
 	ONE_END,
+	WITHHELD,
+	WAITS_AS_IT_IS,
+	WAITS_BEHIND_HIGH,
+	WAITS_TO_STAY,
+	WAITS_ANYWAY,
+	WAITS_ON_ITS_OWN,
+	WAITS_IN_MODULO,
+	NEW_BESIDE_OLD,
 	FAULTS,
 };
 
@@ -51,6 +61,14 @@ static const char *const planted[FAULTS] = {
 	[NO_D_NEEDED] = "a node that wants to be preempted is in charge",
 	[WORSE_TOO] = "a preference is taken that would win anyway",
 	[ONE_END] = "with ranges only the highest is looked at",
+	[WITHHELD] = "the route is not out while a node waits",
+	[WAITS_AS_IT_IS] = "a node that waits says what is configured",
+	[WAITS_BEHIND_HIGH] = "a node that waits says 0 with the lowest preference too",
+	[WAITS_TO_STAY] = "a node that waits is not to be preempted",
+	[WAITS_ANYWAY] = "a node that waits stays out where it would win",
+	[WAITS_ON_ITS_OWN] = "with ranges a node that knows nobody is out at once",
+	[WAITS_IN_MODULO] = "a node waits though the preferences do not count",
+	[NEW_BESIDE_OLD] = "a new route goes out while the roles of before stand",
 };
 
 static enum fault fault;
@@ -99,8 +117,10 @@ static const struct evpn_df_member *text_best(const struct evpn_df_own_facts *fa
 static struct evpn_df_say text_say(const struct evpn_df_own *own,
 				   const struct evpn_df_own_conf *conf)
 {
-	const bool taken = own->state == EVPN_DF_OWN_TAKEN;
-	const bool stays = conf->non_revertive && (!taken || fault == SAYS_D);
+	const bool waits = own->state == EVPN_DF_OWN_WAITS;
+	const bool taken = own->state == EVPN_DF_OWN_TAKEN || waits;
+	const bool stays = conf->non_revertive && (!taken || (fault == SAYS_D && !waits) ||
+						   (fault == WAITS_TO_STAY && waits));
 
 	if (conf->alg != 2 && conf->alg != 3)
 		return (struct evpn_df_say){ .alg = conf->alg };
@@ -137,6 +157,46 @@ static struct evpn_df_own text_return(const struct evpn_df_own_conf *conf,
 	return (struct evpn_df_own){ .state = EVPN_DF_OWN_CONFIGURED };
 }
 
+/* Out with a preference that wins nowhere: its end has one, with both ends another node. */
+static struct evpn_df_own text_waits(const struct evpn_df_own *was,
+				     const struct evpn_df_own_conf *conf,
+				     const struct evpn_df_own_facts *facts)
+{
+	struct evpn_df_own own = { .state = EVPN_DF_OWN_WAITS };
+	const bool both = text_end(conf, 0) && text_end(conf, 1);
+	struct evpn_df_member self = { .originator = facts->originator, .say.alg = conf->alg };
+
+	if (fault == WITHHELD)
+		return (struct evpn_df_own){};
+	if (fault == WAITS_AS_IT_IS)
+		own.pref = conf->pref;
+	else if (!both && conf->alg == 3 && fault != WAITS_BEHIND_HIGH)
+		own.pref = 65535;
+	if (!both || fault == WAITS_AS_IT_IS || (fault == WAITS_ON_ITS_OWN && !facts->count))
+		return own;
+	/* the one it has comes first */
+	for (int i = was->state == EVPN_DF_OWN_WAITS ? -1 : 0; i < (int)facts->count; i++) {
+		own.pref = self.say.pref = i < 0 ? was->pref : facts->others[i].say.pref;
+		if (!facts->count)
+			break;
+		if (fault == WAITS_ANYWAY ||
+		    (!text_before(&self, text_best(facts, 2, false), false) &&
+		     !text_before(&self, text_best(facts, 2, true), true)))
+			return own;
+	}
+	return (struct evpn_df_own){};
+}
+
+/* All that are known say the same, and it is a preference. */
+static bool text_counts(const struct evpn_df_own_conf *conf, const struct evpn_df_own_facts *facts)
+{
+	unsigned int same = 0;
+
+	for (unsigned int i = 0; i < facts->count; i++)
+		same += facts->others[i].say.alg == conf->alg;
+	return same == facts->count && (conf->alg == 2 || conf->alg == 3);
+}
+
 static struct evpn_df_own by_the_text(const struct evpn_df_own *own,
 				      const struct evpn_df_own_conf *conf,
 				      const struct evpn_df_own_facts *facts)
@@ -147,11 +207,18 @@ static struct evpn_df_own by_the_text(const struct evpn_df_own *own,
 
 	if (!facts->may_be_out)
 		return (struct evpn_df_own){};
-	if (conf->non_revertive && !facts->knows_others &&
-	    (own->state == EVPN_DF_OWN_AWAY || fault == COMMIT_WAITS))
+	if (own->state == EVPN_DF_OWN_AWAY && conf->non_revertive && facts->old_stands &&
+	    fault != NEW_BESIDE_OLD)
 		return (struct evpn_df_own){};
-	if (own->state == EVPN_DF_OWN_AWAY)
+	if (fault == COMMIT_WAITS && conf->non_revertive && !facts->knows_others &&
+	    own->state != EVPN_DF_OWN_AWAY && own->state != EVPN_DF_OWN_WAITS)
+		return (struct evpn_df_own){};
+	if (own->state == EVPN_DF_OWN_AWAY || own->state == EVPN_DF_OWN_WAITS) {
+		if (conf->non_revertive && !facts->knows_others &&
+		    (text_counts(conf, facts) || fault == WAITS_IN_MODULO))
+			return text_waits(own, conf, facts);
 		return text_return(conf, facts);
+	}
 	if (facts->conf_changed && fault != COMMIT_UNSEEN)
 		return configured;
 	if (own->state == EVPN_DF_OWN_CONFIGURED)
@@ -199,7 +266,8 @@ static struct ipaddr addresses[3];
 /* The function is the table, for every state, setting and say of two others. */
 static bool every_step(void)
 {
-	static const uint16_t prefs[] = { 100, 200, 300 };
+	/* the ends, and with the one beside it all that lie between */
+	static const uint16_t prefs[] = { 0, 200, 65535 };
 	static const uint8_t algs[] = { 0, 1, 2, 3 };
 	struct evpn_df_member others[2];
 	struct evpn_df_own_conf conf;
@@ -208,11 +276,11 @@ static bool every_step(void)
 	struct evpn_df_say say_one, say_two;
 
 	/* n has one digit for each of them */
-	for (unsigned int n = 0; n < 5 * 4 * 3 * 2 * 2 * 2 * 2 * 2 * 3 * 13 * 13; n++) {
+	for (unsigned int n = 0; n < 8 * 4 * 3 * 2 * 2 * 2 * 2 * 2 * 2 * 3 * 13 * 13; n++) {
 		unsigned int r = n;
-		const unsigned int state = r % 5;
+		const unsigned int state = r % 8;
 
-		r /= 5;
+		r /= 8;
 		conf.alg = algs[r % 4];
 		r /= 4;
 		conf.pref = prefs[r % 3];
@@ -226,6 +294,8 @@ static bool every_step(void)
 		facts.conf_changed = r % 2;
 		r /= 2;
 		facts.knows_others = r % 2;
+		r /= 2;
+		facts.old_stands = r % 2;
 		r /= 2;
 		/* below, between and above the others */
 		facts.originator = addresses[r % 3];
@@ -247,10 +317,13 @@ static bool every_step(void)
 			};
 		}
 		own = (struct evpn_df_own){
-			.state = state < 2 ? (enum evpn_df_own_state)state : EVPN_DF_OWN_TAKEN,
+			.state = state == 0   ? EVPN_DF_OWN_AWAY
+				 : state == 1 ? EVPN_DF_OWN_CONFIGURED
+				 : state < 5  ? EVPN_DF_OWN_TAKEN
+					      : EVPN_DF_OWN_WAITS,
 		};
 		if (state >= 2)
-			own.pref = prefs[state - 2];
+			own.pref = prefs[(state - 2) % 3];
 
 		one = evpn_df_own_step(&own, &conf, &facts);
 		two = by_the_text(&own, &conf, &facts);
@@ -282,12 +355,12 @@ enum way {
 	ROUTE,
 };
 
-/* octets alone, so that two of them can be compared as memory. A preference is one of hundreds */
+/* without a gap, so that two of them can be compared as memory */
 struct said {
+	uint16_t pref;
 	uint8_t way;
 	uint8_t alg;
-	uint8_t pref;
-	uint8_t stays;
+	uint16_t stays;
 };
 
 struct node {
@@ -303,10 +376,16 @@ struct node {
 	uint8_t waits;
 	uint8_t awaited;
 	uint8_t state;
-	uint8_t taken;
 	uint8_t alg;
-	uint8_t pref;
+	uint16_t taken;
+	uint16_t pref;
 	uint8_t non_revertive;
+	/*
+	 * bgpd restarted gracefully, and until the first routes are here zebra goes on with
+	 * the roles of before. The others go by the route that is in own
+	 */
+	uint8_t goes_on;
+	uint8_t none;
 	/* how often its route changed since the last event */
 	uint8_t sent;
 	struct said own;
@@ -321,8 +400,12 @@ struct world {
 	uint8_t events;
 	/* a return from rest is being served: who forwarded before it, else 0xff */
 	uint8_t before[2];
+	/* a node restarts gracefully, and nothing else happened: who forwards on, else 0xff */
+	uint8_t stays[2];
 	/* who came back while the best of the others wanted to stay, else 0xff */
 	uint8_t returned[2];
+	/* fills the gap */
+	uint8_t none;
 };
 
 struct shape {
@@ -354,7 +437,7 @@ static uint8_t forwarder(const struct world *world, unsigned int i, bool range)
 		members[count++] = (struct evpn_df_member){
 			.originator = addresses[j],
 			.say = { .alg = said->alg,
-				 .pref = said->pref * 100,
+				 .pref = said->pref,
 				 .caps = said->stays ? EVPN_DF_CAP_DONT_PREEMPT : 0 },
 		};
 	}
@@ -365,8 +448,12 @@ static uint8_t forwarder(const struct world *world, unsigned int i, bool range)
 static void goes_out(struct world *world, unsigned int i, struct said said)
 {
 	world->node[i].own = said;
-	/* a port that goes and comes sends two */
-	sound &= ++world->node[i].sent <= 3;
+	/*
+	 * A port that goes and comes sends the end of the old route, the one that waits, the
+	 * one that it takes, and its own when that one is gone. With ranges the one that
+	 * waits can go and become another one.
+	 */
+	sound &= ++world->node[i].sent <= 4 + 2 * shape.ranges;
 	for (unsigned int j = 0; j < shape.nodes; j++)
 		if (j != i && world->node[j].runs) {
 			/* one that takes the place of another may arrive later than that one */
@@ -382,7 +469,7 @@ static void look(struct world *world, unsigned int i, bool changed)
 	struct evpn_df_member others[NODES];
 	const struct evpn_df_own_conf conf = {
 		.alg = node->alg,
-		.pref = node->pref * 100,
+		.pref = node->pref,
 		.non_revertive = node->non_revertive,
 		.both_ends = shape.ranges,
 	};
@@ -391,10 +478,11 @@ static void look(struct world *world, unsigned int i, bool changed)
 		.knows_others = (node->first || fault == NOT_AWAITED) &&
 				(!node->waits || fault == PORT_AT_ONCE),
 		.conf_changed = changed,
+		.old_stands = node->goes_on,
 		.originator = addresses[i],
 		.others = others,
 	};
-	struct evpn_df_own own = { .state = node->state, .pref = node->taken * 100 }, again;
+	struct evpn_df_own own = { .state = node->state, .pref = node->taken }, again;
 	struct said said = { .way = WITHDRAWN };
 	struct evpn_df_say say;
 
@@ -403,7 +491,7 @@ static void look(struct world *world, unsigned int i, bool changed)
 			others[facts.count++] = (struct evpn_df_member){
 				.originator = addresses[j],
 				.say = { .alg = node->heard[j].alg,
-					 .pref = node->heard[j].pref * 100,
+					 .pref = node->heard[j].pref,
 					 .caps = node->heard[j].stays ? EVPN_DF_CAP_DONT_PREEMPT
 								      : 0 },
 			};
@@ -412,16 +500,68 @@ static void look(struct world *world, unsigned int i, bool changed)
 	again = step(&own, &conf, &facts);
 	sound &= same_own(&own, &again);
 	node->state = own.state;
-	node->taken = own.pref / 100;
+	node->taken = own.pref;
 	if (own.state != EVPN_DF_OWN_AWAY) {
 		say = says(&own, &conf);
-		said = (struct said){ ROUTE, say.alg, say.pref / 100,
-				      !!(say.caps & EVPN_DF_CAP_DONT_PREEMPT) };
+		said = (struct said){ .way = ROUTE,
+				      .alg = say.alg,
+				      .pref = say.pref,
+				      .stays = !!(say.caps & EVPN_DF_CAP_DONT_PREEMPT) };
 	}
+	/* the old one stands for as long as nothing is said */
+	if (said.way == WITHDRAWN && node->goes_on)
+		return;
 	if (!memcmp(&said, &node->own, sizeof(said)) ||
 	    (said.way == WITHDRAWN && node->own.way != ROUTE))
 		return;
 	goes_out(world, i, said);
+}
+
+/* One end has a preference that wins nowhere. With both, whether one that is said does. */
+static bool could_wait(const struct world *world, unsigned int i)
+{
+	struct world asked = *world;
+
+	for (unsigned int j = 0; shape.ranges && j < shape.nodes; j++) {
+		if (world->node[i].heard[j].way != ROUTE)
+			continue;
+		asked.node[i].own = world->node[i].heard[j];
+		asked.node[i].own.stays = 0;
+		if (forwarder(&asked, i, false) != i && forwarder(&asked, i, true) != i)
+			return true;
+	}
+	return !shape.ranges;
+}
+
+/* A node whose port is open is known, and one that waits takes no role. */
+static bool known(const struct world *world)
+{
+	bool quiet = true;
+
+	for (unsigned int i = 0; i < shape.nodes; i++)
+		for (unsigned int j = 0; j < shape.nodes; j++)
+			quiet &= !world->under_way[i][j].way;
+	for (unsigned int i = 0; i < shape.nodes; i++) {
+		const struct node *node = &world->node[i];
+
+		/* while its zebra forwards on nobody is given its role */
+		for (int range = 0; node->goes_on && range <= shape.ranges; range++)
+			for (unsigned int j = 0; j < shape.nodes; j++)
+				if (j != i && world->node[j].runs && world->stays[range] != 0xff &&
+				    forwarder(world, j, range) != world->stays[range])
+					return false;
+		if (node->runs && node->up && node->rd && node->own.way != ROUTE &&
+		    could_wait(world, i))
+			return false;
+		for (unsigned int j = 0; quiet && j < shape.nodes; j++)
+			for (int range = 0; range <= shape.ranges; range++)
+				if (j != i && node->state == EVPN_DF_OWN_WAITS &&
+				    world->node[j].own.way == ROUTE &&
+				    world->node[j].state != EVPN_DF_OWN_WAITS &&
+				    forwarder(world, j, range) == i)
+					return false;
+	}
+	return true;
 }
 
 static bool at_rest(const struct world *world)
@@ -520,6 +660,7 @@ static void sessions_end(struct world *world, unsigned int i)
 	memset(&world->node[i].own, 0, sizeof(struct said));
 	world->node[i].state = world->node[i].taken = 0;
 	world->node[i].first = world->node[i].waits = world->node[i].awaited = 0;
+	world->node[i].goes_on = 0;
 }
 
 /*
@@ -533,7 +674,8 @@ static uint8_t in_charge(const struct world *world, unsigned int i, bool range)
 	uint8_t best;
 
 	for (unsigned int j = 0; j < shape.nodes; j++) {
-		if (j != i && world->node[j].waits)
+		if (j != i && (world->node[j].waits || world->node[j].goes_on ||
+			       world->node[j].state == EVPN_DF_OWN_WAITS))
 			return 0xff;
 		others.node[i].heard[j] = world->node[j].own;
 	}
@@ -564,7 +706,7 @@ static void goes_away(struct world *world, unsigned int i, bool unseen)
 {
 	struct node *node = &world->node[i];
 
-	node->waits = node->awaited = 0;
+	node->waits = node->awaited = node->goes_on = 0;
 	if (!unseen)
 		look(world, i, false);
 	else if (node->own.way == ROUTE)
@@ -580,6 +722,8 @@ enum happening {
 	RD_BACK,
 	NODE_GONE,
 	NODE_BACK,
+	/* bgpd alone, gracefully: the routes to the others stand until it says its own */
+	RESTART,
 	PREFERENCE_1,
 	PREFERENCE_2,
 	PREFERENCE_3,
@@ -615,6 +759,7 @@ static bool happens(struct world *world, unsigned int i, enum happening what)
 	/* one that does not run knows no forwarder */
 	if (what == NODE_BACK && !world->node[(i + 1) % shape.nodes].runs)
 		world->before[0] = world->before[1] = 0xff;
+	world->stays[0] = world->stays[1] = 0xff;
 	for (unsigned int j = 0; j < shape.nodes; j++)
 		world->node[j].sent = 0;
 
@@ -659,12 +804,29 @@ static bool happens(struct world *world, unsigned int i, enum happening what)
 			if (j != i && world->node[j].runs && world->node[j].own.way == ROUTE)
 				world->under_way[j][i] = world->node[j].own;
 		break;
+	case RESTART:
+		/* only what the others have for sure */
+		if (!node->runs || node->goes_on || node->own.way != ROUTE)
+			return false;
+		for (unsigned int j = 0; j < shape.nodes; j++)
+			if (world->under_way[i][j].way)
+				return false;
+		for (int range = 0; rest && range <= shape.ranges; range++)
+			world->stays[range] = forwarder(world, i, range);
+		node->goes_on = node->waits = 1;
+		node->state = node->taken = node->first = node->awaited = 0;
+		memset(node->heard, 0, sizeof(node->heard));
+		for (unsigned int j = 0; j < shape.nodes; j++)
+			if (j != i && world->node[j].runs && world->node[j].own.way == ROUTE)
+				world->under_way[j][i] = world->node[j].own;
+		look(world, i, false);
+		return true;
 	case PREFERENCE_1:
 	case PREFERENCE_2:
 	case PREFERENCE_3:
-		if (node->pref == what - PREFERENCE_1 + 1)
+		if (node->pref == (what - PREFERENCE_1 + 1) * 100)
 			return false;
-		node->pref = what - PREFERENCE_1 + 1;
+		node->pref = (what - PREFERENCE_1 + 1) * 100;
 		changed = true;
 		break;
 	case NON_REVERTIVE:
@@ -705,6 +867,7 @@ static bool arrives(struct world *world, unsigned int from, unsigned int to)
 				if (world->under_way[i][to].way)
 					return false;
 			world->node[to].first = 1;
+			world->node[to].goes_on = 0;
 		}
 	} else {
 		if (!said->way)
@@ -732,7 +895,7 @@ static bool walk(const struct world *start)
 		const struct world world = seen[stack[--stacked]];
 		struct world next;
 
-		if (at_rest(&world) && !rest_right(&world))
+		if (!known(&world) || (at_rest(&world) && !rest_right(&world)))
 			return false;
 		for (unsigned int i = 0; right && i < shape.nodes; i++) {
 			for (unsigned int j = 0; right && j < shape.nodes; j++) {
@@ -791,7 +954,7 @@ static bool every_start(unsigned int nodes, uint8_t alg, bool ranges, bool commi
 				for (unsigned int i = 0, r = n; i < nodes; i++, r /= 3) {
 					world.node[i].up = world.node[i].rd = 1;
 					world.node[i].alg = alg;
-					world.node[i].pref = r % 3 + 1;
+					world.node[i].pref = (r % 3 + 1) * 100;
 					world.node[i].non_revertive = apart <= nodes &&
 								      apart != i + 1;
 				}

@@ -32,6 +32,11 @@ extern "C" {
 enum evpn_df_own_state {
 	/* no ES route of this node is out */
 	EVPN_DF_OWN_AWAY = 0,
+	/*
+	 * its ES route is out and it does not take part in the election: it does not know the
+	 * others yet, and says a preference that takes no role from them
+	 */
+	EVPN_DF_OWN_WAITS,
 	/* it says what is configured */
 	EVPN_DF_OWN_CONFIGURED,
 	/* it says the preference of the node that was in charge, and may be preempted */
@@ -41,7 +46,7 @@ enum evpn_df_own_state {
 /* Zeroed: EVPN_DF_OWN_AWAY. */
 struct evpn_df_own {
 	enum evpn_df_own_state state;
-	/* EVPN_DF_OWN_TAKEN: the preference */
+	/* EVPN_DF_OWN_WAITS and EVPN_DF_OWN_TAKEN: the preference */
 	uint16_t pref;
 };
 
@@ -61,9 +66,16 @@ struct evpn_df_own_facts {
 	/*
 	 * the ES routes that the others sent before this one came back are here: a time
 	 * went by since, and the first routes of the sessions are in. Counts for
-	 * EVPN_DF_OWN_AWAY with non_revertive alone, so that no commit takes a route back
+	 * EVPN_DF_OWN_AWAY and EVPN_DF_OWN_WAITS with non_revertive alone, so that no commit
+	 * takes a route back
 	 */
 	bool knows_others;
+	/*
+	 * bgpd restarts gracefully: the others go by the ES route from before, and zebra by
+	 * the roles of that time. A new route in between would move the role to another node
+	 * while this one still forwards. Counts for EVPN_DF_OWN_AWAY with non_revertive alone
+	 */
+	bool old_stands;
 	/* a commit changed the algorithm, the preference or non_revertive since the last step */
 	bool conf_changed;
 	/* the address in this node's ES route */
@@ -74,7 +86,13 @@ struct evpn_df_own_facts {
 };
 
 /*
- * The next state. A second step with the same facts, conf_changed aside, changes
+ * The next state. The ES route is how the others know a node of their segment: what the
+ * site sends into this one they let out at the site again as long as it is not out. So it
+ * is withheld only while the others still have an older one, and where both ends count and
+ * each preference could take a role: no other node is known, or the ones at the ends say
+ * theirs without the wish to stay.
+ *
+ * A second step with the same facts, conf_changed aside, changes
  * nothing. The withdrawal of the ES route has a step of its own at once, whatever took
  * the route back: another member may have the role by the time it is out again, also
  * where only its RD or its address is another one.
