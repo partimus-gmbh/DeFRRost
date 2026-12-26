@@ -93,6 +93,7 @@ enum fault {
 	FAULT_CHANGE_BACK_IS_NONE,
 	FAULT_ACCESS_PORT_LEFT_OUT,
 	FAULT_FOREIGN_LEFT_OUT,
+	FAULT_WAIT_ANEW,
 };
 
 static enum fault fault;
@@ -1751,6 +1752,8 @@ static void view_make(struct seen_by *v, const struct scene *s)
 			v->evidence.devs[i].old_drop = true;
 	}
 	v->loop = s->loop;
+	if (fault == FAULT_WAIT_ANEW)
+		v->loop.waits = NULL;
 	if (fault == FAULT_NO_START)
 		v->loop.start_over = true;
 	v->view = (struct zevpn_dp_view){ &v->facts, &v->evidence, &s->indexes, &v->pass,
@@ -4565,6 +4568,150 @@ static bool told_dark(void)
 }
 
 /* The peer whose broadcast comes back to the site is told. */
+/* The port lets broadcast out while a filter for a peer is missing: which peer. */
+/* The longest time between two of these moments, and from the last one until now. */
+static int64_t longest_gap(const int64_t *at, int64_t now)
+{
+	int64_t most = darr_len(at) ? now - at[darr_len(at) - 1] : INT64_MAX;
+
+	for (unsigned int i = 0; i + 1 < darr_len(at); i++)
+		most = MAX(most, at[i + 1] - at[i]);
+	return most;
+}
+
+/*
+ * A segment that was single-active is all-active now, and its port still shows the
+ * rows of a closed one. It can be a loop, so it stays closed for as long as a
+ * peer's filters are missing. Somebody goes on trying all the time, the operator is
+ * told once, and each way out ends the wait.
+ */
+static bool closed_waits(void)
+{
+	enum why { REFUSED, UNREAD, INDEX_HELD, NO_INDEX, TOO_MANY, WHYS };
+	enum way { WRITTEN, PEERS_GONE, SEGMENT_GONE, MODE_BACK, WAYS };
+	static const char *const whys[] = { "refused", "unread", "index held", "no index left",
+					    "too many" };
+	static const char *const ways[] = { "written", "peers gone", "segment gone", "mode back" };
+	bool ok = true;
+
+	for (unsigned int i = 0; i < WHYS * WAYS; i++) {
+		enum why why = i / WAYS;
+		enum way way = i % WAYS;
+		struct scene s = scene_right();
+		struct zevpn_dp_verdict verdict;
+		int64_t began, tries, passes;
+		unsigned int lines = 0;
+		bool told = false, right = true;
+		struct play p;
+
+		s.es.role.role = ZEVPN_ROLE_DF;
+		darr_remove(look_of(&s, PORT)->own, 3);
+		show_closed(&s);
+		/* the filters for the peers */
+		darr_remove(look_of(&s, PORT)->own, 2);
+		darr_remove(look_of(&s, PORT)->own, 1);
+		if (why == UNREAD)
+			look_of(&s, VX)->error = EIO;
+		/* who marks with an index cannot be told, so none is given */
+		if (why == INDEX_HELD) {
+			memset(s.indexes.idx, 0, sizeof(s.indexes.idx));
+			look_of(&s, ACC)->error = EIO;
+		}
+		/* the peers of other segments have all of them */
+		if (why == NO_INDEX) {
+			memset(s.indexes.idx, 0, sizeof(s.indexes.idx));
+			s.indexes.pool = 0;
+		}
+		if (why == TOO_MANY) {
+			s.es.role.peer_count = ES_VTEP_MAX_CNT + 1;
+			memset(s.es.role.peers, 0, sizeof(s.es.role.peers));
+		}
+		play_begin(&p, s);
+		began = p.s.now;
+		for (unsigned int sec = 1; sec <= 120; sec++) {
+			play_until(&p, began + sec * SEC);
+			verdict_of(&verdict, &p.s);
+			if (zevpn_dp_waited_step(&told, &verdict, p.s.now)) {
+				lines++;
+				right = right && p.s.now - began >= 10 * SEC &&
+					p.s.now - began <= 12 * SEC;
+			}
+			if (right && !(verdict.closed_since && verdict.closed_since - began <= SEC &&
+				       (verdict.closed_without.ipa_type == IPADDR_NONE) ==
+					       (why == TOO_MANY) &&
+				       verdict.open_without.ipa_type == IPADDR_NONE)) {
+				right = false;
+				if (fault == FAULT_NONE)
+					printfrr("  after %u s: since %" PRId64
+						 ", closed %pIA, open %pIA\n",
+						 sec, verdict.closed_since,
+						 &verdict.closed_without, &verdict.open_without);
+			}
+		}
+		tries = longest_gap(p.tries[PORT - BR], p.s.now);
+		passes = longest_gap(p.passes, p.s.now);
+		right = right && !p.broken && lines == 1 && passes <= 31 * SEC &&
+			(why != REFUSED || tries <= 2 * SEC);
+
+		if (way == WRITTEN) {
+			struct scene there = scene_right();
+
+			for (unsigned int d = 0; d < DEVS; d++) {
+				zebra_tc_look_fini(&p.s.looks[d]);
+				p.s.looks[d] = there.looks[d];
+			}
+			memcpy(&p.s.indexes, &there.indexes, sizeof(there.indexes));
+			p.s.es.role.peer_count = there.es.role.peer_count;
+			memcpy(p.s.es.role.peers, there.es.role.peers, sizeof(there.es.role.peers));
+			darr_remove(look_of(&p.s, PORT)->own, 3);
+		} else if (way == PEERS_GONE) {
+			p.s.es.role.peer_count = 0;
+		} else if (way == SEGMENT_GONE) {
+			p.s.es.port = 0;
+		} else {
+			p.s.es.closed = true;
+		}
+		play_until(&p, p.s.now + 31 * SEC);
+		verdict_of(&verdict, &p.s);
+		right = right && !p.broken && !verdict.closed_since && !darr_len(p.s.loop.waits) &&
+			!zevpn_dp_waited_step(&told, &verdict, p.s.now) && !told;
+		if (!right && fault == FAULT_NONE)
+			printf("  %s, %s: %u lines, %" PRId64 " us between tries, %" PRId64
+			       " us between passes, since %" PRId64 ", %u waits\n",
+			       whys[why], ways[way], lines, tries, passes, verdict.closed_since,
+			       (unsigned int)darr_len(p.s.loop.waits));
+		ok = ok && right;
+		play_end(&p);
+	}
+	return ok;
+}
+
+static bool told_open_without(void)
+{
+	struct zevpn_dp_verdict verdict;
+	bool ok = true;
+
+	/* the drop of all, and the one for the first peer: each there or not */
+	for (unsigned int i = 0; i < 4; i++) {
+		struct scene s = scene_right();
+		bool open = i & 1, bare = i & 2;
+
+		if (open)
+			s.es.role.role = ZEVPN_ROLE_DF;
+		if (open)
+			darr_remove(look_of(&s, PORT)->own, 3);
+		if (bare)
+			darr_remove(look_of(&s, PORT)->own, 1);
+		scene_enter(&s);
+		verdict_of(&verdict, &s);
+		ok = ok &&
+		     (open && bare ? ipaddr_is_same(&verdict.open_without, &s.es.role.peers[0])
+				   : verdict.open_without.ipa_type == IPADDR_NONE);
+		scene_fini(&s);
+	}
+	return ok;
+}
+
 static bool told_peer(void)
 {
 	struct scene drop = scene_right(), index = scene_right();
@@ -4851,6 +4998,8 @@ int main(void)
 	check("verdict: one line for a state that lasts", told_once());
 	check("verdict: one line for each reason, also when they take turns", told_once_in_turns());
 	check("verdict: the peer whose filter is missing", told_peer());
+	check("verdict: the peer a port is open without", told_open_without());
+	check("loop: a port that was closed waits for the filters of its peers", closed_waits());
 	check("verdict: no pass and no read of the qdiscs", told_time());
 	check("verdict: a device that cannot be read", told_unreadable());
 	check("verdict: filters nobody wants", told_strays());
@@ -4948,6 +5097,7 @@ int main(void)
 	check_fault("fault: a marker on the access port is not told", FAULT_ACCESS_PORT_LEFT_OUT,
 		    told_strays);
 	check_fault("fault: filters of others are not told", FAULT_FOREIGN_LEFT_OUT, told_foreign);
+	check_fault("fault: each pass begins a wait anew", FAULT_WAIT_ANEW, closed_waits);
 
 	for (unsigned int i = 0; i < ANSWERS; i++)
 		zebra_tc_look_fini(&answers[i]);

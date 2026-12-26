@@ -969,6 +969,7 @@ static void sys_copy(struct sys *to, const struct sys *from)
 	DARR_COPY(struct zevpn_dp_loop_dev, to->loop.devs, from->loop.devs);
 	DARR_COPY(struct zevpn_dp_sent, to->loop.sent, from->loop.sent);
 	DARR_COPY(struct zevpn_dp_row, to->loop.rows, from->loop.rows);
+	DARR_COPY(struct zevpn_dp_wait, to->loop.waits, from->loop.waits);
 	DARR_COPY(struct zevpn_dp_evidence_dev, to->evidence.devs, from->evidence.devs);
 	if (to->last)
 		to->last->refs++;
@@ -1436,6 +1437,10 @@ static enum zevpn_dp_todo z_loop(struct sys *s, const struct zevpn_dp_loop_event
 		wrong = *event;
 	}
 	todo = zevpn_dp_loop_step(&s->loop, &wrong, &told, s->now);
+	/* a wait that is over begins anew */
+	for (i = 0; fault == FAULT_WAITS_AGAIN && i < darr_len(s->loop.waits); i++)
+		if (s->now - s->loop.waits[i].since >= SEC)
+			s->loop.waits[i].since = s->now;
 	/* and nobody else gets a pause */
 	if (fault == FAULT_FIRST_ANSWER && event->kind == ZEVPN_DP_LOOP_WRITTEN)
 		todo = zevpn_dp_loop_step(&s->loop,

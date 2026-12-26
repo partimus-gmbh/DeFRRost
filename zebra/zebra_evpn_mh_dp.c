@@ -471,6 +471,8 @@ static void dp_tell_log(const struct zevpn_dp_view *view)
 		zevpn_dp_verdict(&verdict, view, fact, dp.now);
 		if (zevpn_dp_lasting_step(&es->dp_lasting, &verdict, dp.loop.start_over))
 			zebra_evpn_mh_dp_es_log(es, &verdict);
+		if (zevpn_dp_waited_step(&es->dp_waited, &verdict, dp.now))
+			zebra_evpn_mh_dp_es_closed(es, &verdict);
 		warning = zevpn_dp_warned_step(&es->dp_warned, &verdict.uncovered);
 		if (warning != ZEVPN_DP_WARNING_NONE)
 			zebra_evpn_mh_dp_es_warn(es, &verdict.uncovered);
@@ -747,6 +749,7 @@ void zebra_evpn_mh_dp_es_changed(struct zebra_evpn_es *es)
 	if (!CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL)) {
 		zevpn_dp_lasting_over(&es->dp_lasting);
 		es->dp_warned = ZEVPN_DP_REASON_START;
+		es->dp_waited = false;
 	}
 	es->dp_changes.now = ++dp.changes;
 	dp.facts.stale = true;

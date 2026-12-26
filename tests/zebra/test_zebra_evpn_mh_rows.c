@@ -68,6 +68,8 @@ enum fault {
 	FAULT_OTHERS_HIDDEN,
 	FAULT_UNREAD_IS_WRITTEN,
 	FAULT_ALL_IS_LEFT,
+	FAULT_PEERS_NEVER_HOLD,
+	FAULT_WITHOUT_FORGOTTEN,
 };
 
 static enum fault fault;
@@ -341,6 +343,8 @@ struct world {
 	/* the rows are those of the run before */
 	bool left;
 	enum peer peer;
+	/* the port waits for its filters */
+	bool peers_hold;
 	/* a bit for each hook that cannot be read, IN and OUT */
 	uint8_t unread;
 	struct kernel k;
@@ -350,6 +354,12 @@ struct world {
 static bool held(const struct world *w)
 {
 	return w->left && !w->start_over;
+}
+
+/* An all-active port without a row of the time when its VLANs were closed. */
+static bool never_closed(const struct world *w)
+{
+	return w->form == ALL_ACTIVE && !((w->k.rows | w->k.changed) & CHAIN0);
 }
 
 /* The frames that must not pass, and those that have to. The others: either. */
@@ -408,7 +418,9 @@ static void wished(const struct world *w, uint32_t *shut, uint32_t *open)
 			*shut |= LEAVING(v, OF_OVERLAY) | LEAVING(v, OF_PEER);
 		else if (all || !(w->untagged >> v & 1) || together)
 			*open |= LEAVING(v, OF_OVERLAY);
-		if (w->peer == PEER_INDEXED || w->peer == PEER_WAITS)
+		/* one that nothing will ever filter keeps only a port closed that was */
+		if (w->peer == PEER_INDEXED || w->peer == PEER_WAITS ||
+		    (w->peer == PEER_WITHOUT && !never_closed(w)))
 			*shut |= LEAVING(v, OF_PEER);
 	}
 }
@@ -542,7 +554,8 @@ static void facts_make(struct zevpn_rows_facts *f, struct zevpn_rows_dev *dev,
 	}
 
 	/* the peer, if it has not the index, and who has it */
-	vteps[0].peer = w->peer == PEER_WAITS || w->peer == PEER_WITHOUT;
+	vteps[0].peer = w->peer == PEER_WAITS ||
+			(w->peer == PEER_WITHOUT && fault != FAULT_WITHOUT_FORGOTTEN);
 	vteps[0].waits = w->peer == PEER_WAITS && fault != FAULT_INDEX_NEVER;
 	vteps[1].peer = w->peer == PEER_INDEXED;
 	vteps[1].index = 1;
@@ -557,6 +570,8 @@ static void facts_make(struct zevpn_rows_facts *f, struct zevpn_rows_dev *dev,
 	f->left = w->left || fault == FAULT_ALL_IS_LEFT;
 	f->closed = w->form == CLOSED;
 	f->forwards = w->forwards;
+	f->peers_hold = w->peers_hold && fault != FAULT_PEERS_NEVER_HOLD ? ZEVPN_ROWS_PEERS_EVERY
+									 : ZEVPN_ROWS_PEERS_CLOSED;
 	f->answers = vlans_of(w->answers);
 	f->evis = vlans_of(w->evis);
 	f->port_seen = w->port_seen;
@@ -678,13 +693,10 @@ static bool shows_split(const struct world *w)
 	return (w->k.rows | w->k.changed) & SPLIT;
 }
 
-/*
- * An all-active port without a row of the time when its VLANs were closed. What
- * its peers sent holds nothing back there.
- */
-static bool peers_hold_nothing(const struct world *w)
+/* Nothing holds a row back there, what its peers sent neither. */
+static bool nothing_holds(const struct world *w)
 {
-	return w->form == ALL_ACTIVE && !((w->k.rows | w->k.changed) & CHAIN0);
+	return never_closed(w) && !w->peers_hold;
 }
 
 /* the frames of the peers in VLANs that are open for the others */
@@ -721,7 +733,7 @@ static bool messages_right(const struct world *w, const struct pass *pass, uint8
 		return broken(w, pass, "a message to a hook that cannot be read");
 	if (w->form == NO_SEGMENT && held(w) && there & CHAIN0 && !(there & ~pass->del & CHAIN0))
 		return broken(w, pass, "the last trace goes");
-	if (w->form != NO_SEGMENT && in_doubt(w) && !peers_hold_nothing(w) && !as_one(w) &&
+	if (w->form != NO_SEGMENT && in_doubt(w) && !never_closed(w) && !as_one(w) &&
 	    (pass->put & ACCEPTS || dels || pass->closed || pass->open))
 		return broken(w, pass, "opens or speaks in doubt");
 	if (w->form == ALL_ACTIVE && held(w) && dels)
@@ -730,7 +742,7 @@ static bool messages_right(const struct world *w, const struct pass *pass, uint8
 	/* the worst: all that opens, and no more */
 	arrive(&after.k, pass->put & ACCEPTS, dels);
 	opened = passing(&after.k, untagged);
-	if (peers_hold_nothing(w)) {
+	if (nothing_holds(w)) {
 		/* the filters for its peers can be missing for good */
 		shut &= ~echo(shut);
 		if (as_one(w) && (w->forwards || !shows_split(w)) && !held(w) &&
@@ -740,7 +752,7 @@ static bool messages_right(const struct world *w, const struct pass *pass, uint8
 		    !(w->k.changed & ACCEPTS))
 			return broken(w, pass, "an accept waits for something");
 	}
-	if (shut & ~before & opened && !(peers_hold_nothing(w) && as_one(w) && !shows_split(w)))
+	if (shut & ~before & opened && !(nothing_holds(w) && as_one(w) && !shows_split(w)))
 		return broken(w, pass, "lets pass what has to stay stopped");
 
 	/* and what stops the most: all that closes */
@@ -774,7 +786,8 @@ static bool pass_right(const struct world *w, const struct pass *pass)
  */
 static bool comes_to_rest(struct world w)
 {
-	uint32_t shut, open, passes;
+	/* a row somebody has changed goes at once, whatever it stopped */
+	uint32_t shut, open, passes, began = w.k.changed ? ~0u : passing(&w.k, w.untagged);
 	uint8_t all = 0, forward = w.answers & w.evis;
 	struct pass pass;
 	int n;
@@ -793,6 +806,9 @@ static bool comes_to_rest(struct world w)
 		return true;
 	wished(&w, &shut, &open);
 	passes = passing(&w.k, w.untagged);
+	/* what a peer that nothing can filter sent, and passed before, goes on */
+	if (w.form == ALL_ACTIVE && w.peer == PEER_WITHOUT)
+		shut &= ~(began & echo(shut));
 	/* no trace of a closed port: the start leaves all as it is */
 	if (w.form == NO_SEGMENT && held(&w))
 		w.k.changed &= shut ? ~PATH : 0;
@@ -801,6 +817,9 @@ static bool comes_to_rest(struct world w)
 	if (w.form == ALL_ACTIVE && !w.forwards &&
 	    !(w.k.rows & (BIT(CHAIN_TAGGED) | BIT(CHAIN_ALL))))
 		return broken(&w, &pass, "at rest, and no drop where another node forwards");
+	/* and so does one that was closed, for a peer that nothing will ever filter */
+	if (w.form == ALL_ACTIVE && w.peer == PEER_WITHOUT && !never_closed(&w))
+		return true;
 	/* in the start and in doubt some stay closed */
 	if ((in_doubt(&w) && !as_one(&w) && w.form != NO_SEGMENT) || held(&w))
 		return true;
@@ -838,12 +857,16 @@ static bool next_facts(struct world *w, unsigned int *at)
 		w->start_over = i % 3 == 0, w->left = i % 3 == 1, i /= 3;
 		w->forwards = i % 2, i /= 2;
 		w->peer = i % PEERS, i /= PEERS;
+		w->peers_hold = i % 2, i /= 2;
 		if (i)
 			return false;
 		/* what makes no difference is taken once */
 		if (!w->port_seen && (w->pvid || w->untagged))
 			continue;
 		if (form != ALL_ACTIVE && (w->forwards || w->peer || !w->evis))
+			continue;
+		if (w->peers_hold && ((w->peer != PEER_INDEXED && w->peer != PEER_WAITS) ||
+				      (!w->evis && !w->forwards)))
 			continue;
 		if (form == CLOSED && !w->start_over)
 			continue;
@@ -1262,5 +1285,9 @@ int main(int argc, char **argv)
 		    unread_hook);
 	check_fault("fault: what this run has written waits for the start", FAULT_ALL_IS_LEFT,
 		    all_active_every_state);
+	check_fault("fault: the filters for a peer are on their way, and nobody waits",
+		    FAULT_PEERS_NEVER_HOLD, all_active_every_state);
+	check_fault("fault: a closed port opens for a peer that nothing will filter",
+		    FAULT_WITHOUT_FORGOTTEN, all_active_every_state);
 	return failed;
 }

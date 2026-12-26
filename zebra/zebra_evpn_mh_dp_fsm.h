@@ -406,6 +406,13 @@ struct zevpn_dp_row {
 	bool wanted;
 };
 
+/* A port keeps something closed for the filters of its peers, or did for as long as it may. */
+struct zevpn_dp_wait {
+	ifindex_t ifindex;
+	int64_t record;
+	int64_t since;
+};
+
 /* What is written behind a pass. */
 struct zevpn_dp_plan {
 	/* a darr in the order they go out, at most one write for a key */
@@ -414,6 +421,8 @@ struct zevpn_dp_plan {
 	ifindex_t *needing;
 	/* a darr: what the next decision tells a new wish by */
 	struct zevpn_dp_row *rows;
+	/* a darr */
+	struct zevpn_dp_wait *waits;
 	/* the first of the holds that keep a write back ends, 0: none does */
 	int64_t held_until;
 };
@@ -549,8 +558,9 @@ struct zevpn_dp_loop {
 	/* darrs, by ifindex, and in no order */
 	struct zevpn_dp_loop_dev *devs;
 	struct zevpn_dp_sent *sent;
-	/* a darr, of the last plan */
+	/* darrs, of the last plan */
 	struct zevpn_dp_row *rows;
+	struct zevpn_dp_wait *waits;
 };
 
 /* a pass is sent this long after the last one ended at the latest */
@@ -567,9 +577,12 @@ struct zevpn_dp_loop {
 #define ZEVPN_DP_HOLD_MAX   10000000
 /*
  * The longest hold of what keeps frames out: every put, a marker that has no
- * clear, and what closes a VLAN that is open
+ * clear, and what closes a VLAN that is open. And the longest time a port waits
+ * for the filters of its peers before it opens without them
  */
 #define ZEVPN_DP_HOLD_SHORT 1000000
+/* a port that was closed and waits so long for the filters of a peer is told in the log */
+#define ZEVPN_DP_WAIT_TOLD 10000000
 /* without a write for so long a device is tried freely again */
 #define ZEVPN_DP_HOLD_FORGET 60000000
 /* what the start waits for has to hold for so long, and how long it waits */
@@ -797,6 +810,17 @@ struct zevpn_dp_verdict {
 	unsigned int reason_count;
 	struct zevpn_dp_reason reasons[ZEVPN_DP_REASON_MAX];
 	struct zevpn_dp_uncovered uncovered;
+	/*
+	 * The port lets broadcast of the overlay out, and not all filters for what
+	 * this peer sends are there: a host gets that back. IPADDR_NONE: no such peer
+	 */
+	struct ipaddr open_without;
+	/*
+	 * The port was closed and stays so for the filters of this peer, since then. 0:
+	 * it does not. IPADDR_NONE: for those of more peers than can be filtered
+	 */
+	struct ipaddr closed_without;
+	int64_t closed_since;
 	/* the pass it stands on */
 	int64_t seen_from;
 	int64_t seen_to;
@@ -831,6 +855,12 @@ extern void zevpn_dp_lasting_over(struct zevpn_dp_lasting *lasting);
  */
 extern bool zevpn_dp_lasting_step(struct zevpn_dp_lasting *lasting,
 				  const struct zevpn_dp_verdict *verdict, bool start_over);
+
+/*
+ * The verdict of a pass that has ended. true: the port stays closed for the filters
+ * of a peer for ZEVPN_DP_WAIT_TOLD, and no line has said so yet. *told: one has.
+ */
+extern bool zevpn_dp_waited_step(bool *told, const struct zevpn_dp_verdict *verdict, int64_t now);
 
 /* The operator is told once when it begins, and once when it is over. */
 enum zevpn_dp_warning {

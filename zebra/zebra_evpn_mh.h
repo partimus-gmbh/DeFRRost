@@ -123,6 +123,8 @@ struct zebra_evpn_es {
 	struct zevpn_dp_lasting dp_lasting;
 	/* the way past the filters that the log has told of, START: none */
 	enum zevpn_dp_reason_kind dp_warned;
+	/* the log has told that the port stays closed for the filters of a peer */
+	bool dp_waited;
 	/* [EVPNES_LOCAL] zebra_evpn_mh_es_covered() writes it */
 	enum zebra_evpn_es_covered covered;
 	/* [EVPNES_LOCAL] what the dataplane was told of the bridge port */
