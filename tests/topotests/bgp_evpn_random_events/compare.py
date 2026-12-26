@@ -127,6 +127,13 @@ EXPECTED = {
         r"\| bumFilter \| reason: 'per-VNI device \S+ unsupported' != 'per-VNI "
         r"device \S+ unsupported'$"
     ),
+    # the kernel makes the anycast route of a subnet when a device gets its address,
+    # also on a device that was never up, and takes it away when the device goes
+    # down. A clean start makes the device down, the events have taken it down
+    "kernel's anycast route of a device that is down": re.compile(
+        r"kernel \| route \S+ of \('dc', 'vrf', '\w+'\): only after a clean start: "
+        r"\{'owners': \['kernel'\], 'value': \{'rows': \[\{'type': 'anycast', [^{}]*\}\]\}\}$"
+    ),
     # after a graceful start zebra keeps the rows of the zebra before it that
     # are right, and asks the kernel nothing about them
     "VXLAN device's row taken over from an earlier zebra": re.compile(
