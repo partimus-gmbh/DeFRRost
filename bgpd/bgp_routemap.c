@@ -476,24 +476,7 @@ static const struct route_map_rule_cmd route_match_script_cmd = {
 static enum route_map_cmd_result_t
 route_match_ip_address(void *rule, const struct prefix *prefix, void *object)
 {
-	struct access_list *alist;
-
-	if (prefix->family == AF_INET) {
-		alist = access_list_lookup(AFI_IP, (char *)rule);
-		if (alist == NULL) {
-			if (unlikely(CHECK_FLAG(rmap_debug,
-						DEBUG_ROUTEMAP_DETAIL)))
-				zlog_debug(
-					"%s: Access-List Specified: %s does not exist defaulting to NO_MATCH",
-					__func__, (char *)rule);
-			return RMAP_NOMATCH;
-		}
-
-		return (access_list_apply(alist, prefix) == FILTER_DENY
-				? RMAP_NOMATCH
-				: RMAP_MATCH);
-	}
-	return RMAP_NOMATCH;
+	return route_map_match_access_list(AFI_IP, rule, prefix);
 }
 
 /* Route map `ip address' match statement.  `arg' should be
@@ -530,32 +513,14 @@ static const struct route_map_rule_cmd route_match_ip_address_cmd = {
 static enum route_map_cmd_result_t
 route_match_ip_next_hop(void *rule, const struct prefix *prefix, void *object)
 {
-	struct access_list *alist;
-	struct bgp_path_info *path;
-	struct prefix_ipv4 p;
+	struct bgp_path_info *path = object;
+	struct prefix p = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
-	if (prefix->family == AF_INET) {
-		path = object;
-		p.family = AF_INET;
-		p.prefix = path->attr->nexthop;
-		p.prefixlen = IPV4_MAX_BITLEN;
+	if (prefix->family != AF_INET)
+		return RMAP_NOMATCH;
 
-		alist = access_list_lookup(AFI_IP, (char *)rule);
-		if (alist == NULL) {
-			if (unlikely(CHECK_FLAG(rmap_debug,
-						DEBUG_ROUTEMAP_DETAIL)))
-				zlog_debug(
-					"%s: Access-List Specified: %s does not exist defaulting to NO_MATCH",
-					__func__, (char *)rule);
-
-			return RMAP_NOMATCH;
-		}
-
-		return (access_list_apply(alist, &p) == FILTER_DENY
-				? RMAP_NOMATCH
-				: RMAP_MATCH);
-	}
-	return RMAP_NOMATCH;
+	p.u.prefix4 = path->attr->nexthop;
+	return route_map_match_access_list(AFI_IP, rule, &p);
 }
 
 /* Route map `ip next-hop' match statement. `arg' is
@@ -585,38 +550,15 @@ static const struct route_map_rule_cmd route_match_ip_next_hop_cmd = {
 static enum route_map_cmd_result_t
 route_match_ip_route_source(void *rule, const struct prefix *pfx, void *object)
 {
-	struct access_list *alist;
-	struct bgp_path_info *path;
-	struct peer *peer;
-	struct prefix_ipv4 p;
+	struct bgp_path_info *path = object;
+	struct peer *peer = path->peer;
+	struct prefix p = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
-	if (pfx->family == AF_INET) {
-		path = object;
-		peer = path->peer;
+	if (pfx->family != AF_INET || !peer || sockunion_family(&peer->connection->su) != AF_INET)
+		return RMAP_NOMATCH;
 
-		if (!peer || sockunion_family(&peer->connection->su) != AF_INET)
-			return RMAP_NOMATCH;
-
-		p.family = AF_INET;
-		p.prefix = peer->connection->su.sin.sin_addr;
-		p.prefixlen = IPV4_MAX_BITLEN;
-
-		alist = access_list_lookup(AFI_IP, (char *)rule);
-		if (alist == NULL) {
-			if (unlikely(CHECK_FLAG(rmap_debug,
-						DEBUG_ROUTEMAP_DETAIL)))
-				zlog_debug(
-					"%s: Access-List Specified: %s does not exist defaulting to NO_MATCH",
-					__func__, (char *)rule);
-
-			return RMAP_NOMATCH;
-		}
-
-		return (access_list_apply(alist, &p) == FILTER_DENY
-				? RMAP_NOMATCH
-				: RMAP_MATCH);
-	}
-	return RMAP_NOMATCH;
+	p.u.prefix4 = peer->connection->su.sin.sin_addr;
+	return route_map_match_access_list(AFI_IP, rule, &p);
 }
 
 /* Route map `ip route-source' match statement. `arg' is
@@ -640,9 +582,8 @@ static const struct route_map_rule_cmd route_match_ip_route_source_cmd = {
 	route_match_ip_route_source_free
 };
 
-static enum route_map_cmd_result_t
-route_match_prefix_list_flowspec(afi_t afi, struct prefix_list *plist,
-				 const struct prefix *p)
+static enum route_map_cmd_result_t route_match_prefix_list_flowspec(afi_t afi, const char *name,
+								    const struct prefix *p)
 {
 	int ret;
 	struct bgp_pbr_entry_main api;
@@ -660,26 +601,16 @@ route_match_prefix_list_flowspec(afi_t afi, struct prefix_list *plist,
 	if (ret < 0)
 		return RMAP_NOMATCH;
 	if (CHECK_FLAG(api.match_bitmask, PREFIX_DST_PRESENT) ||
-	    CHECK_FLAG(api.match_bitmask_iprule, PREFIX_DST_PRESENT)) {
-		if (family2afi((&api.dst_prefix)->family) != afi)
-			return RMAP_NOMATCH;
-		return prefix_list_apply(plist, &api.dst_prefix) == PREFIX_DENY
-			? RMAP_NOMATCH
-			: RMAP_MATCH;
-	} else if (CHECK_FLAG(api.match_bitmask, PREFIX_SRC_PRESENT) ||
-		   CHECK_FLAG(api.match_bitmask_iprule, PREFIX_SRC_PRESENT)) {
-		if (family2afi((&api.src_prefix)->family) != afi)
-			return RMAP_NOMATCH;
-		return (prefix_list_apply(plist, &api.src_prefix) == PREFIX_DENY
-			? RMAP_NOMATCH
-			: RMAP_MATCH);
-	}
+	    CHECK_FLAG(api.match_bitmask_iprule, PREFIX_DST_PRESENT))
+		return route_map_match_prefix_list(afi, name, &api.dst_prefix, false);
+	if (CHECK_FLAG(api.match_bitmask, PREFIX_SRC_PRESENT) ||
+	    CHECK_FLAG(api.match_bitmask_iprule, PREFIX_SRC_PRESENT))
+		return route_map_match_prefix_list(afi, name, &api.src_prefix, false);
 	return RMAP_NOMATCH;
 }
 
-static enum route_map_cmd_result_t
-route_match_prefix_list_evpn(afi_t afi, struct prefix_list *plist,
-			     const struct prefix *p)
+static enum route_map_cmd_result_t route_match_prefix_list_evpn(afi_t afi, const char *name,
+								const struct prefix *p)
 {
 	/* Convert to match a general plist */
 	struct prefix new;
@@ -687,33 +618,18 @@ route_match_prefix_list_evpn(afi_t afi, struct prefix_list *plist,
 	if (evpn_prefix2prefix(p, &new))
 		return RMAP_NOMATCH;
 
-	return (prefix_list_apply(plist, &new) == PREFIX_DENY ? RMAP_NOMATCH
-							      : RMAP_MATCH);
+	return route_map_match_prefix_list(afi, name, &new, false);
 }
 
 static enum route_map_cmd_result_t
 route_match_address_prefix_list(void *rule, afi_t afi,
 				const struct prefix *prefix, void *object)
 {
-	struct prefix_list *plist;
-
-	plist = prefix_list_lookup(afi, (char *)rule);
-	if (plist == NULL) {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
-			zlog_debug("%s: Prefix List %s (%s) specified does not exist defaulting to NO_MATCH",
-				   __func__, (char *)rule, afi2str(afi));
-		return RMAP_NOMATCH;
-	}
-
 	if (prefix->family == AF_FLOWSPEC)
-		return route_match_prefix_list_flowspec(afi, plist,
-							prefix);
-
-	else if (prefix->family == AF_EVPN)
-		return route_match_prefix_list_evpn(afi, plist, prefix);
-
-	return (prefix_list_apply(plist, prefix) == PREFIX_DENY ? RMAP_NOMATCH
-								: RMAP_MATCH);
+		return route_match_prefix_list_flowspec(afi, rule, prefix);
+	if (prefix->family == AF_EVPN)
+		return route_match_prefix_list_evpn(afi, rule, prefix);
+	return route_map_match_prefix_list(afi, rule, prefix, false);
 }
 
 static enum route_map_cmd_result_t
@@ -747,31 +663,14 @@ static enum route_map_cmd_result_t
 route_match_ip_next_hop_prefix_list(void *rule, const struct prefix *prefix,
 				    void *object)
 {
-	struct prefix_list *plist;
-	struct bgp_path_info *path;
-	struct prefix_ipv4 p;
+	struct bgp_path_info *path = object;
+	struct prefix p = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
-	if (prefix->family == AF_INET) {
-		path = object;
-		p.family = AF_INET;
-		p.prefix = path->attr->nexthop;
-		p.prefixlen = IPV4_MAX_BITLEN;
+	if (prefix->family != AF_INET)
+		return RMAP_NOMATCH;
 
-		plist = prefix_list_lookup(AFI_IP, (char *)rule);
-		if (plist == NULL) {
-			if (unlikely(CHECK_FLAG(rmap_debug,
-						DEBUG_ROUTEMAP_DETAIL)))
-				zlog_debug(
-					"%s: Prefix List %s specified does not exist defaulting to NO_MATCH",
-					__func__, (char *)rule);
-			return RMAP_NOMATCH;
-		}
-
-		return (prefix_list_apply(plist, &p) == PREFIX_DENY
-				? RMAP_NOMATCH
-				: RMAP_MATCH);
-	}
-	return RMAP_NOMATCH;
+	p.u.prefix4 = path->attr->nexthop;
+	return route_map_match_prefix_list(AFI_IP, rule, &p, false);
 }
 
 static void *route_match_ip_next_hop_prefix_list_compile(const char *arg)
@@ -797,38 +696,20 @@ static enum route_map_cmd_result_t
 route_match_ipv6_next_hop_prefix_list(void *rule, const struct prefix *prefix,
 				      void *object)
 {
-	struct prefix_list *plist;
-	struct bgp_path_info *path;
-	struct prefix_ipv6 p;
+	struct bgp_path_info *path = object;
+	struct prefix p = { .family = AF_INET6, .prefixlen = IPV6_MAX_BITLEN };
 
-	if (prefix->family == AF_INET6) {
-		path = object;
-		p.family = AF_INET6;
-		p.prefix = path->attr->mp_nexthop_global;
-		p.prefixlen = IPV6_MAX_BITLEN;
+	if (prefix->family != AF_INET6)
+		return RMAP_NOMATCH;
 
-		plist = prefix_list_lookup(AFI_IP6, (char *)rule);
-		if (!plist) {
-			if (unlikely(CHECK_FLAG(rmap_debug,
-						DEBUG_ROUTEMAP_DETAIL)))
-				zlog_debug(
-					"%s: Prefix List %s specified does not exist defaulting to NO_MATCH",
-					__func__, (char *)rule);
-			return RMAP_NOMATCH;
-		}
+	p.u.prefix6 = path->attr->mp_nexthop_global;
+	if (route_map_match_prefix_list(AFI_IP6, rule, &p, false) == RMAP_MATCH)
+		return RMAP_MATCH;
+	if (path->attr->mp_nexthop_len != BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL)
+		return RMAP_NOMATCH;
 
-		if (prefix_list_apply(plist, &p) == PREFIX_PERMIT)
-			return RMAP_MATCH;
-
-		if (path->attr->mp_nexthop_len
-		    == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL) {
-			p.prefix = path->attr->mp_nexthop_local;
-			if (prefix_list_apply(plist, &p) == PREFIX_PERMIT)
-				return RMAP_MATCH;
-		}
-	}
-
-	return RMAP_NOMATCH;
+	p.u.prefix6 = path->attr->mp_nexthop_local;
+	return route_map_match_prefix_list(AFI_IP6, rule, &p, false);
 }
 
 static void *route_match_ipv6_next_hop_prefix_list_compile(const char *arg)
@@ -936,37 +817,16 @@ static enum route_map_cmd_result_t
 route_match_ip_route_source_prefix_list(void *rule, const struct prefix *prefix,
 					void *object)
 {
-	struct prefix_list *plist;
-	struct bgp_path_info *path;
-	struct peer *peer;
-	struct prefix_ipv4 p;
+	struct bgp_path_info *path = object;
+	struct peer *peer = path->peer;
+	struct prefix p = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
-	if (prefix->family == AF_INET) {
-		path = object;
-		peer = path->peer;
+	if (prefix->family != AF_INET || !peer ||
+	    sockunion_family(&peer->connection->su) != AF_INET)
+		return RMAP_NOMATCH;
 
-		if (!peer || sockunion_family(&peer->connection->su) != AF_INET)
-			return RMAP_NOMATCH;
-
-		p.family = AF_INET;
-		p.prefix = peer->connection->su.sin.sin_addr;
-		p.prefixlen = IPV4_MAX_BITLEN;
-
-		plist = prefix_list_lookup(AFI_IP, (char *)rule);
-		if (plist == NULL) {
-			if (unlikely(CHECK_FLAG(rmap_debug,
-						DEBUG_ROUTEMAP_DETAIL)))
-				zlog_debug(
-					"%s: Prefix List %s specified does not exist defaulting to NO_MATCH",
-					__func__, (char *)rule);
-			return RMAP_NOMATCH;
-		}
-
-		return (prefix_list_apply(plist, &p) == PREFIX_DENY
-				? RMAP_NOMATCH
-				: RMAP_MATCH);
-	}
-	return RMAP_NOMATCH;
+	p.u.prefix4 = peer->connection->su.sin.sin_addr;
+	return route_map_match_prefix_list(AFI_IP, rule, &p, false);
 }
 
 static void *route_match_ip_route_source_prefix_list_compile(const char *arg)
@@ -1015,32 +875,13 @@ static const struct route_map_rule_cmd
 static enum route_map_cmd_result_t
 route_match_mac_address(void *rule, const struct prefix *prefix, void *object)
 {
-	struct access_list *alist;
-	struct prefix p;
+	struct prefix p = { .family = AF_ETHERNET, .prefixlen = ETH_ALEN * 8 };
 
-	alist = access_list_lookup(AFI_L2VPN, (char *)rule);
-	if (alist == NULL) {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
-			zlog_debug(
-				"%s: Access-List Specified: %s does not exist defaulting to NO_MATCH",
-				__func__, (char *)rule);
-
+	if (prefix->family != AF_EVPN || prefix->u.prefix_evpn.route_type != BGP_EVPN_MAC_IP_ROUTE)
 		return RMAP_NOMATCH;
-	}
-	if (prefix->u.prefix_evpn.route_type != BGP_EVPN_MAC_IP_ROUTE) {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
-			zlog_debug(
-				"%s: Prefix %pFX is not a EVPN MAC IP ROUTE defaulting to NO_MATCH",
-				__func__, prefix);
-		return RMAP_NOMATCH;
-	}
 
-	p.family = AF_ETHERNET;
-	p.prefixlen = ETH_ALEN * 8;
 	p.u.prefix_eth = prefix->u.prefix_evpn.macip_addr.mac;
-
-	return (access_list_apply(alist, &p) == FILTER_DENY ? RMAP_NOMATCH
-							    : RMAP_MATCH);
+	return route_map_match_access_list(AFI_L2VPN, rule, &p);
 }
 
 /* Route map `mac address' match statement.  `arg' should be
@@ -1316,7 +1157,7 @@ route_match_evpn_route_type(void *rule, const struct prefix *pfx, void *object)
 
 	route_type = *((uint8_t *)rule);
 
-	if (route_type == pfx->u.prefix_evpn.route_type)
+	if (pfx->family == AF_EVPN && route_type == pfx->u.prefix_evpn.route_type)
 		return RMAP_MATCH;
 
 	return RMAP_NOMATCH;
@@ -1796,48 +1637,39 @@ static const struct route_map_rule_cmd route_match_vrl_source_vrf_cmd = {
 	route_match_vrl_source_vrf_free
 };
 
+/*
+ * Whether one of the communities of text has the alias.
+ * bgp_community2alias() gives the community back where it has none.
+ */
+static bool communities_have_alias(const char *text, const char *alias)
+{
+	const char *of_community;
+	char **communities;
+	bool found = false;
+	int num, i;
+
+	frrstr_split(text, " ", &communities, &num);
+	for (i = 0; i < num; i++) {
+		of_community = bgp_community2alias(communities[i]);
+		if (of_community != communities[i] && strcmp(alias, of_community) == 0)
+			found = true;
+		XFREE(MTYPE_TMP, communities[i]);
+	}
+	XFREE(MTYPE_TMP, communities);
+	return found;
+}
+
 /* `match alias` */
 static enum route_map_cmd_result_t
 route_match_alias(void *rule, const struct prefix *prefix, void *object)
 {
-	char *alias = rule;
 	struct bgp_path_info *path = object;
-	char **communities;
-	int num;
-	bool found;
+	const struct community *com = bgp_attr_get_community(path->attr);
+	const struct lcommunity *lcom = bgp_attr_get_lcommunity(path->attr);
 
-	if (bgp_attr_get_community(path->attr)) {
-		found = false;
-		frrstr_split(bgp_attr_get_community(path->attr)->str, " ",
-			     &communities, &num);
-		for (int i = 0; i < num; i++) {
-			const char *com2alias =
-				bgp_community2alias(communities[i]);
-			if (!found && strcmp(alias, com2alias) == 0)
-				found = true;
-			XFREE(MTYPE_TMP, communities[i]);
-		}
-		XFREE(MTYPE_TMP, communities);
-		if (found)
-			return RMAP_MATCH;
-	}
-
-	if (bgp_attr_get_lcommunity(path->attr)) {
-		found = false;
-		frrstr_split(bgp_attr_get_lcommunity(path->attr)->str, " ",
-			     &communities, &num);
-		for (int i = 0; i < num; i++) {
-			const char *com2alias =
-				bgp_community2alias(communities[i]);
-			if (!found && strcmp(alias, com2alias) == 0)
-				found = true;
-			XFREE(MTYPE_TMP, communities[i]);
-		}
-		XFREE(MTYPE_TMP, communities);
-		if (found)
-			return RMAP_MATCH;
-	}
-
+	if ((com && communities_have_alias(com->str, rule)) ||
+	    (lcom && communities_have_alias(lcom->str, rule)))
+		return RMAP_MATCH;
 	return RMAP_NOMATCH;
 }
 
@@ -2055,7 +1887,7 @@ route_match_community(void *rule, const struct prefix *prefix, void *object)
 			return RMAP_MATCH;
 	} else if (rcom->any) {
 		if (!bgp_attr_get_community(path->attr))
-			return RMAP_OKAY;
+			return RMAP_NOMATCH;
 		if (community_list_any_match(bgp_attr_get_community(path->attr),
 					     list))
 			return RMAP_MATCH;
@@ -2151,7 +1983,7 @@ route_match_lcommunity(void *rule, const struct prefix *prefix, void *object)
 			return RMAP_MATCH;
 	} else if (rcom->any) {
 		if (!bgp_attr_get_lcommunity(path->attr))
-			return RMAP_OKAY;
+			return RMAP_NOMATCH;
 		if (lcommunity_list_any_match(bgp_attr_get_lcommunity(path->attr),
 					      list))
 			return RMAP_MATCH;
@@ -2231,7 +2063,7 @@ route_match_ecommunity(void *rule, const struct prefix *prefix, void *object)
 			return RMAP_MATCH;
 	} else if (rcom->any) {
 		if (!bgp_attr_get_ecommunity(path->attr))
-			return RMAP_OKAY;
+			return RMAP_NOMATCH;
 		if (ecommunity_list_any_match(bgp_attr_get_ecommunity(path->attr), list))
 			return RMAP_MATCH;
 	} else {
@@ -4360,25 +4192,7 @@ static const struct route_map_rule_cmd route_set_label_index_cmd = {
 static enum route_map_cmd_result_t
 route_match_ipv6_address(void *rule, const struct prefix *prefix, void *object)
 {
-	struct access_list *alist;
-
-	if (prefix->family == AF_INET6) {
-		alist = access_list_lookup(AFI_IP6, (char *)rule);
-		if (alist == NULL) {
-			if (unlikely(CHECK_FLAG(rmap_debug,
-						DEBUG_ROUTEMAP_DETAIL)))
-				zlog_debug(
-					"%s: Access-List Specified: %s does not exist defaulting to NO_MATCH",
-					__func__, (char *)rule);
-
-			return RMAP_NOMATCH;
-		}
-
-		return (access_list_apply(alist, prefix) == FILTER_DENY
-				? RMAP_NOMATCH
-				: RMAP_MATCH);
-	}
-	return RMAP_NOMATCH;
+	return route_map_match_access_list(AFI_IP6, rule, prefix);
 }
 
 static void *route_match_ipv6_address_compile(const char *arg)
@@ -4411,39 +4225,20 @@ static const struct route_map_rule_cmd route_match_ipv6_address_cmd = {
 static enum route_map_cmd_result_t
 route_match_ipv6_next_hop(void *rule, const struct prefix *prefix, void *object)
 {
-	struct bgp_path_info *path;
-	struct access_list *alist;
-	struct prefix_ipv6 p;
+	struct bgp_path_info *path = object;
+	struct prefix p = { .family = AF_INET6, .prefixlen = IPV6_MAX_BITLEN };
 
-	if (prefix->family == AF_INET6) {
-		path = object;
-		p.family = AF_INET6;
-		p.prefix = path->attr->mp_nexthop_global;
-		p.prefixlen = IPV6_MAX_BITLEN;
+	if (prefix->family != AF_INET6)
+		return RMAP_NOMATCH;
 
-		alist = access_list_lookup(AFI_IP6, (char *)rule);
-		if (!alist) {
-			if (unlikely(CHECK_FLAG(rmap_debug,
-						DEBUG_ROUTEMAP_DETAIL)))
-				zlog_debug(
-					"%s: Access-List Specified: %s does not exist defaulting to NO_MATCH",
-					__func__, (char *)rule);
+	p.u.prefix6 = path->attr->mp_nexthop_global;
+	if (route_map_match_access_list(AFI_IP6, rule, &p) == RMAP_MATCH)
+		return RMAP_MATCH;
+	if (path->attr->mp_nexthop_len != BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL)
+		return RMAP_NOMATCH;
 
-			return RMAP_NOMATCH;
-		}
-
-		if (access_list_apply(alist, &p) == FILTER_PERMIT)
-			return RMAP_MATCH;
-
-		if (path->attr->mp_nexthop_len
-		    == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL) {
-			p.prefix = path->attr->mp_nexthop_local;
-			if (access_list_apply(alist, &p) == FILTER_PERMIT)
-				return RMAP_MATCH;
-		}
-	}
-
-	return RMAP_NOMATCH;
+	p.u.prefix6 = path->attr->mp_nexthop_local;
+	return route_map_match_access_list(AFI_IP6, rule, &p);
 }
 
 static void *route_match_ipv6_next_hop_compile(const char *arg)
@@ -5130,9 +4925,9 @@ route_match_vpn_dataplane(void *rule, const struct prefix *prefix, void *object)
 	if (dest)
 		table = bgp_dest_table(dest);
 
+	/* a unicast route is no VPN path */
 	if (!table || table->safi == SAFI_UNICAST)
-		/* applied to unicast packet, find out the path_vpn origin. XXX */
-		return RMAP_OKAY;
+		return RMAP_NOMATCH;
 
 	/* for L2VPN */
 	if (table->safi == SAFI_EVPN) {

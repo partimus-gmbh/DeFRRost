@@ -13,6 +13,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_community_wellknown.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_routemap_nb.h"
 
 /* Make sure the extended community value is parseable before it is
@@ -1497,9 +1498,19 @@ lib_route_map_entry_match_condition_rmap_match_condition_route_distinguisher_mod
 	struct routemap_hook_context *rhc;
 	const char *rd;
 	enum rmap_compile_rets ret;
+	struct prefix_rd prd;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
+		/* the type of the leaf takes more than the eight bytes of the types 0 to 2 */
+		rd = yang_dnode_get_string(args->dnode, NULL);
+		if (!str2prefix_rd(rd, &prd)) {
+			snprintfrr(args->errmsg, args->errmsg_len,
+				   "%s is no route distinguisher of the type 0, 1 or 2 with its numbers in their ranges",
+				   rd);
+			return NB_ERR_VALIDATION;
+		}
+		break;
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;

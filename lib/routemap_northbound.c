@@ -1534,8 +1534,8 @@ static int rmap_fields_clause(const struct lyd_node *clause, void *arg)
 /*
  * The rules of an entry that read other leaves of it or of its map: a deny
  * entry goes on to no other entry (exit-policy next or goto), the map
- * does not call itself, a goto jumps forward. Circular calls through
- * other maps are not detected.
+ * does not call itself, a goto jumps forward. rmap_calls_search() finds a
+ * map that calls itself through others.
  */
 static int rmap_entry_rules(const struct lyd_node *entry, void *arg)
 {
@@ -1567,6 +1567,109 @@ static int rmap_entry_rules(const struct lyd_node *entry, void *arg)
 }
 
 /*
+ * The maps of a candidate by name, in the search for a chain of calls that
+ * the walk of a route does not follow to its end: it denies the route at
+ * the call number RMAP_RECURSION_LIMIT + 1. A circle is such a chain.
+ */
+PREDECL_HASH(rmap_called);
+
+struct rmap_called_map {
+	struct rmap_called_item item;
+
+	const char *name;
+	const struct lyd_node *map;
+	/* the calls of the longest chain from here, once the map was searched */
+	unsigned int calls;
+	bool searched;
+	/* the search is at this map or at one that it calls */
+	bool on_path;
+};
+
+static int rmap_called_cmp(const struct rmap_called_map *a, const struct rmap_called_map *b)
+{
+	return strcmp(a->name, b->name);
+}
+
+static uint32_t rmap_called_hash(const struct rmap_called_map *map)
+{
+	return string_hash_make(map->name);
+}
+
+DECLARE_HASH(rmap_called, struct rmap_called_map, item, rmap_called_cmp, rmap_called_hash);
+
+static int rmap_called_take(const struct lyd_node *map, void *arg)
+{
+	struct rmap_called_head *maps = arg;
+	struct rmap_called_map *called = XCALLOC(MTYPE_TMP, sizeof(*called));
+
+	called->name = yang_dnode_get_string(map, "name");
+	called->map = map;
+	rmap_called_add(maps, called);
+	return YANG_ITER_CONTINUE;
+}
+
+/*
+ * Search the maps that map calls, itself reached by a chain of depth
+ * calls. It goes no deeper than the walk of a route does. False: walk has
+ * the text of the refusal.
+ */
+static bool rmap_calls_search(struct rmap_called_head *maps, struct rmap_called_map *map,
+			      unsigned int depth, struct rmap_operands_walk *walk)
+{
+	struct rmap_called_map *called, ref;
+	const struct lyd_node *entry;
+
+	map->on_path = true;
+	LY_LIST_FOR (lyd_child(map->map), entry) {
+		if (strcmp(entry->schema->name, "entry") || !yang_dnode_exists(entry, "call"))
+			continue;
+		ref.name = yang_dnode_get_string(entry, "call");
+		called = rmap_called_find(maps, &ref);
+		if (!called)
+			continue;
+		if (called->on_path) {
+			snprintfrr(walk->errmsg, walk->errmsg_len,
+				   "route-map %s sequence %u: the call of %s closes a circle of maps",
+				   map->name, yang_dnode_get_uint16(entry, "sequence"),
+				   called->name);
+			walk->found = true;
+			return false;
+		}
+		if (!called->searched && depth < RMAP_RECURSION_LIMIT &&
+		    !rmap_calls_search(maps, called, depth + 1, walk))
+			return false;
+		if (depth + 1 + called->calls > RMAP_RECURSION_LIMIT) {
+			snprintfrr(walk->errmsg, walk->errmsg_len,
+				   "route-map %s sequence %u: the call of %s makes a chain of more than %d calls",
+				   map->name, yang_dnode_get_uint16(entry, "sequence"),
+				   called->name, RMAP_RECURSION_LIMIT);
+			walk->found = true;
+			return false;
+		}
+		map->calls = MAX(map->calls, called->calls + 1);
+	}
+	map->on_path = false;
+	map->searched = true;
+	return true;
+}
+
+static void rmap_calls(const struct nb_config *candidate, struct rmap_operands_walk *walk)
+{
+	struct rmap_called_head maps;
+	struct rmap_called_map *map;
+
+	rmap_called_init(&maps);
+	yang_dnode_iterate(rmap_called_take, &maps, candidate->dnode,
+			   "/frr-route-map:lib/route-map");
+	frr_each (rmap_called, &maps, map)
+		if (!map->searched && !rmap_calls_search(&maps, map, 0, walk))
+			break;
+	while ((map = rmap_called_pop(&maps)))
+		XFREE(MTYPE_TMP, map);
+	rmap_called_fini(&maps);
+}
+
+/*
  * A clause without its operand installs nothing and would make every
  * process that applies it fail the entry, an entry that breaks
  * rmap_entry_rules() is refused by every process that applies it, and of
@@ -1586,6 +1689,9 @@ static int rmap_validate_candidate(const struct nb_config *candidate,
 
 	yang_dnode_iterate(rmap_entry_rules, &walk, candidate->dnode,
 			   "/frr-route-map:lib/route-map/entry");
+	if (walk.found)
+		return NB_ERR_VALIDATION;
+	rmap_calls(candidate, &walk);
 	if (walk.found)
 		return NB_ERR_VALIDATION;
 	yang_dnode_iterate(rmap_fields_clause, &walk, candidate->dnode,

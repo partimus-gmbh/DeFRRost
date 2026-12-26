@@ -179,6 +179,9 @@ static int filter_match_cisco_ipv6(struct filter *mfilter, const struct prefix *
 /* If filter match to the prefix then return 1. */
 static inline int filter_match_cisco(struct filter *mfilter, const struct prefix *p)
 {
+	/* the bytes of another family are no address of this one */
+	if (p->family != (mfilter->u.cfilter.ipv6 ? AF_INET6 : AF_INET))
+		return 0;
 	return (mfilter->u.cfilter.ipv6) ? filter_match_cisco_ipv6(mfilter, p)
 					 : filter_match_cisco_ipv4(mfilter, p);
 }
@@ -273,6 +276,10 @@ static int filter_match_cisco_sadr6(struct filter *mfilter, const struct prefix 
 static inline int filter_match_cisco_sadr(struct filter *mfilter, const struct prefix *src,
 					  const struct prefix *dst)
 {
+	uint8_t family = mfilter->u.cfilter.ipv6 ? AF_INET6 : AF_INET;
+
+	if (src->family != family || dst->family != family)
+		return 0;
 	return mfilter->u.cfilter.ipv6 ? filter_match_cisco_sadr6(mfilter, src, dst)
 				       : filter_match_cisco_sadr4(mfilter, src, dst);
 }

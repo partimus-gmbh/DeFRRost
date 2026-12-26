@@ -229,6 +229,7 @@ frr_northbound*
 /lib/test_resolver
 /lib/test_routemap_deps
 /lib/test_routemap_set_order
+/lib/test_routemap_walk
 /lib/test_ringbuf
 /lib/test_segv
 /lib/test_seqlock
@@ -361,3 +362,7 @@ frr_northbound*
 /zebra/test_zebra_rnh_ask
 /zebra/test_zebra_rnh_key
 /zebra/test_zebra_rnh_word
+/isisd/test_isis_routemap_clauses
+/pimd/test_pim_routemap_clauses
+/pimd/test_pim6_routemap_clauses
+/zebra/test_zebra_routemap_clauses

@@ -102,6 +102,10 @@ cont
    Display data about each daemons knowledge of individual route-maps.
    If WORD is supplied narrow choice to that particular route-map.
 
+   ``Invoked`` of an entry counts the routes that the entry was asked about,
+   whether it matched them or not. An entry is not asked about a route that
+   an entry before it decided, or that its prefix list does not take.
+
    If the ``json`` option is specified, output is displayed in JSON format.
 
 .. clicmd:: show route-map-unused [json]
@@ -140,6 +144,12 @@ module name as prefix (for example ``frr-bgp-route-map:peer``).
 
 Match Conditions
 ================
+
+The conditions on the prefix of a route (its address list, prefix list and
+prefix length) are of one address family: one of IPv4 does not match a route
+with an IPv6 prefix, and the reverse. The prefix of an EVPN type-2 or type-5
+route and of a FlowSpec route is the IP prefix in it. A list that does not
+exist and a prefix list without an entry match nothing.
 
 ``ipv4-address-list``
    Matches the specified access list.
@@ -426,6 +436,10 @@ Call Action
 The ``call`` leaf of an entry names a route-map to call. If it returns deny,
 deny the route and finish processing the route-map.
 
+A called route-map can call another one. A chain of more than 10 calls is
+refused by the commit, so is a route-map that calls itself, directly or
+through others.
+
 .. _route-map-exit-action-command:
 
 Exit Policy
@@ -446,10 +460,10 @@ Route Map Optimization
 ======================
 
 The ``optimization-disabled`` leaf of a route map controls the route-map
-processing optimization. The optimization is enabled by default.
-Instead of sequentially passing through all the route-map indexes
-until a match is found, the search for the best-match index will be
-based on a look-up in a prefix-tree. A per-route-map prefix-tree
-will be constructed for this purpose. The prefix-tree will compose
-of all the prefixes in all the prefix-lists that are included in the
-match rule of all the sequences of a route-map.
+processing optimization. The optimization is enabled by default. It changes
+the time a route map takes and nothing else: the result, the entries that
+apply and their order are the same without it.
+A prefix-tree is made of the prefixes in the prefix-lists that the entries of
+the route map name. An entry whose list has no prefix that covers the prefix
+of the route cannot match it and is not asked. All other entries are asked in
+the order of their sequences.
