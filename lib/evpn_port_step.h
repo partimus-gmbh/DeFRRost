@@ -45,6 +45,18 @@ enum evpn_port_word {
 
 extern const char *evpn_port_word_text(enum evpn_port_word word);
 
+/*
+ * What is known of the first routes of the neighbors. One state: who moves it wakes
+ * all that read it.
+ */
+enum evpn_first_routes {
+	/* no session is up that gave its own */
+	EVPN_FIRST_ROUTES_NONE = 0,
+	/* they were in, and of those that are waited for each is new. What is open stays */
+	EVPN_FIRST_ROUTES_HEARD,
+	EVPN_FIRST_ROUTES_IN,
+};
+
 /* What bgpd's word for the port stands on. */
 struct evpn_port_facts {
 	enum evpn_es_entry entry;
@@ -52,8 +64,7 @@ struct evpn_port_facts {
 	bool replayed;
 	/* the time in which the others hear of a changed segment runs */
 	bool waits;
-	/* the peers have sent what they had */
-	bool first_routes;
+	enum evpn_first_routes first_routes;
 	/* local EVIs whose word waits, or whose bridge domain does not have all routes yet */
 	unsigned int undecided;
 	/* local EVIs that a node of the other mode has too */
@@ -101,9 +112,9 @@ struct evpn_port_evi_facts {
 	bool elected;
 	/* a node of the other mode has the EVI too */
 	bool differs;
-	/* the peers have sent what they had. An all-active segment does not ask for it */
-	bool first_routes;
-	/* it was so when the EVI opened, and only a peer that is new has not sent it */
+	/* an all-active segment does not ask for them */
+	enum evpn_first_routes first_routes;
+	/* the EVI is open, so they were in */
 	bool open;
 };
 

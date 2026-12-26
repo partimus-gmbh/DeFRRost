@@ -727,9 +727,11 @@ static const struct evpn_df_timer df_begun = { .wait = EVPN_DF_WAIT_RUNS };
  * a node with an ES route and no A-D routes there does not serve the EVI, instead of
  * not being seen yet. Behind a restart it is so once the table has ended its wait.
  */
-static bool df_first_routes_in(const struct bgp_evpn_es *es)
+static enum evpn_first_routes df_first_routes(const struct bgp_evpn_es *es)
 {
-	return bgp_evpn_first_routes_in() && !df_table_waits(es);
+	const enum evpn_first_routes state = bgp_evpn_first_routes();
+
+	return df_table_waits(es) ? MIN(state, EVPN_FIRST_ROUTES_HEARD) : state;
 }
 
 static uint64_t df_now(void)
@@ -917,8 +919,8 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 	const uint32_t v = df_evi_number(es_evi);
 	struct evpn_port_evi_facts facts = {
 		.entry = bgp_evpn_df_entry(&es_evi->es->esi),
-		.first_routes = df_first_routes_in(es_evi->es),
-		.open = es_evi->df.told == EVPN_DF_WORD_OPEN && bgp_evpn_first_routes_heard(),
+		.first_routes = df_first_routes(es_evi->es),
+		.open = es_evi->df.told == EVPN_DF_WORD_OPEN,
 	};
 	struct df_finding found = {};
 	struct evpn_df_answer answer;
@@ -1144,12 +1146,13 @@ static struct evpn_port_facts df_port_look(struct bgp_evpn_es *es, bool connecte
 	struct evpn_port_facts facts = {
 		.entry = bgp_evpn_df_entry(&es->esi),
 		.replayed = connected && !bgp_model_evpn_replay_open(),
-		.first_routes = df_first_routes_in(es),
+		.first_routes = df_first_routes(es),
 	};
 
 	df_received_look(received, &es->port_wait);
-	evpn_df_wait_look(&es->port_wait, &df_begun, true, facts.first_routes && may_leave,
-			  &received->what, now);
+	evpn_df_wait_look(&es->port_wait, &df_begun, true,
+			  facts.first_routes == EVPN_FIRST_ROUTES_IN && may_leave, &received->what,
+			  now);
 	*rest = evpn_df_wait_rest(&es->port_wait, now);
 	/* without an entry nobody can say that the port may open */
 	facts.waits = es->port_wait.wait != EVPN_DF_WAIT_OVER || !bgp_evpn_df_conf_find(&es->esi);
@@ -1657,11 +1660,11 @@ void bgp_evpn_df_evi_end(struct bgp_evpn_es_evi *es_evi)
 
 void bgp_evpn_df_finish(void)
 {
+	bgp_evpn_first_routes_finish();
 	event_cancel(&t_df_pass);
 	event_cancel(&t_df_buffer);
 	event_cancel(&t_df_neighbors);
 	event_cancel(&t_df_neighbors_again);
-	bgp_evpn_first_routes_finish();
 	df_neighbors_told = false;
 	df_confs_free(df_confs);
 	df_confs = NULL;
@@ -2002,7 +2005,7 @@ static const char *df_port_why(const struct bgp_evpn_es *es)
 		return "another node says single-active";
 	if (!facts->replayed)
 		return "zebra has not told all that it has";
-	if (!facts->first_routes)
+	if (facts->first_routes != EVPN_FIRST_ROUTES_IN)
 		return "the first routes of the neighbors are not in";
 	if (facts->undecided)
 		return "some EVIs wait for their routes";

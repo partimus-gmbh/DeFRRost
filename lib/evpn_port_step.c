@@ -31,7 +31,8 @@ enum evpn_port_word evpn_port_say(const struct evpn_port_facts *facts)
 {
 	if (facts->entry != EVPN_ES_ENTRY_ALL_ACTIVE || facts->differ)
 		return EVPN_PORT_SHUT;
-	if (!facts->replayed || facts->waits || !facts->first_routes || facts->undecided)
+	if (!facts->replayed || facts->waits || facts->first_routes != EVPN_FIRST_ROUTES_IN ||
+	    facts->undecided)
 		return EVPN_PORT_WAIT;
 	return EVPN_PORT_FREE;
 }
@@ -99,7 +100,8 @@ bool evpn_port_forwards(const struct evpn_port_lock *lock, enum evpn_es_entry en
 
 bool evpn_port_evi_heard(const struct evpn_port_evi_facts *facts)
 {
-	return facts->first_routes || facts->open;
+	return facts->first_routes == EVPN_FIRST_ROUTES_IN ||
+	       (facts->first_routes == EVPN_FIRST_ROUTES_HEARD && facts->open);
 }
 
 enum evpn_df_word evpn_port_evi_word(const struct evpn_port_evi_facts *facts)

@@ -206,15 +206,6 @@ struct zebra {
 	bool was_locked;
 };
 
-/* What is known of the first routes of the neighbors. */
-enum first_routes {
-	/* no session is up that gave its own */
-	FIRST_NONE,
-	/* they were in, and only a neighbor that is new has not given them */
-	FIRST_HEARD,
-	FIRST_IN,
-};
-
 /* A neighbor without the segment, beside the other nodes. */
 enum silent {
 	SILENT_NONE,
@@ -232,7 +223,7 @@ struct bgpd {
 	unsigned int local, importing, import_waited_by;
 	uint64_t newest, es_number, evi_number[EVIS];
 	unsigned int told, life;
-	enum first_routes first_routes;
+	enum evpn_first_routes first_routes;
 	enum silent silent;
 	/* the nodes that were configured, or lost, since the first routes were in */
 	unsigned int awaited;
@@ -724,9 +715,8 @@ static enum evpn_df_word b_word(const struct net *net, const struct bgpd *b, uns
 	struct evpn_port_evi_facts facts = {
 		.entry = b->entry,
 		.differs = b->differ & 1 << e,
-		.first_routes = b->first_routes == FIRST_IN,
-		.open = b->said_word[e] && b->word[e] == EVPN_DF_WORD_OPEN &&
-			b->first_routes == FIRST_HEARD,
+		.first_routes = b->first_routes,
+		.open = b->said_word[e] && b->word[e] == EVPN_DF_WORD_OPEN,
 	};
 	unsigned int forwarder = NODES;
 
@@ -797,7 +787,8 @@ static enum evpn_port_word b_port(const struct bgpd *b)
 		.entry = b->entry,
 		.replayed = b->replayed || fault == FREE_BEFORE_REPLAY,
 		.waits = b->waits || b->port_waits,
-		.first_routes = b->first_routes == FIRST_IN || fault == FREE_BEFORE_ROUTES,
+		.first_routes = fault == FREE_BEFORE_ROUTES ? EVPN_FIRST_ROUTES_IN
+							    : b->first_routes,
 		.undecided = fault == IMPORT_IS_DECIDED ? 0 : b->importing,
 		.differ = b->differ,
 	};
@@ -925,7 +916,7 @@ static void b_reads_commit(struct net *net, unsigned int i)
  * the time in which one that is down is waited for is over at once. A neighbor that had
  * given its own and is lost is not waited for, one that came since they were in is.
  */
-static enum first_routes b_first_routes_look(const struct net *net, unsigned int i)
+static enum evpn_first_routes b_first_routes_look(const struct net *net, unsigned int i)
 {
 	const struct bgpd *b = &net->n[i].b;
 	bool gave = b->silent == SILENT_GAVE;
@@ -939,33 +930,35 @@ static enum first_routes b_first_routes_look(const struct net *net, unsigned int
 		else if (net->n[j].b.alive && b->awaited & 1 << j)
 			awaited = true;
 	}
-	if (fault == NEW_NEIGHBOR_IS_IN && b->first_routes != FIRST_NONE)
+	if (fault == NEW_NEIGHBOR_IS_IN && b->first_routes != EVPN_FIRST_ROUTES_NONE)
 		awaited = false;
 	if (!gave)
-		return fault == HEARD_OUTLIVES_SESSIONS ? b->first_routes : FIRST_NONE;
+		return fault == HEARD_OUTLIVES_SESSIONS ? b->first_routes : EVPN_FIRST_ROUTES_NONE;
 	if (!awaited)
-		return FIRST_IN;
-	return b->first_routes == FIRST_NONE ? FIRST_NONE : FIRST_HEARD;
+		return EVPN_FIRST_ROUTES_IN;
+	return b->first_routes == EVPN_FIRST_ROUTES_NONE ? EVPN_FIRST_ROUTES_NONE
+							 : EVPN_FIRST_ROUTES_HEARD;
 }
 
 /* A session or a neighbor came or went, or End-of-RIB came: who reads it looks again. */
 static void b_first_routes(struct net *net, unsigned int i)
 {
 	struct bgpd *b = &net->n[i].b;
-	const enum first_routes was = b->first_routes;
+	const enum evpn_first_routes was = b->first_routes;
 
 	if (!b->alive)
 		return;
 	b->first_routes = b_first_routes_look(net, i);
 	if (b->first_routes == was)
 		return;
-	if (fault != LAST_SESSION_WAKES_NOBODY || was == FIRST_IN || b->first_routes == FIRST_IN)
+	if (fault != LAST_SESSION_WAKES_NOBODY || was == EVPN_FIRST_ROUTES_IN ||
+	    b->first_routes == EVPN_FIRST_ROUTES_IN)
 		b_mark(b, 0);
-	if (b->first_routes == FIRST_NONE) {
+	if (b->first_routes == EVPN_FIRST_ROUTES_NONE) {
 		b->awaited = ~0u;
 		b->silent_awaited = true;
 	}
-	if (b->first_routes != FIRST_IN)
+	if (b->first_routes != EVPN_FIRST_ROUTES_IN)
 		return;
 	b->awaited = 0;
 	b->silent_awaited = false;
@@ -1915,13 +1908,13 @@ static void test_say(void)
 	bool ok = true;
 
 	for (enum evpn_es_entry entry = 0; entry <= EVPN_ES_ENTRY_DISABLED; entry++)
-		for (unsigned int bits = 0; bits < 8; bits++)
+		for (unsigned int bits = 0; bits < 12; bits++)
 			for (unsigned int counts = 0; counts < 9; counts++) {
 				const struct evpn_port_facts facts = {
 					.entry = entry,
 					.waits = bits & 1,
-					.first_routes = bits & 2,
-					.replayed = bits & 4,
+					.replayed = bits & 2,
+					.first_routes = bits / 4,
 					.undecided = counts / 3,
 					.differ = counts % 3,
 				};
@@ -1929,7 +1922,8 @@ static void test_say(void)
 
 				ok &= (word == EVPN_PORT_SHUT) == (entry || facts.differ);
 				ok &= (word == EVPN_PORT_FREE) ==
-				      (!entry && !facts.differ && bits == 6 && !facts.undecided);
+				      (!entry && !facts.differ && !facts.waits && facts.replayed &&
+				       bits / 4 == EVPN_FIRST_ROUTES_IN && !facts.undecided);
 			}
 	result("say: what closes comes first, free is said when all is heard", ok);
 
@@ -1953,20 +1947,22 @@ static void test_say(void)
 
 	ok = true;
 	for (enum evpn_es_entry entry = 0; entry <= EVPN_ES_ENTRY_DISABLED; entry++)
-		for (unsigned int bits = 0; bits < 16; bits++) {
+		for (unsigned int bits = 0; bits < 24; bits++) {
 			const struct evpn_port_evi_facts facts = {
 				.entry = entry,
 				.elected = bits & 1,
 				.differs = bits & 2,
-				.first_routes = bits & 4,
-				.open = bits & 8,
+				.open = bits & 4,
+				.first_routes = bits / 8,
 			};
 			enum evpn_df_word want = EVPN_DF_WORD_NOT;
 
 			if (!entry && facts.elected && !facts.differs)
 				want = EVPN_DF_WORD_FORWARDER;
 			/* a peer that is new closes nothing, and is waited for before more opens */
-			if (entry == EVPN_ES_ENTRY_SINGLE_ACTIVE && (bits & 3) == 1 && bits & 12)
+			if (entry == EVPN_ES_ENTRY_SINGLE_ACTIVE && (bits & 3) == 1 &&
+			    bits / 8 >=
+				    (facts.open ? EVPN_FIRST_ROUTES_HEARD : EVPN_FIRST_ROUTES_IN))
 				want = EVPN_DF_WORD_OPEN;
 			ok &= evpn_port_evi_word(&facts) == want;
 		}

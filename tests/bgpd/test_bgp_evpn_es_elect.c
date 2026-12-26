@@ -129,24 +129,14 @@ struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi)
 	return (struct bgp_path_nht_result){ .says = true, .valid = true };
 }
 
-/* The neighbors gave their first routes, and the case does not say how. */
-static bool first_routes_in;
+/* What is known of the first routes at least, where the case does not say how. */
+static enum evpn_first_routes first_routes_are;
 
-bool __real_bgp_evpn_first_routes_in(void);
-bool __wrap_bgp_evpn_first_routes_in(void);
-bool __wrap_bgp_evpn_first_routes_in(void)
+enum evpn_first_routes __real_bgp_evpn_first_routes(void);
+enum evpn_first_routes __wrap_bgp_evpn_first_routes(void);
+enum evpn_first_routes __wrap_bgp_evpn_first_routes(void)
 {
-	return first_routes_in || __real_bgp_evpn_first_routes_in();
-}
-
-/* and only one that is new did not, where they are not in */
-static bool first_routes_heard;
-
-bool __real_bgp_evpn_first_routes_heard(void);
-bool __wrap_bgp_evpn_first_routes_heard(void);
-bool __wrap_bgp_evpn_first_routes_heard(void)
-{
-	return first_routes_heard || __real_bgp_evpn_first_routes_heard();
+	return MAX(first_routes_are, __real_bgp_evpn_first_routes());
 }
 
 /* What a case stands on, not under test: without it the case says nothing. */
@@ -1727,7 +1717,7 @@ static bool port_is_free(void)
 {
 	bool right;
 
-	first_routes_in = true;
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
 	segment_comes(false);
 	/* the last look before the wait is behind this node's own route */
 	right = strstr(told_port, "wait 7 member");
@@ -1759,7 +1749,7 @@ static bool port_is_shut(void)
 {
 	bool right;
 
-	first_routes_in = true;
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
 	segment_comes(false);
 	given("the wait", wait_ends());
 	told_port[0] = told_zebra[0] = '\0';
@@ -1799,9 +1789,9 @@ static bool port_is_shut(void)
 	return right;
 }
 
-static void first_routes(bool in)
+static void first_routes(enum evpn_first_routes are)
 {
-	first_routes_in = in;
+	first_routes_are = are;
 	bgp_evpn_df_mark_all();
 	settled();
 }
@@ -1811,7 +1801,7 @@ static bool single_active_waits_for_first_routes(void)
 {
 	bool right;
 
-	first_routes_in = true;
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
 	segment_comes(false);
 	leaves = SINGLE_ACTIVE;
 	given("the mode", configured(""));
@@ -1819,9 +1809,9 @@ static bool single_active_waits_for_first_routes(void)
 	settled();
 	given("the wait", wait_ends());
 	told_port[0] = told_zebra[0] = '\0';
-	first_routes(false);
+	first_routes(EVPN_FIRST_ROUTES_NONE);
 	right = zebra_heard("100 not 9, 200 not 9") && !waits();
-	first_routes(true);
+	first_routes(EVPN_FIRST_ROUTES_IN);
 	return right && zebra_heard("") && waits() && wait_ends() &&
 	       zebra_heard("100 open 9, 200 open 9");
 }
@@ -1831,7 +1821,7 @@ static bool single_active_and_a_new_neighbor(void)
 {
 	bool right;
 
-	first_routes_in = first_routes_heard = true;
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
 	segment_comes(false);
 	leaves = SINGLE_ACTIVE;
 	given("the mode", configured(""));
@@ -1839,16 +1829,15 @@ static bool single_active_and_a_new_neighbor(void)
 	settled();
 	given("the wait", wait_ends());
 	told_zebra[0] = '\0';
-	first_routes(false);
+	first_routes(EVPN_FIRST_ROUTES_HEARD);
 	right = zebra_heard("") && !waits();
 	zebra_names_evi(1, 10, EVPN_DF_OLDER_NONE);
 	settled();
 	right &= zebra_heard("200 not 10") && !waits();
-	first_routes(true);
+	first_routes(EVPN_FIRST_ROUTES_IN);
 	right &= zebra_heard("") && wait_ends() && zebra_heard("200 open 10");
 	/* and the last session goes */
-	first_routes_heard = false;
-	first_routes(false);
+	first_routes(EVPN_FIRST_ROUTES_NONE);
 	return right && zebra_heard("100 not 9, 200 not 10");
 }
 
@@ -1857,7 +1846,7 @@ static bool single_active_opens(void)
 {
 	bool right;
 
-	first_routes_in = true;
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
 	segment_comes(false);
 	given("the wait", wait_ends());
 	told_port[0] = told_zebra[0] = '\0';
@@ -1893,7 +1882,7 @@ static bool disabled_is_shut(void)
 {
 	bool right;
 
-	first_routes_in = true;
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
 	segment_comes(false);
 	given("the wait", wait_ends());
 	told_port[0] = told_zebra[0] = '\0';
@@ -2438,11 +2427,11 @@ static bool last_that_gave_goes(void)
 	bgp_evpn_df_neighbors_look();
 	settled();
 	told_zebra[0] = '\0';
-	given("it is new", !bgp_evpn_first_routes_in() && bgp_evpn_first_routes_heard());
+	given("it is new", bgp_evpn_first_routes() == EVPN_FIRST_ROUTES_HEARD);
 	from->connection->status = Idle;
 	bgp_evpn_df_neighbors_look();
 	settled();
-	given("nobody has told", !bgp_evpn_first_routes_heard());
+	given("nobody has told", bgp_evpn_first_routes() == EVPN_FIRST_ROUTES_NONE);
 	right = zebra_heard("100 not 9, 200 not 9");
 	from->connection->status = Established;
 	new->connection->status = Idle;
@@ -3016,7 +3005,7 @@ static bool single_active_waits_for_the_table(void)
 	struct event **table = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
 	bool right;
 
-	first_routes_in = true;
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
 	leaves = SINGLE_ACTIVE;
 	given("the mode", configured(""));
 	event_add_timer(bm->master, no_time_is_up, NULL, 100, table);
@@ -3099,18 +3088,11 @@ static void session(struct peer *peer, bool up)
 	bgp_evpn_df_neighbors_look();
 }
 
-static bool known_taken_out;
-
 static bool session_goes(struct peer *peer)
 {
 	if (!peer || !peer_established(peer->connection))
 		return false;
-	const bool heard = bgp_evpn_first_routes_heard();
-
 	session(peer, false);
-	/* the one that is known, taken out so that the long orders go on behind it */
-	if (known_taken_out && heard && !bgp_evpn_first_routes_heard())
-		bgp_evpn_df_mark_all();
 	return true;
 }
 
@@ -3658,7 +3640,6 @@ static int walk_long(unsigned int seed, unsigned int orders)
 	int done[LONG];
 	const char *owes;
 
-	known_taken_out = true;
 	srandom(seed);
 	for (unsigned int order = 0; order < orders; order++) {
 		const int start = random() % WALK_STARTS;
@@ -3848,7 +3829,7 @@ int main(int argc, char **argv)
 		ac_influenced = "";
 		if (!cases[i].ac_df)
 			ac_influenced = AC_OFF;
-		first_routes_in = first_routes_heard = false;
+		first_routes_are = EVPN_FIRST_ROUTES_NONE;
 		start_over();
 		check(cases[i].name, cases[i].holds());
 	}
