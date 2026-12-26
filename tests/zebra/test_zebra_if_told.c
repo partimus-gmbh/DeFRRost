@@ -52,6 +52,9 @@ static const char *fault;
 
 static struct state now;
 
+/* the message that is applied says of the link what zebra does not have yet */
+static bool link_open;
+
 /* Each client that is there hears it. */
 static void everyone(void (*hears)(struct client *c, int arg), int arg)
 {
@@ -101,6 +104,7 @@ static void hears_no_address(struct client *c, int a)
 static void hears_up(struct client *c, int arg)
 {
 	must(c->has, "an interface the client does not have goes up");
+	must(!link_open, "an up while the link state is not known");
 	c->link = true;
 	c->up = true;
 	memcpy(c->counts, c->address, sizeof(c->counts));
@@ -274,7 +278,9 @@ static bool happens(unsigned int ev)
 			return false;
 		tell(ZIF_TELL_LEAVES, true);
 		now.in = !now.in;
+		link_open = ev == MOVED_AND_DOWN;
 		tell(ZIF_TELL_JOINS, ev == MOVED);
+		link_open = false;
 		if (ev == MOVED_AND_DOWN) {
 			now.link = false;
 			link_down();
@@ -284,7 +290,9 @@ static bool happens(unsigned int ev)
 			return false;
 		now.there = true;
 		now.settled = false;
+		link_open = true;
 		tell(ZIF_TELL_JOINS, false);
+		link_open = false;
 	} else if (ev == SETTLED) {
 		if (!now.there || now.settled)
 			return false;
