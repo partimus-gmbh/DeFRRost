@@ -159,6 +159,8 @@ bgpd/bgp_revalidate.h
 bgpd/bgp_rib_key.h
 bgpd/bgp_rpki_cfg.h
 bgpd/bgp_rpki_model.c
+bgpd/bgp_select_wait.c
+bgpd/bgp_select_wait.h
 bgpd/bgp_session_hold.c
 bgpd/bgp_session_hold.h
 bgpd/bgp_vpn_cfg.c
