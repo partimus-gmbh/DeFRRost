@@ -54,6 +54,9 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 SUBNETS = {"ipv4": "10.30.0.%d/32", "ipv6": "2001:db8:30::%x/128"}
 GATEWAY = {"ipv4": "10.30.0.1", "ipv6": "2001:db8:30::1"}
 TENANT = "/frr-services:services/vpls[name='bd100']/vrf"
+RD = "/frr-services:services/vpls[name='bd100']/domain[name='dc']/evpn/rd"
+# the automatic one of bd200
+RD_TAKEN = {"ipv4": {"administrator": "10.100.0.1", "assigned-number": 200}}
 L3VPN = "/frr-vrf:vrf[name='vrf-blue']/frr-services:l3vpn/domain[name='dc']/evpn/l3vni"
 
 
@@ -342,6 +345,22 @@ def test_svi_leaves_its_tenant(host, domain, how):
         domain.device("vrf-blue")
     host.speaks("h1 is in vrf-blue again")
     host.expect_local("the SVI is there again")
+
+
+def test_domain_loses_its_rd(host):
+    """bd100 gets the RD that bd200 has: it announces nothing any more, so the route of
+    a is the only one that is told. With its own RD the host is here again."""
+    host.announce("a", 4)
+    host.address.expect("a", "the host is at a")
+    host.comes()
+    host.expect_local("the host is here")
+    r1 = get_topogen().gears["r1"]
+    edit_ok(r1, "replace", RD, {"frr-services:rd": RD_TAKEN})
+    try:
+        host.address.expect("a", "bd100 has no RD")
+    finally:
+        edit_ok(r1, "delete", RD)
+    host.expect_local("bd100 has its RD again")
 
 
 def test_l3vni_goes_down(host):

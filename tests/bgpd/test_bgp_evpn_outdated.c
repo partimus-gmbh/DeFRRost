@@ -455,7 +455,8 @@ static void changes_case(void)
 }
 
 /* This node's own host with the address, in a bridge domain that is linked to a tenant. */
-static struct evpn_bd own_bd;
+static struct evpn_evi own_evi;
+static struct evpn_bd own_bd = { .evi = &own_evi };
 static struct bgp_path_info *own;
 
 static void own_says(uint32_t number, uint16_t es_flags)
@@ -479,6 +480,8 @@ static void own_start(void)
 	leaf_prefix(&leaf, &evp);
 	memset(&evp.prefix.macip_addr.mac, 0, ETH_ALEN);
 	own_bd.vni = 100;
+	/* the number of its automatic RD */
+	own_evi.rd_id = 7;
 	own_bd.ip_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
 	own_bd.ip_table->owner_selects = true;
 	dest = bgp_node_get(own_bd.ip_table, (const struct prefix *)&evp);
@@ -537,6 +540,10 @@ static void own_cases(void)
 		check("the selection of the host waits", selected(&f, level), 2);
 		UNSET_FLAG(host_dest->flags, BGP_NODE_SELECT_DEFER);
 		check("it waits no more", selected(&f, level), 0);
+		own_evi.rd_id = 0;
+		check("the bridge domain has no RD", selected(&f, level), 2);
+		own_evi.rd_id = 7;
+		check("it has one again", selected(&f, level), 0);
 		listnode_delete(tenants[0]->l2vnis, &own_bd);
 		listnode_add(tenants[1]->l2vnis, &own_bd);
 		check("the host is another tenant's", selected(&f, level), 2);
