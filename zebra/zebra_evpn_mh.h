@@ -454,6 +454,11 @@ extern bool zebra_evpn_df_words_ahead(void);
  */
 extern void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es,
 				     struct zebra_tc_vlans *answers, struct zebra_tc_vlans *evis);
+/*
+ * The session of bgpd that said each word for the EVIs of the segment and each ES route of
+ * its peers. 0: there is none, or more than one.
+ */
+extern uint32_t zebra_evpn_es_said_by(const struct zebra_evpn_es *es);
 /* Each VLAN of the port is closed both ways unless it is opened. No all-active segment asks. */
 extern bool zebra_evpn_es_dp_closed(const struct zebra_evpn_es *es);
 extern void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn);

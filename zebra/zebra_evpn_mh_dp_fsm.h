@@ -182,6 +182,8 @@ struct zevpn_dp_vlans {
 /* A segment of this node. */
 struct zevpn_dp_es {
 	esi_t esi;
+	/* the session of bgpd that said who forwards and who the peers are, 0: none, or several */
+	uint32_t session;
 	/* the interface that holds it */
 	ifindex_t port;
 	/* name and index of the interface are those of a record, of any kind */
