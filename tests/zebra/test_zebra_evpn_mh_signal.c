@@ -31,6 +31,8 @@ enum fault {
 	FAULT_UP_AGAIN_WHEN_SILENT,
 	FAULT_DOWN_FOR_GOOD,
 	FAULT_FOUND_IS_FORGOTTEN,
+	FAULT_NOT_KNOWN_IS_NO,
+	FAULT_NOT_KNOWN_IS_YES,
 	/* on the links */
 	FAULT_A_NEW_MEMBER_IS_NOT_TOLD,
 	FAULT_JUDGED_BEFORE_THE_SIGN,
@@ -50,7 +52,14 @@ static struct zevpn_signal_wish step(struct zevpn_signal *signal, struct zevpn_s
 	if (fault == FAULT_SIGN_WHERE_VLANS_ARE_SHARED)
 		facts.whole_here = true;
 	if (fault == FAULT_THE_OTHERS_ARE_NOT_ASKED)
-		facts.whole_there = true;
+		facts.there = ZEVPN_SIGNAL_THERE_WHOLE;
+	if (fault == FAULT_NOT_KNOWN_IS_NO &&
+	    (facts.there == ZEVPN_SIGNAL_THERE_UNKNOWN || !facts.all_closed))
+		facts.there = ZEVPN_SIGNAL_THERE_SHARED;
+	if (fault == FAULT_NOT_KNOWN_IS_YES && facts.there == ZEVPN_SIGNAL_THERE_UNKNOWN)
+		facts.there = ZEVPN_SIGNAL_THERE_WHOLE;
+	if (fault == FAULT_NOT_KNOWN_IS_YES)
+		facts.all_closed = true;
 	if (fault == FAULT_SILENCE_IS_NOT_NOTICED)
 		facts.partner = true;
 	if (fault == FAULT_SILENCE_OF_A_LINK_THAT_IS_DOWN)
@@ -153,7 +162,9 @@ static void say(const char *what)
 enum {
 	WHOLE_HERE,
 	WHOLE_THERE,
+	THERE_KNOWN,
 	ANY_OPEN,
+	VLANS_SEEN,
 	LACP,
 	LINK,
 	PARTNER,
@@ -168,8 +179,18 @@ enum {
 };
 
 static const char *const alone_names[ALONE_ACTS] = {
-	"whole port here", "whole port there", "a VLAN is open",  "LACP",	"link",
-	"partner",	   "a second",	       "the time is due", "found held", "found free",
+	"whole port here",
+	"whole port there",
+	"the others are heard",
+	"a VLAN is open",
+	"the VLANs are seen",
+	"LACP",
+	"link",
+	"partner",
+	"a second",
+	"the time is due",
+	"found held",
+	"found free",
 };
 
 struct alone {
@@ -180,14 +201,26 @@ struct alone {
 	bool facts[FACTS];
 	/* the links have a reason to be down that outlasts who answers */
 	bool given_up;
+	/* what the host was told last */
+	bool sign;
+	/* a hold was found, and nothing was heard yet that ends it */
+	bool held;
 };
+
+static enum zevpn_signal_there there_of(bool known, bool whole)
+{
+	if (!known)
+		return ZEVPN_SIGNAL_THERE_UNKNOWN;
+	return whole ? ZEVPN_SIGNAL_THERE_WHOLE : ZEVPN_SIGNAL_THERE_SHARED;
+}
 
 static struct zevpn_signal_facts facts_of(const bool *f)
 {
 	return (struct zevpn_signal_facts){
 		.whole_here = f[WHOLE_HERE],
-		.whole_there = f[WHOLE_THERE],
+		.there = there_of(f[THERE_KNOWN], f[WHOLE_THERE]),
 		.any_open = f[ANY_OPEN],
+		.all_closed = f[VLANS_SEEN] && !f[ANY_OPEN],
 		.lacp = f[LACP],
 		.link = f[LINK],
 		.partner = f[PARTNER],
@@ -198,11 +231,20 @@ static struct zevpn_signal_facts facts_of(const bool *f)
 static void alone_step(struct alone *a)
 {
 	const bool *f = a->facts;
-	const bool whole = f[WHOLE_HERE] && f[WHOLE_THERE], sign = whole && !f[ANY_OPEN];
+	/* the nodes share the VLANs, as far as anybody can say */
+	const bool shared = !f[WHOLE_HERE] || (f[THERE_KNOWN] && !f[WHOLE_THERE]);
+	const bool all_known = f[THERE_KNOWN] && f[VLANS_SEEN];
+	const bool sign = !shared && !f[ANY_OPEN] && (all_known || a->sign);
 	struct zevpn_signal_wish wish = step(&a->signal, facts_of(f), now);
 	bool waits;
 
-	if (!sign || !f[LACP])
+	if (shared || f[ANY_OPEN])
+		a->held = false;
+	if (a->held && !wish.down)
+		say("a link that was held is set up before anybody knows why");
+	a->sign = sign;
+
+	if (!sign)
 		a->given_up = false;
 	waits = sign && f[LACP] && !a->given_up && f[LINK] && !f[PARTNER];
 	if (!waits)
@@ -219,7 +261,7 @@ static void alone_step(struct alone *a)
 		say("a sign though the port is in use");
 	if (sign && !wish.out_of_sync && !wish.down)
 		say("the port is closed and the host is not told");
-	if (wish.short_timeout != (whole && f[LACP]))
+	if (wish.short_timeout != (!shared && f[LACP]))
 		say("the short timeout is wrong");
 	if (wish.out_of_sync != (sign && f[LACP]))
 		say("out of sync is wrong");
@@ -245,7 +287,9 @@ static bool alone_act(struct alone *a, int act)
 	} else {
 		found(&a->signal, act == FOUND_HELD);
 		a->silent_from = 0;
-		a->given_up = act == FOUND_HELD;
+		a->given_up = a->sign = act == FOUND_HELD;
+		/* without LACP the links follow the sign, one that was given up lasts with it alone */
+		a->held = act == FOUND_HELD;
 	}
 	alone_step(a);
 	return true;
@@ -298,6 +342,10 @@ struct world {
 	int64_t look_at;
 	bool running, judged;
 	bool whole_here, whole_there, any_open, lacp, host_lacp;
+	/* the others are heard, and each VLAN was seen */
+	bool there_known, vlans_seen;
+	/* what the host is to be told: what is not known changes nothing */
+	bool sign;
 	/* for each segment's port, and for this one */
 	bool uplinks_down, uncovered;
 	/* what the members were told */
@@ -308,6 +356,8 @@ enum {
 	W_OPEN,
 	W_WHOLE_HERE,
 	W_WHOLE_THERE,
+	W_THERE_KNOWN,
+	W_VLANS_SEEN,
 	W_HOST_LACP,
 	W_UPLINKS,
 	W_UNCOVERED,
@@ -326,6 +376,8 @@ static const char *const world_names[WORLD_ACTS] = {
 	"a VLAN opens or closes",
 	"whole port here",
 	"whole port there",
+	"the others are heard or not",
+	"the VLANs are seen or not",
 	"the host speaks LACP or not",
 	"uplinks",
 	"filters",
@@ -346,7 +398,15 @@ static bool other_hold(const struct world *w)
 
 static bool sign_wanted(const struct world *w)
 {
-	return w->whole_here && w->whole_there && !w->any_open;
+	return w->sign;
+}
+
+static void sign_take(struct world *w)
+{
+	if (!w->whole_here || (w->there_known && !w->whole_there) || w->any_open)
+		w->sign = false;
+	else if (w->there_known && w->vlans_seen)
+		w->sign = true;
 }
 
 /* One event of a member, and all that follows from it at once */
@@ -429,8 +489,9 @@ static void look(struct world *w)
 {
 	const struct zevpn_signal_facts facts = {
 		.whole_here = w->whole_here,
-		.whole_there = w->whole_there,
+		.there = there_of(w->there_known, w->whole_there),
 		.any_open = w->any_open,
+		.all_closed = w->vlans_seen && !w->any_open,
 		.lacp = w->lacp,
 		.link = link_there(w),
 		.partner = w->host_lacp && link_there(w),
@@ -439,6 +500,7 @@ static void look(struct world *w)
 
 	if (!w->running || !w->judged)
 		return;
+	sign_take(w);
 	wish = step(&w->signal, facts, now);
 	w->look_at = wish.look_at;
 	if (sign_wanted(w) != (wish.out_of_sync || wish.down))
@@ -465,6 +527,7 @@ static void judged(struct world *w)
 	for (int i = 0; i < 2; i++)
 		held |= w->m[i].in && w->m[i].mark && !w->m[i].up;
 	found(&w->signal, held);
+	w->sign = held;
 	w->judged = true;
 	if (fault == FAULT_JUDGED_BEFORE_THE_SIGN)
 		for (int i = 0; i < 2; i++)
@@ -486,7 +549,7 @@ static void starts(struct world *w)
 
 static void ends(struct world *w)
 {
-	w->running = w->judged = false;
+	w->running = w->judged = w->sign = false;
 	w->told_down = w->told_uplinks = w->told_uncovered = false;
 	w->look_at = 0;
 	memset(&w->signal, 0, sizeof(w->signal));
@@ -570,6 +633,10 @@ static bool world_act(struct world *w, int act)
 		return toggle(w, &w->whole_here);
 	case W_WHOLE_THERE:
 		return toggle(w, &w->whole_there);
+	case W_THERE_KNOWN:
+		return toggle(w, &w->there_known);
+	case W_VLANS_SEEN:
+		return toggle(w, &w->vlans_seen);
 	case W_HOST_LACP:
 		return w->lacp && toggle(w, &w->host_lacp);
 	case W_UPLINKS:
@@ -683,6 +750,7 @@ static size_t walk_world(bool lacp)
 	memset(&w, 0, sizeof(w));
 	w.lacp = lacp;
 	w.running = w.judged = w.whole_there = w.any_open = true;
+	w.there_known = w.vlans_seen = true;
 	for (int i = 0; i < 2; i++)
 		w.m[i].in = w.m[i].up = w.m[i].free_up = true;
 	seen_add(&w, (struct step_to){});
@@ -705,16 +773,23 @@ static size_t walk_world(bool lacp)
 static bool by_hand(void)
 {
 	struct zevpn_signal_facts f = {
-		.whole_here = true, .whole_there = true, .lacp = true, .link = true, .partner = true
+		.whole_here = true,
+		.there = ZEVPN_SIGNAL_THERE_WHOLE,
+		.all_closed = true,
+		.lacp = true,
+		.link = true,
+		.partner = true,
 	};
 	struct zevpn_signal s = {};
 	struct zevpn_signal_wish w = step(&s, f, 1);
 	bool ok = w.out_of_sync && w.short_timeout && !w.down && !w.look_at;
 
 	f.any_open = true;
+	f.all_closed = false;
 	w = step(&s, f, 2);
 	ok &= !w.out_of_sync && w.short_timeout && !w.down;
 	f.any_open = f.partner = false;
+	f.all_closed = true;
 	w = step(&s, f, 1000);
 	ok &= w.out_of_sync && !w.down && w.look_at == 11000;
 	w = step(&s, f, 10999);
@@ -727,7 +802,18 @@ static bool by_hand(void)
 	ok &= w.down;
 	f.any_open = true;
 	w = step(&s, f, 11002);
-	return ok && !w.down && !w.out_of_sync;
+	ok &= !w.down && !w.out_of_sync;
+
+	/* a new zebra finds a hold. It has heard nobody, then it has seen no VLAN */
+	found(&s, true);
+	f.any_open = f.all_closed = false;
+	f.there = ZEVPN_SIGNAL_THERE_UNKNOWN;
+	ok &= step(&s, f, 20000).down;
+	f.there = ZEVPN_SIGNAL_THERE_WHOLE;
+	ok &= step(&s, f, 20001).down;
+	/* the operator does not want one node for the whole port any more */
+	f.whole_here = false;
+	return ok && !step(&s, f, 20002).down;
 }
 
 /* ---- */
@@ -755,6 +841,8 @@ static const struct {
 	[FAULT_UP_AGAIN_WHEN_SILENT] = { "a partner sets the links up", 1 },
 	[FAULT_DOWN_FOR_GOOD] = { "the links stay down when the node serves", 3 },
 	[FAULT_FOUND_IS_FORGOTTEN] = { "a new zebra forgets that the links were held", 1 },
+	[FAULT_NOT_KNOWN_IS_NO] = { "what is not known ends the sign", 3 },
+	[FAULT_NOT_KNOWN_IS_YES] = { "what is not known gives a sign", 1 },
 	[FAULT_A_NEW_MEMBER_IS_NOT_TOLD] = { "a link that joins is not told", 2 },
 	[FAULT_JUDGED_BEFORE_THE_SIGN] = { "a new zebra sets a link up before the sign", 2 },
 };

@@ -37,13 +37,24 @@ extern "C" {
 /* so long nobody answers on a link that is up before it goes down */
 #define ZEVPN_SIGNAL_SILENT 10000
 
+/* What the other nodes of the segment say of the port */
+enum zevpn_signal_there {
+	/* their words are not there yet */
+	ZEVPN_SIGNAL_THERE_UNKNOWN,
+	/* one node serves the whole port, or there is no other node */
+	ZEVPN_SIGNAL_THERE_WHOLE,
+	/* one of them does not know that, so the nodes share the VLANs */
+	ZEVPN_SIGNAL_THERE_SHARED,
+};
+
 struct zevpn_signal_facts {
 	/* one node is to serve the whole port, by the configuration here */
 	bool whole_here;
-	/* and by the word of each other node that is known */
-	bool whole_there;
-	/* a VLAN of the port is to be open here, or was not seen closed yet */
+	enum zevpn_signal_there there;
+	/* a VLAN of the port is to be open here */
 	bool any_open;
+	/* each VLAN of the port was seen closed */
+	bool all_closed;
 	/* the port is a bond that speaks LACP */
 	bool lacp;
 	/* one of its links is up */
@@ -54,6 +65,11 @@ struct zevpn_signal_facts {
 
 /* All zeros at first: the segment came to the port */
 struct zevpn_signal {
+	/*
+	 * The host is told to use another node. What is not known changes nothing: a word
+	 * that is not there yet, a VLAN that was not seen
+	 */
+	bool given;
 	/* LACP is given up: the links are down until the node serves the port */
 	bool down;
 	/* since when nobody answers, 0: somebody does, or nobody was asked */
@@ -78,7 +94,8 @@ struct zevpn_signal_wish {
 /*
  * zebra starts, and before any other step. held: a member is down by a hold of the
  * zebra before. Whose hold that was it does not say, and nobody can answer on such a
- * link. So the links stay down until the node serves.
+ * link. So it counts as the sign, and the links stay down until the port is known to
+ * need none: the node serves, the others share the VLANs, or the configuration says so.
  */
 extern void zevpn_signal_found(struct zevpn_signal *signal, bool held);
 

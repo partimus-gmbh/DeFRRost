@@ -26,6 +26,8 @@ CASES = [
     "fault: a partner sets the links up",
     "fault: the links stay down when the node serves",
     "fault: a new zebra forgets that the links were held",
+    "fault: what is not known ends the sign",
+    "fault: what is not known gives a sign",
     "fault: a link that joins is not told",
     "fault: a new zebra sets a link up before the sign",
 ]

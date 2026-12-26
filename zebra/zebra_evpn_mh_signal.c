@@ -11,7 +11,7 @@
 
 void zevpn_signal_found(struct zevpn_signal *signal, bool held)
 {
-	*signal = (struct zevpn_signal){ .down = held };
+	*signal = (struct zevpn_signal){ .given = held, .down = held };
 }
 
 /* Nobody answers. Returns when that is long enough, 0: it is, or somebody does */
@@ -36,15 +36,19 @@ static int64_t signal_listen(struct zevpn_signal *signal, const struct zevpn_sig
 struct zevpn_signal_wish zevpn_signal_step(struct zevpn_signal *signal,
 					   const struct zevpn_signal_facts *facts, int64_t now)
 {
-	bool whole = facts->whole_here && facts->whole_there;
-	struct zevpn_signal_wish wish = { .short_timeout = whole && facts->lacp };
+	const bool shared = !facts->whole_here || facts->there == ZEVPN_SIGNAL_THERE_SHARED;
+	struct zevpn_signal_wish wish = { .short_timeout = !shared && facts->lacp };
 
-	if (!whole || facts->any_open) {
+	if (shared || facts->any_open)
+		signal->given = false;
+	else if (facts->there == ZEVPN_SIGNAL_THERE_WHOLE && facts->all_closed)
+		signal->given = true;
+	if (!signal->given) {
 		*signal = (struct zevpn_signal){};
 		return wish;
 	}
 	if (!facts->lacp) {
-		*signal = (struct zevpn_signal){};
+		signal->silent_since = 0;
 		wish.down = true;
 		return wish;
 	}
