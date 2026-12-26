@@ -2945,6 +2945,7 @@ tests_bgpd_test_bgp_evpn_es_no_role_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_evpn_es_no_role_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_es_no_role_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_es_no_role_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_evpn_es_answer_local \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	# end

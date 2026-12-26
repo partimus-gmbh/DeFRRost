@@ -93,6 +93,22 @@ void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
 {
 }
 
+/* What was answered whether the segment is local, since the last message began */
+static unsigned int answered, answered_otherwise;
+static bool last_answer;
+
+bool __real_bgp_evpn_es_answer_local(bool known, bool local, bool bypass, bool closed);
+bool __wrap_bgp_evpn_es_answer_local(bool known, bool local, bool bypass, bool closed);
+bool __wrap_bgp_evpn_es_answer_local(bool known, bool local, bool bypass, bool closed)
+{
+	const bool answer = __real_bgp_evpn_es_answer_local(known, local, bypass, closed);
+
+	answered_otherwise += answered && answer != last_answer;
+	answered++;
+	last_answer = answer;
+	return answer;
+}
+
 static void check(const char *name, bool ok)
 {
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
@@ -186,6 +202,8 @@ static void evpn_off(enum off off, bool default_bgp)
 }
 
 static esi_t esi;
+/* what zebra says of the lock of its port */
+static bool port_locked;
 
 /* One message of zebra about the segment in vrf_id, an ADD with all it has of it. */
 static void zebra_says_in(vrf_id_t vrf_id, const struct segment *seg)
@@ -202,8 +220,8 @@ static void zebra_says_in(vrf_id_t vrf_id, const struct segment *seg)
 		stream_putc(s, seg->up);
 		stream_putc(s, seg->bypass);
 		stream_putq(s, 1);
-		/* not locked, and the newest number */
-		stream_putc(s, 0);
+		/* and the newest number */
+		stream_putc(s, port_locked);
 		stream_putq(s, 1);
 	}
 	bgp_zclient->handlers[cmd](cmd, bgp_zclient, stream_get_endp(s), vrf_id);
@@ -642,6 +660,42 @@ static void segment_outlives_its_instance(void)
 	}
 }
 
+/*
+ * One message says all of the segment: who is asked while it is taken hears what it says,
+ * and nothing of what was before. The port is locked or not, in bypass or not, up or not,
+ * in a segment that bgpd has and in one that it does not have.
+ */
+static void message_is_taken_whole(void)
+{
+	enum { LOCKED = 1, BYPASS = 2, DOWN = 4, ALL = 8 };
+	unsigned int wrong = 0;
+
+	evpn_on(false);
+	/* was: ALL is a segment that bgpd does not have */
+	for (unsigned int was = 0; was <= ALL; was++)
+		for (unsigned int is = 0; is < ALL; is++) {
+			if (was < ALL) {
+				port_locked = was & LOCKED;
+				zebra_says(&(struct segment){ .there = true,
+							      .up = !(was & DOWN),
+							      .bypass = was & BYPASS });
+			}
+			answered = answered_otherwise = 0;
+			port_locked = is & LOCKED;
+			zebra_says(&(struct segment){
+				.there = true, .up = !(is & DOWN), .bypass = is & BYPASS });
+			given("somebody asked", answered);
+			if (answered_otherwise || last_answer != !(is & (LOCKED | BYPASS))) {
+				printf("from %u to %u: %u answers, %u times another one\n", was,
+				       is, answered, answered_otherwise);
+				wrong++;
+			}
+			port_locked = false;
+			zebra_says(&(struct segment){});
+		}
+	check("a message about a segment is taken whole before anybody is asked", !wrong);
+}
+
 int main(int argc, char **argv)
 {
 	model_process_startup();
@@ -663,6 +717,7 @@ int main(int argc, char **argv)
 	segment_outlives_its_instance();
 
 	/* bgpd ends with a segment in an instance that lost the EVPN role */
+	message_is_taken_whole();
 	underlay_moves();
 	printf("end.\n");
 	bm->terminating = true;
