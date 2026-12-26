@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What isisd keeps of the route-map of a redistribution: the walk of an area
+ * and level writes into the entry made for them. The route that isisd holds
+ * for all areas stays as zebra gave it, and a route that the map denies is
+ * not in the area, whatever the walk set before the deny.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "linklist.h"
+#include "memory.h"
+#include "printfrr.h"
+#include "qobj.h"
+#include "srcdest_table.h"
+#include "zclient.h"
+
+#include "isisd/isisd.h"
+#include "isisd/isis_redist.h"
+#include "isisd/isis_routemap.h"
+
+#include "tests/isisd/test_common.h"
+#include "tests/lib/routemap_object.h"
+
+#define ROUTE_METRIC  10
+#define ROUTE_TAG     5
+#define REDIST_METRIC 20
+#define PREFIX	      "10.150.0.0/24"
+
+static int failed;
+
+static void check(const char *what, bool ok)
+{
+	printf("%s: %s\n", what, ok ? "OK" : "failed!");
+	if (!ok)
+		failed++;
+}
+
+/* The entry of the prefix in a table of external routes, NULL for none. */
+static struct isis_ext_info *entry_of(struct route_table *table)
+{
+	struct route_node *rn;
+	struct prefix p;
+
+	assert(str2prefix(PREFIX, &p));
+	rn = srcdest_rnode_lookup(table, &p, NULL);
+	if (!rn)
+		return NULL;
+	route_unlock_node(rn);
+	return rn->info;
+}
+
+/* What the map leaves in the area. The route in isis is checked beside it. */
+static struct isis_ext_info *redistributed(struct isis_area *area, struct isis_redist *redist,
+					   const struct object_set *sets, enum object_end end)
+{
+	const struct isis_ext_info *info;
+	struct prefix p;
+
+	assert(str2prefix(PREFIX, &p));
+	redist->map = object_map(sets, end);
+	isis_redist_add(area->isis, ZEBRA_ROUTE_STATIC, &p, NULL, 1, ROUTE_METRIC, ROUTE_TAG, 0);
+	info = entry_of(area->isis->ext_info[0]);
+	if (!info || info->metric != ROUTE_METRIC || info->tag != ROUTE_TAG ||
+	    info->distance != 1) {
+		printf("   the route of all areas changed\n");
+		failed++;
+	}
+	return entry_of(area->ext_reach[0][0]);
+}
+
+static bool has(const struct isis_ext_info *info, uint32_t metric)
+{
+	if (info && info->metric == metric && info->tag == ROUTE_TAG)
+		return true;
+	printf("   metric %u, expected %u\n", info ? info->metric : 0, metric);
+	return false;
+}
+
+int main(int argc, char **argv)
+{
+	static const struct object_set sets[] = { { "metric", "100" }, {} };
+	static const struct object_set none[] = { {} };
+	static struct isis_redist redist = { .redist = 1, .metric = REDIST_METRIC };
+	static struct isis_area area;
+	static struct isis isis;
+	char what[128];
+
+	qobj_init();
+	cmd_init(0);
+	isis_master_init(NULL);
+	isis_route_map_init();
+
+	isis_area_list_init(&isis.area_list);
+	isis.ext_info[0] = srcdest_table_init();
+	area.isis = &isis;
+	area.ext_reach[0][0] = srcdest_table_init();
+	area.redist_settings[0][ZEBRA_ROUTE_STATIC][0] = list_new();
+	isis_area_list_add_tail(&isis.area_list, &area);
+	redist.map_name = XSTRDUP(MTYPE_TMP, OBJECT_MAP);
+	listnode_add(area.redist_settings[0][ZEBRA_ROUTE_STATIC][0], &redist);
+
+	check("an accept gives the area what the map sets",
+	      has(redistributed(&area, &redist, sets, OBJECT_ACCEPT), 100));
+	check("a map without a set gives the area the metric of the redistribution",
+	      has(redistributed(&area, &redist, none, OBJECT_ACCEPT), REDIST_METRIC));
+	for (int end = OBJECT_LATER_DENY; end < OBJECT_ENDS; end++) {
+		snprintfrr(what, sizeof(what), "%s takes the route away", object_end_names[end]);
+		check(what, redistributed(&area, &redist, sets, OBJECT_ACCEPT) &&
+				    !redistributed(&area, &redist, sets, end));
+		snprintfrr(what, sizeof(what), "%s leaves nothing for the next accept",
+			   object_end_names[end]);
+		check(what, has(redistributed(&area, &redist, none, OBJECT_ACCEPT), REDIST_METRIC));
+	}
+	return failed ? 1 : 0;
+}

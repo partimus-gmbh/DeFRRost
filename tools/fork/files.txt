@@ -547,6 +547,7 @@ tests/helpers/c/root_list_module.h
 tests/isisd/test_isis_cfg_hold.c
 tests/isisd/test_isis_pdu_counter.c
 tests/isisd/test_isis_routemap_clauses.c
+tests/isisd/test_isis_routemap_object.c
 tests/isisd/test_isis_te.c
 tests/isisd/test_isis_tilfa_max_metric.c
 tests/ldpd/test_ldp_label_message.c
@@ -572,6 +573,7 @@ tests/lib/northbound/test_runtime_check.c
 tests/lib/northbound/test_validate_on.c
 tests/lib/northbound/test_yang_xpathf.c
 tests/lib/routemap_family.h
+tests/lib/routemap_object.h
 tests/lib/test_buffer_octets.c
 tests/lib/test_config_load.c
 tests/lib/test_event_execute_threads.c
@@ -643,6 +645,7 @@ tests/mgmtd/test_mgmt_owner.c
 tests/mgmtd/test_mgmt_stage.c
 tests/mgmtd/test_mgmt_stage_table.c
 tests/ospf6d/test_lsa_type.c
+tests/ospf6d/test_ospf6_routemap_object.c
 tests/ospfd/test_ospf_routemap_metric.c
 tests/ospfd/test_ospf_summary_lsid.c
 tests/ospfd/test_ospf_te.c
