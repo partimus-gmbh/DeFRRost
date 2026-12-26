@@ -870,6 +870,8 @@ static void bgp_path_nht_look(struct bgp_path_info *pi, struct bgp_path_nht_fact
 		if (facts->table == BGP_PNHT_TABLE_EVPN_OTHER ||
 		    facts->table == BGP_PNHT_TABLE_OTHER)
 			return;
+		if (table->safi == SAFI_EVPN)
+			key->bgp = evpn_path_underlay_vrf(pi);
 		facts->client = bgp_nht_peer_is_client(sender, table->afi, table->safi);
 		facts->single_hop = bgp_path_needs_connected(sender, table->safi);
 		break;

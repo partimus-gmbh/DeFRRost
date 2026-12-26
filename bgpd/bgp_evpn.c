@@ -875,6 +875,11 @@ static void derive_rd_rt_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_evpn_derive_auto_rt_export(bgp, vpn);
 }
 
+struct bgp *evpn_path_underlay_vrf(const struct bgp_path_info *path)
+{
+	return path->peer->bgp;
+}
+
 bool bgp_path_evpn_gateway(const struct bgp_path_info *pi, struct bgp_evpn_gateway *gateway)
 {
 	const struct bgp_path_info_extra_vrfleak *copy;

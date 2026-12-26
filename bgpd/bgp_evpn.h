@@ -187,6 +187,12 @@ struct bgp_evpn_gateway {
  */
 extern bool bgp_path_evpn_gateway(const struct bgp_path_info *pi, struct bgp_evpn_gateway *gateway);
 
+/*
+ * The instance in which the VTEP of a path of the EVPN table is reached and tracked,
+ * that of the neighbor that sent it: the underlay, never the tenant.
+ */
+extern struct bgp *evpn_path_underlay_vrf(const struct bgp_path_info *path);
+
 #define IS_PATH_IMPORTED_FROM_EVPN_TABLE(pi)                                                      \
 	(pi->sub_type == BGP_ROUTE_IMPORTED && is_route_parent_evpn(pi))
 

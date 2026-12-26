@@ -1753,6 +1753,24 @@ static void own_site_cases(void)
  * The L3VNI's message comes again. Nothing that zebra has of RED names the SVI,
  * so with another number of it nothing goes out again.
  */
+static void underlay_cases(const char *underlay)
+{
+	const struct route r = { &usable[0], 222 };
+	struct bgp_path_info own = { .peer = base->peer_self };
+	char name[96];
+
+	receive(&r);
+	own.net = received(&r)->net;
+	snprintfrr(name, sizeof(name), "%s: the VTEP of a received route is reached there",
+		   underlay);
+	check(name, evpn_path_underlay_vrf(received(&r)) == base);
+	snprintfrr(name, sizeof(name), "%s: a route of this node is of the same underlay",
+		   underlay);
+	check(name, evpn_path_underlay_vrf(&own) == base);
+	withdraw(&r);
+	drain_all();
+}
+
 static void svi_number_cases(void)
 {
 	struct form f = usable[0], kept = usable[0];
@@ -2754,6 +2772,7 @@ int main(int argc, char **argv)
 	segment_event_cases();
 	svi_number_cases();
 	own_site_cases();
+	underlay_cases("underlay default");
 
 	stop();
 	start(&shared);
@@ -2762,6 +2781,7 @@ int main(int argc, char **argv)
 	vrf_enable(vrf_get(UNDER_ID, "UNDER"));
 	start(&under);
 	no_default_instance_cases();
+	underlay_cases("underlay UNDER");
 	stop();
 	vrf_end("UNDER");
 	printf("end.\n");

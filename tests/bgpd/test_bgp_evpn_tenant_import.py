@@ -290,6 +290,12 @@ for case in (
     "its segment is not local again:",
 ):
     TestBgpEvpnTenantImport.okfail(case)
+UNDERLAY = (
+    "the VTEP of a received route is reached there",
+    "a route of this node is of the same underlay",
+)
+for case in UNDERLAY:
+    TestBgpEvpnTenantImport.okfail("underlay default: %s:" % case)
 for case in (
     "the default VRF a tenant: the copy in the bridge domain has no group:",
     "the default VRF a tenant, the groups off: nothing waits in the bridge domain:",
@@ -302,4 +308,6 @@ for family in FAMILIES:
         "nor when the tenant asks again",
     ):
         TestBgpEvpnTenantImport.okfail("no default instance, %s: %s:" % (family, case))
+for case in UNDERLAY:
+    TestBgpEvpnTenantImport.okfail("underlay UNDER: %s:" % case)
 TestBgpEvpnTenantImport.onesimple("end.")
