@@ -391,19 +391,28 @@ bool zevpn_dp_was_closed(const struct zevpn_dp_evidence *evidence, ifindex_t ifi
 	return dev && dev->old_closed;
 }
 
+/* The device has a row that only a port has whose VLANs are closed. */
+static bool look_closes(const struct zebra_tc_look *look)
+{
+	bool closes = look_has_vlans(look, ZEBRA_TC_VLANS_IN) ||
+		      look_has_vlans(look, ZEBRA_TC_VLANS_OUT);
+
+	for (unsigned int i = 0; i < darr_len(look->own); i++)
+		closes |= row_closes(look->own[i].id.row);
+	return closes;
+}
+
 static void evidence_look(struct zevpn_dp_evidence_dev *dev, const struct zebra_tc_look *look,
 			  bool bridge)
 {
+	const bool closes = look_closes(look);
 	bool drop = false, bias_drop = false;
-	bool closes = look_has_vlans(look, ZEBRA_TC_VLANS_IN) ||
-		      look_has_vlans(look, ZEBRA_TC_VLANS_OUT);
 
 	can_nothing(dev);
 	for (unsigned int i = 0; i < darr_len(look->own); i++) {
 		const struct zebra_tc_seen *own = &look->own[i];
 
 		can_seen(dev, own, bridge);
-		closes |= row_closes(own->id.row);
 		if ((own->id.row == ZEBRA_TC_ROW_NON_DF_DROP ||
 		     own->id.row == ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP) &&
 		    seen_of_row(own))
@@ -3663,6 +3672,31 @@ void zevpn_dp_picture_verdict(struct zevpn_dp_verdict *verdict,
 	verdict->state = verdict->reason_count ? zevpn_dp_reason_state(verdict->reasons[0].kind)
 					       : ZEVPN_DP_ENFORCED;
 	judge_fini(&j);
+}
+
+bool zevpn_dp_shut(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t now)
+{
+	const struct zebra_tc_look *look = pass_look(view->pass, ifindex);
+	const struct zevpn_dp_es *es = NULL;
+	struct zevpn_dp_verdict verdict;
+
+	for (unsigned int i = 0; i < view->facts->es_count && !es; i++)
+		if (view->facts->ess[i].port == ifindex)
+			es = &view->facts->ess[i];
+	if (es && es->changes != es->changes_began)
+		return false;
+	if (es && es->closed) {
+		if (es->vlans.whole_open || !zebra_tc_vlans_none(&es->vlans.answers))
+			return false;
+		zevpn_dp_verdict(&verdict, view, es, now);
+		return verdict.state == ZEVPN_DP_ENFORCED;
+	}
+	/* the pass asks each device that can have a filter, once the qdiscs are read */
+	if (!view->pass->ended || view->evidence->qdiscs != ZEVPN_DP_QDISCS_READ)
+		return false;
+	if (!look)
+		return !zevpn_dp_evidence_find(view->evidence, ifindex);
+	return look_good(look) && !look_closes(look);
 }
 
 void zevpn_dp_lasting_over(struct zevpn_dp_lasting *lasting)

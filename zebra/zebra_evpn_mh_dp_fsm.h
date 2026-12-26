@@ -957,6 +957,13 @@ extern void zevpn_dp_picture_verdict(struct zevpn_dp_verdict *verdict,
 				     const struct zevpn_dp_es *es);
 extern void zevpn_dp_picture_fini(struct zevpn_dp_picture *picture);
 
+/*
+ * A port whose VLANs are closed unless they are opened: the last pass saw in the kernel
+ * that each is closed, and none is to be opened. Any other device: the pass saw no row
+ * of such a port there. False as long as nobody can say.
+ */
+extern bool zevpn_dp_shut(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t now);
+
 extern enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind);
 
 /* The devices of the segment that its verdict is about, a darr the caller frees. */

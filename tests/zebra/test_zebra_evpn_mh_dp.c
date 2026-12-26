@@ -4112,6 +4112,97 @@ static void verdict_of(struct zevpn_dp_verdict *verdict, const struct scene *s)
 	darr_free(v.evidence.devs);
 }
 
+/* ---- no VLAN is open at a port ---- */
+
+/* The scene, which goes with it. */
+static bool shut_is(struct scene *s, ifindex_t ifindex, bool want)
+{
+	struct seen_by v;
+	bool shut;
+
+	scene_enter(s);
+	view_make(&v, s);
+	/* a pass that has not ended */
+	if (s->loop.phase == ZEVPN_DP_LOOKING)
+		v.pass = (struct zevpn_dp_pass){};
+	shut = zevpn_dp_shut(&v.view, ifindex, s->now);
+	darr_free(v.evidence.devs);
+	scene_fini(s);
+	return shut == want;
+}
+
+/* All VLANs of the port are to be closed, and have the rows for it. */
+static struct scene scene_shut(void)
+{
+	struct scene s = scene_bare();
+
+	close_port(&s);
+	memset(&s.es.vlans.answers, 0, sizeof(s.es.vlans.answers));
+	show_closed(&s);
+	return s;
+}
+
+static bool port_shut(void)
+{
+	struct scene s = scene_shut();
+	bool ok = shut_is(&s, PORT, true);
+
+	s = scene_shut();
+	s.es.vlans.answers = vids(10, 10, 10);
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_shut();
+	s.es.vlans.whole_open = true;
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_shut();
+	show_open(&s, 10);
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_shut();
+	s.es.changes = s.es.changes_began + 1;
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_shut();
+	look_of(&s, PORT)->error = EIO;
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_bare();
+	close_port(&s);
+	memset(&s.es.vlans.answers, 0, sizeof(s.es.vlans.answers));
+	return shut_is(&s, PORT, false) && ok;
+}
+
+/* A port that was closed and whose segment is all-active now, or that has none. */
+static bool port_left(void)
+{
+	struct scene s = scene_right();
+	bool ok = shut_is(&s, PORT, true);
+
+	s = scene_right();
+	show_closed(&s);
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_right();
+	show_open(&s, 10);
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_right();
+	s.es.changes = s.es.changes_began + 1;
+	ok = shut_is(&s, PORT, false) && ok;
+
+	s = scene_right();
+	ok = shut_is(&s, ACC, true) && ok;
+	s = scene_right();
+	show_accept(&s, ACC, ZEBRA_TC_VLANS_IN, 10);
+	ok = shut_is(&s, ACC, false) && ok;
+	s = scene_right();
+	look_of(&s, ACC)->error = EIO;
+	ok = shut_is(&s, ACC, false) && ok;
+	s = scene_right();
+	s.evidence.qdiscs = ZEVPN_DP_QDISCS_FAILED;
+	ok = shut_is(&s, ACC, false) && ok;
+	s = scene_right();
+	s.loop.phase = ZEVPN_DP_LOOKING;
+	ok = shut_is(&s, ACC, false) && ok;
+	/* no pass asks a device that can have no filter */
+	s = scene_right();
+	return shut_is(&s, ACC + 100, true) && ok;
+}
+
 /* The scene, which goes with it, is told as want. */
 static bool told_as(struct scene *s, const char *want)
 {
@@ -5262,6 +5353,8 @@ int main(void)
 	check("verdict: changed and back", told_changed());
 	check("verdict: a write that was refused", told_refused());
 	check("verdict: every set of reasons, in their order", told_in_order());
+	check("shut: a port whose VLANs are closed, all of them", port_shut());
+	check("shut: a port that was closed before, none of its rows", port_left());
 	printf("%lu inputs, %lu steps, %lu evidence events, %lu index passes, %lu loop events\n",
 	       inputs, steps, evidences, index_passes, orders);
 
