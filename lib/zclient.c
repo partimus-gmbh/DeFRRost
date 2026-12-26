@@ -28,6 +28,7 @@
 #include "srte.h"
 #include "printfrr.h"
 #include "srv6.h"
+#include "darr.h"
 
 DEFINE_MTYPE_STATIC(LIB, ZCLIENT, "Zclient");
 DEFINE_MTYPE_STATIC(LIB, REDIST_INST, "Redistribution instance IDs");
@@ -69,6 +70,12 @@ socklen_t zclient_addr_len;
 
 /* This file local debug flag. */
 static int zclient_debug;
+
+/*
+ * The process's session with zebra, its main one, by number. Each VRF, interface and
+ * address has the number of the session that told it last, see zapi_told_ends().
+ */
+static uint32_t zapi_session = ZAPI_SESSION_NONE;
 
 /* Allocate zclient structure. */
 struct zclient *zclient_new(struct event_loop *master,
@@ -1062,6 +1069,8 @@ int zclient_start(struct zclient *zclient)
 
 	/* Clear fail count. */
 	zclient->fail = 0;
+	if (!zclient->auxiliary)
+		zapi_session = zapi_session_next(zapi_session);
 	if (zclient_debug)
 		zlog_debug("zclient connect success with socket [%d]",
 			   zclient->sock);
@@ -3331,6 +3340,134 @@ stream_failure:
  * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
  */
 
+/*
+ * The daemon takes an address back as if zebra had said so: its handler reads the
+ * message from the buffer of the session, which has the message at hand and gets it
+ * back.
+ */
+static void zclient_address_ends(struct zclient *zclient, const struct connected *ifc)
+{
+	const uint16_t cmd = ZEBRA_INTERFACE_ADDRESS_DELETE;
+	const struct interface *ifp = ifc->ifp;
+	const struct prefix *p = ifc->address;
+	struct stream *at_hand = zclient->ibuf, *s;
+
+	if (cmd >= zclient->n_handlers || !zclient->handlers[cmd])
+		return;
+
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	stream_putl(s, ifp->ifindex);
+	stream_putc(s, ifc->flags);
+	stream_putc(s, p->family);
+	stream_put(s, &p->u.prefix, prefix_blen(p));
+	stream_putc(s, p->prefixlen);
+	stream_put(s, ifc->destination ? &ifc->destination->u.prefix : NULL, prefix_blen(p));
+
+	zclient->ibuf = s;
+	zclient->handlers[cmd](cmd, zclient, stream_get_endp(s), ifp->vrf->vrf_id);
+	zclient->ibuf = at_hand;
+	stream_free(s);
+}
+
+/* The addresses of the interface that end at the event. */
+static void zclient_addresses_end(struct zclient *zclient, struct interface *ifp,
+				  enum zapi_told_event event)
+{
+	struct prefix *over = NULL;
+	const struct prefix *p;
+	struct connected *ifc;
+
+	frr_each (if_connected, ifp->connected, ifc)
+		if (zapi_told_ends(event, ifc->zapi_session, zapi_session))
+			*darr_append(over) = *ifc->address;
+
+	darr_foreach_p (over, p) {
+		ifc = connected_lookup_prefix_exact(ifp, p);
+		if (ifc)
+			zclient_address_ends(zclient, ifc);
+	}
+	darr_free(over);
+}
+
+/* An interface ends, in the order zebra ends one: its addresses, down, gone. */
+static void zclient_interface_ends(struct zclient *zclient, struct interface *ifp)
+{
+	zclient_addresses_end(zclient, ifp, ZAPI_TOLD_OTHER);
+	if (if_is_operative(ifp))
+		if_down_via_zapi(ifp);
+	if_destroy_via_zapi(ifp);
+}
+
+/* The interfaces of the VRF that end at the event. Returns their number. */
+static unsigned int zclient_interfaces_end(struct zclient *zclient, struct vrf *vrf,
+					   enum zapi_told_event event)
+{
+	ifindex_t *over = NULL;
+	const ifindex_t *ifindex;
+	struct interface *ifp;
+	unsigned int n;
+
+	FOR_ALL_INTERFACES (vrf, ifp)
+		if (zapi_told_ends(event, ifp->zapi_session, zapi_session))
+			*darr_append(over) = ifp->ifindex;
+
+	darr_foreach_p (over, ifindex) {
+		ifp = if_lookup_by_index(*ifindex, vrf->vrf_id);
+		if (ifp)
+			zclient_interface_ends(zclient, ifp);
+	}
+	n = darr_len(over);
+	darr_free(over);
+	return n;
+}
+
+/* A VRF ends. What a client still has in it can only be of an earlier zebra. */
+static void zclient_vrf_ends(struct zclient *zclient, struct vrf *vrf)
+{
+	zclient_interfaces_end(zclient, vrf, ZAPI_TOLD_OTHER);
+	vrf->zapi_session = ZAPI_SESSION_NONE;
+	vrf_delete(vrf);
+}
+
+/* zebra has named all its VRFs. */
+static int zclient_vrf_inventory_done(ZAPI_CALLBACK_ARGS)
+{
+	vrf_id_t *over = NULL;
+	const vrf_id_t *id;
+	struct vrf *vrf;
+
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id)
+		if (zapi_told_ends(ZAPI_TOLD_ALL, vrf->zapi_session, zapi_session))
+			*darr_append(over) = vrf->vrf_id;
+
+	if (over)
+		zlog_info("%u VRFs went while zebra was away", darr_len(over));
+	darr_foreach_p (over, id) {
+		vrf = vrf_lookup_by_id(*id);
+		if (vrf)
+			zclient_vrf_ends(zclient, vrf);
+	}
+	darr_free(over);
+	return 0;
+}
+
+/* zebra has named the interfaces of all VRFs, and their addresses. */
+static int zclient_interface_inventory_done(ZAPI_CALLBACK_ARGS)
+{
+	struct interface *ifp;
+	struct vrf *vrf;
+	unsigned int n = 0;
+
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
+		n += zclient_interfaces_end(zclient, vrf, ZAPI_TOLD_ALL);
+		FOR_ALL_INTERFACES (vrf, ifp)
+			zclient_addresses_end(zclient, ifp, ZAPI_TOLD_ALL);
+	}
+	if (n)
+		zlog_info("%u interfaces went while zebra was away", n);
+	return 0;
+}
+
 static int zclient_vrf_add(ZAPI_CALLBACK_ARGS)
 {
 	struct vrf *vrf;
@@ -3352,6 +3489,8 @@ static int zclient_vrf_add(ZAPI_CALLBACK_ARGS)
 		return 0;
 
 	vrf->data.l.table_id = data.l.table_id;
+	if (vrf_id != VRF_DEFAULT)
+		vrf->zapi_session = zapi_session;
 	vrf_enable(vrf);
 
 	return 0;
@@ -3374,8 +3513,27 @@ static int zclient_vrf_delete(ZAPI_CALLBACK_ARGS)
 	if (!vrf)
 		return 0;
 
-	vrf_delete(vrf);
+	zclient_vrf_ends(zclient, vrf);
 	return 0;
+}
+
+/*
+ * zebra tells of an interface by its name, its index and its VRF. The interface known by
+ * the name ends if it is another device, one that has the index under another name too.
+ */
+static void zclient_interface_told(struct zclient *zclient, const char *name, vrf_id_t vrf_id,
+				   ifindex_t ifindex)
+{
+	struct interface *ifp = if_lookup_by_name_all_vrf(name);
+
+	if (ifp && (ifp->vrf->vrf_id != vrf_id || ifp->ifindex != ifindex) &&
+	    zapi_told_ends(ZAPI_TOLD_OTHER, ifp->zapi_session, zapi_session))
+		zclient_interface_ends(zclient, ifp);
+
+	ifp = if_lookup_by_index(ifindex, vrf_id);
+	if (ifp && !strmatch(ifp->name, name) &&
+	    zapi_told_ends(ZAPI_TOLD_OTHER, ifp->zapi_session, zapi_session))
+		zclient_interface_ends(zclient, ifp);
 }
 
 static int zclient_interface_add(ZAPI_CALLBACK_ARGS)
@@ -3397,7 +3555,13 @@ static int zclient_interface_add(ZAPI_CALLBACK_ARGS)
 		return -1;
 	}
 
+	if (STREAM_READABLE(s) < sizeof(uint32_t))
+		goto stream_failure;
+	zclient_interface_told(zclient, ifname_tmp, vrf_id,
+			       stream_getl_from(s, stream_get_getp(s)));
+
 	ifp = if_get_by_name(ifname_tmp, vrf_id, vrf->name);
+	ifp->zapi_session = zapi_session;
 
 	zebra_interface_if_set_value(s, ifp);
 
@@ -3815,6 +3979,7 @@ struct connected *zebra_interface_address_read(int type, struct stream *s,
 			ifc = connected_add_by_prefix(ifp, &p, dp);
 		}
 		if (ifc) {
+			ifc->zapi_session = zapi_session;
 			ifc->flags = ifc_flags;
 			if (ifc->destination)
 				ifc->destination->prefixlen =
@@ -5307,10 +5472,12 @@ static zclient_handler *const lib_handlers[] = {
 	/* VRF & interface code is shared in lib */
 	[ZEBRA_VRF_ADD] = zclient_vrf_add,
 	[ZEBRA_VRF_DELETE] = zclient_vrf_delete,
+	[ZEBRA_VRF_INVENTORY_DONE] = zclient_vrf_inventory_done,
 	[ZEBRA_INTERFACE_ADD] = zclient_interface_add,
 	[ZEBRA_INTERFACE_DELETE] = zclient_interface_delete,
 	[ZEBRA_INTERFACE_UP] = zclient_interface_up,
 	[ZEBRA_INTERFACE_DOWN] = zclient_interface_down,
+	[ZEBRA_INTERFACE_INVENTORY_DONE] = zclient_interface_inventory_done,
 
 	/* NHT pre-decode */
 	[ZEBRA_NEXTHOP_UPDATE] = zclient_nexthop_update,
@@ -5493,12 +5660,13 @@ static void zclient_read(struct event *event)
 	if (zclient_admits(zclient, command, vrf_id))
 		zclient_handle(zclient, command, length, vrf_id);
 
+	/* the next session begins with an empty buffer too */
+	stream_reset(zclient->ibuf);
 	if (zclient->sock < 0)
 		/* Connection was closed during packet processing. */
 		return;
 
 	/* Register read event. */
-	stream_reset(zclient->ibuf);
 	zclient_event(ZCLIENT_READ, zclient);
 }
 
