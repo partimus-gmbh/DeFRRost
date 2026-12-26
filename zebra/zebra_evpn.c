@@ -604,7 +604,7 @@ void zebra_evpn_tell(struct zebra_evpn *zevpn, bool asked)
 
 	if (hosts) {
 		zebra_evpn_send_mac_list_to_client(zevpn);
-		zebra_evpn_send_neigh_to_client(zevpn);
+		zaddr_replay(zevpn);
 		/* and the IRB routes, which those lists skip */
 		zebra_evpn_adv_schedule(zevpn, true /* replay */);
 	}
@@ -628,7 +628,7 @@ void zebra_evpn_tell(struct zebra_evpn *zevpn, bool asked)
 		zebra_evpn_adv_schedule(zevpn, true /* replay */);
 		zebra_evpn_adv_mac_ip_changed(zevpn);
 		zebra_evpn_send_mac_list_to_client(zevpn);
-		zebra_evpn_send_neigh_to_client(zevpn);
+		zaddr_replay(zevpn);
 	}
 }
 
@@ -1117,7 +1117,7 @@ void zebra_evpn_remote_end(struct zebra_evpn *zevpn, int64_t cut, unsigned int *
 	/* first the routes kept: the entries made of one go as at its withdrawal */
 	zebra_evpn_rcv_routes_end(zevpn, cut, left);
 	/* then the entries without a route: from the kernel, or left while the device was down */
-	zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_REMOTE_NEIGH, &wctx);
+	zebra_evpn_neigh_del_all(zevpn, 1, DEL_REMOTE_NEIGH, &wctx);
 	zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_REMOTE_MAC | DEL_REMOTE_MAC_FROM_VTEP, &wctx);
 	zebra_evpn_vtep_del_all(zevpn, &wctx);
 	/* behind the hosts: those that go are not asked for another way first */

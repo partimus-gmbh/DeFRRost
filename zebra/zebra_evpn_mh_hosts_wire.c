@@ -19,6 +19,7 @@
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_addr_look.h"
 #include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
@@ -583,10 +584,9 @@ static void hosts_peers_end(struct zebra_mac *mac)
 		/* the end of a peer's route in front of this can have taken its mark already */
 		if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE)) {
 			zebra_evpn_neigh_clear_sync_info(n);
+			zaddr_look(n);
 			continue;
 		}
-		if (zebra_evpn_neigh_is_ready_for_bgp(n))
-			zebra_evpn_neigh_send_del_to_client(n, n->state, false);
 		zebra_evpn_neigh_clear_sync_info(n);
 		zebra_evpn_neigh_del(mac->zevpn, n);
 	}

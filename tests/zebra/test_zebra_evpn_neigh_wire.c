@@ -1088,7 +1088,7 @@ static void asked_for_another(void)
 	peer_has(2, &mac_b);
 	settle();
 	rows("a peer has two hosts", "svi10 1 sync a, svi10 2 sync b");
-	zebra_evpn_neigh_del_all(evpn, 1, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_neigh_del_all(evpn, 1, DEL_ALL_NEIGH, NULL);
 	vlan_of(vx, 100, 40);
 	l2_on_svi(evpn, svi40);
 	zneigh_kick_vlan(br, 10);
@@ -2959,7 +2959,7 @@ static void instance_ends_in_the_start(void)
 	kernel_has(svi10, 1, ZNEIGH_REMOTE, &mac_a, NUD_NOARP);
 	kernel_has(svi10, 2, ZNEIGH_SYNC, &mac_b, NUD_STALE);
 	settle();
-	zebra_evpn_neigh_del_all(evpn, 1, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_neigh_del_all(evpn, 1, DEL_ALL_NEIGH, NULL);
 	zebra_evpn_mac_del_all(evpn, 1, 0, DEL_ALL_MAC, NULL);
 	l2_freed(evpn);
 	settle();

@@ -882,6 +882,8 @@ zebra/zebra_dvni_src.h
 zebra/zebra_evpn_adapter.c
 zebra/zebra_evpn_adapter.h
 zebra/zebra_evpn_adapter_dev.h
+zebra/zebra_evpn_addr_look.c
+zebra/zebra_evpn_addr_look.h
 zebra/zebra_evpn_addr_owner.c
 zebra/zebra_evpn_addr_owner.h
 zebra/zebra_evpn_adv.c

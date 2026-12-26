@@ -3775,7 +3775,7 @@ static bool ip_moves_here_twice(bool detect_evpn, bool detect_default, bool evpn
 	}
 	found = zebra_evpn_neigh_lookup(zevpn, &ip)->dad_duplicate;
 
-	zebra_evpn_neigh_del_all(zevpn, 0, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_neigh_del_all(zevpn, 0, DEL_ALL_NEIGH, NULL);
 	zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
 	l2_freed(zevpn);
 	zvrf_default.dup_addr_detect = of_default;
@@ -3826,7 +3826,7 @@ static void neighbor_without_the_devices_vrf(void)
 	      !zebra_evpn_neigh_lookup(zevpn, &ip) && !hashcount(zevpn->mac_table));
 
 	vx->vrf = of_device;
-	zebra_evpn_neigh_del_all(zevpn, 0, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_neigh_del_all(zevpn, 0, DEL_ALL_NEIGH, NULL);
 	zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
 	l2_freed(zevpn);
 	evpn_goes(false);

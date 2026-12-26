@@ -150,7 +150,7 @@ static void l2_withdraw(struct zebra_evpn *zevpn, bool uninstall)
 {
 	l2_tenant_follow(zevpn);
 	zebra_evpn_send_del_to_client(zevpn);
-	zebra_evpn_neigh_del_all(zevpn, uninstall, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_neigh_del_all(zevpn, uninstall, DEL_ALL_NEIGH, NULL);
 	zebra_evpn_mac_del_all(zevpn, uninstall, 0, DEL_ALL_MAC, NULL);
 	zebra_evpn_vtep_del_all(zevpn, NULL);
 	zebra_evpn_es_words_end(zevpn, RIB_CUT_ALL, NULL);

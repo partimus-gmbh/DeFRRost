@@ -24,6 +24,7 @@
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_addr_look.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_rcv.h"
@@ -306,8 +307,7 @@ static void zebra_evpn_adv_mac_release(struct zebra_evpn *zevpn, struct zebra_ma
 }
 
 static void zebra_evpn_adv_macip_add(struct zebra_evpn *zevpn,
-				     const struct zebra_evpn_adv_entry *entry,
-				     const struct zebra_evpn_adv_entry *cached)
+				     const struct zebra_evpn_adv_entry *entry)
 {
 	struct zebra_mac *mac;
 	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, &entry->ip);
@@ -318,10 +318,6 @@ static void zebra_evpn_adv_macip_add(struct zebra_evpn *zevpn,
 	/* a peer's route for the address is refused from now on */
 	if (!owned)
 		zebra_evpn_rcv_owner_taking(zevpn, NULL, &entry->ip);
-	/* exported before, held now */
-	if (!entry->export && cached && cached->export && owned &&
-	    zebra_evpn_send_to_client_ok(zevpn))
-		zebra_evpn_neigh_send_del_to_client(n, ZEBRA_NEIGH_ACTIVE, false /* force */);
 
 	mac = zebra_evpn_adv_mac_set(zevpn, entry);
 	if (entry->unique)
@@ -330,13 +326,12 @@ static void zebra_evpn_adv_macip_add(struct zebra_evpn *zevpn,
 		SET_FLAG(flags, ZEBRA_NEIGH_ROUTER_FLAG);
 	if (!entry->export)
 		SET_FLAG(flags, ZEBRA_NEIGH_IRB_HELD);
-	n = zebra_evpn_neigh_irb_set(zevpn, &entry->ip, mac, entry->ifindex, flags, entry->arp_nd);
+	zebra_evpn_neigh_irb_set(zevpn, &entry->ip, mac, entry->ifindex, flags, entry->arp_nd);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u: %s IRB %s MAC %pEA IP %pIA", zevpn->vni,
 			   entry->export ? "advertising" : "holding",
 			   entry->unique ? "unique" : "anycast", &entry->macaddr, &entry->ip);
-	zebra_evpn_neigh_send_add_to_client(n);
 }
 
 static void zebra_evpn_adv_macip_del(struct zebra_evpn *zevpn,
@@ -352,8 +347,6 @@ static void zebra_evpn_adv_macip_del(struct zebra_evpn *zevpn,
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u: withdrawing IRB MAC %pEA IP %pIA", zevpn->vni, &n->emac,
 			   &entry->ip);
-	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB_HELD) && zebra_evpn_send_to_client_ok(zevpn))
-		zebra_evpn_neigh_send_del_to_client(n, ZEBRA_NEIGH_ACTIVE, false /* force */);
 	mac = n->mac;
 	zebra_evpn_neigh_del(zevpn, n);
 	/* the peers' route kept for the address may go in now */
@@ -433,12 +426,7 @@ static void zebra_evpn_adv_withdraw_mac_cb(struct hash_bucket *bucket, void *arg
 /* Withdraw every local MAC and MAC/IP route of the EVPN. */
 static void zebra_evpn_adv_withdraw_local(struct zebra_evpn *zevpn)
 {
-	struct zebra_neigh *n;
-
-	frr_each (zebra_neigh_db, zevpn->neigh_table, n) {
-		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) && IS_ZEBRA_NEIGH_ACTIVE(n))
-			zebra_evpn_neigh_send_del_to_client(n, n->state, false);
-	}
+	zaddr_withdraw_all(zevpn);
 	if (zevpn->mac_table)
 		hash_iterate(zevpn->mac_table, zebra_evpn_adv_withdraw_mac_cb, zevpn);
 }
@@ -455,8 +443,8 @@ bool zebra_evpn_adv_mac_ip_changed(struct zebra_evpn *zevpn)
 
 /*
  * domain/evpn/mac-ip/advertise switches every MAC/IP route of the bridge
- * domain, learned hosts included: withdraw them all, or replay them.
- * zebra_evpn_macip_send_msg_to_client() stops new ones meanwhile. Returns
+ * domain, learned hosts included: withdraw them all, or replay them. No
+ * look wants a new one at bgpd meanwhile. Returns
  * true if the routes come back, so the IRB routes must be replayed too.
  */
 static bool zebra_evpn_adv_mac_ip_switch(struct zebra_evpn *zevpn)
@@ -474,7 +462,7 @@ static bool zebra_evpn_adv_mac_ip_switch(struct zebra_evpn *zevpn)
 		return false;
 	}
 	zebra_evpn_send_mac_list_to_client(zevpn);
-	zebra_evpn_send_neigh_to_client(zevpn);
+	zaddr_replay(zevpn);
 	return true;
 }
 
@@ -522,7 +510,7 @@ static void zebra_evpn_adv_reconcile(struct zebra_evpn *zevpn, bool force)
 		if (entry->mac_only)
 			zebra_evpn_adv_mac_only_add(zevpn, entry);
 		else
-			zebra_evpn_adv_macip_add(zevpn, entry, cached);
+			zebra_evpn_adv_macip_add(zevpn, entry);
 	}
 
 	/* The desired set becomes the applied one. */
