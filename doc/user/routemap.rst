@@ -432,6 +432,10 @@ Call Action
 The ``call`` leaf of an entry names a route-map to call. If it returns deny,
 deny the route and finish processing the route-map.
 
+A called route-map can call another one. A chain of more than 10 calls is
+refused by the commit, so is a route-map that calls itself, directly or
+through others.
+
 .. _route-map-exit-action-command:
 
 Exit Policy
