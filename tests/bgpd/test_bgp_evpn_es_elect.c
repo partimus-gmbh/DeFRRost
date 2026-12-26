@@ -76,18 +76,6 @@ unsigned int __wrap_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t
 	return __real_evpn_df_wait_rest(wait, now);
 }
 
-/* zebra owes an answer about a next hop: a route that was received can still come to count. */
-static bool answer_owed;
-const struct bgp_nexthop_cache *__real_bgp_nht_question_open(struct bgp *bgp);
-const struct bgp_nexthop_cache *__wrap_bgp_nht_question_open(struct bgp *bgp);
-
-const struct bgp_nexthop_cache *__wrap_bgp_nht_question_open(struct bgp *bgp)
-{
-	static const struct bgp_nexthop_cache owed;
-
-	return answer_owed ? &owed : __real_bgp_nht_question_open(bgp);
-}
-
 static struct bgp *base;
 static void neighbor_told(bool all);
 static struct peer *from;
@@ -2204,6 +2192,43 @@ static bool said_that_it_is_alone(void)
 	return right && words_heard("100 forwarder 6, 200 forwarder 7");
 }
 
+/*
+ * zebra owes the answer about a next hop, and a route waits for it: an ES route of another
+ * node, or a unicast route.
+ */
+static struct bgp_nexthop_cache *owed;
+static struct bgp_path_info owed_path;
+
+static void answer_comes(void)
+{
+	LIST_REMOVE(&owed_path, nh_thread);
+	bgp_dest_unlock_node(owed_path.net);
+	bnc_free(owed);
+	owed = NULL;
+}
+
+static void answer_owed(afi_t afi, safi_t safi)
+{
+	struct prefix_evpn es = {};
+	struct prefix unicast, hop;
+	struct prefix_rd rd = { .family = AF_UNSPEC, .prefixlen = 64, .val = { 0, 1, 9 } };
+	struct ipaddr ip = { .ipa_type = IPADDR_V4 };
+
+	str2prefix("192.0.2.77/32", &hop);
+	str2prefix("198.51.100.0/24", &unicast);
+	ip.ipaddr_v4 = hop.u.prefix4;
+	build_evpn_type4_prefix(&es, &segment, ip);
+	owed_path.peer = from;
+	owed_path.net = bgp_afi_node_get(base->rib[afi][safi], afi, safi,
+					 safi == SAFI_EVPN ? (const struct prefix *)&es : &unicast,
+					 safi == SAFI_EVPN ? &rd : NULL);
+	owed = bnc_new(&base->nexthop_cache_table[AFI_IP], &hop, 0, 0, false, false);
+	owed->bgp = base;
+	SET_FLAG(owed->flags, BGP_NEXTHOP_REGISTERED);
+	owed->answered_conn = UINT32_MAX;
+	LIST_INSERT_HEAD(&owed->paths, &owed_path, nh_thread);
+}
+
 /* bgpd looks by itself whether the work is over. */
 static void work_goes_on(void)
 {
@@ -2222,7 +2247,7 @@ static bool said_behind_the_work(void)
 	bool right;
 
 	segment_comes(false);
-	answer_owed = true;
+	answer_owed(AFI_L2VPN, SAFI_EVPN);
 	right = wait_ends() && words_heard("");
 	work_goes_on();
 	right &= words_heard("");
@@ -2230,7 +2255,7 @@ static bool said_behind_the_work(void)
 			   "\"waitsFor\":\"the routes of the other nodes of the segment\"");
 	/* the route of a better node was one of them */
 	node_says(ABOVE, &above_us, 1, false);
-	answer_owed = false;
+	answer_comes();
 	work_goes_on();
 	right &= words_heard("100 not 6, 200 not 7");
 	node_goes(ABOVE);
@@ -2245,14 +2270,14 @@ static bool said_when_the_work_does_not_end(void)
 
 	segment_comes(false);
 	es = bgp_evpn_es_find(&segment);
-	answer_owed = true;
+	answer_owed(AFI_L2VPN, SAFI_EVPN);
 	neighbor_told(true);
 	right = wait_ends() && words_heard("");
 	es->df_first.since -= EVPN_DF_FIRST_MS;
 	bgp_evpn_df_mark(es);
 	settled();
 	right &= words_heard("100 forwarder 6, 200 forwarder 7");
-	answer_owed = false;
+	answer_comes();
 	work_goes_on();
 	right &= words_heard("100 alone 6, 200 alone 7");
 	neighbor_told(false);
@@ -2266,14 +2291,95 @@ static bool said_alone_behind_the_work(void)
 
 	segment_comes(false);
 	right = wait_ends() && words_heard("100 forwarder 6, 200 forwarder 7");
-	answer_owed = true;
+	answer_owed(AFI_L2VPN, SAFI_EVPN);
 	neighbor_told(true);
 	right &= words_heard("");
-	answer_owed = false;
+	answer_comes();
 	work_goes_on();
 	right &= words_heard("100 alone 6, 200 alone 7");
 	neighbor_told(false);
 	return right && words_heard("100 forwarder 6, 200 forwarder 7");
+}
+
+/* A unicast route is nothing to the election. */
+static bool said_beside_a_unicast_next_hop(void)
+{
+	bool right;
+
+	segment_comes(false);
+	answer_owed(AFI_IP, SAFI_UNICAST);
+	right = wait_ends() && words_heard("100 forwarder 6, 200 forwarder 7");
+	neighbor_told(true);
+	right &= words_heard("100 alone 6, 200 alone 7");
+	answer_comes();
+	neighbor_told(false);
+	return right && words_heard("100 forwarder 6, 200 forwarder 7");
+}
+
+/* Two KEEPALIVE messages of connection are read, and not parsed yet. */
+static void packets_come(struct peer_connection *connection)
+{
+	for (int i = 0; i < 2; i++) {
+		struct stream *s = stream_new(BGP_HEADER_SIZE);
+
+		for (int j = 0; j < BGP_MARKER_SIZE; j++)
+			stream_putc(s, 0xff);
+		stream_putw(s, BGP_HEADER_SIZE);
+		stream_putc(s, BGP_MSG_KEEPALIVE);
+		stream_fifo_push(connection->ibuf, s);
+	}
+	if (!peer_connection_fifo_member(&bm->connection_fifo, connection))
+		peer_connection_fifo_add_tail(&bm->connection_fifo, connection);
+}
+
+static void packets_parsed(void)
+{
+	struct event event = { .master = bm->master };
+	struct stream *curr = from->connection->curr;
+
+	from->connection->curr = NULL;
+	while (from->connection->ibuf->count)
+		bgp_process_packet(&event);
+	/* the next packets are parsed when the case says so */
+	event_cancel(&bm->e_process_packet);
+	from->connection->curr = curr;
+}
+
+/* What a neighbor without EVPN sends is nothing to the election. */
+static bool said_beside_another_neighbor(void)
+{
+	bool right;
+
+	segment_comes(false);
+	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
+	packets_come(from->connection);
+	right = wait_ends() && words_heard("100 forwarder 6, 200 forwarder 7");
+	packets_parsed();
+	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 1;
+	settled();
+	return right;
+}
+
+/* What was read within the 3 s is parsed first. A neighbor that goes on sending ends that. */
+static bool said_beside_a_busy_neighbor(void)
+{
+	bool right;
+
+	segment_comes(false);
+	packets_come(from->connection);
+	right = wait_ends() && words_heard("");
+	work_goes_on();
+	right &= words_heard("");
+	/* there are packets at each look */
+	for (int i = 0; i < 3; i++) {
+		packets_parsed();
+		packets_come(from->connection);
+		work_goes_on();
+	}
+	right &= words_heard("100 forwarder 6, 200 forwarder 7");
+	packets_parsed();
+	settled();
+	return right;
 }
 
 /* One that is back: who is in charge can be among the routes in front of the End-of-RIB. */
@@ -2285,10 +2391,10 @@ static bool back_behind_the_work(void)
 		return false;
 	neighbor_told(false);
 	right = time_since_back() && own_says(&says_least);
-	answer_owed = true;
+	answer_owed(AFI_L2VPN, SAFI_EVPN);
 	neighbor_told(true);
 	right &= own_says(&says_least);
-	answer_owed = false;
+	answer_comes();
 	work_goes_on();
 	return right && own_says(&says_taken);
 }
@@ -2565,6 +2671,12 @@ int main(int argc, char **argv)
 		{ "work that does not end has its bound", said_when_the_work_does_not_end },
 		{ "alone is said behind the work of what was received",
 		  said_alone_behind_the_work },
+		{ "a unicast next hop without an answer holds nobody up",
+		  said_beside_a_unicast_next_hop },
+		{ "packets of a neighbor without EVPN hold nobody up",
+		  said_beside_another_neighbor },
+		{ "a neighbor that sends without a pause holds nobody up",
+		  said_beside_a_busy_neighbor },
 		{ "a node that is to stay says so", stays_when_told_to, true },
 		{ "a node that is back takes over the preference", takes_over_when_back, true },
 		{ "a node that is back waits for the first routes", waits_for_the_first_routes,
