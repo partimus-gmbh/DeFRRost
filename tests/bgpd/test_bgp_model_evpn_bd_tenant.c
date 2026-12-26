@@ -37,7 +37,9 @@
  *   searches its instance once;
  * - the router MAC written on the endpoint of a bridge domain is one that this
  *   node announces exactly while its MAC/IP routes have a router MAC, and each
- *   change of that asks for a new gathering: every two events from two starts.
+ *   change of that asks for a new gathering: every two events from two starts;
+ * - while no router MAC is written, all bridge domains and L3VNIs that go and
+ *   come ask for no gathering, and the first MAC that is written later does.
  * The program ends with bridge domains linked.
  */
 
@@ -132,7 +134,11 @@ static unsigned int nlooked_up;
 /* the router MAC on the endpoint of the bridge domains that zebra adds */
 static struct ethaddr endpoint_mac;
 /* a new gathering of the announced router MACs was asked for */
-static bool gathering_asked;
+static unsigned int gatherings_asked;
+/* whether the last gathering found one */
+static bool any_announced;
+/* the router MAC on the endpoint of the tenants whose L3VNI zebra adds */
+static struct ethaddr tenant_mac;
 
 /* the tree of the next commit as JSON */
 static char tree[1024 * 1024];
@@ -140,7 +146,12 @@ static size_t tree_len;
 
 void __wrap_bgp_mac_announced_ask(void)
 {
-	gathering_asked = true;
+	gatherings_asked++;
+}
+
+bool __wrap_bgp_mac_announced_any(void)
+{
+	return any_announced;
 }
 
 bool __wrap_bgp_zebra_evpn_connected(void)
@@ -368,7 +379,8 @@ static void l3vni_add(const struct tenant *tenant)
 	zapi_evpn_name_l3(&name, "dc", tenant->name, tenant->l3vni);
 	bgp_model_evpn_l3vni_add(&name, tenant->vrf_id,
 				 &(const struct zapi_evpn_l3_said){ .source = originator,
-								    .own = vrr_rmac });
+								    .own = vrr_rmac,
+								    .router_mac = tenant_mac });
 }
 
 static void l3vni_del(const struct tenant *tenant)
@@ -1326,8 +1338,9 @@ static void rmac_cases(void)
 			rmac_event(ADD_ROUTED);
 		}
 		was = rmac_carried();
+		any_announced = was;
 		for (unsigned int k = 0; k < array_size(events); k++, was = now) {
-			gathering_asked = false;
+			gatherings_asked = 0;
 			rmac_event(events[k]);
 			now = rmac_carried();
 			if (rmac_gathered() != now) {
@@ -1335,19 +1348,91 @@ static void rmac_cases(void)
 				       events[0], events[k], now ? "not " : "");
 				exact = false;
 			}
-			if (now != was && !gathering_asked) {
+			if (now != was && !gatherings_asked) {
 				printf("start %u, events %u %u: no gathering is asked for\n",
 				       n % 2, events[0], events[k]);
 				asked = false;
 			}
 			carried += now;
 			changes += now != was;
+			any_announced = now;
 		}
 	}
 	printf("%u times carried, %u changes\n", carried, changes);
 	check("router MAC of an endpoint: announced exactly while a route can have it",
 	      exact && carried && changes);
 	check("router MAC of an endpoint: each change of that asks for a gathering", asked);
+	any_announced = false;
+}
+
+/* zebra's word for all bridge domains and L3VNIs of the tenants: they come, or they go */
+static void many_come(unsigned int tenants, bool come)
+{
+	struct tenant tenant;
+	char name[16];
+
+	for (unsigned int t = 0; t < tenants; t++) {
+		tenant = many_tenant(t, name);
+		if (come)
+			l3vni_add(&tenant);
+		else
+			l3vni_del(&tenant);
+		for (unsigned int b = 0; b < many_bds; b++) {
+			if (come)
+				add(many_vni(t, b), tenant.vrf_id);
+			else
+				del(many_vni(t, b));
+		}
+	}
+}
+
+static void rmac_count_case(unsigned int tenants, unsigned int per_tenant)
+{
+	struct tenant tenant;
+	char name[16];
+
+	fresh();
+	many_tenants = tenants;
+	many_bds = per_tenant;
+	for (unsigned int t = 0; t < tenants; t++) {
+		tenant = many_tenant(t, name);
+		vrf_enable(vrf_get(tenant.vrf_id, tenant.name));
+	}
+	commit();
+	echo();
+	gatherings_asked = 0;
+	many_come(tenants, true);
+	printf("the start: %u gatherings asked for\n", gatherings_asked);
+	check("no router MAC written: the start asks for no gathering", !gatherings_asked);
+	gatherings_asked = 0;
+	many_come(tenants, false);
+	many_come(tenants, true);
+	printf("all bridges down and up: %u gatherings asked for\n", gatherings_asked);
+	check("no router MAC written: all bridges down and up ask for no gathering",
+	      !gatherings_asked && live(many_vni(0, 0)));
+
+	tenant = many_tenant(0, name);
+	tenant_mac = written;
+	l3vni_add(&tenant);
+	check("a router MAC written later on a tenant's endpoint asks for one",
+	      gatherings_asked && rmac_gathered());
+	any_announced = true;
+	gatherings_asked = 0;
+	tenant_mac = (struct ethaddr){};
+	l3vni_add(&tenant);
+	check("and its end asks for one", gatherings_asked && !rmac_gathered());
+	any_announced = false;
+	gatherings_asked = 0;
+	endpoint_mac = written;
+	add(many_vni(1, 0), MANY_ID + 1);
+	endpoint_mac = (struct ethaddr){};
+	check("a router MAC written later on a bridge domain's endpoint asks for one",
+	      gatherings_asked && rmac_gathered());
+	fresh();
+	for (unsigned int t = 0; t < tenants; t++) {
+		tenant = many_tenant(t, name);
+		vrf_gone(tenant.name);
+	}
 }
 
 int main(int argc, char **argv)
@@ -1371,6 +1456,7 @@ int main(int argc, char **argv)
 	walk_case(100, 40);
 	order_case(4000);
 	rmac_cases();
+	rmac_count_case(40, 5);
 
 	/* bgpd ends with links in place */
 	fresh_red();
