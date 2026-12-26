@@ -3544,8 +3544,7 @@ static void import_aspath_case(void)
 
 /*
  * A labeled EVPN IP prefix route that bgpd projects into the VPN table is
- * stored as imported, under the EVPN peer, with the EVPN route as its
- * originator (bgp_evpn.c). It is no accept-own admission: an edit of an
+ * stored as imported, under the EVPN peer (bgp_evpn_vpn_table.h). It is no accept-own admission: an edit of an
  * export route-target elsewhere keeps it and its import, and a VPN route
  * of the same peer, RD and prefix is a path of its own, whose receipt and
  * withdrawal keep the projection, and so does an enhanced route refresh
@@ -3553,9 +3552,7 @@ static void import_aspath_case(void)
  * prefix. RED imports 65001:1, 192.0.2.3 is the EVPN peer.
  */
 
-/* The EVPN route a projection stands for: only compared, never read. */
-static struct bgp_path_info type5_route;
-
+/* A projection without its EVPN route: nothing here asks for that. */
 static struct bgp_path_info *project(struct peer *from)
 {
 	struct bgp_dest *dest = bgp_afi_node_get(def->rib[AFI_IP][SAFI_MPLS_VPN], AFI_IP,
@@ -3570,8 +3567,7 @@ static struct bgp_path_info *project(struct peer *from)
 								     ECOMMUNITY_ROUTE_TARGET, 0)));
 	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_IMPORTED, 0, from, bgp_attr_intern(&attr), dest);
 	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
-	bgp_evpn_path_info_extra_get(pi);
-	pi->extra->evpn->type5_originator = &type5_route;
+	bgp_path_info_projection_new(pi);
 	bgp_path_info_add(dest, pi);
 	bgp_dest_unlock_node(dest);
 	bgp_attr_unintern_sub(&attr);
@@ -3595,11 +3591,11 @@ static struct bgp_path_info *vpn_path_of(struct peer *from, int sub_type)
 	return found;
 }
 
-/* pi is live and still the projection of type5_route with its next hop. */
+/* pi is live and still a projection with its next hop. */
 static bool projection_intact(struct bgp_path_info *pi)
 {
 	return !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) && pi->sub_type == BGP_ROUTE_IMPORTED &&
-	       pi->extra && pi->extra->evpn && pi->extra->evpn->type5_originator == &type5_route &&
+	       vpn_path_is_evpn_projection(pi) &&
 	       pi->attr->mp_nexthop_global_in.s_addr == htonl(0xc000020b);
 }
 

@@ -1619,6 +1619,8 @@ static enum place place_of(const struct bgp_path_info *copy)
 		return IP_200;
 	if (table == base->rib[AFI_IP][SAFI_UNICAST])
 		return SHARED;
+	if (table->safi == SAFI_MPLS_VPN)
+		return VPN_TABLE;
 	return table->bgp == red ? TENANT : SEGMENT_TABLE;
 }
 
@@ -1642,7 +1644,7 @@ static bool copy_follows(const struct bgp_path_info *copy, const struct bgp_path
 {
 	if (!CHECK_FLAG(copy->flags, BGP_PATH_VALID))
 		return false;
-	if (place != TENANT && place != SHARED && copy->attr != route->attr)
+	if (place != TENANT && place != SHARED && place != VPN_TABLE && copy->attr != route->attr)
 		return false;
 	if (place == SEGMENT_TABLE)
 		return true;
@@ -1683,8 +1685,6 @@ static bool copies_right(void)
 					right = false;
 				}
 			}
-		/* the VPN table's copy is on no record */
-		has[VPN_TABLE] = type == BGP_EVPN_IP_PREFIX_ROUTE ? vpn_copies() : 0;
 		for (size_t i = 0; i < PLACES; i++) {
 			due += want[i];
 			if (has[i] == want[i])

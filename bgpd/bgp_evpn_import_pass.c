@@ -20,6 +20,7 @@
 #include "bgpd/bgp_evpn_import_plan.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_evpn_vpn_table.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_route.h"
@@ -327,12 +328,7 @@ static void vpn_copy_settle(struct import_pass *pass, enum evpn_import_op op)
 	    pass->evp.prefix.route_type != BGP_EVPN_IP_PREFIX_ROUTE ||
 	    (!is_evpn_prefix_ipaddr_v4(&pass->evp) && !is_evpn_prefix_ipaddr_v6(&pass->evp)))
 		return;
-	if (op == EVPN_IMPORT_UPDATE && CHECK_FLAG(pass->route->flags, BGP_PATH_VALID) &&
-	    !CHECK_FLAG(pass->route->flags, BGP_PATH_REMOVED) &&
-	    evpn_attr_has_route_target(pass->route->attr))
-		evpn_type5_vpn_update(pass->bgp, &pass->evp, pass->route);
-	else
-		evpn_type5_vpn_end(&pass->evp, pass->route);
+	evpn_vpn_copy_settle(pass->route, op);
 }
 
 /* No step of a pass imports: what follows from a copy asks no EVPN route again. */

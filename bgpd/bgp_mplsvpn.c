@@ -3637,12 +3637,12 @@ bool vpn_leak_retain_unwanted(struct bgp *bgp, struct attr *attr, afi_t afi, saf
 }
 
 /*
- * The projection of a labeled EVPN IP prefix route into the VPN table
- * (bgp_evpn.c): its EVPN route is its originator, its peer the EVPN peer.
+ * The copy of a received EVPN IP prefix route in the VPN table
+ * (bgp_evpn_vpn_table.h). Its peer is the EVPN peer of the route.
  */
 bool vpn_path_is_evpn_projection(const struct bgp_path_info *pi)
 {
-	return pi->extra && pi->extra->evpn && pi->extra->evpn->type5_originator;
+	return pi->extra && pi->extra->evpn && pi->extra->evpn->projection;
 }
 
 /*
