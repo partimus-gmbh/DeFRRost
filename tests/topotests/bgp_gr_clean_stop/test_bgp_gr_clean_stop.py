@@ -22,6 +22,7 @@ restart and has to change nothing here.
 
 import json
 import os
+import signal
 import sys
 
 import pytest
@@ -31,11 +32,12 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from clean_stop_lib import ENDS, Pings, stays
+from clean_stop_lib import ENDS, Pings, Watch, stays
 from lib import topotest
 from lib.common_config import start_router_daemons, stop_router_daemons
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
+from lib.topolog import logger
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -66,6 +68,7 @@ LEAKING = {
     }
 }
 H2 = ("10.2.0.2", "2001:db8:2::2")
+NEIGHBORS = {"192.168.12.2", "fd00:12::2", "192.168.13.3", "fd00:13::3"}
 
 
 def build_topo(tgen):
@@ -232,6 +235,45 @@ def test_gone_without_graceful_restart(tgen, end):
     finally:
         start_router_daemons(tgen, "r1", ["bgpd"])
         edit_ok(r1, "merge", MODE + "/mode", {"frr-bgp:mode": "restarter"})
+    _ready(tgen)
+
+
+def _ends(router, how):
+    "bgpd of router ends by itself: by a signal, or since its mgmtd is gone."
+    bgpd = dict(router.net.listDaemons())["bgpd"]
+    if how == "mgmtd":
+        router.net.killRouterDaemons(["mgmtd"])
+    else:
+        assert bgpd.signal(getattr(signal, how)), "bgpd ended before"
+    assert bgpd.wait(START), "bgpd did not end within %d s" % START
+    router.net.daemonsEndedByTest(["bgpd"])
+
+
+@pytest.mark.parametrize("how", ("SIGTERM", "SIGINT", "mgmtd"))
+def test_the_neighbors_hear_first(tgen, how):
+    """Graceful restart off: each neighbor has the NOTIFICATION before the first route
+    leaves the kernel, whatever ends bgpd. Until then they send their traffic here."""
+    _ready(tgen)
+    r1 = tgen.gears["r1"]
+    edit_ok(r1, "merge", MODE + "/mode", {"frr-bgp:mode": "disable"})
+    try:
+        _ready(tgen)
+        watch = Watch(r1)
+        _ends(r1, how)
+        topotest.expect_within(_r1, NOTHING, AWAY, "r1 without its bgpd")
+        told, gone = watch.stop()
+    finally:
+        # a new mgmtd has the mode of the file
+        start_router_daemons(
+            tgen, "r1", ["mgmtd", "bgpd"] if how == "mgmtd" else ["bgpd"]
+        )
+        if how != "mgmtd":
+            edit_ok(r1, "merge", MODE + "/mode", {"frr-bgp:mode": "restarter"})
+    assert set(told) == NEIGHBORS and gone
+    logger.info(
+        "the first route goes %.4f s behind the last", gone - max(told.values())
+    )
+    assert max(told.values()) < gone, "told %s, the first route gone %s" % (told, gone)
     _ready(tgen)
 
 
