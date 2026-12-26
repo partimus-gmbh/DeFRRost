@@ -30,6 +30,7 @@ struct ipaddr;
 struct prefix;
 
 PREDECL_DLIST(evpn_gw_waiting);
+PREDECL_HASH(evpn_gw_covers);
 
 struct evpn_gw {
 	struct bgp_nexthop_cache *bnc;
@@ -53,7 +54,7 @@ struct evpn_gw {
 
 DECLARE_DLIST(evpn_gw_waiting, struct evpn_gw, item);
 
-/* The gateways of a tenant, there from the first one to the last */
+/* The gateways of a tenant, there from the first one to the last and what that one leaves */
 struct evpn_gw_work {
 	struct bgp *tenant;
 	unsigned int gateways;
@@ -61,6 +62,7 @@ struct evpn_gw_work {
 	/* what the next run judges */
 	struct evpn_gw_waiting_head waiting;
 	bool all;
+	struct evpn_gw_covers_head covers;
 	struct event *t_judge;
 
 	/* what the run under way has not judged yet */
@@ -78,10 +80,12 @@ extern void evpn_gw_answered(struct evpn_gw *gw, bool others);
 extern void evpn_gw_changed(struct evpn_gw *gw);
 extern void evpn_gw_address_changed(struct bgp *tenant, const struct ipaddr *address);
 extern void evpn_gw_tenant_changed(struct bgp *tenant);
+/* The instance is being deleted: its routes are not looked at any more */
+extern void evpn_gw_tenant_ends(struct bgp *tenant);
 
 /*
- * Whether the path, a route that this router made, takes a gateway of its instance away
- * from what leads to it (evpn_gw_hides()). It must not forward then.
+ * Whether the path is a route that this router made and takes a gateway of its instance
+ * away from what leads to it (evpn_gw_hides()). It must not forward then.
  */
 extern bool evpn_gw_path_hides(const struct bgp_path_info *path);
 /* A connected prefix of the tenant comes or goes */

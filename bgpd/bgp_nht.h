@@ -140,6 +140,12 @@ extern struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi);
 extern void bgp_nht_input_changed(struct bgp *bgp, struct peer *peer, enum bgp_nht_input input);
 
 /*
+ * What a copy from another instance forwards through may have changed, which it has in
+ * the list of no reader where it was refused: a changed verdict goes to who owns it.
+ */
+extern void bgp_path_nht_ask_copy(struct bgp_path_info *copy);
+
+/*
  * The link of the link-local next hop of pi, by which it is tracked, or on
  * which its neighbor is now where it is not tracked. 0: neither says one.
  */

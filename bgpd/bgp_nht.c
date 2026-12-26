@@ -2095,19 +2095,13 @@ static void bgp_nht_entries_take(struct bgp_nht_readers *found, const struct bgp
  * changed verdict to who owns the path: the flag, its copies, the selection,
  * which tells zebra and the neighbors.
  */
-static void bgp_path_nht_ask_again(struct bgp_path_info *path, unsigned int inputs)
+static void bgp_path_nht_compare(struct bgp_path_info *path, unsigned int inputs)
 {
 	struct bgp_dest *dest = path->net;
 	const struct bgp_table *table = bgp_dest_table(dest);
 	struct bgp_path_nht_again_facts facts;
 	struct bgp_path_nht_result result;
 	struct bgp_nexthop_cache *bnc;
-
-	if (CHECK_FLAG(path->flags, BGP_PATH_REMOVED) || !bgp_path_nht_listed(path))
-		return;
-	/* the session is gone: its paths go too, but for those that a restart keeps */
-	if (bgp_path_nht_kind_of(path) == BGP_PNHT_RECEIVED && bgp_path_session_over(path))
-		return;
 
 	result = bgp_path_nht_sync(path);
 	bnc = path->nexthop;
@@ -2148,6 +2142,22 @@ static void bgp_path_nht_ask_again(struct bgp_path_info *path, unsigned int inpu
 	}
 	bgp_process(table->bgp, dest, path, family2afi(bgp_dest_get_prefix(dest)->family),
 		    table->safi);
+}
+
+static void bgp_path_nht_ask_again(struct bgp_path_info *path, unsigned int inputs)
+{
+	if (CHECK_FLAG(path->flags, BGP_PATH_REMOVED) || !bgp_path_nht_listed(path))
+		return;
+	/* the session is gone: its paths go too, but for those that a restart keeps */
+	if (bgp_path_nht_kind_of(path) == BGP_PNHT_RECEIVED && bgp_path_session_over(path))
+		return;
+	bgp_path_nht_compare(path, inputs);
+}
+
+void bgp_path_nht_ask_copy(struct bgp_path_info *copy)
+{
+	if (!CHECK_FLAG(copy->flags, BGP_PATH_REMOVED))
+		bgp_path_nht_compare(copy, 0);
 }
 
 /* The readers are taken first: to ask one moves it, and can write and move others */

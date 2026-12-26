@@ -9,6 +9,7 @@
 #include "lib/frrevent.h"
 #include "lib/if.h"
 #include "lib/ipaddr.h"
+#include "lib/jhash.h"
 #include "lib/memory.h"
 #include "lib/nexthop.h"
 
@@ -21,9 +22,29 @@
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_zebra.h"
 
 DEFINE_MTYPE_STATIC(BGPD, EVPN_GW, "BGP EVPN gateway IP");
 DEFINE_MTYPE_STATIC(BGPD, EVPN_GW_WORK, "BGP EVPN gateway IPs of a tenant");
+DEFINE_MTYPE_STATIC(BGPD, EVPN_GW_COVER, "BGP route over an EVPN gateway IP");
+
+/* A destination, held, with a route that may hide a gateway from now on, or no longer */
+struct evpn_gw_cover {
+	struct bgp_dest *dest;
+	struct evpn_gw_covers_item item;
+};
+
+static int evpn_gw_cover_cmp(const struct evpn_gw_cover *a, const struct evpn_gw_cover *b)
+{
+	return numcmp((uintptr_t)a->dest, (uintptr_t)b->dest);
+}
+
+static uint32_t evpn_gw_cover_hash(const struct evpn_gw_cover *cover)
+{
+	return jhash(&cover->dest, sizeof(cover->dest), 0);
+}
+
+DECLARE_HASH(evpn_gw_covers, struct evpn_gw_cover, item, evpn_gw_cover_cmp, evpn_gw_cover_hash);
 
 static void evpn_gw_work_run(struct event *event);
 
@@ -34,11 +55,12 @@ static void evpn_gw_work_schedule(struct evpn_gw_work *work)
 
 static void evpn_gw_work_end(struct evpn_gw_work *work)
 {
-	if (work->gateways || work->runs)
+	if (work->gateways || work->runs || evpn_gw_covers_count(&work->covers))
 		return;
 	event_cancel(&work->t_judge);
 	evpn_gw_waiting_fini(&work->waiting);
 	evpn_gw_waiting_fini(&work->judging);
+	evpn_gw_covers_fini(&work->covers);
 	work->tenant->evpn_gateways = NULL;
 	XFREE(MTYPE_EVPN_GW_WORK, work);
 }
@@ -62,12 +84,31 @@ static struct bgp_nexthop_cache *evpn_gw_next_in(struct bgp_nexthop_cache *bnc,
 	return bnc && bnc->gateway && prefix_match(net, &bnc->prefix) ? bnc : NULL;
 }
 
+/*
+ * Whether this router made the path of other routes: a route behind a gateway, an
+ * aggregate, or a copy from another instance that comes from one of them.
+ */
+static bool evpn_gw_path_is_made(const struct bgp_path_info *path)
+{
+	struct bgp_evpn_gateway gateway;
+
+	while (path) {
+		if (path->sub_type == BGP_ROUTE_AGGREGATE || bgp_path_evpn_gateway(path, &gateway))
+			return true;
+		path = path->sub_type == BGP_ROUTE_IMPORTED && path->extra && path->extra->vrfleak
+			       ? path->extra->vrfleak->parent
+			       : NULL;
+	}
+	return false;
+}
+
 bool evpn_gw_path_hides(const struct bgp_path_info *path)
 {
 	const struct bgp_table *table = bgp_dest_table(path->net);
 	const struct prefix *p = bgp_dest_get_prefix(path->net);
 
-	if (table->safi != SAFI_UNICAST || !table->bgp->evpn_gateways)
+	if (table->safi != SAFI_UNICAST || !table->bgp->evpn_gateways ||
+	    !evpn_gw_path_is_made(path))
 		return false;
 	for (struct bgp_nexthop_cache *bnc = evpn_gw_first_in(table->bgp, p); bnc;
 	     bnc = evpn_gw_next_in(bnc, p))
@@ -75,6 +116,58 @@ bool evpn_gw_path_hides(const struct bgp_path_info *path)
 				  bgp_connected_len(table->bgp, &bnc->prefix)))
 			return true;
 	return false;
+}
+
+static void evpn_gw_cover_free(struct evpn_gw_cover *cover)
+{
+	bgp_dest_unlock_node(cover->dest);
+	XFREE(MTYPE_EVPN_GW_COVER, cover);
+}
+
+/* The next run looks at the routes of dest: a caller can be in the middle of a selection */
+static void evpn_gw_cover_add(struct evpn_gw_work *work, struct bgp_dest *dest)
+{
+	struct evpn_gw_cover *cover, key = { .dest = dest };
+
+	if (CHECK_FLAG(work->tenant->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
+	    evpn_gw_covers_find(&work->covers, &key))
+		return;
+	cover = XCALLOC(MTYPE_EVPN_GW_COVER, sizeof(*cover));
+	cover->dest = bgp_dest_lock_node(dest);
+	evpn_gw_covers_add(&work->covers, cover);
+	evpn_gw_work_schedule(work);
+}
+
+/* An aggregate stays as it is but for zebra, a copy is valid or not */
+static void evpn_gw_covers_look(struct evpn_gw_work *work)
+{
+	struct evpn_gw_cover *cover;
+	struct bgp_path_info *pi;
+
+	while ((cover = evpn_gw_covers_pop(&work->covers))) {
+		const struct bgp_table *table = bgp_dest_table(cover->dest);
+
+		for (pi = bgp_dest_get_bgp_path_info(cover->dest); pi; pi = pi->next)
+			if (pi->sub_type == BGP_ROUTE_IMPORTED && evpn_gw_path_is_made(pi))
+				bgp_path_nht_ask_copy(pi);
+		pi = bgp_dest_selected(cover->dest);
+		if (pi && pi->sub_type == BGP_ROUTE_AGGREGATE)
+			bgp_zebra_announce_prefix(work->tenant, table->afi, table->safi,
+						  bgp_dest_get_prefix(cover->dest));
+		evpn_gw_cover_free(cover);
+	}
+}
+
+void evpn_gw_tenant_ends(struct bgp *tenant)
+{
+	struct evpn_gw_work *work = tenant->evpn_gateways;
+	struct evpn_gw_cover *cover;
+
+	if (!work)
+		return;
+	while ((cover = evpn_gw_covers_pop(&work->covers)))
+		evpn_gw_cover_free(cover);
+	evpn_gw_work_end(work);
 }
 
 /* What may hide the gateway of bnc has changed: the routes that cover it look again */
@@ -89,6 +182,8 @@ static void evpn_gw_covering_changed(const struct bgp_nexthop_cache *bnc)
 			if (pi->nexthop && pi->nexthop->gateway) {
 				pi->nexthop->gateway->hiding = true;
 				evpn_gw_changed(pi->nexthop->gateway);
+			} else if (evpn_gw_path_is_made(pi)) {
+				evpn_gw_cover_add(bnc->bgp->evpn_gateways, dest);
 			}
 	if (match)
 		bgp_dest_unlock_node(match);
@@ -113,6 +208,7 @@ struct evpn_gw *evpn_gw_new(struct bgp_nexthop_cache *bnc)
 		work->tenant = bnc->bgp;
 		evpn_gw_waiting_init(&work->waiting);
 		evpn_gw_waiting_init(&work->judging);
+		evpn_gw_covers_init(&work->covers);
 		bnc->bgp->evpn_gateways = work;
 	}
 	work->gateways++;
@@ -288,6 +384,7 @@ static void evpn_gw_work_run(struct event *event)
 	frr_each (evpn_gw_waiting, &work->judging, gw)
 		gw->on = &work->judging;
 	work->runs = true;
+	evpn_gw_covers_look(work);
 	while ((gw = evpn_gw_waiting_pop(&work->judging))) {
 		gw->on = NULL;
 		evpn_gw_judge_now(gw);

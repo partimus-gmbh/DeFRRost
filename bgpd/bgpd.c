@@ -59,6 +59,7 @@
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_revalidate.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_network.h"
@@ -5252,6 +5253,7 @@ int bgp_delete(struct bgp *bgp)
 
 	/* Set flag indicating bgp instance delete in progress */
 	SET_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	evpn_gw_tenant_ends(bgp);
 
 	/* Delete the graceful restart info */
 	FOREACH_AFI_SAFI (afi, safi)
