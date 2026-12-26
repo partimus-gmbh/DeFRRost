@@ -3548,7 +3548,8 @@ The same goes for a segment whose bond is not itself in the bridge, but has
 <evpn-traditional-bridge-traditional-vxlan-devices>`.
 
 A single-active segment needs no such filter, and works with either VXLAN device: a
-VLAN of the bond is closed on each node but the elected one. It opens by the EVI that
+VLAN of the bond is closed on each node but the elected one
+(:ref:`evpn-single-active-ports`). It opens by the EVI that
 the bond's own bridge has for it. With ``vlan`` sub-interfaces there is none, so every
 VLAN stays closed on all nodes: use one bridge that filters by VLAN.
 
@@ -3622,6 +3623,40 @@ filters for 10 other nodes in a segment, and for 127 on all segments of a node. 
 more such a port stays closed until some of them leave.
 
 ``show evpn es`` has the state of a segment and ``show evpn es-filter`` what was seen.
+
+.. _evpn-single-active-ports:
+
+When a VLAN of a single-active segment is open
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Another node opens a VLAN 3 s after its last path to this one is gone. So the VLAN is
+open here only while bgpd says so, and while bgpd is certain that a neighbor still
+has the routes of this node. bgpd writes the time up to which that is certain into
+``bgpd.lease`` in the run directory, and zebra looks at it twice a second. The VLANs
+of all single-active segments of the node close when that time is over, when the last
+session ends, and when bgpd ends or is killed. They open again by a new word of bgpd.
+``show evpn es`` says why no VLAN may be open, and ``show bgp l2vpn evpn es-lease`` has
+the neighbors.
+
+- **zebra closes the ports before it ends**, and does not end while one is open. Each
+  second it logs the ports that are left.
+- **The stop script closes them for a zebra that cannot.** While a port is not known to
+  be closed there is ``evpn-closed.tc`` in the run directory, with the commands of
+  ``tc`` that close it. A VLAN opens only when the file names its port. If the file is
+  still there 2 s after the script has told zebra to end, the script kills zebra, and
+  closes the ports by the file. It does the same when it finds zebra dead. The script
+  runs when FRR is stopped or restarted, and when watchfrr starts the daemons anew.
+- **A container has no such script.** The ``docker-start`` of FRR's images stops the
+  daemons in order when the container is told to end. With the network of the host the
+  filters outlive the container. ``docker kill`` closes nothing.
+
+A port whose name has a quote, a backslash or ``#`` cannot be named in the file, so none
+of its VLANs opens. On a system without ``tc`` the script logs a warning. A filter of
+your own at the port, in front of those of zebra, can let frames pass that zebra has
+closed: zebra does not end by itself then.
+
+All of this is about single-active segments. Without one there is neither file, and FRR
+stops as it always does.
 
 What zebra keeps for itself
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -4293,6 +4328,11 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
      the segment has more nodes than can be filtered.
    - ``devices``: the devices the state is about, with ``ifindex`` and the
      ``incarnation`` of ``show evpn device``.
+
+   A single-active segment has ``mayOpen``, false while none of its VLANs may be open
+   here, and ``mayNotOpenReason`` then (:ref:`evpn-single-active-ports`): ``no neighbor
+   holds this node``, ``bgpd does not answer since 7 s``, ``bgpd is gone``, ``no sign of
+   bgpd`` or ``evpn-closed.tc cannot be written``, each of the last two with the error.
 
    ``vteps`` has the other nodes that bgpd knows from their Ethernet segment
    route (Type 4) or their Ethernet A-D routes (Type 1). One with ``esRoute``, or
