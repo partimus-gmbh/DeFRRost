@@ -31,19 +31,28 @@ from lib.common_config import (  # noqa: E402
     kill_router_daemons,
     start_router_daemons,
 )
-from lib.evpn import evpn_zebra_es  # noqa: E402
-from lib.evpn_segment import no_segment_ok, segment_ok  # noqa: E402
+from lib.evpn import evpn_df_preference, evpn_zebra_es  # noqa: E402
+from lib.evpn_segment import (  # noqa: E402
+    no_segment_ok,
+    preference_ok,
+    segment_ok,
+)
 from lib.mgmt_edit import config, config_loads_ok, vtysh_ok  # noqa: E402
 from lib.topogen import get_topogen  # noqa: E402
 
 from mh_devices_common import (  # noqa: E402
     ES_IF,
     ES_LEAVES,
+    ESI,
     LEAVES,
+    bum_filter,
     converged,
+    filter_is,
+    role,
     running,
     start,
     stop,
+    vtep,
 )
 from mh_port_down_common import (  # noqa: E402
     AT_ONCE_S,
@@ -457,6 +466,117 @@ def test_beside_the_hold_of_the_segment(leaf):
             is_now(leaf, ((False, 1), [REASON]), AT_ONCE_S)
             in_form(leaf, "external")
         is_now(leaf, OPEN, JUDGED_S)
+
+
+def _peer_drop_kept_out(node):
+    """The place of what drops leaf1's frames at the port is somebody else's: the
+    kernel refuses zebra's filter there."""
+    at = "dev %s egress chain 17 pref 20" % ES_IF
+    lines = "filter del %s\\nfilter add %s protocol ip flower action continue\\n"
+    node.cmd_raises(
+        "for i in 1 2 3 4 5; do printf '%s' | tc -force -batch - ; tc filter show"
+        " dev %s egress | grep -q 'pref 20 flower' && exit 0; done; exit 1"
+        % (lines % (at, at), ES_IF)
+    )
+    return lambda: node.cmd_raises("tc filter del %s" % at)
+
+
+def _said(node):
+    "The holds of the port, and whose filters it is open or closed without."
+    found = evpn_zebra_es(node, ESI)
+    filters = found.get("bumFilter", {})
+    return (
+        reasons(node),
+        role(found),
+        filters.get("openWithoutFiltersFor"),
+        filters.get("closedWithoutFiltersFor", "-"),
+    )
+
+
+def _drops(node):
+    "The drop of a port that is not the DF is at the port."
+    out = node.cmd_raises("tc -j filter show dev %s egress" % ES_IF)
+    return any(f["pref"] == 23 and "options" in f for f in json.loads(out or "[]"))
+
+
+def _no_contradiction(node, seconds):
+    "For so long: a port that is held down is never said to be open to anybody."
+    end = time.monotonic() + seconds
+    seen = []
+    while time.monotonic() < end:
+        before = reasons(node)
+        said = _said(node)
+        if before == reasons(node) == said[0] and (not seen or seen[-1] != said):
+            seen.append(said)
+    wrong = [s for s in seen if s[2] and (s[0] or s[3] != "-")]
+    assert not wrong, seen
+    return seen
+
+
+def test_the_uplinks_beside_the_filters_of_a_peer(leaf, record_property):
+    """The uplinks return while the filter for the frames of leaf1 cannot be put:
+    the link comes up at once, and the port opens a second later without it, and
+    says so. They go again, while the port waits and when it is open: it is held
+    down, and that alone is said."""
+    held = ([NO_UPLINK], "nonDF", None, "-")
+    peer = vtep("leaf1")
+    # the sessions stay, only what counts as an uplink goes
+    _uplinks(leaf, ("leaf2-eth0",), False)
+    before = evpn_df_preference(leaf, ESI)
+    preference_ok(leaf, ES_IF, 60000)
+
+    def _is(want, what):
+        topotest.expect_within(functools.partial(_said, leaf), want, 15, what)
+
+    free = None
+    try:
+        _is(([], "df", None, "-"), "leaf2 is the DF")
+        _set(leaf, "down", "far0")
+        is_now(leaf, HELD, AT_ONCE_S)
+        _is(held, "held down")
+        free = _peer_drop_kept_out(leaf)
+
+        _set(leaf, "up", "far0")
+        is_now(leaf, OPEN, AT_ONCE_S)
+        record_property("the uplinks return", str(_no_contradiction(leaf, 4)))
+        _is(([], "df", peer, "-"), "open without the filter")
+        assert not _drops(leaf)
+
+        _set(leaf, "down", "far0")
+        is_now(leaf, HELD, AT_ONCE_S)
+        record_property("the uplinks go", str(_no_contradiction(leaf, 2)))
+        _is(held, "held down again")
+
+        # and they go while the port waits
+        waited = []
+        for _ in range(5):
+            _set(leaf, "up", "far0")
+            topotest.expect_within(
+                lambda: _said(leaf)[1], "df", 15, "leaf2 is the DF", wait=0.05
+            )
+            state = bum_filter(leaf)
+            if _drops(leaf):
+                waited.append(state)
+            _set(leaf, "down", "far0")
+            is_now(leaf, HELD, AT_ONCE_S)
+            _no_contradiction(leaf, 1)
+            _is(held, "held down in the wait")
+        record_property("said of the filters in the wait", str(waited))
+        assert waited, "the port never waited when the uplinks went"
+        assert "enforced" not in [state for state, _ in waited], waited
+
+        _set(leaf, "up", "far0")
+        _is(([], "df", peer, "-"), "open without the filter")
+        free()
+        free = None
+        _is(([], "df", None, "-"), "open behind the filter")
+        filter_is(leaf, ("enforced", None))
+    finally:
+        if free:
+            free()
+        _set(leaf, "up", "far0")
+        preference_ok(leaf, ES_IF, before)
+        _uplinks(leaf, UPLINKS)
 
 
 def test_a_member_joins_meanwhile(leaf):
