@@ -1759,6 +1759,7 @@ void bgp_attr_next_hop_copy(struct attr *to, const struct attr *from)
 	to->mp_nexthop_global = from->mp_nexthop_global;
 	to->mp_nexthop_local = from->mp_nexthop_local;
 	to->mp_nexthop_global_in = from->mp_nexthop_global_in;
+	to->nh_ifindex = from->nh_ifindex;
 	to->nh_lla_ifindex = from->nh_lla_ifindex;
 	COND_FLAG(to->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL,
 		  CHECK_FLAG(from->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL));
