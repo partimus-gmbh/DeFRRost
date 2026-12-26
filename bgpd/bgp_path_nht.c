@@ -165,6 +165,32 @@ enum bgp_path_nht_again bgp_path_nht_again(const struct bgp_path_nht_again_facts
 	return facts->kept ? BGP_PNHT_AGAIN_END : BGP_PNHT_AGAIN_INVALID;
 }
 
+unsigned int bgp_path_answer(const struct bgp_path_answer_facts *facts)
+{
+	unsigned int does = 0;
+
+	if (facts->gone || facts->session_over)
+		return 0;
+	/* nobody would import a route again when its gateway is back */
+	if (facts->was_valid && !facts->valid && facts->kept && !facts->gateway)
+		return BGP_ANSWER_END;
+	if (facts->ways || facts->metric)
+		does |= BGP_ANSWER_MARK | BGP_ANSWER_SELECT;
+	if (facts->color)
+		does |= BGP_ANSWER_MARK;
+	/* with the verdict the copies and the export are written anew */
+	if (facts->was_valid != facts->valid)
+		return does | BGP_ANSWER_VERDICT | BGP_ANSWER_SELECT;
+	if (!facts->valid)
+		return does;
+	if ((facts->metric && facts->export_reads_metric) ||
+	    (facts->ways && facts->export_reads_ways))
+		does |= BGP_ANSWER_EXPORT;
+	if (facts->metric && facts->import_reads_metric)
+		does |= BGP_ANSWER_IMPORT_MAPS;
+	return does;
+}
+
 struct bgp_nht_need bgp_nht_need(const struct bgp_nht_need_facts *facts)
 {
 	struct bgp_nht_need need = {};
