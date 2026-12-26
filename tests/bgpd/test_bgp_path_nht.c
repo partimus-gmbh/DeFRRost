@@ -60,9 +60,9 @@ static const struct {
 	{ ANY, ANY, ANY, ANY, REMOVED, REMOVED, BGP_PNHT_ASK_NO_WORD, false, false, NEVER },
 	/* a copy that forwards nowhere */
 	{ COPY, ANY, ANY, ANY, REFUSED, REFUSED, BGP_PNHT_ASK_NONE, true, false, NEVER },
-	/* an import of an EVPN route, with a gateway and without */
-	{ BIT(BGP_PNHT_EVPN_IMPORT), ANY, ANY, ANY, GATEWAY, GATEWAY, BGP_PNHT_ASK_NEXT_HOP, false,
-	  false, NEVER },
+	/* an import of an EVPN route or a copy of one, with a gateway, and an import without */
+	{ BIT(BGP_PNHT_EVPN_IMPORT) | COPY, ANY, ANY, ANY, GATEWAY, GATEWAY, BGP_PNHT_ASK_NEXT_HOP,
+	  false, false, NEVER },
 	{ BIT(BGP_PNHT_EVPN_IMPORT), ANY, ANY, ANY, 0, 0, BGP_PNHT_ASK_NONE, true, true, NEVER },
 	/* a copy of what has no next hop to reach */
 	{ COPY, ANY, BIT(BGP_PNHT_SOURCE_REDISTRIBUTED) | BIT(BGP_PNHT_SOURCE_ACCEPTED_OWN), ANY,

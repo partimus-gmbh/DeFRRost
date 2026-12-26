@@ -616,11 +616,11 @@ static inline bool ipv4_mcast_ssm(const struct in_addr *addr)
 }
 
 /*
- * Whether remote VTEPs can encapsulate towards ip. The limited broadcast address
- * reaches no single one (RFC 919), and the kernel keeps an IPv4-mapped source as
- * IPv6, which reaches no IPv4 one.
+ * Whether ip can name one host to another router: no address that each of them
+ * has, or that means something on one link alone. An IPv4-mapped address stands
+ * for an IPv4 host and is not used as an IPv6 one.
  */
-static inline bool ipaddr_can_be_vtep(const struct ipaddr *ip)
+static inline bool ipaddr_is_remote_host(const struct ipaddr *ip)
 {
 	const struct in6_addr *v6 = &ip->ipaddr_v6;
 	in_addr_t v4;
@@ -638,6 +638,16 @@ static inline bool ipaddr_can_be_vtep(const struct ipaddr *ip)
 		break;
 	}
 	return false;
+}
+
+/*
+ * Whether remote VTEPs can encapsulate towards ip. The limited broadcast address
+ * reaches no single one (RFC 919), and the kernel keeps an IPv4-mapped source as
+ * IPv6, which reaches no IPv4 one.
+ */
+static inline bool ipaddr_can_be_vtep(const struct ipaddr *ip)
+{
+	return ipaddr_is_remote_host(ip);
 }
 
 #ifdef _FRR_ATTRIBUTE_PRINTFRR

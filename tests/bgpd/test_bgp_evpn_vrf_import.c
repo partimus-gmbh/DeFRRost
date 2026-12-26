@@ -74,6 +74,7 @@ static const struct row table[] = {
 	{ ANY, ANY, ANY, ANY, ANY, BIT(MAC_OWN), ANY, ANY, ANY, EVPN_VRF_IMPORT_OWN_MAC },
 	/* IP prefix behind a gateway IP: nothing else of the route counts */
 	{ NO, ANY, ANY, ANY, NO, ANY, ANY, ANY, OVERLAY(GATEWAY), EVPN_VRF_IMPORT, false },
+	{ NO, ANY, ANY, ANY, NO, ANY, ANY, ANY, OVERLAY(GATEWAY_UNUSABLE), EVPN_VRF_IMPORT_BAD_GATEWAY },
 	/* named, and VXLAN is not among them */
 	{ ANY, ANY, ANY, ANY, ANY, ANY, BIT(ENCAP_OTHERS), ANY, ANY, EVPN_VRF_IMPORT_NOT_VXLAN },
 	/* MAC/IP: the second label */
@@ -223,6 +224,52 @@ static void test_judge(void)
 	facts.own_rmac = true;
 	check("a router MAC of zero is never one of this node",
 	      evpn_vrf_import_judge(&facts, &rmac) != EVPN_VRF_IMPORT_OWN_MAC);
+}
+
+/* the addresses at both ends of each range that names no host, and beside it */
+static const struct {
+	const char *text;
+	bool host;
+} addresses[] = {
+	{ "0.0.0.0", false },
+	{ "10.0.0.1", true },
+	{ "126.255.255.255", true },
+	{ "127.0.0.0", false },
+	{ "127.255.255.255", false },
+	{ "128.0.0.0", true },
+	{ "169.253.255.255", true },
+	{ "169.254.0.0", false },
+	{ "169.254.255.255", false },
+	{ "169.255.0.0", true },
+	{ "223.255.255.255", true },
+	{ "224.0.0.0", false },
+	{ "239.255.255.255", false },
+	{ "255.255.255.255", false },
+	{ "::", false },
+	{ "::1", false },
+	{ "2001:db8::1", true },
+	{ "fc00::1", true },
+	{ "fe7f:ffff::1", true },
+	{ "fe80::1", false },
+	{ "febf:ffff::1", false },
+	{ "ff02::1", false },
+	{ "::ffff:10.0.0.1", false },
+};
+
+static void test_addresses(void)
+{
+	bool as_listed = true;
+
+	for (size_t i = 0; i < array_size(addresses); i++) {
+		struct ipaddr ip;
+
+		assert(!str2ipaddr(addresses[i].text, &ip));
+		if (ipaddr_is_remote_host(&ip) == addresses[i].host)
+			continue;
+		printf("  %s\n", addresses[i].text);
+		as_listed = false;
+	}
+	check("an address of one host, seen from another node", as_listed);
 }
 
 /* one community of each kind that can stand in a route's list */
@@ -378,6 +425,7 @@ static void test_step(void)
 
 int main(int argc, char **argv)
 {
+	test_addresses();
 	test_encaps();
 	test_judge();
 	test_step();

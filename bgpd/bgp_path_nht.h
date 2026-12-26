@@ -71,7 +71,7 @@ struct bgp_path_nht_facts {
 	bool removed;
 	/* the import check of the path's instance */
 	bool import_check;
-	/* an import of an EVPN route has a gateway */
+	/* an import of an EVPN route, or a copy of one, has a gateway */
 	bool gateway;
 	/* of a received path, or of the source of a copy: */
 	/* a link-local address in the global field, with the capability */

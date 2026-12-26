@@ -1370,17 +1370,36 @@ static uint8_t bgp_zebra_path_from(const struct bgp_path_info *pi)
 /*
  * Whether the route of p may lead to a gateway of its tenant. from has what the
  * paths of each next hop that is sent are from: a path that a map or the limit
- * leaves out says nothing.
+ * leaves out says nothing. Only a tenant has copies of MAC/IP routes, with an L3VNI
+ * of its own or without.
  */
-static void bgp_zebra_gateway_source(const struct bgp *bgp, const struct prefix *p, safi_t safi,
-				     const uint8_t *from, unsigned int count,
-				     struct zapi_route *api)
+static void bgp_zebra_gateway_source(const struct prefix *p, safi_t safi, const uint8_t *from,
+				     unsigned int count, struct zapi_route *api)
 {
-	/* a tenant without an L3VNI that imports resolves gateways too */
-	if ((bgp->l3vni || bgp_evpn_is_consumer(bgp)) && safi == SAFI_UNICAST &&
-	    p->prefixlen == prefix_blen(p) * 8 &&
+	if (safi == SAFI_UNICAST && p->prefixlen == prefix_blen(p) * 8 &&
 	    evpn_gw_route_is_source(EVPN_GW_MODE_STRICT, from, count))
 		SET_FLAG(api->flags, ZEBRA_FLAG_GATEWAY_SOURCE);
+}
+
+/*
+ * The next hop of a path through a gateway: this address in the tenant, which
+ * zebra resolves, and nothing else of the path. True: api_nh has it.
+ */
+static bool bgp_zebra_gateway_hop(const struct bgp_path_info *pi, struct zapi_nexthop *api_nh)
+{
+	struct bgp_evpn_gateway gateway;
+
+	if (!bgp_path_evpn_gateway(pi, &gateway))
+		return false;
+	api_nh->vrf_id = gateway.tenant->vrf_id;
+	if (IS_IPADDR_V6(gateway.address)) {
+		api_nh->type = NEXTHOP_TYPE_IPV6;
+		api_nh->gate.ipv6 = gateway.address->ipaddr_v6;
+	} else {
+		api_nh->type = NEXTHOP_TYPE_IPV4;
+		api_nh->gate.ipv4 = gateway.address->ipaddr_v4;
+	}
+	return true;
 }
 
 static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const struct prefix *p,
@@ -1427,7 +1446,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		zapi_route_set_nhg_id(api, nhg_id);
 		/* the group stands for the best path */
 		from[0] = bgp_zebra_path_from(info);
-		bgp_zebra_gateway_source(bgp, p, safi, from, 1, api);
+		bgp_zebra_gateway_source(p, safi, from, 1, api);
 	} else {
 		if (nhg_id)
 			*nhg_id = 0;
@@ -1447,6 +1466,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		uint64_t nh_weight;
 		bool is_evpn;
 		bool forwards_by_evpn;
+		bool gateway;
 
 		if (*valid_nh_count >= multipath_num)
 			break;
@@ -1480,8 +1500,13 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 
 		zapi_nexthop_init(api_nh);
 
-		/* the color of this path, which steers it, not the best path's */
-		api_nh->srte_color = bgp_path_info_get_srte_color(mpinfo);
+		gateway = bgp_zebra_gateway_hop(mpinfo, api_nh);
+		/*
+		 * the color of this path, which steers it, not the best path's.
+		 * A policy goes to an endpoint of the underlay, no gateway is one
+		 */
+		if (!gateway)
+			api_nh->srte_color = bgp_path_info_get_srte_color(mpinfo);
 
 		if (bgp_debug_zebra(&api->prefix)) {
 			if (BGP_PATH_INFO_NUM_LABELS(mpinfo)) {
@@ -1526,7 +1551,12 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		/* the path's own forwarding, not the one of its origin */
 		forwards_by_evpn = bgp_path_forwards_by_evpn(mpinfo);
 
-		if (nh_family == AF_INET) {
+		if (gateway) {
+			nh_updated = true;
+			/* it is a host, on no link that a single hop could ask for */
+			if (allow_recursion)
+				*allow_recursion = true;
+		} else if (nh_family == AF_INET) {
 			nh_updated = update_ipv4nh_for_route_install(nh_othervrf, bgp_orig,
 								     &mpinfo_cp->attr->nexthop,
 								     mpinfo_cp->attr,
@@ -1614,7 +1644,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 
 		if (((srv6_l3service && !sid_zero_ipv6(&srv6_l3service->sid)) ||
 		     (vpn_tmp && !sid_zero_ipv6(&vpn_tmp->sid))) &&
-		    !is_evpn) {
+		    !is_evpn && !gateway) {
 			struct in6_addr *sid_tmp = srv6_l3service ? (&srv6_l3service->sid)
 								  : (&vpn_tmp->sid);
 
@@ -1662,7 +1692,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		from[*valid_nh_count] = bgp_zebra_path_from(mpinfo);
 		(*valid_nh_count)++;
 	}
-	bgp_zebra_gateway_source(bgp, p, safi, from, *valid_nh_count, api);
+	bgp_zebra_gateway_source(p, safi, from, *valid_nh_count, api);
 }
 
 static void bgp_debug_zebra_nh(struct zapi_route *api)

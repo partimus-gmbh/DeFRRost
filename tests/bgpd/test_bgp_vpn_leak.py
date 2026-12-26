@@ -135,6 +135,8 @@ for case in [
     "a source without a valid next hop, an EVPN import, its gateway IP resolved",
     "a source without a valid next hop, an EVPN import, its gateway IP not resolved",
     "the copy record, a source without a valid next hop",
+    "a gateway IP, leaked to another instance",
+    "the copy record, a gateway IP",
     "the metric of a next hop, changed alone",
     "the metric of a next hop, changed with the resolution",
     "the metric of a next hop, unchanged, the resolution changed",

@@ -182,6 +182,24 @@ def test_prefix_route(form, answer):
         soon(check_answer, shown_prefix, prefix, answer, used, rmac)
 
 
+@pytest.mark.parametrize(
+    "gateways",
+    [
+        pytest.param(("127.0.0.5", "::1"), id="loopback"),
+        pytest.param(("169.254.0.5", "fe80::5"), id="link-local"),
+        pytest.param(("224.0.0.5", "ff02::5"), id="multicast"),
+        pytest.param((None, "::ffff:10.0.200.5"), id="mapped"),
+    ],
+)
+def test_prefix_route_with_a_gateway_that_is_no_host(gateways):
+    """The gateway IP names no host that another node could mean: no copy, and
+    the answer says so."""
+    routes = [pair for pair in zip(new_prefixes(), gateways) if pair[1]]
+    offer(prefix_route(prefix, gateway=gateway) for prefix, gateway in routes)
+    for prefix, _ in routes:
+        soon(check_answer, shown_prefix, prefix, "unusableGateway", False)
+
+
 def test_route_that_is_not_valid():
     "The next hop of the route is not reachable: nobody asked the import."
 

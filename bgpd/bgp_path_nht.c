@@ -36,6 +36,10 @@ static struct bgp_path_nht_want bgp_path_nht_copy(const struct bgp_path_nht_fact
 
 	if (facts->refused)
 		return invalid;
+	if (facts->gateway) {
+		want.ask = BGP_PNHT_ASK_NEXT_HOP;
+		return want;
+	}
 	switch (facts->source) {
 	case BGP_PNHT_SOURCE_REDISTRIBUTED:
 	case BGP_PNHT_SOURCE_ACCEPTED_OWN:

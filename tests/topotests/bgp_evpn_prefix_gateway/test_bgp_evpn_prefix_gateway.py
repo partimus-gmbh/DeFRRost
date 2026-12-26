@@ -520,6 +520,184 @@ def test_host_route_is_a_source(fabric, segment):
     _expect_kernel(r1, route, over_l3vni("a"), "host route of an IP prefix route")
 
 
+def _expect_paths(router, net, paths, what, vrf=VRF):
+    "bgpd's paths of net in vrf become exactly paths."
+    ok, got = topotest.run_and_expect(
+        lambda: sorted(_bgp_paths(router, net, vrf)), sorted(paths), count=30, wait=1
+    )
+    assert ok, "{}: bgpd of {} has {} as {}, not {}".format(
+        what, router.name, net, got, paths
+    )
+
+
+def test_ipv4_prefix_with_an_ipv6_next_hop(fabric):
+    """The BGP next hop of the prefix route is an IPv6 address: it says
+    nothing about the traffic, the gateway does."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.12", "100.3.0.0/24"
+    leaves.announce("a", [host(gateway)])
+    _expect_kernel(r1, gateway + "/32", over_l3vni("a"), "the gateway's host route")
+    leaves.announce("c", [prefix(net, gateway)], vtep="2001:db8:100::13")
+    _expect_paths(r1, net, [(True, True, [gateway])], "IPv6 next hop")
+    _expect_kernel(r1, net, over_l3vni("a"), "IPv6 next hop")
+
+
+@pytest.mark.parametrize(
+    "gateway,net",
+    [("10.77.0.13", "100.4.0.0/24"), ("10.20.0.13", "100.4.1.0/24")],
+    ids=["gateway-elsewhere", "gateway-in-the-subnet"],
+)
+def test_prefix_from_an_external_neighbor(fabric, gateway, net):
+    """The prefix route comes over a single-hop eBGP session. Its gateway is
+    reached by the host route that resolved it, also where the gateway is in
+    no connected subnet and where a connected subnet covers it."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    leaves.announce("a", [host(gateway)])
+    _expect_kernel(r1, gateway + "/32", over_l3vni("a"), "the gateway's host route")
+    leaves.announce("c", [prefix(net, gateway)], kind="ebgp", vtep=SESSIONS["ebgp"][0])
+    _expect_paths(r1, net, [(True, True, [gateway])], "from eBGP")
+    _expect_kernel(r1, net, over_l3vni("a"), "from eBGP")
+
+
+def test_colored_prefix_follows_a_move(fabric):
+    "A prefix route with a color follows its gateway like any other."
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.14", "100.5.0.0/24"
+    leaves.announce("a", [host(gateway)])
+    leaves.announce("c", [prefix(net, gateway)], color=77)
+    _expect_kernel(r1, net, over_l3vni("a"), "colored, gateway behind a")
+    leaves.announce("b", [host(gateway)])
+    leaves.withdraw("a", [host(gateway)])
+    _expect_kernel(r1, net, over_l3vni("b"), "colored, gateway moved to b")
+
+
+def _rib_route_map(router, name):
+    path = vrf_xpath(VRF, "/frr-bgp:bgp/address-family/ipv4-unicast/rib-route-map")
+    if name is None:
+        edit_ok(router, "remove", path)
+        edit_ok(router, "remove", "/frr-route-map:lib/route-map[name='TO-RIB']")
+        return
+    rib_map = {"address-family": {"ipv4-unicast": {"rib-route-map": name}}}
+    entry = {"name": VRF, "frr-bgp:bgp": rib_map}
+    edit_ok(router, "merge", vrf_xpath(VRF), {"frr-vrf:vrf": [entry]})
+
+
+def test_rib_route_map_keeps_the_gateway(fabric):
+    """A rib-route-map that sets next hop and metric: the metric is set, the
+    traffic goes on through the gateway that was judged."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.24", "100.15.0.0/24"
+    leaves.announce("a", [host(gateway)])
+    leaves.announce("b", [host("10.20.0.124")])
+    _expect_kernel(r1, gateway + "/32", over_l3vni("a"), "the gateway's host route")
+    _expect_kernel(r1, "10.20.0.124/32", over_l3vni("b"), "the other host route")
+    actions = [
+        {
+            "action": "frr-route-map:ipv4-next-hop",
+            "rmap-set-action": {"ipv4-address": "10.20.0.124"},
+        },
+        {"action": "frr-route-map:set-metric", "rmap-set-action": {"value": 321}},
+    ]
+    match = {
+        "condition": "frr-route-map:ipv4-prefix-list",
+        "rmap-match-condition": {"list-name": "BEHIND"},
+    }
+    entries = [
+        {
+            "sequence": 10,
+            "action": "permit",
+            "match-condition": [match],
+            "set-action": actions,
+        },
+        {"sequence": 20, "action": "permit"},
+    ]
+    plist = {
+        "type": "ipv4",
+        "name": "BEHIND",
+        "entry": [{"sequence": 5, "action": "permit", "ipv4-prefix": net}],
+    }
+    maps = {"route-map": [{"name": "TO-RIB", "entry": entries}]}
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {"frr-filter:lib": {"prefix-list": [plist]}},
+            ),
+            ("merge", "/frr-route-map:lib", {"frr-route-map:lib": maps}),
+        ],
+    )
+    _rib_route_map(r1, "TO-RIB")
+    try:
+        leaves.announce("c", [prefix(net, gateway)])
+
+        def _metric():
+            out = json.loads(
+                r1.vtysh_cmd("show ip route vrf {} {} json".format(VRF, net))
+            )
+            return [entry.get("metric") for entry in out.get(net, [])]
+
+        ok, got = topotest.run_and_expect(_metric, [321], count=30, wait=1)
+        assert ok, "zebra's metric of {} is {}".format(net, got)
+        _expect_kernel(r1, net, over_l3vni("a"), "with a rib-route-map")
+    finally:
+        _rib_route_map(r1, None)
+
+
+def _sent_packets(router, device):
+    "The packets that router sent on the device."
+    rows = json.loads(router.cmd_raises("ip -s -j link show dev " + device))
+    return rows[0]["stats64"]["tx"]["packets"]
+
+
+def test_leaked_prefix_goes_by_its_tenant(fabric):
+    """vrf-red has the prefix from vrf-blue with its own next hop, not by vrf-blue's
+    device. The gateway is a host of vrf-blue: that vrf-red has another way to the same
+    address says nothing about the prefix."""
+    r1 = get_topogen().gears["r1"]
+    direct = vrf_xpath(
+        "vrf-red",
+        "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
+        "/import-from-instance[instance='vrf-blue']/evpn-route-next-hop",
+    )
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.40", "100.40.0.0/24"
+    r1.cmd_raises(
+        """
+ip link add red0 type dummy
+ip link set dev red0 master vrf-red
+ip addr add 10.30.0.1/24 dev red0
+ip link set dev red0 up
+ip neigh add 10.30.0.2 lladdr 02:00:00:00:30:02 dev red0 nud permanent
+ip route add vrf vrf-red {}/32 via 10.30.0.2 dev red0
+""".format(
+            gateway
+        )
+    )
+    try:
+        edits_ok(r1, [("merge", direct, {"frr-bgp:evpn-route-next-hop": "direct"})])
+        leaves.announce("a", [host(gateway)])
+        leaves.announce("c", [prefix(net, gateway)])
+        _expect_kernel(r1, net, over_l3vni("a"), "in the gateway's tenant")
+        other = [("10.30.0.2", "red0")]
+        _expect_kernel(r1, gateway + "/32", other, "vrf-red's own way", vrf="vrf-red")
+        _expect_kernel(r1, net, over_l3vni("a"), "leaked", vrf="vrf-red")
+
+        before = {dev: _sent_packets(r1, dev) for dev in ("vxlan2234", "red0")}
+        r1.cmd("ip vrf exec vrf-red ping -c 20 -i 0.1 -W 1 -I 10.30.0.1 100.40.0.1")
+        sent = {dev: _sent_packets(r1, dev) - before[dev] for dev in before}
+        assert sent["vxlan2234"] >= 20, "to the leaf: {}".format(sent)
+        assert sent["red0"] < 20, "to vrf-red's host: {}".format(sent)
+    finally:
+        edits_ok(r1, [("remove", direct, None)])
+        r1.cmd("ip link del dev red0")
+
+
 def test_memory_leak():
     "Run the memory leak test and report results."
     tgen = get_topogen()

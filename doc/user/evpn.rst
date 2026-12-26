@@ -1066,8 +1066,13 @@ out. It stays in the EVPN table and is passed on as any other.
    * - ``groupRouterMac``
      - 2, 5
      - the Router's MAC is a multicast or the broadcast address
+   * - ``unusableGateway``
+     - 5
+     - its gateway IP is a loopback, link-local, multicast or IPv4-mapped
+       address, which names no host at another node
 
-An IP prefix route with a gateway IP needs none of the last five. The
+An IP prefix route with a gateway IP is not asked for ``notVxlan`` or any of
+those from ``noSecondLabel`` to ``groupRouterMac``. The
 communities are those the inbound policy left: a policy that takes the Router's
 MAC from a route takes the route from the IP-VRFs.
 
