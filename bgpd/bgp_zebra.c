@@ -4035,7 +4035,6 @@ static int bgp_zebra_process_local_l3vni(ZAPI_CALLBACK_ARGS)
 	struct zapi_evpn_name name;
 	struct zapi_evpn_l3_said said = {};
 	struct stream *s;
-	ifindex_t svi_ifindex = 0;
 
 	s = zclient->ibuf;
 	if (!bgp_zebra_evpn_name_read(s, ZAPI_EVPN_L3, "L3VNI", &name))
@@ -4045,7 +4044,6 @@ static int bgp_zebra_process_local_l3vni(ZAPI_CALLBACK_ARGS)
 			zlog_err("L3VNI ADD of %u: its body is none", name.wire.vni);
 			return -1;
 		}
-		svi_ifindex = stream_getl(s);
 	}
 
 	/*
@@ -4054,7 +4052,7 @@ static int bgp_zebra_process_local_l3vni(ZAPI_CALLBACK_ARGS)
 	 * it, or drops it (bgp_model_evpn.h).
 	 */
 	if (cmd == ZEBRA_L3VNI_ADD)
-		return bgp_model_evpn_l3vni_add(&name, vrf_id, &said, svi_ifindex);
+		return bgp_model_evpn_l3vni_add(&name, vrf_id, &said);
 	return bgp_model_evpn_l3vni_del(&name, vrf_id);
 }
 
@@ -4064,8 +4062,6 @@ static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
 	struct zapi_evpn_name name;
 	struct bgp *bgp;
 	struct zapi_evpn_l2_said said = {};
-	vrf_id_t tenant_vrf_id = VRF_DEFAULT;
-	ifindex_t svi_ifindex = 0;
 
 	s = zclient->ibuf;
 	if (!bgp_zebra_evpn_name_read(s, ZAPI_EVPN_L2, "VNI", &name))
@@ -4075,8 +4071,6 @@ static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
 			zlog_err("VNI ADD of %u: its body is none", name.wire.vni);
 			return -1;
 		}
-		stream_get(&tenant_vrf_id, s, sizeof(vrf_id_t));
-		stream_get(&svi_ifindex, s, sizeof(ifindex_t));
 	}
 
 	bgp = bgp_lookup_by_vrf_id(vrf_id);
@@ -4095,7 +4089,7 @@ static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
 	 * (bgp_model_evpn.h); no object: dropped.
 	 */
 	if (cmd == ZEBRA_VNI_ADD)
-		return bgp_model_evpn_vni_add(bgp, &name, &said, tenant_vrf_id, svi_ifindex);
+		return bgp_model_evpn_vni_add(bgp, &name, &said);
 	return bgp_model_evpn_vni_del(bgp, &name);
 }
 

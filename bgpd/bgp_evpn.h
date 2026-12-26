@@ -301,8 +301,7 @@ extern int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *
 				    esi_t *esi);
 extern int bgp_evpn_local_l3vni_add(vni_t vni, vrf_id_t vrf_id,
 				    const struct zapi_evpn_l3_said *said,
-				    struct ipaddr *originator_ip, int filter,
-				    ifindex_t svi_ifindex);
+				    struct ipaddr *originator_ip, int filter);
 /*
  * l3vni deleted from the instance at hand, whatever its VRF id leads to.
  * For an instance with an IP-VRF the IP-VRF's binding is the one writer of
@@ -329,8 +328,7 @@ extern void bgp_evpn_zebra_sync_forget(struct bgp *bgp);
 extern bool bgp_evpn_type5_unsourced_published(struct bgp *bgp_vrf, afi_t afi,
 					       const struct prefix *p);
 extern int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator_ip,
-				  const struct zapi_evpn_l2_said *said, vrf_id_t tenant_vrf_id,
-				  ifindex_t svi_ifindex);
+				  const struct zapi_evpn_l2_said *said);
 extern void bgp_evpn_flood_control_change(struct bgp *bgp);
 extern void bgp_evpn_cleanup_per_vni_routes(struct bgp *bgp);
 extern void bgp_evpn_cleanup(struct bgp *bgp);

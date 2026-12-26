@@ -535,21 +535,17 @@ static void vni_add_text(struct stream *msg, struct sent *m, vrf_id_t *tenant_id
 	struct zapi_evpn_l2_said said;
 	char vtep[INET6_ADDRSTRLEN];
 	struct zapi_evpn_name *name;
-	vrf_id_t tenant;
-	ifindex_t svi;
 
 	name_read(msg, m, ZAPI_EVPN_L2);
 	name = added_of(ZAPI_EVPN_L2, m->vni);
 	if (!name || !zapi_evpn_l2_said_decode(msg, name, &said))
 		return;
-	STREAM_GET(&tenant, msg, sizeof(tenant));
-	STREAM_GET(&svi, msg, sizeof(svi));
 	snprintfrr(m->text, sizeof(m->text),
-		   "VNI_ADD vrf %u vni %u ip %s tenant %u group %pI4 svi %d", m->vrf_id, m->vni,
-		   source_text(&said.source, vtep, sizeof(vtep)), tenant, &said.group, svi);
-	*tenant_id = tenant;
-stream_failure:
-	return;
+		   "VNI_ADD vrf %u vni %u ip %s group %pI4 tenant %s svi %s", m->vrf_id, m->vni,
+		   source_text(&said.source, vtep, sizeof(vtep)), &said.group,
+		   said.linux_vrf[0] ? said.linux_vrf : "-", zapi_evpn_svi_text(said.svi));
+	*tenant_id = said.svi == ZAPI_EVPN_SVI_ROUTED ? vrf_lookup_by_name(said.linux_vrf)->vrf_id
+						      : VRF_DEFAULT;
 }
 
 /* The body of an L3VNI_ADD */
@@ -557,18 +553,13 @@ static void l3vni_add_text(struct stream *msg, struct sent *m)
 {
 	struct zapi_evpn_l3_said said;
 	char vtep[INET6_ADDRSTRLEN];
-	uint32_t svi;
 
 	name_read(msg, m, ZAPI_EVPN_L3);
 	if (!zapi_evpn_l3_said_decode(msg, &said))
 		return;
-	STREAM_GETL(msg, svi);
-	snprintfrr(m->text, sizeof(m->text),
-		   "L3VNI_ADD vrf %u vni %u rmac %pEA ip %s svi %u vrr %pEA%s", m->vrf_id, m->vni,
-		   &said.own, source_text(&said.source, vtep, sizeof(vtep)), svi,
+	snprintfrr(m->text, sizeof(m->text), "L3VNI_ADD vrf %u vni %u rmac %pEA ip %s vrr %pEA%s",
+		   m->vrf_id, m->vni, &said.own, source_text(&said.source, vtep, sizeof(vtep)),
 		   zapi_evpn_l3_said_rmac(&said), said.has_shared ? " anycast" : "");
-stream_failure:
-	return;
 }
 
 int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)

@@ -142,8 +142,6 @@ struct mevpn_bd {
 	struct zapi_evpn_l2_said said;
 	/* it said no address at the publish: the endpoint is the router-id (bgp_model_evpn_endpoint()) */
 	bool endpoint_follows;
-	vrf_id_t tenant_vrf_id;
-	ifindex_t svi_ifindex;
 
 	/*
 	 * why it is not live, or live without all it is for, as shown last
@@ -246,7 +244,6 @@ struct mevpn_ipvrf {
 	struct zapi_evpn_l3_said said;
 	/* as a bridge domain's */
 	bool endpoint_follows;
-	ifindex_t svi_ifindex;
 
 	/* why it is not published */
 	enum mevpn_reason reason;
@@ -722,8 +719,7 @@ static int mevpn_bind_do(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input,
 		switch (out.actions[k]) {
 		case BGP_EVPN_BD_DO_PUBLISH:
 			endpoint = bgp_model_evpn_endpoint(&bd->said.source, &bd->endpoint_follows);
-			ret = bgp_evpn_local_vni_add(at->bgp, bd->vni, &endpoint, &bd->said,
-						     bd->tenant_vrf_id, bd->svi_ifindex);
+			ret = bgp_evpn_local_vni_add(at->bgp, bd->vni, &endpoint, &bd->said);
 			/* a publish without a VNI makes it */
 			if (!at->vpn && at->bgp)
 				at->vpn = evpn_bd_lookup(at->bgp, bd->vni);
@@ -1121,7 +1117,7 @@ static bool mevpn_ipvrf_publish(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf
 		return false;
 	endpoint = bgp_model_evpn_endpoint(&ip->said.source, &ip->endpoint_follows);
 	return bgp_evpn_local_l3vni_add(ip->l3vni, ip->vrf_id, &ip->said, &endpoint,
-					ip->asymmetric, ip->svi_ifindex) == 0;
+					ip->asymmetric) == 0;
 }
 
 /* The debug line of an L3VNI that the echo of the full replay ends. */
@@ -2636,8 +2632,7 @@ static void mevpn_dropped_log(const char *what, const struct zapi_evpn_name *nam
  * has reached one of the two daemons.
  */
 int bgp_model_evpn_vni_add(struct bgp *bgp, const struct zapi_evpn_name *name,
-			   const struct zapi_evpn_l2_said *said, vrf_id_t tenant_vrf_id,
-			   ifindex_t svi_ifindex)
+			   const struct zapi_evpn_l2_said *said)
 {
 	struct mevpn_at at;
 	struct mevpn_bd *bd = mevpn_of_message(bgp, name, true, &at);
@@ -2655,8 +2650,6 @@ int bgp_model_evpn_vni_add(struct bgp *bgp, const struct zapi_evpn_name *name,
 		return mevpn_bind_do(bd, BGP_EVPN_BD_IN_ADD_OTHER_VRF, was, &at);
 	}
 	bd->said = *said;
-	bd->tenant_vrf_id = tenant_vrf_id;
-	bd->svi_ifindex = svi_ifindex;
 	return mevpn_bind_do(bd, BGP_EVPN_BD_IN_ADD, was, &at);
 }
 
@@ -2994,7 +2987,7 @@ bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp)
 }
 
 int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
-			     const struct zapi_evpn_l3_said *said, ifindex_t svi_ifindex)
+			     const struct zapi_evpn_l3_said *said)
 {
 	struct mevpn_ipvrf *ip = mevpn.on ? mevpn_ipvrf_of_name(name) : NULL;
 	struct mevpn_ipvrf_at at;
@@ -3007,7 +3000,6 @@ int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
 	mevpn_ipvrf_bind_current(ip, &at);
 	ip->vrf_id = vrf_id;
 	ip->said = *said;
-	ip->svi_ifindex = svi_ifindex;
 	mevpn_ipvrf_reason_set(ip, mevpn_rd_reason(&ip->rd, ip->detail, sizeof(ip->detail)));
 	/*
 	 * Published, or published again with what changed (the Router's MAC,

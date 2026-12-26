@@ -901,13 +901,11 @@ static void start(void)
 		bgp_zclient = zclient_new(bm->master, &zclient_options_default, NULL, 0);
 	bgp_zclient->sock = open("/dev/null", O_WRONLY);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_vni_add(base, bd_name(), l2_said(bd_name(), &vtep, RED_ID, mcast, 1100),
-			       RED_ID, 1100);
+	bgp_model_evpn_vni_add(base, bd_name(), l2_said(bd_name(), &vtep, RED_ID, mcast, 1100));
 	bd100 = evpn_bd_lookup(base, L2VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
 	bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID,
-				 &(const struct zapi_evpn_l3_said){ .source = vtep, .own = vrr },
-				 1000);
+				 &(const struct zapi_evpn_l3_said){ .source = vtep, .own = vrr });
 	given("RED holds its L3VNI", red->l3vni == L3VNI);
 
 	str2sockunion("192.0.2.2", &su);

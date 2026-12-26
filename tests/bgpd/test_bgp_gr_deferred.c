@@ -512,8 +512,7 @@ static void start(void)
 	for (size_t i = 0; i < array_size(bds); i++) {
 		zapi_evpn_name_l2(&name, "dc", i ? "bd200" : "bd100", "", vnis[i]);
 		bgp_model_evpn_vni_add(bgp, &name,
-				       l2_said(&name, &vtep, VRF_DEFAULT, mcast, 1100 + i),
-				       VRF_DEFAULT, 1100 + i);
+				       l2_said(&name, &vtep, VRF_DEFAULT, mcast, 1100 + i));
 		bds[i] = evpn_bd_lookup(bgp, vnis[i]);
 		given("a live bridge domain", bds[i] && evpn_bd_is_live(bds[i]));
 	}

@@ -698,7 +698,7 @@ static vni_t label_of(const struct bgp_path_info *pi)
 
 /* The events. */
 
-static void l3vni_add_on(vni_t l3vni, vrf_id_t vrf_id, ifindex_t svi_ifindex)
+static void l3vni_add(vni_t l3vni, vrf_id_t vrf_id)
 {
 	const char *entry = vrf_id == VRF_DEFAULT ? "default" : vrf_id == RED_ID ? "RED" : "BLUE";
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, vrf_id } };
@@ -707,13 +707,7 @@ static void l3vni_add_on(vni_t l3vni, vrf_id_t vrf_id, ifindex_t svi_ifindex)
 	str2ipaddr("192.0.2.1", &originator);
 	bgp_model_evpn_l3vni_add(l3_name(entry, l3vni), vrf_id,
 				 &(const struct zapi_evpn_l3_said){ .source = originator,
-								    .own = vrr },
-				 svi_ifindex);
-}
-
-static void l3vni_add(vni_t l3vni, vrf_id_t vrf_id)
-{
-	l3vni_add_on(l3vni, vrf_id, 1000);
+								    .own = vrr });
 }
 
 /* RED loses its L3VNI and gets it again: it asks for every route it imports. */
@@ -1264,8 +1258,7 @@ static void own_mac_cases(void)
 
 			bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID,
 						 &(const struct zapi_evpn_l3_said){
-							 .source = originator, .own = vrr },
-						 1000);
+							 .source = originator, .own = vrr });
 			snprintfrr(name, sizeof(name), "%s, %s: the tenant takes its router MAC",
 				   kinds[i]->name, family);
 			check(name, !copy_in(red, &r));
@@ -1753,10 +1746,6 @@ static void own_site_cases(void)
 	withdraw(&r);
 }
 
-/*
- * The L3VNI's message comes again. Nothing that zebra has of RED names the SVI,
- * so with another number of it nothing goes out again.
- */
 static void underlay_cases(const char *underlay)
 {
 	const struct route r = { &usable[0], 222 };
@@ -1775,36 +1764,23 @@ static void underlay_cases(const char *underlay)
 	drain_all();
 }
 
-static void svi_number_cases(void)
+/* The L3VNI's message comes again: nothing goes out again. */
+static void l3vni_again_cases(void)
 {
 	struct form f = usable[0], kept = usable[0];
 	const struct route r = { &f, 220 }, s = { &kept, 221 };
-	static const struct {
-		const char *name;
-		ifindex_t number;
-	} adds[] = {
-		{ "the same number", 1000 },
-		{ "another number", 1001 },
-		{ "the other number again", 1001 },
-		{ "the first number", 1000 },
-	};
-	char name[200];
 	bool quiet;
 
 	kept.site = true;
 	receive(&r);
 	receive(&s);
 	drain_all();
-	for (size_t i = 0; i < array_size(adds); i++) {
-		memset(replays, 0, sizeof(replays));
-		l3vni_add_on(L3VNI, RED_ID, adds[i].number);
-		quiet = work_queue_empty(red->process_queue);
-		snprintfrr(name, sizeof(name), "the L3VNI is added with %s of its SVI",
-			   adds[i].name);
-		check(name, quiet && !replays[0] && !replays[1] && !replays[2] &&
-				    red->l3vni_svi_ifindex == adds[i].number);
-		drain_all();
-	}
+	memset(replays, 0, sizeof(replays));
+	l3vni_add(L3VNI, RED_ID);
+	quiet = work_queue_empty(red->process_queue);
+	check("the L3VNI is added again",
+	      quiet && !replays[0] && !replays[1] && !replays[2] && is_l3vni_live(red));
+	drain_all();
 	withdraw(&r);
 	withdraw(&s);
 }
@@ -2688,8 +2664,7 @@ static void start(const struct setup *setup)
 	str2ipaddr("192.0.2.1", &vtep);
 	bgp_model_evpn_vni_add(base, bd_name(setup->tenant),
 			       l2_said(bd_name(setup->tenant), &vtep, setup->tenant_id, mcast,
-				       1100),
-			       setup->tenant_id, 1100);
+				       1100));
 	bd100 = evpn_bd_lookup(base, L2VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
 	l3vni_add(L3VNI, RED_ID);
@@ -2777,7 +2752,7 @@ int main(int argc, char **argv)
 	segment_said_cases();
 	segment_told_cases();
 	segment_event_cases();
-	svi_number_cases();
+	l3vni_again_cases();
 	own_site_cases();
 	underlay_cases("underlay default");
 

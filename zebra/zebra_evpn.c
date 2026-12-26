@@ -547,10 +547,7 @@ vlanid_t zebra_evpn_fdb_vid(const struct zebra_evpn *zevpn)
 static struct zevpn_content zebra_evpn_content(const struct zebra_evpn *zevpn)
 {
 	const struct zevpn_inst_entry *e = zevpn_l2_entry_applied(zevpn->vni);
-	const struct interface *svi = zebra_evpn_svi(zevpn);
 	struct zevpn_content content = {
-		.vrf_id = zevpn->vrf_id,
-		.svi = svi ? svi->ifindex : 0,
 		.l2 = {
 			.source = zevpn->pair.source,
 			.group = zevpn->pair.group,
@@ -572,8 +569,6 @@ static void zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn,
 	zclient_create_header(s, ZEBRA_VNI_ADD, zebra_vrf_get_evpn_id());
 	zebra_evpn_name_put(s, zevpn);
 	zapi_evpn_l2_said_encode(s, &content->l2);
-	stream_put(s, &content->vrf_id, sizeof(vrf_id_t)); /* tenant vrf */
-	stream_put(s, &content->svi, sizeof(ifindex_t));
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));

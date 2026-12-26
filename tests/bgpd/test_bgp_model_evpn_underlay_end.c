@@ -250,8 +250,7 @@ static void l3vni_add_as(vni_t vni)
 	tunnel_address(&addr);
 	bgp_model_evpn_l3vni_add(l3_name("RED", vni), RED_ID,
 				 &(const struct zapi_evpn_l3_said){ .source = addr,
-								    .own = vrr_rmac },
-				 1000);
+								    .own = vrr_rmac });
 }
 
 static void l3vni_add(void)
@@ -270,8 +269,7 @@ static void bd100_add(struct bgp *base)
 	struct ipaddr addr;
 
 	tunnel_address(&addr);
-	bgp_model_evpn_vni_add(base, bd_name(), l2_said(bd_name(), &addr, RED_ID, mcast, 1001),
-			       RED_ID, 1001);
+	bgp_model_evpn_vni_add(base, bd_name(), l2_said(bd_name(), &addr, RED_ID, mcast, 1001));
 }
 
 /* What the domain was given to: how often an instance of vrf with the AS as. */

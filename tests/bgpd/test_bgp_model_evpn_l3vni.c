@@ -408,8 +408,7 @@ static int add_on(vni_t l3vni, vrf_id_t vrf_id, uint8_t mac, ifindex_t svi)
 					&(const struct zapi_evpn_l3_said){ .source = originator,
 									   .own = svi_rmac,
 									   .has_shared = true,
-									   .shared = vrr_rmac },
-					svi);
+									   .shared = vrr_rmac });
 }
 
 static int add_macs(vni_t l3vni, vrf_id_t vrf_id, uint8_t mac)
@@ -1053,8 +1052,7 @@ static void add_bd_on(vni_t vni, ifindex_t svi)
 	struct ipaddr originator;
 
 	str2ipaddr("10.0.0.1", &originator);
-	bgp_model_evpn_vni_add(base, &name, l2_said(&name, &originator, RED_ID, mcast, svi),
-			       RED_ID, svi);
+	bgp_model_evpn_vni_add(base, &name, l2_said(&name, &originator, RED_ID, mcast, svi));
 }
 
 static void add_bd(vni_t vni)

@@ -822,8 +822,7 @@ static void red_l3vni_add(void)
 				 &(const struct zapi_evpn_l3_said){ .source = vtep,
 								    .own = svi,
 								    .has_shared = true,
-								    .shared = vrr },
-				 1000);
+								    .shared = vrr });
 	now.l3vni = true;
 }
 
@@ -2097,8 +2096,7 @@ static void blue_l3vni_add(void)
 	zapi_evpn_name_l3(&name, "dc", "BLUE", BLUE_L3VNI);
 	str2ipaddr("192.0.2.1", &vtep);
 	bgp_model_evpn_l3vni_add(&name, BLUE_ID,
-				 &(const struct zapi_evpn_l3_said){ .source = vtep, .own = vrr },
-				 1001);
+				 &(const struct zapi_evpn_l3_said){ .source = vtep, .own = vrr });
 	given("BLUE holds its L3VNI", blue->l3vni == BLUE_L3VNI);
 }
 

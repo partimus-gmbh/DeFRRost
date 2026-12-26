@@ -219,8 +219,7 @@ typedef enum {
 	/*
 	 * Body: the name of the instance (zapi_evpn.h) and nothing else in the
 	 * delete. Then what zebra says of the bridge domain (struct
-	 * zapi_evpn_l2_said), uint32 the number of the SVI's VRF, uint32 the
-	 * SVI's ifindex.
+	 * zapi_evpn_l2_said).
 	 */
 	ZEBRA_VNI_ADD,
 	ZEBRA_VNI_DEL,
@@ -228,7 +227,7 @@ typedef enum {
 	 * Body: the name of the instance (zapi_evpn.h), as in each message
 	 * of zebra about a bridge domain or an L3VNI, and nothing else in
 	 * the delete. Then what the devices of the instance have (struct
-	 * zapi_evpn_l3_said), and uint32 the SVI's ifindex.
+	 * zapi_evpn_l3_said).
 	 */
 	ZEBRA_L3VNI_ADD,
 	ZEBRA_L3VNI_DEL,

@@ -1917,7 +1917,6 @@ static struct zevpn_content zl3vni_content(const struct zebra_l3vni *zl3vni)
 	const struct interface *macvlan = zl3vni->binding->mac_vlan_if;
 	struct zevpn_content content = {
 		.vrf_id = zl3vni->vrf_id,
-		.svi = held->place.svi.ifindex,
 		.l3 = {
 			.source = zl3vni->pair.source,
 			.own = held->svi_mac,
@@ -1945,7 +1944,6 @@ static void zl3vni_send_add_to_client(const struct zebra_l3vni *zl3vni,
 	zclient_create_header(s, ZEBRA_L3VNI_ADD, content->vrf_id);
 	zl3vni_name_put(s, zl3vni);
 	zapi_evpn_l3_said_encode(s, &content->l3);
-	stream_putl(s, content->svi);
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));

@@ -113,7 +113,7 @@ extern bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp);
  * the tree, not zebra's filter, decides the L3 attributes of the RT-2.
  */
 extern int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
-				    const struct zapi_evpn_l3_said *said, ifindex_t svi_ifindex);
+				    const struct zapi_evpn_l3_said *said);
 extern int bgp_model_evpn_l3vni_del(const struct zapi_evpn_name *name, vrf_id_t vrf_id);
 
 /*
@@ -178,8 +178,7 @@ extern void bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, siz
  * message is dropped. The return value is the one of the ZAPI callback.
  */
 extern int bgp_model_evpn_vni_add(struct bgp *bgp, const struct zapi_evpn_name *name,
-				  const struct zapi_evpn_l2_said *said, vrf_id_t tenant_vrf_id,
-				  ifindex_t svi_ifindex);
+				  const struct zapi_evpn_l2_said *said);
 extern int bgp_model_evpn_vni_del(struct bgp *bgp, const struct zapi_evpn_name *name);
 
 /*

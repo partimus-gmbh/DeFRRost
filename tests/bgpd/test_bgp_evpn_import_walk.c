@@ -98,8 +98,6 @@
 #define BLUE_L3VNI  4001
 #define OTHER_L3VNI 4002
 #define OTHER_LABEL 4010
-#define SVI	    1000
-#define OTHER_SVI   1001
 #define ITSELF	    "192.0.2.1"
 #define NEIGHBOR    "192.0.2.2"
 #define OTHER_VTEP  "192.0.2.3"
@@ -152,7 +150,7 @@ struct state {
 	/* the first VTEP's address is a tunnel address of this node */
 	uint8_t own_tunnel;
 	/* RED */
-	uint8_t rt_other, strips, no_l3vni, own_mac, other_l3vni, other_svi, no_vrf, ended;
+	uint8_t rt_other, strips, no_l3vni, own_mac, other_l3vni, no_vrf, ended;
 	/* BLUE imports nothing */
 	uint8_t one_tenant;
 	/* the routes of both VTEPs are paths of the same routes (ADD-PATH) */
@@ -1122,7 +1120,6 @@ static const struct ethaddr *red_mac(void)
 /* What zebra says of RED's L3VNI, as the record has it now. */
 static void l3vni_message(void)
 {
-	const ifindex_t ifindex = now.other_svi ? OTHER_SVI : SVI;
 	struct ethaddr vrr = *red_mac();
 	struct ipaddr itself;
 
@@ -1140,17 +1137,16 @@ static void l3vni_message(void)
 		bgp_evpn_local_l3vni_add(L3VNI, RED_ID,
 					 &(const struct zapi_evpn_l3_said){ .source = itself,
 									    .own = vrr },
-					 &itself, 0, ifindex);
+					 &itself, 0);
 	if (!now.other_l3vni || !red->l3vni)
 		bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID,
 					 &(const struct zapi_evpn_l3_said){ .source = itself,
-									    .own = vrr },
-					 ifindex);
+									    .own = vrr });
 	if (now.other_l3vni)
 		bgp_evpn_local_l3vni_add(OTHER_L3VNI, RED_ID,
 					 &(const struct zapi_evpn_l3_said){ .source = itself,
 									    .own = vrr },
-					 &itself, 0, ifindex);
+					 &itself, 0);
 }
 
 static void l3vni_fact_set(uint8_t *fact, uint8_t to)
@@ -1204,8 +1200,8 @@ static void own_tunnel_set(uint8_t to)
 	now.own_tunnel = to;
 	str2ipaddr(to ? NEIGHBOR : ITSELF, &address);
 	bgp_model_evpn_l3vni_add(l3_name("BLUE", BLUE_L3VNI), BLUE_ID,
-				 &(const struct zapi_evpn_l3_said){ .source = address, .own = mac },
-				 SVI + 10);
+				 &(const struct zapi_evpn_l3_said){ .source = address,
+								    .own = mac });
 	if (!to)
 		return;
 	now.there[FIRST] = now.there[FIRST_AD] = false;
@@ -1334,8 +1330,7 @@ static void domain_message(void)
 	str2ipaddr(ITSELF, &vtep);
 	bgp_model_evpn_vni_add(base, bd_name(),
 			       l2_said(bd_name(), &vtep, now.svi_outside ? VRF_DEFAULT : RED_ID,
-				       mcast, 1100),
-			       now.svi_outside ? VRF_DEFAULT : RED_ID, 1100);
+				       mcast, 1100));
 }
 
 /* zebra has bd100 no more, or again. Its hosts go with it, and its part of the segments. */
@@ -1657,7 +1652,6 @@ TOGGLED(strips, strips_set(!now.strips))
 TOGGLED(no_l3vni, l3vni_fact_set(&now.no_l3vni, !now.no_l3vni))
 TOGGLED(own_mac, l3vni_fact_set(&now.own_mac, !now.own_mac))
 TOGGLED(other_l3vni, l3vni_fact_set(&now.other_l3vni, !now.other_l3vni))
-TOGGLED(other_svi, l3vni_fact_set(&now.other_svi, !now.other_svi))
 TOGGLED(no_vrf, no_vrf_set(!now.no_vrf))
 TOGGLED(ended, ended_set(!now.ended))
 TOGGLED(own_site, own_site_set(!now.own_site))
@@ -1696,7 +1690,6 @@ static const struct happening events[] = {
 	{ "l3vni", no_l3vni_toggled },
 	{ "own-router-mac", own_mac_toggled },
 	{ "other-l3vni", other_l3vni_toggled },
-	{ "svi", other_svi_toggled },
 	{ "vrf", no_vrf_toggled },
 	{ "own-site", own_site_toggled, .setting = true },
 	{ "groups", no_groups_toggled, .setting = true },
@@ -1743,7 +1736,6 @@ static void state_go(const struct state *to)
 	no_vrf_set(to->no_vrf);
 	l3vni_fact_set(&now.other_l3vni, to->other_l3vni);
 	l3vni_fact_set(&now.own_mac, to->own_mac);
-	l3vni_fact_set(&now.other_svi, to->other_svi);
 	l3vni_fact_set(&now.no_l3vni, to->no_l3vni);
 	own_tunnel_set(to->own_tunnel);
 	rt_other_set(to->rt_other);
@@ -1809,7 +1801,7 @@ static void state_key(struct state *key)
 		key->no_l3vni = true;
 	key->no_vrf = false;
 	if (key->no_l3vni)
-		key->own_mac = key->other_l3vni = key->other_svi = key->ended = 0;
+		key->own_mac = key->other_l3vni = key->ended = 0;
 	if (key->no_l3vni)
 		key->rt_other = key->strips = 0;
 	/* bgpd has no bridge domain, whether zebra has it or not */

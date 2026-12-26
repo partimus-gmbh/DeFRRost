@@ -276,8 +276,8 @@ static void incarnation_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 	struct evpn_bd *later = NULL;
 
 	check("bd100 has an incarnation", number != 0);
-	if (bgp_evpn_local_vni_add(base, 200, vtep, l2_said(NULL, vtep, VRF_DEFAULT, mcast, 0),
-				   VRF_DEFAULT, 0) == 0)
+	if (bgp_evpn_local_vni_add(base, 200, vtep, l2_said(NULL, vtep, VRF_DEFAULT, mcast, 0)) ==
+	    0)
 		later = evpn_bd_lookup(base, 200);
 	check("a bridge domain made after bd100 has a larger incarnation",
 	      later && later != vpn && later->incarnation > number);
@@ -285,8 +285,7 @@ static void incarnation_cases(struct evpn_bd *vpn, struct ipaddr *vtep)
 	      bgp_evpn_local_vni_del(base, 100) == 0 && evpn_bd_lookup(base, 100) == vpn &&
 		      !evpn_bd_is_live(vpn) &&
 		      bgp_evpn_local_vni_add(base, 100, vtep,
-					     l2_said(NULL, vtep, VRF_DEFAULT, mcast, 0),
-					     VRF_DEFAULT, 0) == 0 &&
+					     l2_said(NULL, vtep, VRF_DEFAULT, mcast, 0)) == 0 &&
 		      evpn_bd_lookup(base, 100) == vpn && evpn_bd_is_live(vpn) &&
 		      vpn->incarnation == number);
 }
@@ -634,9 +633,8 @@ int main(int argc, char **argv)
 
 	str2ipaddr("10.0.0.1", &vtep);
 	vpn = NULL;
-	if (commit() &&
-	    bgp_evpn_local_vni_add(base, 100, &vtep, l2_said(NULL, &vtep, VRF_DEFAULT, mcast, 0),
-				   VRF_DEFAULT, 0) == 0)
+	if (commit() && bgp_evpn_local_vni_add(base, 100, &vtep,
+					       l2_said(NULL, &vtep, VRF_DEFAULT, mcast, 0)) == 0)
 		vpn = evpn_bd_lookup(base, 100);
 	check("bd100 is live with its RD", vpn && evpn_bd_is_live(vpn) && evpn_bd_held_rd(vpn));
 	if (vpn && evpn_bd_is_live(vpn) && evpn_bd_held_rd(vpn)) {

@@ -323,8 +323,7 @@ static void add_svi(vni_t vni, ifindex_t svi, vrf_id_t vrf_id)
 	/* zebra has the commit that bgpd has */
 	bgp_model_evpn_vni_add(base, &name,
 			       l2_said_in(&name, bgp_model_evpn_vni_vrf(vni), &vtep, vrf_id, mcast,
-					  svi),
-			       vrf_id, svi);
+					  svi));
 }
 
 static void add(vni_t vni, vrf_id_t vrf_id)
@@ -350,8 +349,7 @@ static void l3vni_add(const struct tenant *tenant)
 	zapi_evpn_name_l3(&name, "dc", tenant->name, tenant->l3vni);
 	bgp_model_evpn_l3vni_add(&name, tenant->vrf_id,
 				 &(const struct zapi_evpn_l3_said){ .source = originator,
-								    .own = vrr_rmac },
-				 SVI(tenant->l3vni));
+								    .own = vrr_rmac });
 }
 
 static void l3vni_del(const struct tenant *tenant)

@@ -6121,8 +6121,9 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_evpn_es_words_ask_all(vpn);
 	bgp_evpn_irb_flush(vpn);
 
+	/* its tenant judges in an event, and is asked for while the link and the word hold */
+	evpn_gw_tenant_changed(evpn_bd_gateway_vrf(vpn));
 	vpn->svi = ZAPI_EVPN_SVI_NONE;
-	vpn->svi_ifindex = 0;
 
 	/* the reference bgp_evpn_local_vni_add() took going live */
 	if (evpn_bd_is_live(vpn))
@@ -6130,7 +6131,6 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE);
 	/* a configured VNI stays: its link follows what zebra no longer binds */
 	evpn_bd_relink_l3vni(vpn, NULL, false);
-	evpn_gw_tenant_changed(evpn_bd_gateway_vrf(vpn));
 
 	/* Pop items from bgp_zebra_announce FIFO for any VPN routes pending*/
 	bgp_zebra_evpn_pop_items_from_announce_fifo(vpn);
@@ -7873,8 +7873,7 @@ uint64_t bgp_evpn_incarnation_next(void)
  * Create a new vpn - invoked upon configuration or zebra notification.
  */
 struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originator_ip,
-			    const struct zapi_evpn_l2_said *said, vrf_id_t tenant_vrf_id,
-			    ifindex_t svi_ifindex)
+			    const struct zapi_evpn_l2_said *said)
 {
 	struct evpn_bd *vpn;
 
@@ -7888,9 +7887,7 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 	vpn->vni = vni;
 	vpn->originator_ip = *originator_ip;
 	vpn->svi = said->svi;
-	vpn->tenant_vrf_id = tenant_vrf_id;
 	vpn->mcast_grp = said->group;
-	vpn->svi_ifindex = svi_ifindex;
 	vpn->vxlan_flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 
 	/* its EVI, before its RD and route targets are derived */
@@ -8368,7 +8365,7 @@ void bgp_evpn_handle_pip_ip_change(struct interface *ifp)
 }
 
 int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, const struct zapi_evpn_l3_said *said,
-			     struct ipaddr *originator_ip, int filter, ifindex_t svi_ifindex)
+			     struct ipaddr *originator_ip, int filter)
 {
 	struct bgp *bgp_vrf = NULL;  /* bgp VRF instance */
 	struct bgp *bgp_evpn = NULL; /* EVPN bgp instance */
@@ -8436,7 +8433,6 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, const struct zapi_evp
 
 	/* associate the vrf with l3vni and related parameters */
 	bgp_vrf->l3vni = l3vni;
-	bgp_vrf->l3vni_svi_ifindex = svi_ifindex;
 	bgp_vrf->evpn_info->said = *said;
 	/* the system IP and MAC follow the tunnel source and the MACs */
 	bgp_evpn_derive_pip(bgp_vrf);
@@ -8557,9 +8553,8 @@ int bgp_evpn_local_l3vni_del_bgp(struct bgp *bgp_vrf, vni_t l3vni)
 	bgp_tip_del(bgp_evpn, &bgp_vrf->originator_ip);
 	memset(&bgp_vrf->originator_ip, 0, sizeof(bgp_vrf->originator_ip));
 
-	/* remove the l3vni from vrf instance, with its SVI */
+	/* remove the l3vni from vrf instance */
 	bgp_vrf->l3vni = 0;
-	bgp_vrf->l3vni_svi_ifindex = 0;
 	/* a next hop that a copy still has ends in zebra too */
 	bgp_evpn_nh_l3vni_changed(bgp_vrf);
 
@@ -8895,8 +8890,7 @@ void bgp_evpn_vni_zebra_replay(struct bgp *bgp, struct evpn_bd *vpn)
 }
 
 int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator_ip,
-			   const struct zapi_evpn_l2_said *said, vrf_id_t tenant_vrf_id,
-			   ifindex_t svi_ifindex)
+			   const struct zapi_evpn_l2_said *said)
 {
 	struct evpn_bd *vpn;
 	struct prefix_evpn p;
@@ -8907,8 +8901,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator
 	vpn = evpn_bd_lookup(bgp, vni);
 	if (vpn) {
 		if (evpn_bd_is_live(vpn) && ipaddr_is_same(&vpn->originator_ip, originator_ip) &&
-		    IPV4_ADDR_SAME(&vpn->mcast_grp, &said->group) && vpn->svi == said->svi &&
-		    vpn->tenant_vrf_id == tenant_vrf_id && vpn->svi_ifindex == svi_ifindex) {
+		    IPV4_ADDR_SAME(&vpn->mcast_grp, &said->group) && vpn->svi == said->svi) {
 			/* Probably some other param has changed that we don't
 			 * care about. But a new zebra confirms with it what an
 			 * earlier one said: only now the VNI may get a link.
@@ -8920,15 +8913,12 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator
 
 		bgp_evpn_mcast_grp_change(bgp, vpn, said->group);
 
-		/* the SVI and its VRF change in one step: one look at the link follows */
-		moved = vpn->svi != said->svi || vpn->svi_ifindex != svi_ifindex ||
-			vpn->tenant_vrf_id != tenant_vrf_id;
+		/* the VNI goes into the VRF of its tenant, or out of it */
+		moved = vpn->svi != said->svi;
 		if (moved) {
 			/* judged later: behind the relink the tenant that it leaves can be gone */
 			evpn_gw_tenant_changed(evpn_bd_gateway_vrf(vpn));
 			vpn->svi = said->svi;
-			vpn->svi_ifindex = svi_ifindex;
-			vpn->tenant_vrf_id = tenant_vrf_id;
 		}
 		evpn_bd_relink_l3vni(vpn, NULL, moved);
 		if (moved)
@@ -8946,7 +8936,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator
 			update_routes_for_vni(bgp, vpn);
 	} else {
 		/* Create or update as appropriate. */
-		vpn = evpn_bd_new(bgp, vni, originator_ip, said, tenant_vrf_id, svi_ifindex);
+		vpn = evpn_bd_new(bgp, vni, originator_ip, said);
 	}
 
 	/* if the VNI is live already, there is nothing more to do */
@@ -9212,16 +9202,20 @@ bool bgp_evpn_is_prefix_nht_supported(const struct prefix *pfx)
 
 /*
  * The IP-VRF whose gateway IPs can be hosts of vpn: the one it is linked to. One
- * without an L3VNI that imports has no link, there it is the VRF of vpn's SVI that
- * says so. NULL: none.
+ * without an L3VNI that imports has no link, there it is the VRF of vpn's tenant,
+ * while the SVI is in that. NULL: none.
  */
 static struct bgp *evpn_bd_gateway_vrf(const struct evpn_bd *vpn)
 {
+	const struct vrf *vrf;
 	struct bgp *bgp_vrf;
 
 	if (vpn->bgp_vrf)
 		return vpn->bgp_vrf;
-	bgp_vrf = bgp_lookup_by_vrf_id(vpn->tenant_vrf_id);
+	if (vpn->svi != ZAPI_EVPN_SVI_ROUTED)
+		return NULL;
+	vrf = vrf_lookup_by_name(bgp_model_evpn_vni_vrf(vpn->vni));
+	bgp_vrf = vrf ? bgp_lookup_by_vrf_id(vrf->vrf_id) : NULL;
 	return bgp_vrf && bgp_evpn_is_consumer(bgp_vrf) ? bgp_vrf : NULL;
 }
 

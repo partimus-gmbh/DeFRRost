@@ -263,8 +263,8 @@ bool zevpn_endpoint_has_source(const struct zevpn_inst_endpoint *endpoint,
 
 static bool same_content(const struct zevpn_content *a, const struct zevpn_content *b)
 {
-	return a->vrf_id == b->vrf_id && a->svi == b->svi &&
-	       zapi_evpn_l2_said_same(&a->l2, &b->l2) && zapi_evpn_l3_said_same(&a->l3, &b->l3);
+	return a->vrf_id == b->vrf_id && zapi_evpn_l2_said_same(&a->l2, &b->l2) &&
+	       zapi_evpn_l3_said_same(&a->l3, &b->l3);
 }
 
 enum zevpn_tell zevpn_place_tell(enum zevpn_inst_kind kind, const struct zevpn_told *told,

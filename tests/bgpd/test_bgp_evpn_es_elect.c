@@ -1399,9 +1399,9 @@ static void domain_comes(int i)
 	struct ipaddr itself;
 
 	str2ipaddr(US, &itself);
-	given("the VNI", bgp_evpn_local_vni_add(base, vnis[i], &itself,
-						l2_said(NULL, &itself, VRF_DEFAULT, no_group, 0),
-						VRF_DEFAULT, 0) == 0);
+	given("the VNI",
+	      bgp_evpn_local_vni_add(base, vnis[i], &itself,
+				     l2_said(NULL, &itself, VRF_DEFAULT, no_group, 0)) == 0);
 }
 
 static bool route_says_ac_df(void)

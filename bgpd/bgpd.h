@@ -1188,9 +1188,6 @@ struct bgp {
 	/* originator ip - to be used as NH for type-5 routes */
 	struct ipaddr originator_ip;
 
-	/* SVI associated with the L3-VNI corresponding to this vrf */
-	ifindex_t l3vni_svi_ifindex;
-
 	/* RB tree of ES-VRFs */
 	struct bgp_es_vrf_rb_head es_vrf_rb_tree;
 

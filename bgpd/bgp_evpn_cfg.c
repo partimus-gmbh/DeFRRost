@@ -785,7 +785,7 @@ static struct evpn_bd *evpn_create_update_vni(struct bgp *bgp, vni_t vni)
 		 * zebra
 		 */
 		ipaddr_set_v4(&orignator_ip, bgp->router_id);
-		vpn = evpn_bd_new(bgp, vni, &orignator_ip, &said, 0, 0);
+		vpn = evpn_bd_new(bgp, vni, &orignator_ip, &said);
 	}
 
 	/* Mark as configured. */

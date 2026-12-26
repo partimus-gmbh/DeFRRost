@@ -276,13 +276,7 @@ for family in FAMILIES:
         TestBgpEvpnTenantImport.okfail(
             "a copy goes without a step, %s: %s:" % (family, case)
         )
-for number in (
-    "the same number",
-    "another number",
-    "the other number again",
-    "the first number",
-):
-    TestBgpEvpnTenantImport.okfail("the L3VNI is added with %s of its SVI:" % number)
+TestBgpEvpnTenantImport.okfail("the L3VNI is added again:")
 for case in (
     "the site of origin becomes the node's own:",
     "its segment becomes local meanwhile:",

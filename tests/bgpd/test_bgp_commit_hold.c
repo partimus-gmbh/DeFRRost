@@ -289,8 +289,7 @@ static void fixture_make(void)
 	red.generation = 2;
 	/* BLUE's: 1 is EVPN's, 2 and 3 are RED's (ended_case()) */
 	blue.generation = 4;
-	red.l3vni = 4001;
-	red.l3vni_svi_ifindex = 7; /* the L3VNI is live */
+	red.l3vni = 4001; /* the L3VNI is live */
 	red.evpn_info = &red_info;
 	red.rib[AFI_IP][SAFI_UNICAST] = bgp_table_init(&red, AFI_IP, SAFI_UNICAST);
 	bgp_master_add(&red);

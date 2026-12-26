@@ -239,11 +239,10 @@ extern bool zevpn_endpoint_has_source(const struct zevpn_inst_endpoint *endpoint
 
 /* What a VNI_ADD or an L3VNI_ADD says, as it is encoded: a field that it does not have is zero */
 struct zevpn_content {
-	vrf_id_t vrf_id;
-	ifindex_t svi;
 	/* VNI_ADD */
 	struct zapi_evpn_l2_said l2;
-	/* L3VNI_ADD */
+	/* L3VNI_ADD, the VRF is in its header */
+	vrf_id_t vrf_id;
 	struct zapi_evpn_l3_said l3;
 };
 

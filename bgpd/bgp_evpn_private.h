@@ -125,8 +125,6 @@ struct evpn_bd {
 	uint64_t incarnation;
 	/* zebra's word for its SVI */
 	enum zapi_evpn_svi svi;
-	vrf_id_t tenant_vrf_id;
-	ifindex_t svi_ifindex;
 	uint32_t flags;
 #define EVPN_BD_FLAG_CFGD    0x1 /* VNI is user configured */
 #define EVPN_BD_FLAG_LIVE    0x2 /* VNI is "live" */
@@ -722,9 +720,10 @@ static inline int evpn_bd_is_live(struct evpn_bd *vpn)
 	return (CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE));
 }
 
-static inline int is_l3vni_live(struct bgp *bgp_vrf)
+/* bgp_vrf has an L3VNI exactly from zebra's add of it to its delete */
+static inline int is_l3vni_live(const struct bgp *bgp_vrf)
 {
-	return (bgp_vrf->l3vni && bgp_vrf->l3vni_svi_ifindex);
+	return bgp_vrf->l3vni != 0;
 }
 
 /* A tenant without an L3VNI that imports. All else that an L3VNI gives it has not. */
@@ -1219,8 +1218,7 @@ extern void bgp_evpn_handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bg
  */
 extern uint64_t bgp_evpn_incarnation_next(void);
 extern struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originator_ip,
-				   const struct zapi_evpn_l2_said *said, vrf_id_t tenant_vrf_id,
-				   ifindex_t svi_ifindex);
+				   const struct zapi_evpn_l2_said *said);
 extern void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn);
 /*
  * A live VNI after zebra connected again: its selected remote routes (the

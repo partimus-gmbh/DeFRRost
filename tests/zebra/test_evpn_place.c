@@ -520,7 +520,6 @@ static void every_word(void)
 
 static const struct zevpn_content content = {
 	.vrf_id = 10,
-	.svi = 31,
 	.l2 = {
 		.source = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = 1 },
 		.linux_vrf = "RED",
@@ -540,7 +539,7 @@ static struct zevpn_content other_content(unsigned int field)
 
 	switch (field) {
 	case 1:
-		other.svi++;
+		other.l2.svi = ZAPI_EVPN_SVI_NO_VRF;
 		break;
 	case 2:
 		other.l3.own.octet[5]++;
@@ -600,7 +599,7 @@ static void every_tell(void)
 {
 	static const char *const names[] = {
 		"told: the same content again is told on request alone",
-		"told: another SVI",
+		"told: the VRF of the tenant is missing",
 		"told: another MAC of the SVI",
 		"told: another anycast MAC",
 		"told: the same MAC, now an anycast one",
@@ -812,8 +811,7 @@ struct l2_node {
 static struct zevpn_content l2_content(const struct zevpn_place *p)
 {
 	return (struct zevpn_content){
-		.vrf_id = p->svi_up ? p->svi.ifindex : 0,
-		.svi = p->svi_up ? p->svi.ifindex : 0,
+		.l2.svi = p->svi_up ? ZAPI_EVPN_SVI_ROUTED : ZAPI_EVPN_SVI_NONE,
 	};
 }
 
@@ -900,8 +898,7 @@ static char l2_stands_ill(const struct l2_node *n, const struct zevpn_place *now
 	if (n->neighbors != (up && now->svi_up) ||
 	    (n->neighbors && !same_if(n->neighbors_at.svi, now->svi)))
 		return 'n';
-	if (n->bgpd.there != up || (up && (n->bgpd.content.svi != now_says.svi ||
-					   n->bgpd.content.vrf_id != now_says.vrf_id)))
+	if (n->bgpd.there != up || (up && n->bgpd.content.l2.svi != now_says.l2.svi))
 		return 'b';
 	return 0;
 }
@@ -1209,7 +1206,6 @@ static struct zevpn_content content_now(const struct node *n, unsigned int i)
 	const struct zevpn_place *p = &n->inst[i].held.place;
 	struct zevpn_content c = {
 		.vrf_id = n->inst[i].tenant,
-		.svi = p->svi.ifindex,
 		.l3.source = source_of(n->inst[i].source),
 		.l3.own.octet[5] = n->ifs[p->svi.ifindex].mac,
 		.l3.has_shared = p->macvlan != 0,
@@ -1222,8 +1218,7 @@ static struct zevpn_content content_now(const struct node *n, unsigned int i)
 
 static bool same_content(const struct zevpn_content *a, const struct zevpn_content *b)
 {
-	return a->vrf_id == b->vrf_id && a->svi == b->svi &&
-	       a->l3.own.octet[5] == b->l3.own.octet[5] &&
+	return a->vrf_id == b->vrf_id && a->l3.own.octet[5] == b->l3.own.octet[5] &&
 	       a->l3.shared.octet[5] == b->l3.shared.octet[5] &&
 	       a->l3.has_shared == b->l3.has_shared &&
 	       ipaddr_is_same(&a->l3.source, &b->l3.source);
@@ -1385,7 +1380,6 @@ static void content_alone(struct zevpn_content *said)
 
 	memset(said, 0, sizeof(*said));
 	said->vrf_id = from.vrf_id;
-	said->svi = from.svi;
 	said->l3.own = from.l3.own;
 	said->l3.has_shared = from.l3.has_shared;
 	said->l3.shared = from.l3.shared;

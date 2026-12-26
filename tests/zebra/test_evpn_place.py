@@ -57,7 +57,7 @@ CASES = [
     "words: each has a name of its own, up has none",
     "the word for an SVI: routed only up and in the VRF of its tenant",
     "told: the same content again is told on request alone",
-    "told: another SVI",
+    "told: the VRF of the tenant is missing",
     "told: another MAC of the SVI",
     "told: another anycast MAC",
     "told: the same MAC, now an anycast one",

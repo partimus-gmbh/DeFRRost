@@ -153,8 +153,7 @@ static void domain_set(int i, bool there)
 	zapi_evpn_name_l2(&name, "dc", bd, "", VNI(i));
 	str2ipaddr("192.0.2.1", &vtep);
 	if (there)
-		bgp_model_evpn_vni_add(base, &name, l2_said(&name, &vtep, VRF_DEFAULT, mcast, 0),
-				       VRF_DEFAULT, 0);
+		bgp_model_evpn_vni_add(base, &name, l2_said(&name, &vtep, VRF_DEFAULT, mcast, 0));
 	else
 		bgp_model_evpn_vni_del(base, &name);
 }

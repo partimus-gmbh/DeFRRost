@@ -241,11 +241,10 @@ void bgp_world_start(void)
 	str2ipaddr("192.0.2.1", &vtep);
 	zapi_evpn_name_l2(&name, "dc", "bd100", "RED", L2VNI);
 	said.source = vtep;
-	bgp_model_evpn_vni_add(bgp, &name, &said, TENANT_ID, 1100);
+	bgp_model_evpn_vni_add(bgp, &name, &said);
 	zapi_evpn_name_l3(&name, "dc", "RED", L3VNI);
 	bgp_model_evpn_l3vni_add(&name, TENANT_ID,
-				 &(const struct zapi_evpn_l3_said){ .source = vtep, .own = vrr },
-				 1000);
+				 &(const struct zapi_evpn_l3_said){ .source = vtep, .own = vrr });
 
 	peers[0] = peer_of("192.0.2.2");
 	peers[1] = peer_of("192.0.2.3");

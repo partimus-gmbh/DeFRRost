@@ -554,8 +554,7 @@ static void add_named(struct bgp *bgp, const struct zapi_evpn_name *name, vrf_id
 
 	bgp_model_evpn_vni_add(bgp, name,
 			       l2_said_in(name, zebra_linux_vrf ? zebra_linux_vrf : name->tenant,
-					  &vtep, tenant_vrf_id, mcast, svi),
-			       tenant_vrf_id, svi);
+					  &vtep, tenant_vrf_id, mcast, svi));
 }
 
 static void add_from(struct bgp *bgp, vni_t vni, vrf_id_t tenant_vrf_id)
@@ -576,8 +575,7 @@ static void add_l2(vni_t vni)
 	struct zapi_evpn_name name = name_of(vni);
 	struct in_addr mcast = {};
 
-	bgp_model_evpn_vni_add(base, &name, l2_said(&name, &vtep, VRF_DEFAULT, mcast, 0),
-			       VRF_DEFAULT, 0);
+	bgp_model_evpn_vni_add(base, &name, l2_said(&name, &vtep, VRF_DEFAULT, mcast, 0));
 }
 
 static void del_from(struct bgp *bgp, vni_t vni)
@@ -664,7 +662,7 @@ static void red_ends(void)
 						 1100);
 
 	said.svi = ZAPI_EVPN_SVI_NO_VRF;
-	bgp_model_evpn_vni_add(base, &name, &said, VRF_DEFAULT, 1100);
+	bgp_model_evpn_vni_add(base, &name, &said);
 	red_delete();
 }
 

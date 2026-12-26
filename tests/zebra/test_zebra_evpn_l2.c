@@ -3455,29 +3455,31 @@ static void ep_declare(bool l3, const char *vpls)
 }
 
 /*
- * What bgpd was told from first on: "+101 ADDRESS GROUP svi 701 vrf 10",
- * "+4001 ADDRESS svi 705", "-101", and of a segment "+es", "-es", "+evi" and
+ * What bgpd was told from first on: "+101 ADDRESS GROUP RED routed",
+ * "+4001 ADDRESS", "-101", and of a segment "+es", "-es", "+evi" and
  * "-evi", joined by ", ".
  */
 static void check_ep(const char *name, unsigned int first, const char *want)
 {
 	char got[1024] = "", ip[64], group[64];
-	unsigned int vni, tenant, svi;
+	char tenant[64], svi[64];
+	unsigned int vni;
 	const struct sent *m;
 	size_t n = 0;
 
 	for (unsigned int i = first; i < sent_count(); i++) {
 		m = sent_at(i);
 		if (m->command == ZEBRA_VNI_ADD &&
-		    sscanf(m->text, "VNI_ADD vrf %*u vni %u ip %63s tenant %u group %63s svi %u",
-			   &vni, ip, &tenant, group, &svi) == 5)
-			n += snprintfrr(got + n, sizeof(got) - n, "%s+%u %s %s svi %u vrf %u",
-					n ? ", " : "", vni, ip, group, svi, tenant);
+		    sscanf(m->text,
+			   "VNI_ADD vrf %*u vni %u ip %63s group %63s tenant %63s svi %63[^;]",
+			   &vni, ip, group, tenant, svi) == 5)
+			n += snprintfrr(got + n, sizeof(got) - n, "%s+%u %s %s %s %s",
+					n ? ", " : "", vni, ip, group, tenant, svi);
 		else if (m->command == ZEBRA_L3VNI_ADD &&
-			 sscanf(m->text, "L3VNI_ADD vrf %*u vni %u rmac %*s ip %63s svi %u", &vni,
-				ip, &svi) == 3)
-			n += snprintfrr(got + n, sizeof(got) - n, "%s+%u %s svi %u", n ? ", " : "",
-					vni, ip, svi);
+			 sscanf(m->text, "L3VNI_ADD vrf %*u vni %u rmac %*s ip %63s", &vni, ip) ==
+				 2)
+			n += snprintfrr(got + n, sizeof(got) - n, "%s+%u %s", n ? ", " : "", vni,
+					ip);
 		else if (m->command == ZEBRA_VNI_DEL || m->command == ZEBRA_L3VNI_DEL)
 			n += snprintfrr(got + n, sizeof(got) - n, "%s-%u", n ? ", " : "", m->vni);
 		else if (m->command == ZEBRA_LOCAL_ES_ADD || m->command == ZEBRA_LOCAL_ES_DEL)
@@ -3492,11 +3494,11 @@ static void check_ep(const char *name, unsigned int first, const char *want)
 	check(name, got, want);
 }
 
-/* What bgpd has of vni in the end: "ADDRESS GROUP svi 701 vrf 10", "ADDRESS svi 705" or nothing */
+/* What bgpd has of vni in the end: "ADDRESS GROUP RED routed", "ADDRESS" or nothing */
 static void check_bgpd_ep(const char *name, vni_t vni, const char *want)
 {
 	char got[128] = "", ip[64], group[64];
-	unsigned int tenant, svi;
+	char tenant[64], svi[64];
 	const struct sent *m;
 
 	for (unsigned int i = 0; i < sent_count(); i++) {
@@ -3507,13 +3509,12 @@ static void check_bgpd_ep(const char *name, vni_t vni, const char *want)
 			got[0] = '\0';
 		else if (m->command == ZEBRA_VNI_ADD &&
 			 sscanf(m->text,
-				"VNI_ADD vrf %*u vni %*u ip %63s tenant %u group %63s svi %u", ip,
-				&tenant, group, &svi) == 4)
-			snprintfrr(got, sizeof(got), "%s %s svi %u vrf %u", ip, group, svi, tenant);
+				"VNI_ADD vrf %*u vni %*u ip %63s group %63s tenant %63s svi %63[^;]",
+				ip, group, tenant, svi) == 4)
+			snprintfrr(got, sizeof(got), "%s %s %s %s", ip, group, tenant, svi);
 		else if (m->command == ZEBRA_L3VNI_ADD &&
-			 sscanf(m->text, "L3VNI_ADD vrf %*u vni %*u rmac %*s ip %63s svi %u", ip,
-				&svi) == 2)
-			snprintfrr(got, sizeof(got), "%s svi %u", ip, svi);
+			 sscanf(m->text, "L3VNI_ADD vrf %*u vni %*u rmac %*s ip %63s", ip) == 1)
+			snprintfrr(got, sizeof(got), "%s", ip);
 	}
 	check(name, got, want);
 }
@@ -3554,19 +3555,17 @@ static void ep_address_rows(void)
 	ep_101.source = EP_B;
 	link_message(&ep_101);
 	check_ep("address: a bridge domain is announced once with it", first,
-		 "+101 " EP_B " " EP_G " svi 701 vrf 10");
+		 "+101 " EP_B " " EP_G " RED routed");
 	check_pim("address: PIM has the new pair and not the old one", 2, EP_B "*1");
 	first = sent_count();
 	ep_l3.source = EP_B;
 	link_message(&ep_l3);
-	check_ep("address: an L3VNI is withdrawn and announced once", first,
-		 "-4001, +4001 " EP_B " svi 705");
+	check_ep("address: an L3VNI is withdrawn and announced once", first, "-4001, +4001 " EP_B);
 
 	first = sent_count();
 	ep_101.group = EP_H;
 	link_message(&ep_101);
-	check_ep("address: a group alone, once too", first,
-		 "+101 " EP_B " " EP_H " svi 701 vrf 10");
+	check_ep("address: a group alone, once too", first, "+101 " EP_B " " EP_H " RED routed");
 
 	ep_101.down = ep_l3.down = true;
 	link_message(&ep_101);
@@ -3576,16 +3575,16 @@ static void ep_address_rows(void)
 	first = sent_count();
 	link_message(&ep_101);
 	check_ep("address: a device comes up with another one, announced with it alone", first,
-		 "+101 " EP_A " " EP_H " svi 701 vrf 10");
+		 "+101 " EP_A " " EP_H " RED routed");
 	first = sent_count();
 	link_message(&ep_l3);
-	check_ep("address: so is an L3VNI", first, "+4001 " EP_A " svi 705");
+	check_ep("address: so is an L3VNI", first, "+4001 " EP_A);
 
 	first = sent_count();
 	ep_101.source = NULL;
 	ep_101.group = NULL;
 	link_message(&ep_101);
-	check_ep("address: none is told as none", first, "+101 none 0.0.0.0 svi 701 vrf 10");
+	check_ep("address: none is told as none", first, "+101 none 0.0.0.0 RED routed");
 	check_pim("address: PIM has nothing left", 0, "");
 }
 
@@ -3603,12 +3602,12 @@ static void ep_move_rows(void)
 	ep_101.in = 702;
 	link_message(&ep_101);
 	check_ep("move: a bridge domain has the new address on the new bridge, told once", first,
-		 "+101 " EP_B " " EP_H " svi 702 vrf 10");
+		 "+101 " EP_B " " EP_H " RED routed");
 	first = sent_count();
 	ep_l3.source = EP_B;
 	ep_l3.in = 706;
 	link_message(&ep_l3);
-	check_ep("move: so has an L3VNI", first, "-4001, +4001 " EP_B " svi 706");
+	check_ep("move: so has an L3VNI", first, "-4001, +4001 " EP_B);
 
 	first = sent_count();
 	ep_101.source = ep_l3.source = EP_A;
@@ -3667,7 +3666,7 @@ static void ep_wait_rows(void)
 	bgpd_ask_all();
 	kernel_reads_end();
 	check_ep("wait: the full read has the one from before, as it was", first,
-		 "+101 " EP_A " " EP_G " svi 701 vrf 10");
+		 "+101 " EP_A " " EP_G " RED routed");
 	first = sent_count();
 	ep_bridge(703, BLUE_ID);
 	ep_bridge(705, RED_ID);
@@ -3679,14 +3678,14 @@ static void ep_wait_rows(void)
 	first = sent_count();
 	link_message(&ep_101);
 	check_ep("wait: the next message moves the one from before", first,
-		 "+101 " EP_B " " EP_G " svi 702 vrf 10");
+		 "+101 " EP_B " " EP_G " RED routed");
 	first = sent_count();
 	link_message(&ep_102);
 	check_ep("wait: the bridge domain is announced with the new address and bridge", first,
-		 "+102 " EP_B " " EP_G " svi 704 vrf 20");
+		 "+102 " EP_B " " EP_G " BLUE routed");
 	first = sent_count();
 	link_message(&ep_l3);
-	check_ep("wait: so is the L3VNI", first, "+4001 " EP_B " svi 706");
+	check_ep("wait: so is the L3VNI", first, "+4001 " EP_B);
 	check("wait: it is up", l3_reason(), "up");
 	check_pim("wait: PIM has the new address for both", 2, EP_B "*2");
 }
@@ -3716,14 +3715,14 @@ static void ep_late_bridge_rows(void)
 
 	ep_bridge(721, RED_ID);
 	check_ep("late bridge: it comes, the bridge domain moves to it", first,
-		 "+101 " EP_B " " EP_G " svi 721 vrf 10");
+		 "+101 " EP_B " " EP_G " RED routed");
 	first = sent_count();
 	ep_bridge(722, BLUE_ID);
 	check_ep("late bridge: one that waited is announced", first,
-		 "+102 " EP_B " " EP_G " svi 722 vrf 20");
+		 "+102 " EP_B " " EP_G " BLUE routed");
 	first = sent_count();
 	ep_bridge(723, RED_ID);
-	check_ep("late bridge: the L3VNI is on it", first, "+4001 " EP_B " svi 723");
+	check_ep("late bridge: the L3VNI is on it", first, "+4001 " EP_B);
 
 	/* the old bridge is named again before the new one was seen */
 	ep_101.in = 731;
@@ -3732,7 +3731,7 @@ static void ep_late_bridge_rows(void)
 	first = sent_count();
 	link_message(&ep_101);
 	check_ep("late bridge: the old one is named again, told once", first,
-		 "+101 " EP_B " " EP_G " svi 721 vrf 10");
+		 "+101 " EP_B " " EP_G " RED routed");
 }
 
 /* The bridge ifindex filters VLANs now, or no longer. Without a VLAN interface it has no SVI then. */
@@ -3774,7 +3773,7 @@ static void ep_filter_rows(void)
 	first = sent_count();
 	ep_filters(705, RED_ID, false);
 	check_ep("filters: the bridge is its SVI again, announced with the address of now", first,
-		 "+4001 " EP_B " svi 705");
+		 "+4001 " EP_B);
 
 	first = sent_count();
 	ep_filters(701, RED_ID, true);
@@ -3789,7 +3788,7 @@ static void ep_filter_rows(void)
 	ep_filters(701, RED_ID, false);
 	link_message(&ep_101);
 	check_ep("filters: without the filter it is announced again", first,
-		 "+101 " EP_B " " EP_G " svi 701 vrf 10");
+		 "+101 " EP_B " " EP_G " RED routed");
 }
 
 /* The MAC address of an SVI is the router MAC bgpd has, also of one that is no SVI any more. */
@@ -3802,10 +3801,9 @@ static void ep_filter_mac_rows(void)
 	ep_declare(true, "");
 	first = sent_count();
 	link_message(&says);
-	check_ep("filters: another router MAC, the L3VNI is told anew", first,
-		 "+4001 " EP_A " svi 705");
+	check_ep("filters: another router MAC, the L3VNI is told anew", first, "+4001 " EP_A);
 	zebra_l2_vxlanif_update_access_vlan(if_lookup_by_name(ep_l3.name, VRF_DEFAULT), 10);
-	check_bgpd_ep("filters: bgpd has the L3VNI", RED_L3VNI, EP_A " svi 705");
+	check_bgpd_ep("filters: bgpd has the L3VNI", RED_L3VNI, EP_A);
 	says.filters = true;
 	link_message(&says);
 	says.mac = 78;
@@ -4247,7 +4245,7 @@ static void ep_neighbor_from_before(void)
  */
 static void ep_other_svi_rows(void)
 {
-	struct interface *before = bridge, *svi;
+	struct interface *before = bridge;
 	unsigned int first;
 	char want[128];
 
@@ -4263,32 +4261,32 @@ static void ep_other_svi_rows(void)
 	check_ep("other SVI: a VLAN interface of another tenant, withdrawn", first, "-101");
 	bridge = if_lookup_by_name("epbr705", RED_ID);
 	first = sent_count();
-	svi = svi_new("epbr705.10", 10, RED_ID, "10.9.1.1/24");
-	snprintfrr(want, sizeof(want), "+4001 " EP_A " svi %d", svi->ifindex);
+	svi_new("epbr705.10", 10, RED_ID, "10.9.1.1/24");
+	snprintfrr(want, sizeof(want), "+4001 " EP_A);
 	check_ep("other SVI: a VLAN interface for the L3VNI", first, want);
 	bridge = before;
 
 	first = sent_count();
 	ep_filters(701, RED_ID, false);
 	check_ep("other SVI: the bridge is its SVI, announced again", first,
-		 "+101 " EP_A " " EP_G " svi 701 vrf 10");
+		 "+101 " EP_A " " EP_G " RED routed");
 	first = sent_count();
 	ep_101.source = EP_B;
 	ep_101.change = IFF_PROMISC;
 	link_message(&ep_101);
 	check_ep("other SVI: the new address goes out with the SVI and the tenant of now", first,
-		 "+101 " EP_B " " EP_G " svi 701 vrf 10");
+		 "+101 " EP_B " " EP_G " RED routed");
 	ep_filters(705, RED_ID, false);
 	first = sent_count();
 	ep_l3.source = EP_B;
 	ep_l3.change = IFF_PROMISC;
 	link_message(&ep_l3);
-	check_ep("other SVI: so does that of the L3VNI", first, "-4001, +4001 " EP_B " svi 705");
+	check_ep("other SVI: so does that of the L3VNI", first, "-4001, +4001 " EP_B);
 	ep_filters(705, RED_ID, true);
 	first = sent_count();
 	ep_l3.source = EP_A;
 	link_message(&ep_l3);
-	snprintfrr(want, sizeof(want), "-4001, +4001 " EP_A " svi %d", svi->ifindex);
+	snprintfrr(want, sizeof(want), "-4001, +4001 " EP_A);
 	check_ep("other SVI: the VLAN interface is ready when the bridge filters again", first,
 		 want);
 }
@@ -4365,13 +4363,12 @@ static void ep_same_name_rows(void)
 
 	ep_bridge_again("epbr701", 701, 731);
 	check_bgpd_ep("same name: the bridge comes, bgpd has the bridge domain on it", 101,
-		      EP_B " " EP_G " svi 731 vrf 10");
+		      EP_B " " EP_G " RED routed");
 	ep_bridge_again("epbr703", 703, 733);
-	check_bgpd_ep("same name: one that waited is announced", 102,
-		      EP_B " " EP_G " svi 733 vrf 20");
+	check_bgpd_ep("same name: one that waited is announced", 102, EP_B " " EP_G " BLUE routed");
 	check("same name: it is live", l2_says(102), "live");
 	ep_bridge_again("epbr705", 705, 735);
-	check_bgpd_ep("same name: the L3VNI is on it too", RED_L3VNI, EP_B " svi 735");
+	check_bgpd_ep("same name: the L3VNI is on it too", RED_L3VNI, EP_B);
 	check_pim("same name: PIM has the new address for both", 2, EP_B "*2");
 }
 
@@ -4528,7 +4525,7 @@ static void ep_segment_rows(void)
 	first = sent_count();
 	ep_source(vx101, 101, false, NULL);
 	check_ep("segment: the last address goes, both are told again without one", first,
-		 ep_no_bgpd ? "" : "+es, +101 none 0.0.0.0 svi 0 vrf 0");
+		 ep_no_bgpd ? "" : "+es, +101 none 0.0.0.0 - layer 2 only");
 	check_base("segment: no base without an address", "none");
 	check("segment: bgpd takes its router ID, and this node forwards on", ep_df(), "forwards");
 
@@ -5125,7 +5122,7 @@ static void ep_session_rows(void)
 	bgpd_ask_all();
 	kernel_reads_end();
 	check_ep("session: the next one is told the address of now", first,
-		 "+4001 " EP_B " svi 705, +101 " EP_B " " EP_G " svi 701 vrf 10");
+		 "+4001 " EP_B ", +101 " EP_B " " EP_G " RED routed");
 
 	/* an L3VNI without its VRF on its device, and its end */
 	declare_as("dc", "default", false, L3VPN_JSON("dc"), "");

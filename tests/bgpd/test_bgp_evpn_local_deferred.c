@@ -838,8 +838,7 @@ static void start(void)
 	bgp = bgp_get_default();
 	given("the default instance", !!bgp);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_vni_add(bgp, bd_name(), l2_said(bd_name(), &vtep, VRF_DEFAULT, mcast, 1100),
-			       VRF_DEFAULT, 1100);
+	bgp_model_evpn_vni_add(bgp, bd_name(), l2_said(bd_name(), &vtep, VRF_DEFAULT, mcast, 1100));
 	bd100 = evpn_bd_lookup(bgp, VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100) && evpn_bd_held_rd(bd100));
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &segment);
