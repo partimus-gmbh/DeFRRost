@@ -942,6 +942,20 @@ tests_zebra_test_evpn_mac_owner_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_mac_owner.py \
 	# end
+# who has the IP address of a host, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_addr_owner
+endif
+tests_zebra_test_evpn_addr_owner_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_addr_owner_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_addr_owner_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_addr_owner_SOURCES = \
+	tests/zebra/test_evpn_addr_owner.c \
+	zebra/zebra_evpn_addr_owner.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_addr_owner.py \
+	# end
 # what a gateway set asks of the bridge's row, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_fdb_gw
