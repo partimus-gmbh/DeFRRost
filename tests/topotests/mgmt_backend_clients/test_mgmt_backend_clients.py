@@ -118,9 +118,11 @@ EXPECTED = {
             VRF + "/frr-services:l3vpn",
             SERVICES + "/evpn",
             SERVICES + "/domain",
-            # what a segment's ES route says and how its forwarder is elected,
+            # what a segment's routes say and how its forwarder is elected,
             # the port is zebra's
             SERVICES + "/ethernet-segment/esi",
+            SERVICES + "/ethernet-segment/mode",
+            SERVICES + "/ethernet-segment/admin-state",
             SERVICES + "/ethernet-segment/df-election",
             SERVICES + "/vpls/vrf",
             SERVICES + "/vpls/domain",
