@@ -242,6 +242,7 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 	facts->active = !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
 	facts->router = CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 	facts->mac = n->emac;
+	facts->before = n->heard;
 	facts->here = facts->kind == ZNEIGH_KIND_REMOTE && mac_is_here(zevpn, &n->emac);
 	facts->peers_mac = zebra_evpn_rcv_neigh_static(zevpn, n);
 	facts->kernel_vouches = zrouter.zav.neigh_mark;

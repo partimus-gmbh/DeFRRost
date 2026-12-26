@@ -144,6 +144,8 @@ struct zneigh_facts {
 	struct ethaddr refused_mac;
 	/* a message: the MAC that its row names is at a port here */
 	bool said_here;
+	/* a message: the row as the one before told of it, all zero without one */
+	struct zneigh_row before;
 	/* no entry: the MAC that the row had last, zero if it is not known */
 	struct ethaddr left_mac;
 	/* a port here has the MAC of a remote entry, or without an entry left_mac */
