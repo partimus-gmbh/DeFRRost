@@ -69,10 +69,11 @@ PREDECL_RBTREE_UNIQ(zsvc_kobjs);
 PREDECL_RBTREE_UNIQ(zsvc_dev_wishes);
 PREDECL_DLIST(zsvc_deliveries);
 PREDECL_RBTREE_UNIQ(zsvc_bd_deliveries);
+PREDECL_RBTREE_UNIQ(zsvc_svi_vplss);
+PREDECL_RBTREE_UNIQ(zsvc_br_vplss);
 PREDECL_RBTREE_UNIQ(zsvc_svi_reals);
 PREDECL_RBTREE_UNIQ(zsvc_br_reals);
 PREDECL_RBTREE_UNIQ(zsvc_dev_reals);
-PREDECL_RBTREE_UNIQ(zsvc_svi_vplss);
 
 /*
  * grouping evpn-community-settings: the leaves that inherit from the
@@ -367,10 +368,12 @@ struct zsvc_vpls {
 
 	/*
 	 * Last binding, refreshed once per operational read of the entry. While it is
-	 * resolved the bridge domain is found by its SVI (zsvc_vpls_bind()).
+	 * resolved the bridge domain is found by its SVI and by its bridge
+	 * (zsvc_vpls_bind()).
 	 */
 	struct zsvc_binding binding;
 	struct zsvc_svi_vplss_item svi_item;
+	struct zsvc_br_vplss_item br_item;
 
 	uint vrrp_sets; /* its anycast sets with redundancy-mode vrrp */
 	/* its anycast sets with redundancy-mode external-vrrp */
@@ -416,9 +419,16 @@ static int zsvc_svi_vpls_cmp(const struct zsvc_vpls *a, const struct zsvc_vpls *
 	return numcmp(a->binding.svi_ifindex, b->binding.svi_ifindex) ?: zsvc_vpls_cmp(a, b);
 }
 
+static int zsvc_br_vpls_cmp(const struct zsvc_vpls *a, const struct zsvc_vpls *b)
+{
+	return numcmp(a->binding.br_ifindex, b->binding.br_ifindex) ?: zsvc_vpls_cmp(a, b);
+}
+
 DECLARE_RBTREE_UNIQ(zsvc_svi_vplss, struct zsvc_vpls, svi_item, zsvc_svi_vpls_cmp);
+DECLARE_RBTREE_UNIQ(zsvc_br_vplss, struct zsvc_vpls, br_item, zsvc_br_vpls_cmp);
 
 static struct zsvc_svi_vplss_head zsvc_svi_vplss = INIT_RBTREE_UNIQ(zsvc_svi_vplss);
+static struct zsvc_br_vplss_head zsvc_br_vplss = INIT_RBTREE_UNIQ(zsvc_br_vplss);
 
 /* How many bridge domains, over all tenants and domains, use a VNI. */
 struct zsvc_vni {
@@ -464,7 +474,7 @@ struct zsvc_macvlan {
 static struct zsvc_vni_dev *zsvc_vni_devs;   /* darr, sorted by vni */
 static struct zsvc_vlan_svi *zsvc_vlan_svis; /* darr, sorted by (bridge, vid) */
 /*
- * VLAN interfaces that are not operative (darr, in no order). Only
+ * VLAN interfaces that are not operative (darr, sorted as above). Only
  * zsvc_snapshot_svi_down() reads them: what resolves a bridge domain to its
  * SVI never sees them.
  */
@@ -534,13 +544,17 @@ static struct zsvc_domain *zsvc_domain_find(const char *name)
 static void zsvc_vpls_bind(struct zsvc_vpls *vpls, const struct zsvc_binding *b)
 {
 	struct zsvc_binding *was = &vpls->binding;
-	bool same = was->svi_ifindex == b->svi_ifindex;
+	bool same = was->svi_ifindex == b->svi_ifindex && was->br_ifindex == b->br_ifindex;
 
-	if (was->svi_ifindex && !same)
+	if (was->svi_ifindex && !same) {
 		zsvc_svi_vplss_del(&zsvc_svi_vplss, vpls);
+		zsvc_br_vplss_del(&zsvc_br_vplss, vpls);
+	}
 	*was = *b;
-	if (b->svi_ifindex && !same)
+	if (b->svi_ifindex && !same) {
 		zsvc_svi_vplss_add(&zsvc_svi_vplss, vpls);
+		zsvc_br_vplss_add(&zsvc_br_vplss, vpls);
+	}
 }
 
 /* The bridge domains bound to an SVI: from NULL on, NULL after the last. */
@@ -551,6 +565,16 @@ static struct zsvc_vpls *zsvc_svi_vpls_next(ifindex_t svi, struct zsvc_vpls *vpl
 	vpls = vpls ? zsvc_svi_vplss_next(&zsvc_svi_vplss, vpls)
 		    : zsvc_svi_vplss_find_gteq(&zsvc_svi_vplss, &first);
 	return vpls && vpls->binding.svi_ifindex == svi ? vpls : NULL;
+}
+
+/* The same on a bridge */
+static struct zsvc_vpls *zsvc_br_vpls_next(ifindex_t br, struct zsvc_vpls *vpls)
+{
+	const struct zsvc_vpls first = { .binding = { .br_ifindex = br } };
+
+	vpls = vpls ? zsvc_br_vplss_next(&zsvc_br_vplss, vpls)
+		    : zsvc_br_vplss_find_gteq(&zsvc_br_vplss, &first);
+	return vpls && vpls->binding.br_ifindex == br ? vpls : NULL;
 }
 
 static struct zsvc_vrf *zsvc_vrf_find(const char *name)
@@ -920,6 +944,9 @@ static void zsvc_snapshot_refresh(const char *cause)
 	if (darr_len(zsvc_vlan_svis) > 1)
 		qsort(zsvc_vlan_svis, darr_len(zsvc_vlan_svis), sizeof(*zsvc_vlan_svis),
 		      zsvc_vlan_svi_cmp);
+	if (darr_len(zsvc_vlan_svis_down) > 1)
+		qsort(zsvc_vlan_svis_down, darr_len(zsvc_vlan_svis_down),
+		      sizeof(*zsvc_vlan_svis_down), zsvc_vlan_svi_cmp);
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("frr-services: device snapshot for %s, %u VNIs on VXLAN devices, %u VLAN SVIs",
 			   cause, darr_len(zsvc_vni_devs), darr_len(zsvc_vlan_svis));
@@ -981,15 +1008,20 @@ static struct interface *zsvc_snapshot_svi(struct interface *br_if, vlanid_t vid
 static struct interface *zsvc_snapshot_svi_down(struct interface *br_if, vlanid_t vid,
 						const char *vrf)
 {
+	const struct zsvc_vlan_svi key = { .br_ifindex = br_if->ifindex, .vid = vid };
+	const struct zsvc_vlan_svi *v, *end = zsvc_vlan_svis_down + darr_len(zsvc_vlan_svis_down);
 	struct interface *ifp, *found = NULL;
-	const struct zsvc_vlan_svi *v;
 	struct zebra_if *zbr = br_if->info;
 
 	if (!zbr || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(zbr))
 		return strmatch(br_if->vrf->name, vrf) ? br_if : NULL;
-	darr_foreach_p (zsvc_vlan_svis_down, v) {
-		if (v->br_ifindex != br_if->ifindex || v->vid != vid)
-			continue;
+	v = darr_len(zsvc_vlan_svis_down)
+		    ? bsearch(&key, zsvc_vlan_svis_down, darr_len(zsvc_vlan_svis_down),
+			      sizeof(key), zsvc_vlan_svi_cmp)
+		    : NULL;
+	while (v && v > zsvc_vlan_svis_down && !zsvc_vlan_svi_cmp(v - 1, &key))
+		v--;
+	for (; v && v < end && !zsvc_vlan_svi_cmp(v, &key); v++) {
 		ifp = zsvc_if_lookup(v->ifindex);
 		if (!ifp || !strmatch(ifp->vrf->name, vrf))
 			continue;
@@ -1079,6 +1111,20 @@ static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
 
 	zsvc_binding_find(vpls, &b);
 	zsvc_vpls_bind(vpls, &b);
+}
+
+/* the pass that runs has resolved each bridge domain, also those it leaves out */
+static bool zsvc_vplss_resolved;
+
+static void zsvc_vplss_resolve_all(void)
+{
+	struct zsvc_vpls *vpls;
+
+	if (zsvc_vplss_resolved)
+		return;
+	zsvc_vplss_resolved = true;
+	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
+		zsvc_vpls_resolve(vpls);
 }
 
 /* The bound SVI, looked up now. NULL when not bound or gone. */
@@ -5066,25 +5112,17 @@ enum zsvc_mac_delivery zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *ma
  */
 static bool zsvc_tc_on_svi(ifindex_t ifindex)
 {
-	struct zsvc_vpls *vpls;
-
-	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
-		if (vpls->binding.state == ZSVC_SVI_RESOLVED &&
-		    (vpls->binding.svi_ifindex == ifindex || vpls->binding.br_ifindex == ifindex))
-			return true;
-	return false;
+	return zsvc_svi_vpls_next(ifindex, NULL) || zsvc_br_vpls_next(ifindex, NULL);
 }
 
-/* Whether frames for ifindex pass a filter on under: it is an SVI above that bridge. */
-static bool zsvc_tc_passed(ifindex_t under, ifindex_t ifindex)
+/* zsvc_tc_replacing() for the filters on ifindex */
+static bool zsvc_tc_replaced_on(ifindex_t ifindex, const struct zsvc_kobj *o)
 {
-	struct zsvc_vpls *vpls;
+	struct zsvc_kobj *i;
 
-	if (under == ifindex)
-		return true;
-	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
-		if (vpls->binding.state == ZSVC_SVI_RESOLVED &&
-		    vpls->binding.svi_ifindex == ifindex && vpls->binding.br_ifindex == under)
+	for (i = zsvc_filter_next(ifindex, NULL); i; i = zsvc_filter_next(ifindex, i))
+		if (i != o && i->claimed && i->want && zsvc_f_may_drop(o, &i->mac) &&
+		    !zsvc_kobj_confirmed(i))
 			return true;
 	return false;
 }
@@ -5095,11 +5133,14 @@ static bool zsvc_tc_passed(ifindex_t under, ifindex_t ifindex)
  */
 static bool zsvc_tc_replacing(const struct zsvc_kobj *o)
 {
-	const struct zsvc_kobj *i;
+	struct zsvc_vpls *vpls;
 
-	frr_each (zsvc_kobjs_const, &zsvc_kobjs, i)
-		if (i != o && i->kind == ZSVC_KF && zsvc_tc_passed(o->ifindex, i->ifindex) &&
-		    i->claimed && i->want && zsvc_f_may_drop(o, &i->mac) && !zsvc_kobj_confirmed(i))
+	if (zsvc_tc_replaced_on(o->ifindex, o))
+		return true;
+	/* the frames for an SVI above the bridge pass the filters of the bridge */
+	for (vpls = zsvc_br_vpls_next(o->ifindex, NULL); vpls;
+	     vpls = zsvc_br_vpls_next(o->ifindex, vpls))
+		if (zsvc_tc_replaced_on(vpls->binding.svi_ifindex, o))
 			return true;
 	return false;
 }
@@ -5195,11 +5236,10 @@ static bool zsvc_tc_orphan(struct zsvc_kobj *o, struct interface *ifp)
 	 * again, and the entry is judged by then.
 	 */
 	if (!o->error && o->seen == ZSVC_K_IN)
-		frr_each (zsvc_vplss, &zsvc_vplss, vpls)
-			if (vpls->binding.state == ZSVC_SVI_RESOLVED &&
-			    vpls->binding.svi_ifindex == o->ifindex)
-				zfdb_gw_ask(vpls->binding.br_ifindex, vpls->binding.vid,
-					    &o->seen_mac, ZFDB_GW_EV_FILTER_LEFT);
+		for (vpls = zsvc_svi_vpls_next(o->ifindex, NULL); vpls;
+		     vpls = zsvc_svi_vpls_next(o->ifindex, vpls))
+			zfdb_gw_ask(vpls->binding.br_ifindex, vpls->binding.vid, &o->seen_mac,
+				    ZFDB_GW_EV_FILTER_LEFT);
 	o->want = 0;
 	zsvc_kobj_push(o, ifp);
 	return true;
@@ -5508,12 +5548,10 @@ static void zsvc_real_strays(const struct zsvc_delivery *d, const struct zsvc_re
 	if (!r->routes || r->vid || !br || !br->info ||
 	    !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br->info))
 		return;
-	frr_each (zsvc_vplss, &zsvc_vplss, vpls) {
-		/* the pass leaves out one without a set, and that is what d's can be now */
-		zsvc_vpls_resolve(vpls);
-		if (vpls->binding.state == ZSVC_SVI_RESOLVED && vpls->binding.br_ifindex == r->br)
-			zfdb_gw_ask(r->br, vpls->binding.vid, &d->mac, ZFDB_GW_EV_FILTER_LEFT);
-	}
+	/* the pass leaves out one without a set, and that is what d's can be now */
+	zsvc_vplss_resolve_all();
+	for (vpls = zsvc_br_vpls_next(r->br, NULL); vpls; vpls = zsvc_br_vpls_next(r->br, vpls))
+		zfdb_gw_ask(r->br, vpls->binding.vid, &d->mac, ZFDB_GW_EV_FILTER_LEFT);
 }
 
 /*
@@ -6291,7 +6329,6 @@ void zebra_services_config_ready(void)
 static void zsvc_irb_devices_run(struct event *ev)
 {
 	struct zsvc_vpls *vpls;
-	bool left;
 
 	if (!zsvc_irb_devices_used())
 		return;
@@ -6305,15 +6342,15 @@ static void zsvc_irb_devices_run(struct event *ev)
 		zsvc_irb_devices_commit = false;
 	} else
 		zsvc_snapshot_refresh("IRB devices after a device change");
-	left = zsvc_tc_left();
+	zsvc_vplss_resolved = false;
+	/* the sweep asks whose SVI a left filter is on */
+	if (zsvc_tc_left())
+		zsvc_vplss_resolve_all();
 	frr_each (zsvc_vplss, &zsvc_vplss, vpls) {
-		if (!vpls->ra.configured && !vpls->vrrp_sets && !vpls->external_sets) {
-			/* the sweep asks whose SVI a left filter is on */
-			if (left)
-				zsvc_vpls_resolve(vpls);
+		if (!vpls->ra.configured && !vpls->vrrp_sets && !vpls->external_sets)
 			continue;
-		}
-		zsvc_vpls_resolve(vpls);
+		if (!zsvc_vplss_resolved)
+			zsvc_vpls_resolve(vpls);
 		if (vpls->ra.configured)
 			zsvc_ra_apply(vpls);
 		zsvc_delivery_eval(vpls);
