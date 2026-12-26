@@ -84,8 +84,9 @@ struct evpn_df_said {
 /* Whether there is another word than before, for all three. */
 extern bool evpn_df_forget(struct evpn_df_said *said);
 /* of_segment: the number of the segment. number and word are the message's. */
+/* over: that session has ended, and what it said is read behind its end. */
 extern bool evpn_df_hear(struct evpn_df_said *said, uint64_t of_segment, uint64_t number,
-			 enum evpn_df_word word, uint32_t session);
+			 enum evpn_df_word word, uint32_t session, bool over);
 /*
  * stale: the session of the word was replaced, and said what it had to say again. A
  * kept word is not taken here, it has an end of its own.
@@ -95,7 +96,7 @@ extern bool evpn_df_sweep(struct evpn_df_said *said, bool stale);
 /* A session is over. */
 struct evpn_df_end {
 	uint32_t session;
-	/* it restarts gracefully, and what it said stands */
+	/* it restarts gracefully, and what it said stands, but for a word that opens a VLAN */
 	bool held;
 	/*
 	 * It knew another node at the segment, or may have: zebra was told of one, an EVI of
@@ -105,6 +106,9 @@ struct evpn_df_end {
 };
 
 /*
+ * EVPN_DF_WORD_OPEN always ends with its session. While nobody hears the other nodes, one
+ * of them can have forgotten this one and open too, which is a loop.
+ *
  * The word of a node that was alone is kept, if this very session said it. One that was
  * kept before goes, however this session ends: it did not get to say what it knew.
  */

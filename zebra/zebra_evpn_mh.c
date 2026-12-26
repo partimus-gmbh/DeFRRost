@@ -245,7 +245,8 @@ void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number, enum 
 	/* it went, or is told anew: with the number of now a word comes for it */
 	if (!es_evi || !CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP))
 		return;
-	heard = evpn_df_hear(&es_evi->df_said, es->df_number, number, word, session);
+	heard = evpn_df_hear(&es_evi->df_said, es->df_number, number, word, session,
+			     session <= zmh_info->df_ended);
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("es %s evi %u: word %u with number %" PRIu64 " %s", es->esi_str, vni,
 			   word, number, heard ? "is news" : "changes nothing");

@@ -70,6 +70,8 @@ for line in (
     "planted: single-active: only the beginning of the segment has a wait",
     "planted: single-active: this node opens before the first routes",
     "planted: single-active: what closes waits as what opens does",
+    "planted: single-active: what opened stays over a graceful restart of bgpd",
+    "planted: single-active: a word of a session that ended opens",
 ):
     TestEvpnDfWord.okfail(line)
 TestEvpnDfWord.exit_cleanly()

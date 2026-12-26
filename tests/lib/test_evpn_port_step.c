@@ -29,8 +29,8 @@
  *
  * Left out of the checks, by design: an all-active port that was never closed opens
  * beside one that serves alone until the mode is heard, for a new VLAN too, and so
- * does one whose bgpd is away. With graceful restart what bgpd opened stays open while
- * it is away, and nothing here lets the others forget its routes before it is back.
+ * does one whose bgpd is away. With graceful restart the others keep the routes of a
+ * bgpd that is away, or forget them at any time.
  *
  * The orders run once more for each planted fault and have to find it. Two are known
  * that they cannot see, both only cost time: EVPN_PORT_FREE that does not wait for
@@ -72,8 +72,9 @@ enum fault {
 	LAST_SESSION_WAKES_NOBODY,
 	HEARD_OUTLIVES_SESSIONS,
 	NEW_NEIGHBOR_IS_IN,
-	OLD_WORDS_STAY,
 	SAID_OUTLIVES_SEGMENT,
+	OPEN_OUTLIVES_SESSION,
+	LATE_OPEN_COUNTS,
 	FAULTS,
 };
 
@@ -106,8 +107,9 @@ static const char *const fault_text[] = {
 		"the end of the last session that gave its routes wakes nobody",
 	[HEARD_OUTLIVES_SESSIONS] = "the first routes count without a session that gave them",
 	[NEW_NEIGHBOR_IS_IN] = "a neighbor that is new is not waited for",
-	[OLD_WORDS_STAY] = "a new bgpd does not take back what the one before opened",
 	[SAID_OUTLIVES_SEGMENT] = "what bgpd said of the port outlives the segment",
+	[OPEN_OUTLIVES_SESSION] = "what bgpd opened stays over its graceful restart",
+	[LATE_OPEN_COUNTS] = "a word of a session that ended opens",
 };
 
 static enum fault fault;
@@ -142,6 +144,8 @@ struct msg {
 	enum evpn_df_word word;
 	enum evpn_port_word port;
 	bool member;
+	/* its session ended before it was read */
+	bool over;
 	/* for the checks: what zebra had told when it was made, and EVIs not compared */
 	unsigned int told, life;
 	bool undecided;
@@ -494,7 +498,9 @@ static void z_hears_word(struct node *n, const struct msg *msg)
 
 	if (!(z_ready(z) & 1 << e) || msg->number != evpn_df_life(z->es_number, z->evi_number[e]))
 		return;
-	z->word[e] = msg->word;
+	z->word[e] = msg->over && msg->word == EVPN_DF_WORD_OPEN && fault != LATE_OPEN_COUNTS
+			     ? EVPN_DF_WORD_NONE
+			     : msg->word;
 	if (fault == ANY_WORD_FREES && z->entry == EVPN_ES_ENTRY_ALL_ACTIVE &&
 	    msg->word != EVPN_DF_WORD_NONE)
 		z->lock.locked = false;
@@ -767,10 +773,12 @@ static void b_say_words(struct node *n, const enum evpn_df_word words[EVIS], boo
 
 		if (!(b->local & 1 << e) || (words[e] >= EVPN_DF_WORD_FORWARDER) != opening)
 			continue;
-		if (fault == OLD_WORDS_STAY && !opening && !b->said_word[e])
-			continue;
 		if (b->said_word[e] && b->word[e] == words[e] && b->word_number[e] == number)
 			continue;
+		/* what is behind it, as a reflector is, can have nodes that are open */
+		if (words[e] == EVPN_DF_WORD_OPEN && b->word[e] != EVPN_DF_WORD_OPEN &&
+		    b->silent == SILENT_NEW && b->silent_awaited)
+			bad("a VLAN opens before a neighbor that is new gave its routes");
 		b->said_word[e] = true;
 		b->word[e] = words[e];
 		b->word_number[e] = number;
@@ -1062,7 +1070,7 @@ static void bgpd_starts(struct net *net, unsigned int i)
 
 /*
  * The session to zebra ends, and what it said with it. With graceful restart zebra keeps
- * all of it, and reads in its turn what it did not read yet.
+ * all of it but what opens a VLAN, and reads in its turn what it did not read yet.
  */
 static void bgpd_leaves_zebra(struct node *n, bool graceful)
 {
@@ -1079,6 +1087,11 @@ static void bgpd_leaves_zebra(struct node *n, bool graceful)
 		memset(n->z.word, 0, sizeof(n->z.word));
 		n->z.member = false;
 	}
+	for (unsigned int m = 0; m < n->to_zebra.count; m++)
+		n->to_zebra.msgs[m].over = true;
+	for (unsigned int e = 0; e < EVIS; e++)
+		if (n->z.word[e] == EVPN_DF_WORD_OPEN && fault != OPEN_OUTLIVES_SESSION)
+			n->z.word[e] = EVPN_DF_WORD_NONE;
 	z_look(&n->z, 0);
 }
 
@@ -1097,6 +1110,20 @@ static void bgpd_ends(struct net *net, unsigned int i, bool graceful)
 {
 	bgpd_leaves_zebra(&net->n[i], graceful);
 	bgpd_leaves_neighbors(net, i, graceful);
+}
+
+/* The others keep the routes of a node that is away no longer. */
+static bool neighbors_forget(struct net *net, unsigned int i)
+{
+	bool any = false;
+
+	for (unsigned int j = 0; j < net->nodes; j++) {
+		if (j == i || !net->n[j].b.alive || !net->n[j].b.stale[i] || net->session[i][j])
+			continue;
+		any = true;
+		session_lost(net, i, j, false);
+	}
+	return any;
 }
 
 /* The sessions between nodes that go on. */
@@ -1248,16 +1275,16 @@ static void steps_of_node(const struct net *net, unsigned int i, struct steps *s
 
 	if (n->z.commits.count)
 		step_add(steps, STEP_ZEBRA_COMMIT, i, 0, 0);
+	if (n->to_zebra.count)
+		step_add(steps, STEP_ZEBRA_READS, i, 0, 0);
+	if (n->z.write_due)
+		step_add(steps, STEP_WRITE, i, 0, 0);
 	if (n->b.commits.count && n->b.alive)
 		step_add(steps, STEP_BGPD_COMMIT, i, 0, 0);
 	if (n->to_bgpd.count)
 		step_add(steps, STEP_BGPD_READS, i, 0, 0);
-	if (n->to_zebra.count)
-		step_add(steps, STEP_ZEBRA_READS, i, 0, 0);
 	if (n->b.marked)
 		step_add(steps, STEP_PASS, i, 0, 0);
-	if (n->z.write_due)
-		step_add(steps, STEP_WRITE, i, 0, 0);
 	if (n->b.importing)
 		step_add(steps, STEP_IMPORT, i, 0, 0);
 	if (n->b.alive && n->b.silent == SILENT_NEW)
@@ -1332,6 +1359,7 @@ enum event {
 	/* an EVPN neighbor without the segment is configured, or goes */
 	EV_NEIGHBOR,
 	EV_SESSIONS_END,
+	EV_NEIGHBORS_FORGET,
 	EVENTS,
 };
 
@@ -1432,6 +1460,8 @@ static bool event_do(struct net *net, unsigned int i, enum event event)
 		return true;
 	case EV_SESSIONS_END:
 		return sessions_lost(net, i);
+	case EV_NEIGHBORS_FORGET:
+		return neighbors_forget(net, i);
 	case EV_EVI ... EV_EVI_LAST:
 		n->z.ready ^= 1 << (event - EV_EVI);
 		/* bgpd hears of no EVI without the segment */
@@ -1580,11 +1610,11 @@ static void check_opens(const struct net *was, const struct net *net, unsigned i
 {
 	const struct node *n = &net->n[opener], *o = &net->n[other];
 
-	/* neither can know of the other one */
-	if (net->cut[opener][other])
+	/* neither can know of the other one. With the session it waits for its routes */
+	if (net->cut[opener][other] && !net->session[opener][other])
 		return;
-	/* what is kept for a bgpd that is away stays until it is back */
-	if (net->graceful && !o->b.alive)
+	/* what is kept for a bgpd that is away stays until it is back, at an all-active port */
+	if (net->graceful && !o->b.alive && all_active(o))
 		return;
 	/* it was open before, and the other one opened or came to share the VLAN */
 	if (open_now(&was->n[opener], e))
@@ -1687,10 +1717,10 @@ static void check_asked(const struct net *was, const struct net *net, unsigned i
 		bad("bgpd has something else to say, and nothing asks it");
 }
 
-/* bgpd is there, or the port has to be closed without it: with graceful restart none has to. */
+/* bgpd is there, or the port has to be closed without it. */
 static bool answers_for_itself(const struct net *net, unsigned int i)
 {
-	return net->n[i].b.alive || (!all_active(&net->n[i]) && !net->graceful);
+	return net->n[i].b.alive || !all_active(&net->n[i]);
 }
 
 static void check(const struct net *was, struct net *net)
@@ -1719,8 +1749,7 @@ static void check(const struct net *was, struct net *net)
 		/* the others keep the routes of one that restarts gracefully */
 		if (net->n[i].b.alive && (all_alive || !net->graceful))
 			check_node(net, i);
-		else if (!net->n[i].b.alive && !net->graceful &&
-			 net->n[i].z.entry == EVPN_ES_ENTRY_SINGLE_ACTIVE &&
+		else if (!net->n[i].b.alive && net->n[i].z.entry == EVPN_ES_ENTRY_SINGLE_ACTIVE &&
 			 net->n[i].z.attached && net->n[i].z.open)
 			bad("a single-active port is open without bgpd");
 }

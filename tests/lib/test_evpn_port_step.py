@@ -44,8 +44,9 @@ for line in (
     "planted: the end of the last session that gave its routes wakes nobody",
     "planted: the first routes count without a session that gave them",
     "planted: a neighbor that is new is not waited for",
-    "planted: a new bgpd does not take back what the one before opened",
     "planted: what bgpd said of the port outlives the segment",
+    "planted: what bgpd opened stays over its graceful restart",
+    "planted: a word of a session that ended opens",
 ):
     TestEvpnPortStep.okfail(line)
 TestEvpnPortStep.exit_cleanly()

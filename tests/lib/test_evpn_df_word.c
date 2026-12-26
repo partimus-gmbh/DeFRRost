@@ -76,6 +76,8 @@ enum fault {
 	WAIT_ONCE,
 	BEFORE_FIRST_ROUTES,
 	CLOSES_WAIT,
+	OPEN_OUTLIVES,
+	LATE_OPEN_COUNTS,
 	FAULTS,
 };
 
@@ -120,6 +122,8 @@ static const char *const fault_text[] = {
 	[WAIT_ONCE] = "single-active: only the beginning of the segment has a wait",
 	[BEFORE_FIRST_ROUTES] = "single-active: this node opens before the first routes",
 	[CLOSES_WAIT] = "single-active: what closes waits as what opens does",
+	[OPEN_OUTLIVES] = "single-active: what opened stays over a graceful restart of bgpd",
+	[LATE_OPEN_COUNTS] = "single-active: a word of a session that ended opens",
 };
 
 static enum fault fault;
@@ -344,7 +348,8 @@ static void z_hear(struct state *s, const struct msg *msg)
 	if (!s->told && fault != SAME_EVI_NOT_ASKED)
 		return;
 	evpn_df_hear(&said, s->es_number, fault == NUMBER_NOT_ASKED ? life : msg->number,
-		     msg->value, msg->session);
+		     msg->value, msg->session,
+		     msg->session != s->session && fault != LATE_OPEN_COUNTS);
 	if (said.word == s->word && said.session == was)
 		return;
 	if (evpn_df_opens(msg->value)) {
@@ -969,6 +974,8 @@ static void z_session_ends(struct state *s, bool held)
 	}
 	if (fault == KEPT_OF_ANOTHER && said.kept)
 		return;
+	if (fault == OPEN_OUTLIVES && held && said.word == EVPN_DF_WORD_OPEN)
+		return;
 	evpn_df_session_ends(&said, &end);
 	said_put(s, &said);
 }
@@ -990,6 +997,8 @@ static void bgpd_ends(struct state *s, bool graceful)
 	const bool knew = (s->peer || s->peer_ad) &&
 			  (((s->peer_known || s->ad_known) && !pass_says(s)) || !s->told_all);
 
+	const bool opened = z_opens(s);
+
 	z_session_ends(s, graceful);
 	if (s->kept && knew)
 		bad("a word is kept for a node that was not alone");
@@ -1010,8 +1019,8 @@ static void bgpd_ends(struct state *s, bool graceful)
 	s->graceful = graceful;
 	s->quiet = quiet;
 	s->role = graceful ? z_opens(s) : quiet;
-	/* what a single-active port may do that was open needs no question */
-	if (single_active && s->role)
+	/* one that was open closes, and opens by the next bgpd */
+	if (single_active && opened)
 		s->quiet = s->role = 0;
 	if (graceful)
 		return;
@@ -1186,6 +1195,8 @@ static void check_step(const struct state *s)
 {
 	if (z_opens(s) && s->word_life != s->life)
 		bad("an EVI is open by the word of an earlier life");
+	if (single_active && !s->alive && z_opens(s))
+		bad("a single-active port is open without bgpd");
 	if (s->quiet && z_opens(s) != s->role)
 		bad(s->graceful ? "a graceful restart of bgpd moves the role"
 				: "a node that is alone closes while bgpd is away");
