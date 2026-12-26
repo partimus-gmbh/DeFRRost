@@ -129,7 +129,8 @@ class Host:
         self.mac = "02:00:00:00:30:%02x" % last
         self.h1 = get_topogen().gears["h1"]
         self.h1.cmd_raises("ip addr flush dev h1-eth0")
-        self.h1.cmd_raises("ip link set dev h1-eth0 address " + self.mac)
+        # it says nothing before it has its addresses
+        self.h1.cmd_raises("ip link set dev h1-eth0 down address " + self.mac)
 
     def announce(self, leaf, number, **more):
         "leaf has the host, with this number of MAC Mobility."
@@ -158,6 +159,11 @@ class Host:
             net = self.address.net(family).split("/", maxsplit=1)[0]
             length = "24" if family == "ipv4" else "64 nodad"
             self.h1.cmd_raises("ip addr replace %s/%s dev h1-eth0" % (net, length))
+        self.h1.cmd_raises("ip link set dev h1-eth0 up")
+
+    def is_silent(self):
+        "The host says nothing more here, r1 still has it."
+        self.h1.cmd_raises("ip link set dev h1-eth0 down")
 
     def comes_unanswered(self):
         "The host is at r1 and speaks, and the tenant has another way to it."
@@ -231,6 +237,7 @@ def test_host_moves_on(host):
     host.address.expect("a", "the host is at a")
     host.comes()
     host.expect_local("the host is here")
+    host.is_silent()
     host.announce("b", 40)
     host.address.expect("b", "the host is at b")
     host.expect_neighbor(1, "ce, the host is at b")
