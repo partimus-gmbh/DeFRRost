@@ -27,6 +27,8 @@ has them there, on the master gw1 and on the backup gw2.
 - Somebody puts an address of the set on the set's other device, on the master
   and on the backup, or with a second length on the device it is to leave: zebra
   takes it off.
+- A second set of the bridge domain, all-active or external-vrrp: its address on the
+  vrrp set's device stays, and so does the vrrp set's on its device.
 - The set gets a second MAC while zebra and vrrpd do not run: zebra finds the
   address on the device that is not for it any more and takes it off.
 """
@@ -134,6 +136,10 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
 	return next(fd, msg, flags);
 }
 """
+EX_ID = 20
+EX_MAC = "00:00:5e:00:01:%02x" % EX_ID
+EX_DEV = "ex%d" % VNI
+EX_IP = "10.0.%d.4" % VNI
 EXTRA = {"ipv4": "10.0.%d.88" % VNI, "ipv6": "2001:db8:%d::88" % VNI}
 
 
@@ -495,6 +501,53 @@ def test_address_put_on_the_other_device(family, gw):
     topotest.expect_within(
         lambda: check_gone(node, other, ADDRS[family]), None, 10, "the address goes"
     )
+    expect(check_set, tgen, "gw1", setting.lay, count=60)
+
+
+@pytest.mark.parametrize("mode", ["external-vrrp", "all-active"])
+def test_address_beside_a_set_of_another_kind(mode):
+    """The bridge domain has a second set, with devices that zebra does not hold. Its
+    address on a device of the vrrp set stays, no vrrp set has it. The vrrp set's
+    address on the device of the second set stays, and the vrrp set names it. When the
+    second set goes, both stay."""
+    tgen = _tgen()
+    setting = two("ipv6")
+    begin(tgen, setting)
+    gw1 = tgen.gears["gw1"]
+    second = {
+        "name": "ex",
+        "redundancy-mode": mode,
+        "auto-mac-id": EX_ID,
+        "ipv4": [EX_IP],
+    }
+    add_macvlan(gw1, EX_DEV, SVI, EX_MAC, mode=VRRP_MODE)
+    try:
+        configure(tgen, "gw1", [setting.set(PRIORITY["gw1"]), second])
+        for ip, dev in ((EX_IP, EX_DEV), (EX_IP, VRRP_DEV6), (vip(VNI), EX_DEV)):
+            gw1.cmd_raises("ip addr add %s/32 dev %s" % (ip, dev))
+
+        def stay():
+            for dev, want in (
+                (EX_DEV, {EX_IP, vip(VNI)}),
+                (VRRP_DEV6, {EX_IP}),
+                (VRRP_DEV4, {vip(VNI)}),
+            ):
+                missing = want - set(device_addrs(gw1, dev))
+                if missing:
+                    return "gw1 %s: lacks %s" % (dev, missing)
+            return None
+
+        def named():
+            detail = anycast_oper(gw1, VNI).get("advertise-detail") or ""
+            want = "%s (%s) has the set's address %s" % (EX_DEV, EX_MAC, vip(VNI))
+            return None if want in detail else repr(detail)
+
+        expect(named)
+        holds(stay, seconds=5)
+        configure(tgen, "gw1", [setting.set(PRIORITY["gw1"])])
+        holds(stay, seconds=5)
+    finally:
+        gw1.cmd("ip link del dev %s" % EX_DEV)
     expect(check_set, tgen, "gw1", setting.lay, count=60)
 
 
