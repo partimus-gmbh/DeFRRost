@@ -169,6 +169,8 @@ static const char *wish_text(const struct zfdb_dev_wish *wish)
 		return "none";
 	if (wish->to == ZFDB_DEV_TO_GROUP)
 		snprintfrr(buf, sizeof(buf), "group");
+	else if (IS_IPADDR_V6(&wish->vtep))
+		snprintfrr(buf, sizeof(buf), "mapped .%u", wish->vtep.ipaddr_v6.s6_addr[15]);
 	else
 		snprintfrr(buf, sizeof(buf), ".%u", ntohl(wish->vtep.ipaddr_v4.s_addr) & 0xff);
 	if (wish->is_static)
@@ -943,20 +945,26 @@ static void vlan_is(vlanid_t vlan)
 	device_moved(vx);
 }
 
-/* Another VNI of its kind is on the VLAN of the instance too, or on its bridge without filtering */
-static void vlan_shared(const struct zevpn_binding *b, bool shared)
+/* The instance gets the place on its device or loses it, and no key is kicked for it */
+static void place_is(const struct zevpn_binding *b, bool has)
 {
 	const struct zevpn_devices to = {
 		.vxlan = b->vxlan_if,
 		.bridge = b->bridge_if,
 		.filters = b->filters,
 		.vlan = b->vid,
-		.has = !shared,
+		.has = has,
 		.svi = b->svi_if,
 		.macvlan = b->mac_vlan_if,
 	};
 
 	zevpn_bind(b, &to, false);
+}
+
+/* Another VNI of its kind is on the VLAN of the instance too, or on its bridge without filtering */
+static void vlan_shared(const struct zevpn_binding *b, bool shared)
+{
+	place_is(b, !shared);
 	zfdb_dev_kick_instance(b, b->vxlan_if);
 }
 
@@ -1030,20 +1038,27 @@ static void device_changes(void)
 }
 
 /* A route of the VTEP's gives its router MAC to the L3 instance, or takes it back */
-static void router_mac_told(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac, uint8_t last,
-			    bool there)
+static void router_mac_at(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac,
+			  const struct ipaddr *ip, bool there)
 {
 	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
 	struct evpn_nh_holder holder = { .vrf_id = VRF_DEFAULT };
-	const struct ipaddr ip = vtep(last);
 
 	str2prefix("10.9.0.0/24", &holder.p);
 	zvrf->l3vni = zl3vni->vni;
 	if (there)
-		zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, rmac, &ip, &holder, 1);
+		zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, rmac, ip, &holder, 1);
 	else
-		zebra_vxlan_evpn_vrf_route_del(VRF_DEFAULT, &ip, &holder);
+		zebra_vxlan_evpn_vrf_route_del(VRF_DEFAULT, ip, &holder);
 	zvrf->l3vni = 0;
+}
+
+static void router_mac_told(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac, uint8_t last,
+			    bool there)
+{
+	const struct ipaddr ip = vtep(last);
+
+	router_mac_at(zl3vni, rmac, &ip, there);
 }
 
 static void router_mac(void)
@@ -4011,6 +4026,62 @@ static void undecided_told(void)
 	told_in(undecided_on, 0, br_vlan, &bridge, true);
 }
 
+static void source_is(struct zebra_l3vni *zl3vni, const struct ipaddr *source)
+{
+	const struct ipaddr before = zl3vni->pair.source;
+
+	zl3vni->pair.source = *source;
+	zl3vni_rmacs_source_changed(zl3vni, &before);
+}
+
+/*
+ * The source of the endpoint decides how the kernel is told of a next hop that is
+ * an IPv4 address in an IPv6 one: a change writes the rows of its router MACs.
+ */
+static void undecided_source_changes(void)
+{
+	const struct ipaddr none = undecided->pair.source;
+	const struct in_addr there = vtep(7).ipaddr_v4;
+	struct ipaddr mapped = { .ipa_type = IPADDR_V6 }, source;
+
+	ipv4_to_ipv4_mapped_ipv6(&mapped.ipaddr_v6, there);
+	str2ipaddr("2001:db8::1", &source);
+	vlan_shared(undecided->binding, true);
+	router_mac_at(undecided, &addr, &mapped, true);
+	undecided_told();
+	source_is(undecided, &source);
+	check_br("the look: another source, and the instance has no place", "", "none", "none");
+	vlan_shared(undecided->binding, false);
+	check_br("the look: it has the place", "dev mapped .7, br net", "none", "settled");
+	source_is(undecided, &none);
+	check_br("the look: another source, and it has the place", "dev .7, br net", "none",
+		 "settled");
+	place_is(undecided->binding, false);
+	source_is(undecided, &source);
+	check_br("the look: another source, and rows of this zebra without a place",
+		 "dev none, br none", "none", "none");
+	router_mac_at(undecided, &addr, &mapped, false);
+	source_is(undecided, &none);
+	vlan_shared(undecided->binding, false);
+	check_br("the look: nothing is left of the sources", "", "none", "none");
+}
+
+/* The next hop that a router MAC's row is for goes, another one has the router MAC too */
+static void undecided_next_hop_leaves(void)
+{
+	vlan_shared(undecided->binding, true);
+	router_mac_told(undecided, &addr, 7, true);
+	router_mac_told(undecided, &addr, 8, true);
+	undecided_told();
+	router_mac_told(undecided, &addr, 8, false);
+	check_br("the look: a next hop leaves, and the instance has no place", "", "none", "none");
+	vlan_shared(undecided->binding, false);
+	check_br("the look: the next hop that is left has the place", "dev .7, br net", "none",
+		 "settled");
+	router_mac_told(undecided, &addr, 7, false);
+	check_br("the look: the last next hop leaves", "br none, dev none", "none", "none");
+}
+
 static void undecided_in_the_start(void)
 {
 	undecided_on = vxlan_new("vxu", 504);
@@ -4031,9 +4102,10 @@ static void undecided_in_the_start(void)
 	vlan_shared(undecided->binding, false);
 	check_br("the look: one instance is left", "dev .7, br net", "none", "settled");
 	router_mac_told(undecided, &addr, 7, false);
-	ops[0] = '\0';
-	l3_on_vxlan(undecided, NULL);
 	check_br("the look: bgpd takes it back again", "br none, dev none", "none", "none");
+	undecided_source_changes();
+	undecided_next_hop_leaves();
+	l3_on_vxlan(undecided, NULL);
 
 	l2_on_vxlan(evpn, NULL);
 	route(7, 0, zero_esi);
