@@ -724,6 +724,34 @@ def test_gateway_behind_a_host(gateways, resolving):
     _expect_gateway(resolving, "198.51.100.0/24", "vxlan48")
 
 
+def _gateway_marks(router, vrf, gateway):
+    """Whether zebra's host route to gateway may lead to it, and what bgpd knows of
+    that from the answer about the gateway."""
+    kind, family = ("ipv6", "ipv6") if ":" in gateway else ("ip", "ipv4")
+    route = gateway + ("/128" if ":" in gateway else "/32")
+    shown = router.vtysh_cmd(
+        "show %s route vrf %s %s json" % (kind, vrf, route), isjson=True
+    )
+    marks = [
+        entry.get("gatewaySource", False) for entry in (shown or {}).get(route, [])
+    ]
+    table = router.vtysh_cmd("show bgp vrf %s nexthop json" % vrf, isjson=True)
+    answer = (table or {}).get(family, {}).get(gateway + " evpn-gateway-ip", {})
+    return marks, answer.get("gatewaySource")
+
+
+def test_gateway_host_route_is_marked(gateways, resolving):
+    """The host route that leads to a gateway says so in a tenant without an L3VNI
+    as in one with it, and the answer about the gateway has the word."""
+    assert gateways.name == "r1"
+    for gateway in BEHIND_HOST.values():
+        _expect(
+            lambda g=gateway: _gateway_marks(resolving, "meta", g),
+            ([True], "yes"),
+            "the host route of " + gateway,
+        )
+
+
 def _behind_host(r1, r3):
     "The pings to a host behind the gateway that r1 took out of its tunnel."
 
