@@ -1374,7 +1374,9 @@ static void bgp_zebra_gateway_source(const struct bgp *bgp, const struct prefix 
 				     const uint8_t *from, unsigned int count,
 				     struct zapi_route *api)
 {
-	if (bgp->l3vni && safi == SAFI_UNICAST && p->prefixlen == prefix_blen(p) * 8 &&
+	/* a tenant without an L3VNI that imports resolves gateways too */
+	if ((bgp->l3vni || bgp_evpn_is_consumer(bgp)) && safi == SAFI_UNICAST &&
+	    p->prefixlen == prefix_blen(p) * 8 &&
 	    evpn_gw_route_is_source(EVPN_GW_MODE_STRICT, from, count))
 		SET_FLAG(api->flags, ZEBRA_FLAG_GATEWAY_SOURCE);
 }
