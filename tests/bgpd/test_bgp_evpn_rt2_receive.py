@@ -166,6 +166,7 @@ CHECKS += [
     "a peer has a host of this node too: this node's route has nothing of the peer",
     "a peer has a host of this node too: this node's route is the same",
     "a peer has a host of this node too: this node's route is not sent again",
+    "a better route of another segment: zebra keeps the word of the peer on this one",
     "a segment that ends, its last host is beaten",
     "a segment that ends with its last host",
     "three paths of a host in a circle, by proxy, its own and elsewhere",

@@ -2490,6 +2490,59 @@ static void segment_peer_word_case(void)
 }
 
 /*
+ * Two peers have a host of this node: one on its segment, and one on another
+ * segment, whose route is the better one of the two.
+ */
+static void segment_peer_behind_another_case(void)
+{
+	static const esi_t other_esi = { .val = { 0, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44,
+						  0x44, 0x44 } };
+	static struct route on_segment = { .name = "MAC/IP of a peer on the segment",
+					   .address = CHANGING_HOST,
+					   .mac = 8,
+					   .l3label = L3VNI,
+					   .rmac = &peer_rmac,
+					   .esi = &changing_esi,
+					   .path_id = 1 };
+	static struct route elsewhere = { .name = "MAC/IP of a peer on another segment",
+					  .address = CHANGING_HOST,
+					  .mac = 8,
+					  .l3label = L3VNI,
+					  .rmac = &peer_rmac,
+					  .esi = &other_esi,
+					  .path_id = 2,
+					  .seq = 3 };
+	const struct told *t = told_of(&on_segment);
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+
+	segment_go(PORT_UP);
+	memset(told, 0, sizeof(told));
+	add_path_set(true);
+	key_of(&on_segment, &evp, &prd);
+	given("a host of this node with a high number",
+	      !bgp_evpn_local_macip_add(base, L2VNI, &evp.prefix.macip_addr.mac,
+					&evp.prefix.macip_addr.ip, 0, 0, 5, &changing_esi));
+	receive(&on_segment);
+	drain_to_zebra();
+	given("zebra hears of the peer on the segment",
+	      t->command == ZEBRA_REMOTE_MACIP_ADD &&
+		      CHECK_FLAG(t->flags, ZEBRA_MACIP_TYPE_SYNC_PATH));
+	receive(&elsewhere);
+	drain_to_zebra();
+	check("a better route of another segment: zebra keeps the word of the peer on this one",
+	      t->command == ZEBRA_REMOTE_MACIP_ADD &&
+		      CHECK_FLAG(t->flags, ZEBRA_MACIP_TYPE_SYNC_PATH));
+	withdraw(&elsewhere);
+	withdraw(&on_segment);
+	bgp_evpn_local_macip_del(base, L2VNI, &evp.prefix.macip_addr.mac,
+				 &evp.prefix.macip_addr.ip, ZEBRA_NEIGH_ACTIVE);
+	drain_to_zebra();
+	add_path_set(false);
+	segment_go(REMOTE);
+}
+
+/*
  * A local segment, its port down, whose only reference is a host of this node.
  * It ends, and the selection that brings takes the route of a peer elsewhere:
  * the host's path lies beside it, and holds the segment until zebra takes the
@@ -4897,6 +4950,7 @@ int main(int argc, char **argv)
 	segment_unreachable_host_case();
 	segment_peer_withdraws_case();
 	segment_peer_word_case();
+	segment_peer_behind_another_case();
 	segment_last_host_case();
 	circle_cases();
 	mac_alone_cases();
