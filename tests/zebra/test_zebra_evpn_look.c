@@ -19,6 +19,7 @@
 
 #include "lib/buffer.h"
 #include "lib/command.h"
+#include "lib/darr.h"
 #include "lib/debug.h"
 #include "lib/frrevent.h"
 #include "lib/json.h"
@@ -38,6 +39,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_look.h"
@@ -402,6 +404,39 @@ static void stands(char *text, size_t len)
 }
 
 /*
+ * Each declared VNI has its instance or a reason for having none, and no instance is
+ * there that is not that of an entry.
+ */
+static void each_entry_stands(void)
+{
+	static const enum zevpn_inst_kind kinds[] = { ZEVPN_INST_L2, ZEVPN_INST_L3 };
+	unsigned int l2 = 0, l3 = 0;
+
+	for (size_t i = 0; i < array_size(kinds); i++) {
+		const struct zevpn_inst_entry *const *entries = zevpn_entries_declared(kinds[i]);
+		const struct zevpn_inst_entry *const *e;
+
+		darr_foreach_p (entries, e) {
+			const struct zevpn_entry_look look = zevpn_entry_look(*e);
+
+			l2 += look.l2 != NULL;
+			l3 += look.l3 != NULL;
+			if (look.word == ZEVPN_PLACE_NO_INSTANCE ||
+			    (look.l2 && look.word != look.l2->held.word) ||
+			    (look.l3 && look.word != look.l3->held.place.word)) {
+				failed = 1;
+				printf("VNI %u: %s\n", (*e)->vni, zevpn_word_name(look.word));
+			}
+		}
+	}
+	if (l2 != zevpn_domain_l2_count() || l3 != hashcount(zrouter.l3vni_table)) {
+		failed = 1;
+		printf("%u of %u L2 instances and %u of %lu L3 instances are of an entry\n", l2,
+		       zevpn_domain_l2_count(), l3, hashcount(zrouter.l3vni_table));
+	}
+}
+
+/*
  * Who changes a device marks the instances that a look can find elsewhere for
  * it, and no other one. So a look at all of them finds nothing that is new.
  */
@@ -420,6 +455,7 @@ static void nothing_missed(void)
 		printf("an instance was not marked, it stood at\n%sand stands at\n%stold \"%s\" and \"%s\"\n",
 		       before, now, said, done);
 	}
+	each_entry_stands();
 	looks = counts[0];
 	all_looks = counts[1];
 	steps = counts[2];
