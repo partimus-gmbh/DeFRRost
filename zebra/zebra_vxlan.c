@@ -4597,6 +4597,7 @@ const char *zebra_evpn_off_name(enum zebra_evpn_off off)
 {
 	static const char *const names[ZEBRA_EVPN_OFF_REASONS] = {
 		[ZEBRA_EVPN_RUNS] = "up",
+		[ZEBRA_EVPN_OFF_UNLISTED] = "underlay-vrf-not-listed",
 		[ZEBRA_EVPN_OFF_STARTING] = "starting",
 		[ZEBRA_EVPN_OFF_VRF_NOT_ACTIVE] = "underlay-vrf-not-active",
 		[ZEBRA_EVPN_OFF_VRF_NOT_FOUND] = "underlay-vrf-not-found",

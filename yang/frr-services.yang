@@ -613,6 +613,11 @@ module frr-services {
         description
           "EVPN runs over the underlay of the domain.";
       }
+      enum underlay-vrf-not-listed {
+        description
+          "The VRF that EVPN is in is no longer in zebra's list of VRFs,
+           it is being deleted. Whether EVPN runs is not known.";
+      }
       enum starting {
         description
           "zebra has not applied the configuration yet: it reads the

@@ -4619,7 +4619,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 
    The read-only leaf ``evpn-state`` of the domain in the services tree has the
    domain's state: ``up``, ``starting``, ``underlay-vrf-not-active``,
-   ``underlay-vrf-not-found`` or ``underlay-vrf-not-taken-up``.
+   ``underlay-vrf-not-found``, ``underlay-vrf-not-taken-up`` or, while the VRF
+   that EVPN runs in goes, ``underlay-vrf-not-listed``.
 
 .. clicmd:: show evpn device [json]
 

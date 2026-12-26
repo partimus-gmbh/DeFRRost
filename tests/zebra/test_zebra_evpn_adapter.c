@@ -3146,6 +3146,25 @@ static void undeclared_walk(void)
 	zrouter.mgmt_config_ready = ready;
 }
 
+/* The state leaf of the domain says it too while the selected VRF is in no list: it goes */
+static void unlisted_vrf_is_said(void)
+{
+	static const char path[] = "/frr-services:services/domain/evpn-state";
+	struct nb_cb_get_elem_args args = { .xpath = path };
+	struct yang_data *data;
+
+	evpn_declared(true);
+	zevpn_domain_select(&zvrf_other);
+	assert(zebra_evpn_on() && !vrf_lookup_by_info(&zvrf_other));
+	data = services_cbs(path)->get_elem(&args);
+	check("domain: its state leaf has a value while the selected VRF is in no list",
+	      data && strmatch(data->value, "underlay-vrf-not-listed"));
+	if (data)
+		yang_data_free(data);
+	zevpn_domain_select(NULL);
+	evpn_declared(false);
+}
+
 /* zebra ends with a question out, its answer in the queue and one due */
 static void vxlan_walker(const struct zevpn_dev_record *r, void *arg)
 {
@@ -3394,6 +3413,7 @@ static void vxlan_ports(void)
 	port_many();
 	undeclared_rings();
 	undeclared_walk();
+	unlisted_vrf_is_said();
 	port_of_a_segment();
 	segment_is_told();
 	segment_forgets_its_lines();
