@@ -79,6 +79,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import static_model
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import (
@@ -940,11 +941,9 @@ def _check_evpn_rd_prefix_route_lookup(router, prefix, missing_prefix):
 
 def _plist(afi, name, prefix):
     "Prefix-list name of afi with one entry: seq 10 permits prefix."
-    return {
-        "type": afi,
-        "name": name,
-        "entry": [{"sequence": 10, "action": "permit", afi + "-prefix": prefix}],
-    }
+    return policy_model.prefix_list(
+        afi, name, policy_model.prefix(10, "permit", prefix)
+    )
 
 
 def _entry(seq, action, plist=None, afi="ipv4", prepend=None, exclude=None):
@@ -953,25 +952,14 @@ def _entry(seq, action, plist=None, afi="ipv4", prepend=None, exclude=None):
     entry = {"sequence": seq, "action": action}
     if plist:
         entry["match-condition"] = [
-            {
-                "condition": "frr-route-map:%s-prefix-list" % afi,
-                "rmap-match-condition": {"list-name": plist},
-            }
+            policy_model.condition(
+                "frr-route-map:%s-prefix-list" % afi, {"list-name": plist}
+            )
         ]
     if prepend:
-        entry["set-action"] = [
-            {
-                "action": "frr-bgp-route-map:as-path-prepend",
-                "rmap-set-action": {"frr-bgp-route-map:prepend-as-path": prepend},
-            }
-        ]
+        entry["set-action"] = [policy_model.action("as-path-prepend", prepend)]
     if exclude:
-        entry["set-action"] = [
-            {
-                "action": "frr-bgp-route-map:as-path-exclude",
-                "rmap-set-action": {"frr-bgp-route-map:exclude-as-path": exclude},
-            }
-        ]
+        entry["set-action"] = [policy_model.action("as-path-exclude", exclude)]
     return entry
 
 
@@ -983,20 +971,18 @@ def _policy_add(router, prefix_lists, route_maps):
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {"frr-filter:lib": {"prefix-list": list(prefix_lists)}},
+                policy_model.FILTERS,
+                policy_model.filters(prefix_lists=list(prefix_lists)),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {"name": name, "entry": entries}
-                            for name, entries in route_maps.items()
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    *[
+                        policy_model.route_map(name, *entries)
+                        for name, entries in route_maps.items()
+                    ]
+                ),
             ),
         ],
     )
@@ -1009,14 +995,11 @@ def _policy_remove(router, route_maps, prefix_lists, unbind=()):
     edits_ok(
         router,
         list(unbind)
-        + [
-            ("remove", "/frr-route-map:lib/route-map[name='%s']" % name, None)
-            for name in route_maps
-        ]
+        + [("remove", policy_model.at_route_map(name), None) for name in route_maps]
         + [
             (
                 "remove",
-                "/frr-filter:lib/prefix-list[type='%s'][name='%s']" % (afi, name),
+                policy_model.at_prefix_list(afi, name),
                 None,
             )
             for afi, name in prefix_lists

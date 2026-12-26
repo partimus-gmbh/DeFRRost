@@ -63,6 +63,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import evpn_wire as wire
+from lib import policy_model
 from lib.topogen import get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import VRF, datastore, edit_ok, edits_ok, vrf_edits
@@ -161,13 +162,13 @@ def route_map_permit(leaf, name, set_action=()):
     edit_ok(
         leaf,
         "merge",
-        "/frr-route-map:lib",
-        {"frr-route-map:lib": {"route-map": [{"name": name, "entry": [entry]}]}},
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(policy_model.route_map(name, entry)),
     )
 
 
 def route_map_delete(leaf, name):
-    edit_ok(leaf, "delete", "/frr-route-map:lib/route-map[name='%s']" % name)
+    edit_ok(leaf, "delete", policy_model.at_route_map(name))
 
 
 def dataplane_symmetric(leaf):
@@ -911,12 +912,7 @@ def test_router_id_change_with_one_prefix_from_two_sources():
         route_map_permit(
             tgen.gears[leaf],
             "LP200",
-            [
-                {
-                    "action": "frr-bgp-route-map:set-local-preference",
-                    "rmap-set-action": {"frr-bgp-route-map:local-pref": "200"},
-                }
-            ],
+            [policy_model.action("set-local-preference", "200")],
         )
     networks(v100, [], route_map="LP200")
     state["rt5"] = v100

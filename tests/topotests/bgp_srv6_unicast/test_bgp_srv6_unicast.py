@@ -37,6 +37,7 @@ import functools
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
+from lib import policy_model
 from lib.common_config import (
     create_interface_in_kernel,
     kill_router_daemons,
@@ -387,56 +388,31 @@ def test_bgp_srv6_sid_rmap_update():
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "BLOCK2",
-                                "entry": [
-                                    {
-                                        "sequence": 1,
-                                        "action": "deny",
-                                        "ipv4-prefix": "10.0.0.1/32",
-                                    },
-                                    {
-                                        "sequence": 255,
-                                        "action": "permit",
-                                        "any": [None],
-                                    },
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "BLOCK2",
+                            policy_model.prefix(1, "deny", "10.0.0.1/32"),
+                            policy_model.prefix(255, "permit", "any"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "filter2",
-                                "entry": [
-                                    {
-                                        "sequence": 20,
-                                        "action": "permit",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "BLOCK2"
-                                                },
-                                            }
-                                        ],
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "filter2",
+                        policy_model.entry(
+                            20,
+                            "permit",
+                            matches=[policy_model.match("ipv4-prefix-list", "BLOCK2")],
+                        ),
+                    )
+                ),
             ),
         ],
     )

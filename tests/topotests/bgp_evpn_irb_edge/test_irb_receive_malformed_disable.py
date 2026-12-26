@@ -28,6 +28,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib import policy_model
 from irb_edge_common import (
     ROOT,
     check_vteps,
@@ -277,14 +278,10 @@ def test_no_refresh_of_a_disabled_family(stored):
     edit_ok(
         leaf2,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {"name": "A52-IN", "entry": [{"sequence": 10, "action": "permit"}]}
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("A52-IN", policy_model.entry(10, "permit"))
+        ),
     )
     before = accepted_v4(tgen, ["192.0.2.0/24"])
     soft = "clear bgp l2vpn evpn %s soft" % INJ_IP

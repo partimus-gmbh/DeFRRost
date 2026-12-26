@@ -44,6 +44,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib import policy_model
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.evpn import (
     evpn_verify_bgp_es_vtep,
@@ -1696,31 +1697,20 @@ def move_hold_ead(router, hold):
         )
         for address in addresses
     ]
-    rmap_xpath = "/frr-route-map:lib/route-map[name='%s']" % MOVE_ROUTE_MAP
+    rmap_xpath = policy_model.at_route_map(MOVE_ROUTE_MAP)
     if hold:
-        rmap = {
-            "name": MOVE_ROUTE_MAP,
-            "entry": [
-                {
-                    "sequence": 10,
-                    "action": "deny",
-                    "match-condition": [
-                        {
-                            "condition": "frr-bgp-route-map:evpn-route-type",
-                            "rmap-match-condition": {
-                                "frr-bgp-route-map:evpn-route-type": "ead"
-                            },
-                        }
-                    ],
-                },
-                {"sequence": 20, "action": "permit"},
-            ],
-        }
+        rmap = policy_model.route_map(
+            MOVE_ROUTE_MAP,
+            policy_model.entry(
+                10, "deny", matches=[policy_model.match("evpn-route-type", "ead")]
+            ),
+            policy_model.entry(20, "permit"),
+        )
         edits = [
             (
                 "merge",
-                "/frr-route-map:lib",
-                {"frr-route-map:lib": {"route-map": [rmap]}},
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(rmap),
             )
         ]
         neighbors = [
@@ -1925,10 +1915,10 @@ def check_move_residual(tgen, saved):
 
     if MOVE_ROUTE_MAP in obs.vtysh_cmd("show running-config"):
         return "%s: route-map %s still bound" % (obs.name, MOVE_ROUTE_MAP)
-    maps = datastore(obs, "running", "/frr-route-map:lib")
+    maps = datastore(obs, "running", policy_model.ROUTE_MAPS)
     if any(
         rmap["name"] == MOVE_ROUTE_MAP
-        for rmap in maps.get("frr-route-map:lib", {}).get("route-map", [])
+        for rmap in maps.get(policy_model.ROUTE_MAP, {}).get("route-map", [])
     ):
         return "%s: route-map %s still configured" % (obs.name, MOVE_ROUTE_MAP)
     for name, before in saved["debugging"].items():

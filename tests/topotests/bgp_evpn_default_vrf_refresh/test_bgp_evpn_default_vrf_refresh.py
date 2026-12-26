@@ -32,6 +32,7 @@ import sys
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
@@ -290,22 +291,15 @@ def evpn_routes_change(tgen):
     has, in place."""
     r1 = tgen.gears["r1"]
     metric = next(METRICS)
-    entry = {
-        "sequence": 10,
-        "action": "permit",
-        "set-action": [
-            {
-                "action": "frr-route-map:set-metric",
-                "rmap-set-action": {"value": metric},
-            }
-        ],
-    }
-    route_maps = [{"name": name, "entry": [entry]} for name in ("evpn-4", "evpn-6")]
+    entry = policy_model.entry(
+        10, "permit", actions=[policy_model.action("set-metric", metric)]
+    )
+    route_maps = [policy_model.route_map(name, entry) for name in ("evpn-4", "evpn-6")]
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-route-map:lib",
-        {"frr-route-map:lib": {"route-map": route_maps}},
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(*route_maps),
     )
 
     def changed(family, prefix):

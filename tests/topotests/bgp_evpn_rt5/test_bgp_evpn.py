@@ -28,6 +28,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib import policy_model
 from lib.checkping import check_ping
 from lib.bgp import verify_bgp_rib
 from lib.common_config import (
@@ -828,18 +829,12 @@ def _rmap_r1_entry(seq, action="permit", vni=None, rmac=None):
     "An entry of r1's route-map rmap_r1 with match evpn vni and set evpn rmac."
     entry = {"sequence": seq, "action": action}
     if vni is not None:
-        entry["match-condition"] = [
-            {
-                "condition": "frr-bgp-route-map:evpn-vni",
-                "rmap-match-condition": {"frr-bgp-route-map:evpn-vni": vni},
-            }
-        ]
+        entry["match-condition"] = [policy_model.match("evpn-vni", vni)]
     if rmac is not None:
         entry["set-action"] = [
-            {
-                "action": RMAC,
-                "rmap-set-action": {"frr-bgp-route-map:extcommunity-evpn-rmac": rmac},
-            }
+            policy_model.change(
+                RMAC, {"frr-bgp-route-map:extcommunity-evpn-rmac": rmac}
+            )
         ]
     return entry
 
@@ -849,12 +844,8 @@ def _rmap_r1(tgen, *entries):
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [{"name": "rmap_r1", "entry": list(entries)}]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(policy_model.route_map("rmap_r1", *list(entries))),
     )
 
 
@@ -969,8 +960,8 @@ def test_rmap_set_extcommunity_evpn_rmac():
         [
             (
                 "delete",
-                "/frr-route-map:lib/route-map[name='rmap_r1']/entry[sequence='{}']"
-                "/set-action[action='{}']".format(seq, RMAC),
+                policy_model.at_route_map("rmap_r1", seq)
+                + "/set-action[action='%s']" % RMAC,
                 None,
             )
             for seq in (1, 2)
@@ -1163,52 +1154,40 @@ def test_evpn_l3vpn_import():
     ):
         for afi, prefix in (("ipv4", v4), ("ipv6", v6)):
             prefix_lists.append(
-                {
-                    "type": afi,
-                    "name": vrf,
-                    "entry": [
-                        {"sequence": 5, "action": "permit", afi + "-prefix": prefix}
-                    ],
-                }
+                policy_model.prefix_list(
+                    afi, vrf, policy_model.prefix(5, "permit", prefix)
+                )
             )
         route_maps.append(
-            {
-                "name": "vrf-import-to-" + vrf[4:],
-                "entry": [
-                    {
-                        "sequence": seq,
-                        "action": "permit",
-                        "match-condition": [
-                            {
-                                "condition": "frr-route-map:%s-prefix-list" % afi,
-                                "rmap-match-condition": {"list-name": vrf},
-                            }
+            policy_model.route_map(
+                "vrf-import-to-" + vrf[4:],
+                *[
+                    policy_model.entry(
+                        seq,
+                        "permit",
+                        matches=[
+                            policy_model.condition(
+                                "frr-route-map:%s-prefix-list" % afi, {"list-name": vrf}
+                            )
                         ],
-                        "set-action": [
-                            {
-                                "action": "frr-bgp-route-map:set-origin",
-                                "rmap-set-action": {
-                                    "frr-bgp-route-map:origin": "incomplete"
-                                },
-                            }
-                        ],
-                    }
+                        actions=[policy_model.action("set-origin", "incomplete")],
+                    )
                     for seq, afi in ((1, "ipv4"), (2, "ipv6"))
                 ],
-            }
+            )
         )
     edits_ok(
         tgen.gears["r2"],
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {"frr-filter:lib": {"prefix-list": prefix_lists}},
+                policy_model.FILTERS,
+                policy_model.filters(prefix_lists=prefix_lists),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {"frr-route-map:lib": {"route-map": route_maps}},
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(*route_maps),
             ),
         ],
     )

@@ -26,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
@@ -160,46 +161,29 @@ def test_bgp_evpn_route_map_match_route_type2():
         .cmd(r"ip link show c2-eth0 | awk '/link\/ether/ {print $2}'")
         .rstrip()
     )
-    rt2 = "/frr-route-map:lib/route-map[name='rt2']/entry[sequence='30']"
+    rt2 = policy_model.at_route_map("rt2", 30)
     # the MAC access-list the match of rt2 names: c2's MAC
-    mac_list = {
-        "type": "mac",
-        "name": c2_mac,
-        "entry": [{"sequence": 5, "action": "permit", "mac": c2_mac}],
-    }
-    edit_ok(
-        tgen.gears["r1"],
-        "merge",
-        "/frr-filter:lib",
-        {"frr-filter:lib": {"access-list": [mac_list]}},
+    mac_list = policy_model.access_list(
+        "mac", c2_mac, policy_model.entry(5, "permit", mac=c2_mac)
     )
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "rt2",
-                        "entry": [
-                            {
-                                "sequence": 30,
-                                "action": "deny",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-bgp-route-map:mac-address-list",
-                                        "rmap-match-condition": {
-                                            "frr-bgp-route-map:list-name": c2_mac
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(access_lists=[mac_list]),
+    )
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "rt2",
+                policy_model.entry(
+                    30, "deny", matches=[policy_model.match("mac-address-list", c2_mac)]
+                ),
+            )
+        ),
     )
     neighbor_evpn(tgen.gears["r1"], {"import-route-map": "rt2"})
 
@@ -235,30 +219,17 @@ def test_bgp_evpn_route_map_match_route_type2():
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "rt2",
-                                "entry": [
-                                    {
-                                        "sequence": 30,
-                                        "action": "deny",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-bgp-route-map:evpn-route-type",
-                                                "rmap-match-condition": {
-                                                    "frr-bgp-route-map:evpn-route-type": "macip"
-                                                },
-                                            }
-                                        ],
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "rt2",
+                        policy_model.entry(
+                            30,
+                            "deny",
+                            matches=[policy_model.match("evpn-route-type", "macip")],
+                        ),
+                    )
+                ),
             ),
         ],
     )

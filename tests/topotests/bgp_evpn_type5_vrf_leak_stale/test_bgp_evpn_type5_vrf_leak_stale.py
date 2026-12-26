@@ -63,6 +63,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.common_config import (
     create_interface_in_kernel,
     create_static_routes,
@@ -1111,27 +1112,22 @@ def test_skip_evpn_imported_coexists_with_route_map():
                 for vrf in PE_VRFS
             ]
             edits += [
-                ("remove", "/frr-route-map:lib/route-map[name='%s']" % route_map, None),
+                ("remove", policy_model.at_route_map(route_map), None),
                 (
                     "remove",
-                    "/frr-filter:lib/prefix-list[type='ipv4'][name='{0}']".format(
-                        prefix_list
-                    ),
+                    policy_model.at_prefix_list("ipv4", prefix_list),
                     None,
                 ),
             ]
             edits_ok(r2, edits)
             return
-        permit = {"sequence": 10, "action": "permit", "ipv4-prefix": allowed_prefix}
+        permit = policy_model.prefix(10, "permit", allowed_prefix)
         prefix_lists = {
-            "prefix-list": [{"type": "ipv4", "name": prefix_list, "entry": [permit]}]
+            "prefix-list": [policy_model.prefix_list("ipv4", prefix_list, permit)]
         }
-        match = {
-            "condition": "frr-route-map:ipv4-prefix-list",
-            "rmap-match-condition": {"list-name": prefix_list},
-        }
-        entry = {"sequence": 10, "action": "permit", "match-condition": [match]}
-        route_maps = {"route-map": [{"name": route_map, "entry": [entry]}]}
+        match = policy_model.match("ipv4-prefix-list", prefix_list)
+        entry = policy_model.entry(10, "permit", matches=[match])
+        route_maps = {"route-map": [policy_model.route_map(route_map, entry)]}
         leaves = {
             "advertise": "enable",
             "export-route-map": route_map,
@@ -1140,8 +1136,12 @@ def test_skip_evpn_imported_coexists_with_route_map():
         edits_ok(
             r2,
             [
-                ("merge", "/frr-filter:lib", {"frr-filter:lib": prefix_lists}),
-                ("merge", "/frr-route-map:lib", {"frr-route-map:lib": route_maps}),
+                ("merge", policy_model.FILTERS, {policy_model.FILTER: prefix_lists}),
+                (
+                    "merge",
+                    policy_model.ROUTE_MAPS,
+                    {policy_model.ROUTE_MAP: route_maps},
+                ),
             ]
             + [_prefix_routes_merge(vrf, leaves) for vrf in PE_VRFS],
         )

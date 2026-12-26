@@ -20,6 +20,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import edits_ok, edits_refused
 from lib.topogen import TopoRouter, Topogen, get_topogen
 from lib.topolog import logger
@@ -159,8 +160,8 @@ SESSION = (
 R1_R2_EVPN = SESSION.format("10.0.0.3")
 R2_R1_EVPN = SESSION.format("10.0.0.2")
 
-ROUTE_MAPS = "frr-route-map:lib"
-PREFIX_LISTS = "frr-filter:lib"
+ROUTE_MAPS = policy_model.ROUTE_MAP
+PREFIX_LISTS = policy_model.FILTER
 
 
 def _binding(session, leaf, name):
@@ -182,7 +183,7 @@ def _route_map(name, entries):
     return (
         "merge",
         "/" + ROUTE_MAPS,
-        {ROUTE_MAPS: {"route-map": [{"name": name, "entry": entries}]}},
+        policy_model.route_maps(policy_model.route_map(name, *entries)),
     )
 
 
@@ -196,24 +197,14 @@ def _entry(sequence, matches=(), rmac=None, nexthop=None):
     rmac and nexthop the set actions, None for none."""
     entry = {"sequence": sequence, "action": "permit"}
     conditions = [
-        {"condition": condition, "rmap-match-condition": {leaf: value}}
+        policy_model.condition(condition, {leaf: value})
         for condition, leaf, value in matches
     ]
     actions = []
     if rmac:
-        actions.append(
-            {
-                "action": "frr-bgp-route-map:set-extcommunity-evpn-rmac",
-                "rmap-set-action": {"frr-bgp-route-map:extcommunity-evpn-rmac": rmac},
-            }
-        )
+        actions.append(policy_model.action("set-extcommunity-evpn-rmac", rmac))
     if nexthop:
-        actions.append(
-            {
-                "action": "frr-route-map:ipv4-next-hop",
-                "rmap-set-action": {"ipv4-address": nexthop},
-            }
-        )
+        actions.append(policy_model.action("ipv4-next-hop", nexthop))
     if conditions:
         entry["match-condition"] = conditions
     if actions:
@@ -240,18 +231,11 @@ def _set_gateway(name, gateway):
     return _route_map(
         name,
         [
-            {
-                "sequence": 10,
-                "action": "permit",
-                "set-action": [
-                    {
-                        "action": "frr-bgp-route-map:set-evpn-gateway-ip-ipv4",
-                        "rmap-set-action": {
-                            "frr-bgp-route-map:evpn-gateway-ip-ipv4": gateway
-                        },
-                    }
-                ],
-            }
+            policy_model.entry(
+                10,
+                "permit",
+                actions=[policy_model.action("set-evpn-gateway-ip-ipv4", gateway)],
+            )
         ],
     )
 
@@ -536,11 +520,9 @@ def test_bgp_evpn_route_map_set_rmac_nexthop_install():
         name = "vni{}-subnet".format(vni)
         prefix = "{}.0/24".format(L2VNIS[vni][0])
         prefix_lists.append(
-            {
-                "type": "ipv4",
-                "name": name,
-                "entry": [{"sequence": 5, "action": "permit", "ipv4-prefix": prefix}],
-            }
+            policy_model.prefix_list(
+                "ipv4", name, policy_model.prefix(5, "permit", prefix)
+            )
         )
         entries += [
             _entry(vni, [_match_route_type("macip"), _match_vni(vni)], rmac, nh),
@@ -557,7 +539,7 @@ def test_bgp_evpn_route_map_set_rmac_nexthop_install():
             (
                 "merge",
                 "/" + PREFIX_LISTS,
-                {PREFIX_LISTS: {"prefix-list": prefix_lists}},
+                policy_model.filters(prefix_lists=prefix_lists),
             ),
             _route_map("set-evpn-vni", entries + [_entry(100)]),
             _binding(R1_R2_EVPN, "export-route-map", "set-evpn-vni"),
@@ -819,18 +801,12 @@ def _label_entry(sequence, match=None, sets=None, following=False):
     entry = {"sequence": sequence, "action": "permit"}
     if match:
         entry["match-condition"] = [
-            {
-                "condition": "frr-bgp-route-map:" + name,
-                "rmap-match-condition": {leaf: value},
-            }
+            policy_model.condition("frr-bgp-route-map:" + name, {leaf: value})
             for name, leaf, value in _label_leaves(match)
         ]
     if sets:
         entry["set-action"] = [
-            {
-                "action": "frr-bgp-route-map:set-" + name,
-                "rmap-set-action": {leaf: value},
-            }
+            policy_model.change("frr-bgp-route-map:set-" + name, {leaf: value})
             for name, leaf, value in _label_leaves(sets)
         ]
     if following:

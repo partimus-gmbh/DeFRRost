@@ -31,6 +31,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib import policy_model
 from lib.topogen import get_topogen
 from lib.topotest import expect_within
 
@@ -53,7 +54,7 @@ BROADCAST = "ff:ff:ff:ff:ff:ff"
 # tunnel types of the encapsulation community
 RESERVED, GRE, VXLAN, MPLS = 0, 2, 8, 10
 
-ROUTE_MAPS = "frr-route-map:lib"
+ROUTE_MAPS = policy_model.ROUTE_MAP
 IMPORT_MAP = "address-family/l2vpn-evpn/import-route-map"
 
 numbers = itertools.count(1)
@@ -263,20 +264,18 @@ def import_map():
     def bind(route_type, *sets):
         kind = "frr-bgp-route-map:evpn-route-type"
         entries = [
-            {
-                "sequence": 10 * number,
-                "action": "permit",
-                "exit-policy": "next",
-                "match-condition": [
-                    {"condition": kind, "rmap-match-condition": {kind: route_type}}
+            policy_model.entry(
+                10 * number,
+                "permit",
+                exit_policy="next",
+                matches=[policy_model.condition(kind, {kind: route_type})],
+                actions=[
+                    policy_model.change(
+                        "frr-bgp-route-map:set-" + leaf,
+                        {"frr-bgp-route-map:" + leaf: value},
+                    )
                 ],
-                "set-action": [
-                    {
-                        "action": "frr-bgp-route-map:set-" + leaf,
-                        "rmap-set-action": {"frr-bgp-route-map:" + leaf: value},
-                    }
-                ],
-            }
+            )
             for number, (leaf, value) in enumerate(sets, 1)
         ]
         entries.append({"sequence": 1000, "action": "permit"})
@@ -284,7 +283,7 @@ def import_map():
             leaf2(),
             "merge",
             "/" + ROUTE_MAPS,
-            {ROUTE_MAPS: {"route-map": [{"name": name, "entry": entries}]}},
+            policy_model.route_maps(policy_model.route_map(name, *entries)),
         )
         family = {"l2vpn-evpn": {"import-route-map": name}}
         bgp_merge(

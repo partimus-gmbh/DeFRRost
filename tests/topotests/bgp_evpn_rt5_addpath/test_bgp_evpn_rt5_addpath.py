@@ -57,6 +57,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import TopoRouter, Topogen, get_topogen
 from lib.topolog import logger
 from lib.topotest import json_cmp_result
@@ -775,31 +776,16 @@ def test_bgp_evpn_rt5_addpath_route_map():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "drop-c2",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "deny",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-bgp-route-map:ipv4-nexthop",
-                                        "rmap-match-condition": {
-                                            "frr-bgp-route-map:ipv4-address": "10.0.0.2"
-                                        },
-                                    }
-                                ],
-                            },
-                            {"sequence": 20, "action": "permit"},
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "drop-c2",
+                policy_model.entry(
+                    10, "deny", matches=[policy_model.match("ipv4-nexthop", "10.0.0.2")]
+                ),
+                policy_model.entry(20, "permit"),
+            )
+        ),
     )
     edit_ok(
         r1,
@@ -867,42 +853,22 @@ def test_bgp_evpn_rt5_addpath_route_map():
     edits_ok(
         r1,
         [
-            ("delete", "/frr-route-map:lib/route-map[name='drop-c2']", None),
+            ("delete", policy_model.at_route_map("drop-c2"), None),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "set-pref",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "permit",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-bgp-route-map:ipv4-nexthop",
-                                                "rmap-match-condition": {
-                                                    "frr-bgp-route-map:ipv4-address": "10.0.0.0"
-                                                },
-                                            }
-                                        ],
-                                        "set-action": [
-                                            {
-                                                "action": "frr-bgp-route-map:set-local-preference",
-                                                "rmap-set-action": {
-                                                    "frr-bgp-route-map:local-pref": "50"
-                                                },
-                                            }
-                                        ],
-                                    },
-                                    {"sequence": 20, "action": "permit"},
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "set-pref",
+                        policy_model.entry(
+                            10,
+                            "permit",
+                            matches=[policy_model.match("ipv4-nexthop", "10.0.0.0")],
+                            actions=[policy_model.action("set-local-preference", "50")],
+                        ),
+                        policy_model.entry(20, "permit"),
+                    )
+                ),
             ),
             (
                 "merge",
@@ -1074,7 +1040,7 @@ def test_bgp_evpn_rt5_addpath_route_map():
     )
 
     logger.info("Cleaning up")
-    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='set-pref']")
+    edit_ok(r1, "delete", policy_model.at_route_map("set-pref"))
     _ensure_baseline(tgen)
 
 
@@ -1296,30 +1262,17 @@ def test_bgp_evpn_rt5_addpath_disable_addpath_rx():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "set-pref",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-local-preference",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:local-pref": "200"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "set-pref",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    actions=[policy_model.action("set-local-preference", "200")],
+                ),
+            )
+        ),
     )
     bgp_merge(r1, "vrf100", import_map("10.0.0.2", "set-pref"))
 
@@ -1385,7 +1338,7 @@ def test_bgp_evpn_rt5_addpath_disable_addpath_rx():
         r1,
         [
             ("remove", bgp_xpath("vrf100") + IMPORT_MAP % "10.0.0.2", None),
-            ("delete", "/frr-route-map:lib/route-map[name='set-pref']", None),
+            ("delete", policy_model.at_route_map("set-pref"), None),
         ],
     )
     edit_ok(r2, "remove", bgp_xpath("default") + ADDPATH_RX % "10.0.0.9")
@@ -1433,59 +1386,31 @@ def test_bgp_evpn_rt5_addpath_tx_bestpath():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "prepend-as-65001",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:as-path-prepend",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:prepend-as-path": "65001"
-                                        },
-                                    },
-                                    {
-                                        "action": "frr-bgp-route-map:set-local-preference",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:local-pref": "100"
-                                        },
-                                    },
-                                ],
-                            }
-                        ],
-                    },
-                    {
-                        "name": "prepend-as-65002",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:as-path-prepend",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:prepend-as-path": "65002"
-                                        },
-                                    },
-                                    {
-                                        "action": "frr-bgp-route-map:set-local-preference",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:local-pref": "50"
-                                        },
-                                    },
-                                ],
-                            }
-                        ],
-                    },
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "prepend-as-65001",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    actions=[
+                        policy_model.action("as-path-prepend", "65001"),
+                        policy_model.action("set-local-preference", "100"),
+                    ],
+                ),
+            ),
+            policy_model.route_map(
+                "prepend-as-65002",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    actions=[
+                        policy_model.action("as-path-prepend", "65002"),
+                        policy_model.action("set-local-preference", "50"),
+                    ],
+                ),
+            ),
+        ),
     )
     bgp_merge(r1, "vrf100", import_map("10.0.0.0", "prepend-as-65001"))
     bgp_merge(r1, "vrf100", import_map("10.0.0.2", "prepend-as-65002"))
@@ -1551,8 +1476,8 @@ def test_bgp_evpn_rt5_addpath_tx_bestpath():
         [
             ("remove", bgp_xpath("vrf100") + IMPORT_MAP % "10.0.0.0", None),
             ("remove", bgp_xpath("vrf100") + IMPORT_MAP % "10.0.0.2", None),
-            ("delete", "/frr-route-map:lib/route-map[name='prepend-as-65002']", None),
-            ("delete", "/frr-route-map:lib/route-map[name='prepend-as-65001']", None),
+            ("delete", policy_model.at_route_map("prepend-as-65002"), None),
+            ("delete", policy_model.at_route_map("prepend-as-65001"), None),
             (
                 "merge",
                 vrf_xpath("default"),
