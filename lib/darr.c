@@ -147,9 +147,10 @@ void *_darr__insert_n(void *a, uint at, uint count, size_t esize, bool zero, str
 	dm->len = nlen;
 
 	if (zero) {
-		if (at >= olen) {
-			at -= olen;
-			count += olen;
+		/* also what lies between the old end and a place behind it */
+		if (at > olen) {
+			count += at - olen;
+			at = olen;
 		}
 		memset(_a_at(at), 0, esize * count);
 	}
