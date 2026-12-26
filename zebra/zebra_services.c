@@ -4016,8 +4016,8 @@ static bool zsvc_addr_let_go(const struct zsvc_kobj *o, const struct interface *
 	return false;
 }
 
-/* What is known of the address of o on its device ifp (zebra_services_addr.h) */
-static struct zsvc_addr_on zsvc_addr_on(const struct zsvc_kobj *o, const struct interface *ifp)
+/* What zebra and the kernel know of the address of o on its device (zebra_services_addr.h) */
+static struct zsvc_addr_on zsvc_addr_known(const struct zsvc_kobj *o)
 {
 	return (struct zsvc_addr_on){
 		.claimed = o->claimed,
@@ -4026,8 +4026,16 @@ static struct zsvc_addr_on zsvc_addr_on(const struct zsvc_kobj *o, const struct 
 		.out = o->req.op != 0,
 		.add = o->op_want,
 		.late = o->late,
-		.other = zsvc_addr_let_go(o, ifp),
 	};
+}
+
+/* The same, and whether another owner decides it on ifp: that goes over all bridge domains */
+static struct zsvc_addr_on zsvc_addr_on(const struct zsvc_kobj *o, const struct interface *ifp)
+{
+	struct zsvc_addr_on on = zsvc_addr_known(o);
+
+	on.other = zsvc_addr_let_go(o, ifp);
+	return on;
 }
 
 /* Whether ifp is a macvlan on the SVI svi, 0 for none */
@@ -4158,7 +4166,7 @@ static bool zsvc_a_drive(struct zsvc_delivery *d, struct zsvc_real *r, int want,
 		o->addr.prefixlen = r->a[i].p.prefixlen;
 		/* one that is in already waits for nothing, and that is the usual case */
 		if (want == ZSVC_WORD_IN && o->seen != ZSVC_K_IN) {
-			const struct zsvc_addr_on on = zsvc_addr_on(o, zsvc_if_lookup(r->dev));
+			const struct zsvc_addr_on on = zsvc_addr_known(o);
 
 			word = zsvc_addr_word(want, &on, zsvc_addr_elsewhere(d, o));
 		}
