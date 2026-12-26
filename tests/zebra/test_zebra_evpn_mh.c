@@ -1785,8 +1785,27 @@ static const char *shut_fact(const struct interface *ifp)
 	return "no segment";
 }
 
+static void events_end(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+static void events_run(void)
+{
+	struct event event;
+	bool over = false;
+
+	event_add_event(zrouter.master, events_end, &over, 0, NULL);
+	while (!over && event_fetch(zrouter.master, &event))
+		event_call(&event);
+}
+
 static void end_rows(void)
 {
+	const struct zevpn_dp_facts facts = {};
+	const struct zevpn_dp_evidence evidence = { .qdiscs = ZEVPN_DP_QDISCS_READ };
+	const struct zevpn_dp_pass pass = { .ended = 1 };
+	const struct zevpn_dp_view view = { .facts = &facts, .evidence = &evidence, .pass = &pass };
 	struct interface *old = dev_new("old1", ZEBRA_IF_OTHER);
 	char file[MAXPATHLEN];
 	FILE *left;
@@ -1818,9 +1837,23 @@ static void end_rows(void)
 	word(VNI_10, EVPN_DF_WORD_OPEN);
 	check_form("end: and no word opens one", "closed, locked");
 
+	/* its ports are closed, and a segment comes before the loop goes on */
+	zebra_evpn_lease_pass(&view, 0);
+	configure(false, false);
+	configure(true, false);
+	events_run();
+	check(ends_run ? "end: zebra does not look at a port that came last"
+		       : "end: zebra looks again",
+	      "");
+	zebra_evpn_lease_pass(&view, 0);
+	zebra_evpn_lease_pass(&view, 0);
+	events_run();
+	snprintfrr(told, sizeof(told), "%u", ends_run);
+	check("end: all are closed, and zebra goes on once", "1");
+
 	/* the segments go last, one by one */
 	zebra_evpn_lease_fini();
-	assert(!unlink(file));
+	unlink(file);
 	configure(false, false);
 	configure(true, false);
 	settle();

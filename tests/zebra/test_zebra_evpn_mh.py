@@ -238,6 +238,8 @@ for case in [
     "end: with the configuration it is one without a segment",
     "end: no VLAN is asked for any more",
     "end: and no word opens one",
+    "end: zebra looks again",
+    "end: all are closed, and zebra goes on once",
     "end: what goes with zebra leaves no file",
     "lines: composed, and not written",
     "lines: a state that lasts, with its first reason",
