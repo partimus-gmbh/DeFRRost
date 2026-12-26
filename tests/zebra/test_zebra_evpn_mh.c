@@ -1715,7 +1715,6 @@ int main(int argc, char **argv)
 	alone_rows();
 	replaced_rows();
 	configured_first_rows();
-	line_rows();
 	closing_rows();
 	mode_rows();
 	lease_rows();
@@ -1725,6 +1724,7 @@ int main(int argc, char **argv)
 	segment_leaves_rows();
 	late_walk();
 	end_rows();
+	line_rows();
 	fflush(stdout);
 	rmdir(dir);
 
