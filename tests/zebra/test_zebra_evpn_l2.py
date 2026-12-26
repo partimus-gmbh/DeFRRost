@@ -142,6 +142,9 @@ for device in ["a device per VNI", "a single device"]:
         TestZebraEvpnL2.okfail(case)
 
 for case in [
+    "leaves: the state of a bridge domain's VNI",
+    "leaves: the state of a tenant",
+    "leaves: the state of a domain",
     "declared: no device",
     "declared: one has a device",
     "declared: the instance is that of another declaration",

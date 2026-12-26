@@ -4441,7 +4441,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``ambiguousVxlanIntfs`` if several devices carry the VNI.
 
    The reason is the first one that holds, the same here, in ``show evpn vni VNI``, in
-   ``show evpn vni detail`` and in ``show evpn domain``. Next to those of ``show vrf vni`` there are two for a VNI without an instance:
+   ``show evpn vni detail``, in ``show evpn domain`` and in the read-only leaf
+   ``instance-state`` of the bridge domain or of the tenant in the services tree. Next to
+   those of ``show vrf vni`` there are two for a VNI without an instance:
 
    - ``starting``: zebra has not read the kernel yet, or it makes the instance with its
      first read over this underlay, which is still to come.
@@ -4614,6 +4616,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    VRF with an ID, else ``same`` or ``different`` for the VRF the instance
    holds (``instanceVrf``, the default VRF without an SVI). zebra holds no
    instance that is not listed here.
+
+   The read-only leaf ``evpn-state`` of the domain in the services tree has the
+   domain's state: ``up``, ``starting``, ``underlay-vrf-not-active``,
+   ``underlay-vrf-not-found`` or ``underlay-vrf-not-taken-up``.
 
 .. clicmd:: show evpn device [json]
 

@@ -68,11 +68,21 @@ extern bool zebra_evpn_hosts_read_ahead(void);
  * holds it, nothing is read through it). The check compares the value
  * only: live does not say that vrf is the VRF the selection was set to, a
  * VRF made after that one ended can hold the same address. Unless
- * unlisted, on is zebra_evpn_on() and reason, while off, the first of: no
- * domain, zebra is starting, underlay VRF not active, not found by its id, not
- * taken up yet.
- * With unlisted the reason says so and on is not known.
+ * unlisted, off is ZEBRA_EVPN_RUNS while zebra_evpn_on(), else the first one that
+ * holds of those behind it.
  */
+enum zebra_evpn_off {
+	ZEBRA_EVPN_RUNS = 0,
+	/* the selection is unlisted, whether EVPN is on is not known */
+	ZEBRA_EVPN_OFF_UNLISTED,
+	ZEBRA_EVPN_OFF_NO_DOMAIN,
+	ZEBRA_EVPN_OFF_STARTING,
+	ZEBRA_EVPN_OFF_VRF_NOT_ACTIVE,
+	ZEBRA_EVPN_OFF_VRF_NOT_FOUND,
+	ZEBRA_EVPN_OFF_VRF_NOT_TAKEN_UP,
+	ZEBRA_EVPN_OFF_REASONS,
+};
+
 enum zebra_evpn_selection {
 	ZEBRA_EVPN_SEL_NONE,
 	ZEBRA_EVPN_SEL_LIVE,
@@ -82,10 +92,11 @@ enum zebra_evpn_selection {
 struct zebra_evpn_why {
 	enum zebra_evpn_selection selection;
 	struct vrf *vrf;
-	bool on;
-	const char *reason;
+	enum zebra_evpn_off off;
 };
 extern void zebra_evpn_off_reason(struct zebra_evpn_why *why);
+/* off as the state leaf of the domain has it, NULL for one that is no state of a domain */
+extern const char *zebra_evpn_off_name(enum zebra_evpn_off off);
 
 /*
  * zebra_evpn_on() under the name its other callers use; a mechanical

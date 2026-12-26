@@ -385,9 +385,16 @@ static void zevpn_name_of_vrf(vrf_id_t id, char *buf, size_t size)
 /* The domain's reason, NULL while it is on. */
 static const char *zevpn_domain_reason(const struct zebra_evpn_why *why)
 {
-	if (why->selection == ZEBRA_EVPN_SEL_UNLISTED)
-		return why->reason;
-	return why->on ? NULL : why->reason;
+	static const char *const texts[ZEBRA_EVPN_OFF_REASONS] = {
+		[ZEBRA_EVPN_OFF_UNLISTED] = "EVPN VRF not listed",
+		[ZEBRA_EVPN_OFF_NO_DOMAIN] = "no domain",
+		[ZEBRA_EVPN_OFF_STARTING] = "zebra is starting",
+		[ZEBRA_EVPN_OFF_VRF_NOT_ACTIVE] = "underlay VRF not active",
+		[ZEBRA_EVPN_OFF_VRF_NOT_FOUND] = "underlay VRF not found by its id",
+		[ZEBRA_EVPN_OFF_VRF_NOT_TAKEN_UP] = "underlay VRF not taken up yet",
+	};
+
+	return texts[why->off];
 }
 
 /* Whether the instance is in its tenant's VRF */
@@ -524,7 +531,7 @@ static vni_t *zevpn_vnis_beside_underlay(const struct zebra_evpn_why *why)
 static void zevpn_show_domain(struct vty *vty, json_object *json, const struct zebra_evpn_why *why)
 {
 	const char *state = why->selection == ZEBRA_EVPN_SEL_UNLISTED ? "unknown"
-			    : why->on				      ? "on"
+			    : why->off == ZEBRA_EVPN_RUNS	      ? "on"
 								      : "off";
 	const char *reason = zevpn_domain_reason(why);
 	bool bgp = zserv_find_client(ZEBRA_ROUTE_BGP, 0) != NULL;

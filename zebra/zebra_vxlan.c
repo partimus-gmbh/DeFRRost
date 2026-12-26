@@ -4592,6 +4592,19 @@ bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf)
 	return zebra_evpn_on() && zvrf == zebra_vrf_get_evpn();
 }
 
+const char *zebra_evpn_off_name(enum zebra_evpn_off off)
+{
+	static const char *const names[ZEBRA_EVPN_OFF_REASONS] = {
+		[ZEBRA_EVPN_RUNS] = "up",
+		[ZEBRA_EVPN_OFF_STARTING] = "starting",
+		[ZEBRA_EVPN_OFF_VRF_NOT_ACTIVE] = "underlay-vrf-not-active",
+		[ZEBRA_EVPN_OFF_VRF_NOT_FOUND] = "underlay-vrf-not-found",
+		[ZEBRA_EVPN_OFF_VRF_NOT_TAKEN_UP] = "underlay-vrf-not-taken-up",
+	};
+
+	return names[off];
+}
+
 void zebra_evpn_off_reason(struct zebra_evpn_why *why)
 {
 	/* the value, once: a listed VRF that holds it now holds no ended data */
@@ -4605,22 +4618,21 @@ void zebra_evpn_off_reason(struct zebra_evpn_why *why)
 		why->selection = why->vrf ? ZEBRA_EVPN_SEL_LIVE : ZEBRA_EVPN_SEL_UNLISTED;
 	}
 	if (why->selection == ZEBRA_EVPN_SEL_UNLISTED) {
-		why->reason = "EVPN VRF not listed";
+		why->off = ZEBRA_EVPN_OFF_UNLISTED;
 		return;
 	}
-	why->on = zebra_evpn_on();
-	if (why->on)
+	if (zebra_evpn_on())
 		return;
 	if (!name)
-		why->reason = "no domain";
+		why->off = ZEBRA_EVPN_OFF_NO_DOMAIN;
 	else if (!zevpn_started)
-		why->reason = "zebra is starting";
+		why->off = ZEBRA_EVPN_OFF_STARTING;
 	else if (!underlay || !vrf_is_enabled(underlay))
-		why->reason = "underlay VRF not active";
+		why->off = ZEBRA_EVPN_OFF_VRF_NOT_ACTIVE;
 	else if (!zevpn_underlay_zvrf())
-		why->reason = "underlay VRF not found by its id";
+		why->off = ZEBRA_EVPN_OFF_VRF_NOT_FOUND;
 	else
-		why->reason = "underlay VRF not taken up yet";
+		why->off = ZEBRA_EVPN_OFF_VRF_NOT_TAKEN_UP;
 }
 
 bool zevpn_client_owns(const struct zserv *client)

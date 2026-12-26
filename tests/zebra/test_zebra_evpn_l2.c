@@ -3290,6 +3290,46 @@ static void off_shows(const char *when)
 	}
 }
 
+/* The names of the enumeration of the leaf at path, each with a blank behind it */
+static void enum_of(const char *path, char *names, size_t size)
+{
+	const struct lysc_node *node = lys_find_path(ly_native_ctx, NULL, path, 0);
+	const struct lysc_type_enum *type;
+
+	names[0] = '\0';
+	if (!node || node->nodetype != LYS_LEAF)
+		return;
+	type = (const struct lysc_type_enum *)((const struct lysc_node_leaf *)node)->type;
+	if (type->basetype != LY_TYPE_ENUM)
+		return;
+	for (size_t i = 0; i < LYA_COUNT(type->enums); i++)
+		csnprintfrr(names, size, "%s ", type->enums[i].name);
+}
+
+/* The state leaves have a value for each word that zebra has, and no other one */
+static void leaf_names(void)
+{
+	static const char *const paths[] = {
+		"/frr-services:services/vpls/domain/evpn/instance-state",
+		"/frr-vrf:vrf/frr-services:l3vpn/domain/evpn/instance-state",
+	};
+	char want[1024] = "", got[1024];
+
+	for (enum zevpn_word word = ZEVPN_PLACE_UP; word < ZEVPN_PLACE_WORDS; word++)
+		csnprintfrr(want, sizeof(want), "%s ", zevpn_word_name(word) ?: "up");
+	enum_of(paths[0], got, sizeof(got));
+	check("leaves: the state of a bridge domain's VNI", got, want);
+	enum_of(paths[1], got, sizeof(got));
+	check("leaves: the state of a tenant", got, want);
+
+	want[0] = '\0';
+	for (enum zebra_evpn_off off = ZEBRA_EVPN_RUNS; off < ZEBRA_EVPN_OFF_REASONS; off++)
+		if (zebra_evpn_off_name(off))
+			csnprintfrr(want, sizeof(want), "%s ", zebra_evpn_off_name(off));
+	enum_of("/frr-services:services/domain/evpn-state", got, sizeof(got));
+	check("leaves: the state of a domain", got, want);
+}
+
 /* Each declared VNI is in every show, with the reason of the instance or for having none */
 static void declared_rows(void)
 {
@@ -5810,6 +5850,7 @@ int main(int argc, char **argv)
 	printf("-- a single device\n");
 	renamed_svd = true;
 	in_child("renamed, a segment, a single device: ran to the end", renamed_segment_rows);
+	leaf_names();
 	in_child("declared: ran to the end", declared_rows);
 	in_child("unchanged: ran to the end", unchanged_rows);
 	in_child("order: ran to the end", order_rows);
