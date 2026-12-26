@@ -81,5 +81,10 @@ for case in [
     "fault: a bell sets the thirty seconds back, condition 11",
     "fault: the bridge of a marker that moved is not asked, condition 11",
     "fault: the port of a segment without a bridge is not asked, condition 11",
+    "fault: a change counts as a try, condition 13",
+    "fault: what somebody takes out is held for ten seconds, condition 13",
+    "fault: the port opens in front of its peers' filters, condition 14",
+    "fault: a wait that is over begins anew, condition 14",
+    "fault: the port waits for filters that do not come, condition 14",
 ]:
     TestZebraEvpnMhLoop.okfail(case)
