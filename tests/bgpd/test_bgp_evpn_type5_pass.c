@@ -785,7 +785,13 @@ static void path_metric(void)
 		if (!pi)
 			continue;
 		if (!pi->nexthop) {
-			p = prefix_of(P_ONE, f);
+			p = (struct prefix){ .family = f == 0 ? AF_INET : AF_INET6,
+					     .prefixlen = f == 0 ? IPV4_MAX_BITLEN
+								 : IPV6_MAX_BITLEN };
+			if (f == 0)
+				p.u.prefix4 = pi->attr->nexthop;
+			else
+				p.u.prefix6 = pi->attr->mp_nexthop_global;
 			bnc = bnc_new(&red->nexthop_cache_table[afis[f]], &p, 0, 0, false, false);
 			bnc->bgp = red;
 			SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
