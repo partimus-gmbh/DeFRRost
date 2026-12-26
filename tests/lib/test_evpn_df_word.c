@@ -432,7 +432,7 @@ static void b_look(struct state *s, uint64_t now)
 	const struct evpn_df_timer runs = { .wait = EVPN_DF_WAIT_RUNS };
 	/* test_read() is about what is not parsed */
 	const struct evpn_df_received received = {
-		.open = b_open(s) && fault != OPENS_AT_ITS_TIME,
+		.owed = b_open(s) && fault != OPENS_AT_ITS_TIME ? 1 : 0,
 		.until = UINT64_MAX,
 	};
 
@@ -1505,6 +1505,23 @@ static void test_read(void)
 #define WORK_ROUTES 3
 #define WORK_END    (1 + EVPN_DF_WAIT_MS)
 
+enum work_fault {
+	WORK_RIGHT,
+	WORK_WHATEVER_IS_ASKED,
+	WORK_ASKED_WITHIN_THE_TIME,
+	WORK_NO_ANSWER,
+	WORK_FAULTS,
+};
+
+static const char *const work_fault_text[WORK_FAULTS] = {
+	[WORK_WHATEVER_IS_ASKED] = "each question without an answer keeps an EVI closed",
+	[WORK_ASKED_WITHIN_THE_TIME] =
+		"a question that was asked behind the 3 s is a later route's",
+	[WORK_NO_ANSWER] = "a route counts when it is parsed",
+};
+
+static enum work_fault work_fault;
+
 struct work_world {
 	struct evpn_df_timer wait;
 	struct evpn_df_read read;
@@ -1525,12 +1542,30 @@ static uint64_t work_owed(const struct work_world *w)
 	return 0;
 }
 
+static uint64_t work_owed_by_fault(const struct work_world *w)
+{
+	const uint64_t owed = work_owed(w);
+
+	switch (work_fault) {
+	case WORK_WHATEVER_IS_ASKED:
+		return !!owed;
+	case WORK_ASKED_WITHIN_THE_TIME:
+		return owed < WORK_END ? owed : 0;
+	case WORK_NO_ANSWER:
+		return 0;
+	case WORK_RIGHT:
+	case WORK_FAULTS:
+		break;
+	}
+	return owed;
+}
+
 static void work_look(struct work_world *w)
 {
 	const struct evpn_df_timer first = { .wait = EVPN_DF_WAIT_RUNS, .since = 1 };
 	const uint64_t left = w->came - w->taken;
 	const struct evpn_df_received received = {
-		.open = work_owed(w),
+		.owed = work_owed_by_fault(w),
 		.until = evpn_df_read_look(&w->read, w->taken, left, w->now),
 	};
 
@@ -1575,11 +1610,21 @@ static void test_work(void)
 		.now = WORK_END - 4,
 	};
 
-	found = NULL;
-	work_walk(&begun, WORK_EVENTS);
-	if (found)
-		printf("%s\n", found);
-	result("work: an EVI waits for the routes of its 3 s, and for no later one", !found);
+	char line[128];
+
+	for (work_fault = WORK_RIGHT; work_fault < WORK_FAULTS; work_fault++) {
+		found = NULL;
+		work_walk(&begun, WORK_EVENTS);
+		if (work_fault == WORK_RIGHT) {
+			if (found)
+				printf("%s\n", found);
+			result("work: an EVI waits for the routes of its 3 s, and for no later one",
+			       !found);
+			continue;
+		}
+		snprintfrr(line, sizeof(line), "planted: %s", work_fault_text[work_fault]);
+		result(line, found);
+	}
 	found = NULL;
 }
 

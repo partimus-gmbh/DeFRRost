@@ -240,10 +240,15 @@ static void bgp_nht_entry_answered(struct bgp_nexthop_cache *bnc)
 	bnc->answered_conn = bgp_zebra_num_connects();
 }
 
-static const struct bgp_nexthop_cache *bgp_nht_first_open(struct bgp *bgp, bool election)
+static bool bgp_nht_entry_question_open(const struct bgp_nexthop_cache *bnc)
 {
-	const uint32_t conn = bgp_zebra_num_connects();
+	return bgp_gr_question_open(CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED),
+				    bnc->answered_conn, bgp_zebra_num_connects(),
+				    !LIST_EMPTY(&bnc->paths));
+}
 
+const struct bgp_nexthop_cache *bgp_nht_question_open(struct bgp *bgp)
+{
 	/* a view asks nobody */
 	if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
 		return NULL;
@@ -256,11 +261,7 @@ static const struct bgp_nexthop_cache *bgp_nht_first_open(struct bgp *bgp, bool 
 			struct bgp_nexthop_cache *bnc;
 
 			frr_each (bgp_nexthop_cache, caches[i], bnc)
-				if (bgp_gr_question_open(CHECK_FLAG(bnc->flags,
-								    BGP_NEXTHOP_REGISTERED),
-							 bnc->answered_conn, conn,
-							 !LIST_EMPTY(&bnc->paths)) &&
-				    (!election || bnc->election_path_count))
+				if (bgp_nht_entry_question_open(bnc))
 					return bnc;
 		}
 	}
@@ -268,14 +269,18 @@ static const struct bgp_nexthop_cache *bgp_nht_first_open(struct bgp *bgp, bool 
 	return NULL;
 }
 
-const struct bgp_nexthop_cache *bgp_nht_question_open(struct bgp *bgp)
+uint64_t bgp_nht_election_waits_since(struct bgp *bgp)
 {
-	return bgp_nht_first_open(bgp, false);
-}
+	const struct bgp_nexthop_cache *bnc;
+	uint64_t since = 0;
 
-const struct bgp_nexthop_cache *bgp_nht_election_question_open(struct bgp *bgp)
-{
-	return bgp_nht_first_open(bgp, true);
+	/* a route of a neighbor asks no import check */
+	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++)
+		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc)
+			if (bnc->election_path_count && bgp_nht_entry_question_open(bnc) &&
+			    (!since || bnc->election_since < since))
+				since = bnc->election_since;
+	return since;
 }
 
 /* What the entry asks has changed: zebra is asked again, its answer ends */
@@ -2455,8 +2460,8 @@ void path_nh_map(struct bgp_path_info *path, struct bgp_nexthop_cache *bnc,
 		path->nexthop->path_count++;
 		if (bgp_path_is_own_next_hop(path, bnc))
 			bnc->own_prefix_count++;
-		if (bgp_path_is_of_election(path))
-			bnc->election_path_count++;
+		if (bgp_path_is_of_election(path) && !bnc->election_path_count++)
+			bnc->election_since = monotime_ns() / 1000000;
 	}
 }
 

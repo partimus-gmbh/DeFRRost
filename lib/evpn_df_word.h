@@ -195,6 +195,11 @@ struct evpn_df_timer {
 	enum evpn_df_wait wait;
 	/* EVPN_DF_WAIT_RUNS: when it began */
 	uint64_t since;
+	/*
+	 * EVPN_DF_WAIT_WORK of an EVI: the first look at which all that was read within its
+	 * 3 s was parsed, 0: none was yet
+	 */
+	uint64_t parsed;
 };
 
 /*
@@ -234,8 +239,11 @@ extern uint64_t evpn_df_read_look(struct evpn_df_read *read, uint64_t taken, uin
 
 /* What was received and may not count yet, at one moment. */
 struct evpn_df_received {
-	/* zebra owes the answer about the next hop of a route that the election goes by */
-	bool open;
+	/*
+	 * since when a route that the election goes by waits for zebra's answer about its next
+	 * hop, of the one that waits longest, 0: none does
+	 */
+	uint64_t owed;
 	/* evpn_df_read_look() of the neighbor that is behind the others */
 	uint64_t until;
 };
@@ -245,9 +253,11 @@ struct evpn_df_received {
  * stands for the EVI, by its own routes. One that does no more has no wait.
  *
  * The end of a time and an End-of-RIB say that a route was received, and not that the
- * election knows it. So behind its 3 s an EVI waits until what was read by then is parsed
- * and nothing is open, and until the beginning of the segment is over by its time at the
- * latest. received can be from before now: what was read since is no reason to wait.
+ * election knows it. So behind its 3 s an EVI waits until what was read by then is parsed,
+ * then until zebra has answered about the next hops that were asked for by then, and until
+ * the beginning of the segment is over by its time at the latest. A route that asks behind
+ * that look was not among those of the 3 s. received can be from before now: what was read
+ * since is no reason to wait.
  */
 extern void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
 			      bool stands, const struct evpn_df_received *received, uint64_t now);
@@ -256,7 +266,8 @@ extern unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t
 /*
  * Whether a neighbor has told all it has, and the election knows it. told: the answer of
  * the look before in this session. marker: its End-of-RIB is parsed, and so is what came in
- * front of it. open: as above.
+ * front of it. open: zebra owes an answer about the next hop of a route that the election
+ * goes by.
  */
 extern bool evpn_df_neighbor_told(bool told, bool marker, bool open);
 
