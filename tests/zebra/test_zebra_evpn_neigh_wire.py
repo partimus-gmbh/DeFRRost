@@ -262,3 +262,38 @@ for case in [
     "a VLAN device on it",
 ]:
     TestZebraEvpnNeighWire.okfail("a device changes, %s" % case)
+
+for when, devices in [
+    (
+        "each VLAN has its VNI",
+        [
+            "the SVI of a bridge domain",
+            "the SVI of another one",
+            "a MAC-VLAN above the SVI",
+            "a MAC-VLAN above nothing",
+            "a second VLAN device of the VLAN",
+            "the SVI of a tenant alone",
+            "a VLAN without a VNI",
+            "a bridge that filters",
+            "a port",
+        ],
+    ),
+    (
+        "two VLANs exchange their VNIs",
+        [
+            "the SVI of a bridge domain",
+            "the SVI of another one",
+            "a MAC-VLAN above the SVI",
+        ],
+    ),
+    (
+        "the SVI is down",
+        ["the SVI of a bridge domain", "a MAC-VLAN above the SVI"],
+    ),
+    (
+        "the bridge domain has no VXLAN device",
+        ["the SVI of a bridge domain", "a MAC-VLAN above the SVI"],
+    ),
+]:
+    for device in devices:
+        TestZebraEvpnNeighWire.okfail("a subnet, %s, on %s" % (when, device))

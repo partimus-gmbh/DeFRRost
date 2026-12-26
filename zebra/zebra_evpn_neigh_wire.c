@@ -148,6 +148,29 @@ static struct zebra_evpn *l2_on(const struct interface *svi)
 	return zevpn && zebra_evpn_svi(zevpn) == svi ? zevpn : NULL;
 }
 
+/* A device that has no bridge domain now may have one that zebra did not look at yet */
+static bool first_look_ahead(void)
+{
+	return !zrouter.mgmt_config_ready || (zebra_evpn_on() && zebra_evpn_full_read_ahead());
+}
+
+void zneigh_place_of(const struct interface *ifp, struct zapi_nht_place *place)
+{
+	const struct interface *svi = ifp;
+	const struct zebra_evpn *zevpn;
+
+	memset(place, 0, sizeof(*place));
+	if (ifp->info && IS_ZEBRA_IF_MACVLAN(ifp))
+		svi = ((const struct zebra_if *)ifp->info)->link;
+	zevpn = svi && svi->info ? l2_on(svi) : NULL;
+	if (zevpn) {
+		place->kind = ZAPI_NHT_PLACE_BD;
+		zebra_evpn_name(zevpn, &place->bd);
+	} else if (first_look_ahead()) {
+		place->kind = ZAPI_NHT_PLACE_UNKNOWN;
+	}
+}
+
 static void facts_l3(struct zneigh_facts *facts, const struct interface *svi,
 		     const struct ipaddr *ip)
 {
