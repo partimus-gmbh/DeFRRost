@@ -53,7 +53,7 @@ void redistribute_delete(const struct route_node *rn,
 			 const struct route_entry *old_re,
 			 const struct route_entry *new_re);
 
-extern void zebra_interface_up_update(struct interface *ifp);
+extern void zebra_interface_state_update(struct interface *ifp);
 extern void zebra_interface_down_update(struct interface *ifp);
 
 extern void zebra_interface_add_update(struct interface *ifp);

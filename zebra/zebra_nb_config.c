@@ -1074,7 +1074,7 @@ int lib_interface_zebra_bandwidth_modify(struct nb_cb_modify_args *args)
 
 	/* force protocols to recalculate routes due to cost change */
 	if (if_is_operative(ifp))
-		zebra_interface_up_update(ifp);
+		zebra_interface_state_update(ifp);
 
 	return NB_OK;
 }
@@ -1092,7 +1092,7 @@ int lib_interface_zebra_bandwidth_destroy(struct nb_cb_destroy_args *args)
 
 	/* force protocols to recalculate routes due to cost change */
 	if (if_is_operative(ifp))
-		zebra_interface_up_update(ifp);
+		zebra_interface_state_update(ifp);
 
 	return NB_OK;
 }
