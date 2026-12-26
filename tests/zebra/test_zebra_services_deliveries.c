@@ -231,8 +231,10 @@ static bool same_address_everywhere(void)
 
 		before[i] = *cur;
 		bound[i] = of[i]->bound;
+		zsvc_real_leave(cur);
 		*cur = (struct zsvc_real){ .dev = dev->ifindex, .svi = svi->ifindex, .vrrp = true };
 		of[i]->bound = true;
+		zsvc_real_place(of[i], cur);
 		objects[i] = address_on(dev);
 		last = svi;
 	}
@@ -256,8 +258,10 @@ static bool same_address_everywhere(void)
 	while (zsvc_kobjs_count(&zsvc_kobjs))
 		zsvc_kobj_free(zsvc_kobjs_first(&zsvc_kobjs));
 	for (unsigned int i = 0; i < SETS; i++) {
+		zsvc_real_leave(&of[i]->cur);
 		of[i]->cur = before[i];
 		of[i]->bound = bound[i];
+		zsvc_real_place(of[i], &of[i]->cur);
 	}
 	return ok && found;
 }

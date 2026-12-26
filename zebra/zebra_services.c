@@ -69,6 +69,9 @@ PREDECL_RBTREE_UNIQ(zsvc_kobjs);
 PREDECL_RBTREE_UNIQ(zsvc_dev_wishes);
 PREDECL_DLIST(zsvc_deliveries);
 PREDECL_RBTREE_UNIQ(zsvc_bd_deliveries);
+PREDECL_RBTREE_UNIQ(zsvc_svi_reals);
+PREDECL_RBTREE_UNIQ(zsvc_br_reals);
+PREDECL_RBTREE_UNIQ(zsvc_dev_reals);
 PREDECL_RBTREE_UNIQ(zsvc_svi_vplss);
 
 /*
@@ -630,6 +633,7 @@ static uint zsvc_external_count;
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VRRP_INST, "frr-services VRRP instance");
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_DELIVERY, "frr-services local delivery of a MAC");
+DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_REAL, "frr-services retired delivery of a MAC");
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VNI_MAC, "frr-services deliveries of a MAC in a VNI");
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_KOBJ, "frr-services kernel object");
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_DEV_WISH, "frr-services protodown of a device");
@@ -3458,8 +3462,17 @@ struct zsvc_addr {
  * vrrp: the device is a vrrp set's, zebra holds its protodown and puts the
  * set's addresses of the MAC (a) on it while it serves. It says what it
  * wants of its kernel objects, it holds no request of its own.
+ *
+ * The delivery's current one while it is bound, and each retired one, is found by its
+ * SVI, by its bridge and VLAN and by its device: zsvc_real_place() and
+ * zsvc_real_leave() are around each change of them.
  */
 struct zsvc_real {
+	struct zsvc_svi_reals_item svi_item;
+	struct zsvc_br_reals_item br_item;
+	struct zsvc_dev_reals_item dev_item;
+	struct zsvc_delivery *d;
+	uint64_t placed; /* its number in the order they were placed, from 1 on */
 	ifindex_t svi, br, dev;
 	vlanid_t vid;
 	uint32_t handle; /* 0 until it can be chosen, see zsvc_real_handle() */
@@ -3487,7 +3500,7 @@ struct zsvc_delivery {
 
 	bool bound; /* cur is valid */
 	struct zsvc_real cur;
-	struct zsvc_real *retired; /* darr */
+	struct zsvc_real **retired; /* darr */
 	enum zsvc_goal goal;	   /* what cur is driven to */
 	enum zsvc_why why;	   /* and why it is closed, if it is */
 	/* cur has come to the filter of its SVI, see zsvc_step_filter_due() */
@@ -3534,12 +3547,110 @@ static struct zsvc_bd_deliveries_head zsvc_bd_deliveries = INIT_RBTREE_UNIQ(zsvc
 /* d's realizations, the current one first: from NULL on, NULL after the last. */
 static struct zsvc_real *zsvc_real_next(struct zsvc_delivery *d, struct zsvc_real *r)
 {
-	if (!r)
-		return d->bound ? &d->cur : (darr_len(d->retired) ? &d->retired[0] : NULL);
-	if (r == &d->cur)
-		return darr_len(d->retired) ? &d->retired[0] : NULL;
-	r++;
-	return r < d->retired + darr_len(d->retired) ? r : NULL;
+	uint i = 0;
+
+	if (!r && d->bound)
+		return &d->cur;
+	if (r && r != &d->cur)
+		while (d->retired[i++] != r)
+			;
+	return i < darr_len(d->retired) ? d->retired[i] : NULL;
+}
+
+static int zsvc_svi_real_cmp(const struct zsvc_real *a, const struct zsvc_real *b)
+{
+	return numcmp(a->svi, b->svi) ?: numcmp(a->placed, b->placed);
+}
+
+static int zsvc_br_real_cmp(const struct zsvc_real *a, const struct zsvc_real *b)
+{
+	return numcmp(a->br, b->br) ?: numcmp(a->vid, b->vid) ?: numcmp(a->placed, b->placed);
+}
+
+static int zsvc_dev_real_cmp(const struct zsvc_real *a, const struct zsvc_real *b)
+{
+	return numcmp(a->dev, b->dev) ?: numcmp(a->placed, b->placed);
+}
+
+DECLARE_RBTREE_UNIQ(zsvc_svi_reals, struct zsvc_real, svi_item, zsvc_svi_real_cmp);
+DECLARE_RBTREE_UNIQ(zsvc_br_reals, struct zsvc_real, br_item, zsvc_br_real_cmp);
+DECLARE_RBTREE_UNIQ(zsvc_dev_reals, struct zsvc_real, dev_item, zsvc_dev_real_cmp);
+
+static struct zsvc_svi_reals_head zsvc_svi_reals = INIT_RBTREE_UNIQ(zsvc_svi_reals);
+static struct zsvc_br_reals_head zsvc_br_reals = INIT_RBTREE_UNIQ(zsvc_br_reals);
+static struct zsvc_dev_reals_head zsvc_dev_reals = INIT_RBTREE_UNIQ(zsvc_dev_reals);
+
+/* r of d is where it says from now on */
+static void zsvc_real_place(struct zsvc_delivery *d, struct zsvc_real *r)
+{
+	static uint64_t placed;
+
+	r->d = d;
+	r->placed = ++placed;
+	zsvc_svi_reals_add(&zsvc_svi_reals, r);
+	zsvc_br_reals_add(&zsvc_br_reals, r);
+	zsvc_dev_reals_add(&zsvc_dev_reals, r);
+}
+
+static void zsvc_real_leave(struct zsvc_real *r)
+{
+	zsvc_svi_reals_del(&zsvc_svi_reals, r);
+	zsvc_br_reals_del(&zsvc_br_reals, r);
+	zsvc_dev_reals_del(&zsvc_dev_reals, r);
+}
+
+/* Whether r is the current one of its delivery, which is bound then */
+static bool zsvc_real_is_cur(const struct zsvc_real *r)
+{
+	return r == &r->d->cur;
+}
+
+/* The realizations on an SVI: from NULL on, NULL after the last. */
+static struct zsvc_real *zsvc_svi_real_next(ifindex_t svi, struct zsvc_real *r)
+{
+	const struct zsvc_real first = { .svi = svi };
+
+	r = r ? zsvc_svi_reals_next(&zsvc_svi_reals, r)
+	      : zsvc_svi_reals_find_gteq(&zsvc_svi_reals, &first);
+	return r && r->svi == svi ? r : NULL;
+}
+
+/* The same on a bridge, those of one VLAN behind each other */
+static struct zsvc_real *zsvc_br_real_next(ifindex_t br, struct zsvc_real *r)
+{
+	const struct zsvc_real first = { .br = br };
+
+	r = r ? zsvc_br_reals_next(&zsvc_br_reals, r)
+	      : zsvc_br_reals_find_gteq(&zsvc_br_reals, &first);
+	return r && r->br == br ? r : NULL;
+}
+
+/* The same in one VLAN of a bridge */
+static struct zsvc_real *zsvc_vlan_real_next(ifindex_t br, vlanid_t vid, struct zsvc_real *r)
+{
+	const struct zsvc_real first = { .br = br, .vid = vid };
+
+	r = r ? zsvc_br_reals_next(&zsvc_br_reals, r)
+	      : zsvc_br_reals_find_gteq(&zsvc_br_reals, &first);
+	return r && r->br == br && r->vid == vid ? r : NULL;
+}
+
+/* The same with a device */
+static struct zsvc_real *zsvc_dev_real_next(ifindex_t dev, struct zsvc_real *r)
+{
+	const struct zsvc_real first = { .dev = dev };
+
+	r = r ? zsvc_dev_reals_next(&zsvc_dev_reals, r)
+	      : zsvc_dev_reals_find_gteq(&zsvc_dev_reals, &first);
+	return r && r->dev == dev ? r : NULL;
+}
+
+/* A retired realization ends */
+static void zsvc_real_free(struct zsvc_real **r)
+{
+	zsvc_real_leave(*r);
+	darr_free((*r)->a);
+	XFREE(MTYPE_ZSVC_REAL, *r);
 }
 
 /* The deliveries of the bridge domain vpls of tenant: from NULL on, NULL after the last. */
@@ -3680,13 +3791,16 @@ static struct zsvc_delivery *zsvc_delivery_get(const struct zsvc_vpls *vpls,
 
 static void zsvc_delivery_free(struct zsvc_delivery *d)
 {
-	struct zsvc_real *r;
+	struct zsvc_real **r;
 
 	zsvc_delivery_vni_set(d, 0);
 	zsvc_bd_deliveries_del(&zsvc_bd_deliveries, d);
 	zsvc_deliveries_del(&zsvc_deliveries, d);
-	for (r = zsvc_real_next(d, NULL); r; r = zsvc_real_next(d, r))
-		darr_free(r->a);
+	if (d->bound)
+		zsvc_real_leave(&d->cur);
+	darr_free(d->cur.a);
+	darr_foreach_p (d->retired, r)
+		zsvc_real_free(r);
 	darr_free(d->retired);
 	darr_free(d->pass_addrs);
 	XFREE(MTYPE_ZSVC_DELIVERY, d);
@@ -3737,21 +3851,20 @@ static enum zsvc_kstate zsvc_f_state(const struct zsvc_real *r, const struct eth
  */
 static bool zsvc_owner_f(ifindex_t svi, uint32_t handle)
 {
-	const struct zsvc_delivery *d;
+	struct zsvc_real *r;
 
-	frr_each (zsvc_deliveries_const, &zsvc_deliveries, d)
-		if (d->bound && d->cur.routes && d->cur.svi == svi && d->cur.handle == handle)
+	for (r = zsvc_svi_real_next(svi, NULL); r; r = zsvc_svi_real_next(svi, r))
+		if (zsvc_real_is_cur(r) && r->routes && r->handle == handle)
 			return true;
 	return false;
 }
 
 static bool zsvc_owner_e(ifindex_t br, vlanid_t vid, const struct ethaddr *mac)
 {
-	const struct zsvc_delivery *d;
+	struct zsvc_real *r;
 
-	frr_each (zsvc_deliveries_const, &zsvc_deliveries, d)
-		if (d->bound && d->cur.routes && d->cur.br == br && d->cur.vid == vid &&
-		    !memcmp(&d->mac, mac, ETH_ALEN))
+	for (r = zsvc_vlan_real_next(br, vid, NULL); r; r = zsvc_vlan_real_next(br, vid, r))
+		if (zsvc_real_is_cur(r) && r->routes && !memcmp(&r->d->mac, mac, ETH_ALEN))
 			return true;
 	return false;
 }
@@ -3771,12 +3884,12 @@ enum zsvc_dev_owner {
 static enum zsvc_dev_owner zsvc_owner_dev(ifindex_t dev)
 {
 	enum zsvc_dev_owner owner = ZSVC_DEV_NONE;
-	const struct zsvc_delivery *d;
+	struct zsvc_real *r;
 
-	frr_each (zsvc_deliveries_const, &zsvc_deliveries, d) {
-		if (!d->bound || d->cur.dev != dev)
+	for (r = zsvc_dev_real_next(dev, NULL); r; r = zsvc_dev_real_next(dev, r)) {
+		if (!zsvc_real_is_cur(r))
 			continue;
-		if (d->cur.vrrp)
+		if (r->vrrp)
 			return ZSVC_DEV_VRRP;
 		owner = ZSVC_DEV_OTHER;
 	}
@@ -3831,14 +3944,11 @@ static bool zsvc_mac_vrrp(const struct ethaddr *mac)
 /* Whether a realization of a delivery other than d has the handle h on svi. */
 static bool zsvc_handle_real(const struct zsvc_delivery *d, ifindex_t svi, uint32_t h)
 {
-	struct zsvc_delivery *i;
 	struct zsvc_real *r;
 
-	frr_each (zsvc_deliveries, &zsvc_deliveries, i)
-		if (i != d)
-			for (r = zsvc_real_next(i, NULL); r; r = zsvc_real_next(i, r))
-				if (r->svi == svi && r->handle == h)
-					return true;
+	for (r = zsvc_svi_real_next(svi, NULL); r; r = zsvc_svi_real_next(svi, r))
+		if (r->d != d && r->handle == h)
+			return true;
 	return false;
 }
 
@@ -3972,13 +4082,14 @@ static bool zsvc_above(const struct zsvc_delivery *d, ifindex_t br)
  */
 static int zsvc_old_filter_want(ifindex_t br, const struct ethaddr *mac)
 {
-	const struct zsvc_delivery *d;
+	struct zsvc_real *r;
 	int want = -1;
 
-	frr_each (zsvc_deliveries_const, &zsvc_deliveries, d) {
-		if (memcmp(&d->mac, mac, ETH_ALEN) || !zsvc_above(d, br))
+	for (r = zsvc_br_real_next(br, NULL); r; r = zsvc_br_real_next(br, r)) {
+		if (!zsvc_real_is_cur(r) || memcmp(&r->d->mac, mac, ETH_ALEN) ||
+		    !zsvc_above(r->d, br))
 			continue;
-		if (!d->filter_due)
+		if (!r->d->filter_due)
 			return -1;
 		want = 0;
 	}
@@ -4179,10 +4290,10 @@ static bool zsvc_dev_on_svi(const struct interface *ifp, ifindex_t svi)
 /* Whether d was on dev and has to end there */
 static bool zsvc_delivery_left_dev(const struct zsvc_delivery *d, ifindex_t dev)
 {
-	const struct zsvc_real *r;
+	struct zsvc_real **r;
 
 	darr_foreach_p (d->retired, r)
-		if (r->dev == dev)
+		if ((*r)->dev == dev)
 			return true;
 	return false;
 }
@@ -4245,14 +4356,14 @@ static bool zsvc_addr_elsewhere(const struct zsvc_delivery *d, const struct zsvc
 {
 	struct zsvc_addr_look look = { .d = d, .o = o };
 	struct zsvc_delivery *i;
-	const struct zsvc_real *r;
+	struct zsvc_real **r;
 
 	if (d->cur.svi)
 		zebra_l2_uppers_walk(d->cur.svi, 0, zsvc_addr_look_at, &look);
 	for (i = zsvc_bd_delivery_next(d->tenant, d->vpls, NULL); i;
 	     i = zsvc_bd_delivery_next(d->tenant, d->vpls, i)) {
 		darr_foreach_p (i->retired, r) {
-			struct interface *ifp = r->dev ? zsvc_if_lookup(r->dev) : NULL;
+			struct interface *ifp = (*r)->dev ? zsvc_if_lookup((*r)->dev) : NULL;
 
 			if (ifp && !look.found)
 				(void)zsvc_addr_look_at(ifp, &look);
@@ -4427,13 +4538,19 @@ static bool zsvc_real_same(const struct zsvc_real *a, const struct zsvc_real *b)
 /* d's current realization is retired: it stops serving there. */
 static void zsvc_delivery_retire(struct zsvc_delivery *d)
 {
+	struct zsvc_real *r;
+
 	if (!d->bound)
 		return;
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("frr-services: vpls %s: delivery of %pEA leaves SVI %d bridge %d vlan %u device %d",
 			   d->vpls, &d->mac, d->cur.svi, d->cur.br, d->cur.vid, d->cur.dev);
-	*darr_append(d->retired) = d->cur;
+	zsvc_real_leave(&d->cur);
+	r = XMALLOC(MTYPE_ZSVC_REAL, sizeof(*r));
+	*r = d->cur;
 	memset(&d->cur, 0, sizeof(d->cur));
+	zsvc_real_place(d, r);
+	*darr_append(d->retired) = r;
 	d->bound = false;
 	d->changed = true;
 }
@@ -4580,9 +4697,13 @@ static void zsvc_delivery_bind(struct zsvc_delivery *d, const struct zsvc_vpls *
 		zsvc_delivery_retire(d);
 		/* one it retired before comes back with its state */
 		for (uint i = 0; i < darr_len(d->retired) && !back; i++) {
-			if (!zsvc_real_same(&d->retired[i], &want))
+			struct zsvc_real *r = d->retired[i];
+
+			if (!zsvc_real_same(r, &want))
 				continue;
-			d->cur = d->retired[i];
+			zsvc_real_leave(r);
+			d->cur = *r;
+			XFREE(MTYPE_ZSVC_REAL, r);
 			darr_remove(d->retired, i);
 			back = true;
 		}
@@ -4593,6 +4714,7 @@ static void zsvc_delivery_bind(struct zsvc_delivery *d, const struct zsvc_vpls *
 					   vpls->name, &d->mac, want.svi, want.br, want.vid,
 					   want.dev);
 		}
+		zsvc_real_place(d, &d->cur);
 		d->bound = true;
 	}
 	zsvc_real_addrs(&d->cur, d->pass_addrs);
@@ -4707,15 +4829,16 @@ static bool zsvc_vpls_vrrp_addr(const struct zsvc_vpls *vpls, const struct prefi
 
 bool zebra_services_has_addr(const struct interface *ifp, const struct prefix *p)
 {
-	const struct zsvc_delivery *d;
+	struct zsvc_real *r;
 
-	frr_each (zsvc_deliveries_const, &zsvc_deliveries, d) {
+	for (r = zsvc_dev_real_next(ifp->ifindex, NULL); r;
+	     r = zsvc_dev_real_next(ifp->ifindex, r)) {
 		const struct zsvc_vpls *vpls;
 
-		if (!d->bound || !d->cur.vrrp || d->cur.dev != ifp->ifindex)
+		if (!zsvc_real_is_cur(r) || !r->vrrp)
 			continue;
-		vpls = zsvc_vpls_find(d->vpls);
-		if (vpls && strmatch(d->tenant, zsvc_vpls_tenant(vpls)) &&
+		vpls = zsvc_vpls_find(r->d->vpls);
+		if (vpls && strmatch(r->d->tenant, zsvc_vpls_tenant(vpls)) &&
 		    zsvc_vpls_vrrp_addr(vpls, p))
 			return true;
 	}
@@ -4989,18 +5112,30 @@ static bool zsvc_tc_holds_back(const struct zsvc_delivery *d, const struct zsvc_
 	       zsvc_f_may_drop(o, &d->mac);
 }
 
+/* The same of any delivery behind o, standby: whose set lets a backup route */
+static bool zsvc_tc_holds_any_back(const struct zsvc_kobj *o, bool standby)
+{
+	struct zsvc_real *r;
+
+	for (r = zsvc_svi_real_next(o->ifindex, NULL); r; r = zsvc_svi_real_next(o->ifindex, r))
+		if (zsvc_real_is_cur(r) && (!standby || r->d->pass_standby) &&
+		    zsvc_tc_holds_back(r->d, o))
+			return true;
+	/* o is on a bridge: those with their SVI above it */
+	for (r = zsvc_br_real_next(o->ifindex, NULL); r; r = zsvc_br_real_next(o->ifindex, r))
+		if (zsvc_real_is_cur(r) && (!standby || r->d->pass_standby) &&
+		    zsvc_tc_holds_back(r->d, o))
+			return true;
+	return false;
+}
+
 /*
  * Whether o may hold frames back from a gateway that has not come to its own
  * filter yet: it is let go behind the same steps (zsvc_real_drive()).
  */
 static bool zsvc_tc_early(const struct zsvc_kobj *o)
 {
-	const struct zsvc_delivery *d;
-
-	frr_each (zsvc_deliveries_const, &zsvc_deliveries, d)
-		if (zsvc_tc_holds_back(d, o))
-			return true;
-	return false;
+	return zsvc_tc_holds_any_back(o, false);
 }
 
 /*
@@ -5011,12 +5146,7 @@ static bool zsvc_tc_early(const struct zsvc_kobj *o)
  */
 static bool zsvc_tc_early_standby(const struct zsvc_kobj *o)
 {
-	const struct zsvc_delivery *d;
-
-	frr_each (zsvc_deliveries_const, &zsvc_deliveries, d)
-		if (d->pass_standby && zsvc_tc_holds_back(d, o))
-			return true;
-	return false;
+	return zsvc_tc_holds_any_back(o, true);
 }
 
 /*
@@ -5236,16 +5366,31 @@ static void zsvc_kobj_sweep(void)
 	}
 }
 
-/*
- * Whether other is another bridge domain's delivery of d's MAC on the same SVI, or
- * on the same bridge and VLAN: both would be one in the kernel
- */
-static bool zsvc_delivery_beside(const struct zsvc_delivery *d, const struct zsvc_delivery *other)
+/* Whether r is another bridge domain's current delivery of d's MAC */
+static bool zsvc_delivery_other(const struct zsvc_delivery *d, const struct zsvc_real *r)
 {
-	return other != d && other->bound && other->cur.routes &&
-	       !memcmp(&other->mac, &d->mac, ETH_ALEN) &&
-	       (other->cur.svi == d->cur.svi ||
-		(other->cur.br == d->cur.br && other->cur.vid == d->cur.vid));
+	return zsvc_real_is_cur(r) && r->d != d && r->routes &&
+	       !memcmp(&r->d->mac, &d->mac, ETH_ALEN);
+}
+
+/*
+ * Another bridge domain's delivery of d's MAC on the same SVI, or on the same bridge
+ * and VLAN: both would be one in the kernel. in_pass: that a part wants in the pass
+ * that runs. NULL if there is none
+ */
+static const struct zsvc_real *zsvc_delivery_beside(const struct zsvc_delivery *d, bool in_pass)
+{
+	ifindex_t svi = d->cur.svi, br = d->cur.br;
+	struct zsvc_real *r;
+
+	for (r = zsvc_svi_real_next(svi, NULL); r; r = zsvc_svi_real_next(svi, r))
+		if (zsvc_delivery_other(d, r) && (!in_pass || r->d->seen))
+			return r;
+	for (r = zsvc_vlan_real_next(br, d->cur.vid, NULL); r;
+	     r = zsvc_vlan_real_next(br, d->cur.vid, r))
+		if (zsvc_delivery_other(d, r) && (!in_pass || r->d->seen))
+			return r;
+	return NULL;
 }
 
 /*
@@ -5254,12 +5399,7 @@ static bool zsvc_delivery_beside(const struct zsvc_delivery *d, const struct zsv
  */
 static bool zsvc_delivery_alone(const struct zsvc_delivery *d)
 {
-	const struct zsvc_delivery *other;
-
-	frr_each (zsvc_deliveries_const, &zsvc_deliveries, other)
-		if (other->seen && zsvc_delivery_beside(d, other))
-			return false;
-	return true;
+	return !zsvc_delivery_beside(d, true);
 }
 
 /*
@@ -5404,7 +5544,7 @@ static void zsvc_delivery_sweep(void)
 		if (d->bound)
 			zsvc_real_strays(d, &d->cur);
 		for (uint r = 0; r < darr_len(d->retired); r++)
-			zsvc_real_strays(d, &d->retired[r]);
+			zsvc_real_strays(d, d->retired[r]);
 		zsvc_delivery_free(d);
 	}
 	frr_each (zsvc_deliveries, &zsvc_deliveries, d) {
@@ -5415,11 +5555,11 @@ static void zsvc_delivery_sweep(void)
 	/* what becomes of an old place follows from all current ones */
 	frr_each (zsvc_deliveries, &zsvc_deliveries, d) {
 		for (uint r = 0; r < darr_len(d->retired); r++)
-			zsvc_real_drive(d, &d->retired[r], ZSVC_GOAL_CLOSED, false);
+			zsvc_real_drive(d, d->retired[r], ZSVC_GOAL_CLOSED, false);
 		for (uint r = 0; r < darr_len(d->retired);) {
-			if (zsvc_real_empty(d, &d->retired[r])) {
-				zsvc_real_strays(d, &d->retired[r]);
-				darr_free(d->retired[r].a);
+			if (zsvc_real_empty(d, d->retired[r])) {
+				zsvc_real_strays(d, d->retired[r]);
+				zsvc_real_free(&d->retired[r]);
 				darr_remove(d->retired, r);
 			} else
 				r++;
@@ -5653,21 +5793,22 @@ void zebra_services_if_gone(struct interface *ifp)
 	ifindex_t ifindex = ifp->ifindex;
 	const struct zsvc_kobj first = { .kind = ZSVC_KF, .ifindex = ifindex };
 	struct zsvc_dev_wish *w;
-	struct zsvc_delivery *d;
 	struct zsvc_real *r;
 	struct zsvc_kobj *o;
 
 	if (ifindex == IFINDEX_INTERNAL)
 		return;
-	frr_each (zsvc_deliveries, &zsvc_deliveries, d)
-		for (r = zsvc_real_next(d, NULL); r; r = zsvc_real_next(d, r)) {
-			if (r->svi == ifindex)
-				r->svi = 0;
-			if (r->br == ifindex)
-				r->br = 0;
-			if (r->dev == ifindex)
-				r->dev = 0;
-		}
+	while ((r = zsvc_svi_real_next(ifindex, NULL) ?: zsvc_br_real_next(ifindex, NULL)
+						      ?: zsvc_dev_real_next(ifindex, NULL))) {
+		zsvc_real_leave(r);
+		if (r->svi == ifindex)
+			r->svi = 0;
+		if (r->br == ifindex)
+			r->br = 0;
+		if (r->dev == ifindex)
+			r->dev = 0;
+		zsvc_real_place(r->d, r);
+	}
 	while ((o = zsvc_kobjs_find_gteq(&zsvc_kobjs, &first)) && o->ifindex == ifindex)
 		zsvc_kobj_device_gone(o);
 	w = zsvc_dev_wish_find(ifindex);
@@ -5939,18 +6080,13 @@ static const struct zsvc_kobj *zsvc_standby_other_stays(const struct zsvc_delive
 /* Where another bridge domain has d's MAC, into buf. False: none has it any more */
 static bool zsvc_standby_not_alone(const struct zsvc_delivery *d, char *buf, size_t len)
 {
-	bool same_svi = false, same_vlan = false;
-	const struct zsvc_delivery *other;
+	/* the first one is on the same SVI if any is */
+	const struct zsvc_real *other = zsvc_delivery_beside(d, false);
+	bool same_svi = other && other->svi == d->cur.svi;
 
-	frr_each (zsvc_deliveries_const, &zsvc_deliveries, other) {
-		if (!zsvc_delivery_beside(d, other))
-			continue;
-		same_svi = same_svi || other->cur.svi == d->cur.svi;
-		same_vlan = true;
-	}
 	snprintfrr(buf, len, "another bridge domain has %pEA on the same %s", &d->mac,
 		   same_svi ? "SVI" : "bridge and VLAN");
-	return same_vlan;
+	return other != NULL;
 }
 
 /* Why a backup is closed that may route for d's MAC, into buf. False: for nothing that lasts */
@@ -6206,13 +6342,18 @@ static void zsvc_irb_devices_schedule_run(void)
 void zebra_services_rp_filter_told(ifindex_t ifindex)
 {
 	const struct zsvc_delivery *d;
+	struct zsvc_real *r;
+	bool asks = false;
 
-	frr_each (zsvc_deliveries_const, &zsvc_deliveries, d)
-		if (d->bound && zsvc_delivery_backup(d) && d->pass_ipv4 &&
-		    (ifindex == DPLANE_NETCONF_IFINDEX_ALL || d->cur.dev == ifindex)) {
-			zsvc_irb_devices_schedule();
-			return;
-		}
+	if (ifindex == DPLANE_NETCONF_IFINDEX_ALL)
+		frr_each (zsvc_deliveries_const, &zsvc_deliveries, d)
+			asks = asks || (d->bound && zsvc_delivery_backup(d) && d->pass_ipv4);
+	else
+		for (r = zsvc_dev_real_next(ifindex, NULL); r; r = zsvc_dev_real_next(ifindex, r))
+			asks = asks || (zsvc_real_is_cur(r) && zsvc_delivery_backup(r->d) &&
+					r->d->pass_ipv4);
+	if (asks)
+		zsvc_irb_devices_schedule();
 }
 
 void zsvc_irb_devices_sync(void)
