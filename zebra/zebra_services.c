@@ -5524,13 +5524,29 @@ void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, boo
 }
 
 /*
+ * The interface a binding names ended for vrrpd: the next pass binds anew with
+ * a new generation, also to a device that is made again at the same ifindex or
+ * goes on under another name, and vrrpd's report of the old one is void.
+ */
+static void zsvc_vrrp_unbind(ifindex_t ifindex)
+{
+	struct zsvc_vrrp_inst **v;
+
+	darr_foreach_p (zsvc_vrrp_insts, v)
+		if ((*v)->bind.parent == ifindex || (*v)->bind.device == ifindex ||
+		    (*v)->bind.device4 == ifindex) {
+			(*v)->stale = true;
+			(*v)->reported = false;
+		}
+}
+
+/*
  * ifp left the kernel, and what the kernel had on it went with it: the
  * objects on it go, their operations and observations with them.
  */
 void zebra_services_if_gone(struct interface *ifp)
 {
 	ifindex_t ifindex = ifp->ifindex;
-	struct zsvc_vrrp_inst **v;
 	struct zsvc_delivery **i;
 	struct zsvc_real *r;
 
@@ -5555,17 +5571,13 @@ void zebra_services_if_gone(struct interface *ifp)
 			darr_remove(zsvc_dev_wishes, k);
 		else
 			k++;
-	/*
-	 * A binding of the interface is of a device that is gone: the next
-	 * pass binds anew with a new generation, also to a device made again
-	 * at the same ifindex, and vrrpd's report of the old one is void.
-	 */
-	darr_foreach_p (zsvc_vrrp_insts, v)
-		if ((*v)->bind.parent == ifindex || (*v)->bind.device == ifindex ||
-		    (*v)->bind.device4 == ifindex) {
-			(*v)->stale = true;
-			(*v)->reported = false;
-		}
+	zsvc_vrrp_unbind(ifindex);
+	zsvc_irb_devices_schedule();
+}
+
+void zebra_services_if_renamed(const struct interface *ifp)
+{
+	zsvc_vrrp_unbind(ifp->ifindex);
 	zsvc_irb_devices_schedule();
 }
 

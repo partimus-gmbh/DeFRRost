@@ -181,6 +181,8 @@ static struct {
 	struct zreq_track *track;
 	/* the set is a vrrp set. If not, zebra may take the address off */
 	bool vrrp, may_take;
+	/* once a walk */
+	bool renamed;
 	const char *wrong;
 } hand;
 
@@ -2712,6 +2714,8 @@ enum hand_step {
 	H_PASS,
 	/* the set is a vrrp set again, or none again */
 	H_TURN,
+	/* the device gets another name */
+	H_RENAMED,
 	HAND_STEP_MAX,
 };
 
@@ -2725,6 +2729,7 @@ static const char *const hand_step_names[] = {
 	[H_OTHER_TAKES] = "another takes",
 	[H_PASS] = "pass",
 	[H_TURN] = "turn",
+	[H_RENAMED] = "renamed",
 };
 
 static void hand_tell(bool there)
@@ -2844,6 +2849,12 @@ static bool hand_do(enum change change, enum hand_step step)
 	case H_TURN:
 		hand_set(change, !hand.vrrp);
 		hand_pass();
+		return true;
+	case H_RENAMED:
+		if (hand.renamed)
+			return false;
+		hand.renamed = true;
+		zebra_services_if_renamed(hand.c->ifp);
 		return true;
 	case HAND_STEP_MAX:
 		break;

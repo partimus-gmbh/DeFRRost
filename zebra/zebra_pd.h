@@ -25,7 +25,8 @@ extern "C" {
  *
  * The invariant: while somebody asks, the kernel is looked at after each
  * event and at least every 30 s, and written when it does not hold what is
- * asked. When nobody asks, nothing is sent.
+ * asked. The last one leaves a direction behind, which is seen to in the
+ * same way until a reading shows it once. After that nothing is sent.
  */
 
 /* what the gateway set that has the device wants of it */
@@ -49,11 +50,11 @@ enum zebra_pd_ask {
 	ZEBRA_PD_ASK_UP, /* vrrpd's only: a master's device */
 };
 
-/* what is left to do once nobody asks any more */
+/* what is left to do once nobody asks any more, until a reading shows it */
 enum zebra_pd_last {
 	ZEBRA_PD_LAST_NONE,
-	ZEBRA_PD_LAST_IN,  /* one write "in", then nothing */
-	ZEBRA_PD_LAST_OUT, /* "out", until a reading shows it */
+	ZEBRA_PD_LAST_IN,
+	ZEBRA_PD_LAST_OUT,
 };
 
 /*

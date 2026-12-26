@@ -3823,6 +3823,74 @@ static void renamed_with_a_nexthop(bool up)
 	link_ends("rnnew", 5551, ZEBRA_IF_OTHER, VRF_DEFAULT);
 }
 
+/*
+ * A client holds the device down and a request to the kernel is out: that is of
+ * the device, which goes on under the new name with all of it. The end of the
+ * device ends it.
+ */
+static void renamed_while_held(bool up)
+{
+	const char *state = up ? "up" : "down";
+	const struct zebra_if *zif;
+	char name[128];
+
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5552, "rhold", ZEBRA_IF_MACVLAN, 0, EP_UP,
+		false);
+	zebra_if_pd_client(zif_of("rhold")->ifp, ZEBRA_PD_VRRP, ZEBRA_PD_EV_DOWN, 7);
+	zif_of("rhold")->pd_req =
+		(typeof(zif->pd_req)){ .seq = 77, .down = true, .outstanding = true };
+
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5552, "rhnew", ZEBRA_IF_MACVLAN, 0,
+		up ? EP_UP : 0, false);
+	zif = zif_of("rhnew");
+	snprintfrr(name, sizeof(name), "rename: who holds a device down goes with it, %s", state);
+	check(name, zif && !zif_of("rhold") &&
+			    zif->pd.client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_DOWN &&
+			    zif->pd.client[ZEBRA_PD_VRRP].session == 7 &&
+			    CHECK_FLAG(zif->protodown_rc, ZEBRA_PROTODOWN_VRRP));
+	snprintfrr(name, sizeof(name), "rename: a protodown request that is out goes with it, %s",
+		   state);
+	check(name, zif->pd_req.outstanding && zif->pd_req.seq == 77 && zif->pd_req.down);
+
+	/* its last hold is still to come when it gets its first name back */
+	zebra_if_pd_client(zif->ifp, ZEBRA_PD_VRRP, ZEBRA_PD_EV_SESSION_END, 7);
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5552, "rhold", ZEBRA_IF_MACVLAN, 0,
+		up ? EP_UP : 0, false);
+	zif = zif_of("rhold");
+	snprintfrr(name, sizeof(name), "rename: the last hold is still owed, %s", state);
+	check(name, zif && zif->pd.last == ZEBRA_PD_LAST_IN);
+
+	link_ends("rhold", 5552, ZEBRA_IF_MACVLAN, VRF_DEFAULT);
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5552, "rhold", ZEBRA_IF_MACVLAN, 0, EP_UP,
+		false);
+	zif = zif_of("rhold");
+	snprintfrr(name, sizeof(name), "rename: a new device at the index owes nothing, %s", state);
+	check(name, zif && !zif->pd.last && !zif->pd_req.outstanding);
+	link_ends("rhold", 5552, ZEBRA_IF_MACVLAN, VRF_DEFAULT);
+}
+
+/* What hosts of a link were taught is the link's, whatever the name of its device is */
+static void renamed_with_a_router(void)
+{
+	const struct rtadv_held router = { .kind = RTADV_HELD_ROUTER };
+	struct rtadv_sender sender;
+
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5553, "rrold", ZEBRA_IF_OTHER, 0, EP_UP, false);
+	rtadv_sender_init(&sender);
+	rtadv_sender_bind(&sender, 5553);
+	sender.holds.link = 5553;
+	*darr_append(sender.holds.held) = router;
+
+	dev_msg(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, 5553, "rrnew", ZEBRA_IF_OTHER, 0, EP_UP, false);
+	check("rename: what hosts were taught on the link is still known",
+	      zif_of("rrnew") && sender.link == 5553 && sender.holds.link == 5553 &&
+		      darr_len(sender.holds.held) == 1);
+	link_ends("rrnew", 5553, ZEBRA_IF_OTHER, VRF_DEFAULT);
+	check("rename: the end of the link ends that",
+	      !sender.link && !sender.holds.link && !darr_len(sender.holds.held));
+	rtadv_sender_fini(&sender);
+}
+
 #define SVD_BR	  5561
 #define SVD_BR2	  5562
 #define SVD_BR3	  5563
@@ -3972,6 +4040,9 @@ int main(int argc, char **argv)
 	kind_bridge_up_deleted();
 	renamed_with_a_nexthop(true);
 	renamed_with_a_nexthop(false);
+	renamed_while_held(true);
+	renamed_while_held(false);
+	renamed_with_a_router();
 	port_renamed();
 	port_changes_bridge();
 	device_end_cost();

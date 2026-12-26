@@ -110,8 +110,8 @@ static void pd_take(struct zebra_pd *pd, const struct zebra_pd_event *ev,
 			break;
 		}
 		pd->client[ev->client].ask = ZEBRA_PD_ASK_NONE;
-		/* a hold that still has to go is somebody else's last word */
-		if (!pd_asked(pd) && pd->last != ZEBRA_PD_LAST_IN)
+		/* the later word counts, also against a hold that is not seen yet */
+		if (!pd_asked(pd))
 			pd->last = ZEBRA_PD_LAST_OUT;
 		break;
 	case ZEBRA_PD_EV_LEAVE:
@@ -203,11 +203,6 @@ static struct zebra_pd_action pd_decide(struct zebra_pd *pd, const struct zebra_
 		pd->timer_at = timer_at > now ? timer_at : now + PD_READING_MS;
 		return nothing;
 	}
-	if (pd->last == ZEBRA_PD_LAST_IN) {
-		pd->last = ZEBRA_PD_LAST_NONE;
-		pd->dir = ZEBRA_PD_NOBODY;
-		return pd_write(pd, want, false, env, now);
-	}
 	if (want == ZEBRA_PD_KEEP)
 		return nothing;
 
@@ -226,7 +221,7 @@ static struct zebra_pd_action pd_decide(struct zebra_pd *pd, const struct zebra_
 		/* one that is not as wanted is acted on, this one has to be sure */
 		if (pd->doubt)
 			return pd_look(pd, env);
-		if (pd->last == ZEBRA_PD_LAST_OUT) {
+		if (pd->last != ZEBRA_PD_LAST_NONE) {
 			pd->last = ZEBRA_PD_LAST_NONE;
 			pd->dir = ZEBRA_PD_NOBODY;
 			return nothing;

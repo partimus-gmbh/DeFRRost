@@ -64,6 +64,7 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZIF_DESC, "Intf desc");
 
 static void if_down_del_nbr_connected(struct interface *ifp);
 static void if_pd_gone(struct interface *ifp);
+static void if_pd_move(struct interface *from, struct interface *to);
 static void if_tell(struct interface *ifp, enum zif_tell_event event, bool settled);
 static void if_leave_vrf(struct interface *ifp);
 
@@ -833,8 +834,24 @@ static void if_delete_connected(struct interface *ifp)
 		(void)if_addr_do(ifp, ifc, zif_addr_device_gone(ifc));
 }
 
-/* Handle an interface delete event */
-void if_delete_update(struct interface **pifp)
+/* The device left the kernel, and what the kernel had on it went with it. */
+static void if_device_ended(struct interface *ifp)
+{
+	/* what a sender of router advertisements knew of its hosts */
+	rtadv_if_gone(ifp);
+	/* what zebra delivered on it for the sets of frr-services */
+	zebra_services_if_gone(ifp);
+	if (ifp->info)
+		if_pd_gone(ifp);
+}
+
+/*
+ * ifp has no device any more: it left the kernel, or goes on as that of renamed.
+ * What zebra asked of the kernel for the device, and what it still has to do
+ * there, is the device's and ends with it alone. Where it is kept by the index
+ * it needs nothing here.
+ */
+static void if_loses_device(struct interface **pifp, struct interface *renamed)
 {
 	struct zebra_if *zif;
 	struct interface *ifp = *pifp;
@@ -844,14 +861,13 @@ void if_delete_update(struct interface **pifp)
 
 	/* Mark interface as inactive */
 	UNSET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
-	/* gone from the kernel, its MAC with it, configured or not */
+	/* it has no MAC any more, configured or not */
 	zevpn_own_look(ifp->ifindex);
-	/* and with it what a sender of router advertisements knew of its hosts */
-	rtadv_if_gone(ifp);
-	/* and what zebra delivered on it for the sets of frr-services */
-	zebra_services_if_gone(ifp);
-	if (ifp->info)
-		if_pd_gone(ifp);
+	if (renamed) {
+		zebra_services_if_renamed(ifp);
+		if_pd_move(ifp, renamed);
+	} else
+		if_device_ended(ifp);
 
 	/* An IRB set may have lost the device carrying it. */
 	zebra_evpn_adv_schedule_if(ifp);
@@ -907,6 +923,12 @@ void if_delete_update(struct interface **pifp)
 		if_bond_members_forget(ifp->info);
 		if_links_forget(ifp->info);
 	}
+}
+
+/* Handle an interface delete event */
+void if_delete_update(struct interface **pifp)
+{
+	if_loses_device(pifp, NULL);
 }
 
 /*
@@ -1653,7 +1675,11 @@ void zebra_if_pd_start(bool links, bool config)
 	}
 }
 
-/* The device left the kernel: nothing of its protodown is left. */
+/* What zebra knows of the protodown of a device beside the reasons of a segment */
+#define PD_DEVICE_REASONS (PD_ASKED_REASONS | ZEBRA_PROTODOWN_EXTERNAL)
+#define PD_DEVICE_FLAGS	  (ZIF_FLAG_PROTODOWN | ZIF_FLAG_KERNEL_PROTODOWN_SET)
+
+/* ifp has no device: nothing of the protodown of one is left. */
 static void if_pd_gone(struct interface *ifp)
 {
 	const struct zebra_pd_event ev = { .type = ZEBRA_PD_EV_GONE };
@@ -1664,8 +1690,28 @@ static void if_pd_gone(struct interface *ifp)
 	memset(&zif->pd_req, 0, sizeof(zif->pd_req));
 	zif->pd_seen_reasons = 0;
 	zif->pd_error = 0;
-	UNSET_FLAG(zif->protodown_rc, PD_ASKED_REASONS | ZEBRA_PROTODOWN_EXTERNAL);
-	UNSET_FLAG(zif->flags, ZIF_FLAG_PROTODOWN | ZIF_FLAG_KERNEL_PROTODOWN_SET);
+	UNSET_FLAG(zif->protodown_rc, PD_DEVICE_REASONS);
+	UNSET_FLAG(zif->flags, PD_DEVICE_FLAGS);
+}
+
+/*
+ * The device of from is that of to now: who holds it, what the kernel was asked
+ * and has not answered, and what is still to be done go with it. The message
+ * with the new name is an event of the record too and sets its timer. Why the
+ * link itself is down stays: a shutdown is of the name, and a hold has its mark
+ * on the device, where to finds it.
+ */
+static void if_pd_move(struct interface *from, struct interface *to)
+{
+	struct zebra_if *from_zif = from->info, *to_zif = to->info;
+
+	to_zif->pd = from_zif->pd;
+	to_zif->pd_req = from_zif->pd_req;
+	to_zif->pd_seen_reasons = from_zif->pd_seen_reasons;
+	to_zif->pd_error = from_zif->pd_error;
+	SET_FLAG(to_zif->protodown_rc, from_zif->protodown_rc & PD_DEVICE_REASONS);
+	SET_FLAG(to_zif->flags, from_zif->flags & PD_DEVICE_FLAGS);
+	if_pd_gone(from);
 }
 
 /*
@@ -2414,10 +2460,10 @@ void zebra_if_bridge_vlans_del(struct zebra_dplane_ctx *ctx)
 #define LINK_IS_UP_FLAGS (IFF_UP | IFF_RUNNING | IFF_LOWER_UP)
 
 /*
- * The device of ifp is gone, or has another name: the interface has none any
- * more and is deleted, or stays without an index for its configuration.
+ * The device of ifp is gone, or is that of renamed now: the interface has none
+ * any more and is deleted, or stays without an index for its configuration.
  */
-static void zebra_if_device_gone(struct interface *ifp)
+static void zebra_if_device_gone(struct interface *ifp, struct interface *renamed)
 {
 	/* it can end by the message of another device, which took its name */
 	zevpn_touched(ifp->ifindex);
@@ -2439,7 +2485,7 @@ static void zebra_if_device_gone(struct interface *ifp)
 	else if (IS_ZEBRA_IF_VXLAN(ifp))
 		zebra_l2_vxlanif_del(ifp);
 
-	if_delete_update(&ifp);
+	if_loses_device(&ifp, renamed);
 }
 
 /* The device is gone from the kernel: a VRF goes with its own. */
@@ -2447,7 +2493,7 @@ static void zebra_if_device_deleted(struct interface *ifp)
 {
 	struct vrf *vrf = IS_ZEBRA_IF_VRF(ifp) ? ifp->vrf : NULL;
 
-	zebra_if_device_gone(ifp);
+	zebra_if_device_gone(ifp, NULL);
 	if (vrf)
 		interface_vrf_change(DPLANE_OP_INTF_DELETE, vrf, 0, NULL, 0);
 }
@@ -3017,7 +3063,7 @@ static void zebra_if_device_renamed(struct zebra_dplane_ctx *ctx, struct interfa
 	}
 	/* the segment on it ends while the index is known: the device is told */
 	zebra_evpn_if_renamed(zif);
-	zebra_if_device_gone(ifp);
+	zebra_if_device_gone(ifp, renamed);
 
 	dplane_ctx_set_ifp_change_flags(ctx, 0);
 	dplane_ctx_set_ifp_flags(ctx, flags & ~(uint64_t)LINK_IS_UP_FLAGS);
