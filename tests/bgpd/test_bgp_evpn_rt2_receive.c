@@ -2441,6 +2441,54 @@ static void segment_peer_withdraws_case(void)
 	segment_go(REMOTE);
 }
 
+/* This node's own route of the host of r in the EVPN table. */
+static struct bgp_path_info *own_route(const struct route *r)
+{
+	struct bgp_path_info *pi;
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+	struct bgp_dest *dest;
+
+	key_of(r, &evp, &prd);
+	dest = bgp_safi_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN,
+				    (struct prefix *)&evp, evpn_bd_held_rd(bd100));
+	for (pi = dest ? bgp_dest_get_bgp_path_info(dest) : NULL; pi; pi = pi->next)
+		if (pi->sub_type == BGP_ROUTE_STATIC && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			break;
+	if (dest)
+		bgp_dest_unlock_node(dest);
+	return pi;
+}
+
+/*
+ * What a peer says of a host of this node is for zebra. The route this node
+ * sends says nothing of it, so a word of the peer leaves it as it is.
+ */
+static void segment_peer_word_case(void)
+{
+	const struct attr *held;
+	uint32_t version;
+
+	segment_go(PORT_UP);
+	changing_host_learn(OF_THIS_NODE);
+	given("this node's route of its host", !!own_route(&changing_host[0]));
+	held = own_route(&changing_host[0])->attr;
+	version = own_route(&changing_host[0])->net->version;
+	beside_receive(&changing_host[0]);
+	drain_to_zebra();
+	given("zebra hears of the peer",
+	      CHECK_FLAG(told_of(&changing_host[0])->flags, ZEBRA_MACIP_TYPE_SYNC_PATH));
+	check("a peer has a host of this node too: this node's route has nothing of the peer",
+	      !(bgp_attr_get_es_flags(own_route(&changing_host[0])->attr) & ~ATTR_ES_PROXY_ADVERT) &&
+		      !bgp_attr_get_mm_sync_seqnum(own_route(&changing_host[0])->attr));
+	check("a peer has a host of this node too: this node's route is the same",
+	      own_route(&changing_host[0])->attr == held);
+	check("a peer has a host of this node too: this node's route is not sent again",
+	      own_route(&changing_host[0])->net->version == version);
+	changing_host_forget(OF_BOTH);
+	segment_go(REMOTE);
+}
+
 /*
  * A local segment, its port down, whose only reference is a host of this node.
  * It ends, and the selection that brings takes the route of a peer elsewhere:
@@ -4848,6 +4896,7 @@ int main(int argc, char **argv)
 	segment_route_cases();
 	segment_unreachable_host_case();
 	segment_peer_withdraws_case();
+	segment_peer_word_case();
 	segment_last_host_case();
 	circle_cases();
 	mac_alone_cases();
