@@ -23,9 +23,10 @@ CASES = [
     "a port leaves the file once it is closed, and the file goes with the last",
     "without a single-active segment nothing is written",
     "one write is enough",
+    "a file that cannot be read stays as it is, and no VLAN opens",
     "the drops of a closed port come first, then the accepts go",
     "another zebra reads the ports of the file",
-    "a line that names no port is left out",
+    "a file that is not whole, or has a line that names no port, is not read",
     "a port whose name tc does not read as one word is never open",
 ]
 

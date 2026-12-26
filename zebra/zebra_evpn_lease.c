@@ -87,14 +87,70 @@ static int closing_write(const char *path)
 	return error;
 }
 
+/* 0 or the errno, EBADMSG: it is no whole file of zebra. */
+static int closing_read(const char *path)
+{
+	struct stat st;
+	int fd, error = 0;
+	char *text;
+	ssize_t len;
+
+	fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+	if (fd < 0) {
+		error = errno;
+		if (error != ENOENT)
+			return error;
+		zevpn_closing_found(&zl.closing, NULL);
+		return 0;
+	}
+	if (fstat(fd, &st) < 0)
+		error = errno;
+	else if (!S_ISREG(st.st_mode) || st.st_size > CLOSING_FILE_MAX)
+		error = EBADMSG;
+	if (error) {
+		close(fd);
+		return error;
+	}
+	text = XCALLOC(MTYPE_TMP, st.st_size + 1);
+	len = readn(fd, (uint8_t *)text, st.st_size);
+	if (len < 0)
+		error = errno;
+	else if (len != st.st_size || !zevpn_closing_found(&zl.closing, text))
+		error = EBADMSG;
+	close(fd);
+	XFREE(MTYPE_TMP, text);
+	return error;
+}
+
+/* False: the file of an earlier zebra is not read, and nothing is done with it. */
+static bool closing_read_first(void)
+{
+	const int before = zl.closing.error;
+	char path[MAXPATHLEN];
+	int error;
+
+	if (zevpn_closing_next(&zl.closing) != ZEVPN_CLOSING_READ)
+		return true;
+	error = closing_read(run_path(path, ZEVPN_CLOSING_FILE));
+	zevpn_closing_done(&zl.closing, ZEVPN_CLOSING_READ, error);
+	if (error && error != before)
+		flog_err_sys(EC_LIB_SYSTEM_CALL,
+			     "EVPN: cannot read %s of an earlier zebra: %s. A port that it names may be open, no VLAN of a single-active segment opens before it is read or deleted",
+			     path, safe_strerror(error));
+	return !error;
+}
+
 /* The file as it has to be now. A port that comes into it may open. */
 static void closing_sync(void)
 {
-	enum zevpn_closing_todo what = zevpn_closing_next(&zl.closing);
-	const int before = zl.closing.error;
+	enum zevpn_closing_todo what;
+	int before, error = 0;
 	char path[MAXPATHLEN];
-	int error = 0;
 
+	if (!closing_read_first())
+		return;
+	before = zl.closing.error;
+	what = zevpn_closing_next(&zl.closing);
 	if (what == ZEVPN_CLOSING_NOTHING)
 		return;
 	run_path(path, ZEVPN_CLOSING_FILE);
@@ -112,32 +168,6 @@ static void closing_sync(void)
 			     safe_strerror(error));
 	else if (!error && what == ZEVPN_CLOSING_WRITE)
 		zebra_evpn_es_lease_moved(false);
-}
-
-static void closing_read(void)
-{
-	char path[MAXPATHLEN];
-	struct stat st;
-	char *text;
-	ssize_t len;
-	int fd;
-
-	fd = open(run_path(path, ZEVPN_CLOSING_FILE), O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return;
-	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size > CLOSING_FILE_MAX) {
-		close(fd);
-		zlog_warn("EVPN: %s is no file of zebra", path);
-		return;
-	}
-	text = XCALLOC(MTYPE_TMP, st.st_size + 1);
-	len = readn(fd, (uint8_t *)text, st.st_size);
-	close(fd);
-	if (len == st.st_size)
-		zevpn_closing_found(&zl.closing, text);
-	else
-		zlog_warn("EVPN: cannot read %s", path);
-	XFREE(MTYPE_TMP, text);
 }
 
 /* ---- the sign ---- */
@@ -276,7 +306,8 @@ bool zebra_evpn_lease_end(void (*then)(void))
 
 void zebra_evpn_lease_init(void)
 {
-	closing_read();
+	zevpn_closing_init(&zl.closing);
+	closing_read_first();
 }
 
 void zebra_evpn_lease_fini(void)
@@ -308,8 +339,8 @@ static void lease_reason(char *buf, size_t len, const struct zebra_evpn_es *es)
 	else if (!zevpn_closing_name_fits(es->zif->ifp->name))
 		snprintfrr(buf, len, "tc cannot read the name of the port");
 	else
-		snprintfrr(buf, len, "%s cannot be written: %s", ZEVPN_CLOSING_FILE,
-			   safe_strerror(zl.closing.error));
+		snprintfrr(buf, len, "%s cannot be %s: %s", ZEVPN_CLOSING_FILE,
+			   zl.closing.unread ? "read" : "written", safe_strerror(zl.closing.error));
 }
 
 void zebra_evpn_lease_es_show(struct vty *vty, const struct zebra_evpn_es *es, json_object *json)

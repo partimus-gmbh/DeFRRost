@@ -91,28 +91,39 @@ struct zevpn_closing_port {
 struct zevpn_closing {
 	/* a darr by name */
 	struct zevpn_closing_port *ports;
+	/*
+	 * An earlier zebra can have left a file, and it was not read yet. Its ports can be open
+	 * and nobody else names them, so it stays as it is, and no VLAN opens
+	 */
+	bool unread;
 	/* there is a file */
 	bool file;
 	/* it names a port that is not one of ports any more */
 	bool too_many;
 	/* zebra ends */
 	bool ends;
-	/* the last write or delete failed with it, 0: it did not */
+	/* the last read, write or delete failed with it, 0: it did not */
 	int error;
 };
 
 enum zevpn_closing_todo {
 	ZEVPN_CLOSING_NOTHING,
+	/* the file that is there, for zevpn_closing_found() */
+	ZEVPN_CLOSING_READ,
 	/* zevpn_closing_text() to the place of the file, in one move */
 	ZEVPN_CLOSING_WRITE,
 	ZEVPN_CLOSING_DELETE,
 };
 
+/* zebra starts. The file is read first. */
+extern void zevpn_closing_init(struct zevpn_closing *closing);
+
 /*
- * The file that zebra finds when it starts. Its ports stay in the file until they
- * are seen closed: an earlier zebra may have left them open.
+ * The file that zebra finds, NULL: there is none. Its ports stay in the file until they
+ * are seen closed: an earlier zebra may have left them open. False: that is no whole
+ * file of zebra, it can have ports that nobody knows. It counts as unread then.
  */
-extern void zevpn_closing_found(struct zevpn_closing *closing, const char *text);
+extern bool zevpn_closing_found(struct zevpn_closing *closing, const char *text);
 
 /* The ports of single-active segments as they are now, all of them. */
 extern void zevpn_closing_want(struct zevpn_closing *closing, const char *const *names,
@@ -135,7 +146,7 @@ extern void zevpn_closing_done(struct zevpn_closing *closing, enum zevpn_closing
 
 /* A VLAN may open at the port, for the sake of the file. */
 extern bool zevpn_closing_covers(const struct zevpn_closing *closing, const char *name);
-/* zebra ends and has closed all of them. */
+/* zebra ends and has closed all of them, but for those of a file that it cannot read. */
 extern bool zevpn_closing_over(const struct zevpn_closing *closing);
 
 /*

@@ -64,7 +64,10 @@ void zevpn_lease_step(struct zevpn_lease *lease, const struct zevpn_lease_event 
 
 /* ---- the file that closes the ports of a dead zebra ---- */
 
+#define CLOSING_HEAD "# zebra: closes the ports of single-active Ethernet segments\n"
 #define CLOSING_PORT "# port "
+/* without it the file is not whole */
+#define CLOSING_TAIL "# end\n"
 
 /* Its place in the darr, or where it belongs: *has says which */
 static unsigned int closing_at(const struct zevpn_closing *closing, const char *name, bool *has)
@@ -131,27 +134,57 @@ bool zevpn_closing_name_fits(const char *name)
 	return true;
 }
 
-void zevpn_closing_found(struct zevpn_closing *closing, const char *text)
+void zevpn_closing_init(struct zevpn_closing *closing)
+{
+	closing->unread = true;
+}
+
+/* The name in the next line of *text that names a port, *text is behind it then. False: none is */
+static bool closing_next_name(const char **text, char name[IFNAMSIZ])
 {
 	const size_t mark = strlen(CLOSING_PORT);
-	char name[IFNAMSIZ];
 
-	closing->file = true;
-	for (const char *line = text; line; line = strchr(line, '\n')) {
-		size_t len;
+	while (**text) {
+		const char *line = *text;
+		const size_t len = strcspn(line, "\n");
 
-		line += *line == '\n';
+		*text += len + !!line[len];
 		if (strncmp(line, CLOSING_PORT, mark))
 			continue;
-		len = strcspn(line + mark, "\n");
-		if (len >= sizeof(name))
-			continue;
-		memcpy(name, line + mark, len);
-		name[len] = '\0';
-		if (!zevpn_closing_name_fits(name))
-			continue;
-		closing_get(closing, name)->in_file = true;
+		/* one that is too long is no name either */
+		snprintfrr(name, IFNAMSIZ, "%.*s", len - mark < IFNAMSIZ ? (int)(len - mark) : 0,
+			   line + mark);
+		return true;
 	}
+	return false;
+}
+
+static bool closing_whole(const char *text)
+{
+	const size_t len = strlen(text), tail = strlen(CLOSING_TAIL);
+	char name[IFNAMSIZ];
+
+	if (strncmp(text, CLOSING_HEAD, strlen(CLOSING_HEAD)) || len < tail ||
+	    strcmp(text + len - tail, CLOSING_TAIL))
+		return false;
+	while (closing_next_name(&text, name))
+		if (!zevpn_closing_name_fits(name))
+			return false;
+	return true;
+}
+
+bool zevpn_closing_found(struct zevpn_closing *closing, const char *text)
+{
+	char name[IFNAMSIZ];
+
+	if (text && !closing_whole(text))
+		return false;
+	closing->unread = false;
+	closing->error = 0;
+	closing->file = text != NULL;
+	while (text && closing_next_name(&text, name))
+		closing_get(closing, name)->in_file = true;
+	return true;
 }
 
 void zevpn_closing_want(struct zevpn_closing *closing, const char *const *names, unsigned int count)
@@ -210,6 +243,8 @@ enum zevpn_closing_todo zevpn_closing_next(const struct zevpn_closing *closing)
 {
 	const struct zevpn_closing_port *port;
 
+	if (closing->unread)
+		return ZEVPN_CLOSING_READ;
 	if (!darr_len(closing->ports) || zevpn_closing_over(closing))
 		return closing->file ? ZEVPN_CLOSING_DELETE : ZEVPN_CLOSING_NOTHING;
 	if (closing->too_many)
@@ -225,7 +260,7 @@ void zevpn_closing_done(struct zevpn_closing *closing, enum zevpn_closing_todo w
 	struct zevpn_closing_port *port;
 
 	closing->error = error;
-	if (error || what == ZEVPN_CLOSING_NOTHING)
+	if (error || what == ZEVPN_CLOSING_NOTHING || what == ZEVPN_CLOSING_READ)
 		return;
 	closing->file = what == ZEVPN_CLOSING_WRITE;
 	closing->too_many = false;
@@ -286,7 +321,7 @@ char *zevpn_closing_text(const struct zevpn_closing *closing)
 	const struct zevpn_closing_port *port;
 	char *text = NULL;
 
-	darr_in_strcat(text, "# zebra: closes the ports of single-active Ethernet segments\n");
+	darr_in_strcat(text, CLOSING_HEAD);
 	darr_foreach_p (closing->ports, port) {
 		darr_in_strcatf(text, CLOSING_PORT "%s\n", port->name);
 		darr_in_strcatf(text, "qdisc add dev %s clsact\n", port->name);
@@ -297,6 +332,7 @@ char *zevpn_closing_text(const struct zevpn_closing *closing)
 		for (unsigned int i = 0; i < array_size(hooks); i++)
 			closing_del(&text, port->name, hooks[i]);
 	}
+	darr_in_strcat(text, CLOSING_TAIL);
 	return text;
 }
 
