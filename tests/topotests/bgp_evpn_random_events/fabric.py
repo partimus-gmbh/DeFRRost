@@ -182,7 +182,13 @@ class Leaf:
                 }
             }
         if name == "green":
-            unicast["vpn-leaking"] = {"evpn-route-next-hop": "direct"}
+            # A leaf passes red's routes on in green while its own copy is the
+            # best. The copy of leaf1 or leaf2 would lose against the route the
+            # other one makes: then either of them may be the one that does it.
+            unicast["vpn-leaking"] = {
+                "evpn-route-next-hop": "direct",
+                "import-route-map": "OWN_COPY",
+            }
             if self.cfg["tenant"]["red"]:
                 unicast["vpn-leaking"]["import-from-instance"] = [{"instance": "red"}]
         entry = {
