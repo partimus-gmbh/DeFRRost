@@ -7,6 +7,7 @@
 #define _QUAGGA_BGP_EVPN_H
 
 #include "vxlan.h"
+#include "zapi_evpn.h"
 #include "bgpd.h"
 #include "bgp_attr.h"
 #include "bgp_attr_evpn.h"
@@ -299,10 +300,9 @@ extern int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *
 				    struct ipaddr *ip, uint8_t flags, uint8_t arp_nd, uint32_t seq,
 				    esi_t *esi);
 extern int bgp_evpn_local_l3vni_add(vni_t vni, vrf_id_t vrf_id,
-				    struct ethaddr *rmac,
-				    struct ethaddr *vrr_rmac,
+				    const struct zapi_evpn_l3_said *said,
 				    struct ipaddr *originator_ip, int filter,
-				    ifindex_t svi_ifindex, bool is_anycast_mac);
+				    ifindex_t svi_ifindex);
 /*
  * l3vni deleted from the instance at hand, whatever its VRF id leads to.
  * For an instance with an IP-VRF the IP-VRF's binding is the one writer of
@@ -355,6 +355,8 @@ extern enum zclient_send_status evpn_zebra_uninstall(struct bgp *bgp, struct evp
 extern void bgp_zebra_evpn_pop_items_from_announce_fifo(struct evpn_bd *vpn);
 extern void bgp_evpn_fill_rmac_nh_to_attr(struct bgp *bgp_vrf, struct attr *attr,
 					  struct prefix_evpn *evp, struct ipaddr *vtep_ip);
+/* The router MAC beside the address that nodes can share, zero without a published L3VNI */
+extern struct ethaddr bgp_evpn_vrf_rmac(const struct bgp *bgp_vrf);
 extern bool bgp_evpn_derive_pip(struct bgp *bgp_vrf);
 /*
  * Why the configured primary IP of the tenant bgp_vrf is not applied, as a
@@ -364,6 +366,12 @@ extern bool bgp_evpn_derive_pip(struct bgp *bgp_vrf);
  */
 #define BGP_EVPN_PIP_REASON_LEN (INET6_ADDRSTRLEN + 64)
 extern const char *bgp_evpn_pip_ip_not_applied(const struct bgp *bgp_vrf, char *buf, size_t size);
+/*
+ * Why the routes of the tenant bgp_vrf that are this node's alone, beside the
+ * tunnel source vtep_ip, have the address and the MAC that nodes can share and
+ * not the primary pair, as a text. NULL: they have the primary one.
+ */
+extern const char *bgp_evpn_primary_not_used(struct bgp *bgp_vrf, const struct ipaddr *vtep_ip);
 extern void bgp_evpn_handle_pip_ip_change(struct interface *ifp);
 extern void bgp_evpn_self_mac_changed(const struct ethaddr *mac);
 #endif /* _QUAGGA_BGP_EVPN_H */

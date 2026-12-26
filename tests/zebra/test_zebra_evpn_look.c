@@ -384,8 +384,8 @@ static void place_text(char *text, size_t len, vni_t vni, const struct zevpn_pla
 		   vni, p->word, p->vxlan.ifindex, p->vxlan.incarnation, p->bridge.ifindex,
 		   p->bridge.incarnation, p->filters ? " filters" : "", p->stay, p->vlan,
 		   p->svi.ifindex, p->svi.incarnation, p->svi_up ? " up" : "", p->macvlan,
-		   told->there, told->content.vrf_id, told->content.svi, &told->content.svi_mac,
-		   &told->content.anycast_mac, pair->held, &pair->source, &pair->group);
+		   told->there, told->content.vrf_id, told->content.svi, &told->content.l3.own,
+		   &told->content.l3.shared, pair->held, &pair->source, &pair->group);
 }
 
 /* Where each instance stands, and what bgpd has of it */

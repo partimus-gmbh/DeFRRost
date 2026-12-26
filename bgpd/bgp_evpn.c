@@ -838,6 +838,7 @@ static void bgp_evpn_get_rmac_nexthop(struct evpn_bd *vpn, const struct prefix_e
 				      struct attr *attr, uint8_t flags)
 {
 	struct bgp *bgp_vrf = vpn->bgp_vrf;
+	struct ethaddr rmac;
 
 	bgp_attr_set_rmac(attr, &(struct ethaddr){ 0 });
 	/* an IP-VRF without its L3VNI gives a route none of its attributes */
@@ -854,14 +855,15 @@ static void bgp_evpn_get_rmac_nexthop(struct evpn_bd *vpn, const struct prefix_e
 	 * Otherwise, for all host MAC-IP route's
 	 * copy anycast RMAC.
 	 */
-	if (CHECK_FLAG(flags, BGP_EVPN_MACIP_TYPE_SVI_IP) && bgp_vrf->evpn_info->advertise_pip &&
-	    bgp_vrf->evpn_info->is_anycast_mac &&
-	    bgp_evpn_pip_ip_usable(bgp_vrf, &vpn->originator_ip)) {
+	if (CHECK_FLAG(flags, BGP_EVPN_MACIP_TYPE_SVI_IP) &&
+	    !bgp_evpn_primary_not_used(bgp_vrf, &vpn->originator_ip)) {
 		/* copy sys rmac and the system IP of the VTEP-IP family */
 		bgp_attr_set_rmac(attr, &bgp_vrf->evpn_info->pip_rmac);
 		bgp_evpn_vtep_ip_to_attr_nh(&bgp_vrf->evpn_info->pip_ip, attr);
-	} else
-		bgp_attr_set_rmac(attr, &bgp_vrf->rmac);
+	} else {
+		rmac = bgp_evpn_vrf_rmac(bgp_vrf);
+		bgp_attr_set_rmac(attr, &rmac);
+	}
 }
 
 /*
@@ -4127,6 +4129,7 @@ static void evpn_vrf_import_facts_get(const struct bgp *bgp_vrf, const struct pr
 				      struct bgp_path_info *pi, struct evpn_vrf_import_facts *facts)
 {
 	const struct bgp *bgp_evpn = bgp_get_evpn();
+	const struct ethaddr own = bgp_evpn_vrf_rmac(bgp_vrf);
 	uint8_t label;
 
 	memset(facts, 0, sizeof(*facts));
@@ -4137,7 +4140,7 @@ static void evpn_vrf_import_facts_get(const struct bgp *bgp_vrf, const struct pr
 	facts->local_segment = bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(pi->attr));
 	facts->vpn_route = bgp_evpn_type5_route_is_vpn(evp, pi);
 	if (bgp_attr_rmac(pi->attr, &facts->rmac))
-		facts->own_rmac = !memcmp(&bgp_vrf->rmac, &facts->rmac, ETH_ALEN) ||
+		facts->own_rmac = !memcmp(&own, &facts->rmac, ETH_ALEN) ||
 				  bgp_mac_exist(&facts->rmac);
 	bgp_attr_evpn_encaps(pi->attr, &facts->encap_named, &facts->encap_vxlan);
 	label = facts->macip ? 1 : 0;
@@ -8265,10 +8268,10 @@ static void bgp_evpn_pip_ip_not_applied_log(struct bgp *bgp_vrf)
  * the VRF the EVPN instance runs in for an IPv6 tunnel source, the EVPN instance router-id for an IPv4
  * one. The system MAC is the static one where the advertisement is on and
  * the static IP applies or none is configured (a static MAC alone is the
- * classic "advertise-pip ip 0.0.0.0 mac M"), else the SVI MAC zebra gave,
- * else the anycast MAC: a static IP that is not applied takes its MAC
- * with it, a receiving VTEP never sees the configured MAC beside the
- * derived IP.
+ * classic "advertise-pip ip 0.0.0.0 mac M"), else this node's own one as
+ * zebra said it: a static IP that is not applied takes its MAC with it, a
+ * receiving VTEP never sees the configured MAC beside the derived IP.
+ * Whether a route has the pair is bgp_evpn_primary_not_used()'s.
  *
  * Every change of what the pair is made of derives it here: the
  * configuration, the L3VNI's add and delete, the router-id and the
@@ -8308,10 +8311,8 @@ bool bgp_evpn_derive_pip(struct bgp *bgp_vrf)
 
 	if (info->advertise_pip && static_applies && !is_zero_mac(&info->pip_rmac_static))
 		pip_rmac = info->pip_rmac_static;
-	else if (!is_zero_mac(&info->pip_rmac_zebra))
-		pip_rmac = info->pip_rmac_zebra;
 	else
-		pip_rmac = bgp_vrf->rmac;
+		pip_rmac = info->said.own;
 
 	changed = !ipaddr_is_same(&info->pip_ip, &pip_ip) ||
 		  memcmp(&info->pip_rmac, &pip_rmac, ETH_ALEN) != 0;
@@ -8349,7 +8350,7 @@ void bgp_evpn_handle_pip_ip_change(struct interface *ifp)
 		/* nothing advertises the system IP unless PIP is in use, the
 		 * CLI derives it again when the feature is turned on
 		 */
-		if (!bgp_vrf->evpn_info->advertise_pip || !bgp_vrf->evpn_info->is_anycast_mac)
+		if (!bgp_vrf->evpn_info->advertise_pip || !bgp_vrf->evpn_info->said.has_shared)
 			continue;
 
 		if (!bgp_evpn_derive_pip(bgp_vrf))
@@ -8363,9 +8364,8 @@ void bgp_evpn_handle_pip_ip_change(struct interface *ifp)
 	}
 }
 
-int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_rmac,
-			     struct ethaddr *vrr_rmac, struct ipaddr *originator_ip, int filter,
-			     ifindex_t svi_ifindex, bool is_anycast_mac)
+int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, const struct zapi_evpn_l3_said *said,
+			     struct ipaddr *originator_ip, int filter, ifindex_t svi_ifindex)
 {
 	struct bgp *bgp_vrf = NULL;  /* bgp VRF instance */
 	struct bgp *bgp_evpn = NULL; /* EVPN bgp instance */
@@ -8434,22 +8434,17 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	/* associate the vrf with l3vni and related parameters */
 	bgp_vrf->l3vni = l3vni;
 	bgp_vrf->l3vni_svi_ifindex = svi_ifindex;
-	bgp_vrf->evpn_info->is_anycast_mac = is_anycast_mac;
-
-	/* copy anycast MAC from VRR MAC */
-	memcpy(&bgp_vrf->rmac, vrr_rmac, ETH_ALEN);
-	/* copy sys RMAC from SVI MAC */
-	memcpy(&bgp_vrf->evpn_info->pip_rmac_zebra, svi_rmac, ETH_ALEN);
+	bgp_vrf->evpn_info->said = *said;
 	/* the system IP and MAC follow the tunnel source and the MACs */
 	bgp_evpn_derive_pip(bgp_vrf);
 
 	if (bgp_debug_zebra(NULL))
-		zlog_debug("VRF %s vni %u pip %s IP %pIA RMAC %pEA sys RMAC %pEA static RMAC %pEA is_anycast_mac %s",
+		zlog_debug("VRF %s vni %u pip %s IP %pIA RMAC %pEA sys RMAC %pEA static RMAC %pEA shared MAC %s",
 			   vrf_id_to_name(bgp_vrf->vrf_id), bgp_vrf->l3vni,
 			   bgp_vrf->evpn_info->advertise_pip ? "enable" : "disable",
-			   &bgp_vrf->evpn_info->pip_ip, &bgp_vrf->rmac,
+			   &bgp_vrf->evpn_info->pip_ip, zapi_evpn_l3_said_rmac(said),
 			   &bgp_vrf->evpn_info->pip_rmac, &bgp_vrf->evpn_info->pip_rmac_static,
-			   is_anycast_mac ? "Enable" : "Disable");
+			   said->has_shared ? "yes" : "no");
 
 	/* set the right filter - are we using l3vni only for prefix routes?
 	 * The message also comes for a running L3VNI whose filter changed.
@@ -8565,10 +8560,8 @@ int bgp_evpn_local_l3vni_del_bgp(struct bgp *bgp_vrf, vni_t l3vni)
 	/* a next hop that a copy still has ends in zebra too */
 	bgp_evpn_nh_l3vni_changed(bgp_vrf);
 
-	/* remove the Rmac from the BGP vrf, and what zebra said of its SVI */
-	memset(&bgp_vrf->rmac, 0, sizeof(struct ethaddr));
-	memset(&bgp_vrf->evpn_info->pip_rmac_zebra, 0, ETH_ALEN);
-	bgp_vrf->evpn_info->is_anycast_mac = false;
+	/* what zebra said of it ends too */
+	memset(&bgp_vrf->evpn_info->said, 0, sizeof(bgp_vrf->evpn_info->said));
 	/* the pair without the L3VNI: a mismatch it had is over */
 	bgp_evpn_derive_pip(bgp_vrf);
 
@@ -9364,6 +9357,25 @@ static bool bgp_evpn_pip_ip_usable(struct bgp *bgp_vrf, const struct ipaddr *vte
 	return !ipaddr_is_zero(pip_ip);
 }
 
+struct ethaddr bgp_evpn_vrf_rmac(const struct bgp *bgp_vrf)
+{
+	return bgp_vrf->evpn_info ? *zapi_evpn_l3_said_rmac(&bgp_vrf->evpn_info->said)
+				  : (struct ethaddr){};
+}
+
+const char *bgp_evpn_primary_not_used(struct bgp *bgp_vrf, const struct ipaddr *vtep_ip)
+{
+	const struct bgp_evpn_info *info = bgp_vrf->evpn_info;
+
+	if (!info->advertise_pip)
+		return "not advertised";
+	if (!info->said.has_shared)
+		return "no MAC-VLAN on the SVI";
+	if (!bgp_evpn_pip_ip_usable(bgp_vrf, vtep_ip))
+		return "no address of the tunnel source's family";
+	return NULL;
+}
+
 /*
  * From tenant vrf instance's L3VNI source VTEP_IP fill V4 or V6
  * version of attr's nexthop field from PIP.
@@ -9371,33 +9383,25 @@ static bool bgp_evpn_pip_ip_usable(struct bgp *bgp_vrf, const struct ipaddr *vte
 void bgp_evpn_fill_rmac_nh_to_attr(struct bgp *bgp_vrf, struct attr *attr, struct prefix_evpn *evp,
 				   struct ipaddr *vtep_ip)
 {
-	bool use_pip;
+	const char *not_used;
+	struct ethaddr rmac;
 
 	if (!bgp_vrf || !attr)
 		return;
 
-	use_pip = bgp_vrf->evpn_info->advertise_pip && bgp_vrf->evpn_info->is_anycast_mac;
-
-	/* The system IP is derived from the L3VNI tunnel source, it is not
-	 * available before zebra has announced the L3VNI. Both the RMAC and
-	 * the nexthop have to fall back to the anycast values then, remote
-	 * VTEPs use the pair to encapsulate towards this VTEP.
+	/*
+	 * The address and the MAC change as one: a remote VTEP encapsulates
+	 * towards this one with the pair.
 	 */
-	if (use_pip && !bgp_evpn_pip_ip_usable(bgp_vrf, &bgp_vrf->originator_ip)) {
-		if (bgp_debug_zebra(NULL))
-			zlog_debug("VRF %s evp %pFX advertise-pip primary ip %pIA does not match VTEP-IP %pIA, using the anycast IP",
-				   vrf_id_to_name(bgp_vrf->vrf_id), evp,
-				   &bgp_vrf->evpn_info->pip_ip, &bgp_vrf->originator_ip);
-		use_pip = false;
-	}
+	not_used = bgp_evpn_primary_not_used(bgp_vrf, &bgp_vrf->originator_ip);
+	if (not_used && bgp_debug_zebra(NULL))
+		zlog_debug("VRF %s evp %pFX has not the primary ip %pIA beside VTEP-IP %pIA: %s",
+			   vrf_id_to_name(bgp_vrf->vrf_id), evp, &bgp_vrf->evpn_info->pip_ip,
+			   &bgp_vrf->originator_ip, not_used);
 
-	/* Advertise Primary IP (PIP) is enabled, send individual
-	 * IP (default instance router-id) as nexthop.
-	 * PIP is disabled or vrr interface is not present
-	 * use anycast-IP as nexthop and anycast RMAC.
-	 */
-	if (!use_pip) {
-		bgp_attr_set_rmac(attr, &bgp_vrf->rmac);
+	if (not_used) {
+		rmac = bgp_evpn_vrf_rmac(bgp_vrf);
+		bgp_attr_set_rmac(attr, &rmac);
 		if (IS_IPADDR_V4(&bgp_vrf->originator_ip)) {
 			attr->nexthop = bgp_vrf->originator_ip.ipaddr_v4;
 			attr->mp_nexthop_global_in = bgp_vrf->originator_ip.ipaddr_v4;

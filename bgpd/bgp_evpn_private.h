@@ -8,9 +8,11 @@
 
 #include "vxlan.h"
 #include "zebra.h"
+#include "zapi_evpn.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_es_word.h"
 #include "bgpd/bgp_evpn_immutable.h"
 #include "bgpd/bgp_evpn_import.h"
@@ -587,8 +589,8 @@ struct bgp_evpn_info {
 	/* PIP MAC (sys MAC) */
 	struct ethaddr pip_rmac;
 	struct ethaddr pip_rmac_static;
-	struct ethaddr pip_rmac_zebra;
-	bool is_anycast_mac;
+	/* zebra's last L3VNI_ADD that is published, zero: none is */
+	struct zapi_evpn_l3_said said;
 };
 
 static inline int is_vrf_rd_configured(struct bgp *bgp_vrf)
@@ -622,7 +624,7 @@ static inline void evpn_bd_get_rmac(struct evpn_bd *vpn, struct ethaddr *rmac)
 	memset(rmac, 0, sizeof(struct ethaddr));
 	if (!vpn->bgp_vrf)
 		return;
-	memcpy(rmac, &vpn->bgp_vrf->rmac, sizeof(struct ethaddr));
+	*rmac = bgp_evpn_vrf_rmac(vpn->bgp_vrf);
 }
 
 static inline struct bgp_evpn_effective_fq_rt_slu_head *

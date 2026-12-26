@@ -1918,27 +1918,15 @@ static struct zevpn_content zl3vni_content(const struct zebra_l3vni *zl3vni)
 	struct zevpn_content content = {
 		.vrf_id = zl3vni->vrf_id,
 		.svi = held->place.svi.ifindex,
-		.svi_mac = held->svi_mac,
-		/* without a MAC-VLAN the SVI's MAC is the anycast one too */
-		.anycast_mac = held->svi_mac,
-		.is_anycast = !!macvlan,
-		.source = zl3vni->pair.source,
+		.l3 = {
+			.source = zl3vni->pair.source,
+			.own = held->svi_mac,
+			.has_shared = !!macvlan,
+		},
 	};
 
 	if (macvlan)
-		memcpy(&content.anycast_mac, macvlan->hw_addr, ETH_ALEN);
-	/* Without an explicit local address on the VXLAN interface, the kernel
-	 * selects the source address and defaults to IPv4 (AF_INET). Send an
-	 * unspecified IPv4 address to BGP in that case.
-	 *
-	 * IPv6 VTEPs with an implicit local address ("local ::") are not
-	 * supported: the kernel does not report this address over netlink, so
-	 * the VTEP is wrongly considered as IPv4.
-	 */
-	if (IS_IPADDR_NONE(&content.source)) {
-		SET_IPADDR_V4(&content.source);
-		content.source.ipaddr_v4.s_addr = INADDR_ANY;
-	}
+		memcpy(&content.l3.shared, macvlan->hw_addr, ETH_ALEN);
 	return content;
 }
 
@@ -1956,22 +1944,17 @@ static void zl3vni_send_add_to_client(const struct zebra_l3vni *zl3vni,
 	 */
 	zclient_create_header(s, ZEBRA_L3VNI_ADD, content->vrf_id);
 	zl3vni_name_put(s, zl3vni);
-	stream_put(s, &content->svi_mac, sizeof(struct ethaddr));
-	stream_put_ipaddr(s, &content->source);
-	/* the reserved field of the body, zero (lib/zclient.h) */
-	stream_putl(s, 0);
+	zapi_evpn_l3_said_encode(s, &content->l3);
 	stream_putl(s, content->svi);
-	stream_put(s, &content->anycast_mac, sizeof(struct ethaddr));
-	stream_putl(s, content->is_anycast);
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Send L3VNI ADD %u VRF %s RMAC %pEA VRR %pEA local-ip %pIA to %s",
-			   zl3vni->vni, vrf_id_to_name(content->vrf_id), &content->svi_mac,
-			   &content->anycast_mac, &content->source,
-			   zebra_route_string(client->proto));
+		zlog_debug("Send L3VNI ADD %u VRF %s own MAC %pEA shared MAC %pEA%s local-ip %pIA to %s",
+			   zl3vni->vni, vrf_id_to_name(content->vrf_id), &content->l3.own,
+			   &content->l3.shared, content->l3.has_shared ? "" : " (none)",
+			   &content->l3.source, zebra_route_string(client->proto));
 	frrtrace(3, frr_zebra, send_l3vni_oper_to_client, content->vrf_id, zl3vni->vni, 0);
 
 	client->l3vniadd_cnt++;

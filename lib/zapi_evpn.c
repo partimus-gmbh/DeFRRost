@@ -323,6 +323,66 @@ void zapi_nht_place_show(struct vty *vty, struct json_object *json,
 	json_object_object_add(json, "place", json_place);
 }
 
+/* The address of a VXLAN device, which can have none: stream_put_ipaddr() has no such value */
+static void source_encode(struct stream *s, const struct ipaddr *source)
+{
+	if (IS_IPADDR_NONE(source))
+		stream_putw(s, IPADDR_NONE);
+	else
+		stream_put_ipaddr(s, source);
+}
+
+static bool source_decode(struct stream *s, struct ipaddr *source)
+{
+	uint16_t type;
+
+	memset(source, 0, sizeof(*source));
+	if (!stream_getw2(s, &type))
+		return false;
+	source->ipa_type = type;
+	switch (type) {
+	case IPADDR_NONE:
+		return true;
+	case IPADDR_V4:
+		return stream_get2(&source->ipaddr_v4, s, IPV4_MAX_BYTELEN);
+	case IPADDR_V6:
+		return stream_get2(&source->ipaddr_v6, s, IPV6_MAX_BYTELEN);
+	default:
+		return false;
+	}
+}
+
+bool zapi_evpn_l3_said_same(const struct zapi_evpn_l3_said *a, const struct zapi_evpn_l3_said *b)
+{
+	return ipaddr_is_same(&a->source, &b->source) && !memcmp(&a->own, &b->own, ETH_ALEN) &&
+	       a->has_shared == b->has_shared &&
+	       (!a->has_shared || !memcmp(&a->shared, &b->shared, ETH_ALEN));
+}
+
+void zapi_evpn_l3_said_encode(struct stream *s, const struct zapi_evpn_l3_said *said)
+{
+	source_encode(s, &said->source);
+	stream_put(s, &said->own, ETH_ALEN);
+	stream_putc(s, said->has_shared);
+	if (said->has_shared)
+		stream_put(s, &said->shared, ETH_ALEN);
+}
+
+bool zapi_evpn_l3_said_decode(struct stream *s, struct zapi_evpn_l3_said *said)
+{
+	struct zapi_evpn_l3_said read = {};
+	uint8_t shared;
+
+	memset(said, 0, sizeof(*said));
+	if (!source_decode(s, &read.source) || !stream_get2(&read.own, s, ETH_ALEN) ||
+	    !stream_getc2(s, &shared) || shared > 1 ||
+	    (shared && !stream_get2(&read.shared, s, ETH_ALEN)))
+		return false;
+	read.has_shared = shared;
+	*said = read;
+	return true;
+}
+
 const char *zapi_evpn_name_str(const struct zapi_evpn_name *name, char *buf, size_t size)
 {
 	if (name->kind == ZAPI_EVPN_L3)

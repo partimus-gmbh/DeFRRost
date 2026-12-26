@@ -4033,28 +4033,19 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 static int bgp_zebra_process_local_l3vni(ZAPI_CALLBACK_ARGS)
 {
 	struct zapi_evpn_name name;
-	struct ethaddr svi_rmac, vrr_rmac = {.octet = {0} };
-	struct ipaddr originator_ip;
+	struct zapi_evpn_l3_said said = {};
 	struct stream *s;
 	ifindex_t svi_ifindex = 0;
-	bool is_anycast_mac = false;
 
-	memset(&svi_rmac, 0, sizeof(svi_rmac));
-	memset(&originator_ip, 0, sizeof(originator_ip));
 	s = zclient->ibuf;
 	if (!bgp_zebra_evpn_name_read(s, ZAPI_EVPN_L3, "L3VNI", &name))
 		return -1;
 	if (cmd == ZEBRA_L3VNI_ADD) {
-		stream_get(&svi_rmac, s, sizeof(struct ethaddr));
-		if (!stream_get_ipaddr(s, &originator_ip)) {
-			zlog_err("Unable to read originator ip address from stream");
-			return 0;
+		if (!zapi_evpn_l3_said_decode(s, &said)) {
+			zlog_err("L3VNI ADD of %u: its body is none", name.wire.vni);
+			return -1;
 		}
-		/* the reserved field (lib/zclient.h) */
-		stream_forward_getp(s, sizeof(uint32_t));
 		svi_ifindex = stream_getl(s);
-		stream_get(&vrr_rmac, s, sizeof(struct ethaddr));
-		is_anycast_mac = stream_getl(s);
 	}
 
 	/*
@@ -4063,8 +4054,7 @@ static int bgp_zebra_process_local_l3vni(ZAPI_CALLBACK_ARGS)
 	 * it, or drops it (bgp_model_evpn.h).
 	 */
 	if (cmd == ZEBRA_L3VNI_ADD)
-		return bgp_model_evpn_l3vni_add(&name, vrf_id, &svi_rmac, &vrr_rmac,
-						&originator_ip, svi_ifindex, is_anycast_mac);
+		return bgp_model_evpn_l3vni_add(&name, vrf_id, &said, svi_ifindex);
 	return bgp_model_evpn_l3vni_del(&name, vrf_id);
 }
 

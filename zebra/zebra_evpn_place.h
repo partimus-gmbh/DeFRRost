@@ -23,6 +23,7 @@
 #include "lib/prefix.h"
 #include "lib/vlan.h"
 #include "lib/vrf.h"
+#include "lib/zapi_evpn.h"
 
 #include "zebra/zebra_evpn_device.h"
 #include "zebra/zebra_evpn_inst.h"
@@ -227,11 +228,11 @@ extern bool zevpn_endpoint_has_source(const struct zevpn_inst_endpoint *endpoint
 struct zevpn_content {
 	vrf_id_t vrf_id;
 	ifindex_t svi;
-	struct ethaddr svi_mac;
-	struct ethaddr anycast_mac;
-	bool is_anycast;
+	/* VNI_ADD */
 	struct ipaddr source;
 	struct in_addr group;
+	/* L3VNI_ADD */
+	struct zapi_evpn_l3_said l3;
 };
 
 /* The last VNI_ADD or L3VNI_ADD, and the session of bgpd that got it */

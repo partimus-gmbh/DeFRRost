@@ -242,13 +242,14 @@ static bool bd100_rd_of(struct bgp *base, const char *address)
 /* zebra's messages: the L3VNI of RED and bd100's VNI, in the instance base. */
 static void l3vni_add_as(vni_t vni)
 {
-	struct ethaddr svi_rmac = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
 	struct ethaddr vrr_rmac = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
 	struct ipaddr addr;
 
 	tunnel_address(&addr);
-	bgp_model_evpn_l3vni_add(l3_name("RED", vni), RED_ID, &svi_rmac, &vrr_rmac, &addr, 1000,
-				 false);
+	bgp_model_evpn_l3vni_add(l3_name("RED", vni), RED_ID,
+				 &(const struct zapi_evpn_l3_said){ .source = addr,
+								    .own = vrr_rmac },
+				 1000);
 }
 
 static void l3vni_add(void)

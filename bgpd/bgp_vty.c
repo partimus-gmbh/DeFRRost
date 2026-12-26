@@ -1959,6 +1959,7 @@ static void print_bgp_vrfs_route_targets(struct vty *vty, struct bgp *bgp, json_
 static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, const struct bgp_gr_open_tables *open,
 			   json_object *json, const char *type)
 {
+	const struct ethaddr rmac = bgp_evpn_vrf_rmac(bgp);
 	int peers_cfg, peers_estb;
 	afi_t afi;
 	safi_t safi = SAFI_UNICAST;
@@ -1976,7 +1977,7 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, const struct bgp_gr
 		json_object_int_add(json, "numConfiguredPeers", peers_cfg);
 		json_object_int_add(json, "numEstablishedPeers", peers_estb);
 		json_object_int_add(json, "l3vni", bgp->l3vni);
-		json_object_string_addf(json, "rmac", "%pEA", &bgp->rmac);
+		json_object_string_addf(json, "rmac", "%pEA", &rmac);
 		json_object_string_add(json, "interface",
 				       ifindex2ifname(bgp->l3vni_svi_ifindex, bgp->vrf_id));
 
@@ -2211,6 +2212,7 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp,
 				       const struct bgp_gr_open_tables *open, json_object *json,
 				       const char *name, const char *type, bool use_vrf)
 {
+	const struct ethaddr rmac = bgp_evpn_vrf_rmac(bgp);
 	int peers_cfg, peers_estb;
 	afi_t afi;
 	safi_t safi = SAFI_UNICAST;
@@ -2234,8 +2236,7 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp,
 			if (bgp->l3vni) {
 				vty_out(vty, "L3VNI %u, L3VNI-SVI %s, Router MAC %pEA\n",
 					bgp->l3vni,
-					ifindex2ifname(bgp->l3vni_svi_ifindex, bgp->vrf_id),
-					&bgp->rmac);
+					ifindex2ifname(bgp->l3vni_svi_ifindex, bgp->vrf_id), &rmac);
 			}
 			if (CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART)) {
 				struct graceful_restart_info *gr_info;
@@ -2354,7 +2355,7 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp,
 			vty_out(vty, "%4s  %-5d  %-16pI4  %-9u  %-10u  %-37s\n", type,
 				bgp->vrf_id == VRF_UNKNOWN ? -1 : (int)bgp->vrf_id,
 				&bgp->router_id, peers_cfg, peers_estb, name);
-			vty_out(vty, "%11s  %-16u  %-21pEA  %-20s\n", " ", bgp->l3vni, &bgp->rmac,
+			vty_out(vty, "%11s  %-16u  %-21pEA  %-20s\n", " ", bgp->l3vni, &rmac,
 				ifindex2ifname(bgp->l3vni_svi_ifindex, bgp->vrf_id));
 		}
 	}

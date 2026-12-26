@@ -521,9 +521,13 @@ static void every_word(void)
 static const struct zevpn_content content = {
 	.vrf_id = 10,
 	.svi = 31,
-	.svi_mac = { { 2, 0, 0, 0, 0, 1 } },
-	.anycast_mac = { { 2, 0, 0, 0, 0, 1 } },
 	.source = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = 1 },
+	.l3 = {
+		.source = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = 1 },
+		.own = { { 2, 0, 0, 0, 0, 1 } },
+		.has_shared = true,
+		.shared = { { 2, 0, 0, 0, 0, 2 } },
+	},
 };
 
 static struct zevpn_content other_content(unsigned int field)
@@ -535,13 +539,13 @@ static struct zevpn_content other_content(unsigned int field)
 		other.svi++;
 		break;
 	case 2:
-		other.svi_mac.octet[5]++;
+		other.l3.own.octet[5]++;
 		break;
 	case 3:
-		other.anycast_mac.octet[5]++;
+		other.l3.shared.octet[5]++;
 		break;
 	case 4:
-		other.is_anycast = true;
+		other.l3.has_shared = false;
 		break;
 	case 5:
 		other.source.ipaddr_v4.s_addr++;
@@ -551,6 +555,9 @@ static struct zevpn_content other_content(unsigned int field)
 		break;
 	case 7:
 		other.vrf_id++;
+		break;
+	case 8:
+		other.l3.source = (struct ipaddr){};
 		break;
 	}
 	return other;
@@ -567,6 +574,7 @@ static void every_tell(void)
 		"told: another source",
 		"told: another group",
 		"told: another VRF ends what was told first",
+		"told: no source any more",
 	};
 	const enum zevpn_inst_kind l2 = ZEVPN_INST_L2, l3 = ZEVPN_INST_L3;
 	bool first = true, over = true, l2_vrf = true;
@@ -1167,21 +1175,23 @@ static struct zevpn_content content_now(const struct node *n, unsigned int i)
 	struct zevpn_content c = {
 		.vrf_id = n->inst[i].tenant,
 		.svi = p->svi.ifindex,
-		.svi_mac.octet[5] = n->ifs[p->svi.ifindex].mac,
-		.is_anycast = p->macvlan != 0,
-		.source = source_of(n->inst[i].source),
+		.l3.source = source_of(n->inst[i].source),
+		.l3.own.octet[5] = n->ifs[p->svi.ifindex].mac,
+		.l3.has_shared = p->macvlan != 0,
 	};
 
-	c.anycast_mac.octet[5] = n->ifs[p->macvlan ? p->macvlan : p->svi.ifindex].mac;
+	if (p->macvlan)
+		c.l3.shared.octet[5] = n->ifs[p->macvlan].mac;
 	return c;
 }
 
 static bool same_content(const struct zevpn_content *a, const struct zevpn_content *b)
 {
 	return a->vrf_id == b->vrf_id && a->svi == b->svi &&
-	       a->svi_mac.octet[5] == b->svi_mac.octet[5] &&
-	       a->anycast_mac.octet[5] == b->anycast_mac.octet[5] &&
-	       a->is_anycast == b->is_anycast && ipaddr_is_same(&a->source, &b->source);
+	       a->l3.own.octet[5] == b->l3.own.octet[5] &&
+	       a->l3.shared.octet[5] == b->l3.shared.octet[5] &&
+	       a->l3.has_shared == b->l3.has_shared &&
+	       ipaddr_is_same(&a->l3.source, &b->l3.source);
 }
 
 /*
@@ -1308,7 +1318,7 @@ static void tell(struct node *n, unsigned int i, bool up, bool requested)
 		const struct zevpn_told *told = &it->told;
 
 		if (fault == FAULT_FLAG_NOT_COMPARED && told->there)
-			now.is_anycast = told->content.is_anycast;
+			now.l3.has_shared = told->content.l3.has_shared;
 		what = zevpn_place_tell(ZEVPN_INST_L3, told,
 					fault == FAULT_TOLD_OUTLIVES_SESSION ? told->session
 									     : n->session,
@@ -1341,11 +1351,11 @@ static void content_alone(struct zevpn_content *said)
 	memset(said, 0, sizeof(*said));
 	said->vrf_id = from.vrf_id;
 	said->svi = from.svi;
-	said->svi_mac = from.svi_mac;
-	said->anycast_mac = from.anycast_mac;
-	said->is_anycast = from.is_anycast;
-	said->source.ipa_type = from.source.ipa_type;
-	said->source.ipaddr_v4 = from.source.ipaddr_v4;
+	said->l3.own = from.l3.own;
+	said->l3.has_shared = from.l3.has_shared;
+	said->l3.shared = from.l3.shared;
+	said->l3.source.ipa_type = from.l3.source.ipa_type;
+	said->l3.source.ipaddr_v4 = from.l3.source.ipaddr_v4;
 }
 
 /* The states are compared byte by byte: what is between the fields is no part of them */
@@ -1840,7 +1850,7 @@ static void holds(const struct node *n)
 		if (refused(now.place.word) && (it->macs || it->hops || it->counted))
 			breaks("rows on a device that may not be used");
 		if (n->session && it->has && it->endpoint &&
-		    it->content.source.ipaddr_v4.s_addr != wanted[it->endpoint].source)
+		    it->content.l3.source.ipaddr_v4.s_addr != wanted[it->endpoint].source)
 			breaks("bgpd has another address than the endpoint's");
 		if (!same_if(p->vxlan, now.place.vxlan) || !same_if(p->bridge, now.place.bridge) ||
 		    !same_if(p->svi, now.place.svi) || p->vlan != now.place.vlan ||

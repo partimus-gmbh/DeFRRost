@@ -1185,9 +1185,6 @@ struct bgp {
 	 */
 	vni_t l3vni;
 
-	/* router-mac to be used in mac-ip routes for this vrf */
-	struct ethaddr rmac;
-
 	/* originator ip - to be used as NH for type-5 routes */
 	struct ipaddr originator_ip;
 
@@ -3055,7 +3052,7 @@ enum bgp_martian_type {
 	BGP_MARTIAN_IF_IP,  /* bgp->address_hash */
 	BGP_MARTIAN_TUN_IP, /* bgp->tip_hash */
 	BGP_MARTIAN_IF_MAC, /* bgp->self_mac_hash */
-	BGP_MARTIAN_RMAC,   /* bgp->rmac */
+	BGP_MARTIAN_RMAC,   /* bgp_evpn_vrf_rmac() */
 	BGP_MARTIAN_SOO,    /* bgp->evpn_info->macvrf_soo */
 };
 

@@ -113,9 +113,7 @@ extern bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp);
  * the tree, not zebra's filter, decides the L3 attributes of the RT-2.
  */
 extern int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
-				    struct ethaddr *svi_rmac, struct ethaddr *vrr_rmac,
-				    struct ipaddr *originator, ifindex_t svi_ifindex,
-				    bool is_anycast_mac);
+				    const struct zapi_evpn_l3_said *said, ifindex_t svi_ifindex);
 extern int bgp_model_evpn_l3vni_del(const struct zapi_evpn_name *name, vrf_id_t vrf_id);
 
 /*

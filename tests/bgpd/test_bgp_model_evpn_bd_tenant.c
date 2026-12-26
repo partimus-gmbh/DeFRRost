@@ -337,14 +337,15 @@ static void del(vni_t vni)
 static void l3vni_add(const struct tenant *tenant)
 {
 	struct zapi_evpn_name name;
-	struct ethaddr svi_rmac = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
 	struct ethaddr vrr_rmac = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
 	struct ipaddr originator;
 
 	str2ipaddr("10.0.0.1", &originator);
 	zapi_evpn_name_l3(&name, "dc", tenant->name, tenant->l3vni);
-	bgp_model_evpn_l3vni_add(&name, tenant->vrf_id, &svi_rmac, &vrr_rmac, &originator,
-				 SVI(tenant->l3vni), false);
+	bgp_model_evpn_l3vni_add(&name, tenant->vrf_id,
+				 &(const struct zapi_evpn_l3_said){ .source = originator,
+								    .own = vrr_rmac },
+				 SVI(tenant->l3vni));
 }
 
 static void l3vni_del(const struct tenant *tenant)

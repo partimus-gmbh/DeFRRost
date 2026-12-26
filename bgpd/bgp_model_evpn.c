@@ -246,13 +246,10 @@ struct mevpn_ipvrf {
 	struct bgp_evpn_link_bind_state bind;
 	uint64_t incarnation;
 	vrf_id_t vrf_id;
-	struct ethaddr svi_rmac;
-	struct ethaddr vrr_rmac;
-	/* as a bridge domain's vtep and endpoint_follows */
-	struct ipaddr originator;
+	struct zapi_evpn_l3_said said;
+	/* as a bridge domain's */
 	bool endpoint_follows;
 	ifindex_t svi_ifindex;
-	bool is_anycast_mac;
 
 	/* why it is not published */
 	enum mevpn_reason reason;
@@ -1144,10 +1141,9 @@ static bool mevpn_ipvrf_publish(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf
 
 	if (bgp_lookup_by_vrf_id(ip->vrf_id) != at->bgp_vrf)
 		return false;
-	endpoint = bgp_model_evpn_endpoint(&ip->originator, &ip->endpoint_follows);
-	return bgp_evpn_local_l3vni_add(ip->l3vni, ip->vrf_id, &ip->svi_rmac, &ip->vrr_rmac,
-					&endpoint, ip->asymmetric, ip->svi_ifindex,
-					ip->is_anycast_mac) == 0;
+	endpoint = bgp_model_evpn_endpoint(&ip->said.source, &ip->endpoint_follows);
+	return bgp_evpn_local_l3vni_add(ip->l3vni, ip->vrf_id, &ip->said, &endpoint,
+					ip->asymmetric, ip->svi_ifindex) == 0;
 }
 
 /* The debug line of an L3VNI that the echo of the full replay ends. */
@@ -3012,8 +3008,7 @@ bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp)
 }
 
 int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
-			     struct ethaddr *svi_rmac, struct ethaddr *vrr_rmac,
-			     struct ipaddr *originator, ifindex_t svi_ifindex, bool is_anycast_mac)
+			     const struct zapi_evpn_l3_said *said, ifindex_t svi_ifindex)
 {
 	struct mevpn_ipvrf *ip = mevpn.on ? mevpn_ipvrf_of_name(name) : NULL;
 	struct mevpn_ipvrf_at at;
@@ -3025,11 +3020,8 @@ int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
 	at.bgp_vrf = mevpn_ipvrf_instance(ip);
 	mevpn_ipvrf_bind_current(ip, &at);
 	ip->vrf_id = vrf_id;
-	ip->svi_rmac = *svi_rmac;
-	ip->vrr_rmac = *vrr_rmac;
-	ip->originator = *originator;
+	ip->said = *said;
 	ip->svi_ifindex = svi_ifindex;
-	ip->is_anycast_mac = is_anycast_mac;
 	mevpn_ipvrf_reason_set(ip, mevpn_rd_reason(&ip->rd, ip->detail, sizeof(ip->detail)));
 	/*
 	 * Published, or published again with what changed (the Router's MAC,

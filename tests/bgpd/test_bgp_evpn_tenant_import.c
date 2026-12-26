@@ -699,13 +699,14 @@ static vni_t label_of(const struct bgp_path_info *pi)
 static void l3vni_add_on(vni_t l3vni, vrf_id_t vrf_id, ifindex_t svi_ifindex)
 {
 	const char *entry = vrf_id == VRF_DEFAULT ? "default" : vrf_id == RED_ID ? "RED" : "BLUE";
-	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, vrf_id } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, vrf_id } };
 	struct ipaddr originator;
 
 	str2ipaddr("192.0.2.1", &originator);
-	bgp_model_evpn_l3vni_add(l3_name(entry, l3vni), vrf_id, &svi, &vrr, &originator,
-				 svi_ifindex, false);
+	bgp_model_evpn_l3vni_add(l3_name(entry, l3vni), vrf_id,
+				 &(const struct zapi_evpn_l3_said){ .source = originator,
+								    .own = vrr },
+				 svi_ifindex);
 }
 
 static void l3vni_add(vni_t l3vni, vrf_id_t vrf_id)
@@ -1228,7 +1229,6 @@ static void own_mac_cases(void)
 		.gateway = true,
 	};
 	static const struct form *const kinds[] = { &usable[0], &usable[1], &of_gateway };
-	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, RED_ID } };
 	struct ethaddr vrr = peer_rmac;
 	struct ipaddr originator;
 
@@ -1260,8 +1260,10 @@ static void own_mac_cases(void)
 			check(name, !!copy_in(red, &r));
 			drain_all();
 
-			bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID, &svi, &vrr,
-						 &originator, 1000, false);
+			bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID,
+						 &(const struct zapi_evpn_l3_said){
+							 .source = originator, .own = vrr },
+						 1000);
 			snprintfrr(name, sizeof(name), "%s, %s: the tenant takes its router MAC",
 				   kinds[i]->name, family);
 			check(name, !copy_in(red, &r));

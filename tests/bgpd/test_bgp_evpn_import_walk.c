@@ -1120,7 +1120,6 @@ static const struct ethaddr *red_mac(void)
 /* What zebra says of RED's L3VNI, as the record has it now. */
 static void l3vni_message(void)
 {
-	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, RED_ID } };
 	const ifindex_t ifindex = now.other_svi ? OTHER_SVI : SVI;
 	struct ethaddr vrr = *red_mac();
 	struct ipaddr itself;
@@ -1136,13 +1135,20 @@ static void l3vni_message(void)
 	}
 	/* the commit gives RED one L3VNI, another one takes its place without a delete */
 	if (!now.other_l3vni && red->l3vni == OTHER_L3VNI)
-		bgp_evpn_local_l3vni_add(L3VNI, RED_ID, &svi, &vrr, &itself, 0, ifindex, false);
+		bgp_evpn_local_l3vni_add(L3VNI, RED_ID,
+					 &(const struct zapi_evpn_l3_said){ .source = itself,
+									    .own = vrr },
+					 &itself, 0, ifindex);
 	if (!now.other_l3vni || !red->l3vni)
-		bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID, &svi, &vrr, &itself,
-					 ifindex, false);
+		bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID,
+					 &(const struct zapi_evpn_l3_said){ .source = itself,
+									    .own = vrr },
+					 ifindex);
 	if (now.other_l3vni)
-		bgp_evpn_local_l3vni_add(OTHER_L3VNI, RED_ID, &svi, &vrr, &itself, 0, ifindex,
-					 false);
+		bgp_evpn_local_l3vni_add(OTHER_L3VNI, RED_ID,
+					 &(const struct zapi_evpn_l3_said){ .source = itself,
+									    .own = vrr },
+					 &itself, 0, ifindex);
 }
 
 static void l3vni_fact_set(uint8_t *fact, uint8_t to)
@@ -1195,8 +1201,9 @@ static void own_tunnel_set(uint8_t to)
 		return;
 	now.own_tunnel = to;
 	str2ipaddr(to ? NEIGHBOR : ITSELF, &address);
-	bgp_model_evpn_l3vni_add(l3_name("BLUE", BLUE_L3VNI), BLUE_ID, &mac, &mac, &address,
-				 SVI + 10, false);
+	bgp_model_evpn_l3vni_add(l3_name("BLUE", BLUE_L3VNI), BLUE_ID,
+				 &(const struct zapi_evpn_l3_said){ .source = address, .own = mac },
+				 SVI + 10);
 	if (!to)
 		return;
 	now.there[FIRST] = now.there[FIRST_AD] = false;

@@ -602,6 +602,61 @@ static void test_place(void)
 	result("place of an address: no such kind, the name of an L3VNI", refused);
 }
 
+/* What an L3VNI has: each address of the device, with and without a shared MAC */
+static void test_l3_said(void)
+{
+	static const struct ipaddr sources[] = {
+		{ .ipa_type = IPADDR_NONE },
+		{ .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = 0x01020304 },
+		{ .ipa_type = IPADDR_V6, .ipaddr_v6.s6_addr = { 0xfd, 1, [15] = 7 } },
+	};
+	struct zapi_evpn_l3_said said[array_size(sources) * 4], back;
+	bool whole = true, same = true, refused = true, fits = true;
+	const struct ethaddr *rmac;
+	struct stream *s;
+	size_t end;
+
+	for (size_t k = 0; k < array_size(said); k++) {
+		said[k] = (struct zapi_evpn_l3_said){
+			.source = sources[k / 4],
+			.own = { { 2, 0, 0, 0, 0, 1 + (k & 1) } },
+			.has_shared = k & 2,
+		};
+		if (k & 2)
+			said[k].shared = (struct ethaddr){ { 2, 0, 0, 0, 1, 1 } };
+	}
+	for (size_t k = 0; k < array_size(said); k++) {
+		s = stream_new(64);
+		zapi_evpn_l3_said_encode(s, &said[k]);
+		end = stream_get_endp(s);
+		fits &= end <= ZAPI_EVPN_L3_SAID_MAX;
+		for (size_t cut = 0; cut <= end; cut++) {
+			stream_set_getp(s, 0);
+			stream_set_endp(s, cut);
+			whole &= zapi_evpn_l3_said_decode(s, &back) == (cut == end);
+		}
+		whole &= !STREAM_READABLE(s);
+		for (size_t j = 0; j < array_size(said); j++)
+			same &= zapi_evpn_l3_said_same(&back, &said[j]) == (j == k);
+		rmac = zapi_evpn_l3_said_rmac(&back);
+		same &= rmac->octet[4] == !!(k & 2);
+		stream_free(s);
+	}
+	for (unsigned int k = 0; k < 2; k++) {
+		s = stream_new(64);
+		stream_putw(s, k == 0 ? 7 : IPADDR_NONE);
+		stream_put(s, NULL, ETH_ALEN);
+		stream_putc(s, k == 1 ? 2 : 1);
+		stream_put(s, NULL, ETH_ALEN);
+		refused &= !zapi_evpn_l3_said_decode(s, &back);
+		stream_free(s);
+	}
+	result("what an L3VNI has: it is whole or none", whole);
+	result("what an L3VNI has: two are the same exactly if they say the same", same);
+	result("what an L3VNI has: no such address, no such shared MAC", refused);
+	result("what an L3VNI has: ZAPI_EVPN_L3_SAID_MAX octets are enough", fits);
+}
+
 int main(int argc, char **argv)
 {
 	test_pairs();
@@ -616,5 +671,6 @@ int main(int argc, char **argv)
 	test_es_evi();
 	test_es_role();
 	test_place();
+	test_l3_said();
 	return all_ok ? 0 : 1;
 }

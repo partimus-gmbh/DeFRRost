@@ -964,13 +964,14 @@ static bool promise(const char *what, bool update)
 
 static void l3vni_add(void)
 {
-	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
 	struct ipaddr originator;
 
 	str2ipaddr("192.0.2.1", &originator);
-	bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID, &svi, &vrr, &originator, 1000,
-				 false);
+	bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID,
+				 &(const struct zapi_evpn_l3_said){ .source = originator,
+								    .own = vrr },
+				 1000);
 	now.l3vni = true;
 }
 
@@ -2858,12 +2859,14 @@ static void before_add_case(void)
  */
 static void l3vni_replaced(vni_t l3vni)
 {
-	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
 	struct ipaddr originator;
 
 	str2ipaddr("192.0.2.1", &originator);
-	bgp_evpn_local_l3vni_add(l3vni, RED_ID, &svi, &vrr, &originator, 0, 1000, false);
+	bgp_evpn_local_l3vni_add(l3vni, RED_ID,
+				 &(const struct zapi_evpn_l3_said){ .source = originator,
+								    .own = vrr },
+				 &originator, 0, 1000);
 	given("RED holds the L3VNI added", red->l3vni == l3vni);
 }
 
@@ -3945,8 +3948,10 @@ static void blue_l3vni_add(void)
 	struct ipaddr originator;
 
 	str2ipaddr("192.0.2.1", &originator);
-	bgp_model_evpn_l3vni_add(l3_name("BLUE", BLUE_L3VNI), BLUE_ID, &mac, &mac, &originator,
-				 1001, false);
+	bgp_model_evpn_l3vni_add(l3_name("BLUE", BLUE_L3VNI), BLUE_ID,
+				 &(const struct zapi_evpn_l3_said){ .source = originator,
+								    .own = mac },
+				 1001);
 }
 
 /* RED's VRF device: what BLUE imports from RED leaves through it */
@@ -3976,15 +3981,16 @@ void __wrap_bgp_route_refresh_send(struct peer_connection *connection, afi_t afi
 /* zebra says another tunnel endpoint of the bridge domain, or of RED's L3VNI. */
 static void endpoint_move(bool l3, const char *address)
 {
-	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
 	struct in_addr mcast = {};
 	struct ipaddr vtep;
 
 	str2ipaddr(address, &vtep);
 	if (l3)
-		bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID, &svi, &vrr, &vtep, 1000,
-					 false);
+		bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID,
+					 &(const struct zapi_evpn_l3_said){ .source = vtep,
+									    .own = vrr },
+					 1000);
 	else
 		bgp_model_evpn_vni_add(base, bd_name(), &vtep, RED_ID, mcast, 1100);
 }
@@ -4151,8 +4157,10 @@ static void red_svi_set(ifindex_t svi)
 	memset(&red_told, 0, sizeof(red_told));
 	memset(&blue_told, 0, sizeof(blue_told));
 	str2ipaddr("192.0.2.1", &originator);
-	bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID, &mac, &mac, &originator, svi,
-				 false);
+	bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID,
+				 &(const struct zapi_evpn_l3_said){ .source = originator,
+								    .own = mac },
+				 svi);
 	drain_all();
 	drain_to_zebra();
 }

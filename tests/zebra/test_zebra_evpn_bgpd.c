@@ -523,6 +523,13 @@ stream_failure:
 }
 
 /* The body of a VNI_ADD */
+/* "none" for a VXLAN device without a local address */
+static const char *source_text(const struct ipaddr *source, char *buf, size_t size)
+{
+	snprintfrr(buf, size, "%pIA", source);
+	return IS_IPADDR_NONE(source) ? "none" : buf;
+}
+
 static void vni_add_text(struct stream *msg, struct sent *m, vrf_id_t *tenant_id)
 {
 	struct ipaddr vtep;
@@ -546,21 +553,18 @@ stream_failure:
 /* The body of an L3VNI_ADD */
 static void l3vni_add_text(struct stream *msg, struct sent *m)
 {
-	struct ethaddr rmac, vrr;
-	struct ipaddr vtep;
-	uint32_t reserved, svi, anycast;
+	struct zapi_evpn_l3_said said;
+	char vtep[INET6_ADDRSTRLEN];
+	uint32_t svi;
 
 	name_read(msg, m, ZAPI_EVPN_L3);
-	STREAM_GET(&rmac, msg, sizeof(rmac));
-	STREAM_GET_IPADDR(msg, &vtep);
-	STREAM_GETL(msg, reserved);
+	if (!zapi_evpn_l3_said_decode(msg, &said))
+		return;
 	STREAM_GETL(msg, svi);
-	STREAM_GET(&vrr, msg, sizeof(vrr));
-	STREAM_GETL(msg, anycast);
-	assert(!reserved);
 	snprintfrr(m->text, sizeof(m->text),
-		   "L3VNI_ADD vrf %u vni %u rmac %pEA ip %pIA svi %u vrr %pEA%s", m->vrf_id,
-		   m->vni, &rmac, &vtep, svi, &vrr, anycast ? " anycast" : "");
+		   "L3VNI_ADD vrf %u vni %u rmac %pEA ip %s svi %u vrr %pEA%s", m->vrf_id, m->vni,
+		   &said.own, source_text(&said.source, vtep, sizeof(vtep)), svi,
+		   zapi_evpn_l3_said_rmac(&said), said.has_shared ? " anycast" : "");
 stream_failure:
 	return;
 }

@@ -365,6 +365,7 @@ static void display_rt_list(struct vty *vty, json_object *json, const char *json
  */
 static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 {
+	const struct ethaddr rmac = bgp_evpn_vrf_rmac(bgp_vrf);
 	char buf[BGP_EVPN_PIP_REASON_LEN];
 	char none[160];
 	const char *reason;
@@ -392,7 +393,7 @@ static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 				json_object_string_add(json_vni, "sysIPNotApplied", reason);
 		}
 	}
-	json_object_string_addf(json_vni, "rmac", "%pEA", &bgp_vrf->rmac);
+	json_object_string_addf(json_vni, "rmac", "%pEA", &rmac);
 	/* why the IP-VRF originates nothing, its RD conflict */
 	bgp_model_evpn_vrf_json(bgp_vrf, json_vni);
 }
@@ -426,6 +427,7 @@ static void evpn_l2vni_fill_json(json_object *json_vni, struct evpn_bd *vpn,
 /* Display information about an L3VNI (VRF) */
 static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *json)
 {
+	const struct ethaddr rmac = bgp_evpn_vrf_rmac(bgp_vrf);
 	char rd[RD_ADDRSTRLEN + 160], none[160];
 	char *soo_str = NULL;
 	struct bgp *bgp_evpn = NULL;
@@ -471,7 +473,7 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 			vty_out(vty, "  System-IP: %pIA\n", &bgp_vrf->evpn_info->pip_ip);
 			vty_out(vty, "  System-MAC: %pEA\n", &bgp_vrf->evpn_info->pip_rmac);
 		}
-		vty_out(vty, "  Router-MAC: %pEA\n", &bgp_vrf->rmac);
+		vty_out(vty, "  Router-MAC: %pEA\n", &rmac);
 	}
 
 	display_rt_list(vty, json, "importRts", "Import Route Target",
@@ -4844,6 +4846,7 @@ DEFUN (show_bgp_vrf_l3vni_info,
 {
 	char buf[ETHER_ADDR_STRLEN];
 	char rt_buf[RT_ADDRSTRLEN];
+	struct ethaddr rmac;
 	int idx_vrf = 3;
 	const char *name = NULL;
 	struct bgp *bgp = NULL;
@@ -4874,11 +4877,12 @@ DEFUN (show_bgp_vrf_l3vni_info,
 		return CMD_WARNING;
 	}
 
+	rmac = bgp_evpn_vrf_rmac(bgp);
 	if (!json) {
 		vty_out(vty, "BGP VRF: %s\n", name);
 		vty_out(vty, "  Local-Ip: %pIA\n", &bgp->originator_ip);
 		vty_out(vty, "  L3-VNI: %u\n", bgp->l3vni);
-		vty_out(vty, "  Rmac: %s\n", prefix_mac2str(&bgp->rmac, buf, sizeof(buf)));
+		vty_out(vty, "  Rmac: %s\n", prefix_mac2str(&rmac, buf, sizeof(buf)));
 		vty_out(vty, "  VNI Filter: %s\n",
 			CHECK_FLAG(bgp->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY)
 				? "prefix-routes-only"

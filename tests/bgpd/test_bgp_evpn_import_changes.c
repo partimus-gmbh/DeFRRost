@@ -1225,7 +1225,6 @@ static void routes_sent(void)
 
 static void l3vni_there(const char *vrf, vrf_id_t vrf_id, uint32_t l3vni, bool there)
 {
-	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
 	struct zapi_evpn_name l3;
 	struct ipaddr vtep;
@@ -1233,7 +1232,10 @@ static void l3vni_there(const char *vrf, vrf_id_t vrf_id, uint32_t l3vni, bool t
 	str2ipaddr("192.0.2.1", &vtep);
 	zapi_evpn_name_l3(&l3, "dc", vrf, l3vni);
 	if (there)
-		bgp_model_evpn_l3vni_add(&l3, vrf_id, &svi, &vrr, &vtep, 1000, false);
+		bgp_model_evpn_l3vni_add(&l3, vrf_id,
+					 &(const struct zapi_evpn_l3_said){ .source = vtep,
+									    .own = vrr },
+					 1000);
 	else
 		bgp_model_evpn_l3vni_del(&l3, vrf_id);
 	settle();
@@ -1687,7 +1689,6 @@ static void order_cases(void)
 static void start(void)
 {
 	static struct zclient_options options = { .auxiliary = true };
-	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
 	struct zapi_evpn_name l2, l3;
 	struct in_addr mcast = {};
@@ -1714,7 +1715,9 @@ static void start(void)
 	bd100 = evpn_bd_lookup(base, L2VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
 	zapi_evpn_name_l3(&l3, "dc", "RED", L3VNI);
-	bgp_model_evpn_l3vni_add(&l3, RED_ID, &svi, &vrr, &vtep, 1000, false);
+	bgp_model_evpn_l3vni_add(&l3, RED_ID,
+				 &(const struct zapi_evpn_l3_said){ .source = vtep, .own = vrr },
+				 1000);
 	given("RED holds its L3VNI", red->l3vni == L3VNI);
 
 	str2sockunion("192.0.2.2", &su);

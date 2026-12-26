@@ -133,6 +133,12 @@ Version History
   Added to the status of an interface whether its device is held protodown. Its
   flags are those of the kernel then, and it is down.
 
+- Version 13
+
+  The add of an L3VNI says what the devices of the instance have: the local
+  address of the VXLAN device or none, the MAC of the SVI and the MAC of its
+  MAC-VLAN or none.
+
 
 Zebra Protocol Definition
 =========================
