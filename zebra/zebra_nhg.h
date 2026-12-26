@@ -81,6 +81,17 @@ struct nhg_hash_entry {
 	uint32_t refcnt;
 	uint64_t dplane_ref;
 
+	/*
+	 * What the kernel forwards through the entry: the prefixes whose route there goes
+	 * by it, each group with such ones that has it as a member, and each list of kept
+	 * members that has it. An entry over a single VXLAN device holds its neighbor
+	 * there as long as that is not zero.
+	 */
+	uint32_t forwards;
+	struct zebra_neigh *neighbor;
+	/* of zebra_router_get_next_sequence(): a request before that named another entry */
+	uint64_t numbered_at;
+
 	uint32_t flags;
 
 	/* The last request to the dataplane, what INSTALLED is said of. */
@@ -325,6 +336,14 @@ bool zebra_nhg_kernel_nexthops_enabled(void);
  * have their next hops themselves it knows no more by which devices this one goes.
  */
 extern void zebra_nhg_route_kept(uint32_t id);
+/*
+ * The kernel has a route for a prefix that goes by the group id, by the request seq,
+ * and it has it no more. true: with a reference for that route, to be given back.
+ */
+extern bool zebra_nhg_route_begins(uint32_t id, uint64_t seq);
+extern void zebra_nhg_route_ends(uint32_t id, uint64_t seq, bool held);
+/* The device of the entry ends */
+extern void zebra_nhg_device_ends(struct nhg_hash_entry *nhe);
 /* That route is there still */
 extern bool zebra_nhg_keeps_route(uint32_t id);
 /* What the kernel forwards by it now, NULL where the route has its next hops itself */
