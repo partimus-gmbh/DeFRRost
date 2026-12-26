@@ -288,10 +288,15 @@ def _check_roles(tgen):
     return None
 
 
+def flooding(tgen, vnis=VNIS, moved=None):
+    "Every leaf floods to the others, see converged()."
+    expect(_check_floods, tgen, vnis, moved or {}, count=60)
+
+
 def converged(tgen, vnis=VNIS, moved=None):
     """Every leaf floods to the others, the segment has its forwarder. moved has
     the device of a (leaf, VNI) that is not on its usual one."""
-    expect(_check_floods, tgen, vnis, moved or {}, count=60)
+    flooding(tgen, vnis, moved)
     expect(_check_roles, tgen, count=60)
 
 
