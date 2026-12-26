@@ -17,6 +17,7 @@ for line in (
     "planted: all that is read counts as parsed",
     "planted: the mark is passed with the first packet",
     "planted: only an empty queue is parsed",
+    "work: an EVI waits for the routes of its 3 s, and for no later one",
     "every event and every second event, in every order of the steps",
     "planted: the number of a word is not asked for",
     "planted: a port that goes down keeps the words",

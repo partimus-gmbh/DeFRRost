@@ -2199,7 +2199,7 @@ static bool said_that_it_is_alone(void)
 static struct question {
 	struct bgp_nexthop_cache *entry;
 	struct bgp_path_info path;
-} owed;
+} owed, owed_too;
 
 static struct bgp_dest *owed_dest(afi_t afi, safi_t safi, struct in_addr hop)
 {
@@ -2219,7 +2219,7 @@ static void answer_owed(struct question *question, afi_t afi, safi_t safi)
 {
 	struct prefix hop;
 
-	str2prefix("192.0.2.77/32", &hop);
+	str2prefix(question == &owed ? "192.0.2.77/32" : "192.0.2.78/32", &hop);
 	question->path.peer = from;
 	question->path.net = owed_dest(afi, safi, hop.u.prefix4);
 	question->entry = bnc_new(&base->nexthop_cache_table[AFI_IP], &hop, 0, 0, false, false);
@@ -2321,6 +2321,26 @@ static bool said_beside_a_unicast_next_hop(void)
 	answer_comes(&owed);
 	neighbor_told(false);
 	return right && words_heard("100 forwarder 6, 200 forwarder 7");
+}
+
+/* What comes behind the 3 s is not waited for, and one ES route is as good as many. */
+static bool said_beside_a_later_route(void)
+{
+	bool right;
+
+	segment_comes(false);
+	answer_owed(&owed, AFI_L2VPN, SAFI_EVPN);
+	right = wait_ends() && words_heard("");
+	work_goes_on();
+	answer_owed(&owed_too, AFI_L2VPN, SAFI_EVPN);
+	work_goes_on();
+	right &= words_heard("");
+	answer_comes(&owed);
+	work_goes_on();
+	right &= words_heard("100 forwarder 6, 200 forwarder 7");
+	answer_comes(&owed_too);
+	settled();
+	return right;
 }
 
 /*
@@ -2702,6 +2722,7 @@ int main(int argc, char **argv)
 		  said_alone_behind_the_work },
 		{ "a unicast next hop without an answer holds nobody up",
 		  said_beside_a_unicast_next_hop },
+		{ "a route that came behind the 3 s holds nobody up", said_beside_a_later_route },
 		{ "a look does not read the paths of a next hop",
 		  said_without_a_look_at_the_paths },
 		{ "packets of a neighbor without EVPN hold nobody up",

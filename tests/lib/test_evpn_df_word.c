@@ -1493,6 +1493,96 @@ static void test_read(void)
 	found = NULL;
 }
 
+/* ------------------------------------------------------------------ */
+/* the routes that wait for an answer about their next hop            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * In each ms around the end of the 3 s a route is read, or parsed, which asks zebra, or zebra
+ * answers about one of them, or bgpd looks, or nothing happens: every sequence of WORK_EVENTS.
+ */
+#define WORK_EVENTS 8
+#define WORK_ROUTES 3
+#define WORK_END    (1 + EVPN_DF_WAIT_MS)
+
+struct work_world {
+	struct evpn_df_timer wait;
+	struct evpn_df_read read;
+	uint64_t now, taken, came;
+	/* of each route: when it was read and when it asked. answered: a bit each */
+	uint64_t at[WORK_ROUTES], asked[WORK_ROUTES];
+	unsigned int answered;
+	/* the first look behind the 3 s that found all parsed */
+	uint64_t clear;
+};
+
+/* When the oldest question without an answer was asked, 0: there is none. */
+static uint64_t work_owed(const struct work_world *w)
+{
+	for (unsigned int i = 0; i < w->taken; i++)
+		if (!(w->answered & (1U << i)))
+			return w->asked[i];
+	return 0;
+}
+
+static void work_look(struct work_world *w)
+{
+	const struct evpn_df_timer first = { .wait = EVPN_DF_WAIT_RUNS, .since = 1 };
+	const uint64_t left = w->came - w->taken;
+	const struct evpn_df_received received = {
+		.open = work_owed(w),
+		.until = evpn_df_read_look(&w->read, w->taken, left, w->now),
+	};
+
+	if (w->now >= WORK_END && !left && !w->clear)
+		w->clear = w->now;
+	evpn_df_wait_look(&w->wait, &first, true, &received, w->now);
+	if (w->wait.wait == EVPN_DF_WAIT_OVER) {
+		for (unsigned int i = 0; i < w->came; i++)
+			if (w->at[i] < WORK_END && (i >= w->taken || !(w->answered & (1U << i))))
+				bad("an EVI opens in front of a route that was read within its 3 s");
+	} else if (w->clear && (!work_owed(w) || work_owed(w) > w->clear)) {
+		bad("a route that came behind the 3 s of an EVI keeps it closed");
+	}
+}
+
+static void work_walk(const struct work_world *from, unsigned int events)
+{
+	struct work_world w;
+
+	for (unsigned int event = 0; events && event < 4 + WORK_ROUTES && !found; event++) {
+		w = *from;
+		w.now++;
+		if (event == 0 && w.came < WORK_ROUTES)
+			w.at[w.came++] = w.now;
+		else if (event == 1 && w.taken < w.came)
+			w.asked[w.taken++] = w.now;
+		else if (event == 2)
+			work_look(&w);
+		else if (event > 3 && event - 4 < w.taken)
+			w.answered |= 1U << (event - 4);
+		else if (event != 3)
+			continue;
+		if (w.wait.wait != EVPN_DF_WAIT_OVER)
+			work_walk(&w, events - 1);
+	}
+}
+
+static void test_work(void)
+{
+	const struct work_world begun = {
+		.wait = { .wait = EVPN_DF_WAIT_RUNS, .since = 1 },
+		.now = WORK_END - 4,
+	};
+
+	found = NULL;
+	work_walk(&begun, WORK_EVENTS);
+	if (found)
+		printf("%s\n", found);
+	result("work: an EVI waits for the routes of its 3 s, and for no later one", !found);
+	found = NULL;
+}
+
 /* Every role by every fact, and who has the EVIs of a segment. */
 static void test_role(void)
 {
@@ -1537,6 +1627,7 @@ int main(int argc, char **argv)
 
 	test_role();
 	test_read();
+	test_work();
 
 	states = explore(2);
 	if (found)
