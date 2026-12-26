@@ -8,6 +8,9 @@
 
 #include <zebra.h>
 
+#include "lib/darr.h"
+#include "lib/memory.h"
+
 #include "zebra/zebra_evpn_fdb_look.h"
 
 /* ---- what is heard ---- */
@@ -172,4 +175,50 @@ const char *zfdb_look_state_name(enum zfdb_look_state state)
 		return "over";
 	}
 	return "unknown";
+}
+
+/* ---- the places that were left ---- */
+
+static int place_cmp(const struct zfdb_place_key *a, const struct zfdb_place_key *b)
+{
+	return numcmp(a->ifindex, b->ifindex) ?: numcmp(a->incarnation, b->incarnation)
+		       ?: numcmp(a->vni, b->vni)
+		       ?: numcmp(a->vlan, b->vlan);
+}
+
+/* Where the place is, or belongs */
+static unsigned int left_at(const struct zfdb_left *left, const struct zfdb_place_key *place)
+{
+	unsigned int low = 0, high = darr_len(left->places);
+
+	while (low < high) {
+		unsigned int mid = (low + high) / 2;
+
+		if (place_cmp(&left->places[mid], place) < 0)
+			low = mid + 1;
+		else
+			high = mid;
+	}
+	return low;
+}
+
+bool zfdb_left_has(const struct zfdb_left *left, const struct zfdb_place_key *place)
+{
+	unsigned int at = left_at(left, place);
+
+	return at < darr_len(left->places) && !place_cmp(&left->places[at], place);
+}
+
+void zfdb_left_note(struct zfdb_left *left, const struct zfdb_look *look,
+		    const struct zfdb_place_key *place)
+{
+	if (look->state == ZFDB_LOOK_OVER || !place->incarnation || zfdb_left_has(left, place))
+		return;
+	*darr_insert(left->places, left_at(left, place)) = *place;
+}
+
+void zfdb_left_follow(struct zfdb_left *left, const struct zfdb_look *look)
+{
+	if (look->state == ZFDB_LOOK_OVER)
+		darr_free(left->places);
 }

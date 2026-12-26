@@ -12,6 +12,8 @@
  * - zfdb_look_step() says when all rows are read, so that what an earlier zebra
  *   or another program left rings too. That is behind the start, and whenever
  *   something new becomes EVPN's.
+ * - struct zfdb_left has the places that were EVPN's until the look was over.
+ *   What an earlier zebra left there is for the look too.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -21,6 +23,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+
+#include "lib/vlan.h"
 
 #include "zebra/zebra_evpn_fdb.h"
 #include "zebra/zebra_evpn_fdb_br.h"
@@ -58,7 +62,7 @@ enum zfdb_heard_row {
 struct zfdb_heard {
 	enum zfdb_heard_sent sent;
 	enum zfdb_heard_row row;
-	/* These count for a key without an object. The key is EVPN's */
+	/* These count for a key without an object. The key is EVPN's, or its place was */
 	bool of_evpn;
 	/* an instance has the MAC */
 	bool known;
@@ -162,6 +166,36 @@ static inline bool zfdb_look_started(const struct zfdb_look *look)
 {
 	return look->state != ZFDB_LOOK_START;
 }
+
+/* ---- the places that were left ---- */
+
+/*
+ * Where an instance has rows: a VNI on its VXLAN device, or a VLAN in a bridge,
+ * 0 without filtering. The other number is 0.
+ */
+struct zfdb_place_key {
+	ifindex_t ifindex;
+	int64_t incarnation;
+	vni_t vni;
+	vlanid_t vlan;
+};
+
+/*
+ * An instance that ends or moves takes the rows away that this zebra has written.
+ * It has no object for those of an earlier one until a route names the MAC or the
+ * look finds them. The place is all that is known of them.
+ */
+struct zfdb_left {
+	/* a darr in order, each place once */
+	struct zfdb_place_key *places;
+};
+
+/* An instance has left the place. Behind the look nothing can be left there */
+extern void zfdb_left_note(struct zfdb_left *left, const struct zfdb_look *look,
+			   const struct zfdb_place_key *place);
+extern bool zfdb_left_has(const struct zfdb_left *left, const struct zfdb_place_key *place);
+/* Behind each step of the look: once it is over the places are anybody's */
+extern void zfdb_left_follow(struct zfdb_left *left, const struct zfdb_look *look);
 
 #ifdef __cplusplus
 }

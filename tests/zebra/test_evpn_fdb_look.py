@@ -16,6 +16,7 @@ CASES = [
     "look: every event in every state",
     "look: every state that can be reached",
     "look: every order of six events",
+    "left: every order of six events",
     "fault: an echo rings",
     "fault: a delete of an own row is dropped",
     "fault: an unmarked row rings",
