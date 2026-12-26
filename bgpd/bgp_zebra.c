@@ -1370,15 +1370,13 @@ static uint8_t bgp_zebra_path_from(const struct bgp_path_info *pi)
 /*
  * Whether the route of p may lead to a gateway of its tenant. from has what the
  * paths of each next hop that is sent are from: a path that a map or the limit
- * leaves out says nothing.
+ * leaves out says nothing. Only a tenant has copies of MAC/IP routes, with an L3VNI
+ * of its own or without.
  */
-static void bgp_zebra_gateway_source(const struct bgp *bgp, const struct prefix *p, safi_t safi,
-				     const uint8_t *from, unsigned int count,
-				     struct zapi_route *api)
+static void bgp_zebra_gateway_source(const struct prefix *p, safi_t safi, const uint8_t *from,
+				     unsigned int count, struct zapi_route *api)
 {
-	/* a tenant without an L3VNI that imports resolves gateways too */
-	if ((bgp->l3vni || bgp_evpn_is_consumer(bgp)) && safi == SAFI_UNICAST &&
-	    p->prefixlen == prefix_blen(p) * 8 &&
+	if (safi == SAFI_UNICAST && p->prefixlen == prefix_blen(p) * 8 &&
 	    evpn_gw_route_is_source(EVPN_GW_MODE_STRICT, from, count))
 		SET_FLAG(api->flags, ZEBRA_FLAG_GATEWAY_SOURCE);
 }
@@ -1449,7 +1447,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		zapi_route_set_nhg_id(api, nhg_id);
 		/* the group stands for the best path */
 		from[0] = bgp_zebra_path_from(info);
-		bgp_zebra_gateway_source(bgp, p, safi, from, 1, api);
+		bgp_zebra_gateway_source(p, safi, from, 1, api);
 	} else {
 		if (nhg_id)
 			*nhg_id = 0;
@@ -1695,7 +1693,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		from[*valid_nh_count] = bgp_zebra_path_from(mpinfo);
 		(*valid_nh_count)++;
 	}
-	bgp_zebra_gateway_source(bgp, p, safi, from, *valid_nh_count, api);
+	bgp_zebra_gateway_source(p, safi, from, *valid_nh_count, api);
 }
 
 static void bgp_debug_zebra_nh(struct zapi_route *api)
