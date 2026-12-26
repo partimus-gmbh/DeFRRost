@@ -28,6 +28,7 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_immutable.h"
+#include "bgpd/bgp_evpn_outdated.h"
 #include "bgpd/bgp_evpn_own.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
@@ -9388,8 +9389,10 @@ enum evpn_gw_place bgp_evpn_gateway_place(const struct bgp_nexthop_cache *bnc, b
 /* A MAC/IP route comes to or goes from a bridge domain: its host can be a gateway */
 static void evpn_bd_host_changed(const struct evpn_bd *vpn, const struct prefix_evpn *evp)
 {
-	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
-		evpn_gw_address_changed(evpn_bd_gateway_vrf(vpn), &evp->prefix.macip_addr.ip);
+	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
+		return;
+	evpn_gw_address_changed(evpn_bd_gateway_vrf(vpn), &evp->prefix.macip_addr.ip);
+	bgp_evpn_outdated_host_changed(vpn->bgp_vrf, evp);
 }
 
 /*

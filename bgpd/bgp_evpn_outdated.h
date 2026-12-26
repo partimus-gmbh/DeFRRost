@@ -19,6 +19,11 @@
  * import from there. The MAC and the IP table of a bridge domain compare the
  * numbers themselves and have one best path.
  *
+ * The address can be here itself: this node's own host has it in a bridge domain
+ * of the tenant. That route is in no table of the tenant, and it is judged with
+ * the copies. Where it is newer than all of them each copy has the mark, and the
+ * selection takes none: the subnet of the bridge domain leads to the host.
+ *
  * Paths that come from no MAC/IP route are not touched, and neither are the
  * routes of a default gateway (draft-ietf-bess-rfc7432bis section 7.13.1).
  */
@@ -33,17 +38,26 @@
 struct bgp;
 struct bgp_dest;
 struct bgp_path_info;
+struct prefix_evpn;
 
 /*
  * Marks the paths of dest, a destination of a table of safi. bgp_best_selection()
  * alone calls it, before it compares. set is its writer of BGP_PATH_EVPN_OUTDATED,
  * called for each path whose mark changes: such a path is unsorted. The cost is
- * one test for one path, and one walk of the paths where no two of them have
- * different numbers.
+ * one walk of the paths, and where one comes from a MAC/IP route a lookup of the
+ * address in each bridge domain of the tenant.
  */
 extern void bgp_evpn_outdated_mark(struct bgp *bgp, struct bgp_dest *dest, safi_t safi,
 				   void (*set)(struct bgp_dest *dest, struct bgp_path_info *pi,
 					       bool outdated));
+
+/*
+ * The host of evp, a MAC/IP route in a bridge domain of tenant (NULL: linked to
+ * none), was selected, came or went. If it is this node's own, or was, the
+ * tenant's destination of the address is selected again, and those of the copies
+ * of its paths. A peer's route that comes or goes brings its copies itself.
+ */
+extern void bgp_evpn_outdated_host_changed(const struct bgp *tenant, const struct prefix_evpn *evp);
 
 /* The address of pi has left the leaf of its route, as of the last selection. */
 extern bool bgp_evpn_outdated(const struct bgp_path_info *pi);

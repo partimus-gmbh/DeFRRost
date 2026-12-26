@@ -12,10 +12,12 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_community.h"
+#include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_mobility.h"
 #include "bgpd/bgp_evpn_outdated.h"
+#include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_route.h"
@@ -60,6 +62,11 @@ static struct bgp_evpn_mobility_path outdated_said(const struct ethaddr *mac, st
 	};
 }
 
+static bool outdated_is_own(const struct bgp_path_info *pi)
+{
+	return pi->type == ZEBRA_ROUTE_BGP && pi->sub_type == BGP_ROUTE_STATIC;
+}
+
 /* What MAC Mobility says of pi */
 static struct bgp_evpn_mobility_path outdated_path(const struct bgp *bgp, struct bgp_path_info *pi)
 {
@@ -81,16 +88,63 @@ static const struct bgp *outdated_tenant(const struct bgp_path_info *pi)
 	return bgp_dest_table(pi->net)->bgp;
 }
 
+/*
+ * The route of this node's own host with the address of dest in a bridge domain
+ * of tenant. It is judged where it is what this node announces: the selection of
+ * the address took it. One that is beaten, waits for the end of a graceful
+ * restart or stands for a peer's host on a segment (proxy) says nothing. Not
+ * judged: there is none.
+ */
+static struct bgp_evpn_mobility_path outdated_own(const struct bgp *tenant,
+						  const struct bgp_dest *dest)
+{
+	struct bgp_evpn_mobility_path path = {};
+	const struct prefix *p = bgp_dest_get_prefix(dest);
+	const struct bgp_path_info *pi;
+	struct ethaddr no_mac = {};
+	struct prefix_evpn evp;
+	struct bgp_dest *host;
+	struct evpn_bd *vpn;
+	struct listnode *node;
+	struct ipaddr ip = {};
+
+	if (!tenant->l2vnis)
+		return path;
+	if (p->family == AF_INET) {
+		SET_IPADDR_V4(&ip);
+		ip.ipaddr_v4 = p->u.prefix4;
+	} else {
+		SET_IPADDR_V6(&ip);
+		ip.ipaddr_v6 = p->u.prefix6;
+	}
+	for (ALL_LIST_ELEMENTS_RO(tenant->l2vnis, node, vpn)) {
+		build_evpn_type2_prefix(&evp, vpn->eth_tag, &no_mac, &ip);
+		host = evpn_bd_node_lookup(vpn, &evp, NULL);
+		if (!host)
+			continue;
+		pi = CHECK_FLAG(host->flags, BGP_NODE_SELECT_DEFER) ? NULL
+								    : bgp_dest_selected(host);
+		if (pi && outdated_is_own(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+		    !bgp_evpn_attr_is_proxy(pi->attr))
+			path = outdated_said(evpn_type2_path_info_get_mac(pi), pi->attr);
+		bgp_dest_unlock_node(host);
+		if (path.judged)
+			break;
+	}
+	return path;
+}
+
 /* The paths of a destination as they are judged, each with the tenant it came by */
 struct outdated_paths {
 	size_t n;
 	struct bgp_evpn_mobility_path *paths;
 	const struct bgp **tenants;
+	/* one place more, for the own route */
 	struct bgp_evpn_mobility_path *turn;
 };
 
 /* The numbers are of one tenant's addresses: each tenant is judged by itself. */
-static void outdated_judge(struct outdated_paths *of)
+static void outdated_judge(const struct bgp_dest *dest, struct outdated_paths *of)
 {
 	const struct bgp *tenant;
 	size_t before;
@@ -105,16 +159,21 @@ static void outdated_judge(struct outdated_paths *of)
 			of->turn[i] = of->paths[i];
 			of->turn[i].judged = of->tenants[i] == tenant;
 		}
-		bgp_evpn_mobility_judge(of->turn, of->n);
+		of->turn[of->n] = outdated_own(tenant, dest);
+		bgp_evpn_mobility_judge(of->turn, of->n + 1);
 		for (size_t i = 0; i < of->n; i++)
 			if (of->tenants[i] == tenant)
 				of->paths[i].outdated = of->turn[i].outdated;
 	}
 }
 
-/* There is something to judge: two routes with different numbers, or a mark of before. */
+/*
+ * There is something to judge: a mark of before, two routes with different
+ * numbers, or an own route beside one.
+ */
 static bool outdated_asks(const struct bgp *bgp, struct bgp_dest *dest)
 {
+	const struct bgp *tenant, *asked = NULL;
 	struct bgp_evpn_mobility_path path, first = {};
 	struct bgp_path_info *pi;
 
@@ -124,6 +183,10 @@ static bool outdated_asks(const struct bgp *bgp, struct bgp_dest *dest)
 		path = outdated_path(bgp, pi);
 		if (!path.judged)
 			continue;
+		tenant = outdated_tenant(pi);
+		if (tenant != asked && outdated_own(tenant, dest).judged)
+			return true;
+		asked = tenant;
 		if (!first.judged)
 			first = path;
 		else if (path.number != first.number || path.is_static != first.is_static)
@@ -136,7 +199,7 @@ void bgp_evpn_outdated_mark(struct bgp *bgp, struct bgp_dest *dest, safi_t safi,
 			    void (*set)(struct bgp_dest *dest, struct bgp_path_info *pi,
 					bool outdated))
 {
-	struct bgp_evpn_mobility_path few[BGP_PATH_WALK_FEW], few_turn[BGP_PATH_WALK_FEW];
+	struct bgp_evpn_mobility_path few[BGP_PATH_WALK_FEW], few_turn[BGP_PATH_WALK_FEW + 1];
 	const struct bgp *few_tenants[BGP_PATH_WALK_FEW];
 	struct outdated_paths of = { .paths = few, .tenants = few_tenants, .turn = few_turn };
 	struct bgp_path_info *pi;
@@ -149,13 +212,13 @@ void bgp_evpn_outdated_mark(struct bgp *bgp, struct bgp_dest *dest, safi_t safi,
 	if (of.n > array_size(few)) {
 		of.paths = XCALLOC(MTYPE_EVPN_MOBILITY_PATHS, of.n * sizeof(*of.paths));
 		of.tenants = XCALLOC(MTYPE_EVPN_MOBILITY_PATHS, of.n * sizeof(*of.tenants));
-		of.turn = XCALLOC(MTYPE_EVPN_MOBILITY_PATHS, of.n * sizeof(*of.turn));
+		of.turn = XCALLOC(MTYPE_EVPN_MOBILITY_PATHS, (of.n + 1) * sizeof(*of.turn));
 	}
 	for (size_t i = 0; i < of.n; i++) {
 		of.paths[i] = outdated_path(bgp, walk.paths[i]);
 		of.tenants[i] = of.paths[i].judged ? outdated_tenant(walk.paths[i]) : NULL;
 	}
-	outdated_judge(&of);
+	outdated_judge(dest, &of);
 	/* nothing is reaped on the way: each path of the walk comes, in its order */
 	for (size_t i = 0; (pi = bgp_path_walk_next(&walk)); i++) {
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
@@ -168,6 +231,49 @@ void bgp_evpn_outdated_mark(struct bgp *bgp, struct bgp_dest *dest, safi_t safi,
 		XFREE(MTYPE_EVPN_MOBILITY_PATHS, of.tenants);
 		XFREE(MTYPE_EVPN_MOBILITY_PATHS, of.turn);
 	}
+}
+
+/* dest, and where the copies of its paths are, are selected again */
+static void outdated_ask(struct bgp_dest *dest)
+{
+	const struct bgp_table *table = bgp_dest_table(dest);
+	struct bgp_copy_link *link;
+	struct bgp_path_info *pi;
+
+	bgp_process(table->bgp, dest, NULL, table->afi, table->safi);
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		if (!pi->copies || pi->sub_type != BGP_ROUTE_IMPORTED || !outdated_source(pi))
+			continue;
+		frr_each (bgp_copy_links, &pi->copies->links, link)
+			if (link->kind == BGP_COPY_VPN_EXPORT || link->kind == BGP_COPY_VRF_IMPORT)
+				outdated_ask(link->copy->net);
+	}
+}
+
+void bgp_evpn_outdated_host_changed(const struct bgp *tenant, const struct prefix_evpn *evp)
+{
+	struct prefix p = {};
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	bool marked = false, copy = false;
+	afi_t afi;
+
+	if (!tenant || CHECK_FLAG(tenant->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		return;
+	ip_prefix_from_evpn_prefix(evp, &p);
+	afi = family2afi(p.family);
+	dest = tenant->rib[afi][SAFI_UNICAST] ? bgp_node_lookup(tenant->rib[afi][SAFI_UNICAST], &p)
+					      : NULL;
+	if (!dest)
+		return;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		marked |= bgp_evpn_outdated(pi);
+		copy |= pi->sub_type == BGP_ROUTE_IMPORTED && outdated_source(pi);
+	}
+	/* a peer's route that comes or goes brings its copy, and that a selection */
+	if (marked || (copy && outdated_own(tenant, dest).judged))
+		outdated_ask(dest);
+	bgp_dest_unlock_node(dest);
 }
 
 bool bgp_evpn_outdated(const struct bgp_path_info *pi)

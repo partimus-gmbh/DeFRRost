@@ -4172,6 +4172,13 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 		while (new_select && BGP_PATH_HOLDDOWN(new_select))
 			new_select = new_select->next;
 
+		/*
+		 * It loses to each path that is not outdated, so there is none:
+		 * the address is at a host of this node, and no path leads there.
+		 */
+		if (new_select && bgp_evpn_outdated(new_select))
+			new_select = NULL;
+
 		if (new_select) {
 			if (new_select->reason == bgp_path_selection_none)
 				new_select->reason = bgp_path_selection_first;
