@@ -17,5 +17,7 @@ for rule in [
     "number 0 and a binding stay beside another MAC",
     "the routes in use are the same in every order of arrival and withdrawal",
     "the numbers compared two by two depend on the order",
+    "the own route counts while it is there, in every order",
+    "none is in use only beside an own route that is up to date",
 ]:
     TestBgpEvpnMobility.okfail("evpn mobility, " + rule)

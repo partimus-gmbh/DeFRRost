@@ -13,6 +13,11 @@
  * after each step. With the numbers in the comparison of two routes they
  * depend on the order.
  *
+ * Last this node has the address itself: its own route is judged with the
+ * others and is in no list. It comes, gets another number and goes, between the
+ * arrivals of up to three routes. Where it is newer than all of them none is in
+ * use, and they are again when it has gone.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -37,6 +42,8 @@ enum rule {
 	RULE_TWO_MACS,
 	RULE_ARRIVAL,
 	RULE_PAIRS,
+	RULE_OWN,
+	RULE_EMPTY,
 	RULE_COUNT,
 };
 
@@ -48,6 +55,8 @@ static const char *const rules[] = {
 	[RULE_TWO_MACS] = "number 0 and a binding stay beside another MAC",
 	[RULE_ARRIVAL] = "the routes in use are the same in every order of arrival and withdrawal",
 	[RULE_PAIRS] = "the numbers compared two by two depend on the order",
+	[RULE_OWN] = "the own route counts while it is there, in every order",
+	[RULE_EMPTY] = "none is in use only beside an own route that is up to date",
 };
 
 static bool broken[RULE_COUNT];
@@ -292,6 +301,9 @@ struct table {
 	unsigned int list[PATHS];
 	bool outdated[PATHS];
 	size_t n;
+	/* this node's own route is there, of this kind */
+	bool has_own;
+	unsigned int own;
 };
 
 /* Above 0: a comes first. 0: they are used together, the older one comes first. */
@@ -330,7 +342,7 @@ static void table_take(struct table *t, unsigned int path)
 /* The marks of the paths that are there, and each one that changes finds its place again. */
 static void table_mark(struct table *t, unsigned int there)
 {
-	struct bgp_evpn_mobility_path paths[PATHS];
+	struct bgp_evpn_mobility_path paths[PATHS + 1];
 	unsigned int at[PATHS], changed = 0;
 	size_t n = 0;
 
@@ -342,7 +354,9 @@ static void table_mark(struct table *t, unsigned int there)
 		at[n] = i;
 		paths[n++] = path_of(t->set[i]);
 	}
-	bgp_evpn_mobility_judge(paths, n);
+	if (t->has_own)
+		paths[n] = path_of(t->own);
+	bgp_evpn_mobility_judge(paths, n + t->has_own);
 	for (size_t i = 0; i < n; i++) {
 		if (paths[i].outdated == t->outdated[at[i]])
 			continue;
@@ -355,10 +369,13 @@ static void table_mark(struct table *t, unsigned int there)
 			table_put(t, i);
 }
 
-/* The paths in use, a bit for each */
+/* The paths in use, a bit for each. None, where the best one has the mark: all have it then */
 static unsigned int table_used(const struct table *t)
 {
 	unsigned int used = 0;
+
+	if (t->n && t->outdated[t->list[0]])
+		return 0;
 
 	for (size_t i = 0; i < t->n; i++)
 		if (table_cmp(t, t->list[i], t->list[0]) == 0)
@@ -459,6 +476,104 @@ static void every_arrival(void)
 	       depend);
 }
 
+/* What the rule says of the paths that are there, with the own route beside them */
+static void own_checked(const struct table *t, unsigned int there)
+{
+	unsigned int set[PATHS + 1], at[PATHS], want = 0, used = table_used(t);
+	bool left[PATHS + 1];
+	size_t n = 0;
+
+	for (unsigned int i = 0; i < PATHS; i++) {
+		if (there & (1U << i)) {
+			at[n] = i;
+			set[n++] = t->set[i];
+		}
+	}
+	set[n] = t->own;
+	rule_of(set, n + t->has_own, left);
+	for (size_t i = 0; i < n; i++)
+		if (!left[i])
+			want |= 1U << at[i];
+	cases++;
+	hold(RULE_OWN, used == want, text(set, n + t->has_own));
+	hold(RULE_EMPTY, used || !n || (t->has_own && !left[n]), text(set, n + t->has_own));
+}
+
+/*
+ * The own route comes as the first of owns, gets the second and goes, at each
+ * three places among the arrivals of the paths. Then the paths go.
+ */
+static void own_between(const unsigned int *set, size_t n, const unsigned int *owns)
+{
+	unsigned int come[PATHS] = { 0, 1, 2, 3 };
+
+	do {
+		for (size_t places = 0; places < (n + 1) * (n + 1) * (n + 1); places++) {
+			const size_t at[3] = { places % (n + 1), places / (n + 1) % (n + 1),
+					       places / (n + 1) / (n + 1) };
+			struct table t = { .set = set };
+			unsigned int there = 0;
+
+			if (at[0] > at[1] || at[1] > at[2])
+				continue;
+			for (size_t i = 0; i <= n; i++) {
+				for (unsigned int event = 0; event < array_size(at); event++) {
+					if (at[event] != i)
+						continue;
+					t.has_own = event < 2;
+					t.own = owns[event == 1];
+					table_mark(&t, there);
+					own_checked(&t, there);
+				}
+				if (i == n)
+					break;
+				there |= 1U << come[i];
+				table_put(&t, come[i]);
+				table_mark(&t, there);
+				own_checked(&t, there);
+			}
+			/* it is here once more while they go */
+			t.has_own = true;
+			t.own = owns[0];
+			table_mark(&t, there);
+			own_checked(&t, there);
+			for (size_t i = 0; i < n; i++) {
+				there &= ~(1U << come[i]);
+				table_take(&t, come[i]);
+				t.outdated[come[i]] = false;
+				table_mark(&t, there);
+				own_checked(&t, there);
+			}
+		}
+	} while (next_order(come, n));
+}
+
+static void every_own(void)
+{
+	/* a segment or none, the numbers 0 to 2, and static, of one MAC. Then another MAC */
+	static const unsigned int some[] = { 0, 2, 6, 8, 12, 18, 1, 7, 13, PLAIN + 6, OTHER };
+	static const unsigned int own_kinds[] = { 0, 6, 8, 12, 18, 13 };
+	unsigned int set[PATHS] = {}, owns[2];
+
+	for (size_t o = 0; o < array_size(own_kinds) * array_size(own_kinds); o++) {
+		owns[0] = own_kinds[o % array_size(own_kinds)];
+		owns[1] = own_kinds[o / array_size(own_kinds)];
+		own_between(set, 0, owns);
+		for (size_t a = 0; a < array_size(some); a++) {
+			set[0] = some[a];
+			own_between(set, 1, owns);
+			for (size_t b = a; b < array_size(some); b++) {
+				set[1] = some[b];
+				own_between(set, 2, owns);
+				for (size_t c = b; c < array_size(some); c++) {
+					set[2] = some[c];
+					own_between(set, 3, owns);
+				}
+			}
+		}
+	}
+}
+
 int main(int argc, char **argv)
 {
 	bool failed = false;
@@ -467,6 +582,7 @@ int main(int argc, char **argv)
 	cases_by_hand();
 	every_set();
 	every_arrival();
+	every_own();
 	for (size_t rule = 0; rule < array_size(rules); rule++) {
 		printf("evpn mobility, %s: %s\n", rules[rule], broken[rule] ? "failed" : "OK");
 		failed |= broken[rule];
