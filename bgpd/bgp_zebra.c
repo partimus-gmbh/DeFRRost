@@ -6,6 +6,8 @@
 
 #include <zebra.h>
 
+#include <poll.h>
+
 #include "command.h"
 #include "darr.h"
 #include "stream.h"
@@ -5382,6 +5384,18 @@ static bool bgp_zebra_gr_record_of(const struct bgp *bgp)
 bool bgp_zebra_gr_connected(void)
 {
 	return bgp_zclient && bgp_zclient->sock >= 0 && !event_is_scheduled(bgp_zclient->t_connect);
+}
+
+bool bgp_zebra_is_unread(void)
+{
+	struct pollfd fd = { .events = POLLIN };
+
+	/* the end of bgpd waits for nothing, and nor does what nobody reads */
+	if (bm->terminating || !bgp_zclient || bgp_zclient->sock < 0 ||
+	    !event_is_scheduled(bgp_zclient->t_read))
+		return false;
+	fd.fd = bgp_zclient->sock;
+	return poll(&fd, 1, 0) > 0 && CHECK_FLAG(fd.revents, POLLIN);
 }
 
 /*
