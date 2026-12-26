@@ -1630,6 +1630,16 @@ static void zsend_interface_as_told(struct zserv *client, struct interface *ifp)
 	zsend_interface_addresses(client, ifp);
 }
 
+/* The end of an inventory, a message without a body. */
+static void zsend_inventory_done(struct zserv *client, uint16_t command)
+{
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+
+	zclient_create_header(s, command, VRF_DEFAULT);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	zserv_send_message(client, s);
+}
+
 /*
  * Register zebra server interface information.
  * Send current all interface and address information.
@@ -1650,6 +1660,7 @@ static void zread_interface_add(ZAPI_HANDLER_ARGS)
 		FOR_ALL_INTERFACES (vrf, ifp)
 			zsend_interface_as_told(client, ifp);
 	}
+	zsend_inventory_done(client, ZEBRA_INTERFACE_INVENTORY_DONE);
 }
 
 /* Unregister zebra server interface information. */
@@ -2684,16 +2695,6 @@ void zsend_capabilities_all_clients(void)
 	}
 }
 
-/* The end of the VRF inventory of a hello: ZEBRA_VRF_INVENTORY_DONE. */
-static void zsend_vrf_inventory_done(struct zserv *client)
-{
-	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
-
-	zclient_create_header(s, ZEBRA_VRF_INVENTORY_DONE, VRF_DEFAULT);
-	stream_putw_at(s, 0, stream_get_endp(s));
-	zserv_send_message(client, s);
-}
-
 /* Tie up route-type and client->sock */
 static void zread_hello(ZAPI_HANDLER_ARGS)
 {
@@ -2745,7 +2746,7 @@ static void zread_hello(ZAPI_HANDLER_ARGS)
 		/* from here on zebra hears no older session about groups */
 		zsend_capabilities(client, zvrf, zebra_nhg_free_window(client->proto));
 		zebra_vrf_update_all(client);
-		zsend_vrf_inventory_done(client);
+		zsend_inventory_done(client, ZEBRA_VRF_INVENTORY_DONE);
 	}
 stream_failure:
 	return;
