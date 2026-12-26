@@ -3242,7 +3242,7 @@ static void way_leaked(const char *device)
 
 	way_add(RED_ID, RED_TABLE, 0, RED_ID);
 	check_way("the tenant's own route", RED_ID, RED_TABLE, WAY_PREFIX, "by vx-red");
-	if_handle_vrf_change(red, BLUE_ID);
+	if_handle_vrf_change(red, BLUE_ID, true);
 	zebra_settle();
 	check_way("the VXLAN device changed its own VRF", RED_ID, RED_TABLE, WAY_PREFIX,
 		  "by vx-red");

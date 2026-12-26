@@ -103,6 +103,9 @@ struct zebra_if {
 	/* Is Multicast Forwarding on? */
 	bool v4mcast_on, v6mcast_on;
 
+	/* zebra's clients have the interface, see zebra_if_told.h */
+	bool told;
+
 	/* Router advertise configuration. */
 	uint8_t rtadv_enable;
 
@@ -309,13 +312,23 @@ extern void if_nbr_ipv6ll_to_ipv4ll_neigh_update(struct interface *ifp,
 extern void if_nbr_ipv6ll_to_ipv4ll_neigh_del_all(struct interface *ifp);
 extern void if_delete_update(struct interface **ifp);
 extern void if_add_update(struct interface *ifp);
+/* its link is up, and nothing holds it down */
+extern bool zebra_if_is_usable(const struct interface *ifp);
 extern void zebra_if_usable_from_now(struct interface *ifp);
 extern void if_up(struct interface *ifp, bool install_connected);
 extern void if_down(struct interface *ifp);
 extern void if_refresh(struct interface *ifp);
 extern int if_subnet_add(struct interface *ifp, struct connected *ifc);
 extern int if_subnet_delete(struct interface *ifp, struct connected *ifc);
-extern void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id);
+/*
+ * ifp leaves its VRF, and is in the one of the number then. settled: the link state
+ * zebra has is the one of now, and ifp stays.
+ */
+extern void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id, bool settled);
+/* vrf is up, its interfaces are in it already */
+extern void zebra_if_vrf_came(struct vrf *vrf);
+/* vrf is about to end for the clients, with its interfaces */
+extern void zebra_if_vrf_goes(struct vrf *vrf);
 /*
  * The kernel has a VRF device with the number, the name and the table. A known
  * number with another name is the end of the VRF it was and the start of another

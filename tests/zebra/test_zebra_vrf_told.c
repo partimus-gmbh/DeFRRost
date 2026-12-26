@@ -12,19 +12,23 @@
 
 #include <zebra.h>
 
+#include <linux/if.h>
 #include <linux/rtnetlink.h>
 
 #include "lib/frrevent.h"
 #include "lib/if.h"
+#include "lib/northbound.h"
 #include "lib/privs.h"
 #include "lib/stream.h"
 #include "lib/vrf.h"
 
+#include "zebra/connected.h"
 #include "zebra/interface.h"
 #include "zebra/redistribute.h"
 #include "zebra/rib.h"
 #include "zebra/rtadv.h"
 #include "zebra/zapi_msg.h"
+#include "zebra/zebra_dplane.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_router.h"
@@ -66,6 +70,21 @@ void __wrap_rtadv_vrf_terminate(struct zebra_vrf *zvrf)
 {
 }
 
+__typeof__(dplane_intf_speed_get) __wrap_dplane_intf_speed_get;
+
+/* no dataplane thread is there to ask the device */
+enum zebra_dplane_result __wrap_dplane_intf_speed_get(const struct interface *ifp)
+{
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+__typeof__(nb_notif_add) __wrap_nb_notif_add;
+
+/* nobody is told of the router ID by YANG */
+void __wrap_nb_notif_add(const char *path)
+{
+}
+
 /* the sessions of the test, never freed, and the VRF messages zebra sent to each */
 static struct zserv sessions[32];
 static char told[32][1024];
@@ -81,17 +100,22 @@ __typeof__(zserv_send_message) __wrap_zserv_send_message;
 #define NUMBER(i) (200U + (i))
 
 /* the port of each device, with an index of its own */
-#define PORT_NAME "port%u"
+#define PORT_NAME     "port%u"
+#define PORT_INDEX(i) (300 + (i))
 
 static struct watcher {
 	struct zserv client;
 	/* the name of the VRF, "" for none */
 	char knows[NUMBERS][VRF_NAMSIZ + 1];
-	/* the VRF each port is in */
+	/* the VRF each port is in, VRF_UNKNOWN: it has none */
 	vrf_id_t port_in[NUMBERS];
+	/* what it has of the port: it is up, its address, and that it can be used */
+	bool up[NUMBERS], address[NUMBERS], counts[NUMBERS];
 	bool contradicted;
-	/* a VRF ended with a port in it */
+	/* a VRF ended with a port in it, a port with an address */
 	bool left_behind;
+	/* told of a port it does not have, or the same twice */
+	bool confused;
 } watchers[2];
 
 static struct watcher *watcher_of(const struct zserv *client)
@@ -102,17 +126,69 @@ static struct watcher *watcher_of(const struct zserv *client)
 	return NULL;
 }
 
+static void watcher_hears_port(struct watcher *w, uint16_t command, vrf_id_t vrf_id,
+			       struct stream *msg)
+{
+	unsigned int port, number = vrf_id - NUMBER(0);
+	char name[IFNAMSIZ + 1] = {};
+	uint64_t flags;
+
+	stream_get(name, msg, IFNAMSIZ);
+	stream_forward_getp(msg, 4 + 1); /* index, status */
+	flags = stream_getq(msg);
+	if (sscanf(name, PORT_NAME, &port) != 1 || port >= NUMBERS)
+		return;
+
+	if (command == ZEBRA_INTERFACE_ADD) {
+		w->confused = w->confused || w->port_in[port] != VRF_UNKNOWN ||
+			      (number < NUMBERS && !w->knows[number][0]);
+		w->port_in[port] = vrf_id;
+	} else {
+		w->confused = w->confused || w->port_in[port] != vrf_id;
+	}
+	w->up[port] = CHECK_FLAG(flags, IFF_UP) && command != ZEBRA_INTERFACE_DELETE;
+	/* the addresses it has already count from an up on, and no longer than until a down */
+	if (command == ZEBRA_INTERFACE_UP)
+		w->counts[port] = w->address[port];
+	else if (command == ZEBRA_INTERFACE_DOWN)
+		w->counts[port] = false;
+	if (command == ZEBRA_INTERFACE_DELETE) {
+		w->left_behind = w->left_behind || w->address[port] || w->counts[port];
+		w->port_in[port] = VRF_UNKNOWN;
+	}
+}
+
+static void watcher_hears_address(struct watcher *w, bool add, vrf_id_t vrf_id, struct stream *msg)
+{
+	unsigned int port = stream_getl(msg) - PORT_INDEX(0);
+
+	if (port >= NUMBERS)
+		return;
+	w->confused = w->confused || w->port_in[port] != vrf_id || w->address[port] == add;
+	w->address[port] = add;
+	if (w->up[port])
+		w->counts[port] = add;
+}
+
 static void watcher_hears(struct watcher *w, uint16_t command, vrf_id_t vrf_id, struct stream *msg)
 {
 	unsigned int i = vrf_id - NUMBER(0), port;
 	char name[VRF_NAMSIZ + 1] = {};
 	struct vrf_data data;
 
-	if (command == ZEBRA_INTERFACE_ADD || command == ZEBRA_INTERFACE_DELETE) {
-		stream_get(name, msg, IFNAMSIZ);
-		if (sscanf(name, PORT_NAME, &port) == 1 && port < NUMBERS)
-			w->port_in[port] = command == ZEBRA_INTERFACE_ADD ? vrf_id : VRF_UNKNOWN;
+	switch (command) {
+	case ZEBRA_INTERFACE_ADD:
+	case ZEBRA_INTERFACE_DELETE:
+	case ZEBRA_INTERFACE_UP:
+	case ZEBRA_INTERFACE_DOWN:
+		watcher_hears_port(w, command, vrf_id, msg);
 		return;
+	case ZEBRA_INTERFACE_ADDRESS_ADD:
+	case ZEBRA_INTERFACE_ADDRESS_DELETE:
+		watcher_hears_address(w, command == ZEBRA_INTERFACE_ADDRESS_ADD, vrf_id, msg);
+		return;
+	default:
+		break;
 	}
 	if (i >= NUMBERS)
 		return;
@@ -634,14 +710,59 @@ static void every_order(void)
 
 /*
  * Every order of what the kernel says of two devices with a port each and three
- * names: a device is there by a name with a free or a taken table, whether it is
- * new or had another name, a device goes, a client connects. A name is one
+ * names: a device is there by a name with its own table or the other one's, whether
+ * it is new or had another name, a device goes, the first port gets an address and
+ * loses it, its link and protodown come and go, a client connects. A name is one
  * device's, so the end of the one that had it is ahead of it. The kernel says
  * nothing of a port when its VRF device is renamed.
  */
-enum { SAID_NAME = 0, SAID_GONE = SAID_NAME + 12, SAID_CLIENT = SAID_GONE + 2, NSAID };
+enum {
+	SAID_NAME = 0,
+	SAID_GONE = SAID_NAME + 12,
+	SAID_ADDRESS = SAID_GONE + 2,
+	SAID_NO_ADDRESS,
+	SAID_LINK,
+	SAID_NO_LINK,
+	SAID_PROTODOWN,
+	SAID_NO_PROTODOWN,
+	SAID_CLIENT,
+	NSAID,
+};
 
 static const char *const three_names[] = { "ONE", "TWO", "THREE" };
+
+/* the VRF whose table has the connected route of the port */
+static vrf_id_t route_in[NUMBERS] = { VRF_UNKNOWN, VRF_UNKNOWN };
+/* it was there in a VRF of a device: the link can be used in some orders */
+static bool route_seen;
+
+__typeof__(rib_add) __wrap_rib_add;
+__typeof__(rib_delete) __wrap_rib_delete;
+
+int __wrap_rib_add(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type, unsigned short instance,
+		   uint32_t flags, struct prefix *p, struct prefix_ipv6 *src_p,
+		   const struct nexthop *nh, uint32_t nhe_id, uint32_t table_id, uint32_t metric,
+		   uint32_t mtu, uint8_t distance, route_tag_t tag, bool startup, bool replace)
+{
+	struct vrf *vrf = vrf_lookup_by_id(vrf_id);
+
+	/* a VRF that is held down has no table */
+	if (type == ZEBRA_ROUTE_CONNECT && safi == SAFI_UNICAST && vrf && vrf_is_enabled(vrf))
+		route_in[nh->ifindex - PORT_INDEX(0)] = vrf_id;
+	route_seen = route_seen || route_in[0] == NUMBER(0);
+	return 0;
+}
+
+void __wrap_rib_delete(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type, unsigned short instance,
+		       uint32_t flags, const struct prefix *p, const struct prefix_ipv6 *src_p,
+		       const struct nexthop *nh, uint32_t nhe_id, uint32_t table_id,
+		       uint32_t metric, uint8_t distance, bool fromkernel)
+{
+	unsigned int port = nh->ifindex - PORT_INDEX(0);
+
+	if (type == ZEBRA_ROUTE_CONNECT && safi == SAFI_UNICAST && route_in[port] == vrf_id)
+		route_in[port] = VRF_UNKNOWN;
+}
 
 static struct interface *port_of(unsigned int device)
 {
@@ -653,9 +774,34 @@ static struct interface *port_of(unsigned int device)
 	if (ifp)
 		return ifp;
 	ifp = if_get_by_name(name, VRF_DEFAULT, NULL);
-	if_set_index(ifp, 300 + device);
+	if_set_index(ifp, PORT_INDEX(device));
 	SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
+	if_handle_vrf_change(ifp, VRF_DEFAULT, true);
 	return ifp;
+}
+
+static void port_address(struct interface *ifp, bool add)
+{
+	struct in_addr addr = { .s_addr = htonl(0x0a000001) };
+
+	if (add)
+		connected_add_ipv4(ifp, 0, &addr, 24, NULL, NULL, 0);
+	else
+		connected_delete_ipv4(ifp, 0, &addr, 24, NULL);
+}
+
+/* The link or protodown changes, as the message of an interface that zebra has does it. */
+static void port_link(struct interface *ifp, uint64_t flags, bool protodown)
+{
+	struct zebra_if *zif = ifp->info;
+	bool was_usable = zebra_if_is_usable(ifp);
+
+	COND_FLAG(zif->flags, ZIF_FLAG_PROTODOWN, protodown);
+	ifp->flags = flags;
+	if (zebra_if_is_usable(ifp))
+		if_up(ifp, !was_usable);
+	else
+		if_down(ifp);
 }
 
 static void device_and_port_gone(unsigned int device)
@@ -664,12 +810,31 @@ static void device_and_port_gone(unsigned int device)
 
 	if (!vrf)
 		return;
-	if_handle_vrf_change(port_of(device), VRF_DEFAULT);
+	if_handle_vrf_change(port_of(device), VRF_DEFAULT, true);
 	device_gone(vrf);
+}
+
+/* A client that comes asks for the interfaces. */
+static void watcher_asks(struct watcher *w)
+{
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	struct stream_fifo fifo;
+
+	for (unsigned int i = 0; i < NUMBERS; i++)
+		w->port_in[i] = VRF_UNKNOWN;
+	zclient_create_header(s, ZEBRA_INTERFACE_ADD, VRF_DEFAULT);
+	stream_fifo_init(&fifo);
+	stream_fifo_push(&fifo, s);
+	zserv_handle_commands(&w->client, &fifo);
+	stream_fifo_deinit(&fifo);
 }
 
 static void kernel_says(unsigned int ev)
 {
+	struct interface *port = port_of(0);
+	const struct zebra_if *zif = port->info;
+	bool protodown = CHECK_FLAG(zif->flags, ZIF_FLAG_PROTODOWN);
+
 	if (ev < SAID_GONE) {
 		unsigned int number = ev & 1;
 		const char *name = three_names[(ev >> 1) % 3];
@@ -678,26 +843,57 @@ static void kernel_says(unsigned int ev)
 
 		if (other && strmatch(other->name, name))
 			device_and_port_gone(!number);
-		device(NUMBER(number), name, ev >= 6 ? TAKEN : 1300 + number);
+		device(NUMBER(number), name, 1300 + (ev >= 6 ? !number : number));
 		if (is_new)
-			if_handle_vrf_change(port_of(number), NUMBER(number));
-	} else if (ev < SAID_CLIENT) {
+			if_handle_vrf_change(port_of(number), NUMBER(number), true);
+		return;
+	}
+	switch (ev) {
+	case SAID_GONE:
+	case SAID_GONE + 1:
 		device_and_port_gone(ev - SAID_GONE);
-	} else {
+		break;
+	case SAID_ADDRESS:
+	case SAID_NO_ADDRESS:
+		port_address(port, ev == SAID_ADDRESS);
+		break;
+	case SAID_LINK:
+	case SAID_NO_LINK:
+		port_link(port, ev == SAID_LINK ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0,
+			  protodown);
+		break;
+	case SAID_PROTODOWN:
+	case SAID_NO_PROTODOWN:
+		port_link(port, port->flags, ev == SAID_PROTODOWN);
+		break;
+	case SAID_CLIENT:
+		if (zserv_client_list_member(&zrouter.client_list, &watchers[1].client))
+			break;
 		watcher_connects(&watchers[1]);
-		/* it asks for the interfaces */
-		for (unsigned int i = 0; i < NUMBERS; i++)
-			watchers[1].port_in[i] = port_of(i)->vrf->vrf_id;
+		watcher_asks(&watchers[1]);
+		break;
 	}
 }
 
-/* what it knows of the VRFs, and where it has the ports */
+/* what it knows of the VRFs, where it has the ports, and what it has of them */
 static bool watcher_right_with_ports(struct watcher *w)
 {
-	for (unsigned int i = 0; i < NUMBERS; i++)
-		if (w->port_in[i] != port_of(i)->vrf->vrf_id)
+	for (unsigned int i = 0; i < NUMBERS; i++) {
+		struct interface *port = port_of(i);
+		bool up = vrf_is_enabled(port->vrf), usable = zebra_if_is_usable(port);
+		bool address = if_connected_count(port->connected);
+
+		if (w->port_in[i] != (up ? port->vrf->vrf_id : VRF_UNKNOWN))
 			return false;
-	return watcher_right(w) && !w->left_behind;
+		/* a link that goes down takes its addresses along, one that is down can have some */
+		if (up && usable ? !address != !w->address[i] : w->address[i] && !(up && address))
+			return false;
+		if (usable && w->counts[i] != w->address[i])
+			return false;
+		if (route_in[i] != (up && usable && address ? port->vrf->vrf_id : VRF_UNKNOWN))
+			return false;
+	}
+	return watcher_right(w) && !w->left_behind && !w->confused;
 }
 
 static void every_name(void)
@@ -710,9 +906,10 @@ static void every_name(void)
 	for (unsigned int order = 0; order < norders && ok && none_left; order++) {
 		unsigned int rest = order;
 
-		watcher_connects(&watchers[0]);
 		for (unsigned int i = 0; i < NUMBERS; i++)
-			watchers[0].port_in[i] = VRF_DEFAULT;
+			port_of(i);
+		watcher_connects(&watchers[0]);
+		watcher_asks(&watchers[0]);
 		for (int i = 0; i < LENGTH && ok; i++, rest /= NSAID) {
 			unsigned int nvrfs = 0;
 			struct vrf *vrf;
@@ -732,6 +929,8 @@ static void every_name(void)
 			printf("  order %u\n", order);
 		for (unsigned int i = 0; i < NUMBERS; i++)
 			device_and_port_gone(i);
+		port_address(port_of(0), false);
+		port_link(port_of(0), 0, false);
 		for (size_t w = 0; w < array_size(watchers); w++) {
 			struct zserv *client = &watchers[w].client;
 
@@ -741,7 +940,8 @@ static void every_name(void)
 			session_over(client);
 		}
 	}
-	check("in every order of names a client has each name, its number and its port", ok);
+	check("in every order of names a client has each name, its number, its port and the address",
+	      ok && route_seen);
 	check("in every order of names a name without a device leaves no VRF", none_left);
 }
 

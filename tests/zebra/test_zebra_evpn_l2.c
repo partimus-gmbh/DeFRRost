@@ -47,6 +47,7 @@
 
 #include "zebra/interface.h"
 #include "zebra/rib.h"
+#include "zebra/router-id.h"
 #include "zebra/table_manager.h"
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn.h"
@@ -153,6 +154,7 @@ static void vrfs_make(void)
 	size_t i;
 
 	table_manager_enable(zebra_vrf_alloc(vrf));
+	router_id_init(vrf->info);
 	vrf_enable(vrf);
 	zebra_vrf_init();
 	for (i = 0; i < array_size(vrfs); i++) {

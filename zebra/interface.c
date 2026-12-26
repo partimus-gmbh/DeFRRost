@@ -50,6 +50,7 @@
 #include "zebra/zebra_trace.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_dplane.h"
+#include "zebra/zebra_if_told.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZINFO, "Zebra Interface Information");
 
@@ -62,6 +63,8 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZIF_DESC, "Intf desc");
 
 static void if_down_del_nbr_connected(struct interface *ifp);
 static void if_pd_gone(struct interface *ifp);
+static void if_tell(struct interface *ifp, enum zif_tell_event event, bool settled);
+static void if_leave_vrf(struct interface *ifp);
 
 static const char *if_zebra_data_state(uint8_t state)
 {
@@ -575,7 +578,11 @@ void if_add_update(struct interface *ifp)
 
 	zebra_ptm_if_set_ptm_state(ifp, if_data);
 
-	zebra_interface_add_update(ifp);
+	/* what the clients have of it already is other now */
+	if (if_data->told)
+		zebra_interface_add_update(ifp);
+	else
+		if_tell(ifp, ZIF_TELL_JOINS, false);
 
 	if (IS_ZEBRA_IF_DUMMY(ifp))
 		SET_FLAG(ifp->status, ZEBRA_INTERFACE_DUMMY);
@@ -783,10 +790,10 @@ void if_delete_update(struct interface **pifp)
 	 * desired.
 	 */
 	if (ifp->vrf->vrf_id)
-		if_handle_vrf_change(ifp, VRF_DEFAULT);
+		if_handle_vrf_change(ifp, VRF_DEFAULT, false);
 
-	/* Send out notification on interface delete. */
-	zebra_interface_delete_update(ifp);
+	/* the clients hear of its end, whatever VRF it was in */
+	if_leave_vrf(ifp);
 
 	zebra_ns_unlink_ifp(ifp);
 
@@ -822,32 +829,59 @@ void if_delete_update(struct interface **pifp)
 	}
 }
 
-/* The interface leaves its VRF for vrf_id: what zebra has on it in the VRF, and its clients. */
-static void if_leave_vrf(struct interface *ifp, vrf_id_t vrf_id)
+/*
+ * The clients hear of an interface in its VRF, and of its end there, from here alone:
+ * the decision is zif_tell_steps(). settled: see struct zif_tell_facts.
+ */
+static void if_tell(struct interface *ifp, enum zif_tell_event event, bool settled)
 {
-	/* Uninstall connected routes. */
-	if_uninstall_connected(ifp);
+	struct zebra_if *zif = ifp->info;
+	struct zif_tell_facts facts = {
+		.told = zif->told,
+		.vrf_up = vrf_is_enabled(ifp->vrf) &&
+			  vrf_lookup_by_id(ifp->vrf->vrf_id) == ifp->vrf,
+		.settled = settled,
+		.link_up = if_is_operative(ifp),
+		.protodown = ZEBRA_IF_IS_PROTODOWN(zif),
+	};
+	unsigned int steps = zif_tell_steps(event, &facts);
+	struct connected *ifc;
 
-	/* Delete any IPv4 neighbors created to implement RFC 5549 */
-	if_nbr_ipv6ll_to_ipv4ll_neigh_del_all(ifp);
+	if (steps & ZIF_TAKE_ADDRESSES) {
+		if_uninstall_connected(ifp);
+		/* the IPv4 neighbors created to implement RFC 5549 */
+		if_nbr_ipv6ll_to_ipv4ll_neigh_del_all(ifp);
+		/* all neighbor addresses learnt through IPv6 RA */
+		if_down_del_nbr_connected(ifp);
+	}
+	if (steps & ZIF_SAY_GONE)
+		zebra_interface_delete_update(ifp);
+	if (steps & ZIF_SAY_ADD)
+		zebra_interface_add_update(ifp);
+	if (steps & ZIF_SAY_UP)
+		zebra_interface_up_update(ifp);
+	if (steps & ZIF_GIVE_ADDRESSES) {
+		frr_each (if_connected, ifp->connected, ifc)
+			if (CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL))
+				zebra_interface_address_add_update(ifp, ifc);
+	}
+	if (steps & ZIF_GIVE_ROUTES) {
+		frr_each (if_connected, ifp->connected, ifc)
+			connected_up(ifp, ifc);
+	}
+}
 
-	/* Delete all neighbor addresses learnt through IPv6 RA */
-	if_down_del_nbr_connected(ifp);
-
-	/* Send out notification on interface VRF change. */
-	/* This is to issue a DELETE, as appropriate. */
-	zebra_interface_vrf_update_del(ifp, vrf_id);
+/* The interface leaves its VRF: what zebra has on it in the VRF, and its clients. */
+static void if_leave_vrf(struct interface *ifp)
+{
+	if_tell(ifp, ZIF_TELL_LEAVES, true);
 }
 
 /* The other half: the interface is in the VRF of the number now. */
-static void if_join_vrf(struct interface *ifp, vrf_id_t vrf_id, vrf_id_t old_vrf_id)
+static void if_join_vrf(struct interface *ifp, vrf_id_t vrf_id, bool settled)
 {
-	/* update VRF */
 	if_update_to_new_vrf(ifp, vrf_id);
-
-	/* Send out notification on interface VRF change. */
-	/* This is to issue an ADD, if needed. */
-	zebra_interface_vrf_update_add(ifp, old_vrf_id);
+	if_tell(ifp, ZIF_TELL_JOINS, settled);
 
 	zebra_vxlan_svi_vrf_changed(ifp);
 	/* an SVI serves its L3VNI only in the L3VNI's VRF, a MAC-VLAN only in the SVI's */
@@ -857,14 +891,35 @@ static void if_join_vrf(struct interface *ifp, vrf_id_t vrf_id, vrf_id_t old_vrf
 	zebra_evpn_adv_schedule_if(ifp);
 }
 
-/* VRF change for an interface */
-void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id)
+void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id, bool settled)
 {
-	vrf_id_t old_vrf_id = ifp->vrf->vrf_id;
-
-	if_leave_vrf(ifp, vrf_id);
+	if_leave_vrf(ifp);
 	if (!if_is_vrf(ifp))
-		if_join_vrf(ifp, vrf_id, old_vrf_id);
+		if_join_vrf(ifp, vrf_id, settled);
+}
+
+void zebra_if_vrf_came(struct vrf *vrf)
+{
+	struct interface *ifp;
+
+	FOR_ALL_INTERFACES (vrf, ifp) {
+		if (!CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE))
+			continue;
+		if_tell(ifp, ZIF_TELL_VRF_COMES, true);
+		zebra_if_usable_from_now(ifp);
+	}
+}
+
+void zebra_if_vrf_goes(struct vrf *vrf)
+{
+	struct interface *ifp;
+
+	FOR_ALL_INTERFACES (vrf, ifp) {
+		const struct zebra_if *zif = ifp->info;
+
+		if (zif && zif->told)
+			if_leave_vrf(ifp);
+	}
 }
 
 static void ipv6_ll_address_to_mac(struct in6_addr *address, uint8_t *mac)
@@ -990,6 +1045,13 @@ static void if_handle_bond_speed_change(struct interface *ifp)
 	}
 }
 
+bool zebra_if_is_usable(const struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	return if_is_operative(ifp) && !ZEBRA_IF_IS_PROTODOWN(zif);
+}
+
 /*
  * A next hop can go over ifp from now on. Whatever makes that so says it here: its
  * link comes up, it is new and up already, it is up and moves to another VRF, it
@@ -1001,7 +1063,7 @@ void zebra_if_usable_from_now(struct interface *ifp)
 {
 	struct zebra_if *zif = ifp->info;
 
-	if (!if_is_operative(ifp) || ZEBRA_IF_IS_PROTODOWN(zif))
+	if (!zebra_if_is_usable(ifp))
 		return;
 
 	zebra_interface_nhg_reinstall(ifp);
@@ -1805,7 +1867,7 @@ static struct vrf *zebra_vrf_device_renamed(struct vrf *vrf, const char *name, u
 
 	darr_foreach_p (ports, port)
 		if (CHECK_FLAG((*port)->status, ZEBRA_INTERFACE_ACTIVE))
-			if_leave_vrf(*port, VRF_UNKNOWN);
+			if_leave_vrf(*port);
 	zebra_vrf_device_gone(vrf);
 	vrf_delete(vrf);
 
@@ -1819,9 +1881,7 @@ static struct vrf *zebra_vrf_device_renamed(struct vrf *vrf, const char *name, u
 			if_update_to_new_vrf(ifp, vrf_id);
 			continue;
 		}
-		if_join_vrf(ifp, vrf_id, VRF_UNKNOWN);
-		if (if_is_operative(ifp))
-			if_install_connected(ifp);
+		if_join_vrf(ifp, vrf_id, true);
 		zebra_if_usable_from_now(ifp);
 	}
 	darr_free(ports);
@@ -2513,9 +2573,10 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 						IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(
 							zif));
 			}
+			if_tell(ifp, ZIF_TELL_SETTLED, true);
+			/* behind that: what is written now is a state to come */
 			if_apply_config(ifp);
 			zebra_if_usable_from_now(ifp);
-			// if_update_state(ifp);
 		} else if (ifp->vrf->vrf_id != vrf_id) {
 			/* VRF change for an interface. */
 			if (IS_ZEBRA_DEBUG_KERNEL)
@@ -2527,10 +2588,12 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 			frrtrace(4, frr_zebra, if_dplane_ifp_handling_vrf_change, name,
 				 ifp->ifindex, ifp->vrf->vrf_id, vrf_id);
 
-			if_handle_vrf_change(ifp, vrf_id);
 			/* one that is down in the message as well says it when it comes up */
-			if (CHECK_FLAG(flags, LINK_IS_UP_FLAGS) ==
-			    CHECK_FLAG(ifp->flags, LINK_IS_UP_FLAGS))
+			bool settled = CHECK_FLAG(flags, LINK_IS_UP_FLAGS) ==
+				       CHECK_FLAG(ifp->flags, LINK_IS_UP_FLAGS);
+
+			if_handle_vrf_change(ifp, vrf_id, settled);
+			if (settled)
 				zebra_if_usable_from_now(ifp);
 		} else {
 			bool was_bridge_slave, was_bond_slave;

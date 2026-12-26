@@ -56,7 +56,7 @@ CASES = [
     "the old VRF's next number takes nothing from the one that has its last",
     "nor its registrations",
     "in every order of events a client knows the VRF each number leads to",
-    "in every order of names a client has each name, its number and its port",
+    "in every order of names a client has each name, its number, its port and the address",
     "in every order of names a name without a device leaves no VRF",
 ]
 
