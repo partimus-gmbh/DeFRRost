@@ -35,6 +35,8 @@ CASES = [
     "object: a host the kernel has learned makes no object",
     "object: the last two MACs that were written are known",
     "news: every order of a host, the peer, the row and a restart",
+    "news: every order of a host that comes back with its MAC, the route and the row",
+    "news: every order of the same where a peer can call the MAC a static one",
     "object: every order of the events",
     "the walks have the size they were written for",
 ]
@@ -77,6 +79,22 @@ FAULTS = [
     "what this zebra wrote sleeps in the start",
     "what sleeps is not woken, in every order",
     "the wish is the one of the kick, in every order",
+    "the row of a host that is back goes with the route",
+    "the row stays the route's while the route stands",
+    "a row that is there already is taken for the wished one, a host that comes back",
+    "the mark is not taken off, a host that comes back",
+    "nobody asks the host of a row that is let go, a host that comes back",
+    "the row of a host that has come here is deleted, a host that comes back",
+    "a row is deleted without a look, a host that comes back",
+    "the row goes if its mark cannot be taken off, a host that comes back",
+    "a row that is there already is taken for the wished one, with a static MAC",
+    "the mark is not taken off, with a static MAC",
+    "the row of a host that has come here is deleted, with a static MAC",
+    "a row is deleted without a look, with a static MAC",
+    "the row goes if its mark cannot be taken off, with a static MAC",
+    "the row of a host that is back goes with the route, with a static MAC",
+    "the row stays the route's while the route stands, with a static MAC",
+    "a peer's static MAC is taken for one that has moved here",
 ]
 
 for case in CASES:

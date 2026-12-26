@@ -142,6 +142,15 @@ for family in ("IPv4", "IPv6"):
         "the route ends",
         "nothing is left",
         *(
+            "a host here, a peer's static route: " + form
+            for form in (
+                "the MAC and the address, written",
+                "the MAC and the address, at once",
+                "the address alone, at once",
+                "the address alone, and static no longer, at once",
+            )
+        ),
+        *(
             "%s, %s" % (node, case)
             for node in ("a node with a segment", "a node without one")
             for case in [
