@@ -64,6 +64,8 @@ struct rnh {
 	uint32_t change;
 	/* whether that route may lead to a gateway */
 	uint8_t source; /* enum zapi_nht_source */
+	/* and the bridge domain that it is the subnet of, NULL: none */
+	struct zapi_nht_place *place;
 
 	/* Single client that owns this rnh */
 	struct zserv *client;

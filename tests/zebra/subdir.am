@@ -154,6 +154,7 @@ tests_zebra_test_zebra_route_choice_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=dplane_route_add \
 	-Wl,--wrap=dplane_route_update \
 	-Wl,--wrap=dplane_route_delete \
+	-Wl,--wrap=zneigh_place_of \
 	-Wl,--wrap=zserv_send_message \
 	-Wl,--wrap=zebra_pw_update \
 	-Wl,--wrap=dplane_ctx_get_seq \

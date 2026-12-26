@@ -96,6 +96,7 @@ for mode in (
         "a refused replacement for who tracks it",
         "a refused replacement for a pseudowire that asks behind it",
         "a source of a gateway for who tracks it",
+        "a subnet and its bridge domain for who tracks it",
         "a source of a gateway, echoed by the kernel",
         "a source of a gateway, copied by an imported table",
     ) + (OBJECTS_ONLY if "objects" in mode else ()):

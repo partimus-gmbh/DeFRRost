@@ -38,6 +38,7 @@
 #include "zebra/zebra_srte.h"
 #include "zebra/interface.h"
 #include "zebra/zebra_errors.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
 
 /* an answer carries a registration's flags with zebra's values */
 static_assert(ZEBRA_NHT_CONNECTED == ZAPI_NHT_CONNECTED, "connected flag of an answer");
@@ -47,6 +48,7 @@ static_assert(ZEBRA_NHT_RESOLVE_VIA_DEFAULT == ZAPI_NHT_RESOLVE_VIA_DEFAULT,
 DEFINE_MTYPE_STATIC(ZEBRA, RNH, "Nexthop tracking object");
 DEFINE_MTYPE_STATIC(ZEBRA, RNH_CONTAINER, "RNH per-client");
 DEFINE_MTYPE_STATIC(ZEBRA, RNH_SILENT, "RNH without a word");
+DEFINE_MTYPE_STATIC(ZEBRA, RNH_PLACE, "RNH in a bridge domain");
 
 /* Container for multiple rnh structures per prefix.
  * This is stored in route_node->info in the rnh_table.
@@ -531,6 +533,7 @@ void zebra_free_rnh(struct rnh *rnh)
 		}
 	}
 	free_state(rnh->vrf_id, rnh->state, rnh->node);
+	XFREE(MTYPE_RNH_PLACE, rnh->place);
 	XFREE(MTYPE_RNH, rnh);
 }
 
@@ -1156,6 +1159,38 @@ static void rnh_tell(struct zebra_vrf *zvrf, afi_t afi, struct route_node *nrn, 
 	zebra_rnh_process_pseudowires(zvrf->vrf->vrf_id, rnh);
 }
 
+/* Where the addresses are that a route leads to: a connected one has one device */
+static void rnh_place_now(const struct route_entry *re, struct zapi_nht_place *place)
+{
+	const struct nexthop *nh;
+	const struct interface *ifp;
+
+	memset(place, 0, sizeof(*place));
+	if (!re || re->type != ZEBRA_ROUTE_CONNECT)
+		return;
+	nh = zebra_nhg_forwards(re->nhe)->nexthop;
+	ifp = nh ? if_lookup_by_index(nh->ifindex, nh->vrf_id) : NULL;
+	if (ifp)
+		zneigh_place_of(ifp, place);
+}
+
+static bool rnh_place_is(const struct rnh *rnh, const struct zapi_nht_place *place)
+{
+	return rnh->place ? zapi_nht_place_same(rnh->place, place)
+			  : place->kind == ZAPI_NHT_PLACE_NONE;
+}
+
+static void rnh_place_set(struct rnh *rnh, const struct zapi_nht_place *place)
+{
+	if (rnh_place_is(rnh, place))
+		return;
+	XFREE(MTYPE_RNH_PLACE, rnh->place);
+	if (place->kind != ZAPI_NHT_PLACE_NONE)
+		rnh->place = XMALLOC(MTYPE_RNH_PLACE, sizeof(*place));
+	if (rnh->place)
+		*rnh->place = *place;
+}
+
 static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 					 int force, struct route_node *nrn,
 					 struct rnh *rnh,
@@ -1164,7 +1199,10 @@ static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 {
 	const struct prefix *resolving = prn ? &prn->p : NULL;
 	const enum zapi_nht_source source = re ? zebra_rnh_source(prn, re) : ZAPI_NHT_SOURCE_NO;
+	struct zapi_nht_place place;
 	int state_changed = 0;
+
+	rnh_place_now(re, &place);
 
 	/* If we're resolving over a different route, resolution has changed or
 	 * the resolving route has some change (e.g., metric), there is a state
@@ -1188,14 +1226,16 @@ static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 		rnh->change = ++rnh_changes;
 		copy_state(rnh, re, nrn);
 		state_changed = 1;
-	} else if (compare_state(re, rnh->state) || source != rnh->source) {
-		/* the metric, for one, is the client's to compare */
+	} else if (compare_state(re, rnh->state) || source != rnh->source ||
+		   !rnh_place_is(rnh, &place)) {
+		/* the metric and the place are the client's to compare */
 		if (!re || !rnh->state || !compare_valid_nexthops(re, rnh->state))
 			rnh->change = ++rnh_changes;
 		copy_state(rnh, re, nrn);
 		state_changed = 1;
 	}
 	rnh->source = source;
+	rnh_place_set(rnh, &place);
 	zebra_rnh_store_in_routing_table(rnh);
 
 	if (state_changed || force ||
@@ -1468,6 +1508,7 @@ void zebra_rnh_node_cleanup(struct route_node *node)
 		/* Clean up RNH resources */
 		zebra_rnh_release_pseudowires(rnh);
 		free_state(rnh->vrf_id, rnh->state, rnh->node);
+		XFREE(MTYPE_RNH_PLACE, rnh->place);
 		XFREE(MTYPE_RNH, rnh);
 	}
 
@@ -1628,6 +1669,9 @@ void zebra_rnh_answer_header(struct stream *s, const struct rnh *rnh,
 				  ? rnh->source
 				  : ZAPI_NHT_SOURCE_NO,
 	};
+
+	if (rnh->state && rnh->place && producer != ZAPI_NHT_PRODUCER_POLICY_UP)
+		answer.place = *rnh->place;
 
 	zapi_nht_answer_header_encode(s, &answer);
 }
@@ -1901,6 +1945,9 @@ static void print_rnh(struct route_node *rn, struct vty *vty, json_object *json)
 					zebra_route_string(rnh->state->type), &rnh->resolved_route);
 				first_resolution = false;
 			}
+
+			if (rnh->place)
+				zapi_nht_place_show(vty, json ? json_resolution : NULL, rnh->place);
 
 			for (nexthop = rnh->state->nhe->nhg.nexthop; nexthop;
 			     nexthop = nexthop->next) {

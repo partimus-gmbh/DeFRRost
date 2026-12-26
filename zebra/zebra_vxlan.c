@@ -4836,6 +4836,12 @@ static void zevpn_full_run(struct zebra_vrf *zvrf)
 	zevpn_look_due();
 	zevpn_full_looks = false;
 	darr_free(carriers);
+	/*
+	 * A commit can select another underlay while a read runs, this run waits for
+	 * its end then. Who asks meanwhile is told that the bridge domain is not known,
+	 * and where none has an SVI nothing else asks for a look.
+	 */
+	zebra_rib_queue_nht_look();
 
 	/* Replay ESs after VNIs so ES-EVIs can resolve their VNI. */
 	zebra_evpn_es_send_all_to_client(true /* add */);

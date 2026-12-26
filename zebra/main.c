@@ -321,6 +321,8 @@ static void zebra_mgmt_config_init_done(struct mgmt_be_client *client, uintptr_t
 	zevpn_undeclared_bell();
 	zebra_evpn_mh_dp_start_bell();
 	zebra_if_pd_start(false, true);
+	/* a subnet without a bridge domain is known to have none */
+	zebra_rib_queue_nht_look();
 }
 
 /* zebra as a backend of mgmtd, besides the policy roots (lib/mgmt_be_daemon.h) */

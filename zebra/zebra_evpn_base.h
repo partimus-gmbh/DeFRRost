@@ -75,6 +75,8 @@ struct zebra_evpn {
 	 * has not served.
 	 */
 	uint32_t service;
+	/* the SVI on which a subnet is of it, 0: none (zneigh_place_of()) */
+	ifindex_t subnet_on;
 	/* the last VNI_ADD */
 	struct zevpn_told told;
 
