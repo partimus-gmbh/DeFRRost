@@ -3583,6 +3583,16 @@ tests_bgpd_test_bgp_nht_told_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_nht_told_SOURCES = tests/bgpd/test_bgp_nht_told.c
 EXTRA_DIST += tests/bgpd/test_bgp_nht_told.py
 
+# where an AS of this router stands in a path and what is allowed, every short path
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_own_as
+endif
+tests_bgpd_test_bgp_own_as_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_own_as_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_own_as_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_own_as_SOURCES = tests/bgpd/test_bgp_own_as.c
+EXTRA_DIST += tests/bgpd/test_bgp_own_as.py
+
 # a neighbor, its entry and its two connections, breadth first through what can happen to them
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_nht_search
