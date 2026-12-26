@@ -40,7 +40,11 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.common_config import (
+    kill_router_daemons,
+    start_router_daemons,
+    stop_router_daemons,
+)
 from lib.mgmt_edit import SERVICES, SERVICES_TOP, VRF_LIST, edits_ok, vrf_entry
 from lib.mgmt_edit import vrf_xpath
 from lib.topogen import Topogen, get_topogen
@@ -880,6 +884,59 @@ def test_consumer_after_a_restart(tgen, r3, daemon):
     _restart(tgen, daemon)
     for prefix in PREFIXES[1]:
         _expect(lambda p=prefix: _paths(r3, "meta", p), 1, "%s in meta" % prefix, 90)
+    _expect_sent(r3, "meta", 1)
+
+
+GR_MODE = "/frr-bgp:bgp/all-instances/graceful-restart/mode"
+
+
+def _meta_forwards(tgen, r3):
+    "What zebra has of r1's prefixes in meta, and what arrives of the pings to them."
+    routes = [_zebra_route(r3, "meta", prefix) for prefix in PREFIXES[1]]
+    return routes, _arrived(tgen, "meta", 1)
+
+
+META_FORWARDS = ([SENT] * len(PREFIXES[1]), {"ipv4": PINGS, "ipv6": PINGS})
+
+
+@pytest.mark.parametrize(
+    "end", [stop_router_daemons, kill_router_daemons], ids=["stop", "kill"]
+)
+def test_consumer_kept_without_bgpd(tgen, r3, end):
+    """With graceful restart meta's packets go on while bgpd is away, whether it was
+    stopped or killed, and its routes are there when it is back."""
+    edits_ok(
+        r3,
+        _entry("meta", IMPORT_BOTH)
+        + [("merge", GR_MODE, {"frr-bgp:mode": "restarter"})],
+    )
+    try:
+        _expect(lambda: _meta_forwards(tgen, r3), META_FORWARDS, "meta before")
+        end(tgen, "r3", ["bgpd"])
+        # each look sends pings for about two seconds
+        try:
+            for look in range(4):
+                got = _meta_forwards(tgen, r3)
+                assert got == META_FORWARDS, "without bgpd, look %d: %s" % (look, got)
+        finally:
+            start_router_daemons(tgen, "r3", ["bgpd"])
+        for prefix in PREFIXES[1]:
+            _expect(lambda p=prefix: _paths(r3, "meta", p), 1, prefix + " in meta", 90)
+        _expect(lambda: _meta_forwards(tgen, r3), META_FORWARDS, "meta after")
+    finally:
+        edits_ok(r3, [("remove", GR_MODE, None)])
+
+
+def test_consumer_ends_with_bgpd(tgen, r3):
+    "Without graceful restart meta has no route left when bgpd was stopped."
+    edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    _expect_sent(r3, "meta", 1)
+    stop_router_daemons(tgen, "r3", ["bgpd"])
+    try:
+        for prefix in PREFIXES[1]:
+            _expect(lambda p=prefix: _zebra_route(r3, "meta", p), None, prefix)
+    finally:
+        start_router_daemons(tgen, "r3", ["bgpd"])
     _expect_sent(r3, "meta", 1)
 
 
