@@ -1191,6 +1191,28 @@ static void word_of_before_rows(void)
 	instance_ready(evpn_10, true);
 }
 
+/* The segment is taken off the port. A peer has it still, so zebra keeps what it knows of it. */
+static void segment_leaves_rows(void)
+{
+	const struct zebra_evpn_es *es;
+
+	configure(true, false);
+	port_word(EVPN_PORT_SHUT, 0);
+	peer(1, true);
+	settle();
+	told[0] = '\0';
+	check_member("leaves: this node is one of the segment", "member, 1 single-active");
+	zebra_evpn_es_detach(port->es_info.es);
+	es = zebra_evpn_es_find(&esi);
+	snprintfrr(told, sizeof(told), "%s, %u single-active, %s",
+		   !es		? "gone"
+		   : es->member ? "member"
+				: "no member",
+		   es ? es->single_active_cnt : 0,
+		   es && es->port_said.newest ? "said" : "not said");
+	check("leaves: and is none without the port", "no member, 0 single-active, not said");
+}
+
 /* ------------------------------------------------------------------ */
 /* words that arrive late                                             */
 /* ------------------------------------------------------------------ */
@@ -1561,8 +1583,10 @@ int main(int argc, char **argv)
 	member_rows();
 	if (argc > 1 && strmatch(argv[1], "walk"))
 		late_walk();
-	else
+	else {
 		word_of_before_rows();
+		segment_leaves_rows();
+	}
 	fflush(stdout);
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

@@ -204,5 +204,7 @@ for case in [
     "before: a word for the segment of before frees no port",
     "before: nor does it make this node one of the segment",
     "before: what bgpd says of the one of now does",
+    "leaves: this node is one of the segment",
+    "leaves: and is none without the port",
 ]:
     TestZebraEvpnMh.okfail(case)
