@@ -282,6 +282,13 @@ void evpn_gw_tenant_changed(struct bgp *tenant)
 	evpn_gw_work_schedule(work);
 }
 
+bool evpn_gw_waits(const struct bgp *tenant)
+{
+	const struct evpn_gw_work *work = tenant->evpn_gateways;
+
+	return work && (work->t_judge || work->runs);
+}
+
 /* A next hop leads there: its device is up, or not known here yet. zebra resolved over it */
 static bool evpn_gw_hop_usable(const struct nexthop *hop)
 {

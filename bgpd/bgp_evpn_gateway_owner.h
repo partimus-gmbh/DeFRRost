@@ -80,6 +80,8 @@ extern void evpn_gw_answered(struct evpn_gw *gw, bool others);
 extern void evpn_gw_changed(struct evpn_gw *gw);
 extern void evpn_gw_address_changed(struct bgp *tenant, const struct ipaddr *address);
 extern void evpn_gw_tenant_changed(struct bgp *tenant);
+/* A judgment of the tenant is due: it can still make routes valid */
+extern bool evpn_gw_waits(const struct bgp *tenant);
 /* The instance is being deleted: its routes are not looked at any more */
 extern void evpn_gw_tenant_ends(struct bgp *tenant);
 
