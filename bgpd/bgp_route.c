@@ -6644,6 +6644,24 @@ static struct bgp_path_info *bgp_received_path_find(struct bgp_dest *dest, struc
 	return pi;
 }
 
+/* pi stays after its session, or over a refresh, until its neighbor sends it again */
+static void bgp_path_stale_begin(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	const struct bgp_table *table = bgp_dest_table(dest);
+
+	bgp_path_info_set_flag(dest, pi, BGP_PATH_STALE);
+	if (bgp_peer_restart_keeps(pi->peer, table->afi, table->safi))
+		bgp_path_info_note_set(pi, BGP_PATH_RESTART_KEPT);
+}
+
+/* The neighbor has sent it */
+static void bgp_path_stale_end(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	bgp_path_info_unset_flag(dest, pi, BGP_PATH_STALE);
+	bgp_path_info_note_unset(pi, BGP_PATH_RESTART_KEPT);
+	bgp_dest_set_defer_flag(dest, false);
+}
+
 bool bgp_path_encapsulation_accepted(const struct bgp_path_info *pi)
 {
 	const struct bgp_table *table = bgp_dest_table(pi->net);
@@ -7270,9 +7288,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 
 				/* graceful restart STALE flag unset. */
 				if (CHECK_FLAG(pi->flags, BGP_PATH_STALE)) {
-					bgp_path_info_unset_flag(
-						dest, pi, BGP_PATH_STALE);
-					bgp_dest_set_defer_flag(dest, false);
+					bgp_path_stale_end(dest, pi);
 					bgp_process(bgp, dest, pi, afi, safi);
 				}
 			}
@@ -7289,10 +7305,8 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		 * restart reads it, and is decided before a change of the path
 		 * queues dest.
 		 */
-		if (CHECK_FLAG(pi->flags, BGP_PATH_STALE)) {
-			bgp_path_info_unset_flag(dest, pi, BGP_PATH_STALE);
-			bgp_dest_set_defer_flag(dest, false);
-		}
+		if (CHECK_FLAG(pi->flags, BGP_PATH_STALE))
+			bgp_path_stale_end(dest, pi);
 
 		/* Withdraw/Announce before we fully processed the withdraw */
 		if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
@@ -8153,10 +8167,10 @@ static wq_item_status bgp_clear_route_node(struct work_queue *wq, void *data)
 		 * timer expires.
 		 */
 		if (cnq->disposition == BGP_CLEAR_REMOVE_OR_STALE &&
-		    ((CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) && peer->nsf[afi][rx_safi]) ||
+		    (bgp_peer_restart_keeps(peer, afi, safi) ||
 		     CHECK_FLAG(peer->af_sflags[afi][rx_safi], PEER_STATUS_ENHANCED_REFRESH)) &&
 		    !CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE)) {
-			bgp_path_info_set_flag(dest, pi, BGP_PATH_STALE);
+			bgp_path_stale_begin(dest, pi);
 		} else {
 			bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
 			/* Handle withdraw for VRF route-leaking and L3VPN */
@@ -8427,10 +8441,10 @@ static void clearing_clear_one_pi(struct bgp_table *table, struct bgp_dest *dest
 	 * than deleting it - deletion of stale routes is handled by
 	 * bgp_clear_stale_route() when the appropriate timer expires.
 	 */
-	if (((CHECK_FLAG(pi->peer->sflags, PEER_STATUS_NSF_WAIT) && pi->peer->nsf[afi][rx_safi]) ||
+	if ((bgp_peer_restart_keeps(pi->peer, afi, safi) ||
 	     CHECK_FLAG(pi->peer->af_sflags[afi][rx_safi], PEER_STATUS_ENHANCED_REFRESH)) &&
 	    !CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE)) {
-		bgp_path_info_set_flag(dest, pi, BGP_PATH_STALE);
+		bgp_path_stale_begin(dest, pi);
 	} else {
 		bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
 		/* Handle withdraw for VRF route-leaking and L3VPN */

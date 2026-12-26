@@ -479,6 +479,13 @@ struct bgp_path_info {
  * immutable binding: bgp_evpn_immutable_mark().
  */
 #define BGP_PATH_EVPN_BOUND (1 << 26)
+/*
+ * Why a path has BGP_PATH_STALE: a graceful restart of its neighbor keeps it,
+ * until it is sent again or the neighbor has sent all. Without this mark an
+ * enhanced route refresh waits for it. What the session knows of the restart
+ * ends earlier, when it is Established again. Not shown.
+ */
+#define BGP_PATH_RESTART_KEPT (1 << 27)
 
 	/* BGP route type.  This can be static, RIP, OSPF, BGP etc.  */
 	uint8_t type;

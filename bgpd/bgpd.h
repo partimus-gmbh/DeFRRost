@@ -3831,6 +3831,17 @@ static inline safi_t bgp_peer_rx_safi(const struct peer *peer, afi_t afi, safi_t
 }
 
 /*
+ * The session of the neighbor is gone and an open graceful restart keeps its
+ * paths in a RIB. Not to be asked later about one path: the session is back
+ * before its paths are (BGP_PATH_RESTART_KEPT).
+ */
+static inline bool bgp_peer_restart_keeps(const struct peer *peer, afi_t afi, safi_t rib_safi)
+{
+	return CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) &&
+	       peer->nsf[afi][bgp_peer_rx_safi(peer, afi, rib_safi)];
+}
+
+/*
  * The slots of the settings of a family. Labeled unicast reads the slot
  * of unicast for the settings that act in the RIB or that one OPEN and
  * one addpath ID space carry; it has its own slot for the rest (filters,

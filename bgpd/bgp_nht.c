@@ -1861,6 +1861,26 @@ void bgp_nht_entry_release(struct bgp_nexthop_cache *bnc)
 }
 
 /*
+ * A graceful restart kept the path, and its neighbor has not sent it again.
+ * This is said by the path: the session can be back, which ends the restart for
+ * the session (PEER_STATUS_NSF_WAIT), while this path still waits.
+ */
+static bool bgp_path_kept_by_restart(const struct bgp_path_info *path)
+{
+	return CHECK_FLAG(path->flags, BGP_PATH_STALE) &&
+	       CHECK_FLAG(path->flags, BGP_PATH_RESTART_KEPT);
+}
+
+/* The session of the path's neighbor is gone, and no restart keeps the path: the clearing takes it */
+static bool bgp_path_session_over(const struct bgp_path_info *path)
+{
+	const struct bgp_table *table = bgp_dest_table(path->net);
+
+	return !peer_established(path->peer->connection) &&
+	       !bgp_peer_restart_keeps(path->peer, table->afi, table->safi);
+}
+
+/*
  * Handle a GR-helper-context stale path whose tracked nexthop has just
  * become unreachable.
  *
@@ -1870,9 +1890,8 @@ void bgp_nht_entry_release(struct bgp_nexthop_cache *bnc)
  * the link went down, so the peer's forwarding state was not preserved.
  *
  * BGP_PATH_STALE is also set during RFC 7313 Enhanced Route Refresh, so
- * we additionally gate on the GR-specific markers
- * (PEER_STATUS_NSF_WAIT, peer->nsf[afi][safi]) to apply this only in the
- * GR helper context.
+ * we additionally gate on the GR-specific mark
+ * (BGP_PATH_RESTART_KEPT) to apply this only in the GR helper context.
  *
  * SAFI_UNREACH has no forwarding state.  Per
  * draft-tantsura-idr-unreachability-safi GR semantics, stale routes
@@ -1892,11 +1911,7 @@ static bool bgp_nht_handle_gr_stale_nh_unreach(struct bgp_path_info *path)
 	afi_t afi = family2afi(p->family);
 	safi_t safi = bgp_dest_table(dest)->safi;
 
-	if (!CHECK_FLAG(path->flags, BGP_PATH_STALE))
-		return false;
-	if (!CHECK_FLAG(path->peer->sflags, PEER_STATUS_NSF_WAIT))
-		return false;
-	if (!path->peer->nsf[afi][safi])
+	if (!bgp_path_kept_by_restart(path))
 		return false;
 
 	if (safi == SAFI_UNREACH) {
@@ -2054,15 +2069,6 @@ static void bgp_nht_entries_take(struct bgp_nht_readers *found, const struct bgp
 	}
 }
 
-static bool bgp_path_kept_by_restart(const struct bgp_path_info *path)
-{
-	const struct bgp_table *table = bgp_dest_table(path->net);
-
-	return CHECK_FLAG(path->flags, BGP_PATH_STALE) &&
-	       CHECK_FLAG(path->peer->sflags, PEER_STATUS_NSF_WAIT) &&
-	       path->peer->nsf[family2afi(bgp_dest_get_prefix(path->net)->family)][table->safi];
-}
-
 /*
  * Compare path once more, because inputs of its question changed, and give a
  * changed verdict to who owns the path: the flag, its copies, the selection,
@@ -2079,8 +2085,7 @@ static void bgp_path_nht_ask_again(struct bgp_path_info *path, unsigned int inpu
 	if (CHECK_FLAG(path->flags, BGP_PATH_REMOVED) || !bgp_path_nht_listed(path))
 		return;
 	/* the session is gone: its paths go too, but for those that a restart keeps */
-	if (bgp_path_nht_kind_of(path) == BGP_PNHT_RECEIVED &&
-	    !peer_established(path->peer->connection) && !bgp_path_kept_by_restart(path))
+	if (bgp_path_nht_kind_of(path) == BGP_PNHT_RECEIVED && bgp_path_session_over(path))
 		return;
 
 	result = bgp_path_nht_sync(path);
@@ -2244,8 +2249,7 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		 * 4724 §4.2 via bgp_nht_handle_gr_stale_nh_unreach().
 		 */
 		peer = path->peer;
-		if (peer->nht_entry == bnc && !peer_established(peer->connection) &&
-		    !(CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) && peer->nsf[afi][safi]))
+		if (peer->nht_entry == bnc && bgp_path_session_over(path))
 			continue;
 
 		if (path->type == ZEBRA_ROUTE_BGP &&
