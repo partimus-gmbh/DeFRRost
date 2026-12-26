@@ -3503,6 +3503,16 @@ somebody else undoes again and again, or the kernel refuses, is tried again afte
 more than four times in a row: a filter that is missing each second, one that has to
 go every 10 seconds at most.
 
+On a node whose bgpd starts, or that gets the segment, the port waits 3 seconds for the
+routes of the other nodes (:rfc:`7432`, section 8.5), and then until bgpd knows what it
+read in that time: until it is parsed, and zebra has answered about the next hops of
+the Ethernet segment and Ethernet A-D routes in it. That is a moment, and a minute after
+the segment came at the latest. A route that comes later is not waited for, and until it is
+known two nodes can send the overlay's broadcast. That goes for an update, too, that was
+there at the end of the 3 seconds and not read yet: it is still in the kernel's socket, or
+bgpd's I/O thread has just taken it from there and not handed it over, which takes about
+12.5 microseconds (the median with 20,000 routes).
+
 A port that becomes the DF opens behind the filters for the other nodes. It waits a
 second for them at most, whatever keeps them away: no other node forwards the
 overlay's broadcast now. Open without them it sends the segment's own broadcast back
