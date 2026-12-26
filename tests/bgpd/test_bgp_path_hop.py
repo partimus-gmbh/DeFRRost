@@ -27,5 +27,7 @@ for check in [
     "found: zebra is not told that the source goes elsewhere",
     "found: other routers are told where the packets go",
     "found: an IPv4 address in its mapped form is looked at as IPv6",
+    "found: a network goes to the prefix that its import check looks for",
+    "found: an update is judged by the next hop that it replaces",
 ]:
     TestBgpPathHop.okfail(check)

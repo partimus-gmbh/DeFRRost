@@ -11,8 +11,10 @@
  * or a route of a VPN neighbor is imported in red. Every combination of the
  * source and its next hop, the next hop of the export and of an import map, a
  * SID, and what is reachable or an address of this router is worked out by the
- * rule and compared with what blue does. Then the same with one wrong rule at a
- * time, each of which has to be found.
+ * rule and compared with what blue does. Beside that, blue's own path: the
+ * address that an IP prefix route is made of, and an update that the neighbor
+ * sends for it. Then the same with one wrong rule at a time, each of which has to
+ * be found.
  */
 
 #include <zebra.h>
@@ -36,6 +38,8 @@ enum fault {
 	MOVE_NOT_TOLD,
 	TOLD_AS_FORWARDED,
 	MAPPED_KEPT,
+	CHECK_IS_A_NEXT_HOP,
+	UPDATE_BY_THE_OLD_ENTRY,
 	FAULTS,
 };
 
@@ -56,6 +60,8 @@ static const char *const fault_names[FAULTS] = {
 	[MOVE_NOT_TOLD] = "zebra is not told that the source goes elsewhere",
 	[TOLD_AS_FORWARDED] = "other routers are told where the packets go",
 	[MAPPED_KEPT] = "an IPv4 address in its mapped form is looked at as IPv6",
+	[CHECK_IS_A_NEXT_HOP] = "a network goes to the prefix that its import check looks for",
+	[UPDATE_BY_THE_OLD_ENTRY] = "an update is judged by the next hop that it replaces",
 };
 
 static enum fault fault;
@@ -105,11 +111,39 @@ static enum bgp_path_hop bgp_path_hop(const struct bgp_path_hop_facts *facts)
 	return BGP_PATH_HOP_SOURCE;
 }
 
+/* what the entry says that a path is on */
+enum bgp_path_entry_says {
+	BGP_PATH_ENTRY_NOTHING = 0,
+	/* its next hop */
+	BGP_PATH_ENTRY_NEXT_HOP,
+	/* that its prefix is in the RIB: the import check of a network */
+	BGP_PATH_ENTRY_PREFIX,
+	/* that its SID is reachable */
+	BGP_PATH_ENTRY_SID,
+};
+
+/*
+ * Whether the address of a path's next hop is that of the entry it is on, else
+ * it is in the attribute. In an update the attribute is not the path's yet, and
+ * the entry is that of the one before.
+ */
+static bool bgp_path_entry_has_hop(enum bgp_path_entry_says says, bool update)
+{
+	if (update && fault != UPDATE_BY_THE_OLD_ENTRY)
+		return false;
+	return says == BGP_PATH_ENTRY_NEXT_HOP ||
+	       (fault == CHECK_IS_A_NEXT_HOP && says == BGP_PATH_ENTRY_PREFIX) ||
+	       (fault == SID_IS_THE_NEXT_HOP && says == BGP_PATH_ENTRY_SID);
+}
+
 /* MAPPED: an IPv4 address in the IPv6 field, as an IPv6 route over IPv4 has it */
 enum family { NONE = 0, V4, V6, LINK_LOCAL, MAPPED };
 
-/* addresses: of the source, of a second source, of this router, elsewhere, the SID, a gateway */
-enum { NOTHING = 0, FIRST, SECOND, OURS, ELSEWHERE, BY_MAP, SID, GATEWAY_IP };
+/*
+ * addresses: of the source, of a second source, of this router, elsewhere, the
+ * SID, a gateway, and the prefix of a network
+ */
+enum { NOTHING = 0, FIRST, SECOND, OURS, ELSEWHERE, BY_MAP, SID, GATEWAY_IP, PREFIX };
 
 struct address {
 	enum family family;
@@ -146,6 +180,8 @@ struct world {
 	bool up, others_up;
 	/* the next hop of the source is an address of this router */
 	bool ours;
+	/* the network has to be in the RIB */
+	bool checked;
 };
 
 /* where packets go: device alone, or an address, maybe with a SID or on the L3VNI */
@@ -194,6 +230,38 @@ static struct address attribute_hop(const struct attribute *attr)
 	return attr->is_v6 ? attr->v6 : attr->v4;
 }
 
+/* The entry that the source is on, and its address */
+static enum bgp_path_entry_says entry_of(const struct world *w, const struct address *hop,
+					 struct address *address)
+{
+	*address = (struct address){};
+	if (w->source == NETWORK && w->checked) {
+		*address = (struct address){ V4, PREFIX, 0 };
+		return BGP_PATH_ENTRY_PREFIX;
+	}
+	if (w->sid) {
+		*address = (struct address){ V6, SID, 0 };
+		return BGP_PATH_ENTRY_SID;
+	}
+	if (w->source != RECEIVED && w->source != OF_VPN && w->source != PROJECTION)
+		return BGP_PATH_ENTRY_NOTHING;
+	*address = normal(*hop);
+	return BGP_PATH_ENTRY_NEXT_HOP;
+}
+
+/*
+ * The address of the next hop in attr, for the source. stored: the next hop of
+ * the entry that it is on, which is the one of attr except in an update.
+ */
+static struct address source_hop(const struct world *w, const struct attribute *attr,
+				 const struct address *stored, bool update)
+{
+	struct address address;
+	const enum bgp_path_entry_says says = entry_of(w, stored, &address);
+
+	return bgp_path_entry_has_hop(says, update) ? address : normal(attribute_hop(attr));
+}
+
 /* The attributes along the way: of the source, of its VPN copy, of the import */
 struct chain {
 	struct attribute source, vpn, import;
@@ -239,13 +307,11 @@ static struct way way_of(const struct world *w, const struct chain *c, const str
 		way.to = attribute_hop(copy);
 		break;
 	case BGP_PATH_HOP_SOURCE:
-		way.to = normal(attribute_hop(&c->source));
+		way.to = source_hop(w, &c->source, &w->hop, false);
 		break;
 	}
 	if (fault == INSTALL_AS_TOLD || (fault == NO_DEVICE_WITHOUT_NEXT_HOP && !w->hop.family))
 		way.to = attribute_hop(copy);
-	if (fault == SID_IS_THE_NEXT_HOP && w->sid)
-		way.to = (struct address){ V6, SID, 0 };
 	if (fault == NO_LINK)
 		way.to.link = 0;
 	return way;
@@ -362,6 +428,29 @@ static struct way expected_way(const struct world *w)
 
 static unsigned long worlds;
 
+/* What is wrong with blue's own path */
+static const char *look_at_source(const struct world *w, const struct chain *c)
+{
+	const struct address expected = normal(w->hop),
+			     second = { w->hop.family, SECOND, w->hop.link };
+	struct address address = source_hop(w, &c->source, &w->hop, false);
+	struct attribute update;
+
+	if (!same_address(&address, &expected))
+		return "an IP prefix route names another gateway than the next hop";
+	if (w->source != RECEIVED || !w->hop.family)
+		return NULL;
+	/* the neighbor sends another next hop, or the one of now in the place of another */
+	attribute_set(&update, &second, true);
+	address = source_hop(w, &update, &w->hop, true);
+	if (is_ours(w, &address))
+		return "an update with a good next hop is refused";
+	address = source_hop(w, &c->source, &second, true);
+	if (is_ours(w, &address) != w->ours)
+		return "an update with an address of this router is taken";
+	return NULL;
+}
+
 /* What is wrong in a world, NULL for nothing */
 static const char *look(const struct world *w)
 {
@@ -373,7 +462,11 @@ static const char *look(const struct world *w)
 	struct address told = attribute_hop(&c.vpn);
 	bool told_again, differ;
 
+	const char *wrong = look_at_source(w, &c);
+
 	worlds++;
+	if (wrong)
+		return wrong;
 	if (copy_valid(w, &c, &c.import, true) != source_valid(w))
 		return "the import is not valid as its source is";
 	if (is_local(w) && copy_valid(w, &c, &c.vpn, false) != source_valid(w))
@@ -408,7 +501,8 @@ static bool there_is(const struct world *w)
 	if ((w->source == NETWORK || w->source == AGGREGATE) != !w->hop.family)
 		return false;
 	return !(w->sid && w->source != OF_VPN) && !(w->direct && w->source != EVPN) &&
-	       !(w->ours && w->source != RECEIVED) && !(w->exported.family && !is_local(w));
+	       !(w->ours && w->source != RECEIVED) && !(w->checked && w->source != NETWORK) &&
+	       !(w->exported.family && !is_local(w));
 }
 
 static const char *every_world(struct world *at)
@@ -429,12 +523,12 @@ static const char *every_world(struct world *at)
 	const unsigned int n_hops = array_size(hops), n_exports = array_size(exports);
 	const unsigned int n_maps = array_size(maps);
 
-	for (unsigned int i = 0; i < SOURCES * n_hops * n_exports * n_maps * 32; i++) {
-		const unsigned int bits = i % 32, map = i / 32 % n_maps;
-		const unsigned int export = i / 32 / n_maps % n_exports;
-		const unsigned int hop = i / 32 / n_maps / n_exports % n_hops;
+	for (unsigned int i = 0; i < SOURCES * n_hops * n_exports * n_maps * 64; i++) {
+		const unsigned int bits = i % 64, map = i / 64 % n_maps;
+		const unsigned int export = i / 64 / n_maps % n_exports;
+		const unsigned int hop = i / 64 / n_maps / n_exports % n_hops;
 		const struct world w = {
-			.source = i / 32 / n_maps / n_exports / n_hops,
+			.source = i / 64 / n_maps / n_exports / n_hops,
 			.hop = hops[hop],
 			.exported = exports[export],
 			.mapped = maps[map],
@@ -443,6 +537,7 @@ static const char *every_world(struct world *at)
 			.up = bits & 4,
 			.others_up = bits & 8,
 			.ours = bits & 16,
+			.checked = bits & 32,
 		};
 		const char *wrong = there_is(&w) ? look(&w) : NULL;
 

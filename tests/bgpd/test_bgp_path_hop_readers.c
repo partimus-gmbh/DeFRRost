@@ -13,6 +13,9 @@
  * attribute stays, and each reader has something made from the way of before.
  * Every combination is worked out by the rules and compared with what is written
  * down for it, then again with one wrong rule at a time, which has to be found.
+ *
+ * A route passes up to three route maps, of the neighbor, the export and the
+ * import, and its attribute carries what each of them says of itself.
  */
 
 #include <zebra.h>
@@ -28,6 +31,9 @@ enum fault {
 	EXPORT_MAP_IS_RESET_TO_SELF,
 	ANY_MAP_ENDS_SELF,
 	MAP_OF_THE_OTHER_FAMILY_FIRST,
+	WORDS_OF_AN_EARLIER_MAP,
+	EVERY_WORD_GOES,
+	ANY_WORD_IS_A_NEXT_HOP,
 	/* gateway */
 	LINK_LOCAL_GATEWAY,
 	GATEWAY_OF_THE_OTHER_FAMILY,
@@ -37,6 +43,7 @@ enum fault {
 	NO_MARK,
 	MARK_OF_THE_METRIC,
 	LINK_NOT_COMPARED,
+	GLOBAL_ADDRESS_NOT_COMPARED,
 	ONLY_THE_FIRST_COPY,
 	NOT_ZEBRA,
 	NOT_ZEBRA_OF_A_MULTIPATH,
@@ -53,6 +60,9 @@ static const char *const fault_names[FAULTS] = {
 	[EXPORT_MAP_IS_RESET_TO_SELF] = "the next hop of an export map is told to nobody",
 	[ANY_MAP_ENDS_SELF] = "an import map without a next hop tells that of the source",
 	[MAP_OF_THE_OTHER_FAMILY_FIRST] = "a map that sets both gives the one of the other family",
+	[WORDS_OF_AN_EARLIER_MAP] = "a map is taken for the one that set the next hop before it",
+	[EVERY_WORD_GOES] = "a map takes back that an earlier one accepts GRE",
+	[ANY_WORD_IS_A_NEXT_HOP] = "a map that sets no address of its own gives one",
 	[LINK_LOCAL_GATEWAY] = "a link-local address is a gateway IP",
 	[GATEWAY_OF_THE_OTHER_FAMILY] = "a gateway IP is of another family than the prefix",
 	[GLOBAL_ADDRESS_NOT_SEEN] = "the global address beside a link-local one is not taken",
@@ -60,6 +70,7 @@ static const char *const fault_names[FAULTS] = {
 	[NO_MARK] = "a copy whose source moves has no mark",
 	[MARK_OF_THE_METRIC] = "a copy whose source moves has the mark of a metric",
 	[LINK_NOT_COMPARED] = "a move to another link is none",
+	[GLOBAL_ADDRESS_NOT_COMPARED] = "another global address beside the same way is no move",
 	[ONLY_THE_FIRST_COPY] = "the copy of the copy has no mark",
 	[NOT_ZEBRA] = "the route at zebra does not look",
 	[NOT_ZEBRA_OF_A_MULTIPATH] = "a route with several paths looks at the best one alone",
@@ -86,10 +97,19 @@ static bool same(const struct address *a, const struct address *b)
 	return a->family == b->family && a->id == b->id && a->link == b->link;
 }
 
+/* what a route map says of itself in the attribute */
+#define SETS_IPV4 (1U << 0)
+#define SETS_IPV6 (1U << 1)
+/* "unchanged", "peer-address", a link-local address, "prefer-global" */
+#define SETS_NO_ADDRESS (1U << 2)
+#define ACCEPTS_GRE	(1U << 3)
+#define OF_A_NEXT_HOP	(SETS_IPV4 | SETS_IPV6 | SETS_NO_ADDRESS)
+
 /* an attribute has a field for each family, and says by its length which one counts */
 struct attribute {
 	struct address v4, v6;
 	bool is_v6;
+	unsigned int words;
 	/* the announcement puts this router's address there */
 	bool next_hop_self;
 };
@@ -116,34 +136,70 @@ struct given {
 	/* of the setting, an export alone has it. Of a map: for IPv4, for IPv6 */
 	struct address setting, map4, map6;
 	bool export, map;
+	/* the map says something of the next hop, and gives none */
+	bool no_address;
+	/* what the map before this one said */
+	unsigned int earlier;
 };
 
-/* The one that a copy is given for others: the setting's, else the map's of the prefix's family */
-static struct address given_next_hop(const struct given *g)
+/* The map runs over the attribute: it writes its fields and its words, those of before stay */
+static void map_runs(const struct given *g, struct attribute *attr)
 {
-	const struct address *first = g->v6_prefix ? &g->map6 : &g->map4;
-	const struct address *second = g->v6_prefix ? &g->map4 : &g->map6;
+	/* a route map before this one said what it did, and that is no news of this one */
+	if (fault == EVERY_WORD_GOES)
+		attr->words = 0;
+	else if (fault != WORDS_OF_AN_EARLIER_MAP)
+		attr->words &= ~OF_A_NEXT_HOP;
+	if (!g->map)
+		return;
+	if (g->map4.family) {
+		attr->v4 = g->map4;
+		attr->words |= SETS_IPV4;
+	}
+	if (g->map6.family) {
+		attr->v6 = g->map6;
+		attr->words |= SETS_IPV6;
+	}
+	if (g->no_address)
+		attr->words |= SETS_NO_ADDRESS;
+}
+
+/* The one that a copy is given for others: the setting's, else the map's of the prefix's family */
+static struct address given_next_hop(const struct given *g, const struct attribute *attr)
+{
+	const struct address of_map[] = { attr->words & SETS_IPV4 ? attr->v4 : nothing,
+					  attr->words & SETS_IPV6 ? attr->v6 : nothing };
+	const struct address *first = &of_map[g->v6_prefix], *second = &of_map[!g->v6_prefix];
 
 	if (g->setting.family)
 		return g->setting;
 	if (fault == MAP_OF_THE_OTHER_FAMILY_FIRST && second->family)
 		return *second;
+	if (fault == ANY_WORD_IS_A_NEXT_HOP && (attr->words & SETS_NO_ADDRESS))
+		return attr->is_v6 ? attr->v6 : attr->v4;
 	return first->family ? *first : *second;
 }
 
 static struct attribute copied(const struct given *g)
 {
-	const struct address hop = given_next_hop(g);
-	struct attribute attr = {};
+	struct attribute attr = {}, before;
+	struct address hop;
 
 	attribute_next_hop(&attr, &g->source, g->v6_prefix);
+	attr.words = g->earlier;
+	before = attr;
+	map_runs(g, &attr);
+	hop = given_next_hop(g, &attr);
+	before.words = attr.words;
 	attr.next_hop_self = !hop.family;
 	if (fault == EXPORT_MAP_IS_RESET_TO_SELF && g->export && !g->setting.family)
 		attr.next_hop_self = true;
 	if (fault == ANY_MAP_ENDS_SELF && !g->export && g->map)
 		attr.next_hop_self = false;
-	if (!hop.family)
-		return attr;
+	if (!hop.family) {
+		before.next_hop_self = attr.next_hop_self;
+		return before;
+	}
 	if (fault == MAP_LEAVES_THE_LENGTH && !g->setting.family && hop.family == V6) {
 		attr.v6 = hop;
 		return attr;
@@ -200,18 +256,24 @@ static const char *every_announcement(void)
 						   { V6, OF_SETTING, 0 } };
 	static const enum family sources[] = { V4, V6, LINK_LOCAL };
 
-	for (unsigned int i = 0; i < 128 * 3 * 3; i++) {
+	/* the map before: none, one that set the next hop of the source, one that accepts GRE too */
+	static const unsigned int earlier[] = { 0, OF_A_NEXT_HOP, ACCEPTS_GRE | SETS_NO_ADDRESS };
+
+	for (unsigned int i = 0; i < 256 * 3 * 3 * 3; i++) {
 		const bool v6_prefix = i & 1, extended = i & 2, unchanged = i & 4;
 		const struct given g = {
 			.v6_prefix = v6_prefix,
 			.export = i & 8,
-			.map = (i & 16) || (i & 32) || (i & 64),
+			.map = i & (16 | 32 | 64 | 128),
+			.no_address = i & 128,
 			/* "set ip next-hop" does nothing to an IPv6 prefix */
 			.map4 = (i & 16) && !v6_prefix ? (struct address){ V4, OF_MAP, 0 }
 						       : nothing,
 			.map6 = i & 32 ? (struct address){ V6, OF_MAP, 0 } : nothing,
-			.setting = settings[i / 128 % 3],
-			.source = { sources[i / 384], SOURCE, sources[i / 384] == LINK_LOCAL },
+			.setting = settings[i / 256 % 3],
+			.source = { sources[i / 768 % 3], SOURCE,
+				    sources[i / 768 % 3] == LINK_LOCAL },
+			.earlier = earlier[i / 2304],
 		};
 		struct attribute attr;
 		struct address got, want;
@@ -222,6 +284,8 @@ static const char *every_announcement(void)
 		attr = copied(&g);
 		if (attr.v4.family && attr.v6.family)
 			return "an attribute with two next hops";
+		if ((attr.words & ACCEPTS_GRE) != (g.earlier & ACCEPTS_GRE))
+			return "a route over GRE is refused";
 		got = announced(&attr, v6_prefix, extended, unchanged);
 		want = announced_expected(&g, extended, unchanged);
 		if (!same(&got, &want))
@@ -323,6 +387,8 @@ enum mark { ATTR_CHANGED = 1 << 0, IGP_CHANGED = 1 << 1 };
 /* a route of the VRF, its VPN copy and the import, with what each reader made of the import */
 struct chain {
 	struct address source, told;
+	/* the global address that the source has beside a link-local one */
+	struct address global;
 	unsigned int vpn, import;
 	/* its route at zebra, or its share in the route of a multipath */
 	struct address zebra, share;
@@ -333,7 +399,8 @@ struct chain {
 static struct address gateway_of(const struct chain *c)
 {
 	const struct gateway_facts facts = { .v6_prefix = c->source.family != V4,
-					     .way = c->source };
+					     .way = c->source,
+					     .global = c->global };
 	struct address gateway;
 
 	type5_gateway(&facts, &gateway);
@@ -348,19 +415,25 @@ static bool goes_elsewhere(const struct address *a, const struct address *b)
 	return a->family == LINK_LOCAL && a->link != b->link && fault != LINK_NOT_COMPARED;
 }
 
-/* The source gets another attribute: the copies down the chain are marked where it goes elsewhere */
-static void source_write(struct chain *c, const struct address *hop)
+/*
+ * The source gets another attribute. The copies down the chain are marked where
+ * it goes elsewhere, and where the address differs that a gateway IP is made of:
+ * a source over a link has it beside the way.
+ */
+static void source_write(struct chain *c, const struct address *hop, const struct address *global)
 {
 	const unsigned int mark = fault == NO_MARK		? 0
 				  : fault == MARK_OF_THE_METRIC ? IGP_CHANGED
 								: ATTR_CHANGED;
 
-	if (goes_elsewhere(&c->source, hop)) {
+	if (goes_elsewhere(&c->source, hop) ||
+	    (!same(&c->global, global) && fault != GLOBAL_ADDRESS_NOT_COMPARED)) {
 		c->vpn |= mark;
 		if (fault != ONLY_THE_FIRST_COPY)
 			c->import |= mark;
 	}
 	c->source = *hop;
+	c->global = *global;
 }
 
 /* The export has another next hop for others: both copies are written, which marks them */
@@ -405,18 +478,29 @@ static const char *stale(const struct chain *c)
 /* Every sequence of two events from every start, with or without a selection between them */
 static const char *every_move(void)
 {
-	static const struct address hops[] = {
-		{ V4, SOURCE, 0 },	  { V4, MOVED, 0 },	     { V6, SOURCE, 0 },
-		{ V6, MOVED, 0 },	  { LINK_LOCAL, SOURCE, 7 }, { LINK_LOCAL, SOURCE, 8 },
-		{ LINK_LOCAL, MOVED, 7 }, { NONE, NOBODY, 0 }
+	static const struct {
+		struct address hop, global;
+	} hops[] = {
+		{ { V4, SOURCE, 0 }, { NONE, NOBODY, 0 } },
+		{ { V4, MOVED, 0 }, { NONE, NOBODY, 0 } },
+		{ { V6, SOURCE, 0 }, { NONE, NOBODY, 0 } },
+		{ { V6, MOVED, 0 }, { NONE, NOBODY, 0 } },
+		{ { LINK_LOCAL, SOURCE, 7 }, { NONE, NOBODY, 0 } },
+		{ { LINK_LOCAL, SOURCE, 8 }, { NONE, NOBODY, 0 } },
+		{ { LINK_LOCAL, MOVED, 7 }, { NONE, NOBODY, 0 } },
+		{ { LINK_LOCAL, SOURCE, 7 }, { V6, SOURCE, 0 } },
+		{ { LINK_LOCAL, SOURCE, 7 }, { V6, MOVED, 0 } },
+		{ { NONE, NOBODY, 0 }, { NONE, NOBODY, 0 } },
 	};
 	static const struct address tolds[] = { { V4, OF_SETTING, 0 }, { V6, OF_SETTING, 0 } };
 	const unsigned int n = array_size(hops), events = n + array_size(tolds);
 
 	for (unsigned int i = 0; i < n * events * events * 2; i++) {
 		const unsigned int event[] = { i % events, i / events % events };
-		const struct address start = hops[i / events / events % n];
+		const unsigned int from = i / events / events % n;
+		const struct address start = hops[from].hop;
 		struct chain c = { .source = start,
+				   .global = hops[from].global,
 				   .told = tolds[0],
 				   .zebra = start,
 				   .share = start,
@@ -427,7 +511,7 @@ static const char *every_move(void)
 		c.gateway = gateway_of(&c);
 		for (unsigned int e = 0; e < array_size(event); e++) {
 			if (event[e] < n)
-				source_write(&c, &hops[event[e]]);
+				source_write(&c, &hops[event[e]].hop, &hops[event[e]].global);
 			else
 				setting_write(&c, &tolds[event[e] - n]);
 			if (e || i / events / events / n)
