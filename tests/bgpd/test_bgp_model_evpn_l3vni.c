@@ -73,6 +73,8 @@
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
+#include "test_evpn_said.h"
+
 #define RED_ID	    10
 #define BLUE_ID	    11
 #define RED_ID_NEXT 12
@@ -1051,7 +1053,8 @@ static void add_bd_on(vni_t vni, ifindex_t svi)
 	struct ipaddr originator;
 
 	str2ipaddr("10.0.0.1", &originator);
-	bgp_model_evpn_vni_add(base, &name, &originator, RED_ID, mcast, svi);
+	bgp_model_evpn_vni_add(base, &name, l2_said(&name, &originator, RED_ID, mcast, svi),
+			       RED_ID, svi);
 }
 
 static void add_bd(vni_t vni)

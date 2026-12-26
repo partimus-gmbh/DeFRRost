@@ -59,7 +59,7 @@ for case in [
     "the show of a gateway: what its host route is of is not known yet",
     "the show of a gateway: its route is a blackhole",
     "every sequence of messages: a gateway is looked at when its bridge domain changes",
-    "RED's VRF back under another number, its SVI last seen under the old one: linked to none",
+    "RED's VRF back under another number, its SVI not seen in it yet: linked to none",
     "RED's VRF back under another number, its SVI seen under it: linked to RED",
     "each of two tenants has the Linux VRF of the other's name: linked by the vrf entry",
     "a VNI of an EVPN instance made again, before zebra's add: not live, linked to none",

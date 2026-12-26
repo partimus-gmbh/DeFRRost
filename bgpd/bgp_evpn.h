@@ -328,10 +328,8 @@ extern void bgp_evpn_zebra_sync_forget(struct bgp *bgp);
  */
 extern bool bgp_evpn_type5_unsourced_published(struct bgp *bgp_vrf, afi_t afi,
 					       const struct prefix *p);
-extern int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
-				  struct ipaddr *originator_ip,
-				  vrf_id_t tenant_vrf_id,
-				  struct in_addr mcast_grp,
+extern int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator_ip,
+				  const struct zapi_evpn_l2_said *said, vrf_id_t tenant_vrf_id,
 				  ifindex_t svi_ifindex);
 extern void bgp_evpn_flood_control_change(struct bgp *bgp);
 extern void bgp_evpn_cleanup_per_vni_routes(struct bgp *bgp);

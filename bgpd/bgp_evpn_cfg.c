@@ -767,7 +767,8 @@ enum bgp_cfg_result bgp_evpn_ead_es_rt_unset(struct bgp *bgp, struct ecommunity 
 static struct evpn_bd *evpn_create_update_vni(struct bgp *bgp, vni_t vni)
 {
 	struct evpn_bd *vpn;
-	struct in_addr mcast_grp = { INADDR_ANY };
+	/* zebra has said nothing of it */
+	const struct zapi_evpn_l2_said said = {};
 	struct ipaddr orignator_ip = {};
 
 	vpn = evpn_bd_lookup(bgp, vni);
@@ -784,7 +785,7 @@ static struct evpn_bd *evpn_create_update_vni(struct bgp *bgp, vni_t vni)
 		 * zebra
 		 */
 		ipaddr_set_v4(&orignator_ip, bgp->router_id);
-		vpn = evpn_bd_new(bgp, vni, &orignator_ip, 0, mcast_grp, 0);
+		vpn = evpn_bd_new(bgp, vni, &orignator_ip, &said, 0, 0);
 	}
 
 	/* Mark as configured. */

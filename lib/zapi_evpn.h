@@ -243,6 +243,54 @@ extern void zapi_nht_place_show(struct vty *vty, struct json_object *json,
 				const struct zapi_nht_place *place);
 
 /*
+ * The SVI of a bridge domain that is up, as zebra judges it: the first that
+ * applies. zebra alone judges, a client shows it and derives nothing of its own.
+ */
+enum zapi_evpn_svi {
+	/* the bridge domain names no vrf: it is layer 2 only */
+	ZAPI_EVPN_SVI_NO_TENANT = 0,
+	/* it has no SVI, or one that is down */
+	ZAPI_EVPN_SVI_NONE,
+	/* the VRF of its tenant is not there */
+	ZAPI_EVPN_SVI_NO_VRF,
+	/* the SVI is not in the VRF of its tenant */
+	ZAPI_EVPN_SVI_OUTSIDE,
+	/* the SVI is in it */
+	ZAPI_EVPN_SVI_ROUTED,
+};
+#define ZAPI_EVPN_SVIS (ZAPI_EVPN_SVI_ROUTED + 1)
+
+/* as the shows of zebra and of bgpd have it */
+extern const char *zapi_evpn_svi_text(enum zapi_evpn_svi svi);
+
+/* What a VNI_ADD says of the bridge domain beside its name */
+struct zapi_evpn_l2_said {
+	/* the local address of the VXLAN device, IPADDR_NONE: it has none */
+	struct ipaddr source;
+	/* the multicast group of the VNI, 0.0.0.0: none */
+	struct in_addr group;
+	/*
+	 * the Linux VRF of the tenant as zebra has it applied, "" for a bridge domain
+	 * without a tenant: a commit reaches zebra and bgpd one behind the other
+	 */
+	char linux_vrf[ZAPI_EVPN_NAMSIZ];
+	enum zapi_evpn_svi svi;
+};
+
+/* The most octets it has in a message */
+#define ZAPI_EVPN_L2_SAID_MAX (2 + IPV6_MAX_BYTELEN + IPV4_MAX_BYTELEN + ZAPI_EVPN_NAMSIZ + 1)
+
+extern bool zapi_evpn_l2_said_same(const struct zapi_evpn_l2_said *a,
+				   const struct zapi_evpn_l2_said *b);
+extern void zapi_evpn_l2_said_encode(struct stream *s, const struct zapi_evpn_l2_said *said);
+/*
+ * What s says of the bridge domain name. False: the message ends in it, a value is of
+ * no such kind, or it does not fit the name, which has a tenant or none.
+ */
+extern bool zapi_evpn_l2_said_decode(struct stream *s, const struct zapi_evpn_name *name,
+				     struct zapi_evpn_l2_said *said);
+
+/*
  * What an L3VNI_ADD says of the instance beside its name: what the devices of the
  * kernel have. The VRF is in the header of the message.
  */

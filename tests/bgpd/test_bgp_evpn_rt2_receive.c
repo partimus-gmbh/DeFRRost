@@ -116,6 +116,8 @@
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
+#include "test_evpn_said.h"
+
 #define RED_ID	   10
 #define BLUE_ID	   20
 #define L2VNI	   100
@@ -1571,7 +1573,9 @@ static void l2vni_set(bool present)
 
 	str2ipaddr("192.0.2.1", &vtep);
 	if (present)
-		bgp_model_evpn_vni_add(base, bd_name(), &vtep, RED_ID, mcast, 1100);
+		bgp_model_evpn_vni_add(base, bd_name(),
+				       l2_said(bd_name(), &vtep, RED_ID, mcast, 1100), RED_ID,
+				       1100);
 	else
 		bgp_model_evpn_vni_del(base, bd_name());
 }
@@ -3992,7 +3996,9 @@ static void endpoint_move(bool l3, const char *address)
 									    .own = vrr },
 					 1000);
 	else
-		bgp_model_evpn_vni_add(base, bd_name(), &vtep, RED_ID, mcast, 1100);
+		bgp_model_evpn_vni_add(base, bd_name(),
+				       l2_said(bd_name(), &vtep, RED_ID, mcast, 1100), RED_ID,
+				       1100);
 }
 
 /*
@@ -4329,7 +4335,8 @@ static void bridge_domain_in(vni_t vni, const char *tenant, vrf_id_t vrf_id)
 
 	str2ipaddr("192.0.2.1", &vtep);
 	word_name(&name, vni, tenant);
-	bgp_model_evpn_vni_add(base, &name, &vtep, vrf_id, mcast, 1000 + vni);
+	bgp_model_evpn_vni_add(base, &name, l2_said(&name, &vtep, vrf_id, mcast, 1000 + vni),
+			       vrf_id, 1000 + vni);
 	bgp_evpn_import_finish(base);
 }
 
@@ -4750,7 +4757,8 @@ static void start(void)
 	red = bgp_lookup_by_vrf_id(RED_ID);
 	given("the instances", base && red);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_vni_add(base, bd_name(), &vtep, RED_ID, mcast, 1100);
+	bgp_model_evpn_vni_add(base, bd_name(), l2_said(bd_name(), &vtep, RED_ID, mcast, 1100),
+			       RED_ID, 1100);
 	bd100 = evpn_bd_lookup(base, L2VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
 	l3vni_add();

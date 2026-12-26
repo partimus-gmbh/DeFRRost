@@ -212,6 +212,19 @@ extern struct zevpn_svi_wait zevpn_svi_wait_step(const struct zevpn_svi_wait *be
 /* The word of the instance with that value, word is that of zevpn_place_decide() */
 extern enum zevpn_word zevpn_svi_wait_word(const struct zevpn_svi_wait *wait, enum zevpn_word word);
 
+/* What decides about the word for the SVI of a bridge domain */
+struct zevpn_svi_facts {
+	/* its entry names a tenant */
+	bool tenant;
+	/* it has an SVI that is up */
+	bool up;
+	/* the VRF of the tenant runs, and the SVI is in that */
+	bool vrf_runs;
+	bool in_vrf;
+};
+
+extern enum zapi_evpn_svi zevpn_svi_word(const struct zevpn_svi_facts *f);
+
 /* Whether a device with this address and port is the one of the endpoint: "up", or why not */
 extern enum zevpn_word zevpn_endpoint_word(const struct zevpn_inst_endpoint *want,
 					   enum zevpn_fact source_fact, const struct ipaddr *source,
@@ -229,8 +242,7 @@ struct zevpn_content {
 	vrf_id_t vrf_id;
 	ifindex_t svi;
 	/* VNI_ADD */
-	struct ipaddr source;
-	struct in_addr group;
+	struct zapi_evpn_l2_said l2;
 	/* L3VNI_ADD */
 	struct zapi_evpn_l3_said l3;
 };

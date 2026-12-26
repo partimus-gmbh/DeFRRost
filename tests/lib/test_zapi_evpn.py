@@ -51,6 +51,9 @@ for line in (
     "what an L3VNI has: two are the same exactly if they say the same",
     "what an L3VNI has: no such address, no such shared MAC",
     "what an L3VNI has: ZAPI_EVPN_L3_SAID_MAX octets are enough",
+    "what is said of a bridge domain: it is whole or none",
+    "what is said of a bridge domain: two are the same exactly if they say the same",
+    "what is said of a bridge domain: no such word, one that does not fit the name",
 ):
     TestZapiEvpn.okfail(line)
 TestZapiEvpn.exit_cleanly()

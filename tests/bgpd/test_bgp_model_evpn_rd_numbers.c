@@ -189,16 +189,15 @@ static void bd_add(struct bgp *bgp, vni_t vni, const char *vtep)
 	struct zapi_evpn_name name;
 	vrf_id_t tenant = RED_ID;
 	ifindex_t svi = vni + 1000;
-	struct ipaddr addr = {};
+	struct zapi_evpn_l2_said said = { .linux_vrf = "RED", .svi = ZAPI_EVPN_SVI_ROUTED };
 	struct stream *s = bgp_zclient->ibuf;
 
-	str2ipaddr(vtep, &addr);
+	str2ipaddr(vtep, &said.source);
 	zapi_evpn_name_l2(&name, "dc", vni == 100 ? "bd100" : "bd200", "RED", vni);
 	stream_reset(s);
 	zapi_evpn_name_encode(s, &name);
-	stream_put_ipaddr(s, &addr);
+	zapi_evpn_l2_said_encode(s, &said);
 	stream_put(s, &tenant, sizeof(tenant));
-	stream_put_ipv4(s, INADDR_ANY);
 	stream_put(s, &svi, sizeof(svi));
 	bgp_zclient->handlers[ZEBRA_VNI_ADD](ZEBRA_VNI_ADD, bgp_zclient, stream_get_endp(s),
 					     bgp->vrf_id);

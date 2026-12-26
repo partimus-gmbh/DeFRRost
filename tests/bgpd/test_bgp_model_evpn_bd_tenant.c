@@ -61,6 +61,8 @@
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
+#include "test_evpn_said.h"
+
 #define RED_ID	    10
 #define BLUE_ID	    11
 #define RED_ID_NEXT 12
@@ -318,7 +320,11 @@ static void add_svi(vni_t vni, ifindex_t svi, vrf_id_t vrf_id)
 	struct ipaddr vtep;
 
 	str2ipaddr("10.0.0.1", &vtep);
-	bgp_model_evpn_vni_add(base, &name, &vtep, vrf_id, mcast, svi);
+	/* zebra has the commit that bgpd has */
+	bgp_model_evpn_vni_add(base, &name,
+			       l2_said_in(&name, bgp_model_evpn_vni_vrf(vni), &vtep, vrf_id, mcast,
+					  svi),
+			       vrf_id, svi);
 }
 
 static void add(vni_t vni, vrf_id_t vrf_id)
@@ -981,8 +987,8 @@ static void subnet_walk_case(void)
 
 /*
  * RED's VRF goes and is back under another number, in the order of
- * bgp_vrf_disable() and bgp_vrf_enable(). zebra's word about bd100's SVI is
- * still the one with the old number.
+ * bgp_vrf_disable() and bgp_vrf_enable(). zebra takes its word for bd100's SVI
+ * back before it says that the VRF ends.
  */
 static void vrf_number_case(void)
 {
@@ -992,6 +998,7 @@ static void vrf_number_case(void)
 	fresh_red();
 	bgp = instance(&red);
 	vrf = vrf_lookup_by_name("RED");
+	add(100, VRF_DEFAULT);
 	bgp_model_evpn_vrf_away(bgp);
 	bgp_evpn_instance_down(bgp);
 	bgp_vrf_unlink(bgp, vrf);
@@ -1004,7 +1011,7 @@ static void vrf_number_case(void)
 	given("bd100 live, linked to none", live(100) && linked(100, NULL));
 	l3vni_add(&red);
 	given("RED's L3VNI published", bgp->l3vni == red.l3vni);
-	check("RED's VRF back under another number, its SVI last seen under the old one: linked to none",
+	check("RED's VRF back under another number, its SVI not seen in it yet: linked to none",
 	      linked(100, NULL));
 	add(100, RED_ID_NEXT);
 	check("RED's VRF back under another number, its SVI seen under it: linked to RED",

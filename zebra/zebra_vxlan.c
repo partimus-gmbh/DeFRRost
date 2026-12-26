@@ -5156,17 +5156,25 @@ bool zebra_evpn_subnets_declared(const struct zebra_evpn *zevpn)
 	return e && e->subnet;
 }
 
-bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn)
+enum zapi_evpn_svi zebra_evpn_svi_said(const struct zebra_evpn *zevpn)
 {
 	const struct zevpn_inst_entry *e = zevpn_l2_entry_applied(zevpn->vni);
 	const struct interface *svi = zebra_evpn_svi(zevpn);
-	const struct vrf *vrf;
-
-	if (!e || !e->linux_vrf[0] || !svi)
-		return false;
 	/* the VRF itself: another one can have its id, and one with its name is not active yet */
-	vrf = zevpn_vrf_usable(e->linux_vrf);
-	return vrf && svi->vrf == vrf && zevpn->vrf_id == vrf->vrf_id;
+	const struct vrf *vrf = e && e->linux_vrf[0] ? zevpn_vrf_usable(e->linux_vrf) : NULL;
+	const struct zevpn_svi_facts facts = {
+		.tenant = e && e->linux_vrf[0],
+		.up = svi,
+		.vrf_runs = vrf,
+		.in_vrf = vrf && svi && svi->vrf == vrf && zevpn->vrf_id == vrf->vrf_id,
+	};
+
+	return zevpn_svi_word(&facts);
+}
+
+bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn)
+{
+	return zebra_evpn_svi_said(zevpn) == ZAPI_EVPN_SVI_ROUTED;
 }
 
 /*

@@ -69,6 +69,8 @@
 
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 
+#include "test_evpn_said.h"
+
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
 
@@ -541,13 +543,19 @@ static void done(vni_t vni, bool ready, uint32_t id)
 	bgp_model_evpn_replay_done(&name, ready, id);
 }
 
+/* the Linux VRF of the tenant as zebra has it applied, NULL: the one of its name */
+static const char *zebra_linux_vrf;
+
 /* zebra's add of its instance name with tenant_vrf_id for its SVI, from the instance bgp. */
 static void add_named(struct bgp *bgp, const struct zapi_evpn_name *name, vrf_id_t tenant_vrf_id)
 {
+	const ifindex_t svi = name->wire.vni + 1000;
 	struct in_addr mcast = {};
 
-	bgp_model_evpn_vni_add(bgp, name, &vtep, tenant_vrf_id, mcast,
-			       (ifindex_t)name->wire.vni + 1000);
+	bgp_model_evpn_vni_add(bgp, name,
+			       l2_said_in(name, zebra_linux_vrf ? zebra_linux_vrf : name->tenant,
+					  &vtep, tenant_vrf_id, mcast, svi),
+			       tenant_vrf_id, svi);
 }
 
 static void add_from(struct bgp *bgp, vni_t vni, vrf_id_t tenant_vrf_id)
@@ -568,7 +576,8 @@ static void add_l2(vni_t vni)
 	struct zapi_evpn_name name = name_of(vni);
 	struct in_addr mcast = {};
 
-	bgp_model_evpn_vni_add(base, &name, &vtep, VRF_DEFAULT, mcast, 0);
+	bgp_model_evpn_vni_add(base, &name, l2_said(&name, &vtep, VRF_DEFAULT, mcast, 0),
+			       VRF_DEFAULT, 0);
 }
 
 static void del_from(struct bgp *bgp, vni_t vni)
@@ -645,6 +654,18 @@ static void red_delete(void)
 
 	if (vrf)
 		vrf_delete(vrf);
+}
+
+/* RED ends with bd100's SVI in it: zebra looks at the bridge domain before it says so. */
+static void red_ends(void)
+{
+	struct zapi_evpn_name name = name_of(100);
+	struct zapi_evpn_l2_said said = *l2_said(&name, &vtep, VRF_DEFAULT, (struct in_addr){},
+						 1100);
+
+	said.svi = ZAPI_EVPN_SVI_NO_VRF;
+	bgp_model_evpn_vni_add(base, &name, &said, VRF_DEFAULT, 1100);
+	red_delete();
 }
 
 
@@ -1407,7 +1428,7 @@ static void cases(void)
 
 	fresh();
 	log_watch("VNI 100 is published without its tenant");
-	red_delete();
+	red_ends();
 	check("RED gone, bd100 stays live without it, nothing is asked and nothing ends",
 	      no_tenant(100) && nrequests == 0 && told_ends(0));
 	commit();
@@ -1419,6 +1440,7 @@ static void cases(void)
 	log_watch(NULL);
 	nrequests = 0;
 	red(OTHER_ID);
+	add(100, VRF_DEFAULT);
 	check("RED known again, bd100 has its tenant again, nothing is asked",
 	      well(100) && nrequests == 0 && told_ends(0));
 	add(100, OTHER_ID);
@@ -1440,7 +1462,7 @@ static void cases(void)
 
 	fresh();
 	SET_FLAG(red(RED_ID)->status, VRF_CONFIGURED);
-	red_delete();
+	red_ends();
 	check("RED gone and its name kept, bd100 stays live without it",
 	      vrf_lookup_by_name("RED") && no_tenant(100) && told_ends(0));
 	add(100, VRF_DEFAULT);
@@ -1633,13 +1655,24 @@ static void name_cases(void)
 	ok = commit_red_is_blue();
 	check("a tenant of another Linux VRF: bd100 is not live, its replay is asked",
 	      ok && not_published(100) && asked_l2(100) == 1);
+	nrequests = 0;
 	add(100, RED_ID);
-	ok = live(100);
-	del(100);
-	check("zebra's answer makes it live, what zebra finds in its commit ends that",
-	      ok && not_published(100));
+	check("zebra's answer for the Linux VRF before its commit publishes nothing",
+	      not_published(100) && nrequests == 0);
+	zebra_linux_vrf = "BLUE";
 	add(100, BLUE_ID);
 	check("the SVI in the other Linux VRF makes it live again", well(100));
+	check("and asks for the hosts, which came behind the answer before", asked_l2(100) == 1);
+
+	/* zebra has the commit first, the bridge domain is live here in the VRF before */
+	zebra_linux_vrf = NULL;
+	commit();
+	fresh();
+	ok = live(100);
+	zebra_linux_vrf = "BLUE";
+	add(100, BLUE_ID);
+	check("an add for another Linux VRF ends what is published", ok && not_published(100));
+	zebra_linux_vrf = NULL;
 	commit();
 
 	/* zebra answers a request for an instance it has under another name */

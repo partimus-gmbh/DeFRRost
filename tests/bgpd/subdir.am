@@ -2507,6 +2507,7 @@ tests_bgpd_test_bgp_evpn_bd_bind_SOURCES = \
 	zebra/zebra_evpn_place.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_bd_bind.py
+EXTRA_DIST += tests/bgpd/test_evpn_said.h
 
 # the IP-VRF a bridge domain is linked to, every state against every event
 if BGPD

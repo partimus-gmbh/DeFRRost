@@ -521,7 +521,11 @@ static void every_word(void)
 static const struct zevpn_content content = {
 	.vrf_id = 10,
 	.svi = 31,
-	.source = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = 1 },
+	.l2 = {
+		.source = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = 1 },
+		.linux_vrf = "RED",
+		.svi = ZAPI_EVPN_SVI_OUTSIDE,
+	},
 	.l3 = {
 		.source = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = 1 },
 		.own = { { 2, 0, 0, 0, 0, 1 } },
@@ -548,10 +552,10 @@ static struct zevpn_content other_content(unsigned int field)
 		other.l3.has_shared = false;
 		break;
 	case 5:
-		other.source.ipaddr_v4.s_addr++;
+		other.l2.source.ipaddr_v4.s_addr++;
 		break;
 	case 6:
-		other.group.s_addr++;
+		other.l2.group.s_addr++;
 		break;
 	case 7:
 		other.vrf_id++;
@@ -559,8 +563,37 @@ static struct zevpn_content other_content(unsigned int field)
 	case 8:
 		other.l3.source = (struct ipaddr){};
 		break;
+	case 9:
+		other.l2.linux_vrf[0] = 'B';
+		break;
+	case 10:
+		other.l2.svi = ZAPI_EVPN_SVI_ROUTED;
+		break;
 	}
 	return other;
+}
+
+/* Every set of facts against the rule: the first that applies, in the order of the words */
+static void every_svi_word(void)
+{
+	bool ok = true;
+
+	for (unsigned int k = 0; k < 16; k++) {
+		const struct zevpn_svi_facts f = {
+			.tenant = k & 1,
+			.up = k & 2,
+			.vrf_runs = k & 4,
+			.in_vrf = k & 8,
+		};
+		enum zapi_evpn_svi want = !(k & 1)   ? ZAPI_EVPN_SVI_NO_TENANT
+					  : !(k & 2) ? ZAPI_EVPN_SVI_NONE
+					  : !(k & 4) ? ZAPI_EVPN_SVI_NO_VRF
+					  : !(k & 8) ? ZAPI_EVPN_SVI_OUTSIDE
+						     : ZAPI_EVPN_SVI_ROUTED;
+
+		ok &= zevpn_svi_word(&f) == want;
+	}
+	result("the word for an SVI: routed only up and in the VRF of its tenant", ok);
 }
 
 static void every_tell(void)
@@ -575,6 +608,8 @@ static void every_tell(void)
 		"told: another group",
 		"told: another VRF ends what was told first",
 		"told: no source any more",
+		"told: another Linux VRF",
+		"told: another word for the SVI",
 	};
 	const enum zevpn_inst_kind l2 = ZEVPN_INST_L2, l3 = ZEVPN_INST_L3;
 	bool first = true, over = true, l2_vrf = true;
@@ -2106,6 +2141,7 @@ int main(int argc, char **argv)
 	every_source();
 	every_macvlan();
 	every_word();
+	every_svi_word();
 	every_tell();
 	every_move();
 	every_l2_look();

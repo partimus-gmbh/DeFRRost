@@ -589,7 +589,7 @@ static void check_red(const char *name, const char *want)
 #define RED_ADD_FMT                                                                               \
 	"L3VNI_ADD vrf 10 vni 4001 rmac 02:00:00:00:00:28 ip 192.0.2.1 svi %u vrr 02:00:00:00:00:28"
 /* the VNI_ADD of BD_VNI in RED, its SVI's index to follow */
-#define BD_ADD_FMT "VNI_ADD vrf 0 vni 100 ip 0.0.0.0 tenant 10 group 0.0.0.0 svi %u"
+#define BD_ADD_FMT "VNI_ADD vrf 0 vni 100 ip none tenant 10 group 0.0.0.0 svi %u"
 
 /*
  * A bridge domain's prefix is sent while RED has no BGP instance. The
@@ -4906,8 +4906,8 @@ static void subnet_vrf_gone_rows(void)
 	first = sent_count();
 	vrf_device("RED", BLUE_ID, RED_TABLE);
 	zebra_settle();
-	check_sent("subnet, VRF gone: the name back without the SVI, nothing is told of it", first,
-		   "VRF_ADD vrf 44 RED");
+	check_sent_but_vni("subnet, VRF gone: the name back without the SVI, no subnet is told",
+			   first, "VRF_ADD vrf 44 RED");
 	first = sent_count();
 	svi_moved(svi, BLUE_ID);
 	zebra_settle();
@@ -4916,8 +4916,8 @@ static void subnet_vrf_gone_rows(void)
 	first = sent_count();
 	vrf_device_gone("RED");
 	zebra_settle();
-	check_sent("subnet, VRF gone: the SVI in it to the end, the delete is in front too", first,
-		   "PREFIX_DEL vrf 44 10.1.0.0/24; VRF_DELETE vrf 44");
+	check_sent_but_vni("subnet, VRF gone: the SVI in it to the end, the delete is in front too",
+			   first, "PREFIX_DEL vrf 44 10.1.0.0/24; VRF_DELETE vrf 44");
 }
 
 /* The longest names a domain, a bridge domain and a vrf entry may have: 64 characters */

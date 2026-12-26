@@ -137,7 +137,9 @@ Version History
 
   The add of an L3VNI says what the devices of the instance have: the local
   address of the VXLAN device or none, the MAC of the SVI and the MAC of its
-  MAC-VLAN or none.
+  MAC-VLAN or none. The add of a bridge domain says that address, the multicast
+  group, the Linux VRF of the tenant and zebra's word for the SVI: routed, or
+  why it is not.
 
 
 Zebra Protocol Definition

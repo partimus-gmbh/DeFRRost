@@ -78,6 +78,8 @@
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
+#include "test_evpn_said.h"
+
 #define RED_ID	   10
 #define BLUE_ID	   11
 #define UNDER_ID   12
@@ -2684,7 +2686,10 @@ static void start(const struct setup *setup)
 	blue = bgp_lookup_by_vrf_id(BLUE_ID);
 	given("the instances", base && red && blue);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_vni_add(base, bd_name(setup->tenant), &vtep, setup->tenant_id, mcast, 1100);
+	bgp_model_evpn_vni_add(base, bd_name(setup->tenant),
+			       l2_said(bd_name(setup->tenant), &vtep, setup->tenant_id, mcast,
+				       1100),
+			       setup->tenant_id, 1100);
 	bd100 = evpn_bd_lookup(base, L2VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
 	l3vni_add(L3VNI, RED_ID);

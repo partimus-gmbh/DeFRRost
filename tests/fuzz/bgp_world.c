@@ -225,7 +225,7 @@ static struct peer *peer_of(const char *address)
 void bgp_world_start(void)
 {
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
-	struct in_addr mcast = {};
+	struct zapi_evpn_l2_said said = { .linux_vrf = "RED", .svi = ZAPI_EVPN_SVI_ROUTED };
 	struct zapi_evpn_name name;
 	struct ipaddr vtep;
 	struct bgp *bgp;
@@ -240,7 +240,8 @@ void bgp_world_start(void)
 
 	str2ipaddr("192.0.2.1", &vtep);
 	zapi_evpn_name_l2(&name, "dc", "bd100", "RED", L2VNI);
-	bgp_model_evpn_vni_add(bgp, &name, &vtep, TENANT_ID, mcast, 1100);
+	said.source = vtep;
+	bgp_model_evpn_vni_add(bgp, &name, &said, TENANT_ID, 1100);
 	zapi_evpn_name_l3(&name, "dc", "RED", L3VNI);
 	bgp_model_evpn_l3vni_add(&name, TENANT_ID,
 				 &(const struct zapi_evpn_l3_said){ .source = vtep, .own = vrr },

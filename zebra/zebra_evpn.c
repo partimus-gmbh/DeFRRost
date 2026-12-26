@@ -94,6 +94,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 		vty_out(vty, " Tenant VRF: %s\n", vrf_id_to_name(zevpn->vrf_id));
 		vty_out(vty, " State: %s%s%s%s\n", down ? "Down" : "Up", down ? " (" : "",
 			down ? down : "", down ? ")" : "");
+		vty_out(vty, " SVI: %s\n", zapi_evpn_svi_text(zebra_evpn_svi_said(zevpn)));
 		zevpn_vlan_claims_show(zevpn->binding, vty, NULL);
 	} else {
 		json_object_int_add(json, "vni", zevpn->vni);
@@ -106,6 +107,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 		json_object_string_add(json, "state", down ? "Down" : "Up");
 		if (down)
 			json_object_string_add(json, "downReason", down);
+		json_object_string_add(json, "svi", zapi_evpn_svi_text(zebra_evpn_svi_said(zevpn)));
 		zevpn_vlan_claims_show(zevpn->binding, NULL, json);
 	}
 
@@ -544,18 +546,20 @@ vlanid_t zebra_evpn_fdb_vid(const struct zebra_evpn *zevpn)
 
 static struct zevpn_content zebra_evpn_content(const struct zebra_evpn *zevpn)
 {
+	const struct zevpn_inst_entry *e = zevpn_l2_entry_applied(zevpn->vni);
 	const struct interface *svi = zebra_evpn_svi(zevpn);
 	struct zevpn_content content = {
 		.vrf_id = zevpn->vrf_id,
 		.svi = svi ? svi->ifindex : 0,
-		.source = zevpn->pair.source,
-		.group = zevpn->pair.group,
+		.l2 = {
+			.source = zevpn->pair.source,
+			.group = zevpn->pair.group,
+			.svi = zebra_evpn_svi_said(zevpn),
+		},
 	};
 
-	if (IS_IPADDR_NONE(&content.source)) {
-		SET_IPADDR_V4(&content.source);
-		content.source.ipaddr_v4.s_addr = INADDR_ANY;
-	}
+	if (e)
+		strlcpy(content.l2.linux_vrf, e->linux_vrf, sizeof(content.l2.linux_vrf));
 	return content;
 }
 
@@ -567,18 +571,18 @@ static void zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn,
 
 	zclient_create_header(s, ZEBRA_VNI_ADD, zebra_vrf_get_evpn_id());
 	zebra_evpn_name_put(s, zevpn);
-	stream_put_ipaddr(s, &content->source);
+	zapi_evpn_l2_said_encode(s, &content->l2);
 	stream_put(s, &content->vrf_id, sizeof(vrf_id_t)); /* tenant vrf */
-	stream_put_in_addr(s, &content->group);
 	stream_put(s, &content->svi, sizeof(ifindex_t));
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Send EVPN_ADD %u %pIA tenant vrf %s(%u) SVI index %u to %s",
-			   zevpn->vni, &content->source, vrf_id_to_name(content->vrf_id),
-			   content->vrf_id, content->svi, zebra_route_string(client->proto));
+		zlog_debug("Send EVPN_ADD %u %pIA tenant vrf %s SVI %s to %s", zevpn->vni,
+			   &content->l2.source,
+			   content->l2.linux_vrf[0] ? content->l2.linux_vrf : "-",
+			   zapi_evpn_svi_text(content->l2.svi), zebra_route_string(client->proto));
 
 	client->vniadd_cnt++;
 	zserv_send_message(client, s);

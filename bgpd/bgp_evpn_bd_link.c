@@ -21,7 +21,7 @@ enum bgp_evpn_bd_link_reason bgp_evpn_bd_link_decide(const struct bgp_evpn_bd_li
 		return BGP_EVPN_BD_LINK_NO_L3VNI;
 	if (!in->instance || in->instance_l3vni != in->l3vni)
 		return BGP_EVPN_BD_LINK_L3VNI_DOWN;
-	if (!in->routed)
+	if (in->svi != ZAPI_EVPN_SVI_ROUTED)
 		return BGP_EVPN_BD_LINK_NOT_ROUTED;
 	if (in->bind == BGP_EVPN_BD_STALE && in->linked != in->instance)
 		return BGP_EVPN_BD_LINK_UNCONFIRMED;

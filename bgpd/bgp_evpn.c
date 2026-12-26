@@ -6121,6 +6121,7 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_evpn_es_words_ask_all(vpn);
 	bgp_evpn_irb_flush(vpn);
 
+	vpn->svi = ZAPI_EVPN_SVI_NONE;
 	vpn->svi_ifindex = 0;
 
 	/* the reference bgp_evpn_local_vni_add() took going live */
@@ -7872,7 +7873,8 @@ uint64_t bgp_evpn_incarnation_next(void)
  * Create a new vpn - invoked upon configuration or zebra notification.
  */
 struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originator_ip,
-			    vrf_id_t tenant_vrf_id, struct in_addr mcast_grp, ifindex_t svi_ifindex)
+			    const struct zapi_evpn_l2_said *said, vrf_id_t tenant_vrf_id,
+			    ifindex_t svi_ifindex)
 {
 	struct evpn_bd *vpn;
 
@@ -7885,8 +7887,9 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 	/* Set values - RD and RT set to defaults. */
 	vpn->vni = vni;
 	vpn->originator_ip = *originator_ip;
+	vpn->svi = said->svi;
 	vpn->tenant_vrf_id = tenant_vrf_id;
-	vpn->mcast_grp = mcast_grp;
+	vpn->mcast_grp = said->group;
 	vpn->svi_ifindex = svi_ifindex;
 	vpn->vxlan_flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 
@@ -8891,10 +8894,8 @@ void bgp_evpn_vni_zebra_replay(struct bgp *bgp, struct evpn_bd *vpn)
 		bgp_evpn_mh_zebra_vni_named(bgp, vpn);
 }
 
-int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
-			   struct ipaddr *originator_ip,
-			   vrf_id_t tenant_vrf_id,
-			   struct in_addr mcast_grp,
+int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator_ip,
+			   const struct zapi_evpn_l2_said *said, vrf_id_t tenant_vrf_id,
 			   ifindex_t svi_ifindex)
 {
 	struct evpn_bd *vpn;
@@ -8906,7 +8907,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	vpn = evpn_bd_lookup(bgp, vni);
 	if (vpn) {
 		if (evpn_bd_is_live(vpn) && ipaddr_is_same(&vpn->originator_ip, originator_ip) &&
-		    IPV4_ADDR_SAME(&vpn->mcast_grp, &mcast_grp) &&
+		    IPV4_ADDR_SAME(&vpn->mcast_grp, &said->group) && vpn->svi == said->svi &&
 		    vpn->tenant_vrf_id == tenant_vrf_id && vpn->svi_ifindex == svi_ifindex) {
 			/* Probably some other param has changed that we don't
 			 * care about. But a new zebra confirms with it what an
@@ -8917,13 +8918,15 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 			return 0;
 		}
 
-		bgp_evpn_mcast_grp_change(bgp, vpn, mcast_grp);
+		bgp_evpn_mcast_grp_change(bgp, vpn, said->group);
 
 		/* the SVI and its VRF change in one step: one look at the link follows */
-		moved = vpn->svi_ifindex != svi_ifindex || vpn->tenant_vrf_id != tenant_vrf_id;
+		moved = vpn->svi != said->svi || vpn->svi_ifindex != svi_ifindex ||
+			vpn->tenant_vrf_id != tenant_vrf_id;
 		if (moved) {
 			/* judged later: behind the relink the tenant that it leaves can be gone */
 			evpn_gw_tenant_changed(evpn_bd_gateway_vrf(vpn));
+			vpn->svi = said->svi;
 			vpn->svi_ifindex = svi_ifindex;
 			vpn->tenant_vrf_id = tenant_vrf_id;
 		}
@@ -8943,7 +8946,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 			update_routes_for_vni(bgp, vpn);
 	} else {
 		/* Create or update as appropriate. */
-		vpn = evpn_bd_new(bgp, vni, originator_ip, tenant_vrf_id, mcast_grp, svi_ifindex);
+		vpn = evpn_bd_new(bgp, vni, originator_ip, said, tenant_vrf_id, svi_ifindex);
 	}
 
 	/* if the VNI is live already, there is nothing more to do */

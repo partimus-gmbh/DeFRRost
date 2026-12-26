@@ -3585,7 +3585,7 @@ static void ep_address_rows(void)
 	ep_101.source = NULL;
 	ep_101.group = NULL;
 	link_message(&ep_101);
-	check_ep("address: none is told as zero", first, "+101 0.0.0.0 0.0.0.0 svi 701 vrf 10");
+	check_ep("address: none is told as none", first, "+101 none 0.0.0.0 svi 701 vrf 10");
 	check_pim("address: PIM has nothing left", 0, "");
 }
 
@@ -4528,7 +4528,7 @@ static void ep_segment_rows(void)
 	first = sent_count();
 	ep_source(vx101, 101, false, NULL);
 	check_ep("segment: the last address goes, both are told again without one", first,
-		 ep_no_bgpd ? "" : "+es, +101 0.0.0.0 0.0.0.0 svi 0 vrf 0");
+		 ep_no_bgpd ? "" : "+es, +101 none 0.0.0.0 svi 0 vrf 0");
 	check_base("segment: no base without an address", "none");
 	check("segment: bgpd takes its router ID, and this node forwards on", ep_df(), "forwards");
 

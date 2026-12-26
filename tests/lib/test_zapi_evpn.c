@@ -602,6 +602,66 @@ static void test_place(void)
 	result("place of an address: no such kind, the name of an L3VNI", refused);
 }
 
+/* What is said of a bridge domain: each value against each other one, with a tenant and without */
+static void test_l2_said(void)
+{
+	static const struct ipaddr v4 = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = 9 };
+	struct zapi_evpn_l2_said said[2 * 2 * 2 * ZAPI_EVPN_SVIS], back;
+	struct zapi_evpn_name with, without;
+	bool whole = true, same = true, refused = true;
+	const struct zapi_evpn_name *name;
+	char longest[ZAPI_EVPN_NAMSIZ];
+	struct stream *s;
+	size_t end;
+
+	memset(longest, 'v', sizeof(longest) - 1);
+	longest[sizeof(longest) - 1] = '\0';
+	zapi_evpn_name_l2(&with, "dc", "bd", "RED", 100);
+	zapi_evpn_name_l2(&without, "dc", "bd", "", 100);
+	for (size_t k = 0; k < array_size(said); k++) {
+		said[k] = (struct zapi_evpn_l2_said){ .svi = k / 8 };
+		if (k & 1)
+			said[k].source = v4;
+		said[k].group.s_addr = k & 2 ? 7 : 0;
+		if (said[k].svi != ZAPI_EVPN_SVI_NO_TENANT)
+			strlcpy(said[k].linux_vrf, k & 4 ? "RED" : longest,
+				sizeof(said[k].linux_vrf));
+		else if (k & 4)
+			said[k].group.s_addr += 100;
+	}
+	for (size_t k = 0; k < array_size(said); k++) {
+		name = said[k].linux_vrf[0] ? &with : &without;
+		s = stream_new(ZAPI_EVPN_L2_SAID_MAX);
+		zapi_evpn_l2_said_encode(s, &said[k]);
+		end = stream_get_endp(s);
+		for (size_t cut = 0; cut <= end; cut++) {
+			stream_set_getp(s, 0);
+			stream_set_endp(s, cut);
+			whole &= zapi_evpn_l2_said_decode(s, name, &back) == (cut == end);
+		}
+		whole &= !STREAM_READABLE(s);
+		for (size_t j = 0; j < array_size(said); j++)
+			same &= zapi_evpn_l2_said_same(&back, &said[j]) == (j == k);
+		stream_set_getp(s, 0);
+		refused &= !zapi_evpn_l2_said_decode(s, name == &with ? &without : &with, &back);
+		stream_free(s);
+	}
+	/* no such word, and "layer 2 only" beside a Linux VRF */
+	for (unsigned int k = 0; k < 2; k++) {
+		back = (struct zapi_evpn_l2_said){ .linux_vrf = "RED",
+						   .svi = k ? ZAPI_EVPN_SVIS : 0 };
+		s = stream_new(ZAPI_EVPN_L2_SAID_MAX);
+		zapi_evpn_l2_said_encode(s, &back);
+		refused &= !zapi_evpn_l2_said_decode(s, &with, &back);
+		stream_free(s);
+	}
+	result("what is said of a bridge domain: it is whole or none", whole);
+	result("what is said of a bridge domain: two are the same exactly if they say the same",
+	       same);
+	result("what is said of a bridge domain: no such word, one that does not fit the name",
+	       refused);
+}
+
 /* What an L3VNI has: each address of the device, with and without a shared MAC */
 static void test_l3_said(void)
 {
@@ -672,5 +732,6 @@ int main(int argc, char **argv)
 	test_es_role();
 	test_place();
 	test_l3_said();
+	test_l2_said();
 	return all_ok ? 0 : 1;
 }

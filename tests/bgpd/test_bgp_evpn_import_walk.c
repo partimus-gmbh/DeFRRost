@@ -89,6 +89,8 @@
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
+#include "test_evpn_said.h"
+
 #define RED_ID	    10
 #define BLUE_ID	    11
 #define L2VNI	    100
@@ -1330,8 +1332,10 @@ static void domain_message(void)
 	struct ipaddr vtep;
 
 	str2ipaddr(ITSELF, &vtep);
-	bgp_model_evpn_vni_add(base, bd_name(), &vtep, now.svi_outside ? VRF_DEFAULT : RED_ID,
-			       mcast, 1100);
+	bgp_model_evpn_vni_add(base, bd_name(),
+			       l2_said(bd_name(), &vtep, now.svi_outside ? VRF_DEFAULT : RED_ID,
+				       mcast, 1100),
+			       now.svi_outside ? VRF_DEFAULT : RED_ID, 1100);
 }
 
 /* zebra has bd100 no more, or again. Its hosts go with it, and its part of the segments. */

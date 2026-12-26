@@ -123,6 +123,8 @@ struct evpn_bd {
 	 * never followed.
 	 */
 	uint64_t incarnation;
+	/* zebra's word for its SVI */
+	enum zapi_evpn_svi svi;
 	vrf_id_t tenant_vrf_id;
 	ifindex_t svi_ifindex;
 	uint32_t flags;
@@ -1217,7 +1219,7 @@ extern void bgp_evpn_handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bg
  */
 extern uint64_t bgp_evpn_incarnation_next(void);
 extern struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originator_ip,
-				   vrf_id_t tenant_vrf_id, struct in_addr mcast_grp,
+				   const struct zapi_evpn_l2_said *said, vrf_id_t tenant_vrf_id,
 				   ifindex_t svi_ifindex);
 extern void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn);
 /*

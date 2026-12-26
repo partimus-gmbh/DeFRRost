@@ -178,9 +178,12 @@ extern void bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, siz
  * message is dropped. The return value is the one of the ZAPI callback.
  */
 extern int bgp_model_evpn_vni_add(struct bgp *bgp, const struct zapi_evpn_name *name,
-				  struct ipaddr *vtep, vrf_id_t tenant_vrf_id,
-				  struct in_addr mcast_grp, ifindex_t svi_ifindex);
+				  const struct zapi_evpn_l2_said *said, vrf_id_t tenant_vrf_id,
+				  ifindex_t svi_ifindex);
 extern int bgp_model_evpn_vni_del(struct bgp *bgp, const struct zapi_evpn_name *name);
+
+/* The Linux VRF of the bridge domain that has vni, the default one for one that names no vrf */
+extern const char *bgp_model_evpn_vni_vrf(vni_t vni);
 
 /*
  * The echo of zebra's full replay (bgp_evpn_zebra_replay_synced()) for the

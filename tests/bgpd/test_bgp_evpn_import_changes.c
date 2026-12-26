@@ -63,6 +63,8 @@
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
+#include "test_evpn_said.h"
+
 #define RED_ID	 10
 #define OLD_ID	 11
 #define L2VNI	 100
@@ -1648,7 +1650,7 @@ static void order_cases(void)
 	bd_import_set("");
 	str2ipaddr("192.0.2.1", &vtep);
 	zapi_evpn_name_l2(&l2, "dc", "bd200", "RED", 200);
-	bgp_model_evpn_vni_add(base, &l2, &vtep, RED_ID, mcast, 1200);
+	bgp_model_evpn_vni_add(base, &l2, l2_said(&l2, &vtep, RED_ID, mcast, 1200), RED_ID, 1200);
 	bd200 = evpn_bd_lookup(base, 200);
 	given("bd200 live", bd200 && evpn_bd_is_live(bd200));
 	l3vni_there("default", VRF_DEFAULT, BASE_VNI, true);
@@ -1711,7 +1713,7 @@ static void start(void)
 	given("the instances", base && red && old);
 	str2ipaddr("192.0.2.1", &vtep);
 	zapi_evpn_name_l2(&l2, "dc", "bd100", "RED", L2VNI);
-	bgp_model_evpn_vni_add(base, &l2, &vtep, RED_ID, mcast, 1100);
+	bgp_model_evpn_vni_add(base, &l2, l2_said(&l2, &vtep, RED_ID, mcast, 1100), RED_ID, 1100);
 	bd100 = evpn_bd_lookup(base, L2VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
 	zapi_evpn_name_l3(&l3, "dc", "RED", L3VNI);

@@ -83,6 +83,11 @@ struct bgp_evpn_bd_bind_out bgp_evpn_bd_bind_step(struct bgp_evpn_bd_bind_state 
 	case BGP_EVPN_BD_IN_ADD:
 		bgp_evpn_bd_add(&out, state);
 		break;
+	case BGP_EVPN_BD_IN_ADD_OTHER_VRF:
+		bgp_evpn_bd_leave(&out, state.bind, BGP_EVPN_BD_ABSENT);
+		/* the add for the right VRF can come without the hosts: zebra has sent them */
+		out.next.dropped = true;
+		break;
 	case BGP_EVPN_BD_IN_DEL:
 		/* zebra sends nothing of a VNI it does not have: dropped stays */
 		bgp_evpn_bd_leave(&out, state.bind, BGP_EVPN_BD_ABSENT);

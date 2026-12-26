@@ -46,6 +46,8 @@
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
+#include "test_evpn_said.h"
+
 #define RED_ID 10
 #define UL_ID  20
 #define UL2_ID 21
@@ -268,7 +270,8 @@ static void bd100_add(struct bgp *base)
 	struct ipaddr addr;
 
 	tunnel_address(&addr);
-	bgp_model_evpn_vni_add(base, bd_name(), &addr, RED_ID, mcast, 1001);
+	bgp_model_evpn_vni_add(base, bd_name(), l2_said(bd_name(), &addr, RED_ID, mcast, 1001),
+			       RED_ID, 1001);
 }
 
 /* What the domain was given to: how often an instance of vrf with the AS as. */

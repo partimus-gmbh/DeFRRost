@@ -4063,22 +4063,19 @@ static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
 	struct stream *s;
 	struct zapi_evpn_name name;
 	struct bgp *bgp;
-	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
+	struct zapi_evpn_l2_said said = {};
 	vrf_id_t tenant_vrf_id = VRF_DEFAULT;
-	struct in_addr mcast_grp = {INADDR_ANY};
 	ifindex_t svi_ifindex = 0;
 
 	s = zclient->ibuf;
 	if (!bgp_zebra_evpn_name_read(s, ZAPI_EVPN_L2, "VNI", &name))
 		return -1;
 	if (cmd == ZEBRA_VNI_ADD) {
-		if (!stream_get_ipaddr(s, &vtep_ip)) {
-			if (BGP_DEBUG(zebra, ZEBRA))
-				zlog_err("Unable to read VTEP IP address from stream");
-			return 0;
+		if (!zapi_evpn_l2_said_decode(s, &name, &said)) {
+			zlog_err("VNI ADD of %u: its body is none", name.wire.vni);
+			return -1;
 		}
 		stream_get(&tenant_vrf_id, s, sizeof(vrf_id_t));
-		mcast_grp.s_addr = stream_get_ipv4(s);
 		stream_get(&svi_ifindex, s, sizeof(ifindex_t));
 	}
 
@@ -4087,9 +4084,10 @@ static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
 		return 0;
 
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Rx VNI %s VRF %s VNI %u tenant-vrf %s SVI ifindex %u",
+		zlog_debug("Rx VNI %s VRF %s VNI %u tenant-vrf %s SVI %s",
 			   (cmd == ZEBRA_VNI_ADD) ? "add" : "del", vrf_id_to_name(vrf_id),
-			   name.wire.vni, vrf_id_to_name(tenant_vrf_id), svi_ifindex);
+			   name.wire.vni, said.linux_vrf[0] ? said.linux_vrf : "-",
+			   (cmd == ZEBRA_VNI_ADD) ? zapi_evpn_svi_text(said.svi) : "-");
 
 	/*
 	 * bgpd hands the VNI to the object of its bridge domain, which checks
@@ -4097,8 +4095,7 @@ static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
 	 * (bgp_model_evpn.h); no object: dropped.
 	 */
 	if (cmd == ZEBRA_VNI_ADD)
-		return bgp_model_evpn_vni_add(bgp, &name, &vtep_ip, tenant_vrf_id, mcast_grp,
-					      svi_ifindex);
+		return bgp_model_evpn_vni_add(bgp, &name, &said, tenant_vrf_id, svi_ifindex);
 	return bgp_model_evpn_vni_del(bgp, &name);
 }
 

@@ -622,7 +622,7 @@ for case in [
     "address: a group alone, once too",
     "address: a device comes up with another one, announced with it alone",
     "address: so is an L3VNI",
-    "address: none is told as zero",
+    "address: none is told as none",
     "address: PIM has nothing left",
     "address: ran to the end",
     "move: a bridge domain has the new address on the new bridge, told once",

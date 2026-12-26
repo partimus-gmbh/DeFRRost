@@ -532,19 +532,21 @@ static const char *source_text(const struct ipaddr *source, char *buf, size_t si
 
 static void vni_add_text(struct stream *msg, struct sent *m, vrf_id_t *tenant_id)
 {
-	struct ipaddr vtep;
+	struct zapi_evpn_l2_said said;
+	char vtep[INET6_ADDRSTRLEN];
+	struct zapi_evpn_name *name;
 	vrf_id_t tenant;
-	struct in_addr group;
 	ifindex_t svi;
 
 	name_read(msg, m, ZAPI_EVPN_L2);
-	STREAM_GET_IPADDR(msg, &vtep);
+	name = added_of(ZAPI_EVPN_L2, m->vni);
+	if (!name || !zapi_evpn_l2_said_decode(msg, name, &said))
+		return;
 	STREAM_GET(&tenant, msg, sizeof(tenant));
-	STREAM_GET(&group, msg, sizeof(group));
 	STREAM_GET(&svi, msg, sizeof(svi));
 	snprintfrr(m->text, sizeof(m->text),
-		   "VNI_ADD vrf %u vni %u ip %pIA tenant %u group %pI4 svi %d", m->vrf_id, m->vni,
-		   &vtep, tenant, &group, svi);
+		   "VNI_ADD vrf %u vni %u ip %s tenant %u group %pI4 svi %d", m->vrf_id, m->vni,
+		   source_text(&said.source, vtep, sizeof(vtep)), tenant, &said.group, svi);
 	*tenant_id = tenant;
 stream_failure:
 	return;

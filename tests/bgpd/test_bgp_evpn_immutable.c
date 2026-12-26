@@ -56,6 +56,8 @@
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
+#include "test_evpn_said.h"
+
 #define L2VNI  100
 #define RED_ID 10
 #define LEAVES 7
@@ -976,7 +978,8 @@ static void start(void)
 	bgp_zclient->sock = open("/dev/null", O_WRONLY | O_CLOEXEC);
 	str2ipaddr("192.0.2.1", &vtep);
 	zapi_evpn_name_l2(&name, "dc", "bd100", "RED", L2VNI);
-	bgp_model_evpn_vni_add(base, &name, &vtep, RED_ID, mcast, 1100);
+	bgp_model_evpn_vni_add(base, &name, l2_said(&name, &vtep, RED_ID, mcast, 1100), RED_ID,
+			       1100);
 	bd100 = evpn_bd_lookup(base, L2VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
 

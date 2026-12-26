@@ -352,6 +352,55 @@ static bool source_decode(struct stream *s, struct ipaddr *source)
 	}
 }
 
+const char *zapi_evpn_svi_text(enum zapi_evpn_svi svi)
+{
+	switch (svi) {
+	case ZAPI_EVPN_SVI_NO_TENANT:
+		return "layer 2 only";
+	case ZAPI_EVPN_SVI_NONE:
+		return "none";
+	case ZAPI_EVPN_SVI_NO_VRF:
+		return "tenant VRF missing";
+	case ZAPI_EVPN_SVI_OUTSIDE:
+		return "outside of the tenant VRF";
+	case ZAPI_EVPN_SVI_ROUTED:
+		return "routed";
+	}
+	return "unknown";
+}
+
+bool zapi_evpn_l2_said_same(const struct zapi_evpn_l2_said *a, const struct zapi_evpn_l2_said *b)
+{
+	return ipaddr_is_same(&a->source, &b->source) && a->group.s_addr == b->group.s_addr &&
+	       !strcmp(a->linux_vrf, b->linux_vrf) && a->svi == b->svi;
+}
+
+void zapi_evpn_l2_said_encode(struct stream *s, const struct zapi_evpn_l2_said *said)
+{
+	source_encode(s, &said->source);
+	stream_put_in_addr(s, &said->group);
+	name_part_encode(s, said->linux_vrf);
+	stream_putc(s, said->svi);
+}
+
+bool zapi_evpn_l2_said_decode(struct stream *s, const struct zapi_evpn_name *name,
+			      struct zapi_evpn_l2_said *said)
+{
+	struct zapi_evpn_l2_said read = {};
+	uint8_t svi;
+
+	memset(said, 0, sizeof(*said));
+	if (!source_decode(s, &read.source) || !stream_get2(&read.group, s, IPV4_MAX_BYTELEN) ||
+	    !name_part_decode(s, read.linux_vrf) || !stream_getc2(s, &svi) || svi >= ZAPI_EVPN_SVIS)
+		return false;
+	if (!read.linux_vrf[0] != !name->tenant[0] ||
+	    (svi == ZAPI_EVPN_SVI_NO_TENANT) != !name->tenant[0])
+		return false;
+	read.svi = svi;
+	*said = read;
+	return true;
+}
+
 bool zapi_evpn_l3_said_same(const struct zapi_evpn_l3_said *a, const struct zapi_evpn_l3_said *b)
 {
 	return ipaddr_is_same(&a->source, &b->source) && !memcmp(&a->own, &b->own, ETH_ALEN) &&
