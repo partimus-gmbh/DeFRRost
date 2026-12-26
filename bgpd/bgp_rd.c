@@ -86,13 +86,13 @@ int str2prefix_rd(const char *str, struct prefix_rd *prd)
 		half = XMALLOC(MTYPE_TMP, (p2 - p));
 		memcpy(half, p + 1, (p2 - p - 1));
 		half[p2 - p - 1] = '\0';
-		p = p2 + 1;
+		p = p2;
 	} else {
 		half = XMALLOC(MTYPE_TMP, (p - str) + 1);
 		memcpy(half, str, (p - str));
 		half[p - str] = '\0';
 	}
-	if (!all_digit(p + 1))
+	if (p[1] == '\0' || !all_digit(p + 1))
 		goto out;
 
 	s = stream_new(RD_BYTES);
@@ -112,7 +112,8 @@ int str2prefix_rd(const char *str, struct prefix_rd *prd)
 
 	/* if it is an AS format or an IP */
 	if (is_as) {
-		if (as_val > UINT16_MAX) {
+		/* the type says it, or the number where none is given */
+		if (as_val > UINT16_MAX || type == RD_TYPE_AS4) {
 			stream_putw(s, RD_TYPE_AS4);
 			stream_putl(s, as_val);
 			stream_putw(s, atol(p + 1));
