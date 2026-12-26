@@ -555,9 +555,13 @@ uint64_t bgp_path_info_get_link_bw(struct bgp_path_info *bpi)
 	return link_bw;
 }
 
+/*
+ * Whether the path has an MPLS label. The label field of a path that forwards
+ * by EVPN holds a VNI, whose bits say nothing of a label.
+ */
 bool bgp_path_info_has_valid_label(const struct bgp_path_info *path)
 {
-	if (!BGP_PATH_INFO_NUM_LABELS(path))
+	if (!BGP_PATH_INFO_NUM_LABELS(path) || bgp_path_forwards_by_evpn(path))
 		return false;
 
 	return bgp_is_valid_label(&path->extra->labels->label[0]);
@@ -1803,12 +1807,13 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	/* 12. Maximum path check. */
 	if (newm == existm) {
 		/* If one path has a label but the other does not, do not treat
-		 * them as equals for multipath
+		 * them as equals for multipath. The label is the one of the path
+		 * itself: an import does not forward as its source does.
 		 */
 		bool new_label_valid, exist_label_valid;
 
-		new_label_valid = bgp_path_info_has_valid_label(new);
-		exist_label_valid = bgp_path_info_has_valid_label(exist);
+		new_label_valid = bgp_path_info_has_valid_label(new_imported);
+		exist_label_valid = bgp_path_info_has_valid_label(exist_imported);
 
 		if (new_label_valid != exist_label_valid) {
 			if (debug)
@@ -13190,7 +13195,8 @@ void bgp_path_info_srv6_sid_transposed(const struct prefix *p, struct bgp_path_i
 	if (is_ead_es) {
 		if (bgp_attr_esi_label(pi->attr, &esi_label))
 			label_sid = decode_label(&esi_label);
-	} else if ((safi == SAFI_EVPN || bgp_path_info_has_valid_label(pi)) &&
+	} else if ((safi == SAFI_EVPN || bgp_path_forwards_by_evpn(pi) ||
+		    bgp_path_info_has_valid_label(pi)) &&
 		   BGP_PATH_INFO_NUM_LABELS(pi) > idx_label)
 		label_sid = decode_label(&pi->extra->labels->label[idx_label]);
 	else if (has_pmsi_ir)

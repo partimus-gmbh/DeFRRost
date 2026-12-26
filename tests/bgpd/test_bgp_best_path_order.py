@@ -37,5 +37,7 @@ for case in [
     "the paths of a MAC",
     "the paths of a MAC behind one segment, two by two",
     "the paths of an address, two MACs bound",
+    "a VNI is no MPLS label",
+    "the number of a VNI and the order of two paths",
 ]:
     TestBgpBestPathOrder.okfail("best path order, %s" % case)
