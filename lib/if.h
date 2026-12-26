@@ -440,8 +440,9 @@ struct connected {
 	   The ZEBRA_IFC_CONFIGURED flag should be set if and only if this
 	   address was configured by the user from inside frr.
 	   The ZEBRA_IFC_QUEUED flag should be set if and only if the address
-	   exists in the kernel. It may and should be set although the
-	   address might not be usable yet. (compare with ZEBRA_IFC_REAL)
+	   exists in the kernel, or zebra has asked for it and the kernel has not
+	   refused. It may and should be set although the address might not be
+	   usable yet. (compare with ZEBRA_IFC_REAL)
 	   The ZEBRA_IFC_DOWN flag is used to record that an address is
 	   present, but down/unavailable.
 	   The ZEBRA_IFC_TOLD flag is set while zebra's clients have the
@@ -482,6 +483,12 @@ struct connected {
 
 	/* A client's session with the zebra that told it, see zapi_told_ends() */
 	uint32_t zapi_session;
+	/* zebra: its last request for the address or its delete, 0 once that is answered */
+	uint32_t request;
+	/* zebra: something that may help came while that request was out */
+	bool request_again;
+	/* zebra: that request is a delete. Also behind the answer, when it was refused */
+	bool request_delete;
 };
 
 DECLARE_DLIST(if_connected, struct connected, item);

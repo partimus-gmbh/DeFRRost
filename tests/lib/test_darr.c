@@ -23,7 +23,7 @@
  * [x] - darr_free_free
  * [x] - darr_free_func
  * [x] - darr_insert
- * [ ] - darr_insertz
+ * [x] - darr_insertz
  * [x] - darr_insert_n
  * [x] - darr_insert_nz
  * [x] - darr_in_sprintf
@@ -597,9 +597,63 @@ static void test_string(void)
 	assert(strings == NULL);
 }
 
+/*
+ * Each length and each place in it and behind it, for one element and for several. What
+ * was there stays, what is new is zero, also the gap to a place behind the end. The memory
+ * that an element comes into is not zero before.
+ */
+static void test_insertz(void)
+{
+	const uint most = 6, sentinel = 0xa5a5a5a5;
+	uint *da = NULL;
+
+	darr_ensure_cap(da, most + 6);
+	for (uint len = 0; len <= most; len++) {
+		for (uint at = 0; at <= len + 3; at++) {
+			for (uint n = 1; n <= 3; n++) {
+				uint gap = at > len ? at - len : 0;
+
+				darr_setlen(da, most + 6);
+				for (uint i = 0; i < most + 6; i++)
+					da[i] = sentinel;
+				darr_setlen(da, len);
+				for (uint i = 0; i < len; i++)
+					da[i] = i + 1;
+
+				if (n == 1)
+					assert(darr_insertz(da, at) == &da[at]);
+				else
+					assert(darr_insert_nz(da, at, n) == &da[at]);
+
+				assert(darr_len(da) == len + gap + n);
+				for (uint i = 0; i < darr_len(da); i++) {
+					uint want = 0;
+
+					if (i < at && i < len)
+						want = i + 1;
+					else if (i >= at + n)
+						want = i - n + 1;
+					assert(da[i] == want);
+				}
+			}
+		}
+	}
+	darr_free(da);
+
+	/* no array yet */
+	for (uint at = 0; at <= 3; at++) {
+		assert(darr_insertz(da, at) == &da[at]);
+		assert(darr_len(da) == at + 1);
+		for (uint i = 0; i <= at; i++)
+			assert(da[i] == 0);
+		darr_free(da);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	test_int();
+	test_insertz();
 	test_struct();
 	test_string();
 }

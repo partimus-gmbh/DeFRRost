@@ -275,6 +275,7 @@ struct dplane_intf_info {
 	bool protodown_set;
 	bool pd_reason_val;
 	uint32_t pd_seq; /* the interface's identity of a protodown request */
+	uint32_t conf_request; /* the number of a request for a configured address */
 
 #define DPLANE_INTF_CONNECTED   (1 << 0) /* Connected peer, p2p */
 #define DPLANE_INTF_SECONDARY   (1 << 1)
@@ -840,6 +841,7 @@ static enum zebra_dplane_result pw_update_internal(struct zebra_pw *pw,
 static enum zebra_dplane_result intf_addr_update_internal(const struct interface *ifp,
 							  const struct connected *ifc,
 							  enum dplane_op_e op, uint32_t req_id,
+							  uint32_t conf_request,
 							  struct zreq_track *track, bool nodad);
 static enum zebra_dplane_result
 mac_update_common(enum dplane_op_e op, const struct interface *ifp, const struct interface *br_ifp,
@@ -3200,6 +3202,13 @@ uint32_t dplane_ctx_get_intf_pd_seq(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->u.intf.pd_seq;
+}
+
+uint32_t dplane_ctx_get_intf_conf_request(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.intf.conf_request;
 }
 
 /* Is interface addr p2p? */
@@ -6240,18 +6249,19 @@ dplane_intf_mpls_modify_state(const struct interface *ifp, bool set)
  * Enqueue interface address add for the dataplane.
  */
 enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
-					      const struct connected *ifc)
+					      const struct connected *ifc, uint32_t request)
 {
-	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_INSTALL, 0, NULL, false);
+	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_INSTALL, 0, request, NULL, false);
 }
 
 /*
  * Enqueue interface address remove/uninstall for the dataplane.
  */
 enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
-						const struct connected *ifc)
+						const struct connected *ifc, uint32_t request)
 {
-	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_UNINSTALL, 0, NULL, false);
+	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_UNINSTALL, 0, request, NULL,
+					 false);
 }
 
 /*
@@ -6266,7 +6276,7 @@ enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
 	return intf_addr_update_internal(ifp, ifc,
 					 install ? DPLANE_OP_ADDR_INSTALL
 						 : DPLANE_OP_ADDR_UNINSTALL,
-					 req_id, track, install && nodad);
+					 req_id, 0, track, install && nodad);
 }
 
 /*
@@ -6276,6 +6286,7 @@ enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
 static enum zebra_dplane_result intf_addr_update_internal(const struct interface *ifp,
 							  const struct connected *ifc,
 							  enum dplane_op_e op, uint32_t req_id,
+							  uint32_t conf_request,
 							  struct zreq_track *track, bool nodad)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
@@ -6303,6 +6314,7 @@ static enum zebra_dplane_result intf_addr_update_internal(const struct interface
 	strlcpy(ctx->zd_ifname, ifp->name, sizeof(ctx->zd_ifname));
 	ctx->zd_ifindex = ifp->ifindex;
 	ctx->u.intf.prefix = *(ifc->address);
+	ctx->u.intf.conf_request = conf_request;
 
 	if (if_is_broadcast(ifp))
 		ctx->u.intf.flags |= DPLANE_INTF_BROADCAST;

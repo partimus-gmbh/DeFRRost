@@ -415,7 +415,7 @@ static unsigned int asked;
 __typeof__(dplane_intf_addr_set) __wrap_dplane_intf_addr_set;
 
 enum zebra_dplane_result __wrap_dplane_intf_addr_set(const struct interface *ifp,
-						     const struct connected *ifc)
+						     const struct connected *ifc, uint32_t request)
 {
 	asked++;
 	return refuses ? ZEBRA_DPLANE_REQUEST_FAILURE : ZEBRA_DPLANE_REQUEST_QUEUED;

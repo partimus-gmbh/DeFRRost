@@ -855,6 +855,8 @@ uint32_t dplane_ctx_get_intf_pd_reason_val(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_intf_pd_reason_val(struct zebra_dplane_ctx *ctx, bool val);
 bool dplane_ctx_intf_is_protodown(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_intf_pd_seq(const struct zebra_dplane_ctx *ctx);
+/* The number that dplane_intf_addr_set() or _unset() was given, 0 for any other request */
+uint32_t dplane_ctx_get_intf_conf_request(const struct zebra_dplane_ctx *ctx);
 /* Is interface addr p2p? */
 bool dplane_ctx_intf_is_connected(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_intf_set_connected(struct zebra_dplane_ctx *ctx);
@@ -1157,12 +1159,13 @@ enum zebra_dplane_result dplane_pw_uninstall(struct zebra_pw *pw);
 enum zebra_dplane_result
 dplane_intf_mpls_modify_state(const struct interface *ifp, const bool set);
 /*
- * Enqueue interface address changes for the dataplane.
+ * Enqueue interface address changes for the dataplane. The result has the number of the
+ * request, dplane_ctx_get_intf_conf_request().
  */
 enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
-					      const struct connected *ifc);
+					      const struct connected *ifc, uint32_t request);
 enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
-						const struct connected *ifc);
+						const struct connected *ifc, uint32_t request);
 /*
  * As the two above, req_id comes back with the result. nodad: an IPv6
  * address goes in without duplicate address detection. track: tells where the
