@@ -900,6 +900,8 @@ zebra/zebra_fpm_conf.c
 zebra/zebra_fpm_conf.h
 zebra/zebra_gr_record.c
 zebra/zebra_gr_record.h
+zebra/zebra_if_addr.c
+zebra/zebra_if_addr.h
 zebra/zebra_if_told.c
 zebra/zebra_if_told.h
 zebra/zebra_nhg_fib.c
