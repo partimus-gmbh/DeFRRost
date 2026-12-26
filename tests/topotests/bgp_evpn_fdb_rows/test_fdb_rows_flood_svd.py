@@ -26,6 +26,8 @@ from fdb_rows_flood import (  # noqa: E402, F401
     test_a_refused_entry,
     test_flood_entries_over_a_start,
     test_a_leaf_that_left_meanwhile,
+    test_vnis_that_ended_meanwhile,
+    test_evpn_that_ended_meanwhile,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]

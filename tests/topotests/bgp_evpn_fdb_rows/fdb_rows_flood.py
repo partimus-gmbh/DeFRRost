@@ -12,10 +12,21 @@ device.
 from contextlib import contextmanager
 
 from fdb_rows_cases import segments_are_known
-from fdb_rows_common import FEW, LO, expect, rows, run, source, stays
+from fdb_rows_common import (
+    FEW,
+    LO,
+    VLAN,
+    expect,
+    map_vni,
+    rows,
+    run,
+    source,
+    stays,
+    unmap_vni,
+)
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.mgmt_edit import edits_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 
 # the start of zebra, and some time for what comes behind it
 START = 120
@@ -48,13 +59,19 @@ def named(leaf, vni, wanted):
 
 
 @contextmanager
-def zebra_away(tgen):
-    "zebra of leaf1 is killed, and starts behind what is done meanwhile."
+def zebra_away(tgen, load=True):
+    """zebra of leaf1 is killed, and starts behind what is done meanwhile. load: with
+    leaf1's stored configuration, which brings back what was deleted of it."""
     kill_router_daemons(tgen, "leaf1", ["zebra"], save_config=False)
     try:
         yield
     finally:
-        start_router_daemons(tgen, "leaf1", ["zebra"])
+        if load:
+            start_router_daemons(tgen, "leaf1", ["zebra"])
+        else:
+            leaf1 = tgen.gears["leaf1"].net
+            error = leaf1.startRouterDaemons(["zebra"], replay_config=False)
+            assert not error, error
 
 
 def floods(leaf, mode):
@@ -130,3 +147,63 @@ def test_a_leaf_that_left_meanwhile(tgen, leaves, device):
     finally:
         start_router_daemons(tgen, "leaf3", ["bgpd"])
     expect(both, "the entries to both leaves again", 60)
+
+
+def device_of(device, vni):
+    "leaf1's VXLAN device of the VNI, by the one of the VNI 100."
+    return device if device == "vxlan0" and vni != 300 else "vxlan%d" % vni
+
+
+def test_vnis_that_ended_meanwhile(tgen, leaves, device):
+    """zebra is killed. The VNI 300 leaves the configuration and the device of the
+    VNI 200 loses it, then zebra starts. No instance has either any more: their
+    flood entries, which zebra has written, go when the start is over."""
+    leaf1, _, _ = leaves
+    names = ("leaf2", "leaf3")
+    of_200 = device_of(device, 200)
+    ended = ((200, of_200), (300, "vxlan300"))
+    for vni, name in ended + ((100, device),):
+        expect(named(leaf1, vni, names), "zebra has both leaves for %d" % vni, 60)
+        expect(flooded_to(leaf1, vni, name, names), "the entries of %d" % vni, 60)
+    bd300 = {"name": "bd300", "domain": [{"name": "dc", "evpn": {"vni": 300}}]}
+    try:
+        with zebra_away(tgen, load=False):
+            edit_ok(leaf1, "delete", "/frr-services:services/vpls[name='bd300']")
+            unmap_vni(leaf1, 200, VLAN[200], of_200)
+
+        def left():
+            "What is left of the two."
+            found = [flooded_to(leaf1, vni, name, ())() for vni, name in ended]
+            return [text for text in found if text]
+
+        topotest.expect_within(left, [], START + LOOK, "the entries of both go")
+        now = flooded_to(leaf1, 100, device, names)()
+        assert now is None, "the entries of the VNI that stays: %s" % now
+    finally:
+        content = {"frr-services:services": {"vpls": [bd300]}}
+        edits_ok(leaf1, [("merge", "/frr-services:services", content)])
+        map_vni(leaf1, 200, VLAN[200], of_200)
+    for vni, name in ended:
+        expect(named(leaf1, vni, names), "zebra has both leaves for %d again" % vni, 60)
+        expect(flooded_to(leaf1, vni, name, names), "the entries of %d again" % vni, 60)
+
+
+def test_evpn_that_ended_meanwhile(tgen, leaves, device):
+    """zebra is killed, the domain is shut down, zebra starts. EVPN is off, and the
+    flood entries that zebra has written go when the start is over."""
+    leaf1, _, _ = leaves
+    names = ("leaf2", "leaf3")
+    vxlan = "/frr-services:services/domain[name='dc']/transport/vxlan"
+    expect(named(leaf1, 100, names), "zebra has both leaves", 60)
+    expect(flooded_to(leaf1, 100, device, names), "the entries to both leaves", 60)
+    try:
+        off = {"name": "dc", "transport": {"vxlan": {"admin-state": "disable"}}}
+        content = {"frr-services:services": {"domain": [off]}}
+        with zebra_away(tgen):
+            edits_ok(leaf1, [("merge", "/frr-services:services", content)])
+        topotest.expect_within(
+            flooded_to(leaf1, 100, device, ()), None, START + LOOK, "the entries go"
+        )
+    finally:
+        edit_ok(leaf1, "remove", vxlan + "/admin-state")
+    expect(flooded_to(leaf1, 100, device, names), "the entries to both again", 60)
