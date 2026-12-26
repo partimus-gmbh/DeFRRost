@@ -27,6 +27,8 @@ for where in ["the tenant", "the VPN table", "a tenant that imports from it"]:
     TestBgpEvpnOutdated.okfail(
         "evpn outdated, the own host has the address, %s" % where
     )
+for where in ["the tenant", "the VPN table", "a tenant that imports from it"]:
+    TestBgpEvpnOutdated.okfail("evpn outdated, the last choice, %s" % where)
 for where in ["the VPN table", "a tenant that imports from it"]:
     TestBgpEvpnOutdated.okfail(
         "evpn outdated, two tenants are not compared, %s" % where

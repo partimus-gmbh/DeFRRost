@@ -84,6 +84,8 @@ struct leaf {
 	uint8_t neighbor;
 	/* the tenant that imports it, where the copies are behind a leak */
 	uint8_t tenant;
+	/* its copies have the community LLGR_STALE */
+	bool stale;
 };
 
 static struct attr *leaf_attr(const struct leaf *leaf, unsigned int i, bool llgr)
@@ -226,8 +228,8 @@ static void come(struct fabric *f, unsigned int level, unsigned int i)
 					 : tenants[1]->peer_self;
 
 	f->copies[level][i] = path_add(f->dests[level], peer, BGP_ROUTE_IMPORTED,
-				       leaf_attr(&f->leaves[i], i, false), f->routes[level][i],
-				       kinds[level]);
+				       leaf_attr(&f->leaves[i], i, f->leaves[i].stale),
+				       f->routes[level][i], kinds[level]);
 }
 
 /* The selection at a level as its owner runs it: the paths in use, a bit for each leaf. */
@@ -549,6 +551,62 @@ static void own_cases(void)
 	own_end();
 }
 
+/*
+ * A path that is kept as the last choice alone. Beside this node's own host it leads
+ * away from it, whatever it is of. Where the host is another tenant's, it is there.
+ */
+static void last_choice_cases(void)
+{
+	static const struct leaf leaves[] = {
+		{ .mac = 1, .number = 1 },
+		{ .mac = 1, .number = 2, .stale = true },
+		{ .stale = true },
+		{ .mac = 1, .number = 1, .tenant = 1, .stale = true },
+	};
+	struct bgp_path_info *unreachable;
+	struct bgp_dest *host_dest;
+	struct fabric f;
+
+	own_start();
+	host_dest = own->net;
+	own_says(3, 0);
+	fabric_start(&f, leaves, array_size(leaves));
+	for (unsigned int level = 0; level < LEVELS; level++) {
+		bgp_dest_select(host_dest, NULL);
+		come(&f, level, 1);
+		check("a stale route alone", selected(&f, level), 2);
+		bgp_dest_select(host_dest, own);
+		check("a stale route and the host is here", selected(&f, level), 0);
+		come(&f, level, 0);
+		check("an older route comes to it", selected(&f, level), 0);
+		go(&f, level, 1);
+		come(&f, level, 2);
+		check("a stale IP prefix route", selected(&f, level), 0);
+		go(&f, level, 0);
+		check("a stale IP prefix route alone", selected(&f, level), 0);
+		bgp_dest_select(host_dest, NULL);
+		check("the host has gone", selected(&f, level), 4);
+		go(&f, level, 2);
+		come(&f, level, 0);
+		unreachable = f.copies[level][0];
+		bgp_path_info_set_flag(f.dests[level], unreachable, BGP_PATH_UPA);
+		changed(unreachable);
+		check("an unreachable one alone", selected(&f, level), 1);
+		bgp_dest_select(host_dest, own);
+		check("an unreachable one and the host is here", selected(&f, level), 0);
+		bgp_path_info_unset_flag(f.dests[level], unreachable, BGP_PATH_UPA);
+		changed(unreachable);
+		/* the level of the tenant itself has no route of another one */
+		if (level) {
+			come(&f, level, 3);
+			check("a stale route of another tenant", selected(&f, level), 8);
+		}
+		end("the last choice", level_names[level]);
+	}
+	fabric_end(&f);
+	own_end();
+}
+
 /* Behind a leak the copies of two tenants meet: each has its own newest one. */
 static void tenants_case(void)
 {
@@ -648,6 +706,7 @@ int main(void)
 	unusable_cases();
 	changes_case();
 	own_cases();
+	last_choice_cases();
 	tenants_case();
 
 	for (unsigned int i = 0; i < 2; i++) {
