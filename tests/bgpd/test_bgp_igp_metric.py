@@ -17,6 +17,11 @@ CASES = [
     "a VPN copy with a color, its policy has a longer way than its source",
     "two imported VPN routes with an AIGP metric",
     "an export policy sets the AIGP metric to the IGP metric",
+    "a bridge domain, the metric to one of two next hops changes",
+    "a host behind two VTEPs, the metric to the selected one changes",
+    "the table of a segment, the metric to one of two next hops changes",
+    "a network with an import in another tenant, the import check is turned off",
+    "the only path of a tenant's prefix, a table map sets its metric to the IGP metric",
 ]
 
 for case in CASES:

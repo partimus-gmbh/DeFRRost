@@ -40,13 +40,16 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_gateway_owner.h"
+#include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_path.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
@@ -54,8 +57,11 @@
 #include "tests/bgpd/test_bgp_igp_metric.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
+#include "tests/bgpd/test_evpn_said.h"
 
 #define RED_ID	10
+#define BLUE_ID 11
+#define L2VNI	100
 #define L3VNI	4000
 #define PE_A	"192.0.2.2"
 #define PE_B	"192.0.2.3"
@@ -64,12 +70,18 @@
 #define PREFIX	"10.1.0.0/24"
 #define GATEWAY "10.2.0.1"
 #define COLOR	20
+/* a network of RED, BLUE imports it */
+#define NETWORK "10.9.0.0/24"
+/* the originator of the routes that two neighbors send */
+#define ORIGINATOR "192.0.2.9"
 
 static int failed;
 static const char *title;
 static bool bad;
 
-static struct bgp *def, *red;
+static struct bgp *def, *red, *blue;
+static struct evpn_bd *bd100;
+static esi_t segment;
 
 static void begin(const char *name)
 {
@@ -136,6 +148,29 @@ void __wrap_group_announce_dest(struct bgp *bgp, afi_t afi, safi_t safi, struct 
 	__real_group_announce_dest(bgp, afi, safi, dest, pi);
 }
 
+/* one destination: its new winners, the neighbor of the first, how often zebra gets one */
+static struct {
+	const struct bgp_dest *dest;
+	unsigned int n, installed;
+	const struct peer *first;
+} watched;
+
+void __wrap_bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *path,
+				    struct bgp *bgp, bool install, struct evpn_bd *vpn,
+				    bool is_sync)
+{
+	if (dest == watched.dest && install)
+		watched.installed++;
+	__real_bgp_zebra_route_install(dest, path, bgp, install, vpn, is_sync);
+}
+
+void __wrap_bgp_dest_select(struct bgp_dest *dest, struct bgp_path_info *new_select)
+{
+	if (dest == watched.dest && !watched.n++ && new_select)
+		watched.first = new_select->peer;
+	__real_bgp_dest_select(dest, new_select);
+}
+
 bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size, bool label_auto)
 {
 	return true;
@@ -145,7 +180,7 @@ struct interface *__wrap_if_get_vrf_loopback(vrf_id_t vrf_id)
 {
 	static struct interface device = { .name = "vrf-dev", .ifindex = 100, .flags = IFF_UP };
 
-	return vrf_id == RED_ID ? &device : __real_if_get_vrf_loopback(vrf_id);
+	return vrf_id == RED_ID || vrf_id == BLUE_ID ? &device : __real_if_get_vrf_loopback(vrf_id);
 }
 
 static void drain(struct bgp *bgp)
@@ -174,8 +209,22 @@ static void settle(void)
 		drain(red);
 		drain(def);
 		drain(red);
+		drain(blue);
 		judge = red->evpn_gateways ? red->evpn_gateways->t_judge : NULL;
 	} while (judge);
+}
+
+/* the walk over the readers of a setting of bgp that changed */
+static void run_event(struct bgp *bgp)
+{
+	struct event now;
+
+	if (bgp->t_nht_inputs) {
+		now = *bgp->t_nht_inputs;
+		event_cancel(&bgp->t_nht_inputs);
+		now.func(&now);
+	}
+	settle();
 }
 
 /*
@@ -196,6 +245,9 @@ static void answer(struct bgp *bgp, const char *hop, uint32_t color, uint32_t me
 	given("an address", str2prefix(hop, &match));
 	if (host)
 		header.source = ZAPI_NHT_SOURCE_YES;
+	/* a network asks for its own prefix */
+	if (match.prefixlen < IPV4_MAX_BITLEN)
+		SET_FLAG(header.flags, ZAPI_NHT_RESOLVE_VIA_DEFAULT);
 	nhr.prefix = match;
 	nhr.nexthops[0].type = NEXTHOP_TYPE_IPV4_IFINDEX;
 	nhr.nexthops[0].ifindex = 5;
@@ -225,18 +277,29 @@ static void answer(struct bgp *bgp, const char *hop, uint32_t color, uint32_t me
 	"\"local-admin\":9}]},\"export-label\":100,\"export-to-vpn\":true,"                       \
 	"\"import-route-target\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":1}]},"         \
 	"\"import-from-vpn\":true}"
+/* BLUE imports what RED exports */
+#define BLUE_LEAKS                                                                                \
+	"\"vpn-leaking\":{\"import-route-target\":{\"as2\":[{\"global-admin\":65001,"             \
+	"\"local-admin\":9}]},\"import-from-vpn\":true}"
 
-#define TREE                                                                                      \
-	"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":"              \
-	"\"default\",\"transport\":{\"vxlan\":{}}}]},\"frr-vrf:vrf\":[{\"name\":\"default\","     \
-	"\"type\":\"shared\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,"                       \
-	"\"router-id\":\"192.0.2.1\",\"neighbor\":[" PE(PE_A) "," PE(                             \
-		PE_B) "]}},"                                                                      \
-		      "{\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"RED\","              \
-		      "\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"neighbor\":[" CE(           \
-			      CE_A) "," CE(CE_B) "],\"address-family\":{\"ipv4-unicast\":{" LEAKS \
-						 "}}},\"frr-services:l3vpn\":{\"domain\":["       \
-						 "{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000}}]}}]}"
+#define TREE                                                                                        \
+	"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":"                \
+	"\"default\",\"transport\":{\"vxlan\":{}}}],\"vpls\":[{\"name\":\"bd100\",\"vrf\":"         \
+	"\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]},"                         \
+	"\"frr-vrf:vrf\":[{\"name\":\"default\","                                                   \
+	"\"type\":\"shared\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,"                         \
+	"\"router-id\":\"192.0.2.1\",\"neighbor\":[" PE(PE_A) "," PE(                               \
+		PE_B) "]}},"                                                                        \
+		      "{\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"RED\","                \
+		      "\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"neighbor\":[" CE(             \
+			      CE_A) "," CE(CE_B) "],\"address-family\":{\"ipv4-unicast\":{" LEAKS   \
+						 ",\"network\":[{\"prefix\":\"" NETWORK "\"}]"      \
+						 "}}},\"frr-services:l3vpn\":{\"domain\":["         \
+						 "{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000}}]}},"  \
+						 "{\"name\":\"BLUE\",\"type\":\"tenant\","          \
+						 "\"linux-vrf\":\"BLUE\",\"frr-bgp:bgp\":{"         \
+						 "\"autonomous-system\":65001,\"address-family\":{" \
+						 "\"ipv4-unicast\":{" BLUE_LEAKS "}}}}]}"
 
 static struct peer *peer_of(struct bgp *bgp, const char *address)
 {
@@ -264,14 +327,19 @@ struct more {
 	uint64_t aigp;
 	uint32_t med;
 	const char *gateway;
+	/* another route target, or that of the segment */
+	const char *target;
+	bool of_segment;
+	/* another prefix */
+	const char *prefix;
 };
 
-/* peer is the next hop, its route has an RD of its own */
-static void rd_of(const char *peer, struct prefix_rd *rd)
+/* peer is the next hop, its routes have RDs of its own */
+static void rd_of(const char *peer, uint8_t number, struct prefix_rd *rd)
 {
 	char text[32];
 
-	snprintfrr(text, sizeof(text), "%s:1", peer);
+	snprintfrr(text, sizeof(text), "%s:%u", peer, number);
 	given("the route distinguisher", str2prefix_rd(text, rd));
 }
 
@@ -293,8 +361,17 @@ static void attributes(struct attr *attr, struct bgp *bgp, const char *peer, saf
 		attr->mp_nexthop_len = safi == SAFI_EVPN ? BGP_ATTR_NHLEN_IPV4
 							 : BGP_ATTR_NHLEN_VPNV4;
 	}
-	ecom = ecommunity_str2com(safi == SAFI_EVPN ? "65001:4000" : "65001:1",
+	ecom = ecommunity_str2com(more.target	      ? more.target
+				  : safi == SAFI_EVPN ? "65001:4000"
+						      : "65001:1",
 				  ECOMMUNITY_ROUTE_TARGET, 0);
+	if (more.of_segment) {
+		val.val[0] = ECOMMUNITY_ENCODE_EVPN;
+		val.val[1] = ECOMMUNITY_EVPN_SUBTYPE_ES_IMPORT_RT;
+		memcpy(&val.val[2], &segment.val[1], ETH_ALEN);
+		ecommunity_add_val(ecom, &val, false, false);
+		memset(&val, 0, sizeof(val));
+	}
 	if (safi == SAFI_EVPN) {
 		val.val[0] = ECOMMUNITY_ENCODE_OPAQUE;
 		val.val[1] = ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP;
@@ -325,21 +402,18 @@ static struct bgp_route_evpn *overlay_of(const char *gateway)
 	return overlay;
 }
 
-/* the route PREFIX of peer in the family, through itself */
-static void route(struct bgp *bgp, const char *peer, afi_t afi, safi_t safi, struct more more)
+/* the route p of peer in the family, through itself, under the RD of its own with number */
+static void route_of(struct bgp *bgp, const char *peer, uint8_t number, const struct prefix *p,
+		     afi_t afi, safi_t safi, struct more more)
 {
 	const bool evpn = safi == SAFI_EVPN, plain = safi == SAFI_UNICAST;
 	struct bgp_attr_section section;
 	struct aspath *aspath;
 	struct attr attr, *held;
-	struct prefix_evpn evp;
 	mpls_label_t label = 0;
 	struct prefix_rd rd;
-	struct prefix p;
 
-	given("the prefix", str2prefix(PREFIX, &p));
-	rd_of(peer, &rd);
-	build_type5_prefix_from_ip_prefix(&evp, &p);
+	rd_of(peer, number, &rd);
 	if (evpn) {
 		vni2label(L3VNI, &label);
 	} else {
@@ -354,9 +428,9 @@ static void route(struct bgp *bgp, const char *peer, afi_t afi, safi_t safi, str
 	bgp_attr_dup_into(&attr, held);
 	/* as bgp_nlri_parse() does around the parser of the family */
 	bgp_attr_section_begin(&section, &attr);
-	bgp_update(peer_of(bgp, peer), evpn ? (struct prefix *)&evp : &p, 0, &attr, afi, safi,
-		   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, plain ? NULL : &rd, plain ? NULL : &label,
-		   plain ? 0 : 1, 0, evpn ? overlay_of(more.gateway) : NULL, NULL);
+	bgp_update(peer_of(bgp, peer), p, 0, &attr, afi, safi, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		   plain ? NULL : &rd, plain ? NULL : &label, plain ? 0 : 1, 0,
+		   evpn ? overlay_of(more.gateway) : NULL, NULL);
 	bgp_attr_section_end(&section, &attr);
 	bgp_attr_flush(&attr);
 	bgp_attr_unintern(&held);
@@ -364,19 +438,44 @@ static void route(struct bgp *bgp, const char *peer, afi_t afi, safi_t safi, str
 	settle();
 }
 
-static void withdrawn(struct bgp *bgp, const char *peer, afi_t afi, safi_t safi)
+static void withdrawn_of(struct bgp *bgp, const char *peer, uint8_t number, const struct prefix *p,
+			 afi_t afi, safi_t safi)
+{
+	struct prefix_rd rd;
+
+	rd_of(peer, number, &rd);
+	bgp_withdraw(peer_of(bgp, peer), p, 0, afi, safi, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		     safi == SAFI_UNICAST ? NULL : &rd, NULL, 0);
+	settle();
+}
+
+/* The key of an IP prefix, PREFIX for NULL, in the family. */
+static struct prefix key_of(const char *text, safi_t safi)
 {
 	struct prefix_evpn evp;
-	struct prefix_rd rd;
-	struct prefix p;
+	struct prefix p, key = {};
 
-	given("the prefix", str2prefix(PREFIX, &p));
-	rd_of(peer, &rd);
+	given("the prefix", str2prefix(text ? text : PREFIX, &p));
+	if (safi != SAFI_EVPN)
+		return p;
 	build_type5_prefix_from_ip_prefix(&evp, &p);
-	bgp_withdraw(peer_of(bgp, peer), safi == SAFI_EVPN ? (struct prefix *)&evp : &p, 0, afi,
-		     safi, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, safi == SAFI_UNICAST ? NULL : &rd,
-		     NULL, 0);
-	settle();
+	memcpy(&key, &evp, sizeof(evp));
+	return key;
+}
+
+/* the route of peer for an IP prefix */
+static void route(struct bgp *bgp, const char *peer, afi_t afi, safi_t safi, struct more more)
+{
+	const struct prefix p = key_of(more.prefix, safi);
+
+	route_of(bgp, peer, 1, &p, afi, safi, more);
+}
+
+static void withdrawn(struct bgp *bgp, const char *peer, afi_t afi, safi_t safi)
+{
+	const struct prefix p = key_of(NULL, safi);
+
+	withdrawn_of(bgp, peer, 1, &p, afi, safi);
 }
 
 static struct bgp_dest *red_dest(void)
@@ -570,13 +669,195 @@ static void aigp_policy_case(void)
 	end();
 }
 
+/* the destination of p in table */
+static struct bgp_dest *row_of(struct bgp_table *table, const struct prefix *p)
+{
+	struct bgp_dest *dest = bgp_node_lookup(table, p);
+
+	if (dest)
+		bgp_dest_unlock_node(dest);
+	return dest;
+}
+
+/* the live paths of dest */
+static unsigned int paths_of(struct bgp_dest *dest)
+{
+	unsigned int n = 0;
+
+	for (struct bgp_path_info *pi = dest ? bgp_dest_get_bgp_path_info(dest) : NULL; pi;
+	     pi = pi->next)
+		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			n++;
+	return n;
+}
+
+static bool selects(struct bgp_dest *dest, const char *peer)
+{
+	return bgp_dest_selected(dest) && bgp_dest_selected(dest)->peer == peer_of(def, peer);
+}
+
+/* what happens to dest from here on */
+static void watch(const struct bgp_dest *dest)
+{
+	memset(&watched, 0, sizeof(watched));
+	watched.dest = dest;
+}
+
+/*
+ * Two neighbors send the route evp of one originator, the first one under two
+ * RDs. The table of a bridge domain or of a segment has no RD: three paths in
+ * one destination, two of them on one next hop.
+ */
+static void owner_table_case(const char *name, struct bgp_table *table,
+			     const struct prefix_evpn *evp, struct more more)
+{
+	const struct prefix *p = (const struct prefix *)evp;
+	struct bgp_dest *dest;
+
+	begin(name);
+	/* the entry of the next hop leads to the last one first: that is the winner */
+	route_of(def, PE_A, 2, p, AFI_L2VPN, SAFI_EVPN, more);
+	route_of(def, PE_A, 1, p, AFI_L2VPN, SAFI_EVPN, more);
+	route_of(def, PE_B, 1, p, AFI_L2VPN, SAFI_EVPN, more);
+	answer(def, PE_A, 0, 10, false);
+	answer(def, PE_B, 0, 20, false);
+	dest = row_of(table, p);
+	given("three copies", paths_of(dest) == 3);
+	check("the near neighbor is selected", selects(dest, PE_A));
+	watch(dest);
+	answer(def, PE_A, 0, 30, false);
+	check("the way to it is longer now, the other one is selected", selects(dest, PE_B));
+	check("by the first selection behind the answer, and the last one",
+	      watched.n == 1 && watched.first == peer_of(def, PE_B));
+	/* zebra gets the routes of a bridge domain */
+	check("zebra gets one route", watched.installed == (table->evpn_bd ? 1 : 0));
+	check("no destination waits", !bgp_path_dest_selections_pending());
+	watch(NULL);
+	withdrawn_of(def, PE_A, 1, p, AFI_L2VPN, SAFI_EVPN);
+	withdrawn_of(def, PE_A, 2, p, AFI_L2VPN, SAFI_EVPN);
+	withdrawn_of(def, PE_B, 1, p, AFI_L2VPN, SAFI_EVPN);
+	end();
+}
+
+static void bridge_domain_case(void)
+{
+	struct prefix_evpn evp;
+	struct ipaddr from;
+
+	str2ipaddr(ORIGINATOR, &from);
+	build_evpn_type3_prefix(&evp, 0, &from);
+	owner_table_case("a bridge domain, the metric to one of two next hops changes",
+			 bd100->ip_table, &evp, (struct more){ .target = "65001:100" });
+}
+
+/* the lower next hop decides over a host before the metric: zebra has nothing to hear */
+static void host_case(void)
+{
+	struct ethaddr mac = { .octet = { 0x02, 0, 0, 0, 0x77, 0x01 } };
+	const struct more more = { .target = "65001:100" };
+	struct ipaddr none = {};
+	struct prefix_evpn evp;
+	struct bgp_dest *dest;
+
+	begin("a host behind two VTEPs, the metric to the selected one changes");
+	build_evpn_type2_prefix(&evp, 0, &mac, &none);
+	route_of(def, PE_A, 1, (struct prefix *)&evp, AFI_L2VPN, SAFI_EVPN, more);
+	route_of(def, PE_B, 1, (struct prefix *)&evp, AFI_L2VPN, SAFI_EVPN, more);
+	answer(def, PE_A, 0, 10, false);
+	answer(def, PE_B, 0, 20, false);
+	dest = row_of(bd100->mac_table, (struct prefix *)&evp);
+	given("two copies", paths_of(dest) == 2);
+	check("the lower next hop is selected", selects(dest, PE_A));
+	watch(dest);
+	answer(def, PE_A, 0, 30, false);
+	check("it stays selected", selects(dest, PE_A));
+	check("and nothing is told", !watched.n && !watched.installed);
+	watch(NULL);
+	withdrawn_of(def, PE_A, 1, (struct prefix *)&evp, AFI_L2VPN, SAFI_EVPN);
+	withdrawn_of(def, PE_B, 1, (struct prefix *)&evp, AFI_L2VPN, SAFI_EVPN);
+	end();
+}
+
+static void segment_case(void)
+{
+	struct prefix_evpn evp;
+	struct ipaddr from, own;
+
+	str2ipaddr("192.0.2.1", &own);
+	bgp_evpn_local_es_add(def, &segment, own, true, 1, false);
+	settle();
+	given("the segment", !!bgp_evpn_es_find(&segment));
+	str2ipaddr(ORIGINATOR, &from);
+	build_evpn_type4_prefix(&evp, &segment, from);
+	/* its own ES route is in another destination */
+	owner_table_case("the table of a segment, the metric to one of two next hops changes",
+			 bgp_evpn_es_find(&segment)->route_table, &evp,
+			 (struct more){ .of_segment = true });
+	bgp_evpn_local_es_del(def, &segment);
+	settle();
+}
+
+/*
+ * A network leaves the entry of the import check by the setting: the import in
+ * BLUE reads the metric of the network through the VPN copy, none of the three
+ * is on an entry then.
+ */
+static void network_case(void)
+{
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	begin("a network with an import in another tenant, the import check is turned off");
+	bgp_instance_network_import_check_set(red);
+	run_event(red);
+	answer(red, NETWORK, 0, 10, false);
+	route(def, PE_A, AFI_IP, SAFI_MPLS_VPN,
+	      (struct more){ .target = "65001:9", .prefix = NETWORK });
+	answer(def, PE_A, 0, 5, false);
+	given("the prefix", str2prefix(NETWORK, &p));
+	dest = bgp_node_lookup(blue->rib[AFI_IP][SAFI_UNICAST], &p);
+	given("two imports in BLUE", dest && paths_of(dest) == 2);
+	watch(dest);
+	bgp_instance_network_import_check_unset(red);
+	settle();
+	check("BLUE selects again", watched.n == 1);
+	watch(NULL);
+	bgp_dest_unlock_node(dest);
+	run_event(red);
+	settle();
+	p = key_of(NETWORK, SAFI_MPLS_VPN);
+	withdrawn_of(def, PE_A, 1, &p, AFI_IP, SAFI_MPLS_VPN);
+	end();
+}
+
+/* a table map reads the metric of the only path of a prefix, too */
+static void table_map_case(void)
+{
+	begin("the only path of a tenant's prefix, a table map sets its metric to the IGP metric");
+	route(def, PE_A, AFI_L2VPN, SAFI_EVPN, (struct more){});
+	answer(def, PE_A, 0, 10, false);
+	given("one import", red_paths() == 1 && red_selects(def, PE_A));
+	red->table_map[AFI_IP][SAFI_UNICAST].name = (char *)"IGP-TABLE";
+	watch(red_dest());
+	answer(def, PE_A, 0, 30, false);
+	check("zebra gets the route again", watched.installed == 1);
+	red->table_map[AFI_IP][SAFI_UNICAST].name = NULL;
+	watch(red_dest());
+	answer(def, PE_A, 0, 40, false);
+	check("without the map there is nothing to tell", !watched.installed);
+	watch(NULL);
+	withdrawn(def, PE_A, AFI_L2VPN, SAFI_EVPN);
+	end();
+}
+
 /* ------------------------------------------------------------------ */
 
 static void start(void)
 {
 	static struct zclient_options options = { .auxiliary = true };
 	const struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
-	struct zapi_evpn_name l3;
+	struct zapi_evpn_name l2, l3;
+	struct in_addr group = {};
 	struct ipaddr vtep;
 	bool taken;
 
@@ -586,14 +867,21 @@ static void start(void)
 	bgp_zclient->sock = open("/dev/null", O_WRONLY);
 	given("a connection to zebra", bgp_zclient->sock > 0);
 	vrf_get(RED_ID, "RED");
+	vrf_get(BLUE_ID, "BLUE");
+	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &segment);
 	taken = model_committed(TREE);
 	if (!taken)
 		printf("the commit refused: %s\n", model_refusal());
 	given("the model", taken);
 	def = bgp_get_default();
 	red = bgp_lookup_by_vrf_id(RED_ID);
-	given("the instances", def && red);
+	blue = bgp_lookup_by_vrf_id(BLUE_ID);
+	given("the instances", def && red && blue);
 	str2ipaddr("192.0.2.1", &vtep);
+	zapi_evpn_name_l2(&l2, "dc", "bd100", "RED", L2VNI);
+	bgp_model_evpn_vni_add(def, &l2, l2_said(&l2, &vtep, RED_ID, group, 1100));
+	bd100 = evpn_bd_lookup(def, L2VNI);
+	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
 	zapi_evpn_name_l3(&l3, "dc", "RED", L3VNI);
 	bgp_model_evpn_l3vni_add(&l3, RED_ID,
 				 &(const struct zapi_evpn_l3_said){ .source = vtep, .own = vrr });
@@ -602,20 +890,26 @@ static void start(void)
 	settle();
 }
 
+/* a Linux VRF goes, and with it what it held of its instance */
+static void vrf_end(const char *name)
+{
+	struct vrf *vrf = vrf_lookup_by_name(name);
+	struct bgp *held = vrf->info;
+
+	vrf_delete(vrf);
+	if (held)
+		bgp_unlock(held);
+}
+
 static void stop(void)
 {
-	struct vrf *vrf = vrf_lookup_by_name("RED");
-
 	settle();
 	sessions_up(false);
 	close(bgp_zclient->sock);
 	bgp_zclient->sock = -1;
 	model_committed(NULL);
-	/* the Linux VRF goes, and with it what it held of its instance */
-	red = vrf->info;
-	vrf_delete(vrf);
-	if (red)
-		bgp_unlock(red);
+	vrf_end("RED");
+	vrf_end("BLUE");
 	zclient_free(bgp_zclient);
 	bgp_zclient = NULL;
 }
@@ -631,6 +925,11 @@ int main(void)
 	color_metric_case();
 	aigp_import_case();
 	aigp_policy_case();
+	bridge_domain_case();
+	host_case();
+	segment_case();
+	network_case();
+	table_map_case();
 
 	stop();
 	model_process_shutdown();
