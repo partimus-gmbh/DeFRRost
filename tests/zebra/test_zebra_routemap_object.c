@@ -74,8 +74,7 @@ static route_map_result_t ask(enum user user, struct route_entry *re, struct nex
 	memset(src, 0, sizeof(*src));
 	switch (user) {
 	case PROTOCOL:
-		ret = zebra_route_map_check(AFI_IP, re, &p, nexthop, &zvrf);
-		*src = nexthop->rmap_src;
+		ret = zebra_route_map_check(AFI_IP, re, &p, nexthop, &zvrf, src);
 		break;
 	case IMPORT_TABLE:
 		ret = zebra_import_table_route_map_check(AFI_IP, re, &p, nexthop, OBJECT_MAP);
