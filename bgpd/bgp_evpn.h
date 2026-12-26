@@ -366,4 +366,11 @@ extern const char *bgp_evpn_pip_ip_not_applied(const struct bgp *bgp_vrf, char *
 extern const char *bgp_evpn_primary_not_used(struct bgp *bgp_vrf, const struct ipaddr *vtep_ip);
 extern void bgp_evpn_handle_pip_ip_change(struct interface *ifp);
 extern void bgp_evpn_self_mac_changed(const struct ethaddr *mac);
+/*
+ * The router MACs of this node's routes, as far as the configuration or zebra gives them
+ * now (darr, the caller's, in no order, one can be there twice): written on the endpoint
+ * of a live bridge domain or of a tenant with a published L3VNI, and that of a primary
+ * pair that routes have.
+ */
+extern struct ethaddr *bgp_evpn_announced_macs(void);
 #endif /* _QUAGGA_BGP_EVPN_H */

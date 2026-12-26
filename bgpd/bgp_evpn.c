@@ -5119,7 +5119,7 @@ static bool evpn_route_has_rmac(struct bgp_path_info *route, const void *event)
 }
 
 /*
- * A local MAC appeared or went away (bgp_mac): a remote route whose router MAC
+ * A MAC of this node's own appeared or went away (bgp_mac): a remote route whose router MAC
  * it is leaves or enters the VRFs importing it, see evpn_vrf_import_facts_get().
  */
 void bgp_evpn_self_mac_changed(const struct ethaddr *mac)
@@ -5135,6 +5135,44 @@ void bgp_evpn_self_mac_changed(const struct ethaddr *mac)
 
 	if (bgp_evpn)
 		bgp_evpn_import_walk(bgp_evpn, EVPN_IMPORT_UPDATE, tenants, &routes);
+}
+
+/* Many instances have the one MAC of their endpoint: it is there once for a row of them */
+static void announced_mac(struct ethaddr **macs, const struct ethaddr *mac)
+{
+	const unsigned int n = darr_len(*macs);
+
+	if (!is_zero_mac(mac) && (!n || memcmp(&(*macs)[n - 1], mac, ETH_ALEN)))
+		*darr_append(*macs) = *mac;
+}
+
+static void announced_mac_of_bd(struct hash_bucket *bucket, void *arg)
+{
+	struct evpn_bd *vpn = bucket->data;
+
+	if (evpn_bd_is_live(vpn))
+		announced_mac(arg, &vpn->router_mac);
+}
+
+struct ethaddr *bgp_evpn_announced_macs(void)
+{
+	struct bgp *bgp_evpn = bgp_get_evpn(), *bgp_vrf;
+	struct ethaddr *macs = NULL;
+	struct listnode *node;
+
+	if (!bgp_evpn || !bgp_evpn->evpn_bd_hash)
+		return NULL;
+	hash_iterate(bgp_evpn->evpn_bd_hash, announced_mac_of_bd, &macs);
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
+		if (!bgp_vrf->l3vni || !bgp_vrf->evpn_info)
+			continue;
+		announced_mac(&macs, &bgp_vrf->evpn_info->said.router_mac);
+		/* the SVI's MAC is that of an interface */
+		if (!bgp_evpn_primary_not_used(bgp_vrf, &bgp_vrf->originator_ip) &&
+		    memcmp(&bgp_vrf->evpn_info->pip_rmac, &bgp_vrf->evpn_info->said.own, ETH_ALEN))
+			announced_mac(&macs, &bgp_vrf->evpn_info->pip_rmac);
+	}
+	return macs;
 }
 
 void bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf)
@@ -6150,6 +6188,8 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	if (evpn_bd_is_live(vpn))
 		bgp_tip_del(bgp, &vpn->originator_ip);
 	UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE);
+	if (!is_zero_mac(&vpn->router_mac))
+		bgp_mac_announced_ask();
 	/* a configured VNI stays: its link follows what zebra no longer binds */
 	evpn_bd_relink_l3vni(vpn, NULL, false);
 
@@ -8344,6 +8384,8 @@ bool bgp_evpn_derive_pip(struct bgp *bgp_vrf)
 			   &info->pip_rmac, &pip_ip, &pip_rmac);
 	info->pip_ip = pip_ip;
 	info->pip_rmac = pip_rmac;
+	/* also without another pair: whether routes have it, and what zebra said, are news too */
+	bgp_mac_announced_ask();
 	return changed;
 }
 
@@ -8935,6 +8977,8 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator
 		}
 
 		/* in front of the relink, which makes routes with it */
+		if (memcmp(&vpn->router_mac, &said->router_mac, ETH_ALEN))
+			bgp_mac_announced_ask();
 		vpn->router_mac = said->router_mac;
 		bgp_evpn_mcast_grp_change(bgp, vpn, said->group);
 
@@ -8986,6 +9030,8 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator
 
 	/* Mark as "live" */
 	SET_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE);
+	if (!is_zero_mac(&vpn->router_mac))
+		bgp_mac_announced_ask();
 
 	/* Tunnel is newly active.
 	 * Add TIP to tip_hash of the EVPN underlay instance (bgp_get_evpn()).
@@ -9112,6 +9158,9 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 		ecommunity_free(&bgp->evpn_info->soo);
 		XFREE(MTYPE_BGP_EVPN_INFO, bgp->evpn_info);
 	}
+
+	/* its bridge domains and its L3VNI announce nothing any more */
+	bgp_mac_announced_ask();
 
 	/* The configured RD goes with its text */
 	UNSET_FLAG(bgp->vrf_flags, BGP_VRF_RD_CFGD);

@@ -26,4 +26,10 @@ void bgp_mac_dump_table(struct vty *vty);
 
 bool bgp_mac_exist(const struct ethaddr *mac);
 
+/*
+ * What gives a route of this node its router MAC is another now. The announced MACs are
+ * gathered anew, once behind all that changes in one go.
+ */
+void bgp_mac_announced_ask(void);
+
 #endif
