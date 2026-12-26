@@ -1,0 +1,420 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * When a VLAN of a single-active segment may be open, and the file that closes
+ * the ports of a dead zebra (zebra/zebra_evpn_lease_fsm.h), without a daemon:
+ * each state that can be reached, with each event, and with a disk that takes
+ * the file and one that does not.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib/darr.h"
+
+#include "zebra/zebra_evpn_lease_fsm.h"
+
+static int failed;
+
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* ---- the sign ---- */
+
+#define NOW 1000000
+
+static const struct {
+	const char *text;
+	struct zevpn_lease_event event;
+} signs[] = {
+	{ "wanted", { .kind = ZEVPN_LEASE_WANTED } },
+	{ "unwanted", { .kind = ZEVPN_LEASE_UNWANTED } },
+	{ "holds long", { ZEVPN_LEASE_LOOKED, EVPN_LEASE_HOLDS, NOW + 9000, NOW } },
+	{ "holds short", { ZEVPN_LEASE_LOOKED, EVPN_LEASE_HOLDS, NOW + 120, NOW } },
+	{ "waits", { ZEVPN_LEASE_LOOKED, EVPN_LEASE_WAITS, 0, NOW } },
+	{ "broken", { ZEVPN_LEASE_LOOKED, EVPN_LEASE_BROKEN, NOW + 9000, NOW } },
+	{ "ends", { .kind = ZEVPN_LEASE_ENDS } },
+};
+
+#define SIGN_DEPTH 6
+
+struct sign_result {
+	unsigned int runs;
+	/* a word counts beside the last look, before one, behind the end */
+	unsigned int holds;
+	/* a change is not told, or one is told that is none */
+	unsigned int moved;
+	/* a break forgets no words, or something else does */
+	unsigned int forget;
+	/* the next look is too late, is missing, or nobody asked for it */
+	unsigned int look;
+};
+
+static void sign_walk(struct sign_result *r)
+{
+	unsigned int count = 1;
+
+	for (unsigned int i = 0; i < SIGN_DEPTH; i++)
+		count *= array_size(signs);
+	for (unsigned int run = 0; run < count; run++) {
+		struct zevpn_lease lease = {};
+		/* what the events say by themselves */
+		bool wanted = false, ends = false, held = false, last_holds = false;
+		unsigned int left = run;
+
+		for (unsigned int i = 0; i < SIGN_DEPTH; i++, left /= array_size(signs)) {
+			const struct zevpn_lease_event *ev = &signs[left % array_size(signs)].event;
+			bool looked = ev->kind == ZEVPN_LEASE_LOOKED && wanted && !ends;
+			bool first = ev->kind == ZEVPN_LEASE_WANTED && !wanted && !ends;
+			struct zevpn_lease_todo todo;
+			unsigned int late = 0;
+			bool holds;
+
+			if (first || ev->kind == ZEVPN_LEASE_UNWANTED)
+				last_holds = false;
+			if (looked) {
+				last_holds = ev->answer == EVPN_LEASE_HOLDS;
+				late = last_holds ? MIN(ev->until - ev->now, 500) : 500;
+			}
+			wanted = (wanted || ev->kind == ZEVPN_LEASE_WANTED) &&
+				 ev->kind != ZEVPN_LEASE_UNWANTED;
+			ends |= ev->kind == ZEVPN_LEASE_ENDS;
+			holds = wanted && !ends && last_holds;
+
+			zevpn_lease_step(&lease, ev, &todo);
+			r->runs++;
+			r->holds += zevpn_lease_holds(&lease) != holds;
+			r->moved += todo.moved != (holds != held);
+			r->forget += todo.forget != (looked && ev->answer == EVPN_LEASE_BROKEN);
+			r->look += todo.look != (looked || first) || todo.wait != late;
+			held = holds;
+		}
+	}
+}
+
+static void sign_cases(void)
+{
+	struct sign_result r = {};
+
+	sign_walk(&r);
+	printf("%u steps\n", r.runs);
+	check("a word counts by the last look alone, and never behind the end", !r.holds);
+	check("the loop is told when that changes", !r.moved);
+	check("a break forgets the words, nothing else does", !r.forget);
+	check("the next look is behind half a second, or at the deadline", !r.look);
+}
+
+/* ---- the file ---- */
+
+static const char *const names[] = { "bond1", "bond2" };
+
+/* The ports, the kernel and the disk, beside what is tested. */
+struct world {
+	struct zevpn_closing closing;
+	/* the configuration has a single-active segment there */
+	bool conf[2];
+	/* the kernel has a VLAN open there */
+	bool open[2];
+	/* what the disk has */
+	bool file;
+	bool names[2];
+};
+
+enum world_event {
+	/* the segment of a port comes or goes */
+	EV_CONF,
+	/* zebra writes the first accept, if it may */
+	EV_OPEN = EV_CONF + 2,
+	EV_SHUT = EV_OPEN + 2,
+	/* a pass has seen one port, or both */
+	EV_SAW = EV_SHUT + 2,
+	EV_PASS = EV_SAW + 2,
+	EV_END,
+	EV_MAX,
+};
+
+struct file_result {
+	unsigned int states;
+	unsigned int steps;
+	unsigned int uncovered;
+	unsigned int covers;
+	unsigned int over;
+	unsigned int never_over;
+	unsigned int stays;
+	unsigned int again;
+	unsigned int needless;
+};
+
+static uint32_t world_code(const struct world *w)
+{
+	uint32_t code = 0;
+
+	for (unsigned int i = 0; i < 2; i++) {
+		const struct zevpn_closing_port *port = NULL, *p;
+
+		darr_foreach_p (w->closing.ports, p)
+			if (!strcmp(p->name, names[i]))
+				port = p;
+		code = code << 7 | w->conf[i] << 6 | w->open[i] << 5 | w->names[i] << 4;
+		if (port)
+			code |= 1 << 3 | port->wanted << 2 | port->closed << 1 | port->in_file;
+	}
+	return code << 5 | w->closing.file << 4 | w->closing.too_many << 3 | w->closing.ends << 2 |
+	       !!w->closing.error << 1 | w->file;
+}
+
+static void world_of(struct world *w, uint32_t code)
+{
+	memset(w, 0, sizeof(*w));
+	w->file = code & 1;
+	w->closing.error = code >> 1 & 1 ? EACCES : 0;
+	w->closing.ends = code >> 2 & 1;
+	w->closing.too_many = code >> 3 & 1;
+	w->closing.file = code >> 4 & 1;
+	for (unsigned int i = 0; i < 2; i++) {
+		uint32_t bits = code >> (i ? 5 : 12);
+		struct zevpn_closing_port *port;
+
+		w->conf[i] = bits >> 6 & 1;
+		w->open[i] = bits >> 5 & 1;
+		w->names[i] = bits >> 4 & 1;
+		if (!(bits >> 3 & 1))
+			continue;
+		port = darr_appendz(w->closing.ports);
+		strlcpy(port->name, names[i], sizeof(port->name));
+		port->wanted = bits >> 2 & 1;
+		port->closed = bits >> 1 & 1;
+		port->in_file = bits & 1;
+	}
+}
+
+static void world_want(struct world *w)
+{
+	const char *want[2];
+	unsigned int count = 0;
+
+	for (unsigned int i = 0; i < 2; i++)
+		if (w->conf[i])
+			want[count++] = names[i];
+	zevpn_closing_want(&w->closing, want, count);
+}
+
+static void world_saw(struct world *w, unsigned int i)
+{
+	zevpn_closing_saw(&w->closing, names[i], !w->open[i]);
+}
+
+/* What the text says goes to the disk, not what the struct says. */
+static enum zevpn_closing_todo world_io(struct world *w, bool works)
+{
+	enum zevpn_closing_todo what = zevpn_closing_next(&w->closing);
+
+	if (what != ZEVPN_CLOSING_NOTHING && works) {
+		char *text = zevpn_closing_text(&w->closing);
+
+		w->file = what == ZEVPN_CLOSING_WRITE;
+		for (unsigned int i = 0; i < 2; i++)
+			w->names[i] = w->file && strstr(text, names[i]);
+		darr_free(text);
+	}
+	if (what != ZEVPN_CLOSING_NOTHING)
+		zevpn_closing_done(&w->closing, what, works ? 0 : EACCES);
+	return what;
+}
+
+static void world_event(struct world *w, unsigned int ev)
+{
+	if (ev < EV_OPEN) {
+		w->conf[ev - EV_CONF] ^= true;
+		world_want(w);
+	} else if (ev < EV_SHUT) {
+		w->open[ev - EV_OPEN] |= zevpn_closing_covers(&w->closing, names[ev - EV_OPEN]);
+	} else if (ev < EV_SAW) {
+		w->open[ev - EV_SHUT] = false;
+	} else if (ev < EV_PASS) {
+		world_saw(w, ev - EV_SAW);
+	} else if (ev == EV_PASS) {
+		world_saw(w, 0);
+		world_saw(w, 1);
+	} else {
+		zevpn_closing_end(&w->closing);
+	}
+}
+
+static void world_check(struct world *w, unsigned int ev, bool works, struct file_result *r)
+{
+	enum zevpn_closing_todo what = world_io(w, works);
+	bool segments = w->conf[0] || w->conf[1];
+	bool open = w->open[0] || w->open[1];
+
+	for (unsigned int i = 0; i < 2; i++) {
+		bool covers = zevpn_closing_covers(&w->closing, names[i]);
+
+		r->uncovered += w->open[i] && !w->names[i];
+		r->covers += covers && (!w->names[i] || !w->conf[i] || w->closing.ends);
+		/* what is wanted and on the disk may open */
+		r->covers += !covers && w->conf[i] && w->closing.ports && !w->closing.ends &&
+			     works && what == ZEVPN_CLOSING_WRITE;
+	}
+	r->over += zevpn_closing_over(&w->closing) && open;
+	r->stays += ev == EV_PASS && works && !segments && !open && w->file;
+	for (unsigned int i = 0; i < 2; i++)
+		r->stays += ev == EV_PASS && works && !w->conf[i] && !w->open[i] && w->names[i];
+	r->needless += !segments && !open && what == ZEVPN_CLOSING_WRITE && ev != EV_CONF &&
+		       ev != EV_CONF + 1 && !w->names[0] && !w->names[1];
+	if (works)
+		r->again += zevpn_closing_next(&w->closing) != ZEVPN_CLOSING_NOTHING;
+}
+
+/* zebra ends in any state: once the ports are seen closed it is over, also without a disk. */
+static bool world_ends(uint32_t code)
+{
+	struct world w;
+	bool over;
+
+	world_of(&w, code);
+	zevpn_closing_end(&w.closing);
+	w.open[0] = w.open[1] = false;
+	world_event(&w, EV_PASS);
+	over = zevpn_closing_over(&w.closing);
+	zevpn_closing_fini(&w.closing);
+	return over;
+}
+
+#define CODES (1u << 19)
+
+static void file_walk(struct file_result *r)
+{
+	bool *known = XCALLOC(MTYPE_TMP, CODES);
+	uint32_t *queue = NULL;
+	struct world w;
+
+	/* no file, and each file an earlier zebra can leave with what it left open */
+	for (unsigned int left = 0; left < 32; left++) {
+		uint32_t code;
+
+		memset(&w, 0, sizeof(w));
+		w.file = left & 1;
+		for (unsigned int i = 0; i < 2; i++) {
+			w.names[i] = left >> (1 + i) & 1;
+			w.open[i] = left >> (3 + i) & 1;
+		}
+		if ((!w.file && left) || (w.open[0] && !w.names[0]) || (w.open[1] && !w.names[1]))
+			continue;
+		if (w.file) {
+			char *text = NULL;
+
+			for (unsigned int i = 0; i < 2; i++)
+				if (w.names[i])
+					darr_in_strcatf(text, "# port %s\n", names[i]);
+			zevpn_closing_found(&w.closing, text ? text : "");
+			darr_free(text);
+		}
+		code = world_code(&w);
+		zevpn_closing_fini(&w.closing);
+		if (!known[code])
+			darr_push(queue, code);
+		known[code] = true;
+	}
+
+	for (unsigned int at = 0; at < darr_len(queue); at++) {
+		r->states++;
+		r->never_over += !world_ends(queue[at]);
+		for (unsigned int ev = 0; ev < EV_MAX * 2; ev++) {
+			uint32_t code;
+
+			world_of(&w, queue[at]);
+			world_event(&w, ev / 2);
+			world_check(&w, ev / 2, ev % 2, r);
+			r->steps++;
+			code = world_code(&w);
+			zevpn_closing_fini(&w.closing);
+			if (!known[code])
+				darr_push(queue, code);
+			known[code] = true;
+		}
+	}
+	darr_free(queue);
+	XFREE(MTYPE_TMP, known);
+}
+
+static void file_cases(void)
+{
+	struct file_result r = {};
+
+	file_walk(&r);
+	printf("%u states, %u steps\n", r.states, r.steps);
+	check("each state was gone through", r.states > 200);
+	check("no VLAN is open at a port that the file does not name", !r.uncovered);
+	check("a port may open with a segment and with the file, and only so", !r.covers);
+	check("zebra does not end with an open port", !r.over);
+	check("zebra ends once its ports are seen closed", !r.never_over);
+	check("a port leaves the file once it is closed, and the file goes with the last",
+	      !r.stays);
+	check("without a single-active segment nothing is written", !r.needless);
+	check("one write is enough", !r.again);
+}
+
+/* ---- its text ---- */
+
+static void text_cases(void)
+{
+	static const char *const wanted[] = { "bond2", "bond1.7" };
+	static const char *const odd[] = {
+		"", "a b", "a#b", "a\"b", "a'b", "a\\b", "0123456789abcdef"
+	};
+	static const char want[] =
+		"# zebra: closes the ports of single-active Ethernet segments\n"
+		"# port bond1.7\n"
+		"qdisc add dev bond1.7 clsact\n"
+		"filter replace dev bond1.7 ingress chain 0 protocol 802.1Q pref 18 handle 0x60030001 flower action drop\n"
+		"filter replace dev bond1.7 ingress chain 0 protocol all pref 19 handle 0x60030001 flower action drop\n"
+		"filter replace dev bond1.7 egress chain 0 protocol 802.1Q pref 18 handle 0x60030001 flower action drop\n"
+		"filter replace dev bond1.7 egress chain 0 protocol all pref 19 handle 0x60030001 flower action drop\n"
+		"filter del dev bond1.7 ingress chain 0 protocol 802.1Q pref 17\n"
+		"filter del dev bond1.7 egress chain 0 protocol 802.1Q pref 17\n"
+		"# port bond2\n";
+	struct zevpn_closing closing = {}, found = {};
+	bool fits = true;
+	char *text;
+
+	zevpn_closing_want(&closing, wanted, array_size(wanted));
+	text = zevpn_closing_text(&closing);
+	check("the drops of a closed port come first, then the accepts go",
+	      !strncmp(text, want, strlen(want)));
+
+	zevpn_closing_found(&found, text);
+	check("another zebra reads the ports of the file",
+	      darr_len(found.ports) == 2 && !strcmp(found.ports[0].name, "bond1.7") &&
+		      !strcmp(found.ports[1].name, "bond2") && found.ports[1].in_file &&
+		      zevpn_closing_next(&found) == ZEVPN_CLOSING_NOTHING);
+	darr_free(text);
+	zevpn_closing_fini(&closing);
+	zevpn_closing_fini(&found);
+
+	zevpn_closing_found(&found,
+			    "# port a b\nqdisc\n# port 0123456789abcdef\n# port b1\n# port ");
+	check("a line that names no port is left out",
+	      darr_len(found.ports) == 1 && !strcmp(found.ports[0].name, "b1"));
+	zevpn_closing_fini(&found);
+
+	for (unsigned int i = 0; i < array_size(odd); i++)
+		fits = fits && !zevpn_closing_name_fits(odd[i]);
+	zevpn_closing_want(&closing, odd, array_size(odd));
+	check("a port whose name tc does not read as one word is never open",
+	      fits && zevpn_closing_name_fits("bond1.7") && !darr_len(closing.ports) &&
+		      !zevpn_closing_covers(&closing, odd[1]));
+	zevpn_closing_fini(&closing);
+}
+
+int main(int argc, char **argv)
+{
+	sign_cases();
+	file_cases();
+	text_cases();
+	return failed;
+}

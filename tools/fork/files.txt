@@ -752,6 +752,7 @@ tests/zebra/test_zebra_evpn_l2.h
 tests/zebra/test_zebra_evpn_l2_nhg.c
 tests/zebra/test_zebra_evpn_l2_nhg.h
 tests/zebra/test_zebra_evpn_learn_wire.c
+tests/zebra/test_zebra_evpn_lease.c
 tests/zebra/test_zebra_evpn_look.c
 tests/zebra/test_zebra_evpn_member.c
 tests/zebra/test_zebra_evpn_member.h
@@ -906,6 +907,8 @@ zebra/zebra_evpn_l2.c
 zebra/zebra_evpn_l2.h
 zebra/zebra_evpn_l3.c
 zebra/zebra_evpn_l3.h
+zebra/zebra_evpn_lease_fsm.c
+zebra/zebra_evpn_lease_fsm.h
 zebra/zebra_evpn_look.c
 zebra/zebra_evpn_look.h
 zebra/zebra_evpn_mac_owner.c
