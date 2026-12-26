@@ -198,6 +198,8 @@ def test_static_route_first(address):
     address.expect("a", "a static route and a number")
     address.announce("b", static=True)
     address.expect("ab", "two static routes")
+    address.announce("b", 3, static=True)
+    address.expect("ab", "two static routes, one of them with a number")
 
 
 def test_default_gateway_is_not_judged(address):

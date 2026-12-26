@@ -48,7 +48,7 @@ enum rule {
 };
 
 static const char *const rules[] = {
-	[RULE_SET] = "static first, then the highest number, and its segment",
+	[RULE_SET] = "static first, else the highest number, and its segment",
 	[RULE_ONE_STAYS] = "one route of the address is up to date",
 	[RULE_ORDER] = "the order of the routes changes nothing",
 	[RULE_OTHER] = "a route that is not judged neither goes nor makes one go",
@@ -99,7 +99,8 @@ static void kinds_make(void)
 		kind->number = kind->judged ? k / 6 % 3 : 9;
 		kind->is_static = !kind->judged || k / 18 % 2;
 		kind->immutable = kind->judged && k / PLAIN;
-		kind->rank = kind->number + (kind->is_static ? 100 : 0);
+		/* a static address does not move, its number says nothing */
+		kind->rank = kind->is_static ? 100 : kind->number;
 	}
 }
 
@@ -259,6 +260,15 @@ static const struct {
 	/* the segment it left */
 	{ RULE_SET, 3, { R(1, 7, 1), R(1, 7, 1), R(1, 0, 2) }, { true, true, false } },
 	{ RULE_SET, 2, { R(1, 0, 0, .is_static = true), R(1, 0, 5) }, { false, true } },
+	/* the gateway address that each leaf has */
+	{ RULE_SET,
+	  2,
+	  { R(1, 0, 0, .is_static = true), R(1, 0, 3, .is_static = true) },
+	  { false, false } },
+	{ RULE_TWO_MACS,
+	  2,
+	  { R(1, 0, 1, .is_static = true), R(2, 0, 3, .is_static = true) },
+	  { false, false } },
 	/* it did not know the old route */
 	{ RULE_TWO_MACS, 2, { R(1, 0, 32), R(2, 0, 0) }, { false, false } },
 	{ RULE_TWO_MACS, 3, { R(1, 0, 32), R(2, 0, 0), R(2, 0, 1) }, { false, true, true } },

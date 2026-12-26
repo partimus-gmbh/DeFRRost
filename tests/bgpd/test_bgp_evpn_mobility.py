@@ -10,7 +10,7 @@ class TestBgpEvpnMobility(frrtest.TestMultiOut):
 
 
 for rule in [
-    "static first, then the highest number, and its segment",
+    "static first, else the highest number, and its segment",
     "one route of the address is up to date",
     "the order of the routes changes nothing",
     "a route that is not judged neither goes nor makes one go",
