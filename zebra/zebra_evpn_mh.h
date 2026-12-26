@@ -363,10 +363,9 @@ struct zebra_evpn_mh_info {
 #define ZEBRA_EVPN_MH_STARTUP_DELAY_DEF (3 * 60)
 	struct event *startup_delay_timer;
 
-	/* Number of configured uplinks */
-	uint32_t uplink_cfg_cnt;
-	/* Number of operationally-up uplinks */
-	uint32_t uplink_oper_up_cnt;
+	/* the interfaces with "evpn mh uplink", and the event that judges them */
+	struct zebra_admin_uplinks uplinks;
+	struct event *t_uplinks;
 
 	/* These protodown bits are inherited by all ES bonds */
 	uint32_t protodown_rc;
@@ -514,6 +513,8 @@ extern int zebra_evpn_mh_startup_delay_update(struct vty *vty,
 					      uint32_t duration,
 					      bool set_default);
 extern void zebra_evpn_mh_uplink_oper_update(struct zebra_if *zif);
+/* now, and not behind the configuration or the message that runs: the start is over */
+extern void zebra_evpn_mh_uplinks_judge(void);
 extern void zebra_evpn_mh_update_protodown_bond_mbr(struct zebra_if *zif,
 						    bool clear,
 						    const char *caller);

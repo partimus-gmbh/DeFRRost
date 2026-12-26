@@ -37,15 +37,15 @@ enum zebra_admin_reason {
 	ZEBRA_ADMIN_OPERATOR, /* "shutdown" */
 	/* the filters of an all-active segment cannot cover it as it is built */
 	ZEBRA_ADMIN_UNCOVERED,
-	/* protodown is what these two ask for, the link is left alone */
-	ZEBRA_ADMIN_START_DELAY,
+	/* no uplink of the node has a link */
 	ZEBRA_ADMIN_UPLINKS,
+	/* protodown is what this one asks for, the link is left alone */
+	ZEBRA_ADMIN_START_DELAY,
 	ZEBRA_ADMIN_REASONS,
 };
 
 #define ZEBRA_ADMIN_BIT(reason) (1u << (reason))
-#define ZEBRA_ADMIN_BY_PROTODOWN                                                                  \
-	(ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY) | ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_UPLINKS))
+#define ZEBRA_ADMIN_BY_PROTODOWN ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY)
 
 /* the first write is done at once, the same again after 100 ms, doubled up to this */
 #define ZEBRA_ADMIN_PAUSE_MIN 100
@@ -139,6 +139,33 @@ extern bool zebra_admin_holds(const struct zebra_admin *adm);
 extern enum zebra_admin_op zebra_admin_step(struct zebra_admin *adm,
 					    const struct zebra_admin_event *ev,
 					    const struct zebra_admin_env *env, int64_t now);
+
+/*
+ * The uplinks of the node, for ZEBRA_ADMIN_UPLINKS. The counts follow each word
+ * of the configuration and each message at once. The verdict is made behind
+ * them, by an event of its own: a commit names the uplinks one by one, and
+ * halfway through it the only ones named can be those that are down.
+ */
+struct zebra_admin_uplinks {
+	uint32_t configured;
+	uint32_t good; /* of these: has a link */
+	bool down;     /* the verdict: there are uplinks and none is good */
+};
+
+/* one of them, as it is counted */
+struct zebra_admin_uplink {
+	bool configured, good;
+};
+
+/* An uplink is now as in to. True: the verdict can have changed, judge it soon. */
+extern bool zebra_admin_uplink_set(struct zebra_admin_uplinks *all, struct zebra_admin_uplink *one,
+				   struct zebra_admin_uplink to);
+
+/*
+ * The verdict. True: it is another one, tell the ports. Before zebra has read all
+ * links and its configuration there is none, a link that is not read looks down.
+ */
+extern bool zebra_admin_uplinks_judge(struct zebra_admin_uplinks *all, bool started);
 
 #ifdef __cplusplus
 }

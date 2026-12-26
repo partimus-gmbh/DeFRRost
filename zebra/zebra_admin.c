@@ -176,3 +176,25 @@ enum zebra_admin_op zebra_admin_step(struct zebra_admin *adm, const struct zebra
 	}
 	return env->device ? ZEBRA_ADMIN_LOOK : ZEBRA_ADMIN_NOTHING;
 }
+
+bool zebra_admin_uplink_set(struct zebra_admin_uplinks *all, struct zebra_admin_uplink *one,
+			    struct zebra_admin_uplink to)
+{
+	to.good = to.good && to.configured;
+	if (one->configured == to.configured && one->good == to.good)
+		return false;
+	all->configured += to.configured - one->configured;
+	all->good += to.good - one->good;
+	*one = to;
+	return true;
+}
+
+bool zebra_admin_uplinks_judge(struct zebra_admin_uplinks *all, bool started)
+{
+	bool down = started && all->configured && !all->good;
+
+	if (all->down == down)
+		return false;
+	all->down = down;
+	return true;
+}

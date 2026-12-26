@@ -35,6 +35,7 @@ extern void zebra_if_admin_raise(struct interface *ifp);
 extern void zebra_if_admin_event(struct interface *ifp, enum zebra_admin_event_type type);
 /* zebra's start is over: the links are read and the configuration is applied */
 extern void zebra_if_admin_start(void);
+extern bool zebra_if_admin_started(void);
 /* ifp ends in zebra, the link stays as it is */
 extern void zebra_if_admin_fini(struct interface *ifp);
 

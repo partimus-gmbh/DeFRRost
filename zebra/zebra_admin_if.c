@@ -110,16 +110,14 @@ static bool admin_read_mark(const struct interface *ifp, struct rtattr *names)
  * zebra has the link in the bond or the bridge that the kernel has it in. For as
  * long as it has not, a message is on its way, or the bond is not read yet.
  */
-static bool admin_read_placed(const struct interface *ifp, struct rtattr *const *tb)
+static bool admin_read_placed(const struct interface *ifp, struct rtattr *const *tb,
+			      struct rtattr *const *info)
 {
 	const struct zebra_if *zif = ifp->info;
 	const struct interface *bond_if = zif->bondslave_info.bond_if;
 	ifindex_t bond = IFINDEX_INTERNAL, bridge = IFINDEX_INTERNAL;
-	struct rtattr *info[IFLA_INFO_MAX + 1] = {};
 	uint32_t master;
 
-	if (tb[IFLA_LINKINFO])
-		netlink_parse_rtattr_nested(info, IFLA_INFO_MAX, tb[IFLA_LINKINFO]);
 	if (admin_read_u32(tb[IFLA_MASTER], &master)) {
 		if (admin_is_kind(info[IFLA_INFO_SLAVE_KIND], "bond"))
 			bond = master;
@@ -134,16 +132,18 @@ static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct admin_link *link = arg;
 	struct ifinfomsg *ifi = NLMSG_DATA(h);
-	struct rtattr *tb[IFLA_MAX + 1];
+	struct rtattr *tb[IFLA_MAX + 1], *info[IFLA_INFO_MAX + 1] = {};
 	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifi));
 
 	if (h->nlmsg_type != RTM_NEWLINK || len < 0 || ifi->ifi_index != link->ifp->ifindex)
 		return 0;
 	netlink_parse_rtattr(tb, IFLA_MAX, IFLA_RTA(ifi), len);
+	if (tb[IFLA_LINKINFO])
+		netlink_parse_rtattr_nested(info, IFLA_INFO_MAX, tb[IFLA_LINKINFO]);
 	link->reading.ok = true;
 	link->reading.up = !!(ifi->ifi_flags & IFF_UP);
 	link->reading.mark = tb[IFLA_PROP_LIST] && admin_read_mark(link->ifp, tb[IFLA_PROP_LIST]);
-	link->reading.placed = admin_read_placed(link->ifp, tb);
+	link->reading.placed = admin_read_placed(link->ifp, tb, info);
 	return 0;
 }
 
@@ -370,7 +370,14 @@ static int admin_found(struct interface *ifp, void *arg)
 void zebra_if_admin_start(void)
 {
 	admin_started = true;
+	/* before a link that the last zebra held goes up */
+	zebra_evpn_mh_uplinks_judge();
 	zebra_ns_ifp_walk_all(admin_found, NULL);
+}
+
+bool zebra_if_admin_started(void)
+{
+	return admin_started;
 }
 
 void zebra_if_admin_fini(struct interface *ifp)
