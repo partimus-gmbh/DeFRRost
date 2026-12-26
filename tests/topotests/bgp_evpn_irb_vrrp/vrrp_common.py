@@ -30,6 +30,7 @@ import functools
 import json
 import os
 import socket
+import subprocess
 import sys
 
 from scapy.all import rdpcap
@@ -596,6 +597,19 @@ FAMILY_DEV = {"ipv4": VRRP_DEV4, "ipv6": VRRP_DEV6}
 FAMILY_MAC = {"ipv4": VRRP_MAC4, "ipv6": VRRP_MAC6}
 # the set's addresses on the device of each family
 FAMILY_ADDRS = {"ipv4": (vip(VNI),), "ipv6": (vip6(VNI), VLL)}
+
+
+def fault_library(logdir, name, code):
+    """The libraries for LD_PRELOAD of a zebra some of whose calls code, the source
+    of one named name, answers itself: the sanitizer's own must come first."""
+    source = os.path.join(logdir, name + ".c")
+    library = os.path.join(logdir, name + ".so")
+    with open(source, "w", encoding="ascii") as f:
+        f.write(code)
+    subprocess.check_call(["cc", "-shared", "-fPIC", "-o", library, source, "-ldl"])
+    linked = subprocess.check_output(["ldd", "/usr/lib/frr/zebra"], text=True)
+    asan = [line.split()[2] for line in linked.splitlines() if "libasan" in line]
+    return ":".join(asan + [library])
 
 
 def device_addrs(node, dev):

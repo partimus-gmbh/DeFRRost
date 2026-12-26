@@ -57,7 +57,6 @@ from vrrp_common import (
     check_remote_mac,
     check_set_state,
     check_vteps,
-    device_addrs,
     edit_ok,
     expect,
     gateway_dataplane,
@@ -403,8 +402,8 @@ def check_detail(node, want):
 def test_one_device_and_two():
     """A set with advertisement-family ipv6 has two devices, then one for both
     families, then two again, both gateways in one step each. The one device
-    stays as the IPv6 one, without the IPv4 address. The set names one that
-    somebody puts there until it is gone."""
+    stays as the IPv6 one, without the IPv4 address. One that somebody puts
+    there goes too."""
     tgen = _tgen()
     two = Setting(Layout(M, N, over6=True), mac4=M, mac6=N)
     one = Setting(Layout(N, N, over6=True), mac4="ipv6", mac6=N)
@@ -427,21 +426,9 @@ def test_one_device_and_two():
     expect(check_addresses, gw1, "ipv4", False, dev=VRRP_DEV6)
     expect(check_detail, gw1, None)
     addr(gw1, VRRP_DEV6, vip(VNI) + "/32")
-    expect(
-        check_detail,
-        gw1,
-        "%s (%s) has the set's address %s, which is for %s: remove the address"
-        % (VRRP_DEV6, N, vip(VNI), M),
-        count=60,
-    )
-    expect(check_detail, gw2, None)
-    addr(
-        gw1,
-        VRRP_DEV6,
-        "%s/%d" % (vip(VNI), device_addrs(gw1, VRRP_DEV6)[vip(VNI)]),
-        False,
-    )
+    expect(check_addresses, gw1, "ipv4", False, dev=VRRP_DEV6)
     expect(check_detail, gw1, None)
+    expect(check_detail, gw2, None)
     expect(check_set, tgen, "gw1", two.lay, count=60)
     expect(check_users, tgen, two.lay)
 
