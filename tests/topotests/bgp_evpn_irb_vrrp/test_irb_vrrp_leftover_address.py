@@ -24,6 +24,8 @@ has them there, on the master gw1 and on the backup gw2.
 - Two addresses change places: each one is on its new device alone.
 - The kernel refuses to take the address off the old device: the new one does
   not get it before, and the set names the refusal.
+- The same while the SVI, with the devices that are on it, goes to another bridge
+  domain, over one without a set, and back.
 - Somebody puts an address of the set on the set's other device, on the master
   and on the backup, or with a second length on the device it is to leave: zebra
   takes it off.
@@ -631,6 +633,78 @@ def test_old_device_keeps_the_address(case):
             assert len(replies) == 1, "h1: replies from %s" % replies
     finally:
         gw1.cmd_raises("rm -f %s" % FAULT)
+    expect(check_set, tgen, "gw1", double.lay, count=90)
+
+
+def configure_named(node, name, sets):
+    """The services configuration of node in one commit, the bridge domain of VNI
+    named name. With no sets it has none, and its other addresses."""
+    v = vpls(VNI, irb_vrrp(node.name, sets=sets))
+    v["name"] = name
+    edit_ok(
+        node,
+        "replace",
+        ROOT,
+        keep_bgp(node, services(v, vpls(ROUTED_VNI, irb_routed(node.name)))),
+    )
+
+
+# the bridge domains the SVI goes through
+MOVES = {
+    "one-commit": ("other",),
+    "without-a-set-between": ("other-without-set", "other"),
+    "and-back": ("other", "bd%d" % VNI),
+    "back-from-one-without-a-set": ("other-without-set", "bd%d" % VNI),
+}
+
+
+@pytest.mark.parametrize("family", BOTH)
+@pytest.mark.parametrize("how", list(MOVES))
+def test_devices_go_to_another_bridge_domain(how, family):
+    """The SVI of the master, with the set's devices on it, goes to another bridge
+    domain, whose set has the same addresses with a second MAC, and the kernel
+    refuses to take the address off the old device. At no moment do two devices have
+    it. The kernel lets go: the address moves."""
+    tgen = _tgen()
+    single, double, family = SPLITS["%s-moves" % family]
+    gw1 = tgen.gears["gw1"]
+    begin(tgen, single)
+    restart(
+        tgen,
+        preload=fault_library(gw1.gearlogdir, "no_address_delete", FAULT_C % FAULT),
+    )
+    expect(check_set, tgen, "gw1", single.lay, count=90)
+    new = double.lay.dev[family]
+
+    def vrrpd_is_master():
+        inst = vrrpd_instance(gw1, "ipv6")
+        return None if inst.get("status") == "Master" else inst.get("status")
+
+    def one_has_it():
+        have = [
+            d
+            for d in (VRRP_DEV4, VRRP_DEV6)
+            if set(ADDRS[family]) & set(device_addrs(gw1, d))
+        ]
+        return None if have == [VRRP_DEV6] else "gw1: %s on %s" % (ADDRS[family], have)
+
+    configure(tgen, "gw2", [double.set(PRIORITY["gw2"])])
+    gw1.cmd_raises("touch %s" % FAULT)
+    try:
+        for name in MOVES[how]:
+            bare = name.endswith("without-set")
+            configure_named(gw1, name, [] if bare else [double.set(PRIORITY["gw1"])])
+            if bare:
+                holds(one_has_it, seconds=3)
+                continue
+            expect(vrrpd_is_master, count=60)
+            holds(one_has_it, seconds=12)
+        assert check_gone(gw1, new, ADDRS[family]) is None
+    finally:
+        gw1.cmd_raises("rm -f %s" % FAULT)
+    expect(check_there, gw1, double.lay, family, count=60)
+    expect(check_gone, gw1, VRRP_DEV6, ADDRS[family], count=10)
+    configure(tgen, "gw1", [double.set(PRIORITY["gw1"])])
     expect(check_set, tgen, "gw1", double.lay, count=90)
 
 
