@@ -21,6 +21,7 @@
 
 #include "command.h"
 #include "hash.h"
+#include "json.h"
 #include "mpls.h"
 #include "prefix.h"
 #include "privs.h"
@@ -502,6 +503,82 @@ static void vni_case(void)
 	sender_end();
 }
 
+/* Each path has its place in the shows of an EVPN table, and its label field its name. */
+static void shows_case(void)
+{
+	static const struct {
+		const char *name;
+		bool bare, srv6;
+		struct values values;
+		const char *key, *text;
+	} paths[] = {
+		{ "a path with nothing beside its attributes", .bare = true },
+		{ "a path without a label" },
+		{ "one VNI", .values = { { 100 } }, .key = "vni", .text = "100" },
+		{ "two VNIs", .values = { { 100, 200 } }, .key = "vni", .text = "100/200" },
+		{ "an SRv6 service", .srv6 = true, .values = { { 16 * 100 } }, .key = "label",
+		  .text = "100" },
+	};
+	static const char *const keys[] = { "vni", "label", "notag" };
+	bool ok = true;
+
+	sender_start(AFI_L2VPN, SAFI_EVPN, NULL);
+	for (size_t i = 0; i < array_size(paths); i++) {
+		struct json_object *tags = json_object_new_array();
+		struct json_object *overlays = json_object_new_array();
+		struct bgp_attr_srv6_service service = {};
+		struct route route;
+		struct attr attr;
+		struct bgp_path_info path = {
+			.net = dest,
+			.peer = &from,
+			.type = ZEBRA_ROUTE_BGP,
+			.sub_type = BGP_ROUTE_NORMAL,
+			.extra = paths[i].bare ? NULL : &route.extra,
+		};
+
+		route_start(&route, paths[i].values);
+		bgp_attr_dup_into(&attr, route.attr);
+		if (paths[i].srv6)
+			bgp_attr_set_srv6_l3service(&attr, &service);
+		bgp_path_info_attr_init(&path, &attr);
+
+		route_vty_out_tag(NULL, bgp_dest_get_prefix(dest), &path, 0, SAFI_EVPN, tags);
+		route_vty_out_overlay(NULL, bgp_dest_get_prefix(dest), &path, 0, overlays);
+		if (json_object_array_length(tags) != 1 ||
+		    json_object_array_length(overlays) != 1) {
+			printf("   %s: %zu times in the tags, %zu times in the overlays\n",
+			       paths[i].name, json_object_array_length(tags),
+			       json_object_array_length(overlays));
+			ok = false;
+		}
+		for (size_t k = 0; json_object_array_length(tags) && k < array_size(keys); k++) {
+			struct json_object *shown = NULL;
+			const char *want = paths[i].key && strmatch(paths[i].key, keys[k])
+						   ? paths[i].text
+						   : NULL;
+
+			json_object_object_get_ex(json_object_array_get_idx(tags, 0), keys[k],
+						  &shown);
+			if (want ? shown && strmatch(json_object_get_string(shown), want) : !shown)
+				continue;
+			printf("   %s: %s is %s, %s is due\n", paths[i].name, keys[k],
+			       shown ? json_object_get_string(shown) : "not there",
+			       want ? want : "nothing");
+			ok = false;
+		}
+
+		json_object_put(tags);
+		json_object_put(overlays);
+		if (paths[i].srv6)
+			bgp_attr_set_srv6_l3service(&attr, NULL);
+		bgp_attr_extra_discard(&attr);
+		route_end(&route);
+	}
+	check("EVPN: the tags and the overlays show each path, a label is no VNI", ok);
+	sender_end();
+}
+
 int main(void)
 {
 	qobj_init();
@@ -521,6 +598,7 @@ int main(void)
 	change_follows_case("VPN: a new label is an update of its own", SAFI_MPLS_VPN, false);
 	local_label_case();
 	vni_case();
+	shows_case();
 
 	printf("failures: %d\n", failed);
 	return failed;
