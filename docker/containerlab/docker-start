@@ -40,5 +40,24 @@ chmod 700 /root/.ssh
 /usr/sbin/sshd || log_failure_msg "failed to start sshd"
 
 source /usr/lib/frr/frrcommon.sh
-# exec so that tini signals reach watchfrr directly
-exec /usr/lib/frr/watchfrr $(daemon_list)
+
+# No init script stops FRR in a container. What the daemons leave in the network
+# namespace outlives them when that is the host's, so they end in order: watchfrr
+# first, or it starts them again.
+stop() {
+        kill -TERM "$watchfrr" 2>/dev/null
+}
+
+/usr/lib/frr/watchfrr $(daemon_list) &
+watchfrr=$!
+trap stop TERM INT
+wait "$watchfrr"
+status=$?
+# a signal ends the wait, not watchfrr
+while kill -0 "$watchfrr" 2>/dev/null; do
+        wait "$watchfrr"
+        status=$?
+done
+trap '' TERM INT
+all_stop --reallyall
+exit $status
