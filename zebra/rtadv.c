@@ -32,6 +32,7 @@
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zserv.h"
 
 extern struct zebra_privs_t zserv_privs;
 
@@ -2466,6 +2467,79 @@ static uint8_t rtadv_client_mark(const struct zserv *client)
 	return client->proto == ZEBRA_ROUTE_VRRP ? VRRP_RA_CONFIGURED : BGP_RA_CONFIGURED;
 }
 
+static struct rtadv_asked *rtadv_asked_by(struct zebra_if *zif, uint8_t mark)
+{
+	return mark == VRRP_RA_CONFIGURED ? &zif->rtadv.vrrp_asked : &zif->rtadv.bgp_asked;
+}
+
+/* The client of that mark asks for RAs on ifp no more. */
+static void rtadv_client_stops(struct interface *ifp, uint8_t mark)
+{
+	struct zebra_if *zif = ifp->info;
+
+	if (!CHECK_FLAG(zif->rtadv.ra_configured, mark))
+		return;
+	if (mark == BGP_RA_CONFIGURED)
+		interfaces_configured_for_ra_from_bgp--;
+
+	UNSET_FLAG(zif->rtadv.ra_configured, mark);
+	if (CHECK_FLAG(zif->rtadv.ra_configured, CLIENT_RA_CONFIGURED))
+		return;
+	if (!CHECK_FLAG(zif->rtadv.ra_configured, VTY_RA_INTERVAL_CONFIGURED))
+		zif->rtadv.MaxRtrAdvInterval = RTADV_MAX_RTR_ADV_INTERVAL;
+	if (!CHECK_FLAG(zif->rtadv.ra_configured, VTY_RA_CONFIGURED))
+		ipv6_nd_suppress_ra_set(ifp, RA_SUPPRESS);
+}
+
+/*
+ * End what the sessions first to last of the client asked for, with in_restart
+ * only where no graceful restart of it keeps its state. What a later session
+ * asked for is its own.
+ */
+static void rtadv_sessions_end(struct zserv *client, struct zebra_gr_sessions said, bool in_restart)
+{
+	uint8_t mark = rtadv_client_mark(client);
+	struct interface *ifp;
+	struct vrf *vrf;
+
+	if (client->proto != ZEBRA_ROUTE_BGP && client->proto != ZEBRA_ROUTE_VRRP)
+		return;
+
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
+		if (in_restart && zebra_gr_keeps_vrf_state(client, vrf->vrf_id))
+			continue;
+		FOR_ALL_INTERFACES (vrf, ifp) {
+			const struct rtadv_asked *asked;
+
+			if (!ifp->info)
+				continue;
+			asked = rtadv_asked_by(ifp->info, mark);
+			if (asked->instance == client->instance && asked->session >= said.first &&
+			    asked->session <= said.last)
+				rtadv_client_stops(ifp, mark);
+		}
+	}
+}
+
+static int rtadv_client_close(struct zserv *client)
+{
+	/* zebra ends: rtadv_stop_ra_all() has told the hosts */
+	if (!rtadv_stopping && !zebra_router_in_shutdown())
+		rtadv_sessions_end(client,
+				   zebra_gr_session_ends(client->synchronous, client->session_id,
+							 zserv_client_number(client)),
+				   true);
+	return 0;
+}
+
+void rtadv_client_over(struct zserv *client)
+{
+	if (!rtadv_stopping && !zebra_router_in_shutdown())
+		rtadv_sessions_end(client,
+				   (struct zebra_gr_sessions){ .last = client->stale_up_to },
+				   false);
+}
+
 /*
  * Handle client (BGP, VRRP) message to enable or disable IPv6 RA on an
  * interface. Note that while the client could request RA on an interface on
@@ -2515,28 +2589,18 @@ static void zebra_interface_radv_set(ZAPI_HANDLER_ARGS, int enable)
 			interfaces_configured_for_ra_from_bgp++;
 
 		SET_FLAG(zif->rtadv.ra_configured, mark);
+		*rtadv_asked_by(zif, mark) = (struct rtadv_asked){
+			.session = zserv_client_number(client),
+			.instance = client->instance,
+		};
 		ipv6_nd_suppress_ra_set(ifp, RA_ENABLE);
 		if (ra_interval
 		    && (ra_interval * 1000) < (unsigned int) zif->rtadv.MaxRtrAdvInterval
 		    && !CHECK_FLAG(zif->rtadv.ra_configured,
 				   VTY_RA_INTERVAL_CONFIGURED))
 			zif->rtadv.MaxRtrAdvInterval = ra_interval * 1000;
-	} else {
-		if (!CHECK_FLAG(zif->rtadv.ra_configured, mark))
-			return;
-		if (mark == BGP_RA_CONFIGURED)
-			interfaces_configured_for_ra_from_bgp--;
-
-		UNSET_FLAG(zif->rtadv.ra_configured, mark);
-		if (CHECK_FLAG(zif->rtadv.ra_configured, CLIENT_RA_CONFIGURED))
-			return;
-		if (!CHECK_FLAG(zif->rtadv.ra_configured,
-				VTY_RA_INTERVAL_CONFIGURED))
-			zif->rtadv.MaxRtrAdvInterval =
-				RTADV_MAX_RTR_ADV_INTERVAL;
-		if (!CHECK_FLAG(zif->rtadv.ra_configured, VTY_RA_CONFIGURED))
-			ipv6_nd_suppress_ra_set(ifp, RA_SUPPRESS);
-	}
+	} else
+		rtadv_client_stops(ifp, mark);
 stream_failure:
 	return;
 }
@@ -4241,6 +4305,7 @@ uint32_t rtadv_get_interfaces_configured_from_bgp(void)
 
 void rtadv_init(void)
 {
+	hook_register(zserv_client_close, rtadv_client_close);
 	if (CMSG_SPACE(sizeof(struct in6_pktinfo)) > RTADV_ADATA_SIZE) {
 		zlog_debug("%s: RTADV_ADATA_SIZE chosen will not work on this platform, please use a larger size",
 			   __func__);

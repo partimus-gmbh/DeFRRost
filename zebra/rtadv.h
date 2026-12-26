@@ -294,6 +294,12 @@ struct rtadvconf {
 #define VRRP_RA_CONFIGURED (1 << 3)
 /* a client configured RA */
 #define CLIENT_RA_CONFIGURED (BGP_RA_CONFIGURED | VRRP_RA_CONFIGURED)
+	/* the session that asked last with the bit of its client, and that one's instance */
+	struct rtadv_asked {
+		uint32_t session;
+		uint16_t instance;
+	} bgp_asked, vrrp_asked;
+
 	int NumFastReXmitsRemain; /* Loaded first with number of fast
 				     rexmits to do */
 
@@ -759,6 +765,8 @@ void ipv6_nd_interval_set(struct interface *ifp, uint32_t interval);
 extern void zebra_interface_radv_disable(ZAPI_HANDLER_ARGS);
 extern void zebra_interface_radv_enable(ZAPI_HANDLER_ARGS);
 
+/* A client that zebra kept state for does not come back: its RAs end. */
+extern void rtadv_client_over(struct zserv *client);
 extern uint32_t rtadv_get_interfaces_configured_from_bgp(void);
 extern bool rtadv_compiled_in(void);
 extern void rtadv_init(void);
