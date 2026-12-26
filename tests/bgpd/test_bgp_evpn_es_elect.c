@@ -2770,6 +2770,76 @@ static void work_goes_on(void)
 	settled();
 }
 
+/* The port of a single-active segment goes and comes, long behind the beginning of the segment. */
+static void single_active_waits_anew(uint64_t with)
+{
+	zebra_names_segment(with, false);
+	settled();
+	zebra_names_segment(with, true);
+	settled();
+	told_zebra[0] = '\0';
+}
+
+/* Work for routes that were received holds it back in each wait, and for a minute at most. */
+static bool single_active_opens_behind_the_work(void)
+{
+	struct bgp_evpn_es_evi *es_evi;
+	struct bgp_evpn_es *es;
+	struct listnode *node;
+	bool right;
+
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
+	segment_comes(false);
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	zebra_names_segment(9, true);
+	settled();
+	given("the wait", wait_ends());
+	single_active_waits_anew(10);
+	answer_owed(&owed, AFI_L2VPN, SAFI_EVPN);
+	right = wait_ends() && zebra_heard("");
+	work_goes_on();
+	right &= zebra_heard("");
+	answer_comes(&owed);
+	work_goes_on();
+	right &= zebra_heard("100 open 10, 200 open 10");
+	/* what is received while it is open is no reason to close */
+	answer_owed(&owed, AFI_L2VPN, SAFI_EVPN);
+	bgp_evpn_df_mark_all();
+	settled();
+	right &= zebra_heard("");
+	/* the answer does not come */
+	single_active_waits_anew(11);
+	right &= wait_ends() && zebra_heard("");
+	es = bgp_evpn_es_find(&segment);
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		es_evi->df_wait.since -= EVPN_DF_FIRST_MS;
+	bgp_evpn_df_mark(es);
+	settled();
+	right &= zebra_heard("100 open 11, 200 open 11");
+	answer_comes(&owed);
+	work_goes_on();
+	return right && zebra_heard("");
+}
+
+/* The port of an all-active segment waits for the same, also when no EVI of it waits any more. */
+static bool port_is_free_behind_the_work(void)
+{
+	bool right;
+
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
+	segment_comes(false);
+	given("the wait", wait_ends());
+	first_routes(EVPN_FIRST_ROUTES_NONE);
+	told_port[0] = told_zebra[0] = '\0';
+	first_routes(EVPN_FIRST_ROUTES_IN);
+	answer_owed(&owed, AFI_L2VPN, SAFI_EVPN);
+	right = wait_ends() && port_heard("");
+	answer_comes(&owed);
+	work_goes_on();
+	return right && port_heard("free 7 member") && zebra_heard("");
+}
+
 /* The 3 s are over, and routes that came within them do not count yet. */
 static bool said_behind_the_work(void)
 {
@@ -3950,6 +4020,10 @@ int main(int argc, char **argv)
 		{ "the port of an all-active segment is free behind the wait", port_is_free },
 		{ "a node with the other mode shuts it until it goes", port_is_shut },
 		{ "single-active opens behind a wait each time", single_active_opens },
+		{ "a single-active EVI opens behind the work of what was received, each time",
+		  single_active_opens_behind_the_work },
+		{ "the port of an all-active segment is free behind that work",
+		  port_is_free_behind_the_work },
 		{ "a single-active EVI waits behind the end of the node that forwarded",
 		  single_active_waits_for_who_left },
 		{ "a single-active EVI opens only while a neighbor holds this node",

@@ -111,6 +111,8 @@ for case in [
     "the port of an all-active segment is free behind the wait",
     "a node with the other mode shuts it until it goes",
     "single-active opens behind a wait each time",
+    "a single-active EVI opens behind the work of what was received, each time",
+    "the port of an all-active segment is free behind that work",
     "a single-active EVI waits behind the end of the node that forwarded",
     "a single-active EVI opens only while a neighbor holds this node",
     "a single-active EVI waits for the first routes",

@@ -1332,34 +1332,51 @@ static bool one_beginning(const struct beginning *b)
 }
 
 /*
- * Every order of eight events at the wait of one EVI. It is over exactly when this node
- * stood for the EVI for 3 s and, on a single-active segment, nobody who forwarded left in them.
+ * Every order of eight events at the wait of one EVI behind the beginning of its segment. On
+ * a single-active segment it is over once this node stood for the EVI for 3 s in which nobody
+ * who forwarded left, and what was received counts, or did not for a minute. It is not begun
+ * by work that comes later. On an all-active one it is over at once.
  */
 static bool waits_for_who_left(bool single_active)
 {
-	enum { AT_NOTHING, AT_LEFT, AT_STANDS, AT_STANDS_NOT, AT_SECOND, AT_EVENTS };
+	enum {
+		AT_NOTHING,
+		AT_LEFT,
+		AT_STANDS,
+		AT_STANDS_NOT,
+		AT_SECOND,
+		AT_MINUTE,
+		AT_WORK,
+		AT_EVENTS
+	};
 	const struct evpn_df_timer first = { .wait = EVPN_DF_WAIT_OVER };
-	const struct evpn_df_received received = { .until = UINT64_MAX };
 	bool right = true;
 
-	for (unsigned int order = 0; order < 390625; order++) {
+	for (unsigned int order = 0; order < 5764801; order++) {
+		struct evpn_df_received received = { .until = UINT64_MAX };
 		struct evpn_df_timer wait = {};
 		uint64_t now = 1000, since = 0;
-		bool stands = false;
+		bool stands = false, over = false;
 
 		for (unsigned int i = 0, rest = order; i < 8; i++, rest /= AT_EVENTS) {
 			const unsigned int event = rest % AT_EVENTS;
 			const bool stood = stands;
 
 			stands = event == AT_STANDS || (stands && event != AT_STANDS_NOT);
-			now += event == AT_SECOND ? 1000 : 1;
-			if ((stands && !stood) || event == AT_LEFT)
+			now += event == AT_SECOND   ? 1000
+			       : event == AT_MINUTE ? EVPN_DF_FIRST_MS
+						    : 1;
+			if (event == AT_WORK)
+				received.owed = received.owed ? 0 : now;
+			if ((stands && !stood) || event == AT_LEFT) {
 				since = now;
+				over = false;
+			}
+			over |= now - since >= (received.owed ? EVPN_DF_FIRST_MS : EVPN_DF_WAIT_MS);
 			evpn_df_wait_look(&wait, &first, single_active, stands, event == AT_LEFT,
 					  &received, now);
 			if (single_active)
-				right &= (wait.wait == EVPN_DF_WAIT_OVER) ==
-					 (stands && now - since >= EVPN_DF_WAIT_MS);
+				right &= (wait.wait == EVPN_DF_WAIT_OVER) == (stands && over);
 			else
 				right &= (wait.wait == EVPN_DF_WAIT_OVER) == stands;
 		}
