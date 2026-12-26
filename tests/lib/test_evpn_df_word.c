@@ -1494,7 +1494,8 @@ static unsigned int explore_from(unsigned int kind, unsigned int events)
  */
 static unsigned int explore(unsigned int events)
 {
-	const unsigned int first = fault >= RELEASED_FROM_WAIT	  ? 0
+	const unsigned int first = fault >= OPEN_OUTLIVES	  ? 1
+				   : fault >= RELEASED_FROM_WAIT  ? 0
 				   : fault == RETURNS_BESIDE_PEER ? 3
 				   : fault >= LONE_ONE_RETURNS	  ? 4
 				   : fault >= KEPT_BESIDE_PEER	  ? 2
