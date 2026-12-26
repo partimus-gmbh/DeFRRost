@@ -3552,10 +3552,17 @@ VLAN of the bond is closed on each node but the elected one. It opens by the EVI
 the bond's own bridge has for it. With ``vlan`` sub-interfaces there is none, so every
 VLAN stays closed on all nodes: use one bridge that filters by VLAN.
 
+The mode takes a commit on every node. While two nodes of a segment say different
+modes, the port is closed on both. An open VLAN closes when bgpd ends, also with graceful
+restart, and opens again when the next bgpd has heard its neighbors.
+
+Give the nodes of a segment the same route reflectors, or a session with each other
+beside them. Two nodes that lose sight of each other while each still hears another
+neighbor both open.
+
 **zebra sets the members of the bond of an all-active segment down for as long as this
-lasts.** The host
-then uses its links to the other nodes. If all nodes of the segment are built this
-way, the host has no link left. zebra logs a warning when it begins, with the
+lasts.** The host then uses its links to the other nodes. If all nodes of the segment
+are built this way, the host has no link left. zebra logs a warning when it begins, with the
 port, the device and the bridge, and a line when it is over. ``show interface`` of
 a member says ``link held down`` with the reason.
 
