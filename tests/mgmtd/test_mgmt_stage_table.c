@@ -923,11 +923,20 @@ struct section_case {
 	size_t len; /* 0: up to the NUL */
 	bool ok;
 	const char *says; /* a refusal's reason: the strict check's, or libyang's */
+	const char *not_said;
+	int errors; /* that libyang has from before */
 };
 
 #define NOT_JSON "is not one JSON object"
 #define NOT_YANG "does not parse"
 #define NUL_BYTE "holds a NUL byte"
+
+/* a section with a leaf of an older version, and what mgmtd says of it */
+#define GONE_LEAF(front)                                                                          \
+	"{" front "\"frr-services:services\": {\"domain\": [{\"name\": \"dc\", "                  \
+	"\"evpn\": {\"resolve-gateway-ip\": \"disable\"}}]}}"
+#define GONE_LEAF_SAYS                                                                            \
+	"\nresolve-gateway-ip is gone. Write \"gateway-ip-resolution\": {\"mode\": \"disabled\"} for disable and {\"mode\": \"strict\"} for enable. Without it the mode is extended.\n"
 
 static const struct section_case section_cases[] = {
 	{ "a section of one object parses", "{}", 0, true },
@@ -953,9 +962,14 @@ static const struct section_case section_cases[] = {
 	{ "a section of strict JSON libyang refuses is refused", "{\"no-such-module:x\": 1}\n", 0,
 	  false, NOT_YANG },
 	{ "a section with a leaf that is gone is refused with the leaf to write",
-	  "{\"frr-services:services\": {\"domain\": [{\"name\": \"dc\", \"evpn\": {\"resolve-gateway-ip\": \"disable\"}}]}}\n",
-	  0, false,
-	  "\nresolve-gateway-ip is gone. Write \"gateway-ip-resolution\": {\"mode\": \"disabled\"} for disable and {\"mode\": \"strict\"} for enable. Without it the mode is extended.\n" },
+	  GONE_LEAF("") "\n", 0, false, GONE_LEAF_SAYS },
+	{ "a leaf that is gone is told behind another error of the section",
+	  GONE_LEAF("\"no-such-module:x\": 1, "), 0, false, GONE_LEAF_SAYS },
+	{ "a leaf that is gone is told whatever libyang still has to say", GONE_LEAF(""), 0, false,
+	  GONE_LEAF_SAYS, .errors = 500 },
+	{ "a value with the name of a leaf that is gone is not told",
+	  "{\"no-such-module:x\": \"\\\"resolve-gateway-ip\\\": resolve-gateway-ip\"}", 0, false,
+	  NOT_YANG, .not_said = "is gone" },
 };
 
 static bool run_section(const struct section_case *c, char *why, size_t why_len)
@@ -965,6 +979,12 @@ static bool run_section(const struct section_case *c, char *why, size_t why_len)
 	char errmsg[BUFSIZ] = "";
 	int ret;
 
+	for (int i = 0; i < c->errors; i++) {
+		lyd_parse_data_mem(ly_native_ctx, "{\"no-such-module:x\": 1}", LYD_JSON,
+				   LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0, &tree);
+		lyd_free_all(tree);
+	}
+	tree = (struct lyd_node *)c;
 	ret = mgmt_md_config_parse(c->data, len, "The YANG section", &tree, errmsg, sizeof(errmsg));
 	if (tree) {
 		snprintfrr(why, why_len, "the parse answered %d with data", ret);
@@ -977,6 +997,10 @@ static bool run_section(const struct section_case *c, char *why, size_t why_len)
 	}
 	if (!c->ok && !ret) {
 		snprintfrr(why, why_len, "taken");
+		return false;
+	}
+	if (c->not_said && strstr(errmsg, c->not_said)) {
+		snprintfrr(why, why_len, "refused with \"%s\": %s", c->not_said, errmsg);
 		return false;
 	}
 	if (!c->ok && !strstr(errmsg, c->says)) {

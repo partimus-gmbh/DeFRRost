@@ -74,26 +74,48 @@ static const struct {
 	  "Write \"gateway-ip-resolution\": {\"mode\": \"disabled\"} for disable and {\"mode\": \"strict\"} for enable. Without it the mode is extended." },
 };
 
-/* A line for each node of an older version that errors, the text of libyang, names. */
-static void say_gone_nodes(char *errmsg, size_t errmsg_len, const char *errors)
+/* Whether data, one JSON object, has a member of this name, with a module in front or not */
+static bool section_has_member(const char *data, size_t len, const char *name)
 {
-	size_t len = strlen(errmsg);
-	char quoted[64];
+	const size_t name_len = strlen(name);
+	const char *end = data + len, *at = data, *behind;
 
-	for (size_t i = 0; i < array_size(gone_nodes); i++) {
-		snprintfrr(quoted, sizeof(quoted), "\"%s\"", gone_nodes[i].name);
-		if (strstr(errors, quoted) && len < errmsg_len)
-			len += snprintfrr(errmsg + len, errmsg_len - len, "%s is gone. %s\n",
-					  gone_nodes[i].name, gone_nodes[i].now);
+	while ((at = memmem(at, end - at, name, name_len))) {
+		behind = at + name_len;
+		/* a quote inside of a value has a backslash, a value has no colon behind it */
+		if (behind < end && *behind == '"' && (at[-1] == '"' || at[-1] == ':')) {
+			do
+				behind++;
+			while (behind < end && yang_config_json_ws(*behind));
+			if (behind < end && *behind == ':')
+				return true;
+		}
+		at++;
 	}
+	return false;
+}
+
+/*
+ * A line for each node of an older version that the section has. libyang does not name
+ * all of them: it stops at an error in front of one, and what it says can be cut.
+ */
+static size_t say_gone_nodes(char *buf, size_t size, const char *data, size_t len)
+{
+	size_t at = 0;
+
+	for (size_t i = 0; i < array_size(gone_nodes) && at < size; i++)
+		if (section_has_member(data, len, gone_nodes[i].name))
+			at += snprintfrr(buf + at, size - at, "%s is gone. %s\n",
+					 gone_nodes[i].name, gone_nodes[i].now);
+	return MIN(at, size);
 }
 
 int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct lyd_node **tree,
 			 char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *node;
-	const char *errors;
 	char buf[BUFSIZ];
+	size_t at;
 
 	*tree = NULL;
 	/* a NUL byte would end the data early, the rest unseen */
@@ -115,9 +137,11 @@ int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct 
 		return 0;
 	if (lyd_parse_data_mem(ly_native_ctx, data, LYD_JSON,
 			       LYD_PARSE_ONLY | LYD_PARSE_STRICT | LYD_PARSE_NO_STATE, 0, tree)) {
-		errors = yang_print_errors(ly_native_ctx, buf, sizeof(buf));
-		snprintfrr(errmsg, errmsg_len, "%s does not parse:\n%s", what, errors);
-		say_gone_nodes(errmsg, errmsg_len, errors);
+		at = snprintfrr(errmsg, errmsg_len, "%s does not parse:\n", what);
+		at = MIN(at, errmsg_len);
+		at += say_gone_nodes(errmsg + at, errmsg_len - at, data, len);
+		snprintfrr(errmsg + at, errmsg_len - at, "%s",
+			   yang_print_errors(ly_native_ctx, buf, sizeof(buf)));
 		lyd_free_all(*tree);
 		*tree = NULL;
 		return -1;

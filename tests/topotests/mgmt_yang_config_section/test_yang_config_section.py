@@ -630,7 +630,7 @@ def test_section_with_a_leaf_that_is_gone(tgen, value):
     refused_section(tgen, section, "% " + GONE_LEAF)
     records = log_records(r1, "mgmtd", offset, ["Configuration load: ", "gateway-ip"])
     assert len(records) == 4, records
-    for libyangs, ours in (records[:2], records[2:]):
+    for ours, libyangs in (records[:2], records[2:]):
         assert 'Node "resolve-gateway-ip" not found' in libyangs, records
         assert ours.endswith("Configuration load: " + GONE_LEAF), records
 

@@ -55,6 +55,9 @@ CHECKS = [
     "a section with a trailing comma is refused before libyang",
     "a section of strict JSON libyang refuses is refused",
     "a section with a leaf that is gone is refused with the leaf to write",
+    "a leaf that is gone is told behind another error of the section",
+    "a leaf that is gone is told whatever libyang still has to say",
+    "a value with the name of a leaf that is gone is not told",
     "a section nested as deep as the bound passes the strict check",
     "a section nested one deeper than the bound is refused before libyang",
 ]
