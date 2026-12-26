@@ -389,6 +389,34 @@ struct zevpn_dp_write {
 	struct zebra_tc_own own;
 	/* VLANS: a darr by enum zebra_tc_vlan_place, only in a plan. Else NULL */
 	struct zebra_tc_vlans_write *vlans;
+	/*
+	 * The wish for it is not new: somebody took back what was there or was
+	 * put, or the kernel refused it. Only these count as tries and are held.
+	 */
+	bool again;
+};
+
+/* A filter of a device as a decision left it. */
+struct zevpn_dp_row {
+	ifindex_t ifindex;
+	/* the record of the device: another one is another device */
+	int64_t record;
+	struct zebra_tc_own own;
+	/* wanted, and it was there or was put. Else nobody wants it, and it had to stay */
+	bool wanted;
+};
+
+/*
+ * A port keeps something closed for the filters of its peers, or did for as long as
+ * it may. It goes on while nobody can say what the port has, or in which bridge it is.
+ */
+struct zevpn_dp_wait {
+	ifindex_t ifindex;
+	int64_t record;
+	int64_t since;
+	/* the port was closed, and the peer it is told with (closed_without) */
+	bool closed;
+	struct ipaddr peer;
 };
 
 /* What is written behind a pass. */
@@ -397,6 +425,10 @@ struct zevpn_dp_plan {
 	struct zevpn_dp_write *writes;
 	/* a darr by ifindex: the devices that need a write, those under a hold too */
 	ifindex_t *needing;
+	/* a darr: what the next decision tells a new wish by */
+	struct zevpn_dp_row *rows;
+	/* a darr */
+	struct zevpn_dp_wait *waits;
 	/* the first of the holds that keep a write back ends, 0: none does */
 	int64_t held_until;
 };
@@ -433,15 +465,17 @@ struct zevpn_dp_stand {
 /*
  * A plan on its way out, in its order. Its accepts go in parts, each behind the
  * answer to the one before it, and what comes behind them in the plan waits. A
- * write that opens is not sent any more when what it was decided from changed.
+ * write that opens is not sent any more when what it was decided from changed. It
+ * was no try then: only the answer to a write counts one.
  */
 struct zevpn_dp_sending {
 	struct zevpn_dp_plan plan;
 	/* a darr as plan.writes */
 	struct zevpn_dp_stand *stands;
 	unsigned int at;
-	/* of the accepts at `at': a part is out, and the first error */
+	/* of the accepts at `at': a part is out, one was sent, and the first error */
 	bool out;
+	bool sent;
 	int error;
 };
 
@@ -462,6 +496,8 @@ struct zevpn_dp_send_next {
 	struct zevpn_dp_write write;
 	struct zebra_tc_vlans_write part[ZEBRA_TC_VLANS_PLACES];
 	int error;
+	/* DONE: nothing of it was sent, what it was decided from has changed */
+	bool withdrawn;
 };
 
 /* The sending is empty, or its plan is done. It takes *plan over. */
@@ -482,13 +518,13 @@ struct zevpn_dp_loop_dev {
 	int64_t look_hold;
 	int64_t look_due;
 	int64_t failed_since;
-	/* the passes that tried a write in a row, and when the last one did */
+	/* the plans that wrote something again, and when the last one did */
 	unsigned int tries;
 	int64_t last_try;
 	/* the hold behind the last try, and its end */
 	int64_t hold;
 	int64_t held_until;
-	/* the last pass in which it needed a write, or could not be read */
+	/* the last pass in which it needed a write again, or could not be read */
 	int64_t needed;
 	struct zevpn_dp_tried_for tried_for;
 };
@@ -532,6 +568,11 @@ struct zevpn_dp_loop {
 	/* darrs, by ifindex, and in no order */
 	struct zevpn_dp_loop_dev *devs;
 	struct zevpn_dp_sent *sent;
+	/* darrs, of the last plan */
+	struct zevpn_dp_row *rows;
+	struct zevpn_dp_wait *waits;
+	/* the device whose try the last write of the plan was, IFINDEX_INTERNAL: none yet */
+	ifindex_t counted;
 };
 
 /* a pass is sent this long after the last one ended at the latest */
@@ -540,11 +581,20 @@ struct zevpn_dp_loop {
 #define ZEVPN_DP_GAP 100000
 /* a pass waits as long as the one before took with its writes, up to here */
 #define ZEVPN_DP_PAUSE_MAX 250000
-/* the tries of a device before its writes are held, and the longest hold */
+/*
+ * The tries of a device before its writes are held, and the longest hold. What a
+ * change of the wish needs is no try and never held.
+ */
 #define ZEVPN_DP_FREE_TRIES 4
 #define ZEVPN_DP_HOLD_MAX   10000000
-/* the longest hold of a marker that has no clear, and of what closes a VLAN that is open */
+/*
+ * The longest hold of what keeps frames out: every put, a marker that has no
+ * clear, and what closes a VLAN that is open. And the longest time a port waits
+ * for the filters of its peers before it opens without them
+ */
 #define ZEVPN_DP_HOLD_SHORT 1000000
+/* a port that was closed and waits so long for the filters of a peer is told in the log */
+#define ZEVPN_DP_WAIT_TOLD 10000000
 /* without a write for so long a device is tried freely again */
 #define ZEVPN_DP_HOLD_FORGET 60000000
 /* what the start waits for has to hold for so long, and how long it waits */
@@ -602,8 +652,12 @@ struct zevpn_dp_loop_event {
 	ifindex_t ifindex;
 	/* LOOKED, WRITTEN: 0 or an errno */
 	int error;
-	/* WRITTEN: one of the plan */
+	/*
+	 * WRITTEN: one of the plan. withdrawn: nobody was asked, so it was no try. One
+	 * that could not be queued is one, or it would be tried without a pause
+	 */
 	const struct zevpn_dp_write *write;
+	bool withdrawn;
 	/* DECIDED: with the facts and the pass it was made from */
 	const struct zevpn_dp_plan *plan;
 	const struct zevpn_dp_facts *facts;
@@ -772,6 +826,17 @@ struct zevpn_dp_verdict {
 	unsigned int reason_count;
 	struct zevpn_dp_reason reasons[ZEVPN_DP_REASON_MAX];
 	struct zevpn_dp_uncovered uncovered;
+	/*
+	 * The port lets broadcast of the overlay out, and not all filters for what
+	 * this peer sends are there: a host gets that back. IPADDR_NONE: no such peer
+	 */
+	struct ipaddr open_without;
+	/*
+	 * The port was closed and stays so for the filters of this peer, since then. 0:
+	 * it does not. IPADDR_NONE: for those of more peers than can be filtered
+	 */
+	struct ipaddr closed_without;
+	int64_t closed_since;
 	/* the pass it stands on */
 	int64_t seen_from;
 	int64_t seen_to;
@@ -806,6 +871,12 @@ extern void zevpn_dp_lasting_over(struct zevpn_dp_lasting *lasting);
  */
 extern bool zevpn_dp_lasting_step(struct zevpn_dp_lasting *lasting,
 				  const struct zevpn_dp_verdict *verdict, bool start_over);
+
+/*
+ * The verdict of a pass that has ended. true: the port stays closed for the filters
+ * of a peer for ZEVPN_DP_WAIT_TOLD, and no line has said so yet. *told: one has.
+ */
+extern bool zevpn_dp_waited_step(bool *told, const struct zevpn_dp_verdict *verdict, int64_t now);
 
 /* The operator is told once when it begins, and once when it is over. */
 enum zevpn_dp_warning {

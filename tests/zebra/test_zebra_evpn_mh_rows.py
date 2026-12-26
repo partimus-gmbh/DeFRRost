@@ -37,6 +37,8 @@ CASES = [
     "fault: a filter of somebody else is not told",
     "fault: a hook that cannot be read is written",
     "fault: what this run has written waits for the start",
+    "fault: the filters for a peer are on their way, and nobody waits",
+    "fault: a closed port opens for a peer that nothing will filter",
 ]
 
 for case in CASES:

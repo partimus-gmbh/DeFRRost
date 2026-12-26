@@ -84,6 +84,8 @@ for case in [
     "verdict: one line for a state that lasts",
     "verdict: one line for each reason, also when they take turns",
     "verdict: the peer whose filter is missing",
+    "verdict: the peer a port is open without",
+    "loop: a port that was closed waits for the filters of its peers",
     "verdict: no pass and no read of the qdiscs",
     "verdict: a device that cannot be read",
     "verdict: filters nobody wants",
@@ -146,5 +148,6 @@ for case in [
     "fault: a change and back is none",
     "fault: a marker on the access port is not told",
     "fault: filters of others are not told",
+    "fault: each pass begins a wait anew",
 ]:
     TestZebraEvpnMhDp.okfail(case)

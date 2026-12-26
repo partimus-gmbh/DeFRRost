@@ -77,6 +77,9 @@ extern const struct zevpn_dp_es *zebra_evpn_mh_dp_es_of(const struct zevpn_dp_fa
 /* A line in the log: the filters of the segment are not in force, and the first reason. */
 extern void zebra_evpn_mh_dp_es_log(const struct zebra_evpn_es *es,
 				    const struct zevpn_dp_verdict *verdict);
+/* The same for a port that was closed and stays so for the filters of a peer. */
+extern void zebra_evpn_mh_dp_es_closed(const struct zebra_evpn_es *es,
+				       const struct zevpn_dp_verdict *verdict);
 /* The same for a way past the filters that begins, or that is over: what to do about it. */
 extern void zebra_evpn_mh_dp_es_warn(const struct zebra_evpn_es *es,
 				     const struct zevpn_dp_uncovered *uncovered);

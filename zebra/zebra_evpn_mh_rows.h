@@ -50,7 +50,10 @@ struct zevpn_rows_seen {
 
 /* A VTEP whose frames are told apart: a peer, or one an index is left of. */
 struct zevpn_rows_vtep {
-	/* a node of the segment: the overlay's broadcast it sent is not for the port */
+	/*
+	 * A node of the segment: the overlay's broadcast it sent is not for the port.
+	 * One without an index stands for all when there are too many to filter
+	 */
 	bool peer;
 	/* 0: it has none */
 	uint8_t index;
@@ -82,6 +85,15 @@ enum zevpn_rows_doubt {
 	ZEVPN_ROWS_DOUBT_FAILED,
 };
 
+enum zevpn_rows_peers {
+	/* a port that shows a row of a closed one: until they are there */
+	ZEVPN_ROWS_PEERS_CLOSED,
+	/* every port */
+	ZEVPN_ROWS_PEERS_EVERY,
+	/* none. Only asked, never done: what waits for them is the difference */
+	ZEVPN_ROWS_PEERS_NONE,
+};
+
 struct zevpn_rows_facts {
 	struct zevpn_rows_seen seen[ZEBRA_TC_VLANS_PLACES];
 	/* the jump was seen right. jump_other: with another content */
@@ -105,6 +117,11 @@ struct zevpn_rows_facts {
 	bool closed;
 	/* all-active: the answer for the segment as a whole is "forwarder" */
 	bool forwards;
+	/*
+	 * All-active: what opens behind the filters for what a peer sent. Nobody can
+	 * tell here whether they will ever be there.
+	 */
+	enum zevpn_rows_peers peers_hold;
 	/*
 	 * The VLANs whose EVI has the answer "forwarder", and those with an EVI.
 	 * All-active: none, if each EVI has the answer of the segment.
@@ -154,11 +171,14 @@ struct zevpn_rows_plan {
  *
  * Two deletes are outside of this. That of a row whose content somebody else has
  * changed: it goes at once, whatever the row did. And those of an all-active port
- * with one answer for all that shows no row of a closed one.
+ * with one answer for all that shows no row of a closed one, and that does not wait
+ * for the filters for a peer.
  *
- * What a peer sent holds back nothing at an all-active port, but where a row of a
- * closed one is shown: the filters for a peer can be missing for good, and no
- * other node lets the VLAN's broadcast in. Its echo is the smaller harm.
+ * What a peer sent holds back an all-active port that shows a row of a closed one,
+ * and any other as long as the caller says so (peers_hold). The filters for it can
+ * be missing for good. Then no other node lets the VLAN's broadcast in, and its echo
+ * is the smaller harm. But a port that was closed can be a loop: it waits also for a
+ * peer that nothing can filter.
  */
 extern void zevpn_rows_decide(struct zevpn_rows_plan *plan, const struct zevpn_rows_facts *facts);
 

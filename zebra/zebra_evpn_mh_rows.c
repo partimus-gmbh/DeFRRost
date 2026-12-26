@@ -137,8 +137,10 @@ static void wish_all_active(struct wish *wish, const struct zevpn_rows_facts *fa
 	struct zevpn_rows *chain = &wish->want[ZEBRA_TC_VLANS_CHAIN];
 	/* without an EVI the answer of the segment is that of each VLAN */
 	bool whole = zebra_tc_vlans_none(&facts->evis);
-	/* else what keeps their filters out for good would keep a VLAN dark for good */
-	bool peers_hold = closed_before(facts, false);
+	/* a port that was closed can be a loop until they are there */
+	bool peers_hold = facts->peers_hold == ZEVPN_ROWS_PEERS_EVERY ||
+			  (facts->peers_hold == ZEVPN_ROWS_PEERS_CLOSED &&
+			   closed_before(facts, false));
 	struct zebra_tc_vlans open;
 
 	for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++) {
@@ -293,6 +295,7 @@ static bool opens(struct zebra_tc_vlans *vlans, const struct wish *wish,
 		  const struct standing *before, const struct standing *after)
 {
 	const struct zevpn_rows_facts *facts = before->facts;
+	bool was_closed = closed_before(facts, false);
 	uint64_t any = 0;
 
 	for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++) {
@@ -316,11 +319,16 @@ static bool opens(struct zebra_tc_vlans *vlans, const struct wish *wish,
 				      walk_out(after, dev, NULL, i), shut);
 			for (unsigned int v = 0; v < facts->vtep_count; v++) {
 				const struct zevpn_rows_vtep *vtep = &facts->vteps[v];
-				bool filtered = vtep->peer && (vtep->index || vtep->waits);
+				/* for one that nothing can filter only a port waits that was closed */
+				bool filtered = vtep->peer &&
+						(vtep->index || vtep->waits || was_closed);
+				struct fate then = walk_out(after, dev, vtep, i);
 
-				bad |= opened(walk_out(before, dev, vtep, i),
-					      walk_out(after, dev, vtep, i),
+				bad |= opened(walk_out(before, dev, vtep, i), then,
 					      filtered ? shut | wish->from_peers.w[i] : shut);
+				/* what passes already does so until they are here, no longer */
+				if (filtered && facts->peers_hold == ZEVPN_ROWS_PEERS_EVERY)
+					bad |= wish->from_peers.w[i] & ~then.stopped;
 			}
 		}
 		vlans->w[i] = bad;
@@ -403,8 +411,10 @@ static bool split_before(const struct zevpn_rows_facts *facts)
 /* No VLAN is told apart, and none was. Its rows come and go as they are wished. */
 static bool as_ever(const struct zevpn_rows_facts *facts)
 {
-	return !facts->closed && zebra_tc_vlans_none(&facts->evis) &&
-	       !closed_before(facts, false) && !split_before(facts);
+	return !facts->closed &&
+	       !(facts->forwards && facts->peers_hold == ZEVPN_ROWS_PEERS_EVERY) &&
+	       zebra_tc_vlans_none(&facts->evis) && !closed_before(facts, false) &&
+	       !split_before(facts);
 }
 
 /* What closes: it always goes. What opens goes if plan_openings() leaves it. */

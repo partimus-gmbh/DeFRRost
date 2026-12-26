@@ -3450,9 +3450,24 @@ To have the broadcast filtered, and the link up:
 
 zebra reads the filters of the devices back: at each change it hears of, after
 its own writes, and 30 seconds after the last time. What it finds missing or
-changed it repairs. After more than four tries in a row a device is written at
-most every 10 seconds. ``show evpn es`` has the state of a segment and ``show evpn
-es-filter`` what was seen.
+changed it repairs. What a change of the segment needs is written at once. What
+somebody else undoes again and again, or the kernel refuses, is tried again after
+more than four times in a row: a filter that is missing each second, one that has to
+go every 10 seconds at most.
+
+A port that becomes the DF opens behind the filters for the other nodes. It waits a
+second for them at most, whatever keeps them away: no other node forwards the
+overlay's broadcast now. Open without them it sends the segment's own broadcast back
+to it, and ``show evpn es`` names the node.
+
+One port waits for them without an end: that of a segment that changes from
+single-active to all-active, as long as it has the filters of a closed port. It can
+be a loop, which is worse. zebra goes on trying to put them, ``show evpn es`` has the
+node, the reason and the time, and the log has a line after 10 seconds. There are
+filters for 10 other nodes in a segment, and for 127 on all segments of a node. With
+more such a port stays closed until some of them leave.
+
+``show evpn es`` has the state of a segment and ``show evpn es-filter`` what was seen.
 
 What zebra keeps for itself
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -4116,6 +4131,11 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
      traffic of the overlay.
    - ``splitHorizonVteps``: the other nodes of the segment, and the ``index``
      each has in the mark, null for none.
+   - ``openWithoutFiltersFor``: there only when the port lets broadcast of the
+     overlay out and a filter for what this node sends is missing.
+   - ``closedWithoutFiltersFor``, ``closedSince``: there only when a port that was
+     closed stays so until the filters for this node are there. Null for the node when
+     the segment has more nodes than can be filtered.
    - ``devices``: the devices the state is about, with ``ifindex`` and the
      ``incarnation`` of ``show evpn device``.
 
