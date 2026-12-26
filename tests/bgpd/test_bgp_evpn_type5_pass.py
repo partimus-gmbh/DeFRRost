@@ -130,6 +130,8 @@ CHECKS += [
     "another PE's path defers the route: none is live once the path goes",
     "another PE's path defers the route: the end of it",
 ]
+CHECKS += ["%s: a host moves behind a leak" % mode for mode in MODES]
+CHECKS += ["gateway IP: a route becomes static behind a leak"]
 CHECKS += [
     "%s: the tenant ends in one commit with every kind of route" % mode
     for mode in MODES

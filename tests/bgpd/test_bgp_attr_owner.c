@@ -317,6 +317,35 @@ static void upa_announce_case(void)
 	route_map_delete(map);
 }
 
+/*
+ * The flags of a MAC/IP route are a part of the attribute of their own: the copy in a
+ * tenant has them and not the communities that said them.
+ */
+static void evpn_flags_case(void)
+{
+	static const uint8_t flags[] = { 0, ATTR_EVPN_FLAG_STICKY, ATTR_EVPN_FLAG_DEFAULT_GW,
+					 ATTR_EVPN_FLAG_IMMUTABLE };
+	struct attr attrs[array_size(flags)] = {}, *stored[array_size(flags)];
+
+	for (size_t i = 0; i < array_size(flags); i++) {
+		attrs[i].origin = BGP_ORIGIN_IGP;
+		bgp_attr_set(&attrs[i], BGP_ATTR_ORIGIN);
+		if (flags[i])
+			bgp_attr_set_evpn_flags(&attrs[i], flags[i]);
+		stored[i] = bgp_attr_intern(&attrs[i]);
+	}
+	for (size_t i = 0; i < array_size(flags); i++) {
+		due("the flags of the stored attribute", bgp_attr_get_evpn_flags(stored[i]),
+		    flags[i]);
+		for (size_t k = 0; k < i; k++)
+			due("two that differ in the flags alone are one", stored[i] == stored[k],
+			    false);
+	}
+	for (size_t i = 0; i < array_size(flags); i++)
+		bgp_attr_unintern(&stored[i]);
+	check("two attributes with other EVPN flags are not the same one");
+}
+
 int main(void)
 {
 	as_t asn = 65000;
@@ -337,6 +366,7 @@ int main(void)
 	exclude_undefined_list_case();
 	suppress_map_case();
 	upa_announce_case();
+	evpn_flags_case();
 
 	printf("failures: %d\n", failed);
 	return failed;
