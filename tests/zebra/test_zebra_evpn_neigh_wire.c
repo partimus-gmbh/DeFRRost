@@ -2110,6 +2110,132 @@ static void peer_and_place(void)
 	check("it is silent again", "local a by the peer not active");
 }
 
+/* The node of the segment says, or takes back, that it has the MAC, or an address with it */
+static void segment_peer(const struct ipaddr *addr, const struct ethaddr *mac, uint8_t flags,
+			 uint32_t seq)
+{
+	struct ipaddr peer = vtep(7), none = {};
+
+	SET_FLAG(flags, ZEBRA_MACIP_TYPE_SYNC_PATH);
+	zebra_evpn_rem_macip_add(evpn->vni, mac, addr ? IPADDRSZ(addr) : 0, addr, flags, 0, seq,
+				 &none, &own, &peer, 1);
+}
+
+static void segment_peer_ends(const struct ipaddr *addr, const struct ethaddr *mac)
+{
+	struct ipaddr none = {};
+
+	zebra_evpn_rem_macip_del(evpn->vni, mac, addr ? IPADDRSZ(addr) : 0, addr, &none, 1);
+}
+
+/* It says a host with this address, and is believed for no time when it has ended */
+static void segment_peer_has(uint8_t last, const struct ethaddr *mac)
+{
+	const struct ipaddr addr = host(last);
+
+	struct zebra_if *zif = bond->info;
+
+	SET_FLAG(zif->es_info.es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	/* the segment's port is in the VLAN of the VNI */
+	if (!zebra_evpn_es_evi_find(zif->es_info.es, evpn)) {
+		zebra_evpn_acc_bd_follow(evpn, br, 10);
+		zebra_evpn_vl_mbr_ref(10, zif);
+	}
+	zmh_info->neigh_hold_time = 0;
+	zmh_info->mac_hold_time = 0;
+	segment_peer(NULL, mac, 0, ++sequence);
+	segment_peer(&addr, mac, 0, sequence);
+	settle();
+}
+
+/* An entry is there for those who want the address, and goes with the last of them */
+static void last_word_ends(void)
+{
+	const struct ipaddr addr = host(4);
+
+	segment_peer_has(4, &mac_a);
+	host_is("an address by the peer's word alone", 4, "local a by the peer not active");
+	segment_peer_ends(&addr, &mac_a);
+	segment_peer_ends(NULL, &mac_a);
+	pause_over();
+	host_is("the peer's word has ended, and the time for it", 4, "none");
+}
+
+/* A peer of a segment speaks for the hosts there. One that is somewhere else has to be heard */
+static void leaves_the_segment(void)
+{
+	segment_peer_has(4, &mac_a);
+	segment_peer_has(5, &mac_a);
+	told_is("two addresses of a MAC by the peer's word", 4, true);
+	told_is("the second one", 5, true);
+	mac_learned(plain_port(), &mac_a);
+	settle();
+	told_is("the MAC is at another port, nobody was heard there", 4, false);
+	told_is("nor the second one", 5, false);
+	mac_learned(bond, &mac_a);
+	settle();
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	told_is("it is heard", 4, true);
+}
+
+/* The same the other way round: the peer's word is read when the MAC has left */
+static void word_behind_the_move(void)
+{
+	const struct ipaddr addr = host(4);
+
+	segment_peer_has(5, &mac_b);
+	mac_learned(plain_port(), &mac_a);
+	settle();
+	segment_peer(&addr, &mac_a, 0, 0);
+	settle();
+	told_is("a peer says an address of a MAC that is at another port", 4, false);
+}
+
+/* The time that an active peer is believed for is that of one host */
+static void believed_for_another_mac(void)
+{
+	const struct ipaddr addr = host(4);
+
+	segment_peer_has(4, &mac_a);
+	zmh_info->neigh_hold_time = 1000;
+	segment_peer(NULL, &mac_b, ZEBRA_MACIP_TYPE_PROXY_ADVERT, ++sequence);
+	segment_peer(&addr, &mac_b, ZEBRA_MACIP_TYPE_PROXY_ADVERT, sequence);
+	settle();
+	host_is("the peer says another MAC, for somebody else", 4,
+		"local b by the peer not active");
+	told_is("nobody is active with it", 4, false);
+}
+
+/* A host is heard where its port is up */
+static void port_goes_and_comes(void)
+{
+	struct zebra_if *zif = bond->info;
+
+	segment_peer_has(4, &mac_a);
+	mac_learned(bond, &mac_a);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	settle();
+	host_is("a host that both nodes hear", 4, "local a by the peer");
+	UNSET_FLAG(bond->flags, IFF_RUNNING | IFF_LOWER_UP);
+	zebra_evpn_es_if_oper_state_change(zif, false);
+	settle();
+	host_is("the port goes", 4, "local a by the peer not active");
+	told_is("for the peer, the port has gone", 4, true);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_PROBE);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	settle();
+	host_is("it answers by the network", 4, "local a by the peer not active");
+	SET_FLAG(bond->flags, IFF_RUNNING | IFF_LOWER_UP);
+	zebra_evpn_es_if_oper_state_change(zif, true);
+	settle();
+	host_is("the port is back, nobody was heard", 4, "local a by the peer not active");
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_PROBE);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	settle();
+	host_is("it answers at the port", 4, "local a by the peer");
+}
+
 /*
  * The kernel drops the rows of a device that goes down or gets another MAC,
  * the permanent ones too. Of those the one that zebra has for the next hops of
@@ -3774,6 +3900,11 @@ int main(int argc, char **argv)
 		alone(segment_comes_and_goes);
 		alone(moves_to_the_segment);
 		alone(peer_and_place);
+		alone(last_word_ends);
+		alone(leaves_the_segment);
+		alone(word_behind_the_move);
+		alone(believed_for_another_mac);
+		alone(port_goes_and_comes);
 		alone(permanent_row_goes);
 		alone(more_than_are_out);
 		orders("HCTO", 0);
