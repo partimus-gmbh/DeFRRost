@@ -15,12 +15,15 @@
 #include <sys/wait.h>
 
 #include "lib/frrevent.h"
+#include "lib/if.h"
 #include "lib/privs.h"
 #include "lib/srcdest_table.h"
 #include "lib/stream.h"
 #include "lib/workqueue.h"
 
+#include "zebra/interface.h"
 #include "zebra/rib.h"
+#include "zebra/rtadv.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_domain.h"
@@ -2094,12 +2097,96 @@ static void restart_given_up(void)
 	zevpn_domain_select(NULL);
 }
 
+/* The interface of the VRF. The operator advertises on it: so nothing has to be sent here. */
+static struct interface *advert_if(vrf_id_t vrf_id)
+{
+	const char *name = vrf_id == VRF_DEFAULT ? "advert-main" : "advert-red";
+	struct vrf *vrf = vrf_lookup_by_id(vrf_id);
+	struct interface *ifp = if_lookup_by_name_vrf(name, vrf);
+	struct zebra_if *zif;
+
+	if (ifp)
+		return ifp;
+	ifp = if_get_by_name(name, vrf_id, vrf->name);
+	if_set_index(ifp, 700 + vrf_id);
+	zif = ifp->info ? ifp->info : calloc(1, sizeof(*zif));
+	ifp->info = zif;
+	zif->ifp = ifp;
+	zif->rtadv.AdvSendAdvertisements = 1;
+	SET_FLAG(zif->rtadv.ra_configured, VTY_RA_CONFIGURED);
+	return ifp;
+}
+
+static void asks_for_adverts(struct zserv *client, vrf_id_t vrf_id)
+{
+	struct stream *s = stream_new(64);
+
+	stream_putl(s, advert_if(vrf_id)->ifindex);
+	stream_putl(s, 10); /* the interval */
+	zebra_interface_radv_enable(client, NULL, s, vrf_lookup_by_id(vrf_id)->info);
+	stream_free(s);
+}
+
+/* who has them on in the VRF: BGP_RA_CONFIGURED and VRRP_RA_CONFIGURED */
+static uint8_t adverts(vrf_id_t vrf_id)
+{
+	const struct zebra_if *zif = advert_if(vrf_id)->info;
+
+	return zif->rtadv.ra_configured & CLIENT_RA_CONFIGURED;
+}
+
+/*
+ * The router advertisements that bgpd and vrrpd ask for end with the session that
+ * asked, or with the restart that keeps what it said.
+ */
+static void router_advertisements(void)
+{
+	struct zserv *client, *next, *vrrpd;
+
+	client = plain_session(ZEBRA_ROUTE_BGP, 0);
+	gr_capable_in(client, RED_ID);
+	asks_for_adverts(client, VRF_DEFAULT);
+	asks_for_adverts(client, RED_ID);
+	session_closes(client);
+	check("the router advertisements a session asked for end with it", !adverts(VRF_DEFAULT));
+	check("those in the VRF of its graceful restart go on", adverts(RED_ID));
+	queue_is_emptied();
+	stale_time_over(client);
+	check("they end with the stale time", !adverts(RED_ID));
+	check("none is counted any more", !rtadv_get_interfaces_configured_from_bgp());
+
+	client = plain_session(ZEBRA_ROUTE_BGP, 0);
+	asks_for_adverts(client, VRF_DEFAULT);
+	asks_for_adverts(client, RED_ID);
+	next = plain_session(ZEBRA_ROUTE_BGP, 0);
+	asks_for_adverts(next, VRF_DEFAULT);
+	session_closes(client);
+	check("what the next session asked for already goes on behind the end of the old one",
+	      adverts(VRF_DEFAULT) && !adverts(RED_ID));
+
+	vrrpd = plain_session(ZEBRA_ROUTE_VRRP, 0);
+	asks_for_adverts(vrrpd, VRF_DEFAULT);
+	client = plain_session(ZEBRA_ROUTE_BGP, 3);
+	asks_for_adverts(client, RED_ID);
+	session_closes(next);
+	check("vrrpd's go on without bgpd", adverts(VRF_DEFAULT) == VRRP_RA_CONFIGURED);
+	check("those of another instance of bgpd too", adverts(RED_ID) == BGP_RA_CONFIGURED);
+	session_closes(vrrpd);
+	check("vrrpd's end with it", !adverts(VRF_DEFAULT));
+	session_closes(client);
+	check("nothing is left behind the last of them", !adverts(RED_ID));
+}
+
 /* a session says two of each kind, an old one too as long as zebra hears it */
 static void heard_ones_say(struct zserv *const *lives, unsigned int n)
 {
-	for (unsigned int i = 0; i < n; i++)
-		if (lives[i] && zserv_client_is_newest(lives[i]))
-			says_kinds(lives[i], 2);
+	for (unsigned int i = 0; i < n; i++) {
+		if (!lives[i] || !zserv_client_is_newest(lives[i]))
+			continue;
+		says_kinds(lives[i], 2);
+		asks_for_adverts(lives[i], VRF_DEFAULT);
+		asks_for_adverts(lives[i], RED_ID);
+	}
 }
 
 #define NLIVES 3
@@ -2143,6 +2230,11 @@ static bool nothing_is_left(unsigned int restarts, const unsigned int *steps)
 		for (unsigned int step = 0; step < 2 * NLIVES; step++)
 			printf(" %u", steps[step]);
 		printf(": %s\n", kind_names[kind]);
+		ok = false;
+	}
+	if (adverts(VRF_DEFAULT) || adverts(RED_ID)) {
+		printf("  restarts in %x, first step %u: router advertisements\n", restarts,
+		       steps[1]);
 		ok = false;
 	}
 	nsessions = first;
@@ -2284,6 +2376,7 @@ static void routes_by_their_vrf(void)
 	only_unicast_is_kept();
 	old_session_closes_last();
 	restart_in_one_vrf();
+	in_a_process(router_advertisements);
 	in_a_process(older_session_ends_with_its_records);
 	in_a_process(every_kind);
 	in_a_process(what_waits_when_the_session_ends);
@@ -2483,6 +2576,7 @@ int main(int argc, char **argv)
 	zebra_rib_init();
 	zebra_vxlan_init();
 	zebra_evpn_init();
+	rtadv_init();
 	default_vrf();
 
 	every_order();
