@@ -57,7 +57,8 @@ RESERVED, GRE, VXLAN, MPLS = 0, 2, 8, 10
 ROUTE_MAPS = policy_model.ROUTE_MAP
 IMPORT_MAP = "address-family/l2vpn-evpn/import-route-map"
 
-numbers = itertools.count(1)
+# what new_hosts() and new_prefixes() gave out, for each test file: its topology is new
+given = {}
 
 
 def soon(fn, *args, **kwargs):
@@ -144,9 +145,17 @@ def prefix_route(
     return built(5, L3VNI, value, communities((L3VNI,), encaps, rmac))
 
 
+def _new_number(kind, last, where):
+    "The next number of kind in the test file that runs, from 1 to last."
+    test_file = os.environ["PYTEST_CURRENT_TEST"].split("::")[0]
+    number = next(given.setdefault((kind, test_file), itertools.count(1)))
+    assert number <= last, "no more %s in %s" % (kind, where)
+    return number
+
+
 def new_hosts():
-    "(number, address) of a host in each family, that no other test has."
-    number = next(numbers)
+    "(number, address) of a host in each family, that no other test of the file has."
+    number = _new_number("hosts", 154, "10.0.200.0/24")
     return [
         (number, "10.0.200.%d" % (100 + number)),
         (number, "2001:db8:200::7:%x" % number),
@@ -154,8 +163,8 @@ def new_hosts():
 
 
 def new_prefixes():
-    "A prefix in each family, that no other test has."
-    number = next(numbers)
+    "A prefix in each family, that no other test of the file has."
+    number = _new_number("prefixes", 255, "10.40.0.0/16")
     return ["10.40.%d.0/24" % number, "2001:db8:40:%x::/64" % number]
 
 
