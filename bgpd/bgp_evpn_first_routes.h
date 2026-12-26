@@ -5,9 +5,9 @@
  * Who decides by what other nodes say of an Ethernet segment (the preference that a
  * node in charge has, a port that may have one open node alone) has to know that
  * nobody else is there, and not only that nobody was heard of. That is so once each
- * configured EVPN session gave its End-of-RIB or its limit is over, while a session is
- * up that gave its own. It ends with the last such session: what comes back behind it
- * is heard anew.
+ * configured EVPN session gave its End-of-RIB and what came in front of it counts, or its
+ * limit is over, while a session is up of which that is so. It ends with the last such
+ * session: what comes back behind it is heard anew.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -29,8 +29,9 @@
 /* An EVPN session that is configured and not shut down. */
 struct bgp_evpn_session {
 	bool up;
-	/* the rest is of one that is up */
+	/* the rest is of one that is up. It is given, and the routes in front of it count */
 	bool end_of_rib;
+	/* it is owed, or it is given and the routes in front of it do not count yet */
 	bool graceful;
 	/* in ms, of a clock that never goes back */
 	uint64_t since;

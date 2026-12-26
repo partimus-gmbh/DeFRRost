@@ -240,7 +240,19 @@ static void bgp_nht_entry_answered(struct bgp_nexthop_cache *bnc)
 	bnc->answered_conn = bgp_zebra_num_connects();
 }
 
-const struct bgp_nexthop_cache *bgp_nht_question_open(struct bgp *bgp)
+static bool bgp_nht_entry_waits_for(const struct bgp_nexthop_cache *bnc,
+				    bool (*counts)(const struct bgp_path_info *path))
+{
+	const struct bgp_path_info *path;
+
+	LIST_FOREACH (path, &bnc->paths, nh_thread)
+		if (counts(path))
+			return true;
+	return false;
+}
+
+const struct bgp_nexthop_cache *
+bgp_nht_question_open_for(struct bgp *bgp, bool (*counts)(const struct bgp_path_info *path))
 {
 	const uint32_t conn = bgp_zebra_num_connects();
 
@@ -259,12 +271,18 @@ const struct bgp_nexthop_cache *bgp_nht_question_open(struct bgp *bgp)
 				if (bgp_gr_question_open(CHECK_FLAG(bnc->flags,
 								    BGP_NEXTHOP_REGISTERED),
 							 bnc->answered_conn, conn,
-							 !LIST_EMPTY(&bnc->paths)))
+							 !LIST_EMPTY(&bnc->paths)) &&
+				    (!counts || bgp_nht_entry_waits_for(bnc, counts)))
 					return bnc;
 		}
 	}
 
 	return NULL;
+}
+
+const struct bgp_nexthop_cache *bgp_nht_question_open(struct bgp *bgp)
+{
+	return bgp_nht_question_open_for(bgp, NULL);
 }
 
 /* What the entry asks has changed: zebra is asked again, its answer ends */

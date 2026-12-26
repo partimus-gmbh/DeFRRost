@@ -944,13 +944,15 @@ static void party_look(struct scene *scene, unsigned int i, uint64_t now)
 {
 	struct party *party = &scene->party[i];
 	struct evpn_df_timer first = { .wait = party->first }, wait = { .wait = party->wait };
+	/* a route counts here as soon as it arrives */
+	const struct evpn_df_received received = { .until = now };
 	bool stands;
 
 	(void)party_elected(scene, i, &stands);
 	if (delivery_fault == WAIT_FROM_ES)
 		stands = party->out & 1U << ES;
 	evpn_df_first_look(&first, party->out & 1U << ES, true, now);
-	evpn_df_wait_look(&wait, &first, stands, now);
+	evpn_df_wait_look(&wait, &first, stands, &received, now);
 	if (delivery_fault == NO_WAIT && stands)
 		wait.wait = EVPN_DF_WAIT_OVER;
 
@@ -1296,6 +1298,7 @@ static bool one_beginning(const struct beginning *b)
 	for (unsigned int now = 0; now < came[BEGINNING_EVIS - 1] + 2 * EVPN_DF_WAIT_MS;
 	     now += 10) {
 		const bool started = now >= b->started || beginning_fault == BEFORE_THE_START;
+		const struct evpn_df_received received = { .until = now };
 
 		evis = served = 0;
 		evpn_df_first_look(&first, true, true, beginning_fault == NEVER_BY_TIME ? 0 : now);
@@ -1305,14 +1308,14 @@ static bool one_beginning(const struct beginning *b)
 			evpn_df_first_end(&first, 1, 1, started);
 		if (beginning_fault == IN_FRONT_OF_THE_LOOKS) {
 			for (unsigned int i = 0; i < was_evis; i++) {
-				evpn_df_wait_look(&wait[i], &first, i || !b->never, now);
+				evpn_df_wait_look(&wait[i], &first, i || !b->never, &received, now);
 				served += wait[i].wait == EVPN_DF_WAIT_OVER;
 			}
 			evpn_df_first_end(&first, was_evis, served, started);
 			served = 0;
 		}
 		for (unsigned int i = 0; i < BEGINNING_EVIS && now >= came[i]; i++) {
-			evpn_df_wait_look(&wait[i], &first, i || !b->never, now);
+			evpn_df_wait_look(&wait[i], &first, i || !b->never, &received, now);
 			evis++;
 			served += wait[i].wait == EVPN_DF_WAIT_OVER;
 			if ((wait[i].wait == EVPN_DF_WAIT_OVER) !=
