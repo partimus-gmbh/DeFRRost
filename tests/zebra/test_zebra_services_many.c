@@ -40,6 +40,7 @@ __attribute__((no_sanitize_coverage)) void __sanitizer_cov_trace_pc(void)
 
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_l2.h"
+#include "zebra/zebra_vxlan_if.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -275,6 +276,7 @@ static void bd_new(unsigned int i)
 	bd_of_dev[bd->dev->ifindex] = bd;
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	zif->l2info.vxl.vni_info.vni.vni = 1000 + i;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = bd->svi->ifindex;
 	zif->brslave_info.br_if = bd->svi;

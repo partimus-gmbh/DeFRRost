@@ -290,6 +290,7 @@ frr_northbound*
 /zebra/test_zebra_services_commit
 /zebra/test_zebra_services_deliveries
 /zebra/test_zebra_services_many
+/zebra/test_zebra_services_place
 /zebra/test_zebra_services_rules
 /zebra/test_zebra_evpn_adapter
 /zebra/test_zebra_evpn_learn_wire
