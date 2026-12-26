@@ -792,6 +792,7 @@ enum fault {
 	FAULT_TOLD_BY_ANOTHER,
 	FAULT_SILENCE_IS_A_WORD,
 	FAULT_SEGMENT_NOT_NAMED,
+	FAULT_SESSION_NOT_NAMED,
 	FAULT_START_KEEPS_STRAY,
 	FAULT_BIAS_NOT_OLD,
 	FAULT_OLD_BY_LATER,
@@ -850,6 +851,8 @@ struct sys {
 	bool routed[MDL_ES];
 	/* bgpd is not there, and says nothing of the segment and its peers */
 	bool silent[MDL_ES];
+	/* the sessions of bgpd that were there before the one of now */
+	uint32_t sessions;
 
 	/* what zebra heard of it. A device in no bridge it knows has no master here */
 	struct mdl_topo heard;
@@ -942,6 +945,8 @@ struct sys {
 	uint32_t came[MDL_ES];
 	ifindex_t came_at[MDL_ES];
 	uint32_t came_on[MDL_ES];
+	/* and the session that told of them */
+	uint32_t came_by[MDL_ES];
 	/* the last tries of a write, without a change of the device's facts between */
 	int64_t tries[MDL_DEVS][TRIES];
 	unsigned int tried[MDL_DEVS];
@@ -1093,6 +1098,7 @@ static void facts_make(const struct sys *s, struct facts *f)
 			continue;
 		f->ess[f->facts.es_count++] = (struct zevpn_dp_es){
 			.esi.val[0] = fault == FAULT_SEGMENT_NOT_NAMED ? 0 : i + 1,
+			.session = fault == FAULT_SESSION_NOT_NAMED ? 1 : s->sessions + 1,
 			.port = es->port,
 			.port_known = s->heard.links[es->port].kind != MDL_NO_DEVICE,
 			.role = role_told(es, s->silent[i]),
@@ -1824,8 +1830,8 @@ static bool peer_left(const struct sys *s, ifindex_t ifindex, enum mdl_row which
 		unsigned int i;
 
 		if (es->port != ifindex || s->came_at[e] != ifindex ||
-		    s->came_on[e] != record_of(s, ifindex) || !peers_told(s, e) ||
-		    !mdl_es_active(&s->heard, &s->node, es))
+		    s->came_on[e] != record_of(s, ifindex) || s->came_by[e] != s->sessions ||
+		    !peers_told(s, e) || !mdl_es_active(&s->heard, &s->node, es))
 			continue;
 		for (i = 0; i < es->peer_count; i++)
 			if (ipaddr_is_same(&es->peers[i], vtep))
@@ -1844,8 +1850,9 @@ static void came_take(struct sys *s)
 		const struct mdl_es *es = &s->node.es[e];
 
 		if (!peers_told(s, e) || s->came_at[e] != es->port ||
-		    s->came_on[e] != record_of(s, es->port))
+		    s->came_on[e] != record_of(s, es->port) || s->came_by[e] != s->sessions)
 			s->came[e] = 0;
+		s->came_by[e] = s->sessions;
 		s->came_at[e] = es->port;
 		s->came_on[e] = record_of(s, es->port);
 		for (unsigned int i = 0; peers_told(s, e) && i < es->peer_count; i++) {
@@ -4529,6 +4536,31 @@ static void path_bgpd_ends_in_start(struct sys *s)
 	start_ends_now(s);
 }
 
+/*
+ * bgpd ends and another one says who forwards, and no decision was made in between. What the
+ * first one told of a peer does not say that it has left: the new one does not name it, or
+ * names it and takes that back before anybody looked. Once a decision saw it there with the
+ * new one, its drop goes when it leaves.
+ */
+static void path_another_bgpd_in_start(struct sys *s)
+{
+	enum { NOT_NAMED, NAMED_UNSEEN, NAMED, ENDS };
+
+	for (unsigned int peer = 0; peer < ENDS; peer++) {
+		start_waits(s, false, false, 2, 3);
+		s->sessions++;
+		if (peer != NOT_NAMED)
+			peers_are(s, false, 2, 3);
+		if (peer == NAMED)
+			run_for(s, 2 * SEC);
+		peers_are(s, false, 0, 3);
+		run_for(s, 2 * SEC);
+		JUDGE(9, !s->over && port_has(s, MDL_BIAS_DROP, 2) && port_has(s, MDL_JUMP, 0));
+		JUDGE(9, port_has(s, MDL_BIAS_DROP, 1) == (peer != NAMED));
+		start_ends_now(s);
+	}
+}
+
 /* The port becomes that of another segment, whose peers are to be heard of. */
 static void path_port_of_another_segment(struct sys *s)
 {
@@ -5020,6 +5052,7 @@ static const struct {
 	{ "peer leaves in the start, the delete is refused", path_peer_leaves_in_start_refused },
 	{ "told by another peer", path_told_by_another },
 	{ "bgpd ends in the start", path_bgpd_ends_in_start },
+	{ "another bgpd in the start", path_another_bgpd_in_start },
 	{ "port of another segment", path_port_of_another_segment },
 	{ "peer of two segments", path_peer_of_two_segments },
 	{ "start bridge unread", path_start_bridge_unread },
@@ -5150,6 +5183,8 @@ static const struct {
 	{ FAULT_SILENCE_IS_A_WORD, 9, path_bgpd_ends_in_start, "a peer left because bgpd ended" },
 	{ FAULT_SEGMENT_NOT_NAMED, 9, path_port_of_another_segment,
 	  "a peer left the segment that had the port before" },
+	{ FAULT_SESSION_NOT_NAMED, 9, path_another_bgpd_in_start,
+	  "a peer left that another bgpd told of" },
 	{ FAULT_START_KEEPS_STRAY, 9, path_stray_on_access_port,
 	  "the start keeps a marker on an access port" },
 	{ FAULT_OLD_BY_LATER, 9, path_two_histories, "a later look makes a drop an old one" },

@@ -80,6 +80,7 @@ for case in [
     "fault: one peer's word takes away the drop of all, condition 9",
     "fault: a peer left because bgpd ended, condition 9",
     "fault: a peer left the segment that had the port before, condition 9",
+    "fault: a peer left that another bgpd told of, condition 9",
     "fault: the start keeps a marker on an access port, condition 9",
     "fault: a later look makes a drop an old one, condition 9",
     "fault: no drop is an old one, condition 9",
