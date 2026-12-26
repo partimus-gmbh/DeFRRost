@@ -233,8 +233,27 @@ daemon_start() {
 	fi
 }
 
+# zebra closes the ports of its single-active Ethernet segments before it ends.
+# While it has not, there is this file with the commands for tc that close them
+# (zebra/zebra_evpn_lease_fsm.h). They are for a zebra that is gone: behind them
+# nobody may open a port. Some fail where nothing is wrong, tc goes on then. The
+# file stays, the next zebra needs it.
+evpn_ports_open() {
+	[ -f "$V_PATH/evpn-closed.tc" ]
+}
+
+evpn_ports_close() {
+	evpn_ports_open || return 0
+	if ! command -v tc > /dev/null 2>&1; then
+		log_warning_msg "zebra left the ports of single-active Ethernet segments open, and there is no tc to close them"
+		return 0
+	fi
+	tc -force -batch "$V_PATH/evpn-closed.tc" > /dev/null 2>&1
+	log_warning_msg "zebra left the ports of single-active Ethernet segments open, they are closed now"
+}
+
 daemon_stop() {
-	local dmninst daemon inst pidfile vtyfile pid cnt fail
+	local dmninst daemon inst pidfile vtyfile pid cnt fail closes killed
 	daemon_inst "$1"
 
 	is_user_root || exit 1
@@ -244,17 +263,23 @@ daemon_stop() {
 	# these can't be used at the same time anyway
 	[ "$2" = "--reallyall" ] && all=true
 	[ "$2" = "--reload" ] && sig=USR1
+	closes=false
+	[ "$daemon" = "zebra" ] && [ "$sig" = "INT" ] && closes=true
 
 	pidfile="$V_PATH/$daemon${inst:+-$inst}.pid"
 	vtyfile="$V_PATH/$daemon${inst:+-$inst}.vty"
 
 	[ -r "$pidfile" ] || fail="pid file not found"
-	$all && [ -n "$fail" ] && return 0
+	if $all && [ -n "$fail" ]; then
+		$closes && evpn_ports_close
+		return 0
+	fi
 	[ -z "$fail" ] && pid="$(cat "$pidfile")"
 	[ -z "$fail" -a -z "$pid" ] && fail="pid file is empty"
 	[ -n "$fail" ] || kill -0 "$pid" 2>/dev/null || fail="pid $pid not running"
 
 	if [ -n "$fail" ]; then
+		$closes && evpn_ports_close
 		[ "$2" = "--quiet" ] || log_failure_msg "Cannot stop $dmninst: $fail"
 		return 1
 	fi
@@ -268,15 +293,23 @@ daemon_stop() {
 	fi
 
 	cnt=1200
+	killed=false
 	while kill -0 "$pid" 2>/dev/null; do
 		sleep .1
 		[ $(( cnt -= 1 )) -gt 0 ] || break
+		# another node opens 3 s behind the end of bgpd
+		if $closes && ! $killed && [ $cnt -le 1180 ] && evpn_ports_open; then
+			log_warning_msg "zebra did not close the ports of single-active Ethernet segments in 2 s, killing it"
+			kill -KILL "$pid" 2>/dev/null
+			killed=true
+		fi
 	done
 	if kill -0 "$pid" 2>/dev/null; then
 		[ "$2" = "--quiet" ] || log_failure_msg "Failed to stop $dmninst, pid $pid still running"
 		still_running=1
 		return 1
 	else
+		$closes && evpn_ports_close
 		[ "$2" = "--quiet" ] || log_success_msg "Stopped $dmninst"
 		rm -f "$pidfile"
 		return 0
