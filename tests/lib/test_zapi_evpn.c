@@ -606,7 +606,7 @@ static void test_place(void)
 static void test_l2_said(void)
 {
 	static const struct ipaddr v4 = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = 9 };
-	struct zapi_evpn_l2_said said[2 * 2 * 2 * ZAPI_EVPN_SVIS], back;
+	struct zapi_evpn_l2_said said[2 * 2 * 2 * ZAPI_EVPN_SVIS * 2], back;
 	struct zapi_evpn_name with, without;
 	bool whole = true, same = true, refused = true;
 	const struct zapi_evpn_name *name;
@@ -619,7 +619,9 @@ static void test_l2_said(void)
 	zapi_evpn_name_l2(&with, "dc", "bd", "RED", 100);
 	zapi_evpn_name_l2(&without, "dc", "bd", "", 100);
 	for (size_t k = 0; k < array_size(said); k++) {
-		said[k] = (struct zapi_evpn_l2_said){ .svi = k / 8 };
+		said[k] = (struct zapi_evpn_l2_said){ .svi = k / 8 % ZAPI_EVPN_SVIS };
+		if (k >= array_size(said) / 2)
+			said[k].router_mac = (struct ethaddr){ { 2, 0, 0, 0, 2, 1 } };
 		if (k & 1)
 			said[k].source = v4;
 		said[k].group.s_addr = k & 2 ? 7 : 0;
@@ -646,10 +648,14 @@ static void test_l2_said(void)
 		refused &= !zapi_evpn_l2_said_decode(s, name == &with ? &without : &with, &back);
 		stream_free(s);
 	}
-	/* no such word, and "layer 2 only" beside a Linux VRF */
-	for (unsigned int k = 0; k < 2; k++) {
+	/* no such word, "layer 2 only" beside a Linux VRF, the MAC of a group */
+	for (unsigned int k = 0; k < 3; k++) {
 		back = (struct zapi_evpn_l2_said){ .linux_vrf = "RED",
-						   .svi = k ? ZAPI_EVPN_SVIS : 0 };
+						   .svi = k == 0   ? 0
+							  : k == 1 ? ZAPI_EVPN_SVIS
+								   : ZAPI_EVPN_SVI_ROUTED };
+		if (k == 2)
+			back.router_mac = (struct ethaddr){ { 3, 0, 0, 0, 2, 1 } };
 		s = stream_new(ZAPI_EVPN_L2_SAID_MAX);
 		zapi_evpn_l2_said_encode(s, &back);
 		refused &= !zapi_evpn_l2_said_decode(s, &with, &back);
@@ -670,20 +676,23 @@ static void test_l3_said(void)
 		{ .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = 0x01020304 },
 		{ .ipa_type = IPADDR_V6, .ipaddr_v6.s6_addr = { 0xfd, 1, [15] = 7 } },
 	};
-	struct zapi_evpn_l3_said said[array_size(sources) * 4], back;
+	struct zapi_evpn_l3_said said[array_size(sources) * 4 * 2], back;
 	bool whole = true, same = true, refused = true, fits = true;
+	const struct ethaddr group = { { 3, 0, 0, 0, 2, 1 } };
 	const struct ethaddr *rmac;
 	struct stream *s;
 	size_t end;
 
 	for (size_t k = 0; k < array_size(said); k++) {
 		said[k] = (struct zapi_evpn_l3_said){
-			.source = sources[k / 4],
+			.source = sources[k / 4 % array_size(sources)],
 			.own = { { 2, 0, 0, 0, 0, 1 + (k & 1) } },
 			.has_shared = k & 2,
 		};
 		if (k & 2)
 			said[k].shared = (struct ethaddr){ { 2, 0, 0, 0, 1, 1 } };
+		if (k >= array_size(said) / 2)
+			said[k].router_mac = (struct ethaddr){ { 2, 0, 0, 0, 2, 1 } };
 	}
 	for (size_t k = 0; k < array_size(said); k++) {
 		s = stream_new(64);
@@ -702,18 +711,20 @@ static void test_l3_said(void)
 		same &= rmac->octet[4] == !!(k & 2);
 		stream_free(s);
 	}
-	for (unsigned int k = 0; k < 2; k++) {
+	for (unsigned int k = 0; k < 3; k++) {
 		s = stream_new(64);
 		stream_putw(s, k == 0 ? 7 : IPADDR_NONE);
 		stream_put(s, NULL, ETH_ALEN);
 		stream_putc(s, k == 1 ? 2 : 1);
 		stream_put(s, NULL, ETH_ALEN);
+		stream_put(s, k == 2 ? &group : NULL, ETH_ALEN);
 		refused &= !zapi_evpn_l3_said_decode(s, &back);
 		stream_free(s);
 	}
 	result("what an L3VNI has: it is whole or none", whole);
 	result("what an L3VNI has: two are the same exactly if they say the same", same);
-	result("what an L3VNI has: no such address, no such shared MAC", refused);
+	result("what an L3VNI has: no such address, no such shared MAC, no MAC of a group",
+	       refused);
 	result("what an L3VNI has: ZAPI_EVPN_L3_SAID_MAX octets are enough", fits);
 }
 
