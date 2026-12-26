@@ -492,9 +492,8 @@ int if_subnet_delete(struct interface *ifp, struct connected *ifc)
 	return 0;
 }
 
-/* Wake up configured address if it is not in current kernel
-   address. */
-void if_addr_wakeup(struct interface *ifp)
+/* The configured addresses that the kernel was not asked for yet */
+static void if_addr_install(struct interface *ifp)
 {
 	struct connected *ifc;
 	struct prefix *p;
@@ -507,31 +506,6 @@ void if_addr_wakeup(struct interface *ifp)
 		    && !CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED)) {
 			/* Address check. */
 			if (p->family == AF_INET) {
-				if (!if_is_up(ifp)) {
-					/* Assume zebra is configured like
-					 * following:
-					 *
-					 *   interface gre0
-					 *    ip addr 192.0.2.1/24
-					 *   !
-					 *
-					 * As soon as zebra becomes first aware
-					 * that gre0 exists in the
-					 * kernel, it will set gre0 up and
-					 * configure its addresses.
-					 *
-					 * (This may happen at startup when the
-					 * interface already exists
-					 * or during runtime when the interface
-					 * is added to the kernel)
-					 *
-					 * XXX: RUNNING is not a settable flag
-					 * on any system
-					 * I (paulj) am aware of.
-					*/
-					zebra_if_admin_raise(ifp);
-				}
-
 				dplane_res = dplane_intf_addr_set(ifp, ifc);
 				if (dplane_res ==
 				    ZEBRA_DPLANE_REQUEST_FAILURE) {
@@ -550,10 +524,6 @@ void if_addr_wakeup(struct interface *ifp)
 				 * subnet list then. */
 			}
 			if (p->family == AF_INET6) {
-				/* See long comment above */
-				if (!if_is_up(ifp))
-					zebra_if_admin_raise(ifp);
-
 				dplane_res = dplane_intf_addr_set(ifp, ifc);
 				if (dplane_res ==
 				    ZEBRA_DPLANE_REQUEST_FAILURE) {
@@ -571,6 +541,26 @@ void if_addr_wakeup(struct interface *ifp)
 			}
 		}
 	}
+}
+
+/*
+ * A configured address needs its link up: a gre0 with one goes up as soon as zebra
+ * knows of the device, at the start or later. Asked once for all of them.
+ */
+void if_addr_wakeup(struct interface *ifp)
+{
+	struct connected *ifc;
+
+	if (!if_is_up(ifp)) {
+		frr_each (if_connected, ifp->connected, ifc) {
+			if (CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED) &&
+			    !CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED)) {
+				zebra_if_admin_raise(ifp);
+				break;
+			}
+		}
+	}
+	if_addr_install(ifp);
 }
 
 /* Handle interface addition */
@@ -4482,9 +4472,9 @@ void if_no_shutdown(struct interface *ifp)
 	if (ifp->ifindex != IFINDEX_INTERNAL) {
 		/* Some addresses (in particular, IPv6 addresses on Linux) get
 		 * removed when the interface goes down. They need to be
-		 * readded.
+		 * readded. The link was just asked to go up.
 		 */
-		if_addr_wakeup(ifp);
+		if_addr_install(ifp);
 	}
 }
 
