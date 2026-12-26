@@ -32,6 +32,9 @@
  * does one whose bgpd is away. With graceful restart the others keep the routes of a
  * bgpd that is away, or forget them at any time.
  *
+ * Last each single failure by itself, from nodes that serve one EVI each: which of them
+ * leave two ports open, and what would close one of them.
+ *
  * The orders run once more for each planted fault and have to find it. Two are known
  * that they cannot see, both only cost time: EVPN_PORT_FREE that does not wait for
  * the others, since each EVI has to have its word first, and EVPN_PORT_SHUT that is
@@ -221,6 +224,8 @@ struct bgpd {
 	bool alive;
 	/* it ended its session to zebra, those to the neighbors are about to end */
 	bool stops;
+	/* it runs no more and has not ended: zebra has its session, the neighbors gave it up */
+	bool stands;
 	enum evpn_es_entry entry;
 	struct commits commits;
 	bool es, up, replayed;
@@ -1179,6 +1184,23 @@ static void zebra_starts(struct node *n)
 	z_replay(n);
 }
 
+/* All daemons end, and what stands at the port stays. */
+static void frr_stops(struct net *net, unsigned int i)
+{
+	struct zebra *z = &net->n[i].z;
+
+	bgpd_ends(net, i, net->graceful);
+	net->n[i].to_zebra.count = 0;
+	z->write_due = z->look_due = false;
+	z->write_waited_by = 0;
+}
+
+static void frr_starts(struct net *net, unsigned int i)
+{
+	zebra_starts(&net->n[i]);
+	bgpd_starts(net, i);
+}
+
 /* The segment is taken off the port, which has no rows from there on. */
 static void segment_goes(struct node *n)
 {
@@ -1279,6 +1301,8 @@ static void steps_of_node(const struct net *net, unsigned int i, struct steps *s
 		step_add(steps, STEP_ZEBRA_READS, i, 0, 0);
 	if (n->z.write_due)
 		step_add(steps, STEP_WRITE, i, 0, 0);
+	if (n->b.stands)
+		return;
 	if (n->b.commits.count && n->b.alive)
 		step_add(steps, STEP_BGPD_COMMIT, i, 0, 0);
 	if (n->to_bgpd.count)
@@ -1920,6 +1944,202 @@ static void long_orders(unsigned int nodes, bool graceful, unsigned int runs)
 }
 
 /* ------------------------------------------------------------------ */
+/* each single failure                                                */
+/* ------------------------------------------------------------------ */
+
+/* Node i does not know yet that node j, which goes on, gave it up. */
+static void given_up(struct net *net, unsigned int i, unsigned int j)
+{
+	net->apart = true;
+	sessions_end(net, i);
+	session_lost(net, i, j, false);
+}
+
+static bool bgpd_away(struct net *net, unsigned int moment)
+{
+	if (!moment)
+		bgpd_ends(net, 0, net->graceful);
+	else
+		bgpd_starts(net, 0);
+	return !moment;
+}
+
+static bool bgpd_long_away(struct net *net, unsigned int moment)
+{
+	if (moment != 1)
+		return bgpd_away(net, moment);
+	neighbors_forget(net, 0);
+	return true;
+}
+
+static bool bgpd_forgotten(struct net *net, unsigned int moment)
+{
+	const bool more = bgpd_away(net, moment);
+
+	if (more)
+		neighbors_forget(net, 0);
+	return more;
+}
+
+static bool bgpd_stands(struct net *net, unsigned int moment)
+{
+	net->n[0].b.stands = !moment;
+	if (!moment) {
+		given_up(net, 0, 1);
+		return true;
+	}
+	session_lost(net, 1, 0, false);
+	net->apart = false;
+	return false;
+}
+
+static bool frr_away(struct net *net, unsigned int moment)
+{
+	if (!moment)
+		frr_stops(net, 0);
+	else
+		frr_starts(net, 0);
+	return !moment;
+}
+
+static bool zebra_anew(struct net *net, unsigned int moment)
+{
+	zebra_starts(&net->n[0]);
+	return false;
+}
+
+static bool sessions_time_out(struct net *net, unsigned int moment)
+{
+	if (!moment)
+		given_up(net, 0, 1);
+	else if (moment == 1)
+		session_lost(net, 1, 0, false);
+	else
+		net->apart = false;
+	return moment < 2;
+}
+
+static bool session_between(struct net *net, unsigned int moment)
+{
+	if (!moment) {
+		net->apart = true;
+		sessions_lost(net, 0);
+		return true;
+	}
+	net->apart = false;
+	return false;
+}
+
+/* The uplinks go, and with them the port. */
+static bool uplinks_away(struct net *net, unsigned int moment)
+{
+	if (moment != 1)
+		port_moves(&net->n[0]);
+	return sessions_time_out(net, moment);
+}
+
+static bool segment_away(struct net *net, unsigned int moment)
+{
+	if (!moment)
+		segment_goes(&net->n[0]);
+	else
+		segment_comes(&net->n[0]);
+	return !moment;
+}
+
+/*
+ * closed_by: two ports are open until it is over, and what is missing that would close
+ * one of them. NULL: there are never two. Behind its end there are never two either.
+ */
+static const struct failure {
+	const char *name;
+	/* the node hears a neighbor that the other one hears too */
+	bool third;
+	bool graceful;
+	/* does what happens at the moment. False: that was the end of the failure */
+	bool (*happens)(struct net *net, unsigned int moment);
+	const char *closed_by;
+} failures[] = {
+	{ "bgpd ends and starts", false, false, bgpd_away },
+	{ "bgpd restarts gracefully", false, true, bgpd_away },
+	{ "bgpd restarts gracefully, for longer than its neighbors wait", false, true,
+	  bgpd_long_away },
+	{ "bgpd restarts gracefully, beside a node that forgets it at once", false, true,
+	  bgpd_forgotten },
+	{ "zebra starts anew beside its bgpd", false, false, zebra_anew },
+	{ "the uplinks fail, and the port goes down with them", false, false, uplinks_away },
+	{ "the segment comes to one more node", false, false, segment_away },
+	{ "bgpd stands", false, false, bgpd_stands, "a time for which its words count" },
+	{ "all sessions are lost, and the other node sees it first", false, false,
+	  sessions_time_out, "a time for which the words of bgpd count" },
+	{ "all daemons are stopped, or zebra is killed", false, false, frr_away,
+	  "the last writes of zebra, or of a script for it" },
+	{ "the session between two nodes that both hear a third one", true, false, session_between,
+	  "the same reflectors for both, nothing in here" },
+};
+
+/* What happens to one of two nodes that serve one EVI each. Whether two ports were open. */
+static bool failure_leaves_two(const struct failure *failure, uint64_t seed, bool *at_the_end)
+{
+	static const enum evpn_es_entry entries[NODES] = { EVPN_ES_ENTRY_SINGLE_ACTIVE,
+							   EVPN_ES_ENTRY_SINGLE_ACTIVE };
+	unsigned int moment = 0;
+	bool two = false, more;
+	struct pair pair;
+	struct net net;
+
+	random_from(seed);
+	net_start(&net, 2, failure->graceful, entries);
+	/* the other node goes on without this one */
+	net.n[1].b.silent = SILENT_NEW;
+	if (failure->third)
+		net.n[0].b.silent = SILENT_NEW;
+	net_settle(&net);
+	do {
+		more = failure->happens(&net, moment++);
+		net_settle(&net);
+		/* what the checks say of two that are expected does not end the walk */
+		while (found && failure->closed_by) {
+			found = NULL;
+			net_settle(&net);
+		}
+		if (more)
+			two |= two_open(&net, &pair);
+	} while (more);
+	*at_the_end = two_open(&net, &pair);
+	return two;
+}
+
+static void result(const char *what, bool ok);
+
+static void test_failures(void)
+{
+	char line[256];
+
+	for (size_t f = 0; f < array_size(failures); f++) {
+		const char *closed_by = failures[f].closed_by;
+		bool ok = true, at_the_end;
+
+		for (uint64_t seed = 1; seed <= 200; seed++) {
+			found = NULL;
+			if (failure_leaves_two(&failures[f], seed, &at_the_end) != !!closed_by ||
+			    at_the_end || (!closed_by && found)) {
+				if (ok)
+					printf("  seed %llu: %s%s\n", (unsigned long long)seed,
+					       found ?: "nothing is told",
+					       at_the_end ? ", two are open at the end" : "");
+				ok = false;
+			}
+		}
+		snprintfrr(line, sizeof(line), "failure: %s: %s%s", failures[f].name,
+			   closed_by ? "two are open, what is missing is " : "never two open",
+			   closed_by ?: "");
+		result(line, ok);
+	}
+	found = NULL;
+}
+
+/* ------------------------------------------------------------------ */
 /* the step alone                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -2080,6 +2300,7 @@ int main(int argc, char **argv)
 	printf("%lu steps%s%s\n", steps_done, found ? ", " : "", found ?: "");
 	result("nodes: every two events, the second behind each step of the first, and long orders",
 	       !found && steps_done > 1000000);
+	test_failures();
 
 	for (fault = NO_FAULT + 1; fault < FAULTS; fault++) {
 		found = NULL;
