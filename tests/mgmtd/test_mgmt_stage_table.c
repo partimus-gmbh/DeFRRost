@@ -952,6 +952,10 @@ static const struct section_case section_cases[] = {
 	  NOT_JSON },
 	{ "a section of strict JSON libyang refuses is refused", "{\"no-such-module:x\": 1}\n", 0,
 	  false, NOT_YANG },
+	{ "a section with a leaf that is gone is refused with the leaf to write",
+	  "{\"frr-services:services\": {\"domain\": [{\"name\": \"dc\", \"evpn\": {\"resolve-gateway-ip\": \"disable\"}}]}}\n",
+	  0, false,
+	  "\nresolve-gateway-ip is gone. Write \"gateway-ip-resolution\": {\"mode\": \"disabled\"} for disable and {\"mode\": \"strict\"} for enable. Without it the mode is extended.\n" },
 };
 
 static bool run_section(const struct section_case *c, char *why, size_t why_len)
