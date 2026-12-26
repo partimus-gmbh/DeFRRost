@@ -319,7 +319,7 @@ evpn_ports_close() {
 
 # 3: zebra is gone, and a port may still be open that it left open
 daemon_stop() {
-	local dmninst daemon inst pidfile vtyfile pid cnt fail closes killed
+	local dmninst daemon inst pidfile vtyfile pid cnt fail closes killed closed left
 	daemon_inst "$1"
 
 	is_user_root || exit 1
@@ -360,11 +360,18 @@ daemon_stop() {
 
 	cnt=1200
 	killed=false
+	closed=false
+	left=0
 	while kill -0 "$pid" 2>/dev/null; do
 		sleep .1
 		[ $(( cnt -= 1 )) -gt 0 ] || break
+		$closes && ! $killed && ! $closed && evpn_ports_open || continue
+		# no thread of it runs any more, and the core can take its time
+		if grep -qs '^CoreDumping:[[:blank:]]*1' "/proc/$pid/status"; then
+			evpn_ports_close || left=3
+			closed=true
 		# another node opens 3 s behind the end of bgpd
-		if $closes && ! $killed && [ $cnt -le 1180 ] && evpn_ports_open; then
+		elif [ $cnt -le 1180 ]; then
 			log_warning_msg "zebra did not close the ports of single-active Ethernet segments in 2 s, killing it"
 			kill -KILL "$pid" 2>/dev/null
 			killed=true
@@ -377,8 +384,8 @@ daemon_stop() {
 	else
 		[ "$2" = "--quiet" ] || log_success_msg "Stopped $dmninst"
 		rm -f "$pidfile"
-		$closes && { evpn_ports_close || return 3; }
-		return 0
+		$closes && ! $closed && { evpn_ports_close || left=3; }
+		return $left
 	fi
 }
 
