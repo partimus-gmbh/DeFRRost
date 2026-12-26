@@ -2125,9 +2125,6 @@ static route_map_result_t vpn_leak_map_apply(struct route_map *map, const struct
 					     struct prefix *hop)
 {
 	const struct attr before = *attr;
-	struct prefix ipv4 = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
-	struct prefix ipv6 = { .family = AF_INET6, .prefixlen = IPV6_MAX_BITLEN };
-	bool has_ipv4, has_ipv6;
 	route_map_result_t ret;
 
 	/* not the others: that a neighbor's map accepts GRE is read at the import */
@@ -2137,19 +2134,7 @@ static route_map_result_t vpn_leak_map_apply(struct route_map *map, const struct
 	memset(hop, 0, sizeof(*hop));
 	if (ret != RMAP_PERMITMATCH)
 		return ret;
-	has_ipv4 = CHECK_FLAG(attr->rmap_change_flags,
-			      BATTR_RMAP_IPV4_NHOP_CHANGED | BATTR_RMAP_VPNV4_NHOP_CHANGED);
-	has_ipv6 = CHECK_FLAG(attr->rmap_change_flags,
-			      BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED |
-				      BATTR_RMAP_VPNV6_GLOBAL_NHOP_CHANGED) &&
-		   !IN6_IS_ADDR_LINKLOCAL(&attr->mp_nexthop_global);
-	/* each clause for IPv4 writes this field */
-	ipv4.u.prefix4 = attr->mp_nexthop_global_in;
-	ipv6.u.prefix6 = attr->mp_nexthop_global;
-	if (has_ipv4 && (p->family == AF_INET || !has_ipv6))
-		*hop = ipv4;
-	else if (has_ipv6)
-		*hop = ipv6;
+	bgp_attr_next_hop_given(attr, p->family, hop);
 	if (hop->family == AF_UNSPEC)
 		bgp_attr_next_hop_copy(attr, &before);
 	else

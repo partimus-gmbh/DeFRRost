@@ -133,8 +133,12 @@ struct bgp_path_way {
 	struct bgp *instance;
 	/* of a link-local address, or the device itself. 0 for not known. */
 	ifindex_t link;
+	/* the global address that the source has beside a link-local one, else unspecified */
+	struct in6_addr global;
 };
 extern struct bgp_path_way bgp_path_way(const struct bgp_path_info *path);
+/* 0.0.0.0 and :: are none */
+extern bool bgp_path_way_has_address(const struct bgp_path_way *way);
 
 /* What a compare says of a path */
 struct bgp_path_nht_result {

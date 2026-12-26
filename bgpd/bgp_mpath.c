@@ -124,6 +124,19 @@ int bgp_attr_nexthop_cmp(const struct attr *attr1, const struct attr *attr2)
 }
 
 /*
+ * A route with b goes elsewhere than one with a, or its IP prefix route names
+ * another gateway: the next hop, its link, and the global address beside a
+ * link-local one, which can change alone while packets go on over the same link.
+ * No order: a link is another one after a restart.
+ */
+bool bgp_attr_way_differs(const struct attr *a, const struct attr *b)
+{
+	return bgp_attr_nexthop_cmp(a, b) != 0 || a->nh_ifindex != b->nh_ifindex ||
+	       a->nh_lla_ifindex != b->nh_lla_ifindex ||
+	       !IPV6_ADDR_SAME(&a->mp_nexthop_global, &b->mp_nexthop_global);
+}
+
+/*
  * bgp_path_info_nexthop_cmp
  *
  * Compare the nexthops of two paths. Return value is less than, equal to,

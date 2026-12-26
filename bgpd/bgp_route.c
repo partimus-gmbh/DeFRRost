@@ -13382,6 +13382,13 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 					       gwip_buf);
 		else
 			vty_out(vty, " Gateway IP %s", gwip_buf);
+	} else if (safi == SAFI_EVPN) {
+		const char *why = bgp_evpn_type5_no_gateway(path);
+
+		if (why && json_paths)
+			json_object_string_add(json_path, "gatewayIPNone", why);
+		else if (why)
+			vty_out(vty, " No gateway IP (%s)", why);
 	}
 
 	if (safi == SAFI_EVPN && !json_path)

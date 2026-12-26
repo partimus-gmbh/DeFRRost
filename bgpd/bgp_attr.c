@@ -1726,6 +1726,28 @@ void bgp_attr_next_hop_set(struct attr *attr, const struct prefix *hop, uint8_t 
 		attr->mp_nexthop_global = hop->u.prefix6;
 }
 
+void bgp_attr_next_hop_given(const struct attr *attr, uint8_t family, struct prefix *hop)
+{
+	const bool ipv4 = CHECK_FLAG(attr->rmap_change_flags,
+				     BATTR_RMAP_IPV4_NHOP_CHANGED | BATTR_RMAP_VPNV4_NHOP_CHANGED);
+	const bool ipv6 = CHECK_FLAG(attr->rmap_change_flags,
+				     BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED |
+					     BATTR_RMAP_VPNV6_GLOBAL_NHOP_CHANGED) &&
+			  !IN6_IS_ADDR_LINKLOCAL(&attr->mp_nexthop_global);
+
+	memset(hop, 0, sizeof(*hop));
+	if (ipv4 && (family == AF_INET || !ipv6)) {
+		hop->family = AF_INET;
+		hop->prefixlen = IPV4_MAX_BITLEN;
+		/* each clause for IPv4 writes this field */
+		hop->u.prefix4 = attr->mp_nexthop_global_in;
+	} else if (ipv6) {
+		hop->family = AF_INET6;
+		hop->prefixlen = IPV6_MAX_BITLEN;
+		hop->u.prefix6 = attr->mp_nexthop_global;
+	}
+}
+
 void bgp_attr_next_hop_copy(struct attr *to, const struct attr *from)
 {
 	if (bgp_attr_exists(from, BGP_ATTR_NEXT_HOP))

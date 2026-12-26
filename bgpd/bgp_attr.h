@@ -820,6 +820,13 @@ static inline uint64_t bgp_aigp_metric_add(uint64_t aigp, uint64_t value)
  * route is written in its mapped form (RFC 4659, 3.2.1.2).
  */
 extern void bgp_attr_next_hop_set(struct attr *attr, const struct prefix *hop, uint8_t family);
+/*
+ * The next hop that a route map gave the route of attr, whose prefix is of
+ * family: a fixed address, of the family of the prefix where the map sets both.
+ * AF_UNSPEC for none, also for a link-local address alone, and for what is a word
+ * to a neighbor. The flags of maps before it have been cleared.
+ */
+extern void bgp_attr_next_hop_given(const struct attr *attr, uint8_t family, struct prefix *hop);
 /* The next hop of to is the one of from, every field of it. */
 extern void bgp_attr_next_hop_copy(struct attr *to, const struct attr *from);
 

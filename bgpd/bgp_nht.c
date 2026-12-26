@@ -1835,6 +1835,9 @@ static void bgp_path_way_to_next_hop(const struct bgp_path_info *source, struct 
 	const uint8_t family = bgp_dest_get_prefix(source->net)->family;
 	const struct in6_addr *hop = &way->address.u.prefix6;
 
+	if (attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL &&
+	    !IN6_IS_ADDR_LINKLOCAL(&attr->mp_nexthop_global))
+		way->global = attr->mp_nexthop_global;
 	if (bgp_path_entry_has_hop(bgp_path_entry_says(source))) {
 		way->address = source->nexthop->prefix;
 		way->link = source->nexthop->ifindex_ipv6_ll;
@@ -1850,7 +1853,7 @@ static void bgp_path_way_to_next_hop(const struct bgp_path_info *source, struct 
 				    : attr->nh_ifindex;
 }
 
-static bool bgp_path_way_has_address(const struct bgp_path_way *way)
+bool bgp_path_way_has_address(const struct bgp_path_way *way)
 {
 	return way->address.family == AF_INET
 		       ? way->address.u.prefix4.s_addr != INADDR_ANY
