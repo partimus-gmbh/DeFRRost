@@ -447,12 +447,10 @@ void bgp_unlink_nexthop(struct bgp_path_info *path)
 	bgp_mplsvpn_path_nh_label_unlink(path);
 	bgp_mplsvpn_path_nh_label_bind_unlink(path);
 
-	if (!bnc)
-		return;
-
 	path_nh_map(path, NULL, false);
 
-	bgp_unlink_nexthop_check(bnc);
+	if (bnc)
+		bgp_unlink_nexthop_check(bnc);
 }
 
 /* What is known of the next hop of an entry, for a neighbor that holds it */
@@ -717,6 +715,20 @@ static ifindex_t bgp_nht_peer_link(const struct peer *peer, const struct in6_add
 }
 
 /*
+ * The link of the session, on which hop is, is gone or not known. Such a next
+ * hop leads nowhere, and is not asked for: without a link zebra resolves
+ * fe80::/64 over any interface. A view knows no links.
+ */
+static bool bgp_nht_peer_link_gone(const struct peer *peer, const struct in6_addr *hop)
+{
+	const union sockunion *su = &peer->connection->su;
+
+	return su->sa.sa_family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(hop) &&
+	       !IPV6_ADDR_SAME(&su->sin6.sin6_addr, hop) && !peer->nexthop.ifindex &&
+	       peer->bgp->inst_type != BGP_INSTANCE_TYPE_VIEW;
+}
+
+/*
  * The neighbor is a reflector client in the family it uses for afi and safi.
  * A route whose prefix is its own next hop would loop here, but one of a client
  * is reflected all the same: it has to be selected for that.
@@ -880,8 +892,10 @@ static void bgp_path_nht_look(struct bgp_path_info *pi, struct bgp_path_nht_fact
 			return;
 		}
 	}
-	if (key->afi == AFI_IP6)
+	if (key->afi == AFI_IP6) {
 		key->ifindex = bgp_nht_peer_link(sender, &key->p.u.prefix6);
+		facts->no_link = bgp_nht_peer_link_gone(sender, &key->p.u.prefix6);
+	}
 }
 
 struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi)
@@ -948,6 +962,11 @@ struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi)
 			break;
 		}
 	}
+	if (!bnc)
+		path_nh_list(pi, want.by == BGP_PNHT_BY_NEIGHBOR ? &key.bgp->nht_by_neighbor
+				 : want.by == BGP_PNHT_BY_CHECK
+					 ? &bgp_dest_table(pi->net)->bgp->nht_by_check
+					 : NULL);
 
 	result = (struct bgp_path_nht_result){ .says = want.says,
 					       .valid = want.valid,
@@ -959,6 +978,19 @@ struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi)
 						    bgp_path_nexthop_valid(bnc, pi, safi));
 	}
 	return result;
+}
+
+ifindex_t bgp_path_nht_link(struct bgp_path_info *pi, const struct in6_addr *hop)
+{
+	const struct bgp_nexthop_cache *bnc = pi->nexthop;
+
+	if (!IN6_IS_ADDR_LINKLOCAL(hop))
+		return 0;
+	if (!bnc)
+		return bgp_nht_peer_link(bgp_get_imported_bpi_ultimate(pi)->peer, hop);
+	return bnc->prefix.family == AF_INET6 && IPV6_ADDR_SAME(&bnc->prefix.u.prefix6, hop)
+		       ? bnc->ifindex_ipv6_ll
+		       : 0;
 }
 
 bool bgp_path_nht_reachable(struct bgp_path_info *pi)
@@ -1829,6 +1861,26 @@ void bgp_nht_entry_release(struct bgp_nexthop_cache *bnc)
 }
 
 /*
+ * A graceful restart kept the path, and its neighbor has not sent it again.
+ * This is said by the path: the session can be back, which ends the restart for
+ * the session (PEER_STATUS_NSF_WAIT), while this path still waits.
+ */
+static bool bgp_path_kept_by_restart(const struct bgp_path_info *path)
+{
+	return CHECK_FLAG(path->flags, BGP_PATH_STALE) &&
+	       CHECK_FLAG(path->flags, BGP_PATH_RESTART_KEPT);
+}
+
+/* The session of the path's neighbor is gone, and no restart keeps the path: the clearing takes it */
+static bool bgp_path_session_over(const struct bgp_path_info *path)
+{
+	const struct bgp_table *table = bgp_dest_table(path->net);
+
+	return !peer_established(path->peer->connection) &&
+	       !bgp_peer_restart_keeps(path->peer, table->afi, table->safi);
+}
+
+/*
  * Handle a GR-helper-context stale path whose tracked nexthop has just
  * become unreachable.
  *
@@ -1838,9 +1890,8 @@ void bgp_nht_entry_release(struct bgp_nexthop_cache *bnc)
  * the link went down, so the peer's forwarding state was not preserved.
  *
  * BGP_PATH_STALE is also set during RFC 7313 Enhanced Route Refresh, so
- * we additionally gate on the GR-specific markers
- * (PEER_STATUS_NSF_WAIT, peer->nsf[afi][safi]) to apply this only in the
- * GR helper context.
+ * we additionally gate on the GR-specific mark
+ * (BGP_PATH_RESTART_KEPT) to apply this only in the GR helper context.
  *
  * SAFI_UNREACH has no forwarding state.  Per
  * draft-tantsura-idr-unreachability-safi GR semantics, stale routes
@@ -1852,36 +1903,290 @@ void bgp_nht_entry_release(struct bgp_nexthop_cache *bnc)
  * GR helper context and the caller should continue with normal
  * NH-unreachable handling.
  */
-static bool bgp_nht_handle_gr_stale_nh_unreach(struct bgp_path_info *path,
-					       struct bgp_nexthop_cache *bnc,
-					       struct bgp_dest *dest,
-					       const struct prefix *p,
-					       struct bgp *bgp_path, afi_t afi,
-					       safi_t safi)
+static bool bgp_nht_handle_gr_stale_nh_unreach(struct bgp_path_info *path)
 {
-	if (!CHECK_FLAG(path->flags, BGP_PATH_STALE))
-		return false;
-	if (!CHECK_FLAG(path->peer->sflags, PEER_STATUS_NSF_WAIT))
-		return false;
-	if (!path->peer->nsf[afi][safi])
+	struct bgp_dest *dest = path->net;
+	const struct prefix *p = bgp_dest_get_prefix(dest);
+	struct bgp *bgp_path = bgp_dest_table(dest)->bgp;
+	afi_t afi = family2afi(p->family);
+	safi_t safi = bgp_dest_table(dest)->safi;
+
+	if (!bgp_path_kept_by_restart(path))
 		return false;
 
 	if (safi == SAFI_UNREACH) {
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("%pBP NH %pFX unreachable.  Retaining stale path for %pFX in %s",
-				   path->peer, &bnc->prefix, p,
-				   get_afi_safi_str(afi, safi, false));
+			zlog_debug("%pBP NH unreachable.  Retaining stale path for %pFX in %s",
+				   path->peer, p, get_afi_safi_str(afi, safi, false));
 		return true;
 	}
 
 	if (bgp_debug_neighbor_events(path->peer))
-		zlog_debug("%pBP NH %pFX unreachable and path stale (GR helper), deleting %pFX",
-			   path->peer, &bnc->prefix, p);
+		zlog_debug("%pBP NH unreachable and path stale (GR helper), deleting %pFX",
+			   path->peer, p);
 	if (safi == SAFI_UNICAST &&
 	    bgp_path->inst_type != BGP_INSTANCE_TYPE_VIEW)
 		vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp_path, path);
 	bgp_rib_remove(dest, path, path->peer, afi, safi);
 	return true;
+}
+
+/*
+ * Whether path is valid through its entry bnc for all who ask: by the rule of
+ * the entry, by the check for addresses of this router, and by what a leaked
+ * copy forwards through, of which the next hop says nothing.
+ */
+static bool bgp_path_nht_usable(struct bgp_nexthop_cache *bnc, struct bgp_path_info *path)
+{
+	struct bgp_dest *dest = path->net;
+	const struct bgp_table *table = bgp_dest_table(dest);
+	afi_t afi = family2afi(bgp_dest_get_prefix(dest)->family);
+
+	if (bgp_path_nexthop_plain(path, table->safi) &&
+	    bgp_update_martian_nexthop(bnc->bgp, afi, table->safi, path->type, path->sub_type,
+				       path->attr, dest)) {
+		if (BGP_DEBUG(nht, NHT)) {
+			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
+
+			zlog_debug("%s: prefix (%s:%u:%u)%pBD (vrf %s), ignoring path due to martian or self-next-hop",
+				   __func__, dv.name, dv.id, dv.table_id, dest, table->bgp->name);
+		}
+		return false;
+	}
+	return bgp_path_nexthop_valid(bnc, path, table->safi) && vpn_leak_copy_forwards(path);
+}
+
+/*
+ * The path starts or stops being valid by what is known of its next hop: for
+ * its imports, its export to the VPN and who listens. The caller selects.
+ */
+static void bgp_path_nht_publish(struct bgp_path_info *path, bool valid)
+{
+	const struct bgp_table *table = bgp_dest_table(path->net);
+
+	if (valid)
+		bgp_path_info_set_flag(path->net, path, BGP_PATH_VALID);
+	else
+		bgp_path_info_unset_flag(path->net, path, BGP_PATH_VALID);
+
+	if (table->safi == SAFI_EVPN)
+		bgp_evpn_import_pass(path, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
+	if (table->safi == SAFI_UNICAST && table->bgp->inst_type != BGP_INSTANCE_TYPE_VIEW) {
+		if (valid)
+			vpn_leak_from_vrf_update(bgp_get_default(), table->bgp, path);
+		else
+			vpn_leak_from_vrf_withdraw(bgp_get_default(), table->bgp, path);
+	}
+	hook_call(bgp_nht_path_update, table->bgp, path, valid);
+}
+
+bool bgp_path_nht_listed(const struct bgp_path_info *path)
+{
+	return path->nh_thread.le_prev != NULL;
+}
+
+/* The address of the entry is the prefix of path itself */
+static bool bgp_path_is_own_next_hop(const struct bgp_path_info *path,
+				     const struct bgp_nexthop_cache *bnc)
+{
+	return path->net && prefix_same(bgp_dest_get_prefix(path->net), &bnc->prefix);
+}
+
+/* A path is asked again for the inputs that it reads, a bit each */
+struct bgp_nht_reader {
+	struct bgp_path_info *path;
+	unsigned int inputs;
+};
+
+struct bgp_nht_readers {
+	struct bgp_nht_reader *readers;
+	unsigned int count, room;
+};
+
+DEFINE_MTYPE_STATIC(BGPD, BGP_NHT_READERS, "BGP paths that are asked again");
+
+/* What changed for path, by the neighbor of its first source and the instances of both */
+static unsigned int bgp_nht_path_inputs(const struct bgp *bgp, struct bgp_path_info *path)
+{
+	const struct peer *sender = bgp_get_imported_bpi_ultimate(path)->peer;
+	const unsigned int check = 1U << BGP_NHT_INPUT_IMPORT_CHECK;
+	unsigned int inputs = 0;
+
+	if (sender->bgp == bgp)
+		inputs |= sender->nht_inputs | (bgp->nht_inputs & ~check);
+	if (bgp_dest_table(path->net)->bgp == bgp)
+		inputs |= bgp->nht_inputs & check;
+	return inputs;
+}
+
+/* path is in the sets, and is taken where one of them has a changed input of it */
+static void bgp_nht_reader_take(struct bgp_nht_readers *found, const struct bgp *bgp,
+				struct bgp_path_info *path, unsigned int sets)
+{
+	unsigned int inputs = bgp_nht_path_inputs(bgp, path);
+
+	if (!(bgp_nht_input_readers(inputs) & sets))
+		return;
+	if (found->count == found->room) {
+		found->room = found->room ? 2 * found->room : 64;
+		found->readers = XREALLOC(MTYPE_BGP_NHT_READERS, found->readers,
+					  found->room * sizeof(*found->readers));
+	}
+	bgp_dest_lock_node(path->net);
+	found->readers[found->count++] = (struct bgp_nht_reader){ .path = bgp_path_info_lock(path),
+								  .inputs = inputs };
+}
+
+/* The paths on the entries of the instance at, in the sets that bgp's inputs have readers in */
+static void bgp_nht_entries_take(struct bgp_nht_readers *found, const struct bgp *bgp,
+				 struct bgp *at, unsigned int sets)
+{
+	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++) {
+		struct bgp_nexthop_cache *bnc;
+
+		frr_each (bgp_nexthop_cache, &at->nexthop_cache_table[afi], bnc) {
+			struct bgp_path_info *path;
+			unsigned int in = 0;
+
+			/* the gateway of an EVPN route depends on nothing of this */
+			if (bnc->is_evpn_gwip_nexthop)
+				continue;
+			/* the neighbor of a path is of the instance that has the entry */
+			if (at == bgp)
+				in = BGP_NHT_READERS_ENTRIES;
+			if (at == bgp && bnc->prefix.family == AF_INET6 &&
+			    IN6_IS_ADDR_LINKLOCAL(&bnc->prefix.u.prefix6))
+				in |= BGP_NHT_READERS_LINK_LOCAL;
+			if (!(in & sets) &&
+			    !(bnc->own_prefix_count && (sets & BGP_NHT_READERS_OWN)))
+				continue;
+			LIST_FOREACH (path, &bnc->paths, nh_thread)
+				bgp_nht_reader_take(found, bgp, path,
+						    bgp_path_is_own_next_hop(path, bnc)
+							    ? in | BGP_NHT_READERS_OWN
+							    : in);
+		}
+	}
+}
+
+/*
+ * Compare path once more, because inputs of its question changed, and give a
+ * changed verdict to who owns the path: the flag, its copies, the selection,
+ * which tells zebra and the neighbors.
+ */
+static void bgp_path_nht_ask_again(struct bgp_path_info *path, unsigned int inputs)
+{
+	struct bgp_dest *dest = path->net;
+	const struct bgp_table *table = bgp_dest_table(dest);
+	struct bgp_path_nht_again_facts facts;
+	struct bgp_path_nht_result result;
+	struct bgp_nexthop_cache *bnc;
+
+	if (CHECK_FLAG(path->flags, BGP_PATH_REMOVED) || !bgp_path_nht_listed(path))
+		return;
+	/* the session is gone: its paths go too, but for those that a restart keeps */
+	if (bgp_path_nht_kind_of(path) == BGP_PNHT_RECEIVED && bgp_path_session_over(path))
+		return;
+
+	result = bgp_path_nht_sync(path);
+	bnc = path->nexthop;
+	facts = (struct bgp_path_nht_again_facts){
+		.says = result.says,
+		.answered = !bnc || bnc->bgp->inst_type == BGP_INSTANCE_TYPE_VIEW ||
+			    CHECK_FLAG(bnc->flags, BGP_NEXTHOP_ANSWERED),
+		.valid = bnc ? bgp_path_nht_verdict(bnc->bgp->inst_type == BGP_INSTANCE_TYPE_VIEW,
+						    bgp_path_nht_usable(bnc, path))
+			     : result.valid,
+		.was_valid = CHECK_FLAG(path->flags, BGP_PATH_VALID),
+		/* one without an entry is installed over the link of its neighbor */
+		.moved = result.moved || (!bnc && CHECK_FLAG(inputs, 1U << BGP_NHT_INPUT_LINK)),
+		.history = CHECK_FLAG(path->flags, BGP_PATH_HISTORY),
+		.kept = bgp_path_kept_by_restart(path),
+	};
+	facts.valid = facts.valid && bgp_path_encapsulation_accepted(path);
+
+	switch (bgp_path_nht_again(&facts)) {
+	case BGP_PNHT_AGAIN_NOTHING:
+	case BGP_PNHT_AGAINS:
+		return;
+	case BGP_PNHT_AGAIN_END:
+		if (bgp_nht_handle_gr_stale_nh_unreach(path))
+			return;
+		fallthrough;
+	case BGP_PNHT_AGAIN_INVALID:
+		bgp_path_nht_publish(path, false);
+		break;
+	case BGP_PNHT_AGAIN_VALID:
+		bgp_path_nht_publish(path, true);
+		break;
+	case BGP_PNHT_AGAIN_INSTALL:
+		bgp_path_info_set_flag(dest, path, BGP_PATH_IGP_CHANGED);
+		if (table->safi == SAFI_UNICAST && table->bgp->inst_type != BGP_INSTANCE_TYPE_VIEW)
+			vpn_leak_from_vrf_update(bgp_get_default(), table->bgp, path);
+		break;
+	}
+	bgp_process(table->bgp, dest, path, family2afi(bgp_dest_get_prefix(dest)->family),
+		    table->safi);
+}
+
+/* The readers are taken first: to ask one moves it, and can write and move others */
+static void bgp_nht_inputs_look(struct event *event)
+{
+	struct bgp *bgp = EVENT_ARG(event), *at;
+	struct bgp_nht_readers found = {};
+	unsigned int inputs = bgp->nht_inputs, sets;
+	struct bgp_path_info *path;
+	struct listnode *node;
+	struct peer *peer;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		inputs |= peer->nht_inputs;
+	sets = bgp_nht_input_readers(inputs);
+
+	bgp_nht_entries_take(&found, bgp, bgp, sets);
+	/* a copy with the import check of bgp is on an entry of its source's instance */
+	if (sets & BGP_NHT_READERS_OWN)
+		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, at))
+			if (at != bgp)
+				bgp_nht_entries_take(&found, bgp, at, sets);
+	LIST_FOREACH (path, &bgp->nht_by_neighbor, nh_thread)
+		bgp_nht_reader_take(&found, bgp, path, BGP_NHT_READERS_BY_NEIGHBOR);
+	LIST_FOREACH (path, &bgp->nht_by_check, nh_thread)
+		bgp_nht_reader_take(&found, bgp, path, BGP_NHT_READERS_BY_CHECK);
+
+	bgp->nht_inputs = 0;
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		peer->nht_inputs = 0;
+
+	/* a copy reads the entry of its first source, so it comes after that */
+	for (unsigned int copies = 0; copies < 2; copies++)
+		for (unsigned int i = 0; i < found.count; i++) {
+			path = found.readers[i].path;
+			if ((bgp_get_imported_bpi_ultimate(path) != path) == copies)
+				bgp_path_nht_ask_again(path, found.readers[i].inputs);
+		}
+
+	for (unsigned int i = 0; i < found.count; i++) {
+		struct bgp_dest *dest = found.readers[i].path->net;
+
+		bgp_path_info_unlock(found.readers[i].path);
+		bgp_dest_unlock_node(dest);
+	}
+	XFREE(MTYPE_BGP_NHT_READERS, found.readers);
+}
+
+void bgp_nht_input_changed(struct bgp *bgp, struct peer *peer, enum bgp_nht_input input)
+{
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		return;
+	/* a group sends nothing: its members are told each */
+	if (peer && CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
+		return;
+	if (peer)
+		SET_FLAG(peer->nht_inputs, 1U << input);
+	else
+		SET_FLAG(bgp->nht_inputs, 1U << input);
+	event_add_event(bm->master, bgp_nht_inputs_look, bgp, 0, &bgp->t_nht_inputs);
 }
 
 /**
@@ -1944,8 +2249,7 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		 * 4724 §4.2 via bgp_nht_handle_gr_stale_nh_unreach().
 		 */
 		peer = path->peer;
-		if (peer->nht_entry == bnc && !peer_established(peer->connection) &&
-		    !(CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) && peer->nsf[afi][safi]))
+		if (peer->nht_entry == bnc && bgp_path_session_over(path))
 			continue;
 
 		if (path->type == ZEBRA_ROUTE_BGP &&
@@ -1977,22 +2281,9 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		 * nexthops with labels
 		 */
 
-		bool bnc_is_valid_nexthop = false;
+		bool bnc_is_valid_nexthop;
 		bool old_path_valid = false;
 		bool exported_again;
-
-		if (bgp_path_nexthop_plain(path, safi) &&
-		    bgp_update_martian_nexthop(bnc->bgp, afi, safi, path->type, path->sub_type,
-					       path->attr, dest)) {
-			if (BGP_DEBUG(nht, NHT)) {
-				struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
-
-				zlog_debug("%s: prefix (%s:%u:%u)%pBD (vrf %s), ignoring path due to martian or self-next-hop",
-					   __func__, dv.name, dv.id, dv.table_id, dest,
-					   bgp_path->name);
-			}
-		} else
-			bnc_is_valid_nexthop = bgp_path_nexthop_valid(bnc, path, safi);
 
 		if (BGP_DEBUG(nht, NHT)) {
 			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
@@ -2018,8 +2309,7 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		    || CHECK_FLAG(path->flags, BGP_PATH_HISTORY))
 			continue;
 
-		/* the next hop says nothing about what a leaked copy forwards through */
-		bnc_is_valid_nexthop = bnc_is_valid_nexthop && vpn_leak_copy_forwards(path);
+		bnc_is_valid_nexthop = bgp_path_nht_usable(bnc, path);
 
 		/* Copy the metric to the path. Will be used for bestpath
 		 * computation */
@@ -2052,40 +2342,9 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 						 path);
 			exported_again = true;
 		} else if (old_path_valid != bnc_is_valid_nexthop) {
-			if (old_path_valid) {
-				if (bgp_nht_handle_gr_stale_nh_unreach(path, bnc, dest, p,
-								       bgp_path, afi, safi))
-					continue;
-
-				/* No longer valid, clear flag; also for EVPN
-				 * routes, unimport from VRFs if needed.
-				 */
-				bgp_path_info_unset_flag(dest, path,
-							 BGP_PATH_VALID);
-				if (safi == SAFI_EVPN)
-					bgp_evpn_import_pass(path, EVPN_IMPORT_UPDATE,
-							     evpn_import_everywhere);
-				if (safi == SAFI_UNICAST &&
-				    (bgp_path->inst_type !=
-				     BGP_INSTANCE_TYPE_VIEW))
-					vpn_leak_from_vrf_withdraw(
-						bgp_get_default(), bgp_path,
-						path);
-			} else {
-				/* Path becomes valid, set flag; also for EVPN
-				 * routes, import from VRFs if needed.
-				 */
-				bgp_path_info_set_flag(dest, path, BGP_PATH_VALID);
-				if (safi == SAFI_EVPN)
-					bgp_evpn_import_pass(path, EVPN_IMPORT_UPDATE,
-							     evpn_import_everywhere);
-				if (safi == SAFI_UNICAST &&
-				    (bgp_path->inst_type !=
-				     BGP_INSTANCE_TYPE_VIEW))
-					vpn_leak_from_vrf_update(
-						bgp_get_default(), bgp_path,
-						path);
-			}
+			if (old_path_valid && bgp_nht_handle_gr_stale_nh_unreach(path))
+				continue;
+			bgp_path_nht_publish(path, bnc_is_valid_nexthop);
 		}
 
 		/*
@@ -2097,9 +2356,6 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		 */
 		if (old_path_valid && bnc_is_valid_nexthop && !exported_again)
 			bgp_mplsvpn_path_nh_answered(path, bnc);
-
-		if (old_path_valid != bnc_is_valid_nexthop)
-			hook_call(bgp_nht_path_update, bgp_path, path, bnc_is_valid_nexthop);
 
 		if (old_path_valid != bnc_is_valid_nexthop ||
 		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED) ||
@@ -2126,15 +2382,39 @@ void path_nh_map(struct bgp_path_info *path, struct bgp_nexthop_cache *bnc,
 		 bool make)
 {
 	if (path->nexthop) {
-		LIST_REMOVE(path, nh_thread);
 		path->nexthop->path_count--;
+		if (bgp_path_is_own_next_hop(path, path->nexthop))
+			path->nexthop->own_prefix_count--;
 		path->nexthop = NULL;
+	}
+	if (bgp_path_nht_listed(path)) {
+		LIST_REMOVE(path, nh_thread);
+		path->nh_thread.le_prev = NULL;
 	}
 	if (make) {
 		LIST_INSERT_HEAD(&(bnc->paths), path, nh_thread);
 		path->nexthop = bnc;
 		path->nexthop->path_count++;
+		if (bgp_path_is_own_next_hop(path, bnc))
+			bnc->own_prefix_count++;
 	}
+}
+
+void path_nh_list(struct bgp_path_info *path, struct bgp_path_nht_list *list)
+{
+	path_nh_map(path, NULL, false);
+	if (list)
+		LIST_INSERT_HEAD(list, path, nh_thread);
+}
+
+void bgp_path_nht_lists_reset(struct bgp *bgp)
+{
+	struct bgp_path_info *path;
+
+	while ((path = LIST_FIRST(&bgp->nht_by_neighbor)))
+		path_nh_list(path, NULL);
+	while ((path = LIST_FIRST(&bgp->nht_by_check)))
+		path_nh_list(path, NULL);
 }
 
 /*

@@ -1307,30 +1307,32 @@ enum connect_result bgp_connect(struct peer_connection *connection)
 int bgp_getsockname(struct peer_connection *connection)
 {
 	struct peer *peer = connection->peer;
-	struct interface *link_ifp = peer->nexthop.link_ifp;
-	bool usable;
+	const struct bgp_nexthop old = peer->nexthop;
+	struct bgp_nexthop nexthop;
 
-	/* A new connection: its next hops owe nothing to the last one's. */
-	usable = bgp_nexthop_derive(peer, connection->su_local, connection->su_remote, NULL,
-				    &peer->nexthop);
-	/* The hop mode of BFD follows the link the peer is on. */
-	if (link_ifp != peer->nexthop.link_ifp)
-		bgp_peer_bfd_update_source(peer);
-
-	if (!usable) {
-		/* no nexthop, but the admin has enforced the source address with an ip-transparent mode
-		 * so let's honor the configuration.
-		 */
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_IP_TRANSPARENT) &&
-		    CHECK_FLAG(peer->flags, PEER_FLAG_UPDATE_SOURCE))
-			return 0;
+	/*
+	 * A new connection: its next hops owe nothing to the last one's. Without
+	 * a usable one an ip-transparent mode with a source address set by the
+	 * admin is honored. A connection that is refused leaves the next hops:
+	 * routes that a restart keeps are reached as before.
+	 */
+	if (!bgp_nexthop_derive(peer, connection->su_local, connection->su_remote, NULL, &nexthop) &&
+	    !(CHECK_FLAG(peer->flags, PEER_FLAG_IP_TRANSPARENT) &&
+	      CHECK_FLAG(peer->flags, PEER_FLAG_UPDATE_SOURCE))) {
 		flog_err(EC_BGP_NH_UPD,
 			 "%s: nexthop_set failed, local: %pSUp remote: %pSUp update_if: %s resetting connection - intf %s",
 			 peer->host, connection->su_local, connection->su_remote,
 			 peer->update_if ? peer->update_if : "(None)",
-			 peer->nexthop.ifp ? peer->nexthop.ifp->name : "(Unknown)");
+			 nexthop.ifp ? nexthop.ifp->name : "(Unknown)");
 		return -1;
 	}
+
+	peer->nexthop = nexthop;
+	/* The hop mode of BFD follows the link the peer is on. */
+	if (old.link_ifp != peer->nexthop.link_ifp)
+		bgp_peer_bfd_update_source(peer);
+	/* the routes that a restart keeps follow the connection, before it is Established */
+	bgp_peer_nexthop_changed(peer, &old);
 	return 0;
 }
 

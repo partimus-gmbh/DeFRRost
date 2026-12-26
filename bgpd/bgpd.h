@@ -978,6 +978,21 @@ struct bgp {
 	/* Tree for import-check */
 	struct bgp_nexthop_cache_head import_check_table[AFI_MAX];
 
+	/*
+	 * The paths that ask for no entry because of the link or the
+	 * capability of their neighbor in this instance, and because of the
+	 * import check of this instance (enum bgp_path_nht_by).
+	 */
+	struct bgp_path_nht_list nht_by_neighbor;
+	struct bgp_path_nht_list nht_by_check;
+
+	/*
+	 * The inputs of next-hop questions that changed for the whole instance
+	 * (1 << enum bgp_nht_input), until their readers are asked again.
+	 */
+	uint8_t nht_inputs;
+	struct event *t_nht_inputs;
+
 	struct bgp_table *connected_table[AFI_MAX];
 
 	struct hash *address_hash;
@@ -2011,6 +2026,9 @@ struct peer {
 	bool nht_was_up;
 	/* it asks again (bgp_peer_nht_request()), only while it holds an entry */
 	struct event *t_nht_request;
+
+	/* what changed for the paths it sent (bgp_nht_input_changed()), a bit each */
+	uint8_t nht_inputs;
 
 	/* in the list of that entry (bgp_nexthop_cache.peers) */
 	LIST_ENTRY(peer) nht_thread;
@@ -3810,6 +3828,17 @@ static inline safi_t bgp_peer_rx_safi(const struct peer *peer, afi_t afi, safi_t
 	if (rib_safi == SAFI_UNICAST && peer->afc[afi][SAFI_LABELED_UNICAST])
 		return SAFI_LABELED_UNICAST;
 	return rib_safi;
+}
+
+/*
+ * The session of the neighbor is gone and an open graceful restart keeps its
+ * paths in a RIB. Not to be asked later about one path: the session is back
+ * before its paths are (BGP_PATH_RESTART_KEPT).
+ */
+static inline bool bgp_peer_restart_keeps(const struct peer *peer, afi_t afi, safi_t rib_safi)
+{
+	return CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) &&
+	       peer->nsf[afi][bgp_peer_rx_safi(peer, afi, rib_safi)];
 }
 
 /*

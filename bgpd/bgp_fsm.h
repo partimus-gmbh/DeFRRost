@@ -201,7 +201,7 @@ bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev);
  * class, its hop limit or a connected check. Every writer of these calls it
  * after the write. The neighbor asks again once, in an event of its own, and
  * until then no answer to the old question reaches it. One that holds no
- * entry asks at its next start.
+ * entry asks at its next start. The routes it sent ask again too.
  */
 void bgp_peer_nht_request(struct peer *peer);
 /* The same for every neighbor of the instance */

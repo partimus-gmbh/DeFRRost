@@ -215,6 +215,7 @@ static int bgp_ifp_destroy(struct interface *ifp)
 			if (peer->nexthop.ifp == ifp) {
 				peer->nexthop.ifp = NULL;
 				peer->nexthop.ifindex = 0;
+				bgp_nht_input_changed(nbgp, peer, BGP_NHT_INPUT_LINK);
 			}
 			if (peer->nexthop.link_ifp == ifp)
 				peer->nexthop.link_ifp = NULL;
@@ -930,6 +931,7 @@ static struct in6_addr *
 bgp_path_info_to_ipv6_nexthop(struct bgp_path_info *path, ifindex_t *ifindex)
 {
 	struct in6_addr *nexthop = NULL;
+	ifindex_t link;
 
 	/* Only global address nexthop exists. */
 	if (path->attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL
@@ -964,6 +966,11 @@ bgp_path_info_to_ipv6_nexthop(struct bgp_path_info *path, ifindex_t *ifindex)
 			}
 		}
 	}
+
+	/* the attribute has the link of the receipt, the session can be on another one now */
+	link = nexthop ? bgp_path_nht_link(path, nexthop) : 0;
+	if (link)
+		*ifindex = link;
 
 	return nexthop;
 }

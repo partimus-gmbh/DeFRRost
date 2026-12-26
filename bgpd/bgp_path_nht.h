@@ -76,6 +76,8 @@ struct bgp_path_nht_facts {
 	/* of a received path, or of the source of a copy: */
 	/* a link-local address in the global field, with the capability */
 	bool untracked;
+	/* a link-local address on the link of the session, which has none now */
+	bool no_link;
 	/* the prefix is its own next hop */
 	bool own_next_hop;
 	/* the neighbor is a reflector client */
@@ -107,10 +109,25 @@ enum bgp_path_nht_ask {
 	BGP_PNHT_ASKS,
 };
 
+/*
+ * What decided a path that asks for no entry. An instance has a list of the
+ * paths of each: no entry leads to them when this changes.
+ */
+enum bgp_path_nht_by {
+	/* nothing that changes under the path */
+	BGP_PNHT_BY_ITSELF = 0,
+	/* the link or the capability of the neighbor: a list of its instance */
+	BGP_PNHT_BY_NEIGHBOR,
+	/* the import check: a list of the instance of the path's table */
+	BGP_PNHT_BY_CHECK,
+	BGP_PNHT_BYS,
+};
+
 struct bgp_path_nht_want {
 	enum bgp_path_nht_ask ask;
 	/* without an entry: the verdict, false for no word on it too */
 	bool valid, says;
+	enum bgp_path_nht_by by;
 	/* with an entry: its next hops have to be connected */
 	bool single_hop;
 };
@@ -146,6 +163,70 @@ struct bgp_path_nht_step {
  */
 extern struct bgp_path_nht_step bgp_path_nht_step(unsigned int holds, unsigned int wants,
 						  bool asked);
+
+/*
+ * What the question of a path depends on beside the path. It changes while the
+ * path stays as it is, so the paths that read it are asked again.
+ */
+enum bgp_nht_input {
+	/* of an instance: a network, or a route's own prefix, has to be in the RIB */
+	BGP_NHT_INPUT_IMPORT_CHECK = 0,
+	/* the next hops of a neighbor have to be connected */
+	BGP_NHT_INPUT_CONNECTED,
+	/* the interface of a session, and its link-local next hop capability */
+	BGP_NHT_INPUT_LINK,
+	BGP_NHT_INPUT_CAPABILITY,
+	/* the neighbor is a reflector client */
+	BGP_NHT_INPUT_CLIENT,
+	BGP_NHT_INPUTS,
+};
+
+/* where the paths are that read an input */
+/* on the entries of the instance of the neighbor, on those of link-local addresses alone */
+#define BGP_NHT_READERS_ENTRIES	   (1U << 0)
+#define BGP_NHT_READERS_LINK_LOCAL (1U << 1)
+/* on an entry of any instance, whose address is their prefix */
+#define BGP_NHT_READERS_OWN (1U << 2)
+/* on none, on the lists of an instance */
+#define BGP_NHT_READERS_BY_NEIGHBOR (1U << 3)
+#define BGP_NHT_READERS_BY_CHECK    (1U << 4)
+
+/* inputs: a bit each, 1 << enum bgp_nht_input. A network is not among the readers. */
+extern unsigned int bgp_nht_input_readers(unsigned int inputs);
+
+/* a path that was compared again because an input of its question changed */
+struct bgp_path_nht_again_facts {
+	/* the compare has a word on it */
+	bool says;
+	/* it is on an entry that has its answer, or on none */
+	bool answered;
+	/* the verdict now, and the one that is published */
+	bool valid, was_valid;
+	/* it is on another entry, or its link is another one */
+	bool moved;
+	/* dampening keeps it as history */
+	bool history;
+	/* a graceful restart kept it, and the neighbor has not sent it again */
+	bool kept;
+};
+
+enum bgp_path_nht_again {
+	BGP_PNHT_AGAIN_NOTHING = 0,
+	BGP_PNHT_AGAIN_VALID,
+	BGP_PNHT_AGAIN_INVALID,
+	/* valid as before, over something else */
+	BGP_PNHT_AGAIN_INSTALL,
+	/* its next hop does not count, so the restart does not keep it */
+	BGP_PNHT_AGAIN_END,
+	BGP_PNHT_AGAINS,
+};
+
+/*
+ * What becomes of the path. An entry without an answer says nothing yet: the
+ * path stays as it is published, and the answer decides for every path of the
+ * entry.
+ */
+extern enum bgp_path_nht_again bgp_path_nht_again(const struct bgp_path_nht_again_facts *facts);
 
 /* what a user asks of the entry at an address, a path or a neighbor */
 struct bgp_nht_need_facts {

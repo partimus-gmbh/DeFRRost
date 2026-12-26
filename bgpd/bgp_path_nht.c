@@ -18,6 +18,14 @@ static bool bgp_path_nht_single_hop(const struct bgp_path_nht_facts *facts)
 	return facts->source == BGP_PNHT_SOURCE_RECEIVED && facts->single_hop;
 }
 
+/* No entry, and what decided that */
+static struct bgp_path_nht_want bgp_path_nht_none(bool valid, enum bgp_path_nht_by by)
+{
+	return (struct bgp_path_nht_want){
+		.ask = BGP_PNHT_ASK_NONE, .says = true, .valid = valid, .by = by
+	};
+}
+
 static struct bgp_path_nht_want bgp_path_nht_copy(const struct bgp_path_nht_facts *facts)
 {
 	const struct bgp_path_nht_want valid = { .ask = BGP_PNHT_ASK_NONE,
@@ -47,10 +55,12 @@ static struct bgp_path_nht_want bgp_path_nht_copy(const struct bgp_path_nht_fact
 	}
 	if (facts->other_family)
 		return invalid;
+	if (facts->no_link && facts->holds != BGP_PNHT_HOLDS_ADDRESS)
+		return bgp_path_nht_none(false, BGP_PNHT_BY_NEIGHBOR);
 	if (facts->untracked && facts->holds != BGP_PNHT_HOLDS_ADDRESS)
-		return valid;
+		return bgp_path_nht_none(true, BGP_PNHT_BY_NEIGHBOR);
 	if (facts->own_next_hop && facts->import_check)
-		return invalid;
+		return bgp_path_nht_none(false, BGP_PNHT_BY_CHECK);
 	want.single_hop = bgp_path_nht_single_hop(facts);
 	return want;
 }
@@ -62,7 +72,6 @@ struct bgp_path_nht_want bgp_path_nht_want(const struct bgp_path_nht_facts *fact
 	const struct bgp_path_nht_want valid = { .ask = BGP_PNHT_ASK_NONE,
 						 .says = true,
 						 .valid = true };
-	const struct bgp_path_nht_want invalid = { .ask = BGP_PNHT_ASK_NONE, .says = true };
 	struct bgp_path_nht_want want = {};
 	bool unicast = facts->table == BGP_PNHT_TABLE_UNICAST ||
 		       facts->table == BGP_PNHT_TABLE_LABELED;
@@ -79,10 +88,12 @@ struct bgp_path_nht_want bgp_path_nht_want(const struct bgp_path_nht_facts *fact
 		if (!unicast && facts->table != BGP_PNHT_TABLE_VPN &&
 		    facts->table != BGP_PNHT_TABLE_EVPN)
 			return valid;
+		if (facts->no_link)
+			return bgp_path_nht_none(false, BGP_PNHT_BY_NEIGHBOR);
 		if (facts->untracked)
-			return valid;
+			return bgp_path_nht_none(true, BGP_PNHT_BY_NEIGHBOR);
 		if (facts->own_next_hop && facts->import_check && !facts->client)
-			return invalid;
+			return bgp_path_nht_none(false, BGP_PNHT_BY_CHECK);
 		want.ask = BGP_PNHT_ASK_NEXT_HOP;
 		want.single_hop = facts->single_hop;
 		return want;
@@ -117,6 +128,40 @@ struct bgp_path_nht_step bgp_path_nht_step(unsigned int holds, unsigned int want
 	if (wants)
 		step.actions[step.n++] = BGP_PNHT_DO_METRIC;
 	return step;
+}
+
+unsigned int bgp_nht_input_readers(unsigned int inputs)
+{
+	static const unsigned int readers[BGP_NHT_INPUTS] = {
+		[BGP_NHT_INPUT_IMPORT_CHECK] = BGP_NHT_READERS_OWN | BGP_NHT_READERS_BY_CHECK,
+		[BGP_NHT_INPUT_CONNECTED] = BGP_NHT_READERS_ENTRIES,
+		/* a prefix that is its own link-local next hop is refused by the check first */
+		[BGP_NHT_INPUT_LINK] = BGP_NHT_READERS_LINK_LOCAL | BGP_NHT_READERS_BY_NEIGHBOR |
+				       BGP_NHT_READERS_BY_CHECK,
+		[BGP_NHT_INPUT_CAPABILITY] = BGP_NHT_READERS_LINK_LOCAL |
+					     BGP_NHT_READERS_BY_NEIGHBOR | BGP_NHT_READERS_BY_CHECK,
+		[BGP_NHT_INPUT_CLIENT] = BGP_NHT_READERS_OWN | BGP_NHT_READERS_BY_CHECK,
+	};
+	unsigned int found = 0;
+
+	for (unsigned int i = 0; i < BGP_NHT_INPUTS; i++)
+		if (inputs & (1U << i))
+			found |= readers[i];
+	return found;
+}
+
+enum bgp_path_nht_again bgp_path_nht_again(const struct bgp_path_nht_again_facts *facts)
+{
+	/* the reuse of a dampened path takes the verdict of then */
+	if (!facts->says || !facts->answered || facts->history)
+		return BGP_PNHT_AGAIN_NOTHING;
+	if (facts->valid && facts->was_valid)
+		return facts->moved ? BGP_PNHT_AGAIN_INSTALL : BGP_PNHT_AGAIN_NOTHING;
+	if (facts->valid)
+		return BGP_PNHT_AGAIN_VALID;
+	if (!facts->was_valid)
+		return BGP_PNHT_AGAIN_NOTHING;
+	return facts->kept ? BGP_PNHT_AGAIN_END : BGP_PNHT_AGAIN_INVALID;
 }
 
 struct bgp_nht_need bgp_nht_need(const struct bgp_nht_need_facts *facts)

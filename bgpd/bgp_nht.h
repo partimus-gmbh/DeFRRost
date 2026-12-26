@@ -6,6 +6,7 @@
 #ifndef _BGP_NHT_H
 #define _BGP_NHT_H
 
+#include "bgpd/bgp_path_nht.h"
 #include "bgpd/bgp_zebra_assoc.h"
 
 /**
@@ -129,6 +130,21 @@ struct bgp_path_nht_result {
  */
 extern struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi);
 
+/*
+ * Whoever changes what the next-hop question of paths depends on beside the
+ * paths says so here, after the change: for the paths that peer sent and their
+ * copies, or with NULL for all of the instance bgp. Once the commit or the
+ * event is through, the paths that read it are asked again, and a changed
+ * verdict is published. Nothing else is to do.
+ */
+extern void bgp_nht_input_changed(struct bgp *bgp, struct peer *peer, enum bgp_nht_input input);
+
+/*
+ * The link of the link-local next hop of pi, by which it is tracked, or on
+ * which its neighbor is now where it is not tracked. 0: neither says one.
+ */
+extern ifindex_t bgp_path_nht_link(struct bgp_path_info *pi, const struct in6_addr *hop);
+
 /* The entry pi holds has a valid answer for it. Nothing is asked. */
 extern bool bgp_path_nht_reachable(struct bgp_path_info *pi);
 
@@ -212,6 +228,15 @@ extern void bgp_nht_entry_release(struct bgp_nexthop_cache *bnc);
  */
 extern void path_nh_map(struct bgp_path_info *path,
 			struct bgp_nexthop_cache *bnc, bool make);
+
+/* The path is on no entry, but in list, NULL for in none. It holds none that is to be freed. */
+extern void path_nh_list(struct bgp_path_info *path, struct bgp_path_nht_list *list);
+
+/* The path is on an entry or in a list of an instance */
+extern bool bgp_path_nht_listed(const struct bgp_path_info *path);
+
+/* The lists of the instance end, whatever is still in them */
+extern void bgp_path_nht_lists_reset(struct bgp *bgp);
 /*
  * When we actually have the connection to
  * the zebra daemon, we need to reregister

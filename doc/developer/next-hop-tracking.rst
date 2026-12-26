@@ -111,6 +111,8 @@ provides the following APIs:
 +============================+==================================================+
 | bgp_path_nht_sync()        | compare what a path asks with the entry it holds |
 +----------------------------+--------------------------------------------------+
+| bgp_nht_input_changed()    | have the paths asked again that read a setting   |
++----------------------------+--------------------------------------------------+
 | bgp_nht_peer_ask()         | ask for the address of a neighbor                |
 +----------------------------+--------------------------------------------------+
 | bgp_parse_nexthop_update() | parse a nexthop update message coming from zebra |
@@ -176,6 +178,30 @@ Two kinds of entry ask nothing. A link-local next hop with a known interface is
 tracked by the events of that interface. A next hop that is the unspecified
 address (0.0.0.0 or ::) makes no path valid. The import check of a network
 0.0.0.0/32 or ::/128 asks as every other network does.
+
+What a question depends on
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A path asks by its attribute, and by things around it that change while the
+route stays as it was sent (``enum bgp_nht_input``): the import check of the
+instance of its table, whether the next hops of its neighbor have to be
+connected, the interface of the session, the link-local next hop capability,
+and whether the neighbor is a reflector client. Whoever changes one of them
+calls bgp_nht_input_changed() after the change, and does nothing else. One event
+per instance then compares the paths that read it once more, after everything
+else in the commit:
+
+- They are found without a walk over a table: on the entries of the instance,
+  and in two lists of the paths that ask for no entry because of one of these
+  things (``enum bgp_path_nht_by``).
+- A copy in another table reads the entry of its source, so the sources are
+  compared first.
+- A path that goes to an entry without an answer stays as it is until the answer
+  comes. A changed verdict goes the way of a changed answer: the copies, the
+  selection, zebra and the neighbors.
+
+A new thing of this kind needs a value of the enum, the readers of it in
+bgp_nht_input_readers(), and the call.
 
 4.2. Control flow
 

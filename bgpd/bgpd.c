@@ -5232,6 +5232,7 @@ int bgp_delete(struct bgp *bgp)
 
 	bgp_revalidate_end(bgp);
 
+	event_cancel(&bgp->t_nht_inputs);
 	event_cancel(&bgp->t_condition_check);
 	event_cancel(&bgp->t_startup);
 	event_cancel(&bgp->t_maxmed_onstartup);
@@ -6497,6 +6498,9 @@ static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 		if (flag == PEER_FLAG_CONNECT_RETRY_BACKOFF && !CHECK_FLAG(peer->flags, flag))
 			peer_connect_retry_backoff_off(peer);
 
+		if (flag == PEER_FLAG_CAPABILITY_LINK_LOCAL)
+			bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_CAPABILITY);
+
 		/* Execute flag action on peer. */
 		if (action.type == peer_change_reset)
 			peer_flag_modify_action(peer, flag);
@@ -6533,6 +6537,9 @@ static int peer_flag_modify(struct peer *peer, uint64_t flag, int set)
 
 		if (flag == PEER_FLAG_CONNECT_RETRY_BACKOFF && !CHECK_FLAG(member->flags, flag))
 			peer_connect_retry_backoff_off(member);
+
+		if (flag == PEER_FLAG_CAPABILITY_LINK_LOCAL)
+			bgp_nht_input_changed(member->bgp, member, BGP_NHT_INPUT_CAPABILITY);
 
 		/* Execute flag action on peer-group member. */
 		if (action.type == peer_change_reset)
@@ -6674,6 +6681,8 @@ static int peer_af_flag_modify(struct peer *peer, afi_t afi, safi_t safi,
 		peer_af_flag_inherit(peer, afi, safi, flag);
 	else
 		COND_FLAG(peer->af_flags[afi][safi], flag, set);
+	if (flag == PEER_FLAG_REFLECTOR_CLIENT)
+		bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_CLIENT);
 
 	/* Execute action when peer is established.  */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) &&
@@ -6746,6 +6755,8 @@ static int peer_af_flag_modify(struct peer *peer, afi_t afi, safi_t safi,
 			/* Update flag on peer-group member. */
 			COND_FLAG(member->af_flags[afi][safi], flag,
 				  set != member_invert);
+			if (flag == PEER_FLAG_REFLECTOR_CLIENT)
+				bgp_nht_input_changed(member->bgp, member, BGP_NHT_INPUT_CLIENT);
 
 			/* Execute flag action on peer-group member. */
 			if (peer_established(member->connection)) {

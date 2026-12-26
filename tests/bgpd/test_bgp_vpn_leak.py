@@ -148,6 +148,8 @@ for case in [
     "the copy record, a path back from its withdrawal",
     "the next-hop entry of a copy, a setting of the source's neighbor changed",
     "the next-hop entry of a copy, every sequence of 4 events",
+    "the next-hop entry of a copy, every sequence with changed settings",
+    "the next-hop entry of a copy, who writes a setting says so",
     "the copy record, the next-hop entry of a copy",
     "an RPKI answer, of the base for one prefix, invalid",
     "an RPKI answer, of the base for one prefix, no longer invalid",
