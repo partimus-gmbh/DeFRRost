@@ -1057,10 +1057,11 @@ static int bgp_path_info_source_cmp(struct bgp_path_info *a, struct bgp_path_inf
  */
 static uint64_t bgp_aigp_metric_total(struct bgp_path_info *bpi, const struct attr *attr)
 {
+	const struct peer *from = bgp_get_imported_bpi_ultimate(bpi)->peer;
 	uint64_t aigp = bgp_attr_get_aigp_metric(attr);
 
-	/* Don't increment if it's locally sourced */
-	if (bpi->peer == bpi->peer->bgp->peer_self)
+	/* no way leads to a route this router made, an import is not one of its peer_self */
+	if (from == from->bgp->peer_self)
 		return aigp;
 
 	return bgp_aigp_metric_add(aigp, bgp_path_igp_metric(bpi));
