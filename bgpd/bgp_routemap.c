@@ -1896,7 +1896,7 @@ route_match_community(void *rule, const struct prefix *prefix, void *object)
 			return RMAP_MATCH;
 	} else if (rcom->any) {
 		if (!bgp_attr_get_community(path->attr))
-			return RMAP_OKAY;
+			return RMAP_NOMATCH;
 		if (community_list_any_match(bgp_attr_get_community(path->attr),
 					     list))
 			return RMAP_MATCH;
@@ -1992,7 +1992,7 @@ route_match_lcommunity(void *rule, const struct prefix *prefix, void *object)
 			return RMAP_MATCH;
 	} else if (rcom->any) {
 		if (!bgp_attr_get_lcommunity(path->attr))
-			return RMAP_OKAY;
+			return RMAP_NOMATCH;
 		if (lcommunity_list_any_match(bgp_attr_get_lcommunity(path->attr),
 					      list))
 			return RMAP_MATCH;
@@ -2072,7 +2072,7 @@ route_match_ecommunity(void *rule, const struct prefix *prefix, void *object)
 			return RMAP_MATCH;
 	} else if (rcom->any) {
 		if (!bgp_attr_get_ecommunity(path->attr))
-			return RMAP_OKAY;
+			return RMAP_NOMATCH;
 		if (ecommunity_list_any_match(bgp_attr_get_ecommunity(path->attr), list))
 			return RMAP_MATCH;
 	} else {
@@ -4934,9 +4934,9 @@ route_match_vpn_dataplane(void *rule, const struct prefix *prefix, void *object)
 	if (dest)
 		table = bgp_dest_table(dest);
 
+	/* a unicast route is no VPN path */
 	if (!table || table->safi == SAFI_UNICAST)
-		/* applied to unicast packet, find out the path_vpn origin. XXX */
-		return RMAP_OKAY;
+		return RMAP_NOMATCH;
 
 	/* for L2VPN */
 	if (table->safi == SAFI_EVPN) {
