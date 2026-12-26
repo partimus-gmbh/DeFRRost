@@ -3167,13 +3167,13 @@ incoming/outgoing directions.
 
       torc-11# show bgp vrfs
       Type  Id     routerId          #PeersCfg  #PeersEstb  Name
-                   L3-VNI            RouterMAC              Interface
+                   L3-VNI            RouterMAC
       DFLT  0      17.0.0.6          3          3           default
-                   0                 00:00:00:00:00:00      unknown
+                   0                 00:00:00:00:00:00
        VRF  21     17.0.0.6          0          0           sym_1
-                   8888              34:11:12:22:22:01      vlan4034_l3
+                   8888              34:11:12:22:22:01
        VRF  32     17.0.0.6          0          0           sym_2
-                   8889              34:11:12:22:22:01      vlan4035_l3
+                   8889              34:11:12:22:22:01
 
       Total number of VRFs (including default): 3
 

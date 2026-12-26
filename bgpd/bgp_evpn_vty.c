@@ -360,6 +360,22 @@ static void display_rt_list(struct vty *vty, json_object *json, const char *json
 		json_object_object_add(json, json_key, json_rtl);
 }
 
+#define NO_SOURCE_TEXT "the VXLAN device has no local address, this is the router ID"
+
+/* The L3VNI is there, and zebra said no address for it */
+static bool l3vni_has_no_source(const struct bgp *bgp_vrf)
+{
+	return is_l3vni_live(bgp_vrf) && ipaddr_is_zero(&bgp_vrf->evpn_info->said.source);
+}
+
+/* Why no route has the primary pair that is announced by the configuration, else NULL */
+static const char *l3vni_primary_not_used(struct bgp *bgp_vrf)
+{
+	if (!is_l3vni_live(bgp_vrf) || !bgp_vrf->evpn_info->advertise_pip)
+		return NULL;
+	return bgp_evpn_primary_not_used(bgp_vrf, &bgp_vrf->originator_ip);
+}
+
 /* Emit the JSON fields common to the L3VNI (VRF) detailed view and the
  * table-row view. The evpn_info-derived fields are NULL-safe.
  */
@@ -379,7 +395,12 @@ static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 	bgp_evpn_rd_json(json_vni, "rd", "rdNone", bgp_evpn_vrf_held_rd(bgp_vrf),
 			 bgp_vrf->asnotation, bgp_evpn_vrf_rd_none(bgp_vrf, none, sizeof(none)));
 	json_object_string_addf(json_vni, "originatorIp", "%pIA", &bgp_vrf->originator_ip);
+	if (l3vni_has_no_source(bgp_vrf))
+		json_object_string_add(json_vni, "originatorIpReason", NO_SOURCE_TEXT);
 	if (bgp_vrf->evpn_info) {
+		reason = l3vni_primary_not_used(bgp_vrf);
+		if (reason)
+			json_object_string_add(json_vni, "primaryNotUsed", reason);
 		json_object_string_add(json_vni, "advertisePip",
 				       bgp_vrf->evpn_info->advertise_pip ? "Enabled" : "Disabled");
 		json_object_string_addf(json_vni, "sysIP", "%pIA", &bgp_vrf->evpn_info->pip_ip);
@@ -415,6 +436,9 @@ static void evpn_l2vni_fill_json(json_object *json_vni, struct evpn_bd *vpn,
 	bgp_evpn_rd_json(json_vni, "rd", "rdNone", evpn_bd_held_rd(vpn), asnotation,
 			 evpn_bd_rd_none(vpn, none, sizeof(none)));
 	json_object_string_addf(json_vni, "originatorIp", "%pIA", &vpn->originator_ip);
+	if (evpn_bd_is_live(vpn) && bgp_model_evpn_vni_endpoint_follows(vpn->vni))
+		json_object_string_add(json_vni, "originatorIpReason", NO_SOURCE_TEXT);
+	json_object_string_add(json_vni, "svi", zapi_evpn_svi_text(vpn->svi));
 	json_object_string_addf(json_vni, "mcastGroup", "%pI4", &vpn->mcast_grp);
 	/* why the VNI is not live, its RD conflict */
 	bgp_model_evpn_vni_json(vpn->vni, json_vni);
@@ -428,6 +452,7 @@ static void evpn_l2vni_fill_json(json_object *json_vni, struct evpn_bd *vpn,
 static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *json)
 {
 	const struct ethaddr rmac = bgp_evpn_vrf_rmac(bgp_vrf);
+	const char *not_used;
 	char rd[RD_ADDRSTRLEN + 160], none[160];
 	char *soo_str = NULL;
 	struct bgp *bgp_evpn = NULL;
@@ -465,6 +490,8 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 					 bgp_vrf->asnotation,
 					 bgp_evpn_vrf_rd_none(bgp_vrf, none, sizeof(none))));
 		vty_out(vty, "  Originator IP: %pIA\n", &bgp_vrf->originator_ip);
+		if (l3vni_has_no_source(bgp_vrf))
+			vty_out(vty, "    %s\n", NO_SOURCE_TEXT);
 		if (soo_str)
 			vty_out(vty, "  MAC-VRF Site-of-Origin: %s\n", soo_str);
 		if (bgp_vrf->evpn_info) {
@@ -472,6 +499,9 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 				bgp_vrf->evpn_info->advertise_pip ? "Yes" : "No");
 			vty_out(vty, "  System-IP: %pIA\n", &bgp_vrf->evpn_info->pip_ip);
 			vty_out(vty, "  System-MAC: %pEA\n", &bgp_vrf->evpn_info->pip_rmac);
+			not_used = l3vni_primary_not_used(bgp_vrf);
+			if (not_used)
+				vty_out(vty, "    no route has the two: %s\n", not_used);
 		}
 		vty_out(vty, "  Router-MAC: %pEA\n", &rmac);
 	}
@@ -520,8 +550,6 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 		evpn_l2vni_fill_json(json, vpn, asnotation);
 		if (soo_str)
 			json_object_string_add(json, "siteOfOrigin", soo_str);
-		json_object_string_add(json, "sviInterface",
-				       ifindex2ifname(vpn->svi_ifindex, vpn->tenant_vrf_id));
 	} else {
 		vty_out(vty, "VNI: %u", vpn->vni);
 		if (evpn_bd_is_live(vpn))
@@ -531,7 +559,7 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 			vty_out(vty, "  Waits for the routes that came before it\n");
 
 		vty_out(vty, "  Type: %s\n", "L2");
-		vty_out(vty, "  Tenant-Vrf: %s\n", vrf_id_to_name(vpn->tenant_vrf_id));
+		vty_out(vty, "  Tenant-Vrf: %s\n", bgp_model_evpn_vni_vrf(vpn->vni));
 		ipvrf = bgp_model_evpn_vni_ipvrf(vpn, &link_reason);
 		if (ipvrf[0])
 			vty_out(vty, "  IP-VRF: %s\n", ipvrf);
@@ -541,11 +569,12 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 			bgp_evpn_rd_text(rd, sizeof(rd), evpn_bd_held_rd(vpn), asnotation,
 					 evpn_bd_rd_none(vpn, none, sizeof(none))));
 		vty_out(vty, "  Originator IP: %pIA\n", &vpn->originator_ip);
+		if (evpn_bd_is_live(vpn) && bgp_model_evpn_vni_endpoint_follows(vpn->vni))
+			vty_out(vty, "    %s\n", NO_SOURCE_TEXT);
 		vty_out(vty, "  Mcast group: %pI4\n", &vpn->mcast_grp);
 		if (soo_str)
 			vty_out(vty, "  MAC-VRF Site-of-Origin: %s\n", soo_str);
-		vty_out(vty, "  SVI interface: %s\n",
-			ifindex2ifname(vpn->svi_ifindex, vpn->tenant_vrf_id));
+		vty_out(vty, "  SVI: %s\n", zapi_evpn_svi_text(vpn->svi));
 	}
 
 	display_rt_list(vty, json, "importRts", "Import Route Target",
@@ -1014,8 +1043,7 @@ static void
 show_vni_entry_rt_cols(struct vty *vty, json_object *json, json_object *json_vni, vni_t vni,
 		       struct bgp_evpn_effective_wildcard_rt_slu_head *wildcard_import_rtl,
 		       struct bgp_evpn_effective_fq_rt_slu_head *fq_import_rtl,
-		       struct bgp_evpn_effective_fq_rt_slu_head *fq_export_rtl,
-		       vrf_id_t tenant_vrf_id)
+		       struct bgp_evpn_effective_fq_rt_slu_head *fq_export_rtl, const char *vrf)
 {
 	json_object *json_import_rtl = NULL;
 	json_object *json_export_rtl = NULL;
@@ -1039,7 +1067,7 @@ show_vni_entry_rt_cols(struct vty *vty, json_object *json, json_object *json_vni
 	if (!json && have_export_rt) {
 		if (soo_str)
 			vty_out(vty, " %-25s", soo_str);
-		vty_out(vty, " %-37s", vrf_id_to_name(tenant_vrf_id));
+		vty_out(vty, " %-37s", vrf);
 	}
 
 	if (json) {
@@ -1085,7 +1113,7 @@ static void show_l3vni_entry(struct vty *vty, struct bgp *bgp, json_object *json
 
 	show_vni_entry_rt_cols(vty, json, json_vni, bgp->l3vni,
 			       &bgp->effective_wildcard_import_rts, &bgp->effective_fq_import_rts,
-			       &bgp->effective_fq_export_rts, bgp->vrf_id);
+			       &bgp->effective_fq_export_rts, vrf_id_to_name(bgp->vrf_id));
 }
 
 static void show_l2vni_entry(struct hash_bucket *bucket, void *args[])
@@ -1125,7 +1153,8 @@ static void show_l2vni_entry(struct hash_bucket *bucket, void *args[])
 	show_vni_entry_rt_cols(vty, json, json_vni, vpn->vni,
 			       &vpn->evi->effective_wildcard_import_rts,
 			       &vpn->evi->effective_fq_import_rts,
-			       &vpn->evi->effective_fq_export_rts, vpn->tenant_vrf_id);
+			       &vpn->evi->effective_fq_export_rts,
+			       bgp_model_evpn_vni_vrf(vpn->vni));
 }
 
 static int bgp_show_ethernet_vpn(struct vty *vty, struct prefix_rd *prd, enum bgp_show_type type,

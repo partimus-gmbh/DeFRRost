@@ -182,8 +182,13 @@ extern int bgp_model_evpn_vni_add(struct bgp *bgp, const struct zapi_evpn_name *
 				  ifindex_t svi_ifindex);
 extern int bgp_model_evpn_vni_del(struct bgp *bgp, const struct zapi_evpn_name *name);
 
-/* The Linux VRF of the bridge domain that has vni, the default one for one that names no vrf */
+/*
+ * For the shows: the Linux VRF of the bridge domain that has vni, the default one
+ * for one that names no vrf, and whether its VTEP is the router ID, as zebra said
+ * no address for it.
+ */
 extern const char *bgp_model_evpn_vni_vrf(vni_t vni);
+extern bool bgp_model_evpn_vni_endpoint_follows(vni_t vni);
 
 /*
  * The echo of zebra's full replay (bgp_evpn_zebra_replay_synced()) for the

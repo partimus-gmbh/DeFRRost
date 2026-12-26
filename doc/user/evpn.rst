@@ -824,9 +824,21 @@ none, and ``ipVrfReason`` says why: ``none`` (it is linked), ``not published``
 service there), ``no vrf``, ``the
 vrf has no L3VNI``, ``the L3VNI is not up``, ``no routed interface``, or ``waits
 for zebra`` (zebra restarted and has not reported the VNI yet: a bridge domain
-keeps the link it had and gets a new one only then). ``Tenant-Vrf`` is another
-thing, the VRF of the SVI when bgpd last published the VNI. After the SVI moved
-into a wrong VRF it still shows the one before.
+keeps the link it had and gets a new one only then). ``Tenant-Vrf`` is the VRF
+that its ``vrf`` stands for, ``default`` for a bridge domain without one.
+
+``svi`` in ``show evpn vni VNI json`` is what zebra says of the SVI, and in
+``show bgp l2vpn evpn vni VNI json`` what bgpd has heard of that: ``routed`` (it is
+in the VRF of the tenant), ``none`` (there is none, or it is down), ``outside of the
+tenant VRF``, ``tenant VRF missing``, or ``layer 2 only`` for a bridge domain
+without a ``vrf``. zebra alone judges it. The name of the interface is in
+``show evpn vni VNI``.
+
+``originatorIpReason`` is there while the VXLAN device has no local address: the VTEP
+that bgpd announces is its router ID then. For an L3VNI ``primaryNotUsed`` says why
+no route has the system IP and the system MAC although ``advertisePip`` is
+``Enabled``: ``no MAC-VLAN on the SVI``, or ``no address of the tunnel source's
+family``.
 
 ``modelReason`` says why bgpd announces nothing of a bridge domain or not all of
 it. While zebra has not reported the VNI it is ``not published``, and

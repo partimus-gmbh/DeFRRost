@@ -3128,6 +3128,13 @@ const char *bgp_model_evpn_vni_vrf(vni_t vni)
 	return bd ? bd->vrf : VRF_DEFAULT_NAME;
 }
 
+bool bgp_model_evpn_vni_endpoint_follows(vni_t vni)
+{
+	const struct mevpn_bd *bd = mevpn_find(vni);
+
+	return bd && bd->endpoint_follows;
+}
+
 uint32_t bgp_model_evpn_vni_evi(vni_t vni)
 {
 	const struct mevpn_bd *bd = mevpn_find(vni);

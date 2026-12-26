@@ -1978,8 +1978,6 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, const struct bgp_gr
 		json_object_int_add(json, "numEstablishedPeers", peers_estb);
 		json_object_int_add(json, "l3vni", bgp->l3vni);
 		json_object_string_addf(json, "rmac", "%pEA", &rmac);
-		json_object_string_add(json, "interface",
-				       ifindex2ifname(bgp->l3vni_svi_ifindex, bgp->vrf_id));
 
 		if (CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART)) {
 			struct graceful_restart_info *gr_info;
@@ -2233,11 +2231,8 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp,
 				peers_estb);
 			vty_out(vty, "Global graceful restart mode is %s\n",
 				bgp_global_gr_mode_str[gr_mode]);
-			if (bgp->l3vni) {
-				vty_out(vty, "L3VNI %u, L3VNI-SVI %s, Router MAC %pEA\n",
-					bgp->l3vni,
-					ifindex2ifname(bgp->l3vni_svi_ifindex, bgp->vrf_id), &rmac);
-			}
+			if (bgp->l3vni)
+				vty_out(vty, "L3VNI %u, Router MAC %pEA\n", bgp->l3vni, &rmac);
 			if (CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART)) {
 				struct graceful_restart_info *gr_info;
 
@@ -2355,8 +2350,7 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp,
 			vty_out(vty, "%4s  %-5d  %-16pI4  %-9u  %-10u  %-37s\n", type,
 				bgp->vrf_id == VRF_UNKNOWN ? -1 : (int)bgp->vrf_id,
 				&bgp->router_id, peers_cfg, peers_estb, name);
-			vty_out(vty, "%11s  %-16u  %-21pEA  %-20s\n", " ", bgp->l3vni, &rmac,
-				ifindex2ifname(bgp->l3vni_svi_ifindex, bgp->vrf_id));
+			vty_out(vty, "%11s  %-16u  %-21pEA\n", " ", bgp->l3vni, &rmac);
 		}
 	}
 
@@ -2438,8 +2432,7 @@ DEFPY (show_bgp_vrfs,
 		if (!uj && count == 1) {
 			vty_out(vty, "%4s  %-5s  %-16s  %9s  %10s  %-37s\n", "Type", "Id",
 				"routerId", "#PeersCfg", "#PeersEstb", "Name");
-			vty_out(vty, "%11s  %-16s  %-21s  %-6s\n", " ", "L3-VNI", "RouterMAC",
-				"Interface");
+			vty_out(vty, "%11s  %-16s  %-21s\n", " ", "L3-VNI", "RouterMAC");
 		}
 		if (uj)
 			json_vrf = json_object_new_object();
