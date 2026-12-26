@@ -403,6 +403,8 @@ tests/bgpd/test_bgp_gr_vrf_record.h
 tests/bgpd/test_bgp_gr_wait_moves.c
 tests/bgpd/test_bgp_gr_words.c
 tests/bgpd/test_bgp_gr_words.h
+tests/bgpd/test_bgp_igp_metric.c
+tests/bgpd/test_bgp_igp_metric.h
 tests/bgpd/test_bgp_instance_cfg_rules.c
 tests/bgpd/test_bgp_instance_cfg_rules.h
 tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.c

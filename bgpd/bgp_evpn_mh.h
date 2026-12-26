@@ -544,6 +544,11 @@ extern bool evpn_attr_has_route_target(const struct attr *attr);
 extern void bgp_evpn_es_copy_write(struct bgp_evpn_es *es, const struct prefix_evpn *p,
 				   struct bgp_path_info *parent_pi);
 extern void bgp_evpn_es_copy_end(struct bgp_evpn_es *es, struct bgp_path_info *pi);
+/*
+ * The selections that copies of route, an EVPN route, wait for in tables whose
+ * owners select at once: those of the bridge domains and of a segment.
+ */
+extern void bgp_evpn_waiting_copies_select(const struct bgp_path_info *route);
 extern void update_type1_routes_for_evi(struct bgp *bgp, struct evpn_bd *vpn);
 extern int delete_global_ead_evi_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evpn_bd *vpn,

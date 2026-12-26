@@ -322,9 +322,6 @@ struct bgp_path_info_extra {
 	/** List of aggregations that suppress this path. */
 	struct list *aggr_suppressors;
 
-	/* Nexthop reachability check.  */
-	uint32_t igpmetric;
-
 	/* MPLS label(s) - VNI(s) for EVPN-VxLAN  */
 	struct bgp_labels *labels;
 
@@ -859,6 +856,8 @@ static inline void prep_for_rmap_apply(struct bgp_path_info *dst_pi,
 		bgp_path_info_flags_copy(dst_pi, src_pi);
 		dst_pi->type = src_pi->type;
 		dst_pi->sub_type = src_pi->sub_type;
+		/* for bgp_path_igp_metric() to read by: dst_pi is on no list of the entry */
+		dst_pi->nexthop = src_pi->nexthop;
 		if (src_pi->extra)
 			memcpy(dst_pie, src_pi->extra, sizeof(struct bgp_path_info_extra));
 	}

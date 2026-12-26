@@ -144,10 +144,9 @@ enum bgp_path_nht_do {
 	BGP_PNHT_DO_MOVE,
 	/* the entry it held goes, with its request, if nobody holds it */
 	BGP_PNHT_DO_RELEASE,
-	BGP_PNHT_DO_METRIC,
 };
 
-#define BGP_PNHT_ACTIONS 5
+#define BGP_PNHT_ACTIONS 4
 struct bgp_path_nht_step {
 	enum bgp_path_nht_do actions[BGP_PNHT_ACTIONS];
 	unsigned int n;

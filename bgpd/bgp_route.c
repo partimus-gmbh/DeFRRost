@@ -1051,6 +1051,22 @@ static int bgp_path_info_source_cmp(struct bgp_path_info *a, struct bgp_path_inf
 	return bgp_path_info_chain_cmp(a, b, what);
 }
 
+/*
+ * The AIGP metric in attr, the attributes of bpi or those bpi goes out with,
+ * with the metric to the next hop of bpi added.
+ */
+static uint64_t bgp_aigp_metric_total(struct bgp_path_info *bpi, const struct attr *attr)
+{
+	const struct peer *from = bgp_get_imported_bpi_ultimate(bpi)->peer;
+	uint64_t aigp = bgp_attr_get_aigp_metric(attr);
+
+	/* no way leads to a route this router made, an import is not one of its peer_self */
+	if (from == from->bgp->peer_self)
+		return aigp;
+
+	return bgp_aigp_metric_add(aigp, bgp_path_igp_metric(bpi));
+}
+
 /* Compare two bgp route entity.  If 'new' is preferable over 'exist' return 1.
  * Of two different paths one is preferable, in whichever order they are given.
  */
@@ -1721,13 +1737,9 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 		peer_sort_ret = 0;
 	}
 
-	/* 9. IGP metric check. */
-	newm = existm = 0;
-
-	if (new->extra)
-		newm = new->extra->igpmetric;
-	if (exist->extra)
-		existm = exist->extra->igpmetric;
+	/* 9. IGP metric check, of the ways the paths compared here forward. */
+	newm = bgp_path_igp_metric(new_imported);
+	existm = bgp_path_igp_metric(exist_imported);
 
 	if (newm < existm) {
 		if (debug && peer_sort_ret < 0)
@@ -7322,6 +7334,8 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			}
 
 			bgp_path_info_restore(dest, pi);
+			/* the answers of its next hop went past it */
+			bgp_path_info_set_flag(dest, pi, BGP_PATH_IGP_CHANGED);
 
 			/*
 			 * If the BGP_PATH_REMOVED flag is set, then EVPN
@@ -7435,8 +7449,10 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			return;
 		}
 
+		/* on another next hop its copies wait for their selection, which the pass can bring */
+		if (safi == SAFI_EVPN)
+			bgp_path_dest_selections_hold();
 		bgp_update_check_valid_flags(peer, dest, afi, safi, pi, accept_own);
-
 
 		/*
 		 * The copies of an EVPN route follow every change of it in place, also
@@ -7445,6 +7461,10 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		if (safi == SAFI_EVPN && (!same_attr || labels_changed || force_evpn_import ||
 					  !CHECK_FLAG(pi->flags, BGP_PATH_VALID)))
 			bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
+		if (safi == SAFI_EVPN) {
+			bgp_evpn_waiting_copies_select(pi);
+			bgp_path_dest_selections_release();
+		}
 
 		/* The path may have been counted again above
 		 * (bgp_path_info_restore() or bgp_damp_update()).
@@ -13628,22 +13648,13 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 				import ? ", import-check enabled" : "");
 		}
 	} else {
-		if (bpi_ultimate->extra && bpi_ultimate->extra->igpmetric) {
-			if (json_paths)
-				json_object_int_add(
-					json_nexthop_global, "metric",
-					bpi_ultimate->extra->igpmetric);
-			else
-				vty_out(vty, " (metric %u)",
-					bpi_ultimate->extra->igpmetric);
-		}
+		const uint32_t metric = bgp_path_igp_metric(path);
 
-		/* IGP cost is 0, display this only for json */
-		else {
-			if (json_paths)
-				json_object_int_add(json_nexthop_global,
-						    "metric", 0);
-		}
+		/* a metric of 0 is shown in JSON alone */
+		if (json_paths)
+			json_object_int_add(json_nexthop_global, "metric", metric);
+		else if (metric)
+			vty_out(vty, " (metric %u)", metric);
 
 		if (json_paths)
 			json_object_boolean_true_add(json_nexthop_global,

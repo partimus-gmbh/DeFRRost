@@ -31,8 +31,11 @@
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_flowspec_util.h"
+#include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_import_pass.h"
+#include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_path.h"
 #include "bgpd/bgp_path_nht.h"
 #include "bgpd/bgp_ra_pass.h"
 #include "bgpd/bgp_rd.h"
@@ -559,22 +562,82 @@ void bgp_nht_peer_release(struct peer *peer)
 }
 
 /*
- * The path whose metric the selection and the route-maps read for path (path
- * itself, or the one it is imported from) gets the metric of the entry bnc.
- * True when that changed it.
+ * The path that path, a copy without an entry of its own, forwards the way of.
+ * NULL for a path on an entry, and for one that names no such path. Whom
+ * bgp_path_igp_entry() asks is who has to tell path of a change
+ * (bgp_path_igp_followers_mark()): both know it from here alone.
  */
-static bool bgp_path_igpmetric_take(struct bgp_path_info *path, struct bgp_nexthop_cache *bnc)
+static const struct bgp_path_info *bgp_path_igp_source(const struct bgp_path_info *path)
 {
-	struct bgp_path_info *bpi_ultimate = bgp_get_imported_bpi_ultimate(path);
-	uint32_t before = bpi_ultimate->extra ? bpi_ultimate->extra->igpmetric : 0;
-	uint32_t metric = bnc->gateway		     ? bnc->gateway->told.metric
-			  : bgp_isvalid_nexthop(bnc) ? bnc->metric
-						     : 0;
+	if (path->nexthop || !path->extra)
+		return NULL;
+	return path->extra->vrfleak ? path->extra->vrfleak->parent : NULL;
+}
 
-	if (metric == before)
+const struct bgp_nexthop_cache *bgp_path_igp_entry(const struct bgp_path_info *path)
+{
+	const struct bgp_path_info *source;
+
+	while ((source = bgp_path_igp_source(path)))
+		path = source;
+	return path->nexthop;
+}
+
+uint32_t bgp_path_igp_metric(const struct bgp_path_info *path)
+{
+	const struct bgp_nexthop_cache *bnc = bgp_path_igp_entry(path);
+
+	if (!bnc)
+		return 0;
+	if (bnc->gateway)
+		return bnc->gateway->told.metric;
+	return bgp_isvalid_nexthop(bnc) ? bnc->metric : 0;
+}
+
+/*
+ * The metric decides between paths: the only path of a destination has nothing
+ * to select by it. It goes out in the AIGP metric all the same, and a table map
+ * can give it to zebra. Nor does it decide over a host in a bridge domain: the
+ * lower next hop comes before it (bgp_path_info_cmp()), and paths with one next
+ * hop, as the routes of a MAC address with and without an IP address, forward
+ * alike.
+ */
+static bool bgp_path_igp_metric_counts(const struct bgp_path_info *path)
+{
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(path->net);
+	const struct bgp_table *table = bgp_dest_table(path->net);
+
+	if (table->evpn_bd && evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
 		return false;
-	bgp_path_info_extra_get(bpi_ultimate)->igpmetric = metric;
-	return true;
+	if (path->prev || path->next)
+		return true;
+	return !table->owner_selects && (bgp_attr_exists(path->attr, BGP_ATTR_AIGP) ||
+					 table->bgp->table_map[table->afi][table->safi].name);
+}
+
+/*
+ * The metric of path changed: mark the copies that read it at path
+ * (bgp_path_igp_source()), and theirs. No list of the entry has them. Nothing
+ * is selected here: a table whose owner selects at once waits for
+ * bgp_evpn_waiting_copies_select(), which comes when every copy that the event
+ * changes is marked. A selection reads the new metric of each path at once, and
+ * would take one that is not marked for sorted.
+ */
+static void bgp_path_igp_followers_mark(const struct bgp_path_info *path)
+{
+	struct bgp_path_info *copy;
+	struct bgp_copy_link *link;
+
+	if (!path->copies)
+		return;
+	frr_each (bgp_copy_links, &path->copies->links, link) {
+		copy = link->copy;
+		if (bgp_path_igp_source(copy) != path || CHECK_FLAG(copy->flags, BGP_PATH_REMOVED))
+			continue;
+		if (bgp_path_igp_metric_counts(copy))
+			bgp_path_info_igp_changed(copy);
+		bgp_path_igp_followers_mark(copy);
+	}
 }
 
 bool bgp_peer_needs_connected(const struct peer *peer)
@@ -987,19 +1050,6 @@ struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi)
 		case BGP_PNHT_DO_RELEASE:
 			bgp_unlink_nexthop_check(held);
 			break;
-		case BGP_PNHT_DO_METRIC:
-			/*
-			 * The answers of the entry go past a path that is
-			 * withdrawn or kept by dampening as history: back on the
-			 * same entry, it takes the metric it missed. Not a copy:
-			 * the metric it writes is that of another path.
-			 */
-			if (step.moved)
-				bgp_path_igpmetric_take(pi, bnc);
-			else if (bgp_get_imported_bpi_ultimate(pi) == pi &&
-				 bgp_path_igpmetric_take(pi, bnc))
-				bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
-			break;
 		case BGP_PNHT_DO_NOTHING:
 			break;
 		}
@@ -1009,6 +1059,8 @@ struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi)
 				 : want.by == BGP_PNHT_BY_CHECK
 					 ? &bgp_dest_table(pi->net)->bgp->nht_by_check
 					 : NULL);
+	if (step.moved)
+		bgp_path_igp_followers_mark(pi);
 
 	result = (struct bgp_path_nht_result){ .says = want.says,
 					       .valid = want.valid,
@@ -2118,12 +2170,7 @@ static void bgp_nht_entries_take(struct bgp_nht_readers *found, const struct bgp
 	}
 }
 
-/*
- * Compare path once more, because inputs of its question changed, and give a
- * changed verdict to who owns the path: the flag, its copies, the selection,
- * which tells zebra and the neighbors.
- */
-static void bgp_path_nht_compare(struct bgp_path_info *path, unsigned int inputs)
+static void bgp_path_nht_compare_now(struct bgp_path_info *path, unsigned int inputs)
 {
 	struct bgp_dest *dest = path->net;
 	const struct bgp_table *table = bgp_dest_table(dest);
@@ -2170,6 +2217,23 @@ static void bgp_path_nht_compare(struct bgp_path_info *path, unsigned int inputs
 	}
 	bgp_process(table->bgp, dest, path, family2afi(bgp_dest_get_prefix(dest)->family),
 		    table->safi);
+}
+
+/*
+ * Compare path once more, because inputs of its question changed, and give a
+ * changed verdict to who owns the path: the flag, its copies, the selection,
+ * which tells zebra and the neighbors.
+ */
+static void bgp_path_nht_compare(struct bgp_path_info *path, unsigned int inputs)
+{
+	if (bgp_dest_table(path->net)->safi != SAFI_EVPN) {
+		bgp_path_nht_compare_now(path, inputs);
+		return;
+	}
+	bgp_path_dest_selections_hold();
+	bgp_path_nht_compare_now(path, inputs);
+	bgp_evpn_waiting_copies_select(path);
+	bgp_path_dest_selections_release();
 }
 
 static void bgp_path_nht_ask_again(struct bgp_path_info *path, unsigned int inputs)
@@ -2266,8 +2330,9 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 	safi_t safi;
 	struct bgp *bgp_path;
 	const struct prefix *p;
-	/* a walk can run inside another one over the same entry */
+	/* a walk can run inside another one over the same entry, and ends its change flags */
 	const struct bgp_path_info *in_hand = bnc->in_hand;
+	const bool metric_changed = CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED);
 
 	if (BGP_DEBUG(nht, NHT)) {
 		char bnc_buf[BNC_FLAG_DUMP_SIZE];
@@ -2281,6 +2346,16 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 						   sizeof(bnc_buf)),
 			bgp_nexthop_dump_bnc_change_flags(bnc, chg_buf,
 							  sizeof(bnc_buf)));
+	}
+
+	/*
+	 * The new metric is that of every path of the entry and of its copies from
+	 * the answer on, so all are marked before the walk leads to a selection.
+	 */
+	if (metric_changed) {
+		bgp_path_dest_selections_hold();
+		LIST_FOREACH (path, &bnc->paths, nh_thread)
+			bgp_path_igp_followers_mark(path);
 	}
 
 	LIST_FOREACH (path, &(bnc->paths), nh_thread) {
@@ -2370,10 +2445,6 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 
 		bnc_is_valid_nexthop = bgp_path_nht_usable(bnc, path);
 
-		/* Copy the metric to the path. Will be used for bestpath
-		 * computation */
-		bgp_path_igpmetric_take(path, bnc);
-
 		if (CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED) ||
 		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED) ||
 		    bgp_path_info_get_srte_color(path))
@@ -2422,6 +2493,16 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED) ||
 		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED))
 			bgp_process(bgp_path, dest, path, afi, safi);
+	}
+
+	/* the copies in tables that select at once, also of the paths left out above */
+	if (metric_changed) {
+		LIST_FOREACH (path, &bnc->paths, nh_thread) {
+			bnc->in_hand = path;
+			if (bgp_dest_table(path->net)->safi == SAFI_EVPN)
+				bgp_evpn_waiting_copies_select(path);
+		}
+		bgp_path_dest_selections_release();
 	}
 	bnc->in_hand = in_hand;
 
