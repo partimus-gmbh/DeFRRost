@@ -120,7 +120,7 @@ def device_again(router):
     "The VXLAN device of VNI 100 goes, comes again and is then down and up once."
     dev = "vxlan100"
     router.cmd_raises("ip link del %s" % dev)
-    expect(check_bd100, router, state="pending", reason="no carrier")
+    expect(check_bd100, router, state="pending", reason="no-vxlan-device")
     router.cmd_raises(
         "ip link add %s type vxlan id 100 dstport 4789 local %s nolearning"
         % (dev, LO[router.name])
@@ -129,7 +129,7 @@ def device_again(router):
     router.cmd_raises("ip link set %s up" % dev)
     expect(check_bd100, router, state="live")
     router.cmd_raises("ip link set %s down" % dev)
-    expect(check_bd100, router, state="pending", reason="carrier down")
+    expect(check_bd100, router, state="pending", reason="vxlan-device-down")
     router.cmd_raises("ip link set %s up" % dev)
     expect(check_bd100, router, state="live")
 

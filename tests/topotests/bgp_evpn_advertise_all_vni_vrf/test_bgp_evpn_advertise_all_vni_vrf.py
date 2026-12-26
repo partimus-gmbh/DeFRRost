@@ -407,7 +407,7 @@ def _evpn_state(pe):
     bvni = json.loads(pe.vtysh_cmd(f"show bgp l2vpn evpn vni {VNI} json") or "{}")
     return {
         "zebraVrf": zebra.get("evpnVrf"),
-        "zebraVni": bool(_extract_vni_data(zvni)),
+        "zebraVni": zvni.get("instance", False),
         "bgpInstance": bgp.get("evpnInstance"),
         "bgpEvpn": bgp.get("advertiseAllVnis"),
         # a VNI bgpd is configured with stays while zebra has none: live only
@@ -1044,7 +1044,7 @@ def test_underlay_vrf_deleted_and_created():
         )
         pending = {
             "state": "pending",
-            "reason": "underlay VRF not active",
+            "reason": "evpn-disabled",
             "incarnation": BD100_INCARNATION.get("pe1"),
         }
         bd100_off = _domain_view(pe, list(pending), "L2", "bd100")
@@ -1109,7 +1109,7 @@ def _linux_vrf(pe, name, table=None):
 
 
 def test_domain_bridge_domain_without_device():
-    """bd200 is declared with a VNI no device carries: pending, no carrier.
+    """bd200 is declared with a VNI no device carries: pending, no-vxlan-device.
     Its VXLAN device comes: live."""
     tgen = _routers_have_failure()
 
@@ -1118,7 +1118,7 @@ def test_domain_bridge_domain_without_device():
     try:
         topotest.expect_within(
             lambda: _domain_view(pe, ["state", "reason"], "L2", "bd200"),
-            {"state": "pending", "reason": "no carrier"},
+            {"state": "pending", "reason": "no-vxlan-device"},
             10,
             desc="pe1: bd200",
         )
@@ -1167,14 +1167,14 @@ def test_domain_bridge_domain_vlan_removed():
     pe.run("bridge vlan del vid 30 dev vxlan300")
     _expect_domain(
         pe,
-        {"state": "pending", "reason": "no access VLAN", "readyForBgp": False},
+        {"state": "pending", "reason": "no-vlan", "readyForBgp": False},
         "L2",
         "bd300",
     )
     text = pe.vtysh_cmd("show evpn domain")
     line = [ln for ln in text.splitlines() if "L2 dc/bd300 VNI 300 " in ln]
     assert len(line) == 1 and line[0].endswith(
-        ": pending, no access VLAN"
+        ": pending, no-vlan"
     ), f"pe1: show evpn domain\n{text}"
     # bd300 has no tenant
     assert " Linux VRF " not in line[0], f"pe1: show evpn domain\n{text}"

@@ -1791,24 +1791,25 @@ static void l2_one_reason(void)
 	check("L2 one reason: and the domain's", domain_reason(L2VNI), "none");
 }
 
-/* A bridge domain without an instance: its VNI is none of zebra's, the domain says why */
+/* A bridge domain without an instance: the VNI's show and the domain say why */
 static void l2_without_instance(void)
 {
 	bds_declared();
 	settle();
-	check("L2 without instance: no device has the VNI, its show",
-	      shown("show evpn vni 101 json", "vni"), "none");
-	check("L2 without instance: and the domain's", domain_reason(L2VNI), "no carrier");
+	check("L2 without instance: no device has the VNI, its show", reason(L2VNI),
+	      "no-vxlan-device");
+	check("L2 without instance: and the domain's", domain_reason(L2VNI), "no-vxlan-device");
 	says(&br);
 	vx.vni = L2VNI;
 	says(&vx);
 	settle();
 	check("L2 without instance: a device comes, the VNI's show",
-	      shown("show evpn vni 101 json", "vni"), "101");
+	      shown("show evpn vni 101 json", "instance"), "true");
 	gone(&vx);
 	settle();
-	check("L2 without instance: it goes", shown("show evpn vni 101 json", "vni"), "none");
-	check("L2 without instance: and the domain says so", domain_reason(L2VNI), "no carrier");
+	check("L2 without instance: it goes", shown("show evpn vni 101 json", "instance"), "false");
+	check("L2 without instance: and the domain says so", domain_reason(L2VNI),
+	      "no-vxlan-device");
 }
 
 /* zebra's record of the device has another bridge than the interface: the endpoint has no pair */
@@ -2110,7 +2111,7 @@ static void away_before_the_link(void)
 	one_vlan(&vx, VLAN, 0);
 	check_away("a new device", "it comes", L2VNI, "nothing", "vx, no pair");
 	check("away, a new device: the domain's reason", domain_reason(L2VNI),
-	      "sole carrier linked in another namespace");
+	      "link-other-namespace");
 	gone(&vx);
 	check_told("away, a new device: it goes", "nothing");
 	check("away, a new device: and the instance with it", had_by(L2VNI), "no instance");

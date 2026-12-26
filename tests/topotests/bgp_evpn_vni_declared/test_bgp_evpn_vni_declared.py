@@ -121,6 +121,46 @@ def domain_words(router):
     return {
         entry["vni"]: (entry["kind"], entry.get("reason"))
         for entry in answer(router, "show evpn domain")["instances"]
+        if "vni" in entry
+    }
+
+
+def leaves(router):
+    """The state leaves of the tree as mgmtd has them from zebra: that of the domain, of
+    each bridge domain and of each tenant."""
+
+    def tree(xpath):
+        return json.loads(router.vtysh_cmd("show mgmt get-data %s json" % xpath))
+
+    services = tree(SERVICES).get(SERVICES_TOP, {})
+    entries = {
+        bd["name"]: entry
+        for bd in services.get("vpls", [])
+        for entry in bd.get("domain", [])
+    }
+    for vrf in tree("/frr-vrf:vrf").get("frr-vrf:vrf", []):
+        for entry in vrf.get("frr-services:l3vpn", {}).get("domain", []):
+            entries[vrf["name"]] = entry
+    states = {
+        name: entry.get("evpn", {}).get("instance-state")
+        for name, entry in entries.items()
+    }
+    domains = {d["name"]: d.get("evpn-state") for d in services.get("domain", [])}
+    return domains, states
+
+
+def leaves_want(words):
+    "The leaves of the bridge domains and the tenants with an L3VNI, whose words are words."
+    return {
+        name: words[vni][1] or "up"
+        for name, vni in (
+            ("bd100", 100),
+            ("bd110", 110),
+            ("bd120", 120),
+            ("bd140", 140),
+            ("red", 3001),
+            ("blue", 3002),
+        )
     }
 
 
@@ -166,6 +206,31 @@ def test_the_domain_has_the_same_words(r1):
     expect(lambda: domain_words(r1), WANT, "show evpn domain")
 
 
+def test_the_tree_has_the_same_words(r1):
+    "green has no L3VNI, and like blue no Linux VRF."
+    want = {"dc": "up"}, {**leaves_want(WANT), "green": "no-vrf"}
+    expect(lambda: leaves(r1), want, "the state leaves")
+
+
+def test_one_leaf_is_read_alone(r1):
+    "By its keys, and one that nobody declares is not there."
+
+    def raw(name):
+        xpath = "%s/vpls[name='%s']/domain[name='dc']/evpn/instance-state"
+        return r1.vtysh_cmd("show mgmt get-data " + xpath % (SERVICES, name) + " json")
+
+    def one(name):
+        out = raw(name)
+        if not out.lstrip().startswith("{"):
+            return out.strip()
+        vpls = json.loads(out).get(SERVICES_TOP, {}).get("vpls", [])
+        return [bd["domain"][0]["evpn"]["instance-state"] for bd in vpls]
+
+    expect(lambda: one("bd110"), ["no-vxlan-device"], "the leaf of bd110")
+    expect(lambda: one("bd100"), ["up"], "the leaf of bd100")
+    assert '"instance-state":' not in raw("bd999")
+
+
 def test_a_device_comes_and_goes(r1):
     "The VNI without a device gets one, and the instance goes with it again."
     want = {**WANT, 110: ("L2", None)}
@@ -194,8 +259,71 @@ def test_the_transport_is_disabled(r1):
             want,
             "the transport is disabled",
         )
+        expect(
+            lambda: leaves(r1),
+            ({"dc": "up"}, {**leaves_want(want), "green": "transport-disabled"}),
+            "the state leaves without the transport",
+        )
     finally:
         edits_ok(r1, [("remove", TRANSPORT, None)])
+
+
+def test_the_underlay_is_away(r1):
+    "EVPN is off, and each entry is there: the domain says why, the entries that it is."
+    underlay = {
+        "name": "ul",
+        "type": "underlay",
+        "frr-bgp:bgp": {"autonomous-system": 65000, "router-id": "10.0.0.1"},
+    }
+    away = {vni: (kind, "evpn-disabled") for vni, (kind, _) in WANT.items()}
+    state = "underlay-vrf-not-active"
+
+    def seen():
+        shown = {vni: word(entry) for vni, entry in vni_list(r1).items()}
+        return shown, domain_words(r1), leaves(r1)
+
+    def counted():
+        out = answer(r1, "show evpn")
+        return [out.get(key) for key in ("numVnis", "numL2Vnis", "numL3Vnis")]
+
+    expect(counted, [6, 4, 2], "the counts of show evpn")
+    edits_ok(
+        r1,
+        [
+            ("merge", "/frr-vrf:vrf[name='ul']", {"frr-vrf:vrf": [underlay]}),
+            (
+                "merge",
+                SERVICES,
+                {SERVICES_TOP: {"domain": [{"name": "dc", "underlay-vrf": "ul"}]}},
+            ),
+        ],
+    )
+    try:
+        want = {**leaves_want(away), "green": "evpn-disabled"}
+        expect(seen, (away, away, ({"dc": state}, want)), "without the underlay")
+        assert counted() == [6, 4, 2]
+        run(r1, ["ip link add ul type vrf table 1002", "ip link set ul up"])
+        expect(lambda: leaves(r1)[0], {"dc": "up"}, "with the underlay")
+        expect(
+            lambda: vni_list(r1)[110].get("downReason"), "no-vxlan-device", "110 again"
+        )
+    finally:
+        edits_ok(
+            r1,
+            [
+                (
+                    "merge",
+                    SERVICES,
+                    {
+                        SERVICES_TOP: {
+                            "domain": [{"name": "dc", "underlay-vrf": "default"}]
+                        }
+                    },
+                ),
+                ("remove", "/frr-vrf:vrf[name='ul']", None),
+            ],
+        )
+    expect(lambda: domain_words(r1), WANT, "over the first underlay again")
 
 
 def test_memory_leak():

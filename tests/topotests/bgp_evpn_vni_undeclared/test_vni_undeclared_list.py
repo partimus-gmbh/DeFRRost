@@ -43,6 +43,7 @@ from vni_undeclared_common import (
     quiet,
     restore_daemons,
     run,
+    served,
     show_evpn,
     single_device_commands,
     start,
@@ -59,6 +60,9 @@ AT_ONCE = 5
 ZEBRA_PID = "/var/run/frr/zebra.pid"
 # what show evpn json may have while EVPN is off
 WHILE_OFF = {
+    "numVnis",
+    "numL2Vnis",
+    "numL3Vnis",
     "undeclaredVnis",
     "undeclaredVnisReason",
     "undeclaredUnknownDevices",
@@ -169,7 +173,7 @@ def test_evpn_off(r1):
     )
     try:
         expect(lambda: set(show_evpn(r1)) - WHILE_OFF, set(), "EVPN is off")
-        assert not vnis(r1), "zebra serves nothing"
+        assert not served(r1), "zebra serves nothing"
         expect_list(r1, LIST, "EVPN is off")
     finally:
         edit(
