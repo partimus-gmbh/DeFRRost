@@ -38,6 +38,7 @@
 struct bgp;
 struct bgp_dest;
 struct bgp_path_info;
+struct evpn_bd;
 struct prefix_evpn;
 
 /*
@@ -58,6 +59,12 @@ extern void bgp_evpn_outdated_mark(struct bgp *bgp, struct bgp_dest *dest, safi_
  * of its paths. A peer's route that comes or goes brings its copies itself.
  */
 extern void bgp_evpn_outdated_host_changed(const struct bgp *tenant, const struct prefix_evpn *evp);
+
+/*
+ * vpn is a bridge domain of tenant now, or is none any more: its link has been made
+ * or has ended already. The same for each host of this node in it.
+ */
+extern void bgp_evpn_outdated_domain_changed(const struct bgp *tenant, const struct evpn_bd *vpn);
 
 /* The address of pi has left the leaf of its route, as of the last selection. */
 extern bool bgp_evpn_outdated(const struct bgp_path_info *pi);

@@ -7950,10 +7950,14 @@ static bool evpn_bd_relink_l3vni(struct evpn_bd *vpn, struct bgp *at_hand, bool 
 	}
 	if (held) {
 		evpn_gw_tenant_changed(held);
+		if (changed)
+			bgp_evpn_outdated_domain_changed(held, vpn);
 		bgp_unlock(held);
 	}
-	if (changed && wanted)
+	if (changed && wanted) {
 		evpn_gw_tenant_changed(wanted);
+		bgp_evpn_outdated_domain_changed(wanted, vpn);
+	}
 	return changed;
 }
 

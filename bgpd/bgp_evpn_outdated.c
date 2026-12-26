@@ -276,6 +276,19 @@ void bgp_evpn_outdated_host_changed(const struct bgp *tenant, const struct prefi
 	bgp_dest_unlock_node(dest);
 }
 
+void bgp_evpn_outdated_domain_changed(const struct bgp *tenant, const struct evpn_bd *vpn)
+{
+	const struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+
+	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest)) {
+		pi = bgp_dest_selected(dest);
+		if (pi && outdated_is_own(pi))
+			bgp_evpn_outdated_host_changed(tenant, (const struct prefix_evpn *)
+								       bgp_dest_get_prefix(dest));
+	}
+}
+
 bool bgp_evpn_outdated(const struct bgp_path_info *pi)
 {
 	return CHECK_FLAG(pi->flags, BGP_PATH_EVPN_OUTDATED);
