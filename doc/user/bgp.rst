@@ -2130,21 +2130,40 @@ prefix P. The below output indicates that the 2001:db8:2:2:: prefix is valid.
 Ethernet Virtual Network - EVPN
 -------------------------------
 
-Note: When using EVPN features and if you have a large number of hosts, make
-sure to adjust the size of the arp neighbor cache to avoid neighbor table
-overflow and/or excessive garbage collection. On Linux, the size of the table
-and garbage collection frequency can be controlled via the following
-sysctl configurations:
+Note: A host is announced with its address as long as the Linux kernel has a
+neighbor entry for it. The kernel deletes entries by itself when its table is large,
+whether the host is still there or not, and the address is withdrawn then. Its
+default limits are too low for a leaf with more than some hundred hosts. There is one
+table for IPv4 and one for IPv6, each for all VRFs and all network namespaces
+together:
+
+- From ``gc_thresh1`` entries on (128 by default) it regularly deletes those of
+  hosts that nobody has sent to for ``gc_stale_time`` (60 seconds). All entries count
+  for this limit, also those of hosts behind other nodes.
+- From ``gc_thresh2`` on (512) a new entry can make it delete entries that were not
+  updated for 5 seconds, until the table is back at this limit. For this limit and the
+  next one the hosts of this node count, and not the entries that zebra writes for hosts
+  behind other nodes.
+- At ``gc_thresh3`` (1024) it refuses new entries when it finds none to delete, and
+  logs ``neighbor table overflow``.
+
+Set ``gc_thresh1`` above the number of all hosts of the fabric that the node has routes
+for, its own included. ``gc_thresh2`` and ``gc_thresh3`` only have to cover the hosts of
+the node itself, and may be lower than ``gc_thresh1``. Leave room there: addresses that
+did not answer count too, and below ``gc_thresh1`` nothing removes them. Twice and four
+times the number of own hosts is a start. For a fabric of 10,000 hosts, 2,000 of them at
+this node, with one IPv4 and one IPv6 address each (the values follow from the rules
+above, they are not the result of a measurement):
 
 .. code-block:: shell
 
-   net.ipv4.neigh.default.gc_thresh1
-   net.ipv4.neigh.default.gc_thresh2
-   net.ipv4.neigh.default.gc_thresh3
+   net.ipv4.neigh.default.gc_thresh1 = 16384
+   net.ipv4.neigh.default.gc_thresh2 = 4096
+   net.ipv4.neigh.default.gc_thresh3 = 8192
 
-   net.ipv6.neigh.default.gc_thresh1
-   net.ipv6.neigh.default.gc_thresh2
-   net.ipv6.neigh.default.gc_thresh3
+   net.ipv6.neigh.default.gc_thresh1 = 16384
+   net.ipv6.neigh.default.gc_thresh2 = 4096
+   net.ipv6.neigh.default.gc_thresh3 = 8192
 
 For more information, see ``man 7 arp``.
 
