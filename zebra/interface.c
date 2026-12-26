@@ -843,7 +843,7 @@ static void if_tell(struct interface *ifp, enum zif_tell_event event, bool settl
 		zebra_interface_delete_update(ifp);
 	if (steps & ZIF_SAY_ADD)
 		zebra_interface_add_update(ifp);
-	if (steps & ZIF_SAY_UP)
+	if (steps & (ZIF_SAY_UP | ZIF_SAY_DOWN))
 		zebra_interface_state_update(ifp);
 	if (steps & ZIF_GIVE_ADDRESSES) {
 		frr_each (if_connected, ifp->connected, ifc)
