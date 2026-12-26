@@ -18,5 +18,6 @@ for line in (
     "every world behind every other",
     "the same with every name configured",
     "an inventory that breaks off anywhere between two worlds",
+    "two VRFs, and a zebra between two that names one no more",
 ):
     TestZclientInventory.okfail(line)

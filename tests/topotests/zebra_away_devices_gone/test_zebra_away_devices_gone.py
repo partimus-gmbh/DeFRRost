@@ -12,10 +12,12 @@ the rest.
 r1 has an instance in RED with a session to r2, the addresses OWN and OWN6 on the interface
 "goes" in RED, and a static route over that interface. r2 announces VIA_OWN with the
 next hop OWN, which r1 refuses while it is its own, and VIA_OTHER with a next hop
-nobody has. The other daemons of r1 have no configuration: they know the VRFs as
-well, and one that keeps an old RED ends when a new one comes with another number.
+nobody has. ospfd has an instance in RED on the interface to r2. The other daemons of r1
+have no configuration: they know the VRFs as well, and one that keeps an old RED ends
+when a new one comes with another number.
 """
 
+import json
 import os
 import sys
 
@@ -28,7 +30,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.ospfd, pytest.mark.staticd]
 
 OWN, OWN6 = "10.1.0.77", "2001:db8:77::1"
 VIA_OWN, VIA_OTHER = "203.0.113.0/24", "198.51.100.0/24"
@@ -106,10 +108,29 @@ def check_own(r1, present, addresses=(OWN, OWN6)):
     return "bgpd: %s %s: %s" % (", ".join(wrong), word, out)
 
 
-def check_bgpd_vrf(r1, known):
+def number_of(r1, vrf):
+    "The number of a VRF is the index of its device."
+    return json.loads(r1.cmd_raises("ip -j link show dev %s" % vrf))[0]["ifindex"]
+
+
+def check_bgpd_vrf(r1, number):
     "The instance has the VRF by its number, or has none."
     vrf = r1.vtysh_cmd("show bgp vrfs json", isjson=True).get("vrfs", {}).get("RED", {})
-    return None if (vrf.get("vrfId", -1) > 0) == known else "bgpd: %s" % vrf
+    found = vrf.get("vrfId", -1)
+    return None if (found if found > 0 else None) == number else "bgpd: %s" % vrf
+
+
+def check_ospfd(r1, number):
+    "The instance runs in the VRF of that number on the interface to r2, or has no VRF."
+    vrf = r1.vtysh_cmd("show ip ospf vrf RED json", isjson=True)
+    vrf = vrf.get("RED", vrf)
+    interfaces = r1.vtysh_cmd("show ip ospf vrf RED interface json", isjson=True)
+    interfaces = interfaces.get("RED", interfaces).get("interfaces", {})
+    found = vrf.get("vrfId", -1)
+    found = found if 0 < found < 0xFFFFFFFF else None
+    if found == number and ("r1-eth0" in interfaces) == (number is not None):
+        return None
+    return "ospfd: VRF %s, interfaces %s" % (vrf.get("vrfId"), list(interfaces))
 
 
 def check_static(r1, reason):
@@ -137,6 +158,7 @@ def test_the_start(r1):
     expect(check_own, r1, True)
     expect(check_routes, r1, {VIA_OTHER})
     expect(check_static, r1, None)
+    expect(check_ospfd, r1, number_of(r1, "RED"))
 
 
 def test_all_stays(r1):
@@ -193,8 +215,9 @@ def test_an_interface_goes(r1):
 def test_a_vrf_goes(r1):
     "Its interfaces are the default VRF's now."
     while_zebra_is_away(r1, "ip link del RED")
-    expect(check_bgpd_vrf, r1, False)
+    expect(check_bgpd_vrf, r1, None)
     expect(check_static, r1, NO_VRF)
+    expect(check_ospfd, r1, None)
 
 
 def test_the_vrf_is_back(r1):
@@ -202,10 +225,12 @@ def test_the_vrf_is_back(r1):
     add_vrf(r1, "RED", 31)
     r1.cmd_raises("ip link set r1-eth0 master RED")
     r1.cmd_raises("ip link set goes master RED")
-    expect(check_bgpd_vrf, r1, True)
+    number = number_of(r1, "RED")
+    expect(check_bgpd_vrf, r1, number)
     expect(check_own, r1, True, [OWN])
     expect(check_routes, r1, {VIA_OTHER})
     expect(check_static, r1, None)
+    expect(check_ospfd, r1, number)
     assert not r1.daemons_not_running(), "a daemon has ended"
 
 
