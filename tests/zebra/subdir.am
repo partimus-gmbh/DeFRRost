@@ -1762,3 +1762,15 @@ tests_zebra_test_zebra_pd_SOURCES = tests/zebra/test_zebra_pd.c zebra/zebra_pd.c
 EXTRA_DIST += \
 	tests/zebra/test_zebra_pd.py \
 	# end
+
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_routemap_clauses
+endif
+tests_zebra_test_zebra_routemap_clauses_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_routemap_clauses_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
+tests_zebra_test_zebra_routemap_clauses_SOURCES = \
+	tests/zebra/test_zebra_routemap_clauses.c \
+	tests/lib/routemap_family.h \
+	# end
+EXTRA_DIST += tests/zebra/test_zebra_routemap_clauses.py

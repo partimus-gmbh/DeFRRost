@@ -56,6 +56,14 @@ CASES = [
     "bgpd: a VPN policy's map is found to read what a rule of it reads",
     "bgpd: no map and an empty map read nothing",
     "bgpd: a map that calls another reads everything",
+    "bgpd: a match of the other family is false, one with an empty list too",
+    "bgpd: match any of a community list is false without a community",
+    "bgpd: match vpn dataplane is false on a unicast route",
+    "bgpd: match alias is false for the text of a community without an alias",
+    "bgpd: match alias takes the alias of a community",
+    "bgpd: match alias is false for the text of a community that has an alias",
+    "bgpd: a route distinguisher with its type in front is read whole",
+    "bgpd: a route distinguisher that does not fit its type is refused",
 ]
 
 for case in CASES:
