@@ -1159,6 +1159,8 @@ static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nextho
 	json_object *json_last_update = NULL;
 	json_object *json_nexthop = NULL;
 	char time_buf[64];
+	const char *state;
+	char why[128];
 
 	if (uj)
 		json_nexthop = json_object_new_object();
@@ -1248,6 +1250,13 @@ static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nextho
 			if (!CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED))
 				vty_out(vty, "  Is not Registered\n");
 		}
+	}
+	if (bnc->gateway) {
+		state = evpn_gw_show(bnc->gateway, why, sizeof(why));
+		if (uj)
+			json_object_string_add(json_nexthop, "gatewayState", state);
+		else
+			vty_out(vty, "  Gateway: %s\n", why);
 	}
 	if (uj)
 		json_object_boolean_add(json_nexthop, "mustBeConnected",

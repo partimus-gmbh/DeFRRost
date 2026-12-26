@@ -84,10 +84,12 @@ extern void evpn_gw_tenant_changed(struct bgp *tenant);
 extern void evpn_gw_tenant_ends(struct bgp *tenant);
 
 /*
- * Whether the path is a route that this router made and takes a gateway of its instance
- * away from what leads to it (evpn_gw_hides()). It must not forward then.
+ * The gateway of its instance that the path, a route that this router made, takes away
+ * from what leads to it (evpn_gw_hides()), NULL: none. It must not forward then.
  */
-extern bool evpn_gw_path_hides(const struct bgp_path_info *path);
+extern const struct prefix *evpn_gw_path_hides(const struct bgp_path_info *path);
+/* The state of a gateway in one word, and in why what makes it so */
+extern const char *evpn_gw_show(const struct evpn_gw *gw, char *why, size_t len);
 /* A connected prefix of the tenant comes or goes */
 extern void evpn_gw_connected_changed(struct bgp *tenant, const struct prefix *connected);
 

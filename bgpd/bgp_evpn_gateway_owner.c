@@ -102,20 +102,20 @@ static bool evpn_gw_path_is_made(const struct bgp_path_info *path)
 	return false;
 }
 
-bool evpn_gw_path_hides(const struct bgp_path_info *path)
+const struct prefix *evpn_gw_path_hides(const struct bgp_path_info *path)
 {
 	const struct bgp_table *table = bgp_dest_table(path->net);
 	const struct prefix *p = bgp_dest_get_prefix(path->net);
 
 	if (table->safi != SAFI_UNICAST || !table->bgp->evpn_gateways ||
 	    !evpn_gw_path_is_made(path))
-		return false;
+		return NULL;
 	for (struct bgp_nexthop_cache *bnc = evpn_gw_first_in(table->bgp, p); bnc;
 	     bnc = evpn_gw_next_in(bnc, p))
 		if (evpn_gw_hides(p->prefixlen, bnc->prefix.prefixlen,
 				  bgp_connected_len(table->bgp, &bnc->prefix)))
-			return true;
-	return false;
+			return &bnc->prefix;
+	return NULL;
 }
 
 static void evpn_gw_cover_free(struct evpn_gw_cover *cover)
@@ -391,4 +391,49 @@ static void evpn_gw_work_run(struct event *event)
 	}
 	work->runs = false;
 	evpn_gw_work_end(work);
+}
+
+const char *evpn_gw_show(const struct evpn_gw *gw, char *why, size_t len)
+{
+	const struct bgp_nexthop_cache *bnc = gw->bnc;
+	const vni_t vni = bnc->answer_place.bd.wire.vni;
+
+	switch (gw->verdict) {
+	case EVPN_GW_OFF:
+		strlcpy(why, "resolve-gateway-ip is not enabled", len);
+		return "disabled";
+	case EVPN_GW_NO_ROUTE:
+		strlcpy(why,
+			bnc->nexthop_num ? "the device of its route is down" : "no route to it",
+			len);
+		return "no-route";
+	case EVPN_GW_WAITING:
+		strlcpy(why, "zebra does not know its route yet", len);
+		return "waiting";
+	case EVPN_GW_OWN_ADDRESS:
+		strlcpy(why, "an address of this router", len);
+		return "own-address";
+	case EVPN_GW_NO_SOURCE:
+		if (gw->by == EVPN_GW_ANSWER_HOST)
+			strlcpy(why, "its host route is not of a MAC/IP route", len);
+		else
+			snprintfrr(why, len, "bridge domain of VNI %u has no MAC/IP route of it",
+				   vni);
+		return "no-source";
+	case EVPN_GW_NOT_BOUND:
+		if (gw->by == EVPN_GW_ANSWER_CONNECTED)
+			snprintfrr(why, len, "its subnet %pFX is in no bridge domain of this VRF",
+				   &bnc->resolved_prefix);
+		else
+			snprintfrr(why, len, "only the %s route %pFX leads to it",
+				   zebra_route_string(bnc->answer_type), &bnc->resolved_prefix);
+		return "not-bound";
+	case EVPN_GW_RESOLVED:
+		if (gw->by == EVPN_GW_ANSWER_HOST)
+			strlcpy(why, "by the host route of a MAC/IP route", len);
+		else
+			snprintfrr(why, len, "in the bridge domain of VNI %u", vni);
+		return "resolved";
+	}
+	assert(!"a verdict without a name");
 }
