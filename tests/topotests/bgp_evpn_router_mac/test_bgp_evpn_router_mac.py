@@ -47,7 +47,7 @@ from lib.common_config import (
     required_linux_kernel_version,
     start_router_daemons,
 )
-from lib.mgmt_edit import config_loads_ok, edits_ok
+from lib.mgmt_edit import config_loads_ok, edits_ok, edits_refused
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
@@ -542,6 +542,19 @@ def test_router_mac_of_one_endpoint_is_edited():
         red = {"network": pair, "subnet": pair}
         want = dict(BY_ENDPOINT, **red)
         _announces("red's: " + WRITTEN_RMAC, **want)
+
+
+@pytest.mark.parametrize(
+    "pairs, message",
+    [
+        (((TENANT, OTHER_MAC), (BRIDGE, OTHER_MAC)), "at two addresses"),
+        (((TENANT, OTHER_MAC), (TENANT, WRITTEN_RMAC)), "with two router MACs"),
+    ],
+)
+def test_router_mac_and_address_are_one_pair(pairs, message):
+    "Nobody uses the two endpoints, and the commit is refused all the same"
+    endpoints = dict(zip(("a", "b"), pairs))
+    edits_refused(_gears()[0], _endpoint_edits(endpoints, {}), message, [SERVICES])
 
 
 @pytest.mark.parametrize("daemon", ["zebra", "bgpd"])
