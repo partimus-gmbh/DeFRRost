@@ -114,6 +114,16 @@ extern enum bgp_nht_reaction bgp_nht_reaction(const struct bgp_nht_listener *lis
  */
 extern bool bgp_nht_peer_ask(struct peer *peer);
 
+/*
+ * The IGP metric of the way path forwards, stored at no path: an answer changes
+ * it for every path that reads the entry, at once. The entry is the one path is
+ * on, whatever put it there, or for a copy without an entry that of its source.
+ * bgp_path_igp_entry(): NULL where neither has one. The metric is then 0, and
+ * for an entry that does not resolve.
+ */
+extern const struct bgp_nexthop_cache *bgp_path_igp_entry(const struct bgp_path_info *path);
+extern uint32_t bgp_path_igp_metric(const struct bgp_path_info *path);
+
 /* What a compare says of a path */
 struct bgp_path_nht_result {
 	/* false: next-hop tracking has no word on the path */

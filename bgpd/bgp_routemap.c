@@ -44,6 +44,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_vty.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_pbr.h"
 #include "bgpd/bgp_flowspec_util.h"
 #include "bgpd/bgp_encap_types.h"
@@ -89,7 +90,7 @@ static uint32_t route_value_adjust(struct rmap_value *rv, uint32_t current,
 		value = peer->rtt;
 		break;
 	case RMAP_VALUE_TYPE_IGP:
-		value = bpi->extra ? bpi->extra->igpmetric : 0;
+		value = bgp_path_igp_metric(bpi);
 		break;
 	case RMAP_VALUE_TYPE_AIGP:
 		value = MIN(bgp_attr_get_aigp_metric(bpi->attr), UINT32_MAX);
@@ -4035,7 +4036,7 @@ route_set_aigp_metric(void *rule, const struct prefix *pfx, void *object)
 
 	/* Note: the metric is stored as MED for a locally redistributed. */
 	if (strmatch(aigp_metric, "igp-metric"))
-		aigp = path->nexthop ? path->nexthop->metric : path->attr->med;
+		aigp = bgp_path_igp_entry(path) ? bgp_path_igp_metric(path) : path->attr->med;
 	else if (aigp_metric[0] == '+') {
 		if (!bgp_attr_exists(path->attr, BGP_ATTR_AIGP))
 			return RMAP_OKAY;

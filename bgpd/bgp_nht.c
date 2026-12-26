@@ -577,6 +577,25 @@ static bool bgp_path_igpmetric_take(struct bgp_path_info *path, struct bgp_nexth
 	return true;
 }
 
+const struct bgp_nexthop_cache *bgp_path_igp_entry(const struct bgp_path_info *path)
+{
+	while (!path->nexthop && path->extra && path->extra->vrfleak &&
+	       path->extra->vrfleak->parent)
+		path = path->extra->vrfleak->parent;
+	return path->nexthop;
+}
+
+uint32_t bgp_path_igp_metric(const struct bgp_path_info *path)
+{
+	const struct bgp_nexthop_cache *bnc = bgp_path_igp_entry(path);
+
+	if (!bnc)
+		return 0;
+	if (bnc->gateway)
+		return bnc->gateway->told.metric;
+	return bgp_isvalid_nexthop(bnc) ? bnc->metric : 0;
+}
+
 bool bgp_peer_needs_connected(const struct peer *peer)
 {
 	return peer->sort == BGP_PEER_EBGP && peer->ttl == BGP_DEFAULT_TTL &&
