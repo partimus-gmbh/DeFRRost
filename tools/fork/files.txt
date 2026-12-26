@@ -98,6 +98,8 @@ bgpd/bgp_evpn_nhg_member.c
 bgpd/bgp_evpn_nhg_member.h
 bgpd/bgp_evpn_own.c
 bgpd/bgp_evpn_own.h
+bgpd/bgp_evpn_router_mac.c
+bgpd/bgp_evpn_router_mac.h
 bgpd/bgp_evpn_type5.c
 bgpd/bgp_evpn_type5.h
 bgpd/bgp_evpn_vrf_import.c
