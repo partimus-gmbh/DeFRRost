@@ -915,33 +915,6 @@ def parse_frr_bgp_evpn_mh_local_ead_es_evi_route_del(event):
     parse_event(event, field_parsers)
 
 
-def parse_frr_bgp_evpn_local_vni_add_zrecv(event):
-    """
-    bgp evpn local-vni parser; raw format -
-    ctf_integer_network_hex(unsigned int, vtep, vtep.s_addr)
-    ctf_integer_network_hex(unsigned int, mc_grp, mc_grp.s_addr)
-    """
-    field_parsers = {"vtep": print_ip_addr, "mc_grp": print_net_ipv4_addr}
-
-    parse_event(event, field_parsers)
-
-
-def parse_frr_bgp_evpn_local_l3vni_add_zrecv(event):
-    """
-    bgp evpn local-l3vni parser; raw format -
-    ctf_integer_network_hex(unsigned int, vtep, vtep.s_addr)
-    ctf_array(unsigned char, svi_rmac, svi_rmac, sizeof(struct ethaddr))
-    ctf_array(unsigned char, vrr_rmac, vrr_rmac, sizeof(struct ethaddr))
-    """
-    field_parsers = {
-        "vtep": print_ip_addr,
-        "svi_rmac": print_mac,
-        "vrr_rmac": print_mac,
-    }
-
-    parse_event(event, field_parsers)
-
-
 def parse_frr_bgp_evpn_local_macip_add_zrecv(event):
     """
     bgp evpn local-mac-ip parser; raw format -
@@ -1869,8 +1842,6 @@ def main():
         "frr_bgp:evpn_mh_es_evi_vtep_del": parse_frr_bgp_evpn_mh_es_evi_vtep_del,
         "frr_bgp:evpn_mh_local_ead_es_evi_route_upd": parse_frr_bgp_evpn_mh_local_ead_es_evi_route_upd,
         "frr_bgp:evpn_mh_local_ead_es_evi_route_del": parse_frr_bgp_evpn_mh_local_ead_es_evi_route_del,
-        "frr_bgp:evpn_local_vni_add_zrecv": parse_frr_bgp_evpn_local_vni_add_zrecv,
-        "frr_bgp:evpn_local_l3vni_add_zrecv": parse_frr_bgp_evpn_local_l3vni_add_zrecv,
         "frr_bgp:evpn_local_macip_add_zrecv": parse_frr_bgp_evpn_local_macip_add_zrecv,
         "frr_bgp:evpn_local_macip_del_zrecv": parse_frr_bgp_evpn_local_macip_del_zrecv,
         "frr_bgp:evpn_advertise_type5": parse_frr_bgp_evpn_advertise_type5,
