@@ -1219,6 +1219,7 @@ static bool nhg_dropped_by_kernel(uint32_t id);
 static void nhg_fib_member_ready(struct nhg_hash_entry *nhe, const struct nhg_hash_entry *member);
 static void nhg_fib_member_lost(struct nhg_hash_entry *nhe);
 static void nhg_fib_gone(struct nhg_hash_entry *nhe);
+static void nhg_fib_given(struct nhg_hash_entry *nhe);
 
 /*
  * Which nexthops of a route are active is decided when the route is processed
@@ -1602,7 +1603,7 @@ static int nhg_ctx_process_new(struct nhg_ctx *ctx)
 	frrtrace(1, frr_zebra, nhg_ctx_process_new_nhe, id);
 
 	/* the kernel has it, whatever zebra asked for before */
-	nhe->fib.request = 0;
+	nhg_fib_given(nhe);
 	UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_QUEUED | NEXTHOP_GROUP_REINSTALL);
 	SET_FLAG(nhe->flags, NEXTHOP_GROUP_RECEIVED_FROM_EXTERNAL);
 	SET_FLAG(nhe->flags, NEXTHOP_GROUP_VALID);
@@ -4112,6 +4113,31 @@ static void nhg_fib_set_state(struct nhg_hash_entry *nhe, const struct nhg_fib_s
 	COND_FLAG(nhe->flags, NEXTHOP_GROUP_REINSTALL, state->stale);
 }
 
+/* The members of an entry, which the kernel has or is to have. */
+static void nhg_fib_set_members(struct nhg_fib *fib, const struct nhg_fib_member *members,
+				uint16_t count)
+{
+	fib->members = NULL;
+	if (count) {
+		fib->members = XMALLOC(MTYPE_NHG_FIB_MEMBERS, count * sizeof(members[0]));
+		memcpy(fib->members, members, count * sizeof(members[0]));
+	}
+	fib->count = count;
+}
+
+/* The kernel has the entry with the members of now, and zebra did not ask for it */
+static void nhg_fib_given(struct nhg_hash_entry *nhe)
+{
+	struct nhg_fib_member members[MULTIPATH_NUM];
+	uint16_t count = nhg_fib_members_now(nhe, members);
+
+	for (uint16_t i = 0; i < count; i++)
+		members[i].held = true;
+	XFREE(MTYPE_NHG_FIB_MEMBERS, nhe->fib.members);
+	nhg_fib_set_members(&nhe->fib, members, count);
+	nhe->fib.request = 0;
+}
+
 /* Send the entry as it is now and remember what the request named. */
 static void nhg_fib_send(struct nhg_hash_entry *nhe)
 {
@@ -4137,12 +4163,7 @@ static void nhg_fib_send(struct nhg_hash_entry *nhe)
 		frrtrace(2, frr_zebra, zebra_nhg_install_kernel, nhe, 2);
 
 	nhg_fib_hold(&nhe->fib, members, count);
-	nhe->fib.members = NULL;
-	if (count) {
-		nhe->fib.members = XMALLOC(MTYPE_NHG_FIB_MEMBERS, count * sizeof(members[0]));
-		memcpy(nhe->fib.members, members, count * sizeof(members[0]));
-	}
-	nhe->fib.count = count;
+	nhg_fib_set_members(&nhe->fib, members, count);
 	nhe->fib.request = zebra_router_get_next_sequence();
 
 	ret = dplane_nexthop_add(nhe);
@@ -5287,8 +5308,7 @@ static bool nhg_proto_exchange(struct nhg_hash_entry *nhe, const struct nexthop_
 	struct nexthop *nh;
 	uint16_t count;
 
-	/* nothing is on its way then */
-	if (nhg_has_routes(nhe) && nhg_fib_keeps(&state, nhe->kept))
+	if (nhg_fib_keeps(&state, nhe->kept))
 		nhg_keep_as_sent(nhe);
 
 	again = again || !nhg_same_resilience(&nhe->nhg.nhgr, &nhg->nhgr);
@@ -5719,8 +5739,7 @@ void zebra_interface_nhg_reinstall(struct interface *ifp)
 
 				back = back || member;
 				/* the kernel has it without this one until it took the next request */
-				if (member && PROTO_OWNED(group) && !group->kept &&
-				    nhg_has_routes(group))
+				if (member && PROTO_OWNED(group) && !group->kept)
 					nhg_keep_as_sent(group);
 				for (; member; member = member->next)
 					if (nexthop_same_no_weight(member, nh))

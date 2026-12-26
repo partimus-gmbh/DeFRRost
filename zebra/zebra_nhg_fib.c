@@ -80,7 +80,8 @@ enum nhg_fib_action nhg_fib_step(struct nhg_fib_state *state, enum nhg_fib_event
 
 bool nhg_fib_keeps(const struct nhg_fib_state *state, bool keeps)
 {
-	return !keeps && state->installed && !state->queued && !state->stale;
+	/* with none kept the kernel goes by the members of the entry, also while it is asked again */
+	return !keeps && state->installed;
 }
 
 static bool same_member(const struct nhg_fib_member *a, const struct nhg_fib_member *b)
