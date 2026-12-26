@@ -157,12 +157,17 @@ static struct zebra_admin_reading admin_look(const struct interface *ifp)
 	return link.reading;
 }
 
+struct admin_bond {
+	bool carrier;
+	bool monitors; /* it looks at the links of its members, by itself or with ARP */
+};
+
 static int admin_bond_answer(struct nlmsghdr *h, int startup, void *arg)
 {
-	bool *blind = arg;
+	struct admin_bond *bond = arg;
 	struct ifinfomsg *ifi = NLMSG_DATA(h);
 	struct rtattr *tb[IFLA_MAX + 1], *info[IFLA_INFO_MAX + 1] = {};
-	struct rtattr *bond[IFLA_BOND_MAX + 1] = {};
+	struct rtattr *data[IFLA_BOND_MAX + 1] = {};
 	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifi));
 	uint32_t miimon, arp_interval;
 
@@ -173,19 +178,21 @@ static int admin_bond_answer(struct nlmsghdr *h, int startup, void *arg)
 		netlink_parse_rtattr_nested(info, IFLA_INFO_MAX, tb[IFLA_LINKINFO]);
 	if (!admin_is_kind(info[IFLA_INFO_KIND], "bond") || !info[IFLA_INFO_DATA])
 		return 0;
-	netlink_parse_rtattr_nested(bond, IFLA_BOND_MAX, info[IFLA_INFO_DATA]);
-	*blind = admin_read_u32(bond[IFLA_BOND_MIIMON], &miimon) && !miimon &&
-		 admin_read_u32(bond[IFLA_BOND_ARP_INTERVAL], &arp_interval) && !arp_interval;
+	netlink_parse_rtattr_nested(data, IFLA_BOND_MAX, info[IFLA_INFO_DATA]);
+	bond->carrier = CHECK_FLAG(ifi->ifi_flags, IFF_LOWER_UP);
+	if (admin_read_u32(data[IFLA_BOND_MIIMON], &miimon) &&
+	    admin_read_u32(data[IFLA_BOND_ARP_INTERVAL], &arp_interval))
+		bond->monitors = miimon || arp_interval;
 	return 0;
 }
 
-bool zebra_if_bond_monitors(const struct interface *ifp)
+bool zebra_if_bond_can_pass(const struct interface *ifp, bool members)
 {
 	struct admin_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
-	bool blind = false;
+	struct admin_bond bond = { .carrier = true, .monitors = true };
 
-	(void)admin_talk(ifp, &msg, RTM_GETLINK, admin_bond_answer, &blind);
-	return !blind;
+	(void)admin_talk(ifp, &msg, RTM_GETLINK, admin_bond_answer, &bond);
+	return members ? bond.monitors : bond.carrier;
 }
 
 static int admin_write_mark(const struct interface *ifp, bool on, const char *name)
@@ -307,7 +314,7 @@ void zebra_if_admin_event(struct interface *ifp, enum zebra_admin_event_type typ
 
 	/* its bond says nothing of it if it does not look at links */
 	if (type == ZEBRA_ADMIN_EV_LINK)
-		zebra_evpn_mh_member_told(ifp);
+		zebra_l2_bond_member_told(ifp);
 	/* every link is looked at when the start is over */
 	if (type != ZEBRA_ADMIN_EV_FOUND || admin_started)
 		admin_event(ifp, &ev);

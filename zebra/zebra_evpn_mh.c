@@ -2258,12 +2258,11 @@ static bool zebra_evpn_es_port_up(const struct zebra_if *zif)
 
 	if (!if_is_operative(zif->ifp))
 		return false;
-	if (!members || list_isempty(members))
-		return true;
-	for (ALL_LIST_ELEMENTS_RO(members, node, member))
-		if (if_is_operative(member->ifp))
-			return true;
-	return zebra_if_bond_monitors(zif->ifp);
+	if (members)
+		for (ALL_LIST_ELEMENTS_RO(members, node, member))
+			if (if_is_operative(member->ifp))
+				return true;
+	return zebra_if_bond_can_pass(zif->ifp, members && !list_isempty(members));
 }
 
 static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_if *zif)
@@ -3586,12 +3585,10 @@ bool zebra_evpn_is_es_bond_member(struct interface *ifp)
 			  ->es_info.es;
 }
 
-void zebra_evpn_mh_member_told(struct interface *ifp)
+void zebra_evpn_mh_bond_look(struct zebra_if *bond_zif)
 {
-	const struct zebra_if *zif = ifp->info;
-
-	if (zebra_evpn_is_es_bond_member(ifp))
-		zebra_evpn_es_if_oper_state_change(zif->bondslave_info.bond_if->info, true);
+	if (bond_zif->es_info.es && !zebra_router_in_shutdown())
+		zebra_evpn_es_if_oper_state_change(bond_zif, true);
 }
 
 bool zebra_evpn_mh_member_unjudged(struct interface *ifp)

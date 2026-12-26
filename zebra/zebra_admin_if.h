@@ -39,10 +39,13 @@ extern void zebra_if_admin_start(void);
 extern void zebra_if_admin_fini(struct interface *ifp);
 
 /*
- * The bond ifp looks at the links of its members, by itself or with ARP. Asks the
- * kernel. True also if there is no answer: then its carrier is all there is.
+ * Something can pass the bond ifp though zebra knows no member with a link, by
+ * what the kernel says of it now. members: zebra knows some, then it is so if the
+ * bond looks at their links itself and has not given them up yet. If it knows none
+ * the bond's carrier says it: a bond that has no member has none. True also if
+ * there is no answer.
  */
-extern bool zebra_if_bond_monitors(const struct interface *ifp);
+extern bool zebra_if_bond_can_pass(const struct interface *ifp, bool members);
 
 /* What holds the link of ifp down beside the operator, nothing if nothing does. */
 extern void zebra_if_admin_show(struct vty *vty, const struct interface *ifp);
