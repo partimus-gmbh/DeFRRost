@@ -241,3 +241,8 @@ bool evpn_df_unsaid(const struct evpn_df_teller *teller)
 {
 	return teller->older == EVPN_DF_OLDER_HELD && teller->told == EVPN_DF_WORD_NONE;
 }
+
+bool evpn_df_old_stands(const struct evpn_df_old_facts *facts)
+{
+	return !facts->connected || facts->replay_open || facts->unsaid || facts->buffered;
+}
