@@ -503,55 +503,33 @@ int if_subnet_delete(struct interface *ifp, struct connected *ifc)
 	return 0;
 }
 
+/*
+ * Ask the kernel for a configured address. Its clients hear of it, and an IPv4 one joins
+ * its subnet, when the kernel says that it is there. A request the dataplane does not
+ * take leaves the address as it is: the next one for the interface asks again.
+ */
+static void if_addr_ask(struct interface *ifp, struct connected *ifc)
+{
+	enum zebra_dplane_result dplane_res = dplane_intf_addr_set(ifp, ifc);
+
+	if (dplane_res == ZEBRA_DPLANE_REQUEST_FAILURE) {
+		flog_err_sys(EC_ZEBRA_IFACE_ADDR_ADD_FAILED,
+			     "Can't set address %pFX of interface %s: %s", ifc->address, ifp->name,
+			     dplane_res2str(dplane_res));
+		return;
+	}
+	SET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
+}
+
 /* The configured addresses that the kernel was not asked for yet */
 static void if_addr_install(struct interface *ifp)
 {
 	struct connected *ifc;
-	struct prefix *p;
-	enum zebra_dplane_result dplane_res;
 
-	frr_each_safe (if_connected, ifp->connected, ifc) {
-		p = ifc->address;
-
-		if (CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED)
-		    && !CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED)) {
-			/* Address check. */
-			if (p->family == AF_INET) {
-				dplane_res = dplane_intf_addr_set(ifp, ifc);
-				if (dplane_res ==
-				    ZEBRA_DPLANE_REQUEST_FAILURE) {
-					flog_err_sys(
-						EC_ZEBRA_IFACE_ADDR_ADD_FAILED,
-						"Can't set interface's address: %s",
-						dplane_res2str(dplane_res));
-					continue;
-				}
-
-				SET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
-				/* The address will be advertised to zebra
-				 * clients when the notification
-				 * from the kernel has been received.
-				 * It will also be added to the interface's
-				 * subnet list then. */
-			}
-			if (p->family == AF_INET6) {
-				dplane_res = dplane_intf_addr_set(ifp, ifc);
-				if (dplane_res ==
-				    ZEBRA_DPLANE_REQUEST_FAILURE) {
-					flog_err_sys(
-						EC_ZEBRA_IFACE_ADDR_ADD_FAILED,
-						"Can't set interface's address: %s",
-						dplane_res2str(dplane_res));
-					continue;
-				}
-
-				SET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
-				/* The address will be advertised to zebra
-				 * clients when the notification
-				 * from the kernel has been received. */
-			}
-		}
-	}
+	frr_each_safe (if_connected, ifp->connected, ifc)
+		if (CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED) &&
+		    !CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED))
+			if_addr_ask(ifp, ifc);
 }
 
 /*
@@ -4691,13 +4669,7 @@ void if_ip_address_install(struct interface *ifp, struct prefix *prefix,
 		if (!if_is_up(ifp))
 			zebra_if_admin_raise(ifp);
 
-		dplane_intf_addr_set(ifp, ifc);
-
-		SET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
-		/* The address will be advertised to zebra clients when the
-		 * notification
-		 * from the kernel has been received.
-		 * It will also be added to the subnet chain list, then. */
+		if_addr_ask(ifp, ifc);
 	}
 }
 
@@ -4848,12 +4820,7 @@ void if_ipv6_address_install(struct interface *ifp, struct prefix *prefix)
 		if (!if_is_up(ifp))
 			zebra_if_admin_raise(ifp);
 
-		dplane_intf_addr_set(ifp, ifc);
-
-		SET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
-		/* The address will be advertised to zebra clients when the
-		 * notification
-		 * from the kernel has been received. */
+		if_addr_ask(ifp, ifc);
 	}
 }
 
