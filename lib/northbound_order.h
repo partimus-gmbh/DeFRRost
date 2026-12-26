@@ -3,6 +3,14 @@
  * What changed in the order of a list or leaf-list the user orders: the
  * steps that make the new order out of the old one, without I/O.
  *
+ * It is the fewest steps between two orders, by definition, and not what
+ * somebody did to get from one to the other: the orders do not tell that.
+ * A B C and B A C differ by one move, of A or of B. Which entries stay is
+ * defined, so the same two orders always give the same steps: a longest run
+ * of entries whose order did not change, and of several the one whose last
+ * entry was first in the old order, then the one before it, and so on. Of
+ * two entries that changed places the one that is first now has moved.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 

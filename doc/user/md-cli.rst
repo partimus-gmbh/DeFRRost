@@ -183,7 +183,9 @@ single value adds one.
    goes before or after, by all of its key values or by the value. Both must
    be there: a new entry is made by its path, which puts it at the end, and
    then moved. Inside an entry ``insert first`` moves that entry. A list
-   that is not ordered by the user is refused.
+   that is not ordered by the user is refused, and so is a value that only
+   the schema gives. What counts is the new order: ``compare`` shows the
+   fewest steps to it, which can name another entry than the one inserted.
 
 .. clicmd:: edit <create|delete|merge|replace|remove> XPATH [json|xml] [DATA]
 
@@ -215,7 +217,10 @@ Compare, validate, commit
    Show the difference between running and the candidate below the context,
    ``+`` for what the candidate adds, ``-`` for what it removes, ``~`` for an
    entry of an ordered list that moved, with the entry now before it. The
-   entries a moved one passed do not show. A new entry of an ordered list
+   entries a moved one passed do not show. These are the fewest moves from
+   running's order to the candidate's, not the commands that were typed: of
+   two entries that changed places the one that is first now is named, after
+   ``insert A after B`` as after ``insert B before A``. A new entry of an ordered list
    that is not at the end has a line with the entry before it.
    ``flat``
    gives each line its path from the context, ``full-context`` its absolute

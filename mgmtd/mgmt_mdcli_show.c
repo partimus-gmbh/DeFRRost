@@ -449,7 +449,8 @@ static const struct lyd_node **instances(const struct lyd_node *first,
 /*
  * The order of a list or leaf-list the user orders, whose first node in the
  * diff is n: a line for each entry that moved, and one for each new entry
- * that is not at the end. The diff itself has a node for every entry that a
+ * that is not at the end. They are the fewest steps from running's order to
+ * the candidate's (northbound_order.h), whatever was typed. The diff itself has a node for every entry that a
  * moved one passed.
  */
 static void render_order(struct vty *vty, const struct candidate_diff *d, const struct lyd_node *n,

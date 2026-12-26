@@ -21,7 +21,8 @@ enum order_fate {
 
 /*
  * The entries that stay: a longest run of old entries whose numbers rise
- * in the new order. tails[n] is the place in order of the lowest number
+ * in the new order, of several the one northbound_order.h defines, which is
+ * what the lowest number for each length gives. tails[n] is the place in order of the lowest number
  * that ends a run of n + 1 entries, prev[i] the place before i in its run.
  */
 static void order_mark_staying(enum order_fate *fate, uint32_t num_old, const uint32_t *order,
