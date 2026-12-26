@@ -27,12 +27,25 @@ struct rmap_index {
 	struct route_table *prefixes;
 	/* the entries without a prefix list */
 	struct rmap_index_entries *unlisted;
-	/* runs that were made again since the last walk */
-	unsigned int corrected;
+	/* the entries of all runs at the prefixes, by which the work of a build goes */
+	uint64_t members;
+	/* the work of the runs that were made again since the last walk */
+	uint64_t corrected;
 };
 
-/* A commit that changes more prefixes than this drops the index, one build is cheaper then. */
-#define RMAP_INDEX_CORRECTED_MAX 64
+/*
+ * The work on the index, counted in entries of a map that are asked whether
+ * they belong to a run. To put one entry into a run, which a build does for
+ * each member, or to make a run again at all counts as RMAP_INDEX_WORK of
+ * them.
+ *
+ * Runs are made again as long as that is no more work than one build is,
+ * then the index is dropped and the next walk builds it. So however many
+ * changes come between two walks, they cost about two builds at most. Work
+ * up to RMAP_INDEX_WORK_FREE is always done, a small index stays.
+ */
+#define RMAP_INDEX_WORK	     16
+#define RMAP_INDEX_WORK_FREE 16384
 
 /* entry is the last of the map so far, so it is the last of the run as well. */
 static void rmap_index_append(struct rmap_index_entries **run, struct route_map_index *entry)
@@ -52,6 +65,11 @@ static void rmap_index_append(struct rmap_index_entries **run, struct route_map_
 		*run = entries;
 	}
 	entries->entry[entries->count++] = entry;
+}
+
+static unsigned int rmap_index_count(const struct rmap_index_entries *run)
+{
+	return run ? run->count : 0;
 }
 
 static void rmap_index_prefix_cleanup(struct route_table *table, struct route_node *rn)
@@ -92,7 +110,9 @@ static void rmap_index_add_list(struct rmap_index *index, struct route_map_index
 		if (rn->info)
 			route_unlock_node(rn);
 		run = rn->info;
+		index->members -= rmap_index_count(run);
 		rmap_index_append(&run, entry);
+		index->members += rmap_index_count(run);
 		rn->info = run;
 	}
 }
@@ -138,17 +158,20 @@ static struct rmap_index *rmap_index_build(const struct route_map *map, afi_t af
 
 /*
  * The run at prefix (NULL: of the entries without a list), from the map and
- * its lists alone, without the entry except.
+ * its lists alone, without the entry except. The work is added to *work.
  */
 static struct rmap_index_entries *rmap_index_run_build(const struct route_map *map, afi_t afi,
 						       const struct prefix *prefix,
-						       const struct route_map_index *except)
+						       const struct route_map_index *except,
+						       uint64_t *work)
 {
 	struct rmap_index_entries *run = NULL;
 	const struct prefix_list *plist;
 	struct route_map_index *entry;
 
+	*work += RMAP_INDEX_WORK;
 	for (entry = map->head; entry; entry = entry->next) {
+		(*work)++;
 		if (entry == except)
 			continue;
 		if (rmap_entry_unlisted(entry, afi, &plist)
@@ -174,34 +197,38 @@ static struct rmap_index *rmap_index_get(struct route_map *map, afi_t afi)
 	return *index;
 }
 
-/* Make the run at prefix again, or drop the index where that was done often enough. */
+/* Make the run at prefix again, or drop the index where a build is less work. */
 static void rmap_index_correct_run(struct route_map *map, afi_t afi, const struct prefix *prefix,
 				   const struct route_map_index *except)
 {
-	struct rmap_index **index = rmap_index_of(map, afi);
+	struct rmap_index **at = rmap_index_of(map, afi), *index = *at;
+	struct rmap_index_entries *run;
 	struct route_node *rn;
 
 	/* the next walk builds it */
-	if (!*index)
+	if (!index)
 		return;
-	if (++(*index)->corrected > RMAP_INDEX_CORRECTED_MAX) {
-		rmap_index_destroy(index);
+	if (index->corrected > MAX(RMAP_INDEX_WORK * index->members, RMAP_INDEX_WORK_FREE)) {
+		rmap_index_destroy(at);
 		return;
 	}
+	run = rmap_index_run_build(map, afi, prefix, except, &index->corrected);
 	if (!prefix) {
-		XFREE(MTYPE_ROUTE_MAP_PFX_INDEX, (*index)->unlisted);
-		(*index)->unlisted = rmap_index_run_build(map, afi, NULL, except);
+		XFREE(MTYPE_ROUTE_MAP_PFX_INDEX, index->unlisted);
+		index->unlisted = run;
 		return;
 	}
 
-	rn = route_node_get((*index)->prefixes, prefix);
+	rn = route_node_get(index->prefixes, prefix);
+	index->members += rmap_index_count(run);
+	index->members -= rmap_index_count(rn->info);
 	/* one lock for the run that is there, one for this function */
 	if (rn->info) {
 		XFREE(MTYPE_ROUTE_MAP_PFX_INDEX, rn->info);
 		route_unlock_node(rn);
 	}
-	rn->info = rmap_index_run_build(map, afi, prefix, except);
-	if (!rn->info)
+	rn->info = run;
+	if (!run)
 		route_unlock_node(rn);
 }
 
