@@ -288,6 +288,7 @@ frr_northbound*
 /zebra/test_zebra_evpn_tenants
 /zebra/test_zebra_evpn_member
 /zebra/test_zebra_evpn_l2_nhg
+/zebra/test_zebra_admin
 /zebra/test_zebra_pd
 /zebra/test_zebra_evpn_next_hop
 /zebra/test_zebra_evpn_binding

@@ -1,0 +1,695 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * zebra_admin.c against a kernel that is late, refuses, loses messages and has
+ * other writers: every state that the events below can lead to, and every event
+ * in each of them.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "jhash.h"
+#include "typesafe.h"
+
+#include "zebra/zebra_admin.h"
+
+/* a second hold, to come and go beside the first */
+#define OTHER_HOLD ((enum zebra_admin_reason)7)
+
+/* what the operator has said of the link */
+enum word {
+	WORD_NONE,
+	WORD_SHUT,
+	WORD_UP,
+};
+
+/*
+ * The world. free_up is the link as it would be if nothing had ever held it:
+ * the operator's and the others' writes alone.
+ */
+struct world {
+	struct zebra_admin adm;
+	bool device;
+	bool up, mark;
+	bool told; /* a message of the kernel is on its way */
+
+	bool running; /* zebra is there and its start is over */
+	bool starting;
+	/*
+	 * Whether it is a segment's port, and what the verdict is, is known to who
+	 * has read the place of the link. A zebra that has not believes nothing open.
+	 */
+	bool judged;
+	bool placed;
+	bool fresh;   /* the first message of the device is not all applied */
+	bool looked;  /* this zebra has seen the link */
+	bool hold[2]; /* what zebra was told to hold the link for */
+	enum word word;
+
+	bool free_up;
+	/* nobody can know any more what free_up is: no mark could be put, or it was taken off */
+	bool lost_track;
+	bool hides_marks; /* and never shows one, by hand only */
+	bool no_marks;	  /* the kernel takes none */
+	bool either;	  /* another writer raced a hold: with either end nothing is wrong */
+
+	uint8_t refuse; /* so many writes from now are refused */
+	uint8_t blind;	/* so many looks from now bring nothing */
+};
+
+enum act {
+	ACT_SHUT,
+	ACT_NO_SHUT,
+	ACT_UNSET,
+	ACT_HOLD,
+	ACT_FREE,
+	ACT_HOLD_2,
+	ACT_FREE_2,
+	ACT_OTHER_UP,
+	ACT_OTHER_DOWN,
+	ACT_OTHER_UNMARK,
+	ACT_DELIVER,
+	ACT_LOSE,
+	ACT_TIME,
+	ACT_PAUSE,
+	ACT_CALM,
+	ACT_REFUSE,
+	ACT_BLIND,
+	ACT_END,
+	ACT_START,
+	ACT_START_OVER,
+	ACT_LEAVE,
+	ACT_GONE,
+	ACT_COMES,
+	ACT_RENAMED,
+	ACT_JOINS,
+	ACT_PLACE,
+	ACT_BOND_LATE,
+	ACTS,
+};
+
+static const char *const act_names[ACTS] = {
+	"shutdown",	  "no shutdown",   "unset",
+	"hold",		  "free",	   "hold 2",
+	"free 2",	  "other up",	   "other down",
+	"other unmark",	  "deliver",	   "lose",
+	"time",		  "pause",	   "calm",
+	"refuse",	  "blind",	   "zebra ends",
+	"zebra starts",	  "start is over", "left the bond",
+	"device gone",	  "device comes",  "renamed",
+	"joins the bond", "place is read", "its bond is read",
+};
+
+static int64_t now;
+static unsigned long failures;
+
+/* how each of them was reached first */
+static struct step {
+	uint32_t from;
+	enum act act;
+} *steps_to;
+/* the step that is being looked at, from is 0 outside the search */
+static struct step at_step;
+
+static void say_path(struct step s)
+{
+	if (s.from > 1)
+		say_path(steps_to[s.from - 1]);
+	if (s.from)
+		printf("  %s\n", act_names[s.act]);
+}
+
+static void say(const struct world *w, const char *what)
+{
+	if (failures++ >= 10)
+		return;
+	printf("FAIL %s (up %d mark %d free_up %d reasons 0x%x held %d word %d judged %d running %d)\n",
+	       what, w->up, w->mark, w->free_up, w->adm.reasons, w->adm.held, w->word, w->judged,
+	       w->running);
+	say_path(at_step);
+}
+
+static bool holds(const struct world *w)
+{
+	return w->hold[0] || w->hold[1];
+}
+
+static bool open_question(const struct world *w)
+{
+	return !w->running || !w->judged;
+}
+
+/* what zebra says of it to the step */
+static bool believes_open(const struct world *w)
+{
+	return w->placed && open_question(w);
+}
+
+static int kernel_write(struct world *w, enum zebra_admin_op op)
+{
+	bool up = w->up;
+
+	if (w->refuse) {
+		w->refuse--;
+		return EBUSY;
+	}
+	switch (op) {
+	case ZEBRA_ADMIN_MARK:
+		if (w->no_marks)
+			return EOPNOTSUPP;
+		w->mark = true;
+		return 0;
+	case ZEBRA_ADMIN_UNMARK:
+		w->mark = false;
+		return 0;
+	case ZEBRA_ADMIN_DOWN:
+		w->up = false;
+		break;
+	case ZEBRA_ADMIN_UP:
+		w->up = true;
+		break;
+	case ZEBRA_ADMIN_NOTHING:
+	case ZEBRA_ADMIN_LOOK:
+		break;
+	}
+	w->told = w->told || up != w->up;
+	return 0;
+}
+
+/* One event, and all that follows from it at once. */
+static void tell(struct world *w, struct zebra_admin_event ev)
+{
+	struct zebra_admin_env env = { .device = w->device, .open_question = believes_open(w) };
+	enum zebra_admin_op op, last = ZEBRA_ADMIN_NOTHING;
+	unsigned int rounds = 0;
+
+	if (!w->running && !w->starting)
+		return;
+	op = zebra_admin_step(&w->adm, &ev, &env, now);
+	while (op != ZEBRA_ADMIN_NOTHING) {
+		if (++rounds > 12) {
+			say(w, "no end");
+			return;
+		}
+		ev = (struct zebra_admin_event){ .type = ZEBRA_ADMIN_EV_READING };
+		if (op == ZEBRA_ADMIN_LOOK) {
+			ev.reading.ok = !w->blind;
+			if (w->blind)
+				w->blind--;
+			else {
+				w->looked = true;
+				ev.reading.up = w->up;
+				ev.reading.mark = w->mark && !w->hides_marks;
+				ev.reading.placed = w->placed;
+			}
+		} else {
+			if (op == ZEBRA_ADMIN_UP && holds(w))
+				say(w, "set up in spite of a hold");
+			if (op == ZEBRA_ADMIN_UP && open_question(w))
+				say(w, "set up before anybody knows");
+			if (op == ZEBRA_ADMIN_UP && !w->placed)
+				say(w, "set up before its place is read");
+			if (op == ZEBRA_ADMIN_UP && w->word == WORD_SHUT)
+				say(w, "set up in spite of the operator");
+			if (op == ZEBRA_ADMIN_DOWN && !holds(w) && w->word != WORD_SHUT)
+				say(w, "set down for nobody");
+			if (op == ZEBRA_ADMIN_DOWN && holds(w) && !w->mark && !w->adm.unmarkable &&
+			    last != ZEBRA_ADMIN_MARK && !w->lost_track)
+				say(w, "held without a mark");
+			/* the operator's word can wait for a look or a verdict, and then it counts */
+			if (op == ZEBRA_ADMIN_UP && w->adm.pull)
+				w->free_up = true;
+			if (op == ZEBRA_ADMIN_DOWN && w->adm.push)
+				w->free_up = false;
+			ev = (struct zebra_admin_event){ .type = ZEBRA_ADMIN_EV_DONE,
+							 .error = kernel_write(w, op) };
+			/* a shutdown that is configured is what is left when a hold ends */
+			if (op == ZEBRA_ADMIN_DOWN && !ev.error && w->word == WORD_SHUT)
+				w->free_up = false;
+			/* what is wanted by the operator alone is tried once */
+			if (ev.error && op == ZEBRA_ADMIN_DOWN && !holds(w))
+				w->free_up = w->up;
+			if (ev.error && op == ZEBRA_ADMIN_UP && !w->adm.held)
+				w->free_up = w->up;
+			last = op;
+		}
+		/* a mark that is put says again what the hold still knows */
+		if (op == ZEBRA_ADMIN_MARK)
+			w->lost_track = !!ev.error;
+		op = zebra_admin_step(&w->adm, &ev, &env, now);
+	}
+}
+
+static void want(struct world *w, enum zebra_admin_reason reason, bool on)
+{
+	tell(w,
+	     (struct zebra_admin_event){ .type = ZEBRA_ADMIN_EV_WANT, .reason = reason, .on = on });
+}
+
+static void simple(struct world *w, enum zebra_admin_event_type type)
+{
+	tell(w, (struct zebra_admin_event){ .type = type });
+}
+
+/* The end of the first message of a device. One that is shut is left as it is. */
+static void found(struct world *w)
+{
+	bool up = w->up, due = w->adm.push;
+
+	if (!w->fresh)
+		return;
+	w->fresh = false;
+	if (w->word == WORD_SHUT)
+		w->free_up = up;
+	simple(w, ZEBRA_ADMIN_EV_FOUND);
+	if (w->word == WORD_SHUT && !due && w->up != up)
+		say(w, "a shutdown from before the device is written");
+}
+
+static bool act(struct world *w, enum act a)
+{
+	bool alive = w->running || w->starting;
+
+	switch (a) {
+	case ACT_SHUT:
+		if (!alive)
+			return false;
+		w->word = WORD_SHUT;
+		w->either = false;
+		if (w->device)
+			w->free_up = false;
+		want(w, ZEBRA_ADMIN_OPERATOR, true);
+		return true;
+	case ACT_NO_SHUT:
+	case ACT_UNSET:
+		/* only the end of a shutdown is said when the setting goes */
+		if (!alive || (a == ACT_UNSET && w->word != WORD_SHUT))
+			return false;
+		w->word = a == ACT_UNSET ? WORD_NONE : WORD_UP;
+		w->either = false;
+		if (w->device)
+			w->free_up = true;
+		want(w, ZEBRA_ADMIN_OPERATOR, false);
+		return true;
+	case ACT_HOLD:
+	case ACT_FREE:
+	case ACT_HOLD_2:
+	case ACT_FREE_2:
+		if (!w->running || !w->device || !w->placed)
+			return false;
+		w->judged = true;
+		w->hold[a == ACT_HOLD_2 || a == ACT_FREE_2] = a == ACT_HOLD || a == ACT_HOLD_2;
+		want(w, a == ACT_HOLD || a == ACT_FREE ? ZEBRA_ADMIN_UNCOVERED : OTHER_HOLD,
+		     a == ACT_HOLD || a == ACT_HOLD_2);
+		return true;
+	case ACT_OTHER_UP:
+	case ACT_OTHER_DOWN:
+		if (!w->device || w->up == (a == ACT_OTHER_UP))
+			return false;
+		w->up = a == ACT_OTHER_UP;
+		/* a link that is held and goes up by another hand was wanted up */
+		w->free_up = w->up;
+		/*
+		 * Down beside a hold that comes or goes: nobody can tell whose it
+		 * was. The operator's "up" can still wait, and is done behind it.
+		 */
+		w->either = (holds(w) && (!w->up || w->word == WORD_SHUT)) || w->adm.pull ||
+			    (w->adm.held && !w->up) ||
+			    /* up and down again while no zebra looked: the mark still counts */
+			    (w->mark && !w->up && !w->looked);
+		w->told = true;
+		return true;
+	case ACT_OTHER_UNMARK:
+		if (!w->mark)
+			return false;
+		w->mark = false;
+		w->lost_track = true;
+		return true;
+	case ACT_DELIVER:
+		if (!w->told)
+			return false;
+		w->told = false;
+		simple(w, ZEBRA_ADMIN_EV_LINK);
+		return true;
+	case ACT_LOSE:
+		if (!w->told)
+			return false;
+		w->told = false;
+		return true;
+	case ACT_TIME:
+		if (!w->adm.timer_at)
+			return false;
+		now = MAX(now, w->adm.timer_at);
+		simple(w, ZEBRA_ADMIN_EV_TIMER);
+		return true;
+	case ACT_PAUSE:
+		if (!w->adm.wrote_at || now >= w->adm.wrote_at + w->adm.pause)
+			return false;
+		now = w->adm.wrote_at + w->adm.pause;
+		return true;
+	case ACT_CALM:
+		if (!w->adm.wrote_at || now >= w->adm.wrote_at + ZEBRA_ADMIN_CALM)
+			return false;
+		now = w->adm.wrote_at + ZEBRA_ADMIN_CALM;
+		return true;
+	case ACT_REFUSE:
+		if (w->refuse)
+			return false;
+		w->refuse = 2;
+		return true;
+	case ACT_BLIND:
+		if (w->blind)
+			return false;
+		w->blind = 1;
+		return true;
+	case ACT_END:
+		if (!alive)
+			return false;
+		w->running = w->starting = w->looked = false;
+		w->told = false;
+		/* the end of a shutdown that waited for the verdict is not said again */
+		if (w->adm.pull && w->word == WORD_NONE)
+			w->either = true;
+		if (w->adm.held && !w->mark)
+			w->lost_track = true;
+		/* the mark of a hold that is over could not be taken off, and nobody knows that now */
+		if (w->adm.old_mark && w->mark)
+			w->either = true;
+		memset(&w->adm, 0, sizeof(w->adm));
+		w->hold[0] = w->hold[1] = w->judged = false;
+		return true;
+	case ACT_START:
+		if (alive)
+			return false;
+		w->starting = true;
+		/* the configuration says it again */
+		if (w->word != WORD_NONE)
+			return act(w, w->word == WORD_SHUT ? ACT_SHUT : ACT_NO_SHUT);
+		return true;
+	case ACT_START_OVER:
+		if (!w->starting)
+			return false;
+		w->starting = false;
+		w->running = true;
+		/* a device that is not there has nobody to judge it */
+		w->placed = true;
+		w->fresh = false;
+		simple(w, ZEBRA_ADMIN_EV_FOUND);
+		return true;
+	case ACT_LEAVE:
+		if (!w->running || !w->device || !w->placed)
+			return false;
+		w->hold[0] = w->hold[1] = false;
+		w->judged = true;
+		w->either = w->adm.pull;
+		if (w->up)
+			w->told = true;
+		w->up = w->free_up = false;
+		simple(w, ZEBRA_ADMIN_EV_LEFT);
+		return true;
+	case ACT_GONE:
+		if (!w->device)
+			return false;
+		w->device = w->up = w->mark = w->told = w->free_up = w->lost_track = false;
+		w->looked = false;
+		w->either = false;
+		w->hold[0] = w->hold[1] = w->judged = false;
+		simple(w, ZEBRA_ADMIN_EV_GONE);
+		return true;
+	case ACT_COMES:
+		if (w->device)
+			return false;
+		w->device = w->fresh = true;
+		w->placed = false;
+		return true;
+	case ACT_RENAMED:
+		/* another record: what is configured under the new name, and what the link shows */
+		if (!w->running || !w->device || !w->placed)
+			return false;
+		if (w->adm.pull || (w->adm.held && !w->mark) || (w->adm.old_mark && w->mark))
+			w->either = true;
+		memset(&w->adm, 0, sizeof(w->adm));
+		w->adm.reasons = w->word == WORD_SHUT ? ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_OPERATOR) : 0;
+		w->hold[0] = w->hold[1] = w->judged = w->placed = w->told = w->looked = false;
+		w->fresh = true;
+		return true;
+	case ACT_JOINS:
+		/* the link is no segment's port: that one leaves its bond first */
+		if (!w->running || !w->device || !w->placed || !w->judged || holds(w))
+			return false;
+		w->judged = w->placed = false;
+		return true;
+	case ACT_PLACE:
+		if (!w->running || !w->device || w->placed)
+			return false;
+		w->placed = true;
+		found(w);
+		simple(w, ZEBRA_ADMIN_EV_LINK);
+		return true;
+	case ACT_BOND_LATE:
+		/* the member was read before its bond, which has no segment: nobody tells the record */
+		if (!w->running || !w->device || w->placed)
+			return false;
+		found(w);
+		w->placed = w->judged = true;
+		return true;
+	case ACTS:
+		break;
+	}
+	return false;
+}
+
+/* Everything that is out arrives, and time passes. Then the link is as it has to be. */
+static void settle(struct world w)
+{
+	int64_t before = now;
+
+	if (!w.running || !w.device)
+		return;
+	w.refuse = w.blind = 0;
+	(void)act(&w, ACT_PLACE);
+	if (!w.judged)
+		act(&w, ACT_FREE);
+	for (unsigned int i = 0; i < 20; i++) {
+		(void)act(&w, ACT_DELIVER);
+		if (w.adm.timer_at && w.adm.timer_at < now + ZEBRA_ADMIN_LOOK_AGAIN)
+			(void)act(&w, ACT_TIME);
+	}
+	/* a message can be lost */
+	(void)act(&w, ACT_TIME);
+	for (unsigned int i = 0; i < 3 && w.adm.timer_at && !holds(&w); i++)
+		(void)act(&w, ACT_TIME);
+
+	if (holds(&w)) {
+		if (w.up)
+			say(&w, "up in spite of a hold");
+		/* a shutdown on top does not take the mark off, it says what happens then */
+		if (!w.lost_track && !w.no_marks && !w.either && w.word != WORD_SHUT &&
+		    w.mark != w.free_up)
+			say(&w, "the mark does not say what the link would be");
+		if (w.adm.timer_at <= now || w.adm.timer_at > now + ZEBRA_ADMIN_LOOK_AGAIN)
+			say(&w, "held, and nobody looks again");
+	} else {
+		if (!w.lost_track && !w.either && w.up != w.free_up)
+			say(&w, "not as without a hold");
+		if (w.lost_track && !w.either && w.up && !w.free_up)
+			say(&w, "set up, and nobody wanted it");
+		if (w.mark)
+			say(&w, "a mark without a hold");
+		if (w.adm.timer_at)
+			say(&w, "a timer for nothing");
+	}
+	now = before;
+}
+
+/* -- the search: a table of all states that were seen, and a queue of them -- */
+
+static struct world *states;
+static size_t count, room;
+static uint32_t *table;
+static size_t table_size = 1u << 25;
+
+/*
+ * A state without its times: whether the last write is just done, its pause is
+ * over or it is long ago, and how long the timer still runs.
+ */
+static struct world plain(const struct world *w)
+{
+	struct world p;
+
+	memcpy(&p, w, sizeof(p));
+	if (p.adm.wrote_at) {
+		int64_t age = now - p.adm.wrote_at;
+
+		p.adm.wrote_at = age >= ZEBRA_ADMIN_CALM ? 1 : 100000 - MIN(age, p.adm.pause);
+	}
+	if (p.adm.timer_at)
+		p.adm.timer_at = 1000000 + MAX(p.adm.timer_at - now, 0);
+	return p;
+}
+
+static void real(struct world *w)
+{
+	now = 10000000;
+	if (w->adm.wrote_at)
+		w->adm.wrote_at = w->adm.wrote_at == 1 ? now - ZEBRA_ADMIN_CALM
+						       : now - (100000 - w->adm.wrote_at);
+	if (w->adm.timer_at)
+		w->adm.timer_at = now + w->adm.timer_at - 1000000;
+}
+
+static bool add(const struct world *w, struct step by)
+{
+	struct world p = plain(w);
+	size_t at = jhash(&p, sizeof(p), 0x5a17) & (table_size - 1);
+
+	for (; table[at]; at = (at + 1) & (table_size - 1))
+		if (!memcmp(&states[table[at] - 1], &p, sizeof(p)))
+			return false;
+	if (count == room) {
+		room = room ? room * 2 : 4096;
+		states = realloc(states, room * sizeof(*states));
+		steps_to = realloc(steps_to, room * sizeof(*steps_to));
+		assert(states && steps_to);
+	}
+	steps_to[count] = by;
+	memcpy(&states[count++], &p, sizeof(p));
+	table[at] = count;
+	return true;
+}
+
+static void search(bool no_marks)
+{
+	struct world w;
+	unsigned long steps = 0;
+
+	count = 0;
+	memset(table, 0, table_size * sizeof(*table));
+	memset(&w, 0, sizeof(w));
+	w.no_marks = no_marks;
+	w.device = w.placed = w.up = w.free_up = true;
+	add(&w, (struct step){});
+	for (size_t i = 0; i < count; i++) {
+		for (enum act a = 0; a < ACTS; a++) {
+			memcpy(&w, &states[i], sizeof(w));
+			real(&w);
+			at_step = (struct step){ .from = i + 1, .act = a };
+			if (!act(&w, a))
+				continue;
+			steps++;
+			if (add(&w, at_step))
+				settle(w);
+		}
+		if (count > table_size / 2) {
+			say(&w, "too many states");
+			break;
+		}
+	}
+	printf("%s: %zu states, %lu steps, %lu failures\n", no_marks ? "no marks" : "marks", count,
+	       steps, failures);
+}
+
+/* What the text of the interface asks for, said once by hand. */
+static void check(bool ok, const char *what)
+{
+	if (!ok) {
+		failures++;
+		printf("FAIL %s\n", what);
+	}
+}
+
+static struct world start_of(bool up)
+{
+	struct world w;
+
+	memset(&w, 0, sizeof(w));
+	now = 10000000;
+	w.device = w.placed = w.running = w.judged = true;
+	w.up = w.free_up = up;
+	return w;
+}
+
+static void by_hand(void)
+{
+	struct world w = start_of(true);
+	unsigned int written;
+
+	act(&w, ACT_HOLD);
+	check(!w.up && w.mark, "a hold takes the link down and marks it");
+	act(&w, ACT_END);
+	check(!w.up && w.mark, "zebra's end leaves the link as it is");
+	act(&w, ACT_START);
+	act(&w, ACT_START_OVER);
+	check(!w.up, "a new zebra waits for the verdict");
+	act(&w, ACT_FREE);
+	check(w.up && !w.mark, "a new zebra knows the hold for its own");
+
+	w = start_of(false);
+	act(&w, ACT_HOLD);
+	act(&w, ACT_FREE);
+	check(!w.up && !w.mark, "what was down before stays down");
+
+	w = start_of(true);
+	act(&w, ACT_HOLD);
+	act(&w, ACT_SHUT);
+	act(&w, ACT_FREE);
+	check(!w.up && !w.mark, "the operator's shutdown outlasts the hold");
+	act(&w, ACT_NO_SHUT);
+	check(w.up, "and ends with his word");
+
+	w = start_of(true);
+	act(&w, ACT_SHUT);
+	act(&w, ACT_OTHER_UP);
+	act(&w, ACT_DELIVER);
+	check(w.up, "a shutdown is written once");
+
+	/* somebody sets the link up every 10 ms, for a second */
+	w = start_of(true);
+	act(&w, ACT_HOLD);
+	written = 0;
+	for (int64_t end = now + 1000; now < end; now += 10) {
+		if (act(&w, ACT_OTHER_UP)) {
+			act(&w, ACT_DELIVER);
+			written += !w.up;
+		}
+		if (w.adm.timer_at && w.adm.timer_at <= now) {
+			simple(&w, ZEBRA_ADMIN_EV_TIMER);
+			written += !w.up;
+		}
+	}
+	check(written >= 3 && written <= 6, "another writer is not raced");
+
+	/* a kernel that takes no mark, for 10 minutes */
+	w = start_of(true);
+	w.no_marks = true;
+	act(&w, ACT_HOLD);
+	check(!w.up, "the lack of a mark keeps no link up");
+	written = 0;
+	for (int64_t end = now + 600000; now < end && w.adm.timer_at; written++)
+		act(&w, ACT_TIME);
+	check(written >= 20 && written <= 41, "the mark is not tried all the time");
+	w.no_marks = false;
+	act(&w, ACT_TIME);
+	act(&w, ACT_TIME);
+	check(w.mark, "but it is tried again");
+
+	w = start_of(true);
+	w.hides_marks = true;
+	act(&w, ACT_HOLD);
+	check(!w.up, "a mark that is not seen keeps no link up either");
+}
+
+int main(void)
+{
+	table = malloc(table_size * sizeof(*table));
+	assert(table);
+	by_hand();
+	search(false);
+	search(true);
+	printf("%lu failures\n", failures);
+	free(table);
+	free(states);
+	free(steps_to);
+	return failures ? 1 : 0;
+}

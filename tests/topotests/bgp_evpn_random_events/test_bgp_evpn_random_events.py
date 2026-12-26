@@ -8,8 +8,8 @@ hold what they hold after the leaf made a clean start with the same
 configuration and the same devices.
 
 A seed draws 40 to 60 events (events.py) on leaf1 (even seeds, one VXLAN
-device for every VNI) or on leaf2 (odd seeds, one device per VNI): bridge
-domains, tenants, the Ethernet segment and their VNIs come, change and go,
+device for every VNI, the segment) or on leaf3 (odd seeds, one device per VNI,
+no segment): bridge domains, tenants, the Ethernet segment and their VNIs come, change and go,
 devices go down, are deleted, made again or renamed, hosts move, sessions
 drop, bgpd and zebra are killed and start again. Every second pair of seeds
 runs with graceful restart, and in every second four of them the devices that
@@ -47,6 +47,7 @@ from . import compare, events
 from .fabric import (
     CWD,
     LEAVES,
+    SINGLE,
     SYSCTLS,
     TEAR_DOWN,
     UPLINK,
@@ -61,7 +62,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
 # seeds, and which of their events: restarts in each part, and together every
 # kind of event but the end of a tenant's VRF device
-SEEDS = ((13, "7-22"), (22, "26-41"), (24, "6-21"))
+SEEDS = ((49, "23-38"), (22, "26-41"), (24, "6-21"))
 GRACEFUL = "/frr-bgp:bgp/all-instances/graceful-restart"
 SPINE_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # seconds zebra keeps what it finds in the kernel at a graceful start
@@ -273,7 +274,7 @@ def base(fab, target, graceful):
 
 
 def name_of(seed):
-    return LEAVES[seed % 2]
+    return "leaf3" if seed % 2 else SINGLE
 
 
 def run(fab, seed, drawn, keep):

@@ -34,6 +34,7 @@ import sys
 import pytest
 from lib import topotest
 from lib.evpn import evpn_zebra_replay_ask
+from lib.evpn_segment import add_segment_bridge
 from lib.mgmt_edit import (
     edit_ok,
     edits_ok,
@@ -46,6 +47,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from evpn_mode_lib import (
+    LO,
     merge_default_bgp,
     ROOT,
     add_vni,
@@ -115,13 +117,14 @@ def tgen(request):
     for name, router in tgen.routers().items():
         router.cmd_raises("ip link add RED type vrf table 10")
         router.cmd_raises("ip link set RED up")
-        for vni in (100, 200, 300):
+        add_segment_bridge(router, 100, LO[name])
+        for vni in (200, 300):
             add_vni(router, vni, "RED" if (name, vni) == ("r1", 300) else None)
     r1 = tgen.gears["r1"]
     r1.cmd_raises("ip link add hostbond1 type bond mode active-backup")
     r1.cmd_raises("ip link set r1-eth1 down")
     r1.cmd_raises("ip link set r1-eth1 master hostbond1")
-    r1.cmd_raises("ip link set hostbond1 master br100")
+    r1.cmd_raises("ip link set hostbond1 master vb100")
     r1.cmd_raises("ip link set hostbond1 up")
     r1.cmd_raises("ip link set r1-eth1 up")
     r1.load_frr_config(

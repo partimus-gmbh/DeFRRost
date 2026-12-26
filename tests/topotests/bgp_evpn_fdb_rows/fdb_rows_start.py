@@ -20,6 +20,7 @@ from fdb_rows_common import (
     remote_rows,
     rows_are,
     run,
+    source,
     speak,
     stays,
     vxlan_device,
@@ -44,11 +45,10 @@ PREFIX = "10.2.0.0/24"
 
 def foreign(leaf, mac, device):
     "Another program writes both rows of mac to leaf3, with zebra's mark."
-    source = " src_vni 100" if device == "vxlan0" else ""
     run(
         leaf,
         "bridge fdb replace %s dev %s dst %s self%s dynamic extern_learn"
-        % (mac, device, LO["leaf3"], source),
+        % (mac, device, LO["leaf3"], source(leaf, device, 100)),
         "bridge fdb replace %s dev %s vlan 10 master dynamic extern_learn"
         % (mac, device),
     )
@@ -143,8 +143,11 @@ def test_the_bridges_half_of_a_leftover(tgen, leaves, device):
     try:
         forget(leaf2, mac)
         expect(is_gone(leaf2, mac, 100), "leaf2 without %s" % mac)
-        source = " src_vni 100" if device == "vxlan0" else ""
-        run(leaf1, "bridge fdb del %s dev %s self%s" % (mac, device, source))
+        run(
+            leaf1,
+            "bridge fdb del %s dev %s self%s"
+            % (mac, device, source(leaf1, device, 100)),
+        )
         half = dict(remote_rows(device, LO["leaf2"], static=True), device=[])
         now = rows_are(leaf1, mac, 100, device, half)()
         assert now is None, "the bridge has not its row alone: %s" % now

@@ -664,6 +664,7 @@ tests/zebra/test_netlink_told.c
 tests/zebra/test_netlink_walk.c
 tests/zebra/test_nhg_resolved.c
 tests/zebra/test_rib_update.c
+tests/zebra/test_zebra_admin.c
 tests/zebra/test_zebra_bd_tenant.c
 tests/zebra/test_zebra_client_queue.c
 tests/zebra/test_zebra_client_session.c
@@ -775,6 +776,10 @@ zebra/netlink_told.c
 zebra/netlink_told.h
 zebra/netlink_walk.c
 zebra/netlink_walk.h
+zebra/zebra_admin.c
+zebra/zebra_admin.h
+zebra/zebra_admin_if.c
+zebra/zebra_admin_if.h
 zebra/zebra_backend.h
 zebra/zebra_bd_tenant.c
 zebra/zebra_bd_tenant.h

@@ -30,6 +30,7 @@
 #include "zebra/rt.h"
 #include "zebra/rt_netlink.h"
 #include "zebra/if_netlink.h"
+#include "zebra/zebra_admin_if.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -67,6 +68,7 @@ static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi
 static void zebra_evpn_mh_update_protodown_es(struct zebra_evpn_es *es,
 					      bool resync_dplane);
 static void zebra_evpn_mh_clear_protodown_es(struct zebra_evpn_es *es);
+static void zebra_evpn_mh_members_hold(struct zebra_if *bond_zif);
 static void zebra_evpn_mh_startup_delay_timer_start(const char *rc);
 static void zebra_evpn_es_vtep_local_set(struct zebra_evpn_es_vtep *es_vtep);
 static void zebra_evpn_es_vtep_local_clear(struct zebra_evpn_es_vtep *es_vtep);
@@ -2337,6 +2339,8 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	/* clear the es from the parent interface */
 	zif->es_info.es = NULL;
 	es->zif = NULL;
+	es->covered = ZEBRA_EVPN_ES_COVERED_NOT_KNOWN;
+	zebra_evpn_mh_members_hold(zif);
 	zevpn_port_segment(zif->ifp->ifindex);
 	es->attached_ifindex = IFINDEX_INTERNAL;
 
@@ -3559,6 +3563,58 @@ bool zebra_evpn_is_es_bond_member(struct interface *ifp)
 			  ->es_info.es;
 }
 
+bool zebra_evpn_mh_member_unjudged(struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+	const struct zebra_if *bond_zif;
+
+	if (!zebra_evpn_is_es_bond_member(ifp))
+		return false;
+	bond_zif = zif->bondslave_info.bond_if->info;
+	return bond_zif->es_info.es->covered == ZEBRA_EVPN_ES_COVERED_NOT_KNOWN;
+}
+
+/* The member is held down for as long as the segment's filters cannot cover it. */
+static void zebra_evpn_mh_member_hold(struct zebra_if *zif)
+{
+	const struct zebra_if *bond_zif = zif->bondslave_info.bond_if->info;
+	const struct zebra_evpn_es *es = bond_zif->es_info.es;
+
+	if (!es)
+		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UNCOVERED, false);
+	else if (es->covered != ZEBRA_EVPN_ES_COVERED_NOT_KNOWN)
+		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UNCOVERED,
+				    es->covered == ZEBRA_EVPN_ES_COVERED_NOT);
+}
+
+static void zebra_evpn_mh_members_hold(struct zebra_if *bond_zif)
+{
+	struct listnode *node;
+	struct zebra_if *zif;
+
+	if (!bond_zif->bond_info.mbr_zifs)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(bond_zif->bond_info.mbr_zifs, node, zif))
+		zebra_evpn_mh_member_hold(zif);
+}
+
+/*
+ * What the judge of the segment's filters says. An all-active segment that they
+ * cannot cover doubles the overlay's broadcast at the host and gives it its own
+ * back, for as long as its port forwards. The bond stays up and its members go
+ * down: then the host leaves the link too.
+ */
+void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, bool covered)
+{
+	const enum zebra_evpn_es_covered now = covered ? ZEBRA_EVPN_ES_COVERED_BY_FILTERS
+						       : ZEBRA_EVPN_ES_COVERED_NOT;
+
+	if (es->covered == now || !es->zif)
+		return;
+	es->covered = now;
+	zebra_evpn_mh_members_hold(es->zif);
+}
+
 void zebra_evpn_mh_update_protodown_bond_mbr(struct zebra_if *zif, bool clear,
 					     const char *caller)
 {
@@ -3573,6 +3629,14 @@ void zebra_evpn_mh_update_protodown_bond_mbr(struct zebra_if *zif, bool clear,
 		bond_zif = zif->bondslave_info.bond_if->info;
 		protodown_rc = bond_zif->protodown_rc;
 	}
+	zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_START_DELAY,
+			    !!(protodown_rc & ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY));
+	zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UPLINKS,
+			    !!(protodown_rc & ZEBRA_PROTODOWN_EVPN_UPLINK_DOWN));
+	if (clear)
+		zebra_if_admin_event(zif->ifp, ZEBRA_ADMIN_EV_LEFT);
+	else
+		zebra_evpn_mh_member_hold(zif);
 
 	old_protodown_rc = zif->protodown_rc;
 	new_protodown_rc = (old_protodown_rc & ~ZEBRA_PROTODOWN_EVPN_ALL);

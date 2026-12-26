@@ -22,7 +22,7 @@ import os
 import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons
-from lib.evpn_segment import segment_ok
+from lib.evpn_segment import carry_vni, segment_ok
 from lib.mgmt_edit import config, edits_ok, vrf_edits
 from lib.topogen import Topogen
 
@@ -86,17 +86,22 @@ def svi(router, br, vid, vrf="RED", up=True):
         sh(router, "ip link set vlan%d up" % vid)
 
 
-def vxlan(router, vni, br, vid):
-    "A VXLAN device for vni alone, an access port of the VLAN vid."
+def vxlan(router, vni, br, vid, segment=False):
+    """A VXLAN device for vni alone, an access port of the VLAN vid. Beside a
+    segment it is external, and the VLAN is mapped to the VNI."""
+    kind = "external vnifilter" if segment else "id %d" % vni
     sh(
         router,
-        "ip link add vxlan%d type vxlan id %d dstport 4789 local %s nolearning"
-        % (vni, vni, LO[router.name]),
+        "ip link add vxlan%d type vxlan %s dstport 4789 local %s nolearning"
+        % (vni, kind, LO[router.name]),
         "ip link set vxlan%d master %s addrgenmode none" % (vni, br),
         "bridge link set dev vxlan%d learning off" % vni,
-        "bridge vlan add vid %d dev vxlan%d pvid untagged" % (vid, vni),
-        "ip link set vxlan%d up" % vni,
     )
+    if segment:
+        carry_vni(router, "vxlan%d" % vni, vni, vid)
+    else:
+        sh(router, "bridge vlan add vid %d dev vxlan%d pvid untagged" % (vid, vni))
+    sh(router, "ip link set vxlan%d up" % vni)
 
 
 def single(router):
@@ -120,7 +125,7 @@ def map_vni(router, vni, vid):
     sh(router, "bridge vlan add vid %d dev vxlan0 tunnel_info id %d" % (vid, vni))
 
 
-def devices(r1, r2):
+def devices(r1, r2, segment=False):
     for router in (r1, r2):
         for vrf, table in TABLES.items():
             sh(
@@ -134,7 +139,7 @@ def devices(r1, r2):
     for vni, vid in VLANS.items():
         port(r1, "h%d" % vid, BRIDGES[vni], vid)
         svi(r1, BRIDGES[vni], vid, TENANTS[vni])
-        vxlan(r1, vni, BRIDGES[vni], vid)
+        vxlan(r1, vni, BRIDGES[vni], vid, segment)
     bridge(r2, "br0")
     single(r2)
     for vni, vid in VLANS.items():
@@ -325,7 +330,7 @@ def started(request, hosts=False, segment=False):
     tgen = Topogen(topology, request.module.__name__)
     tgen.start_topology()
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    devices(r1, r2)
+    devices(r1, r2, segment)
     if hosts:
         enslave_hosts(r1, r2)
     if segment:

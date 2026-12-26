@@ -66,7 +66,7 @@ from lib.evpn import (
     evpn_verify_mh_mac,
     evpn_vxlan_dynamic_nh_fdb_reject,
 )
-from lib.evpn_segment import segment_ok
+from lib.evpn_segment import add_segment_bridge, segment_ok
 from lib.mgmt_edit import datastore, edit_ok, edits_ok, vrf_xpath
 from lib.topogen import Topogen
 from lib.topolog import logger
@@ -188,8 +188,8 @@ def add_vrf(router, vrf, table):
     router.cmd_raises("ip link set %s up" % vrf)
 
 
-def add_vni(router, vni, vrf, address=None):
-    "VXLAN device vxlan<vni> in the bridge br<vni> of vrf, address on the bridge."
+def add_vni(router, vni, vrf):
+    "VXLAN device vxlan<vni> in the bridge br<vni> of vrf."
     router.cmd_raises("ip link add br%d type bridge" % vni)
     router.cmd_raises("ip link set br%d master %s" % (vni, vrf))
     router.cmd_raises(
@@ -197,8 +197,6 @@ def add_vni(router, vni, vrf, address=None):
         % (vni, vni, LO[router.name])
     )
     router.cmd_raises("ip link set vxlan%d master br%d addrgenmode none" % (vni, vni))
-    if address:
-        router.cmd_raises("ip addr add %s dev br%d" % (address, vni))
     router.cmd_raises("ip link set br%d up" % vni)
     router.cmd_raises("ip link set vxlan%d up" % vni)
 
@@ -226,13 +224,14 @@ def tgen(request):
     for router, address in ((r1, "10.10.100.1/24"), (r2, R2_GW + "/24")):
         add_vrf(router, "RED", 10)
         add_vni(router, 4001, "RED")
-        add_vni(router, 100, "RED", address)
+        add_segment_bridge(router, 100, LO[router.name], "RED")
+        router.cmd_raises("ip addr add %s dev br100" % address)
     # h2's MAC stays in r2's bridge for the whole module: 3600 s
-    r2.cmd_raises("ip link set br100 type bridge ageing_time 360000")
+    r2.cmd_raises("ip link set vb100 type bridge ageing_time 360000")
     r2.cmd_raises("ip link add hostbond1 type bond mode active-backup")
     r2.cmd_raises("ip link set r2-eth1 down")
     r2.cmd_raises("ip link set r2-eth1 master hostbond1")
-    r2.cmd_raises("ip link set hostbond1 master br100")
+    r2.cmd_raises("ip link set hostbond1 master vb100")
     r2.cmd_raises("ip link set hostbond1 up")
     r2.cmd_raises("ip link set r2-eth1 up")
     r1.load_frr_config(

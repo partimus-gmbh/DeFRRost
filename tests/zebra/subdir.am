@@ -1627,6 +1627,17 @@ tests_zebra_test_zebra_evpn_next_hop_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_next_hop.py \
 	# end
+# why a link is wanted down, and what zebra does to it about that, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_admin
+endif
+tests_zebra_test_zebra_admin_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_admin_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_admin_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_admin_SOURCES = tests/zebra/test_zebra_admin.c zebra/zebra_admin.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_admin.py \
+	# end
 # what zebra does about a device somebody wants protodown, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_pd

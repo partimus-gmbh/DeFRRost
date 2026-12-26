@@ -26,7 +26,7 @@ import sys
 import pytest
 from lib import evpn_wire as wire
 from lib import exabgp6_peer, topotest
-from lib.evpn_segment import segment_ok
+from lib.evpn_segment import add_segment_bridge, segment_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -61,20 +61,13 @@ def tgen(request):
     for command in (
         "ip link add RED type vrf table 10",
         "ip link set RED up",
-        "ip link add br100 type bridge",
-        "ip link set br100 master RED",
-        "ip link add vxlan100 type vxlan id 100 dstport 4789 local %s nolearning"
-        % LEAF,
-        "ip link set vxlan100 master br100 addrgenmode none",
-        "bridge link set dev vxlan100 learning off",
-        "ip link set br100 up",
-        "ip link set vxlan100 up",
         "ip link add bond1 type bond mode active-backup miimon 100",
-        "ip link set bond1 master br100",
         "ip link add port1 type dummy",
         "ip link set port1 master bond1",
     ):
         leaf.cmd_raises(command)
+    add_segment_bridge(leaf, 100, LEAF, "RED")
+    leaf.cmd_raises("ip link set bond1 master vb100")
     leaf.load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
     tgen.exabgp = exabgp6_peer.Peer(peer, tgen.logdir, "exabgp6", PEER, [LEAF])

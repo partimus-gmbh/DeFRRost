@@ -77,7 +77,14 @@ from lib.mgmt_edit import (
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib import bgp_copies
-from lib.evpn_segment import no_segment_ok, preference_ok, segment_ok, type3
+from lib.evpn_segment import (
+    carry_vni,
+    map_vni,
+    no_segment_ok,
+    preference_ok,
+    segment_ok,
+    type3,
+)
 
 # The spines, leaves and TORs run bgpd --model: BGP and EVPN are the YANG
 # section of their frr.conf. A TOR's VNI 1000 is a bridge domain of the
@@ -338,12 +345,12 @@ def config_vxlan(node, node_ip):
     Create a VxLAN device for VNI 1000 and add it to the bridge.
     VLAN-1000 is mapped to VNI-1000.
     """
-    node.run("ip link add dev vx-1000 type vxlan id 1000 dstport 4789")
+    node.run("ip link add dev vx-1000 type vxlan dstport 4789 external vnifilter")
     node.run("ip link set dev vx-1000 type vxlan nolearning")
     node.run("ip link set dev vx-1000 type vxlan local %s" % node_ip)
     node.run("ip link set dev vx-1000 type vxlan ttl 64")
     node.run("ip link set dev vx-1000 mtu 9152")
-    node.run("ip link set dev vx-1000 type vxlan dev ipmr-lo group 239.1.1.100")
+    node.run("ip link set dev vx-1000 type vxlan dev ipmr-lo")
     shutdown_bringup_interface_in_kernel(node.tgen, node.name, "vx-1000", True)
 
     # bridge attrs
@@ -353,8 +360,8 @@ def config_vxlan(node, node_ip):
     node.run("/sbin/bridge link set dev vx-1000 priority 8")
     node.run("/sbin/bridge vlan del vid 1 dev vx-1000")
     node.run("/sbin/bridge vlan del vid 1 untagged pvid dev vx-1000")
-    node.run("/sbin/bridge vlan add vid 1000 dev vx-1000")
-    node.run("/sbin/bridge vlan add vid 1000 untagged pvid dev vx-1000")
+    carry_vni(node, "vx-1000", 1000, 1000)
+    node.run("/sbin/bridge vni add vni 1000 group 239.1.1.100 dev vx-1000")
 
 
 def config_svi(node, svi_pip):
@@ -1020,12 +1027,12 @@ def check_no_vlanless_fdb(dut, dev, vid):
 
 def test_evpn_vni_pvid_removed():
     """
-    vx-1000 loses its PVID 1000 while it keeps another VLAN, 1001. The VNI
+    vx-1000 loses the VLAN 1000 while it keeps another, 1001. The VNI
     then maps to no VLAN: torm11 withdraws it, so torm21 loses every route
     under torm11's RD of the VNI (the fabric floods over multicast, so
     there is no IMET route to look at), and zebra installs nothing on
     vx-1000, where an entry without a VLAN would apply to VLAN 1001. With
-    the PVID back the VNI returns.
+    the VLAN back the VNI returns.
     """
 
     tgen = get_topogen()
@@ -1053,7 +1060,7 @@ def test_evpn_vni_pvid_removed():
         result = check_no_vlanless_fdb(dut, "vx-1000", 1001)
         assert result is None, result
     finally:
-        dut.run("/sbin/bridge vlan add vid 1000 untagged pvid dev vx-1000")
+        map_vni(dut, "vx-1000", 1000, 1000)
         dut.run("/sbin/bridge vlan del vid 1001 dev vx-1000")
         dut.run("/sbin/bridge vlan del vid 1001 dev bridge self")
 

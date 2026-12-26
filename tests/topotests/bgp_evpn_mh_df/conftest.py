@@ -4,14 +4,12 @@
 #
 """
 Tests marked mh_df_dataplane check what zebra does not have the Linux
-dataplane do for an all-active Ethernet segment: the DF role with a VXLAN
-device for one VNI.
+dataplane do for an all-active Ethernet segment.
 They are collected only when the marker expression (-m) names the marker.
 """
 
 MARKERS = {
-    "mh_df_dataplane": "the DF role of an all-active Ethernet segment with a "
-    "VXLAN device for one VNI",
+    "mh_df_dataplane": "what zebra leaves out for an all-active Ethernet segment",
 }
 
 

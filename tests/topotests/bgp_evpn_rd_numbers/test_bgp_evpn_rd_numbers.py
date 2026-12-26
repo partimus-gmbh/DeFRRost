@@ -42,6 +42,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.evpn_segment import carry_vni
 from lib.mgmt_edit import edit_ok, edits_ok, vrf_xpath
 from lib.topogen import Topogen
 from rd_numbers_lib import (
@@ -113,12 +114,12 @@ def tgen(request):
     for vni in VNIS:
         r1.cmd_raises("bridge vlan add vid %d dev br0 self" % vni)
         r1.cmd_raises(
-            "ip link add vxlan%d type vxlan id %d dstport 4789 local %s nolearning"
-            % (vni, vni, VTEP)
+            "ip link add vxlan%d type vxlan dstport 4790 local %s nolearning external"
+            " vnifilter" % (vni, VTEP)
         )
         r1.cmd_raises("ip link set vxlan%d master br0 addrgenmode none" % vni)
         r1.cmd_raises("bridge vlan del vid 1 dev vxlan%d" % vni)
-        r1.cmd_raises("bridge vlan add vid %d pvid untagged dev vxlan%d" % (vni, vni))
+        carry_vni(r1, "vxlan%d" % vni, vni, vni)
         r1.cmd_raises("ip link set vxlan%d up" % vni)
     add_vni(r1, 4001, "RED", VTEP)
     add_subnet(r1, "red1", "RED", "10.10.1.1/24")

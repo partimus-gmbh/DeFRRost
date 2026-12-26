@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Why an interface is wanted down, and what zebra does to its link about it
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _ZEBRA_ADMIN_H
+#define _ZEBRA_ADMIN_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * Each interface has one record of the reasons to have it down. After each
+ * event zebra_admin_step() says the one thing to do next: look at the link in
+ * the kernel, or write to it. The caller does it, tells what came of it, and
+ * asks again until there is nothing to do, zebra/zebra_admin_if.c. The step does
+ * no I/O and takes the time from its caller, in monotonic ms (never 0).
+ *
+ * What a message of the kernel says is never acted upon, it can be old: it
+ * leads to a look, and a write follows from a look alone.
+ *
+ * The operator's shutdown is written once, and so is its end: a link somebody
+ * else sets up or down afterwards stays that way. Every other reason holds the
+ * link: it goes down again whoever sets it up, and when the last hold ends it
+ * is as it would be without them, or down if a shutdown is configured then. So zebra has to know which link is down
+ * by a hold alone. It has a mark in the kernel, put before the link goes
+ * down and taken off after it is up: it outlives zebra, and a new one finds it.
+ */
+
+enum zebra_admin_reason {
+	ZEBRA_ADMIN_OPERATOR, /* "shutdown" */
+	/* the filters of an all-active segment cannot cover it as it is built */
+	ZEBRA_ADMIN_UNCOVERED,
+	/* protodown is what these two ask for, the link is left alone */
+	ZEBRA_ADMIN_START_DELAY,
+	ZEBRA_ADMIN_UPLINKS,
+	ZEBRA_ADMIN_REASONS,
+};
+
+#define ZEBRA_ADMIN_BIT(reason) (1u << (reason))
+#define ZEBRA_ADMIN_BY_PROTODOWN                                                                  \
+	(ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY) | ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_UPLINKS))
+
+/* the first write is done at once, the same again after 100 ms, doubled up to this */
+#define ZEBRA_ADMIN_PAUSE_MIN 100
+#define ZEBRA_ADMIN_PAUSE_MAX 1000
+/* so long without the same write, and the next one is a first one */
+#define ZEBRA_ADMIN_CALM 60000
+/* a link that is held is looked at so often, a message can be lost */
+#define ZEBRA_ADMIN_LOOK_AGAIN 30000
+
+/* what a look at the link in the kernel brought */
+struct zebra_admin_reading {
+	bool ok; /* false: no reading, the rest says nothing */
+	bool up; /* set up, with or without a carrier */
+	bool mark;
+	/* the kernel has it in the same bond or bridge as zebra, or both in none */
+	bool placed;
+};
+
+enum zebra_admin_op {
+	ZEBRA_ADMIN_NOTHING,
+	ZEBRA_ADMIN_LOOK, /* tell with READING */
+	/* tell each of these with DONE */
+	ZEBRA_ADMIN_MARK,
+	ZEBRA_ADMIN_DOWN,
+	ZEBRA_ADMIN_UP,
+	ZEBRA_ADMIN_UNMARK,
+};
+
+struct zebra_admin {
+	/* of ZEBRA_ADMIN_BIT() */
+	uint32_t reasons;
+
+	/* the operator's word that is not written yet: down, up */
+	bool push, pull;
+	/* a hold took the link down, or keeps it from going up: without holds it is up */
+	bool held;
+	/* a mark that is still there is of a hold that is over, the link stays as it is */
+	bool old_mark;
+	/* the kernel refused the mark. It is tried again with the look after a long time */
+	bool unmarkable;
+
+	/* the last write, when (0: none), and how long the same one waits after it */
+	enum zebra_admin_op wrote;
+	int64_t wrote_at;
+	uint32_t pause;
+	/* errno of the last write or look that failed since one went well, 0: none */
+	int error;
+
+	/* when the one timer fires, 0: it does not run */
+	int64_t timer_at;
+};
+
+enum zebra_admin_event_type {
+	ZEBRA_ADMIN_EV_WANT, /* reason, on. The operator's "off" also sets a link up that was not shut */
+	ZEBRA_ADMIN_EV_JUDGED, /* whether a hold is wanted is known now, WANT told it if so */
+	ZEBRA_ADMIN_EV_LINK,   /* the kernel told of the device */
+	ZEBRA_ADMIN_EV_TIMER,  /* the timer fired */
+	/*
+	 * The first message of the device is applied, or zebra's start is over: the
+	 * link is looked at. A shutdown from before the device is not written.
+	 */
+	ZEBRA_ADMIN_EV_FOUND,
+	ZEBRA_ADMIN_EV_LEFT,	/* it is no member of its bond any more: no hold is left */
+	ZEBRA_ADMIN_EV_GONE,	/* the device left the kernel */
+	ZEBRA_ADMIN_EV_READING, /* reading */
+	ZEBRA_ADMIN_EV_DONE,	/* the write the step asked for: error */
+};
+
+struct zebra_admin_event {
+	enum zebra_admin_event_type type;
+	enum zebra_admin_reason reason;
+	bool on;
+	struct zebra_admin_reading reading;
+	int error;
+};
+
+/* what is around the record when the event comes */
+struct zebra_admin_env {
+	bool device; /* it is in the kernel */
+	/*
+	 * Nobody knows yet whether a hold is wanted: zebra starts or ends, or the
+	 * segment has no verdict. A link that is down is not set up.
+	 */
+	bool open_question;
+};
+
+/* some reason holds the link down */
+extern bool zebra_admin_holds(const struct zebra_admin *adm);
+
+/* what ev and env at the time now ask for. adm->timer_at is when to come back */
+extern enum zebra_admin_op zebra_admin_step(struct zebra_admin *adm,
+					    const struct zebra_admin_event *ev,
+					    const struct zebra_admin_env *env, int64_t now);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _ZEBRA_ADMIN_H */

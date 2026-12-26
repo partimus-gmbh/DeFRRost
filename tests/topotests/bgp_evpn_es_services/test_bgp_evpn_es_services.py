@@ -32,6 +32,7 @@ import pytest
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.evpn_segment import (
+    add_segment_bridge,
     beside_segments,
     preference_ok,
     segment_entry,
@@ -105,7 +106,7 @@ def add_bridge(leaf, vni, vrf="RED"):
     )
 
 
-def add_bond(leaf, name, port, bridge="br100"):
+def add_bond(leaf, name, port, bridge="vb100"):
     "The bond name with port in it, up, a port of bridge."
     run(
         leaf,
@@ -128,14 +129,15 @@ def tgen(request):
     for name in LEAVES:
         leaf = tgen.gears[name]
         run(leaf, "ip link add RED type vrf table 10", "ip link set RED up")
-        for vni in (4001, 100, 200):
-            add_bridge(leaf, vni)
+        add_bridge(leaf, 4001)
+        for vni in (100, 200):
+            add_segment_bridge(leaf, vni, LO[name], "RED")
     add_bond(tgen.gears["leaf2"], "hostbond1", "leaf2-eth1")
     for member in ("member2", "member3"):
         run(tgen.gears["leaf1"], "ip link add %s type dummy" % member)
     run(
         tgen.gears["leaf3"],
-        "ip link set leaf3-eth1 master br100",
+        "ip link set leaf3-eth1 master vb100",
         "ip link set leaf3-eth1 up",
     )
     h1 = tgen.gears["h1"]
@@ -558,7 +560,7 @@ def test_bond_made_again_fifty_times_in_one_batch(tgen):
         "link add hostbond2 type bond mode active-backup miimon 100",
         "link set member2 down",
         "link set member2 master hostbond2",
-        "link set hostbond2 master br100",
+        "link set hostbond2 master vb100",
         "link set hostbond2 up",
         "link set member2 up",
     )
@@ -577,7 +579,7 @@ def test_bond_made_again_fifty_times_in_one_batch(tgen):
     expect(state_is(leaf1, B, "hostbond2", "attached"), "the last bond")
     expect(segments_are(leaf1, {A: "hostbond1", B: "hostbond2"}), "both again")
     expect(peer_has(tgen, {A: [100], B: [100]}), "leaf3 with both")
-    run(leaf1, "bridge fdb add %s dev hostbond2 master dynamic" % LEARNED)
+    run(leaf1, "bridge fdb add %s dev hostbond2 master dynamic vlan 1" % LEARNED)
     expect(
         lambda: None if segment(leaf1, B).get("macCount") else "no MAC",
         "the MAC of the last bond",
@@ -622,7 +624,7 @@ def test_bond_moves_to_another_bridge_and_vrf(tgen):
     leaf1 = start(tgen)
     configure(leaf1, {"hostbond2": B})
     expect(peer_has(tgen, {B: [100]}), "in br100")
-    run(leaf1, "ip link set hostbond2 master br200")
+    run(leaf1, "ip link set hostbond2 master vb200")
     expect(peer_has(tgen, {B: [200]}), "in br200")
     run(leaf1, "ip link set hostbond2 master RED")
 
@@ -632,7 +634,7 @@ def test_bond_moves_to_another_bridge_and_vrf(tgen):
 
     expect(no_vni, "leaf3 with the port in RED")
     expect(segments_are(leaf1, {B: "hostbond2"}), "the port in RED")
-    run(leaf1, "ip link set hostbond2 master br100")
+    run(leaf1, "ip link set hostbond2 master vb100")
     expect(peer_has(tgen, {B: [100]}), "in br100 again")
 
 
@@ -831,7 +833,7 @@ def test_mgmtd_restarts(tgen):
     leaf1 = start(tgen)
     configure(leaf1, {"hostbond2": B})
     expect(peer_has(tgen, {B: [100]}), "the segment")
-    run(leaf1, "bridge fdb add %s dev hostbond2 master dynamic" % LEARNED)
+    run(leaf1, "bridge fdb add %s dev hostbond2 master dynamic vlan 1" % LEARNED)
 
     def learned():
         out = json.loads(leaf1.run("bridge -j fdb show dev hostbond2") or "[]")
