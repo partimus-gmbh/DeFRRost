@@ -540,6 +540,68 @@ static void test_es_role(void)
 	result("word for an EVI: ZAPI_EVPN_ES_ROLE_MAX octets are enough", room);
 }
 
+/* Where an address is that zebra answers about */
+static void test_place(void)
+{
+	struct zapi_nht_place places[] = {
+		{ .kind = ZAPI_NHT_PLACE_NONE }, { .kind = ZAPI_NHT_PLACE_UNKNOWN },
+		{ .kind = ZAPI_NHT_PLACE_BD },	 { .kind = ZAPI_NHT_PLACE_BD },
+		{ .kind = ZAPI_NHT_PLACE_BD },	 { .kind = ZAPI_NHT_PLACE_BD },
+	};
+	struct zapi_nht_place back;
+	bool same = true, whole = true, short_ones = true, refused = true;
+	uint32_t behind;
+	struct stream *s;
+	size_t end;
+
+	zapi_evpn_name_l2(&places[2].bd, "evpn1", "bd100", "RED", 100);
+	zapi_evpn_name_l2(&places[3].bd, "evpn1", "bd100", "RED", 200);
+	zapi_evpn_name_l2(&places[4].bd, "evpn1", "bd100", "", 100);
+	zapi_evpn_name_l2(&places[5].bd, "evpn1", "bd200", "RED", 100);
+	for (size_t i = 0; i < array_size(places); i++) {
+		for (size_t j = 0; j < array_size(places); j++)
+			same &= zapi_nht_place_same(&places[i], &places[j]) == (i == j);
+
+		s = stream_new(ZAPI_NHT_PLACE_MAX + 4);
+		zapi_nht_place_encode(s, &places[i]);
+		end = stream_get_endp(s);
+		short_ones &= places[i].kind == ZAPI_NHT_PLACE_BD || end == 1;
+		stream_putl(s, 0xfeedbeef);
+		whole &= zapi_nht_place_decode(s, &back) &&
+			 zapi_nht_place_same(&back, &places[i]) && stream_getl2(s, &behind) &&
+			 behind == 0xfeedbeef;
+		for (size_t cut = 0; cut < end; cut++) {
+			stream_set_getp(s, 0);
+			stream_set_endp(s, cut);
+			whole &= !zapi_nht_place_decode(s, &back);
+		}
+		stream_free(s);
+	}
+
+	/* what a name is of is no part of a place that has none */
+	back = (struct zapi_nht_place){ .kind = ZAPI_NHT_PLACE_NONE, .bd = places[2].bd };
+	same &= zapi_nht_place_same(&back, &places[0]);
+
+	for (unsigned int kind = ZAPI_NHT_PLACE_UNKNOWN + 1; kind <= UINT8_MAX; kind++) {
+		s = stream_new(ZAPI_NHT_PLACE_MAX);
+		stream_putc(s, kind);
+		zapi_evpn_name_encode(s, &places[2].bd);
+		refused &= !zapi_nht_place_decode(s, &back);
+		stream_free(s);
+	}
+	s = stream_new(ZAPI_NHT_PLACE_MAX);
+	back = (struct zapi_nht_place){ .kind = ZAPI_NHT_PLACE_BD };
+	zapi_evpn_name_l3(&back.bd, "evpn1", "RED", 100);
+	zapi_nht_place_encode(s, &back);
+	refused &= !zapi_nht_place_decode(s, &back);
+	stream_free(s);
+
+	result("place of an address: two are the same exactly if they say the same", same);
+	result("place of an address: it is whole or none", whole);
+	result("place of an address: without a bridge domain it has one octet", short_ones);
+	result("place of an address: no such kind, the name of an L3VNI", refused);
+}
+
 int main(int argc, char **argv)
 {
 	test_pairs();
@@ -553,5 +615,6 @@ int main(int argc, char **argv)
 	test_es_word();
 	test_es_evi();
 	test_es_role();
+	test_place();
 	return all_ok ? 0 : 1;
 }

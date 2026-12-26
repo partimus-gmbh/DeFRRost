@@ -120,6 +120,14 @@ Version History
 
   Added to ``ZEBRA_NEXTHOP_UPDATE`` whether the route may lead to an EVPN gateway.
 
+- Version 11
+
+  The header of ZEBRA_NEXTHOP_UPDATE ends with where the address is (1 byte):
+  in no bridge domain, in one, or not known yet. The name of the bridge domain
+  follows the header, before the optional color: its domain, its entry, its
+  tenant and its VNI. Only a connected route has one. Another bridge domain is
+  another answer, also when the route is the same.
+
 
 Zebra Protocol Definition
 =========================

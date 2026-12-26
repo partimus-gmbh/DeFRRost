@@ -278,6 +278,9 @@ void zebra_if_link_set(struct zebra_if *zif, struct interface *link)
 		link_zif = link->info;
 		zif_link_users_add_tail(&link_zif->link_users, zif);
 	}
+	/* a subnet on a MAC-VLAN is of the bridge domain below it */
+	if (zif->zif_type == ZEBRA_IF_MACVLAN)
+		zebra_rib_queue_nht_look();
 }
 
 /*

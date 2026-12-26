@@ -13,6 +13,7 @@ class TestZapiNht(frrtest.TestMultiOut):
 CASES = [
     "a register and an unregister carry both flag bytes and the id",
     "zebra stores a register's id and leaves the registration's flags",
+    "the RIB's answer: it says which bridge domain the address is in, a policy's does not",
     "the RIB's answer: the header at its offset, today's bytes after it, decoded",
     "the policy's fallback: the header at its offset, today's bytes after it, decoded",
     "the RIB's empty answer: the header at its offset, today's bytes after it, decoded",

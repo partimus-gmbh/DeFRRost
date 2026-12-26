@@ -2329,6 +2329,124 @@ static void svi_changes(void)
 	device_asks("a VLAN device on it", svi20, "none");
 }
 
+/* ---- the bridge domain that a subnet is of ---- */
+
+/* no full read runs in a case, it says itself whether one is ahead */
+static bool look_said, look_ahead;
+
+__typeof__(zebra_evpn_full_read_ahead) __real_zebra_evpn_full_read_ahead;
+__typeof__(zebra_evpn_full_read_ahead) __wrap_zebra_evpn_full_read_ahead;
+
+bool __wrap_zebra_evpn_full_read_ahead(void)
+{
+	return look_said ? look_ahead : __real_zebra_evpn_full_read_ahead();
+}
+
+struct subnet {
+	const char *name;
+	const struct interface *ifp;
+	/* NULL: none */
+	const struct zebra_evpn *of;
+};
+
+/*
+ * Each subnet while zebra has its configuration or not, EVPN is on or off and a full
+ * read is ahead or not. What serves is named in any case, "none" is said when it is sure.
+ */
+static void subnets(const char *when, const struct subnet *subnet, unsigned int n)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+
+	for (unsigned int i = 0; i < n; i++) {
+		bool ok = true;
+
+		for (unsigned int state = 0; state < 8; state++) {
+			const bool ready = state & 1, on = state & 2, ahead = state & 4;
+			const bool sure = ready && !(on && ahead);
+			struct zapi_nht_place place, want = {
+				.kind = subnet[i].of ? ZAPI_NHT_PLACE_BD
+					: sure	     ? ZAPI_NHT_PLACE_NONE
+						     : ZAPI_NHT_PLACE_UNKNOWN,
+			};
+
+			/* what serves ends with EVPN, before anybody asks */
+			if (!on && subnet[i].of)
+				continue;
+			if (subnet[i].of)
+				zapi_evpn_name_l2(&want.bd, "dc",
+						  subnet[i].of == evpn ? "bd100" : "bd200",
+						  subnet[i].of->tenant, subnet[i].of->vni);
+			memset(&place, 0xff, sizeof(place));
+			look_said = true;
+			look_ahead = ahead;
+			zrouter.mgmt_config_ready = ready;
+			if (!on)
+				zevpn_domain_select(NULL);
+			zneigh_place_of(subnet[i].ifp, &place);
+			if (!on)
+				zevpn_domain_select(zvrf);
+			ok = ok && zapi_nht_place_same(&place, &want);
+		}
+		look_said = false;
+		zrouter.mgmt_config_ready = false;
+		printf("a subnet, %s, on %s: %s\n", when, subnet[i].name, ok ? "OK" : "failed");
+		if (!ok)
+			failed = 1;
+	}
+}
+
+static void place_of_a_subnet(void)
+{
+	struct interface *above = dev_new("mv10", ZEBRA_IF_MACVLAN);
+	struct interface *alone_mv = dev_new("mv0", ZEBRA_IF_MACVLAN);
+	struct interface *second = svi_new("svi10b", 10);
+	struct interface *no_vlan = svi_new("svi40", 40);
+
+	zebra_if_link_set(above->info, svi10);
+	subnets("each VLAN has its VNI",
+		(struct subnet[]){
+			{ "the SVI of a bridge domain", svi10, evpn },
+			{ "the SVI of another one", svi20, evpn2 },
+			{ "a MAC-VLAN above the SVI", above, evpn },
+			{ "a MAC-VLAN above nothing", alone_mv, NULL },
+			{ "a second VLAN device of the VLAN", second, NULL },
+			{ "the SVI of a tenant alone", svi30, NULL },
+			{ "a VLAN without a VNI", no_vlan, NULL },
+			{ "a bridge that filters", br, NULL },
+			{ "a port", bond, NULL },
+		},
+		9);
+
+	vlan_of(vx, 100, 0);
+	vlan_of(vx2, 200, 10);
+	vlan_of(vx, 100, 20);
+	l2_on_svi(evpn, svi20);
+	l2_on_svi(evpn2, svi10);
+	subnets("two VLANs exchange their VNIs",
+		(struct subnet[]){
+			{ "the SVI of a bridge domain", svi10, evpn2 },
+			{ "the SVI of another one", svi20, evpn },
+			{ "a MAC-VLAN above the SVI", above, evpn2 },
+		},
+		3);
+
+	l2_on_svi(evpn2, NULL);
+	subnets("the SVI is down",
+		(struct subnet[]){
+			{ "the SVI of a bridge domain", svi10, NULL },
+			{ "a MAC-VLAN above the SVI", above, NULL },
+		},
+		2);
+	l2_on_svi(evpn2, svi10);
+	l2_on_vxlan(evpn2, NULL);
+	subnets("the bridge domain has no VXLAN device",
+		(struct subnet[]){
+			{ "the SVI of a bridge domain", svi10, NULL },
+			{ "a MAC-VLAN above the SVI", above, NULL },
+		},
+		2);
+}
+
 int main(int argc, char **argv)
 {
 	static const char *const addresses[] = { "198.51.100.1", "2001:db8::1" };
@@ -2445,6 +2563,7 @@ int main(int argc, char **argv)
 
 	ipv6 = false;
 	alone(svi_changes);
+	alone(place_of_a_subnet);
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

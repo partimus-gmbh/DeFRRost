@@ -30,6 +30,7 @@ struct zclient;
 
 #include "srte.h"
 #include "srv6.h"
+#include "zapi_evpn.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -60,10 +61,11 @@ typedef uint16_t zebra_size_t;
 /*
  * The header of a next-hop answer, after its two prefixes: the answered
  * registration's flags (1 byte), its id (8 bytes), the producer (1 byte), the
- * count of the change (4 bytes) and whether the route may lead to a gateway
- * (1 byte).
+ * count of the change (4 bytes), whether the route may lead to a gateway
+ * (1 byte) and where the address is (1 byte). The name of a bridge domain
+ * that it is in follows the header.
  */
-#define ZAPI_NHT_ANSWER_HEADER_SIZE 15U
+#define ZAPI_NHT_ANSWER_HEADER_SIZE 16U
 /* what the stream of a policy's answer, which grows, begins with */
 #define ZEBRA_NHT_POLICY_PACKET_SIZE (ZEBRA_MAX_PACKET_SIZ + ZAPI_NHT_ANSWER_HEADER_SIZE)
 
@@ -103,6 +105,8 @@ struct zapi_nht_answer {
 	 */
 	uint32_t change;
 	uint8_t source; /* enum zapi_nht_source */
+	/* of a connected route. Another one alone is no change of the count above */
+	struct zapi_nht_place place;
 };
 
 /* special socket path name to use TCP
@@ -630,7 +634,7 @@ extern int zclient_bfd_session_update(ZAPI_CALLBACK_ARGS);
 #define ZAPI_MESSAGE_SRTE 0x0200
 #define ZAPI_MESSAGE_OPAQUE 0x0400
 
-#define ZSERV_VERSION 10
+#define ZSERV_VERSION 11
 /* Zserv protocol message header */
 struct zmsghdr {
 	uint16_t length;

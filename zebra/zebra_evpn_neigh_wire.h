@@ -23,6 +23,7 @@
 #include "lib/if.h"
 #include "lib/ipaddr.h"
 #include "lib/prefix.h"
+#include "lib/zapi_evpn.h"
 
 #include "zebra/zebra_evpn_neigh_row.h"
 
@@ -68,6 +69,12 @@ extern void zneigh_kick_bridge(const struct interface *br_if);
  * bridge that filters, or a bridge that does not. NULL: none, or it is no SVI.
  */
 extern struct zebra_evpn *zneigh_l2_at(const struct interface *svi);
+/*
+ * The bridge domain that a subnet on the device is of: the one that serves there and
+ * has the device as its SVI, or the device below a MAC-VLAN. Not known: there is none
+ * and zebra did not look at all of them since it started.
+ */
+extern void zneigh_place_of(const struct interface *ifp, struct zapi_nht_place *place);
 /* The SVI has come up or is in another VRF: the addresses of both its instances */
 extern void zneigh_svi_changed(const struct interface *svi);
 

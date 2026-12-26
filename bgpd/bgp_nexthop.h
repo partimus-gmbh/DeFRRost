@@ -10,6 +10,7 @@
 #include "queue.h"
 #include "prefix.h"
 #include "bgp_table.h"
+#include "zapi_evpn.h"
 
 #define NEXTHOP_FAMILY(nexthop_len)                                            \
 	(((nexthop_len) == 4 || (nexthop_len) == 12                            \
@@ -112,6 +113,8 @@ struct bgp_nexthop_cache {
 	uint64_t answer_id;
 	/* and whether its route may lead to a gateway, an enum zapi_nht_source */
 	uint8_t answer_source;
+	/* the bridge domain that the address is in by that answer */
+	struct zapi_nht_place answer_place;
 	time_t last_update;
 	uint16_t flags;
 

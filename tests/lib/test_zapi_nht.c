@@ -115,7 +115,7 @@ static void requests(void)
 				ok = ok && length == stream_get_endp(s) &&
 				     length == stream_get_getp(s) &&
 				     marker == ZEBRA_HEADER_MARKER && version == ZSERV_VERSION &&
-				     version == 10 && vrf_id == 12 && command_read == command &&
+				     version == 11 && vrf_id == 12 && command_read == command &&
 				     connected == !!(f & 1) && resolve == !!(f & 2) &&
 				     safi == SAFI_UNICAST && family == p->family &&
 				     plen == p->prefixlen &&
@@ -217,6 +217,7 @@ static bool header_at(struct stream *s, size_t off, const struct zapi_nht_answer
 		change = change << 8 | d[off + 10 + i];
 	return d[off] == want->flags && id == want->id && d[off + 9] == want->producer &&
 	       change == want->change && d[off + 14] == want->source &&
+	       d[off + 15] == want->place.kind &&
 	       !memcmp(d + off + ZAPI_NHT_ANSWER_HEADER_SIZE, STREAM_DATA(t), stream_get_endp(t)) &&
 	       (size_t)(d[0] << 8 | d[1]) == len;
 }
@@ -294,7 +295,7 @@ static void rib_answers(void)
 	struct route_entry re = {};
 	struct rnh rnh = {};
 	struct stream *s, *t;
-	bool ok = true, fallback_ok = true, empty_ok = true;
+	bool ok = true, fallback_ok = true, empty_ok = true, place_ok = true;
 
 	prefix_v6(&p, "2001:db8::1");
 	prefix_v6(&resolved, "2001:db8::");
@@ -338,6 +339,32 @@ static void rib_answers(void)
 		stream_free(s);
 		stream_free(t);
 	}
+
+	/* the bridge domain is said by the RIB's answer, and is no part of the header's size */
+	for (enum zapi_nht_place_kind kind = ZAPI_NHT_PLACE_NONE; kind <= ZAPI_NHT_PLACE_UNKNOWN;
+	     kind++) {
+		struct zapi_nht_place place = { .kind = kind };
+		struct zapi_nht_answer got;
+		struct zapi_route nhr;
+		struct prefix match;
+
+		if (kind == ZAPI_NHT_PLACE_BD)
+			zapi_evpn_name_l2(&place.bd, "dc", "bd100", "RED", 100);
+		rnh.place = &place;
+		s = zebra_rnh_answer_encode(&rnh, 12, 0, ZAPI_NHT_PRODUCER_RIB);
+		stream_set_getp(s, ZEBRA_HEADER_SIZE);
+		place_ok &= zapi_nexthop_update_decode(s, &match, &nhr, &got) &&
+			    zapi_nht_place_same(&got.place, &place) && nhr.nexthop_num == 3 &&
+			    nhr.metric == re.metric && !STREAM_READABLE(s);
+		stream_free(s);
+		s = stream_new(ZAPI_NHT_ANSWER_HEADER_SIZE);
+		zebra_rnh_answer_header(s, &rnh, ZAPI_NHT_PRODUCER_POLICY_UP);
+		place_ok &= stream_get_endp(s) == ZAPI_NHT_ANSWER_HEADER_SIZE;
+		stream_free(s);
+	}
+	check("the RIB's answer: it says which bridge domain the address is in, a policy's does not",
+	      place_ok);
+	rnh.place = NULL;
 
 	/* no resolving route: the empty answer, with the registration's header */
 	rnh.state = NULL;
