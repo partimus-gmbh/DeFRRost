@@ -12693,9 +12693,6 @@ void route_vty_out_tag(struct vty *vty, const struct prefix *p,
 	mpls_label_t label = MPLS_INVALID_LABEL;
 	char vni[20];
 
-	if (!path->extra)
-		return;
-
 	if (json)
 		json_out = json_object_new_object();
 
@@ -12793,9 +12790,6 @@ void route_vty_out_overlay(struct vty *vty, const struct prefix *p,
 	json_object *json_nexthop = NULL;
 	json_object *json_overlay = NULL;
 	struct bgp_route_evpn *bre = NULL;
-
-	if (!path->extra)
-		return;
 
 	if (json_paths) {
 		json_path = json_object_new_object();
