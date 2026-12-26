@@ -2141,10 +2141,12 @@ static void no_port_no_activity(void)
 		check_told(bgpd, name,
 			   ways[i].ends ? "proxy for the address" : "proxy for the address, no MAC",
 			   "bond1 static inactive");
+		snprintfrr(want, sizeof(want), "no address%s%s", ways[i].back[0] ? ", " : "",
+			   ways[i].back);
 		zebra_evpn_neigh_del(evpn, neighbor(1));
 		zebra_evpn_del_local_mac(evpn, mac(), true);
 		ways[i].port(true);
-		check_told(bgpd, "the host is forgotten", ways[i].back, "none");
+		check_told(bgpd, "the host is forgotten", want, "none");
 
 		zebra_evpn_add_update_local_mac(evpn, bond, &addr, 10, true, false, false, mac());
 		snprintfrr(name, sizeof(name), "%s: an operator's row", ways[i].name);
@@ -2943,7 +2945,7 @@ static void each_takes_its_own(void)
 	session_ends();
 	zebra_evpn_neigh_del(evpn, neighbor(1));
 	row_told(access_port, "gone");
-	check_told(bgpd, "that host is gone", "no MAC", "none");
+	check_told(bgpd, "that host is gone", "no address, no MAC", "none");
 	row_told(bond, "learned");
 	check_told(bgpd, "a host of the segment", "MAC", "bond1");
 	number = mac()->own.seq;
@@ -2954,7 +2956,7 @@ static void each_takes_its_own(void)
 	session_ends();
 	zebra_evpn_neigh_del(evpn, neighbor(1));
 	zebra_evpn_del_local_mac(evpn, mac(), true);
-	check_told(bgpd, "that host is gone too", "no MAC", "none");
+	check_told(bgpd, "that host is gone too", "no address, no MAC", "none");
 
 	UNSET_FLAG(evpn->flags, ZEVPN_READY_FOR_BGP);
 	UNSET_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
