@@ -23,6 +23,7 @@ import shlex
 import time
 
 from lib import topotest
+from lib.evpn import evpn_df_preferences
 
 from downstream import (
     ES_PORT,
@@ -38,6 +39,7 @@ from downstream import (
 from mode_cases import end_daemons, link, quiet, start_daemons
 from mode_drivers import BOTH
 from mode_lab import (
+    ESI,
     L3VNI,
     LO,
     VLANS,
@@ -322,8 +324,16 @@ def preference_moves_it(tgen, driver):
 
 
 def fails(tgen, driver, how):
-    "The forwarder loses its port to the site, its bgpd or all of its links."
+    """The forwarder loses its port to the site, its bgpd or all of its links, or its
+    segment is disabled."""
     leaf1 = tgen.gears["leaf1"]
+    if how == "disable":
+        driver.set("leaf1", admin_state="disable")
+        return
+    if how == "killed":
+        run(leaf1, "kill -9 $(cat /var/run/frr/bgpd.pid)")
+        driver.event("leaf1", "ends bgpd")
+        return
     if how == "bgpd":
         end_daemons(tgen, "leaf1", ["bgpd"])
         driver.event("leaf1", "ends bgpd")
@@ -334,7 +344,10 @@ def fails(tgen, driver, how):
 
 
 def returns(tgen, driver, how):
-    if how == "bgpd":
+    if how == "disable":
+        driver.set("leaf1", admin_state="enable")
+        return
+    if how in ("bgpd", "killed"):
         start_daemons(tgen, "leaf1", ["bgpd"])
         driver.event("leaf1", "starts bgpd")
         return
@@ -344,22 +357,97 @@ def returns(tgen, driver, how):
 
 
 def forwarder_fails(tgen, driver, how):
-    "leaf2 takes over, and leaf1 is the forwarder again once it is back."
+    """leaf2 takes over, and leaf1 is the forwarder again once it is back. Each time no
+    leaf is open for about 3 s, behind the hold time where leaf2 only misses leaf1."""
+    limit = 5 if how in ("port", "disable") else 15
     start(tgen, driver)
-    with Ruler(tgen, VLANS) as ruler:
-        ruler.passes("leaf1 forwards", frames=100, to_end=True)
-        fails(tgen, driver, how)
-        try:
+    try:
+        with Ruler(tgen, VLANS) as ruler:
+            ruler.passes("leaf1 forwards", frames=100, to_end=True)
+            fails(tgen, driver, how)
             ruler.passes("leaf2 takes over", frames=100, to_end=True)
-            if how == "bgpd":
+            if how in ("bgpd", "killed"):
                 within(20, forwards(tgen, "leaf2"), "leaf2 forwards alone")
-        finally:
+        once(ruler)
+        dark(ruler, "the forwarder fails (%s)" % how, limit)
+    finally:
+        with Ruler(tgen, VLANS) as ruler:
             returns(tgen, driver, how)
-        within(60, sessions(tgen, "leaf1"), "all sessions")
-        within(30, forwards(tgen, "leaf1"), "leaf1 forwards again")
-        ruler.passes("leaf1 forwards again", frames=100, to_end=True)
+            within(60, sessions(tgen, "leaf1"), "all sessions")
+            within(30, forwards(tgen, "leaf1"), "leaf1 forwards again")
+            ruler.passes("leaf1 forwards again", frames=100, to_end=True)
     once(ruler)
-    dark(ruler, "the forwarder fails (%s)" % how, 5 if how == "port" else 15)
+    dark(ruler, "the forwarder is back (%s)" % how, limit)
+
+
+def says_preference(tgen, name, other, preference):
+    "A check: bgpd of the leaf has an ES route of the other one with the preference."
+
+    def check():
+        said = evpn_df_preferences(tgen.gears[name], ESI)
+        return None if said.get(LO[other]) == preference else "%s: %s" % (name, said)
+
+    return check
+
+
+def start_with(tgen, driver, stays):
+    "leaf1 forwards, stays: non-revertive on both leaves."
+    start(tgen, driver)
+    for name in BOTH:
+        driver.set(name, df_election={"non-revertive": stays})
+
+
+def maintenance(tgen, driver, stays):
+    """The role is moved by the preference before the forwarder goes, and moved back
+    when it is there again: the site misses nothing that counts. stays: non-revertive
+    on both leaves, which changes nothing in this order."""
+    start_with(tgen, driver, stays)
+    with Ruler(tgen, VLANS) as ruler:
+        ruler.passes("before it", frames=100, to_end=True)
+        driver.set("leaf2", preference=300)
+        within(20, forwards(tgen, "leaf2"), "leaf2 has the higher preference")
+        driver.set("leaf1", admin_state="disable")
+        driver.withdrawn("leaf1")
+        ruler.passes("leaf1 is away", frames=300, to_end=True)
+        driver.set("leaf1", admin_state="enable")
+        within(30, says_preference(tgen, "leaf2", "leaf1", 200), "leaf1 is back")
+        with ruler.phase("leaf1 stands by"):
+            ruler.passes("leaf2 forwards on", frames=400, to_end=True)
+        within(10, forwards(tgen, "leaf2"), "leaf1 stands by")
+        driver.set("leaf2", preference=None)
+        within(20, forwards(tgen, "leaf1"), "leaf1 forwards again")
+        ruler.passes("behind it", frames=300, to_end=True)
+    check_sound(ruler)
+    assert ruler.phases["leaf1 stands by"]["returned"] == 0, str(ruler)
+    dark(ruler, "a maintenance, non-revertive %s" % stays, 1)
+
+
+def preference_goes_first(tgen, driver, stays):
+    """The preference of leaf2 is as before while leaf1 is still away. leaf1 takes the
+    role when it is back, for which both are closed 3 s. With non-revertive leaf2 has it
+    on, and no frame is missed."""
+    start_with(tgen, driver, stays)
+    with Ruler(tgen, VLANS) as ruler:
+        driver.set("leaf2", preference=300)
+        within(20, forwards(tgen, "leaf2"), "leaf2 has the higher preference")
+        driver.set("leaf1", admin_state="disable")
+        driver.withdrawn("leaf1")
+        driver.set("leaf2", preference=None)
+        ruler.passes("leaf1 is away", frames=300, to_end=True)
+        driver.set("leaf1", admin_state="enable")
+        within(
+            30,
+            says_preference(tgen, "leaf2", "leaf1", 100 if stays else 200),
+            "leaf1 is back",
+        )
+        # behind the wait of a leaf that opens
+        ruler.passes("leaf1 is there", frames=600, to_end=True)
+        within(20, forwards(tgen, "leaf2" if stays else "leaf1"), "the forwarder")
+    check_sound(ruler)
+    limit = 1 if stays else 5
+    dark(ruler, "the preference goes first, non-revertive %s" % stays, limit)
+    if not stays:
+        assert ruler.silence() > 2, "leaf1 opened without its wait"
 
 
 def sub_interfaces_stay_closed(tgen):

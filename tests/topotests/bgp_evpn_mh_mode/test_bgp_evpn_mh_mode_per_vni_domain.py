@@ -52,6 +52,6 @@ def test_preference_moves_it(tgen, driver):
     cases.preference_moves_it(tgen, driver)
 
 
-@pytest.mark.parametrize("how", ("port", "bgpd", "node"))
+@pytest.mark.parametrize("how", ("port", "bgpd", "killed", "node", "disable"))
 def test_forwarder_fails(tgen, driver, how):
     cases.forwarder_fails(tgen, driver, how)
