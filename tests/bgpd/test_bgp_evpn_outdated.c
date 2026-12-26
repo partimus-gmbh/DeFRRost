@@ -16,8 +16,10 @@
  * says nothing about the others then. And what is no MAC/IP route, or one of a
  * default gateway, is used beside them.
  *
- * Last the copies of two tenants meet behind a leak: their numbers are not
- * compared.
+ * Last a host of this node has the address in a bridge domain of GREEN. Where
+ * its route is the newest and is what this node announces, no copy is in use. A
+ * route that is beaten, waits, stands for a peer or is of another tenant changes
+ * nothing. And the numbers of two tenants are not compared.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -450,6 +452,103 @@ static void changes_case(void)
 	end("a route changes its number", level_names[0]);
 }
 
+/* This node's own host with the address, in a bridge domain that is linked to a tenant. */
+static struct evpn_bd own_bd;
+static struct bgp_path_info *own;
+
+static void own_says(uint32_t number, uint16_t es_flags)
+{
+	struct attr attr = {};
+
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	bgp_attr_set_mm_seqnum(&attr, number);
+	if (es_flags)
+		bgp_attr_set_es_flags(&attr, es_flags);
+	bgp_path_attr_set(own->net, own, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+	bgp_path_dest_selection_taken(own->net);
+}
+
+static void own_start(void)
+{
+	const struct leaf leaf = { .mac = 1 };
+	struct prefix_evpn evp;
+	struct bgp_dest *dest;
+
+	leaf_prefix(&leaf, &evp);
+	memset(&evp.prefix.macip_addr.mac, 0, ETH_ALEN);
+	own_bd.vni = 100;
+	own_bd.ip_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
+	own_bd.ip_table->owner_selects = true;
+	dest = bgp_node_get(own_bd.ip_table, (const struct prefix *)&evp);
+	own = path_add(dest, bgp->peer_self, BGP_ROUTE_STATIC, leaf_attr(&leaf, 0, false), NULL, 0);
+	bgp_dest_unlock_node(dest);
+	bgp_evpn_path_info_extra_get(own)->evpn->vni_info.mac.octet[0] = 2;
+	bgp_evpn_path_info_extra_get(own)->evpn->vni_info.mac.octet[5] = 1;
+	listnode_add(tenants[0]->l2vnis, &own_bd);
+}
+
+static void own_end(void)
+{
+	struct bgp_dest *dest = own->net;
+
+	bgp_dest_select(dest, NULL);
+	bgp_dest_lock_node(dest);
+	path_drop(own);
+	listnode_delete(tenants[0]->l2vnis, &own_bd);
+	bgp_table_unlock(own_bd.ip_table);
+}
+
+static void own_cases(void)
+{
+	static const struct leaf leaves[] = {
+		{ .mac = 1, .number = 1 },
+		{ .mac = 1, .number = 2 },
+	};
+	struct bgp_dest *host_dest;
+	struct fabric f;
+
+	own_start();
+	host_dest = own->net;
+	fabric_start(&f, leaves, array_size(leaves));
+	for (unsigned int level = 0; level < LEVELS; level++) {
+		bgp_dest_select(host_dest, NULL);
+		own_says(3, 0);
+		come(&f, level, 0);
+		come(&f, level, 1);
+		check("the own route is beaten", selected(&f, level), 2);
+		bgp_dest_select(host_dest, own);
+		check("the own route is the newest", selected(&f, level), 0);
+		check("the same is asked again", selected(&f, level), 0);
+		go(&f, level, 1);
+		check("the own route is newer than the one left", selected(&f, level), 0);
+		come(&f, level, 1);
+		check("an older route comes", selected(&f, level), 0);
+		own_says(2, 0);
+		check("a route has the number of the own one", selected(&f, level), 2);
+		own_says(1, 0);
+		check("a route is newer than the own one", selected(&f, level), 2);
+		own_says(3, ATTR_ES_PROXY_ADVERT);
+		check("the own route stands for a peer's", selected(&f, level), 2);
+		own_says(3, 0);
+		check("it is this node's again", selected(&f, level), 0);
+		SET_FLAG(host_dest->flags, BGP_NODE_SELECT_DEFER);
+		check("the selection of the host waits", selected(&f, level), 2);
+		UNSET_FLAG(host_dest->flags, BGP_NODE_SELECT_DEFER);
+		check("it waits no more", selected(&f, level), 0);
+		listnode_delete(tenants[0]->l2vnis, &own_bd);
+		listnode_add(tenants[1]->l2vnis, &own_bd);
+		check("the host is another tenant's", selected(&f, level), 2);
+		listnode_delete(tenants[1]->l2vnis, &own_bd);
+		listnode_add(tenants[0]->l2vnis, &own_bd);
+		check("it is the tenant's again", selected(&f, level), 0);
+		bgp_dest_select(host_dest, NULL);
+		check("the host has gone", selected(&f, level), 2);
+		end("the own host has the address", level_names[level]);
+	}
+	fabric_end(&f);
+	own_end();
+}
+
 /* Behind a leak the copies of two tenants meet: each has its own newest one. */
 static void tenants_case(void)
 {
@@ -460,14 +559,20 @@ static void tenants_case(void)
 	};
 	struct fabric f;
 
+	own_start();
 	fabric_start(&f, leaves, array_size(leaves));
 	for (unsigned int level = 1; level < LEVELS; level++) {
+		bgp_dest_select(own->net, NULL);
 		for (unsigned int i = 0; i < array_size(leaves); i++)
 			come(&f, level, i);
 		check("two tenants", selected(&f, level), 6);
+		own_says(9, 0);
+		bgp_dest_select(own->net, own);
+		check("one of them has the host here", selected(&f, level), 4);
 		end("two tenants are not compared", level_names[level]);
 	}
 	fabric_end(&f);
+	own_end();
 }
 
 int main(void)
@@ -542,6 +647,7 @@ int main(void)
 	every_order("an IP prefix route is not judged", others, array_size(others));
 	unusable_cases();
 	changes_case();
+	own_cases();
 	tenants_case();
 
 	for (unsigned int i = 0; i < 2; i++) {
