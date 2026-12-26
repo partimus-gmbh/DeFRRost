@@ -285,8 +285,7 @@ static bool compare(struct world *w, unsigned int i)
 	step = bgp_path_nht_step(held, wants, held && w->entry[held].answer != UNASKED);
 	if (fault == OLD_LEFT_FIRST && held && wants && step.moved) {
 		static const enum bgp_path_nht_do early[] = { BGP_PNHT_DO_RELEASE, BGP_PNHT_DO_FIND,
-							      BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE,
-							      BGP_PNHT_DO_METRIC };
+							      BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE };
 
 		w->path[i].holds = 0;
 		memcpy(step.actions, early, sizeof(early));
@@ -305,7 +304,6 @@ static bool compare(struct world *w, unsigned int i)
 		case BGP_PNHT_DO_ASK:
 			ask(w, wants);
 			break;
-		case BGP_PNHT_DO_METRIC:
 		case BGP_PNHT_DO_NOTHING:
 			break;
 		}

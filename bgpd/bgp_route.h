@@ -322,9 +322,6 @@ struct bgp_path_info_extra {
 	/** List of aggregations that suppress this path. */
 	struct list *aggr_suppressors;
 
-	/* Nexthop reachability check.  */
-	uint32_t igpmetric;
-
 	/* MPLS label(s) - VNI(s) for EVPN-VxLAN  */
 	struct bgp_labels *labels;
 

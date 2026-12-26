@@ -118,7 +118,6 @@ struct bgp_path_nht_step bgp_path_nht_step(unsigned int holds, unsigned int want
 	if (wants && holds == wants) {
 		if (!asked)
 			step.actions[step.n++] = BGP_PNHT_DO_ASK;
-		step.actions[step.n++] = BGP_PNHT_DO_METRIC;
 		return step;
 	}
 	if (wants) {
@@ -129,8 +128,6 @@ struct bgp_path_nht_step bgp_path_nht_step(unsigned int holds, unsigned int want
 		step.actions[step.n++] = BGP_PNHT_DO_MOVE;
 	if (holds)
 		step.actions[step.n++] = BGP_PNHT_DO_RELEASE;
-	if (wants)
-		step.actions[step.n++] = BGP_PNHT_DO_METRIC;
 	return step;
 }
 

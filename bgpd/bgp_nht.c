@@ -558,25 +558,6 @@ void bgp_nht_peer_release(struct peer *peer)
 	bgp_nht_peer_hold(peer, NULL);
 }
 
-/*
- * The path whose metric the selection and the route-maps read for path (path
- * itself, or the one it is imported from) gets the metric of the entry bnc.
- * True when that changed it.
- */
-static bool bgp_path_igpmetric_take(struct bgp_path_info *path, struct bgp_nexthop_cache *bnc)
-{
-	struct bgp_path_info *bpi_ultimate = bgp_get_imported_bpi_ultimate(path);
-	uint32_t before = bpi_ultimate->extra ? bpi_ultimate->extra->igpmetric : 0;
-	uint32_t metric = bnc->gateway		     ? bnc->gateway->told.metric
-			  : bgp_isvalid_nexthop(bnc) ? bnc->metric
-						     : 0;
-
-	if (metric == before)
-		return false;
-	bgp_path_info_extra_get(bpi_ultimate)->igpmetric = metric;
-	return true;
-}
-
 const struct bgp_nexthop_cache *bgp_path_igp_entry(const struct bgp_path_info *path)
 {
 	while (!path->nexthop && path->extra && path->extra->vrfleak &&
@@ -1005,19 +986,6 @@ struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi)
 			break;
 		case BGP_PNHT_DO_RELEASE:
 			bgp_unlink_nexthop_check(held);
-			break;
-		case BGP_PNHT_DO_METRIC:
-			/*
-			 * The answers of the entry go past a path that is
-			 * withdrawn or kept by dampening as history: back on the
-			 * same entry, it takes the metric it missed. Not a copy:
-			 * the metric it writes is that of another path.
-			 */
-			if (step.moved)
-				bgp_path_igpmetric_take(pi, bnc);
-			else if (bgp_get_imported_bpi_ultimate(pi) == pi &&
-				 bgp_path_igpmetric_take(pi, bnc))
-				bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
 			break;
 		case BGP_PNHT_DO_NOTHING:
 			break;
@@ -2388,10 +2356,6 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 			continue;
 
 		bnc_is_valid_nexthop = bgp_path_nht_usable(bnc, path);
-
-		/* Copy the metric to the path. Will be used for bestpath
-		 * computation */
-		bgp_path_igpmetric_take(path, bnc);
 
 		if (CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED) ||
 		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED) ||

@@ -286,11 +286,6 @@ static bool valid(const struct bgp_path_info *pi)
 	return CHECK_FLAG(pi->flags, BGP_PATH_VALID);
 }
 
-static uint32_t igp_metric(const struct bgp_path_info *pi)
-{
-	return pi->extra ? pi->extra->igpmetric : 0;
-}
-
 /* the neighbor asks for its own address, as its start does */
 static void neighbor_asks(const char *address, bool connected)
 {
@@ -444,13 +439,13 @@ static void short_flap_case(void)
 	begin("a device goes down and comes back, zebra says nothing");
 	peer_answer(ON_X, 0);
 	check("reachable by the answer", valid(path(ROUTE)) && told_reachable);
-	check("with the metric of the answer", igp_metric(path(ROUTE)) == METRIC);
+	check("with the metric of the answer", bgp_path_igp_metric(path(ROUTE)) == METRIC);
 	device(to_x, false);
 	check("not reachable once the device is down", !valid(path(ROUTE)) && !told_reachable);
 	device(to_x, true);
 	check("reachable again once the device is back", valid(path(ROUTE)));
 	check("the neighbor is told so", told_reachable);
-	check("with the metric of the answer again", igp_metric(path(ROUTE)) == METRIC);
+	check("with the metric of the answer again", bgp_path_igp_metric(path(ROUTE)) == METRIC);
 	end();
 }
 
@@ -556,7 +551,7 @@ static bool as_due(const struct due *due)
 		return false;
 	if (!due->answered)
 		return true;
-	if (valid(pi) != reachable || igp_metric(pi) != (reachable ? METRIC : 0))
+	if (valid(pi) != reachable || bgp_path_igp_metric(pi) != (reachable ? METRIC : 0))
 		return false;
 	return due->asked || told_reachable == reachable;
 }

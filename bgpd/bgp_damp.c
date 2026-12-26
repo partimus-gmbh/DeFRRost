@@ -172,7 +172,8 @@ int bgp_damp_decay(time_t tdiff, int penalty, struct bgp_damp_config *bdc)
 
 /*
  * Dampening lets pi go: it no longer suppresses pi or keeps it as history.
- * The selection of dest, and for a source of VRF or default unicast its
+ * Answers of its next hop went past it meanwhile: a winner that stays is told
+ * again. The selection of dest, and for a source of VRF or default unicast its
  * pass to the VPN export, which reads those flags. A path whose peer or
  * instance is being deleted gets no copy.
  */
@@ -181,6 +182,7 @@ void bgp_damp_path_released(struct bgp *bgp, struct bgp_dest *dest, struct bgp_p
 {
 	struct bgp *owner = bgp_dest_bgp(dest);
 
+	bgp_path_info_set_flag(dest, pi, BGP_PATH_IGP_CHANGED);
 	bgp_process(bgp, dest, pi, afi, safi);
 	if (safi != SAFI_UNICAST || (owner->inst_type != BGP_INSTANCE_TYPE_VRF &&
 				     owner->inst_type != BGP_INSTANCE_TYPE_DEFAULT))
@@ -364,6 +366,9 @@ int bgp_damp_update(struct bgp_path_info *path, struct bgp_dest *dest,
 		return BGP_DAMP_USED;
 
 	t_now = monotime(NULL);
+	/* the answers of its next hop went past it while it was history */
+	if (CHECK_FLAG(path->flags, BGP_PATH_HISTORY))
+		bgp_path_info_set_flag(dest, path, BGP_PATH_IGP_CHANGED);
 	bgp_path_info_unset_flag(dest, path, BGP_PATH_HISTORY);
 
 	bdi->lastrecord = BGP_RECORD_UPDATE;
