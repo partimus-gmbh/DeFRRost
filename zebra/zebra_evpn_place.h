@@ -237,6 +237,13 @@ extern enum zevpn_word zevpn_endpoint_word(const struct zevpn_inst_endpoint *wan
 extern bool zevpn_endpoint_has_source(const struct zevpn_inst_endpoint *endpoint,
 				      const struct ipaddr *source);
 
+/*
+ * The router MAC that the endpoint gives the routes with the address source, zero: none.
+ * It belongs to the endpoint's address: while bgpd is still told another one, it has none.
+ */
+extern struct ethaddr zevpn_endpoint_router_mac(const struct zevpn_inst_endpoint *endpoint,
+						const struct ipaddr *source);
+
 /* What a VNI_ADD or an L3VNI_ADD says, as it is encoded: a field that it does not have is zero */
 struct zevpn_content {
 	/* VNI_ADD */

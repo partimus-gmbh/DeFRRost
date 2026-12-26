@@ -73,6 +73,8 @@ struct zevpn_inst_endpoint {
 	struct ipaddr source;
 	/* in host order */
 	uint16_t udp_port;
+	/* the router MAC beside the address in the routes, zero: none is written */
+	struct ethaddr router_mac;
 };
 
 /* An entry of the inventory, one declared instance. */

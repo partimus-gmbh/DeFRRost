@@ -555,8 +555,11 @@ static struct zevpn_content zebra_evpn_content(const struct zebra_evpn *zevpn)
 		},
 	};
 
-	if (e)
+	if (e) {
 		strlcpy(content.l2.linux_vrf, e->linux_vrf, sizeof(content.l2.linux_vrf));
+		content.l2.router_mac = zevpn_endpoint_router_mac(&e->endpoint,
+								  &zevpn->pair.source);
+	}
 	return content;
 }
 
@@ -574,8 +577,8 @@ static void zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn,
 	stream_putw_at(s, 0, stream_get_endp(s));
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Send EVPN_ADD %u %pIA tenant vrf %s SVI %s to %s", zevpn->vni,
-			   &content->l2.source,
+		zlog_debug("Send EVPN_ADD %u %pIA endpoint MAC %pEA tenant vrf %s SVI %s to %s",
+			   zevpn->vni, &content->l2.source, &content->l2.router_mac,
 			   content->l2.linux_vrf[0] ? content->l2.linux_vrf : "-",
 			   zapi_evpn_svi_text(content->l2.svi), zebra_route_string(client->proto));
 
