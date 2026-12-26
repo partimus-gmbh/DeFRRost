@@ -50,24 +50,6 @@ struct host_rb_entry {
 };
 
 /*
- * Who has a MAC as one word, made of zebra_mac.own by zebra_evpn_mac_flags(). It
- * is stored nowhere. When modifying it please fixup zebra_evpn_mac_state_dump().
- */
-#define ZEBRA_MAC_LOCAL		 0x01
-#define ZEBRA_MAC_REMOTE	 0x02
-#define ZEBRA_MAC_AUTO		 0x04 /* nobody has it, or its neighbors alone need it */
-#define ZEBRA_MAC_STICKY	 0x08 /* static, a host's or a route's */
-#define ZEBRA_MAC_IRB		 0x20 /* an IRB set of this node, see zebra_evpn_adv.h */
-#define ZEBRA_MAC_REMOTE_DEF_GW	 0x40 /* the route has the Default Gateway community */
-#define ZEBRA_MAC_ES_PEER_ACTIVE 0x200
-#define ZEBRA_MAC_ES_PEER_PROXY	 0x400
-#define ZEBRA_MAC_LOCAL_INACTIVE 0x800
-#define ZEBRA_MAC_IRB_MAC_ONLY	 0x1000 /* the set announces the MAC with a MAC-only route */
-#define ZEBRA_MAC_IRB_ANYCAST	 0x2000 /* every node has the set */
-
-#define ZEBRA_MAC_ALL_PEER_FLAGS (ZEBRA_MAC_ES_PEER_PROXY | ZEBRA_MAC_ES_PEER_ACTIVE)
-
-/*
  * MAC hash table.
  *
  * This table contains the MAC addresses pertaining to this VNI.
@@ -101,9 +83,7 @@ struct zebra_mac {
 	bool dad_duplicate;
 	uint32_t dad_count;
 
-	/* number of neigh entries (using this mac) that have
-	 * ZEBRA_MAC_ES_PEER_ACTIVE or ZEBRA_NEIGH_ES_PEER_PROXY
-	 */
+	/* how many neighbors on the MAC a peer of the segment has too */
 	uint32_t sync_neigh_cnt;
 
 	/* Who has it: zevpn_mac_step(). zebra_evpn_mac.c alone writes it */
@@ -157,26 +137,6 @@ struct zebra_mac {
 
 	time_t uptime;
 };
-
-static inline uint32_t zebra_evpn_mac_flags(const struct zebra_mac *mac)
-{
-	const struct zevpn_mac_owners *own = &mac->own;
-
-	if (own->gateway)
-		return ZEBRA_MAC_LOCAL | ZEBRA_MAC_AUTO | ZEBRA_MAC_IRB |
-		       (own->gateway_route ? ZEBRA_MAC_IRB_MAC_ONLY : 0) |
-		       (own->gateway_anycast ? ZEBRA_MAC_IRB_ANYCAST : 0);
-	if (own->host != ZEVPN_MAC_HOST_NONE)
-		return ZEBRA_MAC_LOCAL |
-		       (own->host == ZEVPN_MAC_HOST_SILENT ? ZEBRA_MAC_LOCAL_INACTIVE : 0) |
-		       (own->host_static ? ZEBRA_MAC_STICKY : 0) |
-		       (own->peer_active ? ZEBRA_MAC_ES_PEER_ACTIVE : 0) |
-		       (own->peer_proxy ? ZEBRA_MAC_ES_PEER_PROXY : 0);
-	if (own->remote == ZEVPN_MAC_REMOTE_SAID)
-		return ZEBRA_MAC_REMOTE | (own->route_sticky ? ZEBRA_MAC_STICKY : 0) |
-		       (own->route_gateway ? ZEBRA_MAC_REMOTE_DEF_GW : 0);
-	return ZEBRA_MAC_AUTO | (own->remote == ZEVPN_MAC_REMOTE_NEEDED ? ZEBRA_MAC_REMOTE : 0);
-}
 
 /*
  * Context for MAC hash walk - used by callbacks.
