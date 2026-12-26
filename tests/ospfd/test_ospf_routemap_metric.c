@@ -6,8 +6,10 @@
  * metric of an entry is what the entry says of its bounds: a bound that an
  * earlier entry left and that this one replaces does not. A bound of an
  * earlier entry that this one does not name holds, and a bound without a
- * metric cuts the metric it finds. A minimum above the maximum wins in the
- * entry that has both, else the bound that is set last.
+ * metric cuts the metric it finds. Where no entry set one that is the metric of
+ * the redistribution, and the route keeps to it unless a bound cuts it. A minimum
+ * above the maximum wins in the entry that has both, else the bound that is set
+ * last.
  *
  * The program redistributes an external route through ospfd's own clauses,
  * each map with its set clauses configured in the order
@@ -31,6 +33,8 @@
 #include "ospfd/ospf_zebra.h"
 
 #define ROUTE_METRIC 10
+/* no metric of the map's own */
+#define UNSET	     -1
 #define ENTRIES	     2
 #define SETS	     3
 
@@ -92,6 +96,14 @@ static const struct {
 	{ "a minimum above the maximum wins, without a metric",
 	  { { SET_METRIC("10") }, { SET_MIN("50"), SET_MAX("20") } },
 	  50 },
+	{ "a maximum alone above the metric of the redistribution cuts nothing",
+	  { { SET_MAX("30") } },
+	  UNSET },
+	{ "a maximum alone cuts the metric of the redistribution", { { SET_MAX("15") } }, 15 },
+	{ "a minimum alone below the metric of the redistribution lifts nothing",
+	  { { SET_MIN("15") } },
+	  UNSET },
+	{ "a minimum alone lifts the metric of the redistribution", { { SET_MIN("30") } }, 30 },
 	{ "a maximum below an earlier minimum holds",
 	  { { SET_MIN("50") }, { SET_MAX("20"), SET_METRIC("100") } },
 	  20 },

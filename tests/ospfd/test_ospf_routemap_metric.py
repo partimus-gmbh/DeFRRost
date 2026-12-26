@@ -22,6 +22,14 @@ TestOspfRoutemapMetric.okfail("a maximum holds for the metric of a later entry")
 TestOspfRoutemapMetric.okfail("a minimum holds for the metric of a later entry")
 TestOspfRoutemapMetric.okfail("a minimum above the maximum wins, with a metric")
 TestOspfRoutemapMetric.okfail("a minimum above the maximum wins, without a metric")
+TestOspfRoutemapMetric.okfail(
+    "a maximum alone above the metric of the redistribution cuts nothing"
+)
+TestOspfRoutemapMetric.okfail("a maximum alone cuts the metric of the redistribution")
+TestOspfRoutemapMetric.okfail(
+    "a minimum alone below the metric of the redistribution lifts nothing"
+)
+TestOspfRoutemapMetric.okfail("a minimum alone lifts the metric of the redistribution")
 TestOspfRoutemapMetric.okfail("a maximum below an earlier minimum holds")
 TestOspfRoutemapMetric.okfail("a minimum above an earlier maximum holds")
 TestOspfRoutemapMetric.exit_cleanly()
