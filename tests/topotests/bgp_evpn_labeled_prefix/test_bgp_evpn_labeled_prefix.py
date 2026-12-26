@@ -32,7 +32,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import exabgp6_peer, topotest
+from lib import bgp_copies, exabgp6_peer, topotest
 from lib.mgmt_edit import config_loads_ok, edits_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
@@ -120,6 +120,21 @@ def expect(func, *args):
     assert result is None, result
 
 
+def _copies(router, count):
+    "None when the VPN table has count copies of the routes, as the record says."
+    found = bgp_copies.copies(router)["counts"]["linksVpnProjection"]
+    return None if found == count else "%s copies, expected %s" % (found, count)
+
+
+def in_the_vrf(router, there, step, copies=None):
+    "c1 has both routes or none, the VPN table has copies, and the audit finds no error."
+    expect(_in_the_vrf, router, there)
+    if copies is None:
+        copies = len(PREFIXES) if there else 0
+    expect(_copies, router, copies)
+    bgp_copies.check(step)
+
+
 def import_set(router, on):
     "c1 imports from the VPN in both families, or in none. One commit."
     edits_ok(
@@ -162,17 +177,17 @@ def test_the_routes_come_to_a_vrf_that_imports():
     "The import was there first."
     r1 = get_topogen().gears["r1"]
     expect(_received, r1)
-    expect(_in_the_vrf, r1, True)
+    in_the_vrf(r1, True, "the import first")
 
 
 def test_the_vrf_stops_and_imports_again():
     "The routes are in the EVPN table all the time."
     r1 = get_topogen().gears["r1"]
     import_set(r1, False)
-    expect(_in_the_vrf, r1, False)
+    in_the_vrf(r1, False, "the import ends")
     import_set(r1, True)
     expect(_received, r1)
-    expect(_in_the_vrf, r1, True)
+    in_the_vrf(r1, True, "the import is back")
 
 
 def test_the_vrf_of_the_kernel_goes_and_comes_back():
@@ -183,12 +198,23 @@ def test_the_vrf_of_the_kernel_goes_and_comes_back():
     import_set(r1, True)
     INJECTOR[0].start(routes())
     expect(_received, r1)
-    expect(_in_the_vrf, r1, True)
+    in_the_vrf(r1, True, "the routes sent again")
     vrf_device(r1, False)
-    expect(_in_the_vrf, r1, False)
+    in_the_vrf(r1, False, "the VRF gone")
     vrf_device(r1, True)
     expect(_received, r1)
-    expect(_in_the_vrf, r1, True)
+    in_the_vrf(r1, True, "the VRF back")
+
+
+def test_the_leaf_is_switched_on():
+    "The routes that nobody imports come into the VPN table, and go with the leaf."
+    r1 = get_topogen().gears["r1"]
+    import_set(r1, False)
+    in_the_vrf(r1, False, "no import")
+    keep_all_set(r1, True)
+    in_the_vrf(r1, False, "every route is kept", copies=len(PREFIXES))
+    keep_all_set(r1, False)
+    in_the_vrf(r1, False, "no route is kept")
 
 
 def test_every_route_is_kept():
@@ -199,13 +225,20 @@ def test_every_route_is_kept():
     import_set(r1, False)
     INJECTOR[0].start(routes())
     expect(_received, r1)
-    expect(_in_the_vrf, r1, False)
+    in_the_vrf(r1, False, "kept without an import", copies=len(PREFIXES))
     import_set(r1, True)
-    expect(_in_the_vrf, r1, True)
+    in_the_vrf(r1, True, "kept, the import later")
     vrf_device(r1, False)
-    expect(_in_the_vrf, r1, False)
+    in_the_vrf(r1, False, "kept, the VRF gone", copies=len(PREFIXES))
     vrf_device(r1, True)
-    expect(_in_the_vrf, r1, True)
+    in_the_vrf(r1, True, "kept, the VRF back")
+
+
+def test_the_routes_are_withdrawn():
+    "No copy outlives its route."
+    r1 = get_topogen().gears["r1"]
+    INJECTOR[0].stop()
+    in_the_vrf(r1, False, "the session down")
 
 
 def test_memory_leak():
