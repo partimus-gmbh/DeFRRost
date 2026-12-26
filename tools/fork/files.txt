@@ -218,6 +218,8 @@ lib/policy_hold.h
 lib/policy_hold_engines.h
 lib/routemap_clauses.c
 lib/routemap_clauses.h
+lib/routemap_walk.c
+lib/routemap_walk.h
 lib/system_model.c
 lib/system_model.h
 lib/vrf_zapi.c

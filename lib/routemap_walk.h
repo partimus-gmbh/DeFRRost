@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The two halves of a walk over a route-map (route_map_apply_ext()):
+ *
+ * - what follows from the answer of an entry (struct rmap_walk): the
+ *   transition alone, without the entries, their clauses or the route;
+ * - which entries can be left out (struct rmap_candidates): the prefix
+ *   index of a map. An entry whose prefix list has nothing on the way from
+ *   the prefix of the route to the root of the table does not match, so it
+ *   need not be asked. The index says no more than that: the walk asks the
+ *   others in the order of their sequences, as it does without the index.
+ */
+
+#ifndef _FRR_ROUTEMAP_WALK_H
+#define _FRR_ROUTEMAP_WALK_H
+
+#include "prefix.h"
+#include "routemap.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct rmap_walk {
+	/* the verdict where the walk ends now */
+	route_map_result_t ret;
+};
+
+/* What a walk does next. */
+enum rmap_walk_next {
+	/* the next entry */
+	RMAP_WALK_ON,
+	/* the first entry at or behind the sequence the entry names */
+	RMAP_WALK_GOTO,
+	/* the sets of the entry, then the map it calls, then rmap_walk_ran() */
+	RMAP_WALK_RUN,
+	/* nothing: ret is the verdict */
+	RMAP_WALK_END,
+};
+
+/*
+ * Start a walk for a route of family. A route that no entry takes is denied,
+ * with one exception: a route without an IP prefix passes when every entry
+ * ignores it (RMAP_NOOP).
+ */
+extern void rmap_walk_start(struct rmap_walk *walk, uint8_t family);
+
+/* An entry of type was asked and gave answer. Only RMAP_MATCH is a match. */
+extern enum rmap_walk_next rmap_walk_asked(struct rmap_walk *walk, enum route_map_type type,
+					   enum route_map_cmd_result_t answer);
+
+/* Entries were left out: each would have said RMAP_NOMATCH. */
+extern void rmap_walk_left_out(struct rmap_walk *walk);
+
+/*
+ * The sets of an entry ran, and the map it calls gave called
+ * (RMAP_PERMITMATCH where it calls none).
+ */
+extern enum rmap_walk_next rmap_walk_ran(struct rmap_walk *walk, route_map_end_t exitpolicy,
+					 route_map_result_t called);
+
+struct rmap_index_entries;
+
+/* The entries of a map that a route may match: one sorted run for each list that names them. */
+struct rmap_candidates {
+	/* every entry, there is no index for this route */
+	bool all;
+	unsigned int count;
+	struct {
+		struct route_map_index *const *next;
+		struct route_map_index *const *end;
+	} run[IPV6_MAX_BITLEN + 2];
+};
+
+/*
+ * The candidates of map for prefix, by the index unless the map has none for
+ * it (optimization_disabled, a route without an IP prefix). They are good
+ * until the map or a list it names changes.
+ */
+extern void rmap_candidates_start(struct rmap_candidates *candidates, struct route_map *map,
+				  const struct prefix *prefix);
+
+/* The first candidate at or behind entry, NULL for none. Never goes back. */
+extern struct route_map_index *rmap_candidates_next(struct rmap_candidates *candidates,
+						    struct route_map_index *entry);
+
+/*
+ * The index of map for afi: the entries without a prefix list (prefix NULL),
+ * then the entries at each prefix of their lists. Built where it is not.
+ */
+typedef void (*rmap_index_fn)(const struct prefix *prefix, struct route_map_index *const *entry,
+			      unsigned int count, void *arg);
+extern void rmap_index_iterate(struct route_map *map, afi_t afi, rmap_index_fn fn, void *arg);
+
+/* The entries of map, their prefix lists or an entry of such a list changed. */
+extern void rmap_index_stale(struct route_map *map);
+extern void rmap_index_free(struct route_map *map);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _FRR_ROUTEMAP_WALK_H */

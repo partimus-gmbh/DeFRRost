@@ -12,6 +12,7 @@
 #include "prefix.h"
 #include "vty.h"
 #include "routemap.h"
+#include "routemap_walk.h"
 #include "routemap_clauses.h"
 #include "command.h"
 #include "log.h"
@@ -58,36 +59,6 @@ static struct rmap_cmd_name_head rmap_match_cmds[1] = {
 static struct rmap_cmd_name_head rmap_set_cmds[1] = {
 	INIT_HASH(rmap_set_cmds[0]),
 };
-
-#define IPv4_PREFIX_LIST "ip address prefix-list"
-#define IPv6_PREFIX_LIST "ipv6 address prefix-list"
-
-#define IS_RULE_IPv4_PREFIX_LIST(S)                                            \
-	(strncmp(S, IPv4_PREFIX_LIST, strlen(IPv4_PREFIX_LIST)) == 0)
-#define IS_RULE_IPv6_PREFIX_LIST(S)                                            \
-	(strncmp(S, IPv6_PREFIX_LIST, strlen(IPv6_PREFIX_LIST)) == 0)
-
-struct route_map_pentry_dep {
-	struct prefix_list_entry *pentry;
-	const char *plist_name;
-	route_map_event_t event;
-};
-
-static void route_map_pfx_tbl_update(route_map_event_t event,
-				     struct route_map_index *index, afi_t afi,
-				     const char *plist_name);
-static void route_map_pfx_table_add_default(afi_t afi,
-					    struct route_map_index *index);
-static void route_map_pfx_table_del_default(afi_t afi,
-					    struct route_map_index *index);
-static void route_map_add_plist_entries(afi_t afi,
-					struct route_map_index *index,
-					const char *plist_name,
-					struct prefix_list_entry *entry);
-static void route_map_del_plist_entries(afi_t afi,
-					struct route_map_index *index,
-					const char *plist_name,
-					struct prefix_list_entry *entry);
 
 static struct hash *route_map_get_dep_hash(route_map_event_t event);
 static void route_map_free_map(struct route_map *map);
@@ -756,12 +727,6 @@ static struct route_map *route_map_add(const char *name)
 		route_map_notify_dependencies(name, RMAP_EVENT_CALL_ADDED);
 	}
 
-	if (!map->ipv4_prefix_table)
-		map->ipv4_prefix_table = route_table_init();
-
-	if (!map->ipv6_prefix_table)
-		map->ipv6_prefix_table = route_table_init();
-
 	if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
 		zlog_debug("Add route-map %s", name);
 	return map;
@@ -799,8 +764,7 @@ static void route_map_free_map(struct route_map *map)
 	else
 		list->head = map->next;
 
-	route_table_finish(map->ipv4_prefix_table);
-	route_table_finish(map->ipv6_prefix_table);
+	rmap_index_free(map);
 
 	/* a kept map of the name may have left the hash to a newer one */
 	if (hash_lookup(route_map_master_hash, map) == map)
@@ -1322,17 +1286,8 @@ void route_map_index_delete(struct route_map_index *index, int notify)
 		routemap_hook_context_free(rhc);
 
 	/* Free route match. */
-	while ((rule = index->match_list.head) != NULL) {
-		if (IS_RULE_IPv4_PREFIX_LIST(rule->cmd->str))
-			route_map_pfx_tbl_update(RMAP_EVENT_PLIST_DELETED,
-						 index, AFI_IP, rule->rule_str);
-		else if (IS_RULE_IPv6_PREFIX_LIST(rule->cmd->str))
-			route_map_pfx_tbl_update(RMAP_EVENT_PLIST_DELETED,
-						 index, AFI_IP6,
-						 rule->rule_str);
-
+	while ((rule = index->match_list.head) != NULL)
 		route_map_rule_delete(index, &index->match_list, rule);
-	}
 
 	/* Free route set. */
 	while ((rule = index->set_list.head) != NULL)
@@ -1358,7 +1313,7 @@ void route_map_index_delete(struct route_map_index *index, int notify)
 				     index->map->name, RMAP_EVENT_CALL_DELETED);
 	XFREE(MTYPE_ROUTE_MAP_NAME, index->nextrm);
 
-	route_map_pfx_tbl_update(RMAP_EVENT_INDEX_DELETED, index, 0, NULL);
+	rmap_index_stale(index->map);
 
 	/* Execute event hook. */
 	if (notify)
@@ -1416,7 +1371,7 @@ route_map_index_add(struct route_map *map, enum route_map_type type, int pref)
 		point->prev = index;
 	}
 
-	route_map_pfx_tbl_update(RMAP_EVENT_INDEX_ADDED, index, 0, NULL);
+	rmap_index_stale(map);
 
 	/* Execute event hook. */
 	route_map_notify_event(map->name);
@@ -1799,19 +1754,6 @@ enum rmap_compile_rets route_map_add_match(struct route_map_index *index,
 				return RMAP_COMPILE_SUCCESS;
 			}
 
-			/* If IPv4 or IPv6 prefix-list match criteria
-			 * has been delete to the route-map index, update
-			 * the route-map's prefix table.
-			 */
-			if (IS_RULE_IPv4_PREFIX_LIST(match_name))
-				route_map_pfx_tbl_update(
-					RMAP_EVENT_PLIST_DELETED, index, AFI_IP,
-					rule->rule_str);
-			else if (IS_RULE_IPv6_PREFIX_LIST(match_name))
-				route_map_pfx_tbl_update(
-					RMAP_EVENT_PLIST_DELETED, index,
-					AFI_IP6, rule->rule_str);
-
 			/* the dependency of the replaced rule goes with it */
 			route_map_rule_delete(index, &index->match_list, rule);
 		}
@@ -1829,17 +1771,7 @@ enum rmap_compile_rets route_map_add_match(struct route_map_index *index,
 	/* Add new route match rule to linked list. */
 	route_map_rule_add(&index->match_list, rule);
 
-	/* If IPv4 or IPv6 prefix-list match criteria
-	 * has been added to the route-map index, update
-	 * the route-map's prefix table.
-	 */
-	if (IS_RULE_IPv4_PREFIX_LIST(match_name)) {
-		route_map_pfx_tbl_update(RMAP_EVENT_PLIST_ADDED, index, AFI_IP,
-					 match_arg);
-	} else if (IS_RULE_IPv6_PREFIX_LIST(match_name)) {
-		route_map_pfx_tbl_update(RMAP_EVENT_PLIST_ADDED, index, AFI_IP6,
-					 match_arg);
-	}
+	rmap_index_stale(index->map);
 
 	/* Execute event hook. */
 	route_map_notify_event(index->map->name);
@@ -1872,20 +1804,7 @@ enum rmap_compile_rets route_map_delete_match(struct route_map_index *index,
 			 * match_arg may be NULL ("no match community").
 			 */
 			route_map_rule_delete(index, &index->match_list, rule);
-
-			/* If IPv4 or IPv6 prefix-list match criteria
-			 * has been delete from the route-map index, update
-			 * the route-map's prefix table.
-			 */
-			if (IS_RULE_IPv4_PREFIX_LIST(match_name)) {
-				route_map_pfx_tbl_update(
-					RMAP_EVENT_PLIST_DELETED, index, AFI_IP,
-					match_arg);
-			} else if (IS_RULE_IPv6_PREFIX_LIST(match_name)) {
-				route_map_pfx_tbl_update(
-					RMAP_EVENT_PLIST_DELETED, index,
-					AFI_IP6, match_arg);
-			}
+			rmap_index_stale(index->map);
 
 			return RMAP_COMPILE_SUCCESS;
 		}
@@ -2043,50 +1962,13 @@ route_map_apply_match(struct route_map_rule_list *match_list,
 
 			case RMAP_OKAY:
 			case RMAP_ERROR:
-				break;
+				/* the answers of a set: no match */
+				return RMAP_NOMATCH;
 			}
 
 		}
 	}
 	return ret;
-}
-
-static struct list *route_map_get_index_list(struct route_node **rn,
-					     const struct prefix *prefix,
-					     struct route_table *table)
-{
-	struct route_node *tmp_rn = NULL;
-
-	if (!(*rn)) {
-		*rn = route_node_match(table, prefix);
-
-		if (!(*rn))
-			return NULL;
-
-		if ((*rn)->info)
-			return (struct list *)((*rn)->info);
-
-		/* If rn->info is NULL, get the parent.
-		 * Store the rn in tmp_rn and unlock it later.
-		 */
-		tmp_rn = *rn;
-	}
-
-	do {
-		*rn = (*rn)->parent;
-		if (tmp_rn)
-			route_unlock_node(tmp_rn);
-
-		if (!(*rn))
-			break;
-
-		if ((*rn)->info) {
-			route_lock_node(*rn);
-			return (struct list *)((*rn)->info);
-		}
-	} while (!(*rn)->info);
-
-	return NULL;
 }
 
 /* The match of one entry: an entry with an inactive clause never matches. */
@@ -2098,674 +1980,22 @@ static enum route_map_cmd_result_t route_map_index_match(struct route_map_index 
 	return route_map_apply_match(&index->match_list, prefix, object);
 }
 
-/*
- * This function returns the route-map index that best matches the prefix.
- */
-static struct route_map_index *
-route_map_get_index(struct route_map *map, const struct prefix *prefix,
-		    void *object, enum route_map_cmd_result_t *match_ret)
+static void route_map_index_stale_bucket(struct hash_bucket *bucket, void *arg)
 {
-	enum route_map_cmd_result_t ret = RMAP_NOMATCH;
-	struct list *candidate_rmap_list = NULL;
-	struct route_node *rn = NULL;
-	struct listnode *ln = NULL, *nn = NULL;
-	struct route_map_index *index = NULL, *best_index = NULL;
-	struct route_map_index *head_index = NULL;
-	struct route_table *table = NULL;
+	const struct route_map_dep_data *dep_data = bucket->data;
+	struct route_map *map = route_map_lookup_by_name(dep_data->rname);
 
-	/* Route-map optimization relies on LPM lookups of the prefix to reduce
-	 * the amount of route-map clauses a given prefix needs to be processed
-	 * against. These LPM trees are IPv4/IPv6-specific and prefix->family
-	 * must be AF_INET or AF_INET6 in order for the lookup to succeed. So if
-	 * the AF doesn't line up with the LPM trees, skip the optimization.
-	 */
-	if (map->optimization_disabled) {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
-			zlog_debug(
-				"Skipping route-map optimization for route-map: %s, pfx: %pFX, family: %d",
-				map->name, prefix, prefix->family);
-		return map->head;
-	}
-
-	if (prefix->family == AF_INET)
-		table = map->ipv4_prefix_table;
-	else
-		table = map->ipv6_prefix_table;
-
-	do {
-		candidate_rmap_list =
-			route_map_get_index_list(&rn, prefix, table);
-		if (!rn)
-			break;
-
-		/* If the index at the head of the list is of seq higher
-		 * than that in best_index, ignore the list and get the
-		 * parent node's list.
-		 */
-		head_index = (struct route_map_index *)(listgetdata(
-			listhead(candidate_rmap_list)));
-		if (best_index && head_index
-		    && (best_index->pref < head_index->pref)) {
-			route_unlock_node(rn);
-			continue;
-		}
-
-		for (ALL_LIST_ELEMENTS(candidate_rmap_list, ln, nn, index)) {
-			/* If the index is of seq higher than that in
-			 * best_index, ignore the list and get the parent
-			 * node's list.
-			 */
-			if (best_index && (best_index->pref < index->pref))
-				break;
-
-			if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_TIMING))) {
-				uint64_t match_start_ns = monotime_ns();
-
-				ret = route_map_index_match(index, prefix, object);
-				index->time_ns += monotime_ns() - match_start_ns;
-			} else
-				ret = route_map_index_match(index, prefix, object);
-
-			if (ret == RMAP_MATCH) {
-				*match_ret = ret;
-				best_index = index;
-				break;
-			} else if (ret == RMAP_NOOP) {
-				/*
-				 * If match_ret is denymatch, even if we see
-				 * more noops, we retain this return value and
-				 * return this eventually if there are no
-				 * matches.
-				 * If a best match route-map index already
-				 * exists, do not reset the match_ret.
-				 */
-				if (!best_index && (*match_ret != RMAP_NOMATCH))
-					*match_ret = ret;
-			} else {
-				/*
-				 * ret is RMAP_NOMATCH.
-				 * If a best match route-map index already
-				 * exists, do not reset the match_ret.
-				 */
-				if (!best_index)
-					*match_ret = ret;
-			}
-		}
-
-		route_unlock_node(rn);
-
-	} while (rn);
-
-	return best_index;
+	if (map)
+		rmap_index_stale(map);
 }
 
-static int route_map_candidate_list_cmp(struct route_map_index *idx1,
-					struct route_map_index *idx2)
+void route_map_prefix_list_changed(const char *name)
 {
-	return idx1->pref - idx2->pref;
-}
-
-/*
- * This function adds the route-map index into the default route's
- * route-node in the route-map's IPv4/IPv6 prefix-table.
- */
-static void route_map_pfx_table_add_default(afi_t afi,
-					    struct route_map_index *index)
-{
-	struct route_node *rn = NULL;
-	struct list *rmap_candidate_list = NULL;
-	struct prefix p;
-	bool updated_rn = false;
-	struct route_table *table = NULL;
-
-	memset(&p, 0, sizeof(p));
-	p.family = afi2family(afi);
-	p.prefixlen = 0;
-
-	if (p.family == AF_INET)
-		table = index->map->ipv4_prefix_table;
-	else
-		table = index->map->ipv6_prefix_table;
-
-	/* Add default route to table */
-	rn = route_node_get(table, &p);
-
-	if (!rn)
-		return;
-
-	if (!rn->info) {
-		rmap_candidate_list = list_new();
-		rmap_candidate_list->cmp =
-			(int (*)(void *, void *))route_map_candidate_list_cmp;
-		rn->info = rmap_candidate_list;
-	} else {
-		rmap_candidate_list = (struct list *)rn->info;
-		updated_rn = true;
-	}
-
-	listnode_add_sort_nodup(rmap_candidate_list, index);
-	if (updated_rn)
-		route_unlock_node(rn);
-}
-
-/*
- * This function removes the route-map index from the default route's
- * route-node in the route-map's IPv4/IPv6 prefix-table.
- */
-static void route_map_pfx_table_del_default(afi_t afi,
-					    struct route_map_index *index)
-{
-	struct route_node *rn = NULL;
-	struct list *rmap_candidate_list = NULL;
-	struct prefix p;
-	struct route_table *table = NULL;
-
-	memset(&p, 0, sizeof(p));
-	p.family = afi2family(afi);
-	p.prefixlen = 0;
-
-	if (p.family == AF_INET)
-		table = index->map->ipv4_prefix_table;
-	else
-		table = index->map->ipv6_prefix_table;
-
-	/* Remove RMAP index from default route in table */
-	rn = route_node_lookup(table, &p);
-	if (!rn || !rn->info)
-		return;
-
-	rmap_candidate_list = (struct list *)rn->info;
-
-	listnode_delete(rmap_candidate_list, index);
-
-	if (listcount(rmap_candidate_list) == 0) {
-		list_delete(&rmap_candidate_list);
-		rn->info = NULL;
-		route_unlock_node(rn);
-	}
-	route_unlock_node(rn);
-}
-
-/*
- * This function adds the route-map index to the route-node for
- * the prefix-entry in the route-map's IPv4/IPv6 prefix-table.
- */
-static void route_map_pfx_table_add(struct route_table *table,
-				    struct route_map_index *index,
-				    struct prefix_list_entry *pentry)
-{
-	struct route_node *rn = NULL;
-	struct list *rmap_candidate_list = NULL;
-	bool updated_rn = false;
-
-	rn = route_node_get(table, &pentry->prefix);
-	if (!rn)
-		return;
-
-	if (!rn->info) {
-		rmap_candidate_list = list_new();
-		rmap_candidate_list->cmp =
-			(int (*)(void *, void *))route_map_candidate_list_cmp;
-		rn->info = rmap_candidate_list;
-	} else {
-		rmap_candidate_list = (struct list *)rn->info;
-		updated_rn = true;
-	}
-
-	listnode_add_sort_nodup(rmap_candidate_list, index);
-	if (updated_rn)
-		route_unlock_node(rn);
-}
-
-/*
- * This function removes the route-map index from the route-node for
- * the prefix-entry in the route-map's IPv4/IPv6 prefix-table.
- */
-static void route_map_pfx_table_del(struct route_table *table,
-				    struct route_map_index *index,
-				    struct prefix_list_entry *pentry)
-{
-	struct route_node *rn = NULL;
-	struct list *rmap_candidate_list = NULL;
-
-	rn = route_node_lookup(table, &pentry->prefix);
-	if (!rn || !rn->info)
-		return;
-
-	rmap_candidate_list = (struct list *)rn->info;
-
-	listnode_delete(rmap_candidate_list, index);
-
-	if (listcount(rmap_candidate_list) == 0) {
-		list_delete(&rmap_candidate_list);
-		rn->info = NULL;
-		route_unlock_node(rn);
-	}
-	route_unlock_node(rn);
-}
-
-/* This function checks for the presence of an IPv4 prefix-list
- * match rule in the given route-map index.
- */
-static bool route_map_is_ip_pfx_list_rule_present(struct route_map_index *index)
-{
-	struct route_map_rule_list *match_list = NULL;
-	struct route_map_rule *rule = NULL;
-
-	match_list = &index->match_list;
-	for (rule = match_list->head; rule; rule = rule->next)
-		if (IS_RULE_IPv4_PREFIX_LIST(rule->cmd->str))
-			return true;
-
-	return false;
-}
-
-/* This function checks for the presence of an IPv6 prefix-list
- * match rule in the given route-map index.
- */
-static bool
-route_map_is_ipv6_pfx_list_rule_present(struct route_map_index *index)
-{
-	struct route_map_rule_list *match_list = NULL;
-	struct route_map_rule *rule = NULL;
-
-	match_list = &index->match_list;
-	for (rule = match_list->head; rule; rule = rule->next)
-		if (IS_RULE_IPv6_PREFIX_LIST(rule->cmd->str))
-			return true;
-
-	return false;
-}
-
-/* This function does the following:
- * 1) If plist_name is not present, search for a IPv4 or IPv6 prefix-list
- *    match clause (based on the afi passed to this foo) and get the
- *    prefix-list name.
- * 2) Look up the prefix-list using the name.
- * 3) If the prefix-list is not found then, add the index to the IPv4/IPv6
- *    default-route's node in the trie (based on the afi passed to this foo).
- * 4) If the prefix-list is found then, remove the index from the IPv4/IPv6
- *    default-route's node in the trie (based on the afi passed to this foo).
- * 5) If a prefix-entry is passed then, create a route-node for this entry and
- *    add this index to the route-node.
- * 6) If prefix-entry is not passed then, for every prefix-entry in the
- *    prefix-list, create a route-node for this entry and
- *    add this index to the route-node.
- */
-static void route_map_add_plist_entries(afi_t afi,
-					struct route_map_index *index,
-					const char *plist_name,
-					struct prefix_list_entry *entry)
-{
-	struct route_map_rule_list *match_list = NULL;
-	struct route_map_rule *match = NULL;
-	struct prefix_list *plist = NULL;
-	struct prefix_list_entry *pentry = NULL;
-	bool plist_rule_is_present = false;
-
-	if (!plist_name) {
-		match_list = &index->match_list;
-
-		for (match = match_list->head; match; match = match->next) {
-			if (afi == AFI_IP) {
-				if (IS_RULE_IPv4_PREFIX_LIST(match->cmd->str)) {
-					plist_rule_is_present = true;
-					break;
-				}
-			} else {
-				if (IS_RULE_IPv6_PREFIX_LIST(match->cmd->str)) {
-					plist_rule_is_present = true;
-					break;
-				}
-			}
-		}
-
-		if (plist_rule_is_present)
-			plist = prefix_list_lookup(afi, match->rule_str);
-	} else {
-		plist = prefix_list_lookup(afi, plist_name);
-	}
-
-	if (!plist) {
-		route_map_pfx_table_add_default(afi, index);
-		return;
-	}
-
-	/* Default entry should be deleted only if the first entry of the
-	 * prefix-list is created.
-	 */
-	if (entry) {
-		if (plist->count == 1)
-			route_map_pfx_table_del_default(afi, index);
-	} else {
-		route_map_pfx_table_del_default(afi, index);
-	}
-
-	if (entry) {
-		if (afi == AFI_IP) {
-			route_map_pfx_table_add(index->map->ipv4_prefix_table,
-						index, entry);
-		} else {
-			route_map_pfx_table_add(index->map->ipv6_prefix_table,
-						index, entry);
-		}
-	} else {
-		for (pentry = plist->head; pentry; pentry = pentry->next) {
-			if (afi == AFI_IP) {
-				route_map_pfx_table_add(
-					index->map->ipv4_prefix_table, index,
-					pentry);
-			} else {
-				route_map_pfx_table_add(
-					index->map->ipv6_prefix_table, index,
-					pentry);
-			}
-		}
-	}
-}
-
-/* This function does the following:
- * 1) If plist_name is not present, search for a IPv4 or IPv6 prefix-list
- *    match clause (based on the afi passed to this foo) and get the
- *    prefix-list name.
- * 2) Look up the prefix-list using the name.
- * 3) If the prefix-list is not found then, delete the index from the IPv4/IPv6
- *    default-route's node in the trie (based on the afi passed to this foo).
- * 4) If a prefix-entry is passed then, remove this index from the route-node
- *    for the prefix in this prefix-entry.
- * 5) If prefix-entry is not passed then, for every prefix-entry in the
- *    prefix-list, remove this index from the route-node
- *    for the prefix in this prefix-entry.
- */
-static void route_map_del_plist_entries(afi_t afi,
-					struct route_map_index *index,
-					const char *plist_name,
-					struct prefix_list_entry *entry)
-{
-	struct route_map_rule_list *match_list = NULL;
-	struct route_map_rule *match = NULL;
-	struct prefix_list *plist = NULL;
-	struct prefix_list_entry *pentry = NULL;
-	bool plist_rule_is_present = false;
-
-	if (!plist_name) {
-		match_list = &index->match_list;
-
-		for (match = match_list->head; match; match = match->next) {
-			if (afi == AFI_IP) {
-				if (IS_RULE_IPv4_PREFIX_LIST(match->cmd->str)) {
-					plist_rule_is_present = true;
-					break;
-				}
-			} else {
-				if (IS_RULE_IPv6_PREFIX_LIST(match->cmd->str)) {
-					plist_rule_is_present = true;
-					break;
-				}
-			}
-		}
-
-		if (plist_rule_is_present)
-			plist = prefix_list_lookup(afi, match->rule_str);
-	} else {
-		plist = prefix_list_lookup(afi, plist_name);
-	}
-
-	if (!plist) {
-		route_map_pfx_table_del_default(afi, index);
-		return;
-	}
-
-	if (entry) {
-		if (afi == AFI_IP) {
-			route_map_pfx_table_del(index->map->ipv4_prefix_table,
-						index, entry);
-		} else {
-			route_map_pfx_table_del(index->map->ipv6_prefix_table,
-						index, entry);
-		}
-	} else {
-		for (pentry = plist->head; pentry; pentry = pentry->next) {
-			if (afi == AFI_IP) {
-				route_map_pfx_table_del(
-					index->map->ipv4_prefix_table, index,
-					pentry);
-			} else {
-				route_map_pfx_table_del(
-					index->map->ipv6_prefix_table, index,
-					pentry);
-			}
-		}
-	}
-}
-
-/*
- * This function handles the cases where a prefix-list is added/removed
- * as a match command from a particular route-map index.
- * It updates the prefix-table of the route-map accordingly.
- */
-static void route_map_trie_update(afi_t afi, route_map_event_t event,
-				  struct route_map_index *index,
-				  const char *plist_name)
-{
-	if (event == RMAP_EVENT_PLIST_ADDED) {
-		if (afi == AFI_IP) {
-			if (!route_map_is_ipv6_pfx_list_rule_present(index)) {
-				route_map_pfx_table_del_default(AFI_IP6, index);
-				route_map_add_plist_entries(afi, index,
-							    plist_name, NULL);
-			} else {
-				route_map_del_plist_entries(AFI_IP6, index,
-							    NULL, NULL);
-			}
-		} else {
-			if (!route_map_is_ip_pfx_list_rule_present(index)) {
-				route_map_pfx_table_del_default(AFI_IP, index);
-				route_map_add_plist_entries(afi, index,
-							    plist_name, NULL);
-			} else {
-				route_map_del_plist_entries(AFI_IP, index, NULL,
-							    NULL);
-			}
-		}
-	} else if (event == RMAP_EVENT_PLIST_DELETED) {
-		if (afi == AFI_IP) {
-			route_map_del_plist_entries(afi, index, plist_name,
-						    NULL);
-
-			/* If IPv6 prefix-list match rule is not present,
-			 * add this index to the IPv4 default route's trie
-			 * node.
-			 * Also, add this index to the trie nodes created
-			 * for each of the prefix-entries within the IPv6
-			 * prefix-list, if the IPv6 prefix-list match rule
-			 * is present. Else, add this index to the IPv6
-			 * default route's trie node.
-			 */
-			if (!route_map_is_ipv6_pfx_list_rule_present(index))
-				route_map_pfx_table_add_default(afi, index);
-
-			route_map_add_plist_entries(AFI_IP6, index, NULL, NULL);
-		} else {
-			route_map_del_plist_entries(afi, index, plist_name,
-						    NULL);
-
-			/* If IPv4 prefix-list match rule is not present,
-			 * add this index to the IPv6 default route's trie
-			 * node.
-			 * Also, add this index to the trie nodes created
-			 * for each of the prefix-entries within the IPv4
-			 * prefix-list, if the IPv4 prefix-list match rule
-			 * is present. Else, add this index to the IPv4
-			 * default route's trie node.
-			 */
-			if (!route_map_is_ip_pfx_list_rule_present(index))
-				route_map_pfx_table_add_default(afi, index);
-
-			route_map_add_plist_entries(AFI_IP, index, NULL, NULL);
-		}
-	}
-}
-
-/*
- * This function handles the cases where a route-map index and
- * prefix-list is added/removed.
- * It updates the prefix-table of the route-map accordingly.
- */
-static void route_map_pfx_tbl_update(route_map_event_t event,
-				     struct route_map_index *index, afi_t afi,
-				     const char *plist_name)
-{
-	if (!index)
-		return;
-
-	if (event == RMAP_EVENT_INDEX_ADDED) {
-		route_map_pfx_table_add_default(AFI_IP, index);
-		route_map_pfx_table_add_default(AFI_IP6, index);
-		return;
-	}
-
-	if (event == RMAP_EVENT_INDEX_DELETED) {
-		route_map_pfx_table_del_default(AFI_IP, index);
-		route_map_pfx_table_del_default(AFI_IP6, index);
-
-		return;
-	}
-
-	/* Handle prefix-list match rule addition/deletion.
-	 */
-	route_map_trie_update(afi, event, index, plist_name);
-}
-
-/*
- * This function handles the cases where a new prefix-entry is added to
- * a prefix-list or, an existing prefix-entry is removed from the prefix-list.
- * It updates the prefix-table of the route-map accordingly.
- */
-static void route_map_pentry_update(route_map_event_t event,
-				    const char *plist_name,
-				    struct route_map_index *index,
-				    struct prefix_list_entry *pentry)
-{
-	struct prefix_list *plist = NULL;
-	afi_t afi;
-	unsigned char family = pentry->prefix.family;
-
-	if (family == AF_INET) {
-		afi = AFI_IP;
-		plist = prefix_list_lookup(AFI_IP, plist_name);
-	} else {
-		afi = AFI_IP6;
-		plist = prefix_list_lookup(AFI_IP6, plist_name);
-	}
-
-	if (event == RMAP_EVENT_PLIST_ADDED) {
-		if (afi == AFI_IP) {
-			if (!route_map_is_ipv6_pfx_list_rule_present(index))
-				route_map_add_plist_entries(afi, index,
-							    plist_name, pentry);
-		} else {
-			if (!route_map_is_ip_pfx_list_rule_present(index))
-				route_map_add_plist_entries(afi, index,
-							    plist_name, pentry);
-		}
-	} else if (event == RMAP_EVENT_PLIST_DELETED) {
-		route_map_del_plist_entries(afi, index, plist_name, pentry);
-
-		if (plist == NULL || plist->count == 1) {
-			if (afi == AFI_IP) {
-				if (!route_map_is_ipv6_pfx_list_rule_present(
-					    index))
-					route_map_pfx_table_add_default(afi,
-									index);
-			} else {
-				if (!route_map_is_ip_pfx_list_rule_present(
-					    index))
-					route_map_pfx_table_add_default(afi,
-									index);
-			}
-		}
-	}
-}
-
-static void route_map_pentry_process_dependency(struct hash_bucket *bucket,
-						void *data)
-{
-	char *rmap_name = NULL;
-	struct route_map *rmap = NULL;
-	struct route_map_index *index = NULL;
-	struct route_map_rule_list *match_list = NULL;
-	struct route_map_rule *match = NULL;
-	struct route_map_dep_data *dep_data = NULL;
-	struct route_map_pentry_dep *pentry_dep =
-		(struct route_map_pentry_dep *)data;
-	unsigned char family = pentry_dep->pentry->prefix.family;
-
-	dep_data = (struct route_map_dep_data *)bucket->data;
-	if (!dep_data)
-		return;
-
-	rmap_name = dep_data->rname;
-	rmap = route_map_lookup_by_name(rmap_name);
-	if (!rmap || !rmap->head)
-		return;
-
-	for (index = rmap->head; index; index = index->next) {
-		match_list = &index->match_list;
-
-		if (!match_list)
-			continue;
-
-		for (match = match_list->head; match; match = match->next) {
-			if (rulecmp(match->rule_str, pentry_dep->plist_name) == 0) {
-				if (IS_RULE_IPv4_PREFIX_LIST(match->cmd->str)
-				    && family == AF_INET) {
-					route_map_pentry_update(
-						pentry_dep->event,
-						pentry_dep->plist_name, index,
-						pentry_dep->pentry);
-				} else if (IS_RULE_IPv6_PREFIX_LIST(
-						   match->cmd->str)
-					   && family == AF_INET6) {
-					route_map_pentry_update(
-						pentry_dep->event,
-						pentry_dep->plist_name, index,
-						pentry_dep->pentry);
-				}
-			}
-		}
-	}
-}
-
-void route_map_notify_pentry_dependencies(const char *affected_name,
-					  struct prefix_list_entry *pentry,
-					  route_map_event_t event)
-{
-	struct route_map_dep *dep = NULL;
-	struct hash *upd8_hash = NULL;
-	struct route_map_pentry_dep pentry_dep;
-
-	if (!affected_name || !pentry)
-		return;
-
-	upd8_hash = route_map_get_dep_hash(event);
-	if (!upd8_hash)
-		return;
-
-	dep = hash_lookup(upd8_hash, (void *)affected_name);
-	if (dep) {
-		if (!dep->this_hash)
-			dep->this_hash = upd8_hash;
-
-		memset(&pentry_dep, 0, sizeof(pentry_dep));
-		pentry_dep.pentry = pentry;
-		pentry_dep.plist_name = affected_name;
-		pentry_dep.event = event;
-
-		hash_iterate(dep->dep_rmap_hash,
-			     route_map_pentry_process_dependency,
-			     (void *)&pentry_dep);
-	}
+	struct hash *hash = route_map_get_dep_hash(RMAP_EVENT_PLIST_ADDED);
+	struct route_map_dep *dep = hash ? hash_lookup(hash, (void *)name) : NULL;
+
+	if (dep)
+		hash_iterate(dep->dep_rmap_hash, route_map_index_stale_bucket, NULL);
 }
 
 /* Apply route map's each index to the object.
@@ -2819,233 +2049,110 @@ route_map_result_t route_map_apply_ext(struct route_map *map,
 				       void *match_object, void *set_object,
 				       int *pref)
 {
-	static int recursion = 0;
-	enum route_map_cmd_result_t match_ret = RMAP_NOMATCH;
-	route_map_result_t ret = RMAP_PERMITMATCH;
-	struct route_map_index *index = NULL;
-	struct route_map_rule *set = NULL;
-	bool skip_match_clause = false;
-	uint64_t start_ns = 0;
-	struct route_map_index *timed_index = NULL;
-	uint64_t seq_start_ns = 0;
-	enum route_map_action_reason reason = route_map_action_none;
+	/* the maps that called this one */
+	static unsigned int depth;
+	enum route_map_action_reason reason = route_map_action_no_index;
+	struct route_map_index *entry, *index, *decider = NULL;
+	enum rmap_walk_next next = RMAP_WALK_ON;
+	struct rmap_candidates candidates;
+	enum route_map_cmd_result_t answer;
+	struct route_map_rule *set;
+	struct route_map *nextrm;
+	route_map_result_t called;
+	uint64_t start_ns = 0, entry_ns = 0;
+	struct rmap_walk walk = { .ret = RMAP_DENYMATCH };
 
-	if (recursion > RMAP_RECURSION_LIMIT) {
-		if (map)
-			map->applied++;
+	if (map)
+		map->applied++;
 
-		flog_warn(
-			EC_LIB_RMAP_RECURSION_LIMIT,
-			"route-map recursion limit (%d) reached, discarding route",
-			RMAP_RECURSION_LIMIT);
-		recursion = 0;
+	if (depth > RMAP_RECURSION_LIMIT) {
+		flog_warn(EC_LIB_RMAP_RECURSION_LIMIT,
+			  "route-map recursion limit (%d) reached, discarding route",
+			  RMAP_RECURSION_LIMIT);
 		return RMAP_DENYMATCH;
 	}
 
-	if (map == NULL || map->head == NULL) {
-		if (map)
-			map->applied++;
-		ret = RMAP_DENYMATCH;
+	if (!map || !map->head) {
+		entry = NULL;
 		reason = route_map_action_map_null;
-		goto route_map_apply_end;
-	}
-
-	map->applied++;
-
-	if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_TIMING)))
-		start_ns = monotime_ns();
-
-	if (prefix->family != AF_INET && prefix->family != AF_INET6) {
-		/* LPM tries are IPv4/IPv6-only; non-IP families (AF_EVPN,
-		 * AF_FLOWSPEC, AF_UNSPEC) must walk all clauses or
-		 * IPv4-restricted matches get silently bypassed.
-		 */
-		index = map->head;
 	} else {
-		skip_match_clause = true;
-		index = route_map_get_index(map, prefix, match_object,
-					    &match_ret);
+		entry = map->head;
+		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_TIMING)))
+			start_ns = monotime_ns();
+		rmap_walk_start(&walk, prefix->family);
+		rmap_candidates_start(&candidates, map, prefix);
 	}
 
-	if (index) {
+	while (entry && next != RMAP_WALK_END) {
+		index = rmap_candidates_next(&candidates, entry);
+		if (index != entry)
+			rmap_walk_left_out(&walk);
+		if (!index)
+			break;
+
+		if (start_ns)
+			entry_ns = monotime_ns();
 		index->applied++;
-
+		answer = route_map_index_match(index, prefix, match_object);
 		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
-			zlog_debug(
-				"Best match route-map: %s, sequence: %d for pfx: %pFX, result: %s",
-				map->name, index->pref, prefix,
-				route_map_cmd_result_str(match_ret));
-	} else {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
-			zlog_debug(
-				"No best match sequence for pfx: %pFX in route-map: %s, result: %s",
-				prefix, map->name,
-				route_map_cmd_result_str(match_ret));
-		/*
-		 * No index matches this prefix. Return deny unless,
-		 * match_ret = RMAP_NOOP.
-		 */
-		if (match_ret == RMAP_NOOP)
-			ret = RMAP_PERMITMATCH;
-		else
-			ret = RMAP_DENYMATCH;
-		reason = route_map_action_no_index;
-		goto route_map_apply_end;
-	}
+			zlog_debug("Route-map: %s, sequence: %d, prefix: %pFX, result: %s",
+				   map->name, index->pref, prefix,
+				   route_map_cmd_result_str(answer));
 
-	for (; index; index = index->next) {
-		if (start_ns) {
-			uint64_t now = monotime_ns();
+		entry = index->next;
+		next = rmap_walk_asked(&walk, index->type, answer);
+		if (next == RMAP_WALK_END)
+			reason = route_map_action_index_deny;
 
-			if (timed_index)
-				timed_index->time_ns += now - seq_start_ns;
-			timed_index = index;
-			seq_start_ns = now;
-		}
+		if (next == RMAP_WALK_RUN) {
+			/* whether a set succeeded changes nothing for the walk */
+			for (set = index->set_list.head; set; set = set->next)
+				(void)(*set->cmd->func_apply)(set->value, prefix, set_object);
 
-		if (!skip_match_clause) {
-			index->applied++;
-			/* Apply this index. */
-			match_ret = route_map_index_match(index, prefix, match_object);
-			if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP))) {
-				zlog_debug(
-					"Route-map: %s, sequence: %d, prefix: %pFX, result: %s",
-					map->name, index->pref, prefix,
-					route_map_cmd_result_str(match_ret));
+			called = RMAP_PERMITMATCH;
+			nextrm = index->nextrm ? route_map_lookup_by_name(index->nextrm) : NULL;
+			if (nextrm) {
+				depth++;
+				called = route_map_apply_ext(nextrm, prefix, match_object,
+							     set_object, NULL);
+				depth--;
 			}
-		} else
-			skip_match_clause = false;
 
-
-		/* Now we apply the matrix from above */
-		if (match_ret == RMAP_NOOP)
-			/*
-			 * Do not change the return value. Retain the previous
-			 * return value. Previous values can be:
-			 * 1)permitmatch (if a nomatch was never
-			 * seen before in this route-map.)
-			 * 2)denymatch (if a nomatch was seen earlier in one
-			 * of the previous sequences)
-			 */
-
-			/*
-			 * 'cont' from matrix - continue to next route-map
-			 * sequence
-			 */
-			continue;
-		else if (match_ret == RMAP_NOMATCH) {
-
-			/*
-			 * The return value is now changed to denymatch.
-			 * So from here on out, even if we see more noops,
-			 * we retain this return value and return this
-			 * eventually if there are no matches.
-			 */
-			ret = RMAP_DENYMATCH;
-
-			/*
-			 * 'cont' from matrix - continue to next route-map
-			 * sequence
-			 */
-			continue;
-		} else if (match_ret == RMAP_MATCH) {
-			if (index->type == RMAP_PERMIT)
-			/* 'action' */
-			{
-				/* Match succeeded, rmap is of type permit */
-				ret = RMAP_PERMITMATCH;
-
-				/* permit+match must execute sets */
-				for (set = index->set_list.head; set;
-				     set = set->next)
-					/*
-					 * set cmds return RMAP_OKAY or
-					 * RMAP_ERROR. We do not care if
-					 * set succeeded or not. So, ignore
-					 * return code.
-					 */
-					(void)(*set->cmd->func_apply)(
-						set->value, prefix, set_object);
-
-				/* Call another route-map if available */
-				if (index->nextrm) {
-					struct route_map *nextrm =
-						route_map_lookup_by_name(
-							index->nextrm);
-
-					if (nextrm) /* Target route-map found,
-						       jump to it */
-					{
-						recursion++;
-						ret = route_map_apply_ext(
-							nextrm, prefix,
-							match_object,
-							set_object, NULL);
-						recursion--;
-					}
-
-					/* If nextrm returned 'deny', finish. */
-					if (ret == RMAP_DENYMATCH) {
-						reason = route_map_action_next_deny;
-						goto route_map_apply_end;
-					}
-				}
-
-				switch (index->exitpolicy) {
-				case RMAP_EXIT:
-					reason = route_map_action_exit;
-					goto route_map_apply_end;
-				case RMAP_NEXT:
-					continue;
-				case RMAP_GOTO: {
-					/* Find the next clause to jump to */
-					struct route_map_index *next =
-						index->next;
-					int nextpref = index->nextpref;
-
-					while (next && next->pref < nextpref) {
-						index = next;
-						next = next->next;
-					}
-					if (next == NULL) {
-						/* No clauses match! */
-						reason = route_map_action_goto_null;
-						goto route_map_apply_end;
-					}
-				}
-				}
-			} else if (index->type == RMAP_DENY)
-			/* 'deny' */
-			{
-				ret = RMAP_DENYMATCH;
-				reason = route_map_action_index_deny;
-				goto route_map_apply_end;
+			next = rmap_walk_ran(&walk, index->exitpolicy, called);
+			if (next == RMAP_WALK_END) {
+				reason = called == RMAP_DENYMATCH ? route_map_action_next_deny
+								  : route_map_action_exit;
+				decider = index;
 			}
 		}
+
+		if (next == RMAP_WALK_GOTO) {
+			decider = index;
+			for (; entry && entry->pref < index->nextpref; entry = entry->next)
+				decider = entry;
+			if (!entry)
+				/* nowhere to go to: the walk ends on the last entry */
+				reason = route_map_action_goto_null;
+			else
+				decider = NULL;
+		}
+
+		if (start_ns)
+			index->time_ns += monotime_ns() - entry_ns;
 	}
 
-route_map_apply_end:
 	if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
 		zlog_debug("Route-map: %s, prefix: %pFX, result: %s, reason: %s",
-			   (map ? map->name : "null"), prefix, route_map_result_str(ret),
+			   (map ? map->name : "null"), prefix, route_map_result_str(walk.ret),
 			   route_map_action_reason2str(reason));
 
-	if (pref) {
-		if (index != NULL && ret == RMAP_PERMITMATCH)
-			*pref = index->pref;
-		else
-			*pref = 65536;
-	}
+	if (pref)
+		*pref = decider && walk.ret == RMAP_PERMITMATCH ? decider->pref : 65536;
 
-	if (start_ns) {
-		uint64_t now = monotime_ns();
+	if (start_ns)
+		map->time_ns += monotime_ns() - start_ns;
 
-		map->time_ns += now - start_ns;
-		if (timed_index)
-			timed_index->time_ns += now - seq_start_ns;
-	}
-
-	return (ret);
+	return walk.ret;
 }
 
 void route_map_add_hook(void (*func)(const char *))
@@ -3762,6 +2869,21 @@ void route_map_binding_release(struct route_map **binding)
 	*binding = NULL;
 }
 
+static void show_index_prefix(const struct prefix *prefix, struct route_map_index *const *entry,
+			      unsigned int count, void *arg)
+{
+	struct vty *vty = arg;
+	unsigned int i;
+
+	if (prefix)
+		vty_out(vty, "  %pFX:", prefix);
+	else
+		vty_out(vty, "  no prefix list:");
+	for (i = 0; i < count; i++)
+		vty_out(vty, " %d", entry[i]->pref);
+	vty_out(vty, "\n");
+}
+
 DEFUN_HIDDEN(show_route_map_pfx_tbl, show_route_map_pfx_tbl_cmd,
 	     "show route-map RMAP_NAME prefix-table",
 	     SHOW_STR
@@ -3769,91 +2891,15 @@ DEFUN_HIDDEN(show_route_map_pfx_tbl, show_route_map_pfx_tbl_cmd,
 	     "route-map name\n"
 	     "internal prefix-table\n")
 {
-	const char *rmap_name = argv[2]->arg;
-	struct route_map *rmap = NULL;
-	struct route_table *rm_pfx_tbl4 = NULL;
-	struct route_table *rm_pfx_tbl6 = NULL;
-	struct route_node *rn = NULL, *prn = NULL;
-	struct list *rmap_index_list = NULL;
-	struct listnode *ln = NULL, *nln = NULL;
-	struct route_map_index *index = NULL;
-	uint8_t len = 54;
+	struct route_map *rmap = route_map_lookup_by_name(argv[2]->arg);
 
 	vty_out(vty, "%s:\n", frr_protonameinst);
-	rmap = route_map_lookup_by_name(rmap_name);
-	if (rmap) {
-		rm_pfx_tbl4 = rmap->ipv4_prefix_table;
-		if (rm_pfx_tbl4) {
-			vty_out(vty, "\n%s%43s%s\n", "IPv4 Prefix", "",
-				"Route-map Index List");
-			vty_out(vty, "%s%39s%s\n", "_______________", "",
-				"____________________");
-			for (rn = route_top(rm_pfx_tbl4); rn;
-			     rn = route_next(rn)) {
-				vty_out(vty, "    %pRN (%d)\n", rn,
-					route_node_get_lock_count(rn));
-
-				vty_out(vty, "(P) ");
-				prn = rn->parent;
-				if (prn) {
-					vty_out(vty, "%pRN\n", prn);
-				}
-
-				vty_out(vty, "\n");
-				rmap_index_list = (struct list *)rn->info;
-				if (!rmap_index_list
-				    || !listcount(rmap_index_list))
-					vty_out(vty, "%*s%s\n", len, "", "-");
-				else
-					for (ALL_LIST_ELEMENTS(rmap_index_list,
-							       ln, nln,
-							       index)) {
-						vty_out(vty, "%*s%s seq %d\n",
-							len, "",
-							index->map->name,
-							index->pref);
-					}
-				vty_out(vty, "\n");
-			}
-		}
-
-		rm_pfx_tbl6 = rmap->ipv6_prefix_table;
-		if (rm_pfx_tbl6) {
-			vty_out(vty, "\n%s%43s%s\n", "IPv6 Prefix", "",
-				"Route-map Index List");
-			vty_out(vty, "%s%39s%s\n", "_______________", "",
-				"____________________");
-			for (rn = route_top(rm_pfx_tbl6); rn;
-			     rn = route_next(rn)) {
-				vty_out(vty, "    %pRN (%d)\n", rn,
-					route_node_get_lock_count(rn));
-
-				vty_out(vty, "(P) ");
-				prn = rn->parent;
-				if (prn) {
-					vty_out(vty, "%pRN\n", prn);
-				}
-
-				vty_out(vty, "\n");
-				rmap_index_list = (struct list *)rn->info;
-				if (!rmap_index_list
-				    || !listcount(rmap_index_list))
-					vty_out(vty, "%*s%s\n", len, "", "-");
-				else
-					for (ALL_LIST_ELEMENTS(rmap_index_list,
-							       ln, nln,
-							       index)) {
-						vty_out(vty, "%*s%s seq %d\n",
-							len, "",
-							index->map->name,
-							index->pref);
-					}
-				vty_out(vty, "\n");
-			}
-		}
-	}
-
-	vty_out(vty, "\n");
+	if (!rmap)
+		return CMD_SUCCESS;
+	vty_out(vty, "IPv4 prefix: sequences that name it\n");
+	rmap_index_iterate(rmap, AFI_IP, show_index_prefix, vty);
+	vty_out(vty, "IPv6 prefix: sequences that name it\n");
+	rmap_index_iterate(rmap, AFI_IP6, show_index_prefix, vty);
 	return CMD_SUCCESS;
 }
 

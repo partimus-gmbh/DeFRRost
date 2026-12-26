@@ -113,6 +113,7 @@ lib_libfrr_la_SOURCES = \
 	lib/routemap.c \
 	lib/routemap_clauses.c \
 	lib/routemap_northbound.c \
+	lib/routemap_walk.c \
 	lib/sbuf.c \
 	lib/seqlock.c \
 	lib/sha256.c \
@@ -316,6 +317,7 @@ nobase_pkginclude_HEADERS += \
 	lib/ringbuf.h \
 	lib/routemap.h \
 	lib/routemap_clauses.h \
+	lib/routemap_walk.h \
 	lib/route_opaque.h \
 	lib/sbuf.h \
 	lib/seqlock.h \

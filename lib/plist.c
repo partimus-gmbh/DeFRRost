@@ -261,8 +261,7 @@ void prefix_list_delete(struct prefix_list *plist)
 
 	/* If prefix-list contain prefix_list_entry free all of it. */
 	for (pentry = plist->head; pentry; pentry = next) {
-		route_map_notify_pentry_dependencies(plist->name, pentry,
-						     RMAP_EVENT_PLIST_DELETED);
+		route_map_prefix_list_changed(plist->name);
 		next = pentry->next;
 		prefix_list_trie_del(plist, pentry);
 		prefix_list_entry_free(pentry);
@@ -546,8 +545,7 @@ void prefix_list_entry_delete(struct prefix_list *plist,
 		plist->tail = pentry->prev;
 
 	if (!duplicate)
-		route_map_notify_pentry_dependencies(plist->name, pentry,
-						     RMAP_EVENT_PLIST_DELETED);
+		route_map_prefix_list_changed(plist->name);
 
 	prefix_list_entry_free(pentry);
 
@@ -661,8 +659,7 @@ static void prefix_list_entry_add(struct prefix_list *plist,
 	/* Increment count. */
 	plist->count++;
 
-	route_map_notify_pentry_dependencies(plist->name, pentry,
-					     RMAP_EVENT_PLIST_ADDED);
+	route_map_prefix_list_changed(plist->name);
 
 	/* Run hook function. */
 	plist_hook_add(plist);
@@ -702,8 +699,7 @@ void prefix_list_entry_update_start(struct prefix_list_entry *ple)
 		pl->tail = ple->prev;
 
 	if (!duplicate)
-		route_map_notify_pentry_dependencies(pl->name, ple,
-						     RMAP_EVENT_PLIST_DELETED);
+		route_map_prefix_list_changed(pl->name);
 	pl->count--;
 
 	route_map_notify_dependencies(pl->name, RMAP_EVENT_PLIST_DELETED);
@@ -774,8 +770,7 @@ void prefix_list_entry_update_finish(struct prefix_list_entry *ple)
 	prefix_list_trie_add(pl, ple);
 	pl->count++;
 
-	route_map_notify_pentry_dependencies(pl->name, ple,
-					     RMAP_EVENT_PLIST_ADDED);
+	route_map_prefix_list_changed(pl->name);
 
 	/* Run hook function. */
 	plist_hook_add(pl);
