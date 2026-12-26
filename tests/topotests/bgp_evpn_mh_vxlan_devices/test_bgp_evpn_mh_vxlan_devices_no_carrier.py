@@ -26,7 +26,11 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest  # noqa: E402
-from lib.evpn import evpn_zebra_es  # noqa: E402
+from lib.evpn import (  # noqa: E402
+    evpn_kernel_nexthop_group,
+    evpn_kernel_vxlan_fdb_entry,
+    evpn_zebra_es,
+)
 from lib.mgmt_edit import config_loads_ok  # noqa: E402
 from lib.topogen import get_topogen  # noqa: E402
 from lib.topolog import logger  # noqa: E402
@@ -37,7 +41,9 @@ from mh_devices_common import (  # noqa: E402
     ESI,
     HM_MEMBER,
     LEAVES,
+    bum_filter,
     converged,
+    device,
     running,
     start,
     stop,
@@ -47,12 +53,15 @@ from mh_port_down_common import (  # noqa: E402
     AT_ONCE_S,
     DOWN,
     HELD,
+    JUDGED_S,
     OPEN,
+    REASON,
     in_form,
     is_now,
     member,
+    reasons,
 )
-from mh_df_common import BROADCAST, copies, send_frames  # noqa: E402
+from mh_df_common import BROADCAST, copies, mac_of, send_frames  # noqa: E402
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
@@ -131,6 +140,33 @@ def _changes(leaf, seen=0):
     return STATE.findall(log)[seen:]
 
 
+def _routes(leaf):
+    "What leaf3 has of the segment from leaf: EAD per ES, EAD per EVI and ES routes."
+    leaf3 = running().gears["leaf3"]
+    shown = json.loads(leaf3.vtysh_cmd("show bgp l2vpn evpn route json"))
+    found = set()
+    for routes in shown.values():
+        for prefix, entry in routes.items() if isinstance(routes, dict) else ():
+            hop = '"ip": "%s"' % vtep(leaf.name)
+            if ESI not in prefix or hop not in json.dumps(entry):
+                continue
+            if prefix.startswith("[4]:"):
+                found.add("ES")
+            elif prefix.startswith("[1]:[4294967295]:"):
+                found.add("EAD per ES")
+            elif prefix.startswith("[1]:"):
+                found.add("EAD per EVI")
+    return found
+
+
+def _way(address):
+    "The leaves that leaf3's kernel sends a frame for this address of the segment to."
+    leaf3 = running().gears["leaf3"]
+    row = evpn_kernel_vxlan_fdb_entry(leaf3, address, 100, device(100)) or {}
+    group = evpn_kernel_nexthop_group(leaf3, row["nhid"]) if row.get("nhid") else None
+    return sorted(group["member_vteps"].values()) if group else row.get("dst")
+
+
 def test_the_start():
     tgen = running()
     for name in LEAVES:
@@ -184,6 +220,52 @@ def test_zebra_holds_the_member(leaf):
     is_now(leaf, OPEN)
     topotest.expect_within(lambda: _segment(leaf), (True, BOTH), 10, "it is back")
     topotest.expect_within(_to_host, BY_LEAF1, 60, "broadcast from leaf3")
+
+
+@pytest.mark.parametrize(
+    "leaf",
+    [("active-backup", 0), ("active-backup", 100), ("802.3ad", 100)],
+    ids=["no-monitoring", "active-backup", "lacp"],
+    indirect=True,
+)
+def test_beside_a_device_for_one_vni(leaf):
+    """Whatever its bond, the segment is down there, zebra says why, and leaf3 loses
+    its EAD per ES and ES routes. The EAD per EVI route stays, as for each segment
+    that is down: without the one per ES nobody may use it (RFC 7432, 8.4), and
+    leaf3 sends what is for a host of the segment to leaf2 alone. All are back when
+    the bridge has the external device again."""
+    all_three = {"EAD per ES", "EAD per EVI", "ES"}
+    tgen = running()
+    port = "%s.100" % HM_MEMBER["leaf2"]
+    host = mac_of(tgen.gears["hm"], port)
+    far = ("h3", "h3-eth0")
+
+    def _state():
+        return _segment(leaf)[0], bum_filter(leaf), reasons(leaf), _routes(leaf)
+
+    topotest.expect_within(lambda: _routes(leaf), all_three, 30, "its routes")
+    send_frames(tgen, "hm", port, BROADCAST, [far], [far])
+    topotest.expect_within(lambda: _way(host), BOTH, 30, "leaf3's way to the host")
+    in_form(leaf, "per-vni")
+    why = ("not enforced", "per-VNI device %s unsupported" % device(100))
+    topotest.expect_within(
+        _state,
+        (False, why, [REASON], {"EAD per EVI"}),
+        JUDGED_S,
+        "beside a per-VNI device",
+    )
+    topotest.expect_within(lambda: _way(host), BOTH[1:], 10, "leaf3's way to the host")
+    points = [("hm", "%s.100" % HM_MEMBER[name]) for name in ES_LEAVES]
+    got = send_frames(tgen, *far, host, points, points[1:])
+    assert [max(copies(got, [point])) for point in points] == BY_LEAF2
+    in_form(leaf, "external")
+    topotest.expect_within(
+        lambda: (_segment(leaf)[0], reasons(leaf), _routes(leaf)),
+        (True, [], all_three),
+        60,
+        "beside the external device",
+    )
+    topotest.expect_within(lambda: _way(host), BOTH, 30, "leaf3's way to the host")
 
 
 @pytest.fixture
