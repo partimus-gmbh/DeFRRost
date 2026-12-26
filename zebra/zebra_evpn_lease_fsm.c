@@ -227,6 +227,13 @@ void zevpn_closing_end(struct zevpn_closing *closing)
 		port->closed = false;
 }
 
+bool zevpn_closing_shuts(const struct zevpn_closing *closing, const char *name)
+{
+	const struct zevpn_closing_port *port = closing_find(closing, name);
+
+	return port && closing->ends && !port->wanted;
+}
+
 bool zevpn_closing_over(const struct zevpn_closing *closing)
 {
 	const struct zevpn_closing_port *port;

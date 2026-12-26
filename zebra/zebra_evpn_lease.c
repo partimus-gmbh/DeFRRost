@@ -244,6 +244,21 @@ bool zebra_evpn_lease_opens(const struct zebra_evpn_es *es)
 
 /* ---- the end ---- */
 
+void zebra_evpn_lease_left(void (*shuts)(const struct interface *ifp))
+{
+	const struct zevpn_closing_port *port;
+
+	if (zrouter.mgmt_config_ready)
+		return;
+	darr_foreach_p (zl.closing.ports, port) {
+		const struct interface *ifp = if_lookup_by_name_all_vrf(port->name);
+
+		if (ifp && ifp->ifindex != IFINDEX_INTERNAL &&
+		    zevpn_closing_shuts(&zl.closing, port->name))
+			shuts(ifp);
+	}
+}
+
 static void lease_over(struct event *event)
 {
 	zl.then();
@@ -289,15 +304,14 @@ bool zebra_evpn_lease_end(void (*then)(void))
 
 	zevpn_closing_end(&zl.closing);
 	lease_step(&event);
-	/* the file goes if it names none, and stays for the script if nothing closes a port */
-	if (!darr_len(zl.closing.ports)) {
-		closing_sync();
-		return false;
-	}
-	if (!zebra_evpn_mh_dp_look())
+	/* the file goes if it names none, and stays for the script if it cannot be read */
+	closing_sync();
+	if (!darr_len(zl.closing.ports))
 		return false;
 	zl.then = then;
 	zebra_evpn_es_lease_moved(false);
+	/* a loop that has not begun does so once the kernel is read, and looks then */
+	zebra_evpn_mh_dp_look();
 	event_add_timer(zrouter.master, lease_waits, NULL, 1, &zl.t_waits);
 	return true;
 }

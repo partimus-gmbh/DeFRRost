@@ -148,6 +148,7 @@ struct file_result {
 	unsigned int again;
 	unsigned int needless;
 	unsigned int touched;
+	unsigned int shuts;
 };
 
 /* What of the disk works */
@@ -305,6 +306,10 @@ static void world_check(struct world *w, unsigned int ev, enum world_disk disk,
 	for (unsigned int i = 0; i < 2; i++)
 		r->over += zevpn_closing_over(&w->closing) && w->open[i] &&
 			   !(w->closing.unread && w->names[i]);
+	/* the end alone shuts a port for the file, and none that the configuration has */
+	for (unsigned int i = 0; i < 2; i++)
+		r->shuts += zevpn_closing_shuts(&w->closing, names[i]) &&
+			    (!w->closing.ends || w->conf[i]);
 	/* what is read behind a pass is seen by the next one */
 	r->stays += ev == EV_PASS && works && !unread && !segments && !open && w->file;
 	for (unsigned int i = 0; i < 2; i++)
@@ -316,7 +321,10 @@ static void world_check(struct world *w, unsigned int ev, enum world_disk disk,
 		r->again += zevpn_closing_next(&w->closing) != ZEVPN_CLOSING_NOTHING;
 }
 
-/* zebra ends in any state: once the ports are seen closed it is over, also without a disk. */
+/*
+ * zebra ends in any state, also without a disk: the loop closes the ports of the segments and
+ * those that zebra shuts for the file. Once they are seen closed it is over.
+ */
 static bool world_ends(uint32_t code)
 {
 	struct world w;
@@ -324,7 +332,9 @@ static bool world_ends(uint32_t code)
 
 	world_of(&w, code);
 	zevpn_closing_end(&w.closing);
-	w.open[0] = w.open[1] = false;
+	for (unsigned int i = 0; i < 2; i++)
+		if (w.conf[i] || zevpn_closing_shuts(&w.closing, names[i]))
+			w.open[i] = false;
 	world_event(&w, EV_PASS);
 	over = zevpn_closing_over(&w.closing);
 	zevpn_closing_fini(&w.closing);
@@ -395,6 +405,7 @@ static void file_cases(void)
 	      !r.stays);
 	check("without a single-active segment nothing is written", !r.needless);
 	check("one write is enough", !r.again);
+	check("a port that the file alone names is shut when zebra ends, not before", !r.shuts);
 	check("a file that cannot be read stays as it is, and no VLAN opens", !r.touched);
 }
 

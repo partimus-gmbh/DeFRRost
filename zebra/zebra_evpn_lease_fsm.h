@@ -146,6 +146,11 @@ extern void zevpn_closing_done(struct zevpn_closing *closing, enum zevpn_closing
 
 /* A VLAN may open at the port, for the sake of the file. */
 extern bool zevpn_closing_covers(const struct zevpn_closing *closing, const char *name);
+/*
+ * zebra ends, and nobody but the file knows of the port yet: it has no segment. zebra shuts
+ * it as the one of a segment, for as long as the configuration is not here to say more.
+ */
+extern bool zevpn_closing_shuts(const struct zevpn_closing *closing, const char *name);
 /* zebra ends and has closed all of them, but for those of a file that it cannot read. */
 extern bool zevpn_closing_over(const struct zevpn_closing *closing);
 

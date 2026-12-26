@@ -184,6 +184,23 @@ static void dp_fact_es(const struct zebra_evpn_es *es)
 			fact->peer_routed = true;
 }
 
+/* The port that an earlier zebra left, once this one ends without a configuration */
+static void dp_fact_left(const struct interface *ifp)
+{
+	const struct zevpn_dev_record *rec = zevpn_dev_record_of(ifp->ifindex);
+	const struct zebra_if *zif = ifp->info;
+	struct zevpn_dp_es *fact;
+
+	if (zif->es_info.es)
+		return;
+	fact = darr_appendz(dp.facts.ess);
+	fact->port = ifp->ifindex;
+	fact->port_known = rec && !strcmp(rec->name, ifp->name);
+	fact->closed = true;
+	/* none of its VLANs opens, so nobody asks the kernel which ones it has */
+	fact->vlans.port_seen = true;
+}
+
 static const struct zevpn_dp_facts *dp_facts(void)
 {
 	struct dp_facts *f = &dp.facts;
@@ -198,6 +215,7 @@ static const struct zevpn_dp_facts *dp_facts(void)
 		for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
 			if (es->zif)
 				dp_fact_es(es);
+		zebra_evpn_lease_left(dp_fact_left);
 		if (darr_len(f->ess))
 			qsort(f->ess, darr_len(f->ess), sizeof(*f->ess), dp_es_by_port);
 	}
@@ -792,10 +810,10 @@ void zebra_evpn_mh_dp_start_bell(void)
 		dp_ring_soon();
 }
 
-bool zebra_evpn_mh_dp_look(void)
+void zebra_evpn_mh_dp_look(void)
 {
+	dp.facts.stale = true;
 	dp_bell();
-	return dp.started;
 }
 
 void zebra_evpn_mh_dp_echoed(void)

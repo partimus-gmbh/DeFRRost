@@ -17,6 +17,7 @@
 extern "C" {
 #endif
 
+struct interface;
 struct zebra_evpn_es;
 struct zevpn_dp_view;
 
@@ -41,6 +42,12 @@ extern void zebra_evpn_lease_look(void);
 
 /* The loop has ended a pass. */
 extern void zebra_evpn_lease_pass(const struct zevpn_dp_view *view, int64_t now);
+
+/*
+ * The ports that only the file of an earlier zebra names, while zebra ends and has no
+ * configuration. The loop shuts them as those of a segment.
+ */
+extern void zebra_evpn_lease_left(void (*shuts)(const struct interface *ifp));
 
 /*
  * zebra ends: nothing opens any more. True: a port may still be open, and then() is

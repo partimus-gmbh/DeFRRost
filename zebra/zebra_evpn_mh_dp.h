@@ -59,8 +59,8 @@ extern void zebra_evpn_mh_dp_es_changed(struct zebra_evpn_es *es);
  */
 extern void zebra_evpn_mh_dp_start_bell(void);
 
-/* The loop looks at the kernel again. False: it does not run. */
-extern bool zebra_evpn_mh_dp_look(void);
+/* The loop looks at the kernel again, or for the first time once it begins. */
+extern void zebra_evpn_mh_dp_look(void);
 
 /* bgpd has the echo of its EVPN_REPLAY_SYNC: its peers came before it. */
 extern void zebra_evpn_mh_dp_echoed(void);
