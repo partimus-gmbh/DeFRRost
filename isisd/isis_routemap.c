@@ -188,8 +188,9 @@ static void *route_set_metric_compile(const char *arg)
 	char *endp;
 	uint32_t *ret;
 
+	/* a sign means an addition or a subtraction, which isisd does not do */
 	metric = strtoul(arg, &endp, 10);
-	if (arg[0] == '\0' || *endp != '\0' || metric > MAX_WIDE_PATH_METRIC)
+	if (!isdigit((unsigned char)arg[0]) || *endp != '\0' || metric > MAX_WIDE_PATH_METRIC)
 		return NULL;
 
 	ret = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(*ret));
