@@ -967,6 +967,7 @@ static void bgp_show_nexthops_detail(struct vty *vty, struct bgp *bgp,
 	json_object *json_gates = NULL;
 	json_object *json_gate = NULL;
 
+	zapi_nht_place_show(vty, json, &bnc->answer_place);
 	if (json)
 		json_gates = json_object_new_array();
 	for (nexthop = bnc->nexthop; nexthop; nexthop = nexthop->next) {

@@ -204,6 +204,7 @@ static void bgp_nht_entry_drop(struct bgp_nexthop_cache *bnc)
 	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_DEVICE_DOWN);
 	bnc->metric = 0;
 	bnc->nexthop_num = 0;
+	bnc->answer_place = (struct zapi_nht_place){};
 	bnc_nexthop_free(bnc);
 	bnc->nexthop = NULL;
 	bgp_nht_entry_next_hops_changed(bnc);
@@ -1106,6 +1107,9 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc, struct zap
 	bnc->answer_id = answer->id;
 	bnc->answer_change = answer->change;
 	bnc->answer_source = answer->source;
+	/* the route-map can leave the route without its next hop, the check can refuse it */
+	bnc->answer_place = ev == BGP_NHT_EV_ANSWER_ROUTE ? answer->place
+							  : (struct zapi_nht_place){};
 
 	if (no_match) {
 		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
@@ -1113,6 +1117,7 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc, struct zap
 		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_LABELED_VALID);
 		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
 
+		bnc->nexthop_num = 0;
 		bnc_nexthop_free(bnc);
 		bnc->nexthop = NULL;
 
