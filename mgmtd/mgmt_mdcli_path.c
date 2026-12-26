@@ -881,7 +881,8 @@ static void complete_value(struct vty *vty, const struct lysc_node *snode, const
 
 /*
  * The first key values of the entries the candidate has at xpath, a list,
- * or its values when it is a leaf-list.
+ * or its values when it is a leaf-list. Not a value that only the schema
+ * gives: no command finds it there.
  */
 static void complete_instances(struct vty *vty, const char *xpath, const struct lysc_node *list,
 			       const char *prefix)
@@ -897,6 +898,8 @@ static void complete_instances(struct vty *vty, const char *xpath, const struct 
 		char word[XPATH_MAXLEN] = "";
 
 		key = set->dnodes[k];
+		if (CHECK_FLAG(key->flags, LYD_DEFAULT))
+			continue;
 		if (key->schema->nodetype == LYS_LIST)
 			key = lyd_child(key);
 		if (!key || (key->schema->nodetype == LYS_LEAF && !lysc_is_key(key->schema)))
