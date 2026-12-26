@@ -967,7 +967,8 @@ struct nb_cfg_change {
 	const char *value;
 	/*
 	 * NB_OP_MOVE alone: the place, and for NB_MOVE_BEFORE and
-	 * NB_MOVE_AFTER the data path of the entry it is counted from.
+	 * NB_MOVE_AFTER the data path of the entry it is counted from, relative
+	 * to the same base as xpath when it starts with '.'.
 	 */
 	enum nb_move_place place;
 	const char *anchor;

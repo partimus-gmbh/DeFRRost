@@ -1955,11 +1955,10 @@ enum nb_change_result nb_candidate_edit_config_change(struct nb_config *candidat
 	return NB_CHANGE_OK;
 }
 
-static void nb_change_xpath(const struct nb_cfg_change *change, const char *xpath_base,
-			    char *xpath, size_t len)
+/* The path of a change, of its node or of its anchor, below xpath_base when it is relative. */
+static void nb_change_xpath(const char *change_xpath, const char *xpath_base, char *xpath,
+			    size_t len)
 {
-	const char *change_xpath = change->xpath;
-
 	xpath[0] = '\0';
 	/* If change xpath is relative, prepend base xpath. */
 	/* XXX shouldn't this be change_xpath[0] != '/'? */
@@ -2167,7 +2166,7 @@ size_t nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 {
 	enum nb_change_result result = NB_CHANGE_OK;
 	struct nb_edit_undo undo = {};
-	char xpath[XPATH_MAXLEN];
+	char xpath[XPATH_MAXLEN], anchor[XPATH_MAXLEN];
 	size_t applied = 0;
 
 	*error = false;
@@ -2176,7 +2175,7 @@ size_t nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 		xpath_base = "";
 
 	for (size_t i = 0; i < num_cfg_changes; i++) {
-		nb_change_xpath(&cfg_changes[i], xpath_base, xpath, sizeof(xpath));
+		nb_change_xpath(cfg_changes[i].xpath, xpath_base, xpath, sizeof(xpath));
 		nb_edit_undo_add(&undo, xpath, i == 0);
 	}
 	if (nb_edit_undo_save(&undo, candidate_config)) {
@@ -2190,13 +2189,15 @@ size_t nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 	for (size_t i = 0; i < num_cfg_changes; i++) {
 		struct nb_cfg_change *change = &cfg_changes[i];
 
-		nb_change_xpath(change, xpath_base, xpath, sizeof(xpath));
+		nb_change_xpath(change->xpath, xpath_base, xpath, sizeof(xpath));
+		if (change->operation == NB_OP_MOVE && change->anchor)
+			nb_change_xpath(change->anchor, xpath_base, anchor, sizeof(anchor));
 		if (change->operation != NB_OP_MOVE)
 			result = nb_candidate_edit_config_change(candidate_config,
 								 change->operation, xpath,
 								 change->value, in_backend);
 		else if (nb_candidate_move(candidate_config, xpath, change->place,
-					   change->anchor) == NB_OK)
+					   change->anchor ? anchor : NULL) == NB_OK)
 			result = NB_CHANGE_OK;
 		else
 			result = NB_CHANGE_ERR_CONT;
