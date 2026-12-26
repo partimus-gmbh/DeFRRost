@@ -139,6 +139,11 @@ tests_zebra_test_zebra_route_choice_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
 tests_zebra_test_zebra_route_choice_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=zevpn_inventory_applied \
+	-Wl,--wrap=zebra_evpn_on \
+	-Wl,--wrap=zevpn_dev_live_incarnation \
+	-Wl,--wrap=zevpn_dev_record_of \
+	-Wl,--wrap=zneigh_kick_on \
 	-Wl,--wrap=zebra_dplane_init \
 	-Wl,--wrap=zebra_route_map_check \
 	-Wl,--wrap=nexthop_active_update \

@@ -2186,6 +2186,31 @@ static void told_groups(const char *device)
 		     "0 1 kept");
 }
 
+static void check_holds(const char *device, const char *name, vni_t vni, const char *want);
+
+/*
+ * A segment loses a leaf, its group and the route on that stay. What bgpd says of the
+ * segment holds the leaf alone, the route holds none of the group's.
+ */
+static void left_groups(const char *device)
+{
+	const char *const *nh = leaf_forms[0].nh;
+
+	declare_red();
+	(void)vxlan_new("vx-leaves", is_svd(device), RED_L3VNI, RED_VLAN);
+	svi_up(red_svi, true);
+	zebra_router_set_supports_nhgs(true);
+	segment_hold(nh[0], true);
+	segment_hold(nh[1], true);
+	leaves_group_add(1, red_svi, nh, 0x3);
+	host_route_add(1);
+	check_holds(device, "a leaf that leaves, both are there", RED_L3VNI, "2 next hops");
+	leaves_group_add(1, red_svi, nh, 0x2);
+	segment_hold(nh[0], false);
+	queue_settle();
+	check_holds(device, "a leaf that leaves, it is gone", RED_L3VNI, "1 next hops");
+}
+
 /* Whether the host route of RED on group n is selected, for the kernel */
 static void check_host_fib(const char *device, const char *name, unsigned int n, const char *want)
 {
@@ -4036,6 +4061,8 @@ int main(int argc, char **argv)
 	in_child(SVD, kept_groups, " of a leaf");
 	in_child(OWN_DEVICE, ending_groups, " of a group that ends");
 	in_child("told", told_groups, " of a group that is told");
+	in_child(OWN_DEVICE, left_groups, " of a leaf that leaves");
+	in_child(SVD, left_groups, " of a leaf that leaves");
 	in_child(OWN_DEVICE, used_groups, " of a group in use");
 	in_child(SVD, used_groups, " of a group in use");
 	in_child(OWN_DEVICE, exchange_costs, " of what an exchange costs");

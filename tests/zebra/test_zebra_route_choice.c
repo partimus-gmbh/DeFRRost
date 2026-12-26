@@ -57,6 +57,9 @@
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_pw.h"
 #include "zebra/zebra_rnh.h"
+#include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_consumer_wire.h"
+#include "zebra/zebra_vxlan_private.h"
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_zebra_route_choice.h"
@@ -85,6 +88,22 @@ typedef uint8_t devices_t;
 #define BOTH		   (DEVICE_BIT(A) | DEVICE_BIT(B))
 
 static struct interface *devices[DEVICES];
+
+/*
+ * The tenant RED takes routes without an L3VNI: they go to one of two VTEPs over the
+ * one of two single VXLAN devices that is its own now. The bits of such a way stand
+ * behind those of the devices.
+ */
+enum single { SINGLE_X, SINGLE_Y, SINGLES };
+enum vtep { VTEP_1, VTEP_2, VTEPS };
+#define WAYS		       (DEVICES + SINGLES * VTEPS)
+#define SINGLE_IFINDEX(single) (20 + (int)(single))
+#define WAY_BIT(single, vtep)  DEVICE_BIT(DEVICES + (single) * VTEPS + (vtep))
+#define WAYS_OF(single)	       (WAY_BIT(single, VTEP_1) | WAY_BIT(single, VTEP_2))
+#define WAYS_TO(vtep)	       (WAY_BIT(SINGLE_X, vtep) | WAY_BIT(SINGLE_Y, vtep))
+static const char *const vteps[VTEPS] = { "198.18.0.1", "198.18.0.2" };
+static const char *const single_names[SINGLES] = { "x", "y" };
+static const char *const single_sources[SINGLES] = { "198.18.1.1", "198.18.1.2" };
 
 /* the address of zebra on each device, the gateways are one above */
 static const char *const addresses[2][DEVICES] = {
@@ -137,13 +156,17 @@ struct request {
 struct object {
 	uint32_t id;
 	devices_t by;
-	uint32_t member[DEVICES]; /* of a group: the objects by each device */
+	uint32_t member[WAYS]; /* of a group: the objects by each device or way */
 };
 
 static struct {
 	bool objects;	    /* routes go by objects */
 	bool refuses_route; /* that of the subject */
 	bool refuses_group; /* the daemon's */
+	bool refuses_all;
+	devices_t neighbors; /* the ways whose VTEP has its row on the device */
+	/* that row's delete was sent, the kernel gets it behind this request */
+	const struct request *row_behind[WAYS];
 	struct object object[OBJECTS];
 	size_t count;
 	struct {
@@ -233,6 +256,18 @@ static struct object *object_find(uint32_t id)
 	return NULL;
 }
 
+/* The bit of what a next hop goes over */
+static devices_t hop_bit(const struct nexthop *nexthop)
+{
+	struct ipaddr vtep;
+
+	if (nexthop->ifindex < SINGLE_IFINDEX(0))
+		return DEVICE_BIT(nexthop->ifindex - IFINDEX(0));
+	assert(str2ipaddr(vteps[VTEP_1], &vtep) == 0);
+	return WAY_BIT(nexthop->ifindex - SINGLE_IFINDEX(0),
+		       nexthop->gate.ipv4.s_addr == vtep.ipaddr_v4.s_addr ? VTEP_1 : VTEP_2);
+}
+
 /* The devices that an object goes by, 0: there is none */
 static devices_t object_by(uint32_t id)
 {
@@ -255,7 +290,7 @@ static void objects_clean(void)
 static void object_set(uint32_t id, devices_t by, const struct nh_grp *grp, uint16_t members)
 {
 	struct object *object = object_find(id);
-	enum device device;
+	unsigned int device;
 
 	if (!object) {
 		assert(kernel.count < OBJECTS);
@@ -263,7 +298,7 @@ static void object_set(uint32_t id, devices_t by, const struct nh_grp *grp, uint
 	}
 	*object = (struct object){ .id = id, .by = by };
 	for (uint16_t i = 0; i < members; i++)
-		for (device = 0; device < DEVICES; device++)
+		for (device = 0; device < WAYS; device++)
 			if (CHECK_FLAG(object_by(grp[i].id), DEVICE_BIT(device)))
 				object->member[device] = grp[i].id;
 	objects_clean();
@@ -277,7 +312,7 @@ static devices_t active_devices(const struct nexthop_group *nhg)
 
 	for (ALL_NEXTHOPS_PTR(nhg, nexthop))
 		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE))
-			SET_FLAG(by, DEVICE_BIT(nexthop->ifindex - IFINDEX(0)));
+			SET_FLAG(by, hop_bit(nexthop));
 	return by;
 }
 
@@ -301,14 +336,14 @@ static struct fact kernel_fact(void)
 /* The groups that it is in go on without it, and end with their last member */
 static void object_deleted(uint32_t id)
 {
-	enum device device;
+	unsigned int device;
 
 	for (size_t i = 0; i < kernel.count; i++) {
 		struct object *object = &kernel.object[i];
 
 		if (object->id == id)
 			object->by = 0;
-		for (device = 0; device < DEVICES; device++)
+		for (device = 0; device < WAYS; device++)
 			if (object->member[device] == id)
 				UNSET_FLAG(object->by, DEVICE_BIT(device));
 	}
@@ -316,21 +351,32 @@ static void object_deleted(uint32_t id)
 	kernel.route.there = kernel_goes_by();
 }
 
-static void kernel_loses(enum device device)
+static void kernel_loses_ways(devices_t by)
 {
 	size_t i;
 
 	for (i = 0; kernel.objects && i < kernel.count; i++)
-		UNSET_FLAG(kernel.object[i].by, DEVICE_BIT(device));
+		UNSET_FLAG(kernel.object[i].by, by);
 	objects_clean();
-	SET_FLAG(kernel.route.dead, DEVICE_BIT(device));
+	SET_FLAG(kernel.route.dead, by);
+	UNSET_FLAG(kernel.neighbors, by);
 	kernel.route.there = kernel_goes_by();
 }
+
+static void kernel_loses(enum device device)
+{
+	kernel_loses_ways(DEVICE_BIT(device));
+}
+
+static struct interface *singles[SINGLES];
 
 static devices_t up_of(devices_t by)
 {
 	enum device device;
 
+	for (unsigned int i = 0; i < SINGLES; i++)
+		if (!singles[i] || !if_is_operative(singles[i]))
+			UNSET_FLAG(by, WAYS_OF(i));
 	for (device = 0; device < DEVICES; device++)
 		if (!devices[device] || !if_is_operative(devices[device]))
 			UNSET_FLAG(by, DEVICE_BIT(device));
@@ -345,10 +391,10 @@ static bool takes_object(const struct zebra_dplane_ctx *ctx)
 
 	if (!kernel.objects || dplane_ctx_is_skip_kernel(ctx))
 		return true;
-	if (kernel.refuses_group && dplane_ctx_get_nhe_id(ctx) == group_id)
+	if (kernel.refuses_all || (kernel.refuses_group && dplane_ctx_get_nhe_id(ctx) == group_id))
 		return false;
 	if (!count)
-		by = up_of(DEVICE_BIT(dplane_ctx_get_nhe_ng(ctx)->nexthop->ifindex - IFINDEX(0)));
+		by = up_of(hop_bit(dplane_ctx_get_nhe_ng(ctx)->nexthop));
 	for (i = 0; i < count; i++) {
 		if (!object_by(grp[i].id))
 			return false;
@@ -370,7 +416,7 @@ static bool takes_route(const struct zebra_dplane_ctx *ctx)
 		kernel.route.there = false;
 		return true;
 	}
-	if (kernel.refuses_route)
+	if (kernel.refuses_all || kernel.refuses_route)
 		return false;
 	/* what it refuses changes nothing of what it has */
 	by = active_devices(dplane_ctx_get_ng(ctx));
@@ -409,6 +455,12 @@ static void kernel_takes_one(struct request *request)
 	}
 	dplane_ctx_set_status(ctx,
 			      good ? ZEBRA_DPLANE_REQUEST_SUCCESS : ZEBRA_DPLANE_REQUEST_FAILURE);
+	for (unsigned int way = 0; way < WAYS; way++) {
+		if (kernel.row_behind[way] != request)
+			continue;
+		kernel.row_behind[way] = NULL;
+		UNSET_FLAG(kernel.neighbors, DEVICE_BIT(way));
+	}
 	request->then = kernel_fact();
 }
 
@@ -949,6 +1001,13 @@ static void kernel_says(enum dplane_op_e op, const char *name, ifindex_t ifindex
 	dplane_ctx_set_ifp_hw_addr(ctx, ETH_ALEN, mac);
 	dplane_ctx_set_ifp_flags(ctx, flags);
 	dplane_ctx_set_ifp_zif_type(ctx, type);
+	if (type == ZEBRA_IF_VXLAN) {
+		struct zebra_l2info_vxlan single = {
+			.vni_info.iftype = ZEBRA_VXLAN_IF_SVD,
+		};
+
+		dplane_ctx_set_ifp_vxlan_info(ctx, &single);
+	}
 	dplane_ctx_set_ifp_zif_slave_type(ctx, vrf_id != VRF_DEFAULT && type != ZEBRA_IF_VRF
 						       ? ZEBRA_IF_SLAVE_VRF
 						       : ZEBRA_IF_SLAVE_NONE);
@@ -2937,6 +2996,394 @@ static void every_case(const char *mode)
 	says(mode, "a daemon's group from before zebra started", group_from_before_zebra());
 }
 
+/* The tenant without an L3VNI */
+
+static struct {
+	/* the device that its entry names, and whether there is such an entry */
+	enum single on;
+	bool declared;
+	/* the VTEPs of the daemon's route */
+	devices_t to;
+} tenant;
+
+const struct zevpn_inst_entry *__wrap_zevpn_inventory_applied(bool *transport)
+{
+	static struct zevpn_inst_entry *inventory;
+
+	if (!tenant.declared)
+		return __real_zevpn_inventory_applied(transport);
+	if (!inventory)
+		darr_append(inventory);
+	inventory[0] = (struct zevpn_inst_entry){ .key.kind = ZEVPN_INST_CONSUMER,
+						  .linux_vrf = "red",
+						  .endpoint.udp_port = 4789 };
+	assert(str2ipaddr(single_sources[tenant.on], &inventory[0].endpoint.source) == 0);
+	*transport = true;
+	return inventory;
+}
+
+bool __wrap_zebra_evpn_on(void)
+{
+	return tenant.declared || __real_zebra_evpn_on();
+}
+
+static bool is_single(ifindex_t ifindex)
+{
+	return ifindex >= SINGLE_IFINDEX(0) && ifindex < SINGLE_IFINDEX(SINGLES);
+}
+
+int64_t __wrap_zevpn_dev_live_incarnation(ifindex_t ifindex)
+{
+	return is_single(ifindex) ? ifindex : __real_zevpn_dev_live_incarnation(ifindex);
+}
+
+const struct zevpn_dev_record *__wrap_zevpn_dev_record_of(ifindex_t ifindex)
+{
+	static struct zevpn_dev_record record;
+
+	if (!is_single(ifindex))
+		return __real_zevpn_dev_record_of(ifindex);
+	record = (struct zevpn_dev_record){ .ifindex = ifindex,
+					    .incarnation = ifindex,
+					    .facts.source_fact = ZEVPN_FACT_VALUE,
+					    .facts.udp_port_fact = ZEVPN_FACT_VALUE,
+					    .facts.udp_port = 4789 };
+	assert(str2ipaddr(single_sources[ifindex - SINGLE_IFINDEX(0)], &record.facts.source) == 0);
+	return &record;
+}
+
+/*
+ * What zebra wants of the row there now. A delete is behind the requests that zebra
+ * sent before, as the dataplane has one queue. An add counts at once: a packet that
+ * comes earlier waits for it.
+ */
+static void row_wanted(unsigned int way, bool there)
+{
+	const struct request *last = kernel.first == kernel.end ? NULL
+								: &kernel.request[kernel.end - 1];
+
+	kernel.row_behind[way] = NULL;
+	if (there)
+		SET_FLAG(kernel.neighbors, DEVICE_BIT(way));
+	else if (last && !last->taken && CHECK_FLAG(kernel.neighbors, DEVICE_BIT(way)))
+		kernel.row_behind[way] = last;
+	else
+		UNSET_FLAG(kernel.neighbors, DEVICE_BIT(way));
+}
+
+void __wrap_zneigh_kick_on(const struct interface *svi, const struct ipaddr *ip)
+{
+	struct ipaddr vtep;
+
+	for (unsigned int i = 0; svi && is_single(svi->ifindex) && i < VTEPS; i++) {
+		assert(str2ipaddr(vteps[i], &vtep) == 0);
+		if (ipaddr_is_same(&vtep, ip))
+			row_wanted(DEVICES + (svi->ifindex - SINGLE_IFINDEX(0)) * VTEPS + i,
+				   if_is_operative(svi) && zebra_vxlan_svd_nh_mac(svi, ip));
+	}
+}
+
+/*
+ * What becomes of the neighbors of the tenant's next hops, in every order: the route
+ * gets other VTEPs, the tenant another device, a device goes or comes, the kernel
+ * takes or refuses the next request, zebra hears an answer, the route goes.
+ */
+enum tenant_event {
+	VIA_1,
+	VIA_2,
+	VIA_BOTH,
+	OTHER_DEVICE,
+	X_FLAPS,
+	Y_FLAPS,
+	TAKES_ONE,
+	REFUSES_ONE,
+	HEARS_ONE,
+	ROUTE_GOES,
+	TENANT_EVENTS,
+};
+
+static const char *const tenant_names[TENANT_EVENTS] = {
+	"1", "2", "12", "device", "flapX", "flapY", "takes", "refuses", "hears", "goes",
+};
+
+enum tenant_promise {
+	FORWARDS_WITH_A_NEIGHBOR,
+	NO_NEIGHBOR_FOR_NOBODY,
+	TENANT_PROMISES,
+};
+
+static const char *const tenant_promises[TENANT_PROMISES] = {
+	"what a route forwards by has its neighbor, at every moment",
+	"a neighbor that nobody needs goes",
+};
+
+static struct {
+	enum tenant_event row[ORDER_LONGEST];
+	unsigned int length;
+	unsigned int broken[TENANT_PROMISES];
+	unsigned long orders, events;
+} walk;
+
+static void tenant_breaks(enum tenant_promise promise)
+{
+	if (walk.broken[promise]++ >= 6)
+		return;
+	printf("  %s: the kernel goes by %x, the neighbors are %x, the tenant on %u, after",
+	       tenant_promises[promise], kernel_goes_by(), kernel.neighbors, tenant.on);
+	for (unsigned int i = walk.length > 24 ? walk.length - 24 : 0; i < walk.length; i++)
+		printf(" %s", tenant_names[walk.row[i]]);
+	printf("\n");
+}
+
+/* The last word on the route is its delete, and the kernel does not have that yet */
+static bool delete_waits(void)
+{
+	bool waits = false;
+
+	for (size_t i = kernel.first; i < kernel.end; i++) {
+		const enum dplane_op_e op = dplane_ctx_get_op(kernel.request[i].ctx);
+
+		if (op != DPLANE_OP_NH_INSTALL && op != DPLANE_OP_NH_DELETE)
+			waits = op == DPLANE_OP_ROUTE_DELETE && !kernel.request[i].taken;
+	}
+	return waits;
+}
+
+static void tenant_looks(bool at_rest)
+{
+	devices_t by = kernel_goes_by();
+	/*
+	 * The kernel took a request that zebra has not heard of yet, and zebra asked for
+	 * something else since: that is on its way behind it. Or the route is to go, and
+	 * its delete is on its way: one that comes back since is to stay.
+	 */
+	const bool unknown = (kernel.first != kernel.end && kernel.request[kernel.first].taken) ||
+			     delete_waits();
+
+	if (!unknown && (by & ~kernel.neighbors))
+		tenant_breaks(FORWARDS_WITH_A_NEIGHBOR);
+	if (at_rest && (kernel.neighbors & ~(by | (tenant.to & WAYS_OF(tenant.on)))))
+		tenant_breaks(NO_NEIGHBOR_FOR_NOBODY);
+}
+
+static void tenant_sends(devices_t to)
+{
+	struct nexthop_group nhg = {};
+	struct nexthop *nexthop;
+	struct route_entry *re;
+	struct ipaddr vtep;
+	mpls_label_t label;
+
+	tenant.to = to;
+	for (unsigned int i = 0; i < VTEPS; i++) {
+		if (!CHECK_FLAG(to, WAYS_TO(i)))
+			continue;
+		assert(str2ipaddr(vteps[i], &vtep) == 0);
+		nexthop = nexthop_from_ipv4_ifindex(&vtep.ipaddr_v4, NULL, 0, RED);
+		SET_FLAG(nexthop->flags,
+			 NEXTHOP_FLAG_ONLINK | NEXTHOP_FLAG_EVPN | NEXTHOP_FLAG_EVPN_NAMED);
+		nexthop->named_vrf_id = RED;
+		nexthop->rmac = (struct ethaddr){ .octet = { 0x02, 0, 0, 0, 0, i + 1 } };
+		vni2label(5000 + i, &label);
+		nexthop_add_labels(nexthop, ZEBRA_LSP_EVPN, 1, &label);
+		nexthop_group_add_sorted(&nhg, nexthop);
+	}
+	re = zebra_rib_route_entry_new(RED, ZEBRA_ROUTE_BGP, 0, 0, 0, SUBJECT_TABLE, 0, 0, 20, 0);
+	rib_add_multipath(afi, SAFI_UNICAST, &subject, NULL, re, &nhg, false, false);
+	nexthops_free(nhg.nexthop);
+}
+
+static void tenant_is_looked_at(void)
+{
+	zevpn_consumers_due();
+	zevpn_look_due();
+}
+
+static void single_changes(enum single single, bool up)
+{
+	if (up) {
+		UNSET_FLAG(kernel.route.dead, WAYS_OF(single));
+		SET_FLAG(singles[single]->flags, DEVICE_UP);
+		if_up(singles[single], true);
+	} else {
+		kernel_loses_ways(WAYS_OF(single));
+		UNSET_FLAG(singles[single]->flags, DEVICE_UP);
+		if_down(singles[single]);
+	}
+	tenant_is_looked_at();
+}
+
+static bool tenant_can(enum tenant_event event)
+{
+	switch (event) {
+	case TAKES_ONE:
+	case REFUSES_ONE:
+		return kernel.first != kernel.end && !kernel.request[kernel.end - 1].taken;
+	case HEARS_ONE:
+		return kernel.first != kernel.end && kernel.request[kernel.first].taken;
+	case ROUTE_GOES:
+		return tenant.to;
+	case VIA_1:
+	case VIA_2:
+	case VIA_BOTH:
+	case OTHER_DEVICE:
+	case X_FLAPS:
+	case Y_FLAPS:
+	case TENANT_EVENTS:
+		break;
+	}
+	return true;
+}
+
+static void tenant_does(enum tenant_event event)
+{
+	size_t next = kernel.first;
+
+	switch (event) {
+	case VIA_1:
+		tenant_sends(WAYS_TO(VTEP_1));
+		break;
+	case VIA_2:
+		tenant_sends(WAYS_TO(VTEP_2));
+		break;
+	case VIA_BOTH:
+		tenant_sends(WAYS_TO(VTEP_1) | WAYS_TO(VTEP_2));
+		break;
+	case OTHER_DEVICE:
+		tenant.on = !tenant.on;
+		tenant_is_looked_at();
+		break;
+	case X_FLAPS:
+		single_changes(SINGLE_X, !if_is_operative(singles[SINGLE_X]));
+		break;
+	case Y_FLAPS:
+		single_changes(SINGLE_Y, !if_is_operative(singles[SINGLE_Y]));
+		break;
+	case TAKES_ONE:
+	case REFUSES_ONE:
+		while (kernel.request[next].taken)
+			next++;
+		kernel.refuses_all = event == REFUSES_ONE;
+		kernel_takes_one(&kernel.request[next]);
+		kernel.refuses_all = false;
+		break;
+	case HEARS_ONE:
+		zebra_hears();
+		break;
+	case ROUTE_GOES:
+		rib_delete(afi, SAFI_UNICAST, RED, ZEBRA_ROUTE_BGP, 0, 0, &subject, NULL, NULL, 0,
+			   SUBJECT_TABLE, 0, 0, false);
+		tenant.to = 0;
+		break;
+	case TENANT_EVENTS:
+		assert(!"no event");
+	}
+	/* not only when zebra has done all of it. An answer is heard with its next turn */
+	if (event != HEARS_ONE)
+		tenant_looks(false);
+}
+
+static void tenant_goes_on(enum tenant_event event)
+{
+	walk.row[walk.length++] = event;
+	walk.events++;
+	tenant_does(event);
+	settle();
+	tenant_looks(false);
+}
+
+static void tenant_starts(void)
+{
+	tenant_does(VIA_1);
+	assert(rest() && kernel_goes_by() == WAY_BIT(tenant.on, VTEP_1));
+	tenant_looks(true);
+}
+
+static void tenant_ends(void)
+{
+	assert(rest());
+	tenant_looks(true);
+	for (unsigned int i = 0; i < SINGLES; i++)
+		if (!if_is_operative(singles[i]))
+			single_changes(i, true);
+	assert(rest());
+	tenant_looks(true);
+	if (tenant.to)
+		tenant_does(ROUTE_GOES);
+	assert(rest() && !kernel_goes_by());
+	tenant_looks(true);
+	if (tenant.on != SINGLE_X)
+		tenant_does(OTHER_DEVICE);
+	assert(rest() && !entry());
+	kernel.neighbors = 0;
+	walk.length = 0;
+}
+
+static void tenant_every_order(unsigned int depth)
+{
+	unsigned long places[8] = { 1 }, n;
+	unsigned int i;
+
+	assert(depth < array_size(places));
+	for (i = 1; i <= depth; i++)
+		places[i] = places[i - 1] * TENANT_EVENTS;
+	for (n = 0; n < places[depth]; n++) {
+		tenant_starts();
+		for (i = depth; i > 0; i--) {
+			enum tenant_event event = n / places[i - 1] % TENANT_EVENTS;
+
+			if (!tenant_can(event))
+				break;
+			tenant_goes_on(event);
+		}
+		tenant_ends();
+		if (i)
+			n += places[i - 1] - 1 - n % places[i - 1];
+		else
+			walk.orders++;
+	}
+}
+
+static void tenant_random_orders(unsigned int count, uint32_t seed)
+{
+	while (count--) {
+		walk.orders++;
+		tenant_starts();
+		while (walk.length < ORDER_LONGEST) {
+			seed ^= seed << 13;
+			seed ^= seed >> 17;
+			seed ^= seed << 5;
+			if (tenant_can(seed % TENANT_EVENTS))
+				tenant_goes_on(seed % TENANT_EVENTS);
+		}
+		tenant_ends();
+	}
+}
+
+/* The device of a tenant is another one, and the kernel refuses the route over that. */
+static bool tenant_moves_and_is_refused(void)
+{
+	/* the object of the route that zebra let go of ends at once, or stays for the timer */
+	const devices_t stays = zrouter.nhg_keep ? WAY_BIT(SINGLE_X, VTEP_1) : 0;
+	bool good;
+
+	tenant_starts();
+	tenant_does(OTHER_DEVICE);
+	good = kernel_goes_by() == WAY_BIT(SINGLE_X, VTEP_1) &&
+	       CHECK_FLAG(kernel.neighbors, kernel_goes_by());
+	kernel.refuses_all = true;
+	good = rest() && good && kernel_goes_by() == stays && (kernel.neighbors & stays) == stays;
+	kernel.refuses_all = false;
+	tenant_sends(tenant.to);
+	good = rest() && good && kernel_goes_by() == WAY_BIT(SINGLE_Y, VTEP_1) &&
+	       kernel.neighbors == kernel_goes_by();
+	if (!good)
+		printf("  the kernel goes by %x, the neighbors are %x\n", kernel_goes_by(),
+		       kernel.neighbors);
+	tenant_ends();
+	return good;
+}
+
 static void start_devices(void)
 {
 	enum device device;
@@ -3023,6 +3470,67 @@ static void look_at(const struct mode *mode)
 	kernel.objects = mode->objects;
 	zebra_router_set_supports_nhgs(mode->objects);
 	zebra_nhg_enable_kernel_nexthops(mode->objects);
+}
+
+/* The route goes, and it is back before the kernel or zebra have done anything about that. */
+static bool tenant_is_back(enum tenant_event back)
+{
+	const unsigned int broken = walk.broken[FORWARDS_WITH_A_NEIGHBOR];
+
+	tenant_starts();
+	tenant_goes_on(ROUTE_GOES);
+	tenant_goes_on(back);
+	while (kernel.first != kernel.end)
+		tenant_goes_on(tenant_can(HEARS_ONE) ? HEARS_ONE : TAKES_ONE);
+	tenant_ends();
+	return walk.broken[FORWARDS_WITH_A_NEIGHBOR] == broken;
+}
+
+static void tenant_orders(void)
+{
+	static const char *const names[2][2] = {
+		{ "a tenant without an L3VNI",
+		  "a tenant without an L3VNI, next hops in the routes" },
+		{ "a tenant without an L3VNI, entries that stay",
+		  "a tenant without an L3VNI, next hops in the routes, entries that stay" },
+	};
+	const char *const *what = names[!!zrouter.nhg_keep];
+	enum tenant_promise promise;
+
+	for (unsigned int i = 0; i < SINGLES; i++) {
+		kernel_says(DPLANE_OP_INTF_INSTALL, single_names[i], SINGLE_IFINDEX(i),
+			    ZEBRA_IF_VXLAN, VRF_DEFAULT, DEVICE_UP);
+		singles[i] = if_lookup_by_index(SINGLE_IFINDEX(i), VRF_DEFAULT);
+		assert(singles[i]);
+	}
+	subject_vrf = RED;
+	tenant.declared = true;
+	for (size_t mode = 0; mode < array_size(names[0]); mode++) {
+		look_at(&modes[2 * mode]);
+		tenant_is_looked_at();
+		assert(rest());
+		if (kernel.objects)
+			says(what[mode], "the kernel refuses its route over another device",
+			     tenant_moves_and_is_refused());
+		says(what[mode],
+		     "its route goes and is back by the same VTEP before the kernel hears of it",
+		     tenant_is_back(VIA_1));
+		says(what[mode],
+		     "its route goes and is back by another VTEP before the kernel hears of it",
+		     tenant_is_back(VIA_2));
+		for (unsigned int depth = 1; depth <= 4; depth++)
+			tenant_every_order(depth);
+		tenant_random_orders(50, 362436069u + mode);
+		printf("  %s: %lu orders, %lu events\n", what[mode], walk.orders, walk.events);
+		for (promise = 0; promise < TENANT_PROMISES; promise++)
+			says(what[mode], tenant_promises[promise], !walk.broken[promise]);
+		memset(&walk, 0, sizeof(walk));
+	}
+	tenant.declared = false;
+	tenant_is_looked_at();
+	assert(rest());
+	subject_vrf = VRF_DEFAULT;
+	look_at(&modes[0]);
 }
 
 static void all_orders(void)
@@ -3116,7 +3624,9 @@ int main(int argc, char **argv)
 	all_orders();
 	says("long lived", "2^31 numbers later", long_lived(1ULL << 31 | 1ULL << 16));
 	says("long lived", "2^32 numbers later", long_lived(1ULL << 32 | 1ULL << 8));
+	tenant_orders();
 	orders_with_leftovers();
+	tenant_orders();
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

@@ -193,6 +193,14 @@ for case in [
 
 for device in ["own device", "svd"]:
     for case in [
+        "a leaf that leaves, both are there",
+        "a leaf that leaves, it is gone",
+        "the cases of a leaf that leaves ran to their end",
+    ]:
+        TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
+
+for device in ["own device", "svd"]:
+    for case in [
         "leaves, used: a group in front of its leaves",
         "used, the route: a group in front of its leaves",
         "leaves, used: its first leaf",
