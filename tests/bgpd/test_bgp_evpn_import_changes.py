@@ -71,6 +71,11 @@ for event in (
 ):
     for what in ("the copy in the VPN table", "the copy in the VRF"):
         TestBgpEvpnImportChanges.okfail("%s: %s:" % (event, what))
+TestBgpEvpnImportChanges.okfail(
+    "the VRF comes twice in one turn of the event loop: one walk:"
+)
+for what in ("the copy in the VPN table", "the copy in the VRF"):
+    TestBgpEvpnImportChanges.okfail("the VRF is there again: %s:" % what)
 for what in (
     "the VPN table keeps routes that nobody imports, after the route came",
     "it keeps them no longer",
@@ -80,6 +85,16 @@ for what in (
     "the route is asked again and is the same: nothing to select in the VPN table",
 ):
     TestBgpEvpnImportChanges.okfail("%s:" % what)
+for wrong in (
+    "one copy and no error",
+    "a copy with other labels",
+    "a copy of a route that is not valid",
+    "a second copy, and it is in another place",
+    "a copy without a route",
+    "no copy of a route that is wanted",
+    "the copy is back, and no error",
+):
+    TestBgpEvpnImportChanges.okfail("the audit: %s:" % wrong)
 for change in (
     "another import route target of the tenant",
     "the tenant's import route target back",
@@ -113,6 +128,9 @@ for first in (
     "no L3VNI",
     "another import route target of a bridge domain",
     "the site of origin of the hosts",
+    "a VRF imports from the VPN",
+    "that VRF gone from the kernel",
+    "the VPN table keeps what is imported alone",
 ):
     TestBgpEvpnImportChanges.okfail("each event behind this one: %s:" % first)
 TestBgpEvpnImportChanges.okfail("a long order of events:")

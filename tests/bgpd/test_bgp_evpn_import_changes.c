@@ -88,6 +88,8 @@
 
 /* old: the EVPN instance of before, its routes are kept as stale */
 static struct bgp *base, *red, *old;
+/* the VRF that imports from the VPN, while there is one */
+static struct bgp *green;
 static struct evpn_bd *bd100;
 static struct peer *from;
 static esi_t segment;
@@ -257,6 +259,8 @@ static void settle(void)
 	drain(base);
 	drain(red);
 	drain(old);
+	if (green)
+		drain(green);
 	while (bm->t_bgp_zebra_route) {
 		struct event *e = bm->t_bgp_zebra_route;
 		void (*func)(struct event *) = e->func;
@@ -951,14 +955,27 @@ static void bd_import_set(const char *targets)
 
 static void vrf_ends(const char *name);
 
-static struct bgp *green;
-
 static void green_set(bool imports)
 {
 	green_imports = imports;
 	bd_import_set("");
 	settle();
 	drain(green);
+}
+
+/* GREEN's VRF leaves the kernel or comes, as bgp_vrf_disable() and bgp_vrf_enable() */
+static void green_device(bool there)
+{
+	if (!there) {
+		vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, base, green);
+		green->vrf_id = VRF_UNKNOWN;
+		return;
+	}
+	green->vrf_id = GREEN_ID;
+	vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, base, green);
+	/* what follows its RD is held, and leaves the walk that is due to the event */
+	vpn_leak_hold_take();
+	vpn_leak_hold_release();
 }
 
 static void retain_set(bool all)
@@ -1027,13 +1044,19 @@ static void vpn_importer_cases(void)
 	withdraw(prefix_route(false));
 
 	/* the instance is configured, the VRF of the kernel comes after the route */
-	green->vrf_id = VRF_UNKNOWN;
+	green_device(false);
 	receive(prefix_route(false));
 	vpn_table_checks("the route comes while the VRF is not in the kernel", false);
-	green->vrf_id = GREEN_ID;
-	/* as bgp_vrf_enable() */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, base, green);
+	green_device(true);
 	vpn_table_checks("the VRF comes in the kernel", true);
+	listen_anew();
+	green_device(false);
+	green_device(true);
+	green_device(false);
+	green_device(true);
+	settle();
+	check("the VRF comes twice in one turn of the event loop: one walk", walks == 1);
+	vpn_table_checks("the VRF is there again", true);
 	withdraw(prefix_route(false));
 }
 
@@ -1077,6 +1100,94 @@ static void vpn_copy_cases(void)
 	green_set(false);
 }
 
+static struct bgp_copy_audit audit_now(void)
+{
+	struct bgp_copy_audit audit;
+
+	bgp_copy_audit(&audit, NULL, NULL);
+	return audit;
+}
+
+/* A second copy of route that no writer makes, under an RD that is not its own. */
+static struct bgp_path_info *stray_copy(struct bgp_path_info *route)
+{
+	struct prefix_rd rd;
+	struct bgp_path_info *stray;
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	str2prefix_rd("192.0.2.77:7", &rd);
+	str2prefix("10.2.0.0/24", &p);
+	dest = bgp_afi_node_get(base->rib[AFI_IP][SAFI_MPLS_VPN], AFI_IP, SAFI_MPLS_VPN, &p, &rd);
+	stray = info_make(route->type, BGP_ROUTE_IMPORTED, 0, route->peer,
+			  bgp_attr_intern(route->attr), dest);
+	bgp_copy_link(bgp_path_info_projection_new(stray), stray, route, BGP_COPY_VPN_PROJECTION);
+	bgp_path_info_add(dest, stray);
+	bgp_dest_unlock_node(dest);
+	return stray;
+}
+
+/* The audit of the record tells each way a copy can be wrong, here made so by hand. */
+static void vpn_audit_cases(void)
+{
+	struct bgp_path_info *route, *copy, *stray;
+	struct bgp_copy_audit audit;
+
+	green_set(true);
+	receive(prefix_route(false));
+	route = received(BGP_EVPN_IP_PREFIX_ROUTE);
+	copy = vpn_copy();
+	audit = audit_now();
+	check("the audit: one copy and no error",
+	      copy && audit.links_of_kind[BGP_COPY_VPN_PROJECTION] == 1 &&
+		      !bgp_copy_audit_errors(&audit));
+
+	bgp_path_labels_set(copy->net, copy, NULL);
+	audit = audit_now();
+	check("the audit: a copy with other labels",
+	      audit.projection_differs == 1 && bgp_copy_audit_errors(&audit) == 1);
+	bgp_evpn_import_pass(route, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
+	settle();
+
+	bgp_path_info_unset_flag(route->net, route, BGP_PATH_VALID);
+	audit = audit_now();
+	check("the audit: a copy of a route that is not valid",
+	      audit.projection_not_due == 1 && bgp_copy_audit_errors(&audit) == 1);
+	bgp_path_info_set_flag(route->net, route, BGP_PATH_VALID);
+
+	stray = stray_copy(route);
+	audit = audit_now();
+	check("the audit: a second copy, and it is in another place",
+	      audit.projection_twice == 1 && audit.projection_place == 1 &&
+		      bgp_copy_audit_errors(&audit) == 2);
+	bgp_copy_unlink(stray->extra->evpn->projection);
+	audit = audit_now();
+	check("the audit: a copy without a route",
+	      audit.projection_sourceless == 1 && bgp_copy_audit_errors(&audit) == 1);
+	bgp_rib_remove(stray->net, stray, stray->peer, AFI_IP, SAFI_MPLS_VPN);
+	settle();
+
+	bgp_path_info_mark_for_delete(copy->net, copy);
+	audit = audit_now();
+	check("the audit: no copy of a route that is wanted",
+	      audit.projection_missing == 1 && bgp_copy_audit_errors(&audit) == 1);
+	bgp_evpn_import_pass(route, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
+	settle();
+	audit = audit_now();
+	check("the audit: the copy is back, and no error",
+	      vpn_copies() == 1 && !bgp_copy_audit_errors(&audit));
+	withdraw(prefix_route(false));
+	green_set(false);
+}
+
+static void green_ends(void)
+{
+	green = NULL;
+	has_green = false;
+	bd_import_set("");
+	vrf_ends("GREEN");
+}
+
 static void vpn_table_cases(void)
 {
 	vrf_get(GREEN_ID, "GREEN");
@@ -1088,9 +1199,8 @@ static void vpn_table_cases(void)
 	vpn_importer_cases();
 	vpn_retain_cases();
 	vpn_copy_cases();
-	has_green = false;
-	bd_import_set("");
-	vrf_ends("GREEN");
+	vpn_audit_cases();
+	green_ends();
 }
 
 /*
@@ -1379,6 +1489,10 @@ enum fact {
 	NO_L3VNI,
 	BD_OTHER,
 	OWN_SITE,
+	/* of the VPN table: GREEN imports the IP prefix route, its VRF is gone, no other is kept */
+	VPN_IMPORTER,
+	VPN_IMPORTER_AWAY,
+	VPN_DROPS,
 	FACTS,
 };
 
@@ -1400,6 +1514,9 @@ static const char *const fact_names[] = {
 	[NO_L3VNI] = "no L3VNI",
 	[BD_OTHER] = "another import route target of a bridge domain",
 	[OWN_SITE] = "the site of origin of the hosts",
+	[VPN_IMPORTER] = "a VRF imports from the VPN",
+	[VPN_IMPORTER_AWAY] = "that VRF gone from the kernel",
+	[VPN_DROPS] = "the VPN table keeps what is imported alone",
 };
 
 static bool now[FACTS];
@@ -1573,11 +1690,19 @@ static void happens(enum fact event)
 	case NO_L3VNI:
 		l3vni_there("RED", RED_ID, L3VNI, !now[NO_L3VNI]);
 		return;
+	case VPN_IMPORTER_AWAY:
+		green_device(!now[VPN_IMPORTER_AWAY]);
+		settle();
+		return;
 	case TENANT_OTHER:
 	case TENANT_STRIPS:
 	case SHARED_OTHER:
 	case BD_OTHER:
 	case OWN_SITE:
+	case VPN_IMPORTER:
+	case VPN_DROPS:
+		green_imports = now[VPN_IMPORTER];
+		keeps_all = !now[VPN_DROPS];
 		tenant_other = now[TENANT_OTHER];
 		tenant_strips = now[TENANT_STRIPS];
 		shared_other = now[SHARED_OTHER];
@@ -1589,6 +1714,11 @@ static void happens(enum fact event)
 		break;
 	}
 	assert(!"unknown event");
+}
+
+static bool green_takes(void)
+{
+	return now[VPN_IMPORTER] && !now[VPN_IMPORTER_AWAY];
 }
 
 /* The places that have to have a copy of the route of type, by the facts alone. */
@@ -1609,7 +1739,13 @@ static void wanted_now(uint8_t type, bool want[PLACES])
 		       ((host && !own && !now[TENANT_STRIPS]) || (prefix && !now[NO_VXLAN]));
 	want[SHARED] = !now[SHARED_OTHER] && ((host && !own) || (prefix && !now[NO_VXLAN]));
 	want[SEGMENT_TABLE] = type == BGP_EVPN_ES_ROUTE && now[SEGMENT];
-	want[VPN_TABLE] = prefix && now[NO_VXLAN];
+	want[VPN_TABLE] = prefix && now[NO_VXLAN] && (!now[VPN_DROPS] || green_takes());
+}
+
+/* GREEN has to have an import of the VPN table's copy. */
+static bool wanted_in_green(void)
+{
+	return now[NO_VXLAN] && !now[GONE] && !now[INVALID] && green_takes();
 }
 
 static enum place place_of(const struct bgp_path_info *copy)
@@ -1707,6 +1843,10 @@ static bool copies_right(void)
 		       bgp_copy_audit_errors(&audit), audit.import_twice, audit.import_invalid);
 		right = false;
 	}
+	if (green_copies() != (wanted_in_green() ? 1 : 0)) {
+		printf("  %u imports from the VPN table\n", green_copies());
+		right = false;
+	}
 	if (found == due)
 		return right;
 	printf("  %u copies in the tables, due %u\n", found, due);
@@ -1717,9 +1857,13 @@ static bool copies_right(void)
 static unsigned int places_lost(const bool before[FACTS])
 {
 	bool after[FACTS], was[PLACES], is[PLACES];
-	unsigned int lost = 0;
+	unsigned int lost;
 
 	memcpy(after, now, sizeof(after));
+	memcpy(now, before, sizeof(now));
+	lost = wanted_in_green();
+	memcpy(now, after, sizeof(now));
+	lost = lost && !wanted_in_green();
 	for (uint8_t type = BGP_EVPN_AD_ROUTE; type <= BGP_EVPN_IP_PREFIX_ROUTE; type++) {
 		wanted_now(type, is);
 		memcpy(now, before, sizeof(now));
@@ -1932,9 +2076,12 @@ static void order_cases(void)
 	char name[200];
 	bool right;
 
-	SET_FLAG(base->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
-	two_bds = true;
+	keeps_all = two_bds = has_green = true;
+	green_imports = false;
+	vrf_get(GREEN_ID, "GREEN");
 	bd_import_set("");
+	green = bgp_lookup_by_vrf_id(GREEN_ID);
+	given("the VRF GREEN", !!green);
 	str2ipaddr("192.0.2.1", &vtep);
 	zapi_evpn_name_l2(&l2, "dc", "bd200", "RED", 200);
 	bgp_model_evpn_vni_add(base, &l2, l2_said(&l2, &vtep, RED_ID, mcast, 1200));
@@ -1972,7 +2119,7 @@ static void order_cases(void)
 	two_bds = false;
 	bd_import_set("");
 	settle();
-	UNSET_FLAG(base->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
+	green_ends();
 }
 
 static void start(void)
