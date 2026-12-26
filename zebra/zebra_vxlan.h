@@ -14,6 +14,7 @@
 #include "lib/vxlan.h"
 #include "lib/ipaddr.h"
 #include "lib/if.h"
+#include "lib/zapi_evpn.h"
 
 #include "zebra/zserv.h" /* ZAPI_HANDLER_ARGS */
 #include "zebra/zebra_vrf.h"
@@ -153,9 +154,13 @@ extern void zebra_evpn_stop(void);
 struct zebra_evpn;
 extern void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn);
 /*
- * Whether the VRF zevpn is bound into (its SVI's) is the VRF of the tenant
- * its bridge domain declares, never without a tenant or a declaration: only
- * there are its subnets announced and is it a member of the VRF's L3VNI.
+ * The SVI that zevpn uses, against the VRF of the tenant that its bridge domain
+ * declares: the one judgment, which bgpd is told and which the show has.
+ */
+extern enum zapi_evpn_svi zebra_evpn_svi_said(const struct zebra_evpn *zevpn);
+/*
+ * Whether that is "routed": only there are its subnets announced and is it a
+ * member of the VRF's L3VNI.
  */
 extern bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn);
 

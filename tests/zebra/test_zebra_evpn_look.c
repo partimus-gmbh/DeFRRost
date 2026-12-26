@@ -132,18 +132,13 @@ static PRINTFRR(1, 2) void did(const char *fmt, ...)
 /* How many next hops the instance had when bgpd was told of its end */
 static unsigned int hops_at_end;
 
-/* "add 101 on svi", with the tenant bgpd is told if that is not RED */
+/* "add 101 SVI routed", with the word that bgpd is told */
 static void told_l2(const struct sent *m)
 {
-	const char *svi = strstr(m->text, "svi "), *tenant = strstr(m->text, "tenant ");
-	const struct interface *ifp;
-	vrf_id_t vrf_id;
+	const char *svi = strstr(m->text, " svi ");
 
-	assert(svi && tenant);
-	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), strtoul(svi + 4, NULL, 10));
-	vrf_id = strtoul(tenant + 7, NULL, 10);
-	did("add %u on %s%s%s", m->vni, ifp ? ifp->name : "none", vrf_id == RED_ID ? "" : " in ",
-	    vrf_id == RED_ID ? "" : vrf_id_to_name(vrf_id));
+	assert(svi);
+	did("add %u SVI %s", m->vni, svi + 5);
 }
 
 /* An end of L2VNI was told: what bgpd had given is gone until it gives it again */
@@ -384,8 +379,8 @@ static void place_text(char *text, size_t len, vni_t vni, const struct zevpn_pla
 		   vni, p->word, p->vxlan.ifindex, p->vxlan.incarnation, p->bridge.ifindex,
 		   p->bridge.incarnation, p->filters ? " filters" : "", p->stay, p->vlan,
 		   p->svi.ifindex, p->svi.incarnation, p->svi_up ? " up" : "", p->macvlan,
-		   told->there, told->content.vrf_id, told->content.svi, &told->content.svi_mac,
-		   &told->content.anycast_mac, pair->held, &pair->source, &pair->group);
+		   told->there, told->content.vrf_id, told->content.l2.svi, &told->content.l3.own,
+		   &told->content.l3.shared, pair->held, &pair->source, &pair->group);
 }
 
 /* Where each instance stands, and what bgpd has of it */
@@ -1587,7 +1582,7 @@ static void l2_filtering_switched(void)
 	l2_is_up(false);
 	br.filtering = false;
 	says(&br);
-	check_told("L2 filtering off: told once with the bridge as SVI, no end", "add 101 on br");
+	check_told("L2 filtering off: the bridge is the SVI, bgpd is told nothing", "nothing");
 	check("L2 filtering off: the rows are on the bridge", rows_of(FAR), "br 0, br");
 	check("L2 filtering off: a neighbor of the VLAN device is none of it",
 	      neigh_kind(L2VNI, NEAR), "none");
@@ -1595,7 +1590,7 @@ static void l2_filtering_switched(void)
 	l2_start_over();
 	br.filtering = true;
 	says(&br);
-	check_told("L2 filtering on: told once with the VLAN device, no end", "add 101 on svi");
+	check_told("L2 filtering on: the VLAN device is it, bgpd is told nothing", "nothing");
 	check("L2 filtering on: the rows are at the VLAN again", rows_of(FAR), "br 99, svi");
 	check_reads("L2 filtering on: the hosts and the VLAN device's neighbors are read", 1, 1);
 }
@@ -1611,7 +1606,7 @@ static void l2_single_without_filtering(void)
 	start_over();
 	br.filtering = true;
 	says(&br);
-	check_told("L2 filtering on below a single device: it is back", "add 101 on svi");
+	check_told("L2 filtering on below a single device: it is back", "add 101 SVI routed");
 }
 
 static void l2_moved(bool single)
@@ -1624,8 +1619,8 @@ static void l2_moved(bool single)
 	says(&svi2);
 	l2_start_over();
 	one_vlan(&vx, OTHER_VID, single ? L2VNI : 0);
-	snprintfrr(name, sizeof(name), "%s: told once, no end", of);
-	check_told(name, "add 101 on svi2");
+	snprintfrr(name, sizeof(name), "%s: bgpd is told nothing", of);
+	check_told(name, "nothing");
 	snprintfrr(name, sizeof(name), "%s: the host behind the VTEP stays", of);
 	check(name, rows_of(FAR), "br 98, svi2");
 	snprintfrr(name, sizeof(name), "%s: the old VLAN's host is gone", of);
@@ -1883,7 +1878,7 @@ static void endpoint_of(const char *form, bool l2, bool single)
 {
 	const vni_t vni = l2 ? L2VNI : L3VNI;
 	const char *end = l2 ? "del 101" : "del 4001";
-	const char *start = l2 ? "add 101 on svi" : "add 4001 on svi";
+	const char *start = l2 ? "add 101 SVI routed" : "add 4001 on svi";
 
 	if (l2)
 		l2_is_up(single);
@@ -1990,7 +1985,7 @@ static void away_of(const char *form, bool l2, bool single)
 {
 	const vni_t vni = l2 ? L2VNI : L3VNI;
 	const char *end = l2 ? "del 101" : "del 4001";
-	const char *start = l2 ? "add 101 on svi" : "add 4001 on svi";
+	const char *start = l2 ? "add 101 SVI routed" : "add 4001 on svi";
 	const char *had = "vx, no pair";
 	char name[160];
 
@@ -2122,7 +2117,7 @@ static void away_before_the_link(void)
 	vx.link_away = false;
 	says(&vx);
 	one_vlan(&vx, VLAN, 0);
-	check_told("away, a new device: one with its link here", "add 101 on svi");
+	check_told("away, a new device: one with its link here", "add 101 SVI routed");
 }
 
 /* ---- the flood entries of an earlier zebra ---- */
@@ -2286,7 +2281,7 @@ static void endpoint_and_bridge(void)
 	vx.in = BR_TWO;
 	says(&vx);
 	one_vlan(&vx, VLAN, 0);
-	check_told("endpoint and bridge: one start, in the new bridge", "add 101 on svi-two");
+	check_told("endpoint and bridge: one start, in the new bridge", "add 101 SVI routed");
 	check("endpoint and bridge: the VLAN of before is nobody's", vlan_named("br", VLAN),
 	      "0 of 0");
 }
@@ -2320,7 +2315,7 @@ static void endpoint_second_device(void)
 	check_told("endpoint, two devices: none is chosen", "nothing");
 	l2_start_over();
 	gone(&vx);
-	check_told("endpoint, two devices: the one that is left has it", "add 101 on svi");
+	check_told("endpoint, two devices: the one that is left has it", "add 101 SVI routed");
 }
 
 /* The endpoint is there first, a device that does not have it comes and goes */
@@ -2386,7 +2381,7 @@ static void endpoint_default(bool l2_follows)
 	const char *form = l2_follows ? "default, L2 follows" : "default, L3 follows";
 	const vni_t follows = l2_follows ? L2VNI : L3VNI, own = l2_follows ? L3VNI : L2VNI;
 	const char *end = l2_follows ? "del 101" : "del 4001";
-	const char *start = l2_follows ? "add 101 on svi" : "add 4001 on svi2";
+	const char *start = l2_follows ? "add 101 SVI routed" : "add 4001 on svi2";
 	static const struct {
 		const char *text;
 		const char *endpoints;
@@ -2540,8 +2535,8 @@ static void l2_exchange(void)
 	l2_two_vnis(&(struct two_vnis){ .what = "exchange",
 					.to = OTHER_VID,
 					.other_to = VLAN,
-					.told = "add 101 on svi2",
-					.other_told = "add 102 on svi",
+					.told = "nothing",
+					.other_told = "nothing",
 					.rows = "br 98, svi2",
 					.other_rows = "br 99, svi" });
 	check("L2 exchange: the VLAN is the other one's", vlan_named("br", VLAN), "102 of 1");
@@ -2552,8 +2547,8 @@ static void l2_takes_the_vlan_left(void)
 	l2_two_vnis(&(struct two_vnis){ .what = "takes the VLAN another one leaves",
 					.to = OTHER_VID,
 					.other_to = 97,
-					.told = "add 101 on svi2",
-					.other_told = "add 102 on none in default",
+					.told = "nothing",
+					.other_told = "add 102 SVI none",
 					.rows = "br 98, svi2",
 					.other_rows = "br 97" });
 }
@@ -2562,7 +2557,7 @@ static void l2_takes_the_vlan_of_an_end(void)
 {
 	l2_two_vnis(&(struct two_vnis){ .what = "takes the VLAN of a VNI that goes",
 					.to = OTHER_VID,
-					.told = "add 101 on svi2",
+					.told = "nothing",
 					.other_told = "del 102",
 					.rows = "br 98, svi2",
 					.other_rows = "none" });
@@ -2589,7 +2584,7 @@ static void l2_svi_down(void)
 	l2_is_up(false);
 	svi.down = true;
 	says(&svi);
-	check_told("L2 SVI down: told once, no end", "add 101 on none in default");
+	check_told("L2 SVI down: told once, no end", "add 101 SVI none");
 	check("L2 SVI down: the neighbor on it is none of the instance", neigh_kind(L2VNI, NEAR),
 	      "none");
 	check("L2 SVI down: the one behind the VTEP is not active", neigh_kind(L2VNI, FAR),
@@ -2605,7 +2600,7 @@ static void l2_svi_down(void)
 	l2_start_over();
 	svi.down = false;
 	says(&svi);
-	check_told("L2 SVI up again: told once", "add 101 on svi");
+	check_told("L2 SVI up again: told once", "add 101 SVI routed");
 	check_reads("L2 SVI up again: its neighbors are read, and no more", 0, 1);
 	check("L2 SVI up again: the one behind the VTEP is active", neigh_kind(L2VNI, FAR),
 	      "remote");
@@ -2622,7 +2617,7 @@ static void l2_svi_loses_its_name(void)
 
 	l2_is_up(false);
 	says(&other);
-	check_told("L2 name of the SVI taken: told once, no end", "add 101 on none in default");
+	check_told("L2 name of the SVI taken: told once, no end", "add 101 SVI none");
 	check("L2 name of the SVI taken: the address on it goes at once", neigh_kind(L2VNI, NEAR),
 	      "none");
 	check("L2 name of the SVI taken: its host stays", mac_kind(L2VNI, NEAR), "local");
@@ -2631,7 +2626,7 @@ static void l2_svi_loses_its_name(void)
 	l2_start_over();
 	svi.name = "svi-old";
 	says(&svi);
-	check_told("L2 SVI under its new name: told once", "add 101 on svi-old");
+	check_told("L2 SVI under its new name: told once", "add 101 SVI routed");
 	check_reads("L2 SVI under its new name: its neighbors are read, and no more", 0, 1);
 	local_neigh(SVI, NEAR);
 	settle();
@@ -2660,7 +2655,8 @@ static void l2_second_svi(void)
 	l2_start_over();
 	svi.down = true;
 	says(&svi);
-	check_told("L2 second SVI: it takes over from the first one, no end", "add 101 on svi2");
+	check_told("L2 second SVI: it takes over from the first one, bgpd is told nothing",
+		   "nothing");
 	check("L2 second SVI: the rows are on it", rows_of(FAR), "br 99, svi2");
 	check_reads("L2 second SVI: its neighbors are read", 0, 1);
 	local_neigh(SVI2, NEAR);
@@ -2683,12 +2679,13 @@ static void l2_svi_of_another_tenant(void)
 	l2_start_over();
 	svi.vrf = RED_ID;
 	says(&svi);
-	check_told("L2 SVI of its tenant again: it is back", "add 101 on svi");
+	check_told("L2 SVI of its tenant again: it is back", "add 101 SVI routed");
 	check("L2 SVI of its tenant again: it serves", reason(L2VNI), "Up");
 	l2_start_over();
 	svi.vrf = VRF_DEFAULT;
 	says(&svi);
-	check_told("L2 SVI of no tenant: told once, no end", "add 101 on svi in default");
+	check_told("L2 SVI of no tenant: told once, no end",
+		   "add 101 SVI outside of the tenant VRF");
 }
 
 /* The bridge domain of L2VNI belongs to the tenant, no other one is there */
@@ -2745,7 +2742,7 @@ static void l2_segment(void)
 	svi.vrf = RED_ID;
 	says(&svi);
 	check_told("L2 segment: the SVI is back, and the segment in the instance",
-		   "add 101 on svi; segment in 101");
+		   "add 101 SVI routed; segment in 101");
 	l2_start_over();
 
 	svi.vrf = BLUE_ID;
@@ -2753,7 +2750,7 @@ static void l2_segment(void)
 	l2_start_over();
 	bd_declared("BLUE");
 	check_told("L2 segment: the bridge domain follows its SVI to the tenant",
-		   "add 101 on svi in BLUE; segment in 101");
+		   "add 101 SVI routed; segment in 101");
 	l2_start_over();
 	bd_declared("RED");
 	check_told("L2 segment: the bridge domain goes first, the segment stays",
@@ -2761,7 +2758,7 @@ static void l2_segment(void)
 	l2_start_over();
 	svi.vrf = RED_ID;
 	says(&svi);
-	check_told("L2 segment: its SVI follows", "add 101 on svi; segment in 101");
+	check_told("L2 segment: its SVI follows", "add 101 SVI routed; segment in 101");
 	l2_start_over();
 
 	/* without a tunnel's end that works there is no address to tell a segment with */
@@ -2773,7 +2770,7 @@ static void l2_segment(void)
 	vx.down = false;
 	says(&vx);
 	check_told("L2 segment: the device is up again, the segment too",
-		   "segment; add 101 on svi; segment in 101");
+		   "segment; add 101 SVI routed; segment in 101");
 }
 
 static void l2_device_ends(bool single)
@@ -2796,7 +2793,7 @@ static void l2_device_ends(bool single)
 	one_vlan(&vx, VLAN, single ? L2VNI : 0);
 	settle();
 	snprintfrr(name, sizeof(name), "%s: a new one brings the instance back", of);
-	check(name, last_word(L2VNI), "add 101 on svi");
+	check(name, last_word(L2VNI), "add 101 SVI routed");
 	snprintfrr(name, sizeof(name), "%s: and it has the VLAN", of);
 	check(name, vlan_named("br", VLAN), "101 of 1");
 }
@@ -2838,7 +2835,7 @@ static void l2_svi_of_another_kind(void)
 	l2_is_up(false);
 	svi.kind = ZEBRA_IF_OTHER;
 	says(&svi);
-	check_told("L2 SVI of another kind: told once, no end", "add 101 on none in default");
+	check_told("L2 SVI of another kind: told once, no end", "add 101 SVI none");
 	check("L2 SVI of another kind: the neighbor on it is none of the instance",
 	      neigh_kind(L2VNI, NEAR), "none");
 }
@@ -3115,7 +3112,7 @@ static void claim_l2(void)
 	/* the one that is left hears the hosts, and its port was never told of in between */
 	gone(&vx);
 	check_told("two L2: the first one's device goes, the second one is announced",
-		   "add 102 on svi");
+		   "add 102 SVI routed");
 	check("two L2: the VLAN is the second one's", vlan_named("br", VLAN), "102 of 1");
 	check_reads("two L2: the second one reads the hosts", 1, 1);
 	l2_start_over();
@@ -3125,7 +3122,7 @@ static void claim_l2(void)
 	check("two L2: now the first one waits", reason(L2VNI), "vlan-claimed-twice");
 	one_vlan(&vx2, OTHER_VID, 0);
 	check_told("two L2: the second one leaves in time, the first one is announced",
-		   "add 102 on none in default; add 101 on svi");
+		   "add 102 SVI none; add 101 SVI routed");
 }
 
 /* The time belongs to the VLAN, not to the pair that began it */
@@ -3165,7 +3162,7 @@ static void claim_l2_three(void)
 	      loss_lines == 1 ? "yes" : "no", "yes");
 	vx2.down = true;
 	says(&vx2);
-	check_told("three L2: the last one gets it", "add 103 on svi");
+	check_told("three L2: the last one gets it", "add 103 SVI routed");
 	l2_start_over();
 
 	/* a new time for a new conflict */
@@ -3203,12 +3200,12 @@ static void claim_l2_holder_leaves(void)
 	l2_start_over();
 	one_vlan(&vx, OTHER_VID, 0);
 	check_told("the one that has it leaves two behind: neither is announced",
-		   "add 101 on none in default");
+		   "add 101 SVI none");
 	check("the one that has it leaves two behind: no time runs", time_runs() ? "yes" : "no",
 	      "no");
 	gone(&vx2);
 	check_told("the one that has it leaves two behind: one of them goes, the other one has it",
-		   "add 101 on none in default; add 103 on svi");
+		   "add 101 SVI none; add 103 SVI routed");
 }
 
 /* Two that come in one round get no 10 s, and one that is renamed is the same holder */
@@ -3232,7 +3229,7 @@ static void claim_l2_at_once(void)
 	check("two L2 in one round: once", loss_lines == 1 ? "yes" : "no", "yes");
 	one_vlan(&vx2, OTHER_VID, 0);
 	check_told("two L2 in one round: one goes to its own VLAN, both are announced",
-		   "add 102 on none in default; add 101 on svi");
+		   "add 102 SVI none; add 101 SVI routed");
 	l2_start_over();
 	br.filtering = false;
 	says(&br);
@@ -3407,10 +3404,10 @@ static void claim_both_kinds(void)
 	time_passes(1);
 	check_told("both kinds: which ends 5 s behind", "del 101; del 4001");
 	gone(&vx2);
-	check_told("both kinds: the L2 one is back alone", "del 101; del 4001; add 101 on svi");
+	check_told("both kinds: the L2 one is back alone", "del 101; del 4001; add 101 SVI routed");
 	gone(&vx4);
 	check_told("both kinds: and the L3 one behind it",
-		   "del 101; del 4001; add 101 on svi; add 4001 on svi");
+		   "del 101; del 4001; add 101 SVI routed; add 4001 on svi");
 }
 
 /* A bridge that does not filter is one place. It goes while the time runs */
@@ -3440,7 +3437,7 @@ static void claim_bridge_ends(bool other_kind)
 	time_passes(10);
 	snprintfrr(name, sizeof(name), "the bridge %s: one end is told", how);
 	/* it is the SVI too, and goes down in front of its end */
-	check_told(name, other_kind ? "del 101" : "add 101 on none in default; del 101");
+	check_told(name, other_kind ? "del 101" : "add 101 SVI none; del 101");
 	snprintfrr(name, sizeof(name), "the bridge %s: no row is left", how);
 	check(name, rows_of(FAR), "none");
 	snprintfrr(name, sizeof(name), "the bridge %s: that is the reason", how);
@@ -3832,8 +3829,10 @@ static bool walk_right(unsigned int seed, unsigned int step, const char *event)
 	if (!walk_is(seed, step, event, "the state", reason(L2VNI), word))
 		return false;
 	if (serves)
-		snprintfrr(want, sizeof(want), "add %u on %s%s", L2VNI, on ? on->name : "none",
-			   on && on->vrf == RED_ID ? "" : " in default");
+		snprintfrr(want, sizeof(want), "add %u SVI %s", L2VNI,
+			   !on		       ? "none"
+			   : on->vrf == RED_ID ? "routed"
+					       : "outside of the tenant VRF");
 	if (!walk_is(seed, step, event, "what bgpd has", walk.told, want))
 		return false;
 	if (serves)
@@ -3900,7 +3899,7 @@ static void one_walk(void)
 	walk_settle();
 	clock_stops();
 	walk_follows();
-	snprintfrr(walk.told, sizeof(walk.told), "add %u on svi", L2VNI);
+	snprintfrr(walk.told, sizeof(walk.told), "add %u SVI routed", L2VNI);
 	for (unsigned int step = 1; step <= 80; step++) {
 		event = walk_event();
 		walk_looked();
@@ -4062,7 +4061,8 @@ static void vlan_goes_through_its_states(bool l3, bool single)
 		snprintfrr(want, sizeof(want),
 			   events[i].serves == served ? "nothing"
 			   : served		      ? "del %u"
-						      : "add %u on svi",
+			   : l3			      ? "add %u on svi"
+						      : "add %u SVI routed",
 			   vni);
 		check_told(name, want);
 		snprintfrr(name, sizeof(name), "VLAN state, %s: %s: the reason", of,

@@ -39,6 +39,8 @@
 #include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
+#include "test_evpn_said.h"
+
 #define DOMAINS 25
 #define VNI(i)	(101 + (i))
 
@@ -151,7 +153,7 @@ static void domain_set(int i, bool there)
 	zapi_evpn_name_l2(&name, "dc", bd, "", VNI(i));
 	str2ipaddr("192.0.2.1", &vtep);
 	if (there)
-		bgp_model_evpn_vni_add(base, &name, &vtep, VRF_DEFAULT, mcast, 0);
+		bgp_model_evpn_vni_add(base, &name, l2_said(&name, &vtep, VRF_DEFAULT, mcast, 0));
 	else
 		bgp_model_evpn_vni_del(base, &name);
 }

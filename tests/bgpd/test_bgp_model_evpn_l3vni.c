@@ -73,6 +73,8 @@
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
+#include "test_evpn_said.h"
+
 #define RED_ID	    10
 #define BLUE_ID	    11
 #define RED_ID_NEXT 12
@@ -402,8 +404,11 @@ static int add_on(vni_t l3vni, vrf_id_t vrf_id, uint8_t mac, ifindex_t svi)
 	struct ipaddr originator;
 
 	str2ipaddr("10.0.0.1", &originator);
-	return bgp_model_evpn_l3vni_add(&name, vrf_id, &svi_rmac, &vrr_rmac, &originator, svi,
-					false);
+	return bgp_model_evpn_l3vni_add(&name, vrf_id,
+					&(const struct zapi_evpn_l3_said){ .source = originator,
+									   .own = svi_rmac,
+									   .has_shared = true,
+									   .shared = vrr_rmac });
 }
 
 static int add_macs(vni_t l3vni, vrf_id_t vrf_id, uint8_t mac)
@@ -427,9 +432,10 @@ static bool red_macs(uint8_t mac)
 {
 	const struct bgp *bgp = red();
 
-	return bgp->rmac.octet[4] == 2 && bgp->rmac.octet[5] == mac &&
-	       bgp->evpn_info->pip_rmac_zebra.octet[4] == 1 &&
-	       bgp->evpn_info->pip_rmac_zebra.octet[5] == mac;
+	const struct zapi_evpn_l3_said *said = &bgp->evpn_info->said;
+
+	return bgp_evpn_vrf_rmac(bgp).octet[4] == 2 && bgp_evpn_vrf_rmac(bgp).octet[5] == mac &&
+	       said->own.octet[4] == 1 && said->own.octet[5] == mac;
 }
 
 /* bgpd connected to zebra again, in bgp_zebra_connected()'s order. */
@@ -1046,7 +1052,7 @@ static void add_bd_on(vni_t vni, ifindex_t svi)
 	struct ipaddr originator;
 
 	str2ipaddr("10.0.0.1", &originator);
-	bgp_model_evpn_vni_add(base, &name, &originator, RED_ID, mcast, svi);
+	bgp_model_evpn_vni_add(base, &name, l2_said(&name, &originator, RED_ID, mcast, svi));
 }
 
 static void add_bd(vni_t vni)

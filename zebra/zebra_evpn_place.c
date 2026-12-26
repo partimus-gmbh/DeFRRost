@@ -210,6 +210,17 @@ enum zevpn_word zevpn_svi_wait_word(const struct zevpn_svi_wait *wait, enum zevp
 	return wait->over && word == ZEVPN_PLACE_UP ? ZEVPN_PLACE_VRF_MISMATCH : word;
 }
 
+enum zapi_evpn_svi zevpn_svi_word(const struct zevpn_svi_facts *f)
+{
+	if (!f->tenant)
+		return ZAPI_EVPN_SVI_NO_TENANT;
+	if (!f->up)
+		return ZAPI_EVPN_SVI_NONE;
+	if (!f->vrf_runs)
+		return ZAPI_EVPN_SVI_NO_VRF;
+	return f->in_vrf ? ZAPI_EVPN_SVI_ROUTED : ZAPI_EVPN_SVI_OUTSIDE;
+}
+
 struct zevpn_place zevpn_place_decide(const struct zevpn_place_facts *f)
 {
 	struct zevpn_place place = {};
@@ -252,11 +263,8 @@ bool zevpn_endpoint_has_source(const struct zevpn_inst_endpoint *endpoint,
 
 static bool same_content(const struct zevpn_content *a, const struct zevpn_content *b)
 {
-	return a->vrf_id == b->vrf_id && a->svi == b->svi &&
-	       !memcmp(&a->svi_mac, &b->svi_mac, ETH_ALEN) &&
-	       !memcmp(&a->anycast_mac, &b->anycast_mac, ETH_ALEN) &&
-	       a->is_anycast == b->is_anycast && ipaddr_is_same(&a->source, &b->source) &&
-	       a->group.s_addr == b->group.s_addr;
+	return a->vrf_id == b->vrf_id && zapi_evpn_l2_said_same(&a->l2, &b->l2) &&
+	       zapi_evpn_l3_said_same(&a->l3, &b->l3);
 }
 
 enum zevpn_tell zevpn_place_tell(enum zevpn_inst_kind kind, const struct zevpn_told *told,

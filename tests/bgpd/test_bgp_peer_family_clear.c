@@ -616,7 +616,9 @@ static void start(void)
 	given("the instance", !!base);
 	str2ipaddr("192.0.2.1", &originator);
 	zapi_evpn_name_l3(&name, "dc", "default", L3VNI);
-	bgp_model_evpn_l3vni_add(&name, VRF_DEFAULT, &mac, &mac, &originator, 1000, false);
+	bgp_model_evpn_l3vni_add(&name, VRF_DEFAULT,
+				 &(const struct zapi_evpn_l3_said){ .source = originator,
+								    .own = mac });
 	given("the L3VNI of the default VRF", base->l3vni == L3VNI);
 	str2sockunion("192.0.2.2", &su);
 	from = peer_lookup(base, &su);

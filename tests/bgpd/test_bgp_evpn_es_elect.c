@@ -55,6 +55,8 @@
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
+#include "test_evpn_said.h"
+
 #define NEIGHBOR "192.0.2.2"
 #define US	 "192.0.2.1"
 #define ESI	 "03:00:00:5e:00:53:00:00:00:01"
@@ -1398,7 +1400,8 @@ static void domain_comes(int i)
 
 	str2ipaddr(US, &itself);
 	given("the VNI",
-	      bgp_evpn_local_vni_add(base, vnis[i], &itself, VRF_DEFAULT, no_group, 0) == 0);
+	      bgp_evpn_local_vni_add(base, vnis[i], &itself,
+				     l2_said(NULL, &itself, VRF_DEFAULT, no_group, 0)) == 0);
 }
 
 static bool route_says_ac_df(void)

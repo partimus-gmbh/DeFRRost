@@ -389,7 +389,6 @@ TRACEPOINT_EVENT(
 	TP_FIELDS(
 		ctf_integer(unsigned int, nhg, nhg_id)
 		ctf_array(unsigned char, vtep, &vtep->vtep_ip, sizeof(struct ipaddr))
-		ctf_integer(int, svi, es_vrf->bgp_vrf->l3vni_svi_ifindex)
 	)
 )
 TRACEPOINT_LOGLEVEL(frr_bgp, evpn_mh_nh_zsend, TRACE_INFO)
@@ -514,21 +513,6 @@ TRACEPOINT_LOGLEVEL(frr_bgp, evpn_mh_local_ead_es_evi_route_del, TRACE_INFO)
 
 TRACEPOINT_EVENT(
 	frr_bgp,
-	evpn_local_vni_add_zrecv,
-	TP_ARGS(vni_t, vni, struct ipaddr *, vtep, vrf_id_t, vrf,
-			struct in_addr, mc_grp),
-	TP_FIELDS(
-		ctf_integer(vni_t, vni, vni)
-		ctf_array(unsigned char, vtep, vtep, sizeof(struct ipaddr))
-		ctf_integer_network_hex(unsigned int, mc_grp,
-			mc_grp.s_addr)
-		ctf_integer(int, vrf, vrf)
-	)
-)
-TRACEPOINT_LOGLEVEL(frr_bgp, evpn_local_vni_add_zrecv, TRACE_INFO)
-
-TRACEPOINT_EVENT(
-	frr_bgp,
 	evpn_local_vni_del_zrecv,
 	TP_ARGS(vni_t, vni),
 	TP_FIELDS(
@@ -599,29 +583,6 @@ TRACEPOINT_EVENT(
 	)
 )
 TRACEPOINT_LOGLEVEL(frr_bgp, evpn_withdraw_type5, TRACE_INFO)
-
-TRACEPOINT_EVENT(
-	frr_bgp,
-	evpn_local_l3vni_add_zrecv,
-	TP_ARGS(vni_t, vni, vrf_id_t, vrf,
-			struct ethaddr *, svi_rmac,
-			struct ethaddr *, vrr_rmac, int, filter,
-			struct ipaddr *, vtep, int, svi_ifindex,
-			bool, anycast_mac),
-	TP_FIELDS(
-		ctf_integer(vni_t, vni, vni)
-		ctf_integer(int, vrf, vrf)
-		ctf_array(unsigned char, svi_rmac, svi_rmac,
-			sizeof(struct ethaddr))
-		ctf_array(unsigned char, vrr_rmac, vrr_rmac,
-			sizeof(struct ethaddr))
-		ctf_array(unsigned char, vtep, vtep, sizeof(struct ipaddr))
-		ctf_integer(int, filter, filter)
-		ctf_integer(int, svi_ifindex, svi_ifindex)
-		ctf_string(anycast_mac, anycast_mac ? "y" : "n")
-	)
-)
-TRACEPOINT_LOGLEVEL(frr_bgp, evpn_local_l3vni_add_zrecv, TRACE_INFO)
 
 TRACEPOINT_EVENT(
 	frr_bgp,

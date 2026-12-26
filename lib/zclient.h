@@ -216,15 +216,18 @@ typedef enum {
 	ZEBRA_REMOTE_ES_VTEP_DEL,
 	ZEBRA_LOCAL_ES_EVI_ADD,
 	ZEBRA_LOCAL_ES_EVI_DEL,
+	/*
+	 * Body: the name of the instance (zapi_evpn.h) and nothing else in the
+	 * delete. Then what zebra says of the bridge domain (struct
+	 * zapi_evpn_l2_said).
+	 */
 	ZEBRA_VNI_ADD,
 	ZEBRA_VNI_DEL,
 	/*
 	 * Body: the name of the instance (zapi_evpn.h), as in each message
 	 * of zebra about a bridge domain or an L3VNI, and nothing else in
-	 * the delete. Then the SVI's RMAC, the VTEP address (ipaddr), a
-	 * reserved uint32 (zero), uint32 the SVI's ifindex, the VRR RMAC,
-	 * uint32 whether the RMAC is an anycast MAC. A receiver skips the
-	 * reserved field.
+	 * the delete. Then what the devices of the instance have (struct
+	 * zapi_evpn_l3_said).
 	 */
 	ZEBRA_L3VNI_ADD,
 	ZEBRA_L3VNI_DEL,
@@ -643,7 +646,7 @@ extern int zclient_bfd_session_update(ZAPI_CALLBACK_ARGS);
 #define ZAPI_MESSAGE_SRTE 0x0200
 #define ZAPI_MESSAGE_OPAQUE 0x0400
 
-#define ZSERV_VERSION 12
+#define ZSERV_VERSION 13
 /* Zserv protocol message header */
 struct zmsghdr {
 	uint16_t length;
