@@ -903,18 +903,18 @@ static bool evpn_pair_elsewhere(const struct bgp_evpn_rmac_pair *pair, struct ip
 		    pair_is_elsewhere(pair, evpn_tenant_pair(bgp_vrf, true), address))
 			return true;
 		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, vni_node, vpn))
-			if (evpn_bd_is_live(vpn) &&
+			if (evpn_bd_announces_rmac(vpn) &&
 			    pair_is_elsewhere(pair, evpn_bd_pair(vpn, false), address))
 				return true;
 	}
 	return false;
 }
 
-bool bgp_evpn_bd_rmac(const struct evpn_bd *vpn, struct ethaddr *mac, struct ipaddr *elsewhere)
+bool bgp_evpn_bd_rmac(struct evpn_bd *vpn, struct ethaddr *mac, struct ipaddr *elsewhere)
 {
 	struct bgp_evpn_rmac_pair pair;
 
-	if (!vpn->bgp_vrf || !vpn->bgp_vrf->l3vni)
+	if (!evpn_bd_announces_rmac(vpn))
 		return false;
 	pair = evpn_bd_pair(vpn, false);
 	*mac = pair.mac;
@@ -5215,7 +5215,7 @@ static void announced_mac_of_bd(struct hash_bucket *bucket, void *arg)
 {
 	struct evpn_bd *vpn = bucket->data;
 
-	if (evpn_bd_is_live(vpn))
+	if (evpn_bd_announces_rmac(vpn))
 		announced_mac(arg, &vpn->router_mac);
 }
 
@@ -7940,6 +7940,9 @@ static void evpn_bd_link_to_l3vni(struct evpn_bd *vpn, struct bgp *bgp_vrf)
 
 	bgp_evpn_es_evi_vrf_ref(vpn);
 	bgp_evpn_es_words_ask_all(vpn);
+	/* its routes can have a router MAC from now on */
+	if (!is_zero_mac(&vpn->router_mac))
+		bgp_mac_announced_ask();
 }
 
 /*

@@ -779,8 +779,10 @@ router MAC for each address the two paths stand for themselves:
   gives is not known at the commit: ``rmacAlsoAt`` in ``show bgp l2vpn evpn vni VNI
   json`` names another address that has the same router MAC.
 - Routes of a peer that have a router MAC of this node are not imported into a VRF. Its
-  own are those of all interfaces, those of the endpoints that an announced VNI uses, and
-  a primary one that routes have. The MAC of an endpoint that nobody uses does nothing.
+  own are those of all interfaces, the one of an endpoint while its bridge domains or
+  tenants can have it in their routes, and a primary one that routes have. The MAC of an
+  endpoint that nobody uses does nothing, nor does one that only layer 2 bridge domains
+  have: their routes have no router MAC.
 
 .. _evpn-no-l3vni:
 

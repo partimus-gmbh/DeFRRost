@@ -18,6 +18,7 @@
 #include "bgpd/bgp_evpn_import.h"
 #include "bgpd/bgp_evpn_import_plan.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
+#include "bgpd/bgp_mac.h"
 #include "bgpd/bgp_rib_key.h"
 
 /* An IP-VRF advertises its primary IP unless told not to (advertise-primary-ip). */
@@ -625,8 +626,7 @@ static inline bool evpn_bd_macip_carries_l3vni(struct evpn_bd *vpn)
  * The router MAC of the MAC/IP routes of vpn, false: they have none. elsewhere: another
  * address that routes of this node have beside it, IPADDR_NONE for none.
  */
-extern bool bgp_evpn_bd_rmac(const struct evpn_bd *vpn, struct ethaddr *mac,
-			     struct ipaddr *elsewhere);
+extern bool bgp_evpn_bd_rmac(struct evpn_bd *vpn, struct ethaddr *mac, struct ipaddr *elsewhere);
 /* The same address for the router MAC of a tenant (bgp_evpn_vrf_rmac()), false: none */
 extern bool bgp_evpn_tenant_rmac_elsewhere(const struct bgp *bgp_vrf, struct ipaddr *elsewhere);
 
@@ -707,6 +707,9 @@ static inline void evpn_bd_unlink_from_l3vni(struct evpn_bd *vpn)
 
 	bgp_evpn_es_evi_vrf_deref(vpn);
 	bgp_evpn_es_words_ask_all(vpn);
+	/* its routes have no router MAC from now on */
+	if (!is_zero_mac(&vpn->router_mac))
+		bgp_mac_announced_ask();
 
 	/* remove the backpointer to the vrf instance */
 	bgp_unlock(vpn->bgp_vrf);
@@ -721,6 +724,16 @@ static inline int evpn_bd_is_configured(struct evpn_bd *vpn)
 static inline int evpn_bd_is_live(struct evpn_bd *vpn)
 {
 	return (CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE));
+}
+
+/*
+ * The MAC/IP routes of vpn have a router MAC. Each change of the answer asks for the
+ * announced MACs anew (bgp_mac_announced_ask()): that of the live flag, of the link, and
+ * of the L3VNI and what it is for.
+ */
+static inline bool evpn_bd_announces_rmac(struct evpn_bd *vpn)
+{
+	return evpn_bd_is_live(vpn) && evpn_bd_macip_carries_l3vni(vpn);
 }
 
 /* bgp_vrf has an L3VNI exactly from zebra's add of it to its delete */

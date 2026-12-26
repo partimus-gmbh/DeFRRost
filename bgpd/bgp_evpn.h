@@ -369,8 +369,8 @@ extern void bgp_evpn_self_mac_changed(const struct ethaddr *mac);
 /*
  * The router MACs of this node's routes, as far as the configuration or zebra gives them
  * now (darr, the caller's, in no order, one can be there twice): written on the endpoint
- * of a live bridge domain or of a tenant with a published L3VNI, and that of a primary
- * pair that routes have.
+ * of a bridge domain whose routes have one (evpn_bd_announces_rmac()) or of a tenant with
+ * a published L3VNI, and that of a primary pair that routes have.
  */
 extern struct ethaddr *bgp_evpn_announced_macs(void);
 #endif /* _QUAGGA_BGP_EVPN_H */
