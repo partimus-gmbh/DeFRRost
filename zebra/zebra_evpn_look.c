@@ -16,6 +16,7 @@
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_device.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_l3.h"
 #include "zebra/zebra_evpn_look.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2.h"
@@ -105,6 +106,14 @@ static const struct vrf *tenant_of(const struct zevpn_binding *b)
 	return e && e->linux_vrf[0] ? vrf_lookup_by_name(e->linux_vrf) : NULL;
 }
 
+/* zevpn_place_facts.tenant_runs */
+static bool tenant_l2_runs(const struct zevpn_binding *b)
+{
+	const struct zevpn_inst_entry *e = zevpn_l2_entry_applied(b->inst.l2->vni);
+
+	return e && e->linux_vrf[0] && zevpn_vrf_usable(e->linux_vrf);
+}
+
 static vni_t vni_of(const struct zevpn_binding *b)
 {
 	return b->kind == ZEVPN_INST_L2 ? b->inst.l2->vni : b->inst.l3->vni;
@@ -135,6 +144,7 @@ static struct interface *facts_of_device(const struct zevpn_binding *b, struct z
 		.evpn = is_evpn_enabled(),
 		.transport = zevpn_domain_transport(),
 		.tenant = tenant_of(b),
+		.tenant_runs = b->kind == ZEVPN_INST_L2 && tenant_l2_runs(b),
 		.default_vrf = vrf_lookup_by_id(VRF_DEFAULT),
 		.endpoint = endpoint_now(b),
 	};

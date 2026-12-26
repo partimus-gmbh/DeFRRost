@@ -116,6 +116,8 @@ struct zevpn_place_facts {
 	 * L2: the VRF that its entry names, NULL: it is not there.
 	 */
 	const struct vrf *tenant;
+	/* L2: that VRF runs, so its SVI can be there */
+	bool tenant_runs;
 	/* where an SVI is that has no VRF of its own */
 	const struct vrf *default_vrf;
 	/* what the device has to have */
@@ -168,6 +170,12 @@ struct zevpn_place {
 	struct zevpn_if_id svi;
 	/* an L2 instance has its SVI also while that is down, bgpd hears of it while it is up */
 	bool svi_up;
+	/*
+	 * L2: the SVI is up in the default VRF and the tenant's VRF is there. The kernel
+	 * puts it there when its VRF goes, and it is there before somebody puts it into
+	 * its VRF: whether it stays is a matter of time (zevpn_svi_wait_step()).
+	 */
+	bool svi_outside;
 	/* of an L3 instance */
 	ifindex_t macvlan;
 	/* it claims the VLAN and has it: the rows of the kernel there are its own */
@@ -180,6 +188,28 @@ struct zevpn_place {
  * zebra may not use is the instance's (zevpn_place_refuses()), which has nothing there.
  */
 extern struct zevpn_place zevpn_place_decide(const struct zevpn_place_facts *f);
+
+/* How long an L2 instance goes on while its SVI is outside of the tenant's VRF */
+#define ZEVPN_SVI_WAIT_USEC (10 * 1000000LL)
+
+/* The time of an L2 instance whose SVI is outside, zero: it is not */
+struct zevpn_svi_wait {
+	/* it goes on since then */
+	bool runs;
+	int64_t since;
+	/* it does not serve until the SVI is where it belongs, or is none */
+	bool over;
+};
+
+/*
+ * The next value at a look: outside as zevpn_place_decide() has it now, serves
+ * whether the instance served until this look. One that did not serve gets no time:
+ * nobody would lose anything.
+ */
+extern struct zevpn_svi_wait zevpn_svi_wait_step(const struct zevpn_svi_wait *before, bool outside,
+						 bool serves, int64_t now);
+/* The word of the instance with that value, word is that of zevpn_place_decide() */
+extern enum zevpn_word zevpn_svi_wait_word(const struct zevpn_svi_wait *wait, enum zevpn_word word);
 
 /* Whether a device with this address and port is the one of the endpoint: "up", or why not */
 extern enum zevpn_word zevpn_endpoint_word(const struct zevpn_inst_endpoint *want,

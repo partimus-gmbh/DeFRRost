@@ -5132,10 +5132,14 @@ static void zebra_evpn_model_change(bool for_all)
 	zevpn_pass_before_read = false;
 }
 
-/* Behind a change of a VRF: the instance has its look if its SVI is in that */
-static void zevpn_due_in(struct zebra_evpn *zevpn, void *vrf)
+/* Behind a change of a VRF: the instance has its look if its SVI is in that, or is to be */
+static void zevpn_due_in(struct zebra_evpn *zevpn, void *arg)
 {
-	if (zevpn->binding->svi_if && zevpn->binding->svi_if->vrf == vrf)
+	const struct zevpn_inst_entry *e = zevpn_l2_entry_applied(zevpn->vni);
+	const struct vrf *vrf = arg;
+
+	if ((zevpn->binding->svi_if && zevpn->binding->svi_if->vrf == vrf) ||
+	    (e && strmatch(e->linux_vrf, vrf->name)))
 		zevpn_due(zevpn->binding);
 }
 

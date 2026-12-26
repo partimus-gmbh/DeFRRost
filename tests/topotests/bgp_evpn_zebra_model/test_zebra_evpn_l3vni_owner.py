@@ -173,7 +173,7 @@ def test_sync_session_end_ends_both(tgen):
 
 
 def test_vni_new_owner_retired_and_admitted(tgen):
-    """bd100 moves from tenant RED to tenant BLUE in one commit, its VNI and
+    """bd100 moves from tenant RED to tenant GREEN in one commit, its VNI and
     device unchanged (the owner moves): zebra retires VNI 100 (the
     delete to bgpd) and admits it again for the new owner (one more add).
     The model bgpd retires its object of bd100 too and
@@ -184,7 +184,7 @@ def test_vni_new_owner_retired_and_admitted(tgen):
     r1 = tgen.gears["r1"]
     # bgpd's receipt of each VNI message, accepted or dropped
     r1.vtysh_cmd("debug bgp zebra")
-    for vrf in ("BLUE", "RED"):
+    for vrf in ("GREEN", "RED"):
         at = log_length(r1)
         bgpd_at = len(bgpd_log(r1))
         before = evpn_counters(r1)
@@ -230,23 +230,18 @@ def bgpd_took_delete_first(router, at):
 
 
 def check_bgpd_owner(router, vni, vrf):
-    """bgpd's VNI vni belongs to the tenant vrf and checks its binding
-    against vrf's VRF. The device's bridge, its SVI, is in the default VRF in this
-    fixture. r1 has the VRF BLUE: bgpd holds the object back for wrong VRF and
-    names the new owner's VRF. It has no VRF RED: bgpd publishes the object
-    without its tenant."""
+    """bgpd's VNI vni belongs to the tenant vrf. r1 has no VRF of that name: bgpd
+    publishes the object without its tenant."""
     try:
         out = json.loads(router.vtysh_cmd("show bgp l2vpn evpn vni %d json" % vni))
     except ValueError:
         return "bgpd gave no JSON answer"
     want = {
         "modelL3vpn": vrf,
-        "modelReason": "wrong VRF",
-        "modelReasonDetail": "its SVI is in VRF default, the tenant's VRF is %s" % vrf,
+        "modelReason": "no tenant VRF",
+        "modelReasonDetail": "the tenant's VRF %s is missing" % vrf,
+        "inKernel": "True",
     }
-    if vrf == "RED":
-        want["modelReason"] = "no tenant VRF"
-        want["modelReasonDetail"] = "the tenant's VRF RED is missing"
     return topotest.json_cmp(out, want)
 
 

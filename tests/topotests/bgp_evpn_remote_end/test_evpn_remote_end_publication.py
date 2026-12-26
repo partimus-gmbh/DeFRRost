@@ -48,6 +48,7 @@ from remote_end_common import (
     NONE_ARRIVES,
     NOTHING,
     bd100_at_bgpd,
+    bd100_down_at_zebra,
     becomes,
     begin,
     domain_reason,
@@ -95,7 +96,8 @@ class SviElsewhere:
     @staticmethod
     def out():
         svi_vrf(None)
-        expect(functools.partial(bd100_at_bgpd, "modelReason"), "wrong VRF", "bd100")
+        expect(bd100_down_at_zebra, "vrf-mismatch", "bd100")
+        expect(functools.partial(bd100_at_bgpd, "inKernel"), "False", "bd100")
 
     @staticmethod
     def back():

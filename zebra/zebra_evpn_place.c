@@ -193,6 +193,23 @@ static enum zevpn_word word_of(const struct zevpn_place_facts *f, const struct s
 	return ZEVPN_PLACE_UP;
 }
 
+struct zevpn_svi_wait zevpn_svi_wait_step(const struct zevpn_svi_wait *before, bool outside,
+					  bool serves, int64_t now)
+{
+	if (!outside)
+		return (struct zevpn_svi_wait){};
+	if (before->over || (before->runs && now - before->since < ZEVPN_SVI_WAIT_USEC))
+		return *before;
+	if (before->runs || !serves)
+		return (struct zevpn_svi_wait){ .over = true };
+	return (struct zevpn_svi_wait){ .runs = true, .since = now };
+}
+
+enum zevpn_word zevpn_svi_wait_word(const struct zevpn_svi_wait *wait, enum zevpn_word word)
+{
+	return wait->over && word == ZEVPN_PLACE_UP ? ZEVPN_PLACE_VRF_MISMATCH : word;
+}
+
 struct zevpn_place zevpn_place_decide(const struct zevpn_place_facts *f)
 {
 	struct zevpn_place place = {};
@@ -219,6 +236,9 @@ struct zevpn_place zevpn_place_decide(const struct zevpn_place_facts *f)
 	place.svi_up = svi.up;
 	if (f->kind == ZEVPN_INST_L3)
 		place.macvlan = macvlan_on(f, &svi);
+	else
+		place.svi_outside = svi.up && svi.vrf_found && f->tenant_runs &&
+				    svi.vrf == f->default_vrf && svi.vrf != f->tenant;
 	place.word = word_of(f, &svi);
 	place.has = zevpn_place_claims(place.word) && !f->vlan_taken;
 	return place;

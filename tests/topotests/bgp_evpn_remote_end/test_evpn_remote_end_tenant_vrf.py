@@ -76,8 +76,6 @@ WAYS = {
 }
 ALL_ARRIVE = {way: 3 for way in WAYS}
 
-reason = functools.partial(bd100_at_bgpd, "modelReason")
-
 
 @pytest.fixture(scope="module", name="tgen")
 def fixture_tgen(request):
@@ -299,6 +297,7 @@ def test_an_svi_left_behind_is_wrong(tgen):
     _away()
     tenant_vrf(True, svi=False)
     expect(functools.partial(vrf_known, "t1"), True, "the VRF t1 at zebra")
-    expect(reason, "wrong VRF", "bd100")
-    keeps(reason, "wrong VRF", "bd100")
+    expect(bd100_down_at_zebra, "vrf-mismatch", "bd100")
+    keeps(bd100_down_at_zebra, "vrf-mismatch", "bd100")
+    expect(functools.partial(bd100_at_bgpd, "inKernel"), "False", "bd100")
     expect(lambda: has_routes_of(tgen.gears["pe4"], "pe1"), False, "pe1's VTEP at pe4")

@@ -484,7 +484,10 @@ def test_from_no_vrf_to_a_tenant(tgen):
         expect(bd_is(r1, 200, "default"), "bd200 without a vrf")
         if commit_first:
             configure(r1)
-            expect(bd_is(r1, 200, "default", "wrong VRF"), "RED's, its SVI in default")
+            expect(
+                bd_is(r1, 200, "default", ended="vrf-mismatch"),
+                "RED's, its SVI in default",
+            )
             br200_in(r1, "RED")
         else:
             br200_in(r1, "RED")
@@ -513,7 +516,10 @@ def test_from_a_tenant_to_no_vrf(tgen, first):
         br200_in(r1, "default")
     else:
         br200_in(r1, "default")
-        expect(bd_is(r1, 200, "default", "wrong VRF"), "RED's, its SVI in default")
+        expect(
+            bd_is(r1, 200, "default", ended="vrf-mismatch"),
+            "RED's, its SVI in default",
+        )
         configure(r1, vrf200=None)
     expect(bd_is(r1, 200, "default"), "bd200 without a vrf")
     expect(layer_2_only(tgen, 200), "bd200 lost its tenant", count=30)
