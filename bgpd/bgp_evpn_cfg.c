@@ -671,39 +671,18 @@ enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, afi_t af
 	return BGP_CFG_OK;
 }
 
-/* enable-resolve-overlay-index */
+/* gateway-ip-resolution mode */
 
-static void evpn_gateways_changed(void)
+void bgp_evpn_gateway_mode_set(struct bgp *bgp_vrf, enum evpn_gw_mode mode)
 {
-	struct listnode *node;
-	struct bgp *bgp;
+	const enum evpn_gw_mode before = bgp_vrf->gateway_mode;
 
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
-		evpn_gw_tenant_changed(bgp);
-}
-
-enum bgp_cfg_result bgp_evpn_resolve_overlay_index_set(struct bgp *bgp)
-{
-	bgp_commit_hold_scope(); /* one command, one transaction */
-	if (bgp->resolve_overlay_index)
-		return BGP_CFG_OK;
-
-	bgp->resolve_overlay_index = true;
-	evpn_gateways_changed();
-
-	return BGP_CFG_OK;
-}
-
-enum bgp_cfg_result bgp_evpn_resolve_overlay_index_unset(struct bgp *bgp)
-{
-	bgp_commit_hold_scope(); /* one command, one transaction */
-	if (!bgp->resolve_overlay_index)
-		return BGP_CFG_OK;
-
-	bgp->resolve_overlay_index = false;
-	evpn_gateways_changed();
-
-	return BGP_CFG_OK;
+	if (before == mode)
+		return;
+	bgp_vrf->gateway_mode = mode;
+	evpn_gw_tenant_changed(bgp_vrf);
+	if (evpn_gw_mark_depends(before, mode))
+		bgp_zebra_announce_gateway_marks(bgp_vrf);
 }
 
 /* ead-es-route-target export */

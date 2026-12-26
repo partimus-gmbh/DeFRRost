@@ -62,10 +62,37 @@ static int yang_section_write(struct vty *vty)
 	return 0;
 }
 
+/*
+ * Nodes that a file of an older version can hold, with what is written now. libyang
+ * says no more of them than that it does not know the name.
+ */
+static const struct {
+	const char *name;
+	const char *now;
+} gone_nodes[] = {
+	{ "resolve-gateway-ip",
+	  "Write \"gateway-ip-resolution\": {\"mode\": \"disabled\"} for disable and {\"mode\": \"strict\"} for enable. Without it the mode is extended." },
+};
+
+/* A line for each node of an older version that errors, the text of libyang, names. */
+static void say_gone_nodes(char *errmsg, size_t errmsg_len, const char *errors)
+{
+	size_t len = strlen(errmsg);
+	char quoted[64];
+
+	for (size_t i = 0; i < array_size(gone_nodes); i++) {
+		snprintfrr(quoted, sizeof(quoted), "\"%s\"", gone_nodes[i].name);
+		if (strstr(errors, quoted) && len < errmsg_len)
+			len += snprintfrr(errmsg + len, errmsg_len - len, "%s is gone. %s\n",
+					  gone_nodes[i].name, gone_nodes[i].now);
+	}
+}
+
 int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct lyd_node **tree,
 			 char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *node;
+	const char *errors;
 	char buf[BUFSIZ];
 
 	*tree = NULL;
@@ -88,8 +115,9 @@ int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct 
 		return 0;
 	if (lyd_parse_data_mem(ly_native_ctx, data, LYD_JSON,
 			       LYD_PARSE_ONLY | LYD_PARSE_STRICT | LYD_PARSE_NO_STATE, 0, tree)) {
-		snprintfrr(errmsg, errmsg_len, "%s does not parse:\n%s", what,
-			   yang_print_errors(ly_native_ctx, buf, sizeof(buf)));
+		errors = yang_print_errors(ly_native_ctx, buf, sizeof(buf));
+		snprintfrr(errmsg, errmsg_len, "%s does not parse:\n%s", what, errors);
+		say_gone_nodes(errmsg, errmsg_len, errors);
 		lyd_free_all(*tree);
 		*tree = NULL;
 		return -1;

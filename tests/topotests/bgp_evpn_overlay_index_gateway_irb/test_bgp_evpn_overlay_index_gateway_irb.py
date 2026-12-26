@@ -30,7 +30,7 @@ r1, r2 and r3 are VTEPs sharing L2VNI 100 (br100, 10.20.0.0/24) and L3VNI
 2234 in vrf-blue. r1 and r3 are in AS 65000, r2 in AS 65002: r2 gets the
 type-5 routes over eBGP, r3 over iBGP. h2 is attached to r2. r1 exports a
 route whose nexthop is h2 as an EVPN type-5 route carrying h2's address as
-gateway IP. r2 and r3 have "enable-resolve-overlay-index".
+gateway IP. r2 and r3 have gateway-ip-resolution mode strict.
 
 - r2 learns h2 locally: the gateway's MAC/IP is a local type-2 route and
   the gateway resolves over the L2VNI SVI.
@@ -40,7 +40,7 @@ gateway IP. r2 and r3 have "enable-resolve-overlay-index".
   type-2 routes, the gateway resolves over the L2VNI SVI on r3 as well.
 
 Both must accept the type-5 route and install it through h2, also when
-"enable-resolve-overlay-index" is configured after the routes exist.
+the mode is set after the routes exist.
 
 r2 and r3 send their routes to an FPM listener. The route through h2 must
 reach it with the encapsulation of the route that resolves the gateway:
@@ -602,8 +602,8 @@ def test_gateway_ip_strip_symmetric():
 
 def test_gateway_ip_resolve_enabled_late():
     """
-    Removing "enable-resolve-overlay-index" from r2 and r3 makes them stop
-    using the type-5 routes. Configuring it again, now that the routes and
+    The gateway-ip-resolution mode disabled on r2 and r3 makes them stop
+    using the type-5 routes. The mode strict again, now that the routes and
     h2's MAC/IP routes exist, must resolve the gateways again, including
     r2's local one.
     """
@@ -611,23 +611,15 @@ def test_gateway_ip_resolve_enabled_late():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    def _resolve_overlay_index(router, enable):
-        """resolve-gateway-ip of the domain enable, or removed (classic:
-        enable-resolve-overlay-index, or its no form)."""
-        if enable:
-            evpn = {"resolve-gateway-ip": "enable"}
-            edit_ok(
-                router,
-                "merge",
-                SERVICES,
-                {MODULE: {"domain": [{"name": "dc", "evpn": evpn}]}},
-            )
-        else:
-            edit_ok(
-                router,
-                "remove",
-                SERVICES + "/domain[name='dc']/evpn/resolve-gateway-ip",
-            )
+    def _resolve(router, mode):
+        "The domain's gateway-ip-resolution mode."
+        evpn = {"gateway-ip-resolution": {"mode": mode}}
+        edit_ok(
+            router,
+            "merge",
+            SERVICES,
+            {MODULE: {"domain": [{"name": "dc", "evpn": evpn}]}},
+        )
 
     r2 = tgen.gears["r2"]
     r3 = tgen.gears["r3"]
@@ -651,7 +643,7 @@ def test_gateway_ip_resolve_enabled_late():
     time.sleep(2)
 
     for router in [r2, r3]:
-        _resolve_overlay_index(router, False)
+        _resolve(router, "disabled")
 
     for router in [r2, r3]:
         for afi, prefix, _, _ in ROUTES:
@@ -660,7 +652,7 @@ def test_gateway_ip_resolve_enabled_late():
             assert result is None, "{}: {}".format(router.name, result)
 
     for router in [r2, r3]:
-        _resolve_overlay_index(router, True)
+        _resolve(router, "strict")
 
     for router, ifname in [(r2, L2VNI_SVI), (r3, L3VNI_SVI)]:
         for afi, prefix, gateway, _ in ROUTES:

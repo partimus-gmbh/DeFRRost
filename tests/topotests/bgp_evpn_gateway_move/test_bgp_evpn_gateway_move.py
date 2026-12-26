@@ -39,7 +39,7 @@ After the last step pe1's state must equal its state rebuilt by a restart
 and by a replay of zebra to bgpd (lib/evpn_oracle.py), and zebra's
 installed entries must be the kernel's.
 
-Knobs: the domain's resolve-gateway-ip is enable on every VTEP, the tests
+Knobs: the domain's gateway-ip-resolution is strict on every VTEP, the tests
 at the end take pe1 through its three states: unset and disable (the
 type-5 route is not installed through G) and enable. pe2's vrf-blue has
 ip-prefix-routes ipv4 advertise and gateway-ip enable and redistributes its
@@ -461,50 +461,49 @@ def test_rebuilt_state_equals_incremental_state():
     evpn_oracle.check(tgen.gears["pe1"], [])
 
 
-def _resolve_gateway_ip(router, value):
-    "pe1's domain resolve-gateway-ip set to value, or removed for None."
-    if value is None:
+def _resolution(router, mode):
+    "The gateway-ip-resolution mode of the domain of router, None: unset."
+    if mode is None:
         edit_ok(
-            router, "remove", SERVICES + "/domain[name='dc']/evpn/resolve-gateway-ip"
+            router,
+            "remove",
+            SERVICES + "/domain[name='dc']/evpn/gateway-ip-resolution/mode",
         )
     else:
+        evpn = {"gateway-ip-resolution": {"mode": mode}}
         edit_ok(
             router,
             "merge",
             SERVICES,
-            {
-                MODULE: {
-                    "domain": [{"name": "dc", "evpn": {"resolve-gateway-ip": value}}]
-                }
-            },
+            {MODULE: {"domain": [{"name": "dc", "evpn": evpn}]}},
         )
 
 
-@pytest.mark.parametrize("value", [None, "disable"], ids=["unset", "disable"])
-def test_resolve_gateway_ip_off(value):
-    """With resolve-gateway-ip unset or disable, pe1 does not install the
-    type-5 route through G, and keeps G's entries."""
+def test_resolution_disabled():
+    """With gateway-ip-resolution disabled, pe1 does not install the type-5
+    route through G, and keeps G's entries."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
     pe1 = tgen.gears["pe1"]
-    _resolve_gateway_ip(pe1, value)
+    _resolution(pe1, "disabled")
     for check in (
         partial(_check_no_tenant_route, pe1),
         partial(_check_g_entries, pe1, VTEP["pe3"]),
     ):
         _, result = topotest.run_and_expect(check, None, count=60, wait=1)
-        assert result is None, "resolve-gateway-ip {}: {}".format(value, result)
+        assert result is None, "disabled: {}".format(result)
 
 
-def test_resolve_gateway_ip_enable():
-    "resolve-gateway-ip enable again: pe1 installs the prefix through G."
+@pytest.mark.parametrize("mode", [None, "strict"], ids=["unset", "strict"])
+def test_resolution_again(mode):
+    "Unset, then strict: pe1 installs the prefix through G."
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    _resolve_gateway_ip(tgen.gears["pe1"], "enable")
+    _resolution(tgen.gears["pe1"], mode)
     _check_at(tgen, VTEP["pe3"])
 
 

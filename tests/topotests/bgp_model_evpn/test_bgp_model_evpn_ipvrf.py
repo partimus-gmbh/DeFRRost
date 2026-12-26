@@ -444,26 +444,6 @@ def test_primary_ip_and_mac(tgen):
     expect(rt5_rds(tgen, RED_NET, ["10.0.0.1:4001"]), "RED's subnet")
 
 
-def test_resolve_gateway_ip(tgen):
-    "The domain's resolve-gateway-ip enable, disable, unset."
-    r1 = tgen.gears["r1"]
-    domain = ROOT + "/domain[name='dc']"
-    for value, present in (("enable", True), ("disable", False), ("enable", True)):
-        edit_ok(
-            r1,
-            "merge",
-            ROOT,
-            {
-                MODULE: {
-                    "domain": [{"name": "dc", "evpn": {"resolve-gateway-ip": value}}]
-                }
-            },
-        )
-        expect(state_has(r1, "enable-resolve-overlay-index", present), value)
-    edit_ok(r1, "remove", domain + "/evpn/resolve-gateway-ip")
-    expect(state_has(r1, "enable-resolve-overlay-index", False), "unset")
-
-
 def test_advertise_subnet_of_a_bridge_domain(tgen):
     """bd100 of RED with advertise-subnet-prefix-route enable: r2 has the
     subnet of br100 as RED's RT-5; disable: gone; enable again; RED's RD
