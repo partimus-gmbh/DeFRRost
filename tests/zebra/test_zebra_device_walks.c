@@ -22,6 +22,7 @@
 #include "lib/northbound.h"
 #include "lib/printfrr.h"
 #include "lib/privs.h"
+#include "lib/srcdest_table.h"
 #include "lib/typerb.h"
 #include "lib/wheel.h"
 
@@ -76,17 +77,28 @@ static void check(const char *name, const char *got, const char *want)
 
 /*
  * Steps from one to the next of the interfaces, VRFs and route tables, which
- * are trees of one kind, and the device records that a walk over all reads.
+ * are trees of one kind, from one to the next of the routes, and the device
+ * records that a walk over all reads.
  */
 static unsigned int work;
 
 __typeof__(_rb_next) __real__rb_next, __wrap__rb_next;
+__typeof__(srcdest_route_next) __real_srcdest_route_next, __wrap_srcdest_route_next;
 __typeof__(zevpn_dev_walk) __real_zevpn_dev_walk, __wrap_zevpn_dev_walk;
 
 void *__wrap__rb_next(const struct rb_type *type, void *at)
 {
 	work++;
 	return __real__rb_next(type, at);
+}
+
+/* The tenants have routes, the steps from one to the next count */
+static bool routes_count;
+
+struct route_node *__wrap_srcdest_route_next(struct route_node *rn)
+{
+	work += routes_count;
+	return __real_srcdest_route_next(rn);
 }
 
 static void count_record(const struct zevpn_dev_record *rec, void *arg)
@@ -248,6 +260,40 @@ static void one_message(unsigned int n)
 	zebra_settle();
 	vxlan_says(1, false);
 	zebra_settle();
+}
+
+static struct route_node *kernel_route(unsigned int i, bool comes);
+
+/* Each tenant has a route, and none is over the bridge of the first one */
+static void routes_beside(unsigned int n)
+{
+	/* no dataplane takes what is queued for it, and zebra's queue waits behind that */
+	dplane_set_in_queue_limit(UINT32_MAX, true);
+	routes_count = true;
+	for (unsigned int i = 1; i <= n; i++)
+		assert(kernel_route(i, true));
+}
+
+static void first_bridge_is_down(void)
+{
+	link_message(&(struct link_says){
+		.name = "br1", .ifindex = BR_OF(1), .vrf_id = VRF_OF(1), .down = true });
+}
+
+static void down_beside_routes(unsigned int n)
+{
+	routes_beside(n);
+	work = 0;
+	first_bridge_is_down();
+}
+
+static void down_told_again(unsigned int n)
+{
+	routes_beside(n);
+	first_bridge_is_down();
+	zebra_settle();
+	work = 0;
+	first_bridge_is_down();
 }
 
 /* The work of the event with n tenants, in a child of its own; UINT_MAX: it failed */
@@ -569,6 +615,8 @@ int main(int argc, char **argv)
 	check_work("the end of a device", device_forgotten);
 	check_work("the segments, of which there are none", segments_asked);
 	check_work("the messages about the devices of one tenant", one_message);
+	check_work("a device goes down that no route is over", down_beside_routes);
+	check_work("a device that is down says so again", down_told_again);
 	in_child("routes: the case ran to its end", routes_found);
 	in_child("ports: the case ran to its end", ports_found);
 	in_child("links: the case ran to its end", links_found);

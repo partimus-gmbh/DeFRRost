@@ -17,6 +17,8 @@ CASES = [
     "the end of a device",
     "the segments, of which there are none",
     "the messages about the devices of one tenant",
+    "a device goes down that no route is over",
+    "a device that is down says so again",
     "routes: each of the kernel's is looked at",
     "routes: no table without a route is walked",
     "routes: one that is back is looked at",
