@@ -375,6 +375,7 @@ tests/bgpd/test_bgp_evpn_names.c
 tests/bgpd/test_bgp_evpn_nexthop.c
 tests/bgpd/test_bgp_evpn_nhg_member.c
 tests/bgpd/test_bgp_evpn_nlri_label.c
+tests/bgpd/test_bgp_evpn_outdated.c
 tests/bgpd/test_bgp_evpn_own.c
 tests/bgpd/test_bgp_evpn_policy.c
 tests/bgpd/test_bgp_evpn_policy.h
