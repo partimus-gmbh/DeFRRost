@@ -11,6 +11,15 @@
 
 #include "zebra/zebra_evpn_mac_owner.h"
 
+bool zevpn_mac_owners_differ(const struct zevpn_mac_owners *a, const struct zevpn_mac_owners *b)
+{
+	return a->host != b->host || a->host_static != b->host_static ||
+	       a->peer_active != b->peer_active || a->peer_proxy != b->peer_proxy ||
+	       a->remote != b->remote || a->route_sticky != b->route_sticky ||
+	       a->route_gateway != b->route_gateway || a->gateway != b->gateway ||
+	       a->gateway_anycast != b->gateway_anycast || a->gateway_route != b->gateway_route;
+}
+
 struct zevpn_mac_word zevpn_mac_word(const struct zevpn_mac_owners *own,
 				     const struct zevpn_mac_facts *facts)
 {

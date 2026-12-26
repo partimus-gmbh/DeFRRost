@@ -125,6 +125,24 @@ struct zevpn_mac_event {
 extern uint32_t zevpn_mac_step(struct zevpn_mac_owners *own, const struct zevpn_mac_facts *facts,
 			       const struct zevpn_mac_event *ev);
 
+/* It has a place at this node: a port, a segment, or the device of a set */
+static inline bool zevpn_mac_at_node(const struct zevpn_mac_owners *own)
+{
+	return own->gateway || own->host != ZEVPN_MAC_HOST_NONE;
+}
+
+/* It does not move: its host has that mark, or its route */
+static inline bool zevpn_mac_is_sticky(const struct zevpn_mac_owners *own)
+{
+	return own->host_static || own->route_sticky;
+}
+
+/* No host and no route speaks for it: a set has it, or its neighbors alone need it */
+static inline bool zevpn_mac_unsaid(const struct zevpn_mac_owners *own)
+{
+	return own->host == ZEVPN_MAC_HOST_NONE && own->remote != ZEVPN_MAC_REMOTE_SAID;
+}
+
 /* The MAC is on a port or a segment of this node */
 static inline bool zevpn_mac_is_here(const struct zevpn_mac_owners *own)
 {
@@ -155,6 +173,10 @@ struct zevpn_mac_word {
 	bool is_static;
 	uint32_t seq;
 };
+
+/* Whoever has it is another now, or has it another way. The numbers do not count */
+extern bool zevpn_mac_owners_differ(const struct zevpn_mac_owners *a,
+				    const struct zevpn_mac_owners *b);
 
 extern struct zevpn_mac_word zevpn_mac_word(const struct zevpn_mac_owners *own,
 					    const struct zevpn_mac_facts *facts);

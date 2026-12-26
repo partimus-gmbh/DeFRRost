@@ -298,6 +298,10 @@ static void rules(void)
 	CHECK(!w.gateway || (w.host == ZEVPN_MAC_HOST_NONE && w.remote == ZEVPN_MAC_REMOTE_NONE &&
 			     !w.peer_active && !w.peer_proxy),
 	      "someone else has a part in the MAC of a set");
+	CHECK(!w.host_static || w.host != ZEVPN_MAC_HOST_NONE, "the mark of a host that is gone");
+	CHECK(!w.route_sticky || w.remote == ZEVPN_MAC_REMOTE_SAID,
+	      "the mark of a route that is gone");
+	CHECK(!w.gateway_route || w.gateway, "a route of a set that has no part in the MAC");
 	CHECK(!w.hold || (w.peer_active && here), "a timer for a peer that is not there");
 	CHECK(!(w.peer_active || w.peer_proxy) || here, "a peer of no segment");
 	CHECK(!word.said || !word.proxy || !word.is_static, "a proxy with the mark of a host");
@@ -649,6 +653,32 @@ static void set_marks(void)
 	      "a set gave a MAC back that it has not");
 }
 
+/* Each part of who has a MAC makes a difference, the numbers do not */
+static void differences(void)
+{
+	const struct zevpn_mac_owners nobody = {};
+	const struct zevpn_mac_owners one[] = {
+		{ .host = ZEVPN_MAC_HOST_SILENT },
+		{ .host_static = true },
+		{ .peer_active = true },
+		{ .peer_proxy = true },
+		{ .remote = ZEVPN_MAC_REMOTE_NEEDED },
+		{ .route_sticky = true },
+		{ .route_gateway = true },
+		{ .gateway = true },
+		{ .gateway_anycast = true },
+		{ .gateway_route = true },
+	};
+	const struct zevpn_mac_owners numbers = { .remote_seq = 1, .seq = 1 };
+
+	event = "two that have a MAC";
+	for (size_t i = 0; i < array_size(one); i++) {
+		CHECK(zevpn_mac_owners_differ(&one[i], &nobody), "a difference is not seen");
+		CHECK(!zevpn_mac_owners_differ(&one[i], &one[i]), "one differs from itself");
+	}
+	CHECK(!zevpn_mac_owners_differ(&numbers, &nobody), "a number is a difference");
+}
+
 int main(int argc, char **argv)
 {
 	table = calloc(slots, sizeof(*table));
@@ -667,6 +697,9 @@ int main(int argc, char **argv)
 	set_marks();
 	if (!failures)
 		printf("the marks of a set go with it: OK\n");
+	differences();
+	if (!failures)
+		printf("who has a MAC is compared part by part: OK\n");
 	free(states);
 	free(table);
 	return failures ? 1 : 0;
