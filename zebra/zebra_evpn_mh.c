@@ -2244,6 +2244,28 @@ static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zeb
 		SET_FLAG(es->flags, ZEBRA_EVPNES_BYPASS);
 }
 
+/*
+ * A segment's port is up while its bond has a carrier, and a bond that looks at its
+ * members' links gives that up in its own time, with its own delays. One without
+ * link monitoring, which is how the kernel makes it unless it is told otherwise,
+ * has a carrier for good: there the members' links count.
+ */
+static bool zebra_evpn_es_port_up(const struct zebra_if *zif)
+{
+	const struct list *members = zif->bond_info.mbr_zifs;
+	const struct listnode *node;
+	const struct zebra_if *member;
+
+	if (!if_is_operative(zif->ifp))
+		return false;
+	if (!members || list_isempty(members))
+		return true;
+	for (ALL_LIST_ELEMENTS_RO(members, node, member))
+		if (if_is_operative(member->ifp))
+			return true;
+	return zebra_if_bond_monitors(zif->ifp);
+}
+
 static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_if *zif)
 {
 	struct zebra_evpn_es_vtep *zvtep;
@@ -2271,7 +2293,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_
 	es->zif = zif;
 	zevpn_port_segment(zif->ifp->ifindex);
 	es->attached_ifindex = zif->ifp->ifindex;
-	if (if_is_operative(zif->ifp))
+	if (zebra_evpn_es_port_up(zif))
 		es->flags |= ZEBRA_EVPNES_OPER_UP;
 	zfdb_dev_kick_es(es);
 
@@ -2845,6 +2867,7 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 	struct zebra_mac *mac;
 	struct listnode *node;
 
+	up = up && zebra_evpn_es_port_up(zif);
 	if (old_up == up)
 		return;
 
@@ -3561,6 +3584,14 @@ bool zebra_evpn_is_es_bond_member(struct interface *ifp)
 	return IS_ZEBRA_IF_BOND_SLAVE(zif->ifp) && zif->bondslave_info.bond_if
 	       && ((struct zebra_if *)zif->bondslave_info.bond_if->info)
 			  ->es_info.es;
+}
+
+void zebra_evpn_mh_member_told(struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	if (zebra_evpn_is_es_bond_member(ifp))
+		zebra_evpn_es_if_oper_state_change(zif->bondslave_info.bond_if->info, true);
 }
 
 bool zebra_evpn_mh_member_unjudged(struct interface *ifp)

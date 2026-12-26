@@ -519,6 +519,8 @@ extern void zebra_evpn_mh_update_protodown_bond_mbr(struct zebra_if *zif,
 						    const char *caller);
 extern bool zebra_evpn_is_es_bond(struct interface *ifp);
 extern bool zebra_evpn_is_es_bond_member(struct interface *ifp);
+/* the kernel told of ifp, whose bond can have no word of its own for it */
+extern void zebra_evpn_mh_member_told(struct interface *ifp);
 /* a member of a segment's bond, and nobody knows yet whether its link can be up */
 extern bool zebra_evpn_mh_member_unjudged(struct interface *ifp);
 extern void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, bool covered);

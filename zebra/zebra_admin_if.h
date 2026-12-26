@@ -38,6 +38,12 @@ extern void zebra_if_admin_start(void);
 /* ifp ends in zebra, the link stays as it is */
 extern void zebra_if_admin_fini(struct interface *ifp);
 
+/*
+ * The bond ifp looks at the links of its members, by itself or with ARP. Asks the
+ * kernel. True also if there is no answer: then its carrier is all there is.
+ */
+extern bool zebra_if_bond_monitors(const struct interface *ifp);
+
 /* What holds the link of ifp down beside the operator, nothing if nothing does. */
 extern void zebra_if_admin_show(struct vty *vty, const struct interface *ifp);
 extern void zebra_if_admin_show_json(struct json_object *json, const struct interface *ifp);

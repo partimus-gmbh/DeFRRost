@@ -142,6 +142,38 @@ static struct zebra_admin_reading admin_look(const struct interface *ifp)
 	return link.reading;
 }
 
+static int admin_bond_answer(struct nlmsghdr *h, int startup, void *arg)
+{
+	bool *blind = arg;
+	struct ifinfomsg *ifi = NLMSG_DATA(h);
+	struct rtattr *tb[IFLA_MAX + 1], *info[IFLA_INFO_MAX + 1] = {};
+	struct rtattr *bond[IFLA_BOND_MAX + 1] = {};
+	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifi));
+
+	if (h->nlmsg_type != RTM_NEWLINK || len < 0)
+		return 0;
+	netlink_parse_rtattr(tb, IFLA_MAX, IFLA_RTA(ifi), len);
+	if (tb[IFLA_LINKINFO])
+		netlink_parse_rtattr_nested(info, IFLA_INFO_MAX, tb[IFLA_LINKINFO]);
+	if (!info[IFLA_INFO_KIND] || !info[IFLA_INFO_DATA] ||
+	    strcmp(RTA_DATA(info[IFLA_INFO_KIND]), "bond"))
+		return 0;
+	netlink_parse_rtattr_nested(bond, IFLA_BOND_MAX, info[IFLA_INFO_DATA]);
+	*blind = bond[IFLA_BOND_MIIMON] && !*(uint32_t *)RTA_DATA(bond[IFLA_BOND_MIIMON]) &&
+		 bond[IFLA_BOND_ARP_INTERVAL] &&
+		 !*(uint32_t *)RTA_DATA(bond[IFLA_BOND_ARP_INTERVAL]);
+	return 0;
+}
+
+bool zebra_if_bond_monitors(const struct interface *ifp)
+{
+	struct admin_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
+	bool blind = false;
+
+	(void)admin_talk(ifp, &msg, RTM_GETLINK, admin_bond_answer, &blind);
+	return !blind;
+}
+
 static int admin_write_mark(const struct interface *ifp, bool on, const char *name)
 {
 	struct admin_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
@@ -259,6 +291,9 @@ void zebra_if_admin_event(struct interface *ifp, enum zebra_admin_event_type typ
 {
 	const struct zebra_admin_event ev = { .type = type };
 
+	/* its bond says nothing of it if it does not look at links */
+	if (type == ZEBRA_ADMIN_EV_LINK)
+		zebra_evpn_mh_member_told(ifp);
 	/* every link is looked at when the start is over */
 	if (type != ZEBRA_ADMIN_EV_FOUND || admin_started)
 		admin_event(ifp, &ev);
