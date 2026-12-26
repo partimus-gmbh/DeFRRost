@@ -1907,6 +1907,39 @@ static bool single_active_opens(void)
 	return right && words_heard("100 open 10, 200 open 10");
 }
 
+/*
+ * Another node forwards and leaves, by each of its routes: it can be open for a moment
+ * longer. One that did not forward is waited for no more.
+ */
+static bool single_active_waits_for_who_left(void)
+{
+	bool right;
+
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
+	segment_comes(false);
+	leaves = SINGLE_ACTIVE;
+	says_single_active = true;
+	given("the mode", configured(""));
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF, .pref = 40000 }, 1, false);
+	node_route(ABOVE, PER_ES, true);
+	node_route(ABOVE, 0, true);
+	node_route(ABOVE, 1, true);
+	zebra_names_segment(9, true);
+	settled();
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	node_route(ABOVE, 0, false);
+	right = words_heard("") && waits() && wait_ends() && words_heard("100 open 9");
+	node_goes(ABOVE);
+	right &= words_heard("") && waits() && wait_ends() && words_heard("200 open 9");
+	node_says(OTHER, &below_us, 1, false);
+	node_route(OTHER, PER_ES, true);
+	node_route(OTHER, 0, true);
+	node_goes(OTHER);
+	says_single_active = false;
+	return right && words_heard("") && !waits();
+}
+
 /* A disabled segment is closed and announces nothing. Enabled it begins anew. */
 static bool disabled_is_shut(void)
 {
@@ -3840,6 +3873,8 @@ int main(int argc, char **argv)
 		{ "the port of an all-active segment is free behind the wait", port_is_free },
 		{ "a node with the other mode shuts it until it goes", port_is_shut },
 		{ "single-active opens behind a wait each time", single_active_opens },
+		{ "a single-active EVI waits behind the end of the node that forwarded",
+		  single_active_waits_for_who_left },
 		{ "a single-active EVI waits for the first routes",
 		  single_active_waits_for_first_routes },
 		{ "an open single-active EVI stays open for a new neighbor",
