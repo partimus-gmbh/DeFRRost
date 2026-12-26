@@ -197,6 +197,34 @@ void evpn_vpn_copy_settle(struct bgp_path_info *route, enum evpn_import_op op)
 		vpn_copy_end(route);
 }
 
+/* route can have a copy in a family of the walk. */
+static bool vpn_copy_concerned(struct bgp_path_info *route, const void *event)
+{
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(route->net);
+	const afi_t afi = is_evpn_prefix_ipaddr_v4(evp) ? AFI_IP : AFI_IP6;
+	const uint32_t *families = event;
+
+	return CHECK_FLAG(*families, 1U << afi) && bgp_evpn_type5_route_is_vpn(evp, route);
+}
+
+void evpn_vpn_copies_walk(uint32_t families)
+{
+	const struct evpn_import_scope vpn_table = { .kind = EVPN_IMPORT_VPN_TABLE };
+	const struct evpn_import_routes routes = {
+		.types = EVPN_IMPORT_TYPE(BGP_EVPN_IP_PREFIX_ROUTE),
+		.concerns = vpn_copy_concerned,
+		.event = &families,
+	};
+	struct listnode *node;
+	struct bgp *bgp;
+
+	/* without a VPN table there is no copy, and the one that comes asks for its own walk */
+	if (!families || !bgp_get_default())
+		return;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		bgp_evpn_import_walk(bgp, EVPN_IMPORT_UPDATE, vpn_table, &routes);
+}
+
 void evpn_vpn_copy_route_reap(struct bgp_path_info *route)
 {
 	struct bgp_copy_link *link;
@@ -257,7 +285,7 @@ void evpn_vpn_copies_compare(struct evpn_vpn_copy_counts *counts)
 	struct bgp *bgp;
 
 	memset(counts, 0, sizeof(*counts));
-	if (vpn_leak_held() || bgp_evpn_held())
+	if (!vpn_leak_settled() || bgp_evpn_held())
 		return;
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
 		rib = bgp->rib[AFI_L2VPN][SAFI_EVPN];

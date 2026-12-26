@@ -437,6 +437,9 @@ static inline void vpn_leak_postchange(enum vpn_policy_direction direction,
 				       afi_t afi, struct bgp *bgp_vpn,
 				       struct bgp *bgp_vrf)
 {
+	if (direction == BGP_VPN_POLICY_DIR_FROMVPN)
+		vpn_leak_import_begins(bgp_vrf, afi);
+
 	/* held, installed at the release */
 	if (vpn_leak_held()) {
 		vpn_leak_hold_note(bgp_vrf, afi, direction, true, false);

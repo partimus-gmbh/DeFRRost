@@ -55,6 +55,7 @@ static bool scope_has_bd(const struct evpn_import_scope *scope, const struct evp
 		return true;
 	case EVPN_IMPORT_TENANTS:
 	case EVPN_IMPORT_TENANTS_MARKED:
+	case EVPN_IMPORT_VPN_TABLE:
 		return false;
 	case EVPN_IMPORT_BDS_WALKED:
 		return bd->import.state == EVPN_IMPORT_WALKED;
@@ -77,6 +78,7 @@ static bool scope_has(const struct evpn_import_scope *scope, enum evpn_import_pa
 		return part == EVPN_IMPORT_TENANT &&
 		       ((const struct bgp *)target)->evpn_info->import_marked;
 	case EVPN_IMPORT_BDS_WALKED:
+	case EVPN_IMPORT_VPN_TABLE:
 		return false;
 	case EVPN_IMPORT_ONE:
 		return scope->target == target;
@@ -321,16 +323,6 @@ static void place_step(struct import_pass *pass, const struct evpn_import_want *
 	}
 }
 
-/* The copy of an IP prefix route in the VPN table, which is no target's. */
-static void vpn_copy_settle(struct import_pass *pass, enum evpn_import_op op)
-{
-	if (pass->scope.kind != EVPN_IMPORT_ALL ||
-	    pass->evp.prefix.route_type != BGP_EVPN_IP_PREFIX_ROUTE ||
-	    (!is_evpn_prefix_ipaddr_v4(&pass->evp) && !is_evpn_prefix_ipaddr_v6(&pass->evp)))
-		return;
-	evpn_vpn_copy_settle(pass->route, op);
-}
-
 /* No step of a pass imports: what follows from a copy asks no EVPN route again. */
 #ifdef DEV_BUILD
 static bool pass_runs;
@@ -372,6 +364,10 @@ void bgp_evpn_import_pass(struct bgp_path_info *route, enum evpn_import_op op,
 
 	if (route->type != ZEBRA_ROUTE_BGP || route->sub_type != BGP_ROUTE_NORMAL)
 		return;
+	if (scope.kind == EVPN_IMPORT_VPN_TABLE) {
+		evpn_vpn_copy_settle(route, op);
+		return;
+	}
 	/* the record alone says that there is nothing to do */
 	if (op == EVPN_IMPORT_END && scope.kind != EVPN_IMPORT_ALL && !route->copies)
 		return;
@@ -392,7 +388,9 @@ void bgp_evpn_import_pass(struct bgp_path_info *route, enum evpn_import_op op,
 	copies_end(pass.have, plan.ends);
 	for (size_t i = 0; i < plan.steps; i++)
 		place_step(&pass, &pass.want[i]);
-	vpn_copy_settle(&pass, op);
+	/* the copy of an IP prefix route in the VPN table is no target's */
+	if (scope.kind == EVPN_IMPORT_ALL && pass.evp.prefix.route_type == BGP_EVPN_IP_PREFIX_ROUTE)
+		evpn_vpn_copy_settle(route, op);
 	pass_ends(op);
 
 	if (pass.want != pass.few_want)

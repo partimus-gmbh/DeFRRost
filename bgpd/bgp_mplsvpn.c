@@ -36,6 +36,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_hold.h"
+#include "bgpd/bgp_evpn_vpn_table.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_vpn_export.h"
@@ -3665,6 +3666,15 @@ static bool vpn_leak_accept_own_lost(struct bgp_path_info *bpi, afi_t afi)
 	       !bgp_accept_own_eligible(bpi->peer, afi, SAFI_MPLS_VPN, bpi->attr);
 }
 
+/* No neighbor of the VPN sent it: its owner asks the EVPN route whether it stays. */
+static void vpn_leak_projection_recheck(const struct bgp_path_info *projection)
+{
+	struct bgp_path_info *route = evpn_vpn_copy_route(projection);
+
+	if (route)
+		evpn_vpn_copy_settle(route, EVPN_IMPORT_UPDATE);
+}
+
 /*
  * Every received path of the VPN table of bgp_vpn in afi that receipt
  * would refuse now: without retain-all (all) the ones no importer wants,
@@ -3686,6 +3696,11 @@ static void vpn_leak_received_recheck(struct bgp *bgp_vpn, afi_t afi, bool all)
 			     (bpi != NULL) && (next = bpi->next, 1); bpi = next) {
 				if (!vpn_leak_path_received(bgp_vpn, bpi))
 					continue;
+				if (vpn_path_is_evpn_projection(bpi)) {
+					if (all)
+						vpn_leak_projection_recheck(bpi);
+					continue;
+				}
 				if (!vpn_leak_accept_own_lost(bpi, afi) &&
 				    !(all &&
 				      vpn_leak_retain_unwanted(bgp_vpn, bpi->attr, afi, safi)))

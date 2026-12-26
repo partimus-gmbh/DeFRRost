@@ -247,6 +247,13 @@ static void settle(void)
 	if (queued)
 		return;
 	bgp_evpn_import_finish(base);
+	/* what is due in the VPN table outside of a commit */
+	if (bm->t_vpn_leak_due) {
+		struct event due = *bm->t_vpn_leak_due;
+
+		event_cancel(&bm->t_vpn_leak_due);
+		due.func(&due);
+	}
 	drain(base);
 	drain(red);
 	drain(old);

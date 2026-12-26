@@ -286,6 +286,8 @@ struct bgp_master {
 	struct event *t_bgp_sync_label_manager;
 
 	struct event *t_bgp_zebra_route;
+	/* what is due in the VPN table outside of a leak hold (bgp_leak_hold.c) */
+	struct event *t_vpn_leak_due;
 
 	bool v6_with_v4_nexthops;
 

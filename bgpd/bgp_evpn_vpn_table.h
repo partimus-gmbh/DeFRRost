@@ -29,6 +29,12 @@ struct bgp_path_info;
  */
 extern void evpn_vpn_copy_settle(struct bgp_path_info *route, enum evpn_import_op op);
 
+/*
+ * The same for every received route of families (a bit for each afi): something
+ * beside the routes can want them in the VPN table now (vpn_leak_interest_grows()).
+ */
+extern void evpn_vpn_copies_walk(uint32_t families);
+
 /* The route of copy, a path with extra->evpn->projection, NULL once that is reaped. */
 extern struct bgp_path_info *evpn_vpn_copy_route(const struct bgp_path_info *copy);
 
