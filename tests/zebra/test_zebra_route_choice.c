@@ -55,6 +55,7 @@
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_pw.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/zserv.h"
 
@@ -113,44 +114,77 @@ static devices_t denied;
 
 /* the group a daemon has */
 #define GROUP_ID (ZEBRA_NHG_PROTO_LOWER + 1)
-/* the objects of zebra's own, the one of the daemon has the last place */
-#define OBJECTS (1 << 20)
-#define QUEUE	1024
+/* the objects at one time */
+#define OBJECTS (1 << 14)
+#define QUEUE	(1 << 16)
+/* so many are never needed */
+#define ROUNDS (1 << 16)
+
+/* the route of the subject as the kernel has it: over these devices, none is no route */
+struct fact {
+	devices_t by;
+	bool source; /* it was sent as one that may lead to a gateway */
+};
 
 struct request {
 	struct zebra_dplane_ctx *ctx;
 	bool taken;
 	uint64_t seq, old_seq;
+	struct fact then; /* taken: what the kernel had behind it */
+};
+
+struct object {
+	uint32_t id;
+	devices_t by;
+	uint32_t member[DEVICES]; /* of a group: the objects by each device */
 };
 
 static struct {
 	bool objects;	    /* routes go by objects */
 	bool refuses_route; /* that of the subject */
 	bool refuses_group; /* the daemon's */
-	devices_t object[OBJECTS + 1];
+	struct object object[OBJECTS];
+	size_t count;
 	struct {
 		bool there;
 		uint32_t object;
 		devices_t by, dead; /* it carries its next hops itself */
 		unsigned int requests;
+		bool source;
 	} route;
 	struct request request[QUEUE];
 	size_t first, end;
 } kernel;
 
-/* the numbers of the answer zebra is at */
-static uint64_t answer_seq, answer_old_seq;
+/* the numbers of the answers, which zebra can have several of at a time */
+static struct {
+	const struct zebra_dplane_ctx *ctx;
+	uint64_t seq, old_seq;
+} heard[QUEUE];
+static size_t heard_count;
+/* of these zebra was not given the time to look at yet */
+static size_t heard_since;
+
+static size_t heard_at(const struct zebra_dplane_ctx *ctx)
+{
+	size_t back;
+
+	for (back = 1; back <= MIN(heard_count, (size_t)QUEUE); back++)
+		if (heard[(heard_count - back) % QUEUE].ctx == ctx)
+			break;
+	return (heard_count - back) % QUEUE;
+}
 static int (*results)(struct dplane_ctx_list_head *ctxs);
 
 __typeof__(dplane_ctx_get_seq(NULL)) __wrap_dplane_ctx_get_seq(const struct zebra_dplane_ctx *ctx)
 {
-	return answer_seq;
+	return heard[heard_at(ctx)].seq;
 }
 
 __typeof__(dplane_ctx_get_old_seq(NULL))
 __wrap_dplane_ctx_get_old_seq(const struct zebra_dplane_ctx *ctx)
 {
-	return answer_old_seq;
+	return heard[heard_at(ctx)].old_seq;
 }
 
 void __wrap_zebra_dplane_init(int (*results_fp)(struct dplane_ctx_list_head *))
@@ -190,11 +224,50 @@ route_map_result_t __wrap_zebra_route_map_check(afi_t family, struct route_entry
 									     : RMAP_PERMITMATCH;
 }
 
-static devices_t *object_by(uint32_t id)
+static struct object *object_find(uint32_t id)
 {
-	assert(id < OBJECTS || id == GROUP_ID);
-	return &kernel.object[MIN(id, OBJECTS)];
+	for (size_t i = 0; i < kernel.count; i++)
+		if (kernel.object[i].id == id)
+			return &kernel.object[i];
+	return NULL;
 }
+
+/* The devices that an object goes by, 0: there is none */
+static devices_t object_by(uint32_t id)
+{
+	const struct object *object = object_find(id);
+
+	return object ? object->by : 0;
+}
+
+/* An object that goes by nothing is none */
+static void objects_clean(void)
+{
+	size_t to = 0;
+
+	for (size_t i = 0; i < kernel.count; i++)
+		if (kernel.object[i].by)
+			kernel.object[to++] = kernel.object[i];
+	kernel.count = to;
+}
+
+static void object_set(uint32_t id, devices_t by, const struct nh_grp *grp, uint16_t members)
+{
+	struct object *object = object_find(id);
+	enum device device;
+
+	if (!object) {
+		assert(kernel.count < OBJECTS);
+		object = &kernel.object[kernel.count++];
+	}
+	*object = (struct object){ .id = id, .by = by };
+	for (uint16_t i = 0; i < members; i++)
+		for (device = 0; device < DEVICES; device++)
+			if (CHECK_FLAG(object_by(grp[i].id), DEVICE_BIT(device)))
+				object->member[device] = grp[i].id;
+	objects_clean();
+}
+
 
 static devices_t active_devices(const struct nexthop_group *nhg)
 {
@@ -212,16 +285,43 @@ static devices_t kernel_goes_by(void)
 {
 	if (!kernel.route.there)
 		return 0;
-	return kernel.objects ? *object_by(kernel.route.object)
+	return kernel.objects ? object_by(kernel.route.object)
 			      : kernel.route.by & ~kernel.route.dead;
+}
+
+static struct fact kernel_fact(void)
+{
+	struct fact fact = { .by = kernel_goes_by() };
+
+	fact.source = fact.by && kernel.route.source;
+	return fact;
+}
+
+/* The groups that it is in go on without it, and end with their last member */
+static void object_deleted(uint32_t id)
+{
+	enum device device;
+
+	for (size_t i = 0; i < kernel.count; i++) {
+		struct object *object = &kernel.object[i];
+
+		if (object->id == id)
+			object->by = 0;
+		for (device = 0; device < DEVICES; device++)
+			if (object->member[device] == id)
+				UNSET_FLAG(object->by, DEVICE_BIT(device));
+	}
+	objects_clean();
+	kernel.route.there = kernel_goes_by();
 }
 
 static void kernel_loses(enum device device)
 {
 	size_t i;
 
-	for (i = 0; kernel.objects && i < array_size(kernel.object); i++)
-		UNSET_FLAG(kernel.object[i], DEVICE_BIT(device));
+	for (i = 0; kernel.objects && i < kernel.count; i++)
+		UNSET_FLAG(kernel.object[i].by, DEVICE_BIT(device));
+	objects_clean();
 	SET_FLAG(kernel.route.dead, DEVICE_BIT(device));
 	kernel.route.there = kernel_goes_by();
 }
@@ -248,16 +348,21 @@ static bool takes_object(const struct zebra_dplane_ctx *ctx)
 		return false;
 	if (!count)
 		by = up_of(DEVICE_BIT(dplane_ctx_get_nhe_ng(ctx)->nexthop->ifindex - IFINDEX(0)));
-	for (i = 0; i < count; i++)
-		SET_FLAG(by, *object_by(grp[i].id));
+	for (i = 0; i < count; i++) {
+		if (!object_by(grp[i].id))
+			return false;
+		SET_FLAG(by, object_by(grp[i].id));
+	}
 	if (!by)
 		return false;
-	*object_by(dplane_ctx_get_nhe_id(ctx)) = by;
+	object_set(dplane_ctx_get_nhe_id(ctx), by, grp, count);
 	return true;
 }
 
 static bool takes_route(const struct zebra_dplane_ctx *ctx)
 {
+	devices_t by;
+
 	if (!prefix_same(dplane_ctx_get_dest(ctx), &subject))
 		return true;
 	if (dplane_ctx_get_op(ctx) == DPLANE_OP_ROUTE_DELETE) {
@@ -266,14 +371,16 @@ static bool takes_route(const struct zebra_dplane_ctx *ctx)
 	}
 	if (kernel.refuses_route)
 		return false;
-	kernel.route.object = dplane_ctx_get_nhe_id(ctx);
-	kernel.route.by = active_devices(dplane_ctx_get_ng(ctx));
-	kernel.route.dead = 0;
-	if (!kernel.objects && up_of(kernel.route.by) != kernel.route.by)
+	/* what it refuses changes nothing of what it has */
+	by = active_devices(dplane_ctx_get_ng(ctx));
+	if (kernel.objects ? !object_by(dplane_ctx_get_nhe_id(ctx)) : !by || up_of(by) != by)
 		return false;
+	kernel.route.object = dplane_ctx_get_nhe_id(ctx);
+	kernel.route.by = by;
+	kernel.route.dead = 0;
+	kernel.route.source = CHECK_FLAG(dplane_ctx_get_flags(ctx), ZEBRA_FLAG_GATEWAY_SOURCE);
 	kernel.route.there = true;
-	kernel.route.there = kernel_goes_by();
-	return kernel.route.there;
+	return true;
 }
 
 static void put(struct zebra_dplane_ctx *ctx, uint64_t seq, uint64_t old_seq)
@@ -283,19 +390,30 @@ static void put(struct zebra_dplane_ctx *ctx, uint64_t seq, uint64_t old_seq)
 		(struct request){ .ctx = ctx, .seq = seq, .old_seq = old_seq };
 }
 
-static void kernel_takes(void)
+static void kernel_takes_one(struct request *request)
 {
-	struct request *request = &kernel.request[kernel.first];
 	struct zebra_dplane_ctx *ctx = request->ctx;
 	bool good;
 
 	if (request->taken)
 		return;
 	request->taken = true;
-	good = dplane_ctx_get_op(ctx) == DPLANE_OP_NH_INSTALL ? takes_object(ctx)
-							      : takes_route(ctx);
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_NH_INSTALL) {
+		good = takes_object(ctx);
+	} else if (dplane_ctx_get_op(ctx) == DPLANE_OP_NH_DELETE) {
+		object_deleted(dplane_ctx_get_nhe_id(ctx));
+		good = true;
+	} else {
+		good = takes_route(ctx);
+	}
 	dplane_ctx_set_status(ctx,
 			      good ? ZEBRA_DPLANE_REQUEST_SUCCESS : ZEBRA_DPLANE_REQUEST_FAILURE);
+	request->then = kernel_fact();
+}
+
+static void kernel_takes(void)
+{
+	kernel_takes_one(&kernel.request[kernel.first]);
 }
 
 static void zebra_hears(void)
@@ -303,8 +421,10 @@ static void zebra_hears(void)
 	struct request request = kernel.request[kernel.first++];
 	struct dplane_ctx_list_head ctxs;
 
-	answer_seq = request.seq;
-	answer_old_seq = request.old_seq;
+	heard[heard_count % QUEUE].ctx = request.ctx;
+	heard[heard_count % QUEUE].seq = request.seq;
+	heard[heard_count++ % QUEUE].old_seq = request.old_seq;
+	heard_since++;
 	dplane_ctx_q_init(&ctxs);
 	dplane_ctx_enqueue_tail(&ctxs, request.ctx);
 	if (kernel.first == kernel.end)
@@ -324,6 +444,10 @@ enum zebra_dplane_result __wrap_dplane_nexthop_add(struct nhg_hash_entry *nhe)
 /* the objects of routes that are gone, and the speed of a device, are of no interest */
 enum zebra_dplane_result __wrap_dplane_nexthop_delete(struct nhg_hash_entry *nhe)
 {
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	assert(dplane_ctx_nexthop_init(ctx, DPLANE_OP_NH_DELETE, nhe) == 0);
+	put(ctx, 0, 0);
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
@@ -377,11 +501,12 @@ static void turn_over(struct event *event)
 static void settle(void)
 {
 	struct event ev;
-	unsigned int i;
+	unsigned int i, turns = heard_since / zebra_dplane_get_work_limit();
 	bool over;
 
-	/* an event can ask for one more, twice is enough */
-	for (i = 0; i < 2; i++) {
+	heard_since = 0;
+	/* an event can ask for one more, twice is enough behind the last results */
+	for (i = 0; i < turns + 2; i++) {
 		over = false;
 		event_add_event(zrouter.master, turn_over, &over, 0, NULL);
 		while ((!over || zrouter.mq->size) && event_fetch(zrouter.master, &ev))
@@ -396,7 +521,7 @@ static bool rest(void)
 
 	settle();
 	for (rounds = 0; kernel.first != kernel.end; rounds++) {
-		if (rounds == 200)
+		if (rounds == ROUNDS)
 			return false;
 		kernel_takes();
 		zebra_hears();
@@ -1138,22 +1263,21 @@ static bool objects_of_others(void)
 	bool good;
 
 	for (device = 0; device < DEVICES; device++) {
-		*object_by(group[device].id) = DEVICE_BIT(device);
+		object_set(group[device].id, DEVICE_BIT(device), NULL, 0);
 		zebra_nhg_kernel_find(group[device].id, gateway_on(device), NULL, 0, VRF_DEFAULT,
 				      afi, ZEBRA_ROUTE_KERNEL, true, NULL);
 	}
-	*object_by(6000) = BOTH;
+	object_set(6000, BOTH, group, DEVICES);
 	zebra_nhg_kernel_find(6000, NULL, group, DEVICES, VRF_DEFAULT, afi, ZEBRA_ROUTE_KERNEL,
 			      true, NULL);
 	assert(rest());
 	link_changes(A, false);
-	good = rest() && *object_by(6000) == DEVICE_BIT(B);
+	good = rest() && object_by(6000) == DEVICE_BIT(B);
 	link_changes(A, true);
-	good = rest() && good && *object_by(6000) == BOTH &&
-	       *object_by(group[A].id) == DEVICE_BIT(A);
+	good = rest() && good && object_by(6000) == BOTH && object_by(group[A].id) == DEVICE_BIT(A);
 	if (!good)
-		printf("  the group by 0x%x, its member by 0x%x\n", *object_by(6000),
-		       *object_by(group[A].id));
+		printf("  the group by 0x%x, its member by 0x%x\n", object_by(6000),
+		       object_by(group[A].id));
 	zebra_nhg_kernel_del(6000, VRF_DEFAULT);
 	for (device = 0; device < DEVICES; device++)
 		zebra_nhg_kernel_del(group[device].id, VRF_DEFAULT);
@@ -1350,6 +1474,10 @@ static bool group_replaced_and_a_member_lost(void)
 static struct zserv tracker = { .proto = ZEBRA_ROUTE_BGP };
 static unsigned int answers;
 static struct zapi_nht_answer last_answer;
+/* the devices that the answer goes over, 0: there is no route */
+static devices_t answer_by;
+/* never set back */
+static unsigned long answers_ever;
 
 int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 {
@@ -1358,8 +1486,12 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 
 	if (client == &tracker) {
 		answers++;
+		answers_ever++;
 		stream_set_getp(msg, ZEBRA_HEADER_SIZE);
 		assert(zapi_nexthop_update_decode(msg, &match, &route, &last_answer));
+		answer_by = 0;
+		for (unsigned int i = 0; i < route.nexthop_num; i++)
+			SET_FLAG(answer_by, DEVICE_BIT(route.nexthops[i].ifindex - IFINDEX(0)));
 	}
 	stream_free(msg);
 	return 0;
@@ -1455,6 +1587,26 @@ static bool tracked_over_a_refused_group(void)
 	return good;
 }
 
+/* A client that asks while the kernel has the old members and is to take others */
+static bool tracked_from_an_exchange_on(void)
+{
+	bool good;
+
+	daemon_has_group(BOTH);
+	daemon_sends(0, GROUP_ID);
+	assert(rest() && goes_by(BOTH));
+	daemon_has_group(DEVICE_BIT(A));
+	settle();
+	tracking_starts();
+	good = answered_by(BOTH, "asked on the way");
+	zebra_evaluate_rnh(zebra_vrf_lookup_by_id(subject_vrf), afi, 1, &subject, SAFI_UNICAST);
+	good = answered_by(BOTH, "asked again on the way") && good;
+	good = rest() && good && answered_by(DEVICE_BIT(A), "taken");
+	zebra_remove_rnh_client(tracked(), &tracker);
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
 /*
  * The kernel refuses the route that is to take the place of the one it has. It
  * goes on by that one, and so does the answer. Who asks only then is told that
@@ -1485,6 +1637,50 @@ static bool tracked_over_a_refused_route(void)
 	good = rest() && good && goes_by(DEVICE_BIT(B)) && answered_by(DEVICE_BIT(B), "taken");
 	zebra_remove_rnh_client(tracked(), &tracker);
 	/* no object is left for the cases behind this one, each goes with its route */
+	zrouter.nhg_keep = keep;
+	daemon_sends(DEVICE_BIT(A), 0);
+	assert(rest());
+	route_goes(ZEBRA_ROUTE_BGP);
+	zrouter.zav.v6_rr_semantics = false;
+	return good;
+}
+
+/* the pseudowires that hear of their next hop */
+static unsigned int pseudowires_told;
+
+void __wrap_zebra_pw_update(struct zebra_pw *pw)
+{
+	pseudowires_told++;
+}
+
+/* Two pseudowires ask about the subject, the second one while its route was refused */
+static bool pseudowire_asks_behind_a_refusal(void)
+{
+	struct zebra_pw first = { .af = V6 ? AF_INET6 : AF_INET }, second;
+	uint32_t keep = zrouter.nhg_keep;
+	bool exists, good;
+
+	zrouter.nhg_keep = ZEBRA_DEFAULT_NHG_KEEP_TIMER;
+	zrouter.zav.v6_rr_semantics = true;
+	if (V6)
+		first.nexthop.ipv6 = subject.u.prefix6;
+	else
+		first.nexthop.ipv4 = subject.u.prefix4;
+	second = first;
+	daemon_sends(DEVICE_BIT(A), 0);
+	assert(rest());
+	tracking_starts();
+	zebra_register_rnh_pseudowire(subject_vrf, &first, &exists);
+	kernel.refuses_route = true;
+	daemon_sends(DEVICE_BIT(B), 0);
+	assert(rest());
+	kernel.refuses_route = false;
+	pseudowires_told = 0;
+	zebra_register_rnh_pseudowire(subject_vrf, &second, &exists);
+	good = exists || pseudowires_told;
+	zebra_deregister_rnh_pseudowire(subject_vrf, &first);
+	zebra_deregister_rnh_pseudowire(subject_vrf, &second);
+	zebra_remove_rnh_client(tracked(), &tracker);
 	zrouter.nhg_keep = keep;
 	daemon_sends(DEVICE_BIT(A), 0);
 	assert(rest());
@@ -1574,8 +1770,8 @@ static enum zapi_nht_source mark_behind_an_echo(devices_t by)
 }
 
 /*
- * An echo takes the place of the entry it is of, and has its mark. Another
- * entry can have come since: what is echoed is of nobody knows which mark then.
+ * An echo takes the place of an entry. It says nothing of a mark: that is the
+ * one of the route that the kernel took last, of whichever route the echo is.
  */
 static bool mark_of_an_echo(void)
 {
@@ -1589,7 +1785,7 @@ static bool mark_of_an_echo(void)
 	good = mark_behind_an_echo(DEVICE_BIT(A)) == ZAPI_NHT_SOURCE_NO && good;
 	daemon_marks(DEVICE_BIT(B), 1, ZEBRA_FLAG_GATEWAY_SOURCE);
 	assert(rest());
-	return mark_behind_an_echo(DEVICE_BIT(A)) == ZAPI_NHT_SOURCE_UNKNOWN && good;
+	return mark_behind_an_echo(DEVICE_BIT(A)) == ZAPI_NHT_SOURCE_YES && good;
 }
 
 /* The copy that an imported table makes of a route is no source, in no VRF */
@@ -1605,7 +1801,7 @@ static bool mark_stays_out_of_a_copy(void)
 	assert(rest());
 	RNODE_FOREACH_RE (node(), re)
 		if (re->type == ZEBRA_ROUTE_TABLE)
-			good = zebra_rnh_source(re) == ZAPI_NHT_SOURCE_NO;
+			good = !CHECK_FLAG(re->flags, ZEBRA_FLAG_GATEWAY_SOURCE);
 	RNODE_FOREACH_RE (node(), re)
 		if (re->type == ZEBRA_ROUTE_TABLE)
 			SET_FLAG(re->status, ROUTE_ENTRY_REMOVED);
@@ -2003,6 +2199,501 @@ static bool lost_while_queued(void)
 	return good;
 }
 
+static void says(const char *mode, const char *what, bool good);
+
+/*
+ * The route of the subject goes by the daemon's group, and a client tracks it. In
+ * a kernel without objects it has its next hops itself, and is sent with others.
+ * Everything that can happen to the two, in every order to a depth and in long
+ * random orders: other members, the kernel that takes or refuses and an answer
+ * that comes late, devices, a group that somebody deletes, another word on the
+ * route, the kernel's echoes, a client that asks anew, the route that goes.
+ *
+ * One rule: the client is told what the kernel has by its last answer, less
+ * what the kernel lost since. While a request for the route itself is on its
+ * way the client may keep what was true when that was sent. It can be told that
+ * there is no route where zebra has none that it could name. It is never told
+ * what the kernel did not take.
+ */
+enum order_event {
+	GETS_A,
+	GETS_B,
+	GETS_BOTH,
+	TAKES,	 /* the kernel, up to the next request that is about the subject */
+	REFUSES, /* it takes the ones before that */
+	HEARS,	 /* zebra, the answer to that */
+	FLAPS_A, /* down or up */
+	FLAPS_B,
+	IS_DELETED,
+	IS_SENT,       /* the route, with the same word */
+	IS_SENT_OTHER, /* with the other one */
+	ECHO_LAST,     /* of the route that the kernel took last */
+	ECHO_BEFORE,   /* of the one before that */
+	ASKS_ANEW,
+	GOES,
+	ORDER_EVENTS,
+};
+
+static const char *const order_names[ORDER_EVENTS] = {
+	"A",	   "B",	   "AB",	"takes", "refuses",    "hears", "flapA", "flapB",
+	"deleted", "sent", "sentOther", "echo",	 "echoBefore", "asks",	"goes",
+};
+
+enum order_promise {
+	TOLD_WHAT_IS_THERE, /* after each event */
+	TOLD_WHAT_IS_THERE_AT_REST,
+	WORD_IS_OF_THE_ROUTE,
+	ANSWERED_WHEN_ASKED,
+	ORDER_ENDS,
+	ORDER_PROMISES,
+};
+
+static const char *const order_promises[ORDER_PROMISES] = {
+	"told what the kernel has or had, at every moment",
+	"told what the kernel has when it is at rest",
+	"the word on a gateway is that of the route the kernel has",
+	"who asks anew has an answer",
+	"it comes to an end",
+};
+
+#define ORDER_LONGEST 400
+#define FACT_BIT(f)   (1u << ((f).by << 1 | (f).source))
+
+static struct {
+	enum order_event row[ORDER_LONGEST];
+	unsigned int length;
+	unsigned int broken[ORDER_PROMISES], shown[ORDER_PROMISES];
+	unsigned long orders, events, without_a_route;
+	bool offload;
+
+	/* of the order that runs: */
+	bool source, tracked, sent;
+	struct fact known;	  /* by the last answer that zebra heard */
+	unsigned int may_be;	  /* the facts the client can have been left with */
+	struct fact last, before; /* the routes that the kernel took */
+	bool refused;		  /* the last answer about the route or the group was no */
+	unsigned long asked_at;	  /* the answers before the client asked last */
+	devices_t by;		  /* what the daemon has for the route */
+	bool echo_owed;		  /* offload: the hardware is to say that it has the route */
+	bool deleted;		  /* the group, by somebody */
+} order;
+
+static bool about_object(const struct zebra_dplane_ctx *ctx)
+{
+	return dplane_ctx_get_op(ctx) == DPLANE_OP_NH_INSTALL ||
+	       dplane_ctx_get_op(ctx) == DPLANE_OP_NH_DELETE;
+}
+
+static bool about_subject(const struct zebra_dplane_ctx *ctx)
+{
+	if (about_object(ctx))
+		return dplane_ctx_get_nhe_id(ctx) == GROUP_ID;
+	return prefix_same(dplane_ctx_get_dest(ctx), &subject);
+}
+
+static bool about_route(const struct zebra_dplane_ctx *ctx)
+{
+	return !about_object(ctx) && prefix_same(dplane_ctx_get_dest(ctx), &subject);
+}
+
+static void order_breaks(enum order_promise promise, const char *what)
+{
+	order.broken[promise]++;
+	if (order.shown[promise]++ >= 6)
+		return;
+	printf("  %s%s: %s, kernel said %x%s has %x, told %x word %u, after",
+	       order.offload ? "offload " : "", order_promises[promise], what, order.known.by,
+	       order.known.source ? "s" : "", kernel_goes_by(), answer_by, last_answer.source);
+	for (unsigned int i = order.length > 24 ? order.length - 24 : 0; i < order.length; i++)
+		printf(" %s", order_names[order.row[i]]);
+	printf("\n");
+}
+
+static void fact_loses(struct fact *fact, devices_t by)
+{
+	UNSET_FLAG(fact->by, by);
+	if (!fact->by)
+		fact->source = false;
+}
+
+/* the kernel lost these devices, and said so: also of what it did and zebra did not hear */
+static void order_loses(devices_t by)
+{
+	fact_loses(&order.known, by);
+	for (size_t i = kernel.first; i < kernel.end; i++)
+		if (kernel.request[i].taken)
+			fact_loses(&kernel.request[i].then, by);
+}
+
+static void order_takes(bool refuses)
+{
+	struct request *request;
+	bool about = false;
+
+	for (size_t i = kernel.first; i < kernel.end && !about; i++) {
+		request = &kernel.request[i];
+		if (request->taken)
+			continue;
+		about = about_subject(request->ctx);
+		kernel.refuses_group = kernel.refuses_route = refuses && about;
+		kernel_takes_one(request);
+		if (about_route(request->ctx) && request->then.by && !refuses) {
+			order.before = order.last;
+			order.last = request->then;
+			/* what the echo itself has zebra send is with the hardware */
+			order.echo_owed = order.offload &&
+					  !CHECK_FLAG(dplane_ctx_get_flags(request->ctx),
+						      ZEBRA_FLAG_OFFLOADED);
+		}
+	}
+	kernel.refuses_group = kernel.refuses_route = false;
+}
+
+static bool order_hears(void)
+{
+	bool about = false;
+
+	while (kernel.first != kernel.end && kernel.request[kernel.first].taken && !about) {
+		about = about_subject(kernel.request[kernel.first].ctx);
+		order.known = kernel.request[kernel.first].then;
+		if (about)
+			order.refused = dplane_ctx_get_status(kernel.request[kernel.first].ctx) !=
+					ZEBRA_DPLANE_REQUEST_SUCCESS;
+		zebra_hears();
+	}
+	return about;
+}
+
+static void order_sends(uint32_t session, uint32_t flags, devices_t by)
+{
+	struct nexthop_group nhg = {};
+	struct route_entry *re;
+
+	re = zebra_rib_route_entry_new(subject_vrf, ZEBRA_ROUTE_BGP, 0, flags,
+				       kernel.objects ? GROUP_ID : 0, SUBJECT_TABLE, 0, 0, 20, 0);
+	re->session = session;
+	if (!kernel.objects)
+		gateways_on(&nhg, by);
+	rib_add_multipath(afi, SAFI_UNICAST, &subject, NULL, re, kernel.objects ? NULL : &nhg,
+			  false, false);
+	nexthops_free(nhg.nexthop);
+}
+
+static void order_is_sent(void)
+{
+	order_sends(1, order.source ? ZEBRA_FLAG_GATEWAY_SOURCE : 0, order.by);
+	order.sent = true;
+}
+
+/* The daemon has other next hops for its route */
+static void order_gets(devices_t by)
+{
+	order.by = by;
+	if (kernel.objects)
+		daemon_has_group(by);
+	else if (order.sent)
+		order_is_sent();
+}
+
+/* the echo has the group's number, and the kernel knows of no word */
+static void order_echo(const struct fact *fact)
+{
+	if (order.offload && fact->by && order.sent)
+		order_sends(RIB_SESSION_KERNEL, ZEBRA_FLAG_SELFROUTE | ZEBRA_FLAG_OFFLOADED,
+			    fact->by);
+}
+
+static void order_flaps(enum device device)
+{
+	bool up = if_is_operative(devices[device]);
+
+	link_changes(device, !up);
+	if (up)
+		order_loses(DEVICE_BIT(device));
+}
+
+static void order_asks(void)
+{
+	if (order.tracked)
+		zebra_remove_rnh_client(tracked(), &tracker);
+	order.tracked = true;
+	order.asked_at = answers_ever;
+	answer_by = 0;
+	tracking_starts();
+	/* what it was told before is no longer what it goes by */
+	order.may_be = FACT_BIT(order.known);
+}
+
+/* false: the order without this event is the same one */
+static bool order_can(enum order_event event)
+{
+	const struct request *first = &kernel.request[kernel.first], *last;
+
+	last = kernel.first == kernel.end ? NULL : &kernel.request[kernel.end - 1];
+	switch (event) {
+	case TAKES:
+	case REFUSES:
+		return last && !last->taken;
+	case HEARS:
+		return last && first->taken;
+	case ECHO_LAST:
+		return order.offload && order.sent && order.last.by;
+	case ECHO_BEFORE:
+		return order.offload && order.sent && order.before.by;
+	case GOES:
+		return order.sent;
+	case IS_DELETED:
+		return kernel.objects;
+	case GETS_A:
+	case GETS_B:
+	case GETS_BOTH:
+		return kernel.objects || order.sent;
+	case FLAPS_A:
+	case FLAPS_B:
+	case IS_SENT:
+	case IS_SENT_OTHER:
+	case ASKS_ANEW:
+	case ORDER_EVENTS:
+		break;
+	}
+	return true;
+}
+
+static void order_does(enum order_event event)
+{
+	switch (event) {
+	case GETS_A:
+		order_gets(DEVICE_BIT(A));
+		break;
+	case GETS_B:
+		order_gets(DEVICE_BIT(B));
+		break;
+	case GETS_BOTH:
+		order_gets(BOTH);
+		break;
+	case TAKES:
+	case REFUSES:
+		order_takes(event == REFUSES);
+		break;
+	case HEARS:
+		order_hears();
+		break;
+	case FLAPS_A:
+	case FLAPS_B:
+		order_flaps(event == FLAPS_A ? A : B);
+		break;
+	case IS_DELETED:
+		object_deleted(GROUP_ID);
+		order.deleted = true;
+		order_loses(BOTH);
+		zebra_nhg_kernel_del(GROUP_ID, VRF_DEFAULT);
+		break;
+	case IS_SENT_OTHER:
+		order.source = !order.source;
+		fallthrough;
+	case IS_SENT:
+		order_is_sent();
+		break;
+	case ECHO_LAST:
+		order_echo(&order.last);
+		order.echo_owed = false;
+		break;
+	case ECHO_BEFORE:
+		order_echo(&order.before);
+		break;
+	case ASKS_ANEW:
+		order_asks();
+		break;
+	case GOES:
+		rib_delete(afi, SAFI_UNICAST, subject_vrf, ZEBRA_ROUTE_BGP, 0, 0, &subject, NULL,
+			   NULL, 0, SUBJECT_TABLE, 0, 0, false);
+		order.sent = order.echo_owed = false;
+		break;
+	case ORDER_EVENTS:
+		assert(!"no event");
+	}
+}
+
+/* The facts that are left once the kernel took what zebra has it delete: without those members */
+static unsigned int order_going(void)
+{
+	const struct request *request;
+	devices_t going = 0;
+	unsigned int facts = 0;
+	struct fact fact;
+
+	for (size_t i = kernel.first; i < kernel.end; i++) {
+		request = &kernel.request[i];
+		if (dplane_ctx_get_op(request->ctx) == DPLANE_OP_NH_DELETE)
+			SET_FLAG(going,
+				 DEVICE_BIT(dplane_ctx_get_nhe_ng(request->ctx)->nexthop->ifindex -
+					    IFINDEX(0)));
+	}
+	for (unsigned int bit = 0; bit < 2 * (BOTH + 1); bit++) {
+		if (!CHECK_FLAG(order.may_be, 1u << bit))
+			continue;
+		fact = (struct fact){ .by = (bit >> 1) & ~going, .source = bit & 1 };
+		if (fact.by)
+			SET_FLAG(facts, FACT_BIT(fact));
+	}
+	return facts;
+}
+
+/*
+ * The kernel has a route over members that the daemon took back, and of those that
+ * it has now none works: zebra has no route that it could name.
+ */
+static bool order_left_behind(void)
+{
+	return (order.deleted || !kernel.objects) && !up_of(order.by);
+}
+
+/* what the client was told, against what zebra can know of the kernel */
+static void order_looks(bool at_rest)
+{
+	struct fact told = { .by = answer_by, .source = last_answer.source == ZAPI_NHT_SOURCE_YES };
+	bool waits = order.echo_owed && order.known.by;
+	unsigned int may_be;
+
+	for (size_t i = kernel.first; i < kernel.end; i++)
+		waits = waits || about_route(kernel.request[i].ctx);
+	order.may_be = (waits ? order.may_be : 0) | FACT_BIT(order.known);
+	if (!waits && answers_ever == order.asked_at)
+		order_breaks(ANSWERED_WHEN_ASKED, "");
+
+	if (!told.by) {
+		order.without_a_route += order.known.by != 0;
+		if (at_rest && order.known.by && !order.refused && !order_left_behind())
+			order_breaks(TOLD_WHAT_IS_THERE_AT_REST, "no route");
+		return;
+	}
+	if (at_rest && told.by != order.known.by)
+		order_breaks(TOLD_WHAT_IS_THERE_AT_REST, "others");
+	may_be = order.may_be | order_going();
+	if (!(may_be & (FACT_BIT(told) | 1u << (told.by << 1 | !told.source))))
+		order_breaks(TOLD_WHAT_IS_THERE, "others");
+	else if (!(may_be & FACT_BIT(told)) || last_answer.source == ZAPI_NHT_SOURCE_UNKNOWN)
+		order_breaks(WORD_IS_OF_THE_ROUTE, at_rest ? "at rest" : "on the way");
+}
+
+/* the kernel takes and says everything */
+static bool order_rests(void)
+{
+	unsigned int rounds;
+
+	settle();
+	for (rounds = 0; kernel.first != kernel.end || (order.echo_owed && kernel_goes_by());
+	     rounds++) {
+		if (rounds == ROUNDS)
+			return false;
+		if (kernel.first == kernel.end) {
+			order_does(ECHO_LAST);
+		} else {
+			order_takes(false);
+			order_hears();
+		}
+		settle();
+	}
+	return true;
+}
+
+static void order_starts(void)
+{
+	order.source = true;
+	order.sent = order.tracked = false;
+	order.refused = order.echo_owed = order.deleted = false;
+	order.last = order.before = order.known = (struct fact){};
+	order_gets(DEVICE_BIT(A));
+	order_does(IS_SENT);
+	if (!order_rests())
+		order_breaks(ORDER_ENDS, "at the start");
+	order_asks();
+	settle();
+	order_looks(true);
+}
+
+static void order_ends(void)
+{
+	enum device device;
+
+	if (!order_rests())
+		order_breaks(ORDER_ENDS, "at rest");
+	order_looks(true);
+	order.length = 0;
+	zebra_remove_rnh_client(tracked(), &tracker);
+	for (device = 0; device < DEVICES; device++)
+		if (!if_is_operative(devices[device]))
+			link_changes(device, true);
+	assert(rest());
+	route_goes(ZEBRA_ROUTE_BGP);
+}
+
+static void order_goes_on(enum order_event event)
+{
+	order.row[order.length++] = event;
+	order.events++;
+	order_does(event);
+	settle();
+	order_looks(false);
+}
+
+/* every order of this many events */
+static void every_order(unsigned int depth)
+{
+	unsigned long places[8] = { 1 }, n;
+	unsigned int i;
+
+	assert(depth < array_size(places));
+	for (i = 1; i <= depth; i++)
+		places[i] = places[i - 1] * ORDER_EVENTS;
+	for (n = 0; n < places[depth]; n++) {
+		order_starts();
+		for (i = depth; i > 0; i--) {
+			enum order_event event = n / places[i - 1] % ORDER_EVENTS;
+
+			if (!order_can(event))
+				break;
+			order_goes_on(event);
+		}
+		order_ends();
+		/* all that begin like this one are shorter ones */
+		if (i)
+			n += places[i - 1] - 1 - n % places[i - 1];
+		else
+			order.orders++;
+	}
+}
+
+static void random_orders(unsigned int count, uint32_t seed)
+{
+	while (count--) {
+		order.orders++;
+		order_starts();
+		while (order.length < ORDER_LONGEST) {
+			seed ^= seed << 13;
+			seed ^= seed >> 17;
+			seed ^= seed << 5;
+			if (order_can(seed % ORDER_EVENTS))
+				order_goes_on(seed % ORDER_EVENTS);
+		}
+		order_ends();
+	}
+}
+
+static void orders_say(const char *what)
+{
+	enum order_promise promise;
+
+	printf("  %s: %lu orders, %lu events, %lu times no route beside one that is there\n", what,
+	       order.orders, order.events, order.without_a_route);
+	for (promise = 0; promise < ORDER_PROMISES; promise++) {
+		if (order.broken[promise])
+			printf("  %u times\n", order.broken[promise]);
+		says(what, order_promises[promise], !order.broken[promise]);
+	}
+	memset(&order, 0, sizeof(order));
+}
+
 static void says(const char *mode, const char *what, bool good)
 {
 	printf("%s: %s: %s\n", mode, what, good ? "OK" : "failed");
@@ -2076,6 +2767,8 @@ static void every_case(const char *mode)
 	     map_changes_while_queued(ZEBRA_ROUTE_STATIC));
 	says(mode, "lost in the kernel while a new one waits", lost_while_queued());
 	says(mode, "a refused replacement for who tracks it", tracked_over_a_refused_route());
+	says(mode, "a refused replacement for a pseudowire that asks behind it",
+	     pseudowire_asks_behind_a_refusal());
 	says(mode, "a source of a gateway for who tracks it", mark_is_told());
 	says(mode, "a source of a gateway, echoed by the kernel", mark_of_an_echo());
 	says(mode, "a source of a gateway, copied by an imported table",
@@ -2093,6 +2786,8 @@ static void every_case(const char *mode)
 	says(mode, "a group replaced, its new member lost", group_replaced_and_a_member_lost());
 	says(mode, "a group's members for who tracks its route", tracked_over_a_group());
 	says(mode, "a refused group for who tracks its route", tracked_over_a_refused_group());
+	says(mode, "a group's old members for who asks while they are there",
+	     tracked_from_an_exchange_on());
 	says(mode, "a refused replacement, and the route that was kept goes",
 	     tracked_until_the_kept_route_goes());
 }
@@ -2185,6 +2880,57 @@ static void look_at(const struct mode *mode)
 	zebra_nhg_enable_kernel_nexthops(mode->objects);
 }
 
+static void all_orders(void)
+{
+	static const char *const names[] = { "every order", "every order, offload" };
+	static const char *const long_names[] = { "long orders", "long orders, offload" };
+
+	/* one request takes the place of an IPv6 route */
+	zrouter.zav.v6_rr_semantics = true;
+	for (int offload = 0; offload < 2; offload++) {
+		order.offload = zrouter.zav.asic_offloaded = offload;
+		for (unsigned int depth = 1; depth <= 4; depth++)
+			every_order(depth);
+		orders_say(names[offload]);
+		order.offload = offload;
+		random_orders(100, 2463534242u + offload);
+		orders_say(long_names[offload]);
+	}
+	zrouter.zav.asic_offloaded = false;
+
+	/* and shorter where the rest of zebra has another part in it */
+	for (size_t mode = 0; mode < array_size(modes) && modes[mode].objects; mode++) {
+		look_at(&modes[mode]);
+		for (unsigned int depth = 1; depth <= 3; depth++)
+			every_order(depth);
+		random_orders(20, 88675123u + mode);
+		orders_say(modes[mode].name);
+	}
+	look_at(&modes[0]);
+	zrouter.zav.v6_rr_semantics = false;
+}
+
+/* The entries of members that nobody uses stay, as they do in a running zebra */
+static void orders_with_leftovers(void)
+{
+	static const char *const leftover_names[] = {
+		"entries that stay, IPv4",
+		"entries that stay, IPv6",
+		"entries that stay, IPv4, no objects",
+		"entries that stay, IPv6, no objects",
+	};
+
+	zrouter.nhg_keep = ZEBRA_DEFAULT_NHG_KEEP_TIMER;
+	zrouter.zav.v6_rr_semantics = true;
+	for (size_t mode = 0; mode < array_size(modes); mode++) {
+		look_at(&modes[mode]);
+		for (unsigned int depth = 1; depth <= (modes[mode].objects ? 2 : 3); depth++)
+			every_order(depth);
+		random_orders(20, 5783321u + mode);
+		orders_say(leftover_names[mode]);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	enum pair_promise promise;
@@ -2222,8 +2968,10 @@ int main(int argc, char **argv)
 		     !broken[false] && !broken[true]);
 	}
 
+	all_orders();
 	says("long lived", "2^31 numbers later", long_lived(1ULL << 31 | 1ULL << 16));
 	says("long lived", "2^32 numbers later", long_lived(1ULL << 32 | 1ULL << 8));
+	orders_with_leftovers();
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

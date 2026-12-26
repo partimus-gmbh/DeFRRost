@@ -17,6 +17,7 @@
 
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_pw.h"
 #include "zebra/zebra_routemap.h"
 #include "zebra/zserv.h"
 
@@ -34,6 +35,7 @@ extern __typeof__(dplane_route_add) __wrap_dplane_route_add;
 extern __typeof__(dplane_route_update) __wrap_dplane_route_update;
 extern __typeof__(dplane_route_delete) __wrap_dplane_route_delete;
 extern __typeof__(zserv_send_message) __wrap_zserv_send_message;
+extern __typeof__(zebra_pw_update) __wrap_zebra_pw_update;
 extern __typeof__(dplane_ctx_get_seq) __wrap_dplane_ctx_get_seq;
 extern __typeof__(dplane_ctx_get_old_seq) __wrap_dplane_ctx_get_old_seq;
 
