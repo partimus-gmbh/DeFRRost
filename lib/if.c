@@ -16,6 +16,7 @@
 #include "vty.h"
 #include "command.h"
 #include "vrf.h"
+#include "vrf_zapi.h"
 #include "if.h"
 #include "sockunion.h"
 #include "prefix.h"
@@ -193,6 +194,7 @@ void if_destroy_via_zapi(struct interface *ifp)
 {
 	hook_call(if_unreal, ifp);
 
+	ifp->zapi_session = ZAPI_SESSION_NONE;
 	ifp->oldifindex = ifp->ifindex;
 	if_set_index(ifp, IFINDEX_INTERNAL);
 

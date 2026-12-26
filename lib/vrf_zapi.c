@@ -233,3 +233,25 @@ struct zclient_vrf_result zclient_vrf_step(enum zclient_vrf_state state,
 	}
 	return result;
 }
+
+uint32_t zapi_session_next(uint32_t session)
+{
+	session++;
+	return session == ZAPI_SESSION_NONE ? session + 1 : session;
+}
+
+bool zapi_told_ends(enum zapi_told_event event, uint32_t told, uint32_t session)
+{
+	if (told == ZAPI_SESSION_NONE)
+		return false;
+
+	switch (event) {
+	case ZAPI_TOLD_SAME:
+		break;
+	case ZAPI_TOLD_OTHER:
+		return true;
+	case ZAPI_TOLD_ALL:
+		return told != session;
+	}
+	return false;
+}

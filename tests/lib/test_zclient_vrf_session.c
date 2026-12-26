@@ -164,6 +164,8 @@ static int listener;
 static int peer = -1;
 
 static vrf_id_t told[N_NAMES];
+/* in this session */
+static bool told_now[N_NAMES];
 static bool configured[N_NAMES];
 static bool first;
 static bool ended;
@@ -268,6 +270,7 @@ static void send_add(int name, vrf_id_t id)
 	end_status = 0;
 	if (!contradicts) {
 		told[name] = id;
+		told_now[name] = true;
 		wanted_adds++;
 		n_adds++;
 	} else if (first) {
@@ -306,10 +309,16 @@ static void send_mark(void)
 	zclient_create_header(s, ZEBRA_VRF_INVENTORY_DONE, VRF_DEFAULT);
 	send_message(s);
 	first = false;
+	/* what an earlier zebra told and this one has no more is over */
+	for (int i = 0; i < N_NAMES; i++)
+		if (!told_now[i])
+			told[i] = 0;
+	check_tables();
 }
 
 static void client_connects(void)
 {
+	memset(told_now, 0, sizeof(told_now));
 	event_cancel(&client->t_connect);
 	if (zclient_start(client) != 0) {
 		printf("zclient_start failed\n");

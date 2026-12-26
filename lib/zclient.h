@@ -355,8 +355,9 @@ typedef enum {
 	 * answers an asynchronous client's hello with ZEBRA_CAPABILITIES,
 	 * then the ZEBRA_VRF_ADDs of its inventory, then this. It ends the
 	 * list of VRF adds zebra sends in answer to the hello: a VRF add
-	 * after it is a live change. It says nothing of interfaces. A client
-	 * of a zebra that never sends it gets no end of the inventory.
+	 * after it is a live change. It says nothing of interfaces, see
+	 * ZEBRA_INTERFACE_INVENTORY_DONE. A VRF that an earlier zebra told and
+	 * that has no add in front of it is gone.
 	 */
 	ZEBRA_VRF_INVENTORY_DONE,
 	/*
@@ -381,6 +382,14 @@ typedef enum {
 	 * underlay's).
 	 */
 	ZEBRA_EVPN_ES_ROLE,
+	/*
+	 * The end of the interface inventory (no body, header VRF_DEFAULT):
+	 * behind the interfaces of all VRFs and their addresses, the answer to
+	 * a ZEBRA_INTERFACE_ADD for VRF_DEFAULT, which every client sends right
+	 * behind its hello. An interface or an address that an earlier zebra
+	 * told and that is not in front of it is gone.
+	 */
+	ZEBRA_INTERFACE_INVENTORY_DONE,
 } zebra_message_types_t;
 
 /*

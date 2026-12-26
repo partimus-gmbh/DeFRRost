@@ -30,6 +30,7 @@ frr_northbound*
 /bgpd/test_bgp_vpn_export_plan
 /bgpd/test_bgp_vrf_import_plan
 /bgpd/test_bgp_gr_deferred
+/bgpd/test_bgp_gr_evpn_ends
 /bgpd/test_bgp_gr_evpn_wait
 /bgpd/test_bgp_gr_timers
 /bgpd/test_bgp_model_evpn_claims
@@ -254,6 +255,7 @@ frr_northbound*
 /lib/test_vrf_model_yang
 /lib/test_vrf_zapi_add_case
 /lib/test_zapi_evpn
+/lib/test_zclient_inventory
 /lib/test_zclient_opaque_notify
 /lib/test_zclient_refused_encode
 /lib/test_zclient_vrf_end
@@ -287,6 +289,7 @@ frr_northbound*
 /zebra/test_zebra_evpn_adapter
 /zebra/test_zebra_evpn_learn_wire
 /zebra/test_zebra_evpn_look
+/zebra/test_zebra_device_told
 /zebra/test_zebra_device_walks
 /zebra/test_zebra_evpn_tenants
 /zebra/test_zebra_evpn_member

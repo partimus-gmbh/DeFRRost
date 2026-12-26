@@ -29,7 +29,7 @@ from fdb_rows_common import (
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.mgmt_edit import edit_ok, edits_ok, typed_merge, vrf_xpath
-from lib.vrf_contradiction import each_ends_once, log_sizes, start_new
+from lib.vrf_contradiction import pids
 
 # the start without -K, and some time for the look behind it
 START = 120
@@ -234,7 +234,8 @@ def test_a_router_mac_whose_tenant_comes_late(tgen, leaves, device):
     """zebra is killed, leaf2 has no route for the tenant any more, and the
     tenant's VRF goes at leaf1. zebra starts, and its start is over without the
     VRF. Then it comes. The rows of leaf2's router MAC, which nobody names, go.
-    The VRF has another number then: bgpd and staticd of leaf1 end at that."""
+    The VRF has another number then, and no daemon of leaf1 has the old one any more:
+    all go on."""
     leaf1, leaf2, _ = leaves
     mac = "00:00:5e:00:53:62"
     single = device == "vxlan0"
@@ -265,11 +266,9 @@ def test_a_router_mac_whose_tenant_comes_late(tgen, leaves, device):
     stays(l3vni_is(leaf1, False), "the L3VNI without its tenant", START + LOOK)
     now = there()
     assert now is None, "the rows before the tenant comes: %s" % now
-    per_vrf = ["bgpd", "staticd"]
-    sizes = log_sizes(leaf1, per_vrf)
+    before = pids(leaf1)
     tenant_device(leaf1)
     expect(l3vni_is(leaf1, True), "the L3VNI of leaf1 with its tenant")
     none = rows_are(leaf1, mac, L3VNI, of_tenant, NO_ROW, L3VLAN)
     topotest.expect_within(none, None, LOOK, "the rows of the router MAC go")
-    each_ends_once(leaf1, per_vrf, sizes, "tenant")
-    start_new(leaf1, per_vrf)
+    assert pids(leaf1) == before, "a daemon of leaf1 ended"

@@ -175,7 +175,7 @@ def test_the_address_left_while_zebra_was_away(r1):
     r1.cmd_raises("ip link set moves nomaster")
     r1.startDaemons(["zebra"])
     expect(check_active, r1, "RED", True)
-    # a VRF that goes before that stays in bgpd, nobody takes it back
+    # the VRF goes behind that, by a message and not by an inventory without it
     expect(check_bgpd_said_hello, r1)
     r1.cmd_raises("ip link del RED")
     expect(check_vrf_gone, r1)
