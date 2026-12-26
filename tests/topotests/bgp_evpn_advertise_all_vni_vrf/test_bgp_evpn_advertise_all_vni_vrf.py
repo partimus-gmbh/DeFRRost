@@ -65,6 +65,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.common_config import (
     create_address_on_interface,
     required_linux_kernel_version,
@@ -1468,30 +1469,17 @@ def test_domain_cases_removed():
 
 
 RT_MAP = "RT5"
-RT_MAP_PATH = "/frr-route-map:lib"
-RT_MAP_TREE = {
-    "frr-route-map:lib": {
-        "route-map": [
-            {
-                "name": RT_MAP,
-                "entry": [
-                    {
-                        "sequence": 10,
-                        "action": "permit",
-                        "set-action": [
-                            {
-                                "action": "frr-bgp-route-map:set-extcommunity-rt",
-                                "rmap-set-action": {
-                                    "frr-bgp-route-map:extcommunity-rt": "65000:5"
-                                },
-                            }
-                        ],
-                    }
-                ],
-            }
-        ]
-    }
-}
+RT_MAP_PATH = policy_model.ROUTE_MAPS
+RT_MAP_TREE = policy_model.route_maps(
+    policy_model.route_map(
+        RT_MAP,
+        policy_model.entry(
+            10,
+            "permit",
+            actions=[policy_model.action("set-extcommunity-rt", "65000:5")],
+        ),
+    )
+)
 
 
 def _export_map_path(pe):

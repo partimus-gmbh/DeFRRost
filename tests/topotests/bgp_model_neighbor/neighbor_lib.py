@@ -18,6 +18,7 @@ configured JSON of r1 alone.
 import json
 
 from lib import topotest
+from lib import policy_model
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import config, config_loads_ok, edit_ok, edits_ok
 from lib.topogen import Topogen
@@ -139,10 +140,9 @@ def classic(router, text):
 
 def bgp_set(action, leaf, value):
     "A set-action of bgpd's route-map clauses (frr-bgp-route-map)."
-    return {
-        "action": "frr-bgp-route-map:" + action,
-        "rmap-set-action": {"frr-bgp-route-map:" + leaf: value},
-    }
+    return policy_model.change(
+        "frr-bgp-route-map:" + action, {"frr-bgp-route-map:" + leaf: value}
+    )
 
 
 def policy(router, route_maps, prefix_lists=()):
@@ -151,10 +151,10 @@ def policy(router, route_maps, prefix_lists=()):
     router, a classic bgpd too, takes its policy from there."""
     edits = []
     if prefix_lists:
-        filters = {"frr-filter:lib": {"prefix-list": list(prefix_lists)}}
-        edits.append(("merge", "/frr-filter:lib", filters))
-    maps = {"frr-route-map:lib": {"route-map": list(route_maps)}}
-    edits.append(("merge", "/frr-route-map:lib", maps))
+        filters = policy_model.filters(prefix_lists=list(prefix_lists))
+        edits.append(("merge", policy_model.FILTERS, filters))
+    maps = policy_model.route_maps(*list(route_maps))
+    edits.append(("merge", policy_model.ROUTE_MAPS, maps))
     edits_ok(router, edits)
 
 

@@ -22,6 +22,7 @@ import json
 import os
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -45,7 +46,7 @@ def tgen(request):
     tgen.stop_topology()
 
 
-POLICY = "/frr-bgp-policy:bgp-policy"
+POLICY = policy_model.BGP_LISTS
 
 
 def a_entry(router, regex):
@@ -54,16 +55,13 @@ def a_entry(router, regex):
         router,
         "merge",
         POLICY,
-        {
-            "frr-bgp-policy:bgp-policy": {
-                "as-path-list": [
-                    {
-                        "name": "A",
-                        "entry": [{"sequence": 5, "action": "permit", "regex": regex}],
-                    }
-                ]
-            }
-        },
+        policy_model.bgp_lists(
+            as_path=[
+                policy_model.as_path_list(
+                    "A", policy_model.entry(5, "permit", regex=regex)
+                )
+            ]
+        ),
     )
 
 
@@ -144,21 +142,19 @@ def test_route_json_shows_the_current_alias(tgen):
         r1,
         "merge",
         POLICY,
-        {
-            "frr-bgp-policy:bgp-policy": {
-                "community-alias": [
-                    {"global-admin": 65001, "local-admin": 100, "alias": "NEW"}
-                ],
-                "large-community-alias": [
-                    {
-                        "global-admin": 65001,
-                        "local-data-1": 1,
-                        "local-data-2": 1,
-                        "alias": "LARGE",
-                    }
-                ],
-            }
-        },
+        policy_model.bgp_lists(
+            community_alias=[
+                {"global-admin": 65001, "local-admin": 100, "alias": "NEW"}
+            ],
+            large_community_alias=[
+                {
+                    "global-admin": 65001,
+                    "local-data-1": 1,
+                    "local-data-2": 1,
+                    "alias": "LARGE",
+                }
+            ],
+        ),
     )
     assert wait_lists(r1, ["NEW", "CUSTOM"], ["LARGE"]) is None
     # the route itself did not change

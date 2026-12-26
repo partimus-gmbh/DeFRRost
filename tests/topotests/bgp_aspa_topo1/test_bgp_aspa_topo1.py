@@ -34,6 +34,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.topolog import logger
@@ -331,51 +332,24 @@ def test_aspa_direction_matters():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "ASPA-IN",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-bgp-route-map:aspa",
-                                        "rmap-match-condition": {
-                                            "frr-bgp-route-map:aspa-direction": "downstream"
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "sequence": 20,
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-bgp-route-map:aspa",
-                                        "rmap-match-condition": {
-                                            "frr-bgp-route-map:aspa-direction": "downstream"
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "sequence": 30,
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-bgp-route-map:aspa",
-                                        "rmap-match-condition": {
-                                            "frr-bgp-route-map:aspa-direction": "downstream"
-                                        },
-                                    }
-                                ],
-                            },
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "ASPA-IN",
+                policy_model.entry(
+                    10,
+                    matches=[policy_model.match("aspa", aspa_direction="downstream")],
+                ),
+                policy_model.entry(
+                    20,
+                    matches=[policy_model.match("aspa", aspa_direction="downstream")],
+                ),
+                policy_model.entry(
+                    30,
+                    matches=[policy_model.match("aspa", aspa_direction="downstream")],
+                ),
+            )
+        ),
     )
     tgen.gears["r2"].vtysh_cmd("clear bgp * soft in")
 
@@ -493,9 +467,9 @@ def test_aspa_match_survives_config_write():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    data = datastore(tgen.gears["r2"], "running", "/frr-route-map:lib")
-    assert "frr-route-map:lib" in data, data
-    maps = data["frr-route-map:lib"].get("route-map", [])
+    data = datastore(tgen.gears["r2"], "running", policy_model.ROUTE_MAPS)
+    assert policy_model.ROUTE_MAP in data, data
+    maps = data[policy_model.ROUTE_MAP].get("route-map", [])
     entries = [
         entry
         for rmap in maps
@@ -505,7 +479,7 @@ def test_aspa_match_survives_config_write():
     ]
     assert len(entries) == 1, "ASPA-IN 10 missing from running: {}".format(data)
     conditions = [
-        match.get("rmap-match-condition", {})
+        policy_model.value_of(match)
         for match in entries[0].get("match-condition", [])
         if match["condition"] == "frr-bgp-route-map:aspa"
     ]

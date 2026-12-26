@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok
@@ -260,30 +261,17 @@ aggregate-address 192.168.2.0/24 suppress-map rm-sup-three
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "rm-sup-three",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-route-map:ipv4-address-list",
-                                        "rmap-match-condition": {
-                                            "list-name": "acl-sup-three"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "rm-sup-three",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    matches=[policy_model.match("ipv4-address-list", "acl-sup-three")],
+                ),
+            )
+        ),
     )
 
     expect_route(

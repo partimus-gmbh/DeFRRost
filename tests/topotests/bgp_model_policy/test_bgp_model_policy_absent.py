@@ -16,14 +16,15 @@ refused with the same texts. What bgpd holds is read from "show bgp state-text".
 """
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-POLICY = "/frr-bgp-policy:bgp-policy"
-MODULE = "frr-bgp-policy:bgp-policy"
+POLICY = policy_model.BGP_LISTS
+MODULE = policy_model.BGP_POLICY
 
 # mgmtd's warning on a refused initial transfer (mgmtd/mgmt_txn_cfg.c)
 INIT_FAILED = "Initial config of 'bgpd' failed"
@@ -98,46 +99,36 @@ def large(one, two, three):
 
 
 def expanded(node, name, entries):
-    return {MODULE: {node: [{"name": name, "type": "expanded", "entry": entries}]}}
+    return {
+        MODULE: {node: [policy_model.community_list(name, *entries, form="expanded")]}
+    }
 
 
 # What bgpd refuses of the lists and aliases: the data of a merge and the
 # text of the rule. The texts are those of bgpd/bgp_model_rules.c.
 REFUSED = [
     (
-        {
-            MODULE: {
-                "as-path-list": [
-                    {"name": "APR", "entry": [entry(5, "permit", regex="[")]}
-                ]
-            }
-        },
+        policy_model.bgp_lists(
+            as_path=[policy_model.as_path_list("APR", entry(5, "permit", regex="["))]
+        ),
         "can't compile regexp [",
     ),
     (
-        {
-            MODULE: {
-                "as-path-list": [
-                    {"name": "APR", "entry": [entry(5, "permit", regex="abc")]}
-                ]
-            }
-        },
+        policy_model.bgp_lists(
+            as_path=[policy_model.as_path_list("APR", entry(5, "permit", regex="abc"))]
+        ),
         "Invalid character in as-path access-list abc",
     ),
     (
-        {
-            MODULE: {
-                "as-path-list": [
-                    {
-                        "name": "APR",
-                        "entry": [
-                            entry(5, "permit", regex="^65001_"),
-                            entry(9, "permit", regex="^65001_"),
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.bgp_lists(
+            as_path=[
+                policy_model.as_path_list(
+                    "APR",
+                    entry(5, "permit", regex="^65001_"),
+                    entry(9, "permit", regex="^65001_"),
+                )
+            ]
+        ),
         "as-path-list APR: entry 9 repeats entry 5",
     ),
     (
@@ -176,29 +167,23 @@ REFUSED = [
     ),
     # a well-known community is the numbered one of its value (RFC 1997)
     (
-        {
-            MODULE: {
-                "community-list": [
-                    {
-                        "name": "CWR",
-                        "type": "standard",
-                        "entry": [
-                            entry(5, "permit", **{"well-known": ["no-export"]}),
-                            entry(6, "permit", community=[community(65535, 65281)]),
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.bgp_lists(
+            community=[
+                policy_model.community_list(
+                    "CWR",
+                    entry(5, "permit", **{"well-known": ["no-export"]}),
+                    entry(6, "permit", community=[community(65535, 65281)]),
+                    form="standard",
+                )
+            ]
+        ),
         "community-list CWR entry 6: it repeats an entry in front of it",
     ),
     (
-        {
-            MODULE: {
-                "community-alias": [dict(community(65001, 100), alias="PEER")],
-                "large-community-alias": [dict(large(65001, 2, 2), alias="PEER")],
-            }
-        },
+        policy_model.bgp_lists(
+            community_alias=[dict(community(65001, 100), alias="PEER")],
+            large_community_alias=[dict(large(65001, 2, 2), alias="PEER")],
+        ),
         "The alias PEER names a community and a large community",
     ),
 ]
@@ -217,24 +202,22 @@ IDS = [
 
 # What mgmtd accepts while bgpd is away, and the lines bgpd shows of it.
 ACCEPTED = {
-    "as-path-list": [{"name": "AP1", "entry": [entry(5, "permit", regex="^65001_")]}],
+    "as-path-list": [
+        policy_model.as_path_list("AP1", entry(5, "permit", regex="^65001_"))
+    ],
     "community-list": [
-        {
-            "name": "CX1",
-            "type": "expanded",
-            "entry": [entry(5, "permit", regex="^65002:[0-9]+$")],
-        }
+        policy_model.community_list(
+            "CX1", entry(5, "permit", regex="^65002:[0-9]+$"), form="expanded"
+        )
     ],
     # the 2-byte-AS and the 4-byte-AS route target are two values
     "extended-community-list": [
-        {
-            "name": "EK",
-            "type": "standard",
-            "entry": [
-                entry(5, "permit", route_target={"as2": [community(65000, 7)]}),
-                entry(10, "permit", route_target={"as4": [community(65000, 7)]}),
-            ],
-        }
+        policy_model.community_list(
+            "EK",
+            entry(5, "permit", route_target={"as2": [community(65000, 7)]}),
+            entry(10, "permit", route_target={"as4": [community(65000, 7)]}),
+            form="standard",
+        )
     ],
     "community-alias": [dict(community(65001, 100), alias="CUST")],
 }

@@ -33,6 +33,7 @@ import copy
 import json
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import (
     config_loads_ok,
     edit_ok,
@@ -53,9 +54,9 @@ B = "203.0.114.0/24"
 D = "203.0.115.0/24"
 ROUTER_IDS = {"r1": "1.1.1.1", "r2": "2.2.2.2"}
 
-RMAP = "/frr-route-map:lib"
-FILTER = "/frr-filter:lib"
-POLICY = "/frr-bgp-policy:bgp-policy"
+RMAP = policy_model.ROUTE_MAPS
+FILTER = policy_model.FILTERS
+POLICY = policy_model.BGP_LISTS
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FAMILY = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast" % R2
 
@@ -89,7 +90,7 @@ def tgen(request):
 
 
 def match(condition, value):
-    return {"condition": condition, "rmap-match-condition": value}
+    return policy_model.condition(condition, value)
 
 
 def comm_list(name):
@@ -104,55 +105,47 @@ def prefix_list(name):
 
 
 def local_pref(value):
-    return {
-        "action": "frr-bgp-route-map:set-local-preference",
-        "rmap-set-action": {"frr-bgp-route-map:local-pref": str(value)},
-    }
+    return policy_model.action("set-local-preference", str(value))
 
 
 def route_map(name, entries):
-    return {"name": name, "entry": entries}
+    return policy_model.route_map(name, *entries)
 
 
 def map_m():
     return route_map(
         "M",
         [
-            {
-                "sequence": 10,
-                "action": "permit",
-                "call": "M2",
-                "match-condition": [comm_list("C"), prefix_list("P")],
-            },
-            {"sequence": 20, "action": "permit", "match-condition": [prefix_list("Q")]},
+            policy_model.entry(
+                10, "permit", call="M2", matches=[comm_list("C"), prefix_list("P")]
+            ),
+            policy_model.entry(20, "permit", matches=[prefix_list("Q")]),
         ],
     )
 
 
 def map_m2(preference, *more):
     sets = [local_pref(preference)] + list(more)
-    return route_map("M2", [{"sequence": 10, "action": "permit", "set-action": sets}])
+    return route_map("M2", [policy_model.entry(10, "permit", actions=sets)])
 
 
 def plist(name, prefixes):
     entries = [
-        {"sequence": 5 * (i + 1), "action": "permit", "ipv4-prefix": prefix}
+        policy_model.prefix(5 * (i + 1), "permit", prefix)
         for i, prefix in enumerate(prefixes)
     ]
-    return {"type": "ipv4", "name": name, "entry": entries}
+    return policy_model.prefix_list("ipv4", name, *entries)
 
 
 def clist_entry(sequence, low):
-    return {
-        "sequence": sequence,
-        "action": "permit",
-        "community": [{"global-admin": 65002, "local-admin": low}],
-    }
+    return policy_model.entry(
+        sequence, "permit", community=[{"global-admin": 65002, "local-admin": low}]
+    )
 
 
 def clist(*lows):
     entries = [clist_entry(5 * (i + 1), low) for i, low in enumerate(lows)]
-    return {"name": "C", "type": "standard", "entry": entries}
+    return policy_model.community_list("C", *entries, form="standard")
 
 
 def binding(family):
@@ -173,16 +166,16 @@ def binding(family):
 
 def policy(preference=200):
     "M, M2, P, Q and C: the objects of the policy without a binding."
-    return {
-        "frr-route-map:lib": {"route-map": [map_m(), map_m2(preference)]},
-        "frr-filter:lib": {
-            "prefix-list": [
+    return policy_model.together(
+        policy_model.route_maps(map_m(), map_m2(preference)),
+        policy_model.filters(
+            prefix_lists=[
                 plist("P", [A, B, "10.99.1.0/24"]),
                 plist("Q", ["10.99.2.0/24"]),
             ]
-        },
-        "frr-bgp-policy:bgp-policy": {"community-list": [clist(1)]},
-    }
+        ),
+        policy_model.bgp_lists(community=[clist(1)]),
+    )
 
 
 def whole_policy(preference=200):
@@ -414,9 +407,7 @@ def test_called_map_edit(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    native_edit_ok(
-        r1, "merge", "/", {"frr-route-map:lib": {"route-map": [map_m2(300)]}}
-    )
+    native_edit_ok(r1, "merge", "/", policy_model.route_maps(map_m2(300)))
     wait_routes(r1, {A: 300, B: 300})
 
 
@@ -446,26 +437,23 @@ def test_refusals_with_the_daemons_stopped(tgen):
         r1,
         "merge",
         "/",
-        {"frr-route-map:lib": {"route-map": [cycle]}},
+        policy_model.route_maps(cycle),
         "route-map M2 entry 10 calls route-map M, a call cycle",
         [RMAP],
     )
-    ospf_set = {
-        "action": "frr-ospf-route-map:metric-type",
-        "rmap-set-action": {"frr-ospf-route-map:metric-type": "type-1"},
-    }
+    ospf_set = policy_model.action("metric-type", "type-1")
     native_edit_refused(
         r1,
         "merge",
         "/",
-        {"frr-route-map:lib": {"route-map": [map_m2(300, ospf_set)]}},
+        policy_model.route_maps(map_m2(300, ospf_set)),
         "route-map M2 entry 10: frr-ospf-route-map:metric-type is never applied "
         "in a bgp-import map",
         [RMAP],
     )
-    own_as = {"frr-route-map:lib": {"route-map": [route_map("M3", [])]}}
-    own_as["frr-route-map:lib"]["route-map"][0]["entry"] = [
-        {"sequence": 10, "action": "permit", "set-action": [local_pref(50)]}
+    own_as = policy_model.route_maps(route_map("M3", []))
+    own_as[policy_model.ROUTE_MAP]["route-map"][0]["entry"] = [
+        policy_model.entry(10, "permit", actions=[local_pref(50)])
     ]
     own_as.update(binding({"allow-own-as": 1, "allow-own-as-route-map": "M3"}))
     native_edit_refused(
@@ -491,19 +479,19 @@ def test_rpki_without_module(tgen):
     rpki = route_map(
         "M",
         [
-            {
-                "sequence": 5,
-                "action": "permit",
-                "match-condition": [
+            policy_model.entry(
+                5,
+                "permit",
+                matches=[
                     match(
                         "frr-bgp-route-map:rpki", {"frr-bgp-route-map:rpki": "notfound"}
                     )
                 ],
-                "set-action": [local_pref(999)],
-            }
+                actions=[local_pref(999)],
+            )
         ],
     )
-    data = {"frr-route-map:lib": {"route-map": [rpki]}}
+    data = policy_model.route_maps(rpki)
     native_edit_refused(
         r1,
         "merge",
@@ -568,9 +556,7 @@ def group_binding(name):
 
 def map_n():
     "N permits every route with the local preference 150."
-    return route_map(
-        "N", [{"sequence": 10, "action": "permit", "set-action": [local_pref(150)]}]
-    )
+    return route_map("N", [policy_model.entry(10, "permit", actions=[local_pref(150)])])
 
 
 GROUP = BGP + "/group[name='G']/address-family/ipv4-unicast"
@@ -584,7 +570,7 @@ def test_import_map_inherited_and_overridden(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    native_edit_ok(r1, "merge", "/", {"frr-route-map:lib": {"route-map": [map_n()]}})
+    native_edit_ok(r1, "merge", "/", policy_model.route_maps(map_n()))
     native_edit_ok(r1, "merge", "/", group_binding("N"))
     wait_routes(r1, {A: 200})
     steps = (

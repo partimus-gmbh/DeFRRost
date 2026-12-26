@@ -38,6 +38,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok, edits_ok
 
@@ -191,9 +192,7 @@ def test_aggregate_permit():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    edit_ok(
-        r1, "delete", "/frr-route-map:lib/route-map[name='AGG']/entry[sequence='10']"
-    )
+    edit_ok(r1, "delete", policy_model.at_route_map("AGG", 10))
     _expect(
         functools.partial(_check_summary_permitted, r1, r2),
         "map edited to permit",
@@ -212,14 +211,10 @@ def test_aggregate_deny_live():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {"name": "AGG", "entry": [{"sequence": 10, "action": "deny"}]}
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("AGG", policy_model.entry(10, "deny"))
+        ),
     )
     _expect(
         functools.partial(_check_summary_denied, r1, r2),
@@ -233,9 +228,7 @@ def test_aggregate_permit_again():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    edit_ok(
-        r1, "delete", "/frr-route-map:lib/route-map[name='AGG']/entry[sequence='10']"
-    )
+    edit_ok(r1, "delete", policy_model.at_route_map("AGG", 10))
     _expect(
         functools.partial(_check_summary_permitted, r1, r2),
         "map edited to permit again",
@@ -263,35 +256,19 @@ def test_distance_entry_added():
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "access-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "DIST",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "ipv4-prefix": "10.30.2.0/24",
-                            }
-                        ],
-                    },
-                    {
-                        "type": "ipv6",
-                        "name": "DIST6",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "ipv6-prefix": "2001:db8:30:2::/64",
-                            }
-                        ],
-                    },
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            access_lists=[
+                policy_model.access_list(
+                    "ipv4", "DIST", policy_model.prefix(10, "permit", "10.30.2.0/24")
+                ),
+                policy_model.access_list(
+                    "ipv6",
+                    "DIST6",
+                    policy_model.prefix(10, "permit", "2001:db8:30:2::/64"),
+                ),
+            ]
+        ),
     )
     _expect_distances(
         r1,
@@ -311,12 +288,12 @@ def test_distance_entry_removed():
         [
             (
                 "delete",
-                "/frr-filter:lib/access-list[type='ipv6'][name='DIST6']/entry[sequence='5']",
+                policy_model.at_access_list("ipv6", "DIST6", 5),
                 None,
             ),
             (
                 "delete",
-                "/frr-filter:lib/access-list[type='ipv4'][name='DIST']/entry[sequence='5']",
+                policy_model.at_access_list("ipv4", "DIST", 5),
                 None,
             ),
         ],
@@ -337,8 +314,8 @@ def test_distance_list_deleted():
     edits_ok(
         r1,
         [
-            ("delete", "/frr-filter:lib/access-list[type='ipv6'][name='DIST6']", None),
-            ("delete", "/frr-filter:lib/access-list[type='ipv4'][name='DIST']", None),
+            ("delete", policy_model.at_access_list("ipv6", "DIST6"), None),
+            ("delete", policy_model.at_access_list("ipv4", "DIST"), None),
         ],
     )
     _expect_distances(
@@ -357,35 +334,19 @@ def test_distance_list_made_again():
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "access-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "DIST",
-                        "entry": [
-                            {
-                                "sequence": 5,
-                                "action": "permit",
-                                "ipv4-prefix": "10.30.1.0/24",
-                            }
-                        ],
-                    },
-                    {
-                        "type": "ipv6",
-                        "name": "DIST6",
-                        "entry": [
-                            {
-                                "sequence": 5,
-                                "action": "permit",
-                                "ipv6-prefix": "2001:db8:30:1::/64",
-                            }
-                        ],
-                    },
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            access_lists=[
+                policy_model.access_list(
+                    "ipv4", "DIST", policy_model.prefix(5, "permit", "10.30.1.0/24")
+                ),
+                policy_model.access_list(
+                    "ipv6",
+                    "DIST6",
+                    policy_model.prefix(5, "permit", "2001:db8:30:1::/64"),
+                ),
+            ]
+        ),
     )
     _expect_distances(
         r1,

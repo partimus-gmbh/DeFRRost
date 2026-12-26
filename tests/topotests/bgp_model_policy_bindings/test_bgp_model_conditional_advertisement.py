@@ -24,6 +24,7 @@ seconds for the steps where a route of r2 comes and goes.
 import json
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok, native_edit_refused
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -40,8 +41,8 @@ ABSENT = "198.51.100.0/24"
 NET = "192.0.2.0/24"
 ALL = {A, B, D}
 
-RMAP = "/frr-route-map:lib"
-FILTER = "/frr-filter:lib"
+RMAP = policy_model.ROUTE_MAPS
+FILTER = policy_model.FILTERS
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 ROOTS = [RMAP, FILTER, BGP]
 COND = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast" % R3
@@ -78,22 +79,19 @@ def tgen(request):
 
 def route_map(name, plist_name):
     "Route-map name: entry 10 permits what the IPv4 prefix-list plist_name matches."
-    condition = {
-        "condition": "frr-route-map:ipv4-prefix-list",
-        "rmap-match-condition": {"list-name": plist_name},
-    }
-    entry = {"sequence": 10, "action": "permit", "match-condition": [condition]}
-    return {"name": name, "entry": [entry]}
+    condition = policy_model.match("ipv4-prefix-list", plist_name)
+    entry = policy_model.entry(10, "permit", matches=[condition])
+    return policy_model.route_map(name, entry)
 
 
 def prefix_list(name, prefix):
     "The IPv4 prefix-list name, permitting prefix."
-    entry = {"sequence": 5, "action": "permit", "ipv4-prefix": prefix}
-    return {"type": "ipv4", "name": name, "entry": [entry]}
+    entry = policy_model.prefix(5, "permit", prefix)
+    return policy_model.prefix_list("ipv4", name, entry)
 
 
 def lists(*items):
-    return {"frr-filter:lib": {"prefix-list": list(items)}}
+    return policy_model.filters(prefix_lists=list(items))
 
 
 def conditional(data):
@@ -221,11 +219,7 @@ def test_conditional_advertisement(tgen):
     removal gives r3 all again."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    maps = {
-        "frr-route-map:lib": {
-            "route-map": [route_map("ADV", "PA"), route_map("COND", "PC")]
-        }
-    }
+    maps = policy_model.route_maps(route_map("ADV", "PA"), route_map("COND", "PC"))
     pair = {
         "advertise-route-map": "ADV",
         "condition": "non-exist",
@@ -294,13 +288,8 @@ def test_the_sets_of_the_advertise_map(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     adv = route_map("ADV", "PA")
-    adv["entry"][0]["set-action"] = [
-        {
-            "action": "frr-bgp-route-map:set-community",
-            "rmap-set-action": {"frr-bgp-route-map:community-string": "65000:1"},
-        }
-    ]
-    data = {"frr-route-map:lib": {"route-map": [adv, route_map("COND", "PC")]}}
+    adv["entry"][0]["set-action"] = [policy_model.action("set-community", "65000:1")]
+    data = policy_model.route_maps(adv, route_map("COND", "PC"))
     data.update(lists(prefix_list("PA", B), prefix_list("PC", A)))
     pair = {
         "advertise-route-map": "ADV",
@@ -349,7 +338,7 @@ def test_condition_without_advertise_map_refused(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
-    maps = {"frr-route-map:lib": {"route-map": [route_map("COND", "PC")]}}
+    maps = policy_model.route_maps(route_map("COND", "PC"))
     data = dict(maps)
     data.update(lists(prefix_list("PC", A)))
     data.update(conditional({"condition": "exist", "condition-route-map": "COND"}))
@@ -401,7 +390,7 @@ def test_advertised_routes_outlast_announcements(tgen):
     out["entry"][0]["action"] = "deny"
     out["entry"].append({"sequence": 20, "action": "permit"})
     maps = [out, route_map("ADV", "PA"), route_map("COND", "PC")]
-    data = {"frr-route-map:lib": {"route-map": maps}}
+    data = policy_model.route_maps(*maps)
     data.update(lists(prefix_list("PA", B), prefix_list("PC", ABSENT)))
     data.update(
         conditional(
@@ -469,11 +458,7 @@ def test_condition_met_by_a_local_route(tgen):
         BGP
         + "/neighbor[address='%s']/address-family/ipv4-unicast/export-route-map" % R3,
     )
-    maps = {
-        "frr-route-map:lib": {
-            "route-map": [route_map("ADV", "PA"), route_map("COND", "PC")]
-        }
-    }
+    maps = policy_model.route_maps(route_map("ADV", "PA"), route_map("COND", "PC"))
     first = dict(maps)
     first.update(lists(prefix_list("PA", B), prefix_list("PC", NET)))
     first.update(

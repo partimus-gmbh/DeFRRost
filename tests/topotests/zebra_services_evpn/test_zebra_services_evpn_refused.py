@@ -33,6 +33,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import (
     VRF,
     config_loads_ok,
@@ -133,12 +134,10 @@ def prefix_routes(family, data):
 
 ASYMMETRIC = {"rt2-irb-model": {"send": "asymmetric-only"}}
 
-RMAP = "/frr-route-map:lib"
-RM1 = {
-    "frr-route-map:lib": {
-        "route-map": [{"name": "rm1", "entry": [{"sequence": 10, "action": "permit"}]}]
-    }
-}
+RMAP = policy_model.ROUTE_MAPS
+RM1 = policy_model.route_maps(
+    policy_model.route_map("rm1", policy_model.entry(10, "permit"))
+)
 
 # Of each row that is not built: an id, the merge that writes it, the path
 # the refusal names.

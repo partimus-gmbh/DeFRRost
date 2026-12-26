@@ -18,6 +18,7 @@ AS-external LSAs of each instance.
 import os
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import native_edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -87,23 +88,13 @@ def test_both_instances_follow_mgmtd(tgen):
         r1,
         "merge",
         "/",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "PL",
-                        "entry": [
-                            {
-                                "sequence": 5,
-                                "action": "permit",
-                                "ipv4-prefix": "10.0.2.0/24",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "PL", policy_model.prefix(5, "permit", "10.0.2.0/24")
+                )
+            ]
+        ),
     )
     assert wait_externals(r2, "1.1.1.1", [B], [A, Z]) is None
     assert wait_externals(r3, "1.1.1.2", [B], [A, Z]) is None

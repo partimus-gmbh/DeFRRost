@@ -75,6 +75,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import retry
@@ -863,27 +864,15 @@ def test_srte_route_map_sr_policy_vs_routemap_order_step5():
     edit_ok(
         get_topogen().gears["rt1"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "SET_SR_POLICY",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-sr-te-color",
-                                        "rmap-set-action": {"policy": "2"},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "SET_SR_POLICY",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-sr-te-color", "2")]
+                ),
+            )
+        ),
     )
     logger.info("route-map color was set to 2")
     # show_running_cfg("rt1")
@@ -898,27 +887,15 @@ def test_srte_route_map_sr_policy_vs_routemap_order_step5():
     edit_ok(
         get_topogen().gears["rt1"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "SET_SR_POLICY",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-sr-te-color",
-                                        "rmap-set-action": {"policy": "1"},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "SET_SR_POLICY",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-sr-te-color", "1")]
+                ),
+            )
+        ),
     )
     logger.info("route-map color was set to 1")
     # show_running_cfg("rt1")
@@ -1006,7 +983,7 @@ def test_srte_color_extended_community_step6():
     edit_ok(
         tgen.gears["rt1"],
         "delete",
-        "/frr-route-map:lib/route-map[name='SET_SR_POLICY']/entry[sequence='10']/set-action[action='frr-route-map:set-sr-te-color']",
+        policy_model.at_action("SET_SR_POLICY", 10, "set-sr-te-color"),
     )
     logger.info("Without any color, the route should have no color")
     cmp_json_output_doesnt(
@@ -1016,30 +993,17 @@ def test_srte_color_extended_community_step6():
     edit_ok(
         tgen.gears["rt6"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "COLOR",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-extcommunity-color",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:extcommunity-color": "00:1"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "COLOR",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    actions=[policy_model.action("set-extcommunity-color", "00:1")],
+                ),
+            )
+        ),
     )
     edits_ok(
         tgen.gears["rt6"],
@@ -1083,33 +1047,21 @@ def test_srte_color_extended_community_step6():
                 + "/export-route-map",
                 None,
             ),
-            ("delete", "/frr-route-map:lib/route-map[name='COLOR']", None),
+            ("delete", policy_model.at_route_map("COLOR"), None),
         ],
     )
     edit_ok(
         tgen.gears["rt1"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "SET_SR_POLICY",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-sr-te-color",
-                                        "rmap-set-action": {"policy": "1"},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "SET_SR_POLICY",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-sr-te-color", "1")]
+                ),
+            )
+        ),
     )
 
 

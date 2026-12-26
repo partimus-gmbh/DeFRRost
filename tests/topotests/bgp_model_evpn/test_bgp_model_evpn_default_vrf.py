@@ -34,6 +34,7 @@ import sys
 import pytest
 from lib import static_model
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import (
     edit_ok,
     edit_refused,
@@ -1034,64 +1035,41 @@ def r2_static(r2, net, present):
 
 def plist_match(name):
     "A match-condition of the IPv4 prefix-list name."
-    return {
-        "condition": "frr-route-map:ipv4-prefix-list",
-        "rmap-match-condition": {"list-name": name},
-    }
+    return policy_model.match("ipv4-prefix-list", name)
 
 
 def gateway_ip_policy():
     "The edits of r2's prefix-lists and route-maps of r2_gateway_ip()."
     gw_nets = [
-        {"sequence": 5, "action": "permit", "ipv4-prefix": GWIP_NET},
-        {"sequence": 10, "action": "permit", "ipv4-prefix": VIA_GW_NET},
+        policy_model.prefix(5, "permit", GWIP_NET),
+        policy_model.prefix(10, "permit", VIA_GW_NET),
     ]
-    via_gw = [{"sequence": 5, "action": "permit", "ipv4-prefix": VIA_GW_NET}]
-    next_hop = {
-        "action": "frr-route-map:ipv4-next-hop",
-        "rmap-set-action": {"ipv4-address": GW_IP},
-    }
+    via_gw = [policy_model.prefix(5, "permit", VIA_GW_NET)]
+    next_hop = policy_model.action("ipv4-next-hop", GW_IP)
     maps = [
-        {
-            "name": "GW_NETS",
-            "entry": [
-                {
-                    "sequence": 10,
-                    "action": "permit",
-                    "match-condition": [plist_match("GW_NETS")],
-                }
-            ],
-        },
-        {
-            "name": "NO_VIA_GW",
-            "entry": [
-                {
-                    "sequence": 10,
-                    "action": "deny",
-                    "match-condition": [plist_match("VIA_GW")],
-                },
-                {"sequence": 20, "action": "permit"},
-            ],
-        },
-        {
-            "name": "VIA_GW",
-            "entry": [
-                {
-                    "sequence": 10,
-                    "action": "permit",
-                    "match-condition": [plist_match("VIA_GW")],
-                    "set-action": [next_hop],
-                }
-            ],
-        },
+        policy_model.route_map(
+            "GW_NETS",
+            policy_model.entry(10, "permit", matches=[plist_match("GW_NETS")]),
+        ),
+        policy_model.route_map(
+            "NO_VIA_GW",
+            policy_model.entry(10, "deny", matches=[plist_match("VIA_GW")]),
+            policy_model.entry(20, "permit"),
+        ),
+        policy_model.route_map(
+            "VIA_GW",
+            policy_model.entry(
+                10, "permit", matches=[plist_match("VIA_GW")], actions=[next_hop]
+            ),
+        ),
     ]
     plists = [
-        {"type": "ipv4", "name": "GW_NETS", "entry": gw_nets},
-        {"type": "ipv4", "name": "VIA_GW", "entry": via_gw},
+        policy_model.prefix_list("ipv4", "GW_NETS", *gw_nets),
+        policy_model.prefix_list("ipv4", "VIA_GW", *via_gw),
     ]
     return [
-        ("merge", "/frr-filter:lib", {"frr-filter:lib": {"prefix-list": plists}}),
-        ("merge", "/frr-route-map:lib", {"frr-route-map:lib": {"route-map": maps}}),
+        ("merge", policy_model.FILTERS, policy_model.filters(prefix_lists=plists)),
+        ("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps)),
     ]
 
 
@@ -1146,13 +1124,13 @@ def r2_gateway_ip(r2, on):
             ),
         ]
         + [
-            ("delete", "/frr-route-map:lib/route-map[name='%s']" % name, None)
+            ("delete", policy_model.at_route_map(name), None)
             for name in ("VIA_GW", "NO_VIA_GW", "GW_NETS")
         ]
         + [
             (
                 "delete",
-                "/frr-filter:lib/prefix-list[type='ipv4'][name='%s']" % name,
+                policy_model.at_prefix_list("ipv4", name),
                 None,
             )
             for name in ("VIA_GW", "GW_NETS")

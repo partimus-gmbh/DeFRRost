@@ -45,6 +45,7 @@ import os
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -235,30 +236,17 @@ def test_vpn_networks_follow_their_map():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "VNET",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-community",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:community-string": "65001:50"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "VNET",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    actions=[policy_model.action("set-community", "65001:50")],
+                ),
+            )
+        ),
     )
     for rd in VPN_RDS:
         wait_for(r2_vpn(rd, VPN_NET, {"65001:50"}), "{} with VNET".format(rd))
@@ -266,34 +254,20 @@ def test_vpn_networks_follow_their_map():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "VNET",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-community",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:community-string": "65001:60"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "VNET",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-community", "65001:60")]
+                ),
+            )
+        ),
     )
     for rd in VPN_RDS:
         wait_for(r2_vpn(rd, VPN_NET, {"65001:60"}), "{} with VNET edited".format(rd))
 
-    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='VNET']")
+    edit_ok(r1, "delete", policy_model.at_route_map("VNET"))
     for rd in VPN_RDS:
         wait_for(r2_vpn(rd, VPN_NET, None), "{} without VNET".format(rd))
 

@@ -25,6 +25,7 @@ import os
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -183,14 +184,10 @@ def test_route_map_defined_then_bound_and_removed():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {"name": "G1LATE", "entry": [{"sequence": 10, "action": "permit"}]}
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("G1LATE", policy_model.entry(10, "permit"))
+        ),
     )
     leaking(r1, "RED", {"export-route-map": "G1LATE"})
     barrier(r1, r2, "10.10.9.1/32")

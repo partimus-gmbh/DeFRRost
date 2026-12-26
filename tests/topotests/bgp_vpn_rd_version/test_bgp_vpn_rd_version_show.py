@@ -56,6 +56,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 
@@ -522,14 +523,10 @@ def test_all_neighbor_adjacencies_received():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {"name": "R2_IN", "entry": [{"sequence": 10, "action": "deny"}]}
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("R2_IN", policy_model.entry(10, "deny"))
+        ),
     )
     r2_at_r1 = evpn_neighbor(R2, **{"keep-pre-policy-routes": True})
     r2_at_r1["address-family"]["ipv4-vpn"] = {

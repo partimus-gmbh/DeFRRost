@@ -35,6 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import static_model
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
@@ -120,52 +121,31 @@ def test_1_add_routemap_to_redistribute():
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "PL_TEST",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "10.0.0.0/24",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "PL_TEST",
+                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "RM_TEST",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "deny",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "PL_TEST"
-                                                },
-                                            }
-                                        ],
-                                    },
-                                    {"sequence": 20, "action": "permit"},
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "RM_TEST",
+                        policy_model.entry(
+                            10,
+                            "deny",
+                            matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
+                        ),
+                        policy_model.entry(20, "permit"),
+                    )
+                ),
             ),
         ],
     )
@@ -226,35 +206,19 @@ def test_3_change_routemap():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM_TEST",
-                        "entry": [{"sequence": 10, "action": "permit"}],
-                    },
-                    {
-                        "name": "RM_TEST2",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "deny",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-route-map:ipv4-prefix-list",
-                                        "rmap-match-condition": {
-                                            "list-name": "PL_TEST"
-                                        },
-                                    }
-                                ],
-                            },
-                            {"sequence": 20, "action": "permit"},
-                        ],
-                    },
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("RM_TEST", policy_model.entry(10, "permit")),
+            policy_model.route_map(
+                "RM_TEST2",
+                policy_model.entry(
+                    10,
+                    "deny",
+                    matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
+                ),
+                policy_model.entry(20, "permit"),
+            ),
+        ),
     )
     r1.vtysh_cmd(
         """
@@ -291,11 +255,11 @@ def test_3_change_routemap():
     edits_ok(
         r1,
         [
-            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST2']", None),
-            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST']", None),
+            ("delete", policy_model.at_route_map("RM_TEST2"), None),
+            ("delete", policy_model.at_route_map("RM_TEST"), None),
             (
                 "delete",
-                "/frr-filter:lib/prefix-list[type='ipv4'][name='PL_TEST']",
+                policy_model.at_prefix_list("ipv4", "PL_TEST"),
                 None,
             ),
         ],
@@ -412,57 +376,31 @@ def test_6_swap_routemap_for_metric():
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "PL_TEST",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "10.0.0.0/24",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "PL_TEST",
+                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "RM_TEST",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "permit",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "PL_TEST"
-                                                },
-                                            }
-                                        ],
-                                        "set-action": [
-                                            {
-                                                "action": "frr-route-map:set-metric",
-                                                "rmap-set-action": {"value": 100},
-                                            }
-                                        ],
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "RM_TEST",
+                        policy_model.entry(
+                            10,
+                            "permit",
+                            matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
+                            actions=[policy_model.action("set-metric", 100)],
+                        ),
+                    )
+                ),
             ),
         ],
     )
@@ -503,10 +441,10 @@ def test_6_swap_routemap_for_metric():
     edits_ok(
         r1,
         [
-            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST']", None),
+            ("delete", policy_model.at_route_map("RM_TEST"), None),
             (
                 "delete",
-                "/frr-filter:lib/prefix-list[type='ipv4'][name='PL_TEST']",
+                policy_model.at_prefix_list("ipv4", "PL_TEST"),
                 None,
             ),
         ],
@@ -551,14 +489,10 @@ def test_6b_swap_metric_for_routemap():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {"name": "RM_TEST", "entry": [{"sequence": 10, "action": "permit"}]}
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("RM_TEST", policy_model.entry(10, "permit"))
+        ),
     )
     r1.vtysh_cmd(
         """
@@ -578,7 +512,7 @@ def test_6b_swap_metric_for_routemap():
         result is None
     ), "Route should have metric 0 after switching to route-map (stale metric cleared)"
 
-    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='RM_TEST']")
+    edit_ok(r1, "delete", policy_model.at_route_map("RM_TEST"))
     r1.vtysh_cmd(
         """
         configure terminal
@@ -603,28 +537,15 @@ def test_7_routemap_match_clause_change():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM_TEST",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-route-map:match-tag",
-                                        "rmap-match-condition": {"tag": 100},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RM_TEST",
+                policy_model.entry(
+                    10, "permit", matches=[policy_model.match("match-tag", 100)]
+                ),
+            )
+        ),
     )
     static_model.vtysh_cmd(
         r1,
@@ -650,27 +571,13 @@ def test_7_routemap_match_clause_change():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM_TEST",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-route-map:match-tag",
-                                        "rmap-match-condition": {"tag": 200},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RM_TEST",
+                policy_model.entry(10, matches=[policy_model.match("match-tag", 200)]),
+            )
+        ),
     )
 
     def _check_gone():
@@ -688,7 +595,7 @@ def test_7_routemap_match_clause_change():
         end
         """,
     )
-    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='RM_TEST']")
+    edit_ok(r1, "delete", policy_model.at_route_map("RM_TEST"))
     r1.vtysh_cmd(
         """
         configure terminal
@@ -713,14 +620,10 @@ def test_8_add_match_clause_to_routemap():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {"name": "RM_TEST", "entry": [{"sequence": 10, "action": "permit"}]}
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("RM_TEST", policy_model.entry(10, "permit"))
+        ),
     )
     r1.vtysh_cmd(
         """
@@ -741,27 +644,13 @@ def test_8_add_match_clause_to_routemap():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM_TEST",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-route-map:match-tag",
-                                        "rmap-match-condition": {"tag": 999},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RM_TEST",
+                policy_model.entry(10, matches=[policy_model.match("match-tag", 999)]),
+            )
+        ),
     )
 
     def _check_gone():
@@ -770,7 +659,7 @@ def test_8_add_match_clause_to_routemap():
     _, result = topotest.run_and_expect(_check_gone, None, count=30, wait=1)
     assert result is None, "Route should be withdrawn after adding non-matching clause"
 
-    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='RM_TEST']")
+    edit_ok(r1, "delete", policy_model.at_route_map("RM_TEST"))
     r1.vtysh_cmd(
         """
         configure terminal
@@ -795,28 +684,15 @@ def test_9_remove_match_clause_from_routemap():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM_TEST",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-route-map:match-tag",
-                                        "rmap-match-condition": {"tag": 999},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RM_TEST",
+                policy_model.entry(
+                    10, "permit", matches=[policy_model.match("match-tag", 999)]
+                ),
+            )
+        ),
     )
     r1.vtysh_cmd(
         """
@@ -837,7 +713,7 @@ def test_9_remove_match_clause_from_routemap():
     edit_ok(
         r1,
         "delete",
-        "/frr-route-map:lib/route-map[name='RM_TEST']/entry[sequence='10']/match-condition[condition='frr-route-map:match-tag']",
+        policy_model.at_match("RM_TEST", 10, "match-tag"),
     )
 
     def _check_present():
@@ -846,7 +722,7 @@ def test_9_remove_match_clause_from_routemap():
     _, result = topotest.run_and_expect(_check_present, None, count=30, wait=1)
     assert result is None, "Route should appear after removing match clause"
 
-    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='RM_TEST']")
+    edit_ok(r1, "delete", policy_model.at_route_map("RM_TEST"))
     r1.vtysh_cmd(
         """
         configure terminal
@@ -873,51 +749,30 @@ def test_10_prefixlist_change():
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "PL_TEST",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "10.0.0.0/24",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "PL_TEST",
+                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "RM_TEST",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "permit",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "PL_TEST"
-                                                },
-                                            }
-                                        ],
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "RM_TEST",
+                        policy_model.entry(
+                            10,
+                            "permit",
+                            matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
+                        ),
+                    )
+                ),
             ),
         ],
     )
@@ -940,18 +795,14 @@ def test_10_prefixlist_change():
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "PL_TEST",
-                        "entry": [{"sequence": 5, "ipv4-prefix": "10.1.0.0/24"}],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "PL_TEST", policy_model.prefix(5, None, "10.1.0.0/24")
+                )
+            ]
+        ),
     )
 
     def _check_gone():
@@ -963,10 +814,10 @@ def test_10_prefixlist_change():
     edits_ok(
         r1,
         [
-            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST']", None),
+            ("delete", policy_model.at_route_map("RM_TEST"), None),
             (
                 "delete",
-                "/frr-filter:lib/prefix-list[type='ipv4'][name='PL_TEST']",
+                policy_model.at_prefix_list("ipv4", "PL_TEST"),
                 None,
             ),
         ],
@@ -997,51 +848,30 @@ def test_11_prefixlist_action_change():
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "PL_TEST",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "10.0.0.0/24",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "PL_TEST",
+                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "RM_TEST",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "permit",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "PL_TEST"
-                                                },
-                                            }
-                                        ],
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "RM_TEST",
+                        policy_model.entry(
+                            10,
+                            "permit",
+                            matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
+                        ),
+                    )
+                ),
             ),
         ],
     )
@@ -1064,21 +894,17 @@ def test_11_prefixlist_action_change():
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "PL_TEST",
-                        "entry": [
-                            {"sequence": 5, "action": "deny"},
-                            {"sequence": 10, "action": "permit", "any": [None]},
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4",
+                    "PL_TEST",
+                    policy_model.entry(5, "deny"),
+                    policy_model.prefix(10, "permit", "any"),
+                )
+            ]
+        ),
     )
 
     def _check_gone():
@@ -1090,10 +916,10 @@ def test_11_prefixlist_action_change():
     edits_ok(
         r1,
         [
-            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST']", None),
+            ("delete", policy_model.at_route_map("RM_TEST"), None),
             (
                 "delete",
-                "/frr-filter:lib/prefix-list[type='ipv4'][name='PL_TEST']",
+                policy_model.at_prefix_list("ipv4", "PL_TEST"),
                 None,
             ),
         ],
@@ -1122,14 +948,10 @@ def test_12_add_set_metric_to_routemap():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {"name": "RM_TEST", "entry": [{"sequence": 10, "action": "permit"}]}
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("RM_TEST", policy_model.entry(10, "permit"))
+        ),
     )
     r1.vtysh_cmd(
         """
@@ -1150,27 +972,15 @@ def test_12_add_set_metric_to_routemap():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM_TEST",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 150},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RM_TEST",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-metric", 150)]
+                ),
+            )
+        ),
     )
 
     def _check_metric_150():
@@ -1179,7 +989,7 @@ def test_12_add_set_metric_to_routemap():
     _, result = topotest.run_and_expect(_check_metric_150, None, count=30, wait=1)
     assert result is None, "Route should have metric 150"
 
-    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='RM_TEST']")
+    edit_ok(r1, "delete", policy_model.at_route_map("RM_TEST"))
     r1.vtysh_cmd(
         """
         configure terminal
@@ -1204,28 +1014,15 @@ def test_13_change_set_metric_value():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM_TEST",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 100},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RM_TEST",
+                policy_model.entry(
+                    10, "permit", actions=[policy_model.action("set-metric", 100)]
+                ),
+            )
+        ),
     )
     r1.vtysh_cmd(
         """
@@ -1246,27 +1043,15 @@ def test_13_change_set_metric_value():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM_TEST",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 250},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RM_TEST",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-metric", 250)]
+                ),
+            )
+        ),
     )
 
     def _check_metric_250():
@@ -1275,7 +1060,7 @@ def test_13_change_set_metric_value():
     _, result = topotest.run_and_expect(_check_metric_250, None, count=30, wait=1)
     assert result is None, "Route should have metric 250"
 
-    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='RM_TEST']")
+    edit_ok(r1, "delete", policy_model.at_route_map("RM_TEST"))
     r1.vtysh_cmd(
         """
         configure terminal
@@ -1302,51 +1087,30 @@ def test_14_redistribute_with_routemap_and_metric():
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "PL_TEST",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "10.0.0.0/24",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "PL_TEST",
+                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "RM_TEST",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "permit",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "PL_TEST"
-                                                },
-                                            }
-                                        ],
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "RM_TEST",
+                        policy_model.entry(
+                            10,
+                            "permit",
+                            matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
+                        ),
+                    )
+                ),
             ),
         ],
     )
@@ -1387,10 +1151,10 @@ def test_14_redistribute_with_routemap_and_metric():
     edits_ok(
         r1,
         [
-            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST']", None),
+            ("delete", policy_model.at_route_map("RM_TEST"), None),
             (
                 "delete",
-                "/frr-filter:lib/prefix-list[type='ipv4'][name='PL_TEST']",
+                policy_model.at_prefix_list("ipv4", "PL_TEST"),
                 None,
             ),
         ],
@@ -1421,57 +1185,31 @@ def test_15_redistribute_routemap_metric_to_metric_only():
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "PL_TEST",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "10.0.0.0/24",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "PL_TEST",
+                            policy_model.prefix(5, "permit", "10.0.0.0/24"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "RM_TEST",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "permit",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "PL_TEST"
-                                                },
-                                            }
-                                        ],
-                                        "set-action": [
-                                            {
-                                                "action": "frr-route-map:set-metric",
-                                                "rmap-set-action": {"value": 999},
-                                            }
-                                        ],
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "RM_TEST",
+                        policy_model.entry(
+                            10,
+                            "permit",
+                            matches=[policy_model.match("ipv4-prefix-list", "PL_TEST")],
+                            actions=[policy_model.action("set-metric", 999)],
+                        ),
+                    )
+                ),
             ),
         ],
     )
@@ -1513,10 +1251,10 @@ def test_15_redistribute_routemap_metric_to_metric_only():
     edits_ok(
         r1,
         [
-            ("delete", "/frr-route-map:lib/route-map[name='RM_TEST']", None),
+            ("delete", policy_model.at_route_map("RM_TEST"), None),
             (
                 "delete",
-                "/frr-filter:lib/prefix-list[type='ipv4'][name='PL_TEST']",
+                policy_model.at_prefix_list("ipv4", "PL_TEST"),
                 None,
             ),
         ],

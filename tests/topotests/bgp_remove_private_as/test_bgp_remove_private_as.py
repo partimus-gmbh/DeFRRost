@@ -39,6 +39,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import (
     edit_ok,
@@ -451,30 +452,17 @@ def test_bgp_remove_private_as():
         edit_ok(
             router,
             "merge",
-            "/frr-route-map:lib",
-            {
-                "frr-route-map:lib": {
-                    "route-map": [
-                        {
-                            "name": "r1",
-                            "entry": [
-                                {
-                                    "sequence": 20,
-                                    "action": "permit",
-                                    "match-condition": [
-                                        {
-                                            "condition": "frr-bgp-route-map:match-as-path-count",
-                                            "rmap-match-condition": {
-                                                "frr-bgp-route-map:as-path-count": 2
-                                            },
-                                        }
-                                    ],
-                                }
-                            ],
-                        }
-                    ]
-                }
-            },
+            policy_model.ROUTE_MAPS,
+            policy_model.route_maps(
+                policy_model.route_map(
+                    "r1",
+                    policy_model.entry(
+                        20,
+                        "permit",
+                        matches=[policy_model.match("match-as-path-count", 2)],
+                    ),
+                )
+            ),
         )
 
         family = {"ipv4-unicast": {"import-route-map": "r1"}}
@@ -517,7 +505,7 @@ def test_bgp_remove_private_as():
         edit_ok(
             router,
             "delete",
-            "/frr-route-map:lib/route-map[name='r1']/entry[sequence='20']/match-condition[condition='frr-bgp-route-map:match-as-path-count']",
+            policy_model.at_match("r1", 20, "match-as-path-count"),
         )
 
         test_func = partial(_bgp_count_two)

@@ -195,6 +195,31 @@ static const struct frr_yang_module_info frr_test_config_info = {
 			.cbs.destroy = test_stub_destroy,
 		},
 		{
+			.xpath = "/frr-test-config:frr-test-config/test-entry",
+			.cbs.create = test_stub_create,
+			.cbs.destroy = test_stub_destroy,
+		},
+		{
+			.xpath = "/frr-test-config:frr-test-config/test-entry/value",
+			.cbs.modify = test_stub_modify,
+			.cbs.destroy = test_stub_destroy,
+		},
+		{
+			.xpath = "/frr-test-config:frr-test-config/test-entry/member",
+			.cbs.create = test_stub_create,
+			.cbs.destroy = test_stub_destroy,
+		},
+		{
+			.xpath = "/frr-test-config:frr-test-config/test-entry/ranking",
+			.cbs.create = test_stub_create,
+			.cbs.destroy = test_stub_destroy,
+		},
+		{
+			.xpath = "/frr-test-config:frr-test-config/test-entry/pair",
+			.cbs.create = test_stub_create,
+			.cbs.destroy = test_stub_destroy,
+		},
+		{
 			.xpath = "/frr-test-config:test-rpc",
 			.cbs.rpc = rpc_callback,
 		},

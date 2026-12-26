@@ -127,6 +127,26 @@ EXTRA_DIST += \
 	# end
 
 
+check_PROGRAMS += tests/lib/northbound/test_order
+tests_lib_northbound_test_order_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_order_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_order_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_order_SOURCES = tests/lib/northbound/test_order.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_order.py \
+	# end
+
+
+check_PROGRAMS += tests/lib/northbound/test_move
+tests_lib_northbound_test_move_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_move_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_move_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_move_SOURCES = tests/lib/northbound/test_move.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_move.py \
+	# end
+
+
 check_PROGRAMS += tests/lib/northbound/test_cli_apply
 tests_lib_northbound_test_cli_apply_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_cli_apply_CPPFLAGS = $(TESTS_CPPFLAGS)

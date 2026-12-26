@@ -33,6 +33,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.common_config import (
     kill_router_daemons,
     required_linux_kernel_version,
@@ -57,7 +58,7 @@ TENANTS = {
 }
 VTEP = {"red": "10.0.0.2", "blue": "10.0.1.2"}
 BLUE_VLAN = 60
-RMAP = "/frr-route-map:lib"
+RMAP = policy_model.ROUTE_MAPS
 both_tenants = pytest.mark.parametrize("tenant", sorted(TENANTS, reverse=True))
 
 
@@ -304,14 +305,12 @@ def _start(tenant):
 
 def _set(pe2, tenant, number, action, value):
     "pe2 sends its route of number in tenant with the value of action"
-    entry = {
-        "sequence": 10,
-        "action": "permit",
-        "set-action": [{"action": action, "rmap-set-action": value}],
-    }
+    entry = policy_model.entry(
+        10, "permit", actions=[policy_model.change(action, value)]
+    )
     name = "%s-%d" % (tenant, number)
-    route_map = {"route-map": [{"name": name, "entry": [entry]}]}
-    edit_ok(pe2, "merge", RMAP, {"frr-route-map:lib": route_map})
+    route_map = {"route-map": [policy_model.route_map(name, entry)]}
+    edit_ok(pe2, "merge", RMAP, {policy_model.ROUTE_MAP: route_map})
 
 
 def _metric(pe1, tenant, number):

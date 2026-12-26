@@ -34,6 +34,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib import policy_model
 from layers_lib import after_change, steps, write
 from neighbor_lib import (
     INSTANCE,
@@ -135,22 +136,17 @@ def test_the_routes_come(tgen):
             "address-family": {"ipv4-unicast": {"network": [{"prefix": OWN}]}},
         },
     )
-    loop = {"sequence": 5, "action": "permit", "ipv4-prefix": LOOPED}
-    prepend = {
-        "sequence": 10,
-        "action": "permit",
-        "match-condition": [
-            {
-                "condition": "frr-route-map:ipv4-prefix-list",
-                "rmap-match-condition": {"list-name": "LOOP"},
-            }
-        ],
-        "set-action": [bgp_set("as-path-prepend", "prepend-as-path", "65002")],
-    }
+    loop = policy_model.prefix(5, "permit", LOOPED)
+    prepend = policy_model.entry(
+        10,
+        "permit",
+        matches=[policy_model.match("ipv4-prefix-list", "LOOP")],
+        actions=[bgp_set("as-path-prepend", "prepend-as-path", "65002")],
+    )
     policy(
         r3,
-        [{"name": "OUT", "entry": [prepend, {"sequence": 20, "action": "permit"}]}],
-        [{"type": "ipv4", "name": "LOOP", "entry": [loop]}],
+        [policy_model.route_map("OUT", prepend, policy_model.entry(20, "permit"))],
+        [policy_model.prefix_list("ipv4", "LOOP", loop)],
     )
     peer(
         r3,

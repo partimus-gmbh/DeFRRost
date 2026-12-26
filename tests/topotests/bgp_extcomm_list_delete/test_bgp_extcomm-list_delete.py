@@ -24,6 +24,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib import topotest
 from lib.topolog import logger
@@ -95,36 +96,25 @@ def _delete_with_list(gear, ecom_list):
         [
             (
                 "merge",
-                "/frr-bgp-policy:bgp-policy",
-                {"frr-bgp-policy:bgp-policy": {"extended-community-list": [ecom_list]}},
+                policy_model.BGP_LISTS,
+                policy_model.bgp_lists(extended_community=[ecom_list]),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "r1-in",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "set-action": [
-                                            {
-                                                "action": "frr-bgp-route-map:extended-comm-list-delete",
-                                                "rmap-set-action": {
-                                                    "frr-bgp-route-map:comm-list-name": ecom_list[
-                                                        "name"
-                                                    ]
-                                                },
-                                            }
-                                        ],
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "r1-in",
+                        policy_model.entry(
+                            10,
+                            actions=[
+                                policy_model.action(
+                                    "extended-comm-list-delete", ecom_list["name"]
+                                )
+                            ],
+                        ),
+                    )
+                ),
             ),
         ],
     )
@@ -137,19 +127,17 @@ def _set_extcomm_list(gear, ecom_t, ecom):
     container = {"rt": "route-target", "soo": "route-origin"}[ecom_t]
     _delete_with_list(
         gear,
-        {
-            "name": f"r1-{ecom_t}",
-            "type": "standard",
-            "entry": [
-                {
-                    "sequence": 5,
-                    "action": "permit",
-                    container: {
-                        "ipv4": [{"global-admin": admin, "local-admin": int(local)}]
-                    },
-                }
-            ],
-        },
+        policy_model.community_list(
+            f"r1-{ecom_t}",
+            {
+                "sequence": 5,
+                "action": "permit",
+                container: {
+                    "ipv4": [{"global-admin": admin, "local-admin": int(local)}]
+                },
+            },
+            form="standard",
+        ),
     )
 
 
@@ -157,14 +145,14 @@ def _set_expanded_extcomm_list_entries(gear, name, regexes):
     "Set expanded extended community-list entries for deletion."
     _delete_with_list(
         gear,
-        {
-            "name": name,
-            "type": "expanded",
-            "entry": [
-                {"sequence": seq * 5, "action": "permit", "regex": regex}
+        policy_model.community_list(
+            name,
+            *[
+                policy_model.entry(seq * 5, "permit", regex=regex)
                 for seq, regex in enumerate(regexes, 1)
             ],
-        },
+            form="expanded",
+        ),
     )
 
 
@@ -325,55 +313,38 @@ def test_rt_extcomm_list_expanded_delete():
         [
             (
                 "delete",
-                "/frr-bgp-policy:bgp-policy/extended-community-list[name='r1-rt']",
+                policy_model.at_community_list("r1-rt", kind="extended-community-list"),
                 None,
             ),
             (
                 "merge",
-                "/frr-bgp-policy:bgp-policy",
-                {
-                    "frr-bgp-policy:bgp-policy": {
-                        "extended-community-list": [
-                            {
-                                "name": "r1-rt",
-                                "type": "expanded",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "regex": "1.1.1.[1-2]:1",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.BGP_LISTS,
+                policy_model.bgp_lists(
+                    extended_community=[
+                        policy_model.community_list(
+                            "r1-rt",
+                            policy_model.entry(5, "permit", regex="1.1.1.[1-2]:1"),
+                            form="expanded",
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "r1-in",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "set-action": [
-                                            {
-                                                "action": "frr-bgp-route-map:extended-comm-list-delete",
-                                                "rmap-set-action": {
-                                                    "frr-bgp-route-map:comm-list-name": "r1-rt"
-                                                },
-                                            }
-                                        ],
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "r1-in",
+                        policy_model.entry(
+                            10,
+                            actions=[
+                                policy_model.action(
+                                    "extended-comm-list-delete", "r1-rt"
+                                )
+                            ],
+                        ),
+                    )
+                ),
             ),
         ],
     )

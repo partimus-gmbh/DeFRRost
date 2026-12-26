@@ -25,6 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok, edits_ok
@@ -308,21 +309,11 @@ def test_bgp_advertise_map_peer_group_config():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "ADV-MAP",
-                        "entry": [{"sequence": 10, "action": "permit"}],
-                    },
-                    {
-                        "name": "EXIST-MAP",
-                        "entry": [{"sequence": 10, "action": "permit"}],
-                    },
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("ADV-MAP", policy_model.entry(10, "permit")),
+            policy_model.route_map("EXIST-MAP", policy_model.entry(10, "permit")),
+        ),
     )
 
     # First verify the peer is part of a peer group
@@ -380,12 +371,12 @@ def test_bgp_advertise_map_peer_group_config():
         [
             (
                 "delete",
-                "/frr-route-map:lib/route-map[name='EXIST-MAP']/entry[sequence='10']",
+                policy_model.at_route_map("EXIST-MAP", 10),
                 None,
             ),
             (
                 "delete",
-                "/frr-route-map:lib/route-map[name='ADV-MAP']/entry[sequence='10']",
+                policy_model.at_route_map("ADV-MAP", 10),
                 None,
             ),
         ],

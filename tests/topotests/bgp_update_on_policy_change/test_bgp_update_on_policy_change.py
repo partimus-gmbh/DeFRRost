@@ -48,6 +48,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok
@@ -206,24 +207,16 @@ def test_bgp_inbound_policy_change_route_refresh():
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "plist-in",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "ipv4-prefix": "10.0.0.22/32",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4",
+                    "plist-in",
+                    policy_model.prefix(10, "permit", "10.0.0.22/32"),
+                )
+            ]
+        ),
     )
 
     step("Perform 'clear bgp * soft in' on r1 to trigger ROUTE-REFRESH to r2")
@@ -277,24 +270,16 @@ def test_bgp_outbound_policy_change_no_dup():
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "plist-out",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "ipv4-prefix": "10.0.0.11/32",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4",
+                    "plist-out",
+                    policy_model.prefix(10, "permit", "10.0.0.11/32"),
+                )
+            ]
+        ),
     )
 
     step("Verify r2 now receives 10.0.0.11/32")

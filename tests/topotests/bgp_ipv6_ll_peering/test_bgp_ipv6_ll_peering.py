@@ -22,6 +22,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import (
@@ -719,30 +720,17 @@ def test_bgp_global_peer_ll_nexthop_nht_wrong_interface():
     edit_ok(
         r3,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "SET_LL_NH",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:ipv6-next-hop",
-                                        "rmap-set-action": {
-                                            "ipv6-address": "fe80:1::4"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "SET_LL_NH",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    actions=[policy_model.action("ipv6-next-hop", "fe80:1::4")],
+                ),
+            )
+        ),
     )
     edit_ok(
         r3,

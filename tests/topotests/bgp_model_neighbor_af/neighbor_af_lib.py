@@ -27,6 +27,7 @@ import os
 import sys
 
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, edits_ok, type_edits, typed_merge
 from lib.topogen import Topogen
 
@@ -184,10 +185,9 @@ NO_DEFAULT_FAMILY = {
 
 def bgp_set(action, leaf, value):
     "A set-action of bgpd's route-map clauses (frr-bgp-route-map)."
-    return {
-        "action": "frr-bgp-route-map:" + action,
-        "rmap-set-action": {"frr-bgp-route-map:" + leaf: value},
-    }
+    return policy_model.change(
+        "frr-bgp-route-map:" + action, {"frr-bgp-route-map:" + leaf: value}
+    )
 
 
 def policy(router, route_maps, prefix_lists=()):
@@ -196,10 +196,10 @@ def policy(router, route_maps, prefix_lists=()):
     router takes its policy from there."""
     edits = []
     if prefix_lists:
-        filters = {"frr-filter:lib": {"prefix-list": list(prefix_lists)}}
-        edits.append(("merge", "/frr-filter:lib", filters))
-    maps = {"frr-route-map:lib": {"route-map": list(route_maps)}}
-    edits.append(("merge", "/frr-route-map:lib", maps))
+        filters = policy_model.filters(prefix_lists=list(prefix_lists))
+        edits.append(("merge", policy_model.FILTERS, filters))
+    maps = policy_model.route_maps(*list(route_maps))
+    edits.append(("merge", policy_model.ROUTE_MAPS, maps))
     edits_ok(router, edits)
 
 

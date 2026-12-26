@@ -23,6 +23,7 @@ import re
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen, get_topogen
 from munet.testing.util import retry
@@ -35,8 +36,8 @@ pytestmark = [
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 DIVIDER = "yang-config json"
-FILTER = "frr-filter:lib"
-ROUTE_MAP = "frr-route-map:lib"
+FILTER = policy_model.FILTER
+ROUTE_MAP = policy_model.ROUTE_MAP
 
 # the daemons that outlive mgmtd's restart and hold the policy
 SURVIVORS = ["zebra", "ospfd"]

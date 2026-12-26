@@ -637,6 +637,121 @@ static int cmd_delete(struct mdcli_session *s, struct mdcli_word *w, int n)
 	return ret;
 }
 
+static bool insert_is_place(const struct mdcli_word *w)
+{
+	return mdcli_word_is(w, "first") || mdcli_word_is(w, "last") ||
+	       mdcli_word_is(w, "before") || mdcli_word_is(w, "after");
+}
+
+static bool insert_usage(struct vty *vty)
+{
+	vty_out(vty, "%% insert PATH first|last|before ENTRY|after ENTRY\n");
+	return false;
+}
+
+/*
+ * The words behind the entry of an insert: its place, and for before and
+ * after the path of the entry it is counted from in anchor and its words in
+ * name, both of size. list is the path of the list or leaf-list snode.
+ * False with a message.
+ */
+static bool insert_place(struct vty *vty, const struct lysc_node *snode, const char *list,
+			 const struct mdcli_word *w, int n, enum nb_move_place *place,
+			 char *anchor, char *name, size_t size)
+{
+	anchor[0] = '\0';
+	strlcpy(name, snode->name, size);
+	if (n == 1 && mdcli_word_is(&w[0], "first")) {
+		*place = NB_MOVE_FIRST;
+		return true;
+	}
+	if (n == 1 && mdcli_word_is(&w[0], "last")) {
+		*place = NB_MOVE_LAST;
+		return true;
+	}
+	if (n < 1 || (size_t)n != 1 + mdcli_instance_words(snode))
+		return insert_usage(vty);
+	if (mdcli_word_is(&w[0], "before"))
+		*place = NB_MOVE_BEFORE;
+	else if (mdcli_word_is(&w[0], "after"))
+		*place = NB_MOVE_AFTER;
+	else
+		return insert_usage(vty);
+	strlcpy(anchor, list, size);
+	return mdcli_add_instance(vty, snode, &w[1], anchor, size, name, size);
+}
+
+/* The entry at xpath that somebody set, NULL with a message for none. */
+static const struct lyd_node *insert_find(struct vty *vty, const char *name, const char *xpath)
+{
+	const struct nb_config *candidate = mdcli_candidate();
+	const struct lyd_node *dnode;
+
+	dnode = candidate->dnode ? yang_dnode_get(candidate->dnode, xpath) : NULL;
+	if (dnode && !CHECK_FLAG(dnode->flags, LYD_DEFAULT))
+		return dnode;
+	vty_out(vty, "%% %s is not set\n", name);
+	return NULL;
+}
+
+/* insert PATH PLACE: an entry of a list the user orders goes elsewhere in it. */
+static int cmd_insert(struct mdcli_session *s, struct mdcli_word *w, int n)
+{
+	char list[XPATH_MAXLEN], anchor[XPATH_MAXLEN], name[XPATH_MAXLEN];
+	struct nb_cfg_change *changes = NULL, *change;
+	const struct lyd_node *dnode, *at;
+	const struct lysc_node *snode;
+	enum nb_move_place place;
+	struct mdcli_leaf leaf;
+	struct mdcli_pos pos;
+	enum mdcli_walk r;
+	int i = 0, ret;
+
+	path_start(s, &w, &n, &pos);
+	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL, MDCLI_SELECT_NONE);
+	if (r == MDCLI_WALK_ERR || r == MDCLI_WALK_SELECT)
+		return CMD_WARNING;
+	if (!may_edit(s, &pos))
+		return CMD_WARNING;
+
+	snode = mdcli_ordered_target(r, &pos, &leaf, list, sizeof(list));
+	if (!snode) {
+		if (r == MDCLI_WALK_STOP && !insert_is_place(&w[i]))
+			unknown_word(s->vty, &pos, w[i].s);
+		else
+			vty_out(s->vty, "%% %s is not ordered by the user\n",
+				r == MDCLI_WALK_LEAF ? leaf.snode->name : pos.disp);
+		return CMD_WARNING;
+	}
+	if (r == MDCLI_WALK_LEAF && (leaf.nvals != 1 || leaf.bracketed)) {
+		vty_out(s->vty, "%% %s needs one value\n", snode->name);
+		return CMD_WARNING;
+	}
+	if (!insert_place(s->vty, snode, list, w + i, n - i, &place, anchor, name, sizeof(anchor)))
+		return CMD_WARNING;
+
+	change = darr_appendz(changes);
+	change->operation = NB_OP_MOVE;
+	change->place = place;
+	change->anchor = anchor[0] ? anchor : NULL;
+	if (r == MDCLI_WALK_LEAF) {
+		strlcpy(change->xpath, list, sizeof(change->xpath));
+		mdcli_add_predicate(change->xpath, sizeof(change->xpath), ".", leaf.vals[0]);
+	} else {
+		strlcpy(change->xpath, pos.xpath, sizeof(change->xpath));
+	}
+
+	ret = CMD_WARNING;
+	dnode = insert_find(s->vty, r == MDCLI_WALK_LEAF ? leaf.vals[0] : pos.disp, change->xpath);
+	at = dnode && anchor[0] ? insert_find(s->vty, name, anchor) : NULL;
+	if (dnode && at == dnode)
+		vty_out(s->vty, "%% An entry cannot go before or after itself\n");
+	else if (dnode && (at || !anchor[0]))
+		ret = apply_changes(s, changes);
+	darr_free(changes);
+	return ret;
+}
+
 /* The node of tree at the place of node (of another tree), NULL if none. */
 static struct lyd_node *find_same(const struct lyd_node *tree, const struct lyd_node *node)
 {
@@ -1100,6 +1215,8 @@ static int dispatch(struct mdcli_session *s, struct mdcli_word *w, int n)
 		return cmd_discard(s, w + 1, n - 1);
 	if (!strcmp(cmd, "delete"))
 		return cmd_delete(s, w + 1, n - 1);
+	if (!strcmp(cmd, "insert"))
+		return cmd_insert(s, w + 1, n - 1);
 	if (!strcmp(cmd, "load"))
 		return mdcli_cmd_load(s, w + 1, n - 1);
 	if (!strcmp(cmd, "rollback"))
@@ -1243,9 +1360,9 @@ DEFUN_HIDDEN(mdcli_engines_fn, mdcli_engines_cmd, "XFRR_mdcli engines",
 static void check_name(const struct lysc_node *c, void *arg)
 {
 	static const char *const commands[] = {
-		"back",	       "commit",      "compare", "configure", "delete", "discard",
-		"edit",	       "edit-config", "exit",	 "info",      "load",	"pwd",
-		"quit-config", "rollback",    "top",	 "validate",  NULL,
+		"back", "commit",      "compare",  "configure", "delete",   "discard",
+		"edit", "edit-config", "exit",	   "info",	"insert",   "load",
+		"pwd",	"quit-config", "rollback", "top",	"validate", NULL,
 	};
 
 	for (const char *const *p = commands; *p; p++)

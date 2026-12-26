@@ -36,6 +36,7 @@ import os
 import re
 
 import pytest
+from lib import policy_model
 from lib.md_cli import md_ok
 from lib.mgmt_edit import datastore, refused, vtysh_lines
 from lib.topogen import Topogen
@@ -458,13 +459,13 @@ def test_kernel_table_import(r1):
         [
             "/!md-cli",
             "edit-config exclusive",
-            "edit delete /frr-route-map:lib/route-map[name='RM']",
+            "edit delete " + policy_model.at_route_map("RM"),
             "commit",
             "quit-config",
         ],
     )
     refused(r1, "route-map RM in use", status, out, "RM")
-    assert datastore(r1, "running", "/frr-route-map:lib")
+    assert datastore(r1, "running", policy_model.ROUTE_MAPS)
     configure(r1, ["delete " + entry])
     seen_ok(r1, imported, None)
     r1.cmd_raises("ip route del 10.99.0.0/24 dev r1-eth0 table 10")

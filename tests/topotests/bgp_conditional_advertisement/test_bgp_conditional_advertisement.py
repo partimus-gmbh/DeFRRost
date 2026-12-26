@@ -127,6 +127,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok
@@ -608,7 +609,7 @@ def test_bgp_conditional_advertisement_tc_4_1():
     edit_ok(
         router2,
         "delete",
-        "/frr-route-map:lib/route-map[name='EXIST-MAP']/entry[sequence='10']",
+        policy_model.at_route_map("EXIST-MAP", 10),
     )
     peer_policy(router2, advertise=("ADV-MAP-1", "non-exist", "EXIST-MAP"))
 
@@ -657,38 +658,20 @@ def test_bgp_conditional_advertisement_tc_5_1():
     edit_ok(
         router2,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "EXIST-MAP",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-bgp-route-map:match-community",
-                                        "rmap-match-condition": {
-                                            "frr-bgp-route-map:comm-list": {
-                                                "comm-list-name": "DEFAULT-ROUTE"
-                                            }
-                                        },
-                                    },
-                                    {
-                                        "condition": "frr-route-map:ipv4-prefix-list",
-                                        "rmap-match-condition": {
-                                            "list-name": "DEFAULT-ROUTE"
-                                        },
-                                    },
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "EXIST-MAP",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    matches=[
+                        policy_model.match_list("match-community", "DEFAULT-ROUTE"),
+                        policy_model.match("ipv4-prefix-list", "DEFAULT-ROUTE"),
+                    ],
+                ),
+            )
+        ),
     )
     peer_policy(router2, export="RMAP-1")
 

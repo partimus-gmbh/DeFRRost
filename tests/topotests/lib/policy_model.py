@@ -30,6 +30,10 @@ An input the model does not build raises Refused: the helper returns its
 text. tools/bgp-convert/test_policy_helpers.py holds this module against
 the classic lines the helpers wrote (tools/bgp-convert/helper_lines.py),
 read by the converter.
+
+A test that writes a policy itself builds the data and the paths with the
+functions at the end (route_maps(), prefix_list(), at_route_map() and
+their siblings), so the format of a policy is written down here alone.
 """
 
 import ipaddress
@@ -694,3 +698,251 @@ def flush(tgen, routers):
     if not work:
         return True, []
     return _load(tgen, work), sorted(work)
+
+
+# ------------------------------------------- the policy a test writes itself
+
+# The paths of the three roots.
+ROUTE_MAPS = "/" + ROUTE_MAP
+FILTERS = "/" + FILTER
+BGP_LISTS = "/" + BGP_POLICY
+
+RMAP = "frr-route-map:"
+OSPF = "frr-ospf-route-map:"
+OSPF6 = "frr-ospf6-route-map:"
+PIM = "frr-pim-route-map:"
+ZEBRA = "frr-zebra-route-map:"
+
+# The clauses of a route-map entry by name: the module and the leaf of the value.
+MATCHES = {
+    "as-path-list": (BGP, "list-name"),
+    "aspa": (BGP, None),
+    "evpn-route-type": (BGP, "evpn-route-type"),
+    "evpn-vni": (BGP, "evpn-vni"),
+    "ipv4-address-list": (RMAP, "list-name"),
+    "ipv4-multicast-group-prefix-list": (PIM, "list-name"),
+    "ipv4-nexthop": (BGP, "ipv4-address"),
+    "ipv4-prefix-list": (RMAP, "list-name"),
+    "ipv6-prefix-list": (RMAP, "list-name"),
+    "mac-address-list": (BGP, "list-name"),
+    "match-as-path-count": (BGP, "as-path-count"),
+    "match-community": (BGP, "comm-list"),
+    "match-community-limit": (BGP, "community-limit"),
+    "match-extcommunity": (BGP, "comm-list"),
+    "match-extcommunity-limit": (BGP, "extcommunity-limit"),
+    "match-large-community": (BGP, "comm-list"),
+    "match-metric": (RMAP, "metric"),
+    "match-tag": (RMAP, "tag"),
+    "match-vpn-dataplane": (BGP, "vpn-dataplane"),
+    "multicast-source-interface": (PIM, "multicast-source-interface"),
+    "peer": (BGP, "peer-ipv4-address"),
+    "rpki": (BGP, "rpki"),
+    "rpki-extcommunity": (BGP, "rpki-extcommunity"),
+    "source-protocol": (BGP, "source-protocol"),
+}
+SETS = {
+    "aigp-metric": (BGP, "aigp-metric"),
+    "as-path-exclude": (BGP, "exclude-as-path"),
+    "as-path-prepend": (BGP, "prepend-as-path"),
+    "as-path-replace": (BGP, "replace-as-path"),
+    "extended-comm-list-delete": (BGP, "comm-list-name"),
+    "forwarding-address": (OSPF6, "ipv6-address"),
+    "ipv4-next-hop": (RMAP, "ipv4-address"),
+    "ipv6-next-hop": (RMAP, "ipv6-address"),
+    "ipv6-nexthop-global": (BGP, "ipv6-address"),
+    "metric-type": (OSPF, "metric-type"),
+    "set-community": (BGP, "community-string"),
+    "set-evpn-gateway-ip-ipv4": (BGP, "evpn-gateway-ip-ipv4"),
+    "set-extcommunity-color": (BGP, "extcommunity-color"),
+    "set-extcommunity-evpn-rmac": (BGP, "extcommunity-evpn-rmac"),
+    "set-extcommunity-lb": (BGP, "extcommunity-lb"),
+    "set-extcommunity-none": (BGP, "extcommunity-none"),
+    "set-extcommunity-rt": (BGP, "extcommunity-rt"),
+    "set-local-preference": (BGP, "local-pref"),
+    "set-metric": (RMAP, "value"),
+    "set-origin": (BGP, "origin"),
+    "set-sr-te-color": (RMAP, "policy"),
+    "src-address": (ZEBRA, "ipv4-src-address"),
+    "table": (BGP, "table"),
+    "weight": (BGP, "weight"),
+}
+
+
+def _value(clauses, name, value, leaves):
+    "The value of a clause: of its usual leaf, or each leaf by its name."
+    module, leaf = clauses[name]
+    prefix = "" if module == RMAP else module
+    data = {prefix + key.replace("_", "-"): v for key, v in leaves.items()}
+    if value is not None:
+        data[prefix + leaf] = value
+    return data
+
+
+def condition(identity, values):
+    "A condition by its identity in the model, with the leaves it takes."
+    return _cond(identity, values)
+
+
+def change(identity, values):
+    "A change by its identity in the model, with the leaves it takes."
+    return _set(identity, values)
+
+
+def value_of(clause):
+    "What a condition or a change of an entry that was read holds."
+    return clause.get("rmap-match-condition") or clause.get("rmap-set-action") or {}
+
+
+def match(name, value=None, **leaves):
+    "A condition of a route-map entry."
+    return _cond(MATCHES[name][0] + name, _value(MATCHES, name, value, leaves))
+
+
+def match_list(name, comm_list, **modifiers):
+    "A condition on a community list: exact_match=True, any=True."
+    data = {"comm-list-name": comm_list}
+    for key, value in modifiers.items():
+        data["comm-list-name-" + key.replace("_", "-")] = value
+    return match(name, data)
+
+
+def action(name, value=None, **leaves):
+    "A change a route-map entry makes."
+    return _set(SETS[name][0] + name, _value(SETS, name, value, leaves))
+
+
+def entry(sequence, verdict=None, matches=None, actions=None, **values):
+    """An entry of a route-map or a list: permit or deny, its conditions and
+    changes, and what else it holds by name."""
+    data = {"sequence": sequence}
+    if verdict is not None:
+        data["action"] = verdict
+    if matches is not None:
+        data["match-condition"] = matches
+    if actions is not None:
+        data["set-action"] = actions
+    data.update({key.replace("_", "-"): value for key, value in values.items()})
+    return data
+
+
+def prefix(sequence, verdict, network, ge=None, le=None):
+    'An entry of a prefix-list or an access-list with a prefix or "any".'
+    if network == "any":
+        return entry(sequence, verdict, any=[None])
+    family = "ipv6" if ":" in network else "ipv4"
+    data = {family + "-prefix": network}
+    if ge is not None:
+        data[family + "-prefix-length-greater-or-equal"] = ge
+    if le is not None:
+        data[family + "-prefix-length-lesser-or-equal"] = le
+    return entry(sequence, verdict, **data)
+
+
+def route_map(name, *entries):
+    return {"name": name, "entry": list(entries)}
+
+
+def prefix_list(family, name, *entries):
+    return {"type": family, "name": name, "entry": list(entries)}
+
+
+def access_list(family, name, *entries):
+    return {"type": family, "name": name, "entry": list(entries)}
+
+
+def as_path_list(name, *entries):
+    return {"name": name, "entry": list(entries)}
+
+
+def community_list(name, *entries, form=None):
+    """Also a large or an extended one: bgp_lists() says which. form is
+    "standard" or "expanded"."""
+    data = {"name": name, "entry": list(entries)}
+    if form is not None:
+        data["type"] = form
+    return data
+
+
+def route_maps(*maps):
+    "The data of a merge at ROUTE_MAPS."
+    return {ROUTE_MAP: {"route-map": list(maps)}}
+
+
+def _lists(root, lists):
+    return {
+        root: {key: value for key, value in lists.items() if value is not None},
+    }
+
+
+def filters(prefix_lists=None, access_lists=None):
+    "The data of a merge at FILTERS."
+    return _lists(FILTER, {"prefix-list": prefix_lists, "access-list": access_lists})
+
+
+def bgp_lists(
+    as_path=None,
+    community=None,
+    large_community=None,
+    extended_community=None,
+    community_alias=None,
+    large_community_alias=None,
+):
+    "The data of a merge at BGP_LISTS."
+    return _lists(
+        BGP_POLICY,
+        {
+            "as-path-list": as_path,
+            "community-list": community,
+            "large-community-list": large_community,
+            "extended-community-list": extended_community,
+            "community-alias": community_alias,
+            "large-community-alias": large_community_alias,
+        },
+    )
+
+
+def together(*data):
+    "The data of several of them, for one edit at the root."
+    return {key: value for part in data for key, value in part.items()}
+
+
+def _at(root, kind, keys, sequence):
+    path = "%s/%s" % (root, kind)
+    path += "".join("[%s='%s']" % item for item in keys)
+    if sequence is not None:
+        path += "/entry[sequence='%s']" % sequence
+    return path
+
+
+def at_route_map(name, sequence=None):
+    return _at(ROUTE_MAPS, "route-map", [("name", name)], sequence)
+
+
+def at_match(name, sequence, condition):
+    return "%s/match-condition[condition='%s']" % (
+        at_route_map(name, sequence),
+        MATCHES[condition][0] + condition,
+    )
+
+
+def at_action(name, sequence, change):
+    return "%s/set-action[action='%s']" % (
+        at_route_map(name, sequence),
+        SETS[change][0] + change,
+    )
+
+
+def at_prefix_list(family, name, sequence=None):
+    return _at(FILTERS, "prefix-list", [("type", family), ("name", name)], sequence)
+
+
+def at_access_list(family, name, sequence=None):
+    return _at(FILTERS, "access-list", [("type", family), ("name", name)], sequence)
+
+
+def at_as_path_list(name, sequence=None):
+    return _at(BGP_LISTS, "as-path-list", [("name", name)], sequence)
+
+
+def at_community_list(name, sequence=None, kind="community-list"):
+    return _at(BGP_LISTS, kind, [("name", name)], sequence)

@@ -38,6 +38,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import policy_model
 from lib.md_cli import md_ok
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -279,7 +280,7 @@ def test_static_timing(tgen):
 # The cost of one MD-CLI line by the size of the configuration
 #
 
-FILTER = "/configure frr-filter:lib"
+FILTER = "/configure " + policy_model.FILTER
 
 # A model-driven list as the line gate uses it: the data of entries
 # first..first+count-1 for a load, the path line and the edit line that add
@@ -287,36 +288,28 @@ FILTER = "/configure frr-filter:lib"
 # another such table.
 PREFIX_LIST = {
     "name": "prefix-list entries",
-    "data": lambda first, count: {
-        "frr-filter:lib": {
-            "prefix-list": [
-                {
-                    "type": "ipv4",
-                    "name": "SCALE",
-                    "entry": [
-                        {
-                            "sequence": n,
-                            "action": "permit",
-                            "ipv4-prefix": "10.%d.%d.0/24" % (n // 256 % 256, n % 256),
-                        }
-                        for n in range(first, first + count)
-                    ],
-                }
-            ]
-        }
-    },
-    "line": lambda n: FILTER + ' prefix-list ipv4 "SCALE" entry %d action permit' % n,
-    "edit_merge": lambda n: "edit merge /frr-filter:lib/prefix-list[type='ipv4']"
-    "[name='SCALE']/entry[sequence='%d'] " % n
-    + json.dumps(
-        {
-            "frr-filter:entry": [
-                {"sequence": n, "action": "permit", "ipv4-prefix": "11.0.0.0/8"}
-            ]
-        }
+    "data": lambda first, count: policy_model.filters(
+        prefix_lists=[
+            policy_model.prefix_list(
+                "ipv4",
+                "SCALE",
+                *[
+                    policy_model.prefix(
+                        n, "permit", "10.%d.%d.0/24" % (n // 256 % 256, n % 256)
+                    )
+                    for n in range(first, first + count)
+                ]
+            )
+        ]
     ),
-    "edit_remove": lambda n: "edit remove /frr-filter:lib/prefix-list[type='ipv4']"
-    "[name='SCALE']/entry[sequence='%d']" % n,
+    "line": lambda n: FILTER + ' prefix-list ipv4 "SCALE" entry %d action permit' % n,
+    "edit_merge": lambda n: "edit merge %s "
+    % policy_model.at_prefix_list("ipv4", "SCALE", n)
+    + json.dumps(
+        {"frr-filter:entry": [policy_model.prefix(n, "permit", "11.0.0.0/8")]}
+    ),
+    "edit_remove": lambda n: "edit remove "
+    + policy_model.at_prefix_list("ipv4", "SCALE", n),
     "remove": "delete " + FILTER + ' prefix-list ipv4 "SCALE"',
 }
 

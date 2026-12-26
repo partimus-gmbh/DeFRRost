@@ -38,6 +38,8 @@ by the tests is what actually appears in "show running-config".
 import ipaddress
 import json
 
+from lib import policy_model
+
 # ---------------------------------------------------------------------------
 # Per-VRF deterministic address / id helpers
 #
@@ -121,18 +123,9 @@ PLIST6_SPT = "PL6-SPT"
 
 
 def _prefix_list(family, name, prefix, le):
-    return {
-        "type": family,
-        "name": name,
-        "entry": [
-            {
-                "sequence": 5,
-                "action": "permit",
-                family + "-prefix": prefix,
-                family + "-prefix-length-lesser-or-equal": le,
-            }
-        ],
-    }
+    return policy_model.prefix_list(
+        family, name, policy_model.prefix(5, "permit", prefix, le=le)
+    )
 
 
 def global_policy():
@@ -142,18 +135,16 @@ def global_policy():
     They are *not* VRF knobs, so frr-reload will not batch-delete them;
     they simply have to exist.
     """
-    return {
-        "frr-filter:lib": {
-            "prefix-list": [
-                _prefix_list("ipv4", PLIST4_RP, "239.0.0.0/8", 32),
-                _prefix_list("ipv4", PLIST4_SSM, "232.0.0.0/8", 32),
-                _prefix_list("ipv4", PLIST4_SPT, "238.0.0.0/8", 32),
-                _prefix_list("ipv4", PLIST4_REG, "10.0.0.0/8", 32),
-                _prefix_list("ipv6", PLIST6_RP, "ff05::/16", 128),
-                _prefix_list("ipv6", PLIST6_SPT, "ff3e::/32", 128),
-            ]
-        },
-    }
+    return policy_model.filters(
+        prefix_lists=[
+            _prefix_list("ipv4", PLIST4_RP, "239.0.0.0/8", 32),
+            _prefix_list("ipv4", PLIST4_SSM, "232.0.0.0/8", 32),
+            _prefix_list("ipv4", PLIST4_SPT, "238.0.0.0/8", 32),
+            _prefix_list("ipv4", PLIST4_REG, "10.0.0.0/8", 32),
+            _prefix_list("ipv6", PLIST6_RP, "ff05::/16", 128),
+            _prefix_list("ipv6", PLIST6_SPT, "ff3e::/32", 128),
+        ]
+    )
 
 
 def yang_section(data=None):

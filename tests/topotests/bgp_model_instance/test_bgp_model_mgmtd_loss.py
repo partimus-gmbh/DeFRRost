@@ -26,6 +26,7 @@ import subprocess
 
 import pytest
 from lib import static_model, topotest
+from lib import policy_model
 from lib.mgmt_edit import (
     backend_init_held,
     config_loads_ok,
@@ -46,8 +47,8 @@ BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
 BGP_MODULE = "frr-bgp:bgp"
-POLICY = "/frr-bgp-policy:bgp-policy"
-POLICY_MODULE = "frr-bgp-policy:bgp-policy"
+POLICY = policy_model.BGP_LISTS
+POLICY_MODULE = policy_model.BGP_POLICY
 # the key of the BGP of vrf default in bgp_trees()
 BASE_KEY = "vrf default"
 CONF = "/etc/frr/frr.conf"
@@ -519,8 +520,8 @@ def test_bgpd_ends_when_mgmtd_ends(tgen):
 
 def as_path_list(name, action, regex):
     "An AS path list of the policy module, with one entry."
-    entry = {"sequence": 5, "action": action, "regex": regex}
-    return {"name": name, "entry": [entry]}
+    entry = policy_model.entry(5, action, regex=regex)
+    return policy_model.as_path_list(name, entry)
 
 
 # A list A, a list B and an alias of the policy module; the instance with
@@ -531,7 +532,7 @@ ALIAS = {"global-admin": 65001, "local-admin": 100, "alias": "CUST"}
 INSTANCE = {"autonomous-system": 65001, "default-local-preference": 100}
 FULL = {
     BASE_KEY: INSTANCE,
-    POLICY_MODULE: {"as-path-list": [LIST_A, LIST_B], "community-alias": [ALIAS]},
+    **policy_model.bgp_lists(as_path=[LIST_A, LIST_B], community_alias=[ALIAS]),
 }
 FULL_LINES = [
     "bgp as-path access-list A seq 5 permit ^65010_",
@@ -547,7 +548,7 @@ FULL_LINES = [
             [POLICY + "/as-path-list[name='A']"],
             {
                 BASE_KEY: INSTANCE,
-                POLICY_MODULE: {"as-path-list": [LIST_B], "community-alias": [ALIAS]},
+                **policy_model.bgp_lists(as_path=[LIST_B], community_alias=[ALIAS]),
             },
             id="without-list-A",
         ),

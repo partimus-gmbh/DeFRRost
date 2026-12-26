@@ -16,6 +16,7 @@ the state as the text of the classic commands.
 import json
 
 import pytest
+from lib import policy_model
 from lib.md_cli import md_ok
 from lib.mgmt_edit import (
     config_loads_ok,
@@ -29,8 +30,8 @@ from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-POLICY = "/frr-bgp-policy:bgp-policy"
-MODULE = "frr-bgp-policy:bgp-policy"
+POLICY = policy_model.BGP_LISTS
+MODULE = policy_model.BGP_POLICY
 
 
 @pytest.fixture(scope="module")
@@ -108,7 +109,7 @@ def test_as_path_list(tgen):
         r1,
         "merge",
         POLICY,
-        {MODULE: {"as-path-list": [{"name": "AP1", "entry": [one, two]}]}},
+        policy_model.bgp_lists(as_path=[policy_model.as_path_list("AP1", one, two)]),
     )
     assert lines(r1, start) == [
         start + " AP1 seq 5 permit ^65001_",
@@ -116,12 +117,12 @@ def test_as_path_list(tgen):
     ]
     # an entry changes, another list is made
     one = entry(5, "deny", regex="^65003 65004$")
-    other = {"name": "AP2", "entry": [entry(7, "permit", regex="^$")]}
+    other = policy_model.as_path_list("AP2", entry(7, "permit", regex="^$"))
     edit_ok(
         r1,
         "merge",
         POLICY,
-        {MODULE: {"as-path-list": [{"name": "AP1", "entry": [one]}, other]}},
+        policy_model.bgp_lists(as_path=[policy_model.as_path_list("AP1", one), other]),
     )
     assert lines(r1, start) == [
         start + " AP1 seq 5 deny ^65003 65004$",
@@ -133,13 +134,11 @@ def test_as_path_list(tgen):
         r1,
         "merge",
         POLICY,
-        {
-            MODULE: {
-                "as-path-list": [
-                    {"name": "AP1", "entry": [entry(1, "permit", regex="^65009_")]}
-                ]
-            }
-        },
+        policy_model.bgp_lists(
+            as_path=[
+                policy_model.as_path_list("AP1", entry(1, "permit", regex="^65009_"))
+            ]
+        ),
     )
     edit_ok(r1, "delete", POLICY + "/as-path-list[name='AP1']/entry[sequence='10']")
     assert lines(r1, start) == [
@@ -176,7 +175,7 @@ def test_an_as_path_list_bgpd_does_not_take_is_refused(tgen, entries, message):
         r1,
         "merge",
         POLICY,
-        {MODULE: {"as-path-list": [{"name": "APR", "entry": entries}]}},
+        policy_model.bgp_lists(as_path=[policy_model.as_path_list("APR", *entries)]),
         message,
         POLICY,
         unchanged=state_is(r1, "bgp as-path access-list", []),
@@ -282,7 +281,7 @@ def test_a_community_list(tgen, node, start, first, second, regex):
             here,
             {
                 "frr-bgp-policy:"
-                + node: [{"name": "L1", "type": "expanded", "entry": entries}]
+                + node: [policy_model.community_list("L1", *entries, form="expanded")]
             },
             message,
             POLICY,
@@ -295,14 +294,12 @@ def test_a_community_list(tgen, node, start, first, second, regex):
         {
             "frr-bgp-policy:"
             + node: [
-                {
-                    "name": "L1",
-                    "type": "standard",
-                    "entry": [
-                        entry(5, "permit", **first[0]),
-                        entry(6, "permit", **first[0]),
-                    ],
-                }
+                policy_model.community_list(
+                    "L1",
+                    entry(5, "permit", **first[0]),
+                    entry(6, "permit", **first[0]),
+                    form="standard",
+                )
             ]
         },
         "entry 6: it repeats an entry in front of it",
@@ -337,15 +334,13 @@ def test_aliases(tgen):
         r1,
         "merge",
         POLICY,
-        {
-            MODULE: {
-                "community-alias": [
-                    alias(65001, 100, "CUST"),
-                    alias(65001, 200, "PEER"),
-                ],
-                "large-community-alias": [dict(large(65001, 1, 1), alias="BIG")],
-            }
-        },
+        policy_model.bgp_lists(
+            community_alias=[
+                alias(65001, 100, "CUST"),
+                alias(65001, 200, "PEER"),
+            ],
+            large_community_alias=[dict(large(65001, 1, 1), alias="BIG")],
+        ),
     )
     assert shown() == [
         start + " 65001:100 CUST",
@@ -357,14 +352,12 @@ def test_aliases(tgen):
         r1,
         "merge",
         POLICY,
-        {
-            MODULE: {
-                "community-alias": [
-                    alias(65001, 100, "PEER"),
-                    alias(65001, 200, "CUST"),
-                ]
-            }
-        },
+        policy_model.bgp_lists(
+            community_alias=[
+                alias(65001, 100, "PEER"),
+                alias(65001, 200, "CUST"),
+            ]
+        ),
     )
     swapped = [
         start + " 65001:100 PEER",
@@ -377,7 +370,9 @@ def test_aliases(tgen):
         r1,
         "merge",
         POLICY,
-        {MODULE: {"large-community-alias": [dict(large(65001, 2, 2), alias="PEER")]}},
+        policy_model.bgp_lists(
+            large_community_alias=[dict(large(65001, 2, 2), alias="PEER")]
+        ),
         "The alias PEER names a community and a large community",
         POLICY,
         unchanged=pairs_are(swapped),
@@ -393,13 +388,9 @@ def test_aliases(tgen):
             % (
                 POLICY,
                 json.dumps(
-                    {
-                        MODULE: {
-                            "large-community-alias": [
-                                dict(large(65001, 1, 1), alias="PEER")
-                            ]
-                        }
-                    },
+                    policy_model.bgp_lists(
+                        large_community_alias=[dict(large(65001, 1, 1), alias="PEER")]
+                    ),
                     separators=(",", ":"),
                 ),
             ),
@@ -428,13 +419,11 @@ def test_a_route_map_of_the_model_uses_a_list_of_the_model(tgen):
         r1,
         "merge",
         POLICY,
-        {
-            MODULE: {
-                "as-path-list": [
-                    {"name": "APRM", "entry": [entry(5, "permit", regex="^65001_")]}
-                ]
-            }
-        },
+        policy_model.bgp_lists(
+            as_path=[
+                policy_model.as_path_list("APRM", entry(5, "permit", regex="^65001_"))
+            ]
+        ),
     )
     assert lines(r1, start) == held
     for line in (
@@ -446,59 +435,36 @@ def test_a_route_map_of_the_model_uses_a_list_of_the_model(tgen):
         )
         out += err
         assert status != 0 and "Unknown command" in out, "%s: %s" % (line, out)
-    rm1 = {
-        "name": "RM1",
-        "entry": [
-            {
-                "sequence": 10,
-                "action": "permit",
-                "match-condition": [
-                    {
-                        "condition": "frr-bgp-route-map:as-path-list",
-                        "rmap-match-condition": {"frr-bgp-route-map:list-name": "APRM"},
-                    },
-                    {
-                        "condition": "frr-route-map:ipv4-prefix-list",
-                        "rmap-match-condition": {"list-name": "PL1"},
-                    },
-                ],
-                "set-action": [
-                    {
-                        "action": "frr-bgp-route-map:set-local-preference",
-                        "rmap-set-action": {"frr-bgp-route-map:local-pref": "200"},
-                    }
-                ],
-            }
-        ],
-    }
-    pl1 = {
-        "type": "ipv4",
-        "name": "PL1",
-        "entry": [
-            {
-                "sequence": 5,
-                "action": "permit",
-                "ipv4-prefix": "10.0.0.0/8",
-                "ipv4-prefix-length-lesser-or-equal": 24,
-            }
-        ],
-    }
+    rm1 = policy_model.route_map(
+        "RM1",
+        policy_model.entry(
+            10,
+            "permit",
+            matches=[
+                policy_model.match("as-path-list", "APRM"),
+                policy_model.match("ipv4-prefix-list", "PL1"),
+            ],
+            actions=[policy_model.action("set-local-preference", "200")],
+        ),
+    )
+    pl1 = policy_model.prefix_list(
+        "ipv4", "PL1", policy_model.prefix(5, "permit", "10.0.0.0/8", le=24)
+    )
     native_edit_ok(
         r1,
         "merge",
         "/",
-        {
-            "frr-route-map:lib": {"route-map": [rm1]},
-            "frr-filter:lib": {"prefix-list": [pl1]},
-        },
+        policy_model.together(
+            policy_model.route_maps(rm1), policy_model.filters(prefix_lists=[pl1])
+        ),
     )
     shown = r1.vtysh_cmd("show route-map RM1", daemon="bgpd")
     for text in ("as-path APRM", "ip address prefix-list PL1", "local-preference 200"):
         assert text in shown, shown
     assert "10.0.0.0/8 le 24" in r1.vtysh_cmd("show ip prefix-list PL1", daemon="bgpd")
     assert lines(r1, start) == held
-    native_edit_ok(r1, "remove", "/frr-route-map:lib/route-map[name='RM1']")
-    native_edit_ok(r1, "remove", "/frr-filter:lib/prefix-list[type='ipv4'][name='PL1']")
+    native_edit_ok(r1, "remove", policy_model.at_route_map("RM1"))
+    native_edit_ok(r1, "remove", policy_model.at_prefix_list("ipv4", "PL1"))
     shown = r1.vtysh_cmd("show route-map RM1", daemon="bgpd")
     assert "'route-map RM1' not found" in shown, shown
     assert lines(r1, start) == held
@@ -519,30 +485,26 @@ def test_saved_lists_are_there_after_a_restart(tgen):
     r1 = tgen.gears["r1"]
     data = {
         "as-path-list": [
-            {"name": "AP1", "entry": [entry(5, "permit", regex="^65001_")]}
+            policy_model.as_path_list("AP1", entry(5, "permit", regex="^65001_"))
         ],
         "community-list": [
-            {
-                "name": "CL1",
-                "type": "standard",
-                "entry": [entry(5, "permit", community=[community(65001, 100)])],
-            }
+            policy_model.community_list(
+                "CL1",
+                entry(5, "permit", community=[community(65001, 100)]),
+                form="standard",
+            )
         ],
         "large-community-list": [
-            {
-                "name": "LC1",
-                "type": "expanded",
-                "entry": [entry(5, "deny", regex="^65002:")],
-            }
+            policy_model.community_list(
+                "LC1", entry(5, "deny", regex="^65002:"), form="expanded"
+            )
         ],
         "extended-community-list": [
-            {
-                "name": "EC1",
-                "type": "standard",
-                "entry": [
-                    entry(5, "permit", route_target={"as2": [community(65001, 1)]})
-                ],
-            }
+            policy_model.community_list(
+                "EC1",
+                entry(5, "permit", route_target={"as2": [community(65001, 1)]}),
+                form="standard",
+            )
         ],
         "community-alias": [dict(community(65001, 100), alias="CUST")],
     }

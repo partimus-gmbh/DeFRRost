@@ -21,6 +21,7 @@ import os
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, native_edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -35,44 +36,36 @@ V6 = ("pim6d", "show ipv6 pim join json", "ff05::1", "ff05::2")
 
 def join_filter(name, family, prefix_list):
     "The route-map name that permits the groups of prefix_list, as model data."
-    return {
-        "name": name,
-        "entry": [
-            {
-                "sequence": 10,
-                "action": "permit",
-                "match-condition": [
-                    {
-                        "condition": "frr-pim-route-map:%s-multicast-group-prefix-list"
-                        % family,
-                        "rmap-match-condition": {
-                            "frr-pim-route-map:list-name": prefix_list
-                        },
-                    }
-                ],
-            }
-        ],
-    }
+    return policy_model.route_map(
+        name,
+        policy_model.entry(
+            10,
+            "permit",
+            matches=[
+                policy_model.condition(
+                    "frr-pim-route-map:%s-multicast-group-prefix-list" % family,
+                    {"frr-pim-route-map:list-name": prefix_list},
+                )
+            ],
+        ),
+    )
 
 
 def prefix_list(family, name, *entries):
     "A prefix-list with entries, (sequence, prefix) each, as model data."
-    return {
-        "type": family,
-        "name": name,
-        "entry": [
-            {"sequence": seq, "action": "permit", "%s-prefix" % family: prefix}
-            for seq, prefix in entries
-        ],
-    }
+    return policy_model.prefix_list(
+        family,
+        name,
+        *[policy_model.prefix(seq, "permit", prefix) for seq, prefix in entries]
+    )
 
 
 def map_xpath(name):
-    return "/frr-route-map:lib/route-map[name='%s']" % name
+    return policy_model.at_route_map(name)
 
 
 def list_xpath(family, name):
-    return "/frr-filter:lib/prefix-list[type='%s'][name='%s']" % (family, name)
+    return policy_model.at_prefix_list(family, name)
 
 
 @pytest.fixture(scope="module")
@@ -148,14 +141,12 @@ def test_list_edit_changes_joins(tgen):
         r2,
         "merge",
         "/",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    prefix_list("ipv4", "PL", (10, "225.0.0.2/32")),
-                    prefix_list("ipv6", "PL6", (10, "ff05::2/128")),
-                ]
-            }
-        },
+        policy_model.filters(
+            prefix_lists=[
+                prefix_list("ipv4", "PL", (10, "225.0.0.2/32")),
+                prefix_list("ipv6", "PL6", (10, "ff05::2/128")),
+            ]
+        ),
     )
     for family in (V4, V6):
         assert wait_joins(r2, family, family[2:], []) is None
@@ -179,14 +170,9 @@ def test_bound_map_removed_denies(tgen):
         r2,
         "merge",
         "/",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    join_filter("JF", "ipv4", "PL"),
-                    join_filter("JF6", "ipv6", "PL6"),
-                ]
-            }
-        },
+        policy_model.route_maps(
+            join_filter("JF", "ipv4", "PL"), join_filter("JF6", "ipv6", "PL6")
+        ),
     )
     for family in (V4, V6):
         assert wait_joins(r2, family, [family[2]], [family[3]]) is None
@@ -200,7 +186,7 @@ def test_bound_boundary_list_removed_denies(tgen):
     assert wait_joins(r2, V4, [], V4[2:]) is None
     bnd = prefix_list("ipv4", "BND", (5, "224.0.0.0/4"))
     bnd["entry"][0]["ipv4-prefix-length-lesser-or-equal"] = 32
-    native_edit_ok(r2, "merge", "/", {"frr-filter:lib": {"prefix-list": [bnd]}})
+    native_edit_ok(r2, "merge", "/", policy_model.filters(prefix_lists=[bnd]))
     assert wait_joins(r2, V4, [V4[2]], [V4[3]]) is None
 
 

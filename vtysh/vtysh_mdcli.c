@@ -180,7 +180,7 @@ static bool is_md_command(const char *line)
 	static const char *const commands[] = {
 		"exit",	  "back",	 "top",	      "pwd",	 "quit-config",
 		"info",	  "edit-config", "configure", "compare", "validate",
-		"commit", "discard",	 "delete",    NULL,
+		"commit", "discard",	 "delete",    "insert",	 NULL,
 	};
 
 	for (const char *const *p = commands; *p; p++)

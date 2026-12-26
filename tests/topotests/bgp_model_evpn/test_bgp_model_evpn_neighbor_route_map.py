@@ -23,6 +23,7 @@ import sys
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import edits_ok, native_edit_ok, VRF_LIST
 from lib.topogen import Topogen
 
@@ -36,7 +37,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 R2 = "192.168.1.2"
-RMAP = "/frr-route-map:lib"
+RMAP = policy_model.ROUTE_MAPS
 
 BASE = {
     "frr-bgp:bgp": {
@@ -175,14 +176,10 @@ def established(r1):
 
 def metric_map(name, metric):
     "Route-map name: entry 10 permits all and sets the MED metric."
-    entry = {
-        "sequence": 10,
-        "action": "permit",
-        "set-action": [
-            {"action": "frr-route-map:set-metric", "rmap-set-action": {"value": metric}}
-        ],
-    }
-    return {"frr-route-map:lib": {"route-map": [{"name": name, "entry": [entry]}]}}
+    entry = policy_model.entry(
+        10, "permit", actions=[policy_model.action("set-metric", metric)]
+    )
+    return policy_model.route_maps(policy_model.route_map(name, entry))
 
 
 def evpn_neighbor(leaf, name):

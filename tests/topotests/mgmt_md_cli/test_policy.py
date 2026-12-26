@@ -21,6 +21,7 @@ import json
 import os
 
 import pytest
+from lib import policy_model
 from lib.md_cli import body, md_ok, terminal
 from lib.mgmt_edit import datastore
 from lib.topogen import Topogen
@@ -29,8 +30,8 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-RMAP = "/configure frr-route-map:lib"
-FILTER = "/configure frr-filter:lib"
+RMAP = "/configure " + policy_model.ROUTE_MAP
+FILTER = "/configure " + policy_model.FILTER
 RM = RMAP + ' route-map "RM"'
 
 # One clause per entry: (sequence, list, identity as typed, module of the
@@ -152,7 +153,7 @@ def skip_on_failure(tgen):
 def policy(node, name="running"):
     "The route-maps and lists of a datastore, {} for none."
     data = {}
-    for xpath in ("/frr-route-map:lib", "/frr-filter:lib"):
+    for xpath in (policy_model.ROUTE_MAPS, policy_model.FILTERS):
         data.update(datastore(node, name, xpath))
     return data
 
@@ -166,9 +167,9 @@ def clear(node):
     "Remove every route-map and list."
     lines = []
     data = policy(node)
-    if "frr-route-map:lib" in data:
+    if policy_model.ROUTE_MAP in data:
         lines.append("delete " + RMAP)
-    if "frr-filter:lib" in data:
+    if policy_model.FILTER in data:
         lines.append("delete " + FILTER)
     if lines:
         configure(node, lines)
@@ -213,7 +214,7 @@ def entry_line(seq):
 
 def entries(data):
     "The entries of route-map RM by sequence."
-    maps = data.get("frr-route-map:lib", {}).get("route-map", [])
+    maps = data.get(policy_model.ROUTE_MAP, {}).get("route-map", [])
     rm = [m for m in maps if m["name"] == "RM"]
     assert len(rm) == 1, data
     return {e["sequence"]: e for e in rm[0].get("entry", [])}
@@ -274,7 +275,7 @@ def test_bare_names(tgen):
         ],
     )
     for text, names in (
-        (out[0], ["frr-route-map:lib", "frr-filter:lib"]),
+        (out[0], [policy_model.ROUTE_MAP, policy_model.FILTER]),
         (
             out[2],
             [
@@ -452,32 +453,18 @@ def test_lists(tgen):
     assert '+       access-list ipv4 "AL" {' in out, out
     assert "    ipv4-prefix 10.0.0.0/8" in out, out
     data = policy(r1)
-    assert data == {
-        "frr-filter:lib": {
-            "access-list": [
-                {
-                    "type": "ipv4",
-                    "name": "AL",
-                    "entry": [
-                        {"sequence": 10, "action": "deny", "ipv4-prefix": "10.1.0.0/16"}
-                    ],
-                },
-            ],
-            "prefix-list": [
-                {
-                    "type": "ipv4",
-                    "name": "PL",
-                    "entry": [
-                        {
-                            "sequence": 10,
-                            "action": "permit",
-                            "ipv4-prefix": "10.0.0.0/8",
-                        }
-                    ],
-                },
-            ],
-        }
-    }, data
+    assert data == policy_model.filters(
+        access_lists=[
+            policy_model.access_list(
+                "ipv4", "AL", policy_model.prefix(10, "deny", "10.1.0.0/16")
+            ),
+        ],
+        prefix_lists=[
+            policy_model.prefix_list(
+                "ipv4", "PL", policy_model.prefix(10, "permit", "10.0.0.0/8")
+            ),
+        ],
+    ), data
 
     out = md_ok(
         r1,

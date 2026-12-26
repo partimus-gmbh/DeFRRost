@@ -91,7 +91,6 @@ enum nb_cb_operation {
 	NB_CB_CREATE,
 	NB_CB_MODIFY,
 	NB_CB_DESTROY,
-	NB_CB_MOVE,
 	NB_CB_PRE_VALIDATE,
 	NB_CB_APPLY_FINISH,
 	NB_CB_GET_ELEM,
@@ -193,26 +192,6 @@ struct nb_cb_destroy_args {
 	enum nb_event event;
 
 	/* libyang data node that is being deleted. */
-	const struct lyd_node *dnode;
-
-	/* Buffer to store human-readable error message in case of error. */
-	char *errmsg;
-
-	/* Size of errmsg. */
-	size_t errmsg_len;
-};
-
-struct nb_cb_move_args {
-	/* Context of the configuration transaction. */
-	struct nb_context *context;
-
-	/*
-	 * The transaction phase. Refer to the documentation comments of
-	 * nb_event for more details.
-	 */
-	enum nb_event event;
-
-	/* libyang data node that is being moved. */
 	const struct lyd_node *dnode;
 
 	/* Buffer to store human-readable error message in case of error. */
@@ -415,24 +394,6 @@ struct nb_callbacks {
 	 * Flags to control the how northbound callbacks are invoked.
 	 */
 	uint flags;
-
-	/*
-	 * Configuration callback.
-	 *
-	 * A list entry or leaf-list entry has been moved. Only applicable when
-	 * the "ordered-by user" statement is present.
-	 *
-	 * args
-	 *    Refer to the documentation comments of nb_cb_move_args for
-	 *    details.
-	 *
-	 * Returns:
-	 *    - NB_OK on success.
-	 *    - NB_ERR_VALIDATION when a validation error occurred.
-	 *    - NB_ERR_INCONSISTENCY when an inconsistency was detected.
-	 *    - NB_ERR for other errors.
-	 */
-	int (*move)(struct nb_cb_move_args *args);
 
 	/*
 	 * Optional configuration callback.
@@ -992,10 +953,25 @@ enum nb_operation {
 	NB_OP_MOVE,		/* "move" */
 };
 
+/* Where NB_OP_MOVE puts an entry of a list or leaf-list the user orders. */
+enum nb_move_place {
+	NB_MOVE_FIRST,
+	NB_MOVE_LAST,
+	NB_MOVE_BEFORE,
+	NB_MOVE_AFTER,
+};
+
 struct nb_cfg_change {
 	char xpath[XPATH_MAXLEN];
 	enum nb_operation operation;
 	const char *value;
+	/*
+	 * NB_OP_MOVE alone: the place, and for NB_MOVE_BEFORE and
+	 * NB_MOVE_AFTER the data path of the entry it is counted from, relative
+	 * to the same base as xpath when it starts with '.'.
+	 */
+	enum nb_move_place place;
+	const char *anchor;
 };
 
 /* Callback function used by nb_oper_data_iterate(). */
@@ -1249,6 +1225,24 @@ extern bool nb_is_operation_allowed(struct nb_node *nb_node,
  */
 extern int nb_candidate_edit(struct nb_config *candidate, const struct nb_node *nb_node,
 			     enum nb_operation operation, const char *xpath, const char *value);
+
+/*
+ * Move an entry of a list or leaf-list the user orders to another place
+ * among the entries of the same list. It keeps what is in it.
+ *
+ * xpath
+ *    The data path of the entry.
+ *
+ * place, anchor
+ *    See struct nb_cfg_change.
+ *
+ * Returns:
+ *    - NB_OK on success, also when the entry is at that place already.
+ *    - NB_ERR_NOT_FOUND when one of the two is no entry somebody set.
+ *    - NB_ERR when the anchor is the entry itself or one of another list.
+ */
+extern enum nb_error nb_candidate_move(struct nb_config *candidate, const char *xpath,
+				       enum nb_move_place place, const char *anchor);
 
 /*
  * Edit a candidate configuration. Value is given as JSON/XML.

@@ -21,6 +21,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -136,29 +137,20 @@ def test_bgp_set_aspath_exclude_access_list():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "r2",
-                        "entry": [
-                            {
-                                "sequence": 6,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:as-path-exclude",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:exclude-as-path": "as-path-access-list FIRST"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "r2",
+                policy_model.entry(
+                    6,
+                    actions=[
+                        policy_model.action(
+                            "as-path-exclude", "as-path-access-list FIRST"
+                        )
+                    ],
+                ),
+            )
+        ),
     )
     r1.vtysh_cmd(
         """
@@ -180,29 +172,20 @@ clear bgp *
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "r2",
-                        "entry": [
-                            {
-                                "sequence": 6,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:as-path-exclude",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:exclude-as-path": "as-path-access-list SECOND"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "r2",
+                policy_model.entry(
+                    6,
+                    actions=[
+                        policy_model.action(
+                            "as-path-exclude", "as-path-access-list SECOND"
+                        )
+                    ],
+                ),
+            )
+        ),
     )
 
     # tgen.mininet_cli()
@@ -260,29 +243,15 @@ clear bgp *
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "r2",
-                        "entry": [
-                            {
-                                "sequence": 6,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:as-path-exclude",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:exclude-as-path": "65555"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "r2",
+                policy_model.entry(
+                    6, actions=[policy_model.action("as-path-exclude", "65555")]
+                ),
+            )
+        ),
     )
 
     r1.vtysh_cmd(
@@ -299,29 +268,20 @@ clear bgp *
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "r2",
-                        "entry": [
-                            {
-                                "sequence": 6,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:as-path-exclude",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:exclude-as-path": "as-path-access-list NON-EXISTING"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "r2",
+                policy_model.entry(
+                    6,
+                    actions=[
+                        policy_model.action(
+                            "as-path-exclude", "as-path-access-list NON-EXISTING"
+                        )
+                    ],
+                ),
+            )
+        ),
     )
 
     r1.vtysh_cmd(
@@ -351,29 +311,20 @@ def test_no_bgp_aspath_exclude_full_access_list_delete():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "r2",
-                        "entry": [
-                            {
-                                "sequence": 6,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:as-path-exclude",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:exclude-as-path": "as-path-access-list FULL"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "r2",
+                policy_model.entry(
+                    6,
+                    actions=[
+                        policy_model.action(
+                            "as-path-exclude", "as-path-access-list FULL"
+                        )
+                    ],
+                ),
+            )
+        ),
     )
     r1.vtysh_cmd(
         """

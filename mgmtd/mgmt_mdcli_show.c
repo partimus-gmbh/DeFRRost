@@ -9,14 +9,17 @@
  *
  * compare prints the difference between the model-driven part of running
  * and of the candidate in the same layouts, + for what the candidate adds,
- * - for what it takes away, a changed value as - old and + new.
+ * - for what it takes away, a changed value as - old and + new, ~ for an
+ * entry of a list the user orders that moved.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
 #include <zebra.h>
 
+#include "darr.h"
 #include "model_driven.h"
+#include "northbound_order.h"
 
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_mdcli.h"
@@ -38,6 +41,17 @@ static void add_keys(const struct lyd_node *entry, char *out, size_t size)
 		mdcli_add_value(out, size, mdcli_value_out(k->schema, lyd_get_value(k)),
 				!mdcli_is_numeric(k->schema));
 	}
+}
+
+/* What names a node among the instances of its list or leaf-list. */
+static void add_instance(const struct lyd_node *n, char *out, size_t size)
+{
+	if (n->schema->nodetype == LYS_LIST) {
+		add_keys(n, out, size);
+		return;
+	}
+	strlcat(out, " ", size);
+	mdcli_add_value(out, size, mdcli_value_out(n->schema, lyd_get_value(n)), false);
 }
 
 static bool is_key(const struct lyd_node *n)
@@ -332,24 +346,30 @@ int mdcli_render_state(struct vty *vty, LYD_FORMAT format, const void *result, i
  * compare
  */
 
+/* The model-driven parts of running and of the candidate, and their diff. */
+struct candidate_diff {
+	struct lyd_node *run, *cand, *diff;
+};
+
 /*
  * The diff of the candidate against running, NULL when they are equal. A
  * failure is not "equal": it returns libyang's error, and its messages stay
  * in the context's error list for the caller to print.
  */
-LY_ERR mdcli_candidate_diff(struct lyd_node **diff)
+static LY_ERR candidate_diff(struct candidate_diff *d)
 {
-	struct lyd_node *run, *cand;
-	LY_ERR err;
-
-	*diff = NULL;
+	memset(d, 0, sizeof(*d));
 	ly_err_clean(ly_native_ctx, NULL);
-	run = yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD);
-	cand = yang_dnode_dup_engine(mdcli_candidate()->dnode, CLI_ENGINE_MD);
-	err = lyd_diff_siblings(run, cand, 0, diff);
-	lyd_free_all(run);
-	lyd_free_all(cand);
-	return err;
+	d->run = yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD);
+	d->cand = yang_dnode_dup_engine(mdcli_candidate()->dnode, CLI_ENGINE_MD);
+	return lyd_diff_siblings(d->run, d->cand, 0, &d->diff);
+}
+
+static void candidate_diff_free(struct candidate_diff *d)
+{
+	lyd_free_all(d->run);
+	lyd_free_all(d->cand);
+	lyd_free_all(d->diff);
 }
 
 static const char *diff_op(const struct lyd_node *n)
@@ -400,6 +420,117 @@ static bool diff_shows(const struct lyd_node *n)
 	return true;
 }
 
+/* The first sibling of the instances of the list or leaf-list n is one of, in tree. */
+static struct lyd_node *siblings_at(struct lyd_node *tree, const struct lyd_node *n)
+{
+	char xpath[XPATH_MAXLEN];
+	struct lyd_node *parent = NULL;
+
+	if (!lyd_parent(n))
+		return tree;
+	if (!tree || !lyd_path(lyd_parent(n), LYD_PATH_STD, xpath, sizeof(xpath)) ||
+	    lyd_find_path(tree, xpath, false, &parent))
+		return NULL;
+	return lyd_child(parent);
+}
+
+/* The instances of schema among the siblings that somebody set, in their order: a darr. */
+static const struct lyd_node **instances(const struct lyd_node *first,
+					 const struct lysc_node *schema)
+{
+	const struct lyd_node **found = NULL, *n;
+
+	LY_LIST_FOR (first, n)
+		if (n->schema == schema && !(n->flags & LYD_DEFAULT))
+			*darr_append(found) = n;
+	return found;
+}
+
+/*
+ * The order of a list or leaf-list the user orders, whose first node in the
+ * diff is n: a line for each entry that moved, and one for each new entry
+ * that is not at the end. They are the fewest steps from running's order to
+ * the candidate's (northbound_order.h), whatever was typed. The diff itself has a node for every entry that a
+ * moved one passed.
+ */
+static void render_order(struct vty *vty, const struct candidate_diff *d, const struct lyd_node *n,
+			 enum mdcli_format fmt, int depth, const char *path,
+			 struct diff_counts *cnt)
+{
+	const struct lysc_node *sn = n->schema;
+	struct lyd_node *run = siblings_at(d->run, n), *match;
+	const struct lyd_node **was = instances(run, sn);
+	const struct lyd_node **is = instances(siblings_at(d->cand, n), sn);
+	const struct lyd_node **entries = NULL;
+	char text[XPATH_MAXLEN], buf[256];
+	struct nb_order_step *steps, *step;
+	uint32_t *order = NULL;
+
+	/* the number of an entry: its place in running, a new one follows */
+	for (uint32_t i = 0; i < darr_len(was); i++) {
+		((struct lyd_node *)was[i])->priv = (void *)(uintptr_t)i;
+		*darr_append(entries) = was[i];
+	}
+	for (uint32_t i = 0; i < darr_len(is); i++) {
+		if (run && !lyd_find_sibling_first(run, is[i], &match) &&
+		    !(match->flags & LYD_DEFAULT)) {
+			*darr_append(order) = (uint32_t)(uintptr_t)match->priv;
+			continue;
+		}
+		*darr_append(order) = darr_len(entries);
+		*darr_append(entries) = is[i];
+	}
+
+	steps = nb_order_steps(darr_len(was), order, darr_len(order));
+	darr_foreach_p (steps, step) {
+		if (step->op == NB_ORDER_DELETE || step->appended)
+			continue;
+		strlcpy(text,
+			fmt == MDCLI_FMT_TREE ? mdcli_name(sn, MDCLI_CONFIGURE, buf, sizeof(buf))
+					      : path,
+			sizeof(text));
+		add_instance(entries[step->entry], text, sizeof(text));
+		strlcat(text, step->op == NB_ORDER_MOVE ? " (moved " : " (placed ", sizeof(text));
+		if (step->after == NB_ORDER_FIRST) {
+			strlcat(text, "first", sizeof(text));
+		} else {
+			strlcat(text, "after", sizeof(text));
+			add_instance(entries[step->after], text, sizeof(text));
+		}
+		strlcat(text, ")", sizeof(text));
+		diff_line(vty, step->op == NB_ORDER_MOVE ? '~' : '+',
+			  fmt == MDCLI_FMT_TREE ? depth : 0, text);
+		cnt->modified += step->op == NB_ORDER_MOVE;
+	}
+	darr_free(steps);
+	darr_free(order);
+	darr_free(entries);
+	darr_free(was);
+	darr_free(is);
+}
+
+/* Whether the first of the siblings with n's schema that shows is n. */
+static bool diff_is_first(const struct lyd_node *first, const struct lyd_node *n)
+{
+	const struct lyd_node *c;
+
+	LY_LIST_FOR (first, c)
+		if (c->schema == n->schema && diff_shows(c))
+			return c == n;
+	return false;
+}
+
+/* Whether a difference shows below n, its keys apart. */
+static bool diff_below(const struct lyd_node *n)
+{
+	const struct lyd_node *c;
+
+	LY_LIST_FOR (lyd_child(n), c)
+		if (!is_key(c) && diff_shows(c))
+			return true;
+	return false;
+}
+
 static void render_diff_leaf(struct vty *vty, const struct lyd_node *n, enum mdcli_format fmt,
 			     int depth, const char *path, struct diff_counts *cnt)
 {
@@ -413,29 +544,12 @@ static void render_diff_leaf(struct vty *vty, const struct lyd_node *n, enum mdc
 	const struct lyd_meta *orig;
 	bool empty = mdcli_leaf_is_empty(sn);
 
-	if (!strcmp(op, "none"))
+	/* a value of a leaf-list that another one passed: render_order() */
+	if (!strcmp(op, "none") || (!strcmp(op, "replace") && sn->nodetype == LYS_LEAFLIST))
 		return;
 	if (!empty)
 		mdcli_add_value(val, sizeof(val), mdcli_value_out(sn, lyd_get_value(n)), false);
 	orig = lyd_find_meta(n->meta, NULL, "yang:orig-value");
-	if (!strcmp(op, "replace") && sn->nodetype == LYS_LEAFLIST) {
-		/*
-		 * A member of an ordered-by-user leaf-list that moved: its value
-		 * stays, yang:value names the member now before it (empty when
-		 * it is first), yang:orig-value the one before it was.
-		 */
-		const struct lyd_meta *after = lyd_find_meta(n->meta, NULL, "yang:value");
-		const char *prev = after ? lyd_get_meta_value(after) : "";
-		char where[XPATH_MAXLEN] = "";
-
-		if (prev && *prev)
-			mdcli_add_value(where, sizeof(where), mdcli_value_out(sn, prev), false);
-		snprintfrr(text, sizeof(text), "%s %s (moved %s%s)", name, val,
-			   *where ? "after " : "first", where);
-		diff_line(vty, '~', fmt == MDCLI_FMT_TREE ? depth : 0, text);
-		cnt->modified++;
-		return;
-	}
 	if (!strcmp(op, "replace") && orig) {
 		char old[XPATH_MAXLEN] = "";
 
@@ -454,9 +568,11 @@ static void render_diff_leaf(struct vty *vty, const struct lyd_node *n, enum mdc
 	diff_line(vty, mark, fmt == MDCLI_FMT_TREE ? depth : 0, text);
 }
 
-static void render_diff(struct vty *vty, const struct lyd_node *first, enum mdcli_format fmt,
-			int depth, const char *prefix, struct diff_counts *cnt)
+static void render_diff(struct vty *vty, const struct candidate_diff *d,
+			const struct lyd_node *first, enum mdcli_format fmt, int depth,
+			const char *prefix, struct diff_counts *cnt)
 {
+	const struct lysc_node *ordered = NULL;
 	const struct lyd_node *n;
 
 	LY_LIST_FOR (first, n) {
@@ -469,12 +585,20 @@ static void render_diff(struct vty *vty, const struct lyd_node *first, enum mdcl
 			continue;
 		name = mdcli_name(sn, MDCLI_CONFIGURE, buf, sizeof(buf));
 		snprintfrr(path, sizeof(path), "%s%s%s", prefix, *prefix ? " " : "", name);
+		if (lysc_is_userordered(sn) && sn != ordered) {
+			ordered = sn;
+			if (diff_is_first(first, n))
+				render_order(vty, d, n, fmt, depth, path, cnt);
+		}
 
 		if (sn->nodetype & (LYS_LEAF | LYS_LEAFLIST)) {
 			render_diff_leaf(vty, n, fmt, depth, path, cnt);
 			continue;
 		}
 		if (!(sn->nodetype & (LYS_CONTAINER | LYS_LIST)))
+			continue;
+		/* an entry that moved or that another one passed */
+		if (lysc_is_userordered(sn) && mark == ' ' && !diff_below(n))
 			continue;
 		/*
 		 * A list entry and a presence container are data of their own
@@ -495,13 +619,13 @@ static void render_diff(struct vty *vty, const struct lyd_node *first, enum mdcl
 				add_keys(n, text, sizeof(text));
 			strlcat(text, " {", sizeof(text));
 			diff_line(vty, mark, depth, text);
-			render_diff(vty, lyd_child(n), fmt, depth + 1, "", cnt);
+			render_diff(vty, d, lyd_child(n), fmt, depth + 1, "", cnt);
 			diff_line(vty, mark, depth, "}");
 			continue;
 		}
 		if (mark != ' ' && !has_values(n, false))
 			diff_line(vty, mark, 0, path);
-		render_diff(vty, lyd_child(n), fmt, 0, path, cnt);
+		render_diff(vty, d, lyd_child(n), fmt, 0, path, cnt);
 	}
 }
 
@@ -510,7 +634,8 @@ int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n)
 	enum mdcli_format fmt = MDCLI_FMT_TREE;
 	struct diff_counts cnt = {};
 	const struct mdcli_pos *pos = &s->pos;
-	struct lyd_node *diff, *start = NULL;
+	struct candidate_diff d;
+	struct lyd_node *start = NULL;
 	char errmsg[BUFSIZ] = "";
 	bool summary = false;
 	const char *prefix;
@@ -538,25 +663,26 @@ int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n)
 		return CMD_WARNING;
 	}
 
-	err = mdcli_candidate_diff(&diff);
+	err = candidate_diff(&d);
 	if (err != LY_SUCCESS) {
 		vty_out(s->vty, "%% The candidate cannot be compared with running: %s\n%s",
 			ly_strerrcode(err),
 			yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
+		candidate_diff_free(&d);
 		return CMD_WARNING;
 	}
-	if (diff && pos->xpath[0]) {
-		err = mdcli_find(diff, pos->xpath, &start);
+	if (d.diff && pos->xpath[0]) {
+		err = mdcli_find(d.diff, pos->xpath, &start);
 		if (err) {
 			vty_out(s->vty, "%% The changes below this place cannot be found: %s\n%s",
 				ly_strerrcode(err),
 				yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
-			lyd_free_all(diff);
+			candidate_diff_free(&d);
 			return CMD_WARNING;
 		}
 		start = start ? lyd_child(start) : NULL;
 	} else {
-		start = diff;
+		start = d.diff;
 	}
 	prefix = fmt != MDCLI_FMT_FULL ? "" : pos->region == MDCLI_ROOT ? "/configure" : pos->disp;
 
@@ -564,13 +690,13 @@ int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n)
 		/* count without printing: render into a vty that drops it */
 		struct vty *quiet = mdcli_vty_discard_new();
 
-		render_diff(quiet, start, fmt, 0, prefix, &cnt);
+		render_diff(quiet, &d, start, fmt, 0, prefix, &cnt);
 		mdcli_vty_discard_close(quiet);
 		vty_out(s->vty, "Added %u, deleted %u, modified %u\n", cnt.added, cnt.deleted,
 			cnt.modified);
 	} else if (start) {
-		render_diff(s->vty, start, fmt, 0, prefix, &cnt);
+		render_diff(s->vty, &d, start, fmt, 0, prefix, &cnt);
 	}
-	lyd_free_all(diff);
+	candidate_diff_free(&d);
 	return CMD_SUCCESS;
 }

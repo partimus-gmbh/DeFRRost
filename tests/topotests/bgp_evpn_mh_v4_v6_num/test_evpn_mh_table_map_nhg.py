@@ -48,6 +48,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import (
     edits_ok,
     vrf_xpath,
@@ -172,35 +173,24 @@ def expect(tgen, use_nhg, expected, message):
     assert result is None, "{}: {}".format(message, result)
 
 
-TMAP = "/frr-route-map:lib/route-map[name='TMAP']"
+TMAP = policy_model.at_route_map("TMAP")
 
 
 def tmap_entry(seq, action, match=False, metric=None):
     "An entry of route-map TMAP: match the prefix-list TMAP_DENY, set metric."
     entry = {"sequence": seq, "action": action}
     if match:
-        entry["match-condition"] = [
-            {
-                "condition": "frr-route-map:ipv4-prefix-list",
-                "rmap-match-condition": {"list-name": "TMAP_DENY"},
-            }
-        ]
+        entry["match-condition"] = [policy_model.match("ipv4-prefix-list", "TMAP_DENY")]
     if metric is not None:
-        entry["set-action"] = [
-            {"action": "frr-route-map:set-metric", "rmap-set-action": {"value": metric}}
-        ]
+        entry["set-action"] = [policy_model.action("set-metric", metric)]
     return entry
 
 
 def tmap_merge(*entries):
     return (
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [{"name": "TMAP", "entry": list(entries)}]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(policy_model.route_map("TMAP", *list(entries))),
     )
 
 
@@ -217,24 +207,16 @@ def apply_deny(dut, restore):
         edits = [
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "TMAP_DENY",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": denied_prefix(),
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "TMAP_DENY",
+                            policy_model.prefix(5, "permit", denied_prefix()),
+                        )
+                    ]
+                ),
             )
         ]
         entries = [

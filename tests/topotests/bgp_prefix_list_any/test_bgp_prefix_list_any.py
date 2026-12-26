@@ -28,6 +28,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.mgmt_edit import edit_ok, edits_ok
 
@@ -81,37 +82,27 @@ def test_bgp_route_map_prefix_list():
         [
             (
                 "delete",
-                "/frr-filter:lib/prefix-list[type='ipv6'][name='r1-2']/entry[sequence='5']/ipv6-prefix",
+                (policy_model.at_prefix_list("ipv6", "r1-2", 5) + "/ipv6-prefix"),
                 None,
             ),
             (
                 "delete",
-                "/frr-filter:lib/prefix-list[type='ipv4'][name='r1-2']/entry[sequence='5']/ipv4-prefix",
+                (policy_model.at_prefix_list("ipv4", "r1-2", 5) + "/ipv4-prefix"),
                 None,
             ),
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "r1-2",
-                                "entry": [
-                                    {"sequence": 5, "action": "deny", "any": [None]}
-                                ],
-                            },
-                            {
-                                "type": "ipv6",
-                                "name": "r1-2",
-                                "entry": [
-                                    {"sequence": 5, "action": "deny", "any": [None]}
-                                ],
-                            },
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4", "r1-2", policy_model.prefix(5, "deny", "any")
+                        ),
+                        policy_model.prefix_list(
+                            "ipv6", "r1-2", policy_model.prefix(5, "deny", "any")
+                        ),
+                    ]
+                ),
             ),
         ],
     )
@@ -125,45 +116,31 @@ def test_bgp_route_map_prefix_list():
         [
             (
                 "delete",
-                "/frr-filter:lib/prefix-list[type='ipv6'][name='r1-2']/entry[sequence='5']/any",
+                (policy_model.at_prefix_list("ipv6", "r1-2", 5) + "/any"),
                 None,
             ),
             (
                 "delete",
-                "/frr-filter:lib/prefix-list[type='ipv4'][name='r1-2']/entry[sequence='5']/any",
+                (policy_model.at_prefix_list("ipv4", "r1-2", 5) + "/any"),
                 None,
             ),
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "r1-2",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "10.10.10.10/32",
-                                    }
-                                ],
-                            },
-                            {
-                                "type": "ipv6",
-                                "name": "r1-2",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv6-prefix": "2001:db8:10::10/128",
-                                    }
-                                ],
-                            },
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "r1-2",
+                            policy_model.prefix(5, "permit", "10.10.10.10/32"),
+                        ),
+                        policy_model.prefix_list(
+                            "ipv6",
+                            "r1-2",
+                            policy_model.prefix(5, "permit", "2001:db8:10::10/128"),
+                        ),
+                    ]
+                ),
             ),
         ],
     )
@@ -218,24 +195,16 @@ def test_prefix_list_created_after_inbound_binding():
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv6",
-                        "name": "test-inbound",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "ipv6-prefix": "2001:db8:10::1/128",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv6",
+                    "test-inbound",
+                    policy_model.prefix(10, "permit", "2001:db8:10::1/128"),
+                )
+            ]
+        ),
     )
 
     test_func = functools.partial(_route_present, r1, True)
