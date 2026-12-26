@@ -45,6 +45,7 @@ from mh_devices_common import (  # noqa: E402
 )
 from mh_port_down_common import (  # noqa: E402
     AT_ONCE_S,
+    DOWN,
     HELD,
     OPEN,
     in_form,
@@ -183,6 +184,76 @@ def test_zebra_holds_the_member(leaf):
     is_now(leaf, OPEN)
     topotest.expect_within(lambda: _segment(leaf), (True, BOTH), 10, "it is back")
     topotest.expect_within(_to_host, BY_LEAF1, 60, "broadcast from leaf3")
+
+
+@pytest.fixture
+def pair(leaf):
+    """leaf1, whose bond without link monitoring has a second member, "spare", that
+    has no link. Beside it is the bond "other", which is no segment's."""
+    for cmd in (
+        "add other type bond mode active-backup miimon 0",
+        "set other up",
+        "add spare type veth peer name spare-end",
+        "set spare master %s" % ES_IF,
+        "set spare up",
+    ):
+        leaf.cmd_raises("ip link " + cmd)
+    assert _carrier(leaf)
+    assert _segment(leaf) == (True, BOTH)
+    yield leaf
+    for name in ("spare", "other"):
+        leaf.cmd_raises("ip link del %s || true" % name)
+
+
+def _is(leaf, want):
+    topotest.expect_within(
+        lambda: _segment(leaf), (want, BOTH if want else BOTH[1:]), 10, "the segment"
+    )
+
+
+def test_the_good_member_moves(pair):
+    "It goes into another bond, and comes back. The one that is left has no link."
+    seen = len(_changes(pair))
+    name = member(pair)
+    pair.cmd_raises("ip link set %s nomaster" % name)
+    pair.cmd_raises("ip link set %s master other" % name)
+    try:
+        assert _carrier(pair)
+        _is(pair, False)
+    finally:
+        pair.cmd_raises("ip link set %s nomaster" % name)
+        pair.cmd_raises("ip link set %s master %s" % (name, ES_IF))
+    _is(pair, True)
+    assert _changes(pair, seen) == ["down", "up"]
+
+
+def test_the_good_member_is_unplugged(pair):
+    "The device of the only member with a link is deleted."
+    pair.cmd_raises("ip link set spare-end up")
+    pair.cmd_raises("ip link set %s down" % member(pair))
+    is_now(pair, DOWN)
+    assert _segment(pair) == (True, BOTH)
+    seen = len(_changes(pair))
+    pair.cmd_raises("ip link del spare")
+    assert _carrier(pair)
+    _is(pair, False)
+    pair.cmd_raises("ip link set %s up" % member(pair))
+    _is(pair, True)
+    assert _changes(pair, seen) == ["down", "up"]
+
+
+def test_the_last_member_leaves_without_a_link(leaf):
+    """The bond has no member then, and the kernel takes its carrier: the segment
+    does not come up for the moment between the two messages."""
+    name = member(leaf)
+    seen = len(_changes(leaf))
+    leaf.cmd_raises("ip link set %s down" % name)
+    _is(leaf, False)
+    leaf.cmd_raises("ip link set %s nomaster" % name)
+    topotest.expect_within(lambda: _carrier(leaf), False, AT_ONCE_S, "the carrier")
+    leaf.cmd_raises("ip link set %s master %s" % (name, ES_IF))
+    _is(leaf, True)
+    assert _changes(leaf, seen) == ["down", "up"]
 
 
 def test_memory_leak():
