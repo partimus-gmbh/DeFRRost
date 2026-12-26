@@ -230,6 +230,18 @@ def _announces(what, **pairs):
     _expect(functools.partial(_announced, pe2), want, what)
 
 
+def _shown_macs(pe):
+    """The router MACs that pe's bgpd shows for red's L3VNI and for bd100, each with
+    the other address that has it, and those zebra has from the endpoints"""
+    vnis = [_show(pe, "show bgp l2vpn evpn vni %d" % vni) for vni in (500, 100)]
+    zebra = {
+        entry["vni"]: entry.get("endpoint", {}).get("routerMac")
+        for entry in _show(pe, "show evpn domain")["instances"]
+        if entry.get("vni") in (500, 100)
+    }
+    return [(vni["rmac"], vni.get("rmacAlsoAt")) for vni in vnis], zebra
+
+
 def _red_route(pe, prefix):
     "The next hops of pe's EVPN route of prefix in the VRF red"
     routes = _show(pe, "show ip route vrf red %s/32" % prefix).get(prefix + "/32", [])
@@ -366,6 +378,8 @@ def test_two_addresses_with_one_router_mac():
         assert _reached(pe2) == (False, False)
     with _address_lost(pe1, TENANT if used == BRIDGE else BRIDGE):
         assert _reached(pe2) == (True, True)
+    macs = [(RMAC["pe1"], BRIDGE), (RMAC["pe1"], TENANT)]
+    assert _shown_macs(pe1) == (macs, {500: None, 100: None})
 
 
 def test_two_addresses_with_a_router_mac_each():
@@ -505,6 +519,9 @@ def test_endpoints_with_a_router_mac_each():
         _expect(functools.partial(_reached, pe2), (True, True), "two endpoints")
         assert _outer(pe2, NETWORK["pe1"]) == {TENANT: 5}
         assert _outer(pe2, HOST) == {BRIDGE: 5}
+        macs = [(RMAC["pe1"], None), (ANYCAST_RMAC, None)]
+        written = {500: RMAC["pe1"], 100: ANYCAST_RMAC}
+        assert _shown_macs(pe1) == (macs, written)
         with _address_lost(pe1, TENANT):
             assert _reached(pe2) == (False, True)
         with _address_lost(pe1, BRIDGE):
