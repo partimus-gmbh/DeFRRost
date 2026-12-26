@@ -150,6 +150,8 @@ extern void bgp_zebra_announce_default(struct bgp *bgp, struct nexthop *nh,
 				afi_t afi, uint32_t table_id, bool announce);
 struct bgp_gr_item;
 extern bool bgp_zebra_gr_connected(void);
+/* Whether zebra has said something that bgpd has not read yet, and will read */
+extern bool bgp_zebra_is_unread(void);
 extern bool bgp_zebra_gr_can_tell(const struct bgp *bgp);
 extern int bgp_zebra_send_capabilities(struct bgp *bgp, bool disable);
 extern void bgp_zebra_gr_keeps_nothing(const struct vrf *vrf);

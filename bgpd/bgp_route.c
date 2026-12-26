@@ -33,6 +33,8 @@
 #include "frregex_real.h"
 #include "jhash.h"
 
+#include "monotime.h"
+
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_nhc.h"
 #include "bgpd/bgp_table.h"
@@ -5718,23 +5720,14 @@ static unsigned int process_subq(struct bgp_dest_queue *subq, enum meta_queue_in
 static wq_item_status meta_queue_process(struct work_queue *dummy, void *data)
 {
 	struct meta_queue *mq = data;
+	struct bgp_select_facts facts = { .now = monotime_ns() };
 	uint32_t i;
-	uint32_t peers_on_fifo;
-	static uint32_t total_runs = 0;
 
-	total_runs++;
-
+	/* What is unread can change what is selected here, so it goes first */
 	frr_with_mutex (&bm->peer_connection_mtx)
-		peers_on_fifo = peer_connection_fifo_count(&bm->connection_fifo);
-
-	/*
-	 * If the number of peers on the fifo is greater than 10
-	 * let's yield this run of the MetaQ  to allow the packet processing to make
-	 * progress against the incoming packets.  But we should also
-	 * attempt to allow this to run occasionally.  Let's run
-	 * something every 10 attempts to process the work queue.
-	 */
-	if (peers_on_fifo > 10 && total_runs % 10 != 0)
+		facts.peers_unread = peer_connection_fifo_count(&bm->connection_fifo) > 10;
+	facts.zebra_unread = !mq->wait.runs && bgp_zebra_is_unread();
+	if (bgp_select_waits(&mq->wait, &facts))
 		return WQ_QUEUE_BLOCKED;
 
 	for (i = 0; i < MQ_SIZE; i++)
@@ -5804,8 +5797,10 @@ static int mq_add_handler(struct bgp *bgp, void *data,
 		return -1;
 	}
 
-	if (work_queue_empty(bgp->process_queue))
+	if (work_queue_empty(bgp->process_queue)) {
+		bgp->mq->wait = (struct bgp_select_wait){};
 		work_queue_add(bgp->process_queue, bgp->mq);
+	}
 
 	return mq_add_func(bgp->mq, data);
 }

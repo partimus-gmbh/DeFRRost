@@ -18,6 +18,7 @@
 #include "bgp_path.h"
 #include "bgp_copy.h"
 #include "bgp_gr_table.h"
+#include "bgpd/bgp_select_wait.h"
 
 struct bgp_nexthop_cache;
 struct bgp_route_evpn;
@@ -768,6 +769,7 @@ enum bgp_path_type {
 struct meta_queue {
 	STAILQ_HEAD(bgp_dest_queue, bgp_dest) * subq[MQ_SIZE];
 	uint32_t size; /* sum of lengths of all subqueues */
+	struct bgp_select_wait wait;
 };
 
 /*
