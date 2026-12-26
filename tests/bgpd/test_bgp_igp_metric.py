@@ -13,6 +13,7 @@ class TestBgpIgpMetric(frrtest.TestMultiOut):
 CASES = [
     "two EVPN prefix routes, the metric to one VTEP changes",
     "a gateway IP nearer than a VTEP, the metric to the VTEP of its route changes",
+    "the only path of a tenant's prefix has an AIGP metric, the metric to its VTEP changes",
     "a VPN copy with a color, its policy has a longer way than its source",
     "two imported VPN routes with an AIGP metric",
     "an export policy sets the AIGP metric to the IGP metric",

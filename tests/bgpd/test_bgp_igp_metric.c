@@ -125,6 +125,17 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 	return ZCLIENT_SEND_SUCCESS;
 }
 
+/* how often a selection of PREFIX in the tenant went out to the neighbors */
+static unsigned int red_announced;
+
+void __wrap_group_announce_dest(struct bgp *bgp, afi_t afi, safi_t safi, struct bgp_dest *dest,
+				struct bgp_path_info *pi)
+{
+	if (bgp == red && safi == SAFI_UNICAST && pi)
+		red_announced++;
+	__real_group_announce_dest(bgp, afi, safi, dest, pi);
+}
+
 bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size, bool label_auto)
 {
 	return true;
@@ -446,6 +457,22 @@ static void gateway_metric_case(void)
 	end();
 }
 
+/* the sum that goes out with next hop self has the metric in it, also of the only path */
+static void aigp_only_path_case(void)
+{
+	begin("the only path of a tenant's prefix has an AIGP metric, the metric to its VTEP changes");
+	route(def, PE_A, AFI_L2VPN, SAFI_EVPN, (struct more){ .aigp = 100 });
+	answer(def, PE_A, 0, 10, false);
+	given("one import", red_paths() == 1 && red_selects(def, PE_A));
+	given("with the attribute",
+	      bgp_attr_exists(bgp_dest_selected(red_dest())->attr, BGP_ATTR_AIGP));
+	red_announced = 0;
+	answer(def, PE_A, 0, 30, false);
+	check("the tenant announces it again", red_announced == 1);
+	withdrawn(def, PE_A, AFI_L2VPN, SAFI_EVPN);
+	end();
+}
+
 static struct route_map *export_map(const char *name, const char *set, const char *arg)
 {
 	struct route_map *map = route_map_get(name);
@@ -600,6 +627,7 @@ int main(void)
 
 	evpn_metric_case();
 	gateway_metric_case();
+	aigp_only_path_case();
 	color_metric_case();
 	aigp_import_case();
 	aigp_policy_case();
