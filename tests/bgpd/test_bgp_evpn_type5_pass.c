@@ -666,10 +666,13 @@ static void leaf_says(enum prefix_name name, const struct prefix_rd *prd, const 
 	}
 }
 
-/* A MAC/IP route of a host behind another VTEP, which RED imports, by its number of MAC Mobility. */
+/*
+ * A MAC/IP route of a host behind another VTEP, which RED imports, by its number of MAC
+ * Mobility. fixed: with the static flag.
+ */
 static const char *const moving[N_FAMILIES] = { "10.6.6.6/32", "2001:db8:6::6/128" };
 
-static void vtep_says(const char *rd, uint32_t number, bool there)
+static void vtep_says(const char *rd, uint32_t number, bool fixed, bool there)
 {
 	struct ecommunity_val vxlan = { .val = { ECOMMUNITY_ENCODE_OPAQUE,
 						 ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP, 0, 0, 0, 0, 0,
@@ -678,6 +681,7 @@ static void vtep_says(const char *rd, uint32_t number, bool there)
 						      ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, 0x02, 0,
 						      0, 0, 9, 2 } };
 	struct ethaddr mac = { .octet = { 2, 0, 0, 0, 6, 6 } };
+	struct ecommunity_val mobility = {};
 	struct bgp_attr_section section;
 	mpls_label_t labels[2] = {};
 	struct ecommunity *ecom;
@@ -713,6 +717,11 @@ static void vtep_says(const char *rd, uint32_t number, bool there)
 		given("a route target", !!ecom);
 		ecommunity_add_val(ecom, &vxlan, true, true);
 		ecommunity_add_val(ecom, &router_mac, true, true);
+		if (fixed) {
+			encode_mac_mobility_extcomm(1, number, &mobility);
+			ecommunity_add_val(ecom, &mobility, true, true);
+			bgp_attr_set_evpn_flags(&attr, ATTR_EVPN_FLAG_STICKY);
+		}
 		bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
 		bgp_attr_section_begin(&section, &attr);
 		bgp_update(leaf, (struct prefix *)&evp, 0, &attr, AFI_L2VPN, SAFI_EVPN,
@@ -2036,26 +2045,44 @@ static void moved_host_cases(void)
 
 	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++) {
 		restart(mode, false);
-		vtep_says(rds[0], 1, true);
+		vtep_says(rds[0], 1, false, true);
 		drain_all();
 		ok = moving_has("one VTEP", 1, 1);
-		vtep_says(rds[1], 1, true);
+		vtep_says(rds[1], 1, false, true);
 		drain_all();
 		ok = moving_has("two VTEPs with one number", 2, mode == M_BEST ? 1 : 2) && ok;
-		vtep_says(rds[1], 2, true);
+		vtep_says(rds[1], 2, false, true);
 		drain_all();
 		ok = moving_has("it has moved to the second", 2, 1) && ok;
-		vtep_says(rds[0], 3, true);
+		vtep_says(rds[0], 3, false, true);
 		drain_all();
 		ok = moving_has("it has moved back", 2, 1) && ok;
-		vtep_says(rds[0], 3, false);
+		vtep_says(rds[0], 3, false, false);
 		drain_all();
 		ok = moving_has("the first one withdraws", 1, 1) && ok;
-		vtep_says(rds[1], 2, false);
+		vtep_says(rds[1], 2, false, false);
 		drain_all();
 		ok = moving_has("both have withdrawn", 0, 0) && ok;
 		check_mode(mode, "a host moves behind a leak", ok);
 	}
+
+	/* the copy of the second one follows a change of the flag alone */
+	restart(M_GATEWAY, false);
+	vtep_says(rds[0], 0, true, true);
+	vtep_says(rds[1], 0, false, true);
+	drain_all();
+	ok = moving_has("the first one is static", 2, 1);
+	vtep_says(rds[1], 0, true, true);
+	drain_all();
+	ok = moving_has("both are static", 2, 2) && ok;
+	vtep_says(rds[0], 0, false, true);
+	drain_all();
+	ok = moving_has("the second one is static", 2, 1) && ok;
+	vtep_says(rds[0], 0, false, false);
+	vtep_says(rds[1], 0, false, false);
+	drain_all();
+	check_mode(M_GATEWAY, "a route becomes static behind a leak",
+		   moving_has("both have withdrawn", 0, 0) && ok);
 }
 
 /*
