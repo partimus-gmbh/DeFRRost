@@ -87,15 +87,10 @@ def setup_module(mod):
             f.write("fdb add %s dev hosts master static\n" % mac)
     tgen.gears["r2"].cmd_raises("bridge -batch %s" % batch)
     tgen.start_router()
-    # once zebra has set the addresses
     for name, other in (("r1", "r2"), ("r2", "r1")):
-        route = "ip route replace %s/32 via %s src %s"
-        _expect(
-            lambda: tgen.gears[name].net.cmd_status(
-                route % (VTEP[other], LINK[other], VTEP[name]), warn=False
-            )[0],
-            0,
-            "the route of %s" % name,
+        topotest.add_kernel_route(
+            tgen.gears[name],
+            "%s/32 via %s src %s" % (VTEP[other], LINK[other], VTEP[name]),
         )
 
 

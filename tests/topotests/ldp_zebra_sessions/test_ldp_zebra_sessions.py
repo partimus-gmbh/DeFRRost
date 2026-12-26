@@ -83,7 +83,7 @@ def setup_module(mod):
         return
     for name, routes in ROUTES.items():
         for route in routes:
-            tgen.gears[name].cmd_raises("ip route add %s" % route)
+            topotest.add_kernel_route(tgen.gears[name], route)
 
 
 def teardown_module():
