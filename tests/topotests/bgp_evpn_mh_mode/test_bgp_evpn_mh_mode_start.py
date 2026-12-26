@@ -50,6 +50,11 @@ def test_graceful_restart_waits_for_the_table(tgen, driver):
     cases.graceful_restart_waits_for_the_table(tgen, driver)
 
 
+@pytest.mark.parametrize("at_once", (True, False), ids=("at-once", "in-time"))
+def test_forwarder_is_forgotten(tgen, driver, at_once):
+    cases.forwarder_is_forgotten(tgen, driver, at_once)
+
+
 @pytest.mark.parametrize("late", (0, 20))
 def test_graceful_restart_of_the_forwarder(tgen, driver, late):
     cases.graceful_restart_of_the_forwarder(tgen, driver, late)

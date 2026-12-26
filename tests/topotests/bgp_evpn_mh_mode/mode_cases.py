@@ -481,24 +481,69 @@ def start_is_over(leaf):
 
 
 @contextmanager
-def restarts_gracefully(tgen, name):
-    "bgpd of the leaf keeps its forwarding state over a restart during the block."
+def graceful_restart(tgen, name, settings):
+    "bgpd of the leaf has the settings of a graceful restart during the block."
     leaf = tgen.gears[name]
-    restarter = {"mode": "restarter", "preserve-forwarding-state": True}
-    settings = {"frr-bgp:bgp": {"all-instances": {"graceful-restart": restarter}}}
-    edit_ok(leaf, "merge", "/frr-bgp:bgp", settings)
+    tree = {"frr-bgp:bgp": {"all-instances": {"graceful-restart": settings}}}
+    edit_ok(leaf, "merge", "/frr-bgp:bgp", tree)
     try:
         yield
     finally:
-        for key in restarter:
+        for key in settings:
             path = "/frr-bgp:bgp/all-instances/graceful-restart/" + key
             edit_ok(leaf, "remove", path)
         within(60, sessions(tgen, name), "the sessions at the end")
 
 
+def restarts_gracefully(tgen, name, seconds=None):
+    """bgpd of the leaf keeps its forwarding state over a restart during the block. Its
+    neighbors keep its routes for so many seconds."""
+    settings = {"mode": "restarter", "preserve-forwarding-state": True}
+    if seconds:
+        settings["restart-time"] = seconds
+    return graceful_restart(tgen, name, settings)
+
+
+def forwarder_is_forgotten(tgen, driver, at_once):
+    """bgpd of the open node ends with graceful restart and stays away. The other node
+    forgets its routes, at once or when the time for the restart is over, and opens. The
+    first one is closed by then: what bgpd opened ends with it. It is back, and at no
+    moment was a VLAN open at both."""
+    leaf1 = tgen.gears["leaf1"]
+    start(tgen, driver, "single-active")
+    forgets = {"mode": "disable" if at_once else "helper"}
+    with restarts_gracefully(tgen, "leaf1", 10), graceful_restart(
+        tgen, "leaf2", forgets
+    ):
+        # the mode resets the sessions
+        for name in BOTH:
+            within(60, sessions(tgen, name), "the sessions of " + name)
+        end_of_rib(tgen, "leaf1")
+        within(30, one_forwarder(tgen, "leaf1"), "leaf1 has the higher preference")
+        with Ruler(tgen, VLANS) as ruler:
+            ruler.passes("h3 hears h1 before")
+            end_daemons(tgen, "leaf1", ["bgpd"])
+            driver.event("leaf1", "ends bgpd")
+            try:
+                within(2, closed(tgen, "leaf1"), "leaf1 closes with its bgpd")
+                within(40, opened(tgen, "leaf2"), "leaf2 opens")
+                began = time.monotonic()
+                while time.monotonic() - began < 15:
+                    result = one_forwarder(tgen, "leaf2")()
+                    assert result is None, "while bgpd is away: %s" % result
+            finally:
+                start_daemons(tgen, "leaf1", ["bgpd"])
+                driver.event("leaf1", "starts bgpd")
+            within(60, sessions(tgen, "leaf1", PEER), "the session of the peer")
+            end_of_rib(tgen, "leaf1")
+            within(60, one_forwarder(tgen, "leaf1"), "leaf1 is back")
+            ruler.passes("h3 hears h1 again")
+        quiet(ruler)
+
+
 def graceful_restart_of_the_forwarder(tgen, driver, late):
-    """bgpd of the open node restarts gracefully. The new one closes the VLANs: it
-    has not heard who else is open. They are dark until the last End-of-RIB, which
+    """bgpd of the open node restarts gracefully. The VLANs close with it, and the new
+    one has not heard who else is open. They are dark until the last End-of-RIB, which
     the scripted peer gives late seconds behind its session, and the wait of the
     election behind it. The other node keeps the routes and stays closed."""
     leaf1 = tgen.gears["leaf1"]
