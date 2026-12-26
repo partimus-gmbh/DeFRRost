@@ -12691,6 +12691,7 @@ void route_vty_out_tag(struct vty *vty, const struct prefix *p,
 	json_object *json_out = NULL;
 	struct attr *attr;
 	mpls_label_t label = MPLS_INVALID_LABEL;
+	char vni[20];
 
 	if (!path->extra)
 		return;
@@ -12761,16 +12762,25 @@ void route_vty_out_tag(struct vty *vty, const struct prefix *p,
 		}
 	}
 
-	if (bgp_path_info_has_valid_label(path)) {
+	/* the label field of an EVPN path and of one that forwards by EVPN holds VNIs */
+	if ((safi == SAFI_EVPN || bgp_path_forwards_by_evpn(path)) &&
+	    BGP_PATH_INFO_NUM_LABELS(path)) {
+		bgp_evpn_label2str(path->extra->labels->label, path->extra->labels->num_labels,
+				   vni, sizeof(vni));
+		if (json)
+			json_object_string_add(json_out, "vni", vni);
+		else
+			vty_out(vty, " vni/%s", vni);
+	} else if (bgp_path_info_has_valid_label(path)) {
 		label = decode_label(&path->extra->labels->label[0]);
-		if (json) {
+		if (json)
 			json_object_int_add(json_out, "notag", label);
-			json_object_array_add(json, json_out);
-		} else {
+		else
 			vty_out(vty, " notag/%d", label);
-			vty_out(vty, "\n");
-		}
-	} else if (!json)
+	}
+	if (json)
+		json_object_array_add(json, json_out);
+	else
 		vty_out(vty, "\n");
 }
 
