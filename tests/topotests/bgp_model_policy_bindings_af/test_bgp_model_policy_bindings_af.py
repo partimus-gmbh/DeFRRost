@@ -31,6 +31,7 @@ and its map into one commit go through mgmtd's native frontend
 import json
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import (
     config_loads_ok,
     edits_ok,
@@ -62,9 +63,9 @@ B = "203.0.114.0/24"
 # no path of the prefix is best
 ABSENT = "absent"
 
-RMAP = "/frr-route-map:lib"
-FILTER = "/frr-filter:lib"
-POLICY = "/frr-bgp-policy:bgp-policy"
+RMAP = policy_model.ROUTE_MAPS
+FILTER = policy_model.FILTERS
+POLICY = policy_model.BGP_LISTS
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 UNICAST = BGP + "/address-family/ipv4-unicast"
 ROOTS = [RMAP, FILTER, POLICY, BGP]
@@ -130,37 +131,26 @@ def tgen(request):
 
 def metric_map(name, metric):
     "Route-map name: entry 10 permits all and sets the MED metric."
-    entry = {
-        "sequence": 10,
-        "action": "permit",
-        "set-action": [
-            {"action": "frr-route-map:set-metric", "rmap-set-action": {"value": metric}}
-        ],
-    }
-    return {"frr-route-map:lib": {"route-map": [{"name": name, "entry": [entry]}]}}
+    entry = policy_model.entry(
+        10, "permit", actions=[policy_model.action("set-metric", metric)]
+    )
+    return policy_model.route_maps(policy_model.route_map(name, entry))
 
 
 def prefix_map(name, plist_name):
     "Route-map name: entry 10 permits what the IPv4 prefix-list plist_name matches."
-    condition = {
-        "condition": "frr-route-map:ipv4-prefix-list",
-        "rmap-match-condition": {"list-name": plist_name},
-    }
-    entry = {"sequence": 10, "action": "permit", "match-condition": [condition]}
-    return {"frr-route-map:lib": {"route-map": [{"name": name, "entry": [entry]}]}}
+    condition = policy_model.match("ipv4-prefix-list", plist_name)
+    entry = policy_model.entry(10, "permit", matches=[condition])
+    return policy_model.route_maps(policy_model.route_map(name, entry))
 
 
 def prefix_lists(*pairs):
     "The IPv4 prefix-lists of pairs (name, the prefix it permits)."
     lists = [
-        {
-            "type": "ipv4",
-            "name": name,
-            "entry": [{"sequence": 5, "action": "permit", "ipv4-prefix": prefix}],
-        }
+        policy_model.prefix_list("ipv4", name, policy_model.prefix(5, "permit", prefix))
         for name, prefix in pairs
     ]
-    return {"frr-filter:lib": {"prefix-list": lists}}
+    return policy_model.filters(prefix_lists=lists)
 
 
 def bgp(data):
@@ -512,9 +502,9 @@ def test_numbered_redistribute_route_map(tgen, lst, key, value, line):
     r1 = tgen.gears["r1"]
     entry = UNICAST + "/%s[%s='%s']" % (lst, key, value)
     maps = metric_map("M", 50)
-    maps["frr-route-map:lib"]["route-map"] += metric_map("N", 60)["frr-route-map:lib"][
-        "route-map"
-    ]
+    maps[policy_model.ROUTE_MAP]["route-map"] += metric_map("N", 60)[
+        policy_model.ROUTE_MAP
+    ]["route-map"]
     steps(
         tgen,
         [

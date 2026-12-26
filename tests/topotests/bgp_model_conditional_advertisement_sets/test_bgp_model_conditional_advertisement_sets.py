@@ -34,6 +34,7 @@ import re
 import time
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -57,8 +58,8 @@ AGGREGATE = "203.0.112.0/22"
 A6 = "2001:db8:a::/48"
 B6 = "2001:db8:b::/48"
 
-RMAP = "/frr-route-map:lib"
-FILTER = "/frr-filter:lib"
+RMAP = policy_model.ROUTE_MAPS
+FILTER = policy_model.FILTERS
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FAMILY = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast"
 FAMILY_V6 = BGP + "/neighbor[address='%s']/address-family/ipv6-unicast"
@@ -117,48 +118,38 @@ def ip(prefix):
 def prefix_list(name, *prefixes):
     "The prefix-list name of the family of prefixes, permitting them."
     entries = [
-        {"sequence": 5 * (i + 1), "action": "permit", ip(prefix) + "-prefix": prefix}
+        policy_model.prefix(5 * (i + 1), "permit", prefix)
         for i, prefix in enumerate(prefixes)
     ]
-    return {"type": ip(prefixes[0]), "name": name, "entry": entries}
+    return policy_model.prefix_list(ip(prefixes[0]), name, *entries)
 
 
 def route_map(name, plist_name, *sets, afi="ipv4"):
     """Route-map name: entry 10 permits what the prefix-list plist_name of
     the family afi matches, with the set actions sets."""
-    condition = {
-        "condition": "frr-route-map:%s-prefix-list" % afi,
-        "rmap-match-condition": {"list-name": plist_name},
-    }
-    entry = {"sequence": 10, "action": "permit", "match-condition": [condition]}
+    condition = policy_model.condition(
+        "frr-route-map:%s-prefix-list" % afi, {"list-name": plist_name}
+    )
+    entry = policy_model.entry(10, "permit", matches=[condition])
     if sets:
         entry["set-action"] = list(sets)
-    return {"name": name, "entry": [entry]}
+    return policy_model.route_map(name, entry)
 
 
 def community(value):
-    return {
-        "action": "frr-bgp-route-map:set-community",
-        "rmap-set-action": {"frr-bgp-route-map:community-string": value},
-    }
+    return policy_model.action("set-community", value)
 
 
 def metric(value):
-    return {"action": "frr-route-map:set-metric", "rmap-set-action": {"value": value}}
+    return policy_model.action("set-metric", value)
 
 
 def next_hop(address):
-    return {
-        "action": "frr-route-map:ipv4-next-hop",
-        "rmap-set-action": {"ipv4-address": address},
-    }
+    return policy_model.action("ipv4-next-hop", address)
 
 
 def next_hop_v6(address):
-    return {
-        "action": "frr-bgp-route-map:ipv6-nexthop-global",
-        "rmap-set-action": {"frr-bgp-route-map:ipv6-address": address},
-    }
+    return policy_model.action("ipv6-nexthop-global", address)
 
 
 def instance(data):
@@ -190,10 +181,9 @@ def conditional(address, advertise, afi="ipv4", cond="COND"):
 
 
 def policy(maps, plists):
-    return {
-        "frr-route-map:lib": {"route-map": maps},
-        "frr-filter:lib": {"prefix-list": plists},
-    }
+    return policy_model.together(
+        policy_model.route_maps(*maps), policy_model.filters(prefix_lists=plists)
+    )
 
 
 def merge(tgen, *parts):
@@ -547,7 +537,7 @@ def test_unsuppress_next_hop_off_link(tgen):
 
 
 def permit_all(name):
-    return {"name": name, "entry": [{"sequence": 10, "action": "permit"}]}
+    return policy_model.route_map(name, policy_model.entry(10, "permit"))
 
 
 def next_hop_set(router, prefix):
