@@ -689,10 +689,6 @@ enum bgp_cfg_result bgp_evpn_resolve_overlay_index_set(struct bgp *bgp)
 		return BGP_CFG_OK;
 
 	bgp->resolve_overlay_index = true;
-	hash_iterate(bgp->evpn_bd_hash,
-		     (void (*)(struct hash_bucket *,
-			       void *))bgp_evpn_handle_resolve_overlay_index_set,
-		     NULL);
 	evpn_gateways_changed();
 
 	return BGP_CFG_OK;
@@ -704,10 +700,6 @@ enum bgp_cfg_result bgp_evpn_resolve_overlay_index_unset(struct bgp *bgp)
 	if (!bgp->resolve_overlay_index)
 		return BGP_CFG_OK;
 
-	hash_iterate(bgp->evpn_bd_hash,
-		     (void (*)(struct hash_bucket *,
-			       void *))bgp_evpn_handle_resolve_overlay_index_unset,
-		     NULL);
 	bgp->resolve_overlay_index = false;
 	evpn_gateways_changed();
 

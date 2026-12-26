@@ -1458,6 +1458,11 @@ static void answered(struct bgp_nexthop_cache *bnc, const char *prefix, ifindex_
 	}
 	bnc->answer_type = ifindex == VXLAN_IFINDEX ? ZEBRA_ROUTE_BGP : ZEBRA_ROUTE_CONNECT;
 	bnc->answer_source = marked ? ZAPI_NHT_SOURCE_YES : ZAPI_NHT_SOURCE_NO;
+	bnc->answer_place = (struct zapi_nht_place){ .kind = ZAPI_NHT_PLACE_NONE };
+	if (ifindex == 200 + 1000) {
+		bnc->answer_place.kind = ZAPI_NHT_PLACE_BD;
+		given("bd200 has a name", bgp_model_evpn_vni_name(200, &bnc->answer_place.bd));
+	}
 	evpn_gw_answered(bnc->gateway, true);
 	judged(bnc->bgp);
 }
@@ -1603,9 +1608,12 @@ static void gateway_bd_cases(void)
 	      resolved(bnc));
 	was = resolved(bnc);
 	add_bd_on(200, 200 + 2000);
+	/* the old one is a device beside every bridge domain */
+	answered(bnc, GATEWAY_NET, 200 + 3000, false);
 	check("no L3VNI: a bridge domain gets another SVI, its host is no gateway behind the old one",
 	      was && !resolved(bnc));
 	add_bd(200);
+	answered(bnc, GATEWAY_NET, 200 + 1000, false);
 	check("no L3VNI: the bridge domain has its SVI again, its host is a gateway at once",
 	      resolved(bnc));
 	was = resolved(bnc);

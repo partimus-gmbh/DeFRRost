@@ -333,16 +333,7 @@ extern void bgp_evpn_cleanup(struct bgp *bgp);
 extern void bgp_evpn_init(struct bgp *bgp);
 extern int bgp_evpn_get_type5_prefixlen(const struct prefix *pfx);
 extern bool bgp_evpn_is_prefix_nht_supported(const struct prefix *pfx);
-extern void bgp_evpn_show_remote_ip_hash(struct hash_bucket *bucket,
-					 void *args);
-extern void bgp_evpn_show_vni_svi_hash(struct hash_bucket *bucket, void *args);
 extern enum evpn_gw_place bgp_evpn_gateway_place(const struct bgp_nexthop_cache *bnc, bool *bound);
-extern void
-bgp_evpn_handle_resolve_overlay_index_set(struct hash_bucket *bucket,
-					  void *arg);
-extern void
-bgp_evpn_handle_resolve_overlay_index_unset(struct hash_bucket *bucket,
-					    void *arg);
 extern mpls_label_t *bgp_evpn_path_info_labels_get_l3vni(mpls_label_t *labels,
 							 uint8_t num_labels);
 extern vni_t bgp_evpn_path_info_get_l3vni(const struct bgp_path_info *pi);

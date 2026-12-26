@@ -123,12 +123,6 @@ struct evpn_bd {
 	uint64_t incarnation;
 	vrf_id_t tenant_vrf_id;
 	ifindex_t svi_ifindex;
-	/*
-	 * The one that has the entry of svi_ifindex in the SVI hash after this
-	 * one: bridge domains with the same SVI, while it passes from one to
-	 * another, have it in the order they came.
-	 */
-	struct evpn_bd *svi_next;
 	uint32_t flags;
 #define EVPN_BD_FLAG_CFGD    0x1 /* VNI is user configured */
 #define EVPN_BD_FLAG_LIVE    0x2 /* VNI is "live" */
@@ -166,15 +160,6 @@ struct evpn_bd {
 
 	/* PIM-SM MDT group for BUM flooding */
 	struct in_addr mcast_grp;
-
-	/*
-	 * EVPN route that uses gateway IP overlay index as its nexthop
-	 * needs to do a recursive lookup.
-	 * A remote MAC/IP entry should be present for the gateway IP.
-	 * Maintain a hash of the addresses received via remote MAC/IP routes
-	 * for efficient gateway IP recursive lookup in this EVI
-	 */
-	struct hash *remote_ip_hash;
 
 	/* Route tables for EVPN routes for
 	 * this VNI. */
@@ -604,12 +589,6 @@ struct bgp_evpn_info {
 	struct ethaddr pip_rmac_static;
 	struct ethaddr pip_rmac_zebra;
 	bool is_anycast_mac;
-};
-
-/* This structure defines an entry in remote_ip_hash */
-struct evpn_remote_ip {
-	struct ipaddr addr;
-	struct list *macip_path_list;
 };
 
 static inline int is_vrf_rd_configured(struct bgp *bgp_vrf)
