@@ -2705,7 +2705,8 @@ Uplink/Core tracking
 When all the underlay links go down the PE no longer has access to the VxLAN
 overlay. What a server sends to it would be lost, so zebra sets the members of
 the bonds of all ESs down in the kernel, and the server uses its links to the
-other PEs. A link is an uplink with the following zebra configuration -
+other PEs. This is every ES of the PE, also one without an EVPN VLAN. A link is an
+uplink with the following zebra configuration -
 
 .. clicmd:: evpn mh uplink
 
