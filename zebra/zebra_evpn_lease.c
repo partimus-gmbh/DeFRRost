@@ -259,11 +259,6 @@ void zebra_evpn_lease_left(void (*shuts)(const struct interface *ifp))
 	}
 }
 
-static void lease_over(struct event *event)
-{
-	zl.then();
-}
-
 static void lease_waits(struct event *event)
 {
 	const struct zevpn_closing_port *port;
@@ -273,6 +268,20 @@ static void lease_waits(struct event *event)
 			zlog_warn("EVPN: port %s of a single-active segment is not closed yet, zebra ends behind that",
 				  port->name);
 	event_add_timer(zrouter.master, lease_waits, NULL, 1, &zl.t_waits);
+}
+
+static void lease_over(struct event *event)
+{
+	void (*const then)(void) = zl.then;
+
+	if (!zevpn_closing_goes(&zl.closing)) {
+		event_add_timer(zrouter.master, lease_waits, NULL, 1, &zl.t_waits);
+		zebra_evpn_mh_dp_look();
+		return;
+	}
+	zlog_info("EVPN: the ports of single-active segments are closed, zebra ends");
+	zl.then = NULL;
+	then();
 }
 
 void zebra_evpn_lease_pass(const struct zevpn_dp_view *view, int64_t now)
@@ -291,8 +300,7 @@ void zebra_evpn_lease_pass(const struct zevpn_dp_view *view, int64_t now)
 	}
 	darr_free(ports);
 	closing_sync();
-	if (zl.then && !zl.t_then && zevpn_closing_over(&zl.closing)) {
-		zlog_info("EVPN: the ports of single-active segments are closed, zebra ends");
+	if (zl.then && zevpn_closing_due(&zl.closing)) {
 		event_cancel(&zl.t_waits);
 		event_add_event(zrouter.master, lease_over, NULL, 0, &zl.t_then);
 	}

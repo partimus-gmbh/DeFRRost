@@ -246,6 +246,20 @@ bool zevpn_closing_over(const struct zevpn_closing *closing)
 	return true;
 }
 
+bool zevpn_closing_due(struct zevpn_closing *closing)
+{
+	if (closing->due || !zevpn_closing_over(closing))
+		return false;
+	closing->due = true;
+	return true;
+}
+
+bool zevpn_closing_goes(struct zevpn_closing *closing)
+{
+	closing->due = false;
+	return zevpn_closing_over(closing);
+}
+
 enum zevpn_closing_todo zevpn_closing_next(const struct zevpn_closing *closing)
 {
 	const struct zevpn_closing_port *port;

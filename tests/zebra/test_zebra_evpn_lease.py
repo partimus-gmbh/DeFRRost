@@ -23,6 +23,7 @@ CASES = [
     "a port leaves the file once it is closed, and the file goes with the last",
     "without a single-active segment nothing is written",
     "one write is enough",
+    "zebra goes on with its end only when each port was seen closed",
     "a port that the file alone names is shut when zebra ends, not before",
     "a file that cannot be read stays as it is, and no VLAN opens",
     "the drops of a closed port come first, then the accepts go",

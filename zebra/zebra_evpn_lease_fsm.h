@@ -102,6 +102,8 @@ struct zevpn_closing {
 	bool too_many;
 	/* zebra ends */
 	bool ends;
+	/* and goes on with that behind what waits in front of it in the loop */
+	bool due;
 	/* the last read, write or delete failed with it, 0: it did not */
 	int error;
 };
@@ -153,6 +155,13 @@ extern bool zevpn_closing_covers(const struct zevpn_closing *closing, const char
 extern bool zevpn_closing_shuts(const struct zevpn_closing *closing, const char *name);
 /* zebra ends and has closed all of them, but for those of a file that it cannot read. */
 extern bool zevpn_closing_over(const struct zevpn_closing *closing);
+/* Behind a pass. True: zebra asks zevpn_closing_goes() as the next thing in the loop. */
+extern bool zevpn_closing_due(struct zevpn_closing *closing);
+/*
+ * Whether zebra goes on with its end. A segment can have come to a port since the pass:
+ * then it waits for another one.
+ */
+extern bool zevpn_closing_goes(struct zevpn_closing *closing);
 
 /*
  * tc reads the name as one word. A port with another name cannot be in the file and

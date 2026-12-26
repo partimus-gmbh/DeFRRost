@@ -122,6 +122,10 @@ struct world {
 	/* what the disk has */
 	bool file;
 	bool names[2];
+	/* a pass saw it closed since its segment came, or since zebra ends */
+	bool seen[2];
+	/* zebra has gone on with its end */
+	bool gone;
 };
 
 enum world_event {
@@ -134,6 +138,8 @@ enum world_event {
 	EV_SAW = EV_SHUT + 2,
 	EV_PASS = EV_SAW + 2,
 	EV_END,
+	/* what zebra asked for behind a pass is its turn */
+	EV_TURN,
 	EV_MAX,
 };
 
@@ -149,6 +155,7 @@ struct file_result {
 	unsigned int needless;
 	unsigned int touched;
 	unsigned int shuts;
+	unsigned int early;
 };
 
 /* What of the disk works */
@@ -168,8 +175,10 @@ static uint32_t world_code(const struct world *w)
 		if (port)
 			code |= 1 << 3 | port->wanted << 2 | port->closed << 1 | port->in_file;
 	}
-	return (uint32_t)w->closing.unread << 19 | code << 5 | w->closing.file << 4 |
-	       w->closing.too_many << 3 | w->closing.ends << 2 | !!w->closing.error << 1 | w->file;
+	return (uint32_t)w->seen[1] << 22 | (uint32_t)w->seen[0] << 21 |
+	       (uint32_t)w->closing.due << 20 | (uint32_t)w->closing.unread << 19 | code << 5 |
+	       w->closing.file << 4 | w->closing.too_many << 3 | w->closing.ends << 2 |
+	       !!w->closing.error << 1 | w->file;
 }
 
 static void world_of(struct world *w, uint32_t code)
@@ -181,6 +190,9 @@ static void world_of(struct world *w, uint32_t code)
 	w->closing.too_many = code >> 3 & 1;
 	w->closing.file = code >> 4 & 1;
 	w->closing.unread = code >> 19 & 1;
+	w->closing.due = code >> 20 & 1;
+	w->seen[0] = code >> 21 & 1;
+	w->seen[1] = code >> 22 & 1;
 	for (unsigned int i = 0; i < 2; i++) {
 		uint32_t bits = code >> (i ? 5 : 12);
 		struct zevpn_closing_port *port;
@@ -212,6 +224,7 @@ static void world_want(struct world *w)
 static void world_saw(struct world *w, unsigned int i)
 {
 	zevpn_closing_saw(&w->closing, names[i], !w->open[i]);
+	w->seen[i] = !w->open[i];
 }
 
 #define FILE_HEAD "# zebra: closes the ports of single-active Ethernet segments\n"
@@ -261,6 +274,7 @@ static void world_event(struct world *w, unsigned int ev)
 {
 	if (ev < EV_OPEN) {
 		w->conf[ev - EV_CONF] ^= true;
+		w->seen[ev - EV_CONF] = false;
 		world_want(w);
 	} else if (ev < EV_SHUT) {
 		w->open[ev - EV_OPEN] |= zevpn_closing_covers(&w->closing, names[ev - EV_OPEN]);
@@ -271,8 +285,12 @@ static void world_event(struct world *w, unsigned int ev)
 	} else if (ev == EV_PASS) {
 		world_saw(w, 0);
 		world_saw(w, 1);
-	} else {
+		zevpn_closing_due(&w->closing);
+	} else if (ev == EV_END) {
 		zevpn_closing_end(&w->closing);
+		w->seen[0] = w->seen[1] = false;
+	} else {
+		w->gone = w->closing.due && zevpn_closing_goes(&w->closing);
 	}
 }
 
@@ -306,6 +324,8 @@ static void world_check(struct world *w, unsigned int ev, enum world_disk disk,
 	for (unsigned int i = 0; i < 2; i++)
 		r->over += zevpn_closing_over(&w->closing) && w->open[i] &&
 			   !(w->closing.unread && w->names[i]);
+	for (unsigned int i = 0; i < 2 && w->gone; i++)
+		r->early += (w->conf[i] && !w->seen[i]) || (w->open[i] && !(unread && named[i]));
 	/* the end alone shuts a port for the file, and none that the configuration has */
 	for (unsigned int i = 0; i < 2; i++)
 		r->shuts += zevpn_closing_shuts(&w->closing, names[i]) &&
@@ -335,13 +355,15 @@ static bool world_ends(uint32_t code)
 	for (unsigned int i = 0; i < 2; i++)
 		if (w.conf[i] || zevpn_closing_shuts(&w.closing, names[i]))
 			w.open[i] = false;
+	world_event(&w, EV_TURN);
 	world_event(&w, EV_PASS);
-	over = zevpn_closing_over(&w.closing);
+	world_event(&w, EV_TURN);
+	over = w.gone;
 	zevpn_closing_fini(&w.closing);
 	return over;
 }
 
-#define CODES (1u << 20)
+#define CODES (1u << 23)
 
 static void file_walk(struct file_result *r)
 {
@@ -405,6 +427,7 @@ static void file_cases(void)
 	      !r.stays);
 	check("without a single-active segment nothing is written", !r.needless);
 	check("one write is enough", !r.again);
+	check("zebra goes on with its end only when each port was seen closed", !r.early);
 	check("a port that the file alone names is shut when zebra ends, not before", !r.shuts);
 	check("a file that cannot be read stays as it is, and no VLAN opens", !r.touched);
 }
