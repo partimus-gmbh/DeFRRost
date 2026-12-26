@@ -481,6 +481,7 @@ tests/bgpd/test_bgp_ra.c
 tests/bgpd/test_bgp_rd_assign.c
 tests/bgpd/test_bgp_rd_entry_model.c
 tests/bgpd/test_bgp_rd_table_release.c
+tests/bgpd/test_bgp_rd_text.c
 tests/bgpd/test_bgp_revalidate.c
 tests/bgpd/test_bgp_rib_iter.c
 tests/bgpd/test_bgp_rib_walk_model.c
