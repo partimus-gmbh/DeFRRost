@@ -285,7 +285,10 @@ static int bgp_ifp_down(struct interface *ifp)
 	bgp = ifp->vrf->info;
 
 	/* the MAC stays this node's while the device is down, only its
-	 * deletion or a new MAC gives it up (bgp_mac_add_mac_entry()) */
+	 * deletion or a new MAC gives it up. A device that is down already
+	 * says a new one with this message.
+	 */
+	bgp_mac_add_mac_entry(ifp);
 
 	frrtrace(2, frr_bgp, bgp_ifp_oper, ifp, 2);
 	if (BGP_DEBUG(zebra, ZEBRA))

@@ -184,7 +184,8 @@ void bgp_mac_del_mac_entry(struct interface *ifp)
 {
 	struct bgp_self_name *name = self_name_find(ifp->name);
 
-	if (!name || memcmp(&name->bsm->macaddr, ifp->hw_addr, ETH_ALEN))
+	/* whatever MAC ifp has by now: the entry is the interface's, not the MAC's */
+	if (!name)
 		return;
 
 	/*

@@ -14,6 +14,10 @@ void bgp_mac_finish(void);
  * Functions to add/delete the mac entry from the appropriate
  * bgp hash's.  Additionally to do some additional processing
  * to allow the win/loss to be processed.
+ *
+ * Each message of zebra's that names a MAC of an interface is an add, also
+ * the one that it is down: lib has the new MAC in ifp then, and nobody else
+ * says what the interface had before.
  */
 void bgp_mac_add_mac_entry(struct interface *ifp);
 void bgp_mac_del_mac_entry(struct interface *ifp);
