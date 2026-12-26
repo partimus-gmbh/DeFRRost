@@ -239,58 +239,15 @@ static void display_l2vni_wildcard_import_rt(struct vty *vty,
 	display_import_rt_l2vnis(vty, irt->evis, rt_buf, json);
 }
 
-static void bgp_evpn_show_route_rd_header(struct vty *vty, const struct prefix_rd *prd,
-					  json_object *json, char *rd_str, int len)
+static void bgp_evpn_show_route_rd_header(struct vty *vty, const struct bgp *bgp,
+					  const struct prefix_rd *prd, json_object *json,
+					  char *rd_str, int len)
 {
-	uint16_t type;
-	struct rd_as rd_as;
-	struct rd_ip rd_ip;
-	const uint8_t *pnt = prd->val;
-
-	/* Decode RD type. */
-	type = decode_rd_type(pnt);
-
-	if (!json)
-		vty_out(vty, "Route Distinguisher: ");
-
-	switch (type) {
-	case RD_TYPE_AS:
-		decode_rd_as(pnt + 2, &rd_as);
-		snprintf(rd_str, len, "%u:%d", rd_as.as, rd_as.val);
-		if (json)
-			json_object_string_add(json, "rd", rd_str);
-		else
-			vty_out(vty, "%s\n", rd_str);
-		break;
-
-	case RD_TYPE_AS4:
-		decode_rd_as4(pnt + 2, &rd_as);
-		snprintf(rd_str, len, "%u:%d", rd_as.as, rd_as.val);
-		if (json)
-			json_object_string_add(json, "rd", rd_str);
-		else
-			vty_out(vty, "%s\n", rd_str);
-		break;
-
-	case RD_TYPE_IP:
-		decode_rd_ip(pnt + 2, &rd_ip);
-		snprintfrr(rd_str, len, "%pI4:%d", &rd_ip.ip, rd_ip.val);
-		if (json)
-			json_object_string_add(json, "rd", rd_str);
-		else
-			vty_out(vty, "%s\n", rd_str);
-		break;
-
-	default:
-		if (json) {
-			snprintf(rd_str, len, "Unknown");
-			json_object_string_add(json, "rd", rd_str);
-		} else {
-			snprintf(rd_str, len, "Unknown RD type");
-			vty_out(vty, "%s\n", rd_str);
-		}
-		break;
-	}
+	prefix_rd2str(prd, rd_str, len, bgp->asnotation);
+	if (json)
+		json_object_string_add(json, "rd", rd_str);
+	else
+		vty_out(vty, "Route Distinguisher: %s\n", rd_str);
 }
 
 static void bgp_evpn_show_route_header(struct vty *vty, struct bgp *bgp,
@@ -1297,8 +1254,9 @@ static int bgp_show_ethernet_vpn(struct vty *vty, struct prefix_rd *prd, enum bg
 				if (rd_header) {
 					if (use_json)
 						json_nroute = json_object_new_object();
-					bgp_evpn_show_route_rd_header(vty, &table->rd, json_nroute,
-								      rd_str, RD_ADDRSTRLEN);
+					bgp_evpn_show_route_rd_header(vty, bgp, &table->rd,
+								      json_nroute, rd_str,
+								      RD_ADDRSTRLEN);
 					rd_header = 0;
 				}
 				if (!brief) {
@@ -2262,7 +2220,7 @@ static void evpn_show_route_rd_all_prefix(struct vty *vty, struct bgp *bgp,
 			json_paths = json_object_new_array();
 		}
 
-		bgp_evpn_show_route_rd_header(vty, &table->rd, json_rd, rd_str, RD_ADDRSTRLEN);
+		bgp_evpn_show_route_rd_header(vty, bgp, &table->rd, json_rd, rd_str, RD_ADDRSTRLEN);
 
 		route_vty_out_detail_header(vty, bgp, rn, bgp_dest_get_prefix(rn), &table->rd, afi,
 					    safi, json_rd, false, false);
@@ -2677,7 +2635,7 @@ static void evpn_show_route_rd_all_macip(struct vty *vty, struct bgp *bgp,
 		pi = bgp_dest_get_bgp_path_info(dest);
 		if (pi) {
 			/* RD header - per RD. */
-			bgp_evpn_show_route_rd_header(vty, &table->rd, json_rd, rd_str,
+			bgp_evpn_show_route_rd_header(vty, bgp, &table->rd, json_rd, rd_str,
 						      RD_ADDRSTRLEN);
 			prefix_cnt++;
 		}
@@ -2837,7 +2795,7 @@ static void evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type, uin
 
 				/* RD header - per RD. */
 				if (rd_header && !brief) {
-					bgp_evpn_show_route_rd_header(vty, &table->rd, json_rd,
+					bgp_evpn_show_route_rd_header(vty, bgp, &table->rd, json_rd,
 								      rd_str, RD_ADDRSTRLEN);
 					rd_header = 0;
 				}

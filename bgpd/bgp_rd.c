@@ -108,7 +108,7 @@ int str2prefix_rd(const char *str, struct prefix_rd *prd)
 		return 0;
 
 	/* asn_str2asn() refuses the AS 0, a type 0 administrator can be 0 */
-	is_as = strmatch(admin, "0") || asn_str2asn(admin, &as_val);
+	is_as = strmatch(admin, "0") || strmatch(admin, "0.0") || asn_str2asn(admin, &as_val);
 	if (is_as) {
 		if (type == RD_TYPE_UNDEFINED)
 			type = as_val > UINT16_MAX ? RD_TYPE_AS4 : RD_TYPE_AS;
@@ -141,6 +141,11 @@ int str2prefix_rd(const char *str, struct prefix_rd *prd)
 	return 1;
 }
 
+/*
+ * The text without the type is that of str2prefix_rd(): an AS that two bytes hold is
+ * type 0 there. So type 2 is named for such an AS. A type that bgpd does not know is
+ * written in hexadecimal digits, the type and the six bytes behind it.
+ */
 char *prefix_rd2str(const struct prefix_rd *prd, char *buf, size_t size,
 		    enum asnotation_mode asnotation)
 {
@@ -164,6 +169,8 @@ char *prefix_rd2str(const struct prefix_rd *prd, char *buf, size_t size,
 		return buf;
 	} else if (type == RD_TYPE_AS4) {
 		decode_rd_as4(pnt + 2, &rd_as);
+		if (rd_as.as <= UINT16_MAX)
+			len += snprintfrr(buf, size, "%d:", type);
 		len += snprintfrr(buf + len, size - len, ASN_FORMAT(asnotation),
 				  &rd_as.as);
 		snprintfrr(buf + len, size - len, ":%u", rd_as.val);
@@ -174,7 +181,7 @@ char *prefix_rd2str(const struct prefix_rd *prd, char *buf, size_t size,
 		return buf;
 	}
 
-	snprintf(buf, size, "Unknown Type: %d", type);
+	snprintfrr(buf, size, "%x:%6pHXn", type, pnt + 2);
 	return buf;
 }
 

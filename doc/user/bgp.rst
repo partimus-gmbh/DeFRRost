@@ -3829,6 +3829,11 @@ Displaying Routes by Route Distinguisher
    For L3VPN and EVPN address-families, routes can be displayed on a per-RD
    (Route Distinguisher) basis or for all RD's.
 
+   An RD is ``ASN:number`` or ``IPv4-address:number``. ``2:ASN:number`` is one
+   of type 2 (RFC 4364, 4 octets for the AS) with an AS that would fit into the
+   2 octets of type 0. An RD of an unknown type is shown as the type and the
+   six octets behind it, both hexadecimal.
+
 .. clicmd:: show bgp l2vpn evpn rd <all|RD> [overlay | tags]
 
    Use the ``overlay`` or ``tags`` keywords to display the overlay/tag
