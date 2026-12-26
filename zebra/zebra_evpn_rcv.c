@@ -365,7 +365,7 @@ static bool zebra_evpn_rcv_entry_is_of(struct zebra_evpn *zevpn, const struct et
 		       !memcmp(&n->emac, mac, ETH_ALEN) && ipaddr_is_same(&n->r_vtep_ip, vtep);
 	}
 	zmac = zebra_evpn_mac_lookup(zevpn, mac);
-	return zmac && CHECK_FLAG(zmac->flags, ZEBRA_MAC_REMOTE) &&
+	return zmac && zmac->own.remote != ZEVPN_MAC_REMOTE_NONE &&
 	       ipaddr_is_same(&zmac->fwd_info.r_vtep_ip, vtep);
 }
 
@@ -647,11 +647,11 @@ bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
 	uint8_t flags = 0;
 
 	/* a MAC at a port here can be static too */
-	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE))
+	if (mac->own.remote == ZEVPN_MAC_REMOTE_NONE)
 		return false;
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY))
+	if (zevpn_mac_is_sticky(&mac->own))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW))
+	if (mac->own.route_gateway)
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_GW);
 	return zebra_evpn_rcv_flags_static(zevpn, flags);
 }
@@ -667,7 +667,7 @@ static void zebra_evpn_rcv_gateway_mac(struct hash_bucket *bucket, void *arg)
 {
 	struct zebra_mac *mac = bucket->data;
 
-	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW))
+	if (!mac->own.route_gateway)
 		return;
 	zebra_evpn_mac_fwd_changed(mac);
 	zebra_evpn_neigh_of_mac_changed(mac);
@@ -704,8 +704,8 @@ static void zebra_evpn_rcv_default_gateway_apply(struct zebra_evpn *zevpn)
 		if (!IS_IPADDR_NONE(&r->ip))
 			zneigh_kick(zevpn->binding, &r->ip);
 		mac = zebra_evpn_mac_lookup(zevpn, &r->mac);
-		if (!mac || mac == done || !CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ||
-		    CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) || zebra_evpn_mac_frozen(mac))
+		if (!mac || mac == done || mac->own.remote == ZEVPN_MAC_REMOTE_NONE ||
+		    zebra_evpn_mac_frozen(mac))
 			continue;
 		done = mac;
 		zebra_evpn_mac_fwd_changed(mac);
@@ -767,8 +767,7 @@ static enum zebra_evpn_rcv_force zebra_evpn_rcv_route_force(const struct zebra_e
 			       : ZEBRA_EVPN_RCV_SEGMENT_NOT_READY;
 	if (r->applied == outcome && zebra_evpn_mac_route_has(mac))
 		return ZEBRA_EVPN_RCV_IN_FORCE;
-	return CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ? ZEBRA_EVPN_RCV_HOST
-						       : ZEBRA_EVPN_RCV_WAITING;
+	return zevpn_mac_at_node(&mac->own) ? ZEBRA_EVPN_RCV_HOST : ZEBRA_EVPN_RCV_WAITING;
 }
 
 void zebra_evpn_rcv_route_show(struct vty *vty, json_object *json, const struct zebra_mac *mac)

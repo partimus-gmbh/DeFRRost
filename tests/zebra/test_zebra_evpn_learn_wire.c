@@ -284,12 +284,11 @@ static const char *hosts(void)
 		snprintfrr(buf + strlen(buf), sizeof(buf) - strlen(buf), "%s%u %s%s",
 			   i ? ", " : "", domains[i]->vni,
 			   !mac					      ? "-"
-			   : CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)  ? "on "
-			   : CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ? "remote"
+			   : zevpn_mac_at_node(&mac->own)	      ? "on "
+			   : mac->own.remote != ZEVPN_MAC_REMOTE_NONE ? "remote"
 								      : "other",
-			   mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)
-				   ? port ? port->name : "no port"
-				   : "");
+			   mac && zevpn_mac_at_node(&mac->own) ? port ? port->name : "no port"
+							       : "");
 	}
 	return buf;
 }

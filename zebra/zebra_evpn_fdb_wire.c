@@ -72,14 +72,14 @@ static bool claim_mac(const struct zfdb_key *key, struct zfdb_dev_claim *claim)
 	claim->bound = claim_bound(zevpn->binding, key) && zevpn_has_place(zevpn->binding);
 	claim->frozen = zebra_evpn_mac_frozen(mac);
 	/* of the host here, whose segment the network reaches, or of the peer */
-	claim->is_static = CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY) ||
+	claim->is_static = zevpn_mac_is_sticky(&mac->own) ||
 			   zebra_evpn_rcv_mac_is_remote_static(zevpn, mac);
 	claim->peer_static = zebra_evpn_mac_is_static(mac);
-	claim->sequence = mac->rem_seq;
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
+	claim->sequence = mac->own.remote_seq;
+	if (zevpn_mac_at_node(&mac->own)) {
 		claim->place = ZFDB_DEV_PLACE_LOCAL;
-		claim->gateway = CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB);
-	} else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE)) {
+		claim->gateway = mac->own.gateway;
+	} else if (mac->own.remote != ZEVPN_MAC_REMOTE_NONE) {
 		claim->place = ZFDB_DEV_PLACE_REMOTE;
 		claim->vtep = mac->fwd_info.r_vtep_ip;
 	}
@@ -640,7 +640,7 @@ static bool vni_has_mac(vni_t vni, const struct ethaddr *mac)
 	const struct zebra_mac *zmac;
 
 	zmac = zevpn && zevpn->mac_table ? zebra_evpn_mac_lookup(zevpn, mac) : NULL;
-	if (zmac && CHECK_FLAG(zmac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_REMOTE))
+	if (zmac && (zevpn_mac_at_node(&zmac->own) || zmac->own.remote != ZEVPN_MAC_REMOTE_NONE))
 		return true;
 	return zl3vni && zl3vni->rmac_table && zl3vni_rmac_lookup(zl3vni, mac);
 }

@@ -1408,9 +1408,9 @@ static const char *mac_kind(vni_t vni, uint8_t last)
 
 	if (!mac)
 		return "none";
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+	if (zevpn_mac_at_node(&mac->own))
 		return "local";
-	return CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ? "remote" : "neither";
+	return mac->own.remote != ZEVPN_MAC_REMOTE_NONE ? "remote" : "neither";
 }
 
 static const char *neigh_kind(vni_t vni, uint8_t last)
