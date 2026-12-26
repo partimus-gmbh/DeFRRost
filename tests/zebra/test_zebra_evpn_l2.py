@@ -52,7 +52,10 @@ def off_shows(when):
 
 for start in ["a new bgpd", "bgpd outlived the last zebra", "the configuration late"]:
     late = (
-        ["start: the configuration is not whole yet"]
+        [
+            "start: the configuration is not whole yet",
+            "start: the instances come with the first read",
+        ]
         if start == "the configuration late"
         else []
     )
@@ -61,6 +64,7 @@ for start in ["a new bgpd", "bgpd outlived the last zebra", "the configuration l
             "start: in front of it no instance",
             "start: in front of it no EVPN VRF",
             "start: the show says why",
+            "start: in front of it the VNIs wait for it",
             "start: in front of it nothing is read",
             "start: the EVPN VRF is selected",
         ]
@@ -138,6 +142,18 @@ for device in ["a device per VNI", "a single device"]:
         TestZebraEvpnL2.okfail(case)
 
 for case in [
+    "leaves: the state of a bridge domain's VNI",
+    "leaves: the state of a tenant",
+    "leaves: the state of a domain",
+    "declared: no device",
+    "declared: each JSON view has None for the device",
+    "declared: one has a device",
+    "declared: the instance is that of another declaration",
+    "declared: it has two devices",
+    "declared: the transport is disabled",
+    "declared: enabled again, with one device",
+    "declared: no domain",
+    "declared: ran to the end",
     "before: both have what bgpd told",
     "unchanged: the same tree again sends nothing",
     "unchanged: nor in another order",
@@ -607,6 +623,7 @@ off_shows("the domain gone")
 off_shows("no underlay")
 
 for case in [
+    "off: each declared VNI is there",
     "off: a held L3VNI is shown",
     "off: no instance for a host",
     "off: ran to the end",

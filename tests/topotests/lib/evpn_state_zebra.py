@@ -105,6 +105,9 @@ def read(router, intent):
         raise InventoryError("%s: %s is not a list" % (router.name, VNIS))
     for row in rows:
         row = dict(row)
+        # a declared VNI that has no instance is in no other source
+        if not row.pop("instance"):
+            continue
         key = intent.instance(row.pop("vni"))
         if row.get("type") != {"vpls": "L2", "vrf": "L3"}[key[1]]:
             raise InventoryError(

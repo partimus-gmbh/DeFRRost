@@ -100,6 +100,14 @@ bool __wrap_zebra_evpn_vni_admitted(vni_t vni)
 	return vni == 100 || vni == 200;
 }
 
+/* and the domain they are in serves */
+__typeof__(zevpn_domain_transport) __wrap_zevpn_domain_transport;
+
+bool __wrap_zevpn_domain_transport(void)
+{
+	return true;
+}
+
 /* ---- what is counted ---- */
 
 static unsigned int domains_asked, macs_asked;

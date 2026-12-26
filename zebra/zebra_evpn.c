@@ -67,7 +67,7 @@ static const struct message zvtep_flood_str[] = { { VXLAN_FLOOD_DISABLED, VXLAN_
 						  { 0 } };
 
 /*
- * Print a specific EVPN entry.
+ * Print a specific EVPN entry. The state is not in json.
  */
 void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 {
@@ -104,9 +104,6 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 				       zevpn->binding->bridge_if ? zevpn->binding->bridge_if->name
 								 : "");
 		json_object_string_add(json, "tenantVrf", vrf_id_to_name(zevpn->vrf_id));
-		json_object_string_add(json, "state", down ? "Down" : "Up");
-		if (down)
-			json_object_string_add(json, "downReason", down);
 		json_object_string_add(json, "svi", zapi_evpn_svi_text(zebra_evpn_svi_said(zevpn)));
 		zevpn_vlan_claims_show(zevpn->binding, NULL, json);
 	}
@@ -183,25 +180,15 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 	}
 }
 
-/*
- * Print an EVPN hash entry - called for display of all VNIs.
- */
-void zebra_evpn_print_one(struct zebra_evpn *zevpn, void *arg)
+void zebra_evpn_print_one(struct zebra_evpn *zevpn, struct vty *vty, json_object *json)
 {
-	void **ctxt = arg;
-	struct vty *vty;
 	struct zebra_vtep *zvtep;
 	uint32_t num_vteps = 0;
 	uint32_t num_macs = 0;
 	uint32_t num_neigh = 0;
-	json_object *json = NULL;
-	json_object *json_evpn = NULL;
 	json_object *json_ip_str = NULL;
 	json_object *json_vtep_list = NULL;
 	char buf[PREFIX_STRLEN];
-
-	vty = ctxt[0];
-	json = ctxt[1];
 
 	zvtep = zevpn->vteps;
 	while (zvtep) {
@@ -212,27 +199,24 @@ void zebra_evpn_print_one(struct zebra_evpn *zevpn, void *arg)
 	num_macs = num_valid_macs(zevpn);
 	num_neigh = zebra_neigh_db_count(zevpn->neigh_table);
 	if (json == NULL)
-		vty_out(vty, "%-10u %-4s %-21s %-8u %-8u %-15u %-15s %-10u %-37s\n", zevpn->vni,
+		vty_out(vty, "%-10u %-4s %-21s %-8u %-8u %-15u %-15s %-10u %-37s %s\n", zevpn->vni,
 			"L2", zevpn->binding->vxlan_if ? zevpn->binding->vxlan_if->name : "unknown",
 			num_macs, num_neigh, num_vteps, vrf_id_to_name(zevpn->vrf_id),
 			zevpn->binding->vid,
-			zevpn->binding->bridge_if ? zevpn->binding->bridge_if->name : "-");
+			zevpn->binding->bridge_if ? zevpn->binding->bridge_if->name : "-",
+			zevpn_word_name(zevpn->held.word) ?: "Up");
 	else {
-		char vni_str[VNI_STR_LEN];
-		snprintf(vni_str, VNI_STR_LEN, "%u", zevpn->vni);
-		json_evpn = json_object_new_object();
-		json_object_int_add(json_evpn, "vni", zevpn->vni);
-		json_object_string_add(json_evpn, "type", "L2");
-		json_object_string_add(json_evpn, "vxlanIf",
+		json_object_int_add(json, "vni", zevpn->vni);
+		json_object_string_add(json, "type", "L2");
+		json_object_string_add(json, "vxlanIf",
 				       zevpn->binding->vxlan_if ? zevpn->binding->vxlan_if->name
 								: "unknown");
-		json_object_int_add(json_evpn, "numMacs", num_macs);
-		json_object_int_add(json_evpn, "numArpNd", num_neigh);
-		json_object_int_add(json_evpn, "numRemoteVteps", num_vteps);
-		json_object_string_add(json_evpn, "tenantVrf",
-				       vrf_id_to_name(zevpn->vrf_id));
-		json_object_int_add(json_evpn, "vlan", zevpn->binding->vid);
-		json_object_string_add(json_evpn, "bridge",
+		json_object_int_add(json, "numMacs", num_macs);
+		json_object_int_add(json, "numArpNd", num_neigh);
+		json_object_int_add(json, "numRemoteVteps", num_vteps);
+		json_object_string_add(json, "tenantVrf", vrf_id_to_name(zevpn->vrf_id));
+		json_object_int_add(json, "vlan", zevpn->binding->vid);
+		json_object_string_add(json, "bridge",
 				       zevpn->binding->bridge_if ? zevpn->binding->bridge_if->name
 								 : "-");
 		if (num_vteps) {
@@ -242,30 +226,9 @@ void zebra_evpn_print_one(struct zebra_evpn *zevpn, void *arg)
 					ipaddr2str(&zvtep->vtep_ip, buf, sizeof(buf)));
 				json_object_array_add(json_vtep_list, json_ip_str);
 			}
-			json_object_object_add(json_evpn, "remoteVteps", json_vtep_list);
+			json_object_object_add(json, "remoteVteps", json_vtep_list);
 		}
-		json_object_object_add(json, vni_str, json_evpn);
 	}
-}
-
-/*
- * Print an EVPN hash entry in detail - called for display of all EVPNs.
- */
-void zebra_evpn_print_one_detail(struct zebra_evpn *zevpn, void *data)
-{
-	struct vty *vty;
-	json_object *json_array = NULL;
-	bool use_json = false;
-	struct zebra_evpn_show *zes = data;
-
-	vty = zes->vty;
-	json_array = zes->json;
-	use_json = zes->use_json;
-
-	zebra_vxlan_print_vni(vty, zevpn->vni, use_json, json_array);
-
-	if (!use_json)
-		vty_out(vty, "\n");
 }
 
 void zebra_evpn_name(const struct zebra_evpn *zevpn, struct zapi_evpn_name *name)

@@ -34,6 +34,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_mac.h"
@@ -107,6 +108,32 @@ static void default_vrf(void)
 static void evpn_declared(bool on)
 {
 	zebra_vxlan_evpn_declared_set(on, VRF_DEFAULT_NAME);
+}
+
+/* The instances here are made by hand, without an inventory: the domain they are in serves */
+__typeof__(zevpn_domain_transport) __wrap_zevpn_domain_transport;
+
+bool __wrap_zevpn_domain_transport(void)
+{
+	return true;
+}
+
+/* and each one that is there is declared, as it is */
+__typeof__(zevpn_entry_declared) __wrap_zevpn_entry_declared;
+
+const struct zevpn_inst_entry *__wrap_zevpn_entry_declared(enum zevpn_inst_kind kind, vni_t vni,
+							   const struct zevpn_inst_key *key)
+{
+	static struct zevpn_inst_entry e;
+	const struct zebra_evpn *l2 = kind == ZEVPN_INST_L2 ? zebra_evpn_lookup(vni) : NULL;
+	const struct zebra_l3vni *l3 = kind == ZEVPN_INST_L3 ? zl3vni_lookup(vni) : NULL;
+
+	if (!l2 && !l3)
+		return NULL;
+	e = (struct zevpn_inst_entry){ .key = l2 ? l2->key : l3->key,
+				       .vni = vni,
+				       .incarnation = l2 ? l2->incarnation : l3->incarnation };
+	return &e;
 }
 
 /* A bridge and a VXLAN device of one VNI in it, made by hand */
@@ -3119,6 +3146,25 @@ static void undeclared_walk(void)
 	zrouter.mgmt_config_ready = ready;
 }
 
+/* The state leaf of the domain says it too while the selected VRF is in no list: it goes */
+static void unlisted_vrf_is_said(void)
+{
+	static const char path[] = "/frr-services:services/domain/evpn-state";
+	struct nb_cb_get_elem_args args = { .xpath = path };
+	struct yang_data *data;
+
+	evpn_declared(true);
+	zevpn_domain_select(&zvrf_other);
+	assert(zebra_evpn_on() && !vrf_lookup_by_info(&zvrf_other));
+	data = services_cbs(path)->get_elem(&args);
+	check("domain: its state leaf has a value while the selected VRF is in no list",
+	      data && strmatch(data->value, "underlay-vrf-not-listed"));
+	if (data)
+		yang_data_free(data);
+	zevpn_domain_select(NULL);
+	evpn_declared(false);
+}
+
 /* zebra ends with a question out, its answer in the queue and one due */
 static void vxlan_walker(const struct zevpn_dev_record *r, void *arg)
 {
@@ -3367,6 +3413,7 @@ static void vxlan_ports(void)
 	port_many();
 	undeclared_rings();
 	undeclared_walk();
+	unlisted_vrf_is_said();
 	port_of_a_segment();
 	segment_is_told();
 	segment_forgets_its_lines();

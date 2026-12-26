@@ -265,7 +265,11 @@ struct zsvc_dom_set {
 	const struct zsvc_anycast *set;
 };
 
+struct zsvc_vpls;
+
 struct zsvc_vpls_domain {
+	/* the bridge domain that has it, whose list this is in */
+	const struct zsvc_vpls *vpls;
 	char name[ZSVC_NAMSIZ];
 	vni_t vni;
 	enum zsvc_tri mac_ip_advertise;
@@ -6857,6 +6861,7 @@ static void zsvc_vpls_load(struct zsvc_vpls *vpls, const struct lyd_node *dnode)
 		if (strmatch(child->schema->name, "domain")) {
 			dom = darr_appendz(vpls->domains);
 
+			dom->vpls = vpls;
 			strlcpy(dom->name, yang_dnode_get_string(child, "name"), sizeof(dom->name));
 			dom->vni = yang_dnode_exists(child, "evpn/vni")
 					   ? yang_dnode_get_uint32(child, "evpn/vni")
@@ -7041,6 +7046,67 @@ static enum zsvc_gateway_mode zsvc_ipvrf_gateway_mode(const struct lyd_node *ent
 {
 	return zsvc_resolve_gateway_mode(lyd_parent(lyd_parent(entry)),
 					 yang_dnode_get_string(entry, "name"), from);
+}
+
+/*
+ * How the instance of the entry stands, NULL if zebra has no such entry. It is looked up
+ * at each read: a commit makes all entries anew.
+ */
+static struct yang_data *zsvc_instance_state(const char *xpath, enum zevpn_inst_kind kind,
+					     vni_t vni, const char *domain, const char *name)
+{
+	struct zevpn_inst_key key = { .kind = kind };
+	const struct zevpn_inst_entry *e;
+
+	strlcpy(key.domain, domain, sizeof(key.domain));
+	strlcpy(key.entry, name, sizeof(key.entry));
+	e = zevpn_entry_declared(kind, vni, &key);
+	return e ? yang_data_new_string(xpath, zevpn_word_name(zevpn_entry_look(e).word) ?: "up")
+		 : NULL;
+}
+
+static struct yang_data *zsvc_ipvrf_state_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct lyd_node *entry = args->list_entry, *vrf = lyd_parent(lyd_parent(entry));
+	const bool has_vni = yang_dnode_exists(entry, "evpn/l3vni");
+
+	return zsvc_instance_state(args->xpath, has_vni ? ZEVPN_INST_L3 : ZEVPN_INST_CONSUMER,
+				   has_vni ? yang_dnode_get_uint32(entry, "evpn/l3vni") : 0,
+				   yang_dnode_get_string(entry, "name"),
+				   yang_dnode_get_string(vrf, "name"));
+}
+
+/* the domains, for their state */
+
+static const void *zsvc_domain_get_next(struct nb_cb_get_next_args *args)
+{
+	if (!args->list_entry)
+		return zsvc_domains_first(&zsvc_domains);
+	return zsvc_domains_next(&zsvc_domains, (struct zsvc_domain *)args->list_entry);
+}
+
+static int zsvc_domain_get_keys(struct nb_cb_get_keys_args *args)
+{
+	const struct zsvc_domain *dom = args->list_entry;
+
+	args->keys->num = 1;
+	strlcpy(args->keys->key[0], dom->name, sizeof(args->keys->key[0]));
+	return NB_OK;
+}
+
+static const void *zsvc_domain_lookup_entry(struct nb_cb_lookup_entry_args *args)
+{
+	return zsvc_domain_find(args->keys->key[0]);
+}
+
+static struct yang_data *zsvc_domain_evpn_state_get_elem(struct nb_cb_get_elem_args *args)
+{
+	struct zebra_evpn_why why;
+	const char *name;
+
+	zebra_evpn_off_reason(&why);
+	name = zebra_evpn_off_name(why.off);
+	return name ? yang_data_new_string(args->xpath, name) : NULL;
 }
 
 static struct yang_data *zsvc_gateway_oper_mode_get_elem(struct nb_cb_get_elem_args *args)
@@ -7537,6 +7603,14 @@ static const void *zsvc_vpls_domain_lookup_entry(struct nb_cb_lookup_entry_args 
 		if (strmatch(dom->name, args->keys->key[0]))
 			return dom;
 	return NULL;
+}
+
+static struct yang_data *zsvc_vpls_domain_state_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct zsvc_vpls_domain *dom = args->list_entry;
+
+	return zsvc_instance_state(args->xpath, ZEVPN_INST_L2, dom->vni, dom->name,
+				   dom->vpls->name);
 }
 
 static const struct zebra_evpn_rcv *zsvc_dom_rcv(const struct zsvc_vpls_domain *dom)
@@ -8066,12 +8140,23 @@ const struct frr_yang_module_info frr_services_info = {
 			.xpath = SVC "/domain",
 			.cbs.apply_finish = zsvc_domain_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+			.cbs.get_next = zsvc_domain_get_next,
+			.cbs.get_keys = zsvc_domain_get_keys,
+			.cbs.lookup_entry = zsvc_domain_lookup_entry,
+		},
+		{
+			.xpath = SVC "/domain/evpn-state",
+			.cbs.get_elem = zsvc_domain_evpn_state_get_elem,
 		},
 		{
 			.xpath = IPVRF,
 			.cbs.get_next = zsvc_ipvrf_get_next,
 			.cbs.get_keys = zsvc_ipvrf_get_keys,
 			.cbs.lookup_entry = zsvc_ipvrf_lookup_entry,
+		},
+		{
+			.xpath = IPVRF "/evpn/instance-state",
+			.cbs.get_elem = zsvc_ipvrf_state_get_elem,
 		},
 		{
 			.xpath = IPVRF "/evpn/ip-prefix-routes/gateway-ip-resolution/oper-mode",
@@ -8106,6 +8191,10 @@ const struct frr_yang_module_info frr_services_info = {
 			.cbs.get_next = zsvc_vpls_domain_get_next,
 			.cbs.get_keys = zsvc_vpls_domain_get_keys,
 			.cbs.lookup_entry = zsvc_vpls_domain_lookup_entry,
+		},
+		{
+			.xpath = SVC "/vpls/domain/evpn/instance-state",
+			.cbs.get_elem = zsvc_vpls_domain_state_get_elem,
 		},
 		{
 			.xpath = SVC "/vpls/domain/evpn/default-gateway-community/oper-receive",

@@ -225,9 +225,13 @@ static void places_l2(void)
 #define L2(name, want, ...) DECIDES("L2, " name, want, f.kind = ZEVPN_INST_L2, ##__VA_ARGS__)
 	L2("on the SVI of its VRF", "vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 up",
 	   f.vlan_ifs = own);
-	L2("no transport is needed, and it has no MAC-VLAN",
-	   "vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 up", f.vlan_ifs = own, f.transport = false,
-	   f.macvlan_ifs = macvlan, f.n_macvlan_ifs = 1);
+	L2("it has no MAC-VLAN", "vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 up",
+	   f.vlan_ifs = own, f.macvlan_ifs = macvlan, f.n_macvlan_ifs = 1);
+	L2("the transport is off", "vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 transport-disabled",
+	   f.vlan_ifs = own, f.transport = false);
+	L2("the transport is off and it has no device",
+	   "vxlan 0 bridge 0 vlan 0 svi 0 macvlan 0 transport-disabled", f.transport = false,
+	   f.carriers = 0);
 	L2("without an SVI", "vxlan 10 bridge 20 vlan 99 svi 0 macvlan 0 up", f.n_vlan_ifs = 0);
 	L2("on an SVI that is down", "vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 up",
 	   f.vlan_ifs = own_down);
@@ -288,7 +292,7 @@ static enum zevpn_word word_of(const struct zevpn_place_facts *f,
 		bool holds;
 	} words[] = {
 		{ ZEVPN_PLACE_EVPN_DISABLED, !f->evpn },
-		{ ZEVPN_PLACE_TRANSPORT_DISABLED, !l2 && !f->tenant && !f->transport },
+		{ ZEVPN_PLACE_TRANSPORT_DISABLED, !f->transport },
 		{ ZEVPN_PLACE_NO_VRF, !l2 && !f->tenant },
 		{ ZEVPN_PLACE_AMBIGUOUS, f->carriers > 1 },
 		{ ZEVPN_PLACE_NO_VXLAN_DEVICE, !f->carriers },
@@ -361,7 +365,7 @@ static bool decided_well(const struct zevpn_place_facts *f)
 			       !ipaddr_cmp(&f->vxlan.source, &f->endpoint.source) &&
 			       f->vxlan.udp_port == f->endpoint.udp_port);
 	/* frames pass there from the endpoint, and nobody else has the VLAN */
-	const bool has = endpoint && !f->vxlan.link_other_ns && f->evpn &&
+	const bool has = endpoint && !f->vxlan.link_other_ns && f->evpn && f->transport &&
 			 (f->tenant || f->kind == ZEVPN_INST_L2) && port && f->vxlan.up &&
 			 !f->vxlan.blocked &&
 			 (f->bridge.filters ? f->vxlan.vlan != 0 : !f->vxlan.single) &&
@@ -522,6 +526,54 @@ static void every_macvlan(void)
 		ok &= zevpn_place_decide(&f).macvlan == want;
 	}
 	result("place: every pair of MAC-VLANs", ok);
+}
+
+/*
+ * A declared instance that is not there: the first reason that holds, by a list. The
+ * rows for which an L2 instance is due are those without a reason of their own.
+ */
+static void every_absent_word(void)
+{
+	static const enum zevpn_word own[] = {
+		ZEVPN_PLACE_EVPN_DISABLED,
+		ZEVPN_PLACE_TRANSPORT_DISABLED,
+		ZEVPN_PLACE_AMBIGUOUS,
+		ZEVPN_PLACE_NO_VXLAN_DEVICE,
+	};
+	static const enum zevpn_inst_kind kinds[] = { ZEVPN_INST_L2, ZEVPN_INST_L3,
+						      ZEVPN_INST_CONSUMER };
+	bool ok = true;
+
+	/* every word that zevpn_place_decide() has for an L2 instance */
+	for (enum zevpn_word facts = ZEVPN_PLACE_UP; facts < ZEVPN_PLACE_BRIDGE_UNSETTLED;
+	     facts++) {
+		bool has_own = false;
+
+		if (facts == ZEVPN_PLACE_NO_VRF)
+			continue;
+		for (size_t i = 0; i < array_size(own); i++)
+			has_own |= facts == own[i];
+		for (unsigned int i = 0; i < array_size(kinds) * 4; i++) {
+			const bool started = i & 1, read_ahead = i & 2;
+			const bool l2 = kinds[i / 4] == ZEVPN_INST_L2;
+			const struct {
+				enum zevpn_word word;
+				bool holds;
+			} words[] = {
+				{ ZEVPN_PLACE_STARTING, !started },
+				{ facts, l2 && has_own },
+				{ ZEVPN_PLACE_STARTING, l2 && read_ahead },
+				{ ZEVPN_PLACE_NO_INSTANCE, true },
+			};
+			unsigned int first = 0;
+
+			while (!words[first].holds)
+				first++;
+			ok &= zevpn_absent_word(kinds[i / 4], facts, started, read_ahead) ==
+			      words[first].word;
+		}
+	}
+	result("absent: every word of the facts, before the start and before the first read", ok);
 }
 
 static void every_word(void)
@@ -2157,6 +2209,7 @@ int main(int argc, char **argv)
 	every_source();
 	every_router_mac();
 	every_macvlan();
+	every_absent_word();
 	every_word();
 	every_svi_word();
 	every_tell();

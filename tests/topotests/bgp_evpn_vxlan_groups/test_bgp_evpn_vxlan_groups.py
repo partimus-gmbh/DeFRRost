@@ -107,7 +107,7 @@ def check_pim_sessions(router, count):
 
 def check_vni(router, vni, present):
     out = json.loads(router.vtysh_cmd("show evpn vni %d json" % vni))
-    return None if bool(out) == present else "VNI %d: %s" % (vni, out)
+    return None if out.get("instance", False) == present else "VNI %d: %s" % (vni, out)
 
 
 def stop(router, daemon, left):

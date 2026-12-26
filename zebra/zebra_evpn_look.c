@@ -107,9 +107,9 @@ static const struct vrf *tenant_of(const struct zevpn_binding *b)
 }
 
 /* zevpn_place_facts.tenant_runs */
-static bool tenant_l2_runs(const struct zevpn_binding *b)
+static bool tenant_l2_runs(vni_t vni)
 {
-	const struct zevpn_inst_entry *e = zevpn_l2_entry_applied(b->inst.l2->vni);
+	const struct zevpn_inst_entry *e = zevpn_l2_entry_applied(vni);
 
 	return e && e->linux_vrf[0] && zevpn_vrf_usable(e->linux_vrf);
 }
@@ -120,18 +120,19 @@ static vni_t vni_of(const struct zevpn_binding *b)
 }
 
 /* The endpoint that the configuration gives the instance now, source none: it has none */
-static struct zevpn_inst_endpoint endpoint_now(const struct zevpn_binding *b)
+static struct zevpn_inst_endpoint endpoint_now(enum zevpn_inst_kind kind, vni_t vni)
 {
-	const struct zevpn_inst_entry *e = zevpn_entry_applied(b->kind, vni_of(b));
+	const struct zevpn_inst_entry *e = zevpn_entry_applied(kind, vni);
 
 	return e ? e->endpoint : (struct zevpn_inst_endpoint){};
 }
 
 /*
- * All but what can be its SVI. The VNI has several carriers, or none, or one, which
- * gives the rest: its bridge is given back.
+ * All but what can be its SVI, of a VNI that has an instance or not. The VNI has several
+ * carriers, or none, or one, which gives the rest: its bridge is given back.
  */
-static struct interface *facts_of_device(const struct zevpn_binding *b, struct zevpn_place_facts *f)
+static struct interface *facts_of_device(enum zevpn_inst_kind kind, vni_t vni,
+					 const struct vrf *tenant, struct zevpn_place_facts *f)
 {
 	struct zebra_vni_carriers carriers;
 	const struct zevpn_dev_record *record;
@@ -140,17 +141,17 @@ static struct interface *facts_of_device(const struct zevpn_binding *b, struct z
 	const struct zebra_if *zif;
 
 	*f = (struct zevpn_place_facts){
-		.kind = b->kind,
+		.kind = kind,
 		.evpn = is_evpn_enabled(),
 		.transport = zevpn_domain_transport(),
-		.tenant = tenant_of(b),
-		.tenant_runs = b->kind == ZEVPN_INST_L2 && tenant_l2_runs(b),
+		.tenant = tenant,
+		.tenant_runs = kind == ZEVPN_INST_L2 && tenant_l2_runs(vni),
 		.default_vrf = vrf_lookup_by_id(VRF_DEFAULT),
-		.endpoint = endpoint_now(b),
+		.endpoint = endpoint_now(kind, vni),
 	};
-	if (b->kind == ZEVPN_INST_L3 && !f->tenant)
+	if (kind == ZEVPN_INST_L3 && !f->tenant)
 		return NULL;
-	zebra_vxlan_vni_carriers(vni_of(b), NULL, &carriers);
+	zebra_vxlan_vni_carriers(vni, NULL, &carriers);
 	f->carriers = carriers.count;
 	if (carriers.count != 1)
 		return NULL;
@@ -190,7 +191,7 @@ static struct interface *facts_of_device(const struct zevpn_binding *b, struct z
 struct zevpn_vlan *zevpn_claim_now(const struct zevpn_binding *b)
 {
 	struct zevpn_place_facts f;
-	struct interface *bridge = facts_of_device(b, &f);
+	struct interface *bridge = facts_of_device(b->kind, vni_of(b), tenant_of(b), &f);
 
 	/* which SVI it has, if any, makes no difference */
 	if (!bridge || !zevpn_place_claims(zevpn_place_decide(&f).word))
@@ -202,15 +203,24 @@ struct zevpn_vlan *zevpn_claim_now(const struct zevpn_binding *b)
 
 bool zevpn_pair_serves(const struct zevpn_binding *b, const struct zevpn_ep_pair *pair)
 {
-	const struct zevpn_inst_endpoint endpoint = endpoint_now(b);
+	const struct zevpn_inst_endpoint endpoint = endpoint_now(b->kind, vni_of(b));
 
 	return pair->held && zevpn_endpoint_has_source(&endpoint, &pair->source);
+}
+
+enum zevpn_word zevpn_l2_word_now(vni_t vni)
+{
+	struct zevpn_place_facts f;
+
+	/* neither the tenant nor the SVI is in a word that has no instance */
+	facts_of_device(ZEVPN_INST_L2, vni, NULL, &f);
+	return zevpn_place_decide(&f).word;
 }
 
 static struct zevpn_place_facts facts_now(const struct zevpn_binding *b, struct svis *svis)
 {
 	struct zevpn_place_facts f;
-	struct interface *bridge = facts_of_device(b, &f);
+	struct interface *bridge = facts_of_device(b->kind, vni_of(b), tenant_of(b), &f);
 
 	if (!bridge)
 		return f;

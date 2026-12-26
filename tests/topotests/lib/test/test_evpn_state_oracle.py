@@ -117,6 +117,19 @@ def test_equal_states_pass():
     _check(Router("irb_r3"), _rebuild_to("irb_r3_restarted"))
 
 
+def test_a_declared_vni_without_an_instance_is_no_state():
+    "zebra shows it with its reason, no other source has it."
+
+    def declared(rows):
+        down = {"state": "Down", "downReason": "no-vxlan-device", "instance": False}
+        return rows + [{"vni": 777, "type": "L2", **down}]
+
+    router = Router("irb_r3")
+    router.edit(VNIS, declared)
+    before, after = evpn_state.read(Router("irb_r3")), evpn_state.read(router)
+    assert evpn_oracle.diff(before, after) == []
+
+
 def test_the_steps_run_before_the_first_read():
     "check() runs its steps in order, then reads."
     router = Router("irb_r3")

@@ -575,7 +575,7 @@ def r1_vtep_at_r2(tgen, vni, present=True):
 
     def check():
         out = show(tgen.gears["r2"], "show evpn vni %d json" % vni)
-        assert out.get("vni") == vni, "r2 has no VNI %d: %s" % (vni, out)
+        assert out.get("instance"), "r2 has no VNI %d: %s" % (vni, out)
         vteps = [v.get("ip") for v in out.get("remoteVteps", [])]
         if (LO["r1"] in vteps) == present:
             return None
@@ -670,7 +670,7 @@ def vni_away_at_r1(r1, vni):
         if "100" not in zebra or "100" not in bgp:
             return "r1 shows no VNI list: zebra %s, bgpd %s" % (zebra, bgp)
         live = bgp.get(str(vni), {}).get("inKernel")
-        if str(vni) in zebra or live == "True":
+        if zebra.get(str(vni), {}).get("instance") or live == "True":
             return "VNI %d at r1: zebra %s, bgpd live %s" % (
                 vni,
                 zebra.get(str(vni)),
@@ -687,7 +687,7 @@ def vni_without_svi_at_r1(r1, vni):
 
     def check():
         zebra = show(r1, "show evpn vni %d json" % vni)
-        if zebra.get("vni") != vni or "sviInterface" in zebra:
+        if not zebra.get("instance") or "sviInterface" in zebra:
             return "VNI %d at r1's zebra: %s" % (vni, zebra)
         return vni_at_r1(r1, vni, "default")()
 

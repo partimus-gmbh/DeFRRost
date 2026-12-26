@@ -45,6 +45,9 @@ struct zevpn_consumer {
 /* The one of the VRF with this number, NULL: the VRF is of no tenant without an L3VNI */
 extern struct zevpn_consumer *zevpn_consumer_in(vrf_id_t vrf_id);
 
+/* The one of the declared tenant with this Linux VRF, also while that is not there, NULL: none */
+extern const struct zevpn_consumer *zevpn_consumer_named(const char *linux_vrf);
+
 /* The next round decides about all of them. The caller has one behind it. */
 extern void zevpn_consumers_due(void);
 /* The part of the round, nobody else calls it */

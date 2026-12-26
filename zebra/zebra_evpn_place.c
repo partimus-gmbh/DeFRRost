@@ -29,6 +29,8 @@ static const char *const names[ZEVPN_PLACE_WORDS] = {
 	[ZEVPN_PLACE_SVI_DOWN] = "svi-down",
 	[ZEVPN_PLACE_VRF_MISMATCH] = "vrf-mismatch",
 	[ZEVPN_PLACE_BRIDGE_UNSETTLED] = "bridge-unsettled",
+	[ZEVPN_PLACE_STARTING] = "starting",
+	[ZEVPN_PLACE_NO_INSTANCE] = "no-instance",
 };
 
 const char *zevpn_word_name(enum zevpn_word word)
@@ -65,10 +67,55 @@ bool zevpn_place_claims(enum zevpn_word word)
 	case ZEVPN_PLACE_NO_BRIDGE:
 	case ZEVPN_PLACE_VLAN_BLOCKED:
 	case ZEVPN_PLACE_NO_VLAN:
+	case ZEVPN_PLACE_STARTING:
+	case ZEVPN_PLACE_NO_INSTANCE:
 	case ZEVPN_PLACE_WORDS:
 		break;
 	}
 	return false;
+}
+
+bool zevpn_word_has_instance(enum zevpn_word word)
+{
+	switch (word) {
+	case ZEVPN_PLACE_EVPN_DISABLED:
+	case ZEVPN_PLACE_TRANSPORT_DISABLED:
+	case ZEVPN_PLACE_NO_VRF:
+	case ZEVPN_PLACE_AMBIGUOUS:
+	case ZEVPN_PLACE_NO_VXLAN_DEVICE:
+	case ZEVPN_PLACE_STARTING:
+	case ZEVPN_PLACE_NO_INSTANCE:
+	case ZEVPN_PLACE_WORDS:
+		return false;
+	case ZEVPN_PLACE_UP:
+	case ZEVPN_PLACE_LINK_OTHER_NAMESPACE:
+	case ZEVPN_PLACE_ENDPOINT_ADDRESS:
+	case ZEVPN_PLACE_ENDPOINT_PORT:
+	case ZEVPN_PLACE_ENDPOINT_UNREAD:
+	case ZEVPN_PLACE_VXLAN_DEVICE_DOWN:
+	case ZEVPN_PLACE_NO_BRIDGE:
+	case ZEVPN_PLACE_VLAN_BLOCKED:
+	case ZEVPN_PLACE_NO_VLAN:
+	case ZEVPN_PLACE_VLAN_CLAIMED_TWICE:
+	case ZEVPN_PLACE_NO_SVI:
+	case ZEVPN_PLACE_SVI_DOWN:
+	case ZEVPN_PLACE_VRF_MISMATCH:
+	case ZEVPN_PLACE_BRIDGE_UNSETTLED:
+		break;
+	}
+	return true;
+}
+
+enum zevpn_word zevpn_absent_word(enum zevpn_inst_kind kind, enum zevpn_word facts, bool started,
+				  bool read_ahead)
+{
+	if (!started)
+		return ZEVPN_PLACE_STARTING;
+	if (kind != ZEVPN_INST_L2)
+		return ZEVPN_PLACE_NO_INSTANCE;
+	if (!zevpn_word_has_instance(facts))
+		return facts;
+	return read_ahead ? ZEVPN_PLACE_STARTING : ZEVPN_PLACE_NO_INSTANCE;
 }
 
 /* An interface that can be the SVI, and how it stands there */
@@ -163,8 +210,10 @@ static enum zevpn_word word_of(const struct zevpn_place_facts *f, const struct s
 
 	if (!f->evpn)
 		return ZEVPN_PLACE_EVPN_DISABLED;
+	if (!f->transport)
+		return ZEVPN_PLACE_TRANSPORT_DISABLED;
 	if (!l2 && !f->tenant)
-		return f->transport ? ZEVPN_PLACE_NO_VRF : ZEVPN_PLACE_TRANSPORT_DISABLED;
+		return ZEVPN_PLACE_NO_VRF;
 	if (f->carriers != 1)
 		return f->carriers ? ZEVPN_PLACE_AMBIGUOUS : ZEVPN_PLACE_NO_VXLAN_DEVICE;
 	if (f->vxlan.link_other_ns)

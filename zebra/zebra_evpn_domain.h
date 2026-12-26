@@ -13,6 +13,7 @@
 #define _ZEBRA_EVPN_DOMAIN_H
 
 #include "zebra/zebra_evpn_inst.h"
+#include "zebra/zebra_evpn_place.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -107,18 +108,35 @@ extern uint64_t zevpn_msg_applied(enum zapi_evpn_kind kind, const struct zapi_ev
 extern void zevpn_domain_terminate(void);
 
 /*
- * The key the last commit declares for vni among the instances of kind,
- * NULL if none. Of two of one kind with one VNI (a defect, validation
- * refuses it) the L2 answer is the first by its key, the L3 answer the first
- * in the tree.
+ * The entries of kind of the last commit, also before zebra has started: all of them in
+ * the order of their VNIs and keys (darr), for who shows each one. And one of them: with
+ * a key that one, without the one that owns the VNI (zevpn_entry_find()). A commit frees
+ * them.
  */
-extern const struct zevpn_inst_key *zevpn_domain_key_of(enum zevpn_inst_kind kind, vni_t vni);
+extern const struct zevpn_inst_entry *const *zevpn_entries_declared(enum zevpn_inst_kind kind);
+extern const struct zevpn_inst_entry *zevpn_entry_declared(enum zevpn_inst_kind kind, vni_t vni,
+							   const struct zevpn_inst_key *key);
+
+struct zebra_l3vni;
+struct zevpn_consumer;
+/*
+ * How a declared entry stands: the one answer, for every show and for the state leaves.
+ * What zebra made for this declaration, not for another one with its VNI, with the word
+ * that it holds. All three NULL: there is none, and the word says why. Nothing is written.
+ */
+struct zevpn_entry_look {
+	struct zebra_evpn *l2;
+	struct zebra_l3vni *l3;
+	const struct zevpn_consumer *consumer;
+	enum zevpn_word word;
+};
+extern struct zevpn_entry_look zevpn_entry_look(const struct zevpn_inst_entry *entry);
 
 struct vty;
 /*
  * show evpn domain [json]: the domain's state and each declared instance's
- * local state (live, or pending with the first reason that holds), computed
- * now. It reads the EVPN VRF only after the check of
+ * local state (live, or pending with the word of zevpn_entry_look()),
+ * computed now. It reads the EVPN VRF only after the check of
  * zebra_evpn_off_reason(), its first call, and writes nothing.
  */
 extern void zebra_evpn_domain_show(struct vty *vty, bool uj);
