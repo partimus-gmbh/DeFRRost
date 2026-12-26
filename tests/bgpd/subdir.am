@@ -3297,3 +3297,13 @@ nodist_tests_bgpd_test_bgp_nht_neighbor_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_nht_neighbor.py
+
+# the tunnel address and the router MAC of a route, over all that decides them
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_router_mac
+endif
+tests_bgpd_test_bgp_evpn_router_mac_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_router_mac_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_router_mac_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_router_mac_SOURCES = tests/bgpd/test_bgp_evpn_router_mac.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_router_mac.py

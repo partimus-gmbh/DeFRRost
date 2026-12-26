@@ -375,6 +375,7 @@ tests/bgpd/test_bgp_evpn_nlri_label.c
 tests/bgpd/test_bgp_evpn_own.c
 tests/bgpd/test_bgp_evpn_policy.c
 tests/bgpd/test_bgp_evpn_policy.h
+tests/bgpd/test_bgp_evpn_router_mac.c
 tests/bgpd/test_bgp_evpn_rt2_mac.c
 tests/bgpd/test_bgp_evpn_rt2_receive.c
 tests/bgpd/test_bgp_evpn_rt2_receive.h
