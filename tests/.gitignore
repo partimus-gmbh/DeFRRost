@@ -127,6 +127,8 @@ frr_northbound*
 /bgpd/test_bgp_revalidate
 /bgpd/test_bgp_rib_iter
 /bgpd/test_bgp_process_queue
+/bgpd/test_bgp_select_burst
+/bgpd/test_bgp_select_wait
 /bgpd/test_bgp_nht_neighbor
 /bgpd/test_bgp_nht_told
 /bgpd/test_bgp_nht_search
