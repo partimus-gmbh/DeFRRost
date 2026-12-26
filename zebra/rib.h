@@ -264,6 +264,7 @@ struct zebra_rnh_node {
 	bool has;     /* a route of zebra */
 	bool refused; /* the replacement of it was refused */
 	bool passed;  /* it took one since the last answer that zebra let go of before */
+	bool lost;    /* the one it had went, and it took none since */
 };
 
 /*
@@ -301,6 +302,7 @@ typedef struct rib_dest_t_ {
 	/* The results of the requests for a route, written by rib_node_result() */
 	struct zebra_rnh_node kernel;
 	uint32_t kernel_nhe_id; /* the group of the route that it took last */
+	uint64_t kernel_seq;	/* the request for that */
 	bool kernel_source;	/* that may lead to a gateway, said its owner */
 } rib_dest_t;
 

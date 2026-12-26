@@ -8,7 +8,7 @@
  * by, when the kernel takes a request late or refuses it.
  *
  * Two addresses are tracked. One has a host route, which is replaced by one with
- * another source or other next hops, and goes. Both are covered by a route on a
+ * another source or other next hops, goes, or is lost with its device. Both are covered by a route on a
  * group whose members are exchanged, one member going through the first address
  * itself, so that the group cannot answer for it by that member alone. Behind
  * that is a shorter route. The requests go to the kernel in their order, each is
@@ -69,6 +69,7 @@ enum fault {
 	PASSED_ONE_FORGOTTEN,
 	SOURCE_NOT_COMPARED,
 	KEPT_WAITS,
+	LOST_ONE_ANSWERS,
 	FAULTS,
 };
 
@@ -86,6 +87,8 @@ static const struct {
 				   ANSWER_IS_THE_KERNELS },
 	[SOURCE_NOT_COMPARED] = { "a route that changes its source alone is not told",
 				  ANSWER_IS_THE_KERNELS },
+	[LOST_ONE_ANSWERS] = { "a route that the kernel lost answers behind a refusal",
+			       ANSWER_IS_THE_KERNELS },
 	[KEPT_WAITS] = { "a question behind a refused replacement waits", EVERY_QUESTION_ANSWERED },
 };
 
@@ -129,7 +132,7 @@ struct request {
 struct world {
 	/* zebra's host route: what it is and how it stands */
 	uint8_t host, host_queued, host_installed;
-	uint8_t node_has, node_refused, node_passed;
+	uint8_t node_has, node_refused, node_passed, node_lost;
 	/* zebra's group: its members, those it had when the kernel has them still */
 	uint8_t group, kept;
 	uint8_t group_installed, group_queued, group_stale;
@@ -209,6 +212,7 @@ static void evaluate(struct world *w, unsigned int q, bool force)
 		.queued = w->host_queued,
 		.installed = w->host_installed,
 		.refused = w->node_refused && fault != REFUSED_IS_NO_ROUTE,
+		.lost = w->node_lost,
 	};
 	enum zebra_rnh_entry_word word = ZEBRA_RNH_ENTRY_NOTHING;
 	struct zebra_rnh_look look = {
@@ -289,10 +293,6 @@ static bool group_event(struct world *w, enum nhg_fib_event event, bool named)
 	w->group_installed = state.installed;
 	w->group_queued = state.queued;
 	w->group_stale = state.stale;
-	if (w->kept && nhg_fib_kept_end(event)) {
-		w->kept = 0;
-		w->pass = 1;
-	}
 	return true;
 }
 
@@ -333,16 +333,18 @@ static void host_result(struct world *w, const struct request *request, bool las
 {
 	struct zebra_rnh_node node = { .has = w->node_has,
 				       .refused = w->node_refused,
-				       .passed = w->node_passed };
+				       .passed = w->node_passed,
+				       .lost = w->node_lost };
 	bool taken = request->is == TAKEN;
 
 	if (request->what == HOST_NONE)
-		node = (struct zebra_rnh_node){};
+		node = (struct zebra_rnh_node){ .lost = true };
 	else
 		zebra_rnh_node_result(&node, last, taken);
 	w->node_has = node.has;
 	w->node_refused = node.refused;
 	w->node_passed = node.passed;
+	w->node_lost = node.lost;
 	if (last && w->host) {
 		w->host_queued = 0;
 		w->host_installed = taken;
@@ -366,6 +368,11 @@ static bool zebra_reads(struct world *w)
 	if (request.about == FOR_HOST) {
 		host_result(w, &request, last);
 		return true;
+	}
+	/* it goes by what this request had, whatever the group has now */
+	if (request.is == TAKEN) {
+		w->kept = request.what == w->group ? 0 : request.what;
+		w->pass = 1;
 	}
 	if (!last)
 		return request.is == REFUSED || group_event(w, NHG_FIB_TAKEN_BEFORE, false);
@@ -424,8 +431,29 @@ static bool inner_step(struct world *w, unsigned int step)
 	return false;
 }
 
+/*
+ * The device of the host route went, with the route. Taken and lost before zebra
+ * heard of it is a number's matter (zebra_nhg_lost_since()), not walked here.
+ */
+static bool host_lost(struct world *w)
+{
+	for (unsigned int i = 0; i < w->requests; i++)
+		if (w->request[i].about == FOR_HOST && w->request[i].is == TAKEN)
+			return false;
+	if (!w->kernel_host)
+		return false;
+	w->kernel_host = HOST_NONE;
+	if (fault == LOST_ONE_ANSWERS && !w->host_installed)
+		return true;
+	w->node_has = w->node_refused = w->node_passed = 0;
+	w->node_lost = 1;
+	w->host_installed = 0;
+	w->pass = 1;
+	return true;
+}
+
 #define INNERS 4
-#define OUTERS (4 + GROUPS + 2 * 2)
+#define OUTERS (4 + GROUPS + 2 * 2 + 1)
 
 static bool outer_step(struct world *w, unsigned int event)
 {
@@ -437,6 +465,8 @@ static bool outer_step(struct world *w, unsigned int event)
 	if (event < GROUPS)
 		return event && group_exchanged(w, event);
 	event -= GROUPS;
+	if (event == 4)
+		return host_lost(w);
 	question = &w->question[event % 2];
 	w->raced = 1;
 	/* a question is given up, or asked, also one that is there */

@@ -121,9 +121,6 @@ extern enum nhg_fib_action nhg_fib_step(struct nhg_fib_state *state, enum nhg_fi
  */
 extern bool nhg_fib_keeps(const struct nhg_fib_state *state, bool keeps);
 
-/* Whether the kept members are not what the kernel has any more, after an event */
-extern bool nhg_fib_kept_end(enum nhg_fib_event event);
-
 /* The last request named exactly these members. */
 extern bool nhg_fib_named(const struct nhg_fib *fib, const struct nhg_fib_member *members,
 			  uint16_t count);

@@ -2061,8 +2061,9 @@ static void rib_node_lost(struct route_node *rn)
 	rib_dest_t *dest = rib_dest_from_rnode(rn);
 
 	if (dest) {
-		dest->kernel = (struct zebra_rnh_node){};
+		dest->kernel = (struct zebra_rnh_node){ .lost = true };
 		dest->kernel_nhe_id = 0;
+		dest->kernel_seq = 0;
 		dest->kernel_source = false;
 	}
 }
@@ -2086,6 +2087,7 @@ static void rib_node_result(struct route_node *rn, const struct route_entry *re,
 	zebra_rnh_node_result(&dest->kernel, re && re == dest->selected_fib, taken);
 	if (taken) {
 		dest->kernel_nhe_id = dplane_ctx_get_nhe_id(ctx);
+		dest->kernel_seq = dplane_ctx_get_seq(ctx);
 		dest->kernel_source = CHECK_FLAG(dplane_ctx_get_flags(ctx),
 						 ZEBRA_FLAG_GATEWAY_SOURCE);
 	} else if (dest->kernel.refused)
@@ -5742,13 +5744,29 @@ static void rib_answer_done(struct route_node *rn, const struct route_entry *dro
 }
 
 /* Schedule route nodes to be processed if they match the types */
+/*
+ * The route that the kernel took last went with its device. No entry says so while
+ * another one, or the same again, is with the dataplane or was refused.
+ */
+static bool rib_node_went_with_device(struct nhg_walk *walk, struct route_node *rn)
+{
+	const rib_dest_t *dest = rib_dest_from_rnode(rn);
+	struct nhg_hash_entry *nhe;
+
+	if (!dest || !dest->kernel.has)
+		return false;
+	nhe = zebra_nhg_lookup_id(dest->kernel_nhe_id);
+	return nhe && !zebra_nhg_kernel_keeps_route(walk, nhe, dest->kernel_seq);
+}
+
 static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 				  rib_update_types_t types, enum rib_update_event event)
 {
 	struct route_entry *re, *next;
-	bool re_changed = false, went = false;
+	bool re_changed = false, went = false, stays = false;
 
 	RNODE_FOREACH_RE_SAFE (rn, re, next) {
+		stays = stays || CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
 		if (event == RIB_UPDATE_INTERFACE_DOWN && rib_route_went_with_device(walk, re)) {
 			rib_node_lost(rn);
 			UNSET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
@@ -5771,10 +5789,21 @@ static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 		}
 	}
 
-	/* another entry can take its place, or it has another device itself */
-	if (went)
+	if (event == RIB_UPDATE_INTERFACE_DOWN && !went && !stays &&
+	    rib_node_went_with_device(walk, rn)) {
+		rib_node_lost(rn);
+		went = true;
+	}
+
+	/*
+	 * Another entry can take its place, or it has another device itself. Where
+	 * nothing is sent to the kernel no answer has who tracks it looked at.
+	 */
+	if (went) {
+		zebra_rib_queue_nht_look();
 		RNODE_FOREACH_RE (rn, re)
 			re_changed = re_changed || rib_route_is_missing(walk, rn, re);
+	}
 
 	if (re_changed)
 		rib_queue_add(rn);

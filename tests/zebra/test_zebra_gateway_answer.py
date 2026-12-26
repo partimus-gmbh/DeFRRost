@@ -20,5 +20,6 @@ for check in [
     "fault found: a route between that the kernel took is forgotten",
     "fault found: a route that changes its source alone is not told",
     "fault found: a question behind a refused replacement waits",
+    "fault found: a route that the kernel lost answers behind a refusal",
 ]:
     TestZebraGatewayAnswer.okfail(check)

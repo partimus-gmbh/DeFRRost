@@ -70,6 +70,7 @@ struct zebra_rnh_entry {
 	bool queued;	/* the dataplane has a request for it and did not answer yet */
 	bool installed; /* it is in the kernel */
 	bool refused;	/* the kernel refused it, and has the route that it was to replace */
+	bool lost;	/* the kernel lost the route that it had there, and took none since */
 };
 
 enum zebra_rnh_entry_word {
