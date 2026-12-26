@@ -648,7 +648,8 @@ static struct zneigh_wish wish_now(struct zfdb_table *table, const struct zfdb_k
 {
 	static const struct ethaddr none;
 	struct zneigh_facts facts = neigh_calls(table)->facts(table->arg, key,
-							      obj ? &obj->noted : &none);
+							      obj ? &obj->noted : &none,
+							      obj ? &obj->shown : &none);
 
 	facts.given_up = obj && obj->given_up;
 	facts.known = known_here(obj, &facts);

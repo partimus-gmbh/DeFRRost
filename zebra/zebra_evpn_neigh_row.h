@@ -141,6 +141,12 @@ struct zneigh_facts {
 	struct ethaddr refused_mac;
 	/* a message: the MAC that its row names is at a port here */
 	bool said_here;
+	/* no entry: the MAC that the row had last, zero if it is not known */
+	struct ethaddr left_mac;
+	/* a port here has the MAC of a remote entry, or without an entry left_mac */
+	bool here;
+	/* remote: the MAC is the peer's static one, also while a port here has it */
+	bool peers_mac;
 	/* the kernel knows the mark of a row that zebra vouches for */
 	bool kernel_vouches;
 	/* remote: the peer binds the address to this MAC, a host here with another one is refused */
@@ -374,10 +380,11 @@ struct zneigh_calls {
 	/*
 	 * What the tables have about the address now. noted is a MAC with
 	 * which a host was refused here, or zero: whether it still is refused
-	 * is asked too.
+	 * is asked too. left is the MAC the row had last, or zero: without an
+	 * entry it is asked whether a port here has it.
 	 */
 	struct zneigh_facts (*facts)(void *arg, const struct zfdb_key *key,
-				     const struct ethaddr *noted);
+				     const struct ethaddr *noted, const struct ethaddr *left);
 	/* the time in which rows of an earlier zebra wait for a route is over */
 	bool (*start_over)(void *arg);
 	/* queue an operation: its number, 0 if it could not be queued */
