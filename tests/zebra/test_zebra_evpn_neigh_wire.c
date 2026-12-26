@@ -2236,6 +2236,81 @@ static void port_goes_and_comes(void)
 	host_is("it answers at the port", 4, "local a by the peer");
 }
 
+/* A route that lost against what is only believed is said again when that has ended */
+static void route_behind_a_belief(void)
+{
+	const struct ipaddr addr = host(4);
+
+	segment_peer_has(4, &mac_a);
+	sequence += 5;
+	segment_peer(&addr, &mac_a, 0, sequence);
+	segment_peer_ends(&addr, &mac_a);
+	mac_route_with(evpn, &mac_b, 0);
+	route_with(evpn, 4, &mac_b, 0, 0, 0);
+	pause_over();
+	route_with(evpn, 4, &mac_b, 0, 0, 0);
+	settle();
+	host_is("a host elsewhere, bgpd says it behind the peer's end", 4, "remote b");
+}
+
+/* A route that lost against a duplicate that is held has the address when that one goes */
+static void route_behind_a_held_one(void)
+{
+	const struct ipaddr addr = host(4);
+	struct zebra_neigh *n;
+
+	mac_learned(plain_port(), &mac_a);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	n = zebra_evpn_neigh_lookup(evpn, &addr);
+	n->loc_seq = 9;
+	zebra_vrf_get_evpn()->dad_freeze = true;
+	n->dad_duplicate = true;
+	zebra_evpn_neigh_dad_policy(evpn, n, false);
+	mac_route_with(evpn, &mac_b, 0);
+	route_with(evpn, 4, &mac_b, 0, 0, 1);
+	settle();
+	host_is("a host that is held, another one elsewhere with a lower number", 4, "local a");
+	zneigh_svi_deleted(svi10);
+	host_is("the SVI ends, and the one here with it", 4, "remote b");
+}
+
+/* A peer says an address by proxy and at once as active, while its MAC goes to another port */
+static void words_around_a_move(unsigned int move)
+{
+	static const char *const when[] = { "in front of", "between", "behind" };
+	const struct ipaddr addr = host(4);
+	char name[96];
+
+	segment_peer_has(4, &mac_a);
+	for (unsigned int i = 0; i < 3; i++) {
+		if (i == move)
+			mac_learned(plain_port(), &mac_a);
+		if (i < 2)
+			segment_peer(&addr, &mac_a, i ? 0 : ZEBRA_MACIP_TYPE_PROXY_ADVERT,
+				     ++sequence);
+	}
+	settle();
+	snprintfrr(name, sizeof(name), "the MAC leaves the segment %s two words of the peer",
+		   when[move]);
+	told_is(name, 4, false);
+}
+
+static void move_in_front(void)
+{
+	words_around_a_move(0);
+}
+
+static void move_between(void)
+{
+	words_around_a_move(1);
+}
+
+static void move_behind(void)
+{
+	words_around_a_move(2);
+}
+
 /*
  * The kernel drops the rows of a device that goes down or gets another MAC,
  * the permanent ones too. Of those the one that zebra has for the next hops of
@@ -3905,6 +3980,11 @@ int main(int argc, char **argv)
 		alone(word_behind_the_move);
 		alone(believed_for_another_mac);
 		alone(port_goes_and_comes);
+		alone(route_behind_a_belief);
+		alone(route_behind_a_held_one);
+		alone(move_in_front);
+		alone(move_between);
+		alone(move_behind);
 		alone(permanent_row_goes);
 		alone(more_than_are_out);
 		orders("HCTO", 0);

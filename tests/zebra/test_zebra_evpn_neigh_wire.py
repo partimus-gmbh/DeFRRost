@@ -403,6 +403,14 @@ for family in ("IPv4", "IPv6"):
         "it answers by the network",
         "the port is back, nobody was heard",
         "it answers at the port",
+        "a host elsewhere, bgpd says it behind the peer's end",
+        "a host that is held, another one elsewhere with a lower number",
+        "the SVI ends, and the one here with it",
+        *(
+            "the MAC leaves the segment %s two words of the peer, bgpd does not have it"
+            % when
+            for when in ("in front of", "between", "behind")
+        ),
         "a host with a permanent row",
         "its row goes",
         "the row of RFC 5549 is not written for that",
