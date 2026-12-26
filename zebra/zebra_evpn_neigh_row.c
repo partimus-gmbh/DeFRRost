@@ -288,10 +288,18 @@ static bool mac_is_new(const struct ethaddr *mac, const struct zneigh_obj *obj)
 	return obj && !is_zero_mac(&obj->shown) && !mac_same(mac, &obj->shown);
 }
 
-/* A host has put this MAC into a synchronized row */
-static bool host_said(const struct ethaddr *mac, const struct zneigh_obj *obj)
+/*
+ * A host has put this MAC into a synchronized row. zebra can have written the MAC too,
+ * but of that the kernel tells when it asks (PROBE), not with STALE as the first word.
+ */
+static bool host_said(const struct zneigh_facts *facts, const struct zneigh_row *row,
+		      const struct zneigh_obj *obj)
 {
-	return mac_is_new(mac, obj) && !zebra_wrote(mac, obj);
+	if (!mac_is_new(&row->mac, obj))
+		return false;
+	return !zebra_wrote(&row->mac, obj) ||
+	       (CHECK_FLAG(row->state, NUD_STALE) && facts->before.there &&
+		!mac_same(&row->mac, &facts->before.mac));
 }
 
 /*
@@ -444,7 +452,7 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 		if (to_be_asked(facts, row, obj) || host_has_come(facts, row, obj))
 			return ZNEIGH_NEWS_NOT_ACTIVE;
 		if (facts->kind == ZNEIGH_KIND_LOCAL &&
-		    (mac_same(&row->mac, &facts->mac) || host_said(&row->mac, obj)))
+		    (mac_same(&row->mac, &facts->mac) || host_said(facts, row, obj)))
 			return ZNEIGH_NEWS_NOT_ACTIVE;
 		break;
 	}
@@ -762,6 +770,8 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 	if (todo.answered && base.stands && !obj->told) {
 		obj->shown = obj->sent.mac;
 		obj->shown_whose = whose_wished(&obj->sent);
+		/* the hosts of the rows before it can come back */
+		memset(obj->wrote, 0, sizeof(obj->wrote));
 	}
 	/* the host's row was replaced or taken away, or the host is here again */
 	if (obj->given_up && (obj->state == ZFDB_SETTLED || obj->state == ZFDB_NONE)) {

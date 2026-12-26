@@ -341,7 +341,10 @@ struct zneigh_obj {
 	struct zneigh_wish sent;
 	/* the service of the L2 instance that a row was last wished in, 0: none */
 	uint32_t service;
-	/* the MACs that were sent last, the last one first */
+	/*
+	 * the MACs that were sent last, the last one first, while the kernel can still tell
+	 * of a row with them: none once an operation has ended and nothing was told since
+	 */
 	struct ethaddr wrote[ZNEIGH_WROTE];
 	/* the MAC the row had last, by a message or an answer. Zero: nothing is known of it */
 	struct ethaddr shown;
