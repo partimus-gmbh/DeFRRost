@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestZclientInventory(frrtest.TestMultiOut):
+    program = "./test_zclient_inventory"
+
+
+# The lines are matched in the order the program prints them.
+for line in (
+    "what the next zebra does not name ends at its marks",
+    "every world behind every other",
+    "the same with every name configured",
+    "an inventory that breaks off anywhere between two worlds",
+):
+    TestZclientInventory.okfail(line)
