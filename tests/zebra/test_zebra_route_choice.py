@@ -21,6 +21,8 @@ OBJECTS_ONLY = (
     "a refused group for who tracks its route",
     "a group's old members for who asks while they are there",
     "a refused replacement, and the route that was kept goes",
+    "a member replaced by somebody before the group's answer",
+    "a daemon's group from before zebra started",
 )
 for mode in (
     "IPv4, objects",

@@ -114,6 +114,7 @@ static devices_t denied;
 
 /* the group a daemon has */
 #define GROUP_ID (ZEBRA_NHG_PROTO_LOWER + 1)
+static uint32_t group_id = GROUP_ID;
 /* the objects at one time */
 #define OBJECTS (1 << 14)
 #define QUEUE	(1 << 16)
@@ -344,7 +345,7 @@ static bool takes_object(const struct zebra_dplane_ctx *ctx)
 
 	if (!kernel.objects || dplane_ctx_is_skip_kernel(ctx))
 		return true;
-	if (kernel.refuses_group && dplane_ctx_get_nhe_id(ctx) == GROUP_ID)
+	if (kernel.refuses_group && dplane_ctx_get_nhe_id(ctx) == group_id)
 		return false;
 	if (!count)
 		by = up_of(DEVICE_BIT(dplane_ctx_get_nhe_ng(ctx)->nexthop->ifindex - IFINDEX(0)));
@@ -628,7 +629,7 @@ static void daemon_has_group(devices_t by)
 	struct nexthop_group nhg = {};
 
 	gateways_on(&nhg, by);
-	assert(zebra_nhg_proto_add(GROUP_ID, ZEBRA_ROUTE_BGP, 0, 0, 0, &nhg, afi));
+	assert(zebra_nhg_proto_add(group_id, ZEBRA_ROUTE_BGP, 0, 0, 0, &nhg, afi));
 	nexthops_free(nhg.nexthop);
 }
 
@@ -1709,6 +1710,110 @@ static bool tracked_until_the_kept_route_goes(void)
 }
 
 /* the daemon's route with a word on whether it may lead to a gateway */
+/* the kernel's object of the daemon's group by A, 0: the group has none */
+static uint32_t member_by_a(void)
+{
+	const struct object *group = object_find(GROUP_ID);
+
+	return group && CHECK_FLAG(group->by, DEVICE_BIT(A)) ? group->member[A] : 0;
+}
+
+/* Somebody gives it its own next hop: the groups that it is in have it as before */
+static void member_replaced(void)
+{
+	zebra_nhg_kernel_find(member_by_a(), gateway_on(A), NULL, 0, VRF_DEFAULT, afi,
+			      ZEBRA_ROUTE_KERNEL, false, NULL);
+}
+
+/* The kernel says it of the member first, then of the group that is without it */
+static void member_deleted(void)
+{
+	uint32_t id = member_by_a();
+	const struct object *group;
+	struct nh_grp left[DEVICES] = {};
+	uint8_t count = 0;
+
+	object_deleted(id);
+	zebra_nhg_kernel_del(id, VRF_DEFAULT);
+	group = object_find(GROUP_ID);
+	if (!group) {
+		zebra_nhg_kernel_del(GROUP_ID, VRF_DEFAULT);
+		return;
+	}
+	for (enum device device = 0; device < DEVICES; device++)
+		if (CHECK_FLAG(group->by, DEVICE_BIT(device)))
+			left[count++].id = group->member[device];
+	zebra_nhg_kernel_find(GROUP_ID, NULL, left, count, VRF_DEFAULT, afi, ZEBRA_ROUTE_BGP,
+			      false, NULL);
+}
+
+/*
+ * The kernel took a group, then somebody replaces its member, and zebra hears of that
+ * first: it asks for the member again. The group did not lose it.
+ */
+static bool member_replaced_before_the_answer(void)
+{
+	bool good;
+
+	daemon_has_group(DEVICE_BIT(B));
+	daemon_sends(0, GROUP_ID);
+	assert(rest() && goes_by(DEVICE_BIT(B)));
+	tracking_starts();
+	daemon_has_group(DEVICE_BIT(A));
+	settle();
+	for (size_t i = kernel.first; i < kernel.end; i++)
+		kernel_takes_one(&kernel.request[i]);
+	assert(kernel_goes_by() == DEVICE_BIT(A));
+	member_replaced();
+	settle();
+	while (kernel.first != kernel.end && kernel.request[kernel.first].taken) {
+		zebra_hears();
+		settle();
+	}
+	good = answered_by(DEVICE_BIT(A), "with the answer") && goes_by(DEVICE_BIT(A)) &&
+	       answers == 1;
+	good = rest() && good && answered_by(DEVICE_BIT(A), "at rest") && answers == 1;
+	zebra_remove_rnh_client(tracked(), &tracker);
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/*
+ * The kernel has the daemon's group from before zebra started, and refuses the first
+ * one that the daemon has for it then: its member stays as long as it does.
+ */
+static bool group_from_before_zebra(void)
+{
+	struct nh_grp group = { .id = 5000 };
+	bool good;
+
+	/* one that no case had before */
+	group_id = GROUP_ID + 1 + V6;
+	object_set(group.id, DEVICE_BIT(A), NULL, 0);
+	object_set(group_id, DEVICE_BIT(A), &group, 1);
+	zebra_nhg_kernel_find(group.id, gateway_on(A), NULL, 0, VRF_DEFAULT, afi, ZEBRA_ROUTE_NHG,
+			      true, NULL);
+	zebra_nhg_kernel_find(group_id, NULL, &group, 1, VRF_DEFAULT, afi, ZEBRA_ROUTE_BGP, true,
+			      NULL);
+	daemon_sends(0, group_id);
+	assert(rest() && goes_by(DEVICE_BIT(A)));
+	tracking_starts();
+	daemon_has_group(DEVICE_BIT(B));
+	kernel.refuses_group = true;
+	good = rest() && kernel_goes_by() == DEVICE_BIT(A) && zebra_nhg_lookup_id(group.id) &&
+	       answered_by(DEVICE_BIT(A), "refused");
+	kernel.refuses_group = false;
+	if (!good)
+		printf("  the kernel goes by 0x%x, the member of before is %s\n", kernel_goes_by(),
+		       zebra_nhg_lookup_id(group.id) ? "there" : "gone");
+	daemon_has_group(BOTH);
+	good = rest() && good && goes_by(BOTH) && answered_by(BOTH, "taken");
+	zebra_remove_rnh_client(tracked(), &tracker);
+	route_goes(ZEBRA_ROUTE_BGP);
+	group_id = GROUP_ID;
+	return good;
+}
+
 static void daemon_marks(devices_t by, uint32_t session, uint32_t flags)
 {
 	struct nexthop_group nhg = {};
@@ -2213,7 +2318,8 @@ static void says(const char *mode, const char *what, bool good);
  * what the kernel lost since. While a request for the route itself is on its
  * way the client may keep what was true when that was sent. It can be told that
  * there is no route where zebra has none that it could name. It is never told
- * what the kernel did not take.
+ * what the kernel did not take. A member of zebra's that somebody deletes can be
+ * told until the kernel answered what zebra asks for then.
  */
 enum order_event {
 	GETS_A,
@@ -2225,6 +2331,8 @@ enum order_event {
 	FLAPS_A, /* down or up */
 	FLAPS_B,
 	IS_DELETED,
+	A_IS_REPLACED, /* the member by A, by somebody and with the same */
+	A_IS_DELETED,
 	IS_SENT,       /* the route, with the same word */
 	IS_SENT_OTHER, /* with the other one */
 	ECHO_LAST,     /* of the route that the kernel took last */
@@ -2235,8 +2343,8 @@ enum order_event {
 };
 
 static const char *const order_names[ORDER_EVENTS] = {
-	"A",	   "B",	   "AB",	"takes", "refuses",    "hears", "flapA", "flapB",
-	"deleted", "sent", "sentOther", "echo",	 "echoBefore", "asks",	"goes",
+	"A",	 "B",	 "AB",	 "takes",     "refuses", "hears",      "flapA", "flapB", "deleted",
+	"replA", "delA", "sent", "sentOther", "echo",	 "echoBefore", "asks",	"goes",
 };
 
 enum order_promise {
@@ -2276,6 +2384,8 @@ static struct {
 	devices_t by;		  /* what the daemon has for the route */
 	bool echo_owed;		  /* offload: the hardware is to say that it has the route */
 	bool deleted;		  /* the group, by somebody */
+	/* the facts before somebody deleted a member, until all zebra asked for is answered */
+	unsigned int member_was_there;
 } order;
 
 static bool about_object(const struct zebra_dplane_ctx *ctx)
@@ -2316,10 +2426,27 @@ static void fact_loses(struct fact *fact, devices_t by)
 		fact->source = false;
 }
 
+/* The client is not to keep them, whatever is on its way */
+static void may_be_loses(devices_t by)
+{
+	unsigned int facts = 0;
+	struct fact fact;
+
+	for (unsigned int bit = 0; bit < 2 * (BOTH + 1); bit++) {
+		if (!CHECK_FLAG(order.may_be, 1u << bit))
+			continue;
+		fact = (struct fact){ .by = bit >> 1, .source = bit & 1 };
+		fact_loses(&fact, by);
+		SET_FLAG(facts, FACT_BIT(fact));
+	}
+	order.may_be = facts;
+}
+
 /* the kernel lost these devices, and said so: also of what it did and zebra did not hear */
 static void order_loses(devices_t by)
 {
 	fact_loses(&order.known, by);
+	may_be_loses(by);
 	for (size_t i = kernel.first; i < kernel.end; i++)
 		if (kernel.request[i].taken)
 			fact_loses(&kernel.request[i].then, by);
@@ -2444,6 +2571,9 @@ static bool order_can(enum order_event event)
 		return order.sent;
 	case IS_DELETED:
 		return kernel.objects;
+	case A_IS_REPLACED:
+	case A_IS_DELETED:
+		return kernel.objects && member_by_a();
 	case GETS_A:
 	case GETS_B:
 	case GETS_BOTH:
@@ -2487,6 +2617,15 @@ static void order_does(enum order_event event)
 		order.deleted = true;
 		order_loses(BOTH);
 		zebra_nhg_kernel_del(GROUP_ID, VRF_DEFAULT);
+		break;
+	case A_IS_REPLACED:
+		member_replaced();
+		break;
+	case A_IS_DELETED:
+		order.member_was_there |= order.may_be;
+		order_loses(DEVICE_BIT(A));
+		member_deleted();
+		order.deleted = order.deleted || !object_find(GROUP_ID);
 		break;
 	case IS_SENT_OTHER:
 		order.source = !order.source;
@@ -2558,6 +2697,8 @@ static void order_looks(bool at_rest)
 	for (size_t i = kernel.first; i < kernel.end; i++)
 		waits = waits || about_route(kernel.request[i].ctx);
 	order.may_be = (waits ? order.may_be : 0) | FACT_BIT(order.known);
+	if (kernel.first == kernel.end)
+		order.member_was_there = 0;
 	if (!waits && answers_ever == order.asked_at)
 		order_breaks(ANSWERED_WHEN_ASKED, "");
 
@@ -2569,7 +2710,7 @@ static void order_looks(bool at_rest)
 	}
 	if (at_rest && told.by != order.known.by)
 		order_breaks(TOLD_WHAT_IS_THERE_AT_REST, "others");
-	may_be = order.may_be | order_going();
+	may_be = order.may_be | order_going() | order.member_was_there;
 	if (!(may_be & (FACT_BIT(told) | 1u << (told.by << 1 | !told.source))))
 		order_breaks(TOLD_WHAT_IS_THERE, "others");
 	else if (!(may_be & FACT_BIT(told)) || last_answer.source == ZAPI_NHT_SOURCE_UNKNOWN)
@@ -2602,6 +2743,7 @@ static void order_starts(void)
 	order.source = true;
 	order.sent = order.tracked = false;
 	order.refused = order.echo_owed = order.deleted = false;
+	order.member_was_there = 0;
 	order.last = order.before = order.known = (struct fact){};
 	order_gets(DEVICE_BIT(A));
 	order_does(IS_SENT);
@@ -2790,6 +2932,9 @@ static void every_case(const char *mode)
 	     tracked_from_an_exchange_on());
 	says(mode, "a refused replacement, and the route that was kept goes",
 	     tracked_until_the_kept_route_goes());
+	says(mode, "a member replaced by somebody before the group's answer",
+	     member_replaced_before_the_answer());
+	says(mode, "a daemon's group from before zebra started", group_from_before_zebra());
 }
 
 static void start_devices(void)

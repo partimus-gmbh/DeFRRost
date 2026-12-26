@@ -5,7 +5,7 @@
 #
 
 """
-Routes sent again after the kernel lost their nexthop group.
+Routes whose nexthop group the kernel lost, or a member of it.
 
     [r1] r1-eth0        [r2] r2-eth0
 
@@ -17,18 +17,14 @@ Each router has, in each family, a static route through two gateways, so
 through a nexthop group, and a route of sharpd through one gateway,
 through a group of one. The kernel loses the groups when they are
 deleted ("ip nexthop del") and when the device of their nexthops goes down
-and at once up again, and zebra installs them again under their ids. Then
-the owner of each route sends it again with the same next hops: staticd
-with a new tag, sharpd by installing it again. zebra takes it through the
-same group, and the route must then be in the kernel through it.
+and at once up again. zebra installs them again under their ids, and then
+the routes that the kernel dropped with them. After that the owner of each
+route sends it again with the same next hops: staticd with a new tag, sharpd
+by installing it again. zebra takes it through the same group.
 
-Not promised: zebra does not by itself put back a route the kernel dropped
-with its group. Until the route's owner sends it again, the route is not
-in the kernel, and zebra can show it as installed or as not installed:
-where the kernel tells zebra of the deletion, zebra tries to install the
-route again at once, which fails while the group is neither installed nor
-queued again. So before the routes are sent again the test requires only
-the groups back in the kernel and nothing queued.
+A member of a group is a nexthop of its own in the kernel. One that somebody
+replaces stays in its group, one that somebody deletes leaves it, and the
+route goes on through the others. zebra puts its own back.
 """
 
 import json
@@ -171,9 +167,7 @@ def _groups(router):
 
 
 def _group_state(router, family, prefix):
-    """Whether zebra has the route queued and whether the kernel has its
-    group. Whether zebra holds it as installed is not part of it: until the
-    owner sends the route again that is not promised either way."""
+    "Whether zebra has the route queued and whether the kernel has its group."
     zebra = _zebra_route(router, family, prefix)
     if not zebra:
         return None
@@ -303,25 +297,92 @@ def test_routes_installed():
             )
 
 
+def _behind_zebras_back(router, commands):
+    "The output of the commands, which zebra hears of only when all have run."
+    pid = router.cmd_raises("cat /var/run/frr/zebra.pid").strip()
+    router.cmd_raises("kill -STOP %s" % pid)
+    try:
+        return [router.cmd_raises(command) for command in commands]
+    finally:
+        router.cmd_raises("kill -CONT %s" % pid)
+
+
+def _members(router, group):
+    "The ids of the members that the kernel's group has."
+    output = json.loads(router.cmd_raises("ip -j nexthop get id %d" % group))
+    return [member["id"] for member in output[0]["group"]]
+
+
+def _expect_members(router, group, members, what):
+    "The kernel's group has as many members as before, and zebra's own."
+    _, result = topotest.run_and_expect(
+        lambda: _members(router, group), members, count=30, wait=1
+    )
+    assert result == members, "%s: %s: group %d has the members %s, not %s" % (
+        router.name,
+        what,
+        group,
+        result,
+        members,
+    )
+
+
+@pytest.mark.parametrize("change", ("replaced", "deleted"))
+def test_member_changed_in_the_kernel(change):
+    """Somebody replaces a member of a group, or deletes it, before zebra
+    hears of anything. The kernel's group has the replaced one still and the
+    deleted one no more, and its route stays. zebra puts both right."""
+    routers = _routers()
+    for router in routers:
+        for (family, prefix), (owner, command, gateways) in ROUTES.items():
+            if owner != "static":
+                continue
+            group = _groups(router)[family, prefix]
+            members = _members(router, group)
+            assert len(members) == 2, "%s: group %d: %s" % (router.name, group, members)
+            changes = {
+                "replaced": "ip nexthop replace id %d via %s dev %s-eth0"
+                % (members[0], gateways[0], router.name),
+                "deleted": "ip nexthop del id %d" % members[0],
+            }
+            output = _behind_zebras_back(
+                router,
+                [
+                    changes[change],
+                    "ip -j nexthop get id %d" % group,
+                    "ip %s -j route show %s"
+                    % ("-6" if command == "ipv6" else "-4", prefix),
+                ],
+            )
+            left = [member["id"] for member in json.loads(output[1])[0]["group"]]
+            expected = members if change == "replaced" else members[1:]
+            assert left == expected, "%s %s: the kernel's group has %s, not %s" % (
+                router.name,
+                prefix,
+                left,
+                expected,
+            )
+            nhid = json.loads(output[2])[0].get("nhid")
+            assert nhid == group, "%s %s: the kernel's route is through %s" % (
+                router.name,
+                prefix,
+                nhid,
+            )
+            _expect_members(router, group, members, "a member %s" % change)
+    _expect_routes(routers, "a member %s" % change)
+
+
 def test_sent_again_after_group_deleted():
-    """The kernel's groups are deleted and zebra installs them again. The
-    IPv4 routes are then not in the kernel. Once their owners send them again,
-    every route is in the kernel through the same group."""
+    """The kernel's groups are deleted. zebra installs them again and the
+    routes through them, and they stay when their owners send them again."""
     routers = _routers()
     groups = {router.name: _groups(router) for router in routers}
     for router in routers:
         for group in sorted(set(groups[router.name].values())):
             router.cmd_raises("ip nexthop del id %d" % group)
     _expect_groups_back(routers, "after the deletion")
-    for router in routers:
-        for family, prefix in ROUTES:
-            nhid = _kernel_nhid(router, family, prefix)
-            logger.info("%s %s: kernel route through %s", router.name, prefix, nhid)
-            if family == "ipv4":
-                assert nhid is None, (
-                    "%s %s: the kernel kept the route through the deleted group "
-                    "%s, nothing to send again" % (router.name, prefix, nhid)
-                )
+    _expect_routes(routers, "after the deletion")
+    _groups_unchanged(routers, groups, "after the deletion")
     _send_again(routers, 2)
     _groups_unchanged(routers, groups, "sent again")
     _expect_routes(routers, "sent again after the deletion of the groups")
@@ -329,9 +390,8 @@ def test_sent_again_after_group_deleted():
 
 def test_sent_again_after_device_flap():
     """The device of every route's next hops goes down and at once up again.
-    zebra installs the groups again; a route may then be installed or not.
-    Once the owners sent the routes again, every route is installed and in
-    the kernel through zebra's group."""
+    zebra installs the groups again and the routes through them, and they stay
+    when their owners send them again."""
     routers = _routers()
     for router in routers:
         router.cmd_raises(
@@ -339,15 +399,7 @@ def test_sent_again_after_device_flap():
             % (router.name, router.name)
         )
     _expect_groups_back(routers, "after the flap")
-    for router in routers:
-        for family, prefix in ROUTES:
-            logger.info(
-                "%s %s: after the flap: zebra %s, kernel route through %s",
-                router.name,
-                prefix,
-                _zebra_route(router, family, prefix),
-                _kernel_nhid(router, family, prefix),
-            )
+    _expect_routes(routers, "after the flap")
     _send_again(routers, 3)
     _expect_routes(routers, "sent again after the device flap")
 
