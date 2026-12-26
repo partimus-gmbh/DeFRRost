@@ -21,6 +21,8 @@ messages of a device are recorded from before the event to after it.
   killed meanwhile: they are up in the end, with and without a new delay.
 - sharpd asks for the dummy device and stops: zebra does not call it down, but
   says that the last hold is not done, until somebody lets the device go.
+- sharpd holds the macvlan, which gets another name while it is up: it is held
+  as before, also when somebody else releases it, until sharpd lets it go.
 - What zebra says of who wants a device down, and of a release that another
   program's reason keeps from the flag.
 """
@@ -335,6 +337,29 @@ def test_show_says_who_wants_what(r1):
     ask(r1, MACVLAN, False)
     expect(check_down, r1, MACVLAN, False)
     expect(lambda: wanted(r1, MACVLAN))
+
+
+def test_held_device_gets_another_name(r1):
+    """sharpd holds the macvlan and it is renamed as it is, up: it is still held
+    for sharpd, somebody else's release does not last, and sharpd's own does."""
+    name = "mvnew"
+    ask(r1, MACVLAN)
+    expect(check_wanted, r1, MACVLAN, "sharpd", True, True)
+    links = LinkWatch(r1, MACVLAN)
+    r1.cmd_raises("ip link set %s name %s" % (MACVLAN, name))
+    try:
+        expect(check_wanted, r1, name, "sharpd", True, True)
+        expect(check_down, r1, name, True, "sharp")
+        records = links.stop()
+        assert not let_go(records) and not with_carrier(records), brief(records, 0)
+        release(r1, name, DEFAULT_BIT)
+        expect(check_down, r1, name, True, "sharp")
+        ask(r1, name, False)
+        expect(check_down, r1, name, False)
+        expect(lambda: wanted(r1, name))
+    finally:
+        links.stop()
+        r1.cmd("ip link set %s name %s" % (name, MACVLAN))
 
 
 def test_release_beside_another_reason(r1):
