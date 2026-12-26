@@ -248,6 +248,15 @@ static bool row_to_ask(const struct zneigh_row *row, const struct zneigh_wish *w
 	       !row_goes(row, wish);
 }
 
+/* A host has said its MAC since the wish was made */
+static bool row_has_unread_word(const struct zneigh_row *row, const struct zneigh_wish *wish)
+{
+	return wish->want == ZNEIGH_WANT_SYNC && !is_zero_mac(&wish->seen) &&
+	       (row->whose == ZNEIGH_HOSTS || row->whose == ZNEIGH_SYNC) &&
+	       CHECK_FLAG(row->state, STATES_KEPT) && !mac_same(&row->mac, &wish->mac) &&
+	       !mac_same(&row->mac, &wish->seen);
+}
+
 bool zneigh_as_wished(const struct zneigh_row *row, const struct zneigh_wish *wish)
 {
 	bool same_mac = mac_same(&row->mac, &wish->mac);
@@ -619,6 +628,9 @@ enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_a
 	case ZNEIGH_PHASE_LOOK:
 		if (found && zneigh_as_wished(&op->found, &op->wish))
 			return op_end(op, ZFDB_DEV_STANDS, 0);
+		/* the tables hear of it, and wish anew. If they do not it is tried again */
+		if (found && row_has_unread_word(&op->found, &op->wish))
+			return op_end(op, ZFDB_DEV_NOT_KNOWN, EAGAIN);
 		/* a put creates too: a row that went meanwhile needs no message more */
 		if (found || absent)
 			return op_write(op, ZNEIGH_PHASE_PUT, ZFDB_DEV_MSG_PUT);
