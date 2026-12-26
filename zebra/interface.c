@@ -582,11 +582,6 @@ void if_add_update(struct interface *ifp)
 	if_data = ifp->info;
 	assert(if_data);
 
-	if (if_data->multicast == IF_ZEBRA_DATA_ON)
-		if_set_flags(ifp, IFF_MULTICAST);
-	else if (if_data->multicast == IF_ZEBRA_DATA_OFF)
-		if_unset_flags(ifp, IFF_MULTICAST);
-
 	zebra_ptm_if_set_ptm_state(ifp, if_data);
 
 	zebra_interface_add_update(ifp);
@@ -596,26 +591,6 @@ void if_add_update(struct interface *ifp)
 
 	if (!CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE)) {
 		SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
-
-		if (if_data->shutdown == IF_ZEBRA_DATA_ON) {
-			if (IS_ZEBRA_DEBUG_KERNEL) {
-				zlog_debug(
-					"interface %s vrf %s(%u) index %d is shutdown. Won't wake it up.",
-					ifp->name, ifp->vrf->name,
-					ifp->vrf->vrf_id, ifp->ifindex);
-			}
-
-			frrtrace(2, frr_zebra, if_add_del_update, ifp, 2);
-
-			return;
-		}
-
-		if_addr_wakeup(ifp);
-
-		if (if_data->mpls_config == IF_ZEBRA_DATA_ON)
-			dplane_intf_mpls_modify_state(ifp, true);
-		else if (if_data->mpls_config == IF_ZEBRA_DATA_OFF)
-			dplane_intf_mpls_modify_state(ifp, false);
 
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug(
@@ -631,6 +606,37 @@ void if_add_update(struct interface *ifp)
 	}
 
 	frrtrace(2, frr_zebra, if_add_del_update, ifp, 1);
+}
+
+/*
+ * What is configured for a device that is new to zebra is written to it. All that
+ * the message says of the device is known before, also whose port it is.
+ */
+static void if_apply_config(struct interface *ifp)
+{
+	struct zebra_if *zif = ifp->info;
+
+	if (zif->multicast == IF_ZEBRA_DATA_ON)
+		if_set_flags(ifp, IFF_MULTICAST);
+	else if (zif->multicast == IF_ZEBRA_DATA_OFF)
+		if_unset_flags(ifp, IFF_MULTICAST);
+
+	zebra_if_admin_event(ifp, ZEBRA_ADMIN_EV_FOUND);
+
+	if (zif->shutdown == IF_ZEBRA_DATA_ON) {
+		if (IS_ZEBRA_DEBUG_KERNEL)
+			zlog_debug("interface %s vrf %s(%u) index %d is shutdown. Won't wake it up.",
+				   ifp->name, ifp->vrf->name, ifp->vrf->vrf_id, ifp->ifindex);
+		frrtrace(2, frr_zebra, if_add_del_update, ifp, 2);
+		return;
+	}
+
+	if_addr_wakeup(ifp);
+
+	if (zif->mpls_config == IF_ZEBRA_DATA_ON)
+		dplane_intf_mpls_modify_state(ifp, true);
+	else if (zif->mpls_config == IF_ZEBRA_DATA_OFF)
+		dplane_intf_mpls_modify_state(ifp, false);
 }
 
 /* Install connected routes corresponding to an interface. */
@@ -2410,7 +2416,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 			/* Update interface type */
 			ifp->zif_type = zif_type;
 
-			/* Inform clients, install any configured addresses. */
+			/* Inform clients. */
 			if_add_update(ifp);
 
 			/*
@@ -2443,6 +2449,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 						IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(
 							zif));
 			}
+			if_apply_config(ifp);
 			zebra_if_usable_from_now(ifp);
 			// if_update_state(ifp);
 		} else if (ifp->vrf->vrf_id != vrf_id) {
@@ -2624,9 +2631,10 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 			interface_update_l2info(ctx, ifp, zif_type, 0);
 			if (IS_ZEBRA_IF_BOND(ifp))
 				zebra_l2if_update_bond(ifp, true);
+			/* a message can say that it went from the one into the other */
 			if (IS_ZEBRA_IF_BRIDGE_SLAVE(ifp) || was_bridge_slave)
 				zebra_l2if_update_bridge_slave(ifp, bridge_ifindex);
-			else if (IS_ZEBRA_IF_BOND_SLAVE(ifp) || was_bond_slave)
+			if (IS_ZEBRA_IF_BOND_SLAVE(ifp) || was_bond_slave)
 				zebra_l2if_update_bond_slave(ifp, bond_ifindex,
 							     !!bypass);
 			if (IS_ZEBRA_IF_BRIDGE(ifp)) {

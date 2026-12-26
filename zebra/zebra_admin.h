@@ -60,6 +60,8 @@ struct zebra_admin_reading {
 	bool ok; /* false: no reading, the rest says nothing */
 	bool up; /* set up, with or without a carrier */
 	bool mark;
+	/* the kernel has it in the same bond or bridge as zebra, or both in none */
+	bool placed;
 };
 
 enum zebra_admin_op {
@@ -98,10 +100,14 @@ struct zebra_admin {
 
 enum zebra_admin_event_type {
 	ZEBRA_ADMIN_EV_WANT, /* reason, on. The operator's "off" also sets a link up that was not shut */
-	ZEBRA_ADMIN_EV_JUDGED,	/* whether a hold is wanted is known now, WANT told it if so */
-	ZEBRA_ADMIN_EV_LINK,	/* the kernel told of the device */
-	ZEBRA_ADMIN_EV_TIMER,	/* the timer fired */
-	ZEBRA_ADMIN_EV_FOUND,	/* the device came, or zebra's start is over */
+	ZEBRA_ADMIN_EV_JUDGED, /* whether a hold is wanted is known now, WANT told it if so */
+	ZEBRA_ADMIN_EV_LINK,   /* the kernel told of the device */
+	ZEBRA_ADMIN_EV_TIMER,  /* the timer fired */
+	/*
+	 * The first message of the device is applied, or zebra's start is over: the
+	 * link is looked at. A shutdown from before the device is not written.
+	 */
+	ZEBRA_ADMIN_EV_FOUND,
 	ZEBRA_ADMIN_EV_LEFT,	/* it is no member of its bond any more: no hold is left */
 	ZEBRA_ADMIN_EV_GONE,	/* the device left the kernel */
 	ZEBRA_ADMIN_EV_READING, /* reading */

@@ -83,8 +83,9 @@ static enum zebra_admin_op admin_decide(struct zebra_admin *adm,
 		return admin_over(adm, r);
 	}
 
+	/* where the link is decides who may have a hold for it */
 	if (!r->up && (adm->held || adm->pull))
-		return open_question ? ZEBRA_ADMIN_NOTHING : ZEBRA_ADMIN_UP;
+		return open_question || !r->placed ? ZEBRA_ADMIN_NOTHING : ZEBRA_ADMIN_UP;
 	adm->pull = false;
 	return admin_over(adm, r);
 }
@@ -111,12 +112,18 @@ static enum zebra_admin_op admin_pace(struct zebra_admin *adm, enum zebra_admin_
 static enum zebra_admin_op admin_read(struct zebra_admin *adm, const struct zebra_admin_reading *r,
 				      bool open_question, int64_t now)
 {
+	enum zebra_admin_op op;
+
 	if (!r->ok) {
 		/* nobody knows what is there, so whatever led to the look is still to be done */
 		adm->timer_at = now + ZEBRA_ADMIN_PAUSE_MAX;
 		return ZEBRA_ADMIN_NOTHING;
 	}
-	return admin_pace(adm, admin_decide(adm, r, open_question), now);
+	op = admin_pace(adm, admin_decide(adm, r, open_question), now);
+	/* the message that tells of the place comes, unless it was lost */
+	if (!adm->timer_at && !r->placed && (adm->held || adm->pull))
+		adm->timer_at = now + ZEBRA_ADMIN_LOOK_AGAIN;
+	return op;
 }
 
 static void admin_done(struct zebra_admin *adm, int error)
@@ -144,16 +151,13 @@ enum zebra_admin_op zebra_admin_step(struct zebra_admin *adm, const struct zebra
 		if (!admin_cares(adm))
 			return ZEBRA_ADMIN_NOTHING;
 		break;
-	case ZEBRA_ADMIN_EV_FOUND:
-		if (admin_shut(adm))
-			adm->push = true;
-		break;
 	case ZEBRA_ADMIN_EV_TIMER:
 		/* the mark gets another try with the look that comes anyway */
 		if (adm->timer_at - adm->wrote_at >= ZEBRA_ADMIN_LOOK_AGAIN)
 			adm->unmarkable = false;
 		break;
 	case ZEBRA_ADMIN_EV_JUDGED:
+	case ZEBRA_ADMIN_EV_FOUND:
 		break;
 	case ZEBRA_ADMIN_EV_LEFT:
 		/* the kernel sets a link down that leaves a bond */

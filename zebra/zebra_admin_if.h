@@ -29,8 +29,8 @@ extern void zebra_if_admin_want(struct interface *ifp, enum zebra_admin_reason r
 /* an address needs the link up. Not against a shutdown or a hold */
 extern void zebra_if_admin_raise(struct interface *ifp);
 /*
- * LINK, JUDGED, LEFT or GONE, see zebra/zebra_admin.h. LEFT: ifp is no member of
- * its bond any more, and its bond is not asked.
+ * FOUND, LINK, JUDGED, LEFT or GONE, see zebra/zebra_admin.h. LEFT: ifp is no
+ * member of its bond any more, and its bond is not asked.
  */
 extern void zebra_if_admin_event(struct interface *ifp, enum zebra_admin_event_type type);
 /* zebra's start is over: the links are read and the configuration is applied */

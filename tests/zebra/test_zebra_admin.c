@@ -36,7 +36,13 @@ struct world {
 
 	bool running; /* zebra is there and its start is over */
 	bool starting;
+	/*
+	 * Whether it is a segment's port, and what the verdict is, is known to who
+	 * has read the place of the link. A zebra that has not believes nothing open.
+	 */
 	bool judged;
+	bool placed;
+	bool fresh;   /* the first message of the device is not all applied */
 	bool looked;  /* this zebra has seen the link */
 	bool hold[2]; /* what zebra was told to hold the link for */
 	enum word word;
@@ -76,15 +82,23 @@ enum act {
 	ACT_LEAVE,
 	ACT_GONE,
 	ACT_COMES,
+	ACT_RENAMED,
+	ACT_JOINS,
+	ACT_PLACE,
+	ACT_BOND_LATE,
 	ACTS,
 };
 
 static const char *const act_names[ACTS] = {
-	"shutdown",	 "no shutdown", "unset",	"hold",		"free",
-	"hold 2",	 "free 2",	"other up",	"other down",	"other unmark",
-	"deliver",	 "lose",	"time",		"pause",	"calm",
-	"refuse",	 "blind",	"zebra ends",	"zebra starts", "start is over",
-	"left the bond", "device gone", "device comes",
+	"shutdown",	  "no shutdown",   "unset",
+	"hold",		  "free",	   "hold 2",
+	"free 2",	  "other up",	   "other down",
+	"other unmark",	  "deliver",	   "lose",
+	"time",		  "pause",	   "calm",
+	"refuse",	  "blind",	   "zebra ends",
+	"zebra starts",	  "start is over", "left the bond",
+	"device gone",	  "device comes",  "renamed",
+	"joins the bond", "place is read", "its bond is read",
 };
 
 static int64_t now;
@@ -126,6 +140,12 @@ static bool open_question(const struct world *w)
 	return !w->running || !w->judged;
 }
 
+/* what zebra says of it to the step */
+static bool believes_open(const struct world *w)
+{
+	return w->placed && open_question(w);
+}
+
 static int kernel_write(struct world *w, enum zebra_admin_op op)
 {
 	bool up = w->up;
@@ -160,7 +180,7 @@ static int kernel_write(struct world *w, enum zebra_admin_op op)
 /* One event, and all that follows from it at once. */
 static void tell(struct world *w, struct zebra_admin_event ev)
 {
-	struct zebra_admin_env env = { .device = w->device, .open_question = open_question(w) };
+	struct zebra_admin_env env = { .device = w->device, .open_question = believes_open(w) };
 	enum zebra_admin_op op, last = ZEBRA_ADMIN_NOTHING;
 	unsigned int rounds = 0;
 
@@ -181,12 +201,15 @@ static void tell(struct world *w, struct zebra_admin_event ev)
 				w->looked = true;
 				ev.reading.up = w->up;
 				ev.reading.mark = w->mark && !w->hides_marks;
+				ev.reading.placed = w->placed;
 			}
 		} else {
 			if (op == ZEBRA_ADMIN_UP && holds(w))
 				say(w, "set up in spite of a hold");
 			if (op == ZEBRA_ADMIN_UP && open_question(w))
 				say(w, "set up before anybody knows");
+			if (op == ZEBRA_ADMIN_UP && !w->placed)
+				say(w, "set up before its place is read");
 			if (op == ZEBRA_ADMIN_UP && w->word == WORD_SHUT)
 				say(w, "set up in spite of the operator");
 			if (op == ZEBRA_ADMIN_DOWN && !holds(w) && w->word != WORD_SHUT)
@@ -229,6 +252,21 @@ static void simple(struct world *w, enum zebra_admin_event_type type)
 	tell(w, (struct zebra_admin_event){ .type = type });
 }
 
+/* The end of the first message of a device. One that is shut is left as it is. */
+static void found(struct world *w)
+{
+	bool up = w->up, due = w->adm.push;
+
+	if (!w->fresh)
+		return;
+	w->fresh = false;
+	if (w->word == WORD_SHUT)
+		w->free_up = up;
+	simple(w, ZEBRA_ADMIN_EV_FOUND);
+	if (w->word == WORD_SHUT && !due && w->up != up)
+		say(w, "a shutdown from before the device is written");
+}
+
 static bool act(struct world *w, enum act a)
 {
 	bool alive = w->running || w->starting;
@@ -258,7 +296,7 @@ static bool act(struct world *w, enum act a)
 	case ACT_FREE:
 	case ACT_HOLD_2:
 	case ACT_FREE_2:
-		if (!w->running || !w->device)
+		if (!w->running || !w->device || !w->placed)
 			return false;
 		w->judged = true;
 		w->hold[a == ACT_HOLD_2 || a == ACT_FREE_2] = a == ACT_HOLD || a == ACT_HOLD_2;
@@ -355,10 +393,12 @@ static bool act(struct world *w, enum act a)
 		w->starting = false;
 		w->running = true;
 		/* a device that is not there has nobody to judge it */
+		w->placed = true;
+		w->fresh = false;
 		simple(w, ZEBRA_ADMIN_EV_FOUND);
 		return true;
 	case ACT_LEAVE:
-		if (!w->running || !w->device)
+		if (!w->running || !w->device || !w->placed)
 			return false;
 		w->hold[0] = w->hold[1] = false;
 		w->judged = true;
@@ -380,9 +420,39 @@ static bool act(struct world *w, enum act a)
 	case ACT_COMES:
 		if (w->device)
 			return false;
-		w->device = true;
-		if (w->running)
-			simple(w, ZEBRA_ADMIN_EV_FOUND);
+		w->device = w->fresh = true;
+		w->placed = false;
+		return true;
+	case ACT_RENAMED:
+		/* another record: what is configured under the new name, and what the link shows */
+		if (!w->running || !w->device || !w->placed)
+			return false;
+		if (w->adm.pull || (w->adm.held && !w->mark) || (w->adm.old_mark && w->mark))
+			w->either = true;
+		memset(&w->adm, 0, sizeof(w->adm));
+		w->adm.reasons = w->word == WORD_SHUT ? ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_OPERATOR) : 0;
+		w->hold[0] = w->hold[1] = w->judged = w->placed = w->told = w->looked = false;
+		w->fresh = true;
+		return true;
+	case ACT_JOINS:
+		/* the link is no segment's port: that one leaves its bond first */
+		if (!w->running || !w->device || !w->placed || !w->judged || holds(w))
+			return false;
+		w->judged = w->placed = false;
+		return true;
+	case ACT_PLACE:
+		if (!w->running || !w->device || w->placed)
+			return false;
+		w->placed = true;
+		found(w);
+		simple(w, ZEBRA_ADMIN_EV_LINK);
+		return true;
+	case ACT_BOND_LATE:
+		/* the member was read before its bond, which has no segment: nobody tells the record */
+		if (!w->running || !w->device || w->placed)
+			return false;
+		found(w);
+		w->placed = w->judged = true;
 		return true;
 	case ACTS:
 		break;
@@ -398,6 +468,7 @@ static void settle(struct world w)
 	if (!w.running || !w.device)
 		return;
 	w.refuse = w.blind = 0;
+	(void)act(&w, ACT_PLACE);
 	if (!w.judged)
 		act(&w, ACT_FREE);
 	for (unsigned int i = 0; i < 20; i++) {
@@ -497,7 +568,7 @@ static void search(bool no_marks)
 	memset(table, 0, table_size * sizeof(*table));
 	memset(&w, 0, sizeof(w));
 	w.no_marks = no_marks;
-	w.device = w.up = w.free_up = true;
+	w.device = w.placed = w.up = w.free_up = true;
 	add(&w, (struct step){});
 	for (size_t i = 0; i < count; i++) {
 		for (enum act a = 0; a < ACTS; a++) {
@@ -534,7 +605,7 @@ static struct world start_of(bool up)
 
 	memset(&w, 0, sizeof(w));
 	now = 10000000;
-	w.device = w.running = w.judged = true;
+	w.device = w.placed = w.running = w.judged = true;
 	w.up = w.free_up = up;
 	return w;
 }

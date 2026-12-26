@@ -90,6 +90,31 @@ static bool admin_read_mark(const struct interface *ifp, struct rtattr *names)
 	return false;
 }
 
+/*
+ * zebra has the link in the bond or the bridge that the kernel has it in. For as
+ * long as it has not, a message is on its way, or the bond is not read yet.
+ */
+static bool admin_read_placed(const struct interface *ifp, struct rtattr *const *tb)
+{
+	const struct zebra_if *zif = ifp->info;
+	const struct interface *bond_if = zif->bondslave_info.bond_if;
+	ifindex_t bond = IFINDEX_INTERNAL, bridge = IFINDEX_INTERNAL;
+	struct rtattr *info[IFLA_INFO_MAX + 1] = {};
+	const char *kind;
+
+	if (tb[IFLA_LINKINFO])
+		netlink_parse_rtattr_nested(info, IFLA_INFO_MAX, tb[IFLA_LINKINFO]);
+	if (tb[IFLA_MASTER] && info[IFLA_INFO_SLAVE_KIND]) {
+		kind = RTA_DATA(info[IFLA_INFO_SLAVE_KIND]);
+		if (!strcmp(kind, "bond"))
+			bond = *(uint32_t *)RTA_DATA(tb[IFLA_MASTER]);
+		else if (!strcmp(kind, "bridge"))
+			bridge = *(uint32_t *)RTA_DATA(tb[IFLA_MASTER]);
+	}
+	return bond == (bond_if ? bond_if->ifindex : IFINDEX_INTERNAL) &&
+	       bridge == zif->brslave_info.bridge_ifindex;
+}
+
 static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct admin_link *link = arg;
@@ -103,6 +128,7 @@ static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
 	link->reading.ok = true;
 	link->reading.up = !!(ifi->ifi_flags & IFF_UP);
 	link->reading.mark = tb[IFLA_PROP_LIST] && admin_read_mark(link->ifp, tb[IFLA_PROP_LIST]);
+	link->reading.placed = admin_read_placed(link->ifp, tb);
 	return 0;
 }
 
@@ -233,7 +259,9 @@ void zebra_if_admin_event(struct interface *ifp, enum zebra_admin_event_type typ
 {
 	const struct zebra_admin_event ev = { .type = type };
 
-	admin_event(ifp, &ev);
+	/* every link is looked at when the start is over */
+	if (type != ZEBRA_ADMIN_EV_FOUND || admin_started)
+		admin_event(ifp, &ev);
 }
 
 static const char *admin_reason_str(enum zebra_admin_reason reason)
@@ -278,10 +306,7 @@ void zebra_if_admin_raise(struct interface *ifp)
 
 static int admin_found(struct interface *ifp, void *arg)
 {
-	const struct zebra_if *zif = ifp->info;
-
-	/* a link that an earlier zebra held is down */
-	if (zif && (!if_is_up(ifp) || zif->admin.pull))
+	if (ifp->info)
 		zebra_if_admin_event(ifp, ZEBRA_ADMIN_EV_FOUND);
 	return ZNS_WALK_CONTINUE;
 }
