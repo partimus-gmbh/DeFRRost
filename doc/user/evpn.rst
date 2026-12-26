@@ -1037,6 +1037,19 @@ Before setting ``strip-symmetric``, mind the following:
   and that of ``all``. The same holds, with ``accept-symmetric``, for the
   hosts of a peer that sends with ``asymmetric-only``.
 
+With ``accept-symmetric`` the SVI of a bridge domain must not have a strict
+reverse path filter either. This node's route to a host behind a peer, and to
+the SVI address of a peer that advertises it, goes over the L3VNI, but what
+these send to this node's own addresses or through it as their gateway comes in
+over the VNI of the bridge domain. With ``rp_filter`` 1 on the SVI the kernel
+drops all of it. A vrrp set with IPv4 advertisements then has two masters of its
+IPv4 addresses for as long as the value stands: the backup does not get those of
+the master any more. Set ``net.ipv4.conf.<SVI>.rp_filter`` and that of ``all`` to 0 or 2,
+the kernel uses the higher one. 2, which systemd sets for new devices by
+default, is enough for an SVI with an IPv4 address of its own. A device without
+one needs 0, that of a ``standby-forwarding`` backup too
+(:ref:`evpn-irb-rp-filter`).
+
 .. _evpn-ipvrf-import:
 
 Which EVPN routes an IP-VRF imports
