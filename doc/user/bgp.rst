@@ -2559,8 +2559,8 @@ forward BUM traffic received via the overlay network. The settings are in
    A PE that is alone at the segment forwards nothing for that time. A graceful
    restart of bgpd is the exception: it forwards on as long as it knows no other PE of
    the segment. If there is one, a graceful restart of the DF moves the role once, and
-   nobody forwards for about half a second to a second: the DF closes when it has the
-   routes of its neighbors again, the other PE opens at the DF's End-of-RIB.
+   nobody forwards for up to about half a second: the DF closes when it has the routes of
+   its neighbors again, and the other PE opens with its new ES route behind that.
 
    With an equal preference a PE with ``non-revertive`` wins against one without it.
    Where some PEs have it already, the first of them gets the role.

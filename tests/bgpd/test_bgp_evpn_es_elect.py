@@ -75,6 +75,7 @@ for case in [
     "a node that is alone goes on after a graceful restart",
     "it goes on until another node comes",
     "the old route stands with the old words",
+    "the old route stands until the last word",
     "a commit moves the role back",
     "a node waits no more without the setting",
     "without the setting a node is back at once",

@@ -774,21 +774,32 @@ void bgp_evpn_df_own_ask(struct bgp_evpn_es *es)
 	bgp_evpn_df_mark(es);
 }
 
+/* zebra holds a word from before for an EVI of es, and this bgpd has not said its own. */
+static bool df_es_unsaid(const struct bgp_evpn_es *es)
+{
+	const struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL) && evpn_df_unsaid(&es_evi->df))
+			return true;
+	return false;
+}
+
 /*
- * bgpd restarts gracefully, and zebra has not named all of the segment or holds a word from
- * before. The end of the wait for the table asks again.
+ * bgpd restarts gracefully, and zebra has not named all of the segment, or holds a word from
+ * before that waits for the table or for an import. The end of each of them asks again.
  */
 static bool df_old_stands(const struct bgp_evpn_es *es)
 {
 	const struct bgp_evpn_es_evi *es_evi;
 	struct listnode *node;
 
-	if (!df_table_waits(es))
-		return false;
-	if (bgp_model_evpn_replay_open())
-		return true;
+	if (df_table_waits(es))
+		return bgp_model_evpn_replay_open() || df_es_unsaid(es);
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
-		if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL) && evpn_df_unsaid(&es_evi->df))
+		if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL) &&
+		    evpn_df_unsaid(&es_evi->df) && bgp_evpn_import_waits(es_evi->vpn))
 			return true;
 	return false;
 }
@@ -975,7 +986,7 @@ static void df_pass(struct event *event)
 	struct bgp_evpn_es *es;
 	struct listnode *node;
 	struct df_members m;
-	bool held = false, all, retry;
+	bool held = false, all, retry, words_first;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es)) {
 		if (!es->df_marked && !es->df_retry && !bgp_evpn_df_marks_count(&es->df_marks))
@@ -987,8 +998,15 @@ static void df_pass(struct event *event)
 		all = es->df_marked;
 		retry = es->df_retry;
 		es->df_marked = es->df_retry = false;
-		/* in front of the election, which is by what this node says from here on */
-		df_own_look(es, false);
+		/*
+		 * In front of the election, which is by what this node says from here on. Behind
+		 * a graceful restart zebra hears first that the role is gone: with the new route
+		 * another node takes it. Nobody waits for zebra to have done it, so both can
+		 * forward for as long as at each other change of the role.
+		 */
+		words_first = es->df_own.state == EVPN_DF_OWN_AWAY && df_es_unsaid(es);
+		if (!words_first)
+			df_own_look(es, false);
 		m = df_members_get(es);
 		/* it is in the word of each EVI, whichever of them asked */
 		all |= m.other != es->df_other || df_neighbors_told != es->df_sure;
@@ -998,6 +1016,8 @@ static void df_pass(struct event *event)
 			df_log(es, &m);
 		held |= df_tell_zebra(es, &m, all, retry);
 		df_members_free(&m);
+		if (words_first)
+			df_own_look(es, false);
 	}
 	/* the end of the restart waits for these words */
 	if (held)
@@ -1130,17 +1150,14 @@ void bgp_evpn_df_table_look(bool waits)
 
 bool bgp_evpn_df_words_unsaid(void)
 {
-	const struct bgp_evpn_es_evi *es_evi;
 	const struct bgp_evpn_es *es;
-	struct listnode *node, *evi_node;
+	struct listnode *node;
 
 	if (!bgp_mh_info)
 		return false;
 	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es))
-		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, evi_node, es_evi))
-			if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL) &&
-			    evpn_df_unsaid(&es_evi->df))
-				return true;
+		if (df_es_unsaid(es))
+			return true;
 	return false;
 }
 

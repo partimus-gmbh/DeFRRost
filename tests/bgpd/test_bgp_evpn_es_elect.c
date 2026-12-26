@@ -137,6 +137,8 @@ static void given(const char *what, bool holds)
  * word, the last being its number. " | " is between two messages.
  */
 static char told_zebra[1024];
+/* what this node said of itself when zebra got its last words */
+static enum evpn_df_own_state own_at_words;
 /* so many messages go out before the connection breaks, below 0: it holds */
 static int messages_left = -1;
 static enum zclient_send_status sent_as = ZCLIENT_SEND_SUCCESS;
@@ -173,10 +175,12 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 	if (hdr.command == ZEBRA_EVPN_ES_ROLE || hdr.command == ZEBRA_REMOTE_ES_VTEP_ADD) {
 		if (told_zebra[0])
 			strlcat(told_zebra, " | ", sizeof(told_zebra));
-		if (hdr.command == ZEBRA_EVPN_ES_ROLE)
+		if (hdr.command == ZEBRA_EVPN_ES_ROLE) {
+			own_at_words = bgp_evpn_es_find(&segment)->df_own.state;
 			words_read(s);
-		else
+		} else {
 			strlcat(told_zebra, "peer", sizeof(told_zebra));
+		}
 	}
 	stream_free(s);
 	return sent_as;
@@ -1469,6 +1473,8 @@ static bool words_heard(const char *want)
 
 	while ((peer = strstr(told_zebra, "peer | ")))
 		memmove(peer, peer + 7, strlen(peer + 7) + 1);
+	if (strmatch(told_zebra, "peer"))
+		told_zebra[0] = '\0';
 	return zebra_heard(want);
 }
 
@@ -1749,10 +1755,9 @@ static bool says_its_own_when_alone(void)
 	return right && own_says(&says_least) && time_since_back() && own_says(&says_own);
 }
 
-/* bgpd restarted gracefully, and zebra holds its words of before for both EVIs. */
-static void restarted_gracefully(void)
+/* The segment comes from zebra with the words of before for both EVIs. */
+static void named_with_old_words(void)
 {
-	given("the setting", configured(STAYS(",\"preference\":300")));
 	bgp_evpn_local_es_del(base, &segment);
 	settled();
 	told_zebra[0] = '\0';
@@ -1760,6 +1765,13 @@ static void restarted_gracefully(void)
 	zebra_names_evi(0, 6, EVPN_DF_OLDER_HELD);
 	zebra_names_evi(1, 7, EVPN_DF_OLDER_HELD);
 	settled();
+}
+
+/* bgpd restarted gracefully, and its table waits for nothing. */
+static void restarted_gracefully(void)
+{
+	given("the setting", configured(STAYS(",\"preference\":300")));
+	named_with_old_words();
 }
 
 /* It forwards on while it waits, and is alone for the others behind that. */
@@ -1789,7 +1801,7 @@ static void no_time_is_up(struct event *event)
 
 /*
  * Beside another node: while the table waits that one has the route from before, and zebra
- * the words. Then the words go first.
+ * the words. Then zebra is told first: with the new route the other one takes the role.
  */
 static bool old_route_stands_with_the_old_words(void)
 {
@@ -1797,16 +1809,48 @@ static bool old_route_stands_with_the_old_words(void)
 	bool right;
 
 	neighbor_told(true);
-	above_in_charge();
+	given("the setting", configured(STAYS(",\"preference\":300")));
 	event_add_timer(bm->master, no_time_is_up, NULL, 100, table);
-	restarted_gracefully();
+	named_with_old_words();
+	above_in_charge();
 	right = own_says(NULL) && words_heard("") &&
 		shown("election", (const char *const[]){ "from before the restart", NULL });
 	event_cancel(table);
 	bgp_evpn_df_table_look(false);
 	settled();
-	return right && words_heard("100 not 6, 200 not 7") && own_says(&says_least) &&
-	       time_since_back() && own_says(&says_taken);
+	return right && words_heard("100 not 6, 200 not 7") && own_at_words == EVPN_DF_OWN_AWAY &&
+	       own_says(&says_least) && time_since_back() && own_says(&says_taken);
+}
+
+/* The word for one EVI waits for the import of its bridge domain: so does the new route. */
+static bool old_route_stands_until_the_last_word(void)
+{
+	struct event **table = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
+	struct bgp_evpn_es_evi *es_evi;
+	struct evpn_bd *vpn = NULL;
+	struct listnode *node;
+	bool right;
+
+	neighbor_told(true);
+	given("the setting", configured(STAYS(",\"preference\":300")));
+	event_add_timer(bm->master, no_time_is_up, NULL, 100, table);
+	named_with_old_words();
+	above_in_charge();
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF | DP, .pref = 200 }, 1, false);
+	for (ALL_LIST_ELEMENTS_RO(bgp_evpn_es_find(&segment)->es_evi_list, node, es_evi))
+		if (es_evi->vpn->vni == vnis[1])
+			vpn = es_evi->vpn;
+	given("the bridge domain", !!vpn);
+	vpn->import.state = EVPN_IMPORT_WAITS;
+	event_cancel(table);
+	bgp_evpn_df_table_look(false);
+	settled();
+	right = words_heard("100 not 6") && own_says(NULL);
+	vpn->import.state = EVPN_IMPORT_DONE;
+	bgp_evpn_df_ask();
+	settled();
+	return right && words_heard("200 not 7") && own_at_words == EVPN_DF_OWN_AWAY &&
+	       own_says(&says_least);
 }
 
 /* One that comes meanwhile gets the role at once. */
@@ -2264,6 +2308,8 @@ int main(int argc, char **argv)
 		{ "a node that is alone goes on after a graceful restart", goes_on_alone, true },
 		{ "it goes on until another node comes", goes_on_until_one_comes, true },
 		{ "the old route stands with the old words", old_route_stands_with_the_old_words,
+		  true },
+		{ "the old route stands until the last word", old_route_stands_until_the_last_word,
 		  true },
 		{ "a commit moves the role back", moved_by_a_commit, true },
 		{ "a node waits no more without the setting", waits_no_more_without_it, true },
