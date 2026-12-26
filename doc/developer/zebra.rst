@@ -111,6 +111,15 @@ Version History
   answer (1 byte: the RIB, the policy up, the policy's fallback). A client
   that sends id 0 is answered with id 0.
 
+- Version 9
+
+  Added the number of the answer to ``ZEBRA_NEXTHOP_UPDATE``: it is another one
+  when the route or its next hops are.
+
+- Version 10
+
+  Added to ``ZEBRA_NEXTHOP_UPDATE`` whether the route may lead to an EVPN gateway.
+
 
 Zebra Protocol Definition
 =========================
