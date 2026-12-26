@@ -1550,6 +1550,10 @@ static void context_cases(void)
 						ROUTEMAP_CTX_BGP_ALLOW_OWN_AS) &&
 		      routemap_clause_honoured(row_of("frr-bgp-route-map", "as-path-list"),
 					       ROUTEMAP_CTX_BGP_SUPPRESS) &&
+		      routemap_clause_honoured(row_of("frr-zebra-route-map", "src-address"),
+					       ROUTEMAP_CTX_ZEBRA_PROTOCOL) &&
+		      !routemap_clause_honoured(row_of("frr-zebra-route-map", "src-address"),
+						ROUTEMAP_CTX_ZEBRA_IMPORT_TABLE) &&
 		      !routemap_clause_honoured(row_of("frr-zebra-route-map", "src-address"),
 						ROUTEMAP_CTX_ZEBRA_NHT) &&
 		      !routemap_clause_honoured(row_of("frr-bgp-route-map", "match-community"),
