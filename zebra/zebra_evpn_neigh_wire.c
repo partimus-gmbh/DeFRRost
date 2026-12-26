@@ -248,6 +248,8 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 	facts->kernel_vouches = zrouter.zav.neigh_mark;
 	facts->bound = zebra_evpn_rcv_neigh_bound(zevpn, n);
 	facts->claimed = zebra_evpn_rcv_neigh_claimed(zevpn, n);
+	facts->at_segment = n->mac && zebra_evpn_mac_is_es_local(n->mac);
+	facts->announced = n->announced && !memcmp(&n->heard.mac, &n->emac, ETH_ALEN);
 }
 
 /* ---- what the table asks for ---- */
@@ -525,12 +527,25 @@ static void news(struct zebra_evpn *zevpn, struct interface *ifp, const struct i
 
 /* Kept for when the place of the host changes, see zneigh_host_active() */
 static void note_heard(struct zebra_evpn *zevpn, const struct ipaddr *ip,
-		       const struct zneigh_row *row)
+		       const struct zneigh_row *row, bool announced)
 {
 	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, ip);
 
-	if (n)
-		n->heard = *row;
+	if (!n)
+		return;
+	n->heard = *row;
+	n->announced = announced;
+}
+
+bool zneigh_route_may_take(const struct zebra_neigh *n, bool told, const struct ethaddr *mac,
+			   uint32_t seq)
+{
+	static const struct ethaddr none;
+	bool local = CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL);
+	struct zneigh_facts facts = {};
+
+	facts_l2(&facts, n->zevpn, &n->ip, &none, &none);
+	return zneigh_route_takes(&facts, local ? n->loc_seq : n->rem_seq, told, mac, seq);
 }
 
 bool zneigh_host_active(const struct zebra_neigh *n)
@@ -561,6 +576,8 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 {
 	static const struct ethaddr none;
 	enum zneigh_news what = ZNEIGH_NEWS_NONE;
+	const struct zneigh_obj *obj;
+	bool announced;
 	struct zfdb_table *table = zneigh_table();
 	const struct zfdb_key key = key_on(ifp, ip);
 	struct zneigh_facts facts = {};
@@ -593,11 +610,13 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		if ((row->whose == ZNEIGH_REMOTE || row->whose == ZNEIGH_SYNC) &&
 		    facts.kind == ZNEIGH_KIND_REMOTE && memcmp(&row->mac, &facts.mac, ETH_ALEN))
 			facts.said_here = mac_is_here(zevpn, &row->mac);
-		what = zneigh_news(&facts, row, zneigh_table_find(table, &key));
+		obj = zneigh_table_find(table, &key);
+		what = zneigh_news(&facts, row, obj);
+		announced = zneigh_announced(&facts, row, obj);
 		/* before the news, which can ask for it, and for an entry that they make */
-		note_heard(zevpn, ip, row);
+		note_heard(zevpn, ip, row, announced);
 		news(zevpn, ifp, ip, row, what);
-		note_heard(zevpn, ip, row);
+		note_heard(zevpn, ip, row, announced);
 	}
 	/*
 	 * The news change what the tables have, and what they change is kicked by

@@ -482,59 +482,25 @@ bool zebra_evpn_neigh_is_bgp_seq_ok(struct zebra_evpn *zevpn, struct zebra_neigh
 				    const struct ethaddr *macaddr, uint32_t seq, uint8_t arp_nd,
 				    bool sync)
 {
-	uint32_t tmp_seq;
-	const char *n_type;
-	bool is_local = false;
+	bool is_local = CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL);
+	uint32_t tmp_seq = is_local ? n->loc_seq : n->rem_seq;
+	bool told = is_local && zebra_evpn_neigh_is_ready_for_bgp(n);
+	bool takes;
 
 	/* the numbers are of one MAC's moves, the address is bound to the other */
 	if (memcmp(&n->emac, macaddr, ETH_ALEN) && zebra_evpn_rcv_immutable(&n->ip, arp_nd))
 		return true;
 
-	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
-		tmp_seq = n->loc_seq;
-		n_type = "local";
-		is_local = true;
-	} else {
-		tmp_seq = n->rem_seq;
-		n_type = "remote";
-	}
-
-	if (seq < tmp_seq) {
-		if (is_local && !zebra_evpn_neigh_is_ready_for_bgp(n)) {
-			if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH ||
-			    IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug(
-					"%s-macip not ready vni %u %s mac %pEA IP %pIA lower seq %u f 0x%x",
-					sync ? "sync" : "remote", zevpn->vni,
-					n_type, macaddr, &n->ip, tmp_seq,
-					n->flags);
-			return true;
-		}
-
-		/*
-		 * A remote entry: the route replacing it is BGP's selection for
-		 * the address, which weighed the sequence already.
-		 */
-		if (!is_local) {
-			if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH
-			    || IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug(
-					"%s-macip accept vni %u %s mac %pEA IP %pIA lower seq %u f 0x%x",
-					sync ? "sync" : "remote", zevpn->vni,
-					n_type, macaddr, &n->ip,
-					tmp_seq, n->flags);
-			return true;
-		}
-
-		if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH || IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"%s-macip ignore vni %u %s mac %pEA IP %pIA as existing has higher seq %u f 0x%x",
-				sync ? "sync" : "remote", zevpn->vni, n_type,
-				macaddr, &n->ip, tmp_seq, n->flags);
-		return false;
-	}
-
-	return true;
+	takes = zneigh_route_may_take(n, told, macaddr, seq);
+	if (seq < tmp_seq && (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH || IS_ZEBRA_DEBUG_VXLAN))
+		zlog_debug("%s-macip %s vni %u %s mac %pEA IP %pIA lower seq %u f 0x%x",
+			   sync ? "sync" : "remote",
+			   !takes     ? "ignore"
+			   : is_local ? "not ready"
+				      : "accept",
+			   zevpn->vni, is_local ? "local" : "remote", macaddr, &n->ip, tmp_seq,
+			   n->flags);
+	return takes;
 }
 
 /*
@@ -756,6 +722,8 @@ struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
 			}
 		} else {
 			SET_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE);
+			/* the peer has heard the host */
+			n->announced = false;
 			/* stop hold timer if a peer has verified
 			 * reachability
 			 */

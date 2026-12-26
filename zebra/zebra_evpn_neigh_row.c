@@ -166,11 +166,24 @@ struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts)
 	return wish;
 }
 
+void zneigh_wish_seen(struct zneigh_wish *wish, const struct zneigh_facts *facts,
+		      const struct zneigh_obj *obj)
+{
+	wish->seen = (struct ethaddr){};
+	if (wish->want != ZNEIGH_WANT_SYNC)
+		return;
+	/* tried again: nothing was told meanwhile, and the row is written whatever it has */
+	if (obj && zfdb_dev_failed(obj->last.outcome) && zneigh_wish_same(&obj->sent, wish))
+		return;
+	wish->seen = obj && !is_zero_mac(&obj->shown) ? obj->shown : facts->before.mac;
+}
+
 bool zneigh_wish_same(const struct zneigh_wish *a, const struct zneigh_wish *b)
 {
-	return a->want == b->want && a->ask == b->ask && a->router == b->router &&
-	       a->router_stays == b->router_stays && a->heard == b->heard &&
-	       mac_same(&a->mac, &b->mac) && mac_same(&a->refused, &b->refused);
+	return a->want == b->want && a->ask == b->ask && a->ask_once == b->ask_once &&
+	       a->router == b->router && a->router_stays == b->router_stays &&
+	       a->heard == b->heard && mac_same(&a->mac, &b->mac) &&
+	       mac_same(&a->refused, &b->refused);
 }
 
 /* The wish is a row, not that there is none or none of zebra's */
@@ -423,6 +436,28 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 		break;
 	}
 	return ZNEIGH_NEWS_NONE;
+}
+
+bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row *row,
+		      const struct zneigh_obj *obj)
+{
+	if (row->whose == ZNEIGH_NOBODYS ||
+	    CHECK_FLAG(row->state, NUD_REACHABLE | NUD_NOARP | NUD_PERMANENT))
+		return false;
+	/* a claim is told as STALE, in any other state the kernel is asking already */
+	if (CHECK_FLAG(row->state, NUD_STALE) &&
+	    (row->whose == ZNEIGH_HOSTS ? row_is_new(facts, row, obj) : mac_is_new(&row->mac, obj)))
+		return true;
+	return facts->announced && mac_same(&row->mac, &facts->mac);
+}
+
+bool zneigh_route_takes(const struct zneigh_facts *facts, uint32_t has, bool told,
+			const struct ethaddr *mac, uint32_t seq)
+{
+	if (seq >= has)
+		return true;
+	/* BGP has selected it, and has weighed the number of a route that stands here */
+	return facts->kind != ZNEIGH_KIND_LOCAL || !told;
 }
 
 void zneigh_shown(struct zneigh_obj *obj, const struct zneigh_row *row)
@@ -800,12 +835,15 @@ static struct zneigh_wish wish_now(struct zfdb_table *table, const struct zfdb_k
 	struct zneigh_facts facts = neigh_calls(table)->facts(table->arg, key,
 							      obj ? &obj->noted : &none,
 							      obj ? &obj->shown : &none);
+	struct zneigh_wish wish;
 
 	facts.given_up = obj && obj->given_up;
 	facts.known = known_here(obj, &facts);
 	if (service)
 		*service = facts.service;
-	return zneigh_wish(&facts);
+	wish = zneigh_wish(&facts);
+	zneigh_wish_seen(&wish, &facts, obj);
+	return wish;
 }
 
 static void neigh_send(struct zfdb_table *table, struct zfdb_entry *entry,

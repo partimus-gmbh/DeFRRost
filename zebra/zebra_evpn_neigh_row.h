@@ -128,6 +128,11 @@ struct zneigh_facts {
 	bool active;
 	/* local: it has not, and a route still has the address with another MAC */
 	bool claimed;
+	/*
+	 * local: the host has only said that it has the address, with a MAC that was new
+	 * in the row, and no answer of it was heard since, here or by a peer
+	 */
+	bool announced;
 	bool router;
 	/*
 	 * the host is at a segment of this node. A peer can hear it instead, so it is
@@ -213,10 +218,27 @@ struct zneigh_wish {
 	 * With a MAC: so is the host of a row of the kernel's own that is stale
 	 */
 	bool ask;
+	/*
+	 * with ask: a row of the kernel's own in NUD_REACHABLE is not asked. The host has
+	 * answered the question for its claim, and that is told
+	 */
+	bool ask_once;
+	/*
+	 * sync: the MAC that the row has as far as the tables know, zero if that is not
+	 * sure. A row with a third one has the word of a host that was not read yet
+	 */
+	struct ethaddr seen;
 };
 
 extern struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts);
 
+struct zneigh_obj;
+
+/* zneigh_wish.seen, for a wish that is sent now. obj is NULL if the address has none */
+extern void zneigh_wish_seen(struct zneigh_wish *wish, const struct zneigh_facts *facts,
+			     const struct zneigh_obj *obj);
+
+/* seen is no part of what is wished */
 extern bool zneigh_wish_same(const struct zneigh_wish *a, const struct zneigh_wish *b);
 
 /* Whether an operation with this wish leaves the row, or its absence, as it is */
@@ -370,6 +392,15 @@ extern struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_ev
  */
 extern enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
 				    const struct zneigh_obj *obj);
+/* zneigh_facts.announced from this message on, for the entry with the MAC of the row */
+extern bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row *row,
+			     const struct zneigh_obj *obj);
+/*
+ * Whether a route with this MAC and number takes the address from the entry with the
+ * number has. told: BGP has the entry
+ */
+extern bool zneigh_route_takes(const struct zneigh_facts *facts, uint32_t has, bool told,
+			       const struct ethaddr *mac, uint32_t seq);
 /* The message has been read: what zneigh_news() knows of the row from now on */
 extern void zneigh_shown(struct zneigh_obj *obj, const struct zneigh_row *row);
 
