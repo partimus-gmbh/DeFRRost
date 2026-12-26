@@ -9,6 +9,20 @@ class TestZebraRouteChoice(frrtest.TestMultiOut):
     program = "./test_zebra_route_choice"
 
 
+TENANT = tuple(
+    "a tenant without an L3VNI%s: %s" % (mode, case)
+    for mode, objects in (("", True), (", next hops in the routes", False))
+    for case in (
+        ("the kernel refuses its route over another device",) if objects else ()
+    )
+    + (
+        "its route goes and is back by the same VTEP before the kernel hears of it",
+        "its route goes and is back by another VTEP before the kernel hears of it",
+        "what a route forwards by has its neighbor, at every moment",
+        "a neighbor that nobody needs goes",
+    )
+)
+STAYS = tuple(case.replace(": ", ", entries that stay: ", 1) for case in TENANT)
 # the cases of test_zebra_route_choice.c, in the order it runs them
 OBJECTS_ONLY = (
     "the device of its group moves to its VRF, up all the time",
@@ -127,6 +141,7 @@ for case in (
     "IPv6, objects: it comes to an end",
     "long lived: 2^31 numbers later",
     "long lived: 2^32 numbers later",
+    *TENANT,
     "entries that stay, IPv4: told what the kernel has or had, at every moment",
     "entries that stay, IPv4: told what the kernel has when it is at rest",
     "entries that stay, IPv4: the word on a gateway is that of the route the kernel has",
@@ -147,6 +162,7 @@ for case in (
     "entries that stay, IPv6, no objects: the word on a gateway is that of the route the kernel has",
     "entries that stay, IPv6, no objects: who asks anew has an answer",
     "entries that stay, IPv6, no objects: it comes to an end",
+    *STAYS,
 ):
     TestZebraRouteChoice.okfail(case)
 

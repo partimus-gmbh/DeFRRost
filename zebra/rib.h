@@ -304,6 +304,7 @@ typedef struct rib_dest_t_ {
 	uint32_t kernel_nhe_id; /* the group of the route that it took last */
 	uint64_t kernel_seq;	/* the request for that */
 	bool kernel_source;	/* that may lead to a gateway, said its owner */
+	bool kernel_nhe_held;	/* with a reference on the group */
 } rib_dest_t;
 
 DECLARE_LIST(rnh_list, struct rnh, rnh_list_item);

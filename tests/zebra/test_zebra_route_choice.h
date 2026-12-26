@@ -16,6 +16,10 @@
 #include <zebra.h>
 
 #include "zebra/zebra_dplane.h"
+#include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_pw.h"
 #include "zebra/zebra_routemap.h"
@@ -36,6 +40,15 @@ extern __typeof__(dplane_route_update) __wrap_dplane_route_update;
 extern __typeof__(dplane_route_delete) __wrap_dplane_route_delete;
 extern __typeof__(zserv_send_message) __wrap_zserv_send_message;
 extern __typeof__(zebra_pw_update) __wrap_zebra_pw_update;
+extern __typeof__(zevpn_inventory_applied) __real_zevpn_inventory_applied;
+extern __typeof__(zevpn_inventory_applied) __wrap_zevpn_inventory_applied;
+extern __typeof__(zebra_evpn_on) __real_zebra_evpn_on;
+extern __typeof__(zebra_evpn_on) __wrap_zebra_evpn_on;
+extern __typeof__(zevpn_dev_live_incarnation) __real_zevpn_dev_live_incarnation;
+extern __typeof__(zevpn_dev_live_incarnation) __wrap_zevpn_dev_live_incarnation;
+extern __typeof__(zevpn_dev_record_of) __real_zevpn_dev_record_of;
+extern __typeof__(zevpn_dev_record_of) __wrap_zevpn_dev_record_of;
+extern __typeof__(zneigh_kick_on) __wrap_zneigh_kick_on;
 extern __typeof__(dplane_ctx_get_seq) __wrap_dplane_ctx_get_seq;
 extern __typeof__(dplane_ctx_get_old_seq) __wrap_dplane_ctx_get_old_seq;
 

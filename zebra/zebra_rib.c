@@ -984,6 +984,20 @@ void zebra_rib_evaluate_rn_nexthops(struct route_node *rn, uint64_t seq, bool rt
 	}
 }
 
+/* What the kernel forwards the prefix by from here on, by which request. 0: by nothing of zebra */
+static void rib_dest_goes_by(rib_dest_t *dest, uint32_t nhe_id, uint64_t seq)
+{
+	const uint32_t had = dest->kernel_nhe_id;
+	const uint64_t since = dest->kernel_seq;
+	const bool held = dest->kernel_nhe_held;
+
+	/* first, so that nothing ends which both have */
+	dest->kernel_nhe_held = zebra_nhg_route_begins(nhe_id, seq);
+	dest->kernel_nhe_id = nhe_id;
+	dest->kernel_seq = seq;
+	zebra_nhg_route_ends(had, since, held);
+}
+
 /*
  * rib_gc_dest
  *
@@ -1014,6 +1028,7 @@ int rib_gc_dest(struct route_node *rn)
 				       true);
 
 	dest->rnode = NULL;
+	rib_dest_goes_by(dest, 0, 0);
 	rnh_list_fini(&dest->nht);
 	XFREE(MTYPE_RIB_DEST, dest);
 	rn->info = NULL;
@@ -1042,6 +1057,7 @@ void zebra_node_info_cleanup(struct route_node *node)
 	if (node->info) {
 		rib_dest_t *dest = node->info;
 
+		rib_dest_goes_by(dest, 0, 0);
 		rnh_list_fini(&dest->nht);
 		XFREE(MTYPE_RIB_DEST, node->info);
 	}
@@ -2062,8 +2078,7 @@ static void rib_node_lost(struct route_node *rn)
 
 	if (dest) {
 		dest->kernel = (struct zebra_rnh_node){ .lost = true };
-		dest->kernel_nhe_id = 0;
-		dest->kernel_seq = 0;
+		rib_dest_goes_by(dest, 0, 0);
 		dest->kernel_source = false;
 	}
 }
@@ -2086,8 +2101,7 @@ static void rib_node_result(struct route_node *rn, const struct route_entry *re,
 	}
 	zebra_rnh_node_result(&dest->kernel, re && re == dest->selected_fib, taken);
 	if (taken) {
-		dest->kernel_nhe_id = dplane_ctx_get_nhe_id(ctx);
-		dest->kernel_seq = dplane_ctx_get_seq(ctx);
+		rib_dest_goes_by(dest, dplane_ctx_get_nhe_id(ctx), dplane_ctx_get_seq(ctx));
 		dest->kernel_source = CHECK_FLAG(dplane_ctx_get_flags(ctx),
 						 ZEBRA_FLAG_GATEWAY_SOURCE);
 	} else if (dest->kernel.refused)

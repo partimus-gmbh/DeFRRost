@@ -277,6 +277,14 @@ extern void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr
 					   const struct evpn_nh_holder *holder, uint32_t session);
 extern void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
 					   const struct evpn_nh_holder *holder);
+/*
+ * The neighbor ip on a single VXLAN device, held by who forwards by it, whatever the
+ * tenants name now. NULL without a router MAC. A hold ends before the device does.
+ */
+extern struct zebra_neigh *zebra_vxlan_svd_nh_hold(struct interface *svd_if,
+						   const struct ipaddr *ip,
+						   const struct ethaddr *mac);
+extern void zebra_vxlan_svd_nh_release(struct zebra_neigh *nh);
 /* The SVI of the tenant's L3VNI if that is l3vni, whatever its state. NULL if there is none. */
 extern const struct interface *zebra_vxlan_l3vni_svi(vrf_id_t tenant, vni_t l3vni);
 /*
