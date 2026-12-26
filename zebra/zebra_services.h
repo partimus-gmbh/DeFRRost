@@ -258,6 +258,11 @@ struct tc_filter;
 extern bool zebra_services_tc_reserved(const struct tc_filter *f, bool delete);
 /* ifp left the kernel, and what the kernel had on it went with it. */
 extern void zebra_services_if_gone(struct interface *ifp);
+/*
+ * The device of ifp goes on under another name, with all the kernel has on it. ifp
+ * still has its index.
+ */
+extern void zebra_services_if_renamed(const struct interface *ifp);
 
 /* Set up what frr-services needs of zebra's clients (zebra_router_init()). */
 extern void zebra_services_init(void);
