@@ -134,13 +134,6 @@ extern void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf);
 extern void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf);
 
 /*
- * vrf is there, or zebra took it back (any VRF, with or without an
- * instance): the reason shown of the bridge domains of that VRF follows. A
- * published one goes on without its tenant while the VRF is missing.
- */
-extern void bgp_model_evpn_vrf_changed(const struct vrf *vrf);
-
-/*
  * The number of the auto RD of the IP-VRF of bgp_vrf (rd auto-index, else the
  * L3VNI) once the instance has taken it, 0 while the IP-VRF has none, or with no
  * IP-VRF declared (no RD, nothing published).

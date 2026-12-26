@@ -993,7 +993,6 @@ static void vrf_number_case(void)
 	vrf_gone("RED");
 	vrf = vrf_get(RED_ID_NEXT, "RED");
 	vrf_enable(vrf);
-	bgp_model_evpn_vrf_changed(vrf);
 	bgp_vrf_link(bgp, vrf);
 	red.vrf_id = RED_ID_NEXT;
 	given("bd100 live, linked to none", live(100) && linked(100, NULL));

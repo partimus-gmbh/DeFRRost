@@ -320,9 +320,6 @@ static int bgp_vrf_enable(struct vrf *vrf)
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("VRF enable add %s id %u", vrf->name, vrf->vrf_id);
 
-	/* the bridge domains of the VRF, with or without an instance */
-	bgp_model_evpn_vrf_changed(vrf);
-
 	bgp = bgp_lookup_vrf_instance(vrf->name, true);
 	if (bgp && bgp->vrf_id != vrf->vrf_id) {
 		old_vrf_id = bgp->vrf_id;
@@ -368,9 +365,6 @@ static int bgp_vrf_disable(struct vrf *vrf)
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("VRF disable %s id %d", vrf->name, vrf->vrf_id);
-
-	/* the bridge domains of the VRF, with or without an instance */
-	bgp_model_evpn_vrf_changed(vrf);
 
 	bgp = bgp_lookup_vrf_instance(vrf->name, false);
 	if (bgp) {

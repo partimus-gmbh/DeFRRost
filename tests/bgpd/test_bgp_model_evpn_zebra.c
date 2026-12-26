@@ -631,13 +631,6 @@ static void fresh(void)
 	told_ends(0);
 }
 
-/* lib's hook of a VRF that is there, and of one that goes: its flag is off by then. */
-static int vrf_hook(struct vrf *vrf)
-{
-	bgp_model_evpn_vrf_changed(vrf);
-	return 0;
-}
-
 static struct vrf *red(vrf_id_t id)
 {
 	struct vrf *vrf = vrf_get(id, "RED");
@@ -1707,7 +1700,7 @@ int main(int argc, char **argv)
 	nb_init(master, modules, array_size(modules), false);
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	bgp_option_set(BGP_OPT_NO_LISTEN);
-	vrf_init(NULL, vrf_hook, vrf_hook, NULL);
+	vrf_init(NULL, NULL, NULL, NULL);
 	frr_pthread_init();
 	bgp_init();
 	bgp_pthreads_run();
