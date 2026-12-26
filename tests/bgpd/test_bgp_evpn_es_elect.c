@@ -76,6 +76,18 @@ unsigned int __wrap_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t
 	return __real_evpn_df_wait_rest(wait, now);
 }
 
+/* zebra owes an answer about a next hop: a route that was received can still come to count. */
+static bool answer_owed;
+const struct bgp_nexthop_cache *__real_bgp_nht_question_open(struct bgp *bgp);
+const struct bgp_nexthop_cache *__wrap_bgp_nht_question_open(struct bgp *bgp);
+
+const struct bgp_nexthop_cache *__wrap_bgp_nht_question_open(struct bgp *bgp)
+{
+	static const struct bgp_nexthop_cache owed;
+
+	return answer_owed ? &owed : __real_bgp_nht_question_open(bgp);
+}
+
 static struct bgp *base;
 static void neighbor_told(bool all);
 static struct peer *from;
@@ -2192,6 +2204,78 @@ static bool said_that_it_is_alone(void)
 	return right && words_heard("100 forwarder 6, 200 forwarder 7");
 }
 
+/* bgpd looks by itself whether the work is over. */
+static void work_goes_on(void)
+{
+	struct event event;
+	bool over = false;
+
+	event_add_timer_msec(bm->master, turn_ends, &over, 300, NULL);
+	while (!over && event_fetch(bm->master, &event))
+		event_call(&event);
+	settled();
+}
+
+/* The 3 s are over, and routes that came within them do not count yet. */
+static bool said_behind_the_work(void)
+{
+	bool right;
+
+	segment_comes(false);
+	answer_owed = true;
+	right = wait_ends() && words_heard("");
+	work_goes_on();
+	right &= words_heard("");
+	right &= evi_shows(0, true, true,
+			   "\"waitsFor\":\"the routes of the other nodes of the segment\"");
+	/* the route of a better node was one of them */
+	node_says(ABOVE, &above_us, 1, false);
+	answer_owed = false;
+	work_goes_on();
+	right &= words_heard("100 not 6, 200 not 7");
+	node_goes(ABOVE);
+	return right && words_heard("100 forwarder 6, 200 forwarder 7");
+}
+
+/* Work that does not end holds nobody up for good. It is open then who else is there. */
+static bool said_when_the_work_does_not_end(void)
+{
+	struct bgp_evpn_es *es;
+	bool right;
+
+	segment_comes(false);
+	es = bgp_evpn_es_find(&segment);
+	answer_owed = true;
+	neighbor_told(true);
+	right = wait_ends() && words_heard("");
+	es->df_first.since -= EVPN_DF_FIRST_MS;
+	bgp_evpn_df_mark(es);
+	settled();
+	right &= words_heard("100 forwarder 6, 200 forwarder 7");
+	answer_owed = false;
+	work_goes_on();
+	right &= words_heard("100 alone 6, 200 alone 7");
+	neighbor_told(false);
+	return right && words_heard("100 forwarder 6, 200 forwarder 7");
+}
+
+/* The End-of-RIB is read, and routes that came in front of it do not count yet. */
+static bool said_alone_behind_the_work(void)
+{
+	bool right;
+
+	segment_comes(false);
+	right = wait_ends() && words_heard("100 forwarder 6, 200 forwarder 7");
+	answer_owed = true;
+	neighbor_told(true);
+	right &= words_heard("");
+	answer_owed = false;
+	work_goes_on();
+	right &= words_heard("100 alone 6, 200 alone 7");
+	neighbor_told(false);
+	return right && words_heard("100 forwarder 6, 200 forwarder 7");
+}
+
 /* zebra kept the word of a node that was alone: it stands until this bgpd knows better. */
 static bool said_over_a_kept_word(void)
 {
@@ -2460,6 +2544,10 @@ int main(int argc, char **argv)
 		{ "the end of bgpd takes nothing back", said_nothing_at_the_end },
 		{ "a new bgpd says the words of the one before", said_behind_a_restart },
 		{ "a node that is alone says so", said_that_it_is_alone },
+		{ "an EVI waits for the work of what was received", said_behind_the_work },
+		{ "work that does not end has its bound", said_when_the_work_does_not_end },
+		{ "alone is said behind the work of what was received",
+		  said_alone_behind_the_work },
 		{ "a node that is to stay says so", stays_when_told_to, true },
 		{ "a node that is back takes over the preference", takes_over_when_back, true },
 		{ "a node that is back waits for the first routes", waits_for_the_first_routes,

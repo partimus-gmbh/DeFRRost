@@ -2869,6 +2869,7 @@ tests_bgpd_test_bgp_evpn_es_elect_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_nht_question_open \
 	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=evpn_df_wait_rest \
 	-Wl,--wrap=zclient_send_message \
