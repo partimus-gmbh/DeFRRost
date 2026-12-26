@@ -297,14 +297,18 @@ def _ambiguity_said(r1, at, devices):
     return "zebra did not say that %s carry VNI 100" % " and ".join(devices)
 
 
-def _zebra_vni100(r1, want):
-    """zebra's EVPN, which needs no bgpd, shows VNI 100 with the fields want.
+def _zebra_evpn_vni(r1, vni, want):
+    """zebra's EVPN, which needs no bgpd, shows the VNI with the fields want.
     A failed show is no answer."""
     try:
-        out = json.loads(r1.vtysh_cmd("show evpn vni 100 json"))
+        out = json.loads(r1.vtysh_cmd(f"show evpn vni {vni} json"))
     except ValueError:
-        return "show evpn vni 100 json gave no JSON answer"
+        return f"show evpn vni {vni} json gave no JSON answer"
     return topotest.json_cmp(out, want)
+
+
+def _zebra_vni100(r1, want):
+    return _zebra_evpn_vni(r1, 100, want)
 
 
 def _zebra_vni100_ambiguous(r1):
@@ -564,3 +568,60 @@ def test_vlan_aware_bridge_domains(tgen):
     )
     config(r1, "configure terminal\nno debug zebra vxlan\n")
     system_config.commit(r1, [system_config.delete("logging", "file")])
+
+
+def _interface(r1, name, vrf, up):
+    "zebra has the device name in the VRF vrf, up or down"
+    out = json.loads(r1.vtysh_cmd(f"show interface {name} json"))
+    status = "up" if up else "down"
+    return topotest.json_cmp(
+        out, {name: {"vrfName": vrf, "administrativeStatus": status}}
+    )
+
+
+def _bridge_domain_and_instance(r1, svi):
+    """Bridge domain a and zebra's EVPN instance of its VNI 300 have the one SVI
+    svi, or none that is up"""
+    irb = _state(r1)["T30"]["vpls"]["a"]["irb"]
+    got = irb.get("svi-state"), irb.get("oper-svi")
+    want = ("resolved", svi) if svi else ("no-svi", None)
+    if got != want:
+        return f"bridge domain a has {got}, not {want}"
+    return _zebra_evpn_vni(r1, 300, {"type": "L2", "sviInterface": svi} if svi else {})
+
+
+def test_two_vlan_devices_on_a_vlan(tgen):
+    """second, a VLAN device of the other tag protocol, is on VLAN 30 of brv
+    beside brv.30. In the VRF of another tenant it takes nothing from bridge
+    domain a. In t30 the one with the lower number is the SVI while it is up,
+    and the other one while it is down. Down, both of them, there is none."""
+    r1 = tgen.gears["r1"]
+    _start(r1, _tenant("T30", "t30", [_vpls("a", 300)]))
+    _expect(lambda: _bridge_domain_and_instance(r1, "brv.30"))
+    try:
+        for cmd in (
+            "add link brv name second type vlan protocol 802.1ad id 30",
+            "set second addrgenmode none",
+            "set second master t40",
+            "set second up",
+        ):
+            r1.cmd_raises("ip link " + cmd)
+        _expect(lambda: _interface(r1, "second", "t40", True))
+        _expect(lambda: _bridge_domain_and_instance(r1, "brv.30"))
+
+        r1.cmd_raises("ip link set second master t30")
+        _expect(lambda: _interface(r1, "second", "t30", True))
+        _expect(lambda: _bridge_domain_and_instance(r1, "brv.30"))
+
+        r1.cmd_raises("ip link set brv.30 down")
+        _expect(lambda: _bridge_domain_and_instance(r1, "second"))
+        r1.cmd_raises("ip link set second down")
+        _expect(lambda: _bridge_domain_and_instance(r1, None))
+        r1.cmd_raises("ip link set second up")
+        _expect(lambda: _bridge_domain_and_instance(r1, "second"))
+        r1.cmd_raises("ip link set brv.30 up")
+        _expect(lambda: _bridge_domain_and_instance(r1, "brv.30"))
+    finally:
+        _del_link(r1, "second")
+        r1.cmd_raises("ip link set brv.30 up")
+    _expect(lambda: _bridge_domain_and_instance(r1, "brv.30"))
