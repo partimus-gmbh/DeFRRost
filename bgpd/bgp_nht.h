@@ -266,6 +266,10 @@ extern void bgp_path_nht_lists_reset(struct bgp *bgp);
  */
 extern void bgp_nht_register_nexthops(struct bgp *bgp);
 
+/*
+ * An answer about bnc, or a judgment of its gateway (bnc->change_flags), for its
+ * paths, for the copies that read their metric through them, and for its neighbors.
+ */
 extern void evaluate_paths(struct bgp_nexthop_cache *bnc);
 
 extern void bgp_nht_ifp_up(struct interface *ifp);

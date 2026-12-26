@@ -143,6 +143,13 @@ extern void bgp_path_dest_mark(struct bgp_dest *dest, struct bgp_path_info *pi);
  */
 extern void bgp_path_dest_selection_taken(struct bgp_dest *dest);
 
+/*
+ * The way pi forwards changed in itself, its IGP metric or who else forwards
+ * there, and the route stays: pi is sorted again, its destination is marked,
+ * also behind an earlier change, and a winner that stays is told again.
+ */
+extern void bgp_path_info_igp_changed(struct bgp_path_info *pi);
+
 /* The destinations marked by bgp_path_dest_mark() whose selection has not run. */
 extern unsigned int bgp_path_dest_selections_pending(void);
 
@@ -152,6 +159,15 @@ extern unsigned int bgp_path_dest_selections_pending(void);
  * such tables ends.
  */
 extern void bgp_path_dest_selections_check(void);
+
+/*
+ * An event that marks several destinations of tables whose owners select at
+ * once, before it has the first one selected: from the first mark to its last
+ * selection the others wait by its will, and the end of an event inside it,
+ * an import pass, finds them. The release checks that none is left.
+ */
+extern void bgp_path_dest_selections_hold(void);
+extern void bgp_path_dest_selections_release(void);
 
 /*
  * How bgp_path_attr_set() takes a change of the attribute. The default

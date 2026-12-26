@@ -7449,8 +7449,10 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			return;
 		}
 
+		/* on another next hop its copies wait for their selection, which the pass can bring */
+		if (safi == SAFI_EVPN)
+			bgp_path_dest_selections_hold();
 		bgp_update_check_valid_flags(peer, dest, afi, safi, pi, accept_own);
-
 
 		/*
 		 * The copies of an EVPN route follow every change of it in place, also
@@ -7459,6 +7461,10 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		if (safi == SAFI_EVPN && (!same_attr || labels_changed || force_evpn_import ||
 					  !CHECK_FLAG(pi->flags, BGP_PATH_VALID)))
 			bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
+		if (safi == SAFI_EVPN) {
+			bgp_evpn_waiting_copies_select(pi);
+			bgp_path_dest_selections_release();
+		}
 
 		/* The path may have been counted again above
 		 * (bgp_path_info_restore() or bgp_damp_update()).

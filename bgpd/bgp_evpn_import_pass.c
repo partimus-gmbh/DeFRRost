@@ -349,8 +349,11 @@ static void pass_begins(void)
 
 static void pass_ends(enum evpn_import_op op)
 {
-	/* a route can end while another destination waits for its selection */
-	assert(bgp_path_dest_selections_pending() == pass_found_pending);
+	/*
+	 * A route can end while another destination waits for its selection. A pass
+	 * leaves none of its own, and can select one that waited.
+	 */
+	assert(bgp_path_dest_selections_pending() <= pass_found_pending);
 	if (op == EVPN_IMPORT_UPDATE)
 		bgp_path_dest_selections_check();
 	pass_runs = false;
