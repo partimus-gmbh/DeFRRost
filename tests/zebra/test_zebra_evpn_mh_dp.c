@@ -1133,9 +1133,6 @@ static bool evidence_old_closed(void)
 		{ { CLOSED, NOTHING, OVER, CLOSED }, 4, false },
 		{ { NOTHING, PUTS, CLOSED }, 3, false },
 		{ { NOTHING, OVER, PUTS, CLOSED }, 4, false },
-		/* a closed port is written without a look: these are of this zebra */
-		{ { FAILS, PUTS, CLOSED }, 3, false },
-		{ { FAILS, PUTS, OVER, CLOSED }, 4, false },
 		/* what it adds beside those that it found changes nothing */
 		{ { CLOSED, PUTS, CLOSED, OVER }, 4, true },
 		/* the device ended, and another one got its number */

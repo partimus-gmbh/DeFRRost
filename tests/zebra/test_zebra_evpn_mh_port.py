@@ -20,6 +20,7 @@ for case in [
     "closed beside a device for one VNI",
     "an earlier zebra had closed the port, its first look is late",
     "an earlier zebra had closed the port, its bond is heard of late",
+    "an earlier zebra had closed the port, then another device or segment",
     "somebody deletes a drop again and again",
     "somebody deletes the clsact again and again",
     "somebody deletes the clsact of an all-active port",

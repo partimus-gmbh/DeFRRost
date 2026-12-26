@@ -594,6 +594,13 @@ static bool key_same(const struct zebra_tc_key *a, const struct zebra_tc_key *b)
 	       a->handle == b->handle;
 }
 
+static bool port_looked(const struct world *w)
+{
+	const struct zevpn_dp_evidence_dev *dev = zevpn_dp_evidence_find(&w->evidence, PORT);
+
+	return dev && dev->looked;
+}
+
 /* A plan has one message for a key, and a drop of the site is not the one of the overlay. */
 static void judge_plan(struct world *w, const struct zevpn_dp_plan *plan)
 {
@@ -650,6 +657,8 @@ static void pass_end(struct world *w)
 		unsigned int next = 0;
 
 		port |= write->ifindex == PORT;
+		if (write->ifindex == PORT && !port_looked(w))
+			redden(w, "a row is put at a port that no look has seen");
 		if (write->op == ZEVPN_DP_PUT)
 			zevpn_dp_evidence_step(&w->evidence, &put);
 		while (write->op == ZEVPN_DP_VLANS &&
@@ -1420,8 +1429,6 @@ static bool closed_before(bool unheard)
  * another one, with no row of anybody, or the port gets another segment. The segment is
  * all-active, or it closes the port first and the other one is all-active.
  */
-static unsigned int reached[2];
-
 static bool closed_and_then(enum happens to, bool other_device, bool closes_first,
 			    unsigned int then, unsigned int secs)
 {
@@ -1460,9 +1467,6 @@ static bool closed_and_then(enum happens to, bool other_device, bool closes_firs
 			w.port_unseen = false;
 		}
 		world_step(&w);
-		if (zevpn_dp_evidence_find(&w.evidence, PORT) &&
-		    zevpn_dp_evidence_find(&w.evidence, PORT)->closed_unseen)
-			reached[other_device]++;
 		if (!other_device && !closes_first && passing(w.devs, &w.port) & ~before)
 			redden(&w, "a port that was closed opens before bgpd frees it");
 	}
@@ -1479,18 +1483,17 @@ static bool closed_and_then(enum happens to, bool other_device, bool closes_firs
 	return !w.red;
 }
 
-static void closed_and_then_all(void)
+static bool closed_and_then_all(void)
 {
 	static const enum happens tos[] = { SPLITS, SPLITS_OTHERWISE, NOT_FORWARDER, FORWARDER };
 	static const unsigned int secs[] = { 0, 1, 2, 5, 30, 61, 70 };
+	bool ok = true;
 
 	for (unsigned int i = 0; i < 4 * array_size(tos); i++)
 		for (unsigned int j = 0; j < array_size(secs); j++)
 			for (unsigned int k = 0; k < array_size(secs); k++)
-				closed_and_then(tos[i / 4], i & 1, i & 2, secs[j], secs[k]);
-	printf("steps with rows of this zebra in front of the first look: %u and %u\n", reached[0],
-	       reached[1]);
-	printf("%lu runs\n", runs);
+				ok &= closed_and_then(tos[i / 4], i & 1, i & 2, secs[j], secs[k]);
+	return ok;
 }
 
 /* Somebody opens the port behind each write: the next try is a second away at most. */
@@ -1534,10 +1537,6 @@ int main(int argc, char **argv)
 	/* "wide": each step between each two things, minutes */
 	if (argc > 1 && !strcmp(argv[1], "wide"))
 		stride = 1;
-	if (argc > 1 && !strcmp(argv[1], "walk")) {
-		closed_and_then_all();
-		return 0;
-	}
 	check("closed with some open VLANs, every two things", every_two(OPENS));
 	check("closed as a whole, every two things", every_two(NO_VLAN));
 	check("all-active with answers that differ, every two things", every_two(SPLITS));
@@ -1548,6 +1547,8 @@ int main(int argc, char **argv)
 	check("an earlier zebra had closed the port, its first look is late", closed_before(false));
 	check("an earlier zebra had closed the port, its bond is heard of late",
 	      closed_before(true));
+	check("an earlier zebra had closed the port, then another device or segment",
+	      closed_and_then_all());
 	check("somebody deletes a drop again and again", rival_for_ever(OPENS, RIVAL_DELETES_DROP));
 	check("somebody deletes the clsact again and again", rival_for_ever(OPENS, RIVAL_CLSACT));
 	check("somebody deletes the clsact of an all-active port",

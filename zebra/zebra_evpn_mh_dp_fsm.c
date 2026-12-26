@@ -419,7 +419,7 @@ static void evidence_look(struct zevpn_dp_evidence_dev *dev, const struct zebra_
 	}
 	dev->old_drop = drop && (dev->old_drop || !dev->looked);
 	dev->old_bias_drop = bias_drop && (dev->old_bias_drop || !dev->looked);
-	dev->old_closed = closes && (dev->old_closed || (!dev->looked && !dev->closed_unseen));
+	dev->old_closed = closes && (dev->old_closed || !dev->looked);
 	dev->seen = true;
 	dev->looked = true;
 }
@@ -452,9 +452,11 @@ static void evidence_dev_step(struct zevpn_dp_evidence *evidence,
 		dev = darr_insert(evidence->devs, at);
 		*dev = (struct zevpn_dp_evidence_dev){ .ifindex = event->ifindex };
 	}
+	/* an earlier zebra closed that device. One that got its record behind the look is the same */
+	if (ended || (another && dev->record))
+		dev->old_closed = false;
 	if (another) {
 		dev->seen = false;
-		dev->closed_unseen = false;
 		can_everything(dev);
 	}
 	dev->record = ended ? 0 : event->record;
@@ -464,7 +466,6 @@ static void evidence_dev_step(struct zevpn_dp_evidence *evidence,
 							    false, &hook);
 
 		can_row(dev, id);
-		dev->closed_unseen |= !dev->looked && row_closes(id.row);
 	}
 	if (good)
 		evidence_look(dev, event->look, event->bridge && event->record);

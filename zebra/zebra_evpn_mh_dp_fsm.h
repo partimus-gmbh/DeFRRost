@@ -248,10 +248,11 @@ struct zevpn_dp_evidence_dev {
 	bool old_drop;
 	/* the same of a drop of what a peer sent: the node had a peer then */
 	bool old_bias_drop;
-	/* the same of a row that only a port has whose VLANs are closed */
+	/*
+	 * the same of a row that only a port has whose VLANs are closed. It ends with the
+	 * device. This run puts nothing at a device before a good look
+	 */
 	bool old_closed;
-	/* this run put such a row before it had a good look: what is there then is its own */
-	bool closed_unseen;
 
 	/* write the mark's byte */
 	bool mark;
