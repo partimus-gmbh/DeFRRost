@@ -124,7 +124,7 @@ static ifindex_t macvlan_on(const struct zevpn_place_facts *f, const struct svi 
 	return lowest;
 }
 
-/* An L2 instance serves without an SVI too, but not on one that bgpd takes for another tenant's */
+/* An L2 instance serves without an SVI too, but not on one in the VRF of another tenant */
 static enum zevpn_word l2_svi_word(const struct zevpn_place_facts *f, const struct svi *svi)
 {
 	if (!svi->up || (svi->vrf_found && (svi->vrf == f->tenant || svi->vrf == f->default_vrf)))

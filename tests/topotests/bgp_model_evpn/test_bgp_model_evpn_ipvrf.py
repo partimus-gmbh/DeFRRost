@@ -536,9 +536,14 @@ def bd100_not_live(r1, reason):
     def check():
         zebra = r1.vtysh_json("show evpn vni 100 json")
         bgp = r1.vtysh_json("show bgp l2vpn evpn vni 100 json")
+        want = {
+            "inKernel": "False",
+            "modelReason": "not published",
+            "modelReasonDetail": "zebra has not added it, see show evpn vni 100",
+        }
         return topotest.json_cmp(
             zebra, {"state": "Down", "downReason": reason}
-        ) or topotest.json_cmp(bgp, {"inKernel": "False"})
+        ) or topotest.json_cmp(bgp, want)
 
     return check
 

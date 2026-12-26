@@ -255,7 +255,6 @@ struct state {
 		uint8_t name;
 		uint8_t bind;
 		uint8_t dropped;
-		uint8_t vrf;
 		uint8_t host;
 		uint8_t subnet;
 		uint8_t wanted;
@@ -465,6 +464,25 @@ static void vni_end(struct state *st, int i)
 	st->l2[i].announced = false;
 }
 
+/* zebra adds the VNI of a bridge domain whose device is up and whose SVI is in its tenant's VRF */
+static bool serves(const struct state *st, int i)
+{
+	return device_up(st, i) && in_tenant(st, i);
+}
+
+static void vni_look(struct state *st, int i)
+{
+	bool was = st->l2[i].announced;
+
+	if (!serves(st, i)) {
+		vni_end(st, i);
+		return;
+	}
+	vni_tell(st, i);
+	if (!was)
+		host_tell(st, i);
+}
+
 static void l3_tell(struct state *st, int t)
 {
 	for (int i = 0; i < BDS; i++)
@@ -516,10 +534,7 @@ static void zebra_commit(struct state *st)
 			continue;
 		}
 		st->l2[i].name = c->bd[i];
-		if (device_up(st, i)) {
-			vni_tell(st, i);
-			host_tell(st, i);
-		}
+		vni_look(st, i);
 		subnet_sync(st, i);
 	}
 }
@@ -530,8 +545,7 @@ static void svi_moves(struct state *st, int i, uint8_t vrf)
 	st->svi[i] = vrf;
 	if (!st->l2[i].name)
 		return;
-	if (device_up(st, i))
-		vni_tell(st, i);
+	vni_look(st, i);
 	subnet_sync(st, i);
 }
 
@@ -685,16 +699,6 @@ static void bd_input(struct state *st, struct bd *bd, enum bgp_evpn_bd_bind_inpu
 	}
 }
 
-static void bd_evaluate(struct state *st, struct bd *bd)
-{
-	bool fits = (bd->bind != BGP_EVPN_BD_PRESENT && bd->bind != BGP_EVPN_BD_INCOMPATIBLE) ||
-		    in_vrf(st, bd->name, bd->vrf);
-
-	bd_input(st, bd,
-		 fits ? BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE
-		      : BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE);
-}
-
 static void link_step(struct link *link, enum bgp_evpn_link_bind_input input,
 		      struct bgp_evpn_link_bind_out *out)
 {
@@ -775,8 +779,6 @@ static void bgpd_commit(struct state *st)
 			st->bd[i].name = c->bd[i];
 			bd_input(st, &st->bd[i], BGP_EVPN_BD_IN_MADE);
 		}
-		if (st->bd[i].name)
-			bd_evaluate(st, &st->bd[i]);
 	}
 	for (int t = 0; t < TENANTS; t++) {
 		if (!st->link[t].name) {
@@ -877,13 +879,6 @@ static void bgpd_vrf(struct state *st, uint8_t vrf)
 	if (!vrf)
 		return;
 	link_ask(st, &st->link[RED]);
-	for (int i = 0; i < BDS; i++) {
-		if (!st->bd[i].name || st->bd[i].bind != BGP_EVPN_BD_INCOMPATIBLE)
-			continue;
-		bd_evaluate(st, &st->bd[i]);
-		if (st->bd[i].wanted)
-			bd_ask(st, &st->bd[i]);
-	}
 }
 
 static void bgpd_l2(struct state *st, const struct msg *m, struct bd *bd)
@@ -892,10 +887,7 @@ static void bgpd_l2(struct state *st, const struct msg *m, struct bd *bd)
 
 	switch ((enum said)m->what) {
 	case VNI_ADD:
-		bd->vrf = m->vrf;
-		bd_input(st, bd,
-			 in_vrf(st, bd->name, bd->vrf) ? BGP_EVPN_BD_IN_ADD_COMPATIBLE
-						       : BGP_EVPN_BD_IN_ADD_INCOMPATIBLE);
+		bd_input(st, bd, BGP_EVPN_BD_IN_ADD);
 		break;
 	case VNI_DEL:
 		bd_input(st, bd, BGP_EVPN_BD_IN_DEL);
@@ -1054,7 +1046,7 @@ static void zebra_starts(struct state *st)
 		st->l2[i].name = zebra_config(st)->bd[i];
 		if (!st->l2[i].name)
 			continue;
-		st->l2[i].announced = device_up(st, i);
+		st->l2[i].announced = serves(st, i);
 		subnet_sync(st, i);
 	}
 	st->to_bgpd = (struct stream_of){};
@@ -1120,14 +1112,8 @@ static bool happens(struct state *st, int k)
 	switch (k) {
 	case DEVICE:
 		st->device = !st->device;
-		if (!st->l2[X].name)
-			return true;
-		if (!st->device) {
-			vni_end(st, X);
-		} else {
-			vni_tell(st, X);
-			host_tell(st, X);
-		}
+		if (st->l2[X].name)
+			vni_look(st, X);
 		return true;
 	case HOST:
 		st->host = !st->host;

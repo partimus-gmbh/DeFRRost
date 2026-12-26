@@ -412,7 +412,7 @@ def test_ead_evi_follows_live_vni(tgen):
             ),
             "zebra's VNI 100 in BLUE",
         )
-        expect(bd100_is(r1, "none", False), "bd100 not live in BLUE")
+        expect(bd100_is(r1, "not published", False), "bd100 not live in BLUE")
         others = [rds[200], rds[300]]
         expect(ead_evi_rds_are(tgen, others), "EAD-EVI of 100 gone")
 

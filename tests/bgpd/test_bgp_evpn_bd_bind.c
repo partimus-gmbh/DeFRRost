@@ -17,11 +17,9 @@
  * A second walk joins the step with what it is for, one address that bgpd
  * tells zebra with one of two MACs, see struct joined.
  *
- * The judge of the SVI's VRF, which makes the step's inputs, is asked for
- * every place of an SVI, with the bridge domain's VRF there and missing. A
- * third walk joins it with the step, the time of a held binding, zebra and
- * the kernel, see struct whole, and runs again with one part of the wiring
- * wrong at a time.
+ * A third walk joins it with zebra's judge of the bridge domain, the time that
+ * one gives an SVI outside of the tenant's VRF, and the kernel, see struct
+ * whole, and runs again with one part of the wiring wrong at a time.
  */
 
 #include <zebra.h>
@@ -30,6 +28,7 @@
 
 #include "bgpd/bgp_evpn_bd_bind.h"
 #include "bgpd/bgp_evpn_bd_link.h"
+#include "zebra/zebra_evpn_place.h"
 
 #define BINDS  (BGP_EVPN_BD_ENDED + 1)
 #define INPUTS BGP_EVPN_BD_INPUTS
@@ -41,21 +40,16 @@ struct node {
 };
 
 static const char *const bind_names[BINDS] = {
-	[BGP_EVPN_BD_ABSENT] = "absent", [BGP_EVPN_BD_PRESENT] = "present",
-	[BGP_EVPN_BD_HELD] = "held",	 [BGP_EVPN_BD_INCOMPATIBLE] = "incompatible",
-	[BGP_EVPN_BD_STALE] = "stale",	 [BGP_EVPN_BD_ENDED] = "ended",
+	[BGP_EVPN_BD_ABSENT] = "absent",
+	[BGP_EVPN_BD_PRESENT] = "present",
+	[BGP_EVPN_BD_STALE] = "stale",
+	[BGP_EVPN_BD_ENDED] = "ended",
 };
 
 static const char *const input_names[INPUTS] = {
 	[BGP_EVPN_BD_IN_MADE] = "made",
-	[BGP_EVPN_BD_IN_ADD_COMPATIBLE] = "add(compatible)",
-	[BGP_EVPN_BD_IN_ADD_DOUBT] = "add(doubt)",
-	[BGP_EVPN_BD_IN_ADD_INCOMPATIBLE] = "add(incompatible)",
+	[BGP_EVPN_BD_IN_ADD] = "add",
 	[BGP_EVPN_BD_IN_DEL] = "del",
-	[BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE] = "revalidate(compatible)",
-	[BGP_EVPN_BD_IN_REVALIDATE_DOUBT] = "revalidate(doubt)",
-	[BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE] = "revalidate(incompatible)",
-	[BGP_EVPN_BD_IN_TIME_OVER] = "time over",
 	[BGP_EVPN_BD_IN_ZEBRA_UP] = "zebra up",
 	[BGP_EVPN_BD_IN_SYNC_COMPLETE] = "sync(complete)",
 	[BGP_EVPN_BD_IN_SYNC_INCOMPLETE] = "sync(incomplete)",
@@ -80,114 +74,42 @@ struct cell {
 
 #define AB BGP_EVPN_BD_ABSENT
 #define PR BGP_EVPN_BD_PRESENT
-#define HE BGP_EVPN_BD_HELD
-#define IC BGP_EVPN_BD_INCOMPATIBLE
 #define ST BGP_EVPN_BD_STALE
 #define EN BGP_EVPN_BD_ENDED
 
 static const struct cell table[INPUTS][BGP_EVPN_BD_ENDED] = {
 	/* made: only from the zero value, see refusals */
-	[BGP_EVPN_BD_IN_MADE] = { { AB, 's', "W" },
-				  { PR, 'k', "" },
-				  { HE, 'k', "" },
-				  { IC, 'k', "" },
-				  { ST, 'k', "" } },
-	[BGP_EVPN_BD_IN_ADD_COMPATIBLE] = { { PR, 'k', "Pa" },
-					    { PR, 'k', "P" },
-					    { PR, 'k', "P" },
-					    { PR, 'k', "Pa" },
-					    { PR, 'k', "RP" } },
-	[BGP_EVPN_BD_IN_ADD_DOUBT] = { { IC, 's', "" },
-				       { HE, 'k', "P" },
-				       { HE, 'k', "P" },
-				       { IC, 's', "" },
-				       { HE, 'k', "RP" } },
-	[BGP_EVPN_BD_IN_ADD_INCOMPATIBLE] = { { IC, 's', "" },
-					      { IC, 's', "UE" },
-					      { IC, 's', "UE" },
-					      { IC, 's', "" },
-					      { IC, 's', "UE" } },
-	[BGP_EVPN_BD_IN_DEL] = { { AB, 'k', "" },
-				 { AB, 'k', "UE" },
-				 { AB, 'k', "UE" },
-				 { AB, 'k', "" },
-				 { AB, 'k', "UE" } },
-	[BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE] = { { AB, 'k', "" },
-						   { PR, 'k', "" },
-						   { PR, 'k', "" },
-						   { AB, 'k', "W" },
-						   { ST, 'k', "" } },
-	[BGP_EVPN_BD_IN_REVALIDATE_DOUBT] = { { AB, 'k', "" },
-					      { HE, 'k', "" },
-					      { HE, 'k', "" },
-					      { IC, 's', "" },
-					      { ST, 'k', "" } },
-	[BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE] = { { AB, 'k', "" },
-						     { IC, 's', "UE" },
-						     { IC, 's', "UE" },
-						     { IC, 's', "" },
-						     { ST, 'k', "" } },
-	[BGP_EVPN_BD_IN_TIME_OVER] = { { AB, 'k', "" },
-				       { PR, 'k', "" },
-				       { IC, 's', "UE" },
-				       { IC, 'k', "" },
-				       { ST, 'k', "" } },
-	[BGP_EVPN_BD_IN_ZEBRA_UP] = { { AB, 's', "" },
-				      { ST, 's', "" },
-				      { ST, 's', "" },
-				      { AB, 's', "" },
-				      { ST, 's', "" } },
-	[BGP_EVPN_BD_IN_SYNC_COMPLETE] = { { AB, 'k', "" },
-					   { PR, 'k', "S" },
-					   { HE, 'k', "S" },
-					   { IC, 'k', "" },
-					   { AB, 'k', "UE" } },
-	[BGP_EVPN_BD_IN_SYNC_INCOMPLETE] = { { AB, 'k', "" },
-					     { PR, 'k', "S" },
-					     { HE, 'k', "S" },
-					     { IC, 'k', "" },
-					     { AB, 'k', "UE" } },
-	[BGP_EVPN_BD_IN_SENT] = { { AB, 'c', "" },
-				  { PR, 'c', "" },
-				  { HE, 'c', "" },
-				  { IC, 'c', "" },
-				  { ST, 'c', "" } },
-	[BGP_EVPN_BD_IN_COVERED] = { { AB, 'c', "" },
-				     { PR, 'c', "" },
-				     { HE, 'c', "" },
-				     { IC, 'c', "" },
-				     { ST, 'c', "" } },
-	[BGP_EVPN_BD_IN_NEW_INCARNATION] = { { AB, 'k', "" },
-					     { AB, 'k', "E" },
-					     { AB, 'k', "E" },
-					     { AB, 'k', "" },
-					     { AB, 'k', "E" } },
-	[BGP_EVPN_BD_IN_RETIRE] = { { EN, 'k', "F" },
-				    { EN, 'k', "UEF" },
-				    { EN, 'k', "UEF" },
-				    { EN, 'k', "F" },
-				    { EN, 'k', "UEF" } },
+	[BGP_EVPN_BD_IN_MADE] = { { AB, 's', "W" }, { PR, 'k', "" }, { ST, 'k', "" } },
+	[BGP_EVPN_BD_IN_ADD] = { { PR, 'k', "Pa" }, { PR, 'k', "P" }, { PR, 'k', "RP" } },
+	[BGP_EVPN_BD_IN_DEL] = { { AB, 'k', "" }, { AB, 'k', "UE" }, { AB, 'k', "UE" } },
+	[BGP_EVPN_BD_IN_ZEBRA_UP] = { { AB, 's', "" }, { ST, 's', "" }, { ST, 's', "" } },
+	[BGP_EVPN_BD_IN_SYNC_COMPLETE] = { { AB, 'k', "" }, { PR, 'k', "S" }, { AB, 'k', "UE" } },
+	[BGP_EVPN_BD_IN_SYNC_INCOMPLETE] = { { AB, 'k', "" }, { PR, 'k', "S" }, { AB, 'k', "UE" } },
+	[BGP_EVPN_BD_IN_SENT] = { { AB, 'c', "" }, { PR, 'c', "" }, { ST, 'c', "" } },
+	[BGP_EVPN_BD_IN_COVERED] = { { AB, 'c', "" }, { PR, 'c', "" }, { ST, 'c', "" } },
+	[BGP_EVPN_BD_IN_NEW_INCARNATION] = { { AB, 'k', "" }, { AB, 'k', "E" }, { AB, 'k', "E" } },
+	[BGP_EVPN_BD_IN_RETIRE] = { { EN, 'k', "F" }, { EN, 'k', "UEF" }, { EN, 'k', "UEF" } },
 };
 
 static const char *const rules[] = {
 #define TABLE 0
 	"every answer is the table's",
 #define LIVE_PUBLISHED 1
-	"the VNI is live exactly while the binding is present, held or stale",
+	"the VNI is live exactly while the binding is present or stale",
 #define DROPPED_WRITERS 2
-	"dropped is cleared exactly by a request sent, set exactly by the make, zebra's connect and what leaves or finds the binding incompatible",
+	"dropped is cleared exactly by a request sent, set exactly by the make and zebra's connect",
 #define ASK_EXACT 3
-	"the replay is asked exactly where the binding goes present from absent or incompatible with dropped set",
+	"the replay is asked exactly where the binding goes present from absent with dropped set",
 #define WANT_EXACT 4
-	"the replay is wanted exactly at the make and where an incompatible observation turns compatible",
+	"the replay is wanted exactly at the make",
 #define PUBLISH_BY_ADD 5
-	"exactly a compatible add publishes, and one in doubt what is published already, a reinstall only from stale and right before the publish",
+	"exactly an add publishes, a reinstall only from stale and right before the publish",
 #define UNPUBLISH_EXACT 6
-	"a publication is withdrawn exactly where the binding leaves present, held or stale, but for a new VNI",
+	"a publication is withdrawn exactly where the binding leaves present or stale, but for a new VNI",
 #define QUIET_INPUTS 7
 	"a request does nothing, a new VNI changes only the binding and withdraws nothing",
 #define ZEBRA_UP_STALE 8
-	"zebra's connect leaves absent or stale with dropped set, the sweep comes exactly from the echo in present or held",
+	"zebra's connect leaves absent or stale with dropped set, the sweep comes exactly from the echo in present",
 #define ENDED_TERMINAL 9
 	"nothing follows the end",
 #define REFUSALS 10
@@ -195,7 +117,7 @@ static const char *const rules[] = {
 #define ALL_REACHED 11
 	"every binding with dropped set and clear is reached, and the end",
 #define RECALL_EXACT 12
-	"what zebra was told is recalled exactly where the binding leaves present, held or stale, a new VNI among them",
+	"what zebra was told is recalled exactly where the binding leaves present or stale, a new VNI among them",
 #define RECALL_ORDER 13
 	"a recall stands behind the unpublish and before the free, never with a publish, an ask or a want",
 #define JOINED_NONE 14
@@ -206,24 +128,20 @@ static const char *const rules[] = {
 	"joined: no install leaves bgpd while the VNI is not live",
 #define JOINED_MET 17
 	"joined: a recall met each address in zebra, behind an install zebra had still to read, in a VNI made again",
-#define DOUBT_WAITS 18
-	"a doubt starts no publication and ends none, the end of the time ends exactly a held one",
-#define TIME_EXACT 19
-	"the time starts exactly on the way into held and stops exactly on the way out",
-#define JUDGE 20
-	"every verdict on an SVI is the table's, with the VRF there and missing",
-#define WHOLE_REST 21
-	"whole: nothing under way and not held, published exactly with a VNI that has no SVI, one in the tenant's VRF, or one in default while that is missing",
-#define WHOLE_TIME 22
-	"whole: the timer runs exactly while the binding is held, but for one that was over without zebra, and no longer than its time",
-#define WHOLE_WORD 23
-	"whole: a publication ends at an SVI in another VRF in the step that says it, at the VNI's end or at the time, never on the VRF's way",
-#define WHOLE_ALONE 24
+#define WHOLE_REST 18
+	"whole: nothing under way, published exactly with a VNI that has no SVI, one in the tenant's VRF, or one in default while that is missing or its time runs",
+#define WHOLE_TIME 19
+	"whole: the time runs only while the SVI is in default beside the tenant's VRF, and no longer than it is",
+#define WHOLE_WORD 20
+	"whole: a publication ends only by zebra's word, for the device, an SVI elsewhere or the end of the time",
+#define WHOLE_NEW 21
+	"whole: a bridge domain that did not serve never does with its SVI outside",
+#define WHOLE_ALONE 22
 	"whole: without zebra no publication ends or starts",
-#define WHOLE_LINK 25
-	"whole: linked only while the SVI said last is in the tenant's VRF, at rest exactly while it is there",
-#define WHOLE_MET 26
-	"whole: a held binding, the end of its time and one without zebra are met",
+#define WHOLE_LINK 23
+	"whole: at rest linked exactly while the SVI is in the tenant's VRF, and never by the VRF before",
+#define WHOLE_MET 24
+	"whole: a time that runs, its end, a VRF back under another number and a zebra that starts are met",
 };
 
 #define RULES array_size(rules)
@@ -241,7 +159,7 @@ static void rule(int r, bool ok, const char *what)
 
 static bool published(enum bgp_evpn_bd_bind bind)
 {
-	return bind == BGP_EVPN_BD_PRESENT || bind == BGP_EVPN_BD_HELD || bind == BGP_EVPN_BD_STALE;
+	return bind == BGP_EVPN_BD_PRESENT || bind == BGP_EVPN_BD_STALE;
 }
 
 static bool has(const struct bgp_evpn_bd_bind_out *out, enum bgp_evpn_bd_action action)
@@ -322,7 +240,7 @@ static void step(const struct node *from, enum bgp_evpn_bd_bind_input input, str
 	struct bgp_evpn_bd_bind_state s = from->state;
 	struct bgp_evpn_bd_bind_out out = bgp_evpn_bd_bind_step(s, input);
 	struct bgp_evpn_bd_bind_state n = out.next;
-	bool want, set, clear;
+	bool set, clear;
 	char what[200];
 
 	snprintfrr(what, sizeof(what), "%s%s, live %d, %s", bind_names[s.bind],
@@ -351,28 +269,17 @@ static void step(const struct node *from, enum bgp_evpn_bd_bind_input input, str
 	rule(LIVE_PUBLISHED, to->live == published(n.bind), what);
 
 	clear = input == BGP_EVPN_BD_IN_SENT || input == BGP_EVPN_BD_IN_COVERED;
-	set = input == BGP_EVPN_BD_IN_MADE || input == BGP_EVPN_BD_IN_ZEBRA_UP ||
-	      (n.bind == BGP_EVPN_BD_INCOMPATIBLE &&
-	       (s.bind != BGP_EVPN_BD_INCOMPATIBLE || input == BGP_EVPN_BD_IN_ADD_DOUBT ||
-		input == BGP_EVPN_BD_IN_ADD_INCOMPATIBLE ||
-		input == BGP_EVPN_BD_IN_REVALIDATE_DOUBT ||
-		input == BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE));
+	set = input == BGP_EVPN_BD_IN_MADE || input == BGP_EVPN_BD_IN_ZEBRA_UP;
 	rule(DROPPED_WRITERS, clear ? !n.dropped : set ? n.dropped : n.dropped == s.dropped, what);
 
 	rule(ASK_EXACT,
 	     has(&out, BGP_EVPN_BD_DO_ASK) ==
-		     ((s.bind == BGP_EVPN_BD_ABSENT || s.bind == BGP_EVPN_BD_INCOMPATIBLE) &&
-		      n.bind == BGP_EVPN_BD_PRESENT && s.dropped),
+		     (s.bind == BGP_EVPN_BD_ABSENT && n.bind == BGP_EVPN_BD_PRESENT && s.dropped),
 	     what);
 
-	want = input == BGP_EVPN_BD_IN_MADE || (input == BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE &&
-						s.bind == BGP_EVPN_BD_INCOMPATIBLE);
-	rule(WANT_EXACT, has(&out, BGP_EVPN_BD_DO_WANT) == want, what);
+	rule(WANT_EXACT, has(&out, BGP_EVPN_BD_DO_WANT) == (input == BGP_EVPN_BD_IN_MADE), what);
 
-	rule(PUBLISH_BY_ADD,
-	     has(&out, BGP_EVPN_BD_DO_PUBLISH) ==
-		     (input == BGP_EVPN_BD_IN_ADD_COMPATIBLE ||
-		      (input == BGP_EVPN_BD_IN_ADD_DOUBT && published(s.bind))),
+	rule(PUBLISH_BY_ADD, has(&out, BGP_EVPN_BD_DO_PUBLISH) == (input == BGP_EVPN_BD_IN_ADD),
 	     what);
 	for (int k = 0; k < out.n; k++)
 		if (out.actions[k] == BGP_EVPN_BD_DO_REINSTALL)
@@ -413,93 +320,13 @@ static void step(const struct node *from, enum bgp_evpn_bd_bind_input input, str
 	for (int k = 0; k < out.n; k++)
 		if (is_sweep(out.actions[k]))
 			rule(ZEBRA_UP_STALE,
-			     (s.bind == BGP_EVPN_BD_PRESENT || s.bind == BGP_EVPN_BD_HELD) &&
+			     s.bind == BGP_EVPN_BD_PRESENT &&
 				     (out.actions[k] == BGP_EVPN_BD_DO_SWEEP_COMPLETE) ==
 					     (input == BGP_EVPN_BD_IN_SYNC_COMPLETE),
 			     what);
 	if ((input == BGP_EVPN_BD_IN_SYNC_COMPLETE || input == BGP_EVPN_BD_IN_SYNC_INCOMPLETE) &&
-	    (s.bind == BGP_EVPN_BD_PRESENT || s.bind == BGP_EVPN_BD_HELD))
+	    s.bind == BGP_EVPN_BD_PRESENT)
 		rule(ZEBRA_UP_STALE, out.n == 1 && is_sweep(out.actions[0]), what);
-
-	if (input == BGP_EVPN_BD_IN_ADD_DOUBT || input == BGP_EVPN_BD_IN_REVALIDATE_DOUBT)
-		rule(DOUBT_WAITS, published(n.bind) == published(s.bind), what);
-	if (input == BGP_EVPN_BD_IN_TIME_OVER)
-		rule(DOUBT_WAITS,
-		     published(n.bind) == (published(s.bind) && s.bind != BGP_EVPN_BD_HELD), what);
-	rule(TIME_EXACT,
-	     bgp_evpn_bd_bind_time(s.bind, n.bind) ==
-		     (s.bind == n.bind		   ? BGP_EVPN_BD_TIME_KEEP
-		      : n.bind == BGP_EVPN_BD_HELD ? BGP_EVPN_BD_TIME_START
-		      : s.bind == BGP_EVPN_BD_HELD ? BGP_EVPN_BD_TIME_STOP
-						   : BGP_EVPN_BD_TIME_KEEP),
-	     what);
-}
-
-static const char *const verdict_names[] = {
-	[BGP_EVPN_BD_SVI_FITS] = "fits",
-	[BGP_EVPN_BD_SVI_AWAY] = "away",
-	[BGP_EVPN_BD_SVI_DOUBT] = "doubt",
-	[BGP_EVPN_BD_SVI_WRONG] = "wrong",
-};
-
-#define FITS  BGP_EVPN_BD_SVI_FITS
-#define AWAY  BGP_EVPN_BD_SVI_AWAY
-#define DOUBT BGP_EVPN_BD_SVI_DOUBT
-#define WRONG BGP_EVPN_BD_SVI_WRONG
-
-/*
- * The verdicts on an SVI, by where it is and by the bridge domain's VRF:
- * RED there, RED missing, the default VRF, which is always there.
- */
-static const struct {
-	bool svi;
-	vrf_id_t vrf_id;
-	const char *vrf;
-	enum bgp_evpn_bd_svi there, missing, in_default;
-} verdicts[] = {
-	/* no SVI, whatever zebra says beside it */
-	{ false, VRF_DEFAULT, "default", FITS, FITS, FITS },
-	{ false, 11, "BLUE", FITS, FITS, FITS },
-	{ false, 12, NULL, FITS, FITS, FITS },
-	{ false, VRF_UNKNOWN, NULL, FITS, FITS, FITS },
-	{ true, VRF_DEFAULT, "default", DOUBT, AWAY, FITS },
-	/* a number no VRF has now */
-	{ true, 12, NULL, DOUBT, AWAY, DOUBT },
-	{ true, 11, "BLUE", WRONG, WRONG, WRONG },
-	/* zebra has no number for it */
-	{ true, VRF_UNKNOWN, NULL, WRONG, WRONG, WRONG },
-};
-
-static void judge(const char *own, bool own_there, unsigned int k, enum bgp_evpn_bd_svi want)
-{
-	struct bgp_evpn_bd_svi_in in = {
-		.svi = verdicts[k].svi,
-		.vrf_id = verdicts[k].vrf_id,
-		.vrf = verdicts[k].vrf,
-		.own = own,
-		.own_there = own_there,
-	};
-	enum bgp_evpn_bd_svi got = bgp_evpn_bd_svi_judge(&in);
-	char what[200];
-
-	snprintfrr(what, sizeof(what), "%s in %s (%u), %s %s: %s", in.svi ? "an SVI" : "no SVI",
-		   in.vrf ? in.vrf : "none", in.vrf_id, own, own_there ? "there" : "missing",
-		   verdict_names[got]);
-	rule(JUDGE, got == want, what);
-}
-
-static void judge_walk(void)
-{
-	struct bgp_evpn_bd_svi_in in_own = {
-		.svi = true, .vrf_id = 10, .vrf = "RED", .own = "RED", .own_there = true
-	};
-
-	rule(JUDGE, bgp_evpn_bd_svi_judge(&in_own) == FITS, "an SVI in RED, RED there");
-	for (unsigned int k = 0; k < array_size(verdicts); k++) {
-		judge("RED", true, k, verdicts[k].there);
-		judge("RED", false, k, verdicts[k].missing);
-		judge("default", true, k, verdicts[k].in_default);
-	}
 }
 
 static unsigned int encode(const struct node *node)
@@ -528,7 +355,7 @@ enum slot {
 
 /* A stream is its messages as the digits of a number, the oldest the lowest, 0: no more */
 enum to_zebra { TELL_INSTALL = 1, TELL_DELETE = TELL_INSTALL + 2, TELL_RECALL = 5, TELLS };
-enum to_bgpd { SAY_DEL = 1, SAY_ADD, SAY_ADD_DOUBT, SAY_ADD_INCOMPATIBLE, SAY_SYNC, SAYS };
+enum to_bgpd { SAY_DEL = 1, SAY_ADD, SAY_SYNC, SAYS };
 #define TELL_CODES (TELLS * TELLS * TELLS)
 #define SAY_CODES  (SAYS * SAYS)
 
@@ -739,11 +566,7 @@ static bool joined_bgpd_reads(struct joined *j)
 	case SAY_DEL:
 		return joined_input(j, BGP_EVPN_BD_IN_DEL);
 	case SAY_ADD:
-		return joined_input(j, BGP_EVPN_BD_IN_ADD_COMPATIBLE);
-	case SAY_ADD_DOUBT:
-		return joined_input(j, BGP_EVPN_BD_IN_ADD_DOUBT);
-	case SAY_ADD_INCOMPATIBLE:
-		return joined_input(j, BGP_EVPN_BD_IN_ADD_INCOMPATIBLE);
+		return joined_input(j, BGP_EVPN_BD_IN_ADD);
 	default:
 		return joined_input(j, BGP_EVPN_BD_IN_SYNC_COMPLETE);
 	}
@@ -782,40 +605,22 @@ static bool joined_event(struct joined *j, unsigned int event)
 		j->row = MAC_NONE;
 		return say(j, SAY_DEL);
 	case 7:
-	case 8:
 		/* zebra makes the VNI, or says it again with another SVI */
 		j->vni = true;
-		return say(j, event == 7 ? SAY_ADD : SAY_ADD_INCOMPATIBLE);
+		return say(j, SAY_ADD);
+	case 8:
 	case 9:
+		return joined_zebra_restarts(j, event == 8 ? 0 : SAY_ADD);
 	case 10:
-	case 11:
-		return joined_zebra_restarts(j, event == 9    ? 0
-						: event == 10 ? SAY_ADD
-							      : SAY_ADD_INCOMPATIBLE);
-	case 12:
-		return joined_input(j, BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE);
-	case 13:
-		return joined_input(j, BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE);
-	case 14:
 		return joined_input(j, BGP_EVPN_BD_IN_SENT);
-	case 15:
+	case 11:
 		return joined_input(j, BGP_EVPN_BD_IN_NEW_INCARNATION);
-	case 16:
-		/* zebra says the VNI again, its SVI on the way */
-		j->vni = true;
-		return say(j, SAY_ADD_DOUBT);
-	case 17:
-		return joined_zebra_restarts(j, SAY_ADD_DOUBT);
-	case 18:
-		return joined_input(j, BGP_EVPN_BD_IN_REVALIDATE_DOUBT);
-	case 19:
-		return joined_input(j, BGP_EVPN_BD_IN_TIME_OVER);
 	default:
 		return joined_input(j, BGP_EVPN_BD_IN_RETIRE);
 	}
 }
 
-#define JOINED_EVENTS 21
+#define JOINED_EVENTS 13
 
 static void joined_walk(void)
 {
@@ -860,12 +665,12 @@ static void joined_walk(void)
  * The third walk: a tenant's VRF RED that goes and is made again, each time
  * under the other of two numbers, the SVI in it, which the kernel puts into
  * the default VRF then or an operator moves, and the device of the VNI;
- * zebra, which reads one change after the other and writes what it says of
- * each into one stream; bgpd, which reads one message, asks the judge and
- * makes the step; the time of a held binding in ticks; the connection, lost
- * and made; a start of bgpd. Every event in every state, breadth first to
- * the end. What has to be published is asked of the kernel, in the walk's
- * own words, never of the judge.
+ * zebra, which looks at the bridge domain behind each change, gives an SVI
+ * outside of RED its time (zevpn_svi_wait_step()) and writes what changed
+ * into one stream; bgpd, which reads one message and makes the step; the
+ * connection, lost and made; a start of zebra and one of bgpd. Every event
+ * in every state, breadth first to the end. What has to be published is
+ * asked of the kernel, in the walk's own words, never of a step.
  */
 enum place { SVI_NONE = 0, SVI_RED_A, SVI_RED_B, SVI_DEFAULT, SVI_BLUE, PLACES };
 
@@ -884,7 +689,7 @@ enum word {
 	WORD_SYNC
 };
 #define STREAM_MAX 5
-/* the ticks a binding is held */
+/* the ticks that an SVI may be outside */
 #define TICKS 2
 
 struct whole {
@@ -893,32 +698,37 @@ struct whole {
 	unsigned int number;
 	enum place svi;
 	bool device;
+	/* the ticks since the SVI is outside, no more than TICKS */
+	unsigned int outside;
+	/* zebra: its time and the ticks of that, whether it serves, the last word of the VNI */
+	struct zevpn_svi_wait wait;
+	unsigned int ticks;
+	bool serves;
+	unsigned int said;
 	/* zebra's messages bgpd has still to read, four bits each, the oldest lowest */
 	unsigned int stream;
 	bool connected;
-	/* bgpd: the binding, the SVI of the last add read and the one published */
+	/* bgpd: the binding, the SVI of the VNI it published */
 	struct bgp_evpn_bd_bind_state state;
 	bool live;
-	enum place seen, told;
-	/* the VRF RED as zebra gave it; its name is known all the time, it is configured */
+	enum place told;
+	/* the VRF RED as zebra gave it */
 	bool has_red;
 	unsigned int red_number;
-	/* the ticks left of the timer, 0: it does not run, and how many the binding was held */
-	unsigned int left, held;
 };
 
 /* one part of the wiring wrong, each found by the rule beside it */
 enum fault {
 	FAULT_NONE = 0,
-	THERE_BY_NAME,
-	DOUBT_IS_WRONG,
-	DOUBT_IS_AWAY,
-	DOUBT_STARTS_AGAIN,
-	RED_END_UNASKED,
-	RED_BACK_UNASKED,
-	TIMER_OUTLIVES,
-	HELD_UNTOLD,
-	OVER_WITHOUT_ZEBRA,
+	RED_END_UNSEEN,
+	RED_BACK_UNSEEN,
+	NO_TIME,
+	TIME_STARTS_AGAIN,
+	TIME_FOR_A_NEW_ONE,
+	END_UNTOLD,
+	SVI_UNTOLD,
+	LINK_ANYWHERE,
+	DEL_ENDS_NOTHING,
 	FAULTS,
 };
 
@@ -928,15 +738,15 @@ static const struct {
 	const char *name;
 	int rule;
 } faults[FAULTS] = {
-	[THERE_BY_NAME] = { "a VRF is there by its name", WHOLE_REST },
-	[DOUBT_IS_WRONG] = { "a doubt is wrong", WHOLE_WORD },
-	[DOUBT_IS_AWAY] = { "a doubt is a missing VRF", WHOLE_REST },
-	[DOUBT_STARTS_AGAIN] = { "a second doubt starts the time again", WHOLE_TIME },
-	[RED_END_UNASKED] = { "the end of the VRF asks nobody", WHOLE_REST },
-	[RED_BACK_UNASKED] = { "the VRF made again asks nobody", WHOLE_REST },
-	[TIMER_OUTLIVES] = { "the timer outlives the held binding", WHOLE_TIME },
-	[HELD_UNTOLD] = { "a doubt is not told to the VNI", WHOLE_LINK },
-	[OVER_WITHOUT_ZEBRA] = { "the time ends a publication without zebra", WHOLE_ALONE },
+	[RED_END_UNSEEN] = { "zebra does not look when the VRF ends", WHOLE_REST },
+	[RED_BACK_UNSEEN] = { "zebra does not look when the VRF is back", WHOLE_REST },
+	[NO_TIME] = { "an SVI outside gets no time", WHOLE_WORD },
+	[TIME_STARTS_AGAIN] = { "each look starts the time again", WHOLE_TIME },
+	[TIME_FOR_A_NEW_ONE] = { "a bridge domain that did not serve gets the time", WHOLE_NEW },
+	[END_UNTOLD] = { "the end of the time is not told", WHOLE_REST },
+	[SVI_UNTOLD] = { "another SVI is not told to the VNI", WHOLE_LINK },
+	[LINK_ANYWHERE] = { "a link does not ask where the SVI is", WHOLE_LINK },
+	[DEL_ENDS_NOTHING] = { "zebra's delete ends no publication", WHOLE_REST },
 };
 
 static unsigned long long whole_encode(const struct whole *w)
@@ -948,16 +758,19 @@ static unsigned long long whole_encode(const struct whole *w)
 	code = code << 1 | w->number;
 	code = code << 3 | w->svi;
 	code = code << 1 | w->device;
+	code = code << 2 | w->outside;
+	code = code << 1 | w->wait.runs;
+	code = code << 1 | w->wait.over;
+	code = code << 2 | w->ticks;
+	code = code << 1 | w->serves;
+	code = code << 3 | w->said;
 	code = code << 1 | w->connected;
-	code = code << 3 | w->state.bind;
+	code = code << 2 | w->state.bind;
 	code = code << 1 | w->state.dropped;
 	code = code << 1 | w->live;
-	code = code << 3 | w->seen;
 	code = code << 3 | w->told;
 	code = code << 1 | w->has_red;
-	code = code << 1 | w->red_number;
-	code = code << 2 | w->left;
-	return code << 2 | w->held;
+	return code << 1 | w->red_number;
 }
 
 static unsigned int take_bits(unsigned long long *code, unsigned int bits)
@@ -970,16 +783,20 @@ static unsigned int take_bits(unsigned long long *code, unsigned int bits)
 
 static void whole_decode(unsigned long long code, struct whole *w)
 {
-	w->held = take_bits(&code, 2);
-	w->left = take_bits(&code, 2);
+	*w = (struct whole){};
 	w->red_number = take_bits(&code, 1);
 	w->has_red = take_bits(&code, 1);
 	w->told = take_bits(&code, 3);
-	w->seen = take_bits(&code, 3);
 	w->live = take_bits(&code, 1);
 	w->state.dropped = take_bits(&code, 1);
-	w->state.bind = take_bits(&code, 3);
+	w->state.bind = take_bits(&code, 2);
 	w->connected = take_bits(&code, 1);
+	w->said = take_bits(&code, 3);
+	w->serves = take_bits(&code, 1);
+	w->ticks = take_bits(&code, 2);
+	w->wait.over = take_bits(&code, 1);
+	w->wait.runs = take_bits(&code, 1);
+	w->outside = take_bits(&code, 2);
 	w->device = take_bits(&code, 1);
 	w->svi = take_bits(&code, 3);
 	w->number = take_bits(&code, 1);
@@ -992,12 +809,19 @@ static const char *whole_text(const struct whole *w, const char *event)
 	static char text[400];
 
 	snprintfrr(text, sizeof(text),
-		   "%s, RED %d.%u, SVI %s, device %d, stream %x, connected %d, binding %s%s, live %d, seen %s, told %s, has RED %d.%u, left %u, held %u",
-		   event, w->red, w->number, place_names[w->svi], w->device, w->stream,
-		   w->connected, bind_names[w->state.bind], w->state.dropped ? " dropped" : "",
-		   w->live, place_names[w->seen], place_names[w->told], w->has_red, w->red_number,
-		   w->left, w->held);
+		   "%s, RED %d.%u, SVI %s, device %d, outside %u, zebra serves %d, time %d.%u over %d, said %u, stream %x, connected %d, binding %s%s, live %d, told %s, has RED %d.%u",
+		   event, w->red, w->number, place_names[w->svi], w->device, w->outside, w->serves,
+		   w->wait.runs, w->ticks, w->wait.over, w->said, w->stream, w->connected,
+		   bind_names[w->state.bind], w->state.dropped ? " dropped" : "", w->live,
+		   place_names[w->told], w->has_red, w->red_number);
 	return text;
+}
+
+/* Rule r of w, which event made. */
+static void whole_rule(int r, bool ok, const char *event, const struct whole *w)
+{
+	if (!ok)
+		rule(r, false, whole_text(w, event));
 }
 
 /* zebra writes one message, without a connection none: false where the stream is full. */
@@ -1015,10 +839,61 @@ static bool whole_say(struct whole *w, unsigned int word)
 	return true;
 }
 
-/* zebra says the VNI with its SVI where that is now, without the device nothing. */
-static bool whole_say_vni(struct whole *w)
+/* The SVI of the VNI is up in the default VRF and RED is there */
+static bool whole_outside(const struct whole *w)
 {
-	return !w->device || whole_say(w, WORD_ADD + w->svi);
+	return w->device && w->svi == SVI_DEFAULT && w->red;
+}
+
+/* The word that zebra has without the time: of a tenant's VRF that ended no SVI is in it */
+static enum zevpn_word whole_word(const struct whole *w)
+{
+	if (!w->device)
+		return ZEVPN_PLACE_NO_VXLAN_DEVICE;
+	if (w->svi == SVI_BLUE || ((w->svi == SVI_RED_A || w->svi == SVI_RED_B) && !w->red))
+		return ZEVPN_PLACE_VRF_MISMATCH;
+	return ZEVPN_PLACE_UP;
+}
+
+/* zebra looks, and says what changed, or all that is up where bgpd asked. */
+static bool whole_look(struct whole *w, bool asked)
+{
+	const bool ran = w->wait.runs, serves = w->serves || fault == TIME_FOR_A_NEW_ONE;
+	const enum zevpn_word word = whole_word(w);
+	unsigned int said = 0;
+
+	w->wait.since = 0;
+	w->wait = zevpn_svi_wait_step(&w->wait, whole_outside(w), serves && fault != NO_TIME,
+				      ZEVPN_SVI_WAIT_USEC / TICKS * w->ticks);
+	w->wait.since = 0;
+	if (!w->wait.runs || !ran || fault == TIME_STARTS_AGAIN)
+		w->ticks = 0;
+	whole_rule(WHOLE_NEW,
+		   w->serves || !whole_outside(w) ||
+			   zevpn_svi_wait_word(&w->wait, word) != ZEVPN_PLACE_UP,
+		   "a look", w);
+	w->serves = zevpn_svi_wait_word(&w->wait, word) == ZEVPN_PLACE_UP;
+	if (w->serves)
+		said = WORD_ADD + w->svi;
+	if (!said && w->said) {
+		whole_rule(WHOLE_WORD,
+			   word != ZEVPN_PLACE_UP || (whole_outside(w) && w->outside == TICKS),
+			   "a delete", w);
+		w->said = 0;
+		return (fault == END_UNTOLD && word == ZEVPN_PLACE_UP) || whole_say(w, WORD_DEL);
+	}
+	if (!said || (!asked && said == w->said))
+		return true;
+	w->said = said;
+	return whole_say(w, said);
+}
+
+/* A change of the kernel: zebra looks behind it. */
+static bool whole_changed(struct whole *w)
+{
+	if (!whole_outside(w))
+		w->outside = 0;
+	return whole_look(w, false);
 }
 
 /* The SVI is in RED as zebra gave it. */
@@ -1027,65 +902,20 @@ static bool whole_in_red(const struct whole *w, enum place svi)
 	return w->has_red && svi == SVI_RED_A + w->red_number;
 }
 
-static enum bgp_evpn_bd_svi whole_judge(const struct whole *w)
-{
-	static const vrf_id_t numbers[PLACES] = {
-		[SVI_NONE] = VRF_DEFAULT,    [SVI_RED_A] = 10, [SVI_RED_B] = 13,
-		[SVI_DEFAULT] = VRF_DEFAULT, [SVI_BLUE] = 11,
-	};
-	struct bgp_evpn_bd_svi_in in = {
-		.svi = w->seen != SVI_NONE,
-		.vrf_id = numbers[w->seen],
-		.vrf = w->seen == SVI_BLUE	  ? "BLUE"
-		       : whole_in_red(w, w->seen) ? "RED"
-		       : numbers[w->seen]	  ? NULL
-						  : "default",
-		.own = "RED",
-		.own_there = w->has_red || fault == THERE_BY_NAME,
-	};
-	enum bgp_evpn_bd_svi svi = bgp_evpn_bd_svi_judge(&in);
-
-	if (svi == BGP_EVPN_BD_SVI_DOUBT && fault == DOUBT_IS_WRONG)
-		return BGP_EVPN_BD_SVI_WRONG;
-	if (svi == BGP_EVPN_BD_SVI_DOUBT && fault == DOUBT_IS_AWAY)
-		return BGP_EVPN_BD_SVI_AWAY;
-	return svi;
-}
-
-/* The value stored: its timer. */
-static void whole_store(struct whole *w, struct bgp_evpn_bd_bind_state next)
-{
-	switch (bgp_evpn_bd_bind_time(w->state.bind, next.bind)) {
-	case BGP_EVPN_BD_TIME_KEEP:
-		if (fault == DOUBT_STARTS_AGAIN && next.bind == BGP_EVPN_BD_HELD)
-			w->left = TICKS;
-		break;
-	case BGP_EVPN_BD_TIME_START:
-		w->left = TICKS;
-		break;
-	case BGP_EVPN_BD_TIME_STOP:
-		if (fault != TIMER_OUTLIVES)
-			w->left = 0;
-		break;
-	}
-	if (next.bind != BGP_EVPN_BD_HELD)
-		w->held = 0;
-	w->state = next;
-}
-
 /* One input with its actions: false where zebra's answer finds no room. */
-static bool whole_input(struct whole *w, enum bgp_evpn_bd_bind_input input)
+static bool whole_input(struct whole *w, enum bgp_evpn_bd_bind_input input, enum place svi)
 {
 	struct bgp_evpn_bd_bind_out out = bgp_evpn_bd_bind_step(w->state, input);
+	const bool was = w->live;
 
 	assert(!out.refused);
-	whole_store(w, out.next);
+	w->state = out.next;
 	for (int k = 0; k < out.n; k++) {
 		switch (out.actions[k]) {
 		case BGP_EVPN_BD_DO_PUBLISH:
 			w->live = true;
-			if (fault != HELD_UNTOLD || w->state.bind != BGP_EVPN_BD_HELD)
-				w->told = w->seen;
+			if (!was || fault != SVI_UNTOLD)
+				w->told = svi;
 			break;
 		case BGP_EVPN_BD_DO_UNPUBLISH:
 			w->live = false;
@@ -1095,8 +925,8 @@ static bool whole_input(struct whole *w, enum bgp_evpn_bd_bind_input input)
 		case BGP_EVPN_BD_DO_WANT:
 			if (!w->connected)
 				break;
-			whole_store(w, bgp_evpn_bd_bind_step(w->state, BGP_EVPN_BD_IN_SENT).next);
-			if (!whole_say_vni(w))
+			w->state = bgp_evpn_bd_bind_step(w->state, BGP_EVPN_BD_IN_SENT).next;
+			if (!whole_look(w, true))
 				return false;
 			break;
 		case BGP_EVPN_BD_DO_REINSTALL:
@@ -1110,19 +940,13 @@ static bool whole_input(struct whole *w, enum bgp_evpn_bd_bind_input input)
 	return true;
 }
 
-/* The last add looked at again, where the binding holds one. */
-static bool whole_look(struct whole *w)
-{
-	return whole_input(w, bgp_evpn_bd_svi_input(whole_judge(w), false));
-}
-
 /* bgpd's connection is made: the full replay is asked, zebra says all there is. */
 static bool whole_connect(struct whole *w)
 {
 	w->connected = true;
 	w->stream = 0;
-	whole_store(w, bgp_evpn_bd_bind_step(w->state, BGP_EVPN_BD_IN_COVERED).next);
-	return (!w->red || whole_say(w, WORD_RED_A + w->number)) && whole_say_vni(w) &&
+	w->state = bgp_evpn_bd_bind_step(w->state, BGP_EVPN_BD_IN_COVERED).next;
+	return (!w->red || whole_say(w, WORD_RED_A + w->number)) && whole_look(w, true) &&
 	       whole_say(w, WORD_SYNC);
 }
 
@@ -1130,12 +954,11 @@ static bool whole_bgpd_starts(struct whole *w)
 {
 	w->state = (struct bgp_evpn_bd_bind_state){};
 	w->live = false;
-	w->seen = w->told = SVI_NONE;
+	w->told = SVI_NONE;
 	w->has_red = false;
 	w->red_number = 0;
-	w->left = w->held = 0;
 	w->connected = false;
-	return whole_input(w, BGP_EVPN_BD_IN_MADE) && whole_connect(w);
+	return whole_input(w, BGP_EVPN_BD_IN_MADE, SVI_NONE) && whole_connect(w);
 }
 
 /* bgpd reads word. */
@@ -1149,18 +972,17 @@ static bool whole_read(struct whole *w, unsigned int word)
 			return whole_bgpd_starts(w);
 		w->has_red = true;
 		w->red_number = word - WORD_RED_A;
-		return fault == RED_BACK_UNASKED || whole_look(w);
+		return true;
 	case WORD_RED_GONE:
 		w->has_red = false;
 		w->red_number = 0;
-		return fault == RED_END_UNASKED || whole_look(w);
+		return true;
 	case WORD_DEL:
-		return whole_input(w, BGP_EVPN_BD_IN_DEL);
+		return fault == DEL_ENDS_NOTHING || whole_input(w, BGP_EVPN_BD_IN_DEL, SVI_NONE);
 	case WORD_SYNC:
-		return whole_input(w, BGP_EVPN_BD_IN_SYNC_COMPLETE);
+		return whole_input(w, BGP_EVPN_BD_IN_SYNC_COMPLETE, SVI_NONE);
 	default:
-		w->seen = word - WORD_ADD;
-		return whole_input(w, bgp_evpn_bd_svi_input(whole_judge(w), true));
+		return whole_input(w, BGP_EVPN_BD_IN_ADD, word - WORD_ADD);
 	}
 }
 
@@ -1180,6 +1002,7 @@ enum whole_event {
 	TICK,
 	LOST,
 	MADE,
+	ZEBRA_STARTS,
 	BGPD_STARTS,
 	WHOLE_EVENTS,
 };
@@ -1198,6 +1021,7 @@ static const char *const event_names[WHOLE_EVENTS] = {
 	[TICK] = "a tick",
 	[LOST] = "the connection lost",
 	[MADE] = "the connection made",
+	[ZEBRA_STARTS] = "zebra starts",
 	[BGPD_STARTS] = "bgpd starts",
 };
 
@@ -1206,7 +1030,7 @@ static bool whole_move(struct whole *w, enum place svi)
 	if (w->svi == svi)
 		return false;
 	w->svi = svi;
-	return whole_say_vni(w);
+	return whole_changed(w);
 }
 
 /* event of w, word: the message a read takes; false where it cannot come. */
@@ -1219,20 +1043,24 @@ static bool whole_do(struct whole *w, enum whole_event event, unsigned int word)
 	case RED_ENDS_FIRST:
 		if (!w->red || (event == RED_ENDS_FIRST && !in_red))
 			return false;
-		w->red = false;
-		if (event == RED_ENDS_FIRST)
-			return whole_say(w, WORD_RED_GONE) && whole_move(w, SVI_DEFAULT);
 		/* as the kernel does it: out, down, up */
-		if (in_red && !(whole_move(w, SVI_DEFAULT) && whole_move(w, SVI_NONE) &&
-				whole_move(w, SVI_DEFAULT)))
+		if (event == RED_ENDS && in_red &&
+		    !(whole_move(w, SVI_DEFAULT) && whole_move(w, SVI_NONE) &&
+		      whole_move(w, SVI_DEFAULT)))
 			return false;
-		return whole_say(w, WORD_RED_GONE);
+		w->red = false;
+		/* zebra looks before bgpd hears of the end */
+		if (fault != RED_END_UNSEEN && !whole_changed(w))
+			return false;
+		return whole_say(w, WORD_RED_GONE) &&
+		       (event == RED_ENDS || whole_move(w, SVI_DEFAULT));
 	case RED_MADE:
 		if (w->red)
 			return false;
 		w->red = true;
 		w->number = !w->number;
-		return whole_say(w, WORD_RED_A + w->number);
+		return whole_say(w, WORD_RED_A + w->number) &&
+		       (fault == RED_BACK_UNSEEN || whole_changed(w));
 	case SVI_ENDS:
 		return whole_move(w, SVI_NONE);
 	case SVI_TO_RED:
@@ -1243,23 +1071,28 @@ static bool whole_do(struct whole *w, enum whole_event event, unsigned int word)
 		return whole_move(w, SVI_BLUE);
 	case DEVICE:
 		w->device = !w->device;
-		return w->device ? whole_say_vni(w) : whole_say(w, WORD_DEL);
+		/* what zebra had of the bridge domain ends with the device */
+		if (!w->device) {
+			w->wait = (struct zevpn_svi_wait){};
+			w->ticks = 0;
+			w->serves = false;
+		}
+		return whole_changed(w);
 	case READ:
 		if (!word)
 			return false;
 		w->stream >>= 4;
 		return whole_read(w, word);
 	case COMMIT:
-		return whole_look(w);
+		return whole_look(w, false);
 	case TICK:
-		if (!w->left && w->state.bind != BGP_EVPN_BD_HELD)
+		if (!whole_outside(w))
 			return false;
-		if (w->state.bind == BGP_EVPN_BD_HELD && w->held < TICKS)
-			w->held++;
-		if (!w->left || --w->left)
+		if (w->outside < TICKS)
+			w->outside++;
+		if (!w->wait.runs)
 			return true;
-		return (!w->connected && fault != OVER_WITHOUT_ZEBRA) ||
-		       whole_input(w, BGP_EVPN_BD_IN_TIME_OVER);
+		return ++w->ticks < TICKS || whole_look(w, false);
 	case LOST:
 		if (!w->connected)
 			return false;
@@ -1267,7 +1100,18 @@ static bool whole_do(struct whole *w, enum whole_event event, unsigned int word)
 		w->stream = 0;
 		return true;
 	case MADE:
-		return !w->connected && whole_input(w, BGP_EVPN_BD_IN_ZEBRA_UP) && whole_connect(w);
+		return !w->connected && whole_input(w, BGP_EVPN_BD_IN_ZEBRA_UP, SVI_NONE) &&
+		       whole_connect(w);
+	case ZEBRA_STARTS:
+		/* what it had is gone, it makes the bridge domain and looks */
+		w->connected = false;
+		w->stream = 0;
+		w->wait = (struct zevpn_svi_wait){};
+		w->ticks = 0;
+		w->serves = false;
+		w->said = 0;
+		return whole_look(w, false) && whole_input(w, BGP_EVPN_BD_IN_ZEBRA_UP, SVI_NONE) &&
+		       whole_connect(w);
 	case BGPD_STARTS:
 		return whole_bgpd_starts(w);
 	case WHOLE_EVENTS:
@@ -1287,58 +1131,43 @@ static bool whole_linked(const struct whole *w)
 		.l3vni = 4000,
 		.instance = instance,
 		.instance_l3vni = 4000,
-		.routed = whole_in_red(w, w->told),
+		.routed = whole_in_red(w, w->told) || (fault == LINK_ANYWHERE && w->told),
 		.linked = instance,
 	};
 
 	return bgp_evpn_bd_link_decide(&in) == BGP_EVPN_BD_LINK_OK;
 }
 
-/* Rule r of w, which event made. */
-static void whole_rule(int r, bool ok, enum whole_event event, const struct whole *w)
-{
-	if (!ok)
-		rule(r, false, whole_text(w, event_names[event]));
-}
-
 /* The rules of w, which event (a read of word) made from was. */
 static void whole_check(const struct whole *was, enum whole_event event, unsigned int word,
 			const struct whole *w)
 {
-	bool held = w->state.bind == BGP_EVPN_BD_HELD, anew, in_red;
+	const char *name = event_names[event];
+	bool anew, in_red;
 
-	whole_rule(WHOLE_TIME, !w->left || held, event, w);
-	whole_rule(WHOLE_TIME, !held || !w->connected || (w->left && w->held < TICKS), event, w);
+	whole_rule(WHOLE_TIME, !w->wait.runs || (whole_outside(w) && w->outside < TICKS), name, w);
 
 	/* a new bgpd has published nothing yet, by its start or by a message that ends it */
 	anew = event == BGPD_STARTS ||
 	       (event == READ && (word == WORD_RED_A || word == WORD_RED_B) && was->has_red &&
 		was->red_number != word - WORD_RED_A);
-	if (was->live && !w->live && !anew && event != TICK)
-		whole_rule(WHOLE_WORD,
-			   event == READ && (word == WORD_ADD + SVI_BLUE || word == WORD_DEL ||
-					     word == WORD_SYNC),
-			   event, w);
-	if (event == READ && word == WORD_ADD + SVI_BLUE)
-		whole_rule(WHOLE_WORD, !w->live, event, w);
+	if (was->live && !w->live && !anew)
+		whole_rule(WHOLE_WORD, event == READ && (word == WORD_DEL || word == WORD_SYNC),
+			   name, w);
 	if (!was->connected && !w->connected)
-		whole_rule(WHOLE_ALONE, w->live == was->live, event, w);
-	/* a stale one keeps the link it had */
-	if (w->state.bind != BGP_EVPN_BD_STALE)
-		whole_rule(WHOLE_LINK, !whole_linked(w) || whole_in_red(w, w->seen), event, w);
+		whole_rule(WHOLE_ALONE, w->live == was->live, name, w);
+	/* the VRF bgpd has now, not the one the SVI was in when zebra said it */
+	whole_rule(WHOLE_LINK, !whole_linked(w) || w->told == SVI_RED_A + w->red_number, name, w);
 
 	/* RED went while nobody told bgpd: it keeps the VRF, a limit of the inventory */
 	if (w->stream || !w->connected || (w->has_red && !w->red))
 		return;
-	in_red = w->svi == SVI_RED_A || w->svi == SVI_RED_B;
-	whole_rule(WHOLE_LINK, whole_linked(w) == (w->device && in_red), event, w);
-	if (held)
-		whole_rule(WHOLE_REST, w->device && w->svi == SVI_DEFAULT && w->red, event, w);
-	else
-		whole_rule(WHOLE_REST,
-			   w->live == (w->device && (w->svi == SVI_NONE || in_red ||
-						     (w->svi == SVI_DEFAULT && !w->red))),
-			   event, w);
+	in_red = (w->svi == SVI_RED_A || w->svi == SVI_RED_B) && w->red;
+	whole_rule(WHOLE_LINK, whole_linked(w) == (w->device && in_red), name, w);
+	whole_rule(WHOLE_REST,
+		   w->live == (w->device && (w->svi == SVI_NONE || in_red ||
+					     (w->svi == SVI_DEFAULT && (!w->red || w->wait.runs)))),
+		   name, w);
 }
 
 /* A set of codes, open addressing. */
@@ -1362,7 +1191,7 @@ static unsigned int whole_walk(void)
 	unsigned long long *set = calloc(WHOLE_SLOTS, sizeof(*set));
 	unsigned long long *queue = calloc(WHOLE_SLOTS / 2, sizeof(*queue));
 	unsigned int head = 0, tail = 0, word;
-	bool held = false, over = false, alone = false;
+	bool runs = false, over = false, back = false, starts = false;
 	struct whole from = {}, to;
 
 	assert(set && queue);
@@ -1381,9 +1210,11 @@ static unsigned int whole_walk(void)
 			if (!whole_do(&to, event, word))
 				continue;
 			whole_check(&from, event, word, &to);
-			held |= to.state.bind == BGP_EVPN_BD_HELD;
-			over |= event == TICK && from.live && !to.live;
-			alone |= event == TICK && !from.connected && from.left == 1;
+			runs |= to.wait.runs && to.live && to.told == SVI_DEFAULT;
+			over |= event == TICK && from.serves && !to.serves;
+			back |= event == RED_MADE && from.live &&
+				from.told == SVI_RED_A + from.number;
+			starts |= event == ZEBRA_STARTS && from.wait.runs && !to.serves;
 			if (!whole_new(set, whole_encode(&to)))
 				continue;
 			assert(tail < WHOLE_SLOTS / 2);
@@ -1391,7 +1222,7 @@ static unsigned int whole_walk(void)
 		}
 	}
 	if (!fault)
-		rule(WHOLE_MET, held && over && alone, "the states reached");
+		rule(WHOLE_MET, runs && over && back && starts, "the states reached");
 	free(queue);
 	free(set);
 	return tail;
@@ -1454,7 +1285,6 @@ int main(int argc, char **argv)
 		all = all && reached[r][0] && reached[r][1];
 	rule(ALL_REACHED, all, "the states reached");
 	joined_walk();
-	judge_walk();
 	printf("bd binding, the whole: %u states\n", whole_walk());
 
 	printf("bd binding: %lu states, %lu steps, %lu pairs\n", states, steps, pairs);

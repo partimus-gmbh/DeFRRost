@@ -640,7 +640,9 @@ def test_svi_moved_to_another_vrf_and_back(tgen):
     r1.cmd_raises("bridge fdb add %s dev dummy200 master static" % silent)
     expect(rt2_of_host(["10.0.0.1:200"]), "the silent host of br200 is not at r2")
     r1.cmd_raises("ip link set br200 nomaster")
-    expect(vni_has(r1, 200, inKernel="False", modelReason="none"), "bd200 live")
+    expect(
+        vni_has(r1, 200, inKernel="False", modelReason="not published"), "bd200 live"
+    )
     expect(r1_vtep_at_r2(tgen, 200, False), "r1 stays a VTEP of 200 at r2")
     expect(rt2_of_host([]), "the silent host stays at r2")
     r1.cmd_raises("ip link set br200 master RED")
@@ -656,7 +658,9 @@ def test_device_deleted_and_made_again(tgen):
     r1 = tgen.gears["r1"]
     r1.cmd_raises("ip link del vxlan200")
     r1.cmd_raises("ip link del br200")
-    expect(vni_has(r1, 200, inKernel="False", modelReason="none"), "bd200 live")
+    expect(
+        vni_has(r1, 200, inKernel="False", modelReason="not published"), "bd200 live"
+    )
     expect(r1_vtep_at_r2(tgen, 200, False), "r1 stays a VTEP of 200 at r2")
     add_vni(r1, 200, "RED")
     expect(vni_has(r1, 200, inKernel="True"), "bd200 not live with its device")
@@ -837,7 +841,10 @@ def test_local_mac_override_removed_while_not_live(tgen):
         expect(at_r2(5), "no sequence 5 at r2")
 
         r1.cmd_raises("ip link set br200 nomaster")
-        expect(vni_has(r1, 200, inKernel="False", modelReason="none"), "bd200 live")
+        expect(
+            vni_has(r1, 200, inKernel="False", modelReason="not published"),
+            "bd200 live",
+        )
         out = r1.vtysh_cmd("no bgp local-mac vni 200 mac %s" % mac)
         assert "%" not in out and "error" not in out, out
 

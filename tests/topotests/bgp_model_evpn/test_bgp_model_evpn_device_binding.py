@@ -1214,7 +1214,9 @@ def check_bd110(router, tenant, reason):
     out = bgpd_vni(router, 110)
     if out is None:
         return "bgpd gave no answer"
-    want = {"modelReason": "none", "inKernel": "False" if reason else "True"}
+    want = {"modelReason": "none", "inKernel": "True"}
+    if reason:
+        want = {"modelReason": "not published", "inKernel": "False"}
     result = topotest.json_cmp(out, want)
     return None if result is None else "bgpd: %s" % result
 

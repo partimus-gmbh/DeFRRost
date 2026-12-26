@@ -381,7 +381,7 @@ def bd100_is_out(r1):
     def check():
         out = r1.vtysh_json("show evpn vni 100 json")
         want = {"state": "Down", "downReason": "vrf-mismatch"}
-        return topotest.json_cmp(out, want) or bd100_is(r1, "none", False)()
+        return topotest.json_cmp(out, want) or bd100_is(r1, "not published", False)()
 
     return check
 

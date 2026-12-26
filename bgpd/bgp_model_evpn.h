@@ -17,12 +17,11 @@
  *   identities: declared (the service, the tenant's VRF name, the
  *   VNI, its settings), bound (zebra's last VNI add), published (the VNI
  *   of the default instance is live: EVPN_BD_FLAG_LIVE). An object is live only
- *   while it is declared, zebra has it and its SVI is in the tenant's VRF
- *   (or it has none); it originates only while it also has its RD. Else
- *   it is kept apart with the reason shown (show bgp l2vpn evpn vni [N]
- *   json: modelReason, rdConflict). A refused object asks zebra for a
- *   replay of itself when what refused it changes. An object that goes
- *   live asks for its replay where bgpd may have dropped what zebra sent
+ *   while it is declared and zebra has added it, which zebra does while it
+ *   serves the bridge domain, its SVI in the tenant's VRF among that. It
+ *   originates only while it also has its RD. Else the reason is shown (show
+ *   bgp l2vpn evpn vni [N] json: modelReason, rdConflict). An object that
+ *   goes live asks for its replay where bgpd may have dropped what zebra sent
  *   of it since its last request: zebra sends its MACs and neighbors once.
  * - The number of an auto RD is the rd/auto-index, else the VNI. A
  *   configured type-1 RD of the router-id needs its number too. One pass
@@ -138,9 +137,8 @@ extern void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf);
 
 /*
  * vrf is there, or zebra took it back (any VRF, with or without an
- * instance): zebra's last add of each bridge domain of that VRF is looked
- * at again. A published one goes on without its tenant while the VRF is
- * missing, one refused that fits now asks for its replay.
+ * instance): the reason shown of the bridge domains of that VRF follows. A
+ * published one goes on without its tenant while the VRF is missing.
  */
 extern void bgp_model_evpn_vrf_changed(const struct vrf *vrf);
 

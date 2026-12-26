@@ -222,7 +222,7 @@ def l3vni_down(r1, l3vni):
 def bd_is(r1, vni, vrf, reason="none", ended=None):
     """A check: r1's zebra binds vni into vrf with its bridge as SVI, and
     bgpd shows the reason reason for it, live where that is none. ended: zebra
-    has ended the VNI for it, bgpd has no reason of its own."""
+    has ended the VNI for it, bgpd shows it as not published."""
 
     def check():
         want = {
@@ -235,7 +235,7 @@ def bd_is(r1, vni, vrf, reason="none", ended=None):
         want_bgp = {"modelReason": reason}
         if ended:
             want["downReason"] = ended
-            want_bgp["inKernel"] = "False"
+            want_bgp = {"modelReason": "not published", "inKernel": "False"}
         elif reason == "none":
             want_bgp["inKernel"] = "True"
         zebra = show(r1, "show evpn vni %d json" % vni)

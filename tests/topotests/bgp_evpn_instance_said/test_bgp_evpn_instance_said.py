@@ -84,6 +84,12 @@ def _bgpd(router, vni):
     return (router.vtysh_cmd(command, isjson=True) or {}).get("inKernel")
 
 
+def _bgpd_reason(router, vni):
+    "Why bgpd does not announce all of the VNI, and where to look."
+    out = router.vtysh_cmd("show bgp l2vpn evpn vni %d json" % vni, isjson=True) or {}
+    return out.get("modelReason"), out.get("modelReasonDetail")
+
+
 def _both(router, vni):
     return _zebra(router, vni), _bgpd(router, vni)
 
@@ -103,6 +109,11 @@ def test_svi_stays_in_the_default_vrf(r1):
             time.sleep(0.5)
         _expect(lambda: _both(r1, 120), (OUTSIDE, "False"), "bd-b outside of red")
         assert _both(r1, 110) == (UP, "True"), "bd-a goes on"
+        assert _bgpd_reason(r1, 120) == (
+            "not published",
+            "zebra has not added it, see show evpn vni 120",
+        )
+        assert _bgpd_reason(r1, 110) == ("none", None)
     finally:
         r1.cmd_raises("ip link set dev vlan20 master red")
     _expect(lambda: _both(r1, 120), (UP, "True"), "bd-b with its SVI in red")

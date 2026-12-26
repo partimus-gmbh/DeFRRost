@@ -727,7 +727,7 @@ def bd300_out_of_service(r1):
     def check():
         want = {"state": "Down", "downReason": "vrf-mismatch"}
         out = topotest.json_cmp(show(r1, "show evpn vni 300 json"), want)
-        want = {"modelReason": "none", "inKernel": "False"}
+        want = {"modelReason": "not published", "inKernel": "False"}
         return out or topotest.json_cmp(
             show(r1, "show bgp l2vpn evpn vni 300 json"), want
         )
