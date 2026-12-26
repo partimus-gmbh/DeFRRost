@@ -1564,6 +1564,15 @@ tests_bgpd_test_bgp_evpn_binding_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_binding_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_binding_SOURCES = tests/bgpd/test_bgp_evpn_binding.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_binding.py
+# MAC Mobility among the routes of an address: every set of routes and every order
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_mobility
+endif
+tests_bgpd_test_bgp_evpn_mobility_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_mobility_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_mobility_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_mobility_SOURCES = tests/bgpd/test_bgp_evpn_mobility.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_mobility.py
 # the route of a host of this node beside a peer's: every state and sequence
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_own
