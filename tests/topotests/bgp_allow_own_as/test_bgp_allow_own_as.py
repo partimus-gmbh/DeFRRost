@@ -1,0 +1,388 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+Where an AS of this router may stand in a received AS path: allow-own-as of a
+neighbor, on receipt and at the import of the route into the VRFs.
+
+r1 has the VRFs RED and BLUE (AS 65000) and GREEN (AS 65001), and AS 65000 in
+the default VRF. BLUE and GREEN import the routes of two neighbors, which are
+both r2 (AS 65200):
+- a neighbor in RED, which exports its routes to the VPN table, in IPv4 and IPv6,
+  a member of the group PEERS
+- a neighbor of the default VRF in IPv4 VPN
+Each sends, with its own AS in front:
+
+    CLEAN      no other AS        ORIGIN          65000
+    TRANSIT    65000 65300        GREENS          65001
+    TWICE      65000 65000        GREENS_TRANSIT  65001 65300
+    PREPENDED  no other AS, the import policy of RED puts 65000 in front (IPv4)
+
+Every test sets all settings of the neighbor itself, none depends on another.
+"""
+
+import os
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+
+# pylint: disable=C0413
+from lib import topotest
+from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edits_ok, vrf_xpath
+from lib.topogen import Topogen, get_topogen
+
+pytestmark = [pytest.mark.bgpd]
+
+VRFS = {
+    "r1": {"RED": 1001, "BLUE": 1002, "GREEN": 1003},
+    "r2": {"WHITE": 1004},
+}
+
+
+class Source:
+    """A neighbor of r1 in one family: where its settings are, the routes it
+    sends, and the table of r1 that has them as received. by_group: the
+    allowance is set at its group."""
+
+    def __init__(self, vrf, address, family, prefix, show, group=None, by_group=False):
+        bgp = vrf_xpath(vrf, "/frr-bgp:bgp")
+        self.neighbor = bgp + "/neighbor[address='%s']" % address
+        self.holders = [self.neighbor]
+        if group is not None:
+            self.holders.append(bgp + "/group[name='%s']" % group)
+        self.holder = self.holders[-1] if by_group else self.neighbor
+        self.family = family
+        # the family of the VRFs that import the routes
+        self.vrf_family = "ipv6" if family.startswith("ipv6") else "ipv4"
+        self.show = show
+        (
+            self.CLEAN,
+            self.ORIGIN,
+            self.TRANSIT,
+            self.GREENS,
+            self.PREPENDED,
+            self.TWICE,
+            self.GREENS_TRANSIT,
+        ) = [prefix % number for number in (1, 2, 3, 5, 6, 7, 8)]
+
+    def set(self, allow=None, gate=None, local_as=None):
+        """allow-own-as, allow-own-as-route-map and the container local-as of
+        the neighbor. None: unset."""
+        family = "/address-family/" + self.family
+        edits = [("remove", self.neighbor + "/local-as", None)]
+        for holder in self.holders:
+            edits += [
+                ("remove", holder + family + "/allow-own-as", None),
+                ("remove", holder + family + "/allow-own-as-route-map", None),
+            ]
+        leaves = {}
+        if allow is not None:
+            leaves["allow-own-as"] = allow
+        if gate is not None:
+            leaves["allow-own-as-route-map"] = gate
+        if leaves:
+            edits.append(
+                ("merge", self.holder + family, {"frr-bgp:" + self.family: leaves})
+            )
+        if local_as is not None:
+            edits.append(
+                (
+                    "merge",
+                    self.neighbor + "/local-as",
+                    {"frr-bgp:local-as": {"as-number": local_as}},
+                )
+            )
+        edits_ok(get_topogen().gears["r1"], edits)
+
+    def received(self):
+        "The routes of the neighbor that r1 accepted, and the AS paths of each."
+        out = get_topogen().gears["r1"].vtysh_cmd(self.show + " json", isjson=True)
+        if "vpn" not in self.family:
+            return paths_of(out.get("routes", {}))
+        routes = out.get("routes", {}).get("routeDistinguishers", {})
+        return paths_of(routes.get("65200:4", {}))
+
+    def imported(self, vrf):
+        "The routes of vrf and the AS paths of each."
+        show = "show bgp vrf %s %s unicast json" % (vrf, self.vrf_family)
+        out = get_topogen().gears["r1"].vtysh_cmd(show, isjson=True)
+        return paths_of(out.get("routes", {}))
+
+
+RED4 = Source(
+    "RED",
+    "192.0.2.2",
+    "ipv4-unicast",
+    "10.%d.0.0/24",
+    "show bgp vrf RED ipv4 unicast",
+    group="PEERS",
+)
+RED4_GROUP = Source(
+    "RED",
+    "192.0.2.2",
+    "ipv4-unicast",
+    "10.%d.0.0/24",
+    "show bgp vrf RED ipv4 unicast",
+    group="PEERS",
+    by_group=True,
+)
+RED6 = Source(
+    "RED",
+    "192.0.2.2",
+    "ipv6-unicast",
+    "2001:db8:%d::/48",
+    "show bgp vrf RED ipv6 unicast",
+)
+VPN4 = Source(
+    "default", "198.51.100.2", "ipv4-vpn", "10.1%d.0.0/24", "show bgp ipv4 vpn"
+)
+
+SOURCES = pytest.mark.parametrize(
+    "source", [RED4, RED6, VPN4], ids=["ipv4", "ipv6", "ipv4-vpn"]
+)
+
+
+def build_topo(tgen):
+    tgen.add_router("r1")
+    tgen.add_router("r2")
+    for name in ("s1", "s2"):
+        switch = tgen.add_switch(name)
+        switch.add_link(tgen.gears["r1"])
+        switch.add_link(tgen.gears["r2"])
+
+
+def setup_module(mod):
+    if not topotest.platform_has_vrf():
+        pytest.skip("platform does not support VRF")
+    tgen = Topogen(build_topo, mod.__name__)
+    tgen.start_topology()
+    for router, vrfs in VRFS.items():
+        for name, table in vrfs.items():
+            tgen.gears[router].cmd_raises(
+                "ip link add %s type vrf table %d" % (name, table)
+            )
+            shutdown_bringup_interface_in_kernel(tgen, router, name, True)
+    tgen.gears["r1"].cmd_raises("ip link set r1-eth0 master RED")
+    for router in tgen.routers().values():
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
+    tgen.start_router()
+
+
+def teardown_module(_mod):
+    get_topogen().stop_topology()
+
+
+def paths_of(routes):
+    return {p: [e.get("path") for e in entries] for p, entries in routes.items()}
+
+
+def expect(where, have, there, absent):
+    "have() has the routes of there and none of absent."
+
+    def check():
+        routes = have()
+        missing = [p for p in there if p not in routes]
+        wrong = [p for p in absent if p in routes]
+        if not missing and not wrong:
+            return None
+        return "%s: missing %s, not expected %s, there is %s" % (
+            where,
+            missing,
+            wrong,
+            routes,
+        )
+
+    _, result = topotest.run_and_expect(check, None, count=30, wait=1)
+    assert result is None, result
+
+
+def expect_received(source, there=(), absent=()):
+    expect("received", source.received, there, absent)
+
+
+def expect_imported(source, vrf, there=(), absent=()):
+    expect(vrf, lambda: source.imported(vrf), there, absent)
+
+
+def expect_path(source, path):
+    "CLEAN was received with this AS path."
+
+    def check():
+        have = source.received().get(source.CLEAN)
+        return None if have == [path] else "CLEAN: %s" % have
+
+    _, result = topotest.run_and_expect(check, None, count=30, wait=1)
+    assert result is None, result
+
+
+def fresh(source):
+    """The routes of the neighbor are gone from every VRF and came again,
+    received under no allowance: a change of the local-as is a new session. The
+    next call of set() makes one more."""
+    source.set(local_as=65100)
+    expect_path(source, "65100 65200")
+    expect_imported(source, "BLUE", absent=[source.ORIGIN])
+    expect_imported(source, "GREEN", absent=[source.GREENS])
+
+
+#
+# on receipt
+#
+
+
+@SOURCES
+def test_unset(source):
+    "The AS of the instance may not stand in the path."
+    source.set()
+    expect_received(
+        source, [source.CLEAN, source.GREENS], [source.ORIGIN, source.TRANSIT]
+    )
+
+
+@SOURCES
+def test_number(source):
+    "It may stand in it once, anywhere."
+    source.set(allow=1)
+    expect_received(
+        source,
+        [source.CLEAN, source.GREENS, source.ORIGIN, source.TRANSIT],
+        [source.TWICE],
+    )
+
+
+@SOURCES
+def test_origin(source):
+    "It may stand in it as the origin, in any number."
+    source.set(allow="origin")
+    expect_received(
+        source,
+        [source.CLEAN, source.GREENS, source.ORIGIN, source.TWICE],
+        [source.TRANSIT],
+    )
+
+
+def test_gate_denies():
+    "The route-map gives no route the allowance. A route that needs none is accepted."
+    RED4.set(allow=1, gate="NONE")
+    expect_received(RED4, [RED4.CLEAN, RED4.GREENS], [RED4.ORIGIN, RED4.TRANSIT])
+
+
+#
+# at the import into the VRFs
+#
+
+
+@SOURCES
+def test_vrf_import_with_a_number(source):
+    "What the neighbor is allowed holds for the VRFs that import its routes."
+    fresh(source)
+    source.set(allow=1)
+    want = [source.CLEAN, source.ORIGIN, source.TRANSIT, source.GREENS]
+    expect_received(source, want)
+    expect_imported(source, "BLUE", want, [source.TWICE])
+    expect_imported(source, "GREEN", want, [source.TWICE])
+
+
+@SOURCES
+def test_vrf_import_with_origin(source):
+    """The router accepts its AS as the origin, BLUE and GREEN accept theirs.
+    GREEN refuses a route where its AS is not the origin."""
+    fresh(source)
+    source.set(allow="origin")
+    want = [source.CLEAN, source.ORIGIN, source.GREENS]
+    expect_received(source, want + [source.GREENS_TRANSIT], [source.TRANSIT])
+    expect_imported(source, "BLUE", want, [source.TRANSIT])
+    expect_imported(source, "GREEN", want, [source.TRANSIT, source.GREENS_TRANSIT])
+
+
+@SOURCES
+def test_vrf_import_with_origin_more_than_once(source):
+    "The origin AS may stand there in any number, in BLUE as on receipt."
+    fresh(source)
+    source.set(allow="origin")
+    expect_received(source, [source.CLEAN, source.TWICE])
+    expect_imported(source, "BLUE", [source.CLEAN, source.TWICE])
+
+
+@pytest.mark.parametrize("gate", ["NONE", "ALL"], ids=["denies", "permits"])
+def test_vrf_import_with_a_gate(gate):
+    """The route-map is asked on receipt alone. A VRF that needs the allowance
+    for a route takes the number, whatever the route-map says of the route."""
+    fresh(RED4)
+    RED4.set(allow=1, gate=gate)
+    if gate == "ALL":
+        expect_received(RED4, [RED4.CLEAN, RED4.GREENS, RED4.ORIGIN])
+    else:
+        expect_received(RED4, [RED4.CLEAN, RED4.GREENS], [RED4.ORIGIN])
+    expect_imported(RED4, "GREEN", [RED4.CLEAN, RED4.GREENS])
+
+
+#
+# a change of the setting
+#
+
+CHANGES = pytest.mark.parametrize(
+    "source, vrf, route",
+    [
+        (RED4, "GREEN", "GREENS"),
+        (RED6, "GREEN", "GREENS"),
+        (VPN4, "GREEN", "GREENS"),
+        (RED4, "BLUE", "PREPENDED"),
+        (RED4_GROUP, "GREEN", "GREENS"),
+    ],
+    ids=["ipv4", "ipv6", "ipv4-vpn", "ipv4-policy", "ipv4-group"],
+)
+
+
+@CHANGES
+def test_change_reaches_the_vrf(source, vrf, route):
+    """A route that is received with and without an allowance, and that vrf takes
+    only with one: vrf has the AS of the origin, or the import policy of the
+    neighbor put the AS into the path. The allowance comes and vrf takes the
+    route."""
+    prefix = getattr(source, route)
+    fresh(source)
+    source.set()
+    expect_path(source, "65200")
+    expect_received(source, [source.CLEAN, prefix], [source.ORIGIN])
+    expect_imported(source, vrf, [source.CLEAN], [prefix])
+    source.set(allow=1)
+    expect_received(source, [source.ORIGIN, prefix])
+    expect_imported(source, vrf, [source.CLEAN, prefix])
+
+
+@CHANGES
+def test_end_reaches_the_vrf(source, vrf, route):
+    "The allowance goes, and the route goes from vrf."
+    prefix = getattr(source, route)
+    fresh(source)
+    source.set(allow=1)
+    expect_received(source, [source.ORIGIN, prefix])
+    expect_imported(source, vrf, [source.CLEAN, prefix])
+    source.set()
+    expect_received(source, [source.CLEAN, prefix], [source.ORIGIN])
+    expect_imported(source, vrf, [source.CLEAN], [prefix])
+
+
+@SOURCES
+def test_change_of_a_refused_route(source):
+    "A route that was refused on receipt arrives there and in BLUE, and leaves both."
+    source.set()
+    expect_received(source, [source.CLEAN], [source.ORIGIN])
+    source.set(allow=1)
+    expect_received(source, [source.ORIGIN])
+    expect_imported(source, "BLUE", [source.CLEAN, source.ORIGIN])
+    source.set()
+    expect_received(source, [source.CLEAN], [source.ORIGIN])
+    expect_imported(source, "BLUE", [source.CLEAN], [source.ORIGIN])
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main(["-s"] + sys.argv[1:]))
