@@ -1014,7 +1014,7 @@ static void word_waits_made_again_rows(void)
 	check_held("word waits: what is told of the new one is", BOTH_TOLD);
 }
 
-static unsigned int floods, floods_gone;
+static unsigned int floods, floods_gone, floods_gone_101;
 
 __typeof__(dplane_vtep_add) __wrap_dplane_vtep_add;
 
@@ -1031,6 +1031,7 @@ enum zebra_dplane_result __wrap_dplane_vtep_delete(const struct interface *ifp,
 						   const struct ipaddr *ip, vni_t vni)
 {
 	floods_gone++;
+	floods_gone_101 += vni == 101;
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
@@ -1063,6 +1064,51 @@ static void flood_row_rows(void)
 	zebra_settle();
 	check("flood row: the instance has no VLAN any more, it goes",
 	      floods_gone == 1 ? "deleted" : "not", "deleted");
+}
+
+/*
+ * bgpd starts again, and what the VTEP wants of broadcast is said by its type-3
+ * route alone. A MAC behind it that the new bgpd tells is no word on that: the
+ * flood entry goes with the sweep if no route wants it any more. again: the new
+ * bgpd has the type-3 route too.
+ */
+static void flood_after_bgpd(bool again)
+{
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 }, no_ip = {};
+	const struct zserv *client;
+	uint32_t before;
+	esi_t no_esi = {};
+
+	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
+	both_told(false);
+	before = zserv_client_number(zserv_find_client(ZEBRA_ROUTE_BGP, 0));
+	bgpd_close(zserv_find_client(ZEBRA_ROUTE_BGP, 0), true);
+	bgpd_connect();
+	bgpd_ask_all();
+	kernel_reads_end();
+	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	if (again)
+		zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 101, bgpd_life(101), &vtep,
+						  VXLAN_FLOOD_HEAD_END_REPL, client);
+	zebra_rib_queue_evpn_rem_macip_add(101, bgpd_life(101), &remote_mac, &no_ip, 0, 0, 0,
+					   &vtep, &no_esi, &vtep, client);
+	queue_settle();
+	floods_gone_101 = 0;
+	zebra_evpn_stale_entries_cleanup(before);
+	zebra_settle();
+	check(again ? "flood row, a new bgpd: its type-3 route is there, it stays"
+		    : "flood row, a new bgpd: a MAC route alone names the VTEP, it goes",
+	      floods_gone_101 ? "deleted" : "stays", again ? "stays" : "deleted");
+}
+
+static void flood_said_again(void)
+{
+	flood_after_bgpd(true);
+}
+
+static void flood_said_no_more(void)
+{
+	flood_after_bgpd(false);
 }
 
 /* ------------------------------------------------------------------ */
@@ -5919,6 +5965,8 @@ int main(int argc, char **argv)
 	in_child("word waits: ran to the end", word_waits_rows);
 	in_child("word waits, made again: ran to the end", word_waits_made_again_rows);
 	in_child("flood row: ran to the end", flood_row_rows);
+	in_child("flood row, a new bgpd, said again: ran to the end", flood_said_again);
+	in_child("flood row, a new bgpd, said no more: ran to the end", flood_said_no_more);
 	hosts_gap_all();
 	in_child("hosts, kinds: ran to the end", hosts_kinds_rows);
 	in_child("hosts, one instance: ran to the end", hosts_same_instance_rows);
