@@ -4683,9 +4683,8 @@ bgp_mplsvpn_handle_label_allocation(struct bgp *bgp, struct bgp_dest *dest,
  * The flag l3vpn-multi-domain-switching of ifp changed: every MPLS VPN
  * destination whose selected path resolves over ifp is processed again, so
  * bgp_mplsvpn_handle_label_allocation() binds or unbinds its local label and
- * the destination goes out with the label that follows. The walk of the next
- * hop cache for the interface (bgp_nht_ifp_up()) reaches only a next hop of
- * one path over ifp: a recursive or an ECMP next hop kept its binding.
+ * the destination goes out with the label that follows. The verdict on the path
+ * does not read the flag, so no entry of its next hop is evaluated for it.
  */
 void bgp_mplsvpn_nh_label_bind_ifp_changed(struct interface *ifp)
 {

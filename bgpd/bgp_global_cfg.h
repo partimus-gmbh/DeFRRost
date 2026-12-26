@@ -115,8 +115,8 @@ extern uint32_t bgp_interface_name_flags(const char *name);
 /*
  * name keeps flags (0: nothing is kept for it). Then, where an interface
  * of the name exists and has its BGP data: where its flags are flags,
- * nothing, else they are flags, and only for an interface that
- * if_is_operative() calls operative, one bgp_nht_ifp_up() for it.
+ * nothing, else they are flags, and what reads a changed flag follows it
+ * (bgp_nht_ifp_forwarding_changed(), bgp_mplsvpn_nh_label_bind_ifp_changed()).
  *
  * name: 1 to IFNAMSIZ - 1 characters (the rules of the model refuse
  * other names). It may be the name the walk of bgp_interface_names_each()

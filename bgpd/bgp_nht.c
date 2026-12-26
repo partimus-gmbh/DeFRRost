@@ -1420,6 +1420,33 @@ void bgp_nht_ifp_down(struct interface *ifp)
 	bgp_nht_ifp_handle(ifp, false);
 }
 
+void bgp_nht_ifp_forwarding_changed(struct interface *ifp)
+{
+	struct bgp *bgp = ifp->vrf->info;
+
+	if (!bgp || ifp->ifindex == IFINDEX_INTERNAL)
+		return;
+
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		struct bgp_nexthop_cache *bnc;
+
+		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc) {
+			const struct nexthop *hop = bnc->nexthop;
+
+			/* what a gateway is does not depend on the setting */
+			if (bnc->gateway)
+				continue;
+			while (hop && hop->ifindex != ifp->ifindex)
+				hop = hop->next;
+			if (!hop)
+				continue;
+			/* the ways and the metric are the ones they were */
+			bnc->change_flags = 0;
+			evaluate_paths(bnc);
+		}
+	}
+}
+
 static void bgp_nht_ifp_initial(struct event *event)
 {
 	ifindex_t ifindex = EVENT_VAL(event);
