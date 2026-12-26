@@ -659,7 +659,7 @@ static void another_protocols_restart_keeps_evpn_state(void)
 	default_vrf();
 	zevpn = zebra_evpn_add(4242);
 	mac = zebra_evpn_mac_add(zevpn, &addr);
-	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	mac->own.remote = ZEVPN_MAC_REMOTE_SAID;
 
 	ospf = session(ZEBRA_ROUTE_OSPF, 0, 0, false);
 	gr_capable(ospf);
@@ -720,9 +720,9 @@ static void handed_over_restart_sweeps_evpn_state(void)
 	zebra_evpn_rcv_remote_add(zevpn, &fresh, NULL, 0, 0, 0, &gone, zero_esi, &gone,
 				  zserv_client_number(old));
 	mac = zebra_evpn_mac_add(zevpn, &stale);
-	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	mac->own.remote = ZEVPN_MAC_REMOTE_SAID;
 	mac = zebra_evpn_mac_add(zevpn, &fresh);
-	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	mac->own.remote = ZEVPN_MAC_REMOTE_SAID;
 	unlist(old);
 	zebra_gr_client_disconnect(old);
 

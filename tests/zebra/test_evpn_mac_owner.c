@@ -38,7 +38,7 @@ struct route {
 
 struct world {
 	uint8_t host, remote, remote_seq, seq;
-	bool host_static, peer_active, peer_proxy, remote_static, gateway, gateway_route;
+	bool host_static, peer_active, peer_proxy, route_sticky, gateway, gateway_route;
 	bool addresses, frozen, told;
 
 	uint8_t where; /* of a MAC that is here */
@@ -71,7 +71,7 @@ static void show(const char *name, const struct world *s)
 	printf("  %s: host %u%s peer %s%s%s remote %u/%u%s gw %u%u addr %u frozen %u seq %u told %u where %u needed %u announced %u | route %u at %u seq %u%s%s%s%s | bgpd %u seq %u%s%s at %u\n",
 	       name, s->host, s->host_static ? "s" : "", s->peer_active ? "A" : "",
 	       s->peer_proxy ? "P" : "", s->hold ? "h" : "", s->remote, s->remote_seq,
-	       s->remote_static ? "s" : "", s->gateway, s->gateway_route, s->addresses, s->frozen,
+	       s->route_sticky ? "s" : "", s->gateway, s->gateway_route, s->addresses, s->frozen,
 	       s->seq, s->told, s->where, s->needed, s->announced, s->route.said, s->route.where,
 	       s->route.seq, s->route.proxy ? " proxy" : "", s->route.is_static ? " static" : "",
 	       s->route.old ? " old" : "", s->route.applied ? " applied" : "", s->b_said, s->b_seq,
@@ -99,15 +99,29 @@ static struct zevpn_mac_owners owners(void)
 		.peer_active = w.peer_active,
 		.peer_proxy = w.peer_proxy,
 		.remote = w.remote,
-		.remote_static = w.remote_static,
+		.route_sticky = w.route_sticky,
 		.remote_seq = w.remote_seq,
 		.gateway = w.gateway,
 		.gateway_route = w.gateway_route,
+		.seq = w.seq,
+	};
+}
+
+static struct zevpn_mac_facts facts(void)
+{
+	return (struct zevpn_mac_facts){
+		.remote_static = w.remote == ZEVPN_MAC_REMOTE_SAID && w.route_sticky,
 		.addresses = w.addresses,
 		.frozen = w.frozen,
-		.seq = w.seq,
-		.told = w.told,
 	};
+}
+
+static struct zevpn_mac_word word_now(void)
+{
+	const struct zevpn_mac_owners own = owners();
+	const struct zevpn_mac_facts asked = facts();
+
+	return zevpn_mac_word(&own, &asked);
 }
 
 static void take(const struct zevpn_mac_owners *own)
@@ -117,7 +131,7 @@ static void take(const struct zevpn_mac_owners *own)
 	w.peer_active = own->peer_active;
 	w.peer_proxy = own->peer_proxy;
 	w.remote = own->remote;
-	w.remote_static = own->remote_static;
+	w.route_sticky = own->route_sticky;
 	w.remote_seq = own->remote_seq;
 	w.gateway = own->gateway;
 	w.gateway_route = own->gateway_route;
@@ -127,10 +141,9 @@ static void take(const struct zevpn_mac_owners *own)
 /* zebra's word to bgpd, lost while bgpd does not have the instance */
 static void tell(const struct zevpn_mac_word *was, bool elsewhere)
 {
-	struct zevpn_mac_owners own = owners();
-	struct zevpn_mac_word now = zevpn_mac_word(&own);
+	const struct zevpn_mac_word now = word_now();
 
-	switch (zevpn_mac_tell(&own, was, elsewhere)) {
+	switch (zevpn_mac_tell(&now, w.told, was, elsewhere)) {
 	case ZEVPN_MAC_TELL_NOTHING:
 		return;
 	case ZEVPN_MAC_TELL_ADD:
@@ -175,6 +188,7 @@ static void in_force(bool remote_alone)
 	todo = run((struct zevpn_mac_event){ .type = r->said == SAID_PEER ? ZEVPN_MAC_PEER_SAYS
 									  : ZEVPN_MAC_REMOTE_SAYS,
 					     .is_static = r->is_static,
+					     .sticky = r->said == SAID_REMOTE && r->is_static,
 					     .proxy = r->proxy,
 					     .seq = r->seq },
 		   r->where);
@@ -183,8 +197,9 @@ static void in_force(bool remote_alone)
 
 static uint32_t run(struct zevpn_mac_event ev, uint8_t where)
 {
+	const struct zevpn_mac_word was = word_now();
+	const struct zevpn_mac_facts asked = facts();
 	struct zevpn_mac_owners own = owners();
-	struct zevpn_mac_word was = zevpn_mac_word(&own);
 	bool elsewhere = false;
 	uint32_t todo;
 
@@ -193,7 +208,7 @@ static uint32_t run(struct zevpn_mac_event ev, uint8_t where)
 		elsewhere = w.host == ZEVPN_MAC_HOST_NONE || where != w.where;
 	ev.elsewhere = elsewhere;
 	ev.needed = w.needed;
-	todo = zevpn_mac_step(&own, &ev);
+	todo = zevpn_mac_step(&own, &asked, &ev);
 	take(&own);
 	if (elsewhere && !(todo & (ZEVPN_MAC_REFUSED | ZEVPN_MAC_LOST)))
 		w.where = where;
@@ -253,7 +268,7 @@ static void route_goes(void)
 static void rules(void)
 {
 	struct zevpn_mac_owners own = owners();
-	struct zevpn_mac_word word = zevpn_mac_word(&own);
+	struct zevpn_mac_word word = word_now();
 	const struct route *r = &w.route;
 	bool here = zevpn_mac_is_here(&own), ready = zevpn_mac_is_ready(&own);
 	bool beaten = ready && r->seq < w.seq && !(r->said == SAID_REMOTE && r->is_static);
@@ -374,7 +389,7 @@ static void host_speaks(uint8_t where, bool silent, bool is_static)
 	if (w.gateway)
 		return;
 	if (todo & ZEVPN_MAC_REFUSED) {
-		CHECK(before.remote == ZEVPN_MAC_REMOTE_SAID && before.remote_static,
+		CHECK(before.remote == ZEVPN_MAC_REMOTE_SAID && before.route_sticky,
 		      "a host is refused, and no static route has the MAC");
 		CHECK(!memcmp(&w, &before, sizeof(w)), "a refused host has changed something");
 		return;
@@ -568,8 +583,7 @@ static void explore(const struct world *from)
 	if (s->addresses)
 		TRY("the last address of a peer goes", w.addresses = false);
 	TRY("a freeze or its end", {
-		struct zevpn_mac_owners own = owners();
-		struct zevpn_mac_word was = zevpn_mac_word(&own);
+		const struct zevpn_mac_word was = word_now();
 
 		w.frozen = !w.frozen;
 		tell(&was, false);
@@ -594,37 +608,44 @@ static void explore(const struct world *from)
 static void last_number(void)
 {
 	struct zevpn_mac_owners own = { .remote = ZEVPN_MAC_REMOTE_SAID, .remote_seq = UINT32_MAX };
+	const struct zevpn_mac_facts none = {};
 
 	event = "a host speaks at the last number";
-	zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_HOST_SPEAKS,
-							.elsewhere = true });
+	zevpn_mac_step(&own, &none,
+		       &(struct zevpn_mac_event){ .type = ZEVPN_MAC_HOST_SPEAKS,
+						  .elsewhere = true });
 	CHECK(own.seq == UINT32_MAX, "the number wrapped");
-	zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_HOST_SPEAKS,
-							.elsewhere = true });
+	zevpn_mac_step(&own, &none,
+		       &(struct zevpn_mac_event){ .type = ZEVPN_MAC_HOST_SPEAKS,
+						  .elsewhere = true });
 	CHECK(own.seq == UINT32_MAX, "the number wrapped");
 }
 
 /* The set's mark goes with it, and a set that has no MAC announces none */
 static void set_marks(void)
 {
+	const struct zevpn_mac_facts none = {};
 	struct zevpn_mac_owners own = {};
 	uint32_t todo;
 
 	event = "the marks of a set";
-	todo = zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_ROUTE,
-							       .announced = true });
+	todo = zevpn_mac_step(&own, &none,
+			      &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_ROUTE,
+							 .announced = true });
 	CHECK(todo == ZEVPN_MAC_REFUSED && !own.gateway_route, "a set announces a MAC it has not");
-	zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_TAKES,
-							.anycast = true });
+	zevpn_mac_step(&own, &none,
+		       &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_TAKES,
+						  .anycast = true });
 	CHECK(own.gateway && own.gateway_anycast, "an anycast set is not known as one");
-	zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_TAKES });
+	zevpn_mac_step(&own, &none, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_TAKES });
 	CHECK(own.gateway && !own.gateway_anycast, "a set that is anycast no more is known as one");
-	zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_TAKES,
-							.anycast = true });
-	zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_GIVES });
+	zevpn_mac_step(&own, &none,
+		       &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_TAKES,
+						  .anycast = true });
+	zevpn_mac_step(&own, &none, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_GIVES });
 	CHECK(!own.gateway && !own.gateway_anycast, "the mark of a set is there without it");
-	CHECK(zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_GIVES }) ==
-		      0,
+	CHECK(zevpn_mac_step(&own, &none,
+			     &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_GIVES }) == 0,
 	      "a set gave a MAC back that it has not");
 }
 

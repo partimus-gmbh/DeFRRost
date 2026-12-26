@@ -11,16 +11,17 @@
 
 #include "zebra/zebra_evpn_mac_owner.h"
 
-struct zevpn_mac_word zevpn_mac_word(const struct zevpn_mac_owners *own)
+struct zevpn_mac_word zevpn_mac_word(const struct zevpn_mac_owners *own,
+				     const struct zevpn_mac_facts *facts)
 {
 	struct zevpn_mac_word word = {};
 
 	if (own->gateway) {
-		word.said = own->gateway_route && !own->frozen;
+		word.said = own->gateway_route && !facts->frozen;
 		word.is_static = true;
 		return word;
 	}
-	word.said = zevpn_mac_is_ready(own) && !own->frozen;
+	word.said = zevpn_mac_is_ready(own) && !facts->frozen;
 	word.proxy = own->host != ZEVPN_MAC_HOST_HEARD;
 	/* the mark is the host's: one that only a peer has does not carry it */
 	word.is_static = own->host_static && !word.proxy;
@@ -28,15 +29,13 @@ struct zevpn_mac_word zevpn_mac_word(const struct zevpn_mac_owners *own)
 	return word;
 }
 
-enum zevpn_mac_tell zevpn_mac_tell(const struct zevpn_mac_owners *own,
+enum zevpn_mac_tell zevpn_mac_tell(const struct zevpn_mac_word *now, bool told,
 				   const struct zevpn_mac_word *was, bool elsewhere)
 {
-	struct zevpn_mac_word now = zevpn_mac_word(own);
-
-	if (!now.said)
-		return own->told ? ZEVPN_MAC_TELL_DEL : ZEVPN_MAC_TELL_NOTHING;
-	if (own->told && !elsewhere && was->said && was->proxy == now.proxy &&
-	    was->is_static == now.is_static && was->seq == now.seq)
+	if (!now->said)
+		return told ? ZEVPN_MAC_TELL_DEL : ZEVPN_MAC_TELL_NOTHING;
+	if (told && !elsewhere && was->said && was->proxy == now->proxy &&
+	    was->is_static == now->is_static && was->seq == now->seq)
 		return ZEVPN_MAC_TELL_NOTHING;
 	return ZEVPN_MAC_TELL_ADD;
 }
@@ -59,7 +58,8 @@ static uint32_t peer_word_ends(struct zevpn_mac_owners *own)
 static void remote_goes(struct zevpn_mac_owners *own)
 {
 	own->remote = ZEVPN_MAC_REMOTE_NONE;
-	own->remote_static = false;
+	own->route_sticky = false;
+	own->route_gateway = false;
 	own->remote_seq = 0;
 }
 
@@ -75,11 +75,12 @@ static bool route_loses(const struct zevpn_mac_owners *own, uint32_t seq)
 	return seq < own->seq && zevpn_mac_is_ready(own);
 }
 
-static uint32_t host_speaks(struct zevpn_mac_owners *own, const struct zevpn_mac_event *ev)
+static uint32_t host_speaks(struct zevpn_mac_owners *own, const struct zevpn_mac_facts *facts,
+			    const struct zevpn_mac_event *ev)
 {
 	uint32_t todo = 0;
 
-	if (own->remote == ZEVPN_MAC_REMOTE_SAID && own->remote_static)
+	if (own->remote == ZEVPN_MAC_REMOTE_SAID && facts->remote_static)
 		return ZEVPN_MAC_REFUSED;
 	if (own->remote != ZEVPN_MAC_REMOTE_NONE) {
 		/* the last number there is does not wrap */
@@ -97,13 +98,14 @@ static uint32_t host_speaks(struct zevpn_mac_owners *own, const struct zevpn_mac
 	return todo;
 }
 
-static uint32_t host_ends(struct zevpn_mac_owners *own, bool flushed, bool needed)
+static uint32_t host_ends(struct zevpn_mac_owners *own, const struct zevpn_mac_facts *facts,
+			  bool flushed, bool needed)
 {
 	uint32_t todo = 0;
 
 	if (own->host == ZEVPN_MAC_HOST_NONE)
 		return 0;
-	if (!flushed && (own->peer_active || own->peer_proxy || own->addresses)) {
+	if (!flushed && (own->peer_active || own->peer_proxy || facts->addresses)) {
 		/* what a peer says stays */
 		own->host = ZEVPN_MAC_HOST_SILENT;
 		own->host_static = false;
@@ -119,11 +121,12 @@ static uint32_t host_ends(struct zevpn_mac_owners *own, bool flushed, bool neede
 	return todo | (flushed ? ZEVPN_MAC_ASK_REMOTE : ZEVPN_MAC_ASK);
 }
 
-static uint32_t peer_says(struct zevpn_mac_owners *own, const struct zevpn_mac_event *ev)
+static uint32_t peer_says(struct zevpn_mac_owners *own, const struct zevpn_mac_facts *facts,
+			  const struct zevpn_mac_event *ev)
 {
 	uint32_t todo = 0;
 
-	if (own->remote == ZEVPN_MAC_REMOTE_SAID && own->remote_static)
+	if (own->remote == ZEVPN_MAC_REMOTE_SAID && facts->remote_static)
 		return ZEVPN_MAC_REFUSED;
 	/* on one segment both have the host, the numbers do not decide */
 	if (ev->elsewhere && route_loses(own, ev->seq))
@@ -160,7 +163,8 @@ static uint32_t remote_says(struct zevpn_mac_owners *own, const struct zevpn_mac
 		todo = peer_goes(own) | ZEVPN_MAC_MOVED_AWAY;
 	}
 	own->remote = ZEVPN_MAC_REMOTE_SAID;
-	own->remote_static = ev->is_static;
+	own->route_sticky = ev->sticky;
+	own->route_gateway = ev->from_gateway;
 	own->remote_seq = ev->seq;
 	return todo;
 }
@@ -205,7 +209,8 @@ static uint32_t gateway_gives(struct zevpn_mac_owners *own)
 	return ZEVPN_MAC_ASK;
 }
 
-uint32_t zevpn_mac_step(struct zevpn_mac_owners *own, const struct zevpn_mac_event *ev)
+uint32_t zevpn_mac_step(struct zevpn_mac_owners *own, const struct zevpn_mac_facts *facts,
+			const struct zevpn_mac_event *ev)
 {
 	bool gateway = ev->type == ZEVPN_MAC_GATEWAY_TAKES ||
 		       ev->type == ZEVPN_MAC_GATEWAY_ROUTE || ev->type == ZEVPN_MAC_GATEWAY_GIVES;
@@ -225,17 +230,17 @@ uint32_t zevpn_mac_step(struct zevpn_mac_owners *own, const struct zevpn_mac_eve
 	case ZEVPN_MAC_GATEWAY_GIVES:
 		return gateway_gives(own);
 	case ZEVPN_MAC_HOST_SPEAKS:
-		return host_speaks(own, ev);
+		return host_speaks(own, facts, ev);
 	case ZEVPN_MAC_HOST_ENDS:
-		return host_ends(own, false, ev->needed);
+		return host_ends(own, facts, false, ev->needed);
 	case ZEVPN_MAC_HOST_FLUSHED:
-		return host_ends(own, true, ev->needed);
+		return host_ends(own, facts, true, ev->needed);
 	case ZEVPN_MAC_PORT_AWAY:
 		if (own->host == ZEVPN_MAC_HOST_HEARD)
 			own->host = ZEVPN_MAC_HOST_SILENT;
 		return 0;
 	case ZEVPN_MAC_PEER_SAYS:
-		return peer_says(own, ev);
+		return peer_says(own, facts, ev);
 	case ZEVPN_MAC_PEER_ADDRESS_SAID:
 		/* an address gives a place to a MAC that has none, it does not move one */
 		if (own->host != ZEVPN_MAC_HOST_NONE || own->remote != ZEVPN_MAC_REMOTE_NONE)

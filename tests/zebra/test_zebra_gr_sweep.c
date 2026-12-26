@@ -746,7 +746,7 @@ static void remote_mac(void)
 	zevpn = zebra_evpn_add(4444);
 	vtep.ipaddr_v4.s_addr = htonl(0xc0000204);
 	mac = zebra_evpn_mac_add(zevpn, &sent);
-	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	mac->own.remote = ZEVPN_MAC_REMOTE_SAID;
 	zebra_evpn_rcv_remote_add(zevpn, &sent, NULL, 0, 0, 0, &vtep, zero_esi, &vtep, 1);
 
 	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);

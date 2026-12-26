@@ -676,7 +676,7 @@ static void device_end_kernel(void)
 	bind_to(zevpn, vx);
 	zebra_evpn_vtep_add(zevpn, &vtep, VXLAN_FLOOD_HEAD_END_REPL, 1);
 	mac = zebra_evpn_mac_add(zevpn, &addr);
-	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	mac->own.remote = ZEVPN_MAC_REMOTE_SAID;
 	mac->fwd_info.r_vtep_ip = vtep;
 	queued = dplane_get_in_queue_len();
 	if_delete(&vx);

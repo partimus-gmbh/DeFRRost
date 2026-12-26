@@ -257,7 +257,8 @@ static struct zebra_mac *zebra_evpn_adv_mac_set(struct zebra_evpn *zevpn,
 	if (!mac)
 		mac = zebra_evpn_mac_add(zevpn, &entry->macaddr);
 
-	was_irb = CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB) && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
+	was_irb = CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_IRB) &&
+		  CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL);
 	/*
 	 * The MAC's owner until now lets go first, its neighbors included: a
 	 * peer (nothing in the kernel replaces its entry), a host or a peer
@@ -285,7 +286,7 @@ static bool zebra_evpn_adv_mac_in_use(const struct zebra_mac *mac)
 	const struct zebra_neigh *n;
 	struct listnode *node;
 
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY))
+	if (CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_IRB_MAC_ONLY))
 		return true;
 	for (ALL_LIST_ELEMENTS_RO(mac->neigh_list, node, n))
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
@@ -378,7 +379,7 @@ static void zebra_evpn_adv_mac_only_del(struct zebra_evpn *zevpn, const struct e
 {
 	struct zebra_mac *mac = zebra_evpn_mac_lookup(zevpn, macaddr);
 
-	if (!mac || !CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY))
+	if (!mac || !CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_IRB_MAC_ONLY))
 		return;
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
@@ -402,10 +403,11 @@ static bool zebra_evpn_adv_entry_is_current(struct zebra_evpn *zevpn,
 	if (entry->mac_only) {
 		struct zebra_mac *mac = zebra_evpn_mac_lookup(zevpn, &entry->macaddr);
 
-		return mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) &&
-		       CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY) &&
+		return mac && CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL) &&
+		       CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_IRB_MAC_ONLY) &&
 		       mac->fwd_info.local.ifindex == entry->ifindex &&
-		       entry->anycast == !!CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_ANYCAST);
+		       entry->anycast ==
+			       !!CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_IRB_ANYCAST);
 	}
 
 	n = zebra_evpn_neigh_lookup(zevpn, &entry->ip);
@@ -427,7 +429,7 @@ static void zebra_evpn_adv_withdraw_mac_cb(struct hash_bucket *bucket, void *arg
 {
 	struct zebra_mac *mac = bucket->data;
 
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+	if (CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL))
 		zebra_evpn_mac_send_del_to_client(mac);
 }
 

@@ -463,7 +463,7 @@ static void zebra_evpn_es_evi_mac_install(struct zebra_evpn_es_evi *es_evi)
 		if (mac->zevpn != es_evi->zevpn)
 			continue;
 
-		if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+		if (!CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL))
 			continue;
 
 		zebra_evpn_mac_fwd_changed(mac);
@@ -1400,7 +1400,8 @@ void zebra_evpn_mac_es_fwd_set(struct zebra_mac *mac)
 	struct evpn_es_way way;
 
 	if (mac->es && zebra_evpn_es_is_single_active(mac->es) &&
-	    CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) && !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
+	    CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_REMOTE) &&
+	    !CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL)) {
 		way = evpn_es_way(&mac->reporter,
 				  zebra_evpn_es_word_find(mac->zevpn, &mac->es->esi));
 		fwd = zebra_evpn_es_fwd_get(mac->es, &way);
@@ -1419,7 +1420,8 @@ void zebra_evpn_mac_es_fwd_set(struct zebra_mac *mac)
 struct zebra_evpn_es_group *zebra_evpn_mac_group(const struct zebra_mac *mac)
 {
 	/* a local one goes to all peers of the ES, as in an all-active one */
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) || !zebra_evpn_es_is_single_active(mac->es))
+	if (CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL) ||
+	    !zebra_evpn_es_is_single_active(mac->es))
 		return &mac->es->group;
 	return mac->es_fwd ? &mac->es_fwd->group : NULL;
 }
@@ -2117,7 +2119,7 @@ static void zebra_evpn_es_flush_local_macs(struct zebra_evpn_es *es, struct inte
 		if (!lists[l])
 			continue;
 		for (ALL_LIST_ELEMENTS(lists[l], node, nnode, mac)) {
-			if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+			if (!CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL))
 				continue;
 			if (IS_ZEBRA_DEBUG_EVPN_MH_MAC)
 				zlog_debug("VNI %u mac %pEA flush; %s %s on %s", mac->zevpn->vni,

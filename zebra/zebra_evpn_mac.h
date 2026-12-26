@@ -20,6 +20,7 @@
 #include "lib/if.h"
 
 #include "zebra/zebra_evpn_fdb.h"
+#include "zebra/zebra_evpn_mac_owner.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -49,6 +50,24 @@ struct host_rb_entry {
 };
 
 /*
+ * Who has a MAC as one word, made of zebra_mac.own by zebra_evpn_mac_flags(). It
+ * is stored nowhere. When modifying it please fixup zebra_evpn_mac_state_dump().
+ */
+#define ZEBRA_MAC_LOCAL		 0x01
+#define ZEBRA_MAC_REMOTE	 0x02
+#define ZEBRA_MAC_AUTO		 0x04 /* nobody has it, or its neighbors alone need it */
+#define ZEBRA_MAC_STICKY	 0x08 /* static, a host's or a route's */
+#define ZEBRA_MAC_IRB		 0x20 /* an IRB set of this node, see zebra_evpn_adv.h */
+#define ZEBRA_MAC_REMOTE_DEF_GW	 0x40 /* the route has the Default Gateway community */
+#define ZEBRA_MAC_ES_PEER_ACTIVE 0x200
+#define ZEBRA_MAC_ES_PEER_PROXY	 0x400
+#define ZEBRA_MAC_LOCAL_INACTIVE 0x800
+#define ZEBRA_MAC_IRB_MAC_ONLY	 0x1000 /* the set announces the MAC with a MAC-only route */
+#define ZEBRA_MAC_IRB_ANYCAST	 0x2000 /* every node has the set */
+
+#define ZEBRA_MAC_ALL_PEER_FLAGS (ZEBRA_MAC_ES_PEER_PROXY | ZEBRA_MAC_ES_PEER_ACTIVE)
+
+/*
  * MAC hash table.
  *
  * This table contains the MAC addresses pertaining to this VNI.
@@ -64,50 +83,36 @@ struct zebra_mac {
 	/* MAC address. */
 	struct ethaddr macaddr;
 
-	/* When modifying flags please fixup zebra_evpn_zebra_mac_flag_dump */
-	uint32_t flags;
-#define ZEBRA_MAC_LOCAL 0x01
-#define ZEBRA_MAC_REMOTE 0x02
-#define ZEBRA_MAC_AUTO 0x04	/* Auto created for neighbor. */
-#define ZEBRA_MAC_STICKY 0x08      /* Static MAC */
-/* 0x10 is free: a remote router MAC is a struct zebra_rmac */
-/* Local MAC of an IRB address set configured in frr-services, owned by
- * zebra_evpn_adv; advertised with the static flag.
- */
-#define ZEBRA_MAC_IRB 0x20
-/* Remote VTEP advertised the MAC as default GW (carried the Default
- * Gateway extended community).
- */
-#define ZEBRA_MAC_REMOTE_DEF_GW 0x40
-/* 0x80 and 0x100 are free: a duplicate is no flag, see dad_duplicate */
-/* MAC is locally active on an ethernet segment peer */
-#define ZEBRA_MAC_ES_PEER_ACTIVE 0x200
-/* MAC has been proxy-advertised by peers. This means we need to
- * keep the entry for forwarding but cannot advertise it
- */
-#define ZEBRA_MAC_ES_PEER_PROXY 0x400
-/* We have not been able to independently establish that the host is
- * local connected but one or more ES peers claims it is.
- * We will maintain the entry for forwarding purposes and continue
- * to advertise it as locally attached but with a "proxy" flag
- */
-#define ZEBRA_MAC_LOCAL_INACTIVE 0x800
-/* The IRB set advertises the MAC with a MAC-only route */
-#define ZEBRA_MAC_IRB_MAC_ONLY 0x1000
-/* The IRB MAC belongs to an anycast set: every node has it */
-#define ZEBRA_MAC_IRB_ANYCAST 0x2000
+	/*
+	 * bgpd has a path of this node for it. bgpd's path ends by zebra's word
+	 * alone, and who has the MAC may have changed since it was told.
+	 */
+	bool told;
 
-#define ZEBRA_MAC_ALL_LOCAL_FLAGS (ZEBRA_MAC_LOCAL | ZEBRA_MAC_LOCAL_INACTIVE)
-#define ZEBRA_MAC_ALL_PEER_FLAGS                                               \
-	(ZEBRA_MAC_ES_PEER_PROXY | ZEBRA_MAC_ES_PEER_ACTIVE)
+	/* at the last zebra_evpn_mac_fwd_changed() it was reached by the VXLAN device */
+	bool by_device;
+	/* the bridge's row is one zebra writes, as it was at the last change */
+	bool by_bridge;
 
-	/* back pointer to zevpn */
-	struct zebra_evpn *zevpn;
+	/*
+	 * Duplicate mac detection. Its state is no part of who has the MAC:
+	 * no update of that ends a freeze.
+	 */
+	bool dad_duplicate;
+	uint32_t dad_count;
+
+	/* number of neigh entries (using this mac) that have
+	 * ZEBRA_MAC_ES_PEER_ACTIVE or ZEBRA_NEIGH_ES_PEER_PROXY
+	 */
+	uint32_t sync_neigh_cnt;
+
+	/* Who has it: zevpn_mac_step(). zebra_evpn_mac.c alone writes it */
+	struct zevpn_mac_owners own;
 
 	/* Local or remote info.
 	 * Note: fwd_info is only relevant if mac->es is NULL.
 	 */
-	union {
+	struct {
 		struct {
 			ifindex_t ifindex;
 			vlanid_t vid;
@@ -116,15 +121,18 @@ struct zebra_mac {
 		struct ipaddr r_vtep_ip;
 	} fwd_info;
 
+	/* remote: the VTEP whose route it is, also on an ES, where fwd_info names none */
+	struct ipaddr reporter;
+
+	/* back pointer to zevpn */
+	struct zebra_evpn *zevpn;
+
 	/* Local or remote ES */
 	struct zebra_evpn_es *es;
 	/* memory used to link the mac to the es */
 	struct listnode es_listnode;
 	/* remote and on a single-active ES: the way to it, one of es->fwd_list */
 	struct zebra_evpn_es_fwd *es_fwd;
-	/* remote: the VTEP whose route it is, also on an ES, where fwd_info names none */
-	struct ipaddr reporter;
-
 	/* access-port/bridge member. only relevant for local macs that
 	 * are associated with a zero-ESI,
 	 * XXX - this belongs in fwd_info.local; however fwd_info is
@@ -135,25 +143,8 @@ struct zebra_mac {
 	/* memory used to link the mac to the ifp */
 	struct listnode ifp_listnode;
 
-	/* at the last zebra_evpn_mac_fwd_changed() it was reached by the VXLAN device */
-	bool by_device;
-	/* the bridge's row is one zebra writes, as it was at the last change */
-	bool by_bridge;
-
-	/* Mobility sequence numbers associated with this entry. */
-	uint32_t rem_seq;
-	uint32_t loc_seq;
-
 	/* List of neigh associated with this mac */
 	struct list *neigh_list;
-
-	/*
-	 * Duplicate mac detection. Its state is none of the flags above:
-	 * a sync update from an ES peer builds the flags anew, and neither
-	 * that nor any other update of the MAC ends a freeze.
-	 */
-	bool dad_duplicate;
-	uint32_t dad_count;
 
 	struct event *dad_mac_auto_recovery_timer;
 
@@ -164,19 +155,28 @@ struct zebra_mac {
 	/* used for ageing out the PEER_ACTIVE flag */
 	struct event *hold_timer;
 
-	/* number of neigh entries (using this mac) that have
-	 * ZEBRA_MAC_ES_PEER_ACTIVE or ZEBRA_NEIGH_ES_PEER_PROXY
-	 */
-	uint32_t sync_neigh_cnt;
-
 	time_t uptime;
-
-	/*
-	 * bgpd has a path of this node for it. bgpd's path ends by zebra's word
-	 * alone, and the flags above may have changed since it was told.
-	 */
-	bool told;
 };
+
+static inline uint32_t zebra_evpn_mac_flags(const struct zebra_mac *mac)
+{
+	const struct zevpn_mac_owners *own = &mac->own;
+
+	if (own->gateway)
+		return ZEBRA_MAC_LOCAL | ZEBRA_MAC_AUTO | ZEBRA_MAC_IRB |
+		       (own->gateway_route ? ZEBRA_MAC_IRB_MAC_ONLY : 0) |
+		       (own->gateway_anycast ? ZEBRA_MAC_IRB_ANYCAST : 0);
+	if (own->host != ZEVPN_MAC_HOST_NONE)
+		return ZEBRA_MAC_LOCAL |
+		       (own->host == ZEVPN_MAC_HOST_SILENT ? ZEBRA_MAC_LOCAL_INACTIVE : 0) |
+		       (own->host_static ? ZEBRA_MAC_STICKY : 0) |
+		       (own->peer_active ? ZEBRA_MAC_ES_PEER_ACTIVE : 0) |
+		       (own->peer_proxy ? ZEBRA_MAC_ES_PEER_PROXY : 0);
+	if (own->remote == ZEVPN_MAC_REMOTE_SAID)
+		return ZEBRA_MAC_REMOTE | (own->route_sticky ? ZEBRA_MAC_STICKY : 0) |
+		       (own->route_gateway ? ZEBRA_MAC_REMOTE_DEF_GW : 0);
+	return ZEBRA_MAC_AUTO | (own->remote == ZEVPN_MAC_REMOTE_NEEDED ? ZEBRA_MAC_REMOTE : 0);
+}
 
 /*
  * Context for MAC hash walk - used by callbacks.
@@ -225,7 +225,7 @@ struct rmac_walk_ctx {
  */
 static inline bool zebra_evpn_mac_is_static(struct zebra_mac *mac)
 {
-	return ((mac->flags & ZEBRA_MAC_ALL_PEER_FLAGS) || mac->sync_neigh_cnt);
+	return mac->own.peer_active || mac->own.peer_proxy || mac->sync_neigh_cnt;
 }
 
 /* mac needs to be locally active or active on an ES peer */
@@ -247,7 +247,7 @@ void zebra_evpn_mac_fwd_changed(struct zebra_mac *mac);
 
 static inline bool zebra_evpn_mac_in_use(struct zebra_mac *mac)
 {
-	return !list_isempty(mac->neigh_list) || CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY);
+	return !list_isempty(mac->neigh_list) || mac->own.gateway_route;
 }
 
 struct hash *zebra_mac_db_create(const char *desc);
@@ -351,6 +351,7 @@ int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *
 int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac, bool clear_static);
 void zebra_evpn_mac_ifp_del(struct interface *ifp);
 void zebra_evpn_mac_clear_fwd_info(struct zebra_mac *zmac);
+void zebra_evpn_mac_seq_set(struct zebra_mac *mac, uint32_t seq);
 void zebra_evpn_mac_gateway_takes(struct zebra_mac *mac, bool anycast);
 void zebra_evpn_mac_gateway_route(struct zebra_mac *mac, bool announced);
 void zebra_evpn_mac_gateway_gives(struct zebra_mac *mac);

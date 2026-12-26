@@ -283,11 +283,11 @@ static const char *hosts(void)
 
 		snprintfrr(buf + strlen(buf), sizeof(buf) - strlen(buf), "%s%u %s%s",
 			   i ? ", " : "", domains[i]->vni,
-			   !mac					      ? "-"
-			   : CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)  ? "on "
-			   : CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ? "remote"
-								      : "other",
-			   mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)
+			   !mac							     ? "-"
+			   : CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL)  ? "on "
+			   : CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_REMOTE) ? "remote"
+										     : "other",
+			   mac && CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL)
 				   ? port ? port->name : "no port"
 				   : "");
 	}

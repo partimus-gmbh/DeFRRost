@@ -1426,14 +1426,14 @@ static const char *place(void)
 
 	if (!m)
 		return "none";
-	if (CHECK_FLAG(m->flags, ZEBRA_MAC_REMOTE))
+	if (CHECK_FLAG(zebra_evpn_mac_flags(m), ZEBRA_MAC_REMOTE))
 		return "remote";
-	if (!CHECK_FLAG(m->flags, ZEBRA_MAC_LOCAL))
+	if (!CHECK_FLAG(zebra_evpn_mac_flags(m), ZEBRA_MAC_LOCAL))
 		return "auto";
 	port = zebra_evpn_mac_access_port(m);
 	snprintfrr(buf, sizeof(buf), "%s%s%s", port ? port->name : "no port",
 		   zebra_evpn_mac_is_static(m) ? " static" : "",
-		   CHECK_FLAG(m->flags, ZEBRA_MAC_LOCAL_INACTIVE) ? " inactive" : "");
+		   m->own.host == ZEVPN_MAC_HOST_SILENT ? " inactive" : "");
 	return buf;
 }
 
@@ -1502,7 +1502,7 @@ static void check_br(const char *name, const char *want_ops, const char *want_pl
 
 static void br_ends(void)
 {
-	if (mac() && CHECK_FLAG(mac()->flags, ZEBRA_MAC_LOCAL))
+	if (mac() && CHECK_FLAG(zebra_evpn_mac_flags(mac()), ZEBRA_MAC_LOCAL))
 		zebra_evpn_del_local_mac(evpn, mac(), true);
 	else if (mac())
 		route_goes();
@@ -1659,11 +1659,11 @@ static void br_segment(void)
 	device_row_told(mac()->es->nhg_id, 0, NUD_PERMANENT);
 	check_br("a permanent row to the group is told", "dev group", "bond1 static inactive",
 		 "settled");
-	SET_FLAG(mac()->flags, ZEBRA_MAC_IRB);
+	mac()->own.gateway = true;
 	zebra_evpn_mac_fwd_changed(mac());
 	check_br("a gateway here has the MAC meanwhile", "br release, dev none",
 		 "bond1 static inactive", "none");
-	UNSET_FLAG(mac()->flags, ZEBRA_MAC_IRB);
+	mac()->own.gateway = false;
 	zebra_evpn_mac_fwd_changed(mac());
 	check_br("the gateway has gone again", "dev group, br net", "bond1 static inactive",
 		 "settled");
@@ -1694,10 +1694,10 @@ static void br_segment(void)
 	check_br("the peer has it no more", "br access bond1, br host bond1", "bond1", "none");
 	peer_has_mac(0);
 	check_br("the peer has it again", "br access bond1", "bond1 static", "settled");
-	SET_FLAG(mac()->flags, ZEBRA_MAC_IRB);
+	mac()->own.gateway = true;
 	zebra_evpn_mac_fwd_changed(mac());
 	check_br("a gateway here has the MAC", "br release", "bond1 static", "none");
-	UNSET_FLAG(mac()->flags, ZEBRA_MAC_IRB);
+	mac()->own.gateway = false;
 	zebra_evpn_mac_fwd_changed(mac());
 	check_br("the gateway has gone", "br access bond1", "bond1 static", "settled");
 	zebra_evpn_mac_gateway_takes(mac(), false);
@@ -1726,7 +1726,7 @@ static void br_segment(void)
 
 	/* a neighbor alone makes a MAC of a port without a segment static */
 	row_told(access_port, "learned");
-	SET_FLAG(mac()->flags, ZEBRA_MAC_ES_PEER_PROXY);
+	mac()->own.peer_proxy = true;
 	zebra_evpn_mac_fwd_changed(mac());
 	check_br("a peer has a MAC of a port", "br access p1", "p1 static", "settled");
 	zebra_l2_port_bridge_set(access_port->info, NULL);
@@ -2001,13 +2001,13 @@ static void no_port_no_activity(void)
 
 		route_told(NULL, 0);
 		row_told(bond, "static");
-		SET_FLAG(mac()->flags, ZEBRA_MAC_IRB);
+		mac()->own.gateway = true;
 		check_told(bgpd, "a gateway here has the MAC of a peer", "proxy, MAC",
 			   "bond1 static");
 		ways[i].port(false);
 		snprintfrr(name, sizeof(name), "%s goes: the gateway's MAC stays", ways[i].name);
 		check_told(bgpd, name, ways[i].goes, "bond1 static");
-		UNSET_FLAG(mac()->flags, ZEBRA_MAC_IRB);
+		mac()->own.gateway = false;
 		zebra_evpn_del_local_mac(evpn, mac(), true);
 		ways[i].port(true);
 		check_told(bgpd, "the gateway's MAC is forgotten", gone, "none");
@@ -2423,7 +2423,7 @@ static void br_words(void)
 {
 	words[0] = '\0';
 	row_told(access_port, "learned");
-	SET_FLAG(mac()->flags, ZEBRA_MAC_ES_PEER_PROXY);
+	mac()->own.peer_proxy = true;
 	zebra_evpn_mac_fwd_changed(mac());
 	check_br("a peer has a MAC of a port too", "br access p1", "p1 static", "settled");
 	check_words("a row on a port", "add p1 static VLAN 10");
@@ -2511,8 +2511,9 @@ static void check_static(const char *name)
 {
 	const struct zebra_mac *here = mac();
 
-	result(name, here && CHECK_FLAG(here->flags, ZEBRA_MAC_LOCAL) &&
-			     CHECK_FLAG(here->flags, ZEBRA_MAC_STICKY) && told_static);
+	result(name, here && CHECK_FLAG(zebra_evpn_mac_flags(here), ZEBRA_MAC_LOCAL) &&
+			     CHECK_FLAG(zebra_evpn_mac_flags(here), ZEBRA_MAC_STICKY) &&
+			     told_static);
 }
 
 /* The hold of a host that no peer has any more is over: it takes no time here */
@@ -2785,11 +2786,11 @@ static void each_takes_its_own(void)
 	check_told(bgpd, "that host is gone", "no MAC", "none");
 	row_told(bond, "learned");
 	check_told(bgpd, "a host of the segment", "MAC", "bond1");
-	number = mac()->loc_seq;
+	number = mac()->own.seq;
 	told(6, &ip, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
 	check_told(bgpd, "a peer says an address of it with a higher number",
 		   "proxy for the address", "bond1 static");
-	result("the MAC keeps its own number", mac()->loc_seq == number);
+	result("the MAC keeps its own number", mac()->own.seq == number);
 	session_ends();
 	zebra_evpn_neigh_del(evpn, neighbor(1));
 	zebra_evpn_del_local_mac(evpn, mac(), true);
@@ -2950,7 +2951,7 @@ static void br_says(void)
 	row_told(access_port, "gone");
 	check_br("the row goes while it is written", "br host p1, br host p1", "p1", "none");
 	row_told(access_port, "learned");
-	SET_FLAG(mac()->flags, ZEBRA_MAC_ES_PEER_PROXY);
+	mac()->own.peer_proxy = true;
 	zebra_evpn_mac_fwd_changed(mac());
 	check_br("a peer has the MAC of the port", "br access p1", "p1 static", "settled");
 	mac()->dad_duplicate = true;

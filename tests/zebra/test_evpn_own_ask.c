@@ -271,7 +271,7 @@ static bool installed(int i, struct ethaddr mac)
 {
 	const struct zebra_mac *zmac = zebra_evpn_mac_lookup(domain[i], &mac);
 
-	return zmac && CHECK_FLAG(zmac->flags, ZEBRA_MAC_REMOTE);
+	return zmac && CHECK_FLAG(zebra_evpn_mac_flags(zmac), ZEBRA_MAC_REMOTE);
 }
 
 static void route(int i, struct ethaddr mac)
