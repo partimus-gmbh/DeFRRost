@@ -27,6 +27,7 @@ for case in [
     "what keeps our route in",
     "nothing differs",
     "a bit differs",
+    "each bit is told",
     "a node without the setting to stay is told",
     "a bit without a name differs",
     "the algorithm differs",

@@ -852,6 +852,18 @@ static bool nothing_differs(void)
 	return SHOWN("mismatch", "") && SHOWN("originator_ip", US) && told(0, NULL, NULL);
 }
 
+/* Two nodes that differ in another bit each: the line has both, and a third is counted. */
+static bool each_bit_is_told(void)
+{
+	bool right;
+
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF, .pref = 7 }, 1, false);
+	node_says(OTHER, &(struct says){ .alg = 2, .caps = 0x0800, .pref = 9 }, 1, false);
+	right = told(2, ABOVE " says AC-DF", OTHER " says ");
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF | 0x0800, .pref = 7 }, 1, false);
+	return right && told(3, " says AC-DF", ", 1 more nodes differ");
+}
+
 static bool a_bit_differs(void)
 {
 	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF, .pref = 7 }, 1, false);
@@ -881,8 +893,7 @@ static bool do_not_preempt_differs(void)
 static bool an_unknown_bit_differs(void)
 {
 	node_says(ABOVE, &(struct says){ .alg = 2, .caps = 0x0101, .pref = 7 }, 1, false);
-	/* the line names the first and counts the rest */
-	return SHOWN("mismatch", "bit 7", "bit 15") && told(1, "bit 7", "1 more");
+	return SHOWN("mismatch", "bit 7", "bit 15") && told(1, "bit 7", "bit 15");
 }
 
 static bool the_algorithm_differs(void)
@@ -2387,6 +2398,7 @@ int main(int argc, char **argv)
 		{ "what keeps our route in", own_route_missing },
 		{ "nothing differs", nothing_differs },
 		{ "a bit differs", a_bit_differs },
+		{ "each bit is told", each_bit_is_told },
 		{ "a node without the setting to stay is told", do_not_preempt_differs },
 		{ "a bit without a name differs", an_unknown_bit_differs },
 		{ "the algorithm differs", the_algorithm_differs },
