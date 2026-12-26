@@ -31,6 +31,8 @@ has them there, on the master gw1 and on the backup gw2.
   takes it off.
 - An address of the set is in the interface configuration of one of its devices: the
   set decides whether it is there, and the two do not take turns.
+- Such an address leaves the interface configuration while the set serves with it: it
+  stays without a gap, and goes with the set.
 - A second set of the bridge domain, all-active or external-vrrp: its address on the
   vrrp set's device stays, and so does the vrrp set's on its device.
 - The set gets a second MAC while zebra and vrrpd do not run: zebra finds the
@@ -527,6 +529,12 @@ class AddressWatch:
                 " %s/" % ip in line and not line.startswith("Deleted") for line in log
             )
 
+    def went(self, ip):
+        with open(self.path, encoding="utf-8") as log:
+            return sum(
+                " %s/" % ip in line and line.startswith("Deleted") for line in log
+            )
+
     def end(self):
         self.proc.terminate()
         self.proc.wait()
@@ -590,6 +598,39 @@ def test_address_configured_on_a_device(place, family, gw):
     finally:
         watch.end()
         config(node, "configure terminal\ninterface %s\nno %s\n" % (dev, line))
+
+
+@pytest.mark.parametrize("family", BOTH)
+def test_address_leaves_the_configuration(family):
+    """The set serves with its address, which is in the interface configuration of the
+    same device too. It is removed there: the kernel has it all the time. Without the
+    set it goes."""
+    tgen = _tgen()
+    setting = two("ipv6")
+    begin(tgen, setting)
+    expect(check_set, tgen, "gw1", setting.lay, count=60)
+    node = tgen.gears["gw1"]
+    dev = setting.lay.dev[family]
+    ip = ADDRS[family][0]
+    # as the set has it: with another length it would be another address of the kernel
+    length = device_addrs(node, dev)[ip]
+    line = "%s address %s/%d" % ("ip" if family == "ipv4" else "ipv6", ip, length)
+    watch = AddressWatch(node, dev)
+
+    def stays():
+        went = watch.went(ip)
+        return "%s: %s went %d times" % (dev, ip, went) if went else None
+
+    try:
+        config(node, "configure terminal\ninterface %s\n%s\n" % (dev, line))
+        holds(stays, seconds=2)
+        config(node, "configure terminal\ninterface %s\nno %s\n" % (dev, line))
+        holds(stays, seconds=5)
+        expect(check_set, tgen, "gw1", setting.lay, count=60)
+        configure(tgen, "gw1", [])
+        expect(check_gone, node, dev, [ip], count=20)
+    finally:
+        watch.end()
 
 
 @pytest.mark.parametrize("mode", ["external-vrrp", "all-active"])
