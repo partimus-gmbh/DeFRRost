@@ -2027,7 +2027,6 @@ static bool bgp_nht_handle_gr_stale_nh_unreach(struct bgp_path_info *path)
 {
 	struct bgp_dest *dest = path->net;
 	const struct prefix *p = bgp_dest_get_prefix(dest);
-	struct bgp *bgp_path = bgp_dest_table(dest)->bgp;
 	afi_t afi = family2afi(p->family);
 	safi_t safi = bgp_dest_table(dest)->safi;
 
@@ -2044,10 +2043,7 @@ static bool bgp_nht_handle_gr_stale_nh_unreach(struct bgp_path_info *path)
 	if (bgp_debug_neighbor_events(path->peer))
 		zlog_debug("%pBP NH unreachable and path stale (GR helper), deleting %pFX",
 			   path->peer, p);
-	if (safi == SAFI_UNICAST &&
-	    bgp_path->inst_type != BGP_INSTANCE_TYPE_VIEW)
-		vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp_path, path);
-	bgp_rib_remove(dest, path, path->peer, afi, safi);
+	bgp_received_path_end(path);
 	return true;
 }
 

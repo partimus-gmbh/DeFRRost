@@ -995,6 +995,11 @@ DECLARE_HASH(bgp_upa_prefix_hash, struct bgp_upa_prefix_entry, hash_link, bgp_up
 /* Prototypes. */
 extern void bgp_rib_remove(struct bgp_dest *dest, struct bgp_path_info *pi,
 			   struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * A path of a neighbor goes, whoever takes it: with all that was made of it,
+ * and with its removal from the RIB.
+ */
+extern void bgp_received_path_end(struct bgp_path_info *pi);
 /* accept-own's condition on a route peer sent (RFC 7611) */
 extern bool bgp_accept_own_eligible(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr);
 extern void bgp_process_queue_init(struct bgp *bgp);
