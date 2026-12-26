@@ -2941,9 +2941,15 @@ static enum zevpn_dp_todo play_writes(struct play *p, const struct zevpn_dp_plan
 	enum zevpn_dp_todo todo = ZEVPN_DP_TODO_NONE;
 
 	for (unsigned int i = 0; i < darr_len(plan->writes); i++) {
+		/* what the kernel answers to, and nothing that the plan knew beside it */
+		const struct zevpn_dp_write answer = {
+			.ifindex = plan->writes[i].ifindex,
+			.op = plan->writes[i].op,
+			.own = plan->writes[i].own,
+		};
 		struct zevpn_dp_loop_event event = {
 			.kind = ZEVPN_DP_LOOP_WRITTEN,
-			.write = &plan->writes[i],
+			.write = &answer,
 			.error = p->write_error,
 		};
 
