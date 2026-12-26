@@ -5,10 +5,12 @@
 #
 
 """
-A VRF that zebra holds down, because its table is another VRF's, and takes from
-bgpd while interfaces are in it: the addresses of those interfaces leave the
-instance with the VRF. When the VRF is back without one of them, a next hop of
-that address is no longer this node's own.
+A VRF that zebra holds down, because its table is another VRF's: bgpd has no
+interface of it and no address until the table is free. When zebra takes the VRF
+from bgpd while interfaces are in it, their addresses leave the instance with it.
+When the VRF is back without one of them, a next hop of that address is no longer
+this node's own. That holds for what zebra takes back in front of the VRF, and for
+what an earlier zebra told.
 
 r1 has an instance in RED with a session to r2, and the address OWN on the
 interface "moves". r2 announces VIA_OWN with the next hop OWN, which r1 refuses
@@ -105,11 +107,25 @@ def check_vrf_gone(r1):
     return None if vrf.get("vrfId") == -1 else vrf
 
 
-def test_the_address_is_the_nodes_own(r1):
-    """bgpd knows the VRF held down, its interfaces and their addresses. There is
-    no session, zebra answers for no route of a VRF it holds down."""
+def check_vrf_known(r1):
+    "The instance has the VRF by its number."
+    vrf = r1.vtysh_cmd("show bgp vrfs json", isjson=True).get("vrfs", {}).get("RED", {})
+    return None if vrf.get("vrfId", -1) > 0 else vrf
+
+
+def test_no_address_while_held_down(r1):
+    "bgpd knows the VRF, and none of its addresses."
     expect(check_active, r1, "RED", False)
+    expect(check_vrf_known, r1)
+    assert check_own(r1) is not None
+
+
+def test_the_address_is_the_nodes_own(r1):
+    "The table is free: the interfaces come with their addresses, and the session."
+    r1.cmd_raises("ip link del TAKER")
+    expect(check_active, r1, "RED", True)
     expect(check_own, r1)
+    expect(check_routes, r1, {VIA_OTHER})
 
 
 def test_the_address_left_with_the_vrf(r1):
@@ -118,7 +134,7 @@ def test_the_address_left_with_the_vrf(r1):
     r1.cmd_raises("ip link set RED down")
     r1.cmd_raises("ip link set RED name GONE")
     r1.cmd_raises("ip link set GONE up")
-    expect(check_active, r1, "GONE", False)
+    expect(check_active, r1, "GONE", True)
     expect(check_vrf_gone, r1)
 
     r1.cmd_raises("ip link set moves nomaster")
@@ -137,6 +153,36 @@ def test_the_address_is_the_nodes_own_again(r1):
 
     r1.cmd_raises("ip address del %s/32 dev moves" % OWN)
     r1.vtysh_cmd("clear bgp vrf RED *")
+    expect(check_routes, r1, {VIA_OTHER, VIA_OWN})
+
+
+def check_bgpd_said_hello(r1):
+    "Both sessions of bgpd are at the new zebra, which has named its VRFs to them."
+    clients = r1.vtysh_cmd("show zebra client json", isjson=True)
+    return None if len(clients.get("bgp", [])) == 2 else list(clients)
+
+
+def test_the_address_left_while_zebra_was_away(r1):
+    """zebra ends, and the interface leaves RED. The next zebra knows nothing of it
+    in RED and takes back no address there: what the last one told goes with the
+    VRF."""
+    r1.cmd_raises("ip address add %s/32 dev moves" % OWN)
+    expect(check_own, r1)
+    r1.vtysh_cmd("clear bgp vrf RED *")
+    expect(check_routes, r1, {VIA_OTHER})
+
+    r1.killDaemons(["zebra"])
+    r1.cmd_raises("ip link set moves nomaster")
+    r1.startDaemons(["zebra"])
+    expect(check_active, r1, "RED", True)
+    # a VRF that goes before that stays in bgpd, nobody takes it back
+    expect(check_bgpd_said_hello, r1)
+    r1.cmd_raises("ip link del RED")
+    expect(check_vrf_gone, r1)
+
+    vrf_device(r1, "RED", 31)
+    r1.cmd_raises("ip link set r1-eth0 master RED")
+    expect(check_active, r1, "RED", True)
     expect(check_routes, r1, {VIA_OTHER, VIA_OWN})
 
 
