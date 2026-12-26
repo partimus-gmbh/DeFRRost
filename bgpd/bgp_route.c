@@ -2833,9 +2833,10 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	/*
 	 * With Add-Path every path of the destination is asked for: one the
 	 * selection must not take (withdrawn, suppressed by dampening, without
-	 * a valid next hop) goes to nobody.
+	 * a valid next hop) goes to nobody. Nor does one to a leaf that the
+	 * address has left.
 	 */
-	if (BGP_PATH_HOLDDOWN(pi))
+	if (BGP_PATH_HOLDDOWN(pi) || bgp_evpn_outdated(pi))
 		return false;
 
 	/* If this is not the bestpath then check to see if there is an enabled
