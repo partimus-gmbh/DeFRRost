@@ -12691,9 +12691,7 @@ void route_vty_out_tag(struct vty *vty, const struct prefix *p,
 	json_object *json_out = NULL;
 	struct attr *attr;
 	mpls_label_t label = MPLS_INVALID_LABEL;
-
-	if (!path->extra)
-		return;
+	char labels[20];
 
 	if (json)
 		json_out = json_object_new_object();
@@ -12761,16 +12759,35 @@ void route_vty_out_tag(struct vty *vty, const struct prefix *p,
 		}
 	}
 
-	if (bgp_path_info_has_valid_label(path)) {
+	/*
+	 * The label field of an EVPN path and of one that forwards by EVPN holds VNIs,
+	 * with an SRv6 service a part of the SID.
+	 */
+	if ((safi == SAFI_EVPN || bgp_path_forwards_by_evpn(path)) &&
+	    BGP_PATH_INFO_NUM_LABELS(path)) {
+		const bool srv6 = bgp_attr_get_srv6_l2service(attr) ||
+				  bgp_attr_get_srv6_l3service(attr);
+
+		if (srv6)
+			mpls_labels2str(path->extra->labels->label, path->extra->labels->num_labels,
+					NULL, labels, sizeof(labels));
+		else
+			bgp_evpn_label2str(path->extra->labels->label,
+					   path->extra->labels->num_labels, labels, sizeof(labels));
+		if (json)
+			json_object_string_add(json_out, srv6 ? "label" : "vni", labels);
+		else
+			vty_out(vty, " %s/%s", srv6 ? "label" : "vni", labels);
+	} else if (bgp_path_info_has_valid_label(path)) {
 		label = decode_label(&path->extra->labels->label[0]);
-		if (json) {
+		if (json)
 			json_object_int_add(json_out, "notag", label);
-			json_object_array_add(json, json_out);
-		} else {
+		else
 			vty_out(vty, " notag/%d", label);
-			vty_out(vty, "\n");
-		}
-	} else if (!json)
+	}
+	if (json)
+		json_object_array_add(json, json_out);
+	else
 		vty_out(vty, "\n");
 }
 
@@ -12783,9 +12800,6 @@ void route_vty_out_overlay(struct vty *vty, const struct prefix *p,
 	json_object *json_nexthop = NULL;
 	json_object *json_overlay = NULL;
 	struct bgp_route_evpn *bre = NULL;
-
-	if (!path->extra)
-		return;
 
 	if (json_paths) {
 		json_path = json_object_new_object();

@@ -21,6 +21,7 @@
 
 #include "command.h"
 #include "hash.h"
+#include "json.h"
 #include "mpls.h"
 #include "prefix.h"
 #include "privs.h"
@@ -425,6 +426,159 @@ static void local_label_case(void)
 	route_end(&route);
 }
 
+/*
+ * The labels of a route towards a neighbor of labeled unicast: the local label where the
+ * next hop is this router, else those of the path. A path that forwards by EVPN has none:
+ * its label field holds a VNI.
+ */
+static void vni_case(void)
+{
+	static const struct {
+		const char *name;
+		enum bgp_peer_sort sort;
+		uint32_t flag;
+		bool stays;
+	} peers[] = {
+		{ "external", BGP_PEER_EBGP, 0, false },
+		{ "external, next hop unchanged", BGP_PEER_EBGP, PEER_FLAG_NEXTHOP_UNCHANGED,
+		  true },
+		{ "internal", BGP_PEER_IBGP, 0, true },
+		{ "internal, next hop self", BGP_PEER_IBGP, PEER_FLAG_FORCE_NEXTHOP_SELF, false },
+	};
+	static const char *const paths[] = { "received", "imported", "forwards by EVPN" };
+	struct bgp_path_info_extra_vrfleak leak = {};
+	struct bgp_labels received;
+	struct route parent, route;
+	bool ok = true;
+
+	sender_start(AFI_IP, SAFI_LABELED_UNICAST, "10.1.0.0/24");
+	from.sort = BGP_PEER_IBGP;
+	local_label_set(500);
+	route_start(&parent, (struct values){ { 100 } });
+	for (size_t kind = 0; kind < array_size(paths); kind++) {
+		const bool evpn = kind == 2;
+
+		route_start(&route, (struct values){ { 100 } });
+		received = *route.extra.labels;
+		bgp_set_valid_label(&received.label[0]);
+		bgp_labels_unintern(&route.extra.labels);
+		route.extra.labels = bgp_labels_intern(&received);
+		if (kind) {
+			leak.parent = &parent.path;
+			leak.evpn_forwarding = evpn;
+			route.path.sub_type = BGP_ROUTE_IMPORTED;
+			route.extra.vrfleak = &leak;
+		}
+		if (evpn) {
+			struct bgp_labels vni = { .num_labels = 1 };
+
+			/* one with the bit that says of a label that it is one */
+			vni2label(2234, &vni.label[0]);
+			assert(bgp_is_valid_label(&vni.label[0]));
+			bgp_labels_unintern(&route.extra.labels);
+			route.extra.labels = bgp_labels_intern(&vni);
+		}
+		for (size_t i = 0; i < array_size(peers); i++) {
+			const uint32_t want = !peers[i].stays ? 500 : evpn ? 0 : 100;
+			mpls_label_t labels[BGP_MAX_LABELS] = {};
+			uint8_t num = 0;
+			uint32_t got;
+
+			to.sort = peers[i].sort;
+			to.af_flags[AFI_IP][SAFI_LABELED_UNICAST] = peers[i].flag;
+			bgp_path_adv_labels(dest, &route.path, &to, AFI_IP, SAFI_LABELED_UNICAST,
+					    NULL, labels, &num);
+			got = bgp_is_valid_label(&labels[0]) ? decode_label(&labels[0]) : 0;
+			if (got == want && num == (want ? 1 : 0))
+				continue;
+			printf("   %s, to %s: %u labels, the first is %u, %u is due\n",
+			       paths[kind], peers[i].name, num, got, want);
+			ok = false;
+		}
+		to.af_flags[AFI_IP][SAFI_LABELED_UNICAST] = 0;
+		route_end(&route);
+	}
+	route_end(&parent);
+	check("labeled unicast: a VNI is never sent as a label", ok);
+	sender_end();
+}
+
+/* Each path has its place in the shows of an EVPN table, and its label field its name. */
+static void shows_case(void)
+{
+	static const struct {
+		const char *name;
+		bool bare, srv6;
+		struct values values;
+		const char *key, *text;
+	} paths[] = {
+		{ "a path with nothing beside its attributes", .bare = true },
+		{ "a path without a label" },
+		{ "one VNI", .values = { { 100 } }, .key = "vni", .text = "100" },
+		{ "two VNIs", .values = { { 100, 200 } }, .key = "vni", .text = "100/200" },
+		{ "an SRv6 service", .srv6 = true, .values = { { 16 * 100 } }, .key = "label",
+		  .text = "100" },
+	};
+	static const char *const keys[] = { "vni", "label", "notag" };
+	bool ok = true;
+
+	sender_start(AFI_L2VPN, SAFI_EVPN, NULL);
+	for (size_t i = 0; i < array_size(paths); i++) {
+		struct json_object *tags = json_object_new_array();
+		struct json_object *overlays = json_object_new_array();
+		struct bgp_attr_srv6_service service = {};
+		struct route route;
+		struct attr attr;
+		struct bgp_path_info path = {
+			.net = dest,
+			.peer = &from,
+			.type = ZEBRA_ROUTE_BGP,
+			.sub_type = BGP_ROUTE_NORMAL,
+			.extra = paths[i].bare ? NULL : &route.extra,
+		};
+
+		route_start(&route, paths[i].values);
+		bgp_attr_dup_into(&attr, route.attr);
+		if (paths[i].srv6)
+			bgp_attr_set_srv6_l3service(&attr, &service);
+		bgp_path_info_attr_init(&path, &attr);
+
+		route_vty_out_tag(NULL, bgp_dest_get_prefix(dest), &path, 0, SAFI_EVPN, tags);
+		route_vty_out_overlay(NULL, bgp_dest_get_prefix(dest), &path, 0, overlays);
+		if (json_object_array_length(tags) != 1 ||
+		    json_object_array_length(overlays) != 1) {
+			printf("   %s: %zu times in the tags, %zu times in the overlays\n",
+			       paths[i].name, json_object_array_length(tags),
+			       json_object_array_length(overlays));
+			ok = false;
+		}
+		for (size_t k = 0; json_object_array_length(tags) && k < array_size(keys); k++) {
+			struct json_object *shown = NULL;
+			const char *want = paths[i].key && strmatch(paths[i].key, keys[k])
+						   ? paths[i].text
+						   : NULL;
+
+			json_object_object_get_ex(json_object_array_get_idx(tags, 0), keys[k],
+						  &shown);
+			if (want ? shown && strmatch(json_object_get_string(shown), want) : !shown)
+				continue;
+			printf("   %s: %s is %s, %s is due\n", paths[i].name, keys[k],
+			       shown ? json_object_get_string(shown) : "not there",
+			       want ? want : "nothing");
+			ok = false;
+		}
+
+		json_object_put(tags);
+		json_object_put(overlays);
+		if (paths[i].srv6)
+			bgp_attr_set_srv6_l3service(&attr, NULL);
+		bgp_attr_extra_discard(&attr);
+		route_end(&route);
+	}
+	check("EVPN: the tags and the overlays show each path, a label is no VNI", ok);
+	sender_end();
+}
+
 int main(void)
 {
 	qobj_init();
@@ -443,6 +597,8 @@ int main(void)
 			    false);
 	change_follows_case("VPN: a new label is an update of its own", SAFI_MPLS_VPN, false);
 	local_label_case();
+	vni_case();
+	shows_case();
 
 	printf("failures: %d\n", failed);
 	return failed;
