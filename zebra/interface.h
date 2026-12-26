@@ -15,6 +15,7 @@
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_nhg_private.h"
+#include "zebra/zebra_admin.h"
 #include "zebra/zebra_pd.h"
 #include "zebra/zebra_router.h"
 #include "zebra/rtadv.h"
@@ -207,6 +208,10 @@ struct zebra_if {
 	/* errno of the last protodown request that has a result, 0: done */
 	int pd_error;
 
+	/* why the link is wanted down, zebra/zebra_admin_if.c alone writes it */
+	struct zebra_admin admin;
+	struct event *admin_timer;
+
 	/* list of zebra_mac entries using this interface as destination */
 	struct list *mac_list;
 
@@ -357,8 +362,8 @@ extern void if_ipv6_address_install(struct interface *ifp,
 				    struct prefix *prefix);
 extern void if_ipv6_address_uninstall(struct interface *ifp,
 				      struct prefix *prefix);
-extern int if_shutdown(struct interface *ifp);
-extern int if_no_shutdown(struct interface *ifp);
+extern void if_shutdown(struct interface *ifp);
+extern void if_no_shutdown(struct interface *ifp);
 extern void if_arp(struct interface *ifp, bool enable);
 extern int if_multicast_set(struct interface *ifp);
 extern int if_multicast_unset(struct interface *ifp);

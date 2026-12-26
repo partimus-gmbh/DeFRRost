@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The administrative state of a link in the kernel: the one writer of it
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _ZEBRA_ADMIN_IF_H
+#define _ZEBRA_ADMIN_IF_H
+
+#include "zebra/zebra_admin.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct interface;
+struct json_object;
+struct vty;
+
+/*
+ * A link is set up and down nowhere else. The reasons and what follows from
+ * them are zebra/zebra_admin.h's. A write is done and answered before these
+ * return, on the main thread.
+ */
+
+/* reason wants ifp down from now on, or no longer */
+extern void zebra_if_admin_want(struct interface *ifp, enum zebra_admin_reason reason, bool on);
+/* an address needs the link up. Not against a shutdown or a hold */
+extern void zebra_if_admin_raise(struct interface *ifp);
+/*
+ * LINK, JUDGED, LEFT or GONE, see zebra/zebra_admin.h. LEFT: ifp is no member of
+ * its bond any more, and its bond is not asked.
+ */
+extern void zebra_if_admin_event(struct interface *ifp, enum zebra_admin_event_type type);
+/* zebra's start is over: the links are read and the configuration is applied */
+extern void zebra_if_admin_start(void);
+/* ifp ends in zebra, the link stays as it is */
+extern void zebra_if_admin_fini(struct interface *ifp);
+
+/* What holds the link of ifp down beside the operator, nothing if nothing does. */
+extern void zebra_if_admin_show(struct vty *vty, const struct interface *ifp);
+extern void zebra_if_admin_show_json(struct json_object *json, const struct interface *ifp);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _ZEBRA_ADMIN_IF_H */
