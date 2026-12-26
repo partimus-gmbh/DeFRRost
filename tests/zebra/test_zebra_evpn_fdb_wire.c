@@ -850,7 +850,8 @@ static void one_change(void)
 	check("the MAC is deleted without its removal", "br none, dev none", "none", "none");
 	route(7, 0, zero_esi);
 	check("a route before a device here has the MAC", "dev .7, br net", ".7", "settled");
-	zebra_evpn_mac_remote_release(evpn, mac());
+	zebra_evpn_mac_gateway_takes(mac(), false);
+	zebra_evpn_mac_gateway_gives(mac());
 	check("a device here takes the MAC over", "br none, dev none", "none", "none");
 
 	route(7, 0, &far);
@@ -1699,9 +1700,7 @@ static void br_segment(void)
 	UNSET_FLAG(mac()->flags, ZEBRA_MAC_IRB);
 	zebra_evpn_mac_fwd_changed(mac());
 	check_br("the gateway has gone", "br access bond1", "bond1 static", "settled");
-	zebra_evpn_mac_local_release(evpn, mac());
-	zebra_evpn_mac_clear_fwd_info(mac());
-	SET_FLAG(mac()->flags, ZEBRA_MAC_IRB);
+	zebra_evpn_mac_gateway_takes(mac(), false);
 	check_br("a gateway takes it, the port has to forget it", "br release not on bond1",
 		 "no port", "none");
 	zebra_evpn_mac_del(evpn, mac());

@@ -292,6 +292,7 @@ static struct zevpn_mac_owners zebra_evpn_mac_owners(const struct zebra_mac *mac
 		.peer_active = CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_ACTIVE),
 		.peer_proxy = CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_PROXY),
 		.gateway = gateway,
+		.gateway_anycast = CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_ANYCAST),
 		.gateway_route = CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY),
 		.addresses = mac->sync_neigh_cnt,
 		.frozen = zebra_evpn_mac_frozen(mac),
@@ -333,13 +334,18 @@ static void zebra_evpn_mac_owners_set(struct zebra_mac *mac, const struct zevpn_
 {
 	uint32_t was = mac->flags;
 
-	if (own->gateway)
-		return;
 	UNSET_FLAG(mac->flags, ZEBRA_MAC_ALL_LOCAL_FLAGS | ZEBRA_MAC_ALL_PEER_FLAGS |
-				       ZEBRA_MAC_REMOTE | ZEBRA_MAC_AUTO);
+				       ZEBRA_MAC_REMOTE | ZEBRA_MAC_AUTO | ZEBRA_MAC_IRB |
+				       ZEBRA_MAC_IRB_ANYCAST | ZEBRA_MAC_IRB_MAC_ONLY);
 	if (own->remote != ZEVPN_MAC_REMOTE_SAID)
 		UNSET_FLAG(mac->flags, ROUTE_MARKS);
-	if (own->host != ZEVPN_MAC_HOST_NONE) {
+	if (own->gateway) {
+		SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_AUTO | ZEBRA_MAC_IRB);
+		if (own->gateway_anycast)
+			SET_FLAG(mac->flags, ZEBRA_MAC_IRB_ANYCAST);
+		if (own->gateway_route)
+			SET_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY);
+	} else if (own->host != ZEVPN_MAC_HOST_NONE) {
 		SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
 		if (own->host == ZEVPN_MAC_HOST_SILENT)
 			SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
@@ -453,27 +459,50 @@ static void zebra_evpn_mac_write(struct zebra_mac *mac)
 }
 
 /*
- * A local MAC, a host's or a peer's on a local ES, becomes an IRB MAC: BGP
- * loses its route, the peers' sync state, its timer and the ES go, and the
- * bridge port forgets the MAC, the IRB device has it now.
+ * An IRB set of this node takes the MAC. No kernel learn replaces what was
+ * there: BGP loses its route, the peers' part, their timer and the ES go, the
+ * port that had it forgets the MAC and the rows behind the network end.
  */
-void zebra_evpn_mac_local_release(struct zebra_evpn *zevpn, struct zebra_mac *mac)
+void zebra_evpn_mac_gateway_takes(struct zebra_mac *mac, bool anycast)
 {
 	struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
-	uint32_t todo;
+	const struct zevpn_mac_word was = zevpn_mac_word(&own);
+	struct interface *port = zevpn_mac_is_here(&own) ? zebra_evpn_mac_access_port(mac) : NULL;
+	const bool had = own.gateway;
+	const struct zevpn_mac_event taken = { .type = ZEVPN_MAC_GATEWAY_TAKES,
+					       .anycast = anycast };
 
-	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) || CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
+	if (IS_ZEBRA_DEBUG_VXLAN && own.remote != ZEVPN_MAC_REMOTE_NONE)
+		zlog_debug("VNI %u MAC %pEA of VTEP %pIA becomes local", mac->zevpn->vni,
+			   &mac->macaddr, &mac->fwd_info.r_vtep_ip);
+	zebra_evpn_mac_owners_set(mac, &own, zevpn_mac_step(&own, &taken));
+	if (had)
 		return;
-	zebra_evpn_mac_send_del_to_client(mac);
-	zebra_evpn_mac_unlearn(mac, zebra_evpn_mac_access_port(mac));
-	todo = zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_HOST_FLUSHED,
-							       .needed = true });
-	zebra_evpn_mac_owners_set(mac, &own, todo);
-	/* a set of this node has it now, not its neighbors alone */
-	UNSET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
-	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
-	zebra_evpn_mac_fwd_changed(mac);
+	zebra_evpn_mac_tell(mac, &was, false);
 	zebra_evpn_es_mac_deref_entry(mac);
+	zebra_evpn_mac_clear_fwd_info(mac);
+	zebra_evpn_mac_unlearn(mac, port);
+}
+
+/* The set announces the MAC with a route of its own, or does so no more. The caller tells BGP */
+void zebra_evpn_mac_gateway_route(struct zebra_mac *mac, bool announced)
+{
+	struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
+	const struct zevpn_mac_event route = { .type = ZEVPN_MAC_GATEWAY_ROUTE,
+					       .announced = announced };
+
+	zebra_evpn_mac_owners_set(mac, &own, zevpn_mac_step(&own, &route));
+}
+
+/* The set gives the MAC back. The caller asks for the peers' routes that are kept for it */
+void zebra_evpn_mac_gateway_gives(struct zebra_mac *mac)
+{
+	struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
+	const struct zevpn_mac_event given = { .type = ZEVPN_MAC_GATEWAY_GIVES };
+
+	zebra_evpn_mac_owners_set(mac, &own, zevpn_mac_step(&own, &given));
+	zebra_evpn_mac_clear_fwd_info(mac);
+	zebra_evpn_mac_fwd_changed(mac);
 }
 
 /*
@@ -488,29 +517,6 @@ void zebra_evpn_mac_dad_clear(struct zebra_mac *mac)
 	mac->detect_start_time.tv_sec = 0;
 	mac->detect_start_time.tv_usec = 0;
 	mac->dad_dup_detect_time = 0;
-	zebra_evpn_mac_fwd_changed(mac);
-}
-
-/*
- * A remote MAC becomes local without a bridge port learning it (an IRB
- * device's MAC): no kernel learn replaces the remote entry, so take the
- * entry down, both the bridge's and the VXLAN device's, while the old VTEP
- * and ES are still known, and drop what made the MAC remote.
- */
-void zebra_evpn_mac_remote_release(struct zebra_evpn *zevpn, struct zebra_mac *mac)
-{
-	struct zevpn_mac_owners own = zebra_evpn_mac_owners(mac);
-	uint32_t todo;
-
-	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE))
-		return;
-
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("VNI %u MAC %pEA of VTEP %pIA becomes local", zevpn->vni, &mac->macaddr,
-			   &mac->fwd_info.r_vtep_ip);
-	zebra_evpn_es_mac_deref_entry(mac);
-	todo = zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_ROUTE_ENDS });
-	zebra_evpn_mac_owners_set(mac, &own, todo);
 	zebra_evpn_mac_fwd_changed(mac);
 }
 

@@ -351,8 +351,9 @@ int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *
 int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac, bool clear_static);
 void zebra_evpn_mac_ifp_del(struct interface *ifp);
 void zebra_evpn_mac_clear_fwd_info(struct zebra_mac *zmac);
-void zebra_evpn_mac_remote_release(struct zebra_evpn *zevpn, struct zebra_mac *mac);
-void zebra_evpn_mac_local_release(struct zebra_evpn *zevpn, struct zebra_mac *mac);
+void zebra_evpn_mac_gateway_takes(struct zebra_mac *mac, bool anycast);
+void zebra_evpn_mac_gateway_route(struct zebra_mac *mac, bool announced);
+void zebra_evpn_mac_gateway_gives(struct zebra_mac *mac);
 void zebra_evpn_mac_dad_clear(struct zebra_mac *mac);
 
 #ifdef __cplusplus

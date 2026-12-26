@@ -177,13 +177,53 @@ static uint32_t route_ends(struct zevpn_mac_owners *own, const struct zevpn_mac_
 	return 0;
 }
 
+static uint32_t gateway_takes(struct zevpn_mac_owners *own, bool anycast)
+{
+	uint32_t todo;
+
+	own->gateway_anycast = anycast;
+	/* one more address of the set, or another device */
+	if (own->gateway)
+		return 0;
+	host_goes(own);
+	remote_goes(own);
+	todo = peer_goes(own);
+	own->gateway = true;
+	/* it does not move: its routes say 0 */
+	own->seq = 0;
+	return todo;
+}
+
+/* Nobody has the MAC then, until the route that is kept is asked for */
+static uint32_t gateway_gives(struct zevpn_mac_owners *own)
+{
+	if (!own->gateway)
+		return 0;
+	own->gateway = false;
+	own->gateway_anycast = false;
+	own->gateway_route = false;
+	return ZEVPN_MAC_ASK;
+}
+
 uint32_t zevpn_mac_step(struct zevpn_mac_owners *own, const struct zevpn_mac_event *ev)
 {
+	bool gateway = ev->type == ZEVPN_MAC_GATEWAY_TAKES ||
+		       ev->type == ZEVPN_MAC_GATEWAY_ROUTE || ev->type == ZEVPN_MAC_GATEWAY_GIVES;
+
 	/* the set has the MAC: who else speaks for it is heard when it gives it back */
-	if (own->gateway)
+	if (own->gateway && !gateway)
 		return ZEVPN_MAC_REFUSED;
 
 	switch (ev->type) {
+	case ZEVPN_MAC_GATEWAY_TAKES:
+		return gateway_takes(own, ev->anycast);
+	case ZEVPN_MAC_GATEWAY_ROUTE:
+		if (!own->gateway)
+			return ZEVPN_MAC_REFUSED;
+		own->gateway_route = ev->announced;
+		return 0;
+	case ZEVPN_MAC_GATEWAY_GIVES:
+		return gateway_gives(own);
 	case ZEVPN_MAC_HOST_SPEAKS:
 		return host_speaks(own, ev);
 	case ZEVPN_MAC_HOST_ENDS:

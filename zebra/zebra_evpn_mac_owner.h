@@ -63,7 +63,8 @@ struct zevpn_mac_owners {
 	uint32_t remote_seq;
 
 	bool gateway;
-	bool gateway_route; /* the set announces the MAC with a route of its own */
+	bool gateway_anycast; /* the set is on every node */
+	bool gateway_route;   /* the set announces the MAC with a route of its own */
 
 	bool addresses; /* a peer of the segment says an address of the MAC */
 	bool frozen;	/* a duplicate that is kept out of bgpd and the kernel */
@@ -81,6 +82,10 @@ enum zevpn_mac_event_type {
 	ZEVPN_MAC_REMOTE_SAYS,
 	ZEVPN_MAC_ROUTE_ENDS, /* bgpd took the route back, or it is none for this MAC any more */
 	ZEVPN_MAC_HOLD_ENDS,
+	/* an IRB set of this node. Whoever had the MAC has no part in it any more */
+	ZEVPN_MAC_GATEWAY_TAKES,
+	ZEVPN_MAC_GATEWAY_ROUTE,
+	ZEVPN_MAC_GATEWAY_GIVES,
 };
 
 struct zevpn_mac_event {
@@ -91,6 +96,8 @@ struct zevpn_mac_event {
 	bool proxy;	/* peer: another one has it active */
 	bool needed;	/* an end: neighbors need the row, for a route those behind the network */
 	uint32_t seq;	/* peer, remote route */
+	bool anycast;	/* a set that takes the MAC */
+	bool announced; /* a set's route: it comes, or it goes */
 };
 
 /* What an event asks of the caller */

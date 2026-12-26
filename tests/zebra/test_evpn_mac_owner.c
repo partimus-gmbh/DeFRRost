@@ -481,34 +481,32 @@ static void neighbors_behind_the_network(void)
 		run((struct zevpn_mac_event){ .type = ZEVPN_MAC_ROUTE_ENDS }, 0);
 }
 
-/* The owner until now lets go, then the MAC is the set's */
+/* The neighbors on the MAC go first, and the route that is kept is not in force any more */
 static void set_takes(void)
 {
-	struct zevpn_mac_owners own;
-	struct zevpn_mac_word was;
-
 	w.route.applied = false;
-	w.excused = true;
-	run((struct zevpn_mac_event){ .type = ZEVPN_MAC_HOST_FLUSHED }, 0);
 	w.needed = false;
-	run((struct zevpn_mac_event){ .type = ZEVPN_MAC_ROUTE_ENDS }, 0);
-	w.took = false;
-	own = owners();
-	was = zevpn_mac_word(&own);
-	w.gateway = true;
-	w.excused = false;
-	w.seq = 0;
-	tell(&was, false);
+	w.excused = w.took = false;
+	run((struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_TAKES }, 0);
+	CHECK(w.gateway && !w.gateway_route && w.seq == 0, "a set took the MAC and has it not");
+}
+
+/* Another address of the set, or its device is made again */
+static void set_takes_again(void)
+{
+	CHECK(run((struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_TAKES }, 0) == 0 &&
+		      !memcmp(&w, &before, sizeof(w)),
+	      "a set that has the MAC changed it when it took it again");
 }
 
 static void set_gives(void)
 {
-	struct zevpn_mac_owners own = owners();
-	struct zevpn_mac_word was = zevpn_mac_word(&own);
+	uint32_t todo = run((struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_GIVES }, 0);
 
-	w.gateway = w.gateway_route = false;
-	tell(&was, false);
-	in_force(false);
+	CHECK(todo & ZEVPN_MAC_ASK, "the route that is kept is not asked for behind a set");
+	CHECK(!w.gateway && !w.gateway_route, "a set gave the MAC back and has it");
+	CHECK(!memcmp(&w.route, &before.route, offsetof(struct route, applied)),
+	      "a set took bgpd's route with it");
 }
 
 static void explore(const struct world *from)
@@ -581,13 +579,13 @@ static void explore(const struct world *from)
 	if (!s->gateway) {
 		TRY("a set takes the MAC", set_takes());
 	} else {
-		TRY("a set announces the MAC", {
-			struct zevpn_mac_owners own = owners();
-			struct zevpn_mac_word was = zevpn_mac_word(&own);
-
-			w.gateway_route = !w.gateway_route;
-			tell(&was, false);
-		});
+		TRY("a set announces the MAC, or no more",
+		    run((struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_ROUTE,
+						  .announced = !w.gateway_route },
+			0);
+		    CHECK(w.gateway_route == !before.gateway_route,
+			  "a set's route does not come or go"));
+		TRY("a set takes the MAC again", set_takes_again());
 		TRY("a set gives the MAC back", set_gives());
 	}
 }
@@ -606,6 +604,30 @@ static void last_number(void)
 	CHECK(own.seq == UINT32_MAX, "the number wrapped");
 }
 
+/* The set's mark goes with it, and a set that has no MAC announces none */
+static void set_marks(void)
+{
+	struct zevpn_mac_owners own = {};
+	uint32_t todo;
+
+	event = "the marks of a set";
+	todo = zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_ROUTE,
+							       .announced = true });
+	CHECK(todo == ZEVPN_MAC_REFUSED && !own.gateway_route, "a set announces a MAC it has not");
+	zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_TAKES,
+							.anycast = true });
+	CHECK(own.gateway && own.gateway_anycast, "an anycast set is not known as one");
+	zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_TAKES });
+	CHECK(own.gateway && !own.gateway_anycast, "a set that is anycast no more is known as one");
+	zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_TAKES,
+							.anycast = true });
+	zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_GIVES });
+	CHECK(!own.gateway && !own.gateway_anycast, "the mark of a set is there without it");
+	CHECK(zevpn_mac_step(&own, &(struct zevpn_mac_event){ .type = ZEVPN_MAC_GATEWAY_GIVES }) ==
+		      0,
+	      "a set gave a MAC back that it has not");
+}
+
 int main(int argc, char **argv)
 {
 	table = calloc(slots, sizeof(*table));
@@ -621,6 +643,9 @@ int main(int argc, char **argv)
 	last_number();
 	if (!failures)
 		printf("the last number does not wrap: OK\n");
+	set_marks();
+	if (!failures)
+		printf("the marks of a set go with it: OK\n");
 	free(states);
 	free(table);
 	return failures ? 1 : 0;
