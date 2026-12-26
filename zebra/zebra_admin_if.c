@@ -20,6 +20,7 @@
 #include "zebra/interface.h"
 #include "zebra/kernel_netlink.h"
 #include "zebra/zebra_admin_if.h"
+#include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
 
@@ -197,7 +198,7 @@ static bool admin_open_question(struct interface *ifp, enum zebra_admin_event_ty
 {
 	if (!IS_ZEBRA_IF_BOND_SLAVE(ifp) || type == ZEBRA_ADMIN_EV_LEFT)
 		return false;
-	return !admin_started || zebra_router_in_shutdown();
+	return !admin_started || zebra_router_in_shutdown() || zebra_evpn_mh_member_unjudged(ifp);
 }
 
 /* One event of ifp's record: what follows from it is carried out. */
