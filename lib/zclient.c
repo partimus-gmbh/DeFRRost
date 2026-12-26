@@ -3928,6 +3928,64 @@ static int memconstant(const void *s, int c, size_t n)
 }
 
 
+/* The body of an address message. d->family is that of p, with no address: no peer. */
+static bool zapi_address_decode(struct stream *s, ifindex_t *ifindex, uint8_t *flags,
+				struct prefix *p, struct prefix *d)
+{
+	memset(p, 0, sizeof(*p));
+	memset(d, 0, sizeof(*d));
+
+	STREAM_GETL(s, *ifindex);
+	STREAM_GETC(s, *flags);
+	STREAM_GETC(s, d->family);
+	p->family = d->family;
+	if (zclient_stream_get_prefix(s, p) != 0)
+		return false;
+	STREAM_GET(&d->u.prefix, s, prefix_blen(d));
+	return true;
+
+stream_failure:
+	return false;
+}
+
+/* The address has the peer d, which has no address: it has none. */
+static bool zapi_address_has_peer(const struct connected *ifc, const struct prefix *d)
+{
+	int plen = prefix_blen(d);
+
+	if (!ifc->destination)
+		return memconstant(&d->u.prefix, 0, plen);
+	return memcmp(&ifc->destination->u.prefix, &d->u.prefix, plen) == 0;
+}
+
+/*
+ * In front of the daemon's handler: an address with another peer is another address, the
+ * known one ends.
+ */
+static int zclient_interface_address_add(ZAPI_CALLBACK_ARGS)
+{
+	size_t body = stream_get_getp(zclient->ibuf);
+	struct interface *ifp;
+	struct connected *ifc;
+	ifindex_t ifindex;
+	struct prefix p, d;
+	uint8_t flags;
+	bool good;
+
+	good = zapi_address_decode(zclient->ibuf, &ifindex, &flags, &p, &d);
+	stream_set_getp(zclient->ibuf, body);
+	/* the handler says what is wrong with it */
+	if (!good)
+		return -1;
+
+	ifp = if_lookup_by_index(ifindex, vrf_id);
+	ifc = ifp ? connected_lookup_prefix_exact(ifp, &p) : NULL;
+	if (ifc && !zapi_address_has_peer(ifc, &d) &&
+	    zapi_told_ends(ZAPI_TOLD_OTHER, ifc->zapi_session, zapi_session))
+		zclient_address_ends(zclient, ifc);
+	return 0;
+}
+
 struct connected *zebra_interface_address_read(int type, struct stream *s,
 					       vrf_id_t vrf_id)
 {
@@ -3935,14 +3993,10 @@ struct connected *zebra_interface_address_read(int type, struct stream *s,
 	struct interface *ifp;
 	struct connected *ifc;
 	struct prefix p, d, *dp;
-	int plen;
 	uint8_t ifc_flags;
 
-	memset(&p, 0, sizeof(p));
-	memset(&d, 0, sizeof(d));
-
-	/* Get interface index. */
-	STREAM_GETL(s, ifindex);
+	if (!zapi_address_decode(s, &ifindex, &ifc_flags, &p, &d))
+		return NULL;
 
 	/* Lookup index. */
 	ifp = if_lookup_by_index(ifindex, vrf_id);
@@ -3954,22 +4008,8 @@ struct connected *zebra_interface_address_read(int type, struct stream *s,
 		return NULL;
 	}
 
-	/* Fetch flag. */
-	STREAM_GETC(s, ifc_flags);
-
-	/* Fetch interface address. */
-	STREAM_GETC(s, d.family);
-	p.family = d.family;
-	plen = prefix_blen(&d);
-
-	if (zclient_stream_get_prefix(s, &p) != 0)
-		goto stream_failure;
-
-	/* Fetch destination address. */
-	STREAM_GET(&d.u.prefix, s, plen);
-
 	/* N.B. NULL destination pointers are encoded as all zeroes */
-	dp = memconstant(&d.u.prefix, 0, plen) ? NULL : &d;
+	dp = memconstant(&d.u.prefix, 0, prefix_blen(&d)) ? NULL : &d;
 
 	if (type == ZEBRA_INTERFACE_ADDRESS_ADD) {
 		ifc = connected_lookup_prefix_exact(ifp, &p);
@@ -4000,9 +4040,6 @@ struct connected *zebra_interface_address_read(int type, struct stream *s,
 	}
 
 	return ifc;
-
-stream_failure:
-	return NULL;
 }
 
 /*
@@ -5475,6 +5512,7 @@ static zclient_handler *const lib_handlers[] = {
 	[ZEBRA_VRF_INVENTORY_DONE] = zclient_vrf_inventory_done,
 	[ZEBRA_INTERFACE_ADD] = zclient_interface_add,
 	[ZEBRA_INTERFACE_DELETE] = zclient_interface_delete,
+	[ZEBRA_INTERFACE_ADDRESS_ADD] = zclient_interface_address_add,
 	[ZEBRA_INTERFACE_UP] = zclient_interface_up,
 	[ZEBRA_INTERFACE_DOWN] = zclient_interface_down,
 	[ZEBRA_INTERFACE_INVENTORY_DONE] = zclient_interface_inventory_done,
