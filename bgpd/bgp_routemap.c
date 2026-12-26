@@ -1637,48 +1637,39 @@ static const struct route_map_rule_cmd route_match_vrl_source_vrf_cmd = {
 	route_match_vrl_source_vrf_free
 };
 
+/*
+ * Whether one of the communities of text has the alias.
+ * bgp_community2alias() gives the community back where it has none.
+ */
+static bool communities_have_alias(const char *text, const char *alias)
+{
+	const char *of_community;
+	char **communities;
+	bool found = false;
+	int num, i;
+
+	frrstr_split(text, " ", &communities, &num);
+	for (i = 0; i < num; i++) {
+		of_community = bgp_community2alias(communities[i]);
+		if (of_community != communities[i] && strcmp(alias, of_community) == 0)
+			found = true;
+		XFREE(MTYPE_TMP, communities[i]);
+	}
+	XFREE(MTYPE_TMP, communities);
+	return found;
+}
+
 /* `match alias` */
 static enum route_map_cmd_result_t
 route_match_alias(void *rule, const struct prefix *prefix, void *object)
 {
-	char *alias = rule;
 	struct bgp_path_info *path = object;
-	char **communities;
-	int num;
-	bool found;
+	const struct community *com = bgp_attr_get_community(path->attr);
+	const struct lcommunity *lcom = bgp_attr_get_lcommunity(path->attr);
 
-	if (bgp_attr_get_community(path->attr)) {
-		found = false;
-		frrstr_split(bgp_attr_get_community(path->attr)->str, " ",
-			     &communities, &num);
-		for (int i = 0; i < num; i++) {
-			const char *com2alias =
-				bgp_community2alias(communities[i]);
-			if (!found && strcmp(alias, com2alias) == 0)
-				found = true;
-			XFREE(MTYPE_TMP, communities[i]);
-		}
-		XFREE(MTYPE_TMP, communities);
-		if (found)
-			return RMAP_MATCH;
-	}
-
-	if (bgp_attr_get_lcommunity(path->attr)) {
-		found = false;
-		frrstr_split(bgp_attr_get_lcommunity(path->attr)->str, " ",
-			     &communities, &num);
-		for (int i = 0; i < num; i++) {
-			const char *com2alias =
-				bgp_community2alias(communities[i]);
-			if (!found && strcmp(alias, com2alias) == 0)
-				found = true;
-			XFREE(MTYPE_TMP, communities[i]);
-		}
-		XFREE(MTYPE_TMP, communities);
-		if (found)
-			return RMAP_MATCH;
-	}
-
+	if ((com && communities_have_alias(com->str, rule)) ||
+	    (lcom && communities_have_alias(lcom->str, rule)))
+		return RMAP_MATCH;
 	return RMAP_NOMATCH;
 }
 
