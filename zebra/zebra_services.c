@@ -931,6 +931,23 @@ static int zsvc_macvlan_cmp(const void *a, const void *b)
 	return memcmp(&x->mac, &y->mac, sizeof(x->mac));
 }
 
+/* The macvlans of an SVI in the snapshot: from NULL on, NULL after the last. */
+static const struct zsvc_macvlan *zsvc_macvlan_next(ifindex_t svi, const struct zsvc_macvlan *m)
+{
+	uint from = m ? m - zsvc_macvlans + 1 : 0, to = m ? from : darr_len(zsvc_macvlans);
+
+	while (from < to) {
+		uint mid = from + (to - from) / 2;
+
+		if (zsvc_macvlans[mid].link_ifindex < svi)
+			from = mid + 1;
+		else
+			to = mid;
+	}
+	m = from < darr_len(zsvc_macvlans) ? &zsvc_macvlans[from] : NULL;
+	return m && m->link_ifindex == svi ? m : NULL;
+}
+
 /*
  * Take the device snapshot: every VNI with the VXLAN device carrying it,
  * every operative VLAN SVI by bridge and VLAN, and every macvlan by the
@@ -3182,6 +3199,15 @@ static struct zsvc_kobj *zsvc_filter_next(ifindex_t ifindex, struct zsvc_kobj *o
 	o = o ? zsvc_kobjs_next(&zsvc_kobjs, o) : zsvc_kobjs_find_gteq(&zsvc_kobjs, &first);
 	return o && o->ifindex == ifindex && o->kind == ZSVC_KF ? o : NULL;
 }
+/* The same for its addresses */
+static struct zsvc_kobj *zsvc_address_next(ifindex_t ifindex, struct zsvc_kobj *o)
+{
+	const struct zsvc_kobj first = { .kind = ZSVC_KA, .ifindex = ifindex };
+
+	o = o ? zsvc_kobjs_next(&zsvc_kobjs, o) : zsvc_kobjs_find_gteq(&zsvc_kobjs, &first);
+	return o && o->ifindex == ifindex && o->kind == ZSVC_KA ? o : NULL;
+}
+
 /* The object of key, made if there is none: nothing of it is known yet. */
 static struct zsvc_kobj *zsvc_kobj_get(const struct zsvc_kobj *key)
 {
@@ -7226,6 +7252,22 @@ static struct yang_data *zsvc_ra_pending_withdrawals_get_elem(struct nb_cb_get_e
 	return ra ? yang_data_new_uint32(args->xpath, rtadv_sender_pending(&ra->sender)) : NULL;
 }
 
+/* An address of set that the kernel refuses to take off a device in the way. NULL if none */
+static const struct zsvc_kobj *zsvc_address_stays(const struct zsvc_vpls *vpls,
+						  const struct zsvc_anycast *set, ifindex_t svi,
+						  ifindex_t dev)
+{
+	const struct interface *ifp = zsvc_if_lookup(dev);
+	struct zsvc_kobj *o;
+
+	if (!ifp || !zsvc_dev_in_way(ifp, zsvc_vpls_tenant(vpls), vpls->name, svi))
+		return NULL;
+	for (o = zsvc_address_next(dev, NULL); o; o = zsvc_address_next(dev, o))
+		if (o->claimed && o->error && !o->error_want && zsvc_set_has_addr(set, &o->addr))
+			return o;
+	return NULL;
+}
+
 /*
  * An address of a vrrp set that is on another device than the one with the set's
  * MAC for it, described into buf: this node answers for it there, whoever is
@@ -7237,32 +7279,30 @@ static bool zsvc_vrrp_foreign_addr(const struct zsvc_vpls *vpls, const struct zs
 				   char *buf, size_t len)
 {
 	const struct interface *svi = zsvc_vpls_svi(vpls);
+	const ifindex_t on = svi ? svi->ifindex : 0;
+	const struct zsvc_kobj *refused = NULL;
 	const struct zsvc_macvlan *m;
-	const struct zsvc_kobj *o;
+	struct zsvc_delivery *d;
+	struct zsvc_real **r;
 
 	if (set->redundancy != ZSVC_VRRP)
 		return false;
-	frr_each (zsvc_kobjs_const, &zsvc_kobjs, o) {
-		const struct interface *ifp = zsvc_if_lookup(o->ifindex);
-
-		if (o->kind != ZSVC_KA || !o->claimed || !o->error || o->error_want || !ifp ||
-		    !zsvc_set_has_addr(set, &o->addr) ||
-		    !zsvc_dev_in_way(ifp, zsvc_vpls_tenant(vpls), vpls->name,
-				     svi ? svi->ifindex : 0))
-			continue;
-		zsvc_kobj_refusal(o, buf, len);
+	for (m = svi ? zsvc_macvlan_next(on, NULL) : NULL; m && !refused;
+	     m = zsvc_macvlan_next(on, m))
+		refused = zsvc_address_stays(vpls, set, on, m->ifindex);
+	for (d = zsvc_vpls_delivery_next(vpls, NULL); d; d = zsvc_vpls_delivery_next(vpls, d))
+		darr_foreach_p (d->retired, r)
+			refused = refused ?: zsvc_address_stays(vpls, set, on, (*r)->dev);
+	if (refused) {
+		zsvc_kobj_refusal(refused, buf, len);
 		return true;
 	}
-	if (!svi)
-		return false;
-	darr_foreach_p (zsvc_macvlans, m) {
+	for (m = svi ? zsvc_macvlan_next(on, NULL) : NULL; m; m = zsvc_macvlan_next(on, m)) {
 		struct interface *dev;
 		struct ipaddr addr = {};
 		bool v4 = memcmp(&m->mac, &set->mac4, ETH_ALEN) != 0;
 		bool v6 = memcmp(&m->mac, &set->mac6, ETH_ALEN) != 0;
 
-		if (m->link_ifindex != svi->ifindex)
-			continue;
 		dev = zsvc_if_lookup(m->ifindex);
 		if (!dev || zsvc_owner_dev(m->ifindex) == ZSVC_DEV_VRRP)
 			continue;
