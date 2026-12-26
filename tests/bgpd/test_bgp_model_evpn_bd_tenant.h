@@ -21,6 +21,7 @@
 struct bgp;
 struct evpn_bd;
 
+extern void __wrap_bgp_mac_announced_ask(void);
 extern void __real_bgp_evpn_es_evi_vrf_ref(struct evpn_bd *vpn);
 extern void __wrap_bgp_evpn_es_evi_vrf_ref(struct evpn_bd *vpn);
 extern void __real_bgp_evpn_es_evi_vrf_deref(struct evpn_bd *vpn);

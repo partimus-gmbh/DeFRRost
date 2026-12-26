@@ -688,6 +688,47 @@ def test_written_router_mac_of_this_node(user):
         _expect(imported, IMPORTED, "nobody uses the endpoint")
 
 
+def _vni_state(pe, vni):
+    shown = _show(pe, "show bgp l2vpn evpn vni %d" % vni)
+    return shown.get("inKernel"), shown.get("ipVrf")
+
+
+def test_router_mac_of_a_bridge_domain_without_a_tenant():
+    """pe2's bd200 has pe1's router MAC on its endpoint. Its routes have a router MAC
+    while it is red's, and none as a layer 2 one: pe1's routes are back in red then"""
+    pe2 = _gears()[1]
+    imported = functools.partial(_imported, pe2)
+    path = SERVICES + "/vpls[name='bd200']"
+    domain = {"name": "dc", "endpoint": "own", "evpn": {"vni": 200}}
+    vpls = {"name": "bd200", "vrf": "red", "domain": [domain]}
+    own = {"own": ("10.0.0.2", RMAC["pe1"])}
+    pe2.cmd_raises("ip link add br200 type bridge stp_state 0")
+    pe2.cmd_raises("ip link set br200 addrgenmode none")
+    pe2.cmd_raises("ip link set br200 master red up")
+    pe2.cmd_raises(
+        "ip link add vx200 type vxlan id 200 dstport 4789 local 10.0.0.2 dev pe2-eth0 "
+        "nolearning"
+    )
+    pe2.cmd_raises("ip link set vx200 master br200 addrgenmode none")
+    pe2.cmd_raises("ip link set vx200 up")
+    state = functools.partial(_vni_state, pe2, 200)
+    with _endpoints(pe2, own, {}):
+        try:
+            data = {"frr-services:services": {"vpls": [vpls]}}
+            edits_ok(pe2, [("merge", SERVICES, data)])
+            _expect(state, ("True", "red"), "bd200 is red's")
+            _expect(imported, ([], []), "routes of bd200 have the MAC")
+            # without a tenant its device belongs into no tenant's VRF
+            pe2.cmd_raises("ip link set br200 nomaster")
+            edits_ok(pe2, [("remove", path + "/vrf", None)])
+            _expect(state, ("True", ""), "bd200 is layer 2 only")
+            _expect(imported, IMPORTED, "no route of bd200 has a router MAC")
+        finally:
+            edits_ok(pe2, [("remove", path, None)])
+            pe2.cmd_raises("ip link del vx200")
+            pe2.cmd_raises("ip link del br200")
+
+
 def test_primary_mac_that_routes_have():
     """pe2 has pe1's router MAC written as its own primary one, and a macvlan on
     red's SVI, so that its routes have the pair"""

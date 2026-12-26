@@ -34,12 +34,16 @@
  * - states made by hand that no message of zebra leads to: the instance of
  *   the tenant is ending, the VRF id of the tenant leads to no instance;
  * - an L3VNI's add visits the bridge domains of its own tenant only and
- *   searches its instance once.
+ *   searches its instance once;
+ * - the router MAC written on the endpoint of a bridge domain is one that this
+ *   node announces exactly while its MAC/IP routes have a router MAC, and each
+ *   change of that asks for a new gathering: every two events from two starts.
  * The program ends with bridge domains linked.
  */
 
 #include <zebra.h>
 
+#include "darr.h"
 #include "linklist.h"
 #include "monotime.h"
 #include "nexthop.h"
@@ -86,6 +90,8 @@ struct tenant {
 	bool no_bgp;
 	/* the name of its Linux VRF, NULL: its own */
 	const char *linux_vrf;
+	/* its MAC/IP routes go out without the L3 attributes */
+	bool asymmetric;
 };
 static struct tenant dflt = { .name = "default", .vrf_id = VRF_DEFAULT };
 static struct tenant red = { .name = "RED", .vrf_id = RED_ID };
@@ -123,9 +129,19 @@ static bool lookups_on;
 static vni_t looked_up[256];
 static unsigned int nlooked_up;
 
+/* the router MAC on the endpoint of the bridge domains that zebra adds */
+static struct ethaddr endpoint_mac;
+/* a new gathering of the announced router MACs was asked for */
+static bool gathering_asked;
+
 /* the tree of the next commit as JSON */
 static char tree[1024 * 1024];
 static size_t tree_len;
+
+void __wrap_bgp_mac_announced_ask(void)
+{
+	gathering_asked = true;
+}
 
 bool __wrap_bgp_zebra_evpn_connected(void)
 {
@@ -224,8 +240,10 @@ static void tree_add_tenant(const struct tenant *tenant)
 			 is_default ? ",\"router-id\":\"10.0.0.1\"" : "");
 	if (tenant->l3vni)
 		tree_add(",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\",\"evpn\":{"
-			 "\"l3vni\":%u}}]}",
-			 tenant->l3vni);
+			 "\"l3vni\":%u%s}}]}",
+			 tenant->l3vni,
+			 tenant->asymmetric ? ",\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}"
+					    : "");
 	tree_add("}");
 }
 
@@ -316,14 +334,15 @@ static struct zapi_evpn_name name_of_bd(vni_t vni)
 static void add_svi(vni_t vni, ifindex_t svi, vrf_id_t vrf_id)
 {
 	struct zapi_evpn_name name = name_of_bd(vni);
+	struct zapi_evpn_l2_said said;
 	struct in_addr mcast = {};
 	struct ipaddr vtep;
 
 	str2ipaddr("10.0.0.1", &vtep);
 	/* zebra has the commit that bgpd has */
-	bgp_model_evpn_vni_add(base, &name,
-			       l2_said_in(&name, bgp_model_evpn_vni_vrf(vni), &vtep, vrf_id, mcast,
-					  svi));
+	said = *l2_said_in(&name, bgp_model_evpn_vni_vrf(vni), &vtep, vrf_id, mcast, svi);
+	said.router_mac = endpoint_mac;
+	bgp_model_evpn_vni_add(base, &name, &said);
 }
 
 static void add(vni_t vni, vrf_id_t vrf_id)
@@ -477,6 +496,7 @@ static void fresh(void)
 	red.no_bgp = false;
 	red.vrf_id = RED_ID;
 	red.linux_vrf = NULL;
+	red.asymmetric = false;
 	blue.vrf_id = BLUE_ID;
 	blue.linux_vrf = NULL;
 	many_tenants = 0;
@@ -1202,6 +1222,134 @@ static void order_case(unsigned int per_tenant)
 	vrf_gone(name);
 }
 
+/* What can happen to bd100 and to the L3VNIs of the two tenants */
+enum rmac_event {
+	ADD_ROUTED = 0,
+	ADD_WITHOUT_MAC,
+	ADD_WITHOUT_SVI,
+	DEL,
+	RED_ADD,
+	RED_DEL,
+	BLUE_ADD,
+	BLUE_DEL,
+	INTO_RED,
+	INTO_BLUE,
+	INTO_NONE,
+	RED_ASYMMETRIC,
+	ZEBRA_AGAIN,
+	RMAC_EVENTS,
+};
+
+static const struct ethaddr written = { .octet = { 0x02, 0, 0, 0, 3, 1 } };
+
+static void rmac_event(enum rmac_event event)
+{
+	const char *vrf = bds[0].vrf;
+
+	switch (event) {
+	case ADD_ROUTED:
+	case ADD_WITHOUT_MAC:
+	case ADD_WITHOUT_SVI:
+		endpoint_mac = event == ADD_WITHOUT_MAC ? (struct ethaddr){} : written;
+		add_svi(100, event == ADD_WITHOUT_SVI ? 0 : SVI(100),
+			!vrf		       ? VRF_DEFAULT
+			: strmatch(vrf, "RED") ? RED_ID
+					       : BLUE_ID);
+		endpoint_mac = (struct ethaddr){};
+		break;
+	case DEL:
+		del(100);
+		break;
+	case RED_ADD:
+	case BLUE_ADD:
+		l3vni_add(event == RED_ADD ? &red : &blue);
+		break;
+	case RED_DEL:
+	case BLUE_DEL:
+		l3vni_del(event == RED_DEL ? &red : &blue);
+		break;
+	case INTO_RED:
+	case INTO_BLUE:
+	case INTO_NONE:
+		declare(100, event == INTO_RED ? "RED" : event == INTO_BLUE ? "BLUE" : NULL);
+		commit();
+		break;
+	case RED_ASYMMETRIC:
+		red.asymmetric = !red.asymmetric;
+		commit();
+		break;
+	case ZEBRA_AGAIN:
+		reconnect();
+		echo();
+		break;
+	case RMAC_EVENTS:
+		break;
+	}
+}
+
+/* Whether the MAC/IP routes of bd100 go out with the written router MAC */
+static bool rmac_carried(void)
+{
+	const struct evpn_bd *vpn = evpn_bd_lookup(base, 100);
+
+	return vpn && CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE) && vpn->bgp_vrf &&
+	       vpn->bgp_vrf->l3vni &&
+	       !CHECK_FLAG(vpn->bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY) &&
+	       !memcmp(&vpn->router_mac, &written, ETH_ALEN);
+}
+
+static bool rmac_gathered(void)
+{
+	struct ethaddr *macs = bgp_evpn_announced_macs(), *mac;
+	bool found = false;
+
+	darr_foreach_p (macs, mac)
+		found = found || !memcmp(mac, &written, ETH_ALEN);
+	darr_free(macs);
+	return found;
+}
+
+static void rmac_cases(void)
+{
+	bool exact = true, asked = true;
+	unsigned int carried = 0, changes = 0;
+
+	for (unsigned int n = 0; n < 2 * RMAC_EVENTS * RMAC_EVENTS; n++) {
+		const enum rmac_event events[] = { n / 2 % RMAC_EVENTS, n / 2 / RMAC_EVENTS };
+		bool was, now;
+
+		/* bd100 routed in RED with both L3VNIs, or nothing of zebra's yet */
+		fresh_bd100("RED");
+		if (n % 2) {
+			rmac_event(RED_ADD);
+			rmac_event(BLUE_ADD);
+			rmac_event(ADD_ROUTED);
+		}
+		was = rmac_carried();
+		for (unsigned int k = 0; k < array_size(events); k++, was = now) {
+			gathering_asked = false;
+			rmac_event(events[k]);
+			now = rmac_carried();
+			if (rmac_gathered() != now) {
+				printf("start %u, events %u %u: the MAC is %sgathered\n", n % 2,
+				       events[0], events[k], now ? "not " : "");
+				exact = false;
+			}
+			if (now != was && !gathering_asked) {
+				printf("start %u, events %u %u: no gathering is asked for\n",
+				       n % 2, events[0], events[k]);
+				asked = false;
+			}
+			carried += now;
+			changes += now != was;
+		}
+	}
+	printf("%u times carried, %u changes\n", carried, changes);
+	check("router MAC of an endpoint: announced exactly while a route can have it",
+	      exact && carried && changes);
+	check("router MAC of an endpoint: each change of that asks for a gathering", asked);
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -1222,6 +1370,7 @@ int main(int argc, char **argv)
 	by_hand_cases();
 	walk_case(100, 40);
 	order_case(4000);
+	rmac_cases();
 
 	/* bgpd ends with links in place */
 	fresh_red();

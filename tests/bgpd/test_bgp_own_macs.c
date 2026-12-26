@@ -6,7 +6,8 @@
  * From every state, each sequence of three events: an interface comes, gets another MAC,
  * goes, or goes with a MAC that no message had before; an endpoint gets a MAC, another
  * one or none, by the configuration or because zebra says that its instance is gone; the
- * primary pair the same; the announced MACs are gathered now or later; zebra or bgpd
+ * primary pair the same; the bridge domain gets or loses the L3VNI without which its routes
+ * have no router MAC; the announced MACs are gathered now or later; zebra or bgpd
  * starts again. After each event:
  *
  * - a MAC is an own one if an interface has it, whether or not all is gathered;
@@ -53,13 +54,17 @@ enum event_kind {
 	GETS,
 	/* then: the end of an interface whose message has the MAC 3 */
 	ENDS_OTHER = GETS + WHO * 3,
-	EVENTS = ENDS_OTHER + PORTS,
+	/* the bridge domain is linked to an L3VNI, or not any more */
+	LINK = ENDS_OTHER + PORTS,
+	EVENTS,
 };
 
 static struct bgp_master test_bm;
 static int failed;
 /* what each has, by the last octet */
 static uint8_t has[WHO];
+/* the routes of the bridge domain have its router MAC */
+static bool linked;
 /* what the imports went by when they looked last */
 static bool looked[MACS + 1];
 /* the event of the gathering */
@@ -92,7 +97,7 @@ struct ethaddr *__wrap_bgp_evpn_announced_macs(void)
 	struct ethaddr *macs = NULL;
 
 	for (enum who w = PORTS; w < WHO; w++)
-		if (has[w])
+		if (has[w] && (w != BRIDGE_DOMAIN || linked))
 			*darr_append(macs) = mac_of(has[w]);
 	/* a tenant without a written MAC says zero */
 	*darr_append(macs) = (struct ethaddr){};
@@ -160,7 +165,10 @@ static void gets(enum who w, uint8_t last)
 
 static void happens(unsigned int event)
 {
-	if (event >= ENDS_OTHER) {
+	if (event == LINK) {
+		linked = !linked;
+		bgp_mac_announced_ask();
+	} else if (event >= ENDS_OTHER) {
 		port_ends(event - ENDS_OTHER, 3);
 	} else if (event >= GETS) {
 		gets((event - GETS) / 3, (event - GETS) % 3);
@@ -193,8 +201,8 @@ static void judge(void)
 {
 	for (uint8_t m = 1; m <= MACS; m++) {
 		const bool interface = has[PORT_A] == m || has[PORT_B] == m;
-		const bool any = interface || has[BRIDGE_DOMAIN] == m || has[TENANT] == m ||
-				 has[PRIMARY] == m;
+		const bool any = interface || (linked && has[BRIDGE_DOMAIN] == m) ||
+				 has[TENANT] == m || has[PRIMARY] == m;
 
 		interfaces_ok &= !interface || own(m);
 		looked_ok &= looked[m] == own(m);
@@ -209,6 +217,7 @@ static void state_make(unsigned int state)
 	memset(looked, 0, sizeof(looked));
 	memset(has, 0, sizeof(has));
 	gather = NULL;
+	linked = true;
 	bgp_mac_init();
 	for (enum who w = 0; w < WHO; w++, state /= 3)
 		if (state % 3)

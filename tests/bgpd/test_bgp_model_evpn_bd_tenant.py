@@ -73,5 +73,7 @@ for case in [
     "many tenants: an add that changes nothing searches no instance and changes no link",
     "many bridge domains: an L3VNI's add links them in their order",
     "many bridge domains: an L3VNI's add compares each once at most",
+    "router MAC of an endpoint: announced exactly while a route can have it",
+    "router MAC of an endpoint: each change of that asks for a gathering",
 ]:
     TestBgpModelEvpnBdTenant.okfail(case)
