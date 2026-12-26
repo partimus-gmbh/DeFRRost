@@ -504,13 +504,14 @@ int if_subnet_delete(struct interface *ifp, struct connected *ifc)
 	return 0;
 }
 
-static struct zif_addr_if if_addr_facts(const struct interface *ifp)
+static struct zif_addr_if if_addr_facts(const struct interface *ifp, const struct connected *ifc)
 {
 	const struct zebra_if *zif = ifp->info;
 
 	return (struct zif_addr_if){
 		.device = CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE),
 		.shutdown = zif && zif->shutdown == IF_ZEBRA_DATA_ON,
+		.of_set = zebra_services_has_addr(ifp, ifc->address),
 	};
 }
 
@@ -592,7 +593,7 @@ void zebra_if_addr_result(const struct zebra_dplane_ctx *ctx)
 	if (!ifc)
 		return;
 
-	facts = if_addr_facts(ifp);
+	facts = if_addr_facts(ifp, ifc);
 	if (if_addr_do(ifp, ifc, zif_addr_answered(ifc, request, present, &facts)))
 		return;
 	if (install && !present && !CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED))
@@ -608,11 +609,13 @@ void zebra_if_addr_result(const struct zebra_dplane_ctx *ctx)
 /* Something came that may help the addresses that wait: ask for them, or for their delete */
 static void if_addr_install(struct interface *ifp)
 {
-	const struct zif_addr_if facts = if_addr_facts(ifp);
 	struct connected *ifc;
 
-	frr_each_safe (if_connected, ifp->connected, ifc)
+	frr_each_safe (if_connected, ifp->connected, ifc) {
+		const struct zif_addr_if facts = if_addr_facts(ifp, ifc);
+
 		(void)if_addr_do(ifp, ifc, zif_addr_chance(ifc, &facts));
+	}
 }
 
 /*
@@ -625,11 +628,12 @@ static void if_addr_install(struct interface *ifp)
  */
 void if_addr_wakeup(struct interface *ifp)
 {
-	const struct zif_addr_if facts = if_addr_facts(ifp);
 	struct connected *ifc;
 
 	if (!if_is_up(ifp)) {
 		frr_each (if_connected, ifp->connected, ifc) {
+			const struct zif_addr_if facts = if_addr_facts(ifp, ifc);
+
 			if (zif_addr_waits(ifc, &facts)) {
 				zebra_if_admin_raise(ifp);
 				break;
@@ -4766,7 +4770,7 @@ void if_ip_address_install(struct interface *ifp, struct prefix *prefix,
 	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED))
 		SET_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED);
 
-	facts = if_addr_facts(ifp);
+	facts = if_addr_facts(ifp, ifc);
 	if (zif_addr_waits(ifc, &facts)) {
 		/* Some system need to up the interface to set IP address. */
 		if (!if_is_up(ifp))
@@ -4784,7 +4788,7 @@ void if_ip_address_install(struct interface *ifp, struct prefix *prefix,
  */
 static void if_address_uninstall(struct interface *ifp, struct connected *ifc)
 {
-	const struct zif_addr_if facts = if_addr_facts(ifp);
+	const struct zif_addr_if facts = if_addr_facts(ifp, ifc);
 
 	(void)if_addr_do(ifp, ifc, zif_addr_unconfigured(ifc, &facts));
 }
@@ -4900,7 +4904,7 @@ void if_ipv6_address_install(struct interface *ifp, struct prefix *prefix)
 	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED))
 		SET_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED);
 
-	facts = if_addr_facts(ifp);
+	facts = if_addr_facts(ifp, ifc);
 	if (zif_addr_waits(ifc, &facts)) {
 		/* Some system need to up the interface to set IP address. */
 		if (!if_is_up(ifp))
