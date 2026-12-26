@@ -34,18 +34,17 @@ struct rmap_index {
 };
 
 /*
- * The work on the index, counted in entries of a map that are asked whether
- * they belong to a run. To put one entry into a run, which a build does for
- * each member, or to make a run again at all counts as RMAP_INDEX_WORK of
- * them.
+ * The work on the index, counted in entries of a map that are looked at. To
+ * put one entry into a run, which a build does for each member, or to make a
+ * run again at all counts as RMAP_INDEX_WORK of them.
  *
  * Runs are made again as long as that is no more work than one build is,
  * then the index is dropped and the next walk builds it. So however many
  * changes come between two walks, they cost about two builds at most. Work
  * up to RMAP_INDEX_WORK_FREE is always done, a small index stays.
  */
-#define RMAP_INDEX_WORK	     16
-#define RMAP_INDEX_WORK_FREE 16384
+#define RMAP_INDEX_WORK	     64
+#define RMAP_INDEX_WORK_FREE 65536
 
 /* entry is the last of the map so far, so it is the last of the run as well. */
 static void rmap_index_append(struct rmap_index_entries **run, struct route_map_index *entry)
@@ -156,27 +155,61 @@ static struct rmap_index *rmap_index_build(const struct route_map *map, afi_t af
 	return index;
 }
 
+/* What changed for the index of a map: a list, or one entry that leaves the index or enters it. */
+struct rmap_index_change {
+	const char *list;
+	const struct route_map_index *entry;
+	bool leaves;
+};
+
+/* Whether change can put entry into a run or take it out. */
+static bool rmap_index_change_concerns(const struct rmap_index_change *change,
+				       const struct route_map_index *entry, afi_t afi)
+{
+	const char *name;
+
+	if (change->entry)
+		return entry == change->entry;
+	name = rmap_entry_prefix_list(entry, afi);
+	return name && strmatch(name, change->list);
+}
+
+/* Whether entry belongs to the run at prefix (NULL: of the entries without a list). */
+static bool rmap_index_belongs(const struct route_map_index *entry, afi_t afi,
+			       const struct prefix *prefix)
+{
+	const struct prefix_list *plist;
+
+	if (rmap_entry_unlisted(entry, afi, &plist))
+		return !prefix;
+	return prefix && plist && prefix_list_holds(plist, prefix);
+}
+
 /*
- * The run at prefix (NULL: of the entries without a list), from the map and
- * its lists alone, without the entry except. The work is added to *work.
+ * The run at prefix behind change, was is the one before it. An entry that
+ * change concerns is asked, from the map and its lists as they are. The
+ * others stand as they stood. The work is added to *work.
  */
-static struct rmap_index_entries *rmap_index_run_build(const struct route_map *map, afi_t afi,
+static struct rmap_index_entries *rmap_index_run_again(const struct route_map *map, afi_t afi,
 						       const struct prefix *prefix,
-						       const struct route_map_index *except,
+						       const struct rmap_index_change *change,
+						       const struct rmap_index_entries *was,
 						       uint64_t *work)
 {
 	struct rmap_index_entries *run = NULL;
-	const struct prefix_list *plist;
 	struct route_map_index *entry;
+	unsigned int at = 0;
+	bool in;
 
 	*work += RMAP_INDEX_WORK;
 	for (entry = map->head; entry; entry = entry->next) {
 		(*work)++;
-		if (entry == except)
-			continue;
-		if (rmap_entry_unlisted(entry, afi, &plist)
-			    ? !prefix
-			    : prefix && plist && prefix_list_holds(plist, prefix))
+		in = at < rmap_index_count(was) && was->entry[at] == entry;
+		if (in)
+			at++;
+		if (rmap_index_change_concerns(change, entry, afi))
+			in = !change->leaves && rmap_index_belongs(entry, afi, prefix);
+		if (in)
 			rmap_index_append(&run, entry);
 	}
 	return run;
@@ -199,10 +232,10 @@ static struct rmap_index *rmap_index_get(struct route_map *map, afi_t afi)
 
 /* Make the run at prefix again, or drop the index where a build is less work. */
 static void rmap_index_correct_run(struct route_map *map, afi_t afi, const struct prefix *prefix,
-				   const struct route_map_index *except)
+				   const struct rmap_index_change *change)
 {
 	struct rmap_index **at = rmap_index_of(map, afi), *index = *at;
-	struct rmap_index_entries *run;
+	struct rmap_index_entries *run, *was;
 	struct route_node *rn;
 
 	/* the next walk builds it */
@@ -212,19 +245,22 @@ static void rmap_index_correct_run(struct route_map *map, afi_t afi, const struc
 		rmap_index_destroy(at);
 		return;
 	}
-	run = rmap_index_run_build(map, afi, prefix, except, &index->corrected);
 	if (!prefix) {
+		run = rmap_index_run_again(map, afi, NULL, change, index->unlisted,
+					   &index->corrected);
 		XFREE(MTYPE_ROUTE_MAP_PFX_INDEX, index->unlisted);
 		index->unlisted = run;
 		return;
 	}
 
 	rn = route_node_get(index->prefixes, prefix);
+	was = rn->info;
+	run = rmap_index_run_again(map, afi, prefix, change, was, &index->corrected);
 	index->members += rmap_index_count(run);
-	index->members -= rmap_index_count(rn->info);
+	index->members -= rmap_index_count(was);
 	/* one lock for the run that is there, one for this function */
-	if (rn->info) {
-		XFREE(MTYPE_ROUTE_MAP_PFX_INDEX, rn->info);
+	if (was) {
+		XFREE(MTYPE_ROUTE_MAP_PFX_INDEX, was);
 		route_unlock_node(rn);
 	}
 	rn->info = run;
@@ -232,15 +268,17 @@ static void rmap_index_correct_run(struct route_map *map, afi_t afi, const struc
 		route_unlock_node(rn);
 }
 
-void rmap_index_correct(struct route_map *map, const struct prefix *prefix)
+void rmap_index_correct(struct route_map *map, const char *list, const struct prefix *prefix)
 {
-	rmap_index_correct_run(map, family2afi(prefix->family), prefix, NULL);
+	const struct rmap_index_change change = { .list = list };
+
+	rmap_index_correct_run(map, family2afi(prefix->family), prefix, &change);
 }
 
 /* Make each run again that entry can be in. */
-static void rmap_index_correct_entry(const struct route_map_index *entry,
-				     const struct route_map_index *except)
+static void rmap_index_correct_entry(const struct route_map_index *entry, bool leaves)
 {
+	const struct rmap_index_change change = { .entry = entry, .leaves = leaves };
 	static const afi_t afis[] = { AFI_IP, AFI_IP6 };
 	const struct prefix_list_entry *ple;
 	const struct prefix_list *plist;
@@ -248,23 +286,23 @@ static void rmap_index_correct_entry(const struct route_map_index *entry,
 	unsigned int i;
 
 	for (i = 0; i < array_size(afis); i++) {
-		rmap_index_correct_run(entry->map, afis[i], NULL, except);
+		rmap_index_correct_run(entry->map, afis[i], NULL, &change);
 		name = rmap_entry_prefix_list(entry, afis[i]);
 		plist = name ? prefix_list_lookup(afis[i], name) : NULL;
 		for (ple = plist ? plist->head : NULL; ple && *rmap_index_of(entry->map, afis[i]);
 		     ple = ple->next)
-			rmap_index_correct_run(entry->map, afis[i], &ple->prefix, except);
+			rmap_index_correct_run(entry->map, afis[i], &ple->prefix, &change);
 	}
 }
 
 void rmap_index_entry_leaves(const struct route_map_index *entry)
 {
-	rmap_index_correct_entry(entry, entry);
+	rmap_index_correct_entry(entry, true);
 }
 
 void rmap_index_entry_enters(const struct route_map_index *entry)
 {
-	rmap_index_correct_entry(entry, NULL);
+	rmap_index_correct_entry(entry, false);
 }
 
 void rmap_index_iterate(struct route_map *map, afi_t afi, rmap_index_fn fn, void *arg)

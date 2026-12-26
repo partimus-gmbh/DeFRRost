@@ -2024,22 +2024,29 @@ static enum route_map_cmd_result_t route_map_index_match(struct route_map_index 
 	return route_map_apply_match(&index->match_list, prefix, object);
 }
 
+struct route_map_list_change {
+	const char *name;
+	const struct prefix *prefix;
+};
+
 static void route_map_index_correct_bucket(struct hash_bucket *bucket, void *arg)
 {
 	const struct route_map_dep_data *dep_data = bucket->data;
 	struct route_map *map = route_map_lookup_by_name(dep_data->rname);
+	const struct route_map_list_change *change = arg;
 
 	if (map)
-		rmap_index_correct(map, arg);
+		rmap_index_correct(map, change->name, change->prefix);
 }
 
 void route_map_prefix_list_changed(const char *name, const struct prefix *prefix)
 {
 	struct hash *hash = route_map_get_dep_hash(RMAP_EVENT_PLIST_ADDED);
 	struct route_map_dep *dep = hash ? hash_lookup(hash, (void *)name) : NULL;
+	struct route_map_list_change change = { .name = name, .prefix = prefix };
 
 	if (dep)
-		hash_iterate(dep->dep_rmap_hash, route_map_index_correct_bucket, (void *)prefix);
+		hash_iterate(dep->dep_rmap_hash, route_map_index_correct_bucket, &change);
 }
 
 /* Apply route map's each index to the object.
