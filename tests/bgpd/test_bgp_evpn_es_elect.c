@@ -1718,6 +1718,30 @@ static void zebra_tells_port(bool locked, uint64_t newest)
 	settled();
 }
 
+/*
+ * Another zebra is there and has not named the segment. What bgpd would say of the port has
+ * the number of the zebra before, and this one counts from 1: a word waits for its number.
+ */
+static bool number_ends_with_zebra(void)
+{
+	bool right;
+
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
+	segment_comes(false);
+	given("the port is free", wait_ends() && strstr(told_port, "free 7 member"));
+	bgp_evpn_mh_zebra_mark_stale();
+	told_port[0] = '\0';
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	settled();
+	right = port_heard("");
+	zebra_names_segment(1, true);
+	settled();
+	right &= !!strstr(told_port, "shut 1 member") && !strstr(told_port, "7");
+	told_port[0] = '\0';
+	return right;
+}
+
 /* The port of an all-active segment: free behind the wait, and with each new number. */
 static bool port_is_free(void)
 {
@@ -3823,6 +3847,8 @@ int main(int argc, char **argv)
 		{ "a single-active EVI waits for the table behind a restart",
 		  single_active_waits_for_the_table, true },
 		{ "a disabled segment is shut and begins anew", disabled_is_shut },
+		{ "a number for the port ends with the zebra that drew it",
+		  number_ends_with_zebra },
 	};
 
 	model_process_startup();
