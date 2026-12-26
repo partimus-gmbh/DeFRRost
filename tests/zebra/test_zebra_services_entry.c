@@ -428,9 +428,71 @@ static bool filter_goes(const struct interface *ifp, uint32_t handle)
 	return o && o->req.op && !o->op_want;
 }
 
+/* What is found by where it is, against a look at all of them */
+static const char *missed;
+
+static const char *not_found(void)
+{
+	size_t reals = 0, bound = 0, insts = 0;
+	const struct zsvc_vrrp_inst *v;
+	struct zsvc_real *r, *at;
+	struct zsvc_delivery *d;
+	struct zsvc_vpls *bd, *on;
+
+	frr_each (zsvc_deliveries, &zsvc_deliveries, d)
+		for (r = zsvc_real_next(d, NULL); r; r = zsvc_real_next(d, r), reals++) {
+			for (at = zsvc_svi_real_next(r->svi, NULL); at && at != r;)
+				at = zsvc_svi_real_next(r->svi, at);
+			if (!at)
+				return "a delivery by its SVI";
+			for (at = zsvc_vlan_real_next(r->br, r->vid, NULL); at && at != r;)
+				at = zsvc_vlan_real_next(r->br, r->vid, at);
+			if (!at)
+				return "a delivery by its bridge and VLAN";
+			for (at = zsvc_dev_real_next(r->dev, NULL); at && at != r;)
+				at = zsvc_dev_real_next(r->dev, at);
+			if (!at || r->d != d || zsvc_real_is_cur(r) != (r == &d->cur))
+				return "a delivery by its device";
+		}
+	frr_each (zsvc_vplss, &zsvc_vplss, bd) {
+		if (bd->binding.state != ZSVC_SVI_RESOLVED || !bd->binding.svi_ifindex)
+			continue;
+		bound++;
+		for (on = zsvc_svi_vpls_next(bd->binding.svi_ifindex, NULL); on && on != bd;)
+			on = zsvc_svi_vpls_next(bd->binding.svi_ifindex, on);
+		if (!on)
+			return "a bridge domain by its SVI";
+		for (on = zsvc_br_vpls_next(bd->binding.br_ifindex, NULL); on && on != bd;)
+			on = zsvc_br_vpls_next(bd->binding.br_ifindex, on);
+		if (!on)
+			return "a bridge domain by its bridge";
+	}
+	/* an instance is told of the end of a device by the deliveries that have it */
+	frr_each (zsvc_vrrp_insts_const, &zsvc_vrrp_insts, v) {
+		if (!v->bind.bound || v->stale)
+			continue;
+		insts++;
+		for (r = zsvc_dev_real_next(v->bind.device, NULL);
+		     r && !(strmatch(r->d->vpls, v->key.vpls) && r->svi == v->bind.parent);)
+			r = zsvc_dev_real_next(v->bind.device, r);
+		if (!r)
+			return "the delivery of an instance by its device";
+	}
+	if (zsvc_svi_reals_count(&zsvc_svi_reals) != reals ||
+	    zsvc_br_reals_count(&zsvc_br_reals) != reals ||
+	    zsvc_dev_reals_count(&zsvc_dev_reals) != reals || insts > reals)
+		return "as many deliveries as there are";
+	if (zsvc_svi_vplss_count(&zsvc_svi_vplss) != bound ||
+	    zsvc_br_vplss_count(&zsvc_br_vplss) != bound)
+		return "as many bridge domains as are bound";
+	return NULL;
+}
+
 static void pass(void)
 {
+	missed = missed ?: not_found();
 	zsvc_irb_devices_run(NULL);
+	missed = missed ?: not_found();
 }
 
 static void services_reset(void)
@@ -2116,7 +2178,9 @@ static void vni_changes(void)
 	    instances_delivery[0] == ZSVC_MAC_NOT_DELIVERED &&
 		    instances_delivery[1] == ZSVC_MAC_READY);
 	instances_told = 0;
+	/* as zsvc_vpls_free() */
 	zsvc_vplss_del(&zsvc_vplss, bd);
+	zsvc_vpls_bind(bd, &(struct zsvc_binding){ .state = ZSVC_SVI_NO_VXLAN });
 	pass();
 	zsvc_vplss_add(&zsvc_vplss, bd);
 	say("the set goes, its instance is asked when it does not have the MAC any more",
@@ -3229,6 +3293,9 @@ int main(int argc, char **argv)
 				  "the bridge began to filter while zebra was away, backups that route");
 	filtering_changes_standby(false, true,
 				  "the bridge no longer filters by VLAN, backups that route");
+	if (missed)
+		printf("  not found: %s\n", missed);
+	say("what has a place is found there, before and behind each pass", !missed);
 	/* the interfaces and what the services queued stay */
 	_exit(failed);
 }

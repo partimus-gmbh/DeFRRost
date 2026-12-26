@@ -573,3 +573,6 @@ TestZebraServicesEntry.okfail(
 TestZebraServicesEntry.okfail(
     "the bridge no longer filters by VLAN, backups that route"
 )
+TestZebraServicesEntry.okfail(
+    "what has a place is found there, before and behind each pass"
+)
