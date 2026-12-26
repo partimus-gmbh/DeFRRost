@@ -46,15 +46,21 @@ SYNCHRONIZED = {HM_IP: ("synchronized", HM_MAC), HM_IP6: ("synchronized", HM_MAC
 
 def everybody_speaks(tgen):
     """hm through leaf2, h2 and hx resolve both gateway addresses: leaf2
-    learns all three, leaf1 has them from leaf2's routes."""
-    set_active(tgen, "leaf2")
-    hm_announce(tgen)
-    expect(ping, tgen.gears["hm"], vip6(VNI))
-    for h in ("h2", "hx"):
-        for gw in (vip(VNI), vip6(VNI)):
-            expect(ping, tgen.gears[h], gw)
+    learns all three, leaf1 has them from leaf2's routes. They speak until it
+    is so: a bridge does not learn a host while it has the MAC from a route,
+    and leaf2 takes back a neighbor that the kernel holds for stale."""
     want = dict(SYNCHRONIZED, **hosts_rows(tgen, "h2", "hx"))
-    expect(check_rows, tgen.gears["leaf1"], want, SVI, count=60)
+
+    def _round():
+        hm_announce(tgen)
+        expect(ping, tgen.gears["hm"], vip6(VNI))
+        for h in ("h2", "hx"):
+            for gw in (vip(VNI), vip6(VNI)):
+                expect(ping, tgen.gears[h], gw)
+        return check_rows(tgen.gears["leaf1"], want, SVI)
+
+    set_active(tgen, "leaf2")
+    expect(_round, count=60)
 
 
 def check_no_mark(leaf, dev=SVI):

@@ -704,7 +704,10 @@ class Harness:
                 break
             if f[12:14] != b"\x08\0" or f[23] != 17 or f[36:38] != b"\x12\xb5":
                 continue
-            got["to"].append([socket.inet_ntoa(f[30:34]), macs(f[50:56])])
+            # the kernel sends frames of its own through the tunnel, MLD reports of h1 and h2
+            inner = macs(f[50:56])
+            if inner in (M, mark):
+                got["to"].append([socket.inet_ntoa(f[30:34]), inner])
         for ear in ears.values():
             ear.close()
         return got
