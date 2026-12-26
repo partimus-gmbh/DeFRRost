@@ -27,8 +27,8 @@ operation, seen at the VTEP r2 where they show there:
 
 r1 has the tenant RED with br100, br200 and br300 in VRF RED (VNIs 100,
 200, 300). h1 sits on r1-eth1 in br100, h3 on hostbond1 (an Ethernet
-segment) in br200, h2 on r2-eth1 in r2's br100. A host that never sends
-sits behind r1-eth1 too: a static entry of r1's br100.
+segment) in vb200, the bridge under br200, h2 on r2-eth1 in r2's br100. A
+host that never sends sits behind r1-eth1 too: a static entry of r1's br100.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -39,7 +39,7 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.evpn_segment import segment_ok
+from lib.evpn_segment import add_segment_bridge, segment_ok
 from lib.mgmt_edit import (
     VRF_LIST,
     config_loads_ok,
@@ -156,8 +156,10 @@ def tgen(request):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     r1.cmd_raises("ip link add RED type vrf table 10")
     r1.cmd_raises("ip link set RED up")
-    for vni in (100, 200, 300):
+    for vni in (100, 300):
         add_vni(r1, vni, "RED")
+    add_segment_bridge(r1, 200, LO["r1"], "RED")
+    for vni in (100, 200, 300):
         add_vni(r2, vni)
     r1.cmd_raises("ip link set r1-eth1 master br100")
     r1.cmd_raises("bridge fdb add %s dev r1-eth1 master static" % SILENT_MAC)
@@ -165,7 +167,7 @@ def tgen(request):
     r1.cmd_raises("ip link add hostbond1 type bond mode active-backup")
     r1.cmd_raises("ip link set r1-eth2 down")
     r1.cmd_raises("ip link set r1-eth2 master hostbond1")
-    r1.cmd_raises("ip link set hostbond1 master br200")
+    r1.cmd_raises("ip link set hostbond1 master vb200")
     r1.cmd_raises("ip link set hostbond1 up")
     r1.cmd_raises("ip link set r1-eth2 up")
     r1.load_frr_config(

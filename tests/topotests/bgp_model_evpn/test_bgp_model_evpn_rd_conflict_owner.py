@@ -16,9 +16,9 @@ router-id:index of an automatic RD, and bgpd keeps the two apart at
 runtime. r1 has the tenant RED with:
 
 - bd100 (VNI 100, br100, automatic RD 10.0.0.1:100), the holder: the
-  silent hosts behind it are static entries of br100 (MAC/IP routes),
-  its RT-3, and hostbond1 in br100 is an Ethernet segment (an
-  EAD per EVI route for VNI 100),
+  silent hosts behind it are static entries of vb100, the bridge under
+  br100 (MAC/IP routes), its RT-3, and hostbond1 in vb100 is an Ethernet
+  segment (an EAD per EVI route for VNI 100),
 - bd200 (VNI 200, br200, the configured RD 10.0.0.1:100): in RD conflict
   with bd100. Its RT-3 has the same key as bd100's (the same originator
   address),
@@ -40,6 +40,7 @@ import sys
 
 import pytest
 from lib import topotest
+from lib.evpn_segment import add_segment_bridge
 from lib.mgmt_edit import edits_ok
 from lib.topogen import Topogen
 
@@ -59,7 +60,7 @@ HOLDER_RD = "10.0.0.1:100"
 ESI = "03:44:38:39:ff:ff:01:00:00:01"
 EAD_EVI_TAG = "[1]:[0]:"
 EAD_ES_TAG = "[1]:[4294967295]:"
-# hosts behind bd100 that never send: static entries in r1's br100
+# hosts behind bd100 that never send: static entries in r1's vb100
 HOST_MACS = [
     "00:00:5e:00:53:51",
     "00:00:5e:00:53:52",
@@ -128,10 +129,10 @@ def add_vni(router, vni, vrf=None):
 
 
 def add_silent_host(router, index):
-    "The static entry of HOST_MACS[index] on a dummy device of its own in br100."
+    "The static entry of HOST_MACS[index] on a dummy device of its own in vb100."
     name = "host%d" % index
     router.cmd_raises("ip link add %s type dummy" % name)
-    router.cmd_raises("ip link set %s master br100" % name)
+    router.cmd_raises("ip link set %s master vb100" % name)
     router.cmd_raises("ip link set %s up" % name)
     router.cmd_raises(
         "bridge fdb add %s dev %s master static" % (HOST_MACS[index], name)
@@ -158,12 +159,13 @@ def tgen(request):
     r1 = tgen.gears["r1"]
     r1.cmd_raises("ip link add RED type vrf table 10")
     r1.cmd_raises("ip link set RED up")
-    for vni in (100, 200, 300):
+    add_segment_bridge(r1, 100, LO["r1"], "RED")
+    for vni in (200, 300):
         add_vni(r1, vni, "RED")
     r1.cmd_raises("ip link add hostbond1 type bond mode active-backup")
     r1.cmd_raises("ip link set r1-eth1 down")
     r1.cmd_raises("ip link set r1-eth1 master hostbond1")
-    r1.cmd_raises("ip link set hostbond1 master br100")
+    r1.cmd_raises("ip link set hostbond1 master vb100")
     r1.cmd_raises("ip link set hostbond1 up")
     r1.cmd_raises("ip link set r1-eth1 up")
     r1.load_frr_config(
