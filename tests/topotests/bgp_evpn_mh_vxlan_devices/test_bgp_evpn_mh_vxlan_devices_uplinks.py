@@ -470,12 +470,13 @@ def test_beside_the_hold_of_the_segment(leaf):
 
 def _peer_drop_kept_out(node):
     """The place of what drops leaf1's frames at the port is somebody else's: the
-    kernel refuses zebra's filter there."""
+    kernel refuses zebra's filter there. zebra sees its own go and may be back at the
+    place first: then it is taken from it again."""
     at = "dev %s egress chain 17 pref 20" % ES_IF
     lines = "filter del %s\\nfilter add %s protocol ip flower action continue\\n"
     node.cmd_raises(
         "for i in 1 2 3 4 5; do printf '%s' | tc -force -batch - ; tc filter show"
-        " dev %s egress | grep -q 'pref 20 flower' && exit 0; done; exit 1"
+        " dev %s egress | grep -q 'protocol ip pref 20 flower' && exit 0; done; exit 1"
         % (lines % (at, at), ES_IF)
     )
     return lambda: node.cmd_raises("tc filter del %s" % at)

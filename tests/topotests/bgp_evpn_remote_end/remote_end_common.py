@@ -265,7 +265,7 @@ def start(mod):
         os.path.join(CWD, "hr/frr.conf"), extra_daemons=[("bgpd", "--model")]
     )
     tgen.start_router()
-    tgen.gears["hr"].cmd_raises("ip route replace default via 10.10.200.1")
+    topotest.add_kernel_route(tgen.gears["hr"], "default via 10.10.200.1")
     yield tgen
     tgen.stop_topology()
 

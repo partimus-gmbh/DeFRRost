@@ -169,16 +169,11 @@ def setup_module(mod):
         )
         _leaf(tgen.gears[leaf])
     tgen.start_router()
-    # once zebra has set the addresses
     for name in ROUTERS:
         for other in set(ROUTERS) - {name}:
-            route = "ip route replace %s/32 via %s src %s"
-            _expect(
-                lambda: tgen.gears[name].net.cmd_status(
-                    route % (VTEP[other], LINK[other], VTEP[name]), warn=False
-                )[0],
-                0,
-                "the route of %s to %s" % (name, other),
+            topotest.add_kernel_route(
+                tgen.gears[name],
+                "%s/32 via %s src %s" % (VTEP[other], LINK[other], VTEP[name]),
             )
 
 

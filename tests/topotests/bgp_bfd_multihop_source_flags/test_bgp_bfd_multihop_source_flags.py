@@ -52,8 +52,8 @@ def setup_module(mod):
 
     for rname, router in tgen.routers().items():
         other = PEER[rname]
-        router.cmd_raises(
-            "ip route add {}/32 via 10.0.12.{}".format(ADDR[other], other[1])
+        topotest.add_kernel_route(
+            router, "{}/32 via 10.0.12.{}".format(ADDR[other], other[1])
         )
 
 

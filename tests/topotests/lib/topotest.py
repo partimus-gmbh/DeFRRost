@@ -726,6 +726,26 @@ def expect_within(func, what, limit, desc=None, wait=0.5):
     return result
 
 
+def add_kernel_route(gear, route, limit=30):
+    """
+    Add `route` to the kernel of `gear`, "10.0.0.0/8 via 10.1.1.2" as "ip route"
+    takes it, for IPv6 too, as soon as the kernel takes it.
+
+    A gateway or a source address in it can lean on an address that FRR sets.
+    start_router() does not wait for these, and the kernel refuses the route
+    until they are there.
+    """
+    family = "-6" if ":" in route else "-4"
+
+    def refused():
+        status, out, err = gear.net.cmd_status(
+            "ip %s route replace %s" % (family, route), warn=False
+        )
+        return "refused: %s" % (out + err).strip() if status else None
+
+    expect_within(refused, None, limit, "%s: the route %s" % (gear.name, route))
+
+
 def router_json_cmp_retry(router, cmd, data, exact=False, retry_timeout=10.0):
     """
     Runs `cmd` that returns JSON data (normally the command ends with 'json')

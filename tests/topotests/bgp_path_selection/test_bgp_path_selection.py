@@ -73,8 +73,8 @@ def setup_module(mod):
 
     tgen.start_router()
 
-    tgen.gears["r1"].cmd("ip route add 192.0.2.2 via 192.168.1.2 metric 20")
-    tgen.gears["r1"].cmd("ip route add 192.0.2.3 via 192.168.2.2 metric 20")
+    for route in ("192.0.2.2 via 192.168.1.2", "192.0.2.3 via 192.168.2.2"):
+        topotest.add_kernel_route(tgen.gears["r1"], route + " metric 20")
 
 
 def teardown_module(mod):

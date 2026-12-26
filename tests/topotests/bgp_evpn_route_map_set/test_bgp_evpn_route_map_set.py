@@ -109,10 +109,10 @@ ip link add vxlan{vni} up master br{vni} type vxlan id {vni} dstport 4789 local 
     # 10.20.0.0/24. Make them resolvable on r2, so the routes stay valid.
     # Added after start_router(), which flushes the link addresses and with
     # them any route via r2-eth0.
-    tgen.net["r2"].cmd_raises("ip route add 10.20.0.0/24 via 10.0.0.2")
+    topotest.add_kernel_route(tgen.gears["r2"], "10.20.0.0/24 via 10.0.0.2")
     # r1's VTEP address is on its link to r2: without a route to it r3 has r1's
     # routes and takes none for valid.
-    tgen.net["r3"].cmd_raises("ip route add 10.0.0.2/32 via 10.0.0.4")
+    topotest.add_kernel_route(tgen.gears["r3"], "10.0.0.2/32 via 10.0.0.4")
 
 
 def teardown_module(mod):
