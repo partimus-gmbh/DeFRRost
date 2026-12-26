@@ -24,6 +24,9 @@ red's prefixes and the MAC/IP route of the SVI's own address.
 - A new MAC of the SVI comes to the peer in every route of the tenant.
 - A route with a MAC of this node is not imported, as long as a device of
   this node has it, and only as long.
+- A router MAC can be written on each VXLAN endpoint. Then it stands beside the
+  address of that endpoint in every route, and in no other.
+- A written router MAC is this node's own while a route can have it.
 """
 
 import contextlib
@@ -39,7 +42,11 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.common_config import required_linux_kernel_version
+from lib.common_config import (
+    kill_router_daemons,
+    required_linux_kernel_version,
+    start_router_daemons,
+)
 from lib.mgmt_edit import config_loads_ok, edits_ok
 from lib.topogen import Topogen, get_topogen
 
@@ -65,6 +72,14 @@ PRIMARY_IP = (
     "/frr-vrf:vrf[name='red']/frr-services:l3vpn/domain[name='dc']"
     "/evpn/advertise-primary-ip"
 )
+
+SERVICES = "/frr-services:services"
+ENDPOINT = SERVICES + "/domain[name='dc']/transport/vxlan/endpoint[name='%s']"
+# where red and bd100 name their endpoint
+USERS = {
+    "red": "/frr-vrf:vrf[name='red']/frr-services:l3vpn/domain[name='dc']",
+    "bd100": SERVICES + "/vpls[name='bd100']/domain[name='dc']",
+}
 
 # the routed packets pe2 sends, by outer destination
 COUNTERS = """
@@ -416,6 +431,138 @@ def test_new_mac_of_the_svi():
         _expect_unique("the old MAC again")
 
 
+def _endpoint_edits(endpoints, users):
+    """The edits that write endpoints, a name to its address and router MAC, and
+    let users name one"""
+    entries = [
+        {"name": name, "source-address": address, "router-mac": mac}
+        for name, (address, mac) in endpoints.items()
+    ]
+    domain = {"name": "dc", "transport": {"vxlan": {"endpoint": entries}}}
+    edits = []
+    if entries:
+        data = {"frr-services:services": {"domain": [domain]}}
+        edits.append(("merge", SERVICES, data))
+    for user, name in users.items():
+        data = {"frr-services:domain": [{"name": "dc", "endpoint": name}]}
+        edits.append(("merge", USERS[user], data))
+    return edits
+
+
+@contextlib.contextmanager
+def _endpoints(pe, endpoints, users):
+    "pe has the endpoints inside, and none afterwards"
+    _expect_unique("without endpoints")
+    try:
+        edits_ok(pe, _endpoint_edits(endpoints, users))
+        yield
+    finally:
+        edits_ok(
+            pe,
+            [("remove", path + "/endpoint", None) for path in USERS.values()]
+            + [("remove", ENDPOINT % name, None) for name in endpoints],
+        )
+        _expect_unique("without endpoints again")
+
+
+@contextlib.contextmanager
+def _two_endpoints():
+    """pe1 has an endpoint with a router MAC for red, that of its SVI, and one for
+    bd100, that of a macvlan on the SVI. The primary pair is not advertised"""
+    pe1 = _gears()[0]
+    pe1.cmd_raises("ip link add link br500 name vrr500 type macvlan mode private")
+    pe1.cmd_raises("ip link set vrr500 address %s addrgenmode none" % ANYCAST_RMAC)
+    pe1.cmd_raises("ip link set vrr500 master red up")
+    endpoints = {"red": (TENANT, RMAC["pe1"]), "bd": (BRIDGE, ANYCAST_RMAC)}
+    disable = {"frr-services:advertise-primary-ip": {"advertise": "disable"}}
+    try:
+        edits_ok(pe1, [("replace", PRIMARY_IP, disable)])
+        edits_ok(pe1, _endpoint_edits(endpoints, {"red": "red", "bd100": "bd"}))
+        yield pe1
+    finally:
+        pe1.cmd_raises("ip link del vrr500")
+        edits_ok(
+            pe1,
+            [("remove", path + "/endpoint", None) for path in USERS.values()]
+            + [("remove", ENDPOINT % name, None) for name in endpoints]
+            + [("remove", PRIMARY_IP, None)],
+        )
+        _expect_unique("without endpoints again")
+
+
+BY_ENDPOINT = {name: (TENANT, RMAC["pe1"]) for name in ("network", "subnet")}
+BY_ENDPOINT.update({name: (BRIDGE, ANYCAST_RMAC) for name in ("svi", "host")})
+
+
+def test_endpoints_with_a_router_mac_each():
+    """Each route has the MAC that is written beside its address, and the peer
+    keeps the two paths apart, whichever of them is lost"""
+    pe2 = _gears()[1]
+    with _two_endpoints() as pe1:
+        _announces("two endpoints", **BY_ENDPOINT)
+        _expect(functools.partial(_vteps, pe2, RMAC["pe1"]), [TENANT], "red's MAC")
+        _expect(functools.partial(_vteps, pe2, ANYCAST_RMAC), [BRIDGE], "bd100's MAC")
+        _expect(functools.partial(_reached, pe2), (True, True), "two endpoints")
+        assert _outer(pe2, NETWORK["pe1"]) == {TENANT: 5}
+        assert _outer(pe2, HOST) == {BRIDGE: 5}
+        with _address_lost(pe1, TENANT):
+            assert _reached(pe2) == (False, True)
+        with _address_lost(pe1, BRIDGE):
+            assert _reached(pe2) == (True, False)
+
+
+def test_router_mac_of_one_endpoint_is_edited():
+    """The routes with its address have the new one, the others stay. With auto
+    they have what red's devices say"""
+    with _two_endpoints() as pe1:
+        _announces("two endpoints", **BY_ENDPOINT)
+        for mac, shown in ((WRITTEN_RMAC, WRITTEN_RMAC), ("auto", ANYCAST_RMAC)):
+            edits_ok(pe1, _endpoint_edits({"bd": (BRIDGE, mac)}, {}))
+            pair = (BRIDGE, shown)
+            _announces("bd100's: " + mac, **dict(BY_ENDPOINT, svi=pair, host=pair))
+        edits_ok(pe1, _endpoint_edits({"red": (TENANT, WRITTEN_RMAC)}, {}))
+        pair = (TENANT, WRITTEN_RMAC)
+        red = {"network": pair, "subnet": pair}
+        want = dict(BY_ENDPOINT, **red)
+        _announces("red's: " + WRITTEN_RMAC, **want)
+
+
+@pytest.mark.parametrize("daemon", ["zebra", "bgpd"])
+def test_router_macs_after_a_restart(daemon):
+    "The routes are the same behind it"
+    tgen = get_topogen()
+    with _two_endpoints():
+        _announces("two endpoints", **BY_ENDPOINT)
+        kill_router_daemons(tgen, "pe1", [daemon], save_config=False)
+        start_router_daemons(tgen, "pe1", [daemon])
+        _announces("after the restart of " + daemon, **BY_ENDPOINT)
+
+
+def test_primary_pair_beside_an_endpoint():
+    """The primary pair stands beside its own address. Where that is the endpoint's,
+    the endpoint's MAC does"""
+    pe1 = _gears()[0]
+    host = (BRIDGE, WRITTEN_RMAC)
+    endpoints = {"red": (TENANT, NEW_RMAC), "bd": (BRIDGE, WRITTEN_RMAC)}
+    with _anycast():
+        edits = _endpoint_edits(endpoints, {"red": "red", "bd100": "bd"})
+        try:
+            edits_ok(pe1, edits)
+            pair = (ROUTER_ID, RMAC["pe1"])
+            _announces("its own", network=pair, subnet=pair, svi=pair, host=host)
+            data = {"frr-services:advertise-primary-ip": {"address": TENANT}}
+            edits_ok(pe1, [("replace", PRIMARY_IP, data)])
+            pair = (TENANT, NEW_RMAC)
+            _announces("red's address", network=pair, subnet=pair, svi=pair, host=host)
+        finally:
+            edits_ok(
+                pe1,
+                [("remove", path + "/endpoint", None) for path in USERS.values()]
+                + [("remove", ENDPOINT % name, None) for name in endpoints]
+                + [("remove", PRIMARY_IP, None)],
+            )
+
+
 @contextlib.contextmanager
 def _own_mac(vrf=None, state="up"):
     "A device of pe2 has pe1's router MAC: nothing of pe1 is in pe2's red"
@@ -474,8 +621,8 @@ def test_device_is_renamed_and_deleted():
 
 
 def test_written_primary_mac_is_no_mac_of_this_node():
-    """pe2 has pe1's router MAC written as its own primary one, on no device:
-    pe1's routes stay in pe2's red"""
+    """pe2 has pe1's router MAC written as its own primary one, on no device, and
+    none of its routes has the pair: pe1's routes stay in pe2's red"""
     pe2 = _gears()[1]
     _expect_unique("before the edit")
     leaves = {"address": "10.0.0.2", "mac": RMAC["pe1"]}
@@ -488,6 +635,47 @@ def test_written_primary_mac_is_no_mac_of_this_node():
         assert _imported(pe2) == IMPORTED
         assert _reached(pe2) == (True, True)
     finally:
+        edits_ok(pe2, [("remove", PRIMARY_IP, None)])
+    _expect_unique("after the edit")
+
+
+@pytest.mark.parametrize("user", ["red", "bd100"])
+def test_written_router_mac_of_this_node(user):
+    """pe2 has pe1's router MAC written on an endpoint: pe1's routes stay out of
+    red exactly while an instance of pe2 uses that endpoint with that MAC"""
+    pe2 = _gears()[1]
+    imported = functools.partial(_imported, pe2)
+    own = {"own": ("10.0.0.2", RMAC["pe1"])}
+    with _endpoints(pe2, own, {}):
+        # what bgpd is told behind this edit comes behind what it is told of it
+        edits_ok(pe2, _endpoint_edits({}, {user: "own"}))
+        _expect(imported, ([], []), "the endpoint is used")
+        edits_ok(pe2, _endpoint_edits({"own": ("10.0.0.2", OTHER_MAC)}, {}))
+        _expect(imported, IMPORTED, "another MAC")
+        edits_ok(pe2, _endpoint_edits(own, {}))
+        _expect(imported, ([], []), "the MAC again")
+        edits_ok(pe2, [("remove", USERS[user] + "/endpoint", None)])
+        _expect(imported, IMPORTED, "nobody uses the endpoint")
+
+
+def test_primary_mac_that_routes_have():
+    """pe2 has pe1's router MAC written as its own primary one, and a macvlan on
+    red's SVI, so that its routes have the pair"""
+    pe2 = _gears()[1]
+    imported = functools.partial(_imported, pe2)
+    leaves = {"address": "10.0.0.2", "mac": RMAC["pe1"]}
+    data = {"frr-services:advertise-primary-ip": leaves}
+    _expect_unique("before the edit")
+    pe2.cmd_raises("ip link add link br500 name vrr500 type macvlan mode private")
+    pe2.cmd_raises("ip link set vrr500 address %s addrgenmode none" % ANYCAST_RMAC)
+    pe2.cmd_raises("ip link set vrr500 master red up")
+    try:
+        edits_ok(pe2, [("replace", PRIMARY_IP, data)])
+        _expect(imported, ([], []), "pe2's routes have the MAC")
+        pe2.cmd_raises("ip link del vrr500")
+        _expect(imported, IMPORTED, "no route has the primary pair")
+    finally:
+        pe2.run("ip link del vrr500")
         edits_ok(pe2, [("remove", PRIMARY_IP, None)])
     _expect_unique("after the edit")
 
