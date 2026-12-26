@@ -343,7 +343,11 @@ extern enum zclient_send_status evpn_zebra_uninstall(struct bgp *bgp, struct evp
 extern void bgp_zebra_evpn_pop_items_from_announce_fifo(struct evpn_bd *vpn);
 extern void bgp_evpn_fill_rmac_nh_to_attr(struct bgp *bgp_vrf, struct attr *attr,
 					  struct prefix_evpn *evp, struct ipaddr *vtep_ip);
-/* The router MAC beside the address that nodes can share, zero without a published L3VNI */
+/*
+ * The router MAC beside the address of the tenant's endpoint, which nodes can share: zero
+ * without a published L3VNI. The routes of a bridge domain can have another one, by its own
+ * endpoint.
+ */
 extern struct ethaddr bgp_evpn_vrf_rmac(const struct bgp *bgp_vrf);
 extern bool bgp_evpn_derive_pip(struct bgp *bgp_vrf);
 /*

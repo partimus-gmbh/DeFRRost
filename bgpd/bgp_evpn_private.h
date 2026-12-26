@@ -159,6 +159,8 @@ struct evpn_bd {
 
 	/* Route type 3 field */
 	struct ipaddr originator_ip;
+	/* the router MAC written on the endpoint of that address, as zebra said it, zero: none */
+	struct ethaddr router_mac;
 
 	/* PIM-SM MDT group for BUM flooding */
 	struct in_addr mcast_grp;
@@ -617,14 +619,6 @@ static inline bool evpn_bd_macip_carries_l3vni(struct evpn_bd *vpn)
 {
 	return evpn_bd_get_l3vni(vpn) &&
 	       !CHECK_FLAG(vpn->bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY);
-}
-
-static inline void evpn_bd_get_rmac(struct evpn_bd *vpn, struct ethaddr *rmac)
-{
-	memset(rmac, 0, sizeof(struct ethaddr));
-	if (!vpn->bgp_vrf)
-		return;
-	*rmac = bgp_evpn_vrf_rmac(vpn->bgp_vrf);
 }
 
 static inline struct bgp_evpn_effective_fq_rt_slu_head *
