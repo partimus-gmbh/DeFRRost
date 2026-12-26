@@ -19,6 +19,12 @@ extern "C" {
 /* The place of now, whatever the instance has, with the interfaces that are there */
 extern struct zevpn_stand zevpn_stand_now(const struct zevpn_binding *binding,
 					  struct zevpn_devices *devs);
+/*
+ * The word of an L2 VNI by the facts of now, for one that has no instance: true as it is
+ * if zevpn_word_has_instance() says no. Else the instance's look knows it, not this.
+ */
+extern enum zevpn_word zevpn_l2_word_now(vni_t vni);
+
 /* The VLAN that the instance claims now, or the bridge without filtering, NULL: none */
 extern struct zevpn_vlan *zevpn_claim_now(const struct zevpn_binding *binding);
 

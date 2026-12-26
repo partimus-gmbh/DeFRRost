@@ -57,6 +57,7 @@ CASES = [
     "place: the source that bgpd may be told with an endpoint",
     "place: the router MAC of an endpoint goes with its address",
     "place: every pair of MAC-VLANs",
+    "absent: every word of the facts, before the start and before the first read",
     "words: each has a name of its own, up has none",
     "the word for an SVI: routed only up and in the VRF of its tenant",
     "told: the same content again is told on request alone",

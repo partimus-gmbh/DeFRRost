@@ -55,6 +55,7 @@ CASES = [
     "L2: another incarnation, selection or device alone is another instance",
     "L2: flooding or the subnets alone change no instance",
     "L2: of two entries with one VNI the first by its key has it, an L3 entry none",
+    "L2: an instance starts exactly for a word that an instance has",
     "message: a name is of the entry that has all its parts, and of no other",
 ]
 

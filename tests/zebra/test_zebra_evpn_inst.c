@@ -25,6 +25,7 @@
 
 #include "zebra/zebra_bd_tenant.h"
 #include "zebra/zebra_evpn_inst.h"
+#include "zebra/zebra_evpn_place.h"
 
 static int failed;
 
@@ -2302,6 +2303,48 @@ static void l2_shared_vni(void)
 	check("L2: of two entries with one VNI the first by its key has it, an L3 entry none", ok);
 }
 
+/*
+ * The plan of a declared VNI makes an instance exactly if the word by the same facts
+ * is one that an instance has: each selection, the transport on and off, no device,
+ * one and several, and what else can be with the one.
+ */
+static void l2_word_of_plan(void)
+{
+	static const int carried[] = { BY_NONE, BY_DEVICE_1, BY_SEVERAL };
+	const struct zevpn_inst_entry entry =
+		entry_of((struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "bd1" }, V1, "", "", 1);
+	const struct l2_call call = { .run = ZEVPN_L2_RUN_ALL };
+	unsigned int starts = 0;
+	bool ok = true;
+
+	for (unsigned int bits = 0; bits < 3 * 128; bits++) {
+		const int by = carried[bits / 128];
+		const struct zevpn_place_facts facts = {
+			.kind = ZEVPN_INST_L2,
+			.evpn = bits & 1,
+			.transport = bits & 2,
+			.carriers = by == BY_NONE      ? 0
+				    : by == BY_SEVERAL ? 2
+						       : 1,
+			.vxlan = { .id = { 10, 1 },
+				   .up = bits & 4,
+				   .link_other_ns = bits & 8,
+				   .vlan = bits & 16 ? 99 : 0 },
+			.endpoint = { .source.ipa_type = bits & 32 ? IPADDR_V4 : IPADDR_NONE },
+			.bridge = { .id = { .ifindex = bits & 64 ? 20 : 0 }, .filters = true },
+		};
+		const struct l2_world w = { .carried = { by }, .transport = facts.transport };
+		const struct l2_state z = { .held = facts.evpn, .number = facts.evpn ? 7 : 0 };
+		const bool due = zevpn_word_has_instance(zevpn_place_decide(&facts).word);
+		struct zevpn_l2_plan plan;
+
+		l2_plan(&z, &w, &entry, 1, call, &plan);
+		ok = l2_plan_is(&plan, 0, due) && ok;
+		starts += due;
+	}
+	check("L2: an instance starts exactly for a word that an instance has", ok && starts == 32);
+}
+
 /* The parts of an instance's name, one bit each: every pair of an entry and a name of a message */
 static void msg_entry_cases(void)
 {
@@ -2371,6 +2414,7 @@ int main(int argc, char **argv)
 	l2_one_value();
 	l2_settings();
 	l2_shared_vni();
+	l2_word_of_plan();
 	msg_entry_cases();
 
 	printf("end.\n");
