@@ -1324,12 +1324,36 @@ static void rd_cases(void)
 		{ "2:4200000000:100", { 0, 2, 0xfa, 0x56, 0xea, 0, 0, 100 } },
 		/* an AS of two bytes in a field of four */
 		{ "2:100:5", { 0, 2, 0, 0, 0, 100, 0, 5 } },
+		/* the largest number of each type */
+		{ "65535:4294967295", { 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } },
+		{ "255.255.255.255:65535", { 0, 1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } },
+		{ "4294967295:65535", { 0, 2, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } },
+		{ "65535.65535:65535", { 0, 2, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } },
 	};
 	static const char *const refused[] = { "0:4200000000:1", "0:192.0.2.1:1", "1:65001:1",
 					       "3:65001:1",	 "0:65001:",	  "65001",
 					       "0:65001:1x" };
+	/* a type that is no number, and other text around the parts */
+	static const char *const no_text[] = { "junk:65000:50", ":65000:50",   "0x:65000:50",
+					       "00:65000:50",	"-0:65000:50", "0:65000:50:1",
+					       "junk:50",	":50",	       "65000:-1",
+					       "65000: 1",	"65000x:1" };
+	static const struct {
+		const char *what;
+		const char *text[4];
+	} too_large[] = {
+		{ "type 0",
+		  { "65000:4294967296", "0:65000:4294967296", "0:65536:1",
+		    "65000:18446744073709551617" } },
+		{ "type 1",
+		  { "192.0.2.1:65536", "1:192.0.2.1:65536", "192.0.2.256:1", "192.0.2:1" } },
+		{ "type 2",
+		  { "65536:65536", "2:65000:65536", "2:4294967296:1", "1.10:4294967295" } },
+	};
+	const struct routemap_clause *row = routemap_clause_by_value("frr-bgp-route-map:evpn-rd");
+	char errmsg[BUFSIZ], what[128];
 	struct prefix_rd rd;
-	unsigned int i;
+	unsigned int i, j;
 	bool ok = true;
 
 	for (i = 0; i < array_size(rds); i++) {
@@ -1348,6 +1372,38 @@ static void rd_cases(void)
 			ok = false;
 		}
 	check("bgpd: a route distinguisher that does not fit its type is refused", ok);
+	ok = true;
+	for (i = 0; i < array_size(no_text); i++)
+		if (str2prefix_rd(no_text[i], &rd)) {
+			printf("   %s is taken\n", no_text[i]);
+			ok = false;
+		}
+	check("bgpd: a text that is no route distinguisher is refused", ok);
+	for (i = 0; i < array_size(too_large); i++) {
+		ok = true;
+		for (j = 0; j < array_size(too_large[i].text); j++)
+			if (str2prefix_rd(too_large[i].text[j], &rd)) {
+				printf("   %s is taken\n", too_large[i].text[j]);
+				ok = false;
+			}
+		snprintfrr(what, sizeof(what),
+			   "bgpd: a route distinguisher of %s with a number out of its range is refused",
+			   too_large[i].what);
+		check(what, ok);
+	}
+
+	/* the type of the model takes both, bgpd has no eight bytes for them */
+	ok = validate_operand(row, "route-distinguisher", "1.10:65535", errmsg, sizeof(errmsg)) ==
+	     NB_OK;
+	for (i = 0; i < 2; i++)
+		if (validate_operand(row, "route-distinguisher",
+				     i ? "1.10:65536" : "6:00:11:22:33:44:55", errmsg,
+				     sizeof(errmsg)) == NB_OK ||
+		    !strstr(errmsg, "route distinguisher")) {
+			printf("   the commit says: %s\n", errmsg);
+			ok = false;
+		}
+	check("bgpd: a commit with a route distinguisher that bgpd cannot read is refused", ok);
 }
 
 /* match alias reads the aliases, not the communities that have none */

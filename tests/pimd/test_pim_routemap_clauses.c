@@ -34,11 +34,15 @@ static void check(const char *what, bool ok)
 #define GROUP	     "225.5.1.1"
 #define OTHER_SOURCE "2001:db8::"
 #define OTHER_GROUP  "e105:101::"
+#define ANY_SOURCE   "0.0.0.0"
+#define OWN(rule)    MULTICAST_IPV4_##rule
 #else
 #define SOURCE	     "2001:db8::"
 #define GROUP	     "ff05:101::"
 #define OTHER_SOURCE "32.1.13.184"
 #define OTHER_GROUP  "255.5.1.1"
+#define ANY_SOURCE   "::"
+#define OWN(rule)    MULTICAST_IPV6_##rule
 #endif
 
 static void host_list(const char *name, const char *address)
@@ -46,16 +50,21 @@ static void host_list(const char *name, const char *address)
 	family_prefix_list(strchr(address, ':') ? AFI_IP6 : AFI_IP, name, address);
 }
 
-static bool matches(const char *rule, const char *arg)
+static bool matches_source(const char *rule, const char *arg, const char *source)
 {
 	pim_sgaddr sg;
 	struct prefix_sg prefix_sg;
 	struct pim_rmap_info info = { .sg = &prefix_sg };
 	struct prefix prefix = { .family = PIM_AF };
 
-	assert(inet_pton(PIM_AF, SOURCE, &sg.src) == 1 && inet_pton(PIM_AF, GROUP, &sg.grp) == 1);
+	assert(inet_pton(PIM_AF, source, &sg.src) == 1 && inet_pton(PIM_AF, GROUP, &sg.grp) == 1);
 	pim_sg_to_prefix(&sg, &prefix_sg);
 	return clause_answer(rule, arg, &prefix, &info) == RMAP_MATCH;
+}
+
+static bool matches(const char *rule, const char *arg)
+{
+	return matches_source(rule, arg, SOURCE);
 }
 
 int main(int argc, char **argv)
@@ -106,6 +115,13 @@ int main(int argc, char **argv)
 	check("a clause of the daemon's family matches", own_ok);
 	check("a clause of the other family is false", other_ok);
 	check("a list without an entry matches nothing", empty_ok);
+
+	/* the manual: a (*,G) has the source 0.0.0.0, a map tells it from an (S,G) by that */
+	host_list("ANY", ANY_SOURCE);
+	check("the source of a (*,G) is the address zero",
+	      matches_source(OWN(SOURCE), ANY_SOURCE, ANY_SOURCE) &&
+		      matches_source(OWN(SOURCE_LIST), "ANY", ANY_SOURCE) &&
+		      !matches(OWN(SOURCE), ANY_SOURCE) && !matches(OWN(SOURCE_LIST), "ANY"));
 
 	pim_route_map_terminate();
 	prefix_list_reset();

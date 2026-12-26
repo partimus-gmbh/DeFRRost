@@ -487,6 +487,65 @@ static void mgmtd_filter_cases(void)
 #define RM_E(seq)	RM_AT("E", seq)
 
 /*
+ * What a commit says of count maps that each call the next one, the last
+ * one calls the map ends_at (NULL: none). The maps are made from the first
+ * one on, or from the last one on.
+ */
+static int validate_chain(unsigned int count, bool last_first, const char *ends_at, char *errmsg,
+			  size_t errmsg_len)
+{
+	char xpath[2 * 16][XPATH_MAXLEN], called[16][16];
+	struct tree_edit edits[2 * 16 + 1] = {}, *edit = edits;
+	unsigned int i, at;
+
+	assert(count <= array_size(called));
+	for (i = 0; i < count; i++) {
+		at = last_first ? count - 1 - i : i;
+		snprintfrr(xpath[2 * i], sizeof(xpath[0]), RM_AT("N%u", "10") "/action", at);
+		*edit++ = (struct tree_edit){ NB_OP_MODIFY, xpath[2 * i], "permit" };
+		snprintfrr(called[i], sizeof(called[0]), "N%u", at + 1);
+		if (at == count - 1 && !ends_at)
+			continue;
+		snprintfrr(xpath[2 * i + 1], sizeof(xpath[0]), RM_AT("N%u", "10") "/call", at);
+		*edit++ = (struct tree_edit){ NB_OP_MODIFY, xpath[2 * i + 1],
+					      at == count - 1 ? ends_at : called[i] };
+	}
+	return validate_edits(NULL, edits, errmsg, errmsg_len);
+}
+
+/* A chain of calls is as long as the engine follows it, a longer one lets no route through */
+static void mgmtd_chain_cases(void)
+{
+	char errmsg[BUFSIZ];
+	bool taken = true, refused = true, circle = true;
+	int last_first;
+
+	for (last_first = 0; last_first < 2; last_first++) {
+		if (validate_chain(RMAP_RECURSION_LIMIT + 1, last_first, NULL, errmsg,
+				   sizeof(errmsg)) != NB_OK)
+			taken = false;
+		if (validate_chain(RMAP_RECURSION_LIMIT + 1, last_first, "NOWHERE", errmsg,
+				   sizeof(errmsg)) != NB_OK)
+			taken = false;
+		if (validate_chain(RMAP_RECURSION_LIMIT + 2, last_first, NULL, errmsg,
+				   sizeof(errmsg)) == NB_OK ||
+		    !strstr(errmsg, "a chain of more than 10 calls"))
+			refused = false;
+		if (validate_chain(RMAP_RECURSION_LIMIT + 1, last_first, "N0", errmsg,
+				   sizeof(errmsg)) == NB_OK ||
+		    !strstr(errmsg, "circle"))
+			circle = false;
+		if (validate_chain(RMAP_RECURSION_LIMIT + 4, last_first, "N0", errmsg,
+				   sizeof(errmsg)) == NB_OK)
+			circle = false;
+	}
+	check("mgmtd: a chain of ten calls is taken, also where its last map calls one that is not there",
+	      taken);
+	check("mgmtd: a chain of eleven calls is refused", refused);
+	check("mgmtd: a circle of eleven maps and one of fourteen are refused", circle);
+}
+
+/*
  * The rules of a route-map entry that read other leaves of it, its map or
  * the maps it calls, which mgmtd holds without callbacks: a deny entry goes
  * on to no other entry, a map does not call itself, also not through other
@@ -1648,6 +1707,7 @@ int main(int argc, char **argv)
 							   NULL) == 0);
 		mgmtd_filter_cases();
 		mgmtd_entry_cases();
+		mgmtd_chain_cases();
 		mgmtd_label_field_cases();
 		replace_pair_case();
 		mgmtd_bgp_filter_cases();

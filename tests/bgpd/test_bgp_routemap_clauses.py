@@ -64,6 +64,11 @@ CASES = [
     "bgpd: match alias is false for the text of a community that has an alias",
     "bgpd: a route distinguisher with its type in front is read whole",
     "bgpd: a route distinguisher that does not fit its type is refused",
+    "bgpd: a text that is no route distinguisher is refused",
+    "bgpd: a route distinguisher of type 0 with a number out of its range is refused",
+    "bgpd: a route distinguisher of type 1 with a number out of its range is refused",
+    "bgpd: a route distinguisher of type 2 with a number out of its range is refused",
+    "bgpd: a commit with a route distinguisher that bgpd cannot read is refused",
 ]
 
 for case in CASES:
