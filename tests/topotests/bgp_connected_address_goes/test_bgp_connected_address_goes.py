@@ -101,9 +101,16 @@ def link_message(r1):
 
 
 def zebra_again(r1):
-    "A new zebra names bgpd what it has already."
+    """A new zebra names bgpd what it has already. An address that goes before that is
+    not known to it, and nobody takes it back from bgpd."""
+
+    def both_sessions():
+        clients = r1.vtysh_cmd("show zebra client json", isjson=True)
+        return len(clients.get("bgp", []))
+
     r1.killDaemons(["zebra"])
     r1.startDaemons(["zebra"])
+    topotest.expect_within(both_sessions, 2, 30, "bgpd is at the new zebra")
 
 
 def nothing(_):
