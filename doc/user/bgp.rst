@@ -536,7 +536,8 @@ bottom until one of the factors can be used.
    AIGP attribute, BGP uses AIGP tie-breaking. This means that the AIGP
    attribute is not evaluated during the best path selection process between
    two paths when one path does not have the AIGP attribute or AIGP is
-   disabled.
+   disabled. The IGP cost to the next hop is added to the value of the
+   attribute, also for a route imported from another VRF or from EVPN.
 
 5. **AS path length check**
 
@@ -559,7 +560,10 @@ bottom until one of the factors can be used.
 
 9. **IGP cost check**
 
-   Prefer the route with the lower IGP cost.
+   Prefer the route with the lower IGP cost to its next hop. An imported route
+   has the cost to the next hop it forwards to: the gateway IP of an EVPN IP
+   prefix route, or the SR policy of its color, else the next hop of the route
+   it is imported from. A VRF selects again when that cost changes.
 
 10. **Multi-path check**
 
