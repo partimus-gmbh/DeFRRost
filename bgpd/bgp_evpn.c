@@ -8902,7 +8902,6 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	struct evpn_bd *vpn;
 	struct prefix_evpn p;
 	struct bgp *bgp_evpn = bgp_get_evpn();
-	struct bgp *left = NULL;
 	bool moved;
 
 	/* Lookup VNI. If present and no change, exit. */
@@ -8925,15 +8924,14 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 		/* the SVI and its VRF change in one step: one look at the link follows */
 		moved = vpn->svi_ifindex != svi_ifindex || vpn->tenant_vrf_id != tenant_vrf_id;
 		if (moved) {
-			left = evpn_bd_gateway_vrf(vpn);
+			/* judged later: behind the relink the tenant that it leaves can be gone */
+			evpn_gw_tenant_changed(evpn_bd_gateway_vrf(vpn));
 			vpn->svi_ifindex = svi_ifindex;
 			vpn->tenant_vrf_id = tenant_vrf_id;
 		}
 		evpn_bd_relink_l3vni(vpn, NULL, moved);
-		if (moved) {
-			evpn_gw_tenant_changed(left);
+		if (moved)
 			evpn_gw_tenant_changed(evpn_bd_gateway_vrf(vpn));
-		}
 
 		/* If tunnel endpoint IP has changed, update (and delete prior
 		 * type-3 route, if needed.)
