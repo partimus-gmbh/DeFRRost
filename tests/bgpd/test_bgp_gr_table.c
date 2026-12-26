@@ -196,8 +196,8 @@ static void word_due_table(void)
 						(bits & (16 | 32)) != 32);
 		ok &= !bgp_gr_word_waits_for_install(&due);
 		due.hearer = BGP_GR_NEIGHBORS;
-		ok &= bgp_gr_word_due(&due) == (said && !(bits & 256));
-		ok &= bgp_gr_word_waits_for_install(&due) == (said && (bits & 256));
+		ok &= bgp_gr_word_due(&due) == (said && !(bits & (256 | 512)));
+		ok &= bgp_gr_word_waits_for_install(&due) == (said && (bits & (256 | 512)) == 256);
 	}
 	result("when a word is due", ok);
 }

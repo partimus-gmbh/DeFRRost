@@ -3486,6 +3486,16 @@ bool bgp_zebra_evpn_connected(void)
 	return bgp_zclient && bgp_zclient->sock >= 0;
 }
 
+uint64_t bgp_zebra_evpn_mark(void)
+{
+	return buffer_octets_in(bgp_zclient->wb);
+}
+
+bool bgp_zebra_evpn_mark_out(uint64_t mark)
+{
+	return !bgp_zebra_evpn_connected() || buffer_octets_out(bgp_zclient->wb) >= mark;
+}
+
 /*
  * It asks only for the connection: the instance that told zebra can be on its
  * way out, or gone. A new zebra was told nothing yet.

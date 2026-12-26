@@ -12,6 +12,7 @@ until its End-of-RIB. See election_lab.py for the topology.
 
 import os
 import sys
+import time
 
 import pytest
 from lib import evpn_wire as wire
@@ -41,6 +42,8 @@ REPLAY = (
 )
 # so much later than everything else
 LATE = 8
+# for the routes of the neighbors behind a restart, in s
+DEFER = 10
 END_OF_RIB = bytes((0, 25, wire.SAFI_EVPN))
 
 
@@ -76,6 +79,68 @@ def said(tgen, since):
                 key = (route["type"], route["esi"], route.get("etag"), str(route["rd"]))
                 out.append(key)
     return out
+
+
+def graceful(leaf, on):
+    if on:
+        restart = {"mode": "restarter", "preserve-forwarding-state": True}
+        restart["select-defer-time"] = DEFER
+        content = {"frr-bgp:bgp": {"all-instances": {"graceful-restart": restart}}}
+        edit_ok(leaf, "merge", "/frr-bgp:bgp", content)
+        return
+    for name in ("mode", "preserve-forwarding-state", "select-defer-time"):
+        edit_ok(leaf, "remove", "%s/graceful-restart/%s" % (INSTANCES, name))
+
+
+@pytest.mark.parametrize("stays", (True, None), ids=("stays", "unset"))
+def test_end_of_rib_and_a_replay_that_does_not_end(tgen, relay, stays):
+    """bgpd of leaf1 restarts gracefully, and zebra's replay is not over when the time
+    for the table is. Without non-revertive the End-of-RIB does not wait longer. With
+    it zebra can still have a role that another node would take over: the neighbors
+    keep the route from before until the replay is over."""
+    lab.start(tgen)
+    leaf, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
+    lab.edit_segment(
+        leaf, ONE, preference=300, **({"non-revertive": True} if stays else {})
+    )
+    graceful(leaf, True)
+
+    def ended():
+        "The peer says its own again until its side of the session is up too."
+        tgen.exabgp.end_of_rib()
+        return "end" in said(tgen, since)
+
+    try:
+        topotest.expect_within(lambda: lab.sessions(tgen), None, 60, "the sessions")
+        tgen.exabgp.end_of_rib()
+        since = tgen.exabgp.mark(LO["leaf1"])
+        kill_router_daemons(tgen, "leaf1", ["bgpd"], save_config=False)
+        relay.do("hold " + " ".join(map(str, zapi_commands(*REPLAY))))
+        try:
+            start_router_daemons(tgen, "leaf1", ["bgpd"])
+            topotest.expect_within(lambda: lab.sessions(tgen), None, 60, "the sessions")
+            up = time.monotonic()
+            if stays:
+                while time.monotonic() < up + 3 * DEFER:
+                    assert not ended(), "in front of the end of zebra's replay"
+                    topotest.sleep(1, "the End-of-RIB is held")
+                assert lab.has_es_route(leaf2, LO["leaf1"]), "the route from before"
+            else:
+                topotest.expect_within(ended, True, 2 * DEFER, "End-of-RIB", wait=0.5)
+            topotest.logger.info(
+                "%s: %.1f s behind the sessions", stays, time.monotonic() - up
+            )
+        finally:
+            relay.do("pass")
+        topotest.expect_within(ended, True, 30, "the End-of-RIB behind the replay")
+        if stays:
+            order = said(tgen, since)
+            ahead = order[: order.index("end")]
+            assert [key for key in ahead if key[:2] == (wire.ES, ONE.esi)], order
+    finally:
+        relay.do("pass")
+        graceful(leaf, False)
+        lab.start(tgen, limit=60)
 
 
 @pytest.mark.parametrize("late", (0, LATE), ids=("at_once", "late"))

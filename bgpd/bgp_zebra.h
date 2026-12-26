@@ -173,6 +173,9 @@ extern void bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
 					  const struct zapi_evpn_name *name, uint32_t id);
 /* bgpd has a connection to zebra */
 extern bool bgp_zebra_evpn_connected(void);
+/* A mark behind all that was sent on it, and whether that is in the socket or lost. */
+extern uint64_t bgp_zebra_evpn_mark(void);
+extern bool bgp_zebra_evpn_mark_out(uint64_t mark);
 /* All that zebra was told of the bridge domain name so far ends (ZEBRA_EVPN_REMOTE_END). */
 extern void bgp_zebra_evpn_remote_end(const struct zapi_evpn_name *name);
 extern int bgp_zebra_srv6_manager_get_locator_chunk(const char *name);

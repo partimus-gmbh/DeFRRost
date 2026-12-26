@@ -44,6 +44,14 @@ char *buffer_getstr(struct buffer *b);
 /* Returns 1 if there is no pending data in the buffer.  Otherwise returns 0. */
 int buffer_empty(struct buffer *b);
 
+/*
+ * The octets that were ever put into the buffer, and those that are not in it any more:
+ * written, or dropped by buffer_reset(). What was put in is out once the second number is
+ * the first one of that moment.
+ */
+extern uint64_t buffer_octets_in(const struct buffer *b);
+extern uint64_t buffer_octets_out(const struct buffer *b);
+
 typedef enum {
 	/* An I/O error occurred.  The buffer should be destroyed and the
 	   file descriptor should be closed. */

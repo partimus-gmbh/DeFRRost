@@ -852,6 +852,18 @@ static bool nothing_differs(void)
 	return SHOWN("mismatch", "") && SHOWN("originator_ip", US) && told(0, NULL, NULL);
 }
 
+/* Two nodes that differ in another bit each: the line has both, and a third is counted. */
+static bool each_bit_is_told(void)
+{
+	bool right;
+
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF, .pref = 7 }, 1, false);
+	node_says(OTHER, &(struct says){ .alg = 2, .caps = 0x0800, .pref = 9 }, 1, false);
+	right = told(2, ABOVE " says AC-DF", OTHER " says ");
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF | 0x0800, .pref = 7 }, 1, false);
+	return right && told(3, " says AC-DF", ", 1 more nodes differ");
+}
+
 static bool a_bit_differs(void)
 {
 	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF, .pref = 7 }, 1, false);
@@ -881,8 +893,7 @@ static bool do_not_preempt_differs(void)
 static bool an_unknown_bit_differs(void)
 {
 	node_says(ABOVE, &(struct says){ .alg = 2, .caps = 0x0101, .pref = 7 }, 1, false);
-	/* the line names the first and counts the rest */
-	return SHOWN("mismatch", "bit 7", "bit 15") && told(1, "bit 7", "1 more");
+	return SHOWN("mismatch", "bit 7", "bit 15") && told(1, "bit 7", "bit 15");
 }
 
 static bool the_algorithm_differs(void)
@@ -1854,6 +1865,134 @@ static bool old_route_stands_until_the_last_word(void)
 	       own_says(&says_least);
 }
 
+/* zebra has the words of before, and nothing but them holds the route. */
+static void named_beside_another(void)
+{
+	neighbor_told(true);
+	given("the setting", configured(STAYS(",\"preference\":300")));
+	above_in_charge();
+	named_with_old_words();
+}
+
+/* A word that could not be sent is not said, whatever else is over. */
+static bool old_route_stands_when_no_word_gets_out(void)
+{
+	bool right;
+
+	messages_left = 0;
+	named_beside_another();
+	right = own_says(NULL) && words_heard("") && bgp_evpn_df_route_held();
+	messages_left = -1;
+	bgp_evpn_df_ask();
+	settled();
+	return right && !bgp_evpn_df_route_held() && words_heard("100 not 6, 200 not 7") &&
+	       own_at_words == EVPN_DF_OWN_AWAY && own_says(&says_least);
+}
+
+/* The table is over in front of zebra's replay: another EVI with a word can still come. */
+static bool old_route_stands_until_zebra_named_all(void)
+{
+	bool right;
+
+	neighbor_told(true);
+	given("the setting", configured(STAYS(",\"preference\":300")));
+	above_in_charge();
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	told_zebra[0] = '\0';
+	base->evpn_info->zebra_sync_id = 9;
+	right = bgp_evpn_df_route_held();
+	zebra_names_segment(5, true);
+	settled();
+	right &= own_says(NULL) && bgp_evpn_df_route_held();
+	zebra_names_evi(0, 6, EVPN_DF_OLDER_HELD);
+	zebra_names_evi(1, 7, EVPN_DF_OLDER_HELD);
+	settled();
+	right &= words_heard("100 not 6, 200 not 7") && own_says(NULL);
+	bgp_evpn_zebra_replay_synced(base, 9);
+	settled();
+	return right && own_says(&says_least);
+}
+
+static void buffer_looked_at(void)
+{
+	/* longer than the pause between two looks */
+	usleep(20 * 1000);
+	/* one turn finds that the time is over, one looks, one has the pass it asks for */
+	for (int turn = 0; turn < 3; turn++)
+		settled();
+}
+
+/*
+ * A word that waits in front of the socket is not at zebra. What went into the buffer
+ * behind it does not count.
+ */
+static bool old_route_stands_while_a_word_is_buffered(void)
+{
+	bool right;
+
+	buffer_put(bgp_zclient->wb, "word", 4);
+	sent_as = ZCLIENT_SEND_BUFFERED;
+	named_beside_another();
+	sent_as = ZCLIENT_SEND_SUCCESS;
+	buffer_looked_at();
+	right = words_heard("100 not 6, 200 not 7") && own_says(NULL) && bgp_evpn_df_route_held();
+	buffer_reset(bgp_zclient->wb);
+	buffer_put(bgp_zclient->wb, "route", 5);
+	buffer_looked_at();
+	right &= own_says(&says_least) && !bgp_evpn_df_route_held();
+	buffer_reset(bgp_zclient->wb);
+	return right;
+}
+
+/* Alone at the segment: the held route takes nothing away, zebra hears the role anew. */
+static bool alone_it_forwards_while_the_route_is_held(void)
+{
+	bool right;
+
+	neighbor_told(true);
+	given("the setting", configured(STAYS(",\"preference\":300")));
+	buffer_put(bgp_zclient->wb, "word", 4);
+	sent_as = ZCLIENT_SEND_BUFFERED;
+	named_with_old_words();
+	sent_as = ZCLIENT_SEND_SUCCESS;
+	right = own_says(NULL) && words_heard("100 forwarder 6, 200 forwarder 7");
+	buffer_reset(bgp_zclient->wb);
+	buffer_looked_at();
+	return right && own_says(&says_least);
+}
+
+/* An EVI goes with the word that zebra had for it. */
+static bool old_route_stands_no_more_without_the_evi(void)
+{
+	struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+	struct evpn_bd *vpn = NULL;
+	bool right;
+
+	neighbor_told(true);
+	given("the setting", configured(STAYS(",\"preference\":300")));
+	above_in_charge();
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF | DP, .pref = 200 }, 1, false);
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	told_zebra[0] = '\0';
+	zebra_names_segment(5, true);
+	zebra_names_evi(0, 6, EVPN_DF_OLDER_HELD);
+	zebra_names_evi(1, 7, EVPN_DF_OLDER_HELD);
+	for (ALL_LIST_ELEMENTS_RO(bgp_evpn_es_find(&segment)->es_evi_list, node, es_evi))
+		if (es_evi->vpn->vni == vnis[1])
+			vpn = es_evi->vpn;
+	given("the bridge domain", !!vpn);
+	vpn->import.state = EVPN_IMPORT_WAITS;
+	settled();
+	right = own_says(NULL);
+	vpn->import.state = EVPN_IMPORT_DONE;
+	bgp_evpn_local_es_evi_del(base, &segment, vnis[1]);
+	settled();
+	return right && own_says(&says_least);
+}
+
 /* One that comes meanwhile gets the role at once. */
 static bool goes_on_until_one_comes(void)
 {
@@ -2259,6 +2398,7 @@ int main(int argc, char **argv)
 		{ "what keeps our route in", own_route_missing },
 		{ "nothing differs", nothing_differs },
 		{ "a bit differs", a_bit_differs },
+		{ "each bit is told", each_bit_is_told },
 		{ "a node without the setting to stay is told", do_not_preempt_differs },
 		{ "a bit without a name differs", an_unknown_bit_differs },
 		{ "the algorithm differs", the_algorithm_differs },
@@ -2312,6 +2452,16 @@ int main(int argc, char **argv)
 		  true },
 		{ "the old route stands until the last word", old_route_stands_until_the_last_word,
 		  true },
+		{ "the old route stands when no word gets out",
+		  old_route_stands_when_no_word_gets_out, true },
+		{ "the old route stands while a word is buffered",
+		  old_route_stands_while_a_word_is_buffered, true },
+		{ "alone it forwards while the route is held",
+		  alone_it_forwards_while_the_route_is_held, true },
+		{ "the old route stands until zebra named all",
+		  old_route_stands_until_zebra_named_all, true },
+		{ "the old route stands no more without the EVI",
+		  old_route_stands_no_more_without_the_evi, true },
 		{ "a commit moves the role back", moved_by_a_commit, true },
 		{ "a node waits no more without the setting", waits_no_more_without_it, true },
 		{ "without the setting a node is back at once", returns_by_default, true },

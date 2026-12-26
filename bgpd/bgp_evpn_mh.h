@@ -206,6 +206,11 @@ struct bgp_evpn_es {
 	 */
 	bool df_waits;
 	bool df_retry;
+	/*
+	 * a word that replaces one from before a restart waits in front of the socket to
+	 * zebra, up to this mark (bgp_zebra_evpn_mark()). 0: none does
+	 */
+	uint64_t df_buffered;
 	struct bgp_evpn_df_told df_told;
 	/* of zebra's last add (evpn_df_life()) */
 	uint64_t df_number;

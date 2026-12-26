@@ -1190,6 +1190,13 @@ tests_lib_test_evpn_df_own_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_evpn_df_own_SOURCES = tests/lib/test_evpn_df_own.c
 EXTRA_DIST += tests/lib/test_evpn_df_own.py
 
+check_PROGRAMS += tests/lib/test_evpn_df_restart
+tests_lib_test_evpn_df_restart_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_df_restart_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_evpn_df_restart_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_df_restart_SOURCES = tests/lib/test_evpn_df_restart.c
+EXTRA_DIST += tests/lib/test_evpn_df_restart.py
+
 
 check_PROGRAMS += tests/lib/test_evpn_df_word
 tests_lib_test_evpn_df_word_CFLAGS = $(TESTS_CFLAGS)
