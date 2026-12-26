@@ -3561,6 +3561,25 @@ Give the nodes of a segment the same route reflectors, or a session with each ot
 beside them. Two nodes that lose sight of each other while each still hears another
 neighbor both open.
 
+A VLAN is on no node for 3 seconds when its node goes, also when that is planned: by
+``admin-state disable``, a port that is shut or an FRR that is stopped. The node that
+takes over waits that long, since the other one can still be open. It is the same when the
+node with the better preference comes back. Only a change of the preference between two
+nodes that are both there takes some 10 milliseconds, and for that time the VLAN can be
+open on both. So for a maintenance:
+
+1. Give the other node the better ``preference``. Its VLANs move.
+2. Disable the segment on this node, or stop FRR.
+3. Bring the node back. It stands by, its preference is the worse one now.
+4. When ``show bgp l2vpn evpn es ESI`` on the other node has the configured preference of
+   this one, set the other node's preference back. The VLANs move back.
+
+With ``non-revertive`` on all nodes the same order holds. For some seconds the node that
+comes back says a preference of 0 there, so wait for its own in step 4. When the other
+node's preference is set back before this node is there, the VLANs stay on the other node
+until it goes, or until a commit changes the preference of one of them. Without
+``non-revertive`` they come back by themselves then, with the 3 seconds.
+
 **zebra sets the members of the bond of an all-active segment down for as long as this
 lasts.** The host then uses its links to the other nodes. If all nodes of the segment
 are built this way, the host has no link left. zebra logs a warning when it begins, with the
