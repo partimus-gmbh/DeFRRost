@@ -192,7 +192,7 @@ DECLARE_RBTREE_UNIQ(bgp_nexthop_cache, struct bgp_nexthop_cache, entry,
 struct tip_addr {
 	struct ipaddr addr;
 	int refcnt;
-	/* an EVPN route of a neighbor had it as next hop and was dropped (bgp_nexthop_self()) */
+	/* an EVPN route of a neighbor had it as next hop and was dropped (bgp_nexthop_is_own()) */
 	bool dropped;
 };
 
@@ -236,6 +236,8 @@ extern bool bgp_multiaccess_check_v4(struct in_addr nexthop, struct peer *peer);
 extern bool bgp_multiaccess_check_v6(struct in6_addr nexthop,
 				     struct peer *peer);
 extern int bgp_config_write_scan_time(struct vty *vty);
+extern bool bgp_nexthop_is_own(struct bgp *bgp, const struct prefix *address, bool dropped);
+extern bool bgp_nexthop_is_martian(struct bgp *bgp, const struct prefix *address, bool dropped);
 extern bool bgp_nexthop_self(struct bgp *bgp, afi_t afi, uint8_t type, uint8_t sub_type,
 			     struct attr *attr, struct bgp_dest *dest);
 extern bool bgp_hostroute_self(struct bgp *bgp, const struct prefix *p);

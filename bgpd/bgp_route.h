@@ -297,12 +297,6 @@ struct bgp_path_info_extra_vrfleak {
 	 */
 	struct peer *peer_orig;
 	/*
-	 * Nexthop in context of original bgp instance. Needed
-	 * for label resolution of core mpls routes exported to a vrf.
-	 * Set nexthop_orig.family to 0 if not valid.
-	 */
-	struct prefix nexthop_orig;
-	/*
 	 * A copy leaked between two instances of this router that forwards as
 	 * its EVPN source does (bgp_path_forwards_by_evpn()): set by the leak.
 	 */

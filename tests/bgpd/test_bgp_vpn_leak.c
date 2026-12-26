@@ -2620,7 +2620,6 @@ struct imp_copy {
 	uint8_t num_labels;
 	uint32_t flags;
 	const struct bgp *bgp_orig;
-	struct prefix nexthop_orig;
 	bool evpn_forwarding;
 	uint32_t srte_color;
 	const struct peer *peer_orig;
@@ -2747,7 +2746,6 @@ static void imp_take(struct imp_snapshot *snap)
 				c->flags = pi->flags & (BGP_PATH_VALID | BGP_PATH_ANNC_NH_SELF |
 							BGP_PATH_ACCEPT_OWN);
 				c->bgp_orig = pi->extra->vrfleak->bgp_orig;
-				prefix_copy(&c->nexthop_orig, &pi->extra->vrfleak->nexthop_orig);
 				c->evpn_forwarding = pi->extra->vrfleak->evpn_forwarding;
 				c->srte_color = pi->extra->srte_color;
 				c->peer_orig = pi->extra->vrfleak->peer_orig;
@@ -2783,8 +2781,6 @@ static const char *imp_differs(const struct imp_copy *a, const struct imp_copy *
 		return "valid, next hop self or accept-own";
 	if (a->bgp_orig != b->bgp_orig)
 		return "the source instance";
-	if (!prefix_same(&a->nexthop_orig, &b->nexthop_orig))
-		return "the next hop in the VPN";
 	if (a->evpn_forwarding != b->evpn_forwarding)
 		return "the forwarding";
 	if (a->srte_color != b->srte_color)

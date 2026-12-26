@@ -124,6 +124,18 @@ extern bool bgp_nht_peer_ask(struct peer *peer);
 extern const struct bgp_nexthop_cache *bgp_path_igp_entry(const struct bgp_path_info *path);
 extern uint32_t bgp_path_igp_metric(const struct bgp_path_info *path);
 
+/* Where the packets of a path go: read at its first source, stored at no copy */
+struct bgp_path_way {
+	enum bgp_path_hop kind;
+	/* of the next hop or the gateway, an IPv4 one never in its mapped form. AF_UNSPEC for a device. */
+	struct prefix address;
+	/* where the address is looked up */
+	struct bgp *instance;
+	/* of a link-local address, or the device itself. 0 for not known. */
+	ifindex_t link;
+};
+extern struct bgp_path_way bgp_path_way(const struct bgp_path_info *path);
+
 /* What a compare says of a path */
 struct bgp_path_nht_result {
 	/* false: next-hop tracking has no word on the path */

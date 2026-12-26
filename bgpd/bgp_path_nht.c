@@ -191,6 +191,23 @@ unsigned int bgp_path_answer(const struct bgp_path_answer_facts *facts)
 	return does;
 }
 
+enum bgp_path_hop bgp_path_hop(const struct bgp_path_hop_facts *facts)
+{
+	if (facts->gateway)
+		return BGP_PATH_HOP_GATEWAY;
+	if (!facts->leaked)
+		return BGP_PATH_HOP_OWN;
+	if (facts->no_next_hop || facts->accept_own ||
+	    (facts->local && facts->evpn && !facts->by_evpn))
+		return BGP_PATH_HOP_DEVICE;
+	return BGP_PATH_HOP_SOURCE;
+}
+
+bool bgp_path_entry_has_hop(enum bgp_path_entry_says says)
+{
+	return says == BGP_PATH_ENTRY_NEXT_HOP;
+}
+
 struct bgp_nht_need bgp_nht_need(const struct bgp_nht_need_facts *facts)
 {
 	struct bgp_nht_need need = {};

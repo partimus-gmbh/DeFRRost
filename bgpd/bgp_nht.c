@@ -1663,6 +1663,39 @@ static bool bgp_nht_srv6_sid_is_local(struct bgp *bgp, int afi, const struct in6
 	return false;
 }
 
+/*
+ * The next hop of attr, of the family afi, for a prefix of the address family
+ * family. An IPv4 address in its mapped form is given as IPv4. Of two IPv6
+ * addresses it is the one that packets go to.
+ */
+static void bgp_attr_next_hop(const struct attr *attr, afi_t afi, uint8_t family,
+			      struct prefix *hop)
+{
+	memset(hop, 0, sizeof(*hop));
+	if (afi == AFI_IP) {
+		hop->family = AF_INET;
+		hop->prefixlen = IPV4_MAX_BITLEN;
+		if (IS_MAPPED_IPV6(&attr->mp_nexthop_global))
+			ipv4_mapped_ipv6_to_ipv4(&attr->mp_nexthop_global, &hop->u.prefix4);
+		else
+			hop->u.prefix4 = family == AF_EVPN ? attr->mp_nexthop_global_in
+							   : attr->nexthop;
+		return;
+	}
+	hop->family = AF_INET6;
+	hop->prefixlen = IPV6_MAX_BITLEN;
+	hop->u.prefix6 = attr->mp_nexthop_global;
+	/*
+	 * ::(LL) and LL(LL) have the link-local address alone, and of GA(LL) a
+	 * route-map can choose the global one
+	 */
+	if (attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL &&
+	    (IN6_IS_ADDR_UNSPECIFIED(&attr->mp_nexthop_global) ||
+	     IN6_IS_ADDR_LINKLOCAL(&attr->mp_nexthop_global) ||
+	     !CHECK_FLAG(attr->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL)))
+		hop->u.prefix6 = attr->mp_nexthop_local;
+}
+
 static bool make_prefix(int afi, struct bgp_path_info *pi, struct prefix *p,
 			struct bgp *bgp_nexthop, struct bgp_path_info *source_pi)
 {
@@ -1673,7 +1706,6 @@ static bool make_prefix(int afi, struct bgp_path_info *pi, struct prefix *p,
 				    : 0;
 	struct bgp_dest *net = pi->net;
 	const struct prefix *p_orig = bgp_dest_get_prefix(net);
-	struct in_addr ipv4;
 	struct peer *peer;
 	struct attr *attr;
 
@@ -1697,19 +1729,8 @@ static bool make_prefix(int afi, struct bgp_path_info *pi, struct prefix *p,
 		if (is_bgp_static) {
 			p->u.prefix4 = p_orig->u.prefix4;
 			p->prefixlen = p_orig->prefixlen;
-		} else {
-			if (IS_MAPPED_IPV6(&attr->mp_nexthop_global)) {
-				ipv4_mapped_ipv6_to_ipv4(&attr->mp_nexthop_global, &ipv4);
-				p->u.prefix4 = ipv4;
-				p->prefixlen = IPV4_MAX_BITLEN;
-			} else {
-				if (p_orig->family == AF_EVPN)
-					p->u.prefix4 = attr->mp_nexthop_global_in;
-				else
-					p->u.prefix4 = attr->nexthop;
-				p->prefixlen = IPV4_MAX_BITLEN;
-			}
-		}
+		} else
+			bgp_attr_next_hop(attr, afi, p_orig->family, p);
 		break;
 	case AFI_IP6: {
 		struct bgp_attr_srv6_service *srv6_l2service =
@@ -1745,38 +1766,15 @@ static bool make_prefix(int afi, struct bgp_path_info *pi, struct prefix *p,
 			p->u.prefix6 = p_orig->u.prefix6;
 			p->prefixlen = p_orig->prefixlen;
 		} else if (attr) {
-			/* If we receive MP_REACH nexthop with ::(LL)
-			 * or LL(LL), use LL address as nexthop cache.
-			 */
-			if (attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL &&
-			    (IN6_IS_ADDR_UNSPECIFIED(&attr->mp_nexthop_global) ||
-			     IN6_IS_ADDR_LINKLOCAL(&attr->mp_nexthop_global)))
-				p->u.prefix6 = attr->mp_nexthop_local;
-			/* If we receive MR_REACH with (GA)::(LL)
-			 * then check for route-map to choose GA or LL
-			 */
-			else if (attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL) {
-				if (CHECK_FLAG(attr->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL))
-					p->u.prefix6 = attr->mp_nexthop_global;
-				else
-					p->u.prefix6 = attr->mp_nexthop_local;
-			} else if (attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL &&
-				   IN6_IS_ADDR_LINKLOCAL(&attr->mp_nexthop_global)) {
-				/* If we receive MP_REACH with GUA as LL, we should
-				 * check if we have Link-Local Next Hop capability also.
-				 */
-				if (!PEER_HAS_LINK_LOCAL_CAPABILITY(peer)) {
-					zlog_warn("%s: received IPv6 global next-hop as Link-Local, but no capability exchanged",
-						  __func__);
-					p->u.prefix6 = attr->mp_nexthop_global;
-				} else {
-					p->u.prefix6 = attr->mp_nexthop_global;
-					p->prefixlen = IPV6_MAX_BITLEN;
+			bgp_attr_next_hop(attr, afi, p_orig->family, p);
+			/* a link-local address in the global field takes the capability */
+			if (attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL &&
+			    IN6_IS_ADDR_LINKLOCAL(&attr->mp_nexthop_global)) {
+				if (PEER_HAS_LINK_LOCAL_CAPABILITY(peer))
 					return false;
-				}
-			} else
-				p->u.prefix6 = attr->mp_nexthop_global;
-			p->prefixlen = IPV6_MAX_BITLEN;
+				zlog_warn("%s: received IPv6 global next-hop as Link-Local, but no capability exchanged",
+					  __func__);
+			}
 		}
 		break;
 	}
@@ -1789,6 +1787,128 @@ static bool make_prefix(int afi, struct bgp_path_info *pi, struct prefix *p,
 		break;
 	}
 	return true;
+}
+
+/* What path was copied from between a VRF and the VPN, NULL for a path that is no such copy */
+static const struct bgp_path_info *bgp_path_leaked_from(const struct bgp_path_info *path)
+{
+	const struct bgp_path_info_extra_vrfleak *leak = path->extra ? path->extra->vrfleak : NULL;
+
+	if (!leak ||
+	    (leak->link.kind != BGP_COPY_VPN_EXPORT && leak->link.kind != BGP_COPY_VRF_IMPORT))
+		return NULL;
+	return leak->parent;
+}
+
+/*
+ * The first source of path: the route of the VRF that was exported, or the one
+ * that a VPN neighbor sent, path itself for no copy. An EVPN route behind the
+ * one of the VRF is not asked for: the VRF's own path says how it forwards.
+ */
+static const struct bgp_path_info *bgp_path_first_source(const struct bgp_path_info *path)
+{
+	const struct bgp_path_info *from;
+
+	while ((from = bgp_path_leaked_from(path)))
+		path = from;
+	return path;
+}
+
+static enum bgp_path_entry_says bgp_path_entry_says(const struct bgp_path_info *path)
+{
+	const struct bgp_nexthop_cache *bnc = path->nexthop;
+
+	if (!bnc)
+		return BGP_PATH_ENTRY_NOTHING;
+	if (CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE))
+		return BGP_PATH_ENTRY_PREFIX;
+	if (bnc->prefix.family == AF_INET6 && bgp_nht_copy_has_sid(path, bnc->bgp, AFI_IP6))
+		return BGP_PATH_ENTRY_SID;
+	return BGP_PATH_ENTRY_NEXT_HOP;
+}
+
+/* The next hop of source, which is on the entry or has it in its attribute alone */
+static void bgp_path_way_to_next_hop(const struct bgp_path_info *source, struct bgp_path_way *way)
+{
+	const struct attr *attr = source->attr;
+	const uint8_t family = bgp_dest_get_prefix(source->net)->family;
+	const struct in6_addr *hop = &way->address.u.prefix6;
+
+	if (bgp_path_entry_has_hop(bgp_path_entry_says(source))) {
+		way->address = source->nexthop->prefix;
+		way->link = source->nexthop->ifindex_ipv6_ll;
+		return;
+	}
+	bgp_attr_next_hop(attr, bgp_nht_attr_afi(attr), family, &way->address);
+	if (way->address.family != AF_INET6 || !IN6_IS_ADDR_LINKLOCAL(hop))
+		return;
+	way->link = bgp_nht_peer_link(source->peer, hop);
+	if (!way->link)
+		way->link = attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL
+				    ? attr->nh_lla_ifindex
+				    : attr->nh_ifindex;
+}
+
+static bool bgp_path_way_has_address(const struct bgp_path_way *way)
+{
+	return way->address.family == AF_INET
+		       ? way->address.u.prefix4.s_addr != INADDR_ANY
+		       : way->address.family == AF_INET6 &&
+				 !IN6_IS_ADDR_UNSPECIFIED(&way->address.u.prefix6);
+}
+
+struct bgp_path_way bgp_path_way(const struct bgp_path_info *path)
+{
+	const struct bgp_path_info *source = bgp_path_first_source(path);
+	const enum bgp_path_nht_source is = bgp_path_nht_source_of(source);
+	const enum bgp_path_nht_kind kind = bgp_path_nht_kind_of(source);
+	const struct bgp_table *table = bgp_dest_table(source->net);
+	struct bgp_evpn_gateway gateway;
+	struct bgp_path_way way = { .instance = table->bgp };
+	struct bgp_path_hop_facts facts = {
+		.leaked = source != path,
+		.gateway = bgp_path_evpn_gateway(path, &gateway),
+		.local = table->safi != SAFI_MPLS_VPN,
+		.evpn = kind == BGP_PNHT_EVPN_IMPORT,
+		.by_evpn = bgp_path_forwards_by_evpn(path),
+	};
+
+	if (facts.gateway) {
+		way.kind = bgp_path_hop(&facts);
+		way.instance = gateway.tenant;
+		way.address.family = IS_IPADDR_V6(gateway.address) ? AF_INET6 : AF_INET;
+		if (way.address.family == AF_INET6) {
+			way.address.prefixlen = IPV6_MAX_BITLEN;
+			way.address.u.prefix6 = gateway.address->ipaddr_v6;
+		} else {
+			way.address.prefixlen = IPV4_MAX_BITLEN;
+			way.address.u.prefix4 = gateway.address->ipaddr_v4;
+		}
+		return way;
+	}
+	if (facts.leaked)
+		way.instance = path->extra->vrfleak->bgp_orig;
+	else if (table->safi == SAFI_EVPN)
+		way.instance = evpn_path_underlay_vrf(source);
+
+	/* what a network and an aggregate say of a next hop is for others */
+	if (is != BGP_PNHT_SOURCE_NETWORK && is != BGP_PNHT_SOURCE_AGGREGATE)
+		bgp_path_way_to_next_hop(source, &way);
+	facts.no_next_hop = !bgp_path_way_has_address(&way);
+	/* the instance that exported it: the default one has no device to look again */
+	facts.accept_own = is == BGP_PNHT_SOURCE_ACCEPTED_OWN &&
+			   way.instance->vrf_id != VRF_DEFAULT;
+	way.kind = bgp_path_hop(&facts);
+	if (way.kind == BGP_PATH_HOP_DEVICE) {
+		const struct interface *device =
+			way.instance->vrf_id == VRF_DEFAULT
+				? NULL
+				: if_get_vrf_loopback(way.instance->vrf_id);
+
+		memset(&way.address, 0, sizeof(way.address));
+		way.link = device ? device->ifindex : source->attr->nh_ifindex;
+	}
+	return way;
 }
 
 /* Put one register or unregister on the wire */
@@ -2025,6 +2145,21 @@ static void bgp_nht_kept_path_end(struct bgp_path_info *path)
 }
 
 /*
+ * The packets of path would go to no address of another router. Only where the
+ * next hop is one: a network has the entry of its prefix, the VPN's own path of
+ * a neighbor is judged where it is imported.
+ */
+static bool bgp_path_way_martian(const struct bgp_path_info *path, safi_t safi)
+{
+	const struct bgp_path_way way = bgp_path_way(path);
+
+	if (way.instance->allow_martian || way.address.family == AF_UNSPEC ||
+	    (safi != SAFI_UNICAST && safi != SAFI_MULTICAST && safi != SAFI_EVPN))
+		return false;
+	return bgp_nexthop_is_martian(way.instance, &way.address, safi == SAFI_EVPN);
+}
+
+/*
  * Whether path is valid through its entry bnc for all who ask: by the rule of
  * the entry, by the check for addresses of this router, and by what a leaked
  * copy forwards through, of which the next hop says nothing.
@@ -2033,12 +2168,10 @@ static bool bgp_path_nht_usable(struct bgp_nexthop_cache *bnc, struct bgp_path_i
 {
 	struct bgp_dest *dest = path->net;
 	const struct bgp_table *table = bgp_dest_table(dest);
-	afi_t afi = family2afi(bgp_dest_get_prefix(dest)->family);
 
 	/* what a gateway is, an address of this router too, zebra says */
 	if (!bnc->gateway && bgp_path_nexthop_plain(path, table->safi) &&
-	    bgp_update_martian_nexthop(bnc->bgp, afi, table->safi, path->type, path->sub_type,
-				       path->attr, dest)) {
+	    bgp_path_way_martian(path, table->safi)) {
 		if (BGP_DEBUG(nht, NHT)) {
 			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
 

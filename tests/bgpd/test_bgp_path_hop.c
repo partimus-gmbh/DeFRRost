@@ -66,72 +66,26 @@ static const char *const fault_names[FAULTS] = {
 
 static enum fault fault;
 
-/*
- * Where the packets of a path go.
- */
-enum bgp_path_hop {
-	/* to the next hop of its own attribute */
-	BGP_PATH_HOP_OWN = 0,
-	/* to its gateway in the tenant */
-	BGP_PATH_HOP_GATEWAY,
-	/* to the next hop of the path it was copied from first */
-	BGP_PATH_HOP_SOURCE,
-	/* to the device of the VRF of that path, which looks again */
-	BGP_PATH_HOP_DEVICE,
-};
-
-struct bgp_path_hop_facts {
-	/* a copy between a VRF and the VPN */
-	bool leaked;
-	bool gateway;
-	/* an instance of this router exported it */
-	bool local;
-	/* its first source is an EVPN route, and it forwards by the L3VNI */
-	bool evpn, by_evpn;
-	/* its first source has no next hop: a network, an aggregate, a connected route */
-	bool no_next_hop;
-	/* accept-own admitted it: a VPN neighbor sent back what an instance of this router exported */
-	bool accept_own;
-	/* a route map of the import gave it a next hop */
-	bool import_map;
-};
-
-static enum bgp_path_hop bgp_path_hop(const struct bgp_path_hop_facts *facts)
+/* bgpd's rule, which does not ask for the next hop of an import map */
+static enum bgp_path_hop hop_of(const struct bgp_path_hop_facts *facts, bool import_map)
 {
-	if (facts->gateway)
-		return BGP_PATH_HOP_GATEWAY;
-	if (!facts->leaked)
+	const enum bgp_path_hop hop = bgp_path_hop(facts);
+
+	if (fault == IMPORT_MAP_STEERS && import_map && hop == BGP_PATH_HOP_SOURCE)
 		return BGP_PATH_HOP_OWN;
-	if (facts->no_next_hop || facts->accept_own ||
-	    (facts->local && facts->evpn && !facts->by_evpn))
-		return BGP_PATH_HOP_DEVICE;
-	/* that next hop is for others as well, nobody asks whether it is reachable */
-	if (facts->import_map)
-		return fault == IMPORT_MAP_STEERS ? BGP_PATH_HOP_OWN : BGP_PATH_HOP_SOURCE;
-	return BGP_PATH_HOP_SOURCE;
+	return hop;
 }
 
-/* what the entry says that a path is on */
-enum bgp_path_entry_says {
-	BGP_PATH_ENTRY_NOTHING = 0,
-	/* its next hop */
-	BGP_PATH_ENTRY_NEXT_HOP,
-	/* that its prefix is in the RIB: the import check of a network */
-	BGP_PATH_ENTRY_PREFIX,
-	/* that its SID is reachable */
-	BGP_PATH_ENTRY_SID,
-};
-
 /*
- * Whether the address of a path's next hop is that of the entry it is on, else
- * it is in the attribute. In an update the attribute is not the path's yet, and
- * the entry is that of the one before.
+ * Whether the entry has the next hop of attr: by bgpd's rule for a stored path.
+ * In an update the attribute is not the path's yet, and the entry is that of the
+ * one before.
  */
-static bool bgp_path_entry_has_hop(enum bgp_path_entry_says says, bool update)
+static bool entry_has_hop(enum bgp_path_entry_says says, bool update)
 {
 	if (update && fault != UPDATE_BY_THE_OLD_ENTRY)
 		return false;
-	return says == BGP_PATH_ENTRY_NEXT_HOP ||
+	return bgp_path_entry_has_hop(says) ||
 	       (fault == CHECK_IS_A_NEXT_HOP && says == BGP_PATH_ENTRY_PREFIX) ||
 	       (fault == SID_IS_THE_NEXT_HOP && says == BGP_PATH_ENTRY_SID);
 }
@@ -259,7 +213,7 @@ static struct address source_hop(const struct world *w, const struct attribute *
 	struct address address;
 	const enum bgp_path_entry_says says = entry_of(w, stored, &address);
 
-	return bgp_path_entry_has_hop(says, update) ? address : normal(attribute_hop(attr));
+	return entry_has_hop(says, update) ? address : normal(attribute_hop(attr));
 }
 
 /* The attributes along the way: of the source, of its VPN copy, of the import */
@@ -292,11 +246,10 @@ static struct way way_of(const struct world *w, const struct chain *c, const str
 		.by_evpn = w->source == EVPN && w->direct,
 		.no_next_hop = !w->hop.family && fault != NO_DEVICE_WITHOUT_NEXT_HOP,
 		.accept_own = w->source == CAME_BACK && fault != NO_DEVICE_FOR_ACCEPT_OWN,
-		.import_map = w->mapped.family && copy == &c->import,
 	};
 	struct way way = { .l3vni = facts.by_evpn, .sid = w->sid };
 
-	switch (bgp_path_hop(&facts)) {
+	switch (hop_of(&facts, w->mapped.family && copy == &c->import)) {
 	case BGP_PATH_HOP_GATEWAY:
 		way.to = (struct address){ V4, GATEWAY_IP, 0 };
 		return way;

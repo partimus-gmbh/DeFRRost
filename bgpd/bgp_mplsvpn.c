@@ -1319,7 +1319,7 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 	   struct attr *static_attr, /* not already interned */
 	   afi_t afi, safi_t safi, struct bgp_path_info *source_bpi, enum bgp_copy_kind kind,
 	   const mpls_label_t *label, uint8_t num_labels, bool evpn_forwarding,
-	   struct bgp *bgp_orig, struct prefix *nexthop_orig, int nexthop_self_flag, int debug,
+	   struct bgp *bgp_orig, int nexthop_self_flag, int debug,
 	   const struct bgp_path_info *rmap_bpi, struct bgp_path_info **written)
 {
 	const struct prefix *p = bgp_dest_get_prefix(bn);
@@ -1331,7 +1331,6 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 	bool labelssame, moved;
 	uint32_t derived = leak_derived_flags(source_bpi, nexthop_self_flag);
 	bool origsame;
-	struct prefix nh_orig;
 	uint8_t i;
 	struct bgp_debug_vrf dv = {
 		.name = "Unknown",
@@ -1409,13 +1408,9 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 		 * the fields derived from the source are
 		 * derived at every install, as at the first one: the source
 		 * instance (an accept-own route's by the RD it carries, which
-		 * can change owner) and the next hop it had in the VPN
+		 * can change owner) and whether it forwards by EVPN
 		 */
-		memset(&nh_orig, 0, sizeof(nh_orig));
-		if (nexthop_orig)
-			nh_orig = *nexthop_orig;
 		origsame = bpi->extra->vrfleak->bgp_orig == bgp_orig &&
-			   !memcmp(&bpi->extra->vrfleak->nexthop_orig, &nh_orig, sizeof(nh_orig)) &&
 			   bpi->extra->vrfleak->evpn_forwarding == evpn_forwarding;
 
 		/*
@@ -1467,13 +1462,12 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 		 */
 		bgp_path_info_extra_propagate(bpi, rmap_bpi ? rmap_bpi : source_bpi);
 
-		/* the source and its next hop of this install */
+		/* the source of this install */
 		if (bpi->extra->vrfleak->bgp_orig != bgp_orig) {
 			if (bpi->extra->vrfleak->bgp_orig)
 				bgp_unlock(bpi->extra->vrfleak->bgp_orig);
 			bpi->extra->vrfleak->bgp_orig = bgp_lock(bgp_orig);
 		}
-		bpi->extra->vrfleak->nexthop_orig = nh_orig;
 		bpi->extra->vrfleak->evpn_forwarding = evpn_forwarding;
 
 		if (leak_nexthop_valid(bpi, &moved, debug))
@@ -1539,8 +1533,6 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 
 	new->extra->vrfleak->bgp_orig = bgp_lock(bgp_orig);
 
-	if (nexthop_orig)
-		new->extra->vrfleak->nexthop_orig = *nexthop_orig;
 	new->extra->vrfleak->evpn_forwarding = evpn_forwarding;
 
 	/* Carry srte_color from the leaked source path (or the
@@ -2088,8 +2080,8 @@ static void vpn_export_write(struct attr *static_attr, struct bgp *to_bgp, struc
 	enum leak_write_result result;
 
 	result = leak_write(to_bgp, bn, copy, transport, static_attr, afi, SAFI_MPLS_VPN, path_vrf,
-			    BGP_COPY_VPN_EXPORT, label, 1, false, from_bgp, NULL,
-			    nexthop_self_flag, debug, rmap_bpi, &new_info);
+			    BGP_COPY_VPN_EXPORT, label, 1, false, from_bgp, nexthop_self_flag,
+			    debug, rmap_bpi, &new_info);
 	if (result == LEAK_WRITE_REFUSED)
 		return;
 	if (copy)
@@ -2844,8 +2836,6 @@ struct vrf_import_question {
 	const mpls_label_t *labels;
 	uint8_t num_labels;
 	enum vrf_import_forwarding forwarding;
-	/* the next hop in the VPN */
-	struct prefix nexthop_orig;
 	int nexthop_self_flag;
 	/* an import map permitted it: rmap_bpi has what the map set */
 	bool mapped;
@@ -3047,15 +3037,10 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 	community_strip_accept_own(attr);
 
 	/*
-	 * Nexthop: stash and clear
-	 *
-	 * Nexthop is valid in context of VPN core, but not in destination vrf.
-	 * Stash it for later label resolution by vrf ingress path and then
-	 * overwrite with 0, i.e., "me", for the sake of vrf advertisement.
+	 * The next hop is for others. Where the packets go is read at the first
+	 * source (bgp_path_way()).
 	 */
 	uint8_t nhfamily = NEXTHOP_FAMILY(path_vpn->attr->mp_nexthop_len);
-
-	q->nexthop_orig.family = nhfamily;
 
 	/* If the path has accept-own community and the source VRF
 	 * is valid, reset next-hop to self, to allow importing own
@@ -3086,25 +3071,16 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 
 	switch (nhfamily) {
 	case AF_INET:
-		/* save */
-		q->nexthop_orig.u.prefix4 = path_vpn->attr->mp_nexthop_global_in;
-		q->nexthop_orig.prefixlen = IPV4_MAX_BITLEN;
-
 		if (vrf_import_named(to_bgp, afi)) {
-			attr->nexthop.s_addr = q->nexthop_orig.u.prefix4.s_addr;
-
+			attr->nexthop = path_vpn->attr->mp_nexthop_global_in;
 			attr->mp_nexthop_global_in = path_vpn->attr->mp_nexthop_global_in;
 			attr->mp_nexthop_len = path_vpn->attr->mp_nexthop_len;
 		}
 		bgp_attr_set(attr, BGP_ATTR_NEXT_HOP);
 		break;
 	case AF_INET6:
-		/* save */
-		q->nexthop_orig.u.prefix6 = path_vpn->attr->mp_nexthop_global;
-		q->nexthop_orig.prefixlen = IPV6_MAX_BITLEN;
-
 		if (vrf_import_named(to_bgp, afi))
-			attr->mp_nexthop_global = q->nexthop_orig.u.prefix6;
+			attr->mp_nexthop_global = path_vpn->attr->mp_nexthop_global;
 		break;
 	}
 
@@ -3279,7 +3255,7 @@ static void vrf_import_write(struct bgp *to_bgp, struct bgp_path_info *path_vpn,
 			    BGP_COPY_VRF_IMPORT, q->labels, q->num_labels,
 			    q->forwarding == VRF_IMPORT_FWD_EVPN_L3VNI ||
 				    q->forwarding == VRF_IMPORT_FWD_EVPN_DVNI,
-			    q->src_vrf, &q->nexthop_orig, q->nexthop_self_flag, debug,
+			    q->src_vrf, q->nexthop_self_flag, debug,
 			    q->mapped ? &q->rmap_bpi : NULL, &written);
 	/* the question refuses what the writer refuses: an import left goes */
 	if (result == LEAK_WRITE_REFUSED && import)

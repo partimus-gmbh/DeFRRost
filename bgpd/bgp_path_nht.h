@@ -266,6 +266,52 @@ struct bgp_path_answer_facts {
  */
 extern unsigned int bgp_path_answer(const struct bgp_path_answer_facts *facts);
 
+/* where the packets of a path go */
+enum bgp_path_hop {
+	/* to the next hop of its own attribute */
+	BGP_PATH_HOP_OWN = 0,
+	/* to its gateway in the tenant */
+	BGP_PATH_HOP_GATEWAY,
+	/* to the next hop of the path it was copied from first */
+	BGP_PATH_HOP_SOURCE,
+	/* to the device of the VRF of that path, which looks again */
+	BGP_PATH_HOP_DEVICE,
+};
+
+struct bgp_path_hop_facts {
+	/* a copy between a VRF and the VPN */
+	bool leaked;
+	bool gateway;
+	/* an instance of this router exported it */
+	bool local;
+	/* its first source is an EVPN route, and it forwards by the L3VNI */
+	bool evpn, by_evpn;
+	/* its first source has no next hop: a network, an aggregate, a connected route */
+	bool no_next_hop;
+	/* accept-own admitted it: a VPN neighbor sent back what an instance of this router exported */
+	bool accept_own;
+};
+
+/*
+ * A copy goes where its first source goes. The next hop that a setting or a
+ * route map gave it is what others are told, and nobody asks here what it is.
+ */
+extern enum bgp_path_hop bgp_path_hop(const struct bgp_path_hop_facts *facts);
+
+/* what the entry says that a path is on */
+enum bgp_path_entry_says {
+	BGP_PATH_ENTRY_NOTHING = 0,
+	/* its next hop */
+	BGP_PATH_ENTRY_NEXT_HOP,
+	/* that its prefix is in the RIB: the import check of a network */
+	BGP_PATH_ENTRY_PREFIX,
+	/* that its SID is reachable */
+	BGP_PATH_ENTRY_SID,
+};
+
+/* The address of the path's next hop is that of its entry, else it is in the attribute. */
+extern bool bgp_path_entry_has_hop(enum bgp_path_entry_says says);
+
 /* what a user asks of the entry at an address, a path or a neighbor */
 struct bgp_nht_need_facts {
 	/* the next hop has to be connected */
