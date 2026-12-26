@@ -2438,6 +2438,38 @@ tests_bgpd_test_bgp_ra_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_ra_SOURCES = tests/bgpd/test_bgp_ra.c
 EXTRA_DIST += tests/bgpd/test_bgp_ra.py
 
+# the IGP metric of a path and of its copies, as the selection reads it
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_igp_metric
+endif
+tests_bgpd_test_bgp_igp_metric_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_igp_metric_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_igp_metric_LDADD = $(BGP_TEST_LDADD)
+# what bgpd sees of zebra (test_bgp_igp_metric.h says what each does)
+tests_bgpd_test_bgp_igp_metric_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_num_connects \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_zebra_request_label_range \
+	-Wl,--wrap=zclient_send_message \
+	-Wl,--wrap=if_get_vrf_loopback \
+	# end
+tests_bgpd_test_bgp_igp_metric_SOURCES = \
+	tests/bgpd/test_bgp_igp_metric.c \
+	tests/bgpd/test_bgp_igp_metric.h \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_igp_metric_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_igp_metric.py
+
 # what the answers about one address do to the paths through it
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_nht_paths
