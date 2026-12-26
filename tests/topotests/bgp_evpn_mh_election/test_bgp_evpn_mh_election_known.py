@@ -195,17 +195,15 @@ def test_new_neighbor_while_the_port_waits(tgen, stays):
         edit_ok(leaf, "remove", "%s/neighbor[address='%s']" % (BGP, NEW))
 
 
-@SETTING
-def test_ranges_of_the_other_end(tgen, stays):
-    """Some EVIs go by the lowest preference: no preference loses at both ends by itself,
-    the one of leaf2 with the wish to be preempted does."""
-    entries(tgen, stays, **{"evi-range": [{"start": 1, "end": 105}]})
+def test_ranges_of_the_other_end(tgen):
+    "Some EVIs go by the lowest preference. non-revertive is refused beside ranges."
+    entries(tgen, None, **{"evi-range": [{"start": 1, "end": 105}]})
     link(tgen, "leaf1", "down")
     lab.opened(tgen, ports(NONE, ALL), "leaf2 is in charge", 30)
     with lab.Site(tgen, "leaf1", VLANS[-1]) as site:
         link(tgen, "leaf1", "up")
-        says_when_back(tgen, stays)
-        came_back(tgen, site, "with ranges, %s" % stays)
+        says_when_back(tgen, None)
+        came_back(tgen, site, "with ranges")
 
 
 @SETTING
