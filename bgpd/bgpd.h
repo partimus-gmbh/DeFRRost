@@ -1985,6 +1985,11 @@ struct peer {
 		struct timeval logged;
 		unsigned int unlogged;
 	} evpn_malformed;
+	/*
+	 * It gave its End-of-RIB for L2VPN EVPN in this session, and what came in front of it
+	 * counts (evpn_df_neighbor_told())
+	 */
+	bool evpn_told;
 	/* since when it counts for the first routes of EVPN, in ms (bgp_evpn_first_routes.c) */
 	uint64_t evpn_counted;
 	/* Address families whose routes from the peer are ignored, or NULL */
