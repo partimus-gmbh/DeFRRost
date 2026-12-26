@@ -478,6 +478,8 @@ static struct bgp_gr_due word_facts(struct bgp *bgp, afi_t afi, safi_t safi,
 	if (hearer == BGP_GR_NEIGHBORS) {
 		due.feeds_owing = feeds_owing(bgp, afi, safi, open);
 		due.installing = install_awaited(bgp, afi, safi);
+		due.words_unsaid = afi == AFI_L2VPN && safi == SAFI_EVPN &&
+				   bgp == bgp_get_evpn() && bgp_evpn_df_route_held();
 		/*
 		 * The time is that of the installation alone. What a feed that
 		 * is still open brings has a time of its own behind it.

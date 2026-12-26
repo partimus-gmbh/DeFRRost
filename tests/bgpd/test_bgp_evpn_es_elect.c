@@ -1870,12 +1870,12 @@ static bool old_route_stands_when_no_word_gets_out(void)
 
 	messages_left = 0;
 	named_beside_another();
-	right = own_says(NULL) && words_heard("");
+	right = own_says(NULL) && words_heard("") && bgp_evpn_df_route_held();
 	messages_left = -1;
 	bgp_evpn_df_ask();
 	settled();
-	return right && words_heard("100 not 6, 200 not 7") && own_at_words == EVPN_DF_OWN_AWAY &&
-	       own_says(&says_least);
+	return right && !bgp_evpn_df_route_held() && words_heard("100 not 6, 200 not 7") &&
+	       own_at_words == EVPN_DF_OWN_AWAY && own_says(&says_least);
 }
 
 /* The table is over in front of zebra's replay: another EVI with a word can still come. */
@@ -1890,15 +1890,64 @@ static bool old_route_stands_until_zebra_named_all(void)
 	settled();
 	told_zebra[0] = '\0';
 	base->evpn_info->zebra_sync_id = 9;
+	right = bgp_evpn_df_route_held();
 	zebra_names_segment(5, true);
 	settled();
-	right = own_says(NULL);
+	right &= own_says(NULL) && bgp_evpn_df_route_held();
 	zebra_names_evi(0, 6, EVPN_DF_OLDER_HELD);
 	zebra_names_evi(1, 7, EVPN_DF_OLDER_HELD);
 	settled();
 	right &= words_heard("100 not 6, 200 not 7") && own_says(NULL);
 	bgp_evpn_zebra_replay_synced(base, 9);
 	settled();
+	return right && own_says(&says_least);
+}
+
+static void buffer_looked_at(void)
+{
+	/* longer than the pause between two looks */
+	usleep(20 * 1000);
+	/* one turn finds that the time is over, one looks, one has the pass it asks for */
+	for (int turn = 0; turn < 3; turn++)
+		settled();
+}
+
+/*
+ * A word that waits in front of the socket is not at zebra. What went into the buffer
+ * behind it does not count.
+ */
+static bool old_route_stands_while_a_word_is_buffered(void)
+{
+	bool right;
+
+	buffer_put(bgp_zclient->wb, "word", 4);
+	sent_as = ZCLIENT_SEND_BUFFERED;
+	named_beside_another();
+	sent_as = ZCLIENT_SEND_SUCCESS;
+	buffer_looked_at();
+	right = words_heard("100 not 6, 200 not 7") && own_says(NULL) && bgp_evpn_df_route_held();
+	buffer_reset(bgp_zclient->wb);
+	buffer_put(bgp_zclient->wb, "route", 5);
+	buffer_looked_at();
+	right &= own_says(&says_least) && !bgp_evpn_df_route_held();
+	buffer_reset(bgp_zclient->wb);
+	return right;
+}
+
+/* Alone at the segment: the held route takes nothing away, zebra hears the role anew. */
+static bool alone_it_forwards_while_the_route_is_held(void)
+{
+	bool right;
+
+	neighbor_told(true);
+	given("the setting", configured(STAYS(",\"preference\":300")));
+	buffer_put(bgp_zclient->wb, "word", 4);
+	sent_as = ZCLIENT_SEND_BUFFERED;
+	named_with_old_words();
+	sent_as = ZCLIENT_SEND_SUCCESS;
+	right = own_says(NULL) && words_heard("100 forwarder 6, 200 forwarder 7");
+	buffer_reset(bgp_zclient->wb);
+	buffer_looked_at();
 	return right && own_says(&says_least);
 }
 
@@ -2393,6 +2442,10 @@ int main(int argc, char **argv)
 		  true },
 		{ "the old route stands when no word gets out",
 		  old_route_stands_when_no_word_gets_out, true },
+		{ "the old route stands while a word is buffered",
+		  old_route_stands_while_a_word_is_buffered, true },
+		{ "alone it forwards while the route is held",
+		  alone_it_forwards_while_the_route_is_held, true },
 		{ "the old route stands until zebra named all",
 		  old_route_stands_until_zebra_named_all, true },
 		{ "the old route stands no more without the EVI",

@@ -394,5 +394,10 @@ extern void bgp_model_evpn_terminate(void);
  * one begins.
  */
 extern bool bgp_model_evpn_replay_open(void);
+/*
+ * It can still name a segment or an EVI. One that is asked again for its kernel reads named
+ * all of them.
+ */
+extern bool bgp_model_evpn_replay_names(void);
 
 #endif /* _FRR_BGP_MODEL_EVPN_H */

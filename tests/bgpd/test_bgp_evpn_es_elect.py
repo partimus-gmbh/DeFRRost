@@ -77,6 +77,8 @@ for case in [
     "the old route stands with the old words",
     "the old route stands until the last word",
     "the old route stands when no word gets out",
+    "the old route stands while a word is buffered",
+    "alone it forwards while the route is held",
     "the old route stands until zebra named all",
     "the old route stands no more without the EVI",
     "a commit moves the role back",

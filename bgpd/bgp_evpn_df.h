@@ -150,6 +150,11 @@ extern void bgp_evpn_df_keep_say(const struct bgp *bgp);
 extern void bgp_evpn_df_ask(void);
 /* waits: the table of L2VPN EVPN still does, after a restart (bgp_gr_table_waits()) */
 extern void bgp_evpn_df_table_look(bool waits);
+/*
+ * The ES route of some segment is held (evpn_df_old_stands()): the neighbors are to keep the
+ * one from before, which they drop at the End-of-RIB.
+ */
+extern bool bgp_evpn_df_route_held(void);
 /* zebra holds a word of an earlier session which this one has not said anew. */
 extern bool bgp_evpn_df_words_unsaid(void);
 extern void bgp_evpn_df_finish(void);
