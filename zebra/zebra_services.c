@@ -4030,6 +4030,29 @@ static struct zsvc_addr_on zsvc_addr_on(const struct zsvc_kobj *o, const struct 
 	};
 }
 
+/* Whether ifp is a macvlan on the SVI svi, 0 for none */
+static bool zsvc_dev_on_svi(const struct interface *ifp, ifindex_t svi)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	return svi && zif && IS_ZEBRA_IF_MACVLAN(ifp) && zif->link && zif->link->ifindex == svi;
+}
+
+/* Whether the bridge domain (tenant, vpls) had its delivery d on dev and has to end there */
+static bool zsvc_delivery_left_dev(const struct zsvc_delivery *d, const char *tenant,
+				   const char *vpls, ifindex_t dev)
+{
+	const struct zsvc_real *r;
+
+	/* most have left nothing, and the names are the dear part */
+	if (!darr_len(d->retired) || !strmatch(d->vpls, vpls) || !strmatch(d->tenant, tenant))
+		return false;
+	darr_foreach_p (d->retired, r)
+		if (r->dev == dev)
+			return true;
+	return false;
+}
+
 /*
  * Whether an address on the device ifp is in the way of the same one on another
  * device of the bridge domain (tenant, vpls), whose SVI is svi, 0 for none.
@@ -4037,43 +4060,76 @@ static struct zsvc_addr_on zsvc_addr_on(const struct zsvc_kobj *o, const struct 
 static bool zsvc_dev_in_way(const struct interface *ifp, const char *tenant, const char *vpls,
 			    ifindex_t svi)
 {
-	const struct zebra_if *zif = ifp->info;
-	struct zsvc_addr_place place = {
-		.same_svi = svi && zif && IS_ZEBRA_IF_MACVLAN(ifp) && zif->link &&
-			    zif->link->ifindex == svi,
-		.decided = zsvc_owner_dev(ifp->ifindex) != ZSVC_DEV_NONE,
-	};
+	struct zsvc_addr_place place = { .same_svi = zsvc_dev_on_svi(ifp, svi) };
 	struct zsvc_delivery **i;
-	const struct zsvc_real *r;
 
-	darr_foreach_p (zsvc_deliveries, i)
-		if (strmatch((*i)->vpls, vpls) && strmatch((*i)->tenant, tenant))
-			darr_foreach_p ((*i)->retired, r)
-				place.left = place.left || r->dev == ifp->ifindex;
+	/* what follows walks the deliveries */
+	if (!place.same_svi) {
+		darr_foreach_p (zsvc_deliveries, i)
+			place.left = place.left ||
+				     zsvc_delivery_left_dev(*i, tenant, vpls, ifp->ifindex);
+		place.decided = place.left && zsvc_owner_dev(ifp->ifindex) != ZSVC_DEV_NONE;
+	}
 	return zsvc_addr_same_place(&place);
 }
 
-/* Whether another device in the way of d's may have the address of o for zebra */
+struct zsvc_addr_look {
+	const struct zsvc_delivery *d;
+	const struct zsvc_kobj *o;
+	bool found;
+};
+
+/* Whether ifp is in the way, and may have the address for zebra */
+static int zsvc_addr_look_at(struct interface *ifp, void *arg)
+{
+	struct zsvc_addr_look *look = arg;
+	const struct zsvc_delivery *d = look->d;
+	struct zsvc_kobj key = {
+		.kind = ZSVC_KA,
+		.ifindex = ifp->ifindex,
+		.addr = look->o->addr,
+	};
+	const struct zsvc_kobj *other;
+	struct zsvc_addr_on on;
+
+	if (ifp->ifindex == look->o->ifindex ||
+	    !zsvc_dev_in_way(ifp, d->tenant, d->vpls, d->cur.svi))
+		return ZNS_WALK_CONTINUE;
+	other = zsvc_kobj_find(&key);
+	if (!other || !other->claimed)
+		return ZNS_WALK_CONTINUE;
+	on = zsvc_addr_on(other, ifp);
+	look->found = zsvc_addr_may_stay(&on);
+	return look->found ? ZNS_WALK_STOP : ZNS_WALK_CONTINUE;
+}
+
+/*
+ * Whether another device in the way of d's may have the address of o for zebra.
+ * Only the devices that can be in the way are looked at, not all that have the
+ * address: each tenant can have the same gateway address.
+ */
 static bool zsvc_addr_elsewhere(const struct zsvc_delivery *d, const struct zsvc_kobj *o)
 {
-	struct zsvc_kobj **i;
+	struct zsvc_addr_look look = { .d = d, .o = o };
+	struct zsvc_delivery **i;
+	const struct zsvc_real *r;
 
-	darr_foreach_p (zsvc_kobjs, i) {
-		const struct zsvc_kobj *other = *i;
-		struct zsvc_addr_on on;
-		struct interface *ifp;
+	if (d->cur.svi)
+		zebra_l2_uppers_walk(d->cur.svi, 0, zsvc_addr_look_at, &look);
+	darr_foreach_p (zsvc_deliveries, i) {
+		if (look.found)
+			break;
+		if (!darr_len((*i)->retired) || !strmatch((*i)->vpls, d->vpls) ||
+		    !strmatch((*i)->tenant, d->tenant))
+			continue;
+		darr_foreach_p ((*i)->retired, r) {
+			struct interface *ifp = r->dev ? zsvc_if_lookup(r->dev) : NULL;
 
-		if (other == o || other->kind != ZSVC_KA || !other->claimed ||
-		    !zsvc_addr_same(&other->addr, &o->addr))
-			continue;
-		ifp = zsvc_if_lookup(other->ifindex);
-		if (!ifp || !zsvc_dev_in_way(ifp, d->tenant, d->vpls, d->cur.svi))
-			continue;
-		on = zsvc_addr_on(other, ifp);
-		if (zsvc_addr_may_stay(&on))
-			return true;
+			if (ifp && !look.found)
+				(void)zsvc_addr_look_at(ifp, &look);
+		}
 	}
-	return false;
+	return look.found;
 }
 
 /*
