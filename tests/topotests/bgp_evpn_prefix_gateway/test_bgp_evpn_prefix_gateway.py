@@ -649,6 +649,55 @@ def test_rib_route_map_keeps_the_gateway(fabric):
         _rib_route_map(r1, None)
 
 
+def _sent_packets(router, device):
+    "The packets that router sent on the device."
+    rows = json.loads(router.cmd_raises("ip -s -j link show dev " + device))
+    return rows[0]["stats64"]["tx"]["packets"]
+
+
+def test_leaked_prefix_goes_by_its_tenant(fabric):
+    """vrf-red has the prefix from vrf-blue with its own next hop, not by vrf-blue's
+    device. The gateway is a host of vrf-blue: that vrf-red has another way to the same
+    address says nothing about the prefix."""
+    r1 = get_topogen().gears["r1"]
+    direct = vrf_xpath(
+        "vrf-red",
+        "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
+        "/import-from-instance[instance='vrf-blue']/evpn-route-next-hop",
+    )
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.40", "100.40.0.0/24"
+    r1.cmd_raises(
+        """
+ip link add red0 type dummy
+ip link set dev red0 master vrf-red
+ip addr add 10.30.0.1/24 dev red0
+ip link set dev red0 up
+ip neigh add 10.30.0.2 lladdr 02:00:00:00:30:02 dev red0 nud permanent
+ip route add vrf vrf-red {}/32 via 10.30.0.2 dev red0
+""".format(
+            gateway
+        )
+    )
+    try:
+        edits_ok(r1, [("merge", direct, {"frr-bgp:evpn-route-next-hop": "direct"})])
+        leaves.announce("a", [host(gateway)])
+        leaves.announce("c", [prefix(net, gateway)])
+        _expect_kernel(r1, net, over_l3vni("a"), "in the gateway's tenant")
+        other = [("10.30.0.2", "red0")]
+        _expect_kernel(r1, gateway + "/32", other, "vrf-red's own way", vrf="vrf-red")
+        _expect_kernel(r1, net, over_l3vni("a"), "leaked", vrf="vrf-red")
+
+        before = {dev: _sent_packets(r1, dev) for dev in ("vxlan2234", "red0")}
+        r1.cmd("ip vrf exec vrf-red ping -c 20 -i 0.1 -W 1 -I 10.30.0.1 100.40.0.1")
+        sent = {dev: _sent_packets(r1, dev) - before[dev] for dev in before}
+        assert sent["vxlan2234"] >= 20, "to the leaf: {}".format(sent)
+        assert sent["red0"] < 20, "to vrf-red's host: {}".format(sent)
+    finally:
+        edits_ok(r1, [("remove", direct, None)])
+        r1.cmd("ip link del dev red0")
+
+
 def test_memory_leak():
     "Run the memory leak test and report results."
     tgen = get_topogen()

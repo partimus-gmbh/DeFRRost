@@ -124,6 +124,10 @@ for kind in ("MAC/IP", "IP prefix", "IP prefix with a gateway IP and a router MA
             "the tenant has another one again",
         ):
             TestBgpEvpnTenantImport.okfail("%s, %s: %s:" % (kind, family, case))
+for family in FAMILIES:
+    TestBgpEvpnTenantImport.okfail(
+        "a gateway, %s: no address of the VTEP is left:" % family
+    )
 for kind in ("MAC/IP", "IP prefix"):
     for case in (
         "the %s route with another label and router MAC:",
