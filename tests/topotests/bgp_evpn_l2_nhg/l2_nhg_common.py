@@ -18,7 +18,7 @@ behind es2.
 leaf is in no segment. Its kernel has a next hop for each VTEP, a group for each
 segment with the next hops of its peers, and for a segment's MAC a row of the
 VXLAN device that points to the group. In the mode "own" the VXLAN device
-vxlan100 carries the VNI, in the mode "svd" the single device vxlan0.
+vxlan100 carries the VNI and no other, in the mode "svd" the single device vxlan0.
 
 p1 and the links of the bonds have a peer in the router itself: what a host
 behind the port would send is sent there.
@@ -32,6 +32,7 @@ import time
 
 from lib import topotest
 from lib.common_config import kill_router_daemons
+from lib.evpn_segment import carry_vni
 from lib.topogen import Topogen
 from lib.topolog import logger
 
@@ -78,7 +79,9 @@ def setup_router(router, mode, local):
     "br0 with its ports."
     single = mode == "svd"
     device = "vxlan0" if single else "vxlan100"
-    kind = "external" if single else "id 100"
+    # the port of a segment is held down on a device for one VNI
+    own = "external vnifilter" if SEGMENTS[router.name] else "id 100"
+    kind = "external" if single else own
     run(
         router,
         "ip link add br0 type bridge stp_state 0 vlan_filtering 1"
@@ -119,6 +122,8 @@ def setup_router(router, mode, local):
             "bridge vlan add vid 10 dev vxlan0",
             "bridge vlan add vid 10 dev vxlan0 tunnel_info id 100",
         )
+    elif SEGMENTS[router.name]:
+        carry_vni(router, "vxlan100", 100, 10)
     else:
         run(router, "bridge vlan add vid 10 pvid untagged dev vxlan100")
     run(router, "ip link set %s up" % device)

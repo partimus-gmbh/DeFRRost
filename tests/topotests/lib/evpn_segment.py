@@ -73,3 +73,71 @@ def preference_ok(node, name, preference):
         return edit_ok(node, "delete", path + "/df-election/preference")
     entry = {"name": name, "df-election": {"preference": preference}}
     return edit_ok(node, "merge", path, {"frr-services:ethernet-segment": [entry]})
+
+
+def _raise_all(node, commands):
+    for command in commands:
+        node.cmd_raises(command)
+
+
+def map_vni(node, dev, vni, vid):
+    "The VXLAN device dev, external and in a bridge, has vni for the VLAN vid."
+    _raise_all(
+        node,
+        (
+            "bridge link set dev %s vlan_tunnel on learning off" % dev,
+            "bridge vlan add vid %d dev %s" % (vid, dev),
+            "bridge vlan add vid %d dev %s tunnel_info id %d" % (vid, dev, vni),
+        ),
+    )
+
+
+def carry_vni(node, dev, vni, vid):
+    "The same for a device with a VNI filter."
+    node.cmd_raises("bridge vni add dev %s vni %d" % (dev, vni))
+    map_vni(node, dev, vni, vid)
+
+
+def add_segment_vxlan(node, vni, local=None, vid=1):
+    """The VXLAN device vxlan<vni> of add_segment_bridge(): external, with this one
+    VNI in the VLAN vid of vb<vni>. It has a UDP port of its own, by its VNI: the
+    kernel has no other device up on that of an external one without a filter."""
+    dev = "vxlan%d" % vni
+    _raise_all(
+        node,
+        (
+            "ip link add %s type vxlan dstport %d %s nolearning external"
+            % (dev, 20000 + vni, "local %s" % local if local else ""),
+            "ip link set %s master vb%d addrgenmode none" % (dev, vni),
+            "bridge vlan del vid %d dev %s" % (vid, dev),
+        ),
+    )
+    map_vni(node, dev, vni, vid)
+    node.cmd_raises("ip link set %s up" % dev)
+
+
+def add_segment_bridge(node, vni, local, vrf=None, vid=1, mac=None):
+    """The bridge domain of vni as the port of an all-active segment needs it: the
+    bridge vb<vni> filters VLANs and has the device of add_segment_vxlan(). A port
+    joins with "master vb<vni>" alone and is in the VLAN vid, untagged. br<vni> is
+    its SVI, in vrf. Both have the address mac: what the bridge does not know as
+    its own it floods, also to a gateway with the same address on another leaf."""
+    bridge = "vb%d" % vni
+    _raise_all(
+        node,
+        (
+            "ip link add %s type bridge stp_state 0 mcast_snooping 0 vlan_filtering 1"
+            " vlan_default_pvid %d" % (bridge, vid),
+            "ip link set %s addrgenmode none%s"
+            % (bridge, " address %s" % mac if mac else ""),
+            # tagged towards the SVI
+            "bridge vlan del vid %d dev %s self" % (vid, bridge),
+            "bridge vlan add vid %d dev %s self" % (vid, bridge),
+            "ip link set %s up" % bridge,
+            "ip link add link %s name br%d type vlan id %d" % (bridge, vni, vid),
+        ),
+    )
+    if vrf:
+        node.cmd_raises("ip link set br%d master %s" % (vni, vrf))
+    node.cmd_raises("ip link set br%d up" % vni)
+    add_segment_vxlan(node, vni, local, vid)

@@ -53,7 +53,7 @@ ROUNDS = 5
 
 @pytest.fixture(scope="module", name="tgen")
 def fixture_tgen(request):
-    yield from start(request.module, svi_of_its_own=True)
+    yield from start(request.module)
 
 
 @pytest.fixture(scope="module", name="tenants")

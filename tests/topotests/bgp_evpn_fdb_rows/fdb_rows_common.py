@@ -17,6 +17,10 @@ leaf2 and leaf3 have a VXLAN device for each VNI. leaf1 has the same in the
 mode "own". In the mode "svd" it has the single device vxlan0 for the VNIs 100
 and 200. The VNI 300 has a device of its own in both, with room for few MACs.
 
+Where a leaf has a segment, its device of one VNI is external with a filter. In
+the mode "plain" leaf1 has no segment, and each of its devices has its VNI from
+the kernel ("id 100") and its VLAN as the port's own.
+
 p1 and the devices in the bonds have a peer in the leaf itself. speak() sends
 there what a host behind the port would: one frame, from its MAC to itself, so
 that the bridge learns the MAC and nobody else hears of it.
@@ -36,6 +40,7 @@ import sys
 import time
 
 from lib import topotest
+from lib.evpn_segment import carry_vni
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -70,18 +75,32 @@ def run(leaf, *commands):
 
 
 def vxlan_device(leaf, vni, name=None, port=4789, options="", vlan=None):
-    "A VXLAN device of one VNI in br0, in the VNI's VLAN."
+    """A VXLAN device for one VNI in br0, in the VNI's VLAN. On a leaf with a
+    segment it is external with a filter, or zebra holds the segment's port down."""
     name = name or "vxlan%d" % vni
     vlan = vlan or VLAN[vni]
+    external = by_vni(leaf, name)
     run(
         leaf,
-        "ip link add %s type vxlan id %d dstport %d local %s nolearning %s"
-        % (name, vni, port, LO[leaf.name], options),
+        "ip link add %s type vxlan %s dstport %d local %s nolearning %s"
+        % (
+            name,
+            "external vnifilter" if external else "id %d" % vni,
+            port,
+            LO[leaf.name],
+            options,
+        ),
         "ip link set %s master br0 addrgenmode none" % name,
-        "bridge link set dev %s learning off" % name,
-        "bridge vlan add vid %d pvid untagged dev %s" % (vlan, name),
-        "ip link set %s up" % name,
     )
+    if external:
+        carry_vni(leaf, name, vni, vlan)
+    else:
+        run(
+            leaf,
+            "bridge link set dev %s learning off" % name,
+            "bridge vlan add vid %d pvid untagged dev %s" % (vlan, name),
+        )
+    run(leaf, "ip link set %s up" % name)
 
 
 def single_device(leaf):
@@ -98,21 +117,37 @@ def single_device(leaf):
     run(leaf, "ip link set vxlan0 up")
 
 
-def map_vni(leaf, vni, vlan):
-    "The VNI has the VLAN on vxlan0."
+def by_vni(leaf, device):
+    "The device is external: its rows name the VNI, and its VLANs are mapped to VNIs."
+    return device == "vxlan0" or bool(leaf.segments)
+
+
+def source(leaf, device, vni):
+    "What a command for a row of the device has to say about the VNI."
+    return " src_vni %d" % vni if by_vni(leaf, device) else ""
+
+
+def map_vni(leaf, vni, vlan, device="vxlan0"):
+    "The VNI has the VLAN on the device."
+    if not by_vni(leaf, device):
+        run(leaf, "bridge vlan add vid %d pvid untagged dev %s" % (vlan, device))
+        return
     run(
         leaf,
-        "bridge vlan add vid %d dev vxlan0" % vlan,
-        "bridge vlan add vid %d dev vxlan0 tunnel_info id %d" % (vlan, vni),
+        "bridge vlan add vid %d dev %s" % (vlan, device),
+        "bridge vlan add vid %d dev %s tunnel_info id %d" % (vlan, device, vni),
     )
 
 
-def unmap_vni(leaf, vni, vlan):
-    "The VLAN leaves vxlan0, and the VNI has none."
+def unmap_vni(leaf, vni, vlan, device="vxlan0"):
+    "The VLAN leaves the device, and the VNI has none."
+    if not by_vni(leaf, device):
+        run(leaf, "bridge vlan del vid %d dev %s" % (vlan, device))
+        return
     run(
         leaf,
-        "bridge vlan del vid %d dev vxlan0 tunnel_info id %d" % (vlan, vni),
-        "bridge vlan del vid %d dev vxlan0" % vlan,
+        "bridge vlan del vid %d dev %s tunnel_info id %d" % (vlan, device, vni),
+        "bridge vlan del vid %d dev %s" % (vlan, device),
     )
 
 
@@ -131,7 +166,7 @@ def setup_leaf(leaf, mode):
         "ip link set p1 master br0 addrgenmode none",
         "ip link set p1 up",
     )
-    for name in SEGMENTS[leaf.name]:
+    for name in leaf.segments:
         run(
             leaf,
             "ip link add %s type bond mode active-backup miimon 50" % name,
@@ -143,7 +178,7 @@ def setup_leaf(leaf, mode):
             "ip link set %s up" % name,
             "ip link set %sm up" % name,
         )
-    for port in ("p1",) + SEGMENTS[leaf.name]:
+    for port in ("p1",) + leaf.segments:
         for vlan in list(VLAN.values()) + [SPARE_VLAN]:
             run(leaf, "bridge vlan add vid %d dev %s" % (vlan, port))
     if leaf.name == "leaf1":
@@ -162,6 +197,8 @@ def start(module, mode):
     tgen = Topogen(build_topo, module.__name__)
     tgen.start_topology()
     for name in LEAVES:
+        alone = mode == "plain" and name == "leaf1"
+        tgen.gears[name].segments = () if alone else SEGMENTS[name]
         setup_leaf(tgen.gears[name], mode)
         tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.start_router()

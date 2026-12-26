@@ -34,6 +34,7 @@ import sys
 
 from lib import topotest
 from lib.common_config import check_router_status
+from lib.evpn_segment import add_segment_bridge
 from lib.mgmt_edit import config_loads_ok, edit_ok, vrf_xpath
 from lib.topogen import Topogen
 
@@ -134,6 +135,9 @@ def leaf_devices(leaf):
         """,
     )
     for vni in (4001, 100):
+        if vni == 100:
+            add_segment_bridge(leaf, vni, VTEP[leaf.name], "red", mac=GATEWAY_MAC)
+            continue
         add_bridge(leaf, vni, "red")
         run_all(leaf, "ip link set br{0} up\nip link set vxlan{0} up".format(vni))
     if leaf.name == "r3":
@@ -147,25 +151,24 @@ def leaf_devices(leaf):
     run_all(
         leaf,
         """
-        ip link set br100 address {mac}
         ip addr add {v4}/24 dev br100
         ip -6 addr add {v6}/64 dev br100 nodad
         ip link add hostbond1 type bond mode active-backup miimon 100
         ip link set {name}-hm down
         ip link set {name}-hm master hostbond1
         ip link set {name}-hm up
-        ip link set hostbond1 master br100
+        ip link set hostbond1 master vb100
         ip link set hostbond1 up
-        ip link set {name}-hv master br100
+        ip link set {name}-hv master vb100
         """.format(
-            mac=GATEWAY_MAC, v4=GATEWAY["ipv4"], v6=GATEWAY["ipv6"], name=leaf.name
+            v4=GATEWAY["ipv4"], v6=GATEWAY["ipv6"], name=leaf.name
         ),
     )
     if leaf.name == "r1":
         run_all(
             leaf,
             """
-            ip link set r1-h1 master br100
+            ip link set r1-h1 master vb100
             ip link set r1-c1 master red
             ip link add blue type vrf table 200
             ip link set blue up

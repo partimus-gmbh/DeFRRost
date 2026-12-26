@@ -31,7 +31,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import shutdown_bringup_interface_in_kernel
-from lib.evpn_segment import no_segment_ok, segment_ok
+from lib.evpn_segment import carry_vni, no_segment_ok, segment_ok
 from lib.mgmt_edit import config_loads_ok, edit_ok
 
 # The routers run bgpd --model: BGP and EVPN are the YANG section of their
@@ -109,15 +109,13 @@ def setup_module(module):
         # Create VxLAN interfaces for 3 VNIs
         for vni in [1001, 1002, 1003]:
             tor.run(
-                f"ip link add dev vx-{vni} type vxlan id {vni} dstport 4789 local {tor_ip} nolearning"
+                f"ip link add dev vx-{vni} type vxlan dstport 4789 local {tor_ip} nolearning external vnifilter"
             )
             shutdown_bringup_interface_in_kernel(tor.tgen, tor.name, f"vx-{vni}", True)
             tor.run(f"ip link set dev vx-{vni} master bridge")
             tor.run(f"/sbin/bridge link set dev vx-{vni} neigh_suppress on")
-            tor.run(f"/sbin/bridge link set dev vx-{vni} learning off")
             tor.run(f"/sbin/bridge vlan del vid 1 dev vx-{vni}")
-            tor.run(f"/sbin/bridge vlan add vid {vni} dev vx-{vni}")
-            tor.run(f"/sbin/bridge vlan add vid {vni} untagged pvid dev vx-{vni}")
+            carry_vni(tor, f"vx-{vni}", vni, vni)
 
     router_list = tgen.routers()
     for router in router_list.values():

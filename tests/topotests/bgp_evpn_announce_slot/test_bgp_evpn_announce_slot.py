@@ -29,6 +29,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import bgp_feed, topotest
 from lib import evpn_wire as wire
+from lib.evpn_segment import carry_vni
 from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen
 
@@ -69,7 +70,8 @@ def add_devices(router):
         "ip link set vlan100 up",
         "ip addr add 192.0.2.1/24 dev vlan100",
         "ip addr add 2001:db8:100::1/64 dev vlan100 nodad",
-        "ip link add vx100 type vxlan id 100 dstport 4789 local %s nolearning" % PE1,
+        "ip link add vx100 type vxlan dstport 4789 local %s nolearning external vnifilter"
+        % PE1,
         "ip link add hostbond1 type bond mode active-backup",
         "ip link add member1 type dummy",
         "ip link set member1 master hostbond1",
@@ -80,9 +82,10 @@ def add_devices(router):
     for port in ("vx100", "hostbond1", "host1"):
         router.cmd_raises("ip link set %s master bridge" % port)
         router.cmd_raises("bridge vlan del vid 1 dev %s" % port)
-        router.cmd_raises("bridge vlan add vid 100 dev %s pvid untagged" % port)
+        if port != "vx100":
+            router.cmd_raises("bridge vlan add vid 100 dev %s pvid untagged" % port)
         router.cmd_raises("ip link set %s up" % port)
-    router.cmd_raises("bridge link set dev vx100 learning off")
+    carry_vni(router, "vx100", 100, 100)
 
 
 @pytest.fixture(scope="module", name="tgen")

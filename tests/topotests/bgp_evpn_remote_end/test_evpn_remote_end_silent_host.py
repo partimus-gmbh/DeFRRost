@@ -56,7 +56,8 @@ WAYS = {
     "device": ["ip link set vxlan100 down", "ip link set vxlan100 up"],
     "vlan": [
         "bridge vlan del vid 100 dev vxlan100",
-        "bridge vlan add vid 100 pvid untagged dev vxlan100",
+        "bridge vlan add vid 100 dev vxlan100",
+        "bridge vlan add vid 100 dev vxlan100 tunnel_info id 100",
     ],
 }
 
@@ -66,7 +67,7 @@ TENANT = "/frr-services:services/vpls[name='bd100']/vrf"
 
 @pytest.fixture(scope="module", name="tgen")
 def fixture_tgen(request):
-    yield from start(request.module, svi_of_its_own=True)
+    yield from start(request.module)
 
 
 @pytest.fixture(scope="module", name="pe1")
@@ -86,7 +87,7 @@ def fixture_pe1(tgen):
 
 def row(pe1):
     "The port and the state of hs in the kernel's bridge, None without a row"
-    for entry in json.loads(pe1.cmd_raises("bridge -j fdb show br br100 vlan 100")):
+    for entry in json.loads(pe1.cmd_raises("bridge -j fdb show br vb100 vlan 100")):
         if entry["mac"] == MACS["hs"]:
             return entry["ifname"], entry.get("state", "")
     return None
@@ -150,7 +151,9 @@ def test_silent_host_is_found_again(tgen, pe1, way):
     words = serves_again(pe1, way)
     logger.info("bd100 and the row of hs: %s", words)
     first = next(at for at, word in enumerate(words) if word.startswith("row"))
-    assert first and words[first - 1] == "up" and set(words[:first]) != {"up"}, (
+    # the VLAN goes and comes in one look of zebra's: bd100 is only said again
+    gone = way == "vlan" or set(words[:first]) != {"up"}
+    assert first and words[first - 1] == "up" and gone, (
         "the row had its turn before bd100 served again: %s" % words
     )
     topotest.sleep(2, "pe4 has heard the end of the routes")
@@ -340,15 +343,16 @@ def fixture_bd200(pe1):
 
     def made():
         lines = [
-            "bridge vlan add dev br100 vid 200 self",
-            "ip link add link br100 name svi200 type vlan id 200",
+            "bridge vlan add dev vb100 vid 200 self",
+            "ip link add link vb100 name svi200 type vlan id 200",
             "ip link set svi200 addrgenmode none",
             "ip link set svi200 master t1",
             "ip link set svi200 up",
-            "ip link add vxlan200 type vxlan id 200 dstport 4789 local 10.0.0.1 nolearning",
-            "ip link set vxlan200 master br100 addrgenmode none",
+            "ip link add vxlan200 type vxlan dstport 20200 local 10.0.0.1 nolearning"
+            " external",
+            "ip link set vxlan200 master vb100 addrgenmode none",
             "bridge vlan del vid 100 dev vxlan200",
-            "bridge link set dev vxlan200 learning off neigh_suppress on",
+            "bridge link set dev vxlan200 vlan_tunnel on learning off neigh_suppress on",
             "ip link set vxlan200 up",
         ]
         pe1.cmd_raises(" && ".join(lines))
@@ -358,16 +362,20 @@ def fixture_bd200(pe1):
 
     def moves():
         pe1.cmd_raises("bridge vlan del vid 100 dev vxlan100")
-        pe1.cmd_raises("bridge vlan add vid 200 pvid untagged dev vxlan100")
-        pe1.cmd_raises("bridge vlan add vid 100 pvid untagged dev vxlan200")
+        for dev, vid, vni in (("vxlan100", 200, 100), ("vxlan200", 100, 200)):
+            pe1.cmd_raises("bridge vlan add vid %d dev %s" % (vid, dev))
+            pe1.cmd_raises(
+                "bridge vlan add vid %d dev %s tunnel_info id %d" % (vid, dev, vni)
+            )
 
     yield made, moves
     edit_ok(pe1, "remove", vpls)
     pe1.cmd("ip link del vxlan200; ip link del svi200")
     pe1.cmd(
-        "bridge vlan del vid 200 dev vxlan100; bridge vlan del vid 200 dev br100 self"
+        "bridge vlan del vid 200 dev vxlan100; bridge vlan del vid 200 dev vb100 self"
     )
-    pe1.cmd("bridge vlan add vid 100 pvid untagged dev vxlan100")
+    pe1.cmd("bridge vlan add vid 100 dev vxlan100")
+    pe1.cmd("bridge vlan add vid 100 dev vxlan100 tunnel_info id 100")
 
 
 @pytest.mark.parametrize("there", [True, False], ids=["there", "away"])

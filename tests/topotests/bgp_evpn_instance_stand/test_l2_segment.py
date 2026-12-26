@@ -25,6 +25,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.evpn_segment import map_vni
 from stand import (
     ESI,
     HM_IP,
@@ -65,8 +66,10 @@ def move(router, old, new, keep=False):
     lines = ["vlan add vid %d dev %s pvid untagged" % (new, dev) for dev in hosts]
     if router.name == "r1":
         lines += [
-            "vlan add vid %d dev vxlan100 pvid untagged" % new,
+            "vlan del vid %d dev vxlan100 tunnel_info id 100" % old,
             "vlan del vid %d dev vxlan100" % old,
+            "vlan add vid %d dev vxlan100" % new,
+            "vlan add vid %d dev vxlan100 tunnel_info id 100" % new,
         ]
     else:
         lines += [
@@ -334,7 +337,7 @@ def test_first_vlan_while_down(tgen):
     try:
         expect(withdrawn, r1, 100)
         expect(attached, r1, False)
-        sh(r1, "bridge vlan add vid 10 dev vxlan100 pvid untagged")
+        map_vni(r1, "vxlan100", 100, 10)
         expect(stands, r1, 100, vlan=10)
         sh(r1, "bridge fdb replace %s dev h10 master static vlan 10" % address)
         # the message behind it: zebra has handled the row
@@ -348,7 +351,8 @@ def test_first_vlan_while_down(tgen):
         expect(mac, r1, 100, address, "local")
     finally:
         r1.run("bridge fdb del %s dev h10 master static vlan 10" % address)
-        sh(r1, "bridge vlan add vid 10 dev vxlan100 pvid untagged")
+        r1.run("bridge vlan del vid 10 dev vxlan100 tunnel_info id 100")
+        map_vni(r1, "vxlan100", 100, 10)
         bounce(r1, "vxlan100")
         expect(serves, r1, 100)
 
@@ -371,49 +375,34 @@ def peer_has_segment(router, peer, there):
 
 
 def to_vlan(router, vni, old, new):
-    "The device of the VNI is an access port of new, no more of old."
-    sh(
-        router,
-        "bridge vlan add vid %d dev vxlan%d pvid untagged" % (new, vni),
-        "bridge vlan del vid %d dev vxlan%d" % (old, vni),
-    )
+    "The device of the VNI has it in the VLAN new, no more in old."
+    dev = "vxlan%d" % vni
+    router.run("bridge vlan del vid %d dev %s tunnel_info id %d" % (old, dev, vni))
+    router.run("bridge vlan del vid %d dev %s" % (old, dev))
+    map_vni(router, dev, vni, new)
 
 
-@pytest.mark.parametrize("filtering", [True, False], ids=["filtering", "plain"])
-def test_two_on_the_vlan_of_a_segment(tgen, filtering):
-    """Another L2 VNI is on the VLAN of the segment's port, or on the bridge that does
-    not filter any more: neither has the segment while none serves. The one that is
-    left has it again."""
+def test_two_on_the_vlan_of_a_segment(tgen):
+    """Another L2 VNI is on the VLAN of the segment's port: neither has the segment
+    while none serves. The one that is left has it again."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     expect(serves, r1, 100)
     expect(attached, r1, True)
     expect(peer_has_segment, r2, r1, True)
     try:
-        if filtering:
-            to_vlan(r1, 200, 20, 10)
-        else:
-            sh(r1, "ip link set br0 type bridge vlan_filtering 0")
+        to_vlan(r1, 200, 20, 10)
         for vni in (100, 200):
             expect(stands, r1, vni, state="Down", downReason="vlan-claimed-twice")
         expect(attached, r1, False)
         assert 200 not in segment_vnis(r1)
         expect(peer_has_segment, r2, r1, False)
-        if filtering:
-            to_vlan(r1, 200, 10, 20)
-        else:
-            sh(r1, "ip link set vxlan200 nomaster")
+        to_vlan(r1, 200, 10, 20)
         expect(stands, r1, 100, state="Up")
         expect(attached, r1, True)
         expect(peer_has_segment, r2, r1, True)
     finally:
-        sh(
-            r1,
-            "ip link set vxlan200 master br0",
-            "bridge link set dev vxlan200 learning off",
-            "ip link set br0 type bridge vlan_filtering 1",
-        )
-        r1.run("bridge vlan del vid 10 dev vxlan200")
-        sh(r1, "bridge vlan add vid 20 dev vxlan200 pvid untagged")
+        r1.run("bridge vlan del vid 20 dev vxlan200 tunnel_info id 200")
+        to_vlan(r1, 200, 10, 20)
         for vni in (100, 200):
             expect(serves, r1, vni)
 

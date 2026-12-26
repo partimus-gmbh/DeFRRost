@@ -45,6 +45,7 @@ import sys
 import pytest
 from lib import topotest
 from lib.evpn import evpn_bgp_macip_esis, evpn_zebra_replay_barrier
+from lib.evpn_segment import carry_vni
 from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
 
@@ -125,12 +126,12 @@ def tgen(request):
     for vni in VNIS:
         r1.cmd_raises("bridge vlan add vid %d dev br0 self" % vni)
         r1.cmd_raises(
-            "ip link add vx%d type vxlan id %d dstport 4789 local %s nolearning"
-            % (vni, vni, VTEP)
+            "ip link add vx%d type vxlan dstport 4789 local %s nolearning external"
+            " vnifilter" % (vni, VTEP)
         )
         r1.cmd_raises("ip link set vx%d master br0 addrgenmode none" % vni)
         r1.cmd_raises("bridge vlan del vid 1 dev vx%d" % vni)
-        r1.cmd_raises("bridge vlan add vid %d pvid untagged dev vx%d" % (vni, vni))
+        carry_vni(r1, "vx%d" % vni, vni, vni)
         r1.cmd_raises("ip link set vx%d up" % vni)
     r1.cmd_raises("ip link add link br0 name br0.100 type vlan id 100")
     r1.cmd_raises("ip link set br0.100 master RED")

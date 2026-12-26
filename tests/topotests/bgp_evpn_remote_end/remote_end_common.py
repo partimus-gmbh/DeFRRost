@@ -50,6 +50,7 @@ import socket
 
 from lib import evpn_state, evpn_state_kernel, evpn_state_zebra, topotest
 from lib.common_config import required_linux_kernel_version
+from lib.evpn_segment import add_segment_bridge
 from lib.mgmt_edit import (
     config_loads_ok,
     datastore,
@@ -151,12 +152,12 @@ def build_topo(tgen):
 
 
 def _bond(name, member):
-    "The commands that put member into the bond name, a port of br100"
+    "The commands that put member into the bond name, a port of vb100"
     return [
         "ip link add %s type bond mode active-backup miimon 100" % name,
         "ip link set %s down" % member,
         "ip link set %s master %s" % (member, name),
-        "ip link set %s master br100" % name,
+        "ip link set %s master vb100" % name,
         "ip link set %s up" % member,
         "ip link set %s up" % name,
     ]
@@ -170,26 +171,28 @@ def _linux(pe):
         "sysctl -w net.ipv4.conf.default.rp_filter=0",
         "ip link add t1 type vrf table 1001",
         "ip link set t1 up",
-        # what a host said once stays for the whole module
-        "ip link add br100 address 00:00:5e:00:64:01 type bridge stp_state 0"
-        " ageing_time 360000",
         "ip link add br4001 address 00:00:5e:00:40:%02x type bridge stp_state 0"
         % number,
+        "ip link set br4001 addrgenmode none",
+        "ip link set br4001 master t1",
+        "ip link set br4001 up",
+        "ip link add vxlan4001 type vxlan id 4001 dstport 4789 local %s nolearning"
+        % VTEP[pe.name],
+        "ip link set vxlan4001 master br4001 addrgenmode none",
+        "bridge link set dev vxlan4001 learning off neigh_suppress on",
+        "ip link set vxlan4001 up",
     ]
-    for vni in (100, 4001):
-        lines += [
-            "ip link set br%d addrgenmode none" % vni,
-            "ip link set br%d master t1" % vni,
-            "ip link set br%d up" % vni,
-            "ip link add vxlan%d type vxlan id %d dstport 4789 local %s nolearning"
-            % (vni, vni, VTEP[pe.name]),
-            "ip link set vxlan%d master br%d addrgenmode none" % (vni, vni),
-            "bridge link set dev vxlan%d learning off neigh_suppress on" % vni,
-            "ip link set vxlan%d up" % vni,
-        ]
-    lines += ["ip addr add 10.10.100.1/24 dev br100"]
+    pe.cmd_raises(" && ".join(lines))
+    add_segment_bridge(pe, 100, VTEP[pe.name], "t1", vid=100, mac="00:00:5e:00:64:01")
+    lines = [
+        # what a host said once stays for the whole module
+        "ip link set vb100 type bridge ageing_time 360000",
+        "bridge link set dev vxlan100 neigh_suppress on",
+        "ip link set br100 addrgenmode none",
+        "ip addr add 10.10.100.1/24 dev br100",
+    ]
     lines += [
-        "ip link set %s master br100 up" % port
+        "ip link set %s master vb100 up" % port
         for name, port in PORTS.values()
         if name == pe.name
     ]
@@ -204,7 +207,7 @@ def _linux(pe):
     if pe.name == "pe2":
         lines += [
             "ip link add quiet2 type dummy",
-            "ip link set quiet2 master br100 up",
+            "ip link set quiet2 master vb100 up",
         ]
     pe.cmd_raises(" && ".join(lines))
     # a neighbor that is silent for a minute stays, whatever else runs
@@ -244,32 +247,8 @@ def _hosts(tgen):
             )
 
 
-def _svi_of_its_own(pe):
-    """br100 becomes a VLAN-aware bridge with svi100 as the SVI of its one VLAN:
-    what the kernel does to an SVI does not touch the bridge"""
-    pe.cmd_raises(
-        " && ".join(
-            [
-                "ip addr del 10.10.100.1/24 dev br100",
-                "ip link set br100 nomaster",
-                "ip link set br100 type bridge vlan_default_pvid 100",
-                "ip link set br100 type bridge vlan_filtering 1",
-                "bridge vlan add dev br100 vid 100 self",
-                "ip link add link br100 name svi100 type vlan id 100",
-                "ip link set svi100 addrgenmode none",
-                "ip link set svi100 master t1",
-                "ip link set svi100 up",
-                "ip addr add 10.10.100.1/24 dev svi100",
-            ]
-        )
-    )
-    SVI["pe1"] = "svi100"
-
-
-def start(mod, svi_of_its_own=False):
-    """The topology of mod, a generator for its fixture. br100 is its own SVI,
-    or at pe1 a bridge with an SVI on it"""
-    SVI["pe1"] = "br100"
+def start(mod):
+    "The topology of mod, a generator for its fixture."
     if not topotest.platform_has_vrf() or not topotest.platform_has_evpn():
         pytest.skip("platform does not support VRF or EVPN")
     if required_linux_kernel_version("5.15") is not True:
@@ -279,8 +258,6 @@ def start(mod, svi_of_its_own=False):
     _hosts(tgen)
     for name in PES:
         _linux(tgen.gears[name])
-        if svi_of_its_own and name == "pe1":
-            _svi_of_its_own(tgen.gears[name])
         tgen.gears[name].load_frr_config(
             os.path.join(CWD, name, "frr.conf"), extra_daemons=[("bgpd", "--model")]
         )
@@ -632,8 +609,8 @@ def underlay_bgp(there):
 
 
 BGP_OF = {}
-# the SVI of bd100, set by start()
-SVI = {}
+# the SVI of bd100, a VLAN device on the bridge vb100
+SVI = {"pe1": "br100"}
 
 
 def svi_vrf(vrf):

@@ -39,6 +39,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.evpn_segment import add_segment_bridge, add_segment_vxlan
 from lib.mgmt_edit import edits_ok
 from lib.topogen import Topogen
 from rd_numbers_lib import (
@@ -90,14 +91,14 @@ def tgen(request):
     r2.cmd_raises("ip addr add 10.0.0.2/32 dev lo")
     add_vrf(r1, "RED", 10)
     add_vrf(r1, "BLUE", 20)
-    add_vni(r1, 100, "RED", VTEP)
+    add_segment_bridge(r1, 100, VTEP, "RED")
     add_vni(r1, 200, "RED")
     add_vni(r1, 300, "RED")
     add_vni(r1, 4001, "RED")
     add_vni(r1, 4002, "BLUE")
     add_subnet(r1, "red1", "RED", "10.10.1.1/24")
     add_subnet(r1, "blue1", "BLUE", "10.10.2.1/24")
-    add_segment(r1, 1, "br100")
+    add_segment(r1, 1, "vb100")
     for router in (r1, r2):
         router.load_frr_config(
             os.path.join(CWD, "router_id", router.name, "frr.conf"),
@@ -263,9 +264,7 @@ def test_segment_without_a_local_address(tgen):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     expect(segment_from(r2, VTEP), "with vxlan100's address")
     r1.cmd_raises("ip link del vxlan100")
-    r1.cmd_raises("ip link add vxlan100 type vxlan id 100 dstport 4789 nolearning")
-    r1.cmd_raises("ip link set vxlan100 master br100 addrgenmode none")
-    r1.cmd_raises("ip link set vxlan100 up")
+    add_segment_vxlan(r1, 100)
     for router in (r1, r2):
         expect(segment_from(router, "10.0.0.7"), "at %s" % router.name, count=20)
     router_id_moves(r1, r2, "10.0.0.7", "10.0.0.3")
