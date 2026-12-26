@@ -19,19 +19,25 @@ extern void zebra_add_import_table_route_map(afi_t afi, safi_t safi, const char 
 					     uint32_t table);
 extern void zebra_del_import_table_route_map(afi_t afi, safi_t safi, uint32_t table);
 
-extern route_map_result_t zebra_import_table_route_map_check(
-	int family, struct route_entry *re, const struct prefix *p,
-	struct nexthop *nexthop, const char *rmap_name);
-extern route_map_result_t zebra_route_map_check(afi_t family,
-						struct route_entry *re,
+/*
+ * The answers of zebra's route-maps about a next hop of a route. None writes
+ * into the next hop or the route. After an accept of zebra_route_map_check()
+ * src holds what the map sets, all zero for nothing, after a deny it is as it
+ * was.
+ */
+extern route_map_result_t zebra_import_table_route_map_check(int family,
+							     const struct route_entry *re,
+							     const struct prefix *p,
+							     const struct nexthop *nexthop,
+							     const char *rmap_name);
+extern route_map_result_t zebra_route_map_check(afi_t family, const struct route_entry *re,
 						const struct prefix *p,
-						struct nexthop *nexthop,
-						struct zebra_vrf *zvrf);
+						const struct nexthop *nexthop,
+						struct zebra_vrf *zvrf, union g_addr *src);
 extern route_map_result_t zebra_nht_route_map_check(afi_t afi, int client_proto,
-						    const struct prefix *p,
-						    struct zebra_vrf *zvrf,
-						    struct route_entry *re,
-						    struct nexthop *nexthop);
+						    const struct prefix *p, struct zebra_vrf *zvrf,
+						    const struct route_entry *re,
+						    const struct nexthop *nexthop);
 
 extern void zebra_route_map_set_delay_timer(uint32_t value);
 extern uint32_t zebra_route_map_get_delay_timer(void);

@@ -157,3 +157,17 @@ tests_isisd_test_isis_routemap_clauses_SOURCES = \
 	tests/lib/routemap_family.h \
 	# end
 EXTRA_DIST += tests/isisd/test_isis_routemap_clauses.py
+
+# what isisd keeps of a route-map it asked about a route
+if ISISD
+check_PROGRAMS += tests/isisd/test_isis_routemap_object
+endif
+tests_isisd_test_isis_routemap_object_CFLAGS = $(TESTS_CFLAGS)
+tests_isisd_test_isis_routemap_object_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_isisd_test_isis_routemap_object_LDADD = $(ISISD_TEST_LDADD)
+tests_isisd_test_isis_routemap_object_SOURCES = \
+	tests/isisd/test_isis_routemap_object.c \
+	tests/isisd/test_common.c \
+	tests/lib/routemap_object.h \
+	# end
+EXTRA_DIST += tests/isisd/test_isis_routemap_object.py

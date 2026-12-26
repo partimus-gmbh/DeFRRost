@@ -238,9 +238,10 @@ int __wrap_nexthop_active_update(struct route_node *rn, struct route_entry *re,
 	return __real_nexthop_active_update(rn, re, old_re);
 }
 
-route_map_result_t __wrap_zebra_route_map_check(afi_t family, struct route_entry *re,
-						const struct prefix *p, struct nexthop *nexthop,
-						struct zebra_vrf *zvrf)
+route_map_result_t __wrap_zebra_route_map_check(afi_t family, const struct route_entry *re,
+						const struct prefix *p,
+						const struct nexthop *nexthop,
+						struct zebra_vrf *zvrf, union g_addr *src)
 {
 	/* the device of a gateway alone is not known while there is no way to it */
 	if (!nexthop->ifindex)

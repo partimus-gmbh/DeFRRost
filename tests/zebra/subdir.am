@@ -1820,3 +1820,16 @@ tests_zebra_test_zebra_routemap_clauses_SOURCES = \
 	tests/lib/routemap_family.h \
 	# end
 EXTRA_DIST += tests/zebra/test_zebra_routemap_clauses.py
+
+# what zebra keeps of a route-map it asked about a next hop
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_routemap_object
+endif
+tests_zebra_test_zebra_routemap_object_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_routemap_object_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_routemap_object_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
+tests_zebra_test_zebra_routemap_object_SOURCES = \
+	tests/zebra/test_zebra_routemap_object.c \
+	tests/lib/routemap_object.h \
+	# end
+EXTRA_DIST += tests/zebra/test_zebra_routemap_object.py

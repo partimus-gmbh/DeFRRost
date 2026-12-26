@@ -985,8 +985,7 @@ int ospf_redistribute_default_set(struct ospf *ospf, int originate, int mtype,
 	return CMD_SUCCESS;
 }
 
-static int ospf_external_lsa_originate_check(struct ospf *ospf,
-					     struct external_info *ei)
+static int ospf_external_lsa_originate_check(struct ospf *ospf, const struct external_info *ei)
 {
 	/* If prefix is multicast, then do not originate LSA. */
 	if (IN_MULTICAST(ntohl(ei->p.prefix.s_addr))) {
@@ -1028,37 +1027,40 @@ int ospf_distribute_check_connected(struct ospf *ospf, struct external_info *ei)
 }
 
 
-/* Apply default route-map on ei received. */
-int ospf_external_info_apply_default_routemap(struct ospf *ospf,
-					      struct external_info *ei,
-					      struct external_info *default_ei)
+/* What a walk about ei starts with, tag is the one its clauses match. */
+static void ospf_route_map_object_init(struct ospf_route_map_object *obj,
+				       const struct external_info *ei, route_tag_t tag)
 {
-	struct ospf_redist *red;
-	int type = default_ei->type;
-	struct prefix_ipv4 *p = &ei->p;
-	struct route_map_set_values save_values;
+	*obj = (struct ospf_route_map_object){
+		.ei = ei,
+		.tag = tag,
+		.max_metric = OSPF_LS_INFINITY,
+	};
+	ospf_reset_route_map_set_values(&obj->route_map_set);
+}
 
+/*
+ * Whether the route ei lets the default route be originated. The route-map
+ * is a condition on ei: what it sets goes neither to ei, which has the
+ * values of its own redistribution, nor to the default route, which has
+ * those of its configuration.
+ */
+int ospf_external_info_apply_default_routemap(struct ospf *ospf, const struct external_info *ei,
+					      const struct external_info *default_ei)
+{
+	struct ospf_route_map_object obj;
+	struct ospf_redist *red;
 
 	if (!ospf_external_lsa_originate_check(ospf, default_ei))
 		return 0;
 
-	save_values = default_ei->route_map_set;
-	ospf_reset_route_map_set_values(&default_ei->route_map_set);
+	red = ospf_redist_lookup(ospf, default_ei->type, ospf->instance);
+	if (!red || !ROUTEMAP_NAME(red))
+		return 1;
 
-	/* apply route-map if needed */
-	red = ospf_redist_lookup(ospf, type, ospf->instance);
-	if (red && ROUTEMAP_NAME(red)) {
-		route_map_result_t ret;
-
-		ret = route_map_apply(ROUTEMAP(red), (struct prefix *)p, ei);
-
-		if (ret == RMAP_DENYMATCH) {
-			ei->route_map_set = save_values;
-			return 0;
-		}
-	}
-
-	return 1;
+	ospf_route_map_object_init(&obj, ei, ei->tag);
+	return route_map_apply(ROUTEMAP(red), (const struct prefix *)&ei->p, &obj) !=
+	       RMAP_DENYMATCH;
 }
 
 
@@ -1161,12 +1163,11 @@ static bool ospf_external_lsa_default_routemap_apply(struct ospf *ospf,
 int ospf_redistribute_check(struct ospf *ospf, struct external_info *ei,
 			    int *changed)
 {
-	struct route_map_set_values save_values;
+	struct ospf_route_map_object obj;
 	struct prefix_ipv4 *p = &ei->p;
 	struct ospf_redist *red;
 	uint8_t type = is_default_prefix4(&ei->p) ? DEFAULT_ROUTE : ei->type;
 	unsigned short instance = is_default_prefix4(&ei->p) ? 0 : ei->instance;
-	route_tag_t saved_tag = 0;
 
 	/* Default is handled differently. */
 	if (type == DEFAULT_ROUTE)
@@ -1197,37 +1198,25 @@ int ospf_redistribute_check(struct ospf *ospf, struct external_info *ei,
 		return 0;
 	}
 
-	save_values = ei->route_map_set;
-	ospf_reset_route_map_set_values(&ei->route_map_set);
-
-	saved_tag = ei->tag;
-	/* Resetting with original route tag */
-	ei->tag = ei->orig_tag;
+	/* the route as zebra gave it, whatever an earlier walk set */
+	ospf_route_map_object_init(&obj, ei, ei->orig_tag);
 
 	/* apply route-map if needed */
 	red = ospf_redist_lookup(ospf, type, instance);
-	if (red && ROUTEMAP_NAME(red)) {
-		route_map_result_t ret;
-
-		ret = route_map_apply(ROUTEMAP(red), (struct prefix *)p, ei);
-
-		if (ret == RMAP_DENYMATCH) {
-			ei->route_map_set = save_values;
-			if (IS_DEBUG_OSPF(zebra, ZEBRA_REDISTRIBUTE))
-				zlog_debug("Redistribute[%s]: (%s:%u:%u)%pFX filtered by route-map.",
-					   ospf_redist_string(type), OSPF_DEBUG_VRF(ospf), p);
-			return 0;
-		}
-
-		/* check if 'route-map set' changed something */
-		if (changed) {
-			*changed = !ospf_route_map_set_compare(
-				&ei->route_map_set, &save_values);
-
-			/* check if tag is modified */
-			*changed |= (saved_tag != ei->tag);
-		}
+	if (red && ROUTEMAP_NAME(red) &&
+	    route_map_apply(ROUTEMAP(red), (struct prefix *)p, &obj) == RMAP_DENYMATCH) {
+		if (IS_DEBUG_OSPF(zebra, ZEBRA_REDISTRIBUTE))
+			zlog_debug("Redistribute[%s]: (%s:%u:%u)%pFX filtered by route-map.",
+				   ospf_redist_string(type), OSPF_DEBUG_VRF(ospf), p);
+		return 0;
 	}
+
+	/* also without a route-map: the route may have the values of one that is gone */
+	if (changed)
+		*changed = !ospf_route_map_set_compare(&ei->route_map_set, &obj.route_map_set) ||
+			   ei->tag != obj.tag;
+	ei->route_map_set = obj.route_map_set;
+	ei->tag = obj.tag;
 
 	return 1;
 }
