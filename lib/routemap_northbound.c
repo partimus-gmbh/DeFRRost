@@ -1534,8 +1534,8 @@ static int rmap_fields_clause(const struct lyd_node *clause, void *arg)
 /*
  * The rules of an entry that read other leaves of it or of its map: a deny
  * entry goes on to no other entry (exit-policy next or goto), the map
- * does not call itself, a goto jumps forward. Circular calls through
- * other maps are not detected.
+ * does not call itself, a goto jumps forward. rmap_circle_map() finds a
+ * map that calls itself through others.
  */
 static int rmap_entry_rules(const struct lyd_node *entry, void *arg)
 {
@@ -1566,6 +1566,65 @@ static int rmap_entry_rules(const struct lyd_node *entry, void *arg)
 	return YANG_ITER_STOP;
 }
 
+/* A search for a map that calls itself through others. */
+struct rmap_circle_walk {
+	struct rmap_operands_walk *walk;
+	/* the maps from the first one to this one, each called by the one before */
+	struct ly_set *path;
+	/* the maps that lead to no circle */
+	struct ly_set *done;
+};
+
+static void rmap_circle_from(struct rmap_circle_walk *circle, const struct lyd_node *map)
+{
+	const struct lyd_node *entry, *called;
+	const char *name;
+
+	if (ly_set_contains(circle->done, map, NULL))
+		return;
+	ly_set_add(circle->path, map, true, NULL);
+	LY_LIST_FOR (lyd_child(map), entry) {
+		if (strcmp(entry->schema->name, "entry") || !yang_dnode_exists(entry, "call"))
+			continue;
+		name = yang_dnode_get_string(entry, "call");
+		called = yang_dnode_getf(map, "/frr-route-map:lib/route-map[name=%pSX]", name);
+		if (!called)
+			continue;
+		if (ly_set_contains(circle->path, called, NULL)) {
+			snprintfrr(circle->walk->errmsg, circle->walk->errmsg_len,
+				   "route-map %s sequence %u: the call of %s closes a circle of maps",
+				   yang_dnode_get_string(map, "name"),
+				   yang_dnode_get_uint16(entry, "sequence"), name);
+			circle->walk->found = true;
+			return;
+		}
+		rmap_circle_from(circle, called);
+		if (circle->walk->found)
+			return;
+	}
+	ly_set_rm_index(circle->path, circle->path->count - 1, NULL);
+	ly_set_add(circle->done, map, true, NULL);
+}
+
+static int rmap_circle_map(const struct lyd_node *map, void *arg)
+{
+	struct rmap_circle_walk *circle = arg;
+
+	rmap_circle_from(circle, map);
+	return circle->walk->found ? YANG_ITER_STOP : YANG_ITER_CONTINUE;
+}
+
+static void rmap_circles(const struct nb_config *candidate, struct rmap_operands_walk *walk)
+{
+	struct rmap_circle_walk circle = { .walk = walk };
+
+	if (ly_set_new(&circle.path) == LY_SUCCESS && ly_set_new(&circle.done) == LY_SUCCESS)
+		yang_dnode_iterate(rmap_circle_map, &circle, candidate->dnode,
+				   "/frr-route-map:lib/route-map[entry/call]");
+	ly_set_free(circle.path, NULL);
+	ly_set_free(circle.done, NULL);
+}
+
 /*
  * A clause without its operand installs nothing and would make every
  * process that applies it fail the entry, an entry that breaks
@@ -1586,6 +1645,9 @@ static int rmap_validate_candidate(const struct nb_config *candidate,
 
 	yang_dnode_iterate(rmap_entry_rules, &walk, candidate->dnode,
 			   "/frr-route-map:lib/route-map/entry");
+	if (walk.found)
+		return NB_ERR_VALIDATION;
+	rmap_circles(candidate, &walk);
 	if (walk.found)
 		return NB_ERR_VALIDATION;
 	yang_dnode_iterate(rmap_fields_clause, &walk, candidate->dnode,
