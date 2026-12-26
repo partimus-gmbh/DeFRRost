@@ -338,7 +338,7 @@ static void port(bool up)
 	struct ipaddr itself;
 
 	str2ipaddr(US, &itself);
-	bgp_evpn_local_es_add(base, &segment, itself, up, 1, false);
+	bgp_evpn_local_es_add(base, &segment, itself, up, 1, false, false, 0);
 	settled();
 }
 
@@ -753,7 +753,7 @@ static bool esi_and_election(bool zebra_first)
 	for (int step = 0; step < 2; step++) {
 		if ((step == 0) == zebra_first) {
 			bgp_evpn_local_es_del(base, &segment);
-			bgp_evpn_local_es_add(base, &next, itself, true, 1, false);
+			bgp_evpn_local_es_add(base, &next, itself, true, 1, false, false, 0);
 			settled();
 		} else {
 			entry_esi = "03:00:00:5e:00:53:00:00:00:21";
@@ -837,7 +837,7 @@ static bool entries_of_several(void)
 	for (int i = 0; i < SEGMENTS; i++) {
 		snprintfrr(text, sizeof(text), "03:00:00:5e:00:53:00:00:00:1%d", i);
 		str_to_esi(text, &esis[i]);
-		bgp_evpn_local_es_add(base, &esis[i], itself, true, 1, false);
+		bgp_evpn_local_es_add(base, &esis[i], itself, true, 1, false, false, 0);
 	}
 	/* two digits to the base of 3: no entry, preference 1, preference 2 */
 	for (unsigned int step = 0; right && step < 27 * 27; step++) {
@@ -1195,11 +1195,12 @@ static bool zebra_heard(const char *want)
 /* zebra has the segment, with the number of its life. It says so again when its port moves. */
 static void zebra_names_segment(uint64_t number, bool up)
 {
+	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
 	struct ipaddr itself;
 
 	str2ipaddr(US, &itself);
-	bgp_evpn_local_es_add(base, &segment, itself, up, number, false);
-	bgp_evpn_df_newest(&segment, number);
+	bgp_evpn_local_es_add(base, &segment, itself, up, number, false, es && es->port_locked,
+			      number);
 }
 
 static void zebra_names_evi(int i, uint64_t number, enum evpn_df_older older)
@@ -1708,7 +1709,12 @@ static void zebra_draws(uint64_t number)
 /* zebra tells the segment again: whether its port is locked, and its newest number. */
 static void zebra_tells_port(bool locked, uint64_t newest)
 {
-	bgp_evpn_df_es_port(&segment, locked, newest);
+	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct ipaddr itself;
+
+	str2ipaddr(US, &itself);
+	bgp_evpn_local_es_add(base, &segment, itself, CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP),
+			      es->df_number, false, locked, newest);
 	settled();
 }
 
@@ -3147,8 +3153,8 @@ static void segment_told(void)
 	struct ipaddr itself;
 
 	str2ipaddr(US, &itself);
-	bgp_evpn_local_es_add(base, &segment, itself, port_up, last_number, false);
-	bgp_evpn_df_es_port(&segment, port_locked, last_number);
+	bgp_evpn_local_es_add(base, &segment, itself, port_up, last_number, false, port_locked,
+			      last_number);
 }
 
 static struct bgp_evpn_es *segment_here(void)

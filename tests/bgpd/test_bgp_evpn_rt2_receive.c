@@ -1466,7 +1466,7 @@ static void local_segment_cases(void)
 
 	str2ipaddr("192.0.2.1", &vtep);
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &local_esi);
-	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false, false, 0);
 	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
 				  &(struct zapi_evpn_es_evi){ .number = 1 });
 	es = bgp_evpn_es_find(&local_esi);
@@ -1523,7 +1523,7 @@ static void group_number_cases(void)
 
 	str2ipaddr("192.0.2.1", &vtep);
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &local_esi);
-	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false, false, 0);
 	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
 				  &(struct zapi_evpn_es_evi){ .number = 1 });
 	es = bgp_evpn_es_find(&local_esi);
@@ -1595,7 +1595,7 @@ static void segment_reference_cases(void)
 
 	restart(false);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false, false, 0);
 	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
 				  &(struct zapi_evpn_es_evi){ .number = 1 });
 	es = bgp_evpn_es_find(&local_esi);
@@ -1670,7 +1670,7 @@ static void segment_change_cases(void)
 	given("the hosts on a remote segment", hosts_segment_local(false));
 
 	hosts_nexthop_set(false);
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false, false, 0);
 	hosts_nexthop_set(true);
 	check("a segment local since its hosts were unreachable", hosts_segment_local(true));
 
@@ -1685,7 +1685,7 @@ static void segment_change_cases(void)
 	drain(red);
 	reachable = false;
 	hosts_receive(&esi);
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false, false, 0);
 	reachable = true;
 	hosts_nexthop_set(true);
 	check("a segment local since its hosts were received unreachable",
@@ -1698,7 +1698,7 @@ static void segment_change_cases(void)
 	drain(red);
 	site_own();
 	hosts_receive(&esi);
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false, false, 0);
 	site_none();
 	check("a segment local since its hosts were left out by the site of origin",
 	      hosts_segment_local(true));
@@ -1706,7 +1706,7 @@ static void segment_change_cases(void)
 
 	SET_FLAG(from->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
 	hosts_receive(&esi);
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false, false, 0);
 	given("the hosts on a segment that is local now", hosts_segment_local(true));
 	given("the replay", bgp_soft_reconfig_in(from, AFI_L2VPN, SAFI_EVPN));
 	check("a segment local since its hosts were stored", hosts_segment_local(true));
@@ -1738,7 +1738,7 @@ static void segment_copies_cases(void)
 		const char *with = evi ? "with an EVI" : "without an EVI";
 
 		withdrawn = 0;
-		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true);
+		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true, false, 0);
 		if (evi)
 			bgp_evpn_local_es_evi_add(base, &esi, L2VNI,
 						  &(struct zapi_evpn_es_evi){ .number = 1 });
@@ -1748,17 +1748,17 @@ static void segment_copies_cases(void)
 			   "a segment %s in LACP bypass: no copy is withdrawn on the way", with);
 		check(name, !withdrawn);
 		withdrawn = 0;
-		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false, false, 0);
 		snprintfrr(name, sizeof(name), "the end of LACP bypass of a segment %s", with);
 		check(name, host_copies("the end of the bypass", 0));
 		snprintfrr(name, sizeof(name),
 			   "the end of LACP bypass of a segment %s: each copy is withdrawn once",
 			   with);
 		check(name, withdrawn == array_size(moving_hosts));
-		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true);
+		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true, false, 0);
 		snprintfrr(name, sizeof(name), "LACP bypass again of a segment %s", with);
 		check(name, host_copies("the bypass", 1));
-		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false, false, 0);
 		if (evi)
 			bgp_evpn_local_es_evi_del(base, &esi, L2VNI);
 		bgp_evpn_local_es_del(base, &esi);
@@ -1766,12 +1766,12 @@ static void segment_copies_cases(void)
 		check(name, host_copies("the end of the segment", 1));
 	}
 
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false, false, 0);
 	check("a segment that becomes local without an EVI", host_copies("the add", 0));
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true, false, 0);
 	bgp_evpn_local_es_del(base, &esi);
 	withdrawn = 0;
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false, false, 0);
 	check("a segment that ended in LACP bypass is local again without it",
 	      host_copies("the add", 0) && withdrawn == array_size(moving_hosts));
 	bgp_evpn_local_es_del(base, &esi);
@@ -1842,7 +1842,7 @@ static void segment_selection_cases(void)
 	given("the preferred path selected on a remote segment",
 	      selected_path(&paths[0]) == BY_PROXY);
 
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false, false, 0);
 	check("a segment becomes local: the path of the host itself is selected",
 	      selected_path(&paths[0]) == ITSELF);
 	bgp_evpn_local_es_del(base, &esi);
@@ -1850,7 +1850,7 @@ static void segment_selection_cases(void)
 	      selected_path(&paths[0]) == BY_PROXY);
 
 	site_own();
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false, false, 0);
 	site_none();
 	check("a segment local since the site of origin left the paths out: the selection",
 	      selected_path(&paths[0]) == ITSELF);
@@ -1865,7 +1865,7 @@ static void segment_selection_cases(void)
 		receive(&paths[i]);
 	given("the preferred path selected before the segment is local",
 	      selected_path(&paths[0]) == BY_PROXY);
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false, false, 0);
 	imported = 0;
 	site_none();
 	check("paths the site of origin left out from the start: each is imported once",
@@ -1956,7 +1956,7 @@ static void segment_set(enum segment_state to)
 		}
 	} else {
 		bgp_evpn_local_es_add(base, &changing_esi, vtep, to == PORT_UP || to == BYPASS_UP,
-				      32767, to == BYPASS_UP || to == BYPASS_DOWN);
+				      32767, to == BYPASS_UP || to == BYPASS_DOWN, false, 0);
 		if (at == REMOTE)
 			bgp_evpn_local_es_evi_add(base, &changing_esi, L2VNI,
 						  &(struct zapi_evpn_es_evi){ .number = 1 });
@@ -2406,7 +2406,7 @@ static void segment_unreachable_host_case(void)
 	hosts_receive(&esi);
 	given("the hosts on a remote segment", hosts_segment_local(false));
 	path_nexthop_set(moving_hosts[0].pi, false);
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false, false, 0);
 	drain_to_zebra();
 	check("a segment becomes local behind an unreachable host: the next host is told",
 	      told_of(host)->command == ZEBRA_REMOTE_MACIP_ADD &&
@@ -2616,7 +2616,7 @@ static void segment_last_host_case(void)
 	const struct told *t;
 
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_evpn_local_es_add(base, &changing_esi, vtep, false, 32767, false);
+	bgp_evpn_local_es_add(base, &changing_esi, vtep, false, 32767, false, false, 0);
 	changing_host_learn(OF_THIS_NODE);
 	key_of(&changing_host[0], &evp, &prd);
 	dest = bgp_evpn_vni_ip_node_lookup(bd100->ip_table, &evp, NULL);
@@ -3230,7 +3230,7 @@ static void one_update_cases(void)
 	str2ipaddr("192.0.2.1", &vtep);
 	given("the segments", str_to_esi("03:00:00:5e:00:53:00:00:00:01", &local_esi) &&
 				      str_to_esi("03:00:00:5e:00:53:00:00:00:07", &peer_esi));
-	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false, false, 0);
 	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
 				  &(struct zapi_evpn_es_evi){ .number = 1 });
 

@@ -4010,8 +4010,7 @@ static int bgp_zebra_process_local_es_add(ZAPI_CALLBACK_ARGS)
 
 	frrtrace(4, frr_bgp, evpn_mh_local_es_add_zrecv, &esi, &originator_ip, active, bypass);
 
-	bgp_evpn_local_es_add(bgp, &esi, originator_ip, active, number, !!bypass);
-	bgp_evpn_df_es_port(&esi, locked, newest);
+	bgp_evpn_local_es_add(bgp, &esi, originator_ip, active, number, !!bypass, locked, newest);
 
 	return 0;
 }

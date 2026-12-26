@@ -298,7 +298,7 @@ static void local_set(bool local)
 		return;
 	str2ipaddr(ITSELF, &itself);
 	if (local)
-		bgp_evpn_local_es_add(base, &segment, itself, true, 32767, false);
+		bgp_evpn_local_es_add(base, &segment, itself, true, 32767, false, false, 0);
 	else
 		bgp_evpn_local_es_del(base, &segment);
 	now.not_local = !local;

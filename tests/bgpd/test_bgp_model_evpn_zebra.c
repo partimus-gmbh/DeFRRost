@@ -704,7 +704,7 @@ static void segment_add(const char *text)
 	esi_t esi;
 
 	str_to_esi(text, &esi);
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false, false, 0);
 	bgp_model_evpn_rd_pass_due();
 }
 
@@ -1277,7 +1277,7 @@ static void segment_kind_cases(void)
 
 	all_in_service();
 	str_to_esi(SEGMENT1, &esi);
-	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true, false, 0);
 	ok = CHECK_FLAG(segment(SEGMENT1)->flags, BGP_EVPNES_BYPASS) && member(SEGMENT1, 100);
 	play(PORT1_LEAVES);
 	ok = ok && !member(SEGMENT1, 100);

@@ -640,7 +640,7 @@ static void df_log(struct bgp_evpn_es *es, struct df_members *m)
 	darr_free(mismatch);
 }
 
-void bgp_evpn_df_es_add(struct bgp_evpn_es *es, uint64_t number, bool known)
+void bgp_evpn_df_es_add(struct bgp_evpn_es *es, uint64_t number, uint64_t newest, bool known)
 {
 	const bool same = known && es->df_number == number;
 	struct bgp_evpn_es_evi *es_evi;
@@ -649,6 +649,7 @@ void bgp_evpn_df_es_add(struct bgp_evpn_es *es, uint64_t number, bool known)
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 		evpn_df_teller_segment(&es_evi->df, same);
 	es->df_number = number;
+	es->df_newest = newest;
 	if (!known) {
 		es->df_peers_due = true;
 		es->port_told_set = false;
@@ -676,17 +677,6 @@ void bgp_evpn_df_newest(const esi_t *esi, uint64_t newest)
 	/* the answers for the EVIs do not stand on it, that for the port does */
 	es->df_port_marked = true;
 	df_pass_ask();
-}
-
-void bgp_evpn_df_es_port(const esi_t *esi, bool locked, uint64_t newest)
-{
-	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
-
-	if (!es || !bgp_evpn_is_es_local(es))
-		return;
-	es->port_locked = locked;
-	bgp_evpn_es_hosts_look(esi);
-	bgp_evpn_df_newest(esi, newest);
 }
 
 void bgp_evpn_df_es_end(struct bgp_evpn_es *es)

@@ -204,7 +204,7 @@ static void segment_add(struct bgp *bgp)
 	struct ipaddr addr = {};
 
 	str2ipaddr(VTEP, &addr);
-	bgp_evpn_local_es_add(bgp, &esi, addr, true, 32767, false);
+	bgp_evpn_local_es_add(bgp, &esi, addr, true, 32767, false, false, 0);
 	bgp_model_evpn_rd_pass_due();
 }
 
@@ -401,9 +401,9 @@ static void two_segments_add(struct bgp *bgp, esi_t *first, esi_t *second)
 	struct ipaddr addr = {};
 
 	str2ipaddr(VTEP, &addr);
-	bgp_evpn_local_es_add(bgp, first, addr, true, 32767, false);
+	bgp_evpn_local_es_add(bgp, first, addr, true, 32767, false, false, 0);
 	bgp_model_evpn_rd_pass_due();
-	bgp_evpn_local_es_add(bgp, second, addr, true, 32767, false);
+	bgp_evpn_local_es_add(bgp, second, addr, true, 32767, false, false, 0);
 	bgp_model_evpn_rd_pass_due();
 }
 
@@ -622,7 +622,7 @@ static void tell(struct bgp *bgp, unsigned int nth)
 	esi_t one = esi_of(nth);
 
 	str2ipaddr(VTEP, &addr);
-	bgp_evpn_local_es_add(bgp, &one, addr, true, 32767, false);
+	bgp_evpn_local_es_add(bgp, &one, addr, true, 32767, false, false, 0);
 }
 
 static void tell_next(struct event *event)

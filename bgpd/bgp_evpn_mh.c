@@ -2674,7 +2674,7 @@ int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi)
  * ES.
  */
 int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_ip, bool oper_up,
-			  uint64_t number, bool bypass)
+			  uint64_t number, bool bypass, bool locked, uint64_t newest)
 {
 	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
 	struct ipaddr endpoint;
@@ -2702,10 +2702,12 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 		zlog_debug("add local es %s orig-ip %pIA number %" PRIu64 " %s", es->esi_str,
 			   &originator_ip, number, bypass ? "bypass" : "");
 
+	/* in front of all that can ask for the segment's hosts */
+	es->port_locked = locked;
 	endpoint = bgp_model_evpn_endpoint(&originator_ip, &es->endpoint_follows);
 	bgp_evpn_local_es_address_set(es, &endpoint);
 	bgp_evpn_es_local_info_set(bgp, es, bypass);
-	bgp_evpn_df_es_add(es, number, known);
+	bgp_evpn_df_es_add(es, number, newest, known);
 
 	/* import all remote Type-4 routes in the ES table */
 	if (new_es)
