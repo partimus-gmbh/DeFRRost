@@ -43,13 +43,20 @@ static void check(const char *what, bool ok)
 		failed++;
 }
 
-static struct external_info *route_add(struct ospf *ospf, uint8_t type, const char *prefix)
+/* NULL: zebra says nothing new of the route */
+static struct external_info *route_told(struct ospf *ospf, uint8_t type, const char *prefix,
+					route_tag_t tag)
 {
 	struct in_addr nexthop = { .s_addr = INADDR_ANY };
 	struct prefix_ipv4 p;
 
 	assert(str2prefix_ipv4(prefix, &p));
-	return ospf_external_info_add(ospf, type, 0, p, 0, nexthop, ROUTE_TAG, ROUTE_METRIC);
+	return ospf_external_info_add(ospf, type, 0, p, 0, nexthop, tag, ROUTE_METRIC);
+}
+
+static struct external_info *route_add(struct ospf *ospf, uint8_t type, const char *prefix)
+{
+	return route_told(ospf, type, prefix, ROUTE_TAG);
 }
 
 static bool has(const struct external_info *ei, int metric, int metric_type, route_tag_t tag)
@@ -141,6 +148,32 @@ static void check_redistribution(struct ospf *ospf)
 	check("a route without a map is told as unchanged", !changed);
 }
 
+/* zebra gives the route another tag while a map sets one */
+static void check_zebra_tag(struct ospf *ospf)
+{
+	static const char prefix[] = "10.152.0.0/24";
+	static const struct object_set tag_ten[] = { { "tag", "10" }, {} };
+	struct external_info *ei = route_told(ospf, ZEBRA_ROUTE_STATIC, prefix, 1);
+	struct external_info *told;
+	bool ok;
+
+	ok = redistributed(ospf, ei, tag_ten, OBJECT_ACCEPT, NULL) && has(ei, -1, -1, 10);
+	told = route_told(ospf, ZEBRA_ROUTE_STATIC, prefix, 1);
+	check("the same tag of zebra is nothing new under a map that sets one", ok && !told);
+	if (told)
+		ei = told;
+
+	/* the map has set it again */
+	redistributed(ospf, ei, tag_ten, OBJECT_ACCEPT, NULL);
+	told = route_told(ospf, ZEBRA_ROUTE_STATIC, prefix, 10);
+	check("a new tag of zebra is new, also the one that the map sets", told);
+	if (told)
+		ei = told;
+	ospf_routemap_unset(ospf_redist_lookup(ospf, ZEBRA_ROUTE_STATIC, 0));
+	ok = ospf_redistribute_check(ospf, ei, NULL);
+	check("without the map the route has the new tag", ok && has(ei, -1, -1, 10));
+}
+
 static void check_default(struct ospf *ospf)
 {
 	struct external_info *ei, *default_ei;
@@ -191,6 +224,7 @@ int main(int argc, char **argv)
 	ospf = ospf_new_alloc(0, VRF_DEFAULT_NAME);
 
 	check_redistribution(ospf);
+	check_zebra_tag(ospf);
 	check_default(ospf);
 	return failed ? 1 : 0;
 }
