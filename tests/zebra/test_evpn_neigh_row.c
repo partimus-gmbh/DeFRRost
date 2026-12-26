@@ -585,12 +585,12 @@ static bool host_answers(const struct krow *k, enum zneigh_whose whose, bool loc
  * A route has the address, and the row is still that of a host a peer told of.
  * new: the row had another MAC or none. claims: a host here has put it there
  */
-static enum zneigh_news over_synced_row(const struct krow *k, bool new, bool claims)
+static enum zneigh_news over_synced_row(const struct krow *k, bool new, bool claims, bool to_ask)
 {
 	if (k->state == NUD_NOARP || k->state == NUD_PERMANENT)
 		return ZNEIGH_NEWS_ANSWERED;
 	if (new && k->state == NUD_REACHABLE)
-		return ZNEIGH_NEWS_ANSWERED;
+		return to_ask ? ZNEIGH_NEWS_NOT_ACTIVE : ZNEIGH_NEWS_ANSWERED;
 	return new && claims ? ZNEIGH_NEWS_NOT_ACTIVE : ZNEIGH_NEWS_NONE;
 }
 
@@ -649,12 +649,18 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 	bool silent = (!new && !set) ||
 		      ((k->state == NUD_DELAY || k->state == NUD_PROBE) && k->mac == A);
 
+	/* nobody knows the row, and a host elsewhere has the address: it is asked */
+	bool to_ask = entry == E_REMOTE && k->mac != A && had == NO_MAC &&
+		      k->state == NUD_REACHABLE;
+
 	if (entry == E_NEXT_HOP || entry == E_NO_L2)
 		return news == ZNEIGH_NEWS_NONE;
+	if (whose == ZNEIGH_HOSTS && to_ask)
+		return news == ZNEIGH_NEWS_NOT_ACTIVE;
 	if (whose == ZNEIGH_HOSTS && ((others && silent) || (asked && !at_segment)))
 		return news == ZNEIGH_NEWS_NONE;
 	if (whose == ZNEIGH_SYNC && entry == E_REMOTE)
-		return news == over_synced_row(k, new, here && k->mac != A && had_other);
+		return news == over_synced_row(k, new, here && k->mac != A && had_other, to_ask);
 	while (line->whose != whose || !fits(line->answers, answers) ||
 	       !fits(line->local, local) || !fits(line->newer, newer))
 		line++;
@@ -3583,7 +3589,7 @@ int main(int argc, char **argv)
 	      walked_facts == 1966080 && walked_news == 311040 && walked_starts == 594 &&
 		      walked_paths == 15414 && walked_writers == 322744 &&
 		      walked_states == 597481 && walked_sayings == 111010 &&
-		      walked_claims == 331432 && walked_backs == 59131 &&
+		      walked_claims == 331880 && walked_backs == 59131 &&
 		      walked_static_backs == 143660);
 
 	quiet = true;

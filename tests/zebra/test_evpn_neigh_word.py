@@ -33,6 +33,10 @@ CASES = [
     "every order: a host that a peer of the segment told of, the old one at a segment, and another program writes",
     "every order: a host elsewhere, over a row of a peer's host, and another program writes",
     "every order: a host elsewhere, over a row of a peer's host at a segment, and another program writes",
+    "every operation: a host of a peer has the row, reachable",
+    "every operation: a host of a peer has the row, stale",
+    "every operation: the row is the host's own, reachable",
+    "every operation: the row is the host's own, stale",
 ]
 
 for case in CASES:

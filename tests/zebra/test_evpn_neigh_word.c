@@ -153,12 +153,17 @@ static bool says_something(uint16_t state, enum before told)
 	return state == NUD_REACHABLE && told == TOLD_PROBE;
 }
 
-/* What follows for the entry from a row with A that is new */
-static enum zneigh_news news_of_new(uint16_t state, enum holder who, bool at_segment)
+/*
+ * What follows for the entry from a row with A that is new. known: something was known
+ * of the row before. Else the kernel's timer can have said REACHABLE
+ */
+static enum zneigh_news news_of_new(uint16_t state, enum holder who, bool at_segment, bool known)
 {
 	/* the question to the one that the route names, zebra asks it too */
 	if (who == HELD_BY_MOVED && state_asks(state))
 		return ZNEIGH_NEWS_NONE;
+	if (!known && who == HELD_ELSEWHERE && state == NUD_REACHABLE)
+		return ZNEIGH_NEWS_NOT_ACTIVE;
 	/* one that has not answered has claimed the address, and is asked */
 	if (!state_answers(state) && (at_segment || who == HELD_ELSEWHERE))
 		return ZNEIGH_NEWS_NOT_ACTIVE;
@@ -167,7 +172,9 @@ static enum zneigh_news news_of_new(uint16_t state, enum holder who, bool at_seg
 
 static enum zneigh_news wanted(uint16_t state, enum before told, enum holder who, bool at_segment)
 {
-	return says_something(state, told) ? news_of_new(state, who, at_segment) : ZNEIGH_NEWS_NONE;
+	return says_something(state, told)
+		       ? news_of_new(state, who, at_segment, told >= TOLD_OTHER_MAC)
+		       : ZNEIGH_NEWS_NONE;
 }
 
 static unsigned int listed;
@@ -246,7 +253,7 @@ static bool over_a_write_right(enum holder who)
 				struct zneigh_facts facts = facts_of(who, at_segment, &before);
 
 				if (zneigh_news(&facts, &row, &obj) !=
-				    news_of_new(states[is], who, at_segment))
+				    news_of_new(states[is], who, at_segment, true))
 					return false;
 			}
 	return true;
@@ -478,8 +485,8 @@ static enum truth truth_of_write(const struct world *w, enum holder who, enum ma
 		unsure |= !memcmp(&w->queue[i].row.mac, &mac, ETH_ALEN);
 	if (w->out && unsure)
 		return LOOKS_ALIKE;
-	/* its mark goes with the write: that shows it */
-	if (!w->zebras && !w->synced && w->state && w->mac == which)
+	/* a mark that goes with the write says nothing, zebra takes it off too */
+	if (!w->zebras && w->state && w->mac == which)
 		return state_asks(state) ? KERNELS_DOING : LOOKS_ALIKE;
 	return state_asks(state) ? QUESTION : WORD;
 }
@@ -607,6 +614,369 @@ static bool every_order_of_synced_right(bool at_segment, unsigned int others)
 			    others ? ORDER_LEN_OTHERS : ORDER_LEN);
 }
 
+/* ---- every operation ---- */
+
+/*
+ * zebra's side as it is: the entry, the wish, the operations and the object. The
+ * first host has its row, a peer of the segment told of it. Then the peer goes, routes
+ * come and go, and each operation ends in each way it can.
+ */
+#define ORDER_LEN_REAL 9
+
+enum has_it {
+	/* the host here, by its own row */
+	HAS_HOST,
+	/* the host here, and a peer has told of it */
+	HAS_PEERS_HOST,
+	/* B elsewhere */
+	HAS_REMOTE,
+	/* no entry */
+	HAS_NOBODY,
+};
+
+/* How an operation goes */
+enum goes {
+	GOES_WELL,
+	/* the kernel takes no write */
+	GOES_REFUSED,
+	/* the answer to the first write is lost, and nothing was done or all of it */
+	GOES_LOST,
+	GOES_DONE_AND_LOST,
+	GOES_MAX,
+};
+
+enum real_happens {
+	REAL_HOST_COMES_BACK,
+	REAL_OTHER_CLAIMS,
+	REAL_HOST_DIES,
+	REAL_TIME_GOES,
+	REAL_PACKET,
+	REAL_PEER_GOES,
+	REAL_ROUTE_COMES,
+	REAL_ROUTE_GOES,
+	REAL_READ,
+	REAL_PAUSE_OVER,
+	REAL_OPERATION,
+	REAL_MAX = REAL_OPERATION + GOES_MAX,
+};
+
+struct real_told {
+	struct zneigh_row row;
+	enum truth truth;
+	bool answer;
+	uint32_t request;
+	struct zfdb_dev_result result;
+};
+
+struct real {
+	struct zneigh_row row;
+	bool confirmed;
+	bool alive;
+	struct real_told queue[QUEUE_MAX];
+	unsigned int n;
+
+	enum has_it entry;
+	struct zneigh_row before;
+	struct zneigh_obj obj;
+	bool landed;
+	uint32_t requests;
+	int64_t now;
+	/* what follows is another entry's */
+	bool ended;
+};
+
+static struct zneigh_facts real_facts(const struct real *w)
+{
+	return (struct zneigh_facts){
+		.has_l2 = true,
+		.service = 1,
+		.known = true,
+		.kind = w->entry == HAS_NOBODY	 ? ZNEIGH_KIND_NONE
+			: w->entry == HAS_REMOTE ? ZNEIGH_KIND_REMOTE
+						 : ZNEIGH_KIND_LOCAL,
+		.mac = mac_of(w->entry == HAS_NOBODY   ? NO_MAC
+			      : w->entry == HAS_REMOTE ? B
+						       : A),
+		.peer_active = w->entry == HAS_PEERS_HOST,
+		.kernel_vouches = true,
+		.said_here = true,
+		.before = w->before,
+	};
+}
+
+static void real_step(struct real *w, enum zfdb_event_kind kind, const struct real_told *answer)
+{
+	const struct zneigh_facts facts = real_facts(w);
+	struct zneigh_event ev = { .kind = kind };
+
+	ev.now = w->now;
+	ev.waits = true;
+	ev.device_lives = true;
+	ev.start_over = true;
+	ev.service = 1;
+	ev.wish = zneigh_wish(&facts);
+	if (answer) {
+		ev.request = answer->request;
+		ev.result = answer->result;
+	}
+	zneigh_step(&w->obj, &ev);
+	if (w->obj.state != ZFDB_DUE)
+		return;
+	ev.kind = ZFDB_EV_SEND;
+	if (!zneigh_step(&w->obj, &ev).send)
+		return;
+	ev.kind = ZFDB_EV_QUEUED;
+	ev.request = ++w->requests;
+	zneigh_step(&w->obj, &ev);
+	w->landed = false;
+}
+
+static bool real_tell(struct real *w, enum truth truth)
+{
+	if (w->n == QUEUE_MAX)
+		return false;
+	w->queue[w->n++] = (struct real_told){ .row = w->row, .truth = truth };
+	return true;
+}
+
+/* A host says that it has the address. In the row of another its mark stays */
+static bool real_claims(struct real *w, enum mac which)
+{
+	const struct ethaddr mac = mac_of(which);
+
+	if (w->row.whose != ZNEIGH_NOBODYS && !memcmp(&w->row.mac, &mac, ETH_ALEN))
+		return false;
+	if (w->row.whose == ZNEIGH_NOBODYS)
+		w->row = row_of(NUD_STALE, which);
+	w->row.mac = mac;
+	w->row.state = NUD_STALE;
+	w->confirmed = false;
+	return real_tell(w, WORD);
+}
+
+static bool real_time_goes(struct real *w)
+{
+	bool confirmed = w->confirmed;
+	bool answers = w->alive || w->row.mac.octet[5] == C;
+
+	/* a host elsewhere is not asked here */
+	if (w->row.whose != ZNEIGH_HOSTS && w->row.whose != ZNEIGH_SYNC)
+		return false;
+	w->confirmed = false;
+	switch (w->row.state) {
+	case NUD_REACHABLE:
+		w->row.state = NUD_STALE;
+		return real_tell(w, KERNELS_DOING);
+	case NUD_DELAY:
+		w->row.state = confirmed ? NUD_REACHABLE : NUD_PROBE;
+		return real_tell(w, KERNELS_DOING);
+	case NUD_PROBE:
+		if (answers)
+			w->row.state = NUD_REACHABLE;
+		else if (w->row.whose == ZNEIGH_SYNC)
+			/* the kernel keeps a row with the mark */
+			w->row.state = NUD_STALE;
+		else
+			w->row = (struct zneigh_row){};
+		return real_tell(w, answers ? WORD : KERNELS_DOING);
+	}
+	return false;
+}
+
+/* The kernel's answer to one message. false: there is no room for what it tells */
+static bool real_kernel(struct real *w, enum zfdb_dev_msg msg, const struct zneigh_write *write,
+			enum goes *goes, struct zneigh_answer *answer)
+{
+	bool lost = *goes == GOES_LOST || *goes == GOES_DONE_AND_LOST;
+	bool there = w->row.whose != ZNEIGH_NOBODYS;
+
+	*answer = (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_TAKEN };
+	if (msg == ZFDB_DEV_MSG_LOOK || (msg == ZFDB_DEV_MSG_CREATE && there)) {
+		answer->kind = there && msg == ZFDB_DEV_MSG_LOOK ? ZFDB_DEV_ANSWER_ROW
+								 : ZFDB_DEV_ANSWER_ERROR;
+		answer->err = there ? EEXIST : ENOENT;
+		answer->row = w->row;
+		return true;
+	}
+	if (msg != ZFDB_DEV_MSG_DELETE && *goes == GOES_REFUSED) {
+		*answer = (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR, .err = EINVAL };
+		return true;
+	}
+	if (lost)
+		answer->kind = ZFDB_DEV_ANSWER_LOST;
+	if (*goes == GOES_LOST)
+		return true;
+	if (msg == ZFDB_DEV_MSG_DELETE) {
+		w->row = (struct zneigh_row){};
+		return real_tell(w, KERNELS_DOING);
+	}
+	w->row = (struct zneigh_row){
+		.whose = write->learned	 ? ZNEIGH_REMOTE
+			 : write->synced ? ZNEIGH_SYNC
+					 : ZNEIGH_HOSTS,
+		.there = true,
+		.synced = write->synced,
+		.state = write->state,
+		.mac = write->mac,
+	};
+	w->confirmed = false;
+	return true;
+}
+
+static bool real_operation(struct real *w, enum goes goes)
+{
+	struct zneigh_operation op = { .wish = w->obj.sent };
+	enum zfdb_dev_msg msg;
+	struct zneigh_answer answer;
+
+	if (w->obj.state != ZFDB_OUT || w->landed)
+		return false;
+	for (msg = zneigh_next(&op, NULL); msg != ZFDB_DEV_MSG_END; msg = zneigh_next(&op, &answer))
+		if (!real_kernel(w, msg, &op.write, &goes, &answer))
+			return false;
+	if (w->n == QUEUE_MAX)
+		return false;
+	w->landed = true;
+	w->queue[w->n++] = (struct real_told){
+		.answer = true,
+		.request = w->obj.request,
+		.result = op.result,
+	};
+	return true;
+}
+
+static bool real_read(struct real *w)
+{
+	const struct real_told first = w->queue[0];
+	const struct zneigh_facts facts = real_facts(w);
+	const bool known = w->obj.state != ZFDB_NONE;
+	const struct zneigh_wish wish = zneigh_wish(&facts);
+	const struct zneigh_obj was = known ? w->obj : (struct zneigh_obj){};
+	enum zneigh_news news;
+
+	memmove(w->queue, w->queue + 1, --w->n * sizeof(w->queue[0]));
+	if (first.answer) {
+		real_step(w, ZFDB_EV_ANSWER, &first);
+		return true;
+	}
+	news = zneigh_news(&facts, &first.row, known ? &w->obj : NULL);
+	if (known)
+		zneigh_shown(&w->obj, &first.row);
+	w->before = first.row;
+	if (w->entry != HAS_REMOTE) {
+		/* the entry is another one behind that */
+		w->ended = first.truth == WORD || first.row.whose == ZNEIGH_NOBODYS;
+	} else if (news == ZNEIGH_NEWS_ANSWERED || news == ZNEIGH_NEWS_NOT_ACTIVE) {
+		w->ended = true;
+	}
+	if (!w->ended && (!zneigh_as_wished(&first.row, &wish) ||
+			  (!known && first.row.whose != ZNEIGH_HOSTS))) {
+		real_step(w, ZFDB_EV_KICK, NULL);
+		if (!known)
+			zneigh_shown(&w->obj, &first.row);
+	}
+	if (w->entry != HAS_REMOTE || first.row.whose == ZNEIGH_NOBODYS ||
+	    truth_heard(HELD_ELSEWHERE, &(struct told){ first.row, first.truth }, news))
+		return true;
+	/* nobody knows the row: it is asked, and not announced */
+	if (first.truth == KERNELS_DOING && news == ZNEIGH_NEWS_NOT_ACTIVE &&
+	    facts.before.whose == ZNEIGH_NOBODYS && is_zero_mac(&was.shown))
+		return true;
+	/* zebra does not know its own row until it has tried again */
+	if (first.truth == WORD && first.row.whose == ZNEIGH_REMOTE &&
+	    was.last.outcome == ZFDB_DEV_NOT_KNOWN)
+		return true;
+	printf("  whose %d state 0x%x with MAC %d, %s: news %d. Before: whose %d MAC %d, told %d\n",
+	       first.row.whose, first.row.state, first.row.mac.octet[5], truths[first.truth], news,
+	       was.shown_whose, was.shown.octet[5], was.told);
+	return false;
+}
+
+static bool real_entry(struct real *w, enum has_it entry)
+{
+	w->entry = entry;
+	real_step(w, ZFDB_EV_KICK, NULL);
+	return true;
+}
+
+static bool real_happen(struct real *w, int what, bool *right)
+{
+	switch (what) {
+	case REAL_HOST_COMES_BACK:
+		return w->alive && real_claims(w, A);
+	case REAL_OTHER_CLAIMS:
+		return real_claims(w, C);
+	case REAL_HOST_DIES:
+		if (!w->alive)
+			return false;
+		w->alive = false;
+		return true;
+	case REAL_TIME_GOES:
+		return real_time_goes(w);
+	case REAL_PACKET:
+		if (w->row.whose == ZNEIGH_REMOTE ||
+		    (w->row.state != NUD_STALE && w->row.state != NUD_DELAY) || w->confirmed)
+			return false;
+		w->confirmed = w->row.state == NUD_DELAY && w->alive;
+		w->row.state = NUD_DELAY;
+		return true;
+	case REAL_PEER_GOES:
+		return w->entry == HAS_PEERS_HOST && real_entry(w, HAS_HOST);
+	case REAL_ROUTE_COMES:
+		return w->entry != HAS_REMOTE && real_entry(w, HAS_REMOTE);
+	case REAL_ROUTE_GOES:
+		return w->entry == HAS_REMOTE && real_entry(w, HAS_NOBODY);
+	case REAL_READ:
+		if (!w->n)
+			return false;
+		*right = real_read(w);
+		return true;
+	case REAL_PAUSE_OVER:
+		if (w->obj.state != ZFDB_HOLD)
+			return false;
+		w->now += 1000000000;
+		real_step(w, ZFDB_EV_PAUSE_OVER, NULL);
+		return true;
+	}
+	return real_operation(w, what - REAL_OPERATION);
+}
+
+static unsigned int real_orders;
+
+static bool real_orders_right(const struct real *from, unsigned int left)
+{
+	for (int what = 0; left && what < REAL_MAX; what++) {
+		struct real w = *from;
+		bool right = true;
+
+		if (!real_happen(&w, what, &right))
+			continue;
+		real_orders++;
+		if (!right || (!w.ended && !real_orders_right(&w, left - 1))) {
+			printf("    behind event %d\n", what);
+			return false;
+		}
+	}
+	return true;
+}
+
+/* synced: a peer has told of the host. Else the row is the kernel's own, and told */
+static bool every_operation_right(bool synced, uint16_t state)
+{
+	struct real start = { .alive = true, .now = 1, .entry = synced ? HAS_PEERS_HOST : HAS_HOST };
+
+	if (synced) {
+		real_step(&start, ZFDB_EV_KICK, NULL);
+		real_operation(&start, GOES_WELL);
+		real_read(&start);
+		start.row.state = state;
+	} else {
+		start.row = row_of(state, A);
+		start.before = start.row;
+	}
+	return real_orders_right(&start, ORDER_LEN_REAL);
+}
+
 int main(int argc, char **argv)
 {
 	check("the list: a host elsewhere", list_right(HELD_ELSEWHERE));
@@ -634,6 +1004,14 @@ int main(int argc, char **argv)
 			check(name, every_order_of_synced_right(at_segment, others));
 		}
 	}
-	printf("listed: %u, orders: %u\n", listed, orders);
+	check("every operation: a host of a peer has the row, reachable",
+	      every_operation_right(true, NUD_REACHABLE));
+	check("every operation: a host of a peer has the row, stale",
+	      every_operation_right(true, NUD_STALE));
+	check("every operation: the row is the host's own, reachable",
+	      every_operation_right(false, NUD_REACHABLE));
+	check("every operation: the row is the host's own, stale",
+	      every_operation_right(false, NUD_STALE));
+	printf("listed: %u, orders: %u, with real operations: %u\n", listed, orders, real_orders);
 	return failed;
 }

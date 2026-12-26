@@ -2716,6 +2716,131 @@ static void more_than_are_out(void)
 }
 
 /* What one case leaves is not there for the next one */
+/* So many hosts, each has its row in the kernel when zebra starts */
+#define MANY_HOSTS 20000
+
+static struct ipaddr one_of_many(unsigned int number)
+{
+	struct ipaddr addr = host(0);
+
+	if (ipv6) {
+		addr.ipaddr_v6.s6_addr[14] = number & 0xff;
+		addr.ipaddr_v6.s6_addr[13] = number >> 8;
+	} else {
+		addr.ipaddr_v4.s_addr = htonl(0x0a000000 + number);
+	}
+	return addr;
+}
+
+static void has_asked(const char *name, unsigned int before, unsigned int want)
+{
+	unsigned int count = neigh_operations - before;
+
+	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, count == want ? "OK" : "failed");
+	if (count != want)
+		printf("  operations: %u, wanted: %u\n", count, want);
+	failed |= count != want;
+}
+
+/* A host that nobody else has is here by its row. zebra asks none of them at its start */
+static void start_with_many_hosts(void)
+{
+	static const uint16_t states[] = { NUD_REACHABLE, NUD_STALE, NUD_DELAY };
+	unsigned int here = 0, before = neigh_operations;
+	struct zneigh_row row = { .whose = ZNEIGH_HOSTS, .mac = mac_a };
+	const struct zebra_neigh *n;
+	struct ipaddr addr;
+
+	mac_learned(plain_port(), &mac_a);
+	settle();
+	for (unsigned int i = 0; i < MANY_HOSTS; i++) {
+		addr = one_of_many(i);
+		row.state = states[i % array_size(states)];
+		row_told(svi10, &addr, &row, true);
+	}
+	settle();
+	zneigh_start_ends();
+	settle();
+	for (unsigned int i = 0; i < MANY_HOSTS; i++) {
+		addr = one_of_many(i);
+		n = zebra_evpn_neigh_lookup(evpn, &addr);
+		here += n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) &&
+			!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
+	}
+	printf("%s, a start with many hosts, each is here: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       here == MANY_HOSTS ? "OK" : "failed");
+	failed |= here != MANY_HOSTS;
+	has_asked("a start with many hosts, none is asked", before, 0);
+}
+
+/* Nobody has told of the row, and a host elsewhere has the address: the row is asked */
+static void row_nobody_knows(bool answers)
+{
+	const struct ipaddr addr = host(1);
+
+	ip = addr;
+	clean();
+	zrouter.zav.neigh_mark = true;
+	zneigh_start_ends();
+	mac_learned(plain_port(), &mac_a);
+	settle();
+	route_in(evpn, 1, &mac_b, 0);
+	mac_route_in(evpn, &mac_b);
+	/* in front of zebra's write */
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	check(answers ? "a row that nobody knows, its host is there"
+		      : "a row that nobody knows, its host has gone",
+	      "local a not active");
+	settle();
+	state_is(answers ? "its host is there, the kernel asks it"
+			 : "its host has gone, the kernel asks it",
+		 NUD_PROBE);
+	if (answers) {
+		kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+		settle();
+		check("its host is there, it answers", "local a");
+		return;
+	}
+	kernel_drop(kernel_find(svi10->ifindex, &addr));
+	settle();
+	check("its host has gone, the route has the address", "remote b");
+	rows("its host has gone, the row is the route's", "svi10 1 remote b, 1 heard");
+}
+
+static void unknown_row_answers(void)
+{
+	row_nobody_knows(true);
+}
+
+static void unknown_row_ends(void)
+{
+	row_nobody_knows(false);
+}
+
+/*
+ * A peer told of the host and has let go: zebra has taken its mark off the row, and no
+ * message has told of the row at all. What the kernel's timer says of it then is no word
+ * of the host, which is asked.
+ */
+static void row_that_was_a_peers(void)
+{
+	ip = host(1);
+	clean();
+	zrouter.zav.neigh_mark = true;
+	zneigh_start_ends();
+	mac_learned(bond, &mac_a);
+	peer_says(&mac_a, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
+	settle();
+	zebra_evpn_sync_neigh_del(zebra_evpn_neigh_lookup(evpn, &ip));
+	settle();
+	rows("the peer has let go of its host", "svi10 1 host a");
+	route_in(evpn, 1, &mac_b, 0);
+	mac_route_in(evpn, &mac_b);
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	check("a host of a peer that has let go, the kernel's timer tells of it",
+	      "local a not active");
+}
+
 static void alone(void (*walk)(void))
 {
 	pid_t pid = fork();
@@ -3002,6 +3127,10 @@ int main(int argc, char **argv)
 		alone(comes_with_a_static_mac);
 		alone(claims_with_a_segment);
 		alone(claims_without_one);
+		alone(start_with_many_hosts);
+		alone(unknown_row_answers);
+		alone(unknown_row_ends);
+		alone(row_that_was_a_peers);
 		alone(mac_of_a_peer);
 		alone(bound_address);
 		alone(kernel_without_the_mark);
