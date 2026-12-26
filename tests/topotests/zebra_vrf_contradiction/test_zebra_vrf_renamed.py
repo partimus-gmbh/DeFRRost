@@ -141,6 +141,28 @@ def test_a_new_device_of_the_old_name(r1, rename):
     expect(check_routes, r1, {10: RED, 20: BLUE})
 
 
+def check_pim(r1, vrf, dev):
+    "pimd has the interface in vrf, up. It asks zebra for the interfaces once."
+    out = r1.vtysh_cmd("show ip pim vrf %s interface json" % vrf, isjson=True) or {}
+    state = out.get(dev, {}).get("state")
+    return None if state == "up" else "%s in %s: %s" % (dev, vrf, out)
+
+
+def test_a_name_whose_table_is_taken(r1, rename):
+    """Another VRF waits for RED's table and has it with the end of the first name.
+    RED is there again without a table: its routes and its port come when that VRF
+    goes."""
+    r1.vtysh_multicmd("configure terminal\ninterface r1-eth0\nip pim")
+    expect(check_pim, r1, "RED", "r1-eth0")
+    rename(r1, "RED", "PINK")
+    r1.cmd_raises("ip link add WAITS type vrf table 10")
+    rename(r1, "PINK", "RED")
+    expect(check_routes, r1, {20: BLUE})
+    r1.cmd_raises("ip link del WAITS")
+    expect(check_routes, r1, {10: RED, 20: BLUE})
+    expect(check_pim, r1, "RED", "r1-eth0")
+
+
 def test_memory_leaks(tgen):
     "Run the memory leak test and report results."
     if not tgen.is_memleak_enabled():
