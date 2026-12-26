@@ -21,6 +21,7 @@
 #include "zebra/rib.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_ns.h"
+#include "zebra/interface.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_routemap.h"
 #include "zebra/redistribute.h"
@@ -645,13 +646,14 @@ stream_failure:
 /* Interface up information. */
 void zebra_interface_up_update(struct interface *ifp)
 {
+	const struct zebra_if *zif = ifp->info;
 	struct zserv *client;
 
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("MESSAGE: ZEBRA_INTERFACE_UP %s vrf %s(%u)",
 			   ifp->name, ifp->vrf->name, ifp->vrf->vrf_id);
 
-	if (ifp->ptm_status || !ifp->ptm_enable) {
+	if (zif->told && (ifp->ptm_status || !ifp->ptm_enable)) {
 		frr_each (zserv_client_list, &zrouter.client_list, client) {
 			/* Do not send unsolicited messages to synchronous
 			 * clients.
@@ -666,10 +668,14 @@ void zebra_interface_up_update(struct interface *ifp)
 	}
 }
 
-/* Interface down information. */
-void zebra_interface_down_update(struct interface *ifp)
+/* Down for the clients, if they have the interface. */
+static void interface_down_tell(struct interface *ifp)
 {
+	const struct zebra_if *zif = ifp->info;
 	struct zserv *client;
+
+	if (!zif->told)
+		return;
 
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("MESSAGE: ZEBRA_INTERFACE_DOWN %s vrf %s(%u)",
@@ -682,14 +688,22 @@ void zebra_interface_down_update(struct interface *ifp)
 
 		zsend_interface_update(ZEBRA_INTERFACE_DOWN, client, ifp);
 	}
+}
 
+/* Interface down information. */
+void zebra_interface_down_update(struct interface *ifp)
+{
+	interface_down_tell(ifp);
 	zebra_neigh_del_all(ifp);
 }
 
-/* Interface information update. */
+/* The clients have the interface from now on. */
 void zebra_interface_add_update(struct interface *ifp)
 {
+	struct zebra_if *zif = ifp->info;
 	struct zserv *client;
+
+	zif->told = true;
 
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("MESSAGE: ZEBRA_INTERFACE_ADD %s vrf %s(%u)",
@@ -706,9 +720,18 @@ void zebra_interface_add_update(struct interface *ifp)
 	}
 }
 
+/* The interface goes down and is gone for the clients, if they have it. */
 void zebra_interface_delete_update(struct interface *ifp)
 {
+	struct zebra_if *zif = ifp->info;
 	struct zserv *client;
+
+	if (!zif->told)
+		return;
+	/* one that is down is down for them too */
+	if (if_is_operative(ifp))
+		interface_down_tell(ifp);
+	zif->told = false;
 
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("MESSAGE: ZEBRA_INTERFACE_DELETE %s vrf %s(%u)",
@@ -728,6 +751,7 @@ void zebra_interface_delete_update(struct interface *ifp)
 void zebra_interface_address_add_update(struct interface *ifp,
 					struct connected *ifc)
 {
+	const struct zebra_if *zif = ifp->info;
 	struct zserv *client;
 
 	if (IS_ZEBRA_DEBUG_EVENT) {
@@ -748,16 +772,19 @@ void zebra_interface_address_add_update(struct interface *ifp,
 	/* IRB sets advertise the addresses their device has. */
 	zebra_evpn_adv_schedule_if(ifp);
 
+	/* an address goes with its interface, and once: the clients count them */
+	if (!zif->told || !CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL) ||
+	    CHECK_FLAG(ifc->conf, ZEBRA_IFC_TOLD))
+		return;
+	SET_FLAG(ifc->conf, ZEBRA_IFC_TOLD);
+
 	frr_each (zserv_client_list, &zrouter.client_list, client) {
 		/* Do not send unsolicited messages to synchronous clients. */
 		if (client->synchronous)
 			continue;
 
-		if (CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL)) {
-			client->connected_rt_add_cnt++;
-			zsend_interface_address(ZEBRA_INTERFACE_ADDRESS_ADD,
-						client, ifp, ifc);
-		}
+		client->connected_rt_add_cnt++;
+		zsend_interface_address(ZEBRA_INTERFACE_ADDRESS_ADD, client, ifp, ifc);
 	}
 }
 
@@ -783,6 +810,10 @@ void zebra_interface_address_delete_update(struct interface *ifp,
 	 */
 	zebra_evpn_adv_schedule_if(ifp);
 
+	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_TOLD))
+		return;
+	UNSET_FLAG(ifc->conf, ZEBRA_IFC_TOLD);
+
 	frr_each (zserv_client_list, &zrouter.client_list, client) {
 		/* Do not send unsolicited messages to synchronous clients. */
 		if (client->synchronous)
@@ -793,53 +824,6 @@ void zebra_interface_address_delete_update(struct interface *ifp,
 			zsend_interface_address(ZEBRA_INTERFACE_ADDRESS_DELETE,
 						client, ifp, ifc);
 		}
-	}
-}
-
-/* Interface VRF change. May need to delete from clients not interested in
- * the new VRF. Note that this function is invoked *prior* to the VRF change.
- */
-void zebra_interface_vrf_update_del(struct interface *ifp, vrf_id_t new_vrf_id)
-{
-	struct zserv *client;
-
-	if (IS_ZEBRA_DEBUG_EVENT)
-		zlog_debug("MESSAGE: ZEBRA_INTERFACE_DELETE %s VRF Id %u -> %u",
-			   ifp->name, ifp->vrf->vrf_id, new_vrf_id);
-
-	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		/* Do not send unsolicited messages to synchronous clients. */
-		if (client->synchronous)
-			continue;
-
-		/* Need to delete if the client is not interested in the new
-		 * VRF. */
-		zsend_interface_update(ZEBRA_INTERFACE_DOWN, client, ifp);
-		client->ifdel_cnt++;
-		zsend_interface_delete(client, ifp);
-	}
-}
-
-/* Interface VRF change. This function is invoked *post* VRF change and sends an
- * add to clients who are interested in the new VRF but not in the old VRF.
- */
-void zebra_interface_vrf_update_add(struct interface *ifp, vrf_id_t old_vrf_id)
-{
-	struct zserv *client;
-
-	if (IS_ZEBRA_DEBUG_EVENT)
-		zlog_debug("MESSAGE: ZEBRA_INTERFACE_ADD %s VRF Id %u -> %u",
-			   ifp->name, old_vrf_id, ifp->vrf->vrf_id);
-
-	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		/* Do not send unsolicited messages to synchronous clients. */
-		if (client->synchronous)
-			continue;
-
-		/* Need to add if the client is interested in the new VRF. */
-		client->ifadd_cnt++;
-		zsend_interface_add(client, ifp);
-		zsend_interface_addresses(client, ifp);
 	}
 }
 
@@ -1111,7 +1095,11 @@ void zebra_import_table_rm_update(const char *rmap)
 /* Interface parameters update */
 void zebra_interface_parameters_update(struct interface *ifp)
 {
+	const struct zebra_if *zif = ifp->info;
 	struct zserv *client;
+
+	if (!zif->told)
+		return;
 
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("MESSAGE: ZEBRA_INTERFACE_LINK_PARAMS %s vrf %s(%u)",

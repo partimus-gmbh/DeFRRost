@@ -47,6 +47,7 @@
 
 #include "zebra/interface.h"
 #include "zebra/rib.h"
+#include "zebra/router-id.h"
 #include "zebra/table_manager.h"
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn.h"
@@ -61,6 +62,7 @@
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_ns.h"
+#include "zebra/zebra_nhg.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -120,17 +122,12 @@ static struct interface *dev_new(const char *name, enum zebra_iftype type, vrf_i
 	return ifp;
 }
 
-/* The kernel's VRF device name with the id vrf_id and its table, as zebra takes a link of it */
+/* The kernel's VRF device name with the id vrf_id and its table */
 static void vrf_device(const char *name, vrf_id_t vrf_id, uint32_t table)
 {
-	struct vrf *had = vrf_lookup_by_id(vrf_id), *vrf;
-	bool renamed = had && !strmatch(had->name, name);
+	struct vrf *vrf = zebra_vrf_device_told(vrf_id, name, table);
 
-	vrf = vrf_update(vrf_id, name);
 	assert(vrf);
-	if (renamed && vrf == had)
-		zebra_vrf_renamed(vrf);
-	zebra_vrf_device_table(vrf, table);
 }
 
 /* The VRF device goes; its VRF stays, as one the configuration holds. */
@@ -157,6 +154,7 @@ static void vrfs_make(void)
 	size_t i;
 
 	table_manager_enable(zebra_vrf_alloc(vrf));
+	router_id_init(vrf->info);
 	vrf_enable(vrf);
 	zebra_vrf_init();
 	for (i = 0; i < array_size(vrfs); i++) {
@@ -878,7 +876,7 @@ static void device_single_rows(void)
 	check_held("single device: and the instance goes", "101 0 MACs, 0 VTEPs; 102 none");
 }
 
-/* The underlay VRF has another name and no commit or VRF event followed: the selection stands. */
+/* The underlay VRF has another name: every instance ends, and starts with the name. */
 static void device_underlay_renamed_rows(void)
 {
 	struct interface *vx;
@@ -888,13 +886,19 @@ static void device_underlay_renamed_rows(void)
 	vx = vxlan_new("vx101", 101, 11, false);
 	declare_as("dc", "U", true, "", BD("bd1", "101") "," BD("bd2", "102"));
 	kernel_reads_end();
+	first = sent_count();
 	vrf_device("U2", U_ID, 1060);
+	check_told("underlay renamed: every instance ends", first, "end 101, end 102");
 	first = sent_count();
 	vxlan_free(vx);
 	vxlan_new("vx101", 101, 11, false);
-	check_told("underlay renamed: a device made again has its instance", first,
-		   "end 101, start 101");
-	check_held("underlay renamed: beside the others", BOTH_NEW);
+	check_told("underlay renamed: a device made then has none", first, "");
+	check_held("underlay renamed: nor has the other", "101 none; 102 none");
+	first = sent_count();
+	vrf_device("U", U_ID, 1060);
+	kernel_reads_end();
+	check_told("underlay named back: both start", first, "start 101, start 102");
+	check_held("underlay named back: both are there", BOTH_NEW);
 }
 
 /* The kernel has the VLAN of a port in this state. */
@@ -2208,12 +2212,13 @@ static void replay_underlay_renamed_rows(void)
 	mac_told(11, 1);
 	zebra_settle();
 	host_reads_end(0);
+	first = sent_count();
 	vrf_device("U2", U_ID, 1060);
+	check_told("underlay renamed: no VRF has the name, both end", first, "end 101, end 102");
 	first = sent_count();
 	bgpd_ask_all();
 	kernel_reads_end();
-	check_told("underlay renamed, all asked for: no VRF has the name, both end", first,
-		   "end 101, end 102");
+	check_told("underlay renamed, all asked for: nothing is told", first, "");
 	check("underlay renamed, all asked for: EVPN is off", zebra_evpn_on() ? "on" : "off",
 	      "off");
 	check_dones("underlay renamed, all asked for: the answer", first,
@@ -5476,6 +5481,10 @@ int main(int argc, char **argv)
 	dplane_ctx_q_init(&asked);
 	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
 	zebra_rib_init();
+	/* the connected routes of a VRF that comes */
+	zrouter.nhgs = hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal, "groups");
+	zrouter.nhgs_id = hash_create_size(8, zebra_nhg_id_key, zebra_nhg_hash_id_equal,
+					   "groups by id");
 	zebra_evpn_init();
 	zebra_vxlan_init();
 	zebra_vty_init();

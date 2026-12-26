@@ -15,6 +15,10 @@ FAMILIES = ["IPv4", "IPv6"]
 CASES = [
     "one address comes and goes",
     "two addresses come and go",
+    "an address that is named again goes",
+    "an address that is taken back again",
+    "an address with two masks",
+    "an address on two interfaces",
     "one address, the VRF is taken",
     "two addresses, the VRF is taken",
     "two addresses, the VRF is taken and comes back",

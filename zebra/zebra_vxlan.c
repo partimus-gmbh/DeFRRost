@@ -5041,9 +5041,6 @@ static void zevpn_segments_went_off(void)
 	zebra_evpn_remote_es_cleanup(RIB_CUT_ALL, NULL);
 }
 
-/* no pass or run over every tenant was behind a VRF's new name so far */
-static bool zevpn_vrf_renamed;
-
 static void zevpn_subnets_end_undue_one(struct zebra_evpn *zevpn, void *arg)
 {
 	zebra_evpn_subnets_end_undue(zevpn);
@@ -5094,7 +5091,6 @@ static void zebra_evpn_model_change(bool for_all)
 	struct zevpn_l2_plan l2;
 	struct zevpn_l3_run l3;
 
-	zevpn_vrf_renamed = false;
 	zevpn_l3_run_plan(&l3, held, asked, NULL);
 	zevpn_l2_pass_plan(&l2, held, asked);
 	if (held && moved)
@@ -5248,16 +5244,10 @@ void zebra_evpn_stop(void)
 	zevpn_full_next();
 }
 
-void zebra_evpn_vrf_renamed(void)
-{
-	zevpn_vrf_renamed = true;
-}
-
 void zebra_evpn_vrf_changed(struct vrf *vrf)
 {
 	struct zebra_vrf *held, *asked;
 	struct zevpn_l3_run run;
-	bool all = zevpn_vrf_renamed;
 
 	if (!zevpn_started)
 		return;
@@ -5272,13 +5262,11 @@ void zebra_evpn_vrf_changed(struct vrf *vrf)
 		zevpn_full_next();
 		return;
 	}
-	zevpn_vrf_renamed = false;
-	zevpn_l3_run_plan(&run, held, asked, all ? NULL : vrf);
+	zevpn_l3_run_plan(&run, held, asked, vrf);
 	zevpn_l3_run_ends(&run);
-	zevpn_l2_walk(all ? zevpn_subnets_end_undue_one : zevpn_subnets_end_undue_in, vrf);
-	/* the run of one VRF marks its L3 instance alone, that of all marks every instance */
-	if (!all)
-		zevpn_l2_walk(zevpn_due_in, vrf);
+	zevpn_l2_walk(zevpn_subnets_end_undue_in, vrf);
+	/* the run marks the VRF's L3 instance alone */
+	zevpn_l2_walk(zevpn_due_in, vrf);
 	zevpn_l3_run_starts(&run);
 	zevpn_consumers_due();
 	zevpn_look_due();

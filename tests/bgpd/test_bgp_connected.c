@@ -262,6 +262,86 @@ static void two_addresses_case(const struct family *family)
 	end(family, "two addresses come and go");
 }
 
+/* zebra names the address again, with each message of the link: it is one address. */
+static void named_again_case(const struct family *family)
+{
+	struct world w;
+
+	begin();
+	world_make(&w, family);
+	for (int i = 0; i < 3; i++)
+		address_add(&w, family->address[0]);
+	address_add(&w, family->address[1]);
+	subnet_there(&w, "with both addresses");
+	address_delete(&w, family->address[0]);
+	subnet_there(&w, "with the second address");
+	address_delete(&w, family->address[1]);
+	subnet_gone(&w, "without an address");
+	world_end(&w);
+	end(family, "an address that is named again goes");
+}
+
+/* The link goes down, and the address goes then: it is taken back once. */
+static void taken_back_again_case(const struct family *family)
+{
+	struct world w;
+
+	begin();
+	world_make(&w, family);
+	bgp_connected_delete(w.bgp, address_add(&w, family->address[0]));
+	address_add(&w, family->address[1]);
+	address_delete(&w, family->address[0]);
+	subnet_there(&w, "with the second address");
+	address_delete(&w, family->address[1]);
+	subnet_gone(&w, "without an address");
+	world_end(&w);
+	end(family, "an address that is taken back again");
+}
+
+/* One address with two masks: two connected prefixes of one interface. */
+static void two_masks_case(const struct family *family)
+{
+	char wide[PREFIX_STRLEN];
+	struct prefix p;
+	struct world w;
+
+	begin();
+	assert(str2prefix(family->address[0], &p));
+	p.prefixlen = strtoul(strchr(family->wide_subnet, '/') + 1, NULL, 10);
+	prefix2str(&p, wide, sizeof(wide));
+	world_make(&w, family);
+	address_add(&w, family->address[0]);
+	address_add(&w, wide);
+	address_delete(&w, family->address[0]);
+	check("the table has the wider subnet alone", table_is(&w, family->wide_subnet));
+	address_delete(&w, wide);
+	subnet_gone(&w, "without an address");
+	world_end(&w);
+	end(family, "an address with two masks");
+}
+
+/* The same address on another interface is one more, and says nothing of the first. */
+static void two_interfaces_case(const struct family *family)
+{
+	struct interface *first;
+	struct world w;
+
+	begin();
+	world_make(&w, family);
+	first = w.ifp;
+	address_add(&w, family->address[0]);
+	w.ifp = if_get_by_name("eth1", BLUE_ID, "blue");
+	address_add(&w, family->address[0]);
+	address_delete(&w, family->address[0]);
+	subnet_there(&w, "with the address on the first interface");
+	if_delete(&w.ifp);
+	w.ifp = first;
+	address_delete(&w, family->address[0]);
+	subnet_gone(&w, "without an address on both");
+	world_end(&w);
+	end(family, "an address on two interfaces");
+}
+
 static void taken_case(const struct family *family, int addresses, const char *name)
 {
 	struct world w;
@@ -383,6 +463,10 @@ int main(void)
 	for (i = 0; i < array_size(families); i++) {
 		one_address_case(&families[i]);
 		two_addresses_case(&families[i]);
+		named_again_case(&families[i]);
+		taken_back_again_case(&families[i]);
+		two_masks_case(&families[i]);
+		two_interfaces_case(&families[i]);
 		taken_case(&families[i], 1, "one address, the VRF is taken");
 		taken_case(&families[i], 2, "two addresses, the VRF is taken");
 		back_case(&families[i]);

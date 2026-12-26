@@ -222,7 +222,7 @@ static void connected_announce(struct interface *ifp, struct connected *ifc)
 
 	zebra_interface_address_add_update(ifp, ifc);
 
-	if (if_is_operative(ifp)) {
+	if (zebra_if_is_usable(ifp)) {
 		/* up from here on, before it was not there */
 		SET_FLAG(ifc->conf, ZEBRA_IFC_DOWN);
 		connected_counts(ifp, ifc, ifc);
@@ -274,7 +274,8 @@ static int connected_same(struct connected *ifc1, struct connected *ifc2)
 	if (ifc1->flags != ifc2->flags)
 		return 0;
 
-	if (ifc1->conf != ifc2->conf)
+	/* whether the clients have it is no part of the address */
+	if ((ifc1->conf ^ ifc2->conf) & ~ZEBRA_IFC_TOLD)
 		return 0;
 
 	if (ifc1->destination)
@@ -432,7 +433,7 @@ void connected_add_ipv4(struct interface *ifp, int flags,
 	/* If we get a notification from the kernel,
 	 * we can safely assume the address is known to the kernel */
 	SET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
-	if (!if_is_operative(ifp))
+	if (!zebra_if_is_usable(ifp))
 		SET_FLAG(ifc->conf, ZEBRA_IFC_DOWN);
 
 	/* Allocate new connected address. */
@@ -645,7 +646,7 @@ void connected_add_ipv6(struct interface *ifp, int flags,
 	/* If we get a notification from the kernel,
 	 * we can safely assume the address is known to the kernel */
 	SET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
-	if (!if_is_operative(ifp))
+	if (!zebra_if_is_usable(ifp))
 		SET_FLAG(ifc->conf, ZEBRA_IFC_DOWN);
 
 	/* Allocate new connected address. */

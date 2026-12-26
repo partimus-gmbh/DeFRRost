@@ -221,9 +221,12 @@ static void attach(struct vrf *vrf, uint32_t table)
 static void interface(const char *name, vrf_id_t vrf_id, const char *vrf_name)
 {
 	struct interface *ifp = if_get_by_name(name, vrf_id, vrf_name);
+	struct zebra_if *zif = XCALLOC(MTYPE_TMP, sizeof(*zif));
 
-	ifp->info = XCALLOC(MTYPE_TMP, sizeof(struct zebra_if));
+	ifp->info = zif;
 	SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
+	/* zebra's clients hear of one in a VRF that is up, by the VRF's number */
+	zif->told = vrf_is_enabled(ifp->vrf) && vrf_lookup_by_id(ifp->vrf->vrf_id) == ifp->vrf;
 }
 
 #define RED_ID	  10
@@ -314,13 +317,12 @@ static void interface_dump(void)
 
 	first = nframes[session_index(client)];
 	interface_request(client, VRF_DEFAULT);
-	expect("the interface dump names the interfaces of every object of the id index", client,
-	       first, IF_ADDS, "if(0 eth0) if(10 red-if) if(20 held-if) if(30 slave30)");
+	expect("the interface dump names the interfaces the other clients have", client, first,
+	       IF_ADDS, "if(0 eth0) if(10 red-if)");
 
 	first = nframes[session_index(client)];
 	interface_request(client, HELD_ID);
-	expect("a held-down VRF's interface request answers its interfaces", client, first,
-	       IF_ADDS, "if(20 held-if)");
+	expect("a held-down VRF's interface request answers none", client, first, IF_ADDS, "");
 
 	first = nframes[session_index(client)];
 	interface_request(client, RED_ID);
@@ -329,8 +331,7 @@ static void interface_dump(void)
 
 	first = nframes[session_index(client)];
 	interface_request(client, SHARED_ID);
-	expect("the request of a placeholder's id answers the id's slaves", client, first, IF_ADDS,
-	       "if(30 slave30)");
+	expect("the request of a placeholder's id answers none", client, first, IF_ADDS, "");
 }
 
 /* sessions that get no inventory, and the dump whatever the session */
@@ -354,7 +355,7 @@ static void session_kinds(void)
 	first = nframes[session_index(sync)];
 	interface_request(sync, VRF_DEFAULT);
 	expect("a synchronous session's interface dump is the same", sync, first, IF_ADDS,
-	       "if(0 eth0) if(10 red-if) if(20 held-if) if(30 slave30)");
+	       "if(0 eth0) if(10 red-if)");
 	expect_none("no interface dump names an interface of a VRF outside the id index", sync,
 		    first, "blue-if");
 }

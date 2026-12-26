@@ -2047,7 +2047,7 @@ void pim_if_create_pimreg(struct pim_instance *pim)
 		pim_reg_sock_bind(pim);
 		pim->regiface = if_get_by_name(pimreg_name, pim->vrf->vrf_id,
 					       pim->vrf->name);
-		pim->regiface->ifindex = PIM_OIF_PIM_REGISTER_VIF;
+		if_set_index(pim->regiface, PIM_OIF_PIM_REGISTER_VIF);
 
 		/*
 		 * The pimreg interface might has been removed from

@@ -716,6 +716,7 @@ tests/zebra/test_zebra_evpn_way.h
 tests/zebra/test_zebra_fpm_router_mac.c
 tests/zebra/test_zebra_gr_record.c
 tests/zebra/test_zebra_gr_sweep.c
+tests/zebra/test_zebra_if_told.c
 tests/zebra/test_zebra_l2_ports.c
 tests/zebra/test_zebra_l2_ports.h
 tests/zebra/test_zebra_nhg_exchange.c
@@ -886,6 +887,8 @@ zebra/zebra_fpm_conf.c
 zebra/zebra_fpm_conf.h
 zebra/zebra_gr_record.c
 zebra/zebra_gr_record.h
+zebra/zebra_if_told.c
+zebra/zebra_if_told.h
 zebra/zebra_nhg_fib.c
 zebra/zebra_nhg_fib.h
 zebra/zebra_nhg_life.c

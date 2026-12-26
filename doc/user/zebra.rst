@@ -606,6 +606,28 @@ Some commands in relationship to VRF:
    the default vrf and default table.  If prefix is specified dump the
    number of prefix routes.
 
+.. _zebra-vrf-renamed:
+
+A VRF device that is renamed
+----------------------------
+
+A VRF is what its name says: the configuration, *Zebra* and the daemons find it
+by that. When the kernel gives the VRF device another name (``ip link set RED
+name GREEN``, up or down) the VRF RED ends and the VRF GREEN starts, at once and
+as if RED's device had been deleted and one called GREEN made. The new VRF has the
+device's interface index, its table with the routes that no daemon of FRR made,
+and its interfaces with their addresses.
+
+- What is configured for RED stops: its routes leave the table, the sessions
+  of its routing protocols close, its EVPN instances end. It stays
+  configured, and starts again when a device has the name RED.
+- What is configured for GREEN starts. Where nothing is, the VRF is there
+  and empty.
+- If RED was the underlay of the EVPN domain, all of EVPN ends with it.
+
+No daemon ends. That is different when *Zebra* does not run at the rename, see
+below.
+
 .. _zebra-vrf-contradiction:
 
 A VRF that got another name or number
@@ -647,9 +669,8 @@ What an operator sees:
   tell why: bgpd ends with status 75 also when it lost its connection to mgmtd.
   Only a write that the kernel does not let go, to a disk that hangs for example,
   can hold the daemon longer.
-- The line can come at a moment when nobody changed anything. *Zebra* tells the
-  daemons nothing of a VRF device that is renamed while *Zebra* runs. The next VRF
-  of the old name or number shows it, and each daemon ends once, then.
+- A rename while *Zebra* runs contradicts nothing, the daemons hear of it as of the
+  end of one VRF and the start of another (:ref:`zebra-vrf-renamed`).
 
 Without graceful restart the routes of the daemon are gone when it ends. With
 graceful restart in bgpd, ospfd or ospf6d *Zebra* keeps them, as after any crash,

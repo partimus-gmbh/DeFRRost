@@ -414,7 +414,7 @@ int zsend_interface_addresses(struct zserv *client, struct interface *ifp)
 
 	/* Send interface addresses. */
 	frr_each (if_connected, ifp->connected, c) {
-		if (!CHECK_FLAG(c->conf, ZEBRA_IFC_REAL))
+		if (!CHECK_FLAG(c->conf, ZEBRA_IFC_TOLD))
 			continue;
 
 		if (zsend_interface_address(ZEBRA_INTERFACE_ADDRESS_ADD, client,
@@ -1618,6 +1618,18 @@ stream_failure:
 }
 
 
+/* What the other clients have of ifp, for one that asks */
+static void zsend_interface_as_told(struct zserv *client, struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	if (!zif->told)
+		return;
+	zsend_interface_add(client, ifp);
+	zsend_interface_link_params(client, ifp);
+	zsend_interface_addresses(client, ifp);
+}
+
 /*
  * Register zebra server interface information.
  * Send current all interface and address information.
@@ -1629,28 +1641,14 @@ static void zread_interface_add(ZAPI_HANDLER_ARGS)
 
 	vrf_id_t vrf_id = zvrf_id(zvrf);
 	if (vrf_id != VRF_DEFAULT && vrf_id != VRF_UNKNOWN) {
-		FOR_ALL_INTERFACES (zvrf->vrf, ifp) {
-			/* Skip pseudo interface. */
-			if (!CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE))
-				continue;
-
-			zsend_interface_add(client, ifp);
-			zsend_interface_link_params(client, ifp);
-			zsend_interface_addresses(client, ifp);
-		}
+		FOR_ALL_INTERFACES (zvrf->vrf, ifp)
+			zsend_interface_as_told(client, ifp);
 		return;
 	}
 
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
-		FOR_ALL_INTERFACES (vrf, ifp) {
-			/* Skip pseudo interface. */
-			if (!CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE))
-				continue;
-
-			zsend_interface_add(client, ifp);
-			zsend_interface_link_params(client, ifp);
-			zsend_interface_addresses(client, ifp);
-		}
+		FOR_ALL_INTERFACES (vrf, ifp)
+			zsend_interface_as_told(client, ifp);
 	}
 }
 

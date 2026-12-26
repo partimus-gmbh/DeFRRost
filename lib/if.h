@@ -424,6 +424,7 @@ struct connected {
 #define ZEBRA_IFC_CONFIGURED   (1 << 1)
 #define ZEBRA_IFC_QUEUED       (1 << 2)
 #define ZEBRA_IFC_DOWN         (1 << 3)
+#define ZEBRA_IFC_TOLD	       (1 << 4)
 	/*
 	   The ZEBRA_IFC_REAL flag should be set if and only if this address
 	   exists in the kernel and is actually usable. (A case where it exists
@@ -435,6 +436,8 @@ struct connected {
 	   address might not be usable yet. (compare with ZEBRA_IFC_REAL)
 	   The ZEBRA_IFC_DOWN flag is used to record that an address is
 	   present, but down/unavailable.
+	   The ZEBRA_IFC_TOLD flag is set while zebra's clients have the
+	   address from zebra. zebra alone has it.
 	 */
 
 	/* Flags for connected address. */
