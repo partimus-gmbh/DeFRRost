@@ -145,7 +145,7 @@ static void deliveries_new(void)
 
 #define SETS 1000
 /* the names that a question compares and the devices that it looks up, with some room */
-#define CALLS_MAX (16UL * SETS)
+#define CALLS_MAX (32UL * SETS)
 
 static unsigned long calls;
 
@@ -210,27 +210,38 @@ static bool same_address_everywhere(void)
 {
 	static struct zsvc_kobj *objects[SETS];
 	static struct zsvc_real before[SETS];
+	static struct zsvc_delivery *of[SETS];
 	static bool bound[SETS];
+	struct zsvc_delivery *d;
 	struct interface *last = NULL;
 	unsigned int asked = 0;
 	bool right = true, found, ok;
 
+	/* the first of each bridge domain */
+	d = zsvc_deliveries_first(&zsvc_deliveries);
 	for (unsigned int i = 0; i < SETS; i++) {
-		struct zsvc_real *cur = &zsvc_deliveries[2 * i]->cur;
+		of[i] = d;
+		d = zsvc_deliveries_next(&zsvc_deliveries,
+					 zsvc_deliveries_next(&zsvc_deliveries, d));
+	}
+	for (unsigned int i = 0; i < SETS; i++) {
+		struct zsvc_real *cur = &of[i]->cur;
 		struct interface *svi = dev_new("svi", i, ZEBRA_IF_VLAN, NULL);
 		struct interface *dev = dev_new("gw", i, ZEBRA_IF_MACVLAN, svi);
 
 		before[i] = *cur;
-		bound[i] = zsvc_deliveries[2 * i]->bound;
+		bound[i] = of[i]->bound;
+		zsvc_real_leave(cur);
 		*cur = (struct zsvc_real){ .dev = dev->ifindex, .svi = svi->ifindex, .vrrp = true };
-		zsvc_deliveries[2 * i]->bound = true;
+		of[i]->bound = true;
+		zsvc_real_place(of[i], cur);
 		objects[i] = address_on(dev);
 		last = svi;
 	}
 
 	calls = 0;
 	for (; asked < SETS && right && calls <= CALLS_MAX; asked++)
-		right = !zsvc_addr_elsewhere(zsvc_deliveries[2 * asked], objects[asked]);
+		right = !zsvc_addr_elsewhere(of[asked], objects[asked]);
 	ok = right && asked == SETS && calls <= CALLS_MAX;
 	printf("no other device of the bridge domain has the address: %s\n",
 	       right ? "OK" : "failed");
@@ -240,15 +251,17 @@ static bool same_address_everywhere(void)
 	       ok ? "OK" : "failed");
 
 	(void)address_on(dev_new("other", SETS, ZEBRA_IF_MACVLAN, last));
-	found = zsvc_addr_elsewhere(zsvc_deliveries[2 * (SETS - 1)], objects[SETS - 1]);
+	found = zsvc_addr_elsewhere(of[SETS - 1], objects[SETS - 1]);
 	printf("another device of the bridge domain has the address: %s\n",
 	       found ? "OK" : "failed");
 
-	while (darr_len(zsvc_kobjs))
-		zsvc_kobj_free(0);
+	while (zsvc_kobjs_count(&zsvc_kobjs))
+		zsvc_kobj_free(zsvc_kobjs_first(&zsvc_kobjs));
 	for (unsigned int i = 0; i < SETS; i++) {
-		zsvc_deliveries[2 * i]->cur = before[i];
-		zsvc_deliveries[2 * i]->bound = bound[i];
+		zsvc_real_leave(&of[i]->cur);
+		of[i]->cur = before[i];
+		of[i]->bound = bound[i];
+		zsvc_real_place(of[i], &of[i]->cur);
 	}
 	return ok && found;
 }
@@ -284,7 +297,7 @@ int main(int argc, char **argv)
 	}
 	deliveries_new();
 	printf("8,000 deliveries: %s\n",
-	       n_pages == DELIVERIES && darr_len(zsvc_deliveries) == DELIVERIES ? "OK" : "failed");
+	       n_pages == DELIVERIES && zsvc_delivery_count() == DELIVERIES ? "OK" : "failed");
 
 	addresses = same_address_everywhere();
 

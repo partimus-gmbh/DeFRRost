@@ -766,6 +766,7 @@ tests/zebra/test_zebra_services_addr.c
 tests/zebra/test_zebra_services_commit.c
 tests/zebra/test_zebra_services_deliveries.c
 tests/zebra/test_zebra_services_entry.c
+tests/zebra/test_zebra_services_many.c
 tests/zebra/test_zebra_services_resolve.c
 tests/zebra/test_zebra_services_rules.c
 tests/zebra/test_zebra_services_step.c
