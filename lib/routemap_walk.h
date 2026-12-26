@@ -96,8 +96,20 @@ typedef void (*rmap_index_fn)(const struct prefix *prefix, struct route_map_inde
 			      unsigned int count, void *arg);
 extern void rmap_index_iterate(struct route_map *map, afi_t afi, rmap_index_fn fn, void *arg);
 
-/* The entries of map, their prefix lists or an entry of such a list changed. */
-extern void rmap_index_stale(struct route_map *map);
+/*
+ * An index that is there is the one that would be built now. Whoever changes
+ * what it is built from says so, and the runs that this can change are made
+ * again from the map and its lists:
+ *
+ * - an entry with prefix came into a list that map names or went out of it;
+ * - an entry of a map leaves the index while it has its matches, before it or
+ *   one of them goes, and enters it when it has those it is to have. Between
+ *   the two the index is that of the map without the entry.
+ */
+extern void rmap_index_correct(struct route_map *map, const struct prefix *prefix);
+extern void rmap_index_entry_leaves(const struct route_map_index *entry);
+extern void rmap_index_entry_enters(const struct route_map_index *entry);
+/* Without an index the next walk builds one. */
 extern void rmap_index_free(struct route_map *map);
 
 #ifdef __cplusplus

@@ -261,9 +261,9 @@ void prefix_list_delete(struct prefix_list *plist)
 
 	/* If prefix-list contain prefix_list_entry free all of it. */
 	for (pentry = plist->head; pentry; pentry = next) {
-		route_map_prefix_list_changed(plist->name);
 		next = pentry->next;
 		prefix_list_trie_del(plist, pentry);
+		route_map_prefix_list_changed(plist->name, &pentry->prefix);
 		prefix_list_entry_free(pentry);
 		plist->count--;
 	}
@@ -484,23 +484,19 @@ static void prefix_list_trie_del(struct prefix_list *plist,
 		}
 }
 
-/**
- * Find duplicated prefix entry (same prefix but different entry) in prefix
- * list.
- */
-static bool prefix_list_entry_is_duplicated(struct prefix_list *list,
-					    struct prefix_list_entry *entry)
+bool prefix_list_holds(const struct prefix_list *plist, const struct prefix *prefix)
 {
-	size_t depth, maxdepth = list->master->trie_depth;
-	uint8_t byte, *bytes = entry->prefix.u.val;
-	size_t validbits = entry->prefix.prefixlen;
-	struct pltrie_table *table = list->trie;
-	struct prefix_list_entry *pentry;
+	size_t depth, maxdepth = plist->master->trie_depth;
+	const struct pltrie_table *table = plist->trie;
+	const uint8_t *bytes = prefix->u.val;
+	const struct prefix_list_entry *pentry;
+	size_t validbits = prefix->prefixlen;
+	uint8_t byte;
 
 	for (depth = 0; validbits > PLC_BITS && depth < maxdepth - 1; depth++) {
 		byte = bytes[depth];
 		if (!table->entries[byte].next_table)
-			return NULL;
+			return false;
 
 		table = table->entries[byte].next_table;
 		validbits -= PLC_BITS;
@@ -512,12 +508,9 @@ static bool prefix_list_entry_is_duplicated(struct prefix_list *list,
 	else
 		pentry = table->entries[byte].up_chain;
 
-	for (; pentry; pentry = pentry->next_best) {
-		if (pentry == entry)
-			continue;
-		if (prefix_same(&pentry->prefix, &entry->prefix))
+	for (; pentry; pentry = pentry->next_best)
+		if (prefix_same(&pentry->prefix, prefix))
 			return true;
-	}
 
 	return false;
 }
@@ -526,12 +519,8 @@ void prefix_list_entry_delete(struct prefix_list *plist,
 			      struct prefix_list_entry *pentry,
 			      int update_list)
 {
-	bool duplicate;
-
 	if (plist == NULL || pentry == NULL)
 		return;
-
-	duplicate = prefix_list_entry_is_duplicated(plist, pentry);
 
 	prefix_list_trie_del(plist, pentry);
 
@@ -544,8 +533,7 @@ void prefix_list_entry_delete(struct prefix_list *plist,
 	else
 		plist->tail = pentry->prev;
 
-	if (!duplicate)
-		route_map_prefix_list_changed(plist->name);
+	route_map_prefix_list_changed(plist->name, &pentry->prefix);
 
 	prefix_list_entry_free(pentry);
 
@@ -659,7 +647,7 @@ static void prefix_list_entry_add(struct prefix_list *plist,
 	/* Increment count. */
 	plist->count++;
 
-	route_map_prefix_list_changed(plist->name);
+	route_map_prefix_list_changed(plist->name, &pentry->prefix);
 
 	/* Run hook function. */
 	plist_hook_add(plist);
@@ -678,13 +666,10 @@ static void prefix_list_entry_add(struct prefix_list *plist,
 void prefix_list_entry_update_start(struct prefix_list_entry *ple)
 {
 	struct prefix_list *pl = ple->pl;
-	bool duplicate;
 
 	/* Not installed, nothing to do. */
 	if (!ple->installed)
 		return;
-
-	duplicate = prefix_list_entry_is_duplicated(pl, ple);
 
 	prefix_list_trie_del(pl, ple);
 
@@ -698,8 +683,7 @@ void prefix_list_entry_update_start(struct prefix_list_entry *ple)
 	else
 		pl->tail = ple->prev;
 
-	if (!duplicate)
-		route_map_prefix_list_changed(pl->name);
+	route_map_prefix_list_changed(pl->name, &ple->prefix);
 	pl->count--;
 
 	route_map_notify_dependencies(pl->name, RMAP_EVENT_PLIST_DELETED);
@@ -770,7 +754,7 @@ void prefix_list_entry_update_finish(struct prefix_list_entry *ple)
 	prefix_list_trie_add(pl, ple);
 	pl->count++;
 
-	route_map_prefix_list_changed(pl->name);
+	route_map_prefix_list_changed(pl->name, &ple->prefix);
 
 	/* Run hook function. */
 	plist_hook_add(pl);

@@ -1276,6 +1276,7 @@ void route_map_index_delete(struct route_map_index *index, int notify)
 	struct route_map_rule *rule;
 
 	QOBJ_UNREG(index);
+	rmap_index_entry_leaves(index);
 
 	if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
 		zlog_debug("Deleting route-map %s sequence %d",
@@ -1315,8 +1316,6 @@ void route_map_index_delete(struct route_map_index *index, int notify)
 		route_map_dep_update(route_map_dep_hash[ROUTE_MAP_DEP_RMAP], index->nextrm,
 				     index->map->name, RMAP_EVENT_CALL_DELETED);
 	XFREE(MTYPE_ROUTE_MAP_NAME, index->nextrm);
-
-	rmap_index_stale(index->map);
 
 	/* Execute event hook. */
 	if (notify)
@@ -1374,7 +1373,7 @@ route_map_index_add(struct route_map *map, enum route_map_type type, int pref)
 		point->prev = index;
 	}
 
-	rmap_index_stale(map);
+	rmap_index_entry_enters(index);
 
 	/* Execute event hook. */
 	route_map_notify_event(map->name);
@@ -1758,6 +1757,7 @@ enum rmap_compile_rets route_map_add_match(struct route_map_index *index,
 			}
 
 			/* the dependency of the replaced rule goes with it */
+			rmap_index_entry_leaves(index);
 			route_map_rule_delete(index, &index->match_list, rule);
 		}
 	}
@@ -1772,9 +1772,9 @@ enum rmap_compile_rets route_map_add_match(struct route_map_index *index,
 		rule->rule_str = NULL;
 
 	/* Add new route match rule to linked list. */
+	rmap_index_entry_leaves(index);
 	route_map_rule_add(&index->match_list, rule);
-
-	rmap_index_stale(index->map);
+	rmap_index_entry_enters(index);
 
 	/* Execute event hook. */
 	route_map_notify_event(index->map->name);
@@ -1806,8 +1806,9 @@ enum rmap_compile_rets route_map_delete_match(struct route_map_index *index,
 			 * under its own key: type is not needed for that, and
 			 * match_arg may be NULL ("no match community").
 			 */
+			rmap_index_entry_leaves(index);
 			route_map_rule_delete(index, &index->match_list, rule);
-			rmap_index_stale(index->map);
+			rmap_index_entry_enters(index);
 
 			return RMAP_COMPILE_SUCCESS;
 		}
@@ -2023,22 +2024,22 @@ static enum route_map_cmd_result_t route_map_index_match(struct route_map_index 
 	return route_map_apply_match(&index->match_list, prefix, object);
 }
 
-static void route_map_index_stale_bucket(struct hash_bucket *bucket, void *arg)
+static void route_map_index_correct_bucket(struct hash_bucket *bucket, void *arg)
 {
 	const struct route_map_dep_data *dep_data = bucket->data;
 	struct route_map *map = route_map_lookup_by_name(dep_data->rname);
 
 	if (map)
-		rmap_index_stale(map);
+		rmap_index_correct(map, arg);
 }
 
-void route_map_prefix_list_changed(const char *name)
+void route_map_prefix_list_changed(const char *name, const struct prefix *prefix)
 {
 	struct hash *hash = route_map_get_dep_hash(RMAP_EVENT_PLIST_ADDED);
 	struct route_map_dep *dep = hash ? hash_lookup(hash, (void *)name) : NULL;
 
 	if (dep)
-		hash_iterate(dep->dep_rmap_hash, route_map_index_stale_bucket, NULL);
+		hash_iterate(dep->dep_rmap_hash, route_map_index_correct_bucket, (void *)prefix);
 }
 
 /* Apply route map's each index to the object.

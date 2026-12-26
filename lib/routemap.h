@@ -630,8 +630,11 @@ extern void route_map_notify_dependencies(const char *affected_name,
  * and the maps that call name.
  */
 extern void route_map_notify_event(const char *name);
-/* An entry of the prefix list name came or went: for the prefix index of the maps that use it. */
-extern void route_map_prefix_list_changed(const char *name);
+/*
+ * An entry with prefix came into the prefix list name or went out of it, the
+ * list is as it is now: for the prefix index of the maps that use it.
+ */
+extern void route_map_prefix_list_changed(const char *name, const struct prefix *prefix);
 /*
  * The answer of a clause that names a list of afi, about prefix. False where
  * prefix is of another family, where there is no such list and where a

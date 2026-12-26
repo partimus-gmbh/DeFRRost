@@ -70,7 +70,12 @@ struct rmap_index {
 	struct route_table *prefixes;
 	/* the entries without a prefix list */
 	struct rmap_index_entries *unlisted;
+	/* runs that were made again since the last walk */
+	unsigned int corrected;
 };
+
+/* A commit that changes more prefixes than this drops the index, one build is cheaper then. */
+#define RMAP_INDEX_CORRECTED_MAX 64
 
 /* entry is the last of the map so far, so it is the last of the run as well. */
 static void rmap_index_append(struct rmap_index_entries **run, struct route_map_index *entry)
@@ -135,40 +140,147 @@ static void rmap_index_add_list(struct rmap_index *index, struct route_map_index
 	}
 }
 
+/*
+ * Where entry stands in the index for afi: with the entries without a list
+ * (true), else at each prefix of *plist, NULL for none.
+ */
+static bool rmap_entry_unlisted(const struct route_map_index *entry, afi_t afi,
+				const struct prefix_list **plist)
+{
+	const char *name;
+
+	*plist = NULL;
+	/* a list of the other family does not match */
+	if (rmap_entry_prefix_list(entry, afi == AFI_IP ? AFI_IP6 : AFI_IP))
+		return false;
+	name = rmap_entry_prefix_list(entry, afi);
+	if (!name)
+		return true;
+	/* neither does a list that is not there */
+	*plist = prefix_list_lookup(afi, name);
+	return false;
+}
+
 static struct rmap_index *rmap_index_build(const struct route_map *map, afi_t afi)
 {
 	struct rmap_index *index = XCALLOC(MTYPE_ROUTE_MAP_PFX_INDEX, sizeof(*index));
 	const struct prefix_list *plist;
 	struct route_map_index *entry;
-	const char *name;
 
 	index->prefixes = route_table_init();
 	index->prefixes->cleanup = rmap_index_prefix_cleanup;
 
 	for (entry = map->head; entry; entry = entry->next) {
-		/* a list of the other family does not match */
-		if (rmap_entry_prefix_list(entry, afi == AFI_IP ? AFI_IP6 : AFI_IP))
-			continue;
-		name = rmap_entry_prefix_list(entry, afi);
-		if (!name) {
+		if (rmap_entry_unlisted(entry, afi, &plist))
 			rmap_index_append(&index->unlisted, entry);
-			continue;
-		}
-		/* neither does a list that is not there */
-		plist = prefix_list_lookup(afi, name);
-		if (plist)
+		else if (plist)
 			rmap_index_add_list(index, entry, plist);
 	}
 	return index;
 }
 
+/*
+ * The run at prefix (NULL: of the entries without a list), from the map and
+ * its lists alone, without the entry except.
+ */
+static struct rmap_index_entries *rmap_index_run_build(const struct route_map *map, afi_t afi,
+						       const struct prefix *prefix,
+						       const struct route_map_index *except)
+{
+	struct rmap_index_entries *run = NULL;
+	const struct prefix_list *plist;
+	struct route_map_index *entry;
+
+	for (entry = map->head; entry; entry = entry->next) {
+		if (entry == except)
+			continue;
+		if (rmap_entry_unlisted(entry, afi, &plist)
+			    ? !prefix
+			    : prefix && plist && prefix_list_holds(plist, prefix))
+			rmap_index_append(&run, entry);
+	}
+	return run;
+}
+
+static struct rmap_index **rmap_index_of(struct route_map *map, afi_t afi)
+{
+	return &map->prefix_index[afi == AFI_IP ? 0 : 1];
+}
+
 static struct rmap_index *rmap_index_get(struct route_map *map, afi_t afi)
 {
-	struct rmap_index **index = &map->prefix_index[afi == AFI_IP ? 0 : 1];
+	struct rmap_index **index = rmap_index_of(map, afi);
 
 	if (!*index)
 		*index = rmap_index_build(map, afi);
+	(*index)->corrected = 0;
 	return *index;
+}
+
+/* Make the run at prefix again, or drop the index where that was done often enough. */
+static void rmap_index_correct_run(struct route_map *map, afi_t afi, const struct prefix *prefix,
+				   const struct route_map_index *except)
+{
+	struct rmap_index **index = rmap_index_of(map, afi);
+	struct route_node *rn;
+
+	/* the next walk builds it */
+	if (!*index)
+		return;
+	if (++(*index)->corrected > RMAP_INDEX_CORRECTED_MAX) {
+		rmap_index_destroy(index);
+		return;
+	}
+	if (!prefix) {
+		XFREE(MTYPE_ROUTE_MAP_PFX_INDEX, (*index)->unlisted);
+		(*index)->unlisted = rmap_index_run_build(map, afi, NULL, except);
+		return;
+	}
+
+	rn = route_node_get((*index)->prefixes, prefix);
+	/* one lock for the run that is there, one for this function */
+	if (rn->info) {
+		XFREE(MTYPE_ROUTE_MAP_PFX_INDEX, rn->info);
+		route_unlock_node(rn);
+	}
+	rn->info = rmap_index_run_build(map, afi, prefix, except);
+	if (!rn->info)
+		route_unlock_node(rn);
+}
+
+void rmap_index_correct(struct route_map *map, const struct prefix *prefix)
+{
+	rmap_index_correct_run(map, family2afi(prefix->family), prefix, NULL);
+}
+
+/* Make each run again that entry can be in. */
+static void rmap_index_correct_entry(const struct route_map_index *entry,
+				     const struct route_map_index *except)
+{
+	static const afi_t afis[] = { AFI_IP, AFI_IP6 };
+	const struct prefix_list_entry *ple;
+	const struct prefix_list *plist;
+	const char *name;
+	unsigned int i;
+
+	for (i = 0; i < array_size(afis); i++) {
+		rmap_index_correct_run(entry->map, afis[i], NULL, except);
+		name = rmap_entry_prefix_list(entry, afis[i]);
+		plist = name ? prefix_list_lookup(afis[i], name) : NULL;
+		for (ple = plist ? plist->head : NULL; ple && *rmap_index_of(entry->map, afis[i]);
+		     ple = ple->next)
+			rmap_index_correct_run(entry->map, afis[i], &ple->prefix, except);
+	}
+}
+
+void rmap_index_entry_leaves(const struct route_map_index *entry)
+{
+	rmap_index_correct_entry(entry, entry);
+}
+
+void rmap_index_entry_enters(const struct route_map_index *entry)
+{
+	rmap_index_correct_entry(entry, NULL);
 }
 
 void rmap_index_iterate(struct route_map *map, afi_t afi, rmap_index_fn fn, void *arg)
@@ -190,12 +302,6 @@ void rmap_index_free(struct route_map *map)
 {
 	rmap_index_destroy(&map->prefix_index[0]);
 	rmap_index_destroy(&map->prefix_index[1]);
-}
-
-void rmap_index_stale(struct route_map *map)
-{
-	/* built anew by the next walk that needs it */
-	rmap_index_free(map);
 }
 
 static void rmap_candidates_add(struct rmap_candidates *candidates,
