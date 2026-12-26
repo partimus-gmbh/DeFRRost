@@ -890,9 +890,12 @@ void zebra_evpn_process_neigh_on_local_mac_change(struct zebra_evpn *zevpn,
 			    || es_change) {
 				was_ready = zebra_evpn_neigh_is_ready_for_bgp(n);
 				/* the MAC can have come to a segment, or left one */
-				if (es_change || IS_ZEBRA_NEIGH_INACTIVE(n))
+				if (es_change || IS_ZEBRA_NEIGH_INACTIVE(n)) {
 					COND_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE,
 						  !zneigh_host_active(n));
+					/* a host that has only said the address is asked there */
+					zebra_evpn_neigh_row_changed(n);
+				}
 				ZEBRA_NEIGH_SET_ACTIVE(n);
 				n->loc_seq = zmac->own.seq;
 				ready = zebra_evpn_neigh_is_ready_for_bgp(n);

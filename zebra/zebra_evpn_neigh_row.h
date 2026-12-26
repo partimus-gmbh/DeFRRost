@@ -445,8 +445,9 @@ extern void zneigh_table_init(struct zfdb_table *table, const struct zneigh_call
 			      void *arg);
 /*
  * Something has changed that the wish follows from. An address without an
- * object gets one only if the wish of now is a row, or that there is none: a
- * row of zebra always has an object, so nothing can be left behind.
+ * object gets one only if the wish of now is a row, or that there is none, or a
+ * host is asked for its claim: a row of zebra always has an object, so nothing can
+ * be left behind.
  */
 extern void zneigh_table_kick(struct zfdb_table *table, const struct zfdb_key *key);
 /* The same, and a row with this MAC goes unless a host here may have it by then */

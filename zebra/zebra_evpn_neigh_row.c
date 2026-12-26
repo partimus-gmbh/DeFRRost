@@ -81,6 +81,16 @@ enum zneigh_owner zneigh_claim(const struct zneigh_facts *facts)
 }
 
 /*
+ * A host of a segment has said that it has the address, and nobody knows whether it
+ * answers. The kernel does not ask it by itself, and a peer that has heard it says so.
+ */
+static bool claim_stands(const struct zneigh_facts *facts)
+{
+	return facts->kind == ZNEIGH_KIND_LOCAL && facts->announced && facts->at_segment &&
+	       !facts->active && !facts->peer_active;
+}
+
+/*
  * The wish of the L2 instance but for the refused MAC.
  *
  * While a port here has the MAC of the address the row is the kernel's, whether a
@@ -119,7 +129,8 @@ static struct zneigh_wish wish_of_entry(const struct zneigh_facts *facts)
 	} else if (facts->kind == ZNEIGH_KIND_LOCAL ||
 		   (facts->kind == ZNEIGH_KIND_NONE && !facts->known)) {
 		wish.want = ZNEIGH_WANT_KERNEL;
-		wish.ask = facts->kind == ZNEIGH_KIND_NONE || facts->claimed;
+		wish.ask_once = !facts->claimed && claim_stands(facts);
+		wish.ask = facts->kind == ZNEIGH_KIND_NONE || facts->claimed || wish.ask_once;
 		if (facts->kind == ZNEIGH_KIND_LOCAL)
 			wish.mac = facts->mac;
 	}
@@ -230,7 +241,9 @@ static bool row_loses_mark(const struct zneigh_row *row, const struct zneigh_wis
  */
 static bool row_to_ask(const struct zneigh_row *row, const struct zneigh_wish *wish)
 {
-	return row->whose == ZNEIGH_HOSTS && CHECK_FLAG(row->state, NUD_STALE | NUD_REACHABLE) &&
+	uint16_t states = wish->ask_once ? NUD_STALE : NUD_STALE | NUD_REACHABLE;
+
+	return row->whose == ZNEIGH_HOSTS && CHECK_FLAG(row->state, states) &&
 	       wish->want == ZNEIGH_WANT_KERNEL && wish->ask && !is_zero_mac(&wish->mac) &&
 	       !row_goes(row, wish);
 }
@@ -527,10 +540,12 @@ static enum zfdb_dev_msg op_unmark(struct zneigh_operation *op)
 {
 	bool to_host = row_is_for_host(&op->found, &op->wish);
 	const struct ethaddr *mac = to_host ? &op->wish.mac : &op->found.mac;
+	bool answered = op->wish.ask_once && op->found.state == NUD_REACHABLE;
+	bool asks = to_host || (op->wish.ask && !answered);
 
 	op->write = (struct zneigh_write){
 		.router = op->found.router && mac_same(mac, &op->found.mac),
-		.state = op->wish.ask || to_host ? NUD_PROBE : op_state(op, mac),
+		.state = asks ? NUD_PROBE : op_state(op, mac),
 		.mac = *mac,
 	};
 	return op_send(op, ZNEIGH_PHASE_UNMARK, ZFDB_DEV_MSG_PUT);
@@ -885,7 +900,7 @@ void zneigh_table_kick(struct zfdb_table *table, const struct zfdb_key *key)
 		if (table->stopped || !neigh_is_key(key))
 			return;
 		wish = wish_now(table, key, NULL, NULL);
-		if (!wish_is_row(&wish) && wish.want != ZNEIGH_WANT_EMPTY)
+		if (!wish_is_row(&wish) && wish.want != ZNEIGH_WANT_EMPTY && !wish.ask_once)
 			return;
 	}
 	zfdb_table_kick_found(table, key, entry);
