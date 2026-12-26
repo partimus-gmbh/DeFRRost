@@ -1023,6 +1023,23 @@ tests_zebra_test_evpn_neigh_row_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_neigh_row.py \
 	# end
+# whether a host is here, by its row
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_neigh_here
+endif
+tests_zebra_test_evpn_neigh_here_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_neigh_here_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_neigh_here_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_neigh_here_SOURCES = \
+	tests/zebra/test_evpn_neigh_here.c \
+	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_obj.c \
+	zebra/zebra_evpn_neigh_row.c \
+	zebra/zebra_evpn_pace.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_neigh_here.py \
+	# end
 # the table of those rows, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_neigh_table
