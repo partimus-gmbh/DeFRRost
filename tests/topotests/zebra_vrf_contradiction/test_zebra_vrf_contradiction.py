@@ -11,7 +11,7 @@ VRF's then: a daemon that keeps state per VRF writes one line and ends, and a
 new one takes zebra's VRFs as they are.
 
 Every test starts from the same state and is its own history of the kernel's
-VRF devices: with zebra away, with zebra running, and those that contradict
+VRF devices: with zebra away, a VRF zebra held down, and those that contradict
 nothing. contradiction_common.py describes the routers.
 """
 
@@ -172,25 +172,6 @@ def test_renamed_to_a_configured_name_while_zebra_was_away(r1):
     contradicted(r1, "GREEN", change, {10: {STATIC_GREEN}, 20: BLUE})
 
 
-def test_a_new_device_of_a_renamed_ones_name(r1):
-    """zebra runs all the time. It tells nobody of RED's new name, the daemons
-    meet it when another device takes the old one."""
-    sizes = log_sizes(r1, DAEMONS)
-    before = pids(r1)
-    vrf_rename(r1, "RED", "PINK")
-    expect(check_vrf_id, r1, "PINK")
-    assert pids(r1) == before
-    for daemon in DAEMONS:
-        assert lines_since(r1, daemon, sizes) == [], daemon
-
-    contradicted(
-        r1,
-        "RED",
-        lambda r1: vrf_device(r1, "RED", 11),
-        {11: {STATIC_RED}, 20: BLUE},
-    )
-
-
 def check_vrf_id(r1, vrf, inactive=False):
     "zebra has the VRF vrf, active or not."
     out = r1.vtysh_cmd("show vrf json", isjson=True)
@@ -287,8 +268,9 @@ def test_exit_status(r1):
             stderr=subprocess.DEVNULL,
         )
     expect(check_registered, r1, SESSIONS)
+    zebra_away(r1)
     vrf_rename(r1, "RED", "PINK")
-    vrf_device(r1, "RED", 11)
+    zebra_back(r1)
     status = {d: child.wait(timeout=60) for d, child in children.items()}
     assert status == {d: 75 for d in ENDING}
     assert not crash_files(r1), crash_files(r1)
@@ -310,17 +292,27 @@ def test_a_second_session_of_a_daemon(r1):
 
 
 def test_watchfrr_starts_a_new_process(r1):
-    "watchfrr sees the daemon end and runs its restart command once."
+    """watchfrr sees the daemon end and runs its restart command once. It asks for
+    all when zebra ends: this restart command starts zebra alone, for RED's device
+    under another name and a new RED."""
     node_dir = os.path.join(r1.net.logdir, r1.name)
     started = os.path.join(node_dir, "restarted")
     script = os.path.join(node_dir, "restart.sh")
     with open(script, "w", encoding="ascii") as out:
         out.write(
             '#!/bin/sh\necho "$1" >> %s\n'
+            'if [ "$1" = all ]; then\n'
+            "  ip link set RED down\n"
+            "  ip link set RED name PINK\n"
+            "  ip link set PINK up\n"
+            "  ip link add RED type vrf table 11\n"
+            "  ip link set RED up\n"
+            "  set -- zebra\n"
+            "fi\n"
             "exec env %s %s/$1 -d --log file:%s/$1.log --log-level debug\n"
             % (
                 started,
-                daemon_asan_options(r1.net.logdir, r1.name, "staticd", False),
+                daemon_asan_options(r1.net.logdir, r1.name, "$1", False),
                 r1.net.daemondir,
                 node_dir,
             )
@@ -346,13 +338,12 @@ def test_watchfrr_starts_a_new_process(r1):
         assert not os.path.exists(started)
         before = pids(r1)["staticd"]
         sizes = log_sizes(r1, ENDING)
-        vrf_rename(r1, "RED", "PINK")
-        vrf_device(r1, "RED", 11)
+        zebra_away(r1)
         expect(check_new_process, r1, "staticd", before)
         expect(check_routes, r1, {11: {STATIC_RED}, 20: {STATIC_BLUE}})
-        assert lines_since(r1, "staticd", sizes) == [("RED", "ends now")]
+        assert lines_since(r1, "staticd", sizes) == [("PINK", "ends now")]
         with open(started, encoding="ascii") as names:
-            assert names.read().split() == ["staticd"]
+            assert names.read().split() == ["all", "staticd"]
     finally:
         watch.terminate()
         watch.wait(timeout=30)
