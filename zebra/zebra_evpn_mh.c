@@ -30,6 +30,7 @@
 #include "zebra/rt.h"
 #include "zebra/rt_netlink.h"
 #include "zebra/if_netlink.h"
+#include "zebra/zebra_admin_if.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -3573,6 +3574,10 @@ void zebra_evpn_mh_update_protodown_bond_mbr(struct zebra_if *zif, bool clear,
 		bond_zif = zif->bondslave_info.bond_if->info;
 		protodown_rc = bond_zif->protodown_rc;
 	}
+	zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_START_DELAY,
+			    !!(protodown_rc & ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY));
+	zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UPLINKS,
+			    !!(protodown_rc & ZEBRA_PROTODOWN_EVPN_UPLINK_DOWN));
 
 	old_protodown_rc = zif->protodown_rc;
 	new_protodown_rc = (old_protodown_rc & ~ZEBRA_PROTODOWN_EVPN_ALL);
