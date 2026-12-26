@@ -140,6 +140,7 @@ frr_northbound*
 /bgpd/test_bgp_nht_question
 /bgpd/test_bgp_nht_device
 /bgpd/test_bgp_own_macs
+/bgpd/test_bgp_path_answer
 /bgpd/test_bgp_path_nht
 /bgpd/test_bgp_path_nht_inputs
 /bgpd/test_bgp_path_nht_model
