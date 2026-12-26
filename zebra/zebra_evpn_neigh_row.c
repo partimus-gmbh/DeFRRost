@@ -467,6 +467,13 @@ bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row 
 bool zneigh_route_takes(const struct zneigh_facts *facts, uint32_t has, bool told,
 			const struct ethaddr *mac, uint32_t seq)
 {
+	/*
+	 * It is not newer than the claim, and has the address again if nobody answers here.
+	 * The number of a claim is higher than that of the host before, unless zebra has
+	 * started since: then they can be equal.
+	 */
+	if (claim_stands(facts) && (seq < has || (seq == has && !mac_same(mac, &facts->mac))))
+		return false;
 	if (seq >= has)
 		return true;
 	/* BGP has selected it, and has weighed the number of a route that stands here */
