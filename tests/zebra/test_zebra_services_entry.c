@@ -435,13 +435,12 @@ static void pass(void)
 
 static void services_reset(void)
 {
+	struct zsvc_delivery *d;
 	struct zsvc_dev_wish *w;
 	struct zsvc_kobj *o;
 
-	while (darr_len(zsvc_deliveries)) {
-		zsvc_delivery_free(zsvc_deliveries[0]);
-		darr_remove(zsvc_deliveries, 0);
-	}
+	while ((d = zsvc_deliveries_first(&zsvc_deliveries)))
+		zsvc_delivery_free(d);
 	while ((o = zsvc_kobjs_first(&zsvc_kobjs)))
 		zsvc_kobj_free(o);
 	while (darr_len(zsvc_vrrp_insts))
@@ -778,13 +777,7 @@ static void serves(unsigned int bd, bool on)
 
 static const struct zsvc_delivery *delivery_of(unsigned int bd)
 {
-	struct zsvc_delivery **i;
-
-	darr_foreach_p (zsvc_deliveries, i)
-		if (zsvc_delivery_of(*i, bds[bd].vpls) &&
-		    !memcmp(&(*i)->mac, &kernel.mac, ETH_ALEN))
-			return *i;
-	return NULL;
+	return zsvc_delivery_find(bds[bd].vpls, &kernel.mac);
 }
 
 /*
@@ -2066,8 +2059,7 @@ static bool sets_gone_used(void)
 	used = zsvc_irb_devices_used();
 	zsvc_external_count = external;
 	zsvc_vrrp_count = vrrp;
-	return used ==
-	       (zfdb_gw_count() || zsvc_kobjs_count(&zsvc_kobjs) || darr_len(zsvc_deliveries));
+	return used == (zfdb_gw_count() || zsvc_kobjs_count(&zsvc_kobjs) || zsvc_delivery_count());
 }
 
 static void set_goes(const char *name, bool serving, bool own_address)
@@ -2138,12 +2130,12 @@ static void vni_changes(void)
 /* The first delivery of the MAC in the instance that has a state, by the order they were made */
 static enum zsvc_mac_delivery first_of(vni_t vni, const struct ethaddr *mac)
 {
-	struct zsvc_delivery **i;
+	const struct zsvc_delivery *d;
 
-	darr_foreach_p (zsvc_deliveries, i)
-		if ((*i)->vni == vni && !memcmp(&(*i)->mac, mac, ETH_ALEN) &&
-		    zsvc_delivery_state(*i) != ZSVC_MAC_NOT_DELIVERED)
-			return zsvc_delivery_state(*i);
+	frr_each (zsvc_deliveries_const, &zsvc_deliveries, d)
+		if (d->vni == vni && !memcmp(&d->mac, mac, ETH_ALEN) &&
+		    zsvc_delivery_state(d) != ZSVC_MAC_NOT_DELIVERED)
+			return zsvc_delivery_state(d);
 	return ZSVC_MAC_NOT_DELIVERED;
 }
 
@@ -2199,15 +2191,12 @@ static void every_key(void)
 				key_put(&bd[moves], d[moves], vni, start % 3);
 			} else {
 				zsvc_delivery_free(d[moves]);
-				darr_remove(zsvc_deliveries, moves);
 				right = right && keys_right();
 				key_put(&bd[moves], zsvc_delivery_get(&bd[moves], &addr), 1, 2);
 			}
 			right = right && keys_right();
-			while (darr_len(zsvc_deliveries)) {
-				zsvc_delivery_free(zsvc_deliveries[0]);
-				darr_remove(zsvc_deliveries, 0);
-			}
+			while (zsvc_delivery_count())
+				zsvc_delivery_free(zsvc_deliveries_first(&zsvc_deliveries));
 		}
 	}
 	say("the first delivery of a MAC answers, wherever they go", right && asked == 8748);
