@@ -663,8 +663,17 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_KOBJ, "frr-services kernel object");
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_DEV_WISH, "frr-services protodown of a device");
 
 /* the VRRP instances of the vrrp sets, see zsvc_vrrp_bindings() */
-static struct zsvc_vrrp_inst **zsvc_vrrp_insts; /* darr */
-static void zsvc_vrrp_inst_free(uint idx);
+static int zsvc_vrrp_inst_cmp(const struct zsvc_vrrp_inst *a, const struct zsvc_vrrp_inst *b)
+{
+	return strcmp(a->key.vpls, b->key.vpls) ?: strcmp(a->key.tenant, b->key.tenant)
+						?: strcmp(a->key.set, b->key.set)
+						?: numcmp(a->key.family, b->key.family);
+}
+
+DECLARE_RBTREE_UNIQ(zsvc_vrrp_insts, struct zsvc_vrrp_inst, item, zsvc_vrrp_inst_cmp);
+
+static struct zsvc_vrrp_insts_head zsvc_vrrp_insts = INIT_RBTREE_UNIQ(zsvc_vrrp_insts);
+static void zsvc_vrrp_inst_free(struct zsvc_vrrp_inst *inst);
 /* in the order they were made, see struct zsvc_delivery */
 static struct zsvc_deliveries_head zsvc_deliveries = INIT_DLIST(zsvc_deliveries);
 static size_t zsvc_delivery_count(void);
@@ -675,7 +684,8 @@ static uint zsvc_kobj_count(void);
 static bool zsvc_irb_devices_used(void)
 {
 	return zsvc_ra_count || zsvc_vrrp_count || zsvc_external_count ||
-	       darr_len(zsvc_vrrp_insts) || zsvc_delivery_count() || zsvc_kobj_count();
+	       zsvc_vrrp_insts_count(&zsvc_vrrp_insts) || zsvc_delivery_count() ||
+	       zsvc_kobj_count();
 }
 
 static void zsvc_irb_clear(struct zsvc_vpls *vpls)
@@ -770,6 +780,7 @@ void zebra_services_init(void)
 
 void zebra_services_terminate(void)
 {
+	struct zsvc_vrrp_inst *inst;
 	struct zsvc_vpls *vpls;
 	struct zsvc_vrf *vrf;
 	struct zsvc_domain *dom;
@@ -783,9 +794,8 @@ void zebra_services_terminate(void)
 	zevpn_undeclared_terminate();
 	zevpn_domain_terminate();
 	zebra_evpn_es_conf_terminate();
-	while (darr_len(zsvc_vrrp_insts))
-		zsvc_vrrp_inst_free(0);
-	darr_free(zsvc_vrrp_insts);
+	while ((inst = zsvc_vrrp_insts_first(&zsvc_vrrp_insts)))
+		zsvc_vrrp_inst_free(inst);
 	zsvc_delivery_terminate();
 	hook_unregister(zebra_tc_filter_event, zsvc_tc_filter_event);
 	hook_unregister(zebra_tc_ingress_deleted, zsvc_tc_ingress_deleted);
@@ -1338,12 +1348,9 @@ static void zsvc_vrrp_key(struct zapi_svc_vrrp_key *key, const struct zsvc_anyca
 
 static struct zsvc_vrrp_inst *zsvc_vrrp_inst_find(const struct zapi_svc_vrrp_key *key)
 {
-	struct zsvc_vrrp_inst **i;
+	const struct zsvc_vrrp_inst ref = { .key = *key };
 
-	darr_foreach_p (zsvc_vrrp_insts, i)
-		if (zapi_svc_vrrp_key_same(&(*i)->key, key))
-			return *i;
-	return NULL;
+	return zsvc_vrrp_insts_find(&zsvc_vrrp_insts, &ref);
 }
 
 static struct zsvc_vrrp_inst *zsvc_vrrp_inst_get(const struct zapi_svc_vrrp_key *key)
@@ -1355,14 +1362,14 @@ static struct zsvc_vrrp_inst *zsvc_vrrp_inst_get(const struct zapi_svc_vrrp_key 
 	inst = XCALLOC(MTYPE_ZSVC_VRRP_INST, sizeof(*inst));
 	inst->key = *key;
 	inst->bind.key = *key;
-	*darr_append(zsvc_vrrp_insts) = inst;
+	zsvc_vrrp_insts_add(&zsvc_vrrp_insts, inst);
 	return inst;
 }
 
-static void zsvc_vrrp_inst_free(uint idx)
+static void zsvc_vrrp_inst_free(struct zsvc_vrrp_inst *inst)
 {
-	XFREE(MTYPE_ZSVC_VRRP_INST, zsvc_vrrp_insts[idx]);
-	darr_remove(zsvc_vrrp_insts, idx);
+	zsvc_vrrp_insts_del(&zsvc_vrrp_insts, inst);
+	XFREE(MTYPE_ZSVC_VRRP_INST, inst);
 }
 
 static void zsvc_vrrp_send(struct zsvc_vrrp_inst *inst)
@@ -1613,12 +1620,11 @@ static void zsvc_vrrp_bindings(struct zsvc_vpls *vpls)
  */
 static void zsvc_vrrp_sweep(void)
 {
-	for (uint i = 0; i < darr_len(zsvc_vrrp_insts);) {
-		struct zsvc_vrrp_inst *inst = zsvc_vrrp_insts[i];
+	struct zsvc_vrrp_inst *inst;
 
+	frr_each_safe (zsvc_vrrp_insts, &zsvc_vrrp_insts, inst) {
 		switch (zsvc_vrrp_inst_sweep(inst, &zsvc_vrrp_generation)) {
 		case ZSVC_VRRP_KEEP:
-			i++;
 			continue;
 		case ZSVC_VRRP_UNBIND:
 			zsvc_vrrp_send(inst);
@@ -1626,7 +1632,7 @@ static void zsvc_vrrp_sweep(void)
 		case ZSVC_VRRP_GO:
 			break;
 		}
-		zsvc_vrrp_inst_free(i);
+		zsvc_vrrp_inst_free(inst);
 	}
 }
 
@@ -1636,7 +1642,7 @@ static void zsvc_vrrp_sweep(void)
  */
 void zsvc_vrrp_subscribe(struct zserv *client)
 {
-	struct zsvc_vrrp_inst **i;
+	struct zsvc_vrrp_inst *inst;
 	struct zsvc_vpls *vpls;
 
 	if (client->proto != ZEBRA_ROUTE_VRRP) {
@@ -1648,10 +1654,10 @@ void zsvc_vrrp_subscribe(struct zserv *client)
 		zlog_warn("frr-services: %s takes the VRRP bindings over from another client",
 			  zebra_route_string(client->proto));
 	zsvc_vrrp_client = client;
-	darr_foreach_p (zsvc_vrrp_insts, i) {
-		(*i)->reported = false;
-		(*i)->bind.generation = ++zsvc_vrrp_generation;
-		zsvc_vrrp_send(*i);
+	frr_each (zsvc_vrrp_insts, &zsvc_vrrp_insts, inst) {
+		inst->reported = false;
+		inst->bind.generation = ++zsvc_vrrp_generation;
+		zsvc_vrrp_send(inst);
 	}
 	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
 		if (vpls->vrrp_sets)
@@ -1714,15 +1720,15 @@ static int zsvc_bgp_client_change(struct zserv *client)
 /* vrrpd went: no instance has a state, every set stands by. */
 static int zsvc_vrrp_client_close(struct zserv *client)
 {
-	struct zsvc_vrrp_inst **i;
+	struct zsvc_vrrp_inst *inst;
 	struct zsvc_vpls *vpls;
 
 	if (client != zsvc_vrrp_client)
 		return 0;
 	zsvc_vrrp_client = NULL;
-	darr_foreach_p (zsvc_vrrp_insts, i) {
-		(*i)->reported = false;
-		(*i)->sent = false;
+	frr_each (zsvc_vrrp_insts, &zsvc_vrrp_insts, inst) {
+		inst->reported = false;
+		inst->sent = false;
 	}
 	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
 		if (vpls->vrrp_sets)
@@ -5805,6 +5811,23 @@ void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, boo
 	zsvc_irb_devices_schedule();
 }
 
+/* zsvc_vrrp_unbind() for the instances of d's bridge domain */
+static void zsvc_vrrp_unbind_of(const struct zsvc_delivery *d, ifindex_t ifindex)
+{
+	struct zsvc_vrrp_inst first = {}, *v;
+
+	strlcpy(first.key.vpls, d->vpls, sizeof(first.key.vpls));
+	strlcpy(first.key.tenant, d->tenant, sizeof(first.key.tenant));
+	for (v = zsvc_vrrp_insts_find_gteq(&zsvc_vrrp_insts, &first);
+	     v && strmatch(v->key.vpls, d->vpls) && strmatch(v->key.tenant, d->tenant);
+	     v = zsvc_vrrp_insts_next(&zsvc_vrrp_insts, v))
+		if (v->bind.parent == ifindex || v->bind.device == ifindex ||
+		    v->bind.device4 == ifindex) {
+			v->stale = true;
+			v->reported = false;
+		}
+}
+
 /*
  * The interface a binding names ended for vrrpd: the next pass binds anew with
  * a new generation, also to a device that is made again at the same ifindex or
@@ -5812,14 +5835,13 @@ void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, boo
  */
 static void zsvc_vrrp_unbind(ifindex_t ifindex)
 {
-	struct zsvc_vrrp_inst **v;
+	struct zsvc_real *r;
 
-	darr_foreach_p (zsvc_vrrp_insts, v)
-		if ((*v)->bind.parent == ifindex || (*v)->bind.device == ifindex ||
-		    (*v)->bind.device4 == ifindex) {
-			(*v)->stale = true;
-			(*v)->reported = false;
-		}
+	/* a pass that binds an instance has a delivery on the same SVI for each device of it */
+	for (r = zsvc_svi_real_next(ifindex, NULL); r; r = zsvc_svi_real_next(ifindex, r))
+		zsvc_vrrp_unbind_of(r->d, ifindex);
+	for (r = zsvc_dev_real_next(ifindex, NULL); r; r = zsvc_dev_real_next(ifindex, r))
+		zsvc_vrrp_unbind_of(r->d, ifindex);
 }
 
 /*
@@ -5836,6 +5858,7 @@ void zebra_services_if_gone(struct interface *ifp)
 
 	if (ifindex == IFINDEX_INTERNAL)
 		return;
+	zsvc_vrrp_unbind(ifindex);
 	while ((r = zsvc_svi_real_next(ifindex, NULL) ?: zsvc_br_real_next(ifindex, NULL)
 						      ?: zsvc_dev_real_next(ifindex, NULL))) {
 		zsvc_real_leave(r);
@@ -5852,7 +5875,6 @@ void zebra_services_if_gone(struct interface *ifp)
 	w = zsvc_dev_wish_find(ifindex);
 	if (w)
 		zsvc_dev_wish_free(w);
-	zsvc_vrrp_unbind(ifindex);
 	zsvc_irb_devices_schedule();
 }
 

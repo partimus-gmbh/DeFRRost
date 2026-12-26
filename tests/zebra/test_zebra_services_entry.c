@@ -436,6 +436,7 @@ static void pass(void)
 static void services_reset(void)
 {
 	struct zsvc_delivery *d;
+	struct zsvc_vrrp_inst *v;
 	struct zsvc_dev_wish *w;
 	struct zsvc_kobj *o;
 
@@ -443,8 +444,8 @@ static void services_reset(void)
 		zsvc_delivery_free(d);
 	while ((o = zsvc_kobjs_first(&zsvc_kobjs)))
 		zsvc_kobj_free(o);
-	while (darr_len(zsvc_vrrp_insts))
-		zsvc_vrrp_inst_free(0);
+	while ((v = zsvc_vrrp_insts_first(&zsvc_vrrp_insts)))
+		zsvc_vrrp_inst_free(v);
 	while ((w = zsvc_dev_wishes_first(&zsvc_dev_wishes)))
 		zsvc_dev_wish_free(w);
 	rows_reset();
