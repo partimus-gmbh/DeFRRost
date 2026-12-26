@@ -119,7 +119,7 @@ def wait_op_json(f, op, path, json_match=None, exact=False, timeout=30):
 @retry(retry_timeout=30, initial_wait=0.5)
 def check_backend_xpath_registry(r1, repath):
     output = r1.cmd_raises('vtysh -c "show mgmt backend-yang-xpath-registry notify"')
-    if re.match("notify: ?" + repath, output):
+    if not re.search("(?m)^notify: ?" + repath, output):
         return "missing notify registration for " + repath
     return None
 
