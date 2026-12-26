@@ -13,6 +13,10 @@ class TestEvpnDfWord(frrtest.TestMultiOut):
 for line in (
     "role: without a word nothing is let out but in LACP bypass",
     "extent: no EVI, none, some and all are four answers",
+    "read: a packet that waits is not parsed, and a time is reached",
+    "planted: all that is read counts as parsed",
+    "planted: the mark is passed with the first packet",
+    "planted: only an empty queue is parsed",
     "every event and every second event, in every order of the steps",
     "planted: the number of a word is not asked for",
     "planted: a port that goes down keeps the words",

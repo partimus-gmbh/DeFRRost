@@ -139,8 +139,29 @@ unsigned int evpn_df_first_rest(const struct evpn_df_timer *first, uint64_t now)
 	return rest(first, EVPN_DF_FIRST_MS, now);
 }
 
+uint64_t evpn_df_read_look(struct evpn_df_read *read, uint64_t taken, uint64_t left, uint64_t now)
+{
+	if (!left) {
+		*read = (struct evpn_df_read){ .until = now };
+		return now;
+	}
+	if (read->since && taken < read->mark)
+		return read->until;
+	if (read->since)
+		read->until = read->since;
+	read->mark = taken + left;
+	read->since = now;
+	return read->until;
+}
+
+/* Something that was received within the 3 s of wait does not count yet. */
+static bool work_left(const struct evpn_df_timer *wait, const struct evpn_df_received *received)
+{
+	return received->open || received->until < wait->since + EVPN_DF_WAIT_MS;
+}
+
 void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first, bool stands,
-		       bool open, uint64_t now)
+		       const struct evpn_df_received *received, uint64_t now)
 {
 	if (!stands)
 		*wait = (struct evpn_df_timer){};
@@ -148,7 +169,8 @@ void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *f
 		*wait = (struct evpn_df_timer){ first->wait, now };
 	else if (wait->wait == EVPN_DF_WAIT_RUNS && !evpn_df_wait_rest(wait, now))
 		wait->wait = EVPN_DF_WAIT_WORK;
-	if (wait->wait == EVPN_DF_WAIT_WORK && (!open || first->wait == EVPN_DF_WAIT_OVER))
+	if (wait->wait == EVPN_DF_WAIT_WORK &&
+	    (!work_left(wait, received) || first->wait == EVPN_DF_WAIT_OVER))
 		wait->wait = EVPN_DF_WAIT_OVER;
 }
 

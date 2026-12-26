@@ -430,11 +430,16 @@ static void b_look(struct state *s, uint64_t now)
 {
 	struct evpn_df_timer first = { .wait = s->first }, wait = { .wait = s->wait };
 	const struct evpn_df_timer runs = { .wait = EVPN_DF_WAIT_RUNS };
+	/* test_read() is about what is not parsed */
+	const struct evpn_df_received received = {
+		.open = b_open(s) && fault != OPENS_AT_ITS_TIME,
+		.until = UINT64_MAX,
+	};
 
 	evpn_df_first_look(&first, s->out, !s->held_back || fault == WAIT_BEFORE_LEAVE, now);
 	evpn_df_wait_look(&wait,
 			  fault == OPEN_FOR_GOOD && wait.wait == EVPN_DF_WAIT_WORK ? &runs : &first,
-			  s->evi && s->out, b_open(s) && fault != OPENS_AT_ITS_TIME, now);
+			  s->evi && s->out, &received, now);
 	evpn_df_first_end(&first, s->evi, wait.wait == EVPN_DF_WAIT_OVER && !s->importing,
 			  !s->hold && !s->replay_open);
 	s->first = first.wait;
@@ -1376,6 +1381,118 @@ static void result(const char *what, bool ok)
 		all_ok = false;
 }
 
+/* ------------------------------------------------------------------ */
+/* the packets that are read and not parsed                           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * In each ms a packet is read, or one is taken, or bgpd looks, or nothing happens: every
+ * sequence of READ_EVENTS. And in one that reads a packet with each that it takes a time is
+ * reached all the same.
+ */
+#define READ_EVENTS 12
+
+enum read_fault {
+	READ_RIGHT,
+	READ_BY_THE_LAST_LOOK,
+	READ_ONE_IS_ENOUGH,
+	READ_UNTIL_EMPTY,
+	READ_FAULTS,
+};
+
+static const char *const read_fault_text[READ_FAULTS] = {
+	[READ_BY_THE_LAST_LOOK] = "all that is read counts as parsed",
+	[READ_ONE_IS_ENOUGH] = "the mark is passed with the first packet",
+	[READ_UNTIL_EMPTY] = "only an empty queue is parsed",
+};
+
+static enum read_fault read_fault;
+
+struct read_world {
+	struct evpn_df_read read;
+	uint64_t now, taken, came;
+	/* when each packet was read */
+	uint64_t at[2 * READ_EVENTS];
+};
+
+static uint64_t read_look(struct read_world *w)
+{
+	const uint64_t left = w->came - w->taken;
+
+	switch (read_fault) {
+	case READ_BY_THE_LAST_LOOK:
+		return w->now;
+	case READ_ONE_IS_ENOUGH:
+		return evpn_df_read_look(&w->read, w->taken, left ? 1 : 0, w->now);
+	case READ_UNTIL_EMPTY:
+		if (left)
+			return w->read.until;
+		break;
+	case READ_RIGHT:
+	case READ_FAULTS:
+		break;
+	}
+	return evpn_df_read_look(&w->read, w->taken, left, w->now);
+}
+
+static void read_walk(const struct read_world *from, unsigned int events)
+{
+	struct read_world w;
+
+	for (unsigned int event = 0; events && event < 4 && !found; event++) {
+		w = *from;
+		w.now++;
+		if (event == 0)
+			w.at[w.came++] = w.now;
+		else if (event == 1 && w.taken < w.came)
+			w.taken++;
+		else if (event == 2 && w.taken < w.came && read_look(&w) >= w.at[w.taken])
+			bad("a packet that waits counts as parsed");
+		else if (event == 3 && read_look(&w) > w.now)
+			bad("what is not read yet counts as parsed");
+		read_walk(&w, events - 1);
+	}
+}
+
+/* queue packets wait at each look, and as many are read as are taken. */
+static void read_steadily(unsigned int queue)
+{
+	struct read_world w = { .came = queue };
+
+	for (w.now = 1; w.now < 1000; w.now++) {
+		if (w.now % 10 == 0 && read_look(&w) >= 100)
+			break;
+		w.taken++;
+		w.came++;
+	}
+	/* the mark in front of that time, the one behind it, and the steps of the looks */
+	if (w.now > 100 + 2 * queue + 30)
+		bad("a neighbor that goes on sending is never parsed");
+}
+
+static void test_read(void)
+{
+	const struct read_world nothing = {};
+	char line[128];
+
+	for (read_fault = READ_RIGHT; read_fault < READ_FAULTS; read_fault++) {
+		found = NULL;
+		read_walk(&nothing, READ_EVENTS);
+		for (unsigned int queue = 1; queue < 50; queue++)
+			read_steadily(queue);
+		if (read_fault == READ_RIGHT) {
+			if (found)
+				printf("%s\n", found);
+			result("read: a packet that waits is not parsed, and a time is reached",
+			       !found);
+			continue;
+		}
+		snprintfrr(line, sizeof(line), "planted: %s", read_fault_text[read_fault]);
+		result(line, found);
+	}
+	found = NULL;
+}
+
 /* Every role by every fact, and who has the EVIs of a segment. */
 static void test_role(void)
 {
@@ -1419,6 +1536,7 @@ int main(int argc, char **argv)
 	unsigned int states;
 
 	test_role();
+	test_read();
 
 	states = explore(2);
 	if (found)

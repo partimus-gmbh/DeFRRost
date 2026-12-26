@@ -213,21 +213,50 @@ extern void evpn_df_first_end(struct evpn_df_timer *first, unsigned int evis, un
 /* The ms until a beginning that runs is over by its time, else 0. */
 extern unsigned int evpn_df_first_rest(const struct evpn_df_timer *first, uint64_t now);
 /*
+ * How far the packets of one neighbor are parsed, by the time at which they were read. They
+ * are parsed in that order, so a mark behind those that wait at one look is passed when as
+ * many were taken. One that goes on sending holds nobody up by that. Zeroed: no mark.
+ */
+struct evpn_df_read {
+	/* what was read up to then is parsed */
+	uint64_t until;
+	/* the number of packets taken when the mark is passed, and when it was put, 0: none is */
+	uint64_t mark;
+	uint64_t since;
+};
+
+/*
+ * taken: the packets that were taken from the queue ever. left: those in it now. Returns
+ * until. The caller looks again while it needs a later one.
+ */
+extern uint64_t evpn_df_read_look(struct evpn_df_read *read, uint64_t taken, uint64_t left,
+				  uint64_t now);
+
+/* What was received and may not count yet, at one moment. */
+struct evpn_df_received {
+	/* zebra owes the answer about the next hop of a route that the election goes by */
+	bool open;
+	/* evpn_df_read_look() of the neighbor that is behind the others */
+	uint64_t until;
+};
+
+/*
  * One look at the wait of an EVI, behind the one at its segment. stands: this node
  * stands for the EVI, by its own routes. One that does no more has no wait.
  *
- * open: something that was received does not count yet, zebra has not answered about its
- * next hop for one. The end of a time and an End-of-RIB say that a route was received, and
- * not that the election knows it. So behind its 3 s an EVI waits until nothing is open, and
- * until the beginning of the segment is over by its time at the latest.
+ * The end of a time and an End-of-RIB say that a route was received, and not that the
+ * election knows it. So behind its 3 s an EVI waits until what was read by then is parsed
+ * and nothing is open, and until the beginning of the segment is over by its time at the
+ * latest. received can be from before now: what was read since is no reason to wait.
  */
 extern void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
-			      bool stands, bool open, uint64_t now);
+			      bool stands, const struct evpn_df_received *received, uint64_t now);
 /* The ms until the next look at a wait that is not over, else 0. */
 extern unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);
 /*
  * Whether a neighbor has told all it has, and the election knows it. told: the answer of
- * the look before in this session. marker: its End-of-RIB is read. open: as above.
+ * the look before in this session. marker: its End-of-RIB is parsed, and so is what came in
+ * front of it. open: as above.
  */
 extern bool evpn_df_neighbor_told(bool told, bool marker, bool open);
 
