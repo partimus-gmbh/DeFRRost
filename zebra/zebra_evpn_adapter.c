@@ -891,6 +891,97 @@ struct zevpn_facts zevpn_dev_target(ifindex_t ifindex, vni_t vni)
 	return zevpn_dev_facts(if_lookup_by_index_per_ns(zebra_ns_get(), ifindex), vni);
 }
 
+/* What can be an SVI on the bridge */
+struct svi_candidates {
+	const struct interface *bridge;
+	/* the VRF of that name, if one of them is there */
+	const char *tenant_vrf;
+	const struct vrf *tenant;
+	struct zevpn_place_vlan *vlan_ifs; /* darr */
+};
+
+static void svi_tenant(struct svi_candidates *found, const struct interface *ifp)
+{
+	if (found->tenant_vrf && strmatch(ifp->vrf->name, found->tenant_vrf))
+		found->tenant = ifp->vrf;
+}
+
+static int svi_candidate(struct interface *ifp, void *arg)
+{
+	struct svi_candidates *found = arg;
+	const struct zebra_if *zif = ifp->info;
+
+	if (!IS_ZEBRA_IF_VLAN(ifp) || zif->link != found->bridge)
+		return ZNS_WALK_CONTINUE;
+	*darr_append(found->vlan_ifs) = (struct zevpn_place_vlan){
+		.id = { .ifindex = ifp->ifindex },
+		.vlan = zif->l2info.vl.vid,
+		.up = if_is_operative(ifp),
+		.vrf = ifp->vrf,
+	};
+	svi_tenant(found, ifp);
+	return ZNS_WALK_CONTINUE;
+}
+
+/* The one of the tenant that comes first as an SVI, none of all is up */
+static struct interface *svi_to_be(const struct svi_candidates *found)
+{
+	const struct zevpn_place_vlan *vlan_if;
+	ifindex_t lowest = 0;
+
+	darr_foreach_p (found->vlan_ifs, vlan_if)
+		if (vlan_if->vrf == found->tenant && (!lowest || vlan_if->id.ifindex < lowest))
+			lowest = vlan_if->id.ifindex;
+	return lowest ? if_lookup_by_index_per_ns(zebra_ns_get(), lowest) : NULL;
+}
+
+struct zevpn_l2_devices zevpn_l2_devices_now(vni_t vni, const char *tenant_vrf)
+{
+	struct zevpn_place_facts f = { .kind = ZEVPN_INST_L2, .carriers = 1 };
+	struct svi_candidates found = { .tenant_vrf = tenant_vrf };
+	struct zevpn_l2_devices devices = {};
+	struct zebra_vni_carriers carriers;
+	struct interface *bridge;
+	struct zevpn_place place;
+
+	zebra_vxlan_vni_carriers(vni, NULL, &carriers);
+	devices.carriers = carriers.count;
+	if (carriers.count != 1)
+		return devices;
+	bridge = zebra_vxlan_if_bridge(carriers.ifp[0]->info);
+	if (!bridge)
+		return devices;
+	devices.bridge = bridge;
+
+	f.vxlan.id.ifindex = carriers.ifp[0]->ifindex;
+	f.vxlan.vlan = carriers.vnip[0]->access_vlan;
+	f.bridge.id.ifindex = bridge->ifindex;
+	f.bridge.filters = IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)bridge->info);
+	f.bridge.up = if_is_operative(bridge);
+	f.bridge.vrf = bridge->vrf;
+	found.bridge = bridge;
+	if (!f.bridge.filters)
+		svi_tenant(&found, bridge);
+	else if (f.vxlan.vlan)
+		zebra_l2_uppers_walk(bridge->ifindex, f.vxlan.vlan, svi_candidate, &found);
+	f.tenant = found.tenant;
+	f.vlan_ifs = found.vlan_ifs;
+	f.n_vlan_ifs = darr_len(found.vlan_ifs);
+	place = zevpn_place_decide(&f);
+
+	devices.vlan = place.filters ? place.vlan : 0;
+	if (place.svi.ifindex == bridge->ifindex)
+		devices.svi = bridge;
+	else if (place.svi.ifindex)
+		devices.svi = if_lookup_by_index_per_ns(zebra_ns_get(), place.svi.ifindex);
+	if (devices.svi && devices.svi->vrf == found.tenant)
+		devices.link = devices.svi;
+	else if (!place.svi_up && found.tenant)
+		devices.link = svi_to_be(&found);
+	darr_free(found.vlan_ifs);
+	return devices;
+}
+
 /* ---- tagged requests: the router over zevpn_req_step() ---- */
 
 /* The most requester classes */

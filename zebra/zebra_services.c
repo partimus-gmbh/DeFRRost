@@ -38,8 +38,8 @@
 #include "zebra/zebra_services_step.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
-#include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_errors.h"
+#include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_es_conf.h"
@@ -457,17 +457,6 @@ static struct zsvc_vnis_head zsvc_vnis = INIT_RBTREE_UNIQ(zsvc_vnis);
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VNI, "frr-services VNI use");
 
 /* Device snapshot, see zsvc_snapshot_refresh(). */
-struct zsvc_vni_dev {
-	vni_t vni;
-	ifindex_t ifindex; /* the VXLAN device carrying vni */
-};
-
-struct zsvc_vlan_svi {
-	ifindex_t br_ifindex; /* VLAN-aware bridge */
-	vlanid_t vid;
-	ifindex_t ifindex; /* operative VLAN SVI on it */
-};
-
 /* A macvlan stacked on an SVI: a secondary MAC of an IRB. */
 struct zsvc_macvlan {
 	ifindex_t link_ifindex; /* the SVI */
@@ -475,14 +464,6 @@ struct zsvc_macvlan {
 	ifindex_t ifindex;
 };
 
-static struct zsvc_vni_dev *zsvc_vni_devs;   /* darr, sorted by vni */
-static struct zsvc_vlan_svi *zsvc_vlan_svis; /* darr, sorted by (bridge, vid) */
-/*
- * VLAN interfaces that are not operative (darr, sorted as above). Only
- * zsvc_snapshot_svi_down() reads them: what resolves a bridge domain to its
- * SVI never sees them.
- */
-static struct zsvc_vlan_svi *zsvc_vlan_svis_down;
 static struct zsvc_macvlan *zsvc_macvlans;   /* darr, sorted by (link, mac) */
 
 static struct zsvc_vni *zsvc_vni_find(vni_t vni)
@@ -811,9 +792,6 @@ void zebra_services_terminate(void)
 	hook_unregister(zserv_client_close, zsvc_bgp_client_change);
 	hook_unregister(nb_transaction_applied, zsvc_transaction_applied);
 	event_cancel(&zsvc_irb_devices_ev);
-	darr_free(zsvc_vni_devs);
-	darr_free(zsvc_vlan_svis);
-	darr_free(zsvc_vlan_svis_down);
 	darr_free(zsvc_macvlans);
 }
 
@@ -870,59 +848,17 @@ static struct interface *zsvc_if_lookup(ifindex_t ifindex)
 	return if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
 }
 
-static int zsvc_vni_dev_cmp(const void *a, const void *b)
-{
-	const struct zsvc_vni_dev *x = a, *y = b;
-
-	return numcmp(x->vni, y->vni);
-}
-
-static int zsvc_vlan_svi_cmp(const void *a, const void *b)
-{
-	const struct zsvc_vlan_svi *x = a, *y = b;
-
-	if (x->br_ifindex != y->br_ifindex)
-		return numcmp(x->br_ifindex, y->br_ifindex);
-	return numcmp(x->vid, y->vid);
-}
-
-static int zsvc_snapshot_vni(struct zebra_if *zif, struct zebra_vxlan_vni *vni, void *arg)
-{
-	struct zsvc_vni_dev *d;
-
-	if (!vni || !vni->vni)
-		return HASHWALK_CONTINUE;
-	d = darr_append(zsvc_vni_devs);
-	d->vni = vni->vni;
-	d->ifindex = zif->ifp->ifindex;
-	return HASHWALK_CONTINUE;
-}
-
-/* The same SVI test as zvni_map_to_svi_ns(), recorded instead of matched. */
 static int zsvc_snapshot_ns(struct interface *ifp, void *arg)
 {
 	struct zebra_if *zif = ifp->info;
-	struct zsvc_vlan_svi *v;
+	struct zsvc_macvlan *m;
 
-	if (!zif)
+	if (!zif || zif->zif_type != ZEBRA_IF_MACVLAN || !zif->link || ifp->hw_addr_len != ETH_ALEN)
 		return ZNS_WALK_CONTINUE;
-	if (zif->zif_type == ZEBRA_IF_VXLAN) {
-		zebra_vxlan_if_vni_iterate(zif, zsvc_snapshot_vni, NULL);
-	} else if (zif->zif_type == ZEBRA_IF_VLAN && zif->link) {
-		if (if_is_operative(ifp))
-			v = darr_append(zsvc_vlan_svis);
-		else
-			v = darr_append(zsvc_vlan_svis_down);
-		v->br_ifindex = zif->link->ifindex;
-		v->vid = zif->l2info.vl.vid;
-		v->ifindex = ifp->ifindex;
-	} else if (zif->zif_type == ZEBRA_IF_MACVLAN && zif->link && ifp->hw_addr_len == ETH_ALEN) {
-		struct zsvc_macvlan *m = darr_append(zsvc_macvlans);
-
-		m->link_ifindex = zif->link->ifindex;
-		memcpy(m->mac.octet, ifp->hw_addr, ETH_ALEN);
-		m->ifindex = ifp->ifindex;
-	}
+	m = darr_append(zsvc_macvlans);
+	m->link_ifindex = zif->link->ifindex;
+	memcpy(m->mac.octet, ifp->hw_addr, ETH_ALEN);
+	m->ifindex = ifp->ifindex;
 	return ZNS_WALK_CONTINUE;
 }
 
@@ -953,136 +889,34 @@ static const struct zsvc_macvlan *zsvc_macvlan_next(ifindex_t svi, const struct 
 }
 
 /*
- * Take the device snapshot: every VNI with the VXLAN device carrying it,
- * every operative VLAN SVI by bridge and VLAN, and every macvlan by the
- * device it is stacked on and its MAC, in one interface walk.
- * Binding a bridge domain then only does indexed lookups. Taken once per
+ * Take the device snapshot: every macvlan by the device it is stacked on and
+ * its MAC, in one interface walk. Taken once per
  * operational read (and per reconciliation run). cause says which, for the
  * debug log: what a commit costs is told apart from what device events and
  * reads cost.
  */
 static void zsvc_snapshot_refresh(const char *cause)
 {
-	darr_reset(zsvc_vni_devs);
-	darr_reset(zsvc_vlan_svis);
-	darr_reset(zsvc_vlan_svis_down);
 	darr_reset(zsvc_macvlans);
 	zebra_ns_ifp_walk_all(zsvc_snapshot_ns, NULL);
 	if (darr_len(zsvc_macvlans) > 1)
 		qsort(zsvc_macvlans, darr_len(zsvc_macvlans), sizeof(*zsvc_macvlans),
 		      zsvc_macvlan_cmp);
-	if (darr_len(zsvc_vni_devs) > 1)
-		qsort(zsvc_vni_devs, darr_len(zsvc_vni_devs), sizeof(*zsvc_vni_devs),
-		      zsvc_vni_dev_cmp);
-	if (darr_len(zsvc_vlan_svis) > 1)
-		qsort(zsvc_vlan_svis, darr_len(zsvc_vlan_svis), sizeof(*zsvc_vlan_svis),
-		      zsvc_vlan_svi_cmp);
-	if (darr_len(zsvc_vlan_svis_down) > 1)
-		qsort(zsvc_vlan_svis_down, darr_len(zsvc_vlan_svis_down),
-		      sizeof(*zsvc_vlan_svis_down), zsvc_vlan_svi_cmp);
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("frr-services: device snapshot for %s, %u VNIs on VXLAN devices, %u VLAN SVIs",
-			   cause, darr_len(zsvc_vni_devs), darr_len(zsvc_vlan_svis));
+		zlog_debug("frr-services: device snapshot for %s, %u macvlans", cause,
+			   darr_len(zsvc_macvlans));
 }
 
 /*
- * The VXLAN devices carrying vni, as zebra_vxlan_vni_carriers() counts them
- * (every VXLAN device with vni in its VNIs), from the snapshot: the first
- * one, and how many there are.
- */
-static const struct zsvc_vni_dev *zsvc_snapshot_find(vni_t vni, unsigned int *count)
-{
-	struct zsvc_vni_dev key = { .vni = vni };
-	const struct zsvc_vni_dev *d, *first, *end = zsvc_vni_devs + darr_len(zsvc_vni_devs);
-
-	*count = 0;
-	d = darr_len(zsvc_vni_devs) ? bsearch(&key, zsvc_vni_devs, darr_len(zsvc_vni_devs),
-					      sizeof(key), zsvc_vni_dev_cmp)
-				    : NULL;
-	if (!d)
-		return NULL;
-	for (first = d; first > zsvc_vni_devs && first[-1].vni == vni; first--)
-		;
-	for (d = first; d < end && d->vni == vni; d++)
-		(*count)++;
-	return first;
-}
-
-/*
- * The SVI of a VLAN on a bridge, as zvni_map_to_svi() finds it, from the
- * snapshot: the bridge itself if it is not VLAN-aware and operative, else
- * the operative VLAN SVI linked to it.
- */
-static struct interface *zsvc_snapshot_svi(struct interface *br_if, vlanid_t vid)
-{
-	struct zsvc_vlan_svi key, *v;
-	struct zebra_if *zbr = br_if->info;
-
-	if (!zbr || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(zbr))
-		return if_is_operative(br_if) ? br_if : NULL;
-
-	key = (struct zsvc_vlan_svi){
-		.br_ifindex = br_if->ifindex,
-		.vid = vid,
-	};
-	v = darr_len(zsvc_vlan_svis) ? bsearch(&key, zsvc_vlan_svis, darr_len(zsvc_vlan_svis),
-					       sizeof(key), zsvc_vlan_svi_cmp)
-				     : NULL;
-	return v ? zsvc_if_lookup(v->ifindex) : NULL;
-}
-
-/*
- * The interface a VLAN on a bridge names in the VRF vrf while
- * zsvc_snapshot_svi() finds none because it is not operative: the bridge
- * itself, or the one VLAN interface with that VLAN in that VRF that is
- * down. NULL if there is none or more than one: then nothing says which
- * it would be until one of them is up.
- */
-static struct interface *zsvc_snapshot_svi_down(struct interface *br_if, vlanid_t vid,
-						const char *vrf)
-{
-	const struct zsvc_vlan_svi key = { .br_ifindex = br_if->ifindex, .vid = vid };
-	const struct zsvc_vlan_svi *v, *end = zsvc_vlan_svis_down + darr_len(zsvc_vlan_svis_down);
-	struct interface *ifp, *found = NULL;
-	struct zebra_if *zbr = br_if->info;
-
-	if (!zbr || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(zbr))
-		return strmatch(br_if->vrf->name, vrf) ? br_if : NULL;
-	v = darr_len(zsvc_vlan_svis_down)
-		    ? bsearch(&key, zsvc_vlan_svis_down, darr_len(zsvc_vlan_svis_down),
-			      sizeof(key), zsvc_vlan_svi_cmp)
-		    : NULL;
-	while (v && v > zsvc_vlan_svis_down && !zsvc_vlan_svi_cmp(v - 1, &key))
-		v--;
-	for (; v && v < end && !zsvc_vlan_svi_cmp(v, &key); v++) {
-		ifp = zsvc_if_lookup(v->ifindex);
-		if (!ifp || !strmatch(ifp->vrf->name, vrf))
-			continue;
-		if (found)
-			return NULL;
-		found = ifp;
-	}
-	return found;
-}
-
-/*
- * Bind a bridge domain to its SVI from the kernel devices, independent of
- * whether EVPN is enabled: the VXLAN device that carries the VNI, its
- * bridge, the SVI of the VNI's VLAN on that bridge, and the SVI's VRF,
- * which must be the tenant's. A VNI that does not name exactly one bridge
- * domain and one VXLAN device on this node stays unresolved. This is the
- * only place that binds a bridge domain to devices. It uses the current
- * snapshot, see zsvc_snapshot_refresh().
+ * Bind a bridge domain to its SVI, whether EVPN is on or off. This is the only place
+ * that binds one to devices. They are those of an EVPN instance of its VNI
+ * (zevpn_l2_devices_now()), and its SVI is one that is up in the tenant's VRF. A VNI
+ * that does not name exactly one bridge domain and one VXLAN device on this node
+ * stays unresolved.
  */
 static void zsvc_binding_find(const struct zsvc_vpls *vpls, struct zsvc_binding *b)
 {
-	const char *vrf_name = zsvc_vpls_vrf(vpls);
-	const struct zsvc_vni_dev *dev;
-	struct zebra_vxlan_vni *vni;
-	struct interface *vxlan, *svi, *named = NULL;
-	struct zebra_if *zif;
-	unsigned int count;
-	vni_t id;
+	struct zevpn_l2_devices devices;
 
 	memset(b, 0, sizeof(*b));
 
@@ -1091,51 +925,32 @@ static void zsvc_binding_find(const struct zsvc_vpls *vpls, struct zsvc_binding 
 		b->state = ZSVC_SVI_NO_VXLAN;
 		return;
 	}
-	id = vpls->domains[0].vni;
-	if (zsvc_vni_users(id) > 1) {
+	if (zsvc_vni_users(vpls->domains[0].vni) > 1) {
 		b->state = ZSVC_SVI_AMBIGUOUS;
 		return;
 	}
 
-	/* the device of the VNI as EVPN binds it (zebra_vxlan_vni_device()) */
-	dev = zsvc_snapshot_find(id, &count);
-	if (count != 1) {
-		b->state = count ? ZSVC_SVI_AMBIGUOUS : ZSVC_SVI_NO_VXLAN;
+	devices = zevpn_l2_devices_now(vpls->domains[0].vni, zsvc_vpls_vrf(vpls));
+	if (devices.carriers != 1) {
+		b->state = devices.carriers ? ZSVC_SVI_AMBIGUOUS : ZSVC_SVI_NO_VXLAN;
 		return;
 	}
-	vxlan = zsvc_if_lookup(dev->ifindex);
-	zif = vxlan ? vxlan->info : NULL;
-	vni = zif ? zebra_vxlan_if_vni_find(zif, id) : NULL;
-	if (!vni) {
-		b->state = ZSVC_SVI_NO_VXLAN;
-		return;
-	}
-
-	svi = zif->brslave_info.br_if
-		      ? zsvc_snapshot_svi(zif->brslave_info.br_if, vni->access_vlan)
-		      : NULL;
-	/*
-	 * Whose link it is does not depend on whether it can send. This is
-	 * asked after the SVI lookup and never changes its answer.
-	 */
-	named = svi;
-	if (!named && zif->brslave_info.br_if && vrf_name)
-		named = zsvc_snapshot_svi_down(zif->brslave_info.br_if, vni->access_vlan, vrf_name);
-	if (named && vrf_name && strmatch(named->vrf->name, vrf_name))
-		b->link_ifindex = named->ifindex;
-	if (!svi) {
+	/* whose link it is does not depend on whether it can send */
+	if (devices.link)
+		b->link_ifindex = devices.link->ifindex;
+	if (!devices.svi || !if_is_operative(devices.svi)) {
 		b->state = ZSVC_SVI_NO_SVI;
 		return;
 	}
-	/* a tenant that is not configured binds no SVI (fail closed) */
-	if (!vrf_name || !strmatch(svi->vrf->name, vrf_name)) {
+	/* in another VRF. A tenant that is not configured binds no SVI (fail closed) */
+	if (devices.svi != devices.link) {
 		b->state = ZSVC_SVI_VRF_MISMATCH;
 		return;
 	}
 	b->state = ZSVC_SVI_RESOLVED;
-	b->svi_ifindex = svi->ifindex;
-	b->br_ifindex = zif->brslave_info.br_if->ifindex;
-	b->vid = zebra_vxlan_if_fdb_vid(zif, vni);
+	b->svi_ifindex = devices.svi->ifindex;
+	b->br_ifindex = devices.bridge->ifindex;
+	b->vid = devices.vlan;
 }
 
 static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
