@@ -323,6 +323,8 @@ struct zneigh_obj {
 	struct ethaddr wrote[ZNEIGH_WROTE];
 	/* the MAC the row had last, by a message or an answer. Zero: nothing is known of it */
 	struct ethaddr shown;
+	/* whose the row was then. Nobody's: it has ended since, shown is what it had */
+	enum zneigh_whose shown_whose;
 	/* a message was read since the last operation was sent: it can be newer than its write */
 	bool told;
 	/* the MAC with which zebra refused or gave up a host here last, zero for none */

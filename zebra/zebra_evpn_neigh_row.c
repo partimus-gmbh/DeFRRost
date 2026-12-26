@@ -391,6 +391,7 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 
 void zneigh_shown(struct zneigh_obj *obj, const struct zneigh_row *row)
 {
+	obj->shown_whose = row->whose;
 	/* a row that nobody has any more says nothing about who had it */
 	if (row->whose == ZNEIGH_NOBODYS)
 		return;
@@ -587,6 +588,23 @@ static void obj_wrote(struct zneigh_obj *obj, const struct ethaddr *mac)
 	obj->wrote[0] = *mac;
 }
 
+/* Whose the row is that an operation with this wish leaves */
+static enum zneigh_whose whose_wished(const struct zneigh_wish *wish)
+{
+	switch (wish->want) {
+	case ZNEIGH_WANT_REMOTE:
+		return ZNEIGH_REMOTE;
+	case ZNEIGH_WANT_SYNC:
+		return ZNEIGH_SYNC;
+	case ZNEIGH_WANT_KERNEL:
+		return ZNEIGH_HOSTS;
+	case ZNEIGH_WANT_NONE:
+	case ZNEIGH_WANT_EMPTY:
+		break;
+	}
+	return ZNEIGH_NOBODYS;
+}
+
 /*
  * A row of an earlier zebra that nobody wants yet waits for its route. What
  * this one has written, or has refused, is taken away at once.
@@ -648,8 +666,10 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 	if (todo.answered)
 		obj->last = ev->result;
 	/* what the kernel told in front of the write was read by now */
-	if (todo.answered && base.stands && !obj->told)
+	if (todo.answered && base.stands && !obj->told) {
 		obj->shown = obj->sent.mac;
+		obj->shown_whose = whose_wished(&obj->sent);
+	}
 	/* the host's row was replaced or taken away, or the host is here again */
 	if (obj->given_up && (obj->state == ZFDB_SETTLED || obj->state == ZFDB_NONE)) {
 		obj->given_up = false;
