@@ -1232,16 +1232,26 @@ static void member_rows(void)
 	port_word(EVPN_PORT_WAIT, 0);
 	check_member("member: its ES route is out", "member, 0 single-active");
 	configure(true, false);
-	check_member("member: the mode of its entry counts at once", "member, 1 single-active");
+	check_member("member: said to the entry as it was", "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_member("member: said to the entry of now", "member, 1 single-active");
+	instance_ready(zebra_evpn_lookup(VNI_10), false);
+	instance_ready(zebra_evpn_lookup(VNI_10), true);
 	port_word(EVPN_PORT_SHUT, 1);
 	check_member("member: said again with an older number", "member, 1 single-active");
 	zebra_evpn_es_if_oper_state_change(port, false);
 	check_member("member: the port is down", "no member, 0 single-active");
 	zebra_evpn_es_if_oper_state_change(port, true);
-	check_member("member: and up, with what bgpd said last", "member, 1 single-active");
+	check_member("member: and up, bgpd has said nothing since", "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 1);
+	check_member("member: a word from before it went down is read",
+		     "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_member("member: bgpd says it behind that", "member, 1 single-active");
 	configure(true, true);
 	check_member("member: disabled", "no member, 0 single-active");
 	configure(true, false);
+	port_word(EVPN_PORT_WAIT, 0);
 	check_member("member: enabled", "member, 1 single-active");
 	zebra_evpn_remote_es_cleanup(session, NULL);
 	session++;
@@ -1370,6 +1380,8 @@ static const struct late_word {
 
 /* the lives of the port and of the EVI, counted here and not in zebra */
 static unsigned int port_lives, evi_lives;
+/* the lives of the segment at the port, and the one that bgpd's last word for the port is of */
+static unsigned int es_lives, said_life;
 static bool up, there, bypass;
 static struct interface *late_bridge;
 
@@ -1391,6 +1403,7 @@ static void late_attach(const esi_t *segment)
 	up = true;
 	port_lives++;
 	evi_lives++;
+	es_lives++;
 }
 
 /* The segment is taken off the port. A peer has it still, so zebra keeps what it knows of it. */
@@ -1442,6 +1455,7 @@ static bool entry_now(bool single_active, bool disabled)
 	configure(single_active, disabled);
 	/* what was said to the entry as it was */
 	evi_lives += es->entry != was;
+	es_lives += es->entry != was;
 	return es->entry != was;
 }
 
@@ -1458,6 +1472,7 @@ static bool late_does(enum late_event event)
 		up = !up;
 		zebra_evpn_es_if_oper_state_change(port, up);
 		evi_lives++;
+		es_lives += !up;
 		return true;
 	case L_PORT_FLAPS:
 		if (!up)
@@ -1465,6 +1480,7 @@ static bool late_does(enum late_event event)
 		zebra_evpn_es_if_oper_state_change(port, false);
 		zebra_evpn_es_if_oper_state_change(port, true);
 		evi_lives++;
+		es_lives++;
 		return true;
 	case L_ATTACHED_ANEW:
 		late_attach(&esi);
@@ -1532,6 +1548,7 @@ static void late_begins(enum late_start start)
 		word(VNI_10, EVPN_DF_WORD_FORWARDER);
 	else if (single)
 		word(VNI_10, EVPN_DF_WORD_OPEN);
+	said_life = es_lives;
 }
 
 static const char *late_form(void)
@@ -1567,7 +1584,7 @@ static void late_judge_parts(enum late_start start, const char *one, const char 
 	/* LACP bypass is a thing of an all-active segment alone */
 	const bool in_bypass = bypass && es->entry == EVPN_ES_ENTRY_ALL_ACTIVE;
 	const bool member = up && !in_bypass && es->entry != EVPN_ES_ENTRY_DISABLED &&
-			    es->port_said.member;
+			    es->port_said.member && said_life == es_lives;
 
 	if (es->member != member ||
 	    es->single_active_cnt != (member && es->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE))
@@ -1582,7 +1599,7 @@ static void late_run(enum late_start start, int one, int two, unsigned int more,
 		     const struct late_word *w)
 {
 	struct zapi_evpn_es_port said = { .word = w->port, .member = w->member };
-	unsigned int port_life, evi_life;
+	unsigned int port_life, evi_life, es_life;
 	const char *before, *behind;
 	const struct zebra_evpn_es *es;
 	uint64_t evi;
@@ -1591,6 +1608,7 @@ static void late_run(enum late_start start, int one, int two, unsigned int more,
 	late_begins(start);
 	port_life = port_lives;
 	evi_life = evi_lives;
+	es_life = es_lives;
 	said.newest = port->es_info.es->df_newest;
 	evi = life(VNI_10);
 	if (!late_does(one) || (two >= 0 && !late_does(two)))
@@ -1613,6 +1631,8 @@ static void late_run(enum late_start start, int one, int two, unsigned int more,
 			return;
 		}
 		zebra_evpn_es_port_said(&esi, &said, session);
+		if (counts)
+			said_life = es_life;
 	} else {
 		counts = evi_life == evi_lives;
 		zebra_evpn_es_role_said(VNI_10, &esi, evi, w->evi, session);
