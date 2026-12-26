@@ -34,7 +34,14 @@ static int ifp_names_cmp(const struct ifp_tree_link *a, const struct ifp_tree_li
 
 DECLARE_RBTREE_UNIQ(ifp_names, struct ifp_tree_link, name_link, ifp_names_cmp);
 
-static struct zebra_ns zns_default;
+/* no socket before kernel_init() opens them */
+static struct zebra_ns zns_default = {
+	.netlink_cmd.sock = -1,
+	.netlink_dplane_out.sock = -1,
+	.netlink_dplane_in.sock = -1,
+	.netlink_dplane_read.sock = -1,
+	.ge_netlink_cmd.sock = -1,
+};
 
 static int ifp_tree_cmp(const struct ifp_tree_link *a, const struct ifp_tree_link *b)
 {

@@ -3385,9 +3385,6 @@ const char *zebra_protodown_rc_str(uint32_t protodown_rc, char *pd_buf,
 	if (CHECK_FLAG(protodown_rc, ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY))
 		strlcat(pd_buf, "startup-delay,", pd_buf_len);
 
-	if (CHECK_FLAG(protodown_rc, ZEBRA_PROTODOWN_EVPN_UPLINK_DOWN))
-		strlcat(pd_buf, "uplinks-down,", pd_buf_len);
-
 	if (CHECK_FLAG(protodown_rc, ZEBRA_PROTODOWN_VRRP))
 		strlcat(pd_buf, "vrrp,", pd_buf_len);
 

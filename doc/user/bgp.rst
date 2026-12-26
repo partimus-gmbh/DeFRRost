@@ -2703,11 +2703,26 @@ been introduced for the express purpose of efficient ES failovers.
 Uplink/Core tracking
 """"""""""""""""""""
 When all the underlay links go down the PE no longer has access to the VxLAN
-+overlay. To prevent blackholing of traffic the server/ES links are
-protodowned on the PE. A link can be setup for uplink tracking via the
-following zebra configuration -
+overlay. What a server sends to it would be lost, so zebra sets the members of
+the bonds of all ESs down in the kernel, and the server uses its links to the
+other PEs. This is every ES of the PE, also one without an EVPN VLAN. A link is an
+uplink with the following zebra configuration -
 
 .. clicmd:: evpn mh uplink
+
+An uplink counts as good while its interface is up and has a carrier. zebra does
+not look at routes, at BGP sessions or at the peers: an uplink that is up and
+leads nowhere is good. The ports go down when no uplink is good, and stay as
+they are while one of several is.
+
+With the first uplink that is good again the members are set up at once. The BGP
+sessions can need longer, and until they are back the server's traffic to this PE
+is lost. An uplink that flaps alone takes the ports with it each time.
+
+A member that was down before stays down afterwards, and so does one with
+``shutdown``. ``show evpn`` and ``show interface`` say that the ports are held.
+The altname ``frr-held-INDEX`` of a held link is described in
+:ref:`evpn-es-filters`. The ports stay down while zebra is away.
 
 Proxy advertisements
 """"""""""""""""""""

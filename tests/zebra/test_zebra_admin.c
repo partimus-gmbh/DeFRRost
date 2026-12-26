@@ -14,9 +14,6 @@
 
 #include "zebra/zebra_admin.h"
 
-/* a second hold, to come and go beside the first */
-#define OTHER_HOLD ((enum zebra_admin_reason)7)
-
 /* what the operator has said of the link */
 enum word {
 	WORD_NONE,
@@ -44,7 +41,13 @@ struct world {
 	bool placed;
 	bool fresh;   /* the first message of the device is not all applied */
 	bool looked;  /* this zebra has seen the link */
-	bool hold[2]; /* what zebra was told to hold the link for */
+	bool hold[2]; /* what zebra was told to hold the link for: its segment, the uplinks */
+	/* the verdict on the node's uplinks, as it is for all of its segments' ports */
+	bool uplinks_down;
+	bool out; /* the link is no segment's port, the uplinks are nothing to it */
+	/* what the bond with LACP that the link is in has seen of it last, and never sees a loss */
+	enum zebra_admin_loss loss;
+	bool lacp;
 	enum word word;
 
 	bool free_up;
@@ -64,8 +67,8 @@ enum act {
 	ACT_UNSET,
 	ACT_HOLD,
 	ACT_FREE,
-	ACT_HOLD_2,
-	ACT_FREE_2,
+	ACT_UPLINKS_DOWN,
+	ACT_UPLINKS_GOOD,
 	ACT_OTHER_UP,
 	ACT_OTHER_DOWN,
 	ACT_OTHER_UNMARK,
@@ -86,19 +89,22 @@ enum act {
 	ACT_JOINS,
 	ACT_PLACE,
 	ACT_BOND_LATE,
+	ACT_LOSS_DELAYED,
+	ACT_LOSS_SEEN,
 	ACTS,
 };
 
 static const char *const act_names[ACTS] = {
 	"shutdown",	  "no shutdown",   "unset",
-	"hold",		  "free",	   "hold 2",
-	"free 2",	  "other up",	   "other down",
+	"hold",		  "free",	   "uplinks down",
+	"uplinks good",	  "other up",	   "other down",
 	"other unmark",	  "deliver",	   "lose",
 	"time",		  "pause",	   "calm",
 	"refuse",	  "blind",	   "zebra ends",
 	"zebra starts",	  "start is over", "left the bond",
 	"device gone",	  "device comes",  "renamed",
 	"joins the bond", "place is read", "its bond is read",
+	"loss delayed",	  "loss seen",
 };
 
 static int64_t now;
@@ -146,6 +152,15 @@ static bool believes_open(const struct world *w)
 	return w->placed && open_question(w);
 }
 
+/* The link is up or down now, and was before. Its bond has not looked yet. */
+static void link_changed(struct world *w, bool before)
+{
+	if (before && !w->up && w->lacp)
+		w->loss = ZEBRA_ADMIN_LOSS_UNSEEN;
+	if (w->up)
+		w->loss = ZEBRA_ADMIN_LOSS_SEEN;
+}
+
 static int kernel_write(struct world *w, enum zebra_admin_op op)
 {
 	bool up = w->up;
@@ -174,6 +189,7 @@ static int kernel_write(struct world *w, enum zebra_admin_op op)
 		break;
 	}
 	w->told = w->told || up != w->up;
+	link_changed(w, up);
 	return 0;
 }
 
@@ -202,6 +218,7 @@ static void tell(struct world *w, struct zebra_admin_event ev)
 				ev.reading.up = w->up;
 				ev.reading.mark = w->mark && !w->hides_marks;
 				ev.reading.placed = w->placed;
+				ev.reading.loss = w->loss;
 			}
 		} else {
 			if (op == ZEBRA_ADMIN_UP && holds(w))
@@ -212,6 +229,11 @@ static void tell(struct world *w, struct zebra_admin_event ev)
 				say(w, "set up before its place is read");
 			if (op == ZEBRA_ADMIN_UP && w->word == WORD_SHUT)
 				say(w, "set up in spite of the operator");
+			if (op == ZEBRA_ADMIN_UP && w->loss == ZEBRA_ADMIN_LOSS_DELAYED)
+				say(w, "set up before the bond is done with the loss");
+			if (op == ZEBRA_ADMIN_UP && w->loss == ZEBRA_ADMIN_LOSS_UNSEEN &&
+			    !(w->adm.unseen_until && now >= w->adm.unseen_until))
+				say(w, "set up before the bond has seen it down");
 			if (op == ZEBRA_ADMIN_DOWN && !holds(w) && w->word != WORD_SHUT)
 				say(w, "set down for nobody");
 			if (op == ZEBRA_ADMIN_DOWN && holds(w) && !w->mark && !w->adm.unmarkable &&
@@ -252,6 +274,15 @@ static void simple(struct world *w, enum zebra_admin_event_type type)
 	tell(w, (struct zebra_admin_event){ .type = type });
 }
 
+/* A port of a segment is told of the uplinks when the verdict changes, and when it becomes one. */
+static void tell_uplinks(struct world *w)
+{
+	if (w->out || w->hold[1] == w->uplinks_down)
+		return;
+	w->hold[1] = w->uplinks_down;
+	want(w, ZEBRA_ADMIN_UPLINKS, w->uplinks_down);
+}
+
 /* The end of the first message of a device. One that is shut is left as it is. */
 static void found(struct world *w)
 {
@@ -263,7 +294,7 @@ static void found(struct world *w)
 	if (w->word == WORD_SHUT)
 		w->free_up = up;
 	simple(w, ZEBRA_ADMIN_EV_FOUND);
-	if (w->word == WORD_SHUT && !due && w->up != up)
+	if (w->word == WORD_SHUT && !due && !holds(w) && w->up != up)
 		say(w, "a shutdown from before the device is written");
 }
 
@@ -294,20 +325,30 @@ static bool act(struct world *w, enum act a)
 		return true;
 	case ACT_HOLD:
 	case ACT_FREE:
-	case ACT_HOLD_2:
-	case ACT_FREE_2:
 		if (!w->running || !w->device || !w->placed)
 			return false;
+		/* the port of a segment, from now on if it was none */
+		w->out = false;
+		tell_uplinks(w);
 		w->judged = true;
-		w->hold[a == ACT_HOLD_2 || a == ACT_FREE_2] = a == ACT_HOLD || a == ACT_HOLD_2;
-		want(w, a == ACT_HOLD || a == ACT_FREE ? ZEBRA_ADMIN_UNCOVERED : OTHER_HOLD,
-		     a == ACT_HOLD || a == ACT_HOLD_2);
+		w->hold[0] = a == ACT_HOLD;
+		want(w, ZEBRA_ADMIN_UNCOVERED, a == ACT_HOLD);
+		return true;
+	case ACT_UPLINKS_DOWN:
+	case ACT_UPLINKS_GOOD:
+		/* also while no zebra runs: a new one makes its verdict when its start is over */
+		if (w->uplinks_down == (a == ACT_UPLINKS_DOWN))
+			return false;
+		w->uplinks_down = a == ACT_UPLINKS_DOWN;
+		if (w->running && w->device && w->placed)
+			tell_uplinks(w);
 		return true;
 	case ACT_OTHER_UP:
 	case ACT_OTHER_DOWN:
 		if (!w->device || w->up == (a == ACT_OTHER_UP))
 			return false;
 		w->up = a == ACT_OTHER_UP;
+		link_changed(w, !w->up);
 		/* a link that is held and goes up by another hand was wanted up */
 		w->free_up = w->up;
 		/*
@@ -395,17 +436,20 @@ static bool act(struct world *w, enum act a)
 		/* a device that is not there has nobody to judge it */
 		w->placed = true;
 		w->fresh = false;
+		if (w->device)
+			tell_uplinks(w);
 		simple(w, ZEBRA_ADMIN_EV_FOUND);
 		return true;
 	case ACT_LEAVE:
-		if (!w->running || !w->device || !w->placed)
+		if (!w->running || !w->device || !w->placed || w->out)
 			return false;
 		w->hold[0] = w->hold[1] = false;
-		w->judged = true;
+		w->judged = w->out = true;
 		w->either = w->adm.pull;
 		if (w->up)
 			w->told = true;
 		w->up = w->free_up = false;
+		w->loss = ZEBRA_ADMIN_LOSS_SEEN;
 		simple(w, ZEBRA_ADMIN_EV_LEFT);
 		return true;
 	case ACT_GONE:
@@ -414,6 +458,7 @@ static bool act(struct world *w, enum act a)
 		w->device = w->up = w->mark = w->told = w->free_up = w->lost_track = false;
 		w->looked = false;
 		w->either = false;
+		w->loss = ZEBRA_ADMIN_LOSS_SEEN;
 		w->hold[0] = w->hold[1] = w->judged = false;
 		simple(w, ZEBRA_ADMIN_EV_GONE);
 		return true;
@@ -421,7 +466,7 @@ static bool act(struct world *w, enum act a)
 		if (w->device)
 			return false;
 		w->device = w->fresh = true;
-		w->placed = false;
+		w->placed = w->out = false;
 		return true;
 	case ACT_RENAMED:
 		/* another record: what is configured under the new name, and what the link shows */
@@ -433,17 +478,19 @@ static bool act(struct world *w, enum act a)
 		w->adm.reasons = w->word == WORD_SHUT ? ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_OPERATOR) : 0;
 		w->hold[0] = w->hold[1] = w->judged = w->placed = w->told = w->looked = false;
 		w->fresh = true;
+		w->out = false;
 		return true;
 	case ACT_JOINS:
 		/* the link is no segment's port: that one leaves its bond first */
 		if (!w->running || !w->device || !w->placed || !w->judged || holds(w))
 			return false;
-		w->judged = w->placed = false;
+		w->judged = w->placed = w->out = false;
 		return true;
 	case ACT_PLACE:
 		if (!w->running || !w->device || w->placed)
 			return false;
 		w->placed = true;
+		tell_uplinks(w);
 		found(w);
 		simple(w, ZEBRA_ADMIN_EV_LINK);
 		return true;
@@ -452,7 +499,19 @@ static bool act(struct world *w, enum act a)
 		if (!w->running || !w->device || w->placed)
 			return false;
 		found(w);
-		w->placed = w->judged = true;
+		w->placed = w->judged = w->out = true;
+		return true;
+	case ACT_LOSS_DELAYED:
+		if (w->loss != ZEBRA_ADMIN_LOSS_UNSEEN)
+			return false;
+		w->loss = ZEBRA_ADMIN_LOSS_DELAYED;
+		w->told = true;
+		return true;
+	case ACT_LOSS_SEEN:
+		if (w->loss == ZEBRA_ADMIN_LOSS_SEEN)
+			return false;
+		w->loss = ZEBRA_ADMIN_LOSS_SEEN;
+		w->told = true;
 		return true;
 	case ACTS:
 		break;
@@ -468,6 +527,9 @@ static void settle(struct world w)
 	if (!w.running || !w.device)
 		return;
 	w.refuse = w.blind = 0;
+	/* a downdelay ends, but a bond that is down itself never looks */
+	if (w.loss == ZEBRA_ADMIN_LOSS_DELAYED)
+		(void)act(&w, ACT_LOSS_SEEN);
 	(void)act(&w, ACT_PLACE);
 	if (!w.judged)
 		act(&w, ACT_FREE);
@@ -526,6 +588,8 @@ static struct world plain(const struct world *w)
 	}
 	if (p.adm.timer_at)
 		p.adm.timer_at = 1000000 + MAX(p.adm.timer_at - now, 0);
+	if (p.adm.unseen_until)
+		p.adm.unseen_until = 1000000 + MAX(p.adm.unseen_until - now, 0);
 	return p;
 }
 
@@ -537,6 +601,8 @@ static void real(struct world *w)
 						       : now - (100000 - w->adm.wrote_at);
 	if (w->adm.timer_at)
 		w->adm.timer_at = now + w->adm.timer_at - 1000000;
+	if (w->adm.unseen_until)
+		w->adm.unseen_until = now + w->adm.unseen_until - 1000000;
 }
 
 static bool add(const struct world *w, struct step by)
@@ -559,7 +625,17 @@ static bool add(const struct world *w, struct step by)
 	return true;
 }
 
-static void search(bool no_marks)
+/*
+ * What a bond sees has nothing to do with the place of the link, with who holds
+ * it or with a mark that somebody takes off: without these the states stay few.
+ */
+static bool beside_the_bond(enum act a)
+{
+	return a == ACT_UPLINKS_DOWN || a == ACT_UPLINKS_GOOD || a == ACT_OTHER_UNMARK ||
+	       a == ACT_GONE || a == ACT_COMES || a == ACT_RENAMED || a == ACT_JOINS;
+}
+
+static void search(const char *what, bool no_marks, bool lacp)
 {
 	struct world w;
 	unsigned long steps = 0;
@@ -568,6 +644,7 @@ static void search(bool no_marks)
 	memset(table, 0, table_size * sizeof(*table));
 	memset(&w, 0, sizeof(w));
 	w.no_marks = no_marks;
+	w.lacp = lacp;
 	w.device = w.placed = w.up = w.free_up = true;
 	add(&w, (struct step){});
 	for (size_t i = 0; i < count; i++) {
@@ -575,7 +652,7 @@ static void search(bool no_marks)
 			memcpy(&w, &states[i], sizeof(w));
 			real(&w);
 			at_step = (struct step){ .from = i + 1, .act = a };
-			if (!act(&w, a))
+			if ((lacp && beside_the_bond(a)) || !act(&w, a))
 				continue;
 			steps++;
 			if (add(&w, at_step))
@@ -586,8 +663,7 @@ static void search(bool no_marks)
 			break;
 		}
 	}
-	printf("%s: %zu states, %lu steps, %lu failures\n", no_marks ? "no marks" : "marks", count,
-	       steps, failures);
+	printf("%s: %zu states, %lu steps, %lu failures\n", what, count, steps, failures);
 }
 
 /* What the text of the interface asks for, said once by hand. */
@@ -675,9 +751,218 @@ static void by_hand(void)
 	check(w.mark, "but it is tried again");
 
 	w = start_of(true);
+	act(&w, ACT_UPLINKS_DOWN);
+	check(!w.up && w.mark, "a node without an uplink holds the port");
+	act(&w, ACT_HOLD);
+	act(&w, ACT_UPLINKS_GOOD);
+	check(!w.up, "the uplinks do not end the hold of the segment");
+	act(&w, ACT_FREE);
+	check(w.up && !w.mark, "the last hold gives the port back");
+
+	w = start_of(true);
+	act(&w, ACT_UPLINKS_DOWN);
+	act(&w, ACT_END);
+	act(&w, ACT_UPLINKS_GOOD);
+	act(&w, ACT_START);
+	act(&w, ACT_START_OVER);
+	check(!w.up, "good uplinks are no verdict on the segment");
+	act(&w, ACT_FREE);
+	check(w.up && !w.mark, "a new zebra ends what the old one began");
+
+	/* the bond is waited for, until it has seen the loss */
+	w = start_of(true);
+	w.lacp = true;
+	act(&w, ACT_HOLD);
+	act(&w, ACT_DELIVER);
+	act(&w, ACT_FREE);
+	check(!w.up && w.adm.timer_at == now + ZEBRA_ADMIN_LOSS_WAIT, "no loss is hidden");
+	now += 100;
+	act(&w, ACT_LOSS_DELAYED);
+	act(&w, ACT_DELIVER);
+	check(!w.up, "the downdelay is waited for");
+	now += ZEBRA_ADMIN_LOSS_WAIT + 1;
+	simple(&w, ZEBRA_ADMIN_EV_TIMER);
+	check(!w.up, "for as long as it takes");
+	act(&w, ACT_LOSS_SEEN);
+	act(&w, ACT_DELIVER);
+	check(w.up && !w.adm.timer_at, "and the message ends the wait at once");
+
+	/* a bond that is down never looks */
+	w = start_of(true);
+	w.lacp = true;
+	act(&w, ACT_HOLD);
+	act(&w, ACT_FREE);
+	now += ZEBRA_ADMIN_LOSS_WAIT - 1;
+	simple(&w, ZEBRA_ADMIN_EV_TIMER);
+	check(!w.up, "3 s are waited");
+	now++;
+	simple(&w, ZEBRA_ADMIN_EV_TIMER);
+	check(w.up, "and not longer");
+
+	/* what is not read is not waited for */
+	w = start_of(true);
+	w.lacp = true;
+	act(&w, ACT_HOLD);
+	act(&w, ACT_FREE);
+	act(&w, ACT_BLIND);
+	now += ZEBRA_ADMIN_LOSS_WAIT - 1000;
+	simple(&w, ZEBRA_ADMIN_EV_LINK);
+	now += ZEBRA_ADMIN_PAUSE_MAX;
+	simple(&w, ZEBRA_ADMIN_EV_TIMER);
+	check(!w.up, "a look that failed begins the wait anew");
+	now += ZEBRA_ADMIN_LOSS_WAIT;
+	simple(&w, ZEBRA_ADMIN_EV_TIMER);
+	check(w.up, "and it ends too");
+
+	/* a shutdown and its end are no other than a hold */
+	w = start_of(true);
+	w.lacp = true;
+	act(&w, ACT_SHUT);
+	act(&w, ACT_NO_SHUT);
+	check(!w.up, "the operator's word waits too");
+	act(&w, ACT_LOSS_SEEN);
+	act(&w, ACT_DELIVER);
+	check(w.up, "and is done");
+
+	w = start_of(true);
 	w.hides_marks = true;
 	act(&w, ACT_HOLD);
 	check(!w.up, "a mark that is not seen keeps no link up either");
+}
+
+/* -- the verdict on the uplinks: every order of what names them and tells of them -- */
+
+/*
+ * Two uplinks. A commit names or drops them one by one, and nothing else runs
+ * halfway through it. A link that zebra has not read yet looks down.
+ */
+struct node {
+	struct zebra_admin_uplinks all;
+	struct zebra_admin_uplink one[2];
+	bool wanted[2];	    /* by the commit that runs, or ran last */
+	bool link[2];	    /* in the kernel */
+	bool read[2];	    /* what zebra has read of it */
+	uint8_t todo;	    /* bits: named by the commit that runs, still to be applied */
+	bool started, soon; /* the event of the verdict is out */
+	bool ports_down;
+};
+
+enum { NODE_ACTS = 11 };
+
+static bool node_down(const struct node *n, const bool *link)
+{
+	return (n->wanted[0] || n->wanted[1]) && !(n->wanted[0] && link[0]) &&
+	       !(n->wanted[1] && link[1]);
+}
+
+static void node_set(struct node *n, int i, bool configured)
+{
+	struct zebra_admin_uplink to = { .configured = configured, .good = n->read[i] };
+
+	n->soon = zebra_admin_uplink_set(&n->all, &n->one[i], to) || n->soon;
+}
+
+static void node_judge(struct node *n)
+{
+	n->soon = false;
+	if (!zebra_admin_uplinks_judge(&n->all, n->started))
+		return;
+	n->ports_down = n->all.down;
+	check(!n->ports_down || node_down(n, n->read),
+	      "the ports go down though zebra has read of a good uplink");
+	check(!n->ports_down || n->started, "the ports go down before the links are read");
+}
+
+static bool node_act(struct node *n, int a)
+{
+	int i = a & 1;
+
+	switch (a) {
+	case 0: /* the link goes, or comes */
+	case 1:
+		n->link[i] = !n->link[i];
+		return true;
+	case 2: /* and zebra reads it, if-up and if-down */
+	case 3:
+		if (n->todo || n->read[i] == n->link[i])
+			return false;
+		n->read[i] = n->link[i];
+		node_set(n, i, n->one[i].configured);
+		return true;
+	case 4: /* the end of the start: all links are read, and the first commit is over */
+		if (n->started || n->todo)
+			return false;
+		for (i = 0; i < 2; i++) {
+			n->read[i] = n->link[i];
+			node_set(n, i, n->one[i].configured);
+		}
+		n->started = true;
+		node_judge(n);
+		return true;
+	case 5: /* the event */
+		if (!n->soon || n->todo)
+			return false;
+		node_judge(n);
+		return true;
+	case 6: /* a commit begins: other uplinks than now */
+	case 7:
+	case 8:
+		if (n->todo)
+			return false;
+		n->todo = a - 5;
+		for (i = 0; i < 2; i++)
+			if (n->todo & (1 << i))
+				n->wanted[i] = !n->wanted[i];
+		return true;
+	case 9: /* the next of its uplinks, in either order */
+	case 10:
+		if (!(n->todo & (1 << i)))
+			return false;
+		n->todo &= ~(1 << i);
+		node_set(n, i, n->wanted[i]);
+		return true;
+	}
+	return false;
+}
+
+static void node_settle(struct node n)
+{
+	while (n.todo)
+		node_act(&n, n.todo & 1 ? 10 : 9);
+	node_act(&n, 2);
+	node_act(&n, 3);
+	node_act(&n, 4);
+	node_act(&n, 5);
+	check(n.ports_down == node_down(&n, n.link), "the ports are not as the uplinks");
+	check(n.all.configured == (uint32_t)n.wanted[0] + n.wanted[1], "a wrong count");
+}
+
+static void uplinks(void)
+{
+	static struct node seen[1 << 16];
+	unsigned long steps = 0;
+	size_t nodes = 1;
+	struct node n;
+
+	memset(seen, 0, sizeof(seen));
+	for (size_t at = 0; at < nodes; at++) {
+		for (int a = 0; a < NODE_ACTS; a++) {
+			size_t i = 0;
+
+			memcpy(&n, &seen[at], sizeof(n));
+			if (!node_act(&n, a))
+				continue;
+			steps++;
+			while (i < nodes && memcmp(&seen[i], &n, sizeof(n)))
+				i++;
+			if (i < nodes)
+				continue;
+			assert(nodes < array_size(seen));
+			memcpy(&seen[nodes++], &n, sizeof(n));
+			node_settle(n);
+		}
+	}
+	printf("the verdict: %zu states, %lu steps, %lu failures\n", nodes, steps, failures);
 }
 
 int main(void)
@@ -685,8 +970,10 @@ int main(void)
 	table = malloc(table_size * sizeof(*table));
 	assert(table);
 	by_hand();
-	search(false);
-	search(true);
+	uplinks();
+	search("a link", false, false);
+	search("a link without marks", true, false);
+	search("a member of a bond with LACP", false, true);
 	printf("%lu failures\n", failures);
 	free(table);
 	free(states);

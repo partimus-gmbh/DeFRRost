@@ -55,14 +55,7 @@ enum protodown_reasons {
 	 * get learnt
 	 */
 	ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY = (1 << 1),
-	/* If all the uplinks are down the switch has lost access
-	 * to the VxLAN overlay and must shut down the access
-	 * ports to allow servers to re-direct their traffic to
-	 * other switches on the Ethernet Segment
-	 */
-	ZEBRA_PROTODOWN_EVPN_UPLINK_DOWN = (1 << 2),
-	ZEBRA_PROTODOWN_EVPN_ALL = (ZEBRA_PROTODOWN_EVPN_UPLINK_DOWN |
-				    ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY),
+	ZEBRA_PROTODOWN_EVPN_ALL = ZEBRA_PROTODOWN_EVPN_STARTUP_DELAY,
 	ZEBRA_PROTODOWN_VRRP = (1 << 3),
 	/* This reason used exclusively for testing */
 	ZEBRA_PROTODOWN_SHARP = (1 << 4),

@@ -20,7 +20,7 @@ And a VXLAN device that goes down and up, which ends the VNI alone, takes
 the peer from the segments and brings it again.
 
 pe1 and pe2 have the VRF UNDER with the EVPN session in it and the bridge
-br100 with vxlan100 (VNI 100). hostbond1 of both is the segment SHARED
+vb100 with vxlan100 (VNI 100). hostbond1 of both is the segment SHARED
 with the higher preference at pe2, hostbond2 of pe2 alone the segment
 REMOTE with h2 behind it.
 
@@ -35,7 +35,7 @@ import sys
 import pytest
 from lib import topotest
 from lib.evpn import evpn_vxlan_dynamic_nh_fdb_reject
-from lib.evpn_segment import no_segment_ok, segment_ok
+from lib.evpn_segment import add_segment_bridge, no_segment_ok, segment_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -66,7 +66,7 @@ def add_bond(router, bond, port):
     router.cmd_raises("ip link add %s type bond mode active-backup" % bond)
     router.cmd_raises("ip link set %s down" % port)
     router.cmd_raises("ip link set %s master %s" % (port, bond))
-    router.cmd_raises("ip link set %s master br100" % bond)
+    router.cmd_raises("ip link set %s master vb100" % bond)
     router.cmd_raises("ip link set %s up" % bond)
     router.cmd_raises("ip link set %s up" % port)
 
@@ -84,14 +84,8 @@ def tgen(request):
         pe.cmd_raises("ip link set %s up" % UNDER)
         pe.cmd_raises("ip link set %s-eth0 master %s" % (name, UNDER))
         # h2's MAC stays in the bridge for the whole module: 3600 s
-        pe.cmd_raises("ip link add br100 type bridge ageing_time 360000")
-        pe.cmd_raises("ip link set br100 up")
-        pe.cmd_raises(
-            "ip link add vxlan100 type vxlan id 100 dstport 4789 local %s nolearning"
-            % VTEP[name]
-        )
-        pe.cmd_raises("ip link set vxlan100 master br100 addrgenmode none")
-        pe.cmd_raises("ip link set vxlan100 up")
+        add_segment_bridge(pe, 100, VTEP[name])
+        pe.cmd_raises("ip link set vb100 type bridge ageing_time 360000")
         # no host is behind the shared segment, its port only has a carrier
         pe.cmd_raises("ip link add port1 type dummy")
         add_bond(pe, "hostbond1", "port1")
