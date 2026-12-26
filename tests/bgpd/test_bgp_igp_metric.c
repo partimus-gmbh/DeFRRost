@@ -344,6 +344,10 @@ struct more {
 	bool of_segment;
 	/* another prefix */
 	const char *prefix;
+	/* an EVPN route that is forwarded by its label, without an encapsulation */
+	bool labeled;
+	/* the RD of that neighbor's routes */
+	const char *rd;
 };
 
 /* peer is the next hop, its routes have RDs of its own */
@@ -384,7 +388,7 @@ static void attributes(struct attr *attr, struct bgp *bgp, const char *peer, saf
 		ecommunity_add_val(ecom, &val, false, false);
 		memset(&val, 0, sizeof(val));
 	}
-	if (safi == SAFI_EVPN) {
+	if (safi == SAFI_EVPN && !more.labeled) {
 		val.val[0] = ECOMMUNITY_ENCODE_OPAQUE;
 		val.val[1] = ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP;
 		val.val[7] = BGP_ENCAP_TYPE_VXLAN;
@@ -425,7 +429,7 @@ static void route_of(struct bgp *bgp, const char *peer, uint8_t number, const st
 	mpls_label_t label = 0;
 	struct prefix_rd rd;
 
-	rd_of(peer, number, &rd);
+	rd_of(more.rd ? more.rd : peer, number, &rd);
 	if (evpn) {
 		vni2label(L3VNI, &label);
 	} else {
@@ -490,6 +494,19 @@ static void withdrawn(struct bgp *bgp, const char *peer, afi_t afi, safi_t safi)
 	withdrawn_of(bgp, peer, 1, &p, afi, safi);
 }
 
+/* the same for a route with the RD of another neighbor */
+static void withdrawn_under(struct bgp *bgp, const char *peer, const char *rd_peer, afi_t afi,
+			    safi_t safi)
+{
+	const struct prefix p = key_of(NULL, safi);
+	struct prefix_rd rd;
+
+	rd_of(rd_peer, 1, &rd);
+	bgp_withdraw(peer_of(bgp, peer), &p, 0, afi, safi, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &rd,
+		     NULL, 0);
+	settle();
+}
+
 static struct bgp_dest *red_dest(void)
 {
 	struct bgp_dest *dest;
@@ -544,6 +561,46 @@ static void evpn_metric_case(void)
 	      red_selects(def, PE_B));
 	withdrawn(def, PE_A, AFI_L2VPN, SAFI_EVPN);
 	withdrawn(def, PE_B, AFI_L2VPN, SAFI_EVPN);
+	end();
+}
+
+/* the VPN table selected the route of the neighbor for PREFIX under the RD of rd_peer */
+static bool vpn_selects(const char *peer, const char *rd_peer)
+{
+	const struct prefix p = key_of(NULL, SAFI_MPLS_VPN);
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct prefix_rd rd;
+
+	rd_of(rd_peer, 1, &rd);
+	dest = bgp_safi_node_lookup(def->rib[AFI_IP][SAFI_MPLS_VPN], SAFI_MPLS_VPN, &p, &rd);
+	if (!dest)
+		return false;
+	pi = bgp_dest_selected(dest);
+	bgp_dest_unlock_node(dest);
+	return pi && pi->peer == peer_of(def, peer);
+}
+
+/* a labeled route is copied into the VPN table: the copy is as near as the route */
+static void labeled_metric_case(void)
+{
+	const struct more more = { .labeled = true, .rd = PE_A, .target = "65001:1" };
+
+	begin("two labeled EVPN prefix routes of one RD, the metric to one node changes");
+	route(def, PE_A, AFI_L2VPN, SAFI_EVPN, more);
+	route(def, PE_B, AFI_L2VPN, SAFI_EVPN, more);
+	answer(def, PE_A, 0, 10, false);
+	answer(def, PE_B, 0, 20, false);
+	given("two imports", red_paths() == 2);
+	check("the VPN table selects the near node", vpn_selects(PE_A, PE_A));
+	check("the tenant too", red_selects(def, PE_A));
+	answer(def, PE_A, 0, 30, false);
+	check("the way to it is longer now, the VPN table selects the other one",
+	      vpn_selects(PE_B, PE_A));
+	check("and the tenant", red_selects(def, PE_B));
+	withdrawn_under(def, PE_A, PE_A, AFI_L2VPN, SAFI_EVPN);
+	withdrawn_under(def, PE_B, PE_A, AFI_L2VPN, SAFI_EVPN);
+	given("no import", red_paths() == 0);
 	end();
 }
 
@@ -1108,6 +1165,7 @@ int main(void)
 	start();
 
 	evpn_metric_case();
+	labeled_metric_case();
 	gateway_metric_case();
 	aigp_only_path_case();
 	color_metric_case();
