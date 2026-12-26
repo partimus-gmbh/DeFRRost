@@ -137,6 +137,7 @@ frr_northbound*
 /bgpd/test_bgp_nht_search
 /bgpd/test_bgp_igp_metric
 /bgpd/test_bgp_nht_paths
+/bgpd/test_bgp_nht_readers
 /bgpd/test_bgp_nht_question
 /bgpd/test_bgp_nht_device
 /bgpd/test_bgp_own_macs

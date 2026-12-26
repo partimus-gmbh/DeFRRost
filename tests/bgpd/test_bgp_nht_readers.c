@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * Who has to learn of an answer about a next hop, or of what decides how it
+ * is read, beside the path that is on the entry.
+ *
+ * - An import of a labelled VPN route of a single-hop external neighbor is
+ *   valid while an interface that the next hop resolves over forwards MPLS
+ *   for BGP. The setting reaches the import whether the next hop has one way
+ *   or several.
+ * - A route that a graceful restart kept goes when its next hop is lost, and
+ *   what was made of it goes too: its BGP-LS prefix.
+ * - An import map that writes the IGP metric into the route is run again
+ *   when that metric changes.
+ *
+ * The process is a model bgpd without zebra (test_bgp_model_process.h) with
+ * the stand-ins of test_bgp_nht_paths.h. Routes come through bgp_update(),
+ * an answer through bgp_nexthop_update(), the queues run by hand.
+ *
+ * Not seen here: zebra's resolution (an answer is made by hand), the
+ * sessions, what a peer is sent.
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "if.h"
+#include "mpls.h"
+#include "routemap.h"
+#include "sockunion.h"
+#include "vrf.h"
+#include "workqueue.h"
+#include "zclient.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_global_cfg.h"
+#include "bgpd/bgp_label.h"
+#include "bgpd/bgp_ls.h"
+#include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_path.h"
+#include "bgpd/bgp_rd.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_zebra.h"
+
+#include "tests/bgpd/test_bgp_model_process.h"
+#include "tests/bgpd/test_bgp_nht_paths.h"
+
+#define RED_ID	 42
+#define INTERNAL "198.51.100.2"
+#define EXTERNAL "198.51.100.3"
+#define HOP	 "10.9.9.9"
+#define LABEL	 200
+
+#define ROUTE "10.1.0.0/24"
+#define OTHER "10.2.0.0/24"
+
+/* two interfaces of the default VRF, and a gateway on each */
+#define ON_X  5
+#define ON_Y  6
+#define VIA_X "10.0.1.1"
+#define VIA_Y "10.0.2.1"
+
+static int failed;
+static const char *title;
+static bool bad;
+
+static struct bgp *def;
+static struct bgp *red;
+
+static void begin(const char *name)
+{
+	title = name;
+	bad = false;
+}
+
+static void end(void)
+{
+	printf("%s: %s\n", title, bad ? "failed" : "OK");
+	fflush(stdout);
+	if (bad)
+		failed = 1;
+}
+
+static void check(const char *what, bool holds)
+{
+	if (holds)
+		return;
+	printf("  not as due: %s\n", what);
+	bad = true;
+}
+
+/* ------------------------------------------------------------------ */
+/* zebra                                                              */
+/* ------------------------------------------------------------------ */
+
+int __wrap_bgp_zebra_num_connects(void)
+{
+	return 1;
+}
+
+bool __wrap_bgp_zebra_send_nexthop_label(int cmd, mpls_label_t label, ifindex_t ifindex,
+					 vrf_id_t vrf_id, enum lsp_types_t ltype, struct prefix *p,
+					 uint8_t num_labels, mpls_label_t out_labels[])
+{
+	return true;
+}
+
+bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size, bool label_auto)
+{
+	return true;
+}
+
+struct interface *__wrap_if_get_vrf_loopback(vrf_id_t vrf_id)
+{
+	static struct interface device = { .name = "vrf-dev", .ifindex = 100, .flags = IFF_UP };
+
+	return vrf_id == RED_ID ? &device : __real_if_get_vrf_loopback(vrf_id);
+}
+
+/* the selections, until nothing waits */
+static void settle(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+	bool more = true;
+
+	while (more) {
+		more = false;
+		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+			struct work_queue *wq = bgp->process_queue;
+			struct event ev = { .master = bm->master, .yield = ULONG_MAX, .arg = wq };
+
+			if (!wq || work_queue_empty(wq))
+				continue;
+			monotime(&ev.real);
+			while (!work_queue_empty(wq))
+				work_queue_run(&ev);
+			more = true;
+		}
+	}
+}
+
+/* the ways a next hop resolves by, a bit each */
+#define WAY_X	 (1 << 0)
+#define WAY_Y	 (1 << 1)
+#define LABELLED (1 << 2)
+
+/* zebra's answer to the default instance's question about HOP: no way for no route */
+static void answer(bool connected, unsigned int ways, uint32_t metric)
+{
+	static uint32_t change;
+	struct zapi_nht_answer header = { .producer = ZAPI_NHT_PRODUCER_RIB, .change = ++change };
+	struct zapi_route nhr = { .safi = SAFI_UNICAST, .metric = metric };
+	static const struct {
+		unsigned int way;
+		const char *gate;
+		ifindex_t ifindex;
+	} table[] = { { WAY_X, VIA_X, ON_X }, { WAY_Y, VIA_Y, ON_Y } };
+	struct prefix match;
+
+	assert(str2prefix(HOP "/32", &match));
+	nhr.prefix = match;
+	nhr.type = ZEBRA_ROUTE_STATIC;
+	if (connected)
+		header.flags = ZAPI_NHT_CONNECTED;
+	for (unsigned int i = 0; i < array_size(table); i++) {
+		struct zapi_nexthop *hop = &nhr.nexthops[nhr.nexthop_num];
+
+		if (!(ways & table[i].way))
+			continue;
+		hop->type = NEXTHOP_TYPE_IPV4_IFINDEX;
+		assert(inet_pton(AF_INET, table[i].gate, &hop->gate.ipv4) == 1);
+		hop->ifindex = table[i].ifindex;
+		if (ways & LABELLED) {
+			SET_FLAG(hop->flags, ZAPI_NEXTHOP_FLAG_LABEL);
+			hop->label_num = 1;
+			hop->labels[0] = 300;
+		}
+		nhr.nexthop_num++;
+	}
+	bgp_nexthop_update(vrf_lookup_by_id(VRF_DEFAULT), &match, &nhr, &header);
+	settle();
+}
+
+/* ------------------------------------------------------------------ */
+/* the tree and the routes                                            */
+/* ------------------------------------------------------------------ */
+
+#define PEER(address, as)                                                                         \
+	"{\"address\":\"" address "\",\"remote-as\":" #as                                         \
+	",\"address-family\":{\"ipv4-unicast\":{\"admin-state\":\"enable\"},"                     \
+	"\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}"
+
+/* RED imports the routes of 65001:1 */
+#define TREE                                                                                                     \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"                          \
+	"\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"ebgp-requires-policy\":false,"                \
+	"\"neighbor\":[" PEER(INTERNAL, 65001) "," PEER(                                                         \
+		EXTERNAL,                                                                                        \
+		65002) "],"                                                                                      \
+		       "\"address-family\":{\"link-state\":{\"distribute-fabric-topology\":{\"enabled\":true}}}" \
+		       "}},"                                                                                     \
+		       "{\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"RED\",\"frr-bgp:bgp\":{"           \
+		       "\"autonomous-system\":65001,\"address-family\":{\"ipv4-unicast\":{\"vpn-leaking\":{"     \
+		       "\"import-route-target\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":1}]},"         \
+		       "\"import-from-vpn\":true}}}}}]}"
+
+static struct peer *neighbor(const char *address)
+{
+	union sockunion su;
+	struct peer *peer;
+
+	assert(str2sockunion(address, &su) == 0);
+	peer = peer_lookup(def, &su);
+	assert(peer);
+	return peer;
+}
+
+static void session(const char *address, bool up)
+{
+	neighbor(address)->connection->status = up ? Established : Idle;
+}
+
+static void tree_made(void)
+{
+	bool taken = model_committed(TREE);
+
+	if (!taken)
+		printf("the commit refused: %s\n", model_refusal());
+	assert(taken);
+	def = bgp_get_default();
+	red = bgp_lookup_by_name("RED");
+	assert(def && red && red->vrf_id == RED_ID);
+	session(INTERNAL, true);
+	session(EXTERNAL, true);
+	settle();
+}
+
+/* the route prefix of a neighbor through HOP, in the VPN table with the label LABEL */
+static void sent(const char *from, const char *prefix, bool vpn)
+{
+	struct bgp_attr_section section;
+	struct ecommunity *ecom;
+	struct prefix_rd rd;
+	struct attr attr;
+	struct prefix p;
+	mpls_label_t label;
+
+	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
+	assert(inet_pton(AF_INET, HOP, &attr.nexthop) == 1);
+	attr.mp_nexthop_len = 0;
+	if (vpn) {
+		attr.mp_nexthop_global_in = attr.nexthop;
+		attr.mp_nexthop_len = BGP_ATTR_NHLEN_VPNV4;
+	} else {
+		bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+	}
+	assert(str2prefix(prefix, &p) && str2prefix_rd("65002:1", &rd));
+	ecom = ecommunity_str2com("65001:1", ECOMMUNITY_ROUTE_TARGET, 0);
+	bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
+	encode_label(LABEL, &label);
+	bgp_set_valid_label(&label);
+	bgp_attr_section_begin(&section, &attr);
+	bgp_update(neighbor(from), &p, 0, &attr, AFI_IP, vpn ? SAFI_MPLS_VPN : SAFI_UNICAST,
+		   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, vpn ? &rd : NULL, vpn ? &label : NULL, vpn,
+		   0, NULL, NULL);
+	bgp_attr_section_end(&section, &attr);
+	bgp_attr_unintern_sub(&attr);
+	settle();
+}
+
+static void withdrawn(const char *from, const char *prefix, bool vpn)
+{
+	struct prefix_rd rd;
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p) && str2prefix_rd("65002:1", &rd));
+	bgp_withdraw(neighbor(from), &p, 0, AFI_IP, vpn ? SAFI_MPLS_VPN : SAFI_UNICAST,
+		     ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, vpn ? &rd : NULL, NULL, 0);
+	settle();
+}
+
+/* the first path of prefix in the unicast table of bgp that is not removed */
+static struct bgp_path_info *path_in(struct bgp *bgp, const char *prefix)
+{
+	struct bgp_path_info *pi = NULL;
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	dest = bgp_node_lookup(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+	if (!dest)
+		return NULL;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			break;
+	bgp_dest_unlock_node(dest);
+	return pi;
+}
+
+static bool import_valid(void)
+{
+	const struct bgp_path_info *import = path_in(red, ROUTE);
+
+	return import && CHECK_FLAG(import->flags, BGP_PATH_VALID);
+}
+
+/* ------------------------------------------------------------------ */
+/* the MPLS forwarding of an interface                                */
+/* ------------------------------------------------------------------ */
+
+static void interface_made(const char *name, ifindex_t ifindex)
+{
+	struct interface *ifp = if_get_by_name(name, VRF_DEFAULT, VRF_DEFAULT_NAME);
+
+	assert(ifp->info);
+	if_set_index(ifp, ifindex);
+	ifp->flags = IFF_UP | IFF_RUNNING;
+	UNSET_FLAG(ifp->status, ZEBRA_INTERFACE_LINKDETECTION);
+	assert(if_is_operative(ifp));
+}
+
+static void forwards_mpls(const char *name, bool on)
+{
+	bgp_interface_name_flags_set(name, on ? BGP_INTERFACE_MPLS_BGP_FORWARDING : 0);
+	settle();
+}
+
+static void mpls_forwarding_case(unsigned int ways, const char *name)
+{
+	begin(name);
+	sent(EXTERNAL, ROUTE, true);
+	answer(true, ways, 0);
+	check("not valid, no interface forwards MPLS", !import_valid());
+	forwards_mpls("to-y", true);
+	check("valid once the second way's interface does", import_valid());
+	answer(true, ways, 0);
+	check("valid with the next answer", import_valid());
+	forwards_mpls("to-y", false);
+	check("not valid once the interface does no longer", !import_valid());
+	answer(true, ways, 0);
+	check("not valid with the next answer", !import_valid());
+	withdrawn(EXTERNAL, ROUTE, true);
+	check("nothing is left", !path_in(red, ROUTE));
+	end();
+}
+
+/* ------------------------------------------------------------------ */
+/* a route that a restart kept                                        */
+/* ------------------------------------------------------------------ */
+
+/* the routes this node has in the BGP-LS table */
+static unsigned int ls_routes(void)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	unsigned int n = 0;
+
+	for (dest = bgp_table_top(def->rib[AFI_BGP_LS][SAFI_BGP_LS]); dest;
+	     dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+				n++;
+	return n;
+}
+
+/* The session of the neighbor ends and a restart keeps its route: what the clearing does */
+static void kept(const char *from, const char *prefix, bool on)
+{
+	struct bgp_path_info *pi = path_in(def, prefix);
+	struct peer *peer = neighbor(from);
+
+	peer->nsf[AFI_IP][SAFI_UNICAST] = on;
+	COND_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT, on);
+	session(from, !on);
+	if (!on)
+		return;
+	bgp_path_info_set_flag(pi->net, pi, BGP_PATH_STALE);
+	bgp_path_info_note_set(pi, BGP_PATH_RESTART_KEPT);
+}
+
+static void kept_link_state_case(void)
+{
+	unsigned int before = ls_routes();
+
+	begin("the BGP-LS prefix of a kept route whose next hop is lost");
+	sent(INTERNAL, OTHER, false);
+	answer(false, WAY_X, 0);
+	check("the route has a prefix in BGP-LS", ls_routes() == before + 1);
+	withdrawn(INTERNAL, OTHER, false);
+	check("which goes with a withdrawal", ls_routes() == before);
+
+	sent(INTERNAL, OTHER, false);
+	answer(false, WAY_X, 0);
+	check("and comes back with the route", ls_routes() == before + 1);
+	kept(INTERNAL, OTHER, true);
+	answer(false, 0, 0);
+	check("the kept route goes with its next hop", !path_in(def, OTHER));
+	check("and its prefix in BGP-LS too", ls_routes() == before);
+	kept(INTERNAL, OTHER, false);
+	end();
+}
+
+/* ------------------------------------------------------------------ */
+/* the metric in an import map                                        */
+/* ------------------------------------------------------------------ */
+
+/* what the import map wrote into RED's import of prefix */
+static uint64_t written(const char *prefix, bool aigp)
+{
+	const struct bgp_path_info *import = path_in(red, prefix);
+
+	if (!import)
+		return UINT64_MAX;
+	return aigp ? bgp_attr_get_aigp_metric(import->attr) : import->attr->med;
+}
+
+static void import_map_case(bool aigp, const char *name)
+{
+	struct route_map *map = route_map_get(aigp ? "RED-AIGP" : "RED-MED");
+	struct route_map_index *permit = route_map_index_get(map, RMAP_PERMIT, 10);
+
+	begin(name);
+	if (aigp)
+		assert(route_map_add_set(permit, "aigp-metric", "igp-metric") ==
+		       RMAP_COMPILE_SUCCESS);
+	else
+		assert(route_map_add_set(permit, "metric", "igp") == RMAP_COMPILE_SUCCESS);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
+	/* one route comes before the answer about its next hop, the other after it */
+	sent(INTERNAL, ROUTE, true);
+	answer(false, WAY_X | LABELLED, 10);
+	sent(INTERNAL, OTHER, true);
+	check("the import is valid", import_valid());
+	if (written(OTHER, aigp) != 10) {
+		printf("  the map does not write the metric at all\n");
+		exit(1);
+	}
+	check("the metric is in the route that came before the answer", written(ROUTE, aigp) == 10);
+	answer(false, WAY_X | LABELLED, 20);
+	check("the map wrote the new metric into the first", written(ROUTE, aigp) == 20);
+	check("and into the second", written(OTHER, aigp) == 20);
+	withdrawn(INTERNAL, ROUTE, true);
+	withdrawn(INTERNAL, OTHER, true);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+	end();
+}
+
+int main(void)
+{
+	model_process_startup();
+	bgp_if_init();
+	interface_made("to-x", ON_X);
+	interface_made("to-y", ON_Y);
+	vrf_get(RED_ID, "RED");
+	tree_made();
+
+	mpls_forwarding_case(WAY_Y, "MPLS forwarding on the interface of a next hop with one way");
+	mpls_forwarding_case(WAY_X | WAY_Y,
+			     "MPLS forwarding on an interface of a next hop with two ways");
+	kept_link_state_case();
+	import_map_case(false, "the IGP metric that an import map writes as the MED");
+	import_map_case(true, "the IGP metric that an import map writes as the AIGP metric");
+
+	session(INTERNAL, false);
+	session(EXTERNAL, false);
+	model_process_shutdown();
+	return failed;
+}
