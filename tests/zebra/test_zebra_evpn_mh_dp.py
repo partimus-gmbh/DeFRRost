@@ -88,6 +88,7 @@ for case in [
     "verdict: the peer whose filter is missing",
     "verdict: the peer a port is open without",
     "loop: a port that was closed waits for the filters of its peers",
+    "port: a VLAN of a single-active segment opens without a peer's filter",
     "verdict: no pass and no read of the qdiscs",
     "verdict: a device that cannot be read",
     "verdict: filters nobody wants",

@@ -4771,6 +4771,50 @@ static int64_t longest_gap(const int64_t *at, int64_t then, int64_t now)
 }
 
 /*
+ * One VLAN more opens at the port of a single-active segment. Only the elected node has it
+ * open, so it stands on no filter for the peers: it opens at once with two of them and with
+ * more than can be filtered, on a VXLAN device with the mark and on those for one VNI.
+ */
+static bool closed_opens_without_filters(void)
+{
+	bool ok = true;
+
+	for (unsigned int bits = 0; bits < 8; bits++) {
+		struct scene s = scene_closed();
+		struct zevpn_dp_verdict verdict;
+		char text[1024];
+
+		s.es.vlans.answers = vids(10, 20, 30);
+		if (bits & 1) {
+			s.es.role.peer_count = ES_VTEP_MAX_CNT + 1;
+			memset(s.es.role.peers, 0, sizeof(s.es.role.peers));
+		}
+		if (bits & 2) {
+			s.devs[VX - BR].kind = s.devs[VX_2 - BR].kind = ZEVPN_DP_KIND_VXLAN_PER_VNI;
+			darr_setlen(look_of(&s, VX)->own, 0);
+			darr_setlen(look_of(&s, VX_2)->own, 0);
+		}
+		/* the peers of other segments have all of them */
+		if (bits & 4) {
+			memset(s.indexes.idx, 0, sizeof(s.indexes.idx));
+			s.indexes.pool = 0;
+		}
+		s.loop.started = s.now - 1000 * SEC;
+		scene_enter(&s);
+		verdict_of(&verdict, &s);
+		verdict_text(text, sizeof(text), &verdict);
+		if (!strstr(text, "missing port 17 in-work vlan 30") || verdict.closed_since) {
+			if (fault == FAULT_NONE)
+				printf("  %u: %s, waits since %" PRId64 "\n", bits, text,
+				       verdict.closed_since);
+			ok = false;
+		}
+		scene_fini(&s);
+	}
+	return ok;
+}
+
+/*
  * A segment that was single-active is all-active now, and its port still shows the
  * rows of a closed one. It can be a loop, so it stays closed for as long as a
  * peer's filters are missing. Somebody goes on trying all the time, the operator is
@@ -5200,6 +5244,8 @@ int main(void)
 	check("verdict: the peer whose filter is missing", told_peer());
 	check("verdict: the peer a port is open without", told_open_without());
 	check("loop: a port that was closed waits for the filters of its peers", closed_waits());
+	check("port: a VLAN of a single-active segment opens without a peer's filter",
+	      closed_opens_without_filters());
 	check("verdict: no pass and no read of the qdiscs", told_time());
 	check("verdict: a device that cannot be read", told_unreadable());
 	check("verdict: filters nobody wants", told_strays());
