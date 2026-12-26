@@ -825,6 +825,16 @@ def _aggregate(vrf, net):
     )
 
 
+def _hides(router, net, gateway, what):
+    "The gateway that each path of net hides, and whether the text says so."
+    command = "show bgp vrf {} ipv4 unicast {}".format(VRF, net)
+    paths = json.loads(router.vtysh_cmd(command + " json")).get("paths", [])
+    line = "Hides the gateway {}, not {}".format(gateway, what)
+    return [path.get("hidesGateway") for path in paths], line in router.vtysh_cmd(
+        command
+    )
+
+
 @pytest.mark.parametrize("vrf", [VRF, "vrf-red"], ids=["own", "leaked"])
 def test_aggregate_that_hides_the_gateway(fabric, vrf):
     """An aggregate inside the connected subnet covers the gateway. While a prefix asks
@@ -867,6 +877,10 @@ def test_aggregate_that_hides_the_gateway(fabric, vrf):
         wanted = {net: [(gateway, L2_SVI)], aggregate: []}
         _expect_settled(r1, wanted, "behind the gateway")
         _expect_paths(r1, aggregate, hidden, "behind the gateway")
+        assert _hides(r1, aggregate, gateway, "installed" if own else "used") == (
+            [gateway],
+            True,
+        )
 
         leaves.withdraw("c", [prefix(net, gateway)])
         _expect_paths(r1, aggregate, there, "nobody asks for the gateway any more")
@@ -934,6 +948,81 @@ def test_gateway_known_under_another_ethernet_tag(fabric):
     leaves.announce("c", [prefix(net, gateway)])
     _expect_paths(r1, net, [(False, False, [gateway])], "MAC/IP route with tag 5")
     _expect_kernel(r1, net, [], "MAC/IP route with tag 5")
+
+
+def _shown(router, gateway):
+    "What r1 says of the gateway in vrf-blue: the state of the JSON, the line of the text."
+    shown = router.vtysh_cmd("show bgp vrf {} nexthop json".format(VRF))
+    table = json.loads(shown).get(FAMILY[_version(gateway)], {})
+    entry = table.get(gateway + " evpn-gateway-ip", {})
+    text = router.vtysh_cmd("show bgp vrf {} nexthop {}".format(VRF, gateway))
+    lines = [line.strip() for line in text.splitlines() if "Gateway: " in line]
+    return entry.get("gatewayState"), lines
+
+
+def _expect_shown(router, gateway, state, line):
+    wanted = (state, ["Gateway: " + line])
+    _, shown = topotest.run_and_expect(
+        lambda: _shown(router, gateway), wanted, count=30, wait=1
+    )
+    assert shown == wanted, "{}: {}".format(gateway, shown)
+
+
+@pytest.mark.parametrize(
+    "gateway,state,line",
+    [
+        ("10.99.0.1", "no-route", "no route to it"),
+        ("10.20.0.1", "own-address", "an address of this router"),
+        (
+            "10.20.0.60",
+            "no-source",
+            "bridge domain of VNI 100 has no MAC/IP route of it",
+        ),
+    ],
+    ids=["no-route", "own-address", "no-binding"],
+)
+def test_show_says_why_a_gateway_is_not_used(fabric, gateway, state, line):
+    "The next-hop table names the state of a gateway and what is missing."
+    r1 = get_topogen().gears["r1"]
+    fabric("r1").announce("c", [prefix("100.42.0.0/24", gateway)])
+    _expect_shown(r1, gateway, state, line)
+
+
+def test_show_says_by_what_a_gateway_is_used(fabric):
+    "By its bridge domain, by its host route, or by a host route that is no source."
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway = "10.20.0.61"
+    other = "10.99.0.61"
+    leaves.announce("c", [prefix("100.43.0.0/24", gateway)])
+    leaves.announce("a", [host(gateway, l3vni=None)], rts=[L2VNI])
+    _expect_shown(r1, gateway, "resolved", "in the bridge domain of VNI 100")
+    leaves.announce("a", [host(gateway)])
+    _expect_shown(r1, gateway, "resolved", "by the host route of a MAC/IP route")
+    leaves.announce("c", [prefix("100.44.0.0/24", other)])
+    leaves.announce("b", [prefix(other + "/32")])
+    line = "its host route is not of a MAC/IP route"
+    _expect_shown(r1, other, "no-source", line)
+    leaves.withdraw("b", [prefix(other + "/32")])
+    leaves.announce("b", [prefix("10.99.0.0/24")])
+    _expect_shown(r1, other, "not-bound", "only the bgp route 10.99.0.0/24 leads to it")
+
+
+def test_show_names_the_gateway_that_a_route_hides(fabric):
+    "A route that is not used because it covers a gateway says which one."
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.197", "10.20.0.192/28"
+    leaves.announce("a", [host(gateway, l3vni=None)], rts=[L2VNI])
+    leaves.announce("c", [prefix(net, gateway), prefix("100.45.0.0/24", gateway)])
+    for shown, wanted in ((net, ([gateway], True)), ("100.45.0.0/24", ([None], False))):
+        _, result = topotest.run_and_expect(
+            lambda shown=shown: _hides(r1, shown, gateway, "used"),
+            wanted,
+            count=30,
+            wait=1,
+        )
+        assert result == wanted, "{}: {}".format(shown, result)
 
 
 def test_next_hop_announced_in_the_tenant(fabric):
