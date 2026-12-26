@@ -187,6 +187,21 @@ tests_zebra_test_dvni_src_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_dvni_src.py \
 	# end
+# the device of a tenant without an L3VNI: the words, and every sequence of events
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_consumer
+endif
+tests_zebra_test_zebra_evpn_consumer_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_consumer_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_consumer_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_consumer_SOURCES = \
+	tests/zebra/test_zebra_evpn_consumer.c \
+	zebra/zebra_evpn_consumer.c \
+	zebra/zebra_evpn_place.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_consumer.py \
+	# end
 # the way out of an EVPN next hop that names its tenant, as tables
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_way

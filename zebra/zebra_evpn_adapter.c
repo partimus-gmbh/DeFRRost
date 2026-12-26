@@ -22,6 +22,7 @@
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_binding.h"
 #include "zebra/zebra_evpn_claim.h"
+#include "zebra/zebra_evpn_consumer_wire.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_l3.h"
@@ -689,6 +690,11 @@ static void touched(const struct zevpn_if_facts *before, const struct zevpn_if_f
 	if (zif && zif->zif_type == ZEBRA_IF_VXLAN &&
 	    (!IS_ZEBRA_VXLAN_IF_SVD(zif) || VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table))
 		zebra_vxlan_if_vni_iterate(zif, due_vni_of, NULL);
+	/* a tenant without an L3VNI goes by what all single VXLAN devices are */
+	if (before->kind == ZEBRA_IF_VXLAN || now->kind == ZEBRA_IF_VXLAN) {
+		zevpn_consumers_due();
+		zevpn_look_ask();
+	}
 	frr_each (zevpn_bindings, &bindings, b)
 		if (!zevpn_dues_anywhere(b) && (stands_on(b, now) || stands_on(b, before)))
 			zevpn_due(b);
@@ -724,6 +730,7 @@ void zevpn_look_due(void)
 	struct zevpn_binding *b;
 	bool asked;
 
+	zevpn_consumers_look();
 	/* what an instance needs at zebra's end goes on without a round */
 	if (zebra_router_in_shutdown())
 		return;
@@ -752,6 +759,11 @@ void zevpn_interface_ends(const struct interface *ifp, bool freed)
 {
 	struct zevpn_binding *b;
 
+	zevpn_consumers_let_go(ifp);
+	if (IS_ZEBRA_IF_VXLAN(ifp)) {
+		zevpn_consumers_due();
+		zevpn_look_ask();
+	}
 	/* while the binding still has the device */
 	zevpn_l2_device_end(ifp, 0, !freed);
 	frr_each (zevpn_bindings, &bindings, b) {

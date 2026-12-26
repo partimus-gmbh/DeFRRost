@@ -57,6 +57,8 @@ frr_northbound*
 /bgpd/test_bgp_evpn_first_routes
 /bgpd/test_bgp_evpn_stored_routes
 /bgpd/test_bgp_peer_family_clear
+/bgpd/test_bgp_evpn_consumer
+/bgpd/test_bgp_evpn_gateway
 /bgpd/test_bgp_evpn_link_bind
 /bgpd/test_bgp_evpn_type5_safi
 /bgpd/test_bgp_evpn_names
@@ -325,6 +327,7 @@ frr_northbound*
 /zebra/test_zebra_zserv_turn
 /zebra/test_zebra_evpn_undeclared
 /zebra/test_zebra_evpn_undeclared_wire
+/zebra/test_zebra_evpn_consumer
 /zebra/test_zebra_evpn_way
 /zebra/test_zebra_client_session
 /zebra/test_zebra_vxlan_sg

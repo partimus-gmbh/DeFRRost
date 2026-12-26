@@ -257,68 +257,63 @@ static void base_instance_cases(void)
 	refused("base instance: a multihoming knob",
 		TREE(SVC_DOM("\"multihoming\":{\"ead-evi-send\":\"disable\"}")),
 		X_DOM "/evpn/multihoming/ead-evi-send: " BGP_MODEL_EVPN_NO_BASE);
-	refused("base instance: refused before the rule of the l3vni",
+	refused("base instance: an IP-VRF's setting without an l3vni, refused for the tenant's AS",
 		TREE(SVC() T1L(IPVRF_("\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}"))),
-		X_IPVRF "/evpn/rt2-irb-model/send: " BGP_MODEL_EVPN_NO_BASE);
+		"vrf t1: " BGP_MODEL_TENANT_NO_AS);
 }
 
-/* The settings of an IP-VRF need the l3vni of the entry */
+/* The settings of an IP-VRF are taken with and without the l3vni of the entry */
 static void l3vni_cases(void)
 {
-	refused("l3vni: an IP-VRF's rd without the l3vni",
-		TREE(SVC() BT1L(BASE(""), IPVRF_("\"rd\":{\"ipv4\":{\"administrator\":\"192.0.2.1\","
-						 "\"assigned-number\":7}}"))),
-		X_IPVRF "/evpn/rd/ipv4/administrator: " BGP_MODEL_EVPN_NO_L3VNI);
+	accepted("l3vni: an IP-VRF's rd without the l3vni",
+		 TREE(SVC() BT1L(BASE(""), IPVRF_("\"rd\":{\"ipv4\":{\"administrator\":\"192.0.2.1\","
+						  "\"assigned-number\":7}}"))));
 	accepted("l3vni: the same with the l3vni",
 		 TREE(SVC() BT1L(BASE(""), IPVRF_("\"l3vni\":4001" RD_IPV4("192.0.2.1", "7")))));
-	refused("l3vni: an IP-VRF's route target setting without the l3vni",
-		TREE(SVC() BT1L(BASE(""),
-				IPVRF_("\"route-target\":{\"import\":{\"auto-route-target\":\"never\"}}"))),
-		X_IPVRF "/evpn/route-target/import/auto-route-target: " BGP_MODEL_EVPN_NO_L3VNI);
-	refused("l3vni: advertise of IP prefix routes without the l3vni",
-		TREE(SVC() BT1L(BASE(""),
-				IPVRF_("\"ip-prefix-routes\":{\"ipv6\":{\"advertise\":\"enable\"}}"))),
-		X_IPVRF "/evpn/ip-prefix-routes/ipv6/advertise: " BGP_MODEL_EVPN_NO_L3VNI);
-	refused("l3vni: advertise-primary-ip without the l3vni",
-		TREE(SVC() BT1L(BASE(""),
-				IPVRF_("\"advertise-primary-ip\":{\"address\":\"192.0.2.1\"}"))),
-		X_IPVRF "/evpn/advertise-primary-ip/address: " BGP_MODEL_EVPN_NO_L3VNI);
+	accepted("l3vni: an IP-VRF's route target setting without the l3vni",
+		 TREE(SVC() BT1L(
+			 BASE(""),
+			 IPVRF_("\"route-target\":{\"import\":{\"auto-route-target\":\"never\"}}"))));
+	accepted("l3vni: advertise of IP prefix routes without the l3vni",
+		 TREE(SVC() BT1L(BASE(""),
+				 IPVRF_("\"ip-prefix-routes\":{\"ipv6\":{\"advertise\":\"enable\"}}"))));
+	accepted("l3vni: advertise-primary-ip without the l3vni",
+		 TREE(SVC() BT1L(BASE(""),
+				 IPVRF_("\"advertise-primary-ip\":{\"address\":\"192.0.2.1\"}"))));
 	accepted("l3vni: a bare IP-VRF entry",
 		 TREE(SVC() BT1L(BASE(""), "\"domain\":[{\"name\":\"dc\"}]")));
-	refused("l3vni: the tenant's rt2-irb-model without an l3vni",
+	refused("l3vni: the tenant's rt2-irb-model without an entry in a domain",
 		TREE(SVC() BT1L(BASE(""),
 				"\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}}")),
-		X_T1 "/evpn/rt2-irb-model/send: " BGP_MODEL_EVPN_RT2_NO_L3VNI);
+		X_T1 "/evpn/rt2-irb-model/send: " BGP_MODEL_EVPN_RT2_NO_DOMAIN);
 	accepted("l3vni: the tenant's rt2-irb-model with an l3vni",
 		 TREE(SVC() BT1L(BASE(""),
 				 "\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}}" IPVRF(
 					 "\"l3vni\":4001"))));
-	refused("l3vni: the tenant's rt2-irb-model receive without an l3vni",
+	refused("l3vni: the tenant's rt2-irb-model receive without an entry in a domain",
 		TREE(SVC() BT1L(BASE(""),
 				"\"evpn\":{\"rt2-irb-model\":{\"receive\":\"strip-symmetric\"}}")),
-		X_T1 "/evpn/rt2-irb-model/receive: " BGP_MODEL_EVPN_RT2_NO_L3VNI);
+		X_T1 "/evpn/rt2-irb-model/receive: " BGP_MODEL_EVPN_RT2_NO_DOMAIN);
 	accepted("l3vni: the tenant's rt2-irb-model receive with an l3vni",
 		 TREE(SVC() BT1L(BASE(""),
 				 "\"evpn\":{\"rt2-irb-model\":{\"receive\":\"strip-symmetric\"}}" IPVRF(
 					 "\"l3vni\":4001"))));
-	refused("l3vni: an IP-VRF's rt2-irb-model receive without the l3vni",
-		TREE(SVC() BT1L(BASE(""),
-				IPVRF_("\"rt2-irb-model\":{\"receive\":\"accept-symmetric\"}"))),
-		X_IPVRF "/evpn/rt2-irb-model/receive: " BGP_MODEL_EVPN_NO_L3VNI);
+	accepted("l3vni: an IP-VRF's rt2-irb-model receive without the l3vni",
+		 TREE(SVC() BT1L(BASE(""),
+				 IPVRF_("\"rt2-irb-model\":{\"receive\":\"accept-symmetric\"}"))));
 	accepted("l3vni: an IP-VRF's rt2-irb-model receive with the l3vni",
 		 TREE(SVC() BT1L(BASE(""), IPVRF_("\"l3vni\":4001," RT2_STRIP))));
 	refused("l3vni: subnet routes of a bridge domain without an IP-VRF",
 		TREE(SVC(VPLS(BD("bd100", "100", ",\"advertise-subnet-prefix-route\":\"enable\"")))
 			     BT1(BASE(""))),
-		X_BD100 "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_L3VNI);
-	refused("l3vni: subnet routes of a bridge domain, the IP-VRF without the l3vni",
-		TREE(SVC(VPLS(BD("bd100", "100", ",\"advertise-subnet-prefix-route\":\"enable\"")))
-			     BT1L(BASE(""), "\"domain\":[{\"name\":\"dc\"}]")),
-		X_BD100 "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_L3VNI);
+		X_BD100 "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_DOMAIN);
+	accepted("l3vni: subnet routes of a bridge domain, the IP-VRF without the l3vni",
+		 TREE(SVC(VPLS(BD("bd100", "100", ",\"advertise-subnet-prefix-route\":\"enable\"")))
+			      BT1L(BASE(""), "\"domain\":[{\"name\":\"dc\"}]")));
 	refused("l3vni: subnet routes without vrf default (no other rule before)",
 		TREE(SVC(VPLS(BD("bd100", "100", ",\"advertise-subnet-prefix-route\":\"enable\"")))
 			     T1()),
-		X_BD100 "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_L3VNI);
+		X_BD100 "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_DOMAIN);
 	accepted("l3vni: subnet routes of a bridge domain with the tenant's l3vni",
 		 TREE(SVC(VPLS(BD("bd100", "100", ",\"advertise-subnet-prefix-route\":\"enable\"")))
 			      BT1L(BASE(""), IPVRF_("\"l3vni\":4001"))));
@@ -403,12 +398,12 @@ static void bd_tenant_cases(void)
 		 TREE(SVC(VPLS(BD100_NO_VRF(""))) SHARED(IPVRF_("\"l3vni\":4000"))));
 	accepted("tenant: subnet routes with vrf default and its l3vni",
 		 TREE(SVC(VPLS(BD100_DEFAULT(SUBNETS_ON))) SHARED(IPVRF_("\"l3vni\":4000"))));
-	refused("tenant: subnet routes with vrf default without the l3vni",
-		TREE(SVC(VPLS(BD100_DEFAULT(SUBNETS_ON))) SHARED("\"domain\":[{\"name\":\"dc\"}]")),
-		X_BD100 "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_L3VNI);
+	accepted("tenant: subnet routes with vrf default without the l3vni",
+		 TREE(SVC(VPLS(BD100_DEFAULT(SUBNETS_ON)))
+			      SHARED("\"domain\":[{\"name\":\"dc\"}]")));
 	refused("tenant: subnet routes of t1's, the l3vni that of default",
 		TREE(SVC(VPLS(BD("bd100", "100", SUBNETS_ON))) SHARED(IPVRF_("\"l3vni\":4000"))),
-		X_BD100 "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_L3VNI);
+		X_BD100 "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_DOMAIN);
 	dnode = parsed(TREE(SVC(VPLS(BD100_NO_VRF(SUBNETS_ON))) SHARED(IPVRF_("\"l3vni\":4000"))));
 	check("tenant: the schema refuses subnet routes without a vrf", !dnode);
 	lyd_free_all(dnode);
@@ -416,7 +411,7 @@ static void bd_tenant_cases(void)
 	      rules_refuse_without_vrf(
 		      TREE(SVC(VPLS(BD100_DEFAULT(SUBNETS_ON))) SHARED(IPVRF_("\"l3vni\":4000"))),
 		      X_BD100
-		      "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_L3VNI));
+		      "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_DOMAIN));
 }
 
 /* gateway-ip and readvertise-evpn-routes need advertise enable */
@@ -704,9 +699,9 @@ static void primary_ip_cases(void)
 		refused(name, json,
 			X_IPVRF "/evpn/advertise-primary-ip/address: " BGP_MODEL_EVPN_PIP_ADDRESS);
 	}
-	refused("primary IP: an IP-VRF without the l3vni is refused for that first",
+	refused("primary IP: an address nobody can use is refused without the l3vni too",
 		TREE(SVC() BT1L(BASE(""), IPVRF_("\"advertise-primary-ip\":{\"address\":\"::1\"}"))),
-		X_IPVRF "/evpn/advertise-primary-ip/address: " BGP_MODEL_EVPN_NO_L3VNI);
+		X_IPVRF "/evpn/advertise-primary-ip/address: " BGP_MODEL_EVPN_PIP_ADDRESS);
 }
 
 /* frr-services with the domain dc whose underlay is the vrf u, and the vrf entries vrfs */
@@ -739,6 +734,10 @@ static void primary_ip_cases(void)
 	"{\"name\":\"u\",\"linux-vrf\":\"underlay\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"      \
 	"\"router-id\":\"10.0.0.1\"" body "}}"
 #define U_AS(body) U(",\"autonomous-system\":65002" body)
+/* the entry of vrf default with an AS and the l3vpn body */
+#define DEFAULT_WITH(l3vpn)                                                                       \
+	"{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}" \
+	",\"frr-services:l3vpn\":{" l3vpn "}},"
 #define X_DEF_BGP  "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 #define X_U_BGP	   "/frr-vrf:vrf[name='u']/frr-bgp:bgp"
 #define X_NB	   "/neighbor[address='10.0.0.2']"
@@ -843,6 +842,11 @@ static void underlay_cases(void)
 			   "{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
 			   "\"frr-services:l3vpn\":{" IPVRF_("\"l3vni\":500") "}}," U(""))),
 		"/frr-vrf:vrf[name='default']/frr-services:l3vpn/domain[name='dc']/evpn/l3vni: " BGP_MODEL_EVPN_UNDERLAY_L3VNI);
+	refused("underlay: u named, an IP-VRF of vrf default that takes routes without an l3vni",
+		TREE(SVC_U("u", DEFAULT_WITH(IPVRF_(RT2_STRIP)) U(""))),
+		"/frr-vrf:vrf[name='default']/frr-services:l3vpn/domain[name='dc']/evpn/rt2-irb-model/receive: " BGP_MODEL_EVPN_UNDERLAY_L3VNI);
+	accepted("underlay: u named, an entry of vrf default that asks for nothing",
+		 TREE(SVC_U("u", DEFAULT_WITH("\"domain\":[{\"name\":\"dc\"}]") U(""))));
 	accepted("underlay: u named, an l3vni of a tenant",
 		 TREE(SVC_U("u", BASE("") "," U("") "," TENANT1 ",\"frr-services:l3vpn\":{" IPVRF_(
 					 "\"l3vni\":500") "}}")));

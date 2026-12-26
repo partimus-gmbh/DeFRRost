@@ -1157,7 +1157,8 @@ module frr-services {
            that instance and refused in every other one. EVPN is on while
            the instance runs with an autonomous system. With a VRF other
            than 'default', neither it nor the vrf named 'default'
-           declares an l3vni.
+           has an l3vpn domain entry with an l3vni or another setting
+           of BGP.
 
            A change at run time ends EVPN in the old underlay and starts
            it in the new one: the routes the old instance originated are
@@ -3183,14 +3184,14 @@ module frr-services {
                + " = current()/../frr-svc:name]/frr-svc:transport"
                + "/frr-svc:vxlan/frr-svc:endpoint/frr-svc:name";
           }
-          must "../frr-svc:evpn/frr-svc:l3vni" {
-            error-message
-              "endpoint needs l3vni: without it the tenant has no tunnels.";
-          }
           description
             "The VXLAN endpoint of the tenant in the domain. Unset:
              the endpoint named 'default' of the domain, or none if
-             there is no such endpoint.";
+             there is no such endpoint. A tenant without an l3vni
+             sends from the single VXLAN device that has the address
+             and the port of the endpoint. Without an endpoint it uses
+             the only single VXLAN device of the node, and none if
+             there are several.";
         }
 
         container evpn {
@@ -3200,8 +3201,14 @@ module frr-services {
             when "deref(../../frr-svc:name)/../frr-svc:transport/frr-svc:vxlan";
             type vni;
             description
-              "L3VNI of the tenant (VXLAN domains). Unset: no symmetric
-               IRB and no IP prefix routes.";
+              "The local L3VNI of the tenant (VXLAN domains), for the
+               decapsulation of what others send to it and for the
+               routes that this node originates. Unset: the tenant
+               takes the routes of its written import route targets and
+               sends to each VTEP with the VNI of the route. It
+               originates none, and what is written beside this leaf
+               for that (rd, export route targets, ip-prefix-routes,
+               advertise-primary-ip) is kept and waits for an l3vni.";
           }
           uses evpn-route-distinguisher;
           uses evpn-route-targets;

@@ -53,6 +53,7 @@
 #include "zebra/zebra_evpn_es_word.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_consumer_wire.h"
 #include "zebra/zebra_evpn_way.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_script.h"
@@ -2563,6 +2564,7 @@ unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 	uint32_t number, newest = 0;
 	const struct zebra_l3vni *zl3vni = zl3vni_from_vrf(vrf_id);
 	vni_t l3vni = zl3vni ? zl3vni->vni : 0;
+	const bool consumer = zevpn_consumer_in(vrf_id);
 	vrf_id_t tenant;
 
 	if (holder->vrf_id == VRF_UNKNOWN)
@@ -2589,7 +2591,7 @@ unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 		for (ALL_NEXTHOPS(re->nhe->nhg, nh)) {
 			if (!nexthop_evpn_named(nh, &tenant, &vtep_ip) || tenant != vrf_id ||
 			    !ipaddr_is_same(&vtep_ip, vtep) ||
-			    !evpn_way_holds(l3vni, nh->named_own.vni))
+			    !evpn_way_holds(l3vni, consumer, nh->named_own.vni))
 				continue;
 			if (!paths++ || number > newest) {
 				newest = number;

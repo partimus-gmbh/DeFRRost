@@ -181,6 +181,11 @@ struct zevpn_place {
  */
 extern struct zevpn_place zevpn_place_decide(const struct zevpn_place_facts *f);
 
+/* Whether a device with this address and port is the one of the endpoint: "up", or why not */
+extern enum zevpn_word zevpn_endpoint_word(const struct zevpn_inst_endpoint *want,
+					   enum zevpn_fact source_fact, const struct ipaddr *source,
+					   enum zevpn_fact udp_port_fact, uint16_t udp_port);
+
 /*
  * Whether bgpd may be told source for an instance that has the endpoint. The pair that
  * is told can be older than the device: it waits while the device's bridge is not settled.

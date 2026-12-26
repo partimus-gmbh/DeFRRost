@@ -3396,14 +3396,30 @@ const struct lyd_node *bgp_model_ipvrf_next(const struct lyd_node *vrf, const st
 	return NULL;
 }
 
-/* Whether a domain entry of vrf declares an l3vni (its IP-VRF). */
-static bool tenant_declares_l3vni(const struct lyd_node *vrf)
+static const struct lyd_node *evpn_first_bgpd_only(const struct lyd_node *vrf,
+						   const struct lyd_node *evpn);
+
+/*
+ * The node by which the domain entry of vrf asks for BGP: its l3vni, else the
+ * first setting that only bgpd applies. NULL: an entry without either does nothing.
+ */
+static const struct lyd_node *ipvrf_asks_bgp(const struct lyd_node *vrf,
+					     const struct lyd_node *entry)
+{
+	const struct lyd_node *evpn = yang_dnode_get(entry, "evpn");
+	const struct lyd_node *l3vni = evpn ? yang_dnode_get(evpn, "l3vni") : NULL;
+
+	return l3vni || !evpn ? l3vni : evpn_first_bgpd_only(vrf, evpn);
+}
+
+/* Whether a domain entry of vrf asks for BGP */
+static bool tenant_asks_bgp(const struct lyd_node *vrf)
 {
 	const struct lyd_node *entry;
 
 	for (entry = bgp_model_ipvrf_next(vrf, NULL); entry;
 	     entry = bgp_model_ipvrf_next(vrf, entry))
-		if (yang_dnode_exists(entry, "evpn/l3vni"))
+		if (ipvrf_asks_bgp(vrf, entry))
 			return true;
 	return false;
 }
@@ -3414,9 +3430,9 @@ const struct lyd_node *bgp_model_tenant_bgp(const struct lyd_node *vrf)
 
 	/*
 	 * the node with its defaults only is in every vrf entry: no BGP,
-	 * unless the tenant declares an l3vni
+	 * unless an IP-VRF of the tenant asks for it
 	 */
-	return bgp && (first_set_below(bgp) || tenant_declares_l3vni(vrf)) ? bgp : NULL;
+	return bgp && (first_set_below(bgp) || tenant_asks_bgp(vrf)) ? bgp : NULL;
 }
 
 /* The first node of the tree of node (any node of it) at its top level. */
@@ -4527,13 +4543,11 @@ static int evpn_primary_ip_validate(const struct lyd_node *evpn, char *errmsg, s
 /*
  * The IP-VRF rules of the l3vpn block of vrf (a vrf entry), each of its
  * nodes in turn:
- * - its evpn: a leaf of rt2-irb-model written needs an l3vni in some
- *   domain entry of the block (the IRB model is one of the IP-VRF's
- *   routes);
- * - an IP-VRF (domain entry): every setting only bgpd applies needs the
- *   l3vni of the same entry (the IP-VRF exists only with it); with the
- *   l3vni, evpn_family_validate() per family, then
- *   evpn_primary_ip_validate().
+ * - its evpn: a leaf of rt2-irb-model written needs a domain entry in the
+ *   block (the IRB model is one of the IP-VRF's routes);
+ * - an IP-VRF (domain entry): evpn_family_validate() per family, then
+ *   evpn_primary_ip_validate(). Without an l3vni it takes routes and announces
+ *   none: what it is to announce is kept and waits for the l3vni.
  */
 static int evpn_ipvrf_validate(const struct lyd_node *vrf, char *errmsg, size_t errmsg_len)
 {
@@ -4550,10 +4564,10 @@ static int evpn_ipvrf_validate(const struct lyd_node *vrf, char *errmsg, size_t 
 		if (is_named(sub, "evpn")) {
 			for (f = 0; f < array_size(irb_model); f++)
 				if (bgp_model_written_itself(sub, irb_model[f]) &&
-				    !tenant_declares_l3vni(vrf))
+				    !bgp_model_ipvrf_next(vrf, NULL))
 					return evpn_refused_at(yang_dnode_get(sub, irb_model[f]),
-							       BGP_MODEL_EVPN_RT2_NO_L3VNI, errmsg,
-							       errmsg_len);
+							       BGP_MODEL_EVPN_RT2_NO_DOMAIN,
+							       errmsg, errmsg_len);
 			continue;
 		}
 		if (!is_named(sub, "domain"))
@@ -4561,13 +4575,6 @@ static int evpn_ipvrf_validate(const struct lyd_node *vrf, char *errmsg, size_t 
 		evpn = yang_dnode_get(sub, "evpn");
 		if (!evpn)
 			continue;
-		if (!yang_dnode_exists(evpn, "l3vni")) {
-			node = evpn_first_bgpd_only(vrf, evpn);
-			if (node)
-				return evpn_refused_at(node, BGP_MODEL_EVPN_NO_L3VNI, errmsg,
-						       errmsg_len);
-			continue;
-		}
 		for (f = 0; f < array_size(families); f++) {
 			node = yang_dnode_getf(evpn, "ip-prefix-routes/%s", families[f]);
 			ret = node ? evpn_family_validate(node, errmsg, errmsg_len) : NB_OK;
@@ -4591,10 +4598,9 @@ const struct lyd_node *bgp_model_bd_tenant(const struct lyd_node *vpls)
 /*
  * The IP-VRF rules, of each vrf entry in the order of the tree
  * (evpn_ipvrf_validate()), then of each bridge domain: a domain entry's
- * advertise-subnet-prefix-route enable needs the l3vni of the entry of
- * the same domain of the vrf entry it names (bgp_model_bd_tenant()), whose
- * IP-VRF sends the subnet routes (never effective without it, so refused,
- * not pending). A bridge domain without a vrf has none.
+ * advertise-subnet-prefix-route enable needs the entry of the same domain of
+ * the vrf entry it names (bgp_model_bd_tenant()), whose IP-VRF sends the subnet
+ * routes, once it has an l3vni. A bridge domain without a vrf has none.
  */
 static int evpn_ipvrfs_validate(const struct lyd_node *services, char *errmsg, size_t errmsg_len)
 {
@@ -4616,11 +4622,11 @@ static int evpn_ipvrfs_validate(const struct lyd_node *services, char *errmsg, s
 				continue;
 			vrf = bgp_model_bd_tenant(vpls);
 			ipvrf = vrf ? evpn_ipvrf_of(vrf, yang_dnode_get_string(bd, "name")) : NULL;
-			if (ipvrf && yang_dnode_exists(ipvrf, "evpn/l3vni"))
+			if (ipvrf)
 				continue;
 			return evpn_refused_at(yang_dnode_get(bd,
 							      "evpn/advertise-subnet-prefix-route"),
-					       BGP_MODEL_EVPN_SUBNET_NO_L3VNI, errmsg, errmsg_len);
+					       BGP_MODEL_EVPN_SUBNET_NO_DOMAIN, errmsg, errmsg_len);
 		}
 	}
 	return NB_OK;
@@ -4925,14 +4931,14 @@ static int evpn_rds_validate(const struct lyd_node *services, const struct lyd_n
 }
 
 /*
- * With an underlay vrf other than default, the l3vni of the first of
- * that vrf and vrf default that declares one is refused: neither
- * runs an IP-VRF beside the underlay VRF.
+ * With an underlay vrf other than default, the first IP-VRF of that vrf and
+ * vrf default that asks for BGP is refused: neither runs one beside the
+ * underlay VRF.
  */
 static int evpn_underlay_validate(const struct lyd_node *services, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *underlay = bgp_model_underlay(services);
-	const struct lyd_node *vrf, *entry;
+	const struct lyd_node *vrf, *entry, *node;
 
 	if (!underlay || is_vrf_default(underlay))
 		return NB_OK;
@@ -4941,11 +4947,12 @@ static int evpn_underlay_validate(const struct lyd_node *services, char *errmsg,
 		if (vrf != underlay && !is_vrf_default(vrf))
 			continue;
 		for (entry = bgp_model_ipvrf_next(vrf, NULL); entry;
-		     entry = bgp_model_ipvrf_next(vrf, entry))
-			if (yang_dnode_exists(entry, "evpn/l3vni"))
-				return evpn_refused_at(yang_dnode_get(entry, "evpn/l3vni"),
-						       BGP_MODEL_EVPN_UNDERLAY_L3VNI, errmsg,
+		     entry = bgp_model_ipvrf_next(vrf, entry)) {
+			node = ipvrf_asks_bgp(vrf, entry);
+			if (node)
+				return evpn_refused_at(node, BGP_MODEL_EVPN_UNDERLAY_L3VNI, errmsg,
 						       errmsg_len);
+		}
 	}
 	return NB_OK;
 }
@@ -4956,7 +4963,7 @@ static int evpn_underlay_validate(const struct lyd_node *services, char *errmsg,
  * then the RDs where the BGP of the underlay vrf (the EVPN instance,
  * bgp_model_underlay_bgp()) has an AS. That a vrf entry with BGP has an AS
  * is checked with the vrf entries (vrfs_validate()), which count a vrf entry
- * with an l3vni as one with BGP.
+ * whose IP-VRF asks for it as one with BGP.
  */
 static int bgp_model_evpn_rules(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
