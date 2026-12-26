@@ -12,3 +12,4 @@ class TestNbMove(frrtest.TestMultiOut):
 TestNbMove.okfail("every entry to every place")
 TestNbMove.okfail("moves with an added and a deleted entry")
 TestNbMove.okfail("moves that are refused")
+TestNbMove.okfail("paths relative to a base")

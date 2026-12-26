@@ -11,3 +11,4 @@ class TestNbOrder(frrtest.TestMultiOut):
 
 TestNbOrder.okfail("every new order")
 TestNbOrder.okfail("two moves behind each other")
+TestNbOrder.okfail("a swap and its reverse")

@@ -210,6 +210,11 @@ static const struct frr_yang_module_info frr_test_config_info = {
 			.cbs.destroy = test_stub_destroy,
 		},
 		{
+			.xpath = "/frr-test-config:frr-test-config/test-entry/ranking",
+			.cbs.create = test_stub_create,
+			.cbs.destroy = test_stub_destroy,
+		},
+		{
 			.xpath = "/frr-test-config:frr-test-config/test-entry/pair",
 			.cbs.create = test_stub_create,
 			.cbs.destroy = test_stub_destroy,

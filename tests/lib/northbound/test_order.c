@@ -6,9 +6,10 @@
  *
  * Each list of steps is done one by one on the old order. It must give the
  * new one, every step must name entries that are there when its turn comes,
- * no entry may have two steps, and the entries that stay must be as many as
- * the longest subset whose order did not change, which is looked for among
- * all subsets.
+ * no entry may have two steps, and the entries that stay must be the ones
+ * the definition names: a longest subset whose order did not change, and of
+ * several the one whose last entry was first in the old order, then the one
+ * before it, and so on. It is looked for among all subsets.
  *
  * Then every two moves, one behind the other, of every list of up to five
  * entries: of two entries and of the same one twice.
@@ -93,25 +94,33 @@ static bool do_step(struct seq *s, const struct nb_order_step *step)
 	return true;
 }
 
-/* The most old entries that can stay: every subset of the new order is asked. */
-static uint32_t most_staying(uint32_t num_old, const struct seq *order)
+/* Whether the run a, both of n entries, comes before b: from the last entry down. */
+static bool run_before(const uint32_t *a, const uint32_t *b, uint32_t n)
 {
-	uint32_t best = 0;
+	while (n--)
+		if (a[n] != b[n])
+			return a[n] < b[n];
+	return false;
+}
+
+/* The old entries that stay by the definition: every subset of the new order is asked. */
+static struct seq who_stays(uint32_t num_old, const struct seq *order)
+{
+	struct seq best = {};
 
 	for (uint32_t set = 0; set < 1U << order->n; set++) {
-		uint32_t n = 0, last = 0;
+		struct seq run = {};
 		bool rises = true;
 
 		for (uint32_t i = 0; i < order->n && rises; i++) {
 			if (!(set & 1U << i))
 				continue;
-			if (order->v[i] >= num_old || (n && order->v[i] < last))
-				rises = false;
-			last = order->v[i];
-			n++;
+			rises = order->v[i] < num_old && (!run.n || run.v[run.n - 1] < order->v[i]);
+			run.v[run.n++] = order->v[i];
 		}
-		if (rises && n > best)
-			best = n;
+		if (rises &&
+		    (run.n > best.n || (run.n == best.n && run_before(run.v, best.v, run.n))))
+			best = run;
 	}
 	return best;
 }
@@ -136,7 +145,7 @@ static void check(uint32_t num_old, const struct seq *order)
 {
 	struct nb_order_step *steps = nb_order_steps(num_old, order->v, order->n), *step;
 	uint32_t moves = 0, deletes = 0, creates = 0, old_left = 0, new_there = 0;
-	struct seq now = { .n = num_old }, appended = {};
+	struct seq now = { .n = num_old }, appended = {}, stay = who_stays(num_old, order);
 	bool seen[MAX_LEN] = {}, others = false;
 
 	cases++;
@@ -177,8 +186,11 @@ static void check(uint32_t num_old, const struct seq *order)
 	}
 	if (deletes != num_old - old_left || creates != new_there)
 		fail("the wrong entries are deleted or created", num_old, order);
-	if (moves != old_left - most_staying(num_old, order))
+	if (moves != old_left - stay.n)
 		fail("not the fewest moves", num_old, order);
+	for (uint32_t i = 0; i < stay.n; i++)
+		if (seen[stay.v[i]])
+			fail("another entry than the definition's moves", num_old, order);
 	/* the appended ones are the whole run of new entries at the end */
 	for (uint32_t i = 0; i < appended.n; i++)
 		if (appended.v[i] != order->v[order->n - appended.n + i])
@@ -234,6 +246,22 @@ static void two_moves(uint32_t num_old)
 	}
 }
 
+/* A swap can be told as a move of either entry: it is the one that is first now. */
+static void change_places(const char *old, const char *new)
+{
+	struct seq order = {};
+	struct nb_order_step *steps;
+
+	cases++;
+	for (; new[order.n]; order.n++)
+		order.v[order.n] = strchr(old, new[order.n]) - old;
+	steps = nb_order_steps(strlen(old), order.v, order.n);
+	if (darr_len(steps) != 1 || steps[0].op != NB_ORDER_MOVE || steps[0].entry != order.v[0] ||
+	    steps[0].after != NB_ORDER_FIRST)
+		fail("a swap is not one move of the entry that is first now", strlen(old), &order);
+	darr_free(steps);
+}
+
 static void verdict(const char *what)
 {
 	printf("%s: %s\n", what, failed ? "failed" : "OK");
@@ -256,5 +284,12 @@ int main(int argc, char **argv)
 		two_moves(num_old);
 	printf("%u pairs of moves\n", cases);
 	verdict("two moves behind each other");
+	all_failed += failed;
+
+	cases = failed = 0;
+	change_places("ABC", "BAC");
+	change_places("BAC", "ABC");
+	printf("%u swaps\n", cases);
+	verdict("a swap and its reverse");
 	return all_failed || failed;
 }

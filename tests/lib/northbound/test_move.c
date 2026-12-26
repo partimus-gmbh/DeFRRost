@@ -232,15 +232,21 @@ static void compare(const char *name, const char *what, const struct nb_config *
 	free(b);
 }
 
-static bool apply(struct nb_config *config, struct nb_cfg_change *changes, size_t num)
+static bool apply_at(struct nb_config *config, struct nb_cfg_change *changes, size_t num,
+		     const char *base)
 {
 	char errmsg[BUFSIZ];
 	bool error;
 
-	nb_candidate_edit_config_changes(config, changes, num, NULL, false, errmsg, sizeof(errmsg),
+	nb_candidate_edit_config_changes(config, changes, num, base, false, errmsg, sizeof(errmsg),
 					 &error);
 	ly_err_clean(ly_native_ctx, NULL);
 	return !error;
+}
+
+static bool apply(struct nb_config *config, struct nb_cfg_change *changes, size_t num)
+{
+	return apply_at(config, changes, num, NULL);
 }
 
 /* order with its entry at from taken out and put in at to */
@@ -431,6 +437,37 @@ static void refused(void)
 	}
 }
 
+/* Paths below a base: of the entry, of the anchor, of both, and an anchor of its own. */
+static void relative(void)
+{
+	static const int before_order[] = { 0, 1, 2 }, after_order[] = { 1, 2, 0 };
+	static const struct {
+		const char *xpath, *anchor;
+	} paths[] = {
+		{ "./plain[.='e0']", "./plain[.='e2']" },
+		{ "./plain[.='e0']", C("plain[.='e2']") },
+		{ C("plain[.='e0']"), "./plain[.='e2']" },
+	};
+
+	for (size_t i = 0; i < array_size(paths); i++) {
+		struct nb_config *got = config_make(before_order, 3, &kinds[0]);
+		struct nb_config *want = config_make(after_order, 3, &kinds[0]);
+		struct nb_cfg_change change = {
+			.operation = NB_OP_MOVE,
+			.place = NB_MOVE_AFTER,
+			.anchor = paths[i].anchor,
+		};
+
+		cases++;
+		strlcpy(change.xpath, paths[i].xpath, sizeof(change.xpath));
+		if (!apply_at(got, &change, 1, "/frr-test-move:c"))
+			report(paths[i].xpath, paths[i].anchor, "applied", "failed");
+		compare(paths[i].xpath, "a move with a base", want, got);
+		nb_config_free(want);
+		nb_config_free(got);
+	}
+}
+
 static unsigned int verdict(const char *what)
 {
 	unsigned int n = failed;
@@ -460,6 +497,8 @@ int main(int argc, char **argv)
 	all += verdict("moves with an added and a deleted entry");
 	refused();
 	all += verdict("moves that are refused");
+	relative();
+	all += verdict("paths relative to a base");
 
 	cmd_terminate();
 	vty_terminate();

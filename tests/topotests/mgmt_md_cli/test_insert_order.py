@@ -221,6 +221,45 @@ def test_completion(tgen):
     assert offered[2] == ["m1", "m2", "m3"], out[6]
 
 
+def test_values_the_schema_gives(tgen):
+    """A leaf-list nobody set has the schema's values: insert refuses them,
+    so ? does not offer them. Set, they are offered."""
+    r1 = tgen.gears["r1"]
+    ranking = ENTRY + " a ranking "
+    ask = [
+        {"send": "insert " + ranking + "?", "end": "", "until": "ranking "},
+        {"send": "\x15pwd"},
+        {"send": "insert " + ranking + "one before ?", "end": "", "until": "before "},
+        {"send": "\x15pwd"},
+    ]
+    out = terminal(
+        r1,
+        [{"send": "/!md-cli"}, {"send": "edit-config global"}]
+        + [{"send": "insert " + ranking + "one last"}]
+        + ask
+        + [{"send": ranking + "[two one]"}]
+        + ask
+        + [{"send": "discard"}, {"send": "quit-config"}],
+    )
+    assert "% one is not set" in out[2], out[2]
+    offered = [
+        [line.split()[0] for line in text.splitlines() if line.startswith("  ")]
+        for text in (out[3], out[5], out[8], out[10])
+    ]
+    assert offered[0] == [] and offered[1] == [], out[3] + out[5]
+    assert offered[2] == offered[3] == ["two", "one"], out[8] + out[10]
+
+
+def test_compare_swap(tgen):
+    """compare shows the fewest steps to the new order, not what was typed:
+    of a swap it names the entry that is before the other now."""
+    r1 = tgen.gears["r1"]
+    for words in ("a after b", "b first", "b before a"):
+        out, cand = candidate_after(r1, ["insert %s %s" % (ENTRY, words), "compare"])
+        assert cand["entries"] == list("bacd"), words
+        assert marked(out[1]) == ['test-entry "b" (moved first)'], out[1]
+
+
 def test_compare_names_what_moved(tgen):
     "One line for each entry that moved, none for those it passed."
     r1 = tgen.gears["r1"]

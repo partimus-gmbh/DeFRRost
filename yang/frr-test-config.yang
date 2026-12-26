@@ -134,6 +134,13 @@ module frr-test-config {
         ordered-by user;
         description "A test leaf-list the user orders";
       }
+      leaf-list ranking {
+        type string;
+        ordered-by user;
+        default "one";
+        default "two";
+        description "A test leaf-list the user orders, with default values";
+      }
       list pair {
         key "name id";
         ordered-by user;
