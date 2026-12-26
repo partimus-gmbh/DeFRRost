@@ -211,6 +211,31 @@ struct zapi_evpn_es_role {
 extern void zapi_evpn_es_role_encode(struct stream *s, const struct zapi_evpn_es_role *role);
 extern bool zapi_evpn_es_role_decode(struct stream *s, struct zapi_evpn_es_role *role);
 
+/*
+ * Where an address is that zebra answers about: the bridge domain whose SVI its
+ * connected route leaves by, or a MAC-VLAN above that. Unknown: zebra has not
+ * looked at its bridge domains since it started, another answer follows.
+ */
+enum zapi_nht_place_kind {
+	ZAPI_NHT_PLACE_NONE = 0,
+	ZAPI_NHT_PLACE_BD = 1,
+	ZAPI_NHT_PLACE_UNKNOWN = 2,
+};
+
+struct zapi_nht_place {
+	enum zapi_nht_place_kind kind;
+	/* ZAPI_NHT_PLACE_BD: its name, of the kind ZAPI_EVPN_L2 */
+	struct zapi_evpn_name bd;
+};
+
+/* The most octets a place has in a message */
+#define ZAPI_NHT_PLACE_MAX (1 + ZAPI_EVPN_NAME_MAX)
+
+extern bool zapi_nht_place_same(const struct zapi_nht_place *a, const struct zapi_nht_place *b);
+extern void zapi_nht_place_encode(struct stream *s, const struct zapi_nht_place *place);
+/* False if the message ends in it, or it is of no such kind or names no bridge domain */
+extern bool zapi_nht_place_decode(struct stream *s, struct zapi_nht_place *place);
+
 /* The longest text of zapi_evpn_name_str(), with its end. */
 #define ZAPI_EVPN_NAME_STRLEN (3 * ZAPI_EVPN_NAMSIZ + 64)
 

@@ -268,6 +268,31 @@ bool zapi_evpn_es_role_decode(struct stream *s, struct zapi_evpn_es_role *role)
 	return true;
 }
 
+bool zapi_nht_place_same(const struct zapi_nht_place *a, const struct zapi_nht_place *b)
+{
+	return a->kind == b->kind &&
+	       (a->kind != ZAPI_NHT_PLACE_BD || zapi_evpn_name_same(&a->bd, &b->bd));
+}
+
+void zapi_nht_place_encode(struct stream *s, const struct zapi_nht_place *place)
+{
+	stream_putc(s, place->kind);
+	if (place->kind == ZAPI_NHT_PLACE_BD)
+		zapi_evpn_name_encode(s, &place->bd);
+}
+
+bool zapi_nht_place_decode(struct stream *s, struct zapi_nht_place *place)
+{
+	uint8_t kind;
+
+	memset(place, 0, sizeof(*place));
+	if (!stream_getc2(s, &kind) || kind > ZAPI_NHT_PLACE_UNKNOWN)
+		return false;
+	place->kind = kind;
+	return kind != ZAPI_NHT_PLACE_BD ||
+	       (zapi_evpn_name_decode(s, &place->bd) && place->bd.kind == ZAPI_EVPN_L2);
+}
+
 const char *zapi_evpn_name_str(const struct zapi_evpn_name *name, char *buf, size_t size)
 {
 	if (name->kind == ZAPI_EVPN_L3)
