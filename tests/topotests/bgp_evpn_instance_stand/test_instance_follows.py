@@ -92,21 +92,24 @@ def on_the_bridge(router, filtering):
 
 
 def test_filtering_off_svi(r1, filtering):
-    "Without VLAN filtering the bridge itself is the SVI."
+    """Without VLAN filtering the bridge itself is the SVI. It has the MAC that the VLAN
+    device has, so there is nothing to tell bgpd."""
     before = announced(r1)
+    assert mac_of(r1, "br9") == mac_of(r1, "vlan%d" % VLANS[L3_VNI])
     filtering(0)
     expect(serves, r1, L3_VNI, "br9", count=20)
-    assert announced_since(r1, before, 1, 0) is None
+    assert announced_since(r1, before, 0, 0) is None
     same_after_restart(r1, L3_VNI)
 
 
 def test_filtering_on_svi(r1, filtering):
-    "With VLAN filtering the VLAN device is the SVI, the bridge was it before."
+    """With VLAN filtering the VLAN device is the SVI, the bridge was it before. bgpd is
+    told nothing of it, the MAC is the same."""
     on_the_bridge(r1, filtering)
     before = announced(r1)
     filtering(1)
     expect(serves, r1, L3_VNI, count=20)
-    assert announced_since(r1, before, 1, 0) is None
+    assert announced_since(r1, before, 0, 0) is None
     same_after_restart(r1, L3_VNI)
 
 
