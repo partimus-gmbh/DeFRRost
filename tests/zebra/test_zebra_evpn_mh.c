@@ -1762,29 +1762,64 @@ static void late_walk(void)
 	check("late: a word of before changes nothing that began since", "0 red");
 }
 
-static void no_end(void)
+static unsigned int ends_run;
+
+static void zebra_goes_on(void)
 {
-	assert(!"zebra waits for a loop that does not run");
+	ends_run++;
+}
+
+/* What the loop closes at a device */
+static const char *shut_fact(const struct interface *ifp)
+{
+	struct zevpn_dp_view view;
+	int64_t now;
+
+	zebra_evpn_mh_dp_view(&view, &now);
+	for (unsigned int i = 0; i < view.facts->es_count; i++)
+		if (view.facts->ess[i].port == ifp->ifindex)
+			return !view.facts->ess[i].closed ? "not closed"
+			       : view.facts->ess[i].vlans.port_seen
+				       ? "closed"
+				       : "closed, its VLANs are awaited";
+	return "no segment";
 }
 
 static void end_rows(void)
 {
+	struct interface *old = dev_new("old1", ZEBRA_IF_OTHER);
 	char file[MAXPATHLEN];
+	FILE *left;
 	bool waits;
 
 	late_begins(L_FROM_SINGLE_ACTIVE);
 	check_form("end: the port is open", "closed, locked, whole");
-	waits = zebra_evpn_lease_end(no_end);
+	/* an earlier zebra had a segment at another one, and nobody has read the configuration */
+	snprintfrr(file, sizeof(file), "%s/evpn-closed.tc", frr_runstatedir);
+	left = fopen(file, "w");
+	assert(left);
+	fputs(OLD_HEAD "# port old1\n# end\n", left);
+	fclose(left);
+	zebra_evpn_lease_init();
+	snprintfrr(told, sizeof(told), "%s", shut_fact(old));
+	check("end: a port of an earlier zebra waits for the configuration", "no segment");
+	waits = zebra_evpn_lease_end(zebra_goes_on);
 	check("end: this node forwards for nobody", "closed, 0 peers");
+	/* the loop that looks at the ports has not begun */
 	check(waits ? "end: zebra waits" : "end: nothing looks at the port, the script closes it",
 	      "");
+	snprintfrr(told, sizeof(told), "%s", shut_fact(old));
+	check("end: the port of the earlier zebra is closed without the configuration", "closed");
+	zrouter.mgmt_config_ready = true;
+	zebra_evpn_mh_dp_start_bell();
+	snprintfrr(told, sizeof(told), "%s", shut_fact(old));
+	check("end: with the configuration it is one without a segment", "no segment");
 	check_form("end: no VLAN is asked for any more", "closed, locked");
 	word(VNI_10, EVPN_DF_WORD_OPEN);
 	check_form("end: and no word opens one", "closed, locked");
 
 	/* the segments go last, one by one */
 	zebra_evpn_lease_fini();
-	snprintfrr(file, sizeof(file), "%s/evpn-closed.tc", frr_runstatedir);
 	assert(!unlink(file));
 	configure(false, false);
 	configure(true, false);
