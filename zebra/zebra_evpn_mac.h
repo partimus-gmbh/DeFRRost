@@ -228,14 +228,6 @@ static inline bool zebra_evpn_mac_is_static(struct zebra_mac *mac)
 	return mac->own.peer_active || mac->own.peer_proxy || mac->sync_neigh_cnt;
 }
 
-/* mac needs to be locally active or active on an ES peer */
-static inline bool zebra_evpn_mac_is_ready_for_bgp(uint32_t flags)
-{
-	return (flags & ZEBRA_MAC_LOCAL)
-	       && (!(flags & ZEBRA_MAC_LOCAL_INACTIVE)
-		   || (flags & ZEBRA_MAC_ES_PEER_ACTIVE));
-}
-
 void zebra_evpn_mac_stop_hold_timer(struct zebra_mac *mac);
 
 /*
@@ -286,8 +278,8 @@ void zebra_evpn_mac_port_changed(const struct zebra_if *zif);
  */
 void zebra_evpn_mac_port_deleted(const struct zebra_if *zif);
 /*
- * BGP has mac: a local MAC that is ready for it
- * (zebra_evpn_mac_is_ready_for_bgp()) and that the freeze does not hold.
+ * BGP has mac: a local MAC that is ready for it, or one that a set announces,
+ * and that the freeze does not hold (zevpn_mac_word()).
  * Every update keeps BGP at that, and the replay to BGP sends by it.
  */
 bool zebra_evpn_mac_for_bgp(const struct zebra_mac *mac);
@@ -315,9 +307,6 @@ int zebra_evpn_macip_send_msg_to_client(const struct zebra_evpn *zevpn,
 void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *json);
 void zebra_evpn_print_mac_hash(struct hash_bucket *bucket, void *ctxt);
 void zebra_evpn_print_mac_hash_detail(struct hash_bucket *bucket, void *ctxt);
-void zebra_evpn_mac_send_add_del_to_client(struct zebra_mac *mac,
-					   bool old_bgp_ready,
-					   bool new_bgp_ready);
 
 void zebra_evpn_mac_del_all(struct zebra_evpn *zevi, int uninstall, int upd_client, uint32_t flags,
 			    struct l2vni_walk_ctx *l2_wctx);

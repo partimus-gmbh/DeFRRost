@@ -595,36 +595,34 @@ static char *zebra_evpn_zebra_mac_flag_dump(struct zebra_mac *mac, char *buf, si
 
 bool zebra_evpn_mac_for_bgp(const struct zebra_mac *mac)
 {
-	return zebra_evpn_mac_is_ready_for_bgp(zebra_evpn_mac_flags(mac)) &&
-	       !zebra_evpn_mac_frozen(mac);
+	return zebra_evpn_mac_word(mac).said;
 }
 
 /*
  * What duplicate address detection holds of mac changed, by a recovery, a
- * clear or the freeze policy: mac was frozen if was_frozen and BGP had it
- * if was_adv. The kernel gets or loses a remote MAC, BGP a local one that
- * is ready for it.
+ * clear or the freeze policy: mac was frozen if was_frozen. The kernel gets
+ * or loses a remote MAC, BGP a local one that is ready for it.
  */
-static void zebra_evpn_mac_dad_settle(struct zebra_evpn *zevpn, struct zebra_mac *mac,
-				      bool was_frozen, bool was_adv)
+static void zebra_evpn_mac_dad_settle(struct zebra_mac *mac, bool was_frozen)
 {
 	bool frozen = zebra_evpn_mac_frozen(mac);
 
 	if (frozen != was_frozen)
 		zebra_evpn_mac_fwd_changed(mac);
-	if (CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL))
-		zebra_evpn_mac_send_add_del_to_client(mac, was_adv, zebra_evpn_mac_for_bgp(mac));
+	if (zebra_evpn_mac_for_bgp(mac))
+		zebra_evpn_mac_send_add_to_client(mac);
+	else
+		zebra_evpn_mac_send_del_to_client(mac);
 }
 
 void zebra_evpn_mac_dad_release(struct zebra_evpn *zevpn, struct zebra_mac *mac)
 {
 	bool was_frozen = zebra_evpn_mac_frozen(mac);
-	bool was_adv = zebra_evpn_mac_for_bgp(mac);
 	struct listnode *node;
 	struct zebra_neigh *nbr;
 
 	zebra_evpn_mac_dad_clear(mac);
-	zebra_evpn_mac_dad_settle(zevpn, mac, was_frozen, was_adv);
+	zebra_evpn_mac_dad_settle(mac, was_frozen);
 
 	/*
 	 * Its neighbors go with it, after the MAC: their duplicate flags,
@@ -654,7 +652,6 @@ static void zebra_evpn_dad_mac_auto_recovery_exp(struct event *t)
 void zebra_evpn_mac_dad_policy(struct zebra_evpn *zevpn, struct zebra_mac *mac, bool old_freeze)
 {
 	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
-	bool was_adv;
 
 	if (!zvrf || !mac->dad_duplicate)
 		return;
@@ -665,8 +662,7 @@ void zebra_evpn_mac_dad_policy(struct zebra_evpn *zevpn, struct zebra_mac *mac, 
 		event_add_timer(zrouter.master, zebra_evpn_dad_mac_auto_recovery_exp, mac,
 				zvrf->dad_freeze_time, &mac->dad_mac_auto_recovery_timer);
 
-	was_adv = zebra_evpn_mac_is_ready_for_bgp(zebra_evpn_mac_flags(mac)) && !old_freeze;
-	zebra_evpn_mac_dad_settle(zevpn, mac, old_freeze, was_adv);
+	zebra_evpn_mac_dad_settle(mac, old_freeze);
 }
 
 static void zebra_evpn_dup_addr_detect_for_mac(struct zebra_mac *mac, struct ipaddr *vtep_ip,
@@ -1633,16 +1629,6 @@ int zebra_evpn_mac_send_del_to_client(struct zebra_mac *mac)
 struct hash *zebra_mac_db_create(const char *desc)
 {
 	return hash_create_size(8, mac_hash_keymake, mac_cmp, desc);
-}
-
-void zebra_evpn_mac_send_add_del_to_client(struct zebra_mac *mac,
-					   bool old_bgp_ready,
-					   bool new_bgp_ready)
-{
-	if (new_bgp_ready)
-		zebra_evpn_mac_send_add_to_client(mac);
-	else if (old_bgp_ready)
-		zebra_evpn_mac_send_del_to_client(mac);
 }
 
 /* MAC hold timer is used to age out peer-active flag.
