@@ -476,7 +476,6 @@ static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh
 			}
 		}
 	} else {
-		json_hosts = json_object_new_array();
 		json_object_string_add(
 			json, "ip", ipaddr2str(&(n->ip), buf2, sizeof(buf2)));
 		json_object_string_add(
@@ -485,6 +484,7 @@ static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh
 		if (!zl3vni)
 			json_object_int_add(json, "refCount", svd_nh_paths(n));
 		else {
+			json_hosts = json_object_new_array();
 			json_object_int_add(json, "refCount",
 					    nh_prefix_count(zl3vni->vrf_id, n, &paths));
 			for (hle = RB_MIN(host_rb_tree_entry, &n->host_rb); hle; hle = next) {

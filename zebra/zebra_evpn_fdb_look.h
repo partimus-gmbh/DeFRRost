@@ -64,7 +64,7 @@ struct zfdb_heard {
 	enum zfdb_heard_row row;
 	/* These count for a key without an object. The key is EVPN's, or its place was */
 	bool of_evpn;
-	/* an instance has the MAC */
+	/* an instance has the MAC, and the place where the row is */
 	bool known;
 	/* the start of zebra is over, see zfdb_look_started() */
 	bool started;
