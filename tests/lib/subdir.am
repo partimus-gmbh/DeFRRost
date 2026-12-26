@@ -736,7 +736,7 @@ check_PROGRAMS += tests/lib/test_routemap_walk
 tests_lib_test_routemap_walk_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_routemap_walk_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_routemap_walk_LDADD = $(ALL_TESTS_LDADD)
-tests_lib_test_routemap_walk_SOURCES = tests/lib/test_routemap_walk.c
+tests_lib_test_routemap_walk_SOURCES = tests/lib/test_routemap_walk.c tests/helpers/c/prng.c
 EXTRA_DIST += tests/lib/test_routemap_walk.py
 
 

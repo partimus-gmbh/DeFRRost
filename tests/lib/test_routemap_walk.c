@@ -14,7 +14,9 @@
  *   for them;
  * - every sequence of three changes of the map and of its lists, with a walk
  *   behind each of them and with one at the end;
- * - a map that calls itself ends at the same depth for every route.
+ * - a map that calls itself ends at the same depth for every route;
+ * - the index after each of 20000 changes of a map and its lists against one
+ *   that is built from them as they are.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -28,6 +30,9 @@
 #include "printfrr.h"
 #include "qobj.h"
 #include "routemap.h"
+#include "routemap_walk.h"
+
+#include "tests/helpers/c/prng.h"
 
 static int failed;
 
@@ -730,6 +735,166 @@ static void every_change(void)
 }
 
 /* A map that calls itself is left at the limit, at the same depth each time. */
+/* An index as rmap_index_iterate() tells it: each prefix with the sequences of its entries. */
+struct index_text {
+	unsigned int rows;
+	struct {
+		struct prefix prefix;
+		unsigned int count;
+		int seq[16];
+	} row[32];
+};
+
+static void index_text_add(const struct prefix *prefix, struct route_map_index *const *entry,
+			   unsigned int count, void *arg)
+{
+	struct index_text *text = arg;
+	unsigned int i;
+
+	assert(text->rows < array_size(text->row) && count <= array_size(text->row[0].seq));
+	if (prefix)
+		prefix_copy(&text->row[text->rows].prefix, prefix);
+	text->row[text->rows].count = count;
+	for (i = 0; i < count; i++)
+		text->row[text->rows].seq[i] = entry[i]->pref;
+	text->rows++;
+}
+
+static bool index_same(struct route_map *map, struct route_map *twin, afi_t afi)
+{
+	struct index_text got = {}, want = {};
+
+	rmap_index_iterate(map, afi, index_text_add, &got);
+	rmap_index_iterate(twin, afi, index_text_add, &want);
+	return !memcmp(&got, &want, sizeof(got));
+}
+
+/* The entries name three lists of each family, one twice, one entry a list of each family. */
+static struct route_map *index_map(const char *name)
+{
+	static const struct {
+		int seq;
+		const char *cmd[2], *list[2];
+	} entries[] = {
+		{ 10, { V4_LIST }, { "RA" } },
+		{ 20, { V6_LIST }, { "RA" } },
+		{ 30, {}, {} },
+		{ 40, { V4_LIST }, { "RB" } },
+		{ 50, { V4_LIST, V6_LIST }, { "RB", "RB" } },
+		{ 60, { V4_LIST }, { "RA" } },
+		{ 70, { V6_LIST }, { "RC" } },
+		{ 80, { V4_LIST }, { "RC" } },
+	};
+	struct route_map *map = route_map_get(name);
+	struct route_map_index *entry;
+	unsigned int i, m;
+
+	for (i = 0; i < array_size(entries); i++) {
+		entry = route_map_index_get(map, RMAP_PERMIT, entries[i].seq);
+		for (m = 0; m < 2 && entries[i].cmd[m]; m++)
+			assert(route_map_add_match(entry, entries[i].cmd[m], entries[i].list[m],
+						   RMAP_EVENT_PLIST_ADDED) == RMAP_COMPILE_SUCCESS);
+	}
+	return map;
+}
+
+static const char *const index_lists[] = { "RA", "RB", "RC" };
+static const char *const index_prefixes[][8] = {
+	{ "0.0.0.0/0", "10.0.0.0/8", "10.1.0.0/16", "10.1.1.0/24", "10.1.1.128/25", "10.1.1.1/32",
+	  "10.2.0.0/15", "192.0.2.0/24" },
+	{ "::/0", "2001:db8::/32", "2001:db8:1::/48", "2001:db8:1::/64", "2001:db8:1::1/128",
+	  "2001:db8:2::/47", "2001::/16", "fe80::/10" },
+};
+
+/* One change of one list. The lists hold a prefix more than once, with different ranges. */
+static void index_change(struct prng *prng)
+{
+	afi_t afi = prng_rand(prng) % 2 ? AFI_IP : AFI_IP6;
+	const char *name = index_lists[prng_rand(prng) % array_size(index_lists)];
+	const char *prefix = index_prefixes[afi == AFI_IP ? 0 : 1][prng_rand(prng) % 8];
+	struct prefix_list *plist = prefix_list_lookup(afi, name);
+	struct prefix_list_entry *ple = plist ? plist->head : NULL;
+	unsigned int what = prng_rand(prng) % 100, at;
+
+	if (what < 2 && plist) {
+		prefix_list_delete(plist);
+		return;
+	}
+	if (!ple || (what < 50 && plist->count < 16)) {
+		list_add(afi, name, 1 + prng_rand(prng) % 1000, prefix, 0, 0);
+		return;
+	}
+	for (at = prng_rand(prng) % plist->count; at; at--)
+		ple = ple->next;
+	if (what < 60) {
+		prefix_list_entry_update_start(ple);
+		assert(str2prefix(prefix, &ple->prefix));
+		prefix_list_entry_update_finish(ple);
+	} else
+		prefix_list_entry_delete2(ple);
+}
+
+/* One change of the map, the same one in both: an entry or a list that an entry names. */
+static void index_map_change(struct prng *prng, struct route_map *const maps[2])
+{
+	int seq = 5 * (1 + prng_rand(prng) % 16);
+	const char *cmd = prng_rand(prng) % 2 ? V4_LIST : V6_LIST;
+	const char *list = index_lists[prng_rand(prng) % array_size(index_lists)];
+	unsigned int what = prng_rand(prng) % 3, i;
+	struct route_map_index *entry;
+
+	for (i = 0; i < 2; i++) {
+		entry = entry_of(maps[i], seq);
+		if (!entry)
+			(void)route_map_index_get(maps[i], RMAP_PERMIT, seq);
+		else if (what == 0)
+			route_map_index_delete(entry, 0);
+		else if (what == 1)
+			assert(route_map_add_match(entry, cmd, list, RMAP_EVENT_PLIST_ADDED) ==
+			       RMAP_COMPILE_SUCCESS);
+		else
+			match_del(entry, cmd);
+	}
+}
+
+/*
+ * The index after each of many changes of a map and its lists is the one
+ * that is built from them as they are: that of twin, the same map, which is
+ * built anew at each step. A single change is corrected in the index, which
+ * is what the pointer says. More changes than a walk sees one by one drop
+ * it.
+ */
+static void index_corrected_case(void)
+{
+	struct route_map *map = index_map("CORRECTED"), *twin = index_map("TWIN");
+	struct route_map *const maps[2] = { map, twin };
+	struct prng *prng = prng_new(20261226);
+	bool same = true, kept = true;
+	unsigned int step, burst;
+
+	(void)index_same(map, twin, AFI_IP);
+	(void)index_same(map, twin, AFI_IP6);
+	for (step = 0; step < 20000 && same; step++) {
+		/* most steps are one change, some a commit of many */
+		for (burst = step % 500 ? 1 : 200; burst; burst--)
+			if (prng_rand(prng) % 4)
+				index_change(prng);
+			else
+				index_map_change(prng, maps);
+		if (step % 500 && (!map->prefix_index[0] || !map->prefix_index[1]))
+			kept = false;
+		rmap_index_free(twin);
+		same = index_same(map, twin, AFI_IP) && index_same(map, twin, AFI_IP6);
+	}
+	if (!same)
+		printf("   step %u\n", step);
+	check("the index after a change is the one that is built from the map and its lists", same);
+	check("one change of a list or of the map does not build the index again", kept);
+	prng_free(prng);
+	route_map_delete(map);
+	route_map_delete(twin);
+}
+
 static void depth_case(void)
 {
 	struct route_map *map = route_map_get("SELF");
@@ -803,6 +968,7 @@ int main(int argc, char **argv)
 
 	depth_case();
 	counter_case();
+	index_corrected_case();
 	labelled_ignores = false;
 	every_map();
 	labelled_ignores = true;

@@ -16,6 +16,12 @@ TestRoutemapWalk.okfail("an entry that was asked and does not match is counted")
 TestRoutemapWalk.okfail("an entry that the index left out is not counted")
 TestRoutemapWalk.okfail("the entry that decides is counted once")
 TestRoutemapWalk.okfail("an entry behind it is not counted")
+TestRoutemapWalk.okfail(
+    "the index after a change is the one that is built from the map and its lists"
+)
+TestRoutemapWalk.okfail(
+    "one change of a list or of the map does not build the index again"
+)
 for what in (
     "every map, a match that is false for other routes",
     "every map, a match that ignores other routes",
