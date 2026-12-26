@@ -107,12 +107,14 @@ extern uint64_t zevpn_msg_applied(enum zapi_evpn_kind kind, const struct zapi_ev
 extern void zevpn_domain_terminate(void);
 
 /*
- * The key the last commit declares for vni among the instances of kind,
- * NULL if none. Of two of one kind with one VNI (a defect, validation
- * refuses it) the L2 answer is the first by its key, the L3 answer the first
- * in the tree.
+ * The entries of kind of the last commit, also before zebra has started: all of them in
+ * the order of their VNIs and keys (darr), for who shows each one. And one of them: with
+ * a key that one, without the one that owns the VNI (zevpn_entry_find()). A commit frees
+ * them.
  */
-extern const struct zevpn_inst_key *zevpn_domain_key_of(enum zevpn_inst_kind kind, vni_t vni);
+extern const struct zevpn_inst_entry *const *zevpn_entries_declared(enum zevpn_inst_kind kind);
+extern const struct zevpn_inst_entry *zevpn_entry_declared(enum zevpn_inst_kind kind, vni_t vni,
+							   const struct zevpn_inst_key *key);
 
 struct vty;
 /*

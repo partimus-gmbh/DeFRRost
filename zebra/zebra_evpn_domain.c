@@ -63,8 +63,8 @@ struct zebra_evpn_domain {
 	char underlay[ZEVPN_INST_NAMSIZ];
 	/* the declared instances, in the tree's order (darr) */
 	struct zevpn_inst_entry *inventory;
-	/* those of each kind in the order of their VNIs, a VNI once (darr) */
-	const struct zevpn_inst_entry **by_vni[ZEVPN_INST_L3 + 1];
+	/* those of each kind in the order of their VNIs (zevpn_entry_index()) */
+	const struct zevpn_inst_entry **by_vni[ZEVPN_INST_CONSUMER + 1];
 	/* the EVPN VRF, NULL while EVPN is off, and the number of its selection */
 	struct zebra_vrf *selected;
 	uint64_t selection;
@@ -122,55 +122,16 @@ static void zevpn_domain_free(void)
 		return;
 	assert(!zevpn_domain->selected && !zevpn_l2_set_count(zevpn_domain->l2));
 	zevpn_l2_set_fini(zevpn_domain->l2);
-	darr_free(zevpn_domain->by_vni[ZEVPN_INST_L2]);
-	darr_free(zevpn_domain->by_vni[ZEVPN_INST_L3]);
+	for (size_t i = 0; i < array_size(zevpn_domain->by_vni); i++)
+		darr_free(zevpn_domain->by_vni[i]);
 	darr_free(zevpn_domain->inventory);
 	XFREE(MTYPE_ZEVPN_DOMAIN, zevpn_domain);
 }
 
-static int by_vni_cmp(const void *a, const void *b)
+static const struct zevpn_inst_entry *entry_of(enum zevpn_inst_kind kind, vni_t vni,
+					       const struct zevpn_inst_key *key)
 {
-	const struct zevpn_inst_entry *const *x = a, *const *y = b;
-	int r = numcmp((*x)->vni, (*y)->vni);
-
-	return r ? r : zevpn_inst_key_cmp(&(*x)->key, &(*y)->key);
-}
-
-/* The index of the entries of kind: of two with one VNI the first by its key has it. */
-static void index_build(struct zebra_evpn_domain *dom, enum zevpn_inst_kind kind)
-{
-	const struct zevpn_inst_entry *e, **index = NULL;
-	unsigned int i, n = 0;
-
-	darr_foreach_p (dom->inventory, e)
-		if (e->key.kind == kind)
-			*darr_append(index) = e;
-	if (darr_len(index) > 1)
-		qsort(index, darr_len(index), sizeof(*index), by_vni_cmp);
-	for (i = 0; i < darr_len(index); i++)
-		if (!n || index[n - 1]->vni != index[i]->vni)
-			index[n++] = index[i];
-	darr_setlen(index, n);
-	darr_free(dom->by_vni[kind]);
-	dom->by_vni[kind] = index;
-}
-
-static const struct zevpn_inst_entry *entry_of(const struct zebra_evpn_domain *dom,
-					       enum zevpn_inst_kind kind, vni_t vni)
-{
-	const struct zevpn_inst_entry *const *index = dom->by_vni[kind];
-	unsigned int lo = 0, hi = darr_len(index), mid;
-
-	while (lo < hi) {
-		mid = lo + (hi - lo) / 2;
-		if (index[mid]->vni == vni)
-			return index[mid];
-		if (index[mid]->vni < vni)
-			lo = mid + 1;
-		else
-			hi = mid;
-	}
-	return NULL;
+	return zevpn_domain ? zevpn_entry_find(zevpn_domain->by_vni[kind], vni, key) : NULL;
 }
 
 void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *dom, bool enabled)
@@ -196,8 +157,10 @@ void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *do
 	zevpn_domain_get();
 	darr_free(zevpn_domain->inventory);
 	zevpn_domain->inventory = after;
-	index_build(zevpn_domain, ZEVPN_INST_L2);
-	index_build(zevpn_domain, ZEVPN_INST_L3);
+	for (size_t i = 0; i < array_size(zevpn_domain->by_vni); i++) {
+		darr_free(zevpn_domain->by_vni[i]);
+		zevpn_domain->by_vni[i] = zevpn_entry_index(after, darr_len(after), i);
+	}
 	zevpn_domain->declared = dom != NULL;
 	zevpn_domain->enabled = dom && enabled;
 	if (!dom)
@@ -314,7 +277,7 @@ const struct zevpn_inst_entry *zevpn_inventory_declared(void)
 
 const struct zevpn_inst_entry *zevpn_entry_applied(enum zevpn_inst_kind kind, vni_t vni)
 {
-	return zevpn_domain && zebra_evpn_started() ? entry_of(zevpn_domain, kind, vni) : NULL;
+	return zebra_evpn_started() ? entry_of(kind, vni, NULL) : NULL;
 }
 
 const struct zevpn_inst_entry *zevpn_l2_entry_applied(vni_t vni)
@@ -348,11 +311,15 @@ void zevpn_domain_terminate(void)
 	zevpn_domain_free();
 }
 
-const struct zevpn_inst_key *zevpn_domain_key_of(enum zevpn_inst_kind kind, vni_t vni)
+const struct zevpn_inst_entry *const *zevpn_entries_declared(enum zevpn_inst_kind kind)
 {
-	const struct zevpn_inst_entry *e = zevpn_domain ? entry_of(zevpn_domain, kind, vni) : NULL;
+	return zevpn_domain ? zevpn_domain->by_vni[kind] : NULL;
+}
 
-	return e ? &e->key : NULL;
+const struct zevpn_inst_entry *zevpn_entry_declared(enum zevpn_inst_kind kind, vni_t vni,
+						    const struct zevpn_inst_key *key)
+{
+	return entry_of(kind, vni, key);
 }
 
 /*

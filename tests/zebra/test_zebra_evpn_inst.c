@@ -2304,6 +2304,78 @@ static void l2_shared_vni(void)
 }
 
 /*
+ * Every inventory of up to four entries, of each kind, two VNIs and two names, in any
+ * order and also with one VNI several times: the index has each entry of its kind once and
+ * in order, and what is found in it is what a walk over all entries finds.
+ */
+static void entry_index(void)
+{
+	static const enum zevpn_inst_kind kinds[] = { ZEVPN_INST_L2, ZEVPN_INST_L3,
+						      ZEVPN_INST_CONSUMER };
+	static const char *const names[] = { "a", "b" };
+	static const vni_t asked[] = { 0, V1, V2 };
+	struct zevpn_inst_entry all[array_size(kinds) * array_size(names) * 2], inv[4];
+	const unsigned int n_all = array_size(all);
+	unsigned int cases = 0;
+	bool ok = true;
+
+	for (unsigned int i = 0; i < n_all; i++)
+		all[i] = entry_of((struct zevpn_inst_key){ kinds[i / 4], "dc", "" },
+				  kinds[i / 4] == ZEVPN_INST_CONSUMER ? 0 : asked[1 + i / 2 % 2],
+				  "", "", i);
+	for (unsigned int i = 0; i < n_all; i++)
+		strlcpy(all[i].key.entry, names[i % 2], sizeof(all[i].key.entry));
+
+	for (unsigned int form = 0; form < (n_all + 1) * (n_all + 1) * (n_all + 1) * (n_all + 1);
+	     form++) {
+		unsigned int n = 0, rest = form;
+
+		for (unsigned int i = 0; i < array_size(inv); i++, rest /= n_all + 1)
+			if (rest % (n_all + 1))
+				inv[n++] = all[rest % (n_all + 1) - 1];
+		for (unsigned int k = 0; k < array_size(kinds); k++) {
+			const struct zevpn_inst_entry **index = zevpn_entry_index(inv, n, kinds[k]);
+			unsigned int of_kind = 0, once = 0;
+
+			for (unsigned int i = 0; i < n; i++) {
+				of_kind += inv[i].key.kind == kinds[k];
+				for (unsigned int j = 0; j < darr_len(index); j++)
+					once += index[j] == &inv[i];
+			}
+			ok &= darr_len(index) == of_kind && once == of_kind;
+			for (unsigned int j = 1; j < darr_len(index); j++)
+				ok &= index[j - 1]->vni < index[j]->vni ||
+				      (index[j - 1]->vni == index[j]->vni &&
+				       zevpn_inst_key_cmp(&index[j - 1]->key, &index[j]->key) <= 0);
+
+			for (unsigned int q = 0; q < array_size(asked) * 3; q++) {
+				struct zevpn_inst_key key = { kinds[k], "dc", "" };
+				const struct zevpn_inst_entry *want = NULL, *got;
+				const vni_t vni = asked[q / 3];
+				const char *name = q % 3 ? names[q % 3 - 1] : NULL;
+
+				if (name)
+					strlcpy(key.entry, name, sizeof(key.entry));
+				for (unsigned int i = 0; i < n; i++)
+					if (inv[i].key.kind == kinds[k] && inv[i].vni == vni &&
+					    (!name || strmatch(inv[i].key.entry, name)) &&
+					    (!want ||
+					     zevpn_inst_key_cmp(&inv[i].key, &want->key) < 0))
+						want = &inv[i];
+				got = zevpn_entry_find(index, vni, name ? &key : NULL);
+				ok &= !want == !got &&
+				      (!want || (got->vni == vni &&
+						 !zevpn_inst_key_cmp(&got->key, &want->key)));
+				cases++;
+			}
+			darr_free(index);
+		}
+	}
+	check("inventory: each entry is in the order of the VNIs, and is found as in a walk",
+	      ok && cases == 13 * 13 * 13 * 13 * 27);
+}
+
+/*
  * The plan of a declared VNI makes an instance exactly if the word by the same facts
  * is one that an instance has: each selection, the transport on and off, no device,
  * one and several, and what else can be with the one.
@@ -2415,6 +2487,7 @@ int main(int argc, char **argv)
 	l2_settings();
 	l2_shared_vni();
 	l2_word_of_plan();
+	entry_index();
 	msg_entry_cases();
 
 	printf("end.\n");
