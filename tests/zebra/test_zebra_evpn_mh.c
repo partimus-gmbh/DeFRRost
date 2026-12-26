@@ -1144,6 +1144,105 @@ static void closing_rows(void)
 	check_form("file: the segment is all-active", "open, 10");
 }
 
+/* The files in the run directory that zebra cannot take for its own */
+enum old_file {
+	/* it cannot be opened */
+	OLD_LOOP,
+	/* somebody else's */
+	OLD_FOREIGN,
+	/* it ends in the middle of its text */
+	OLD_CUT,
+	/* one of its lines names no port */
+	OLD_LINE,
+	OLD_FILES,
+};
+
+#define OLD_HEAD "# zebra: closes the ports of single-active Ethernet segments\n"
+
+static void old_file_put(enum old_file kind)
+{
+	static const char *const texts[OLD_FILES] = {
+		[OLD_FOREIGN] = "# port old1\n# end\n",
+		[OLD_CUT] = OLD_HEAD "# port old1\nqdisc add dev",
+		[OLD_LINE] = OLD_HEAD "# port old 1\n# end\n",
+	};
+	char path[MAXPATHLEN];
+	FILE *file;
+
+	snprintfrr(path, sizeof(path), "%s/evpn-closed.tc", frr_runstatedir);
+	unlink(path);
+	if (kind == OLD_LOOP) {
+		assert(!symlink("evpn-closed.tc", path));
+		return;
+	}
+	file = fopen(path, "w");
+	assert(file);
+	fputs(texts[kind], file);
+	fclose(file);
+}
+
+static bool old_file_there(enum old_file kind)
+{
+	char path[MAXPATHLEN], line[128] = "";
+	bool has = false;
+	struct stat st;
+	FILE *file;
+
+	snprintfrr(path, sizeof(path), "%s/evpn-closed.tc", frr_runstatedir);
+	if (kind == OLD_LOOP)
+		return !lstat(path, &st) && S_ISLNK(st.st_mode);
+	file = fopen(path, "r");
+	while (file && fgets(line, sizeof(line), file))
+		has = has || !strncmp(line, "# port old", strlen("# port old"));
+	if (file)
+		fclose(file);
+	return has;
+}
+
+/*
+ * An earlier zebra left a file that this one cannot read: ports can be open that only the
+ * file names. It stays, and no port of this zebra comes into another one, so none opens.
+ */
+static void old_file_rows(void)
+{
+	static const char *const kinds[OLD_FILES] = {
+		[OLD_LOOP] = "cannot be opened",
+		[OLD_FOREIGN] = "is not zebra's",
+		[OLD_CUT] = "is cut off",
+		[OLD_LINE] = "names no port",
+	};
+	const struct zevpn_dp_facts facts = {};
+	/* nobody has a filter */
+	const struct zevpn_dp_evidence evidence = { .qdiscs = ZEVPN_DP_QDISCS_READ };
+	const struct zevpn_dp_pass pass = { .ended = 1 };
+	const struct zevpn_dp_view view = { .facts = &facts, .evidence = &evidence, .pass = &pass };
+	char name[80], path[MAXPATHLEN];
+
+	configure(false, false);
+	zebra_evpn_lease_pass(&view, 0);
+	for (enum old_file kind = 0; kind < OLD_FILES; kind++) {
+		old_file_put(kind);
+		zebra_evpn_lease_init();
+		configure(true, false);
+		word(VNI_10, EVPN_DF_WORD_OPEN);
+		snprintfrr(name, sizeof(name), "old file: one that %s stays", kinds[kind]);
+		snprintfrr(told, sizeof(told), "%s", old_file_there(kind) ? "there" : "gone");
+		check(name, "there");
+		snprintfrr(name, sizeof(name), "old file: one that %s lets no VLAN open",
+			   kinds[kind]);
+		check_form(name, "closed, locked");
+		/* the operator has looked at its ports, and takes it away */
+		snprintfrr(path, sizeof(path), "%s/evpn-closed.tc", frr_runstatedir);
+		unlink(path);
+		zebra_evpn_lease_pass(&view, 0);
+		snprintfrr(name, sizeof(name), "old file: one that %s is gone", kinds[kind]);
+		check_form(name, "closed, locked, 10");
+		configure(false, false);
+		zebra_evpn_lease_pass(&view, 0);
+	}
+	port_word(EVPN_PORT_FREE, 0);
+}
+
 /* The kernel says whether the bridge filters VLANs. The look at the instance comes behind. */
 static void bridge_filters(bool filters)
 {
@@ -1736,6 +1835,7 @@ int main(int argc, char **argv)
 	replaced_rows();
 	configured_first_rows();
 	closing_rows();
+	old_file_rows();
 	mode_rows();
 	lease_rows();
 	one_domain_rows();
