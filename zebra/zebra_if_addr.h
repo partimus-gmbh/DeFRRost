@@ -31,12 +31,17 @@
 extern "C" {
 #endif
 
-/* The interface as the addresses see it */
+/* The interface as one of its addresses sees it */
 struct zif_addr_if {
 	/* there is a device */
 	bool device;
 	/* the configuration holds it down */
 	bool shutdown;
+	/*
+	 * a gateway set has the address and the device: the set alone decides on which
+	 * of its devices the address is
+	 */
+	bool of_set;
 };
 
 enum zif_addr_next {

@@ -1861,6 +1861,35 @@ static void address_is_repaired(void)
 	services_reset();
 }
 
+/* The interface configuration asks for no address that a vrrp set has on its device */
+static void address_of_the_set(void)
+{
+	struct start s = { &addr, 1, 1, .vrrp = true };
+	struct prefix other = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
+	const struct connected *c;
+
+	begin(&s);
+	c = bds[0].addrs[0];
+	(void)settle(&s);
+	work();
+	say("a vrrp set decides its address on its device",
+	    zebra_services_has_addr(c->ifp, c->address));
+	say("a vrrp set decides no other address", !zebra_services_has_addr(c->ifp, &other));
+	say("a vrrp set decides nothing on another device",
+	    !zebra_services_has_addr(bds[0].svi, c->address));
+	services_reset();
+	say("nobody decides an address without a set",
+	    !zebra_services_has_addr(c->ifp, c->address));
+	s.vrrp = false;
+	begin(&s);
+	(void)settle(&s);
+	work();
+	c = bds[0].addrs[0];
+	say("a set of another kind decides no address",
+	    !zebra_services_has_addr(c->ifp, c->address));
+	services_reset();
+}
+
 /* What is said of the frames behind a refusal is what is known of the key */
 static void refusal_text(void)
 {
@@ -3138,6 +3167,7 @@ int main(int argc, char **argv)
 	device_ends_behind_request();
 	other_filter_beside_delete();
 	address_is_repaired();
+	address_of_the_set();
 	refusal_text();
 	entry_unclear();
 	entry_other_way();

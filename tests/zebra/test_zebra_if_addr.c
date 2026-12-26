@@ -47,9 +47,11 @@ static bool every_state(void)
 	const uint8_t flags = ZEBRA_IFC_CONFIGURED | ZEBRA_IFC_QUEUED | ZEBRA_IFC_REAL;
 	bool ok = true;
 
-	for (unsigned int n = 0; n < 1 << 10; n++) {
+	for (unsigned int n = 0; n < 1 << 11; n++) {
 		const uint8_t conf = n & flags;
-		const struct zif_addr_if facts = { .device = n & 8, .shutdown = n & 16 };
+		const struct zif_addr_if facts = { .device = n & 8,
+						   .shutdown = n & 16,
+						   .of_set = n & 1024 };
 		const bool configured = conf & ZEBRA_IFC_CONFIGURED;
 		const bool queued = conf & ZEBRA_IFC_QUEUED, real = conf & ZEBRA_IFC_REAL;
 		const bool present = n & 32, mine = n & 64, asked = n & 128;
@@ -61,7 +63,7 @@ static bool every_state(void)
 			.request_delete = del,
 		};
 		const bool waits = configured && (!queued || del) && facts.device &&
-				   !facts.shutdown;
+				   !facts.shutdown && !facts.of_set;
 		const bool refused = !present && !real;
 		struct connected ifc = before;
 		enum zif_addr_next next, due;
@@ -84,7 +86,8 @@ static bool every_state(void)
 		} else {
 			const bool still_queued = queued && !refused;
 
-			due = configured && !still_queued && facts.device && !facts.shutdown
+			due = configured && !still_queued && facts.device && !facts.shutdown &&
+					      !facts.of_set
 				      ? ZIF_ADDR_ASK
 			      : !configured && present && del && facts.device ? ZIF_ADDR_DELETE
 									      : ZIF_ADDR_STAYS;

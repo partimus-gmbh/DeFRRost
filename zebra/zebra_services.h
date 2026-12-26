@@ -243,6 +243,11 @@ extern void zebra_services_addr_result(struct zebra_dplane_ctx *ctx);
 /* The kernel added (present) or deleted the address p of ifp, with its ZEBRA_IFA_* flags. */
 extern void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, bool present,
 				     uint32_t flags);
+/*
+ * Whether p is an address of a vrrp set and ifp a device of the vrrp sets of the same
+ * bridge domain. The set decides whether it is there, the interface configuration does not.
+ */
+extern bool zebra_services_has_addr(const struct interface *ifp, const struct prefix *p);
 struct tc_filter;
 /*
  * Whether a filter request reaches a key zebra keeps for its own drop

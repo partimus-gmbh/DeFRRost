@@ -4519,6 +4519,22 @@ static bool zsvc_vpls_vrrp_addr(const struct zsvc_vpls *vpls, const struct prefi
 	return false;
 }
 
+bool zebra_services_has_addr(const struct interface *ifp, const struct prefix *p)
+{
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i) {
+		const struct zsvc_vpls *vpls;
+
+		if (!(*i)->bound || !(*i)->cur.vrrp || (*i)->cur.dev != ifp->ifindex)
+			continue;
+		vpls = zsvc_vpls_find((*i)->vpls);
+		if (vpls && zsvc_delivery_of(*i, vpls) && zsvc_vpls_vrrp_addr(vpls, p))
+			return true;
+	}
+	return false;
+}
+
 /*
  * An address of the bridge domain's vrrp sets on d's device that is for another
  * one: from before a change of the MACs that zebra was not there for, or put there

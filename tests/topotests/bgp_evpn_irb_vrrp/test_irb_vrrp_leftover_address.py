@@ -29,6 +29,8 @@ has them there, on the master gw1 and on the backup gw2.
 - Somebody puts an address of the set on the set's other device, on the master
   and on the backup, or with a second length on the device it is to leave: zebra
   takes it off.
+- An address of the set is in the interface configuration of one of its devices: the
+  set decides whether it is there, and the two do not take turns.
 - A second set of the bridge domain, all-active or external-vrrp: its address on the
   vrrp set's device stays, and so does the vrrp set's on its device.
 - The set gets a second MAC while zebra and vrrpd do not run: zebra finds the
@@ -47,6 +49,7 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.mgmt_edit import config
 from lib.topogen import get_topogen
 from lib.topolog import logger
 
@@ -504,6 +507,89 @@ def test_address_put_on_the_other_device(family, gw):
         lambda: check_gone(node, other, ADDRS[family]), None, 10, "the address goes"
     )
     expect(check_set, tgen, "gw1", setting.lay, count=60)
+
+
+class AddressWatch:
+    """What the kernel says of its addresses on a device: how often one came and went.
+    A list read now and then does not see an address that is there for a moment."""
+
+    def __init__(self, node, dev):
+        self.dev = dev
+        self.path = os.path.join(node.gearlogdir, "addresses-%s.txt" % dev)
+        self.log = open(self.path, "w", encoding="utf-8")
+        self.proc = node.popen(
+            ["ip", "-o", "monitor", "address", "dev", dev], stdout=self.log
+        )
+
+    def came(self, ip):
+        with open(self.path, encoding="utf-8") as log:
+            return sum(
+                " %s/" % ip in line and not line.startswith("Deleted") for line in log
+            )
+
+    def end(self):
+        self.proc.terminate()
+        self.proc.wait()
+        self.log.close()
+
+
+@pytest.mark.parametrize("gw", GATEWAYS)
+@pytest.mark.parametrize("family", BOTH)
+@pytest.mark.parametrize("place", ("other", "own"))
+def test_address_configured_on_a_device(place, family, gw):
+    """The set's address of family is in the interface configuration too, of the set's
+    device of the other family or of its own one. The set alone decides whether it is
+    there: the configuration brings it once at most, also when messages about the
+    device come. Without the set the address is there as configured."""
+    tgen = _tgen()
+    setting = two("ipv6")
+    begin(tgen, setting)
+    expect(check_set, tgen, "gw1", setting.lay, count=60)
+    node = tgen.gears[gw]
+    other = "ipv6" if family == "ipv4" else "ipv4"
+    dev = setting.lay.dev[other if place == "other" else family]
+    ip = ADDRS[family][0]
+    line = "%s address %s/%d" % (
+        "ip" if family == "ipv4" else "ipv6",
+        ip,
+        32 if family == "ipv4" else 128,
+    )
+    watch = AddressWatch(node, dev)
+
+    def is_there(there):
+        found = ip in device_addrs(node, dev)
+        if found != there:
+            return "%s %s: %s is there: %s" % (gw, dev, ip, found)
+        return None
+
+    def rests():
+        came = watch.came(ip)
+        return "%s %s: %s came %d times" % (gw, dev, ip, came) if came > 1 else None
+
+    def comes():
+        "A message about the device is what makes zebra ask again."
+        node.cmd_raises("ip link set dev %s alias without" % dev)
+        return is_there(True)
+
+    try:
+        config(node, "configure terminal\ninterface %s\n%s\n" % (dev, line))
+        holds(rests, seconds=5)
+        for i in range(10):
+            node.cmd_raises("ip link set dev %s alias message%d" % (dev, i))
+            holds(rests, seconds=1)
+        topotest.expect_within(
+            lambda: is_there(place == "own" and gw == "gw1"),
+            None,
+            5,
+            "the address is where the set has it",
+        )
+        expect(check_set, tgen, "gw1", setting.lay, count=60)
+
+        configure(tgen, gw, [])
+        expect(comes, count=20)
+    finally:
+        watch.end()
+        config(node, "configure terminal\ninterface %s\nno %s\n" % (dev, line))
 
 
 @pytest.mark.parametrize("mode", ["external-vrrp", "all-active"])
