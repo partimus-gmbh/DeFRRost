@@ -32,6 +32,8 @@
  * 14 a port opens behind the filters of its segment's peers or a second after it
  *    may open, whichever is first and whatever keeps them out. While nobody knows
  *    its bridge the second goes on
+ * 15 where another node forwards, no write lets a frame pass that was stopped and has to
+ *    stay so, whatever became of the writes before it
  *
  * Faults: each is one wrong step around a function. It has to break its own
  * condition, on a path that keeps all of them without it.
@@ -799,6 +801,7 @@ enum fault {
 	FAULT_WAITS_AGAIN,
 	FAULT_WAIT_FORGOTTEN,
 	FAULT_WITHDRAWN_COUNTS,
+	FAULT_DROP_GOES_IN_FRONT,
 };
 
 static enum fault fault;
@@ -873,6 +876,9 @@ struct sys {
 	unsigned int write_count;
 	unsigned int ran;
 	unsigned int answered;
+	/* what the writes were decided for */
+	struct mdl_node decided;
+	struct mdl_topo decided_topo;
 	/* when the last answer came */
 	int64_t done;
 	struct zevpn_dp_write writes[WRITES];
@@ -887,6 +893,7 @@ struct sys {
 	enum becomes looks_of[MDL_DEVS];
 	enum becomes writes_of[MDL_DEVS];
 	int64_t slow;
+	bool puts_refused;
 
 	/* the clock, and what judges */
 	int64_t now;
@@ -899,6 +906,8 @@ struct sys {
 	bool pure;
 	/* the pass in which somebody last did something */
 	uint32_t disturbed;
+	/* somebody else was at its filters since the last look at it began */
+	bool touched[MDL_DEVS];
 	/* the last pass decided nothing */
 	bool idle_pass;
 	/* it wanted to write, a hold may have kept it back */
@@ -1358,6 +1367,23 @@ static void drop_opened(const struct sys *s, struct zevpn_dp_plan *plan)
 	*darr_append(plan->writes) = w;
 }
 
+/* the drop of a peer that is none any more goes in front of all other writes */
+static void drop_in_front(const struct sys *s, struct zevpn_dp_plan *plan)
+{
+	const struct mdl_look *look = shown(s, PORT);
+	const struct mdl_filter *f = look ? mdl_row_find(&look->shown, MDL_BIAS_DROP, 1) : NULL;
+	struct zevpn_dp_write w = { .ifindex = PORT, .op = ZEVPN_DP_DELETE };
+
+	if (!f || !s->node.es[0].not_df || !darr_len(plan->writes) || plan_deletes(plan, PORT, f))
+		return;
+	w.own.key = f->key;
+	w.own.kind = f->kind;
+	*darr_append(plan->writes) = w;
+	w = plan->writes[0];
+	plan->writes[0] = plan->writes[darr_len(plan->writes) - 1];
+	plan->writes[darr_len(plan->writes) - 1] = w;
+}
+
 static void z_decide(struct zevpn_dp_plan *plan, struct sys *s, const struct facts *f)
 {
 	struct zevpn_dp_view view = {
@@ -1404,6 +1430,8 @@ static void z_decide(struct zevpn_dp_plan *plan, struct sys *s, const struct fac
 		clear_beside(s, plan);
 	if (fault == FAULT_OPENS_IN_FRONT)
 		drop_opened(s, plan);
+	if (fault == FAULT_DROP_GOES_IN_FRONT)
+		drop_in_front(s, plan);
 	for (i = 0, n = 0; i < darr_len(plan->writes); i++) {
 		if (left_out(s, &plan->writes[i])) {
 			if (fault == FAULT_UNDONE_HELD_LONG)
@@ -1517,15 +1545,20 @@ static void z_verdict(struct zevpn_dp_verdict *verdict, const struct sys *s, uns
 		.loop = &s->loop,
 	};
 	struct zevpn_dp_pass none = {};
+	struct zevpn_dp_picture picture;
 	struct facts f;
 	unsigned int i, n;
 
 	facts_make(s, &f);
 	view.facts = &f.facts;
 	view.pass = s->last ? &s->last->pass : &none;
-	for (i = 0; i < f.facts.es_count; i++)
-		if (f.ess[i].port == s->node.es[e].port)
-			zevpn_dp_verdict(verdict, &view, &f.ess[i], s->now);
+	/* one picture, and the other segment first */
+	zevpn_dp_picture_make(&picture, &view, s->now);
+	for (n = 0; n < 2; n++)
+		for (i = 0; i < f.facts.es_count; i++)
+			if ((f.ess[i].port == s->node.es[e].port) == n)
+				zevpn_dp_picture_verdict(verdict, &picture, &f.ess[i]);
+	zevpn_dp_picture_fini(&picture);
 	if (fault == FAULT_ALWAYS_UNKNOWN) {
 		verdict->state = ZEVPN_DP_UNKNOWN;
 		verdict->reason_count = 1;
@@ -2189,11 +2222,91 @@ static bool drop_waits(const struct sys *s, ifindex_t d, enum mdl_row which)
 	return false;
 }
 
+/* every row there is as it was written, for the VTEP of its index, and nobody else has one */
+static bool rows_all_right(const struct sys *s, ifindex_t d)
+{
+	const struct mdl_look *look = shown(s, d);
+	uint8_t index;
+
+	if (!look || vague(s, d) || foreign_at(look))
+		return false;
+	for (unsigned int n = 0; n < look->shown.count; n++) {
+		const struct mdl_filter *f = &look->shown.filters[n];
+		enum mdl_row which = mdl_row_of(f, false, &index);
+
+		if (!content_right(f, which, index) || address_other(s, f, index))
+			return false;
+	}
+	return true;
+}
+
+/*
+ * What the rows do is known, at the ports of the device's bridge and all that marks there,
+ * and nobody else was there behind the look.
+ */
+static bool path_known(const struct sys *s, ifindex_t d)
+{
+	ifindex_t i, bridge = mdl_bridge_of(&s->heard, d);
+	unsigned int e;
+
+	for (i = 1; i < MDL_DEVS; i++)
+		if (s->touched[i] && (i == bridge || mdl_bridge_of(&s->heard, i) == bridge))
+			return false;
+	for (e = 0; e < MDL_ES; e++)
+		if (s->node.es[e].port && mdl_bridge_of(&s->heard, s->node.es[e].port) == bridge &&
+		    !rows_all_right(s, s->node.es[e].port))
+			return false;
+	for (i = 1; i < MDL_DEVS; i++)
+		if (s->heard.links[i].kind == MDL_VXLAN && mdl_bridge_of(&s->heard, i) == bridge &&
+		    !rows_all_right(s, i))
+			return false;
+	return true;
+}
+
+/* the drop of all is seen at the segment's port, and the whole path to it */
+static bool all_dropped(const struct sys *s, const struct mdl_es *es)
+{
+	ifindex_t d, bridge = mdl_bridge_of(&s->heard, es->port);
+
+	/* without its clears the markers go */
+	if (!clears_right(s, bridge) || !rows_all_right(s, es->port) ||
+	    !row_shown_right(shown(s, es->port), MDL_JUMP) ||
+	    !row_shown_right(shown(s, es->port), MDL_NON_DF_DROP))
+		return false;
+	for (d = 1; d < MDL_DEVS; d++)
+		if (s->heard.links[d].kind == MDL_VXLAN && mdl_bridge_of(&s->heard, d) == bridge &&
+		    (s->heard.links[d].external || s->modeless[d]) &&
+		    (!rows_all_right(s, d) || !row_shown_right(shown(s, d), MDL_MARKER)))
+			return false;
+	return true;
+}
+
+/*
+ * Where another node forwards, what a node sent that was a peer is stopped by its own
+ * drop until the drop of all is seen. The path to it stays as long.
+ */
+static bool path_waits(const struct sys *s, ifindex_t d, enum mdl_row which)
+{
+	for (unsigned int e = 0; e < MDL_ES; e++) {
+		const struct mdl_es *es = &s->node.es[e];
+		bool on_path = is_marker(which) ? mdl_bridge_of(&s->heard, d) ==
+							  mdl_bridge_of(&s->heard, es->port)
+						: (which == MDL_BIAS_DROP || which == MDL_JUMP) &&
+							  es->port == d;
+
+		if (es->not_df && on_path && mdl_es_active(&s->heard, &s->node, es) &&
+		    !all_dropped(s, es))
+			return true;
+	}
+	return false;
+}
+
 /* what the start does not keep and nobody wants goes also in the start */
 static void judge_not_kept(const struct sys *s, const struct zevpn_dp_plan *plan)
 {
 	unsigned int i, n;
 	uint8_t index;
+	char what[80];
 
 	for (i = 0; i < s->last->pass.look_count; i++) {
 		const struct mdl_look *look = &s->last->looks[i];
@@ -2209,14 +2322,20 @@ static void judge_not_kept(const struct sys *s, const struct zevpn_dp_plan *plan
 			enum mdl_row which = mdl_row_of(f, one, &index);
 
 			if (which == MDL_ROW_NONE || kept(s, d, f, which, index) ||
-			    (content_right(f, which, index) && drop_waits(s, d, which)) ||
+			    (content_right(f, which, index) &&
+			     (drop_waits(s, d, which) || path_waits(s, d, which))) ||
 			    (facts_want(s, d, f) && !(one && at_egress(which))))
 				continue;
 			/* a clear goes last */
 			if (is_clear(which) && s->heard.links[d].kind == MDL_BRIDGE &&
 			    (could_mark(s, d, content_right(f, which, 0)) || rule_marks(s, d)))
 				continue;
-			JUDGE(9, plan_deletes(plan, d, f));
+			if (plan_deletes(plan, d, f))
+				continue;
+			snprintfrr(what, sizeof(what),
+				   "preference %u handle %#x at device %d stays, wanted by nobody",
+				   f->key.pref, f->key.handle, d);
+			redden(9, __LINE__, what);
 		}
 	}
 }
@@ -2826,6 +2945,7 @@ static void bell(struct sys *s, ifindex_t ifindex)
 {
 	s->pure = false;
 	s->disturbed = s->passes;
+	s->touched[ifindex] = true;
 	if (s->deaf || !asked(s, ifindex))
 		return;
 	s->bell = true;
@@ -2986,6 +3106,8 @@ static void pass_decide(struct sys *s)
 	judge_index(s, &was);
 
 	z_decide(&plan, s, &f);
+	s->decided = s->node;
+	s->decided_topo = s->heard;
 	judge_plan(s, &plan);
 	judge_puts(s, &plan);
 	judge_tries(s, &plan);
@@ -3257,6 +3379,7 @@ static void look_run(struct sys *s)
 
 		if (!s->looked)
 			s->failed_look = false;
+		s->touched[look->ifindex] = false;
 		if (is != RUNS) {
 			look->error = is == REFUSED ? EIO : ENODATA;
 			look_answer(s, look);
@@ -3288,6 +3411,47 @@ static struct mdl_req req_of(const struct sys *s, unsigned int n)
 	return req;
 }
 
+/*
+ * What may open all the same: the delete of a marker without its clear (3), that of a
+ * filter that is not as its row has it, whatever it did, and any where nobody can tell what
+ * the rows do.
+ */
+static bool may_open(const struct sys *s, const struct mdl_req *req,
+		     const struct mdl_hooks before[])
+{
+	uint8_t index;
+	enum mdl_row which = mdl_row_of(&req->filter, false, &index);
+	const struct mdl_filter *f = mdl_row_find(&before[req->ifindex], which, index);
+
+	if (req->op != MDL_DELETE || !f)
+		return false;
+	return !content_right(f, which, index) || address_other(s, f, index) ||
+	       !path_known(s, req->ifindex) ||
+	       (is_marker(which) && !clears_right(s, mdl_bridge_of(&s->heard, req->ifindex)));
+}
+
+/* what has to stay off a port by what the write was decided for, and by what is so now */
+static void judge_opens(const struct sys *s, const struct mdl_req *req,
+			const struct mdl_hooks before[])
+{
+	char what[80];
+	unsigned int e;
+
+	/* a device that came, went or moved meanwhile: what would open for that is not sent */
+	if (memcmp(&s->decided_topo, &s->k.topo, sizeof(s->k.topo)))
+		return;
+	snprintfrr(what, sizeof(what), "%s at device %d, preference %u handle %#x, opens",
+		   req->op == MDL_DELETE ? "a delete" : "a put", req->ifindex,
+		   req->filter.key.pref, req->filter.key.handle);
+	for (e = 0; e < MDL_ES; e++)
+		if (s->decided.es[e].not_df &&
+		    mdl_leak_begins(&s->k.topo, before, s->k.hooks, &s->decided,
+				    &s->decided.es[e]) &&
+		    mdl_leak_begins(&s->k.topo, before, s->k.hooks, &s->node, &s->node.es[e]) &&
+		    !may_open(s, req, before))
+			redden(15, __LINE__, what);
+}
+
 /* the writes run one behind the other, each is answered before the next runs */
 static void write_run(struct sys *s)
 {
@@ -3296,15 +3460,20 @@ static void write_run(struct sys *s)
 	struct zevpn_dp_write answer;
 	struct mdl_req req = req_of(s, s->answered);
 	struct mdl_change changed;
+	struct mdl_hooks before[MDL_DEVS];
 	enum becomes is;
 	uint8_t index;
 	bool one;
 
 	if (s->ran == s->answered) {
 		is = becomes_of(s, s->writes_of[req.ifindex]);
+		if (s->puts_refused && req.op == MDL_PUT)
+			is = REFUSED;
 		one = s->k.hooks[req.ifindex].place == ZEBRA_TC_PLACE_INGRESS;
 		if (is == RUNS) {
+			memcpy(before, s->k.hooks, sizeof(before));
 			s->errors[s->ran] = mdl_request(&s->k, &req, &changed);
+			judge_opens(s, &req, before);
 			if (changed.filter)
 				JUDGE(5, mdl_row_of(&changed.what, one, &index) != MDL_ROW_NONE);
 		} else {
@@ -3674,6 +3843,29 @@ static void path_role_changes_back(struct sys *s)
 	steps(s, 1);
 	s->node.es[0].not_df = true;
 	change(s);
+	settle(s);
+}
+
+/* the last peer goes, and with it the word that this node is the forwarder */
+static void path_last_peer_and_role(struct sys *s)
+{
+	run_begin(s, false, 2, 3, 0);
+	s->node.es[0].not_df = true;
+	peers_set(&s->node.es[0], 0, 0, 0);
+	change(s);
+	settle(s);
+}
+
+/* the same, and the kernel refuses each put for a while */
+static void path_last_peer_and_role_refused(struct sys *s)
+{
+	run_begin(s, false, 2, 3, 0);
+	s->node.es[0].not_df = true;
+	peers_set(&s->node.es[0], 0, 0, 0);
+	change(s);
+	s->puts_refused = true;
+	run_for(s, 20 * SEC);
+	s->puts_refused = false;
 	settle(s);
 }
 
@@ -4488,6 +4680,8 @@ static const struct {
 	{ "foreign filter", path_foreign_filter },
 	{ "role changes", path_role_changes },
 	{ "role changes back", path_role_changes_back },
+	{ "last peer and role", path_last_peer_and_role },
+	{ "last peer and role, puts refused", path_last_peer_and_role_refused },
 	{ "port leaves", path_port_leaves },
 	{ "clear and marker deleted", path_clear_and_marker_deleted },
 	{ "clear marks", path_clear_marks },
@@ -4662,6 +4856,8 @@ static const struct {
 	{ FAULT_WAIT_FORGOTTEN, 14, path_opens_behind_an_unknown_bridge,
 	  "an unknown bridge ends the wait" },
 	{ FAULT_WITHDRAWN_COUNTS, 13, path_withdrawn, "what was never sent is a try" },
+	{ FAULT_DROP_GOES_IN_FRONT, 15, path_last_peer_and_role,
+	  "an old drop goes in front of the one that takes its frames" },
 };
 
 static void every_fault(void)

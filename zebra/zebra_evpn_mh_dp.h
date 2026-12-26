@@ -74,7 +74,10 @@ extern void zebra_evpn_mh_dp_es_show(struct vty *vty, const struct zebra_evpn_es
 /* The segment as the loop has it, NULL: the loop has none for it */
 extern const struct zevpn_dp_es *zebra_evpn_mh_dp_es_of(const struct zevpn_dp_facts *facts,
 							const struct zebra_evpn_es *es);
-/* A line in the log: the filters of the segment are not in force, and the first reason. */
+/*
+ * A line for the log: the filters of the segment are not in force, and the first reason. It
+ * is composed now, and zebra_evpn_mh_dp_lines_write() writes it.
+ */
 extern void zebra_evpn_mh_dp_es_log(const struct zebra_evpn_es *es,
 				    const struct zevpn_dp_verdict *verdict);
 /* The same for a port that was closed and stays so for the filters of a peer. */
@@ -83,6 +86,9 @@ extern void zebra_evpn_mh_dp_es_closed(const struct zebra_evpn_es *es,
 /* The same for a way past the filters that begins, or that is over: what to do about it. */
 extern void zebra_evpn_mh_dp_es_warn(const struct zebra_evpn_es *es,
 				     const struct zevpn_dp_uncovered *uncovered);
+/* There are such lines. */
+extern bool zebra_evpn_mh_dp_lines(void);
+extern void zebra_evpn_mh_dp_lines_write(void);
 /* What the last pass saw, and the indexes. */
 extern void zebra_evpn_mh_dp_show(struct vty *vty, bool uj);
 

@@ -169,10 +169,13 @@ struct zevpn_rows_plan {
  * order, each can be refused, and those that were not sent when a fact changes
  * are left out: only the others can still go.
  *
- * Two deletes are outside of this. That of a row whose content somebody else has
- * changed: it goes at once, whatever the row did. And those of an all-active port
- * with one answer for all that shows no row of a closed one, and that does not wait
- * for the filters for a peer.
+ * One delete is outside of this, that of a row whose content somebody else has
+ * changed: it goes at once, whatever the row did.
+ *
+ * In doubt a row stays, but for an all-active port with one answer for all that shows no
+ * row of another time. There only what is known to stop something waits: beside a filter
+ * of somebody else, or one with an attribute that is new, it would wait for good and keep
+ * its index from the next node.
  *
  * What a peer sent holds back an all-active port that shows a row of a closed one,
  * and any other as long as the caller says so (peers_hold). The filters for it can

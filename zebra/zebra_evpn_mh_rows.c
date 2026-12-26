@@ -287,6 +287,26 @@ static uint64_t opened(struct fate before, struct fate after, uint64_t shut)
 	return shut & ~before.passes & ~after.stopped;
 }
 
+/* A row that only an all-active port has whose VLANs have different answers. */
+static bool split_before(const struct zevpn_rows_facts *facts)
+{
+	const struct zevpn_rows_seen *seen = &facts->seen[ZEBRA_TC_VLANS_CHAIN];
+
+	return seen->right.tagged || !zebra_tc_vlans_none(&seen->right.accept) ||
+	       seen->other.tagged || !zebra_tc_vlans_none(&seen->other.accept);
+}
+
+/*
+ * Another node forwards all that the port has, and no VLAN is told apart or was. Its rows
+ * wait only where they are known to stop something: beside a filter that stays in doubt
+ * they would do so for good, each with its index.
+ */
+static bool only_known(const struct zevpn_rows_facts *facts)
+{
+	return !facts->closed && !facts->forwards && zebra_tc_vlans_none(&facts->evis) &&
+	       !closed_before(facts, false) && !split_before(facts);
+}
+
 /*
  * The VLANs with a frame that has to stay stopped, is or may be stopped by the
  * rows before, and is not by the rows after. False: there is none.
@@ -295,7 +315,7 @@ static bool opens(struct zebra_tc_vlans *vlans, const struct wish *wish,
 		  const struct standing *before, const struct standing *after)
 {
 	const struct zevpn_rows_facts *facts = before->facts;
-	bool was_closed = closed_before(facts, false);
+	bool was_closed = closed_before(facts, false), known = only_known(facts);
 	uint64_t any = 0;
 
 	for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++) {
@@ -314,18 +334,20 @@ static bool opens(struct zebra_tc_vlans *vlans, const struct wish *wish,
 		}
 		for (unsigned int d = 0; d < facts->dev_count; d++) {
 			const struct zevpn_rows_dev *dev = &facts->devs[d];
+			struct fate was = walk_out(before, dev, NULL, i);
 
-			bad |= opened(walk_out(before, dev, NULL, i),
-				      walk_out(after, dev, NULL, i), shut);
+			bad |= opened(was, walk_out(after, dev, NULL, i),
+				      known ? shut & was.stopped : shut);
 			for (unsigned int v = 0; v < facts->vtep_count; v++) {
 				const struct zevpn_rows_vtep *vtep = &facts->vteps[v];
 				/* for one that nothing can filter only a port waits that was closed */
 				bool filtered = vtep->peer &&
 						(vtep->index || vtep->waits || was_closed);
 				struct fate then = walk_out(after, dev, vtep, i);
+				uint64_t stay = filtered ? shut | wish->from_peers.w[i] : shut;
 
-				bad |= opened(walk_out(before, dev, vtep, i), then,
-					      filtered ? shut | wish->from_peers.w[i] : shut);
+				was = walk_out(before, dev, vtep, i);
+				bad |= opened(was, then, known ? stay & was.stopped : stay);
 				/* what passes already does so until they are here, no longer */
 				if (filtered && facts->peers_hold == ZEVPN_ROWS_PEERS_EVERY)
 					bad |= wish->from_peers.w[i] & ~then.stopped;
@@ -397,24 +419,6 @@ static void plan_openings(struct zevpn_rows_plan *plan, const struct wish *wish,
 		opens(&vlans, wish, before, &after);
 	}
 	accepts_less(plan, &vlans);
-}
-
-/* A row that only an all-active port has whose VLANs have different answers. */
-static bool split_before(const struct zevpn_rows_facts *facts)
-{
-	const struct zevpn_rows_seen *seen = &facts->seen[ZEBRA_TC_VLANS_CHAIN];
-
-	return seen->right.tagged || !zebra_tc_vlans_none(&seen->right.accept) ||
-	       seen->other.tagged || !zebra_tc_vlans_none(&seen->other.accept);
-}
-
-/* No VLAN is told apart, and none was. Its rows come and go as they are wished. */
-static bool as_ever(const struct zevpn_rows_facts *facts)
-{
-	return !facts->closed &&
-	       !(facts->forwards && facts->peers_hold == ZEVPN_ROWS_PEERS_EVERY) &&
-	       zebra_tc_vlans_none(&facts->evis) && !closed_before(facts, false) &&
-	       !split_before(facts);
 }
 
 /* What closes: it always goes. What opens goes if plan_openings() leaves it. */
@@ -548,8 +552,7 @@ void zevpn_rows_decide(struct zevpn_rows_plan *plan, const struct zevpn_rows_fac
 			memset(&every, 0xff, sizeof(every));
 			accepts_less(plan, &every);
 		}
-		if (!as_ever(facts))
-			plan_openings(plan, &wish, &seen);
+		plan_openings(plan, &wish, &seen);
 	}
 	if (plan->path_goes)
 		plan_drops(plan, facts);

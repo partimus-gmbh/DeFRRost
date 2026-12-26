@@ -138,5 +138,12 @@ for case in [
     "it is configured beside the member",
     "it is configured no more, the member still is in bypass",
     "none asks for bypass",
+    "lines: composed, and not written",
+    "lines: a state that lasts, with its first reason",
+    "lines: a port that stays closed, with all reasons",
+    "lines: a device for one VNI",
+    "lines: a sub-interface of the port",
+    "lines: of two passes, in their order, and the segment has gone",
+    "lines: each once",
 ]:
     TestZebraEvpnMh.okfail(case)

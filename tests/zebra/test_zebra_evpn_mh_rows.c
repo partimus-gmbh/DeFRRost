@@ -687,16 +687,16 @@ static bool as_one(const struct world *w)
 	return w->form == ALL_ACTIVE && !w->evis;
 }
 
-/* A row is left of the time when they had different ones. */
-static bool shows_split(const struct world *w)
-{
-	return (w->k.rows | w->k.changed) & SPLIT;
-}
-
 /* Nothing holds a row back there, what its peers sent neither. */
 static bool nothing_holds(const struct world *w)
 {
 	return never_closed(w) && !w->peers_hold;
+}
+
+/* A filter is there of which nobody can tell what it does. */
+static bool in_the_dark(const struct world *w)
+{
+	return w->k.foreign >= 0 || w->k.changed || w->unread;
 }
 
 /* the frames of the peers in VLANs that are open for the others */
@@ -745,14 +745,14 @@ static bool messages_right(const struct world *w, const struct pass *pass, uint8
 	if (nothing_holds(w)) {
 		/* the filters for its peers can be missing for good */
 		shut &= ~echo(shut);
-		if (as_one(w) && (w->forwards || !shows_split(w)) && !held(w) &&
+		if (as_one(w) && w->forwards && !held(w) &&
 		    w->k.rows & ~pass->want & ~pass->del & (w->unread & 2 ? ~HOOK_OUT : ~0u))
 			return broken(w, pass, "a row nobody wants waits for something");
 		if (pass->want & ACCEPTS & ~there & ~pass->put && !(w->unread & 2) &&
 		    !(w->k.changed & ACCEPTS))
 			return broken(w, pass, "an accept waits for something");
 	}
-	if (shut & ~before & opened && !(nothing_holds(w) && as_one(w) && !shows_split(w)))
+	if (shut & ~before & opened && !(in_the_dark(w) && nothing_holds(w) && as_one(w)))
 		return broken(w, pass, "lets pass what has to stay stopped");
 
 	/* and what stops the most: all that closes */
