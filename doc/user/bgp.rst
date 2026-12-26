@@ -2551,9 +2551,10 @@ forward BUM traffic received via the overlay network. The settings are in
    Its ES route is out meanwhile, so that the other PEs know its frames and do not send
    the broadcasts of the site back to it. It says a preference that takes no role: 0, with
    ``lowest-preference`` 65535. With an ``evi-range`` it is one that the PE takes from the
-   others, so there the ES route waits until the first one of them is known. After a graceful
-   restart of bgpd the other PEs have the ES route from before until the routes of the
-   neighbors are back. While the PEs say different algorithms nobody waits.
+   others, so there the ES route waits until the first one of them is known. It waits too
+   where the other PE itself says that last preference, without Don't Preempt. After a
+   graceful restart of bgpd the other PEs have the ES route from before until the routes
+   of the neighbors are back. While the PEs say different algorithms nobody waits.
 
    A PE that is alone at the segment forwards nothing for that time. A graceful
    restart of bgpd is the exception: it forwards on as long as it knows no other PE of

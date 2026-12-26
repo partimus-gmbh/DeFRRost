@@ -43,6 +43,7 @@ enum fault {
 	WAITS_ON_ITS_OWN,
 	WAITS_IN_MODULO,
 	NEW_BESIDE_OLD,
+	WAITS_BEHIND_EQUAL,
 	FAULTS,
 };
 
@@ -69,6 +70,7 @@ static const char *const planted[FAULTS] = {
 	[WAITS_ON_ITS_OWN] = "with ranges a node that knows nobody is out at once",
 	[WAITS_IN_MODULO] = "a node waits though the preferences do not count",
 	[NEW_BESIDE_OLD] = "a new route goes out while the roles of before stand",
+	[WAITS_BEHIND_EQUAL] = "a node waits beside one that says the last preference too",
 };
 
 static enum fault fault;
@@ -165,6 +167,7 @@ static struct evpn_df_own text_waits(const struct evpn_df_own *was,
 	struct evpn_df_own own = { .state = EVPN_DF_OWN_WAITS };
 	const bool both = text_end(conf, 0) && text_end(conf, 1);
 	struct evpn_df_member self = { .originator = facts->originator, .say.alg = conf->alg };
+	const struct evpn_df_member *best;
 
 	if (fault == WITHHELD)
 		return (struct evpn_df_own){};
@@ -172,8 +175,16 @@ static struct evpn_df_own text_waits(const struct evpn_df_own *was,
 		own.pref = conf->pref;
 	else if (!both && conf->alg == 3 && fault != WAITS_BEHIND_HIGH)
 		own.pref = 65535;
-	if (!both || fault == WAITS_AS_IT_IS || (fault == WAITS_ON_ITS_OWN && !facts->count))
+	if (fault == WAITS_AS_IT_IS || (fault == WAITS_ON_ITS_OWN && both && !facts->count))
 		return own;
+	if (!both) {
+		best = text_best(facts, conf->alg, conf->alg == 3);
+		self.say.pref = own.pref;
+		if (best && text_before(&self, best, conf->alg == 3) &&
+		    fault != WAITS_BEHIND_EQUAL && fault != WAITS_BEHIND_HIGH)
+			own = (struct evpn_df_own){};
+		return own;
+	}
 	/* the one it has comes first */
 	for (int i = was->state == EVPN_DF_OWN_WAITS ? -1 : 0; i < (int)facts->count; i++) {
 		own.pref = self.say.pref = i < 0 ? was->pref : facts->others[i].say.pref;
@@ -410,6 +421,8 @@ struct world {
 
 struct shape {
 	unsigned int nodes;
+	/* the last node says modulo, or the last preference of the end and may be preempted */
+	bool modulo, last;
 	bool ranges;
 	/* events of the settings too */
 	bool commits;
@@ -450,10 +463,10 @@ static void goes_out(struct world *world, unsigned int i, struct said said)
 	world->node[i].own = said;
 	/*
 	 * A port that goes and comes sends the end of the old route, the one that waits, the
-	 * one that it takes, and its own when that one is gone. With ranges the one that
-	 * waits can go and become another one.
+	 * one that it takes, and its own when that one is gone. The one that waits
+	 * can go, where it would take a role, and be back.
 	 */
-	sound &= ++world->node[i].sent <= 4 + 2 * shape.ranges;
+	sound &= ++world->node[i].sent <= 6;
 	for (unsigned int j = 0; j < shape.nodes; j++)
 		if (j != i && world->node[j].runs) {
 			/* one that takes the place of another may arrive later than that one */
@@ -517,30 +530,42 @@ static void look(struct world *world, unsigned int i, bool changed)
 	goes_out(world, i, said);
 }
 
-/* One end has a preference that wins nowhere. With both, whether one that is said does. */
+/*
+ * Whether a preference takes no role from those that are known: the last one of its end, or
+ * with both ends one that is said. With one end a node that knows nobody has the last one.
+ */
 static bool could_wait(const struct world *world, unsigned int i)
 {
+	const struct node *node = &world->node[i];
 	struct world asked = *world;
+	bool alone = true;
 
-	for (unsigned int j = 0; shape.ranges && j < shape.nodes; j++) {
-		if (world->node[i].heard[j].way != ROUTE)
+	for (unsigned int j = 0; j < shape.nodes; j++) {
+		if (node->heard[j].way != ROUTE)
 			continue;
-		asked.node[i].own = world->node[i].heard[j];
+		alone = false;
+		asked.node[i].own = node->heard[j];
 		asked.node[i].own.stays = 0;
+		if (!shape.ranges)
+			asked.node[i].own.pref = node->alg == EVPN_DF_ALG_LOWEST ? 65535 : 0;
 		if (forwarder(&asked, i, false) != i && forwarder(&asked, i, true) != i)
 			return true;
 	}
-	return !shape.ranges;
+	return alone && !shape.ranges;
+}
+
+/* A route is under way to node i. */
+static bool to_come(const struct world *world, unsigned int i)
+{
+	for (unsigned int j = 0; j < shape.nodes; j++)
+		if (world->under_way[j][i].way)
+			return true;
+	return false;
 }
 
 /* A node whose port is open is known, and one that waits takes no role. */
 static bool known(const struct world *world)
 {
-	bool quiet = true;
-
-	for (unsigned int i = 0; i < shape.nodes; i++)
-		for (unsigned int j = 0; j < shape.nodes; j++)
-			quiet &= !world->under_way[i][j].way;
 	for (unsigned int i = 0; i < shape.nodes; i++) {
 		const struct node *node = &world->node[i];
 
@@ -553,12 +578,16 @@ static bool known(const struct world *world)
 		if (node->runs && node->up && node->rd && node->own.way != ROUTE &&
 		    could_wait(world, i))
 			return false;
-		for (unsigned int j = 0; quiet && j < shape.nodes; j++)
+		/*
+		 * All that is on its way to it is here, and what it says is there: another
+		 * node with another algorithm is not known before its route is
+		 */
+		for (unsigned int j = 0; !to_come(world, i) && j < shape.nodes; j++)
 			for (int range = 0; range <= shape.ranges; range++)
 				if (j != i && node->state == EVPN_DF_OWN_WAITS &&
 				    world->node[j].own.way == ROUTE &&
 				    world->node[j].state != EVPN_DF_OWN_WAITS &&
-				    forwarder(world, j, range) == i)
+				    !to_come(world, j) && forwarder(world, j, range) == i)
 					return false;
 	}
 	return true;
@@ -933,15 +962,16 @@ static void settle(struct world *world)
  * Every start: the nodes come one behind the other, in every order, with every
  * preference of three. Most of them are non-revertive.
  */
-static bool every_start(unsigned int nodes, uint8_t alg, bool ranges, bool commits,
-			unsigned int events)
+static bool every_start_of(struct shape of, uint8_t alg, unsigned int events)
 {
 	static const uint8_t orders[6][NODES] = {
 		{ 0, 1, 2 }, { 1, 0, 2 }, { 0, 2, 1 }, { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 },
 	};
-	const unsigned int prefs = nodes == 2 ? 9 : 27;
+	const unsigned int nodes = of.nodes;
+	/* that of a last node of its own kind is given */
+	const unsigned int prefs = nodes == 2 || of.modulo || of.last ? 9 : 27;
 
-	shape = (struct shape){ .nodes = nodes, .ranges = ranges, .commits = commits };
+	shape = of;
 	for (unsigned int n = 0; n < prefs; n++)
 		for (unsigned int order = 0; order < (nodes == 2 ? 2 : 6); order++)
 			/* all are non-revertive, or all but one, or none */
@@ -958,6 +988,14 @@ static bool every_start(unsigned int nodes, uint8_t alg, bool ranges, bool commi
 					world.node[i].non_revertive = apart <= nodes &&
 								      apart != i + 1;
 				}
+				if (of.modulo || of.last)
+					world.node[nodes - 1].non_revertive = 0;
+				if (of.modulo)
+					world.node[nodes - 1].alg = 0;
+				if (of.last)
+					world.node[nodes - 1].pref = alg == EVPN_DF_ALG_LOWEST
+									     ? 65535
+									     : 0;
 				for (unsigned int i = 0; i < nodes; i++) {
 					happens(&world, orders[order][i], NODE_BACK);
 					settle(&world);
@@ -966,6 +1004,34 @@ static bool every_start(unsigned int nodes, uint8_t alg, bool ranges, bool commi
 				world.before[0] = world.before[1] = 0xff;
 				world.returned[0] = world.returned[1] = 0xff;
 				if (!walk(&world))
+					return false;
+			}
+	return true;
+}
+
+static bool every_start(unsigned int nodes, uint8_t alg, bool ranges, bool commits,
+			unsigned int events)
+{
+	return every_start_of((struct shape){ .nodes = nodes, .ranges = ranges, .commits = commits },
+			      alg, events);
+}
+
+/* A node that says the last preference, or modulo, beside one and beside two that return. */
+static bool one_apart(bool modulo)
+{
+	for (unsigned int nodes = 2; nodes <= 3; nodes++)
+		for (uint8_t alg = EVPN_DF_ALG_HIGHEST; alg <= EVPN_DF_ALG_LOWEST; alg++)
+			for (int ranges = 0; ranges < 2; ranges++) {
+				const struct shape of = {
+					.nodes = nodes,
+					.ranges = ranges,
+					.modulo = modulo,
+					.last = !modulo,
+				};
+
+				if (ranges && alg == EVPN_DF_ALG_LOWEST)
+					continue;
+				if (!every_start_of(of, alg, 2))
 					return false;
 			}
 	return true;
@@ -1000,11 +1066,14 @@ int main(int argc, char **argv)
 	check("two nodes, two events", two_nodes());
 	check("three nodes, one event", three_nodes(1));
 	check("three nodes, two events", three_nodes(2));
+	check("one that says the last preference", one_apart(false));
+	check("one that says modulo", one_apart(true));
 
 	by_text = true;
 	check("the text", two_nodes() && three_nodes(1));
 	for (fault = NO_FAULT + 1; fault < FAULTS; fault++) {
-		bool walked = two_nodes() && three_nodes(1) && three_nodes(2);
+		bool walked = two_nodes() && three_nodes(1) && three_nodes(2) &&
+			      one_apart(false) && one_apart(true);
 
 		if (walked && !every_step())
 			printf("(by the step alone) ");

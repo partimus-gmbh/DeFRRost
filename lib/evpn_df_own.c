@@ -114,10 +114,10 @@ static struct evpn_df_own waits(const struct evpn_df_own *was, const struct evpn
 {
 	struct evpn_df_own own = { .state = EVPN_DF_OWN_WAITS };
 
-	if (!end_counts(conf, true))
-		return own;
-	if (!end_counts(conf, false)) {
-		own.pref = UINT16_MAX;
+	if (!end_counts(conf, true) || !end_counts(conf, false)) {
+		own.pref = end_counts(conf, true) ? UINT16_MAX : 0;
+		if (facts->count && is_best(own.pref, conf, facts))
+			own = (struct evpn_df_own){};
 		return own;
 	}
 	if (was->state == EVPN_DF_OWN_WAITS && !is_best(was->pref, conf, facts))

@@ -88,9 +88,9 @@ struct evpn_df_own_facts {
 /*
  * The next state. The ES route is how the others know a node of their segment: what the
  * site sends into this one they let out at the site again as long as it is not out. So it
- * is withheld only while the others still have an older one, and where both ends count and
- * each preference could take a role: no other node is known, or the ones at the ends say
- * theirs without the wish to stay.
+ * is withheld only while the others still have an older one, and where each preference
+ * could take a role by what is known: the other one says the last one of the end and may be
+ * preempted, or both ends count and nobody is known.
  *
  * A second step with the same facts, conf_changed aside, changes
  * nothing. The withdrawal of the ES route has a step of its own at once, whatever took
