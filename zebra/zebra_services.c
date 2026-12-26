@@ -2905,9 +2905,6 @@ struct zsvc_kobj {
 	uint32_t handle;    /* F */
 	struct ethaddr mac; /* F: the MAC it is to drop */
 	struct prefix addr; /* A: with the length it is added with */
-	/* A: the bridge domain, with its tenant, that zebra last had it there for */
-	char tenant[ZSVC_NAMSIZ];
-	char vpls[ZSVC_NAMSIZ];
 
 	bool asked;   /* a realization said what it wants of it in this pass */
 	bool claimed; /* a delivery wanted it in this run of zebra */
@@ -3153,6 +3150,23 @@ static bool zsvc_kobj_confirmed(const struct zsvc_kobj *o)
 	return false;
 }
 
+/*
+ * The address of o on ifp that a delete is for. With two lengths it is the one that
+ * was seen last: the other can have gone already and its message not be here yet.
+ */
+static struct connected *zsvc_if_addr_seen(struct interface *ifp, const struct zsvc_kobj *o)
+{
+	struct connected *c;
+
+	if (!o->seen_len)
+		return zsvc_if_addr_find(ifp, &o->addr);
+	frr_each (if_connected, ifp->connected, c)
+		if (CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) && zsvc_addr_same(c->address, &o->addr) &&
+		    c->address->prefixlen == o->seen_len)
+			return c;
+	return NULL;
+}
+
 /* Send the operation for what o wants now. */
 static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 {
@@ -3203,7 +3217,7 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 		 * in: an IPv6 address goes without duplicate address detection,
 		 * so a takeover never waits for it and cannot fail it.
 		 */
-		c = o->op_want || o->late ? NULL : zsvc_if_addr_find(ifp, &o->addr);
+		c = o->op_want || o->late ? NULL : zsvc_if_addr_seen(ifp, o);
 		if (!c) {
 			p = o->addr;
 			if (!o->op_want && o->late)
@@ -4016,15 +4030,31 @@ static struct zsvc_addr_on zsvc_addr_on(const struct zsvc_kobj *o, const struct 
 	};
 }
 
-/* The address of o is zebra's on its device for the bridge domain of d */
-static void zsvc_addr_for(struct zsvc_kobj *o, const struct zsvc_delivery *d)
+/*
+ * Whether an address on the device ifp is in the way of the same one on another
+ * device of the bridge domain (tenant, vpls), whose SVI is svi, 0 for none.
+ */
+static bool zsvc_dev_in_way(const struct interface *ifp, const char *tenant, const char *vpls,
+			    ifindex_t svi)
 {
-	strlcpy(o->tenant, d->tenant, sizeof(o->tenant));
-	strlcpy(o->vpls, d->vpls, sizeof(o->vpls));
+	const struct zebra_if *zif = ifp->info;
+	struct zsvc_addr_place place = {
+		.same_svi = svi && zif && IS_ZEBRA_IF_MACVLAN(ifp) && zif->link &&
+			    zif->link->ifindex == svi,
+		.decided = zsvc_owner_dev(ifp->ifindex) != ZSVC_DEV_NONE,
+	};
+	struct zsvc_delivery **i;
+	const struct zsvc_real *r;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		if (strmatch((*i)->vpls, vpls) && strmatch((*i)->tenant, tenant))
+			darr_foreach_p ((*i)->retired, r)
+				place.left = place.left || r->dev == ifp->ifindex;
+	return zsvc_addr_same_place(&place);
 }
 
-/* Whether another device of o's bridge domain may have its address for zebra */
-static bool zsvc_addr_elsewhere(const struct zsvc_kobj *o)
+/* Whether another device in the way of d's may have the address of o for zebra */
+static bool zsvc_addr_elsewhere(const struct zsvc_delivery *d, const struct zsvc_kobj *o)
 {
 	struct zsvc_kobj **i;
 
@@ -4034,11 +4064,10 @@ static bool zsvc_addr_elsewhere(const struct zsvc_kobj *o)
 		struct interface *ifp;
 
 		if (other == o || other->kind != ZSVC_KA || !other->claimed ||
-		    !zsvc_addr_same(&other->addr, &o->addr) || !strmatch(other->vpls, o->vpls) ||
-		    !strmatch(other->tenant, o->tenant))
+		    !zsvc_addr_same(&other->addr, &o->addr))
 			continue;
 		ifp = zsvc_if_lookup(other->ifindex);
-		if (!ifp)
+		if (!ifp || !zsvc_dev_in_way(ifp, d->tenant, d->vpls, d->cur.svi))
 			continue;
 		on = zsvc_addr_on(other, ifp);
 		if (zsvc_addr_may_stay(&on))
@@ -4071,12 +4100,11 @@ static bool zsvc_a_drive(struct zsvc_delivery *d, struct zsvc_real *r, int want,
 		enum zsvc_word word = want;
 
 		o->addr.prefixlen = r->a[i].p.prefixlen;
-		zsvc_addr_for(o, d);
 		/* one that is in already waits for nothing, and that is the usual case */
 		if (want == ZSVC_WORD_IN && o->seen != ZSVC_K_IN) {
 			const struct zsvc_addr_on on = zsvc_addr_on(o, zsvc_if_lookup(r->dev));
 
-			word = zsvc_addr_word(want, &on, zsvc_addr_elsewhere(o));
+			word = zsvc_addr_word(want, &on, zsvc_addr_elsewhere(d, o));
 		}
 		if (!zsvc_kobj_want(o, word) || word != (enum zsvc_word)want)
 			done = false;
@@ -4520,10 +4548,8 @@ static void zsvc_delivery_stray_addrs(const struct zsvc_delivery *d, const struc
 			continue;
 		o = zsvc_kobj_get(&key);
 		on = zsvc_addr_on(o, ifp);
-		if (!zsvc_addr_is_stray(&on))
-			continue;
-		o->claimed = true;
-		zsvc_addr_for(o, d);
+		if (zsvc_addr_is_stray(&on))
+			o->claimed = true;
 	}
 }
 
@@ -6732,11 +6758,12 @@ static bool zsvc_vrrp_foreign_addr(const struct zsvc_vpls *vpls, const struct zs
 		return false;
 	darr_foreach_p (zsvc_kobjs, op) {
 		const struct zsvc_kobj *o = *op;
+		const struct interface *ifp = zsvc_if_lookup(o->ifindex);
 
-		if (o->kind != ZSVC_KA || !o->claimed || !o->error || o->error_want ||
-		    !strmatch(o->vpls, vpls->name) ||
-		    !strmatch(o->tenant, zsvc_vpls_tenant(vpls)) ||
-		    !zsvc_set_has_addr(set, &o->addr))
+		if (o->kind != ZSVC_KA || !o->claimed || !o->error || o->error_want || !ifp ||
+		    !zsvc_set_has_addr(set, &o->addr) ||
+		    !zsvc_dev_in_way(ifp, zsvc_vpls_tenant(vpls), vpls->name,
+				     svi ? svi->ifindex : 0))
 			continue;
 		zsvc_kobj_refusal(o, buf, len);
 		return true;

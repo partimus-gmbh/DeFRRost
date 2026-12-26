@@ -47,6 +47,23 @@ struct zsvc_addr_on {
  */
 extern bool zsvc_addr_is_stray(const struct zsvc_addr_on *a);
 
+/* Where a device is, seen from the home of an address in a bridge domain */
+struct zsvc_addr_place {
+	/* it is a macvlan of the same SVI, so the same hosts hear it */
+	bool same_svi;
+	/* the bridge domain had it on another SVI or bridge, and still has to end there */
+	bool left;
+	/* a set decides the device now, of whichever bridge domain */
+	bool decided;
+};
+
+/*
+ * Whether an address there is in the way of the home. It is asked of the devices as
+ * they are now: a commit can give an SVI with its devices, and what is on them, to
+ * another bridge domain.
+ */
+extern bool zsvc_addr_same_place(const struct zsvc_addr_place *p);
+
 /*
  * What the device's delivery is told to do with an address of its own: word, but an
  * add waits while the address may still be elsewhere, on another device.

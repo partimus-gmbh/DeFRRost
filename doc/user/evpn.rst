@@ -2093,9 +2093,9 @@ on the new one behind that. So a node that serves has it on neither for a moment
 and hosts never get two answers from it. A macvlan of the bridge domain's vrrp
 sets carries only the addresses that are for it: another address of these sets is
 taken off, whoever put it there, also when zebra finds it there at its start. If
-the kernel refuses to take an address off, the new macvlan waits, with the other
-addresses it is to get, and ``advertise-detail`` says so: "the kernel refused
-10.0.100.1/24 off vr100 (...), retrying".
+the kernel refuses to take an address off, the new macvlan does not get it and is
+held until it has all of its addresses. ``advertise-detail`` says so: "the
+kernel refused 10.0.100.1/24 off vr100 (...), retrying".
 
 Remove the macvlan of the former MAC, also after a change of ``group-id``: it is
 no longer held. zebra takes off it what it put there. When the MAC changed while
