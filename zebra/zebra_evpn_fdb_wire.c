@@ -328,13 +328,33 @@ static struct zfdb_key key_of(const struct interface *ifp, vni_t vni, const stru
 	return key;
 }
 
+/* The instance has the place on the device: what it says of a MAC there counts */
+static bool serves_on(const struct zevpn_binding *binding, const struct interface *vxlan_if)
+{
+	return binding->vxlan_if == vxlan_if && binding->bridge_if && zevpn_has_place(binding);
+}
+
+/* An instance of the VNI serves on the device, of either kind */
+static bool vni_served_on(const struct interface *vxlan_if, vni_t vni)
+{
+	const struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+	const struct zebra_l3vni *zl3vni = zl3vni_lookup(vni);
+
+	return (zevpn && serves_on(zevpn->binding, vxlan_if)) ||
+	       (zl3vni && serves_on(zl3vni->binding, vxlan_if));
+}
+
 void zfdb_dev_kick(const struct interface *ifp, vni_t vni, const struct ethaddr *mac)
 {
 	struct zfdb_table *table = table_get();
 	struct zfdb_key key = key_of(ifp, vni, mac);
 
-	if (table && key.incarnation)
-		zfdb_table_kick(table, &key);
+	if (!table || !key.incarnation)
+		return;
+	/* no wish is about a row there yet. What this zebra wrote has an object */
+	if (zfdb_look_starts() && !vni_served_on(ifp, vni) && !zfdb_dev_table_find(table, &key))
+		return;
+	zfdb_table_kick(table, &key);
 }
 
 void zfdb_dev_kick_es(const struct zebra_evpn_es *es)
@@ -398,7 +418,8 @@ void zfdb_dev_kick_instance(const struct zevpn_binding *binding, const struct in
 
 	macs = binding->kind == ZEVPN_INST_L2 ? binding->inst.l2->mac_table
 					      : binding->inst.l3->rmac_table;
-	if (macs)
+	/* those without an object: in the start only where the instance serves */
+	if (macs && (!zfdb_look_starts() || serves_on(binding, ifp)))
 		hash_iterate(macs, binding->kind == ZEVPN_INST_L2 ? kick_mac : kick_router_mac,
 			     &walk);
 	zneigh_kick_instance(binding);
@@ -580,6 +601,11 @@ static void look_does(enum zfdb_look_event event)
 	zfdb_left_follow(&looking.left, &looking.look);
 }
 
+bool zfdb_look_starts(void)
+{
+	return !zfdb_look_started(&looking.look);
+}
+
 bool zfdb_look_left(void)
 {
 	return darr_len(looking.left.places);
@@ -632,17 +658,25 @@ static bool vni_of_evpn(vni_t vni)
 	return zebra_evpn_vni_admitted(vni) || zebra_evpn_l3vni_admitted(vni);
 }
 
-/* An instance of the VNI has the MAC, more than for the sake of a neighbor */
-static bool vni_has_mac(vni_t vni, const struct ethaddr *mac)
+/*
+ * An instance of the VNI has the MAC, more than for the sake of a neighbor, and the
+ * place on the device. One without a place, since two devices carry the VNI or two
+ * instances claim the VLAN, may have the MAC, but no wish of it is about the row.
+ */
+static bool vni_has_mac(const struct interface *vxlan_if, vni_t vni, const struct ethaddr *mac)
 {
 	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
 	struct zebra_l3vni *zl3vni = zl3vni_lookup(vni);
 	const struct zebra_mac *zmac;
 
-	zmac = zevpn && zevpn->mac_table ? zebra_evpn_mac_lookup(zevpn, mac) : NULL;
-	if (zmac && (zevpn_mac_at_node(&zmac->own) || zmac->own.remote != ZEVPN_MAC_REMOTE_NONE))
-		return true;
-	return zl3vni && zl3vni->rmac_table && zl3vni_rmac_lookup(zl3vni, mac);
+	if (zevpn && zevpn->mac_table && serves_on(zevpn->binding, vxlan_if)) {
+		zmac = zebra_evpn_mac_lookup(zevpn, mac);
+		if (zmac &&
+		    (zevpn_mac_at_node(&zmac->own) || zmac->own.remote != ZEVPN_MAC_REMOTE_NONE))
+			return true;
+	}
+	return zl3vni && zl3vni->rmac_table && serves_on(zl3vni->binding, vxlan_if) &&
+	       zl3vni_rmac_lookup(zl3vni, mac);
 }
 
 struct vlan_vni {
@@ -697,16 +731,18 @@ static void dev_ring(const struct interface *vxlan_if, vni_t vni, const struct e
 
 /*
  * What counts for a key without an object. Only a marked row has to know it. place
- * is where the row is, vni the VNI that it is for, 0 if the bridge's VLAN has none.
+ * is where the row is, vni the VNI that it is for on the device, 0 if the bridge's
+ * VLAN has none.
  */
 static enum zfdb_heard_ring heard(struct zfdb_heard *say, const struct zfdb_place_key *place,
-				  vni_t vni, const struct ethaddr *mac)
+				  const struct interface *vxlan_if, vni_t vni,
+				  const struct ethaddr *mac)
 {
 	if (say->sent == ZFDB_HEARD_SENT_BY_NOBODY && say->row == ZFDB_HEARD_MARKED) {
 		bool now = vni && vni_of_evpn(vni);
 
 		say->of_evpn = now || zfdb_left_has(&looking.left, place);
-		say->known = now && vni_has_mac(vni, mac);
+		say->known = now && vni_has_mac(vxlan_if, vni, mac);
 		say->started = zfdb_look_started(&looking.look);
 	}
 	return zfdb_heard(say);
@@ -731,7 +767,7 @@ static void dev_row_heard(struct interface *vxlan_if, vni_t vni, const struct et
 		.row = zfdb_heard_dev_row(row, sent),
 	};
 	const struct zfdb_place_key place = place_of(vxlan_if, vni, 0);
-	enum zfdb_heard_ring ring = heard(&say, &place, vni, mac);
+	enum zfdb_heard_ring ring = heard(&say, &place, vxlan_if, vni, mac);
 	struct zevpn_facts facts;
 
 	if (ring == ZFDB_HEARD_NOTHING)
@@ -772,7 +808,7 @@ static void br_row_heard(const struct interface *vxlan_if, const struct interfac
 	if (!obj && say.row == ZFDB_HEARD_MARKED && zif->brslave_info.br_if == br_if)
 		vni = vni_in_vlan(vxlan_if, br_if, vlan);
 	place = place_of(br_if, 0, vlan);
-	ring = heard(&say, &place, vni, mac);
+	ring = heard(&say, &place, vxlan_if, vni, mac);
 	if (ring == ZFDB_HEARD_NOTHING)
 		return;
 	zfdb_br_ring(br_if, vlan, mac);

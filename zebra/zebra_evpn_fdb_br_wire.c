@@ -501,6 +501,16 @@ void zfdb_br_kick(const struct interface *br_if, vlanid_t vlan, const struct eth
 	zfdb_br_table_kick(table, &key, place.port ? &place : NULL, read_again);
 }
 
+/*
+ * Zebra starts, and the instance has no place: no wish of it is about the row that
+ * an earlier zebra may have left. What this one wrote has an object.
+ */
+static bool row_waits(struct zfdb_table *table, const struct zevpn_binding *binding,
+		      const struct zfdb_key *key)
+{
+	return zfdb_look_starts() && !zevpn_has_place(binding) && !zfdb_br_table_find(table, key);
+}
+
 void zfdb_br_kick_mac(const struct zevpn_binding *binding, const struct ethaddr *mac,
 		      const struct interface *unlearn, bool make)
 {
@@ -512,6 +522,8 @@ void zfdb_br_kick_mac(const struct zevpn_binding *binding, const struct ethaddr 
 		return;
 	if (unlearn)
 		place = place_in(unlearn, bridge_of(&key));
+	if (!place.port && row_waits(table, binding, &key))
+		return;
 	if (make || place.port || zfdb_br_table_find(table, &key))
 		zfdb_br_table_kick(table, &key, place.port ? &place : NULL, false);
 }
@@ -587,7 +599,7 @@ void zfdb_br_write(const struct zevpn_binding *binding, const struct ethaddr *ma
 	struct zfdb_table *table = table_get();
 	struct zfdb_key key = key_at(binding, mac);
 
-	if (table && key.incarnation)
+	if (table && key.incarnation && !row_waits(table, binding, &key))
 		zfdb_table_write(table, &key);
 }
 

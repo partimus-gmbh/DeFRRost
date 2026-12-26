@@ -223,6 +223,11 @@ extern void zfdb_look_read_done(bool whole);
  */
 extern void zfdb_device_left(const struct interface *vxlan_if, vni_t vni);
 extern void zfdb_vlan_left(const struct interface *br_if, vlanid_t vlan);
+/*
+ * Zebra starts. A row that nobody wishes yet stays until that is over, also one of a
+ * MAC whose instance has no place: two devices carry the VNI, or two claim the VLAN
+ */
+extern bool zfdb_look_starts(void);
 /* There are such places: rows are heard also while there is no domain */
 extern bool zfdb_look_left(void);
 /* What came of it, "leftoverRows" */
