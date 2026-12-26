@@ -68,6 +68,22 @@ static int admin_talk(const struct interface *ifp, struct admin_msg *msg, uint16
 	return 0;
 }
 
+/* The kind of a device or of its master, in what the kernel said of it. */
+static bool admin_is_kind(const struct rtattr *a, const char *kind)
+{
+	size_t size = strlen(kind) + 1;
+
+	return a && RTA_PAYLOAD(a) >= size && !memcmp(RTA_DATA(a), kind, size);
+}
+
+static bool admin_read_u32(const struct rtattr *a, uint32_t *value)
+{
+	if (!a || RTA_PAYLOAD(a) < sizeof(*value))
+		return false;
+	memcpy(value, RTA_DATA(a), sizeof(*value));
+	return true;
+}
+
 static void admin_mark_name(const struct interface *ifp, char *name, size_t size)
 {
 	snprintfrr(name, size, ADMIN_MARK "%d", ifp->ifindex);
@@ -100,16 +116,15 @@ static bool admin_read_placed(const struct interface *ifp, struct rtattr *const 
 	const struct interface *bond_if = zif->bondslave_info.bond_if;
 	ifindex_t bond = IFINDEX_INTERNAL, bridge = IFINDEX_INTERNAL;
 	struct rtattr *info[IFLA_INFO_MAX + 1] = {};
-	const char *kind;
+	uint32_t master;
 
 	if (tb[IFLA_LINKINFO])
 		netlink_parse_rtattr_nested(info, IFLA_INFO_MAX, tb[IFLA_LINKINFO]);
-	if (tb[IFLA_MASTER] && info[IFLA_INFO_SLAVE_KIND]) {
-		kind = RTA_DATA(info[IFLA_INFO_SLAVE_KIND]);
-		if (!strcmp(kind, "bond"))
-			bond = *(uint32_t *)RTA_DATA(tb[IFLA_MASTER]);
-		else if (!strcmp(kind, "bridge"))
-			bridge = *(uint32_t *)RTA_DATA(tb[IFLA_MASTER]);
+	if (admin_read_u32(tb[IFLA_MASTER], &master)) {
+		if (admin_is_kind(info[IFLA_INFO_SLAVE_KIND], "bond"))
+			bond = master;
+		else if (admin_is_kind(info[IFLA_INFO_SLAVE_KIND], "bridge"))
+			bridge = master;
 	}
 	return bond == (bond_if ? bond_if->ifindex : IFINDEX_INTERNAL) &&
 	       bridge == zif->brslave_info.bridge_ifindex;
@@ -149,19 +164,18 @@ static int admin_bond_answer(struct nlmsghdr *h, int startup, void *arg)
 	struct rtattr *tb[IFLA_MAX + 1], *info[IFLA_INFO_MAX + 1] = {};
 	struct rtattr *bond[IFLA_BOND_MAX + 1] = {};
 	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifi));
+	uint32_t miimon, arp_interval;
 
 	if (h->nlmsg_type != RTM_NEWLINK || len < 0)
 		return 0;
 	netlink_parse_rtattr(tb, IFLA_MAX, IFLA_RTA(ifi), len);
 	if (tb[IFLA_LINKINFO])
 		netlink_parse_rtattr_nested(info, IFLA_INFO_MAX, tb[IFLA_LINKINFO]);
-	if (!info[IFLA_INFO_KIND] || !info[IFLA_INFO_DATA] ||
-	    strcmp(RTA_DATA(info[IFLA_INFO_KIND]), "bond"))
+	if (!admin_is_kind(info[IFLA_INFO_KIND], "bond") || !info[IFLA_INFO_DATA])
 		return 0;
 	netlink_parse_rtattr_nested(bond, IFLA_BOND_MAX, info[IFLA_INFO_DATA]);
-	*blind = bond[IFLA_BOND_MIIMON] && !*(uint32_t *)RTA_DATA(bond[IFLA_BOND_MIIMON]) &&
-		 bond[IFLA_BOND_ARP_INTERVAL] &&
-		 !*(uint32_t *)RTA_DATA(bond[IFLA_BOND_ARP_INTERVAL]);
+	*blind = admin_read_u32(bond[IFLA_BOND_MIIMON], &miimon) && !miimon &&
+		 admin_read_u32(bond[IFLA_BOND_ARP_INTERVAL], &arp_interval) && !arp_interval;
 	return 0;
 }
 
