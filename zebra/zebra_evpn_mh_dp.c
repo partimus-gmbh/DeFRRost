@@ -27,6 +27,9 @@
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_tc.h"
 
+/* Unit programs shrink the sets, zebra's have every VLAN ID */
+_Static_assert(ZEBRA_TC_VLAN_WORDS * 64 == VLANID_MAX + 1, "a VLAN ID is in no word of the set");
+
 /* The looks of a pass, darrs of one entry for each device of its list. */
 struct dp_looks {
 	struct zebra_tc_look *looks;
