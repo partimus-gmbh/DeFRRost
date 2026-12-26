@@ -31,6 +31,8 @@ from lib.common_config import (  # noqa: E402
     kill_router_daemons,
     start_router_daemons,
 )
+from lib.evpn import evpn_zebra_es  # noqa: E402
+from lib.evpn_segment import no_segment_ok, segment_ok  # noqa: E402
 from lib.mgmt_edit import config, config_loads_ok, vtysh_ok  # noqa: E402
 from lib.topogen import get_topogen  # noqa: E402
 
@@ -468,6 +470,45 @@ def test_a_member_joins_meanwhile(leaf):
     is_now(leaf, HELD, AT_ONCE_S)
     _set(leaf, "up", *UPLINKS)
     is_now(leaf, OPEN, AT_ONCE_S)
+
+
+@pytest.mark.parametrize("place", ["a bridge without VXLAN", "no bridge"])
+def test_a_segment_without_an_evpn_vlan(leaf, place):
+    """The uplinks count for each segment, also for one that no EVPN instance
+    serves here. The hold for want of filters is not for that one: no broadcast
+    of the overlay comes to it."""
+    esi = "03:44:38:39:ff:ff:02:00:00:02"
+
+    def _port(want, what):
+        topotest.expect_within(
+            lambda: (link(leaf, "apart0"), reasons(leaf, "apart0")), want, 10, what
+        )
+
+    leaf.cmd_raises("ip link add apart type bond mode active-backup miimon 100")
+    leaf.cmd_raises("ip link add apart0 type dummy")
+    leaf.cmd_raises("ip link set apart0 master apart")
+    leaf.cmd_raises("ip link set apart up")
+    if place != "no bridge":
+        leaf.cmd_raises("ip link add brapart type bridge vlan_filtering 1")
+        leaf.cmd_raises("ip link set brapart up")
+        leaf.cmd_raises("ip link set apart master brapart")
+    try:
+        segment_ok(leaf, "apart", esi)
+        topotest.expect_within(
+            lambda: evpn_zebra_es(leaf, esi).get("bumFilter", {}).get("state"),
+            "none",
+            JUDGED_S,
+            "the judge of the filters has nothing to do there",
+        )
+        _port(OPEN, "a port without a VXLAN device beside it")
+        _set(leaf, "down", *UPLINKS)
+        _port(HELD, "no uplink is good")
+        _set(leaf, "up", *UPLINKS)
+        _port(OPEN, "the uplinks are good again")
+    finally:
+        no_segment_ok(leaf, "apart")
+        for name in ("apart", "apart0", "brapart"):
+            leaf.cmd_raises("ip link del %s || true" % name)
 
 
 @pytest.mark.parametrize("daemon", ["zebra", "bgpd"])
