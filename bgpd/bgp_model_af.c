@@ -529,8 +529,7 @@ static void networks_install(struct af_at *at)
 
 /*
  * VPN and EVPN networks. The list of an entry gives the type of its RD, the keys
- * its fields: rd-as2 and rd-as4 of 65000:7 are two RDs, which no text
- * of the RD tells apart (str2prefix_rd() takes the type from the number).
+ * its fields: rd-as2 and rd-as4 of 65000:7 are two RDs.
  */
 static const char *const rd_lists[] = {
 	[RD_TYPE_AS] = "rd-as2",
