@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.common_config import retry, step
 from lib.mgmt_edit import datastore, edit_ok
 from lib.policy_model import running
@@ -60,22 +61,15 @@ def router(tgen):
 def route_maps(router):
     "The names of the route-maps in mgmtd's running data."
     return [
-        m["name"] for m in running(router, "frr-route-map:lib").get("route-map", [])
+        m["name"] for m in running(router, policy_model.ROUTE_MAP).get("route-map", [])
     ]
 
 
 def import_filter():
     "The data of route-map IMPORT-FILTER, one permit entry."
-    return {
-        "frr-route-map:lib": {
-            "route-map": [
-                {
-                    "name": "IMPORT-FILTER",
-                    "entry": [{"sequence": 10, "action": "permit"}],
-                }
-            ]
-        }
-    }
+    return policy_model.route_maps(
+        policy_model.route_map("IMPORT-FILTER", policy_model.entry(10, "permit"))
+    )
 
 
 RIB = "/frr-router:router/rib"
@@ -92,7 +86,7 @@ def cleanup_config(router):
 
     if rib(router):
         edit_ok(router, "delete", RIB)
-    edit_ok(router, "remove", "/frr-route-map:lib/route-map[name='IMPORT-FILTER']")
+    edit_ok(router, "remove", policy_model.at_route_map("IMPORT-FILTER"))
     assert rib(router) == {}
     assert "IMPORT-FILTER" not in route_maps(router)
 
@@ -118,7 +112,7 @@ def test_zebra_import_table_file(r1, router, confdir):
 
 def test_zebra_import_table_route_map_file(r1, router, confdir):
     step("create route-map IMPORT-FILTER in mgmtd")
-    edit_ok(router, "merge", "/frr-route-map:lib", import_filter())
+    edit_ok(router, "merge", policy_model.ROUTE_MAPS, import_filter())
 
     conf = "import-table-route-map-frr.conf"
     step(f"load {conf} file with vtysh -f ")

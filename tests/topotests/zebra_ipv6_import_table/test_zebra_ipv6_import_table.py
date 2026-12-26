@@ -12,6 +12,7 @@ import platform
 # Import topogen and topotest helpers
 from lib import static_model
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 from lib.policy_model import running
@@ -76,7 +77,7 @@ def teardown_module():
 
 def route_maps(r1):
     "The names of the route-maps in mgmtd's running data."
-    return [m["name"] for m in running(r1, "frr-route-map:lib").get("route-map", [])]
+    return [m["name"] for m in running(r1, policy_model.ROUTE_MAP).get("route-map", [])]
 
 
 def test_zebra_urib_import(request):
@@ -172,17 +173,10 @@ def test_zebra_urib_import(request):
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "IMPORT6-FILTER",
-                        "entry": [{"sequence": 10, "action": "permit"}],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("IMPORT6-FILTER", policy_model.entry(10, "permit"))
+        ),
     )
     table_import(r1, "ipv6-unicast", 10, distance=123, route_map="IMPORT6-FILTER")
 
@@ -203,7 +197,7 @@ def test_zebra_urib_import(request):
     ), "route-map IMPORT6-FILTER not in mgmtd's running data"
 
     table_import_delete(r1, "ipv6-unicast", 10)
-    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='IMPORT6-FILTER']")
+    edit_ok(r1, "delete", policy_model.at_route_map("IMPORT6-FILTER"))
 
     test_func = partial(
         check_table_imports,

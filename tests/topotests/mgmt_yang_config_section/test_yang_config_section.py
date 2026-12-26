@@ -34,6 +34,7 @@ import time
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.md_cli import md_ok, terminal
 from lib.mgmt_apply_order import HOLD, RELEASE, apply_state, hook
 from lib.mgmt_edit import (
@@ -1587,8 +1588,8 @@ def test_frr_reload_c_locale_text(tgen):
     text = text_part(r1)
     desc = "description caf\u00e9 uplink"
     name = "caf\u00e9"
-    plist = "/frr-filter:lib/prefix-list[type='ipv4'][name='%s']" % name
-    rmap = "/frr-route-map:lib/route-map[name='%s']" % name
+    plist = policy_model.at_prefix_list("ipv4", name)
+    rmap = policy_model.at_route_map(name)
     more = text.replace("interface lo\n", "interface lo\n " + desc + "\n", 1)
     assert more != text, text
     data = copy(EXPECTED)
@@ -1596,19 +1597,15 @@ def test_frr_reload_c_locale_text(tgen):
     section = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     old_section = json.dumps(EXPECTED, indent=2) + "\n"
     policy = copy(EXPECTED)
-    policy["frr-filter:lib"] = {
+    policy[policy_model.FILTER] = {
         "prefix-list": [
-            {
-                "type": "ipv4",
-                "name": name,
-                "entry": [
-                    {"sequence": 5, "action": "permit", "ipv4-prefix": "10.0.0.0/8"}
-                ],
-            }
+            policy_model.prefix_list(
+                "ipv4", name, policy_model.prefix(5, "permit", "10.0.0.0/8")
+            )
         ]
     }
-    policy["frr-route-map:lib"] = {
-        "route-map": [{"name": name, "entry": [{"sequence": 10, "action": "permit"}]}]
+    policy[policy_model.ROUTE_MAP] = {
+        "route-map": [policy_model.route_map(name, policy_model.entry(10, "permit"))]
     }
     policy_section = json.dumps(policy, indent=2, ensure_ascii=False) + "\n"
     path = "/tmp/locale-text.conf"
@@ -1862,22 +1859,18 @@ def refused_for(node, fname, daemons):
             assert "Lines To" not in out, (daemon, mode, out)
 
 
-POLICY = {
-    "frr-filter:lib": {
-        "prefix-list": [
-            {
-                "type": "ipv4",
-                "name": "PL",
-                "entry": [
-                    {"sequence": 5, "action": "permit", "ipv4-prefix": "10.0.0.0/8"}
-                ],
-            }
+POLICY = policy_model.together(
+    policy_model.filters(
+        prefix_lists=[
+            policy_model.prefix_list(
+                "ipv4", "PL", policy_model.prefix(5, "permit", "10.0.0.0/8")
+            )
         ]
-    },
-    "frr-route-map:lib": {
-        "route-map": [{"name": "M", "entry": [{"sequence": 10, "action": "permit"}]}]
-    },
-}
+    ),
+    policy_model.route_maps(
+        policy_model.route_map("M", policy_model.entry(10, "permit"))
+    ),
+)
 
 # mgmtd and the daemons here that take configuration from it, running or not
 CLIENTS = ("mgmtd", "bgpd", "zebra", "staticd", "ospfd", "isisd", "pimd", "bfdd")
@@ -1909,7 +1902,7 @@ def test_frr_reload_daemon_of_a_client(tgen):
             fname = topotest.get_file(target)
             files.append(fname)
             refused_for(r1, fname, CLIENTS)
-            assert datastore(r1, "running", "/frr-route-map:lib")
+            assert datastore(r1, "running", policy_model.ROUTE_MAPS)
             assert model(r1) == EXPECTED
     finally:
         fname = topotest.get_file(with_section(text, EXPECTED))
@@ -1917,7 +1910,7 @@ def test_frr_reload_daemon_of_a_client(tgen):
         r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
         for fname in files:
             os.unlink(fname)
-    assert not datastore(r1, "running", "/frr-route-map:lib")
+    assert not datastore(r1, "running", policy_model.ROUTE_MAPS)
     assert model(r1) == EXPECTED
     expect(check_irb_resolved, r1)
 

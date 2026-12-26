@@ -24,6 +24,7 @@ import re
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, config_refused, native_edit_ok
 from lib.policy_model import FILTER, ROUTE_MAP, running
 from lib.topogen import Topogen
@@ -184,26 +185,16 @@ def test_text_command_refused(tgen):
 
 
 def pl_entry(prefix, sequence=10):
-    return {
-        FILTER: {
-            "prefix-list": [
-                {
-                    "type": "ipv4",
-                    "name": "PL",
-                    "entry": [
-                        {
-                            "sequence": sequence,
-                            "action": "permit",
-                            "ipv4-prefix": prefix + "/24",
-                        }
-                    ],
-                }
-            ]
-        }
-    }
+    return policy_model.filters(
+        prefix_lists=[
+            policy_model.prefix_list(
+                "ipv4", "PL", policy_model.prefix(sequence, "permit", prefix + "/24")
+            )
+        ]
+    )
 
 
-PL_ENTRY_10 = "/frr-filter:lib/prefix-list[type='ipv4'][name='PL']/entry[sequence='10']"
+PL_ENTRY_10 = policy_model.at_prefix_list("ipv4", "PL", 10)
 
 
 def test_native_edit(tgen):
@@ -275,7 +266,7 @@ def test_reload(tgen):
             for action in entry.get("set-action", []):
                 # an identity of the leaf's own module prints without it
                 if action["action"] in ("set-metric", "frr-route-map:set-metric"):
-                    action["rmap-set-action"]["value"] = 88
+                    policy_model.value_of(action)["value"] = 88
                     changed += 1
     assert changed == 1, section[ROUTE_MAP]
     write_file(r2, conf, saved_file(r2, conf, section))

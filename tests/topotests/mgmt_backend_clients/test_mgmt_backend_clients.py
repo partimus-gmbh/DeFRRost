@@ -21,6 +21,7 @@ bfdd, pbrd and sharpd.
 import os
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -52,8 +53,8 @@ EXTRA = [
 ]
 
 DEFAULTS = "/frr-defaults:defaults"
-FILTER = "/frr-filter:lib"
-ROUTE_MAP = "/frr-route-map:lib"
+FILTER = policy_model.FILTERS
+ROUTE_MAP = policy_model.ROUTE_MAPS
 SYSTEM = "/frr-system:system"
 FRR_KEY_CHAINS = "/frr-key-chain:key-chains"
 SERVICES = "/frr-services:services"
@@ -108,7 +109,7 @@ EXPECTED = {
         "config": {
             SYSTEM,
             "/frr-bgp:bgp",
-            "/frr-bgp-policy:bgp-policy",
+            policy_model.BGP_LISTS,
             FILTER,
             ROUTE_MAP,
             VRF + "/linux-vrf",
