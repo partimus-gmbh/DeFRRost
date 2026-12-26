@@ -214,6 +214,18 @@ static void settle(void)
 	} while (judge);
 }
 
+/* zebra has no route to hop any more */
+static void unreachable(struct bgp *bgp, const char *hop)
+{
+	const struct zapi_nht_answer header = { .producer = ZAPI_NHT_PRODUCER_RIB };
+	struct zapi_route nhr = { .safi = SAFI_UNICAST };
+	struct prefix match;
+
+	given("an address", str2prefix(hop, &match));
+	nhr.prefix = match;
+	bgp_nexthop_update(vrf_lookup_by_id(bgp->vrf_id), &match, &nhr, &header);
+}
+
 /* the walk over the readers of a setting of bgp that changed */
 static void run_event(struct bgp *bgp)
 {
@@ -778,6 +790,182 @@ static void host_case(void)
 	end();
 }
 
+/* the event that gives the selected routes to zebra, and learns of segments by them */
+static void zebra_told(void)
+{
+	struct event now;
+
+	while (bm->t_bgp_zebra_route) {
+		now = *bm->t_bgp_zebra_route;
+		event_cancel(&bm->t_bgp_zebra_route);
+		now.func(&now);
+	}
+}
+
+/*
+ * What ends while an answer is given to the paths of an entry, one behind the
+ * other, and copies of the later ones wait. The routes of three rows of the
+ * bridge domain: of two originators, sent by PE_A and PE_B, and a host of PE_A.
+ */
+struct ending {
+	struct prefix_evpn imet[2], host;
+};
+
+static void ending_routes(struct ending *e, bool there)
+{
+	static const char *const originators[] = { ORIGINATOR, "192.0.2.10" };
+	const struct more more = { .target = "65001:100" };
+	struct ethaddr mac = { .octet = { 0x02, 0, 0, 0, 0x77, 0x02 } };
+	const struct prefix *keys[] = { (struct prefix *)&e->imet[0], (struct prefix *)&e->imet[1],
+					(struct prefix *)&e->host };
+	struct ipaddr address;
+
+	for (size_t i = 0; i < array_size(e->imet); i++) {
+		str2ipaddr(originators[i], &address);
+		build_evpn_type3_prefix(&e->imet[i], 0, &address);
+	}
+	str2ipaddr("10.3.0.1", &address);
+	build_evpn_type2_prefix(&e->host, 0, &mac, &address);
+	for (size_t i = 0; i < array_size(keys); i++) {
+		if (!there) {
+			withdrawn_of(def, PE_A, 1, keys[i], AFI_L2VPN, SAFI_EVPN);
+			withdrawn_of(def, PE_B, 1, keys[i], AFI_L2VPN, SAFI_EVPN);
+			continue;
+		}
+		route_of(def, PE_A, 1, keys[i], AFI_L2VPN, SAFI_EVPN, more);
+		if (keys[i] != (struct prefix *)&e->host)
+			route_of(def, PE_B, 1, keys[i], AFI_L2VPN, SAFI_EVPN, more);
+	}
+	if (!there)
+		return;
+	answer(def, PE_A, 0, 10, false);
+	answer(def, PE_B, 0, 20, false);
+	for (size_t i = 0; i < array_size(e->imet); i++)
+		given("a row with two copies", paths_of(row_of(bd100->ip_table, keys[i])) == 2);
+}
+
+/* PE_A's route p in the EVPN table, or NULL */
+static struct bgp_path_info *received(const struct prefix_evpn *p)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct prefix_rd rd;
+
+	rd_of(PE_A, 1, &rd);
+	dest = bgp_safi_node_lookup(def->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN,
+				    (const struct prefix *)p, &rd);
+	if (!dest)
+		return NULL;
+	pi = bgp_dest_get_bgp_path_info(dest);
+	bgp_dest_unlock_node(dest);
+	return pi;
+}
+
+/* both rows went to PE_B, by the walk itself */
+static void rows_left(const struct ending *e)
+{
+	for (size_t i = 0; i < array_size(e->imet); i++) {
+		struct bgp_dest *dest = row_of(bd100->ip_table, (struct prefix *)&e->imet[i]);
+
+		check("the copy of the row is gone", dest && paths_of(dest) == 1);
+		check("the other one is selected", dest && selects(dest, PE_B));
+	}
+	check("no destination waits", !bgp_path_dest_selections_pending());
+}
+
+/*
+ * The copies end with their routes, and with the last one a segment of PE_A
+ * alone. A segment of others ends by what zebra is told, in an event of its own.
+ * Only where a bridge domain goes down the selection tells zebra itself: that
+ * is set here, to have the segment end in the walk.
+ */
+static void copies_end_case(void)
+{
+	const struct more more = { .target = "65001:100" };
+	const uint32_t tags[] = { 0, BGP_EVPN_AD_ES_ETH_TAG };
+	struct prefix_evpn ad[array_size(tags)];
+	struct ipaddr none = {};
+	struct ending e;
+	esi_t remote;
+
+	begin("the way to a VTEP is gone: its copies and a segment end in the walk");
+	str_to_esi("03:00:00:5e:00:53:00:00:00:02", &remote);
+	ending_routes(&e, true);
+	ipaddr_set_v4(&none, (struct in_addr){});
+	for (size_t i = 0; i < array_size(tags); i++) {
+		build_evpn_type1_prefix(&ad[i], tags[i], &remote, none);
+		route_of(def, PE_A, 1, (struct prefix *)&ad[i], AFI_L2VPN, SAFI_EVPN, more);
+	}
+	zebra_told();
+	given("the segment", !!bgp_evpn_es_find(&remote));
+	SET_FLAG(def->flags, BGP_FLAG_VNI_DOWN);
+	unreachable(def, PE_A);
+	UNSET_FLAG(def->flags, BGP_FLAG_VNI_DOWN);
+	rows_left(&e);
+	check("the segment is gone", !bgp_evpn_es_find(&remote));
+	settle();
+	for (size_t i = 0; i < array_size(tags); i++)
+		withdrawn_of(def, PE_A, 1, (struct prefix *)&ad[i], AFI_L2VPN, SAFI_EVPN);
+	ending_routes(&e, false);
+	end();
+}
+
+/* a path that a restart of its neighbor keeps is deleted when its next hop is lost */
+static void path_ends_case(void)
+{
+	struct bgp_path_info *pi;
+	struct ending e;
+
+	begin("the way to a restarting VTEP is gone: its paths end in the walk");
+	ending_routes(&e, true);
+	for (size_t i = 0; i < array_size(e.imet); i++) {
+		pi = received(&e.imet[i]);
+		given("the route", !!pi);
+		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_STALE);
+		bgp_path_info_note_set(pi, BGP_PATH_RESTART_KEPT);
+	}
+	unreachable(def, PE_A);
+	rows_left(&e);
+	for (size_t i = 0; i < array_size(e.imet); i++) {
+		pi = received(&e.imet[i]);
+		check("the path is withdrawn, not reaped in the walk",
+		      pi && CHECK_FLAG(pi->flags, BGP_PATH_REMOVED));
+	}
+	settle();
+	check("its selection reaps it", !received(&e.imet[0]) && !received(&e.imet[1]));
+	ending_routes(&e, false);
+	end();
+}
+
+/*
+ * The selection that a copy waits for reaps the copy, the last path of its
+ * destination, and with the last one the record of the copies.
+ */
+static void copy_reaped_case(void)
+{
+	struct bgp_path_info *pi, *copies[4];
+	struct bgp_copy_link *link;
+	struct ending e;
+	size_t n = 0;
+
+	begin("withdrawn copies wait: their selection in the walk reaps them");
+	ending_routes(&e, true);
+	pi = received(&e.host);
+	given("the host's route with copies", pi && pi->copies);
+	frr_each (bgp_copy_links, &pi->copies->links, link)
+		if (n < array_size(copies))
+			copies[n++] = link->copy;
+	given("one in each table of the bridge domain", n == 2);
+	for (size_t i = 0; i < n; i++)
+		bgp_path_info_mark_for_delete(copies[i]->net, copies[i]);
+	given("both wait", bgp_path_dest_selections_pending() == 2);
+	answer(def, PE_A, 0, 30, false);
+	check("the route has no copy any more", !pi->copies);
+	check("no destination waits", !bgp_path_dest_selections_pending());
+	ending_routes(&e, false);
+	end();
+}
+
 static void segment_case(void)
 {
 	struct prefix_evpn evp;
@@ -927,6 +1115,9 @@ int main(void)
 	aigp_policy_case();
 	bridge_domain_case();
 	host_case();
+	copies_end_case();
+	path_ends_case();
+	copy_reaped_case();
 	segment_case();
 	network_case();
 	table_map_case();
