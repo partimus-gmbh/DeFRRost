@@ -11,6 +11,7 @@
 
 #include <zebra.h>
 #include <libgen.h>
+#include <linux/if.h>
 
 #include "lib/prefix.h"
 #include "lib/stream.h"
@@ -68,11 +69,19 @@ static void zserv_encode_interface(struct stream *s, struct interface *ifp)
 {
 	/* Interface information. */
 	struct zebra_if *zif = ifp->info;
+	uint64_t flags = ifp->flags;
+
+	/*
+	 * Down for every client, by the flags too: the kernel gives a device that is held
+	 * protodown its carrier back when its lower device changes.
+	 */
+	if (ZEBRA_IF_IS_PROTODOWN(zif))
+		UNSET_FLAG(flags, IFF_RUNNING | IFF_LOWER_UP);
 
 	stream_put(s, ifp->name, IFNAMSIZ);
 	stream_putl(s, ifp->ifindex);
 	stream_putc(s, ifp->status);
-	stream_putq(s, ifp->flags);
+	stream_putq(s, flags);
 	stream_putc(s, ifp->ptm_enable);
 	stream_putc(s, ifp->ptm_status);
 	stream_putl(s, ifp->metric);
