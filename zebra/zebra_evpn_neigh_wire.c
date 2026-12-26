@@ -564,7 +564,6 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 	struct zfdb_table *table = zneigh_table();
 	const struct zfdb_key key = key_on(ifp, ip);
 	struct zneigh_facts facts = {};
-	const struct zneigh_obj *obj;
 	struct zebra_evpn *zevpn;
 
 	if (!table || !key.incarnation)
@@ -591,15 +590,10 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		facts_l2(&facts, zevpn, ip, &none, &row->mac);
 		facts.at_segment = host_at_segment(zevpn, &row->mac);
 		/* the bridge tells of the host's MAC before the SVI hears the host */
-		if (row->whose == ZNEIGH_REMOTE && facts.kind == ZNEIGH_KIND_REMOTE &&
-		    memcmp(&row->mac, &facts.mac, ETH_ALEN))
+		if ((row->whose == ZNEIGH_REMOTE || row->whose == ZNEIGH_SYNC) &&
+		    facts.kind == ZNEIGH_KIND_REMOTE && memcmp(&row->mac, &facts.mac, ETH_ALEN))
 			facts.said_here = mac_is_here(zevpn, &row->mac);
-		/* what is known of the row matters where zebra has written one */
-		obj = row->whose == ZNEIGH_SYNC || facts.said_here ||
-				      facts.kind == ZNEIGH_KIND_LOCAL
-			      ? zneigh_table_find(table, &key)
-			      : NULL;
-		what = zneigh_news(&facts, row, obj);
+		what = zneigh_news(&facts, row, zneigh_table_find(table, &key));
 		/* before the news, which can ask for it, and for an entry that they make */
 		note_heard(zevpn, ip, row);
 		news(zevpn, ifp, ip, row, what);

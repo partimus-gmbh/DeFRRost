@@ -301,40 +301,48 @@ static bool other_has_it(const struct zneigh_facts *facts, const struct zneigh_r
 }
 
 /*
- * The row had this MAC before. The messages tell, and they are in the kernel's order
- * among each other. They do not tell what zebra has written in between. Over the row
- * of a host elsewhere no host gets one of the kernel's own, so what zebra wrote there
- * is later than the message.
+ * Nobody had this row before with this MAC: somebody has put it there now. The object
+ * knows the row best, with what zebra has written, of which no message tells. Without
+ * one it is the message before.
  */
-static bool had_mac(const struct zneigh_facts *facts, const struct zneigh_row *row,
-		    const struct zneigh_obj *obj)
+static bool row_is_new(const struct zneigh_facts *facts, const struct zneigh_row *row,
+		       const struct zneigh_obj *obj)
 {
-	if (facts->before.whose == ZNEIGH_NOBODYS || !mac_same(&row->mac, &facts->before.mac))
-		return false;
-	return facts->kind == ZNEIGH_KIND_REMOTE || !mac_is_new(&row->mac, obj);
+	if (!obj || is_zero_mac(&obj->shown))
+		return facts->before.whose == ZNEIGH_NOBODYS ||
+		       !mac_same(&row->mac, &facts->before.mac);
+	return obj->shown_whose != row->whose || !mac_same(&row->mac, &obj->shown);
 }
 
 /*
- * Whether a message about a row is a word of its host. The rest is the kernel's own
- * doing with the MAC it has, whether there still is a host or not:
+ * Whether a message about a row that was there says that its host has answered. The
+ * rest is the kernel's own doing with the MAC it has, whether there still is a host or
+ * not:
  *
- * - DELAY and PROBE: it asks. An answer is told.
- * - STALE: a host has put its MAC into the row. One that the row had already has
- *   grown old.
- * - REACHABLE: a host has answered. Without a question before, the timer of the
- *   kernel has found that an older confirmation still counts. A question of zebra's
- *   is not told, there can be one while a port here has the MAC of the entry.
+ * - STALE: the row has grown old. A host that says the MAC which the row has changes
+ *   nothing, and nothing is told.
+ * - DELAY and PROBE: the kernel asks. An answer is told.
+ * - REACHABLE without a PROBE before: the timer of the kernel has found that an older
+ *   confirmation still counts. A question of zebra's is not told, there can be one
+ *   while a port here has the MAC of the entry.
  */
-static bool host_spoke(const struct zneigh_facts *facts, const struct zneigh_row *row,
-		       const struct zneigh_obj *obj)
+static bool old_row_answers(const struct zneigh_facts *facts, const struct zneigh_row *row)
 {
-	if (CHECK_FLAG(row->state, NUD_DELAY | NUD_PROBE))
-		return false;
-	if (CHECK_FLAG(row->state, NUD_NOARP | NUD_PERMANENT) || !had_mac(facts, row, obj))
+	if (CHECK_FLAG(row->state, NUD_NOARP | NUD_PERMANENT))
 		return true;
 	return CHECK_FLAG(row->state, NUD_REACHABLE) &&
 	       (CHECK_FLAG(facts->before.state, NUD_PROBE) ||
 		(facts->here && mac_same(&row->mac, &facts->mac)));
+}
+
+/* The message about a row says no more than the one before */
+static bool nothing_new(const struct zneigh_facts *facts, const struct zneigh_row *row,
+			const struct zneigh_obj *obj)
+{
+	/* the question can be zebra's, and the answer is told */
+	if (CHECK_FLAG(row->state, NUD_DELAY | NUD_PROBE) && mac_same(&row->mac, &facts->mac))
+		return true;
+	return !row_is_new(facts, row, obj) && !old_row_answers(facts, row);
 }
 
 /* What the kernel's own row says of its host */
@@ -343,7 +351,7 @@ static enum zneigh_news news_of_host(const struct zneigh_facts *facts,
 {
 	bool counts = !facts->at_segment && !facts->claimed;
 
-	if (other_has_it(facts, row) && !host_spoke(facts, row, obj))
+	if (other_has_it(facts, row) && nothing_new(facts, row, obj))
 		return ZNEIGH_NEWS_NONE;
 	/*
 	 * Nobody has said here that the address is a host's: the question can be
@@ -377,10 +385,13 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 							: ZNEIGH_NEWS_NOT_ACTIVE;
 		break;
 	case ZNEIGH_SYNC:
-		if (facts->kind == ZNEIGH_KIND_REMOTE && !host_spoke(facts, row, obj))
+		if (facts->kind == ZNEIGH_KIND_REMOTE && nothing_new(facts, row, obj))
 			break;
 		if (host_answers(facts, row))
 			return ZNEIGH_NEWS_ANSWERED;
+		/* a claim leaves the mark at the row, and is asked as over a remote one */
+		if (host_has_come(facts, row, obj))
+			return ZNEIGH_NEWS_NOT_ACTIVE;
 		if (facts->kind == ZNEIGH_KIND_LOCAL &&
 		    (mac_same(&row->mac, &facts->mac) || host_said(&row->mac, obj)))
 			return ZNEIGH_NEWS_NOT_ACTIVE;

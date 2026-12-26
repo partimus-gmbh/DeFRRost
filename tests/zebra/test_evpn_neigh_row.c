@@ -582,6 +582,19 @@ static bool host_answers(const struct krow *k, enum zneigh_whose whose, bool loc
 }
 
 /*
+ * A route has the address, and the row is still that of a host a peer told of.
+ * new: the row had another MAC or none. claims: a host here has put it there
+ */
+static enum zneigh_news over_synced_row(const struct krow *k, bool new, bool claims)
+{
+	if (k->state == NUD_NOARP || k->state == NUD_PERMANENT)
+		return ZNEIGH_NEWS_ANSWERED;
+	if (new && k->state == NUD_REACHABLE)
+		return ZNEIGH_NEWS_ANSWERED;
+	return new && claims ? ZNEIGH_NEWS_NOT_ACTIVE : ZNEIGH_NEWS_NONE;
+}
+
+/*
  * wrote_a: zebra has written the entry's MAC. If not, the entry is newer than the operation
  * at_segment: the host is at a segment, it is here while it answers
  * active: the entry's host did
@@ -596,6 +609,7 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 	const struct zneigh_obj obj = {
 		.wrote = { mac_of(B), mac_of(wrote_a ? A : NO_MAC) },
 		.shown = mac_of(had),
+		.shown_whose = whose,
 	};
 	struct zneigh_facts facts = {
 		.has_l2 = entry != E_NO_L2,
@@ -628,14 +642,19 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 	const struct news_line *line = news_lines;
 	/* zebra's question can be read before the answer, and nobody here has said the address */
 	bool asked = whose == ZNEIGH_HOSTS && k->state == NUD_PROBE && entry == E_NONE;
-	/* the kernel asks for a host that others have the address of */
-	bool asks = whose == ZNEIGH_HOSTS && others &&
-		    (k->state == NUD_DELAY || k->state == NUD_PROBE);
+	/* the row had another MAC or none, as far as anybody knows */
+	bool new = had != k->mac;
+	bool set = k->state == NUD_NOARP || k->state == NUD_PERMANENT;
+	/* nobody has said anything: the kernel asks the one that has the address, or the old one */
+	bool silent = (!new && !set) ||
+		      ((k->state == NUD_DELAY || k->state == NUD_PROBE) && k->mac == A);
 
 	if (entry == E_NEXT_HOP || entry == E_NO_L2)
 		return news == ZNEIGH_NEWS_NONE;
-	if (asks || (asked && !at_segment))
+	if (whose == ZNEIGH_HOSTS && ((others && silent) || (asked && !at_segment)))
 		return news == ZNEIGH_NEWS_NONE;
+	if (whose == ZNEIGH_SYNC && entry == E_REMOTE)
+		return news == over_synced_row(k, new, here && k->mac != A && had_other);
 	while (line->whose != whose || !fits(line->answers, answers) ||
 	       !fits(line->local, local) || !fits(line->newer, newer))
 		line++;
@@ -3564,7 +3583,7 @@ int main(int argc, char **argv)
 	      walked_facts == 1966080 && walked_news == 311040 && walked_starts == 594 &&
 		      walked_paths == 15414 && walked_writers == 322744 &&
 		      walked_states == 597481 && walked_sayings == 111010 &&
-		      walked_claims == 348530 && walked_backs == 59131 &&
+		      walked_claims == 331432 && walked_backs == 59131 &&
 		      walked_static_backs == 143660);
 
 	quiet = true;
