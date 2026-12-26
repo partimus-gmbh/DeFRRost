@@ -5678,13 +5678,19 @@ static void rib_update_handle_kernel_route_down_possibility(struct nhg_walk *wal
 	rib_delete_dropped(rib_table->afi, rib_table->safi, p, src_p, re, re->nhe);
 }
 
+/* A route of zebra's, which the kernel has by an answer */
+static bool rib_route_is_installed(const struct route_entry *re)
+{
+	return !RIB_SYSTEM_ROUTE(re) && CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
+}
+
 /*
  * The kernel dropped the route with the link of its last nexthop. Its daemon
  * need not notice, and need not be there.
  */
 static bool rib_route_went_with_device(struct nhg_walk *walk, const struct route_entry *re)
 {
-	return !RIB_SYSTEM_ROUTE(re) && CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED) &&
+	return rib_route_is_installed(re) &&
 	       !zebra_nhg_kernel_keeps_route(walk, re->nhe, re->dplane_sequence);
 }
 
@@ -5763,11 +5769,16 @@ static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 				  rib_update_types_t types, enum rib_update_event event)
 {
 	struct route_entry *re, *next;
-	bool re_changed = false, went = false, stays = false;
+	bool re_changed = false;
+	/* the route of the last answer goes, also with a newer request on its way */
+	bool went = event == RIB_UPDATE_INTERFACE_DOWN && rib_node_went_with_device(walk, rn);
+
+	if (went)
+		rib_node_lost(rn);
 
 	RNODE_FOREACH_RE_SAFE (rn, re, next) {
-		stays = stays || CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
-		if (event == RIB_UPDATE_INTERFACE_DOWN && rib_route_went_with_device(walk, re)) {
+		if (event == RIB_UPDATE_INTERFACE_DOWN &&
+		    (went ? rib_route_is_installed(re) : rib_route_went_with_device(walk, re))) {
 			rib_node_lost(rn);
 			UNSET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
 			went = true;
@@ -5787,12 +5798,6 @@ static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 			SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 			re_changed = true;
 		}
-	}
-
-	if (event == RIB_UPDATE_INTERFACE_DOWN && !went && !stays &&
-	    rib_node_went_with_device(walk, rn)) {
-		rib_node_lost(rn);
-		went = true;
 	}
 
 	/*
