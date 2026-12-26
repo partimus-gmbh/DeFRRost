@@ -30,9 +30,8 @@
 static bool admin_started;
 
 struct admin_link {
+	const struct interface *ifp;
 	struct zebra_admin_reading reading;
-	ifindex_t ifindex;
-	char mark[ALTIFNAMSIZ];
 };
 
 struct admin_msg {
@@ -69,22 +68,26 @@ static int admin_talk(const struct interface *ifp, struct admin_msg *msg, uint16
 	return 0;
 }
 
-static void admin_read_mark(struct admin_link *link, struct rtattr *names)
+static void admin_mark_name(const struct interface *ifp, char *name, size_t size)
 {
+	snprintfrr(name, size, ADMIN_MARK "%d", ifp->ifindex);
+}
+
+/* A name like it with another number is somebody else's. */
+static bool admin_read_mark(const struct interface *ifp, struct rtattr *names)
+{
+	char mark[ALTIFNAMSIZ];
 	struct rtattr *a = RTA_DATA(names);
 	int len = RTA_PAYLOAD(names);
 
+	admin_mark_name(ifp, mark, sizeof(mark));
 	for (; RTA_OK(a, len); a = RTA_NEXT(a, len)) {
-		size_t size = RTA_PAYLOAD(a);
-
-		if ((a->rta_type & NLA_TYPE_MASK) != IFLA_ALT_IFNAME ||
-		    size > sizeof(link->mark) || size <= strlen(ADMIN_MARK) ||
-		    strncmp(RTA_DATA(a), ADMIN_MARK, strlen(ADMIN_MARK)))
-			continue;
-		link->reading.mark = true;
-		strlcpy(link->mark, RTA_DATA(a), MIN(size, sizeof(link->mark)));
-		return;
+		if ((a->rta_type & NLA_TYPE_MASK) == IFLA_ALT_IFNAME &&
+		    RTA_PAYLOAD(a) == strlen(mark) + 1 &&
+		    !memcmp(RTA_DATA(a), mark, strlen(mark) + 1))
+			return true;
 	}
+	return false;
 }
 
 static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
@@ -94,24 +97,23 @@ static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
 	struct rtattr *tb[IFLA_MAX + 1];
 	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifi));
 
-	if (h->nlmsg_type != RTM_NEWLINK || len < 0 || ifi->ifi_index != link->ifindex)
+	if (h->nlmsg_type != RTM_NEWLINK || len < 0 || ifi->ifi_index != link->ifp->ifindex)
 		return 0;
 	netlink_parse_rtattr(tb, IFLA_MAX, IFLA_RTA(ifi), len);
 	link->reading.ok = true;
 	link->reading.up = !!(ifi->ifi_flags & IFF_UP);
-	if (tb[IFLA_PROP_LIST])
-		admin_read_mark(link, tb[IFLA_PROP_LIST]);
+	link->reading.mark = tb[IFLA_PROP_LIST] && admin_read_mark(link->ifp, tb[IFLA_PROP_LIST]);
 	return 0;
 }
 
-static struct admin_link admin_look(const struct interface *ifp)
+static struct zebra_admin_reading admin_look(const struct interface *ifp)
 {
-	struct admin_link link = { .ifindex = ifp->ifindex };
+	struct admin_link link = { .ifp = ifp };
 	struct admin_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
 
 	if (admin_talk(ifp, &msg, RTM_GETLINK, admin_look_answer, &link))
 		link.reading.ok = false;
-	return link;
+	return link.reading;
 }
 
 static int admin_write_mark(const struct interface *ifp, bool on, const char *name)
@@ -159,18 +161,15 @@ static const char *admin_op_str(enum zebra_admin_op op)
 	return "do nothing";
 }
 
-static int admin_write(const struct interface *ifp, enum zebra_admin_op op,
-		       const struct admin_link *link)
+static int admin_write(const struct interface *ifp, enum zebra_admin_op op)
 {
 	const struct zebra_if *zif = ifp->info;
 	char name[ALTIFNAMSIZ];
 	int err;
 
-	if (op == ZEBRA_ADMIN_MARK) {
-		snprintfrr(name, sizeof(name), ADMIN_MARK "%d", ifp->ifindex);
-		err = admin_write_mark(ifp, true, name);
-	} else if (op == ZEBRA_ADMIN_UNMARK) {
-		err = admin_write_mark(ifp, false, link->mark);
+	if (op == ZEBRA_ADMIN_MARK || op == ZEBRA_ADMIN_UNMARK) {
+		admin_mark_name(ifp, name, sizeof(name));
+		err = admin_write_mark(ifp, op == ZEBRA_ADMIN_MARK, name);
 	} else {
 		err = admin_write_link(ifp, op == ZEBRA_ADMIN_UP);
 	}
@@ -210,18 +209,16 @@ static void admin_event(struct interface *ifp, const struct zebra_admin_event *e
 		.open_question = admin_open_question(ifp, event->type),
 	};
 	struct zebra_admin_event ev = *event;
-	struct admin_link link = {};
 	enum zebra_admin_op op;
 	int64_t now;
 
 	while ((op = zebra_admin_step(&zif->admin, &ev, &env, admin_now())) != ZEBRA_ADMIN_NOTHING) {
 		if (op == ZEBRA_ADMIN_LOOK) {
-			link = admin_look(ifp);
 			ev = (struct zebra_admin_event){ .type = ZEBRA_ADMIN_EV_READING,
-							 .reading = link.reading };
+							 .reading = admin_look(ifp) };
 		} else {
 			ev = (struct zebra_admin_event){ .type = ZEBRA_ADMIN_EV_DONE,
-							 .error = admin_write(ifp, op, &link) };
+							 .error = admin_write(ifp, op) };
 		}
 	}
 
