@@ -5523,6 +5523,7 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	for (dest = bgp_table_top(vpn->ip_table); dest;
 	     dest = bgp_route_next(dest))
 		update_advertise_vni_route(bgp, vpn, dest);
+	bgp_evpn_outdated_domain_changed(vpn->bgp_vrf, vpn);
 }
 
 void bgp_evpn_vni_advertise_global(struct bgp *bgp, struct evpn_bd *vpn)
@@ -5566,6 +5567,7 @@ static int delete_withdraw_vni_routes(struct bgp *bgp, struct evpn_bd *vpn)
 
 
 	delete_global_ead_evi_routes(bgp, vpn);
+	bgp_evpn_outdated_domain_changed(vpn->bgp_vrf, vpn);
 	return 0;
 }
 

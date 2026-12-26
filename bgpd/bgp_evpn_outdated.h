@@ -63,7 +63,8 @@ extern void bgp_evpn_outdated_host_changed(const struct bgp *tenant, const struc
 
 /*
  * vpn is a bridge domain of tenant now, or is none any more: its link has been made
- * or has ended already. The same for each host of this node in it.
+ * or has ended already. Or it gets an RD or loses it, which its hosts are announced
+ * with. The same for each host of this node in it.
  */
 extern void bgp_evpn_outdated_domain_changed(const struct bgp *tenant, const struct evpn_bd *vpn);
 

@@ -107,9 +107,9 @@ static bool outdated_asked(const struct bgp_evpn_mobility_path *path)
 /*
  * The route of this node's own host with the address of dest in a bridge domain
  * of tenant. It is judged where it is what this node announces: the selection of
- * the address took it. One that is beaten, waits for the end of a graceful
- * restart or stands for a peer's host on a segment (proxy) says nothing. Not
- * judged: there is none.
+ * the address took it, and the bridge domain has an RD (bgp_evpn_own_settle()).
+ * One that is beaten, waits for the end of a graceful restart or stands for a
+ * peer's host on a segment (proxy) says nothing. Not judged: there is none.
  */
 static struct bgp_evpn_mobility_path outdated_own(const struct bgp *tenant,
 						  const struct bgp_dest *dest)
@@ -134,6 +134,8 @@ static struct bgp_evpn_mobility_path outdated_own(const struct bgp *tenant,
 		ip.ipaddr_v6 = p->u.prefix6;
 	}
 	for (ALL_LIST_ELEMENTS_RO(tenant->l2vnis, node, vpn)) {
+		if (!evpn_bd_held_rd(vpn))
+			continue;
 		build_evpn_type2_prefix(&evp, vpn->eth_tag, &no_mac, &ip);
 		host = evpn_bd_node_lookup(vpn, &evp, NULL);
 		if (!host)
