@@ -2538,6 +2538,24 @@ static void comes_with_a_static_mac(void)
 	clean();
 }
 
+/* No route has named the addresses when their instance ends: the rows go without it */
+static void instance_ends_in_the_start(void)
+{
+	clean();
+	kernel_has(svi10, 1, ZNEIGH_REMOTE, &mac_a, NUD_NOARP);
+	kernel_has(svi10, 2, ZNEIGH_SYNC, &mac_b, NUD_STALE);
+	settle();
+	zebra_evpn_neigh_del_all(evpn, 1, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_mac_del_all(evpn, 1, 0, DEL_ALL_MAC, NULL);
+	l2_freed(evpn);
+	settle();
+	rows("an instance ends in the start, its old rows wait",
+	     "svi10 1 remote a, svi10 2 sync b");
+	zneigh_start_ends();
+	settle();
+	rows("the start is over, they are nobody's", "svi10 2 host b");
+}
+
 static void comes_with_its_mac_and_is_heard(void)
 {
 	comes_with_its_mac(true);
@@ -2993,6 +3011,7 @@ int main(int argc, char **argv)
 		alone(queued_when_the_wish_changes);
 		alone(old_row_and_route);
 		alone(row_of_an_earlier_zebra);
+		alone(instance_ends_in_the_start);
 		alone(before_its_svi);
 		alone(two_in_a_vlan);
 		alone(two_in_a_vlan_single);

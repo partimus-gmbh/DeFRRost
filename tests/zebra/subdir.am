@@ -1311,6 +1311,7 @@ tests_zebra_test_zebra_evpn_fdb_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_t
 	-Wl,--wrap=zsvc_vni_mac_delivery -Wl,--wrap=zsvc_irb_devices_schedule \
 	-Wl,--wrap=dplane_fdb_read_specific_mac -Wl,--wrap=zsvc_vni_default_gateway_as_static -Wl,--wrap=zsvc_adv_begin \
 	-Wl,--wrap=zsvc_adv_warn_delay -Wl,--wrap=zsvc_adv_desired -Wl,--wrap=zebra_evpn_vni_admitted \
+	-Wl,--wrap=zebra_evpn_on \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=_event_add_timer -Wl,--wrap=dplane_ctx_get_evpn_replay_read \
 	-Wl,--wrap=hash_iterate
 tests_zebra_test_zebra_evpn_fdb_wire_LDADD = \
