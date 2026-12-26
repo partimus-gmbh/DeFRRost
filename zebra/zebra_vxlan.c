@@ -3518,6 +3518,7 @@ static void zevpn_print_entry(const struct zevpn_inst_entry *e, struct vty *vty,
 		if (!zevpn_look_has_instance(&look)) {
 			json_object_int_add(json, "vni", e->vni);
 			json_object_string_add(json, "type", type);
+			json_object_string_add(json, "vxlanIf", "None");
 		}
 		zevpn_vni_state_json(e, &look, json);
 		return;

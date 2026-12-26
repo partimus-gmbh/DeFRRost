@@ -146,6 +146,7 @@ for case in [
     "leaves: the state of a tenant",
     "leaves: the state of a domain",
     "declared: no device",
+    "declared: each JSON view has None for the device",
     "declared: one has a device",
     "declared: the instance is that of another declaration",
     "declared: it has two devices",

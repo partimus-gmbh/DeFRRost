@@ -3244,6 +3244,43 @@ static void check_vnis(const char *name, const char *want)
 	check(name, got, want);
 }
 
+/* The device that an entry without an instance shows, "102 None " */
+static void no_device_says(char *said, size_t size, json_object *entry)
+{
+	json_object *vni = NULL, *device = NULL, *instance = NULL;
+
+	json_object_object_get_ex(entry, "vni", &vni);
+	json_object_object_get_ex(entry, "vxlanIf", &device);
+	json_object_object_get_ex(entry, "instance", &instance);
+	if (!json_object_get_boolean(instance))
+		csnprintfrr(said, size, "%s %s ", json_object_get_string(vni),
+			    device ? json_object_get_string(device) : "says nothing");
+}
+
+/* The list, the details and the one VNI show it alike */
+static void check_no_device(const char *name, const char *want)
+{
+	char said[256] = "", details[256] = "", single[256] = "", got[1024], cmd[64];
+	json_object *json = json_tokener_parse(show_by("show evpn vni json")), *one;
+	struct json_object_iterator at, end;
+
+	JSON_FOREACH (json, at, end) {
+		no_device_says(said, sizeof(said), json_object_iter_peek_value(&at));
+		snprintfrr(cmd, sizeof(cmd), "show evpn vni %s json",
+			   json_object_iter_peek_name(&at));
+		one = json_tokener_parse(show_by(cmd));
+		no_device_says(single, sizeof(single), one);
+		json_object_put(one);
+	}
+	json_object_put(json);
+	json = json_tokener_parse(show_by("show evpn vni detail json"));
+	for (size_t i = 0; i < json_object_array_length(json); i++)
+		no_device_says(details, sizeof(details), json_object_array_get_idx(json, i));
+	json_object_put(json);
+	snprintfrr(got, sizeof(got), "%s/ %s/ %s", said, details, single);
+	check(name, got, want);
+}
+
 /* While EVPN is off no show has a host to say, and none needs an EVPN VRF. */
 static void off_shows(const char *when)
 {
@@ -3341,6 +3378,8 @@ static void declared_rows(void)
 	zebra_settle();
 	check_vnis("declared: no device",
 		   "101 no-vxlan-device; 102 no-vxlan-device; 4001 no-vxlan-device*");
+	check_no_device("declared: each JSON view has None for the device",
+			"101 None 102 None / 101 None 102 None / 101 None 102 None ");
 	vxlan_new("vx101", 101, 11, false);
 	zebra_settle();
 	check_vnis("declared: one has a device",

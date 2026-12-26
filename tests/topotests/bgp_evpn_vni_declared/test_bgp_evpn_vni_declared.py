@@ -186,6 +186,21 @@ def test_the_details_have_each_declared_vni(r1):
     expect(lambda: set(vni_details(r1)), set(WANT), "show evpn vni detail")
 
 
+def test_no_instance_no_device(r1):
+    "Each JSON view has None for the device of a VNI without an instance."
+
+    def devices(entries):
+        return {
+            vni: entry.get("vxlanIf")
+            for vni, entry in entries.items()
+            if not entry["instance"]
+        }
+
+    want = {110: "None", 120: "None"}
+    views = (vni_list, vni_details, one_by_one)
+    expect(lambda: [devices(view(r1)) for view in views], [want] * 3, "the devices")
+
+
 def test_the_list_says_why_a_vni_is_down(r1):
     expect(
         lambda: {vni: word(entry) for vni, entry in vni_list(r1).items()},
