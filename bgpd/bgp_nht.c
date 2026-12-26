@@ -2310,8 +2310,36 @@ static void bgp_nht_entries_take(struct bgp_nht_readers *found, const struct bgp
 	}
 }
 
+/* The metric that path reads, BGP_NHT_METRIC_NOT_TOLD while its entry waits for an answer */
+static uint32_t bgp_path_nht_metric_told(const struct bgp_path_info *path)
+{
+	return path->nexthop && !CHECK_FLAG(path->nexthop->flags, BGP_NEXTHOP_ANSWERED)
+		       ? BGP_NHT_METRIC_NOT_TOLD
+		       : bgp_path_igp_metric(path);
+}
+
+/*
+ * path is on the entry that its question leads to now, and read the metric told
+ * before. The import maps that read it get the one of this entry, at once or
+ * with the answer that the entry waits for.
+ */
+static void bgp_path_nht_import_maps_follow(struct bgp_path_info *path, uint32_t told)
+{
+	const struct bgp_table *table = bgp_dest_table(path->net);
+	const uint32_t metric = bgp_path_nht_metric_told(path);
+
+	if (table->safi != SAFI_MPLS_VPN || CHECK_FLAG(path->flags, BGP_PATH_HISTORY) ||
+	    !vpn_leak_path_received(table->bgp, path))
+		return;
+	if (metric == BGP_NHT_METRIC_NOT_TOLD)
+		path->nexthop->metric_told = metric;
+	else if (metric != told)
+		vpn_leak_path_ask_readers(path, BGP_VPN_MAP_IGP_METRIC);
+}
+
 static void bgp_path_nht_compare_now(struct bgp_path_info *path, unsigned int inputs)
 {
+	const uint32_t metric_told = bgp_path_nht_metric_told(path);
 	struct bgp_dest *dest = path->net;
 	const struct bgp_table *table = bgp_dest_table(dest);
 	struct bgp_path_nht_again_facts facts;
@@ -2319,6 +2347,7 @@ static void bgp_path_nht_compare_now(struct bgp_path_info *path, unsigned int in
 	struct bgp_nexthop_cache *bnc;
 
 	result = bgp_path_nht_sync(path);
+	bgp_path_nht_import_maps_follow(path, metric_told);
 	bnc = path->nexthop;
 	facts = (struct bgp_path_nht_again_facts){
 		.says = result.says,
