@@ -192,15 +192,15 @@ static struct zfdb_br_claim claim_mac(struct zebra_evpn *zevpn, const struct zfd
 	if (!mac)
 		return claim;
 	claim.frozen = zebra_evpn_mac_frozen(mac);
-	if (CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL)) {
+	if (zevpn_mac_at_node(&mac->own)) {
 		claim.place = ZFDB_DEV_PLACE_LOCAL;
 		claim.at = place_in(zebra_evpn_mac_access_port(mac), br_if);
-		claim.gateway = CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_IRB);
+		claim.gateway = mac->own.gateway;
 		claim.peer_static = zebra_evpn_mac_is_static(mac);
-		claim.inactive = CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL_INACTIVE);
+		claim.inactive = mac->own.host == ZEVPN_MAC_HOST_SILENT;
 		if (claim.peer_static)
 			claim.goes = zebra_evpn_mac_place(mac);
-	} else if (CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_REMOTE)) {
+	} else if (mac->own.remote != ZEVPN_MAC_REMOTE_NONE) {
 		claim.place = ZFDB_DEV_PLACE_REMOTE;
 	}
 	if (claim.place == ZFDB_DEV_PLACE_REMOTE || claim.goes.at == ZFDB_PLACE_NETWORK)
@@ -356,8 +356,7 @@ static void call_host_ends(void *arg, const struct zfdb_key *key, ifindex_t port
 	struct zebra_evpn *zevpn = br_if ? zfdb_br_speakers(br_if, key->vlan).l2 : NULL;
 	struct zebra_mac *mac = zevpn ? zebra_evpn_mac_lookup(zevpn, &key->mac) : NULL;
 
-	if (!mac || !CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL) ||
-	    CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_IRB) || zebra_evpn_mac_is_static(mac))
+	if (!mac || !zevpn_mac_is_here(&mac->own) || zebra_evpn_mac_is_static(mac))
 		return;
 	if (place_in(zebra_evpn_mac_access_port(mac), br_if).port == port)
 		zebra_evpn_del_local_mac(zevpn, mac, false);
@@ -628,7 +627,7 @@ static struct zfdb_br_has has_of(struct zebra_mac *zmac)
 
 	if (!zmac)
 		return (struct zfdb_br_has){};
-	if (!CHECK_FLAG(zebra_evpn_mac_flags(zmac), ZEBRA_MAC_LOCAL))
+	if (!zevpn_mac_at_node(&zmac->own))
 		return (struct zfdb_br_has){ .other = true };
 	port = zebra_evpn_mac_access_port(zmac);
 	return (struct zfdb_br_has){ .local = true, .port = port ? port->ifindex : 0 };

@@ -100,11 +100,9 @@ enum zown_mark zevpn_own_mark(struct zebra_evpn *zevpn, const struct ethaddr *ma
 {
 	const struct zebra_mac *mac = zebra_evpn_mac_lookup(zevpn, macaddr);
 
-	if (!mac || !CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL) ||
-	    !CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_IRB))
+	if (!mac || !mac->own.gateway)
 		return ZOWN_MARK_NONE;
-	return CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_IRB_ANYCAST) ? ZOWN_MARK_ANYCAST
-									    : ZOWN_MARK_UNIQUE;
+	return mac->own.gateway_anycast ? ZOWN_MARK_ANYCAST : ZOWN_MARK_UNIQUE;
 }
 
 enum zown_owner zevpn_own_mac(struct zebra_evpn *zevpn, const struct ethaddr *mac,
