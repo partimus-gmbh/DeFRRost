@@ -320,6 +320,28 @@ static void two_masks_case(const struct family *family)
 	end(family, "an address with two masks");
 }
 
+/* The same address on another interface is one more, and says nothing of the first. */
+static void two_interfaces_case(const struct family *family)
+{
+	struct interface *first;
+	struct world w;
+
+	begin();
+	world_make(&w, family);
+	first = w.ifp;
+	address_add(&w, family->address[0]);
+	w.ifp = if_get_by_name("eth1", BLUE_ID, "blue");
+	address_add(&w, family->address[0]);
+	address_delete(&w, family->address[0]);
+	subnet_there(&w, "with the address on the first interface");
+	if_delete(&w.ifp);
+	w.ifp = first;
+	address_delete(&w, family->address[0]);
+	subnet_gone(&w, "without an address on both");
+	world_end(&w);
+	end(family, "an address on two interfaces");
+}
+
 static void taken_case(const struct family *family, int addresses, const char *name)
 {
 	struct world w;
@@ -444,6 +466,7 @@ int main(void)
 		named_again_case(&families[i]);
 		taken_back_again_case(&families[i]);
 		two_masks_case(&families[i]);
+		two_interfaces_case(&families[i]);
 		taken_case(&families[i], 1, "one address, the VRF is taken");
 		taken_case(&families[i], 2, "two addresses, the VRF is taken");
 		back_case(&families[i]);

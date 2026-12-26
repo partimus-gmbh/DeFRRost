@@ -16,7 +16,8 @@ r1's, which r2 is not on, and r1 names itself. When the address goes the next ho
 is r3's again.
 
 Meanwhile the address was told to bgpd more than once: the kernel sends one more
-message on the link, leaf0 moves into the VRF, or the VRF gets another name.
+message on the link, zebra starts again, leaf0 moves into the VRF, or the VRF gets
+another name.
 """
 
 import os
@@ -99,6 +100,12 @@ def link_message(r1):
     r1.cmd_raises("ip link set leaf0 mtu 1400")
 
 
+def zebra_again(r1):
+    "A new zebra names bgpd what it has already."
+    r1.killDaemons(["zebra"])
+    r1.startDaemons(["zebra"])
+
+
 def nothing(_):
     "Nothing between the address and its end."
 
@@ -113,7 +120,7 @@ def device_goes(r1):
 
 
 @pytest.mark.parametrize("goes", [address_goes, device_goes])
-@pytest.mark.parametrize("meanwhile", [nothing, link_message])
+@pytest.mark.parametrize("meanwhile", [nothing, link_message, zebra_again])
 def test_address_goes(tgen, leaf, meanwhile, goes):
     leaf.cmd_raises("ip addr add %s dev leaf0" % LEAF)
     check_next_hop(tgen, OURS)
