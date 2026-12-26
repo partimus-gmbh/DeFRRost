@@ -746,12 +746,41 @@ withdrawn, and remote MACs, neighbors and flood entries leave the device.
   device, and write the endpoint with the new address.
 - A bridge domain does not take the endpoint of its tenant, nor the other way
   around.
+- A ``router-mac`` can be written on an endpoint: see below.
 - An endpoint that a leaf names cannot be removed. An address that no VTEP can have is refused: an unspecified, a
   loopback, a multicast or a link-local one, 255.255.255.255, and an IPv4-mapped
   IPv6 address. The ``address`` of ``advertise-primary-ip`` has the same rule.
 
 The VRF of the tunnel is not compared: see ``underlayMismatch`` in ``show evpn
 domain``.
+
+**The router MAC of an endpoint.** A peer keeps one tunnel for each router MAC. When a
+bridge domain and its tenant have two tunnel addresses and one router MAC, the MAC of the
+L3VNI's SVI, the peer sends the routed packets for both to one of the addresses. With a
+router MAC for each address the two paths stand for themselves:
+
+.. code-block:: frr
+
+   /configure services domain "dc" transport vxlan endpoint "default" router-mac 00:00:5e:00:53:51
+   /configure services domain "dc" transport vxlan endpoint "path-b" router-mac 00:00:5e:00:53:52
+
+- The MAC/IP routes of a bridge domain have the MAC of its endpoint, the IP prefix
+  routes of a tenant that of the tenant's endpoint, also for the subnet of a bridge
+  domain that uses another one. With ``auto``, the default, they have what
+  the devices of the L3VNI say: the MAC of a macvlan on its SVI, else that of the SVI.
+- FRR announces the MAC and gives it to no device. One in the tenant's VRF has to have
+  it, a macvlan on the SVI of the L3VNI for instance, or the packets for it are dropped.
+- Such a macvlan counts as an anycast router MAC, so the routes that are this node's alone
+  take the primary pair. Where they shall have the endpoint's, set ``advertise-primary-ip
+  advertise disable``.
+- A primary pair stays as it is beside the endpoints. Only where its address is that of the
+  endpoint do the routes have the endpoint's MAC.
+- Refused are one written MAC at two addresses, and two at one address. What ``auto``
+  gives is not known at the commit: ``rmacAlsoAt`` in ``show bgp l2vpn evpn vni VNI
+  json`` names another address that has the same router MAC.
+- Routes of a peer that have a router MAC of this node are not imported into a VRF. Its
+  own are those of all interfaces, those of the endpoints that an announced VNI uses, and
+  a primary one that routes have. The MAC of an endpoint that nobody uses does nothing.
 
 .. _evpn-no-l3vni:
 
@@ -833,6 +862,10 @@ tenant VRF``, ``tenant VRF missing``, or ``layer 2 only`` for a bridge domain
 without a ``vrf``. zebra alone judges it, so bgpd has no ``svi`` for a bridge
 domain that zebra does not have. The name of the interface is in
 ``show evpn vni VNI``.
+
+``rmac`` is the router MAC of the MAC/IP routes of a bridge domain that is linked to an
+L3VNI, and for an L3VNI that of the routes with its tunnel address. ``rmacAlsoAt`` is there
+while routes of this node have the same MAC beside another address, and is that address.
 
 ``originatorIpReason`` is there while the VXLAN device has no local address: the VTEP
 that bgpd announces is its router ID then. For an L3VNI ``primaryNotUsed`` says why
@@ -4540,7 +4573,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``vrf`` has no tenant and no Linux VRF: both are left out (in JSON the keys
    ``tenant`` and ``linuxVrf``). An instance that has a VXLAN endpoint
    (:ref:`evpn-vxlan-endpoints`) shows it with its name, address and port
-   (``endpoint`` with ``name``, ``sourceAddress`` and ``udpPort``). The incarnation
+   (``endpoint`` with ``name``, ``sourceAddress``, ``udpPort`` and, where one is
+   written, ``routerMac``). The incarnation
    is a number that changes exactly when the VNI or the tenant changes or
    the instance is declared anew, a change of the Linux VRF keeps it. The
    state is ``live``, or ``pending`` with the first reason that holds: the
