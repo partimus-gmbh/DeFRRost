@@ -483,13 +483,14 @@ static void mgmtd_filter_cases(void)
 	check("mgmtd: taking a value away so that an entry repeats another is refused", goes);
 }
 
-#define RM_E(seq) "/frr-route-map:lib/route-map[name='E']/entry[sequence='" seq "']"
+#define RM_AT(map, seq) "/frr-route-map:lib/route-map[name='" map "']/entry[sequence='" seq "']"
+#define RM_E(seq)	RM_AT("E", seq)
 
 /*
- * The rules of a route-map entry that read other leaves of it or its
- * map, which mgmtd holds without callbacks: a deny entry goes on to no
- * other entry, a map does not call itself, a goto jumps forward. An entry
- * that keeps them is taken.
+ * The rules of a route-map entry that read other leaves of it, its map or
+ * the maps it calls, which mgmtd holds without callbacks: a deny entry goes
+ * on to no other entry, a map does not call itself, also not through other
+ * maps, a goto jumps forward. An entry that keeps them is taken.
  */
 static void mgmtd_entry_cases(void)
 {
@@ -526,6 +527,33 @@ static void mgmtd_entry_cases(void)
 		{ NB_OP_MODIFY, RM_E("10") "/action", "deny" },
 		{},
 	};
+	/* C calls D and E, D and E call F, then F calls C or G */
+	const struct tree_edit circle[] = {
+		{ NB_OP_MODIFY, RM_AT("C", "10") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_AT("C", "10") "/call", "D" },
+		{ NB_OP_MODIFY, RM_AT("C", "20") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_AT("C", "20") "/call", "E" },
+		{ NB_OP_MODIFY, RM_AT("D", "10") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_AT("D", "10") "/call", "F" },
+		{ NB_OP_MODIFY, RM_AT("E", "10") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_AT("E", "10") "/call", "F" },
+		{ NB_OP_MODIFY, RM_AT("F", "10") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_AT("F", "10") "/call", "C" },
+		{},
+	};
+	const struct tree_edit no_circle[] = {
+		{ NB_OP_MODIFY, RM_AT("C", "10") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_AT("C", "10") "/call", "D" },
+		{ NB_OP_MODIFY, RM_AT("C", "20") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_AT("C", "20") "/call", "E" },
+		{ NB_OP_MODIFY, RM_AT("D", "10") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_AT("D", "10") "/call", "F" },
+		{ NB_OP_MODIFY, RM_AT("E", "10") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_AT("E", "10") "/call", "F" },
+		{ NB_OP_MODIFY, RM_AT("F", "10") "/action", "permit" },
+		{ NB_OP_MODIFY, RM_AT("F", "10") "/call", "G" },
+		{},
+	};
 	char errmsg[BUFSIZ];
 	bool refused, became;
 
@@ -544,6 +572,14 @@ static void mgmtd_entry_cases(void)
 	became = validate_edits(NULL, to_deny, errmsg, sizeof(errmsg)) != NB_OK;
 	running_holds(NULL);
 	check("mgmtd: a permit entry with exit-policy next that becomes a deny is refused", became);
+
+	refused = validate_edits(NULL, circle, errmsg, sizeof(errmsg)) != NB_OK;
+	if (!refused || !strstr(errmsg, "circle"))
+		printf("   %s\n", refused ? errmsg : "taken");
+	check("mgmtd: maps that call each other in a circle are refused",
+	      refused && strstr(errmsg, "circle"));
+	check("mgmtd: two maps that call the same one, and a map that is not there, are taken",
+	      validate_edits(NULL, no_circle, errmsg, sizeof(errmsg)) == NB_OK);
 }
 
 #define RM_F		 "/frr-route-map:lib/route-map[name='F']/entry[sequence='10']"

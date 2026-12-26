@@ -72,6 +72,8 @@ CASES = [
     "are refused",
     "mgmtd: an entry with a goto forward and a call of another map is taken",
     "mgmtd: a permit entry with exit-policy next that becomes a deny is refused",
+    "mgmtd: maps that call each other in a circle are refused",
+    "mgmtd: two maps that call the same one, and a map that is not there, are taken",
     "mgmtd: two set clauses of one EVPN label field are refused in one entry, "
     "both and the field named",
     "mgmtd: a set clause that joins one of its EVPN label field is refused",
