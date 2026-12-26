@@ -649,6 +649,8 @@ static struct event *zsvc_irb_devices_ev;
 static void zsvc_irb_devices_schedule_run(void);
 /* the pending pass was asked for by a commit (see zsvc_snapshot_refresh()) */
 static bool zsvc_irb_devices_commit;
+/* as often it still lets the dataplane's results go first (zsvc_irb_devices_schedule()) */
+static uint32_t zsvc_irb_devices_waits;
 static uint zsvc_ra_count;   /* bridge domains with router-advertisement */
 static uint zsvc_vrrp_count; /* anycast sets with redundancy-mode vrrp */
 
@@ -5663,7 +5665,7 @@ static int zsvc_tc_filter_event(const struct zebra_tc_filter_event *ev)
 			       CHECK_FLAG(f->u.flower.filter_bm, TC_FLOWER_DST_MAC)
 				       ? &f->u.flower.dst_mac
 				       : &any);
-		zsvc_irb_devices_schedule_run();
+		zsvc_irb_devices_schedule();
 		return 0;
 	}
 	/* handle 0: every filter of the preference and protocol */
@@ -5673,7 +5675,7 @@ static int zsvc_tc_filter_event(const struct zebra_tc_filter_event *ev)
 		if (o->error)
 			o->retry_at = 0;
 	}
-	zsvc_irb_devices_schedule_run();
+	zsvc_irb_devices_schedule();
 	return 0;
 }
 
@@ -5694,7 +5696,7 @@ static int zsvc_tc_ingress_deleted(ifindex_t ifindex)
 
 	for (o = zsvc_filter_next(ifindex, NULL); o; o = zsvc_filter_next(ifindex, o))
 		zsvc_kobj_seen(o, ZSVC_K_OUT, NULL);
-	zsvc_irb_devices_schedule_run();
+	zsvc_irb_devices_schedule();
 	return 0;
 }
 
@@ -6354,6 +6356,12 @@ static void zsvc_irb_devices_run(struct event *ev)
 
 	if (!zsvc_irb_devices_used())
 		return;
+	if (ev && zsvc_irb_devices_waits && zebra_rib_dplane_results_count()) {
+		zsvc_irb_devices_waits--;
+		event_add_event(zrouter.master, zsvc_irb_devices_run, NULL, 0,
+				&zsvc_irb_devices_ev);
+		return;
+	}
 	/*
 	 * Only the queued pass consumes the commit's marker.
 	 * zsvc_irb_devices_sync() walks for a device that came up, the queued
@@ -6391,6 +6399,7 @@ bool zebra_services_pass_due(void)
 
 static void zsvc_irb_devices_schedule_run(void)
 {
+	zsvc_irb_devices_waits = 0;
 	event_add_event(zrouter.master, zsvc_irb_devices_run, NULL, 0, &zsvc_irb_devices_ev);
 }
 
@@ -6421,10 +6430,22 @@ void zsvc_irb_devices_sync(void)
 		zsvc_irb_devices_run(NULL);
 }
 
+/*
+ * The kernel tells of thousands of devices one behind the other, and a pass looks at
+ * every set. So one that the kernel asks for goes behind the results that wait
+ * already, or behind as many as there are deliveries if more come: a pass for each
+ * set's worth of news at most. It has its turn after that whatever comes, and at once
+ * when nothing waits. A pass that is due already sees what this one would.
+ */
 void zsvc_irb_devices_schedule(void)
 {
-	if (zsvc_irb_devices_used())
-		zsvc_irb_devices_schedule_run();
+	uint32_t turn = MAX(zebra_dplane_get_work_limit(), 1), results;
+
+	if (!zsvc_irb_devices_used() || zsvc_irb_devices_ev)
+		return;
+	results = MAX(zebra_rib_dplane_results_count(), zsvc_delivery_count());
+	zsvc_irb_devices_schedule_run();
+	zsvc_irb_devices_waits = (results + turn - 1) / turn;
 }
 
 
