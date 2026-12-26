@@ -83,6 +83,38 @@ unsigned int __wrap_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t
 	return __real_evpn_df_wait_rest(wait, now);
 }
 
+/* What the passes ask: A-D routes, the mode in an attribute, whether the table waits. */
+static struct {
+	unsigned int routes, modes, waits;
+} asked;
+
+struct route_node *__real_route_node_lookup(struct route_table *table, union prefixconstptr pu);
+struct route_node *__wrap_route_node_lookup(struct route_table *table, union prefixconstptr pu);
+
+struct route_node *__wrap_route_node_lookup(struct route_table *table, union prefixconstptr pu)
+{
+	asked.routes += pu.p->family == AF_EVPN && pu.evp->prefix.route_type == BGP_EVPN_AD_ROUTE;
+	return __real_route_node_lookup(table, pu);
+}
+
+bool __real_bgp_attr_esi_single_active(const struct attr *attr);
+bool __wrap_bgp_attr_esi_single_active(const struct attr *attr);
+
+bool __wrap_bgp_attr_esi_single_active(const struct attr *attr)
+{
+	asked.modes++;
+	return __real_bgp_attr_esi_single_active(attr);
+}
+
+bool __real_bgp_gr_table_waits(struct bgp *bgp, afi_t afi, safi_t safi);
+bool __wrap_bgp_gr_table_waits(struct bgp *bgp, afi_t afi, safi_t safi);
+
+bool __wrap_bgp_gr_table_waits(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	asked.waits++;
+	return __real_bgp_gr_table_waits(bgp, afi, safi);
+}
+
 static struct bgp *base;
 static void neighbor_told(bool all);
 static struct peer *from;
@@ -1651,6 +1683,38 @@ static bool looks_at_one_evi(void)
 	node_route(ABOVE, 0, true);
 	printf("behind it: %u EVIs looked at for a route of one\n", evis_looked_at);
 	return right && evis_looked_at == 1;
+}
+
+/* One look at all EVIs of the segment */
+static void look_at_all(const char *when)
+{
+	memset(&asked, 0, sizeof(asked));
+	bgp_evpn_df_mark(bgp_evpn_es_find(&segment));
+	settled();
+	printf("%s: %u A-D routes, %u modes and %u times the table asked for\n", when,
+	       asked.routes, asked.modes, asked.waits);
+}
+
+/*
+ * A node says the mode once for all EVIs, and the table waits for all or for none. So
+ * these are asked once for a look, however many EVIs there are. And each EVI is asked once
+ * for the two A-D routes of a node, also of one that has none.
+ */
+static bool looks_once_at_each(void)
+{
+	bool right;
+
+	segment_comes(false);
+	node_says(ABOVE, &above_us, 1, false);
+	node_route(ABOVE, PER_ES, true);
+	node_route(ABOVE, 0, true);
+	node_route(ABOVE, 1, true);
+	given("the wait", !waits() || wait_ends());
+	look_at_all("one node with its routes");
+	right = asked.routes == 2 * EVIS && asked.modes == 1 && asked.waits <= 3;
+	node_says(OTHER, &below_us, 1, false);
+	look_at_all("and one without them");
+	return right && asked.routes == 2 * 2 * EVIS && asked.modes == 1 && asked.waits <= 3;
 }
 
 static bool said_beside_a_route(void)
@@ -3948,6 +4012,7 @@ int main(int argc, char **argv)
 		{ "our own A-D routes count too", counts_with_our_routes, true },
 		{ "an A-D route is about one EVI", said_of_one_evi, true },
 		{ "an A-D route costs a look at one EVI", looks_at_one_evi, true },
+		{ "a look asks once for what all EVIs have in common", looks_once_at_each, true },
 		{ "an EVI is not forgotten for the route of another", said_beside_a_route, true },
 		{ "an EVI waits for its import", said_behind_the_import, true },
 		{ "a node counts until its routes can be seen", said_while_the_table_waits, true },
