@@ -344,17 +344,24 @@ static bool vni_served_on(const struct interface *vxlan_if, vni_t vni)
 	       (zl3vni && serves_on(zl3vni->binding, vxlan_if));
 }
 
+/*
+ * Zebra starts, and no instance serves on the device: no wish is about the row that an
+ * earlier zebra may have left. What this one wrote has an object.
+ */
+static bool row_waits(struct zfdb_table *table, const struct interface *vxlan_if,
+		      const struct zfdb_key *key)
+{
+	return zfdb_look_starts() && !vni_served_on(vxlan_if, key->vni) &&
+	       !zfdb_dev_table_find(table, key);
+}
+
 void zfdb_dev_kick(const struct interface *ifp, vni_t vni, const struct ethaddr *mac)
 {
 	struct zfdb_table *table = table_get();
 	struct zfdb_key key = key_of(ifp, vni, mac);
 
-	if (!table || !key.incarnation)
-		return;
-	/* no wish is about a row there yet. What this zebra wrote has an object */
-	if (zfdb_look_starts() && !vni_served_on(ifp, vni) && !zfdb_dev_table_find(table, &key))
-		return;
-	zfdb_table_kick(table, &key);
+	if (table && key.incarnation && !row_waits(table, ifp, &key))
+		zfdb_table_kick(table, &key);
 }
 
 void zfdb_dev_kick_es(const struct zebra_evpn_es *es)
@@ -435,7 +442,7 @@ void zfdb_dev_write(const struct interface *ifp, vni_t vni, const struct ethaddr
 	struct zfdb_table *table = table_get();
 	struct zfdb_key key = key_of(ifp, vni, mac);
 
-	if (table && key.incarnation)
+	if (table && key.incarnation && !row_waits(table, ifp, &key))
 		zfdb_table_write(table, &key);
 }
 
