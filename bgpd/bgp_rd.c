@@ -54,94 +54,91 @@ void decode_rd_ip(const uint8_t *pnt, struct rd_ip *rd_ip)
 	rd_ip->val |= (uint16_t)*pnt;
 }
 
+/* The assigned number of a route distinguisher: digits alone, at most max. */
+static bool str2rd_number(const char *str, uint32_t max, uint32_t *number)
+{
+	unsigned long long value;
+
+	if (*str == '\0' || !all_digit(str))
+		return false;
+	/* ULLONG_MAX for a number that is larger still */
+	value = strtoull(str, NULL, 10);
+	if (value > max)
+		return false;
+	*number = value;
+	return true;
+}
+
+/*
+ * administrator:number, or type:administrator:number with the type 0, 1 or
+ * 2. Without a type it is 1 for an IPv4 address, 2 for an AS that needs
+ * four bytes and 0 for any other. 0 is returned for a text that is none, a
+ * number that does not fit its type included.
+ */
 int str2prefix_rd(const char *str, struct prefix_rd *prd)
 {
-	int ret = 0, type = RD_TYPE_UNDEFINED;
-	const char *p, *p2;
-	struct stream *s = NULL;
-	char *half = NULL;
+	/* the longest one is an IPv4 address */
+	char admin[INET_ADDRSTRLEN];
+	int type = RD_TYPE_UNDEFINED;
 	struct in_addr addr;
+	const char *colon;
 	as_t as_val = 0;
-	bool is_as = false;
+	uint32_t number, number4;
+	uint16_t as2, number2;
+	size_t len;
+	bool is_as;
 
 	prd->family = AF_UNSPEC;
 	prd->prefixlen = 64;
 
-	p = strchr(str, ':');
-	if (!p)
-		goto out;
-
-	/* a second ':' is accepted */
-	p2 = strchr(p + 1, ':');
-	if (p2) {
-		/* type is in first part */
-		half = XMALLOC(MTYPE_TMP, (p - str) + 1);
-		memcpy(half, str, (p - str));
-		half[p - str] = '\0';
-		type = atoi(half);
-		if (type != RD_TYPE_AS && type != RD_TYPE_IP &&
-		    type != RD_TYPE_AS4)
-			goto out;
-		XFREE(MTYPE_TMP, half);
-		half = XMALLOC(MTYPE_TMP, (p2 - p));
-		memcpy(half, p + 1, (p2 - p - 1));
-		half[p2 - p - 1] = '\0';
-		p = p2;
-	} else {
-		half = XMALLOC(MTYPE_TMP, (p - str) + 1);
-		memcpy(half, str, (p - str));
-		half[p - str] = '\0';
+	if (str[0] >= '0' && str[0] <= '2' && str[1] == ':' && strchr(str + 2, ':')) {
+		type = str[0] - '0';
+		str += 2;
 	}
-	if (p[1] == '\0' || !all_digit(p + 1))
-		goto out;
+	colon = strchr(str, ':');
+	if (!colon)
+		return 0;
+	len = colon - str;
+	if (len >= sizeof(admin))
+		return 0;
+	memcpy(admin, str, len);
+	admin[len] = '\0';
+	/* asn_str2asn() takes an AS with other text behind it */
+	if (strspn(admin, "0123456789.") != len)
+		return 0;
 
-	s = stream_new(RD_BYTES);
-
-	/*
-	 * asn_str2asn() rejects AS 0, but 0 is a valid Type 0 RD administrator
-	 * subfield (e.g. "0:3159413647"). A bare decimal number is always an
-	 * AS, never an IPv4 address, so treat a bare "0" as AS 0 here. Without
-	 * this, inet_aton() would misparse "0" as 0.0.0.0 and the 4-byte value
-	 * would be truncated to 2 bytes.
-	 */
-	is_as = asn_str2asn(half, &as_val);
-	if (!is_as && all_digit(half) && strtoull(half, NULL, 10) == 0) {
-		is_as = true;
-		as_val = 0;
-	}
-
-	/* if it is an AS format or an IP */
+	/* asn_str2asn() refuses the AS 0, a type 0 administrator can be 0 */
+	is_as = strmatch(admin, "0") || asn_str2asn(admin, &as_val);
 	if (is_as) {
-		/* the type says it, or the number where none is given */
-		if (as_val > UINT16_MAX || type == RD_TYPE_AS4) {
-			stream_putw(s, RD_TYPE_AS4);
-			stream_putl(s, as_val);
-			stream_putw(s, atol(p + 1));
-			if (type != RD_TYPE_UNDEFINED && type != RD_TYPE_AS4)
-				goto out;
-		} else {
-			stream_putw(s, RD_TYPE_AS);
-			stream_putw(s, as_val);
-			stream_putl(s, atol(p + 1));
-			if (type != RD_TYPE_UNDEFINED && type != RD_TYPE_AS)
-				goto out;
-		}
-	} else if (inet_aton(half, &addr)) {
-		stream_putw(s, RD_TYPE_IP);
-		stream_put_in_addr(s, &addr);
-		stream_putw(s, atol(p + 1));
-		if (type != RD_TYPE_UNDEFINED && type != RD_TYPE_IP)
-			goto out;
-	} else
-		goto out;
-	memcpy(prd->val, s->data, 8);
-	ret = 1;
+		if (type == RD_TYPE_UNDEFINED)
+			type = as_val > UINT16_MAX ? RD_TYPE_AS4 : RD_TYPE_AS;
+		if (type == RD_TYPE_IP || (type == RD_TYPE_AS && as_val > UINT16_MAX))
+			return 0;
+	} else {
+		if (type == RD_TYPE_UNDEFINED)
+			type = RD_TYPE_IP;
+		if (type != RD_TYPE_IP || inet_pton(AF_INET, admin, &addr) != 1)
+			return 0;
+	}
+	if (!str2rd_number(colon + 1, type == RD_TYPE_AS ? UINT32_MAX : UINT16_MAX, &number))
+		return 0;
 
-out:
-	if (s)
-		stream_free(s);
-	XFREE(MTYPE_TMP, half);
-	return ret;
+	/* the two bytes of the type, then six for the administrator and the number */
+	prd->val[0] = 0;
+	prd->val[1] = type;
+	if (type == RD_TYPE_AS) {
+		as2 = htons(as_val);
+		number4 = htonl(number);
+		memcpy(&prd->val[2], &as2, sizeof(as2));
+		memcpy(&prd->val[4], &number4, sizeof(number4));
+	} else {
+		if (type == RD_TYPE_AS4)
+			addr.s_addr = htonl(as_val);
+		number2 = htons(number);
+		memcpy(&prd->val[2], &addr, sizeof(addr));
+		memcpy(&prd->val[6], &number2, sizeof(number2));
+	}
+	return 1;
 }
 
 char *prefix_rd2str(const struct prefix_rd *prd, char *buf, size_t size,
