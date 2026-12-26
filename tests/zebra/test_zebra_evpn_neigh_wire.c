@@ -2718,6 +2718,7 @@ static void more_than_are_out(void)
 /* What one case leaves is not there for the next one */
 /* So many hosts, each has its row in the kernel when zebra starts */
 #define MANY_HOSTS 20000
+#define MANY_CLAIMS 4000
 
 static struct ipaddr one_of_many(unsigned int number)
 {
@@ -2839,6 +2840,212 @@ static void row_that_was_a_peers(void)
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
 	check("a host of a peer that has let go, the kernel's timer tells of it",
 	      "local a not active");
+}
+
+static void wrote(const char *name, unsigned int before, unsigned int want)
+{
+	unsigned int count = neigh_writes - before;
+
+	printf("%s, %s, writes: %s\n", ipv6 ? "IPv6" : "IPv4", name,
+	       count == want ? "OK" : "failed");
+	if (count != want)
+		printf("  writes: %u, wanted: %u\n", count, want);
+	failed |= count != want;
+}
+
+/*
+ * A host of the segment says that it has the address. The kernel changes the MAC of the
+ * row, says STALE and asks nobody. zebra asks, once, and the host is advertised when it
+ * has answered.
+ */
+static void claimed_over(enum zneigh_whose over)
+{
+	static const char *const overs[] = {
+		[ZNEIGH_NOBODYS] = "an address that nobody had",
+		[ZNEIGH_HOSTS] = "over the row of another host",
+		[ZNEIGH_SYNC] = "over the row of a peer's host",
+	};
+	unsigned int writes;
+	char name[128];
+
+	ip = host(1);
+	clean();
+	zneigh_start_ends();
+	bond_macs_learned();
+	if (over == ZNEIGH_HOSTS)
+		kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	if (over == ZNEIGH_SYNC)
+		peer_has(1, &mac_a);
+	settle();
+	writes = neigh_writes;
+	kernel_has(svi10, 1, over == ZNEIGH_SYNC ? over : ZNEIGH_HOSTS, &mac_b, NUD_STALE);
+	snprintfrr(name, sizeof(name), "announced %s", overs[over]);
+	check(name, "local b not active");
+	settle();
+	told_is(name, 1, false);
+	wrote(name, writes, 1);
+	snprintfrr(name, sizeof(name), "announced %s, the kernel asks", overs[over]);
+	state_is(name, NUD_PROBE);
+	snprintfrr(name, sizeof(name), "announced %s, the row", overs[over]);
+	rows(name, "svi10 1 host b");
+	snprintfrr(name, sizeof(name), "announced %s, and answered", overs[over]);
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	settle();
+	check(name, "local b");
+	told_is(name, 1, true);
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
+	settle();
+	snprintfrr(name, sizeof(name), "announced %s, and silent later", overs[over]);
+	check(name, "local b not active");
+	wrote(name, writes, 1);
+}
+
+static void announced_first(void)
+{
+	claimed_over(ZNEIGH_NOBODYS);
+}
+
+static void announced_over_a_host(void)
+{
+	claimed_over(ZNEIGH_HOSTS);
+}
+
+static void announced_over_a_peers_host(void)
+{
+	claimed_over(ZNEIGH_SYNC);
+}
+
+/* The bridge tells of the MAC behind the kernel's word of the row */
+static void announced_before_its_mac(void)
+{
+	unsigned int writes = neigh_writes;
+
+	ip = host(1);
+	clean();
+	zneigh_start_ends();
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
+	settle();
+	wrote("announced, its MAC is at no port yet", writes, 0);
+	mac_learned(bond, &mac_b);
+	settle();
+	check("announced, its MAC comes to the segment", "local b not active");
+	state_is("announced, its MAC comes to the segment, the kernel asks", NUD_PROBE);
+	wrote("announced, its MAC comes to the segment", writes, 1);
+}
+
+/* The peer has the answer already, and when its word has gone the host is only silent */
+static void announced_and_heard_by_a_peer(void)
+{
+	struct zebra_neigh *n;
+
+	ip = host(1);
+	clean();
+	zneigh_start_ends();
+	bond_macs_learned();
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
+	peer_has(1, &mac_b);
+	settle();
+	check("announced, a peer has heard it", "local b by the peer not active");
+	state_is("announced, a peer has heard it, nobody asks", NUD_STALE);
+	n = zebra_evpn_neigh_lookup(evpn, &ip);
+	zebra_evpn_neigh_clear_sync_info(n);
+	zneigh_kick(evpn->binding, &ip);
+	settle();
+	check("the word of the peer is over", "local b not active");
+	state_is("the word of the peer is over, nobody asks", NUD_STALE);
+}
+
+static void peer_route_with(const struct ethaddr *mac, uint32_t seq)
+{
+	struct ipaddr peer = vtep(7);
+
+	zebra_evpn_rcv_remote_add(evpn, mac, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH, 0, seq, &peer, &own,
+				  &peer, 1);
+	zebra_evpn_rcv_remote_add(evpn, mac, &ip, ZEBRA_MACIP_TYPE_SYNC_PATH, 0, seq, &peer, &own,
+				  &peer, 1);
+}
+
+/*
+ * The peer has not heard yet that the address has moved, and its route has the MAC of
+ * the old host. It has the address again when the new one does not answer.
+ */
+static void announced_against_a_route(bool higher)
+{
+	const struct ipaddr addr = host(1);
+	uint32_t seq;
+
+	ip = addr;
+	clean();
+	zneigh_start_ends();
+	bond_macs_learned();
+	peer_route_with(&mac_a, 20);
+	settle();
+	kernel_has(svi10, 1, ZNEIGH_SYNC, &mac_b, NUD_STALE);
+	seq = zebra_evpn_neigh_lookup(evpn, &ip)->loc_seq;
+	assert(seq > 20);
+	peer_route_with(&mac_a, 20);
+	if (!higher) {
+		check("the old route comes over the claim", "local b not active");
+		settle();
+		state_is("the old route comes over the claim, the kernel asks", NUD_PROBE);
+	}
+	if (higher) {
+		peer_route_with(&mac_a, seq + 1);
+		check("a route with a higher number has the address",
+		      "local a by the peer not active");
+		return;
+	}
+	kernel_drop(kernel_find(svi10->ifindex, &addr));
+	settle();
+	check("nobody answers, the old route has the address", "local a by the peer not active");
+	rows("nobody answers, the row is the route's", "svi10 1 sync a");
+}
+
+static void old_route_over_a_claim(void)
+{
+	announced_against_a_route(false);
+}
+
+static void new_route_over_a_claim(void)
+{
+	announced_against_a_route(true);
+}
+
+/* One question for each claim, however many there are, and none at an ordinary port */
+static void many_announced(enum where place)
+{
+	const bool segment = place == AT_THE_SEGMENT;
+	const struct zneigh_row row = { .whose = ZNEIGH_HOSTS, .state = NUD_STALE, .mac = mac_b };
+	unsigned int writes;
+	struct ipaddr addr;
+	char name[128];
+
+	zneigh_start_ends();
+	mac_learned(segment ? bond : plain_port(), &mac_b);
+	settle();
+	writes = neigh_writes;
+	for (unsigned int i = 0; i < MANY_CLAIMS; i++) {
+		addr = one_of_many(i);
+		kernel_put(svi10->ifindex, &addr, row);
+		row_told(svi10, &addr, &row, true);
+		/* the kernel of this program has room for a few rows at a time */
+		if (i % 16 && i < MANY_CLAIMS - 1)
+			continue;
+		settle();
+		memset(kernel, 0, sizeof(kernel));
+	}
+	snprintfrr(name, sizeof(name), "many claims, %s", where_names[place]);
+	wrote(name, writes, segment ? MANY_CLAIMS : 0);
+}
+
+static void many_at_the_segment(void)
+{
+	many_announced(AT_THE_SEGMENT);
+}
+
+static void many_beside_the_segment(void)
+{
+	many_announced(BESIDE_THE_SEGMENT);
 }
 
 static void alone(void (*walk)(void))
@@ -3131,6 +3338,15 @@ int main(int argc, char **argv)
 		alone(unknown_row_answers);
 		alone(unknown_row_ends);
 		alone(row_that_was_a_peers);
+		alone(announced_first);
+		alone(announced_over_a_host);
+		alone(announced_over_a_peers_host);
+		alone(announced_before_its_mac);
+		alone(announced_and_heard_by_a_peer);
+		alone(old_route_over_a_claim);
+		alone(new_route_over_a_claim);
+		alone(many_at_the_segment);
+		alone(many_beside_the_segment);
 		alone(mac_of_a_peer);
 		alone(bound_address);
 		alone(kernel_without_the_mark);

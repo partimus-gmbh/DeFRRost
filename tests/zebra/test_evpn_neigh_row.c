@@ -3407,19 +3407,16 @@ static bool seq_wrote(void)
 	struct world w = world_new(0, W_SYNC_A);
 
 	world_kick(&w);
-	turn(&w);
+	world_event(&w, EV_SEND);
 	if (!wrote_are(&w, A, NO_MAC))
 		return false;
-	want(&w, W_KERNEL);
-	world_event(&w, EV_SEND);
-	want(&w, W_SYNC_B);
+	/* the row is known to have it: a row with it later is a host's word */
 	turn(&w);
-	turn(&w);
-	if (!wrote_are(&w, B, A))
+	if (!wrote_are(&w, NO_MAC, NO_MAC))
 		return false;
-	want(&w, W_REMOTE_B);
-	turn(&w);
-	return wrote_are(&w, B, A);
+	want(&w, W_SYNC_B);
+	world_event(&w, EV_SEND);
+	return wrote_are(&w, B, NO_MAC);
 }
 
 /* ---- the checks and the faults ---- */
@@ -3454,7 +3451,7 @@ static const struct {
 	{ "object: what could not be queued is tried again and was not sent", seq_not_taken },
 	{ "object: an answer for an SVI that has ended changes nothing", seq_answer_of_an_old_svi },
 	{ "object: a host the kernel has learned makes no object", seq_host_without_object },
-	{ "object: the last two MACs that were written are known", seq_wrote },
+	{ "object: a MAC that was written is known until the row has it", seq_wrote },
 	{ "news: every order of a host, the peer, the row and a restart", sayings_right },
 	{ "news: every order of a host that comes, the peers' route and the row", claims_right },
 	{ "news: every order of a host that comes back with its MAC, the route and the row",
@@ -3588,9 +3585,9 @@ int main(int argc, char **argv)
 	check("the walks have the size they were written for",
 	      walked_facts == 1966080 && walked_news == 311040 && walked_starts == 594 &&
 		      walked_paths == 15414 && walked_writers == 322744 &&
-		      walked_states == 597481 && walked_sayings == 111010 &&
-		      walked_claims == 331880 && walked_backs == 59131 &&
-		      walked_static_backs == 143660);
+		      walked_states == 595930 && walked_sayings == 111065 &&
+		      walked_claims == 335452 && walked_backs == 60186 &&
+		      walked_static_backs == 145329);
 
 	quiet = true;
 	for (unsigned int i = 0; i < array_size(faults); i++) {

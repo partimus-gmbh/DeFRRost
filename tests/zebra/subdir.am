@@ -1074,6 +1074,25 @@ tests_zebra_test_evpn_neigh_word_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_neigh_word.py \
 	# end
+
+# two leaves and a host that says it has an address
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_neigh_claim
+endif
+tests_zebra_test_evpn_neigh_claim_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_neigh_claim_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_neigh_claim_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_neigh_claim_SOURCES = \
+	tests/zebra/test_evpn_neigh_claim.c \
+	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_obj.c \
+	zebra/zebra_evpn_neigh_row.c \
+	zebra/zebra_evpn_pace.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_neigh_claim.py \
+	# end
+
 # the table of those rows, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_neigh_table
