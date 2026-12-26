@@ -1,0 +1,193 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+The port of a segment that nothing passes: its bond's members have no link.
+
+A bond that monitors its links loses its carrier then. One without monitoring,
+"miimon 0", which is what the kernel makes unless it is told otherwise, has a
+carrier all the same. The segment is down at this leaf in both cases, once: the
+other leaf is the forwarder, and leaf3 sends nothing here any more.
+"""
+
+import json
+import os
+import re
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from lib import topotest  # noqa: E402
+from lib.evpn import evpn_zebra_es  # noqa: E402
+from lib.mgmt_edit import config_loads_ok  # noqa: E402
+from lib.topogen import get_topogen  # noqa: E402
+from lib.topolog import logger  # noqa: E402
+
+from mh_devices_common import (  # noqa: E402
+    ES_IF,
+    ES_LEAVES,
+    ESI,
+    HM_MEMBER,
+    LEAVES,
+    converged,
+    running,
+    start,
+    stop,
+    vtep,
+)
+from mh_port_down_common import (  # noqa: E402
+    AT_ONCE_S,
+    HELD,
+    OPEN,
+    in_form,
+    is_now,
+    member,
+)
+from mh_df_common import BROADCAST, copies, send_frames  # noqa: E402
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
+
+BOTH = [vtep(name) for name in ES_LEAVES]
+# through leaf1, through leaf2, the least of 5 frames
+BY_LEAF1, BY_LEAF2 = [1, 0], [0, 1]
+STATE = re.compile(r"es %s state changed to (\w+)" % re.escape(ESI))
+
+
+def setup_module(mod):
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    start(mod, "external")
+
+
+def teardown_module(_mod):
+    stop()
+
+
+def _bond(leaf, mode, miimon):
+    name = member(leaf)
+    for cmd in (
+        "%s nomaster" % name,
+        "%s down" % ES_IF,
+        "%s type bond mode %s" % (ES_IF, mode),
+        "%s type bond miimon %d" % (ES_IF, miimon),
+        "%s down" % name,
+        "%s master %s" % (name, ES_IF),
+        "%s up" % name,
+        "%s up" % ES_IF,
+    ):
+        leaf.cmd_raises("ip link set " + cmd)
+
+
+@pytest.fixture
+def leaf(request):
+    "leaf1, the forwarder, with its bond in the mode and with the miimon asked for."
+    tgen = running()
+    node = tgen.gears["leaf1"]
+    mode, miimon = getattr(request, "param", ("active-backup", 0))
+    tgen.gears["hm"].cmd_raises("ip link set %s up" % HM_MEMBER["leaf1"])
+    in_form(node, "external")
+    _bond(node, mode, miimon)
+    is_now(node, OPEN)
+    converged(tgen)
+    return node
+
+
+def _carrier(leaf):
+    shown = json.loads(leaf.cmd_raises("ip -j link show %s" % ES_IF))[0]
+    return "LOWER_UP" in shown["flags"]
+
+
+def _segment(leaf):
+    "Whether it is up here, and the leaves that leaf3 has for it."
+    peers = evpn_zebra_es(running().gears["leaf3"], ESI).get("vteps", [])
+    here = evpn_zebra_es(leaf, ESI).get("flags", [])
+    return "operUp" in here, sorted(p["vtep"] for p in peers)
+
+
+def _to_host(pulled=None):
+    """Broadcast from h3: whether hm gets it through leaf1, and through leaf2. No
+    one listens at the end of a link that is pulled."""
+    points = {n: ("hm", "%s.100" % HM_MEMBER[n]) for n in ES_LEAVES if n != pulled}
+    witness = ("h2", "h2-eth0")
+    ears = list(points.values()) + [witness]
+    got = send_frames(running(), "h3", "h3-eth0", BROADCAST, ears, [witness])
+    return [
+        min(copies(got, [points[name]])) if name in points else 0 for name in ES_LEAVES
+    ]
+
+
+def _changes(leaf, seen=0):
+    "What zebra made of the segment's state, after so many changes."
+    log = leaf.cmd_raises("cat %s/zebra.log" % leaf.gearlogdir)
+    return STATE.findall(log)[seen:]
+
+
+def test_the_start():
+    tgen = running()
+    for name in LEAVES:
+        config_loads_ok(tgen.gears[name])
+    converged(tgen)
+
+
+@pytest.mark.parametrize(
+    "leaf",
+    [("active-backup", 0), ("active-backup", 100), ("802.3ad", 100)],
+    ids=["no-monitoring", "active-backup", "lacp"],
+    indirect=True,
+)
+def test_the_cable_is_pulled(leaf, request):
+    "The host's end of the one link goes, and comes back."
+    end = HM_MEMBER["leaf1"]
+    hm = running().gears["hm"]
+    assert _segment(leaf) == (True, BOTH)
+    seen = len(_changes(leaf))
+    hm.cmd_raises("ip link set %s down" % end)
+    try:
+        topotest.expect_within(
+            lambda: _segment(leaf), (False, BOTH[1:]), AT_ONCE_S, "the segment here"
+        )
+        # what the bond itself says of it is not the same
+        assert _carrier(leaf) == ("no-monitoring" in request.node.name)
+        topotest.expect_within(
+            lambda: _to_host("leaf1"), BY_LEAF2, 60, "broadcast from leaf3"
+        )
+        assert _changes(leaf, seen) == ["down"]
+    finally:
+        hm.cmd_raises("ip link set %s up" % end)
+    topotest.expect_within(lambda: _segment(leaf), (True, BOTH), 10, "it is back")
+    topotest.expect_within(_to_host, BY_LEAF1, 60, "broadcast from leaf3")
+    assert _changes(leaf, seen) == ["down", "up"]
+
+
+def test_zebra_holds_the_member(leaf):
+    """The segment gets a VXLAN device for one VNI: its member is held down. No
+    frame passes, and the bond without monitoring has its carrier."""
+    logger.info("open: %s", _to_host())
+    in_form(leaf, "per-vni")
+    is_now(leaf, HELD)
+    assert _carrier(leaf)
+    logger.info("held: %s", _to_host())
+    topotest.expect_within(
+        lambda: _segment(leaf), (False, BOTH[1:]), AT_ONCE_S, "the segment here"
+    )
+    topotest.expect_within(_to_host, BY_LEAF2, 60, "broadcast from leaf3")
+    in_form(leaf, "external")
+    is_now(leaf, OPEN)
+    topotest.expect_within(lambda: _segment(leaf), (True, BOTH), 10, "it is back")
+    topotest.expect_within(_to_host, BY_LEAF1, 60, "broadcast from leaf3")
+
+
+def test_memory_leak():
+    "Run the memory leak test and report results."
+    tgen = get_topogen()
+    if not tgen.is_memleak_enabled():
+        pytest.skip("Memory leak test/report is disabled")
+    tgen.report_memory_leaks()
