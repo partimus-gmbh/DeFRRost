@@ -61,9 +61,14 @@ for family in ("IPv4", "IPv6"):
             "another host of the segment has it, the old row is told",
         ]:
             TestZebraEvpnNeighWire.okfail("%s, %s %s" % (family, case, state))
-    TestZebraEvpnNeighWire.okfail(
-        "%s, the address is a remote host's, a host here answers for it" % family
-    )
+    for case in [
+        "the kernel's timer keeps the old row",
+        "the kernel asks the old one",
+        "a host here answers for it",
+    ]:
+        TestZebraEvpnNeighWire.okfail(
+            "%s, the address is a remote host's, %s" % (family, case)
+        )
 
 for family in ("IPv4", "IPv6"):
     for case in [
@@ -168,6 +173,17 @@ for family in ("IPv4", "IPv6"):
                 "a host that had answered is silent",
             ]
         ),
+        "a start with many hosts, each is here",
+        "a start with many hosts, none is asked",
+        "a row that nobody knows, its host is there",
+        "its host is there, the kernel asks it",
+        "its host is there, it answers",
+        "a row that nobody knows, its host has gone",
+        "its host has gone, the kernel asks it",
+        "its host has gone, the route has the address",
+        "its host has gone, the row is the route's",
+        "the peer has let go of its host",
+        "a host of a peer that has let go, the kernel's timer tells of it",
         "the MAC of a peer is local without a port",
         "a host with the MAC of a peer says it",
         "the kernel hears it again",

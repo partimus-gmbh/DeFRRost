@@ -275,9 +275,26 @@ static bool host_said(const struct ethaddr *mac, const struct zneigh_obj *obj)
 static bool host_has_come(const struct zneigh_facts *facts, const struct zneigh_row *row,
 			  const struct zneigh_obj *obj)
 {
-	return facts->kind == ZNEIGH_KIND_REMOTE && facts->said_here &&
-	       CHECK_FLAG(row->state, STATES_KEPT) && !mac_same(&row->mac, &facts->mac) &&
-	       mac_is_new(&row->mac, obj);
+	if (facts->kind != ZNEIGH_KIND_REMOTE || !facts->said_here ||
+	    !CHECK_FLAG(row->state, STATES_KEPT) || mac_same(&row->mac, &facts->mac))
+		return false;
+	/* the MAC was there before in a row of its own, and is in a remote one now */
+	if (obj && row->whose == ZNEIGH_REMOTE && mac_same(&row->mac, &obj->shown) &&
+	    obj->shown_whose != ZNEIGH_REMOTE)
+		return true;
+	return mac_is_new(&row->mac, obj);
+}
+
+/*
+ * Nobody has told of the row, and no object knows it. If somebody else has the address
+ * a row that says REACHABLE is asked: the timer of the kernel can have said it.
+ */
+static bool to_be_asked(const struct zneigh_facts *facts, const struct zneigh_row *row,
+			const struct zneigh_obj *obj)
+{
+	return facts->kind == ZNEIGH_KIND_REMOTE && !mac_same(&row->mac, &facts->mac) &&
+	       CHECK_FLAG(row->state, NUD_REACHABLE) && facts->before.whose == ZNEIGH_NOBODYS &&
+	       (!obj || is_zero_mac(&obj->shown));
 }
 
 /*
@@ -285,25 +302,95 @@ static bool host_has_come(const struct zneigh_facts *facts, const struct zneigh_
  * PROBE) that is not known, and is soon: until then the host is what it was,
  * and one that nothing was heard of has not answered.
  */
-static bool host_answers(const struct zneigh_facts *facts, const struct zneigh_row *row)
+static bool host_answers(const struct zneigh_facts *facts, const struct zneigh_row *row,
+			 const struct zneigh_obj *obj)
 {
+	if (to_be_asked(facts, row, obj))
+		return false;
 	if (CHECK_FLAG(row->state, NUD_REACHABLE | NUD_NOARP | NUD_PERMANENT))
 		return true;
 	return CHECK_FLAG(row->state, NUD_DELAY | NUD_PROBE) && facts->kind == ZNEIGH_KIND_LOCAL &&
 	       facts->active && mac_same(&row->mac, &facts->mac);
 }
 
-/*
- * The kernel still asks for the host of its own row, and nobody has said here that
- * the address is a host's: the question can be zebra's, of op_unmark(). A read of
- * the table shows the row like that, or a message when another program changes it.
- */
-static bool still_asked(const struct zneigh_facts *facts, const struct zneigh_row *row)
+/* The tables have the address elsewhere, or with a host that has another MAC */
+static bool other_has_it(const struct zneigh_facts *facts, const struct zneigh_row *row)
 {
-	if (!CHECK_FLAG(row->state, NUD_PROBE))
-		return false;
-	return facts->kind == ZNEIGH_KIND_NONE ||
-	       (facts->kind == ZNEIGH_KIND_REMOTE && mac_same(&row->mac, &facts->mac));
+	return facts->kind == ZNEIGH_KIND_REMOTE ||
+	       (facts->kind == ZNEIGH_KIND_LOCAL && !mac_same(&row->mac, &facts->mac));
+}
+
+/*
+ * Nobody had this row before with this MAC: somebody has put it there now. The object
+ * knows the row best, with what zebra has written, of which no message tells. Without
+ * one it is the message before. A synchronized row that has lost its mark is no new one:
+ * zebra takes it off, and does not always know that it did.
+ */
+static bool row_is_new(const struct zneigh_facts *facts, const struct zneigh_row *row,
+		       const struct zneigh_obj *obj)
+{
+	if (!obj || is_zero_mac(&obj->shown))
+		return facts->before.whose == ZNEIGH_NOBODYS ||
+		       !mac_same(&row->mac, &facts->before.mac);
+	if (!mac_same(&row->mac, &obj->shown))
+		return true;
+	return obj->shown_whose != row->whose &&
+	       !(obj->shown_whose == ZNEIGH_SYNC && row->whose == ZNEIGH_HOSTS);
+}
+
+/*
+ * Whether a message about a row that was there says that its host has answered. The
+ * rest is the kernel's own doing with the MAC it has, whether there still is a host or
+ * not:
+ *
+ * - STALE: the row has grown old. A host that says the MAC which the row has changes
+ *   nothing, and nothing is told.
+ * - DELAY and PROBE: the kernel asks. An answer is told.
+ * - REACHABLE without a PROBE before: the timer of the kernel has found that an older
+ *   confirmation still counts. A question of zebra's is not told, there can be one
+ *   while a port here has the MAC of the entry.
+ */
+static bool old_row_answers(const struct zneigh_facts *facts, const struct zneigh_row *row)
+{
+	if (CHECK_FLAG(row->state, NUD_NOARP | NUD_PERMANENT))
+		return true;
+	return CHECK_FLAG(row->state, NUD_REACHABLE) &&
+	       (CHECK_FLAG(facts->before.state, NUD_PROBE) ||
+		(facts->here && mac_same(&row->mac, &facts->mac)));
+}
+
+/* The message about a row says no more than the one before */
+static bool nothing_new(const struct zneigh_facts *facts, const struct zneigh_row *row,
+			const struct zneigh_obj *obj)
+{
+	/* the question can be zebra's, and the answer is told */
+	if (CHECK_FLAG(row->state, NUD_DELAY | NUD_PROBE) && mac_same(&row->mac, &facts->mac))
+		return true;
+	return !row_is_new(facts, row, obj) && !old_row_answers(facts, row);
+}
+
+/* What the kernel's own row says of its host */
+static enum zneigh_news news_of_host(const struct zneigh_facts *facts,
+				     const struct zneigh_row *row, const struct zneigh_obj *obj)
+{
+	bool counts = !facts->at_segment && !facts->claimed;
+
+	if (other_has_it(facts, row) && nothing_new(facts, row, obj))
+		return ZNEIGH_NEWS_NONE;
+	/*
+	 * Nobody has said here that the address is a host's: the question can be
+	 * zebra's, of op_unmark(). A read of the table shows the row like that, or a
+	 * message when another program changes it. The answer is told, and so is the
+	 * end of the row without one
+	 */
+	if (facts->kind == ZNEIGH_KIND_NONE && !facts->at_segment &&
+	    CHECK_FLAG(row->state, NUD_PROBE))
+		return ZNEIGH_NEWS_NONE;
+	/* against a host elsewhere with another MAC it has to answer */
+	if (facts->kind == ZNEIGH_KIND_REMOTE && !mac_same(&row->mac, &facts->mac))
+		counts = false;
+	return counts || host_answers(facts, row, obj) ? ZNEIGH_NEWS_ANSWERED
+						       : ZNEIGH_NEWS_NOT_ACTIVE;
 }
 
 enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
@@ -316,20 +403,20 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 	case ZNEIGH_NOBODYS:
 		return ZNEIGH_NEWS_GONE;
 	case ZNEIGH_HOSTS:
-		/* the answer is told, and so is the end of the row without one */
-		if (!facts->at_segment && still_asked(facts, row))
-			return ZNEIGH_NEWS_NONE;
-		return (!facts->at_segment && !facts->claimed) || host_answers(facts, row)
-			       ? ZNEIGH_NEWS_ANSWERED
-			       : ZNEIGH_NEWS_NOT_ACTIVE;
+		return news_of_host(facts, row, obj);
 	case ZNEIGH_REMOTE:
 		if (host_has_come(facts, row, obj))
-			return host_answers(facts, row) ? ZNEIGH_NEWS_ANSWERED
-							: ZNEIGH_NEWS_NOT_ACTIVE;
+			return host_answers(facts, row, obj) ? ZNEIGH_NEWS_ANSWERED
+							     : ZNEIGH_NEWS_NOT_ACTIVE;
 		break;
 	case ZNEIGH_SYNC:
-		if (host_answers(facts, row))
+		if (facts->kind == ZNEIGH_KIND_REMOTE && nothing_new(facts, row, obj))
+			break;
+		if (host_answers(facts, row, obj))
 			return ZNEIGH_NEWS_ANSWERED;
+		/* a claim leaves the mark at the row, and is asked as over a remote one */
+		if (to_be_asked(facts, row, obj) || host_has_come(facts, row, obj))
+			return ZNEIGH_NEWS_NOT_ACTIVE;
 		if (facts->kind == ZNEIGH_KIND_LOCAL &&
 		    (mac_same(&row->mac, &facts->mac) || host_said(&row->mac, obj)))
 			return ZNEIGH_NEWS_NOT_ACTIVE;
@@ -340,6 +427,7 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 
 void zneigh_shown(struct zneigh_obj *obj, const struct zneigh_row *row)
 {
+	obj->shown_whose = row->whose;
 	/* a row that nobody has any more says nothing about who had it */
 	if (row->whose == ZNEIGH_NOBODYS)
 		return;
@@ -536,6 +624,23 @@ static void obj_wrote(struct zneigh_obj *obj, const struct ethaddr *mac)
 	obj->wrote[0] = *mac;
 }
 
+/* Whose the row is that an operation with this wish leaves */
+static enum zneigh_whose whose_wished(const struct zneigh_wish *wish)
+{
+	switch (wish->want) {
+	case ZNEIGH_WANT_REMOTE:
+		return ZNEIGH_REMOTE;
+	case ZNEIGH_WANT_SYNC:
+		return ZNEIGH_SYNC;
+	case ZNEIGH_WANT_KERNEL:
+		return ZNEIGH_HOSTS;
+	case ZNEIGH_WANT_NONE:
+	case ZNEIGH_WANT_EMPTY:
+		break;
+	}
+	return ZNEIGH_NOBODYS;
+}
+
 /*
  * A row of an earlier zebra that nobody wants yet waits for its route. What
  * this one has written, or has refused, is taken away at once.
@@ -597,8 +702,10 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 	if (todo.answered)
 		obj->last = ev->result;
 	/* what the kernel told in front of the write was read by now */
-	if (todo.answered && base.stands && !obj->told)
+	if (todo.answered && base.stands && !obj->told) {
 		obj->shown = obj->sent.mac;
+		obj->shown_whose = whose_wished(&obj->sent);
+	}
 	/* the host's row was replaced or taken away, or the host is here again */
 	if (obj->given_up && (obj->state == ZFDB_SETTLED || obj->state == ZFDB_NONE)) {
 		obj->given_up = false;
