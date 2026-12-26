@@ -1475,7 +1475,6 @@ void zevpn_port_segment(ifindex_t ifindex)
 
 	if (dev)
 		port_settle(dev);
-	zneigh_segment_here();
 }
 
 void zebra_evpn_es_dp_port(const struct zebra_evpn_es *es, struct zevpn_dp_vlans *vlans)

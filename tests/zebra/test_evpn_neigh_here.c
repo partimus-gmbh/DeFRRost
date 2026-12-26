@@ -75,7 +75,7 @@ static struct ethaddr host_mac(void)
 	return (struct ethaddr){ .octet = { 0x02, 0, 0, 0, 0, 0x01 } };
 }
 
-/* What the tables hand to the rule. Of the port it knows whether the node has a segment */
+/* What the tables hand to the rule */
 static struct zneigh_facts facts_of(enum port port, enum teller teller, bool active)
 {
 	return (struct zneigh_facts){
@@ -86,7 +86,7 @@ static struct zneigh_facts facts_of(enum port port, enum teller teller, bool act
 		.mac = host_mac(),
 		.said_here = true,
 		.kernel_vouches = true,
-		.segments = port != PORT_OF_PLAIN_NODE,
+		.at_segment = port == PORT_OF_SEGMENT,
 		.active = active,
 		.claimed = teller == TOLD_AGAINST_ROUTE,
 		.peer_active = teller == TOLD_BY_PEER,

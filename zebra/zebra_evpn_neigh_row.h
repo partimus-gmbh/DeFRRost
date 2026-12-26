@@ -129,8 +129,11 @@ struct zneigh_facts {
 	/* local: it has not, and a route still has the address with another MAC */
 	bool claimed;
 	bool router;
-	/* this node is on a segment, or was: it announces the hosts that answer here alone */
-	bool segments;
+	/*
+	 * the host is at a segment of this node. A peer can hear it instead, so it is
+	 * here while it answers here. At any other port its row alone tells of it
+	 */
+	bool at_segment;
 	enum zneigh_kind kind;
 	struct ethaddr mac;
 	/* zebra does not let a host here have this MAC with the address */
@@ -228,8 +231,8 @@ enum zneigh_news {
 	/* a host here has the address, and it answers */
 	ZNEIGH_NEWS_ANSWERED,
 	/*
-	 * it has not for a while, on a node with segments, or it has said a new MAC, or
-	 * that it has the address of a host elsewhere
+	 * it has not for a while, at a segment, or it has said a new MAC, or that it
+	 * has the address of a host elsewhere
 	 */
 	ZNEIGH_NEWS_NOT_ACTIVE,
 	/* the kernel has nobody at the address */
