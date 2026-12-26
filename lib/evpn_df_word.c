@@ -237,6 +237,7 @@ void evpn_df_teller_add(struct evpn_df_teller *teller, uint64_t number, enum evp
 	*teller = (struct evpn_df_teller){
 		.number = number,
 		.older = older,
+		.told = same ? teller->told : EVPN_DF_WORD_NONE,
 		.released = same && teller->released,
 		.said = same && teller->said,
 	};

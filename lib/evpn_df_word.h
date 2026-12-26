@@ -334,7 +334,10 @@ struct evpn_df_teller {
  * from this zebra. Otherwise all lives of before are over.
  */
 extern void evpn_df_teller_segment(struct evpn_df_teller *teller, bool same);
-/* zebra told of the EVI. known: bgpd had it from this zebra. */
+/*
+ * zebra told of the EVI. known: bgpd had it from this zebra. With the number bgpd had it is
+ * the same life, and zebra has what was said for it: told again nothing begins.
+ */
 extern void evpn_df_teller_add(struct evpn_df_teller *teller, uint64_t number,
 			       enum evpn_df_older older, bool known);
 
