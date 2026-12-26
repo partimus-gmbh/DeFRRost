@@ -2170,6 +2170,7 @@ tests_bgpd_test_bgp_gr_words_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=zclient_route_send \
 	-Wl,--wrap=bgp_send_delayed_eor \
 	-Wl,--wrap=bgp_distance_apply \
+	-Wl,--wrap=bgp_evpn_df_route_held \
 	# end
 tests_bgpd_test_bgp_gr_words_SOURCES = \
 	tests/bgpd/test_bgp_gr_words.c \

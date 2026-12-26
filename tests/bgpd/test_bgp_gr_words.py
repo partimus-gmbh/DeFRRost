@@ -43,6 +43,7 @@ for case in [
     "End-of-RIB of EVPN goes behind the type 5 routes",
     "a leaked route can be a type 5 route",
     "End-of-RIB of the VPN goes behind the exports",
+    "End-of-RIB of EVPN is held with an ES route, that of the VPN is not",
     "a tenant that is deleted holds nothing back",
     "the neighbors of all instances are asked behind the restart",
     "End-of-RIB is configured when all has ended",
