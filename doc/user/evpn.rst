@@ -3547,44 +3547,17 @@ The same goes for a segment whose bond is not itself in the bridge, but has
 ``vlan`` sub-interfaces that are, as with :ref:`traditional bridges
 <evpn-traditional-bridge-traditional-vxlan-devices>`.
 
-A single-active segment needs no such filter, and works with either VXLAN device: a
-VLAN of the bond is closed on each node but the elected one
-(:ref:`evpn-single-active-ports`). It opens by the EVI that
-the bond's own bridge has for it. With ``vlan`` sub-interfaces there is none, so every
-VLAN stays closed on all nodes: use one bridge that filters by VLAN.
+A single-active segment (:ref:`evpn-single-active-segments`) needs no such filter, and
+works with either VXLAN device: a VLAN of the bond is closed on each node but the elected
+one. It opens by the EVI that the bond's own bridge has for it. With ``vlan``
+sub-interfaces there is none, so every VLAN stays closed on all nodes: use one bridge
+that filters by VLAN.
 
-The mode takes a commit on every node. While two nodes of a segment say different
-modes, the port is closed on both. An open VLAN closes when bgpd ends, also with graceful
-restart, and opens again when the next bgpd has heard its neighbors.
-
-Give the nodes of a segment the same route reflectors, or a session with each other
-beside them. Two nodes that lose sight of each other while each still hears another
-neighbor both open.
-
-A VLAN is on no node for 3 seconds when its node goes, also when that is planned: by
-``admin-state disable``, a port that is shut or an FRR that is stopped. The node that
-takes over waits that long, since the other one can still be open. It is the same when the
-node with the better preference comes back. Only a change of the preference between two
-nodes that are both there takes some 10 milliseconds, and for that time the VLAN can be
-open on both. So for a maintenance:
-
-1. Give the other node the better ``preference``. Its VLANs move.
-2. Disable the segment on this node, or stop FRR.
-3. Bring the node back. It stands by, its preference is the worse one now.
-4. When ``show bgp l2vpn evpn es ESI`` on the other node has the configured preference of
-   this one, set the other node's preference back. The VLANs move back.
-
-With ``non-revertive`` on all nodes the same order holds. For some seconds the node that
-comes back says a preference of 0 there, so wait for its own in step 4. When the other
-node's preference is set back before this node is there, the VLANs stay on the other node
-until it goes, or until a commit changes the preference of one of them. Without
-``non-revertive`` they come back by themselves then, with the 3 seconds.
-
-**zebra sets the members of the bond of an all-active segment down for as long as this
-lasts.** The host then uses its links to the other nodes. If all nodes of the segment
-are built this way, the host has no link left. zebra logs a warning when it begins, with the
-port, the device and the bridge, and a line when it is over. ``show interface`` of
-a member says ``link held down`` with the reason.
+**While the broadcast of an all-active segment is not filtered for one of these reasons,
+zebra holds the members of its bond down.** The host then uses its links to the other
+nodes. If all nodes of the segment are built this way, the host has no link left. zebra
+logs a warning when it begins, with the port, the device and the bridge, and a line when
+it is over. ``show interface`` of a member says ``link held down`` with the reason.
 
 - A member that somebody sets up meanwhile is set down again. A member that was
   down before stays down afterwards, and so does one with ``shutdown``.
@@ -3643,6 +3616,73 @@ more such a port stays closed until some of them leave.
 
 ``show evpn es`` has the state of a segment and ``show evpn es-filter`` what was seen.
 
+.. _evpn-single-active-segments:
+
+Single-active segments
+^^^^^^^^^^^^^^^^^^^^^^
+
+**That one node alone has a VLAN open is promised for a segment whose nodes all have the
+mode** ``single-active``.
+
+While two nodes of a segment say different modes, each of them that has heard the other
+closes the port. That is no promise. Two ports can be open, which is a loop as long as it
+lasts:
+
+- A node that is still ``all-active`` closes its port by a word of its bgpd. If its bgpd
+  is down, or has not heard the other nodes yet, the port stays open, and a node that is
+  ``single-active`` opens a VLAN 3 s later.
+- A node that starts as ``all-active`` is open until it has heard the others.
+
+A difference is told by each node that hears of it: a warning in the log of bgpd,
+``mismatch in the election of the forwarder``, with the node and both modes, and
+``mismatch`` in ``show bgp l2vpn evpn es`` and for the segment itself.
+
+**Convert only while bgpd runs on every node of the segment, one node behind the other
+without a pause.** In either direction:
+
+1. Look that bgpd runs on every node of the segment and that its EVPN sessions are up:
+   ``show bgp l2vpn evpn es ESI`` has all nodes, and no ``mismatch``. Convert only
+   then.
+2. Commit the mode on one node behind the other, without a pause. From the first commit
+   to the last one no traffic passes the segment.
+3. Behind the last commit each VLAN opens on its node after 3 s, and the ``mismatch``
+   is gone on every node. If one still has it, a node has the old mode.
+
+The way back to ``all-active`` is the same with the other mode. If a commit fails in the
+middle, or the bgpd of a node goes down before its commit, go back on the nodes that are
+converted, or shut the segment's port on the node that is left. Do not leave the segment
+with two modes.
+
+Where zebra holds the links of an ``all-active`` segment down since nothing filters its
+broadcast (:ref:`evpn-es-filters`), the links come back with the first commit, on all
+nodes. Traffic passes with the last one.
+
+An open VLAN closes when bgpd ends, also with graceful restart, and opens again when the
+next bgpd has heard its neighbors.
+
+Give the nodes of a segment the same route reflectors, or a session with each other
+beside them. Two nodes that lose sight of each other while each still hears another
+neighbor both open.
+
+A VLAN is on no node for 3 seconds when its node goes, also when that is planned: by
+``admin-state disable``, a port that is shut or an FRR that is stopped. The node that
+takes over waits that long, since the other one can still be open. It is the same when the
+node with the better preference comes back. Only a change of the preference between two
+nodes that are both there takes some 10 milliseconds, and for that time the VLAN can be
+open on both. So for a maintenance:
+
+1. Give the other node the better ``preference``. Its VLANs move.
+2. Disable the segment on this node, or stop FRR.
+3. Bring the node back. It stands by, its preference is the worse one now.
+4. When ``show bgp l2vpn evpn es ESI`` on the other node has the configured preference of
+   this one, set the other node's preference back. The VLANs move back.
+
+With ``non-revertive`` on all nodes the same order holds. For some seconds the node that
+comes back says a preference of 0 there, so wait for its own in step 4. When the other
+node's preference is set back before this node is there, the VLANs stay on the other node
+until it goes, or until a commit changes the preference of one of them. Without
+``non-revertive`` they come back by themselves then, with the 3 seconds.
+
 .. _evpn-single-active-ports:
 
 When a VLAN of a single-active segment is open
@@ -3658,19 +3698,33 @@ session ends, and when bgpd ends or is killed. They open again by a new word of 
 the neighbors.
 
 - **zebra closes the ports before it ends**, and does not end while one is open. Each
-  second it logs the ports that are left.
+  second it logs the ports that are left. That goes for the ports of an earlier zebra too,
+  if the signal comes before the configuration.
 - **The stop script closes them for a zebra that cannot.** While a port is not known to
   be closed there is ``evpn-closed.tc`` in the run directory, with the commands of
   ``tc`` that close it. A VLAN opens only when the file names its port. If the file is
   still there 2 s after the script has told zebra to end, the script kills zebra, and
   closes the ports by the file. It does the same when it finds zebra dead. The script
-  runs when FRR is stopped or restarted, and when watchfrr starts the daemons anew.
+  runs when FRR is stopped or restarted, and when watchfrr starts the daemons anew. With
+  ``FRR_COLLECT_CORE=1`` a core gets its time: the script closes the ports beside it.
+- **The script looks whether a port is closed.** If the kernel does not have the filters
+  behind the commands of ``tc``, it tries them once more. If they are still not there, or
+  there is no ``tc``, it sets the links of the port down: the members of a bond, else the
+  port itself. The next zebra sets them up again, by the additional name
+  ``frr-held-INDEX`` that they have then. The script logs an error for each such port. If
+  that fails too it logs that the port may still be open, and the stop fails with exit
+  status 1. Set the links down by hand then.
+- **A file that zebra cannot read stays.** If a zebra that starts cannot read
+  ``evpn-closed.tc``, or it is not a whole file of zebra's, nobody knows which ports the
+  one before left open. zebra logs an error and tries again. No VLAN of a single-active
+  segment opens here meanwhile, ``show evpn es`` has the reason. Close the ports or look
+  that they are closed, and delete the file.
 - **A container has no such script.** The ``docker-start`` of FRR's images stops the
   daemons in order when the container is told to end. With the network of the host the
   filters outlive the container. ``docker kill`` closes nothing.
 
 A port whose name has a quote, a backslash or ``#`` cannot be named in the file, so none
-of its VLANs opens. On a system without ``tc`` the script logs a warning. A filter of
+of its VLANs opens. A filter of
 your own at the port, in front of those of zebra, can let frames pass that zebra has
 closed: zebra does not end by itself then.
 
@@ -4351,7 +4405,7 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    A single-active segment has ``mayOpen``, false while none of its VLANs may be open
    here, and ``mayNotOpenReason`` then (:ref:`evpn-single-active-ports`): ``no neighbor
    holds this node``, ``bgpd does not answer since 7 s``, ``bgpd is gone``, ``no sign of
-   bgpd`` or ``evpn-closed.tc cannot be written``, each of the last two with the error.
+   bgpd`` or ``evpn-closed.tc cannot be written`` or ``read``, each of the last ones with the error.
 
    ``vteps`` has the other nodes that bgpd knows from their Ethernet segment
    route (Type 4) or their Ethernet A-D routes (Type 1). One with ``esRoute``, or
