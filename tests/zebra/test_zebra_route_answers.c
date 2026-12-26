@@ -696,6 +696,32 @@ static void every_row(size_t mode)
 	}
 }
 
+/*
+ * A daemon sent the route over a again, over b now. The entry of the first one
+ * is gone, the kernel has its group still, and a goes before the kernel comes to
+ * the new request: the walk has to ask the group that the kernel has.
+ */
+static bool goes_while_a_request_is_out(const struct mode *mode)
+{
+	struct route_node *rn = nodes[OF_TWO];
+	rib_dest_t *dest = rib_dest_from_rnode(rn);
+	struct route_entry *had = routes[OF_TWO];
+	bool before, after;
+
+	start(mode);
+	rib_install_kernel(rn, worse[OF_TWO], had);
+	re_list_del(&dest->routes, had);
+	before = dest->selected_fib == worse[OF_TWO] && dest->kernel.has &&
+		 dest->kernel_nhe_id == had->nhe->id;
+
+	device_flips(A);
+	zebra_hears(&kernel.told.of[kernel.told.first++]);
+	after = !dest->kernel.has && dest->kernel.lost;
+
+	re_list_add_head(&dest->routes, had);
+	return rest() && before && after;
+}
+
 /* the nexthop is found for a gateway that is somewhere behind it */
 static struct nexthop *resolved_by(struct nexthop *found)
 {
@@ -833,6 +859,7 @@ int main(int argc, char **argv)
 	enum promise promise;
 	int failed = 0;
 	size_t mode, i;
+	bool goes;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	setup();
@@ -846,12 +873,16 @@ int main(int argc, char **argv)
 			for (i = 0; i < ROUTES; i++)
 				route_sent(i);
 		}
+		goes = goes_while_a_request_is_out(&modes[mode]);
 		every_row(mode);
 		for (promise = 0; promise < PROMISES; promise++) {
 			printf("%s: %s: %s\n", modes[mode].name, promise_names[promise],
 			       broken[mode][promise] ? "failed" : "OK");
 			failed |= broken[mode][promise];
 		}
+		printf("%s: a route goes with its device while a newer request is out: %s\n",
+		       modes[mode].name, goes ? "OK" : "failed");
+		failed |= !goes;
 	}
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
