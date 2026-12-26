@@ -97,3 +97,16 @@ tests_ospfd_test_ospf_routemap_metric_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_ospfd_test_ospf_routemap_metric_LDADD = $(OSPFD_TEST_LDADD)
 tests_ospfd_test_ospf_routemap_metric_SOURCES = tests/ospfd/test_ospf_routemap_metric.c
 EXTRA_DIST += tests/ospfd/test_ospf_routemap_metric.py
+
+# what ospfd keeps of a route-map it asked about a route
+if OSPFD
+check_PROGRAMS += tests/ospfd/test_ospf_routemap_object
+endif
+tests_ospfd_test_ospf_routemap_object_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_routemap_object_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_routemap_object_LDADD = $(OSPFD_TEST_LDADD)
+tests_ospfd_test_ospf_routemap_object_SOURCES = \
+	tests/ospfd/test_ospf_routemap_object.c \
+	tests/lib/routemap_object.h \
+	# end
+EXTRA_DIST += tests/ospfd/test_ospf_routemap_object.py

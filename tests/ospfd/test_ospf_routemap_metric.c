@@ -9,8 +9,8 @@
  * metric cuts the metric it finds. A minimum above the maximum wins in the
  * entry that has both, else the bound that is set last.
  *
- * The program runs ospfd's own clauses through the route-map engine on an
- * external route, each map with its set clauses configured in the order
+ * The program redistributes an external route through ospfd's own clauses,
+ * each map with its set clauses configured in the order
  * written and in the reverse of it.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -121,6 +121,7 @@ static struct route_map *make_map(size_t c, bool reverse)
 /* The metric the map gives a new external route. */
 static int metric_of(struct ospf *ospf, struct route_map *map)
 {
+	struct ospf_redist *red = ospf_redist_add(ospf, ZEBRA_ROUTE_STATIC, 0);
 	struct in_addr nexthop = { .s_addr = INADDR_ANY };
 	struct external_info *ei;
 	struct prefix_ipv4 p;
@@ -128,8 +129,10 @@ static int metric_of(struct ospf *ospf, struct route_map *map)
 
 	str2prefix_ipv4("10.150.0.0/24", &p);
 	ei = ospf_external_info_add(ospf, ZEBRA_ROUTE_STATIC, 0, p, 0, nexthop, 0, ROUTE_METRIC);
-	if (ei && route_map_apply(map, (struct prefix *)&p, ei) == RMAP_PERMITMATCH)
+	ospf_routemap_set(red, map->name);
+	if (ei && ospf_redistribute_check(ospf, ei, NULL))
 		metric = ROUTEMAP_METRIC(ei);
+	ospf_routemap_unset(red);
 	ospf_external_info_delete(ospf, ZEBRA_ROUTE_STATIC, 0, p);
 	return metric;
 }

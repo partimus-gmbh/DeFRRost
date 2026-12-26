@@ -373,4 +373,5 @@ frr_northbound*
 /zebra/test_zebra_routemap_clauses
 /isisd/test_isis_routemap_object
 /ospf6d/test_ospf6_routemap_object
+/ospfd/test_ospf_routemap_object
 /zebra/test_zebra_routemap_object
