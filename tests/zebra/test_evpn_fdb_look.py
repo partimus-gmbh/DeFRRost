@@ -38,6 +38,8 @@ CASES = [
     "fault: the look goes on while it finds",
     "fault: who asks shortens the pause",
     "fault: the stop does not end the look",
+    "fault: a place that is new asks for no read",
+    "fault: a place that is known asks again",
 ]
 
 for case in CASES:

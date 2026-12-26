@@ -209,12 +209,14 @@ bool zfdb_left_has(const struct zfdb_left *left, const struct zfdb_place_key *pl
 	return at < darr_len(left->places) && !place_cmp(&left->places[at], place);
 }
 
-void zfdb_left_note(struct zfdb_left *left, const struct zfdb_look *look,
+void zfdb_left_note(struct zfdb_left *left, struct zfdb_look *look,
 		    const struct zfdb_place_key *place)
 {
 	if (look->state == ZFDB_LOOK_OVER || !place->incarnation || zfdb_left_has(left, place))
 		return;
 	*darr_insert(left->places, left_at(left, place)) = *place;
+	/* it goes on already, so there is nothing to do for the caller */
+	(void)zfdb_look_step(look, ZFDB_LOOK_EV_ASKED);
 }
 
 void zfdb_left_follow(struct zfdb_left *left, const struct zfdb_look *look)

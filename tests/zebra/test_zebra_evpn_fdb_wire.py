@@ -615,6 +615,7 @@ for case in [
     "bridge, the look: the read fails",
     "the look: shown in a pause",
     "bridge, the look: the other half is found by the next one",
+    "bridge, the look: a port moves to another bridge in the last read",
     "bridge, the look: it reads until nothing is found",
     "bridge, the look: it is over",
     "the look: shown when it is over",

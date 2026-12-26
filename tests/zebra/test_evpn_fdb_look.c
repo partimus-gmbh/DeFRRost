@@ -55,6 +55,9 @@ enum fault {
 	FAULT_NO_LAST_READ,
 	FAULT_ASKED_SHORTENS_THE_PAUSE,
 	FAULT_STOP_GOES_ON,
+	/* the places */
+	FAULT_PLACE_ASKS_FOR_NO_READ,
+	FAULT_PLACE_ASKS_AGAIN,
 	FAULT_MAX
 };
 
@@ -710,6 +713,36 @@ static bool left_right(const struct zfdb_left *left, unsigned int wanted)
 	return darr_len(left->places) == n && !zfdb_left_has(left, &later);
 }
 
+static void note(struct zfdb_left *left, struct zfdb_look *look, const struct zfdb_place_key *place)
+{
+	const struct zfdb_look before = *look;
+
+	if (fault == FAULT_PLACE_ASKS_AGAIN && look->state != ZFDB_LOOK_OVER)
+		(void)zfdb_look_step(look, ZFDB_LOOK_EV_ASKED);
+	zfdb_left_note(left, look, place);
+	if (fault == FAULT_PLACE_ASKS_FOR_NO_READ)
+		*look = before;
+}
+
+/*
+ * A place that is left, by the counts of the caller alone: one that is new wants
+ * the whole reads behind it, one that is known or that nobody has changes nothing.
+ */
+static bool note_holds(struct zfdb_left *left, struct zfdb_look *look, struct seen *seen, int what,
+		       unsigned int *wanted)
+{
+	const struct zfdb_look before = *look;
+	bool is_new = look->state != ZFDB_LOOK_OVER && places[what].incarnation &&
+		      !(*wanted & 1U << what);
+
+	note(left, look, &places[what]);
+	if (!is_new)
+		return look_same(look, &before);
+	*wanted |= 1U << what;
+	count_event(seen, ZFDB_LOOK_EV_ASKED);
+	return look->state == before.state && look->pause == before.pause;
+}
+
 /* Every order of so many events of the look and places that are left */
 static bool walk_left(void)
 {
@@ -720,6 +753,7 @@ static bool walk_left(void)
 	for (unsigned long order = 0; order < all; order++) {
 		struct zfdb_look look = {};
 		struct zfdb_left left = {};
+		struct seen seen = {};
 		unsigned int wanted = 0;
 		unsigned long rest = order;
 		bool ok = true;
@@ -728,16 +762,14 @@ static bool walk_left(void)
 			int what = rest % LEFT_OPS;
 
 			if (what < PLACES) {
-				zfdb_left_note(&left, &look, &places[what]);
-				if (look.state != ZFDB_LOOK_OVER && places[what].incarnation)
-					wanted |= 1U << what;
+				ok = note_holds(&left, &look, &seen, what, &wanted);
 			} else {
-				(void)zfdb_look_step(&look, what - PLACES);
+				ok = step_holds(&look, &seen, what - PLACES);
 				zfdb_left_follow(&left, &look);
 				if (look.state == ZFDB_LOOK_OVER)
 					wanted = 0;
 			}
-			ok = left_right(&left, wanted);
+			ok &= left_right(&left, wanted);
 		}
 		darr_free(left.places);
 		if (!ok)
@@ -777,6 +809,8 @@ static const struct {
 	[FAULT_NO_LAST_READ] = { "the look goes on while it finds", orders_hold },
 	[FAULT_ASKED_SHORTENS_THE_PAUSE] = { "who asks shortens the pause", orders_hold },
 	[FAULT_STOP_GOES_ON] = { "the stop does not end the look", orders_hold },
+	[FAULT_PLACE_ASKS_FOR_NO_READ] = { "a place that is new asks for no read", walk_left },
+	[FAULT_PLACE_ASKS_AGAIN] = { "a place that is known asks again", walk_left },
 };
 
 static void check_faults(void)

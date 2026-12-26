@@ -190,8 +190,13 @@ struct zfdb_left {
 	struct zfdb_place_key *places;
 };
 
-/* An instance has left the place. Behind the look nothing can be left there */
-extern void zfdb_left_note(struct zfdb_left *left, const struct zfdb_look *look,
+/*
+ * An instance has left the place. Behind the look nothing can be left there. A
+ * read that is out may have told of its rows before, when they were nobody's: a
+ * place that is new asks for the look anew, as something that became EVPN's does.
+ * Each place asks once, and at most one read begins in ZFDB_LOOK_PAUSE_MAX.
+ */
+extern void zfdb_left_note(struct zfdb_left *left, struct zfdb_look *look,
 			   const struct zfdb_place_key *place);
 extern bool zfdb_left_has(const struct zfdb_left *left, const struct zfdb_place_key *place);
 /* Behind each step of the look: once it is over the places are anybody's */

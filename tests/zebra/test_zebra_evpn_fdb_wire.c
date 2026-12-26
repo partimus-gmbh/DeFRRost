@@ -4039,13 +4039,22 @@ static void looks(void)
 	told_of(on_port(vx));
 	read_ends(0, true);
 	time_is_over();
+	/* the read may have told of the rows at the old place before the instance left it */
+	zebra_l2_port_bridge_set(left_on->info, br3);
+	device_moved(left_on);
 	read_ends(0, true);
-	check_br("the look: it reads until nothing is found",
-		 "pause 4, br none, dev none, read all", "none", "none");
+	check_br("the look: a port moves to another bridge in the last read",
+		 "pause 4, br none, dev none, read all, pause 8, read all, br none", "none",
+		 "none");
+	time_is_over();
+	read_ends(0, true);
+	time_is_over();
+	read_ends(0, true);
+	check_br("the look: it reads until nothing is found", "pause 10, read all", "none", "none");
 	read_ends(0, true);
 	check_br("the look: it is over", "", "none", "none");
 	look_shown("the look: shown when it is over",
-		   "{\"startOver\":true,\"look\":\"over\",\"wholeReads\":3,\"found\":8}");
+		   "{\"startOver\":true,\"look\":\"over\",\"wholeReads\":2,\"found\":8}");
 	left_is_over();
 	look_ends();
 
