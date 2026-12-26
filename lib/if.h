@@ -485,6 +485,10 @@ struct connected {
 	uint32_t zapi_session;
 	/* zebra: its last request for the address or its delete, 0 once that is answered */
 	uint32_t request;
+	/* zebra: something that may help came while that request was out */
+	bool request_again;
+	/* zebra: that request is a delete. Also behind the answer, when it was refused */
+	bool request_delete;
 };
 
 DECLARE_DLIST(if_connected, struct connected, item);

@@ -2,12 +2,17 @@
 /*
  * What an address of the configuration waits for, and what becomes of it with the
  * kernel's answer. An address is asked for once: by its configuration, or, when it waits
- * for that, by whatever may help it, a new device, a link that comes up, "no shutdown".
+ * for that, by whatever may help it, a new device, "no shutdown", a link that comes up or
+ * of which there is news while it is up. A delete that was refused waits for the same.
  *
  * The kernel can refuse an address, IPv6 for example on a device whose MTU is too small
  * for it. Such an address waits again. An answer belongs to one request by its number, and
  * the one to the last request counts: the address may have been taken out and asked for
  * anew since.
+ *
+ * What helps an address can be known before the refusal that it comes too late for: the
+ * dataplane hands on what the kernel tells before what it answers. So it is remembered while
+ * a request is out, and what is refused behind that is asked for once more.
  *
  * No I/O here: zebra/interface.c asks the dataplane.
  *
@@ -41,18 +46,25 @@ enum zif_addr_next {
 	ZIF_ADDR_DELETE,
 	/* nobody has it any more: out of the list */
 	ZIF_ADDR_ENDS,
+	/* it waits: ask for it */
+	ZIF_ADDR_ASK,
 };
 
 /* Whether the kernel is to be asked for the address now */
 extern bool zif_addr_waits(const struct connected *ifc, const struct zif_addr_if *facts);
-/* The dataplane took the request of that number for the address, or for its delete */
+/* Something came that may help the address: ZIF_ADDR_ASK, ZIF_ADDR_DELETE or nothing to do */
+extern enum zif_addr_next zif_addr_chance(struct connected *ifc, const struct zif_addr_if *facts);
+/*
+ * The dataplane took the request of that number for the address, or for its delete. 0: it
+ * did not take the delete.
+ */
 extern void zif_addr_asked(struct connected *ifc, uint32_t request);
 extern void zif_addr_delete_asked(struct connected *ifc, uint32_t request);
-/*
- * The kernel's answer to a request, whether the address is there behind it. Never
- * ZIF_ADDR_DELETE.
- */
-extern enum zif_addr_next zif_addr_answered(struct connected *ifc, uint32_t request, bool present);
+/* The kernel's answer to a request, whether the address is there behind it */
+extern enum zif_addr_next zif_addr_answered(struct connected *ifc, uint32_t request, bool present,
+					    const struct zif_addr_if *facts);
+/* The device went, and nobody answers what is out: ZIF_ADDR_ENDS, or it waits for a new one */
+extern enum zif_addr_next zif_addr_device_gone(struct connected *ifc);
 /* The configuration has the address no more */
 extern enum zif_addr_next zif_addr_unconfigured(struct connected *ifc,
 						const struct zif_addr_if *facts);

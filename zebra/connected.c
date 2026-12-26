@@ -193,7 +193,8 @@ static void connected_withdraw(struct connected *ifc)
 	/* The address is not in the kernel anymore, so clear the flag */
 	UNSET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
 
-	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED)) {
+	/* with a request out it can be about an older one: the answer ends it then */
+	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED) && !ifc->request) {
 		if_connected_del(ifc->ifp->connected, ifc);
 		connected_free(&ifc);
 	}
@@ -303,8 +304,13 @@ static void connected_update(struct interface *ifp, struct connected *ifc)
 	if (current) {
 		if (CHECK_FLAG(current->conf, ZEBRA_IFC_CONFIGURED))
 			SET_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED);
-		/* the message can be about an older request than the one that is out */
+		/*
+		 * The message can be about an older request than the one that is out: that one
+		 * goes over to the new object.
+		 */
 		ifc->request = current->request;
+		ifc->request_again = current->request_again;
+		ifc->request_delete = current->request_delete;
 
 		/* Avoid spurious withdraws, this might be just the kernel
 		 * 'reflecting'
@@ -320,6 +326,7 @@ static void connected_update(struct interface *ifp, struct connected *ifc)
 		 * by
 		 * connected withdraw. */
 		UNSET_FLAG(current->conf, ZEBRA_IFC_CONFIGURED);
+		current->request = 0;
 		connected_withdraw(
 			current); /* implicit withdraw - freebsd does this */
 	}
