@@ -1160,6 +1160,30 @@ hosts in the tenant. ``show bgp l2vpn evpn es-vrf
 json`` has the members as ``ipv4Vteps`` and ``ipv6Vteps``, for the hosts of
 each address family.
 
+.. _evpn-moved-address:
+
+A host address that has moved
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+When a host moves, its new VTEP announces it with a higher MAC Mobility sequence
+number (:rfc:`7432` section 7.7), and the VTEP it left withdraws its route. A VTEP
+that is dead cannot do that, its route stays until the BGP session ends. An IP-VRF
+sends over the newer routes alone in the meantime (:rfc:`9135` sections 7.1 to 7.3).
+Of the MAC/IP routes of an address it takes the static ones first, then those with
+the highest number, and with them every route of the same Ethernet segment. The
+others are used again when the newer ones have gone. Not compared are:
+
+- routes with the Default Gateway community, and IP prefix routes,
+- a route with number 0 against routes of another MAC: its VTEP did not know the
+  route of before, so both are used,
+- a route whose MAC has the address by the immutable flag (:rfc:`9047`) against
+  routes of another MAC.
+
+The same holds in the VPN table the IP-VRF exports to and in the VRFs that import
+from there. ``show bgp vrf NAME ipv4 unicast PREFIX`` shows such a path as
+``outdated`` (``"outdated": true`` in JSON), and ``EVPN MAC mobility`` as the reason
+of the path that won.
+
 .. _evpn-single-active-remote:
 
 Hosts on a single-active segment of other nodes
