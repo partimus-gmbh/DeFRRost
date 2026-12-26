@@ -217,7 +217,7 @@ def test_backend_datastore_update(tgen):
             "/frr-interface:lib/interface",
         ]
     )
-    check_backend_client_connected(r1)
+    assert check_backend_client_connected(r1) is None
 
     try:
         wait_op_json(p.stdout, "SYNC", "/frr-interface:lib/interface", None)
@@ -258,8 +258,8 @@ def test_backend_datastore_add_delete(tgen):
             "/frr-vrf:lib/vrf",
         ]
     )
-    check_backend_client_connected(r1)
-    check_backend_xpath_registry(r1, r"/frr-vrf:lib/vrf:.*mgmtd-testc.*")
+    assert check_backend_client_connected(r1) is None
+    assert check_backend_xpath_registry(r1, r"/frr-vrf:lib/vrf:.*mgmtd-testc.*") is None
 
     r1.cmd_raises('vtysh -c "conf t" -c "int foobar"')
     try:
@@ -330,7 +330,7 @@ def test_backend_datastore_router_id(tgen):
             "/frr-vrf:lib/vrf/frr-zebra:zebra/ipv6-router-id",
         ]
     )
-    check_backend_client_connected(r1)
+    assert check_backend_client_connected(r1) is None
 
     js4_init = '{"frr-vrf:lib":{"vrf":[{"name":"default","frr-zebra:zebra":{"router-id":"1.1.1.1"}}]}}'
     js4_chg = '{"frr-vrf:lib":{"vrf":[{"name":"default","frr-zebra:zebra":{"router-id":"1.2.3.4"}}]}}'
@@ -448,7 +448,7 @@ def test_datastore_backend_filters(tgen):
                 "/frr-interface:lib/interface",
             ]
         )
-        check_backend_client_connected(r1)
+        assert check_backend_client_connected(r1) is None
         selectors = [
             "/frr-interface:lib/interface",
             "/frr-interface:lib/interface/state",

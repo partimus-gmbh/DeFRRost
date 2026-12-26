@@ -2766,7 +2766,8 @@ class Router(Node):
                     check = commander.cmd_nostatus(ecbin + ["--eval", elcheck])
                     return None if "ready" in check else False
 
-                emacs_gdb_ready()
+                ready = emacs_gdb_ready()
+                assert ready is None, "gdb is not ready in emacs"
 
                 # target gdb commands
                 cmd = "set breakpoint pending on"

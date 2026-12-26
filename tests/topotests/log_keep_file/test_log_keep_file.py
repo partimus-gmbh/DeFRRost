@@ -143,7 +143,8 @@ def test_failed_new_file_keeps_old(tgen):
         _, out = vtysh_lines(gear, session + ["commit", "exit all", "quit-config"])
         assert "Can't open log file %s" % other in out, out
         for name in logs:
-            logged(r1.rundir / name, before[name], "Can't open log file %s" % other)
+            text = "Can't open log file %s" % other
+            assert logged(r1.rundir / name, before[name], text)
 
         text = "KEEP-FILE-OLD-%d" % os.getpid()
         offset = sizes(r1.rundir, ["frr.log"])["frr.log"]
