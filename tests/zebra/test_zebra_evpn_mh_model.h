@@ -253,6 +253,14 @@ struct mdl_fate mdl_walk_routing(const struct mdl_topo *t, const struct mdl_hook
 bool mdl_promise_kept(const struct mdl_topo *t, const struct mdl_hooks *hooks,
 		      const struct mdl_node *node, const struct mdl_es *es);
 
+/*
+ * A frame of the overlay that goes to all and has to stay off the port was
+ * stopped by the hooks before, and passes with those of now.
+ */
+bool mdl_leak_begins(const struct mdl_topo *t, const struct mdl_hooks *before,
+		     const struct mdl_hooks *now, const struct mdl_node *node,
+		     const struct mdl_es *es);
+
 /* ---- the book ---- */
 
 /* what a filter, or a device, could do */

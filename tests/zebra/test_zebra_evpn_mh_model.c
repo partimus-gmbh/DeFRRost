@@ -757,6 +757,50 @@ bool mdl_promise_kept(const struct mdl_topo *t, const struct mdl_hooks *hooks,
 	return true;
 }
 
+static bool frame_leaks(const struct mdl_topo *t, const struct mdl_hooks *before,
+			const struct mdl_hooks *now, ifindex_t port, ifindex_t in,
+			const struct ipaddr *vtep)
+{
+	const struct mdl_frame frame = { .in = in, .vtep = *vtep, .group = true };
+	struct mdl_fate was = mdl_walk_port(t, before, &frame, port);
+	struct mdl_fate is = mdl_walk_port(t, now, &frame, port);
+
+	return was.dropped && !was.any && !is.dropped && !is.any;
+}
+
+bool mdl_leak_begins(const struct mdl_topo *t, const struct mdl_hooks *before,
+		     const struct mdl_hooks *now, const struct mdl_node *node,
+		     const struct mdl_es *es)
+{
+	/* a VTEP that is in no segment of this node */
+	struct ipaddr other = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = htonl(0xc6336463) };
+	bool filtered = es->peer_count <= MDL_PEERS_FILTERED;
+	ifindex_t i;
+	unsigned int n;
+
+	if (!mdl_es_active(t, node, es))
+		return false;
+	for (i = 1; i < MDL_DEVS; i++) {
+		if (t->links[i].kind != MDL_VXLAN ||
+		    mdl_bridge_of(t, i) != mdl_bridge_of(t, es->port))
+			continue;
+		for (n = 0; (es->not_df || filtered) && n < es->peer_count; n++)
+			if (frame_leaks(t, before, now, es->port, i, &es->peers[n]))
+				return true;
+		if (!es->not_df)
+			continue;
+		if (frame_leaks(t, before, now, es->port, i, &other))
+			return true;
+		/* one that was a peer until now has its marker still */
+		for (n = 0; n < before[i].count; n++)
+			if (before[i].filters[n].content.match == ZEBRA_TC_MATCH_TUNNEL_SRC &&
+			    frame_leaks(t, before, now, es->port, i,
+					&before[i].filters[n].content.tunnel_src))
+				return true;
+	}
+	return false;
+}
+
 /* ---- the book ---- */
 
 struct mdl_can mdl_can_everything(void)
