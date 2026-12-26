@@ -26,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import static_model
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok
@@ -508,30 +509,20 @@ def test_area_filters():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "access-list": [
-                    {
-                        "type": "ipv6",
-                        "name": "ACL_EXPORT",
-                        "entry": [{"sequence": 10, "action": "deny", "any": [None]}],
-                    },
-                    {
-                        "type": "ipv6",
-                        "name": "ACL_IMPORT",
-                        "entry": [
-                            {
-                                "sequence": 5,
-                                "action": "permit",
-                                "ipv6-prefix": "2001:db8:2::/64",
-                            },
-                            {"sequence": 10, "action": "deny", "any": [None]},
-                        ],
-                    },
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            access_lists=[
+                policy_model.access_list(
+                    "ipv6", "ACL_EXPORT", policy_model.prefix(10, "deny", "any")
+                ),
+                policy_model.access_list(
+                    "ipv6",
+                    "ACL_IMPORT",
+                    policy_model.prefix(5, "permit", "2001:db8:2::/64"),
+                    policy_model.prefix(10, "deny", "any"),
+                ),
+            ]
+        ),
     )
     tgen.gears["r2"].vtysh_cmd(
         "configure terminal\nrouter ospf6\narea 1 import-list ACL_IMPORT\narea 1 export-list ACL_EXPORT"
@@ -562,35 +553,21 @@ def test_area_filters():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "access-list": [
-                    {
-                        "type": "ipv6",
-                        "name": "ACL_EXPORT",
-                        "entry": [
-                            {
-                                "sequence": 5,
-                                "action": "permit",
-                                "ipv6-prefix": "2001:db8:1::/64",
-                            }
-                        ],
-                    },
-                    {
-                        "type": "ipv6",
-                        "name": "ACL_IMPORT",
-                        "entry": [
-                            {
-                                "sequence": 6,
-                                "action": "permit",
-                                "ipv6-prefix": "2001:db8:3::/64",
-                            }
-                        ],
-                    },
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            access_lists=[
+                policy_model.access_list(
+                    "ipv6",
+                    "ACL_EXPORT",
+                    policy_model.prefix(5, "permit", "2001:db8:1::/64"),
+                ),
+                policy_model.access_list(
+                    "ipv6",
+                    "ACL_IMPORT",
+                    policy_model.prefix(6, "permit", "2001:db8:3::/64"),
+                ),
+            ]
+        ),
     )
 
     logger.info("Expecting 2001:db8:3::/64 to be re-added on r1")

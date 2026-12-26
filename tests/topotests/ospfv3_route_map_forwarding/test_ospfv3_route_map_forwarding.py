@@ -37,6 +37,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok, edits_ok
@@ -195,32 +196,20 @@ def test_modify_routemap_no_forwarding():
         [
             (
                 "delete",
-                "/frr-route-map:lib/route-map[name='REDIS_MAP']/entry[sequence='10']/set-action[action='frr-ospf6-route-map:forwarding-address']",
+                policy_model.at_action("REDIS_MAP", 10, "forwarding-address"),
                 None,
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "REDIS_MAP",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "set-action": [
-                                            {
-                                                "action": "frr-route-map:set-metric",
-                                                "rmap-set-action": {"value": 200},
-                                            }
-                                        ],
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "REDIS_MAP",
+                        policy_model.entry(
+                            10, actions=[policy_model.action("set-metric", 200)]
+                        ),
+                    )
+                ),
             ),
         ],
     )
@@ -276,29 +265,15 @@ def test_explicitly_clear_forwarding():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "REDIS_MAP",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-ospf6-route-map:forwarding-address",
-                                        "rmap-set-action": {
-                                            "frr-ospf6-route-map:ipv6-address": "::"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "REDIS_MAP",
+                policy_model.entry(
+                    10, actions=[policy_model.action("forwarding-address", "::")]
+                ),
+            )
+        ),
     )
 
     # Wait for LSA to be updated after route-map change
@@ -355,33 +330,19 @@ def test_change_forwarding_address():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "REDIS_MAP",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-ospf6-route-map:forwarding-address",
-                                        "rmap-set-action": {
-                                            "frr-ospf6-route-map:ipv6-address": "2001:db8:eeee::1"
-                                        },
-                                    },
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 300},
-                                    },
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "REDIS_MAP",
+                policy_model.entry(
+                    10,
+                    actions=[
+                        policy_model.action("forwarding-address", "2001:db8:eeee::1"),
+                        policy_model.action("set-metric", 300),
+                    ],
+                ),
+            )
+        ),
     )
 
     # Wait for LSA to be updated (sequence number should increment)
@@ -443,33 +404,19 @@ def test_change_forwarding_to_unspecified():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "REDIS_MAP",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-ospf6-route-map:forwarding-address",
-                                        "rmap-set-action": {
-                                            "frr-ospf6-route-map:ipv6-address": "::"
-                                        },
-                                    },
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 400},
-                                    },
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "REDIS_MAP",
+                policy_model.entry(
+                    10,
+                    actions=[
+                        policy_model.action("forwarding-address", "::"),
+                        policy_model.action("set-metric", 400),
+                    ],
+                ),
+            )
+        ),
     )
 
     # Wait for LSA to be updated (sequence number should increment)

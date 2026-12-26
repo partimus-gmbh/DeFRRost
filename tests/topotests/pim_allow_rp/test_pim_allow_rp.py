@@ -37,6 +37,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok
@@ -246,19 +247,13 @@ def test_pim_allow_rp_accepts_join():
 
 def rp_list(name, prefix):
     "The data of an IPv4 prefix-list with one permit entry, sequence 5."
-    return {
-        "frr-filter:lib": {
-            "prefix-list": [
-                {
-                    "type": "ipv4",
-                    "name": name,
-                    "entry": [
-                        {"sequence": 5, "action": "permit", "ipv4-prefix": prefix}
-                    ],
-                }
-            ]
-        }
-    }
+    return policy_model.filters(
+        prefix_lists=[
+            policy_model.prefix_list(
+                "ipv4", name, policy_model.prefix(5, "permit", prefix)
+            )
+        ]
+    )
 
 
 def test_pim_allow_rp_plist_permit():
@@ -276,7 +271,7 @@ def test_pim_allow_rp_plist_permit():
     logger.info("Test allow-rp with prefix-list - RP in permit list")
 
     # Create prefix-list that permits r3's RP (10.254.0.3)
-    edit_ok(r2, "merge", "/frr-filter:lib", rp_list("ALLOW_RP", "10.254.0.3/32"))
+    edit_ok(r2, "merge", policy_model.FILTERS, rp_list("ALLOW_RP", "10.254.0.3/32"))
     r2.vtysh_cmd(
         """
         conf t
@@ -319,7 +314,7 @@ def test_pim_allow_rp_plist_permit():
               no ip pim allow-rp
     """
     )
-    edit_ok(r2, "delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='ALLOW_RP']")
+    edit_ok(r2, "delete", policy_model.at_prefix_list("ipv4", "ALLOW_RP"))
 
 
 def test_pim_allow_rp_plist_deny():
@@ -337,7 +332,7 @@ def test_pim_allow_rp_plist_deny():
     logger.info("Test allow-rp with prefix-list - RP not in permit list")
 
     # Create prefix-list that does NOT permit r3's RP (permits only 10.254.0.99)
-    edit_ok(r2, "merge", "/frr-filter:lib", rp_list("DENY_RP", "10.254.0.99/32"))
+    edit_ok(r2, "merge", policy_model.FILTERS, rp_list("DENY_RP", "10.254.0.99/32"))
     r2.vtysh_cmd(
         """
         conf t
@@ -381,7 +376,7 @@ def test_pim_allow_rp_plist_deny():
               no ip pim allow-rp
     """
     )
-    edit_ok(r2, "delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='DENY_RP']")
+    edit_ok(r2, "delete", policy_model.at_prefix_list("ipv4", "DENY_RP"))
 
 
 def test_memory_leak():

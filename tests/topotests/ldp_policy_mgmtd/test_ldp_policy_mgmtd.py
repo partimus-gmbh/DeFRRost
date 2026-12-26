@@ -17,6 +17,7 @@ the labels it gets from r2.
 import os
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import native_edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -26,25 +27,20 @@ pytestmark = [pytest.mark.ldpd, pytest.mark.mgmtd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 FIRST, SECOND = "2.2.2.2/32", "2.2.2.22/32"
-ADV_XPATH = "/frr-filter:lib/access-list[type='ipv4'][name='ADV']"
+ADV_XPATH = policy_model.at_access_list("ipv4", "ADV")
 
 
 def adv(*entries):
     "The access-list ADV with entries, (sequence, prefix) each, as model data."
-    return {
-        "frr-filter:lib": {
-            "access-list": [
-                {
-                    "type": "ipv4",
-                    "name": "ADV",
-                    "entry": [
-                        {"sequence": seq, "action": "permit", "ipv4-prefix": prefix}
-                        for seq, prefix in entries
-                    ],
-                }
-            ]
-        }
-    }
+    return policy_model.filters(
+        access_lists=[
+            policy_model.access_list(
+                "ipv4",
+                "ADV",
+                *[policy_model.prefix(seq, "permit", prefix) for seq, prefix in entries]
+            )
+        ]
+    )
 
 
 @pytest.fixture(scope="module")

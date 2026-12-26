@@ -15,6 +15,7 @@ which matches the prefix-list PL. r2 observes.
 import os
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, native_edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -24,53 +25,32 @@ pytestmark = [pytest.mark.isisd, pytest.mark.mgmtd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 A, B, C = "10.1.1.0/24", "10.1.2.0/24", "10.1.3.0/24"
-PL_XPATH = "/frr-filter:lib/prefix-list[type='ipv4'][name='PL']"
-RS_XPATH = "/frr-route-map:lib/route-map[name='RS']"
-RS = {
-    "frr-route-map:lib": {
-        "route-map": [
-            {
-                "name": "RS",
-                "entry": [
-                    {
-                        "sequence": 10,
-                        "action": "permit",
-                        "match-condition": [
-                            {
-                                "condition": "frr-route-map:ipv4-prefix-list",
-                                "rmap-match-condition": {"list-name": "PL"},
-                            }
-                        ],
-                        "set-action": [
-                            {
-                                "action": "frr-route-map:set-metric",
-                                "rmap-set-action": {"value": 77},
-                            }
-                        ],
-                    }
-                ],
-            }
-        ]
-    }
-}
+PL_XPATH = policy_model.at_prefix_list("ipv4", "PL")
+RS_XPATH = policy_model.at_route_map("RS")
+RS = policy_model.route_maps(
+    policy_model.route_map(
+        "RS",
+        policy_model.entry(
+            10,
+            "permit",
+            matches=[policy_model.match("ipv4-prefix-list", "PL")],
+            actions=[policy_model.action("set-metric", 77)],
+        ),
+    )
+)
 
 
 def pl(*entries):
     "The prefix-list PL with entries, (sequence, prefix) each, as model data."
-    return {
-        "frr-filter:lib": {
-            "prefix-list": [
-                {
-                    "type": "ipv4",
-                    "name": "PL",
-                    "entry": [
-                        {"sequence": seq, "action": "permit", "ipv4-prefix": prefix}
-                        for seq, prefix in entries
-                    ],
-                }
-            ]
-        }
-    }
+    return policy_model.filters(
+        prefix_lists=[
+            policy_model.prefix_list(
+                "ipv4",
+                "PL",
+                *[policy_model.prefix(seq, "permit", prefix) for seq, prefix in entries]
+            )
+        ]
+    )
 
 
 @pytest.fixture(scope="module")

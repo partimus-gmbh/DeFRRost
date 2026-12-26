@@ -50,6 +50,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -85,31 +86,20 @@ def rp_plist_create(r1, prefix):
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "RP-PLIST",
-                        "entry": [
-                            {
-                                "sequence": 5,
-                                "action": "permit",
-                                "ipv4-prefix": prefix,
-                                "ipv4-prefix-length-lesser-or-equal": 32,
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "RP-PLIST", policy_model.prefix(5, "permit", prefix, le=32)
+                )
+            ]
+        ),
     )
 
 
 def rp_plist_delete(r1):
     "Delete prefix-list RP-PLIST of r1."
-    edit_ok(r1, "delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='RP-PLIST']")
+    edit_ok(r1, "delete", policy_model.at_prefix_list("ipv4", "RP-PLIST"))
 
 
 def build_topo(tgen):

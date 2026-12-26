@@ -31,6 +31,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import config, edit_ok
@@ -660,44 +661,28 @@ def test_vty_access_class():
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "access-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "VTYX",
-                        "entry": [
-                            {
-                                "sequence": 5,
-                                "action": "permit",
-                                "ipv4-prefix": "127.0.0.1/32",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            access_lists=[
+                policy_model.access_list(
+                    "ipv4", "VTYX", policy_model.prefix(5, "permit", "127.0.0.1/32")
+                )
+            ]
+        ),
     )
     assert wait_vty(r1, 2615, True) is None
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "access-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "VTYX",
-                        "entry": [{"sequence": 5, "action": "deny"}],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            access_lists=[
+                policy_model.access_list("ipv4", "VTYX", policy_model.entry(5, "deny"))
+            ]
+        ),
     )
     assert wait_vty(r1, 2615, False) is None
-    edit_ok(r1, "delete", "/frr-filter:lib/access-list[type='ipv4'][name='VTYX']")
+    edit_ok(r1, "delete", policy_model.at_access_list("ipv4", "VTYX"))
     config(r1, "configure terminal\nline vty\nno access-class VTYX")
     assert wait_vty(r1, 2615, True) is None
 
