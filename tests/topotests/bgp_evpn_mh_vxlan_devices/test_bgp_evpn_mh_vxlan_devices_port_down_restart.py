@@ -11,6 +11,7 @@ it is back: the link stays as it was, and a new zebra knows that it is a hold.
 
 import os
 import sys
+import time
 
 import pytest
 
@@ -38,6 +39,7 @@ from mh_port_down_common import (  # noqa: E402
     is_now,
     link,
     member,
+    reasons,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
@@ -146,6 +148,25 @@ def test_a_link_without_a_mark_is_not_zebra_s(leaf):
     is_now(leaf, DOWN, AT_ONCE_S)
     leaf.cmd_raises("ip link set %s up" % member(leaf))
     is_now(leaf, OPEN, AT_ONCE_S)
+
+
+def test_the_mark_of_another_device(leaf):
+    """A link that is down has a name like zebra's mark, with the number of another
+    device: it stays down over a start of zebra, and keeps that name."""
+    foreign = "frr-held-999999"
+    leaf.cmd_raises("ip link add foreign type dummy")
+    leaf.cmd_raises("ip link property add dev foreign altname %s" % foreign)
+    try:
+        _away(leaf)
+        _back(leaf)
+        is_now(leaf, OPEN, 60)
+        topotest.expect_within(
+            lambda: reasons(leaf, "foreign"), [], AT_ONCE_S, "zebra has the device"
+        )
+        time.sleep(5)
+        assert link(leaf, "foreign") == (False, 1)
+    finally:
+        leaf.cmd_raises("ip link del foreign")
 
 
 def test_memory_leak():

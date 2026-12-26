@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime
 
 import pytest
@@ -277,6 +278,141 @@ def test_the_uplinks_beside_the_hold(leaves):
         leaf.cmd_raises("ip link set leaf2-eth0 up")
         config(leaf, uplink % "no evpn mh uplink")
     is_now(leaf, HELD)
+
+
+# Broadcast at 1 ms, so many frames of a type nobody else sends, and who counts them
+STREAM = """
+import socket, sys, time
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+s.bind((sys.argv[1], 0))
+for _ in range(int(sys.argv[2])):
+    s.send(b"\\xff" * 6 + bytes.fromhex("0200005e0001") + b"\\x88\\xb6" + bytes(50))
+    time.sleep(0.001)
+"""
+COUNT = """
+import signal, socket, sys
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x88b6))
+s.bind((sys.argv[1], 0))
+got = 0
+def end(*_):
+    print(got, flush=True)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, end)
+print("ready", flush=True)
+while True:
+    s.recv(2048)
+    got += 1
+"""
+
+
+def _counter(node, port):
+    ear = node.popen(["python3", "-c", COUNT, port], text=True)
+    assert ear.stdout.readline().strip() == "ready"
+    return ear
+
+
+def _counted(ear):
+    ear.terminate()
+    return int(ear.communicate(timeout=10)[0])
+
+
+def test_a_held_member_gets_a_name_with_an_address(leaves):
+    """The link is held and gets a name that has an address in the configuration.
+    An address needs its link up, and to zebra the device is a new one. That it is
+    the segment's port comes first: it is never set up. The mark is still zebra's."""
+    leaf, name = leaves[1], "renamed"
+    tgen = running()
+    address = "configure terminal\ninterface %s\n%%sip address 192.0.2.1/32" % name
+    config(leaf, address % "")
+    in_form(leaf, "per-vni")
+    is_now(leaf, HELD)
+    flooding(tgen)
+    number = mark(leaf)[1].rsplit("-", maxsplit=1)[1]
+    watch = leaf.popen(["ip", "-o", "monitor", "link"], text=True)
+    host = _counter(tgen.gears["hm"], "%s.100" % HM_MEMBER["leaf2"])
+    witness = _counter(tgen.gears["h2"], "h2-eth0")
+    source = tgen.gears["h3"].popen(["python3", "-c", STREAM, "h3-eth0", "3000"])
+    try:
+        leaf.cmd_raises("ip link set %s name %s" % (member(leaf), name))
+        topotest.expect_within(
+            lambda: (link(leaf, name), reasons(leaf, name)),
+            HELD,
+            AT_ONCE_S,
+            "the member under its new name",
+        )
+        source.wait(timeout=30)
+        watch.terminate()
+        lines = watch.communicate(timeout=10)[0].splitlines()
+        got, seen = _counted(host), _counted(witness)
+        in_form(leaf, "external")
+        topotest.expect_within(
+            lambda: (link(leaf, name), reasons(leaf, name)),
+            OPEN,
+            JUDGED_S,
+            "the renamed member when the segment is covered",
+        )
+    finally:
+        for left in (watch, host, witness, source):
+            if left.poll() is None:
+                left.kill()
+        leaf.cmd_raises("ip link set %s down" % name)
+        leaf.cmd_raises("ip link set %s name %s" % (name, member(leaf)))
+        config(leaf, address % "no ")
+    own = [l for l in lines if l.startswith("%s: %s" % (number, name))]
+    ups = [l for l in own if ",UP" in l or "<UP" in l]
+    logger.info("%d frames at the host, %d at h2, %d messages", got, seen, len(own))
+    assert own and seen >= 2900, (len(own), seen)
+    assert (got, ups) == (0, []), "through leaf2, and the link set up"
+
+
+def test_the_operator_s_word_is_one_look(leaves):
+    """ "no shutdown" leads to as many looks at the link and writes to it with
+    many addresses on the interface as with one. The kernel took them off at the
+    shutdown, IPv6 ones, so each is set again."""
+    leaf = leaves[1]
+    line = "configure terminal\ninterface many\n%s"
+    log = os.path.join(leaf.gearlogdir, "zebra.log")
+
+    def _messages():
+        "The looks and the writes of the link that zebra asked the kernel for."
+        with open(log, encoding="utf-8", errors="replace") as text:
+            asked = [l for l in text if "netlink_talk: netlink-cmd" in l]
+        kinds = ("RTM_GETLINK", "RTM_SETLINK")
+        return [sum("type %s(" % kind in l for l in asked) for kind in kinds]
+
+    def _cost():
+        config(leaf, line % "shutdown")
+        topotest.expect_within(
+            lambda: link(leaf, "many"), (False, 0), AT_ONCE_S, "the shutdown"
+        )
+        time.sleep(1)
+        before = _messages()
+        config(leaf, line % "no shutdown")
+        topotest.expect_within(
+            lambda: link(leaf, "many"), (True, 0), AT_ONCE_S, "the link is up"
+        )
+        time.sleep(1)
+        return [now - then for now, then in zip(_messages(), before)]
+
+    keep = "sysctl -w net.ipv6.conf.all.keep_addr_on_down=%d"
+    leaf.cmd_raises("ip link add many up type dummy")
+    leaf.cmd_raises(keep % 0)
+    leaf.vtysh_cmd("debug zebra kernel")
+    try:
+        config(leaf, line % "ipv6 address 2001:db8::1/128")
+        one = _cost()
+        for last in range(2, 21):
+            config(leaf, line % ("ipv6 address 2001:db8::%d/128" % last))
+        many = _cost()
+        logger.info("looks and writes: %s with one address, %s with 20", one, many)
+        assert one[1] == many[1] == 1, (one, many)
+        assert many[0] <= one[0] + 1, (one, many)
+    finally:
+        leaf.cmd_raises(keep % 1)
+        leaf.vtysh_cmd("no debug zebra kernel")
+        for last in range(1, 21):
+            config(leaf, line % ("no ipv6 address 2001:db8::%d/128" % last))
+        leaf.cmd_raises("ip link del many")
 
 
 def test_a_segment_that_goes(leaves):
