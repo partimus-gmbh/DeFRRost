@@ -45,6 +45,9 @@ enum evpn_gw_mode {
 extern bool evpn_gw_route_is_source(enum evpn_gw_mode mode, const uint8_t *from,
 				    unsigned int count);
 
+/* Whether a host route can have another mark under one mode than under the other */
+extern bool evpn_gw_mark_depends(enum evpn_gw_mode one, enum evpn_gw_mode other);
+
 /*
  * Whether a route that this router made, a path through a gateway, a copy of
  * one or an aggregate, takes a gateway that its prefix covers away from what
