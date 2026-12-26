@@ -28,7 +28,9 @@
 extern "C" {
 #endif
 
+struct json_object;
 struct stream;
+struct vty;
 
 /*
  * What identifies an instance's traffic on the wire: a kind, then the
@@ -235,6 +237,9 @@ extern bool zapi_nht_place_same(const struct zapi_nht_place *a, const struct zap
 extern void zapi_nht_place_encode(struct stream *s, const struct zapi_nht_place *place);
 /* False if the message ends in it, or it is of no such kind or names no bridge domain */
 extern bool zapi_nht_place_decode(struct stream *s, struct zapi_nht_place *place);
+/* "place" in json, a line of vty without one. Nothing for an address in no bridge domain. */
+extern void zapi_nht_place_show(struct vty *vty, struct json_object *json,
+				const struct zapi_nht_place *place);
 
 /* The longest text of zapi_evpn_name_str(), with its end. */
 #define ZAPI_EVPN_NAME_STRLEN (3 * ZAPI_EVPN_NAMSIZ + 64)

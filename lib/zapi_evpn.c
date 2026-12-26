@@ -9,6 +9,8 @@
 
 #include "stream.h"
 #include "vlan.h"
+#include "json.h"
+#include "vty.h"
 #include "zapi_evpn.h"
 #include "zclient.h"
 
@@ -291,6 +293,34 @@ bool zapi_nht_place_decode(struct stream *s, struct zapi_nht_place *place)
 	place->kind = kind;
 	return kind != ZAPI_NHT_PLACE_BD ||
 	       (zapi_evpn_name_decode(s, &place->bd) && place->bd.kind == ZAPI_EVPN_L2);
+}
+
+void zapi_nht_place_show(struct vty *vty, struct json_object *json,
+			 const struct zapi_nht_place *place)
+{
+	char name[ZAPI_EVPN_NAME_STRLEN];
+	struct json_object *json_place;
+
+	if (place->kind == ZAPI_NHT_PLACE_NONE)
+		return;
+	if (!json) {
+		vty_out(vty, "  In bridge domain: %s\n",
+			place->kind == ZAPI_NHT_PLACE_BD
+				? zapi_evpn_name_str(&place->bd, name, sizeof(name))
+				: "not known yet");
+		return;
+	}
+	json_place = json_object_new_object();
+	if (place->kind == ZAPI_NHT_PLACE_BD) {
+		json_object_string_add(json_place, "bridgeDomain", place->bd.entry);
+		json_object_string_add(json_place, "domain", place->bd.domain);
+		if (place->bd.tenant[0])
+			json_object_string_add(json_place, "vrf", place->bd.tenant);
+		json_object_int_add(json_place, "vni", place->bd.wire.vni);
+	} else {
+		json_object_boolean_true_add(json_place, "unknown");
+	}
+	json_object_object_add(json, "place", json_place);
 }
 
 const char *zapi_evpn_name_str(const struct zapi_evpn_name *name, char *buf, size_t size)
