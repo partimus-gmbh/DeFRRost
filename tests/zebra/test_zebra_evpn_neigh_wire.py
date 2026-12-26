@@ -61,9 +61,14 @@ for family in ("IPv4", "IPv6"):
             "another host of the segment has it, the old row is told",
         ]:
             TestZebraEvpnNeighWire.okfail("%s, %s %s" % (family, case, state))
-    TestZebraEvpnNeighWire.okfail(
-        "%s, the address is a remote host's, a host here answers for it" % family
-    )
+    for case in [
+        "the kernel's timer keeps the old row",
+        "the kernel asks the old one",
+        "a host here answers for it",
+    ]:
+        TestZebraEvpnNeighWire.okfail(
+            "%s, the address is a remote host's, %s" % (family, case)
+        )
 
 for family in ("IPv4", "IPv6"):
     for case in [

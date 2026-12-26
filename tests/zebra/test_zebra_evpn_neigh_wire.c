@@ -575,13 +575,20 @@ static void old_row_told_late(void)
 	}
 }
 
-/* That is no old word: the host has answered this node */
+/*
+ * That is no old word: the host has answered this node. The kernel tells of its question
+ * before. Without one its timer has counted an older confirmation, whoever lives.
+ */
 static void host_answers_here(void)
 {
 	clean();
 	peer_route(&mac_a);
 	settle();
 	route(&mac_b);
+	synchronized_row_told(&mac_a, NUD_REACHABLE);
+	check("the address is a remote host's, the kernel's timer keeps the old row", "remote b");
+	synchronized_row_told(&mac_a, NUD_PROBE);
+	check("the address is a remote host's, the kernel asks the old one", "remote b");
 	synchronized_row_told(&mac_a, NUD_REACHABLE);
 	check("the address is a remote host's, a host here answers for it", "local a");
 }

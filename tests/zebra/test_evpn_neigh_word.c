@@ -13,8 +13,12 @@
  *
  * First a list: each state, the MAC that the row had before, who has the address,
  * and where the port is. Then a small kernel and zebra with a queue of messages
- * between them, and every order of events: the host speaks, answers or dies, time
- * goes by, a packet is sent, the route comes, zebra's write lands, a message is read.
+ * between them, and every order of events: the host speaks, answers or dies, another
+ * one claims the address, time goes by, a packet is sent, the route comes, zebra's
+ * write lands, a message is read. Then the same with another program that writes the
+ * row: the MAC of the host or a new one in each state, in front of zebra's write and
+ * behind it. The row is the kernel's own at first, or zebra's for
+ * a host that a peer of the segment told of: a claim leaves its mark there.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -39,8 +43,8 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
-/* A is the host at a port here, B the one that has the address now */
-enum mac { NO_MAC, A, B };
+/* A is the host at a port here, B the one that has the address now, C another one here */
+enum mac { NO_MAC, A, B, C };
 
 static struct ethaddr mac_of(enum mac which)
 {
@@ -89,6 +93,14 @@ static struct zneigh_row row_of(uint16_t state, enum mac which)
 			  CHECK_FLAG(state, NUD_INCOMPLETE | NUD_FAILED) ? NULL : &addr);
 }
 
+/* A row of zebra's for a host that a peer of the segment knows, whoever has it now */
+static struct zneigh_row synced_row(uint16_t state, enum mac which)
+{
+	struct ethaddr addr = mac_of(which);
+
+	return zneigh_row(RTPROT_ZEBRA, 0, NTF_E_MH_PEER_SYNC, state, &addr);
+}
+
 /* ---- the list ---- */
 
 /* What the kernel told of the row before */
@@ -123,32 +135,48 @@ static struct zneigh_row before_row(enum before told)
 	return (struct zneigh_row){};
 }
 
-/* A host has spoken: the MAC was not there, or it answers the kernel's question */
-static bool spoken(uint16_t state, enum before told)
+static bool state_asks(uint16_t state)
 {
-	if (state == NUD_DELAY || state == NUD_PROBE)
-		return false;
+	return state == NUD_DELAY || state == NUD_PROBE;
+}
+
+static bool state_answers(uint16_t state)
+{
+	return state == NUD_REACHABLE || state == NUD_NOARP || state == NUD_PERMANENT;
+}
+
+/* The message says something: the MAC was not there, or the host answers a question */
+static bool says_something(uint16_t state, enum before told)
+{
 	if (told < TOLD_REACHABLE || state == NUD_NOARP || state == NUD_PERMANENT)
 		return true;
 	return state == NUD_REACHABLE && told == TOLD_PROBE;
 }
 
-static enum zneigh_news wanted(uint16_t state, enum before told, enum holder who, bool at_segment)
+/* What follows for the entry from a row with A that is new */
+static enum zneigh_news news_of_new(uint16_t state, enum holder who, bool at_segment)
 {
-	if (!spoken(state, told))
+	/* the question to the one that the route names, zebra asks it too */
+	if (who == HELD_BY_MOVED && state_asks(state))
 		return ZNEIGH_NEWS_NONE;
-	/* one that says STALE has claimed the address, and is asked */
-	if (state == NUD_STALE && (at_segment || who == HELD_ELSEWHERE))
+	/* one that has not answered has claimed the address, and is asked */
+	if (!state_answers(state) && (at_segment || who == HELD_ELSEWHERE))
 		return ZNEIGH_NEWS_NOT_ACTIVE;
 	return ZNEIGH_NEWS_ANSWERED;
 }
 
+static enum zneigh_news wanted(uint16_t state, enum before told, enum holder who, bool at_segment)
+{
+	return says_something(state, told) ? news_of_new(state, who, at_segment) : ZNEIGH_NEWS_NONE;
+}
+
 static unsigned int listed;
+
+static const uint16_t states[] = { NUD_REACHABLE, NUD_STALE, NUD_DELAY,
+				   NUD_PROBE,	  NUD_NOARP, NUD_PERMANENT };
 
 static bool list_right(enum holder who)
 {
-	static const uint16_t states[] = { NUD_REACHABLE, NUD_STALE, NUD_DELAY,
-					   NUD_PROBE,	  NUD_NOARP, NUD_PERMANENT };
 	bool ok = true;
 
 	for (unsigned int s = 0; s < array_size(states); s++)
@@ -188,29 +216,54 @@ static bool own_question_right(void)
 	return true;
 }
 
-/*
- * A peer's host had the row by zebra's write, of which no message tells. Then a host
- * here puts its MAC back into the row: the kernel had that MAC before, the row had not.
- */
-static bool back_over_a_write_right(void)
+/* Whose row zebra writes for the holder */
+static enum zneigh_whose held_whose(enum holder who)
 {
-	struct zneigh_row was = row_of(NUD_STALE, A);
-	struct zneigh_row row = row_of(NUD_STALE, A);
-	struct zneigh_facts facts = facts_of(HELD_AT_SEGMENT, false, &was);
-	struct zneigh_obj obj = { .shown = mac_of(B) };
+	return who == HELD_AT_SEGMENT ? ZNEIGH_SYNC : ZNEIGH_REMOTE;
+}
 
-	return zneigh_news(&facts, &row, &obj) == ZNEIGH_NEWS_ANSWERED;
+/* The MAC that the holder has, and zebra writes */
+static enum mac held_mac(enum holder who)
+{
+	return who == HELD_BY_MOVED ? A : B;
+}
+
+/*
+ * The holder had the row by zebra's write, of which no message tells. Then somebody
+ * here has a row of the kernel's in its place, whatever its MAC and state: the kernel
+ * had told of the same before, and it is new all the same.
+ */
+static bool over_a_write_right(enum holder who)
+{
+	const struct zneigh_obj obj = { .shown = mac_of(held_mac(who)),
+					.shown_whose = held_whose(who) };
+
+	for (unsigned int was = 0; was < array_size(states); was++)
+		for (unsigned int is = 0; is < array_size(states); is++)
+			for (int at_segment = 0; at_segment < 2; at_segment++) {
+				struct zneigh_row before = row_of(states[was], A);
+				struct zneigh_row row = row_of(states[is], A);
+				struct zneigh_facts facts = facts_of(who, at_segment, &before);
+
+				if (zneigh_news(&facts, &row, &obj) !=
+				    news_of_new(states[is], who, at_segment))
+					return false;
+			}
+	return true;
 }
 
 /* ---- every order ---- */
 
-#define ORDER_LEN 12
-#define QUEUE_MAX 4
+#define ORDER_LEN	 12
+#define ORDER_LEN_OTHERS 9
+#define QUEUE_MAX	 4
 
 enum happens {
 	/* the host says once that it has the address */
 	HOST_CLAIMS,
 	HOST_DIES,
+	/* another host here says once that the address is its own */
+	OTHER_CLAIMS,
 	/* the kernel's timer runs out */
 	TIME_GOES,
 	/* a packet for the host, and its upper layer confirms the host while it lives */
@@ -218,17 +271,44 @@ enum happens {
 	ROUTE_COMES,
 	WRITE_LANDS,
 	MESSAGE_READ,
-	HAPPENS_MAX,
+	/* another program writes a row: one of its MACs in one of its states */
+	WRITTEN_BY_OTHER,
+	HAPPENS_MAX = WRITTEN_BY_OTHER + 12,
+};
+
+static const enum mac other_macs[] = { A, C };
+
+/* What stands behind a message */
+enum truth {
+	KERNELS_DOING,
+	/* a host has spoken, or somebody has written one that is not asked into the row */
+	WORD,
+	/* somebody has written one that is asked */
+	QUESTION,
+	/* somebody has, and the message is the one that the kernel's doing has too */
+	LOOKS_ALIKE,
+};
+
+static const char *const truths[] = {
+	[KERNELS_DOING] = "the kernel's own doing",
+	[WORD] = "a word of the host",
+	[QUESTION] = "somebody has written a question",
+	[LOOKS_ALIKE] = "looks alike",
 };
 
 struct told {
 	struct zneigh_row row;
-	bool hosts_word;
+	enum truth truth;
+	/* no message, the answer to zebra's write. What was told before is read before it */
+	bool answer;
 };
 
 struct world {
 	/* the kernel's row: 0 there is none, or that of zebra's write */
 	uint16_t state;
+	enum mac mac;
+	/* it has the mark of a synchronized one */
+	bool synced;
 	bool zebras;
 	bool confirmed;
 	bool alive;
@@ -241,38 +321,105 @@ struct world {
 	bool route;
 	/* a host here has the address again, or is asked for it */
 	bool taken_back;
+	/* what zebra knows of a row that it has written */
+	struct zneigh_obj obj;
+	bool wrote;
+	/* zebra's write is on its way, it has landed, and another one has to follow */
+	bool out;
+	bool landed;
+	bool again;
+	/* so many rows another program still writes */
+	unsigned int others;
 };
 
 static unsigned int orders;
 
-static bool tell(struct world *w, uint16_t state, bool hosts_word)
+static bool tell(struct world *w, uint16_t state, enum truth truth)
 {
 	w->state = state;
 	if (w->n == QUEUE_MAX)
 		return false;
-	w->queue[w->n++] = (struct told){ row_of(state, A), hosts_word };
-	if (state == NUD_FAILED)
+	w->queue[w->n++] = (struct told){
+		.row = w->synced && state != NUD_FAILED ? synced_row(state, w->mac)
+							: row_of(state, w->mac),
+		.truth = truth,
+	};
+	if (state == NUD_FAILED) {
 		w->state = 0;
+		w->synced = false;
+	}
 	return true;
 }
 
 static bool time_goes(struct world *w)
 {
 	bool confirmed = w->confirmed;
+	/* the other one stays */
+	bool answers = w->alive || w->mac == C;
 
 	switch (w->state) {
 	case NUD_REACHABLE:
 		w->confirmed = false;
-		return tell(w, NUD_STALE, false);
+		return tell(w, NUD_STALE, KERNELS_DOING);
 	case NUD_DELAY:
 		w->confirmed = false;
 		/* the timer's own doing in both cases */
-		return tell(w, confirmed ? NUD_REACHABLE : NUD_PROBE, false);
+		return tell(w, confirmed ? NUD_REACHABLE : NUD_PROBE, KERNELS_DOING);
 	case NUD_PROBE:
 		w->confirmed = false;
-		return tell(w, w->alive ? NUD_REACHABLE : NUD_FAILED, w->alive);
+		return answers ? tell(w, NUD_REACHABLE, WORD) : tell(w, NUD_FAILED, KERNELS_DOING);
 	}
 	return false;
+}
+
+static void send_write(struct world *w, enum holder who)
+{
+	const struct ethaddr held = mac_of(held_mac(who));
+
+	if (w->out) {
+		w->again = true;
+		return;
+	}
+	w->out = true;
+	w->landed = false;
+	w->again = false;
+	w->obj.told = false;
+	if (memcmp(&w->obj.wrote[0], &held, ETH_ALEN)) {
+		w->obj.wrote[1] = w->obj.wrote[0];
+		w->obj.wrote[0] = held;
+	}
+}
+
+static void answer_read(struct world *w, enum holder who)
+{
+	w->out = false;
+	if (!w->obj.told)
+		w->obj.shown = mac_of(held_mac(who));
+	if (!w->obj.told)
+		w->obj.shown_whose = held_whose(who);
+	if (w->again)
+		send_write(w, who);
+}
+
+/* The news are what has happened, and no host elsewhere loses the address without an answer */
+static bool truth_heard(enum holder who, const struct told *told, enum zneigh_news news)
+{
+	const bool same = told->row.mac.octet[5] == held_mac(who);
+
+	if (who != HELD_AT_SEGMENT && !same && news == ZNEIGH_NEWS_ANSWERED &&
+	    !state_answers(told->row.state))
+		return false;
+	switch (told->truth) {
+	case KERNELS_DOING:
+		return news == ZNEIGH_NEWS_NONE;
+	case WORD:
+		return news != ZNEIGH_NEWS_NONE;
+	case QUESTION:
+		return same == (news == ZNEIGH_NEWS_NONE);
+	case LOOKS_ALIKE:
+		break;
+	}
+	return true;
 }
 
 /* false: news that nobody has said, or a word that nobody hears */
@@ -280,20 +427,75 @@ static bool read_one(struct world *w, enum holder who, bool at_segment)
 {
 	const struct told first = w->queue[0];
 	struct zneigh_facts facts = facts_of(who, at_segment, &w->before);
+	const struct zneigh_obj obj = w->obj;
 	enum zneigh_news news;
 
 	memmove(w->queue, w->queue + 1, --w->n * sizeof(w->queue[0]));
+	if (first.answer) {
+		answer_read(w, who);
+		return true;
+	}
+	facts.said_here = true;
+	zneigh_shown(&w->obj, &first.row);
 	if (!w->route) {
 		w->before = first.row;
 		return true;
 	}
-	news = zneigh_news(&facts, &first.row, NULL);
+	news = zneigh_news(&facts, &first.row, &obj);
 	w->before = first.row;
+	/* the row is not the wished one */
+	if (news == ZNEIGH_NEWS_NONE || news == ZNEIGH_NEWS_GONE)
+		send_write(w, who);
+	else
+		w->taken_back = true;
 	if (first.row.whose == ZNEIGH_NOBODYS)
 		return news == ZNEIGH_NEWS_GONE;
-	if (news != ZNEIGH_NEWS_NONE)
-		w->taken_back = true;
-	return first.hosts_word == (news != ZNEIGH_NEWS_NONE);
+	if (truth_heard(who, &first, news))
+		return true;
+	printf("  state 0x%x with MAC %d, %s: news %d\n", first.row.state, first.row.mac.octet[5],
+	       truths[first.truth], news);
+	return false;
+}
+
+/*
+ * What the message of another program's write says. The same MAC in another state is
+ * what the kernel tells by itself. So it is while a write of zebra's is on its way and
+ * a message with this MAC was read or waits: zebra cannot know yet which of them was
+ * the last. Its write, or the one behind it, goes over the row in any case.
+ */
+static enum truth truth_of_write(const struct world *w, enum holder who, enum mac which,
+				 uint16_t state)
+{
+	const struct ethaddr mac = mac_of(which);
+	bool unsure = !memcmp(&w->obj.shown, &mac, ETH_ALEN);
+
+	if (state == NUD_NOARP || state == NUD_PERMANENT)
+		return WORD;
+	/* the answer that is read next, with nothing in front of it, says that zebra's was */
+	if (w->landed && !w->obj.told)
+		unsure = false;
+	for (unsigned int i = 0; i < w->n; i++)
+		unsure |= !memcmp(&w->queue[i].row.mac, &mac, ETH_ALEN);
+	if (w->out && unsure)
+		return LOOKS_ALIKE;
+	/* its mark goes with the write: that shows it */
+	if (!w->zebras && !w->synced && w->state && w->mac == which)
+		return state_asks(state) ? KERNELS_DOING : LOOKS_ALIKE;
+	return state_asks(state) ? QUESTION : WORD;
+}
+
+static bool other_writes(struct world *w, enum holder who, enum mac which, uint16_t state)
+{
+	enum truth truth = truth_of_write(w, who, which, state);
+
+	if (!w->others || (!w->zebras && w->mac == which && w->state == state))
+		return false;
+	w->others--;
+	w->zebras = false;
+	w->synced = false;
+	w->confirmed = false;
+	w->mac = which;
+	return tell(w, state, truth);
 }
 
 /* false: it cannot happen now. right: what it leads to */
@@ -303,7 +505,18 @@ static bool happen(struct world *w, enum happens what, enum holder who, bool at_
 	switch (what) {
 	case HOST_CLAIMS:
 		/* a MAC that the row has already changes nothing, and nothing is told */
-		return w->alive && !w->zebras && !w->state && tell(w, NUD_STALE, true);
+		if (!w->alive || w->zebras || w->state)
+			return false;
+		w->mac = A;
+		return tell(w, NUD_STALE, WORD);
+	case OTHER_CLAIMS:
+		/* the kernel lets nobody change a configured row */
+		if (w->zebras || (w->mac == C && w->state) ||
+		    CHECK_FLAG(w->state, NUD_NOARP | NUD_PERMANENT))
+			return false;
+		w->mac = C;
+		w->confirmed = false;
+		return tell(w, NUD_STALE, WORD);
 	case HOST_DIES:
 		if (!w->alive)
 			return false;
@@ -314,31 +527,39 @@ static bool happen(struct world *w, enum happens what, enum holder who, bool at_
 	case PACKET:
 		if (w->zebras || (w->state != NUD_STALE && w->state != NUD_DELAY))
 			return false;
-		if (w->state == NUD_DELAY && (!w->alive || w->confirmed))
+		if (w->state == NUD_DELAY && ((!w->alive && w->mac == A) || w->confirmed))
 			return false;
 		w->confirmed = w->state == NUD_DELAY;
 		w->state = NUD_DELAY;
 		return true;
 	case ROUTE_COMES:
 		/* zebra has read of the host, else it has no address to lose */
-		if (w->route || w->before.whose != ZNEIGH_HOSTS)
+		if (w->route || (w->before.whose == ZNEIGH_NOBODYS && !w->wrote))
 			return false;
 		w->route = true;
+		if (!w->wrote)
+			w->obj.shown = mac_of(NO_MAC);
+		send_write(w, who);
 		return true;
 	case WRITE_LANDS:
-		if (!w->route || w->zebras)
+		if (!w->out || w->landed || w->n == QUEUE_MAX)
 			return false;
+		w->landed = true;
 		w->zebras = true;
+		w->queue[w->n++] = (struct told){ .answer = true };
 		return true;
 	case MESSAGE_READ:
 		if (!w->n)
 			return false;
 		*right = read_one(w, who, at_segment);
 		return true;
+	case WRITTEN_BY_OTHER:
 	case HAPPENS_MAX:
 		break;
 	}
-	return false;
+	what -= WRITTEN_BY_OTHER;
+	return other_writes(w, who, other_macs[what / array_size(states)],
+			    states[what % array_size(states)]);
 }
 
 static bool orders_right(const struct world *from, enum holder who, bool at_segment,
@@ -352,8 +573,7 @@ static bool orders_right(const struct world *from, enum holder who, bool at_segm
 			continue;
 		orders++;
 		if (!right) {
-			printf("  %s has it, segment %d: wrong after %u more events\n",
-			       holder_names[who], at_segment, ORDER_LEN - left);
+			printf("  %s has it, segment %d: wrong\n", holder_names[who], at_segment);
 			return false;
 		}
 		if (!w.taken_back && !orders_right(&w, who, at_segment, left - 1))
@@ -362,11 +582,29 @@ static bool orders_right(const struct world *from, enum holder who, bool at_segm
 	return true;
 }
 
-static bool every_order_right(enum holder who, bool at_segment)
+/* others: so many rows another program writes in between */
+static bool every_order_right(enum holder who, bool at_segment, unsigned int others)
 {
-	const struct world start = { .alive = true };
+	const struct world start = { .alive = true, .others = others };
 
-	return orders_right(&start, who, at_segment, ORDER_LEN);
+	return orders_right(&start, who, at_segment, others ? ORDER_LEN_OTHERS : ORDER_LEN);
+}
+
+/* The row is zebra's, a peer had told of the host, and no message has told of the row */
+static bool every_order_of_synced_right(bool at_segment, unsigned int others)
+{
+	const struct world start = {
+		.alive = true,
+		.others = others,
+		.state = NUD_STALE,
+		.mac = A,
+		.synced = true,
+		.wrote = true,
+		.obj = { .shown = mac_of(A), .shown_whose = ZNEIGH_SYNC, .wrote = { mac_of(A) } },
+	};
+
+	return orders_right(&start, HELD_ELSEWHERE, at_segment,
+			    others ? ORDER_LEN_OTHERS : ORDER_LEN);
 }
 
 int main(int argc, char **argv)
@@ -375,16 +613,27 @@ int main(int argc, char **argv)
 	check("the list: the host itself, elsewhere", list_right(HELD_BY_MOVED));
 	check("the list: a host of a peer", list_right(HELD_AT_SEGMENT));
 	check("the answer to a question of zebra's", own_question_right());
-	check("a host is back over a row that zebra wrote", back_over_a_write_right());
-	check("every order: a host elsewhere", every_order_right(HELD_ELSEWHERE, false));
-	check("every order: a host elsewhere, the old one at a segment",
-	      every_order_right(HELD_ELSEWHERE, true));
-	check("every order: the host itself, elsewhere", every_order_right(HELD_BY_MOVED, false));
-	check("every order: the host itself, elsewhere, from a segment",
-	      every_order_right(HELD_BY_MOVED, true));
-	check("every order: a host of a peer", every_order_right(HELD_AT_SEGMENT, false));
-	check("every order: a host of a peer, the old one at a segment",
-	      every_order_right(HELD_AT_SEGMENT, true));
+	check("over zebra's row: a host elsewhere", over_a_write_right(HELD_ELSEWHERE));
+	check("over zebra's row: the host itself, elsewhere", over_a_write_right(HELD_BY_MOVED));
+	check("over zebra's row: a host of a peer", over_a_write_right(HELD_AT_SEGMENT));
+	for (unsigned int others = 0; others < 2; others++) {
+		const char *by = others ? ", and another program writes" : "";
+		char name[160];
+
+		for (int who = 0; who < HOLDER_MAX; who++)
+			for (int at_segment = 0; at_segment < 2; at_segment++) {
+				snprintfrr(name, sizeof(name), "every order: %s%s%s",
+					   holder_names[who],
+					   at_segment ? ", the old one at a segment" : "", by);
+				check(name, every_order_right(who, at_segment, others));
+			}
+		for (int at_segment = 0; at_segment < 2; at_segment++) {
+			snprintfrr(name, sizeof(name),
+				   "every order: a host elsewhere, over a row of a peer's host%s%s",
+				   at_segment ? " at a segment" : "", by);
+			check(name, every_order_of_synced_right(at_segment, others));
+		}
+	}
 	printf("listed: %u, orders: %u\n", listed, orders);
 	return failed;
 }
