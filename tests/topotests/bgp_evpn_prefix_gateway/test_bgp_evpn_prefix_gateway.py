@@ -279,6 +279,35 @@ def _expect_kernel(router, net, hops, what, vrf=VRF, count=30):
     )
 
 
+def _expect_settled(router, wanted, what, hold=10, count=40):
+    """The kernel's next hops of each prefix of wanted become the ones it
+    names and stay so for hold looks in a row, a second apart."""
+    seen = {"good": 0, "changes": [], "last": None}
+
+    def _look():
+        got = {net: _kernel(router, net) for net in wanted}
+        if got != seen["last"]:
+            seen["changes"].append(got)
+            seen["last"] = got
+        seen["good"] = seen["good"] + 1 if got == wanted else 0
+        return seen["good"] >= hold
+
+    ok, _ = topotest.run_and_expect(_look, True, count=count, wait=1)
+    assert ok, "{}: {} does not settle on {}, {} states seen, the last {}".format(
+        what, router.name, wanted, len(seen["changes"]), seen["changes"][-3:]
+    )
+
+
+def _expect_paths(router, net, paths, what, vrf=VRF):
+    "bgpd's paths of net in vrf become exactly paths."
+    ok, got = topotest.run_and_expect(
+        lambda: sorted(_bgp_paths(router, net, vrf)), sorted(paths), count=30, wait=1
+    )
+    assert ok, "{}: bgpd of {} has {} as {}, not {}".format(
+        what, router.name, net, got, paths
+    )
+
+
 @pytest.fixture(name="fabric")
 def fixture_fabric():
     """fabric(rname): the leaves towards r1 or r2. At the end their routes are
@@ -359,15 +388,18 @@ def _es_nexthop_group(router, value):
 
 
 @pytest.mark.parametrize(
+    "gone,stays", [("b", "a"), ("a", "b")], ids=["second", "first"]
+)
+@pytest.mark.parametrize(
     "group,lost",
     [("disable", "leaf"), (None, "leaf"), (None, "segment")],
     ids=["disable-leaf-lost", "unset-leaf-lost", "unset-segment-lost"],
 )
-def test_gateway_behind_a_segment(fabric, group, lost):
-    """The gateway is behind a segment of a and b. b is lost with all its
-    routes, or leaves the segment only (it withdraws its Ethernet A-D per
-    segment route, its MAC/IP route stays): the gateway's host route and the
-    prefix behind it leave b, with and without a next hop group per
+def test_gateway_behind_a_segment(fabric, group, lost, gone, stays):
+    """The gateway is behind a segment of a and b. One of them is lost with
+    all its routes, or leaves the segment only (it withdraws its Ethernet A-D
+    per segment route, its MAC/IP route stays): the gateway's host route and
+    the prefix behind it leave it, with and without a next hop group per
     segment."""
     r1 = get_topogen().gears["r1"]
     leaves = fabric("r1")
@@ -386,12 +418,13 @@ def test_gateway_behind_a_segment(fabric, group, lost):
         _expect_kernel(r1, gateway + "/32", both, "host route, both leaves")
         leaves.announce("c", [prefix(net, gateway)])
         _expect_kernel(r1, net, both, "prefix, both leaves")
-        leaves.withdraw("b", [segment])
+        leaves.withdraw(gone, [segment])
         if lost == "leaf":
-            leaves.withdraw("b", [evi])
-            leaves.withdraw("b", [macip])
-        _expect_kernel(r1, gateway + "/32", over_l3vni("a"), "host route, b left")
-        _expect_kernel(r1, net, over_l3vni("a"), "prefix, b left")
+            leaves.withdraw(gone, [evi])
+            leaves.withdraw(gone, [macip])
+        left = over_l3vni(stays)
+        _expect_kernel(r1, gateway + "/32", left, "host route, one left")
+        _expect_kernel(r1, net, left, "prefix, one left")
     finally:
         if group:
             _es_nexthop_group(r1, None)
@@ -649,6 +682,284 @@ def test_rib_route_map_keeps_the_gateway(fabric):
         _rib_route_map(r1, None)
 
 
+def test_many_prefixes_follow_one_gateway(fabric):
+    """200 prefixes through one gateway: not installed before the gateway is
+    known, then through its leaf, through the next one when it moves, not
+    at all while it is withdrawn, and again when it is back. No prefix
+    route is sent again."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway = "10.20.0.10"
+    nets = ["100.1.{}.0/24".format(num) for num in range(200)]
+    leaves.announce("c", [prefix(net, gateway) for net in nets])
+    _expect_paths(r1, nets[-1], [(False, False, [gateway])], "gateway unknown")
+    assert _kernel(r1, nets[-1]) == []
+
+    def _all():
+        rows = json.loads(r1.cmd_raises("ip -j route show vrf {}".format(VRF)))
+        got = {row["dst"]: row.get("gateway") for row in rows}
+        return {got.get(net) for net in nets}
+
+    def _step(what, hops):
+        ok, got = topotest.run_and_expect(_all, hops, count=30, wait=1)
+        assert ok, "{}: the prefixes are through {}, not {}".format(what, got, hops)
+
+    leaves.announce("a", [host(gateway)])
+    _step("gateway behind a", {VTEP["a"]})
+    leaves.announce("b", [host(gateway)])
+    leaves.withdraw("a", [host(gateway)])
+    _step("gateway moved to b", {VTEP["b"]})
+    leaves.withdraw("b", [host(gateway)])
+    _step("gateway withdrawn", {None})
+    leaves.announce("a", [host(gateway)])
+    _step("gateway back behind a", {VTEP["a"]})
+
+
+@pytest.mark.parametrize(
+    "gateway,net",
+    [("10.20.0.11", "100.2.0.0/24"), ("2001:db8:20::11", "2001:db8:a2::/64")],
+    ids=["ipv4", "ipv6"],
+)
+def test_leaf_without_the_bridge_domain(fabric, gateway, net):
+    """r2 has only the L3VNI: it has the gateway's host route, which is what
+    resolves the gateway."""
+    r2 = get_topogen().gears["r2"]
+    leaves = fabric("r2")
+    leaves.announce("a", [host(gateway)])
+    host_net = "{}/{}".format(gateway, 128 if ":" in gateway else 32)
+    _expect_kernel(r2, host_net, over_l3vni("a"), "the gateway's host route")
+    leaves.announce("c", [prefix(net, gateway)])
+    _expect_kernel(r2, net, over_l3vni("a"), "a prefix behind the gateway")
+
+
+def test_gateway_taken_from_a_prefix_and_given_back(fabric):
+    """A prefix with an unknown gateway is sent again without a gateway: it
+    is used at once, through c. With the gateway again it is not used until
+    the gateway is known."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.16", "100.7.0.0/24"
+    leaves.announce("c", [prefix(net, gateway)])
+    _expect_paths(r1, net, [(False, False, [gateway])], "gateway unknown")
+    leaves.announce("c", [prefix(net)])
+    _expect_kernel(r1, net, over_l3vni("c"), "without a gateway")
+    leaves.announce("c", [prefix(net, gateway)])
+    _expect_paths(r1, net, [(False, False, [gateway])], "gateway unknown again")
+    _expect_kernel(r1, net, [], "gateway unknown again")
+    leaves.announce("a", [host(gateway)])
+    _expect_kernel(r1, net, over_l3vni("a"), "gateway known")
+
+
+def test_chain_of_gateways(fabric):
+    """A gateway known only as a host prefix behind another gateway does not
+    resolve."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    first, second, net = "10.20.0.17", "10.20.0.117", "100.8.0.0/24"
+    leaves.announce("a", [host(first)])
+    leaves.announce("c", [prefix(second + "/32", first)])
+    _expect_kernel(r1, second + "/32", over_l3vni("a"), "a host behind a gateway")
+    leaves.announce("c", [prefix(net, second)])
+    _expect_paths(r1, net, [(False, False, [second])], "behind the second gateway")
+    _expect_kernel(r1, net, [], "behind the second gateway")
+
+
+def test_host_prefix_through_itself(fabric):
+    """A better host prefix of the gateway names the gateway itself. The
+    host route made from the MAC/IP route stays, and a prefix behind the
+    gateway with it. Both follow the gateway when it moves."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.18", "100.9.0.0/24"
+    wanted = {gateway + "/32": over_l3vni("a"), net: over_l3vni("a")}
+    leaves.announce("a", [host(gateway)])
+    leaves.announce("c", [prefix(net, gateway)])
+    _expect_settled(r1, wanted, "before the host prefix", hold=2)
+    leaves.announce("c", [prefix(gateway + "/32", gateway)], **{"local-pref": 200})
+    _expect_settled(r1, wanted, "with a host prefix through itself")
+    leaves.announce("b", [host(gateway)])
+    leaves.withdraw("a", [host(gateway)])
+    wanted = {gateway + "/32": over_l3vni("b"), net: over_l3vni("b")}
+    _expect_settled(r1, wanted, "the gateway moved to b", hold=3)
+    paths = [(False, False, [gateway]), (True, True, [VTEP["b"]])]
+    _expect_paths(r1, gateway + "/32", paths, "the gateway moved to b")
+
+
+def test_two_host_prefixes_through_each_other(fabric):
+    """x is announced through y and y through x, both better than the
+    MAC/IP routes the two have: the MAC/IP routes stay."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    one, two = "10.20.0.19", "10.20.0.119"
+    wanted = {one + "/32": over_l3vni("a"), two + "/32": over_l3vni("b")}
+    leaves.announce("a", [host(one)])
+    leaves.announce("b", [host(two)])
+    _expect_settled(r1, wanted, "before the host prefixes", hold=2)
+    routes = [prefix(one + "/32", two), prefix(two + "/32", one)]
+    leaves.announce("c", routes, **{"local-pref": 200})
+    _expect_settled(r1, wanted, "with host prefixes through each other")
+
+
+def test_prefix_that_hides_its_gateway(fabric):
+    """The gateway is known on the connected subnet only (its MAC/IP route
+    has no L3VNI). A longer prefix than the subnet covers the gateway and
+    goes through it: it is not used, a prefix elsewhere is."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.197", "100.10.0.0/24"
+    wanted = {net: [(gateway, L2_SVI)]}
+    leaves.announce("a", [host(gateway, l3vni=None)], rts=[L2VNI])
+    leaves.announce("c", [prefix(net, gateway)])
+    _expect_settled(r1, wanted, "before the longer prefix", hold=2)
+    leaves.announce("c", [prefix("10.20.0.192/28", gateway)])
+    wanted["10.20.0.192/28"] = []
+    _expect_settled(r1, wanted, "with a longer prefix over the gateway")
+
+
+def test_static_route_does_not_vouch(fabric):
+    """The bridge domain knows the gateway, but the tenant forwards it by a
+    static route to another host of the subnet."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.21", "100.11.0.0/24"
+    static = vrf_xpath(
+        VRF, "/frr-static:static-routes/route[prefix='{}/32']".format(gateway)
+    )
+    route = {"prefix": gateway + "/32", "gateway": [{"address": "10.20.0.99"}]}
+    entry = {"name": VRF, "frr-static:static-routes": {"route": [route]}}
+    edit_ok(r1, "merge", vrf_xpath(VRF), {"frr-vrf:vrf": [entry]})
+    try:
+        hops = [("10.20.0.99", L2_SVI)]
+        _expect_kernel(r1, gateway + "/32", hops, "the static route")
+        leaves.announce("a", [host(gateway, l3vni=None)], rts=[L2VNI])
+        leaves.announce("c", [prefix(net, gateway)])
+        _expect_paths(r1, net, [(False, False, [gateway])], "gateway by a static route")
+        _expect_kernel(r1, net, [], "gateway by a static route")
+    finally:
+        edit_ok(r1, "remove", static)
+
+
+def test_covering_route_does_not_vouch(fabric):
+    """The bridge domain knows the gateway, which is in no connected subnet,
+    and the tenant forwards it by a wider prefix route of another leaf."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.77.0.22", "100.12.0.0/24"
+    leaves.announce("b", [prefix("10.77.0.0/24")])
+    _expect_kernel(r1, "10.77.0.0/24", over_l3vni("b"), "the covering prefix")
+    leaves.announce("a", [host(gateway, l3vni=None)], rts=[L2VNI])
+    leaves.announce("c", [prefix(net, gateway)])
+    _expect_paths(r1, net, [(False, False, [gateway])], "gateway by a wider prefix")
+    _expect_kernel(r1, net, [], "gateway by a wider prefix")
+
+
+def test_own_address_as_gateway(fabric):
+    """The gateway is r1's own address on br100, which another leaf has as
+    well (an anycast gateway) and announces."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.1", "100.13.0.0/24"
+    leaves.announce("a", [host(gateway, l3vni=None)], rts=[L2VNI])
+    leaves.announce("c", [prefix(net, gateway)])
+    _expect_paths(r1, net, [(False, False, [gateway])], "gateway is r1 itself")
+    _expect_kernel(r1, net, [], "gateway is r1 itself")
+
+
+def test_gateway_known_under_another_ethernet_tag(fabric):
+    """bd100 is a VLAN-based domain (RFC 7432 section 6.1), so a MAC/IP route
+    with an Ethernet tag is no binding of it."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.23", "100.14.0.0/24"
+    leaves.announce("a", [host(gateway, l3vni=None, tag=5)], rts=[L2VNI])
+    leaves.announce("c", [prefix(net, gateway)])
+    _expect_paths(r1, net, [(False, False, [gateway])], "MAC/IP route with tag 5")
+    _expect_kernel(r1, net, [], "MAC/IP route with tag 5")
+
+
+def test_next_hop_announced_in_the_tenant(fabric):
+    """What r1 tells the neighbors of vrf-blue: the internal one gets the
+    gateway as next hop, the external one, in another subnet than the
+    gateway, gets r1. A prefix without a gateway has r1 for both. A prefix
+    whose gateway is lost is withdrawn from both."""
+    tgen = get_topogen()
+    leaves = fabric("r1")
+    gateway, net, plain = "10.20.0.25", "100.16.0.0/24", "100.17.0.0/24"
+
+    def _expect(what, nets):
+        for rname, route, next_hop in nets:
+            want = [(next_hop is not None, next_hop)] if next_hop else []
+
+            def _got(rname=rname, route=route):
+                paths = _bgp_paths(tgen.gears[rname], route, "default")
+                return [(True, hop) for _, _, hops in paths for hop in hops]
+
+            ok, got = topotest.run_and_expect(_got, want, count=30, wait=1)
+            assert ok, "{}: {} has {} with {}, not {}".format(
+                what, rname, route, got, want
+            )
+
+    own = "192.168.9.1"
+    leaves.announce("a", [host(gateway)])
+    leaves.announce("c", [prefix(net, gateway), prefix(plain)])
+    _expect(
+        "gateway known",
+        [
+            ("ce", plain, own),
+            ("core", plain, own),
+            ("ce", net, own),
+            ("core", net, gateway),
+        ],
+    )
+    leaves.withdraw("a", [host(gateway)])
+    _expect(
+        "gateway lost", [("ce", net, None), ("core", net, None), ("ce", plain, own)]
+    )
+
+
+def test_copy_in_another_tenant_follows(fabric):
+    """vrf-red imports the routes of vrf-blue and forwards them by a lookup
+    in vrf-blue. Its copy of a prefix with a gateway comes and goes with the
+    gateway, and stays while the gateway moves."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.26", "100.18.0.0/24"
+    lookup = [("on-link", VRF)]
+
+    leaves.announce("c", [prefix(net, gateway)])
+    _expect_paths(r1, net, [(False, False, [gateway])], "gateway unknown")
+    assert _bgp_paths(r1, net, "vrf-red") == []
+    leaves.announce("a", [host(gateway)])
+    _expect_kernel(r1, net, over_l3vni("a"), "in vrf-blue, behind a")
+    _expect_kernel(r1, net, lookup, "in vrf-red, behind a", vrf="vrf-red")
+    leaves.announce("b", [host(gateway)])
+    leaves.withdraw("a", [host(gateway)])
+    _expect_kernel(r1, net, over_l3vni("b"), "in vrf-blue, behind b")
+    _expect_kernel(r1, net, lookup, "in vrf-red, behind b", vrf="vrf-red")
+    leaves.withdraw("b", [host(gateway)])
+    _expect_kernel(r1, net, [], "in vrf-red, gateway lost", vrf="vrf-red")
+    _expect_paths(r1, net, [], "in vrf-red, gateway lost", vrf="vrf-red")
+
+
+def test_better_host_route_does_not_vouch(fabric):
+    """The gateway's MAC/IP route is there, but the tenant forwards it by a
+    better host prefix of another leaf, which names no owner of the address:
+    the prefix behind it is not used. It is when the host prefix goes."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.28", "100.20.0.0/24"
+    better = prefix(gateway + "/32")
+    leaves.announce("a", [host(gateway)])
+    leaves.announce("b", [better], **{"local-pref": 200})
+    _expect_kernel(r1, gateway + "/32", over_l3vni("b"), "the host prefix")
+    leaves.announce("c", [prefix(net, gateway)])
+    _expect_paths(r1, net, [(False, False, [gateway])], "gateway by a host prefix")
+    _expect_kernel(r1, net, [], "gateway by a host prefix")
+    leaves.withdraw("b", [better])
+    _expect_kernel(r1, gateway + "/32", over_l3vni("a"), "the MAC/IP route")
+    _expect_kernel(r1, net, over_l3vni("a"), "gateway by its MAC/IP route")
+
+
 def _sent_packets(router, device):
     "The packets that router sent on the device."
     rows = json.loads(router.cmd_raises("ip -s -j link show dev " + device))
@@ -696,6 +1007,31 @@ ip route add vrf vrf-red {}/32 via 10.30.0.2 dev red0
     finally:
         edits_ok(r1, [("remove", direct, None)])
         r1.cmd("ip link del dev red0")
+
+
+def test_l3vni_moves_to_another_bridge(fabric):
+    """The VXLAN device of the L3VNI goes to another bridge of vrf-blue: the
+    gateway's host route and the prefix behind it go over that bridge. It
+    stays there, so this is the last test."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.27", "100.19.0.0/24"
+    leaves.announce("a", [host(gateway)])
+    leaves.announce("c", [prefix(net, gateway)])
+    _expect_kernel(r1, net, over_l3vni("a"), "over the first bridge")
+    r1.cmd_raises(
+        """
+ip link add br2235 address 52:54:00:00:01:bb type bridge stp_state 0
+ip link set dev br2235 master {vrf}
+ip link set dev br2235 up
+ip link set dev vxlan{vni} master br2235
+""".format(
+            vrf=VRF, vni=L3VNI
+        )
+    )
+    hops = [(VTEP["a"], "br2235")]
+    _expect_kernel(r1, gateway + "/32", hops, "the host route over the other bridge")
+    _expect_kernel(r1, net, hops, "the prefix over the other bridge")
 
 
 def test_memory_leak():
