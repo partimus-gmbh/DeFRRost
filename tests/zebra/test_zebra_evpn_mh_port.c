@@ -62,9 +62,14 @@ struct hooks {
 	struct zebra_tc_seen *filters;
 };
 
-/* The VLANs: one of the first word that leaves untagged at first, one of the last */
+/*
+ * The VLANs, the last one is the highest: one leaves untagged at first. On both sides of
+ * the end of a word, or in words that are far from each other
+ */
 enum { NATIVE, A, B, C, VLANS };
-static const vlanid_t vids[VLANS] = { 64, 1, 63, 4094 };
+static const vlanid_t vids_near[VLANS] = { 64, 1, 63, 4094 };
+static const vlanid_t vids_far[VLANS] = { 2000, 1, 64, 4094 };
+static const vlanid_t *vids = vids_near;
 
 /* The frames of a VLAN: what the site sends, and what leaves to it */
 enum { ARRIVES, OF_NODE, UNICAST, OF_OVERLAY, OF_PEER, KINDS };
@@ -1267,6 +1272,21 @@ static bool every_two(enum happens from)
 	return !red;
 }
 
+/* The first, a middle and the last word of a set: a part of the steps between two things. */
+static bool words_far_apart(void)
+{
+	const unsigned int whole = stride;
+	bool ok;
+
+	vids = vids_far;
+	stride = 4 * whole;
+	ok = every_two(OPENS);
+	ok = every_two(SPLITS) && ok;
+	stride = whole;
+	vids = vids_near;
+	return ok;
+}
+
 /* The bridge changes the VLANs of the port while zebra asks for them, at each step. */
 static bool while_asked(void)
 {
@@ -1340,6 +1360,7 @@ int main(int argc, char **argv)
 	check("closed as a whole, every two things", every_two(NO_VLAN));
 	check("all-active with answers that differ, every two things", every_two(SPLITS));
 	check("all-active and not the forwarder, every two things", every_two(NOT_FORWARDER));
+	check("VLANs 1, 2000 and 4094, every two things", words_far_apart());
 	check("the VLANs of the port change while zebra asks for them", while_asked());
 	check("closed beside a device for one VNI", per_vni());
 	check("somebody deletes a drop again and again", rival_for_ever(OPENS, RIVAL_DELETES_DROP));

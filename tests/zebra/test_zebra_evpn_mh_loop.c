@@ -3348,11 +3348,13 @@ static void look_answer(struct sys *s, struct mdl_look *look)
 		if (!look->error) {
 			const struct mdl_filter *f = mdl_row_find(&look->shown, MDL_NON_DF_DROP, 0);
 			bool has = f && content_right(f, MDL_NON_DF_DROP, 0), bias = false;
-			unsigned int index;
 
-			for (index = 1; index <= ZEBRA_TC_INDEX_MAX; index++) {
-				f = mdl_row_find(&look->shown, MDL_BIAS_DROP, index);
-				bias |= f && content_right(f, MDL_BIAS_DROP, index);
+			for (unsigned int n = 0; n < look->shown.count; n++) {
+				uint8_t index;
+
+				f = &look->shown.filters[n];
+				bias |= mdl_row_of(f, false, &index) == MDL_BIAS_DROP &&
+					content_right(f, MDL_BIAS_DROP, index);
 			}
 			s->old_bias[d] = bias && (s->old_bias[d] || !s->good[d]);
 			s->old[d] = has && (s->old[d] || !s->good[d]);
