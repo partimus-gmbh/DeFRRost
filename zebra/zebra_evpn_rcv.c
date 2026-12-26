@@ -646,6 +646,9 @@ bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
 {
 	uint8_t flags = 0;
 
+	/* a MAC at a port here can be static too */
+	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE))
+		return false;
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW))
