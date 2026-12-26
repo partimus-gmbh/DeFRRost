@@ -102,6 +102,10 @@ cont
    Display data about each daemons knowledge of individual route-maps.
    If WORD is supplied narrow choice to that particular route-map.
 
+   ``Invoked`` of an entry counts the routes that the entry was asked about,
+   whether it matched them or not. An entry is not asked about a route that
+   an entry before it decided, or that its prefix list does not take.
+
    If the ``json`` option is specified, output is displayed in JSON format.
 
 .. clicmd:: show route-map-unused [json]
