@@ -298,8 +298,6 @@ static const char *every_announcement(void)
  * Gateway
  */
 
-enum no_gateway { HAS_GATEWAY = 0, NO_NEXT_HOP, ON_A_LINK, OTHER_FAMILY };
-
 struct gateway_facts {
 	bool v6_prefix;
 	/* where the packets go, none for a device. The global address the source has beside it */
@@ -309,28 +307,49 @@ struct gateway_facts {
 	struct address told;
 };
 
-/*
- * RFC 9136 3.1: the gateway IP is of the family of the prefix. A link means
- * nothing on another router. Without a gateway IP the route goes to this VTEP.
- */
-static enum no_gateway type5_gateway(const struct gateway_facts *facts, struct address *gateway)
+/* An address of the program as bgpd has it: whose it is in the last byte */
+static struct prefix prefix_of(const struct address *a)
 {
-	struct address a = facts->map.family ? facts->map : facts->way;
+	struct prefix p = {};
+
+	if (a->family == NONE)
+		return p;
+	p.family = a->family == V4 ? AF_INET : AF_INET6;
+	if (a->family == V4)
+		p.u.prefix4.s_addr = htonl(0x0a000000 + a->id);
+	else if (a->family == LINK_LOCAL)
+		p.u.prefix6 = (struct in6_addr){ .s6_addr = { 0xfe, 0x80, [15] = a->id } };
+	else
+		p.u.prefix6 = (struct in6_addr){ .s6_addr = { 0x20, 0x01, [15] = a->id } };
+	return p;
+}
+
+/* bgpd's gateway IP, which the wrong rules here take something from */
+static enum bgp_evpn_type5_gateway type5_gateway(const struct gateway_facts *facts,
+						 struct address *gateway)
+{
+	const bool as_told = fault == GATEWAY_AS_TOLD && facts->told.family && !facts->map.family;
+	const struct bgp_evpn_type5_hops hops = {
+		.family = facts->v6_prefix ? AF_INET6 : AF_INET,
+		.map = prefix_of(as_told ? &facts->told : &facts->map),
+		.way = prefix_of(&facts->way),
+		.global = prefix_of(fault == GLOBAL_ADDRESS_NOT_SEEN ? &nothing : &facts->global),
+	};
+	struct ipaddr ip = {};
+	enum bgp_evpn_type5_gateway is = bgp_evpn_type5_gateway_ip(&hops, &ip);
 
 	*gateway = nothing;
-	if (fault == GATEWAY_AS_TOLD && facts->told.family && !facts->map.family)
-		a = facts->told;
-	if (a.family == LINK_LOCAL && facts->global.family && fault != GLOBAL_ADDRESS_NOT_SEEN)
-		a = facts->global;
-	if (!a.family)
-		return NO_NEXT_HOP;
-	if (a.family == LINK_LOCAL && fault != LINK_LOCAL_GATEWAY)
-		return ON_A_LINK;
-	/* an IPv4 address in an IPv6 route is a VTEP of the other family, in its mapped form */
-	if ((a.family != V4) != facts->v6_prefix && fault != GATEWAY_OF_THE_OTHER_FAMILY)
-		return OTHER_FAMILY;
-	*gateway = a;
-	return HAS_GATEWAY;
+	if (is == BGP_EVPN_TYPE5_HAS_GATEWAY && IS_IPADDR_V4(&ip))
+		*gateway = (struct address){ V4, ntohl(ip.ipaddr_v4.s_addr) & 0xff, 0 };
+	else if (is == BGP_EVPN_TYPE5_HAS_GATEWAY)
+		*gateway = (struct address){ IS_MAPPED_IPV6(&ip.ipaddr_v6) ? MAPPED : V6,
+					     ip.ipaddr_v6.s6_addr[15], 0 };
+	if ((is == BGP_EVPN_TYPE5_ON_A_LINK && fault == LINK_LOCAL_GATEWAY) ||
+	    (is == BGP_EVPN_TYPE5_OTHER_FAMILY && fault == GATEWAY_OF_THE_OTHER_FAMILY)) {
+		*gateway = facts->way;
+		return BGP_EVPN_TYPE5_HAS_GATEWAY;
+	}
+	return is;
 }
 
 static const char *every_gateway(void)
@@ -338,15 +357,35 @@ static const char *every_gateway(void)
 	/* the way, the global address beside it, and what it gives for an IPv4 and an IPv6 prefix */
 	static const struct {
 		struct address way, global;
-		enum no_gateway v4, v6;
+		enum bgp_evpn_type5_gateway v4, v6;
 		bool takes_global;
 	} lines[] = {
-		{ { NONE, NOBODY, 0 }, { NONE, NOBODY, 0 }, NO_NEXT_HOP, NO_NEXT_HOP, false },
-		{ { V4, SOURCE, 0 }, { NONE, NOBODY, 0 }, HAS_GATEWAY, OTHER_FAMILY, false },
-		{ { V6, SOURCE, 0 }, { NONE, NOBODY, 0 }, OTHER_FAMILY, HAS_GATEWAY, false },
-		{ { MAPPED, SOURCE, 0 }, { NONE, NOBODY, 0 }, OTHER_FAMILY, HAS_GATEWAY, false },
-		{ { LINK_LOCAL, SOURCE, 7 }, { NONE, NOBODY, 0 }, ON_A_LINK, ON_A_LINK, false },
-		{ { LINK_LOCAL, SOURCE, 7 }, { V6, SOURCE, 0 }, OTHER_FAMILY, HAS_GATEWAY, true },
+		{ { NONE, NOBODY, 0 },
+		  { NONE, NOBODY, 0 },
+		  BGP_EVPN_TYPE5_NO_NEXT_HOP,
+		  BGP_EVPN_TYPE5_NO_NEXT_HOP,
+		  false },
+		/* an IPv6 route over IPv4 has its next hop in the mapped form */
+		{ { V4, SOURCE, 0 },
+		  { NONE, NOBODY, 0 },
+		  BGP_EVPN_TYPE5_HAS_GATEWAY,
+		  BGP_EVPN_TYPE5_HAS_GATEWAY,
+		  false },
+		{ { V6, SOURCE, 0 },
+		  { NONE, NOBODY, 0 },
+		  BGP_EVPN_TYPE5_OTHER_FAMILY,
+		  BGP_EVPN_TYPE5_HAS_GATEWAY,
+		  false },
+		{ { LINK_LOCAL, SOURCE, 7 },
+		  { NONE, NOBODY, 0 },
+		  BGP_EVPN_TYPE5_ON_A_LINK,
+		  BGP_EVPN_TYPE5_ON_A_LINK,
+		  false },
+		{ { LINK_LOCAL, SOURCE, 7 },
+		  { V6, SOURCE, 0 },
+		  BGP_EVPN_TYPE5_OTHER_FAMILY,
+		  BGP_EVPN_TYPE5_HAS_GATEWAY,
+		  true },
 	};
 
 	for (unsigned int i = 0; i < array_size(lines) * 8; i++) {
@@ -361,17 +400,19 @@ static const char *every_gateway(void)
 			.told = i & 4 ? (struct address){ v6_prefix ? V6 : V4, OF_SETTING, 0 }
 				      : nothing,
 		};
-		enum no_gateway want = v6_prefix ? lines[line].v6 : lines[line].v4;
+		enum bgp_evpn_type5_gateway want = v6_prefix ? lines[line].v6 : lines[line].v4;
 		struct address address = lines[line].takes_global ? facts.global : facts.way;
 		struct address got;
 
 		cases++;
 		if (facts.map.family) {
-			want = HAS_GATEWAY;
+			want = BGP_EVPN_TYPE5_HAS_GATEWAY;
 			address = of_map;
 		}
-		if (want != HAS_GATEWAY)
+		if (want != BGP_EVPN_TYPE5_HAS_GATEWAY)
 			address = nothing;
+		if (v6_prefix && address.family == V4)
+			address.family = MAPPED;
 		if (type5_gateway(&facts, &got) != want || !same(&got, &address))
 			return "another gateway IP";
 	}
