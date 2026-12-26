@@ -1191,28 +1191,6 @@ static void word_of_before_rows(void)
 	instance_ready(evpn_10, true);
 }
 
-/* The segment is taken off the port. A peer has it still, so zebra keeps what it knows of it. */
-static void segment_leaves_rows(void)
-{
-	const struct zebra_evpn_es *es;
-
-	configure(true, false);
-	port_word(EVPN_PORT_SHUT, 0);
-	peer(1, true);
-	settle();
-	told[0] = '\0';
-	check_member("leaves: this node is one of the segment", "member, 1 single-active");
-	zebra_evpn_es_detach(port->es_info.es);
-	es = zebra_evpn_es_find(&esi);
-	snprintfrr(told, sizeof(told), "%s, %u single-active, %s",
-		   !es		? "gone"
-		   : es->member ? "member"
-				: "no member",
-		   es ? es->single_active_cnt : 0,
-		   es && es->port_said.newest ? "said" : "not said");
-	check("leaves: and is none without the port", "no member, 0 single-active, not said");
-}
-
 /* ------------------------------------------------------------------ */
 /* words that arrive late                                             */
 /* ------------------------------------------------------------------ */
@@ -1318,6 +1296,31 @@ static void late_attach(const esi_t *segment)
 	up = true;
 	port_lives++;
 	evi_lives++;
+}
+
+/* The segment is taken off the port. A peer has it still, so zebra keeps what it knows of it. */
+static void segment_leaves_rows(void)
+{
+	const struct zebra_evpn_es *es;
+
+	late_bridge = port->brslave_info.br_if;
+	configure(true, false);
+	port_word(EVPN_PORT_SHUT, 0);
+	peer(1, true);
+	settle();
+	told[0] = '\0';
+	check_member("leaves: this node is one of the segment", "member, 1 single-active");
+	zebra_evpn_es_detach(port->es_info.es);
+	es = zebra_evpn_es_find(&esi);
+	snprintfrr(told, sizeof(told), "%s, %u single-active, %s",
+		   !es		? "gone"
+		   : es->member ? "member"
+				: "no member",
+		   es ? es->single_active_cnt : 0,
+		   es && es->port_said.newest ? "said" : "not said");
+	check("leaves: and is none without the port", "no member, 0 single-active, not said");
+	peer(1, false);
+	late_attach(&esi);
 }
 
 static bool instance_there(bool now)
@@ -1454,6 +1457,14 @@ static const char *late_form(void)
 	return form[at];
 }
 
+static unsigned int late_red;
+
+#define red_line(...)                                                                             \
+	do {                                                                                      \
+		printfrr(__VA_ARGS__);                                                            \
+		late_red++;                                                                       \
+	} while (0)
+
 /* What zebra keeps of the port is what its parts say now */
 static void late_judge_parts(enum late_start start, const char *one, const char *two)
 {
@@ -1465,16 +1476,13 @@ static void late_judge_parts(enum late_start start, const char *one, const char 
 
 	if (es->member != member ||
 	    es->single_active_cnt != (member && es->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE))
-		printf("red|%s|%s|%s||the member is not what its parts say: %s\n",
-		       late_starts[start], one, two, late_form());
+		red_line("red|%s|%s|%s||the member is not what its parts say: %s\n",
+			 late_starts[start], one, two, late_form());
 	if (!there && (es->port_said.member || es->port_said.newest))
-		printf("red|%s|%s|%s||a word stands without a segment at bgpd\n",
-		       late_starts[start], one, two);
+		red_line("red|%s|%s|%s||a word stands without a segment at bgpd\n",
+			 late_starts[start], one, two);
 }
 
-static bool only_new;
-
-/* The two known ways for a word of an earlier life of the port are left out where only_new */
 static void late_run(enum late_start start, int one, int two, unsigned int more,
 		     const struct late_word *w)
 {
@@ -1504,9 +1512,9 @@ static void late_run(enum late_start start, int one, int two, unsigned int more,
 		    es->port_lock.locked) {
 			zebra_evpn_es_port_said(&esi, &said, session);
 			if (!es->port_lock.locked)
-				printf("red|%s|%s|%s|%s|an older number frees the port\n",
-				       late_starts[start], late_names[one],
-				       two >= 0 ? late_names[two] : "", w->name);
+				red_line("red|%s|%s|%s|%s|an older number frees the port\n",
+					 late_starts[start], late_names[one],
+					 two >= 0 ? late_names[two] : "", w->name);
 			return;
 		}
 		zebra_evpn_es_port_said(&esi, &said, session);
@@ -1515,9 +1523,9 @@ static void late_run(enum late_start start, int one, int two, unsigned int more,
 		zebra_evpn_es_role_said(VNI_10, &esi, evi, w->evi, session);
 	}
 	behind = late_form();
-	if (!counts && !strmatch(before, behind) && (!only_new || !w->of_port))
-		printf("red|%s|%s|%s|%s|%s -> %s\n", late_starts[start], late_names[one],
-		       two >= 0 ? late_names[two] : "", w->name, before, behind);
+	if (!counts && !strmatch(before, behind))
+		red_line("red|%s|%s|%s|%s|%s -> %s\n", late_starts[start], late_names[one],
+			 two >= 0 ? late_names[two] : "", w->name, before, behind);
 	late_judge_parts(start, late_names[one], w->name);
 }
 
@@ -1532,14 +1540,12 @@ static void late_walk(void)
 			for (int one = 0; one < L_EVENTS; one++)
 				for (int two = -1; two < L_EVENTS; two++, runs++)
 					late_run(start, one, two, 0, &late_words[w]);
-	printf("%u runs\n", runs);
-	fflush(stdout);
-	only_new = true;
 	srandom(1);
-	for (runs = 0; runs < 200000; runs++)
+	for (runs = 0; runs < 20000; runs++)
 		late_run(random() % L_STARTS, random() % L_EVENTS, random() % L_EVENTS,
 			 random() % 8, &late_words[random() % array_size(late_words)]);
-	printf("%u long runs\n", runs);
+	snprintfrr(told, sizeof(told), "%u red", late_red);
+	check("late: a word of before changes nothing that began since", "0 red");
 }
 
 int main(int argc, char **argv)
@@ -1581,12 +1587,9 @@ int main(int argc, char **argv)
 	mode_rows();
 	one_domain_rows();
 	member_rows();
-	if (argc > 1 && strmatch(argv[1], "walk"))
-		late_walk();
-	else {
-		word_of_before_rows();
-		segment_leaves_rows();
-	}
+	word_of_before_rows();
+	segment_leaves_rows();
+	late_walk();
 	fflush(stdout);
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

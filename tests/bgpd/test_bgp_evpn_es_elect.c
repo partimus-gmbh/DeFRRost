@@ -3591,12 +3591,13 @@ static const char *walk_owes(void)
 }
 
 /* One line for each pair that is red: start | first event | second event | what it owes */
-static int walk(int first, int step)
+/* share: one pair of so many is run */
+static int walk(unsigned int share)
 {
 	unsigned int pairs = 0, red = 0;
 	const char *owes;
 
-	for (int start = first; start < WALK_STARTS; start += step) {
+	for (int start = 0; start < WALK_STARTS; start++) {
 		walk_begins(start);
 		owes = walk_owes();
 		if (owes[0])
@@ -3615,6 +3616,8 @@ static int walk(int first, int step)
 			for (int two = 0; two < W_EVENTS; two++) {
 				/* the second one comes at once, or when all of the first is done */
 				for (int at_once = 0; at_once < 2; at_once++) {
+					if ((one + two * 5 + at_once * 3 + start) % share)
+						continue;
 					walk_begins(start);
 					walk_does(one);
 					if (!at_once)
@@ -3827,10 +3830,11 @@ int main(int argc, char **argv)
 	capture.logfn = capture_log;
 	zlog_target_replace(NULL, &capture);
 	process_start();
-	if (argc > 3 && strmatch(argv[1], "long"))
-		return walk_long(atoi(argv[2]), atoi(argv[3]));
-	if (argc > 1 && strmatch(argv[1], "walk"))
-		return argc > 3 ? walk(atoi(argv[2]), atoi(argv[3])) : walk(0, 1);
+	/* all pairs, or more of the long orders: a seed and their number */
+	if (argc > 2)
+		return walk_long(atoi(argv[1]), atoi(argv[2]));
+	if (argc > 1)
+		return walk(1);
 	for (size_t i = 0; i < array_size(cases); i++) {
 		ac_influenced = "";
 		if (!cases[i].ac_df)
@@ -3839,6 +3843,8 @@ int main(int argc, char **argv)
 		start_over();
 		check(cases[i].name, cases[i].holds());
 	}
+	check("every event by every second one, and one more look says nothing new", !walk(16));
+	check("long orders of events, and one more look says nothing new", !walk_long(1, 60));
 	process_stop();
 	zlog_target_replace(&capture, NULL);
 	printf("end.\n");

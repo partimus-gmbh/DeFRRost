@@ -115,5 +115,7 @@ for case in [
     "an open single-active EVI stays open for a new neighbor",
     "a single-active EVI waits for the table behind a restart",
     "a disabled segment is shut and begins anew",
+    "every event by every second one, and one more look says nothing new",
+    "long orders of events, and one more look says nothing new",
 ]:
     TestBgpEvpnEsElect.okfail(case)
