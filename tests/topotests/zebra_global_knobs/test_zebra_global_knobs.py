@@ -34,6 +34,7 @@ import os
 import re
 
 import pytest
+from lib.link_watch import LinkWatch
 from lib.mgmt_edit import config_loads_ok, datastore, edit_ok
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
@@ -379,18 +380,9 @@ def test_netlink_batch(r1):
 
 
 def kernel_reasons(router):
-    """The protodown reasons the kernel holds for the macvlan, as bit
-    numbers (iproute2 shows a bit by the name its reasons files give it)."""
-    names = {}
-    out = router.net.cmd_status(
-        "cat /etc/iproute2/protodown_reasons.d/*.conf", warn=False
-    )[1]
-    for line in out.splitlines():
-        fields = line.split()
-        if len(fields) == 2 and fields[0].isdigit():
-            names[fields[1]] = fields[0]
-    link = json.loads(router.cmd_raises("ip -d -j link show %s" % MACVLAN))[0]
-    return [names.get(str(r), str(r)) for r in link.get("proto_down_reason", [])]
+    """The protodown reasons the kernel holds for the macvlan, as bit numbers.
+    iproute2 reads a byte of them: it shows no bit above 7."""
+    return LinkWatch(router, MACVLAN).stop()[0]["reasons"]
 
 
 def protodown_ok(router, bit):
@@ -400,7 +392,7 @@ def protodown_ok(router, bit):
     @retry(retry_timeout=20)
     def down():
         got = kernel_reasons(router)
-        return None if got == [str(bit)] else "reasons %s, not [%d]" % (got, bit)
+        return None if got == [bit] else "reasons %s, not [%d]" % (got, bit)
 
     @retry(retry_timeout=20)
     def up():
