@@ -2312,6 +2312,10 @@ static void start(void)
 	rule = route_map_index_get(route_map_get("NEXTHOP"), RMAP_PERMIT, 10);
 	given("a map that reads the next hop",
 	      route_map_add_set(rule, "metric", "igp") == RMAP_COMPILE_SUCCESS);
+	rule = route_map_index_get(route_map_get("HOP6"), RMAP_PERMIT, 10);
+	given("a map that gives a next hop of IPv6",
+	      route_map_add_set(rule, "ipv6 next-hop global", "2001:db8::9") ==
+		      RMAP_COMPILE_SUCCESS);
 	route_map_index_get(route_map_get("SUPPRESS"), RMAP_PERMIT, 10);
 
 	leaf_found();
@@ -2441,6 +2445,65 @@ static struct bgp_path_info *route_from(const struct bgp_path_info *source)
 	return NULL;
 }
 
+/* The source gets a link-local next hop, or none, of which nobody is told yet */
+static void source_hop(struct bgp_path_info *pi, const char *link_local)
+{
+	struct attr attr;
+
+	bgp_attr_dup_into(&attr, pi->attr);
+	bgp_attr_unset(&attr, BGP_ATTR_NEXT_HOP);
+	attr.nexthop.s_addr = INADDR_ANY;
+	attr.mp_nexthop_len = link_local ? BGP_ATTR_NHLEN_IPV6_GLOBAL : 0;
+	memset(&attr.mp_nexthop_global, 0, sizeof(attr.mp_nexthop_global));
+	if (link_local)
+		given("an address", inet_pton(AF_INET6, link_local, &attr.mp_nexthop_global) == 1);
+	bgp_path_attr_set(pi->net, pi, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+}
+
+static void source_asked(struct bgp_path_info *pi)
+{
+	bgp_process(red, pi->net, pi, AFI_IP, SAFI_UNICAST);
+	drain_all();
+}
+
+static bool says(const struct bgp_path_info *pi, const char *reason)
+{
+	const char *why = bgp_evpn_type5_no_gateway(route_from(pi));
+
+	if (why && !strcmp(why, reason))
+		return true;
+	printf("  no gateway IP: %s, not %s\n", why ? why : "no reason", reason);
+	return false;
+}
+
+/* A route without a gateway IP says why, as it was made. */
+static void no_gateway_cases(void)
+{
+	struct bgp_path_info *pi;
+	bool ok;
+
+	restart(M_GATEWAY, false);
+	pi = path_of(first, P_ONE, 0);
+	source_hop(pi, NULL);
+	source_asked(pi);
+	ok = says(pi, "noNextHop");
+	source_hop(pi, "fe80::9");
+	ok = says(pi, "noNextHop") && ok;
+	source_asked(pi);
+	check("gateway IP: the reason for none waits for the route to be made again",
+	      says(pi, "linkLocal") && ok);
+
+	source_hop(pi, NULL);
+	source_asked(pi);
+	bgp_evpn_advertise_type5_set(red, AFI_IP, SAFI_UNICAST, false, "HOP6", false);
+	drain_all();
+	ok = says(pi, "otherFamily");
+	bgp_evpn_advertise_type5_unset(red, AFI_IP, SAFI_UNICAST, false, "HOP6", false);
+	drain_all();
+	check("gateway IP: the reason for none is the next hop that the export map gave",
+	      says(pi, "noNextHop") && ok);
+}
+
 /* A route is made again where something of it can have changed, and only there. */
 static void made_cases(void)
 {
@@ -2550,6 +2613,8 @@ static void made_cases(void)
 	drain_all();
 	check("gateway IP: a walk writes a route again that has another label",
 	      ends_as_due("another label"));
+
+	no_gateway_cases();
 
 	restart(M_GATEWAY, true);
 	other_path_comes();
