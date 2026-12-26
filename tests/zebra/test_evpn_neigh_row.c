@@ -620,15 +620,21 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 			     ? entry == E_REMOTE && here && kept && k->mac != A && had_other
 			     : k->mac == A || (k->mac == C && had_other);
 	bool local = entry == E_LOCAL || entry == E_SYNC;
-	bool answers = host_answers(k, whose, local, !at_segment && !claimed, active);
+	/* the tables have the address elsewhere, or with a host that has another MAC */
+	bool others = entry == E_REMOTE || (local && k->mac != A);
+	/* against another host elsewhere it has to answer */
+	bool counts = !at_segment && !claimed && !(entry == E_REMOTE && k->mac != A);
+	bool answers = host_answers(k, whose, local, counts, active);
 	const struct news_line *line = news_lines;
 	/* zebra's question can be read before the answer, and nobody here has said the address */
-	bool asked = whose == ZNEIGH_HOSTS && k->state == NUD_PROBE && !local &&
-		     (entry == E_NONE || k->mac == A);
+	bool asked = whose == ZNEIGH_HOSTS && k->state == NUD_PROBE && entry == E_NONE;
+	/* the kernel asks for a host that others have the address of */
+	bool asks = whose == ZNEIGH_HOSTS && others &&
+		    (k->state == NUD_DELAY || k->state == NUD_PROBE);
 
 	if (entry == E_NEXT_HOP || entry == E_NO_L2)
 		return news == ZNEIGH_NEWS_NONE;
-	if (asked && !at_segment)
+	if (asks || (asked && !at_segment))
 		return news == ZNEIGH_NEWS_NONE;
 	while (line->whose != whose || !fits(line->answers, answers) ||
 	       !fits(line->local, local) || !fits(line->newer, newer))
@@ -3558,7 +3564,7 @@ int main(int argc, char **argv)
 	      walked_facts == 1966080 && walked_news == 311040 && walked_starts == 594 &&
 		      walked_paths == 15414 && walked_writers == 322744 &&
 		      walked_states == 597481 && walked_sayings == 111010 &&
-		      walked_claims == 253254 && walked_backs == 59131 &&
+		      walked_claims == 348530 && walked_backs == 59131 &&
 		      walked_static_backs == 143660);
 
 	quiet = true;

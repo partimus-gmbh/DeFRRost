@@ -594,9 +594,11 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		if (row->whose == ZNEIGH_REMOTE && facts.kind == ZNEIGH_KIND_REMOTE &&
 		    memcmp(&row->mac, &facts.mac, ETH_ALEN))
 			facts.said_here = mac_is_here(zevpn, &row->mac);
-		/* what is known of the row matters for one of zebra's alone */
-		obj = row->whose == ZNEIGH_SYNC || facts.said_here ? zneigh_table_find(table, &key)
-								   : NULL;
+		/* what is known of the row matters where zebra has written one */
+		obj = row->whose == ZNEIGH_SYNC || facts.said_here ||
+				      facts.kind == ZNEIGH_KIND_LOCAL
+			      ? zneigh_table_find(table, &key)
+			      : NULL;
 		what = zneigh_news(&facts, row, obj);
 		/* before the news, which can ask for it, and for an entry that they make */
 		note_heard(zevpn, ip, row);
