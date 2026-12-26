@@ -19,9 +19,8 @@ cannot, and removed, from the tree alone.
   network removed: r3 has no route.
 - VPN: rd-as2 65000:7 with label 100, then 200, in place (r3 gets one
   UPDATE for it); an rd-as4 65000:7 of the same prefix with label 300 is a
-  second route at r3 (the two RD types, which no RD text tells apart, are
-  told apart by their order in r3's table); rd-as2 removed, rd-as4 stays
-  with label 300.
+  second route at r3, whose RD has the type in front, 2:65000:7; rd-as2
+  removed, rd-as4 stays with label 300.
 - The tree reached live is the one of a cold start (same_tree()). There
   the labeled-unicast network is made before r3's session comes up: r3
   gets it from the walk of the whole table at the session's start, which
@@ -133,10 +132,9 @@ def summary_peers(reply):
 def vpn_state(r3):
     """What r3 has of r1's VPN routes: the prefixes received from r1, the
     RD lines of its VPN table and, per route in the order of r3's table,
-    the labels of its paths. The RD text 65000:7 is the same for the type 0
-    (rd-as2) and the type 2 (rd-as4) RD, and no RD text selects type 2:
-    the labels come from the detail of the whole table, whose RDs are in
-    the order of their bytes, type 0 before type 2."""
+    the labels of its paths. The RD 65000:7 is 65000:7 for type 0 (rd-as2) and
+    2:65000:7 for type 2 (rd-as4). The RDs of the table are in the order of
+    their bytes, type 0 before type 2."""
     peers = summary_peers(vtysh_json(r3, "show bgp ipv4 vpn summary json"))
     received = peers.get("192.0.2.1", {}).get("pfxRcd")
     table = r3.vtysh_cmd("show bgp ipv4 vpn")
@@ -246,6 +244,7 @@ def test_vpn_label_and_both_rd_types(tgen):
         pytest.skip(tgen.errors)
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
     rd_line = "Route Distinguisher: 65000:7"
+    rd_as4_line = "Route Distinguisher: 2:65000:7"
     commit(r1, family("ipv4-vpn", {"network": {"rd-as2": [rd_entry(100)]}}))
     wait_for(vpn_is(r3, 1, [rd_line], [[100]]), "rd-as2 with label 100")
 
@@ -262,7 +261,7 @@ def test_vpn_label_and_both_rd_types(tgen):
 
     commit(r1, family("ipv4-vpn", {"network": {"rd-as4": [rd_entry(300)]}}))
     wait_for(
-        vpn_is(r3, 2, [rd_line, rd_line], [[200], [300]]),
+        vpn_is(r3, 2, [rd_line, rd_as4_line], [[200], [300]]),
         "rd-as4 65000:7 is a second route, with label 300",
     )
     remove(
@@ -270,7 +269,9 @@ def test_vpn_label_and_both_rd_types(tgen):
         "ipv4-vpn/network/rd-as2[administrator='65000'][assigned-number='7']"
         "[prefix='%s']" % VPN_PREFIX,
     )
-    wait_for(vpn_is(r3, 1, [rd_line], [[300]]), "rd-as2 removed, rd-as4 stays with 300")
+    wait_for(
+        vpn_is(r3, 1, [rd_as4_line], [[300]]), "rd-as2 removed, rd-as4 stays with 300"
+    )
 
 
 def test_the_same_tree_after_a_cold_start(tgen):
