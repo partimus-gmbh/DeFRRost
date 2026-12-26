@@ -2603,16 +2603,6 @@ tests_bgpd_test_bgp_evpn_consumer_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_consumer_SOURCES = tests/bgpd/test_bgp_evpn_consumer.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_consumer.py
 
-# where the host of a gateway IP has to be known, every state and every event
-if BGPD
-check_PROGRAMS += tests/bgpd/test_bgp_evpn_gateway
-endif
-tests_bgpd_test_bgp_evpn_gateway_CFLAGS = $(TESTS_CFLAGS)
-tests_bgpd_test_bgp_evpn_gateway_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_bgpd_test_bgp_evpn_gateway_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_evpn_gateway_SOURCES = tests/bgpd/test_bgp_evpn_gateway.c
-EXTRA_DIST += tests/bgpd/test_bgp_evpn_gateway.py
-
 # the binding of an IP-VRF to zebra, every state against every input
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_link_bind
@@ -3021,6 +3011,7 @@ tests_bgpd_test_bgp_evpn_tenant_import_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	-Wl,--wrap=bgp_nht_peer_ask \
 	-Wl,--wrap=bgp_path_nht_sync \
+	-Wl,--wrap=bgp_aggregate_increment \
 	-Wl,--wrap=bgp_mac_exist \
 	-Wl,--wrap=bgp_evpn_mh_zebra_replay_vrf \
 	-Wl,--wrap=bgp_zebra_announce_table \

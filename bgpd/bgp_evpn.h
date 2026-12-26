@@ -10,6 +10,7 @@
 #include "bgpd.h"
 #include "bgp_attr.h"
 #include "bgp_attr_evpn.h"
+#include "bgpd/bgp_evpn_gateway_judge.h"
 
 #define EVPN_ROUTE_STRLEN 200 /* Must be >> MAC + IPv6 strings. */
 #define EVPN_AUTORT_VXLAN 0x10000000
@@ -186,6 +187,12 @@ struct bgp_evpn_gateway {
  */
 extern bool bgp_path_evpn_gateway(const struct bgp_path_info *pi, struct bgp_evpn_gateway *gateway);
 
+/*
+ * The instance in which the VTEP of a path of the EVPN table is reached and tracked,
+ * that of the neighbor that sent it: the underlay, never the tenant.
+ */
+extern struct bgp *evpn_path_underlay_vrf(const struct bgp_path_info *path);
+
 #define IS_PATH_IMPORTED_FROM_EVPN_TABLE(pi)                                                      \
 	(pi->sub_type == BGP_ROUTE_IMPORTED && is_route_parent_evpn(pi))
 
@@ -332,17 +339,7 @@ extern void bgp_evpn_cleanup(struct bgp *bgp);
 extern void bgp_evpn_init(struct bgp *bgp);
 extern int bgp_evpn_get_type5_prefixlen(const struct prefix *pfx);
 extern bool bgp_evpn_is_prefix_nht_supported(const struct prefix *pfx);
-extern void bgp_evpn_show_remote_ip_hash(struct hash_bucket *bucket,
-					 void *args);
-extern void bgp_evpn_show_vni_svi_hash(struct hash_bucket *bucket, void *args);
-extern bool bgp_evpn_is_gateway_ip_resolved(struct bgp_nexthop_cache *bnc);
-extern void bgp_evpn_consumers_gateways_judge(void);
-extern void
-bgp_evpn_handle_resolve_overlay_index_set(struct hash_bucket *bucket,
-					  void *arg);
-extern void
-bgp_evpn_handle_resolve_overlay_index_unset(struct hash_bucket *bucket,
-					    void *arg);
+extern enum evpn_gw_place bgp_evpn_gateway_place(const struct bgp_nexthop_cache *bnc, bool *bound);
 extern mpls_label_t *bgp_evpn_path_info_labels_get_l3vni(mpls_label_t *labels,
 							 uint8_t num_labels);
 extern vni_t bgp_evpn_path_info_get_l3vni(const struct bgp_path_info *pi);

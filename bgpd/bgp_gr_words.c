@@ -17,6 +17,7 @@
 #include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_gateway_owner.h"
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
@@ -285,7 +286,7 @@ static bool evpn_work_open(const struct bgp *bgp, afi_t afi)
 bool bgp_gr_work_open(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	return zebra_has_table(bgp, afi, safi) &&
-	       (evpn_work_open(bgp, afi) || bgp_nht_question_open(bgp));
+	       (evpn_work_open(bgp, afi) || bgp_nht_question_open(bgp) || evpn_gw_waits(bgp));
 }
 
 /* A table that others may have to wait for. */

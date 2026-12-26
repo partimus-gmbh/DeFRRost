@@ -1140,14 +1140,6 @@ struct bgp {
 	/* EVI hash table */
 	struct hash *evpn_bd_hash;
 
-	/*
-	 * VNI hash table based on SVI ifindex as its key.
-	 * We use SVI ifindex as key to lookup a VNI table for gateway IP
-	 * overlay index recursive lookup.
-	 * For this purpose, a hashtable is added which optimizes this lookup.
-	 */
-	struct hash *evpn_bd_svi_hash;
-
 	/* EVPN enable - advertise local VNIs and their MACs etc. */
 	int advertise_all_vni;
 
@@ -1162,6 +1154,8 @@ struct bgp {
 	bool reject_as_sets;
 
 	struct bgp_evpn_info *evpn_info;
+	/* the gateway IPs that its routes name (bgp_evpn_gateway_owner.h), NULL: none */
+	struct evpn_gw_work *evpn_gateways;
 
 	/* EVPN - use RFC 8365 to auto-derive RT, per direction */
 	bool autort_rfc8365_import;
@@ -1207,11 +1201,8 @@ struct bgp {
 	struct hash *evpn_nh_table;
 
 	/*
-	 * Flag resolve_overlay_index is used for recursive resolution
-	 * procedures for EVPN type-5 route's gateway IP overlay index.
-	 * When this flag is set, we build remote-ip-hash for
-	 * all L2VNIs and resolve overlay index nexthops using this hash.
-	 * Overlay index nexthops remain unresolved if this flag is not set.
+	 * The gateway IPs of EVPN IP prefix routes are resolved. Without it
+	 * they stay unresolved.
 	 */
 	bool resolve_overlay_index;
 

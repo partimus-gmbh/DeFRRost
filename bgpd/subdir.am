@@ -118,6 +118,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_leak_hold.c \
 	bgpd/bgp_revalidate.c \
 	bgpd/bgp_evpn_gateway_judge.c \
+	bgpd/bgp_evpn_gateway_owner.c \
 	bgpd/bgp_evpn_hold.c \
 	bgpd/bgp_evpn_base_fate.c \
 	bgpd/bgp_evpn_bd_bind.c \
@@ -125,7 +126,6 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_evpn_bd_link.c \
 	bgpd/bgp_evpn_link_bind.c \
 	bgpd/bgp_evpn_consumer.c \
-	bgpd/bgp_evpn_gateway.c \
 	bgpd/bgp_evpn_immutable.c \
 	bgpd/bgp_evpn_import.c \
 	bgpd/bgp_evpn_import_pass.c \
@@ -268,6 +268,7 @@ noinst_HEADERS += \
 	bgpd/bgp_leak_hold.h \
 	bgpd/bgp_revalidate.h \
 	bgpd/bgp_evpn_gateway_judge.h \
+	bgpd/bgp_evpn_gateway_owner.h \
 	bgpd/bgp_evpn_hold.h \
 	bgpd/bgp_evpn_base_fate.h \
 	bgpd/bgp_evpn_bd_bind.h \
@@ -275,7 +276,6 @@ noinst_HEADERS += \
 	bgpd/bgp_evpn_bd_link.h \
 	bgpd/bgp_evpn_link_bind.h \
 	bgpd/bgp_evpn_consumer.h \
-	bgpd/bgp_evpn_gateway.h \
 	bgpd/bgp_evpn_immutable.h \
 	bgpd/bgp_evpn_import.h \
 	bgpd/bgp_evpn_import_pass.h \

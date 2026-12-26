@@ -121,7 +121,5 @@ for check in [
     "no L3VNI: the bridge domain has its SVI again, its host is a gateway at once",
     "no L3VNI: zebra deletes the bridge domain, its host is no gateway at once",
     "no L3VNI: the bridge domain is declared no more, its host is no gateway at once",
-    "the L3VNI taken away: a gateway behind a host route over its former SVI is resolved",
-    "the L3VNI gets another SVI, a gateway behind that one is resolved at once",
 ]:
     TestBgpModelEvpnL3vni.okfail(check)

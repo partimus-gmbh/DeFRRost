@@ -43,7 +43,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.mgmt_edit import SERVICES, SERVICES_TOP, edits_ok
+from lib.mgmt_edit import SERVICES, SERVICES_TOP, VRF_LIST, edits_ok, vrf_xpath
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
@@ -495,6 +495,43 @@ def test_daemon_starts_again(tgen, r2, names, daemon):
     names.expect(r2, 10, named(10))
     names.expect(r2, 20, named(20))
     names.judge()
+
+
+def test_gateway_on_a_macvlan_forwards(macvlan):
+    "The gateway is a host of the bridge domain below the MAC-VLAN."
+    _expect_forwards(macvlan, 20, "mv20")
+
+
+def test_gateway_behind_a_host_route_forwards(tgen, r2):
+    """r1 sends its MAC/IP routes with its own L3VNI beside the VNI. So r2 has a host
+    route to the gateway, by the VNI of r1's tenant, which is not red's."""
+    model = "/frr-services:l3vpn/domain[name='dc']/evpn/rt2-irb-model"
+    evpn = {"rt2-irb-model": {"send": "asymmetric-only"}}
+    entry = {"name": "tenant", "type": "tenant"}
+    entry["frr-services:l3vpn"] = {"domain": [{"name": "dc", "evpn": evpn}]}
+    r1 = tgen.gears["r1"]
+    edits_ok(r1, [("remove", vrf_xpath("tenant", model), None)])
+    try:
+        for family in FAMILIES:
+            host = gateway(10, family) + ("/32" if family == "ipv4" else "/128")
+            _expect(
+                lambda f=family, h=host: bool(_bgp_route(r2, "red", h, f)),
+                True,
+                "red's route to %s" % host,
+            )
+        _expect_forwards(r2, 10, "vxlan48")
+    finally:
+        edits_ok(r1, [("merge", vrf_xpath("tenant"), {VRF_LIST: [entry]})])
+    _expect_forwards(r2, 10, "vlan10")
+
+
+def _bgp_route(router, vrf, prefix, family):
+    "zebra's routes of bgpd to the prefix."
+    command = "show %s route vrf %s %s json"
+    name = "ip" if family == "ipv4" else "ipv6"
+    output = router.vtysh_cmd(command % (name, vrf, prefix), isjson=True)
+    routes = (output or {}).get(prefix, [])
+    return [route for route in routes if route.get("protocol") == "bgp"]
 
 
 def _told(router):

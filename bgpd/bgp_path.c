@@ -289,6 +289,11 @@ void bgp_path_info_restore(struct bgp_dest *dest, struct bgp_path_info *pi)
 	bgp_path_flags_write(dest, pi, BGP_PATH_VALID, BGP_PATH_REMOVED);
 }
 
+void bgp_path_info_restore_unusable(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	bgp_path_flags_write(dest, pi, 0, BGP_PATH_REMOVED);
+}
+
 void bgp_path_info_set_flag(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t flag)
 {
 	assert(!CHECK_FLAG(flag, ~(BGP_PATH_SELECTION_INPUTS | BGP_PATH_STALE)));
