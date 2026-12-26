@@ -12,8 +12,9 @@
 static bool mobility_below(const struct bgp_evpn_mobility_path *a,
 			   const struct bgp_evpn_mobility_path *b)
 {
-	if (a->is_static != b->is_static)
-		return b->is_static;
+	/* a static address does not move: several leaves that have it share it */
+	if (a->is_static || b->is_static)
+		return !a->is_static;
 	return a->number < b->number;
 }
 

@@ -10,9 +10,10 @@
  * (RFC 7432 section 7.7), and the route of the old leaf stays until that leaf
  * withdraws it. One that is dead cannot. The other routers take the higher
  * number (RFC 9135 sections 7.1 to 7.3): among the routes of the address the
- * static ones first, then the highest number, and with it every route of the
- * same Ethernet segment, whose leaves can have different numbers while the
- * address moves between them.
+ * static ones, whose address does not move, all of them and whatever their
+ * number is: the anycast address of a gateway is one. Without a static one the
+ * highest number, and with it every route of the same Ethernet segment, whose
+ * leaves can have different numbers while the address moves between them.
  *
  * That is asked of all routes of the address at once. Asked of two of them it
  * would make a circle: two leaves of one segment with the numbers 1 and 3 are

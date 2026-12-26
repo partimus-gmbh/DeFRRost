@@ -1169,8 +1169,9 @@ When a host moves, its new VTEP announces it with a higher MAC Mobility sequence
 number (:rfc:`7432` section 7.7), and the VTEP it left withdraws its route. A VTEP
 that is dead cannot do that, its route stays until the BGP session ends. An IP-VRF
 sends over the newer routes alone in the meantime (:rfc:`9135` sections 7.1 to 7.3).
-Of the MAC/IP routes of an address it takes the static ones first, then those with
-the highest number, and with them every route of the same Ethernet segment. The
+Of the MAC/IP routes of an address it takes the static ones, all of them, for a
+static address does not move. Without one it takes those with the highest number.
+With them it takes every route of the same Ethernet segment. The
 others are used again when the newer ones have gone. The MAC/IP route of a host of
 this node, in a bridge domain of the IP-VRF, is compared with them: where it is newer
 than all of them the IP-VRF uses no route of a peer, the subnet of the bridge domain
