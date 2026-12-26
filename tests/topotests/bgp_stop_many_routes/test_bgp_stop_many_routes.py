@@ -27,12 +27,14 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.bgp_end_watch import Watch
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.sharpd]
 
 ROUTES = 20000
+R2 = "192.168.1.2"
 # seconds: for the routes to come, to go, and how long they are watched then
 COME, GO, WATCHED = 240, 60, 10
 # how long zebra is held in the end of one bgpd and the start of the next, in seconds
@@ -101,8 +103,10 @@ END = {
 
 @pytest.mark.parametrize("end", END)
 def test_all_go(end):
-    "With bgpd goes all it told zebra."
+    """With bgpd goes all it told zebra. A bgpd that ends by itself has told r2 before the
+    first route goes, however many there are to take down."""
     r1 = _whole()
+    watch = Watch(r1)
     began = time.monotonic()
     END[end](r1)
     ended = time.monotonic()
@@ -118,8 +122,12 @@ def test_all_go(end):
             now - began,
         )
         topotest.expect_within(lambda: _state(r1), NONE, 5, "r1 without its bgpd")
+        told, gone = watch.stop()
     finally:
         _start(r1)
+    before = gone - told[R2]
+    logger.info("bgpd %s: the first route goes %.4f s behind r2's news", end, before)
+    assert end == "killed" or before > 0, "told %s, gone %s" % (told, gone)
     _whole()
 
 
