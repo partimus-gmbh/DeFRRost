@@ -1545,15 +1545,20 @@ static void z_verdict(struct zevpn_dp_verdict *verdict, const struct sys *s, uns
 		.loop = &s->loop,
 	};
 	struct zevpn_dp_pass none = {};
+	struct zevpn_dp_picture picture;
 	struct facts f;
 	unsigned int i, n;
 
 	facts_make(s, &f);
 	view.facts = &f.facts;
 	view.pass = s->last ? &s->last->pass : &none;
-	for (i = 0; i < f.facts.es_count; i++)
-		if (f.ess[i].port == s->node.es[e].port)
-			zevpn_dp_verdict(verdict, &view, &f.ess[i], s->now);
+	/* one picture, and the other segment first */
+	zevpn_dp_picture_make(&picture, &view, s->now);
+	for (n = 0; n < 2; n++)
+		for (i = 0; i < f.facts.es_count; i++)
+			if ((f.ess[i].port == s->node.es[e].port) == n)
+				zevpn_dp_picture_verdict(verdict, &picture, &f.ess[i]);
+	zevpn_dp_picture_fini(&picture);
 	if (fault == FAULT_ALWAYS_UNKNOWN) {
 		verdict->state = ZEVPN_DP_UNKNOWN;
 		verdict->reason_count = 1;
