@@ -437,6 +437,16 @@ static bool bgp_nexthop_outbound_differs(const struct peer *peer, const struct b
 	return peer->sort == BGP_PEER_EBGP && !bgp_nexthop_link_same(old, new);
 }
 
+void bgp_peer_nexthop_changed(struct peer *peer, const struct bgp_nexthop *old)
+{
+	if (old->ifindex != peer->nexthop.ifindex)
+		bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_LINK);
+	/* the capability counts for a session that has a link-local address itself */
+	if (!!IN6_IS_ADDR_LINKLOCAL(&old->v6_local) !=
+	    !!IN6_IS_ADDR_LINKLOCAL(&peer->nexthop.v6_local))
+		bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_CAPABILITY);
+}
+
 /* Derive peer's next hops again and apply what changed to its session. */
 static void bgp_peer_nexthop_refresh(struct peer *peer)
 {
@@ -467,11 +477,7 @@ static void bgp_peer_nexthop_refresh(struct peer *peer)
 		return;
 
 	peer->nexthop = nexthop;
-	if (old.ifindex != nexthop.ifindex)
-		bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_LINK);
-	/* the capability counts for a session that has a link-local address itself */
-	if (!!IN6_IS_ADDR_LINKLOCAL(&old.v6_local) != !!IN6_IS_ADDR_LINKLOCAL(&nexthop.v6_local))
-		bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_CAPABILITY);
+	bgp_peer_nexthop_changed(peer, &old);
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("%pBP nexthop changed: ifp %s -> %s, v4 %pI4 -> %pI4, global %pI6 -> %pI6, local %pI6 -> %pI6, shared network %d -> %d, link %pFX -> %pFX",

@@ -199,6 +199,7 @@ struct tip_addr {
 
 /* Forward declaration(s). */
 struct peer;
+struct bgp_nexthop;
 struct update_subgroup;
 struct bgp_dest;
 struct attr;
@@ -219,6 +220,11 @@ extern void bgp_connected_add(struct bgp *bgp, struct connected *c);
 extern void bgp_connected_delete(struct bgp *bgp, struct connected *c);
 extern void bgp_connected_drop(struct bgp *bgp);
 extern void bgp_peers_nexthop_refresh(struct bgp *bgp);
+/*
+ * The next hops of peer's session were written, old is what they were: whoever
+ * writes them calls it, for the routes whose next-hop question reads them.
+ */
+extern void bgp_peer_nexthop_changed(struct peer *peer, const struct bgp_nexthop *old);
 extern bool bgp_subgrp_multiaccess_check_v4(struct in_addr nexthop,
 					    struct update_subgroup *subgrp,
 					    struct peer *exclude);
