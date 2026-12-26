@@ -1705,6 +1705,20 @@ static bool stays_when_told_to(void)
 	       !configured(STAYS(",\"algorithm\":\"hrw\"")) && configured("");
 }
 
+/* Neither comes to the other, nor both at once, and what was there before stays. */
+static bool stays_beside_ranges_refused(void)
+{
+	static const char *const range = "\"evi-range\":[{\"start\":1,\"end\":2}]";
+	static const char *const both = STAYS(",\"evi-range\":[{\"start\":1,\"end\":2}]");
+	bool right = !configured(both);
+
+	right &= configured(range) && !configured(both) &&
+		 own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
+	right &= configured(STAYS()) && !configured(both) &&
+		 own_says(&(struct says){ .alg = 2, .caps = AC_DF | DP, .pref = 32767 });
+	return configured("") && right;
+}
+
 /* ABOVE is there with all its routes, and in charge with the preference 200. */
 static void above_in_charge(void)
 {
@@ -2013,8 +2027,8 @@ static bool moved_by_a_commit(void)
 {
 	bool right = is_back() && time_since_back();
 
-	right &= configured(STAYS(",\"preference\":300,\"evi-range\":[{\"start\":7,\"end\":9}]")) &&
-		 own_says(&says_taken);
+	right &= configured(STAYS(",\"preference\":300,\"ac-influenced\":false")) &&
+		 own_says(&(struct says){ .alg = 2, .pref = 200 });
 	right &= configured(STAYS(",\"preference\":301")) &&
 		 own_says(&(struct says){ .alg = 2, .caps = AC_DF | DP, .pref = 301 });
 	return right && elected(0, US, ABOVE);
@@ -2392,6 +2406,8 @@ int main(int argc, char **argv)
 		{ "another ESI and election, zebra first", esi_and_election_by_zebra },
 		{ "ranges are taken and not said", ranges_taken },
 		{ "ranges are refused", ranges_refused },
+		{ "a node that is to stay beside ranges is refused", stays_beside_ranges_refused,
+		  true },
 		{ "a policy takes the community out", say_after_a_policy },
 		{ "two communities say what none does", say_of_two },
 		{ "the members are shown", members_shown },

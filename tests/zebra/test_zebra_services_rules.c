@@ -213,6 +213,13 @@ static void not_built(const char *name, const char *json, const char *xpath)
 	"\"mac\":\"02:00:00:00:00:01\"},"                                                             \
 	"\"rt2-irb-model\":{\"send\":\"prefer-symmetric\",\"receive\":\"accept-symmetric\"}}}]"
 
+/* non-revertive and a range do not go together on one segment */
+#define BUILT_SEGMENTS                                                                            \
+	SEG("s1", "01",                                                                           \
+	    SEG_AT("bond1") ",\"df-election\":{\"preference\":5,\"algorithm\":\"preference\","    \
+			    "\"ac-influenced\":false,\"evi-range\":[{\"start\":1,\"end\":2}]}")   \
+	"," SEG("s2", "02", ",\"df-election\":{\"non-revertive\":true}")
+
 /*
  * The built rows, each with a value: the node's evpn with node, the
  * domain's underlay-vrf with under, the domain's evpn with dom, the l3vpn
@@ -231,9 +238,7 @@ static void not_built(const char *name, const char *json, const char *xpath)
 		 "\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"t1\",\"domain\":[{"                                                                \
 		 "\"name\":\"dc\",\"endpoint\":\"a\",\"evpn\":{\"vni\":100,\"evi\":7,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
 		 "}}]}],"                                                                                                                    \
-		 "\"ethernet-segment\":[" SEG(                                                                                               \
-			 "s1", "01",                                                                                                         \
-			 SEG_AT("bond1") ",\"df-election\":{\"preference\":5,\"algorithm\":\"preference\",\"ac-influenced\":false,\"non-revertive\":true,\"evi-range\":[{\"start\":1,\"end\":2}]}") "]")
+		 "\"ethernet-segment\":[" BUILT_SEGMENTS "]")
 /* Every row that is built, written with a value. */
 #define BUILT_TREE                                                                                \
 	BUILT_TREE_WITH(",\"rt2-irb-model\":{\"send\":\"asymmetric-only\","                       \
