@@ -20,6 +20,7 @@
 #include "lib/stream.h"
 #include "lib/vrf.h"
 
+#include "zebra/interface.h"
 #include "zebra/redistribute.h"
 #include "zebra/rib.h"
 #include "zebra/rtadv.h"
@@ -204,17 +205,12 @@ static void session_over(struct zserv *client)
 	zserv_client_list_del(&zrouter.client_list, client);
 }
 
-/* the kernel names a VRF device, as interface.c takes it */
+/* the kernel names a VRF device */
 static struct vrf *device(vrf_id_t vrf_id, const char *name, uint32_t table)
 {
-	struct vrf *had = vrf_lookup_by_id(vrf_id);
-	bool renamed = had && !strmatch(had->name, name);
-	struct vrf *vrf = vrf_update(vrf_id, name);
+	struct vrf *vrf = zebra_vrf_device_told(vrf_id, name, table);
 
 	assert(vrf);
-	if (renamed && vrf == had)
-		zebra_vrf_renamed(vrf);
-	zebra_vrf_device_table(vrf, table);
 	return vrf;
 }
 

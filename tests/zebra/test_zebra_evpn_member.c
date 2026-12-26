@@ -131,17 +131,12 @@ static struct zebra_vrf *zvrf_default(void)
 	return zebra_vrf_lookup_by_id(VRF_DEFAULT);
 }
 
-/* The kernel's VRF device name with the id vrf_id and its table, as zebra takes a link of it */
+/* The kernel's VRF device name with the id vrf_id and its table */
 static void vrf_device(const char *name, vrf_id_t vrf_id, uint32_t table)
 {
-	struct vrf *had = vrf_lookup_by_id(vrf_id), *vrf;
-	bool renamed = had && !strmatch(had->name, name);
+	struct vrf *vrf = zebra_vrf_device_told(vrf_id, name, table);
 
-	vrf = vrf_update(vrf_id, name);
 	assert(vrf);
-	if (renamed && vrf == had)
-		zebra_vrf_renamed(vrf);
-	zebra_vrf_device_table(vrf, table);
 }
 
 /* The VRF device goes; its VRF stays, as one the configuration holds. */
