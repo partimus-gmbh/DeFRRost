@@ -904,6 +904,7 @@ void zebra_evpn_process_neigh_on_local_mac_change(struct zebra_evpn *zevpn,
 {
 	struct zebra_neigh *n = NULL;
 	struct listnode *node = NULL;
+	bool was_ready, ready;
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("Processing neighbors on local MAC %pEA %s, VNI %u",
@@ -919,10 +920,17 @@ void zebra_evpn_process_neigh_on_local_mac_change(struct zebra_evpn *zevpn,
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
 			if (IS_ZEBRA_NEIGH_INACTIVE(n) || seq_change
 			    || es_change) {
+				was_ready = zebra_evpn_neigh_is_ready_for_bgp(n);
+				/* the MAC can have come to a segment, or left one */
+				if (es_change || IS_ZEBRA_NEIGH_INACTIVE(n))
+					COND_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE,
+						  !zneigh_host_active(n));
 				ZEBRA_NEIGH_SET_ACTIVE(n);
 				n->loc_seq = zmac->loc_seq;
+				ready = zebra_evpn_neigh_is_ready_for_bgp(n);
 				if (!zebra_evpn_neigh_frozen(n))
-					zebra_evpn_neigh_send_add_to_client(n);
+					zebra_evpn_neigh_send_add_del_to_client(n, was_ready,
+										ready);
 			}
 		}
 	}

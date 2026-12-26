@@ -583,13 +583,13 @@ static bool host_answers(const struct krow *k, enum zneigh_whose whose, bool loc
 
 /*
  * wrote_a: zebra has written the entry's MAC. If not, the entry is newer than the operation
- * segments: the node announces the hosts that answer alone
+ * at_segment: the host is at a segment, it is here while it answers
  * active: the entry's host did
  * here: the MAC of the row is at a port here
  * claimed: the entry's host has only claimed the address
  */
 static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum entry_name entry,
-			    bool wrote_a, int knows, bool segments, bool active, bool here,
+			    bool wrote_a, int knows, bool at_segment, bool active, bool here,
 			    bool claimed)
 {
 	const int had = knows >= KNOWS_A ? knows - KNOWS_A + A : NO_MAC;
@@ -607,7 +607,7 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 					    : ZNEIGH_KIND_LOCAL,
 		.peer_active = entry == E_SYNC,
 		.active = active,
-		.segments = segments,
+		.at_segment = at_segment,
 		.mac = mac_of(entry == E_NONE ? NO_MAC : A),
 		.said_here = here,
 		.claimed = claimed,
@@ -620,7 +620,7 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 			     ? entry == E_REMOTE && here && kept && k->mac != A && had_other
 			     : k->mac == A || (k->mac == C && had_other);
 	bool local = entry == E_LOCAL || entry == E_SYNC;
-	bool answers = host_answers(k, whose, local, !segments && !claimed, active);
+	bool answers = host_answers(k, whose, local, !at_segment && !claimed, active);
 	const struct news_line *line = news_lines;
 	/* zebra's question can be read before the answer, and nobody here has said the address */
 	bool asked = whose == ZNEIGH_HOSTS && k->state == NUD_PROBE && !local &&
@@ -628,7 +628,7 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 
 	if (entry == E_NEXT_HOP || entry == E_NO_L2)
 		return news == ZNEIGH_NEWS_NONE;
-	if (asked && !segments)
+	if (asked && !at_segment)
 		return news == ZNEIGH_NEWS_NONE;
 	while (line->whose != whose || !fits(line->answers, answers) ||
 	       !fits(line->local, local) || !fits(line->newer, newer))

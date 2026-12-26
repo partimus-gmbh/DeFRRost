@@ -16,6 +16,7 @@
 
 #include "zebra/zebra_evpn_base.h"
 #include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_evpn_neigh_row.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -160,6 +161,12 @@ struct zebra_neigh {
 	time_t uptime;
 	/* used for ageing out the PEER_ACTIVE flag */
 	struct event *hold_timer;
+
+	/*
+	 * the row as the kernel told of it last, all zero if it did not. The kernel says
+	 * nothing of a row when the host's port gets or loses a segment
+	 */
+	struct zneigh_row heard;
 };
 
 static inline bool zebra_neigh_cmp(const struct zebra_neigh *n1, const struct zebra_neigh *n2)

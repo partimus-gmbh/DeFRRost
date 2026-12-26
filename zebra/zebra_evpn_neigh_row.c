@@ -317,9 +317,9 @@ enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct znei
 		return ZNEIGH_NEWS_GONE;
 	case ZNEIGH_HOSTS:
 		/* the answer is told, and so is the end of the row without one */
-		if (!facts->segments && still_asked(facts, row))
+		if (!facts->at_segment && still_asked(facts, row))
 			return ZNEIGH_NEWS_NONE;
-		return (!facts->segments && !facts->claimed) || host_answers(facts, row)
+		return (!facts->at_segment && !facts->claimed) || host_answers(facts, row)
 			       ? ZNEIGH_NEWS_ANSWERED
 			       : ZNEIGH_NEWS_NOT_ACTIVE;
 	case ZNEIGH_REMOTE:

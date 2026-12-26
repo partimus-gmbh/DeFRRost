@@ -93,11 +93,11 @@ extern void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip,
 			     const struct zneigh_row *row);
 
 /*
- * A port has a segment now. With the first one zneigh_news() asks more of a
- * host, and the kernel says nothing of a row that stays as it is: the rows of
- * the hosts that count so far are read again.
+ * Whether a local host is active by what the kernel said of it last. Its MAC has got
+ * or lost a segment: zneigh_news() asks more of a host there or less, and the kernel
+ * says nothing of a row that stays as it is.
  */
-extern void zneigh_segment_here(void);
+extern bool zneigh_host_active(const struct zebra_neigh *n);
 
 /*
  * The kernel has deleted the device, that still has all it had: the hosts here
