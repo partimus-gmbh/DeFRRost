@@ -319,6 +319,77 @@ def test_script_closes(tgen, driver, how):
     run(leaf1, "tc filter del dev %s ingress pref 40" % ES_PORT)
 
 
+def port_links(leaf):
+    "Of each member of the port's bond: whether it is up, and whether it has zebra's mark."
+    links = json.loads(leaf.cmd("ip -j link show master %s" % ES_PORT))
+    assert links, "no member"
+    return {
+        (
+            "UP" in link["flags"],
+            "frr-held-%d" % link["ifindex"] in link.get("altnames", []),
+        )
+        for link in links
+    }
+
+
+def test_tc_fails_in_the_script(tgen, driver):
+    """zebra is dead and tc does not close its port. The script sets the links of the
+    port down, and the next zebra sets them up behind its own filters."""
+    cases.start(tgen, driver, "single-active")
+    leaf1 = tgen.gears["leaf1"]
+    leaf1.vtysh_cmd("write memory")
+    assert port_links(leaf1) == {(True, False)}, port_links(leaf1)
+    with Ruler(tgen, VLANS) as ruler:
+        ruler.passes("h3 hears h1", frames=100)
+        send(leaf1, "zebra", signal.SIGKILL)
+        said = script(
+            leaf1,
+            'tc() { [ "$1" != -force ] && command tc "$@"; }; all_stop --reallyall',
+        )
+        assert "The links of port %s are down" % ES_PORT in said, said
+        assert "they are closed now" not in said, said
+        assert shut_in_kernel(leaf1), "tc has closed the port"
+        assert port_links(leaf1) == {(False, True)}, port_links(leaf1)
+        # leaf1 has no frame to be asked with, its links are down
+        within(20, cases.opened(tgen, "leaf2"), "leaf2 takes over")
+        ruler.passes("h3 hears h1 by leaf2", frames=100)
+        cases.start_daemons(tgen, "leaf1", cases.DAEMONS)
+        within(
+            60,
+            lambda: None if port_links(leaf1) == {(True, False)} else port_links(leaf1),
+            "the links are up",
+        )
+        ruler.passes("h3 hears h1 at the end", frames=300, to_end=True)
+    cases.quiet(ruler)
+    within(60, one_forwarder(tgen), "one forwards")
+
+
+def test_zebra_ends_before_the_configuration(tgen, driver):
+    """A zebra that was killed left its port open. The next one is told to end while
+    mgmtd is away: it closes the port that the file names, and ends then."""
+    cases.start(tgen, driver, "single-active")
+    leaf1 = tgen.gears["leaf1"]
+    leaf1.vtysh_cmd("write memory")
+    # zebra first, it closes the port when bgpd goes
+    for daemon in sorted(cases.DAEMONS, key=lambda each: each != "zebra"):
+        send(leaf1, daemon, signal.SIGKILL)
+    assert shut_in_kernel(leaf1), "the port is closed already"
+    # at once: in a while it closes a port that nobody speaks for by itself
+    leaf1.cmd_raises(
+        "cd %s && /usr/lib/frr/zebra --command-log-always --log file:zebra.log"
+        " --log-level debug -d </dev/null >/dev/null 2>&1" % leaf1.gearlogdir
+    )
+    send(leaf1, "zebra", signal.SIGINT)
+    took = within(
+        10, lambda: "it lives" if lives(leaf1, "zebra") else None, "zebra ends"
+    )
+    topotest.logger.info("zebra without a configuration ends in %.1f s", took)
+    assert shut_in_kernel(leaf1) is None, rows(leaf1)
+    assert not has(leaf1, CLOSING), "zebra has not closed the port"
+    cases.start_daemons(tgen, "leaf1", cases.DAEMONS)
+    within(60, one_forwarder(tgen), "one forwards")
+
+
 def test_frr_is_stopped(tgen, driver):
     "The init script stops all daemons of the forwarder, and starts them again."
     cases.start(tgen, driver, "single-active")
