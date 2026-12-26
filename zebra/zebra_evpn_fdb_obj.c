@@ -434,7 +434,7 @@ void zfdb_table_kick_macs(struct zfdb_table *table, ifindex_t ifindex, int64_t i
 	for (entry = zfdb_table_from(table, ifindex, incarnation, 0);
 	     entry_of(entry, ifindex, incarnation); entry = zfdb_rows_next(&table->rows, entry))
 		if (!wanted || wanted(&entry->key.mac, arg))
-			zfdb_table_kick(table, &entry->key);
+			zfdb_table_kick_found(table, &entry->key, entry);
 }
 
 void zfdb_table_kick_device(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation)
@@ -449,7 +449,7 @@ void zfdb_table_kick_vni(struct zfdb_table *table, ifindex_t ifindex, int64_t in
 
 	/* a kick frees and makes no entry here */
 	while (entry_of(entry, ifindex, incarnation) && entry->key.vni == vni) {
-		zfdb_table_kick(table, &entry->key);
+		zfdb_table_kick_found(table, &entry->key, entry);
 		entry = zfdb_rows_next(&table->rows, entry);
 	}
 }
@@ -461,7 +461,7 @@ void zfdb_table_kick_asleep(struct zfdb_table *table)
 	/* a kick frees and makes no entry here */
 	frr_each (zfdb_rows, &table->rows, entry)
 		if (entry->obj->asleep)
-			zfdb_table_kick(table, &entry->key);
+			zfdb_table_kick_found(table, &entry->key, entry);
 }
 
 void zfdb_table_send_key(struct zfdb_table *table, const struct zfdb_key *key)
