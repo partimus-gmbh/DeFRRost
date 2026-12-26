@@ -8,12 +8,14 @@
 An address of the configuration that the kernel refuses. Linux takes no IPv4 address on
 a device with an MTU below 68 and no IPv6 address on one below 1280.
 
-The device of r1 has an MTU of 60 when the address is configured. zebra asks for the
-address again when the interface comes up, by the configuration ("shutdown", "no
-shutdown") and by the kernel, and an address that was taken out of the configuration
-meanwhile does not come.
+The device of r1 has too small an MTU when the address is configured. zebra asks for the
+address again when the MTU grows and when the interface comes up, by the configuration
+("shutdown", "no shutdown") and by the kernel, and an address that was taken out of the
+configuration meanwhile does not come. Linux takes the addresses off a device whose MTU
+gets too small, and does not put them back when it grows: zebra does.
 """
 
+import ipaddress
 import json
 import os
 import sys
@@ -31,6 +33,7 @@ from lib.topogen import Topogen
 pytestmark = [pytest.mark.mgmtd]
 
 ADDRESSES = [("ip", "192.0.2.1/24"), ("ipv6", "2001:db8::1/64")]
+TOO_SMALL = {"ip": 60, "ipv6": 1200}
 
 
 @pytest.fixture(scope="module")
@@ -85,14 +88,23 @@ def check_zebra(r1, address, present):
     return None if (address in found) == present else "zebra has %s" % found
 
 
+def check_route(r1, family, address, present):
+    "zebra has the connected route of the address, or not."
+    prefix = str(ipaddress.ip_interface(address).network)
+    routes = r1.vtysh_cmd("show %s route connected json" % family, isjson=True)
+    return None if (prefix in routes) == present else "the routes are %s" % routes
+
+
+def set_mtu(r1, mtu):
+    r1.cmd_raises("ip link set late mtu %d" % mtu)
+
+
 def is_refused(r1, family, address):
-    "Configure the address, the kernel refuses it. Then the MTU would do."
+    "Configure the address while the kernel refuses it."
     before = refusals(r1)
-    r1.cmd_raises("ip link set late mtu 60")
     configure(r1, "%s address %s" % (family, address))
     expect(check_refused, r1, before)
     expect(check_kernel, r1, address, False)
-    r1.cmd_raises("ip link set late mtu 1500")
 
 
 def is_removed(r1, family, address):
@@ -103,16 +115,21 @@ def is_removed(r1, family, address):
 
 @pytest.mark.parametrize("family, address", ADDRESSES)
 def test_no_shutdown_asks_again(r1, family, address):
+    set_mtu(r1, TOO_SMALL[family])
     is_refused(r1, family, address)
     configure(r1, "shutdown")
+    set_mtu(r1, 1500)
     configure(r1, "no shutdown")
     expect(check_kernel, r1, address, True)
     is_removed(r1, family, address)
 
 
-@pytest.mark.parametrize("family, address", ADDRESSES)
-def test_link_up_asks_again(r1, family, address):
+def test_link_up_asks_again(r1):
+    "Refused for another reason than the MTU. There is none for IPv4."
+    family, address = ADDRESSES[1]
+    r1.cmd_raises("sysctl -w net.ipv6.conf.late.disable_ipv6=1")
     is_refused(r1, family, address)
+    r1.cmd_raises("sysctl -w net.ipv6.conf.late.disable_ipv6=0")
     r1.cmd_raises("ip link set late down")
     r1.cmd_raises("ip link set late up")
     expect(check_kernel, r1, address, True)
@@ -121,13 +138,39 @@ def test_link_up_asks_again(r1, family, address):
 
 @pytest.mark.parametrize("family, address", ADDRESSES)
 def test_not_configured_any_more(r1, family, address):
+    set_mtu(r1, TOO_SMALL[family])
     is_refused(r1, family, address)
     is_removed(r1, family, address)
+    set_mtu(r1, 1500)
     configure(r1, "shutdown")
     configure(r1, "no shutdown")
     expect(check_kernel, r1, address, False)
     configure(r1, "%s address %s" % (family, address))
     expect(check_kernel, r1, address, True)
+    is_removed(r1, family, address)
+
+
+@pytest.mark.parametrize("family, address", ADDRESSES)
+def test_larger_mtu_asks_again(r1, family, address):
+    set_mtu(r1, TOO_SMALL[family])
+    is_refused(r1, family, address)
+    set_mtu(r1, 1500)
+    expect(check_kernel, r1, address, True)
+    is_removed(r1, family, address)
+
+
+@pytest.mark.parametrize("family, address", ADDRESSES)
+def test_mtu_shrinks_and_grows(r1, family, address):
+    "The kernel had the address. Its connected route comes back with it."
+    configure(r1, "%s address %s" % (family, address))
+    expect(check_kernel, r1, address, True)
+    expect(check_route, r1, family, address, True)
+    set_mtu(r1, TOO_SMALL[family])
+    expect(check_kernel, r1, address, False)
+    expect(check_route, r1, family, address, False)
+    set_mtu(r1, 1500)
+    expect(check_kernel, r1, address, True)
+    expect(check_route, r1, family, address, True)
     is_removed(r1, family, address)
 
 
