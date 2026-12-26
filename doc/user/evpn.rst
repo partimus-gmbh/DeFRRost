@@ -1171,7 +1171,11 @@ that is dead cannot do that, its route stays until the BGP session ends. An IP-V
 sends over the newer routes alone in the meantime (:rfc:`9135` sections 7.1 to 7.3).
 Of the MAC/IP routes of an address it takes the static ones first, then those with
 the highest number, and with them every route of the same Ethernet segment. The
-others are used again when the newer ones have gone. Not compared are:
+others are used again when the newer ones have gone. The MAC/IP route of a host of
+this node, in a bridge domain of the IP-VRF, is compared with them: where it is newer
+than all of them the IP-VRF uses no route of a peer, the subnet of the bridge domain
+leads to the host. Its neighbors and the VRFs that import from it get no route to the
+host then, as for each host of this node. Not compared are:
 
 - routes with the Default Gateway community, and IP prefix routes,
 - a route with number 0 against routes of another MAC: its VTEP did not know the
