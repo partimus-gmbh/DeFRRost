@@ -10213,9 +10213,6 @@ void bgp_instances_end(void)
 	if (bgp_default)
 		bgp_delete(bgp_default);
 	vpn_leak_hold_release();
-
-	/* the connection to zebra is still there */
-	bgp_ra_finish();
 }
 
 /*

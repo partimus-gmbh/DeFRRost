@@ -35,9 +35,6 @@ extern void bgp_ra_zebra_lost(void);
  */
 extern void bgp_ra_settle_wait(void);
 
-/* bgpd ends, its instances are gone: what it asked for ends */
-extern void bgp_ra_finish(void);
-
 #ifdef __cplusplus
 }
 #endif
