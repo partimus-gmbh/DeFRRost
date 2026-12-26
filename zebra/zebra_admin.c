@@ -64,10 +64,27 @@ static enum zebra_admin_op admin_over(struct zebra_admin *adm, const struct zebr
 	return r->mark ? ZEBRA_ADMIN_UNMARK : ZEBRA_ADMIN_NOTHING;
 }
 
+/* The link can go up: its bond has seen it down, or was waited for long enough. */
+static bool admin_loss_known(struct zebra_admin *adm, enum zebra_admin_loss loss, int64_t until,
+			     int64_t now)
+{
+	if (loss == ZEBRA_ADMIN_LOSS_SEEN)
+		return true;
+	if (loss == ZEBRA_ADMIN_LOSS_DELAYED || !until)
+		until = now + ZEBRA_ADMIN_LOSS_WAIT;
+	adm->unseen_until = until;
+	return now >= until;
+}
+
 /* What the link needs, by what was just read of it. */
 static enum zebra_admin_op admin_decide(struct zebra_admin *adm,
-					const struct zebra_admin_reading *r, bool open_question)
+					const struct zebra_admin_reading *r, bool open_question,
+					int64_t now)
 {
+	int64_t until = adm->unseen_until;
+
+	/* the wait goes on only for as long as the link is to go up */
+	adm->unseen_until = 0;
 	if (!r->mark)
 		adm->old_mark = false;
 	else if (!adm->old_mark)
@@ -84,8 +101,12 @@ static enum zebra_admin_op admin_decide(struct zebra_admin *adm,
 	}
 
 	/* where the link is decides who may have a hold for it */
-	if (!r->up && (adm->held || adm->pull))
-		return open_question || !r->placed ? ZEBRA_ADMIN_NOTHING : ZEBRA_ADMIN_UP;
+	if (!r->up && (adm->held || adm->pull)) {
+		if (open_question || !r->placed)
+			return ZEBRA_ADMIN_NOTHING;
+		return admin_loss_known(adm, r->loss, until, now) ? ZEBRA_ADMIN_UP
+								  : ZEBRA_ADMIN_NOTHING;
+	}
 	adm->pull = false;
 	return admin_over(adm, r);
 }
@@ -117,9 +138,12 @@ static enum zebra_admin_op admin_read(struct zebra_admin *adm, const struct zebr
 	if (!r->ok) {
 		/* nobody knows what is there, so whatever led to the look is still to be done */
 		adm->timer_at = now + ZEBRA_ADMIN_PAUSE_MAX;
+		adm->unseen_until = 0;
 		return ZEBRA_ADMIN_NOTHING;
 	}
-	op = admin_pace(adm, admin_decide(adm, r, open_question), now);
+	op = admin_pace(adm, admin_decide(adm, r, open_question, now), now);
+	if (op == ZEBRA_ADMIN_NOTHING && !adm->timer_at)
+		adm->timer_at = adm->unseen_until;
 	/* the message that tells of the place comes, unless it was lost */
 	if (!adm->timer_at && !r->placed && (adm->held || adm->pull))
 		adm->timer_at = now + ZEBRA_ADMIN_LOOK_AGAIN;

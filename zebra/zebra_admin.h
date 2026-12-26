@@ -55,6 +55,21 @@ enum zebra_admin_reason {
 /* a link that is held is looked at so often, a message can be lost */
 #define ZEBRA_ADMIN_LOOK_AGAIN 30000
 
+/*
+ * A bond with LACP looks at its members every 100 ms or so, and picks its
+ * aggregator at times of its own. If a member is back before the bond has seen it
+ * go, and the pick fell in between, no aggregator is active, and the bond stays
+ * without a carrier for good. It never does once the bond has seen the loss.
+ */
+enum zebra_admin_loss {
+	ZEBRA_ADMIN_LOSS_SEEN,	  /* or the link is in no such bond */
+	ZEBRA_ADMIN_LOSS_DELAYED, /* seen, and the bond waits its downdelay */
+	ZEBRA_ADMIN_LOSS_UNSEEN,
+};
+
+/* so long is the bond waited for, a message tells when it has seen the loss */
+#define ZEBRA_ADMIN_LOSS_WAIT 3000
+
 /* what a look at the link in the kernel brought */
 struct zebra_admin_reading {
 	bool ok; /* false: no reading, the rest says nothing */
@@ -62,6 +77,7 @@ struct zebra_admin_reading {
 	bool mark;
 	/* the kernel has it in the same bond or bridge as zebra, or both in none */
 	bool placed;
+	enum zebra_admin_loss loss; /* of a link that is down */
 };
 
 enum zebra_admin_op {
@@ -93,6 +109,9 @@ struct zebra_admin {
 	uint32_t pause;
 	/* errno of the last write or look that failed since one went well, 0: none */
 	int error;
+
+	/* the link goes up then though its bond has not seen it down, 0: no such wait */
+	int64_t unseen_until;
 
 	/* when the one timer fires, 0: it does not run */
 	int64_t timer_at;

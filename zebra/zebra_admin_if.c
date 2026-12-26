@@ -128,6 +128,28 @@ static bool admin_read_placed(const struct interface *ifp, struct rtattr *const 
 	       bridge == zif->brslave_info.bridge_ifindex;
 }
 
+/* What the bond has seen of a member that is down. Only LACP tells of its port's state. */
+static enum zebra_admin_loss admin_read_loss(struct rtattr *const *info)
+{
+	struct rtattr *slave[IFLA_BOND_SLAVE_MAX + 1] = {};
+
+	if (!admin_is_kind(info[IFLA_INFO_SLAVE_KIND], "bond") || !info[IFLA_INFO_SLAVE_DATA])
+		return ZEBRA_ADMIN_LOSS_SEEN;
+	netlink_parse_rtattr_nested(slave, IFLA_BOND_SLAVE_MAX, info[IFLA_INFO_SLAVE_DATA]);
+	if (!slave[IFLA_BOND_SLAVE_AD_ACTOR_OPER_PORT_STATE] ||
+	    !slave[IFLA_BOND_SLAVE_MII_STATUS] ||
+	    RTA_PAYLOAD(slave[IFLA_BOND_SLAVE_MII_STATUS]) < sizeof(uint8_t))
+		return ZEBRA_ADMIN_LOSS_SEEN;
+	/* the kernel's BOND_LINK_UP and BOND_LINK_FAIL, then come DOWN and BACK */
+	switch (*(uint8_t *)RTA_DATA(slave[IFLA_BOND_SLAVE_MII_STATUS])) {
+	case 0:
+		return ZEBRA_ADMIN_LOSS_UNSEEN;
+	case 1:
+		return ZEBRA_ADMIN_LOSS_DELAYED;
+	}
+	return ZEBRA_ADMIN_LOSS_SEEN;
+}
+
 static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct admin_link *link = arg;
@@ -144,6 +166,7 @@ static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
 	link->reading.up = !!(ifi->ifi_flags & IFF_UP);
 	link->reading.mark = tb[IFLA_PROP_LIST] && admin_read_mark(link->ifp, tb[IFLA_PROP_LIST]);
 	link->reading.placed = admin_read_placed(link->ifp, tb, info);
+	link->reading.loss = admin_read_loss(info);
 	return 0;
 }
 
