@@ -379,8 +379,9 @@ A bgpd in model mode lives for one connection to mgmtd. When it starts while
 mgmtd does not run, it waits for mgmtd: a connect that finds no mgmtd is no
 loss. When the connection closes, for any cause (mgmtd ends or restarts,
 mgmtd refuses bgpd's initial configuration, an error of the protocol), bgpd
-ends with the teardown of a SIGTERM (its sessions and its routes in zebra go
-as on a stop). It exits with status 75 (``EX_TEMPFAIL``) and logs::
+ends with the teardown of a SIGTERM (its sessions end, and its routes in zebra
+go unless :ref:`bgp-graceful-restart` keeps them). It exits with status 75
+(``EX_TEMPFAIL``) and logs::
 
    bgpd ends: the connection to mgmtd is lost, a new bgpd takes the configuration of mgmtd (exit status 75)
 
@@ -992,6 +993,13 @@ The following functionality is provided by graceful restart:
 
  <--------------------------------------------------------------------->
 
+It does not matter how the BGP process of R1 ends: by a crash, by a SIGTERM (a
+stop or restart of the service, an update of the package), or because mgmtd
+ended. In each case zebra keeps what bgpd told it, and a neighbor with graceful
+restart gets no NOTIFICATION, a neighbor without it does. The routes go when a
+session is shut down or an instance is removed, and with bgpd when graceful
+restart is off. To take a router out of service, shut its sessions down before
+bgpd is stopped.
 
 .. _bgp-GR-preserve-forwarding-state:
 
@@ -2602,7 +2610,16 @@ time that is left, in JSON ``wait`` (``not begun``, ``runs`` or ``over``),
 Without bgpd nobody elects. When bgpd ends without graceful restart, the PE lets
 no BUM traffic of the overlay out to its segments until bgpd is back and has
 waited its 3 seconds. Another PE of the segment forwards it meanwhile. With graceful
-restart nothing changes until the new bgpd has the routes or the restart time is over.
+restart the PE forwards on, whether bgpd was stopped or crashed, until the new bgpd
+has the routes or the restart time is over. Beside PEs that keep its routes for that
+time nothing changes at the segment.
+
+A PE that does not keep them does not take part in graceful restart for EVPN: SR OS is
+one. For it this PE has left the segment, so it becomes the DF as well after its own
+delay, and lets out at the segment what this PE floods to it. Until bgpd is back the
+hosts then get the overlay's broadcast twice, and their own broadcast back. Without
+graceful restart such a segment has no BUM traffic for some seconds instead.
+
 If the preference is changed meanwhile so that another PE is the DF, both forward until
 the new bgpd has the End-of-RIB of its neighbors, for ``select-defer-time`` at most.
 

@@ -587,16 +587,18 @@ def send_frames(tgen, sender, iface, dst, points, witnesses, count=FRAMES):
 
 class Stream:
     """Broadcast from h4, one frame every GAP seconds, counted at each member
-    of hm, from now until stop()."""
+    of hm, from now until stop(). via: hm sends it instead, on its member to that
+    leaf, and what it has back on the others is counted."""
 
     GAP = 0.02
 
-    def __init__(self, tgen, es_leaves):
+    def __init__(self, tgen, es_leaves, via=None):
         _TAG[0] += 1
-        self.points = hm_points(es_leaves)
+        self.points = hm_points([leaf for leaf in es_leaves if leaf != via])
         self.receivers = [Receiver(tgen, n, ifc, _TAG[0]) for n, ifc in self.points]
-        host = HOST[REMOTE]
-        iface = host + "-eth0"
+        host = "hm" if via else HOST[REMOTE]
+        iface = HM_MEMBER[via] if via else host + "-eth0"
+        self.source = host
         self.proc = tgen.gears[host].popen(
             ["python3", "-I", "-S", "-c", STREAM, iface]
             + [BROADCAST.replace(":", "")]
@@ -614,12 +616,24 @@ class Stream:
         out, err = self.proc.communicate(timeout=30)
         frames_settled([r.seqs for r in self.receivers])
         self.got = {r.point: r.stop() for r in self.receivers}
-        assert self.proc.returncode == 0, "the stream from h4: %s" % err
+        assert self.proc.returncode == 0, "the stream from %s: %s" % (self.source, err)
         self.count = int(out)
 
     def through(self, leaf):
         "The numbers of the frames hm had through leaf."
         return sorted(self.got[("hm", HM_MEMBER[leaf])])
+
+    def came(self, leaf):
+        """The same as [first, last] of each stretch, in seconds of the stream. Frames
+        up to a tenth of a second apart are of one stretch."""
+        stretches = []
+        for seq in self.through(leaf):
+            at = seq * self.GAP
+            if stretches and at - stretches[-1][1] <= 0.1:
+                stretches[-1][1] = at
+            else:
+                stretches.append([at, at])
+        return [["%.2f" % at for at in stretch] for stretch in stretches]
 
     def lost_and_doubled(self):
         "For how many seconds hm had no copy of the frames, and more than one."

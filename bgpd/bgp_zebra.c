@@ -5002,6 +5002,38 @@ void bgp_zebra_init(struct event_loop *master)
 	zclient_share_fate(bgp_zclient, bgp_zclient_sync);
 }
 
+/*
+ * bgpd ends. When zebra has a record of a graceful restart, the sessions are closed
+ * in front of all that is taken down: what zebra keeps then is what it keeps of a
+ * bgpd that crashed, and no owner of a state has to know that it must not take it
+ * back. In a VRF without a record zebra cleans up by itself, as after a crash.
+ *
+ * Without any record the sessions stay, and each owner withdraws what it told.
+ */
+void bgp_zebra_end_retained(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+
+	if (!bgp_zclient)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (bgp->present_zebra_gr_state != ZEBRA_GR_ENABLE)
+			continue;
+		if (BGP_DEBUG(zebra, ZEBRA) || BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+			zlog_debug("%s: bgpd ends, zebra keeps what it was told", bgp->name_pretty);
+		zclient_stop(bgp_zclient);
+		break;
+	}
+	if (!bgp)
+		return;
+	/* no next hop is registered any more: nobody tries to take one back */
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		bgp_nht_registrations_lost(bgp);
+		bgp_nht_assoc_conn(bgp, BGP_ZA_CONN_DOWN);
+	}
+}
+
 void bgp_zebra_destroy(void)
 {
 	if (bgp_zclient == NULL)

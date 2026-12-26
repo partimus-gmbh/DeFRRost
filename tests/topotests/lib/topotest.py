@@ -3144,6 +3144,46 @@ class Router(Node):
 
         return errors
 
+    def stopRouterDaemons(self, daemons, limit=60):
+        """End the daemons named in daemons as systemctl stop ends them: SIGTERM,
+        and wait until each has ended by itself, for limit seconds at most. A
+        name is that of all instances (ospfd) or of one (ospfd-1). A daemon that
+        does not run, or does not end, fails the call, and so does one that
+        crashes on its way. They are recorded as with killRouterDaemons()."""
+        if isinstance(daemons, str):
+            daemons = [daemons]
+
+        ending = []
+        for name, proc in self.listDaemons():
+            if not any(name == d or name.startswith(d + "-") for d in daemons):
+                continue
+            logger.debug("{}: ending {}".format(self.name, name))
+            assert proc.signal(signal.SIGTERM), "%s: %s does not run" % (
+                self.name,
+                name,
+            )
+            ending.append((name, proc))
+        missing = [
+            d
+            for d in daemons
+            if not any(name == d or name.startswith(d + "-") for name, _ in ending)
+        ]
+        assert not missing, "%s: %s do not run" % (self.name, missing)
+        deadline = time.monotonic() + limit
+        for name, proc in ending:
+            assert proc.wait(
+                max(0, deadline - time.monotonic())
+            ), "%s: %s did not end within %d s of SIGTERM" % (self.name, name, limit)
+            # neither goes with a daemon that ends
+            self.cmd(
+                "rm -f -- /var/run/{0}/{1}.pid /var/run/{0}/{1}.vty".format(
+                    self.routertype, name
+                )
+            )
+        errors = self.checkRouterCores(reportOnce=True)
+        assert not errors, "Errors found - details follow: %s" % errors
+        self.daemonsEndedByTest([name for name, _ in ending])
+
     def file_log_sizes(self):
         """{daemon: size} of the file logs to check (self.file_logs), without
         the daemons a test killed. Taken before a text is sent to the logs,
