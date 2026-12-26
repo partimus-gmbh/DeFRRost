@@ -42,6 +42,7 @@ import os
 import platform
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -1283,7 +1284,9 @@ def test_restart_of_zebra_that_keeps_the_routes(fabric):
         return [path["lastUpdate"]["epoch"] for path in paths]
 
     topotest.run_and_expect(lambda: len(_heard()), 1, count=30, wait=1)
-    before, told = _sent_packets(r1, "vxlan2234"), _heard()
+    # the epoch is made of two clocks, for one path it can differ by a second
+    time.sleep(3)
+    before, start = _sent_packets(r1, "vxlan2234"), int(time.time())
     count = 2500
     ping = ce.popen("ping -q -i 0.01 -c {} -W 1 100.46.0.1".format(count))
     kill_router_daemons(r1.tgen, "r1", ["zebra"], save_config=False)
@@ -1294,7 +1297,8 @@ def test_restart_of_zebra_that_keeps_the_routes(fabric):
     ping.wait()
     sent = _sent_packets(r1, "vxlan2234") - before
     assert sent >= count, "{} of {} packets went to the leaf".format(sent, count)
-    assert _heard() == told, "ce heard of the prefix again"
+    told = _heard()
+    assert len(told) == 1 and told[0] < start - 1, "ce heard of the prefix again"
     _expect_shown(r1, gateway, "resolved", "by the host route of a MAC/IP route")
     _expect_kernel(r1, net, over_l3vni("a"), "after the restart")
 
