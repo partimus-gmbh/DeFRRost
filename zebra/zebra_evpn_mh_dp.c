@@ -167,6 +167,7 @@ static void dp_fact_es(const struct zebra_evpn_es *es)
 	const struct listnode *node;
 	struct zevpn_dp_es *fact = darr_appendz(dp.facts.ess);
 
+	fact->esi = es->esi;
 	fact->port = ifp->ifindex;
 	fact->port_known = rec && !strcmp(rec->name, ifp->name);
 	fact->role = *zebra_evpn_es_role(es, NULL);
