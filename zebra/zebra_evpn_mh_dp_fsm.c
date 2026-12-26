@@ -3055,7 +3055,7 @@ static void why_missing(const struct judge *j, struct zevpn_dp_reason *reason,
 
 static bool vlans_first(const struct zebra_tc_vlans *vlans, vlanid_t *vid)
 {
-	for (*vid = 0; *vid <= VLANID_MAX; (*vid)++)
+	for (*vid = 0; *vid < ZEBRA_TC_VLAN_WORDS * 64; (*vid)++)
 		if (zebra_tc_vlans_has(vlans, *vid))
 			return true;
 	return false;

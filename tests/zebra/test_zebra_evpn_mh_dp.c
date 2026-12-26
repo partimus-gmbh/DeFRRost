@@ -4499,6 +4499,7 @@ static bool told_closed(void)
 		     front = scene_closed(), behind = scene_closed(), asked = scene_closed(),
 		     no_answer = scene_closed(), known = scene_closed(), path = scene_right(),
 		     no_bond = scene_closed(), unread = scene_closed(), native = scene_closed();
+	static const vlanid_t far[] = { 1, 2000, 4094 };
 	bool ok = true;
 
 	for (int without = 0; without < 6; without++) {
@@ -4511,6 +4512,20 @@ static bool told_closed(void)
 	ok = told_as(&drop, "not-enforced: missing port 19 in-work") && ok;
 	accept.es.vlans.answers = vids(10, 20, 30);
 	ok = told_as(&accept, "not-enforced: missing port 17 in-work vlan 30") && ok;
+	/* in the first, a middle and the last word of a set */
+	for (unsigned int i = 0; i < array_size(far); i++) {
+		struct scene s = scene_closed();
+		char text[80];
+
+		/* VLAN 1 is not the PVID here */
+		s.es.vlans.pvid = 0;
+		memset(&s.es.vlans.untagged, 0, sizeof(s.es.vlans.untagged));
+		s.es.vlans.answers = vids(10, 20, far[i]);
+		zebra_tc_vlans_set(&s.es.vlans.evis, far[i]);
+		snprintfrr(text, sizeof(text), "not-enforced: missing port 17 in-work vlan %u",
+			   far[i]);
+		ok = told_as(&s, text) && ok;
+	}
 	stray.es.vlans.answers = vids(10, 10, 10);
 	ok = told_as(&stray, "not-enforced: stray port 17 in-work vlan 20") && ok;
 	show_foreign(&front, PORT, IN, 5);

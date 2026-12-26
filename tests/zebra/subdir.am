@@ -1248,12 +1248,15 @@ EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_es_vtep_said.py \
 	# end
 
-# the filters of a segment's port against a kernel of the test's own
+# the filters of a segment's port against a kernel of the test's own. No VLAN is told
+# apart here, so sets of one word do: with those zebra has the walk over them is most of the time
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_mh_loop
 endif
 tests_zebra_test_zebra_evpn_mh_loop_CFLAGS = $(TESTS_CFLAGS)
-tests_zebra_test_zebra_evpn_mh_loop_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_mh_loop_CPPFLAGS = $(TESTS_CPPFLAGS) -DZEBRA_TC_VLAN_WORDS=1
+# names of their own for the objects: make does not see that flags have changed
+tests_zebra_test_zebra_evpn_mh_loop_SHORTNAME = mh_loop_one_word
 tests_zebra_test_zebra_evpn_mh_loop_LDADD = $(ALL_TESTS_LDADD)
 tests_zebra_test_zebra_evpn_mh_loop_SOURCES = \
 	tests/zebra/test_zebra_evpn_mh_loop.c \
