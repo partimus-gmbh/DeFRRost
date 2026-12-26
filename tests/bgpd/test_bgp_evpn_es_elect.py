@@ -112,6 +112,7 @@ for case in [
     "a node with the other mode shuts it until it goes",
     "single-active opens behind a wait each time",
     "a single-active EVI waits behind the end of the node that forwarded",
+    "a single-active EVI opens only while a neighbor holds this node",
     "a single-active EVI waits for the first routes",
     "an open single-active EVI stays open for a new neighbor",
     "a single-active EVI waits for the table behind a restart",

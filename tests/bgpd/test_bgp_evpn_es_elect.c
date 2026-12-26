@@ -36,6 +36,7 @@
 #include "vty.h"
 #include "workqueue.h"
 #include "zlog_targets.h"
+#include "lib/evpn_lease.h"
 #include "lib/zclient.h"
 
 #include "bgpd/bgpd.h"
@@ -44,6 +45,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_first_routes.h"
+#include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
@@ -137,6 +139,15 @@ enum evpn_first_routes __wrap_bgp_evpn_first_routes(void);
 enum evpn_first_routes __wrap_bgp_evpn_first_routes(void)
 {
 	return MAX(first_routes_are, __real_bgp_evpn_first_routes());
+}
+
+/* A neighbor holds this node, and one is heard. */
+static bool counts = true, hears = true;
+
+bool __wrap_bgp_evpn_lease_may_open(bool is_open);
+bool __wrap_bgp_evpn_lease_may_open(bool is_open)
+{
+	return evpn_lease_may_open(counts, hears, is_open);
 }
 
 /* What a case stands on, not under test: without it the case says nothing. */
@@ -1905,6 +1916,40 @@ static bool single_active_opens(void)
 	node_route(OTHER, PER_ES, true);
 	says_single_active = false;
 	return right && words_heard("100 open 10, 200 open 10");
+}
+
+static void lease_is(bool counts_now, bool hears_now)
+{
+	counts = counts_now;
+	hears = hears_now;
+	bgp_evpn_df_mark_all();
+	settled();
+}
+
+/* No neighbor holds this node any more. Then one does, and is heard behind that. */
+static bool single_active_opens_while_it_is_held(void)
+{
+	bool right;
+
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
+	segment_comes(false);
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	zebra_names_segment(9, true);
+	settled();
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	lease_is(false, true);
+	right = zebra_heard("100 not 9, 200 not 9");
+	lease_is(true, false);
+	right &= zebra_heard("") && !waits();
+	lease_is(true, true);
+	right &= zebra_heard("") && waits() && wait_ends() && zebra_heard("100 open 9, 200 open 9");
+	/* what is open stays, the others see it */
+	lease_is(true, false);
+	right &= zebra_heard("");
+	lease_is(true, true);
+	return right && zebra_heard("");
 }
 
 /*
@@ -3875,6 +3920,8 @@ int main(int argc, char **argv)
 		{ "single-active opens behind a wait each time", single_active_opens },
 		{ "a single-active EVI waits behind the end of the node that forwarded",
 		  single_active_waits_for_who_left },
+		{ "a single-active EVI opens only while a neighbor holds this node",
+		  single_active_opens_while_it_is_held },
 		{ "a single-active EVI waits for the first routes",
 		  single_active_waits_for_first_routes },
 		{ "an open single-active EVI stays open for a new neighbor",

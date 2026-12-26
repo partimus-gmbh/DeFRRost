@@ -21,6 +21,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_first_routes.h"
+#include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_gr_words.h"
@@ -130,6 +131,16 @@ static void df_conf_changed(const struct bgp_evpn_df_conf *was, const struct bgp
 	bgp_evpn_df_mark(es);
 }
 
+static bool df_confs_single_active(const struct bgp_evpn_df_conf *confs)
+{
+	const struct bgp_evpn_df_conf *conf;
+
+	darr_foreach_p (confs, conf)
+		if (conf->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE)
+			return true;
+	return false;
+}
+
 void bgp_evpn_df_confs_set(struct bgp_evpn_df_conf *confs)
 {
 	struct bgp_evpn_df_conf *was = df_confs, *conf;
@@ -144,6 +155,7 @@ void bgp_evpn_df_confs_set(struct bgp_evpn_df_conf *confs)
 		qsort(confs, darr_len(confs), sizeof(*confs), df_conf_cmp);
 	/* all of them are in place before the first segment asks for its own */
 	df_confs = confs;
+	bgp_evpn_lease_want(df_confs_single_active(confs));
 	while (w < darr_len(was) || n < darr_len(confs)) {
 		if (w == darr_len(was))
 			order = 1;
@@ -923,6 +935,7 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 	struct evpn_df_answer answer;
 	struct df_routes routes;
 
+	facts.held = bgp_evpn_lease_may_open(facts.open);
 	df_members_look(m, es_evi);
 	answer = df_elect(es_evi->es, m, v, conf && df_conf_lowest(conf, v));
 	/* a disabled segment closes by itself, whatever the others say */
@@ -938,7 +951,7 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 		/* its wait begins with the last of what the others have to hear, and to say */
 		if (facts.entry == EVPN_ES_ENTRY_SINGLE_ACTIVE) {
 			routes = df_routes_of(es_evi, m, m->own);
-			found.stands = routes.per_es && routes.per_evi &&
+			found.stands = routes.per_es && routes.per_evi && facts.held &&
 				       evpn_port_evi_heard(&facts);
 		}
 	}

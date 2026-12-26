@@ -122,6 +122,8 @@ struct evpn_port_evi_facts {
 	enum evpn_first_routes first_routes;
 	/* the EVI is open, so they were in */
 	bool open;
+	/* a single-active one: evpn_lease_may_open() of lib/evpn_lease.h */
+	bool held;
 };
 
 /* Enough is known of the peers for an open EVI of a single-active segment. */

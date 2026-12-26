@@ -729,6 +729,8 @@ static enum evpn_df_word b_word(const struct net *net, const struct bgpd *b, uns
 		.differs = b->differ & 1 << e,
 		.first_routes = b->first_routes,
 		.open = b->said_word[e] && b->word[e] == EVPN_DF_WORD_OPEN,
+		/* how long a neighbor holds a node goes by time, which nothing in here has */
+		.held = true,
 	};
 	unsigned int forwarder = NODES;
 
@@ -2069,11 +2071,11 @@ static const struct failure {
 	{ "zebra starts anew beside its bgpd", false, false, zebra_anew },
 	{ "the uplinks fail, and the port goes down with them", false, false, uplinks_away },
 	{ "the segment comes to one more node", false, false, segment_away },
-	{ "bgpd stands", false, false, bgpd_stands, "a time for which its words count" },
+	{ "bgpd stands", false, false, bgpd_stands, "the lease (lib/evpn_lease.h), not in here" },
 	{ "all sessions are lost, and the other node sees it first", false, false,
-	  sessions_time_out, "a time for which the words of bgpd count" },
+	  sessions_time_out, "the lease (lib/evpn_lease.h), not in here" },
 	{ "all daemons are stopped, or zebra is killed", false, false, frr_away,
-	  "the last writes of zebra, or of a script for it" },
+	  "zebra before it ends, or the stop script (zebra/zebra_evpn_lease_fsm.h), not in here" },
 	{ "the session between two nodes that both hear a third one", true, false, session_between,
 	  "the same reflectors for both, nothing in here" },
 };
@@ -2197,21 +2199,22 @@ static void test_say(void)
 
 	ok = true;
 	for (enum evpn_es_entry entry = 0; entry <= EVPN_ES_ENTRY_DISABLED; entry++)
-		for (unsigned int bits = 0; bits < 24; bits++) {
+		for (unsigned int bits = 0; bits < 48; bits++) {
 			const struct evpn_port_evi_facts facts = {
 				.entry = entry,
+				.held = bits >= 24,
 				.elected = bits & 1,
 				.differs = bits & 2,
 				.open = bits & 4,
-				.first_routes = bits / 8,
+				.first_routes = bits / 8 % 3,
 			};
 			enum evpn_df_word want = EVPN_DF_WORD_NOT;
 
 			if (!entry && facts.elected && !facts.differs)
 				want = EVPN_DF_WORD_FORWARDER;
 			/* a peer that is new closes nothing, and is waited for before more opens */
-			if (entry == EVPN_ES_ENTRY_SINGLE_ACTIVE && (bits & 3) == 1 &&
-			    bits / 8 >=
+			if (entry == EVPN_ES_ENTRY_SINGLE_ACTIVE && (bits & 3) == 1 && facts.held &&
+			    bits / 8 % 3 >=
 				    (facts.open ? EVPN_FIRST_ROUTES_HEARD : EVPN_FIRST_ROUTES_IN))
 				want = EVPN_DF_WORD_OPEN;
 			ok &= evpn_port_evi_word(&facts) == want;

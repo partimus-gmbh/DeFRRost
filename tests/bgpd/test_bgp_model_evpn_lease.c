@@ -125,6 +125,11 @@ void __wrap_bgp_process(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_
 #define VPLS                                                                                      \
 	",\"vpls\":[{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]"
 
+/* It is there with EVPN and without, and it alone asks for the sign. */
+#define SEGMENT                                                                                   \
+	"\"ethernet-segment\":[{\"name\":\"site\",\"interface\":\"site\","                        \
+	"\"esi\":\"03:44:38:39:ff:ff:01:00:00:01\",\"mode\":\"single-active\"}]"
+
 #define FAMILY "\"l2vpn-evpn\":{\"admin-state\":\"enable\"}"
 
 /*
@@ -138,13 +143,13 @@ static void commit(const char *underlay, const char *vpls)
 
 	if (underlay)
 		snprintfrr(services, sizeof(services),
-			   "\"frr-services:services\":{\"domain\":[{"
+			   "\"domain\":[{"
 			   "\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{"
-			   "\"vxlan\":{}}}]%s},",
+			   "\"vxlan\":{}}}]%s,",
 			   underlay, vpls);
 	/* every line but the last ends with an opening brace */
 	snprintfrr(text, sizeof(text),
-		   "{%s\"frr-vrf:vrf\":[{"
+		   "{\"frr-services:services\":{%s" SEGMENT "},\"frr-vrf:vrf\":[{"
 		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 		   "\"autonomous-system\":65002,\"router-id\":\"10.0.0.1\",\"neighbor\":[{"
 		   "\"address\":\"" NEIGHBOR "\",\"remote-as\":65002,\"address-family\":{"
@@ -220,13 +225,19 @@ static void moves_cases(void)
 /* The neighbor's address is asked for, any route or a connected one is good for it. */
 static void address_asked(struct peer *peer, bool connected)
 {
-	if (connected)
-		UNSET_FLAG(peer->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK);
-	else
-		SET_FLAG(peer->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK);
+	const enum bgp_peer_sort sort = peer->sort;
+	const uint8_t ttl = peer->ttl;
+
+	/* only one of another AS, on a link of this node, needs a connected route */
+	if (connected) {
+		peer->sort = BGP_PEER_EBGP;
+		peer->ttl = BGP_DEFAULT_TTL;
+	}
 	given("what is good for the address", bgp_peer_needs_connected(peer) == connected);
 	bgp_nht_peer_ask(peer);
 	given("the neighbor has an entry", peer->nht_entry);
+	peer->sort = sort;
+	peer->ttl = ttl;
 }
 
 /* zebra has no route to the address */
@@ -257,6 +268,24 @@ static void address_cases(void)
 	check("zebra's answers end: the session counts", counts());
 }
 
+/* The routes of the neighbor are ignored behind a malformed one, it has those of this node. */
+static void deaf_cases(void)
+{
+	struct peer *peer = neighbor();
+
+	evpn_over_default();
+	check("a neighbor holds this node: a VLAN may open",
+	      bgp_evpn_lease_may_open(false) && bgp_evpn_lease_may_open(true));
+	peer_af_rx_disable(peer, AFI_L2VPN, SAFI_EVPN, "a test");
+	check("a deaf session counts", counts());
+	check("this node hears nobody: no VLAN begins to open, one that is open stays",
+	      !bgp_evpn_lease_may_open(false) && bgp_evpn_lease_may_open(true));
+	peer_af_rx_disable_end_all(peer);
+	commit(NULL, "");
+	check("no session counts: no VLAN may be open",
+	      !bgp_evpn_lease_may_open(false) && !bgp_evpn_lease_may_open(true));
+}
+
 int main(int argc, char **argv)
 {
 	char dir[] = "/tmp/test_bgp_model_evpn_lease.XXXXXX";
@@ -278,14 +307,13 @@ int main(int argc, char **argv)
 	peer->connection->fd = fds[0];
 	peer->connection->status = Established;
 	peer->afc_nego[AFI_L2VPN][SAFI_EVPN] = 1;
-	bgp_evpn_lease_want(true);
 
 	goes_off_cases();
 	address_cases();
+	deaf_cases();
 	/* takes the family from the neighbor, which ends the session */
 	moves_cases();
 
-	bgp_evpn_lease_want(false);
 	given("the empty configuration", model_committed(NULL));
 	model_process_shutdown();
 	close(fds[1]);

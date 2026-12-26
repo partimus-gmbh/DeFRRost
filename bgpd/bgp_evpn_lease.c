@@ -20,6 +20,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_evpn_vty.h"
 #include "bgpd/bgp_fsm.h"
@@ -40,6 +41,10 @@ static struct {
 	int error;
 	/* the cause of the last break */
 	const char *cause;
+
+	/* the main thread's: a session counts, and one hears the other nodes */
+	bool counts;
+	bool hears;
 
 	/* the I/O thread's */
 	struct event *t_renew;
@@ -177,9 +182,46 @@ void bgp_evpn_lease_socket_ended(struct peer_connection *connection)
 	}
 }
 
+static struct evpn_lease_session lease_session_facts(const struct peer *peer)
+{
+	const struct bgp *bgp = peer->bgp;
+
+	return (struct evpn_lease_session){
+		.established = peer_established(peer->connection),
+		.evpn = peer->afc_nego[AFI_L2VPN][SAFI_EVPN],
+		.evpn_instance = bgp == bgp_get_evpn() && bgp->evpn_model_domain,
+		.routes_out = peer->connection->evpn_routes_out,
+		.address_down = bgp_nht_peer_known(peer) == BGP_NHT_DOWN,
+		.deaf = peer_af_rx_disabled(peer, AFI_L2VPN, SAFI_EVPN),
+	};
+}
+
+/* Main thread, behind each change of the sessions that count */
+static void lease_words_look(void)
+{
+	const struct bgp *bgp = bgp_get_evpn();
+	bool counts = false, hears = false;
+	const struct listnode *node;
+	const struct peer *peer;
+
+	if (bgp && lease_wanted())
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+			const struct evpn_lease_session session = lease_session_facts(peer);
+
+			counts |= peer->connection->evpn_lease.counts;
+			hears |= peer->connection->evpn_lease.counts && evpn_lease_hears(&session);
+		}
+	if (counts == lm.counts && hears == lm.hears)
+		return;
+	lm.counts = counts;
+	lm.hears = hears;
+	bgp_evpn_df_mark_all();
+}
+
 void bgp_evpn_lease_socket_closes(struct peer_connection *connection)
 {
 	struct evpn_lease_conn *conn = &connection->evpn_lease;
+	const bool counted = conn->counts;
 
 	connection->evpn_routes_out = false;
 	frr_with_mutex (&lm.mtx) {
@@ -190,33 +232,33 @@ void bgp_evpn_lease_socket_closes(struct peer_connection *connection)
 		memset(conn, 0, sizeof(*conn));
 		connection->evpn_lease_octets = 0;
 	}
+	if (counted)
+		lease_words_look();
 }
 
-static bool lease_session_counts(const struct peer *peer)
+bool bgp_evpn_lease_may_open(bool is_open)
 {
-	const struct bgp *bgp = peer->bgp;
-	const struct evpn_lease_session session = {
-		.established = peer_established(peer->connection),
-		.evpn = peer->afc_nego[AFI_L2VPN][SAFI_EVPN],
-		.evpn_instance = bgp == bgp_get_evpn() && bgp->evpn_model_domain,
-		.routes_out = peer->connection->evpn_routes_out,
-		.address_down = bgp_nht_peer_known(peer) == BGP_NHT_DOWN,
-	};
+	return evpn_lease_may_open(lm.counts, lm.hears, is_open);
+}
 
-	return evpn_lease_counts(&session);
+void bgp_evpn_lease_deaf(void)
+{
+	lease_words_look();
 }
 
 void bgp_evpn_lease_session(struct peer *peer)
 {
 	struct peer_connection *connection = peer->connection;
 	struct evpn_lease_conn *conn = &connection->evpn_lease;
+	struct evpn_lease_session session;
 	bool counts;
 
 	if (!lease_wanted() || !CHECK_FLAG(peer->flags, PEER_FLAG_CONFIG_NODE))
 		return;
 
 	/* the main thread alone adds and removes one */
-	counts = lease_session_counts(peer);
+	session = lease_session_facts(peer);
+	counts = evpn_lease_counts(&session);
 	if (counts == conn->counts)
 		return;
 
@@ -234,6 +276,7 @@ void bgp_evpn_lease_session(struct peer *peer)
 	/* its proof, now and not at the next turn of the keepalive timer */
 	if (counts)
 		bgp_keepalive_send(connection);
+	lease_words_look();
 }
 
 /* Under the mutex: no session counts, until it is asked for again. */
@@ -278,6 +321,7 @@ void bgp_evpn_lease_want(bool want)
 		lease_step("no segment is single-active any more");
 		atomic_store_explicit(&lm.wanted, false, memory_order_relaxed);
 	}
+	lease_words_look();
 }
 
 void bgp_evpn_lease_routes_out(struct peer_af *paf)
@@ -298,6 +342,7 @@ void bgp_evpn_lease_instance_leaves(void)
 		lease_break("EVPN leaves its instance", false);
 		lease_sessions_leave();
 	}
+	lease_words_look();
 }
 
 void bgp_evpn_lease_instance_changed(void)

@@ -41,6 +41,16 @@ extern void bgp_evpn_lease_want(bool want);
  */
 extern void bgp_evpn_lease_session(struct peer *peer);
 
+/* The EVPN routes of a neighbor are ignored from now on. */
+extern void bgp_evpn_lease_deaf(void);
+
+/*
+ * bgpd may say "open" of a VLAN of a single-active segment, is_open: it did and it
+ * stands (evpn_lease_may_open()). With another answer all local segments are looked
+ * at again.
+ */
+extern bool bgp_evpn_lease_may_open(bool is_open);
+
 /* No packet is left for the family: the first routes are out on this session. */
 extern void bgp_evpn_lease_routes_out(struct peer_af *paf);
 

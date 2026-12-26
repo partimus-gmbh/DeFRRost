@@ -1710,6 +1710,7 @@ void peer_af_rx_disable(struct peer *peer, afi_t afi, safi_t safi, const char *r
 	state->since = monotime(NULL);
 	strlcpy(state->reason, reason, sizeof(state->reason));
 	peer->af_rx_disabled[afi][safi] = state;
+	bgp_evpn_lease_deaf();
 
 	flog_err(EC_BGP_UPDATE_RCV,
 		 "%pBP: %s routes deleted and ignored until the session is cleared: %s", peer,
