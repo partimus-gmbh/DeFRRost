@@ -565,6 +565,32 @@ def restarted(r1):
     expect(partial(starts_on, r1, ETH2), count=90)
 
 
+@pytest.mark.parametrize("away", [False, True])
+def test_interface_moves_to_a_vrf(r1, away):
+    """The interface of an unnumbered neighbor moves to a VRF, where bgpd has no
+    neighbor: its advertisements end there, also when that happens while bgpd is
+    away in a graceful restart. Back in its VRF they start again."""
+    if away:
+        restart_mode(r1, "restarter")
+    add_unnumbered(r1, ETH0)
+    add_unnumbered(r1, ETH1)
+    expect(partial(advertises_on, r1, ETH0, ETH1))
+    r1.cmd_raises("ip link add red type vrf table 1001")
+    r1.cmd_raises("ip link set red up")
+    if away:
+        r1.net.killRouterDaemons(["bgpd"])
+    try:
+        r1.cmd_raises("ip link set %s master red" % ETH0)
+        if away:
+            error = r1.net.startRouterDaemons(["bgpd"], replay_config=False)
+            assert error == "", error
+        expect(partial(advertises_on, r1, ETH1), count=90)
+    finally:
+        r1.cmd_raises("ip link set %s nomaster" % ETH0)
+        r1.cmd_raises("ip link del red")
+    expect(partial(advertises_on, r1, ETH0, ETH1), count=90)
+
+
 @pytest.mark.parametrize("end", ["killed", "stopped"])
 @pytest.mark.parametrize("restarter", [True, False])
 def test_bgpd_stays_away(r1, end, restarter):

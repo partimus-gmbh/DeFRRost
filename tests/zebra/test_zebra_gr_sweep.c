@@ -2109,6 +2109,7 @@ static struct interface *advert_if(vrf_id_t vrf_id)
 		return ifp;
 	ifp = if_get_by_name(name, vrf_id, vrf->name);
 	if_set_index(ifp, 700 + vrf_id);
+	SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
 	zif = ifp->info ? ifp->info : calloc(1, sizeof(*zif));
 	ifp->info = zif;
 	zif->ifp = ifp;
@@ -2142,6 +2143,7 @@ static uint8_t adverts(vrf_id_t vrf_id)
 static void router_advertisements(void)
 {
 	struct zserv *client, *next, *vrrpd;
+	struct interface *ifp;
 
 	client = plain_session(ZEBRA_ROUTE_BGP, 0);
 	gr_capable_in(client, RED_ID);
@@ -2175,6 +2177,19 @@ static void router_advertisements(void)
 	check("vrrpd's end with it", !adverts(VRF_DEFAULT));
 	session_closes(client);
 	check("nothing is left behind the last of them", !adverts(RED_ID));
+
+	client = plain_session(ZEBRA_ROUTE_BGP, 0);
+	asks_for_adverts(client, RED_ID);
+	check("the interface that bgpd asks for is counted",
+	      rtadv_get_interfaces_configured_from_bgp() == 1);
+	UNSET_FLAG(advert_if(RED_ID)->status, ZEBRA_INTERFACE_ACTIVE);
+	check("one that is gone from the kernel is not",
+	      !rtadv_get_interfaces_configured_from_bgp());
+	SET_FLAG(advert_if(RED_ID)->status, ZEBRA_INTERFACE_ACTIVE);
+	ifp = advert_if(RED_ID);
+	if_delete(&ifp);
+	check("nor one that is deleted", !rtadv_get_interfaces_configured_from_bgp());
+	session_closes(client);
 }
 
 /* a session says two of each kind, an old one too as long as zebra hears it */
