@@ -128,6 +128,11 @@ Version History
   tenant and its VNI. Only a connected route has one. Another bridge domain is
   another answer, also when the route is the same.
 
+- Version 12
+
+  Added to the status of an interface whether its device is held protodown. Its
+  flags are those of the kernel then, and it is down.
+
 
 Zebra Protocol Definition
 =========================

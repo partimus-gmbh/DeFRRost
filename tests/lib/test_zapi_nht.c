@@ -115,7 +115,7 @@ static void requests(void)
 				ok = ok && length == stream_get_endp(s) &&
 				     length == stream_get_getp(s) &&
 				     marker == ZEBRA_HEADER_MARKER && version == ZSERV_VERSION &&
-				     version == 11 && vrf_id == 12 && command_read == command &&
+				     version == 12 && vrf_id == 12 && command_read == command &&
 				     connected == !!(f & 1) && resolve == !!(f & 2) &&
 				     safi == SAFI_UNICAST && family == p->family &&
 				     plen == p->prefixlen &&
