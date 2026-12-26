@@ -2599,6 +2599,8 @@ static bool neighbor_is_new(void)
 
 static void session_is(struct peer *peer, bool up)
 {
+	peer->v_holdtime = 0;
+	peer->v_keepalive = 0;
 	peer->connection->status = up ? Established : Idle;
 	peer->afc_nego[AFI_L2VPN][SAFI_EVPN] = up;
 	peer->uptime = monotime(NULL);
@@ -3187,6 +3189,9 @@ static const char *entry_mode;
 
 static void session(struct peer *peer, bool up)
 {
+	/* it has no socket for a keepalive, and the walk takes longer than their interval */
+	peer->v_holdtime = 0;
+	peer->v_keepalive = 0;
 	peer->connection->status = up ? Established : Idle;
 	peer->afc_nego[AFI_L2VPN][SAFI_EVPN] = up;
 	SET_FLAG(peer->cap, PEER_CAP_RESTART_RCV);
