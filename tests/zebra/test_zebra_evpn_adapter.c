@@ -3566,15 +3566,15 @@ static void endpoint_follows_a_message(void)
 	adds = bgp.vniadd_cnt;
 	dels = bgp.vnidel_cnt;
 	ep_vxlan(7602, "epvx", &says);
-	check("endpoint: one that moves the device into a VRF tells bgpd nothing yet",
-	      bgp.vniadd_cnt == adds && bgp.vnidel_cnt == dels);
+	check("endpoint: one that moves the device into a VRF withdraws the instance from its bridge",
+	      bgp.vniadd_cnt == adds && bgp.vnidel_cnt == dels + 1 &&
+		      !CHECK_FLAG(zebra_evpn_lookup(7601)->flags, ZEVPN_READY_FOR_BGP));
 	check("endpoint: the show has the address the device has now",
 	      ep_shows(show, "endpoint", "source", says.source));
 	/* the kernel sends the same without a change behind it */
 	ep_vxlan(7602, "epvx", &says);
-	check("endpoint: the next message withdraws the instance from the bridge it left",
-	      bgp.vnidel_cnt == dels + 1 &&
-		      !CHECK_FLAG(zebra_evpn_lookup(7601)->flags, ZEVPN_READY_FOR_BGP));
+	check("endpoint: the next message says nothing new",
+	      bgp.vniadd_cnt == adds && bgp.vnidel_cnt == dels + 1);
 	ok = ep_shows(show, NULL, "vtepIp", says.source);
 	check("endpoint: and the instance has the new address and group",
 	      ep_shows(show, NULL, "mcastGroup", says.group) && ok);

@@ -1600,6 +1600,19 @@ EXTRA_DIST += \
 	# end
 
 if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_device_told
+endif
+tests_zebra_test_zebra_device_told_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_device_told_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_device_told_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=dplane_intf_addr_set
+tests_zebra_test_zebra_device_told_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_device_told_SOURCES = tests/zebra/test_zebra_device_told.c
+EXTRA_DIST += tests/zebra/test_zebra_device_told.py
+
+if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_device_walks
 endif
 tests_zebra_test_zebra_device_walks_CFLAGS = $(TESTS_CFLAGS)
