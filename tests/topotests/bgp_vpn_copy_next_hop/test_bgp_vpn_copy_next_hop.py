@@ -469,6 +469,13 @@ def test_told_what_the_copy_was_given(r1, leaf, value, prefix, sessions):
         # what the neighbors had before can be what they are to get
         expect(partial(copy_has, r1, vrf, prefix, leaf, value))
         expect(partial(same, partial(told_in, sessions, prefix), wanted), count=15)
+        # and the packets go where the route itself goes, for a network to blue
+        goes = partial(goes_like_its_source, r1, prefix)
+        if prefix == NETWORK6:
+            goes = partial(
+                same, partial(forwarding, r1, "red", prefix), [(None, "blue")]
+            )
+        expect(goes, count=15)
     finally:
         edit_ok(r1, "remove", here + leaking + "/" + leaf)
 

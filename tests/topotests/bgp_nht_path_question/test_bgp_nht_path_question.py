@@ -920,19 +920,18 @@ def by_route_target(r1, next_hop):
         expect(partial(all_valid, r1, "203.0.113.2/32", "blue", "vpn", "red"))
 
 
-@pytest.mark.parametrize(
-    "next_hop, valid", [(None, True), ("10.0.3.1", True), ("2001:db8::1", False)]
-)
-def test_export_next_hop(r1, next_hop, valid):
+@pytest.mark.parametrize("next_hop", [None, "10.0.3.1", "2001:db8::1"])
+def test_export_next_hop(r1, next_hop):
     """A copy asks for the next hop of its source and not for the one the
-    export gave it. A copy whose next hop is of the other family is not
-    valid."""
+    export gave it, which can be of the other family."""
     with far_route(r1), by_route_target(r1, next_hop):
         expect(partial(same, lambda: len(vpn_paths(r1, FAR_PREFIX)), 1))
-        expect(partial(usable, r1, FAR_PREFIX, "red", valid))
-        wanted = [("blue", "unicast", FAR_PREFIX)]
-        if valid:
-            wanted += [("default", "vpn", FAR_PREFIX), ("red", "unicast", FAR_PREFIX)]
+        expect(partial(usable, r1, FAR_PREFIX, "red", True))
+        wanted = [
+            ("blue", "unicast", FAR_PREFIX),
+            ("default", "vpn", FAR_PREFIX),
+            ("red", "unicast", FAR_PREFIX),
+        ]
         expect(partial(same, partial(holders, r1, FAR), wanted), count=10)
 
 
@@ -963,9 +962,7 @@ def client_route(r1):
         set_reflector_client(r1, None)
 
 
-@pytest.mark.parametrize(
-    "next_hop, valid", [(None, True), ("10.0.3.1", True), ("2001:db8::1", False)]
-)
+@pytest.mark.parametrize("next_hop", [None, "10.0.3.1", "2001:db8::1"])
 @pytest.mark.parametrize(
     "route, prefix, address",
     [
@@ -974,16 +971,16 @@ def client_route(r1):
     ],
     ids=["single-hop", "client"],
 )
-def test_export_next_hop_of_other_neighbors(
-    r1, route, prefix, address, next_hop, valid
-):
+def test_export_next_hop_of_other_neighbors(r1, route, prefix, address, next_hop):
     "As above for a route of a single-hop neighbor and one of a reflector client."
     with route(r1), by_route_target(r1, next_hop):
         expect(partial(same, lambda: len(vpn_paths(r1, prefix)), 1))
-        expect(partial(usable, r1, prefix, "red", valid))
-        wanted = [("blue", "unicast", prefix)]
-        if valid:
-            wanted += [("default", "vpn", prefix), ("red", "unicast", prefix)]
+        expect(partial(usable, r1, prefix, "red", True))
+        wanted = [
+            ("blue", "unicast", prefix),
+            ("default", "vpn", prefix),
+            ("red", "unicast", prefix),
+        ]
         expect(partial(same, partial(holders, r1, address), wanted))
 
 
