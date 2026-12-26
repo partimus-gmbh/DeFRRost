@@ -632,6 +632,17 @@ extern void route_map_notify_dependencies(const char *affected_name,
 extern void route_map_notify_event(const char *name);
 /* An entry of the prefix list name came or went: for the prefix index of the maps that use it. */
 extern void route_map_prefix_list_changed(const char *name);
+/*
+ * The answer of a clause that names a list of afi, about prefix. False where
+ * prefix is of another family, where there is no such list and where a
+ * prefix list has no entry. address_mode: prefix is an address, the lengths
+ * of the entries do not count.
+ */
+extern enum route_map_cmd_result_t route_map_match_prefix_list(afi_t afi, const char *name,
+							       const struct prefix *prefix,
+							       bool address_mode);
+extern enum route_map_cmd_result_t route_map_match_access_list(afi_t afi, const char *name,
+							       const struct prefix *prefix);
 extern bool route_map_depends_on(route_map_event_t event, const char *dep_name,
 				 const char *rmap_name);
 extern int generic_match_add(struct route_map_index *index,

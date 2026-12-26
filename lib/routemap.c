@@ -13,6 +13,9 @@
 #include "vty.h"
 #include "routemap.h"
 #include "routemap_walk.h"
+#include "filter.h"
+#include "plist.h"
+#include "plist_int.h"
 #include "routemap_clauses.h"
 #include "command.h"
 #include "log.h"
@@ -1891,6 +1894,46 @@ enum rmap_compile_rets route_map_delete_set(struct route_map_index *index,
 		}
 	/* Can't find matched rule. */
 	return RMAP_RULE_MISSING;
+}
+
+enum route_map_cmd_result_t route_map_match_prefix_list(afi_t afi, const char *name,
+							const struct prefix *prefix,
+							bool address_mode)
+{
+	struct prefix_list *plist;
+
+	if (family2afi(prefix->family) != afi)
+		return RMAP_NOMATCH;
+	plist = prefix_list_lookup(afi, name);
+	if (!plist) {
+		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
+			zlog_debug("%s: Prefix List %s (%s) specified does not exist defaulting to NO_MATCH",
+				   __func__, name, afi2str(afi));
+		return RMAP_NOMATCH;
+	}
+	/* prefix_list_apply() permits everything there */
+	if (!plist->count)
+		return RMAP_NOMATCH;
+	return prefix_list_apply_ext(plist, NULL, prefix, address_mode) == PREFIX_PERMIT
+		       ? RMAP_MATCH
+		       : RMAP_NOMATCH;
+}
+
+enum route_map_cmd_result_t route_map_match_access_list(afi_t afi, const char *name,
+							const struct prefix *prefix)
+{
+	struct access_list *alist;
+
+	if (family2afi(prefix->family) != afi)
+		return RMAP_NOMATCH;
+	alist = access_list_lookup(afi, name);
+	if (!alist) {
+		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
+			zlog_debug("%s: Access-List Specified: %s (%s) does not exist defaulting to NO_MATCH",
+				   __func__, name, afi2str(afi));
+		return RMAP_NOMATCH;
+	}
+	return access_list_apply(alist, prefix) == FILTER_DENY ? RMAP_NOMATCH : RMAP_MATCH;
 }
 
 static enum route_map_cmd_result_t

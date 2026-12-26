@@ -459,46 +459,38 @@ DEFPY (show_ipv6_protocol_nht,
 
 /*XXXXXXXXXXXXXXXXXXXXXXXXXXXX*/
 
-/* `match ip next-hop IP_ACCESS_LIST' */
-
-/* Match function return 1 if match is success else return zero. */
-static enum route_map_cmd_result_t
-route_match_ip_next_hop(void *rule, const struct prefix *prefix, void *object)
+/* The IPv4 gateway of nexthop as a host prefix. False for a next hop without one. */
+static bool nexthop_gate_ipv4(const struct nexthop *nexthop, struct prefix *p)
 {
-	struct access_list *alist;
-	struct zebra_rmap_obj *rm_data;
-	struct prefix_ipv4 p;
-
-	rm_data = object;
-	if (!rm_data)
-		return RMAP_NOMATCH;
-
-	switch (rm_data->nexthop->type) {
-	case NEXTHOP_TYPE_IFINDEX:
-		/* Interface routes can't match ip next-hop */
-		return RMAP_NOMATCH;
+	switch (nexthop->type) {
 	case NEXTHOP_TYPE_IPV4_IFINDEX:
 	case NEXTHOP_TYPE_IPV4:
-		p.family = AF_INET;
-		p.prefix = rm_data->nexthop->gate.ipv4;
-		p.prefixlen = IPV4_MAX_BITLEN;
-		break;
+		memset(p, 0, sizeof(*p));
+		p->family = AF_INET;
+		p->u.prefix4 = nexthop->gate.ipv4;
+		p->prefixlen = IPV4_MAX_BITLEN;
+		return true;
+	case NEXTHOP_TYPE_IFINDEX:
 	case NEXTHOP_TYPE_IPV6:
 	case NEXTHOP_TYPE_IPV6_IFINDEX:
 	case NEXTHOP_TYPE_BLACKHOLE:
-		return RMAP_NOMATCH;
+		return false;
 	}
-	alist = access_list_lookup(AFI_IP, (char *)rule);
-	if (alist == NULL) {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
-			zlog_debug(
-				"%s: Access-List Specified: %s does not exist defaulting to NO_MATCH",
-				__func__, (char *)rule);
-		return RMAP_NOMATCH;
-	}
+	return false;
+}
 
-	return (access_list_apply(alist, &p) == FILTER_DENY ? RMAP_NOMATCH
-							    : RMAP_MATCH);
+/* `match ip next-hop IP_ACCESS_LIST' */
+
+/* Match function return 1 if match is success else return zero. */
+static enum route_map_cmd_result_t route_match_ip_next_hop(void *rule, const struct prefix *prefix,
+							   void *object)
+{
+	struct zebra_rmap_obj *rm_data = object;
+	struct prefix p;
+
+	if (!rm_data || !nexthop_gate_ipv4(rm_data->nexthop, &p))
+		return RMAP_NOMATCH;
+	return route_map_match_access_list(AFI_IP, rule, &p);
 }
 
 /* Route map `ip next-hop' match statement.  `arg' should be
@@ -528,40 +520,12 @@ static enum route_map_cmd_result_t
 route_match_ip_next_hop_prefix_list(void *rule, const struct prefix *prefix,
 				    void *object)
 {
-	struct prefix_list *plist;
-	struct zebra_rmap_obj *rm_data;
-	struct prefix_ipv4 p;
+	struct zebra_rmap_obj *rm_data = object;
+	struct prefix p;
 
-	rm_data = (struct zebra_rmap_obj *)object;
-	if (!rm_data)
+	if (!rm_data || !nexthop_gate_ipv4(rm_data->nexthop, &p))
 		return RMAP_NOMATCH;
-
-	switch (rm_data->nexthop->type) {
-	case NEXTHOP_TYPE_IFINDEX:
-		/* Interface routes can't match ip next-hop */
-		return RMAP_NOMATCH;
-	case NEXTHOP_TYPE_IPV4_IFINDEX:
-	case NEXTHOP_TYPE_IPV4:
-		p.family = AF_INET;
-		p.prefix = rm_data->nexthop->gate.ipv4;
-		p.prefixlen = IPV4_MAX_BITLEN;
-		break;
-	case NEXTHOP_TYPE_IPV6:
-	case NEXTHOP_TYPE_IPV6_IFINDEX:
-	case NEXTHOP_TYPE_BLACKHOLE:
-		return RMAP_NOMATCH;
-	}
-	plist = prefix_list_lookup(AFI_IP, (char *)rule);
-	if (plist == NULL) {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
-			zlog_debug(
-				"%s: Prefix List %s specified does not exist defaulting to NO_MATCH",
-				__func__, (char *)rule);
-		return RMAP_NOMATCH;
-	}
-
-	return (prefix_list_apply(plist, &p) == PREFIX_DENY ? RMAP_NOMATCH
-							    : RMAP_MATCH);
+	return route_map_match_prefix_list(AFI_IP, rule, &p, false);
 }
 
 static void *route_match_ip_next_hop_prefix_list_compile(const char *arg)
@@ -586,35 +550,17 @@ static const struct route_map_rule_cmd
 
 /* Match function should return 1 if match is success else return
    zero. */
-static enum route_map_cmd_result_t
-route_match_address(afi_t afi, void *rule, const struct prefix *prefix,
-		    void *object)
-{
-	struct access_list *alist;
-
-	alist = access_list_lookup(afi, (char *)rule);
-	if (alist == NULL) {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
-			zlog_debug(
-				"%s: Access-List Specified: %s does not exist defaulting to NO_MATCH",
-				__func__, (char *)rule);
-		return RMAP_NOMATCH;
-	}
-
-	return (access_list_apply(alist, prefix) == FILTER_DENY ? RMAP_NOMATCH
-								: RMAP_MATCH);
-}
 
 static enum route_map_cmd_result_t
 route_match_ip_address(void *rule, const struct prefix *prefix, void *object)
 {
-	return route_match_address(AFI_IP, rule, prefix, object);
+	return route_map_match_access_list(AFI_IP, rule, prefix);
 }
 
 static enum route_map_cmd_result_t
 route_match_ipv6_address(void *rule, const struct prefix *prefix, void *object)
 {
-	return route_match_address(AFI_IP6, rule, prefix, object);
+	return route_map_match_access_list(AFI_IP6, rule, prefix);
 }
 
 /* Route map `ip address' match statement.  `arg' should be
@@ -649,28 +595,10 @@ static const struct route_map_rule_cmd route_match_ipv6_address_cmd = {
 /* `match ip address prefix-list PREFIX_LIST' */
 
 static enum route_map_cmd_result_t
-route_match_address_prefix_list(void *rule, const struct prefix *prefix,
-				void *object, afi_t afi)
-{
-	struct prefix_list *plist;
-
-	plist = prefix_list_lookup(afi, (char *)rule);
-	if (plist == NULL) {
-		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
-			zlog_debug("%s: Prefix List %s (%s) specified does not exist defaulting to NO_MATCH",
-				   __func__, (char *)rule, afi2str(afi));
-		return RMAP_NOMATCH;
-	}
-
-	return (prefix_list_apply(plist, prefix) == PREFIX_DENY ? RMAP_NOMATCH
-								: RMAP_MATCH);
-}
-
-static enum route_map_cmd_result_t
 route_match_ip_address_prefix_list(void *rule, const struct prefix *prefix,
 				   void *object)
 {
-	return (route_match_address_prefix_list(rule, prefix, object, AFI_IP));
+	return route_map_match_prefix_list(AFI_IP, rule, prefix, false);
 }
 
 static void *route_match_address_prefix_list_compile(const char *arg)
@@ -695,7 +623,7 @@ static enum route_map_cmd_result_t
 route_match_ipv6_address_prefix_list(void *rule, const struct prefix *prefix,
 				     void *object)
 {
-	return (route_match_address_prefix_list(rule, prefix, object, AFI_IP6));
+	return route_map_match_prefix_list(AFI_IP6, rule, prefix, false);
 }
 
 static const struct route_map_rule_cmd
@@ -747,12 +675,21 @@ static const struct route_map_rule_cmd
 /* `match ip address prefix-len PREFIXLEN' */
 
 static enum route_map_cmd_result_t
-route_match_address_prefix_len(void *rule, const struct prefix *prefix,
-			       void *object)
+route_match_ip_address_prefix_len(void *rule, const struct prefix *prefix, void *object)
 {
-	uint32_t *prefixlen = (uint32_t *)rule;
+	uint32_t *prefixlen = rule;
 
-	return ((prefix->prefixlen == *prefixlen) ? RMAP_MATCH : RMAP_NOMATCH);
+	return prefix->family == AF_INET && prefix->prefixlen == *prefixlen ? RMAP_MATCH
+									    : RMAP_NOMATCH;
+}
+
+static enum route_map_cmd_result_t
+route_match_ipv6_address_prefix_len(void *rule, const struct prefix *prefix, void *object)
+{
+	uint32_t *prefixlen = rule;
+
+	return prefix->family == AF_INET6 && prefix->prefixlen == *prefixlen ? RMAP_MATCH
+									     : RMAP_NOMATCH;
 }
 
 static void *route_match_address_prefix_len_compile(const char *arg)
@@ -781,20 +718,14 @@ static void route_match_address_prefix_len_free(void *rule)
 	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
 }
 
-static const struct route_map_rule_cmd
-		route_match_ip_address_prefix_len_cmd = {
-	"ip address prefix-len",
-	route_match_address_prefix_len,
-	route_match_address_prefix_len_compile,
-	route_match_address_prefix_len_free
+static const struct route_map_rule_cmd route_match_ip_address_prefix_len_cmd = {
+	"ip address prefix-len", route_match_ip_address_prefix_len,
+	route_match_address_prefix_len_compile, route_match_address_prefix_len_free
 };
 
-static const struct route_map_rule_cmd
-		route_match_ipv6_address_prefix_len_cmd = {
-	"ipv6 address prefix-len",
-	route_match_address_prefix_len,
-	route_match_address_prefix_len_compile,
-	route_match_address_prefix_len_free
+static const struct route_map_rule_cmd route_match_ipv6_address_prefix_len_cmd = {
+	"ipv6 address prefix-len", route_match_ipv6_address_prefix_len,
+	route_match_address_prefix_len_compile, route_match_address_prefix_len_free
 };
 
 /* `match ip nexthop prefix-len PREFIXLEN' */
@@ -804,29 +735,12 @@ route_match_ip_nexthop_prefix_len(void *rule, const struct prefix *prefix,
 				  void *object)
 {
 	uint32_t *prefixlen = (uint32_t *)rule;
-	struct zebra_rmap_obj *rm_data;
-	struct prefix_ipv4 p;
+	struct zebra_rmap_obj *rm_data = object;
+	struct prefix p;
 
-	rm_data = (struct zebra_rmap_obj *)object;
-	if (!rm_data || !rm_data->nexthop)
+	if (!rm_data || !rm_data->nexthop || !nexthop_gate_ipv4(rm_data->nexthop, &p))
 		return RMAP_NOMATCH;
-
-	switch (rm_data->nexthop->type) {
-	case NEXTHOP_TYPE_IFINDEX:
-		/* Interface routes can't match ip next-hop */
-		return RMAP_NOMATCH;
-	case NEXTHOP_TYPE_IPV4_IFINDEX:
-	case NEXTHOP_TYPE_IPV4:
-		p.family = AF_INET;
-		p.prefix = rm_data->nexthop->gate.ipv4;
-		p.prefixlen = IPV4_MAX_BITLEN;
-		break;
-	case NEXTHOP_TYPE_IPV6:
-	case NEXTHOP_TYPE_IPV6_IFINDEX:
-	case NEXTHOP_TYPE_BLACKHOLE:
-		return RMAP_NOMATCH;
-	}
-	return ((p.prefixlen == *prefixlen) ? RMAP_MATCH : RMAP_NOMATCH);
+	return p.prefixlen == *prefixlen ? RMAP_MATCH : RMAP_NOMATCH;
 }
 
 static const struct route_map_rule_cmd

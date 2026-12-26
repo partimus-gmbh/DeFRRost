@@ -2011,19 +2011,9 @@ DEFPY (no_ospf6_default_information_originate,
 
 /* Routemap Functions */
 static enum route_map_cmd_result_t
-ospf6_routemap_rule_match_address_prefixlist(void *rule,
-					     const struct prefix *prefix,
-
-					     void *object)
+ospf6_routemap_rule_match_address_prefixlist(void *rule, const struct prefix *prefix, void *object)
 {
-	struct prefix_list *plist;
-
-	plist = prefix_list_lookup(AFI_IP6, (char *)rule);
-	if (plist == NULL)
-		return RMAP_NOMATCH;
-
-	return (prefix_list_apply(plist, prefix) == PREFIX_DENY ? RMAP_NOMATCH
-								: RMAP_MATCH);
+	return route_map_match_prefix_list(AFI_IP6, rule, prefix, false);
 }
 
 static void *
