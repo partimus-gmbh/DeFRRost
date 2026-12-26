@@ -108,6 +108,14 @@ uint8_t __wrap_bgp_distance_apply(const struct prefix *p, struct bgp_path_info *
 	return 0;
 }
 
+/* the ES route of a segment is held behind the restart, and End-of-RIB of EVPN with it */
+static bool es_route_held;
+
+bool __wrap_bgp_evpn_df_route_held(void)
+{
+	return es_route_held;
+}
+
 /* the families a neighbor of an instance still waits for End-of-RIB of */
 static const struct {
 	afi_t afi;
@@ -812,6 +820,24 @@ static void what_a_neighbor_hears(void)
 	zebra_hears("at the end of EVPN", "eor/vpn4@0 complete/evpn@0");
 	end();
 	*red_flags = 0;
+
+	/* the other routes of EVPN are not held: what is made of them is complete */
+	begin_alone("End-of-RIB of EVPN is held with an ES route, that of the VPN is not");
+	wait_opens(&dflt, AFI_L2VPN, SAFI_EVPN);
+	neighbor_comes(&dflt, AFI_IP, SAFI_MPLS_VPN);
+	neighbor_comes(&dflt, AFI_L2VPN, SAFI_EVPN);
+	es_route_held = true;
+	ends(&dflt, AFI_L2VPN, SAFI_EVPN);
+	zebra_hears("at the end of EVPN", "eor/vpn4@0 complete/evpn@0");
+	neighbor_comes(&dflt, AFI_L2VPN, SAFI_EVPN);
+	bgp_gr_words_ask();
+	zebra_hears("while the route is held", "");
+	es_route_held = false;
+	bgp_gr_words_ask();
+	zebra_hears("when it is out", "eor/evpn@0");
+	bgp_gr_words_ask();
+	zebra_hears("behind it", "");
+	end();
 
 	SET_FLAG(*red_type5, BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
 	begin_alone("a tenant that is deleted holds nothing back");

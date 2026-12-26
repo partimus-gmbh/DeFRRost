@@ -357,6 +357,13 @@ tests_lib_test_buffer_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_buffer_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_buffer_SOURCES = tests/lib/test_buffer.c
 
+check_PROGRAMS += tests/lib/test_buffer_octets
+tests_lib_test_buffer_octets_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_buffer_octets_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_buffer_octets_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_buffer_octets_SOURCES = tests/lib/test_buffer_octets.c
+EXTRA_DIST += tests/lib/test_buffer_octets.py
+
 
 check_PROGRAMS += tests/lib/test_checksum
 tests_lib_test_checksum_CFLAGS = $(TESTS_CFLAGS)
