@@ -389,6 +389,21 @@ struct zevpn_dp_write {
 	struct zebra_tc_own own;
 	/* VLANS: a darr by enum zebra_tc_vlan_place, only in a plan. Else NULL */
 	struct zebra_tc_vlans_write *vlans;
+	/*
+	 * The wish for it is not new: somebody took back what was there or was
+	 * put, or the kernel refused it. Only these count as tries and are held.
+	 */
+	bool again;
+};
+
+/* A filter of a device as a decision left it. */
+struct zevpn_dp_row {
+	ifindex_t ifindex;
+	/* the record of the device: another one is another device */
+	int64_t record;
+	struct zebra_tc_own own;
+	/* wanted, and it was there or was put. Else nobody wants it, and it had to stay */
+	bool wanted;
 };
 
 /* What is written behind a pass. */
@@ -397,6 +412,8 @@ struct zevpn_dp_plan {
 	struct zevpn_dp_write *writes;
 	/* a darr by ifindex: the devices that need a write, those under a hold too */
 	ifindex_t *needing;
+	/* a darr: what the next decision tells a new wish by */
+	struct zevpn_dp_row *rows;
 	/* the first of the holds that keep a write back ends, 0: none does */
 	int64_t held_until;
 };
@@ -482,13 +499,13 @@ struct zevpn_dp_loop_dev {
 	int64_t look_hold;
 	int64_t look_due;
 	int64_t failed_since;
-	/* the passes that tried a write in a row, and when the last one did */
+	/* the passes that had to write something again, and when the last one did */
 	unsigned int tries;
 	int64_t last_try;
 	/* the hold behind the last try, and its end */
 	int64_t hold;
 	int64_t held_until;
-	/* the last pass in which it needed a write, or could not be read */
+	/* the last pass in which it needed a write again, or could not be read */
 	int64_t needed;
 	struct zevpn_dp_tried_for tried_for;
 };
@@ -532,6 +549,8 @@ struct zevpn_dp_loop {
 	/* darrs, by ifindex, and in no order */
 	struct zevpn_dp_loop_dev *devs;
 	struct zevpn_dp_sent *sent;
+	/* a darr, of the last plan */
+	struct zevpn_dp_row *rows;
 };
 
 /* a pass is sent this long after the last one ended at the latest */
@@ -540,10 +559,16 @@ struct zevpn_dp_loop {
 #define ZEVPN_DP_GAP 100000
 /* a pass waits as long as the one before took with its writes, up to here */
 #define ZEVPN_DP_PAUSE_MAX 250000
-/* the tries of a device before its writes are held, and the longest hold */
+/*
+ * The tries of a device before its writes are held, and the longest hold. What a
+ * change of the wish needs is no try and never held.
+ */
 #define ZEVPN_DP_FREE_TRIES 4
 #define ZEVPN_DP_HOLD_MAX   10000000
-/* the longest hold of a marker that has no clear, and of what closes a VLAN that is open */
+/*
+ * The longest hold of what keeps frames out: every put, a marker that has no
+ * clear, and what closes a VLAN that is open
+ */
 #define ZEVPN_DP_HOLD_SHORT 1000000
 /* without a write for so long a device is tried freely again */
 #define ZEVPN_DP_HOLD_FORGET 60000000

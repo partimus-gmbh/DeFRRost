@@ -2199,8 +2199,31 @@ static bool plan_other_wishes(void)
 }
 
 /* The device is under a hold for 10 s, its last try was a second ago or less. */
-static bool plan_held(ifindex_t ifindex, int64_t tried_ago, bool facts_changed, const char *want,
-		      int64_t due)
+/* All filters that a look shows were there at the last decision, and wanted. */
+static void scene_had(struct scene *s)
+{
+	for (ifindex_t ifindex = BR; ifindex < BR + DEVS; ifindex++) {
+		const struct zebra_tc_look *look = look_of(s, ifindex);
+
+		for (unsigned int i = 0; i < darr_len(look->own); i++) {
+			const struct zebra_tc_seen *seen = &look->own[i];
+			struct zevpn_dp_row row = {
+				.ifindex = ifindex,
+				.record = scene_dev(s, ifindex)->record,
+				.own = { .key = seen->key,
+					 .kind = seen->kind,
+					 .content = seen->content },
+				.wanted = true,
+			};
+
+			darr_push(s->loop.rows, row);
+		}
+	}
+}
+
+/* had: what is missing was there, else it is a wish of this pass. */
+static bool plan_held(ifindex_t ifindex, bool had, int64_t tried_ago, bool facts_changed,
+		      const char *want, int64_t due)
 {
 	struct zevpn_dp_loop_dev held = { .ifindex = ifindex, .tries = 9 };
 	struct scene s = scene_right();
@@ -2209,6 +2232,8 @@ static bool plan_held(ifindex_t ifindex, int64_t tried_ago, bool facts_changed, 
 	char text[1024];
 	bool ok;
 
+	if (had)
+		scene_had(&s);
 	darr_setlen(look_of(&s, BR)->own, 1);
 	darr_setlen(look_of(&s, PORT)->own, 3);
 	held.last_try = s.now - tried_ago;
@@ -2240,10 +2265,14 @@ static bool plan_holds(void)
 	const char *const no_vx =
 		"put br clear out, put port non-df-drop, del vx2 marker, del vx2 peer-marker 1, del vx2 peer-marker 2";
 
-	return plan_held(PORT, SEC / 2, false, no_port, 10 * SEC) &&
-	       plan_held(PORT, 10 * SEC, false, all, 0) &&
-	       plan_held(PORT, SEC / 2, true, all, 0) &&
-	       plan_held(VX, SEC / 2, false, no_vx, SEC) && plan_held(VX, SEC, false, all, 0);
+	return plan_held(PORT, true, SEC / 2, false, no_port, SEC) &&
+	       plan_held(PORT, true, SEC, false, all, 0) &&
+	       plan_held(PORT, true, SEC / 2, true, all, 0) &&
+	       plan_held(PORT, false, SEC / 2, false, all, 0) &&
+	       /* the markers go because their clear did, that is no try */
+	       plan_held(VX, true, SEC / 2, false, all, 0) &&
+	       plan_held(VX, false, SEC / 2, false, no_vx, SEC) &&
+	       plan_held(VX, false, SEC, false, all, 0);
 }
 
 /* ---- the rows for single VLANs ---- */
@@ -2548,8 +2577,9 @@ static bool plan_holds_vlans(void)
 	ok = plan_held_vlans(&gone, SEC, "clsact port", 0) && ok;
 	/* all-active with one answer: a missing drop is held as ever */
 	split.es.vlans.evis = vids(10, 20, 20);
+	scene_had(&split);
 	darr_setlen(look_of(&split, PORT)->own, 3);
-	return plan_held_vlans(&split, SEC, "", 10 * SEC) && ok;
+	return plan_held_vlans(&split, SEC / 2, "", SEC) && ok;
 }
 
 /* It stops nothing, so it does not keep the index from a peer that waits for one. */
@@ -3047,17 +3077,8 @@ static bool about(int64_t is, int64_t want)
 /* A put that never holds: four tries at once, then with 200 ms between, up to 10 s. */
 static bool loop_rival(void)
 {
-	static const int64_t gaps[] = { 0,
-					0,
-					0,
-					SEC / 5,
-					SEC * 2 / 5,
-					SEC * 4 / 5,
-					SEC * 8 / 5,
-					SEC * 16 / 5,
-					SEC * 32 / 5,
-					10 * SEC,
-					10 * SEC };
+	/* the first put is no try yet */
+	static const int64_t gaps[] = { 0, 0, 0, 0, SEC / 5, SEC * 2 / 5, SEC * 4 / 5 };
 	struct scene s = scene_right();
 	struct play p;
 	int64_t *tries;
@@ -3067,10 +3088,10 @@ static bool loop_rival(void)
 	play_begin(&p, s);
 	play_until(&p, p.s.now + 600 * SEC);
 	tries = p.tries[PORT - BR];
-	ok = !p.broken && darr_len(tries) > array_size(gaps) && most_in_a_minute(tries) <= 15;
+	ok = !p.broken && darr_len(tries) > array_size(gaps) && most_in_a_minute(tries) <= 70;
 	for (unsigned int i = 0; ok && i + 1 < darr_len(tries); i++)
-		ok = about(tries[i + 1] - tries[i],
-			   i < array_size(gaps) ? gaps[i] : ZEVPN_DP_HOLD_MAX);
+		ok = i < array_size(gaps) ? about(tries[i + 1] - tries[i], gaps[i])
+					  : tries[i + 1] - tries[i] < SEC + SEC / 50;
 	/* and nobody else is written */
 	ok = ok && !darr_len(p.tries[0]) && !darr_len(p.tries[VX - BR]);
 	play_end(&p);
@@ -3132,7 +3153,7 @@ static bool loop_marker_without_clear(void)
 	play_until(&p, p.s.now + 600 * SEC);
 	tries = p.tries[VX - BR];
 	ok = !p.broken && darr_len(tries) > 500 && most_in_a_minute(tries) <= 70 &&
-	     most_in_a_minute(p.tries[0]) <= 15;
+	     most_in_a_minute(p.tries[0]) <= 70;
 	for (unsigned int i = 0; ok && i + 1 < darr_len(tries); i++)
 		ok = tries[i + 1] - tries[i] < SEC + SEC / 50;
 	play_end(&p);
@@ -3185,15 +3206,18 @@ static bool loop_count_starts_anew(void)
 	play_until(&p, p.s.now + 50 * SEC);
 	look_of(&p.s, PORT)->own = less;
 	before = darr_len(p.tries[PORT - BR]);
-	play_until(&p, p.s.now + 35 * SEC);
-	ok = !p.broken && darr_len(p.tries[PORT - BR]) - before <= 4;
+	play_event(&p, ZEVPN_DP_LOOP_CHANGE);
+	play_until(&p, p.s.now + SEC / 10);
+	ok = !p.broken && darr_len(p.tries[PORT - BR]) - before == 1;
 	/* 100 s do */
 	look_of(&p.s, PORT)->own = own;
 	play_until(&p, p.s.now + 100 * SEC);
 	look_of(&p.s, PORT)->own = less;
 	before = darr_len(p.tries[PORT - BR]);
+	play_event(&p, ZEVPN_DP_LOOP_CHANGE);
+	play_until(&p, p.s.now + SEC / 10);
+	ok = ok && !p.broken && darr_len(p.tries[PORT - BR]) - before == 4;
 	play_until(&p, p.s.now + 35 * SEC);
-	ok = ok && !p.broken && darr_len(p.tries[PORT - BR]) - before >= 6;
 	/* and another role does at once */
 	p.s.es.changes++;
 	before = darr_len(p.tries[PORT - BR]);

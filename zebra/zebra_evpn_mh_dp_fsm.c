@@ -1220,6 +1220,14 @@ static bool seen_possible(const struct dp_ctx *ctx, const struct zebra_tc_seen *
 
 /* ---- the rows of a port ---- */
 
+static struct zevpn_dp_loop_dev *loop_dev(const struct zevpn_dp_loop *loop, ifindex_t ifindex)
+{
+	for (unsigned int i = 0; i < darr_len(loop->devs); i++)
+		if (loop->devs[i].ifindex == ifindex)
+			return &loop->devs[i];
+	return NULL;
+}
+
 /* An index is left for a peer that has none: not each is that of a peer. */
 static bool index_is_left(const struct dp_ctx *ctx)
 {
@@ -1690,17 +1698,27 @@ static bool tried_for_same(const struct zevpn_dp_tried_for *a, const struct zevp
 	       a->dev.bridge == b->dev.bridge;
 }
 
-static struct zevpn_dp_loop_dev *loop_dev(const struct zevpn_dp_loop *loop, ifindex_t ifindex)
+/* A clsact is a key of its own on its device, and so are the accepts. */
+static bool write_same(const struct zevpn_dp_write *a, const struct zevpn_dp_write *b)
 {
-	for (unsigned int i = 0; i < darr_len(loop->devs); i++)
-		if (loop->devs[i].ifindex == ifindex)
-			return &loop->devs[i];
+	return a->ifindex == b->ifindex &&
+	       (a->op == ZEVPN_DP_CLSACT) == (b->op == ZEVPN_DP_CLSACT) &&
+	       (a->op == ZEVPN_DP_VLANS) == (b->op == ZEVPN_DP_VLANS) &&
+	       a->own.kind == b->own.kind && !key_cmp(&a->own.key, &b->own.key);
+}
+
+static struct zevpn_dp_sent *sent_find(const struct zevpn_dp_loop *loop,
+				       const struct zevpn_dp_write *write)
+{
+	for (unsigned int i = 0; i < darr_len(loop->sent); i++)
+		if (write_same(&loop->sent[i].write, write))
+			return &loop->sent[i];
 	return NULL;
 }
 
 /*
- * The time until which a write on the device is held, 0: it is not. A marker
- * without a clear does harm: its delete is held a second at most.
+ * The time until which a write that is made again on the device is held, 0: it is
+ * not. soon: what the write takes away does harm, so it is held a second at most.
  */
 static int64_t write_held(const struct zevpn_dp_view *view, ifindex_t ifindex, bool soon,
 			  int64_t now)
@@ -1717,13 +1735,76 @@ static int64_t write_held(const struct zevpn_dp_view *view, ifindex_t ifindex, b
 	return now < until ? until : 0;
 }
 
-/* The write is the delete of a marker: the one kind a hold keeps shorter. */
+/* The row of the key that the last decision left, NULL: none, or on another device. */
+static const struct zevpn_dp_row *row_left(const struct zevpn_dp_view *view, ifindex_t ifindex,
+					   const struct zebra_tc_own *own)
+{
+	const struct zevpn_dp_dev *dev = facts_dev(view->facts, ifindex);
+
+	for (unsigned int i = 0; i < darr_len(view->loop->rows); i++) {
+		const struct zevpn_dp_row *row = &view->loop->rows[i];
+
+		if (row->ifindex == ifindex && row->record == (dev ? dev->record : 0) &&
+		    row->own.kind == own->kind && !key_cmp(&row->own.key, &own->key))
+			return row;
+	}
+	return NULL;
+}
+
+static bool own_same(const struct zebra_tc_own *a, const struct zebra_tc_own *b)
+{
+	const struct zebra_tc_content *x = &a->content, *y = &b->content;
+
+	return a->kind == b->kind && !key_cmp(&a->key, &b->key) && x->match == y->match &&
+	       ipaddr_is_same(&x->tunnel_src, &y->tunnel_src) && x->vid == y->vid &&
+	       !memcmp(&x->mac, &y->mac, sizeof(x->mac)) && x->fw_mask == y->fw_mask &&
+	       x->act == y->act && x->chain == y->chain && x->mark == y->mark &&
+	       x->mark_mask == y->mark_mask;
+}
+
+/* struct zevpn_dp_write.again. The accepts have the changes of their segment in tried_for(). */
+static bool write_again(const struct dp_ctx *ctx, const struct zevpn_dp_write *write)
+{
+	const struct zevpn_dp_view *view = ctx->view;
+	const struct zevpn_dp_dev *dev = facts_dev(view->facts, write->ifindex);
+	const struct zebra_tc_seen seen = { .key = write->own.key };
+	const struct zevpn_dp_row *left;
+	const struct zebra_tc_own *want;
+
+	switch (write->op) {
+	case ZEVPN_DP_VLANS:
+		return true;
+	case ZEVPN_DP_CLSACT:
+		for (unsigned int i = 0; i < darr_len(view->loop->rows); i++)
+			if (view->loop->rows[i].ifindex == write->ifindex &&
+			    view->loop->rows[i].record == (dev ? dev->record : 0))
+				return true;
+		return sent_find(view->loop, write);
+	case ZEVPN_DP_PUT:
+		left = row_left(view, write->ifindex, &write->own);
+		return left && left->wanted && own_same(&left->own, &write->own);
+	case ZEVPN_DP_DELETE:
+		break;
+	}
+	/* who left it here: nobody, a wish that is over, or somebody who changed a wanted one */
+	left = row_left(view, write->ifindex, &write->own);
+	want = want_find(ctx, write->ifindex, &seen);
+	return !left || (left->wanted && want && own_same(&left->own, want));
+}
+
+/* The write is the delete of a marker: the one kind of delete a hold keeps shorter. */
 static bool write_unmarks(const struct zevpn_dp_write *write)
 {
 	enum tc_filter_parent hook;
 
 	return write->op == ZEVPN_DP_DELETE &&
 	       row_marks(zebra_tc_row_of(&write->own.key, write->own.kind, false, &hook).row);
+}
+
+/* Every filter of zebra's keeps frames out, or leads to one that does, and needs the clsact. */
+static bool write_shuts(const struct zevpn_dp_write *write)
+{
+	return write->op == ZEVPN_DP_PUT || write->op == ZEVPN_DP_CLSACT;
 }
 
 static void plan_delete(struct zevpn_dp_write **writes, const struct zebra_tc_look *look,
@@ -1878,6 +1959,60 @@ static struct zevpn_dp_write *plan_dev(const struct dp_ctx *ctx, const struct ze
 	return writes;
 }
 
+/* The filter has a write among those of its device. */
+static bool writes_have(const struct zevpn_dp_write *writes, enum zevpn_dp_op op,
+			const struct zebra_tc_key *key, enum zebra_tc_kind kind)
+{
+	for (unsigned int i = 0; i < darr_len(writes); i++)
+		if (writes[i].op == op && writes[i].own.kind == kind &&
+		    !key_cmp(&writes[i].own.key, key))
+			return true;
+	return false;
+}
+
+/* What the next decision has to know of the device. writes: all it needs now, held or not. */
+static void plan_rows(struct zevpn_dp_plan *plan, const struct dp_ctx *ctx,
+		      const struct zebra_tc_look *look, const struct zevpn_dp_write *writes)
+{
+	const struct zevpn_dp_dev *dev = facts_dev(ctx->view->facts, look->ifindex);
+	struct zevpn_dp_row row = { .ifindex = look->ifindex, .record = dev ? dev->record : 0 };
+	unsigned int i;
+
+	row.wanted = true;
+	for (i = 0; i < darr_len(ctx->wants); i++) {
+		row.own = ctx->wants[i].own;
+		if (ctx->wants[i].ifindex == look->ifindex &&
+		    (look_right(look, &row.own) ||
+		     writes_have(writes, ZEVPN_DP_PUT, &row.own.key, row.own.kind)))
+			darr_push(plan->rows, row);
+	}
+	row.wanted = false;
+	for (i = 0; i < darr_len(look->own); i++) {
+		const struct zebra_tc_seen *seen = &look->own[i];
+
+		row.own = (struct zebra_tc_own){ .key = seen->key, .kind = seen->kind };
+		if (seen->id.row != ZEBRA_TC_ROW_SVC_DROP && !want_find(ctx, look->ifindex, seen) &&
+		    !writes_have(writes, ZEVPN_DP_DELETE, &seen->key, seen->kind))
+			darr_push(plan->rows, row);
+	}
+}
+
+/* Nobody could say this time what the device has: what was known of it stays. */
+static void plan_rows_unread(struct zevpn_dp_plan *plan, const struct dp_ctx *ctx)
+{
+	const struct zevpn_dp_row *rows = ctx->view->loop->rows;
+
+	for (unsigned int i = 0; i < darr_len(rows); i++) {
+		const struct zevpn_dp_dev *dev = facts_dev(ctx->view->facts, rows[i].ifindex);
+		const struct zebra_tc_look *look = pass_look(ctx->view->pass, rows[i].ifindex);
+
+		if (dev && dev->record == rows[i].record &&
+		    (!look || !look_good(look) ||
+		     !look_of_dev(ctx->view->facts, ctx->view->pass, look)))
+			darr_push(plan->rows, rows[i]);
+	}
+}
+
 void zevpn_dp_plan_fini(struct zevpn_dp_plan *plan)
 {
 	struct zevpn_dp_write *write;
@@ -1886,6 +2021,7 @@ void zevpn_dp_plan_fini(struct zevpn_dp_plan *plan)
 		darr_free(write->vlans);
 	darr_free(plan->writes);
 	darr_free(plan->needing);
+	darr_free(plan->rows);
 }
 
 /* What is written there closes a port: it is that, its bridge or a VXLAN device there. */
@@ -1951,9 +2087,15 @@ static void plan_devs(struct zevpn_dp_plan *plan, const struct dp_ctx *ctx, bool
 		writes = plan_dev(ctx, look);
 		if (darr_len(writes))
 			darr_push(plan->needing, look->ifindex);
+		plan_rows(plan, ctx, look, writes);
 		for (unsigned int j = 0; j < darr_len(writes); j++) {
-			bool soon = closes || (uncleared && write_unmarks(&writes[j]));
-			int64_t until = write_held(view, look->ifindex, soon, now);
+			bool soon = closes || write_shuts(&writes[j]) ||
+				    (uncleared && write_unmarks(&writes[j]));
+			int64_t until = 0;
+
+			writes[j].again = write_again(ctx, &writes[j]);
+			if (writes[j].again)
+				until = write_held(view, look->ifindex, soon, now);
 
 			if (writes[j].op == ZEVPN_DP_VLANS
 				    ? plan_vlans_split(plan, &writes[j],
@@ -1977,6 +2119,7 @@ void zevpn_dp_decide(struct zevpn_dp_plan *plan, const struct zevpn_dp_view *vie
 	ctx_init(&ctx, view);
 	plan_devs(plan, &ctx, false, now);
 	plan_devs(plan, &ctx, true, now);
+	plan_rows_unread(plan, &ctx);
 	list_unique(&plan->needing);
 	ctx_fini(&ctx);
 }
@@ -2120,6 +2263,7 @@ void zevpn_dp_loop_fini(struct zevpn_dp_loop *loop)
 {
 	darr_free(loop->devs);
 	darr_free(loop->sent);
+	darr_free(loop->rows);
 }
 
 static struct zevpn_dp_loop_dev *loop_dev_get(struct zevpn_dp_loop *loop, ifindex_t ifindex)
@@ -2275,7 +2419,7 @@ static enum zevpn_dp_todo loop_looked(struct zevpn_dp_loop *loop,
 	return loop->out ? ZEVPN_DP_TODO_NONE : loop_looked_all(loop, now);
 }
 
-/* A write of the plan tries the device: after some tries the next has to wait. */
+/* The plan writes something again on the device: after some tries the next has to wait. */
 static void loop_try(struct zevpn_dp_loop *loop, const struct zevpn_dp_facts *facts,
 		     ifindex_t ifindex, int64_t now)
 {
@@ -2284,7 +2428,8 @@ static void loop_try(struct zevpn_dp_loop *loop, const struct zevpn_dp_facts *fa
 
 	dev->tried_for = tried_for(facts, ifindex);
 	dev->last_try = now;
-	/* a marker without a clear went by the hold, which stays as it is for the rest */
+	dev->needed = now;
+	/* what is held shorter went by the hold, which stays as it is for the rest */
 	if (held)
 		return;
 	dev->tries++;
@@ -2298,10 +2443,15 @@ static void loop_tries(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_ev
 		       int64_t now)
 {
 	const struct zevpn_dp_plan *plan = event->plan;
+	ifindex_t last = IFINDEX_INTERNAL;
 	unsigned int i, kept = 0;
 
-	for (i = 0; i < darr_len(plan->needing); i++)
-		loop_dev_get(loop, plan->needing[i])->needed = now;
+	for (i = 0; i < darr_len(plan->needing); i++) {
+		struct zevpn_dp_loop_dev *dev = loop_dev(loop, plan->needing[i]);
+
+		if (dev && now < dev->held_until)
+			dev->needed = now;
+	}
 	for (i = 0; i < darr_len(loop->devs); i++) {
 		struct zevpn_dp_loop_dev *dev = &loop->devs[i];
 		struct zevpn_dp_tried_for tried = tried_for(event->facts, dev->ifindex);
@@ -2310,32 +2460,20 @@ static void loop_tries(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_ev
 				   now - dev->needed >= ZEVPN_DP_HOLD_FORGET))
 			loop_dev_free(dev);
 	}
-	for (i = 0; i < darr_len(plan->writes); i++)
-		if (!i || plan->writes[i].ifindex != plan->writes[i - 1].ifindex)
-			loop_try(loop, event->facts, plan->writes[i].ifindex, now);
+	for (i = 0; i < darr_len(plan->writes); i++) {
+		ifindex_t ifindex = plan->writes[i].ifindex;
+
+		/* one try for all writes of a device, which stand side by side */
+		if (!plan->writes[i].again || ifindex == last)
+			continue;
+		loop_try(loop, event->facts, ifindex, now);
+		last = ifindex;
+	}
 	for (i = 0; i < darr_len(loop->devs); i++)
 		if (loop->devs[i].tries || loop->devs[i].look_hold)
 			loop->devs[kept++] = loop->devs[i];
 	if (kept < darr_len(loop->devs))
 		darr_setlen(loop->devs, kept);
-}
-
-/* A clsact is a key of its own on its device, and so are the accepts. */
-static bool write_same(const struct zevpn_dp_write *a, const struct zevpn_dp_write *b)
-{
-	return a->ifindex == b->ifindex &&
-	       (a->op == ZEVPN_DP_CLSACT) == (b->op == ZEVPN_DP_CLSACT) &&
-	       (a->op == ZEVPN_DP_VLANS) == (b->op == ZEVPN_DP_VLANS) &&
-	       a->own.kind == b->own.kind && !key_cmp(&a->own.key, &b->own.key);
-}
-
-static struct zevpn_dp_sent *sent_find(const struct zevpn_dp_loop *loop,
-				       const struct zevpn_dp_write *write)
-{
-	for (unsigned int i = 0; i < darr_len(loop->sent); i++)
-		if (write_same(&loop->sent[i].write, write))
-			return &loop->sent[i];
-	return NULL;
 }
 
 bool zevpn_dp_accepts_sent(const struct zevpn_dp_loop *loop, ifindex_t ifindex)
@@ -2398,11 +2536,21 @@ static void loop_sent(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_eve
 	}
 }
 
+static void loop_rows(struct zevpn_dp_loop *loop, const struct zevpn_dp_plan *plan)
+{
+	const struct zevpn_dp_row *row;
+
+	darr_free(loop->rows);
+	darr_foreach_p (plan->rows, row)
+		darr_push(loop->rows, *row);
+}
+
 static void loop_decided(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_event *event,
 			 int64_t now)
 {
 	loop_tries(loop, event, now);
 	loop_sent(loop, event);
+	loop_rows(loop, event->plan);
 	loop->write_due = event->plan->held_until;
 	loop->index_due = event->index_due;
 	loop->out = darr_len(event->plan->writes);
@@ -2690,9 +2838,10 @@ static void why_sent(const struct judge *j, struct zevpn_dp_reason *reason, ifin
 		write = (struct zevpn_dp_write){ .ifindex = ifindex, .op = ZEVPN_DP_CLSACT };
 		sent = sent_find(j->view->loop, &write);
 	}
-	reason->held_until =
-		write_held(j->view, ifindex,
-			   uncleared || dev_closes(&j->ctx, ctx_dev(&j->ctx, ifindex)), j->now);
+	reason->held_until = write_held(j->view, ifindex,
+					missing || uncleared ||
+						dev_closes(&j->ctx, ctx_dev(&j->ctx, ifindex)),
+					j->now);
 	reason->why = ZEVPN_DP_WHY_IN_WORK;
 	if (!sent || !sent->answered || !tried_for_same(&sent->tried_for, &tried))
 		return;

@@ -968,6 +968,7 @@ static void sys_copy(struct sys *to, const struct sys *from)
 	*to = *from;
 	DARR_COPY(struct zevpn_dp_loop_dev, to->loop.devs, from->loop.devs);
 	DARR_COPY(struct zevpn_dp_sent, to->loop.sent, from->loop.sent);
+	DARR_COPY(struct zevpn_dp_row, to->loop.rows, from->loop.rows);
 	DARR_COPY(struct zevpn_dp_evidence_dev, to->evidence.devs, from->evidence.devs);
 	if (to->last)
 		to->last->refs++;
