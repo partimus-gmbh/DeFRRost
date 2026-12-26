@@ -50,7 +50,7 @@ extern struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest,
 #define BGP_PATH_SELECTION_OUTPUTS                                                                \
 	(BGP_PATH_MULTIPATH | BGP_PATH_MULTIPATH_CHG | BGP_PATH_MULTIPATH_NEW |                   \
 	 BGP_PATH_LINK_BW_CHG | BGP_PATH_DMED_CHECK | BGP_PATH_DMED_SELECTED |                    \
-	 BGP_PATH_UNSORTED | BGP_PATH_EVPN_BOUND)
+	 BGP_PATH_UNSORTED | BGP_PATH_EVPN_BOUND | BGP_PATH_EVPN_OUTDATED)
 #define BGP_PATH_SELECTION_WRITES                                                                 \
 	(BGP_PATH_SELECTION_OUTPUTS | BGP_PATH_ATTR_CHANGED | BGP_PATH_IGP_CHANGED)
 

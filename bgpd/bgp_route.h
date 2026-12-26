@@ -484,6 +484,11 @@ struct bgp_path_info {
  * ends earlier, when it is Established again. Not shown.
  */
 #define BGP_PATH_RESTART_KEPT (1 << 27)
+/*
+ * A copy of the MAC/IP route of an address that has moved to another leaf:
+ * bgp_evpn_outdated_mark().
+ */
+#define BGP_PATH_EVPN_OUTDATED (1 << 28)
 
 	/* BGP route type.  This can be static, RIP, OSPF, BGP etc.  */
 	uint8_t type;

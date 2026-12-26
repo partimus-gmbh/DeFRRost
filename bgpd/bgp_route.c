@@ -88,6 +88,7 @@
 #include "bgpd/bgp_evpn_hold.h"
 #include "bgpd/bgp_evpn_immutable.h"
 #include "bgpd/bgp_evpn_import_pass.h"
+#include "bgpd/bgp_evpn_outdated.h"
 #include "bgpd/bgp_evpn_vty.h"
 #include "bgpd/bgp_flowspec.h"
 #include "bgpd/bgp_flowspec_util.h"
@@ -247,7 +248,7 @@ static inline char *bgp_route_dump_path_info_flags(struct bgp_path_info *pi,
 		return buf;
 	}
 
-	snprintfrr(buf, len, "%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s",
+	snprintfrr(buf, len, "%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s",
 		   CHECK_FLAG(flags, BGP_PATH_IGP_CHANGED) ? "IGP Changed " : "",
 		   CHECK_FLAG(flags, BGP_PATH_DAMPED) ? "Damped" : "",
 		   CHECK_FLAG(flags, BGP_PATH_HISTORY) ? "History " : "",
@@ -267,7 +268,8 @@ static inline char *bgp_route_dump_path_info_flags(struct bgp_path_info *pi,
 		   CHECK_FLAG(flags, BGP_PATH_ACCEPT_OWN) ? "Accept Own " : "",
 		   CHECK_FLAG(flags, BGP_PATH_MPLSVPN_LABEL_NH) ? "MPLS Label " : "",
 		   CHECK_FLAG(flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND) ? "MPLS Label Bind " : "",
-		   CHECK_FLAG(flags, BGP_PATH_UNSORTED) ? "Unsorted " : "");
+		   CHECK_FLAG(flags, BGP_PATH_UNSORTED) ? "Unsorted " : "",
+		   CHECK_FLAG(flags, BGP_PATH_EVPN_OUTDATED) ? "Outdated " : "");
 
 	return buf;
 }
@@ -1207,6 +1209,19 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 			zlog_debug("%s: %s %s %s due to LLGR_STALE community", pfx_buf, new_buf,
 				   new_llgr_stale ? "loses to" : "wins over", exist_buf);
 		return !new_llgr_stale;
+	}
+
+	/*
+	 * The address has moved away from the leaf of a MAC/IP route. The answer
+	 * was found among all paths of the destination: the numbers of two of them
+	 * alone make a circle over the leaves of a segment.
+	 */
+	if (bgp_evpn_outdated(new) != bgp_evpn_outdated(exist)) {
+		*reason = bgp_path_selection_evpn_mobility;
+		if (debug)
+			zlog_debug("%s: %s %s %s due to MAC Mobility", pfx_buf, new_buf,
+				   bgp_evpn_outdated(new) ? "loses to" : "wins over", exist_buf);
+		return bgp_evpn_outdated(exist);
 	}
 
 	new_p = bgp_dest_get_prefix(new->net);
@@ -3816,6 +3831,16 @@ bool bgp_path_peer_down(const struct bgp *bgp, const struct bgp_path_info *pi)
 	       !peer_established(pi->peer->connection);
 }
 
+/* The address of pi has moved to another leaf, or not any more: its place in the order changes. */
+static void bgp_path_outdated_set(struct bgp_dest *dest, struct bgp_path_info *pi, bool outdated)
+{
+	if (outdated)
+		bgp_path_select_flags_set(pi, BGP_PATH_EVPN_OUTDATED);
+	else
+		bgp_path_select_flags_unset(pi, BGP_PATH_EVPN_OUTDATED);
+	bgp_path_info_unsorted(dest, pi);
+}
+
 void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 			struct bgp_maxpaths_cfg *mpath_cfg,
 			struct bgp_path_info_pair *result, afi_t afi,
@@ -3841,6 +3866,8 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 
 	do_mpath =
 		(mpath_cfg->maxpaths_ebgp > 1 || mpath_cfg->maxpaths_ibgp > 1);
+
+	bgp_evpn_outdated_mark(bgp, dest, safi, bgp_path_outdated_set);
 
 	debug = bgp_debug_bestpath(dest);
 
@@ -11834,6 +11861,8 @@ const char *bgp_path_selection_reason2str(enum bgp_path_selection_reason reason)
 		return "Nothing to Select";
 	case bgp_path_selection_first:
 		return "First path received";
+	case bgp_path_selection_evpn_mobility:
+		return "EVPN MAC mobility";
 	case bgp_path_selection_evpn_immutable:
 		return "EVPN immutable binding";
 	case bgp_path_selection_evpn_sticky_mac:
@@ -11931,6 +11960,9 @@ static void route_vty_short_status_out(struct vty *vty,
 		if (CHECK_FLAG(path->flags, BGP_PATH_VALID)
 		    && !CHECK_FLAG(path->flags, BGP_PATH_HISTORY))
 			json_object_boolean_true_add(json_path, "valid");
+
+		if (bgp_evpn_outdated(path))
+			json_object_boolean_true_add(json_path, "outdated");
 
 		/* Selected */
 		if (CHECK_FLAG(path->flags, BGP_PATH_HISTORY))
@@ -13906,6 +13938,13 @@ skip_nexthop:
 			json_object_boolean_true_add(json_path, "valid");
 		else
 			vty_out(vty, ", valid");
+	}
+
+	if (bgp_evpn_outdated(path)) {
+		if (json_paths)
+			json_object_boolean_true_add(json_path, "outdated");
+		else
+			vty_out(vty, ", outdated");
 	}
 
 	if (json_paths)
