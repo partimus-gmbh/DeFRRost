@@ -5763,7 +5763,19 @@ static void rib_answer_done(struct route_node *rn, const struct route_entry *dro
 		rib_queue_add(rn);
 }
 
-/* Schedule route nodes to be processed if they match the types */
+/*
+ * The group of the route that the kernel has. The selected entry answers with its
+ * own group when it is that one, only another one is searched by its number.
+ */
+static struct nhg_hash_entry *rib_dest_kernel_nhe(const rib_dest_t *dest)
+{
+	const struct route_entry *fib = dest->selected_fib;
+
+	if (fib && fib->nhe && fib->nhe->id == dest->kernel_nhe_id)
+		return fib->nhe;
+	return zebra_nhg_lookup_id(dest->kernel_nhe_id);
+}
+
 /*
  * The route that the kernel took last went with its device. No entry says so while
  * another one, or the same again, is with the dataplane or was refused.
@@ -5775,10 +5787,11 @@ static bool rib_node_went_with_device(struct nhg_walk *walk, struct route_node *
 
 	if (!dest || !dest->kernel.has)
 		return false;
-	nhe = zebra_nhg_lookup_id(dest->kernel_nhe_id);
+	nhe = rib_dest_kernel_nhe(dest);
 	return nhe && !zebra_nhg_kernel_keeps_route(walk, nhe, dest->kernel_seq);
 }
 
+/* Schedule route nodes to be processed if they match the types */
 static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 				  rib_update_types_t types, enum rib_update_event event)
 {
