@@ -95,6 +95,11 @@ for wrong in (
     "the copy is back, and no error",
 ):
     TestBgpEvpnImportChanges.okfail("the audit: %s:" % wrong)
+for what in (
+    "the route is reaped before its copy: the copy names no route",
+    "the route comes again meanwhile: one copy, of the new route",
+):
+    TestBgpEvpnImportChanges.okfail("%s:" % what)
 for change in (
     "another import route target of the tenant",
     "the tenant's import route target back",
@@ -138,6 +143,11 @@ TestBgpEvpnImportChanges.okfail("the long order taken back:")
 TestBgpEvpnImportChanges.okfail("the neighbor restarts:")
 TestBgpEvpnImportChanges.okfail("its routes are back as they were:")
 TestBgpEvpnImportChanges.okfail("no copy is left:")
+for what in (
+    "the default instance comes after the route, alone: the copy in the VPN table",
+    "the default instance ends: the route stays, without a copy",
+):
+    TestBgpEvpnImportChanges.okfail("%s:" % what)
 for event in (
     "the default instance comes after the route",
     "the route comes after the default instance",

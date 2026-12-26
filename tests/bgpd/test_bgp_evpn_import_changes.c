@@ -54,6 +54,7 @@
 #include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_evpn_vpn_table.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_model_evpn.h"
@@ -1108,6 +1109,43 @@ static struct bgp_copy_audit audit_now(void)
 	return audit;
 }
 
+/*
+ * The selection of the VPN table waits, that of the EVPN table does not: the route
+ * is reaped before its copy. The next route of the prefix gets a copy of its own.
+ */
+static void vpn_reap_case(void)
+{
+	const uint32_t freed = audit_now().sources_freed;
+	struct bgp_path_info *route, *copy;
+	struct bgp_copy_audit audit;
+	struct bgp_dest *dest;
+
+	receive(prefix_route(false));
+	route = received(BGP_EVPN_IP_PREFIX_ROUTE);
+	copy = vpn_copy();
+	given("a route and its copy", route && copy);
+	queued = true;
+	withdraw(prefix_route(false));
+	given("both wait for their reap", CHECK_FLAG(route->flags, BGP_PATH_REMOVED) &&
+						  CHECK_FLAG(copy->flags, BGP_PATH_REMOVED));
+	dest = bgp_dest_lock_node(route->net);
+	bgp_path_info_reap(dest, route);
+	bgp_dest_unlock_node(dest);
+	audit = audit_now();
+	check("the route is reaped before its copy: the copy names no route",
+	      !evpn_vpn_copy_route(copy) && audit.sources_freed == freed &&
+		      !bgp_copy_audit_errors(&audit));
+	receive(prefix_route(false));
+	queued = false;
+	settle();
+	audit = audit_now();
+	check("the route comes again meanwhile: one copy, of the new route",
+	      vpn_copies() == 1 &&
+		      evpn_vpn_copy_route(vpn_copy()) == received(BGP_EVPN_IP_PREFIX_ROUTE) &&
+		      !bgp_copy_audit_errors(&audit));
+	withdraw(prefix_route(false));
+}
+
 /* A second copy of route that no writer makes, under an RD that is not its own. */
 static struct bgp_path_info *stray_copy(struct bgp_path_info *route)
 {
@@ -1200,14 +1238,16 @@ static void vpn_table_cases(void)
 	vpn_retain_cases();
 	vpn_copy_cases();
 	vpn_audit_cases();
+	retain_set(true);
+	vpn_reap_case();
 	green_ends();
 }
 
 /*
- * The EVPN instance is OLD. bgpd has a default instance and GREEN imports from the
- * VPN, or neither: the model takes no import without the instance of the VPN table.
+ * The EVPN instance is OLD. bgpd has a default instance or not, and GREEN imports from
+ * the VPN or not: the model takes no import without the instance of the VPN table.
  */
-static void underlay_committed(bool with_default)
+static void underlay_committed(bool with_default, bool imports)
 {
 	static const char tree[] =
 		"{\"frr-services:services\":{\"domain\":[{"
@@ -1223,7 +1263,7 @@ static void underlay_committed(bool with_default)
 		   with_default ? "{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
 				  "\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\"}},"
 				: "",
-		   green_begin, with_default ? green_import : "}}");
+		   green_begin, imports ? green_import : "}}");
 	if (model_committed(json))
 		return;
 	printf("refused: %s\n", model_refusal());
@@ -1253,6 +1293,7 @@ static void session_there(struct bgp *bgp)
 static void late_default_case(void)
 {
 	const int sock = bgp_zclient->sock;
+	struct bgp_copy_audit audit;
 
 	settle();
 	from->connection->status = Idle;
@@ -1263,7 +1304,7 @@ static void late_default_case(void)
 	bgp_zclient->sock = sock;
 	base = red = old = NULL;
 	vrf_get(GREEN_ID, "GREEN");
-	underlay_committed(false);
+	underlay_committed(false, false);
 	old = base = bgp_lookup_by_vrf_id(OLD_ID);
 	red = green = bgp_lookup_by_vrf_id(GREEN_ID);
 	given("the instances, and no default one", base && green && !bgp_get_default());
@@ -1271,9 +1312,26 @@ static void late_default_case(void)
 	receive(prefix_route(false));
 	given("the route", !!received(BGP_EVPN_IP_PREFIX_ROUTE));
 
-	underlay_committed(true);
+	/* nobody asks for an import: the table that comes keeps every route */
+	underlay_committed(true, false);
 	base = bgp_get_default();
 	given("the default instance", !!base);
+	drain(base);
+	audit = audit_now();
+	check("the default instance comes after the route, alone: the copy in the VPN table",
+	      vpn_copies() == 1 && !green_copies() && !bgp_copy_audit_errors(&audit));
+	base = old;
+	underlay_committed(false, false);
+	settle();
+	audit = audit_now();
+	check("the default instance ends: the route stays, without a copy",
+	      !bgp_get_default() && received(BGP_EVPN_IP_PREFIX_ROUTE) &&
+		      !received(BGP_EVPN_IP_PREFIX_ROUTE)->copies &&
+		      !bgp_copy_audit_errors(&audit));
+
+	underlay_committed(true, true);
+	base = bgp_get_default();
+	given("the default instance and the import", !!base);
 	drain(base);
 	vpn_table_checks("the default instance comes after the route", true);
 	/* the same with the route behind it */
