@@ -24,7 +24,7 @@ import sys
 import pytest
 from lib import topotest
 from lib.mgmt_apply_order import deliver
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok, edits_ok, vrf_xpath
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -442,6 +442,53 @@ def test_primary_ip_and_mac(tgen):
     )
     put(r1, services(red()))
     expect(rt5_rds(tgen, RED_NET, ["10.0.0.1:4001"]), "RED's subnet")
+
+
+def test_gateway_ip_resolution_state(tgen):
+    "The mode that RED uses and where it comes from: RED, its domain or neither."
+    r1 = tgen.gears["r1"]
+    red_dc = vrf_xpath("RED", "/frr-services:l3vpn/domain[name='dc']")
+    path = "/evpn/ip-prefix-routes/gateway-ip-resolution"
+    leaves = {
+        "tenant": red_dc + path + "/mode",
+        "domain": ROOT + "/domain[name='dc']/evpn/gateway-ip-resolution/mode",
+    }
+
+    def _edits(tenant, domain):
+        "The edits that set the mode of both, None: unset."
+        evpn = {"ip-prefix-routes": {"gateway-ip-resolution": {"mode": tenant}}}
+        l3vpn = {"domain": [{"name": "dc", "evpn": evpn}]}
+        red_entry = {"name": "RED", "frr-services:l3vpn": l3vpn}
+        evpn = {"gateway-ip-resolution": {"mode": domain}}
+        services_top = {"domain": [{"name": "dc", "evpn": evpn}]}
+        merges = {
+            "tenant": ("merge", vrf_xpath("RED"), {"frr-vrf:vrf": [red_entry]}),
+            "domain": ("merge", ROOT, {MODULE: services_top}),
+        }
+        return [
+            merges[level] if mode else ("remove", leaves[level], None)
+            for level, mode in (("tenant", tenant), ("domain", domain))
+        ]
+
+    def _state():
+        shown = r1.vtysh_cmd(
+            "show mgmt get-data {}{} json".format(red_dc, path), isjson=True
+        )
+        entry = shown.get("frr-vrf:vrf", [{}])[0].get("frr-services:l3vpn", {})
+        routes = entry.get("domain", [{}])[0].get("evpn", {}).get("ip-prefix-routes")
+        state = (routes or {}).get("gateway-ip-resolution", {})
+        return state.get("oper-mode"), state.get("mode-origin")
+
+    for tenant, domain, wanted in (
+        (None, None, ("extended", "default")),
+        (None, "strict", ("strict", "domain")),
+        ("disabled", "strict", ("disabled", "tenant")),
+        ("extended", None, ("extended", "tenant")),
+        (None, "disabled", ("disabled", "domain")),
+        (None, None, ("extended", "default")),
+    ):
+        edits_ok(r1, _edits(tenant, domain))
+        assert _state() == wanted, "tenant {}, domain {}".format(tenant, domain)
 
 
 def test_advertise_subnet_of_a_bridge_domain(tgen):
