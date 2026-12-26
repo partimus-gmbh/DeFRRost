@@ -19,6 +19,8 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
 
 DEFINE_MTYPE_STATIC(BGPD, EVPN_GW, "BGP EVPN gateway IP");
 DEFINE_MTYPE_STATIC(BGPD, EVPN_GW_WORK, "BGP EVPN gateway IPs of a tenant");
@@ -41,6 +43,66 @@ static void evpn_gw_work_end(struct evpn_gw_work *work)
 	XFREE(MTYPE_EVPN_GW_WORK, work);
 }
 
+/* The first gateway of the tenant that is in net, or the next one: they are in order */
+static struct bgp_nexthop_cache *evpn_gw_first_in(struct bgp *tenant, const struct prefix *net)
+{
+	struct bgp_nexthop_cache from = { .is_evpn_gwip_nexthop = true, .prefix = *net };
+	struct bgp_nexthop_cache *bnc;
+
+	from.prefix.prefixlen = prefix_blen(net) * 8;
+	bnc = bgp_nexthop_cache_find_gteq(&tenant->nexthop_cache_table[family2afi(net->family)],
+					  &from);
+	return bnc && bnc->gateway && prefix_match(net, &bnc->prefix) ? bnc : NULL;
+}
+
+static struct bgp_nexthop_cache *evpn_gw_next_in(struct bgp_nexthop_cache *bnc,
+						 const struct prefix *net)
+{
+	bnc = bgp_nexthop_cache_next(bnc->tree, bnc);
+	return bnc && bnc->gateway && prefix_match(net, &bnc->prefix) ? bnc : NULL;
+}
+
+bool evpn_gw_path_hides(const struct bgp_path_info *path)
+{
+	const struct bgp_table *table = bgp_dest_table(path->net);
+	const struct prefix *p = bgp_dest_get_prefix(path->net);
+
+	if (table->safi != SAFI_UNICAST || !table->bgp->evpn_gateways)
+		return false;
+	for (struct bgp_nexthop_cache *bnc = evpn_gw_first_in(table->bgp, p); bnc;
+	     bnc = evpn_gw_next_in(bnc, p))
+		if (evpn_gw_hides(p->prefixlen, bnc->prefix.prefixlen,
+				  bgp_connected_len(table->bgp, &bnc->prefix)))
+			return true;
+	return false;
+}
+
+/* What may hide the gateway of bnc has changed: the routes that cover it look again */
+static void evpn_gw_covering_changed(const struct bgp_nexthop_cache *bnc)
+{
+	struct bgp_table *table = bnc->bgp->rib[family2afi(bnc->prefix.family)][SAFI_UNICAST];
+	struct bgp_dest *match = table ? bgp_node_match(table, &bnc->prefix) : NULL;
+	const struct bgp_path_info *pi;
+
+	for (struct bgp_dest *dest = match; dest; dest = bgp_dest_parent_nolock(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (pi->nexthop && pi->nexthop->gateway) {
+				pi->nexthop->gateway->hiding = true;
+				evpn_gw_changed(pi->nexthop->gateway);
+			}
+	if (match)
+		bgp_dest_unlock_node(match);
+}
+
+void evpn_gw_connected_changed(struct bgp *tenant, const struct prefix *connected)
+{
+	if (!tenant->evpn_gateways)
+		return;
+	for (struct bgp_nexthop_cache *bnc = evpn_gw_first_in(tenant, connected); bnc;
+	     bnc = evpn_gw_next_in(bnc, connected))
+		evpn_gw_covering_changed(bnc);
+}
+
 struct evpn_gw *evpn_gw_new(struct bgp_nexthop_cache *bnc)
 {
 	struct evpn_gw *gw = XCALLOC(MTYPE_EVPN_GW, sizeof(*gw));
@@ -56,6 +118,7 @@ struct evpn_gw *evpn_gw_new(struct bgp_nexthop_cache *bnc)
 	work->gateways++;
 	gw->bnc = bnc;
 	gw->verdict = evpn_resolve_overlay_index() ? EVPN_GW_NO_ROUTE : EVPN_GW_OFF;
+	evpn_gw_covering_changed(bnc);
 	return gw;
 }
 
@@ -67,6 +130,7 @@ void evpn_gw_free(struct evpn_gw **gwp)
 	if (!gw)
 		return;
 	work = gw->bnc->bgp->evpn_gateways;
+	evpn_gw_covering_changed(gw->bnc);
 	if (gw->on)
 		evpn_gw_waiting_del(gw->on, gw);
 	XFREE(MTYPE_EVPN_GW, *gwp);
@@ -180,22 +244,25 @@ static void evpn_gw_judge_now(struct evpn_gw *gw)
 	};
 	const uint32_t metric = gw->told.metric;
 	struct bgp_nexthop_cache *bnc = gw->bnc;
+	enum evpn_gw_tell tell;
 
 	gw->verdict = evpn_gw_judge(mode, &held, &evidence);
 	gw->by = evidence.answer;
-	if (evpn_gw_step(&gw->told, gw->verdict, gw->changes, bnc->metric, false) ==
-	    EVPN_GW_TELL_NOBODY) {
-		COND_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE,
-			  !gw->told.resolved && bnc->nexthop_num);
+	tell = evpn_gw_step(&gw->told, gw->verdict, gw->changes, bnc->metric, gw->hiding);
+	gw->hiding = false;
+	COND_FLAG(bnc->flags, BGP_NEXTHOP_VALID, gw->told.resolved);
+	COND_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE, !gw->told.resolved && bnc->nexthop_num);
+	bnc->change_flags = 0;
+	if (tell == EVPN_GW_TELL_NOBODY)
+		return;
+	if (tell == EVPN_GW_TELL_HIDING) {
+		evaluate_paths(bnc);
 		return;
 	}
 	if (BGP_DEBUG(nht, NHT))
 		zlog_debug("%s(%u): gateway IP %pFX is %sresolved", bnc->bgp->name_pretty,
 			   bnc->bgp->vrf_id, &bnc->prefix, gw->told.resolved ? "" : "not ");
 
-	COND_FLAG(bnc->flags, BGP_NEXTHOP_VALID, gw->told.resolved);
-	COND_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE, !gw->told.resolved && bnc->nexthop_num);
-	bnc->change_flags = 0;
 	SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
 	if (metric != gw->told.metric)
 		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED);

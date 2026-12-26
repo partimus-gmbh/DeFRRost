@@ -24,8 +24,10 @@ extern "C" {
 
 struct bgp;
 struct bgp_nexthop_cache;
+struct bgp_path_info;
 struct event;
 struct ipaddr;
+struct prefix;
 
 PREDECL_DLIST(evpn_gw_waiting);
 
@@ -38,6 +40,9 @@ struct evpn_gw {
 
 	/* goes up when the next hops of zebra's answer are others */
 	uint32_t changes;
+
+	/* one of its paths can hide a gateway now, or none of them any more */
+	bool hiding;
 
 	enum evpn_gw_verdict verdict;
 	/* by which answer it was RESOLVED */
@@ -73,6 +78,14 @@ extern void evpn_gw_answered(struct evpn_gw *gw, bool others);
 extern void evpn_gw_changed(struct evpn_gw *gw);
 extern void evpn_gw_address_changed(struct bgp *tenant, const struct ipaddr *address);
 extern void evpn_gw_tenant_changed(struct bgp *tenant);
+
+/*
+ * Whether the path, a route that this router made, takes a gateway of its instance away
+ * from what leads to it (evpn_gw_hides()). It must not forward then.
+ */
+extern bool evpn_gw_path_hides(const struct bgp_path_info *path);
+/* A connected prefix of the tenant comes or goes */
+extern void evpn_gw_connected_changed(struct bgp *tenant, const struct prefix *connected);
 
 #ifdef __cplusplus
 }

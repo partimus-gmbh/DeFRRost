@@ -211,6 +211,8 @@ extern char *bgp_nexthop_dump_bnc_change_flags(struct bgp_nexthop_cache *bnc,
 extern bool bgp_connected_prefix(const struct connected *ifc, struct prefix *p);
 extern void bgp_connected_add(struct bgp *bgp, struct connected *c);
 extern void bgp_connected_delete(struct bgp *bgp, struct connected *c);
+/* The length of the longest connected prefix that covers address, -1: none does */
+extern int bgp_connected_len(const struct bgp *bgp, const struct prefix *address);
 extern void bgp_connected_drop(struct bgp *bgp);
 extern void bgp_peers_nexthop_refresh(struct bgp *bgp);
 /*

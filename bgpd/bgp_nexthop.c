@@ -607,6 +607,7 @@ void bgp_connected_add(struct bgp *bgp, struct connected *ifc)
 		else
 			bc = bgp_connected_ref_new(dest);
 		bc->refcnt++;
+		evpn_gw_connected_changed(bgp, &p);
 	}
 
 	/* If it's a BGP unnumbered get her flowing if necessary. */
@@ -642,6 +643,20 @@ void bgp_connected_delete(struct bgp *bgp, struct connected *ifc)
 
 	/* the lock of the lookup */
 	bgp_dest_unlock_node(dest);
+	evpn_gw_connected_changed(bgp, &p);
+}
+
+int bgp_connected_len(const struct bgp *bgp, const struct prefix *address)
+{
+	struct bgp_dest *dest = bgp_node_match(bgp->connected_table[family2afi(address->family)],
+					       address);
+	int len = -1;
+
+	if (dest) {
+		len = bgp_dest_get_prefix(dest)->prefixlen;
+		bgp_dest_unlock_node(dest);
+	}
+	return len;
 }
 
 /*

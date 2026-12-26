@@ -424,7 +424,7 @@ static bool bgp_path_nexthop_valid(struct bgp_nexthop_cache *bnc, struct bgp_pat
 				   safi_t safi)
 {
 	if (bnc->gateway)
-		return bnc->gateway->told.resolved;
+		return bnc->gateway->told.resolved && !evpn_gw_path_hides(path);
 	if (safi == SAFI_UNICAST && bgp_path_has_l3vpn_labels(path))
 		return bgp_isvalid_nexthop_for_l3vpn(bnc, path);
 	if (!bgp_path_nexthop_plain(path, safi))
