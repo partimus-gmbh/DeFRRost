@@ -69,7 +69,10 @@ extern struct evpn_df_say bgp_evpn_df_own_say(const struct bgp_evpn_es *es);
  * one is in charge. The route waits for the step of the pass.
  */
 extern bool bgp_evpn_df_own_waits(const struct bgp_evpn_es *es);
-/* From the settle alone: the route goes out, may not be out, or waits for the step. */
+/*
+ * From the settle alone: the route is out, may not be out, or waits for the step. One that
+ * is out in EVPN_DF_OWN_WAITS leaves the time of the wait as it is.
+ */
 extern void bgp_evpn_df_own_out(struct bgp_evpn_es *es);
 extern void bgp_evpn_df_own_away(struct bgp_evpn_es *es);
 extern void bgp_evpn_df_own_ask(struct bgp_evpn_es *es);

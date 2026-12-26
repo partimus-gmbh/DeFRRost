@@ -77,11 +77,11 @@ static struct evpn_df_own comes_back(const struct evpn_df_own_conf *conf,
 	return own;
 }
 
-/* With what it took this node is the best at an end: nobody is in charge there. */
-static bool is_left(const struct evpn_df_own *own, const struct evpn_df_own_conf *conf,
+/* With this preference, and free to be preempted, this node is the best at an end. */
+static bool is_best(uint16_t pref, const struct evpn_df_own_conf *conf,
 		    const struct evpn_df_own_facts *facts)
 {
-	const struct evpn_df_say say = evpn_df_own_say(own, conf);
+	const struct evpn_df_say say = { .alg = conf->alg, .pref = pref };
 	const struct evpn_df_member *best;
 
 	for (int lowest = 0; lowest < 2; lowest++) {
@@ -92,6 +92,42 @@ static bool is_left(const struct evpn_df_own *own, const struct evpn_df_own_conf
 			return true;
 	}
 	return false;
+}
+
+/* The segment is elected by a preference, by all that is known. */
+static bool preference_counts(const struct evpn_df_own_conf *conf,
+			      const struct evpn_df_own_facts *facts)
+{
+	for (unsigned int i = 0; i < facts->count; i++)
+		if (facts->others[i].say.alg != conf->alg)
+			return false;
+	return has_preference(conf->alg);
+}
+
+/*
+ * Out, and behind another node at each end that counts. One end has a preference for that.
+ * With both it is one that another node says, and stays while it is behind. Never one beside
+ * it: two nodes that wait would go below each other step by step.
+ */
+static struct evpn_df_own waits(const struct evpn_df_own *was, const struct evpn_df_own_conf *conf,
+				const struct evpn_df_own_facts *facts)
+{
+	struct evpn_df_own own = { .state = EVPN_DF_OWN_WAITS };
+
+	if (!end_counts(conf, true) || !end_counts(conf, false)) {
+		own.pref = end_counts(conf, true) ? UINT16_MAX : 0;
+		if (facts->count && is_best(own.pref, conf, facts))
+			own = (struct evpn_df_own){};
+		return own;
+	}
+	if (was->state == EVPN_DF_OWN_WAITS && !is_best(was->pref, conf, facts))
+		return *was;
+	for (unsigned int i = 0; i < facts->count; i++) {
+		own.pref = facts->others[i].say.pref;
+		if (!is_best(own.pref, conf, facts))
+			return own;
+	}
+	return (struct evpn_df_own){};
 }
 
 struct evpn_df_own evpn_df_own_step(const struct evpn_df_own *own,
@@ -106,11 +142,18 @@ struct evpn_df_own evpn_df_own_step(const struct evpn_df_own *own,
 
 	switch (own->state) {
 	case EVPN_DF_OWN_AWAY:
-		return conf->non_revertive && !facts->knows_others ? away : comes_back(conf, facts);
+		if (conf->non_revertive && facts->old_stands)
+			return away;
+		fallthrough;
+	case EVPN_DF_OWN_WAITS:
+		/* without an election by the preference there is no role to leave to another one */
+		if (conf->non_revertive && !facts->knows_others && preference_counts(conf, facts))
+			return waits(own, conf, facts);
+		return comes_back(conf, facts);
 	case EVPN_DF_OWN_CONFIGURED:
 		return configured;
 	case EVPN_DF_OWN_TAKEN:
-		return facts->conf_changed || is_left(own, conf, facts) ? configured : *own;
+		return facts->conf_changed || is_best(own->pref, conf, facts) ? configured : *own;
 	}
 	return away;
 }
@@ -122,7 +165,7 @@ struct evpn_df_say evpn_df_own_say(const struct evpn_df_own *own,
 
 	if (!has_preference(conf->alg))
 		return say;
-	if (own->state == EVPN_DF_OWN_TAKEN) {
+	if (own->state == EVPN_DF_OWN_TAKEN || own->state == EVPN_DF_OWN_WAITS) {
 		say.pref = own->pref;
 		return say;
 	}

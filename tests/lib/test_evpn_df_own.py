@@ -15,6 +15,8 @@ for line in (
     "two nodes, two events",
     "three nodes, one event",
     "three nodes, two events",
+    "one that says the last preference",
+    "one that says modulo",
     "the text",
     "planted: taken ends by the end it was taken from alone",
     "planted: a preference that was taken is not to be preempted",
@@ -30,5 +32,14 @@ for line in (
     "planted: a node that wants to be preempted is in charge",
     "planted: a preference is taken that would win anyway",
     "planted: with ranges only the highest is looked at",
+    "planted: the route is not out while a node waits",
+    "planted: a node that waits says what is configured",
+    "planted: a node that waits says 0 with the lowest preference too",
+    "planted: a node that waits is not to be preempted",
+    "planted: a node that waits stays out where it would win",
+    "planted: with ranges a node that knows nobody is out at once",
+    "planted: a node waits though the preferences do not count",
+    "planted: a new route goes out while the roles of before stand",
+    "planted: a node waits beside one that says the last preference too",
 ):
     TestEvpnDfOwn.okfail(line)
