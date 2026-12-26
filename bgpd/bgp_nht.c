@@ -294,7 +294,7 @@ static void bgp_nht_entry_question_changed(struct bgp_nexthop_cache *bnc)
 	bgp_nht_entry_answer_ended(bnc);
 }
 
-static int bgp_isvalid_nexthop(struct bgp_nexthop_cache *bnc)
+static int bgp_isvalid_nexthop(const struct bgp_nexthop_cache *bnc)
 {
 	if (bnc && bnc_is_unspecified_nexthop(bnc))
 		return 0;
@@ -586,15 +586,19 @@ const struct bgp_nexthop_cache *bgp_path_igp_entry(const struct bgp_path_info *p
 	return path->nexthop;
 }
 
+/* The metric that the paths on bnc read, 0 while the next hop is lost */
+static uint32_t bgp_nht_entry_metric(const struct bgp_nexthop_cache *bnc)
+{
+	if (bnc->gateway)
+		return bnc->gateway->told.metric;
+	return bgp_isvalid_nexthop(bnc) ? bnc->metric : 0;
+}
+
 uint32_t bgp_path_igp_metric(const struct bgp_path_info *path)
 {
 	const struct bgp_nexthop_cache *bnc = bgp_path_igp_entry(path);
 
-	if (!bnc)
-		return 0;
-	if (bnc->gateway)
-		return bnc->gateway->told.metric;
-	return bgp_isvalid_nexthop(bnc) ? bnc->metric : 0;
+	return bnc ? bgp_nht_entry_metric(bnc) : 0;
 }
 
 /*
@@ -2358,7 +2362,10 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 	const struct prefix *p;
 	/* a walk can run inside another one over the same entry, and ends its change flags */
 	const struct bgp_path_info *in_hand = bnc->in_hand;
-	const bool metric_changed = CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED);
+	const uint32_t metric = bgp_nht_entry_metric(bnc);
+	bool metric_changed;
+	/* an import map reads the metric, asked for once where a route is that it is for */
+	enum { NOT_ASKED = 0, NOBODY, SOMEBODY } metric_read = NOT_ASKED;
 
 	if (BGP_DEBUG(nht, NHT)) {
 		char bnc_buf[BNC_FLAG_DUMP_SIZE];
@@ -2373,6 +2380,12 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 			bgp_nexthop_dump_bnc_change_flags(bnc, chg_buf,
 							  sizeof(bnc_buf)));
 	}
+
+	/* a next hop that is lost, or back with the metric it had, changes what is read */
+	if (metric != bnc->metric_told)
+		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED);
+	bnc->metric_told = metric;
+	metric_changed = CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED);
 
 	/*
 	 * The new metric is that of every path of the entry and of its copies from
@@ -2514,6 +2527,16 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		 */
 		if (old_path_valid && bnc_is_valid_nexthop && !exported_again)
 			bgp_mplsvpn_path_nh_answered(path, bnc);
+
+		if (metric_changed && safi == SAFI_MPLS_VPN &&
+		    vpn_leak_path_received(bgp_path, path)) {
+			if (metric_read == NOT_ASKED)
+				metric_read = vpn_leak_any_import_reads(BGP_VPN_MAP_IGP_METRIC)
+						      ? SOMEBODY
+						      : NOBODY;
+			if (metric_read == SOMEBODY)
+				vpn_leak_path_ask_readers(path, BGP_VPN_MAP_IGP_METRIC);
+		}
 
 		if (old_path_valid != bnc_is_valid_nexthop ||
 		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED) ||

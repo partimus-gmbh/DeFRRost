@@ -646,6 +646,8 @@ enum bgp_vpn_map_input {
 	BGP_VPN_MAP_LOCAL_PREF,
 	/* the answers of that instance's RPKI validator */
 	BGP_VPN_MAP_RPKI,
+	/* the IGP metric of the route's next hop */
+	BGP_VPN_MAP_IGP_METRIC,
 };
 
 /*
@@ -657,6 +659,10 @@ enum bgp_vpn_map_input {
 extern bool bgp_vpn_map_reads(const struct route_map *map, enum bgp_vpn_map_input input);
 /* Whether bgp imports from the VPN table of afi by a map that reads input. */
 extern bool vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input);
+/* Whether any instance does, of any family. */
+extern bool vpn_leak_any_import_reads(enum bgp_vpn_map_input input);
+/* path_vpn, a path of the VPN table, was sent by a neighbor and is not removed. */
+extern bool vpn_leak_path_received(const struct bgp *bgp_vpn, const struct bgp_path_info *path_vpn);
 /*
  * input changed, for whom is not said: every export and every import of
  * every instance whose map reads it is decided again, the exports first, at

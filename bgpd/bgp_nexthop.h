@@ -76,6 +76,8 @@ struct bgp_nexthop_cache {
 
 	/* IGP route's metric. */
 	uint32_t metric;
+	/* the one the paths read when they were told last: 0 while the next hop is lost */
+	uint32_t metric_told;
 
 	/* Nexthop number and nexthop linked list.*/
 	uint16_t nexthop_num;

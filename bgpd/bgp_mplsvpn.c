@@ -1193,7 +1193,7 @@ bool bgp_path_has_l3vpn_labels(const struct bgp_path_info *path)
  * it admits it: not one of this router (a static, an aggregate, a leak of
  * a local instance).
  */
-static bool vpn_leak_path_received(struct bgp *bgp_vpn, const struct bgp_path_info *bpi)
+bool vpn_leak_path_received(const struct bgp *bgp_vpn, const struct bgp_path_info *bpi)
 {
 	if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED) || !bpi->peer ||
 	    bpi->peer == bgp_vpn->peer_self || bpi->type != ZEBRA_ROUTE_BGP)
@@ -3760,6 +3760,7 @@ static bool bgp_vpn_match_reads(const struct route_map_rule *rule, enum bgp_vpn_
 	case BGP_VPN_MAP_RPKI:
 		return strmatch(name, "rpki") || strmatch(name, "aspa");
 	case BGP_VPN_MAP_LOCAL_PREF:
+	case BGP_VPN_MAP_IGP_METRIC:
 		return false;
 	}
 	return false;
@@ -3767,11 +3768,26 @@ static bool bgp_vpn_match_reads(const struct route_map_rule *rule, enum bgp_vpn_
 
 static bool bgp_vpn_set_reads(const struct route_map_rule *rule, enum bgp_vpn_map_input input)
 {
-	const char *value = rule->rule_str;
+	const char *name = rule->cmd->str, *value = rule->rule_str;
+	bool relative = value && (value[0] == '+' || value[0] == '-');
 
-	/* a relative preference starts from the default where the route has none */
-	return input == BGP_VPN_MAP_LOCAL_PREF && strmatch(rule->cmd->str, "local-preference") &&
-	       value && (value[0] == '+' || value[0] == '-');
+	if (!value)
+		return false;
+	switch (input) {
+	case BGP_VPN_MAP_LOCAL_PREF:
+		/* a relative preference starts from the default where the route has none */
+		return relative && strmatch(name, "local-preference");
+	case BGP_VPN_MAP_IGP_METRIC:
+		if (strmatch(name, "aigp-metric"))
+			return strmatch(value, "igp-metric");
+		return (strmatch(name, "metric") || strmatch(name, "local-preference") ||
+			strmatch(name, "weight")) &&
+		       strmatch(value + relative, "igp");
+	case BGP_VPN_MAP_PEER_GROUP:
+	case BGP_VPN_MAP_RPKI:
+		return false;
+	}
+	return false;
 }
 
 bool bgp_vpn_map_reads(const struct route_map *map, enum bgp_vpn_map_input input)
@@ -3804,6 +3820,18 @@ bool vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input in
 	return !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
 	       bgp_vpn_map_reads(bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN], input) &&
 	       vpn_leak_from_vpn_active(bgp, afi, NULL);
+}
+
+bool vpn_leak_any_import_reads(enum bgp_vpn_map_input input)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		if (vpn_leak_import_reads(bgp, AFI_IP, input) ||
+		    vpn_leak_import_reads(bgp, AFI_IP6, input))
+			return true;
+	return false;
 }
 
 /* The default instance, NULL also while it is deleted: its VPN table is being emptied. */
