@@ -225,7 +225,7 @@ static inline bool zebra_evpn_neigh_is_ready_for_bgp(struct zebra_neigh *n)
 	/* A neighbor that is not linked to a MAC (transiently, while
 	 * being re-linked) is not advertisable.
 	 */
-	mac_ready = n->mac && (zebra_evpn_mac_flags(n->mac) & ZEBRA_MAC_LOCAL);
+	mac_ready = n->mac && zevpn_mac_at_node(&n->mac->own);
 	neigh_ready =
 		((n->flags & ZEBRA_NEIGH_LOCAL) && IS_ZEBRA_NEIGH_ACTIVE(n)
 		 && (!(n->flags & ZEBRA_NEIGH_LOCAL_INACTIVE)

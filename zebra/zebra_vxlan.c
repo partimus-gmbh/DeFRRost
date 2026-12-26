@@ -4122,8 +4122,7 @@ int zebra_vxlan_check_readd_vtep(struct interface *ifp, vni_t vni, struct ipaddr
  */
 static bool zebra_vxlan_mac_is_irb(const struct zfdb_br_about *about, const char *what)
 {
-	if (!about->zmac || !CHECK_FLAG(zebra_evpn_mac_flags(about->zmac), ZEBRA_MAC_LOCAL) ||
-	    !CHECK_FLAG(zebra_evpn_mac_flags(about->zmac), ZEBRA_MAC_IRB))
+	if (!about->zmac || !about->zmac->own.gateway)
 		return false;
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u: ignoring local MAC %s of IRB MAC %pEA in %s",
@@ -4137,7 +4136,7 @@ static bool zebra_vxlan_mac_is_irb(const struct zfdb_br_about *about, const char
 int zebra_vxlan_local_mac_del(const struct zfdb_br_about *about)
 {
 	/* only a local entry of an instance ends */
-	if (!about->zmac || !CHECK_FLAG(zebra_evpn_mac_flags(about->zmac), ZEBRA_MAC_LOCAL))
+	if (!about->zmac || !zevpn_mac_at_node(&about->zmac->own))
 		return 0;
 	if (zebra_vxlan_mac_is_irb(about, "DEL"))
 		return 0;

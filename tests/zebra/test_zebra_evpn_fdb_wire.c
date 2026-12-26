@@ -1426,9 +1426,9 @@ static const char *place(void)
 
 	if (!m)
 		return "none";
-	if (CHECK_FLAG(zebra_evpn_mac_flags(m), ZEBRA_MAC_REMOTE))
+	if (m->own.remote != ZEVPN_MAC_REMOTE_NONE)
 		return "remote";
-	if (!CHECK_FLAG(zebra_evpn_mac_flags(m), ZEBRA_MAC_LOCAL))
+	if (!zevpn_mac_at_node(&m->own))
 		return "auto";
 	port = zebra_evpn_mac_access_port(m);
 	snprintfrr(buf, sizeof(buf), "%s%s%s", port ? port->name : "no port",
@@ -1502,7 +1502,7 @@ static void check_br(const char *name, const char *want_ops, const char *want_pl
 
 static void br_ends(void)
 {
-	if (mac() && CHECK_FLAG(zebra_evpn_mac_flags(mac()), ZEBRA_MAC_LOCAL))
+	if (mac() && zevpn_mac_at_node(&mac()->own))
 		zebra_evpn_del_local_mac(evpn, mac(), true);
 	else if (mac())
 		route_goes();
@@ -2511,8 +2511,7 @@ static void check_static(const char *name)
 {
 	const struct zebra_mac *here = mac();
 
-	result(name, here && CHECK_FLAG(zebra_evpn_mac_flags(here), ZEBRA_MAC_LOCAL) &&
-			     CHECK_FLAG(zebra_evpn_mac_flags(here), ZEBRA_MAC_STICKY) &&
+	result(name, here && zevpn_mac_at_node(&here->own) && zevpn_mac_is_sticky(&here->own) &&
 			     told_static);
 }
 

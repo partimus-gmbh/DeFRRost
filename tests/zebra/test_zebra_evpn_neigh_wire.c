@@ -2630,7 +2630,7 @@ static void mac_of_a_peer(void)
 	mac_route_in(evpn, &mac_a);
 	settle();
 	mac = zebra_evpn_mac_lookup(evpn, &mac_b);
-	ok = mac && CHECK_FLAG(zebra_evpn_mac_flags(mac), ZEBRA_MAC_LOCAL) &&
+	ok = mac && zevpn_mac_at_node(&mac->own) &&
 	     zebra_evpn_mac_place(mac).at == ZFDB_PLACE_NETWORK;
 	printf("%s, the MAC of a peer is local without a port: %s\n", ipv6 ? "IPv6" : "IPv4",
 	       ok ? "OK" : "failed");
