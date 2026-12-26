@@ -1943,15 +1943,18 @@ static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *call
 /*
  * Whether this node is one of the nodes of the segment, as bgpd has it: its ES route
  * is selected. Then its own mode is one more word for that of the segment, and the
- * hosts do not go to an only other node by themselves. Behind each change of the
- * port, the entry, and of what bgpd says.
+ * hosts do not go to an only other node by themselves. A word is for one life of the
+ * segment at the port, as the word for an EVI is: the ES route goes with the port, and
+ * bgpd says when it is selected again. Behind each change of the port, the entry, and
+ * of what bgpd says.
  */
 static void zebra_evpn_es_member_look(struct zebra_evpn_es *es)
 {
 	const bool member = CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL) &&
 			    CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP) &&
 			    !CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS) &&
-			    es->entry != EVPN_ES_ENTRY_DISABLED && es->port_said.member;
+			    es->entry != EVPN_ES_ENTRY_DISABLED && es->port_said.member &&
+			    evpn_port_word_counts(es->df_number, es->port_said.newest);
 	const bool moved = member != es->member;
 	struct zebra_evpn_es_fwd *fwd;
 	struct listnode *node;
