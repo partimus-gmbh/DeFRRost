@@ -275,10 +275,13 @@ struct zapi_evpn_l2_said {
 	 */
 	char linux_vrf[ZAPI_EVPN_NAMSIZ];
 	enum zapi_evpn_svi svi;
+	/* the router MAC written on the endpoint that has the address source, zero: none */
+	struct ethaddr router_mac;
 };
 
 /* The most octets it has in a message */
-#define ZAPI_EVPN_L2_SAID_MAX (2 + IPV6_MAX_BYTELEN + IPV4_MAX_BYTELEN + ZAPI_EVPN_NAMSIZ + 1)
+#define ZAPI_EVPN_L2_SAID_MAX                                                                     \
+	(2 + IPV6_MAX_BYTELEN + IPV4_MAX_BYTELEN + ZAPI_EVPN_NAMSIZ + 1 + ETH_ALEN)
 
 extern bool zapi_evpn_l2_said_same(const struct zapi_evpn_l2_said *a,
 				   const struct zapi_evpn_l2_said *b);
@@ -292,7 +295,8 @@ extern bool zapi_evpn_l2_said_decode(struct stream *s, const struct zapi_evpn_na
 
 /*
  * What an L3VNI_ADD says of the instance beside its name: what the devices of the
- * kernel have. The VRF is in the header of the message.
+ * kernel have, and apart from it the router MAC that is written on its endpoint. The
+ * VRF is in the header of the message.
  */
 struct zapi_evpn_l3_said {
 	/* the local address of the VXLAN device, IPADDR_NONE: it has none */
@@ -302,10 +306,12 @@ struct zapi_evpn_l3_said {
 	/* the MAC of the MAC-VLAN on the SVI, which other nodes can have too */
 	bool has_shared;
 	struct ethaddr shared;
+	/* as a bridge domain's */
+	struct ethaddr router_mac;
 };
 
 /* The most octets it has in a message */
-#define ZAPI_EVPN_L3_SAID_MAX (2 + IPV6_MAX_BYTELEN + ETH_ALEN + 1 + ETH_ALEN)
+#define ZAPI_EVPN_L3_SAID_MAX (2 + IPV6_MAX_BYTELEN + ETH_ALEN + 1 + ETH_ALEN + ETH_ALEN)
 
 extern bool zapi_evpn_l3_said_same(const struct zapi_evpn_l3_said *a,
 				   const struct zapi_evpn_l3_said *b);
@@ -313,7 +319,7 @@ extern void zapi_evpn_l3_said_encode(struct stream *s, const struct zapi_evpn_l3
 /* False if the message ends in it, or an address is of no such type. It says nothing then. */
 extern bool zapi_evpn_l3_said_decode(struct stream *s, struct zapi_evpn_l3_said *said);
 
-/* The router MAC that a route has with the address that nodes can share */
+/* The router MAC the devices give a route with the address that nodes can share */
 static inline const struct ethaddr *zapi_evpn_l3_said_rmac(const struct zapi_evpn_l3_said *said)
 {
 	return said->has_shared ? &said->shared : &said->own;
