@@ -60,12 +60,14 @@ struct world {
 	enum zebra_pd_set set;
 	enum zebra_pd_ask vrrp, sharp;
 	uint32_t vrrp_session, newest;
-	bool owes_in;	 /* the last client went, its write is still to come */
+	bool owes_in;	 /* the last client went, nothing has confirmed the hold */
 	bool letting_go; /* a release nobody has confirmed */
 	/* a counted answer said that the reason is on, or nothing */
 	bool evidence;
 	/* one said that it is off, then: no write, no message since */
 	int64_t shown_out;
+	/* the same of one that said that the device is held */
+	int64_t shown_in;
 
 	/* the device at the ifindex */
 	bool alive, flag, frr, other, carrier;
@@ -312,17 +314,25 @@ static void feed(struct world *w, struct zebra_pd_event ev)
 	if (ev.type == ZEBRA_PD_EV_READING && !counted)
 		CHECK(w,
 		      !memcmp(&before.reading, &w->pd.reading, sizeof(before.reading)) &&
-			      before.read_at == w->pd.read_at && before.last == w->pd.last &&
+			      before.read_at == w->pd.read_at &&
+			      /* a hold that is owed ends with the port, whatever comes */
+			      (before.last == w->pd.last ||
+			       (w->port && before.last == ZEBRA_PD_LAST_IN)) &&
 			      (act.write || act.look ||
 			       (before.counts == w->pd.counts && before.look == w->pd.look)),
 		      "a void answer was taken");
 	if (counted) {
 		w->evidence = !ev.reading.ok || ev.reading.frr;
 		w->shown_out = w->evidence || before.look_stale ? 0 : w->now;
+		w->shown_in = ev.reading.ok && ev.reading.frr &&
+					      !(ev.reading.carrier && macvlan(w)) &&
+					      !before.look_stale
+				      ? w->now
+				      : 0;
 	}
 	if (ev.type == ZEBRA_PD_EV_LINK || ev.type == ZEBRA_PD_EV_WRITTEN) {
 		w->evidence = false;
-		w->shown_out = 0;
+		w->shown_out = w->shown_in = 0;
 	}
 	if (sweep && !macvlan(w) && !w->port)
 		w->letting_go = true;
@@ -335,20 +345,16 @@ static void feed(struct world *w, struct zebra_pd_event ev)
 
 	switch (act.write) {
 	case ZEBRA_PD_NOBODY:
-		if (env.open && !w->port)
-			CHECK(w, !w->owes_in, "the write after the last client did not go");
 		CHECK(w, !env.open || !w->port || !sweep || w->evpn,
 		      "the old reason stays on a segment's port");
 		break;
 	case ZEBRA_PD_IN:
 		if (want == ZEBRA_PD_NOBODY) {
 			CHECK(w, w->owes_in, "a hold nobody asked for");
-			CHECK(w, !act.look && !w->pd.timer_at, "a look after the last client");
-			w->owes_in = false;
-		} else {
+			CHECK(w, !w->port, "a hold on a segment's port");
+		} else
 			CHECK(w, want == ZEBRA_PD_IN && !w->port, "a hold against the wishes");
-			CHECK(w, act.look, "a write without a look");
-		}
+		CHECK(w, act.look, "a write without a look");
 		break;
 	case ZEBRA_PD_OUT:
 		if (w->port) {
@@ -364,9 +370,11 @@ static void feed(struct world *w, struct zebra_pd_event ev)
 		CHECK(w, false, "not a direction to write");
 		break;
 	}
-	if (want == ZEBRA_PD_IN && env.open && !w->port && before.dir != ZEBRA_PD_IN)
+	if ((want == ZEBRA_PD_IN || w->owes_in) && env.open && !w->port &&
+	    before.dir != ZEBRA_PD_IN)
 		CHECK(w, act.write == ZEBRA_PD_IN, "a hold had to wait");
-	if (want == ZEBRA_PD_KEEP || (want == ZEBRA_PD_NOBODY && !w->letting_go) || w->port)
+	if (want == ZEBRA_PD_KEEP || (want == ZEBRA_PD_NOBODY && !w->letting_go && !w->owes_in) ||
+	    w->port)
 		CHECK(w, !act.look, "a look at a device that is not the loop's");
 
 	/* a release that nobody asks for any more ends with what shows it */
@@ -376,12 +384,19 @@ static void feed(struct world *w, struct zebra_pd_event ev)
 		w->letting_go = false;
 	}
 	CHECK(w, w->letting_go == (w->pd.last == ZEBRA_PD_LAST_OUT), "a release nobody asked for");
+	/* and so does a hold */
+	if (w->owes_in && w->pd.last != ZEBRA_PD_LAST_IN) {
+		CHECK(w, w->shown_in && w->now - w->shown_in < 30000,
+		      "a hold was given up before it was seen");
+		w->owes_in = false;
+	}
+	CHECK(w, w->owes_in == (w->pd.last == ZEBRA_PD_LAST_IN), "a hold nobody asked for");
 
 	if (act.write) {
 		queue(w, (struct request){ .in = act.write == ZEBRA_PD_IN });
 		w->writes++;
 		w->evidence = false;
-		w->shown_out = 0;
+		w->shown_out = w->shown_in = 0;
 	}
 	if (act.look) {
 		CHECK(w, w->pd.look == env.next_look, "a look without its number");
@@ -404,7 +419,8 @@ static void feed(struct world *w, struct zebra_pd_event ev)
 		looks += w->a[i].number == w->pd.look;
 	CHECK(w, looks == (w->pd.look ? 1 : 0), "a look that is out has not one answer to come");
 	/* whatever is wrong with the device, something comes that goes on with it */
-	if (env.open && (want == ZEBRA_PD_IN || want == ZEBRA_PD_OUT || w->letting_go))
+	if (env.open &&
+	    (want == ZEBRA_PD_IN || want == ZEBRA_PD_OUT || w->letting_go || w->owes_in))
 		CHECK(w, w->pd.look || w->n_timers, "the loop stands still");
 }
 
@@ -544,8 +560,10 @@ static void apply(struct world *w, enum event e)
 		break;
 	case E_SHARP_UP:
 		w->sharp = ZEBRA_PD_ASK_NONE;
-		if (!asked(w) && !w->owes_in)
+		/* the last word counts, also against a hold nothing has confirmed */
+		if (!asked(w))
 			w->letting_go = true;
+		w->owes_in = false;
 		feed(w, (struct zebra_pd_event){
 				.type = ZEBRA_PD_EV_UP, .client = ZEBRA_PD_SHARP, .session = 3 });
 		break;
@@ -619,7 +637,7 @@ static void apply(struct world *w, enum event e)
 		w->set = ZEBRA_PD_SET_NONE;
 		w->vrrp = w->sharp = ZEBRA_PD_ASK_NONE;
 		w->port = w->evpn = w->owes_in = w->letting_go = w->evidence = false;
-		w->shown_out = 0;
+		w->shown_out = w->shown_in = 0;
 		feed(w, (struct zebra_pd_event){ .type = ZEBRA_PD_EV_GONE });
 		CHECK(w,
 		      !w->pd.set && !w->pd.last && !w->pd.look && !w->pd.read_at &&
@@ -650,7 +668,7 @@ static bool holds(const struct world *w, enum zebra_pd_want want)
 
 static void drain(struct world *w)
 {
-	bool obeys = w->kernel != K_REFUSES && w->kernel != K_CARRIER;
+	bool obeys = w->kernel != K_REFUSES && w->kernel != K_CARRIER, owed;
 	enum zebra_pd_want want;
 
 	if (w->pass_due)
@@ -658,6 +676,9 @@ static void drain(struct world *w)
 	want = wanted(w);
 	if (w->letting_go)
 		want = ZEBRA_PD_OUT;
+	owed = w->owes_in;
+	if (owed)
+		want = ZEBRA_PD_IN;
 	for (int i = 0; i < 40; i++) {
 		if (w->nq || w->na || w->link) {
 			carry_out(w);
@@ -666,6 +687,9 @@ static void drain(struct world *w)
 			link_message(w);
 			continue;
 		}
+		/* it was seen held: what happens to the device after that is nobody's */
+		if (owed && !w->owes_in)
+			want = ZEBRA_PD_NOBODY;
 		if (!is_open(w) || !w->alive || w->port ||
 		    (want != ZEBRA_PD_IN && want != ZEBRA_PD_OUT) || holds(w, want))
 			break;
@@ -948,6 +972,7 @@ static void sequences(void)
 		CHECK(&w, !w.writes, "a write before the start is over");
 		PLAY(&w, "an end before the start is over", E_GATE, E_CARRY_OUT);
 		CHECK(&w, w.writes == 1 && w.frr && !w.carrier, "the device is not held");
+		drain(&w);
 		later(&w, 600000);
 		CHECK(&w, w.writes == 1, "more than one write");
 	}
@@ -998,13 +1023,41 @@ static void sequences(void)
 	drain(&w);
 	CHECK(&w, !w.frr && w.carrier, "the device stays down");
 
-	/* the last hold is one write, refused or not */
+	/* the last hold is refused, and goes until the kernel has it */
 	w = world_new(K_REFUSES, false);
-	PLAY(&w, "a refused last hold", E_GATE, E_VRRP_UP, E_CARRY_OUT, E_ANSWER);
-	w.writes = 0;
-	PLAY(&w, "a refused last hold", E_VRRP_END, E_CARRY_OUT);
+	PLAY(&w, "a refused last hold", E_GATE, E_VRRP_UP, E_CARRY_OUT, E_ANSWER, E_VRRP_END,
+	     E_CARRY_OUT, E_ANSWER);
+	CHECK(&w, !w.frr && w.pd.last == ZEBRA_PD_LAST_IN, "the hold was given up");
+	w.kernel = K_OBEYS;
+	timer(&w);
+	settle(&w);
+	CHECK(&w, w.frr && !w.carrier && !w.pd.last, "the device stays up");
+
+	/* a release behind it is the later word */
+	w = world_new(K_CARRIER, false);
+	PLAY(&w, "a last hold that is let go", E_GATE, E_VRRP_UP, E_CARRY_OUT, E_ANSWER,
+	     E_VRRP_END, E_CARRY_OUT, E_ANSWER, E_SHARP_UP);
+	drain(&w);
+	CHECK(&w, !w.frr && !w.pd.last && !w.n_timers, "the release did not end the hold");
+
+	/* the link comes up again under it before the kernel was looked at */
+	w = world_new(K_OBEYS, false);
+	PLAY(&w, "a flap during the last hold", E_GATE, E_VRRP_UP, E_CARRY_OUT, E_ANSWER,
+	     E_VRRP_END, E_CARRY_OUT, E_FLAP, E_LINK, E_ANSWER);
+	settle(&w);
+	CHECK(&w, w.pd.last == ZEBRA_PD_LAST_IN && w.n_timers, "up again, and given up");
+	timer(&w);
+	settle(&w);
+	CHECK(&w, w.frr && !w.carrier && !w.pd.last, "the device is up behind a flap");
+
+	/* seen held, it is nobody's: what others do to it then is theirs */
+	w = world_new(K_OBEYS, false);
+	PLAY(&w, "a last hold that is seen", E_GATE, E_VRRP_DOWN, E_CARRY_OUT, E_LINK, E_CARRY_OUT,
+	     E_ANSWER, E_CARRY_OUT, E_ANSWER, E_VRRP_END);
+	CHECK(&w, w.writes == 1 && !w.pd.last && !w.n_timers, "held already, and written again");
+	PLAY(&w, "a last hold that is seen", E_HAND_OFF, E_LINK);
 	later(&w, 600000);
-	CHECK(&w, w.writes == 1, "not one write");
+	CHECK(&w, w.writes == 1 && !w.frr, "the device of nobody was held again");
 
 	/* an answer that comes after minutes is as good as any */
 	w = world_new(K_OBEYS, false);
