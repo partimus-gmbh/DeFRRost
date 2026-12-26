@@ -3307,3 +3307,22 @@ tests_bgpd_test_bgp_evpn_router_mac_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_router_mac_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_router_mac_SOURCES = tests/bgpd/test_bgp_evpn_router_mac.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_router_mac.py
+
+# who has a MAC of this node's own, in every order
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_own_macs
+endif
+tests_bgpd_test_bgp_own_macs_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_own_macs_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_own_macs_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_own_macs_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_evpn_self_mac_changed \
+	-Wl,--wrap=bgp_evpn_announced_macs \
+	-Wl,--wrap=_event_add_timer_msec \
+	-Wl,--wrap=event_cancel \
+	# end
+tests_bgpd_test_bgp_own_macs_SOURCES = \
+	tests/bgpd/test_bgp_own_macs.c \
+	tests/bgpd/test_bgp_own_macs.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_own_macs.py
