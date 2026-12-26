@@ -34,6 +34,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_mac.h"
@@ -107,6 +108,32 @@ static void default_vrf(void)
 static void evpn_declared(bool on)
 {
 	zebra_vxlan_evpn_declared_set(on, VRF_DEFAULT_NAME);
+}
+
+/* The instances here are made by hand, without an inventory: the domain they are in serves */
+__typeof__(zevpn_domain_transport) __wrap_zevpn_domain_transport;
+
+bool __wrap_zevpn_domain_transport(void)
+{
+	return true;
+}
+
+/* and each one that is there is declared, as it is */
+__typeof__(zevpn_entry_declared) __wrap_zevpn_entry_declared;
+
+const struct zevpn_inst_entry *__wrap_zevpn_entry_declared(enum zevpn_inst_kind kind, vni_t vni,
+							   const struct zevpn_inst_key *key)
+{
+	static struct zevpn_inst_entry e;
+	const struct zebra_evpn *l2 = kind == ZEVPN_INST_L2 ? zebra_evpn_lookup(vni) : NULL;
+	const struct zebra_l3vni *l3 = kind == ZEVPN_INST_L3 ? zl3vni_lookup(vni) : NULL;
+
+	if (!l2 && !l3)
+		return NULL;
+	e = (struct zevpn_inst_entry){ .key = l2 ? l2->key : l3->key,
+				       .vni = vni,
+				       .incarnation = l2 ? l2->incarnation : l3->incarnation };
+	return &e;
 }
 
 /* A bridge and a VXLAN device of one VNI in it, made by hand */
