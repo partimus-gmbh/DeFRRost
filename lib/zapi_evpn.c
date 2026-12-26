@@ -372,7 +372,14 @@ const char *zapi_evpn_svi_text(enum zapi_evpn_svi svi)
 bool zapi_evpn_l2_said_same(const struct zapi_evpn_l2_said *a, const struct zapi_evpn_l2_said *b)
 {
 	return ipaddr_is_same(&a->source, &b->source) && a->group.s_addr == b->group.s_addr &&
-	       !strcmp(a->linux_vrf, b->linux_vrf) && a->svi == b->svi;
+	       !strcmp(a->linux_vrf, b->linux_vrf) && a->svi == b->svi &&
+	       !memcmp(&a->router_mac, &b->router_mac, ETH_ALEN);
+}
+
+/* The router MAC of an endpoint: zero for none, never one of a group */
+static bool router_mac_decode(struct stream *s, struct ethaddr *mac)
+{
+	return stream_get2(mac, s, ETH_ALEN) && !is_mcast_mac(mac);
 }
 
 void zapi_evpn_l2_said_encode(struct stream *s, const struct zapi_evpn_l2_said *said)
@@ -381,6 +388,7 @@ void zapi_evpn_l2_said_encode(struct stream *s, const struct zapi_evpn_l2_said *
 	stream_put_in_addr(s, &said->group);
 	name_part_encode(s, said->linux_vrf);
 	stream_putc(s, said->svi);
+	stream_put(s, &said->router_mac, ETH_ALEN);
 }
 
 bool zapi_evpn_l2_said_decode(struct stream *s, const struct zapi_evpn_name *name,
@@ -391,7 +399,8 @@ bool zapi_evpn_l2_said_decode(struct stream *s, const struct zapi_evpn_name *nam
 
 	memset(said, 0, sizeof(*said));
 	if (!source_decode(s, &read.source) || !stream_get2(&read.group, s, IPV4_MAX_BYTELEN) ||
-	    !name_part_decode(s, read.linux_vrf) || !stream_getc2(s, &svi) || svi >= ZAPI_EVPN_SVIS)
+	    !name_part_decode(s, read.linux_vrf) || !stream_getc2(s, &svi) ||
+	    svi >= ZAPI_EVPN_SVIS || !router_mac_decode(s, &read.router_mac))
 		return false;
 	if (!read.linux_vrf[0] != !name->tenant[0] ||
 	    (svi == ZAPI_EVPN_SVI_NO_TENANT) != !name->tenant[0])
@@ -405,7 +414,8 @@ bool zapi_evpn_l3_said_same(const struct zapi_evpn_l3_said *a, const struct zapi
 {
 	return ipaddr_is_same(&a->source, &b->source) && !memcmp(&a->own, &b->own, ETH_ALEN) &&
 	       a->has_shared == b->has_shared &&
-	       (!a->has_shared || !memcmp(&a->shared, &b->shared, ETH_ALEN));
+	       (!a->has_shared || !memcmp(&a->shared, &b->shared, ETH_ALEN)) &&
+	       !memcmp(&a->router_mac, &b->router_mac, ETH_ALEN);
 }
 
 void zapi_evpn_l3_said_encode(struct stream *s, const struct zapi_evpn_l3_said *said)
@@ -415,6 +425,7 @@ void zapi_evpn_l3_said_encode(struct stream *s, const struct zapi_evpn_l3_said *
 	stream_putc(s, said->has_shared);
 	if (said->has_shared)
 		stream_put(s, &said->shared, ETH_ALEN);
+	stream_put(s, &said->router_mac, ETH_ALEN);
 }
 
 bool zapi_evpn_l3_said_decode(struct stream *s, struct zapi_evpn_l3_said *said)
@@ -425,7 +436,8 @@ bool zapi_evpn_l3_said_decode(struct stream *s, struct zapi_evpn_l3_said *said)
 	memset(said, 0, sizeof(*said));
 	if (!source_decode(s, &read.source) || !stream_get2(&read.own, s, ETH_ALEN) ||
 	    !stream_getc2(s, &shared) || shared > 1 ||
-	    (shared && !stream_get2(&read.shared, s, ETH_ALEN)))
+	    (shared && !stream_get2(&read.shared, s, ETH_ALEN)) ||
+	    !router_mac_decode(s, &read.router_mac))
 		return false;
 	read.has_shared = shared;
 	*said = read;

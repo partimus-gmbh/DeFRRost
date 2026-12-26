@@ -234,7 +234,7 @@ static void not_built(const char *name, const char *json, const char *xpath)
 		 "\"evpn\":{" COMMUNITIES node "},"                                                                                          \
 		 "\"domain\":[{\"name\":\"dc\"," under                                                                                       \
 		 "\"transport\":{\"vxlan\":{\"admin-state\":\"enable\",\"endpoint\":[{\"name\":\"a\","                                       \
-		 "\"source-address\":\"192.0.2.1\",\"udp-port\":8472}]}},\"evpn\":{" COMMUNITIES dom                                         \
+		 "\"source-address\":\"192.0.2.1\",\"udp-port\":8472,\"router-mac\":\"02:00:00:00:00:01\"}]}},\"evpn\":{" COMMUNITIES dom    \
 		 "}}],"                                                                                                                      \
 		 "\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"t1\",\"domain\":[{"                                                                \
 		 "\"name\":\"dc\",\"endpoint\":\"a\",\"evpn\":{\"vni\":100,\"evi\":7,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
@@ -579,6 +579,48 @@ static void endpoint_address(const char *address, bool usable)
 		refused(name, json, want);
 }
 
+#define ROUTER_MAC(mac)	    ",\"router-mac\":\"" mac "\""
+#define MAC_1		    ROUTER_MAC("02:00:00:00:00:01")
+#define MAC_2		    ROUTER_MAC("02:00:00:00:00:02")
+#define TWO_ENDPOINTS(a, b) SVC(DOM_ENDPOINTS(ENDPOINT("a", a) "," ENDPOINT("b", b)))
+#define ONE_ADDRESS	    SOURCE("192.0.2.11")
+#define OTHER_ADDRESS	    SOURCE("192.0.2.12")
+
+/* A router MAC belongs to one address, and an address has one: as far as they are written */
+static void router_mac_cases(void)
+{
+	static const char *const no_station[] = { "00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff",
+						  "01:00:5e:00:00:01", "none" };
+	char json[1024], name[128];
+
+	accepted("router MAC: one for each address",
+		 TWO_ENDPOINTS(ONE_ADDRESS MAC_1, OTHER_ADDRESS MAC_2));
+	accepted("router MAC: an address with two ports has one",
+		 TWO_ENDPOINTS(ONE_ADDRESS MAC_1, ONE_ADDRESS ",\"udp-port\":8472" MAC_1));
+	accepted("router MAC: auto beside a written one, at one address and at two",
+		 SVC(DOM_ENDPOINTS(ENDPOINT("a", ONE_ADDRESS MAC_1) "," ENDPOINT(
+			 "b", ONE_ADDRESS ROUTER_MAC("auto")) "," ENDPOINT("c", OTHER_ADDRESS))));
+	accepted("router MAC: auto at two addresses",
+		 TWO_ENDPOINTS(ONE_ADDRESS ROUTER_MAC("auto"), OTHER_ADDRESS ROUTER_MAC("auto")));
+	refused("router MAC: one at two addresses",
+		TWO_ENDPOINTS(ONE_ADDRESS MAC_1, OTHER_ADDRESS MAC_1),
+		"the endpoints a and b have the router MAC 02:00:00:00:00:01 at two addresses, 192.0.2.11 and 192.0.2.12: peers send to one of them alone");
+	refused("router MAC: two at one address",
+		TWO_ENDPOINTS(ONE_ADDRESS MAC_1, ONE_ADDRESS ",\"udp-port\":8472" MAC_2),
+		"the endpoints a and b have the address 192.0.2.11 with two router MACs, 02:00:00:00:00:01 and 02:00:00:00:00:02");
+	refused("router MAC: the third endpoint has that of the first",
+		SVC(DOM_ENDPOINTS(ENDPOINT("a", ONE_ADDRESS MAC_1) "," ENDPOINT(
+			"b", OTHER_ADDRESS) "," ENDPOINT("c", SOURCE("2001:db8::1") MAC_1))),
+		"the endpoints a and c have the router MAC 02:00:00:00:00:01 at two addresses, 192.0.2.11 and 2001:db8::1: peers send to one of them alone");
+	for (size_t i = 0; i < array_size(no_station); i++) {
+		snprintfrr(name, sizeof(name), "router MAC: %s, refused", no_station[i]);
+		snprintfrr(json, sizeof(json),
+			   SVC(DOM_ENDPOINTS(ENDPOINT("a", ONE_ADDRESS ROUTER_MAC("%s")))),
+			   no_station[i]);
+		unparsed(name, json);
+	}
+}
+
 static void endpoint_cases(void)
 {
 	static const char *const usable[] = { "192.0.2.1", "240.0.0.1", "2001:db8::1", "fd00::1" };
@@ -613,6 +655,8 @@ static void endpoint_cases(void)
 		 SVC(DOM_ENDPOINTS(ENDPOINT("a", "\"udp-port\":4789"))));
 	unparsed("endpoint: the port zero",
 		 SVC(DOM_ENDPOINTS(ENDPOINT("a", SOURCE("192.0.2.11") ",\"udp-port\":0"))));
+
+	router_mac_cases();
 
 	tree = parsed(SVC(DOM_ENDPOINTS(ENDPOINT("a", SOURCE("192.0.2.11")))));
 	port = tree && yang_dnode_exists(tree, X_PORT_A) ? yang_dnode_get_string(tree, X_PORT_A)
@@ -1346,17 +1390,20 @@ static void inventory_cases(void)
 		     parsed_unvalidated(TREE(VRF_DFLT_ENTRY, DOM_ONLY "," VPLS_NO_VNI)), "");
 }
 
-/* "name address port", "none" */
+/* "name address port", with a router MAC " MAC" behind it, "none" */
 static void endpoint_text(const struct zevpn_inst_endpoint *ep, char *buf, size_t size)
 {
 	if (IS_IPADDR_NONE(&ep->source))
 		snprintfrr(buf, size, "none");
-	else
+	else if (is_zero_mac(&ep->router_mac))
 		snprintfrr(buf, size, "%s %pIA %u", ep->name, &ep->source, ep->udp_port);
+	else
+		snprintfrr(buf, size, "%s %pIA %u %pEA", ep->name, &ep->source, ep->udp_port,
+			   &ep->router_mac);
 }
 
 #define ENDPOINT_D ENDPOINT("default", SOURCE("192.0.2.11"))
-#define ENDPOINT_B ENDPOINT("b", SOURCE("2001:db8::1") ",\"udp-port\":8472")
+#define ENDPOINT_B ENDPOINT("b", SOURCE("2001:db8::1") ",\"udp-port\":8472" MAC_1)
 
 /*
  * The endpoint of a bridge domain and of its tenant: with one named default
@@ -1388,7 +1435,7 @@ static void inventory_endpoints(void)
 		wrong += darr_len(inv) != 2;
 		darr_foreach_p (inv, e) {
 			const char *want = names[e->key.kind == ZEVPN_INST_L3]
-						   ? "b 2001:db8::1 8472"
+						   ? "b 2001:db8::1 8472 02:00:00:00:00:01"
 					   : has_default ? "default 192.0.2.11 4789"
 							 : "none";
 			char got[128];

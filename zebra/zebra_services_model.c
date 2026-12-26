@@ -690,6 +690,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "domain/transport/vxlan/endpoint", SVC_Z },
 	{ "domain/transport/vxlan/endpoint/source-address", SVC_Z },
 	{ "domain/transport/vxlan/endpoint/udp-port", SVC_Z },
+	{ "domain/transport/vxlan/endpoint/router-mac", SVC_Z },
 	{ "domain/underlay-vrf", SVC_Z | SVC_B },
 	{ "domain/evpn/default-gateway-community/receive", SVC_Z },
 	{ "domain/evpn/arp-nd-community/send", SVC_Z },
@@ -922,7 +923,61 @@ static int svc_check_one_domain(const struct lyd_node *services, char *errmsg, s
 	return NB_OK;
 }
 
-/* Each endpoint of domain has an address of a VTEP, also one that nobody uses. */
+/* The router MAC written on endpoint, zero and false: none, it is auto */
+static bool svc_endpoint_router_mac(const struct lyd_node *endpoint, struct ethaddr *mac)
+{
+	const char *value = yang_dnode_get_string(endpoint, "router-mac");
+
+	memset(mac, 0, sizeof(*mac));
+	if (strmatch(value, "auto"))
+		return false;
+	yang_str2mac(value, mac);
+	return true;
+}
+
+/*
+ * One router MAC has one address, and one address one router MAC: a receiver has
+ * one tunnel for each router MAC. What an auto one is, the devices say later.
+ */
+static int svc_check_router_macs(const struct lyd_node *vxlan, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *a, *b;
+	struct ethaddr mac_a, mac_b;
+	struct ipaddr ip_a, ip_b;
+	bool same_mac;
+
+	LY_LIST_FOR (lyd_child(vxlan), a) {
+		if (strcmp(a->schema->name, "endpoint") || !svc_endpoint_router_mac(a, &mac_a))
+			continue;
+		yang_dnode_get_ip(&ip_a, a, "source-address");
+		LY_LIST_FOR (a->next, b) {
+			if (strcmp(b->schema->name, "endpoint") ||
+			    !svc_endpoint_router_mac(b, &mac_b))
+				continue;
+			yang_dnode_get_ip(&ip_b, b, "source-address");
+			same_mac = !memcmp(&mac_a, &mac_b, ETH_ALEN);
+			if (same_mac == ipaddr_is_same(&ip_a, &ip_b))
+				continue;
+			if (same_mac)
+				snprintfrr(errmsg, errmsg_len,
+					   "the endpoints %s and %s have the router MAC %pEA at two addresses, %pIA and %pIA: peers send to one of them alone",
+					   yang_dnode_get_string(a, "name"),
+					   yang_dnode_get_string(b, "name"), &mac_a, &ip_a, &ip_b);
+			else
+				snprintfrr(errmsg, errmsg_len,
+					   "the endpoints %s and %s have the address %pIA with two router MACs, %pEA and %pEA",
+					   yang_dnode_get_string(a, "name"),
+					   yang_dnode_get_string(b, "name"), &ip_a, &mac_a, &mac_b);
+			return NB_ERR_VALIDATION;
+		}
+	}
+	return NB_OK;
+}
+
+/*
+ * Each endpoint of domain has an address of a VTEP, and the pairs of address and
+ * router MAC fit each other: also those that nobody uses.
+ */
 static int svc_check_endpoints(const struct lyd_node *domain, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *vxlan = yang_dnode_get(domain, "transport/vxlan"), *child, *leaf;
@@ -941,7 +996,7 @@ static int svc_check_endpoints(const struct lyd_node *domain, char *errmsg, size
 			   &ip);
 		return NB_ERR_VALIDATION;
 	}
-	return NB_OK;
+	return vxlan ? svc_check_router_macs(vxlan, errmsg, errmsg_len) : NB_OK;
 }
 
 /*
@@ -996,6 +1051,7 @@ static struct zevpn_inst_entry *svc_inventory_add(struct zevpn_inst_entry **inv,
 			sizeof(e->endpoint.name));
 		yang_dnode_get_ip(&e->endpoint.source, endpoint, "source-address");
 		e->endpoint.udp_port = yang_dnode_get_uint16(endpoint, "udp-port");
+		svc_endpoint_router_mac(endpoint, &e->endpoint.router_mac);
 	}
 	return e;
 }

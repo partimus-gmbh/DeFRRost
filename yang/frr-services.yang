@@ -79,6 +79,11 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-26 {
+    description
+      "endpoint/router-mac: the router MAC beside the address of a VXLAN
+       endpoint.";
+  }
   revision 2026-12-25 {
     description
       "endpoint: the VXLAN endpoints of a domain by name, each an
@@ -1163,6 +1168,27 @@ module frr-services {
                 default "4789";
                 description
                   "The UDP destination port of the VXLAN device.";
+              }
+              leaf router-mac {
+                type auto-or-mac;
+                default "auto";
+                description
+                  "The router MAC of the routes that have source-address
+                   as next hop: the MAC/IP routes of the bridge domains
+                   and the IP prefix routes of the tenants that use the
+                   endpoint. Peers send all routed packets for one router
+                   MAC to one address, so each address needs a MAC of its
+                   own. Refused are one MAC at two addresses and two MACs
+                   at one address, as far as both are written.
+                   auto: what the devices of the tenant's L3VNI have, the
+                   anycast MAC of a macvlan on its SVI, else the MAC of
+                   the SVI.
+                   FRR gives the MAC to no device. One of the tenant's
+                   has to have it, or routed packets are dropped here. A
+                   route of a peer that has a MAC in use here is not
+                   imported. advertise-primary-ip has a pair of its own:
+                   its routes have its MAC, except where its address is
+                   that of the endpoint.";
               }
             }
           }

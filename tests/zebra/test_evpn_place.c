@@ -474,6 +474,28 @@ static void every_source(void)
 	result("place: the source that bgpd may be told with an endpoint", ok);
 }
 
+/* The MAC of an endpoint goes with its address alone, whatever its port is */
+static void every_router_mac(void)
+{
+	const struct ipaddr sources[] = {
+		address("192.0.2.11"), address("192.0.2.12"), address("2001:db8::1"), {}
+	};
+	bool ok = true;
+
+	for (unsigned int e = 0; e < 4; e++)
+		for (unsigned int s = 0; s < 4; s++)
+			for (uint8_t last = 0; last < 2; last++) {
+				struct zevpn_inst_endpoint endpoint = endpoints[e];
+				bool its = e && (e == 3 ? s == 2 : s == 0);
+				struct ethaddr mac;
+
+				endpoint.router_mac.octet[5] = last;
+				mac = zevpn_endpoint_router_mac(&endpoint, &sources[s]);
+				ok &= mac.octet[5] == (its ? last : 0);
+			}
+	result("place: the router MAC of an endpoint goes with its address", ok);
+}
+
 /* Two MAC-VLANs: absent, down, up in the SVI's VRF, up in another one, up on another interface */
 static void every_macvlan(void)
 {
@@ -2133,6 +2155,7 @@ int main(int argc, char **argv)
 	every_place();
 	every_endpoint();
 	every_source();
+	every_router_mac();
 	every_macvlan();
 	every_word();
 	every_svi_word();

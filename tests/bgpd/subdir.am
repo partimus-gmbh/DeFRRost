@@ -2686,6 +2686,8 @@ tests_bgpd_test_bgp_model_evpn_bd_tenant_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_model_evpn_bd_tenant_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_model_evpn_bd_tenant_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_model_evpn_bd_tenant_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_mac_announced_ask \
+	-Wl,--wrap=bgp_mac_announced_any \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	-Wl,--wrap=bgp_evpn_es_evi_vrf_ref \
@@ -3297,3 +3299,32 @@ nodist_tests_bgpd_test_bgp_nht_neighbor_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_nht_neighbor.py
+
+# the tunnel address and the router MAC of a route, over all that decides them
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_router_mac
+endif
+tests_bgpd_test_bgp_evpn_router_mac_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_router_mac_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_router_mac_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_router_mac_SOURCES = tests/bgpd/test_bgp_evpn_router_mac.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_router_mac.py
+
+# who has a MAC of this node's own, in every order
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_own_macs
+endif
+tests_bgpd_test_bgp_own_macs_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_own_macs_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_own_macs_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_own_macs_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_evpn_self_mac_changed \
+	-Wl,--wrap=bgp_evpn_announced_macs \
+	-Wl,--wrap=_event_add_timer_msec \
+	-Wl,--wrap=event_cancel \
+	# end
+tests_bgpd_test_bgp_own_macs_SOURCES = \
+	tests/bgpd/test_bgp_own_macs.c \
+	tests/bgpd/test_bgp_own_macs.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_own_macs.py

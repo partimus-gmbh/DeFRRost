@@ -34,6 +34,7 @@
 #include "bgpd/bgp_evpn_bd_link.h"
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_gateway_owner.h"
+#include "bgpd/bgp_evpn_router_mac.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_encap_types.h"
@@ -834,11 +835,105 @@ void bgp_evpn_xxport_delete_ecomm(void *val)
 	ecommunity_free(&ecomm);
 }
 
+static struct bgp_evpn_rmac_pair evpn_primary_pair(const struct bgp *bgp_vrf)
+{
+	return (struct bgp_evpn_rmac_pair){ .address = bgp_vrf->evpn_info->pip_ip,
+					    .mac = bgp_vrf->evpn_info->pip_rmac };
+}
+
+/* The pair of the routes that a tenant announces itself */
+static struct bgp_evpn_rmac_pair evpn_tenant_pair(const struct bgp *bgp_vrf, bool primary)
+{
+	const struct bgp_evpn_rmac_pair own = evpn_primary_pair(bgp_vrf);
+	const struct bgp_evpn_rmac_facts facts = {
+		.instance = { .address = bgp_vrf->originator_ip,
+			      .mac = bgp_vrf->evpn_info->said.router_mac },
+		.tenant = &bgp_vrf->evpn_info->said,
+		.primary = primary ? &own : NULL,
+	};
+
+	return bgp_evpn_rmac_choose(&facts);
+}
+
+/*
+ * The pair of the MAC/IP routes of vpn, which is linked to a tenant with an L3VNI.
+ * primary: of a route that is this node's alone, if the tenant advertises the pair.
+ */
+static struct bgp_evpn_rmac_pair evpn_bd_pair(const struct evpn_bd *vpn, bool primary)
+{
+	struct bgp *bgp_vrf = vpn->bgp_vrf;
+	const struct bgp_evpn_rmac_pair own = evpn_primary_pair(bgp_vrf);
+	const struct bgp_evpn_rmac_facts facts = {
+		.instance = { .address = vpn->originator_ip, .mac = vpn->router_mac },
+		.tenant = &bgp_vrf->evpn_info->said,
+		.primary = primary && !bgp_evpn_primary_not_used(bgp_vrf, &vpn->originator_ip)
+				   ? &own
+				   : NULL,
+	};
+
+	return bgp_evpn_rmac_choose(&facts);
+}
+
+static bool pair_is_elsewhere(const struct bgp_evpn_rmac_pair *pair,
+			      const struct bgp_evpn_rmac_pair other, struct ipaddr *address)
+{
+	if (is_zero_mac(&pair->mac) || memcmp(&pair->mac, &other.mac, ETH_ALEN) ||
+	    ipaddr_is_same(&pair->address, &other.address))
+		return false;
+	*address = other.address;
+	return true;
+}
+
+/*
+ * Whether routes of this node have the router MAC of pair beside another address too: a
+ * peer sends the packets for both to one of them.
+ */
+static bool evpn_pair_elsewhere(const struct bgp_evpn_rmac_pair *pair, struct ipaddr *address)
+{
+	struct listnode *node, *vni_node;
+	struct bgp *bgp_vrf;
+	struct evpn_bd *vpn;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
+		if (!bgp_vrf->l3vni || !bgp_vrf->evpn_info)
+			continue;
+		if (pair_is_elsewhere(pair, evpn_tenant_pair(bgp_vrf, false), address))
+			return true;
+		if (!bgp_evpn_primary_not_used(bgp_vrf, &bgp_vrf->originator_ip) &&
+		    pair_is_elsewhere(pair, evpn_tenant_pair(bgp_vrf, true), address))
+			return true;
+		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, vni_node, vpn))
+			if (evpn_bd_announces_rmac(vpn) &&
+			    pair_is_elsewhere(pair, evpn_bd_pair(vpn, false), address))
+				return true;
+	}
+	return false;
+}
+
+bool bgp_evpn_bd_rmac(struct evpn_bd *vpn, struct ethaddr *mac, struct ipaddr *elsewhere)
+{
+	struct bgp_evpn_rmac_pair pair;
+
+	if (!evpn_bd_announces_rmac(vpn))
+		return false;
+	pair = evpn_bd_pair(vpn, false);
+	*mac = pair.mac;
+	if (!evpn_pair_elsewhere(&pair, elsewhere))
+		*elsewhere = (struct ipaddr){};
+	return true;
+}
+
+bool bgp_evpn_tenant_rmac_elsewhere(const struct bgp *bgp_vrf, struct ipaddr *elsewhere)
+{
+	const struct bgp_evpn_rmac_pair pair = evpn_tenant_pair(bgp_vrf, false);
+
+	return bgp_vrf->l3vni && evpn_pair_elsewhere(&pair, elsewhere);
+}
+
 static void bgp_evpn_get_rmac_nexthop(struct evpn_bd *vpn, const struct prefix_evpn *p,
 				      struct attr *attr, uint8_t flags)
 {
-	struct bgp *bgp_vrf = vpn->bgp_vrf;
-	struct ethaddr rmac;
+	struct bgp_evpn_rmac_pair pair;
 
 	bgp_attr_set_rmac(attr, &(struct ethaddr){ 0 });
 	/* an IP-VRF without its L3VNI gives a route none of its attributes */
@@ -852,18 +947,12 @@ static void bgp_evpn_get_rmac_nexthop(struct evpn_bd *vpn, const struct prefix_e
 	 * in case of route is self MAC-IP,
 	 * advertise-pip and advertise-svi-ip features
 	 * are enabled.
-	 * Otherwise, for all host MAC-IP route's
-	 * copy anycast RMAC.
+	 * Otherwise a host's route has the address of the bridge domain, and
+	 * the router MAC of its endpoint or else the anycast RMAC.
 	 */
-	if (CHECK_FLAG(flags, BGP_EVPN_MACIP_TYPE_SVI_IP) &&
-	    !bgp_evpn_primary_not_used(bgp_vrf, &vpn->originator_ip)) {
-		/* copy sys rmac and the system IP of the VTEP-IP family */
-		bgp_attr_set_rmac(attr, &bgp_vrf->evpn_info->pip_rmac);
-		bgp_evpn_vtep_ip_to_attr_nh(&bgp_vrf->evpn_info->pip_ip, attr);
-	} else {
-		rmac = bgp_evpn_vrf_rmac(bgp_vrf);
-		bgp_attr_set_rmac(attr, &rmac);
-	}
+	pair = evpn_bd_pair(vpn, CHECK_FLAG(flags, BGP_EVPN_MACIP_TYPE_SVI_IP));
+	bgp_attr_set_rmac(attr, &pair.mac);
+	bgp_evpn_vtep_ip_to_attr_nh(&pair.address, attr);
 }
 
 /*
@@ -5095,7 +5184,7 @@ static bool evpn_route_has_rmac(struct bgp_path_info *route, const void *event)
 }
 
 /*
- * A local MAC appeared or went away (bgp_mac): a remote route whose router MAC
+ * A MAC of this node's own appeared or went away (bgp_mac): a remote route whose router MAC
  * it is leaves or enters the VRFs importing it, see evpn_vrf_import_facts_get().
  */
 void bgp_evpn_self_mac_changed(const struct ethaddr *mac)
@@ -5111,6 +5200,44 @@ void bgp_evpn_self_mac_changed(const struct ethaddr *mac)
 
 	if (bgp_evpn)
 		bgp_evpn_import_walk(bgp_evpn, EVPN_IMPORT_UPDATE, tenants, &routes);
+}
+
+/* Many instances have the one MAC of their endpoint: it is there once for a row of them */
+static void announced_mac(struct ethaddr **macs, const struct ethaddr *mac)
+{
+	const unsigned int n = darr_len(*macs);
+
+	if (!is_zero_mac(mac) && (!n || memcmp(&(*macs)[n - 1], mac, ETH_ALEN)))
+		*darr_append(*macs) = *mac;
+}
+
+static void announced_mac_of_bd(struct hash_bucket *bucket, void *arg)
+{
+	struct evpn_bd *vpn = bucket->data;
+
+	if (evpn_bd_announces_rmac(vpn))
+		announced_mac(arg, &vpn->router_mac);
+}
+
+struct ethaddr *bgp_evpn_announced_macs(void)
+{
+	struct bgp *bgp_evpn = bgp_get_evpn(), *bgp_vrf;
+	struct ethaddr *macs = NULL;
+	struct listnode *node;
+
+	if (!bgp_evpn || !bgp_evpn->evpn_bd_hash)
+		return NULL;
+	hash_iterate(bgp_evpn->evpn_bd_hash, announced_mac_of_bd, &macs);
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
+		if (!bgp_vrf->l3vni || !bgp_vrf->evpn_info)
+			continue;
+		announced_mac(&macs, &bgp_vrf->evpn_info->said.router_mac);
+		/* the SVI's MAC is that of an interface */
+		if (!bgp_evpn_primary_not_used(bgp_vrf, &bgp_vrf->originator_ip) &&
+		    memcmp(&bgp_vrf->evpn_info->pip_rmac, &bgp_vrf->evpn_info->said.own, ETH_ALEN))
+			announced_mac(&macs, &bgp_vrf->evpn_info->pip_rmac);
+	}
+	return macs;
 }
 
 void bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf)
@@ -6126,6 +6253,8 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	if (evpn_bd_is_live(vpn))
 		bgp_tip_del(bgp, &vpn->originator_ip);
 	UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE);
+	if (!is_zero_mac(&vpn->router_mac))
+		bgp_mac_announced_ask();
 	/* a configured VNI stays: its link follows what zebra no longer binds */
 	evpn_bd_relink_l3vni(vpn, NULL, false);
 
@@ -7811,6 +7940,9 @@ static void evpn_bd_link_to_l3vni(struct evpn_bd *vpn, struct bgp *bgp_vrf)
 
 	bgp_evpn_es_evi_vrf_ref(vpn);
 	bgp_evpn_es_words_ask_all(vpn);
+	/* its routes can have a router MAC from now on */
+	if (!is_zero_mac(&vpn->router_mac))
+		bgp_mac_announced_ask();
 }
 
 /*
@@ -7883,6 +8015,7 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 	/* Set values - RD and RT set to defaults. */
 	vpn->vni = vni;
 	vpn->originator_ip = *originator_ip;
+	vpn->router_mac = said->router_mac;
 	vpn->svi = said->svi;
 	vpn->mcast_grp = said->group;
 	vpn->vxlan_flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
@@ -8266,7 +8399,8 @@ static void bgp_evpn_pip_ip_not_applied_log(struct bgp *bgp_vrf)
  * one. The system MAC is the static one where the advertisement is on and
  * the static IP applies or none is configured (a static MAC alone is the
  * classic "advertise-pip ip 0.0.0.0 mac M"), else this node's own one as
- * zebra said it: a static IP that is not applied takes its MAC with it, a
+ * zebra said it, and that of the endpoint where the system IP is the endpoint's
+ * (bgp_evpn_rmac_primary()): a static IP that is not applied takes its MAC with it, a
  * receiving VTEP never sees the configured MAC beside the derived IP.
  * Whether a route has the pair is bgp_evpn_primary_not_used()'s.
  *
@@ -8282,7 +8416,7 @@ bool bgp_evpn_derive_pip(struct bgp *bgp_vrf)
 	struct ipaddr *pip_ip_static = &info->pip_ip_static;
 	struct ipaddr pip_ip = { .ipa_type = IPADDR_NONE };
 	struct bgp *bgp_evpn = bgp_get_evpn();
-	struct ethaddr pip_rmac;
+	struct ethaddr configured = {}, pip_rmac;
 	struct interface *ifp;
 	struct in6_addr addr;
 	char reason[BGP_EVPN_PIP_REASON_LEN];
@@ -8306,10 +8440,9 @@ bool bgp_evpn_derive_pip(struct bgp *bgp_vrf)
 		ipaddr_set_v4(&pip_ip, bgp_evpn->router_id);
 	}
 
-	if (info->advertise_pip && static_applies && !is_zero_mac(&info->pip_rmac_static))
-		pip_rmac = info->pip_rmac_static;
-	else
-		pip_rmac = info->said.own;
+	if (info->advertise_pip && static_applies)
+		configured = info->pip_rmac_static;
+	pip_rmac = bgp_evpn_rmac_primary(&pip_ip, &info->said, &configured);
 
 	changed = !ipaddr_is_same(&info->pip_ip, &pip_ip) ||
 		  memcmp(&info->pip_rmac, &pip_rmac, ETH_ALEN) != 0;
@@ -8319,6 +8452,14 @@ bool bgp_evpn_derive_pip(struct bgp *bgp_vrf)
 			   &info->pip_rmac, &pip_ip, &pip_rmac);
 	info->pip_ip = pip_ip;
 	info->pip_rmac = pip_rmac;
+	/*
+	 * Also without another pair: whether routes have it, and what zebra said, are news too.
+	 * With no MAC written here and none announced there is nothing to find or to lose, and
+	 * a tenant comes here at each move of its L3VNI.
+	 */
+	if (!is_zero_mac(&info->said.router_mac) || !is_zero_mac(&info->pip_rmac_static) ||
+	    bgp_mac_announced_any())
+		bgp_mac_announced_ask();
 	return changed;
 }
 
@@ -8445,6 +8586,9 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, const struct zapi_evp
 	/* set the right filter - are we using l3vni only for prefix routes?
 	 * The message also comes for a running L3VNI whose filter changed.
 	 */
+	if (listcount(bgp_vrf->l2vnis) &&
+	    !!CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY) != !!filter)
+		bgp_mac_announced_ask();
 	if (filter)
 		SET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY);
 	else
@@ -8898,7 +9042,8 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator
 	vpn = evpn_bd_lookup(bgp, vni);
 	if (vpn) {
 		if (evpn_bd_is_live(vpn) && ipaddr_is_same(&vpn->originator_ip, originator_ip) &&
-		    IPV4_ADDR_SAME(&vpn->mcast_grp, &said->group) && vpn->svi == said->svi) {
+		    IPV4_ADDR_SAME(&vpn->mcast_grp, &said->group) && vpn->svi == said->svi &&
+		    !memcmp(&vpn->router_mac, &said->router_mac, ETH_ALEN)) {
 			/* Probably some other param has changed that we don't
 			 * care about. But a new zebra confirms with it what an
 			 * earlier one said: only now the VNI may get a link.
@@ -8908,6 +9053,10 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator
 			return 0;
 		}
 
+		/* in front of the relink, which makes routes with it */
+		if (memcmp(&vpn->router_mac, &said->router_mac, ETH_ALEN))
+			bgp_mac_announced_ask();
+		vpn->router_mac = said->router_mac;
 		bgp_evpn_mcast_grp_change(bgp, vpn, said->group);
 
 		/* the VNI goes into the VRF of its tenant, or out of it */
@@ -8958,6 +9107,8 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *originator
 
 	/* Mark as "live" */
 	SET_FLAG(vpn->flags, EVPN_BD_FLAG_LIVE);
+	if (!is_zero_mac(&vpn->router_mac))
+		bgp_mac_announced_ask();
 
 	/* Tunnel is newly active.
 	 * Add TIP to tip_hash of the EVPN underlay instance (bgp_get_evpn()).
@@ -9084,6 +9235,10 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 		ecommunity_free(&bgp->evpn_info->soo);
 		XFREE(MTYPE_BGP_EVPN_INFO, bgp->evpn_info);
 	}
+
+	/* its bridge domains and its L3VNI announce nothing any more */
+	if (bgp_mac_announced_any())
+		bgp_mac_announced_ask();
 
 	/* The configured RD goes with its text */
 	UNSET_FLAG(bgp->vrf_flags, BGP_VRF_RD_CFGD);
@@ -9353,8 +9508,7 @@ static bool bgp_evpn_pip_ip_usable(struct bgp *bgp_vrf, const struct ipaddr *vte
 
 struct ethaddr bgp_evpn_vrf_rmac(const struct bgp *bgp_vrf)
 {
-	return bgp_vrf->evpn_info ? *zapi_evpn_l3_said_rmac(&bgp_vrf->evpn_info->said)
-				  : (struct ethaddr){};
+	return bgp_vrf->evpn_info ? evpn_tenant_pair(bgp_vrf, false).mac : (struct ethaddr){};
 }
 
 const char *bgp_evpn_primary_not_used(struct bgp *bgp_vrf, const struct ipaddr *vtep_ip)
@@ -9377,8 +9531,8 @@ const char *bgp_evpn_primary_not_used(struct bgp *bgp_vrf, const struct ipaddr *
 void bgp_evpn_fill_rmac_nh_to_attr(struct bgp *bgp_vrf, struct attr *attr, struct prefix_evpn *evp,
 				   struct ipaddr *vtep_ip)
 {
+	struct bgp_evpn_rmac_pair pair;
 	const char *not_used;
-	struct ethaddr rmac;
 
 	if (!bgp_vrf || !attr)
 		return;
@@ -9393,27 +9547,11 @@ void bgp_evpn_fill_rmac_nh_to_attr(struct bgp *bgp_vrf, struct attr *attr, struc
 			   vrf_id_to_name(bgp_vrf->vrf_id), evp, &bgp_vrf->evpn_info->pip_ip,
 			   &bgp_vrf->originator_ip, not_used);
 
-	if (not_used) {
-		rmac = bgp_evpn_vrf_rmac(bgp_vrf);
-		bgp_attr_set_rmac(attr, &rmac);
-		if (IS_IPADDR_V4(&bgp_vrf->originator_ip)) {
-			attr->nexthop = bgp_vrf->originator_ip.ipaddr_v4;
-			attr->mp_nexthop_global_in = bgp_vrf->originator_ip.ipaddr_v4;
-			attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
-			bgp_attr_set(attr, BGP_ATTR_NEXT_HOP);
-		} else {
-			IPV6_ADDR_COPY(&attr->mp_nexthop_global, &bgp_vrf->originator_ip.ipaddr_v6);
-			attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
-		}
-		if (vtep_ip)
-			*vtep_ip = bgp_vrf->originator_ip;
-	} else {
-		/* copy sys rmac and the system IP of the VTEP-IP family */
-		bgp_attr_set_rmac(attr, &bgp_vrf->evpn_info->pip_rmac);
-		bgp_evpn_vtep_ip_to_attr_nh(&bgp_vrf->evpn_info->pip_ip, attr);
-		if (vtep_ip)
-			*vtep_ip = bgp_vrf->evpn_info->pip_ip;
-	}
+	pair = evpn_tenant_pair(bgp_vrf, !not_used);
+	bgp_attr_set_rmac(attr, &pair.mac);
+	bgp_evpn_vtep_ip_to_attr_nh(&pair.address, attr);
+	if (vtep_ip)
+		*vtep_ip = pair.address;
 }
 
 static uint32_t bgp_evpn_addpath_id_for_path(const struct bgp *bgp, const struct bgp_path_info *pi,

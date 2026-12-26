@@ -1671,6 +1671,8 @@ static void mevpn_vrf_rt2_apply(struct bgp *bgp_vrf, bool asymmetric)
 		SET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY);
 	else
 		UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY);
+	/* the router MACs of the bridge domains go or come with the L3 attributes */
+	bgp_mac_announced_ask();
 	if (!bgp_evpn)
 		return;
 	for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn))
