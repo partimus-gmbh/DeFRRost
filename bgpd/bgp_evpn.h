@@ -194,7 +194,7 @@ extern bool bgp_path_evpn_gateway(const struct bgp_path_info *pi, struct bgp_evp
  */
 /*
  * Why the IP prefix route that a tenant made in gateway mode has no gateway IP and
- * goes to this VTEP: "noNextHop", "linkLocal" or "otherFamily" of its source.
+ * goes to this VTEP: "noNextHop", "linkLocal" or "otherFamily", as it was made.
  * NULL for every other route.
  */
 extern const char *bgp_evpn_type5_no_gateway(const struct bgp_path_info *route);

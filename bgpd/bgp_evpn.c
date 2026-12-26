@@ -2149,6 +2149,8 @@ struct type5_ask {
 	struct bgp_labels labels;
 	struct ipaddr vtep_ip;
 	uint32_t id;
+	/* what the attribute has for a gateway IP, in gateway mode */
+	enum bgp_evpn_type5_gateway gateway;
 };
 
 static enum bgp_evpn_type5_mode type5_mode(const struct bgp *bgp_vrf, afi_t afi)
@@ -2296,28 +2298,20 @@ const char *bgp_evpn_type5_no_gateway(const struct bgp_path_info *route)
 	const struct bgp_path_info_extra_type5 *type5 = route->extra && route->extra->evpn
 								? route->extra->evpn->type5
 								: NULL;
-	const struct bgp_path_info *source;
-	const struct bgp_table *table;
-	struct ipaddr gateway;
 
-	if (!type5 || !type5->from_path || !type5->link.record ||
-	    bgp_attr_get_evpn_overlay(route->attr))
+	if (!type5)
 		return NULL;
-	source = type5->link.record->source;
-	table = bgp_dest_table(source->net);
-	if (type5_mode(table->bgp, table->afi) != BGP_EVPN_TYPE5_GATEWAY)
-		return NULL;
-	switch (type5_gateway_ip(source, NULL, &gateway)) {
+	switch ((enum bgp_evpn_type5_gateway)type5->no_gateway) {
+	case BGP_EVPN_TYPE5_HAS_GATEWAY:
+		break;
 	case BGP_EVPN_TYPE5_NO_NEXT_HOP:
 		return "noNextHop";
 	case BGP_EVPN_TYPE5_ON_A_LINK:
 		return "linkLocal";
 	case BGP_EVPN_TYPE5_OTHER_FAMILY:
-	/* then the export map gave one that is not */
-	case BGP_EVPN_TYPE5_HAS_GATEWAY:
-		break;
+		return "otherFamily";
 	}
-	return "otherFamily";
+	return NULL;
 }
 
 /* The attribute of the route that ask wants, interned. */
@@ -2348,13 +2342,15 @@ static struct attr *type5_attr_make(struct type5_ask *ask, struct prefix_evpn *e
 	 */
 	bgp_evpn_fill_rmac_nh_to_attr(bgp_vrf, &attr, evp, &ask->vtep_ip);
 
-	if (ask->source && type5_mode(bgp_vrf, ask->afi) == BGP_EVPN_TYPE5_GATEWAY &&
-	    type5_gateway_ip(ask->source, ask->mapped, &gateway) == BGP_EVPN_TYPE5_HAS_GATEWAY) {
-		struct bgp_route_evpn *bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*bre));
+	if (ask->source && type5_mode(bgp_vrf, ask->afi) == BGP_EVPN_TYPE5_GATEWAY) {
+		ask->gateway = type5_gateway_ip(ask->source, ask->mapped, &gateway);
+		if (ask->gateway == BGP_EVPN_TYPE5_HAS_GATEWAY) {
+			struct bgp_route_evpn *bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*bre));
 
-		bre->type = OVERLAY_INDEX_GATEWAY_IP;
-		bre->gw_ip = gateway;
-		bgp_attr_set_evpn_overlay(&attr, bre);
+			bre->type = OVERLAY_INDEX_GATEWAY_IP;
+			bre->gw_ip = gateway;
+			bgp_attr_set_evpn_overlay(&attr, bre);
+		}
 	}
 
 	/* Setup RT and encap extended community */
@@ -2404,6 +2400,7 @@ static void type5_route_make(const struct type5_ask *ask, const struct prefix_ev
 			  bgp_attr_intern(ask->attr), dest);
 	bgp_path_info_flags_init(route, BGP_PATH_VALID);
 	type5 = bgp_path_info_type5_new(route, ask->source != NULL);
+	type5->no_gateway = ask->gateway;
 	route->extra->evpn->publisher = bgp_evpn_publisher_tenant(ask->bgp_vrf);
 	bgp_path_info_labels_init(route, &ask->labels);
 	/* the path id of the source, by which the routes of a prefix differ */
@@ -2492,6 +2489,9 @@ static void type5_settle(struct type5_ask *ask, bool wanted)
 		else
 			type5_route_write(ask, route);
 	}
+	/* another reason for no gateway IP can come with the same attribute */
+	if (wanted && route)
+		route->extra->evpn->type5->no_gateway = ask->gateway;
 	if (ask->attr)
 		bgp_attr_unintern(&ask->attr);
 }
