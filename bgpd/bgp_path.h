@@ -61,6 +61,8 @@ extern struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest,
  */
 extern void bgp_path_info_mark_for_delete(struct bgp_dest *dest, struct bgp_path_info *pi);
 extern void bgp_path_info_restore(struct bgp_dest *dest, struct bgp_path_info *path);
+/* Brought back, and its caller decides next whether it can be used */
+extern void bgp_path_info_restore_unusable(struct bgp_dest *dest, struct bgp_path_info *path);
 /*
  * Set or unset flag (of BGP_PATH_EVENT_FLAGS) of path, a path of dest:
  * the prefix count and the aggregates of the instance that owns the table

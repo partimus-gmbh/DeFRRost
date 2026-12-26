@@ -4007,14 +4007,14 @@ static void evpn_copy_metric_take(struct bgp_dest *dest, struct bgp_path_info *c
 /* attr_new is interned, and the reference becomes the new path's */
 static struct bgp_path_info *bgp_create_evpn_bgp_path_info(struct bgp_path_info *parent_pi,
 							   struct bgp_dest *dest,
-							   struct attr *attr_new)
+							   struct attr *attr_new, uint32_t flags)
 {
 	struct bgp_path_info *pi;
 
 	/* Create new route with its attribute. */
 	pi = info_make(parent_pi->type, BGP_ROUTE_IMPORTED, 0, parent_pi->peer,
 		       attr_new, dest);
-	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
+	bgp_path_info_flags_init(pi, flags);
 	bgp_path_info_extra_get(pi);
 	if (!pi->extra->vrfleak)
 		pi->extra->vrfleak =
@@ -4195,6 +4195,14 @@ bool evpn_vrf_takes(const struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 	return false;
 }
 
+/* Whether the copy goes through this gateway already */
+static bool evpn_copy_gateway_is(const struct bgp_path_info *pi, const struct ipaddr *gateway)
+{
+	struct bgp_evpn_gateway own;
+
+	return bgp_path_evpn_gateway(pi, &own) && ipaddr_is_same(own.address, gateway);
+}
+
 /*
  * Make the copy of a route in the VRF routing table what the route is there now,
  * and invoke route selection if that changes it: for a route that the IP-VRF
@@ -4298,13 +4306,22 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 	}
 
 	if (action == EVPN_VRF_COPY_MAKE) {
-		pi = bgp_create_evpn_bgp_path_info(parent_pi, dest, attr_new);
+		pi = bgp_create_evpn_bgp_path_info(parent_pi, dest, attr_new,
+						   gateway_ip ? 0 : BGP_PATH_VALID);
 		new_pi = true;
 	} else {
 		/* the deferral of graceful restart is decided before a change queues dest */
 		bgp_dest_set_defer_flag(dest, false);
 
-		if (action == EVPN_VRF_COPY_RESTORE)
+		/*
+		 * One with a gateway IP is valid once there is a word on that, below:
+		 * the one of before is on the gateway of before.
+		 */
+		if (gateway_ip && !evpn_copy_gateway_is(pi, &bre->gw_ip))
+			bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
+		if (action == EVPN_VRF_COPY_RESTORE && gateway_ip)
+			bgp_path_info_restore_unusable(dest, pi);
+		else if (action == EVPN_VRF_COPY_RESTORE)
 			bgp_path_info_restore(dest, pi);
 
 		/* Mark if nexthop has changed. */
@@ -4448,7 +4465,8 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 	if (!pi) {
 		/* Create an info */
 		pi = bgp_create_evpn_bgp_path_info(parent_pi, dest,
-						   bgp_attr_intern(parent_pi->attr));
+						   bgp_attr_intern(parent_pi->attr),
+						   BGP_PATH_VALID);
 
 		if (p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
 			if (is_evpn_type2_dest_ipaddr_none(dest))
