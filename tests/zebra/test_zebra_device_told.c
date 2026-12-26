@@ -12,7 +12,10 @@
  * rest.
  *
  * A device that is held protodown is down for every client, also for one that asks while
- * the kernel says that it has a carrier.
+ * the kernel says that it has a carrier, for one that hears of the device for the first
+ * time, and when a link without a carrier counts as up.
+ *
+ * What changes on a device that PTM calls down is told too.
  *
  * An address whose request the dataplane refuses is asked for again.
  */
@@ -41,6 +44,7 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_neigh.h"
+#include "zebra/zebra_ptm.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -80,7 +84,7 @@ static struct {
 	bool there;
 	/* it was told that the interface came up, and not that it went down since */
 	bool up;
-	/* by the flags it was told last */
+	/* by what it was told last, as lib reads it */
 	bool shut, operative;
 	vrf_id_t vrf_id;
 	uint32_t mtu;
@@ -94,7 +98,7 @@ int __wrap_zserv_send_message(struct zserv *to, struct stream *s)
 {
 	struct zmsghdr hdr;
 	uint8_t mac[INTERFACE_HWADDR_MAX] = {};
-	uint64_t flags;
+	struct interface told = {};
 	uint32_t mac_len;
 
 	stream_set_getp(s, 0);
@@ -109,9 +113,10 @@ int __wrap_zserv_send_message(struct zserv *to, struct stream *s)
 		stream_forward_getp(s, IFNAMSIZ);
 		if ((ifindex_t)stream_getl(s) != about)
 			break;
-		stream_getc(s); /* status */
-		flags = stream_getq(s);
-		stream_getw(s); /* PTM */
+		told.status = stream_getc(s);
+		told.flags = stream_getq(s);
+		told.ptm_enable = stream_getc(s);
+		told.ptm_status = stream_getc(s);
 		stream_getl(s); /* metric */
 		stream_getl(s); /* speed */
 		stream_getl(s); /* txqlen */
@@ -125,9 +130,8 @@ int __wrap_zserv_send_message(struct zserv *to, struct stream *s)
 		stream_get(mac, s, MIN(mac_len, sizeof(mac)));
 		has.mac = mac[ETH_ALEN - 1];
 		has.vrf_id = hdr.vrf_id;
-		has.shut = !CHECK_FLAG(flags, IFF_UP);
-		has.operative = CHECK_FLAG(flags, IFF_UP | IFF_RUNNING | IFF_LOWER_UP) ==
-				(IFF_UP | IFF_RUNNING | IFF_LOWER_UP);
+		has.shut = !if_is_up(&told);
+		has.operative = if_is_operative(&told);
 		if (hdr.command == ZEBRA_INTERFACE_ADD)
 			has.there = true;
 		if (hdr.command == ZEBRA_INTERFACE_DELETE)
@@ -273,13 +277,28 @@ static void asks_late(void)
 	listens = &client;
 }
 
+/* A link without a carrier is up as well unless link detection looks at it. */
+static bool carries(uint64_t flags, bool detects)
+{
+	return CHECK_FLAG(flags, IFF_UP) && (!detects || CHECK_FLAG(flags, IFF_RUNNING));
+}
+
+static bool client_has(const char *when, int state, bool usable, bool shut)
+{
+	if (has.up == usable && has.operative == usable && has.shut == shut)
+		return true;
+	printf("  %s, state %d: the client has it %s%s%s\n", when, state, has.up ? "up" : "down",
+	       has.operative ? ", operative" : "", has.shut ? ", shut" : "");
+	return false;
+}
+
 /* From every state of a device to every other one, each with a client that asks then. */
-static bool held_is_down(void)
+static bool held_is_down(bool detects)
 {
 	const int states = array_size(links) * 2;
 	bool ok = true;
 
-	about = 30;
+	about = detects ? 30 : 31;
 	for (int step = 0; step < states * states * 2; step++) {
 		int state = step & 1 ? step / 2 % states : step / 2 / states;
 		struct says now = {
@@ -287,14 +306,13 @@ static bool held_is_down(void)
 			.mtu = 1500,
 			.protodown = state & 1,
 		};
-		bool usable = state == 0, shut = state / 2 == 2;
+		bool usable = carries(now.flags, detects) && !now.protodown;
+		bool shut = state / 2 == 2;
 
-		device_says("held", about, ZEBRA_IF_OTHER, &now);
-		if (has.up != usable || has.operative != usable || has.shut != shut) {
-			printf("  state %d: the client has it %s%s\n", state,
-			       has.up ? "up" : "down", has.operative ? ", operative" : "");
-			ok = false;
-		}
+		device_says(detects ? "held" : "blind", about, ZEBRA_IF_OTHER, &now);
+		if (step == 0)
+			if_linkdetect(if_lookup_by_index_per_ns(zebra_ns_get(), about), detects);
+		ok &= client_has("a message", state, usable, shut);
 		asks_late();
 		if (!has.there || has.operative != usable || has.shut != shut) {
 			printf("  state %d: a late client has it%s\n", state,
@@ -303,6 +321,89 @@ static bool held_is_down(void)
 		}
 		/* the first one goes on from here */
 		has.up = usable;
+	}
+	return ok;
+}
+
+/* The first message of a device says all of its state, the client has that behind it. */
+static bool new_and_held(void)
+{
+	static const char *const names[] = { "new0", "new1", "new2", "new3", "new4", "new5" };
+	bool ok = true;
+
+	for (size_t state = 0; state < array_size(names); state++) {
+		struct says now = {
+			.flags = links[state / 2],
+			.mtu = 1500,
+			.protodown = state & 1,
+		};
+
+		about = 60 + state;
+		memset(&has, 0, sizeof(has));
+		device_says(names[state], about, ZEBRA_IF_OTHER, &now);
+		ok &= client_has("a new device", state, state == 0, state / 2 == 2);
+	}
+	return ok;
+}
+
+/* Link detection comes and goes in every state of the device. */
+static bool detection_changes(void)
+{
+	bool ok = true;
+
+	about = 32;
+	for (int state = 0; state < (int)array_size(links) * 2; state++) {
+		struct says now = {
+			.flags = links[state / 2],
+			.mtu = 1500,
+			.protodown = state & 1,
+		};
+
+		device_says("detect", about, ZEBRA_IF_OTHER, &now);
+		for (int detects = 0; detects < 2; detects++) {
+			if_linkdetect(if_lookup_by_index_per_ns(zebra_ns_get(), about), detects);
+			asks_late();
+			has.up = has.operative;
+			if_linkdetect(if_lookup_by_index_per_ns(zebra_ns_get(), about), !detects);
+			ok &= client_has(detects ? "detection off" : "detection on", state,
+					 carries(now.flags, !detects) && !now.protodown,
+					 state / 2 == 2);
+		}
+		if_linkdetect(if_lookup_by_index_per_ns(zebra_ns_get(), about), true);
+	}
+	return ok;
+}
+
+/* PTM calls the link down. The kernel's messages go on, each with another change. */
+static bool ptm_down_is_told(void)
+{
+	bool ok = true;
+
+	about = 70;
+	for (int bits = 1; bits < 1 << 4; bits++) {
+		struct says now = { .flags = links[0], .mtu = 1500, .mac = 1 };
+		struct interface *ifp;
+
+		device_says("ptm", about, ZEBRA_IF_OTHER, &now);
+		ifp = if_lookup_by_index_per_ns(zebra_ns_get(), about);
+		ifp->ptm_enable = ZEBRA_IF_PTM_ENABLE_ON;
+		ifp->ptm_status = ZEBRA_PTM_STATUS_DOWN;
+		if_down(ifp);
+
+		now.vrf_id = bits & 1 ? RED_ID : VRF_DEFAULT;
+		now.mtu = bits & 2 ? 1400 : 1500;
+		now.link = bits & 4 ? LOWER : 0;
+		now.mac = bits & 8 ? 2 : 1;
+		device_says("ptm", about, ZEBRA_IF_OTHER, &now);
+		ok &= client_has("PTM", bits, false, false);
+		if (has.vrf_id != now.vrf_id || has.mtu != now.mtu || has.link != now.link ||
+		    has.mac != now.mac) {
+			printf("  change %d: the client has VRF %u, MTU %u, lower %d, MAC %u\n",
+			       bits, has.vrf_id, has.mtu, has.link, has.mac);
+			ok = false;
+		}
+		ifp->ptm_enable = ZEBRA_IF_PTM_ENABLE_OFF;
+		ifp->ptm_status = ZEBRA_PTM_STATUS_UNKNOWN;
 	}
 	return ok;
 }
@@ -410,7 +511,11 @@ int main(int argc, char **argv)
 	device_says("lower", LOWER, ZEBRA_IF_OTHER, &plain);
 
 	result("a message that moves a device says the rest too", every_move());
-	result("a device that is held protodown is down for every client", held_is_down());
+	result("a device that is held protodown is down for every client", held_is_down(true));
+	result("the same when a link without a carrier counts as up", held_is_down(false));
+	result("a new device that is held protodown is down for a client", new_and_held());
+	result("link detection comes and goes on a device that is held", detection_changes());
+	result("what changes on a device that PTM calls down is told", ptm_down_is_told());
 	result("an IPv4 address is asked for until the dataplane takes it",
 	       refused_is_asked_again(40, "192.0.2.1/24", 0) &&
 		       refused_is_asked_again(41, "192.0.2.2/24", 1) &&
