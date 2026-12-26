@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import time
 
 from lib import topotest
@@ -331,7 +332,7 @@ def fails(tgen, driver, how):
         driver.set("leaf1", admin_state="disable")
         return
     if how == "killed":
-        run(leaf1, "kill -9 $(cat /var/run/frr/bgpd.pid)")
+        assert leaf1.signal_locked_pidfile("/var/run/frr/bgpd.pid", signal.SIGKILL)
         driver.event("leaf1", "ends bgpd")
         return
     if how == "bgpd":
