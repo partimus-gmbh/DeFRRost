@@ -134,6 +134,12 @@ EXPECTED = {
         r"kernel \| route \S+ of \('dc', 'vrf', '\w+'\): only after a clean start: "
         r"\{'owners': \['kernel'\], 'value': \{'rows': \[\{'type': 'anycast', [^{}]*\}\]\}\}$"
     ),
+    # the kernel sends no message for another address of a VXLAN device that is
+    # down, it tells of it when the device goes up
+    "source address of a VXLAN device that is down": re.compile(
+        r"zebra \| instance \(.*\) \| (endpoint \| source|vtepIp): "
+        r"'[0-9a-f.:]+ \(down\)' != '[0-9a-f.:]+ \(down\)'$"
+    ),
     # after a graceful start zebra keeps the rows of the zebra before it that
     # are right, and asks the kernel nothing about them
     "VXLAN device's row taken over from an earlier zebra": re.compile(
@@ -237,6 +243,18 @@ def _groups(router):
     return {"groups": sorted(vteps.values()), "rows": plain(rows)}
 
 
+def _sources_of_down_devices(instances, devices):
+    "The source address of each instance whose VXLAN device is down says so."
+    for value in instances:
+        device = value.get("vxlanInterface") or value.get("vxlanIntf")
+        if devices.get(device, {}).get("up", True):
+            continue
+        for row in (value, value.get("endpoint", {})):
+            for name in ("vtepIp", "source"):
+                if name in row:
+                    row[name] += " (down)"
+
+
 def read(router):
     "The state of router: {source: {key: value}}, flat enough to compare."
     state = evpn_state.read(router)
@@ -266,6 +284,9 @@ def read(router):
         }
         for row in evpn_state.shell(router, "ip -j link show")
     }
+    _sources_of_down_devices(
+        [v for k, v in out[ZEBRA].items() if k.startswith("instance ")], out["devices"]
+    )
     return out
 
 

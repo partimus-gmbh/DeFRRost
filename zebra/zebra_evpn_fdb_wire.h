@@ -216,6 +216,15 @@ extern void zfdb_look_start(unsigned int seconds);
 extern void zfdb_look_ask(void);
 /* A read of all rows that has no number has ended, behind its rows */
 extern void zfdb_look_read_done(bool whole);
+/*
+ * An instance is no more on the device with its VNI, or in the VLAN of the bridge, 0
+ * without filtering. Called while the device is there. It is kept until the look is
+ * over: rows of an earlier zebra can be there, and nobody else will ask for them.
+ */
+extern void zfdb_device_left(const struct interface *vxlan_if, vni_t vni);
+extern void zfdb_vlan_left(const struct interface *br_if, vlanid_t vlan);
+/* There are such places: rows are heard also while there is no domain */
+extern bool zfdb_look_left(void);
 /* What came of it, "leftoverRows" */
 extern void zfdb_look_show(struct vty *vty, struct json_object *json);
 

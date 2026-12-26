@@ -30,6 +30,15 @@ CASES = {
         ],
         r"kernel next hop .*installed by zebra: zebra has none",
     ),
+    # zebra and bgpd start, and a bridge domain ends before a route names a MAC
+    "macs_of_an_earlier_zebra": (
+        17,
+        [
+            ("restart", "zebra+bgpd", 0, 0),
+            ("bridge_domain", 4, False, False, "config", 0, 1),
+        ],
+        r"kernel MAC .*installed by zebra: zebra has none",
+    ),
     "networks_of_a_tenant_without_its_device": (
         16,
         [("vrf", "blue", False, 1)],

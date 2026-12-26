@@ -225,6 +225,8 @@ for family in ("IPv4", "IPv6"):
         "the host says a new MAC behind a time without an answer",
         "a step of the row with the host's MAC, behind the peer's word",
         "the host of an earlier zebra's row says a new MAC",
+        "an instance ends in the start, its old rows wait",
+        "the start is over, they are nobody's",
         "a remote host without an SVI is not active",
         "nor when it is held and let go",
         "it is when the SVI comes",

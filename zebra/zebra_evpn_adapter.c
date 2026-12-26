@@ -491,12 +491,26 @@ void zevpn_bindings_walk(const struct interface *ifp,
 			fn(b, ifp);
 }
 
+/* The places that the binding has now and not with these devices */
+static void places_left(const struct zevpn_binding *b, const struct zevpn_devices *to)
+{
+	vlanid_t vlan = b->filters ? b->vid : 0;
+
+	if (b->vxlan_if && b->vxlan_if != to->vxlan)
+		zfdb_device_left(b->vxlan_if,
+				 b->kind == ZEVPN_INST_L2 ? b->inst.l2->vni : b->inst.l3->vni);
+	if (b->bridge_if && (!b->filters || vlan) &&
+	    (!zevpn_on_bridge(b, to->bridge) || b->filters != to->filters || b->vid != to->vlan))
+		zfdb_vlan_left(b->bridge_if, vlan);
+}
+
 void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_devices *to,
 		bool other_device)
 {
 	struct zevpn_binding *b = writable(binding);
 	const struct interface *before = b->vxlan_if;
 
+	places_left(b, to);
 	if (other_device) {
 		b->vxlan_if = NULL;
 		ep_look(b, before);

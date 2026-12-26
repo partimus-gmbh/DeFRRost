@@ -4457,6 +4457,11 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    - ``found``: the MACs with such entries since zebra started, also those whose
      host is at this node now. zebra deletes the entries.
 
+   The search is for the VNIs that zebra serves, and for those that ended since
+   it started. If a VNI leaves the configuration or gets another VLAN while
+   zebra is down, the entries of before stay until the VXLAN device goes: the
+   kernel does not say who wrote them, so zebra leaves them alone.
+
    and ``hostReads``, the reads for the hosts that are on a bridge when a VNI
    starts there:
 

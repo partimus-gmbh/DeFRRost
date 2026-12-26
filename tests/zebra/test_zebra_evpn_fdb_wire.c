@@ -3607,10 +3607,24 @@ static void br_goes(void)
 
 __typeof__(zebra_evpn_vni_admitted) __wrap_zebra_evpn_vni_admitted;
 
+/* The bridge domain of VNI 502 is configured */
+static bool has_502;
+
 /* The VNIs that the model has here, for what is asked about a row of nobody */
 bool __wrap_zebra_evpn_vni_admitted(vni_t vni)
 {
-	return vni == 100 || vni == 500 || vni == 501;
+	return vni == 100 || vni == 500 || vni == 501 || vni == 503 || (vni == 502 && has_502);
+}
+
+__typeof__(zebra_evpn_on) __real_zebra_evpn_on;
+__typeof__(zebra_evpn_on) __wrap_zebra_evpn_on;
+
+/* The domain is configured */
+static bool has_domain = true;
+
+bool __wrap_zebra_evpn_on(void)
+{
+	return has_domain && __real_zebra_evpn_on();
 }
 
 /* The device's row to a VTEP, and the bridge's on a port, as zebra writes them */
@@ -3844,12 +3858,12 @@ static void look_runs(const char *who)
 	check_br(name, "pause 1, read all, pause 2, read all", "none", "none");
 }
 
-/* One device with the VNIs 500 and 666, in the VLANs 50 and 66 */
-static struct interface *single_new(void)
+/* One device with two VNIs */
+static struct interface *single_new(const char *name, struct zebra_vxlan_vni a,
+				    struct zebra_vxlan_vni b)
 {
-	struct zebra_vxlan_vni vnis[] = { { .vni = 500, .access_vlan = 50 },
-					  { .vni = 666, .access_vlan = 66 } };
-	struct interface *ifp = dev_new("vxs", ZEBRA_IF_VXLAN);
+	struct zebra_vxlan_vni vnis[] = { a, b };
+	struct interface *ifp = dev_new(name, ZEBRA_IF_VXLAN);
 	struct zebra_if *zif = ifp->info;
 	struct hash *table = zebra_vxlan_vni_table_create();
 
@@ -3869,7 +3883,9 @@ static struct interface *single_new(void)
 /* Which rows of nobody are zebra's to take away, once the start is over */
 static void leftovers(void)
 {
-	struct interface *single = single_new();
+	struct interface *single =
+		single_new("vxs", (struct zebra_vxlan_vni){ .vni = 500, .access_vlan = 50 },
+			   (struct zebra_vxlan_vni){ .vni = 666, .access_vlan = 66 });
 	struct interface *alone = vxlan_new("vxa", 501);
 	const struct dplane_fdb_row dev = to_vtep(7), bridge = on_port(single);
 	const struct dplane_fdb_row unfiltered = on_port(vx);
@@ -3912,6 +3928,73 @@ static void leftovers(void)
 	zebra_l2_port_bridge_set(single->info, NULL);
 }
 
+/*
+ * An earlier zebra has left rows for two bridge domains. While this one starts, and
+ * before a route names a MAC, that of VNI 502 leaves the configuration, and that of
+ * VNI 503 goes from VLAN 53 to 63. Nobody else knows of the rows then.
+ */
+static struct interface *left_on;
+
+static void left_for_vlan(vlanid_t vlan)
+{
+	struct zebra_vxlan_vni *vni = zebra_vxlan_if_vni_find(left_on->info, 503);
+
+	vni->access_vlan = vlan;
+	zebra_vxlan_if_vni_written(left_on->info, vni);
+	device_moved(left_on);
+}
+
+static void left_in_the_start(void)
+{
+	struct zebra_evpn *ends, *moves;
+
+	left_on = single_new("vxe", (struct zebra_vxlan_vni){ .vni = 502, .access_vlan = 52 },
+			     (struct zebra_vxlan_vni){ .vni = 503, .access_vlan = 53 });
+	has_502 = true;
+	ends = zebra_evpn_add(502);
+	ends->key = (struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "bd502" };
+	l2_on_vxlan(ends, left_on);
+	moves = zebra_evpn_add(503);
+	moves->key = (struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "bd503" };
+	l2_on_vxlan(moves, left_on);
+	left_for_vlan(63);
+	l2_freed(ends);
+	has_502 = false;
+}
+
+static void left_is_found(void)
+{
+	const struct dplane_fdb_row dev = to_vtep(7), bridge = on_port(left_on);
+
+	told_in(left_on, 502, 0, &dev, true);
+	check_br("the look: a device's row of the one that ended", "br release, dev none", "none",
+		 "none");
+	told_in(left_on, 0, 52, &bridge, true);
+	check_br("the look: a bridge's row of the one that ended", "br release, dev none", "none",
+		 "none");
+	told_in(left_on, 0, 53, &bridge, true);
+	check_br("the look: a bridge's row where the other one was", "br release", "none", "none");
+	/* the rows of a read come behind its request */
+	left_for_vlan(73);
+	told_in(left_on, 0, 63, &bridge, true);
+	check_br("the look: a bridge's row where it was until the read", "br release", "none",
+		 "none");
+}
+
+/* Behind the look the place is anybody's */
+static void left_is_over(void)
+{
+	const struct dplane_fdb_row dev = to_vtep(7), bridge = on_port(left_on);
+
+	told_in(left_on, 502, 0, &dev, true);
+	told_in(left_on, 0, 52, &bridge, true);
+	told_in(left_on, 0, 53, &bridge, true);
+	told_in(left_on, 0, 63, &bridge, true);
+	check_br("the look: rows at such a place behind it", "", "none", "none");
+	l2_freed(zebra_evpn_lookup(503));
+	zebra_l2_port_bridge_set(left_on->info, NULL);
+}
+
 static void looks(void)
 {
 	struct zebra_l3vni *zl3vni;
@@ -3929,19 +4012,24 @@ static void looks(void)
 	look_shown("the look: shown in the start",
 		   "{\"startOver\":false,\"startEndsInSeconds\":0,\"look\":\"waits\","
 		   "\"wholeReads\":0,\"found\":1}");
+	/* the start's time runs out with the next work, all of this is before it */
+	left_in_the_start();
+	has_domain = false;
 	time_is_over();
 	check_br("the look: the start is over", "read all", "none", "none");
+	left_is_found();
+	has_domain = true;
 	told_of(to_vtep(7));
 	told_of(to_vtep(7));
 	check_br("the look: a row that it finds", "br none, dev none", "none", "none");
 	read_ends(77, true);
 	check_br("the look: another read ends", "", "none", "none");
 	look_shown("the look: shown while it reads",
-		   "{\"startOver\":true,\"look\":\"reads\",\"wholeReads\":0,\"found\":2}");
+		   "{\"startOver\":true,\"look\":\"reads\",\"wholeReads\":0,\"found\":6}");
 	read_ends(0, false);
 	check_br("the look: the read fails", "pause 1", "none", "none");
 	look_shown("the look: shown in a pause",
-		   "{\"startOver\":true,\"look\":\"pauses\",\"wholeReads\":0,\"found\":2}");
+		   "{\"startOver\":true,\"look\":\"pauses\",\"wholeReads\":0,\"found\":6}");
 	time_is_over();
 	told_of(on_port(vx));
 	read_ends(0, true);
@@ -3951,13 +4039,24 @@ static void looks(void)
 	told_of(on_port(vx));
 	read_ends(0, true);
 	time_is_over();
+	/* the read may have told of the rows at the old place before the instance left it */
+	zebra_l2_port_bridge_set(left_on->info, br3);
+	device_moved(left_on);
 	read_ends(0, true);
-	check_br("the look: it reads until nothing is found",
-		 "pause 4, br none, dev none, read all", "none", "none");
+	check_br("the look: a port moves to another bridge in the last read",
+		 "pause 4, br none, dev none, read all, pause 8, read all, br none", "none",
+		 "none");
+	time_is_over();
+	read_ends(0, true);
+	time_is_over();
+	read_ends(0, true);
+	check_br("the look: it reads until nothing is found", "pause 10, read all", "none", "none");
 	read_ends(0, true);
 	check_br("the look: it is over", "", "none", "none");
 	look_shown("the look: shown when it is over",
-		   "{\"startOver\":true,\"look\":\"over\",\"wholeReads\":3,\"found\":4}");
+		   "{\"startOver\":true,\"look\":\"over\",\"wholeReads\":2,\"found\":8}");
+	left_is_over();
+	look_ends();
 
 	no_read = true;
 	l2_on_vxlan(evpn, NULL);
