@@ -788,6 +788,10 @@ enum fault {
 	FAULT_OLD_DROP_NOT_ASKED,
 	FAULT_BRIDGE_FAILED_MISSING,
 	FAULT_OWN_DROP_HELD,
+	FAULT_START_KEEPS_LEFT,
+	FAULT_TOLD_BY_ANOTHER,
+	FAULT_SILENCE_IS_A_WORD,
+	FAULT_SEGMENT_NOT_NAMED,
 	FAULT_START_KEEPS_STRAY,
 	FAULT_BIAS_NOT_OLD,
 	FAULT_OLD_BY_LATER,
@@ -844,6 +848,8 @@ struct sys {
 	struct mdl_node node;
 	/* the segment has a peer with an ES route */
 	bool routed[MDL_ES];
+	/* bgpd is not there, and says nothing of the segment and its peers */
+	bool silent[MDL_ES];
 
 	/* what zebra heard of it. A device in no bridge it knows has no master here */
 	struct mdl_topo heard;
@@ -929,6 +935,13 @@ struct sys {
 	bool good[MDL_DEVS];
 	/* a good look since the start did not */
 	bool gone[MDL_DEVS];
+	/*
+	 * The peers this run was told of at the segment and its port, by the last number of
+	 * the address, and the device that was the port then
+	 */
+	uint32_t came[MDL_ES];
+	ifindex_t came_at[MDL_ES];
+	uint32_t came_on[MDL_ES];
 	/* the last tries of a write, without a change of the device's facts between */
 	int64_t tries[MDL_DEVS][TRIES];
 	unsigned int tried[MDL_DEVS];
@@ -1039,7 +1052,7 @@ static enum zevpn_dp_kind kind_told(const struct sys *s, ifindex_t ifindex)
 	return ZEVPN_DP_KIND_OTHER;
 }
 
-static struct zevpn_role_answer role_told(const struct mdl_node *node, const struct mdl_es *es)
+static struct zevpn_role_answer role_told(const struct mdl_es *es, bool silent)
 {
 	struct zevpn_role_answer role = { .role = ZEVPN_ROLE_DF };
 
@@ -1048,7 +1061,8 @@ static struct zevpn_role_answer role_told(const struct mdl_node *node, const str
 		return role;
 	}
 	role.role = es->not_df ? ZEVPN_ROLE_NOT_DF : ZEVPN_ROLE_DF;
-	role.reason = ZEVPN_ROLE_ELECTED;
+	role.reason = silent && fault != FAULT_SILENCE_IS_A_WORD ? ZEVPN_ROLE_NO_WORD
+								 : ZEVPN_ROLE_ELECTED;
 	role.peer_count = es->peer_count;
 	if (es->peer_count <= ES_VTEP_MAX_CNT)
 		memcpy(role.peers, es->peers, es->peer_count * sizeof(es->peers[0]));
@@ -1077,9 +1091,10 @@ static void facts_make(const struct sys *s, struct facts *f)
 		if (!es->port)
 			continue;
 		f->ess[f->facts.es_count++] = (struct zevpn_dp_es){
+			.esi.val[0] = fault == FAULT_SEGMENT_NOT_NAMED ? 0 : i + 1,
 			.port = es->port,
 			.port_known = s->heard.links[es->port].kind != MDL_NO_DEVICE,
-			.role = role_told(&s->node, es),
+			.role = role_told(es, s->silent[i]),
 			.peer_routed = s->routed[i],
 			.changes = s->changes[i],
 			.changes_began = s->changes_began[i],
@@ -1334,6 +1349,8 @@ static bool left_out(const struct sys *s, const struct zevpn_dp_write *w)
 		return !s->loop.start_over && s->heard.links[d].kind == MDL_PLAIN;
 	case FAULT_OWN_DROP_HELD:
 		return f.key.pref == 23 && !s->loop.start_over;
+	case FAULT_START_KEEPS_LEFT:
+		return f.key.pref == 20 && !s->loop.start_over;
 	default:
 		return false;
 	}
@@ -1365,6 +1382,13 @@ static void drop_opened(const struct sys *s, struct zevpn_dp_plan *plan)
 	w.own.key = f->key;
 	w.own.kind = f->kind;
 	*darr_append(plan->writes) = w;
+}
+
+/* a peer said that another node forwards, and left: the drop of all goes for that word alone */
+static void drop_told(const struct sys *s, struct zevpn_dp_plan *plan)
+{
+	if (!s->over && s->came[0] && !s->node.es[0].peer_count)
+		drop_opened(s, plan);
 }
 
 /* the drop of a peer that is none any more goes in front of all other writes */
@@ -1432,6 +1456,8 @@ static void z_decide(struct zevpn_dp_plan *plan, struct sys *s, const struct fac
 		drop_opened(s, plan);
 	if (fault == FAULT_DROP_GOES_IN_FRONT)
 		drop_in_front(s, plan);
+	if (fault == FAULT_TOLD_BY_ANOTHER)
+		drop_told(s, plan);
 	for (i = 0, n = 0; i < darr_len(plan->writes); i++) {
 		if (left_out(s, &plan->writes[i])) {
 			if (fault == FAULT_UNDONE_HELD_LONG)
@@ -1774,7 +1800,66 @@ static bool marker_open(const struct sys *s, ifindex_t ifindex, enum mdl_row whi
 	       s->heard.links[ifindex].external && mdl_bridge_active(&s->heard, &s->node, bridge);
 }
 
-/* The start keeps this filter, or a fact that is not known does. */
+/* bgpd says who the peers of the active segment are, and it is not too many to tell apart */
+static bool peers_told(const struct sys *s, unsigned int e)
+{
+	const struct mdl_es *es = &s->node.es[e];
+
+	return es->port && !es->bypass && !s->silent[e] && es->peer_count <= MDL_PEERS_FILTERED;
+}
+
+/*
+ * The drop at the segment's port is for one peer, and that one came in this run and went:
+ * whoever an earlier run knew, it is for nobody any more.
+ */
+static bool peer_left(const struct sys *s, ifindex_t ifindex, enum mdl_row which, uint8_t index)
+{
+	const struct ipaddr *vtep = &s->of.of[index];
+
+	if (which != MDL_BIAS_DROP || vtep->ipa_type != IPADDR_V4 || vague(s, ifindex))
+		return false;
+	for (unsigned int e = 0; e < MDL_ES; e++) {
+		const struct mdl_es *es = &s->node.es[e];
+		unsigned int i;
+
+		if (es->port != ifindex || s->came_at[e] != ifindex ||
+		    s->came_on[e] != record_of(s, ifindex) || !peers_told(s, e) ||
+		    !mdl_es_active(&s->heard, &s->node, es))
+			continue;
+		for (i = 0; i < es->peer_count; i++)
+			if (ipaddr_is_same(&es->peers[i], vtep))
+				break;
+		if (i == es->peer_count &&
+		    CHECK_FLAG(s->came[e], 1u << (ntohl(vtep->ipaddr_v4.s_addr) & 0xff)))
+			return true;
+	}
+	return false;
+}
+
+/* What was decided on is what this run knows from now on. */
+static void came_take(struct sys *s)
+{
+	for (unsigned int e = 0; e < MDL_ES; e++) {
+		const struct mdl_es *es = &s->node.es[e];
+
+		if (!peers_told(s, e) || s->came_at[e] != es->port ||
+		    s->came_on[e] != record_of(s, es->port))
+			s->came[e] = 0;
+		s->came_at[e] = es->port;
+		s->came_on[e] = record_of(s, es->port);
+		for (unsigned int i = 0; peers_told(s, e) && i < es->peer_count; i++) {
+			uint32_t last = ntohl(es->peers[i].ipaddr_v4.s_addr) & 0xff;
+
+			assert(last < 32);
+			SET_FLAG(s->came[e], 1u << last);
+		}
+	}
+}
+
+/*
+ * The start keeps this filter, or a fact that is not known does. While it keeps the drop of
+ * all at a port nothing passes there, and the path to that one stays with it.
+ */
 static bool kept(const struct sys *s, ifindex_t ifindex, const struct mdl_filter *f,
 		 enum mdl_row which, uint8_t index)
 {
@@ -1799,6 +1884,8 @@ static bool kept(const struct sys *s, ifindex_t ifindex, const struct mdl_filter
 	if (is_marker(which) && bridge && shown(s, bridge) && !clears_right(s, bridge))
 		return false;
 	if (index && (index_doubtful(s, index) || address_other(s, f, index)))
+		return false;
+	if (!s->old[ifindex] && peer_left(s, ifindex, which, index))
 		return false;
 	return which != MDL_NON_DF_DROP || !s->gone[ifindex];
 }
@@ -1958,7 +2045,7 @@ static void judge_delete(const struct sys *s, ifindex_t d, const struct mdl_look
 		JUDGE(2, !could_mark(s, d, content_right(f, which, 0)));
 	if (facts_want(s, d, f) && !(one && at_egress(which)))
 		JUDGE(7, is_marker(which) && !clears_right(s, mdl_bridge_of(&s->heard, d)));
-	JUDGE(9, !kept(s, d, f, which, index));
+	JUDGE(9, !kept(s, d, f, which, index) || peer_left(s, d, which, index));
 }
 
 /* the plan has the delete of the filter */
@@ -3111,6 +3198,7 @@ static void pass_decide(struct sys *s)
 	judge_plan(s, &plan);
 	judge_puts(s, &plan);
 	judge_tries(s, &plan);
+	came_take(s);
 	s->write_count = s->ran = s->answered = 0;
 	for (i = 0; i < darr_len(plan.writes) && i < WRITES; i++) {
 		const struct zevpn_dp_write *w = &plan.writes[i];
@@ -3278,6 +3366,7 @@ static void zebra_start(struct sys *s)
 	memset(s->put_again, 0, sizeof(s->put_again));
 	memset(s->waits_from, 0, sizeof(s->waits_from));
 	memset(s->drop_from, 0, sizeof(s->drop_from));
+	memset(s->came, 0, sizeof(s->came));
 	s->idle_pass = s->failed_look = false;
 	s->over = s->drained = false;
 	s->ready_since = s->configured_since = 0;
@@ -4344,6 +4433,215 @@ static void path_forwarder_without_peer(struct sys *s)
 	}
 }
 
+/* zebra starts behind an earlier run that knew the peers .2 and .3, and waits for long */
+static void start_waits(struct sys *s, bool was_not_df, bool not_df, uint8_t a, uint8_t b)
+{
+	struct mdl_node node = node_of(not_df, a, b, 0);
+
+	run_again(s, was_not_df, &node);
+	s->routed[0] = a || b;
+	s->start.echoed = false;
+	zebra_start(s);
+	run_for(s, 2 * SEC);
+}
+
+static void peers_are(struct sys *s, bool not_df, uint8_t a, uint8_t b)
+{
+	s->node.es[0].not_df = not_df;
+	peers_set(&s->node.es[0], a, b, 0);
+	s->routed[0] = a || b;
+	change(s);
+}
+
+static bool port_has(const struct sys *s, enum mdl_row which, uint8_t index)
+{
+	return mdl_row_find(&s->k.hooks[PORT], which, index);
+}
+
+static void start_ends_now(struct sys *s)
+{
+	s->start.echoed = true;
+	start_told(s);
+	settle(s);
+}
+
+/*
+ * A peer comes in the start and goes in it, the other one stays or did not come yet. Its
+ * drop goes at once, that of the other one and the path to it stay.
+ */
+static void path_peer_leaves_in_start(struct sys *s)
+{
+	for (unsigned int other = 0; other <= 1; other++) {
+		start_waits(s, false, false, 2, other ? 3 : 0);
+		JUDGE(9, keeps_bias(s));
+		peers_are(s, false, 0, other ? 3 : 0);
+		run_for(s, 2 * SEC);
+		JUDGE(9, !s->over && !port_has(s, MDL_BIAS_DROP, 1));
+		JUDGE(9, port_has(s, MDL_BIAS_DROP, 2) && port_has(s, MDL_JUMP, 0));
+		start_ends_now(s);
+	}
+}
+
+/* The same, and for a while the kernel does not delete it. */
+static void path_peer_leaves_in_start_refused(struct sys *s)
+{
+	start_waits(s, false, false, 2, 3);
+	s->writes_of[PORT] = REFUSED;
+	peers_are(s, false, 0, 3);
+	run_for(s, 8 * SEC);
+	JUDGE(9, keeps_bias(s));
+	s->writes_of[PORT] = RUNS;
+	run_for(s, 15 * SEC);
+	JUDGE(9, !s->over && !port_has(s, MDL_BIAS_DROP, 1) && port_has(s, MDL_BIAS_DROP, 2));
+	start_ends_now(s);
+}
+
+/*
+ * The earlier run did not forward. One of its peers comes with the word that another node
+ * forwards, and goes: this node is the forwarder of those it knows. The other peer was not
+ * heard of yet and can be the forwarder, so all that came from the overlay is dropped on.
+ */
+static void path_told_by_another(struct sys *s)
+{
+	start_waits(s, true, true, 0, 0);
+	peers_are(s, true, 0, 3);
+	run_for(s, 2 * SEC);
+	peers_are(s, false, 0, 0);
+	run_for(s, 5 * SEC);
+	JUDGE(9, !s->over && port_has(s, MDL_NON_DF_DROP, 0) && port_has(s, MDL_JUMP, 0) &&
+			 port_has(s, MDL_BIAS_DROP, 1));
+	start_ends_now(s);
+}
+
+/* bgpd ends in the start and its peers go with it, then a new one says who forwards. */
+static void path_bgpd_ends_in_start(struct sys *s)
+{
+	start_waits(s, false, false, 2, 3);
+	s->silent[0] = true;
+	peers_are(s, true, 0, 0);
+	run_for(s, 2 * SEC);
+	JUDGE(9, !s->over && keeps_bias(s));
+	s->silent[0] = false;
+	peers_are(s, false, 0, 0);
+	run_for(s, 2 * SEC);
+	JUDGE(9, !s->over && keeps_bias(s));
+	start_ends_now(s);
+}
+
+/* The port becomes that of another segment, whose peers are to be heard of. */
+static void path_port_of_another_segment(struct sys *s)
+{
+	start_waits(s, false, false, 2, 3);
+	s->node.es[1] = s->node.es[0];
+	peers_set(&s->node.es[1], 3, 0, 0);
+	s->routed[1] = true;
+	s->node.es[0].port = 0;
+	change(s);
+	run_for(s, 2 * SEC);
+	JUDGE(9, !s->over && keeps_bias(s));
+	start_ends_now(s);
+}
+
+/* The peer was one of two segments, and leaves one before it is heard of at the other. */
+static void path_peer_of_two_segments(struct sys *s)
+{
+	struct mdl_node node = node_of(false, 2, 0, 0), was;
+
+	node.es[1].port = ACC;
+	sys_init(s, &node);
+	s->routed[1] = false;
+	mdl_link_make(&s->k, ACC, MDL_BOND, false);
+	mdl_link_move(&s->k, ACC, BR);
+	was = node;
+	peers_set(&was.es[0], 2, 3, 0);
+	peers_set(&was.es[1], 2, 3, 0);
+	world_fill(&s->k, &was);
+	s->start.echoed = false;
+	zebra_start(s);
+	run_for(s, 2 * SEC);
+	peers_are(s, false, 0, 0);
+	run_for(s, 2 * SEC);
+	JUDGE(9, !s->over && !port_has(s, MDL_BIAS_DROP, 1) &&
+			 mdl_row_find(&s->k.hooks[ACC], MDL_BIAS_DROP, 1) &&
+			 mdl_row_find(&s->k.hooks[VX], MDL_PEER_MARKER, 1));
+	start_ends_now(s);
+}
+
+/* what happens to the peers .2 and .3 of an earlier run while the start waits */
+struct order {
+	bool was_not_df;
+	bool refused;
+	/* the kernel says no while this one happens */
+	unsigned int refused_at;
+	unsigned int nth;
+};
+
+#define ORDER_STEPS 5
+
+/*
+ * In each step one of the two peers comes or goes, or the role changes. What an earlier run
+ * dropped for a peer that did not come yet stays, and so does the drop of all.
+ */
+static void order_run(struct sys *s, const struct order *order)
+{
+	bool here[2] = {}, came[2] = {}, not_df = false;
+	unsigned int nth = order->nth, step, p;
+
+	start_waits(s, order->was_not_df, false, 0, 0);
+	for (step = 0; step < ORDER_STEPS; step++, nth /= 3) {
+		if (nth % 3 < 2) {
+			here[nth % 3] = !here[nth % 3];
+			came[nth % 3] = true;
+		} else {
+			not_df = !not_df;
+		}
+		if (order->refused)
+			s->writes_of[PORT] = step == order->refused_at ? REFUSED : RUNS;
+		peers_are(s, not_df, here[0] ? 2 : 0, here[1] ? 3 : 0);
+		run_for(s, 2 * SEC);
+		JUDGE(9, !s->over && port_has(s, MDL_JUMP, 0));
+		JUDGE(9, !order->was_not_df || port_has(s, MDL_NON_DF_DROP, 0));
+		for (p = 0; p < 2; p++) {
+			bool there = port_has(s, MDL_BIAS_DROP, p + 1);
+
+			JUDGE(9, came[p] || there);
+			if (order->refused)
+				continue;
+			JUDGE(9, !here[p] || there);
+			JUDGE(9, order->was_not_df || !came[p] || here[p] || !there);
+		}
+	}
+	s->writes_of[PORT] = RUNS;
+	start_ends_now(s);
+}
+
+/* Every order in which the two peers come and go and the role changes. */
+static bool every_order(void)
+{
+	static struct sys s;
+	struct order order = {};
+	unsigned int orders = 1, i, kind;
+
+	for (i = 0; i < ORDER_STEPS; i++)
+		orders *= 3;
+	red = 0;
+	for (kind = 0; kind < 2 * (ORDER_STEPS + 1); kind++)
+		for (order.nth = 0; order.nth < orders; order.nth++) {
+			order.was_not_df = kind % 2;
+			order.refused = kind / 2;
+			order.refused_at = kind / 2 - 1;
+			order_run(&s, &order);
+			zebra_fini(&s);
+			if (red) {
+				printf("order %u, an earlier forwarder %d, refused %d at %u: %s\n",
+				       order.nth, !order.was_not_df, order.refused,
+				       order.refused_at, red_text);
+				return false;
+			}
+		}
+	return true;
+}
+
 static void path_start_bridge_unread(struct sys *s)
 {
 	struct mdl_node node = node_of(true, 2, 3, 0);
@@ -4717,6 +5015,12 @@ static const struct {
 	{ "no configuration", path_no_configuration },
 	{ "old drop without peer", path_old_drop_without_peer },
 	{ "forwarder without peer", path_forwarder_without_peer },
+	{ "peer leaves in the start", path_peer_leaves_in_start },
+	{ "peer leaves in the start, the delete is refused", path_peer_leaves_in_start_refused },
+	{ "told by another peer", path_told_by_another },
+	{ "bgpd ends in the start", path_bgpd_ends_in_start },
+	{ "port of another segment", path_port_of_another_segment },
+	{ "peer of two segments", path_peer_of_two_segments },
 	{ "start bridge unread", path_start_bridge_unread },
 	{ "own drop", path_own_drop },
 	{ "two histories", path_two_histories },
@@ -4838,6 +5142,13 @@ static const struct {
 	{ FAULT_BRIDGE_FAILED_MISSING, 9, path_start_bridge_unread,
 	  "a failed look at the bridge is a missing clear" },
 	{ FAULT_OWN_DROP_HELD, 9, path_own_drop, "the start keeps the drop of this run" },
+	{ FAULT_START_KEEPS_LEFT, 9, path_peer_leaves_in_start,
+	  "the start keeps the drop for a peer that left in it" },
+	{ FAULT_TOLD_BY_ANOTHER, 9, path_told_by_another,
+	  "one peer's word takes away the drop of all" },
+	{ FAULT_SILENCE_IS_A_WORD, 9, path_bgpd_ends_in_start, "a peer left because bgpd ended" },
+	{ FAULT_SEGMENT_NOT_NAMED, 9, path_port_of_another_segment,
+	  "a peer left the segment that had the port before" },
 	{ FAULT_START_KEEPS_STRAY, 9, path_stray_on_access_port,
 	  "the start keeps a marker on an access port" },
 	{ FAULT_OLD_BY_LATER, 9, path_two_histories, "a later look makes a drop an old one" },
@@ -5853,6 +6164,7 @@ int main(void)
 	check("book: what a filter can do", book_filters());
 	check("book: what a device can do", book_devices());
 	check("paths: each one that is written down", every_path());
+	check("paths: two peers of an earlier run in every order", every_order());
 	check("worlds: all contents of the nine keys", world_contents());
 	check("worlds: each look and each fact", world_surroundings());
 	check("worlds: markers and clears of two bridges", world_bridges());
