@@ -679,6 +679,11 @@ void bgp_evpn_df_newest(const esi_t *esi, uint64_t newest)
 	df_pass_ask();
 }
 
+void bgp_evpn_df_zebra_ends(struct bgp_evpn_es *es)
+{
+	es->df_newest = 0;
+}
+
 void bgp_evpn_df_es_end(struct bgp_evpn_es *es)
 {
 	bgp_evpn_df_own_away(es);

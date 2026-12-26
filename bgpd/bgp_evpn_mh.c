@@ -6589,6 +6589,7 @@ void bgp_evpn_mh_zebra_mark_stale(void)
 		if (!CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL))
 			continue;
 		SET_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE);
+		bgp_evpn_df_zebra_ends(es);
 		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 			if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
 				SET_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE);
