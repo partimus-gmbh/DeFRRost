@@ -16,7 +16,7 @@
  *   leaf not taken;
  * - auto-route-target per direction: the leaf as written, an explicit
  *   if-no-manual apart from unset;
- * - duplicate-address-detection as one set, multihoming, resolve-gateway-ip,
+ * - duplicate-address-detection as one set, multihoming, gateway-ip-resolution,
  *   mac-vrf-site-of-origin and advertise-subnet-prefix-route: each leaf
  *   written and unset.
  *
@@ -660,14 +660,46 @@ static void mh_cases(void)
 	check("multihoming: ead-evi-send enable", mh_is(MH("\"ead-evi-send\":\"enable\""), unset));
 }
 
-static int gateway_ip_of(const char *body)
+/* gateway-ip-resolution mode: each value of a tenant's entry with each of its domain */
+static void gateway_mode_cases(void)
 {
-	const struct lyd_node *domain;
-	struct lyd_node *tree = domain_tree(body, &domain);
-	bool got = zsvc_resolve_gateway_ip(domain);
+	static const struct {
+		const char *name;
+		enum zsvc_gateway_mode mode;
+	} modes[] = {
+		{ NULL, ZSVC_GATEWAY_EXTENDED },
+		{ "disabled", ZSVC_GATEWAY_DISABLED },
+		{ "strict", ZSVC_GATEWAY_STRICT },
+		{ "extended", ZSVC_GATEWAY_EXTENDED },
+	};
+	char domain[96], ipvrf[128], name[128];
 
-	lyd_free_all(tree);
-	return tree && domain ? got : -1;
+	for (size_t i = 0; i < array_size(modes) * array_size(modes); i++) {
+		const size_t t = i / array_size(modes), d = i % array_size(modes);
+		const char *level = modes[t].name   ? "tenant"
+				    : modes[d].name ? "domain"
+						    : "default";
+		const char *from = "";
+		struct lyd_node *tree;
+		bool ok;
+
+		snprintfrr(domain, sizeof(domain), "\"gateway-ip-resolution\":{\"mode\":\"%s\"}",
+			   modes[d].name ? modes[d].name : "");
+		snprintfrr(ipvrf, sizeof(ipvrf),
+			   "\"ip-prefix-routes\":{\"gateway-ip-resolution\":{\"mode\":\"%s\"}}",
+			   modes[t].name ? modes[t].name : "");
+		tree = tree_of(NULL, modes[d].name ? domain : NULL, NULL,
+			       modes[t].name ? ipvrf : "", NULL);
+		ok = tree &&
+		     zsvc_resolve_gateway_mode(node_at(tree, X_T1), "dc", &from) ==
+			     (modes[t].name ? modes[t].mode : modes[d].mode) &&
+		     !strcmp(from, level);
+		lyd_free_all(tree);
+		snprintfrr(name, sizeof(name), "gateway-ip-resolution: tenant %s, domain %s",
+			   modes[t].name ? modes[t].name : "unset",
+			   modes[d].name ? modes[d].name : "unset");
+		check(name, ok);
+	}
 }
 
 static int soo_of(const char *body)
@@ -692,11 +724,7 @@ static int subnet_of(const char *bd)
 
 static void leaf_cases(void)
 {
-	check("resolve-gateway-ip: unset, disable", gateway_ip_of(NULL) == 0);
-	check("resolve-gateway-ip: enable",
-	      gateway_ip_of("\"resolve-gateway-ip\":\"enable\"") == 1);
-	check("resolve-gateway-ip: disable",
-	      gateway_ip_of("\"resolve-gateway-ip\":\"disable\"") == 0);
+	gateway_mode_cases();
 
 	check("mac-vrf-site-of-origin: unset, none", soo_of(NULL) == 0);
 	check("mac-vrf-site-of-origin: written",

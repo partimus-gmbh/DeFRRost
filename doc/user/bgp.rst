@@ -2409,18 +2409,52 @@ route with gateway IP.
 2. A route-map that sets the EVPN gateway IP, applied as outbound policy in
    BGP, sets the gateway-ip in the EVPN type-5 NLRI.
 
-A PE that receives a type-5 route with gateway IP overlay index should have
-overlay index resolution enabled to recursively resolve the overlay index
-nexthop and install the prefix into zebra.
+Which routes of a VRF lead to a gateway IP is the ``mode`` of
+``gateway-ip-resolution``. It is set for a domain, and for one tenant in the
+domain, whose own mode wins. Unset at both it is ``extended``::
 
-A gateway IP is used when the VRF reaches it by one of these two routes:
+   /configure services domain "dc" evpn gateway-ip-resolution mode strict
+   /configure vrf "red" l3vpn domain "dc" evpn ip-prefix-routes gateway-ip-resolution mode disabled
 
-- the host route of a MAC/IP route that the VRF imported
-- the connected route of a bridge domain of the VRF, and the domain has a MAC/IP
-  route of the address under its own Ethernet tag, received or its own
+.. list-table::
+   :header-rows: 1
 
-No other route is enough, a static route or a prefix that covers the address
-for example. ``show bgp vrf NAME nexthop`` says for each gateway IP by what it
+   * - Route of the VRF to the gateway IP
+     - ``disabled``
+     - ``strict``
+     - ``extended``
+   * - the host route of a MAC/IP route that the VRF imported
+     - no
+     - yes
+     - yes
+   * - the connected route of a bridge domain of the VRF, and the domain has a
+       MAC/IP route of the address under its own Ethernet tag, received or its
+       own
+     - no
+     - yes
+     - yes
+   * - the host route of an IP prefix route without an overlay index
+     - no
+     - no
+     - yes
+   * - any other: a static route, a prefix that covers the address, a host route
+       that is itself behind a gateway IP
+     - no
+     - no
+     - no
+
+With ``disabled`` no prefix with a gateway IP is installed. A change of the mode
+counts at once for the routes that are there already. The state leaves
+``oper-mode`` and ``mode-origin`` beside the tenant's ``mode`` name the mode in use
+and where it was set.
+
+The mode takes the place of the leaf ``resolve-gateway-ip``, which was ``disable``
+when unset. A configuration that still has this leaf is refused as a whole, with
+the leaf to write in the message: before the update write ``mode disabled`` for
+``disable`` and ``mode strict`` for ``enable`` into the file. A configuration that
+has neither installs prefixes with a gateway IP after the update.
+
+``show bgp vrf NAME nexthop`` says for each gateway IP by what it
 is used or what is missing. In JSON ``gatewayState`` has it in a word:
 ``resolved``, ``disabled``, ``no-route`` (none, a blackhole, or over a device that
 is down), ``waiting`` (zebra started again and does not know yet what the route is

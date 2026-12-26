@@ -26,7 +26,7 @@ has the bridge domain bd100 (VNI 100, br100 with 10.20.0.1/24 and
 leaves a, b and c (VTEPs 10.100.0.11, .12, .13) to both: over iBGP from
 10.0.0.100, and as AS 65002 from 10.0.0.101. ce (AS 65010) and core (AS
 65000) are neighbors of vrf-blue on r1. vrf-red on r1 imports the routes of
-vrf-blue. resolve-gateway-ip is enable on both.
+vrf-blue. gateway-ip-resolution is strict on both.
 
 Leaf c sends the prefix routes, and a gateway is a host behind a or b. So
 the kernel's next hop of a prefix tells who decided it: a or b by the
@@ -42,6 +42,7 @@ import os
 import platform
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -817,6 +818,114 @@ def test_prefix_that_hides_its_gateway(fabric):
     _expect_settled(r1, wanted, "with a longer prefix over the gateway")
 
 
+MODE = "/evpn/gateway-ip-resolution/mode"
+TENANT_MODE = "/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes/gateway-ip-resolution/mode"
+
+
+def _mode_edit(level, mode):
+    "The edit that gives gateway-ip-resolution of level this mode, None: unset."
+    if level == "domain":
+        services = "/frr-services:services"
+        evpn = {"gateway-ip-resolution": {"mode": mode}}
+        data = {
+            "frr-services:services": {"domain": [{"name": "dc", "evpn": evpn}]},
+        }
+        leaf = services + "/domain[name='dc']" + MODE
+        merge = ("merge", services, data)
+    else:
+        evpn = {"ip-prefix-routes": {"gateway-ip-resolution": {"mode": mode}}}
+        l3vpn = {"domain": [{"name": "dc", "evpn": evpn}]}
+        entry = {"name": VRF, "frr-services:l3vpn": l3vpn}
+        leaf = vrf_xpath(VRF, TENANT_MODE)
+        merge = ("merge", vrf_xpath(VRF), {"frr-vrf:vrf": [entry]})
+    return merge if mode else ("remove", leaf, None)
+
+
+@pytest.mark.parametrize(
+    "level,other",
+    [("domain", None), ("tenant", "strict"), ("tenant", "disabled")],
+    ids=["domain", "tenant-of-strict", "tenant-of-disabled"],
+)
+def test_mode_changes(fabric, level, other):
+    """One gateway is known from a MAC/IP route, one from an IP prefix route
+    without a gateway and one from an IP prefix route with a gateway. Every
+    change of the mode decides about the prefixes that are there already, and a
+    tenant's own mode wins over the one of its domain."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    known, routed, chained = "10.99.0.70", "10.99.0.71", "10.99.0.72"
+    nets = {known: "100.46.0.0/24", routed: "100.47.0.0/24", chained: "100.48.0.0/24"}
+    unset = other or "extended"
+    through = {
+        "disabled": (),
+        "strict": (known,),
+        "extended": (known, routed),
+    }
+    edits = [_mode_edit(level, "strict")]
+    if other:
+        edits.append(_mode_edit("domain", other))
+    edits_ok(r1, edits)
+    try:
+        leaves.announce("a", [host(known), prefix(routed + "/32")])
+        leaves.announce("c", [prefix(chained + "/32", known)])
+        leaves.announce("c", [prefix(net, gw) for gw, net in nets.items()])
+        # each ordered pair of two of the four once
+        for mode in (
+            "strict",
+            "extended",
+            "strict",
+            "disabled",
+            "extended",
+            "disabled",
+            None,
+            "extended",
+            None,
+            "strict",
+            None,
+            "disabled",
+            "strict",
+        ):
+            edits_ok(r1, [_mode_edit(level, mode)])
+            wanted = {
+                net: over_l3vni("a") if gw in through[mode or unset] else []
+                for gw, net in nets.items()
+            }
+            _expect_settled(r1, wanted, "mode {}".format(mode), hold=2)
+    finally:
+        edits = [_mode_edit("domain", "strict")]
+        if other:
+            edits.append(_mode_edit("tenant", None))
+        edits_ok(r1, edits)
+
+
+def test_mode_extended_follows_the_host_route(fabric):
+    """The host route of the gateway changes from an IP prefix route to one with a
+    gateway of its own, to a MAC/IP route and back while the mode is extended."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    known, gateway, net = "10.99.0.73", "10.99.0.74", "100.49.0.0/24"
+    edits_ok(r1, [_mode_edit("domain", "extended")])
+    try:
+        leaves.announce("a", [host(known), prefix(gateway + "/32")])
+        leaves.announce("c", [prefix(net, gateway)])
+        _expect_kernel(r1, net, over_l3vni("a"), "by an IP prefix route")
+        sources = "a MAC/IP route or an IP prefix route without a gateway"
+        _expect_shown(r1, gateway, "resolved", "by the host route of " + sources)
+        leaves.announce("a", [prefix(gateway + "/32", known)])
+        _expect_kernel(r1, net, [], "by an IP prefix route with a gateway")
+        # such a route is not used where it leads to a gateway that is asked for
+        _expect_shown(r1, gateway, "no-route", "no route to it")
+        leaves.withdraw("a", [prefix(gateway + "/32", known)])
+        leaves.announce("b", [host(gateway)])
+        _expect_kernel(r1, net, over_l3vni("b"), "by a MAC/IP route")
+        leaves.withdraw("b", [host(gateway)])
+        _expect_kernel(r1, net, [], "without a route")
+        leaves.announce("a", [prefix(gateway + "/32")])
+        _expect_kernel(r1, net, over_l3vni("a"), "by an IP prefix route again")
+    finally:
+        edits_ok(r1, [_mode_edit("domain", "strict")])
+
+
 def _aggregate(vrf, net):
     "The xpath of the aggregate net of vrf."
     return vrf_xpath(
@@ -1175,7 +1284,9 @@ def test_restart_of_zebra_that_keeps_the_routes(fabric):
         return [path["lastUpdate"]["epoch"] for path in paths]
 
     topotest.run_and_expect(lambda: len(_heard()), 1, count=30, wait=1)
-    before, told = _sent_packets(r1, "vxlan2234"), _heard()
+    # the epoch is made of two clocks, for one path it can differ by a second
+    time.sleep(3)
+    before, start = _sent_packets(r1, "vxlan2234"), int(time.time())
     count = 2500
     ping = ce.popen("ping -q -i 0.01 -c {} -W 1 100.46.0.1".format(count))
     kill_router_daemons(r1.tgen, "r1", ["zebra"], save_config=False)
@@ -1186,7 +1297,8 @@ def test_restart_of_zebra_that_keeps_the_routes(fabric):
     ping.wait()
     sent = _sent_packets(r1, "vxlan2234") - before
     assert sent >= count, "{} of {} packets went to the leaf".format(sent, count)
-    assert _heard() == told, "ce heard of the prefix again"
+    told = _heard()
+    assert len(told) == 1 and told[0] < start - 1, "ce heard of the prefix again"
     _expect_shown(r1, gateway, "resolved", "by the host route of a MAC/IP route")
     _expect_kernel(r1, net, over_l3vni("a"), "after the restart")
 

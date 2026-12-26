@@ -4348,11 +4348,8 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 	 * the path to X. Traffic for X must be sent to Y, so Y MUST resolve,
 	 * and the path is only valid while it does.
 	 *
-	 * Y is resolved by nexthop tracking in this VRF, and only with
-	 * resolve-gateway-ip enabled. In addition, Y must be a host known
-	 * from a MAC/IP route (RT-2), either in the EVI of the L2VNI SVI that
-	 * Y resolves over, or in any EVI of this VRF if Y resolves over the
-	 * L3VNI SVI (symmetric IRB host route). See bgp_evpn_gateway_owner.h.
+	 * Y is resolved by nexthop tracking in this VRF, by the routes that
+	 * its gateway_mode admits. See bgp_evpn_gateway_owner.h.
 	 */
 	if (gateway_ip) {
 		/* the note of a route without GW IP, see below */

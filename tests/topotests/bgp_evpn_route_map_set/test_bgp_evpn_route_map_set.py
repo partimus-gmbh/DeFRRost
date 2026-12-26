@@ -638,16 +638,16 @@ def _r2_rt5_path_through(gateway, resolved):
     }
 
 
-@pytest.mark.parametrize("resolve", ["enable", "disable", None])
-def test_bgp_evpn_gateway_ip_moves(resolve):
+@pytest.mark.parametrize("mode", ["strict", "extended", "disabled", None])
+def test_bgp_evpn_gateway_ip_moves(mode):
     """
     r1 changes the gateway IP of its RT-5 route: none, one host, another
     host, an address that is no known host, in every order of two. r2's
     path follows each change in place. Without a gateway IP it is valid,
     goes to the VTEP and is announced with r2 as next hop. With one it goes
     to the gateway, which stays the next hop when announced, and is valid
-    only where resolve-gateway-ip is enabled and the gateway is a known
-    host. Only the gateway in use is tracked.
+    only where the gateway is a known host and gateway-ip-resolution is not
+    disabled, which it is not when unset. Only the gateway in use is tracked.
     """
     tgen: Topogen = get_topogen()
     if tgen.routers_have_failure():
@@ -655,10 +655,10 @@ def test_bgp_evpn_gateway_ip_moves(resolve):
 
     r1: TopoRouter = tgen.gears["r1"]
     r2: TopoRouter = tgen.gears["r2"]
-    leaf = "/frr-services:services/domain[name='dc']/evpn/resolve-gateway-ip"
+    leaf = "/frr-services:services/domain[name='dc']/evpn/gateway-ip-resolution/mode"
 
     edits_ok(r1, [_set_gateway(name, gateway) for gateway, name in GATEWAYS.items()])
-    if resolve:
+    if mode:
         edits_ok(
             r2,
             [
@@ -668,7 +668,10 @@ def test_bgp_evpn_gateway_ip_moves(resolve):
                     {
                         "frr-services:services": {
                             "domain": [
-                                {"name": "dc", "evpn": {"resolve-gateway-ip": resolve}}
+                                {
+                                    "name": "dc",
+                                    "evpn": {"gateway-ip-resolution": {"mode": mode}},
+                                }
                             ]
                         }
                     },
@@ -692,21 +695,19 @@ def test_bgp_evpn_gateway_ip_moves(resolve):
         GATEWAY_UNKNOWN,
         None,
     ]:
-        logger.info("resolve-gateway-ip %s, gateway IP %s", resolve, gateway)
+        logger.info("mode %s, gateway IP %s", mode, gateway)
         _r1_export_route_map(GATEWAYS.get(gateway))
         expected = _r2_rt5_path_through(
-            gateway, resolve == "enable" and gateway != GATEWAY_UNKNOWN
+            gateway, mode != "disabled" and gateway != GATEWAY_UNKNOWN
         )
         _, result = topotest.run_and_expect(_r2_rt5_path, expected, count=30, wait=1)
-        assert (
-            result == expected
-        ), "resolve-gateway-ip {}, gateway IP {}: expected {}, got {}".format(
-            resolve, gateway, expected, result
+        assert result == expected, "mode {}, gateway IP {}: expected {}, got {}".format(
+            mode, gateway, expected, result
         )
 
     _r1_export_route_map("set-gw-ip")
     edits_ok(r1, [_no_route_map(name) for name in GATEWAYS.values()])
-    if resolve:
+    if mode:
         edits_ok(r2, [("delete", leaf, None)])
 
 

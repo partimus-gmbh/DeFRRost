@@ -765,7 +765,6 @@ static void gateway_cases(void)
 
 	str2ipaddr("10.10.100.11", &ip);
 	fresh_red();
-	bgp_evpn_resolve_overlay_index_set(base);
 	given("the host added", bgp_evpn_local_macip_add(base, 100, &mac, &ip, 0, 0, 0, &esi) == 0);
 
 	bnc = gateway_answer(100);
@@ -792,8 +791,6 @@ static void gateway_cases(void)
 	check("a gateway known locally, its subnet is in no bridge domain any more: unresolved at once",
 	      !resolved(bnc));
 	bnc_free(bnc);
-
-	bgp_evpn_resolve_overlay_index_unset(base);
 }
 
 /* The host 10.10.100.11 of vni as zebra reports it. */
@@ -818,7 +815,6 @@ static void fresh_red_two(void)
 	l3vni_add(&red);
 	add(100, RED_ID);
 	add(200, RED_ID);
-	bgp_evpn_resolve_overlay_index_set(base);
 	host_add(200);
 	given("both linked to RED", linked(100, &red) && linked(200, &red));
 }
@@ -870,7 +866,6 @@ static void device_cases(void)
 	bnc_free(bnc);
 	if_delete(&one);
 	if_delete(&two);
-	bgp_evpn_resolve_overlay_index_unset(base);
 }
 
 static bool shown(struct bgp_nexthop_cache *bnc, const char *state, const char *why)
@@ -906,7 +901,6 @@ static void reason_cases(void)
 	check("the show of a gateway: its route is a blackhole",
 	      shown(bnc, "no-route", "its route is a blackhole"));
 	bnc_free(bnc);
-	bgp_evpn_resolve_overlay_index_unset(base);
 }
 
 /* The subnet of the gateway passes from one bridge domain to another. */
@@ -927,7 +921,6 @@ static void subnet_cases(void)
 	del(100);
 	check("the subnet's bridge domain is deleted by zebra: no gateway at once", !resolved(bnc));
 	bnc_free(bnc);
-	bgp_evpn_resolve_overlay_index_unset(base);
 }
 
 /*
@@ -947,8 +940,6 @@ static void subnet_walk_case(void)
 	fresh_red_two();
 	declare(300, "RED");
 	commit();
-	/* the commit has set it as the tree has it */
-	bgp_evpn_resolve_overlay_index_set(base);
 	bnc = gateway_answer(200);
 	for (unsigned int i = 0; i < STEPS; i++)
 		sequences *= ops;
@@ -980,7 +971,6 @@ static void subnet_walk_case(void)
 	check("every sequence of messages: a gateway is looked at when its bridge domain changes",
 	      !wrong);
 	bnc_free(bnc);
-	bgp_evpn_resolve_overlay_index_unset(base);
 }
 
 /*

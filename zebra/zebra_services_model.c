@@ -701,7 +701,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "domain/evpn/flooding", SVC_Z | SVC_B },
 	{ "domain/evpn/auto-route-target-format", SVC_B },
 	{ "domain/evpn/mac-vrf-site-of-origin", SVC_B, .below = true },
-	{ "domain/evpn/resolve-gateway-ip", SVC_B },
+	{ "domain/evpn/gateway-ip-resolution/mode", SVC_B },
 	{ "domain/evpn/duplicate-address-detection", SVC_Z, .below = true },
 	{ "domain/evpn/multihoming", SVC_B, .below = true },
 
@@ -734,6 +734,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/gateway-ip", SVC_B },
 	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/readvertise-evpn-routes", SVC_B },
 	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/originate-default-route", SVC_B },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/gateway-ip-resolution/mode", SVC_B },
 	{ "l3vpn/domain/evpn/advertise-primary-ip", SVC_B, .below = true },
 	{ "l3vpn/domain/evpn/rt2-irb-model/send", SVC_B },
 	{ "l3vpn/domain/evpn/rt2-irb-model/receive", SVC_B },

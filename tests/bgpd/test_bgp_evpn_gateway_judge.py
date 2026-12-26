@@ -14,6 +14,7 @@ for check in [
     "the verdict over all it is made of",
     "what a host route is made of",
     "what the paths are told",
+    "a change of the mode gives other marks",
     "a summary of another protocol can circle, by its known limit",
     "no change comes back to itself",
     "the end does not depend on the order or on where it began",
@@ -45,5 +46,8 @@ for check in [
     "fault found: the count of answers starts again with a question",
     "fault found: a drained domain looks for its gateways in its table",
     "fault found: a gateway that ends in a run stays on its list",
+    "fault found: a change of the mode judges no gateway",
+    "fault found: a change of the mode sends no host route again",
+    "fault found: a host route is marked as if every mode was strict",
 ]:
     TestBgpEvpnGatewayJudge.okfail(check)

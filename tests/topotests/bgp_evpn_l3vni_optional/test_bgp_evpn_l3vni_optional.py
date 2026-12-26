@@ -727,7 +727,7 @@ def test_consumer_leaked_on(r3):
 # r1's routes by its own host, and by a host that r3 has itself
 BEHIND_HOST = {"198.51.100.0/24": "10.1.1.10", "2001:db8:b1::/64": "2001:db8:a1::10"}
 BEHIND_BD = {"198.51.101.0/24": "10.3.0.10"}
-RESOLVE = SERVICES + "/domain[name='dc']/evpn/resolve-gateway-ip"
+RESOLVE = SERVICES + "/domain[name='dc']/evpn/gateway-ip-resolution/mode"
 
 
 @pytest.fixture(name="gateways")
@@ -764,15 +764,16 @@ def fixture_gateways(tgen):
 
 @pytest.fixture(name="resolving")
 def fixture_resolving(r3):
-    "meta imports from r1, r3 resolves gateway IPs."
-    edits_ok(r3, _entry("meta", IMPORT_BOTH) + _resolve(True))
+    "meta imports from r1, r3 resolves gateway IPs by MAC/IP routes."
+    edits_ok(r3, _entry("meta", IMPORT_BOTH) + _resolve("strict"))
     yield r3
-    edits_ok(r3, _resolve(False))
+    edits_ok(r3, _resolve(None))
 
 
-def _resolve(enabled):
-    domain = {"name": "dc", "evpn": {"resolve-gateway-ip": "enable"}}
-    if enabled:
+def _resolve(mode):
+    "The gateway-ip-resolution mode of r3's domain, None: unset."
+    domain = {"name": "dc", "evpn": {"gateway-ip-resolution": {"mode": mode}}}
+    if mode:
         return [("merge", SERVICES, {SERVICES_TOP: {"domain": [domain]}})]
     return [("remove", RESOLVE, None)]
 
@@ -880,11 +881,13 @@ def _behind_host(r1, r3):
 
 
 def test_gateway_needs_the_setting(gateways, resolving):
-    "resolve-gateway-ip decides about routes that are there already."
-    for enabled in (False, True):
-        edits_ok(resolving, _resolve(enabled))
+    "gateway-ip-resolution decides about routes that are there already."
+    for mode in ("disabled", "extended", "disabled", None, "disabled", "strict"):
+        edits_ok(resolving, _resolve(mode))
         for prefix in BEHIND_HOST:
-            _expect_gateway(resolving, prefix, "vxlan48" if enabled else None)
+            _expect_gateway(
+                resolving, prefix, None if mode == "disabled" else "vxlan48"
+            )
     assert gateways.name == "r1"
 
 

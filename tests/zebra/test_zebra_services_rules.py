@@ -86,7 +86,8 @@ CASES += [
 
 CASES += [
     "row: domain/evpn/duplicate-address-detection/detect is built",
-    "row: domain/evpn/resolve-gateway-ip is built",
+    "row: domain/evpn/gateway-ip-resolution/mode is built",
+    "row: l3vpn/domain/evpn/ip-prefix-routes/gateway-ip-resolution/mode is built",
     "row: vpls/domain/evpn/advertise-subnet-prefix-route is built",
     "row: vpls/domain/evpn/rd/auto-index is built",
     "row: l3vpn/domain/evpn/rd/auto-index is built",

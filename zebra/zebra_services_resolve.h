@@ -43,6 +43,13 @@ enum zsvc_rt2_receive {
 	ZSVC_RT2_STRIP_SYMMETRIC,
 };
 
+/* gateway-ip-resolution mode (typedef gateway-ip-resolution-mode) */
+enum zsvc_gateway_mode {
+	ZSVC_GATEWAY_DISABLED,
+	ZSVC_GATEWAY_STRICT,
+	ZSVC_GATEWAY_EXTENDED,
+};
+
 /* flooding (typedef flooding) */
 enum zsvc_flooding {
 	ZSVC_FLOOD_HEAD_END_REPLICATION,
@@ -131,8 +138,17 @@ extern void zsvc_resolve_dad(const struct lyd_node *domain, struct zsvc_dad *dad
 /* multihoming of a domain, its leaves. */
 extern void zsvc_resolve_mh(const struct lyd_node *domain, struct zsvc_mh *mh);
 
-/* resolve-gateway-ip of a domain: domain/evpn > disable (false). */
-extern bool zsvc_resolve_gateway_ip(const struct lyd_node *domain);
+/* The level that a value comes from, in the words of typedef setting-origin */
+#define ZSVC_FROM_TENANT  "tenant"
+#define ZSVC_FROM_DOMAIN  "domain"
+#define ZSVC_FROM_DEFAULT "default"
+
+/*
+ * gateway-ip-resolution mode of tenant in the domain named domain: the tenant's
+ * ip-prefix-routes > domain/evpn > extended. from: which of them, unless NULL.
+ */
+extern enum zsvc_gateway_mode zsvc_resolve_gateway_mode(const struct lyd_node *tenant,
+							const char *domain, const char **from);
 
 /*
  * mac-vrf-site-of-origin of a domain: the container when it writes a value,

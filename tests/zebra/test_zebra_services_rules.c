@@ -208,7 +208,8 @@ static void not_built(const char *name, const char *json, const char *xpath)
 	"\"ipv4\":{\"advertise\":\"enable\",\"export-route-map\":\"rm1\",\"gateway-ip\":\"enable\","  \
 	"\"readvertise-evpn-routes\":\"disable\",\"originate-default-route\":\"enable\"},"            \
 	"\"ipv6\":{\"advertise\":\"enable\",\"export-route-map\":\"rm1\",\"gateway-ip\":\"disable\"," \
-	"\"readvertise-evpn-routes\":\"enable\",\"originate-default-route\":\"disable\"}},"           \
+	"\"readvertise-evpn-routes\":\"enable\",\"originate-default-route\":\"disable\"},"            \
+	"\"gateway-ip-resolution\":{\"mode\":\"extended\"}},"                                         \
 	"\"advertise-primary-ip\":{\"advertise\":\"enable\",\"address\":\"192.0.2.1\","               \
 	"\"mac\":\"02:00:00:00:00:01\"},"                                                             \
 	"\"rt2-irb-model\":{\"send\":\"prefer-symmetric\",\"receive\":\"accept-symmetric\"}}}]"
@@ -246,7 +247,7 @@ static void not_built(const char *name, const char *json, const char *xpath)
 			"\"underlay-vrf\":\"underlay\",",                                         \
 			"," BUILT_DOMAIN ",\"rt2-irb-model\":{\"send\":\"prefer-symmetric\","     \
 			"\"receive\":\"accept-symmetric\"},"                                      \
-			"\"resolve-gateway-ip\":\"enable\"",                                      \
+			"\"gateway-ip-resolution\":{\"mode\":\"strict\"}",                        \
 			BUILT_IPVRF, "," BUILT_BD ",\"advertise-subnet-prefix-route\":\"enable\"")
 
 /* the entry name of the segments, with an ESI that ends in the octet last, and body */
@@ -1136,7 +1137,8 @@ static void row_and_order_cases(void)
 {
 	/* built */
 	row_state_is("domain/evpn/duplicate-address-detection/detect", "built");
-	row_state_is("domain/evpn/resolve-gateway-ip", "built");
+	row_state_is("domain/evpn/gateway-ip-resolution/mode", "built");
+	row_state_is("l3vpn/domain/evpn/ip-prefix-routes/gateway-ip-resolution/mode", "built");
 	row_state_is("vpls/domain/evpn/advertise-subnet-prefix-route", "built");
 	row_state_is("vpls/domain/evpn/rd/auto-index", "built");
 	row_state_is("l3vpn/domain/evpn/rd/auto-index", "built");

@@ -601,6 +601,68 @@ def test_section_does_not_validate(tgen):
     refused_section(tgen, json.dumps(section, indent=2) + "\n", 'Mandatory node "vni"')
 
 
+# What the log and the sender get for the leaf of an older version
+GONE_LEAF = (
+    "resolve-gateway-ip is gone. "
+    'Write "gateway-ip-resolution": {"mode": "disabled"} for disable '
+    'and {"mode": "strict"} for enable. Without it the mode is extended.'
+)
+
+
+def section_of_resolution(evpn):
+    "EXPECTED with this evpn of the domain, and T10 as a tenant of the domain."
+    section = copy(EXPECTED)
+    section[MODULE]["domain"][0]["evpn"] = evpn
+    vrf_of(section)["frr-services:l3vpn"] = {"domain": [{"name": "dc"}]}
+    # bgpd applies the mode, in the tenant and for the domain
+    for vrf in section[VRF_LIST]:
+        vrf["frr-bgp:bgp"] = {"autonomous-system": 65000}
+    return json.dumps(section, indent=2) + "\n"
+
+
+@pytest.mark.parametrize("value", ["enable", "disable"])
+def test_section_with_a_leaf_that_is_gone(tgen, value):
+    """A file of an older version is refused. The log of the start says which leaf
+    is gone and what to write instead, and so does a load by hand."""
+    r1 = tgen.gears["r1"]
+    offset = log_offset(r1, "mgmtd")
+    section = section_of_resolution({"resolve-gateway-ip": value})
+    refused_section(tgen, section, "% " + GONE_LEAF)
+    records = log_records(r1, "mgmtd", offset, ["Configuration load: ", "gateway-ip"])
+    assert len(records) == 4, records
+    for ours, libyangs in (records[:2], records[2:]):
+        assert 'Node "resolve-gateway-ip" not found' in libyangs, records
+        assert ours.endswith("Configuration load: " + GONE_LEAF), records
+
+
+@pytest.mark.parametrize(
+    "evpn,state",
+    [
+        ({"gateway-ip-resolution": {"mode": "disabled"}}, ("disabled", "domain")),
+        ({"gateway-ip-resolution": {"mode": "strict"}}, ("strict", "domain")),
+        ({"flooding": "disable"}, ("extended", "default")),
+    ],
+    ids=["disabled", "strict", "neither"],
+)
+def test_section_without_the_leaf_that_is_gone(tgen, evpn, state):
+    """The start loads the file with what the log said to write, and the file of a
+    node that had neither leaf."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    path = "/frr-vrf:vrf[name='T10']/frr-services:l3vpn/domain[name='dc']"
+    write_daemon_file(r1, CONF, with_section(text, section_of_resolution(evpn)))
+    try:
+        restart(tgen)
+        assert services(r1)["domain"][0]["evpn"] == evpn
+        shown = r1.vtysh_cmd("show mgmt get-data %s json" % path, isjson=True)
+        entry = shown[VRF_LIST][0]["frr-services:l3vpn"]["domain"][0]
+        used = entry["evpn"]["ip-prefix-routes"]["gateway-ip-resolution"]
+        assert (used["oper-mode"], used["mode-origin"]) == state
+    finally:
+        write_daemon_file(r1, CONF, with_section(text, EXPECTED))
+        restart(tgen)
+
+
 def test_section_of_legacy_module(tgen):
     """A YANG section with configuration of a root that is not
     model-driven (frr-staticd's tree has a text form) is refused whole."""
