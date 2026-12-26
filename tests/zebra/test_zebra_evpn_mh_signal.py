@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestZebraEvpnMhSignal(frrtest.TestMultiOut):
+    program = "./test_zebra_evpn_mh_signal"
+
+
+# the checks of the program, in the order it runs them
+CASES = [
+    "by hand",
+    "the sign: every fact at any time",
+    "two links of a host with active-backup",
+    "two links of a bond with LACP",
+    "fault: a sign beside a VLAN that is open",
+    "fault: a sign where the nodes share the VLANs",
+    "fault: the word of the others does not count",
+    "fault: no sign without LACP",
+    "fault: the short timeout ends with the sign",
+    "fault: nobody notices that no one answers",
+    "fault: a link that is down is silent",
+    "fault: an answer does not begin the time anew",
+    "fault: a partner sets the links up",
+    "fault: the links stay down when the node serves",
+    "fault: a new zebra forgets that the links were held",
+    "fault: a link that joins is not told",
+    "fault: a new zebra sets a link up before the sign",
+]
+
+for case in CASES:
+    TestZebraEvpnMhSignal.okfail(case)
+
+TestZebraEvpnMhSignal.exit_cleanly()

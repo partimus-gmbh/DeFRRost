@@ -362,6 +362,8 @@ static const char *admin_reason_str(enum zebra_admin_reason reason)
 		return "startup-delay";
 	case ZEBRA_ADMIN_UPLINKS:
 		return "uplinks-down";
+	case ZEBRA_ADMIN_SIGNAL:
+		return "other-node-serves";
 	case ZEBRA_ADMIN_REASONS:
 		break;
 	}
