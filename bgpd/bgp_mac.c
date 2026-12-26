@@ -265,6 +265,11 @@ static void announced_gather(struct event *event)
 	darr_free(was);
 }
 
+bool bgp_mac_announced_any(void)
+{
+	return darr_len(announced) != 0;
+}
+
 /* a commit or a start of zebra changes many instances one behind the other */
 #define ANNOUNCED_GATHER_MS 10
 

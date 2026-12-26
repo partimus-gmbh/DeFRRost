@@ -32,4 +32,10 @@ bool bgp_mac_exist(const struct ethaddr *mac);
  */
 void bgp_mac_announced_ask(void);
 
+/*
+ * The last gathering found a MAC. If not, only one who has a written router MAC has a
+ * reason to ask: a change of anybody else changes nothing.
+ */
+bool bgp_mac_announced_any(void);
+
 #endif

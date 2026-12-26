@@ -8452,8 +8452,14 @@ bool bgp_evpn_derive_pip(struct bgp *bgp_vrf)
 			   &info->pip_rmac, &pip_ip, &pip_rmac);
 	info->pip_ip = pip_ip;
 	info->pip_rmac = pip_rmac;
-	/* also without another pair: whether routes have it, and what zebra said, are news too */
-	bgp_mac_announced_ask();
+	/*
+	 * Also without another pair: whether routes have it, and what zebra said, are news too.
+	 * With no MAC written here and none announced there is nothing to find or to lose, and
+	 * a tenant comes here at each move of its L3VNI.
+	 */
+	if (!is_zero_mac(&info->said.router_mac) || !is_zero_mac(&info->pip_rmac_static) ||
+	    bgp_mac_announced_any())
+		bgp_mac_announced_ask();
 	return changed;
 }
 
@@ -8580,6 +8586,9 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, const struct zapi_evp
 	/* set the right filter - are we using l3vni only for prefix routes?
 	 * The message also comes for a running L3VNI whose filter changed.
 	 */
+	if (listcount(bgp_vrf->l2vnis) &&
+	    !!CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY) != !!filter)
+		bgp_mac_announced_ask();
 	if (filter)
 		SET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY);
 	else
@@ -9228,7 +9237,8 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 	}
 
 	/* its bridge domains and its L3VNI announce nothing any more */
-	bgp_mac_announced_ask();
+	if (bgp_mac_announced_any())
+		bgp_mac_announced_ask();
 
 	/* The configured RD goes with its text */
 	UNSET_FLAG(bgp->vrf_flags, BGP_VRF_RD_CFGD);
