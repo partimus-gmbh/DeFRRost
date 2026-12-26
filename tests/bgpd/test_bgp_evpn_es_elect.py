@@ -76,6 +76,7 @@ for case in [
     "a node that is to stay says so",
     "a node that is back takes over the preference",
     "a node that is back waits for the first routes",
+    "a node that is back waits for the work of the first routes",
     "a node without one in charge says its own",
     "a node that is alone goes on after a graceful restart",
     "it goes on until another node comes",

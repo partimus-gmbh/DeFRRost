@@ -2276,6 +2276,23 @@ static bool said_alone_behind_the_work(void)
 	return right && words_heard("100 forwarder 6, 200 forwarder 7");
 }
 
+/* One that is back: who is in charge can be among the routes in front of the End-of-RIB. */
+static bool back_behind_the_work(void)
+{
+	bool right;
+
+	if (!is_back())
+		return false;
+	neighbor_told(false);
+	right = time_since_back() && own_says(&says_least);
+	answer_owed = true;
+	neighbor_told(true);
+	right &= own_says(&says_least);
+	answer_owed = false;
+	work_goes_on();
+	return right && own_says(&says_taken);
+}
+
 /* zebra kept the word of a node that was alone: it stands until this bgpd knows better. */
 static bool said_over_a_kept_word(void)
 {
@@ -2552,6 +2569,9 @@ int main(int argc, char **argv)
 		{ "a node that is back takes over the preference", takes_over_when_back, true },
 		{ "a node that is back waits for the first routes", waits_for_the_first_routes,
 		  true },
+		{ "a node that is back waits for the work of the first routes",
+		  back_behind_the_work, true },
+
 		{ "a node without one in charge says its own", says_its_own_when_alone, true },
 		{ "a node that is alone goes on after a graceful restart", goes_on_alone, true },
 		{ "it goes on until another node comes", goes_on_until_one_comes, true },
