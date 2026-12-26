@@ -477,6 +477,8 @@ extern void zebra_evpn_es_port_said(const esi_t *esi, const struct zapi_evpn_es_
  * closed it. Until bgpd frees it, it stays so.
  */
 extern void zebra_evpn_es_port_was_closed(struct zebra_evpn_es *es);
+/* zebra_evpn_lease_opens() has another answer. forget: the words that were said count no more */
+extern void zebra_evpn_es_lease_moved(bool forget);
 /*
  * For the filters of the segment's port, evis, answers and whole_open of vlans are
  * written: the VLANs of its EVIs, and those among them that this node forwards for.

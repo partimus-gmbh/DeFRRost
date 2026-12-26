@@ -53,6 +53,7 @@
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_lease.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
 
@@ -163,6 +164,7 @@ static void sigint(void)
 
 	/* the filters of the segments stay, whatever ends from here on */
 	zebra_evpn_mh_dp_stop();
+	zebra_evpn_lease_fini();
 
 	zebra_dplane_pre_finish();
 
@@ -532,6 +534,7 @@ int main(int argc, char **argv)
 
 	/* the first read of the kernel's qdiscs tells it of its devices */
 	zebra_evpn_mh_dp_init();
+	zebra_evpn_lease_init();
 
 	/*
 	 * Initialize the namespace (and implicitly the VRF module), and make

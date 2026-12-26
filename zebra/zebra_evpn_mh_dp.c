@@ -21,6 +21,7 @@
 #include "zebra/rib.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_lease.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
@@ -559,6 +560,7 @@ static void dp_pass_end(void)
 	dp_judge(&view);
 	if (zebra_evpn_mh_dp_lines())
 		event_add_event(zrouter.master, dp_lines_due, NULL, 0, &dp.t_lines);
+	zebra_evpn_lease_pass(&view, dp.now);
 	zevpn_dp_sending_begin(&dp.sending, &plan, view.facts);
 	event.plan = &dp.sending.plan;
 	event.facts = view.facts;

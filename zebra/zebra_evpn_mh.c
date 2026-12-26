@@ -43,6 +43,7 @@
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_lease.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -201,6 +202,30 @@ static void zebra_evpn_es_df_life_begins(struct zebra_evpn_es *es)
 	}
 }
 
+/*
+ * Whether VLANs of single-active segments may be open is another answer now. forget: what
+ * bgpd said of them counts no more, and it is asked for new words by a new number.
+ */
+void zebra_evpn_es_lease_moved(bool forget)
+{
+	struct zebra_evpn_es_evi *es_evi;
+	struct listnode *node, *evi_node;
+	struct zebra_evpn_es *es;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
+		if (es->entry != EVPN_ES_ENTRY_SINGLE_ACTIVE)
+			continue;
+		if (forget)
+			zebra_evpn_es_df_life_begins(es);
+		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, evi_node, es_evi))
+			zebra_evpn_es_evi_count(es_evi);
+		es->df_moved = true;
+		zebra_evpn_es_role_eval(es, __func__);
+		if (forget && CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
+			zebra_evpn_es_send_add_to_client(es);
+	}
+}
+
 void zebra_evpn_es_role_zapi(ZAPI_HANDLER_ARGS)
 {
 	struct zapi_evpn_es_role role;
@@ -245,6 +270,9 @@ void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number, enum 
 	/* it went, or is told anew: with the number of now a word comes for it */
 	if (!es_evi || !CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP))
 		return;
+	/* behind a break the segment has another number, and this word an old one */
+	if (word == EVPN_DF_WORD_OPEN)
+		zebra_evpn_lease_look();
 	heard = evpn_df_hear(&es_evi->df_said, es->df_number, number, word, session,
 			     session <= zmh_info->df_ended);
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
@@ -1740,6 +1768,7 @@ static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi
 		.locked = es->port_lock.locked,
 		.word = es_evi->df_said.word,
 		.kept = es_evi->df_said.kept,
+		.lapsed = !zebra_evpn_lease_opens(es),
 	};
 
 	return evpn_df_role(&facts);
@@ -1757,7 +1786,8 @@ static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi)
 	const bool attached = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_LOCAL);
 	const bool announced = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP);
 	const bool forwards = announced &&
-			      evpn_port_forwards(&es->port_lock, es->entry, es_evi->df_said.word);
+			      evpn_port_forwards(&es->port_lock, es->entry, es_evi->df_said.word) &&
+			      zebra_evpn_lease_opens(es);
 	const bool said = announced && es_evi->df_said.word != EVPN_DF_WORD_NONE;
 	const bool moved = attached != es_evi->df_counted || forwards != es_evi->df_forwards;
 	const bool heard = said != es_evi->df_heard || announced != es_evi->df_announced;
@@ -2515,6 +2545,8 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_
 	/* Set the VTEPs as local ES peers (link existing es_vteps to mh_vtep_list) */
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, zvtep))
 		zebra_evpn_es_vtep_local_sync(zvtep);
+
+	zebra_evpn_lease_segments();
 }
 
 static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
@@ -2567,6 +2599,7 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	list_delete_node(zmh_info->local_es_list, &es->local_es_listnode);
 	if (!listcount(zmh_info->local_es_list))
 		zebra_evpn_mh_dup_addr_detect_on();
+	zebra_evpn_lease_segments();
 
 	/* free up the ES if there is no remote reference */
 	zebra_evpn_es_free(esp);
@@ -2992,6 +3025,7 @@ void zebra_evpn_es_settings(struct zebra_evpn_es *es)
 	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
 		zebra_evpn_es_send_add_to_client(es);
 	zebra_evpn_es_bypass_update(es, es->zif->ifp, false);
+	zebra_evpn_lease_segments();
 }
 
 void zebra_evpn_es_bypass_cfg_update(struct zebra_if *zif, bool bypass)
@@ -3245,6 +3279,7 @@ static void zebra_evpn_es_port_show(struct vty *vty, const struct zebra_evpn_es 
 		}
 		if (ignored)
 			json_object_boolean_true_add(json, "bypassIgnored");
+		zebra_evpn_lease_es_show(vty, es, json);
 		return;
 	}
 	if (ignored)
@@ -3257,6 +3292,7 @@ static void zebra_evpn_es_port_show(struct vty *vty, const struct zebra_evpn_es 
 		return;
 	case EVPN_ES_ENTRY_SINGLE_ACTIVE:
 		vty_out(vty, " Port: closed but for the VLANs this node forwards for\n");
+		zebra_evpn_lease_es_show(vty, es, NULL);
 		return;
 	case EVPN_ES_ENTRY_ALL_ACTIVE:
 		break;

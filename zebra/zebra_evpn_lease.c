@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * zebra's side of the lease of single-active ports: it looks at what bgpd says of
+ * the neighbors, keeps the file that closes the ports of a dead zebra.
+ * zebra_evpn_lease_fsm.h decides.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <fcntl.h>
+
+#include "lib/darr.h"
+#include "lib/evpn_lease_file.h"
+#include "lib/frrevent.h"
+#include "lib/lib_errors.h"
+#include "lib/libfrr.h"
+#include "lib/linklist.h"
+#include "lib/log.h"
+#include "lib/network.h"
+
+#include "zebra/debug.h"
+#include "zebra/interface.h"
+#include "zebra/zebra_evpn_lease.h"
+#include "zebra/zebra_evpn_lease_fsm.h"
+#include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_dp.h"
+#include "zebra/zebra_evpn_mh_dp_fsm.h"
+#include "zebra/zebra_router.h"
+
+/* No file of zebra's own is longer. */
+#define CLOSING_FILE_MAX (4 * 1024 * 1024)
+
+static struct {
+	struct zevpn_lease lease;
+	struct evpn_lease_reader reader;
+	struct event *t_look;
+
+	struct zevpn_closing closing;
+	/* the segments end with zebra from here on, which is no news of a port */
+	bool over;
+} zl = {
+	.reader = { .fd = -1 },
+};
+
+static const char *run_path(char buf[MAXPATHLEN], const char *name)
+{
+	snprintfrr(buf, MAXPATHLEN, "%s/%s", frr_runstatedir, name);
+	return buf;
+}
+
+/* ---- the file that closes the ports of a dead zebra ---- */
+
+/* 0 or the errno. The old file stands until the new one is whole. */
+static int closing_write(const char *path)
+{
+	char *text = zevpn_closing_text(&zl.closing);
+	const size_t len = strlen(text);
+	char made[MAXPATHLEN + 4];
+	int fd, error = 0;
+
+	snprintfrr(made, sizeof(made), "%s.new", path);
+	if (unlink(made) < 0 && errno != ENOENT)
+		error = errno;
+	fd = error ? -1 : open(made, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0640);
+	if (fd < 0) {
+		error = error ? error : errno;
+	} else {
+		ssize_t put = writen(fd, (const uint8_t *)text, len);
+
+		if (put != (ssize_t)len)
+			error = put < 0 ? errno : ENOSPC;
+		if (close(fd) < 0 && !error)
+			error = errno;
+		if (!error && rename(made, path) < 0)
+			error = errno;
+		if (error)
+			unlink(made);
+	}
+	darr_free(text);
+	return error;
+}
+
+/* The file as it has to be now. A port that comes into it may open. */
+static void closing_sync(void)
+{
+	enum zevpn_closing_todo what = zevpn_closing_next(&zl.closing);
+	const int before = zl.closing.error;
+	char path[MAXPATHLEN];
+	int error = 0;
+
+	if (what == ZEVPN_CLOSING_NOTHING)
+		return;
+	run_path(path, ZEVPN_CLOSING_FILE);
+	if (what == ZEVPN_CLOSING_WRITE)
+		error = closing_write(path);
+	else if (unlink(path) < 0 && errno != ENOENT)
+		error = errno;
+	zevpn_closing_done(&zl.closing, what, error);
+	if (error && error != before)
+		flog_err_sys(EC_LIB_SYSTEM_CALL, "EVPN: cannot %s %s, %s: %s",
+			     what == ZEVPN_CLOSING_WRITE ? "write" : "delete", path,
+			     what == ZEVPN_CLOSING_WRITE
+				     ? "no VLAN opens at a port of a single-active segment that it does not name"
+				     : "the stop script closes the ports it names",
+			     safe_strerror(error));
+	else if (!error && what == ZEVPN_CLOSING_WRITE)
+		zebra_evpn_es_lease_moved(false);
+}
+
+static void closing_read(void)
+{
+	char path[MAXPATHLEN];
+	struct stat st;
+	char *text;
+	ssize_t len;
+	int fd;
+
+	fd = open(run_path(path, ZEVPN_CLOSING_FILE), O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size > CLOSING_FILE_MAX) {
+		close(fd);
+		zlog_warn("EVPN: %s is no file of zebra", path);
+		return;
+	}
+	text = XCALLOC(MTYPE_TMP, st.st_size + 1);
+	len = readn(fd, (uint8_t *)text, st.st_size);
+	close(fd);
+	if (len == st.st_size)
+		zevpn_closing_found(&zl.closing, text);
+	else
+		zlog_warn("EVPN: cannot read %s", path);
+	XFREE(MTYPE_TMP, text);
+}
+
+/* ---- the sign ---- */
+
+static void lease_timer(struct event *event);
+
+static void lease_step(const struct zevpn_lease_event *event)
+{
+	struct zevpn_lease_todo todo;
+
+	zevpn_lease_step(&zl.lease, event, &todo);
+	event_cancel(&zl.t_look);
+	if (todo.look)
+		event_add_timer_msec(zrouter.master, lease_timer, NULL, todo.wait, &zl.t_look);
+	if (todo.moved && !zevpn_lease_holds(&zl.lease) && zl.lease.wanted && !zl.lease.ends)
+		zlog_info(
+			"EVPN: no neighbor is certain to hold this node, the VLANs of single-active segments close");
+	if (todo.forget || todo.moved)
+		zebra_evpn_es_lease_moved(todo.forget);
+}
+
+void zebra_evpn_lease_look(void)
+{
+	struct zevpn_lease_event event = { .kind = ZEVPN_LEASE_LOOKED };
+	char path[MAXPATHLEN];
+
+	if (!zl.lease.wanted || zl.lease.ends)
+		return;
+	event.now = evpn_lease_now();
+	event.answer = evpn_lease_reader_ask(&zl.reader, run_path(path, EVPN_LEASE_FILE),
+					     event.now);
+	event.until = zl.reader.until;
+	lease_step(&event);
+}
+
+static void lease_timer(struct event *event)
+{
+	/* a port can have another name, and a file that could not be written is tried again */
+	zebra_evpn_lease_segments();
+	zebra_evpn_lease_look();
+}
+
+void zebra_evpn_lease_segments(void)
+{
+	struct zevpn_lease_event event = { .kind = ZEVPN_LEASE_UNWANTED };
+	const struct zebra_evpn_es *es;
+	const struct listnode *node;
+	const char **names = NULL;
+
+	if (zl.over)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
+		if (es->entry != EVPN_ES_ENTRY_SINGLE_ACTIVE || !es->zif)
+			continue;
+		event.kind = ZEVPN_LEASE_WANTED;
+		*darr_append(names) = es->zif->ifp->name;
+	}
+	zevpn_closing_want(&zl.closing, names, darr_len(names));
+	darr_free(names);
+	closing_sync();
+	if (zl.lease.wanted == (event.kind == ZEVPN_LEASE_WANTED))
+		return;
+	lease_step(&event);
+	if (!zl.lease.wanted)
+		evpn_lease_reader_close(&zl.reader);
+}
+
+bool zebra_evpn_lease_opens(const struct zebra_evpn_es *es)
+{
+	return es->entry != EVPN_ES_ENTRY_SINGLE_ACTIVE ||
+	       (es->zif && zevpn_lease_holds(&zl.lease) &&
+		zevpn_closing_covers(&zl.closing, es->zif->ifp->name));
+}
+
+void zebra_evpn_lease_pass(const struct zevpn_dp_view *view, int64_t now)
+{
+	struct zevpn_closing_port *ports = NULL, *port;
+
+	/* one that is seen closed can go from the list */
+	darr_foreach_p (zl.closing.ports, port)
+		*darr_append(ports) = *port;
+	darr_foreach_p (ports, port) {
+		const struct interface *ifp = if_lookup_by_name_all_vrf(port->name);
+
+		zevpn_closing_saw(&zl.closing, port->name,
+				  !ifp || ifp->ifindex == IFINDEX_INTERNAL ||
+					  zevpn_dp_shut(view, ifp->ifindex, now));
+	}
+	darr_free(ports);
+	closing_sync();
+}
+
+/* ---- begin, end and show ---- */
+
+void zebra_evpn_lease_init(void)
+{
+	closing_read();
+}
+
+void zebra_evpn_lease_fini(void)
+{
+	event_cancel(&zl.t_look);
+	evpn_lease_reader_close(&zl.reader);
+	zevpn_closing_fini(&zl.closing);
+	zl.over = true;
+}
+
+static void lease_reason(char *buf, size_t len, const struct zebra_evpn_es *es)
+{
+	const uint64_t now = evpn_lease_now();
+
+	if (zl.reader.error == ESRCH)
+		snprintfrr(buf, len, "bgpd is gone");
+	else if (zl.reader.error)
+		snprintfrr(buf, len, "no sign of bgpd: %s", safe_strerror(zl.reader.error));
+	else if (zl.reader.until && zl.reader.until <= now)
+		snprintfrr(buf, len, "bgpd does not answer since %u s",
+			   (unsigned int)((now - zl.reader.until) / 1000));
+	else if (!zevpn_lease_holds(&zl.lease))
+		snprintfrr(buf, len, "no neighbor holds this node");
+	else if (!zevpn_closing_name_fits(es->zif->ifp->name))
+		snprintfrr(buf, len, "tc cannot read the name of the port");
+	else
+		snprintfrr(buf, len, "%s cannot be written: %s", ZEVPN_CLOSING_FILE,
+			   safe_strerror(zl.closing.error));
+}
+
+void zebra_evpn_lease_es_show(struct vty *vty, const struct zebra_evpn_es *es, json_object *json)
+{
+	const bool opens = zebra_evpn_lease_opens(es);
+	char reason[128];
+
+	if (es->entry != EVPN_ES_ENTRY_SINGLE_ACTIVE || !es->zif)
+		return;
+	if (!opens)
+		lease_reason(reason, sizeof(reason), es);
+	if (json) {
+		json_object_boolean_add(json, "mayOpen", opens);
+		if (!opens)
+			json_object_string_add(json, "mayNotOpenReason", reason);
+	} else if (!opens) {
+		vty_out(vty, " No VLAN may be open: %s\n", reason);
+	}
+}

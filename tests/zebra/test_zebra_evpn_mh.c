@@ -16,9 +16,11 @@
 
 #include "lib/command.h"
 #include "lib/debug.h"
+#include "lib/evpn_lease_file.h"
 #include "lib/frrevent.h"
 #include "lib/if.h"
 #include "lib/lib_vty.h"
+#include "lib/libfrr.h"
 #include "lib/northbound.h"
 #include "lib/printfrr.h"
 #include "lib/privs.h"
@@ -36,6 +38,7 @@
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_lease.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -313,6 +316,29 @@ __typeof__(zebra_evpn_es_conf_find) __wrap_zebra_evpn_es_conf_find;
 const struct zebra_es_conf *__wrap_zebra_evpn_es_conf_find(const esi_t *segment)
 {
 	return configured;
+}
+
+/* What bgpd says of the neighbors: one holds this node, until a case has it otherwise */
+static enum evpn_lease_answer sign = EVPN_LEASE_HOLDS;
+
+__typeof__(evpn_lease_reader_ask) __wrap_evpn_lease_reader_ask;
+
+enum evpn_lease_answer __wrap_evpn_lease_reader_ask(struct evpn_lease_reader *reader,
+						    const char *path, uint64_t now)
+{
+	const enum evpn_lease_answer answer = sign;
+
+	/* a break is told once */
+	if (sign == EVPN_LEASE_BROKEN)
+		sign = EVPN_LEASE_HOLDS;
+	reader->until = answer == EVPN_LEASE_HOLDS ? now + 9000 : 0;
+	return answer;
+}
+
+static void sign_is(enum evpn_lease_answer answer)
+{
+	sign = answer;
+	zebra_evpn_lease_look();
 }
 
 static void configure(bool single_active, bool disabled)
@@ -1049,6 +1075,75 @@ static void mode_rows(void)
 	check_form("mode: and bgpd frees it", "open");
 }
 
+/* A VLAN of a single-active segment is open while a neighbor holds this node */
+static void lease_rows(void)
+{
+	uint64_t number;
+
+	configure(true, false);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("lease: a neighbor holds this node", "closed, locked, 10");
+
+	number = port->es_info.es->df_newest;
+	sign_is(EVPN_LEASE_WAITS);
+	check_form("lease: bgpd does not renew it", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("lease: a word opens nothing then", "closed, locked");
+	sign_is(EVPN_LEASE_HOLDS);
+	check_form("lease: it goes on without a break, the word counts", "closed, locked, 10");
+	check(port->es_info.es->df_newest == number ? "lease: and bgpd was asked nothing"
+						    : "lease: bgpd was asked again",
+	      "");
+
+	sign_is(EVPN_LEASE_BROKEN);
+	check_form("lease: a break", "closed, locked");
+	check(port->es_info.es->df_newest > number ? "lease: bgpd is asked by a new number"
+						   : "lease: bgpd is not asked again",
+	      "");
+	sign_is(EVPN_LEASE_HOLDS);
+	check_form("lease: a neighbor holds again, the word of before is gone", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("lease: a new word", "closed, locked, 10");
+
+	sign = EVPN_LEASE_BROKEN;
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("lease: a word that was on its way in a break", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("lease: the one behind it", "closed, locked, 10");
+
+	configure(false, false);
+	port_word(EVPN_PORT_FREE, 0);
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	sign_is(EVPN_LEASE_WAITS);
+	check_form("lease: an all-active segment asks nobody", "open, 10");
+	sign = EVPN_LEASE_HOLDS;
+}
+
+/* No VLAN is open at a port that the file for the stop script does not name */
+static void closing_rows(void)
+{
+	const struct zevpn_dp_facts facts = {};
+	const struct zevpn_dp_evidence evidence = {};
+	const struct zevpn_dp_pass pass = {};
+	const struct zevpn_dp_view view = { .facts = &facts, .evidence = &evidence, .pass = &pass };
+	char dir[sizeof(frr_runstatedir)];
+
+	member_bypass(false);
+	strlcpy(dir, frr_runstatedir, sizeof(dir));
+	strlcpy(frr_runstatedir, "/nonexistent", sizeof(frr_runstatedir));
+	configure(true, false);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("file: it cannot be written", "closed, locked");
+	strlcpy(frr_runstatedir, dir, sizeof(frr_runstatedir));
+	/* the loop has ended a pass that saw nothing */
+	zebra_evpn_lease_pass(&view, 0);
+	check_form("file: it can", "closed, locked, 10");
+	configure(false, false);
+	port_word(EVPN_PORT_FREE, 0);
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("file: the segment is all-active", "open, 10");
+}
+
 /* The kernel says whether the bridge filters VLANs. The look at the instance comes behind. */
 static void bridge_filters(bool filters)
 {
@@ -1550,7 +1645,11 @@ static void late_walk(void)
 
 int main(int argc, char **argv)
 {
+	char dir[] = "/tmp/test_zebra_evpn_mh.XXXXXX", file[MAXPATHLEN];
 	struct vrf *vrf;
+
+	assert(mkdtemp(dir));
+	strlcpy(frr_runstatedir, dir, sizeof(frr_runstatedir));
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	zrouter.master = event_master_create("test");
@@ -1584,13 +1683,19 @@ int main(int argc, char **argv)
 	replaced_rows();
 	configured_first_rows();
 	line_rows();
+	closing_rows();
 	mode_rows();
+	lease_rows();
 	one_domain_rows();
 	member_rows();
 	word_of_before_rows();
 	segment_leaves_rows();
 	late_walk();
 	fflush(stdout);
+	zebra_evpn_lease_fini();
+	snprintfrr(file, sizeof(file), "%s/evpn-closed.tc", dir);
+	unlink(file);
+	rmdir(dir);
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);
