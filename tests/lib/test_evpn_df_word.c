@@ -164,10 +164,11 @@ struct state {
 	/* bgpd. hold: its table waits. held_back: its updates may not leave yet */
 	uint8_t alive, sessions, hold, held_back, replay_open, complete_owed, rd_pass, rd, marked;
 	/*
-	 * ad_known: the A-D routes of the peer are received. They are selected behind the hold.
-	 * heard: the neighbors have told all that they have
+	 * What the peer sent is received (es_here, ad_here), and known behind the work of it:
+	 * zebra answers about the next hop, and the domain of the EVI imports the A-D routes.
+	 * Behind the hold those are selected. heard: the neighbors have told all that they have
 	 */
-	uint8_t peer_known, ad_known, heard, peers_to_all, peers_to_es;
+	uint8_t es_here, ad_here, peer_known, ad_known, heard, peers_to_all, peers_to_es;
 	uint8_t es, es_up, es_stale, b_es_number, first, wait, out;
 	/* importing: the bridge domain has no routes of the peers yet */
 	uint8_t importing, evi, evi_stale, b_ours, t_number, t_older, t_told, t_released, t_said;
@@ -175,9 +176,12 @@ struct state {
 	/*
 	 * For the checks: the life now, the one the word was made for, the role that
 	 * is kept. served: this bgpd has said its word behind the hold in this life.
-	 * let_go: bgpd had the EVI and has it no more.
+	 * let_go: bgpd had the EVI and has it no more. wait_owes: a route of the peer was
+	 * received when the 3 s ended, and is not known yet. told_owes: the same at the
+	 * End-of-RIB.
 	 */
 	uint8_t lives, life, word_life, graceful, quiet, role, served, let_go;
+	uint8_t wait_owes, told_owes;
 
 	uint8_t n_z, n_b;
 	struct msg to_bgpd[QUEUE], to_zebra[QUEUE];
@@ -418,6 +422,8 @@ static void b_look(struct state *s, uint64_t now)
 			  !s->hold && !s->replay_open);
 	s->first = first.wait;
 	s->wait = wait.wait;
+	/* one that begins again, or opens at once, is no more the one that had to wait */
+	s->wait_owes &= wait.wait != EVPN_DF_WAIT_BEFORE;
 }
 
 static void b_route_settle(struct state *s)
@@ -487,6 +493,7 @@ static void b_evi_ends(struct state *s)
 				       .number = evpn_df_life(s->b_es_number, s->t_number) });
 	teller_put(s, &none);
 	s->evi = s->evi_stale = s->b_ours = s->served = s->wait = s->importing = 0;
+	s->wait_owes = 0;
 }
 
 static void b_es_ends(struct state *s)
@@ -622,6 +629,11 @@ static bool step_pass(struct state *s)
 	}
 	if (evpn_df_opens(word) && !held && !teller.released && s->held_back)
 		bad("this node forwards before its own route can leave");
+	if (evpn_df_opens(word) && !held && !teller.released && !evpn_df_opens(teller.told) &&
+	    s->wait_owes)
+		bad("this node opens beside a peer whose routes it has received");
+	if (word == EVPN_DF_WORD_ALONE && s->told_owes)
+		bad("this node says alone beside a peer whose routes it has received");
 	if (evpn_df_opens(word) && s->importing && teller.told != EVPN_DF_WORD_ALONE)
 		bad("this node forwards before it can see the others");
 	if (s->peers_to_es && s->peer_known)
@@ -658,32 +670,59 @@ static bool step_rd_pass(struct state *s)
 	return true;
 }
 
-static bool step_peer_route(struct state *s)
+/* A route of the peer is received, and nothing goes by it yet. */
+static bool work_left(const struct state *s)
 {
-	if (!s->alive || s->peer_known == s->peer)
+	return s->es_here && (!s->peer_known || (s->ad_here && !s->ad_known));
+}
+
+static void owed_look(struct state *s)
+{
+	s->wait_owes &= work_left(s);
+	s->told_owes &= work_left(s);
+}
+
+static bool step_received(struct state *s)
+{
+	if (!s->alive || (s->es_here == s->peer && s->ad_here == s->peer_ad))
 		return false;
-	s->peer_known = s->peer;
-	s->marked = true;
-	b_say(s, (struct msg){ .kind = PEER, .value = s->peer });
+	s->es_here = s->peer;
+	s->ad_here = s->peer_ad;
+	owed_look(s);
 	return true;
 }
 
+/* zebra answered about the next hop. */
+static bool step_peer_route(struct state *s)
+{
+	if (!s->alive || s->peer_known == s->es_here)
+		return false;
+	s->peer_known = s->es_here;
+	s->marked = true;
+	owed_look(s);
+	b_say(s, (struct msg){ .kind = PEER, .value = s->peer_known });
+	return true;
+}
+
+/* They are imported, behind the answer about the same next hop. */
 static bool step_peer_ad(struct state *s)
 {
-	if (!s->alive || s->ad_known == s->peer_ad)
+	if (!s->alive || s->ad_known == s->ad_here || s->peer_known != s->es_here)
 		return false;
-	s->ad_known = s->peer_ad;
+	s->ad_known = s->ad_here;
+	owed_look(s);
 	/* what is not selected asks for nothing */
 	s->marked |= !s->hold;
 	return true;
 }
 
-/* The last End-of-RIB: what the neighbors had is here, and may not be selected yet. */
+/* The last End-of-RIB: what the neighbors had is received. */
 static bool step_neighbors_told(struct state *s)
 {
-	if (!s->alive || s->heard || s->peer_known != s->peer || s->ad_known != s->peer_ad)
+	if (!s->alive || s->heard || s->es_here != s->peer || s->ad_here != s->peer_ad)
 		return false;
 	s->heard = s->marked = true;
+	s->told_owes = work_left(s);
 	return true;
 }
 
@@ -707,11 +746,12 @@ static bool step_updates_leave(struct state *s)
 	return true;
 }
 
-/* The times are long enough: the peer's routes are here when they end. */
+/* The times are long enough: the peer's routes are received when they end. */
 static bool step_wait_over(struct state *s)
 {
-	if (s->wait != EVPN_DF_WAIT_RUNS || s->peer_known != s->peer || s->ad_known != s->peer_ad)
+	if (s->wait != EVPN_DF_WAIT_RUNS || s->es_here != s->peer || s->ad_here != s->peer_ad)
 		return false;
+	s->wait_owes = work_left(s);
 	b_look(s, EVPN_DF_WAIT_MS);
 	return true;
 }
@@ -727,7 +767,7 @@ static bool step_first_over(struct state *s)
 
 static bool step_hold_over(struct state *s)
 {
-	if (!s->hold || s->peer_known != s->peer || s->ad_known != s->peer_ad)
+	if (!s->hold || s->es_here != s->peer || s->ad_here != s->peer_ad || work_left(s))
 		return false;
 	s->hold = false;
 	s->marked |= fault != SEEN_NOT_ASKED;
@@ -785,7 +825,7 @@ static const step_fn steps[] = {
 	step_bgpd_reads,     step_zebra_reads, step_peer_route, step_rd_pass,	    step_pass,
 	step_bgpd_starts,    step_evpn_runs,   step_replay,	step_updates_leave, step_complete,
 	step_wait_over,	     step_first_over,  step_hold_over,	step_import_over,   step_peer_ad,
-	step_neighbors_told, step_decides,     step_left,	step_kept_over,
+	step_neighbors_told, step_decides,     step_left,	step_kept_over,	    step_received,
 };
 
 /* ------------------------------------------------------------------ */
@@ -849,7 +889,8 @@ static void bgpd_ends(struct state *s, bool graceful)
 	 * in the turn between the route and the pass that says so did not know it yet.
 	 */
 	const bool knew = (s->peer || s->peer_ad) &&
-			  (((s->peer_known || s->ad_known) && !pass_says(s)) || !s->heard);
+			  (((s->peer_known || s->ad_known) && !pass_says(s)) || !s->heard ||
+			   s->told_owes);
 
 	z_session_ends(s, graceful);
 	if (s->kept && knew)
@@ -857,7 +898,8 @@ static void bgpd_ends(struct state *s, bool graceful)
 
 	s->alive = s->hold = s->held_back = s->replay_open = s->complete_owed = 0;
 	s->rd_pass = s->rd = s->marked = s->peers_to_all = s->peers_to_es = 0;
-	s->peer_known = s->ad_known = s->heard = 0;
+	s->es_here = s->ad_here = s->peer_known = s->ad_known = s->heard = 0;
+	s->wait_owes = s->told_owes = 0;
 	s->es = s->es_up = s->es_stale = s->b_es_number = s->first = s->wait = s->out =
 		s->importing = 0;
 	s->evi = s->evi_stale = s->b_ours = s->served = s->let_go = 0;
@@ -1192,7 +1234,7 @@ static void seen_put(struct seen *seen, struct state *s, uint8_t events)
 /* Those with fewer events are looked at first, so a state is met by its shortest way. */
 static unsigned int explore_from(unsigned int kind, unsigned int events)
 {
-	struct seen now = { .mask = (1 << 23) - 1 }, next;
+	struct seen now = { .mask = (1 << 24) - 1 }, next;
 	const struct state node = { .attached = 1,
 				    .up = 1,
 				    .ready = 1,
