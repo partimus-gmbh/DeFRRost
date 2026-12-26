@@ -443,8 +443,7 @@ static void services_reset(void)
 		zsvc_vrrp_inst_free(0);
 	darr_reset(zsvc_dev_wishes);
 	rows_reset();
-	memset(&vpls->binding, 0, sizeof(vpls->binding));
-	vpls->binding.state = ZSVC_SVI_NO_VXLAN;
+	zsvc_vpls_bind(vpls, &(struct zsvc_binding){ .state = ZSVC_SVI_NO_VXLAN });
 	zrouter.mgmt_config_ready = false;
 	filters_known = false;
 }

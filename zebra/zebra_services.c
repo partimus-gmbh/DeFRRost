@@ -65,6 +65,7 @@ PREDECL_RBTREE_UNIQ(zsvc_domains);
 PREDECL_RBTREE_UNIQ(zsvc_vrfs);
 PREDECL_RBTREE_UNIQ(zsvc_vplss);
 PREDECL_RBTREE_UNIQ(zsvc_vnis);
+PREDECL_RBTREE_UNIQ(zsvc_svi_vplss);
 
 /*
  * grouping evpn-community-settings: the leaves that inherit from the
@@ -357,8 +358,12 @@ struct zsvc_vpls {
 	/* the warning no-arp-nd-community holds, and was logged */
 	bool nd_none_warned;
 
-	/* Last binding, refreshed once per operational read of the entry. */
+	/*
+	 * Last binding, refreshed once per operational read of the entry. While it is
+	 * resolved the bridge domain is found by its SVI (zsvc_vpls_bind()).
+	 */
 	struct zsvc_binding binding;
+	struct zsvc_svi_vplss_item svi_item;
 
 	uint vrrp_sets; /* its anycast sets with redundancy-mode vrrp */
 	/* its anycast sets with redundancy-mode external-vrrp */
@@ -398,6 +403,15 @@ static int zsvc_vpls_cmp(const struct zsvc_vpls *a, const struct zsvc_vpls *b)
 DECLARE_RBTREE_UNIQ(zsvc_domains, struct zsvc_domain, item, zsvc_domain_cmp);
 DECLARE_RBTREE_UNIQ(zsvc_vrfs, struct zsvc_vrf, item, zsvc_vrf_cmp);
 DECLARE_RBTREE_UNIQ(zsvc_vplss, struct zsvc_vpls, item, zsvc_vpls_cmp);
+
+static int zsvc_svi_vpls_cmp(const struct zsvc_vpls *a, const struct zsvc_vpls *b)
+{
+	return numcmp(a->binding.svi_ifindex, b->binding.svi_ifindex) ?: zsvc_vpls_cmp(a, b);
+}
+
+DECLARE_RBTREE_UNIQ(zsvc_svi_vplss, struct zsvc_vpls, svi_item, zsvc_svi_vpls_cmp);
+
+static struct zsvc_svi_vplss_head zsvc_svi_vplss = INIT_RBTREE_UNIQ(zsvc_svi_vplss);
 
 /* How many bridge domains, over all tenants and domains, use a VNI. */
 struct zsvc_vni {
@@ -507,6 +521,29 @@ static struct zsvc_domain *zsvc_domain_find(const char *name)
 
 	strlcpy(s.name, name, sizeof(s.name));
 	return zsvc_domains_find(&zsvc_domains, &s);
+}
+
+/* The one writer of a binding. One without an SVI is found by no device. */
+static void zsvc_vpls_bind(struct zsvc_vpls *vpls, const struct zsvc_binding *b)
+{
+	struct zsvc_binding *was = &vpls->binding;
+	bool same = was->svi_ifindex == b->svi_ifindex;
+
+	if (was->svi_ifindex && !same)
+		zsvc_svi_vplss_del(&zsvc_svi_vplss, vpls);
+	*was = *b;
+	if (b->svi_ifindex && !same)
+		zsvc_svi_vplss_add(&zsvc_svi_vplss, vpls);
+}
+
+/* The bridge domains bound to an SVI: from NULL on, NULL after the last. */
+static struct zsvc_vpls *zsvc_svi_vpls_next(ifindex_t svi, struct zsvc_vpls *vpls)
+{
+	const struct zsvc_vpls first = { .binding = { .svi_ifindex = svi } };
+
+	vpls = vpls ? zsvc_svi_vplss_next(&zsvc_svi_vplss, vpls)
+		    : zsvc_svi_vplss_find_gteq(&zsvc_svi_vplss, &first);
+	return vpls && vpls->binding.svi_ifindex == svi ? vpls : NULL;
 }
 
 static struct zsvc_vrf *zsvc_vrf_find(const char *name)
@@ -667,6 +704,7 @@ static void zsvc_vpls_free(struct zsvc_vpls *vpls)
 {
 	zsvc_vpls_schedule(vpls);
 	zsvc_vplss_del(&zsvc_vplss, vpls);
+	zsvc_vpls_bind(vpls, &(struct zsvc_binding){ .state = ZSVC_SVI_NO_VXLAN });
 	zsvc_ra_unload(vpls);
 	zsvc_vpls_clear(vpls);
 	XFREE(MTYPE_ZSVC_VPLS, vpls);
@@ -960,9 +998,8 @@ static struct interface *zsvc_snapshot_svi_down(struct interface *br_if, vlanid_
  * only place that binds a bridge domain to devices. It uses the current
  * snapshot, see zsvc_snapshot_refresh().
  */
-static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
+static void zsvc_binding_find(const struct zsvc_vpls *vpls, struct zsvc_binding *b)
 {
-	struct zsvc_binding *b = &vpls->binding;
 	const char *vrf_name = zsvc_vpls_vrf(vpls);
 	const struct zsvc_vni_dev *dev;
 	struct zebra_vxlan_vni *vni;
@@ -1023,6 +1060,14 @@ static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
 	b->svi_ifindex = svi->ifindex;
 	b->br_ifindex = zif->brslave_info.br_if->ifindex;
 	b->vid = zebra_vxlan_if_fdb_vid(zif, vni);
+}
+
+static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
+{
+	struct zsvc_binding b;
+
+	zsvc_binding_find(vpls, &b);
+	zsvc_vpls_bind(vpls, &b);
 }
 
 /* The bound SVI, looked up now. NULL when not bound or gone. */
@@ -3989,6 +4034,25 @@ static bool zsvc_set_has_addr(const struct zsvc_anycast *set, const struct prefi
 	return set->has_ll && IPV6_ADDR_SAME(&set->ll, &p->u.prefix6);
 }
 
+/* Whether a set of vpls whose devices zebra does not hold has the address p on ifp */
+static bool zsvc_vpls_lets_go(const struct zsvc_vpls *vpls, const struct prefix *p,
+			      const struct interface *ifp)
+{
+	struct interface *svi = zsvc_vpls_svi(vpls);
+	bool v4 = p->family == AF_INET;
+
+	for (uint i = 0; svi && i < darr_len(vpls->anycasts); i++) {
+		const struct zsvc_anycast *set = &vpls->anycasts[i];
+
+		if (set->redundancy != ZSVC_VRRP && (v4 ? set->has4 : set->has6) &&
+		    zsvc_set_has_addr(set, p) &&
+		    zsvc_set_device(svi, vpls->svi_anycast == (int)i,
+				    v4 ? &set->mac4 : &set->mac6) == ifp)
+			return true;
+	}
+	return false;
+}
+
 /*
  * Whether a set whose devices zebra does not hold has the address of o, and
  * ifp is its device for it: the operator or an outside program decides the
@@ -3997,22 +4061,16 @@ static bool zsvc_set_has_addr(const struct zsvc_anycast *set, const struct prefi
  */
 static bool zsvc_addr_let_go(const struct zsvc_kobj *o, const struct interface *ifp)
 {
-	bool v4 = o->addr.family == AF_INET;
+	const struct zebra_if *zif = ifp->info;
+	/* a set's device is its SVI or a macvlan of it */
+	const ifindex_t svis[] = { ifp->ifindex, zif && zif->link ? zif->link->ifindex : 0 };
 	struct zsvc_vpls *vpls;
 
-	frr_each (zsvc_vplss, &zsvc_vplss, vpls) {
-		struct interface *svi = zsvc_vpls_svi(vpls);
-
-		for (uint i = 0; svi && i < darr_len(vpls->anycasts); i++) {
-			const struct zsvc_anycast *set = &vpls->anycasts[i];
-
-			if (set->redundancy != ZSVC_VRRP && (v4 ? set->has4 : set->has6) &&
-			    zsvc_set_has_addr(set, &o->addr) &&
-			    zsvc_set_device(svi, vpls->svi_anycast == (int)i,
-					    v4 ? &set->mac4 : &set->mac6) == ifp)
+	for (uint i = 0; i < array_size(svis); i++)
+		for (vpls = zsvc_svi_vpls_next(svis[i], NULL); svis[i] && vpls;
+		     vpls = zsvc_svi_vpls_next(svis[i], vpls))
+			if (zsvc_vpls_lets_go(vpls, &o->addr, ifp))
 				return true;
-		}
-	}
 	return false;
 }
 
@@ -4029,7 +4087,7 @@ static struct zsvc_addr_on zsvc_addr_known(const struct zsvc_kobj *o)
 	};
 }
 
-/* The same, and whether another owner decides it on ifp: that goes over all bridge domains */
+/* The same, and whether another owner decides it on ifp */
 static struct zsvc_addr_on zsvc_addr_on(const struct zsvc_kobj *o, const struct interface *ifp)
 {
 	struct zsvc_addr_on on = zsvc_addr_known(o);
