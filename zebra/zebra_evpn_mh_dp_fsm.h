@@ -166,6 +166,9 @@ struct zevpn_dp_dev {
 	ifindex_t bridge;
 	/* a VLAN or MACVLAN device: the one beneath, whose frames it takes. Else IFINDEX_INTERNAL */
 	ifindex_t lower;
+	/* a member of a segment's bond: the rows for LACP it needs (struct zevpn_signal_wish) */
+	bool out_of_sync;
+	bool short_timeout;
 };
 
 /* The VLANs of a segment's port, as in struct zevpn_rows_facts. */
@@ -263,6 +266,8 @@ struct zevpn_dp_evidence_dev {
 	bool drop;
 	/* clear the mark's byte */
 	bool clear;
+	/* change what LACP sends or receives */
+	bool lacp;
 	/* write the mark of an index or drop by it: bit index % 32 of index / 32 */
 	uint32_t use[(ZEBRA_TC_INDEX_MAX + 1) / 32];
 };
@@ -346,8 +351,8 @@ extern bool zevpn_dp_was_closed(const struct zevpn_dp_evidence *evidence, ifinde
 
 /*
  * The devices a pass asks, a darr the caller frees: every port of a segment,
- * its bridge and the VXLAN devices there, every device that could do something
- * and the bridge it is in.
+ * its bridge and the VXLAN devices there, every member of a bond that needs rows
+ * for LACP, every device that could do something and the bridge it is in.
  */
 extern ifindex_t *zevpn_dp_list(const struct zevpn_dp_facts *facts,
 				const struct zevpn_dp_evidence *evidence);

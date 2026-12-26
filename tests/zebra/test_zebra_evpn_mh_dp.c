@@ -1288,6 +1288,7 @@ static bool list_devices(void)
 	const ifindex_t segments[] = { 10, 11, 12, 13, 21, 41, 77 };
 	const ifindex_t stray[] = { 7, 30, 31 };
 	const ifindex_t both[] = { 7, 10, 11, 12, 13, 21, 30, 31, 41, 77 };
+	const ifindex_t lacp[] = { 31 };
 	/* not read yet, with a drop, and one that has nothing any more */
 	const struct zevpn_dp_evidence_dev known[] = {
 		{ .ifindex = 7 },
@@ -1306,6 +1307,13 @@ static bool list_devices(void)
 	ok = list_is(&facts, &none, segments, array_size(segments)) &&
 	     list_is(&no_es, &e, stray, array_size(stray)) &&
 	     list_is(&facts, &e, both, array_size(both)) && list_is(&no_es, &none, NULL, 0);
+	/* the member of a bond, by its wish and by what it has */
+	devs[6].short_timeout = true;
+	ok = ok && list_is(&no_es, &none, lacp, array_size(lacp));
+	devs[6].short_timeout = false;
+	e.devs[1].drop = false;
+	e.devs[1].lacp = true;
+	ok = ok && list_is(&no_es, &e, stray, array_size(stray));
 	darr_free(e.devs);
 	return ok;
 }
@@ -1942,6 +1950,95 @@ static bool plan_steps_in(void)
 	return plan_is(&clears,
 		       "put vx peer-marker 1, put vx peer-marker 2, put vx marker, clsact vx2") &&
 	       ok;
+}
+
+/* The access port is a member of the segment's bond, and its host is told by LACP. */
+static struct scene scene_member(bool out_of_sync, bool short_timeout)
+{
+	struct scene s = scene_right();
+
+	s.devs[ACC - BR].bridge = IFINDEX_INTERNAL;
+	s.devs[ACC - BR].out_of_sync = out_of_sync;
+	s.devs[ACC - BR].short_timeout = short_timeout;
+	return s;
+}
+
+static void show_lacp(struct scene *s, ifindex_t ifindex)
+{
+	show(s, ifindex, ZEBRA_TC_ROW_LACP_OUT_OF_SYNC, OUT, 0, 0);
+	show(s, ifindex, ZEBRA_TC_ROW_LACP_SHORT_TIMEOUT, IN, 0, 0);
+}
+
+static bool plan_lacp(void)
+{
+	static const char *const go = "del acc lacp-out-of-sync, del acc lacp-short-timeout";
+	struct scene s = scene_member(true, true);
+	bool ok = plan_is(&s, "put acc lacp-short-timeout, put acc lacp-out-of-sync");
+
+	s = scene_member(false, true);
+	ok &= plan_is(&s, "put acc lacp-short-timeout");
+	s = scene_member(true, true);
+	look_of(&s, ACC)->place = ZEBRA_TC_PLACE_NONE;
+	ok &= plan_is(&s, "clsact acc");
+	s = scene_member(true, true);
+	show_lacp(&s, ACC);
+	ok &= plan_is(&s, "");
+
+	/* the node serves the port: the sign goes, and what makes the next one quick stays */
+	s = scene_member(false, true);
+	show_lacp(&s, ACC);
+	ok &= plan_is(&s, "del acc lacp-out-of-sync");
+	/* it is no member any more, or nobody asks for a sign */
+	s = scene_member(false, false);
+	show_lacp(&s, ACC);
+	ok &= plan_is(&s, go);
+	/* in the start nobody knows that yet */
+	s = scene_member(false, false);
+	show_lacp(&s, ACC);
+	s.loop.start_over = false;
+	ok &= plan_is(&s, "");
+
+	/* another bit is changed */
+	s = scene_member(true, true);
+	show_lacp(&s, ACC);
+	look_of(&s, ACC)->own[0].content.edit_mask |= ZEBRA_TC_LACP_SHORT;
+	ok &= plan_is(&s, "del acc lacp-out-of-sync");
+	/* such a row at the bond itself is nobody's */
+	s = scene_member(false, false);
+	show_lacp(&s, PORT);
+	return plan_is(&s, "del port lacp-out-of-sync, del port lacp-short-timeout") && ok;
+}
+
+/*
+ * A row for LACP that was planned for another wish does not go out: an old sign
+ * takes the host away from a VLAN that is open by now.
+ */
+static bool sending_lacp(void)
+{
+	bool ok = true;
+
+	/* bit 0: the wish has changed, bit 1: the write is a delete */
+	for (unsigned int i = 0; i < 4; i++) {
+		struct scene s = scene_member(!(i & 2), true);
+		struct zevpn_dp_facts facts = { .devs = s.devs, .dev_count = DEVS };
+		struct zevpn_dp_write write = { .ifindex = ACC,
+						.op = i & 2 ? ZEVPN_DP_DELETE : ZEVPN_DP_PUT };
+		struct zevpn_dp_sending sending = {};
+		struct zevpn_dp_plan plan = {};
+		struct zevpn_dp_send_next next;
+
+		zebra_tc_own_make(&write.own, ZEBRA_TC_ROW_LACP_OUT_OF_SYNC, OUT, 0, NULL);
+		darr_push(plan.writes, write);
+		zevpn_dp_sending_begin(&sending, &plan, &facts);
+		if (i & 1)
+			s.devs[ACC - BR].out_of_sync = !s.devs[ACC - BR].out_of_sync;
+		zevpn_dp_sending_next(&sending, &facts, 2, &next);
+		ok &= next.what == (i & 1 ? ZEVPN_DP_SEND_DONE : ZEVPN_DP_SEND_WRITE) &&
+		      next.withdrawn == !!(i & 1);
+		zevpn_dp_sending_fini(&sending);
+		scene_fini(&s);
+	}
+	return ok;
 }
 
 /*
@@ -2638,6 +2735,17 @@ static struct scene scene_closed(void)
 	show_open(&s, 10);
 	show_open(&s, 20);
 	return s;
+}
+
+/* A member of a port whose VLANs are closed gets a row for LACP if it is asked for, and none else */
+static bool plan_lacp_closed(void)
+{
+	struct scene none = scene_closed(), sign = scene_closed();
+
+	none.devs[ACC - BR].bridge = IFINDEX_INTERNAL;
+	sign.devs[ACC - BR].bridge = IFINDEX_INTERNAL;
+	sign.devs[ACC - BR].out_of_sync = true;
+	return plan_is(&none, "") & plan_is(&sign, "put acc lacp-out-of-sync");
 }
 
 /* The port is under a hold for 10 s. */
@@ -5488,6 +5596,9 @@ int main(void)
 	check("index: the qdiscs are not read", index_qdiscs_not_read());
 	check("plan: the filters come in", plan_steps_in());
 	check("plan: what drops by a mark comes before what writes it", plan_drops_first());
+	check("plan: the rows for LACP at a member of the bond", plan_lacp());
+	check("plan: the rows for LACP beside a port whose VLANs are closed", plan_lacp_closed());
+	check("sending: a row for LACP that nobody wants any more", sending_lacp());
 	check("plan: a broken clear", plan_broken_clear());
 	check("plan: a clear beside a broken one", plan_clear_beside_a_broken_one());
 	check("plan: a clear on a device that is no bridge", plan_clear_elsewhere());
