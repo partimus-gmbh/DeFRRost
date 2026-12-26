@@ -84,13 +84,21 @@ from vrrp_common import (
     ingress_filters,
     start,
     type2,
+    unique_ip,
     unique_mac,
     vip,
     vpls_merge,
     vrrp_oper,
     vrrp_set,
 )
-from irb_edge_common import NetlinkWatch, echo_routers, ip_vrf, ping
+from irb_edge_common import (
+    NetlinkWatch,
+    Pinger,
+    echo_routers,
+    ip_vrf,
+    loss_window,
+    ping,
+)
 from test_irb_vrrp_standby import H4, L3VNI, PRIORITY, ZEBRA_PID, dataplane
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
@@ -504,23 +512,71 @@ def test_set_goes_while_zebra_is_away(both_on):
 @pytest.mark.parametrize("value", [1, 2])
 @pytest.mark.parametrize("where", ["all", VRRP_DEV4])
 def test_reverse_path_filter_keeps_it_closed(both_on, where, value):
-    """IPv4 is closed and names the setting, IPv6 forwards. It opens by itself
-    when the value is 0 again"""
+    """IPv4 is closed and names the setting, IPv6 forwards, and h2 loses next to
+    nothing while gw2 closes. It opens by itself when the value is 0 again.
+
+    The strict filter on all devices is one on the SVI too, where gw2 hears
+    gw1's advertisements. Its route to gw1's address is the one of gw1's MAC/IP
+    route, over the L3VNI: gw2 would hear nothing any more and be a second
+    master 2.6 to 3.6 s later, which is not what this is about. A route over
+    the SVI keeps gw1 heard."""
     tgen = both_on
     gw2, h2 = tgen.gears["gw2"], tgen.gears["h2"]
     path = "net.ipv4.conf.%s.rp_filter" % where
+    heard = "%s/32 dev %s vrf t10" % (unique_ip("gw1", VNI), SVI)
     expect(check_forwarding, tgen, gw2, "gw1", count=60)
-    gw2.cmd_raises("sysctl -qw %s=%d" % (path, value))
+    expect(ping, h2, H4)
+    gw2.cmd_raises("ip route add " + heard)
+    pings = Pinger(h2, H4, 0.02)
     try:
+        gw2.cmd_raises("sysctl -qw %s=%d" % (path, value))
         expect(check_closed, gw2, ("ipv4",), state="blocked")
         detail = vrrp_oper(gw2).get("state-detail", "")
         assert "%s.rp_filter is %d" % (path[: -len(".rp_filter")], value) in detail
         expect(check_forwarding, tgen, gw2, "gw1", ("ipv6",))
-        expect(ping, h2, H4)
+        res, pings = pings.stop(), None
+        loss = loss_window(res)
+        # The way changes in about 1 ms. The address sanitizer stops a thread of
+        # zebra for up to 0.2 s now and then, when it gives freed memory back
+        assert loss["window"] <= 0.3, loss
         assert routed_by(tgen, "h2") == {"gw1": 5}
+        assert check_role(gw2, "backup") is None
+    finally:
+        if pings:
+            pings.stop()
+        gw2.cmd_raises("sysctl -qw %s=0" % path)
+        gw2.cmd("ip route del " + heard)
+    expect(check_forwarding, tgen, gw2, "gw1", count=30)
+
+
+@pytest.mark.parametrize("where", ["all", SVI])
+def test_strict_filter_on_the_svi_gives_two_masters(where):
+    """Not what anybody wants, and no fault of the backup: with symmetric IRB
+    gw2's route to gw1's address is gw1's MAC/IP route, over the L3VNI. The
+    strict filter on the SVI drops gw1's advertisements, which come over the
+    VNI of the bridge domain, so gw2 becomes master beside gw1 and stays it.
+    IPv6 has no such filter. The manual asks for 0 or 2 on the SVI, and the
+    route that the test above adds is there because of this."""
+    tgen = _tgen()
+    gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    path = "net.ipv4.conf.%s.rp_filter" % where
+    expect(check_master, tgen, "gw1", count=60)
+    route = gw2.cmd_raises("ip route get %s vrf t10" % unique_ip("gw1", VNI))
+    assert " dev %s " % SVI not in route, route
+    try:
+        gw2.cmd_raises("sysctl -qw %s=2" % path)
+        holds(check_role, gw2, "backup", seconds=6)
+        gw2.cmd_raises("sysctl -qw %s=1" % path)
+        expect(check_role, gw2, "master", ("ipv4",))
+
+        def two_ipv4_masters():
+            return check_role(gw1, "master") or check_role(gw2, "master", ("ipv4",))
+
+        holds(two_ipv4_masters, seconds=6)
+        assert check_role(gw2, "backup", ("ipv6",)) is None
     finally:
         gw2.cmd_raises("sysctl -qw %s=0" % path)
-    expect(check_forwarding, tgen, gw2, "gw1", count=30)
+    expect(check_master, tgen, "gw1", count=60)
 
 
 def test_refused_filter_gives_the_entry_up(both_on):
