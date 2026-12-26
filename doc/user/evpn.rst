@@ -1176,7 +1176,9 @@ others are used again when the newer ones have gone. The MAC/IP route of a host 
 this node, in a bridge domain of the IP-VRF, is compared with them: where it is newer
 than all of them the IP-VRF uses no route of a peer, the subnet of the bridge domain
 leads to the host. Its neighbors and the VRFs that import from it get no route to the
-host then, as for each host of this node. Not compared are:
+host then, as for each host of this node. A path that is kept as the last choice alone
+(LLGR, :rfc:`9494`, or an unreachable prefix) is not used either while the host is
+here. Not compared are:
 
 - routes with the Default Gateway community, and IP prefix routes,
 - a route with number 0 against routes of another MAC: its VTEP did not know the

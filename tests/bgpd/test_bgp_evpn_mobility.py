@@ -19,5 +19,6 @@ for rule in [
     "the numbers compared two by two depend on the order",
     "the own route counts while it is there, in every order",
     "none is in use only beside an own route that is up to date",
+    "a last choice is out beside an own route that is up to date alone",
 ]:
     TestBgpEvpnMobility.okfail("evpn mobility, " + rule)

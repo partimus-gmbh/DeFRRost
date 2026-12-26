@@ -53,6 +53,19 @@ static bool mobility_segment_stays(const struct bgp_evpn_mobility_path *path,
 	return false;
 }
 
+/* An own route that is up to date leaves the last choice nothing to be there for. */
+static bool mobility_last_choice(struct bgp_evpn_mobility_path *paths, size_t n)
+{
+	bool here = false, any = false;
+
+	for (size_t i = 0; i < n; i++)
+		here |= paths[i].own && paths[i].judged && !paths[i].outdated;
+	for (size_t i = 0; here && i < n; i++)
+		if (paths[i].last_choice)
+			any = paths[i].outdated = true;
+	return any;
+}
+
 bool bgp_evpn_mobility_judge(struct bgp_evpn_mobility_path *paths, size_t n)
 {
 	const struct bgp_evpn_mobility_path *top = NULL;
@@ -68,7 +81,7 @@ bool bgp_evpn_mobility_judge(struct bgp_evpn_mobility_path *paths, size_t n)
 			top = &paths[i];
 	}
 	if (one_number)
-		return false;
+		return mobility_last_choice(paths, n);
 	for (size_t i = 0; i < n; i++)
 		if (paths[i].judged)
 			paths[i].outdated = mobility_left(&paths[i], top, paths, n);
@@ -78,5 +91,5 @@ bool bgp_evpn_mobility_judge(struct bgp_evpn_mobility_path *paths, size_t n)
 			paths[i].outdated = false;
 		any |= paths[i].outdated;
 	}
-	return any;
+	return mobility_last_choice(paths, n) || any;
 }

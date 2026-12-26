@@ -22,9 +22,10 @@
  * The address can be here itself: this node's own host has it in a bridge domain
  * of the tenant. That route is in no table of the tenant, and it is judged with
  * the copies. Where it is newer than all of them each copy has the mark, and the
- * selection takes none: the subnet of the bridge domain leads to the host.
+ * selection takes none: the subnet of the bridge domain leads to the host. A path
+ * of the last choice (LLGR_STALE, UPA) is behind the own route too, whatever it is of.
  *
- * Paths that come from no MAC/IP route are not touched, and neither are the
+ * Other paths that come from no MAC/IP route are not touched, and neither are the
  * routes of a default gateway (draft-ietf-bess-rfc7432bis section 7.13.1).
  */
 

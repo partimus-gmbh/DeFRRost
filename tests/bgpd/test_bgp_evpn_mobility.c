@@ -44,6 +44,7 @@ enum rule {
 	RULE_PAIRS,
 	RULE_OWN,
 	RULE_EMPTY,
+	RULE_LAST,
 	RULE_COUNT,
 };
 
@@ -57,6 +58,7 @@ static const char *const rules[] = {
 	[RULE_PAIRS] = "the numbers compared two by two depend on the order",
 	[RULE_OWN] = "the own route counts while it is there, in every order",
 	[RULE_EMPTY] = "none is in use only beside an own route that is up to date",
+	[RULE_LAST] = "a last choice is out beside an own route that is up to date alone",
 };
 
 static bool broken[RULE_COUNT];
@@ -584,6 +586,53 @@ static void every_own(void)
 	}
 }
 
+/*
+ * A last choice at each place among up to two routes, with each own route and with
+ * none. It changes nothing for the others, whose answer is that without it.
+ */
+static void every_last_choice(void)
+{
+	struct bgp_evpn_mobility_path paths[PATHS], plain[PATHS];
+	unsigned int set[PATHS];
+	size_t n, k;
+	bool here;
+
+	for (unsigned int own = 0; own <= KINDS; own++) {
+		for (unsigned int a = 0; a <= KINDS + 1; a++) {
+			for (unsigned int b = 0; b <= (a > KINDS ? 0 : KINDS); b++) {
+				n = 0;
+				if (a <= KINDS) {
+					set[n++] = a;
+					set[n++] = b;
+				}
+				/* own as OTHER: this node has no route that is judged */
+				set[n++] = own;
+				for (size_t i = 0; i < n; i++)
+					plain[i] = path_of(set[i]);
+				plain[n - 1].own = true;
+				for (size_t at = 0; at <= n; at++) {
+					for (size_t i = 0; i < n; i++)
+						paths[i + (i >= at)] = plain[i];
+					paths[at] = (struct bgp_evpn_mobility_path){
+						.last_choice = true,
+						.outdated = true,
+					};
+					bgp_evpn_mobility_judge(paths, n + 1);
+					bgp_evpn_mobility_judge(plain, n);
+					here = plain[n - 1].judged && !plain[n - 1].outdated;
+					cases++;
+					hold(RULE_LAST, paths[at].outdated == here, text(set, n));
+					for (k = 0; k < n; k++)
+						hold(RULE_LAST,
+						     paths[k + (k >= at)].outdated ==
+							     plain[k].outdated,
+						     text(set, n));
+				}
+			}
+		}
+	}
+}
+
 int main(int argc, char **argv)
 {
 	bool failed = false;
@@ -593,6 +642,7 @@ int main(int argc, char **argv)
 	every_set();
 	every_arrival();
 	every_own();
+	every_last_choice();
 	for (size_t rule = 0; rule < array_size(rules); rule++) {
 		printf("evpn mobility, %s: %s\n", rules[rule], broken[rule] ? "failed" : "OK");
 		failed |= broken[rule];

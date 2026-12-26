@@ -1163,6 +1163,20 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	newattr = new->attr;
 	existattr = exist->attr;
 
+	/*
+	 * The address has moved away from the leaf of a MAC/IP route. The answer
+	 * was found among all paths of the destination: the numbers of two of them
+	 * alone make a circle over the leaves of a segment. A path of the last choice
+	 * is ahead of one that has left, so it comes in front of the steps for those.
+	 */
+	if (bgp_evpn_outdated(new) != bgp_evpn_outdated(exist)) {
+		*reason = bgp_path_selection_evpn_mobility;
+		if (debug)
+			zlog_debug("%s: %s %s %s due to MAC Mobility", pfx_buf, new_buf,
+				   bgp_evpn_outdated(new) ? "loses to" : "wins over", exist_buf);
+		return bgp_evpn_outdated(exist);
+	}
+
 	/* UPA routes always lose to non-UPA routes.
 	 * This must be checked before any other path selection criteria
 	 * to ensure UPA (unreachable) routes are never preferred over
@@ -1209,19 +1223,6 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 			zlog_debug("%s: %s %s %s due to LLGR_STALE community", pfx_buf, new_buf,
 				   new_llgr_stale ? "loses to" : "wins over", exist_buf);
 		return !new_llgr_stale;
-	}
-
-	/*
-	 * The address has moved away from the leaf of a MAC/IP route. The answer
-	 * was found among all paths of the destination: the numbers of two of them
-	 * alone make a circle over the leaves of a segment.
-	 */
-	if (bgp_evpn_outdated(new) != bgp_evpn_outdated(exist)) {
-		*reason = bgp_path_selection_evpn_mobility;
-		if (debug)
-			zlog_debug("%s: %s %s %s due to MAC Mobility", pfx_buf, new_buf,
-				   bgp_evpn_outdated(new) ? "loses to" : "wins over", exist_buf);
-		return bgp_evpn_outdated(exist);
 	}
 
 	new_p = bgp_dest_get_prefix(new->net);

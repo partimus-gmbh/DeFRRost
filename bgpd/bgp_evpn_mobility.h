@@ -25,6 +25,12 @@
  * an address that is bound to its MAC (the immutable flag, RFC 9047) does not
  * go to another MAC for a number.
  *
+ * A path that the selection keeps as its last choice alone (LLGR_STALE, or one that
+ * says the prefix cannot be reached) says nothing of where the address is, and any
+ * other path wins over it. This node's own route is such another one, and it is no
+ * path of the destination: so it is told here. While it is up to date a last choice
+ * is out, whatever it is of: it would lead away from the host that is here.
+ *
  * Nothing here reads a table: see bgp_evpn_outdated.h for that.
  */
 
@@ -38,7 +44,7 @@
 #include "prefix.h"
 
 struct bgp_evpn_mobility_path {
-	/* it takes part: it is a MAC/IP route the selection can use. Any other is never outdated */
+	/* it takes part: it is a MAC/IP route the selection can use */
 	bool judged;
 	struct ethaddr mac;
 	/* zero: the address is on no segment */
@@ -47,13 +53,18 @@ struct bgp_evpn_mobility_path {
 	bool is_static;
 	/* received with the immutable flag */
 	bool immutable;
+	/* this node's own route */
+	bool own;
+	/* any path the selection takes for want of another alone. It is not judged */
+	bool last_choice;
 	/* out: the address has left */
 	bool outdated;
 };
 
 /*
  * Sets outdated in each of the n paths of an address. True: there is one. Of
- * the paths that are judged at least one is up to date. The cost is n where
+ * the paths that are judged at least one is up to date, and a path that is neither
+ * judged nor a last choice is never out. The cost is n where
  * all have one number, else n for each path.
  */
 extern bool bgp_evpn_mobility_judge(struct bgp_evpn_mobility_path *paths, size_t n);
