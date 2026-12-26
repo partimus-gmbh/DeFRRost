@@ -905,6 +905,8 @@ struct df_finding {
 	bool stands;
 	/* another node says the other mode */
 	bool differs;
+	/* the next hop of another node that forwards, NULL without one */
+	const struct ipaddr *other;
 };
 
 /* What this node does for the EVI by the members m. */
@@ -928,6 +930,8 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 			evpn_df_modes_differ(m->members, darr_len(m->members), m->own,
 					     df_entry_mode(facts.entry));
 	found.differs = facts.differs;
+	if (answer.forwarder != EVPN_DF_NONE && answer.forwarder != m->own)
+		found.other = &m->next_hops[answer.forwarder];
 	if (m->own != EVPN_DF_NONE) {
 		facts.elected = answer.forwarder == m->own;
 		found.stands = m->members[m->own].routes;
@@ -940,6 +944,17 @@ static struct df_finding df_find(const struct bgp_evpn_es_evi *es_evi, struct df
 	}
 	found.word = evpn_port_evi_word(&facts);
 	return found;
+}
+
+/* The node that forwarded for es_evi by the last pass stands for it no more. */
+static bool df_other_left(const struct bgp_evpn_es_evi *es_evi, const struct df_members *m)
+{
+	if (IS_IPADDR_NONE(&es_evi->df_other))
+		return false;
+	for (unsigned int i = 0; i < darr_len(m->members); i++)
+		if (i != m->own && ipaddr_is_same(&m->next_hops[i], &es_evi->df_other))
+			return !m->members[i].routes;
+	return true;
 }
 
 /* All neighbors have told all they have (bgp_evpn_df_neighbors_look()). */
@@ -1146,8 +1161,8 @@ static struct evpn_port_facts df_port_look(struct bgp_evpn_es *es, bool connecte
 
 	df_received_look(received, &es->port_wait);
 	evpn_df_wait_look(&es->port_wait, &df_begun, true,
-			  facts.first_routes == EVPN_FIRST_ROUTES_IN && may_leave, &received->what,
-			  now);
+			  facts.first_routes == EVPN_FIRST_ROUTES_IN && may_leave, false,
+			  &received->what, now);
 	*rest = evpn_df_wait_rest(&es->port_wait, now);
 	/* without an entry nobody can say that the port may open */
 	facts.waits = es->port_wait.wait != EVPN_DF_WAIT_OVER || !bgp_evpn_df_conf_find(&es->esi);
@@ -1269,7 +1284,12 @@ static void df_evi_look(struct df_look *look, struct bgp_evpn_es_evi *es_evi)
 	if (look->segment.single_active)
 		df_received_look(look->received, &es_evi->df_wait);
 	evpn_df_wait_look(&es_evi->df_wait, &look->es->df_first, look->segment.single_active,
-			  found.stands, &look->received->what, look->now);
+			  found.stands, df_other_left(es_evi, look->m), &look->received->what,
+			  look->now);
+	if (found.other)
+		es_evi->df_other = *found.other;
+	else
+		SET_IPADDR_NONE(&es_evi->df_other);
 	facts = df_evi_tell_facts(&look->segment, es_evi, look->m);
 	one.word = evpn_df_due(&es_evi->df, &facts, found.word);
 	/*
@@ -1642,6 +1662,7 @@ void bgp_evpn_df_evi_end(struct bgp_evpn_es_evi *es_evi)
 	}
 	es_evi->df = (struct evpn_df_teller){};
 	es_evi->df_wait = (struct evpn_df_timer){};
+	SET_IPADDR_NONE(&es_evi->df_other);
 	df_evi_unmark(es_evi);
 	/* its word can be the last one that held the ES route */
 	if (es_evi->es->df_back)

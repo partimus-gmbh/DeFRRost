@@ -395,8 +395,10 @@ struct bgp_evpn_es_evi {
 	/* the last pass: another node says the other mode, and its word is due and held back */
 	bool df_differs;
 	bool df_waits;
-	/* its wait for the routes of the other nodes */
+	/* its wait for the routes of the other nodes, and for the end of the one that forwarded */
 	struct evpn_df_timer df_wait;
+	/* the next hop of the node that forwards by the last pass, IPADDR_NONE: this one or none */
+	struct ipaddr df_other;
 	/* and its VLAN ID, the number of the EVI unless one is set. 0: none */
 	vlanid_t df_vid;
 };

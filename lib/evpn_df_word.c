@@ -184,8 +184,8 @@ static bool work_given_up(const struct evpn_df_timer *wait, const struct evpn_df
 }
 
 void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
-		       bool single_active, bool stands, const struct evpn_df_received *received,
-		       uint64_t now)
+		       bool single_active, bool stands, bool left,
+		       const struct evpn_df_received *received, uint64_t now)
 {
 	/* before the updates of the instance leave no time begins */
 	const bool each_time = single_active && first->wait != EVPN_DF_WAIT_BEFORE;
@@ -194,6 +194,8 @@ void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *f
 		*wait = (struct evpn_df_timer){};
 	else if (wait->wait == EVPN_DF_WAIT_BEFORE)
 		*wait = (struct evpn_df_timer){ each_time ? EVPN_DF_WAIT_RUNS : first->wait, now };
+	else if (single_active && left)
+		*wait = (struct evpn_df_timer){ EVPN_DF_WAIT_RUNS, now };
 	else if (wait->wait == EVPN_DF_WAIT_RUNS && !evpn_df_wait_rest(wait, now))
 		wait->wait = EVPN_DF_WAIT_WORK;
 	if (wait->wait == EVPN_DF_WAIT_WORK &&

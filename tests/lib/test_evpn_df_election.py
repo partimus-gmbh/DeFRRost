@@ -29,6 +29,8 @@ for line in (
     "two lists give two forwarders with modulo and three members only",
     "no two are open while each route arrives within the wait",
     "each EVI that comes at the beginning of a segment has its wait",
+    "a single-active EVI waits for all 3 s behind the end of the one that forwarded",
+    "an all-active one does not",
     "planted: ordinals by arrival",
     "planted: the backup of modulo by V + 1",
     "planted: the backup may be the forwarder",

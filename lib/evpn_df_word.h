@@ -194,7 +194,9 @@ extern enum evpn_df_extent evpn_df_extent(bool bypass, unsigned int evis, unsign
  *
  * On a single-active segment it does so each time this node comes to stand for it:
  * two open ports are a loop there. What zebra has of an earlier session stays open
- * meanwhile.
+ * meanwhile. And it does so behind the end of the node that forwarded: one that has
+ * lost its neighbors, or whose bgpd is dead, closes a moment behind the loss of its
+ * routes here, and not before it.
  *
  * On an all-active one it does so only at the beginning of a segment, when the routes of all its EVIs
  * are under way. The beginning is over when each EVI that is known has had its wait,
@@ -282,7 +284,8 @@ struct evpn_df_received {
 
 /*
  * One look at the wait of an EVI, behind the one at its segment. stands: this node
- * stands for the EVI, by its own routes. One that does no more has no wait.
+ * stands for the EVI, by its own routes. One that does no more has no wait. left: the
+ * node that forwarded, another one, stands for it no more since the last look.
  *
  * The end of a time and an End-of-RIB say that a route was received, and not that the
  * election knows it. So behind its 3 s an EVI waits until what was read by then is parsed,
@@ -293,7 +296,7 @@ struct evpn_df_received {
  * is no reason to wait.
  */
 extern void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
-			      bool single_active, bool stands,
+			      bool single_active, bool stands, bool left,
 			      const struct evpn_df_received *received, uint64_t now);
 /* The ms until the next look at a wait that is not over, else 0. */
 extern unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);
