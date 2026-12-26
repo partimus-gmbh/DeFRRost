@@ -15,6 +15,8 @@
  * breaks off behind each of its messages. The client is lib's own reader and tables. The
  * program is its daemon as well and keeps what the hooks and the handlers say: that has
  * to be the world too, and nothing may end that is in both worlds.
+ *
+ * An address with another peer is another address, behind another zebra as in one session.
  */
 
 #include <zebra.h>
@@ -42,6 +44,8 @@
 /* the last one is the second interface's */
 static const char *const names[N_NAMES] = { "one", "two", "other" };
 static const char *const addrs[N_ADDRS] = { "192.0.2.1/24", "2001:db8::1/64" };
+/* the peer of the first address, 0 is none */
+static const char *const peers[] = { NULL, "198.51.100.1", "198.51.100.2" };
 
 struct device {
 	bool there;
@@ -51,6 +55,8 @@ struct device {
 	bool up;
 	/* bits of addrs */
 	unsigned int has;
+	/* index of peers */
+	int peer;
 };
 
 struct world {
@@ -77,7 +83,7 @@ static struct device known[N_NAMES];
 static bool went_down[N_NAMES];
 /* in both worlds: must not end */
 static struct device stays[N_NAMES];
-static unsigned long n_ended;
+static unsigned long n_ended, n_addresses_ended;
 
 static void result(const char *name, bool good)
 {
@@ -114,6 +120,20 @@ static unsigned int addr_bit(const struct prefix *p)
 	exit(1);
 }
 
+static int peer_of(const struct connected *ifc)
+{
+	struct in_addr addr;
+
+	if (!ifc->destination || ifc->address->family != AF_INET)
+		return 0;
+	for (size_t i = 1; i < array_size(peers); i++)
+		if (inet_pton(AF_INET, peers[i], &addr) == 1 &&
+		    IPV4_ADDR_SAME(&addr, &ifc->destination->u.prefix4))
+			return i;
+	printf("no peer %pFX\n", ifc->destination);
+	exit(1);
+}
+
 static bool same_place(const struct device *a, const struct device *b)
 {
 	return a->there && b->there && a->name == b->name && a->vrf_id == b->vrf_id &&
@@ -138,6 +158,7 @@ static int daemon_if_real(struct interface *ifp)
 		    known[other].ifindex == now.ifindex)
 			fail("two interfaces of a VRF with one index");
 	now.has = known[i].has;
+	now.peer = known[i].peer;
 	known[i] = now;
 	went_down[i] = false;
 	return 0;
@@ -183,11 +204,21 @@ static int daemon_vrf_disable(struct vrf *vrf)
 static int daemon_address_add(ZAPI_CALLBACK_ARGS)
 {
 	struct connected *ifc = zebra_interface_address_read(cmd, zclient->ibuf, vrf_id);
+	struct device *device;
+	unsigned int bit;
 
-	if (ifc)
-		known[name_index(ifc->ifp->name)].has |= addr_bit(ifc->address);
-	else
+	if (!ifc) {
 		fail("an address without its interface");
+		return 0;
+	}
+	device = &known[name_index(ifc->ifp->name)];
+	bit = addr_bit(ifc->address);
+	if (bit == 1) {
+		if (device->has & bit && device->peer != peer_of(ifc))
+			fail("an address has another peer, and the one before did not end");
+		device->peer = peer_of(ifc);
+	}
+	device->has |= bit;
 	return 0;
 }
 
@@ -209,6 +240,9 @@ static int daemon_address_delete(ZAPI_CALLBACK_ARGS)
 		fail("an interface goes down in front of the end of its addresses");
 	if (stays[i].has & bit)
 		fail("an address ends that zebra still has");
+	if (bit == 1 && known[i].peer != peer_of(ifc))
+		fail("an address ends with another peer than it was told with");
+	n_addresses_ended++;
 	known[i].has &= ~bit;
 	connected_free(&ifc);
 	return 0;
@@ -284,19 +318,24 @@ static void send_interface(const struct device *device)
 	send_message(s);
 }
 
-static void send_address(const struct device *device, const char *addr)
+static void send_address(const struct device *device, int a)
 {
 	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	const char *with = a == 0 ? peers[device->peer] : NULL;
+	struct in_addr to;
 	struct prefix p;
 
-	str2prefix(addr, &p);
+	str2prefix(addrs[a], &p);
 	zclient_create_header(s, ZEBRA_INTERFACE_ADDRESS_ADD, device->vrf_id);
 	stream_putl(s, device->ifindex);
-	stream_putc(s, 0);
+	stream_putc(s, with ? ZEBRA_IFA_PEER : 0);
 	stream_putc(s, p.family);
 	stream_put(s, &p.u.prefix, prefix_blen(&p));
 	stream_putc(s, p.prefixlen);
-	stream_put(s, NULL, prefix_blen(&p));
+	if (with && inet_pton(AF_INET, with, &to) == 1)
+		stream_put(s, &to, sizeof(to));
+	else
+		stream_put(s, NULL, prefix_blen(&p));
 	send_message(s);
 }
 
@@ -330,7 +369,7 @@ static int inventory(const struct world *world, int most)
 		for (int a = 0; a < N_ADDRS; a++) {
 			if (!(device->has & 1 << a) || n == most)
 				continue;
-			send_address(device, addrs[a]);
+			send_address(device, a);
 			n++;
 		}
 	}
@@ -412,6 +451,8 @@ static void both_have(const struct world *before, const struct world *after)
 			continue;
 		stays[old->name] = *old;
 		stays[old->name].has &= new->has;
+		if (old->peer != new->peer)
+			stays[old->name].has &= ~1U;
 	}
 }
 
@@ -443,8 +484,11 @@ static void check_world(const struct world *world)
 			fail("an interface is not in the tables as told");
 			continue;
 		}
-		frr_each (if_connected, ifp->connected, ifc)
+		frr_each (if_connected, ifp->connected, ifc) {
 			has |= addr_bit(ifc->address);
+			if (addr_bit(ifc->address) == 1 && peer_of(ifc) != device->peer)
+				fail("an address does not have the peer told");
+		}
 		if (has != device->has ||
 		    if_connected_count(ifp->connected) != (size_t)__builtin_popcount(has))
 			fail("the addresses of an interface are not those told");
@@ -465,9 +509,10 @@ static void say_world(const char *when, const struct world *world)
 	printf("  %s:%s", when, world->red ? " RED" : "");
 	for (size_t i = 0; i < array_size(world->devices); i++)
 		if (world->devices[i].there)
-			printf(" %s(index %d, VRF %u, addresses %u)",
+			printf(" %s(index %d, VRF %u, addresses %u, peer %d)",
 			       names[world->devices[i].name], world->devices[i].ifindex,
-			       world->devices[i].vrf_id, world->devices[i].has);
+			       world->devices[i].vrf_id, world->devices[i].has,
+			       world->devices[i].peer);
 	printf("\n");
 }
 
@@ -547,6 +592,33 @@ static bool ends_at_the_marks(void)
 	return ok;
 }
 
+/* One session: the address is told with each peer behind each other one. */
+static bool another_peer(void)
+{
+	struct device device = { .there = true, .ifindex = 5, .up = true, .has = 3 };
+	struct world world = { .devices = { device } };
+
+	ok = true;
+	client_starts(false);
+	client_connects();
+	inventory(&world, INT_MAX);
+	for (size_t i = 0; i < array_size(peers); i++) {
+		for (size_t j = 0; j < array_size(peers); j++) {
+			device.peer = i;
+			send_address(&device, 0);
+			n_addresses_ended = 0;
+			device.peer = j;
+			send_address(&device, 0);
+			if (n_addresses_ended != (i != j))
+				fail("not one end for another peer, or one for the same");
+			world.devices[0] = device;
+			check_world(&world);
+		}
+	}
+	client_goes();
+	return ok;
+}
+
 static void add_worlds(bool red, const struct device *first)
 {
 	struct world world = { .red = red, .devices = { *first } };
@@ -577,6 +649,9 @@ static void list_worlds(void)
 			device.vrf_id = n >> (2 + N_ADDRS) ? RED_ID : VRF_DEFAULT;
 			add_worlds(red, &device);
 		}
+		device = (struct device){ .there = true, .ifindex = 5, .up = true, .has = 1 };
+		for (device.peer = 1; device.peer < (int)array_size(peers); device.peer++)
+			add_worlds(red, &device);
 	}
 }
 
@@ -633,6 +708,7 @@ int main(int argc, char **argv)
 	list_worlds();
 
 	result("what the next zebra does not name ends at its marks", ends_at_the_marks());
+	result("an address with another peer is another address", another_peer());
 	n_ended = 0;
 	result("every world behind every other", every_two_worlds(false) && n_ended > 0);
 	result("the same with every name configured", every_two_worlds(true));

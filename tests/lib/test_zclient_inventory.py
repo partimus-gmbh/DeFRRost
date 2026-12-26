@@ -12,6 +12,7 @@ class TestZclientInventory(frrtest.TestMultiOut):
 # The lines are matched in the order the program prints them.
 for line in (
     "what the next zebra does not name ends at its marks",
+    "an address with another peer is another address",
     "every world behind every other",
     "the same with every name configured",
     "an inventory that breaks off anywhere between two worlds",
