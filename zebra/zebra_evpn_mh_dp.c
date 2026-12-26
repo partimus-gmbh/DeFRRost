@@ -487,9 +487,12 @@ static void dp_judge(const struct zevpn_dp_view *view)
 		warning = zevpn_dp_warned_step(&es->dp_warned, &verdict.uncovered);
 		if (warning != ZEVPN_DP_WARNING_NONE)
 			zebra_evpn_mh_dp_es_warn(es, &verdict.uncovered);
+		/* a VLAN that stays closed lets no broadcast through to double */
 		if (!verdict.uncovered.not_known)
 			zebra_evpn_mh_es_covered(es,
-						 verdict.uncovered.kind == ZEVPN_DP_REASON_START);
+						 verdict.uncovered.kind == ZEVPN_DP_REASON_START ||
+							 verdict.uncovered.kind ==
+								 ZEVPN_DP_REASON_STAYS_CLOSED);
 	}
 	zevpn_dp_picture_fini(&picture);
 }
