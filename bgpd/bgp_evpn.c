@@ -2515,7 +2515,8 @@ static struct bgp_evpn_type5_facts type5_path_facts(struct bgp_evpn_type5_facts 
 						    const struct bgp_path_info *pi, bool *skipped)
 {
 	facts.unusable = CHECK_FLAG(pi->flags,
-				    BGP_PATH_REMOVED | BGP_PATH_HISTORY | BGP_PATH_DAMPED);
+				    BGP_PATH_REMOVED | BGP_PATH_HISTORY | BGP_PATH_DAMPED) ||
+			 bgp_evpn_outdated(pi);
 	facts.unreachable = bgp_path_is_upa(pi);
 	facts.suppressed = bgp_path_suppressed(pi);
 	facts.selected = bgp_path_is_selected(pi);
