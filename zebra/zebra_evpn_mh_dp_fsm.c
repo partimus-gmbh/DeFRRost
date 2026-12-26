@@ -2338,6 +2338,7 @@ void zevpn_dp_sending_next(struct zevpn_dp_sending *sending, const struct zevpn_
 	left = !vlans || zebra_tc_vlans_count(write->vlans);
 	if (left && !sending_keeps(write, &sending->stands[sending->at], facts)) {
 		left = false;
+		next->withdrawn = !sending->sent;
 		if (!sending->error)
 			sending->error = ENODATA;
 	}
@@ -2346,12 +2347,13 @@ void zevpn_dp_sending_next(struct zevpn_dp_sending *sending, const struct zevpn_
 	if (left && vlans) {
 		next->what = ZEVPN_DP_SEND_PART;
 		zebra_tc_vlans_take(next->part, write->vlans, max);
-		sending->out = true;
+		sending->out = sending->sent = true;
 		return;
 	}
 	next->what = left ? ZEVPN_DP_SEND_WRITE : ZEVPN_DP_SEND_DONE;
 	next->error = sending->error;
 	sending->error = 0;
+	sending->sent = false;
 	sending->at++;
 }
 
@@ -2561,13 +2563,13 @@ static enum zevpn_dp_todo loop_looked(struct zevpn_dp_loop *loop,
 }
 
 /* The plan writes something again on the device: after some tries the next has to wait. */
-static void loop_try(struct zevpn_dp_loop *loop, const struct zevpn_dp_facts *facts,
+static void loop_try(struct zevpn_dp_loop *loop, const struct zevpn_dp_tried_for *tried,
 		     ifindex_t ifindex, int64_t now)
 {
 	struct zevpn_dp_loop_dev *dev = loop_dev_get(loop, ifindex);
 	bool held = now < dev->held_until;
 
-	dev->tried_for = tried_for(facts, ifindex);
+	dev->tried_for = *tried;
 	dev->last_try = now;
 	dev->needed = now;
 	/* what is held shorter went by the hold, which stays as it is for the rest */
@@ -2584,7 +2586,6 @@ static void loop_tries(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_ev
 		       int64_t now)
 {
 	const struct zevpn_dp_plan *plan = event->plan;
-	ifindex_t last = IFINDEX_INTERNAL;
 	unsigned int i, kept = 0;
 
 	for (i = 0; i < darr_len(plan->needing); i++) {
@@ -2600,15 +2601,6 @@ static void loop_tries(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_ev
 		if (dev->tries && (!tried_for_same(&dev->tried_for, &tried) ||
 				   now - dev->needed >= ZEVPN_DP_HOLD_FORGET))
 			loop_dev_free(dev);
-	}
-	for (i = 0; i < darr_len(plan->writes); i++) {
-		ifindex_t ifindex = plan->writes[i].ifindex;
-
-		/* one try for all writes of a device, which stand side by side */
-		if (!plan->writes[i].again || ifindex == last)
-			continue;
-		loop_try(loop, event->facts, ifindex, now);
-		last = ifindex;
 	}
 	for (i = 0; i < darr_len(loop->devs); i++)
 		if (loop->devs[i].tries || loop->devs[i].look_hold)
@@ -2699,8 +2691,24 @@ static void loop_decided(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_
 	loop_rows(loop, event->plan);
 	loop->write_due = event->plan->held_until;
 	loop->index_due = event->index_due;
+	loop->counted = IFINDEX_INTERNAL;
 	loop->out = darr_len(event->plan->writes);
 	loop->phase = loop->out ? ZEVPN_DP_WRITING : ZEVPN_DP_IDLE;
+}
+
+/* Nobody was asked: what was to go is there still, left by the decision, and nothing was tried. */
+static void loop_withdrawn(struct zevpn_dp_loop *loop, struct zevpn_dp_sent *sent)
+{
+	struct zevpn_dp_row row = {
+		.ifindex = sent->write.ifindex,
+		.record = sent->tried_for.dev.record,
+		.own = { .key = sent->write.own.key, .kind = sent->write.own.kind },
+	};
+
+	if (sent->write.op == ZEVPN_DP_DELETE)
+		darr_push(loop->rows, row);
+	*sent = loop->sent[darr_len(loop->sent) - 1];
+	darr_setlen(loop->sent, darr_len(loop->sent) - 1);
 }
 
 static void loop_written(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_event *event,
@@ -2708,7 +2716,14 @@ static void loop_written(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_
 {
 	struct zevpn_dp_sent *sent = sent_find(loop, event->write);
 
-	if (sent) {
+	if (sent && event->withdrawn) {
+		loop_withdrawn(loop, sent);
+	} else if (sent) {
+		/* one try of the time it was decided, for all writes of a device: they are side by side */
+		if (event->write->again && event->write->ifindex != loop->counted) {
+			loop_try(loop, &sent->tried_for, event->write->ifindex, loop->ended);
+			loop->counted = event->write->ifindex;
+		}
 		sent->write = *event->write;
 		/* the sets go with the plan */
 		sent->write.vlans = NULL;

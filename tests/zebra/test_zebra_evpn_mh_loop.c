@@ -27,7 +27,8 @@
  * 11 a pass asks each device that matters, every thirty seconds at least
  * 12 the evidence says no less than the book
  * 13 a filter that a change needs goes out in the pass that saw the change. One
- *    that somebody took out, or the kernel refused, waits a second at most
+ *    that somebody took out, or the kernel refused, waits a second at most. What was
+ *    never sent was no try
  * 14 a port opens behind the filters of its segment's peers or a second after it
  *    may open, whichever is first and whatever keeps them out
  *
@@ -795,6 +796,7 @@ enum fault {
 	FAULT_OPENS_IN_FRONT,
 	FAULT_WAITS_FOR_EVER,
 	FAULT_WAITS_AGAIN,
+	FAULT_WITHDRAWN_COUNTS,
 };
 
 static enum fault fault;
@@ -817,6 +819,8 @@ enum becomes {
 	/* a provider passes it over and answers success */
 	SKIPPED,
 	UNQUEUED,
+	/* what it was decided from changed before it was sent */
+	WITHDRAWN,
 };
 
 /* what a verdict of a segment stands on */
@@ -839,6 +843,8 @@ struct sys {
 	/* what zebra heard of it. A device in no bridge it knows has no master here */
 	struct mdl_topo heard;
 	bool unplaced[MDL_DEVS];
+	/* the write that is answered next was never sent */
+	bool withdrawn;
 	bool modeless[MDL_DEVS];
 	/* what happens is not told, until this is taken back */
 	bool deaf;
@@ -1436,6 +1442,8 @@ static enum zevpn_dp_todo z_loop(struct sys *s, const struct zevpn_dp_loop_event
 		}
 		wrong = *event;
 	}
+	if (fault == FAULT_WITHDRAWN_COUNTS)
+		wrong.withdrawn = false;
 	todo = zevpn_dp_loop_step(&s->loop, &wrong, &told, s->now);
 	/* a wait that is over begins anew */
 	for (i = 0; fault == FAULT_WAITS_AGAIN && i < darr_len(s->loop.waits); i++)
@@ -3289,18 +3297,21 @@ static void write_run(struct sys *s)
 				JUDGE(5, mdl_row_of(&changed.what, one, &index) != MDL_ROW_NONE);
 		} else {
 			s->errors[s->ran] = is == REFUSED ? EPERM : ENODATA;
+			s->withdrawn = is == WITHDRAWN;
 			s->disturbed = s->passes;
 		}
 		s->ran++;
 		if (s->pure)
 			JUDGE(4, !index_named_twice(s, false));
-		if (is != UNQUEUED)
+		if (is != UNQUEUED && is != WITHDRAWN)
 			return;
 	}
 	s->now += s->slow;
 	mdl_book_answer(&s->book, &req, s->now, s->passes);
 	written.write = &s->writes[s->answered];
 	written.error = s->errors[s->answered];
+	written.withdrawn = s->withdrawn;
+	s->withdrawn = false;
 	s->done = s->now;
 	s->answered++;
 	sys_event(s, &written);
@@ -4368,6 +4379,23 @@ static void path_opens_behind_old_tries(struct sys *s)
 	settle(s);
 }
 
+/* a delete is taken back before it is sent, more often than a device has free tries */
+static void path_withdrawn(struct sys *s)
+{
+	run_begin(s, true, 2, 3, 0);
+	s->writes_of[VX] = WITHDRAWN;
+	peers_set(&s->node.es[0], 0, 0, 0);
+	for (unsigned int i = 0; i < 8; i++) {
+		change(s);
+		until_decided(s);
+		JUDGE(13, s->write_count);
+		while (s->answered < s->write_count && (!red || fault != FAULT_NONE))
+			sys_step(s);
+	}
+	s->writes_of[VX] = RUNS;
+	settle(s);
+}
+
 /* the kernel keeps the drop: behind the one wait there is no second one */
 static void path_opens_when_it_can(struct sys *s)
 {
@@ -4457,6 +4485,7 @@ static const struct {
 	{ "opens without an index", path_opens_without_an_index },
 	{ "opens behind old tries", path_opens_behind_old_tries },
 	{ "opens when it can", path_opens_when_it_can },
+	{ "withdrawn", path_withdrawn },
 	{ "rival of a marker", path_rival_of_a_marker },
 };
 
@@ -4580,6 +4609,7 @@ static const struct {
 	{ FAULT_WAITS_AGAIN, 14, path_opens_when_it_can, "a wait that is over begins anew" },
 	{ FAULT_WAITS_FOR_EVER, 14, path_opens_without_filters,
 	  "the port waits for filters that do not come" },
+	{ FAULT_WITHDRAWN_COUNTS, 13, path_withdrawn, "what was never sent is a try" },
 };
 
 static void every_fault(void)

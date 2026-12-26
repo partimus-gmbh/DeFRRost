@@ -2777,7 +2777,7 @@ static bool outlet_run(unsigned int order)
 	struct zevpn_dp_sending sending = {};
 	struct zevpn_dp_facts facts;
 	struct zevpn_dp_plan plan;
-	bool ok = true;
+	bool ok = true, sent;
 
 	memcpy(o.devs, s.devs, sizeof(o.devs));
 	o.ess[0] = (struct zevpn_dp_es){ .port = PORT, .port_known = true, .changes = 5 };
@@ -2795,6 +2795,7 @@ static bool outlet_run(unsigned int order)
 		unsigned int left = op == ZEVPN_DP_VLANS ? 3 : 0;
 		int error = 0;
 
+		sent = false;
 		/* the lowest first */
 		memcpy(puts, outlet_writes[i].put, sizeof(puts));
 		if (puts[0] > puts[1])
@@ -2814,6 +2815,7 @@ static bool outlet_run(unsigned int order)
 			ok = ok && next.what == ZEVPN_DP_SEND_PART &&
 			     next.write.ifindex == ifindex && !next.write.vlans &&
 			     outlet_part_is(next.part, del, &puts[3 - left], count);
+			sent = true;
 			del = 0;
 			left -= count;
 			/* nothing goes out beside it */
@@ -2832,6 +2834,7 @@ static bool outlet_run(unsigned int order)
 			error = ENODATA;
 		ok = ok && next.write.own.key.pref == i && next.write.op == op &&
 		     next.write.ifindex == ifindex && !next.write.vlans && next.error == error &&
+		     next.withdrawn == (error && !sent) &&
 		     next.what == (op == ZEVPN_DP_VLANS || error ? ZEVPN_DP_SEND_DONE
 								 : ZEVPN_DP_SEND_WRITE);
 	}

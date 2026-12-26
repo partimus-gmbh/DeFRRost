@@ -86,5 +86,6 @@ for case in [
     "fault: the port opens in front of its peers' filters, condition 14",
     "fault: a wait that is over begins anew, condition 14",
     "fault: the port waits for filters that do not come, condition 14",
+    "fault: what was never sent is a try, condition 13",
 ]:
     TestZebraEvpnMhLoop.okfail(case)

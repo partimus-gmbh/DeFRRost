@@ -358,11 +358,12 @@ static void dp_pass_begin(void)
 	darr_free(list);
 }
 
-static void dp_written(const struct zevpn_dp_write *write, int error)
+static void dp_written(const struct zevpn_dp_write *write, int error, bool withdrawn)
 {
 	struct zevpn_dp_loop_event event = {
 		.kind = ZEVPN_DP_LOOP_WRITTEN,
 		.write = write,
+		.withdrawn = withdrawn,
 		.error = error,
 	};
 
@@ -413,7 +414,7 @@ static void dp_send(void)
 			if (!zevpn_req_tc(dp.req_class, dp_ask(next.write.op), next.write.ifindex,
 					  next.write.op == ZEVPN_DP_CLSACT ? NULL
 									   : &next.write.own))
-				dp_written(&next.write, ENODATA);
+				dp_written(&next.write, ENODATA, false);
 			break;
 		case ZEVPN_DP_SEND_PART:
 			if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
@@ -423,7 +424,7 @@ static void dp_send(void)
 				zevpn_dp_sending_answered(&dp.sending, ENODATA);
 			break;
 		case ZEVPN_DP_SEND_DONE:
-			dp_written(&next.write, next.error);
+			dp_written(&next.write, next.error, next.withdrawn);
 			break;
 		}
 	}
@@ -659,7 +660,7 @@ static void dp_answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES && own->error)
 		zlog_debug("segment filters: a write on device %d, preference %u: %s",
 			   own->ifindex, own->filter.key.pref, safe_strerror(own->error));
-	dp_written(&write, own->error);
+	dp_written(&write, own->error, false);
 }
 
 /* ---- the bells ---- */

@@ -459,15 +459,17 @@ struct zevpn_dp_stand {
 /*
  * A plan on its way out, in its order. Its accepts go in parts, each behind the
  * answer to the one before it, and what comes behind them in the plan waits. A
- * write that opens is not sent any more when what it was decided from changed.
+ * write that opens is not sent any more when what it was decided from changed. It
+ * was no try then: only the answer to a write counts one.
  */
 struct zevpn_dp_sending {
 	struct zevpn_dp_plan plan;
 	/* a darr as plan.writes */
 	struct zevpn_dp_stand *stands;
 	unsigned int at;
-	/* of the accepts at `at': a part is out, and the first error */
+	/* of the accepts at `at': a part is out, one was sent, and the first error */
 	bool out;
+	bool sent;
 	int error;
 };
 
@@ -488,6 +490,8 @@ struct zevpn_dp_send_next {
 	struct zevpn_dp_write write;
 	struct zebra_tc_vlans_write part[ZEBRA_TC_VLANS_PLACES];
 	int error;
+	/* DONE: nothing of it was sent, what it was decided from has changed */
+	bool withdrawn;
 };
 
 /* The sending is empty, or its plan is done. It takes *plan over. */
@@ -508,7 +512,7 @@ struct zevpn_dp_loop_dev {
 	int64_t look_hold;
 	int64_t look_due;
 	int64_t failed_since;
-	/* the passes that had to write something again, and when the last one did */
+	/* the plans that wrote something again, and when the last one did */
 	unsigned int tries;
 	int64_t last_try;
 	/* the hold behind the last try, and its end */
@@ -561,6 +565,8 @@ struct zevpn_dp_loop {
 	/* darrs, of the last plan */
 	struct zevpn_dp_row *rows;
 	struct zevpn_dp_wait *waits;
+	/* the device whose try the last write of the plan was, IFINDEX_INTERNAL: none yet */
+	ifindex_t counted;
 };
 
 /* a pass is sent this long after the last one ended at the latest */
@@ -640,8 +646,12 @@ struct zevpn_dp_loop_event {
 	ifindex_t ifindex;
 	/* LOOKED, WRITTEN: 0 or an errno */
 	int error;
-	/* WRITTEN: one of the plan */
+	/*
+	 * WRITTEN: one of the plan. withdrawn: nobody was asked, so it was no try. One
+	 * that could not be queued is one, or it would be tried without a pause
+	 */
 	const struct zevpn_dp_write *write;
+	bool withdrawn;
 	/* DECIDED: with the facts and the pass it was made from */
 	const struct zevpn_dp_plan *plan;
 	const struct zevpn_dp_facts *facts;
