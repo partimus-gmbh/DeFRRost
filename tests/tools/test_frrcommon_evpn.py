@@ -256,6 +256,26 @@ def test_no_tc(daemon):
     assert "there is no tc" in said
 
 
+@pytest.mark.parametrize("dumps", [True, False], ids=["dumps", "hangs"])
+def test_a_core_is_collected(daemon, dumps):
+    """
+    No thread of a zebra whose core is written runs any more: the ports close beside it, and
+    the core gets its time. One that hangs in front of that is killed.
+    """
+    (daemon.path / "daemons").write_text("bgpd=yes\nFRR_COLLECT_CORE=1\n")
+    (daemon.path / "status").write_text("Name:\tzebra\nCoreDumping:\t%d\n" % dumps)
+    daemon.start("zebra", "trap 'sleep 4; touch core; exit 0' ABRT")
+    daemon.port_open()
+    code, said, seconds = daemon.stop("zebra")
+    batch = "-force -batch %s/evpn-closed.tc" % daemon.path
+    assert (daemon.path / "core").exists() == dumps
+    assert daemon.tc_calls() == (["alive", batch] if dumps else [batch])
+    assert ("killing it" in said) != dumps
+    assert "they are closed now" in said
+    assert code == 0
+    assert seconds >= 4 if dumps else seconds < 4
+
+
 def dead_with_an_open_port(daemon):
     daemon.start("zebra", STANDS)
     daemon.port_open()
