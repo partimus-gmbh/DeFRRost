@@ -244,8 +244,8 @@ static bool same_address_everywhere(void)
 	printf("another device of the bridge domain has the address: %s\n",
 	       found ? "OK" : "failed");
 
-	while (darr_len(zsvc_kobjs))
-		zsvc_kobj_free(0);
+	while (zsvc_kobjs_count(&zsvc_kobjs))
+		zsvc_kobj_free(zsvc_kobjs_first(&zsvc_kobjs));
 	for (unsigned int i = 0; i < SETS; i++) {
 		zsvc_deliveries[2 * i]->cur = before[i];
 		zsvc_deliveries[2 * i]->bound = bound[i];
