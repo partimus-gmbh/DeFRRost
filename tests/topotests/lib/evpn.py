@@ -3555,12 +3555,12 @@ def evpn_verify_es_kernel_nexthop(router, esi, vtep_ip, present=True):
 def evpn_verify_protodown_reason(router, reason):
     """Check one protodown reason in ``show evpn json``.
 
-    ``reason=None`` requires the reason list to be empty. A startup-delay
-    test waits for None, then for ``uplinkDown`` after the uplinks drop.
+    ``reason=None`` requires the reason list to be empty, as it is when the
+    startup delay is over.
 
     Example::
 
-        partial(evpn_verify_protodown_reason, torm11, "uplinkDown")
+        partial(evpn_verify_protodown_reason, torm11, "startupDelay")
     """
     evpn = _evpn_loads(router.vtysh_cmd("show evpn json", isjson=True))
     if not isinstance(evpn, dict):
@@ -3581,6 +3581,25 @@ def evpn_verify_protodown_reason(router, reason):
             router, slot, "unexpected protodown reasons {}".format(current)
         )
     return _evpn_mh_ok(router, slot, "protodown reasons are clear")
+
+
+def evpn_verify_uplinks_down(router, member, down):
+    """Check whether the uplinks are down for zebra, and whether ``member``, a
+    port of an Ethernet segment, is set down in the kernel for it.
+
+    Example::
+
+        partial(evpn_verify_uplinks_down, torm11, "torm11-eth2", True)
+    """
+    slot = "uplinks {}".format(member)
+    evpn = _evpn_loads(router.vtysh_cmd("show evpn json", isjson=True))
+    shown = _evpn_loads(router.cmd("ip -j link show {}".format(member)))
+    is_down = bool(isinstance(evpn, dict) and evpn.get("uplinksDown"))
+    is_set_up = bool(shown and "UP" in shown[0].get("flags", []))
+    text = "uplinks down {}, {} set up {}".format(is_down, member, is_set_up)
+    if is_down == down and is_set_up != down:
+        return _evpn_mh_ok(router, slot, text)
+    return _evpn_mh_log(router, slot, text, waiting=True)
 
 
 def evpn_verify_mh_mac(router, vni, mac, mac_type, esi, intf=""):

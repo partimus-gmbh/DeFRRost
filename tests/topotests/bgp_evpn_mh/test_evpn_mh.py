@@ -57,6 +57,7 @@ from lib.evpn import (
     evpn_verify_mac_route,
     evpn_verify_mh_mac,
     evpn_verify_protodown_reason,
+    evpn_verify_uplinks_down,
     evpn_verify_type4_origin_absent,
     evpn_verify_type4_route,
     evpn_verify_zebra_es_vtep,
@@ -1212,9 +1213,9 @@ def test_evpn_vtep_change():
 def test_evpn_uplink_tracking():
     """
     1. Wait for access ports to come out of startup-delay
-    2. disable uplinks and check if access ports have been protodowned
-    3. enable uplinks and check if access ports have been moved out
-       of protodown
+    2. disable uplinks and check if access ports have been set down
+    3. enable uplinks and check if access ports have been set up, and wait
+       for the end of the startup-delay that begins with them
     """
 
     tgen = get_topogen()
@@ -1232,17 +1233,21 @@ def test_evpn_uplink_tracking():
     shutdown_bringup_interface_in_kernel(dut.tgen, dut.name, f"{dut_name}-eth0", False)
     shutdown_bringup_interface_in_kernel(dut.tgen, dut.name, f"{dut_name}-eth1", False)
 
-    # check if the access ports have been protodowned
-    test_fn = partial(evpn_verify_protodown_reason, dut, "uplinkDown")
-    _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
-    assertmsg = '"{}" protodown rc incorrect'.format(dut_name)
-    assert result is None, assertmsg
+    # check if the access ports have been set down
+    for port in ("torm11-eth2", "torm11-eth3"):
+        test_fn = partial(evpn_verify_uplinks_down, dut, port, True)
+        _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
+        assert result is None, '"{}" {}'.format(dut_name, result)
 
     # enable the uplinks
     shutdown_bringup_interface_in_kernel(dut.tgen, dut.name, f"{dut_name}-eth0", True)
     shutdown_bringup_interface_in_kernel(dut.tgen, dut.name, f"{dut_name}-eth1", True)
 
-    # check if the access ports have been moved out of protodown
+    # check if the access ports have been set up, and the startup-delay is over
+    for port in ("torm11-eth2", "torm11-eth3"):
+        test_fn = partial(evpn_verify_uplinks_down, dut, port, False)
+        _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
+        assert result is None, '"{}" {}'.format(dut_name, result)
     test_fn = partial(evpn_verify_protodown_reason, dut, None)
     _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
     assertmsg = '"{}" protodown rc incorrect'.format(dut_name)
