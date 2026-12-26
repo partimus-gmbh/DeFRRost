@@ -312,6 +312,13 @@ write the settings whose old value you rely on into the configuration.  For
 generated configurations, write every setting the deployment relies on
 rather than relying on its default.
 
+A next hop that the route-map of a VRF's VPN import or export sets, or
+``export-next-hop``, moves no packets between the VRFs of a node any more. It is
+what neighbors are told, see :ref:`bgp-vrf-leak-next-hop`. A configuration that
+steered packets with it needs a route in the VRF for that. An aggregate or a
+network that a VRF imports from another one is installed, and leads into that
+VRF, whatever next hop its export has.
+
 A stored file with the line ``evpn mh redirect-off`` goes through
 ``tools/bgp-convert/convert.py file FILE`` of the FRR source before the
 upgrade, which prints it without the line: no daemon knows the line, and for

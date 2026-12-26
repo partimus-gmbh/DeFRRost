@@ -2008,6 +2008,29 @@ leaking of sets of routes in various ways.
 
 For VRF-to-VRF leaking, the RD and RT are auto-derived.
 
+.. _bgp-vrf-leak-next-hop:
+
+The next hop of a leaked route
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A route that is exported to the VPN table, or imported from it or from another
+instance of this router, has two next hops:
+
+- Its packets go where the route goes that was copied: by the next hop that this
+  route has in its own VRF, or by the one that a VPN neighbor sent. No setting of
+  the export or the import changes that.
+- Neighbors are told the next hop that the copy was given:
+  ``export-next-hop`` of the family, else the one that ``export-route-map`` sets,
+  and for an import the one that ``import-route-map`` sets. Without one they are
+  told this router.
+
+So ``set ip next-hop`` in the route-map of an import does not steer packets. It
+is what the neighbors of the importing VRF hear. A next hop can be of the other
+address family: an IPv4 one goes with an IPv6 route in its IPv4-mapped form, and
+an IPv6 one with an IPv4 route needs the extended next hop capability. A neighbor
+without room for it is told this router. A link-local address, ``unchanged``,
+``peer-address`` and ``prefer-global`` give a copy no next hop.
+
 .. _bgp-vrf-leak-evpn-routes:
 
 Leaked EVPN routes
