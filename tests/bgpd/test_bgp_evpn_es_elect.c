@@ -1458,12 +1458,12 @@ static bool said_for_the_life(void)
 	settled();
 	if (!zebra_heard("100 forwarder 8, 200 forwarder 8"))
 		return false;
-	/* one EVI goes and comes, the other one is named again as it is and gets its word again */
+	/* one EVI goes and comes, the other one is named again as it is and zebra has its word */
 	bgp_evpn_local_es_evi_del(base, &segment, vnis[0]);
 	zebra_names_evi(0, 9, EVPN_DF_OLDER_NONE);
 	zebra_names_evi(1, 7, EVPN_DF_OLDER_NONE);
 	settled();
-	return zebra_heard("100 none 8 | 200 forwarder 8, 100 forwarder 9") && !waits();
+	return zebra_heard("100 none 8 | 100 forwarder 9") && !waits();
 }
 
 /* At the beginning of a segment each EVI waits from the moment this node stands for it. */
@@ -1880,6 +1880,33 @@ static bool single_active_and_a_new_neighbor(void)
 	/* and the last session goes */
 	first_routes(EVPN_FIRST_ROUTES_NONE);
 	return right && zebra_heard("100 not 9, 200 not 10");
+}
+
+/* zebra names an EVI again as it was, in a replay of its VNI: nothing began, and nothing closes. */
+static bool single_active_named_again(void)
+{
+	const struct zapi_evpn_es_evi as_it_was = { .number = 7 };
+	bool right;
+
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
+	segment_comes(false);
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	zebra_names_segment(9, true);
+	settled();
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	/* while a neighbor that is new is waited for */
+	first_routes(EVPN_FIRST_ROUTES_HEARD);
+	bgp_evpn_local_es_evi_add(base, &segment, vnis[1], &as_it_was);
+	settled();
+	right = zebra_heard("") && !waits();
+	first_routes(EVPN_FIRST_ROUTES_IN);
+	right &= zebra_heard("");
+	/* another number is another life, and its wait is over */
+	zebra_names_evi(1, 10, EVPN_DF_OLDER_NONE);
+	settled();
+	return right && zebra_heard("200 open 10");
 }
 
 /* A single-active segment opens each EVI by its word, behind a wait each time. */
@@ -3931,6 +3958,8 @@ int main(int argc, char **argv)
 		  single_active_waits_for_first_routes },
 		{ "an open single-active EVI stays open for a new neighbor",
 		  single_active_and_a_new_neighbor },
+		{ "an open single-active EVI stays open when zebra names it again",
+		  single_active_named_again },
 		{ "a single-active EVI waits for the table behind a restart",
 		  single_active_waits_for_the_table, true },
 		{ "a disabled segment is shut and begins anew", disabled_is_shut },

@@ -1898,6 +1898,33 @@ static void test_closing(void)
 	result("single-active: nothing is said of what the new zebra has not told", stale);
 }
 
+/* zebra tells an EVI, for each word that was said for it, as the same life and as another one. */
+static void test_told_again(void)
+{
+	struct evpn_df_teller teller;
+	bool kept = true, gone = true;
+
+	for (enum evpn_df_word word = EVPN_DF_WORD_NOT; word <= EVPN_DF_WORD_OPEN; word++)
+		for (enum evpn_df_older older = EVPN_DF_OLDER_NONE; older <= EVPN_DF_OLDER_KEPT;
+		     older++)
+			for (unsigned int bits = 0; bits < 4; bits++) {
+				const bool same = bits & 1, known = bits & 2;
+
+				teller = (struct evpn_df_teller){};
+				evpn_df_teller_add(&teller, 1, EVPN_DF_OLDER_NONE, false);
+				evpn_df_teller_told(&teller, word);
+				evpn_df_teller_add(&teller, same ? 1 : 2, older, known);
+				if (same && known)
+					kept = kept && teller.told == word &&
+					       !evpn_df_unsaid(&teller);
+				else
+					gone = gone && teller.told == EVPN_DF_WORD_NONE &&
+					       !teller.said && !teller.released;
+			}
+	result("told again: the same life has the word that was said", kept);
+	result("told again: another life has none", gone);
+}
+
 int main(int argc, char **argv)
 {
 	char line[128];
@@ -1908,6 +1935,7 @@ int main(int argc, char **argv)
 	test_work();
 	test_other_mode();
 	test_closing();
+	test_told_again();
 
 	states = explore(2);
 	if (found)

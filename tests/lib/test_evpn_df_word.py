@@ -28,6 +28,8 @@ for line in (
     "single-active: what closes waits for nothing",
     "single-active: what opens waits for all",
     "single-active: nothing is said of what the new zebra has not told",
+    "told again: the same life has the word that was said",
+    "told again: another life has none",
     "every event and every second event, in every order of the steps",
     "single-active: every event and every second event",
     "planted: the number of a word is not asked for",
