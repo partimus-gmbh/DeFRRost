@@ -129,6 +129,8 @@ def test_svi_stays_in_the_default_vrf(r1):
             "zebra has not added it, see show evpn vni 120",
         )
         assert _bgpd_reason(r1, 110) == ("none", None)
+        # zebra took back what it said of the bridge domain, its SVI too
+        assert _bgpd_said(r1, 120, "svi") == (None,), "a word that zebra does not say"
     finally:
         r1.cmd_raises("ip link set dev vlan20 master red")
     _expect(lambda: _both(r1, 120), (UP, "True"), "bd-b with its SVI in red")

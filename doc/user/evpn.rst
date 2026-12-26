@@ -831,7 +831,8 @@ that its ``vrf`` stands for, ``default`` for a bridge domain without one.
 ``show bgp l2vpn evpn vni VNI json`` what bgpd has heard of that: ``routed`` (it is
 in the VRF of the tenant), ``none`` (there is none, or it is down), ``outside of the
 tenant VRF``, ``tenant VRF missing``, or ``layer 2 only`` for a bridge domain
-without a ``vrf``. zebra alone judges it. The name of the interface is in
+without a ``vrf``. zebra alone judges it, so bgpd has no ``svi`` for a bridge
+domain that zebra does not have. The name of the interface is in
 ``show evpn vni VNI``.
 
 ``originatorIpReason`` is there while the VXLAN device has no local address: the VTEP

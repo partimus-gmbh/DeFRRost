@@ -438,7 +438,9 @@ static void evpn_l2vni_fill_json(json_object *json_vni, struct evpn_bd *vpn,
 	json_object_string_addf(json_vni, "originatorIp", "%pIA", &vpn->originator_ip);
 	if (evpn_bd_is_live(vpn) && bgp_model_evpn_vni_endpoint_follows(vpn->vni))
 		json_object_string_add(json_vni, "originatorIpReason", NO_SOURCE_TEXT);
-	json_object_string_add(json_vni, "svi", zapi_evpn_svi_text(vpn->svi));
+	/* zebra's word, there while zebra has the bridge domain */
+	if (evpn_bd_is_live(vpn))
+		json_object_string_add(json_vni, "svi", zapi_evpn_svi_text(vpn->svi));
 	json_object_string_addf(json_vni, "mcastGroup", "%pI4", &vpn->mcast_grp);
 	/* why the VNI is not live, its RD conflict */
 	bgp_model_evpn_vni_json(vpn->vni, json_vni);
@@ -574,7 +576,8 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 		vty_out(vty, "  Mcast group: %pI4\n", &vpn->mcast_grp);
 		if (soo_str)
 			vty_out(vty, "  MAC-VRF Site-of-Origin: %s\n", soo_str);
-		vty_out(vty, "  SVI: %s\n", zapi_evpn_svi_text(vpn->svi));
+		if (evpn_bd_is_live(vpn))
+			vty_out(vty, "  SVI: %s\n", zapi_evpn_svi_text(vpn->svi));
 	}
 
 	display_rt_list(vty, json, "importRts", "Import Route Target",

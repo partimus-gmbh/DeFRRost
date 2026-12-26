@@ -123,7 +123,7 @@ struct evpn_bd {
 	 * never followed.
 	 */
 	uint64_t incarnation;
-	/* zebra's word for its SVI */
+	/* zebra's word for its SVI, one only while the VNI is live */
 	enum zapi_evpn_svi svi;
 	uint32_t flags;
 #define EVPN_BD_FLAG_CFGD    0x1 /* VNI is user configured */
