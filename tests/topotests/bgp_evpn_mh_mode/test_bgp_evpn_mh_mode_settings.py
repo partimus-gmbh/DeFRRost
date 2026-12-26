@@ -157,5 +157,10 @@ def test_closed_port_waits_for_bgpd(tgen, driver, settings):
     cases.closed_port_waits_for_bgpd(tgen, driver, settings)
 
 
+@pytest.mark.parametrize("graceful", (False, True), ids=("plain", "graceful"))
+def test_closed_port_waits_for_bgpd_that_stopped(tgen, driver, graceful):
+    cases.closed_port_waits_for_bgpd_that_stopped(tgen, driver, graceful)
+
+
 def test_closed_port_outlives_zebra(tgen, driver):
     cases.closed_port_outlives_zebra(tgen, driver)

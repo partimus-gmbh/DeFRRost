@@ -12,10 +12,14 @@ same steps and checks run against FRR and against filters written by hand.
 
 import json
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 from lib import topotest
-from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.common_config import (
+    kill_router_daemons,
+    start_router_daemons,
+    stop_router_daemons,
+)
 from lib.mgmt_edit import edit_ok
 
 from downstream import ES_PORT, TRUNK, Ruler, check_sound, run
@@ -338,6 +342,31 @@ def closed_port_waits_for_bgpd(tgen, driver, settings):
         driver.event("leaf1", "starts bgpd")
     within(60, known_unicast_passes(tgen, "leaf1"), "bgpd frees the port")
     driver.tells_locked("leaf1", False)
+
+
+def closed_port_waits_for_bgpd_that_stopped(tgen, driver, graceful):
+    """bgpd of the leaf stops as a service manager stops it: its sessions to zebra end
+    first, and with graceful restart zebra keeps what it said. The port was locked, and
+    becomes all-active and enabled while bgpd is away. The lock is zebra's own: it stays
+    until the next bgpd frees it."""
+    start(tgen, driver)
+    with restarts_gracefully(tgen, "leaf1") if graceful else nullcontext():
+        within(60, sessions(tgen, "leaf1"), "the sessions of leaf1")
+        driver.set("leaf1", admin_state="disable")
+        within(20, closed(tgen, "leaf1"), "the port of leaf1 closes")
+        stop_router_daemons(tgen, "leaf1", ["bgpd"])
+        driver.event("leaf1", "ends bgpd")
+        try:
+            driver.set("leaf1", admin_state=None)
+            began = time.monotonic()
+            while time.monotonic() - began < 15:
+                assert closed(tgen, "leaf1")() is None, "open without bgpd"
+            driver.tells_locked("leaf1", True)
+        finally:
+            start_daemons(tgen, "leaf1", ["bgpd"])
+            driver.event("leaf1", "starts bgpd")
+        within(60, known_unicast_passes(tgen, "leaf1"), "bgpd frees the port")
+        driver.tells_locked("leaf1", False)
 
 
 def closed_port_outlives_zebra(tgen, driver):
