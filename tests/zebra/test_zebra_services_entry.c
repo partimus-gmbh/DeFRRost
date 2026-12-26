@@ -287,6 +287,8 @@ static struct interface *dev_new(const char *name, enum zebra_iftype type, struc
 	zebra_ns_link_ifp(zebra_ns_get(), ifp);
 	zif->zif_type = type;
 	zif->link = link;
+	zif->link_ifindex = link ? link->ifindex : IFINDEX_INTERNAL;
+	zebra_l2_upper_set(zif);
 	SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
 	ifp->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
 	return ifp;
