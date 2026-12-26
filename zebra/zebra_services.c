@@ -6568,6 +6568,77 @@ static struct yang_data *zsvc_vrf_vrf_origin_get_elem(struct nb_cb_get_elem_args
 }
 
 /*
+ * The entries of a tenant's domains are those of the running configuration: a read
+ * holds none over a pause, it finds the entry again by its key.
+ */
+static const struct lyd_node *zsvc_ipvrf_from(const struct lyd_node *node)
+{
+	while (node && strcmp(node->schema->name, "domain"))
+		node = node->next;
+	return node;
+}
+
+static const struct lyd_node *zsvc_ipvrf_first(const struct zsvc_vrf *vrf)
+{
+	const struct lyd_node *l3vpn =
+		yang_dnode_getf(running_config->dnode,
+				"/frr-vrf:vrf[name=%pSX]/frr-services:l3vpn", vrf->name);
+
+	return l3vpn ? zsvc_ipvrf_from(lyd_child(l3vpn)) : NULL;
+}
+
+static const void *zsvc_ipvrf_get_next(struct nb_cb_get_next_args *args)
+{
+	const struct lyd_node *entry = args->list_entry;
+
+	return entry ? zsvc_ipvrf_from(entry->next) : zsvc_ipvrf_first(args->parent_list_entry);
+}
+
+static int zsvc_ipvrf_get_keys(struct nb_cb_get_keys_args *args)
+{
+	args->keys->num = 1;
+	strlcpy(args->keys->key[0], yang_dnode_get_string(args->list_entry, "name"),
+		sizeof(args->keys->key[0]));
+	return NB_OK;
+}
+
+static const void *zsvc_ipvrf_lookup_entry(struct nb_cb_lookup_entry_args *args)
+{
+	const struct lyd_node *entry = zsvc_ipvrf_first(args->parent_list_entry);
+
+	while (entry && strcmp(yang_dnode_get_string(entry, "name"), args->keys->key[0]))
+		entry = zsvc_ipvrf_from(entry->next);
+	return entry;
+}
+
+static enum zsvc_gateway_mode zsvc_ipvrf_gateway_mode(const struct lyd_node *entry,
+						      const char **from)
+{
+	return zsvc_resolve_gateway_mode(lyd_parent(lyd_parent(entry)),
+					 yang_dnode_get_string(entry, "name"), from);
+}
+
+static struct yang_data *zsvc_gateway_oper_mode_get_elem(struct nb_cb_get_elem_args *args)
+{
+	static const char *const names[] = {
+		[ZSVC_GATEWAY_DISABLED] = "disabled",
+		[ZSVC_GATEWAY_STRICT] = "strict",
+		[ZSVC_GATEWAY_EXTENDED] = "extended",
+	};
+
+	return yang_data_new_string(args->xpath,
+				    names[zsvc_ipvrf_gateway_mode(args->list_entry, NULL)]);
+}
+
+static struct yang_data *zsvc_gateway_mode_origin_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const char *from;
+
+	zsvc_ipvrf_gateway_mode(args->list_entry, &from);
+	return yang_data_new_string(args->xpath, from);
+}
+
+/*
  * A read enters the bridge domains at their list, by get_next from the
  * start or by lookup_entry: take the device snapshot there, once per read.
  * Each entry is bound once per read, its leaves use that binding.
@@ -7460,7 +7531,8 @@ static struct yang_data *zsvc_undeclared_device_get_elem(struct nb_cb_get_elem_a
 /* northbound registration                                             */
 /* ------------------------------------------------------------------ */
 
-#define SVC "/frr-services:services"
+#define SVC   "/frr-services:services"
+#define IPVRF "/frr-vrf:vrf/frr-services:l3vpn/domain"
 
 /*
  * frr-vrf in zebra: lib's classic list, and the root list, whose entries
@@ -7556,6 +7628,20 @@ const struct frr_yang_module_info frr_services_info = {
 			.xpath = SVC "/domain",
 			.cbs.apply_finish = zsvc_domain_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		{
+			.xpath = IPVRF,
+			.cbs.get_next = zsvc_ipvrf_get_next,
+			.cbs.get_keys = zsvc_ipvrf_get_keys,
+			.cbs.lookup_entry = zsvc_ipvrf_lookup_entry,
+		},
+		{
+			.xpath = IPVRF "/evpn/ip-prefix-routes/gateway-ip-resolution/oper-mode",
+			.cbs.get_elem = zsvc_gateway_oper_mode_get_elem,
+		},
+		{
+			.xpath = IPVRF "/evpn/ip-prefix-routes/gateway-ip-resolution/mode-origin",
+			.cbs.get_elem = zsvc_gateway_mode_origin_get_elem,
 		},
 		{
 			.xpath = SVC "/ethernet-segment",

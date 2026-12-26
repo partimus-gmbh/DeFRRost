@@ -240,14 +240,20 @@ void zsvc_resolve_mh(const struct lyd_node *domain, struct zsvc_mh *mh)
 	};
 }
 
-enum zsvc_gateway_mode zsvc_resolve_gateway_mode(const struct lyd_node *tenant, const char *domain)
+enum zsvc_gateway_mode zsvc_resolve_gateway_mode(const struct lyd_node *tenant, const char *domain,
+						 const char **from)
 {
 	const char *value = svc_value(svc_ipvrf(svc_tenant_block(tenant), domain),
 				      "evpn/ip-prefix-routes/gateway-ip-resolution/mode");
+	const char *level = ZSVC_FROM_TENANT;
 
-	if (!value)
+	if (!value) {
+		level = ZSVC_FROM_DOMAIN;
 		value = svc_value(zsvc_domain_named(tenant, domain),
 				  "evpn/gateway-ip-resolution/mode");
+	}
+	if (from)
+		*from = value ? level : ZSVC_FROM_DEFAULT;
 	if (value && !strcmp(value, "disabled"))
 		return ZSVC_GATEWAY_DISABLED;
 	if (value && !strcmp(value, "strict"))

@@ -2444,7 +2444,9 @@ domain, whose own mode wins. Unset at both it is ``extended``::
      - no
 
 With ``disabled`` no prefix with a gateway IP is installed. A change of the mode
-counts at once for the routes that are there already.
+counts at once for the routes that are there already. The state leaves
+``oper-mode`` and ``mode-origin`` beside the tenant's ``mode`` name the mode in use
+and where it was set.
 
 The mode takes the place of the leaf ``resolve-gateway-ip``, which was ``disable``
 when unset. A configuration that still has this leaf is refused as a whole, with

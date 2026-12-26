@@ -467,6 +467,10 @@ module frr-services {
           "Set on the bridge domain in this domain
            (vpls/domain/evpn).";
       }
+      enum tenant {
+        description
+          "Set on the tenant (l3vpn/domain/evpn).";
+      }
       enum domain {
         description
           "Set on the domain (domain/evpn).";
@@ -3261,6 +3265,18 @@ module frr-services {
                 type gateway-ip-resolution-mode;
                 description
                   "Unset: the domain's evpn/gateway-ip-resolution/mode.";
+              }
+              leaf oper-mode {
+                type gateway-ip-resolution-mode;
+                config false;
+                description
+                  "The mode in use.";
+              }
+              leaf mode-origin {
+                type setting-origin;
+                config false;
+                description
+                  "Where oper-mode comes from: tenant, domain or default.";
               }
             }
           }

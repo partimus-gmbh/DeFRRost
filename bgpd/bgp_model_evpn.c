@@ -1743,7 +1743,7 @@ static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct 
 
 static enum evpn_gw_mode mevpn_gateway_mode(const struct lyd_node *tenant, const char *domain)
 {
-	switch (zsvc_resolve_gateway_mode(tenant, domain)) {
+	switch (zsvc_resolve_gateway_mode(tenant, domain, NULL)) {
 	case ZSVC_GATEWAY_DISABLED:
 		return EVPN_GW_MODE_DISABLED;
 	case ZSVC_GATEWAY_STRICT:

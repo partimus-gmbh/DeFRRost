@@ -676,6 +676,10 @@ static void gateway_mode_cases(void)
 
 	for (size_t i = 0; i < array_size(modes) * array_size(modes); i++) {
 		const size_t t = i / array_size(modes), d = i % array_size(modes);
+		const char *level = modes[t].name   ? "tenant"
+				    : modes[d].name ? "domain"
+						    : "default";
+		const char *from = "";
 		struct lyd_node *tree;
 		bool ok;
 
@@ -686,8 +690,10 @@ static void gateway_mode_cases(void)
 			   modes[t].name ? modes[t].name : "");
 		tree = tree_of(NULL, modes[d].name ? domain : NULL, NULL,
 			       modes[t].name ? ipvrf : "", NULL);
-		ok = tree && zsvc_resolve_gateway_mode(node_at(tree, X_T1), "dc") ==
-				     (modes[t].name ? modes[t].mode : modes[d].mode);
+		ok = tree &&
+		     zsvc_resolve_gateway_mode(node_at(tree, X_T1), "dc", &from) ==
+			     (modes[t].name ? modes[t].mode : modes[d].mode) &&
+		     !strcmp(from, level);
 		lyd_free_all(tree);
 		snprintfrr(name, sizeof(name), "gateway-ip-resolution: tenant %s, domain %s",
 			   modes[t].name ? modes[t].name : "unset",
