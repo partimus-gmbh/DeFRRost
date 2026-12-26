@@ -2502,7 +2502,10 @@ endif
 tests_bgpd_test_bgp_evpn_bd_bind_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_evpn_bd_bind_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_bd_bind_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_evpn_bd_bind_SOURCES = tests/bgpd/test_bgp_evpn_bd_bind.c
+tests_bgpd_test_bgp_evpn_bd_bind_SOURCES = \
+	tests/bgpd/test_bgp_evpn_bd_bind.c \
+	zebra/zebra_evpn_place.c \
+	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_bd_bind.py
 
 # the IP-VRF a bridge domain is linked to, every state against every event
@@ -2660,7 +2663,6 @@ tests_bgpd_test_bgp_model_evpn_zebra_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_evpn_mh_zebra_replay_es \
 	-Wl,--wrap=bgp_zebra_evpn_replay_sync \
 	-Wl,--wrap=zclient_send_message \
-	-Wl,--wrap=_event_add_timer \
 	-Wl,--wrap=_event_add_timer_msec \
 	# end
 tests_bgpd_test_bgp_model_evpn_zebra_SOURCES = \
@@ -3051,7 +3053,6 @@ tests_bgpd_test_bgp_evpn_import_walk_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_evpn_import_walk_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_import_walk_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_import_walk_LDFLAGS = $(AM_LDFLAGS) \
-	-Wl,--wrap=_event_add_timer \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_remote_end \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \

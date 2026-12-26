@@ -663,6 +663,7 @@ tests/zebra/test_evpn_nhg_number.c
 tests/zebra/test_evpn_own.c
 tests/zebra/test_evpn_own_ask.c
 tests/zebra/test_evpn_place.c
+tests/zebra/test_evpn_svi_wait.c
 tests/zebra/test_evpn_vlan.c
 tests/zebra/test_fec_label.c
 tests/zebra/test_label_chunks.c

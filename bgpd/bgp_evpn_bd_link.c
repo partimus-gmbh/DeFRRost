@@ -7,6 +7,8 @@
 
 #include <zebra.h>
 
+#include <string.h>
+
 #include "bgpd/bgp_evpn_bd_link.h"
 
 enum bgp_evpn_bd_link_reason bgp_evpn_bd_link_decide(const struct bgp_evpn_bd_link_in *in)

@@ -8,7 +8,9 @@
 #include <zebra.h>
 
 #include "darr.h"
+#include "frrevent.h"
 #include "log.h"
+#include "monotime.h"
 
 #include "zebra/debug.h"
 #include "zebra/interface.h"
@@ -273,6 +275,82 @@ static void l2_read(struct zebra_evpn *zevpn, const struct zevpn_l2_moves *moves
 		dplane_neigh_read_for_vlan(zns, b->svi_if);
 }
 
+/* ---- the time of an SVI that is outside of its tenant's VRF ---- */
+
+DECLARE_DLIST(zevpn_svi_waits, struct zebra_evpn, svi_wait_item);
+
+/* each time is equally long: the first one is over first */
+static struct zevpn_svi_waits_head svi_waits = INIT_DLIST(svi_waits);
+static struct event *svi_wait_event;
+
+static int64_t now_usec(void)
+{
+	struct timeval now;
+
+	monotime(&now);
+	return (int64_t)now.tv_sec * 1000000 + now.tv_usec;
+}
+
+static void svi_wait_plan(int64_t now);
+
+static void svi_wait_over(struct event *event)
+{
+	const int64_t now = now_usec();
+	struct zebra_evpn *zevpn;
+
+	frr_each (zevpn_svi_waits, &svi_waits, zevpn) {
+		if (now - zevpn->svi_wait.since < ZEVPN_SVI_WAIT_USEC)
+			break;
+		zevpn_due(zevpn->binding);
+	}
+	zevpn_look_due();
+	svi_wait_plan(now_usec());
+}
+
+static void svi_wait_plan(int64_t now)
+{
+	const struct zebra_evpn *first = zevpn_svi_waits_first(&svi_waits);
+	int64_t left;
+
+	event_cancel(&svi_wait_event);
+	if (!first || zebra_router_in_shutdown())
+		return;
+	left = first->svi_wait.since + ZEVPN_SVI_WAIT_USEC - now;
+	event_add_timer_msec(zrouter.master, svi_wait_over, NULL, MAX(left, 0) / 1000 + 1,
+			     &svi_wait_event);
+}
+
+/* The one writer of svi_wait and of the list */
+static void svi_wait_set(struct zebra_evpn *zevpn, struct zevpn_svi_wait next, int64_t now)
+{
+	const bool before = zevpn->svi_wait.runs;
+
+	zevpn->svi_wait = next;
+	if (next.runs == before)
+		return;
+	if (next.runs)
+		zevpn_svi_waits_add_tail(&svi_waits, zevpn);
+	else
+		zevpn_svi_waits_del(&svi_waits, zevpn);
+	svi_wait_plan(now);
+}
+
+/* The word at a look, with the time of its SVI */
+static enum zevpn_word svi_wait_look(struct zebra_evpn *zevpn, const struct zevpn_place *now)
+{
+	const int64_t usec = now_usec();
+	const bool ran = zevpn->svi_wait.runs;
+
+	svi_wait_set(zevpn,
+		     zevpn_svi_wait_step(&zevpn->svi_wait, now->svi_outside,
+					 zevpn->held.word == ZEVPN_PLACE_UP, usec),
+		     usec);
+	if (ran && zevpn->svi_wait.over)
+		zlog_warn("L2-VNI %u of %s/%s is not served: its SVI is in the default VRF and not in that of its tenant",
+			  zevpn->vni, zevpn->key.domain, zevpn->key.entry);
+	return zevpn_svi_wait_word(&zevpn->svi_wait, now->word);
+}
+
 void zevpn_l2_look(struct zebra_evpn *zevpn, bool asked)
 {
 	const struct zevpn_binding *b = zevpn->binding;
@@ -280,8 +358,11 @@ void zevpn_l2_look(struct zebra_evpn *zevpn, bool asked)
 	enum zevpn_word *word = &zevpn->held.word;
 	bool was = held.word == ZEVPN_PLACE_UP || zebra_evpn_send_to_client_ok(zevpn);
 	struct zevpn_devices devs;
-	const struct zevpn_place now = zevpn_stand_now(b, &devs).place;
-	struct zevpn_l2_moves moves = zevpn_l2_moves(&held, &now);
+	struct zevpn_place now = zevpn_stand_now(b, &devs).place;
+	struct zevpn_l2_moves moves;
+
+	now.word = svi_wait_look(zevpn, &now);
+	moves = zevpn_l2_moves(&held, &now);
 
 	/* first the end: what follows takes things away that bgpd counts on */
 	if (was && now.word != ZEVPN_PLACE_UP) {
@@ -370,6 +451,7 @@ static void l2_end(struct zebra_evpn *zevpn, bool uninstall)
 		zlog_debug("L2-VNI %u of %s/%s ends", zevpn->vni, zevpn->key.domain,
 			   zevpn->key.entry);
 	zevpn->held.word = ZEVPN_PLACE_NO_VXLAN_DEVICE;
+	svi_wait_set(zevpn, (struct zevpn_svi_wait){}, now_usec());
 	/* the subnets go in front of the VNI */
 	zevpn->advertise_subnet = 0;
 	zebra_evpn_subnets_sync(zevpn);

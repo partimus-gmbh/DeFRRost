@@ -168,22 +168,22 @@ static void router_id_cases(void)
 	check("a segment has a number", number > 10);
 	commit(number, NULL);
 	check("a configured RD of another router-id needs no number: the segment keeps it",
-	      reason_is(200, "none", "", "") && segment_number() == number);
+	      reason_is(200, "not published", "", "") && segment_number() == number);
 
 	router_id_set("10.0.0.2");
 	moved = segment_number();
 	check("the router-id moves the RD onto the segment's number: the segment gives way",
-	      reason_is(200, "none", "", "") && reason_is(100, "none", "", "") && moved &&
-		      moved != number);
+	      reason_is(200, "not published", "", "") && reason_is(100, "not published", "", "") &&
+		      moved && moved != number);
 
 	router_id_set("10.0.0.3");
 	check("the router-id moves the RD off it: the segment stays where it is",
-	      reason_is(200, "none", "", "") && segment_number() == moved);
+	      reason_is(200, "not published", "", "") && segment_number() == moved);
 
 	commit(moved, NULL);
 	commit(20, "10.0.0.2");
 	check("the RD leaves the number in the commit whose router-id it would meet: no move",
-	      reason_is(200, "none", "", "") && segment_number() == moved);
+	      reason_is(200, "not published", "", "") && segment_number() == moved);
 }
 
 /* A commit of a tree with the IP-VRF of RED alone, rd auto-index index. */

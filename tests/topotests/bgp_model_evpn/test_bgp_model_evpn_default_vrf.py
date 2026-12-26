@@ -721,6 +721,20 @@ def test_svi_of_a_bridge_domain_goes_and_returns(tgen):
     default_vrf_whole(tgen)
 
 
+def bd300_out_of_service(r1):
+    "A check: r1's zebra has RED's bd300 out of service for its SVI, bgpd has no VNI."
+
+    def check():
+        want = {"state": "Down", "downReason": "vrf-mismatch"}
+        out = topotest.json_cmp(show(r1, "show evpn vni 300 json"), want)
+        want = {"modelReason": "not published", "inKernel": "False"}
+        return out or topotest.json_cmp(
+            show(r1, "show bgp l2vpn evpn vni 300 json"), want
+        )
+
+    return check
+
+
 def bd300_published(r1, reason):
     """A check: r1's bgpd shows RED's bd300 with the model reason reason,
     live where it has none."""
@@ -736,13 +750,13 @@ def bd300_published(r1, reason):
 
 def test_tenant_bridge_domain_with_its_svi_in_the_default_vrf(tgen):
     """RED's bd300 gets the VLAN device vlan300 as its SVI, which is in the
-    default VRF: bgpd keeps bd300 unpublished for the wrong VRF, and
+    default VRF: zebra keeps bd300 out of service (vrf-mismatch), and
     neither zebra nor bgpd links it to the default L3VNI, the L3VNI of
     another vrf entry; also not where the default L3VNI comes after the SVI.
     The SVI gone: bd300 is published again."""
     r1 = tgen.gears["r1"]
     add_vlan_svi(r1, 300)
-    expect(bd300_published(r1, "wrong VRF"), "bd300 with its SVI in the default VRF")
+    expect(bd300_out_of_service(r1), "bd300 with its SVI in the default VRF")
     expect(l2vnis_of_l3vni(r1, [100, 200]), "bd300 linked to the default L3VNI")
     put(r1, services(ipvrf=False))
     expect(l3vni_at_r1(r1, present=False), "the L3VNI stays at r1")

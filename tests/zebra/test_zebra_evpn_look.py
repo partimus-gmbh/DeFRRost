@@ -721,7 +721,7 @@ CASES = [
     "L2 two on a VLAN: whose hosts are heard",
     "L2 two on a VLAN: the first one is back, it goes on naming the other one",
     "L2 two on a VLAN: the case ran to its end",
-    "L2 walks: after each event it stands as the devices of then say",
+    "L2 walks: after each event it stands as the devices and the time say",
     "L2 walks: the case ran to its end",
     "two L2: bgpd hears nothing when the second one comes",
     "two L2: the first one has the VLAN",

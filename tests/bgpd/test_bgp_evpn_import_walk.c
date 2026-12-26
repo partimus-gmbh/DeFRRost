@@ -21,7 +21,7 @@
  * segment itself (local or not, its port, LACP bypass, with the EVI or
  * without), its bridge domain and hosts of this node on it. Every event undoes itself when it comes
  * again. EVPN can end and come back, and the SVI of the bridge domain be outside
- * of its VRF, for a time or until bgpd ends the bridge domain. From each start every order of one and of two events runs, with the
+ * of its VRF, for a time or until zebra ends the bridge domain. From each start every order of one and of two events runs, with the
  * queues run between them, from three of them also without, and two settings
  * also in one hold of a commit. Commits without the queues run from the first
  * start alone: they take the most time. Orders of three take minutes of CPU time and
@@ -1401,18 +1401,6 @@ static void ended_set(uint8_t to)
 
 /* The SVI of the bridge domain outside of its VRF, and EVPN as a whole. */
 
-/* The time a bridge domain is held, which runs out when the program says so. */
-static struct event **held_time;
-
-void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_loop *loop,
-			     void (*func)(struct event *), void *arg, long timer,
-			     struct event **t_ptr)
-{
-	if (!strcmp(xref->funcname, "mevpn_held_over"))
-		held_time = t_ptr;
-	__real__event_add_timer(xref, loop, func, arg, timer, t_ptr);
-}
-
 /* What bgpd told of the bridge domain ends in zebra, the tenants keep what they have. */
 void __wrap_bgp_zebra_evpn_remote_end(const struct zapi_evpn_name *name)
 {
@@ -1435,15 +1423,15 @@ static void red_there(bool there)
 }
 
 /*
- * zebra says bd100, which is not published, and what is in it. It stays so while
- * its SVI is outside of the VRF, and bgpd drops the rest.
+ * zebra says bd100, which is not published, and what is in it. While the SVI is
+ * outside of the VRF it does not serve, zebra says nothing.
  */
 static void domain_said(void)
 {
 	now.doubt_over = now.svi_outside && !now.no_vrf;
-	domain_message();
 	if (now.doubt_over)
 		return;
+	domain_message();
 	bgp_evpn_local_es_evi_add(base, &local_segment, L2VNI,
 				  &(struct zapi_evpn_es_evi){ .number = 1 });
 	segment_evi_message(true);
@@ -1461,17 +1449,13 @@ static void svi_outside_set(uint8_t to)
 		domain_message();
 }
 
-/* The time of the doubt about the SVI is over. */
+/* The time that zebra gives an SVI outside is over: it ends bd100. */
 static void doubt_lasts(void)
 {
-	struct event ev;
-
 	if (!now.svi_outside || now.no_domain || now.doubt_over || now.no_vrf)
 		return;
-	given("the time of a held bridge domain", held_time && *held_time);
-	ev = **held_time;
-	event_cancel(held_time);
-	ev.func(&ev);
+	bgp_model_evpn_vni_del(base, bd_name());
+	memset(told.host, 0, sizeof(told.host));
 	now.doubt_over = true;
 }
 

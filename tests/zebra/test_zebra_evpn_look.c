@@ -276,16 +276,20 @@ enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *
 }
 
 /*
- * zebra's clock, by which two instances share a VLAN: it stands still and goes on
- * by hand in a case that asks for it. The timer that zebra sets for the end of that
- * time runs then, and not by itself.
+ * zebra's clock, by which two instances share a VLAN and an SVI may be outside of
+ * its tenant's VRF: it stands still and goes on by hand in a case that asks for it.
+ * The timers that zebra sets for the end of these times run then, and not by
+ * themselves.
  */
 static bool clock_stands;
 static struct timespec clock_now;
-static struct event **share_timer;
-static void (*share_ends)(struct event *);
-/* when it is due, by the clock */
-static time_t share_due;
+static struct {
+	const char *name;
+	struct event **ref;
+	void (*ends)(struct event *);
+	/* when it is due, by the clock */
+	time_t due;
+} timers[] = { { "time_run" }, { "svi_wait_over" } };
 
 __typeof__(clock_gettime) __real_clock_gettime;
 __typeof__(clock_gettime) __wrap_clock_gettime;
@@ -304,11 +308,14 @@ void __wrap__event_add_timer_msec(const struct xref_eventsched *xref, struct eve
 				  void (*fn)(struct event *), void *arg, long t,
 				  struct event **tref)
 {
-	if (clock_stands && strmatch(xref->funcname, "time_run")) {
-		share_timer = tref;
-		share_ends = fn;
-		share_due = clock_now.tv_sec + t / 1000;
+	for (size_t i = 0; clock_stands && i < array_size(timers); i++) {
+		if (!strmatch(xref->funcname, timers[i].name))
+			continue;
+		timers[i].ref = tref;
+		timers[i].ends = fn;
+		timers[i].due = clock_now.tv_sec + t / 1000;
 		t = 3600 * 1000;
+		break;
 	}
 	__real__event_add_timer_msec(xref, master, fn, arg, t, tref);
 }
@@ -3004,14 +3011,16 @@ static void clock_stops(void)
 	clock_stands = true;
 }
 
-/* The clock goes on, and the timer ends that is due by then */
+/* The clock goes on, and the timers end that are due by then */
 static void time_passes(unsigned int seconds)
 {
 	settle();
 	clock_now.tv_sec += seconds;
-	if (share_timer && *share_timer && share_due <= clock_now.tv_sec) {
-		event_cancel(share_timer);
-		event_add_event(zrouter.master, share_ends, NULL, 0, share_timer);
+	for (size_t i = 0; i < array_size(timers); i++) {
+		if (!timers[i].ref || !*timers[i].ref || timers[i].due > clock_now.tv_sec)
+			continue;
+		event_cancel(timers[i].ref);
+		event_add_event(zrouter.master, timers[i].ends, NULL, 0, timers[i].ref);
 	}
 	settle();
 }
@@ -3063,7 +3072,7 @@ static struct zlog_target loss_target = { .prio_min = LOG_DEBUG, .logfn = loss_h
 static bool time_runs(void)
 {
 	settle();
-	return share_timer && *share_timer;
+	return timers[0].ref && *timers[0].ref;
 }
 
 /* The device comes to its bridge, in the VLAN: the port has VLAN 1 in front, as the kernel has it */
@@ -3567,6 +3576,14 @@ static struct {
 	ifindex_t next_index;
 	/* the last word of bgpd was an add, and with what */
 	char told[64];
+	/*
+	 * It serves. Its SVI is in the default VRF, though RED is there: it goes on since
+	 * then, or that is over.
+	 */
+	bool serves, waits, over;
+	time_t since;
+	/* all_looks when that was followed */
+	unsigned int looks;
 } walk;
 
 static unsigned int draw(unsigned int below)
@@ -3639,9 +3656,13 @@ static void walk_vlan(void)
 
 static const vrf_id_t walk_vrfs[] = { RED_ID, RED_ID, BLUE_ID, VRF_DEFAULT };
 
+static void walk_settle(void);
+static void walk_follows(void);
+static void walk_looked(void);
+
 static const char *walk_event(void)
 {
-	switch (draw(12)) {
+	switch (draw(13)) {
 	case 0:
 		vx.down = !vx.down;
 		says(&vx);
@@ -3699,11 +3720,21 @@ static const char *walk_event(void)
 	case 10:
 		walk_link(&br);
 		return "the bridge's link";
+	case 11:
+		/* what was not looked at yet is, before any time goes by */
+		walk_settle();
+		walk_follows();
+		time_passes(1 + draw(12));
+		return "time";
 	default:
+		/* the instance ends with it, and the next one is a new one */
 		gone(&vx);
+		walk.serves = walk.waits = walk.over = false;
 		vx.index = walk.next_index++;
 		vx.down = false;
+		walk.vlan = 0;
 		says(&vx);
+		walk_looked();
 		if (vx.in)
 			walk_vlan();
 		return "the VXLAN device is made again";
@@ -3741,22 +3772,61 @@ static bool walk_is(unsigned int seed, unsigned int step, const char *event, con
 	return false;
 }
 
-/* zebra has the instance as it follows from the devices alone, whatever was before */
+static const struct says *walk_bridge(void)
+{
+	return vx.in == BR ? &br : vx.in == BR_TWO ? &br_two : NULL;
+}
+
+/* The word for the devices alone */
+static const char *walk_word(const struct says *bridge, const struct says *on)
+{
+	return vx.down				       ? "vxlan-device-down"
+	       : !bridge			       ? "no-bridge"
+	       : bridge->filtering && !walk.vlan       ? "no-vlan"
+	       : on && !on->down && on->vrf == BLUE_ID ? "vrf-mismatch"
+						       : "Up";
+}
+
+/* zebra has looked: an SVI in the default VRF ends an instance that serves after 10 seconds */
+static void walk_follows(void)
+{
+	const struct says *bridge = walk_bridge(), *on = walk_svi(bridge);
+
+	if (!on || on->down || on->vrf != VRF_DEFAULT) {
+		walk.waits = walk.over = false;
+	} else if (walk.waits) {
+		walk.over = clock_now.tv_sec - walk.since >= 10;
+		walk.waits = !walk.over;
+	} else if (!walk.over) {
+		walk.waits = walk.serves;
+		walk.over = !walk.serves;
+		walk.since = clock_now.tv_sec;
+	}
+	walk.serves = !walk.over && strmatch(walk_word(bridge, on), "Up");
+	walk.looks = all_looks;
+}
+
+/* Some messages make zebra look at once, before it has read the next one */
+static void walk_looked(void)
+{
+	if (walk.looks != all_looks)
+		walk_follows();
+}
+
+/* zebra has the instance as it follows from the devices and that time, whatever was before */
 static bool walk_right(unsigned int seed, unsigned int step, const char *event)
 {
-	const struct says *bridge = vx.in == BR ? &br : vx.in == BR_TWO ? &br_two : NULL;
+	const struct says *bridge = walk_bridge();
 	const struct says *on = walk_svi(bridge);
-	const char *word = vx.down				   ? "vxlan-device-down"
-			   : !bridge				   ? "no-bridge"
-			   : bridge->filtering && !walk.vlan	   ? "no-vlan"
-			   : on && !on->down && on->vrf == BLUE_ID ? "vrf-mismatch"
-								   : "Up";
-	bool serves = strmatch(word, "Up"), here = serves && bridge == &br;
+	const char *word = walk_word(bridge, on);
+	bool serves = walk.serves, here = serves && bridge == &br;
 	uint8_t mac = !bridge || !bridge->filtering ? NEAR + 2
 		      : walk.vlan == VLAN	    ? NEAR
 						    : NEAR + 1;
 	char want[64] = "none", what[32];
 
+	if (walk.over && strmatch(word, "Up"))
+		word = "vrf-mismatch";
 	if (on && on->down)
 		on = NULL;
 	if (!walk_is(seed, step, event, "the state", reason(L2VNI), word))
@@ -3828,13 +3898,17 @@ static void one_walk(void)
 	says(&svi_two);
 	walk_answers();
 	walk_settle();
+	clock_stops();
+	walk_follows();
 	snprintfrr(walk.told, sizeof(walk.told), "add %u on svi", L2VNI);
-	for (unsigned int step = 1; step <= 60; step++) {
+	for (unsigned int step = 1; step <= 80; step++) {
 		event = walk_event();
+		walk_looked();
 		/* some come before zebra has written or read anything for the one before */
 		if (!draw(4))
 			continue;
 		walk_settle();
+		walk_follows();
 		if (!walk_right(walk_seed, step, event)) {
 			fflush(NULL);
 			_exit(3);
@@ -4290,7 +4364,7 @@ static unsigned int walk_all(void (*walk_one)(void))
 
 static void l2_walks(void)
 {
-	check("L2 walks: after each event it stands as the devices of then say",
+	check("L2 walks: after each event it stands as the devices and the time say",
 	      walk_all(one_walk) ? "no" : "yes", "yes");
 }
 

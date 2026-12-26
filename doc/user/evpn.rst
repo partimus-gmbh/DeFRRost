@@ -820,12 +820,18 @@ is linked to no L3VNI, also not to the default VRF's.
 ``show bgp l2vpn evpn vni VNI`` says which IP-VRF a bridge domain is linked to.
 With ``json``, ``ipVrf`` is the name of its ``vrf``, empty while it is linked to
 none, and ``ipVrfReason`` says why: ``none`` (it is linked), ``not published``
-(zebra has not reported the VNI, or its SVI is in a wrong VRF), ``no vrf``, ``the
+(zebra has not reported the VNI: it has none, or the bridge domain is out of
+service there), ``no vrf``, ``the
 vrf has no L3VNI``, ``the L3VNI is not up``, ``no routed interface``, or ``waits
 for zebra`` (zebra restarted and has not reported the VNI yet: a bridge domain
 keeps the link it had and gets a new one only then). ``Tenant-Vrf`` is another
 thing, the VRF of the SVI when bgpd last published the VNI. After the SVI moved
 into a wrong VRF it still shows the one before.
+
+``modelReason`` says why bgpd announces nothing of a bridge domain or not all of
+it. While zebra has not reported the VNI it is ``not published``, and
+``modelReasonDetail`` names the show that has the cause, ``show evpn vni VNI``.
+A problem with the RD is shown first.
 
 A bridge domain whose ``vrf`` names a VRF that this router does not have (its
 VRF device was deleted, or never made) keeps layer 2: MAC/IP routes and the
@@ -836,11 +842,13 @@ tenant. ``modelReason`` of ``show bgp l2vpn evpn vni VNI json`` is then
 ``no tenant VRF``, and bgpd logs it once. The kernel puts the SVI of a deleted
 VRF into the default VRF, where it stays when the VRF is made again: put it
 back into the VRF. Outside of a VRF that is there, a bridge domain goes on for
-10 seconds, linked to no L3VNI (``SVI outside its VRF``), then bgpd takes it
-out of service until the SVI is back (``wrong VRF``). The addresses of such an
-SVI are in the default VRF as well, the kernel routes there what local hosts
-send to it. Take the SVI down if that must not be. An SVI in the VRF of another
-tenant takes its bridge domain out of service at once.
+10 seconds, linked to no L3VNI, then zebra takes it out of service until the SVI
+is back (``vrf-mismatch`` in ``show evpn vni``). One that is not in service gets
+no such time. Neither does one behind a restart of zebra, which does not know
+that it was. The addresses of such an SVI are in the default VRF as well, the
+kernel routes there what local hosts send to it. Take the SVI down if that must
+not be. An SVI in the VRF of another tenant takes its bridge domain out of
+service at once.
 
 A bridge domain without ``vrf`` is a pure layer 2 bridge domain, also where
 its SVI is in the default VRF: zebra makes it a member of no L3VNI and
@@ -4358,9 +4366,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``state`` is ``Up`` while the VNI serves, else ``Down`` with ``downReason``.
    The reasons are those of ``show vrf vni``, but an L2VNI serves without an SVI
    too, and on one that is down. With ``vlan-claimed-twice`` it is other L2VNIs
-   that have the VLAN, an L3VNI on it does not count. ``vrf-mismatch`` of an L2VNI: the SVI is up in a
-   VRF that is neither that of its vpls nor the default one. bgpd has an L2VNI
-   exactly while it is ``Up``.
+   that have the VLAN, an L3VNI on it does not count. ``vrf-mismatch`` of an
+   L2VNI: the SVI is up in a VRF that is neither that of its vpls nor the default
+   one, or for longer than 10 seconds in the default one while the VRF of its
+   vpls is there. bgpd has an L2VNI exactly while it is ``Up``.
 
    ``ownedMacs`` of an L2VNI has the MACs that are this node's in its bridge
    domain, each with the ``interface`` that has it: the bridge, its ports, the

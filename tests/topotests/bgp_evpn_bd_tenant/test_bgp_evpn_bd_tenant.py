@@ -222,7 +222,7 @@ def l3vni_down(r1, l3vni):
 def bd_is(r1, vni, vrf, reason="none", ended=None):
     """A check: r1's zebra binds vni into vrf with its bridge as SVI, and
     bgpd shows the reason reason for it, live where that is none. ended: zebra
-    has ended the VNI for it, bgpd has no reason of its own."""
+    has ended the VNI for it, bgpd shows it as not published."""
 
     def check():
         want = {
@@ -235,7 +235,7 @@ def bd_is(r1, vni, vrf, reason="none", ended=None):
         want_bgp = {"modelReason": reason}
         if ended:
             want["downReason"] = ended
-            want_bgp["inKernel"] = "False"
+            want_bgp = {"modelReason": "not published", "inKernel": "False"}
         elif reason == "none":
             want_bgp["inKernel"] = "True"
         zebra = show(r1, "show evpn vni %d json" % vni)
@@ -484,7 +484,10 @@ def test_from_no_vrf_to_a_tenant(tgen):
         expect(bd_is(r1, 200, "default"), "bd200 without a vrf")
         if commit_first:
             configure(r1)
-            expect(bd_is(r1, 200, "default", "wrong VRF"), "RED's, its SVI in default")
+            expect(
+                bd_is(r1, 200, "default", ended="vrf-mismatch"),
+                "RED's, its SVI in default",
+            )
             br200_in(r1, "RED")
         else:
             br200_in(r1, "RED")
@@ -513,7 +516,10 @@ def test_from_a_tenant_to_no_vrf(tgen, first):
         br200_in(r1, "default")
     else:
         br200_in(r1, "default")
-        expect(bd_is(r1, 200, "default", "wrong VRF"), "RED's, its SVI in default")
+        expect(
+            bd_is(r1, 200, "default", ended="vrf-mismatch"),
+            "RED's, its SVI in default",
+        )
         configure(r1, vrf200=None)
     expect(bd_is(r1, 200, "default"), "bd200 without a vrf")
     expect(layer_2_only(tgen, 200), "bd200 lost its tenant", count=30)
