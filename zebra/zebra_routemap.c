@@ -459,7 +459,11 @@ DEFPY (show_ipv6_protocol_nht,
 
 /*XXXXXXXXXXXXXXXXXXXXXXXXXXXX*/
 
-/* The IPv4 gateway of nexthop as a host prefix. False for a next hop without one. */
+/*
+ * The IPv4 gateway of nexthop as a host prefix. False for a next hop without
+ * one. The clauses about a next hop go by its family, whatever the family of
+ * the route is.
+ */
 static bool nexthop_gate_ipv4(const struct nexthop *nexthop, struct prefix *p)
 {
 	switch (nexthop->type) {

@@ -299,6 +299,7 @@ static const struct route_map_rule_cmd route_match_group_v6_cmd = {
 	route_map_rule_str_free,
 };
 
+/* A (*,G) has the source zero, a list tells it from an (S,G) by that. */
 static enum route_map_cmd_result_t
 route_match_source_prefix_list(void *rule, const struct prefix *prefix, void *object)
 {
