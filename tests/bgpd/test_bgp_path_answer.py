@@ -33,6 +33,7 @@ WRONG = [
     "another import map asks nobody",
     "an answer with other ways alone is no change",
     "an answer with another metric alone is no change",
+    "a next hop is back with its metric, which is no change",
 ]
 
 for rule in WRONG:

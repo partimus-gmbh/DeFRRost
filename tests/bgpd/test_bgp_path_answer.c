@@ -24,65 +24,10 @@
 
 #include "jhash.h"
 
-/*
- * The function
- */
+#include "bgpd/bgp_path_nht.h"
 
-struct bgp_path_answer_facts {
-	/* it is gone, or kept only as history of dampening */
-	bool gone;
-	/* its neighbor is, the clearing takes it */
-	bool session_over;
-	bool was_valid, valid;
-	/* a graceful restart keeps it */
-	bool kept;
-	/* a gateway of the tenant comes back, and nobody would import again */
-	bool gateway;
-	/* what the answer changed: the ways, the metric */
-	bool ways, metric;
-	/* the route of an instance that exports to the VPN, no copy */
-	bool source;
-	/* the export's label is the one of the next hop */
-	bool label_by_way;
-	/* a VPN route of a neighbor, whose imports have entries of their own */
-	bool vpn_received;
-};
-
-enum {
-	/* told to zebra and the neighbors again although it stays selected */
-	ANSWER_MARK = 1 << 0,
-	/* the kept route goes, with all that was made of it */
-	ANSWER_END = 1 << 1,
-	/* its flag, its imports, its export and who listens */
-	ANSWER_VERDICT = 1 << 2,
-	/* its export runs again */
-	ANSWER_EXPORT = 1 << 3,
-	/* the import maps that read the metric are asked again */
-	ANSWER_IMPORT_MAPS = 1 << 4,
-	ANSWER_SELECT = 1 << 5,
-};
-
-static unsigned int bgp_path_answer(const struct bgp_path_answer_facts *facts)
-{
-	unsigned int does = 0;
-
-	if (facts->gone || facts->session_over)
-		return 0;
-	if (facts->was_valid && !facts->valid && facts->kept && !facts->gateway)
-		return ANSWER_END;
-	if (facts->ways || facts->metric)
-		does |= ANSWER_MARK | ANSWER_SELECT;
-	if (facts->was_valid != facts->valid)
-		return does | ANSWER_VERDICT | ANSWER_SELECT;
-	if (facts->valid && facts->source &&
-	    (facts->metric || (facts->ways && facts->label_by_way)))
-		does |= ANSWER_EXPORT;
-	if (facts->valid && facts->vpn_received && facts->metric)
-		does |= ANSWER_IMPORT_MAPS;
-	return does;
-}
-
-#define FACTS 11
+/* every combination of what the function is told */
+#define FACTS 12
 
 static bool every_case(void)
 {
@@ -96,9 +41,10 @@ static bool every_case(void)
 			.gateway = bits & (1 << 5),
 			.ways = bits & (1 << 6),
 			.metric = bits & (1 << 7),
-			.source = bits & (1 << 8),
-			.label_by_way = bits & (1 << 9),
-			.vpn_received = bits & (1 << 10),
+			.export_reads_metric = bits & (1 << 8),
+			.export_reads_ways = bits & (1 << 9),
+			.import_reads_metric = bits & (1 << 10),
+			.color = bits & (1 << 11),
 		};
 		const unsigned int does = bgp_path_answer(&facts);
 		const bool differs = facts.was_valid != facts.valid;
@@ -109,25 +55,35 @@ static bool every_case(void)
 				return false;
 			continue;
 		}
-		if (does & ANSWER_END) {
+		if (does & BGP_ANSWER_END) {
 			/* the end says it all, and only a loss leads to it */
-			if (does != ANSWER_END || !facts.kept || facts.valid || facts.gateway)
+			if (does != BGP_ANSWER_END || !facts.kept || facts.valid || facts.gateway)
 				return false;
 			continue;
 		}
 		/* a kept route that loses its next hop does not stay */
 		if (facts.kept && differs && !facts.valid && !facts.gateway)
 			return false;
-		if (!!(does & ANSWER_VERDICT) != differs)
+		if (!!(does & BGP_ANSWER_VERDICT) != differs)
 			return false;
-		if (!!(does & ANSWER_SELECT) != (differs || changed))
+		if (!!(does & BGP_ANSWER_SELECT) != (differs || changed))
 			return false;
-		if (!!(does & ANSWER_MARK) != changed)
+		if (!!(does & BGP_ANSWER_MARK) != (changed || facts.color))
 			return false;
 		/* a verdict exports already: never twice */
-		if ((does & ANSWER_VERDICT) && (does & (ANSWER_EXPORT | ANSWER_IMPORT_MAPS)))
+		if ((does & BGP_ANSWER_VERDICT) &&
+		    (does & (BGP_ANSWER_EXPORT | BGP_ANSWER_IMPORT_MAPS)))
 			return false;
-		if ((does & (ANSWER_EXPORT | ANSWER_IMPORT_MAPS)) && !(facts.valid && changed))
+		if ((does & (BGP_ANSWER_EXPORT | BGP_ANSWER_IMPORT_MAPS)) && !facts.valid)
+			return false;
+		/* each reader runs for what it reads, and for nothing else */
+		if (facts.valid && !differs &&
+		    !!(does & BGP_ANSWER_EXPORT) != ((facts.metric && facts.export_reads_metric) ||
+						     (facts.ways && facts.export_reads_ways)))
+			return false;
+		if (facts.valid && !differs &&
+		    !!(does & BGP_ANSWER_IMPORT_MAPS) !=
+			    (facts.metric && facts.import_reads_metric))
 			return false;
 	}
 	return true;
@@ -158,6 +114,7 @@ enum fault {
 	MAP_ASKS_NOBODY,
 	WAYS_NOT_NOTICED,
 	METRIC_NOT_NOTICED,
+	RETURN_NOT_NOTICED,
 	FAULTS,
 };
 
@@ -196,6 +153,8 @@ static const struct {
 	[MAP_ASKS_NOBODY] = { "another import map asks nobody", WRITTEN },
 	[WAYS_NOT_NOTICED] = { "an answer with other ways alone is no change", IN_ZEBRA },
 	[METRIC_NOT_NOTICED] = { "an answer with another metric alone is no change", TOLD },
+	[RETURN_NOT_NOTICED] = { "a next hop is back with its metric, which is no change",
+				 WRITTEN },
 };
 
 static enum fault fault;
@@ -213,6 +172,8 @@ enum phase { OUT = 0, IN, OVER, KEPT, REMOVED };
 /* The one next hop has the ways X and Y, a bit each, and a metric with them */
 struct world {
 	uint8_t ways, metric, mpls;
+	/* of one wrong rule alone: the metric of the last answer that had a way */
+	uint8_t last_metric;
 	/* the route: its state, and what zebra, the neighbors, the VPN and BGP-LS have */
 	uint8_t phase, valid, marked, queued, link_state;
 	uint8_t in_zebra, told;
@@ -263,12 +224,12 @@ static void apply_to_route(struct world *w, bool ways, bool metric)
 		.kept = w->phase == KEPT && fault != KEPT_IS_ONLY_INVALID,
 		.ways = ways,
 		.metric = metric,
-		.source = true,
-		.label_by_way = true,
+		.export_reads_metric = true,
+		.export_reads_ways = true,
 	};
 	unsigned int does = bgp_path_answer(&facts);
 
-	if (does & ANSWER_END) {
+	if (does & BGP_ANSWER_END) {
 		const uint8_t link_state = w->link_state, copy = w->copy;
 
 		route_ends(w);
@@ -278,18 +239,18 @@ static void apply_to_route(struct world *w, bool ways, bool metric)
 			w->copy = copy;
 		return;
 	}
-	if ((does & ANSWER_MARK) && fault != NO_MARK &&
+	if ((does & BGP_ANSWER_MARK) && fault != NO_MARK &&
 	    !(fault == MARK_ONLY_IF_STILL_VALID && facts.was_valid != facts.valid))
 		w->marked = true;
-	if (does & ANSWER_VERDICT) {
+	if (does & BGP_ANSWER_VERDICT) {
 		w->valid = facts.valid;
 		if (fault != VERDICT_NOT_EXPORTED)
 			export(w);
 	}
-	if ((does & ANSWER_EXPORT) && !(fault == EXPORT_NOT_FOR_METRIC && !ways) &&
+	if ((does & BGP_ANSWER_EXPORT) && !(fault == EXPORT_NOT_FOR_METRIC && !ways) &&
 	    !(fault == EXPORT_NOT_FOR_WAYS && !metric))
 		export(w);
-	if ((does & ANSWER_SELECT) && (fault != NO_SELECTION || (does & ANSWER_VERDICT)))
+	if ((does & BGP_ANSWER_SELECT) && (fault != NO_SELECTION || (does & BGP_ANSWER_VERDICT)))
 		w->queued = true;
 }
 
@@ -301,7 +262,7 @@ static void apply_to_import(struct world *w, bool ways, bool metric)
 		.valid = true,
 		.ways = ways,
 		.metric = metric,
-		.vpn_received = true,
+		.import_reads_metric = w->map,
 	};
 	const struct bgp_path_answer_facts import = {
 		.was_valid = w->import_valid,
@@ -311,15 +272,14 @@ static void apply_to_import(struct world *w, bool ways, bool metric)
 	};
 	unsigned int does = bgp_path_answer(&import);
 
-	if ((does & ANSWER_MARK) && fault != NO_MARK)
+	if ((does & BGP_ANSWER_MARK) && fault != NO_MARK)
 		w->import_marked = true;
-	if (does & ANSWER_VERDICT)
+	if (does & BGP_ANSWER_VERDICT)
 		w->import_valid = import.valid;
-	if ((does & ANSWER_SELECT) && (fault != NO_SELECTION || (does & ANSWER_VERDICT)))
+	if ((does & BGP_ANSWER_SELECT) && (fault != NO_SELECTION || (does & BGP_ANSWER_VERDICT)))
 		w->import_queued = true;
 
-	if ((bgp_path_answer(&vpn) & ANSWER_IMPORT_MAPS) && w->map &&
-	    fault != IMPORT_MAPS_NOT_ASKED &&
+	if ((bgp_path_answer(&vpn) & BGP_ANSWER_IMPORT_MAPS) && fault != IMPORT_MAPS_NOT_ASKED &&
 	    (w->import_valid || fault != IMPORT_MAPS_ONLY_WHERE_VALID))
 		import_written(w);
 }
@@ -391,6 +351,11 @@ static bool happens(struct world *w, enum event ev)
 			return false;
 		bit = w->ways != ways;
 		was_out = w->metric != metric;
+		if (fault == RETURN_NOT_NOTICED) {
+			was_out = w->last_metric != metric;
+			if (ways)
+				w->last_metric = metric;
+		}
 		w->ways = ways;
 		w->metric = metric;
 		evaluate(w, bit && fault != WAYS_NOT_NOTICED,

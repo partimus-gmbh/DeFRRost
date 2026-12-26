@@ -916,8 +916,8 @@ static void label_encapsulation_case(void)
 /* the modules of bgpd that hold route-maps, with their callbacks */
 /*
  * What a rule reads that changes without the route, the map or an object the
- * rule names. The first three have their question, bgp_vpn_map_reads(): who
- * changes one asks the VPN policies that read it. For the others nobody asks
+ * rule names. Four have their question, bgp_vpn_map_reads(): who changes one
+ * asks the VPN policies that read it. For the others nobody asks
  * a VPN policy again, or the routes of the neighbor go and come with them.
  */
 #define READS_GROUP	 (1U << 0) /* the name of the peer's group */
@@ -932,7 +932,7 @@ static void label_encapsulation_case(void)
 #define READS_SCRIPT	 (1U << 9)
 #define READS_ALIAS	 (1U << 10) /* the aliases of communities */
 #define READS_VRF_NAME	 (1U << 11)
-#define READS_ASKED	 (READS_GROUP | READS_LOCAL_PREF | READS_RPKI)
+#define READS_ASKED	 (READS_GROUP | READS_LOCAL_PREF | READS_RPKI | READS_METRIC)
 
 static const struct {
 	bool set;
@@ -1068,6 +1068,7 @@ static const struct {
 	{ BGP_VPN_MAP_PEER_GROUP, READS_GROUP },
 	{ BGP_VPN_MAP_LOCAL_PREF, READS_LOCAL_PREF },
 	{ BGP_VPN_MAP_RPKI, READS_RPKI },
+	{ BGP_VPN_MAP_IGP_METRIC, READS_METRIC },
 };
 
 static const struct route_map_rule_cmd stub_aspa_cmd = {
