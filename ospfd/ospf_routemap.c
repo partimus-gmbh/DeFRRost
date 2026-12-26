@@ -402,6 +402,25 @@ static const struct route_map_rule_cmd route_set_metric_cmd = {
 	route_set_metric_free,
 };
 
+/*
+ * The bounds hold for the metric that an entry set. Where none did it is the one the
+ * route is advertised with, and a route that keeps to them has none of the map.
+ */
+static void metric_keep_bounds(struct ospf_route_map_object *obj)
+{
+	const struct external_info *ei = obj->ei;
+	const bool def = is_default_prefix4(&ei->p);
+	uint32_t metric = ROUTEMAP_METRIC(obj);
+
+	if (ROUTEMAP_METRIC(obj) == -1)
+		metric = metric_value(ei->ospf, def ? DEFAULT_ROUTE : ei->type,
+				      def ? 0 : ei->instance);
+	if (metric < obj->min_metric)
+		ROUTEMAP_METRIC(obj) = obj->min_metric;
+	else if (metric > obj->max_metric)
+		ROUTEMAP_METRIC(obj) = obj->max_metric;
+}
+
 /* `set min-metric METRIC' */
 /* Set min-metric to attribute. */
 static enum route_map_cmd_result_t
@@ -422,9 +441,7 @@ route_set_min_metric(void *rule, const struct prefix *prefix, void *object)
 	if (obj->max_metric < obj->min_metric)
 		obj->max_metric = obj->min_metric;
 
-	if ((uint32_t)ROUTEMAP_METRIC(obj) < obj->min_metric)
-		ROUTEMAP_METRIC(obj) = obj->min_metric;
-
+	metric_keep_bounds(obj);
 	return RMAP_OKAY;
 }
 
@@ -480,9 +497,7 @@ route_set_max_metric(void *rule, const struct prefix *prefix, void *object)
 	if (obj->min_metric > obj->max_metric)
 		obj->min_metric = obj->max_metric;
 
-	if ((uint32_t)ROUTEMAP_METRIC(obj) > obj->max_metric)
-		ROUTEMAP_METRIC(obj) = obj->max_metric;
-
+	metric_keep_bounds(obj);
 	return RMAP_OKAY;
 }
 
