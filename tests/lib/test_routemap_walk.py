@@ -22,6 +22,17 @@ TestRoutemapWalk.okfail(
 TestRoutemapWalk.okfail(
     "one change of a list or of the map does not build the index again"
 )
+TestRoutemapWalk.okfail(
+    "many changes between two walks correct the index or drop it, both were seen"
+)
+TestRoutemapWalk.okfail("a list that arrives whole drops the index for one build")
+TestRoutemapWalk.okfail(
+    "65, 200, 1000 and 5000 prefixes of a list of 10000 correct the index"
+)
+TestRoutemapWalk.okfail("most prefixes of a list that go drop the index")
+TestRoutemapWalk.okfail(
+    "the index has every prefix of the list on both sides of the bound"
+)
 for what in (
     "every map, a match that is false for other routes",
     "every map, a match that ignores other routes",

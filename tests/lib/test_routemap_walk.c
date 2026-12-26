@@ -869,20 +869,25 @@ static void index_corrected_case(void)
 	struct route_map *map = index_map("CORRECTED"), *twin = index_map("TWIN");
 	struct route_map *const maps[2] = { map, twin };
 	struct prng *prng = prng_new(20261226);
-	bool same = true, kept = true;
-	unsigned int step, burst;
+	bool same = true, kept = true, dropped = false, corrected = false;
+	unsigned int step, burst, many;
 
 	(void)index_same(map, twin, AFI_IP);
 	(void)index_same(map, twin, AFI_IP6);
 	for (step = 0; step < 20000 && same; step++) {
 		/* most steps are one change, some a commit of many */
-		for (burst = step % 500 ? 1 : 200; burst; burst--)
+		many = step % 100 ? 1 : 50 << (step / 100 % 7);
+		for (burst = many; burst; burst--)
 			if (prng_rand(prng) % 4)
 				index_change(prng);
 			else
 				index_map_change(prng, maps);
-		if (step % 500 && (!map->prefix_index[0] || !map->prefix_index[1]))
-			kept = false;
+		if (many == 1)
+			kept = kept && map->prefix_index[0] && map->prefix_index[1];
+		else if (map->prefix_index[0])
+			corrected = true;
+		else
+			dropped = true;
 		rmap_index_free(twin);
 		same = index_same(map, twin, AFI_IP) && index_same(map, twin, AFI_IP6);
 	}
@@ -890,7 +895,97 @@ static void index_corrected_case(void)
 		printf("   step %u\n", step);
 	check("the index after a change is the one that is built from the map and its lists", same);
 	check("one change of a list or of the map does not build the index again", kept);
+	check("many changes between two walks correct the index or drop it, both were seen",
+	      corrected && dropped);
 	prng_free(prng);
+	route_map_delete(map);
+	route_map_delete(twin);
+}
+
+static void index_count_one(const struct prefix *prefix, struct route_map_index *const *entry,
+			    unsigned int count, void *arg)
+{
+	*(unsigned int *)arg += prefix ? count : 0;
+}
+
+static unsigned int index_count(struct route_map *map)
+{
+	unsigned int count = 0;
+
+	rmap_index_iterate(map, AFI_IP, index_count_one, &count);
+	return count;
+}
+
+/* The walk that the index is for: the index of both maps has count prefixes then. */
+static bool index_counts(struct route_map *map, struct route_map *twin, unsigned int count)
+{
+	struct walk_result got;
+
+	rmap_index_free(twin);
+	walk_lib(map, &routes[0], &got);
+	walk_lib(twin, &routes[0], &got);
+	return index_count(map) == count && index_count(twin) == count;
+}
+
+static void index_prefixes_come(unsigned int from, unsigned int to)
+{
+	char prefix[PREFIX_STRLEN];
+	unsigned int i;
+
+	for (i = from; i < to; i++) {
+		snprintfrr(prefix, sizeof(prefix), "10.%u.%u.0/24", i / 256, i % 256);
+		(void)list_add(AFI_IP, "LONG", i + 1, prefix, 0, 0);
+	}
+}
+
+static void index_prefixes_go(unsigned int count)
+{
+	for (; count; count--)
+		prefix_list_entry_delete2(prefix_list_lookup(AFI_IP, "LONG")->tail);
+}
+
+/*
+ * The bound goes by the work: no number of changes makes a long list cost a
+ * build that is more work than the changes.
+ */
+static void index_bound_case(void)
+{
+	struct route_map *map = route_map_get("LONG1"), *twin = route_map_get("LONG2");
+	bool same = true, whole, corrected = true, most;
+	unsigned int count = 0, i;
+	static const unsigned int more[] = { 65, 200, 1000, 5000 };
+
+	assert(route_map_add_match(route_map_index_get(map, RMAP_PERMIT, 10), V4_LIST, "LONG",
+				   RMAP_EVENT_PLIST_ADDED) == RMAP_COMPILE_SUCCESS);
+	assert(route_map_add_match(route_map_index_get(twin, RMAP_PERMIT, 10), V4_LIST, "LONG",
+				   RMAP_EVENT_PLIST_ADDED) == RMAP_COMPILE_SUCCESS);
+	same = index_counts(map, twin, 0);
+
+	index_prefixes_come(0, 10000);
+	count = 10000;
+	whole = !map->prefix_index[0];
+	same = same && index_counts(map, twin, count);
+	for (i = 0; i < array_size(more); i++) {
+		index_prefixes_come(count, count + more[i]);
+		count += more[i];
+		corrected = corrected && map->prefix_index[0];
+		same = same && index_counts(map, twin, count);
+	}
+	for (i = 0; i < array_size(more); i++) {
+		index_prefixes_go(more[i]);
+		count -= more[i];
+		corrected = corrected && map->prefix_index[0];
+		same = same && index_counts(map, twin, count);
+	}
+	index_prefixes_go(8000);
+	count -= 8000;
+	most = !map->prefix_index[0];
+	same = same && index_counts(map, twin, count);
+
+	check("a list that arrives whole drops the index for one build", whole);
+	check("65, 200, 1000 and 5000 prefixes of a list of 10000 correct the index", corrected);
+	check("most prefixes of a list that go drop the index", most);
+	check("the index has every prefix of the list on both sides of the bound", same);
 	route_map_delete(map);
 	route_map_delete(twin);
 }
@@ -969,6 +1064,7 @@ int main(int argc, char **argv)
 	depth_case();
 	counter_case();
 	index_corrected_case();
+	index_bound_case();
 	labelled_ignores = false;
 	every_map();
 	labelled_ignores = true;
