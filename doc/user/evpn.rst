@@ -1924,7 +1924,8 @@ also when the whole set goes or moves to another MAC. An adopted one goes with
 it. It stays where the set that has it leaves the addresses to the operator or
 to another program: the set turns to ``all-active`` or ``external-vrrp``, or
 another set of that kind has the address on this macvlan. An address that is put
-on the macvlan by hand afterwards is not zebra's and stays. The kernel can take
+on the macvlan by hand afterwards is not zebra's and stays, unless a vrrp set of
+the bridge domain has it on another macvlan. The kernel can take
 the other IPv4 addresses of a subnet with the first one while
 ``promote_secondaries`` is off: zebra puts those of the set back.
 
@@ -2085,14 +2086,23 @@ changes, whatever it was, so hosts see the MAC change once, at the failover the
 master's change causes. A new macvlan that exists before the commit leaves no
 time without a device.
 
-Remove the macvlan of the former MAC. On a node that was master it keeps the
-addresses it had, is up and is no longer held: the node answers for them
-whichever node is master. zebra does not touch it, ``advertise-detail`` names it:
-"vr100 (00:00:5e:00:01:02) has the set's address 10.0.100.1 and is not a device
-of the set: remove it". The same holds after a change of ``group-id``. A set
-that goes from one MAC for both families to two keeps the device of the first:
-on a node that was master the other family's address stays on it, hosts can get
-either MAC, and ``advertise-detail`` asks to remove the address.
+An address of a vrrp set is on one macvlan of its bridge domain at most, the one
+with the MAC of the address. When the MACs change, also from one MAC for both
+families to two or back, zebra takes the address off the old macvlan and puts it
+on the new one behind that. So a node that serves has it on neither for a moment,
+and hosts never get two answers from it. A macvlan of the bridge domain's vrrp
+sets carries only the addresses that are for it: another address of these sets is
+taken off, whoever put it there, also when zebra finds it there at its start. If
+the kernel refuses to take an address off, the new macvlan does not get it and is
+held until it has all of its addresses. ``advertise-detail`` says so: "the
+kernel refused 10.0.100.1/24 off vr100 (...), retrying".
+
+Remove the macvlan of the former MAC, also after a change of ``group-id``: it is
+no longer held. zebra takes off it what it put there. When the MAC changed while
+zebra did not run, zebra does not know whose the addresses on it are and leaves
+them, the node answers for them whichever node is master, and
+``advertise-detail`` names it: "vr100 (00:00:5e:00:01:02) has the set's address
+10.0.100.1 and is not a device of the set: remove it".
 
 IPv4 addresses over the IPv6 instance
 """""""""""""""""""""""""""""""""""""

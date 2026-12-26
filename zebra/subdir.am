@@ -70,6 +70,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_router_nb.c \
 	zebra/zebra_services_model.c \
 	zebra/zebra_services_resolve.c \
+	zebra/zebra_services_addr.c \
 	zebra/zebra_services_step.c \
 	zebra/zebra_bd_tenant.c \
 	zebra/zebra_evpn_inst.c \
@@ -257,6 +258,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_vrrp_inst.h \
 	zebra/zebra_router_model.h \
 	zebra/zebra_services.h \
+	zebra/zebra_services_addr.h \
 	zebra/zebra_services_resolve.h \
 	zebra/zebra_services_step.h \
 	zebra/zebra_vrf_settings.h \

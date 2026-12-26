@@ -26,7 +26,6 @@ who keeps it protodown.
 """
 
 import os
-import subprocess
 import sys
 
 import pytest
@@ -52,6 +51,7 @@ from vrrp_common import (
     check_vteps,
     edit_ok,
     expect,
+    fault_library,
     gateway_dataplane,
     holds,
     ingress_filters,
@@ -388,19 +388,6 @@ def test_classic_group_removed():
 #
 
 
-def fault_library(logdir):
-    """The libraries for LD_PRELOAD of a zebra whose requests for filters
-    fail while FAULT exists: the sanitizer's own must come first."""
-    source = os.path.join(logdir, "no_tc_filter_dump.c")
-    library = os.path.join(logdir, "no_tc_filter_dump.so")
-    with open(source, "w", encoding="ascii") as f:
-        f.write(FAULT_C % FAULT)
-    subprocess.check_call(["cc", "-shared", "-fPIC", "-o", library, source, "-ldl"])
-    linked = subprocess.check_output(["ldd", "/usr/lib/frr/zebra"], text=True)
-    asan = [line.split()[2] for line in linked.splitlines() if "libasan" in line]
-    return ":".join(asan + [library])
-
-
 def test_filters_not_read(monkeypatch):
     """gw1 is master of the set with custom MACs, zebra and vrrpd of gw1 are
     killed: the kernel keeps the devices up with the set's addresses. zebra
@@ -416,7 +403,7 @@ def test_filters_not_read(monkeypatch):
             add_macvlan(tgen.gears[gw], dev, SVI, mac, mode=VRRP_MODE)
         configure(tgen, gw, [CUSTOM.set(PRIORITY[gw])])
     expect(check_set, tgen, "gw1", lay, count=60)
-    preload = fault_library(gw1.gearlogdir)
+    preload = fault_library(gw1.gearlogdir, "no_tc_filter_dump", FAULT_C % FAULT)
     kill_router_daemons(tgen, "gw1", ["vrrpd", "zebra"], save_config=False)
     for dev in lay.devices():
         link = gw1.cmd_raises("ip -d link show dev %s" % dev)
