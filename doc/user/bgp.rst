@@ -2535,6 +2535,9 @@ forward BUM traffic received via the overlay network. The settings are in
    ``lowest-preference``, and all PEs of the segment need it: beside one without it the
    role goes back as before. SR OS calls it ``non-revertive`` too.
 
+   A commit that sets it beside an ``evi-range`` of the same segment is refused: a port
+   that comes back would give the site its own broadcasts for about 3 seconds.
+
    ``show bgp l2vpn evpn es ESI`` names each PE that does not say Don't Preempt while this
    one has the setting (``no Don't Preempt from 192.0.2.1``, in JSON
    ``dontPreemptNotFrom``). A PE that took a preference over is one of them, so that is no
@@ -2558,9 +2561,8 @@ forward BUM traffic received via the overlay network. The settings are in
 
    Its ES route is out meanwhile, so that the other PEs know its frames and do not send
    the broadcasts of the site back to it. It says a preference that takes no role: 0, with
-   ``lowest-preference`` 65535. With an ``evi-range`` it is one that the PE takes from the
-   others, so there the ES route waits until the first one of them is known. It waits too
-   where the other PE itself says that last preference, without Don't Preempt. After a
+   ``lowest-preference`` 65535. Where the other PE itself says that preference, without
+   Don't Preempt, the ES route waits until the PE knows who is in charge. After a
    graceful restart of bgpd the other PEs have the ES route from before until the routes
    of the neighbors are back. While the PEs say different algorithms nobody waits.
 

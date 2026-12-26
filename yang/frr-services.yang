@@ -1431,6 +1431,12 @@ module frr-services {
             error-message
               "non-revertive needs an algorithm with a preference";
           }
+          must ". = 'false' or not(../evi-range)" {
+            error-message
+              "non-revertive does not work beside evi-range yet: a port "
+              + "that comes back would give the site its own broadcasts "
+              + "for about 3 s";
+          }
           description
             "A node that comes back to the segment takes over the preference
              of the node that is in charge meanwhile, and leaves it the role
