@@ -2403,8 +2403,9 @@ A gateway IP is used when the VRF reaches it by one of these two routes:
 No other route is enough, a static route or a prefix that covers the address
 for example. ``show bgp vrf NAME nexthop`` says for each gateway IP by what it
 is used or what is missing. In JSON ``gatewayState`` has it in a word:
-``resolved``, ``disabled``, ``no-route``, ``waiting`` (zebra started again and
-does not know the route yet), ``own-address``, ``no-source`` (the host route or
+``resolved``, ``disabled``, ``no-route`` (none, a blackhole, or over a device that
+is down), ``waiting`` (zebra started again and does not know yet what the route is
+of), ``own-address``, ``no-source`` (the host route or
 the bridge domain does not vouch for the address) or ``not-bound`` (another
 route leads there).
 

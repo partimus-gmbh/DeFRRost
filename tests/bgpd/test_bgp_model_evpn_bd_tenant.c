@@ -868,6 +868,42 @@ static void device_cases(void)
 	bgp_evpn_resolve_overlay_index_unset(base);
 }
 
+static bool shown(struct bgp_nexthop_cache *bnc, const char *state, const char *why)
+{
+	char got[128];
+
+	judged(bnc->bgp);
+	return strmatch(evpn_gw_show(bnc->gateway, got, sizeof(got)), state) && strmatch(got, why);
+}
+
+/* What the show says while zebra does not know its route well, and of a route that discards. */
+static void reason_cases(void)
+{
+	struct bgp_nexthop_cache *bnc;
+
+	fresh_red_two();
+	bnc = gateway_answer(200);
+	given("used in bd200", shown(bnc, "resolved", "in the bridge domain of VNI 200"));
+	bnc_free(bnc);
+	bnc = gateway_answer(0);
+	bnc->answer_place.kind = ZAPI_NHT_PLACE_UNKNOWN;
+	evpn_gw_answered(bnc->gateway, true);
+	check("the show of a gateway: the bridge domain of its subnet is not known yet",
+	      shown(bnc, "waiting", "the bridge domain of its subnet is not known yet"));
+	bnc->answer_type = ZEBRA_ROUTE_BGP;
+	bnc->answer_source = ZAPI_NHT_SOURCE_UNKNOWN;
+	bnc->resolved_prefix = bnc->prefix;
+	evpn_gw_answered(bnc->gateway, true);
+	check("the show of a gateway: what its host route is of is not known yet",
+	      shown(bnc, "waiting", "it is not known yet what its host route is of"));
+	bnc->nexthop->type = NEXTHOP_TYPE_BLACKHOLE;
+	evpn_gw_answered(bnc->gateway, true);
+	check("the show of a gateway: its route is a blackhole",
+	      shown(bnc, "no-route", "its route is a blackhole"));
+	bnc_free(bnc);
+	bgp_evpn_resolve_overlay_index_unset(base);
+}
+
 /* The subnet of the gateway passes from one bridge domain to another. */
 static void subnet_cases(void)
 {
@@ -1183,6 +1219,7 @@ int main(int argc, char **argv)
 	gateway_cases();
 	subnet_cases();
 	device_cases();
+	reason_cases();
 	subnet_walk_case();
 	vrf_number_case();
 	crossed_names_case();

@@ -410,12 +410,18 @@ const char *evpn_gw_show(const struct evpn_gw *gw, char *why, size_t len)
 		strlcpy(why, "resolve-gateway-ip is not enabled", len);
 		return "disabled";
 	case EVPN_GW_NO_ROUTE:
-		strlcpy(why,
-			bnc->nexthop_num ? "the device of its route is down" : "no route to it",
-			len);
+		if (!bnc->nexthop_num)
+			strlcpy(why, "no route to it", len);
+		else if (bnc->nexthop && bnc->nexthop->type == NEXTHOP_TYPE_BLACKHOLE)
+			strlcpy(why, "its route is a blackhole", len);
+		else
+			strlcpy(why, "the device of its route is down", len);
 		return "no-route";
 	case EVPN_GW_WAITING:
-		strlcpy(why, "zebra does not know its route yet", len);
+		if (gw->by == EVPN_GW_ANSWER_HOST)
+			strlcpy(why, "it is not known yet what its host route is of", len);
+		else
+			strlcpy(why, "the bridge domain of its subnet is not known yet", len);
 		return "waiting";
 	case EVPN_GW_OWN_ADDRESS:
 		strlcpy(why, "an address of this router", len);
