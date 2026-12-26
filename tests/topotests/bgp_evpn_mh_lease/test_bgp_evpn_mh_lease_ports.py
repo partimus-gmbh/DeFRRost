@@ -23,9 +23,11 @@ are open then, and that it ends.
 
 import json
 import os
+import re
 import shlex
 import signal
 import sys
+import time
 
 import pytest
 
@@ -36,9 +38,11 @@ sys.path.append(CWD)
 import mode_cases as cases
 from downstream import ES_PORT, Ruler, drop_from, drop_nothing, run
 from lib import topotest
+from lib.mgmt_edit import edits_ok
 from mode_drivers import Configured
 from mode_lab import (
     ESI,
+    LO,
     VLANS,
     closed,
     known_unicast_passes,
@@ -53,6 +57,8 @@ RUN = "/var/run/frr/"
 CLOSING = RUN + "evpn-closed.tc"
 SIGN = RUN + "bgpd.lease"
 HOLD = 3
+ROUTES = 400000
+PART = 20000
 OTHERS = ("leaf2", "leaf3")
 LEAVES = ("leaf1",) + OTHERS
 
@@ -371,6 +377,215 @@ def test_all_active_has_nothing_of_it(tgen, driver):
 def held(leaf):
     lease = json.loads(leaf.vtysh_cmd("show bgp l2vpn evpn es-lease json"))
     return lease["running"] or lease["held"]
+
+
+WATCH = """
+import json, subprocess, sys, time
+was = None
+with open(sys.argv[1], "w", buffering=1) as out:
+    while True:
+        text = subprocess.run(
+            ["tc", "-j", "filter", "show", "dev", sys.argv[2], "ingress", "pref", "17"],
+            stdout=subprocess.PIPE, check=False).stdout
+        rows = sum("options" in row for row in json.loads(text or b"[]"))
+        if rows != was:
+            out.write(json.dumps([time.monotonic(), rows]) + "\\n")
+            was = rows
+        time.sleep(0.005)
+"""
+
+
+class Rows:
+    """When the port of each leaf got its accepts and lost them, by the clock that
+    all of them have in common: [time, number] for each change."""
+
+    def __init__(self, tgen):
+        self.tgen = tgen
+        self.procs = []
+
+    def path(self, name):
+        return os.path.join(self.tgen.logdir, name + "-accepts")
+
+    def __enter__(self):
+        for name in ("leaf1", "leaf2"):
+            command = ["python3", "-c", WATCH, self.path(name), ES_PORT]
+            self.procs.append(self.tgen.gears[name].popen(command))
+        within(10, lambda: None if self.of("leaf2") else "nothing yet", "the watch")
+        return self
+
+    def __exit__(self, *_):
+        for proc in self.procs:
+            proc.terminate()
+            proc.wait(timeout=30)
+
+    def of(self, name):
+        try:
+            with open(self.path(name), encoding="utf-8") as lines:
+                return [json.loads(line) for line in lines if line.endswith("\n")]
+        except FileNotFoundError:
+            return []
+
+    def none_since(self, name, since):
+        "When the port had no accept any more, behind since. None: it has some."
+        rows = self.of(name)
+        if rows[-1][1]:
+            return None
+        return max(rows[-1][0], since)
+
+    def first_since(self, name, since):
+        "When the port got its first accept behind since."
+        return next((at for at, rows in self.of(name) if rows and at > since), None)
+
+
+BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
+UNICAST = "/address-family/ipv4-unicast"
+
+
+def ipv4(tgen, state):
+    "The session of leaf1 and leaf3 is one for IPv4 too, or not any more."
+    for name, other in (("leaf1", "leaf3"), ("leaf3", "leaf1")):
+        path = "%s/neighbor[address='%s']%s" % (BGP, LO[other], UNICAST)
+        edits_ok(
+            tgen.gears[name],
+            [("merge", path, {"frr-bgp:ipv4-unicast": {"admin-state": state}})],
+        )
+
+
+def routes(tgen, come):
+    "leaf3 gives leaf1 all routes of its kernel at once, or takes them back."
+    path = BGP + UNICAST
+    kernel = {"frr-bgp:ipv4-unicast": {"redistribute": [{"protocol": "kernel"}]}}
+    edit = ("merge", path, kernel)
+    if not come:
+        edit = ("remove", path + "/redistribute[protocol='kernel']", None)
+    edits_ok(tgen.gears["leaf3"], [edit])
+
+
+@pytest.fixture(name="load")
+def fixture_load(tgen, driver):
+    "leaf3 has many routes in its kernel, and a session for IPv4 with leaf1."
+    leaf3 = tgen.gears["leaf3"]
+    for name in ("leaf1", "leaf3"):
+        # a line for each route is another load than this one
+        for debug in ("bgp zebra", "bgp evpn mh route", "zebra evpn mh mac"):
+            tgen.gears[name].vtysh_cmd("no debug " + debug)
+    if counted(leaf3) < ROUTES:
+        # in parts: zebra begins anew when it loses events of the kernel
+        for part in range(0, ROUTES, PART):
+            path = os.path.join(leaf3.gearlogdir, "routes")
+            with open(path, "w", encoding="utf-8") as out:
+                for i in range(part, part + PART):
+                    to = "%d.1.%d.%d" % (100 + (i >> 16), (i >> 8) & 255, i & 255)
+                    out.write("route add blackhole %s/32\n" % to)
+            leaf3.cmd_raises("ip -batch %s" % path)
+            within(
+                60,
+                lambda want=part + PART: None if counted(leaf3) >= want else "not all",
+                "leaf3 has the routes",
+            )
+    ipv4(tgen, "enable")
+    yield
+    routes(tgen, False)
+    ipv4(tgen, "disable")
+
+
+def counted(leaf):
+    out = leaf.vtysh_cmd("show ip route summary json", isjson=True)
+    return out["routesTotal"]
+
+
+def installed(leaf):
+    return int(leaf.cmd("ip route show proto bgp | wc -l"))
+
+
+def backlog(leaf):
+    "The messages in front of zebra, now and at most, for each session of bgpd."
+    out = leaf.vtysh_cmd("show zebra client", daemon="zebra")
+    return [
+        [int(n) for n in re.search("Input Fifo: *([0-9]+):([0-9]+)", client).groups()]
+        for client in out.split("Client: ")
+        if client.startswith("bgp")
+    ]
+
+
+def was_full(waiting):
+    "One of the sessions had as many messages in front of zebra as it takes."
+    return max(most for _, most in waiting) >= 999
+
+
+@pytest.mark.parametrize("held", [0, 6])
+def test_bgpd_dies_behind_a_backlog(tgen, driver, load, held):
+    """bgpd of the forwarder is killed while zebra works off the routes it had from
+    it. held: zebra stood for so many seconds, and goes on when bgpd is dead."""
+    cases.start(tgen, driver, "single-active")
+    leaf1 = tgen.gears["leaf1"]
+    with Rows(tgen) as rows, Ruler(tgen, VLANS) as ruler:
+        ruler.passes("h3 hears h1", frames=100)
+        routes(tgen, True)
+        within(
+            120,
+            lambda: None if installed(leaf1) > ROUTES // 4 else "too few",
+            "zebra is in the middle",
+            wait=0.05,
+        )
+        waiting = backlog(leaf1)
+        assert was_full(waiting), waiting
+        if held:
+            send(leaf1, "zebra", signal.SIGSTOP)
+            time.sleep(held)
+        began, have = time.monotonic(), installed(leaf1)
+        send(leaf1, "bgpd", signal.SIGKILL)
+        if held:
+            send(leaf1, "zebra", signal.SIGCONT)
+        within(
+            60,
+            lambda: None if rows.first_since("leaf2", began) else "shut",
+            "leaf2 opens",
+        )
+        within(60, lambda: shut_in_kernel(leaf1), "leaf1 is closed")
+        ruler.passes("h3 hears h1 by leaf2", frames=100, to_end=True)
+    shut, opened = rows.none_since("leaf1", began), rows.first_since("leaf2", began)
+    topotest.logger.info(
+        "MEASURED held %d s, %d of %d routes in, in front of zebra %s: behind the kill"
+        " leaf1 has its last accept for %.3f s, leaf2 its first after %.3f s",
+        held,
+        have,
+        ROUTES,
+        waiting,
+        shut - began,
+        opened - began,
+    )
+    cases.start_daemons(tgen, "leaf1", ["bgpd"])
+    cases.quiet(ruler)
+    assert shut < opened
+
+
+def test_backlog_closes_nothing(tgen, driver, load):
+    "bgpd lives, and what it says waits behind its routes: the port stays open."
+    cases.start(tgen, driver, "single-active")
+    leaf1 = tgen.gears["leaf1"]
+    with Rows(tgen) as rows, Ruler(tgen, VLANS) as ruler:
+        ruler.passes("h3 hears h1", frames=100)
+        before = rows.of("leaf1")
+        for come, want in ((True, ROUTES), (False, 0)):
+            began, seen = time.monotonic(), []
+            routes(tgen, come)
+
+            def moved():
+                seen.append(backlog(leaf1))
+                return None if installed(leaf1) == want else "not all"
+
+            within(300, moved, "all routes, come: %s" % come)
+            topotest.logger.info(
+                "MEASURED routes, come: %s: %.1f s, in front of zebra %s",
+                come,
+                time.monotonic() - began,
+                seen[-1],
+            )
+    assert was_full(seen[-1]), seen[-1]
+    assert rows.of("leaf1") == before, "the port closed for a while"
+    cases.quiet(ruler)
+    assert ruler.silence() < 1, "silent for %.1f s" % ruler.silence()
 
 
 def test_limit_neighbor_hangs(tgen, driver):
