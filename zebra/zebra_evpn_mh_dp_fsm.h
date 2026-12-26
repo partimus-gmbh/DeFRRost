@@ -406,11 +406,17 @@ struct zevpn_dp_row {
 	bool wanted;
 };
 
-/* A port keeps something closed for the filters of its peers, or did for as long as it may. */
+/*
+ * A port keeps something closed for the filters of its peers, or did for as long as
+ * it may. It goes on while nobody can say what the port has, or in which bridge it is.
+ */
 struct zevpn_dp_wait {
 	ifindex_t ifindex;
 	int64_t record;
 	int64_t since;
+	/* the port was closed, and the peer it is told with (closed_without) */
+	bool closed;
+	struct ipaddr peer;
 };
 
 /* What is written behind a pass. */

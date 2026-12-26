@@ -4572,14 +4572,18 @@ static bool told_dark(void)
 
 /* The peer whose broadcast comes back to the site is told. */
 /* The port lets broadcast out while a filter for a peer is missing: which peer. */
-/* The longest time between two of these moments, and from the last one until now. */
-static int64_t longest_gap(const int64_t *at, int64_t now)
+/* The longest time without one of these moments, from then until now. */
+static int64_t longest_gap(const int64_t *at, int64_t then, int64_t now)
 {
-	int64_t most = darr_len(at) ? now - at[darr_len(at) - 1] : INT64_MAX;
+	int64_t most = 0;
 
-	for (unsigned int i = 0; i + 1 < darr_len(at); i++)
-		most = MAX(most, at[i + 1] - at[i]);
-	return most;
+	for (unsigned int i = 0; i < darr_len(at); i++) {
+		if (at[i] < then)
+			continue;
+		most = MAX(most, at[i] - then);
+		then = at[i];
+	}
+	return MAX(most, now - then);
 }
 
 /*
@@ -4602,7 +4606,7 @@ static bool closed_waits(void)
 		enum way way = i % WAYS;
 		struct scene s = scene_right();
 		struct zevpn_dp_verdict verdict;
-		int64_t began, tries, passes;
+		int64_t began, tries, passes, since = 0;
 		unsigned int lines = 0;
 		bool told = false, right = true;
 		struct play p;
@@ -4632,6 +4636,10 @@ static bool closed_waits(void)
 		play_begin(&p, s);
 		began = p.s.now;
 		for (unsigned int sec = 1; sec <= 120; sec++) {
+			/* nobody knows the bridge, or can read the port: once short, once long */
+			p.s.devs[PORT - BR].bridge_known = sec != 4 && (sec < 8 || sec > 17);
+			look_of(&p.s, PORT)->error = sec == 40 || (sec > 50 && sec < 61) ? EIO : 0;
+			play_event(&p, ZEVPN_DP_LOOP_BELL);
 			play_until(&p, began + sec * SEC);
 			verdict_of(&verdict, &p.s);
 			if (zevpn_dp_waited_step(&told, &verdict, p.s.now)) {
@@ -4639,7 +4647,9 @@ static bool closed_waits(void)
 				right = right && p.s.now - began >= 10 * SEC &&
 					p.s.now - began <= 12 * SEC;
 			}
-			if (right && !(verdict.closed_since && verdict.closed_since - began <= SEC &&
+			since = since ? since : verdict.closed_since;
+			if (right && !(verdict.closed_since && verdict.closed_since == since &&
+				       verdict.closed_since - began <= SEC &&
 				       (verdict.closed_without.ipa_type == IPADDR_NONE) ==
 					       (why == TOO_MANY) &&
 				       verdict.open_without.ipa_type == IPADDR_NONE)) {
@@ -4651,8 +4661,9 @@ static bool closed_waits(void)
 						 &verdict.closed_without, &verdict.open_without);
 			}
 		}
-		tries = longest_gap(p.tries[PORT - BR], p.s.now);
-		passes = longest_gap(p.passes, p.s.now);
+		/* nothing is written on a port that nobody can read */
+		tries = longest_gap(p.tries[PORT - BR], began + 60 * SEC, p.s.now);
+		passes = longest_gap(p.passes, began, p.s.now);
 		right = right && !p.broken && lines == 1 && passes <= 31 * SEC &&
 			(why != REFUSED || tries <= 2 * SEC);
 

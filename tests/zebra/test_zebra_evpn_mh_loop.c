@@ -30,7 +30,8 @@
  *    that somebody took out, or the kernel refused, waits a second at most. What was
  *    never sent was no try
  * 14 a port opens behind the filters of its segment's peers or a second after it
- *    may open, whichever is first and whatever keeps them out
+ *    may open, whichever is first and whatever keeps them out. While nobody knows
+ *    its bridge the second goes on
  *
  * Faults: each is one wrong step around a function. It has to break its own
  * condition, on a path that keeps all of them without it.
@@ -796,6 +797,7 @@ enum fault {
 	FAULT_OPENS_IN_FRONT,
 	FAULT_WAITS_FOR_EVER,
 	FAULT_WAITS_AGAIN,
+	FAULT_WAIT_FORGOTTEN,
 	FAULT_WITHDRAWN_COUNTS,
 };
 
@@ -924,6 +926,7 @@ struct sys {
 	/* the last try to delete a marker that had no clear, and to put a filter again */
 	int64_t no_clear[MDL_DEVS];
 	int64_t put_again[MDL_DEVS];
+	int64_t put_last[MDL_DEVS];
 	/* the wanted filters that were there at the last decision or put by it, and on which device */
 	struct mdl_filter stood[MDL_DEVS][MDL_FILTERS];
 	uint8_t stood_count[MDL_DEVS];
@@ -1445,6 +1448,8 @@ static enum zevpn_dp_todo z_loop(struct sys *s, const struct zevpn_dp_loop_event
 	if (fault == FAULT_WITHDRAWN_COUNTS)
 		wrong.withdrawn = false;
 	todo = zevpn_dp_loop_step(&s->loop, &wrong, &told, s->now);
+	if (fault == FAULT_WAIT_FORGOTTEN && s->unplaced[PORT])
+		darr_free(s->loop.waits);
 	/* a wait that is over begins anew */
 	for (i = 0; fault == FAULT_WAITS_AGAIN && i < darr_len(s->loop.waits); i++)
 		if (s->now - s->loop.waits[i].since >= SEC)
@@ -2087,11 +2092,16 @@ static void judge_puts(struct sys *s, const struct zevpn_dp_plan *plan)
 							   : look->shown.shared_egress))
 				continue;
 			JUDGE(13, put || (was && s->put_again[d] && plan->held_until &&
-					  plan->held_until <= s->put_again[d] + SEC));
+					  plan->held_until <= s->put_last[d] + SEC));
 		}
-		for (n = 0; again && n < darr_len(plan->writes); n++)
-			if (plan->writes[n].ifindex == d)
+		for (n = 0; n < darr_len(plan->writes); n++) {
+			if (plan->writes[n].ifindex != d)
+				continue;
+			if (again)
 				s->put_again[d] = s->now;
+			if (plan->writes[n].op != ZEVPN_DP_DELETE)
+				s->put_last[d] = s->now;
+		}
 		memcpy(s->stood[d], stood, sizeof(stood[0]) * left);
 		s->stood_count[d] = left;
 		s->stood_on[d] = record_of(s, d);
@@ -2118,7 +2128,7 @@ static void waits_take(struct sys *s)
 		const struct mdl_filter *f = forwarder_drop(s, es);
 		bool missing = f && !peers_dropped(s, es, true);
 
-		if (es->port && !shown(s, es->port) && !es->not_df)
+		if (es->port && (!shown(s, es->port) || s->unplaced[es->port]) && !es->not_df)
 			continue;
 		if (!missing)
 			s->drop_from[e] = 0;
@@ -4379,6 +4389,36 @@ static void path_opens_behind_old_tries(struct sys *s)
 	settle(s);
 }
 
+/* nobody knows the port's bridge for a pass, or for some: it is the same wait */
+static void path_opens_behind_an_unknown_bridge(struct sys *s)
+{
+	static const unsigned int passes[] = { 1, 10 };
+
+	for (unsigned int i = 0; i < array_size(passes); i++) {
+		int64_t began;
+
+		run_begin(s, true, 0, 0, 0);
+		s->writes_of[VX] = REFUSED;
+		peers_set(&s->node.es[0], 2, 3, 0);
+		s->node.es[0].not_df = false;
+		change(s);
+		began = s->now;
+		run_for(s, SEC / 2);
+		s->unplaced[PORT] = true;
+		for (unsigned int n = 0; n < passes[i]; n++) {
+			hear(s);
+			until_decided(s);
+		}
+		s->unplaced[PORT] = false;
+		hear(s);
+		/* it is over at the next look, or a second behind the first begin */
+		run_for(s, MAX(began + SEC, s->now) + SEC / 4 - s->now);
+		JUDGE(14, !mdl_row_find(&s->k.hooks[PORT], MDL_NON_DF_DROP, 0));
+		s->writes_of[VX] = RUNS;
+		settle(s);
+	}
+}
+
 /* a delete is taken back before it is sent, more often than a device has free tries */
 static void path_withdrawn(struct sys *s)
 {
@@ -4485,6 +4525,7 @@ static const struct {
 	{ "opens without an index", path_opens_without_an_index },
 	{ "opens behind old tries", path_opens_behind_old_tries },
 	{ "opens when it can", path_opens_when_it_can },
+	{ "opens behind an unknown bridge", path_opens_behind_an_unknown_bridge },
 	{ "withdrawn", path_withdrawn },
 	{ "rival of a marker", path_rival_of_a_marker },
 };
@@ -4609,6 +4650,8 @@ static const struct {
 	{ FAULT_WAITS_AGAIN, 14, path_opens_when_it_can, "a wait that is over begins anew" },
 	{ FAULT_WAITS_FOR_EVER, 14, path_opens_without_filters,
 	  "the port waits for filters that do not come" },
+	{ FAULT_WAIT_FORGOTTEN, 14, path_opens_behind_an_unknown_bridge,
+	  "an unknown bridge ends the wait" },
 	{ FAULT_WITHDRAWN_COUNTS, 13, path_withdrawn, "what was never sent is a try" },
 };
 
