@@ -32,7 +32,7 @@ DECLARE_DLIST(zevpn_hosts_macs, struct zebra_mac, host_item);
 DECLARE_DLIST(zevpn_hosts_turns, struct zebra_evpn_es_evi, hosts.turn);
 
 /* The hosts that end in one event. Then the main thread does all else */
-#define ZEVPN_HOSTS_A_TURN 500
+#define ZEVPN_HOSTS_A_TURN 250
 
 static struct {
 	struct zevpn_hosts_turns_head turns;
