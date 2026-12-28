@@ -3850,7 +3850,14 @@ Displaying EVPN Domains
    - the bridge domains it declares (VNI, vpls, the vrf entry the vpls
      names and the Linux VRF it is routed in) and its IP-VRF links (L3VNI,
      vrf entry, Linux VRF). The other settings of a bridge domain or a
-     link are not shown here.
+     link are not shown here;
+   - the settings that wait: each setting of EVPN that bgpd alone applies and
+     that is without effect now, by its path in the configuration, with what it
+     waits for: ``transport disabled``, ``underlay BGP not running``, or
+     ``tenant BGP not running`` for an IRB model of a tenant whose vrf entry
+     has no ``bgp``. The commit that brings it applies the setting. In JSON
+     ``waitingSettingCount`` and the list ``waitingSettings`` of ``path`` and
+     ``reason``.
 
    The state is read when the command runs. If ``json`` option is
    specified, output is displayed in JSON format, an object of the domains
