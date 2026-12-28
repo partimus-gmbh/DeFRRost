@@ -270,25 +270,40 @@ zebra_is_another() {
 	[ -n "$began" ] && [ -n "$now" ] && [ "$now" != "$began" ]
 }
 
+# The device with index $1 has the name $2 now
+evpn_has_name() {
+	local index
+	{ read -r index < "/sys/class/net/$2/ifindex"; } 2> /dev/null && [ "$index" = "$1" ]
+}
+
 # The file knows a port by its index, the name can be another one behind the end of zebra, or
-# that of another device: names[INDEX] is the name now. A device that is gone has none, and
-# only one whole dump of the kernel tells that. It goes by the index, so a device that gets
-# another name meanwhile is in it. False, and unnamed=1: there is none. A warning of ip, as
-# that the dump was interrupted, is no line of a device.
+# that of another device: names[INDEX] is the name now, empty if none is confirmed. A device
+# that is gone is not in names, and only one whole dump of the kernel tells that. It goes by
+# the index, so a device that gets another name meanwhile is in it. False, and unnamed=1:
+# there is none. A warning of ip, as that the dump was interrupted, is no line of a device.
 evpn_read_names() {
-	local shown line
+	local shown line index name
 	names=()
 	unnamed=1
 	shown="$(ip -o link 2>&1)" || return 1
 	while read -r line; do
-		# 7: NAME: or 7: NAME@LOWER:
-		if ! [[ "$line" =~ ^([0-9]+):\ ([^:@]+)[:@] ]]; then
+		# 7: NAME: or 7: NAME@LOWER:, and a name can have an @ itself
+		if ! [[ "$line" =~ ^([0-9]+):\ ([^:]+): ]]; then
 			names=()
 			return 1
 		fi
-		names[${BASH_REMATCH[1]}]="${BASH_REMATCH[2]}"
+		index="${BASH_REMATCH[1]}"
+		names[$index]=
+		for name in "${BASH_REMATCH[2]}" "${BASH_REMATCH[2]%@*}"; do
+			evpn_has_name "$index" "$name" && names[$index]="$name" && break
+		done
 	done <<< "$shown"
 	unnamed=0
+}
+
+# The kernel has told of all devices, and none has index $1
+evpn_port_is_gone() {
+	[ $unnamed -eq 0 ] && [ -z "${names[$1]+there}" ]
 }
 
 # The commands of the file for the ports that are there, or for the one with index $1
@@ -309,7 +324,8 @@ evpn_closing_commands() {
 # deletes, or it has no such port any more
 evpn_port_closed() {
 	local words shown
-	[ -n "${names[$1]}" ] || return $unnamed
+	evpn_port_is_gone "$1" && return 0
+	[ -n "${names[$1]}" ] || return 1
 	while read -r -a words; do
 		[ "${words[0]}" = "filter" ] || continue
 		# filter replace|del dev DEV HOOK chain CHAIN protocol PROTOCOL pref PREF [handle HANDLE ...]
@@ -321,7 +337,8 @@ evpn_port_closed() {
 				<<< "$shown" || return 1
 		fi
 	done < <(evpn_closing_commands "$1")
-	return 0
+	# tc knows the port by its name alone
+	evpn_has_name "$1" "${names[$1]}"
 }
 
 # False too if nobody can say it: the link can have another name by now
@@ -378,7 +395,7 @@ evpn_ports_close() {
 	fi
 	for index in "${open[@]}"; do
 		dev="${names[$index]}"
-		[ -n "$dev" ] || [ $unnamed -eq 1 ] || continue
+		evpn_port_is_gone "$index" && continue
 		if [ -n "$dev" ] && evpn_port_down "$dev"; then
 			log_failure_msg "The filters that close port $dev of a single-active Ethernet segment are not there. The links of port $dev are down instead, until the next zebra closes it"
 		else
