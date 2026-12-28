@@ -3051,9 +3051,11 @@ tests_bgpd_test_bgp_evpn_handover_records_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_evpn_handover_records_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_handover_records_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_handover_records_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=_event_add_timer_msec \
 	-Wl,--wrap=clock_gettime \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_evpn_df_es_use \
 	-Wl,--wrap=bgp_evpn_first_routes \
 	-Wl,--wrap=bgp_evpn_lease_may_open \
 	-Wl,--wrap=bgp_nht_peer_ask \
@@ -3078,6 +3080,44 @@ nodist_tests_bgpd_test_bgp_evpn_handover_records_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_handover_records.py
+
+# the same program with every order of what a zebra tells that is new
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_handover_replay
+endif
+tests_bgpd_test_bgp_evpn_handover_replay_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_handover_replay_CPPFLAGS = $(TESTS_CPPFLAGS) -DORDERS_OF_A_REPLAY=1
+tests_bgpd_test_bgp_evpn_handover_replay_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_handover_replay_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=_event_add_timer_msec \
+	-Wl,--wrap=clock_gettime \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_evpn_df_es_use \
+	-Wl,--wrap=bgp_evpn_first_routes \
+	-Wl,--wrap=bgp_evpn_lease_may_open \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
+	-Wl,--wrap=bgp_process \
+	-Wl,--wrap=zclient_send_message \
+	# end
+tests_bgpd_test_bgp_evpn_handover_replay_SOURCES = \
+	tests/bgpd/test_bgp_evpn_handover_records.c \
+	tests/bgpd/test_bgp_evpn_handover_records.h \
+	tests/bgpd/test_bgp_evpn_rt2_receive.h \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/helpers/c/prng.c \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_evpn_handover_replay_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_handover_replay.py
 
 # the routes of its own a node has out for a local segment, behind every event
 if BGPD

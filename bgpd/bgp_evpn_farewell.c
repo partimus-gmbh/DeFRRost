@@ -218,6 +218,9 @@ static bool farewell_steps(struct bgp_evpn_farewell *farewell, const struct bgp_
 	switch (evpn_ho_farewell_step(&farewell->state, &facts, &farewell->wake)) {
 	case EVPN_HO_FAREWELL_KEEPS:
 	case EVPN_HO_FAREWELL_SAYS:
+		/* one that waited for its EVI can have a time again */
+		if (farewell->wake && !event_is_scheduled(t_over))
+			over_arm();
 		return true;
 	case EVPN_HO_FAREWELL_WITHDRAWS:
 		farewell_withdraw(farewell);
@@ -324,9 +327,6 @@ void bgp_evpn_farewells_follow(const struct bgp_evpn_es *es)
 	frr_each_safe (farewells_order, &in_order, farewell)
 		if (!memcmp(&farewell->esi, &es->esi, sizeof(es->esi)))
 			farewell_look(farewell);
-	/* one that waited for its EVI can have a time again */
-	if (farewells_count(&farewells) && !event_is_scheduled(t_over))
-		over_arm();
 }
 
 void bgp_evpn_farewell_end(const struct bgp_evpn_es_evi *es_evi)
