@@ -68,6 +68,7 @@ from mh_df_common import (
 from mh_df_filters import (
     BIAS_DROP,
     JUMP,
+    JUMP_MISS,
     OF_DF,
     OF_LONE_DF,
     OF_NON_DF,
@@ -215,7 +216,7 @@ def _peer_leaves_in_start(tgen, name, peer, before, left, after):
 def test_a_peer_leaves_in_the_start():
     "leaf1 forwards: only the drop for leaf2 goes, which was there and left."
     before = sorted(OF_DF + [PEER_MARKER, BIAS_DROP])
-    left = sorted(OF_LONE_DF + [JUMP, PEER_MARKER, PEER_MARKER, BIAS_DROP])
+    left = sorted(OF_LONE_DF + [JUMP, JUMP_MISS, PEER_MARKER, PEER_MARKER, BIAS_DROP])
     _peer_leaves_in_start(_tgen(), "leaf1", "leaf2", before, left, OF_LONE_DF)
 
 

@@ -48,6 +48,7 @@ from mh_df_filters import (
     ES_LEAVES,
     HANDLES,
     JUMP,
+    JUMP_MISS,
     MARKER,
     NON_DF_DROP,
     OF_NON_DF,
@@ -116,6 +117,7 @@ def test_another_action_at_a_place_of_zebras(key):
         BIAS_DROP: "fw",
         NON_DF_DROP: "fw",
         JUMP: "flower dst_mac 01:00:00:00:00:00/01:00:00:00:00:00",
+        JUMP_MISS: "flower l2_miss 1",
         PEER_MARKER: "flower enc_src_ip %s" % vtep("leaf1"),
     }.get(key, "flower")
     leaf.cmd_raises(
