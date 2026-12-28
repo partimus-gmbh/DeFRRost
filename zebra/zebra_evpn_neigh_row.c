@@ -177,16 +177,27 @@ struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts)
 	return wish;
 }
 
+/* The wish is a row, not that there is none or none of zebra's */
+static bool wish_is_row(const struct zneigh_wish *wish)
+{
+	return wish->want == ZNEIGH_WANT_REMOTE || wish->want == ZNEIGH_WANT_SYNC;
+}
+
 void zneigh_wish_seen(struct zneigh_wish *wish, const struct zneigh_facts *facts,
 		      const struct zneigh_obj *obj)
 {
+	/* the object knows the row best, with what zebra has written */
+	bool shown = obj && !is_zero_mac(&obj->shown);
+
 	wish->seen = (struct ethaddr){};
-	if (wish->want != ZNEIGH_WANT_SYNC)
-		return;
-	/* tried again: nothing was told meanwhile, and the row is written whatever it has */
+	wish->there = false;
+	/* tried again: nothing was told meanwhile, and what the kernel has now is the row */
 	if (obj && zfdb_dev_failed(obj->last.outcome) && zneigh_wish_same(&obj->sent, wish))
 		return;
-	wish->seen = obj && !is_zero_mac(&obj->shown) ? obj->shown : facts->before.mac;
+	if (wish->want == ZNEIGH_WANT_SYNC)
+		wish->seen = shown ? obj->shown : facts->before.mac;
+	else if (!wish_is_row(wish))
+		wish->there = (shown ? obj->shown_whose : facts->before.whose) != ZNEIGH_NOBODYS;
 }
 
 bool zneigh_wish_same(const struct zneigh_wish *a, const struct zneigh_wish *b)
@@ -195,12 +206,6 @@ bool zneigh_wish_same(const struct zneigh_wish *a, const struct zneigh_wish *b)
 	       a->router == b->router && a->router_stays == b->router_stays &&
 	       a->heard == b->heard && mac_same(&a->mac, &b->mac) &&
 	       mac_same(&a->refused, &b->refused);
-}
-
-/* The wish is a row, not that there is none or none of zebra's */
-static bool wish_is_row(const struct zneigh_wish *wish)
-{
-	return wish->want == ZNEIGH_WANT_REMOTE || wish->want == ZNEIGH_WANT_SYNC;
 }
 
 /*
@@ -602,6 +607,15 @@ static enum zfdb_dev_msg op_end_replaced(struct zneigh_operation *op, enum zfdb_
 	return op_end(op, outcome, 0);
 }
 
+/* The wish is no row, and the kernel says that there is none */
+static enum zfdb_dev_msg op_end_absent(struct zneigh_operation *op)
+{
+	/* one word is not enough against what it has told: the wish is tried again */
+	if (op->wish.there)
+		return op_end(op, ZFDB_DEV_NOT_KNOWN, EAGAIN);
+	return op_end(op, ZFDB_DEV_NO_ROW, 0);
+}
+
 enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_answer *answer)
 {
 	bool taken = answer && answer->kind == ZFDB_DEV_ANSWER_TAKEN;
@@ -659,7 +673,7 @@ enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_a
 
 	case ZNEIGH_PHASE_LOOK_UNWANTED:
 		if (absent)
-			return op_end(op, ZFDB_DEV_NO_ROW, 0);
+			return op_end_absent(op);
 		if (!found)
 			break;
 		if (row_goes(&op->found, &op->wish))
@@ -672,7 +686,7 @@ enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_a
 		if (taken)
 			return op_end_replaced(op, ZFDB_DEV_NO_ROW);
 		if (absent)
-			return op_end(op, ZFDB_DEV_NO_ROW, 0);
+			return op_end_absent(op);
 		break;
 
 	case ZNEIGH_PHASE_UNMARK:

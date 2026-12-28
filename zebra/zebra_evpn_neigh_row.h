@@ -228,17 +228,23 @@ struct zneigh_wish {
 	 * sure. A row with a third one has the word of a host that was not read yet
 	 */
 	struct ethaddr seen;
+	/*
+	 * none, kernel and empty: the tables know that the address has a row. A look can miss
+	 * it: while the kernel moves its rows into a larger table it finds some of them not,
+	 * for milliseconds. It tells of each row that ends
+	 */
+	bool there;
 };
 
 extern struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts);
 
 struct zneigh_obj;
 
-/* zneigh_wish.seen, for a wish that is sent now. obj is NULL if the address has none */
+/* seen and there, for a wish that is sent now. obj is NULL if the address has none */
 extern void zneigh_wish_seen(struct zneigh_wish *wish, const struct zneigh_facts *facts,
 			     const struct zneigh_obj *obj);
 
-/* seen is no part of what is wished */
+/* seen and there are no part of what is wished */
 extern bool zneigh_wish_same(const struct zneigh_wish *a, const struct zneigh_wish *b);
 
 /* Whether an operation with this wish leaves the row, or its absence, as it is */
