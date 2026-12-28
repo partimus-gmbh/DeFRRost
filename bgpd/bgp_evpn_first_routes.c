@@ -301,7 +301,7 @@ void bgp_evpn_first_routes_selected(struct bgp *bgp)
 		return;
 	bgp->evpn_word_waits = false;
 	/* it has given the others what they import from it */
-	if (bgp == bgp_get_evpn())
+	if (bgp->evpn_attachment)
 		word_take(bgp);
 	word_mark();
 }
