@@ -77,7 +77,8 @@ static bool call_wish(void *arg, const struct zfdb_key *key)
 	facts = (struct zflood_facts){
 		/* the objects of a device end with it, so the index is that of the key */
 		.bound = zevpn->binding->vxlan_if &&
-			 zevpn->binding->vxlan_if->ifindex == key->ifindex,
+			 zevpn->binding->vxlan_if->ifindex == key->ifindex &&
+			 !zevpn_place_refuses(zevpn->held.word),
 		.said = vtep && vtep->said && vtep->flood_control == VXLAN_FLOOD_HEAD_END_REPL,
 		.floods = zebra_evpn_flooding_head_end(zevpn),
 	};

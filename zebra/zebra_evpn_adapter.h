@@ -58,6 +58,8 @@ struct zevpn_devices {
 	vlanid_t vlan;
 	/* no other instance of its kind has that VLAN, or the bridge without filtering */
 	bool has;
+	/* the number of the VXLAN device's stay in the bridge: it left and came back with another */
+	uint32_t stay;
 	struct interface *svi;
 	/* of an L3 instance */
 	struct interface *macvlan;
@@ -67,7 +69,9 @@ struct zevpn_devices {
  * zevpn_l3_look() decide them. other_device: the VXLAN device is another one, or
  * the same interface for another device of the kernel. An L3 instance gives back
  * the pair it has of the one before, and is withdrawn with that. An L2 one ends
- * with its device.
+ * with its device. What the instance wishes of the kernel follows from these fields:
+ * the rows at the place before and at the new one are due by this, no caller has to
+ * say it.
  */
 extern void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_devices *to,
 		       bool other_device);

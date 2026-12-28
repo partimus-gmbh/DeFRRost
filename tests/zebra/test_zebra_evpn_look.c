@@ -2249,23 +2249,50 @@ static void flood_of(const char *form, const char *unmarked)
 	check_flood(form, "one goes", GONE, "");
 }
 
-/* zebra had the device in this run, and may use it no more. refuse: how it is refused */
-static void flood_refused(const char *form, void (*refuse)(void))
+/* bgpd says the VTEP, and what zebra asks for by that */
+static void check_flood_said(const char *form, const char *text, const char *want)
 {
-	l2_is_up(false);
-	refuse();
-	flood_of(form, "");
+	struct ipaddr vtep;
+	char name[160];
+
+	assert(str2ipaddr(OLD_VTEP, &vtep) == 0);
+	zebra_vxlan_remote_vtep_add(VRF_DEFAULT, L2VNI, &vtep, VXLAN_FLOOD_HEAD_END_REPL, 1);
+	settle();
+	snprintfrr(name, sizeof(name), "flood, %s: %s", form, text);
+	check(name, floods, want);
+	floods[0] = '\0';
 }
 
-static void refuse_away(void)
+/* zebra had the device in this run, and may use it no more. refuse: how it is refused, or not */
+static void flood_refused(const char *form, void (*refuse)(bool on))
 {
-	vx.link_away = true;
+	char name[160];
+
+	l2_is_up(false);
+	refuse(true);
+	flood_of(form, "");
+	floods[0] = '\0';
+	check_flood_said(form, "bgpd says the VTEP, the device gets no entry", "-" OLD_VTEP);
+	refuse(false);
+	settle();
+	snprintfrr(name, sizeof(name), "flood, %s: zebra may use it again", form);
+	check(name, floods, "+" OLD_VTEP);
+	floods[0] = '\0';
+	refuse(true);
+	settle();
+	snprintfrr(name, sizeof(name), "flood, %s: and no more", form);
+	check(name, floods, "-" OLD_VTEP);
+}
+
+static void refuse_away(bool on)
+{
+	vx.link_away = on;
 	says(&vx);
 }
 
-static void refuse_endpoint(void)
+static void refuse_endpoint(bool on)
 {
-	endpoints_declared(ELSEWHERE_JSON, "", "");
+	endpoints_declared(on ? ELSEWHERE_JSON : HERE_JSON, "", "");
 }
 
 static void flood_serves(void)

@@ -3734,6 +3734,70 @@ static void restored_unknown_rows(void)
 	check_unknown("unknown entries: the next look finds none", "0, 0 shown");
 }
 
+/* The flood entries that zebra asks for since the last check, by their devices */
+static void check_floods(const char *name, const char *want)
+{
+	struct zebra_dplane_ctx *ctx;
+	char got[80] = "";
+	size_t len;
+
+	zfdb_rows_take();
+	while ((ctx = dplane_ctx_dequeue(&asked))) {
+		len = strlen(got);
+		if (flood_asked(ctx))
+			snprintfrr(got + len, sizeof(got) - len, "%s%s%c", len ? " " : "",
+				   ifindex2ifname(dplane_ctx_get_ifindex(ctx), VRF_DEFAULT),
+				   dplane_ctx_get_op(ctx) == DPLANE_OP_VTEP_ADD ? '+' : '-');
+		fdb_answer(&ctx);
+		zfdb_rows_take();
+	}
+	check(name, got, want);
+}
+
+/* A second VXLAN device, for a VNI of nobody */
+static struct interface *other_vxlan_new(void)
+{
+	struct interface *other = dev_new("vx-b", ZEBRA_IF_VXLAN, VRF_DEFAULT);
+	struct zebra_if *zif = other->info;
+
+	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
+	zif->l2info.vxl.vni_info.vni.vni = 4445;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
+	link_told(other);
+	return other;
+}
+
+/* Who changes the binding has nothing to say about the flood entries */
+static void flood_binding_rows(void)
+{
+	const struct zevpn_binding *b;
+	struct zevpn_devices there;
+	struct interface *other;
+
+	graceful_start();
+	kernel.on = true;
+	b = zebra_evpn_lookup(BD_VNI)->binding;
+	other = other_vxlan_new();
+	say_flood();
+	check_floods("flood by the binding: bgpd says the VTEP", "vx+");
+	there = (struct zevpn_devices){ .vxlan = b->vxlan_if,
+					.bridge = b->bridge_if,
+					.filters = b->filters,
+					.vlan = b->vid,
+					.has = b->has,
+					.stay = b->stay,
+					.svi = b->svi_if };
+	there.vlan++;
+	zevpn_bind(b, &there, false);
+	check_floods("flood by the binding: another VLAN is nothing to them", "");
+	there.vxlan = other;
+	zevpn_bind(b, &there, false);
+	check_floods("flood by the binding: another device has them", "vx- vx-b+");
+	there.vxlan = NULL;
+	zevpn_bind(b, &there, false);
+	check_floods("flood by the binding: none has them", "vx-b-");
+}
+
 /* What an instance finds that is made behind the start is judged at once */
 static void restored_late_said_rows(void)
 {
@@ -6148,6 +6212,7 @@ int main(int argc, char **argv)
 	in_child("without the mark: the cases ran to their end", restored_unmarked_rows);
 	in_child("behind the start: the cases ran to their end", restored_late_said_rows);
 	in_child("unknown entries: the cases ran to their end", restored_unknown_rows);
+	in_child("flood by the binding: the cases ran to their end", flood_binding_rows);
 	in_child("told: the cases ran to their end", told_end_rows);
 	in_child("told, queued: the cases ran to their end", told_end_queued_rows);
 	in_child("told, a sweep's turn: the cases ran to their end", told_sweep_turn_rows);

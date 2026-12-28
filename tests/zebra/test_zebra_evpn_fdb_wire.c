@@ -945,7 +945,7 @@ static void vlan_is(vlanid_t vlan)
 	device_moved(vx);
 }
 
-/* The instance gets the place on its device or loses it, and no key is kicked for it */
+/* The instance gets the place on its device or loses it */
 static void place_is(const struct zevpn_binding *b, bool has)
 {
 	const struct zevpn_devices to = {
@@ -965,7 +965,6 @@ static void place_is(const struct zevpn_binding *b, bool has)
 static void vlan_shared(const struct zevpn_binding *b, bool shared)
 {
 	place_is(b, !shared);
-	zfdb_dev_kick_instance(b, b->vxlan_if);
 }
 
 static void device_changes(void)
@@ -4061,7 +4060,7 @@ static void undecided_source_changes(void)
 	place_is(undecided->binding, false);
 	source_is(undecided, &source);
 	check_br("the look: another source, and rows of this zebra without a place",
-		 "dev none, br none", "none", "none");
+		 "br none, dev none, br none", "none", "none");
 	router_mac_at(undecided, &addr, &mapped, false);
 	source_is(undecided, &none);
 	vlan_shared(undecided->binding, false);
