@@ -13,6 +13,7 @@
 
 #include <zebra.h>
 
+#include "lib/evpn_df_word.h"
 #include "lib/if.h"
 #include "lib/ipaddr.h"
 #include "lib/prefix.h"
@@ -965,6 +966,32 @@ extern void zevpn_dp_picture_fini(struct zevpn_dp_picture *picture);
 extern bool zevpn_dp_shut(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t now);
 
 extern enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind);
+
+/*
+ * The pass saw each row that the segment wants, and none that opens more. A filter of
+ * another beside them can make the state unknown, and no later pass knows more of it.
+ */
+extern bool zevpn_dp_rows_seen(const struct zevpn_dp_verdict *verdict);
+
+/*
+ * Whether the filters can cover a segment as it is built, by the last pass that knew. Of a
+ * port that they close nobody knows until a pass has seen that they do.
+ */
+enum zebra_evpn_es_covered {
+	ZEBRA_EVPN_ES_COVERED_NOT_KNOWN,
+	ZEBRA_EVPN_ES_COVERED_BY_FILTERS,
+	ZEBRA_EVPN_ES_COVERED_NOT,
+};
+
+/* behind a pass, with its verdict of the segment */
+extern enum zebra_evpn_es_covered zevpn_dp_covered_step(enum zebra_evpn_es_covered now,
+							const struct zevpn_dp_verdict *verdict,
+							const struct zevpn_dp_picture *picture,
+							const struct zevpn_dp_es *es);
+/* the entry of the segment is another: what covers an open port does not close it */
+extern enum zebra_evpn_es_covered zevpn_dp_covered_entry(enum zebra_evpn_es_covered now,
+							 enum evpn_es_entry before,
+							 enum evpn_es_entry entry);
 
 /* The devices of the segment that its verdict is about, a darr the caller frees. */
 extern ifindex_t *zevpn_dp_es_devices(const struct zevpn_dp_view *view,

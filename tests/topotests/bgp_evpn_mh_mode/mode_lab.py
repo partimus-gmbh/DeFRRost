@@ -228,15 +228,19 @@ def within(seconds, check, what, wait=0.2):
 #
 
 
-def configure(leaf, preference=None, port=ES_PORT, esi=ESI, **leaves):
+def configure(leaf, preference=None, port=ES_PORT, esi=ESI, instead=None, **leaves):
     """The entry of the segment at port and nothing else in it: its preference,
-    leaves are more of its settings (mode="single-active")."""
+    leaves are more of its settings (mode="single-active"). instead: the port whose
+    entry goes in the same commit."""
     entry = segment_entry(port, esi, preference=preference or PREFERENCE[leaf.name])
     segment = entry["frr-services:ethernet-segment"][0]
     segment["df-election"].update(leaves.pop("df_election", {}))
     for name, value in leaves.items():
         segment[name.replace("_", "-")] = value
-    edits_ok(leaf, [("replace", segment_path(port), entry)])
+    edits = [("replace", segment_path(port), entry)]
+    if instead:
+        edits.insert(0, ("remove", segment_path(instead), None))
+    edits_ok(leaf, edits)
 
 
 def no_segment(leaf, port=ES_PORT):

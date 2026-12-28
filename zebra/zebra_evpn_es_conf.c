@@ -84,6 +84,8 @@ static struct zebra_es_plan_port es_conf_port(const struct interface *ifp)
 	port.vxlan = zif->zif_type == ZEBRA_IF_VXLAN;
 	port.bridged = !port.bond && es_conf_bridged(ifp, ES_CONF_LEVELS);
 	port.closed_by_bond = es_conf_closes(zif->bondslave_info.bond_if);
+	port.bond_unjudged = !zebra_evpn_is_es_bond_member(ifp) ||
+			     zebra_evpn_mh_member_unjudged(ifp);
 	port.ifindex = ifp->ifindex;
 	return port;
 }
@@ -96,17 +98,19 @@ static void es_conf_hold(struct interface *ifp, const struct zebra_es_conf *entr
 			 enum zebra_es_plan_turn turn)
 {
 	const struct zebra_if *zif = ifp->info;
-	struct zebra_es_plan_entry plan = { .names_interface = true };
+	struct zebra_es_plan_entry plan = { .names_interface = !!entry };
 	bool held;
 
 	if (!zif)
 		return;
 	held = CHECK_FLAG(zif->admin.reasons, ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_NO_BOND));
-	if (entry) {
-		plan.port = es_conf_port(ifp);
+	/* the turn that puts a hold lifts none, and the other way round */
+	if (held == (turn == ZEBRA_ES_PLAN_CLOSES))
+		return;
+	plan.port = es_conf_port(ifp);
+	if (entry)
 		plan.kind = zebra_es_conf_kind(entry);
-	}
-	if (!zebra_es_plan_hold_turns(entry ? &plan : NULL, held, turn))
+	if (!zebra_es_plan_hold_turns(&plan, held, turn))
 		return;
 	if (!held && zif->bondslave_info.bond_if)
 		zlog_warn("Ethernet segment %s: %s is a member of the bond %s, so nothing closes it beside the ports of the other nodes. Its link is held down. Name the bond in the segment, not the member",
@@ -117,22 +121,35 @@ static void es_conf_hold(struct interface *ifp, const struct zebra_es_conf *entr
 	zebra_if_admin_want(ifp, ZEBRA_ADMIN_NO_BOND, !held);
 }
 
-/* The device of each of these entries, by the entry that names it now: those of now or of before */
+/*
+ * The device of each of these entries, by the entry that names it now: those of now or of
+ * before. The links of a bond too: a hold there can have waited for its segment.
+ */
 static void es_conf_hold_all(const struct zebra_es_conf *confs, enum zebra_es_plan_turn turn)
 {
 	const struct zebra_es_conf *entry;
+	const struct listnode *node;
+	const struct zebra_if *zif, *member;
 	struct interface *ifp;
 
 	darr_foreach_p (confs, entry) {
 		if (!entry->ifname[0])
 			continue;
 		ifp = zebra_ns_lookup_ifp_name(zebra_ns_get(), entry->ifname);
-		if (ifp)
-			es_conf_hold(ifp,
-				     confs == es_confs ? entry
-						       : zebra_evpn_es_conf_at(entry->ifname),
-				     turn);
+		if (!ifp || !ifp->info)
+			continue;
+		es_conf_hold(ifp, zebra_evpn_es_conf_at(ifp->name), turn);
+		zif = ifp->info;
+		if (!zif->bond_info.mbr_zifs)
+			continue;
+		for (ALL_LIST_ELEMENTS_RO(zif->bond_info.mbr_zifs, node, member))
+			es_conf_hold(member->ifp, zebra_evpn_es_conf_at(member->ifp->name), turn);
 	}
+}
+
+void zebra_evpn_es_conf_judged(struct interface *member)
+{
+	es_conf_hold(member, zebra_evpn_es_conf_at(member->name), ZEBRA_ES_PLAN_OPENS);
 }
 
 struct es_conf_walk {

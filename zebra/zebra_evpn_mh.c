@@ -3018,6 +3018,7 @@ void zebra_evpn_es_settings(struct zebra_evpn_es *es)
 
 	if (es->entry == entry)
 		return;
+	es->covered = zevpn_dp_covered_entry(es->covered, es->entry, entry);
 	es->entry = entry;
 	evpn_port_entry(&es->port_lock, entry);
 	/* what bgpd said was said to the entry as it was */
@@ -3896,9 +3897,9 @@ bool zebra_evpn_is_es_bond(struct interface *ifp)
 	return !!(struct zebra_if *)zif->es_info.es;
 }
 
-bool zebra_evpn_is_es_bond_member(struct interface *ifp)
+bool zebra_evpn_is_es_bond_member(const struct interface *ifp)
 {
-	struct zebra_if *zif = ifp->info;
+	const struct zebra_if *zif = ifp->info;
 
 	return IS_ZEBRA_IF_BOND_SLAVE(zif->ifp) && zif->bondslave_info.bond_if
 	       && ((struct zebra_if *)zif->bondslave_info.bond_if->info)
@@ -3911,7 +3912,7 @@ void zebra_evpn_mh_bond_look(struct zebra_if *bond_zif)
 		zebra_evpn_es_if_oper_state_change(bond_zif, true);
 }
 
-bool zebra_evpn_mh_member_unjudged(struct interface *ifp)
+bool zebra_evpn_mh_member_unjudged(const struct interface *ifp)
 {
 	const struct zebra_if *zif = ifp->info;
 	const struct zebra_if *bond_zif;
@@ -3938,9 +3939,11 @@ static void zebra_evpn_mh_member_hold(struct zebra_if *zif)
 
 	if (!es)
 		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UNCOVERED, false);
-	else if (es->covered != ZEBRA_EVPN_ES_COVERED_NOT_KNOWN)
+	else if (es->covered != ZEBRA_EVPN_ES_COVERED_NOT_KNOWN) {
 		zebra_if_admin_want(zif->ifp, ZEBRA_ADMIN_UNCOVERED,
 				    es->covered == ZEBRA_EVPN_ES_COVERED_NOT);
+		zebra_evpn_es_conf_judged(zif->ifp);
+	}
 }
 
 static void zebra_evpn_mh_members_hold(struct zebra_if *bond_zif)
@@ -3960,11 +3963,8 @@ static void zebra_evpn_mh_members_hold(struct zebra_if *bond_zif)
  * back, for as long as its port forwards. The bond stays up and its members go
  * down: then the host leaves the link too.
  */
-void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, bool covered)
+void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, enum zebra_evpn_es_covered now)
 {
-	const enum zebra_evpn_es_covered now = covered ? ZEBRA_EVPN_ES_COVERED_BY_FILTERS
-						       : ZEBRA_EVPN_ES_COVERED_NOT;
-
 	if (es->covered == now || !es->zif)
 		return;
 	es->covered = now;

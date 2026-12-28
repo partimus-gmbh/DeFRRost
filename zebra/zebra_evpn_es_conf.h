@@ -60,6 +60,9 @@ void zebra_evpn_es_conf_device(const char *ifname);
  */
 void zebra_evpn_es_conf_closes(struct interface *ifp);
 
+/* The filters of the segment at its bond are known: a hold that waited for them goes. */
+void zebra_evpn_es_conf_judged(struct interface *member);
+
 /* The entries in the order of their ESIs. Their number is returned. */
 size_t zebra_evpn_es_conf_entries(const struct zebra_es_conf **entries);
 /* The entry with that ESI, or NULL */

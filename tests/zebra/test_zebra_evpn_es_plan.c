@@ -588,6 +588,8 @@ struct port_world {
 	bool held;
 	/* the kind of the segment at the bond, or NO_ENTRY */
 	int segment;
+	/* a pass has seen that the filters of the segment close the bond */
+	bool seen;
 };
 
 static bool closes(int kind)
@@ -597,21 +599,27 @@ static bool closes(int kind)
 
 static bool port_closed(const struct port_world *w)
 {
-	return w->held || (w->member && closes(w->segment));
+	return w->held || (w->member && closes(w->segment) && w->seen);
+}
+
+static bool wants_closed(const struct port_world *w)
+{
+	return closes(w->port) || (w->member && closes(w->bond));
 }
 
 static void port_turn(struct port_world *w, enum zebra_es_plan_turn turn)
 {
 	const struct zebra_es_plan_entry entry = {
-		.names_interface = true,
+		.names_interface = w->port != NO_ENTRY,
 		.port = { .found = true,
 			  .bridged = true,
 			  .closed_by_bond = w->member && closes(w->bond),
+			  .bond_unjudged = !w->seen,
 			  .ifindex = 1 },
-		.kind = w->port,
+		.kind = w->port == NO_ENTRY ? EVPN_ES_ENTRY_ALL_ACTIVE : w->port,
 	};
 
-	w->held ^= zebra_es_plan_hold_turns(w->port == NO_ENTRY ? NULL : &entry, w->held, turn);
+	w->held ^= zebra_es_plan_hold_turns(&entry, w->held, turn);
 }
 
 /* The steps of the plan for the bond, one by one. open: how often the port was open behind one */
@@ -629,6 +637,7 @@ static void port_pass(struct port_world *w, bool stays, unsigned int *open)
 				 steps);
 
 	for (size_t i = 0; i < n; i++) {
+		w->seen &= steps[i].op == ZEBRA_ES_PLAN_SETTINGS && closes(w->segment);
 		w->segment = steps[i].op == ZEBRA_ES_PLAN_DETACH ? NO_ENTRY : w->bond;
 		*open += stays && !port_closed(w);
 	}
@@ -647,17 +656,23 @@ static void every_commit(void)
 			continue;
 		w.bond = w.segment = from_bond;
 		w.port = from_port;
+		w.seen = closes(from_bond);
 		port_turn(&w, ZEBRA_ES_PLAN_CLOSES);
 		wrong += closes(from_port) && !port_closed(&w);
 
+		stays = wants_closed(&w);
 		w.bond = way / 32 % 4 - 1;
 		w.port = way / 128 - 1;
-		stays = closes(from_port) && closes(w.port);
+		stays &= wants_closed(&w);
 		port_turn(&w, ZEBRA_ES_PLAN_CLOSES);
 		open += stays && !port_closed(&w);
 		late += closes(w.port) && !closes(w.bond) && !w.held;
 		port_pass(&w, stays, &open);
 		wrong += w.segment != w.bond;
+		port_turn(&w, ZEBRA_ES_PLAN_OPENS);
+		open += stays && !port_closed(&w);
+		/* the pass behind the commit */
+		w.seen = closes(w.segment);
 		port_turn(&w, ZEBRA_ES_PLAN_OPENS);
 		open += stays && !port_closed(&w);
 		wrong += closes(w.port) != port_closed(&w) && !(w.member && closes(w.bond));
