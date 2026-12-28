@@ -5029,6 +5029,20 @@ static int bgp_zebra_opaque_msg_handler(ZAPI_CALLBACK_ARGS)
 	return ret;
 }
 
+static int bgp_zebra_evpn_startup_delay(ZAPI_CALLBACK_ARGS)
+{
+	uint32_t seconds;
+
+	if (!zapi_evpn_startup_delay_decode(zclient->ibuf, &seconds)) {
+		zlog_warn("EVPN_STARTUP_DELAY from zebra cannot be read");
+		return -1;
+	}
+	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
+		zlog_debug("Rx startup delay: %u s", seconds);
+	bgp_evpn_first_routes_delay(seconds);
+	return 0;
+}
+
 static zclient_handler *const bgp_handlers[] = {
 	[ZEBRA_ROUTER_ID_UPDATE] = bgp_router_id_update,
 	[ZEBRA_INTERFACE_ADDRESS_ADD] = bgp_interface_address_add,
@@ -5045,6 +5059,7 @@ static zclient_handler *const bgp_handlers[] = {
 	[ZEBRA_LOCAL_ES_EVI_DEL] = bgp_zebra_process_local_es_evi,
 	[ZEBRA_EVPN_ES_CLOSED] = bgp_zebra_process_es_closed,
 	[ZEBRA_GR_KEPT] = bgp_gr_kept_message,
+	[ZEBRA_EVPN_STARTUP_DELAY] = bgp_zebra_evpn_startup_delay,
 	[ZEBRA_VRF_INVENTORY_DONE] = bgp_gr_kept_inventory_over,
 	[ZEBRA_VNI_DEL] = bgp_zebra_process_local_vni,
 	[ZEBRA_MACIP_ADD] = bgp_zebra_process_local_macip,

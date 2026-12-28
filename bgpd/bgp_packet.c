@@ -46,6 +46,7 @@
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_df.h"
+#include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_vty.h"
@@ -338,6 +339,8 @@ static int bgp_nlri_parse_family(struct peer *peer, struct attr *attr, struct bg
 		return bgp_nlri_parse_vpn(peer, mp_withdraw ? NULL : attr,
 					  packet);
 	case SAFI_EVPN:
+		if (attr && !mp_withdraw)
+			bgp_evpn_first_routes_received(peer, attr);
 		return bgp_nlri_parse_evpn(peer, attr, packet, mp_withdraw);
 	case SAFI_FLOWSPEC:
 		return bgp_nlri_parse_flowspec(peer, attr, packet, mp_withdraw);

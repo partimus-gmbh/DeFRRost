@@ -35,6 +35,9 @@ static struct {
 	enum zapi_evpn_first_routes word;
 	uint32_t word_of;
 	bool word_there;
+	/* the session that was told the delay, and what it was told */
+	uint32_t delay_to;
+	int delay_told;
 	/*
 	 * The delay is a line of text. A load brings it (lib/command.h), and mgmtd can
 	 * bring the segments before: the default would hold a node that has none.
@@ -175,6 +178,31 @@ static void start_tell(bool routes_in)
 			  zmh_info->startup_delay_time);
 }
 
+/*
+ * bgpd gives a neighbor without a session the same time. It hears the delay behind its first
+ * word, and each other one. Not before the operator's text is read: the default would end the
+ * wait of a longer delay. Returns whether it is to be told later.
+ */
+static bool start_tell_delay(int64_t now)
+{
+	const int delay = zmh_info->startup_delay_time;
+	enum zapi_evpn_first_routes word;
+	struct stream *s;
+
+	if (!start_word(&word) || (mhs.delay_to == mhs.word_of && mhs.delay_told == delay))
+		return false;
+	if (!mhs.started_at || !start_limit_known(now))
+		return true;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("Tx startup delay: %d s", delay);
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	zapi_evpn_startup_delay_encode(s, delay);
+	zserv_send_message(zserv_find_client(ZEBRA_ROUTE_BGP, 0), s);
+	mhs.delay_to = mhs.word_of;
+	mhs.delay_told = delay;
+	return false;
+}
+
 /* attached: the segment that has just got its port, or none */
 static void start_look(const struct zebra_evpn_es *attached)
 {
@@ -190,7 +218,7 @@ static void start_look(const struct zebra_evpn_es *attached)
 	};
 	const int64_t now = monotime_ns() / 1000000;
 	int64_t look_at;
-	bool said_in;
+	bool said_in, tells_later;
 
 	event_cancel(&mhs.t_look);
 	/* the ports and their marks stay as they are when zebra ends */
@@ -210,12 +238,13 @@ static void start_look(const struct zebra_evpn_es *attached)
 
 	if (was_held != mhs.answer.hold)
 		start_tell(facts.routes_in);
+	tells_later = start_tell_delay(now) && mhs.started_at;
 
 	look_at = mhs.answer.look_at;
 	if (mhs.answer.hold && said_in)
 		look_at = MIN(look_at, now + START_QUEUE_LOOK_MS);
-	if (facts.ready && !mhs.answer.judged && !mhs.loads)
-		look_at = mhs.started_at + START_NO_LOAD_MS;
+	if (((facts.ready && !mhs.answer.judged) || tells_later) && !mhs.loads)
+		look_at = MIN(look_at ? look_at : INT64_MAX, mhs.started_at + START_NO_LOAD_MS);
 	if (look_at)
 		event_add_timer_msec(zrouter.master, start_timer, NULL, MAX(look_at - now, 0),
 				     &mhs.t_look);

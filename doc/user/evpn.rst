@@ -3756,6 +3756,10 @@ more. If a segment closes the port from then on, its own or that of its bond, th
 down until zebra has seen the filters there, with the reason ``evpn-segment-not-closed-yet``.
 What :ref:`evpn-es-filters` says of a held link holds here too.
 
+A commit that moves a segment from a bond to one of its members sets the member down first. If
+the kernel refuses that, zebra goes on and asks again after 100 ms: for so long the member can
+be open without its filters.
+
 A port with a segment can go into a bond later. To make a bond of the port ``swp5``, in the
 bridge ``br0`` with the VLANs 10 and 20:
 
@@ -3826,15 +3830,18 @@ graceful restart is in effect, goes on to believe that this node serves: it open
 bgpd has said that it does not, or when the ``restart-time`` is over, and then 3 seconds later.
 At a single-active segment graceful restart of bgpd keeps nothing open, it makes this time longer.
 
-A neighbor that is configured and does not answer is waited for, for 10 seconds. Behind a
-graceful restart of this bgpd it is ``select-defer-time``, 120 seconds when unset: the routes
-that say who is open are not read before. On a node that boots it is the 10 seconds, since
-*zebra* kept nothing (:ref:`bgp-GR-preserve-forwarding-state`). That is no matter where another node serves
+A neighbor that is configured and does not answer is waited for, since it can be the node that
+serves: for the startup delay, 180 seconds when unset, and for 10 seconds where another
+neighbor passes on routes, as a route reflector does (:ref:`evpn-mh-missing-neighbor`). Behind a
+graceful restart of this bgpd it is ``select-defer-time`` at least, 120 seconds when unset: the
+routes that say who is open are not read before. That is no matter where another node serves
 meanwhile. In two cases the VLANs are dark for that long: a node that is alone at the
 segment, and with ``modulo`` and ``hrw`` each VLAN of the node that comes back, since the
 others keep its Ethernet Segment route of before and there is no preference to put in its place.
+Beside SR OS these are not dark for that time: it drops the routes with the session and serves
+the VLANs until this node is back.
 There are two ways to have it short: take a neighbor that is gone out of the configuration, or
-set a short ``select-defer-time``. ``show bgp l2vpn evpn es <ESI>`` names those that are awaited
+set a short startup delay, and a short ``select-defer-time`` with graceful restart. ``show bgp l2vpn evpn es <ESI>`` names those that are awaited
 (``awaitedNeighbors``).
 
 **What gives a VLAN away is said when it is closed.** With ``admin-state disable``, another
@@ -3850,13 +3857,24 @@ nothing but the 3 seconds is left. Between two nodes that both know the question
 the other one goes on until it is asked. With graceful restart the others keep the last routes of
 this node until the new bgpd has its sessions, and serve from then on: the VLAN is dark until
 another node or this one has opened. In the two cases it is the wait for the neighbors and the
-3 seconds. The wait is ``select-defer-time`` only where the ``graceful-restart`` of the BGP of this
+3 seconds. ``select-defer-time`` is a part of it only where the ``graceful-restart`` of the BGP of this
 node has the ``mode`` ``restarter``. The default is ``helper``: it helps its neighbors and does not
 do it itself.
 
+.. _evpn-nodes-that-do-not-hear-each-other:
+
 Give the nodes of a segment the same route reflectors, or a session with each other
-beside them. Two nodes that lose sight of each other while each still hears another
-neighbor both open.
+beside them. **Two nodes that do not hear each other while each hears another neighbor both
+open:** two that lose sight of each other, and one that starts and does not hear the other
+in the time it waits (:ref:`evpn-mh-missing-neighbor`). A switch with a trunk to each has the
+broadcasts of a third node twice then. While the two have no way to each other no frame goes
+round. When they have one again there is a loop at that switch until their session is up and one
+of them has closed: 1.4 to 1.5 seconds, measured at a start.
+
+**SR OS as the route reflector between the nodes of a segment needs** ``rapid-update evpn``. That
+is off by default, and SR OS then holds a change back for up to 30 seconds. A planned move left
+the VLANs dark for 7 to 28 seconds so, and for 0.06 seconds with the setting. The goodbye below
+is lost without it. ``min-route-advertisement 1`` is the second best, with about 1 second.
 
 **A node that gives a VLAN up says goodbye.** When its port goes down, with ``admin-state
 disable``, or when the VLAN leaves the port, the node closes the VLAN, looks at the filters of

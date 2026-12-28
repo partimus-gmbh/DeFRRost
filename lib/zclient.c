@@ -5923,6 +5923,19 @@ stream_failure:
 	return false;
 }
 
+void zapi_evpn_startup_delay_encode(struct stream *s, uint32_t seconds)
+{
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_EVPN_STARTUP_DELAY, VRF_DEFAULT);
+	stream_putl(s, seconds);
+	stream_putw_at(s, 0, stream_get_endp(s));
+}
+
+bool zapi_evpn_startup_delay_decode(struct stream *s, uint32_t *seconds)
+{
+	return stream_getl2(s, seconds);
+}
+
 /*
  * Send capabilities message to zebra
  */

@@ -2010,6 +2010,12 @@ struct peer {
 	struct evpn_df_read evpn_read;
 	/* since when it counts for the first routes of EVPN, in ms (bgp_evpn_first_routes.c) */
 	uint64_t evpn_counted;
+	/* and since when there is no route to it, 0: there is, or it is not known */
+	uint64_t evpn_unreachable;
+	/* the first routes wait for it: a bit for each enum bgp_evpn_absent, of the last look */
+	uint8_t evpn_awaited;
+	/* it gave EVPN routes of other nodes in this session (bgp_evpn_first_routes_received()) */
+	bool evpn_passes_on;
 	/* Address families whose routes from the peer are ignored, or NULL */
 	struct peer_af_rx_disabled *af_rx_disabled[AFI_MAX][SAFI_MAX];
 	time_t readtime;     /* Last read time */
