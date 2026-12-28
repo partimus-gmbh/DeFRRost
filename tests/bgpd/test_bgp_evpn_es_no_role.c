@@ -31,12 +31,19 @@
 #include "printfrr.h"
 #include "stream.h"
 #include "vrf.h"
+#include "workqueue.h"
 #include "lib/zclient.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_aspath.h"
+#include "bgpd/bgp_attr_evpn.h"
+#include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_path.h"
+#include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
@@ -130,6 +137,8 @@ struct config {
 	const char *underlay;
 	bool disabled;
 	bool fabric, other, vrf_default;
+	/* the domain has the site of origin 65000:55 */
+	bool site;
 	/* the instances whose router ID is another one than they start with */
 	bool fabric_id, other_id, default_id;
 };
@@ -148,15 +157,18 @@ static const char *bgp_of(char *text, size_t size, bool there, unsigned int as, 
 
 static void commit(struct config to)
 {
-	char text[1536], domain[256] = "", of_default[100], fabric[100], other[100];
+	char text[1536], domain[384] = "", of_default[100], fabric[100], other[100];
 
 	/* every line of a text but the last ends with an opening brace */
 	if (to.underlay)
 		snprintfrr(domain, sizeof(domain),
 			   ",\"domain\":[{"
 			   "\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{"
-			   "\"vxlan\":{\"admin-state\":\"%s\"}}}]",
-			   to.underlay, to.disabled ? "disable" : "enable");
+			   "\"vxlan\":{\"admin-state\":\"%s\"}}%s}]",
+			   to.underlay, to.disabled ? "disable" : "enable",
+			   to.site ? ",\"evpn\":{\"mac-vrf-site-of-origin\":{\"as2\":{"
+				     "\"global-admin\":65000,\"local-admin\":55}}}"
+				   : "");
 	snprintfrr(text, sizeof(text),
 		   "{\"frr-services:services\":{\"ethernet-segment\":[{"
 		   "\"name\":\"s1\",\"esi\":\"03:00:00:5e:00:53:00:00:00:01\"},{"
@@ -696,6 +708,195 @@ static void message_is_taken_whole(void)
 	check("a message about a segment is taken whole before anybody is asked", !wrong);
 }
 
+/* A host's route of the peer with next hop and the segment, valid, in the EVPN table of bgp. */
+static struct bgp_path_info *host_route(struct bgp *bgp, const char *next_hop, bool proxy,
+					const char *communities)
+{
+	struct prefix_rd rd = { .family = AF_UNSPEC, .prefixlen = 64 };
+	struct prefix_evpn evp = {};
+	struct ipaddr no_address = {};
+	struct attr attr, *interned;
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct ethaddr mac;
+
+	str2prefix_rd("10.0.0.9:2", &rd);
+	prefix_str2mac("00:00:5e:00:53:09", &mac);
+	build_evpn_type2_prefix(&evp, 0, &mac, &no_address);
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	bgp_attr_set_ecommunity(&attr, ecommunity_str2com(communities, 0, 1));
+	bgp_attr_set_esi(&attr, &esi);
+	attr.nexthop.s_addr = inet_addr(next_hop);
+	attr.mp_nexthop_global_in = attr.nexthop;
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+	if (proxy)
+		bgp_attr_set_es_flags(&attr, ATTR_ES_PROXY_ADVERT);
+	interned = bgp_attr_intern(&attr);
+	aspath_unintern(&attr.aspath);
+
+	dest = bgp_evpn_global_node_get(bgp->rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN, &evp,
+					&rd, NULL);
+	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, bgp->peer_self, interned, dest);
+	bgp_path_info_add(dest, pi);
+	bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
+	bgp_dest_unlock_node(dest);
+	bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
+	return pi;
+}
+
+static void host_route_goes(struct bgp_path_info *pi)
+{
+	bgp_evpn_import_pass(pi, EVPN_IMPORT_END, evpn_import_everywhere);
+	bgp_path_info_reap(pi->net, pi);
+}
+
+/* The selections of bgp that wait. */
+static void selected(struct bgp *bgp)
+{
+	struct event ev = { .arg = bgp->process_queue, .master = bm->master };
+
+	while (bgp->process_queue && !work_queue_empty(bgp->process_queue)) {
+		event_cancel(&bgp->process_queue->event);
+		work_queue_run(&ev);
+	}
+}
+
+/*
+ * The routes of the neighbors stay in the table of the underlay's instance while
+ * the VXLAN transport is disabled, also in that of VRF default, which keeps the
+ * EVPN role then. A segment is of EVPN that runs: they make none.
+ */
+static void routes_without_evpn(bool in_default)
+{
+	struct config on = { .underlay = in_default ? "default" : "fabric",
+			     .fabric = !in_default,
+			     .vrf_default = true };
+	const char *where = in_default ? "VRF default" : "ul";
+	struct config off = on;
+	struct bgp_path_info *pi;
+	struct bgp *bgp;
+	char name[200];
+
+	off.disabled = true;
+	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	commit(on);
+	bgp = instance(in_default ? VRF_DEFAULT : UL_ID);
+	given("the instance has the EVPN role", bgp && bgp_get_evpn() == bgp);
+	pi = host_route(bgp, "10.0.0.9", false, "rt 65009:100");
+	given("a host of a peer makes the segment", !!bgp_evpn_es_find(&esi));
+	commit(off);
+	snprintfrr(name, sizeof(name),
+		   "%s, the VXLAN transport disabled, a host of a peer: no segment", where);
+	check(name, !bgp_evpn_es_find(&esi));
+	bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
+	snprintfrr(name, sizeof(name), "%s, the host comes again meanwhile: no segment", where);
+	check(name, !bgp_evpn_es_find(&esi));
+	commit(on);
+	snprintfrr(name, sizeof(name), "%s, the transport enabled: the host has its segment",
+		   where);
+	check(name, !!bgp_evpn_es_find(&esi));
+	host_route_goes(pi);
+	given("nothing is left of the segment", !bgp_evpn_es_find(&esi));
+}
+
+/* A setting that goes with EVPN lets routes in again that it kept out. */
+static void site_goes_with_evpn(void)
+{
+	struct config with_site = { .underlay = "fabric", .fabric = true, .site = true };
+	struct bgp_path_info *pi;
+
+	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	commit(with_site);
+	pi = host_route(instance(UL_ID), "10.0.0.9", false, "rt 65009:100 soo 65000:55");
+	with_site.disabled = true;
+	commit(with_site);
+	check("the transport and with it the site of origin goes: no segment",
+	      !bgp_evpn_es_find(&esi));
+	host_route_goes(pi);
+	given("nothing is left of the segment", !bgp_evpn_es_find(&esi));
+}
+
+/*
+ * Two peers send the host while the VXLAN transport is disabled, the one with
+ * the lower next hop as a proxy. The transport is enabled and zebra tells the
+ * segment. Then the transport goes and comes under a segment that zebra has all
+ * the while. No peer sends anything again.
+ */
+static void routes_ahead_of_evpn(bool default_bgp)
+{
+	const struct segment up = { .there = true, .up = true }, gone = {};
+	const char *beside = default_bgp ? "beside a default instance"
+					 : "without a default instance";
+	struct bgp_path_info *proxy, *plain;
+	struct bgp *ul;
+	char name[200];
+
+	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	evpn_off(TRANSPORT_DISABLED, default_bgp);
+	ul = instance(UL_ID);
+	proxy = host_route(ul, "10.0.0.8", true, "rt 65009:100");
+	plain = host_route(ul, "10.0.0.9", false, "rt 65009:100");
+	bgp_process(ul, proxy->net, proxy, AFI_L2VPN, SAFI_EVPN);
+	selected(ul);
+	given("the proxy is selected by its next hop", bgp_path_is_selected(proxy));
+
+	evpn_on(default_bgp);
+	zebra_says(&up);
+	selected(ul);
+	snprintfrr(name, sizeof(name), "hosts ahead of EVPN, %s: selected by their local segment",
+		   beside);
+	check(name, bgp_path_is_selected(plain) && !bgp_path_is_selected(proxy));
+
+	evpn_off(TRANSPORT_DISABLED, default_bgp);
+	selected(ul);
+	snprintfrr(name, sizeof(name), "EVPN goes, %s: the segment selects nothing any more",
+		   beside);
+	check(name, bgp_path_is_selected(proxy));
+
+	evpn_on(default_bgp);
+	selected(ul);
+	snprintfrr(name, sizeof(name), "EVPN comes back, %s: the segment selects again", beside);
+	check(name, bgp_path_is_selected(plain) && !bgp_path_is_selected(proxy));
+
+	zebra_says(&gone);
+	host_route_goes(proxy);
+	host_route_goes(plain);
+	given("nothing is left of the segment", !bgp_evpn_es_find(&esi));
+}
+
+/*
+ * Two peers send the host, the one with the lower next hop as a proxy, while
+ * EVPN runs. Then zebra tells the segment. Which path wins does not depend on
+ * whether a bridge domain takes the routes: those of the own site and those
+ * without a route target go nowhere.
+ */
+static void routes_by_who_takes_them(const char *which, const char *communities)
+{
+	const struct segment up = { .there = true, .up = true }, gone = {};
+	struct bgp_path_info *proxy, *plain;
+	struct bgp *ul;
+	char name[200];
+
+	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	commit((struct config){ .underlay = "fabric", .fabric = true, .site = true });
+	ul = instance(UL_ID);
+	given("the instance of ul has the EVPN role", ul && bgp_get_evpn() == ul);
+	proxy = host_route(ul, "10.0.0.8", true, communities);
+	plain = host_route(ul, "10.0.0.9", false, communities);
+	bgp_process(ul, proxy->net, proxy, AFI_L2VPN, SAFI_EVPN);
+	selected(ul);
+	given("the proxy is selected by its next hop", bgp_path_is_selected(proxy));
+
+	zebra_says(&up);
+	selected(ul);
+	snprintfrr(name, sizeof(name), "hosts %s: selected by their local segment", which);
+	check(name, bgp_path_is_selected(plain) && !bgp_path_is_selected(proxy));
+	zebra_says(&gone);
+	host_route_goes(proxy);
+	host_route_goes(plain);
+	given("nothing is left of the segment", !bgp_evpn_es_find(&esi));
+}
+
 int main(int argc, char **argv)
 {
 	model_process_startup();
@@ -715,9 +916,17 @@ int main(int argc, char **argv)
 	router_id_behind_a_move();
 	instance_ends_without_role();
 	segment_outlives_its_instance();
+	message_is_taken_whole();
+	routes_without_evpn(false);
+	routes_without_evpn(true);
+	site_goes_with_evpn();
+	routes_ahead_of_evpn(true);
+	routes_ahead_of_evpn(false);
+	routes_by_who_takes_them("of another site", "rt 65009:100");
+	routes_by_who_takes_them("of the own site", "rt 65009:100 soo 65000:55");
+	routes_by_who_takes_them("without a route target", "soo 65000:56");
 
 	/* bgpd ends with a segment in an instance that lost the EVPN role */
-	message_is_taken_whole();
 	underlay_moves();
 	printf("end.\n");
 	bm->terminating = true;

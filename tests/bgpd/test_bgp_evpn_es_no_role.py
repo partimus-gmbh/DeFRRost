@@ -60,6 +60,22 @@ for case in [
     "its VRF and its instance end, a peer holds the segment: it is down",
     "it comes back in ul2 behind that: its route is there",
     "a message about a segment is taken whole before anybody is asked",
+    "ul, the VXLAN transport disabled, a host of a peer: no segment",
+    "ul, the host comes again meanwhile: no segment",
+    "ul, the transport enabled: the host has its segment",
+    "VRF default, the VXLAN transport disabled, a host of a peer: no segment",
+    "VRF default, the host comes again meanwhile: no segment",
+    "VRF default, the transport enabled: the host has its segment",
+    "the transport and with it the site of origin goes: no segment",
+    "hosts ahead of EVPN, beside a default instance: selected by their local segment",
+    "EVPN goes, beside a default instance: the segment selects nothing any more",
+    "EVPN comes back, beside a default instance: the segment selects again",
+    "hosts ahead of EVPN, without a default instance: selected by their local segment",
+    "EVPN goes, without a default instance: the segment selects nothing any more",
+    "EVPN comes back, without a default instance: the segment selects again",
+    "hosts of another site: selected by their local segment",
+    "hosts of the own site: selected by their local segment",
+    "hosts without a route target: selected by their local segment",
 ]:
     TestBgpEvpnEsNoRole.okfail(case)
 TestBgpEvpnEsNoRole.exit_cleanly()
