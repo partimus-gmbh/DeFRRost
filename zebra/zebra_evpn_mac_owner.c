@@ -93,8 +93,10 @@ static uint32_t host_speaks(struct zevpn_mac_owners *own, const struct zevpn_mac
 		return ZEVPN_MAC_REFUSED;
 	if (own->remote != ZEVPN_MAC_REMOTE_NONE) {
 		/* the last number there is does not wrap */
-		own->seq = MAX(own->seq,
-			       own->remote_seq == UINT32_MAX ? UINT32_MAX : own->remote_seq + 1);
+		if (!ev->counted)
+			own->seq = MAX(own->seq, own->remote_seq == UINT32_MAX
+							 ? UINT32_MAX
+							 : own->remote_seq + 1);
 		remote_goes(own);
 		todo |= ZEVPN_MAC_MOVED_HERE;
 	} else if (own->host != ZEVPN_MAC_HOST_NONE && ev->elsewhere) {
@@ -102,6 +104,8 @@ static uint32_t host_speaks(struct zevpn_mac_owners *own, const struct zevpn_mac
 			own->seq++;
 		todo |= peer_goes(own);
 	}
+	if (ev->counted)
+		own->seq = MAX(own->seq, ev->seq);
 	own->host = ev->silent ? ZEVPN_MAC_HOST_SILENT : ZEVPN_MAC_HOST_HEARD;
 	own->host_static = ev->is_static;
 	return todo;
@@ -164,7 +168,8 @@ static uint32_t remote_says(struct zevpn_mac_owners *own, const struct zevpn_mac
 	uint32_t todo = 0;
 
 	/* a static route stands above a host whatever the number (RFC 7432 15.2) */
-	if (!ev->is_static && route_loses(own, ev->seq))
+	if (!ev->is_static &&
+	    (route_loses(own, ev->seq) || (ev->gives_way && zevpn_mac_is_ready(own))))
 		return ZEVPN_MAC_LOST;
 
 	if (own->host != ZEVPN_MAC_HOST_NONE) {
@@ -264,6 +269,8 @@ uint32_t zevpn_mac_step(struct zevpn_mac_owners *own, const struct zevpn_mac_fac
 	case ZEVPN_MAC_HOLD_ENDS:
 		own->peer_active = false;
 		return zevpn_mac_is_ready(own) ? 0 : ZEVPN_MAC_ASK;
+	case ZEVPN_MAC_PEERS_END:
+		return peer_goes(own);
 	}
 	return 0;
 }

@@ -92,6 +92,8 @@ enum zevpn_mac_event_type {
 	ZEVPN_MAC_REMOTE_SAYS,
 	ZEVPN_MAC_ROUTE_ENDS, /* bgpd took the route back, or it is none for this MAC any more */
 	ZEVPN_MAC_HOLD_ENDS,
+	/* the peers of the segment say no hosts of this node any more, and nothing is held */
+	ZEVPN_MAC_PEERS_END,
 	/* an IRB set of this node. Whoever had the MAC has no part in it any more */
 	ZEVPN_MAC_GATEWAY_TAKES,
 	ZEVPN_MAC_GATEWAY_ROUTE,
@@ -107,7 +109,14 @@ struct zevpn_mac_event {
 	bool from_gateway;
 	bool proxy;	/* peer: another one has it active */
 	bool needed;	/* an end: neighbors need the row, for a route those behind the network */
-	uint32_t seq;	/* peer, remote route */
+	/*
+	 * host: seq is its number by all the routes that are kept, and the one in force does
+	 * not count by itself (zevpn_hosts_seq())
+	 */
+	bool counted;
+	/* remote route: a host that was heard here keeps the MAC, whatever the number is */
+	bool gives_way;
+	uint32_t seq;	/* peer, remote route, and a host that is counted */
 	bool anycast;	/* a set that takes the MAC */
 	bool announced; /* a set's route: it comes, or it goes */
 };
