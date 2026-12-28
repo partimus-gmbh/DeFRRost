@@ -38,11 +38,12 @@ sys.path.append(CWD)
 import mode_cases as cases
 from downstream import ES_PORT, Ruler, drop_from, drop_nothing, run
 from lib import topotest
-from lib.mgmt_edit import edits_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 from mode_drivers import Configured
 from mode_lab import (
     ESI,
     LO,
+    PEER,
     VLANS,
     closed,
     known_unicast_passes,
@@ -71,8 +72,12 @@ ACCEPT = (17, "802.1Q")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
     for tgen in lab(request):
-        # a neighbor of leaf1 alone would hold it when the other leaves do not
+        # a neighbor of leaf1 alone would hold it when the other leaves do not. It is gone
+        # for good, and says so, or each start waits for it
         tgen.exabgp.stop()
+        gone = {"address": PEER, "remote-as": 65000, "admin-state": "disable"}
+        bgp = {"frr-bgp:bgp": {"neighbor": [gone]}}
+        edit_ok(tgen.gears["leaf1"], "merge", cases.DEFAULT_BGP, bgp)
         for name in LEAVES:
             script_ready(tgen.gears[name])
         yield tgen

@@ -90,8 +90,10 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 FLOW_LOST_MS = 500
 # an election waits for 3 s, and the first frame behind it is up to a second late
 DARK_MS = 4000
-# in s, how long a neighbor is waited for that is configured and has no session
+# in s, for a neighbor without a session where another one passes routes on
 NO_SESSION = 10
+# a neighbor that nobody has, in the network of the uplink, so that there is a route
+GONE = "10.0.0.9"
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 NEIGHBOR = BGP + "/neighbor[address='%s']"
 
@@ -450,20 +452,19 @@ def test_no_word_until_the_limit(mode, leaf):
 
 @pytest.mark.parametrize(
     "delay, defer, reflects",
-    [(LONG, 25, True), (SHORT, 60, True), (LONG, 60, False)],
-    ids=["the-table", "the-delay", "no-table"],
+    [(SHORT * 2, SHORT, True), (SHORT, 60, True), (SHORT * 2, 60, False)],
+    ids=["behind-the-table", "in-front-of-the-table", "no-table"],
 )
 def test_an_evpn_neighbor_is_gone(
     mode, leaf, delay, defer, reflects, record_property
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    """leaf2 restarts gracefully by its configuration, and one of its neighbors never
-    comes. As a route reflector it has a table that holds all routes back until that
-    wait is over: the port opens then, or when the delay is over. One that reflects
-    nothing has a zebra that kept nothing, so no table waits, and the port opens when
-    the time for a neighbor without a session is over."""
+    """One of the neighbors never comes. It can be the one that serves, so the port opens
+    when the delay is over and not before. That is so whether leaf2 restarts gracefully
+    by its configuration as a route reflector, which has a table that holds all routes
+    back for a time of its own, or reflects nothing and no table waits."""
     restart = {"mode": "restarter", "select-defer-time": defer}
     gone = {
-        "address": "192.0.2.9",
+        "address": GONE,
         "remote-as": 65000,
         "address-family": {"l2vpn-evpn": {"route-reflector-client": reflects}},
     }
@@ -481,25 +482,79 @@ def test_an_evpn_neighbor_is_gone(
             10,
             "bgpd says whether its table waits",
         )
-        # a neighbor without a session has NO_SESSION where no table waits
-        held = NO_SESSION + 2 if reflects else NO_SESSION - 2
-        stays(leaf, HELD, held - (time.monotonic() - begin))
+        # the hold began with zebra, some seconds in front of the link
+        stays(leaf, HELD, delay - 8 - (time.monotonic() - begin))
+        election = evpn_bgp_es(leaf, ESI)["election"]
+        awaited = [peer["peer"] for peer in election.get("awaitedNeighbors", [])]
+        assert awaited == [gone["address"]], election
         is_now(leaf, OPEN, 60)
         opened = time.monotonic() - begin
         record_property("the port opens, s", opened)
-        if not reflects:
-            assert opened < NO_SESSION + 10
-            assert says(leaf) == (False, "in")
-        elif delay == LONG:
-            assert defer - 5 < opened < defer + 10
-            assert says(leaf) == (False, "in")
+        assert opened < delay + 10
+        # bgpd counts the same time from its first session, so it can be as far as zebra
+        assert not says(leaf)[0]
+        if defer < delay:
             assert _knows_flood(leaf)
-        else:
-            assert opened < delay + 10
-            assert says(leaf) == (False, "awaited")
     finally:
         edit_ok(leaf, "remove", BGP + "/graceful-restart")
         edit_ok(leaf, "remove", NEIGHBOR % gone["address"])
+
+
+def _hears(leaf, peer):
+    "bgpd has a session with this neighbor."
+    out = json.loads(leaf.vtysh_cmd("show bgp l2vpn evpn summary json"))
+    return out.get("peers", {}).get(peer, {}).get("state") == "Established"
+
+
+def test_the_one_that_serves_comes_late(mode, leaf):
+    """leaf3 is heard at once and leaf1, which serves, 20 seconds later. The port waits
+    for it, or the host has its broadcasts of both."""
+    rules = ("INPUT -p tcp -s %s -j DROP", "OUTPUT -p tcp -d %s -j DROP")
+    rules = [rule % vtep("leaf1") for rule in rules]
+    _boots(leaf, mode)
+    is_now(leaf, HELD, 60)
+    for rule in rules:
+        leaf.cmd_raises("iptables -I " + rule)
+    try:
+        set_uplink(leaf, "up")
+        topotest.expect_within(
+            lambda: _hears(leaf, vtep("leaf3")), True, 30, "the session of leaf3"
+        )
+        stays(leaf, HELD, 20)
+        assert not _hears(leaf, vtep("leaf1"))
+        assert says(leaf) == (True, "awaited")
+    finally:
+        for rule in rules:
+            leaf.cmd_raises("iptables -D " + rule)
+    is_now(leaf, OPEN, 60)
+    assert says(leaf) == (False, "in")
+    converged(running())
+
+
+def test_a_missing_neighbor_that_can_not_serve(mode, leaf):
+    """Another neighbor never comes. It has 10 seconds, whatever the delay: leaf3 is a
+    route reflector and names who serves."""
+    leaf3 = running().gears["leaf3"]
+    clients = [NEIGHBOR % vtep(n) + "/address-family/l2vpn-evpn" for n in ES_LEAVES]
+    gone = {"address": GONE, "remote-as": 65000}
+    for path in clients:
+        data = {"frr-bgp:l2vpn-evpn": {"route-reflector-client": True}}
+        edit_ok(leaf3, "merge", path, data)
+    edit_ok(leaf, "merge", BGP, {"frr-bgp:bgp": {"neighbor": [gone]}})
+    try:
+        _boots(leaf, mode)
+        is_now(leaf, HELD, 60)
+        set_uplink(leaf, "up")
+        topotest.expect_within(
+            lambda: _hears(leaf, vtep("leaf3")), True, 30, "the session of leaf3"
+        )
+        stays(leaf, HELD, NO_SESSION - 3)
+        is_now(leaf, OPEN, 10)
+        assert says(leaf) == (False, "in")
+    finally:
+        edit_ok(leaf, "remove", NEIGHBOR % gone["address"])
+        for path in clients:
+            edit_ok(leaf3, "remove", path + "/route-reflector-client")
 
 
 def test_bgpd_never_starts(mode, leaf):
