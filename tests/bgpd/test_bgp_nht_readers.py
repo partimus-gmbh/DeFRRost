@@ -17,6 +17,14 @@ CASES = [
     "the BGP-LS prefix of a withdrawn route that dampening keeps",
     "the IGP metric that an import map writes as the MED",
     "the IGP metric that an import map writes as the AIGP metric",
+    "the IGP metric of an EVPN prefix route that an import map writes as the MED",
+    "the IGP metric of an EVPN prefix route that an import map writes as the AIGP metric",
+    "an import map that reads the metric, the route moves to an entry with an answer",
+    "an import map that reads the metric, the route moves to an entry without an answer",
+    "an import map that reads the metric, the route moves out of a lost next hop",
+    "an import map that reads the metric, the route moves to a lost next hop",
+    "an import with a next hop for others, the VPN route goes elsewhere",
+    "an import with a next hop for others, the EVPN prefix route goes elsewhere",
 ]
 
 for case in CASES:

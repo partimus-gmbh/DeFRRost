@@ -30,6 +30,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import retry, shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edit_ok, vrf_xpath
 from lib.topolog import logger
 
 # Required to instantiate the topology builder class.
@@ -204,6 +205,53 @@ def test_protocols_convergence():
         tgen.gears["r2"], "vrf1", "10.201.0.0/24"
     )
     assert success is True, "network 10.201.0.0/24 invalid for MPLS: not found on r2"
+
+
+def test_import_map_beside_the_one_of_the_neighbor():
+    """
+    The route map of the neighbor accepts VPN routes over the tunnel. One of the
+    import that sets something else takes nothing of that back.
+    """
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    lib = "/frr-route-map:lib"
+    bgp = vrf_xpath("vrf1", "/frr-bgp:bgp")
+    leaking = "/address-family/ipv4-unicast/vpn-leaking"
+    action = {
+        "action": "frr-route-map:set-metric",
+        "rmap-set-action": {"value": 5},
+    }
+    entry = {"sequence": 10, "action": "permit", "set-action": [action]}
+    route_map = {"name": "metric", "entry": [entry]}
+    leaf = {"import-route-map": "metric"}
+    content = {"address-family": {"ipv4-unicast": {"vpn-leaking": leaf}}}
+
+    def route(metric):
+        out = json.loads(r1.vtysh_cmd("show ip route vrf vrf1 10.200.0.0/24 json"))
+        found = [
+            (r.get("metric"), r.get("installed"), hop.get("interfaceName"))
+            for r in out.get("10.200.0.0/24", [])
+            for hop in r["nexthops"]
+            if hop.get("fib")
+        ]
+        wanted = [(metric, True, "r1-gre0")]
+        return None if found == wanted else found
+
+    _, result = topotest.run_and_expect(partial(route, 0), None, count=30, wait=1)
+    assert result is None, "before the map: %s" % result
+    edit_ok(r1, "merge", lib, {"frr-route-map:lib": {"route-map": [route_map]}})
+    edit_ok(r1, "merge", bgp, {"frr-bgp:bgp": content})
+    try:
+        _, result = topotest.run_and_expect(partial(route, 5), None, count=30, wait=1)
+        assert result is None, "with the map: %s" % result
+    finally:
+        edit_ok(r1, "remove", bgp + leaking + "/import-route-map")
+        edit_ok(r1, "remove", lib + "/route-map[name='metric']")
+    _, result = topotest.run_and_expect(partial(route, 0), None, count=30, wait=1)
+    assert result is None, "behind the map: %s" % result
 
 
 def test_promiscuity_no_route_reset():

@@ -154,7 +154,9 @@ module frr-route-map {
   identity ipv4-next-hop {
     base rmap-set-type;
     description
-      "Set IPv4 address of the next hop";
+      "Set IPv4 address of the next hop. In a map of a VRF's VPN
+       import or export it is told to neighbors alone: packets go
+       where the route goes that is imported or exported.";
   }
 
   identity ipv6-next-hop {

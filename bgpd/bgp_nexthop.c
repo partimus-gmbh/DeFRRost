@@ -702,13 +702,51 @@ static void bgp_connected_cleanup(struct route_table *table,
 	bgp_dest_set_bgp_connected_ref_info(bn, NULL);
 }
 
+/*
+ * address, the whole of it, is one of this router in bgp: of an interface, or
+ * of a tunnel. dropped: it is the next hop of an EVPN route that a neighbor
+ * sent, which goes for it, and which is asked for again when the tunnel ends.
+ */
+bool bgp_nexthop_is_own(struct bgp *bgp, const struct prefix *address, bool dropped)
+{
+	struct bgp_addr local = {};
+	struct tip_addr tunnel = {}, *tip;
+
+	prefix_copy(&local.p, address);
+	if (hash_lookup(bgp->address_hash, &local))
+		return true;
+	if (address->family != AF_INET || !hashcount(bgp->tip_hash))
+		return false;
+	ipaddr_set_v4(&tunnel.addr, address->u.prefix4);
+	tip = hash_lookup(bgp->tip_hash, &tunnel);
+	if (!tip)
+		return false;
+	tip->dropped = tip->dropped || dropped;
+	return true;
+}
+
+/* address can be the next hop of no route in bgp: by its range, or it is one of this router */
+bool bgp_nexthop_is_martian(struct bgp *bgp, const struct prefix *address, bool dropped)
+{
+	const struct in6_addr *ipv6 = &address->u.prefix6;
+
+	if (address->family == AF_INET &&
+	    (address->u.prefix4.s_addr == INADDR_ANY ||
+	     !ipv4_unicast_valid(&address->u.prefix4, cmd_allow_reserved_ranges_get())))
+		return true;
+	if (address->family == AF_INET6 &&
+	    (IN6_IS_ADDR_UNSPECIFIED(ipv6) || IN6_IS_ADDR_LOOPBACK(ipv6) ||
+	     IN6_IS_ADDR_MULTICAST(ipv6)))
+		return true;
+	return bgp_nexthop_is_own(bgp, address, dropped);
+}
+
 bool bgp_nexthop_self(struct bgp *bgp, afi_t afi, uint8_t type,
 		      uint8_t sub_type, struct attr *attr,
 		      struct bgp_dest *dest)
 {
 	uint8_t new_afi = afi == AFI_IP ? AF_INET : AF_INET6;
-	struct bgp_addr tmp_addr = {{0}}, *addr = NULL;
-	struct tip_addr tmp_tip, *tip = NULL;
+	struct prefix address = {};
 	const struct prefix *p = bgp_dest_get_prefix(dest);
 	bool is_bgp_static_route =
 		((type == ZEBRA_ROUTE_BGP) && (sub_type == BGP_ROUTE_STATIC))
@@ -718,69 +756,40 @@ bool bgp_nexthop_self(struct bgp *bgp, afi_t afi, uint8_t type,
 	if (!is_bgp_static_route)
 		new_afi = BGP_ATTR_NEXTHOP_AFI_IP6(attr) ? AF_INET6 : AF_INET;
 
-	tmp_addr.p.family = new_afi;
+	address.family = new_afi;
 	switch (new_afi) {
 	case AF_INET:
 		if (is_bgp_static_route) {
-			tmp_addr.p.u.prefix4 = p->u.prefix4;
-			tmp_addr.p.prefixlen = p->prefixlen;
+			address.u.prefix4 = p->u.prefix4;
+			address.prefixlen = p->prefixlen;
 		} else {
 			/* Here we need to find out which nexthop to be used*/
 			if (bgp_attr_exists(attr, BGP_ATTR_NEXT_HOP)) {
-				tmp_addr.p.u.prefix4 = attr->nexthop;
-				tmp_addr.p.prefixlen = IPV4_MAX_BITLEN;
+				address.u.prefix4 = attr->nexthop;
+				address.prefixlen = IPV4_MAX_BITLEN;
 			} else if ((attr->mp_nexthop_len) &&
 				   ((attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV4) ||
 				    (attr->mp_nexthop_len == BGP_ATTR_NHLEN_VPNV4))) {
-				tmp_addr.p.u.prefix4 =
-					attr->mp_nexthop_global_in;
-				tmp_addr.p.prefixlen = IPV4_MAX_BITLEN;
+				address.u.prefix4 = attr->mp_nexthop_global_in;
+				address.prefixlen = IPV4_MAX_BITLEN;
 			} else
 				return false;
 		}
 		break;
 	case AF_INET6:
 		if (is_bgp_static_route) {
-			tmp_addr.p.u.prefix6 = p->u.prefix6;
-			tmp_addr.p.prefixlen = p->prefixlen;
+			address.u.prefix6 = p->u.prefix6;
+			address.prefixlen = p->prefixlen;
 		} else {
-			tmp_addr.p.u.prefix6 = attr->mp_nexthop_global;
-			tmp_addr.p.prefixlen = IPV6_MAX_BITLEN;
+			address.u.prefix6 = attr->mp_nexthop_global;
+			address.prefixlen = IPV6_MAX_BITLEN;
 		}
 		break;
 	default:
 		break;
 	}
 
-	addr = hash_lookup(bgp->address_hash, &tmp_addr);
-	if (addr)
-		return true;
-
-	if (new_afi == AF_INET && hashcount(bgp->tip_hash)) {
-		memset(&tmp_tip, 0, sizeof(tmp_tip));
-		ipaddr_set_v4(&tmp_tip.addr, attr->nexthop);
-
-		if (bgp_attr_exists(attr, BGP_ATTR_NEXT_HOP)) {
-			IPV4_ADDR_COPY(&tmp_tip.addr.ipaddr_v4, &attr->nexthop);
-		} else if ((attr->mp_nexthop_len) &&
-			   ((attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV4) ||
-			    (attr->mp_nexthop_len == BGP_ATTR_NHLEN_VPNV4))) {
-			IPV4_ADDR_COPY(&tmp_tip.addr.ipaddr_v4, &attr->mp_nexthop_global_in);
-		} else if ((attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL) ||
-			   (attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL) ||
-			   (attr->mp_nexthop_len == BGP_ATTR_NHLEN_VPNV6_GLOBAL) ||
-			   (attr->mp_nexthop_len == BGP_ATTR_NHLEN_VPNV6_GLOBAL_AND_LL)) {
-			ipaddr_set_v6(&tmp_tip.addr, &attr->mp_nexthop_global);
-		}
-
-		tip = hash_lookup(bgp->tip_hash, &tmp_tip);
-		if (tip) {
-			tip->dropped = tip->dropped || afi == AFI_L2VPN;
-			return true;
-		}
-	}
-
-	return false;
+	return bgp_nexthop_is_own(bgp, &address, afi == AFI_L2VPN);
 }
 
 bool bgp_hostroute_self(struct bgp *bgp, const struct prefix *p)

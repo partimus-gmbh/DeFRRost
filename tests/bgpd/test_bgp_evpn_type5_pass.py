@@ -156,6 +156,8 @@ CHECKS += [
     "default-originate and a default route of a neighbor in both modes",
     "gateway IP: a reaped route that is still held is not taken back",
     "gateway IP: a walk writes a route again that has another label",
+    "gateway IP: the reason for none waits for the route to be made again",
+    "gateway IP: the reason for none is the next hop that the export map gave",
     "gateway IP, deferred: the metric of a next hop makes no route again",
     "gateway IP, deferred: the metric of a next hop",
     "gateway IP, deferred: a map reads each new metric of the next hop",

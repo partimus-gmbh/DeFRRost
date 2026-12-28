@@ -44,6 +44,7 @@ t5's leaf.
 import json
 import os
 import sys
+from contextlib import contextmanager
 from functools import partial
 
 import pytest
@@ -736,6 +737,145 @@ def test_gateway_ip_follows_the_leaf():
     _set_family("t5", None)
     _expect_t5_gateways(None)
     _expect_state("t5", "source-instance")
+
+
+NEXT_HOPS = {"ipv4": "192.0.2.1", "ipv6": "2001:db8:2::1"}
+
+
+@contextmanager
+def _export_next_hops(vrf, prefixes):
+    "vrf exports both families with next hops of its own, the VPN has them."
+    r1 = get_topogen().gears["r1"]
+    edits = []
+    for family, address in NEXT_HOPS.items():
+        content = {"vpn-leaking": {"export-next-hop": address}}
+        content = {"address-family": {"%s-unicast" % family: content}}
+        content = {"name": vrf, "frr-bgp:bgp": content}
+        edits.extend(vrf_edits("merge", {"frr-vrf:vrf": [content]}))
+    edits_ok(r1, edits)
+    try:
+        for prefix in prefixes:
+
+            def copy(prefix=prefix):
+                output = r1.vtysh_cmd(
+                    "show bgp %s vpn %s json" % (_family(prefix), prefix), isjson=True
+                )
+                return [path["nexthops"][0].get("ip") for path in _paths_of(output)]
+
+            wanted = [NEXT_HOPS[_family(prefix)]]
+            _, found = topotest.run_and_expect(copy, wanted, count=60, wait=1)
+            assert found == wanted, "r1: VPN copy of %s: %s" % (prefix, found)
+        yield
+    finally:
+        leaf = "[name='%s']/frr-bgp:bgp/address-family/%s-unicast/vpn-leaking"
+        leaf = VRF + leaf + "/export-next-hop"
+        edits_ok(r1, [("remove", leaf % (vrf, name), None) for name in NEXT_HOPS])
+
+
+def _running():
+    """The topology with all daemons. A case that failed before does not skip
+    this one: it took back what it had set."""
+    tgen = get_topogen()
+    for router in tgen.routers().values():
+        down = router.check_router_running()
+        if down:
+            pytest.skip(down)
+    return tgen
+
+
+@pytest.mark.parametrize("vrf", ["default", "blue"])
+def test_direct_with_export_next_hop(vrf):
+    """A next hop for the export is for other routers. The copies of an
+    instance that has one go on to r2's VTEP, on the SVI of its L3VNI."""
+    r1 = _running().gears["r1"]
+    source = {"default": HUB, "blue": BLUE}[vrf]
+    way = {"dev": "vlan%d" % source["vid"], "gateway": R2_VTEP, "encap": None}
+    _set_family("t4", "direct")
+    try:
+        with _export_next_hops(vrf, source["prefixes"]):
+            for prefix in source["prefixes"]:
+                _expect_kernel(r1, "t4", prefix, [way])
+    finally:
+        _set_family("t4", None)
+    _expect_state("t4", "source-instance")
+
+
+def test_gateway_ip_with_export_next_hop():
+    """A next hop for blue's export is not the gateway IP that t5 announces for
+    a direct copy: that is where the packets go."""
+    _running()
+    _set_family("t5", "direct")
+    try:
+        _expect_t5_gateways(R2_VTEP)
+        with _export_next_hops("blue", BLUE["prefixes"]):
+            _expect_t5_gateways(R2_VTEP)
+    finally:
+        _set_family("t5", None)
+    _expect_t5_gateways(None)
+
+
+@contextmanager
+def _kernel_route_of_blue(route):
+    "blue announces its kernel routes, of which route is one."
+    r1 = _running().gears["r1"]
+    edits = []
+    family = "ipv6" if ":" in route[0] else "ipv4"
+    content = {"address-family": {}}
+    content["address-family"][family + "-unicast"] = {
+        "redistribute": [{"protocol": "kernel"}]
+    }
+    content = {"name": "blue", "frr-bgp:bgp": content}
+    edits.extend(vrf_edits("merge", {"frr-vrf:vrf": [content]}))
+    r1.cmd_raises("ip address add 10.7.0.1/24 dev vlan200")
+    r1.cmd_raises("ip route replace %s vrf blue via %s" % route)
+    edits_ok(r1, edits)
+    try:
+        yield r1
+    finally:
+        leaf = "[name='blue']/frr-bgp:bgp/address-family/%s-unicast/redistribute"
+        leaf = VRF + leaf % family + "[protocol='kernel']"
+        edits_ok(r1, [("remove", leaf, None)])
+        r1.run("ip route del %s vrf blue" % route[0])
+        r1.run("ip address del 10.7.0.1/24 dev vlan200")
+
+
+def _expect_gateway(prefix, gateway):
+    "r2 has t5's IP prefix route of prefix with that gateway IP, None for without."
+
+    def gateways():
+        return _t5_gateways().get(prefix)
+
+    _, found = topotest.run_and_expect(gateways, [gateway], count=30, wait=1)
+    assert found == [gateway], "r2: gateway IP of %s: %s, expected %s" % (
+        prefix,
+        found,
+        gateway,
+    )
+
+
+@pytest.mark.parametrize("own_next_hop", [False, True])
+def test_gateway_ip_follows_a_move(own_next_hop):
+    """A route of blue goes over another gateway: so does the gateway IP that
+    t5 announces, also when the export's next hop keeps the copies as they are."""
+    prefix = "198.18.7.0/24"
+    with _kernel_route_of_blue((prefix, "10.7.0.2")) as r1:
+        _expect_gateway(prefix, "10.7.0.2")
+        if not own_next_hop:
+            r1.cmd_raises("ip route replace %s vrf blue via 10.7.0.3" % prefix)
+            _expect_gateway(prefix, "10.7.0.3")
+            return
+        with _export_next_hops("blue", [prefix]):
+            _expect_gateway(prefix, "10.7.0.2")
+            r1.cmd_raises("ip route replace %s vrf blue via 10.7.0.3" % prefix)
+            _expect_gateway(prefix, "10.7.0.3")
+
+
+def test_no_gateway_ip_for_a_link_local_next_hop():
+    """Another router knows nothing of the link of a link-local address: the
+    route goes to this VTEP, as one without a next hop."""
+    prefix = "2001:db8:117::/64"
+    with _kernel_route_of_blue((prefix, "fe80::2 dev vlan200")):
+        _expect_gateway(prefix, None)
 
 
 def test_memory_leak():

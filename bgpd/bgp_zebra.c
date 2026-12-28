@@ -1151,8 +1151,52 @@ int bgp_zebra_get_table_range(struct zclient *zc, uint32_t chunk_size,
 	return 0;
 }
 
-static bool update_ipv4nh_for_route_install(int nh_othervrf, struct bgp *nh_bgp,
-					    struct in_addr *nexthop,
+/*
+ * The next hop of copy, a copy between a VRF and the VPN, for zebra: the way of
+ * its first source. Its own attribute has the next hop that others are told.
+ */
+static bool bgp_zebra_copy_hop(const struct bgp_path_info *copy, const struct prefix *p,
+			       struct zapi_nexthop *api_nh)
+{
+	const struct bgp_path_way way = bgp_path_way(copy);
+
+	api_nh->vrf_id = way.instance->vrf_id;
+	if (copy->attr->nh_type == NEXTHOP_TYPE_BLACKHOLE) {
+		api_nh->type = NEXTHOP_TYPE_BLACKHOLE;
+		api_nh->bh_type = copy->attr->bh_type;
+		return true;
+	}
+	if (way.kind == BGP_PATH_HOP_DEVICE) {
+		api_nh->type = NEXTHOP_TYPE_IFINDEX;
+		api_nh->ifindex = way.link;
+		return true;
+	}
+	if (way.address.family == AF_INET && p->family == AF_INET) {
+		api_nh->type = NEXTHOP_TYPE_IPV4;
+		api_nh->gate.ipv4 = way.address.u.prefix4;
+	} else {
+		api_nh->type = NEXTHOP_TYPE_IPV6;
+		if (way.address.family == AF_INET)
+			ipv4_to_ipv4_mapped_ipv6(&api_nh->gate.ipv6, way.address.u.prefix4);
+		else
+			api_nh->gate.ipv6 = way.address.u.prefix6;
+	}
+	if (bgp_path_forwards_by_evpn(copy)) {
+		/* on link, on the L3VNI of the source */
+		api_nh->type = api_nh->type == NEXTHOP_TYPE_IPV4 ? NEXTHOP_TYPE_IPV4_IFINDEX
+								 : NEXTHOP_TYPE_IPV6_IFINDEX;
+		SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN);
+		SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_ONLINK);
+	} else if (way.address.family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&way.address.u.prefix6)) {
+		if (!way.link)
+			return false;
+		api_nh->type = NEXTHOP_TYPE_IPV6_IFINDEX;
+		api_nh->ifindex = way.link;
+	}
+	return true;
+}
+
+static bool update_ipv4nh_for_route_install(struct bgp *nh_bgp, struct in_addr *nexthop,
 					    struct attr *attr, bool is_evpn,
 					    struct zapi_nexthop *api_nh)
 {
@@ -1162,8 +1206,7 @@ static bool update_ipv4nh_for_route_install(int nh_othervrf, struct bgp *nh_bgp,
 	api_nh->vrf_id = nh_bgp->vrf_id;
 
 	/* Need to set fields appropriately for EVPN routes imported into
-	 * a VRF (which are programmed as onlink on l3-vni SVI) as well as
-	 * connected routes leaked into a VRF.
+	 * a VRF (which are programmed as onlink on l3-vni SVI).
 	 */
 	if (attr->nh_type == NEXTHOP_TYPE_BLACKHOLE) {
 		api_nh->type = attr->nh_type;
@@ -1181,21 +1224,15 @@ static bool update_ipv4nh_for_route_install(int nh_othervrf, struct bgp *nh_bgp,
 			SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN);
 			SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_ONLINK);
 		}
-	} else if (nh_othervrf && api_nh->gate.ipv4.s_addr == INADDR_ANY) {
-		api_nh->type = NEXTHOP_TYPE_IFINDEX;
-		api_nh->ifindex = attr->nh_ifindex;
 	} else
 		api_nh->type = NEXTHOP_TYPE_IPV4;
 
 	return true;
 }
 
-static bool update_ipv6nh_for_route_install(int nh_othervrf, struct bgp *nh_bgp,
-					    struct in6_addr *nexthop,
-					    ifindex_t ifindex,
-					    struct bgp_path_info *pi,
-					    struct bgp_path_info *best_pi,
-					    bool is_evpn,
+static bool update_ipv6nh_for_route_install(struct bgp *nh_bgp, struct in6_addr *nexthop,
+					    ifindex_t ifindex, struct bgp_path_info *pi,
+					    struct bgp_path_info *best_pi, bool is_evpn,
 					    struct zapi_nexthop *api_nh)
 {
 	struct attr *attr;
@@ -1220,19 +1257,6 @@ static bool update_ipv6nh_for_route_install(int nh_othervrf, struct bgp *nh_bgp,
 			api_nh->type = NEXTHOP_TYPE_IPV6_IFINDEX;
 			SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN);
 			SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_ONLINK);
-		}
-	} else if (nh_othervrf) {
-		if (IN6_IS_ADDR_UNSPECIFIED(nexthop)) {
-			api_nh->type = NEXTHOP_TYPE_IFINDEX;
-			api_nh->ifindex = attr->nh_ifindex;
-		} else if (IN6_IS_ADDR_LINKLOCAL(nexthop)) {
-			if (ifindex == 0)
-				return false;
-			api_nh->type = NEXTHOP_TYPE_IPV6_IFINDEX;
-			api_nh->ifindex = ifindex;
-		} else {
-			api_nh->type = NEXTHOP_TYPE_IPV6;
-			api_nh->ifindex = 0;
 		}
 	} else {
 		if (IN6_IS_ADDR_LINKLOCAL(nexthop)) {
@@ -1424,7 +1448,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 	mpls_label_t *labels;
 	uint8_t num_labels = 0;
 	mpls_label_t nh_label;
-	int nh_othervrf;
+	bool leaked;
 	bool nh_updated = false;
 	uint32_t ttl = 0;
 	uint32_t bos = 0;
@@ -1550,8 +1574,8 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		 * multipaths of a route may be leaked copies and paths of its
 		 * own instance alike, whichever the best one is
 		 */
-		nh_othervrf = mpinfo->extra && mpinfo->extra->vrfleak &&
-			      mpinfo->extra->vrfleak->bgp_orig;
+		leaked = mpinfo->extra && mpinfo->extra->vrfleak &&
+			 mpinfo->extra->vrfleak->bgp_orig;
 
 		/* the path's own forwarding, not the one of its origin */
 		forwards_by_evpn = bgp_path_forwards_by_evpn(mpinfo);
@@ -1561,8 +1585,10 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 			/* it is a host, on no link that a single hop could ask for */
 			if (allow_recursion)
 				*allow_recursion = true;
+		} else if (leaked) {
+			nh_updated = bgp_zebra_copy_hop(mpinfo, p, api_nh);
 		} else if (nh_family == AF_INET) {
-			nh_updated = update_ipv4nh_for_route_install(nh_othervrf, bgp_orig,
+			nh_updated = update_ipv4nh_for_route_install(bgp_orig,
 								     &mpinfo_cp->attr->nexthop,
 								     mpinfo_cp->attr,
 								     forwards_by_evpn, api_nh);
@@ -1575,14 +1601,13 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 
 			if (!nexthop)
 				nh_updated =
-					update_ipv4nh_for_route_install(nh_othervrf, bgp_orig,
+					update_ipv4nh_for_route_install(bgp_orig,
 									&mpinfo_cp->attr->nexthop,
 									mpinfo_cp->attr,
 									forwards_by_evpn, api_nh);
 			else
-				nh_updated = update_ipv6nh_for_route_install(nh_othervrf, bgp_orig,
-									     nexthop, ifindex,
-									     mpinfo, info,
+				nh_updated = update_ipv6nh_for_route_install(bgp_orig, nexthop,
+									     ifindex, mpinfo, info,
 									     forwards_by_evpn,
 									     api_nh);
 		}

@@ -2438,6 +2438,26 @@ tests_bgpd_test_bgp_path_nht_model_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_path_nht_model_SOURCES = tests/bgpd/test_bgp_path_nht_model.c
 EXTRA_DIST += tests/bgpd/test_bgp_path_nht_model.py
 
+# where the packets of a copied route go, and what other routers are told
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_path_hop
+endif
+tests_bgpd_test_bgp_path_hop_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_path_hop_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_path_hop_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_path_hop_SOURCES = tests/bgpd/test_bgp_path_hop.c
+EXTRA_DIST += tests/bgpd/test_bgp_path_hop.py
+
+# what the readers of the next hops of a copied route make of them
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_path_hop_readers
+endif
+tests_bgpd_test_bgp_path_hop_readers_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_path_hop_readers_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_path_hop_readers_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_path_hop_readers_SOURCES = tests/bgpd/test_bgp_path_hop_readers.c
+EXTRA_DIST += tests/bgpd/test_bgp_path_hop_readers.py
+
 # paths while something changes that their next-hop question depends on
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_path_nht_inputs

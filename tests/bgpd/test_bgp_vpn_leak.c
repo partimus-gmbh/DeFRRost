@@ -2620,7 +2620,6 @@ struct imp_copy {
 	uint8_t num_labels;
 	uint32_t flags;
 	const struct bgp *bgp_orig;
-	struct prefix nexthop_orig;
 	bool evpn_forwarding;
 	uint32_t srte_color;
 	const struct peer *peer_orig;
@@ -2747,7 +2746,6 @@ static void imp_take(struct imp_snapshot *snap)
 				c->flags = pi->flags & (BGP_PATH_VALID | BGP_PATH_ANNC_NH_SELF |
 							BGP_PATH_ACCEPT_OWN);
 				c->bgp_orig = pi->extra->vrfleak->bgp_orig;
-				prefix_copy(&c->nexthop_orig, &pi->extra->vrfleak->nexthop_orig);
 				c->evpn_forwarding = pi->extra->vrfleak->evpn_forwarding;
 				c->srte_color = pi->extra->srte_color;
 				c->peer_orig = pi->extra->vrfleak->peer_orig;
@@ -2783,8 +2781,6 @@ static const char *imp_differs(const struct imp_copy *a, const struct imp_copy *
 		return "valid, next hop self or accept-own";
 	if (a->bgp_orig != b->bgp_orig)
 		return "the source instance";
-	if (!prefix_same(&a->nexthop_orig, &b->nexthop_orig))
-		return "the next hop in the VPN";
 	if (a->evpn_forwarding != b->evpn_forwarding)
 		return "the forwarding";
 	if (a->srte_color != b->srte_color)
@@ -4385,6 +4381,108 @@ static void redistribute_metric_case(void)
 	probe_end_case("a redistribution metric", "set with a registration");
 
 	red_kernel_registered(false);
+	red_end();
+}
+
+/* A write of the source pi that leaves the attribute of its copy: is that marked, and where does it go */
+static void source_moved(struct bgp_path_info *pi, const struct attr *had, bool moves,
+			 const char *way)
+{
+	struct bgp_path_info *copy = the_copy(pi);
+	struct bgp_path_way goes;
+	struct prefix wanted;
+
+	assert(copy && str2prefix(way, &wanted));
+	goes = bgp_path_way(copy);
+	probe_due("after it", "the copy's attribute the one it had", copy->attr == had, true);
+	probe_due("after it", "the copy marked as changed",
+		  !!CHECK_FLAG(copy->flags, BGP_PATH_ATTR_CHANGED), moves);
+	probe_due("after it", "the copy goes where the source goes",
+		  prefix_same(&goes.address, &wanted), true);
+	run_queues();
+	probe_due("behind the selection", "the copy marked as changed",
+		  !!CHECK_FLAG(copy->flags, BGP_PATH_ATTR_CHANGED), false);
+}
+
+static void source_written(struct bgp_path_info *pi, const char *global, ifindex_t link)
+{
+	struct attr attr;
+
+	bgp_attr_dup_into(&attr, pi->attr);
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL;
+	assert(inet_pton(AF_INET6, global, &attr.mp_nexthop_global) == 1);
+	assert(inet_pton(AF_INET6, "fe80::2", &attr.mp_nexthop_local) == 1);
+	attr.nh_lla_ifindex = link;
+	bgp_path_attr_set(pi->net, pi, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+	vpn_leak_from_vrf_update(def, red, pi);
+}
+
+/*
+ * RED's export has a next hop for others, so its copies keep their attribute
+ * whatever the source does. A source without an entry moves: to another gateway,
+ * to another link of the same one, and with another global address beside it.
+ */
+static void copy_moves_case(void)
+{
+	union g_addr nexthop = { .ipv4.s_addr = htonl(0xc000020a) };
+	struct vpn_policy *policy = &red->vpn_policy[AFI_IP];
+	struct bgp_path_info *pi;
+	struct attr *had;
+	struct prefix p;
+
+	leak[I_RED] = RED_LEAKS;
+	unicast[I_RED] = REDIST_KERNEL;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	assert(str2prefix("10.20.2.0/24", &p));
+	bgp_redistribute_add(red, &p, &nexthop, 5, NEXTHOP_TYPE_IPV4_IFINDEX, 0, BLACKHOLE_UNSPEC,
+			     0, ZEBRA_ROUTE_KERNEL, 0, 0, 0, NULL);
+	SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_NEXTHOP_SET);
+	assert(str2prefix("192.0.2.77/32", &policy->tovpn_nexthop));
+	__real_vpn_leak_from_vrf_update_all(def, red, AFI_IP);
+	run_queues();
+	pi = red_path("10.20.2.0/24", BGP_ROUTE_REDISTRIBUTE);
+	assert(pi && the_copy(pi));
+	/* held, so that its address is not another attribute's */
+	had = bgp_attr_intern(the_copy(pi)->attr);
+	assert(had->nexthop.s_addr == policy->tovpn_nexthop.u.prefix4.s_addr);
+
+	probe_call("the source over another gateway");
+	nexthop.ipv4.s_addr = htonl(0xc000020b);
+	bgp_redistribute_add(red, &p, &nexthop, 5, NEXTHOP_TYPE_IPV4_IFINDEX, 0, BLACKHOLE_UNSPEC,
+			     0, ZEBRA_ROUTE_KERNEL, 0, 0, 0, NULL);
+	source_moved(pi, had, true, "192.0.2.11/32");
+	probe_end_case("a copy with a next hop for others", "the source moves");
+
+	probe_call("the source over another interface");
+	bgp_redistribute_add(red, &p, &nexthop, 6, NEXTHOP_TYPE_IPV4_IFINDEX, 0, BLACKHOLE_UNSPEC,
+			     0, ZEBRA_ROUTE_KERNEL, 0, 0, 0, NULL);
+	probe_due("after it", "the interface that the copy names", the_copy(pi)->attr->nh_ifindex,
+		  0);
+	source_moved(pi, had, true, "192.0.2.11/32");
+	probe_end_case("a copy with a next hop for others", "the interface of the source alone");
+
+	probe_call("the source exported again, as it is");
+	vpn_leak_from_vrf_update(def, red, pi);
+	source_moved(pi, had, false, "192.0.2.11/32");
+	probe_end_case("a copy with a next hop for others", "the source exported again");
+
+	probe_call("the source over a link");
+	source_written(pi, "2001:db8::1", 6);
+	source_moved(pi, had, true, "fe80::2/128");
+	source_written(pi, "2001:db8::1", 7);
+	source_moved(pi, had, true, "fe80::2/128");
+	probe_end_case("a copy with a next hop for others", "the link of the source alone");
+
+	probe_call("the source with another global address beside the same way");
+	source_written(pi, "2001:db8::2", 7);
+	source_moved(pi, had, true, "fe80::2/128");
+	probe_end_case("a copy with a next hop for others",
+		       "the global address of the source alone");
+
+	bgp_attr_unintern(&had);
+	UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_NEXTHOP_SET);
+	memset(&policy->tovpn_nexthop, 0, sizeof(policy->tovpn_nexthop));
 	red_end();
 }
 
@@ -8739,6 +8837,8 @@ int main(void)
 	copy_audit("the long-lived stale mark");
 	redistribute_metric_case();
 	copy_audit("a redistribution metric");
+	copy_moves_case();
+	copy_audit("a copy with a next hop for others");
 	router_id_case();
 	copy_audit("the base's router ID");
 	export_invalid_case();

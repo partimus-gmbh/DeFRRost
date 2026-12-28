@@ -312,6 +312,20 @@ write the settings whose old value you rely on into the configuration.  For
 generated configurations, write every setting the deployment relies on
 rather than relying on its default.
 
+A next hop that the route-map of a VRF's VPN import or export sets, or
+``export-next-hop``, moves no packets between the VRFs of a node any more. It is
+what neighbors are told, see :ref:`bgp-vrf-leak-next-hop`. A configuration that
+steered packets with it needs a route in the VRF for that. An aggregate or a
+network that a VRF imports from another one is installed, and leads into that
+VRF, whatever next hop its export has.
+
+A VPN route with an SRv6 SID and an IPv4 next hop is imported as a valid route
+only while the router has an IPv6 route to the SID, as one with an IPv6 next hop
+is already. Without that route its packets were dropped. With only a default
+route to the SID look at ``ipv6-resolve-via-default``: where it is false, as in
+the profile ``datacenter``, such an import worked and does not any more, see
+:ref:`bgp-srv6-sid-reachability`.
+
 A stored file with the line ``evpn mh redirect-off`` goes through
 ``tools/bgp-convert/convert.py file FILE`` of the FRR source before the
 upgrade, which prints it without the line: no daemon knows the line, and for

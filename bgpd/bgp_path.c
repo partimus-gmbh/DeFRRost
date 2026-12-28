@@ -489,10 +489,12 @@ static void bgp_path_upa_follow(struct bgp_dest *dest, struct bgp_path_info *pi)
 }
 
 /*
- * The last step of the selection orders the copies of two sources by the
- * sources, so a copy moves with the next hop of its source, also one whose own
- * attribute stays. An import into a table of a VNI or of a segment is none of
- * those: it carries the next hop of its source.
+ * A copy goes where its source goes (bgp_path_way()), so it moves with the next
+ * hop of its source, also one whose own attribute stays: that is a change of the
+ * route it carries for each who made something of it, zebra, a multipath, the IP
+ * prefix route. The mark of a metric is not enough, the last one does not look at
+ * it. An import into a table of a VNI or of a segment is none of those: it
+ * carries the next hop of its source.
  */
 static void bgp_path_copies_moved(const struct bgp_path_info *source)
 {
@@ -505,6 +507,10 @@ static void bgp_path_copies_moved(const struct bgp_path_info *source)
 		table = bgp_dest_table(link->copy->net);
 		if (table->safi != SAFI_UNICAST && table->safi != SAFI_MPLS_VPN)
 			continue;
+		/* withdrawn, until its reap */
+		if (CHECK_FLAG(link->copy->flags, BGP_PATH_REMOVED))
+			continue;
+		bgp_path_route_changed(link->copy->net, link->copy);
 		bgp_process(table->bgp, link->copy->net, link->copy, table->afi, table->safi);
 		bgp_path_copies_moved(link->copy);
 	}
@@ -528,7 +534,7 @@ static void bgp_path_copies_moved(const struct bgp_path_info *source)
 void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct attr *attr,
 		       unsigned int how)
 {
-	const bool moves = pi->copies && bgp_attr_nexthop_cmp(pi->attr, attr);
+	const bool moves = pi->copies && bgp_attr_way_differs(pi->attr, attr);
 
 	/* the aggregates count what a path carries: out under the old attribute, in under the new */
 	bgp_path_aggregates_take(dest, pi, false);

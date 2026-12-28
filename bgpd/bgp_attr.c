@@ -1707,6 +1707,64 @@ static void bgp_attr_intern_sub(struct attr *attr)
 	}
 }
 
+void bgp_attr_next_hop_set(struct attr *attr, const struct prefix *hop, uint8_t family)
+{
+	static const struct attr none;
+
+	bgp_attr_next_hop_copy(attr, &none);
+	if (hop->family == AF_INET && family == AF_INET) {
+		bgp_attr_set(attr, BGP_ATTR_NEXT_HOP);
+		attr->nexthop = hop->u.prefix4;
+		attr->mp_nexthop_global_in = hop->u.prefix4;
+		attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+		return;
+	}
+	attr->mp_nexthop_len = BGP_ATTR_NHLEN_IPV6_GLOBAL;
+	if (hop->family == AF_INET)
+		ipv4_to_ipv4_mapped_ipv6(&attr->mp_nexthop_global, hop->u.prefix4);
+	else
+		attr->mp_nexthop_global = hop->u.prefix6;
+}
+
+void bgp_attr_next_hop_given(const struct attr *attr, uint8_t family, struct prefix *hop)
+{
+	const bool ipv4 = CHECK_FLAG(attr->rmap_change_flags,
+				     BATTR_RMAP_IPV4_NHOP_CHANGED | BATTR_RMAP_VPNV4_NHOP_CHANGED);
+	const bool ipv6 = CHECK_FLAG(attr->rmap_change_flags,
+				     BATTR_RMAP_IPV6_GLOBAL_NHOP_CHANGED |
+					     BATTR_RMAP_VPNV6_GLOBAL_NHOP_CHANGED) &&
+			  !IN6_IS_ADDR_LINKLOCAL(&attr->mp_nexthop_global);
+
+	memset(hop, 0, sizeof(*hop));
+	if (ipv4 && (family == AF_INET || !ipv6)) {
+		hop->family = AF_INET;
+		hop->prefixlen = IPV4_MAX_BITLEN;
+		/* each clause for IPv4 writes this field */
+		hop->u.prefix4 = attr->mp_nexthop_global_in;
+	} else if (ipv6) {
+		hop->family = AF_INET6;
+		hop->prefixlen = IPV6_MAX_BITLEN;
+		hop->u.prefix6 = attr->mp_nexthop_global;
+	}
+}
+
+void bgp_attr_next_hop_copy(struct attr *to, const struct attr *from)
+{
+	if (bgp_attr_exists(from, BGP_ATTR_NEXT_HOP))
+		bgp_attr_set(to, BGP_ATTR_NEXT_HOP);
+	else
+		bgp_attr_unset(to, BGP_ATTR_NEXT_HOP);
+	to->nexthop = from->nexthop;
+	to->mp_nexthop_len = from->mp_nexthop_len;
+	to->mp_nexthop_global = from->mp_nexthop_global;
+	to->mp_nexthop_local = from->mp_nexthop_local;
+	to->mp_nexthop_global_in = from->mp_nexthop_global_in;
+	to->nh_ifindex = from->nh_ifindex;
+	to->nh_lla_ifindex = from->nh_lla_ifindex;
+	COND_FLAG(to->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL,
+		  CHECK_FLAG(from->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL));
+}
+
 /* Internet argument attribute. */
 struct attr *bgp_attr_intern(struct attr *attr)
 {

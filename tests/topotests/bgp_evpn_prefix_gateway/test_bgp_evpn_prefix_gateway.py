@@ -959,7 +959,8 @@ def test_aggregate_that_hides_the_gateway(fabric, vrf):
     rd = vrf_xpath("vrf-red", leaking + "/" + leaf)
     as2 = {"administrator": 65000, "assigned-number": 77}
     own = vrf == VRF
-    hops = [("on-link", None)] if own else []
+    # from vrf-red: that one knows which of its routes is the most specific
+    hops = [("on-link", None if own else "vrf-red")]
     there, hidden = [(True, True, ["0.0.0.0"])], [(own, own, ["0.0.0.0"])]
     edits = [
         (

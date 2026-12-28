@@ -328,7 +328,9 @@ the added list, also when the deleted list matches some of them.
 
 ``ipv4-next-hop``
    Set the BGP nexthop address to the specified IPv4 address.  For both
-   incoming and outgoing route-maps.
+   incoming and outgoing route-maps.  In a route-map of a VRF's VPN import or
+   export the address is told to neighbors alone, see
+   :ref:`bgp-vrf-leak-next-hop`.
 
 ``frr-bgp-route-map:set-ipv4-nexthop``
    With the value ``peer-address``: set the BGP nexthop address to the
@@ -351,7 +353,8 @@ the added list, also when the deleted list matches some of them.
 
 ``frr-bgp-route-map:ipv6-nexthop-global``
    Set the next-hop to the specified IPv6 address for both incoming and
-   outgoing route-maps.
+   outgoing route-maps.  In a route-map of a VRF's VPN import or export the
+   address is told to neighbors alone, see :ref:`bgp-vrf-leak-next-hop`.
 
 ``frr-bgp-route-map:set-local-preference``
    Set the BGP local preference. A value prefixed with ``+`` is added to the
