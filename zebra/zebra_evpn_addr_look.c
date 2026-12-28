@@ -245,6 +245,13 @@ bool zaddr_host_answers(const struct zebra_neigh *n)
 	return n->host == ZADDR_HOST_ANSWERED && spoke_there(n);
 }
 
+bool zaddr_host_in_reach(const struct zebra_neigh *n)
+{
+	const struct zaddr_stay stay = n->mac ? stay_now(n->mac) : (struct zaddr_stay){};
+
+	return stay.port_up;
+}
+
 /* For what it said last, and at the place where it is */
 static bool host_asked(const struct zebra_neigh *n)
 {

@@ -253,6 +253,7 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 	facts->asks = !zebra_evpn_neigh_is_static(n) && zaddr_host_unheard(n);
 	facts->unheard = zebra_evpn_neigh_is_static(n) &&
 			 CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
+	facts->in_reach = zaddr_host_in_reach(n);
 	facts->elsewhere = n->host == ZADDR_HOST_ANSWERED && !zaddr_host_answers(n);
 	facts->announced = n->host == ZADDR_HOST_CLAIMED || n->host == ZADDR_HOST_CONTESTS;
 }

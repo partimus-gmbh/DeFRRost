@@ -133,6 +133,9 @@ extern bool zaddr_host_unheard(const struct zebra_neigh *n);
 /* The host of n has answered, and its MAC has come to no other place since */
 extern bool zaddr_host_answers(const struct zebra_neigh *n);
 
+/* The MAC of n is at a port here that is up: an answer that comes otherwise is no host's here */
+extern bool zaddr_host_in_reach(const struct zebra_neigh *n);
+
 /* The MAC is said with another number, or its segment is another one for bgpd */
 extern void zaddr_mac_changed(const struct zebra_mac *mac);
 

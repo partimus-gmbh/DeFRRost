@@ -140,6 +140,8 @@ struct zneigh_facts {
 	bool asks;
 	/* local, a peer has it: it has not answered here, whatever its row says */
 	bool unheard;
+	/* local: its MAC is at a port here that is up, so an answer makes the host active */
+	bool in_reach;
 	/* local: it has answered, and its MAC was at another place then */
 	bool elsewhere;
 	bool router;
