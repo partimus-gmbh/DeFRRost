@@ -88,9 +88,11 @@ static void given(const char *what, bool holds)
 /* the stand-ins                                                      */
 /* ------------------------------------------------------------------ */
 
+static bool zebra_is_there = true;
+
 bool __wrap_bgp_zebra_evpn_connected(void)
 {
-	return true;
+	return zebra_is_there;
 }
 
 /* the last request for all that zebra has */
@@ -154,6 +156,8 @@ enum evpn_first_routes __wrap_bgp_evpn_first_routes(void)
 /* What zebra saw closed and has not reported, a darr. It waits for the case that asks for it. */
 static struct zapi_evpn_es_closed *seen_closed;
 static bool zebra_reports = true;
+/* one that zebra does not see closed, 0: none */
+static vni_t stays_open;
 /* the last report of the first EVI */
 static struct zapi_evpn_es_closed last_report;
 
@@ -187,17 +191,23 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 /* Whether there was one to report. */
 static bool reported(void)
 {
-	struct zapi_evpn_es_closed *closed;
-	const bool any = zebra_reports && darr_len(seen_closed);
+	struct zapi_evpn_es_closed *closed, *later = NULL;
+	bool any = false;
 
-	if (!any)
+	if (!zebra_reports)
 		return false;
 	darr_foreach_p (seen_closed, closed) {
+		if (closed->name.wire.vni == stays_open) {
+			*darr_append(later) = *closed;
+			continue;
+		}
 		if (closed->name.wire.vni == 100)
 			last_report = *closed;
 		bgp_evpn_local_es_evi_closed(base, &segment, closed);
+		any = true;
 	}
 	darr_free(seen_closed);
+	seen_closed = later;
 	return any;
 }
 
@@ -1413,6 +1423,84 @@ static bool is_gone(unsigned int i)
 	return !own_of(i).routes;
 }
 
+/* Its port goes down, and the first VLAN is seen closed there, the second one is not. */
+static void one_closes(void)
+{
+	open_here();
+	stays_open = vni_of(1);
+	other_event(PORT_DOWN);
+	given("one says goodbye beside one that is not closed",
+	      says_goodbye(0) && own_of(1).wire.said.p);
+}
+
+static void zebra_ends(void)
+{
+	darr_free(seen_closed);
+	zebra_is_there = false;
+	bgp_evpn_df_mark_all();
+	settled();
+}
+
+/* Another zebra is there. It tells what it has, but not yet that this is all. */
+static void zebra_starts(void)
+{
+	zebra_is_there = true;
+	bgp_evpn_zebra_connected(base);
+	bgp_model_evpn_zebra_connected();
+	settled();
+}
+
+static void zebra_tells(bool up)
+{
+	here.up = up;
+	for (unsigned int i = 0; i < here.evis; i++)
+		vni_comes(i);
+	port();
+	for (unsigned int i = 0; i < here.evis; i++)
+		attach(i);
+	settled();
+}
+
+static void zebra_has_told(void)
+{
+	stays_open = 0;
+	replay_ends();
+	settled();
+}
+
+/* The ES route stays out for the VLAN that is not closed, whatever becomes of the other one. */
+static void unknown_port_cases(void)
+{
+	one_closes();
+	zebra_ends();
+	check("a port that nobody knows takes no goodbye back", says_goodbye(0));
+	zebra_starts();
+	zebra_tells(true);
+	check("nor does one of a zebra that has not told all", says_goodbye(0));
+	zebra_has_told();
+	check("one that is known to be up does", all_right() && !own_of(0).wire.bye);
+
+	one_closes();
+	zebra_ends();
+	seconds_pass(1);
+	check("a goodbye goes behind its second, whoever knows the port", is_gone(0));
+	zebra_starts();
+	zebra_tells(true);
+	check("and nothing comes for a port that nobody knows", is_gone(0));
+	zebra_has_told();
+	check("the route is there again with the port", all_right());
+
+	one_closes();
+	zebra_ends();
+	zebra_starts();
+	zebra_tells(false);
+	zebra_has_told();
+	check("a port that is down with the next zebra too leaves the goodbye", says_goodbye(0));
+	seconds_pass(1);
+	check("and it goes behind its second", is_gone(0));
+	start_over();
+}
+
 static void goodbye_cases(void)
 {
 	uint64_t asked;
@@ -1756,6 +1844,7 @@ int main(int argc, char **argv)
 		     PREFERENCE ",\"evi-range\":[{\"start\":4000,\"end\":4001}]", true);
 	hosts_case();
 	goodbye_cases();
+	unknown_port_cases();
 	left_case();
 	text_case();
 	start_over();

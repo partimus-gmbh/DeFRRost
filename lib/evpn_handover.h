@@ -467,6 +467,23 @@ extern void evpn_ho_es_step(struct evpn_ho_es *es, const struct evpn_ho_es_facts
  */
 #define EVPN_HO_FAREWELL_MS 1000
 
+/* What this node has with an EVI, by what it knows now. */
+enum evpn_ho_use {
+	/* nobody knows: there is no zebra, or it still tells what it has */
+	EVPN_HO_USE_UNKNOWN = 0,
+	/* the port is down or the segment disabled, or the EVI is not at the port */
+	EVPN_HO_USE_GIVEN_UP,
+	/* it is at a port that is known to be up, of a segment that is enabled */
+	EVPN_HO_USE_KEPT,
+};
+
+static inline enum evpn_ho_use evpn_ho_use(bool at_port, const struct evpn_ho_es_facts *facts)
+{
+	if (!at_port || evpn_ho_es_leaves(facts))
+		return EVPN_HO_USE_GIVEN_UP;
+	return facts->port == EVPN_HO_PORT_UP ? EVPN_HO_USE_KEPT : EVPN_HO_USE_UNKNOWN;
+}
+
 struct evpn_ho_farewell {
 	/* the goodbye is out since, 0: it is not */
 	int64_t since;
@@ -474,8 +491,7 @@ struct evpn_ho_farewell {
 
 struct evpn_ho_farewell_facts {
 	int64_t now;
-	/* the EVI is at the port, and evpn_ho_es_leaves() is false */
-	bool wanted;
+	enum evpn_ho_use use;
 	/* evpn_ho_is_closed() */
 	bool closed;
 	/* its route is out, a goodbye or not */

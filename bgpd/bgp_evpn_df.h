@@ -83,8 +83,8 @@ extern bool bgp_evpn_df_one_forwarder(const struct bgp_evpn_es *es);
 extern enum evpn_ho_es_does bgp_evpn_df_es_step(struct bgp_evpn_es *es);
 /* It is no segment of this node, or does not stay one: its port is a port as any other. */
 extern bool bgp_evpn_df_es_ended(const struct bgp_evpn_es *es);
-/* Its port is down or it is disabled (evpn_ho_es_leaves()). */
-extern bool bgp_evpn_df_es_leaves(const struct bgp_evpn_es *es);
+/* What this node has with an EVI of es, at its port or not. */
+extern enum evpn_ho_use bgp_evpn_df_es_use(const struct bgp_evpn_es *es, bool at_port);
 /* Why the routes do not say what is configured, and for which EVI they wait. "": they do. */
 extern const struct bgp_evpn_es_evi *bgp_evpn_df_es_waits(const struct bgp_evpn_es *es, char *why,
 							  size_t len);

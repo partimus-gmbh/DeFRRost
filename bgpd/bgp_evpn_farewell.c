@@ -162,7 +162,7 @@ static struct evpn_ho_farewell_facts facts_of(const struct bgp_evpn_es *es,
 {
 	return (struct evpn_ho_farewell_facts){
 		.now = now_ms(),
-		.wanted = es_evi && !bgp_evpn_df_es_leaves(es),
+		.use = bgp_evpn_df_es_use(es, es_evi),
 		.closed = closed,
 		.out = true,
 		.ready = es_evi && es->out.out && CHECK_FLAG(es->flags, BGP_EVPNES_ADV_EVI) &&
@@ -259,7 +259,9 @@ bool bgp_evpn_farewell_due(const struct bgp_evpn_es_evi *es_evi, bool closed)
 		       bgp_evpn_farewell_begins(es_evi, true, closed) &&
 		       bgp_evpn_es_evi_is_out(es_evi);
 	state = farewell->state;
-	return evpn_ho_farewell_step(&state, &facts, &wake) != EVPN_HO_FAREWELL_KEEPS;
+	/* one that waited for its EVI has a time again when nobody knows the port any more */
+	return evpn_ho_farewell_step(&state, &facts, &wake) != EVPN_HO_FAREWELL_KEEPS ||
+	       wake != farewell->wake;
 }
 
 bool bgp_evpn_farewell_is_out(const struct bgp_evpn_es_evi *es_evi)

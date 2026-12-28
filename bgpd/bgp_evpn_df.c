@@ -1428,14 +1428,14 @@ bool bgp_evpn_df_es_ended(const struct bgp_evpn_es *es)
 	       CHECK_FLAG(es->flags, BGP_EVPNES_ENDS) || !bgp_evpn_df_conf_find(&es->esi);
 }
 
-bool bgp_evpn_df_es_leaves(const struct bgp_evpn_es *es)
+enum evpn_ho_use bgp_evpn_df_es_use(const struct bgp_evpn_es *es, bool at_port)
 {
 	const struct evpn_ho_es_facts facts = {
 		.port = df_es_port(es),
 		.disabled = bgp_evpn_df_entry(&es->esi) == EVPN_ES_ENTRY_DISABLED,
 	};
 
-	return evpn_ho_es_leaves(&facts);
+	return evpn_ho_use(at_port, &facts);
 }
 
 /* An EVI at the port that is not known to be closed, NULL: there is none. */

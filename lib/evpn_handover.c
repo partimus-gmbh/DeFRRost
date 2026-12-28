@@ -543,19 +543,21 @@ enum evpn_ho_farewell_does evpn_ho_farewell_step(struct evpn_ho_farewell *farewe
 						 int64_t *wake)
 {
 	const int64_t ends = farewell->since + EVPN_HO_FAREWELL_MS;
+	/* unknown is no reason for either: what was said runs out */
+	const bool kept = facts->use == EVPN_HO_USE_KEPT;
 
 	*wake = 0;
 	if (!farewell->since) {
-		if (facts->wanted || !facts->out || !facts->closed)
+		if (facts->use != EVPN_HO_USE_GIVEN_UP || !facts->out || !facts->closed)
 			return EVPN_HO_FAREWELL_KEEPS;
 		farewell->since = facts->now;
 		*wake = facts->now + EVPN_HO_FAREWELL_MS;
 		return EVPN_HO_FAREWELL_SAYS;
 	}
-	if (facts->wanted ? !facts->ready : facts->now < ends) {
-		*wake = facts->wanted ? 0 : ends;
+	if (kept ? !facts->ready : facts->now < ends) {
+		*wake = kept ? 0 : ends;
 		return EVPN_HO_FAREWELL_KEEPS;
 	}
 	farewell->since = 0;
-	return facts->wanted ? EVPN_HO_FAREWELL_ENDS : EVPN_HO_FAREWELL_WITHDRAWS;
+	return kept ? EVPN_HO_FAREWELL_ENDS : EVPN_HO_FAREWELL_WITHDRAWS;
 }

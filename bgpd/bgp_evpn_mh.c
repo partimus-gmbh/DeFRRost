@@ -1205,6 +1205,20 @@ bool bgp_evpn_es_evi_is_out(const struct bgp_evpn_es_evi *es_evi)
 }
 
 /*
+ * A route of es_evi that is not out may come. It waits for what this node can say of itself.
+ * While the other routes of a single-active segment are out it does not come for an EVI that is
+ * given up, nor while nobody knows whether it is.
+ */
+static bool es_evi_may_come(const struct bgp_evpn_es_evi *es_evi)
+{
+	const struct bgp_evpn_es *es = es_evi->es;
+
+	return !bgp_evpn_handover_first_waits(es_evi) &&
+	       (!es->out.out || !es->out.single_active ||
+		bgp_evpn_df_es_use(es, true) == EVPN_HO_USE_KEPT);
+}
+
+/*
  * The EAD per EVI route of es_evi. stays: its local half does not end. closed:
  * nobody can have a frame for it here, and zebra saw that. A remote
  * PE's attachment of the ES to the VNI shares the VNI's ES-EVI tree and has no
@@ -1223,7 +1237,7 @@ static void bgp_evpn_es_evi_settle_as(struct bgp_evpn_es_evi *es_evi, bool stays
 	};
 	enum bgp_evpn_es_act act;
 	struct prefix_evpn p;
-	bool there, may_come;
+	bool there;
 	uint64_t last;
 
 	stays = stays && CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL);
@@ -1242,15 +1256,9 @@ static void bgp_evpn_es_evi_settle_as(struct bgp_evpn_es_evi *es_evi, bool stays
 	bgp_evpn_handover_settle(es_evi, stays);
 	if (bgp_evpn_farewell_owns(es_evi, stays))
 		return;
-	/*
-	 * One that is out goes on. A new one waits for what this node can say of itself, and
-	 * does not come while the EVI is given up.
-	 */
-	may_come = !bgp_evpn_handover_first_waits(es_evi) &&
-		   !(es->out.out && es->out.single_active && bgp_evpn_df_es_leaves(es));
 	act = bgp_evpn_es_route_act(bgp, vpn->ip_table, &p, bgp_evpn_publisher_bd(vpn),
 				    bgp_evpn_es_want_ead_evi(&want, stays, evpn_bd_is_live(vpn)) &&
-					    (there || may_come));
+					    (there || es_evi_may_come(es_evi)));
 	if (act == BGP_EVPN_ES_ACT_ORIGINATE)
 		bgp_evpn_type1_route_update(bgp, es, vpn, NULL, &p);
 	else if (act == BGP_EVPN_ES_ACT_WITHDRAW)
