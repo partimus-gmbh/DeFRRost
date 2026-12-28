@@ -21,6 +21,14 @@ LINES = [
     "no L3VNI",
     "the export map",
 ]
+GATEWAY_LINES = [
+    "the gateway IP that the map sets",
+    "that one without gateway-ip enable",
+    "gateway-ip enable",
+    "the next hop that the map sets",
+    "the next hop of the source",
+    "the global address beside a link-local one",
+]
 FAULTS = [
     "a selection without the pass",
     '"same" without the value',
@@ -45,6 +53,9 @@ FAULTS = [
 TestBgpEvpnType5Step.okfail("the question, every combination of its facts")
 for line in LINES:
     TestBgpEvpnType5Step.okfail("the question without the line: " + line)
+TestBgpEvpnType5Step.okfail("the gateway IP, every combination of what decides over it")
+for line in GATEWAY_LINES:
+    TestBgpEvpnType5Step.okfail("the gateway IP without the line: " + line)
 TestBgpEvpnType5Step.okfail("the step, every wish and every route")
 TestBgpEvpnType5Step.okfail("an attribute stands, every combination of changes")
 for with_map in ("", ", with an export map"):

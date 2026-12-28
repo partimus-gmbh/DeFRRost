@@ -5,11 +5,13 @@
 
 /*
  * The EVPN IP prefix route (type 5) of a source, a path of a tenant's unicast
- * table: whether it is due (bgp_evpn_type5_wanted()), and what to do with the one
- * that is there (bgp_evpn_type5_step()). Both are pure.
+ * table: whether it is due (bgp_evpn_type5_wanted()), what gateway IP it has
+ * (bgp_evpn_type5_gateway_ip()) and what to do with the one that is there
+ * (bgp_evpn_type5_step()). All three are pure.
  *
  * The question is asked over every combination of its facts and compared with
- * a second statement of the rules.
+ * a second statement of the rules. So is the gateway IP, over every combination
+ * of what the export map set, gateway-ip and the next hop of the source.
  *
  * The step runs in a model: one prefix of one tenant, its source, the routes
  * made from it with their links, and the route of the same prefix that has no
@@ -155,6 +157,182 @@ static unsigned int question_errors(enum line line)
 			else if (line == LINE_ALL_THERE && map_asked != asks_map)
 				errors++;
 		}
+	}
+	return errors;
+}
+
+/* The gateway IP over every combination of what decides over it */
+
+/* The kind of an address */
+enum hop {
+	HOP_NONE,
+	HOP_IPV4,
+	HOP_IPV6,
+	HOP_LINK_LOCAL,
+	HOP_COUNT,
+};
+
+/* What the clause of the export map gives: an address of the family of the prefix */
+enum clause {
+	CLAUSE_NONE,
+	CLAUSE_ADDRESS,
+	CLAUSE_ZERO,
+	CLAUSE_LINK_LOCAL,
+	CLAUSE_COUNT,
+};
+
+enum gateway_line {
+	GATEWAY_ALL_THERE,
+	GATEWAY_CLAUSE,
+	GATEWAY_CLAUSE_WITHOUT_THE_MODE,
+	GATEWAY_MODE,
+	GATEWAY_MAP,
+	GATEWAY_WAY,
+	GATEWAY_GLOBAL,
+	GATEWAY_COUNT,
+};
+
+static const char *const gateway_line_names[GATEWAY_COUNT] = {
+	[GATEWAY_CLAUSE] = "the gateway IP that the map sets",
+	[GATEWAY_CLAUSE_WITHOUT_THE_MODE] = "that one without gateway-ip enable",
+	[GATEWAY_MODE] = "gateway-ip enable",
+	[GATEWAY_MAP] = "the next hop that the map sets",
+	[GATEWAY_WAY] = "the next hop of the source",
+	[GATEWAY_GLOBAL] = "the global address beside a link-local one",
+};
+
+/* The address of owner (1 the clause, 2 the map, 3 the source, 4 its global one) */
+static struct prefix hop_address(enum hop hop, uint8_t owner)
+{
+	struct prefix p = {};
+	const char *text = hop == HOP_IPV4   ? "192.0.2.0"
+			   : hop == HOP_IPV6 ? "2001:db8::"
+					     : "fe80::";
+
+	if (hop == HOP_NONE)
+		return p;
+	str2prefix(text, &p);
+	if (p.family == AF_INET)
+		p.u.prefix4.s_addr |= htonl(owner);
+	else
+		p.u.prefix6.s6_addr[15] = owner;
+	return p;
+}
+
+static struct ipaddr clause_address(enum clause clause, uint8_t family)
+{
+	struct ipaddr ip = { .ipa_type = family == AF_INET ? IPADDR_V4 : IPADDR_V6 };
+	struct prefix p;
+
+	if (clause == CLAUSE_NONE)
+		return (struct ipaddr){};
+	if (clause == CLAUSE_ZERO)
+		return ip;
+	p = hop_address(clause == CLAUSE_LINK_LOCAL ? HOP_LINK_LOCAL
+			: family == AF_INET	    ? HOP_IPV4
+						    : HOP_IPV6,
+			1);
+	if (family == AF_INET)
+		ipaddr_set_v4(&ip, p.u.prefix4);
+	else
+		ipaddr_set_v6(&ip, &p.u.prefix6);
+	return ip;
+}
+
+/* The answer written once more: the reason, or the owner of the address in *owner. */
+static enum bgp_evpn_type5_gateway gateway_due(uint8_t family, enum clause clause, bool wanted,
+					       enum hop map, enum hop way, bool global,
+					       uint8_t *owner)
+{
+	static const enum bgp_evpn_type5_gateway of_clause[CLAUSE_COUNT] = {
+		[CLAUSE_ADDRESS] = BGP_EVPN_TYPE5_HAS_GATEWAY,
+		[CLAUSE_ZERO] = BGP_EVPN_TYPE5_NO_NEXT_HOP,
+		[CLAUSE_LINK_LOCAL] = BGP_EVPN_TYPE5_ON_A_LINK,
+	};
+	enum hop hop = map ? map : way;
+
+	*owner = clause ? 1 : map ? 2 : 3;
+	if (clause)
+		return of_clause[clause];
+	if (!wanted)
+		return BGP_EVPN_TYPE5_NOT_ASKED_FOR;
+	if (hop == HOP_NONE)
+		return BGP_EVPN_TYPE5_NO_NEXT_HOP;
+	if (hop == HOP_LINK_LOCAL) {
+		if (!global)
+			return BGP_EVPN_TYPE5_ON_A_LINK;
+		*owner = 4;
+	}
+	if (hop != HOP_IPV4 && family == AF_INET)
+		return BGP_EVPN_TYPE5_OTHER_FAMILY;
+	return BGP_EVPN_TYPE5_HAS_GATEWAY;
+}
+
+/* The number of combinations where the answer is wrong without line. */
+static unsigned int gateway_errors(enum gateway_line line)
+{
+	static const uint8_t families[] = { AF_INET, AF_INET6 };
+	/* the clauses, gateway-ip, the map's next hop, never a link-local one, the source's, the global one */
+	const unsigned int all = CLAUSE_COUNT * 2 * HOP_LINK_LOCAL * HOP_COUNT * 2;
+	unsigned int errors = 0;
+
+	for (unsigned int i = 0; i < all * array_size(families); i++) {
+		const uint8_t family = families[i / all];
+		unsigned int rest = i % all;
+		const enum clause clause = rest % CLAUSE_COUNT;
+		const bool wanted = (rest /= CLAUSE_COUNT) % 2;
+		const enum hop map = (rest /= 2) % HOP_LINK_LOCAL;
+		const enum hop way = (rest /= HOP_LINK_LOCAL) % HOP_COUNT;
+		const bool global = rest / HOP_COUNT;
+		struct bgp_evpn_type5_hops hops = {
+			.family = family,
+			.has_clause = clause != CLAUSE_NONE,
+			.clause = clause_address(clause, family),
+			.next_hop_wanted = wanted,
+			.map = hop_address(map, 2),
+			.way = hop_address(way, 3),
+			.global = hop_address(global ? HOP_IPV6 : HOP_NONE, 4),
+		};
+		struct ipaddr untouched = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = ~0U };
+		struct ipaddr got = untouched, want = untouched;
+		enum bgp_evpn_type5_gateway due;
+		uint8_t owner;
+
+		if (clause == CLAUSE_LINK_LOCAL && family == AF_INET)
+			continue;
+		if (line == GATEWAY_CLAUSE || (line == GATEWAY_CLAUSE_WITHOUT_THE_MODE && !wanted))
+			hops.has_clause = false;
+		if (line == GATEWAY_MODE)
+			hops.next_hop_wanted = true;
+		if (line == GATEWAY_MAP)
+			hops.map = (struct prefix){};
+		if (line == GATEWAY_WAY)
+			hops.way = (struct prefix){};
+		if (line == GATEWAY_GLOBAL)
+			hops.global = (struct prefix){};
+
+		due = gateway_due(family, clause, wanted, map, way, global, &owner);
+		if (due == BGP_EVPN_TYPE5_HAS_GATEWAY) {
+			const struct prefix from =
+				hop_address(owner == 1	 ? family == AF_INET ? HOP_IPV4 : HOP_IPV6
+					    : owner == 2 ? map
+					    : owner == 3 ? way
+							 : HOP_IPV6,
+					    owner);
+
+			if (family == AF_INET) {
+				ipaddr_set_v4(&want, from.u.prefix4);
+			} else if (from.family == AF_INET6) {
+				ipaddr_set_v6(&want, &from.u.prefix6);
+			} else {
+				/* ::ffff:192.0.2.N */
+				want = (struct ipaddr){ .ipa_type = IPADDR_V6 };
+				memset(&want.ipaddr_v6.s6_addr[10], 0xff, 2);
+				memcpy(&want.ipaddr_v6.s6_addr[12], &from.u.prefix4, 4);
+			}
+		}
+		if (bgp_evpn_type5_gateway_ip(&hops, &got) != due || ipaddr_cmp(&got, &want))
+			errors++;
 	}
 	return errors;
 }
@@ -760,6 +938,12 @@ int main(int argc, char **argv)
 	for (int line = LINE_ENDING; line < LINE_COUNT; line++)
 		result(question_errors(line) != 0,
 		       "the question without the line: ", line_names[line]);
+
+	result(gateway_errors(GATEWAY_ALL_THERE) == 0,
+	       "the gateway IP, every combination of what decides over it", "");
+	for (int line = GATEWAY_CLAUSE; line < GATEWAY_COUNT; line++)
+		result(gateway_errors(line) != 0,
+		       "the gateway IP without the line: ", gateway_line_names[line]);
 
 	result(step_table(), "the step, every wish and every route", "");
 	result(stands_table(), "an attribute stands, every combination of changes", "");
