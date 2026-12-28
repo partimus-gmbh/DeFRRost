@@ -423,6 +423,45 @@ def maintenance(tgen, driver, stays):
     dark(ruler, "a maintenance, non-revertive %s" % stays, 1)
 
 
+def maintenance_by_worse_preferences(tgen, driver, stays):
+    """The order of the manual. Each time the leaf that forwards says the worse preference:
+    it closes by its own word, and the other one opens by the route behind that. The last
+    two commits give both what they had, and move nothing."""
+    start_with(tgen, driver, stays)
+    with Ruler(tgen, VLANS) as ruler:
+        ruler.passes("before it", frames=100, to_end=True)
+        driver.set("leaf1", preference=50)
+        within(20, forwards(tgen, "leaf2"), "leaf1 has the lower preference")
+        driver.set("leaf1", admin_state="disable")
+        driver.withdrawn("leaf1")
+        ruler.passes("leaf1 is away", frames=300, to_end=True)
+        driver.set("leaf1", admin_state="enable")
+        within(30, says_preference(tgen, "leaf2", "leaf1", 50), "leaf1 is back")
+        with ruler.phase("leaf1 stands by"):
+            ruler.passes("leaf2 forwards on", frames=400, to_end=True)
+        driver.set("leaf2", preference=25)
+        within(20, forwards(tgen, "leaf1"), "leaf2 has the lower preference")
+        with ruler.phase("all as before"):
+            driver.set("leaf1", preference=None)
+            within(
+                20, says_preference(tgen, "leaf2", "leaf1", 200), "leaf1 has its own"
+            )
+            driver.set("leaf2", preference=None)
+            within(
+                20, says_preference(tgen, "leaf1", "leaf2", 100), "leaf2 has its own"
+            )
+            ruler.passes("leaf1 forwards on", frames=400, to_end=True)
+        within(10, forwards(tgen, "leaf1"), "leaf1 forwards")
+    check_sound(ruler)
+    for name, seen in ruler.phases.items():
+        assert (seen["returned"], seen["twice"]) == (0, 0), "%s: %s" % (name, ruler)
+    # who hears first is no promise, but it is one route at most
+    length = ruler.returned * SEND_MS / 2
+    topotest.logger.info("both open for %d ms", length)
+    assert length < ONE_ROUTE, str(ruler)
+    dark(ruler, "a maintenance by worse preferences, non-revertive %s" % stays, 1)
+
+
 def preference_goes_first(tgen, driver, stays):
     """The preference of leaf2 is as before while leaf1 is still away. leaf1 takes the
     role when it is back, for which both are closed 3 s. With non-revertive leaf2 has it

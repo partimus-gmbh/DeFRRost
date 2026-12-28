@@ -62,5 +62,10 @@ def test_maintenance(tgen, driver, stays):
 
 
 @pytest.mark.parametrize("stays", (False, True))
+def test_maintenance_by_worse_preferences(tgen, driver, stays):
+    cases.maintenance_by_worse_preferences(tgen, driver, stays)
+
+
+@pytest.mark.parametrize("stays", (False, True))
 def test_preference_goes_first(tgen, driver, stays):
     cases.preference_goes_first(tgen, driver, stays)
