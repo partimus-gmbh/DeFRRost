@@ -146,11 +146,18 @@ static bool miss_taken(void)
 {
 	pid_t pid = waitpid(probe.pid, NULL, WNOHANG);
 
-	/* ECHILD: zebra was started with SIGCHLD ignored, and the kernel took it */
+	/* ECHILD: it is gone, and its number is another process's from now on */
 	if (pid != probe.pid && (pid >= 0 || errno != ECHILD))
 		return false;
 	probe.pid = 0;
 	return true;
+}
+
+/* The number is the child's for as long as it was not taken: see miss_fork(). */
+static void miss_kill(void)
+{
+	if (probe.pid && !miss_taken())
+		kill(probe.pid, SIGKILL);
 }
 
 /* The end of the pipe is there before that of the process is. */
@@ -208,8 +215,7 @@ static void miss_answer_read(struct event *event)
 
 static void miss_answer_late(struct event *event)
 {
-	if (probe.pid)
-		kill(probe.pid, SIGKILL);
+	miss_kill();
 	miss_ended(ZEBRA_TC_MISS_SAID_NOTHING);
 }
 
@@ -470,6 +476,7 @@ bool zebra_tc_miss_plan_make(struct zebra_tc_miss_plan *plan)
 static bool miss_fork(void)
 {
 	static struct zebra_tc_miss_plan plan;
+	struct sigaction keep = { .sa_handler = SIG_DFL };
 	struct rlimit files;
 	sigset_t all, before;
 	int ends[2], error;
@@ -484,6 +491,14 @@ static bool miss_fork(void)
 	plan.answer = ends[1];
 	plan.parent = getpid();
 	plan.close_below = getrlimit(RLIMIT_NOFILE, &files) ? 1024 : MIN(files.rlim_cur, 65536U);
+
+	/*
+	 * A child that has ended keeps its number until miss_taken() has it. Not so with
+	 * SIGCHLD ignored, which a process has from the one that started it: the kernel
+	 * takes the child then, and probe.pid could be another process.
+	 */
+	sigemptyset(&keep.sa_mask);
+	sigaction(SIGCHLD, &keep, NULL);
 
 	/* no handler of zebra's runs in the child, which takes them out first */
 	sigfillset(&all);
@@ -541,11 +556,10 @@ void zebra_tc_miss_probe_stop(void)
 		close(probe.answer);
 	probe.answer = -1;
 	probe.answered = NULL;
-	if (!probe.pid)
-		return;
-	kill(probe.pid, SIGKILL);
+	miss_kill();
 	/* what is not gone yet goes to init with zebra's end */
-	miss_taken();
+	if (probe.pid)
+		miss_taken();
 }
 
 void zebra_tc_miss_probe_segment(const char *esi)
