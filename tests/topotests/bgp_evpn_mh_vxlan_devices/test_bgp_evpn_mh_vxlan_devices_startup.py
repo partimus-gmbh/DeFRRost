@@ -90,10 +90,11 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 FLOW_LOST_MS = 500
 # an election waits for 3 s, and the first frame behind it is up to a second late
 DARK_MS = 4000
-# in s, for a neighbor without a session where another one passes routes on
+# in s, for a neighbor without a session where another one passes routes on, or without a route
 NO_SESSION = 10
-# a neighbor that nobody has, in the network of the uplink, so that there is a route
+# neighbors that nobody has: in the network of the uplink, so that there is a route, and in none
 GONE = "10.0.0.9"
+NO_ROUTE = "192.0.2.9"
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 NEIGHBOR = BGP + "/neighbor[address='%s']"
 
@@ -531,12 +532,14 @@ def test_the_one_that_serves_comes_late(mode, leaf):
     converged(running())
 
 
-def test_a_missing_neighbor_that_can_not_serve(mode, leaf):
+@pytest.mark.parametrize("reflects", (True, False), ids=("reflector", "no-route"))
+def test_a_missing_neighbor_that_can_not_serve(mode, leaf, reflects):
     """Another neighbor never comes. It has 10 seconds, whatever the delay: leaf3 is a
-    route reflector and names who serves."""
+    route reflector and names who serves, or the underlay has no route to it."""
     leaf3 = running().gears["leaf3"]
     clients = [NEIGHBOR % vtep(n) + "/address-family/l2vpn-evpn" for n in ES_LEAVES]
-    gone = {"address": GONE, "remote-as": 65000}
+    clients = clients if reflects else []
+    gone = {"address": GONE if reflects else NO_ROUTE, "remote-as": 65000}
     for path in clients:
         data = {"frr-bgp:l2vpn-evpn": {"route-reflector-client": True}}
         edit_ok(leaf3, "merge", path, data)

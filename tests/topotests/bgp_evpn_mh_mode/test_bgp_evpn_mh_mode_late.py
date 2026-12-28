@@ -145,6 +145,22 @@ def _without_leaf1(tgen):
         cut.ends()
 
 
+class NoRoute:
+    "The underlay has no way from leaf2 to leaf1: next-hop tracking says so of a blackhole."
+
+    def __init__(self, tgen):
+        self.leaf2, self.there = tgen.gears["leaf2"], False
+
+    def goes(self):
+        run(self.leaf2, "ip route add blackhole %s/32" % LO["leaf1"])
+        self.there = True
+
+    def comes(self):
+        if self.there:
+            run(self.leaf2, "ip route del blackhole %s/32" % LO["leaf1"])
+        self.there = False
+
+
 def _starts(tgen, daemons, in_order=False):
     """The daemons of leaf2 are new. The time at which leaf3 was heard. The delay is in the
     file that zebra reads: it is written while the old zebra is there to tell it."""
@@ -274,6 +290,46 @@ def test_the_neighbor_is_taken_out(tgen, dead, how):
         _opens(tgen, time.monotonic(), 0, "leaf1 is " + how)
     finally:
         edit_ok(leaf2, "replace", path, {"frr-bgp:neighbor": [entry]})
+
+
+#
+# it is not there at all
+#
+
+
+@pytest.fixture(name="route")
+def fixture_route(tgen, dead):  # pylint: disable=unused-argument
+    "leaf1 is gone, and so is its address when a test says so."
+    route = NoRoute(tgen)
+    yield route
+    route.comes()
+
+
+def test_the_dead_neighbor_has_no_route(tgen, route):
+    "What the underlay does not reach serves nobody that leaf2 could meet: 10 seconds."
+    _delay(tgen, LONG)
+    route.goes()
+    begin = _starts(tgen, BOTH_DAEMONS)
+    _opens(tgen, begin, AT_LEAST - 1, "leaf1 has no route")
+
+
+def test_the_route_goes_in_the_wait(tgen, route):
+    "The 10 seconds begin when it goes."
+    _delay(tgen, LONG)
+    begin = _starts(tgen, BOTH_DAEMONS)
+    _stays_closed(tgen, begin + 16, "leaf1 has a route")
+    route.goes()
+    _opens(tgen, time.monotonic(), AT_LEAST - 1, "the route went")
+
+
+def test_the_route_comes_in_the_wait(tgen, route):
+    "leaf1 can be there after all, so it has the whole delay again."
+    _delay(tgen, 30)
+    route.goes()
+    begin = _starts(tgen, BOTH_DAEMONS)
+    _stays_closed(tgen, begin + 5, "leaf1 has no route")
+    route.comes()
+    _opens(tgen, begin, 30 - 1, "the route came")
 
 
 #
