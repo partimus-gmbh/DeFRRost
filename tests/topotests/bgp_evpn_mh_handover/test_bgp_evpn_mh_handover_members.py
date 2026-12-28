@@ -19,7 +19,6 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import evpn_wire as wire
 from lib.mgmt_edit import edits_ok, native_edit_ok
 
 from handover_events import (
@@ -30,12 +29,12 @@ from handover_events import (
     end,
     leaf1_forwards,
     prefer,
+    sros,
 )
 from handover_frames import Frames
 from handover_lab import (
     ASN,
     ES_PORT,
-    ESI,
     LO,
     MEMBERS,
     NODE,
@@ -50,7 +49,6 @@ from handover_lab import (
     merge,
     paths,
     run,
-    says,
     segment,
     stays,
     way_to_node,
@@ -311,29 +309,6 @@ def test_number_differs_and_the_election_agrees(tgen):
 #
 # a member that does not say the communities
 #
-
-
-def sros(preference):
-    """NODE as a member that says no word of a handover, as SR OS does: its Ethernet
-    Segment route and its Ethernet A-D routes."""
-    esi = wire.esi_bytes(ESI)
-    rd = NODE + ":7"
-    es_import = wire.es_import_ec(":".join("%02x" % octet for octet in esi[1:7]))
-    segment_route = {
-        "rd": rd,
-        "nlri": wire.type4_nlri(rd, esi, NODE).hex(),
-        "ecom": (es_import + wire.df_election_ec(2, preference)).hex(),
-        "nexthop": NODE,
-    }
-    targets = b"".join(wire.rt_ec(ASN, vni) for vni in VLANS)
-    label = wire.encap_ec() + wire.esi_label_ec(single_active=True)
-    per_es = {
-        "rd": rd,
-        "nlri": wire.type1_nlri(rd, esi, wire.MAX_ET, 0).hex(),
-        "ecom": (targets + label).hex(),
-        "nexthop": NODE,
-    }
-    return [segment_route, per_es] + [says(v, wire.l2_attr_ec()) for v in VLANS]
 
 
 def test_peer_without_the_mark(tgen):

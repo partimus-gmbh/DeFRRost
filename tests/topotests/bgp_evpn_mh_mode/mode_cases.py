@@ -543,9 +543,9 @@ def forwarder_is_forgotten(tgen, driver, at_once):
 
 def graceful_restart_of_the_forwarder(tgen, driver, late):
     """bgpd of the open node restarts gracefully. The VLANs close with it, and the new
-    one has not heard who else is open. They are dark until the last End-of-RIB, which
-    the scripted peer gives late seconds behind its session, and the wait of the
-    election behind it. The other node keeps the routes and stays closed."""
+    one has not heard who else is open. It waits for the last End-of-RIB, which the
+    scripted peer gives late seconds behind its session, and for the election behind it.
+    Until then it takes no role and says that it is closed, so the other node serves."""
     leaf1 = tgen.gears["leaf1"]
     start_is_over(tgen.gears["leaf2"])
     start_is_over(tgen.gears["leaf3"])
@@ -582,9 +582,9 @@ def graceful_restart_of_the_forwarder(tgen, driver, late):
         by_leaf2 or "none",
     )
     quiet(ruler)
-    assert not by_leaf2, "leaf2 opened: %s" % by_leaf2
-    # the wait of the election is 3 s, the rest is the start of the sessions
-    assert late + 3 <= dark <= late + 25, "dark for %.1f s" % dark
+    assert by_leaf2, "leaf2 did not open"
+    # the start of bgpd and of its sessions, and one handover
+    assert dark < up + 3, "dark for %.1f s" % dark
 
 
 def graceful_restart_waits_for_the_table(tgen, driver):
