@@ -30,8 +30,8 @@ struct plant {
 	/* a kernel that takes the key and matches nothing with it, or everything */
 	bool none_taken;
 	bool all_taken;
-	/* a kernel that refuses the key, or takes the filter without it */
-	bool refuses;
+	/* a kernel that answers the filter with the key with this errno, or takes it without the key */
+	int refuses;
 	bool ignores;
 };
 
@@ -63,7 +63,9 @@ PLANT_CODE static long plant_syscall(const struct plant *plant, unsigned int *ca
 				     plant_real real, long number, long a, long b, long c, long d,
 				     long e, long f)
 {
+	static bool refused;
 	uint8_t copy[1024];
+	long len;
 
 	++*calls;
 	while (plant->hangs_at == *calls)
@@ -73,6 +75,16 @@ PLANT_CODE static long plant_syscall(const struct plant *plant, unsigned int *ca
 	if (plant->call == number) {
 		errno = plant->error;
 		return -1;
+	}
+	if (number == SYS_recvfrom && refused) {
+		struct nlmsghdr *n = (void *)b;
+
+		refused = false;
+		len = real(number, a, b, c, d, e, f);
+		if (len >= (long)NLMSG_LENGTH(sizeof(struct nlmsgerr)) &&
+		    n->nlmsg_type == NLMSG_ERROR)
+			((struct nlmsgerr *)NLMSG_DATA(n))->error = -plant->refuses;
+		return len;
 	}
 	if (number != SYS_sendto || c > (long)sizeof(copy))
 		return real(number, a, b, c, d, e, f);
@@ -88,11 +100,10 @@ PLANT_CODE static long plant_syscall(const struct plant *plant, unsigned int *ca
 	} else if (plant->refuses || plant->ignores) {
 		const unsigned int at = plant_key_at(copy, c);
 
-		/* an attribute the kernel does not know, or one of a wrong size */
+		/* an attribute the kernel does not know */
 		if (at && plant->ignores)
 			copy[at + 2] = 250;
-		if (at && plant->refuses)
-			copy[at] = 4;
+		refused = at && plant->refuses;
 	}
 	return real(number, a, (long)copy, c, d, e, f);
 }

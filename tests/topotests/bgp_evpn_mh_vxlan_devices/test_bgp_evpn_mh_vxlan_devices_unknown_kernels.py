@@ -96,7 +96,7 @@ LINE = "unknown unicast of the overlay is not filtered"
 KERNELS = {
     "matches nothing": (".none_taken = true", None, ("broken", "frame", True)),
     "matches everything": (".all_taken = true", None, ("broken", "frame", True)),
-    "refuses": (".refuses = true", None, ("unsupported", "frame", True)),
+    "refuses": (".refuses = EINVAL", None, ("unsupported", "frame", True)),
     "ignores": (".ignores = true", None, ("unsupported", "frame", True)),
     "no right": (
         ".call = SYS_unshare, .error = 1",

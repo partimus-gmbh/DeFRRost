@@ -19,13 +19,18 @@ class TestZebraTcMissKernel(frrtest.TestMultiOut):
 
 for case in [
     "this kernel does what its configuration says",
-    "kernels that match nothing, all, refuse or ignore the key",
+    "kernels that match nothing, all, or ignore the key",
+    "every error the filter with the key can get",
+    "the child has nothing of zebra open, or there is no test",
     "without the right to a namespace the configuration is asked",
     "the child ends at any of its calls",
     "the child waits for ever at any of its calls",
     "zebra is killed while the child waits",
     "zebra ends while the child waits",
     "a signal to both ends the child",
+    "the number of an ended child is held until zebra takes it",
+    "no signal goes to a child that somebody else took",
+    "an answer that waits for zebra counts, also behind the time limit",
     "zebra stands still, and the child ends by itself",
     "no process is left",
 ]:

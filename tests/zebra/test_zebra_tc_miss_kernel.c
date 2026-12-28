@@ -10,6 +10,7 @@
 
 #include <zebra.h>
 
+#include <dirent.h>
 #include <linux/rtnetlink.h>
 #include <sched.h>
 #include <sys/mman.h>
@@ -67,10 +68,13 @@ static unsigned int calls;
 static struct shared {
 	unsigned int calls;
 	pid_t child;
+	/* the signals zebra sent */
+	unsigned int kills;
 } *shared;
 
 __typeof__(syscall) __real_syscall, __wrap_syscall;
 __typeof__(fork) __real_fork, __wrap_fork;
+__typeof__(kill) __real_kill, __wrap_kill;
 __typeof__(fopen) __real_fopen, __wrap_fopen;
 #ifdef HAVE_ZLIB
 __typeof__(gzopen) __real_gzopen, __wrap_gzopen;
@@ -99,6 +103,12 @@ pid_t __wrap_fork(void)
 	if (pid > 0)
 		shared->child = pid;
 	return pid;
+}
+
+int __wrap_kill(pid_t pid, int sig)
+{
+	shared->kills++;
+	return __real_kill(pid, sig);
 }
 
 FILE *__wrap_fopen(const char *path, const char *mode)
@@ -266,8 +276,7 @@ static bool this_kernel(void)
 static bool other_kernels(void)
 {
 	const struct plant none = { .none_taken = true }, all = { .all_taken = true };
-	const struct plant refuses = { .refuses = true }, ignores = { .ignores = true };
-	const struct plant old = { .call = SYS_close_range, .error = EINVAL };
+	const struct plant ignores = { .ignores = true };
 	const bool right = said_here == ZEBRA_TC_MISS_SAID_RIGHT;
 	struct result r = run(&none, NULL);
 	bool ok = is(&r, ZEBRA_TC_MISS_BROKEN, ZEBRA_TC_MISS_SAID_NONE_TAKEN, 0, 1500);
@@ -275,13 +284,69 @@ static bool other_kernels(void)
 	r = run(&all, NULL);
 	ok &= is(&r, ZEBRA_TC_MISS_BROKEN,
 		 right ? ZEBRA_TC_MISS_SAID_ALL_TAKEN : ZEBRA_TC_MISS_SAID_NONE_TAKEN, 0, 1500);
-	r = run(&refuses, NULL);
-	ok &= is(&r, ZEBRA_TC_MISS_UNSUPPORTED, ZEBRA_TC_MISS_SAID_REFUSED, 0, 1500);
 	r = run(&ignores, NULL);
-	ok &= is(&r, ZEBRA_TC_MISS_UNSUPPORTED, ZEBRA_TC_MISS_SAID_NOT_SHOWN, 0, 1500);
-	r = run(&old, NULL);
-	return is(&r, right ? ZEBRA_TC_MISS_VERIFIED : ZEBRA_TC_MISS_BROKEN, said_here, 0, 1500) &&
-	       ok;
+	return is(&r, ZEBRA_TC_MISS_UNSUPPORTED, ZEBRA_TC_MISS_SAID_NOT_SHOWN, 0, 1500) && ok;
+}
+
+/* Two errors say that a kernel does not know the key. With any other one it only failed. */
+static bool every_error(void)
+{
+	static struct zebra_tc_miss_plan plan;
+	bool ok = zebra_tc_miss_plan_make(&plan);
+	/* the filter with the key is the last message */
+	const uint8_t step = ZEBRA_TC_MISS_SAID_FAILED + ZEBRA_TC_MISS_STEP_MESSAGE +
+			     plan.message_count - 1;
+
+	for (int error = 1; error <= EOPNOTSUPP; error++) {
+		const struct plant refuses = { .refuses = error };
+		const bool unknown = error == EINVAL || error == EOPNOTSUPP;
+		struct result r;
+
+		if (!unknown && error > ERANGE && error != ENOBUFS)
+			continue;
+		r = run(&refuses, NULL);
+		if (is(&r, unknown ? ZEBRA_TC_MISS_UNSUPPORTED : ZEBRA_TC_MISS_UNVERIFIED,
+		       unknown ? ZEBRA_TC_MISS_SAID_REFUSED : step, 0, 1500))
+			continue;
+		printf("  the filter with the key: %s\n", safe_strerror(error));
+		ok = false;
+	}
+	return ok;
+}
+
+/* What is open in the child, beside its end of the pipe and its two sockets. */
+static bool nothing_of_zebra(void)
+{
+	const struct plant no = { .call = SYS_close_range, .error = EINVAL };
+	const struct plant may_not = { .call = SYS_close_range, .error = EPERM };
+	const struct plant hangs = { .hangs_at = 30 };
+	const uint8_t said = ZEBRA_TC_MISS_SAID_NOT_STARTED;
+	struct result r = run(&no, NULL);
+	bool ok = is(&r, ZEBRA_TC_MISS_UNVERIFIED, said, 0, 1500);
+	unsigned int count = 0;
+	struct dirent *entry;
+	char path[64];
+	pid_t zebra;
+	DIR *dir;
+
+	r = run(&may_not, NULL);
+	ok &= is(&r, ZEBRA_TC_MISS_UNVERIFIED, said, 0, 1500);
+
+	shared->child = 0;
+	ok &= dup2(STDOUT_FILENO, 900) == 900;
+	zebra = zebra_begins(&hangs, NULL, results);
+	close(900);
+	usleep(700000);
+	snprintfrr(path, sizeof(path), "/proc/%d/fd", shared->child);
+	dir = opendir(path);
+	while (dir && (entry = readdir(dir)))
+		count += entry->d_name[0] != '.';
+	if (dir)
+		closedir(dir);
+	waitpid(zebra, NULL, 0);
+	if (count != 3)
+		printf("  the child has %u descriptors\n", count);
+	return ok && count == 3;
 }
 
 /* Without a namespace the configuration is asked: what it has, packed or not. */
@@ -400,6 +465,75 @@ static bool zebra_goes(bool killed)
 	return shared->child && (child_goes(shared->child, SIGKILL, 500) || none_left());
 }
 
+/*
+ * The child ends without an answer while zebra does something else, and zebra was started
+ * with SIGCHLD ignored. The number stays the child's until zebra has taken it, or a signal
+ * could go to another process. taken: somebody else takes it, and then none goes out.
+ */
+static bool number_is_held(bool taken)
+{
+	const struct plant ends = { .ends_at = 5 };
+	int status = 0;
+	pid_t zebra;
+
+	shared->child = 0;
+	fflush(stdout);
+	zebra = __real_fork();
+	if (!zebra) {
+		siginfo_t info = {};
+		struct event event;
+		bool held;
+
+		signal(SIGCHLD, SIG_IGN);
+		plant = ends;
+		zrouter.master = event_master_create("test");
+		zebra_tc_miss_probe_init(on_answer);
+		zebra_tc_miss_probe_segment("03:00:00:00:00:00:00:00:00:01");
+		while (!shared->child && event_fetch(zrouter.master, &event))
+			event_call(&event);
+		held = !waitid(P_PID, shared->child, &info, WEXITED | WNOWAIT) &&
+		       info.si_pid == shared->child;
+		if (taken)
+			waitpid(shared->child, NULL, 0);
+		/* the answer and its time limit are due together */
+		usleep(2100000);
+		shared->kills = 0;
+		run_until(is_answered);
+		run_until(none_left);
+		_exit(held && answered && none_left() && !(taken && shared->kills) ? 0 : 1);
+	}
+	waitpid(zebra, &status, 0);
+	return WIFEXITED(status) && !WEXITSTATUS(status);
+}
+
+/* zebra was busy for longer than the time limit, and the answer was there all the time. */
+static bool answer_waits(void)
+{
+	pid_t zebra;
+
+	shared->child = 0;
+	memset(results, 0, sizeof(*results));
+	fflush(stdout);
+	zebra = __real_fork();
+	if (!zebra) {
+		struct event event;
+
+		zrouter.master = event_master_create("test");
+		zebra_tc_miss_probe_init(on_answer);
+		zebra_tc_miss_probe_segment("03:00:00:00:00:00:00:00:00:01");
+		while (!shared->child && event_fetch(zrouter.master, &event))
+			event_call(&event);
+		usleep(2100000);
+		run_until(is_answered);
+		run_until(none_left);
+		results->said = zebra_tc_miss_probe_state()->said;
+		results->is_there = answered && none_left();
+		_exit(0);
+	}
+	waitpid(zebra, NULL, 0);
+	return results->is_there && results->said == said_here;
+}
+
 static void zebra_handler(int sig)
 {
 }
@@ -464,13 +598,18 @@ int main(int argc, char **argv)
 	prctl(PR_SET_CHILD_SUBREAPER, 1);
 
 	check("this kernel does what its configuration says", this_kernel());
-	check("kernels that match nothing, all, refuse or ignore the key", other_kernels());
+	check("kernels that match nothing, all, or ignore the key", other_kernels());
+	check("every error the filter with the key can get", every_error());
+	check("the child has nothing of zebra open, or there is no test", nothing_of_zebra());
 	check("without the right to a namespace the configuration is asked", no_right());
 	check("the child ends at any of its calls", cut_off(false));
 	check("the child waits for ever at any of its calls", cut_off(true));
 	check("zebra is killed while the child waits", zebra_goes(true));
 	check("zebra ends while the child waits", zebra_goes(false));
 	check("a signal to both ends the child", signal_ends_child());
+	check("the number of an ended child is held until zebra takes it", number_is_held(false));
+	check("no signal goes to a child that somebody else took", number_is_held(true));
+	check("an answer that waits for zebra counts, also behind the time limit", answer_waits());
 	check("zebra stands still, and the child ends by itself", own_deadline());
 	check("no process is left", none_left());
 	return failed;

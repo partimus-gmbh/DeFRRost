@@ -889,7 +889,7 @@ tests_zebra_test_zebra_tc_miss_kernel_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_tc_miss_kernel_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_tc_miss_kernel_LDADD = $(tests_zebra_test_zebra_tc_ident_LDADD)
 tests_zebra_test_zebra_tc_miss_kernel_LDFLAGS = $(AM_LDFLAGS) \
-	-Wl,--wrap=syscall -Wl,--wrap=fork -Wl,--wrap=fopen -Wl,--wrap=gzopen \
+	-Wl,--wrap=syscall -Wl,--wrap=fork -Wl,--wrap=kill -Wl,--wrap=fopen -Wl,--wrap=gzopen \
 	# end
 tests_zebra_test_zebra_tc_miss_kernel_SOURCES = \
 	tests/zebra/test_zebra_tc_miss_kernel.c \
