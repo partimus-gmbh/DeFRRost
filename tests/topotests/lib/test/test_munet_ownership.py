@@ -948,7 +948,7 @@ def scenario_stop_kills_none_silently():
         zebra, bgpd = deaf("zebra"), daemon(r1, bins, "bgpd")
         procs += [zebra, bgpd]
         errors = r1.stopRouter(False)
-        assert "r1: zebra did not end within 30 s of SIGTERM" in errors, errors
+        assert "r1: zebra did not end within 120 s of SIGTERM" in errors, errors
         assert "bgpd" not in errors, errors
         assert zebra.wait(10) == -signal.SIGXCPU
         assert bgpd.wait(10) == -signal.SIGTERM

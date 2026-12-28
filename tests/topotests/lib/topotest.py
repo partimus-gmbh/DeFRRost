@@ -1888,6 +1888,10 @@ class Router(Node):
 
     gdb_emacs_router = None
 
+    # the seconds that a daemon has to end by itself, as in the production init
+    # scripts (tools/frrcommon.sh.in, daemon_stop())
+    STOP_SECONDS = 120
+
     # Daemon stop order, mirroring the production init scripts
     # (tools/frrcommon.sh.in). all_stop() there signals daemons in the reverse
     # of the $DAEMONS start order, so this is that reversed list. Daemons not
@@ -2176,7 +2180,7 @@ class Router(Node):
 
         running = [x for x in ordered if x[1].running()]
         if running:
-            for _ in range(0, 60):
+            for _ in range(0, 2 * self.STOP_SECONDS):
                 sleep(
                     0.5,
                     "{}: waiting for daemons stopping: {}".format(
@@ -2201,9 +2205,10 @@ class Router(Node):
                 pidfile = "/var/run/{}/{}.pid".format(self.routertype, name)
                 logger.info("%s: killing %s", self.name, name)
                 if proc.signal(signal.SIGXCPU):
-                    killed += "%s: %s did not end within 30 s of SIGTERM\n" % (
+                    killed += "%s: %s did not end within %d s of SIGTERM\n" % (
                         self.name,
                         name,
+                        self.STOP_SECONDS,
                     )
                 self.cmd("rm -f -- " + pidfile)
 
