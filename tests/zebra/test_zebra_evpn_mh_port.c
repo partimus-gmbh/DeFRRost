@@ -590,15 +590,21 @@ static void send_plan(struct world *w)
 	struct zevpn_dp_view view = view_of(w);
 	struct zevpn_dp_send_next next;
 
-	if (fault != FAULT_NOT_ASKED)
-		zevpn_dp_sending_ask(&w->sending, &view, w->now);
-
 	for (;;) {
 		struct request r = {};
 
 		request_port(w, &r);
 		r.may_open = may_open(w, &r);
 		zevpn_dp_sending_next(&w->sending, facts_of(w), 2, &next);
+		if (next.what == ZEVPN_DP_SEND_ASK) {
+			zevpn_dp_sending_ask(&w->sending, &view, w->now);
+			if (fault != FAULT_NOT_ASKED)
+				continue;
+			for (unsigned int i = 0; i < darr_len(w->sending.unwanted); i++)
+				w->sending.unwanted[i] = false;
+			memset(w->sending.accepts, 0xff, sizeof(w->sending.accepts));
+			continue;
+		}
 		r.ifindex = next.write.ifindex;
 		r.write = next.write;
 		r.part = next.what == ZEVPN_DP_SEND_PART;

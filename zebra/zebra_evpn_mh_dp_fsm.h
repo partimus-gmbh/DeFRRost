@@ -135,9 +135,9 @@ extern bool zevpn_es_port_step(struct zevpn_es_port *told, const struct zevpn_ro
  *   Each answer: the evidence event LOOK, then the loop event LOOKED.
  *   zevpn_dp_loop_step() says DECIDE: zevpn_dp_index_step(),
  *   zevpn_dp_decide(), the evidence event PUT for each put, the loop event
- *   DECIDED, then zevpn_dp_sending_ask() and zevpn_dp_sending_next() until
- *   that has nothing more: what it says goes out. Each answer: the loop event
- *   WRITTEN, once for each write.
+ *   DECIDED, then zevpn_dp_sending_next() until it has nothing more: what it
+ *   says goes out, and zevpn_dp_sending_ask() where it says so. Each answer:
+ *   the loop event WRITTEN, once for each write.
  *
  * Times are monotonic and in microseconds, 0 is none. Arrays of devices are
  * sorted by ifindex, each device once.
@@ -514,9 +514,15 @@ struct zevpn_dp_sending {
 	struct zevpn_dp_plan plan;
 	/* a darr as plan.writes */
 	struct zevpn_dp_stand *stands;
-	/* a darr as plan.writes: zevpn_dp_sending_ask() found that nobody wants it */
-	bool *unwanted;
 	unsigned int at;
+	/*
+	 * What zevpn_dp_sending_ask() found: from `at' on the writes in front of `asked' that
+	 * nobody wants, a darr as plan.writes, and the accepts that are wanted at the device
+	 * of the last of them. It holds for one run, until the answer to a part.
+	 */
+	unsigned int asked;
+	bool *unwanted;
+	struct zebra_tc_vlans accepts[ZEBRA_TC_VLANS_PLACES];
 	/* of the accepts at `at': a part is out, one was sent, and the first error */
 	bool out;
 	bool sent;
@@ -526,6 +532,8 @@ struct zevpn_dp_sending {
 enum zevpn_dp_send {
 	/* an answer comes first, or nothing is left */
 	ZEVPN_DP_SEND_NONE,
+	/* zevpn_dp_sending_ask() comes first */
+	ZEVPN_DP_SEND_ASK,
 	/* the write, as it is */
 	ZEVPN_DP_SEND_WRITE,
 	/* the sets, for the device of the write */
@@ -548,8 +556,9 @@ struct zevpn_dp_send_next {
 extern void zevpn_dp_sending_begin(struct zevpn_dp_sending *sending, struct zevpn_dp_plan *plan,
 				   const struct zevpn_dp_facts *facts);
 /*
- * In front of the first zevpn_dp_sending_next() of a handler: each write that is left and
- * puts something is asked for again, against what the ports want by the view of now.
+ * The writes that can go out now, up to a part of accepts, are asked for again: whether what
+ * they put is wanted by the view of now. What is behind them is asked at its own turn, so
+ * nothing is turned down for a view that changes once more.
  */
 extern void zevpn_dp_sending_ask(struct zevpn_dp_sending *sending,
 				 const struct zevpn_dp_view *view, int64_t now);

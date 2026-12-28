@@ -2033,6 +2033,18 @@ static bool plan_lacp(void)
 	return plan_is(&s, "del port lacp-out-of-sync, del port lacp-short-timeout") && ok;
 }
 
+/* What goes out next where every write is wanted. */
+static void next_wanted(struct zevpn_dp_sending *sending, const struct zevpn_dp_facts *facts,
+			struct zevpn_dp_send_next *next)
+{
+	zevpn_dp_sending_next(sending, facts, 2, next);
+	if (next->what != ZEVPN_DP_SEND_ASK)
+		return;
+	sending->asked = sending->at + 1;
+	memset(sending->accepts, 0xff, sizeof(sending->accepts));
+	zevpn_dp_sending_next(sending, facts, 2, next);
+}
+
 /*
  * A row for LACP that was planned for another wish does not go out: an old sign
  * takes the host away from a VLAN that is open by now.
@@ -2056,7 +2068,7 @@ static bool sending_lacp(void)
 		zevpn_dp_sending_begin(&sending, &plan, &facts);
 		if (i & 1)
 			s.devs[ACC - BR].out_of_sync = !s.devs[ACC - BR].out_of_sync;
-		zevpn_dp_sending_next(&sending, &facts, 2, &next);
+		next_wanted(&sending, &facts, &next);
 		ok &= next.what == (i & 1 ? ZEVPN_DP_SEND_DONE : ZEVPN_DP_SEND_WRITE) &&
 		      next.withdrawn == !!(i & 1);
 		zevpn_dp_sending_fini(&sending);
@@ -3200,7 +3212,7 @@ static bool outlet_run(unsigned int order)
 			if (moved)
 				left = count = 0;
 			facts = outlet_facts(&o);
-			zevpn_dp_sending_next(&sending, &facts, 2, &next);
+			next_wanted(&sending, &facts, &next);
 			ok = ok && next.what == ZEVPN_DP_SEND_PART &&
 			     next.write.ifindex == ifindex && !next.write.vlans &&
 			     outlet_part_is(next.part, del, &puts[3 - left], count);
@@ -3208,7 +3220,7 @@ static bool outlet_run(unsigned int order)
 			del = 0;
 			left -= count;
 			/* nothing goes out beside it */
-			zevpn_dp_sending_next(&sending, &facts, 2, &next);
+			next_wanted(&sending, &facts, &next);
 			ok = ok && next.what == ZEVPN_DP_SEND_NONE;
 			outlet_happens(&o, order % HAPPENINGS);
 			order /= HAPPENINGS;
@@ -3217,7 +3229,7 @@ static bool outlet_run(unsigned int order)
 			order /= array_size(errors);
 		}
 		facts = outlet_facts(&o);
-		zevpn_dp_sending_next(&sending, &facts, 2, &next);
+		next_wanted(&sending, &facts, &next);
 		if (op != ZEVPN_DP_VLANS && (outlet_gone(&o, ifindex) ||
 					     (op == ZEVPN_DP_DELETE && outlet_moved(&o, ifindex))))
 			error = ENODATA;
@@ -3230,7 +3242,7 @@ static bool outlet_run(unsigned int order)
 	if (ok) {
 		struct zevpn_dp_send_next next;
 
-		zevpn_dp_sending_next(&sending, &facts, 2, &next);
+		next_wanted(&sending, &facts, &next);
 		ok = next.what == ZEVPN_DP_SEND_NONE;
 	}
 	zevpn_dp_sending_fini(&sending);
@@ -3258,12 +3270,14 @@ static bool turn_sends(struct zevpn_dp_sending *sending, const struct seen_by *v
 	struct zevpn_dp_send_next next;
 	size_t at = strlen(buf);
 
-	zevpn_dp_sending_ask(sending, &v->view, now);
 	for (;;) {
 		zevpn_dp_sending_next(sending, &v->facts, 2, &next);
 		switch (next.what) {
 		case ZEVPN_DP_SEND_NONE:
 			return false;
+		case ZEVPN_DP_SEND_ASK:
+			zevpn_dp_sending_ask(sending, &v->view, now);
+			break;
 		case ZEVPN_DP_SEND_PART:
 			at += snprintfrr(buf + at, len - at, "part");
 			accepts_text(buf + at, len - at, next.part);

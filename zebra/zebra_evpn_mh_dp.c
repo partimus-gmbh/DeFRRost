@@ -450,10 +450,8 @@ static struct zevpn_dp_view dp_view(void)
 /* What the plan has left, up to a part that has to be answered first. */
 static void dp_send(void)
 {
-	struct zevpn_dp_view view = dp_view();
 	struct zevpn_dp_send_next next;
-
-	zevpn_dp_sending_ask(&dp.sending, &view, dp.now);
+	struct zevpn_dp_view view;
 
 	/* the last answer to a plan can end in the next pass, and in its plan */
 	for (;;) {
@@ -461,6 +459,10 @@ static void dp_send(void)
 		switch (next.what) {
 		case ZEVPN_DP_SEND_NONE:
 			return;
+		case ZEVPN_DP_SEND_ASK:
+			view = dp_view();
+			zevpn_dp_sending_ask(&dp.sending, &view, dp.now);
+			break;
 		case ZEVPN_DP_SEND_WRITE:
 			if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 				dp_write_debug(&next.write);
