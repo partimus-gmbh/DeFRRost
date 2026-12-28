@@ -97,6 +97,7 @@ enum fault {
 	FAULT_ROW_STAYS_THE_ROUTES,
 	FAULT_MAC_SEEN_IS_MAC_HERE,
 	FAULT_QUESTION_IS_AN_ANSWER,
+	FAULT_MISS_IS_THE_END,
 };
 
 static enum fault fault;
@@ -705,6 +706,8 @@ enum fate {
 	/* no answer, and nothing was done or all of it */
 	FATE_LOST,
 	FATE_DONE_AND_LOST,
+	/* a look or a delete does not find the row that is there, see zneigh_wish.there */
+	FATE_MISSED,
 	FATE_MAX
 };
 
@@ -774,7 +777,8 @@ static struct zneigh_answer kernel_answer(struct krow *k, enum zfdb_dev_msg msg,
 		return error(REFUSAL);
 	if (msg == ZFDB_DEV_MSG_CREATE && k->there)
 		answer = error(EEXIST);
-	else if ((msg == ZFDB_DEV_MSG_LOOK || msg == ZFDB_DEV_MSG_DELETE) && !k->there)
+	else if ((msg == ZFDB_DEV_MSG_LOOK || msg == ZFDB_DEV_MSG_DELETE) &&
+		 (!k->there || fate == FATE_MISSED))
 		answer = error(ENOENT);
 	else if (fate == FATE_REFUSED)
 		answer = error(REFUSAL);
@@ -849,6 +853,8 @@ struct path {
 	uint8_t change_at;
 	/* the kernel takes no row at the address, as with IPv6 off */
 	bool no_writes;
+	/* the tables know that there is a row */
+	bool knows;
 };
 
 struct trace {
@@ -903,7 +909,10 @@ static struct trace operate_wish(struct krow *k, struct zneigh_wish wish, const 
 
 static struct trace operate(struct krow *k, enum wish_name name, const struct path *path)
 {
-	return operate_wish(k, wish_of(name), path);
+	struct zneigh_wish wish = wish_of(name);
+
+	wish.there = path->knows && fault != FAULT_MISS_IS_THE_END;
+	return operate_wish(k, wish, path);
 }
 
 /* The rows an operation can find */
@@ -1026,7 +1035,7 @@ static bool operation_right(const struct krow *found, const struct krow *k, enum
 			return krow_same(found, k);
 		return !krow_marked(k);
 	case ZFDB_DEV_NOT_KNOWN:
-		return lost || no;
+		return lost || no || (path->knows && !found->there && t->result.err == EAGAIN);
 	case ZFDB_DEV_OUTCOME_NONE:
 	case ZFDB_DEV_NO_KERNEL:
 		break;
@@ -1034,7 +1043,7 @@ static bool operation_right(const struct krow *found, const struct krow *k, enum
 	return false;
 }
 
-static unsigned int walked_paths, walked_starts, walked_writers;
+static unsigned int walked_paths, walked_known, walked_starts, walked_writers;
 
 /* Every fate of the messages from at on */
 static bool walk_paths(int found, enum wish_name name, struct path *path, unsigned int at)
@@ -1043,6 +1052,8 @@ static bool walk_paths(int found, enum wish_name name, struct path *path, unsign
 		struct krow k = found_rows[found];
 		struct trace t;
 
+		if (fate == FATE_MISSED && !path->knows)
+			continue;
 		path->fate[at] = fate;
 		t = operate(&k, name, path);
 		/* the messages behind this one do not depend on what comes later */
@@ -1081,6 +1092,25 @@ static bool operations_right(void)
 }
 
 /* Somebody writes while the operation is under way. The next one, behind the bell, is right */
+/* The same for a wish that is no row, with a row that the kernel has told of */
+static bool known_rows_right(void)
+{
+	const unsigned int others = walked_paths;
+	bool right = true;
+
+	walked_paths = 0;
+	for (unsigned int found = 0; right && found < array_size(found_rows); found++)
+		for (int name = 0; right && name < W_MAX; name++) {
+			struct path path = { .knows = true };
+
+			if (!wants_row(name))
+				right = walk_paths(found, name, &path, 0);
+		}
+	walked_known = walked_paths;
+	walked_paths = others;
+	return right;
+}
+
 static bool walk_writer(int found, enum wish_name name, struct path *path, unsigned int at)
 {
 	static const struct path plain;
@@ -1089,6 +1119,8 @@ static bool walk_writer(int found, enum wish_name name, struct path *path, unsig
 		struct krow k = found_rows[found], then;
 		struct trace t;
 
+		if (fate == FATE_MISSED)
+			continue;
 		path->fate[at] = fate;
 		t = operate(&k, name, path);
 		if (t.n > at + 1 && at + 1 < ZNEIGH_MSG_MAX) {
@@ -3431,6 +3463,7 @@ static const struct {
 	{ "rows: each one is compared with each wish as the list of rows has it", compared_right },
 	{ "operation: the messages of each answer are those of the list", plains_right },
 	{ "operation: every found row, wish and fate of each message", operations_right },
+	{ "operation: a look that misses a row the kernel has told of", known_rows_right },
 	{ "operation: another writer in it, the next one brings the row there", writers_right },
 	{ "object: what is due is sent as it is then", seq_changed_while_due },
 	{ "object: a change while one is out is sent once, behind its answer",
@@ -3513,6 +3546,7 @@ static const struct {
 	{ FAULT_REFUSED_PUT_DELETES_HOST, "a refused put takes a host's row", operations_right },
 	{ FAULT_LOST_IS_DONE, "a lost answer is taken for done", operations_right },
 	{ FAULT_LOST_IS_DONE, "a lost answer is not tried again", seq_lost },
+	{ FAULT_MISS_IS_THE_END, "one look that misses a row is believed", known_rows_right },
 	{ FAULT_WISH_AT_THE_KICK, "the wish is the one of the kick", seq_changed_while_due },
 	{ FAULT_BELL_ENDS_THE_PAUSE, "a message ends the pause", seq_pause },
 	{ FAULT_STATE_COMPARED, "the state of a synchronized row is compared", seq_probes },
@@ -3578,10 +3612,10 @@ int main(int argc, char **argv)
 	for (unsigned int i = 0; i < array_size(checks); i++)
 		check(checks[i].name, checks[i].run());
 
-	printf("%u sets of facts, %u messages, %u starts, %u paths, %u with a writer, %u orders, %u states, %u of who has said a MAC, %u of who comes, %u of who comes back, %u with a static MAC\n",
-	       walked_facts, walked_news, walked_starts, walked_paths, walked_writers,
-	       walked_orders, walked_states, walked_sayings, walked_claims, walked_backs,
-	       walked_static_backs);
+	printf("%u sets of facts, %u messages, %u starts, %u paths, %u of a known row, %u with a writer, %u orders, %u states, %u of who has said a MAC, %u of who comes, %u of who comes back, %u with a static MAC\n",
+	       walked_facts, walked_news, walked_starts, walked_paths, walked_known,
+	       walked_writers, walked_orders, walked_states, walked_sayings, walked_claims,
+	       walked_backs, walked_static_backs);
 	check("the walks have the size they were written for",
 	      walked_facts == 1966080 && walked_news == 311040 && walked_starts == 594 &&
 		      walked_paths == 15414 && walked_writers == 322744 &&
