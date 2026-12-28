@@ -364,6 +364,7 @@ tests/bgpd/test_bgp_evpn_attach.c
 tests/bgpd/test_bgp_evpn_attach_model.c
 tests/bgpd/test_bgp_evpn_attach_model.h
 tests/bgpd/test_bgp_evpn_attach_segment_model.c
+tests/bgpd/test_bgp_evpn_attached.h
 tests/bgpd/test_bgp_evpn_bd_bind.c
 tests/bgpd/test_bgp_evpn_bd_import.c
 tests/bgpd/test_bgp_evpn_bd_link.c
