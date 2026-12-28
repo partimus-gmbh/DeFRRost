@@ -87,6 +87,8 @@ for line in (
     "planted: a VLAN that leaves is told before it is seen closed",
     "with a goodbye: a VLAN leaves and comes back while zebra restarts",
     "planted: an EVI that a new zebra does not tell of is closed",
+    "with a goodbye: a node alone, its port, a VLAN and zebra",
+    "planted: an EVI that a new zebra does not tell of is at the port",
     "with a goodbye: three nodes, a segment is disabled",
     "with a goodbye: two reflectors, and one stands",
     "a goodbye with a lower number stands, that node is open again",

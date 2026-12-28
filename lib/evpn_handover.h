@@ -467,9 +467,18 @@ extern void evpn_ho_es_step(struct evpn_ho_es *es, const struct evpn_ho_es_facts
  */
 #define EVPN_HO_FAREWELL_MS 1000
 
+/* Where an EVI of the segment is, by the zebra that is there. */
+enum evpn_ho_evi {
+	/* a zebra before it had the EVI at the port, and this one has not said so */
+	EVPN_HO_EVI_UNKNOWN = 0,
+	/* it is not at the port */
+	EVPN_HO_EVI_GONE,
+	EVPN_HO_EVI_AT_PORT,
+};
+
 /* What this node has with an EVI, by what it knows now. */
 enum evpn_ho_use {
-	/* nobody knows: there is no zebra, or it still tells what it has */
+	/* nobody knows: there is no zebra, it still tells what it has, or it left the EVI out */
 	EVPN_HO_USE_UNKNOWN = 0,
 	/* the port is down or the segment disabled, or the EVI is not at the port */
 	EVPN_HO_USE_GIVEN_UP,
@@ -477,11 +486,15 @@ enum evpn_ho_use {
 	EVPN_HO_USE_KEPT,
 };
 
-static inline enum evpn_ho_use evpn_ho_use(bool at_port, const struct evpn_ho_es_facts *facts)
+/* Whether both are known is asked first: no setting says anything of what nobody knows. */
+static inline enum evpn_ho_use evpn_ho_use(enum evpn_ho_evi evi,
+					   const struct evpn_ho_es_facts *facts)
 {
-	if (!at_port || evpn_ho_es_leaves(facts))
+	if (facts->port == EVPN_HO_PORT_UNKNOWN || evi == EVPN_HO_EVI_UNKNOWN)
+		return EVPN_HO_USE_UNKNOWN;
+	if (evi == EVPN_HO_EVI_GONE || evpn_ho_es_leaves(facts))
 		return EVPN_HO_USE_GIVEN_UP;
-	return facts->port == EVPN_HO_PORT_UP ? EVPN_HO_USE_KEPT : EVPN_HO_USE_UNKNOWN;
+	return EVPN_HO_USE_KEPT;
 }
 
 struct evpn_ho_farewell {
