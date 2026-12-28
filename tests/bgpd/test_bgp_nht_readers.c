@@ -16,7 +16,8 @@
  *   keeps a withdrawn route as history.
  * - An import map that writes the IGP metric into the route is run again
  *   when that metric changes, also because a setting moves the route to
- *   another entry of its next hop.
+ *   another entry of its next hop. So it is for a labeled EVPN prefix route,
+ *   which is imported from its copy in the VPN table.
  *
  * The process is a model bgpd without zebra (test_bgp_model_process.h) with
  * the stand-ins of test_bgp_nht_paths.h. Routes come through bgp_update(),
@@ -41,6 +42,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_ls.h"
@@ -199,7 +201,8 @@ static void answer(bool connected, unsigned int ways, uint32_t metric)
 #define PEER(address, as)                                                                         \
 	"{\"address\":\"" address "\",\"remote-as\":" #as                                         \
 	",\"address-family\":{\"ipv4-unicast\":{\"admin-state\":\"enable\"},"                     \
-	"\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}"
+	"\"ipv4-vpn\":{\"admin-state\":\"enable\"},"                                              \
+	"\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}"
 
 /* RED imports the routes of 65001:1 */
 #define TREE                                                                                                     \
@@ -246,14 +249,30 @@ static void tree_made(void)
 	settle();
 }
 
-/* the route prefix of a neighbor through HOP, in the VPN table with the label LABEL */
-static void sent(const char *from, const char *prefix, bool vpn)
+/* The key of the route prefix in the family */
+static struct prefix key_of(const char *prefix, safi_t safi)
 {
+	struct prefix_evpn evp;
+	struct prefix p, key = {};
+
+	assert(str2prefix(prefix, &p));
+	if (safi != SAFI_EVPN)
+		return p;
+	build_type5_prefix_from_ip_prefix(&evp, &p);
+	memcpy(&key, &evp, sizeof(evp));
+	return key;
+}
+
+/* the route prefix of a neighbor through HOP, in the VPN and the EVPN table with the label LABEL */
+static void sent(const char *from, const char *prefix, safi_t safi)
+{
+	const afi_t afi = safi == SAFI_EVPN ? AFI_L2VPN : AFI_IP;
+	const struct prefix p = key_of(prefix, safi);
+	const bool vpn = safi != SAFI_UNICAST;
 	struct bgp_attr_section section;
 	struct ecommunity *ecom;
 	struct prefix_rd rd;
 	struct attr attr;
-	struct prefix p;
 	mpls_label_t label;
 
 	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
@@ -261,32 +280,37 @@ static void sent(const char *from, const char *prefix, bool vpn)
 	attr.mp_nexthop_len = 0;
 	if (vpn) {
 		attr.mp_nexthop_global_in = attr.nexthop;
-		attr.mp_nexthop_len = BGP_ATTR_NHLEN_VPNV4;
+		attr.mp_nexthop_len = safi == SAFI_EVPN ? BGP_ATTR_NHLEN_IPV4
+							: BGP_ATTR_NHLEN_VPNV4;
 	} else {
 		bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
 	}
-	assert(str2prefix(prefix, &p) && str2prefix_rd("65002:1", &rd));
+	assert(str2prefix_rd("65002:1", &rd));
 	ecom = ecommunity_str2com("65001:1", ECOMMUNITY_ROUTE_TARGET, 0);
 	bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
 	encode_label(LABEL, &label);
 	bgp_set_valid_label(&label);
 	bgp_attr_section_begin(&section, &attr);
-	bgp_update(neighbor(from), &p, 0, &attr, AFI_IP, vpn ? SAFI_MPLS_VPN : SAFI_UNICAST,
-		   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, vpn ? &rd : NULL, vpn ? &label : NULL, vpn,
-		   0, NULL, NULL);
+	/* the parser of an EVPN route makes the overlay, bgp_update() takes it */
+	bgp_update(neighbor(from), &p, 0, &attr, afi, safi, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		   vpn ? &rd : NULL, vpn ? &label : NULL, vpn, 0,
+		   safi == SAFI_EVPN
+			   ? XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(struct bgp_route_evpn))
+			   : NULL,
+		   NULL);
 	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 	settle();
 }
 
-static void withdrawn(const char *from, const char *prefix, bool vpn)
+static void withdrawn(const char *from, const char *prefix, safi_t safi)
 {
+	const struct prefix p = key_of(prefix, safi);
 	struct prefix_rd rd;
-	struct prefix p;
 
-	assert(str2prefix(prefix, &p) && str2prefix_rd("65002:1", &rd));
-	bgp_withdraw(neighbor(from), &p, 0, AFI_IP, vpn ? SAFI_MPLS_VPN : SAFI_UNICAST,
-		     ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, vpn ? &rd : NULL, NULL, 0);
+	assert(str2prefix_rd("65002:1", &rd));
+	bgp_withdraw(neighbor(from), &p, 0, safi == SAFI_EVPN ? AFI_L2VPN : AFI_IP, safi,
+		     ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, safi == SAFI_UNICAST ? NULL : &rd, NULL, 0);
 	settle();
 }
 
@@ -339,7 +363,7 @@ static void forwards_mpls(const char *name, bool on)
 static void mpls_forwarding_case(unsigned int ways, const char *name)
 {
 	begin(name);
-	sent(EXTERNAL, ROUTE, true);
+	sent(EXTERNAL, ROUTE, SAFI_MPLS_VPN);
 	answer(true, ways, 0);
 	check("not valid, no interface forwards MPLS", !import_valid());
 	forwards_mpls("to-y", true);
@@ -350,7 +374,7 @@ static void mpls_forwarding_case(unsigned int ways, const char *name)
 	check("not valid once the interface does no longer", !import_valid());
 	answer(true, ways, 0);
 	check("not valid with the next answer", !import_valid());
-	withdrawn(EXTERNAL, ROUTE, true);
+	withdrawn(EXTERNAL, ROUTE, SAFI_MPLS_VPN);
 	check("nothing is left", !path_in(red, ROUTE));
 	end();
 }
@@ -394,13 +418,13 @@ static void kept_link_state_case(void)
 	unsigned int before = ls_routes();
 
 	begin("the BGP-LS prefix of a kept route whose next hop is lost");
-	sent(INTERNAL, OTHER, false);
+	sent(INTERNAL, OTHER, SAFI_UNICAST);
 	answer(false, WAY_X, 0);
 	check("the route has a prefix in BGP-LS", ls_routes() == before + 1);
-	withdrawn(INTERNAL, OTHER, false);
+	withdrawn(INTERNAL, OTHER, SAFI_UNICAST);
 	check("which goes with a withdrawal", ls_routes() == before);
 
-	sent(INTERNAL, OTHER, false);
+	sent(INTERNAL, OTHER, SAFI_UNICAST);
 	answer(false, WAY_X, 0);
 	check("and comes back with the route", ls_routes() == before + 1);
 	kept(INTERNAL, OTHER, true);
@@ -422,17 +446,17 @@ static void damped_link_state_case(void)
 	bgp_ls_export_bgp_topology(def);
 	before = ls_routes();
 	bgp_damp_enable(def, AFI_IP, SAFI_UNICAST, 15 * 60, 750, 900, 60 * 60);
-	sent(EXTERNAL, OTHER, false);
+	sent(EXTERNAL, OTHER, SAFI_UNICAST);
 	answer(true, WAY_X, 0);
-	withdrawn(EXTERNAL, OTHER, false);
+	withdrawn(EXTERNAL, OTHER, SAFI_UNICAST);
 	check("the prefix goes with the first withdrawal", ls_routes() == before);
-	sent(EXTERNAL, OTHER, false);
+	sent(EXTERNAL, OTHER, SAFI_UNICAST);
 	pi = path_in(def, OTHER);
 	check("the route is suppressed", pi && CHECK_FLAG(pi->flags, BGP_PATH_DAMPED) &&
 						 !CHECK_FLAG(pi->flags, BGP_PATH_HISTORY));
 	bgp_ls_export_bgp_topology(def);
 	check("the distribution takes it all the same", ls_routes() == before + 1);
-	withdrawn(EXTERNAL, OTHER, false);
+	withdrawn(EXTERNAL, OTHER, SAFI_UNICAST);
 	pi = path_in(def, OTHER);
 	check("the withdrawn route is history", pi && CHECK_FLAG(pi->flags, BGP_PATH_HISTORY));
 	check("its prefix in BGP-LS is not there", ls_routes() == before);
@@ -455,7 +479,7 @@ static uint64_t written(const char *prefix, bool aigp)
 	return aigp ? bgp_attr_get_aigp_metric(import->attr) : import->attr->med;
 }
 
-static void import_map_case(bool aigp, const char *name)
+static void import_map_case(safi_t safi, bool aigp, const char *name)
 {
 	struct route_map *map = route_map_get(aigp ? "RED-AIGP" : "RED-MED");
 	struct route_map_index *permit = route_map_index_get(map, RMAP_PERMIT, 10);
@@ -468,9 +492,9 @@ static void import_map_case(bool aigp, const char *name)
 		assert(route_map_add_set(permit, "metric", "igp") == RMAP_COMPILE_SUCCESS);
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
 	/* one route comes before the answer about its next hop, the other after it */
-	sent(INTERNAL, ROUTE, true);
+	sent(INTERNAL, ROUTE, safi);
 	answer(false, WAY_X | LABELLED, 10);
-	sent(INTERNAL, OTHER, true);
+	sent(INTERNAL, OTHER, safi);
 	check("the import is valid", import_valid());
 	if (written(OTHER, aigp) != 10) {
 		printf("  the map does not write the metric at all\n");
@@ -484,8 +508,8 @@ static void import_map_case(bool aigp, const char *name)
 	answer(false, WAY_X | LABELLED, 20);
 	check("the metric is there again with the next hop",
 	      import_valid() && written(ROUTE, aigp) == 20);
-	withdrawn(INTERNAL, ROUTE, true);
-	withdrawn(INTERNAL, OTHER, true);
+	withdrawn(INTERNAL, ROUTE, safi);
+	withdrawn(INTERNAL, OTHER, safi);
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
 	end();
 }
@@ -518,9 +542,9 @@ static void import_map_move_case(void)
 	assert(route_map_add_set(permit, "metric", "igp") == RMAP_COMPILE_SUCCESS);
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
 	/* the internal neighbor's route keeps the entry of any route */
-	sent(INTERNAL, OTHER, true);
+	sent(INTERNAL, OTHER, SAFI_MPLS_VPN);
 	answer(false, WAY_X | LABELLED, 20);
-	sent(EXTERNAL, ROUTE, true);
+	sent(EXTERNAL, ROUTE, SAFI_MPLS_VPN);
 	answer(true, WAY_X | LABELLED, 10);
 
 	begin("an import map that reads the metric, the route moves to an entry with an answer");
@@ -556,8 +580,8 @@ static void import_map_move_case(void)
 	end();
 
 	connected_check(true);
-	withdrawn(EXTERNAL, ROUTE, true);
-	withdrawn(INTERNAL, OTHER, true);
+	withdrawn(EXTERNAL, ROUTE, SAFI_MPLS_VPN);
+	withdrawn(INTERNAL, OTHER, SAFI_MPLS_VPN);
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
 }
 
@@ -575,8 +599,14 @@ int main(void)
 			     "MPLS forwarding on an interface of a next hop with two ways");
 	kept_link_state_case();
 	damped_link_state_case();
-	import_map_case(false, "the IGP metric that an import map writes as the MED");
-	import_map_case(true, "the IGP metric that an import map writes as the AIGP metric");
+	import_map_case(SAFI_MPLS_VPN, false,
+			"the IGP metric that an import map writes as the MED");
+	import_map_case(SAFI_MPLS_VPN, true,
+			"the IGP metric that an import map writes as the AIGP metric");
+	import_map_case(SAFI_EVPN, false,
+			"the IGP metric of an EVPN prefix route that an import map writes as the MED");
+	import_map_case(SAFI_EVPN, true,
+			"the IGP metric of an EVPN prefix route that an import map writes as the AIGP metric");
 	import_map_move_case();
 
 	session(INTERNAL, false);
