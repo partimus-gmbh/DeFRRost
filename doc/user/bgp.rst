@@ -3052,11 +3052,17 @@ With graceful restart in mode ``restarter`` bgpd selects no EVPN route before al
 configured EVPN neighbors have sent their End-of-RIB, or ``select-defer-time`` is over,
 120 seconds unless set. This is so on a PE that boots too. While a neighbor that is
 configured is gone, the ports of such a PE open after that time, and the startup delay is
-the limit above it. ``show bgp l2vpn evpn es ESI`` says so and how long it still takes.
+the limit above it. ``show bgp l2vpn evpn es ESI`` says so, how long it still takes, and in
+``awaitedNeighbors`` which neighbors are waited for.
 To have the ports sooner, set a shorter ``select-defer-time`` or startup delay, or shut
 down the neighbor that is gone. In the default mode, ``helper``, no table waits, and the
 10 seconds above are all. A tenant VRF that waits for a neighbor of its own does not hold
 the ports: its routes come when that wait is over.
+
+Do not set ``preserve-forwarding-state`` on a PE of a segment that is not all-active, unless none
+of its neighbors is ever gone. By it a PE that boots says that it went on forwarding, so the others
+keep its last routes, and those say that it serves. While its ports are held it says nothing else,
+and nobody serves the segment until the wait for the neighbors is over.
 
 What happens later begins no new wait, also when bgpd ends or loses all its neighbors.
 The segments that are held are not announced. Between the boot and the start of zebra

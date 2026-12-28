@@ -3808,27 +3808,16 @@ question, this node closes the VLANs first, looks at the filters of its kernel, 
 routes then. That takes some 20 ms, and has no limit but for a port that is down (3 seconds): as long
 as a VLAN can not be closed the others are not told, and ``waits`` in the show names it.
 
-**The segment is dark for longer if a configured EVPN neighbor is down when bgpd comes
-back.** The new bgpd sends the route of the segment as soon as its sessions are up. Another
-node that does not know the question below (SR OS, an older FRR) closes when it hears of this
-one, but this one opens only when it no longer waits for the neighbors. For one that is down
-it waits
-
-- up to 10 seconds, and 3 seconds more until the VLAN opens,
-- with graceful restart until ``select-defer-time`` is over, 120 seconds by default, and
-  the same 3 seconds.
-
-Measured beside SR OS, from its closing to the opening here: 3 seconds with all neighbors
-up, 11 seconds with one that is down, and with graceful restart 123 seconds, or 13 with a
-``select-defer-time`` of 10. No VLAN was open on both nodes. Between two nodes that both know
-the question nothing was dark at the return without graceful restart, for the other one goes on
-until it is asked. With graceful restart it was 128 seconds: the last routes of the node stay
-at its neighbors meanwhile, and say that it has the VLAN open. A node restarts gracefully
-only where the ``graceful-restart`` of its BGP has the ``mode`` ``restarter``. The default
-is ``helper``: it helps its neighbors and does not do it itself. To have it short on the
-nodes of such a segment, leave the mode at ``helper``, or set a short
-``select-defer-time``. In both cases take a neighbor out of the configuration that is gone
-for good.
+**At the return of bgpd a VLAN is dark for the 3 seconds in front of its opening at most, but for
+those two cases,** also with a neighbor that is down. Another node that does not know the question
+below (SR OS, an older FRR) closes when it hears that this one has the role, and that is said when
+nothing but the 3 seconds is left. Between two nodes that both know the question nothing is dark:
+the other one goes on until it is asked. With graceful restart the others keep the last routes of
+this node until the new bgpd has its sessions, and serve from then on: the VLAN is dark until
+another node or this one has opened. In the two cases it is the wait for the neighbors and the
+3 seconds. The wait is ``select-defer-time`` only where the ``graceful-restart`` of the BGP of this
+node has the ``mode`` ``restarter``. The default is ``helper``: it helps its neighbors and does not
+do it itself.
 
 Give the nodes of a segment the same route reflectors, or a session with each other
 beside them. Two nodes that lose sight of each other while each still hears another
