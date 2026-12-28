@@ -207,6 +207,18 @@ struct route_entry {
 	/* Distance. */
 	uint8_t distance;
 
+	/*
+	 * The entry of its prefix that the clients which redistribute have been told
+	 * of: redist_tell() alone writes it.
+	 */
+	bool redist_told : 1;
+	/*
+	 * The entry of its prefix that the kernel took last, by its answers, and has
+	 * still, unless zebra asked for its end: rib_kernel_last() alone writes it. A
+	 * refused request leaves it, also where the entry itself asked again.
+	 */
+	bool kernel_last : 1;
+
 	/* Tag */
 	route_tag_t tag;
 
@@ -276,6 +288,17 @@ struct zebra_rnh_node {
 };
 
 /*
+ * The route of a prefix that the clients which redistribute have been told of
+ * (redistribute.c). A client that takes routes of its type has it. It is here to
+ * take it back when its entry, the one with redist_told, is gone.
+ */
+struct zebra_redist_told {
+	uint8_t type; /* ZEBRA_ROUTE_SYSTEM, that is 0: they have none */
+	bool foreign; /* another VRF than the table's put it there */
+	uint16_t instance;
+};
+
+/*
  * Structure that represents a single destination (prefix).
  */
 typedef struct rib_dest_t_ {
@@ -312,6 +335,12 @@ typedef struct rib_dest_t_ {
 	uint32_t kernel_nhe_id; /* the group of the route that it took last */
 	uint64_t kernel_seq;	/* the request for that */
 	bool kernel_source;	/* that may lead to a gateway, said its owner */
+	/*
+	 * That is of the type, the instance and the VRF side in redist_told, and
+	 * zebra did not ask for its end
+	 */
+	bool kernel_as_told;
+	struct zebra_redist_told redist_told;
 	struct nhg_prefixes_item kernel_nhe_item; /* on the list of that group */
 } rib_dest_t;
 

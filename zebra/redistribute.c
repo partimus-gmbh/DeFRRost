@@ -32,6 +32,7 @@
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_neigh.h"
+#include "zebra/zebra_nhg.h"
 
 #define ZEBRA_PTM_SUPPORT
 
@@ -88,21 +89,73 @@ static bool zebra_redistribute_is_table_direct(const struct route_node *rn)
 	return !zebra_redistribute_table_is_own(rn, info->zvrf);
 }
 
-/*
- * A route of the VRF vrf_id in that VRF's own table: one that the VRF's
- * registrations of a route type take. A route another VRF put into the
- * table is redistributed by none.
- */
-static bool zebra_redistribute_in_own_table(const struct route_node *rn,
-					    const struct route_entry *re, vrf_id_t vrf_id)
+/* What the clients are told of re */
+static struct zebra_redist_told redist_told_by(const struct route_node *rn,
+					       const struct route_entry *re)
 {
-	if (re->vrf_id != vrf_id)
-		return false;
-	return zebra_redistribute_table_is_own(rn, zebra_vrf_lookup_by_id(vrf_id));
+	const struct rib_table_info *info = srcdest_rnode_table_info(rn);
+
+	return (struct zebra_redist_told){
+		.type = re->type,
+		.foreign = re->vrf_id != zvrf_id(info->zvrf),
+		.instance = re->instance,
+	};
 }
 
-static bool zebra_redistribute_check(const struct route_node *rn, const struct route_entry *re,
-				     struct zserv *client);
+bool zebra_redistribute_is_as_told(const struct route_node *rn, int type, uint16_t instance,
+				   vrf_id_t vrf_id)
+{
+	const struct zebra_redist_told *told = &rib_dest_from_rnode(rn)->redist_told;
+	const struct rib_table_info *info = srcdest_rnode_table_info(rn);
+
+	return told->type == type && told->instance == instance &&
+	       told->foreign == (vrf_id != zvrf_id(info->zvrf));
+}
+
+static bool redist_told_any(const struct zebra_redist_told *told)
+{
+	return told->type != ZEBRA_ROUTE_SYSTEM;
+}
+
+/* The entry of rn that the kernel took last, NULL: that is not known, or it is gone */
+static const struct route_entry *redist_kernel_last(const struct route_node *rn)
+{
+	const struct route_entry *re;
+
+	RNODE_FOREACH_RE (rn, re)
+		if (re->kernel_last && !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			return re;
+	return NULL;
+}
+
+/*
+ * Whether the kernel has a route of the kind that the clients were told of, whose
+ * entry is gone, while fib is a newer one of that kind.
+ */
+static bool redist_told_renewed(const struct route_node *rn, const struct route_entry *fib)
+{
+	return fib && rib_dest_from_rnode(rn)->kernel_as_told && !redist_kernel_last(rn) &&
+	       zebra_redistribute_is_as_told(rn, fib->type, fib->instance, fib->vrf_id);
+}
+
+/*
+ * What a client is given that asks now for what the others were told of, NULL: they
+ * have none. Where the entry of that is gone it is the one that renewed it: a client
+ * knows a route by its type, instance and VRF.
+ */
+static const struct route_entry *redist_told_entry(const struct route_node *rn)
+{
+	const rib_dest_t *dest = rib_dest_from_rnode(rn);
+	const struct route_entry *re;
+
+	RNODE_FOREACH_RE (rn, re)
+		if (re->redist_told && !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			return re;
+	return dest && redist_told_renewed(rn, dest->selected_fib) ? dest->selected_fib : NULL;
+}
+
+static bool zebra_redistribute_check(const struct route_node *rn,
+				     const struct zebra_redist_told *told, struct zserv *client);
 
 static void zebra_redistribute_default(struct zserv *client, vrf_id_t vrf_id)
 {
@@ -110,7 +163,7 @@ static void zebra_redistribute_default(struct zserv *client, vrf_id_t vrf_id)
 	struct prefix p;
 	struct route_table *table;
 	struct route_node *rn;
-	struct route_entry *newre;
+	const struct route_entry *re;
 
 	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
 
@@ -129,55 +182,56 @@ static void zebra_redistribute_default(struct zserv *client, vrf_id_t vrf_id)
 		if (!rn)
 			continue;
 
-		RNODE_FOREACH_RE (rn, newre) {
-			if (CHECK_FLAG(newre->flags, ZEBRA_FLAG_SELECTED) &&
-			    zebra_redistribute_check(rn, newre, client))
-				zsend_redistribute_route(ZEBRA_REDISTRIBUTE_ROUTE_ADD, client, rn,
-							 newre, NULL);
-		}
+		re = redist_told_entry(rn);
+		if (re &&
+		    zebra_redistribute_check(rn, &rib_dest_from_rnode(rn)->redist_told, client))
+			zsend_redistribute_route(client, rn, re, NULL);
 
 		route_unlock_node(rn);
 	}
 }
 
-/* Redistribute routes. */
-static void redistribute_table_direct(struct zserv *client, int type, const struct route_node *rn,
-				      const struct route_entry *re)
+/*
+ * client is told of re, or of the end of what it was told of (re is NULL): each
+ * table-direct registration of the route's table, or the one of its VRF. It
+ * takes the route (zebra_redistribute_check()).
+ */
+static void zebra_redistribute_route_send(struct zserv *client, const struct route_node *rn,
+					  const struct route_entry *re,
+					  const struct zebra_redist_told *told)
 {
+	const struct rib_table_info *info = srcdest_rnode_table_info(rn);
 	struct redist_table_direct *table;
 	struct redist_proto *red;
 	struct listnode *node;
-	afi_t afi = family2afi(rn->p.family);
 
-	red = &client->mi_redist[afi][ZEBRA_ROUTE_TABLE_DIRECT];
-
-	for (ALL_LIST_ELEMENTS_RO(red->instances, node, table)) {
-		if (table->table_id != (int)re->table)
-			continue;
-
-		zsend_redistribute_route(type, client, rn, re, &table->vrf_id);
+	if (!zebra_redistribute_is_table_direct(rn)) {
+		if (re)
+			zsend_redistribute_route(client, rn, re, NULL);
+		else
+			zsend_redistribute_withdraw(client, rn, told->type, told->instance,
+						    zvrf_id(info->zvrf));
+		return;
 	}
-}
 
-/*
- * cmd for re of rn to every registration of client that takes it
- * (zebra_redistribute_check() answered yes): each table-direct
- * registration of the route's table, or the one of its VRF.
- */
-static void zebra_redistribute_route_send(int cmd, struct zserv *client,
-					  const struct route_node *rn, const struct route_entry *re)
-{
-	if (zebra_redistribute_is_table_direct(rn))
-		redistribute_table_direct(client, cmd, rn, re);
-	else
-		zsend_redistribute_route(cmd, client, rn, re, NULL);
+	red = &client->mi_redist[family2afi(rn->p.family)][ZEBRA_ROUTE_TABLE_DIRECT];
+	for (ALL_LIST_ELEMENTS_RO(red->instances, node, table)) {
+		if (table->table_id != (int)info->table_id)
+			continue;
+		if (re)
+			zsend_redistribute_route(client, rn, re, &table->vrf_id);
+		else
+			zsend_redistribute_withdraw(client, rn, ZEBRA_ROUTE_TABLE_DIRECT,
+						    info->table_id, table->vrf_id);
+	}
 }
 
 static void zebra_redistribute(struct zserv *client, int type,
 			       unsigned short instance, struct zebra_vrf *zvrf,
 			       int afi)
 {
-	struct route_entry *newre;
+	const struct zebra_redist_told *told;
+	const struct route_entry *re;
 	struct route_table *table;
 	struct route_node *rn;
 	bool is_table_direct = false;
@@ -193,49 +247,34 @@ static void zebra_redistribute(struct zserv *client, int type,
 	if (!table)
 		return;
 
-	for (rn = route_top(table); rn; rn = srcdest_route_next(rn))
-		RNODE_FOREACH_RE (rn, newre) {
-			if (IS_ZEBRA_DEBUG_RIB)
-				zlog_debug(
-					"%s: client %s (%s:%u:%u)%pRN checking: selected=%d, type=%s, instance=%u, distance=%d, metric=%d zebra_check_addr=%d",
-					__func__, zebra_route_string(client->proto),
-					zvrf_name(zvrf), vrf_id, newre->table, rn,
-					!!CHECK_FLAG(newre->flags,
-						     ZEBRA_FLAG_SELECTED),
-					zebra_route_string(newre->type),
-					newre->instance,
-					newre->distance,
-					newre->metric,
-					zebra_check_addr(&rn->p));
+	for (rn = route_top(table); rn; rn = srcdest_route_next(rn)) {
+		re = redist_told_entry(rn);
+		if (!re)
+			continue;
+		told = &rib_dest_from_rnode(rn)->redist_told;
+		if (IS_ZEBRA_DEBUG_RIB)
+			zlog_debug("%s: client %s (%s:%u:%u)%pRN checking: type=%s, instance=%u, distance=%d, metric=%d",
+				   __func__, zebra_route_string(client->proto), zvrf_name(zvrf),
+				   vrf_id, re->table, rn, zebra_route_string(re->type),
+				   re->instance, re->distance, re->metric);
 
-			if (!CHECK_FLAG(newre->flags, ZEBRA_FLAG_SELECTED))
-				continue;
-			if ((type != ZEBRA_ROUTE_ALL
-			     && (newre->type != type
-				 || newre->instance != instance)))
-				continue;
-			if (!zebra_check_addr(&rn->p))
-				continue;
-			/*
-			 * a route of the kind of the registration, which the
-			 * registration made just now takes
-			 */
-			if (is_table_direct != zebra_redistribute_is_table_direct(rn) ||
-			    !zebra_redistribute_check(rn, newre, client))
-				continue;
+		if (type != ZEBRA_ROUTE_ALL && (told->type != type || told->instance != instance))
+			continue;
+		/*
+		 * a route of the kind of the registration, which the
+		 * registration made just now takes
+		 */
+		if (is_table_direct != zebra_redistribute_is_table_direct(rn) ||
+		    !zebra_redistribute_check(rn, told, client))
+			continue;
 
-			/*
-			 * The snapshot of a registration goes to the VRF that
-			 * registers only: the VRFs registered before have the
-			 * routes of the table
-			 */
-			if (is_table_direct)
-				zsend_redistribute_route(ZEBRA_REDISTRIBUTE_ROUTE_ADD, client, rn,
-							 newre, &vrf_id);
-			else
-				zsend_redistribute_route(ZEBRA_REDISTRIBUTE_ROUTE_ADD, client, rn,
-							 newre, NULL);
-		}
+		/*
+		 * The snapshot of a registration goes to the VRF that
+		 * registers only: the VRFs registered before have the
+		 * routes of the table
+		 */
+		zsend_redistribute_route(client, rn, re, is_table_direct ? &vrf_id : NULL);
+	}
 }
 
 /*
@@ -243,14 +282,14 @@ static void zebra_redistribute(struct zserv *client, int type,
  * redistribute.
  */
 static bool zebra_redistribute_check(const struct route_node *rn,
-				     const struct route_entry *re,
-				     struct zserv *client)
+				     const struct zebra_redist_told *told, struct zserv *client)
 {
-	struct rib_table_info *info;
+	const struct rib_table_info *info = srcdest_rnode_table_info(rn);
+	const vrf_id_t vrf_id = zvrf_id(info->zvrf);
 	afi_t afi;
 
-	/* Process only if there is valid re */
-	if (!re)
+	/* Process only if there is a route */
+	if (!redist_told_any(told))
 		return false;
 
 	/*
@@ -258,25 +297,24 @@ static bool zebra_redistribute_check(const struct route_node *rn,
 	 * a route of the multicast RIB is none to give, at a registration, at
 	 * a change of the route or of its table's owner
 	 */
-	info = srcdest_rnode_table_info(rn);
 	if (info->safi != SAFI_UNICAST)
 		return false;
 
 	afi = family2afi(rn->p.family);
 	if (zebra_redistribute_is_table_direct(rn))
-		return re->table &&
+		return info->table_id &&
 		       redist_table_direct_has_id(&client->mi_redist[afi][ZEBRA_ROUTE_TABLE_DIRECT],
-						  re->table);
-	if (!zebra_redistribute_in_own_table(rn, re, re->vrf_id))
+						  info->table_id);
+	/* a route that another VRF put into the table is redistributed by none */
+	if (told->foreign)
 		return false;
 
 	/* If default route and redistributed */
-	if (is_default_prefix(&rn->p) &&
-	    vrf_bitmap_check(&client->redist_default[afi], re->vrf_id))
+	if (is_default_prefix(&rn->p) && vrf_bitmap_check(&client->redist_default[afi], vrf_id))
 		return true;
 
 	/* If redistribute in enabled for zebra route all */
-	if (vrf_bitmap_check(&client->redist[afi][ZEBRA_ROUTE_ALL], re->vrf_id))
+	if (vrf_bitmap_check(&client->redist[afi][ZEBRA_ROUTE_ALL], vrf_id))
 		return true;
 
 	/*
@@ -284,166 +322,97 @@ static bool zebra_redistribute_check(const struct route_node *rn,
 	 * redistribution for given instance.
 	 */
 	/* a numbered instance is registered per VRF */
-	if (re->instance) {
-		if (redist_check_instance(&client->mi_redist[afi][re->type], re->vrf_id,
-					  re->instance))
-			return true;
-		else
-			return false;
-	}
+	if (told->instance)
+		return redist_check_instance(&client->mi_redist[afi][told->type], vrf_id,
+					     told->instance);
 
 	/* If redistribution is enabled for give route type. */
-	if (vrf_bitmap_check(&client->redist[afi][re->type], re->vrf_id))
-		return true;
-
-	return false;
+	return vrf_bitmap_check(&client->redist[afi][told->type], vrf_id);
 }
 
-/* Either advertise a route for redistribution to registered clients or */
-/* withdraw redistribution if add cannot be done for client */
-void redistribute_update(const struct route_node *rn,
-			 const struct route_entry *re,
-			 const struct route_entry *prev_re)
+/* The clients that take re are told of it, the others lose what they have been told of */
+static void redist_send(const struct route_node *rn, const struct zebra_redist_told *told,
+			const struct route_entry *re)
 {
+	const struct zebra_redist_told now = re ? redist_told_by(rn, re)
+						: (struct zebra_redist_told){};
 	struct zserv *client;
-
-	if (IS_ZEBRA_DEBUG_RIB)
-		zlog_debug(
-			"(%s:%u:%u)%pRN instance %u: Redist update re %p (%s), old %p (%s)",
-			vrf_id_to_name(re->vrf_id), re->vrf_id, re->table, rn,
-			re->instance, re,
-			zebra_route_string(re->type), prev_re,
-			prev_re ? zebra_route_string(prev_re->type) : "None");
-
-	if (!zebra_check_addr(&rn->p)) {
-		if (IS_ZEBRA_DEBUG_RIB)
-			zlog_debug("Redist update filter prefix (%s:%u:%u)%pRN",
-				   vrf_id_to_name(re->vrf_id), re->vrf_id, re->table,
-				   rn);
-		return;
-	}
-
-	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		if (zebra_redistribute_check(rn, re, client)) {
-			if (IS_ZEBRA_DEBUG_RIB) {
-				zlog_debug(
-					"%s: client %s (%s:%u:%u)%pRN, type=%d, distance=%d, metric=%d",
-					__func__, zebra_route_string(client->proto),
-					vrf_id_to_name(re->vrf_id), re->vrf_id, re->table,
-					rn, re->type,
-					re->distance, re->metric);
-			}
-			zebra_redistribute_route_send(ZEBRA_REDISTRIBUTE_ROUTE_ADD, client, rn, re);
-		} else if (zebra_redistribute_check(rn, prev_re, client)) {
-			zebra_redistribute_route_send(ZEBRA_REDISTRIBUTE_ROUTE_DEL, client, rn,
-						      prev_re);
-		}
-	}
-}
-
-/*
- * During a route delete, where 'new_re' is NULL, redist a delete to all
- * clients registered for the type of 'old_re'.
- * During a route update, redist a delete to any clients who will not see
- * an update when the new route is installed. There are cases when a client
- * may have seen a redist for 'old_re', but will not see
- * the redist for 'new_re'.
- */
-void redistribute_delete(const struct route_node *rn,
-			 const struct route_entry *old_re,
-			 const struct route_entry *new_re)
-{
-	struct zserv *client;
-	vrf_id_t vrfid;
-
-	if (old_re)
-		vrfid = old_re->vrf_id;
-	else if (new_re)
-		vrfid = new_re->vrf_id;
-	else
-		return;
-
-	if (IS_ZEBRA_DEBUG_RIB) {
-		uint8_t old_inst, new_inst;
-		uint32_t table = 0;
-		struct vrf *vrf = vrf_lookup_by_id(vrfid);
-
-		old_inst = new_inst = 0;
-
-		if (old_re) {
-			old_inst = old_re->instance;
-			table = old_re->table;
-		}
-		if (new_re) {
-			new_inst = new_re->instance;
-			table = new_re->table;
-		}
-
-		zlog_debug("(%s:%u:%u)%pRN: Redist del: re %p (%u:%s), new re %p (%u:%s)",
-			   VRF_LOGNAME(vrf), vrfid, table, rn, old_re, old_inst,
-			   old_re ? zebra_route_string(old_re->type) : "None",
-			   new_re, new_inst,
-			   new_re ? zebra_route_string(new_re->type) : "None");
-	}
-
-	/* Skip invalid (e.g. linklocal) prefix */
-	if (!zebra_check_addr(&rn->p)) {
-		if (IS_ZEBRA_DEBUG_RIB) {
-			zlog_debug(
-				"(%s:%u:%u)%pRN: Redist del old: skipping invalid prefix",
-				vrf_id_to_name(vrfid), vrfid,
-				old_re ? old_re->table : new_re->table, rn);
-		}
-		return;
-	}
 
 	frr_each (zserv_client_list, &zrouter.client_list, client) {
 		/* Do not send unsolicited messages to synchronous clients. */
 		if (client->synchronous)
 			continue;
-		/*
-		 * Skip this client if it will receive an update for the
-		 * 'new' re
-		 */
-		if (zebra_redistribute_check(rn, new_re, client))
-			continue;
-
-		/* Send a delete for the 'old' re to any subscribed client. */
-		if (zebra_redistribute_check(rn, old_re, client)) {
-			/*
-			 * SA is complaining that old_re could be false
-			 * SA is wrong because old_re is checked for NULL
-			 * in zebra_redistribute_check and false is
-			 * returned in that case.  Let's just make SA
-			 * happy.
-			 */
-			assert(old_re);
-			zebra_redistribute_route_send(ZEBRA_REDISTRIBUTE_ROUTE_DEL, client, rn,
-						      old_re);
-		}
+		if (zebra_redistribute_check(rn, &now, client))
+			zebra_redistribute_route_send(client, rn, re, &now);
+		else if (zebra_redistribute_check(rn, told, client))
+			zebra_redistribute_route_send(client, rn, NULL, told);
 	}
 }
 
-/* cmd for each selected route of table to every registration that takes it. */
-static void zebra_redistribute_table_send(int cmd, struct route_table *table)
+/* The same, and it is what they have been told of from now on */
+static void redist_tell(const struct route_node *rn, const struct route_entry *re)
 {
-	struct route_entry *re;
-	struct route_node *rn;
-	struct zserv *client;
+	rib_dest_t *dest = rib_dest_from_rnode(rn);
+	struct route_entry *each;
 
-	for (rn = route_top(table); rn; rn = srcdest_route_next(rn)) {
-		if (!zebra_check_addr(&rn->p))
-			continue;
-		RNODE_FOREACH_RE (rn, re) {
-			if (!CHECK_FLAG(re->flags, ZEBRA_FLAG_SELECTED))
-				continue;
-			frr_each (zserv_client_list, &zrouter.client_list, client) {
-				if (client->synchronous)
-					continue;
-				if (zebra_redistribute_check(rn, re, client))
-					zebra_redistribute_route_send(cmd, client, rn, re);
-			}
-		}
+	redist_send(rn, &dest->redist_told, re);
+	dest->redist_told = re ? redist_told_by(rn, re) : (struct zebra_redist_told){};
+	RNODE_FOREACH_RE (rn, each)
+		each->redist_told = each == re;
+}
+
+static bool redist_entry_usable(const struct route_entry *re)
+{
+	return re && nexthop_group_active_nexthop_num(&re->nhe->nhg);
+}
+
+/* The entry that the kernel has, NULL for none, or none that zebra wants there */
+static const struct route_entry *redist_kernel_entry(const struct route_node *rn,
+						     const struct route_entry *fib)
+{
+	const struct route_entry *re;
+
+	if (!fib)
+		return NULL;
+	/* a connected one is there without a request */
+	re = CHECK_FLAG(fib->status, ROUTE_ENTRY_INSTALLED) ? fib : redist_kernel_last(rn);
+	return redist_entry_usable(re) ? re : NULL;
+}
+
+void zebra_redistribute_route(const struct route_node *rn, enum zebra_redist_event event,
+			      const struct route_entry *fib)
+{
+	const struct zebra_redist_told *told = &rib_dest_from_rnode(rn)->redist_told;
+	const struct route_entry *re = event == ZEBRA_REDIST_TAKEN ? fib
+								   : redist_kernel_entry(rn, fib);
+	const struct zebra_redist_facts facts = {
+		.told = redist_told_any(told),
+		.asked = fib && CHECK_FLAG(fib->status, ROUTE_ENTRY_QUEUED),
+		.kernel = !re		    ? ZEBRA_REDIST_KERNEL_NONE
+			  : re->redist_told ? ZEBRA_REDIST_KERNEL_TOLD
+					    : ZEBRA_REDIST_KERNEL_OTHER,
+		.renewed = redist_told_renewed(rn, fib),
+	};
+	enum zebra_redist_does does;
+
+	/* Skip invalid (e.g. linklocal) prefix */
+	if (!zebra_check_addr(&rn->p))
+		return;
+
+	does = zebra_redist_step(event, &facts);
+
+	if (IS_ZEBRA_DEBUG_RIB && does != ZEBRA_REDIST_NOTHING) {
+		const struct rib_table_info *info = srcdest_rnode_table_info(rn);
+
+		zlog_debug("%s: (%s:%u:%u)%pRN: clients had %s, now %s", __func__,
+			   zvrf_name(info->zvrf), zvrf_id(info->zvrf), info->table_id, rn,
+			   facts.told ? zebra_route_string(told->type) : "none",
+			   does == ZEBRA_REDIST_GIVE ? zebra_route_string(re->type) : "none");
+	}
+	if (does != ZEBRA_REDIST_NOTHING) {
+		redist_tell(rn, does == ZEBRA_REDIST_GIVE ? re : NULL);
+		/* what is given is what the kernel has */
+		rib_dest_from_rnode(rn)->kernel_as_told = does == ZEBRA_REDIST_GIVE;
 	}
 }
 
@@ -457,13 +426,34 @@ static void zebra_redistribute_table_send(int cmd, struct route_table *table)
  */
 void zebra_redistribute_table_withdraw(struct route_table *table)
 {
-	zebra_redistribute_table_send(ZEBRA_REDISTRIBUTE_ROUTE_DEL, table);
+	const rib_dest_t *dest;
+	struct route_node *rn;
+
+	for (rn = route_top(table); rn; rn = srcdest_route_next(rn)) {
+		dest = rib_dest_from_rnode(rn);
+		if (!dest || !redist_told_any(&dest->redist_told))
+			continue;
+		/* what it was is kept, for zebra_redistribute_table_announce() */
+		redist_send(rn, &dest->redist_told, NULL);
+	}
 }
 
 /* The table's owner changed: every registration that takes its routes gets them. */
 void zebra_redistribute_table_announce(struct route_table *table)
 {
-	zebra_redistribute_table_send(ZEBRA_REDISTRIBUTE_ROUTE_ADD, table);
+	const struct route_entry *re;
+	struct route_node *rn;
+
+	for (rn = route_top(table); rn; rn = srcdest_route_next(rn)) {
+		rib_dest_t *dest = rib_dest_from_rnode(rn);
+
+		if (!dest || !redist_told_any(&dest->redist_told))
+			continue;
+		re = redist_told_entry(rn);
+		/* it was taken back, so re is what all of them are told of now */
+		dest->redist_told = (struct zebra_redist_told){};
+		redist_tell(rn, re);
+	}
 }
 
 
