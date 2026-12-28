@@ -2922,6 +2922,196 @@ static void peer_says_another_segment(void)
 	told_is("the peer's word has ended, it is held", 4, true);
 }
 
+/* The port of the segment is closed for its peers' hosts now, or shares them again */
+static void form_is(bool closed)
+{
+	struct zebra_evpn_es *es = ((struct zebra_if *)bond->info)->es_info.es;
+
+	es->port_lock.locked = closed;
+	zevpn_hosts_form_changed(es);
+}
+
+static void mac_is(const char *name, const struct ethaddr *mac, bool want)
+{
+	const bool there = !!zebra_evpn_mac_lookup(evpn, mac);
+
+	printf("%s, %s, zebra %s: %s\n", ipv6 ? "IPv6" : "IPv4", name,
+	       want ? "has the MAC" : "does not have the MAC", there == want ? "OK" : "failed");
+	failed |= there != want;
+}
+
+/* The peer's word has ended and is believed for a time, which a closed port does not wait for */
+static void form_closes_over_a_held_word(void)
+{
+	const struct ipaddr addr = host(4);
+
+	segment_peer_has(4, &mac_a);
+	zmh_info->neigh_hold_time = 1000;
+	zmh_info->mac_hold_time = 1000;
+	segment_peer_ends(&addr, &mac_a);
+	segment_peer_ends(NULL, &mac_a);
+	settle();
+	told_is("a peer's word has ended, it is held", 4, true);
+	form_is(true);
+	host_is("held, the form closes", 4, "none");
+	mac_is("held, the form closes", &mac_a, false);
+	form_is(false);
+	settle();
+	host_is("held, the form closed and is open again", 4, "none");
+}
+
+/* The bridge has learned the MAC here, and the host has not said the address here */
+static void form_closes_over_a_held_address(void)
+{
+	const struct ipaddr addr = host(4);
+
+	segment_peer_has(4, &mac_a);
+	mac_learned(bond, &mac_a);
+	zmh_info->neigh_hold_time = 1000;
+	segment_peer_ends(&addr, &mac_a);
+	settle();
+	told_is("a MAC is here too, a peer's word on its address is held", 4, true);
+	form_is(true);
+	host_is("a MAC is here too, a held address, the form closes", 4, "none");
+	mac_is("a MAC is here too, a held address, the form closes", &mac_a, true);
+}
+
+/* The MAC is nowhere while the form closes: what is held for it is not said when it is back */
+static void form_closes_while_the_mac_is_away(void)
+{
+	const struct ipaddr addr = host(4);
+
+	segment_peer_has(4, &mac_a);
+	zmh_info->neigh_hold_time = 1000;
+	segment_peer_ends(NULL, &mac_a);
+	mac_learned(bond, &mac_a);
+	settle();
+	segment_peer_ends(&addr, &mac_a);
+	zebra_evpn_del_local_mac(evpn, zebra_evpn_mac_lookup(evpn, &mac_a), true);
+	settle();
+	told_is("held, the bridge has forgotten the MAC", 4, false);
+	form_is(true);
+	mac_learned(bond, &mac_a);
+	settle();
+	told_is("held, the MAC comes back to a closed form", 4, false);
+}
+
+static void form_closes_over_a_host(void)
+{
+	segment_peer_has(4, &mac_a);
+	mac_learned(bond, &mac_a);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	settle();
+	host_is("a host answers, a peer hears it too", 4, "local a by the peer");
+	form_is(true);
+	host_is("a host answers, the form closes", 4, "local a");
+	told_is("a host answers, the form closes", 4, true);
+	settle();
+	host_is("a host answers, the form has closed", 4, "local a");
+	told_is("a host answers, the form has closed", 4, true);
+	form_is(false);
+	settle();
+	host_is("a host answers, the form is open again", 4, "local a by the peer");
+}
+
+/* The host has spoken here once, and a peer hears it: at a closed port nobody does */
+static void form_closes_over_an_old_word(void)
+{
+	segment_peer_has(4, &mac_a);
+	mac_learned(bond, &mac_a);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	settle();
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	settle();
+	told_is("a host is silent here, a peer hears it", 4, true);
+	form_is(true);
+	told_is("a host is silent here, the form closes", 4, false);
+	settle();
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	host_is("a host was silent here, it answers at the closed form", 4, "local a");
+	told_is("a host was silent here, it answers at the closed form", 4, true);
+}
+
+/* Its addresses are noted for a turn when the form closes, for another place of the MAC */
+static void form_closes_in_front_of_a_turn(void)
+{
+	segment_peer_has(4, &mac_a);
+	segment_peer_has(5, &mac_a);
+	mac_learned(plain_port(), &mac_a);
+	mac_learned(bond, &mac_a);
+	form_is(true);
+	host_is("a turn is ahead, the form closes", 4, "none");
+	host_is("a turn is ahead, the form closes, the second address", 5, "none");
+	settle();
+	host_is("the turn is over, the form has closed", 4, "none");
+}
+
+/* An address that ends takes the MAC along that was there for it alone */
+static void form_closes_over_a_last_neighbor(void)
+{
+	const struct ipaddr first = host(4), second = host(5);
+
+	segment_peer_has(6, &mac_b);
+	zmh_info->neigh_hold_time = 1000;
+	segment_peer(&first, &mac_a, 0, ++sequence);
+	segment_peer(&second, &mac_a, 0, sequence);
+	settle();
+	told_is("a MAC by its addresses alone", 4, true);
+	segment_peer_ends(&second, &mac_a);
+	settle();
+	told_is("a MAC by its addresses alone, one is held", 5, true);
+	form_is(true);
+	host_is("a MAC by its addresses alone, the form closes", 4, "none");
+	host_is("a MAC by its addresses alone, the form closes, the held one", 5, "none");
+	mac_is("a MAC by its addresses alone, the form closes", &mac_a, false);
+	host_is("a MAC by its addresses alone, the form closes, another MAC", 6, "none");
+	mac_is("another MAC, the form closes", &mac_b, false);
+}
+
+/* What a peer says to a closed form waits until it is open, that of a MAC too */
+static void form_is_closed_for_a_route(void)
+{
+	form_is(true);
+	segment_peer_has(4, &mac_a);
+	host_is("a peer's address at a closed form", 4, "none");
+	mac_is("a peer's address at a closed form", &mac_a, false);
+	form_is(false);
+	settle();
+	host_is("the form is open for the peer's address", 4, "local a by the peer not active");
+	told_is("the form is open for the peer's address", 4, true);
+}
+
+/* A segment that bgpd loses still reaches a peer's MAC, one that is closed does not */
+static void form_closes_behind_bgpd(void)
+{
+	const struct ipaddr addr = host(4);
+
+	segment_in_vlan();
+	zmh_info->neigh_hold_time = 1000;
+	zmh_info->mac_hold_time = 1000;
+	bgpd_has_the_segment(true);
+	segment_peer(NULL, &mac_a, 0, ++sequence);
+	segment_peer(&addr, &mac_a, 0, sequence);
+	segment_peer(NULL, &mac_b, 0, sequence);
+	settle();
+	bgpd_has_the_segment(false);
+	told_is("bgpd has lost the segment", 4, false);
+	mac_is("bgpd has lost the segment", &mac_a, true);
+	form_is(true);
+	mac_is("bgpd has lost the segment, the form closes", &mac_a, false);
+	mac_is("bgpd has lost the segment, the form closes, a MAC without an address", &mac_b,
+	       false);
+	host_is("bgpd has lost the segment, the form closes", 4, "none");
+	bgpd_has_the_segment(true);
+	mac_is("bgpd has the segment, the form is closed", &mac_a, false);
+	form_is(false);
+	settle();
+	mac_is("bgpd has the segment, the form is open", &mac_a, true);
+	mac_is("bgpd has the segment, the form is open, a MAC without an address", &mac_b, true);
+	told_is("bgpd has the segment, the form is open", 4, true);
+}
+
 /*
  * What a host has said at another place says nothing here: a peer of the segment can hear
  * it now. It is asked once, and an answer is told
@@ -4547,6 +4737,15 @@ int main(int argc, char **argv)
 		alone(old_answer_is_read);
 		alone(old_answer_is_read_without_a_peer);
 		alone(peer_says_another_segment);
+		alone(form_closes_over_a_held_word);
+		alone(form_closes_over_a_held_address);
+		alone(form_closes_while_the_mac_is_away);
+		alone(form_closes_over_a_host);
+		alone(form_closes_over_an_old_word);
+		alone(form_closes_in_front_of_a_turn);
+		alone(form_closes_over_a_last_neighbor);
+		alone(form_is_closed_for_a_route);
+		alone(form_closes_behind_bgpd);
 		alone(asked_where_it_is_now);
 		alone(address_stays_behind);
 		alone(a_permanent_row);
