@@ -3025,12 +3025,83 @@ static void form_closes_over_an_old_word(void)
 	settle();
 	told_is("a host is silent here, a peer hears it", 4, true);
 	form_is(true);
-	told_is("a host is silent here, the form closes", 4, false);
 	settle();
+	host_is("a host has only sent frames here, the form closes", 4, "local a");
+	told_is("a host has only sent frames here, the form closes", 4, true);
 	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
 	settle();
-	host_is("a host was silent here, it answers at the closed form", 4, "local a");
-	told_is("a host was silent here, it answers at the closed form", 4, true);
+	told_is("it answers at the closed form", 4, true);
+}
+
+/* The same where another node of the segment forwards for the VLAN */
+static void form_closes_where_another_serves(void)
+{
+	struct zebra_evpn_es_evi *es_evi;
+
+	segment_peer_has(4, &mac_a);
+	es_evi = zebra_evpn_es_evi_find(((struct zebra_if *)bond->info)->es_info.es, evpn);
+	mac_learned(bond, &mac_a);
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
+	settle();
+	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	settle();
+	es_evi->hosts.state = ZEVPN_HOSTS_SHUT;
+	form_is(true);
+	told_is("the form closes, another node serves the VLAN", 4, false);
+	settle();
+	told_is("the form has closed, another node serves the VLAN", 4, false);
+}
+
+static void mac_silent(const struct ethaddr *mac)
+{
+	zebra_evpn_add_update_local_mac(evpn, bond, mac, 10, false, true, false,
+					zebra_evpn_mac_lookup(evpn, mac));
+}
+
+/* Its frames arrive and it answers nobody: no other node can say its address */
+static void quiet_host_at_a_closed_form(void)
+{
+	struct zebra_evpn_es_evi *es_evi;
+
+	segment_in_vlan();
+	es_evi = zebra_evpn_es_evi_find(((struct zebra_if *)bond->info)->es_info.es, evpn);
+	form_is(true);
+	mac_learned(bond, &mac_a);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	told_is("a host answers at a closed form", 4, true);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_STALE);
+	settle();
+	told_is("it only sends frames", 4, true);
+	zebra_evpn_del_local_mac(evpn, zebra_evpn_mac_lookup(evpn, &mac_a), true);
+	settle();
+	told_is("the kernel has aged its MAC", 4, false);
+	mac_silent(&mac_a);
+	settle();
+	told_is("a row that nobody has used is there", 4, false);
+	mac_learned(bond, &mac_a);
+	settle();
+	told_is("it sends frames again", 4, true);
+
+	/* no route says the address, so nothing but the form asks for a look */
+	form_is(false);
+	settle();
+	told_is("it only sends frames, the form opens", 4, false);
+	form_is(true);
+	settle();
+	told_is("it only sends frames, the form closes again", 4, true);
+
+	/* the MAC goes in a turn of its own behind this */
+	es_evi->hosts.state = ZEVPN_HOSTS_SHUT;
+	form_is(false);
+	form_is(true);
+	settle();
+	told_is("it only sends frames, and another node serves the VLAN", 4, false);
+	es_evi->hosts.state = ZEVPN_HOSTS_OPEN;
+	form_is(false);
+	form_is(true);
+	settle();
+	told_is("this node serves the VLAN again", 4, true);
 }
 
 /* Its addresses are noted for a turn when the form closes, for another place of the MAC */
@@ -4742,6 +4813,8 @@ int main(int argc, char **argv)
 		alone(form_closes_while_the_mac_is_away);
 		alone(form_closes_over_a_host);
 		alone(form_closes_over_an_old_word);
+		alone(form_closes_where_another_serves);
+		alone(quiet_host_at_a_closed_form);
 		alone(form_closes_in_front_of_a_turn);
 		alone(form_closes_over_a_last_neighbor);
 		alone(form_is_closed_for_a_route);

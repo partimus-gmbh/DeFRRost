@@ -49,6 +49,7 @@ enum fault {
 	PLACE_WITHOUT_A_NUMBER,
 	WORD_WITHOUT_A_PLACE_LOST,
 	READ_IS_AN_ANSWER,
+	FORM_OPENS_UNHEARD,
 	N_FAULTS,
 };
 
@@ -72,6 +73,7 @@ static const char *const fault_names[N_FAULTS] = {
 	[PLACE_WITHOUT_A_NUMBER] = "a new place gives the MAC no number",
 	[WORD_WITHOUT_A_PLACE_LOST] = "a word in front of the MAC does not count at its port",
 	[READ_IS_AN_ANSWER] = "the old row of a host whose MAC has moved is read as its answer",
+	[FORM_OPENS_UNHEARD] = "a port is shared again, and only its routes are looked at",
 };
 
 static enum fault fault;
@@ -81,6 +83,7 @@ struct world {
 	uint8_t place[N_MACS], heard[N_MACS];
 	uint8_t seg_port, plain_port; /* the one of segment 1, the first ordinary one */
 	uint8_t ready;		      /* bgpd has segment 1 */
+	uint8_t alone;		      /* no other node can speak for a host of segment 1 */
 
 	/* the words on the address */
 	uint8_t host, host_mac, since, near, asked;
@@ -108,12 +111,13 @@ static bool frame[N_MACS];
 
 static uint8_t segment_of(uint8_t place)
 {
-	return place == SEG_1 ? 1 : place == SEG_2 ? 2 : 0;
+	return place == SEG_1 ? !w.alone : place == SEG_2 ? 2 : 0;
 }
 
+/* a frame of a host says that it is there with its addresses */
 static bool is_plain(uint8_t place)
 {
-	return place == PLAIN || place == PLAIN_2;
+	return place == PLAIN || place == PLAIN_2 || (place == SEG_1 && w.alone);
 }
 
 static bool at_node(uint8_t place)
@@ -132,7 +136,7 @@ static bool port_up(uint8_t place)
 
 static bool is_ready(uint8_t segment)
 {
-	return segment == 2 || (segment == 1 && w.ready);
+	return segment == 2 || (segment == 1 && w.ready && !w.alone);
 }
 
 static struct zaddr_place place_of(uint8_t mac)
@@ -213,7 +217,7 @@ static bool waits(void)
 /* nobody knew where the MAC was, that is no other place than an ordinary port */
 static bool words_stay(uint8_t was, uint8_t place)
 {
-	return was == NOWHERE && is_plain(place) && port_up(place);
+	return was == NOWHERE && (place == PLAIN || place == PLAIN_2) && port_up(place);
 }
 
 static void account(void)
@@ -363,7 +367,7 @@ static bool is_named(uint8_t mac)
 static void mac_placed(uint8_t mac, uint8_t place, bool learned)
 {
 	const uint8_t old = w.place[mac];
-	const bool heard = learned && is_plain(place) && port_up(place);
+	const bool heard = learned && (is_plain(place) || place == SEG_1) && port_up(place);
 	bool told = true;
 
 	frame[mac] = heard;
@@ -634,6 +638,7 @@ enum {
 	EV_SEG_PORT = EV_WRITTEN + N_MACS,
 	EV_PLAIN_PORT,
 	EV_READY,
+	EV_ALONE,
 	EV_ZEBRA,
 	EV_TURN,
 	N_EVENTS,
@@ -708,6 +713,12 @@ static void step(uint8_t ev)
 		w.ready = !w.ready;
 		if (fault != SEGMENT_READY_NOT_TOLD && (w.route_seg == 1 || w.held_seg == 1))
 			noted();
+	} else if (ev == EV_ALONE) {
+		w.alone = !w.alone;
+		if (w.route_seg == 1 || w.held_seg == 1 ||
+		    ((w.alone || fault != FORM_OPENS_UNHEARD) &&
+		     ((w.place[0] == SEG_1 && is_named(0)) || (w.place[1] == SEG_1 && is_named(1)))))
+			noted();
 	} else if (ev == EV_ZEBRA) {
 		zebra_restarts();
 	} else if (ev == EV_TURN) {
@@ -732,6 +743,7 @@ static void event_name(char *buf, size_t len, uint8_t ev)
 		[EV_SEG_PORT] = "the port of segment 1 goes, or comes",
 		[EV_PLAIN_PORT] = "the ordinary port goes, or comes",
 		[EV_READY] = "bgpd has segment 1, or no more",
+		[EV_ALONE] = "this node alone speaks for the hosts of segment 1, or no more",
 		[EV_SWITCH] = "the operator turns the advertisement off and on",
 		[EV_ZEBRA] = "zebra restarts",
 		[EV_TURN] = "the turn",
@@ -778,7 +790,7 @@ struct node {
 
 static struct node *nodes;
 static uint32_t *slots, n_nodes;
-#define N_SLOTS	  (1U << 22)
+#define N_SLOTS	  (1U << 23)
 #define MAX_NODES (N_SLOTS / 2)
 
 static bool is_new(uint32_t from, uint8_t ev)

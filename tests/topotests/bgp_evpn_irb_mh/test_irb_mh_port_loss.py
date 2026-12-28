@@ -57,15 +57,18 @@ from irb_mh_common import (
     check_claimed,
     check_es,
     check_es_both,
+    check_host_route,
     check_zebra_host,
     config,
     es_config,
     expect,
+    expect_answer,
     hm_announce,
     host_paths,
     mode1_dataplane,
     peer_of,
     ping,
+    segment_mode,
     set_active,
     start,
     stop,
@@ -392,6 +395,39 @@ def test_live_host_stays(ageing):
         holds(alive, seconds=2 * AGEING + 2 * HOLD)
     finally:
         ports(tgen, ["leaf1"], "up")
+    expect(check_es_both, tgen, count=60)
+
+
+def test_quiet_host_at_single_active():
+    """At a single-active segment leaf1 serves the VLAN, and no other leaf can
+    speak for hm. It keeps hm's addresses while hm sends frames without any ARP
+    or ND, for longer than its neighbor entries stay fresh, and leaf2 says none
+    of them."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+
+    def kept():
+        speak(tgen, "leaf1", HM_MAC)
+        for ip in (HM_IP, HM_IP6):
+            wrong = (
+                check_host_route(tgen, "leaf1", 100, ip)
+                or check_host_route(tgen, "leaf2", 100, ip, present=False)
+                or check_zebra_host(leaf1, 100, ip, active=True)
+            )
+            if wrong:
+                return wrong
+        return None
+
+    set_active(tgen, "leaf1")
+    segment_mode(tgen, "single-active")
+    try:
+        hm_announce(tgen)
+        for ip in (HM_IP, HM_IP6):
+            expect_answer(leaf1, 100, ip)
+        expect(kept)
+        holds(kept, seconds=75)
+    finally:
+        segment_mode(tgen, "all-active")
     expect(check_es_both, tgen, count=60)
 
 

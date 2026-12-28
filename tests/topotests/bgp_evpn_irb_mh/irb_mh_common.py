@@ -67,7 +67,13 @@ sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 # pylint: disable=C0413,W0611
 from lib import topotest
 from lib.evpn import evpn_zebra_es
-from lib.evpn_segment import beside_segments, no_segment_ok, segment_ok, type3
+from lib.evpn_segment import (
+    beside_segments,
+    no_segment_ok,
+    segment_ok,
+    segment_path,
+    type3,
+)
 from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen
 from lib.topolog import logger
@@ -972,6 +978,18 @@ def es_config(leaf, add):
         return
     preference = 50000 if leaf.name == "leaf1" else None
     segment_ok(leaf, ES_IF, type3("44:38:39:ff:ff:01", 1), preference=preference)
+
+
+def segment_mode(tgen, mode):
+    "The mode of the ES on both leaves."
+    entry = {"name": ES_IF, "mode": mode}
+    for leaf in LEAVES:
+        edit_ok(
+            tgen.gears[leaf],
+            "merge",
+            segment_path(ES_IF),
+            {"frr-services:ethernet-segment": [entry]},
+        )
 
 
 def diag(tgen, what):

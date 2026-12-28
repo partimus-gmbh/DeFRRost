@@ -28,8 +28,7 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
-from lib.evpn_segment import preference_ok, segment_path
-from lib.mgmt_edit import edit_ok
+from lib.evpn_segment import preference_ok
 from lib.topogen import get_topogen
 
 from irb_mh_common import (
@@ -67,6 +66,7 @@ from irb_mh_common import (
     mode1_dataplane,
     ping,
     report_dups,
+    segment_mode,
     set_active,
     start,
     stop,
@@ -285,17 +285,6 @@ def test_host_move_to_single_homed_port():
     case_reply_on_peer(tgen, MODE, "leaf1", "ipv4")
 
 
-def _mode(tgen, mode):
-    entry = {"name": ES_IF, "mode": mode}
-    for leaf in LEAVES:
-        edit_ok(
-            tgen.gears[leaf],
-            "merge",
-            segment_path(ES_IF),
-            {"frr-services:ethernet-segment": [entry]},
-        )
-
-
 def test_single_active_and_back():
     """The segment becomes single-active under a host that both leaves
     advertise, leaf2 by the word of leaf1. A port that is closed shares no
@@ -311,7 +300,7 @@ def test_single_active_and_back():
         expect_answer(leaf1, 100, ip)
         for leaf in LEAVES:
             expect(check_host_route, tgen, leaf, 100, ip)
-    _mode(tgen, "single-active")
+    segment_mode(tgen, "single-active")
     try:
         for ip in (HM_IP, HM_IP6):
             topotest.expect_within(
@@ -332,7 +321,7 @@ def test_single_active_and_back():
                 check_host_route(tgen, "leaf2", 100, ip, present=False) is None
             ), "leaf2 has said a host of a closed port"
     finally:
-        _mode(tgen, "all-active")
+        segment_mode(tgen, "all-active")
     _settled(tgen)
 
 
