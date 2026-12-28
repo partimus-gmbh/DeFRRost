@@ -2196,6 +2196,8 @@ static bool single_active_named_again(void)
 	return right && zebra_heard("200 not 10 | 200 open 10");
 }
 
+static void no_time_is_up(struct event *event);
+
 /* What this node's route per ES says of the mode, in every EVI: 0 without the route. */
 static char mode_said(void)
 {
@@ -2222,6 +2224,7 @@ static char mode_said(void)
 
 static const struct says says_default = { .alg = 2, .pref = 32767 };
 static const struct says says_worse = { .alg = 2, .pref = 5 };
+static const struct says says_no_role = { .alg = 2, .pref = 0 };
 
 /* The segment has the mode, and both EVIs are open here or this node forwards for them. */
 static void in_charge(const char *mode)
@@ -2326,6 +2329,42 @@ static bool preference_behind_the_closing(void)
 	zebra_reports = true;
 	settled();
 	says_single_active = false;
+	return right;
+}
+
+/* A node that goes by the election alone closes for this one as soon as it hears the route. */
+static bool no_role_before_it_can_open(void)
+{
+	struct event **table = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
+	const struct says modulo = {};
+	bool right = true;
+
+	for (int by_number = 0; by_number < 2; by_number++) {
+		const struct says *not_yet = by_number ? NULL : &says_no_role;
+		const struct says *role = by_number ? &modulo : &says_default;
+
+		bgp_evpn_local_es_del(base, &segment);
+		settled();
+		first_routes_are = EVPN_FIRST_ROUTES_NONE;
+		leaves = SINGLE_ACTIVE;
+		given("the entry", configured(by_number ? "\"algorithm\":\"modulo\"" : ""));
+		segment_comes(false);
+		right &= own_says(not_yet) && mode_said() == 's' && !waits();
+		event_add_timer(bm->master, no_time_is_up, NULL, 100, table);
+		first_routes(EVPN_FIRST_ROUTES_IN);
+		right &= own_says(not_yet);
+		event_cancel(table);
+		bgp_evpn_df_table_look(false);
+		settled();
+		right &= own_says(role) && waits() && wait_ends();
+		/* a neighbor that is new takes no role away, the end of all sessions does */
+		first_routes(EVPN_FIRST_ROUTES_HEARD);
+		right &= own_says(role);
+		first_routes(EVPN_FIRST_ROUTES_NONE);
+		right &= own_says(not_yet);
+		first_routes(EVPN_FIRST_ROUTES_IN);
+		right &= own_says(role) && waits();
+	}
 	return right;
 }
 
@@ -4473,6 +4512,7 @@ int main(int argc, char **argv)
 		{ "the routes say another mode behind the closing", mode_behind_the_closing },
 		{ "a preference that gives an EVI away goes out behind the closing",
 		  preference_behind_the_closing },
+		{ "a node takes no role before it can open", no_role_before_it_can_open },
 		{ "a number for the port ends with the zebra that drew it",
 		  number_ends_with_zebra },
 	};

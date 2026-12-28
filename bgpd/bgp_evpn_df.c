@@ -243,6 +243,7 @@ static struct evpn_df_own_conf df_own_conf(const struct bgp_evpn_es *es,
 		.pref = conf->pref,
 		.non_revertive = conf->non_revertive,
 		.both_ends = darr_len(conf->ranges),
+		.single_active = bgp_evpn_df_one_forwarder(es),
 	};
 }
 
@@ -1157,13 +1158,14 @@ void bgp_evpn_df_evi_free(struct bgp_evpn_es_evi *es_evi)
 
 /*
  * What the ES route is to say is not decided: this node is away, and does not know yet
- * whether another one is in charge. The route waits for df_own_look().
+ * whether another one is in charge, or can not open yet. The route waits for df_own_look().
  */
 static bool df_own_waits(const struct bgp_evpn_es *es)
 {
 	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
 
-	return conf && conf->non_revertive && es->df_own.state == EVPN_DF_OWN_AWAY;
+	return conf && (conf->non_revertive || bgp_evpn_df_one_forwarder(es)) &&
+	       es->df_own.state == EVPN_DF_OWN_AWAY;
 }
 
 static void df_back_ends(struct bgp_evpn_es *es)
@@ -1342,10 +1344,15 @@ static void df_say_all(struct bgp_evpn_es *es, enum evpn_port_word port, bool me
 static bool df_own_look(struct bgp_evpn_es *es, bool conf_changed)
 {
 	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
+	const bool one = bgp_evpn_df_one_forwarder(es);
+	const bool time_over = es->df_back && df_now() - es->df_back >= EVPN_DF_WAIT_MS;
 	struct evpn_df_own_facts facts = {
 		.may_be_out = true,
-		.knows_others = bgp_evpn_first_routes_in() && es->df_back &&
-				df_now() - es->df_back >= EVPN_DF_WAIT_MS,
+		/* the port of one forwarder waits for the table too (df_first_routes()) */
+		.knows_others = bgp_evpn_first_routes_in() &&
+				(time_over || (one && conf && !conf->non_revertive)) &&
+				!(one && df_table_waits(es)),
+		.cut = one && bgp_evpn_first_routes() == EVPN_FIRST_ROUTES_NONE,
 		.conf_changed = conf_changed,
 		.old_stands = es->df_own.state == EVPN_DF_OWN_AWAY && df_old_stands(es),
 		.originator = es->originator_ip,
@@ -1356,8 +1363,10 @@ static bool df_own_look(struct bgp_evpn_es *es, bool conf_changed)
 	struct df_members m;
 
 	/* one that is away and does not wait is not out, or goes out with what is configured */
-	if (!conf || (es->df_own.state == EVPN_DF_OWN_AWAY && !es->df_back) ||
-	    (es->df_own.state == EVPN_DF_OWN_CONFIGURED && !conf_changed))
+	if (!conf ||
+	    (es->df_own.state == EVPN_DF_OWN_AWAY && !es->df_back && conf->non_revertive) ||
+	    (es->df_own.state == EVPN_DF_OWN_AWAY && !es->df_back && !one) ||
+	    (es->df_own.state == EVPN_DF_OWN_CONFIGURED && !conf_changed && !facts.cut))
 		return false;
 	m = df_members_get(es);
 	for (unsigned int i = 0; i < darr_len(m.members); i++)
@@ -1371,6 +1380,10 @@ static bool df_own_look(struct bgp_evpn_es *es, bool conf_changed)
 	df_members_free(&m);
 	if (own.state == es->df_own.state && own.pref == es->df_own.pref)
 		return false;
+	/* it had a role, and waits from now on */
+	if (own.state == EVPN_DF_OWN_WAITS && es->df_own.state != EVPN_DF_OWN_AWAY &&
+	    es->df_own.state != EVPN_DF_OWN_WAITS)
+		bgp_evpn_df_own_ask(es);
 	es->df_own = own;
 	return true;
 }
@@ -1438,6 +1451,10 @@ enum evpn_ho_es_does bgp_evpn_df_es_step(struct bgp_evpn_es *es)
 		es->df_says = false;
 		return was.out ? EVPN_HO_ES_WITHDRAWS : EVPN_HO_ES_KEEPS;
 	}
+	/* no time to wait for the others: what it says goes out with its other routes */
+	if (one && facts.port == EVPN_HO_PORT_UP && !facts.disabled &&
+	    es->df_own.state == EVPN_DF_OWN_AWAY)
+		(void)df_own_look(es, false);
 	wished = df_wished(es);
 	away = df_own_waits(es);
 	facts.changed = !away && (!es->df_says || !df_same_say(&wished, &es->df_said));
@@ -2170,9 +2187,11 @@ static const char *df_own_route(const struct bgp_evpn_es *es, const struct df_me
 	if (m->own != EVPN_DF_NONE)
 		return "out";
 	if (es->df_own.state == EVPN_DF_OWN_WAITS)
-		return bgp_evpn_first_routes_in()
-			       ? "out, takes no role yet, and waits for the ES routes of the others"
-			       : "out, takes no role yet, and waits for the first routes of the neighbors";
+		return !bgp_evpn_first_routes_in()
+			       ? "out, takes no role yet, and waits for the first routes of the neighbors"
+		       : df_table_waits(es)
+			       ? "out, takes no role yet, and waits for the routes behind the restart"
+			       : "out, takes no role yet, and waits for the ES routes of the others";
 	if (!bgp_evpn_df_conf_find(&es->esi))
 		return "no entry";
 	if (!CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP))
@@ -2184,9 +2203,10 @@ static const char *df_own_route(const struct bgp_evpn_es *es, const struct df_me
 	if (df_own_waits(es) && df_old_stands(es))
 		return "back, zebra still has roles from before the restart";
 	if (df_own_waits(es))
-		return bgp_evpn_first_routes_in()
-			       ? "back, and waits for the ES routes of the others"
-			       : "back, and waits for the first routes of the neighbors";
+		return !bgp_evpn_first_routes_in()
+			       ? "back, and waits for the first routes of the neighbors"
+		       : df_table_waits(es) ? "back, and waits for the routes behind the restart"
+					    : "back, and waits for the ES routes of the others";
 	return "not yet";
 }
 
