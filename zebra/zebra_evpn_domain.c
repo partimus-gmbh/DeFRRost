@@ -62,6 +62,8 @@ struct zebra_evpn_domain {
 	bool enabled;
 	/* the Linux VRF of the underlay, as zsvc_underlay_vrf() reads it */
 	char underlay[ZEVPN_INST_NAMSIZ];
+	/* evpn-community-settings, of the last commit that had it */
+	struct zsvc_settings settings;
 	/* the declared instances, in the tree's order (darr) */
 	struct zevpn_inst_entry *inventory;
 	/* those of each kind in the order of their VNIs (zevpn_entry_index()) */
@@ -135,7 +137,8 @@ static const struct zevpn_inst_entry *entry_of(enum zevpn_inst_kind kind, vni_t 
 	return zevpn_domain ? zevpn_entry_find(zevpn_domain->by_vni[kind], vni, key) : NULL;
 }
 
-void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *dom, bool enabled)
+void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *dom, bool enabled,
+			  const struct zsvc_settings *settings)
 {
 	struct zevpn_inst_entry *before = zevpn_domain ? zevpn_domain->inventory : NULL;
 	struct zevpn_inst_entry *after = dom ? zsvc_inventory_build(tree) : NULL;
@@ -168,6 +171,7 @@ void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *do
 		return;
 	strlcpy(zevpn_domain->name, yang_dnode_get_string(dom, "name"), sizeof(zevpn_domain->name));
 	zsvc_underlay_vrf(dom, zevpn_domain->underlay, sizeof(zevpn_domain->underlay));
+	zevpn_domain->settings = *settings;
 }
 
 void zevpn_domain_settle(void)
@@ -189,6 +193,11 @@ bool zevpn_domain_declared(void)
 	return zevpn_domain && zevpn_domain->declared;
 }
 
+const char *zevpn_domain_name(void)
+{
+	return zevpn_domain_declared() ? zevpn_domain->name : NULL;
+}
+
 bool zevpn_domain_transport(void)
 {
 	return zevpn_domain && zevpn_domain->enabled;
@@ -197,6 +206,11 @@ bool zevpn_domain_transport(void)
 const char *zevpn_domain_underlay(void)
 {
 	return zevpn_domain_declared() ? zevpn_domain->underlay : NULL;
+}
+
+const struct zsvc_settings *zevpn_domain_settings(void)
+{
+	return zevpn_domain ? &zevpn_domain->settings : NULL;
 }
 
 struct zebra_vrf *zebra_vrf_get_evpn(void)

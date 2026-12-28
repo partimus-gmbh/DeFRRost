@@ -4,7 +4,8 @@
  * inventory of the EVPN instances declared in it, read from the tree of
  * every services commit, and what zebra holds under it: the VRF that is
  * selected for EVPN and the L2 instances (zebra_evpn_l2.h). The L3
- * instances are made from the inventory too (zebra_evpn_l3.h).
+ * instances are made from the inventory too (zebra_evpn_l3.h). It is the one
+ * object of the domain: the services read its transport and its settings here.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -22,17 +23,19 @@ extern "C" {
 struct lyd_node;
 struct zebra_evpn;
 struct zebra_vrf;
+struct zsvc_settings;
 
 /*
  * The domain of a commit's tree, once per services transaction: dom is its
  * domain entry (NULL: none, the inventory is empty from then on), enabled
- * its transport's admin-state. The inventory is built from tree, the plan from the last
+ * its transport's admin-state, settings those of its evpn container (not
+ * read without dom). The inventory is built from tree, the plan from the last
  * inventory to it numbers its incarnations and is logged (debug zebra
  * vxlan), nothing else runs it: what an instance does is the plan of its
  * set, L2 or L3.
  */
 extern void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *dom,
-				 bool enabled);
+				 bool enabled, const struct zsvc_settings *settings);
 /*
  * The commit's pass is over, or none is due: the object goes if the commit
  * has no domain. It holds no L2 instance and no selection any more.
@@ -41,10 +44,17 @@ extern void zevpn_domain_settle(void);
 
 /* The last commit has a domain */
 extern bool zevpn_domain_declared(void);
+/* and its name, NULL without a domain */
+extern const char *zevpn_domain_name(void);
 /* and its transport's admin-state is enable */
 extern bool zevpn_domain_transport(void);
 /* and the Linux VRF of its underlay, NULL without a domain */
 extern const char *zevpn_domain_underlay(void);
+/*
+ * The settings of the domain. What a commit without a domain ends has those of
+ * the domain it was in until then (zevpn_domain_settle()), after it NULL.
+ */
+extern const struct zsvc_settings *zevpn_domain_settings(void);
 
 /*
  * The VRF that is selected for EVPN, NULL while EVPN is off. Nothing stands

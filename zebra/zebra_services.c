@@ -55,13 +55,11 @@
 #include "jhash.h"
 #include "lib_errors.h"
 
-DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_DOMAIN, "frr-services domain");
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VRF, "frr-vrf entry");
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VPLS, "frr-services vpls");
 
 #define ZSVC_NAMSIZ 65 /* name-type: 1..64 characters */
 
-PREDECL_RBTREE_UNIQ(zsvc_domains);
 PREDECL_RBTREE_UNIQ(zsvc_vrfs);
 PREDECL_RBTREE_UNIQ(zsvc_vplss);
 PREDECL_RBTREE_UNIQ(zsvc_vnis);
@@ -74,21 +72,6 @@ PREDECL_RBTREE_UNIQ(zsvc_br_vplss);
 PREDECL_RBTREE_UNIQ(zsvc_svi_reals);
 PREDECL_RBTREE_UNIQ(zsvc_br_reals);
 PREDECL_RBTREE_UNIQ(zsvc_dev_reals);
-
-/*
- * grouping evpn-community-settings: the leaves that inherit from the
- * bridge domain in a domain over the domain to the node. A value is 0
- * when the level leaves it unset, else its position in the leaf's
- * values[] of zsvc_setting_info plus one.
- */
-enum zsvc_setting {
-	ZSVC_SET_DG_RECEIVE,
-	ZSVC_SET_ND_SEND,
-	ZSVC_SET_ND_DEFAULT_ROUTER,
-	ZSVC_SET_ND_ANYCAST_OVERRIDE,
-	ZSVC_SET_ND_RECEIVE_IMMUTABLE,
-	ZSVC_SET_COUNT,
-};
 
 enum zsvc_dg_receive {
 	ZSVC_DG_IGNORE = 1,
@@ -149,10 +132,6 @@ static const struct zsvc_setting_info {
 	},
 };
 
-struct zsvc_settings {
-	uint8_t v[ZSVC_SET_COUNT];
-};
-
 /* typedef setting-origin */
 enum zsvc_origin {
 	ZSVC_ORIGIN_ANYCAST_SET,
@@ -170,13 +149,6 @@ static const char *const zsvc_origin_names[] = {
 
 /* /services/evpn, the node level */
 static struct zsvc_settings zsvc_node_settings;
-
-struct zsvc_domain {
-	struct zsvc_domains_item item;
-	char name[ZSVC_NAMSIZ];
-	bool enabled;
-	struct zsvc_settings settings;
-};
 
 /* A leaf without a schema default, see typedef enable-disable. */
 enum zsvc_tri {
@@ -399,11 +371,6 @@ struct zsvc_vrf {
 	char vrf[IFNAMSIZ]; /* the Linux VRF, while declared */
 };
 
-static int zsvc_domain_cmp(const struct zsvc_domain *a, const struct zsvc_domain *b)
-{
-	return strcmp(a->name, b->name);
-}
-
 static int zsvc_vrf_cmp(const struct zsvc_vrf *a, const struct zsvc_vrf *b)
 {
 	return strcmp(a->name, b->name);
@@ -414,7 +381,6 @@ static int zsvc_vpls_cmp(const struct zsvc_vpls *a, const struct zsvc_vpls *b)
 	return strcmp(a->name, b->name);
 }
 
-DECLARE_RBTREE_UNIQ(zsvc_domains, struct zsvc_domain, item, zsvc_domain_cmp);
 DECLARE_RBTREE_UNIQ(zsvc_vrfs, struct zsvc_vrf, item, zsvc_vrf_cmp);
 DECLARE_RBTREE_UNIQ(zsvc_vplss, struct zsvc_vpls, item, zsvc_vpls_cmp);
 
@@ -448,7 +414,6 @@ static int zsvc_vni_cmp(const struct zsvc_vni *a, const struct zsvc_vni *b)
 
 DECLARE_RBTREE_UNIQ(zsvc_vnis, struct zsvc_vni, item, zsvc_vni_cmp);
 
-static struct zsvc_domains_head zsvc_domains = INIT_RBTREE_UNIQ(zsvc_domains);
 static struct zsvc_vrfs_head zsvc_vrfs = INIT_RBTREE_UNIQ(zsvc_vrfs);
 /* every bridge domain of the node, by name */
 static struct zsvc_vplss_head zsvc_vplss = INIT_RBTREE_UNIQ(zsvc_vplss);
@@ -516,14 +481,6 @@ static uint zsvc_vni_users(vni_t vni)
 /* ------------------------------------------------------------------ */
 /* object store                                                        */
 /* ------------------------------------------------------------------ */
-
-static struct zsvc_domain *zsvc_domain_find(const char *name)
-{
-	struct zsvc_domain s = {};
-
-	strlcpy(s.name, name, sizeof(s.name));
-	return zsvc_domains_find(&zsvc_domains, &s);
-}
 
 /* The one writer of a binding. One without an SVI is found by no device. */
 static void zsvc_vpls_bind(struct zsvc_vpls *vpls, const struct zsvc_binding *b)
@@ -770,14 +727,11 @@ void zebra_services_terminate(void)
 	struct zsvc_vrrp_inst *inst;
 	struct zsvc_vpls *vpls;
 	struct zsvc_vrf *vrf;
-	struct zsvc_domain *dom;
 
 	while ((vpls = zsvc_vplss_first(&zsvc_vplss)))
 		zsvc_vpls_free(vpls);
 	while ((vrf = zsvc_vrfs_pop(&zsvc_vrfs)))
 		XFREE(MTYPE_ZSVC_VRF, vrf);
-	while ((dom = zsvc_domains_pop(&zsvc_domains)))
-		XFREE(MTYPE_ZSVC_DOMAIN, dom);
 	zevpn_undeclared_terminate();
 	zevpn_domain_terminate();
 	zebra_evpn_es_conf_terminate();
@@ -1241,9 +1195,7 @@ static bool zsvc_macvlan_isolated(const struct interface *dev)
 static enum zsvc_adv_state zsvc_vpls_gate(const struct zsvc_vpls *vpls,
 					  const struct zsvc_vpls_domain *dom)
 {
-	const struct zsvc_domain *domain = zsvc_domain_find(dom->name);
-
-	if (!domain || !domain->enabled)
+	if (!zevpn_domain_transport())
 		return ZSVC_ADV_DOMAIN_DOWN;
 	if (!zsvc_vpls_svi(vpls))
 		return ZSVC_ADV_NOT_BOUND;
@@ -2103,16 +2055,17 @@ static const struct zsvc_vpls_domain *zsvc_vni_domain(vni_t vni)
 static uint8_t zsvc_setting(const struct zsvc_vpls_domain *dom, enum zsvc_setting s,
 			    enum zsvc_origin *origin)
 {
-	const struct zsvc_domain *domain = dom ? zsvc_domain_find(dom->name) : NULL;
+	/* one domain, so it is the one dom names */
+	const struct zsvc_settings *domain = dom ? zevpn_domain_settings() : NULL;
 	enum zsvc_origin o = ZSVC_ORIGIN_DEFAULT;
 	uint8_t v = zsvc_setting_info[s].unset;
 
 	if (dom && dom->settings.v[s]) {
 		o = ZSVC_ORIGIN_BRIDGE_DOMAIN;
 		v = dom->settings.v[s];
-	} else if (domain && domain->settings.v[s]) {
+	} else if (domain && domain->v[s]) {
 		o = ZSVC_ORIGIN_DOMAIN;
-		v = domain->settings.v[s];
+		v = domain->v[s];
 	} else if (zsvc_node_settings.v[s]) {
 		o = ZSVC_ORIGIN_GLOBAL;
 		v = zsvc_node_settings.v[s];
@@ -6394,8 +6347,7 @@ static int zsvc_transaction_applied(const struct nb_transaction_applied_args *ar
 
 /*
  * Whether the domain dom carries traffic: its transport is not shut down
- * (transport/vxlan/admin-state, enable where unset). The one reading of the
- * transport, for the declared EVPN state and for the domain's settings.
+ * (transport/vxlan/admin-state, enable where unset).
  */
 static bool zsvc_domain_enabled(const struct lyd_node *dom)
 {
@@ -6406,8 +6358,8 @@ static bool zsvc_domain_enabled(const struct lyd_node *dom)
 /*
  * The declared EVPN state, from the whole tree of the commit: the domain
  * (EVPN on; validation allows one), its transport's admin-state
- * (enable admits the VNIs, disable none), the inventory of the bridge
- * domains and the L3VNIs, and the domain's DAD. It is stored at any time and
+ * (enable admits the VNIs, disable none), its settings, the inventory of the
+ * bridge domains and the L3VNIs, and the domain's DAD. It is stored at any time and
  * applied once zebra has started (zebra_evpn_services_declare()). Once per
  * transaction, by the first services finish, before that finish does
  * anything: the finishes of the domain, the vrf entry and the vpls run in
@@ -6420,6 +6372,7 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 	uint64_t transaction = nb_transaction_open();
 	const struct lyd_node *dom = NULL;
 	struct zebra_evpn_decl decl = {};
+	struct zsvc_settings settings = {};
 
 	if (transaction && transaction == done)
 		return;
@@ -6429,11 +6382,12 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 		dom = yang_dnode_get(args->tree, "/frr-services:services/domain");
 	zsvc_resolve_dad(dom, &decl.dad);
 	if (dom) {
+		zsvc_settings_load(&settings, yang_dnode_get(dom, "evpn"));
 		yang_dnode_get_path(dom, decl.dad_path, sizeof(decl.dad_path));
 		strlcat(decl.dad_path, "/evpn/duplicate-address-detection", sizeof(decl.dad_path));
 	}
 	/* the instances follow it in the pass of the declaration */
-	zevpn_domain_declare(args->tree, dom, dom && zsvc_domain_enabled(dom));
+	zevpn_domain_declare(args->tree, dom, dom && zsvc_domain_enabled(dom), &settings);
 	zevpn_undeclared_bell();
 	zebra_evpn_services_declare(&decl);
 }
@@ -6447,30 +6401,10 @@ static void zsvc_node_evpn_finish(struct nb_cb_apply_finish_args *args)
 	zsvc_settings_changed();
 }
 
+/* The object of the domain is made, changed and freed by its declaration. */
 static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 {
-	const char *name = yang_dnode_get_string(args->dnode, "name");
-	struct zsvc_domain *dom = zsvc_domain_find(name);
-
 	zsvc_evpn_reconcile(args);
-	if (args->deleted) {
-		if (dom) {
-			zsvc_domains_del(&zsvc_domains, dom);
-			XFREE(MTYPE_ZSVC_DOMAIN, dom);
-		}
-		zebra_evpn_adv_schedule_all(true);
-		zsvc_settings_changed();
-		return;
-	}
-
-	if (!dom) {
-		dom = XCALLOC(MTYPE_ZSVC_DOMAIN, sizeof(*dom));
-		strlcpy(dom->name, name, sizeof(dom->name));
-		zsvc_domains_add(&zsvc_domains, dom);
-	}
-	dom->enabled = zsvc_domain_enabled(args->dnode);
-	zsvc_settings_load(&dom->settings, yang_dnode_get(args->dnode, "evpn"));
-
 	/* The transport's admin-state gates every bridge domain in it. */
 	zebra_evpn_adv_schedule_all(true);
 	zsvc_settings_changed();
@@ -6891,27 +6825,25 @@ static struct yang_data *zsvc_ipvrf_state_get_elem(struct nb_cb_get_elem_args *a
 				   yang_dnode_get_string(vrf, "name"));
 }
 
-/* the domains, for their state */
+/* the domain, for its state: its entry is its name, at most one */
 
 static const void *zsvc_domain_get_next(struct nb_cb_get_next_args *args)
 {
-	if (!args->list_entry)
-		return zsvc_domains_first(&zsvc_domains);
-	return zsvc_domains_next(&zsvc_domains, (struct zsvc_domain *)args->list_entry);
+	return args->list_entry ? NULL : zevpn_domain_name();
 }
 
 static int zsvc_domain_get_keys(struct nb_cb_get_keys_args *args)
 {
-	const struct zsvc_domain *dom = args->list_entry;
-
 	args->keys->num = 1;
-	strlcpy(args->keys->key[0], dom->name, sizeof(args->keys->key[0]));
+	strlcpy(args->keys->key[0], args->list_entry, sizeof(args->keys->key[0]));
 	return NB_OK;
 }
 
 static const void *zsvc_domain_lookup_entry(struct nb_cb_lookup_entry_args *args)
 {
-	return zsvc_domain_find(args->keys->key[0]);
+	const char *name = zevpn_domain_name();
+
+	return name && strmatch(name, args->keys->key[0]) ? name : NULL;
 }
 
 static struct yang_data *zsvc_domain_evpn_state_get_elem(struct nb_cb_get_elem_args *args)

@@ -24,6 +24,25 @@
 extern "C" {
 #endif
 
+/*
+ * grouping evpn-community-settings: the leaves that inherit from the
+ * bridge domain in a domain over the domain to the node. A value is 0
+ * when the level leaves it unset, else its position in the leaf's
+ * values[] of zsvc_setting_info (zebra_services.c) plus one.
+ */
+enum zsvc_setting {
+	ZSVC_SET_DG_RECEIVE,
+	ZSVC_SET_ND_SEND,
+	ZSVC_SET_ND_DEFAULT_ROUTER,
+	ZSVC_SET_ND_ANYCAST_OVERRIDE,
+	ZSVC_SET_ND_RECEIVE_IMMUTABLE,
+	ZSVC_SET_COUNT,
+};
+
+struct zsvc_settings {
+	uint8_t v[ZSVC_SET_COUNT];
+};
+
 /* irb/dataplane/linux/unique-on-interface */
 enum zsvc_unique_on {
 	ZSVC_UNIQUE_ON_SVI = 0,

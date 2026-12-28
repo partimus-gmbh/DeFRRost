@@ -2613,13 +2613,25 @@ static struct connected *address6_new(struct interface *ifp, uint8_t last)
 	return connected_add_by_prefix(ifp, &p, NULL);
 }
 
+/* the domain of the bridge domains, as a commit declares it */
+static void domain_declare(void)
+{
+	const struct zsvc_settings settings = {};
+	struct lyd_node *tree = NULL;
+
+	if (lyd_parse_data_mem(ly_native_ctx,
+			       "{\"frr-services:services\":{\"domain\":[{\"name\":\"fabric\"}]}}",
+			       LYD_JSON, LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0, &tree) ||
+	    lyd_new_implicit_all(&tree, NULL, LYD_IMPLICIT_NO_STATE, NULL))
+		exit(1);
+	zevpn_domain_declare(tree, yang_dnode_get(tree, "/frr-services:services/domain"), true,
+			     &settings);
+	yang_dnode_free(tree);
+}
+
 static void bds_new(void)
 {
-	struct zsvc_domain *domain = XCALLOC(MTYPE_ZSVC_DOMAIN, sizeof(*domain));
-
-	strlcpy(domain->name, "fabric", sizeof(domain->name));
-	domain->enabled = true;
-	zsvc_domains_add(&zsvc_domains, domain);
+	domain_declare();
 	zsvc_vrrp_client = &client;
 
 	bds[0].vpls = vpls;
