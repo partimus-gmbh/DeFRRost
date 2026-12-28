@@ -4394,7 +4394,7 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 			return;
 		restored = zvtep->session == RIB_SESSION_KERNEL;
 		zvtep->session = session;
-		zvtep->flood_chosen = true;
+		zvtep->said = true;
 
 		/* If the remote VTEP already exists check if
 		 * the flood mode has changed
@@ -4422,7 +4422,6 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 
 		zvtep = zebra_evpn_vtep_add(zevpn, vtep_ip, flood_control, session);
 		if (zvtep) {
-			zvtep->flood_chosen = true;
 			zebra_evpn_vtep_install(zevpn, zvtep);
 		} else {
 			flog_err(EC_ZEBRA_VTEP_ADD_FAILED,
@@ -6002,7 +6001,7 @@ void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_
 	if (zvtep) {
 		/* a row the settings or bgpd's choice do not want */
 		if (!zebra_evpn_flooding_head_end(zevpn) ||
-		    (zvtep->flood_chosen && zvtep->flood_control != VXLAN_FLOOD_HEAD_END_REPL)) {
+		    (zvtep->said && zvtep->flood_control != VXLAN_FLOOD_HEAD_END_REPL)) {
 			zebra_evpn_vtep_uninstall(zevpn, &vtep_ip);
 			return;
 		}
@@ -6024,6 +6023,7 @@ void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_
 				   vni);
 			return;
 		}
+		zvtep->said = false;
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("EVPN-GR: Added stale HREP entry for %pIA, vni %u", &vtep_ip,

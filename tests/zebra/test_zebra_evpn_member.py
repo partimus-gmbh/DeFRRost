@@ -398,6 +398,7 @@ for case in [
     "restored: the kernel deletes the flood entry, zebra keeps it",
     "restored: and it goes with the grace all the same",
     "restored, flood deleted: the cases ran to their end",
+    "restored behind a MAC/IP route: the VTEP stays by it",
     "restored behind a MAC/IP route: the flood entry goes",
     "restored behind a MAC/IP route: the cases ran to their end",
     "restored behind a type-3 route without copies: bgpd's choice stays",

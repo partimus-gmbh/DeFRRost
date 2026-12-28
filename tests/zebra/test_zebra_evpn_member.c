@@ -3407,7 +3407,7 @@ static void restored_macip_said_rows(void)
 	restore_all();
 	say_macip();
 	grace_ends();
-	check_restored("restored: a MAC/IP route keeps what it is made of", "MAC neighbor");
+	check_restored("restored: a MAC/IP route keeps what it is made of", "flood MAC neighbor");
 }
 
 static void restored_prefix_said_rows(void)
@@ -3448,7 +3448,14 @@ static void restored_macip_first_rows(void)
 	say_macip();
 	restore_all();
 	grace_ends();
-	check_restored("restored behind a MAC/IP route: the flood entry goes", "MAC neighbor");
+	check_restored("restored behind a MAC/IP route: the VTEP stays by it",
+		       "flood MAC neighbor");
+	check("restored behind a MAC/IP route: the flood entry goes",
+	      zebra_evpn_vtep_find(zebra_evpn_lookup(BD_VNI), &restored_vtep)->flood_control ==
+			      VXLAN_FLOOD_DISABLED
+		      ? "no copies"
+		      : "copies",
+	      "no copies");
 }
 
 /*
@@ -3499,9 +3506,9 @@ static void address_withdrawn_swept_rows(void)
 	restore_all();
 	send_mac_alone();
 	grace_ends();
-	check_restored("the MAC said, its address not: the sweep leaves the MAC", "MAC");
+	check_restored("the MAC said, its address not: the sweep leaves the MAC", "flood MAC");
 	withdraw_unsaid_address();
-	check_restored("the MAC said, its address swept and withdrawn: the MAC stays", "MAC");
+	check_restored("the MAC said, its address swept and withdrawn: the MAC stays", "flood MAC");
 }
 
 /*
