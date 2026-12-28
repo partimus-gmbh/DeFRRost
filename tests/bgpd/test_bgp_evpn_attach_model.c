@@ -37,6 +37,7 @@ enum fault {
 	FAULT_DELETED_KEPT,
 	FAULT_TENANT_FORGOTTEN,
 	FAULT_TENANT_ASKED_BETWEEN,
+	FAULT_COMMIT_WAITS,
 	FAULT_ANY_TABLE,
 	FAULT_NO_TABLE,
 	FAULT_NO_SWEEP,
@@ -60,6 +61,7 @@ static const char *const faults[FAULTS] = {
 	[FAULT_DELETED_KEPT] = "an instance deleted outside of a commit kept",
 	[FAULT_TENANT_FORGOTTEN] = "a waiting tenant forgotten",
 	[FAULT_TENANT_ASKED_BETWEEN] = "a waiting tenant asked in the middle of a move",
+	[FAULT_COMMIT_WAITS] = "an import put off by every commit that moves the domain",
 	[FAULT_ANY_TABLE] = "a tenant that waits for every EVPN table",
 	[FAULT_NO_TABLE] = "a tenant that waits for no EVPN table",
 	[FAULT_NO_SWEEP] = "what a new zebra left out kept",
@@ -146,6 +148,7 @@ static const char *const rules[] = {
 	"every request is answered at rest, or waits for a VRF",
 	"a tenant waits for EVPN no longer than the table of its domain",
 	"a tenant ends its wait behind the table of its domain",
+	"a move puts off no import where EVPN is not waited for",
 	"a bgpd that ends holds nothing when the registry goes",
 	"a bgpd that ends takes nothing back from zebra",
 };
@@ -163,6 +166,7 @@ enum {
 	RULE_ANSWERED,
 	RULE_TENANT_ENDS,
 	RULE_TENANT_WAITS,
+	RULE_PUT_OFF,
 	RULE_STOPPED,
 	RULE_SILENT,
 };
@@ -254,6 +258,26 @@ static void tenant_look(struct world *w)
 	w->tenant_waits = 0;
 }
 
+/*
+ * A table steps between the leave and the end of the commit: a tenant that waits
+ * asks whether it goes on, one that does not asks whether a new import waits.
+ * open: the answer when the domain left. It counts until a domain is taken, or to
+ * the end of the commit: vrf default would answer where nothing is attached.
+ */
+static void asked_between(struct world *w, bool open)
+{
+	const bool due = w->attached ? (w->table_waits & w->attached) != 0 : open;
+	bool waits = due;
+
+	if (fault == FAULT_TENANT_ASKED_BETWEEN && !w->attached)
+		waits = (w->table_waits & 1u << DFLT) != 0;
+	if (fault == FAULT_COMMIT_WAITS)
+		waits = true;
+	if (!waits)
+		w->tenant_waits = 0;
+	rule(RULE_PUT_OFF, !waits || due);
+}
+
 static void looks(struct world *w)
 {
 	if (held)
@@ -300,8 +324,6 @@ static void leave(struct world *w, enum bgp_evpn_attach_act act)
 	w->attached = w->holds = 0;
 	if (act != BGP_EVPN_ATTACH_LEAVE_ENDING || fault != FAULT_REFERENCE_KEPT)
 		w->references &= ~instance;
-	if (fault == FAULT_TENANT_ASKED_BETWEEN)
-		tenant_look(w);
 }
 
 static void take(struct world *w, unsigned int underlay)
@@ -346,6 +368,11 @@ static enum bgp_evpn_attach_act attach_step(struct world *w, struct bgp_evpn_att
 	return act;
 }
 
+static bool attach_leaves(enum bgp_evpn_attach_act act)
+{
+	return act == BGP_EVPN_ATTACH_LEAVE_STAYING || act == BGP_EVPN_ATTACH_LEAVE_ENDING;
+}
+
 /* The instances in the mask end, with their sessions and waits. */
 static void instances_end(struct world *w, unsigned int mask)
 {
@@ -365,16 +392,23 @@ static void bgpd_applies(struct world *w, bool starts)
 	const bool alone = w->attached && !ends && w->mode == ENABLED && w->holds == w->name &&
 			   w->attached == 1u << w->over;
 	const unsigned int published = w->published;
-	const bool waited = w->tenant_waits;
+	const bool waited = w->tenant_waits, open = (w->table_waits & w->attached) != 0;
+	bool left;
 
 	held = true;
-	attach_step(w, (struct bgp_evpn_attach_facts){ .holder_ends = ends });
+	left = attach_leaves(attach_step(w, (struct bgp_evpn_attach_facts){ .holder_ends = ends }));
+	if (left)
+		asked_between(w, open);
 	instances_end(w, ending);
+	if (left)
+		asked_between(w, open);
 	if (!w->refused)
 		w->made |= w->runs;
 	/* the registry frees each domain that the tree does not have */
 	rule(RULE_DOMAIN, !w->attached || (w->mode != NO_DOMAIN && w->holds == w->name));
 	attach_step(w, (struct bgp_evpn_attach_facts){ .made = true });
+	if (left)
+		asked_between(w, open);
 	w->bgpd_due = w->again = w->refused = 0;
 	/* the waits of a restart open with the configuration */
 	if (starts) {
