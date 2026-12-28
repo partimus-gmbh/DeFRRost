@@ -83,6 +83,30 @@ unsigned int __wrap_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t
 	return __real_evpn_df_wait_rest(wait, now);
 }
 
+/* How often the word of each EVI was computed */
+static unsigned int evi_looks[2];
+void __real_evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
+			      bool single_active, bool stands, bool left,
+			      const struct evpn_df_received *received, uint64_t now);
+void __wrap_evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
+			      bool single_active, bool stands, bool left,
+			      const struct evpn_df_received *received, uint64_t now);
+
+void __wrap_evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
+			      bool single_active, bool stands, bool left,
+			      const struct evpn_df_received *received, uint64_t now)
+{
+	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	const struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	if (es)
+		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+			if (wait == &es_evi->df_wait)
+				evi_looks[es_evi->vpn->vni != 100]++;
+	__real_evpn_df_wait_look(wait, first, single_active, stands, left, received, now);
+}
+
 /* What the passes ask: A-D routes, the mode in an attribute, whether the table waits. */
 static struct {
 	unsigned int routes, modes, waits;
@@ -1683,6 +1707,84 @@ static bool looks_at_one_evi(void)
 	node_route(ABOVE, 0, true);
 	printf("behind it: %u EVIs looked at for a route of one\n", evis_looked_at);
 	return right && evis_looked_at == 1;
+}
+
+/* The second EVI was looked at alone. */
+static bool looked_at_the_new_one(const char *what)
+{
+	const bool right = !evi_looks[0] && evi_looks[1];
+
+	printf("%s: %u looks at it, %u at the other one\n", what, evi_looks[1], evi_looks[0]);
+	memset(evi_looks, 0, sizeof(evi_looks));
+	return right;
+}
+
+/*
+ * A VLAN comes to a segment that has one already. Of thousands that come each costs a look
+ * at itself then, and not at all that are there.
+ */
+static bool looks_at_the_new_evi(const char *said_at_once)
+{
+	bool right;
+
+	given("the wait", !waits() || wait_ends());
+	bgp_evpn_local_es_evi_del(base, &segment, vnis[1]);
+	settled();
+	told_zebra[0] = '\0';
+	memset(evi_looks, 0, sizeof(evi_looks));
+	zebra_names_evi(1, 10, EVPN_DF_OLDER_NONE);
+	settled();
+	/* our ES route is selected anew with it, which is a look at all, once for all that come */
+	right = evi_looks[1];
+	memset(evi_looks, 0, sizeof(evi_looks));
+	right &= zebra_heard(said_at_once);
+	zebra_names_evi(1, 10, EVPN_DF_OLDER_NONE);
+	settled();
+	right &= looked_at_the_new_one("it is named again");
+	return zebra_heard("") && right;
+}
+
+static bool all_active_looks_at_the_new_evi(void)
+{
+	segment_comes(false);
+	return looks_at_the_new_evi("200 forwarder 10") && !waits();
+}
+
+/* It waits there, and the end of its wait is a look at it alone too. */
+static bool single_active_looks_at_the_new_evi(void)
+{
+	bool right;
+
+	first_routes_are = EVPN_FIRST_ROUTES_IN;
+	segment_comes(false);
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	zebra_names_segment(9, true);
+	settled();
+	right = looks_at_the_new_evi("");
+	right &= time_passes(1) && looked_at_the_new_one("its wait is over");
+	return zebra_heard("200 open 10") && right && !waits();
+}
+
+/*
+ * In the beginning of an all-active segment both wait, and this node forwards for neither. An
+ * EVI whose time is over is looked at all the same, else the beginning does not end with it.
+ */
+static bool beginning_ends_where_another_forwards(void)
+{
+	const struct bgp_evpn_es *es;
+
+	segment_comes(false);
+	node_says(ABOVE, &above_us, 1, false);
+	node_route(ABOVE, PER_ES, true);
+	node_route(ABOVE, 0, true);
+	node_route(ABOVE, 1, true);
+	es = bgp_evpn_es_find(&segment);
+	if (es->df_first.wait != EVPN_DF_WAIT_RUNS || !waits()) {
+		printf("it has not begun\n");
+		return false;
+	}
+	return wait_ends() && !waits() && es->df_first.wait == EVPN_DF_WAIT_OVER;
 }
 
 /* One look at all EVIs of the segment */
@@ -4012,6 +4114,10 @@ int main(int argc, char **argv)
 		{ "our own A-D routes count too", counts_with_our_routes, true },
 		{ "an A-D route is about one EVI", said_of_one_evi, true },
 		{ "an A-D route costs a look at one EVI", looks_at_one_evi, true },
+		{ "a new EVI costs a look at one EVI", all_active_looks_at_the_new_evi },
+		{ "and so at a single-active segment", single_active_looks_at_the_new_evi },
+		{ "the beginning ends where another node forwards",
+		  beginning_ends_where_another_forwards },
 		{ "a look asks once for what all EVIs have in common", looks_once_at_each, true },
 		{ "an EVI is not forgotten for the route of another", said_beside_a_route, true },
 		{ "an EVI waits for its import", said_behind_the_import, true },
