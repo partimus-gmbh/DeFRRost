@@ -3667,21 +3667,71 @@ neighbor both open.
 A VLAN is on no node for 3 seconds when its node goes, also when that is planned: by
 ``admin-state disable``, a port that is shut or an FRR that is stopped. The node that
 takes over waits that long, since the other one can still be open. It is the same when the
-node with the better preference comes back. Only a change of the preference between two
-nodes that are both there takes some 10 milliseconds, and for that time the VLAN can be
-open on both. So for a maintenance:
+node with the better preference comes back.
 
-1. Give the other node the better ``preference``. Its VLANs move.
+**When the election moves a VLAN between two nodes that are both there, it can be open on
+both for a moment, which is a loop for that time.** Nobody waits 3 seconds then. The new
+forwarder opens when its bgpd has the news, the one before closes when its own has it, and
+neither asks the other. So it goes by who hears first: if the new one does, the VLAN is
+open on both, else on none. These changes move a VLAN that way:
+
+- **A preference**, also one of an ``evi-range``, and a node with ``non-revertive`` that
+  says its own preference again.
+- **A third node that comes or goes, with** ``modulo``: the number of nodes is another one,
+  and VLANs move between the nodes that stay. With ``hrw`` and the preferences only the
+  VLANs move that the third node gets or had, and those wait their 3 seconds.
+- **Another** ``algorithm``, at the first node that says it: while two nodes say different
+  ones all use ``modulo``.
+- **A VLAN that a node gets or loses**, with ``ac-influenced`` and ``modulo``: the third
+  node comes or goes for this VLAN alone.
+- **The number of an EVI** or the address of a VXLAN endpoint, with ``modulo`` and
+  ``hrw``.
+
+Measured on idle nodes with a session between each two of them, 20 changes of each kind on
+each of two kernels:
+
+- The other node gets a better preference: open on both for 37 to 49 ms.
+- The node that forwards gets a worse preference: never open on both, on none for about
+  50 ms.
+- Another algorithm, first said by the node that gains VLANs: open on both for up to 37 ms.
+  First said by the other one: never on both, on none for about 35 ms.
+- A third node comes or goes with ``modulo``: 1 ms at most, as all hear the same route at
+  the same time. When its routes come 200 ms later to the node that has to close: open on
+  both for 137 to 177 ms.
+- A third node comes or goes with ``hrw``: no VLAN moves between the other two.
+
+**These are no bounds. None is promised**: a node hears later when its bgpd is busy, or when
+a route reflector passes the route on late, and the VLAN is open on both for that time.
+
+In a planned maintenance:
+
+- **Move the VLANs by a worse preference at the node that forwards**, not by a better one
+  at the other node. The one that closes knows it first then, and the other opens by its
+  route.
+- With three nodes or more use a preference, not ``modulo``. A node that comes with a worse
+  preference than the forwarder's moves nothing.
+- If no loop at all is allowed, however short, disable the segment on the node that
+  forwards first (``admin-state disable``). The other one opens 3 seconds later. Change the
+  election then, and enable the segment again.
+- Make one change, and look that the VLANs have moved before the next one: ``show bgp l2vpn
+  evpn es-evi detail`` has the forwarder of each.
+
+So, to take a node out and bring it back:
+
+1. Give this node, which forwards, a worse ``preference`` than the other one's. Its VLANs
+   move.
 2. Disable the segment on this node, or stop FRR.
-3. Bring the node back. It stands by, its preference is the worse one now.
-4. When ``show bgp l2vpn evpn es ESI`` on the other node has the configured preference of
-   this one, set the other node's preference back. The VLANs move back.
+3. Bring the node back. It stands by, its preference is the worse one.
+4. To move the VLANs back, wait until ``show bgp l2vpn evpn es ESI`` on the other node has
+   the configured preference of this one, and give the other node a still worse one. When
+   the VLANs have moved, set the first preference of this node again, and then the one of
+   the other. Neither of the two moves anything.
 
 With ``non-revertive`` on all nodes the same order holds. For some seconds the node that
-comes back says a preference of 0 there, so wait for its own in step 4. When the other
-node's preference is set back before this node is there, the VLANs stay on the other node
-until it goes, or until a commit changes the preference of one of them. Without
-``non-revertive`` they come back by themselves then, with the 3 seconds.
+comes back says a preference of 0 there, so wait for its own in step 4. If the other node
+gets the worse preference before this one is back, the VLANs move when it comes, with the
+3 seconds. With ``non-revertive`` they stay on the other node then until it goes, or until
+a commit changes a preference.
 
 .. _evpn-single-active-ports:
 
@@ -3707,7 +3757,9 @@ the neighbors.
   closes the ports by the file. It does the same when it finds zebra dead. The script
   runs when FRR is stopped or restarted, and when watchfrr starts the daemons anew. With
   ``FRR_COLLECT_CORE=1`` a core gets its time: the script closes the ports beside it.
-- **The script looks whether a port is closed.** If the kernel does not have the filters
+- **The script looks whether a port is closed.** It finds the port by its index,
+  so also one that was renamed in the meantime, and it leaves a process alone that got the
+  number of a dead zebra. If the kernel does not have the filters
   behind the commands of ``tc``, it tries them once more. If they are still not there, or
   there is no ``tc``, it sets the links of the port down: the members of a bond, else the
   port itself. The next zebra sets them up again, by the additional name
