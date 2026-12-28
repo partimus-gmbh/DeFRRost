@@ -204,11 +204,23 @@ static void hosts_gone(struct zebra_evpn_es_evi *es_evi)
 		zevpn_hosts_reports_add_tail(&hosts.reports, es_evi);
 }
 
+bool zevpn_hosts_alone(const struct zebra_mac *mac)
+{
+	const struct zebra_evpn_es_evi *es_evi;
+
+	if (!mac->es || !zebra_evpn_es_dp_closed(mac->es))
+		return false;
+	es_evi = zebra_evpn_es_evi_find(mac->es, mac->zevpn);
+	return es_evi && es_evi->hosts.state == ZEVPN_HOSTS_OPEN;
+}
+
 static void hosts_step(struct zebra_evpn_es_evi *es_evi, const struct zevpn_hosts_now *now,
 		       enum zevpn_hosts_event event)
 {
 	struct zevpn_hosts *h = &es_evi->hosts;
 	const struct zevpn_hosts_do todo = zevpn_hosts_step(h->state, now, event);
+	const bool was_open = h->state == ZEVPN_HOSTS_OPEN;
+	struct zebra_mac *mac;
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES && todo.state != h->state)
 		zlog_debug("es %s evi %u: hosts %s, were %s, %zu there", es_evi->es->esi_str,
@@ -216,6 +228,10 @@ static void hosts_step(struct zebra_evpn_es_evi *es_evi, const struct zevpn_host
 			   zevpn_hosts_state_name(h->state), zevpn_hosts_macs_count(&h->macs));
 	h->state = todo.state;
 	h->word = hosts_word(es_evi);
+	/* whether a frame of a host speaks for its addresses: zevpn_hosts_alone() */
+	if (was_open != (h->state == ZEVPN_HOSTS_OPEN))
+		frr_each (zevpn_hosts_macs, &h->macs, mac)
+			zaddr_mac_changed(mac);
 	if (todo.look) {
 		zebra_evpn_mh_dp_es_changed(es_evi->es);
 		h->look_from = es_evi->es->dp_changes.now;
@@ -636,8 +652,12 @@ void zevpn_hosts_form_changed(struct zebra_evpn_es *es)
 	es->hosts_closed = closed;
 	/* each VLAN has made its step: no turn ends what comes here, and no look of before counts */
 	zebra_evpn_rcv_segment_changed(&es->esi);
-	if (!closed)
+	if (!closed) {
+		/* a peer can speak for the hosts again: also one that has no route has to answer */
+		for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
+			zaddr_mac_changed(mac);
 		return;
+	}
 	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
 		if (zevpn_mac_is_here(&mac->own))
 			*darr_append(names) = (struct hosts_name){ mac->zevpn, mac->macaddr };

@@ -61,7 +61,7 @@ struct zaddr_stay {
 	vlanid_t vid;
 	/* a host can be heard there */
 	bool port_up;
-	/* and at an ordinary port a frame of it was */
+	/* and a frame of it was. At a segment: until the kernel says that it is silent */
 	bool heard;
 	uint64_t since;
 	/* a word behind this number counts there, see zaddr_facts.host_since */

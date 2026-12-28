@@ -182,6 +182,8 @@ static struct zaddr_stay stay_now(const struct zebra_mac *mac)
 		stay.at = ZADDR_AT_SEGMENT;
 		stay.esi = mac->es->esi;
 		stay.port_up = CHECK_FLAG(mac->es->flags, ZEBRA_EVPNES_OPER_UP);
+		/* its row says when the host is silent, also one that a peer has a part in */
+		stay.heard = stay.port_up && mac->own.host == ZEVPN_MAC_HOST_HEARD;
 	} else if (!mac->es && mac->fwd_info.local.ifindex) {
 		stay.at = ZADDR_AT_PORT;
 		stay.ifindex = mac->fwd_info.local.ifindex;
@@ -198,8 +200,14 @@ void zaddr_mac_placed(struct zebra_mac *mac)
 	const struct zaddr_stay *was = &mac->stay;
 
 	if (now.at == was->at && now.ifindex == was->ifindex && now.vid == was->vid &&
-	    now.port_up == was->port_up && !memcmp(&now.esi, &was->esi, sizeof(now.esi)))
+	    now.port_up == was->port_up && !memcmp(&now.esi, &was->esi, sizeof(now.esi))) {
+		if (now.at != ZADDR_AT_SEGMENT || now.heard == was->heard)
+			return;
+		mac->stay.heard = now.heard;
+		if (zevpn_hosts_alone(mac))
+			zaddr_mac_changed(mac);
 		return;
+	}
 	now.since = ++last_number;
 	now.words_since = now.since;
 	if (now.at == ZADDR_AT_PORT && now.port_up && was->at == ZADDR_AT_NOWHERE)
@@ -267,7 +275,8 @@ static struct zaddr_place place_of(const struct zebra_mac *mac, struct numbers *
 		.heard = mac && mac->stay.heard,
 	};
 
-	if (stay.at == ZADDR_AT_SEGMENT) {
+	/* where this node alone can speak for the hosts the port is as an ordinary one */
+	if (stay.at == ZADDR_AT_SEGMENT && !zevpn_hosts_alone(mac)) {
 		at.segment = number_of(numbers, &mac->es->esi);
 		at.segment_ready = CHECK_FLAG(mac->es->flags, ZEBRA_EVPNES_READY_FOR_BGP) &&
 				   !zebra_evpn_es_dp_closed(mac->es);

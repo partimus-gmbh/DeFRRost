@@ -65,7 +65,10 @@ struct zaddr_place {
 	bool port_up;
 	/* a frame of the host was, behind the last change of its place and port */
 	bool heard;
-	/* a number of the segment that has it, 0 for none */
+	/*
+	 * a number of the segment that has it, 0 for none, and where no other node can speak
+	 * for its hosts
+	 */
 	uint32_t segment;
 	/* a peer's word on it is taken: bgpd has the segment, and the port shares its hosts */
 	bool segment_ready;
