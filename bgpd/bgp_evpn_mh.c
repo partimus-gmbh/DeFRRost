@@ -1983,7 +1983,11 @@ static void bgp_evpn_es_frag_rd_enter(struct bgp_evpn_es_frag *es_frag)
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 		zlog_debug("es %s frag %u has the RD %pRDP", es_frag->es->esi_str, es_frag->place,
 			   &es_frag->prd);
-	bgp_evpn_es_frag_settle(es_frag, &want);
+	/* the ES route has a new key with that of the base one: what it says is decided first */
+	if (es_frag == es_frag->es->es_base_frag)
+		bgp_evpn_es_settle(es_frag->es);
+	else
+		bgp_evpn_es_frag_settle(es_frag, &want);
 	bgp_evpn_df_mark(es_frag->es);
 }
 

@@ -1191,6 +1191,8 @@ void bgp_evpn_df_own_away(struct bgp_evpn_es *es)
 		bgp_evpn_df_mark(es);
 	df_back_ends(es);
 	es->df_own = (struct evpn_df_own){};
+	/* the next route has another key or comes later: what this one said is no answer then */
+	es->df_says = false;
 	if (df_eor_held)
 		df_pass_ask();
 }
@@ -1429,6 +1431,19 @@ static const struct bgp_evpn_es_evi *df_es_holds(const struct bgp_evpn_es *es)
 	return NULL;
 }
 
+/*
+ * The mode that the routes of es say is new, and one node forwards from now on. That is a
+ * start: whether this node takes a role goes by what it knows now, not by when it took it.
+ * Its ES route stays out, and says a preference without a role where it has to wait.
+ */
+static void df_own_anew(struct bgp_evpn_es *es)
+{
+	df_back_ends(es);
+	bgp_evpn_df_own_ask(es);
+	es->df_own = (struct evpn_df_own){ .state = EVPN_DF_OWN_WAITS };
+	(void)df_own_look(es, false);
+}
+
 enum evpn_ho_es_does bgp_evpn_df_es_step(struct bgp_evpn_es *es)
 {
 	const enum evpn_es_entry entry = bgp_evpn_df_entry(&es->esi);
@@ -1440,6 +1455,8 @@ enum evpn_ho_es_does bgp_evpn_df_es_step(struct bgp_evpn_es *es)
 		.disabled = entry == EVPN_ES_ENTRY_DISABLED,
 		.single_active = entry == EVPN_ES_ENTRY_SINGLE_ACTIVE,
 	};
+	/* without an RD there is no ES route, and so no role to decide */
+	const bool keyed = es->es_base_frag && es->es_base_frag->rd_held;
 	struct evpn_df_say wished;
 	bool away;
 
@@ -1452,11 +1469,11 @@ enum evpn_ho_es_does bgp_evpn_df_es_step(struct bgp_evpn_es *es)
 		return was.out ? EVPN_HO_ES_WITHDRAWS : EVPN_HO_ES_KEEPS;
 	}
 	/* no time to wait for the others: what it says goes out with its other routes */
-	if (one && facts.port == EVPN_HO_PORT_UP && !facts.disabled &&
+	if (one && keyed && facts.port == EVPN_HO_PORT_UP && !facts.disabled &&
 	    es->df_own.state == EVPN_DF_OWN_AWAY)
 		(void)df_own_look(es, false);
 	wished = df_wished(es);
-	away = df_own_waits(es);
+	away = !keyed || df_own_waits(es);
 	facts.changed = !away && (!es->df_says || !df_same_say(&wished, &es->df_said));
 	/* with several forwarders no other node waits for this one, and it for none */
 	facts.closed = !one || ((evpn_ho_es_leaves(&facts) ||
@@ -1467,6 +1484,11 @@ enum evpn_ho_es_does bgp_evpn_df_es_step(struct bgp_evpn_es *es)
 		     es->df_own.state != EVPN_DF_OWN_WAITS &&
 		     (!df_same_say(&wished, &es->df_looked) || df_es_holds(es));
 	evpn_ho_es_step(&es->out, &facts, &es->out_step);
+	if (keyed && was.out && es->out_step.does == EVPN_HO_ES_ANNOUNCES && es->out.single_active) {
+		df_own_anew(es);
+		wished = df_wished(es);
+		away = df_own_waits(es);
+	}
 
 	if (away || es->out_step.does == EVPN_HO_ES_WITHDRAWS)
 		es->df_says = false;
