@@ -17,6 +17,7 @@ for line in (
     "a goodbye never counts behind a younger word",
     "planted: a path that ended counts for nothing",
     "planted: a goodbye ends each question with a lower number",
+    "a goodbye with another number for the EVI spares nothing",
     "the farewell of an EVI, every state and all facts",
     "a segment, every state and all facts",
     "a port that comes back leaves the segment disabled",

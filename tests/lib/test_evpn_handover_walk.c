@@ -2707,6 +2707,63 @@ static bool tales_right(enum form with)
 	return byes;
 }
 
+/*
+ * A node that has the EVI with another number says goodbye with that one. It can be meant for
+ * another EVI, so it spares nothing: that node is one without the mark, or one that went.
+ */
+static bool other_number_right(void)
+{
+	const uint64_t there = evpn_ho_number(8, 500), here = evpn_ho_number(7, 500);
+	const struct evpn_ho_path says[] = {
+		{ .mark = true, .question = there, .bye = true },
+		{ .mark = true, .question = there },
+		{ .mark = true, .p = true, .question = there },
+		{ .mark = true, .question = here, .bye = true },
+		{ .mark = true, .p = true, .question = here },
+	};
+	const unsigned int count = array_size(says);
+	struct evpn_ho_member member;
+	const struct evpn_ho_facts facts = {
+		.now = EVPN_HO_WAIT_MS,
+		.may = true,
+		.winner = EVPN_HO_SELF,
+		.members = &member,
+		.count = 1,
+	};
+	const struct evpn_ho_state state = { .where = EVPN_HO_ASKING, .question = here };
+	struct evpn_ho_left left = {};
+	int64_t due;
+
+	for (unsigned int n = 0; n < count * count * count; n++) {
+		const unsigned int at[] = { n % count, n / count % count, n / count / count };
+		struct evpn_ho_path paths[array_size(at)];
+		bool ours = false, holds = false;
+
+		for (unsigned int i = 0; i < array_size(at); i++) {
+			paths[i] = says[at[i]];
+			ours |= at[i] == 3;
+			holds |= at[i] == 1 || at[i] == 2;
+		}
+		member = (struct evpn_ho_member){};
+		evpn_ho_hear(&member, paths, array_size(at), &left, 7, 0);
+		if (member.bye != (ours && !holds))
+			return false;
+	}
+
+	/* each path says it, and then none is left */
+	member = (struct evpn_ho_member){ .changed_at = 1 };
+	evpn_ho_hear(&member, says, 1, &left, 7, 0);
+	if (member.differs || evpn_ho_clear(&state, &facts, 0, &due) != EVPN_HO_WAITS ||
+	    due != 1 + EVPN_HO_WAIT_MS)
+		return false;
+	member.changed_at = 0;
+	if (evpn_ho_clear(&state, &facts, 0, &due) != EVPN_HO_NO_MARK)
+		return false;
+	evpn_ho_leaves_behind(&left, says, 1, 0, NULL, 7);
+	evpn_ho_hear(&member, says, 0, &left, 7, 0);
+	return evpn_ho_clear(&state, &facts, 0, &due) == EVPN_HO_GONE;
+}
+
 /* The farewell of an EVI, every state with all facts. */
 static bool farewell_right(void)
 {
@@ -2996,6 +3053,8 @@ int main(int argc, char **argv)
 		check(form_names[BYE_BY_AN_END], !tales_right(BYE_BY_AN_END));
 		printf("planted: ");
 		check(form_names[BYE_BY_ORDER], !tales_right(BYE_BY_ORDER));
+		check("a goodbye with another number for the EVI spares nothing",
+		      other_number_right());
 		check("the farewell of an EVI, every state and all facts", farewell_right());
 		check("a segment, every state and all facts", segment_right());
 		for (const struct es_row *es = es_rows; es < es_rows + array_size(es_rows); es++) {
