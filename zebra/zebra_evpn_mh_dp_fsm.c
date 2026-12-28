@@ -3031,13 +3031,10 @@ bool zevpn_dp_rows_seen(const struct zevpn_dp_verdict *verdict)
 	return true;
 }
 
-enum zebra_evpn_es_covered zevpn_dp_covered_entry(enum zebra_evpn_es_covered now,
-						  enum evpn_es_entry before,
-						  enum evpn_es_entry entry)
+enum zebra_evpn_es_covered zevpn_dp_covered_form(enum zebra_evpn_es_covered now, bool was_closed,
+						 bool closed)
 {
-	return before == EVPN_ES_ENTRY_ALL_ACTIVE && entry != EVPN_ES_ENTRY_ALL_ACTIVE
-		       ? ZEBRA_EVPN_ES_COVERED_NOT_KNOWN
-		       : now;
+	return closed && !was_closed ? ZEBRA_EVPN_ES_COVERED_NOT_KNOWN : now;
 }
 
 /* A verdict in the making. */

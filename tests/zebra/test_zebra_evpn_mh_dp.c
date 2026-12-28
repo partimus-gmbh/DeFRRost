@@ -4419,16 +4419,12 @@ static bool port_covered(void)
 	for (unsigned int i = 0; i < 3; i++) {
 		const enum zebra_evpn_es_covered from = i;
 
-		covered = zevpn_dp_covered_entry(from, EVPN_ES_ENTRY_ALL_ACTIVE,
-						 EVPN_ES_ENTRY_SINGLE_ACTIVE);
+		covered = zevpn_dp_covered_form(from, false, true);
 		ok = covered_is(scene_shut_bare(), &covered, ZEBRA_EVPN_ES_COVERED_NOT_KNOWN) && ok;
 		ok = covered_is(scene_shut(), &covered, ZEBRA_EVPN_ES_COVERED_BY_FILTERS) && ok;
-		ok = zevpn_dp_covered_entry(from, EVPN_ES_ENTRY_SINGLE_ACTIVE,
-					    EVPN_ES_ENTRY_DISABLED) == from &&
-		     ok;
-		ok = zevpn_dp_covered_entry(from, EVPN_ES_ENTRY_DISABLED,
-					    EVPN_ES_ENTRY_ALL_ACTIVE) == from &&
-		     ok;
+		ok = zevpn_dp_covered_form(from, true, true) == from && ok;
+		ok = zevpn_dp_covered_form(from, true, false) == from && ok;
+		ok = zevpn_dp_covered_form(from, false, false) == from && ok;
 	}
 	return ok;
 }

@@ -306,12 +306,15 @@ stream_failure:
 /* The port is locked now, or free: its form is another one, and so is who forwards. */
 static void zebra_evpn_es_lock_moved(struct zebra_evpn_es *es, const char *caller)
 {
+	const bool closed = zebra_evpn_es_dp_closed(es);
 	struct zebra_evpn_es_evi *es_evi;
 	struct listnode *node;
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("es %s: the port is %s; %s", es->esi_str,
 			   es->port_lock.locked ? "locked" : "free", caller);
+	/* the lock of an entry that closes the port by itself does not move */
+	es->covered = zevpn_dp_covered_form(es->covered, !closed, closed);
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 		zebra_evpn_es_evi_count(es_evi);
 	zevpn_hosts_form_changed(es);
@@ -3052,12 +3055,13 @@ void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,
 void zebra_evpn_es_settings(struct zebra_evpn_es *es)
 {
 	const enum evpn_es_entry entry = zebra_es_conf_kind(zebra_evpn_es_conf_find(&es->esi));
+	const bool was_closed = zebra_evpn_es_dp_closed(es);
 
 	if (es->entry == entry)
 		return;
-	es->covered = zevpn_dp_covered_entry(es->covered, es->entry, entry);
 	es->entry = entry;
 	evpn_port_entry(&es->port_lock, entry);
+	es->covered = zevpn_dp_covered_form(es->covered, was_closed, zebra_evpn_es_dp_closed(es));
 	/* what bgpd said was said to the entry as it was */
 	zebra_evpn_es_df_life_begins(es);
 	zevpn_hosts_form_changed(es);
