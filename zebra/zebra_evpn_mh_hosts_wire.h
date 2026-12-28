@@ -87,6 +87,9 @@ extern bool zevpn_hosts_refuses(const struct zfdb_br_about *about, struct interf
 /* The last row that had to go from the port in this VLAN has gone */
 extern void zevpn_hosts_rows_gone(ifindex_t port, vlanid_t vlan);
 
+/* No address of the instance waits for a look any more: bgpd has what they say (zaddr_waits()) */
+extern void zevpn_hosts_addresses_looked(struct zebra_evpn *zevpn);
+
 /* A read of a bridge's rows has ended */
 extern void zevpn_hosts_read(void);
 

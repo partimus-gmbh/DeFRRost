@@ -141,7 +141,8 @@ static struct zevpn_hosts_now hosts_now(const struct zebra_evpn_es_evi *es_evi, 
 		.new_number = !hosts_word_same(&es_evi->hosts.word, &word),
 		.shut_seen = shut_seen,
 		.read = hosts_rows_were_read(es),
-		.empty = !zevpn_hosts_macs_count(&es_evi->hosts.macs),
+		.empty = !zevpn_hosts_macs_count(&es_evi->hosts.macs) &&
+			 !zaddr_waits(es_evi->zevpn),
 		.rows = zfdb_br_owed(es->zif->ifp, zebra_evpn_fdb_vid(es_evi->zevpn)) != 0,
 	};
 }
@@ -432,7 +433,7 @@ static unsigned int hosts_turn_of(struct zebra_evpn_es_evi *es_evi, struct hosts
 	now = hosts_now(es_evi, shut);
 	if (now.empty)
 		hosts_step(es_evi, &now, ZEVPN_HOSTS_TURN);
-	else
+	else if (zevpn_hosts_macs_count(&es_evi->hosts.macs))
 		hosts_queue(es_evi);
 	return ended;
 }
@@ -509,6 +510,15 @@ void zevpn_hosts_rows_gone(ifindex_t port, vlanid_t vlan)
 			left_tell_if_over(left);
 }
 
+void zevpn_hosts_addresses_looked(struct zebra_evpn *zevpn)
+{
+	struct zebra_evpn_es_evi *es_evi;
+
+	RB_FOREACH (es_evi, zebra_es_evi_rb_head, &zevpn->es_evi_rb_tree)
+		if (es_evi->hosts.state == ZEVPN_HOSTS_WALK)
+			hosts_queue(es_evi);
+}
+
 void zevpn_hosts_read(void)
 {
 	hosts.read = true;
@@ -555,8 +565,10 @@ void zevpn_hosts_end(struct zebra_evpn_es_evi *es_evi)
 	 * The port loses the VLAN, or the bridge: at a closed one nobody is left to end the
 	 * hosts later. An all-active one keeps those that a peer has too.
 	 */
-	if (es_evi->es->zif && zebra_evpn_es_dp_closed(es_evi->es))
+	if (es_evi->es->zif && zebra_evpn_es_dp_closed(es_evi->es)) {
 		hosts_end_some(es_evi, UINT_MAX);
+		zaddr_take_all_turns(es_evi->zevpn);
+	}
 	while ((mac = zevpn_hosts_macs_pop(&h->macs)))
 		mac->host_of = NULL;
 	zevpn_hosts_macs_fini(&h->macs);

@@ -101,8 +101,16 @@ extern void zaddr_look(struct zebra_evpn *zevpn, const struct ipaddr *ip);
 /* The same inside of a walk: later */
 extern void zaddr_note(struct zebra_evpn *zevpn, const struct ipaddr *ip);
 
+/*
+ * An address of the instance waits for its turn: bgpd can still have one that it is not to
+ * have any more. zevpn_hosts_addresses_looked() is called when none does
+ */
+extern bool zaddr_waits(const struct zebra_evpn *zevpn);
+
 /* In front of an event of the address: what is noted for it is done */
 extern void zaddr_take_turn(struct zebra_evpn *zevpn, const struct ipaddr *ip);
+/* The same for each address of the instance, in front of a word that they have no part in */
+extern void zaddr_take_all_turns(struct zebra_evpn *zevpn);
 
 /*
  * The MAC can be at another place now, or its port can have come or gone. A place that is

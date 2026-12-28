@@ -17,6 +17,7 @@
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_hosts_wire.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_evpn_rcv.h"
@@ -575,23 +576,43 @@ void zaddr_notes_fini(struct zaddr_notes *notes)
 	zaddr_noted_fini(&notes->addresses);
 }
 
+static bool take_first(struct zebra_evpn *zevpn)
+{
+	struct zaddr_noted *noted = zaddr_noted_pop(&zevpn->addr_notes.addresses);
+	struct ipaddr ip;
+
+	if (!noted)
+		return false;
+	ip = noted->ip;
+	XFREE(MTYPE_ZADDR_NOTED, noted);
+	zaddr_look(zevpn, &ip);
+	return true;
+}
+
+void zaddr_take_all_turns(struct zebra_evpn *zevpn)
+{
+	while (take_first(zevpn))
+		;
+}
+
 static void take_turns(struct event *event)
 {
 	struct zebra_evpn *zevpn = EVENT_ARG(event);
-	struct zaddr_noted *noted;
 	struct timeval began;
 
 	monotime(&began);
-	while ((noted = zaddr_noted_pop(&zevpn->addr_notes.addresses))) {
-		const struct ipaddr ip = noted->ip;
-
-		XFREE(MTYPE_ZADDR_NOTED, noted);
-		zaddr_look(zevpn, &ip);
+	while (take_first(zevpn))
 		if (monotime_since(&began, NULL) > ZADDR_TURN_USEC)
 			break;
-	}
-	if (zaddr_noted_count(&zevpn->addr_notes.addresses))
+	if (zaddr_waits(zevpn))
 		event_add_event(zrouter.master, take_turns, zevpn, 0, &zevpn->addr_notes.turn);
+	else
+		zevpn_hosts_addresses_looked(zevpn);
+}
+
+bool zaddr_waits(const struct zebra_evpn *zevpn)
+{
+	return zaddr_noted_count(&zevpn->addr_notes.addresses) != 0;
 }
 
 void zaddr_note(struct zebra_evpn *zevpn, const struct ipaddr *ip)
