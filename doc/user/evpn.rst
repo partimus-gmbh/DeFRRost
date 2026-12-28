@@ -3841,6 +3841,33 @@ gets the worse preference before this one is back, the VLANs move when it comes,
 3 seconds. With ``non-revertive`` they stay on the other node then until it goes, or until
 a commit changes a preference.
 
+.. _evpn-single-active-hosts:
+
+The hosts of a VLAN that closes
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+From the moment a VLAN is to close on a node, that node takes no new host in it, on the
+segment's port. Once the kernel was seen to stop the VLAN's frames there, the hosts that the
+node has learned in it are withdrawn from BGP, and the bridge forgets their rows on that
+port. With very many hosts that is done in parts of 500, beside everything else.
+
+- The node that opens the VLAN copies nothing. It learns each host with the host's next
+  frame, and then announces it with the sequence number the host had: a host that stays on
+  its segment has not moved. A host that is silent is reached by flooding meanwhile. Where
+  flooding is off it is not reached until it speaks.
+- A row that somebody puts on the port by hand, static or not, does not stay in a VLAN that
+  is closed there. Behind the next opening the host is learned as any other.
+- When a segment becomes single-active, or its admin state changes to ``disable``, what a
+  node knows of the segment's hosts from the other nodes alone ends at once.
+- When a VLAN leaves the port, or the port its bridge, the hosts of that VLAN end at once.
+
+``show evpn es-evi detail`` has the state in the line ``Hosts``, in JSON ``hosts``:
+``state`` is ``taken`` while hosts are learned, ``closing`` until the VLAN was seen closed,
+``ending`` while hosts or rows are left, then ``gone``. ``waitsFor`` says what is still
+missing: ``look``, ``hosts``, ``rows``, or ``read`` when the rows of the bridge could not be
+read yet, which is tried again each 30 seconds. ``rowsRefused`` counts the rows that were
+not taken for hosts since the VLAN came to the port.
+
 .. _evpn-single-active-ports:
 
 When a VLAN of a single-active segment is open

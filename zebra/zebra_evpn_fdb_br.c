@@ -16,6 +16,7 @@
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZFDB_BR, "EVPN FDB row of a bridge");
 DEFINE_MTYPE_STATIC(ZEBRA, ZFDB_BR_GW, "EVPN FDB entry of a gateway");
+DEFINE_MTYPE_STATIC(ZEBRA, ZFDB_BR_OWED, "EVPN FDB rows to go from a port");
 
 /* ---- the wish ---- */
 
@@ -838,8 +839,12 @@ static void obj_answered(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev
 		obj->own = obj->changed ? no_place : obj->before[0];
 		obj->before[1] = no_place;
 	}
-	/* a key has one row, and the newer port is where the kernel told it last */
-	if (ev->result.unlearn_again && !obj->unlearn.port)
+	/*
+	 * A key has one row, and the newer port is where the kernel told it last. Where no
+	 * kernel is asked the row is not one of this node's, and nobody waits for its end.
+	 */
+	if (ev->result.unlearn_again && ev->result.outcome != ZFDB_BR_NO_KERNEL &&
+	    !obj->unlearn.port)
 		obj->unlearn = obj->unlearn_out;
 	obj->unlearn_out = no_place;
 }
@@ -1114,7 +1119,29 @@ struct br_entry {
 	 */
 	bool speaks;
 	struct zfdb_spoken_item spoken_item;
+	/* the counts that obj.unlearn and obj.unlearn_out are in */
+	struct zfdb_owed *owed[2];
 };
+
+/* The rows of a VLAN that have to go from a port, there while there is one */
+struct zfdb_owed {
+	struct zfdb_table *table;
+	struct zfdb_br_place place;
+	vlanid_t vlan;
+	unsigned int count;
+	struct zfdb_owed_item item;
+};
+
+static int br_owed_cmp(const struct zfdb_owed *a, const struct zfdb_owed *b)
+{
+	int ret = numcmp(a->place.port, b->place.port);
+
+	if (!ret)
+		ret = numcmp(a->place.entered, b->place.entered);
+	return ret ? ret : numcmp(a->vlan, b->vlan);
+}
+
+DECLARE_RBTREE_UNIQ(zfdb_owed, struct zfdb_owed, item, br_owed_cmp);
 
 /* By the device's row that was told */
 static int br_spoken_cmp(const struct br_entry *a, const struct br_entry *b)
@@ -1185,9 +1212,74 @@ static void br_gw_look(struct zfdb_entry *entry)
 		br_gw_free(obj);
 }
 
+static struct zfdb_owed *br_owed_get(struct zfdb_table *table, const struct zfdb_br_place *place,
+				     vlanid_t vlan)
+{
+	const struct zfdb_owed ref = { .place = *place, .vlan = vlan };
+	struct zfdb_owed *owed;
+
+	if (!place->port)
+		return NULL;
+	owed = zfdb_owed_find(&table->owed, &ref);
+	if (!owed) {
+		owed = XCALLOC(MTYPE_ZFDB_BR_OWED, sizeof(*owed));
+		*owed = ref;
+		owed->table = table;
+		zfdb_owed_add(&table->owed, owed);
+	}
+	owed->count++;
+	return owed;
+}
+
+/* The answer is whether it was the last row */
+static bool br_owed_put(struct zfdb_owed *owed)
+{
+	if (!owed || --owed->count)
+		return false;
+	zfdb_owed_del(&owed->table->owed, owed);
+	XFREE(MTYPE_ZFDB_BR_OWED, owed);
+	return true;
+}
+
+/*
+ * The one place that counts the rows that have to go, behind each change of an object.
+ * Both of its places count: the one that waits, and the one an operation has with it.
+ */
+static void br_owes(struct zfdb_table *table, struct zfdb_entry *entry)
+{
+	struct br_entry *br = container_of(entry, struct br_entry, entry);
+	const bool lives = br->obj.state != ZFDB_NONE && br->obj.state != ZFDB_STOPPED;
+	const struct zfdb_br_place now[2] = { lives ? br->obj.unlearn : no_place,
+					      lives ? br->obj.unlearn_out : no_place };
+	struct zfdb_owed *was[2] = { br->owed[0], br->owed[1] };
+
+	if (!was[0] && !was[1] && !now[0].port && !now[1].port)
+		return;
+	for (unsigned int i = 0; i < array_size(now); i++)
+		br->owed[i] = br_owed_get(table, &now[i], entry->key.vlan);
+	for (unsigned int i = 0; i < array_size(was); i++) {
+		const struct zfdb_br_place place = was[i] ? was[i]->place : no_place;
+
+		if (br_owed_put(was[i]) && br_calls(table)->unlearned)
+			br_calls(table)->unlearned(table->arg, &place, entry->key.vlan);
+	}
+}
+
+unsigned int zfdb_br_table_owed(const struct zfdb_table *table, const struct zfdb_br_place *place,
+				vlanid_t vlan)
+{
+	const struct zfdb_owed ref = { .place = *place, .vlan = vlan };
+	const struct zfdb_owed *owed = zfdb_owed_const_find(&table->owed, &ref);
+
+	return owed ? owed->count : 0;
+}
+
 static void br_free(struct zfdb_entry *entry)
 {
 	struct br_entry *br = container_of(entry, struct br_entry, entry);
+
+	br_owed_put(br->owed[0]);
+	br_owed_put(br->owed[1]);
 
 	if (br->obj.gw)
 		br_gw_free(&br->obj);
@@ -1342,6 +1434,7 @@ static const struct zfdb_kind br_kind = {
 	.make = br_make,
 	.free = br_free,
 	.step = br_step,
+	.stepped = br_owes,
 	.doubt = br_doubt,
 	.send = br_send,
 	.ended = br_takes_back,
@@ -1354,6 +1447,7 @@ void zfdb_br_table_init(struct zfdb_table *table, const struct zfdb_br_calls *ca
 	zfdb_table_setup(table, &br_kind, &calls->base, arg);
 	zfdb_gws_init(&table->gws);
 	zfdb_spoken_init(&table->spoken);
+	zfdb_owed_init(&table->owed);
 }
 
 void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *key,
@@ -1366,6 +1460,7 @@ void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *key,
 	/* due or out now: both wait for the next sending, or for the end of what is open */
 	if (unlearn)
 		br_obj(entry)->unlearn = *unlearn;
+	br_owes(table, entry);
 	br_obj(entry)->read_again |= read_again;
 	table->calls->wake(table->arg);
 }

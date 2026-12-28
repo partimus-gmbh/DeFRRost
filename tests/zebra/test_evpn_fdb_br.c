@@ -3171,6 +3171,17 @@ static void tab_call_refused(void *arg, const struct zfdb_key *key,
 	ask("refused", key, err);
 }
 
+/* somebody waits for the rows that have to go */
+static bool tab_unlearned;
+
+static void tab_call_unlearned(void *arg, const struct zfdb_br_place *place, vlanid_t vlan)
+{
+	const struct zfdb_key key = { .vlan = vlan };
+
+	if (tab_unlearned)
+		ask("unlearned", &key, place->port);
+}
+
 static const struct zfdb_br_calls tab_calls = {
 	.now = tab_call_now,
 	.device_lives = tab_call_lives,
@@ -3186,7 +3197,77 @@ static const struct zfdb_br_calls tab_calls = {
 	.refused = tab_call_refused,
 	.last_words = tab_call_last_words,
 	.names = tab_call_names,
+	.unlearned = tab_call_unlearned,
 };
+
+/* How many rows of a VLAN have to go from a port: whoever waits for the last one is told */
+static void test_table_owed(void)
+{
+	const struct zfdb_br_result no_row = { .outcome = ZFDB_BR_NO_ROW },
+				    lost = { .outcome = ZFDB_BR_NOT_KNOWN, .unlearn_again = true };
+	const struct zfdb_br_place port_a = { .port = PORT_A, .entered = 1 },
+				   later = { .port = PORT_A, .entered = 2 },
+				   port_b = { .port = PORT_B, .entered = 1 };
+	struct zfdb_key a = { .ifindex = BRIDGE, .incarnation = 1, .vlan = 10 }, b, c;
+	struct zfdb_table table;
+	uint32_t first;
+	bool ok;
+
+	a.mac.octet[5] = 1;
+	b = a;
+	b.mac.octet[5] = 2;
+	c = a;
+	c.vlan = 11;
+	tab_send = (struct zfdb_br_event){};
+	tab_entered = 1;
+	tab_unlearned = true;
+	asked[0] = '\0';
+	zfdb_br_table_init(&table, &tab_calls, &table);
+	first = tab_request;
+	zfdb_br_table_kick(&table, &a, &port_a, false);
+	zfdb_br_table_kick(&table, &a, &port_a, false);
+	zfdb_br_table_kick(&table, &b, &port_a, false);
+	zfdb_br_table_kick(&table, &c, &port_a, false);
+	ok = zfdb_br_table_owed(&table, &port_a, 10) == 2 &&
+	     zfdb_br_table_owed(&table, &port_a, 11) == 1 &&
+	     !zfdb_br_table_owed(&table, &later, 10) && !zfdb_br_table_owed(&table, &port_b, 10);
+	/* one that is out counts, also beside a second one of its key */
+	zfdb_table_send_due(&table);
+	ok &= asked_is("send 10/1 1, send 10/2 1, send 11/1 1, ");
+	zfdb_br_table_kick(&table, &a, &port_a, false);
+	ok &= zfdb_br_table_owed(&table, &port_a, 10) == 3;
+	zfdb_br_table_answer(&table, &b, first + 2, &no_row);
+	ok &= zfdb_br_table_owed(&table, &port_a, 10) == 2 && asked_is("");
+	/* the answer to the first is not the end of the second, and a lost one is no answer */
+	zfdb_br_table_answer(&table, &a, first + 1, &no_row);
+	ok &= zfdb_br_table_owed(&table, &port_a, 10) == 1 && asked_is("");
+	zfdb_table_send_due(&table);
+	zfdb_br_table_answer(&table, &a, first + 4, &lost);
+	ok &= zfdb_br_table_owed(&table, &port_a, 10) == 1 && asked_is("send 10/1 1, ");
+	tab_now += ZFDB_PAUSE_MAX;
+	zfdb_table_turn(&table);
+	ok &= asked_is("send 10/1 1, ");
+	zfdb_br_table_answer(&table, &a, first + 5, &no_row);
+	ok &= !zfdb_br_table_owed(&table, &port_a, 10) && asked_is("unlearned 10/0 1, ");
+	check("table: the rows that have to go from a port are counted", ok);
+
+	/* the port has left the bridge, or the bridge ends: its rows went with it */
+	zfdb_br_table_kick(&table, &a, &port_b, false);
+	tab_entered = 2;
+	zfdb_table_send_due(&table);
+	ok = asked_is("unlearned 10/0 2, send 10/1 0, ") &&
+	     !zfdb_br_table_owed(&table, &port_b, 10) && zfdb_br_table_owed(&table, &port_a, 11);
+	zfdb_table_device_ended(&table, BRIDGE, 1);
+	ok &= asked_is("unlearned 11/0 1, ") && !zfdb_br_table_owed(&table, &port_a, 11);
+	/* and at zebra's end nobody is told */
+	b.incarnation = 1;
+	zfdb_br_table_kick(&table, &b, &later, false);
+	zfdb_table_fini(&table);
+	ok &= asked_is("");
+	check("table: and they end with the port's stay and with the bridge", ok);
+	tab_entered = 0;
+	tab_unlearned = false;
+}
 
 static void test_table(void)
 {
@@ -3360,16 +3441,16 @@ static void test_table_ends(void)
 	zfdb_br_table_kick(&table, &other, &port_a, false);
 	zfdb_table_send_due(&table);
 	ok &= asked_is("send 10/5 1, ");
-	/* and one that the kernel was not asked for waits for the next kick */
+	/* and where the kernel is not asked nobody waits for the row */
 	zfdb_br_table_answer(&table, &other, first + 8, &skipped);
 	tab_now += ZFDB_PAUSE_MAX;
 	zfdb_table_turn(&table);
 	ok &= asked_is("");
 	zfdb_table_kick(&table, &other);
 	zfdb_table_send_due(&table);
-	ok &= asked_is("send 10/5 1, ");
+	ok &= asked_is("send 10/5 0, ");
 	zfdb_table_fini(&table);
-	check("table: a port to unlearn goes with its stay, and not with a skipped message", ok);
+	check("table: a port to unlearn goes with its stay, and with a skipped message", ok);
 }
 
 static int tab_send_with(struct zfdb_table *table, const struct zfdb_key *key,
@@ -3520,6 +3601,7 @@ int main(int argc, char **argv)
 	test_overlap();
 	test_table();
 	test_table_ends();
+	test_table_owed();
 	test_table_speaks();
 	test_table_changed();
 	check_alone("wish: every value of what it is made of", check_wishes, &wish_starts, 491520);

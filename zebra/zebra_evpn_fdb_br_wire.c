@@ -362,6 +362,11 @@ static void call_host_ends(void *arg, const struct zfdb_key *key, ifindex_t port
 		zebra_evpn_del_local_mac(zevpn, mac, false);
 }
 
+static void call_unlearned(void *arg, const struct zfdb_br_place *place, vlanid_t vlan)
+{
+	zevpn_hosts_rows_gone(place->port, vlan);
+}
+
 /* No kernel is asked: the index may be another bridge's by now */
 static void call_last_words(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
 			    bool shared)
@@ -449,6 +454,7 @@ static const struct zfdb_br_calls calls = {
 	.host_ends = call_host_ends,
 	.refused = call_refused,
 	.last_words = call_last_words,
+	.unlearned = call_unlearned,
 	.names = zebra_evpn_group_named,
 };
 
@@ -499,6 +505,14 @@ void zfdb_br_kick(const struct interface *br_if, vlanid_t vlan, const struct eth
 	if (!table || !key.incarnation || is_zero_mac(mac) || is_mcast_mac(mac))
 		return;
 	zfdb_br_table_kick(table, &key, place.port ? &place : NULL, read_again);
+}
+
+unsigned int zfdb_br_owed(const struct interface *port, vlanid_t vlan)
+{
+	const struct zebra_if *zif = port->info;
+	const struct zfdb_br_place place = place_in(port, zif ? zif->brslave_info.br_if : NULL);
+
+	return br_rows.made && place.port ? zfdb_br_table_owed(&br_rows.table, &place, vlan) : 0;
 }
 
 /*

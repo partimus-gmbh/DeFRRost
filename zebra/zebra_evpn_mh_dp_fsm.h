@@ -956,6 +956,14 @@ extern void zevpn_dp_picture_make(struct zevpn_dp_picture *picture,
 extern void zevpn_dp_picture_verdict(struct zevpn_dp_verdict *verdict,
 				     const struct zevpn_dp_picture *picture,
 				     const struct zevpn_dp_es *es);
+/*
+ * The VLANs that no frame passes at the port of the segment, in neither direction, by the
+ * last pass and with the port as it is now. One that nobody has tagged there counts too.
+ * False if nobody can say, or if the form of the port is another one.
+ */
+extern bool zevpn_dp_picture_closed(struct zebra_tc_vlans *closed,
+				    const struct zevpn_dp_picture *picture,
+				    const struct zevpn_dp_es *es);
 extern void zevpn_dp_picture_fini(struct zevpn_dp_picture *picture);
 
 /*

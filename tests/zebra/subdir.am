@@ -1321,6 +1321,18 @@ EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_mh_rows.py \
 	tests/zebra/test_zebra_evpn_mh_rows_wide.py \
 	# end
+# the hosts of one VLAN at the port of an Ethernet segment
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_mh_hosts
+endif
+tests_zebra_test_zebra_evpn_mh_hosts_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_mh_hosts_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_mh_hosts_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_mh_hosts_SOURCES = \
+	tests/zebra/test_zebra_evpn_mh_hosts.c \
+	zebra/zebra_evpn_mh_hosts.c \
+	# end
+EXTRA_DIST += tests/zebra/test_zebra_evpn_mh_hosts.py
 # what zebra holds of a VTEP of a segment by the words of bgpd's sessions
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_es_vtep_said
