@@ -12,11 +12,13 @@ device.
 import errno
 from contextlib import contextmanager
 
+import pytest
 from fdb_rows_cases import segments_are_known
 from fdb_rows_common import (
     FEW,
     LO,
     VLAN,
+    arrive,
     expect,
     fdb,
     map_vni,
@@ -214,6 +216,64 @@ def test_a_leaf_that_left_meanwhile(tgen, leaves, device):
         start_router_daemons(tgen, "leaf3", ["bgpd"])
     expect(both, "the entries to both leaves again", 60)
     expect(flooded_to(leaf1, 300, "vxlan300", names), "the entries of 300 again", 60)
+
+
+def broadcast_arrives(leaf1, target, sender):
+    "A check: a frame for all of a host of leaf1 in the VLAN of the VNI 300 comes to target."
+
+    def check():
+        # five frames, and the one that ends the test's stream
+        got = arrive(leaf1, target, "ff:ff:ff:ff:ff:ff", sender, vlan=VLAN[300])
+        return None if got == 6 else "%d of 6 frames came to %s" % (got, target.name)
+
+    return check
+
+
+@pytest.mark.parametrize("both", [False, True], ids=["one-by-one", "at-once"])
+def test_the_vni_gets_another_device(leaves, both):
+    """The VNI 300 moves to another VXLAN device while zebra and bgpd run. The new one
+    floods to both leaves, and the old one, which stays, to nobody. at-once: the new one
+    has the VNI's VLAN before the old one loses it, only the filter's VNI follows."""
+    leaf1, leaf2, leaf3 = leaves
+    names = ("leaf2", "leaf3")
+    vlan = VLAN[300]
+    expect(flooded_to(leaf1, 300, "vxlan300", names), "the entries to both leaves", 60)
+    run(
+        leaf1,
+        "ip link add vxlan301 type vxlan external vnifilter dstport 4790 local %s"
+        " nolearning" % LO["leaf1"],
+        "ip link set vxlan301 master br0 addrgenmode none",
+        "bridge link set dev vxlan301 vlan_tunnel on learning off",
+        "ip link set vxlan301 up",
+    )
+    there = [
+        "bridge vlan add vid %d dev vxlan301" % vlan,
+        "bridge vlan add vid %d dev vxlan301 tunnel_info id 300" % vlan,
+    ]
+    away = [
+        "bridge vlan del vid %d dev vxlan300 tunnel_info id 300" % vlan,
+        "bridge vlan del vid %d dev vxlan300" % vlan,
+    ]
+    filters = [
+        "bridge vni del dev vxlan300 vni 300",
+        "bridge vni add dev vxlan301 vni 300",
+    ]
+    try:
+        run(leaf1, *(there + filters + away if both else away + filters + there))
+        expect(flooded_to(leaf1, 300, "vxlan301", names), "the new one's entries", 20)
+        expect(flooded_to(leaf1, 300, "vxlan300", ()), "the old one's are gone", 20)
+        for target in (leaf2, leaf3):
+            check = broadcast_arrives(leaf1, target, "00:00:5e:00:53:71")
+            expect(check, "broadcast by the new device", 3)
+    finally:
+        run(
+            leaf1,
+            "ip link del vxlan301",
+            "bridge vni add dev vxlan300 vni 300",
+            "bridge vlan add vid %d dev vxlan300" % vlan,
+            "bridge vlan add vid %d dev vxlan300 tunnel_info id 300" % vlan,
+        )
+    expect(flooded_to(leaf1, 300, "vxlan300", names), "the entries as before", 60)
 
 
 def device_of(device, vni):

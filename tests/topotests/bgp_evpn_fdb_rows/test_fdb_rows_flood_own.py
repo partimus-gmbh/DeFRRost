@@ -24,6 +24,7 @@ from fdb_rows_cases import (  # noqa: E402, F401
 )
 from fdb_rows_flood import (  # noqa: E402, F401
     test_a_refused_entry,
+    test_the_vni_gets_another_device,
     test_flood_entries_over_a_start,
     test_a_leaf_that_left_meanwhile,
     test_vnis_that_ended_meanwhile,
