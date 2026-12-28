@@ -31,6 +31,7 @@ for line in (
     "planted: a neighbor that can not be reached has the startup delay",
     "planted: a route that comes back leaves the wait short",
     "planted: the ten seconds go on over a break of the route",
+    "planted: a neighbor whose time is over is named",
     "planted: a fact is told in the middle of its event",
     "planted: a route that is not selected yet is passed",
     "planted: a route on its way to another instance is passed",

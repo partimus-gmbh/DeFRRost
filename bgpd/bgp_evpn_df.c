@@ -2384,18 +2384,22 @@ static enum bgp_evpn_absent df_shown_wait(const struct bgp_evpn_es *es)
 
 /*
  * While something waits for the routes of the neighbors: the next one behind node that is
- * configured and did not send them all.
+ * configured and did not send them all. The table has a time of its own for them.
  */
 static const struct peer *df_awaited(const struct bgp_evpn_es *es, const struct listnode **node)
 {
+	const enum bgp_evpn_absent shown = df_shown_wait(es);
 	const struct bgp *bgp = bgp_get_evpn();
+	const bool table = df_table_waits(es);
 	const struct peer *peer;
 
-	if (!bgp || (bgp_evpn_first_routes_in(df_shown_wait(es)) && !df_table_waits(es)))
+	if (!bgp || (bgp_evpn_first_routes_in(shown) && !table))
 		return NULL;
 	for (*node = *node ? listnextnode(*node) : listhead(bgp->peer); *node;
 	     *node = listnextnode(*node)) {
 		peer = listgetdata(*node);
+		if (!table && !CHECK_FLAG(peer->evpn_awaited, 1U << shown))
+			continue;
 		/* one out of a range is a neighbor while its session is up */
 		if (df_session_up(peer)
 			    ? !peer->evpn_told

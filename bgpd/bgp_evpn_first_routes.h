@@ -72,6 +72,10 @@ struct bgp_evpn_session {
 	uint64_t counted;
 	/* the same: since when there is no route to its address. 0: there is one, or nobody knows */
 	uint64_t unreachable;
+	/* whose it is, for the caller */
+	struct peer *peer;
+	/* the answer of the look: it is waited for */
+	bool awaited;
 };
 
 struct bgp_evpn_first_routes {
@@ -102,9 +106,9 @@ struct bgp_evpn_first_routes {
  * heard: the answer of the look before with the same wait. The caller looks behind each
  * change, and in rest. What is in with the long wait is so with the short one too.
  */
-extern struct bgp_evpn_first_routes
-bgp_evpn_first_routes_look(const struct bgp_evpn_session *sessions, unsigned int count,
-			   uint64_t absent, uint64_t heard, uint64_t now);
+extern struct bgp_evpn_first_routes bgp_evpn_first_routes_look(struct bgp_evpn_session *sessions,
+							       unsigned int count, uint64_t absent,
+							       uint64_t heard, uint64_t now);
 
 /*
  * The answer of the last look, by the time that a missing neighbor has. It stays as it is

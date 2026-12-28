@@ -400,9 +400,11 @@ static const char *leaves = "";
 static bool one_domain;
 /* more entries behind the neighbor */
 static const char *neighbors = "";
-#define DOWN(admin, family)                                                                       \
-	",{\"address\":\"192.0.2.33\",\"remote-as\":65001,\"admin-state\":\"" admin               \
+#define DOWN_AT(address, admin, family)                                                           \
+	",{\"address\":\"" address "\",\"remote-as\":65001,\"admin-state\":\"" admin              \
 	"\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"" family "\"}}}"
+#define DOWN(admin, family) DOWN_AT("192.0.2.33", admin, family)
+#define TWO_MISSING	    DOWN("enable", "enable") DOWN_AT("192.0.2.34", "enable", "enable")
 
 /* The configuration by the settings above, with is in df-election. */
 static void configuration(char *json, size_t len, const char *is)
@@ -2638,7 +2640,9 @@ static bool awaited_are_named(void)
 	from->connection->status = Established;
 	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 1;
 	from->evpn_told = false;
+	from->uptime = monotime(NULL);
 	UNSET_FLAG(from->flags, PEER_FLAG_CONFIG_NODE);
+	bgp_evpn_first_routes_heed();
 	right = shown("election",
 		      (const char *const[]){ "awaitedNeighbors", "\"" NEIGHBOR "\"", NULL });
 	/* without its session it is no neighbor */
@@ -2648,7 +2652,38 @@ static bool awaited_are_named(void)
 	from->connection->status = was;
 	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = had;
 	from->evpn_told = told;
+	bgp_evpn_first_routes_heed();
 	return right;
+}
+
+/* Of two that are missing the one without a route has less time, and is named no longer. */
+static bool awaited_for_its_own_time(void)
+{
+	struct bgp_nexthop_cache no_route = { .bgp = base, .flags = BGP_NEXTHOP_ANSWERED };
+	union sockunion su;
+	struct peer *gone;
+	bool right;
+
+	leaves = SINGLE_ACTIVE;
+	neighbors = TWO_MISSING;
+	given("two more neighbors", configured(""));
+	segment_comes(false);
+	str2sockunion("192.0.2.33", &su);
+	gone = peer_lookup(base, &su);
+	given("the neighbor without a route", gone && !gone->nht_entry);
+	gone->nht_entry = &no_route;
+	given("no route", bgp_nht_peer_known(gone) == BGP_NHT_DOWN);
+	neighbor_told(true);
+	right = SHOWN("election", "\"awaitedNeighbors\":[{\"peer\":\"192.0.2.33\",",
+		      ",{\"peer\":\"192.0.2.34\",\"established\":false}]");
+	clock_ahead += 11000;
+	bgp_evpn_df_neighbors_look();
+	settled();
+	right &= SHOWN("election", "\"firstRoutesWait\":\"1 of 3 ",
+		       "\"awaitedNeighbors\":[{\"peer\":\"192.0.2.34\",\"established\":false}]");
+	gone->nht_entry = NULL;
+	neighbors = "";
+	return configured("") && right;
 }
 
 static bool at_the_port(int i)
@@ -4902,6 +4937,7 @@ int main(int argc, char **argv)
 		  role_anew_with_the_mode },
 		{ "so is another RD", role_anew_with_the_rd },
 		{ "each neighbor that is awaited is named", awaited_are_named },
+		{ "a neighbor whose time is over is named no more", awaited_for_its_own_time },
 		{ "an EVI that a new zebra left out ends behind its look",
 		  left_out_behind_the_look },
 		{ "a number for the port ends with the zebra that drew it",

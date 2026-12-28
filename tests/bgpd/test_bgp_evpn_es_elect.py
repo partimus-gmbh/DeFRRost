@@ -139,6 +139,7 @@ for case in [
     "another mode is said with a role that is decided anew",
     "so is another RD",
     "each neighbor that is awaited is named",
+    "a neighbor whose time is over is named no more",
     "an EVI that a new zebra left out ends behind its look",
     "a number for the port ends with the zebra that drew it",
     "every event by every second one, and one more look says nothing new",

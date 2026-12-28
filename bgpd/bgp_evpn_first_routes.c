@@ -44,7 +44,7 @@ static bool session_gave(const struct bgp_evpn_session *session, uint64_t now)
 	return session->up && (session->end_of_rib || limit_end(session, 0, 0) <= now);
 }
 
-struct bgp_evpn_first_routes bgp_evpn_first_routes_look(const struct bgp_evpn_session *sessions,
+struct bgp_evpn_first_routes bgp_evpn_first_routes_look(struct bgp_evpn_session *sessions,
 							unsigned int count, uint64_t absent,
 							uint64_t heard, uint64_t now)
 {
@@ -54,6 +54,7 @@ struct bgp_evpn_first_routes bgp_evpn_first_routes_look(const struct bgp_evpn_se
 	unsigned int rest;
 
 	for (unsigned int i = 0; i < count; i++) {
+		sessions[i].awaited = true;
 		if (sessions[i].up && sessions[i].since < first)
 			first = sessions[i].since;
 		if (!session_gave(&sessions[i], now))
@@ -69,7 +70,8 @@ struct bgp_evpn_first_routes bgp_evpn_first_routes_look(const struct bgp_evpn_se
 		absent = BGP_EVPN_FIRST_ROUTES_DOWN_MS;
 	for (unsigned int i = 0; i < count; i++) {
 		end = limit_end(&sessions[i], first, absent);
-		if (session_gave(&sessions[i], now) || end <= now)
+		sessions[i].awaited = !session_gave(&sessions[i], now) && end > now;
+		if (!sessions[i].awaited)
 			continue;
 		answer.awaited++;
 		new_one |= sessions[i].counted >= heard;
@@ -371,6 +373,7 @@ static struct bgp_evpn_session *sessions_get(uint64_t now)
 		const bool up = peer_established(peer->connection) &&
 				peer->afc_nego[AFI_L2VPN][SAFI_EVPN];
 
+		peer->evpn_awaited = 0;
 		if (!up)
 			peer->evpn_passes_on = false;
 		if (!up && (!peer->afc[AFI_L2VPN][SAFI_EVPN] || !peer_is_config_node(peer) ||
@@ -396,6 +399,7 @@ static struct bgp_evpn_session *sessions_get(uint64_t now)
 			.since = (uint64_t)peer->uptime * 1000,
 			.counted = peer->evpn_counted,
 			.unreachable = peer->evpn_unreachable,
+			.peer = peer,
 		};
 	}
 	return sessions;
@@ -422,6 +426,9 @@ void bgp_evpn_first_routes_heed(void)
 		answers[wait] = bgp_evpn_first_routes_look(sessions, first_routes_sessions,
 							   bgp_evpn_absent_ms(wait, startup_delay),
 							   first_routes[wait].heard, now);
+		for (unsigned int i = 0; i < first_routes_sessions; i++)
+			if (sessions[i].awaited)
+				SET_FLAG(sessions[i].peer->evpn_awaited, 1U << wait);
 		if (answers[wait].rest && (!rest || answers[wait].rest < rest))
 			rest = answers[wait].rest;
 	}

@@ -51,6 +51,7 @@ enum fault {
 	ROUTE_NOT_ASKED,
 	ROUTE_BACK_UNSEEN,
 	ROUTE_BREAK_UNSEEN,
+	OVER_IS_NAMED,
 	FAULTS,
 };
 
@@ -73,11 +74,14 @@ static const char *const fault_text[] = {
 	[ROUTE_NOT_ASKED] = "a neighbor that can not be reached has the startup delay",
 	[ROUTE_BACK_UNSEEN] = "a route that comes back leaves the wait short",
 	[ROUTE_BREAK_UNSEEN] = "the ten seconds go on over a break of the route",
+	[OVER_IS_NAMED] = "a neighbor whose time is over is named",
 };
 
 static enum fault fault;
 static const char *found;
 static unsigned long looks;
+/* whom the last answer waits for, a bit for each neighbor */
+static unsigned int named;
 
 struct neighbor {
 	bool there, graceful, up, end_of_rib, passes_on;
@@ -172,6 +176,16 @@ static struct bgp_evpn_first_routes ask(const struct world *w, enum bgp_evpn_abs
 	if (fault == NEW_IS_KNOWN && in(was))
 		heard = now + 1;
 	answer = bgp_evpn_first_routes_look(sessions, count, absent, heard, now);
+	named = 0;
+	count = 0;
+	for (unsigned int i = 0; i < NEIGHBORS; i++) {
+		const struct neighbor *n = &w->neighbors[i];
+
+		if (!n->there || (fault == DOWN_NOT_ASKED && !n->up))
+			continue;
+		if (sessions[count++].awaited || (fault == OVER_IS_NAMED && !n->end_of_rib))
+			named |= 1U << i;
+	}
 	if (fault == STAYS_IN && in(was))
 		answer.state = EVPN_FIRST_ROUTES_IN;
 	if (fault == DELAY_WHERE_IT_RUNS && was->heard && gave && !in(&answer)) {
@@ -210,7 +224,7 @@ static uint64_t absent_until(const struct world *w, const struct neighbor *n, ui
 /* Behind an event: the daemon looks, and the history says what may be answered. */
 static void look(struct world *w)
 {
-	unsigned int up = 0, gave = 0, open, late;
+	unsigned int up = 0, gave = 0, open, late, whom;
 	uint64_t first = UINT64_MAX, last, until;
 	struct bgp_evpn_first_routes *answer;
 	bool passes_on = false, runs;
@@ -229,7 +243,7 @@ static void look(struct world *w)
 	w->due = 0;
 	for (unsigned int wait = 0; wait < WAITS; wait++) {
 		runs = w->was_in[wait] && gave;
-		open = late = 0;
+		open = late = whom = 0;
 		last = 0;
 		for (n = w->neighbors; n < w->neighbors + NEIGHBORS; n++) {
 			n->heard[wait] &= gave && n->there;
@@ -242,6 +256,7 @@ static void look(struct world *w)
 			if (w->now >= until)
 				continue;
 			late++;
+			whom |= 1U << (n - w->neighbors);
 			open += !n->heard[wait];
 			last = MAX(last, until);
 		}
@@ -262,6 +277,8 @@ static void look(struct world *w)
 			bad("one is waited for without an end");
 		if (up && answer->awaited != late)
 			bad("another number of neighbors is waited for");
+		if (up && named != whom)
+			bad("another neighbor is named than the one that is waited for");
 		if (answer->over != last)
 			bad("the wait is over at another time");
 		w->was_in[wait] = runs || (gave && !open);
