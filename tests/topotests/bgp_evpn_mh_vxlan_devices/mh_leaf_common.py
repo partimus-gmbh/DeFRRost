@@ -33,6 +33,7 @@ from mh_port_down_common import link, reasons  # noqa: E402
 
 START = "startup-delay"
 NO_UPLINK = "uplinks-down"
+OTHER_SERVES = "other-node-serves"
 HELD = ((False, 1), [START])
 CUT_OFF = ((False, 1), [NO_UPLINK])
 # far longer than the routes need, and one that a test can wait for

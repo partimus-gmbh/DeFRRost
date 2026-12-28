@@ -45,6 +45,7 @@ from mh_devices_common import (  # noqa: E402
     stop,
     vtep,
 )
+from mh_df_common import role  # noqa: E402
 from mh_host_common import (  # noqa: E402
     HOST_BOND,
     bond,
@@ -57,6 +58,8 @@ from mh_leaf_common import (  # noqa: E402
     CUT_OFF,
     HELD,
     LONG,
+    NO_UPLINK,
+    OTHER_SERVES,
     PREFERENCE,
     SHORT,
     START,
@@ -158,11 +161,16 @@ def _devices_anew(node, mode):
     build(node, "external")
 
 
-def _boots(node, mode, *daemons):
-    "The node is new, and hears nobody until its link is up."
+def _is_cut_off(node, mode, *daemons):
+    "The devices are those of a node that boots, no daemon has seen them."
     kill(node, *{"zebra", "bgpd", *daemons})
     set_uplink(node, "down")
     _devices_anew(node, mode)
+
+
+def _boots(node, mode, *daemons):
+    "The node is new, and hears nobody until its link is up."
+    _is_cut_off(node, mode, *daemons)
     start_again(node, *(daemons or ("zebra", "bgpd")))
 
 
@@ -801,6 +809,59 @@ def test_a_segment_with_one_open_node(mode, leaf, es_mode):
         PREFERENCE.update(leaf1=50000)
         for name in ES_LEAVES:
             entry_mode(name, "all-active")
+
+
+@pytest.mark.parametrize("server", ["leaf2", "leaf1"])
+@pytest.mark.parametrize("what", ["boot", "uplink"])
+def test_the_link_of_a_port_active_segment(mode, leaf, what, server, record_property):
+    """A host without LACP sees a link of leaf2 when leaf2 serves, and never before: it
+    would send into a port that is closed. One with LACP reads it in the frames. leaf2
+    boots, or it loses its only uplink for a while."""
+    PREFERENCE.update(leaf1=30000 if server == "leaf2" else 50000)
+    never = mode == "active-backup" and server == "leaf1"
+    want = ((False, 1), [OTHER_SERVES]) if never else OPEN
+
+    def _anew():
+        if what == "boot":
+            start_again(leaf, "zebra", "bgpd")
+        else:
+            set_uplink(leaf, "down")
+        reason = START if what == "boot" else NO_UPLINK
+        topotest.expect_within(
+            lambda: (link(leaf)[0], reason in reasons(leaf)), (False, True), 60, "held"
+        )
+        if what == "uplink":
+            topotest.expect_within(
+                functools.partial(_peers_at, "leaf1"), [], 60, "leaf2 is not announced"
+            )
+        set_uplink(leaf, "up")
+        is_now(leaf, want, 60)
+        topotest.expect_within(
+            lambda: role(evpn_zebra_es(leaf, ESI)),
+            "df" if server == "leaf2" else "nonDF",
+            60,
+            "leaf2 has its role",
+        )
+        is_now(leaf, want, AT_ONCE_S)
+        stays(leaf, want, 3)
+
+    try:
+        for name in ES_LEAVES:
+            entry_mode(name, "port-active")
+        if what == "boot":
+            _is_cut_off(leaf, mode)
+        else:
+            _uplink_counts(leaf, True)
+            is_now(leaf, want, 60)
+        got = told(leaf, _anew)
+    finally:
+        PREFERENCE.update(leaf1=50000)
+        for name in ES_LEAVES:
+            entry_mode(name, "all-active")
+    record_property("told", str(got))
+    # a link that the sign holds down already goes down no second time
+    down = 0 if never and what == "uplink" else 1
+    assert got == {"down": down, "up": 0 if never else 1}
 
 
 def test_memory_leak():
