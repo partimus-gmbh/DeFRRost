@@ -268,7 +268,7 @@ static void device_changes(enum device device, uint64_t flags)
 	if (!if_is_operative(ifp)) {
 		frr_each (nhg_connected_tree, &zifs[device].nhg_dependents, dep)
 			zebra_nhg_check_valid(dep->nhe);
-		rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+		rib_look_for_lost(ifp, RIB_UPDATE_INTERFACE_DOWN);
 	} else {
 		zebra_interface_nhg_reinstall(ifp);
 		rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
@@ -335,7 +335,7 @@ static void route_sent(enum route route)
 	rn = srcdest_rnode_get(zvrf_default.table[AFI_IP][SAFI_UNICAST], &p, NULL);
 	dest = zebra_rib_create_dest(rn);
 	re_list_add_head(&dest->routes, re);
-	rib_table_entry_comes(rn);
+	rib_table_entry_comes(rn, re);
 	dest->selected_fib = re;
 	routes[route] = re;
 }
@@ -464,7 +464,10 @@ static unsigned int lookups_of_walk(enum rib_update_event event)
 	unsigned int most = 0;
 
 	memset(lookups, 0, sizeof(lookups));
-	rib_update_handle_vrf_all(event, ZEBRA_ROUTE_KERNEL);
+	if (event == RIB_UPDATE_KERNEL)
+		rib_update_handle_vrf_all(event, ZEBRA_ROUTE_KERNEL);
+	else
+		rib_look_for_lost(devices[DEVICE_A], event);
 	for (device = 0; device < DEVICES; device++)
 		most = MAX(most, lookups[device]);
 	return most;
@@ -567,12 +570,14 @@ static void setup(void)
 int main(int argc, char **argv)
 {
 	static const char *const modes[] = { "next hops in the routes", "next hops as objects" };
+	struct rib_lost_check check;
 	enum promise promise;
 	int failed = 0;
 	size_t mode;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	setup();
+	rib_lost_check_set(true);
 
 	for (mode = 0; mode < array_size(modes); mode++) {
 		every_order(mode);
@@ -583,6 +588,11 @@ int main(int argc, char **argv)
 		}
 	}
 	failed |= one_lookup_each();
+	check = rib_lost_check_get();
+	printf("what a walk over all routes finds is found from the device: %s\n",
+	       check.looks && !check.missed ? "OK" : "failed");
+	printf("each route is on the list of its group: %s\n", rib_lists_wrong() ? "failed" : "OK");
+	failed |= !check.looks || check.missed || rib_lists_wrong();
 	printf("end.\n");
 	return failed;
 }

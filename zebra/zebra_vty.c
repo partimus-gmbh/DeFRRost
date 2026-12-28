@@ -4441,6 +4441,39 @@ DEFPY_HIDDEN(zebra_test_metaq_plug,
 	return CMD_SUCCESS;
 }
 
+DEFPY_HIDDEN(zebra_test_lost_routes,
+	     zebra_test_lost_routes_cmd,
+	     "[no] zebra test lost-routes compare",
+	     NO_STR
+	     ZEBRA_STR
+	     "Test command\n"
+	     "The routes that the kernel drops in silence\n"
+	     "Compare each look for them with a walk over all routes\n")
+{
+	rib_lost_check_set(!no);
+	return CMD_SUCCESS;
+}
+
+DEFPY_HIDDEN(show_zebra_test_lost_routes,
+	     show_zebra_test_lost_routes_cmd,
+	     "show zebra test lost-routes json",
+	     SHOW_STR
+	     ZEBRA_STR
+	     "Test command\n"
+	     "The routes that the kernel drops in silence\n"
+	     JSON_STR)
+{
+	const struct rib_lost_check check = rib_lost_check_get();
+	struct json_object *json = json_object_new_object();
+
+	json_object_boolean_add(json, "compared", check.on);
+	json_object_int_add(json, "looks", check.looks);
+	json_object_int_add(json, "prefixes", check.nodes);
+	json_object_int_add(json, "missed", check.missed);
+	json_object_int_add(json, "listedWrong", rib_lists_wrong());
+	return vty_json(vty, json);
+}
+
 #ifdef DEV_BUILD
 DEFPY_HIDDEN(zebra_test_dplane_results_plug,
 	     zebra_test_dplane_results_plug_cmd,
@@ -4672,6 +4705,8 @@ void zebra_vty_init(void)
 	install_element(VIEW_NODE, &show_dataplane_providers_cmd);
 	install_element(VIEW_NODE, &show_zebra_metaq_counters_cmd);
 	install_element(VIEW_NODE, &zebra_test_metaq_plug_cmd);
+	install_element(VIEW_NODE, &zebra_test_lost_routes_cmd);
+	install_element(VIEW_NODE, &show_zebra_test_lost_routes_cmd);
 #ifdef DEV_BUILD
 	install_element(VIEW_NODE, &zebra_test_dplane_results_plug_cmd);
 	install_element(VIEW_NODE, &zebra_test_dplane_install_plug_cmd);

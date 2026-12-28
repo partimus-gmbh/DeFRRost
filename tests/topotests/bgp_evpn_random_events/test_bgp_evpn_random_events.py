@@ -106,6 +106,10 @@ class Fabric:
         self.ended = 0
 
     def kill(self, name, daemons):
+        if "zebra" in daemons:
+            # it takes the count with it
+            lost = compare.lost_routes(self.gears[name])
+            assert not any(lost.values()), "%s: lost routes: %s" % (name, lost)
         self.gears[name].net.killRouterDaemons(daemons, assertOnError=False)
 
     def start(self, name, daemons):
@@ -117,6 +121,8 @@ class Fabric:
         order = [d for d in ("zebra", "bgpd", "staticd") if d in daemons]
         result = net.startRouterDaemons(order, replay_config=False)
         assert not result, "%s: %s" % (name, result)
+        if "zebra" in daemons:
+            compare.compare_lost_routes(self.gears[name])
         if "bgpd" in daemons and self.graceful[name]:
             self.load(name)
 
@@ -237,6 +243,7 @@ def fabric(request):
     for router in tgen.routers().values():
         config_loads_ok(router)
     for name, router in fab.leaves.items():
+        compare.compare_lost_routes(router)
         push(router, fab.have[name])
     fab.wait_sessions()
     yield fab

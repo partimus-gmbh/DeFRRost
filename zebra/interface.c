@@ -1290,7 +1290,7 @@ void if_down(struct interface *ifp)
 	if (!if_is_up(ifp))
 		connected_ipv4_dead(ifp, true);
 
-	rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+	rib_look_for_lost(ifp, RIB_UPDATE_INTERFACE_DOWN);
 }
 
 void if_refresh(struct interface *ifp)
@@ -2824,7 +2824,6 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 					frrtrace(3, frr_zebra, if_dplane_ifp_handling, name,
 						 ifp->ifindex, 1);
 					if_down(ifp);
-					rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_ALL);
 				} else if (if_is_operative(ifp)) {
 					bool mac_updated = false;
 
@@ -2889,7 +2888,6 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 					frrtrace(3, frr_zebra, if_dplane_ifp_handling, name,
 						 ifp->ifindex, 5);
 					if_down(ifp);
-					rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_ALL);
 				}
 			}
 

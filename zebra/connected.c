@@ -398,16 +398,13 @@ void connected_up(struct interface *ifp, struct connected *ifc)
 
 /*
  * The link of the device went, or its last IPv4 address: the kernel's own IPv4
- * routes over it lose that nexthop, and go with the last one, in silence. The
- * walk that finds them comes later and only the last time is known then, so a
- * walk that still waits for an earlier one is done first.
+ * routes over it lose that nexthop, and go with the last one, in silence. Who calls
+ * this looks for them at once, rib_look_for_lost(): only the last time is known.
  */
 void connected_ipv4_dead(struct interface *ifp, bool with_link)
 {
 	struct zebra_if *zif = ifp->info;
 
-	if (zif->ipv4_dead.from)
-		rib_update_ipv4_lost_now(zif->ipv4_dead.to ? zif->ipv4_dead.to : UINT64_MAX);
 	zif->ipv4_dead.from = zebra_router_get_next_sequence();
 	zif->ipv4_dead.to = 0;
 	zif->ipv4_dead.with_link = with_link;
@@ -631,7 +628,7 @@ void connected_delete_ipv4(struct interface *ifp, int flags,
 		/* of a device that is down they are gone already */
 		if (if_is_up(ifp))
 			connected_ipv4_dead(ifp, false);
-		rib_update(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED, ZEBRA_ROUTE_ALL);
+		rib_look_for_lost(ifp, RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED);
 	}
 }
 

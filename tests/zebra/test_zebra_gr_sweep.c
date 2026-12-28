@@ -272,8 +272,15 @@ static void link_entry(uint8_t n, struct route_entry *re)
 
 	if (!dest)
 		dest = zebra_rib_create_dest(rn);
-	while ((old = re_list_pop(&dest->routes)))
+	while ((old = re_list_first(&dest->routes))) {
+		/* zebra put it there, or an earlier call did */
+		if (old->rn) {
+			rib_unlink(rn, old);
+			continue;
+		}
+		re_list_del(&dest->routes, old);
 		zebra_rib_route_entry_free(old);
+	}
 	re_list_add_head(&dest->routes, re);
 }
 
@@ -647,8 +654,7 @@ static void kernel_names_again(uint8_t proto, uint8_t n)
 	rib_add_multipath_nhe(AFI_IP, SAFI_UNICAST, &p, NULL, re, NULL, false, true);
 	run_events_to("work_queue_run");
 	/* zebra lets go of a group without a nexthop when it processes the route */
-	first_entry(n)->nhe = &no_nexthops;
-	first_entry(n)->nhe_id = no_nexthops.id;
+	route_entry_update_nhe(first_entry(n), &no_nexthops);
 	meta_queue_free(zrouter.mq, &zvrf_default);
 }
 
@@ -1303,8 +1309,7 @@ static void routes_enter(uint32_t table_id, safi_t safi, uint8_t first, uint8_t 
 		if (!re)
 			continue;
 		/* zebra lets go of a group without a nexthop when it processes the route */
-		re->nhe = &no_nexthops;
-		re->nhe_id = no_nexthops.id;
+		route_entry_update_nhe(re, &no_nexthops);
 	}
 	queue_is_emptied();
 }
@@ -2585,6 +2590,8 @@ int main(int argc, char **argv)
 {
 	/* a crash keeps the results before it */
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	nhg_entries_init(&no_nexthops.entries);
+	nhg_prefixes_init(&no_nexthops.prefixes);
 	zrouter.master = event_master_create("test");
 	zserv_client_list_init(&zrouter.client_list);
 	zserv_stale_client_list_init(&zrouter.stale_client_list);

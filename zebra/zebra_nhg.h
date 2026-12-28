@@ -30,6 +30,13 @@ struct nh_grp {
 PREDECL_RBTREE_UNIQ(nhg_connected_tree);
 PREDECL_RBTREE_UNIQ(nhg_named);
 PREDECL_DLIST(nhg_keepers);
+PREDECL_DLIST(nhg_entries);
+PREDECL_DLIST(nhg_prefixes);
+PREDECL_DLIST(nhg_lost);
+
+struct route_entry;
+struct rib_dest_t_;
+struct nhg_over;
 
 /* What the kernel has of a group beside the members of the entry */
 struct nhg_kept {
@@ -132,6 +139,19 @@ struct nhg_hash_entry {
 	 * nhg(2)->nhg_dependents is 3 in the tree
 	 */
 	struct nhg_connected_tree_head nhg_depends, nhg_dependents;
+
+	/*
+	 * Whom it concerns when the kernel drops something: the entries of the tables
+	 * whose nhe this is (route_entry_goes_by()), and the prefixes whose route in the
+	 * kernel goes by this (zebra_nhg_prefix_goes_by()).
+	 */
+	struct nhg_entries_head entries;
+	struct nhg_prefixes_head prefixes;
+	/* the devices that nhg names, each once */
+	struct nhg_over *over;
+	uint32_t over_count;
+	/* in the list of those that the kernel dropped and whose routes were not looked at since */
+	struct nhg_lost_item lost_item;
 
 	struct event *timer;
 
@@ -336,12 +356,8 @@ bool zebra_nhg_kernel_nexthops_enabled(void);
  * have their next hops themselves it knows no more by which devices this one goes.
  */
 extern void zebra_nhg_route_kept(uint32_t id);
-/*
- * The kernel has a route for a prefix that goes by the group id, by the request seq,
- * and it has it no more. true: with a reference for that route, to be given back.
- */
-extern bool zebra_nhg_route_begins(uint32_t id, uint64_t seq);
-extern void zebra_nhg_route_ends(uint32_t id, uint64_t seq, bool held);
+/* The kernel's route for the prefix goes by the group id from here on, by the request seq. */
+extern void zebra_nhg_prefix_goes_by(struct rib_dest_t_ *dest, uint32_t id, uint64_t seq);
 /* The device of the entry ends */
 extern void zebra_nhg_device_ends(struct nhg_hash_entry *nhe);
 /* That route is there still */
@@ -543,6 +559,16 @@ struct nhg_walk {
 	struct nhg_walk_devices_head devices;
 	const struct nhg_walk_device *last;
 };
+
+/*
+ * The entries whose routes can have gone with the device of this index, each may be
+ * told more than once: those with a nexthop over it, and with lost also those that the
+ * kernel dropped since the last call with lost, whatever the reason.
+ */
+extern void zebra_nhg_concerned(ifindex_t ifindex, bool lost,
+				void (*tell)(struct nhg_hash_entry *nhe, void *arg), void *arg);
+/* nhe is on the lists of just the devices that it names. */
+extern bool zebra_nhg_over_is_right(const struct nhg_hash_entry *nhe);
 
 extern void zebra_nhg_walk_start(struct nhg_walk *walk);
 extern void zebra_nhg_walk_end(struct nhg_walk *walk);
