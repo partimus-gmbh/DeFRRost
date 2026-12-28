@@ -411,7 +411,6 @@ static void without_a_carrier(const struct family *f)
 
 	UNSET_FLAG(ifp->flags, IFF_RUNNING);
 	walk(RIB_UPDATE_INTERFACE_DOWN);
-	walk(RIB_UPDATE_KERNEL);
 	check(f->name, "the kernel's stays without being gone by when the carrier is lost",
 	      connected_routes(f) == BIT(LOW) && !goes_by(f));
 	SET_FLAG(ifp->flags, IFF_RUNNING);

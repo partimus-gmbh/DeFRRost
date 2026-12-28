@@ -287,6 +287,16 @@ static void down_beside_routes(unsigned int n)
 	first_bridge_is_down();
 }
 
+/* Until nothing is left to do about it */
+static void down_until_rest(unsigned int n)
+{
+	routes_beside(n);
+	zebra_settle();
+	work = 0;
+	first_bridge_is_down();
+	zebra_settle();
+}
+
 static void down_told_again(unsigned int n)
 {
 	routes_beside(n);
@@ -758,6 +768,8 @@ int main(int argc, char **argv)
 	check_work("the segments, of which there are none", segments_asked);
 	check_work("the messages about the devices of one tenant", one_message);
 	check_work("a device goes down that no route is over", down_beside_routes);
+	check_work("a device goes down that no route is over, until zebra is at rest",
+		   down_until_rest);
 	check_work("a device that is down says so again", down_told_again);
 	in_child("routes: the case ran to its end", routes_found);
 	in_child("lost: the case ran to its end", routes_lost);
