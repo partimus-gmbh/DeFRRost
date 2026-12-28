@@ -1187,6 +1187,21 @@ static bool evis_without_a_number(void)
 	return configured("\"algorithm\":\"modulo\"") && elected(0, US, ABOVE) && has_no_number(0);
 }
 
+/* One node is elected for the whole port, by no number: 0 is none either. */
+static bool evis_of_a_port_without_a_number(void)
+{
+	bool right;
+
+	leaves = PORT_ACTIVE;
+	node_says(ABOVE, &(struct says){ .alg = 0, .caps = EVPN_DF_CAP_PORT_MODE }, 1, false);
+	right = configured("\"algorithm\":\"modulo\"") &&
+		SHOWN("election", "\"portModeInUse\":true") &&
+		evi_shows(0, false, false, "without a number of its own");
+	leaves = "";
+	node_says(ABOVE, &(struct says){ .alg = 0 }, 1, false);
+	return configured("\"algorithm\":\"modulo\"") && has_no_number(0) && right;
+}
+
 /* zebra tells the EVI i again, in the VLAN vid. */
 static void in_vlan(int i, vlanid_t vid)
 {
@@ -4201,6 +4216,8 @@ int main(int argc, char **argv)
 		{ "the EVIs by modulo", evis_by_modulo },
 		{ "the EVIs in a range", evis_in_a_range },
 		{ "the EVIs without a number", evis_without_a_number },
+		{ "one node for the port, and an EVI without a number",
+		  evis_of_a_port_without_a_number },
 		{ "the EVIs by their VLAN", evis_by_vlan },
 		{ "a preference without effect is shown as one", preference_without_effect },
 		{ "zebra is told behind the wait", said_behind_the_wait },

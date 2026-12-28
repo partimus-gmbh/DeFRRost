@@ -974,6 +974,14 @@ extern bool zevpn_dp_picture_closed(struct zebra_tc_vlans *closed,
 				    const struct zevpn_dp_picture *picture,
 				    const struct zevpn_dp_es *es);
 extern void zevpn_dp_picture_fini(struct zevpn_dp_picture *picture);
+/*
+ * The VLANs that each frame passes at the port of the segment, in both directions, by the
+ * last pass and with the port as it is now. False if nobody can say, or if the port is not
+ * one whose VLANs are closed unless they are opened.
+ */
+extern bool zevpn_dp_picture_open(struct zebra_tc_vlans *open,
+				  const struct zevpn_dp_picture *picture,
+				  const struct zevpn_dp_es *es);
 
 /*
  * A port whose VLANs are closed unless they are opened: the last pass saw in the kernel

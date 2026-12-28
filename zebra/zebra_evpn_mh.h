@@ -495,6 +495,8 @@ extern void zebra_evpn_es_lease_moved(bool forget);
  * that it is open, at another one the role of the segment is that of each EVI.
  */
 extern void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es, struct zevpn_dp_vlans *vlans);
+/* The same for one EVI at a closed port: it is to be open there, as all is at this moment */
+extern bool zebra_evpn_es_evi_opens(const struct zebra_evpn_es_evi *es_evi);
 /* br_if filters VLANs from here on, or filters no more: what was open at its ports was of the other form */
 extern void zebra_evpn_es_bridge_switched(const struct interface *br_if);
 /*
