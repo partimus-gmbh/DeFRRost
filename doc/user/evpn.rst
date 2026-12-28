@@ -3686,9 +3686,37 @@ nodes. Traffic passes with the last one.
 An open VLAN closes when bgpd ends, also with graceful restart, and opens again when the
 next bgpd has heard its neighbors.
 
+**The segment is dark for longer if a configured EVPN neighbor is down when bgpd comes
+back.** The new bgpd sends the route of the segment as soon as its sessions are up. Another
+node closes when it hears of this one, but this one opens only when it no longer waits for
+the neighbors. For one that is down it waits
+
+- up to 10 seconds, and 3 seconds more until the VLAN opens,
+- with graceful restart until ``select-defer-time`` is over, 120 seconds by default, and
+  the same 3 seconds.
+
+Measured beside SR OS, from its closing to the opening here: 3 seconds with all neighbors
+up, 11 seconds with one that is down, and with graceful restart 123 seconds, or 13 with a
+``select-defer-time`` of 10. No VLAN was open on both nodes. A node restarts gracefully
+only where the ``graceful-restart`` of its BGP has the ``mode`` ``restarter``. The default
+is ``helper``: it helps its neighbors and does not do it itself. To have it short on the
+nodes of such a segment, leave the mode at ``helper``, or set a short
+``select-defer-time``. In both cases take a neighbor out of the configuration that is gone
+for good.
+
 Give the nodes of a segment the same route reflectors, or a session with each other
 beside them. Two nodes that lose sight of each other while each still hears another
 neighbor both open.
+
+**Give a bridge domain the same** ``evi`` **on all nodes of the segment when the election
+goes by its number, and always when its VLAN IDs differ.** The algorithms ``modulo`` and
+``hrw`` and an ``evi-range`` go by the number. It is the ``evi`` in the ``evpn`` settings
+of the bridge domain. Where that is unset a node takes its own VLAN ID, and 0 when it has
+none, for example in a bridge without VLAN filtering. No node tells another its number. If
+they differ, each of two nodes can elect itself: both ports stay open, which is a loop
+that does not end by itself, and nothing warns of it. A preference without an
+``evi-range`` asks for no number, as long as all nodes of the segment say that algorithm:
+if they say different ones, all use ``modulo``.
 
 A VLAN is on no node for 3 seconds when its node goes, also when that is planned: by
 ``admin-state disable``, a port that is shut or an FRR that is stopped. The node that
@@ -3699,7 +3727,12 @@ node with the better preference comes back.
 both for a moment, which is a loop for that time.** Nobody waits 3 seconds then. The new
 forwarder opens when its bgpd has the news, the one before closes when its own has it, and
 neither asks the other. So it goes by who hears first: if the new one does, the VLAN is
-open on both, else on none. These changes move a VLAN that way:
+open on both, else on none.
+
+A host of another node that sends in that moment can be taken for one at the segment. What
+goes to it is lost then, until it sends again.
+
+These changes move a VLAN that way:
 
 - **A preference**, also one of an ``evi-range``, and a node with ``non-revertive`` that
   says its own preference again.
