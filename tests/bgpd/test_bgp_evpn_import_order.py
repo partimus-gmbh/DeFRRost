@@ -10,11 +10,11 @@ class TestBgpEvpnImportOrder(frrtest.TestMultiOut):
 
 
 for rule in [
-    "a bridge domain that waits for no walk has every route it imports",
+    "one that waits for no walk has every route it imports",
     "none has a route that is gone or has another route target",
     "one that is not live is in no walk",
-    "a step is due while a bridge domain waits, and only then",
+    "a step is due while one waits, and only then",
     "without events two walks serve everybody",
-    "bridge domains that wait together cost one walk",
+    "those that wait together cost one walk",
 ]:
     TestBgpEvpnImportOrder.okfail(rule)

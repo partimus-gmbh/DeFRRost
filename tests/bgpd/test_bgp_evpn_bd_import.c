@@ -4,21 +4,23 @@
  */
 
 /*
- * How a bridge domain gets the routes that came before it: a model bgpd
- * (test_bgp_model_process.h) with vrf default 65001 and its neighbor 192.0.2.2,
- * and DOMAINS bridge domains of the services, which zebra adds and deletes. For
- * each of them the neighbor sends an A-D per EVI route, a MAC, a MAC with its
- * IP address, an IMET route and an IP prefix route, with its route target and
- * under an RD of its own.
+ * How a bridge domain and a tenant get the routes that came before them: a model
+ * bgpd (test_bgp_model_process.h) with vrf default 65001 and its neighbor
+ * 192.0.2.2, DOMAINS bridge domains of the services and TENANTS IP-VRFs with an
+ * L3VNI, which zebra adds and deletes. For each bridge domain the neighbor sends an
+ * A-D per EVI route, a MAC, a MAC with its IP address, an IMET route and an IP
+ * prefix route, for each tenant a host and an IP prefix route, with its route
+ * target and under an RD of its own.
  *
- * What counts is the number of walks over the EVPN table, and that a bridge
- * domain has the same routes in the end as one that was there before them.
+ * What counts is the number of walks over the EVPN table, and that each has the
+ * same routes in the end as one that was there before them.
  */
 
 #include <zebra.h>
 
 #include "printfrr.h"
 #include "sockunion.h"
+#include "vrf.h"
 #include "workqueue.h"
 #include "lib/zclient.h"
 
@@ -26,16 +28,19 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_attr_evpn.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_hold.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
+#include "tests/bgpd/test_bgp_evpn_import_changes.h"
 #include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
@@ -44,6 +49,10 @@
 #define DOMAINS 25
 #define VNI(i)	(101 + (i))
 
+#define TENANTS	  5
+#define L3VNI(i)  (4001 + (i))
+#define VRF_ID(i) (10 + (i))
+
 enum kind { AD, MAC, MACIP, IMET, PREFIX, KINDS };
 
 static struct bgp *base;
@@ -51,6 +60,8 @@ static struct peer *from;
 static int failed;
 /* what zebra was told to take back */
 static unsigned int taken_back;
+/* the walks over the whole EVPN table that no walk in steps is */
+static unsigned int whole_walks;
 
 /* The stand-ins: every next hop is reachable, and zebra listens. */
 bool __wrap_bgp_nht_peer_ask(struct peer *asking)
@@ -70,6 +81,18 @@ void __wrap_bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info 
 	taken_back += !install;
 }
 
+struct bgp_table *__wrap_bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root)
+{
+	if (base && root == base->rib[AFI_L2VPN][SAFI_EVPN])
+		whole_walks++;
+	return __real_bgp_rd_first(it, root);
+}
+
+static uint64_t walks_now(void)
+{
+	return whole_walks + bgp_evpn_import_walks(base);
+}
+
 static void check(const char *name, bool ok)
 {
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
@@ -86,16 +109,57 @@ static void given(const char *what, bool holds)
 	exit(2);
 }
 
-/* The best paths, and the removed paths reaped. */
-static void drain(void)
+static struct bgp *tenant(int i)
 {
-	struct event ev = { .arg = base->process_queue, .master = bm->master };
+	return bgp_lookup_by_vrf_id(VRF_ID(i));
+}
 
-	while (base->process_queue && !work_queue_empty(base->process_queue)) {
-		event_cancel(&base->process_queue->event);
+static void drain_instance(struct bgp *bgp)
+{
+	struct event ev = { .arg = bgp->process_queue, .master = bm->master };
+
+	while (bgp->process_queue && !work_queue_empty(bgp->process_queue)) {
+		event_cancel(&bgp->process_queue->event);
 		work_queue_run(&ev);
 	}
 }
+
+/* The best paths, and the removed paths reaped. */
+static void drain(void)
+{
+	drain_instance(base);
+	for (int i = 0; i < TENANTS; i++)
+		if (tenant(i))
+			drain_instance(tenant(i));
+}
+
+/*
+ * The import route targets of the tenants: 0: their own, above 0: their own and that
+ * one, below 0: that one alone.
+ */
+static int tenant_targets;
+/* the tenant without a configuration, below 0: each has one */
+static int tenant_left_out = -1;
+
+static void configure_tenant(struct fbuf *fb, int i)
+{
+	bprintfrr(fb,
+		  ",{\"name\":\"T%d\",\"linux-vrf\":\"T%d\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
+		  "\"autonomous-system\":65001},\"frr-services:l3vpn\":{\"domain\":[{"
+		  "\"name\":\"dc\",\"evpn\":{\"l3vni\":%d",
+		  i, i, L3VNI(i));
+	if (tenant_targets) {
+		bprintfrr(fb, ",\"route-target\":{\"import\":{\"as2\":[");
+		if (tenant_targets > 0 && tenant_targets != L3VNI(i))
+			bprintfrr(fb, "{\"global-admin\":65001,\"local-admin\":%d},", L3VNI(i));
+		bprintfrr(fb, "{\"global-admin\":65001,\"local-admin\":%d}]}}",
+			  abs(tenant_targets));
+	}
+	bprintfrr(fb, "}}]}}");
+}
+
+/* The transport of dc is disabled: no domain runs. */
+static bool transport_off;
 
 /*
  * The configuration: count bridge domains, each with its own route target and
@@ -103,7 +167,7 @@ static void drain(void)
  */
 static void configure(int count, int more)
 {
-	static char tree[DOMAINS * 320 + 1024];
+	static char tree[DOMAINS * 320 + TENANTS * 384 + 1024];
 	char target[192] = "";
 	struct fbuf fb = { .buf = tree, .pos = tree, .len = sizeof(tree) };
 
@@ -111,8 +175,14 @@ static void configure(int count, int more)
 		  "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 		  "\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{"
 		  "\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{"
-		  "\"admin-state\":\"enable\"}}}]}}],\"frr-services:services\":{\"domain\":[{"
-		  "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}]");
+		  "\"admin-state\":\"enable\"}}}]}}");
+	for (int i = 0; i < TENANTS; i++)
+		if (i != tenant_left_out)
+			configure_tenant(&fb, i);
+	bprintfrr(&fb,
+		  "],\"frr-services:services\":{\"domain\":[{"
+		  "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{%s}}}]",
+		  transport_off ? "\"admin-state\":\"disable\"" : "");
 	for (int i = 0; i < count; i++) {
 		if (more > 0)
 			snprintfrr(target, sizeof(target),
@@ -137,7 +207,7 @@ static void configure(int count, int more)
 		given("the commit", false);
 	}
 	base = bgp_get_default();
-	given("the instance", base && base == model_evpn_instance());
+	given("the instance", base && model_evpn_instance() == (transport_off ? NULL : base));
 	drain();
 }
 
@@ -162,6 +232,28 @@ static void domains_set(bool there)
 {
 	for (int i = 0; i < DOMAINS; i++)
 		domain_set(i, there);
+}
+
+/* zebra adds or deletes the L3VNI of the tenant. */
+static void tenant_set(int i, bool there)
+{
+	struct zapi_evpn_l3_said said = { .own = { .octet = { 2, 0, 0, 0, 9, i } } };
+	struct zapi_evpn_name name;
+	char vrf[16];
+
+	snprintfrr(vrf, sizeof(vrf), "T%d", i);
+	zapi_evpn_name_l3(&name, "dc", vrf, L3VNI(i));
+	str2ipaddr("192.0.2.1", &said.source);
+	if (there)
+		bgp_model_evpn_l3vni_add(&name, VRF_ID(i), &said);
+	else
+		bgp_model_evpn_l3vni_del(&name, VRF_ID(i));
+}
+
+static void tenants_set(bool there)
+{
+	for (int i = 0; i < TENANTS; i++)
+		tenant_set(i, there);
 }
 
 static struct evpn_bd *domain(int i)
@@ -265,6 +357,77 @@ static void neighbor_takes_all_back(void)
 		neighbor_takes_back(i);
 }
 
+/* The host and the IP prefix route for the tenant i. */
+enum tenant_kind { HOST, NET, TENANT_KINDS };
+
+static void tenant_route_key(enum tenant_kind kind, int i, struct prefix_evpn *evp,
+			     struct prefix_rd *rd)
+{
+	struct ethaddr mac = { .octet = { 2, 0, 0, 1, i, kind } };
+	const uint8_t octets[] = { 0, 1, 192, 0, 2, 2, 1, i + 1 };
+	struct prefix prefix;
+	struct ipaddr ip;
+
+	if (kind == HOST) {
+		str2ipaddr("198.51.100.9", &ip);
+		build_evpn_type2_prefix(evp, 0, &mac, &ip);
+	} else {
+		str2prefix("203.0.113.0/24", &prefix);
+		build_type5_prefix_from_ip_prefix(evp, &prefix);
+	}
+	memset(rd, 0, sizeof(*rd));
+	rd->prefixlen = 64;
+	memcpy(rd->val, octets, sizeof(octets));
+}
+
+static void tenant_receives(int i)
+{
+	struct ethaddr rmac = { .octet = { 2, 0, 0, 0, 8, 1 } };
+	struct ecommunity_val val;
+	struct ecommunity *ecom;
+	struct prefix_evpn evp;
+	struct prefix_rd rd;
+	mpls_label_t labels[2];
+	struct attr attr;
+	char target[32];
+
+	for (enum tenant_kind kind = HOST; kind < TENANT_KINDS; kind++) {
+		tenant_route_key(kind, i, &evp, &rd);
+		bgp_attr_default_set(&attr, base, BGP_ORIGIN_IGP);
+		inet_pton(AF_INET, "192.0.2.2", &attr.nexthop);
+		attr.mp_nexthop_global_in = attr.nexthop;
+		attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+		snprintfrr(target, sizeof(target), "65001:%d", L3VNI(i));
+		ecom = ecommunity_str2com(target, ECOMMUNITY_ROUTE_TARGET, 0);
+		encode_encap_extcomm(BGP_ENCAP_TYPE_VXLAN, &val);
+		ecommunity_add_val(ecom, &val, true, true);
+		encode_rmac_extcomm(&val, &rmac);
+		ecommunity_add_val(ecom, &val, true, true);
+		bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
+		bgp_attr_set_rmac(&attr, &rmac);
+		vni2label(kind == HOST ? VNI(DOMAINS + 1) : L3VNI(i), &labels[0]);
+		vni2label(L3VNI(i), &labels[1]);
+		bgp_update(from, (struct prefix *)&evp, 0, &attr, AFI_L2VPN, SAFI_EVPN,
+			   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &rd, labels, kind == HOST ? 2 : 1, 0,
+			   NULL, NULL);
+		bgp_attr_unintern_sub(&attr);
+	}
+	drain();
+}
+
+static void tenant_routes_go(int i)
+{
+	struct prefix_evpn evp;
+	struct prefix_rd rd;
+
+	for (enum tenant_kind kind = HOST; kind < TENANT_KINDS; kind++) {
+		tenant_route_key(kind, i, &evp, &rd);
+		bgp_withdraw(from, (struct prefix *)&evp, 0, AFI_L2VPN, SAFI_EVPN, ZEBRA_ROUTE_BGP,
+			     BGP_ROUTE_NORMAL, &rd, NULL, 0);
+	}
+	drain();
+}
+
 /* What the neighbor's routes are in the tables of a bridge domain. */
 struct content {
 	char text[2048];
@@ -342,16 +505,69 @@ static bool domain_empty(int i)
 	return !content.count;
 }
 
+/* a host and an IP prefix */
+#define TENANT_WHOLE 2
+
+static struct content tenant_as_received[TENANTS];
+
+static void tenant_read(int i, struct content *content)
+{
+	memset(content, 0, sizeof(*content));
+	given("the instance of the tenant", !!tenant(i));
+	table_read(tenant(i)->rib[AFI_IP][SAFI_UNICAST], content);
+}
+
+static bool tenant_whole(int i)
+{
+	struct content content;
+
+	tenant_read(i, &content);
+	if (content.count == TENANT_WHOLE && !strcmp(content.text, tenant_as_received[i].text))
+		return true;
+	printf("T%d has\n%sand not\n%s", i, content.text, tenant_as_received[i].text);
+	return false;
+}
+
+static bool tenants_whole(void)
+{
+	bool whole = true;
+
+	for (int i = 0; i < TENANTS; i++)
+		whole = tenant_whole(i) && whole;
+	return whole;
+}
+
+static bool tenants_have(unsigned int count)
+{
+	struct content content;
+
+	for (int i = 0; i < TENANTS; i++) {
+		tenant_read(i, &content);
+		if (content.count != count)
+			return false;
+	}
+	return true;
+}
+
 static void as_received_read(void)
 {
 	domains_set(true);
+	tenants_set(true);
 	bgp_evpn_import_finish(base);
 	neighbor_sends_all();
 	for (int i = 0; i < DOMAINS; i++) {
 		domain_read(i, &as_received[i]);
 		given("a bridge domain takes the routes that come", as_received[i].count == WHOLE);
 	}
+	for (int i = 0; i < TENANTS; i++) {
+		tenant_receives(i);
+		drain();
+		tenant_read(i, &tenant_as_received[i]);
+		given("a tenant takes the routes that come",
+		      tenant_as_received[i].count == TENANT_WHOLE);
+	}
 	domains_set(false);
+	tenants_set(false);
 	drain();
 }
 
@@ -464,10 +680,12 @@ static void at_each_place(const char *name, void (*act)(void), bool (*ok)(void),
 		unsigned int steps = 0;
 
 		domains_set(true);
+		tenants_set(true);
 		while (steps < place && step())
 			steps++;
 		if (!bgp_evpn_import_open(base)) {
 			domains_set(false);
+			tenants_set(false);
 			drain();
 			break;
 		}
@@ -481,6 +699,7 @@ static void at_each_place(const char *name, void (*act)(void), bool (*ok)(void),
 		ran++;
 		undo();
 		domains_set(false);
+		tenants_set(false);
 		drain();
 	}
 	given("a walk of many steps", ran * stride > DOMAINS * KINDS - stride);
@@ -655,10 +874,251 @@ static void other_targets_and_out(void)
 	drain();
 }
 
+/* The tenants. */
+
+static void tenants_one_walk(void)
+{
+	uint64_t walks;
+
+	/* the first one brings this node its tunnel address, which walks once */
+	domains_set(true);
+	walks = walks_now();
+	tenants_set(true);
+	check("a tenant that is new waits as a bridge domain does",
+	      bgp_evpn_import_open(base) == DOMAINS + TENANTS);
+	check("and has none of the routes yet", tenants_have(0));
+	bgp_evpn_import_finish(base);
+	check("one walk serves all the bridge domains and tenants that wait",
+	      walks_now() == walks + 1);
+	drain();
+	check("each bridge domain has the routes it has when they come after it", domains_whole());
+	check("each tenant too", tenants_whole());
+	check("no tenant waits any more", !bgp_evpn_import_open(base));
+
+	walks = walks_now();
+	tenants_set(true);
+	check("tenants that zebra tells again keep their routes", tenants_whole());
+	bgp_evpn_import_finish(base);
+	check("one walk serves all of them", walks_now() == walks + 1);
+
+	walks = walks_now();
+	tenants_set(false);
+	check("a tenant that ends has no routes at once", tenants_have(0));
+	check("and walks over no route of the others", walks_now() == walks);
+	drain();
+	domains_set(false);
+	drain();
+}
+
+static bool tenant_empty(int i)
+{
+	struct content content;
+
+	tenant_read(i, &content);
+	return !content.count;
+}
+
+static void tenants_while_waiting(void)
+{
+	tenants_set(true);
+	tenant_set(0, false);
+	check("a tenant that is deleted waits no more", bgp_evpn_import_open(base) == TENANTS - 1);
+	tenant_routes_go(1);
+	bgp_evpn_import_finish(base);
+	check("a tenant's route that goes in the meantime is not imported", tenant_empty(1));
+	tenant_receives(1);
+	tenant_set(0, true);
+	check("a tenant that comes again waits again", bgp_evpn_import_open(base) == 1);
+	bgp_evpn_import_finish(base);
+	drain();
+	check("and gets its routes", tenants_whole());
+	tenants_set(false);
+	drain();
+
+	/* the configuration takes it away */
+	tenants_set(true);
+	tenant_left_out = 2;
+	configure(DOMAINS, 0);
+	check("a tenant that is taken out of the configuration waits no more",
+	      bgp_evpn_import_open(base) == TENANTS - 1);
+	bgp_evpn_import_finish(base);
+	tenant_left_out = -1;
+	configure(DOMAINS, 0);
+	tenants_set(true);
+	bgp_evpn_import_finish(base);
+	drain();
+	check("its successor gets its routes", tenants_whole());
+	tenants_set(false);
+	drain();
+}
+
+/* Of the tenant's own route targets and of the first tenant's. */
+static void tenants_other_targets(void)
+{
+	uint64_t walks;
+
+	tenants_set(true);
+	tenant_targets = L3VNI(0);
+	configure(DOMAINS, 0);
+	bgp_evpn_import_finish(base);
+	drain();
+	check("route targets that change while the tenants wait bring their routes",
+	      tenant_whole(0) && !bgp_evpn_import_open(base));
+	tenant_targets = 0;
+	walks = walks_now();
+	configure(DOMAINS, 0);
+	check("the routes of a route target that goes leave with the commit", tenants_whole());
+	bgp_evpn_import_finish(base);
+	check("one walk serves all the tenants with other route targets", walks_now() == walks + 1);
+	drain();
+	check("and they have their own", tenants_whole());
+	tenants_set(false);
+	drain();
+}
+
+/* the tenant in the middle */
+#define TENANT 2
+
+static bool all_whole(void)
+{
+	drain();
+	return domains_whole() && tenants_whole();
+}
+
+static bool tenant_empty_others_whole(void)
+{
+	bool whole = true;
+
+	drain();
+	for (int i = 0; i < TENANTS; i++)
+		if (i != TENANT)
+			whole = tenant_whole(i) && whole;
+	return whole && tenant_empty(TENANT) && domains_whole();
+}
+
+static void tenant_comes_again(void)
+{
+	tenant_set(TENANT, false);
+	tenant_set(TENANT, true);
+}
+
+static void tenant_ends(void)
+{
+	tenant_set(TENANT, false);
+}
+
+static void tenant_loses_routes(void)
+{
+	tenant_routes_go(TENANT);
+}
+
+static void tenant_routes_come(void)
+{
+	tenant_receives(TENANT);
+}
+
+static void tenant_routes_come_again(void)
+{
+	tenant_routes_go(TENANT);
+	tenant_receives(TENANT);
+}
+
+/* The host and the prefix of the first tenant are of another RD than its own. */
+static void tenants_more_targets(void)
+{
+	tenant_targets = L3VNI(0);
+	configure(DOMAINS, 0);
+}
+
+static bool tenants_have_more(void)
+{
+	struct content content;
+
+	drain();
+	for (int i = 1; i < TENANTS; i++) {
+		tenant_read(i, &content);
+		if (content.count != 2 * TENANT_WHOLE)
+			return false;
+	}
+	return tenant_whole(0) && domains_whole();
+}
+
+static void tenants_own_targets(void)
+{
+	tenant_targets = 0;
+	configure(DOMAINS, 0);
+}
+
+static void there_and_back_again(void)
+{
+	tenants_more_targets();
+	tenants_own_targets();
+}
+
+static void tenants_between_steps(void)
+{
+	at_each_place("a walk in steps brings the tenants every route", nothing, all_whole,
+		      nothing, 1);
+	at_each_place("a tenant that comes again during a walk gets its routes",
+		      tenant_comes_again, all_whole, nothing, 1);
+	at_each_place("a tenant that ends during a walk takes nothing from the others",
+		      tenant_ends, tenant_empty_others_whole, nothing, 1);
+	at_each_place("the routes of a tenant go during a walk", tenant_loses_routes,
+		      tenant_empty_others_whole, tenant_routes_come, 1);
+	at_each_place("the routes of a tenant come again during a walk", tenant_routes_come_again,
+		      all_whole, nothing, 1);
+	at_each_place("the tenants' route targets change during a walk", tenants_more_targets,
+		      tenants_have_more, tenants_own_targets, 9);
+	at_each_place("they change there and back during a walk", there_and_back_again, all_whole,
+		      nothing, 9);
+}
+
+/*
+ * The domain leaves the instance and is back, at each place of a walk. All that it has
+ * there ends with it and comes anew.
+ */
+static void domain_leaves(void)
+{
+	unsigned int bad = 0, places = 0;
+	bool done = false;
+
+	for (unsigned int place = 0; !done; place += 7, places++) {
+		domains_set(true);
+		tenants_set(true);
+		for (unsigned int steps = 0; steps < place && step(); steps++)
+			;
+		done = !bgp_evpn_import_open(base);
+		if (!done) {
+			transport_off = true;
+			configure(DOMAINS, 0);
+			bad += bgp_evpn_import_open(base) != 0;
+			transport_off = false;
+			configure(DOMAINS, 0);
+			domains_set(true);
+			tenants_set(true);
+			bad += bgp_evpn_import_open(base) != DOMAINS + TENANTS;
+			while (step())
+				;
+			bad += !all_whole();
+		}
+		domains_set(false);
+		tenants_set(false);
+		drain();
+	}
+	given("a walk of many places", places > 10);
+	check("a domain that leaves in a walk and is back has all its routes", !bad);
+}
+
 static void start(void)
 {
 	union sockunion su;
 
+	for (int i = 0; i < TENANTS; i++) {
+		char name[16];
+
+		snprintfrr(name, sizeof(name), "T%d", i);
+		vrf_enable(vrf_get(VRF_ID(i), name));
+	}
 	configure(DOMAINS, 0);
 	str2sockunion("192.0.2.2", &su);
 	from = peer_lookup(base, &su);
@@ -682,16 +1142,32 @@ int main(int argc, char **argv)
 	there_and_back();
 	there_and_moved();
 	other_targets_and_out();
+	tenants_one_walk();
+	tenants_while_waiting();
+	tenants_other_targets();
+	tenants_between_steps();
+	domain_leaves();
 
-	/* the instance ends in the middle of a walk, one bridge domain waits for the next */
+	/* the instance ends in the middle of a walk, two wait for the next */
 	domains_set(true);
+	tenants_set(true);
 	for (int i = 0; i < 2 * KINDS; i++)
 		given("a step", step());
 	one_comes_again();
-	given("a walk and one that waits", bgp_evpn_import_open(base) == DOMAINS);
+	tenant_comes_again();
+	check("a walk is on its way and two wait for the next",
+	      bgp_evpn_import_open(base) == DOMAINS + TENANTS);
 	from->connection->status = Idle;
 	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
 	model_committed(NULL);
+	for (int i = 0; i < TENANTS; i++) {
+		struct vrf *vrf = vrf_lookup_by_id(VRF_ID(i));
+		struct bgp *held = vrf->info;
+
+		vrf_delete(vrf);
+		if (held)
+			bgp_unlock(held);
+	}
 	printf("end.\n");
 	model_process_shutdown();
 	return failed;
