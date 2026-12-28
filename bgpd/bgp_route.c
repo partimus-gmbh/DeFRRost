@@ -1375,7 +1375,7 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 		new_proxy = bgp_evpn_attr_is_proxy(newattr);
 		old_proxy = bgp_evpn_attr_is_proxy(existattr);
 		if (same_esi && old_proxy != new_proxy &&
-		    bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(newattr))) {
+		    bgp_evpn_es_answers_local(bgp, bgp_evpn_attr_get_esi(newattr))) {
 			if (!new_proxy) {
 				*reason = bgp_path_selection_evpn_non_proxy;
 				if (debug)
@@ -13156,7 +13156,8 @@ static void route_vty_out_detail_es_info(struct vty *vty,
 					 json_object *json_path)
 {
 	char esi_buf[ESI_STR_LEN];
-	bool es_local = bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(attr));
+	bool es_local = bgp_evpn_es_answers_local(bgp_dest_bgp(pi->net),
+						  bgp_evpn_attr_get_esi(attr));
 	bool peer_router = !!CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_PEER_ROUTER);
 	bool peer_active = !!CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_PEER_ACTIVE);
 	bool peer_proxy = !!CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_PEER_PROXY);

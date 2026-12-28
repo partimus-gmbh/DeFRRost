@@ -1689,7 +1689,7 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_bd *vpn
 			/* If local ES notify zebra that this is a sync path.
 			 * ES is non-local while in LACP Bypass.
 			 */
-			if (bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(pi->attr))) {
+			if (bgp_evpn_es_answers_local(bgp, bgp_evpn_attr_get_esi(pi->attr))) {
 				SET_FLAG(flags, ZEBRA_MACIP_TYPE_SYNC_PATH);
 				if (bgp_evpn_attr_is_proxy(pi->attr))
 					SET_FLAG(flags,
@@ -1707,7 +1707,7 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_bd *vpn
 			/* If local ES notify zebra that this is a sync path.
 			 * ES is non-local while in LACP Bypass.
 			 */
-			if (bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(pi->attr))) {
+			if (bgp_evpn_es_answers_local(bgp, bgp_evpn_attr_get_esi(pi->attr))) {
 				/* if a local path is being turned around and
 				 * sent to zebra it is because it is a sync path
 				 * on a local ES
@@ -2999,7 +2999,7 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp, struct bgp_dest *
 		return;
 
 	esi = bgp_evpn_attr_get_esi(attr);
-	if (bgp_evpn_is_esi_valid(esi) && bgp_evpn_es_answers_local(esi)) {
+	if (bgp_evpn_is_esi_valid(esi) && bgp_evpn_es_answers_local(bgp, esi)) {
 		uint32_t max_sync_seq = 0;
 		bool active_on_peer = false;
 		bool peer_router = false;
@@ -3480,11 +3480,12 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	 * for type-2 routes, if they're IPv4 or IPv6 global addresses and
 	 * we're advertising L3VNI with these routes.
 	 */
-	add_l3_attrs = bgp_evpn_route_add_l3_attrs_ok(vpn, p,
-						      bgp_evpn_es_answers_local(
-							      bgp_evpn_attr_get_esi(&attr))
-							      ? bgp_attr_get_esi(&attr)
-							      : NULL);
+	add_l3_attrs =
+		bgp_evpn_route_add_l3_attrs_ok(vpn, p,
+					       bgp_evpn_es_answers_local(bgp, bgp_evpn_attr_get_esi(
+										      &attr))
+						       ? bgp_attr_get_esi(&attr)
+						       : NULL);
 
 	if (bgp->evpn_info)
 		macvrf_soo = bgp->evpn_info->soo;
@@ -3751,11 +3752,12 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn, str
 	/* Add L3 VNI RTs and RMAC for non IPv6 link-local if
 	 * using L3 VNI for type-2 routes also.
 	 */
-	add_l3_attrs = bgp_evpn_route_add_l3_attrs_ok(vpn, &evp,
-						      bgp_evpn_es_answers_local(
-							      bgp_evpn_attr_get_esi(&attr))
-							      ? bgp_attr_get_esi(&attr)
-							      : NULL);
+	add_l3_attrs =
+		bgp_evpn_route_add_l3_attrs_ok(vpn, &evp,
+					       bgp_evpn_es_answers_local(bgp, bgp_evpn_attr_get_esi(
+										      &attr))
+						       ? bgp_attr_get_esi(&attr)
+						       : NULL);
 
 	if (bgp->evpn_info)
 		macvrf_soo = bgp->evpn_info->soo;
@@ -4347,7 +4349,8 @@ static void evpn_vrf_import_facts_get(const struct bgp *bgp_vrf, const struct pr
 	facts->strips = bgp_vrf->evpn_info->rt2_strip_symmetric;
 	facts->own_site = bgp_evpn && bgp_evpn->evpn_info &&
 			  evpn_route_of_macvrf_soo(pi, evp, bgp_evpn->evpn_info->soo);
-	facts->local_segment = bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(pi->attr));
+	facts->local_segment = bgp_evpn_es_answers_local(bgp_dest_bgp(pi->net),
+							 bgp_evpn_attr_get_esi(pi->attr));
 	facts->vpn_route = bgp_evpn_type5_route_is_vpn(evp, pi);
 	if (bgp_attr_rmac(pi->attr, &facts->rmac))
 		facts->own_rmac = !memcmp(&own, &facts->rmac, ETH_ALEN) ||
@@ -4735,7 +4738,7 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 	 * the segment of the local path alone.
 	 */
 	local_pi = bgp_evpn_route_get_local_path(bgp, dest, 0);
-	if (local_pi && bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(local_pi->attr)))
+	if (local_pi && bgp_evpn_es_answers_local(bgp, bgp_evpn_attr_get_esi(local_pi->attr)))
 		bgp_evpn_update_type2_route_entry(bgp, vpn, dest, local_pi,
 						  __func__);
 
@@ -4764,7 +4767,7 @@ static int evpn_bd_copy_remove(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 	 * when a remote path is deleted
 	 */
 	local_pi = bgp_evpn_route_get_local_path(bgp, dest, 0);
-	if (local_pi && bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(local_pi->attr)))
+	if (local_pi && bgp_evpn_es_answers_local(bgp, bgp_evpn_attr_get_esi(local_pi->attr)))
 		bgp_evpn_update_type2_route_entry(bgp, vpn, dest, local_pi,
 						  __func__);
 

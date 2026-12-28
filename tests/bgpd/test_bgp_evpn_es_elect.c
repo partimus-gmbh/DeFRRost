@@ -2239,7 +2239,7 @@ static bool port_is_shut(void)
 	segment_comes(false);
 	given("the wait", wait_ends());
 	told_port[0] = told_zebra[0] = '\0';
-	right = bgp_evpn_es_answers_local(&segment);
+	right = bgp_evpn_es_answers_local(base, &segment);
 	node_says(OTHER, &below_us, 1, false);
 	right &= port_heard("");
 	told_zebra[0] = '\0';
@@ -2249,20 +2249,20 @@ static bool port_is_shut(void)
 	/* in front of the words, and the EVI alone that both have is not served */
 	right &= port_heard("shut 7 member") && words_heard("200 not 7");
 	zebra_tells_port(true, 7);
-	right &= port_heard("") && !bgp_evpn_es_answers_local(&segment);
+	right &= port_heard("") && !bgp_evpn_es_answers_local(base, &segment);
 	right &= SHOWN("election", "\"why\":\"another node says single-active\"") &&
 		 SHOWN("mismatch", "\"modes\":");
 	/* the last EVI of the difference goes, and takes it along */
 	bgp_evpn_local_es_evi_del(base, &segment, vnis[1]);
 	settled();
-	right &= port_heard("| free 7 member") && !bgp_evpn_es_answers_local(&segment);
+	right &= port_heard("| free 7 member") && !bgp_evpn_es_answers_local(base, &segment);
 	/* a number that zebra drew meanwhile has refused that word */
 	told_zebra[0] = '\0';
 	zebra_tells_port(true, 8);
 	right &= port_heard("free 8 member") && zebra_heard("") &&
-		 !bgp_evpn_es_answers_local(&segment);
+		 !bgp_evpn_es_answers_local(base, &segment);
 	zebra_tells_port(false, 8);
-	right &= port_heard("") && bgp_evpn_es_answers_local(&segment);
+	right &= port_heard("") && bgp_evpn_es_answers_local(base, &segment);
 	told_zebra[0] = '\0';
 	zebra_names_evi(1, 9, false);
 	settled();
@@ -2753,7 +2753,7 @@ static bool single_active_opens(void)
 	given("the mode", configured(""));
 	/* zebra has not read the commit: the port is shut, and no word opens it */
 	right = port_heard("shut 7 member") && zebra_heard("100 not 6, 200 not 7") && waits();
-	right &= !bgp_evpn_es_answers_local(&segment);
+	right &= !bgp_evpn_es_answers_local(base, &segment);
 	zebra_names_segment(9, true);
 	settled();
 	right &= port_heard("shut 9 member") && zebra_heard("100 not 9, 200 not 9");
@@ -2856,13 +2856,14 @@ static bool disabled_is_shut(void)
 	given("the state", configured(""));
 	right = zebra_heard("100 not 6, 200 not 7") && !strncmp(told_port, "shut 7", 6);
 	told_port[0] = '\0';
-	right &= !bgp_evpn_es_answers_local(&segment) && evi_shows(0, true, false, "\"primary\"");
+	right &= !bgp_evpn_es_answers_local(base, &segment) &&
+		 evi_shows(0, true, false, "\"primary\"");
 	leaves = "";
 	given("the state", configured(""));
 	right &= zebra_heard("") && waits();
 	told_port[0] = '\0';
 	right &= wait_ends() && zebra_heard("100 forwarder 6, 200 forwarder 7");
-	return right && port_heard("| free 7 member") && bgp_evpn_es_answers_local(&segment);
+	return right && port_heard("| free 7 member") && bgp_evpn_es_answers_local(base, &segment);
 }
 
 static bool said_in_two_messages(void)
@@ -4619,7 +4620,7 @@ static const char *walk_owes(void)
 			strlcat(owes, "a sum is wrong; ", sizeof(owes));
 		if ((runs || es->port_wait.wait == EVPN_DF_WAIT_RUNS) && !es->t_df_wait)
 			strlcat(owes, "a wait has no timer; ", sizeof(owes));
-		if (es->hosts_local != bgp_evpn_es_answers_local(&segment))
+		if (es->hosts_local != bgp_evpn_es_answers_local(base, &segment))
 			strlcat(owes, "the hosts were not asked; ", sizeof(owes));
 	}
 	bgp_evpn_df_mark_all();

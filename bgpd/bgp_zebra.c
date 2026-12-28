@@ -4014,6 +4014,10 @@ static int bgp_zebra_process_local_es_add(ZAPI_CALLBACK_ARGS)
 			   esi_to_str(&esi, buf, sizeof(buf)), &originator_ip, link, number,
 			   bypass ? "bypass" : "");
 
+	/* the replay of the next domain that runs over it brings what zebra has then */
+	if (!bgp_evpn_runs_over(bgp))
+		return 0;
+
 	frrtrace(4, frr_bgp, evpn_mh_local_es_add_zrecv, &esi, &originator_ip, link, bypass);
 
 	bgp_evpn_local_es_add(bgp, &esi, originator_ip, link, number, !!bypass, locked, newest);
@@ -4039,6 +4043,10 @@ static int bgp_zebra_process_local_es_del(ZAPI_CALLBACK_ARGS)
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("Rx del ESI %s",
 				esi_to_str(&esi, buf, sizeof(buf)));
+
+	/* the replay of the next domain that runs over it brings what zebra has then */
+	if (!bgp_evpn_runs_over(bgp))
+		return 0;
 
 	frrtrace(1, frr_bgp, evpn_mh_local_es_del_zrecv, &esi);
 
@@ -4107,6 +4115,10 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 			   esi_to_str(&esi, buf, sizeof(buf)), vni, closed ? " closed" : "");
 
 	if (bgp_zebra_evpn_dropped(&name, "ES-EVI"))
+		return 0;
+
+	/* the replay of the next domain that runs over it brings what zebra has then */
+	if (!bgp_evpn_runs_over(bgp))
 		return 0;
 
 	if (cmd == ZEBRA_LOCAL_ES_EVI_ADD) {

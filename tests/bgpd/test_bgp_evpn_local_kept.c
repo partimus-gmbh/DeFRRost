@@ -348,7 +348,7 @@ enum zclient_send_status __wrap_evpn_zebra_install(struct bgp *of, struct evpn_b
 						   const struct prefix_evpn *p,
 						   struct bgp_path_info *pi)
 {
-	bool here = bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(pi->attr));
+	bool here = bgp_evpn_es_answers_local(of, bgp_evpn_attr_get_esi(pi->attr));
 	enum outcome outcome = O_REMOTE;
 	uint32_t number;
 	bool sticky, proxy;

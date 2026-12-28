@@ -2177,6 +2177,8 @@ static void mevpn_leave_ends(struct bgp_evpn_attachment *att, enum bgp_evpn_atta
 {
 	struct bgp *transport = att->transport;
 
+	/* its hosts are asked while they are on it */
+	bgp_evpn_local_es_leave(transport);
 	bgp_evpn_es_evpn_changed(transport);
 	bgp_evpn_attach_left(att);
 	bgp_evpn_lease_instance_changed();

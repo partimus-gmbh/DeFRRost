@@ -2671,6 +2671,30 @@ static void bgp_evpn_es_peer_hosts_select(struct bgp_evpn_es *es)
 		bgp_evpn_waiting_copies_select(es_info->pi);
 }
 
+/* What es says to its own hosts, those in the table of its instance. NULL: there is none. */
+static bool bgp_evpn_es_says_local(const struct bgp_evpn_es *es)
+{
+	const struct evpn_port_lock lock = { .locked = es && es->port_locked };
+
+	/* zebra can have it while EVPN does not run: then it is no host's */
+	return bgp_evpn_es_answer_local(es,
+					es && CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL) &&
+						bgp_evpn_runs_over(bgp_evpn_local_es_bgp(es)),
+					es && CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS),
+					es && evpn_port_closed(&lock, bgp_evpn_df_entry(&es->esi)));
+}
+
+bool bgp_evpn_es_answers_local(const struct bgp *bgp, const esi_t *esi)
+{
+	const struct bgp_evpn_es *es;
+
+	/* no segment outlives the multihoming state of the process */
+	if (!bgp_mh_info || !bgp_evpn_is_esi_valid(esi))
+		return false;
+	es = bgp_evpn_es_find(esi);
+	return bgp_evpn_es_says_local(es) && bgp_evpn_local_es_bgp(es) == bgp;
+}
+
 /*
  * Whether the segment esi is local has another answer: each of its hosts is
  * asked again. No route holds the answer and none is changed here. All are
@@ -2689,7 +2713,7 @@ static void bgp_evpn_es_ask(const esi_t *esi)
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 		zlog_debug("es %s is %s now, asking its hosts", es->esi_str,
-			   bgp_evpn_es_answers_local(esi) ? "local" : "not local");
+			   bgp_evpn_es_says_local(es) ? "local" : "not local");
 
 	bgp_evpn_es_hosts_mark(es);
 	bgp_evpn_es_local_hosts_update(esi);
@@ -2709,7 +2733,7 @@ static void bgp_evpn_es_ask(const esi_t *esi)
 void bgp_evpn_es_hosts_look(const esi_t *esi)
 {
 	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
-	const bool local = bgp_evpn_es_answers_local(esi);
+	const bool local = bgp_evpn_es_says_local(es);
 
 	if (!es || !bgp_evpn_es_ask_local(es->hosts_local, local))
 		return;
@@ -2854,22 +2878,21 @@ static void bgp_evpn_local_es_do_del(struct bgp *bgp, struct bgp_evpn_es *es)
 	bgp_evpn_es_local_info_clear(es, false);
 }
 
-bool bgp_evpn_es_answers_local(const esi_t *esi)
-{
-	const struct bgp_evpn_es *es;
-	struct evpn_port_lock lock = {};
+static struct bgp_evpn_es *bgp_evpn_es_of_instance(const struct bgp *bgp, const esi_t *esi);
 
-	/* no segment outlives the multihoming state of the process */
-	if (!bgp_mh_info || !bgp_evpn_is_esi_valid(esi))
-		return false;
-	es = bgp_evpn_es_find(esi);
-	lock.locked = es && es->port_locked;
-	/* zebra can have it while EVPN does not run: then it is no host's */
-	return bgp_evpn_es_answer_local(es,
-					es && CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL) &&
-						bgp_evpn_runs_over(bgp_evpn_local_es_bgp(es)),
-					es && CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS),
-					es && evpn_port_closed(&lock, bgp_evpn_df_entry(esi)));
+void bgp_evpn_local_es_leave(struct bgp *bgp)
+{
+	struct bgp_evpn_es *es, *next;
+	esi_t esi;
+
+	if (!bgp_mh_info)
+		return;
+	for (es = bgp_evpn_es_of_instance(bgp, NULL); es; es = next) {
+		esi = es->esi;
+		if (bgp_evpn_is_es_local(es))
+			bgp_evpn_local_es_do_del(bgp, es);
+		next = bgp_evpn_es_of_instance(bgp, &esi);
+	}
 }
 
 int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi)
