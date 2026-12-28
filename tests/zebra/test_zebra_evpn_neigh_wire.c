@@ -121,9 +121,19 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 	*ctx = NULL;
 }
 
+/* The rows come from a read of the table and not by messages */
+static bool rows_are_read;
+
 /* What the parser made of a message is read at once */
 void __wrap_dplane_provider_enqueue_to_zebra(struct zebra_dplane_ctx *ctx)
 {
+	struct zneigh_row row;
+
+	if (rows_are_read && dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_IP_INSTALL) {
+		row = *dplane_ctx_neigh_get_row(ctx);
+		row.of_read = true;
+		dplane_ctx_neigh_set_row(ctx, &row);
+	}
 	zebra_neigh_dplane_update(ctx);
 	dplane_ctx_fini(&ctx);
 }
@@ -376,20 +386,35 @@ static void answer_neigh(struct dplane_neigh_set *set, bool withdrawn)
 	set->result = op.result;
 }
 
+/* The kernel has done what was asked, and zebra has not read what came of it */
+static bool kernel_is_done;
+
+static void kernel_does_all(void)
+{
+	for (unsigned int i = 0; i < n_asked; i++)
+		if (dplane_ctx_get_op(asked[i]) == DPLANE_OP_NEIGH_SET)
+			answer_neigh(dplane_ctx_get_neigh_set(asked[i]),
+				     dplane_ctx_is_withdrawn(asked[i]));
+	kernel_is_done = true;
+}
+
 /* All that was asked is answered. The rows of a MAC are as wished */
 static void answer_all(void)
 {
 	struct zebra_dplane_ctx *now[array_size(asked)];
 	unsigned int i, n = n_asked;
+	const bool done = kernel_is_done;
 	enum zfdb_br_want want;
 
+	kernel_is_done = false;
 	/* an answer can bring the next operation at once */
 	memcpy(now, asked, n * sizeof(now[0]));
 	n_asked = 0;
 	for (i = 0; i < n; i++) {
 		if (dplane_ctx_get_op(now[i]) == DPLANE_OP_NEIGH_SET) {
-			answer_neigh(dplane_ctx_get_neigh_set(now[i]),
-				     dplane_ctx_is_withdrawn(now[i]));
+			if (!done)
+				answer_neigh(dplane_ctx_get_neigh_set(now[i]),
+					     dplane_ctx_is_withdrawn(now[i]));
 		} else if (dplane_ctx_get_op(now[i]) == DPLANE_OP_FDB_DEV_SET) {
 			struct dplane_fdb_dev *dev = dplane_ctx_get_fdb_dev(now[i]);
 
@@ -2284,6 +2309,16 @@ static void state_is(const char *name, uint16_t want)
 }
 
 /* The MAC of the route comes to a port here, or leaves it. Nobody has said the address */
+static void mac_comes_here(void)
+{
+	struct zebra_mac *mac = zebra_evpn_mac_lookup(evpn, &mac_a);
+
+	mac->own.host = ZEVPN_MAC_HOST_HEARD;
+	mac->own.remote = ZEVPN_MAC_REMOTE_NONE;
+	mac->fwd_info.local.ifindex = bond->ifindex;
+	zebra_evpn_mac_fwd_changed(mac);
+}
+
 static void mac_goes(bool here)
 {
 	struct zebra_mac *mac = zebra_evpn_mac_lookup(evpn, &mac_a);
@@ -2442,6 +2477,44 @@ static void late_address_alone(void)
 }
 
 /* Its MAC has gone when the question ends, or it has answered and ends long after */
+/*
+ * The question ends in front of its own result. A row in FAILED comes without a MAC, so a
+ * read tells the end as well as a message, and the two together tell of one end
+ */
+static void question_ends_early(void)
+{
+	static const char *const words[] = { "a message", "a read", "a message and a read",
+					     "a read and a message" };
+	const struct zneigh_row row = { .there = true, .state = NUD_FAILED };
+	unsigned int uses;
+	char name[128];
+
+	for (unsigned int i = 0; i < array_size(words); i++) {
+		ip = host(1);
+		clean();
+		route_in(evpn, 1, &mac_a, 0);
+		zneigh_start_ends();
+		settle();
+		uses = neigh_uses;
+		mac_comes_here();
+		work();
+		kernel_does_all();
+		kernel_find(svi10->ifindex, &ip)->row = row;
+		rows_are_read = i & 1;
+		row_told(svi10, &ip, &row, true);
+		rows_are_read = !rows_are_read;
+		if (i > 1)
+			row_told(svi10, &ip, &row, true);
+		rows_are_read = false;
+		answer_all();
+		settle();
+		snprintfrr(name, sizeof(name), "the end in front of the result, by %s", words[i]);
+		asked_again(name, uses, 1);
+		check(name, "remote a");
+		state_is(name, NUD_INCOMPLETE);
+	}
+}
+
 static void nobody_is_late(void)
 {
 	unsigned int uses = neigh_uses;
@@ -3654,6 +3727,7 @@ int main(int argc, char **argv)
 		alone(announced_in_vain);
 		alone(late_address_and_route);
 		alone(late_address_alone);
+		alone(question_ends_early);
 		alone(nobody_is_late);
 		alone(many_silent);
 		alone(announced_and_heard_by_a_peer);
