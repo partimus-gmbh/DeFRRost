@@ -761,6 +761,7 @@ tests/zebra/test_zebra_evpn_member.c
 tests/zebra/test_zebra_evpn_member.h
 tests/zebra/test_zebra_evpn_mh.c
 tests/zebra/test_zebra_evpn_mh_dp.c
+tests/zebra/test_zebra_evpn_mh_hosts.c
 tests/zebra/test_zebra_evpn_mh_loop.c
 tests/zebra/test_zebra_evpn_mh_model.c
 tests/zebra/test_zebra_evpn_mh_model.h
