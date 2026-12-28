@@ -312,6 +312,8 @@ static unsigned int kernel_misses;
 
 /* An operation on a neighbor writes nothing if the row is there as wished */
 static unsigned int neigh_operations, neigh_writes;
+/* questions for a row that the kernel has given up */
+static unsigned int neigh_uses;
 
 /* The one message of an operation, and what the kernel says to it */
 static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_dev_msg msg,
@@ -343,6 +345,14 @@ static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_de
 					       .err = kernel_refuses };
 	if (msg == ZFDB_DEV_MSG_DELETE && kernel_keeps)
 		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR, .err = kernel_keeps };
+	if (write->use) {
+		if (!at)
+			return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR,
+						       .err = ENOENT };
+		neigh_uses++;
+		at->row.state = NUD_INCOMPLETE;
+		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_TAKEN };
+	}
 	neigh_writes++;
 	if (msg == ZFDB_DEV_MSG_DELETE)
 		kernel_drop(at);
@@ -2327,7 +2337,7 @@ static void comes_with_its_mac(bool mark)
 	writes = neigh_writes;
 	zneigh_kick(evpn->binding, &ip);
 	settle();
-	nothing_written("the MAC is told again while the kernel asks", 0, before, writes);
+	nothing_written("the MAC is told again while the kernel asks", 1, before, writes);
 	state_is("the kernel still asks the host", NUD_PROBE);
 
 	mac_goes(false);
@@ -2353,6 +2363,106 @@ static void comes_with_its_mac(bool mark)
 }
 
 /* A port here hears the MAC, by the way that the bridge's message takes */
+/* Nobody has answered the kernel, and the row stays until the kernel clears it away */
+static void question_ends(const struct ipaddr *addr)
+{
+	const struct zneigh_row row = { .there = true, .state = NUD_FAILED };
+	struct kernel_row *at = kernel_find(svi10->ifindex, addr);
+
+	at->row = row;
+	row_told(svi10, addr, &row, true);
+	settle();
+}
+
+static void asked_again(const char *name, unsigned int before, unsigned int want)
+{
+	unsigned int count = neigh_uses - before;
+
+	printf("%s, %s, asked once more: %s\n", ipv6 ? "IPv6" : "IPv4", name,
+	       count == want ? "OK" : "failed");
+	if (count != want)
+		printf("  questions: %u, wanted: %u\n", count, want);
+	failed |= count != want;
+}
+
+/*
+ * A host comes with its MAC alone and gets its address later. The kernel tells nobody of
+ * a request that meets a row with the MAC, so what has asked in vain is asked again, once.
+ */
+static void gets_its_address_late(bool route_goes)
+{
+	const char *entry = route_goes ? "none" : "remote a";
+	unsigned int uses = neigh_uses;
+	char name[128];
+
+	ip = host(1);
+	clean();
+	route_in(evpn, 1, &mac_a, 0);
+	settle();
+	zneigh_start_ends();
+	settle();
+	mac_goes(true);
+	if (route_goes) {
+		route_ends(evpn, 1, &mac_a);
+		settle();
+	}
+	snprintfrr(name, sizeof(name), "a late address, the route %s",
+		   route_goes ? "goes" : "stays");
+	check(name, entry);
+	state_is(name, NUD_PROBE);
+	asked_again(name, uses, 0);
+	question_ends(&ip);
+	snprintfrr(name, sizeof(name), "a late address, the route %s, no answer",
+		   route_goes ? "goes" : "stays");
+	asked_again(name, uses, 1);
+	state_is(name, NUD_INCOMPLETE);
+	question_ends(&ip);
+	snprintfrr(name, sizeof(name), "a late address, the route %s, no answer again",
+		   route_goes ? "goes" : "stays");
+	asked_again(name, uses, 1);
+	check(name, entry);
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_STALE);
+	settle();
+	snprintfrr(name, sizeof(name), "a late address, the route %s, the host asks",
+		   route_goes ? "goes" : "stays");
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	check(name, "local a");
+	asked_again(name, uses, 1);
+}
+
+static void late_address_and_route(void)
+{
+	gets_its_address_late(false);
+}
+
+static void late_address_alone(void)
+{
+	gets_its_address_late(true);
+}
+
+/* Its MAC has gone when the question ends, or it has answered and ends long after */
+static void nobody_is_late(void)
+{
+	unsigned int uses = neigh_uses;
+
+	ip = host(1);
+	clean();
+	route_in(evpn, 1, &mac_a, 0);
+	settle();
+	zneigh_start_ends();
+	mac_goes(true);
+	mac_goes(false);
+	mac_goes(true);
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	check("it has answered", "local a");
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_PROBE);
+	question_ends(&ip);
+	asked_again("it has answered, and ends long after", uses, 0);
+	check("it has answered, and ends long after", "remote a");
+}
+
 static void mac_heard_here(void)
 {
 	mac_learned(plain_port(), &mac_a);
@@ -2943,6 +3053,23 @@ static void announced_before_its_mac(void)
 	wrote("announced, its MAC comes to the segment", writes, 1);
 }
 
+/* A claim is asked once, and whoever has it goes back to the route or to nobody */
+static void announced_in_vain(void)
+{
+	unsigned int uses = neigh_uses;
+
+	ip = host(1);
+	clean();
+	zneigh_start_ends();
+	bond_macs_learned();
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
+	settle();
+	state_is("announced, nobody answers", NUD_PROBE);
+	question_ends(&ip);
+	asked_again("announced, nobody answers", uses, 0);
+	check("announced, nobody answers", "none");
+}
+
 /*
  * The same at the node that hears the host over the overlay: no port of it learns the MAC,
  * the peer's route of the MAC brings it.
@@ -3147,6 +3274,39 @@ static void many_announced(enum where place)
 	}
 	snprintfrr(name, sizeof(name), "many claims, %s", where_names[place]);
 	wrote(name, writes, segment ? MANY_CLAIMS : 0);
+}
+
+/* One question more for each host that has not answered, and that is the end of it */
+static void many_silent(void)
+{
+	struct ipaddr addr[16], node = vtep(8);
+	unsigned int uses = neigh_uses, operations;
+
+	zneigh_start_ends();
+	ip = one_of_many(0);
+	for (unsigned int i = 0; i < MANY_CLAIMS; i += array_size(addr)) {
+		for (unsigned int j = 0; j < array_size(addr); j++) {
+			addr[j] = one_of_many(i + j);
+			zebra_evpn_rem_macip_add(evpn->vni, &mac_a, IPADDRSZ(&addr[j]), &addr[j],
+						 0, 0, ++sequence, &node, zero_esi, &node, 1);
+		}
+		if (i)
+			mac_goes(false);
+		settle();
+		mac_goes(true);
+		operations = neigh_operations;
+		for (unsigned int round = 0; round < 3; round++)
+			for (unsigned int j = 0; j < array_size(addr); j++)
+				question_ends(&addr[j]);
+		if (neigh_operations - operations != array_size(addr))
+			break;
+		for (unsigned int j = 0; j < array_size(addr); j++)
+			zebra_evpn_rem_macip_del(evpn->vni, &mac_a, IPADDRSZ(&addr[j]), &addr[j],
+						 &node, 1);
+		settle();
+		memset(kernel, 0, sizeof(kernel));
+	}
+	asked_again("many hosts that never answer", uses, MANY_CLAIMS);
 }
 
 static void many_at_the_segment(void)
@@ -3458,6 +3618,11 @@ int main(int argc, char **argv)
 		alone(announced_and_missed);
 		alone(leftover_and_missed);
 		alone(announced_and_gone);
+		alone(announced_in_vain);
+		alone(late_address_and_route);
+		alone(late_address_alone);
+		alone(nobody_is_late);
+		alone(many_silent);
 		alone(announced_and_heard_by_a_peer);
 		alone(old_route_over_a_claim);
 		alone(new_route_over_a_claim);
