@@ -2890,10 +2890,11 @@ no BUM traffic of the overlay out to its segments until bgpd is back and has
 waited its 3 seconds. Another PE of the segment forwards it meanwhile. With graceful
 restart the PE forwards on, whether bgpd was stopped or crashed, until the new bgpd
 has the routes or the restart time is over. Beside PEs that keep its routes for that
-time nothing changes at the segment.
+time nothing changes at the segment. That is so at an all-active segment. The VLANs of
+the other modes close when bgpd ends, see :ref:`evpn-single-active-segments`.
 
-**Do not use graceful restart of bgpd for L2VPN EVPN on a segment that is shared with a
-PE that has none for EVPN.** SR OS is one, as seen with 25.10 and 26.3. When the session
+**Do not use graceful restart of bgpd for L2VPN EVPN on an all-active segment that is
+shared with a PE that has none for EVPN.** SR OS is one, as seen with 25.10 and 26.3. When the session
 ends this PE has left the segment for it, so it becomes the DF as well after its own
 delay, 3 seconds by default, and lets out at the segment what this PE floods to it, while
 this PE forwards on. Until bgpd is back the hosts get the overlay's broadcast twice, and
