@@ -2297,10 +2297,46 @@ static enum evpn_df_wait df_wait_of(const struct bgp_evpn_es *es, unsigned int *
 	return es->df_first.wait == EVPN_DF_WAIT_BEFORE ? EVPN_DF_WAIT_BEFORE : EVPN_DF_WAIT_OVER;
 }
 
+/*
+ * While something waits for the routes of the neighbors: the next one behind node that is
+ * configured and did not send them all.
+ */
+static const struct peer *df_awaited(const struct bgp_evpn_es *es, const struct listnode **node)
+{
+	const struct bgp *bgp = bgp_get_evpn();
+	const struct peer *peer;
+
+	if (!bgp || (bgp_evpn_first_routes_in() && !df_table_waits(es)))
+		return NULL;
+	for (*node = *node ? listnextnode(*node) : listhead(bgp->peer); *node;
+	     *node = listnextnode(*node)) {
+		peer = listgetdata(*node);
+		if (peer->afc[AFI_L2VPN][SAFI_EVPN] && peer_is_config_node(peer) &&
+		    !CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) &&
+		    !(df_session_up(peer) && peer->evpn_told))
+			return peer;
+	}
+	return NULL;
+}
+
 static void df_wait_json(const struct bgp_evpn_es *es, json_object *json)
 {
 	char why[FIRST_ROUTES_WHY_LEN];
+	const struct listnode *node = NULL;
+	json_object *json_peers = NULL, *json_peer;
+	const struct peer *peer;
 	unsigned int rest;
+
+	while ((peer = df_awaited(es, &node))) {
+		if (!json_peers)
+			json_peers = json_object_new_array();
+		json_peer = json_object_new_object();
+		json_object_string_add(json_peer, "peer", peer->host);
+		json_object_boolean_add(json_peer, "established", df_session_up(peer));
+		json_object_array_add(json_peers, json_peer);
+	}
+	if (json_peers)
+		json_object_object_add(json, "awaitedNeighbors", json_peers);
 
 	json_object_boolean_add(json, "firstRoutesIn", bgp_evpn_first_routes_in());
 	bgp_evpn_first_routes_why(why, sizeof(why));
@@ -2317,10 +2353,15 @@ static void df_wait_json(const struct bgp_evpn_es *es, json_object *json)
 static void df_wait_show(struct vty *vty, const struct bgp_evpn_es *es)
 {
 	char why[FIRST_ROUTES_WHY_LEN];
+	const struct listnode *node = NULL;
+	const struct peer *peer;
 	unsigned int rest;
 
 	bgp_evpn_first_routes_why(why, sizeof(why));
 	vty_out(vty, " First routes of the neighbors: %s\n", why[0] ? why : "in");
+	while ((peer = df_awaited(es, &node)))
+		vty_out(vty, "  awaited: %s, %s\n", peer->host,
+			df_session_up(peer) ? "did not send its End-of-RIB" : "has no session");
 	vty_out(vty, " Wait for the other nodes: %s", df_wait_text(df_wait_of(es, &rest)));
 	if (rest)
 		vty_out(vty, ", %u s left", (rest + 999) / 1000);
