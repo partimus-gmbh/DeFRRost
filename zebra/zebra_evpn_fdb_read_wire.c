@@ -17,8 +17,10 @@
 #include "zebra/debug.h"
 #include "zebra/interface.h"
 #include "zebra/zebra_dplane.h"
+#include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_fdb_read.h"
 #include "zebra/zebra_evpn_fdb_read_wire.h"
+#include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_mh_hosts_wire.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_ns.h"
@@ -29,6 +31,8 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZFDB_READ, "EVPN bridge reads");
 
 /* The dataplane took no read: how long until it is asked again */
 #define ZFDB_READ_UNSENT_MSEC 1000
+/* A read failed */
+#define ZFDB_READ_AGAIN_SEC 30
 
 PREDECL_RBTREE_UNIQ(read_bridges);
 
@@ -37,6 +41,8 @@ struct read_bridge {
 	struct read_bridges_item item;
 	ifindex_t ifindex;
 	struct zfdb_read read;
+	/* the last one that ended has failed */
+	bool failed;
 };
 
 static int read_bridge_cmp(const struct read_bridge *a, const struct read_bridge *b)
@@ -50,6 +56,7 @@ static struct {
 	struct read_bridges_head bridges;
 	/* begins what is due on every bridge */
 	struct event *begins;
+	struct event *again;
 	/* the number of the last read: no two have the same */
 	uint32_t number;
 	/* since zebra started: who asked, and the reads that took */
@@ -60,7 +67,8 @@ static struct {
 
 static void read_bridge_rests(struct read_bridge *bridge)
 {
-	if (!zfdb_read_idle(&bridge->read))
+	/* one that failed is open until it was read */
+	if (!zfdb_read_idle(&bridge->read) || bridge->failed)
 		return;
 	read_bridges_del(&reads.bridges, bridge);
 	XFREE(MTYPE_ZFDB_READ, bridge);
@@ -116,16 +124,57 @@ static void read_bridges_wake(enum zfdb_read_next next)
 		event_add_event(zrouter.master, read_bridges_begin, NULL, 0, &reads.begins);
 }
 
-void zfdb_read_hosts(const struct interface *br_if, vlanid_t vid)
+static struct read_bridge *read_bridge_get(ifindex_t ifindex)
 {
-	const struct read_bridge key = { .ifindex = br_if->ifindex };
+	const struct read_bridge key = { .ifindex = ifindex };
 	struct read_bridge *bridge = read_bridges_find(&reads.bridges, &key);
 
-	if (!bridge) {
-		bridge = XCALLOC(MTYPE_ZFDB_READ, sizeof(*bridge));
-		bridge->ifindex = br_if->ifindex;
-		read_bridges_add(&reads.bridges, bridge);
+	if (bridge)
+		return bridge;
+	bridge = XCALLOC(MTYPE_ZFDB_READ, sizeof(*bridge));
+	bridge->ifindex = ifindex;
+	read_bridges_add(&reads.bridges, bridge);
+	return bridge;
+}
+
+/* Nobody knows which rows a read that failed has left out: all of them are read */
+static void read_bridges_again(struct event *event)
+{
+	struct read_bridge *bridge;
+
+	frr_each (read_bridges, &reads.bridges, bridge) {
+		if (!bridge->failed)
+			continue;
+		bridge->failed = false;
+		reads.asked++;
+		read_bridges_wake(zfdb_read_ask(&bridge->read, 0));
 	}
+}
+
+static void read_bridge_failed(struct read_bridge *bridge)
+{
+	bridge->failed = true;
+	event_add_timer(zrouter.master, read_bridges_again, NULL, ZFDB_READ_AGAIN_SEC,
+			&reads.again);
+}
+
+static void read_failed_at(struct zebra_evpn *zevpn, void *arg)
+{
+	const struct interface *br_if = zevpn->binding ? zevpn->binding->bridge_if : NULL;
+
+	if (br_if)
+		read_bridge_failed(read_bridge_get(br_if->ifindex));
+}
+
+void zfdb_read_all_failed(void)
+{
+	zevpn_l2_walk(read_failed_at, NULL);
+}
+
+void zfdb_read_hosts(const struct interface *br_if, vlanid_t vid)
+{
+	struct read_bridge *bridge = read_bridge_get(br_if->ifindex);
+
 	reads.asked++;
 	read_bridges_wake(zfdb_read_ask(&bridge->read, vid));
 }
@@ -149,6 +198,9 @@ void zfdb_read_ended(const struct zebra_dplane_ctx *ctx)
 	bridge = number ? read_bridges_find(&reads.bridges, &key) : NULL;
 	if (!bridge)
 		return;
+	if (dplane_ctx_get_status(ctx) != ZEBRA_DPLANE_REQUEST_SUCCESS &&
+	    number == bridge->read.number)
+		read_bridge_failed(bridge);
 	read_bridges_wake(zfdb_read_done(&bridge->read, number));
 	read_bridge_rests(bridge);
 	zevpn_hosts_read();
@@ -175,6 +227,7 @@ void zfdb_read_terminate(void)
 	struct read_bridge *bridge;
 
 	event_cancel(&reads.begins);
+	event_cancel(&reads.again);
 	while ((bridge = read_bridges_pop(&reads.bridges)))
 		XFREE(MTYPE_ZFDB_READ, bridge);
 }
