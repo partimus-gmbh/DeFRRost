@@ -56,6 +56,15 @@ extern void bgp_evpn_attach_left(struct bgp_evpn_attachment *att);
 /* The instance that dom runs over. NULL: there is no dom, or it runs nowhere. */
 extern struct bgp *bgp_evpn_domain_transport(const struct bgp_evpn_domain *dom);
 
+/*
+ * The instance that the domain of the tenant bgp_vrf runs over, by the tenant's
+ * link. NULL: it has no link, or its domain runs nowhere. A lookup: a pass over
+ * many routes asks once and carries the answer.
+ */
+extern struct bgp *bgp_evpn_tenant_transport(const struct bgp *bgp_vrf);
+/* The same by the name of the tenant's Linux VRF. */
+extern struct bgp *bgp_evpn_vrf_transport(const char *vrf);
+
 /* The attachment behind att, by the names of the domains; the first one for NULL. NULL: none */
 extern struct bgp_evpn_attachment *bgp_evpn_attachment_next(const struct bgp_evpn_attachment *att);
 

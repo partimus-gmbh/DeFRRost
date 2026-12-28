@@ -79,3 +79,17 @@ struct bgp_evpn_attachment *bgp_evpn_attachment_next(const struct bgp_evpn_attac
 		dom = bgp_evpn_domain_next(dom);
 	return dom ? dom->attachment : NULL;
 }
+
+struct bgp *bgp_evpn_vrf_transport(const char *vrf)
+{
+	return bgp_evpn_domain_transport(bgp_evpn_domain_of_vrf(vrf));
+}
+
+struct bgp *bgp_evpn_tenant_transport(const struct bgp *bgp_vrf)
+{
+	if (bgp_vrf->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+		return bgp_evpn_vrf_transport(VRF_DEFAULT_NAME);
+	if (bgp_vrf->inst_type == BGP_INSTANCE_TYPE_VRF)
+		return bgp_evpn_vrf_transport(bgp_vrf->name);
+	return NULL;
+}

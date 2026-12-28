@@ -1654,7 +1654,7 @@ static void mevpn_vrf_rd_pip_apply(struct bgp *bgp_vrf, const struct mevpn_ipvrf
  */
 static void mevpn_vrf_rt2_apply(struct bgp *bgp_vrf, bool asymmetric)
 {
-	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct bgp *bgp_evpn = bgp_evpn_tenant_transport(bgp_vrf);
 	struct listnode *node;
 	struct evpn_bd *vpn;
 

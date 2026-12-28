@@ -290,7 +290,7 @@ void bgp_evpn_vrf_want_get(const struct bgp *bgp_vrf, struct bgp_evpn_vrf_want *
 static void vrf_want_rd(const struct bgp *bgp_vrf, const struct bgp_evpn_vrf_want *want,
 			struct prefix_rd *prd)
 {
-	const struct bgp *bgp_evpn = bgp_get_evpn();
+	const struct bgp *bgp_evpn = bgp_evpn_tenant_transport(bgp_vrf);
 	struct in_addr router_id = {};
 
 	if (want->rd_cfgd) {
@@ -317,14 +317,12 @@ static bool pip_ip_same(const struct ipaddr *a, const struct ipaddr *b)
  */
 static void pip_publish(struct bgp *bgp_vrf)
 {
-	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct bgp *bgp_evpn = bgp_evpn_tenant_transport(bgp_vrf);
 	struct listnode *node = NULL;
 	struct evpn_bd *vpn = NULL;
 
-	if (!is_evpn_enabled())
+	if (!bgp_evpn)
 		return;
-	/* EVPN is on in the process: there is an EVPN instance */
-	assert(bgp_evpn);
 	bgp_evpn_type5_vrf_pass(bgp_vrf);
 	for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn))
 		update_routes_for_vni(bgp_evpn, vpn);

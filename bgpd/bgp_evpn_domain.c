@@ -31,6 +31,7 @@ DECLARE_HASH(bgp_evpn_domains, struct bgp_evpn_domain, item, domain_cmp, domain_
 /* The Linux VRF of a link, in the order of their names. */
 struct linked_vrf {
 	char name[VRF_NAMSIZ];
+	const struct bgp_evpn_domain *dom;
 };
 
 static struct {
@@ -158,11 +159,15 @@ static void linked_vrfs_make(void)
 {
 	const struct bgp_evpn_domain_link *link;
 	const struct bgp_evpn_domain *dom;
+	struct linked_vrf *linked;
 
 	darr_reset(edom.vrfs);
 	frr_each (bgp_evpn_domains_const, &edom.domains, dom)
-		darr_foreach_p (dom->links, link)
-			strlcpy(darr_append(edom.vrfs)->name, link->vrf, VRF_NAMSIZ);
+		darr_foreach_p (dom->links, link) {
+			linked = darr_append(edom.vrfs);
+			strlcpy(linked->name, link->vrf, sizeof(linked->name));
+			linked->dom = dom;
+		}
 	if (edom.vrfs)
 		qsort(edom.vrfs, darr_len(edom.vrfs), sizeof(*edom.vrfs), linked_vrf_cmp);
 }
@@ -180,11 +185,20 @@ void bgp_evpn_domain_update_end(void)
 	linked_vrfs_make();
 }
 
+const struct bgp_evpn_domain *bgp_evpn_domain_of_vrf(const char *vrf)
+{
+	const struct linked_vrf *linked;
+
+	/* an element starts with its name */
+	linked = edom.vrfs ? bsearch(vrf, edom.vrfs, darr_len(edom.vrfs), sizeof(*edom.vrfs),
+				     linked_vrf_cmp)
+			   : NULL;
+	return linked ? linked->dom : NULL;
+}
+
 bool bgp_evpn_domain_vrf_linked(const char *vrf)
 {
-	/* an element starts with its name */
-	return edom.vrfs &&
-	       bsearch(vrf, edom.vrfs, darr_len(edom.vrfs), sizeof(*edom.vrfs), linked_vrf_cmp);
+	return bgp_evpn_domain_of_vrf(vrf);
 }
 
 size_t bgp_evpn_domain_links_compared(void)
