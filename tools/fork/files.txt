@@ -450,6 +450,7 @@ tests/bgpd/test_bgp_model_evpn_rules.c
 tests/bgpd/test_bgp_model_evpn_settings.h
 tests/bgpd/test_bgp_model_evpn_underlay_end.c
 tests/bgpd/test_bgp_model_evpn_underlay_end.h
+tests/bgpd/test_bgp_model_evpn_use.c
 tests/bgpd/test_bgp_model_evpn_waits.c
 tests/bgpd/test_bgp_model_evpn_zebra.c
 tests/bgpd/test_bgp_model_evpn_zebra.h
