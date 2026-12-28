@@ -4526,6 +4526,13 @@ static bool port_left(void)
 	s = scene_right();
 	s.loop.phase = ZEVPN_DP_LOOKING;
 	ok = shut_is(&s, ACC, false) && ok;
+	/* what the pass saw is of the device that had the number before */
+	s = scene_right();
+	s.remade = ACC;
+	ok = shut_is(&s, ACC, false) && ok;
+	s = scene_shut();
+	s.remade = PORT;
+	ok = shut_is(&s, PORT, false) && ok;
 	/* no pass asks a device that can have no filter */
 	s = scene_right();
 	return shut_is(&s, ACC + 100, true) && ok;
