@@ -1094,7 +1094,9 @@ hear it behind the routes, those included that come from another table:
 - A VRF that imports routes from another one, by name or by route target, also
   waits for that one. By route target every VRF that exports to the VPN counts.
 - A VRF that imports from the VPN also waits for L2VPN EVPN, whose labeled IP
-  prefix routes come that way.
+  prefix routes come that way. It does not wait for the neighbors of the VPN
+  itself, whose address families have no graceful restart here: a route of such a
+  neighbor that comes later than the end of the VRF's wait is missing in between.
 - End-of-RIB of L2VPN EVPN waits for the VRFs that advertise their unicast routes
   as IP prefix routes.
 - End-of-RIB of the VPN waits for the VRFs that export to it, and for L2VPN EVPN.
