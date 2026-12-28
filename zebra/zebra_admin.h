@@ -167,7 +167,11 @@ struct zebra_admin_env {
 
 /* some reason holds the link down */
 extern bool zebra_admin_holds(const struct zebra_admin *adm);
-/* without the reason the link would be down all the same, as far as the record knows */
+/*
+ * Without the reason the link would be down all the same, as far as the record knows. A
+ * reason that asks for protodown says nothing here: most links refuse it, and the kernel
+ * says whether one has it.
+ */
 extern bool zebra_admin_holds_beside(const struct zebra_admin *adm, enum zebra_admin_reason reason);
 
 /* what ev and env at the time now ask for. adm->timer_at is when to come back */

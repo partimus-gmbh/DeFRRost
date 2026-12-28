@@ -35,7 +35,9 @@ struct zebra_es_conf {
 	esi_t esi;
 	/* empty: the segment has no port */
 	char ifname[IFNAMSIZ];
+	/* port-active is one form of it (RFC 9786): one node serves all VLANs of the port */
 	bool single_active;
+	bool port_active;
 	bool disabled;
 };
 

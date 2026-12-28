@@ -48,6 +48,13 @@ extern void zebra_if_admin_fini(struct interface *ifp);
  */
 extern bool zebra_if_bond_can_pass(const struct interface *ifp, bool members);
 
+/*
+ * By what the kernel says now: whether the bond speaks LACP, and whether it hears a
+ * partner on one of its members. False both if there is no answer.
+ */
+extern void zebra_if_bond_lacp(const struct interface *ifp, const struct list *members, bool *lacp,
+			       bool *partner);
+
 /* What holds the link of ifp down beside the operator, nothing if nothing does. */
 extern void zebra_if_admin_show(struct vty *vty, const struct interface *ifp);
 extern void zebra_if_admin_show_json(struct json_object *json, const struct interface *ifp);

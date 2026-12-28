@@ -12,6 +12,7 @@ class TestZebraEvpnMhSignal(frrtest.TestMultiOut):
 # the checks of the program, in the order it runs them
 CASES = [
     "by hand",
+    "what else holds the links",
     "the sign: every fact at any time",
     "two links of a host with active-backup",
     "two links of a bond with LACP",

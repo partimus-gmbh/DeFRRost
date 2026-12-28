@@ -229,6 +229,7 @@ static void es_conf_pass(void)
 			break;
 		}
 	}
+	zebra_evpn_es_signal_confs();
 
 	darr_free(steps);
 	darr_free(segments);
@@ -248,7 +249,9 @@ static int es_conf_load(const struct lyd_node *dnode, void *arg)
 	if (yang_dnode_exists(dnode, "interface"))
 		strlcpy(entry->ifname, yang_dnode_get_string(dnode, "interface"),
 			sizeof(entry->ifname));
-	entry->single_active = yang_dnode_get_enum(dnode, "mode");
+	entry->port_active = !strcmp(yang_dnode_get_string(dnode, "mode"), "port-active");
+	entry->single_active = entry->port_active ||
+			       !strcmp(yang_dnode_get_string(dnode, "mode"), "single-active");
 	entry->disabled = !strcmp(yang_dnode_get_string(dnode, "admin-state"), "disable");
 	return YANG_ITER_CONTINUE;
 }

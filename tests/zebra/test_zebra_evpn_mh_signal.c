@@ -891,6 +891,27 @@ static size_t walk_world(bool lacp)
 
 /* ---- by hand: what the text of the interface says ---- */
 
+/* What else holds a link that the sign holds down */
+static bool beside_by_hand(void)
+{
+	const uint32_t sign = ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_SIGNAL);
+	struct zebra_admin adm = { .reasons = sign, .held = true };
+	bool ok = !zebra_admin_holds_beside(&adm, ZEBRA_ADMIN_SIGNAL);
+
+	/* it asks for protodown, which the link may refuse */
+	adm.reasons = sign | ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY);
+	ok &= !zebra_admin_holds_beside(&adm, ZEBRA_ADMIN_SIGNAL);
+	adm.reasons = sign | ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_UPLINKS);
+	ok &= zebra_admin_holds_beside(&adm, ZEBRA_ADMIN_SIGNAL);
+	adm.reasons = sign | ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_OPERATOR);
+	ok &= zebra_admin_holds_beside(&adm, ZEBRA_ADMIN_SIGNAL);
+	/* somebody had set it down before */
+	adm = (struct zebra_admin){ .reasons = sign };
+	ok &= zebra_admin_holds_beside(&adm, ZEBRA_ADMIN_SIGNAL);
+	adm = (struct zebra_admin){};
+	return ok && !zebra_admin_holds_beside(&adm, ZEBRA_ADMIN_SIGNAL);
+}
+
 static bool by_hand(void)
 {
 	struct zevpn_signal_facts f = {
@@ -997,6 +1018,7 @@ int main(void)
 	char what[128];
 
 	check("by hand", by_hand());
+	check("what else holds the links", beside_by_hand());
 	alone = walk_alone();
 	check("the sign: every fact at any time", !failures);
 	links[0] = walk_world(false);
