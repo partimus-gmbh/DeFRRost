@@ -3137,6 +3137,38 @@ static void announced_and_missed(void)
 	wrote("announced, a look misses the row, tried again", writes, 1);
 }
 
+/*
+ * A peer has the address with another MAC now. A read of the table shows the row from
+ * before while the write is out, and then the host from before takes its address back.
+ */
+static void announced_behind_an_old_read(void)
+{
+	struct zneigh_row old = {
+		.whose = ZNEIGH_SYNC,
+		.there = true,
+		.synced = true,
+		.of_read = true,
+		.state = NUD_STALE,
+		.mac = mac_a,
+	};
+
+	ip = host(1);
+	clean();
+	zneigh_start_ends();
+	bond_macs_learned();
+	peer_has(1, &mac_a);
+	settle();
+	peer_has(1, &mac_b);
+	work();
+	zneigh_row_heard(svi10, &ip, &old);
+	check("an old row is read while the write is out", "local b by the peer not active");
+	answer_all();
+	kernel_has(svi10, 1, ZNEIGH_SYNC, &mac_a, NUD_STALE);
+	check("announced behind an old read", "local a not active");
+	settle();
+	state_is("announced behind an old read, the kernel asks", NUD_PROBE);
+}
+
 static void leftover_and_missed(void)
 {
 	zneigh_start_ends();
@@ -3616,6 +3648,7 @@ int main(int argc, char **argv)
 		alone(announced_before_the_peers_mac);
 		alone(announced_and_asked_before_its_mac);
 		alone(announced_and_missed);
+		alone(announced_behind_an_old_read);
 		alone(leftover_and_missed);
 		alone(announced_and_gone);
 		alone(announced_in_vain);

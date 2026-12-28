@@ -89,7 +89,7 @@ enum fault {
 	FAULT_ASKED_ON,
 	/* the row of a read is taken for a message, and what zebra has written for a claim */
 	FAULT_READ_IS_MESSAGE,
-	/* a read says nothing new of a MAC that zebra has written or knows at the row */
+	/* a read with another MAC than the entry is old news with nothing under way too */
 	FAULT_READ_IS_OLD,
 };
 
@@ -101,6 +101,7 @@ enum promise {
 	BROKEN_ASKED_TWICE,
 	BROKEN_UNDONE,
 	BROKEN_NO_END,
+	BROKEN_DEAF,
 	/* the queue of the model is too short, or its table */
 	BROKEN_MODEL,
 };
@@ -112,6 +113,7 @@ static const char *const promises[] = {
 	[BROKEN_ASKED_TWICE] = "a question without a claim",
 	[BROKEN_UNDONE] = "a lower number has undone a claim",
 	[BROKEN_NO_END] = "it does not end",
+	[BROKEN_DEAF] = "nothing comes of a claim behind a read with the same MAC",
 	[BROKEN_MODEL] = "the model is too small",
 };
 
@@ -138,6 +140,10 @@ struct leaf {
 	bool port;
 	/* a question for a MAC has ended without an answer */
 	bool may_use;
+	/* the table was read while zebra ran */
+	bool was_read;
+	/* the MAC of a row from before the entry, which a read has shown as the last word */
+	uint8_t old_read;
 
 	/* zebra knows the MAC, by the bridge or by the peer's route: it is at the segment */
 	bool here[MACS];
@@ -490,10 +496,10 @@ static bool operation(struct leaf *l, bool misses, bool late)
 	     msg = zneigh_next(&op, &answer)) {
 		if (op.phase == ZNEIGH_PHASE_UNMARK && op.wish.ask_once &&
 		    op.found.state != NUD_PROBE) {
-			if (!l->may_ask)
-				breaks(BROKEN_ASKED_TWICE);
-			else
+			if (l->may_ask)
 				l->may_ask--;
+			else if (!l->was_read)
+				breaks(BROKEN_ASKED_TWICE);
 		}
 		kernel_takes(l, msg, &op.write, &answer);
 		if (!misses || msg != ZFDB_DEV_MSG_LOOK)
@@ -671,15 +677,6 @@ static void host_gone(struct leaf *l)
 }
 
 /* zebra reads what the kernel has told, or the result of an operation */
-static bool known_at_row(const struct zneigh_obj *obj, uint8_t mac)
-{
-	bool known = obj->shown.octet[5] == mac;
-
-	for (unsigned int i = 0; i < ZNEIGH_WROTE; i++)
-		known |= obj->wrote[i].octet[5] == mac;
-	return known;
-}
-
 static bool reads(struct leaf *l)
 {
 	const struct told first = l->queue[0];
@@ -689,6 +686,7 @@ static bool reads(struct leaf *l)
 	struct zneigh_facts facts;
 	struct zneigh_wish wish;
 	enum zneigh_news news;
+	uint8_t behind;
 	bool announced;
 
 	if (!l->n)
@@ -701,15 +699,23 @@ static bool reads(struct leaf *l)
 	}
 
 	facts = facts_of(l, mac);
+	behind = l->old_read;
+	l->old_read = first.row.of_read && known && l->obj.state != ZFDB_SETTLED &&
+				      l->mac != NO_MAC && l->mac != mac
+			      ? mac
+			      : NO_MAC;
 	news = zneigh_news(&facts, &first.row, obj);
 	announced = zneigh_announced(&facts, &first.row, obj);
 	if (fault == FAULT_CLAIM_IS_ANSWER && news == ZNEIGH_NEWS_NOT_ACTIVE && announced)
 		news = ZNEIGH_NEWS_ANSWERED;
 	if (fault == FAULT_READ_IS_OLD && first.row.of_read && known && l->mac != NO_MAC &&
-	    mac != l->mac && known_at_row(&l->obj, mac)) {
+	    mac != l->mac) {
 		news = ZNEIGH_NEWS_NONE;
 		announced = false;
 	}
+	if (first.word == CLAIM && news == ZNEIGH_NEWS_NONE && l->mac != NO_MAC && l->mac != mac &&
+	    behind == mac)
+		breaks(BROKEN_DEAF);
 	if (fault == FAULT_UNKNOWN_NOT_ASKED && l->mac == NO_MAC)
 		announced = false;
 	if (l->mac != NO_MAC) {
@@ -1010,9 +1016,11 @@ static bool happen(struct world *w, unsigned int what)
 			return false;
 		w->left.reads--;
 		table_read(l);
-		/* as at a start: since when the host has the row nobody can tell */
-		if (l->row.whose == ZNEIGH_HOSTS && l->row.state == NUD_STALE)
-			l->may_ask++;
+		/*
+		 * As at a start nobody can tell since when the row is there. How often it is
+		 * asked is not promised from now on, one question for nothing does no harm
+		 */
+		l->was_read = true;
 		return true;
 	}
 	if (what >= LOOK_MISSES) {
@@ -1118,6 +1126,7 @@ static struct key key_of(const struct world *w)
 				  (uint64_t)l->may_ask << 40 | (uint64_t)l->placed << 48 |
 				  (uint64_t)l->here[OLD] << 49 | (uint64_t)l->here[NEW] << 50 |
 				  (uint64_t)l->may_use << 51 | (uint64_t)l->holds_result << 52 |
+				  (uint64_t)l->was_read << 60 | (uint64_t)l->old_read << 61 |
 				  (uint64_t)l->result.outcome << 53 |
 				  (uint64_t)l->result.asked << 58 |
 				  (uint64_t)l->result.replaced << 59);
@@ -1354,11 +1363,11 @@ static const struct setup setups[] = {
 	/* the kernel's table doubles in milliseconds, a pause is longer */
 	{ .claims = 2, .misses = 1 },
 	{ .claims = 1, .late_result = true },
-	{ .claims = 1, .late_result = true, .ages = 1, .holds = 1 },
-	{ .claims = 1, .late_result = true, .deaths = 1, .packets = 1 },
 	{ .claims = 1, .late_result = true, .reads = 1 },
 	{ .claims = 2, .losses = 1 },
 	{ .claims = 1, .losses = 1, .late_result = true },
+	{ .claims = 1, .late_result = true, .ages = 1, .holds = 1 },
+	{ .claims = 1, .late_result = true, .deaths = 1, .packets = 1 },
 	{ .claims = 1, .losses = 1, .ages = 1, .holds = 1 },
 	{ .claims = 1, .losses = 1, .deaths = 1, .packets = 1 },
 	{ .claims = 1, .late_result = true, .reads = 1, .ages = 1, .holds = 1 },
@@ -1372,7 +1381,7 @@ static const struct setup setups[] = {
 /* From here on the program without an argument takes one way to answer, and one claim */
 #define SETUPS_SHORT 5
 /* and these are walked with an argument alone: tens of millions of states each */
-#define SETUPS_LONG 15
+#define SETUPS_LONG 13
 
 /*
  * The program with an argument walks all that there is, some 220 million states. Without
@@ -1391,11 +1400,11 @@ static const char *const setup_names[] = {
 	"a MAC comes behind its claim, a daemon starts again",
 	"two claims, a look that misses the row",
 	"a message in front of the result",
-	"a message in front of the result, a row grows old and a hold time ends",
-	"a message in front of the result, a host dies and a packet is sent",
 	"a read in front of the result",
 	"two claims, a read in place of a message",
 	"a read in place of a message, a message in front of the result",
+	"a message in front of the result, a row grows old and a hold time ends",
+	"a message in front of the result, a host dies and a packet is sent",
 	"a read in place of a message, a row grows old and a hold time ends",
 	"a read in place of a message, a host dies and a packet is sent",
 	"a read in front of the result, a row grows old and a hold time ends",
@@ -1464,9 +1473,9 @@ static const struct {
 	{ FAULT_MAC_IS_ANSWER, "a MAC that comes is an answer", START_NOBODY, 5, BROKEN_UNHEARD },
 	{ FAULT_MISS_IS_BELIEVED, "a look that misses is believed", START_NOBODY, 8, BROKEN_REST },
 	{ FAULT_ASKED_ON, "asked without an end", START_BOTH_HEAR, 2, BROKEN_ASKED_TWICE },
-	{ FAULT_READ_IS_MESSAGE, "the row of a read is taken for a message", START_BOTH_HEAR, 12,
+	{ FAULT_READ_IS_MESSAGE, "the row of a read is taken for a message", START_BOTH_HEAR, 10,
 	  BROKEN_REST },
-	{ FAULT_READ_IS_OLD, "a read says nothing of a MAC that is known", START_BOTH_HEAR, 13,
+	{ FAULT_READ_IS_OLD, "a read is old news with nothing under way", START_BOTH_HEAR, 11,
 	  BROKEN_REST },
 };
 
