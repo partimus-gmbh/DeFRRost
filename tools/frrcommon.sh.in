@@ -242,21 +242,67 @@ evpn_ports_open() {
 	[ -f "$V_PATH/evpn-closed.tc" ]
 }
 
-# The kernel has each filter that the file puts at port $1, and none that it deletes
-evpn_port_closed() {
-	local words dev="$1" shown
-	[ -e "/sys/class/net/$dev" ] || return 0
+# When process $1 began, in ticks since the boot. Another one that gets its number has another time.
+proc_began() {
+	local stat
+	stat="$(cat "/proc/$1/stat" 2> /dev/null)"
+	# the name of the program can have blanks and parentheses, the state is behind it
+	set -- ${stat##*) }
+	echo "${20}"
+}
+
+# The process $1 that began at $2
+proc_runs() {
+	kill -0 "$1" 2> /dev/null && [ "$(proc_began "$1")" = "$2" ]
+}
+
+# zebra is dead, and its number $2 in pidfile $1 has gone to another process. A file that is
+# older than the pidfile is one of the zebra before, whose number can have been the same.
+zebra_is_another() {
+	local began
+	evpn_ports_open && [ ! "$1" -nt "$V_PATH/evpn-closed.tc" ] || return 1
+	began="$(sed -n "s/^# process $2 //p" "$V_PATH/evpn-closed.tc")"
+	[ -n "$began" ] && [ "$(proc_began "$2")" != "$began" ]
+}
+
+# The file knows a port by its index, the name can be another one behind the end of zebra, or
+# that of another device: names[INDEX] is the name now. A device that is gone has none.
+evpn_read_names() {
+	local link index
+	names=()
+	for link in /sys/class/net/*; do
+		{ read -r index < "$link/ifindex"; } 2> /dev/null && names[$index]="${link##*/}"
+	done
+}
+
+# The commands of the file for the ports that are there, or for the one with index $1
+evpn_closing_commands() {
+	local words dev=
 	while read -r -a words; do
-		[ "${words[0]}" = "filter" ] && [ "${words[3]}" = "$dev" ] || continue
+		if [ "${words[0]} ${words[1]}" = "# port" ]; then
+			dev="${names[${words[2]}]}"
+			[ -z "$1" ] || [ "$1" = "${words[2]}" ] || dev=
+		elif [ -n "$dev" ] && [ "${words[2]}" = "dev" ]; then
+			words[3]="$dev"
+			echo "${words[*]}"
+		fi
+	done < "$V_PATH/evpn-closed.tc"
+}
+
+# The kernel has each filter that the file puts at the port with index $1, and none that it deletes
+evpn_port_closed() {
+	local words shown
+	while read -r -a words; do
+		[ "${words[0]}" = "filter" ] || continue
 		# filter replace|del dev DEV HOOK chain CHAIN protocol PROTOCOL pref PREF [handle HANDLE ...]
-		shown="$(tc filter show dev "$dev" "${words[4]}" 2> /dev/null)" || return 1
+		shown="$(tc filter show dev "${words[3]}" "${words[4]}" 2> /dev/null)" || return 1
 		if [ "${words[1]}" = "del" ]; then
 			! grep -q " pref ${words[10]} " <<< "$shown" || return 1
 		else
 			grep -qE " pref ${words[10]} flower chain ${words[6]} handle ${words[12]}( |$)" \
 				<<< "$shown" || return 1
 		fi
-	done < "$V_PATH/evpn-closed.tc"
+	done < <(evpn_closing_commands "$1")
 	return 0
 }
 
@@ -282,31 +328,36 @@ evpn_port_down() {
 
 # False if a port may still be open
 evpn_ports_close() {
-	local dev ports open try left=0
+	local index dev ports open try left=0
+	local -A names
 	evpn_ports_open || return 0
-	mapfile -t ports < <(sed -n 's/^# port //p' "$V_PATH/evpn-closed.tc")
+	mapfile -t ports < <(sed -n 's/^# port \([0-9]*\) .*/\1/p' "$V_PATH/evpn-closed.tc")
 	if [ "${#ports[@]}" -eq 0 ]; then
 		log_failure_msg "$V_PATH/evpn-closed.tc names no port, a port of a single-active Ethernet segment may still be OPEN"
 		return 1
 	fi
+	evpn_read_names
 	open=("${ports[@]}")
 	if ! command -v tc > /dev/null 2>&1; then
 		log_warning_msg "zebra left the ports of single-active Ethernet segments open, and there is no tc to close them"
 	else
 		for try in 1 2; do
-			tc -force -batch "$V_PATH/evpn-closed.tc" > /dev/null 2>&1
+			evpn_closing_commands | tc -force -batch - > /dev/null 2>&1
 			open=()
-			for dev in "${ports[@]}"; do
-				evpn_port_closed "$dev" || open+=("$dev")
+			for index in "${ports[@]}"; do
+				evpn_port_closed "$index" || open+=("$index")
 			done
 			[ "${#open[@]}" -gt 0 ] || break
+			evpn_read_names
 		done
 	fi
 	if [ "${#open[@]}" -eq 0 ]; then
 		log_warning_msg "zebra left the ports of single-active Ethernet segments open, they are closed now"
 		return 0
 	fi
-	for dev in "${open[@]}"; do
+	for index in "${open[@]}"; do
+		dev="${names[$index]}"
+		[ -n "$dev" ] || continue
 		if evpn_port_down "$dev"; then
 			log_failure_msg "The filters that close port $dev of a single-active Ethernet segment are not there. The links of port $dev are down instead, until the next zebra closes it"
 		else
@@ -319,7 +370,7 @@ evpn_ports_close() {
 
 # 3: zebra is gone, and a port may still be open that it left open
 daemon_stop() {
-	local dmninst daemon inst pidfile vtyfile pid cnt fail closes killed closed left
+	local dmninst daemon inst pidfile vtyfile pid began cnt fail closes killed closed left
 	daemon_inst "$1"
 
 	is_user_root || exit 1
@@ -343,6 +394,7 @@ daemon_stop() {
 	[ -z "$fail" ] && pid="$(cat "$pidfile")"
 	[ -z "$fail" -a -z "$pid" ] && fail="pid file is empty"
 	[ -n "$fail" ] || kill -0 "$pid" 2>/dev/null || fail="pid $pid not running"
+	[ -z "$fail" ] && $closes && zebra_is_another "$pidfile" "$pid" && fail="pid $pid is another process"
 
 	if [ -n "$fail" ]; then
 		[ "$2" = "--quiet" ] || log_failure_msg "Cannot stop $dmninst: $fail"
@@ -350,6 +402,7 @@ daemon_stop() {
 		return 1
 	fi
 
+	began="$(proc_began "$pid")"
 	if [ "$FRR_COLLECT_CORE" = "1" ]; then
 		debug "kill -6 $pid"
 		kill -6 "$pid"
@@ -362,7 +415,7 @@ daemon_stop() {
 	killed=false
 	closed=false
 	left=0
-	while kill -0 "$pid" 2>/dev/null; do
+	while proc_runs "$pid" "$began"; do
 		sleep .1
 		[ $(( cnt -= 1 )) -gt 0 ] || break
 		$closes && ! $killed && ! $closed && evpn_ports_open || continue
@@ -377,7 +430,7 @@ daemon_stop() {
 			killed=true
 		fi
 	done
-	if kill -0 "$pid" 2>/dev/null; then
+	if proc_runs "$pid" "$began"; then
 		[ "$2" = "--quiet" ] || log_failure_msg "Failed to stop $dmninst, pid $pid still running"
 		still_running=1
 		return 1

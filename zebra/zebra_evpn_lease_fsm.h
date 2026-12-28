@@ -21,6 +21,7 @@
 #include <zebra.h>
 
 #include "lib/evpn_lease.h"
+#include "lib/if.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -78,7 +79,15 @@ extern bool zevpn_lease_holds(const struct zevpn_lease *lease);
 /* In the run directory. tools/frrcommon.sh reads it under this name. */
 #define ZEVPN_CLOSING_FILE "evpn-closed.tc"
 
+struct zevpn_closing_dev {
+	/* IFINDEX_INTERNAL: there is no such device, and nothing is open there */
+	ifindex_t ifindex;
+	const char *name;
+};
+
 struct zevpn_closing_port {
+	/* which device it is. Behind the end of zebra the name can be that of another one */
+	ifindex_t ifindex;
 	char name[IFNAMSIZ];
 	/* it has a single-active segment. Else its rows are left from before */
 	bool wanted;
@@ -89,7 +98,7 @@ struct zevpn_closing_port {
 };
 
 struct zevpn_closing {
-	/* a darr by name */
+	/* a darr by index */
 	struct zevpn_closing_port *ports;
 	/*
 	 * An earlier zebra can have left a file, and it was not read yet. Its ports can be open
@@ -98,8 +107,11 @@ struct zevpn_closing {
 	bool unread;
 	/* there is a file */
 	bool file;
-	/* it names a port that is not one of ports any more */
-	bool too_many;
+	/*
+	 * It names a port that is not one of ports any more or has another name now, or it
+	 * is of the zebra before. For each port that it names it closes the right one still
+	 */
+	bool outdated;
 	/* zebra ends */
 	bool ends;
 	/* and goes on with that behind what waits in front of it in the loop */
@@ -128,7 +140,7 @@ extern void zevpn_closing_init(struct zevpn_closing *closing);
 extern bool zevpn_closing_found(struct zevpn_closing *closing, const char *text);
 
 /* The ports of single-active segments as they are now, all of them. */
-extern void zevpn_closing_want(struct zevpn_closing *closing, const char *const *names,
+extern void zevpn_closing_want(struct zevpn_closing *closing, const struct zevpn_closing_dev *devs,
 			       unsigned int count);
 
 /*
@@ -136,7 +148,7 @@ extern void zevpn_closing_want(struct zevpn_closing *closing, const char *const 
  * open there and none is asked for. Of one without a single-active segment: it has
  * no row of a closed port, or there is no such device.
  */
-extern void zevpn_closing_saw(struct zevpn_closing *closing, const char *name, bool closed);
+extern void zevpn_closing_saw(struct zevpn_closing *closing, ifindex_t ifindex, bool closed);
 
 extern void zevpn_closing_end(struct zevpn_closing *closing);
 
@@ -147,12 +159,12 @@ extern void zevpn_closing_done(struct zevpn_closing *closing, enum zevpn_closing
 			       int error);
 
 /* A VLAN may open at the port, for the sake of the file. */
-extern bool zevpn_closing_covers(const struct zevpn_closing *closing, const char *name);
+extern bool zevpn_closing_covers(const struct zevpn_closing *closing, ifindex_t ifindex);
 /*
  * zebra ends, and nobody but the file knows of the port yet: it has no segment. zebra shuts
  * it as the one of a segment, for as long as the configuration is not here to say more.
  */
-extern bool zevpn_closing_shuts(const struct zevpn_closing *closing, const char *name);
+extern bool zevpn_closing_shuts(const struct zevpn_closing *closing, ifindex_t ifindex);
 /* zebra ends and has closed all of them, but for those of a file that it cannot read. */
 extern bool zevpn_closing_over(const struct zevpn_closing *closing);
 /* Behind a pass. True: zebra asks zevpn_closing_goes() as the next thing in the loop. */
@@ -173,8 +185,12 @@ extern bool zevpn_closing_name_fits(const char *name);
  * The file: for tc -batch -force, a darr the caller frees. For each port the drops
  * of a closed one first, then the accepts go. Some commands fail where nothing is
  * wrong: the qdisc is there already, or there is no accept.
+ *
+ * The stop script reads the remarks. It finds each port by its index and gives tc the
+ * name of now. Of zebra there is the number and when it began, in ticks since the boot:
+ * a process with the number and another time is not zebra.
  */
-extern char *zevpn_closing_text(const struct zevpn_closing *closing);
+extern char *zevpn_closing_text(const struct zevpn_closing *closing, pid_t pid, uint64_t began);
 
 extern void zevpn_closing_fini(struct zevpn_closing *closing);
 

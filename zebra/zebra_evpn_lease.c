@@ -57,10 +57,32 @@ static const char *run_path(char buf[MAXPATHLEN], const char *name)
 
 /* ---- the file that closes the ports of a dead zebra ---- */
 
+/* When this process began, in ticks since the boot, 0: the kernel does not say */
+static uint64_t process_began(void)
+{
+	char stat[1024], *field;
+	ssize_t len;
+	int fd;
+
+	fd = open("/proc/self/stat", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return 0;
+	len = readn(fd, (uint8_t *)stat, sizeof(stat) - 1);
+	close(fd);
+	stat[MAX(len, 0)] = '\0';
+	/* the second one, a name in parentheses, can have blanks. It is the 22nd */
+	field = strrchr(stat, ')');
+	for (unsigned int i = 2; field && i < 22; i++) {
+		field = strchr(field, ' ');
+		field = field ? field + 1 : NULL;
+	}
+	return field ? strtoull(field, NULL, 10) : 0;
+}
+
 /* 0 or the errno. The old file stands until the new one is whole. */
 static int closing_write(const char *path)
 {
-	char *text = zevpn_closing_text(&zl.closing);
+	char *text = zevpn_closing_text(&zl.closing, getpid(), process_began());
 	const size_t len = strlen(text);
 	char made[MAXPATHLEN + 4];
 	int fd, error = 0;
@@ -210,23 +232,34 @@ static void lease_timer(struct event *event)
 	zebra_evpn_lease_look();
 }
 
+/* False: this node has no single-active segment. */
+static bool closing_ports(void)
+{
+	struct zevpn_closing_dev *devs = NULL;
+	const struct zebra_evpn_es *es;
+	const struct listnode *node;
+	bool some;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		if (es->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE && es->zif)
+			*darr_append(devs) = (struct zevpn_closing_dev){
+				.ifindex = es->zif->ifp->ifindex,
+				.name = es->zif->ifp->name,
+			};
+	some = darr_len(devs);
+	zevpn_closing_want(&zl.closing, devs, darr_len(devs));
+	darr_free(devs);
+	return some;
+}
+
 void zebra_evpn_lease_segments(void)
 {
 	struct zevpn_lease_event event = { .kind = ZEVPN_LEASE_UNWANTED };
-	const struct zebra_evpn_es *es;
-	const struct listnode *node;
-	const char **names = NULL;
 
 	if (zl.over)
 		return;
-	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
-		if (es->entry != EVPN_ES_ENTRY_SINGLE_ACTIVE || !es->zif)
-			continue;
+	if (closing_ports())
 		event.kind = ZEVPN_LEASE_WANTED;
-		*darr_append(names) = es->zif->ifp->name;
-	}
-	zevpn_closing_want(&zl.closing, names, darr_len(names));
-	darr_free(names);
 	closing_sync();
 	if (zl.lease.wanted == (event.kind == ZEVPN_LEASE_WANTED))
 		return;
@@ -239,7 +272,7 @@ bool zebra_evpn_lease_opens(const struct zebra_evpn_es *es)
 {
 	return es->entry != EVPN_ES_ENTRY_SINGLE_ACTIVE ||
 	       (es->zif && zevpn_lease_holds(&zl.lease) &&
-		zevpn_closing_covers(&zl.closing, es->zif->ifp->name));
+		zevpn_closing_covers(&zl.closing, es->zif->ifp->ifindex));
 }
 
 /* ---- the end ---- */
@@ -251,10 +284,9 @@ void zebra_evpn_lease_left(void (*shuts)(const struct interface *ifp))
 	if (zrouter.mgmt_config_ready)
 		return;
 	darr_foreach_p (zl.closing.ports, port) {
-		const struct interface *ifp = if_lookup_by_name_all_vrf(port->name);
+		const struct interface *ifp = if_lookup_by_index(port->ifindex, VRF_UNKNOWN);
 
-		if (ifp && ifp->ifindex != IFINDEX_INTERNAL &&
-		    zevpn_closing_shuts(&zl.closing, port->name))
+		if (ifp && zevpn_closing_shuts(&zl.closing, port->ifindex))
 			shuts(ifp);
 	}
 }
@@ -288,16 +320,16 @@ void zebra_evpn_lease_pass(const struct zevpn_dp_view *view, int64_t now)
 {
 	struct zevpn_closing_port *ports = NULL, *port;
 
+	/* the device of a segment can be another one now, or have another name */
+	if (!zl.over)
+		closing_ports();
 	/* one that is seen closed can go from the list */
 	darr_foreach_p (zl.closing.ports, port)
 		*darr_append(ports) = *port;
-	darr_foreach_p (ports, port) {
-		const struct interface *ifp = if_lookup_by_name_all_vrf(port->name);
-
-		zevpn_closing_saw(&zl.closing, port->name,
-				  !ifp || ifp->ifindex == IFINDEX_INTERNAL ||
-					  zevpn_dp_shut(view, ifp->ifindex, now));
-	}
+	darr_foreach_p (ports, port)
+		zevpn_closing_saw(&zl.closing, port->ifindex,
+				  !if_lookup_by_index(port->ifindex, VRF_UNKNOWN) ||
+					  zevpn_dp_shut(view, port->ifindex, now));
 	darr_free(ports);
 	closing_sync();
 	if (zl.then && zevpn_closing_due(&zl.closing)) {

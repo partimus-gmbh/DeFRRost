@@ -1162,9 +1162,9 @@ enum old_file {
 static void old_file_put(enum old_file kind)
 {
 	static const char *const texts[OLD_FILES] = {
-		[OLD_FOREIGN] = "# port old1\n# end\n",
-		[OLD_CUT] = OLD_HEAD "# port old1\nqdisc add dev",
-		[OLD_LINE] = OLD_HEAD "# port old 1\n# end\n",
+		[OLD_FOREIGN] = "# port 7 old1\n# end\n",
+		[OLD_CUT] = OLD_HEAD "# port 7 old1\nqdisc add dev",
+		[OLD_LINE] = OLD_HEAD "# port 7 old 1\n# end\n",
 	};
 	char path[MAXPATHLEN];
 	FILE *file;
@@ -1193,7 +1193,7 @@ static bool old_file_there(enum old_file kind)
 		return !lstat(path, &st) && S_ISLNK(st.st_mode);
 	file = fopen(path, "r");
 	while (file && fgets(line, sizeof(line), file))
-		has = has || !strncmp(line, "# port old", strlen("# port old"));
+		has = has || !strncmp(line, "# port 7 old", strlen("# port 7 old"));
 	if (file)
 		fclose(file);
 	return has;
@@ -1813,11 +1813,14 @@ static void end_rows(void)
 
 	late_begins(L_FROM_SINGLE_ACTIVE);
 	check_form("end: the port is open", "closed, locked, whole");
-	/* an earlier zebra had a segment at another one, and nobody has read the configuration */
+	/*
+	 * An earlier zebra had a segment at another one, that has another name since then, and
+	 * nobody has read the configuration
+	 */
 	snprintfrr(file, sizeof(file), "%s/evpn-closed.tc", frr_runstatedir);
 	left = fopen(file, "w");
 	assert(left);
-	fputs(OLD_HEAD "# port old1\n# end\n", left);
+	fprintf(left, OLD_HEAD "# port %d before\n# end\n", old->ifindex);
 	fclose(left);
 	zebra_evpn_lease_init();
 	snprintfrr(told, sizeof(told), "%s", shut_fact(old));

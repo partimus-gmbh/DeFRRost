@@ -22,7 +22,7 @@ SCRIPT = os.path.join(HERE, "..", "..", "tools", "frrcommon.sh.in")
 # the file of zebra, for one port
 CLOSING = """# zebra: closes the ports of single-active Ethernet segments
 # process %d %d
-# port bond1
+# port 7 bond1
 qdisc add dev bond1 clsact
 filter replace dev bond1 ingress chain 0 protocol 802.1Q pref 18 handle 0x60030001 flower action drop
 filter replace dev bond1 ingress chain 0 protocol all pref 19 handle 0x60030001 flower action drop
