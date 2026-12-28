@@ -3845,11 +3845,23 @@ There is no setting for it, and time decides only where a node says nothing:
   behind a port that goes down, an FRR that is stopped or a node that dies.
 - A node that does not know the question (an older FRR, SR OS) gets the VLAN at once when it
   is elected, and is waited for, for 3 seconds, when this node is.
+- It is the same with a node that has **another number for the EVI**, where the preference
+  alone elects.
 - A node that says it is closed and does not answer is waited for, for 30 seconds. That
   happens when it hangs, or when a filter takes the communities out of its routes.
 - A node that says it is open is waited for **without a limit**, however slow it is. Two
   nodes that are not configured alike can each elect themselves: the one that is open stays
   it, and the other one asks until they agree.
+
+**The number of an EVI has to be the same on all nodes of the segment** with ``modulo``, with
+``hrw`` and with an ``evi-range``. It decides who is elected, so two nodes with different numbers
+can each elect themselves, for good. A node that hears another number for a VNI than its own
+keeps the VLAN closed, until the numbers agree or the other node is gone. Then no node has the
+VLAN. ``show bgp l2vpn evpn es-evi vni <VNI> detail`` says ``kept closed`` with both numbers and
+the node, and bgpd writes one warning for the segment. Without an ``evi`` the number is the
+VLAN ID that the VNI has on that node, and 0 where the bridge does not filter VLANs. So set the
+same ``evi`` on all nodes where that differs. The number of a node that does not know the
+question is not known, and not compared.
 
 ``show bgp l2vpn evpn es-evi vni <VNI> detail`` says under ``Handover`` where this node is
 with the VLAN (``open``, ``closing``, ``closed``, ``asking``), whom it waits for and why.
