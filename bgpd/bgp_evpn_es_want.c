@@ -13,13 +13,12 @@ struct bgp_evpn_es_want bgp_evpn_es_want(const struct bgp_evpn_es_facts *facts)
 {
 	struct bgp_evpn_es_want want = {};
 
-	if (!facts->local || facts->entry == EVPN_ES_ENTRY_DISABLED)
+	if (!facts->local || (facts->disabled && !facts->out))
 		return want;
-	want.reach = facts->up && !facts->bypass;
+	want.reach = facts->out;
 	want.say_waits = want.reach && facts->say_waits;
-	want.evis = facts->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE
-			    ? want.reach
-			    : facts->evi_tx && (want.reach || facts->evi_down_links);
+	want.evis = facts->single_active ? want.reach
+					 : facts->evi_tx && (want.reach || facts->evi_down_links);
 	return want;
 }
 

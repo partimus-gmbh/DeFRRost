@@ -70,13 +70,20 @@ extern enum evpn_es_entry bgp_evpn_df_entry(const esi_t *esi);
 #define BGP_EVPN_DF_NAME_LEN 16
 extern const char *bgp_evpn_df_alg_name(uint8_t alg, char buf[BGP_EVPN_DF_NAME_LEN]);
 
-/* What this node's ES route says. */
-extern struct evpn_df_say bgp_evpn_df_own_say(const struct bgp_evpn_es *es);
 /*
- * What it says is not decided: this node is away and does not know yet whether another
- * one is in charge. The route waits for the step of the pass.
+ * One node of es forwards, or did by what its routes still say: each EVI has a handover, and
+ * what the routes say changes behind closed EVIs.
  */
-extern bool bgp_evpn_df_own_waits(const struct bgp_evpn_es *es);
+extern bool bgp_evpn_df_one_forwarder(const struct bgp_evpn_es *es);
+/*
+ * The one place that moves what the routes of es say (evpn_ho_es_step()): es->out, and
+ * df_said of the ES route. The caller settles the routes behind it. From the settle for a
+ * change of a fact, and behind the EVIs in the pass.
+ */
+extern enum evpn_ho_es_does bgp_evpn_df_es_step(struct bgp_evpn_es *es);
+/* Why the routes do not say what is configured, and for which EVI they wait. "": they do. */
+extern const struct bgp_evpn_es_evi *bgp_evpn_df_es_waits(const struct bgp_evpn_es *es, char *why,
+							  size_t len);
 /*
  * From the settle alone: the route is out, may not be out, or waits for the step. One that
  * is out in EVPN_DF_OWN_WAITS leaves the time of the wait as it is.

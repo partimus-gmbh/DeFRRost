@@ -12,17 +12,27 @@ import signal
 
 from lib import evpn_wire as wire
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.mgmt_edit import edit_ok, edits_ok
 
 from handover_lab import (
+    ASN,
+    ESI,
+    ES_PORT,
     LO,
     MEMBERS,
+    NODE,
     REFLECTORS,
     VLANS,
+    announce,
     handover,
+    member,
     merge,
     paths,
+    run,
+    says,
     sessions,
     text,
+    way_to_node,
     within,
 )
 
@@ -96,6 +106,28 @@ class Held:
             assert self.leaf.signal_locked_pidfile(pid, signal.SIGCONT)
 
 
+class Unseen:
+    """A filter of somebody else lets every frame pass at the segment of the leaf, in front
+    of FRR's. What the leaf closes stays open during the with block, and it knows that.
+    """
+
+    def __init__(self, leaf):
+        self.leaf = leaf
+        self.rules = [
+            "dev %s %s pref 1 protocol all matchall" % (ES_PORT, hook)
+            for hook in ("ingress", "egress")
+        ]
+
+    def __enter__(self):
+        for rule in self.rules:
+            run(self.leaf, "tc filter add %s action ok" % rule)
+        return self
+
+    def __exit__(self, *_):
+        for rule in self.rules:
+            run(self.leaf, "tc filter del %s" % rule)
+
+
 def end(tgen, name, *daemons):
     assert not kill_router_daemons(tgen, name, list(daemons), save_config=False)
     tgen.ended.update((name, daemon) for daemon in daemons)
@@ -127,6 +159,127 @@ def asks(leaf):
         return "%s does not ask for %s" % (leaf.name, silent) if silent else None
 
     return check
+
+
+INSTANCES = "/frr-bgp:bgp/all-instances"
+DEFAULT_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
+
+
+def graceful(leaf, on):
+    "bgpd of the leaf restarts gracefully, or as it does without a setting."
+    if on:
+        restart = {"mode": "restarter", "preserve-forwarding-state": True}
+        content = {"frr-bgp:bgp": {"all-instances": {"graceful-restart": restart}}}
+        edit_ok(leaf, "merge", "/frr-bgp:bgp", content)
+        return
+    for name in ("mode", "preserve-forwarding-state"):
+        edit_ok(leaf, "remove", "%s/graceful-restart/%s" % (INSTANCES, name))
+
+
+class AbsentNeighbor:
+    "The leaf has one more neighbor during the with block, and nobody has its address."
+
+    ADDRESS = "10.0.0.99"
+
+    def __init__(self, leaf):
+        self.leaf = leaf
+
+    def __enter__(self):
+        neighbor = {"address": self.ADDRESS, "remote-as": 65000}
+        content = {"frr-bgp:bgp": {"neighbor": [neighbor]}}
+        edits_ok(self.leaf, [("merge", DEFAULT_BGP, content)])
+        return self
+
+    def __exit__(self, *_):
+        path = "%s/neighbor[address='%s']" % (DEFAULT_BGP, self.ADDRESS)
+        edits_ok(self.leaf, [("remove", path, None)])
+
+
+def said_of_segment(tgen, name, mark):
+    """What rr1 passed on of the leaf's segment since the mark, in the order of time:
+    (when, "es", (algorithm, preference)), (when, "per-es", single-active or not),
+    (when, "per-evi", (VNI, flags of the Layer 2 Attributes)). The last is None for a
+    route that went."""
+    found = []
+    for update, message in tgen.peers["peer1"].updates(LO["rr1"], mark):
+        when = message["time"]
+        communities = {}
+        if 16 in update["attrs"]:
+            for value in wire.ext_communities(update["attrs"][16][1]):
+                communities[value[:2]] = value
+        for route in update["withdraw"]:
+            if route["type"] == wire.ES and route["originator"] == LO[name]:
+                found.append((when, "es", None))
+        for route in update["announce"]:
+            if route["type"] not in (wire.ES, wire.AD) or route["esi"] != ESI:
+                continue
+            if update["nexthop"] != LO[name]:
+                continue
+            if route["type"] == wire.ES:
+                election = communities.get(b"\x06\x06", bytes(8))
+                preference = int.from_bytes(election[6:8], "big")
+                found.append((when, "es", (election[2] & 0x1F, preference)))
+            elif route["etag"] == wire.MAX_ET:
+                found.append((when, "per-es", bool(communities[b"\x06\x01"][2] & 1)))
+            else:
+                flags = communities.get(b"\x06\x04", bytes(8))[2:4]
+                vni = route["label1"]
+                found.append((when, "per-evi", (vni, int.from_bytes(flags, "big"))))
+    return found
+
+
+def sros(preference, algorithm=2):
+    """NODE as a member that says no word of a handover, as SR OS does: its Ethernet
+    Segment route and its Ethernet A-D routes."""
+    esi = wire.esi_bytes(ESI)
+    rd = NODE + ":7"
+    es_import = wire.es_import_ec(":".join("%02x" % octet for octet in esi[1:7]))
+    segment_route = {
+        "rd": rd,
+        "nlri": wire.type4_nlri(rd, esi, NODE).hex(),
+        "ecom": (es_import + wire.df_election_ec(algorithm, preference)).hex(),
+        "nexthop": NODE,
+    }
+    targets = b"".join(wire.rt_ec(ASN, vni) for vni in VLANS)
+    label = wire.encap_ec() + wire.esi_label_ec(single_active=True)
+    per_es = {
+        "rd": rd,
+        "nlri": wire.type1_nlri(rd, esi, wire.MAX_ET, 0).hex(),
+        "ecom": (targets + label).hex(),
+        "nexthop": NODE,
+    }
+    return [segment_route, per_es] + [says(v, wire.l2_attr_ec()) for v in VLANS]
+
+
+class Unmarked:
+    """The segment has NODE as a member during the with block, that says no word of a
+    handover. It forwards nothing."""
+
+    def __init__(self, tgen, *said):
+        self.tgen, self.said = tgen, said
+
+    def __enter__(self):
+        for name in MEMBERS:
+            way_to_node(self.tgen.gears[name], True)
+        self.says(*self.said)
+        for name in MEMBERS:
+            leaf = self.tgen.gears[name]
+            within(
+                20,
+                lambda at=leaf: None if member(at, VLANS[0], NODE) else "not there",
+                "%s has the node as a member" % name,
+            )
+        return self
+
+    def says(self, *said):
+        for name in self.tgen.peers:
+            announce(self.tgen, name, *sros(*said))
+
+    def __exit__(self, *_):
+        for name in self.tgen.peers:
+            announce(self.tgen, name)
+        for name in MEMBERS:
+            self.tgen.gears[name].run("ip route del %s/32" % NODE)
 
 
 def routes_since(tgen, mark):

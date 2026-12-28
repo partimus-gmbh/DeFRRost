@@ -44,6 +44,9 @@ enum fault {
 	WAITS_IN_MODULO,
 	NEW_BESIDE_OLD,
 	WAITS_BEHIND_EQUAL,
+	TAKES_A_ROLE_SHUT,
+	OUT_IN_MODULO_SHUT,
+	CUT_UNSEEN,
 	FAULTS,
 };
 
@@ -71,6 +74,9 @@ static const char *const planted[FAULTS] = {
 	[WAITS_IN_MODULO] = "a node waits though the preferences do not count",
 	[NEW_BESIDE_OLD] = "a new route goes out while the roles of before stand",
 	[WAITS_BEHIND_EQUAL] = "a node waits beside one that says the last preference too",
+	[TAKES_A_ROLE_SHUT] = "a node whose ports may not open yet takes a role",
+	[OUT_IN_MODULO_SHUT] = "the same where the preferences do not count",
+	[CUT_UNSEEN] = "a node that nobody heard for a time still has its role",
 };
 
 static enum fault fault;
@@ -224,10 +230,15 @@ static struct evpn_df_own by_the_text(const struct evpn_df_own *own,
 	if (fault == COMMIT_WAITS && conf->non_revertive && !facts->knows_others &&
 	    own->state != EVPN_DF_OWN_AWAY && own->state != EVPN_DF_OWN_WAITS)
 		return (struct evpn_df_own){};
-	if (own->state == EVPN_DF_OWN_AWAY || own->state == EVPN_DF_OWN_WAITS) {
-		if (conf->non_revertive && !facts->knows_others &&
+	if (own->state == EVPN_DF_OWN_AWAY || own->state == EVPN_DF_OWN_WAITS ||
+	    (conf->single_active && facts->cut && fault != CUT_UNSEEN)) {
+		const bool shut = conf->single_active && fault != TAKES_A_ROLE_SHUT;
+
+		if ((conf->non_revertive || shut) && !facts->knows_others &&
 		    (text_counts(conf, facts) || fault == WAITS_IN_MODULO))
 			return text_waits(own, conf, facts);
+		if (shut && !facts->knows_others && fault != OUT_IN_MODULO_SHUT)
+			return (struct evpn_df_own){};
 		return text_return(conf, facts);
 	}
 	if (facts->conf_changed && fault != COMMIT_UNSEEN)
@@ -274,6 +285,22 @@ static struct ipaddr addresses[3];
 /* one step: every state by every fact                                */
 /* ------------------------------------------------------------------ */
 
+/*
+ * A node of a single-active segment is elected by its ES route only when its ports may
+ * open: a node beside it that goes by the election alone closes as soon as it hears.
+ */
+static bool role_right(const struct evpn_df_own *was, const struct evpn_df_own *now,
+		       const struct evpn_df_own_conf *conf, const struct evpn_df_own_facts *facts)
+{
+	const bool begins = was->state == EVPN_DF_OWN_AWAY || was->state == EVPN_DF_OWN_WAITS ||
+			    facts->cut;
+
+	if (!conf->single_active || !begins || facts->knows_others)
+		return true;
+	return now->state == EVPN_DF_OWN_AWAY ||
+	       (now->state == EVPN_DF_OWN_WAITS && text_counts(conf, facts));
+}
+
 /* The function is the table, for every state, setting and say of two others. */
 static bool every_step(void)
 {
@@ -287,10 +314,18 @@ static bool every_step(void)
 	struct evpn_df_say say_one, say_two;
 
 	/* n has one digit for each of them */
-	for (unsigned int n = 0; n < 8 * 4 * 3 * 2 * 2 * 2 * 2 * 2 * 2 * 3 * 13 * 13; n++) {
+	for (unsigned int n = 0; n < 3 * 8 * 4 * 3 * 2 * 2 * 2 * 2 * 2 * 2 * 3 * 13 * 13; n++) {
 		unsigned int r = n;
-		const unsigned int state = r % 8;
+		unsigned int state;
 
+		/* what it adds goes by the algorithm of each: a few says of the last one do */
+		if (r % 3 && n / (3 * 8 * 4 * 3 * 2 * 2 * 2 * 2 * 2 * 2 * 3 * 13) % 6 > 1)
+			continue;
+		/* sessions come and go in all-active too, and change nothing there */
+		conf.single_active = r % 3 != 0;
+		facts.cut = r % 3 == 2;
+		r /= 3;
+		state = r % 8;
 		r /= 8;
 		conf.alg = algs[r % 4];
 		r /= 4;
@@ -338,7 +373,7 @@ static bool every_step(void)
 
 		one = evpn_df_own_step(&own, &conf, &facts);
 		two = by_the_text(&own, &conf, &facts);
-		if (!same_own(&one, &two))
+		if (!same_own(&one, &two) || !role_right(&own, &one, &conf, &facts))
 			return false;
 		say_one = evpn_df_own_say(&one, &conf);
 		say_two = text_say(&two, &conf);
@@ -1072,8 +1107,10 @@ int main(int argc, char **argv)
 	by_text = true;
 	check("the text", two_nodes() && three_nodes(1));
 	for (fault = NO_FAULT + 1; fault < FAULTS; fault++) {
-		bool walked = two_nodes() && three_nodes(1) && three_nodes(2) &&
-			      one_apart(false) && one_apart(true);
+		/* the nodes of the walk have a segment with several forwarders */
+		bool walked = fault >= TAKES_A_ROLE_SHUT ||
+			      (two_nodes() && three_nodes(1) && three_nodes(2) &&
+			       one_apart(false) && one_apart(true));
 
 		if (walked && !every_step())
 			printf("(by the step alone) ");
