@@ -647,6 +647,7 @@ static void multipath_df_election_test(void)
  */
 #define QUESTION EVPN_HO_COMMUNITY_TYPE, EVPN_HO_COMMUNITY_QUESTION, 0, 0, 10, 0, 0, 7
 #define ANSWER	 EVPN_HO_COMMUNITY_TYPE, EVPN_HO_COMMUNITY_ANSWER, 0, 0, 10, 0, 0, 8
+#define GOODBYE	 EVPN_HO_COMMUNITY_TYPE, EVPN_HO_COMMUNITY_GOODBYE, 0, 0, 0, 0, 0, 0
 #define L2_NONE	 ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR, 0, 0, 0, 0, 0, 0
 #define L2_P	 ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR, 0, 2, 0, 0, 0, 0
 
@@ -656,7 +657,8 @@ static bool is_counted(uint8_t type, uint8_t sub_type)
 		(sub_type == ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION ||
 		 sub_type == ECOMMUNITY_EVPN_SUBTYPE_LAYER2_ATTR)) ||
 	       (type == EVPN_HO_COMMUNITY_TYPE &&
-		(sub_type == EVPN_HO_COMMUNITY_QUESTION || sub_type == EVPN_HO_COMMUNITY_ANSWER));
+		(sub_type == EVPN_HO_COMMUNITY_QUESTION || sub_type == EVPN_HO_COMMUNITY_ANSWER ||
+		 sub_type == EVPN_HO_COMMUNITY_GOODBYE));
 }
 
 static void counted_result(const char *name, bool ok)
@@ -668,14 +670,14 @@ static void counted_result(const char *name, bool ok)
 /* What a show of the route names them. */
 static void handover_str_test(void)
 {
-	uint8_t data[] = { QUESTION, ANSWER, EVPN_HO_COMMUNITY_TYPE, 9, 0, 0, 0, 0, 0, 0 };
+	uint8_t data[] = { QUESTION, ANSWER, GOODBYE, EVPN_HO_COMMUNITY_TYPE, 9, 0, 0, 0, 0, 0, 0 };
 	struct ecommunity *ecom = ecommunity_parse(data, sizeof(data), false);
 	char *str = ecommunity_ecom2str(ecom, ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
 
 	printf("handover: %s\n", str);
-	counted_result("handover question and answer as text",
+	counted_result("the words of a handover as text",
 		       !strcmp(str,
-			       "handover-question:0000.0a00.0007 handover-answer:0000.0a00.0008 UNK:141, 9"));
+			       "handover-question:0000.0a00.0007 handover-answer:0000.0a00.0008 handover-goodbye UNK:141, 9"));
 	XFREE(MTYPE_ECOMMUNITY_STR, str);
 	ecommunity_unintern(&ecom);
 }

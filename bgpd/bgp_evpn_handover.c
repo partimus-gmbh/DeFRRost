@@ -74,6 +74,8 @@ struct handover_member {
 	struct ipaddr next_hop;
 	struct bgp_evpn_handover *record;
 	struct words_of_member_head words;
+	/* what those that ended said */
+	struct evpn_ho_left left;
 	/* a path of it came, said something else or ended last, in ms */
 	int64_t changed_at;
 };
@@ -329,7 +331,53 @@ static uint32_t octets_hash(const struct attr *attr)
 static bool wire_same(const struct evpn_ho_wire *a, const struct evpn_ho_wire *b)
 {
 	return a->said.l2 == b->said.l2 && a->said.p == b->said.p && a->said.b == b->said.b &&
-	       a->mark == b->mark && a->question == b->question && a->answer == b->answer;
+	       a->mark == b->mark && a->question == b->question && a->answer == b->answer &&
+	       a->bye == b->bye;
+}
+
+static struct evpn_ho_path path_said(const struct evpn_ho_wire *wire)
+{
+	return (struct evpn_ho_path){
+		.mark = wire->mark,
+		.p = wire->said.p,
+		.question = wire->question,
+		.answer = wire->answer,
+		.bye = wire->bye,
+	};
+}
+
+/* What each path of the member says, to be freed. count: how many they are */
+static struct evpn_ho_path *paths_said(const struct handover_member *member, unsigned int *count)
+{
+	const struct bgp_evpn_handover_word *word;
+	struct evpn_ho_path *said;
+
+	*count = 0;
+	said = XCALLOC(MTYPE_TMP, MAX(words_of_member_count(&member->words), 1U) * sizeof(*said));
+	frr_each (words_of_member_const, &member->words, word)
+		said[(*count)++] = path_said(&word->wire);
+	return said;
+}
+
+/* In front of a word of the member that comes, says something else, or ends: now is NULL. */
+static void member_leaves_behind(struct handover_member *member,
+				 const struct bgp_evpn_handover_word *word,
+				 const struct evpn_ho_wire *now)
+{
+	const struct evpn_ho_path says = now ? path_said(now) : (struct evpn_ho_path){};
+	const struct bgp_evpn_handover_word *other;
+	struct evpn_ho_path *said;
+	unsigned int count, at = 0;
+
+	said = paths_said(member, &count);
+	frr_each (words_of_member_const, &member->words, other) {
+		if (other == word)
+			break;
+		at++;
+	}
+	evpn_ho_leaves_behind(&member->left, said, count, at, now ? &says : NULL,
+			      member->record->number);
+	XFREE(MTYPE_TMP, said);
 }
 
 void bgp_evpn_handover_write(struct bgp_evpn_handover *record, struct bgp_path_info *path,
@@ -338,13 +386,17 @@ void bgp_evpn_handover_write(struct bgp_evpn_handover *record, struct bgp_path_i
 	struct bgp_evpn_handover_word *word = word_find(record, path, next_hop);
 	const uint32_t octets = octets_hash(path->attr);
 	const bool is_new = !word;
+	struct handover_member *member;
 	struct evpn_ho_wire wire;
 	bool ignored;
 
 	wire = wire_of(path->attr, &ignored);
+	member = member_get(record, next_hop);
+	if (is_new || !wire_same(&wire, &word->wire))
+		member_leaves_behind(member, word, &wire);
 	if (is_new) {
 		word = XCALLOC(MTYPE_EVPN_HANDOVER_WORD, sizeof(*word));
-		word->member = member_get(record, next_hop);
+		word->member = member;
 		word->path = path_get(path);
 		words_of_member_add_tail(&word->member->words, word);
 		words_of_path_add_tail(&word->path->words, word);
@@ -367,6 +419,7 @@ void bgp_evpn_handover_end(struct bgp_evpn_handover *record, const struct bgp_pa
 
 	if (!word)
 		return;
+	member_leaves_behind(word->member, word, NULL);
 	word_end(word);
 	bgp_evpn_df_evi_ask(record->es_evi);
 }
@@ -691,24 +744,30 @@ size_t bgp_evpn_handover_said(const struct bgp_evpn_es_evi *es_evi,
 static struct evpn_ho_member member_word(const struct handover_member *member)
 {
 	const struct bgp_evpn_handover *record = member->record;
-	const size_t count = words_of_member_count(&member->words);
-	const struct bgp_evpn_handover_word *word;
-	struct evpn_ho_left nothing = {};
 	struct evpn_ho_member heard = {};
 	struct evpn_ho_path *said;
-	size_t n = 0;
+	unsigned int count;
 
-	said = XCALLOC(MTYPE_TMP, count * sizeof(*said));
-	frr_each (words_of_member_const, &member->words, word)
-		said[n++] = (struct evpn_ho_path){
-			.mark = word->wire.mark,
-			.p = word->wire.said.p,
-			.question = word->wire.question,
-			.answer = word->wire.answer,
-		};
-	evpn_ho_hear(&heard, said, n, &nothing, record->number, record->state.question);
+	said = paths_said(member, &count);
+	evpn_ho_hear(&heard, said, count, &member->left, record->number, record->state.question);
 	XFREE(MTYPE_TMP, said);
 	return heard;
+}
+
+bool bgp_evpn_handover_has_left(const struct bgp_evpn_es_evi *es_evi, const struct ipaddr *next_hop)
+{
+	const struct handover_member key = { .next_hop = *next_hop }, *member;
+	const struct bgp_evpn_handover_word *word;
+	bool any;
+
+	member = es_evi->handover ? members_const_find(&es_evi->handover->members, &key) : NULL;
+	if (!member)
+		return false;
+	/* each look at an EVI asks for each member, and hardly ever is a goodbye there */
+	any = member->left.bye;
+	frr_each (words_of_member_const, &member->words, word)
+		any |= word->wire.bye;
+	return any && member_word(member).bye;
 }
 
 static const char *where_text(enum evpn_ho_where where)
@@ -729,8 +788,13 @@ static const char *where_text(enum evpn_ho_where where)
 /* It is at the segment under another number, and a path that names either speaks for others now. */
 static void record_renumber(struct bgp_evpn_handover *record, uint32_t v)
 {
+	struct handover_member *member;
+
 	if (record->number == v)
 		return;
+	/* a goodbye that ended named the number of before */
+	frr_each (members, &record->members, member)
+		member->left.bye = false;
 	records_del(&record->segment->records, record);
 	record->number = v;
 	records_add(&record->segment->records, record);
@@ -1224,6 +1288,7 @@ static json_object *word_json(const struct bgp_evpn_handover_word *word)
 	json_object_boolean_add(json, "primary", word->wire.said.p);
 	json_object_boolean_add(json, "backup", word->wire.said.b);
 	numbers_json(json, word->wire.mark, word->wire.question, word->wire.answer);
+	json_object_boolean_add(json, "goodbye", word->wire.bye);
 	json_object_boolean_add(json, "ignored", word->ignored);
 	json_object_boolean_add(json, "nextHopResolved", CHECK_FLAG(path->flags, BGP_PATH_VALID));
 	json_object_boolean_add(json, "stale", CHECK_FLAG(path->flags, BGP_PATH_STALE));
@@ -1249,7 +1314,8 @@ static void word_show(struct vty *vty, const struct bgp_evpn_handover_word *word
 				? "no L2 attributes"
 				: "several L2 attributes that differ, none counts");
 	numbers_show(vty, word->wire.mark, word->wire.question, word->wire.answer);
-	vty_out(vty, "%s, %s%s\n", word->ignored ? ", some ignored" : "",
+	vty_out(vty, "%s%s, %s%s\n", word->wire.bye ? ", goodbye" : "",
+		word->ignored ? ", some ignored" : "",
 		CHECK_FLAG(path->flags, BGP_PATH_VALID) ? "valid" : "next hop not resolved",
 		CHECK_FLAG(path->flags, BGP_PATH_STALE) ? ", stale" : "");
 }
@@ -1264,6 +1330,7 @@ static json_object *member_json(const struct handover_member *member)
 	json_object_string_addf(json, "nextHop", "%pIA", &member->next_hop);
 	json_object_boolean_add(json, "primary", heard.p);
 	numbers_json(json, heard.mark, heard.question, heard.answer);
+	json_object_boolean_add(json, "gaveUp", heard.bye);
 	json_object_int_add(json, "changedMsecsAgo", now_ms() - member->changed_at);
 	frr_each (words_of_member_const, &member->words, word)
 		json_object_array_add(json_words, word_json(word));
@@ -1285,6 +1352,8 @@ static void member_show(struct vty *vty, const struct handover_member *member)
 		vty_out(vty, ", asks with %s", number_text(number, heard.question));
 	if (evpn_ho_asks(heard.answer))
 		vty_out(vty, ", answered %s", number_text(number, heard.answer));
+	if (heard.bye)
+		vty_out(vty, ", gave the EVI up");
 	vty_out(vty, ", since %" PRId64 " s\n", (now_ms() - member->changed_at) / 1000);
 	frr_each (words_of_member_const, &member->words, word)
 		word_show(vty, word);
@@ -1374,7 +1443,8 @@ void bgp_evpn_handover_es_show(struct vty *vty, struct bgp_evpn_es *es, json_obj
 			" Handover: %u VNIs are open, %u closing, %u closed, %u ask, %u of them for more than %u s\n",
 			in[EVPN_HO_OPEN], in[EVPN_HO_CLOSING], in[EVPN_HO_CLOSED],
 			in[EVPN_HO_ASKING], segment->asks_long, EVPN_HO_LONG_MS / 1000);
-		vty_out(vty, "   %u routes with a question or an answer that does not count\n",
+		vty_out(vty,
+			"   %u routes with a question, an answer or a goodbye that does not count\n",
 			es->handover_ignored);
 		if (waits[0] && open)
 			vty_out(vty, "   Not announced yet: %s waits for VNI %u to close\n", waits,

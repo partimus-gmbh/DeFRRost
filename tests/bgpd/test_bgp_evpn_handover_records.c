@@ -462,6 +462,8 @@ struct content {
 	bool twice;
 	/* the VNIs of its route targets, 0: none */
 	vni_t targets[2];
+	/* it says goodbye */
+	bool bye;
 };
 
 static const struct content contents[] = {
@@ -475,7 +477,11 @@ static const struct content contents[] = {
 	{ "two questions", 0, 10, true, { 100 } },
 	{ "for nobody", 2, 10, false, { 999 } },
 	{ "no community at all", -1, 0, false, {} },
+	{ "goodbye", 0, 10, false, { 100 }, true },
 };
+
+/* the last of them */
+#define goodbye contents[array_size(contents) - 1]
 
 static size_t communities(const struct content *is, uint8_t *out)
 {
@@ -502,6 +508,12 @@ static size_t communities(const struct content *is, uint8_t *out)
 
 		memcpy(end, question, sizeof(question));
 		end += sizeof(question);
+	}
+	if (is->bye) {
+		const uint8_t bye[] = { 0x8d, 3, 0, 0, 0, 0, 0, 0 };
+
+		memcpy(end, bye, sizeof(bye));
+		end += sizeof(bye);
 	}
 	return end - out;
 }
@@ -659,10 +671,10 @@ static void speaks_for(struct bgp_path_info *pi, void *arg)
 			      number_of(i) == evpn_ho_names(wire.question);
 	if (named_here && number_of(look->i) != evpn_ho_names(wire.question))
 		return;
-	line_add(look->lines, "%pI4 by %pSU %d.%d: %d%d%d%d %" PRIx64, &pi->attr->nexthop,
+	line_add(look->lines, "%pI4 by %pSU %d.%d: %d%d%d%d%d %" PRIx64, &pi->attr->nexthop,
 		 &pi->peer->connection->su, bgp_dest_table(pi->net)->rd.val[6],
 		 bgp_dest_table(pi->net)->rd.val[7], wire.said.p, wire.mark, ignored,
-		 !!CHECK_FLAG(pi->flags, BGP_PATH_VALID), wire.question);
+		 !!CHECK_FLAG(pi->flags, BGP_PATH_VALID), wire.bye, wire.question);
 }
 
 static struct json_object *member_of(struct json_object *json, const char *key)
@@ -722,12 +734,13 @@ static void shown_lines(struct json_object *handover, struct lines *lines)
 			if (is_true(path, "mark"))
 				given("a number", sscanf(string_of(path, "question"), "%x.%x.%x",
 							 &a, &b, &c) == 3);
-			line_add(lines, "%s by %s %d.%d: %d%d%d%d %" PRIx64,
+			line_add(lines, "%s by %s %d.%d: %d%d%d%d%d %" PRIx64,
 				 string_of(member, "nextHop"), string_of(path, "peer"),
 				 atoi(strrchr(string_of(path, "rd"), ':') + 1) >> 8,
 				 atoi(strrchr(string_of(path, "rd"), ':') + 1) & 0xff,
 				 is_true(path, "primary"), is_true(path, "mark"),
 				 is_true(path, "ignored"), is_true(path, "nextHopResolved"),
+				 is_true(path, "goodbye"),
 				 (uint64_t)a << 32 | (uint64_t)b << 16 | c);
 		}
 	}
@@ -770,6 +783,14 @@ static void own_look(struct bgp_path_info *pi, void *arg)
 	own->wire = evpn_ho_wire_decode(ecom->val, ecom->size * ECOMMUNITY_SIZE, &own->ignored);
 }
 
+static struct own own_of(unsigned int i)
+{
+	struct own own = { .vni = vni_of(i) };
+
+	routes_each(own_look, &own);
+	return own;
+}
+
 /*
  * This node's route says where it is with the EVI, or none of it: whether it is open, who the
  * backup is unless it is, and the question it asks or asked last.
@@ -780,11 +801,10 @@ static bool own_right(unsigned int i)
 	struct evpn_bd *bd = evpn_bd_lookup(base, vni_of(i));
 	const struct bgp_evpn_es_evi *es_evi = es ? bgp_evpn_es_evi_find(es, bd) : NULL;
 	struct json_object *json, *election;
-	struct own own = { .vni = vni_of(i) };
+	const struct own own = own_of(i);
 	const char *state;
 	bool backup, right;
 
-	routes_each(own_look, &own);
 	if (!is_attached(i) || here.mode == DISABLED || (here.mode == SINGLE_ACTIVE && !here.up))
 		right = !own.routes;
 	else if (here.mode == ALL_ACTIVE)
@@ -1318,6 +1338,29 @@ static void hosts_case(void)
 	settled();
 }
 
+/* A node that said goodbye is not waited for, and one that can be back is. */
+static void left_case(void)
+{
+	bool right;
+
+	start_over();
+	happens(SLOTS * OF_ROUTE + IS_ALL_ACTIVE);
+	route(0, 1, 0, &contents[0]);
+	route(1, 1, 0, &contents[0]);
+	happens(SLOTS * OF_ROUTE + IS_SINGLE_ACTIVE);
+	for (int i = 0; i < 3; i++)
+		waits_end();
+	given("this node waits for the one that is open", !own_of(0).wire.said.p);
+	route(0, 1, 0, &goodbye);
+	settled();
+	right = !own_of(0).wire.said.p;
+	check("a goodbye by one path, and open with no question by the other one: it waits", right);
+	route(1, 1, 0, &goodbye);
+	settled();
+	check("a goodbye by each path: it opens at once", own_of(0).wire.said.p);
+	start_over();
+}
+
 static void text_case(void)
 {
 	start_over();
@@ -1528,6 +1571,7 @@ int main(int argc, char **argv)
 	numbers_case("another number for the EVI, with a range of them", SINGLE_ACTIVE,
 		     PREFERENCE ",\"evi-range\":[{\"start\":4000,\"end\":4001}]", true);
 	hosts_case();
+	left_case();
 	text_case();
 	start_over();
 	pairs();

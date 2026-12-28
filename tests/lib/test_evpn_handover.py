@@ -28,10 +28,15 @@ for line in (
     "an answer without a question is ignored",
     "an answer of a node that is open is ignored",
     "an answer to nothing is ignored",
+    "a goodbye beside the last question",
+    "a goodbye of a node that is open is ignored",
+    "a goodbye without a question is ignored",
+    "two goodbyes are none",
     "every sequence of up to four communities",
     "a last one that is cut is no one, in each of them",
     "random octets of each length up to 80",
     "what is written is read as it was meant, and nothing of it is ignored",
     "the octets of a backup that answers",
+    "the octets of a goodbye",
 ):
     TestEvpnHandover.okfail(line)

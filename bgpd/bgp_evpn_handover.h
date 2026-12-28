@@ -136,6 +136,13 @@ extern void bgp_evpn_handover_wants(struct bgp *bgp, const struct prefix_evpn *e
 						 const struct ipaddr *next_hop),
 				    void *arg);
 
+/*
+ * The other node with this address said goodbye, and nothing it said is younger or can be
+ * (evpn_ho_member.bye). It is closed, and asks before it opens.
+ */
+extern bool bgp_evpn_handover_has_left(const struct bgp_evpn_es_evi *es_evi,
+				       const struct ipaddr *next_hop);
+
 /* The path says something to the record, for the first time or anew. */
 extern void bgp_evpn_handover_write(struct bgp_evpn_handover *record, struct bgp_path_info *path,
 				    const struct ipaddr *next_hop);

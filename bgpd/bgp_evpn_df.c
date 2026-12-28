@@ -433,8 +433,9 @@ static struct df_routes df_routes_of(const struct bgp_evpn_es_evi *es_evi, struc
 }
 
 /*
- * The members as they are for one EVI: the mode of each, and whether it stands. Without
- * AC-DF their routes do not count for that. Returns those of this node.
+ * The members as they are for one EVI: the mode of each, and whether it stands. One that said
+ * goodbye does not, its route is about to go. Without AC-DF their routes do not count for
+ * that, nor what they say with them. Returns those of this node.
  */
 static struct df_routes df_members_look(struct df_members *m, const struct bgp_evpn_es_evi *es_evi)
 {
@@ -446,6 +447,8 @@ static struct df_routes df_members_look(struct df_members *m, const struct bgp_e
 		m->members[i].routes = !m->ac_df || routes.seen != EVPN_DF_SEEN_NOT;
 		if (i == m->own)
 			own = routes;
+		else if (m->ac_df && bgp_evpn_handover_has_left(es_evi, &m->next_hops[i]))
+			m->members[i].routes = false;
 	}
 	return own;
 }

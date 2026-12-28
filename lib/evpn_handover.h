@@ -52,11 +52,13 @@ extern struct evpn_ho_said evpn_ho_said_decode(const uint8_t *values, size_t oct
 
 /*
  * The question and the answer: a transitive extended community of a type that is kept for
- * experiments (RFC 7153), and in its last six octets a number (evpn_ho_number()).
+ * experiments (RFC 7153), and in its last six octets a number (evpn_ho_number()). The goodbye
+ * has zeros there: the question beside it has a number.
  */
 #define EVPN_HO_COMMUNITY_TYPE	   0x8d
 #define EVPN_HO_COMMUNITY_QUESTION 0x01
 #define EVPN_HO_COMMUNITY_ANSWER   0x02
+#define EVPN_HO_COMMUNITY_GOODBYE  0x03
 
 /* What a member of the segment says of itself in its Ethernet A-D per EVI route. */
 struct evpn_ho_wire {
@@ -66,22 +68,24 @@ struct evpn_ho_wire {
 	uint64_t question;
 	/* 0: none that counts */
 	uint64_t answer;
+	/* the goodbye */
+	bool bye;
 };
 
 /*
- * values as in evpn_ho_said_decode(). ignored: a question or an answer is there that does not
- * count. Such are both of two of one kind, whatever they say, an answer without a question,
- * with a number that asks nothing or of a node that says it is open, and all of them where
- * the Layer 2 Attributes do not say whether it is.
+ * values as in evpn_ho_said_decode(). ignored: a question, an answer or a goodbye is there
+ * that does not count. Such are both of two of one kind, whatever they say, an answer or a
+ * goodbye without a question or of a node that says it is open, an answer with a number that
+ * asks nothing, and all of them where the Layer 2 Attributes do not say whether it is.
  */
 extern struct evpn_ho_wire evpn_ho_wire_decode(const uint8_t *values, size_t octets, bool *ignored);
 
-/* The Layer 2 Attributes, the question and the answer */
-#define EVPN_HO_WIRE_OCTETS (3 * 8)
+/* The Layer 2 Attributes, the question, the answer and the goodbye */
+#define EVPN_HO_WIRE_OCTETS (4 * 8)
 
 /*
  * The communities of a node that is open (said.p) or the backup (said.b): the attributes with
- * no other flag and no MTU, the question, and an answer if there is one and it would count.
+ * no other flag and no MTU, the question, an answer and a goodbye if they would count.
  * Returns the octets written, 8 for each community. mark and said.l2 are not read: a node that
  * says something has both.
  */
@@ -171,7 +175,7 @@ struct evpn_ho_left {
 
 /*
  * Before the path number i is written, or ends (now is NULL). paths are all of the member,
- * with that one as it was.
+ * with that one as it was. i is count for a new one.
  */
 extern void evpn_ho_leaves_behind(struct evpn_ho_left *left, const struct evpn_ho_path *paths,
 				  unsigned int count, unsigned int i,

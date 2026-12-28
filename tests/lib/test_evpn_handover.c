@@ -61,21 +61,22 @@ static size_t put_number(uint8_t *out, uint8_t sub_type, uint64_t number)
 static bool same(const struct evpn_ho_wire *a, const struct evpn_ho_wire *b)
 {
 	return a->said.l2 == b->said.l2 && a->said.p == b->said.p && a->said.b == b->said.b &&
-	       a->mark == b->mark && a->question == b->question && a->answer == b->answer;
+	       a->mark == b->mark && a->question == b->question && a->answer == b->answer &&
+	       a->bye == b->bye;
 }
 
 /* The same rules once more, by counting: what the octets have to be read as. */
 static struct evpn_ho_wire expected(const uint8_t *values, size_t octets, bool *ignored)
 {
 	struct evpn_ho_wire wire = { .said = evpn_ho_said_decode(values, octets) };
-	unsigned int n[2] = {};
-	uint64_t number[2] = {};
+	unsigned int n[3] = {};
+	uint64_t number[3] = {};
 	bool answers;
 
 	for (size_t at = 0; at + 8 <= octets; at += 8) {
 		const uint8_t *one = values + at;
 
-		if (one[0] != 0x8d || one[1] < 1 || one[1] > 2)
+		if (one[0] != 0x8d || one[1] < 1 || one[1] > 3)
 			continue;
 		n[one[1] - 1]++;
 		number[one[1] - 1] = (uint64_t)one[2] << 40 | (uint64_t)one[3] << 32 |
@@ -85,7 +86,8 @@ static struct evpn_ho_wire expected(const uint8_t *values, size_t octets, bool *
 	answers = wire.mark && !wire.said.p && n[1] == 1 && (number[1] & 0xffffff);
 	wire.question = wire.mark ? number[0] : 0;
 	wire.answer = answers ? number[1] : 0;
-	*ignored = (n[0] && !wire.mark) || (n[1] && !answers);
+	wire.bye = wire.mark && !wire.said.p && n[2] == 1;
+	*ignored = (n[0] && !wire.mark) || (n[1] && !answers) || (n[2] && !wire.bye);
 	return wire;
 }
 
@@ -179,6 +181,36 @@ static void check_rows(void)
 		  true));
 }
 
+/* The goodbye behind a question or without one. twice: the same one again */
+static struct evpn_ho_wire goodbye(int flags, bool question, bool twice, bool *ignored)
+{
+	uint8_t route[4 * 8];
+	size_t end = put_number(route, 3, 0);
+
+	if (twice)
+		end += put_number(route + end, 3, 0);
+	if (question)
+		end += put_number(route + end, 1, NUMBER_10_7);
+	end += put(route + end, flags, 0);
+	return evpn_ho_wire_decode(route, end, ignored);
+}
+
+static void check_goodbye(void)
+{
+	struct evpn_ho_wire got;
+	bool ignored;
+
+	got = goodbye(0, true, false, &ignored);
+	check("a goodbye beside the last question",
+	      got.bye && got.mark && got.question == NUMBER_10_7 && !ignored);
+	got = goodbye(2, true, false, &ignored);
+	check("a goodbye of a node that is open is ignored", !got.bye && got.said.p && ignored);
+	got = goodbye(0, false, false, &ignored);
+	check("a goodbye without a question is ignored", !got.bye && !got.mark && ignored);
+	got = goodbye(0, true, true, &ignored);
+	check("two goodbyes are none", !got.bye && got.mark && ignored);
+}
+
 /* Every sequence of up to four communities of those that matter, and each cut of its end. */
 static void check_sequences(void)
 {
@@ -256,25 +288,29 @@ static void check_written(void)
 	};
 	const uint8_t whole[] = { 0x06, 0x04, 0, 1, 0,	  0,	0, 0, 0x8d, 0x01, 0, 0,
 				  0x0a, 0,    0, 7, 0x8d, 0x02, 0, 0, 0x0a, 0,	  0, 8 };
+	const uint8_t left[] = { 0x06, 0x04, 0, 0, 0,	 0,    0, 0, 0x8d, 0x01, 0, 0,
+				 0x0a, 0,    0, 7, 0x8d, 0x03, 0, 0, 0,	   0,	 0, 0 };
 	struct evpn_ho_wire wire, got;
 	uint8_t out[EVPN_HO_WIRE_OCTETS + 1];
 	bool ok = true, ignored;
 	size_t octets;
 
-	for (unsigned int i = 0; i < 4 * array_size(numbers) * array_size(numbers); i++) {
+	for (unsigned int i = 0; i < 8 * array_size(numbers) * array_size(numbers); i++) {
 		wire = (struct evpn_ho_wire){
 			.said = { .l2 = EVPN_HO_L2_ONE, .p = i & 1, .b = i & 2 },
 			.mark = true,
-			.question = numbers[i / 4 % array_size(numbers)],
-			.answer = numbers[i / 4 / array_size(numbers)],
+			.bye = i & 4,
+			.question = numbers[i / 8 % array_size(numbers)],
+			.answer = numbers[i / 8 / array_size(numbers)],
 		};
 		memset(out, 0xa5, sizeof(out));
 		octets = evpn_ho_wire_encode(&wire, out);
 		got = evpn_ho_wire_decode(out, octets, &ignored);
 		if (wire.said.p || !evpn_ho_asks(wire.answer))
 			wire.answer = 0;
-		ok &= octets == (wire.answer ? 24 : 16) && same(&got, &wire) && !ignored &&
-		      out[sizeof(out) - 1] == 0xa5;
+		wire.bye &= !wire.said.p;
+		ok &= octets == (wire.answer ? 24U : 16U) + (wire.bye ? 8 : 0) &&
+		      same(&got, &wire) && !ignored && out[sizeof(out) - 1] == 0xa5;
 	}
 	check("what is written is read as it was meant, and nothing of it is ignored", ok);
 
@@ -284,6 +320,10 @@ static void check_written(void)
 	check("the octets of a backup that answers",
 	      evpn_ho_wire_encode(&wire, out) == sizeof(whole) &&
 		      !memcmp(out, whole, sizeof(whole)));
+
+	wire = (struct evpn_ho_wire){ .question = NUMBER_10_7, .bye = true };
+	check("the octets of a goodbye",
+	      evpn_ho_wire_encode(&wire, out) == sizeof(left) && !memcmp(out, left, sizeof(left)));
 }
 
 int main(void)
@@ -336,6 +376,7 @@ int main(void)
 	check("one that is cut is no one", ok);
 
 	check_rows();
+	check_goodbye();
 	check_sequences();
 	check_random();
 	check_written();

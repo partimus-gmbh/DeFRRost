@@ -28,6 +28,8 @@ for case in [
     "the one of now takes those of the segment that the zebra before had told",
     "and no other ones",
     "a complete replay takes them",
+    "a goodbye by one path, and open with no question by the other one: it waits",
+    "a goodbye by each path: it opens at once",
     "the shows as text",
     "every sequence of two events",
     "a long order of events at random",
