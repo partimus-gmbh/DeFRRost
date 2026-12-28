@@ -65,5 +65,11 @@ TestEvpnNeighClaim.okfail("the second question was among it")
 TestEvpnNeighClaim.okfail("the gap: both leaves ask")
 TestEvpnNeighClaim.okfail("the gap: the host that is gone has the address")
 TestEvpnNeighClaim.okfail("the gap: until the other one speaks again")
+TestEvpnNeighClaim.okfail("an answer in front of a write stays one")
+TestEvpnNeighClaim.okfail("a silent host stays the peer's, asked once")
+TestEvpnNeighClaim.okfail(
+    "a host that answers the other leaf stays the peer's, asked once"
+)
 for fault in FAULTS:
     TestEvpnNeighClaim.okfail("found: " + fault)
+TestEvpnNeighClaim.okfail("found: an answer in front of a write grows old")

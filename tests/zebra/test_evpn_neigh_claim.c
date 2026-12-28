@@ -103,6 +103,8 @@ enum fault {
 	FAULT_ELSEWHERE_COUNTS,
 	/* what the host has said stays when the kernel says that the address is gone */
 	FAULT_WORD_STAYS,
+	/* a row whose answer zebra did not know when it sent the operation is written as stale */
+	FAULT_ANSWER_GROWS_OLD,
 };
 
 enum promise {
@@ -485,6 +487,7 @@ static struct zneigh_facts facts_of(const struct leaf *l, uint8_t row_mac)
 		return facts;
 	facts.asks = !peers && asks_there(l);
 	facts.unheard = peers && !l->active;
+	facts.in_reach = l->here[l->mac] && l->port;
 	facts.elsewhere = l->host == ZADDR_HOST_ANSWERED && !l->spoke_there;
 	facts.before = l->heard;
 	facts.announced = claims_it(l);
@@ -584,6 +587,9 @@ static bool operation(struct leaf *l, bool misses, bool late)
 			else if (!l->was_read && !(op.wish.moved && crossed))
 				breaks(BROKEN_ASKED_TWICE);
 		}
+		if (fault == FAULT_ANSWER_GROWS_OLD && op.wish.stale &&
+		    op.write.state == NUD_PROBE && op.found.state == NUD_REACHABLE)
+			op.write.state = NUD_STALE;
 		kernel_takes(l, msg, &op.write, &answer);
 		if (!misses || msg != ZFDB_DEV_MSG_LOOK)
 			continue;
@@ -1538,6 +1544,66 @@ static void known_gap(void)
 	check("the gap: until the other one speaks again", ok && is_said(&w, OLD));
 }
 
+/* ---- an answer in front of zebra's own write ---- */
+
+/*
+ * The second leaf writes the row for the word of its peer, and the host answers there before
+ * the write is done. zebra has read the answer, and the kernel tells nobody of the write. So
+ * a look at the table behind it still has to say that the host answers.
+ */
+static bool answer_in_front(struct world *w)
+{
+	begins(w, START_ONE_HEARS,
+	       &(struct setup){ .answers_to = 1, .packets = 1, .restarts = 1, .reads = 1 });
+	return happen(w, BGPD_RESTARTS + 1) && happen(w, TURN + 1) && happen(w, PACKET + 1) &&
+	       happen(w, PROBE_ENDS + 1) && happen(w, READ + 1) && happen(w, READ + 1) &&
+	       w->l[1].active && happen(w, OPERATION + 1);
+}
+
+static bool answer_stays(void)
+{
+	struct world w;
+	bool ok = answer_in_front(&w);
+
+	rest(&w);
+	ok = ok && happen(&w, TABLE_READ + 1);
+	rest(&w);
+	return ok && w.l[1].active;
+}
+
+/*
+ * The write asks the host again, and nobody answers this leaf: the host is silent, or its
+ * answer goes to the other leaf. The peer has the address as before and this leaf goes on
+ * with it by proxy. One operation writes the row again, one more looks at it because the host
+ * is not active any more, and nobody is asked behind that
+ */
+static bool no_answer_leaves_the_peers(bool elsewhere)
+{
+	unsigned int sent = 0;
+	struct world w;
+	bool ok = answer_in_front(&w) && w.l[1].row.state == NUD_PROBE;
+
+	if (elsewhere)
+		w.left.answers_to = 0;
+	else
+		w.has_ip[OLD] = false;
+	ok = ok && happen(&w, PROBE_ENDS + 1);
+	for (bool more = true; more;) {
+		more = false;
+		for (unsigned int what = 0; what < BY_ITSELF; what++) {
+			bool did = happen(&w, what);
+
+			sent += did && what == OPERATION + 1;
+			more |= did;
+			/* the address is never without one that says it */
+			ok = ok && is_said(&w, OLD) && w.l[0].active &&
+			     w.l[1].row.state != NUD_PROBE;
+		}
+	}
+	return ok && sent == 2 && !w.l[1].active && own_route(&w.l[1]).proxy &&
+	       w.l[1].row.whose == ZNEIGH_SYNC && w.l[1].row.state == NUD_STALE;
+}
+
 /* ---- the walks ---- */
 
 static const struct setup setups[] = {
@@ -1720,12 +1786,18 @@ int main(int argc, char **argv)
 	       longest, asked_again);
 	check("the second question was among it", asked_again || argc > 2);
 	known_gap();
+	check("an answer in front of a write stays one", answer_stays());
+	check("a silent host stays the peer's, asked once", no_answer_leaves_the_peers(false));
+	check("a host that answers the other leaf stays the peer's, asked once",
+	      no_answer_leaves_the_peers(true));
 
 	for (unsigned int i = 0; i < array_size(faults); i++) {
 		fault = faults[i].fault;
 		snprintfrr(name, sizeof(name), "found: %s", faults[i].name);
 		check(name, walked_all(faults[i].start, faults[i].setup) == faults[i].breaks);
 	}
+	fault = FAULT_ANSWER_GROWS_OLD;
+	check("found: an answer in front of a write grows old", !answer_stays());
 	XFREE(MTYPE_TEST_SEEN, seen);
 	XFREE(MTYPE_TEST_SEEN, on_path);
 	return failed;

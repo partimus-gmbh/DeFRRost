@@ -2035,6 +2035,16 @@ static void host_is(const char *name, uint8_t last, const char *want)
 	check(name, want);
 }
 
+/* The state of the kernel's row for the address of the case */
+static void state_is(const char *name, uint16_t want)
+{
+	const struct kernel_row *row = kernel_find(svi10->ifindex, &ip);
+	bool ok = row && row->row.state == want;
+
+	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, ok ? "OK" : "failed");
+	failed |= !ok;
+}
+
 /* What bgpd was told of the host: it has the address, as this node's own or for a peer */
 static void told_is(const char *name, uint8_t last, bool want)
 {
@@ -2302,6 +2312,8 @@ static void port_goes_and_comes(void)
 	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
 	settle();
 	host_is("it answers by the network", 4, "local a by the peer not active");
+	/* an answer that comes that way does not count, so it is not asked for the next one */
+	state_is("it answers by the network, it is not asked again", NUD_STALE);
 	SET_FLAG(bond->flags, IFF_RUNNING | IFF_LOWER_UP);
 	zebra_evpn_es_if_oper_state_change(zif, true);
 	settle();
@@ -2592,15 +2604,6 @@ static void comes_with_the_address(void)
 	rows("nothing is left", "");
 }
 
-static void state_is(const char *name, uint16_t want)
-{
-	const struct kernel_row *row = kernel_find(svi10->ifindex, &ip);
-	bool ok = row && row->row.state == want;
-
-	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, ok ? "OK" : "failed");
-	failed |= !ok;
-}
-
 /* The MAC of the route comes to a port here, or leaves it. Nobody has said the address */
 static void mac_comes_here(void)
 {
@@ -2868,7 +2871,7 @@ static void old_answer_is_read(void)
 	check("its MAC has moved, the row is read as it was", "local a by the peer not active");
 	settle();
 	check("its MAC has moved, the row is written", "local a by the peer not active");
-	state_is("its MAC has moved, the row is written", NUD_STALE);
+	state_is("its MAC has moved, the kernel asks", NUD_PROBE);
 	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_PROBE);
 	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
 	settle();
@@ -2898,8 +2901,8 @@ static void old_answer_is_read_without_a_peer(void)
 
 /*
  * The host was elsewhere and has answered there, over the network. Then a peer of the segment
- * hears it. Whether it answers here says its next answer, and the kernel tells of that only if
- * the row does not say yet that it does
+ * hears it. Whether it answers here says its next answer, so the kernel is to ask for one: it
+ * tells of that only if the row does not say yet that it does
  */
 static void old_answer_from_elsewhere(void)
 {
@@ -2913,7 +2916,7 @@ static void old_answer_from_elsewhere(void)
 	state_is("a host elsewhere has answered, its row", NUD_REACHABLE);
 	segment_peer_has(4, &mac_a);
 	check("then a peer hears it", "local a by the peer not active");
-	state_is("then a peer hears it, its row", NUD_STALE);
+	state_is("then a peer hears it, its row", NUD_PROBE);
 	told_is("then a peer hears it", 4, true);
 	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_PROBE);
 	kernel_has(svi10, 4, ZNEIGH_SYNC, &mac_a, NUD_REACHABLE);
