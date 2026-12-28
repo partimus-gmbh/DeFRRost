@@ -3081,6 +3081,54 @@ static void check_devices(const char *name, const struct interface *const vx[2],
 	check(title, got, want);
 }
 
+/*
+ * What the show says of the router MACs that the neighbor VTEP on vx has no room for,
+ * "VRF router MAC" of each
+ */
+static void check_not_in_use(const char *name, const struct interface *vx, const char *want)
+{
+	char title[128], got[128] = "", *out = next_hop_show(0);
+	struct json_object *shown = json_tokener_parse(out), *device, *macs = NULL, *vrf, *mac;
+
+	if (json_object_object_get_ex(shown, vx->name, &device))
+		json_object_object_get_ex(device, "routerMacsNotInUse", &macs);
+	for (size_t i = 0; macs && i < json_object_array_length(macs); i++) {
+		device = json_object_array_get_idx(macs, i);
+		json_object_object_get_ex(device, "vrf", &vrf);
+		json_object_object_get_ex(device, "routerMac", &mac);
+		snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%s%s %s", i ? ", " : "",
+			   json_object_get_string(vrf), json_object_get_string(mac));
+	}
+	json_object_put(shown);
+	XFREE(MTYPE_TMP, out);
+	snprintfrr(title, sizeof(title), "two devices: %s", name);
+	check(title, got, want);
+}
+
+/* What the log says of them: the VRF of each */
+static char conflicts[128];
+
+static void conflicts_log(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
+{
+	static const char *const vrfs[] = { "RED", "BLUE" };
+	char want[64];
+	const char *text;
+	size_t len;
+
+	for (size_t i = 0; i < nmsgs; i++) {
+		text = zlog_msg_text(msgs[i], &len);
+		for (unsigned int v = 0; v < array_size(vrfs); v++) {
+			snprintfrr(want, sizeof(want), "of VRF %s is not in use", vrfs[v]);
+			if (memmem(text, len, want, strlen(want)))
+				snprintfrr(conflicts + strlen(conflicts),
+					   sizeof(conflicts) - strlen(conflicts), "%s%s",
+					   conflicts[0] ? " " : "", vrfs[v]);
+		}
+	}
+}
+
+static struct zlog_target conflicts_target = { .prio_min = LOG_DEBUG, .logfn = conflicts_log };
+
 /* The single VXLAN device vx has the VNIs of these tenants and no other */
 static void device_carries(struct interface *vx, bool red, bool blue)
 {
@@ -3192,10 +3240,20 @@ static void device_rows(const char *device)
 		      RMAC_B UNUSED ", " RMAC_A UNUSED);
 
 	/* a router MAC each: the neighbor has that of one, which is the other's when it goes */
+	zlog_target_replace(NULL, &conflicts_target);
 	tenant_add(red_svi, RED_TABLE, RMAC_A);
+	check_not_in_use("one device, a router MAC of the first alone, the show", red, "");
 	tenant_add(blue_svi, BLUE_TABLE, RMAC_B);
 	check_devices("one device, a router MAC each, the second one comes", vx,
 		      RMAC_A ", " RMAC_A UNUSED);
+	check_not_in_use("one device, a router MAC each, the show", red, "BLUE " RMAC_B);
+	check_show("two devices", "one device, a router MAC each, the show of the second one",
+		   BLUE_L3VNI,
+		   "{\"ip\":\"" VTEP "\",\"routerMac\":\"" RMAC_B
+		   "\",\"vxlanDeviceRouterMac\":\"" RMAC_A
+		   "\",\"refCount\":1,\"prefixList\":[{\"prefix\":\"" P1 "\",\"pathCount\":1}]}");
+	tenant_add(blue_svi, BLUE_TABLE, RMAC_B);
+	check("two devices: one device, a router MAC each, the log", conflicts, "BLUE");
 	route_del_in(BLUE_ID, BLUE_TABLE, P1);
 	check_devices("one device, a router MAC each, the second one's is gone", vx,
 		      RMAC_A ", " RMAC_A UNUSED);
@@ -3209,6 +3267,7 @@ static void device_rows(const char *device)
 	svi_up(red_svi, false);
 	check_devices("one device, a router MAC each, the first is down", vx,
 		      RMAC_B ", " RMAC_A UNUSED);
+	check_not_in_use("one device, a router MAC each, the first is down, the show", red, "");
 	svi_up(red_svi, true);
 	check_devices("one device, a router MAC each, the first is up", vx,
 		      RMAC_B ", " RMAC_A UNUSED);
@@ -3225,6 +3284,9 @@ static void device_rows(const char *device)
 	route_del_in(BLUE_ID, BLUE_TABLE, P1);
 	check_devices("one device, a router MAC each, both are gone", vx,
 		      RMAC_B UNUSED ", " RMAC_A UNUSED);
+	check("two devices: one device, a router MAC each, each conflict is said once", conflicts,
+	      "BLUE BLUE RED BLUE");
+	zlog_target_replace(&conflicts_target, NULL);
 }
 
 /* bgpd's route to P1 through VTEP in a table by its number, of vrf_id now: it comes or goes */

@@ -392,6 +392,17 @@ def test_l3vni_moves_to_the_other_device(remote):
     _expect(remote, "blue is withdrawn", {"svd1": mac, "svd2": None}, ["red"])
 
 
+def _not_in_use(remote):
+    "The router MACs of remote that pe1 says svd1 has no room for, by tenant"
+    pe1 = get_topogen().gears["pe1"]
+    command = "show evpn next-hops svd ip %s json" % _vtep(remote)
+    shown = pe1.vtysh_cmd(command, isjson=True).get("svd1", {})
+    return {
+        entry["vrf"]: entry["routerMac"]
+        for entry in shown.get("routerMacsNotInUse", [])
+    }
+
+
 def _expect_one_device(remote, what, macs, tenant, up=tuple(TENANTS)):
     "Both L3VNIs are on svd1, whose neighbor has the router MAC of tenant"
     reached = [tenant]
@@ -419,8 +430,10 @@ def test_two_router_macs_on_one_device(remote, first):
         _expect_one_device(remote, "%s has a route" % first, macs, first)
         _advertise(remote, other, True)
         _expect_one_device(remote, "%s has one too" % other, macs, first)
+        assert _not_in_use(remote) == {other: macs[other]}
         _advertise(remote, first, False)
         _expect_one_device(remote, "%s is withdrawn" % first, macs, other)
+        assert _not_in_use(remote) == {}
         _advertise(remote, first, True)
         _expect_one_device(remote, "%s is back" % first, macs, other)
         pe1.cmd_raises("ip link set svi-%s down" % other)
