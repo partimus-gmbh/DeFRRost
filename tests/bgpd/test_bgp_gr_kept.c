@@ -318,6 +318,11 @@ static void each_node(void)
 	for (unsigned int bits = 0; bits < 8; bits++)
 		bit &= bgp_gr_forwarding_kept(bits & 1, bits & 2, bits & 4) == (bits == 3);
 	result("the bit is for a restart, configured, with something kept", bit);
+	result("the long-lived bit is away in a restart with nothing kept alone",
+	       bgp_gr_forwarding_kept_long(false, false) &&
+		       bgp_gr_forwarding_kept_long(false, true) &&
+		       bgp_gr_forwarding_kept_long(true, false) &&
+		       !bgp_gr_forwarding_kept_long(true, true));
 }
 
 int main(void)

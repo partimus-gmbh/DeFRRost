@@ -17,6 +17,7 @@
 #include "bgpd/bgpd.c"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_debug.h"
+#include "bgpd/bgp_gr_kept.h"
 #include "bgpd/bgp_packet.h"
 #include "tests/bgpd/test_bgp_schema.h"
 
@@ -1507,6 +1508,16 @@ static void dyncap_af_test(void)
 /* What a case of open_send_test() configures besides its family. */
 #define OPEN_ORF   (1 << 0) /* prefix ORF both ways in the family */
 #define OPEN_NO_RX (1 << 1) /* addpath receive disabled, no send: no direction */
+#define OPEN_NEW   (1 << 2) /* zebra kept nothing of an earlier bgpd */
+
+__typeof__(bgp_gr_says_forwarding_long) __wrap_bgp_gr_says_forwarding_long;
+
+static bool nothing_kept;
+
+bool __wrap_bgp_gr_says_forwarding_long(const struct bgp *instance, afi_t afi, safi_t safi)
+{
+	return !nothing_kept;
+}
 
 /*
  * The sending side: build the capabilities of an OPEN for a neighbor with
@@ -1555,7 +1566,9 @@ static void open_send_test(const char *name, const char *desc, afi_t afi, safi_t
 
 	printf("%s: %s\n", name, desc);
 
+	nothing_kept = options & OPEN_NEW;
 	bgp_open_capability(s, p->connection, ext_opt_params);
+	nothing_kept = false;
 
 	/* Non-Ext OP Len, or its marker, Type and the 2-octet length */
 	pos = ext_opt_params ? 4 : 1;
@@ -1608,6 +1621,14 @@ static void open_send_test(const char *name, const char *desc, afi_t afi, safi_t
 				printf("Role is not the provider\n");
 				failed++;
 			}
+		}
+
+		/* AFI, SAFI, the flags, the time: forwarding was preserved, or it was not */
+		if (code == CAPABILITY_CODE_LLGR && with_family &&
+		    CHECK_FLAG(stream_getc_from(s, value + 3), LLGR_F_BIT) !=
+			    (options & OPEN_NEW ? 0 : LLGR_F_BIT)) {
+			printf("LLGR with a wrong Forwarding State bit\n");
+			failed++;
 		}
 
 		addpath |= code == CAPABILITY_CODE_ADDPATH;
@@ -1762,6 +1783,8 @@ int main(void)
 	open_send_test("OPEN-addpath-none",
 		       "OPEN of a neighbor with IPv4 unicast and no ADD-PATH direction", AFI_IP,
 		       SAFI_UNICAST, false, OPEN_NO_RX);
+	open_send_test("OPEN-new", "OPEN of a node whose zebra kept nothing", AFI_IP, SAFI_UNICAST,
+		       false, OPEN_NEW);
 
 	printf("failures: %d\n", failed);
 	return failed;

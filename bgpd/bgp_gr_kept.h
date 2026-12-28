@@ -109,6 +109,11 @@ extern bool bgp_gr_kept_nothing(const struct bgp_gr_kept_facts *facts);
  * forwarding goes on over it.
  */
 extern bool bgp_gr_forwarding_kept(bool restarts, bool configured, bool kept_nothing);
+/*
+ * The same bit of the long-lived capability (RFC 9494). It goes out with a session that
+ * only flapped as well: what was not kept at the start of bgpd says nothing of that.
+ */
+extern bool bgp_gr_forwarding_kept_long(bool restarts, bool kept_nothing);
 
 /* ---- the word as it is now ---- */
 
@@ -127,6 +132,8 @@ extern void bgp_gr_kept_zebra_lost(void);
 extern bool bgp_gr_table_kept_nothing(const struct bgp *bgp, afi_t afi, safi_t safi);
 /* The Forwarding State bit that a neighbor gets for a family. */
 extern bool bgp_gr_says_forwarding(const struct bgp *bgp, afi_t afi, safi_t safi);
+/* The one in the long-lived capability. */
+extern bool bgp_gr_says_forwarding_long(const struct bgp *bgp, afi_t afi, safi_t safi);
 /*
  * Whether the session of a neighbor, to which that bit would go, waits for the word:
  * for BGP_GR_KEPT_WAIT_MS from the start of bgpd on at most. Declared in bgpd.h, for

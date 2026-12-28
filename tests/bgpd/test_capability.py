@@ -131,3 +131,4 @@ TestCapability.okfail(
 TestCapability.okfail(
     "OPEN-addpath-none: OPEN of a neighbor with IPv4 unicast and no ADD-PATH direction"
 )
+TestCapability.okfail("OPEN-new: OPEN of a node whose zebra kept nothing")

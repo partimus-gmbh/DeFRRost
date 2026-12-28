@@ -94,6 +94,11 @@ bool bgp_gr_forwarding_kept(bool restarts, bool configured, bool kept_nothing)
 	return restarts && configured && !kept_nothing;
 }
 
+bool bgp_gr_forwarding_kept_long(bool restarts, bool kept_nothing)
+{
+	return !restarts || !kept_nothing;
+}
+
 /* ---- the word as it is now ---- */
 
 PREDECL_HASH(kept_vrfs);
@@ -311,6 +316,11 @@ bool bgp_gr_table_kept_nothing(const struct bgp *bgp, afi_t afi, safi_t safi)
 	return bgp_gr_kept_nothing(&facts);
 }
 
+static bool start_runs(const struct bgp *bgp)
+{
+	return event_is_scheduled(bgp->t_startup) || bgp_in_graceful_restart();
+}
+
 bool bgp_gr_says_forwarding(const struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	/* unreachability is of the control plane alone, there is nothing to forward by */
@@ -320,9 +330,14 @@ bool bgp_gr_says_forwarding(const struct bgp *bgp, afi_t afi, safi_t safi)
 	 * Without a restart, as behind a flap of the session, the bit is not set whatever
 	 * the configuration says: as the Restart State bit.
 	 */
-	return bgp_gr_forwarding_kept(event_is_scheduled(bgp->t_startup) ||
-					      bgp_in_graceful_restart(),
+	return bgp_gr_forwarding_kept(start_runs(bgp),
 				      CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART) ||
 					      CHECK_FLAG(bgp->flags, BGP_FLAG_GR_PRESERVE_FWD),
 				      bgp_gr_table_kept_nothing(bgp, afi, safi));
+}
+
+bool bgp_gr_says_forwarding_long(const struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	return bgp_gr_forwarding_kept_long(start_runs(bgp),
+					   bgp_gr_table_kept_nothing(bgp, afi, safi));
 }

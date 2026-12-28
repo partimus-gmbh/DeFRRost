@@ -1589,7 +1589,9 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 
 			stream_putw(s, pkt_afi);
 			stream_putc(s, pkt_safi);
-			stream_putc(s, LLGR_F_BIT);
+			stream_putc(s, bgp_gr_says_forwarding_long(peer->bgp, afi, safi)
+					       ? LLGR_F_BIT
+					       : 0);
 			stream_put3(s, peer->bgp->llgr_stale_time);
 
 			SET_FLAG(peer->af_cap[afi][safi], PEER_CAP_LLGR_AF_ADV);
