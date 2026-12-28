@@ -3076,6 +3076,9 @@ void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf)
 		mevpn_ipvrf_bind(ip, BGP_EVPN_LINK_IN_AWAY, &at);
 	else if (bgp_vrf->l3vni)
 		bgp_evpn_local_l3vni_del_bgp(bgp_vrf, bgp_vrf->l3vni);
+
+	if (mevpn.on && bgp_vrf == mevpn_base())
+		bgp_evpn_zebra_transport_away(bgp_vrf);
 }
 
 void bgp_model_evpn_ipvrf_synced(struct bgp *bgp_vrf)
@@ -3334,16 +3337,27 @@ void bgp_model_evpn_vty_init(void)
 #endif
 }
 
-bool bgp_model_evpn_replay_names(void)
+/*
+ * The EVPN instance where zebra can answer a replay. Without the VRF of the
+ * transport it keeps the request until the VRF is there, so nobody waits for it.
+ */
+static const struct bgp *mevpn_replay_base(void)
 {
 	const struct bgp *base = mevpn.on ? mevpn_base() : NULL;
+
+	return base && base->vrf_id != VRF_UNKNOWN ? base : NULL;
+}
+
+bool bgp_model_evpn_replay_names(void)
+{
+	const struct bgp *base = mevpn_replay_base();
 
 	return base && (mevpn.replay_all || (base->evpn_info && base->evpn_info->zebra_sync_id));
 }
 
 bool bgp_model_evpn_replay_open(void)
 {
-	const struct bgp *base = mevpn.on ? mevpn_base() : NULL;
+	const struct bgp *base = mevpn_replay_base();
 
 	return base && (mevpn.replay_all || mevpn.replay_again_ms ||
 			(base->evpn_info && base->evpn_info->zebra_sync_id));
