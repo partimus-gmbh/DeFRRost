@@ -30,7 +30,11 @@ The modules differ in what the firewalls are:
   redundancy-mode vrrp,
 - test_wan_default_external_vrrp.py: the same with keepalived beside FRR and
   redundancy-mode external-vrrp.
-test_wan_default_originate.py looks at the origin of the default routes alone.
+- test_wan_default_originated.py and test_wan_default_originated_external.py: the
+  first two and the VTEPs originate the default routes themselves, with the floating
+  address of their export policy, and advertise no route of the tenant.
+test_wan_default_originate.py and test_wan_default_export_map.py look at the origin
+of the default routes alone.
 """
 
 import json
@@ -44,10 +48,10 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import policy_model, topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.keepalived import Instance, Keepalived, stop_all
-from lib.mgmt_edit import SERVICES, edits_ok
+from lib.mgmt_edit import SERVICES, edits_ok, vrf_entry, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -396,6 +400,35 @@ def floating_set(node, mode):
     edits_ok(node, [("merge", IRB, {"frr-services:irb": {"anycast": [data]}})])
 
 
+def originate_floating(*vteps):
+    """T10 of these VTEPs advertises one IP prefix route of each family and no other:
+    an originated default route, which the export policy gives the floating address as
+    gateway IP. The static default route of the tenant stays, for the packets that
+    arrive."""
+    maps, routes = [], {}
+    for family in FAMILIES:
+        gateway = policy_model.action("set-evpn-gateway-ip-" + family, FLOATING[family])
+        name = "FLOATING" + family[-1]
+        maps.append(
+            policy_model.route_map(
+                name, policy_model.entry(10, "permit", actions=[gateway])
+            )
+        )
+        routes[family] = {"originate-default-route": "enable", "export-route-map": name}
+    path = vrf_xpath(
+        "T10", "/frr-services:l3vpn/domain[name='dc']/evpn/ip-prefix-routes"
+    )
+    for node in vteps:
+        edits_ok(
+            node,
+            [
+                ("merge", policy_model.ROUTE_MAPS, policy_model.route_maps(*maps)),
+                ("remove", path, None),
+                ("merge", path, {"frr-services:ip-prefix-routes": routes}),
+            ],
+        )
+
+
 #
 # routes
 #
@@ -606,9 +639,18 @@ def expect_moved(flow, active, limit):
 
 
 def restart(tgen, name, daemon):
-    "The daemon of the router dies and a new one starts."
-    kill_router_daemons(tgen, name, [daemon], save_config=False)
+    """The daemon of the router dies and a new one starts. The start loads the stored
+    file over what mgmtd holds, so the configuration is stored first: the routes
+    afterwards are those of the tests' configuration, not of the first frr.conf."""
+    router = tgen.gears[name]
+    before = {vrf: vrf_entry(router, vrf) for vrf in ("default", "T10")}
+    kill_router_daemons(tgen, name, [daemon], save_config=True)
     start_router_daemons(tgen, name, [daemon])
+    after = {vrf: vrf_entry(router, vrf) for vrf in before}
+    assert after == before, "the start of %s changed the configuration of %s" % (
+        daemon,
+        name,
+    )
 
 
 def links(node, up, *devices):
