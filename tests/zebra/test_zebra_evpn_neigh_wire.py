@@ -562,6 +562,22 @@ for family in ("IPv4", "IPv6"):
         "a host elsewhere, bgpd says it behind the peer's end",
         "a host that is held, another one elsewhere with a lower number",
         "the SVI ends, and the one here with it",
+        "a peer hears a router",
+        "a peer hears a router, arpNdCommunity",
+        "a router, its peer's word is held",
+        "a router, its peer's word is held, arpNdCommunity",
+        "held, and by proxy it is no router",
+        "held, and by proxy it is no router, arpNdCommunity",
+        "held, the word by proxy ends",
+        "held, the word by proxy ends, arpNdCommunity",
+        "a route has the address, remoteSequence",
+        "its MAC is a duplicate, the same route, isDuplicate",
+        "its MAC is a duplicate, the next number, isDuplicate",
+        "its MAC is a duplicate, the next number, remoteSequence",
+        "the host answers here",
+        "the host answers here, remoteSequence",
+        "the host answers here, localSequence",
+        "the route of before ends, remoteSequence",
         *(
             "the MAC leaves the segment %s two words of the peer, bgpd does not have it"
             % when
