@@ -2488,13 +2488,25 @@ struct bgp_nht_walk {
 	enum { BGP_NHT_MAPS_NOT_ASKED = 0, BGP_NHT_MAPS_NO, BGP_NHT_MAPS_READ } maps;
 };
 
-/* path is a route of the VPN table that imports of are written by a map that reads the metric */
-static bool bgp_nht_walk_import_maps(struct bgp_nht_walk *walk, const struct bgp_path_info *path)
+/*
+ * The route of the VPN table that carries what a neighbor sent as path, and
+ * that VRFs import: path itself, or the copy of an EVPN prefix route, which is
+ * on no entry. It reads the metric of path. NULL for any other path.
+ */
+static struct bgp_path_info *bgp_path_vpn_route(struct bgp_path_info *path)
 {
 	const struct bgp_table *table = bgp_dest_table(path->net);
 
-	if (!walk->metric || table->safi != SAFI_MPLS_VPN ||
-	    !vpn_leak_path_received(table->bgp, path))
+	if (table->safi == SAFI_EVPN)
+		return evpn_vpn_copy_of(path);
+	return table->safi == SAFI_MPLS_VPN && vpn_leak_path_received(table->bgp, path) ? path
+											: NULL;
+}
+
+/* The metric of route, of the VPN table or NULL, changed, and the map of an import reads it */
+static bool bgp_nht_walk_import_maps(struct bgp_nht_walk *walk, const struct bgp_path_info *route)
+{
+	if (!route)
 		return false;
 	if (walk->maps == BGP_NHT_MAPS_NOT_ASKED)
 		walk->maps = vpn_leak_any_import_reads(BGP_VPN_MAP_IGP_METRIC) ? BGP_NHT_MAPS_READ
@@ -2518,6 +2530,7 @@ static void bgp_path_nht_answered(struct bgp_nexthop_cache *bnc, struct bgp_path
 		 */
 		.session_over = path->peer->nht_entry == bnc && bgp_path_session_over(path),
 	};
+	struct bgp_path_info *vpn_route = walk->metric ? bgp_path_vpn_route(path) : NULL;
 	unsigned int does;
 
 	if (!facts.gone && !facts.session_over) {
@@ -2530,7 +2543,7 @@ static void bgp_path_nht_answered(struct bgp_nexthop_cache *bnc, struct bgp_path
 		facts.color = bgp_path_info_get_srte_color(path) != 0;
 		facts.export_reads_metric = walk->metric && bgp_mplsvpn_nh_metric_source(path);
 		facts.export_reads_ways = walk->ways && bgp_mplsvpn_nh_label_source_exports(path);
-		facts.import_reads_metric = bgp_nht_walk_import_maps(walk, path);
+		facts.import_reads_metric = bgp_nht_walk_import_maps(walk, vpn_route);
 	}
 	does = bgp_path_answer(&facts);
 
@@ -2558,7 +2571,7 @@ static void bgp_path_nht_answered(struct bgp_nexthop_cache *bnc, struct bgp_path
 	if (CHECK_FLAG(does, BGP_ANSWER_EXPORT))
 		vpn_leak_from_vrf_update(bgp_get_default(), table->bgp, path);
 	if (CHECK_FLAG(does, BGP_ANSWER_IMPORT_MAPS))
-		vpn_leak_path_ask_readers(path, BGP_VPN_MAP_IGP_METRIC);
+		vpn_leak_path_ask_readers(vpn_route, BGP_VPN_MAP_IGP_METRIC);
 	if (CHECK_FLAG(does, BGP_ANSWER_SELECT))
 		bgp_process(table->bgp, dest, path, table->afi, table->safi);
 }

@@ -35,6 +35,9 @@ extern void evpn_vpn_copy_settle(struct bgp_path_info *route, enum evpn_import_o
  */
 extern void evpn_vpn_copies_walk(uint32_t families);
 
+/* The copy of route in the VPN table, NULL without one and for one that waits for its reap. */
+extern struct bgp_path_info *evpn_vpn_copy_of(const struct bgp_path_info *route);
+
 /* The route of copy, a path with extra->evpn->projection, NULL once that is reaped. */
 extern struct bgp_path_info *evpn_vpn_copy_route(const struct bgp_path_info *copy);
 

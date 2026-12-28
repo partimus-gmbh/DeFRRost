@@ -242,7 +242,7 @@ struct bgp_path_answer_facts {
 	bool color;
 	/* what its export to the VPN reads: the metric, the ways for the label */
 	bool export_reads_metric, export_reads_ways;
-	/* it is a neighbor's VPN route, and the map of an import reads the metric */
+	/* it is a neighbor's VPN route or has a copy there, and the map of an import reads the metric */
 	bool import_reads_metric;
 };
 
