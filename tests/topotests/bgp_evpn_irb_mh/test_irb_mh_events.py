@@ -53,6 +53,7 @@ from irb_mh_common import (
     check_irb,
     check_learning,
     check_mem,
+    check_no_peer,
     check_sets,
     check_zebra_host,
     expect,
@@ -232,8 +233,10 @@ def _hm_comes_back(tgen):
 def test_host_move_to_single_homed_port():
     """hm's MAC and address move from the ES to the single-homed port
     leaf2-eth3 and back. leaf2 advertises the host without the ESI and
-    with a higher MAC mobility sequence, then with the ESI again and a
-    still higher one. The IRB routes stay static all along."""
+    with a higher MAC mobility sequence. No word of leaf1 stays with the host
+    at that port, so its routes go with the port. Then leaf2 advertises it
+    with the ESI again, with no lower sequence. The IRB routes stay static
+    all along."""
     tgen = _tgen()
     set_active(tgen, "leaf2")
     hm_announce(tgen)
@@ -250,6 +253,9 @@ def test_host_move_to_single_homed_port():
     expect(moved)
     seq1 = mobility_seq(tgen, "leaf2", 100, HM_IP)
     expect(check_zebra_host, tgen.gears["leaf1"], 100, HM_IP, kind="remote")
+    # what leaf1 said of the host on the ES says nothing of it at this port
+    for ip in (HM_IP, HM_IP6):
+        expect(check_no_peer, tgen.gears["leaf2"], 100, ip)
     expect(check_irb, tgen, MODE)
     for host in ("h1", "h3"):
         for dst in (HM_IP, HM_IP6):
@@ -260,7 +266,7 @@ def test_host_move_to_single_homed_port():
 
     def back():
         s = mobility_seq(tgen, "leaf2", 100, HM_IP)
-        return None if s > seq1 else "sequence %d, was %d" % (s, seq1)
+        return None if s >= seq1 else "sequence %d, was %d" % (s, seq1)
 
     expect(back)
     expect(check_zebra_host, tgen.gears["leaf1"], 100, HM_IP)

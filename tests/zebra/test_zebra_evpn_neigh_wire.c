@@ -2811,9 +2811,19 @@ static void asked_where_it_is_now(void)
 {
 	const struct ipaddr addr = host(4);
 
-	ip = addr;
-	zneigh_start_ends();
+	/* zebra has heard the host itself, so it does not wait for bgpd at its start */
+	ip = host(5);
 	segment_in_vlan();
+	mac_learned(plain_port(), &mac_b);
+	kernel_has(svi10, 5, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	settle();
+	mac_learned(bond, &mac_b);
+	settle();
+	state_is("the MAC of a host comes to the segment in the start, the kernel asks", NUD_PROBE);
+	zneigh_start_ends();
+	settle();
+
+	ip = addr;
 	mac_learned(plain_port(), &mac_a);
 	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
 	settle();
@@ -2836,6 +2846,59 @@ static void asked_where_it_is_now(void)
 	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
 	settle();
 	told_is("it answers once more", 4, true);
+
+	/* the question that takes the mark of the peer's row away is not the next one */
+	peer_has(4, &mac_a);
+	settle();
+	/* the bridge moves the row that zebra has written, and says no more than that */
+	zebra_evpn_add_update_local_mac(evpn, plain_port(), &mac_a, 10, false, false, true,
+					zebra_evpn_mac_lookup(evpn, &mac_a));
+	peer_lets_go(&mac_a);
+	settle();
+	state_is("a host that a peer has too moves to an ordinary port, the kernel asks",
+		 NUD_PROBE);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	told_is("it answers at the port", 4, true);
+	mac_learned(bond, &mac_a);
+	settle();
+	told_is("it moves back, nobody was heard there", 4, false);
+	state_is("it moves back, the kernel asks", NUD_PROBE);
+}
+
+/*
+ * An operator has written the row, and says so of the host wherever its MAC is at a port
+ * here. The kernel asks no such host, so an answer would never come
+ */
+static void a_permanent_row(void)
+{
+	const struct ipaddr addr = host(4);
+
+	ip = addr;
+	zneigh_start_ends();
+	segment_in_vlan();
+	mac_learned(plain_port(), &mac_a);
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_PERMANENT);
+	settle();
+	told_is("a permanent row, its MAC at an ordinary port", 4, true);
+	zebra_evpn_del_local_mac(evpn, zebra_evpn_mac_lookup(evpn, &mac_a), true);
+	settle();
+	told_is("a permanent row, its MAC is nowhere", 4, false);
+	zebra_evpn_add_update_local_mac(evpn, plain_port(), &mac_a, 10, false, false, true,
+					zebra_evpn_mac_lookup(evpn, &mac_a));
+	settle();
+	told_is("a permanent row, its MAC is there again", 4, true);
+	mac_learned(bond, &mac_a);
+	settle();
+	told_is("a permanent row, its MAC comes to the segment", 4, true);
+	state_is("a permanent row, nobody asks", NUD_PERMANENT);
+	/* another one writes there: that is a host, and it has to be heard */
+	kernel_has(svi10, 4, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	mac_learned(plain_port(), &mac_a);
+	mac_learned(bond, &mac_a);
+	settle();
+	told_is("no permanent row any more, its MAC moves", 4, false);
 }
 
 static void nobody_is_late(void)
@@ -3237,6 +3300,7 @@ static void more_than_are_out(void)
 /* So many hosts, each has its row in the kernel when zebra starts */
 #define MANY_HOSTS 20000
 #define MANY_CLAIMS 4000
+#define MANY_ADDRESSES 100000
 
 static struct ipaddr one_of_many(unsigned int number)
 {
@@ -3290,6 +3354,57 @@ static void start_with_many_hosts(void)
 	       here == MANY_HOSTS ? "OK" : "failed");
 	failed |= here != MANY_HOSTS;
 	has_asked("a start with many hosts, none is asked", before, 0);
+}
+
+static unsigned int many_said(unsigned int many)
+{
+	const struct zebra_neigh *n;
+	unsigned int said = 0;
+	struct ipaddr addr;
+
+	for (unsigned int i = 0; i < many; i++) {
+		addr = one_of_many(i);
+		n = zebra_evpn_neigh_lookup(evpn, &addr);
+		said += n && n->said;
+	}
+	return said;
+}
+
+/* The MAC of very many addresses moves: each is looked at once, in turns behind the news */
+static void many_addresses_move(void)
+{
+	const struct zneigh_row row = { .whose = ZNEIGH_HOSTS,
+					.state = NUD_REACHABLE,
+					.mac = mac_a };
+	const unsigned int many = ipv6 ? MANY_HOSTS : MANY_ADDRESSES;
+	unsigned int before, at_once, behind;
+	struct ipaddr addr;
+
+	mac_learned(plain_port(), &mac_a);
+	settle();
+	for (unsigned int i = 0; i < many; i++) {
+		addr = one_of_many(i);
+		row_told(svi10, &addr, &row, true);
+	}
+	settle();
+	before = many_said(many);
+	mac_learned(bond, &mac_a);
+	at_once = many_said(many);
+	do
+		settle();
+	while (evpn->addr_notes.turn);
+	behind = many_said(many);
+	printf("%s, the MAC of many addresses moves, none is said unheard: %s\n",
+	       ipv6 ? "IPv6" : "IPv4",
+	       before == many && at_once == before && !behind ? "OK" : "failed");
+	if (before != many || at_once != before || behind) {
+		printf("  said: %u, %u in the news, %u behind them\n", before, at_once, behind);
+		failed = 1;
+	}
+	zebra_evpn_mac_fwd_changed(zebra_evpn_mac_lookup(evpn, &mac_a));
+	printf("%s, no other place, nothing is noted: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       evpn->addr_notes.turn ? "failed" : "OK");
+	failed |= !!evpn->addr_notes.turn;
 }
 
 /* Nobody has told of the row, and a host elsewhere has the address: the row is asked */
@@ -4035,6 +4150,7 @@ int main(int argc, char **argv)
 		alone(claims_with_a_segment);
 		alone(claims_without_one);
 		alone(start_with_many_hosts);
+		alone(many_addresses_move);
 		alone(unknown_row_answers);
 		alone(unknown_row_ends);
 		alone(row_that_was_a_peers);
@@ -4091,6 +4207,7 @@ int main(int argc, char **argv)
 		alone(believed_for_another_mac);
 		alone(port_goes_and_comes);
 		alone(asked_where_it_is_now);
+		alone(a_permanent_row);
 		alone(waits_for_the_segment);
 		alone(route_behind_a_belief);
 		alone(route_behind_a_held_one);

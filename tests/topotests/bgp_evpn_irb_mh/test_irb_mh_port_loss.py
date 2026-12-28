@@ -54,11 +54,11 @@ from irb_mh_common import (
     case_config,
     case_config_loads,
     case_convergence,
+    check_claimed,
     check_es,
     check_es_both,
     check_zebra_host,
     config,
-    ecomm,
     es_config,
     expect,
     hm_announce,
@@ -223,14 +223,6 @@ def test_port_out_of_the_bridge(leaf):
     set_active(tgen, leaf)
     hm_announce(tgen)
     hosts_reach_hm(tgen, leaf)
-
-
-def check_claimed(tgen, leaf, ip, claimed):
-    "leaf's route of hm's address says that hm is active there, or it does not."
-    got = [ecomm(p) for p in host_paths(tgen, leaf, 100, HM_MAC, ip) or []]
-    if any("Proxy" not in e for e in got) != claimed:
-        return "%s: route of %s is %s, expected claimed %s" % (leaf, ip, got, claimed)
-    return None
 
 
 def test_addresses_are_not_claimed():

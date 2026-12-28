@@ -13,7 +13,8 @@ nothing by itself of a host that has not answered for a while.
 
 leaf1 of bgp_evpn_l3vni_way_out has no segment at its start. Its bridge domain has
 two hosts at a port that never gets one, one of them has not answered for a while
-(STALE), and a third one, silent too, at the bond that does.
+(STALE), and a third one, silent too, at the bond that does. The kernel asks that
+one when the bond gets the segment: it can be behind another node.
 """
 
 import functools
@@ -141,10 +142,13 @@ def test_zebra_starts_again(tgen):
 
 
 def test_last_segment_goes(tgen):
-    "the silent host at the bond counts again"
+    """The host at the bond has not answered the question where it is, and its
+    rows are gone. It says its addresses again, and counts though it is silent."""
     leaf = tgen.gears["leaf1"]
     no_segment_ok(leaf, "hostbond1")
     bond_learns(leaf)
+    for ip in (ip for ip, mac in HOSTS.items() if mac == AT_BOND):
+        wo.run(leaf, f"ip neigh replace {ip} lladdr {AT_BOND} dev {SVI} nud stale")
     _, wrong = topotest.run_and_expect(
         functools.partial(check_told, tgen, {QUIET, ANSWERS, AT_BOND}),
         None,
