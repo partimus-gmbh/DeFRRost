@@ -1597,8 +1597,9 @@ static void add_mac_mobility_to_attr(uint32_t seq_num, struct attr *attr)
 
 /*
  * The ES peer's path a local path of dest on the ES esi takes its sync info
- * from: the best imported path (of mac, NULL for a MAC-only route), when
- * it is on the same ES. NULL if there is none.
+ * from: the best imported path (of mac, NULL for a MAC-only route) on the same
+ * ES. A path of another ES says nothing of this one, whichever is the better.
+ * NULL if there is none.
  */
 static struct bgp_path_info *bgp_evpn_sync_peer_path(struct bgp *bgp, const esi_t *esi,
 						     struct bgp_dest *dest,
@@ -1621,6 +1622,9 @@ static struct bgp_path_info *bgp_evpn_sync_peer_path(struct bgp *bgp, const esi_
 		    !CHECK_FLAG(tmp_pi->flags, BGP_PATH_VALID))
 			continue;
 
+		if (memcmp(esi, bgp_evpn_attr_get_esi(tmp_pi->attr), sizeof(esi_t)))
+			continue;
+
 		/* ignore paths that have a different mac */
 		if (mac_cmp) {
 			tmp_mac = evpn_type2_path_info_get_mac(tmp_pi);
@@ -1632,10 +1636,6 @@ static struct bgp_path_info *bgp_evpn_sync_peer_path(struct bgp *bgp, const esi_
 			second_best_path = tmp_pi;
 	}
 
-	/* if this has the same ES destination as the local path it is a sync path */
-	if (!second_best_path ||
-	    memcmp(esi, bgp_evpn_attr_get_esi(second_best_path->attr), sizeof(esi_t)))
-		return NULL;
 	return second_best_path;
 }
 
