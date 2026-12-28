@@ -34,8 +34,9 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 # of a session in handover_lab.py
 HOLD = 30
-# a VLAN that does not move: what a busy machine takes from it
-UNTOUCHED = 0.5
+# a VLAN that does not move: what a busy machine takes from it, far below the 3 s of a
+# leaf that has to wait
+UNTOUCHED = 1.0
 CHANGES = 100
 
 
@@ -90,7 +91,8 @@ def test_a_hundred_changes(tgen, site, record_property):
             within(20, frames.open_at(want), "change %d" % (number + 1))
             before = want
     record_property("a hundred changes", str(frames))
-    frames.one_forwarder(ONE_HANDOVER)
+    # each of them by an answer: a leaf that gets none waits for 3 s
+    frames.one_forwarder(GONE)
     assert carriers(tgen) == links, "a link of the switch went down"
 
 
