@@ -465,6 +465,34 @@ links that is the link address, not the VTEP address:
    # ip route get 10.254.254.254
    10.254.254.254 via 10.99.0.1 dev eth1 src 10.99.0.11
 
+.. _evpn-downstream-vni-router-mac:
+
+Downstream VNI and the Router MACs of a VTEP
+--------------------------------------------
+
+A lwtunnel route takes the inner destination MAC from the neighbor of the VTEP
+on the VXLAN device, and the kernel has room for one such neighbor for each VTEP
+and device. If a VTEP announces another router MAC in each VRF, and two VRFs with
+routes to it leave through one SVD, only one of them reaches it that way. This is
+a limit of the kernel. Routes to an L3VNI of this router are not affected: they
+leave through its SVI, which has a neighbor of its own.
+
+zebra writes the router MAC of the VRF that came first. It stays while that VRF
+is up and has a route with it. Then the VRF with the lowest number (that of its
+Linux device) among those that are up gets its own. Which one has it can be
+another one after the VXLAN device was down or zebra was restarted.
+
+zebra logs a warning (``conflicting RMACs``) for each VRF whose router MAC is not
+in use. ``show evpn next-hops svd ip ADDRESS json`` lists them in
+``routerMacsNotInUse``, and for the L3VNI of such a VRF ``show evpn next-hops vni
+VNI ip ADDRESS json`` has in ``vxlanDeviceRouterMac`` the one that the device
+has instead. Either of these removes the conflict:
+
+- The remote VTEP has the same router MAC in all VRFs, that is one MAC on the
+  bridges and SVIs of all its L3VNIs.
+- This router has a VXLAN device for each VNI. Several SVDs on one UDP port need
+  the flag ``vnifilter``, see above. Each has neighbors of its own.
+
 The forwarding entries of a VXLAN device for a VNI declared under
 ``frr-services`` belong to zebra, and those of the same MACs on the device's port
 in the bridge do too. The kernel does not say who wrote an entry, so zebra takes
