@@ -898,7 +898,7 @@ static bool df_say(struct bgp_evpn_es *es, struct df_word *words)
 	struct bgp *bgp = bgp_evpn_local_es_bgp(es);
 	struct stream *s = bgp_zclient->obuf;
 	unsigned int from = 0, at = 0;
-	struct zapi_evpn_es_role role;
+	struct zapi_evpn_es_role role = {};
 	enum zclient_send_status sent;
 	unsigned int count;
 	size_t count_at;
