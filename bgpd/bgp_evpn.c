@@ -9256,8 +9256,7 @@ void bgp_evpn_bds_init(struct bgp_evpn_attachment *att)
 
 void bgp_evpn_bds_fini(struct bgp_evpn_attachment *att)
 {
-	hash_iterate(att->bds, (void (*)(struct hash_bucket *, void *))free_vni_entry,
-		     att->transport);
+	assert(!hashcount(att->bds));
 	hash_clean_and_free(&att->bds, NULL);
 }
 
@@ -9271,22 +9270,16 @@ void bgp_evpn_import_rts_init(struct bgp_evpn_attachment *att)
 
 void bgp_evpn_import_rts_fini(struct bgp_evpn_attachment *att)
 {
-	struct bgp_evpn_l2vni_fq_irt_node *l2vni_fq_irt;
-	struct bgp_evpn_l2vni_wildcard_irt_node *l2vni_wildcard_irt;
 	struct bgp_evpn_vrf_fq_irt_node *vrf_fq_irt;
 	struct bgp_evpn_vrf_wildcard_irt_node *vrf_wildcard_irt;
 
-	while ((l2vni_fq_irt = bgp_evpn_l2vni_fq_irt_pop(&att->l2vni_fq_irt_nodes))) {
-		list_delete(&l2vni_fq_irt->evis);
-		XFREE(MTYPE_BGP_EVPN_L2VNI_FQ_IRT_NODE, l2vni_fq_irt);
-	}
-	bgp_evpn_l2vni_fq_irt_fini(&att->l2vni_fq_irt_nodes);
+	assert(!bgp_evpn_l2vni_fq_irt_count(&att->l2vni_fq_irt_nodes) &&
+	       !bgp_evpn_l2vni_wildcard_irt_count(&att->l2vni_wildcard_irt_nodes));
+	/* at the end of bgpd the tenants go behind their domain */
+	assert(bm->terminating || (!bgp_evpn_vrf_fq_irt_count(&att->vrf_fq_irt_nodes) &&
+				   !bgp_evpn_vrf_wildcard_irt_count(&att->vrf_wildcard_irt_nodes)));
 
-	while ((l2vni_wildcard_irt =
-			bgp_evpn_l2vni_wildcard_irt_pop(&att->l2vni_wildcard_irt_nodes))) {
-		list_delete(&l2vni_wildcard_irt->evis);
-		XFREE(MTYPE_BGP_EVPN_L2VNI_WILDCARD_IRT_NODE, l2vni_wildcard_irt);
-	}
+	bgp_evpn_l2vni_fq_irt_fini(&att->l2vni_fq_irt_nodes);
 	bgp_evpn_l2vni_wildcard_irt_fini(&att->l2vni_wildcard_irt_nodes);
 
 	while ((vrf_fq_irt = bgp_evpn_vrf_fq_irt_pop(&att->vrf_fq_irt_nodes))) {

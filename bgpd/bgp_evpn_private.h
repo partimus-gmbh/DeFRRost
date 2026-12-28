@@ -1141,7 +1141,7 @@ extern void bgp_evpn_import_finish(struct bgp *bgp);
 extern void bgp_evpn_bds_iterate(struct bgp *bgp,
 				 void (*fn)(struct hash_bucket *bucket, void *arg), void *arg);
 extern unsigned long bgp_evpn_bds_count(const struct bgp *bgp);
-/* The table of them. fini: those that are there are freed, and nobody is told. */
+/* The table of them. fini: each has ended. */
 extern void bgp_evpn_bds_init(struct bgp_evpn_attachment *att);
 extern void bgp_evpn_bds_fini(struct bgp_evpn_attachment *att);
 /* The indexes of the import route targets of att. fini: nobody asks them any more. */

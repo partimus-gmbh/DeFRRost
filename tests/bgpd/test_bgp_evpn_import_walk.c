@@ -1522,6 +1522,9 @@ static void evpn_again(void)
 	char tree[1024];
 
 	no_vrf_set(false);
+	/* made by this program alone, no object ends it */
+	if (!ended && red->l3vni == OTHER_L3VNI)
+		bgp_evpn_local_l3vni_del_bgp(red, OTHER_L3VNI);
 	snprintfrr(tree, sizeof(tree),
 		   "{\"frr-vrf:vrf\":[{"
 		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"

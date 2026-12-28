@@ -1144,8 +1144,13 @@ static void role_move(struct bgp *to)
 	zebra_goes();
 	bgp_commit_hold_take();
 	bgp_evpn_attach_leaves(att, BGP_EVPN_ATTACH_LEAVE_STAYING);
+	bgp_evpn_bds_end(att->transport);
+	bgp_evpn_unmap_vrf_from_its_rts(red);
+	bgp_evpn_unmap_vrf_from_its_rts(blue);
 	bgp_evpn_attach_left(att);
 	bgp_evpn_attach_take(dom, to);
+	bgp_evpn_map_vrf_to_its_rts(red);
+	bgp_evpn_map_vrf_to_its_rts(blue);
 	/* as each L3VNI does that comes */
 	bgp_evpn_type5_vrf_pass(red);
 	bgp_evpn_type5_vrf_pass(blue);
