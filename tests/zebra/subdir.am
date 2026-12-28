@@ -1656,6 +1656,20 @@ tests_zebra_test_zebra_services_step_SOURCES = \
 EXTRA_DIST += tests/zebra/test_zebra_services_step.py
 
 
+# what the clients that redistribute are to be told of a prefix, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_redist_step
+endif
+tests_zebra_test_zebra_redist_step_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_redist_step_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_redist_step_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_redist_step_SOURCES = \
+	tests/zebra/test_zebra_redist_step.c \
+	zebra/zebra_redist_step.c \
+	# end
+EXTRA_DIST += tests/zebra/test_zebra_redist_step.py
+
+
 # who has an address of a gateway set, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_services_addr
