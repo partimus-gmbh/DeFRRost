@@ -20,6 +20,7 @@ The bond of the host speaks LACP, or is in active-backup mode with link monitori
 
 import json
 import os
+import signal
 import subprocess
 import sys
 
@@ -70,7 +71,12 @@ def build_topo(tgen):
     tgen.add_link(tgen.gears["leaf3"], tgen.gears["h3"], "leaf3-eth2", "h3-eth0")
 
 
-def leaf_dataplane(leaf, how):
+def bond(how, rate):
+    "The words that make the bond. rate: how often each side asks the other for LACP."
+    return HOW[how].replace("lacp_rate fast", "lacp_rate " + rate)
+
+
+def leaf_dataplane(leaf, how, rate):
     port = leaf + "-eth1" if leaf in SEGMENT else leaf + "-eth2"
     commands = [
         "ip link add br0 type bridge stp_state 0 vlan_filtering 1 vlan_default_pvid 0",
@@ -89,7 +95,8 @@ def leaf_dataplane(leaf, how):
         system = " ad_actor_system " + SYSTEM if how == "lacp" else ""
         commands += [
             "ip link set %s down" % port,
-            "ip link add es1 address %s type bond %s%s" % (SYSTEM, HOW[how], system),
+            "ip link add es1 address %s type bond %s%s"
+            % (SYSTEM, bond(how, rate), system),
             "ip link set %s master es1" % port,
         ]
         port = "es1"
@@ -105,24 +112,26 @@ def leaf_dataplane(leaf, how):
         get_topogen().net[leaf].cmd_raises(command)
 
 
-def host_dataplane(how):
+def host_dataplane(how, rate):
     net = get_topogen().net["hm"]
     get_topogen().net["h3"].cmd_raises("ip link set h3-eth0 address " + MAC["h3"])
-    net.cmd_raises("ip link add bond0 address %s type bond %s" % (MAC["hm"], HOW[how]))
+    net.cmd_raises(
+        "ip link add bond0 address %s type bond %s" % (MAC["hm"], bond(how, rate))
+    )
     for member in MEMBER.values():
         net.cmd_raises("ip link set %s down" % member)
         net.cmd_raises("ip link set %s master bond0" % member)
     net.cmd_raises("ip link set bond0 up")
 
 
-def lab(name, how):
+def lab(name, how, rate="fast"):
     if not topotest.platform_has_evpn():
         pytest.skip("platform does not support EVPN")
     tgen = Topogen(build_topo, name)
     tgen.start_topology()
-    host_dataplane(how)
+    host_dataplane(how, rate)
     for leaf in LEAVES:
-        leaf_dataplane(leaf, how)
+        leaf_dataplane(leaf, how, rate)
         tgen.gears[leaf].load_frr_config(
             os.path.join(CWD, leaf, "frr.conf"), extra_daemons=[("bgpd", "--model")]
         )
@@ -147,6 +156,25 @@ def configured(leaf, mode="port-active", preference=None, **election):
     }
     data = {"frr-services:ethernet-segment": [entry]}
     return edit_ok(get_topogen().gears[leaf], "replace", segment_path("es1"), data)
+
+
+def signalled(leaf, daemon, sig):
+    node = get_topogen().gears[leaf]
+    return node.signal_locked_pidfile("/var/run/frr/%s.pid" % daemon, sig)
+
+
+def as_before(how):
+    "For a fixture: leaf1 serves in front of the case, and what it changed goes back."
+    within(90, lambda: one_serves("leaf1", how), "leaf1 serves the port")
+    yield how
+    for leaf in SEGMENT:
+        node = get_topogen().gears[leaf]
+        node.run("ip link set %s-eth0 up" % leaf)
+        get_topogen().net["hm"].cmd("ip link set %s up" % MEMBER[leaf])
+        gone = [d for d in ("zebra", "bgpd") if not signalled(leaf, d, signal.SIGCONT)]
+        if gone:
+            start_daemons(leaf, *gone)
+        configured(leaf)
 
 
 def start_daemons(leaf, *daemons):
