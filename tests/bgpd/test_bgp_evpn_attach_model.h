@@ -4,14 +4,9 @@
  */
 
 /*
- * What the two models of the attachment of an EVPN domain share: the question
- * and its answer, the count of the broken rules, and the set of the states
- * that were reached. Each program includes this once.
- *
- * attach_decide() is asked twice in a commit, before instances end and after
- * they were made, when an instance is deleted outside of one, and when bgpd
- * stops. It remembers nothing: what is attached is compared with what the
- * tree wants.
+ * What the two models of the attachment of an EVPN domain
+ * (bgpd/bgp_evpn_attach_decide.h) share: the count of the broken rules, and the set of
+ * the states that were reached. Each program includes this once.
  */
 
 #ifndef _TESTS_BGPD_EVPN_ATTACH_MODEL_H
@@ -21,50 +16,7 @@
 
 #include "jhash.h"
 
-/* What is asked, and what it says. */
-struct attach_facts {
-	/* the domain is attached to an instance */
-	bool attached;
-	/* that instance ends now, by a commit or by itself */
-	bool holder_ends;
-	/* the final tree has that same domain, by its name, enabled */
-	bool domain_stays;
-	/* and its underlay is that same instance */
-	bool underlay_stays;
-	/* the instances of the final tree are made: one can be taken */
-	bool made;
-	/* the final tree has a domain, enabled, and its instance is there */
-	bool wanted_runs;
-	/* bgpd ends */
-	bool stops;
-};
-
-enum attach_act {
-	ATTACH_NONE = 0,
-	/* it is where it should be */
-	ATTACH_KEEP,
-	/* all is withdrawn, the instance goes on without the domain */
-	ATTACH_LEAVE_STAYING,
-	/* all ends with the instance: its neighbors hear it from the session */
-	ATTACH_LEAVE_ENDING,
-	/* all is freed and nobody is told: zebra keeps it for the next bgpd */
-	ATTACH_LEAVE_SILENT,
-	/* the reference is taken, zebra is asked for all it has */
-	ATTACH_TAKE,
-};
-
-static enum attach_act attach_decide(const struct attach_facts *facts)
-{
-	if (facts->attached) {
-		if (facts->stops)
-			return ATTACH_LEAVE_SILENT;
-		if (facts->holder_ends)
-			return ATTACH_LEAVE_ENDING;
-		return facts->domain_stays && facts->underlay_stays ? ATTACH_KEEP
-								    : ATTACH_LEAVE_STAYING;
-	}
-	return facts->made && facts->wanted_runs && !facts->stops ? ATTACH_TAKE : ATTACH_NONE;
-}
+#include "bgpd/bgp_evpn_attach_decide.h"
 
 /*
  * the rules

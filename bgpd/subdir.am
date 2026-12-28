@@ -122,6 +122,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_evpn_gateway_owner.c \
 	bgpd/bgp_evpn_router_mac.c \
 	bgpd/bgp_evpn_hold.c \
+	bgpd/bgp_evpn_attach_decide.c \
 	bgpd/bgp_evpn_base_fate.c \
 	bgpd/bgp_evpn_bd_bind.c \
 	bgpd/bgp_evpn_binding.c \
@@ -281,6 +282,7 @@ noinst_HEADERS += \
 	bgpd/bgp_evpn_gateway_owner.h \
 	bgpd/bgp_evpn_router_mac.h \
 	bgpd/bgp_evpn_hold.h \
+	bgpd/bgp_evpn_attach_decide.h \
 	bgpd/bgp_evpn_base_fate.h \
 	bgpd/bgp_evpn_bd_bind.h \
 	bgpd/bgp_evpn_binding.h \

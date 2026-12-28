@@ -48,6 +48,8 @@ bgpd/bgp_community_wellknown.c
 bgpd/bgp_community_wellknown.h
 bgpd/bgp_copy.c
 bgpd/bgp_copy.h
+bgpd/bgp_evpn_attach_decide.c
+bgpd/bgp_evpn_attach_decide.h
 bgpd/bgp_evpn_base_fate.c
 bgpd/bgp_evpn_base_fate.h
 bgpd/bgp_evpn_bd_bind.c
@@ -358,6 +360,7 @@ tests/bgpd/test_bgp_damp_end.c
 tests/bgpd/test_bgp_dial_both_ends.c
 tests/bgpd/test_bgp_eor_refresh.c
 tests/bgpd/test_bgp_eor_refresh.h
+tests/bgpd/test_bgp_evpn_attach.c
 tests/bgpd/test_bgp_evpn_attach_model.c
 tests/bgpd/test_bgp_evpn_attach_model.h
 tests/bgpd/test_bgp_evpn_attach_segment_model.c

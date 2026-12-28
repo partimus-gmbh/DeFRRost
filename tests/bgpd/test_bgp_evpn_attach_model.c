@@ -8,7 +8,7 @@
  * A tree has no domain, one that is disabled, or one that is enabled, under one
  * of two names, over vrf default or over the vrf entry fabric.
  *
- * Around attach_decide() stands a small world: bgpd and zebra that take a
+ * Around bgp_evpn_attach_decide() stands a small world: bgpd and zebra that take a
  * commit one behind the other in either order, an instance that can not be
  * made and one that is deleted outside of a commit, the Linux VRF of fabric
  * that goes and comes, zebra's messages on their way, a zebra that goes and
@@ -284,20 +284,21 @@ static void publish(struct world *w, bool on)
 	w->published = w->told = on ? w->attached : 0;
 }
 
-static void leave(struct world *w, enum attach_act act)
+static void leave(struct world *w, enum bgp_evpn_attach_act act)
 {
 	const unsigned int instance = w->attached;
 
-	withdrawn |= w->published && (act != ATTACH_LEAVE_SILENT || fault == FAULT_STOP_WITHDRAWS);
+	withdrawn |= w->published &&
+		     (act != BGP_EVPN_ATTACH_LEAVE_SILENT || fault == FAULT_STOP_WITHDRAWS);
 	w->published = 0;
-	if (act != ATTACH_LEAVE_STAYING || fault != FAULT_NOT_WITHDRAWN)
+	if (act != BGP_EVPN_ATTACH_LEAVE_STAYING || fault != FAULT_NOT_WITHDRAWN)
 		w->told = 0;
 	if (fault != FAULT_COPIES_STAY)
 		w->copies = 0;
 	w->binding = BOUND_NO;
 	w->asked = w->moved = w->kept = 0;
 	w->attached = w->holds = 0;
-	if (act != ATTACH_LEAVE_ENDING || fault != FAULT_REFERENCE_KEPT)
+	if (act != BGP_EVPN_ATTACH_LEAVE_ENDING || fault != FAULT_REFERENCE_KEPT)
 		w->references &= ~instance;
 	if (fault == FAULT_TENANT_ASKED_BETWEEN)
 		tenant_look(w);
@@ -313,10 +314,10 @@ static void take(struct world *w, unsigned int underlay)
 		ask(w);
 }
 
-static enum attach_act attach_step(struct world *w, struct attach_facts facts)
+static enum bgp_evpn_attach_act attach_step(struct world *w, struct bgp_evpn_attach_facts facts)
 {
 	const bool falls = fault == FAULT_FALLS_TO_DEFAULT && w->mode != ENABLED;
-	enum attach_act act;
+	enum bgp_evpn_attach_act act;
 
 	facts.attached = w->attached;
 	facts.domain_stays = w->mode == ENABLED &&
@@ -328,17 +329,17 @@ static enum attach_act attach_step(struct world *w, struct attach_facts facts)
 		facts.wanted_runs = (w->made & 1) != 0;
 	if (fault == FAULT_EVERY_COMMIT && !facts.made)
 		facts.domain_stays = false;
-	act = attach_decide(&facts);
+	act = bgp_evpn_attach_decide(&facts);
 	switch (act) {
-	case ATTACH_NONE:
-	case ATTACH_KEEP:
+	case BGP_EVPN_ATTACH_NONE:
+	case BGP_EVPN_ATTACH_KEEP:
 		break;
-	case ATTACH_LEAVE_STAYING:
-	case ATTACH_LEAVE_ENDING:
-	case ATTACH_LEAVE_SILENT:
+	case BGP_EVPN_ATTACH_LEAVE_STAYING:
+	case BGP_EVPN_ATTACH_LEAVE_ENDING:
+	case BGP_EVPN_ATTACH_LEAVE_SILENT:
 		leave(w, act);
 		break;
-	case ATTACH_TAKE:
+	case BGP_EVPN_ATTACH_TAKE:
 		take(w, falls ? DFLT : w->over);
 		break;
 	}
@@ -367,13 +368,13 @@ static void bgpd_applies(struct world *w, bool starts)
 	const bool waited = w->tenant_waits;
 
 	held = true;
-	attach_step(w, (struct attach_facts){ .holder_ends = ends });
+	attach_step(w, (struct bgp_evpn_attach_facts){ .holder_ends = ends });
 	instances_end(w, ending);
 	if (!w->refused)
 		w->made |= w->runs;
 	/* the registry frees each domain that the tree does not have */
 	rule(RULE_DOMAIN, !w->attached || (w->mode != NO_DOMAIN && w->holds == w->name));
-	attach_step(w, (struct attach_facts){ .made = true });
+	attach_step(w, (struct bgp_evpn_attach_facts){ .made = true });
 	w->bgpd_due = w->again = w->refused = 0;
 	/* the waits of a restart open with the configuration */
 	if (starts) {
@@ -398,7 +399,8 @@ static bool instance_deleted(struct world *w, unsigned int underlay)
 		return false;
 	held = true;
 	if (w->attached == bit)
-		attach_step(w, (struct attach_facts){ .holder_ends = fault != FAULT_DELETED_KEPT });
+		attach_step(w, (struct bgp_evpn_attach_facts){
+				       .holder_ends = fault != FAULT_DELETED_KEPT });
 	instances_end(w, bit);
 	held = false;
 	looks(w);
@@ -589,7 +591,7 @@ static bool zebra_comes(struct world *w)
 /* The order of the end: the sessions, the attachment, the registry, the instances. */
 static void stops(struct world w)
 {
-	const struct attach_facts facts = { .stops = true };
+	const struct bgp_evpn_attach_facts facts = { .stops = true };
 
 	held = true;
 	withdrawn = false;

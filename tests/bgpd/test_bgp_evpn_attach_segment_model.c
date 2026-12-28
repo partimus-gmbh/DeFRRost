@@ -317,23 +317,23 @@ static void take(struct world *w)
 static void bgpd_applies(struct world *w)
 {
 	const unsigned int local = w->local;
-	const struct attach_facts before = {
+	const struct bgp_evpn_attach_facts before = {
 		.attached = w->attached,
 		.domain_stays = w->on,
 		.underlay_stays = w->attached == 1u << w->over,
 	};
-	struct attach_facts behind = before;
-	const enum attach_act act = attach_decide(&before);
+	struct bgp_evpn_attach_facts behind = before;
+	const enum bgp_evpn_attach_act act = bgp_evpn_attach_decide(&before);
 
 	w->bgpd_due = 0;
-	if (act == ATTACH_LEAVE_STAYING)
+	if (act == BGP_EVPN_ATTACH_LEAVE_STAYING)
 		leave(w);
 	behind.attached = w->attached;
 	behind.made = true;
 	behind.wanted_runs = w->on;
-	if (attach_decide(&behind) == ATTACH_TAKE)
+	if (bgp_evpn_attach_decide(&behind) == BGP_EVPN_ATTACH_TAKE)
 		take(w);
-	if (act == ATTACH_KEEP)
+	if (act == BGP_EVPN_ATTACH_KEEP)
 		rule(RULE_INTERRUPTED, w->local == local);
 }
 
