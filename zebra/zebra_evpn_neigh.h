@@ -114,26 +114,13 @@ struct zebra_neigh {
 	 * A host's is derived when it is sent, see zebra_evpn_neigh_arp_nd().
 	 */
 	uint8_t irb_arp_nd;
-	/*
-	 * ZEBRA_MACIP_ARP_ND_* the peer's route carried: of a remote
-	 * neighbor, or of the ES peer's route of a sync neighbor. Its router
-	 * flag follows from it, see zebra_evpn_rcv_router().
-	 */
-	uint8_t rem_arp_nd;
 
 	enum zebra_neigh_state state;
 
-	/* Remote VTEP IP - applicable only for remote neighbors. */
-	struct ipaddr r_vtep_ip;
-
 	/*
-	 * Mobility sequence numbers associated with this entry. The rem_seq
-	 * represents the sequence number from the client (BGP) for the most
-	 * recent add or update of this entry while the loc_seq represents
-	 * the sequence number informed (or to be informed) by zebra to BGP
-	 * for this entry.
+	 * The number that this node tells BGP, or is to, with the address. That of a route,
+	 * and the VTEP it goes to, are asked of the route: zebra_evpn_rcv_of_neigh()
 	 */
-	uint32_t rem_seq;
 	uint32_t loc_seq;
 
 	/*

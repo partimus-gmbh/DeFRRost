@@ -138,6 +138,7 @@ struct zebra_evpn_rcv_route {
 	esi_t esi;
 	uint32_t session; /* that said it, see rib_session_is_stale() */
 	bool refused;	 /* this node owns its MAC or address */
+	bool moved;	 /* its VTEP or number is not the one that was installed last */
 	uint8_t applied; /* ZEBRA_EVPN_RCV_* zebra installed for it */
 };
 
