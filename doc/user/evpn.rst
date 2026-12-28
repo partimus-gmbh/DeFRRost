@@ -1505,9 +1505,10 @@ A host that gets its address behind its MAC
 When the MAC of a remote host comes to a port of this node, zebra asks for the
 addresses it had. A host with DHCP or SLAAC can have none for some seconds. If
 nobody answers and the MAC is still there, zebra asks once more after about
-three seconds, now with up to three broadcasts or multicasts for each address,
-and never a third time. An address that comes later is known with the host's
-first ARP message or neighbor solicitation.
+three seconds, now with up to three broadcasts or multicasts for each address.
+That is the last time, unless zebra does not learn whether the kernel has taken
+the question: then it repeats it. An address that comes later is known with the
+host's first ARP message or neighbor solicitation.
 
 What is advertised
 ^^^^^^^^^^^^^^^^^^
