@@ -55,6 +55,12 @@ extern bool zebra_if_bond_can_pass(const struct interface *ifp, bool members);
 extern void zebra_if_bond_lacp(const struct interface *ifp, const struct list *members, bool *lacp,
 			       bool *partner);
 
+/*
+ * By what the kernel says now: whether each member is set down, and whether none has a
+ * link. False both if one of them brings no answer.
+ */
+extern void zebra_if_links_down(const struct list *members, bool *down, bool *no_link);
+
 /* What holds the link of ifp down beside the operator, nothing if nothing does. */
 extern void zebra_if_admin_show(struct vty *vty, const struct interface *ifp);
 extern void zebra_if_admin_show_json(struct json_object *json, const struct interface *ifp);

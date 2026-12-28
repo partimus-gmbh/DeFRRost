@@ -46,6 +46,9 @@ enum fault {
 	FAULT_A_NEW_MEMBER_IS_NOT_TOLD,
 	FAULT_JUDGED_BEFORE_THE_SIGN,
 	FAULT_SHUT_IS_NO_OTHER_HOLD,
+	FAULT_A_WISH_IS_THE_SIGN,
+	FAULT_NO_WISH_IS_NO_LINK,
+	FAULT_THE_SIGN_STAYS_WITHOUT_A_SEGMENT,
 	FAULT_MAX,
 };
 
@@ -117,6 +120,16 @@ static bool serves(struct zevpn_serves *s, struct zevpn_serves_facts facts, int6
 		s->rises_until = at + 1000;
 	yes = zevpn_serves_step(s, &facts, at, look_at);
 	return fault == FAULT_HELD_CANNOT_SERVE ? facts.link : yes;
+}
+
+static bool out(const struct zevpn_signal *signal, struct zevpn_signal_wish wish,
+		struct zevpn_signal_seen seen)
+{
+	if (fault == FAULT_A_WISH_IS_THE_SIGN)
+		seen.down = true;
+	if (fault == FAULT_NO_WISH_IS_NO_LINK)
+		seen.no_link = true;
+	return zevpn_signal_out(signal, &wish, &seen);
 }
 
 static int64_t sooner(int64_t a, int64_t b)
@@ -426,6 +439,10 @@ struct world {
 	/* the cable to the host is broken */
 	bool cut;
 	bool running, judged;
+	/* the bond is the port of the segment */
+	bool port;
+	/* the next write that sets a link down is refused, once in each history */
+	bool refuse, refused;
 	bool whole_here, whole_there, any_open, lacp, host_lacp;
 	/* the others are heard, and each VLAN was seen */
 	bool there_known, vlans_seen;
@@ -455,6 +472,9 @@ enum {
 	W_JUDGED,
 	W_LEAVES,
 	W_JOINS,
+	W_REFUSE,
+	W_DETACH,
+	W_ATTACH,
 	WORLD_ACTS,
 };
 
@@ -476,11 +496,14 @@ static const char *const world_names[WORLD_ACTS] = {
 	"the segment is judged",
 	"one leaves the bond",
 	"one joins the bond",
+	"the next link does not go down",
+	"the segment leaves the port",
+	"the segment comes to the port",
 };
 
 static bool other_hold(const struct world *w)
 {
-	return w->uplinks_down || w->uncovered;
+	return w->port && (w->uplinks_down || w->uncovered);
 }
 
 static bool sign_wanted(const struct world *w)
@@ -502,12 +525,14 @@ static void tell(struct world *w, struct member *m, struct zebra_admin_event ev)
 	const struct zebra_admin_env env = { .device = true, .open_question = m->in && !w->judged };
 	enum zebra_admin_op op;
 	unsigned int rounds = 0;
+	int error;
 
 	while ((op = zebra_admin_step(&m->adm, &ev, &env, now)) != ZEBRA_ADMIN_NOTHING) {
 		if (++rounds > 12) {
 			say("no end");
 			return;
 		}
+		error = 0;
 		if (op == ZEBRA_ADMIN_LOOK) {
 			ev = (struct zebra_admin_event){
 				.type = ZEBRA_ADMIN_EV_READING,
@@ -534,13 +559,20 @@ static void tell(struct world *w, struct member *m, struct zebra_admin_event ev)
 		} else if (op == ZEBRA_ADMIN_DOWN) {
 			if (!m->shut && !other_hold(w) && !sign_wanted(w))
 				say("down though a VLAN is open, and nobody else wants it");
-			m->up = false;
-			m->loss = m->in && w->lacp ? ZEBRA_ADMIN_LOSS_UNSEEN
-						   : ZEBRA_ADMIN_LOSS_SEEN;
+			/* what the operator alone wants is tried once, test_zebra_admin.c */
+			if (w->refuse && !m->shut) {
+				w->refuse = false;
+				w->refused = true;
+				error = EBUSY;
+			} else {
+				m->up = false;
+				m->loss = m->in && w->lacp ? ZEBRA_ADMIN_LOSS_UNSEEN
+							   : ZEBRA_ADMIN_LOSS_SEEN;
+			}
 		} else {
 			m->mark = op == ZEBRA_ADMIN_MARK;
 		}
-		ev = (struct zebra_admin_event){ .type = ZEBRA_ADMIN_EV_DONE };
+		ev = (struct zebra_admin_event){ .type = ZEBRA_ADMIN_EV_DONE, .error = error };
 	}
 }
 
@@ -598,7 +630,7 @@ static void look(struct world *w)
 	bool before = w->can_serve, other;
 	int64_t serves_at;
 
-	if (!w->running || !w->judged)
+	if (!w->running || !w->judged || !w->port)
 		return;
 	sign_take(w);
 	wish = step(&w->signal, facts, now);
@@ -642,8 +674,9 @@ static void judged(struct world *w)
 	bool held = false;
 
 	for (int i = 0; i < 2; i++)
-		held |= w->m[i].in && w->m[i].mark && !w->m[i].up;
-	found(&w->signal, held);
+		held |= w->port && w->m[i].in && w->m[i].adm.held && !w->m[i].up;
+	if (w->port)
+		found(&w->signal, held);
 	w->sign = held;
 	w->judged = true;
 	/* the word of before was another zebra's */
@@ -702,6 +735,67 @@ static void joins(struct world *w)
 	tell_all(w, m);
 	simple(w, m, ZEBRA_ADMIN_EV_LINK);
 	look(w);
+}
+
+static void no_segment(struct world *w)
+{
+	w->sign = w->can_serve = w->was_other = false;
+	w->told_down = w->told_uplinks = w->told_uncovered = false;
+	w->look_at = 0;
+	memset(&w->signal, 0, sizeof(w->signal));
+	memset(&w->serves, 0, sizeof(w->serves));
+}
+
+/* The links are none of a segment any more: no hold of one is left */
+static void detach(struct world *w)
+{
+	w->port = false;
+	no_segment(w);
+	for (int i = 0; i < 2; i++) {
+		if (!w->m[i].in)
+			continue;
+		if (fault != FAULT_THE_SIGN_STAYS_WITHOUT_A_SEGMENT)
+			want(w, &w->m[i], ZEBRA_ADMIN_SIGNAL, false);
+		want(w, &w->m[i], ZEBRA_ADMIN_UPLINKS, false);
+		want(w, &w->m[i], ZEBRA_ADMIN_UNCOVERED, false);
+	}
+}
+
+/* Its filters are not looked at yet, and nothing is known of the port */
+static void attach(struct world *w)
+{
+	w->port = true;
+	w->judged = false;
+	no_segment(w);
+}
+
+/*
+ * zebra would end now, and the port is closed. Whoever does not read LACP goes by the link:
+ * nobody sets it down any more.
+ */
+static bool can_end(const struct world *w)
+{
+	bool down = true;
+
+	for (int i = 0; i < 2; i++)
+		down &= !w->m[i].in || !w->m[i].up;
+	return out(&w->signal,
+		   (struct zevpn_signal_wish){ .out_of_sync = w->signal.given && w->lacp,
+					       .down = w->told_down },
+		   (struct zevpn_signal_seen){
+			   .down = down, .no_link = !link_there(w), .rows = true });
+}
+
+static bool needs_a_sign(const struct world *w)
+{
+	return w->running && w->judged && w->port && w->whole_here && w->there_known &&
+	       w->whole_there && !w->any_open && w->vlans_seen;
+}
+
+static void last(const struct world *w)
+{
+	if (needs_a_sign(w) && can_end(w) && (!w->lacp || w->signal.down) && link_there(w))
+		say("zebra can end, and the host sees a link at a port that is closed");
 }
 
 /* The timers in their order, up to the one that is next */
@@ -803,6 +897,22 @@ static bool world_act(struct world *w, int act)
 			return false;
 		joins(w);
 		return true;
+	case W_REFUSE:
+		/* where the link is the sign. With LACP the states are too many for both */
+		if (w->lacp || w->refuse || w->refused)
+			return false;
+		w->refuse = true;
+		return true;
+	case W_DETACH:
+		if (!w->judged || !w->port)
+			return false;
+		detach(w);
+		return true;
+	case W_ATTACH:
+		if (!w->judged || w->port)
+			return false;
+		attach(w);
+		return true;
 	}
 	return false;
 }
@@ -841,7 +951,9 @@ static void settled(struct world w)
 	/* the segment is announced where a link is, or would be without the sign */
 	for (int i = 0; i < 2; i++)
 		some |= w.m[i].in && w.m[i].free_up;
-	if (w.can_serve != (some && !other_hold(&w) && (!w.cut || down)))
+	if (needs_a_sign(&w) && !can_end(&w))
+		say("the sign is given, and zebra waits for it");
+	if (w.can_serve != (w.port && some && !other_hold(&w) && (!w.cut || down)))
 		say(w.can_serve ? "a port that cannot serve is announced"
 				: "a port that can serve is not announced");
 	/* that a VLAN is open here takes no sign to the host, whatever happened before */
@@ -881,7 +993,7 @@ static size_t walk_world(bool lacp)
 	act_names = world_names;
 	memset(&w, 0, sizeof(w));
 	w.lacp = lacp;
-	w.running = w.judged = w.whole_there = w.any_open = true;
+	w.running = w.judged = w.port = w.whole_there = w.any_open = true;
 	w.there_known = w.vlans_seen = true;
 	for (int i = 0; i < 2; i++)
 		w.m[i].in = w.m[i].up = w.m[i].free_up = true;
@@ -893,6 +1005,7 @@ static size_t walk_world(bool lacp)
 			at_step = (struct step_to){ i + 1, act };
 			if (!world_act(&w, act))
 				continue;
+			last(&w);
 			p = plain(&w);
 			if (seen_add(&p, at_step))
 				settled(w);
@@ -1007,6 +1120,9 @@ static const struct {
 	[FAULT_A_NEW_MEMBER_IS_NOT_TOLD] = { "a link that joins is not told", 2 },
 	[FAULT_JUDGED_BEFORE_THE_SIGN] = { "a new zebra sets a link up before the sign", 2 },
 	[FAULT_SHUT_IS_NO_OTHER_HOLD] = { "what others hold is announced", 2 },
+	[FAULT_A_WISH_IS_THE_SIGN] = { "zebra ends behind a write that was refused", 2 },
+	[FAULT_NO_WISH_IS_NO_LINK] = { "zebra ends behind a link that nobody has seen", 2 },
+	[FAULT_THE_SIGN_STAYS_WITHOUT_A_SEGMENT] = { "the sign outlasts the segment", 2 },
 };
 
 static bool walk_finds(int walk)

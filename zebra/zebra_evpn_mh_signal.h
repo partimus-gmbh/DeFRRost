@@ -121,6 +121,24 @@ extern struct zevpn_signal_wish zevpn_signal_step(struct zevpn_signal *signal,
 						  const struct zevpn_signal_facts *facts,
 						  int64_t now);
 
+/* What the kernel has, asked now. What it did not answer is false. */
+struct zevpn_signal_seen {
+	/* each link is set down */
+	bool down;
+	/* no link is up, each is set down or has no carrier */
+	bool no_link;
+	/* each link has the rows that take it out of sync */
+	bool rows;
+};
+
+/*
+ * The host is told, whatever becomes of zebra. A wish does not say that: a write for it can
+ * be refused, and a link can have come up that no step has heard of yet.
+ */
+extern bool zevpn_signal_out(const struct zevpn_signal *signal,
+			     const struct zevpn_signal_wish *wish,
+			     const struct zevpn_signal_seen *seen);
+
 /* What a port can serve by. */
 struct zevpn_serves_facts {
 	/* one node is to serve the whole port, by the configuration here */

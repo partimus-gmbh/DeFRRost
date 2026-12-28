@@ -67,6 +67,16 @@ struct zevpn_signal_wish zevpn_signal_step(struct zevpn_signal *signal,
 	return wish;
 }
 
+bool zevpn_signal_out(const struct zevpn_signal *signal, const struct zevpn_signal_wish *wish,
+		      const struct zevpn_signal_seen *seen)
+{
+	if (!signal->given)
+		return false;
+	if (wish->down)
+		return seen->down;
+	return wish->out_of_sync ? seen->rows : seen->no_link;
+}
+
 bool zevpn_serves_step(struct zevpn_serves *serves, const struct zevpn_serves_facts *facts,
 		       int64_t now, int64_t *look_at)
 {

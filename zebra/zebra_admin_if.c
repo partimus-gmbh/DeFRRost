@@ -34,6 +34,7 @@ struct admin_link {
 	const struct interface *ifp;
 	struct zebra_admin_reading reading;
 	bool partner; /* it is in a bond with LACP and hears one */
+	bool carrier;
 };
 
 struct admin_msg {
@@ -183,7 +184,8 @@ static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
 	link->reading.mark = tb[IFLA_PROP_LIST] && admin_read_mark(link->ifp, tb[IFLA_PROP_LIST]);
 	link->reading.placed = admin_read_placed(link->ifp, tb, info);
 	link->reading.loss = admin_read_loss(info);
-	link->partner = CHECK_FLAG(ifi->ifi_flags, IFF_LOWER_UP) && admin_read_partner(info);
+	link->carrier = CHECK_FLAG(ifi->ifi_flags, IFF_LOWER_UP);
+	link->partner = link->carrier && admin_read_partner(info);
 	return 0;
 }
 
@@ -254,6 +256,22 @@ void zebra_if_bond_lacp(const struct interface *ifp, const struct list *members,
 	if (members)
 		for (ALL_LIST_ELEMENTS_RO(members, node, member))
 			*partner |= admin_look(member->ifp).partner;
+}
+
+void zebra_if_links_down(const struct list *members, bool *down, bool *no_link)
+{
+	const struct listnode *node;
+	const struct zebra_if *member;
+	struct admin_link link;
+
+	*down = *no_link = true;
+	if (!members)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(members, node, member)) {
+		link = admin_look(member->ifp);
+		*down &= link.reading.ok && !link.reading.up;
+		*no_link &= link.reading.ok && !(link.reading.up && link.carrier);
+	}
 }
 
 static int admin_write_mark(const struct interface *ifp, bool on, const char *name)

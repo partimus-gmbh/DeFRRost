@@ -231,16 +231,16 @@ bool zebra_evpn_es_signal_out(const struct zevpn_dp_view *view, ifindex_t port, 
 {
 	const struct zebra_evpn_es *es;
 	const struct listnode *node;
+	struct zevpn_signal_seen seen;
 
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
 		if (!es->zif || es->zif->ifp->ifindex != port)
 			continue;
 		if (!es->signal.whole_here || es->signal.there != ZEVPN_SIGNAL_THERE_WHOLE)
 			return true;
-		/* links that go down do so with the word for them, a row is seen a pass later */
-		return es->signal.signal.given &&
-		       (!es->signal.wish.out_of_sync || es->signal.wish.down ||
-			zevpn_dp_sign_seen(view, port, now));
+		seen.rows = zevpn_dp_sign_seen(view, port, now);
+		zebra_if_links_down(es->zif->bond_info.mbr_zifs, &seen.down, &seen.no_link);
+		return zevpn_signal_out(&es->signal.signal, &es->signal.wish, &seen);
 	}
 	return true;
 }

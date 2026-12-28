@@ -40,6 +40,9 @@ CASES = [
     "fault: a link that joins is not told",
     "fault: a new zebra sets a link up before the sign",
     "fault: what others hold is announced",
+    "fault: zebra ends behind a write that was refused",
+    "fault: zebra ends behind a link that nobody has seen",
+    "fault: the sign outlasts the segment",
 ]
 
 for case in CASES:

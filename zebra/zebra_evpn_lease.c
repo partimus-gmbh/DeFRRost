@@ -304,7 +304,7 @@ static void lease_waits(struct event *event)
 
 	darr_foreach_p (zl.closing.ports, port)
 		if (!port->closed)
-			zlog_warn("EVPN: port %s of a single-active segment is not closed yet, zebra ends behind that",
+			zlog_warn("EVPN: port %s of a single-active segment is not closed yet, or its host not told, zebra ends behind that",
 				  port->name);
 	event_add_timer(zrouter.master, lease_waits, NULL, 1, &zl.t_waits);
 	/* where only the time for the sign has to end nothing else asks for a pass */
@@ -325,6 +325,20 @@ static void lease_over(struct event *event)
 	then();
 }
 
+/* Whether the end goes on behind the closed port: its host is told, or was waited for enough */
+static bool lease_host_told(const struct zevpn_dp_view *view,
+			    const struct zevpn_closing_port *port, int64_t now)
+{
+	if (!zl.then || zebra_evpn_es_signal_out(view, port->ifindex, now))
+		return true;
+	if (now < zl.sign_until)
+		return false;
+	if (!port->closed)
+		zlog_warn("EVPN: the host at port %s could not be told to use another node, zebra ends all the same",
+			  port->name);
+	return true;
+}
+
 void zebra_evpn_lease_pass(const struct zevpn_dp_view *view, int64_t now)
 {
 	struct zevpn_closing_port *ports = NULL, *port;
@@ -341,8 +355,7 @@ void zebra_evpn_lease_pass(const struct zevpn_dp_view *view, int64_t now)
 		zevpn_closing_saw(&zl.closing, port->ifindex,
 				  !if_lookup_by_index(port->ifindex, VRF_UNKNOWN) ||
 					  (zevpn_dp_shut(view, port->ifindex, now) &&
-					   (!zl.then || now >= zl.sign_until ||
-					    zebra_evpn_es_signal_out(view, port->ifindex, now))));
+					   lease_host_told(view, port, now)));
 	darr_free(ports);
 	closing_sync();
 	if (zl.then && zevpn_closing_due(&zl.closing)) {

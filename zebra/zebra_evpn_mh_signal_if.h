@@ -68,8 +68,8 @@ extern void zebra_evpn_es_signal_pass(const struct zevpn_dp_view *view, int64_t 
 extern void zebra_evpn_es_signal_rows(struct zevpn_dp_dev *dev);
 
 /*
- * The host of the port has its sign, or it needs none: zebra can end, and what is in the
- * kernel stays. The port is closed.
+ * The host of the port has its sign in the kernel, which is asked now, or it needs none:
+ * zebra can end, and that stays. The port is closed.
  */
 extern bool zebra_evpn_es_signal_out(const struct zevpn_dp_view *view, ifindex_t port, int64_t now);
 
