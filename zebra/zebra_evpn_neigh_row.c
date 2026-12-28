@@ -616,9 +616,14 @@ static enum zfdb_dev_msg op_start(struct zneigh_operation *op)
 	return op_send(op, ZNEIGH_PHASE_LOOK_UNWANTED, ZFDB_DEV_MSG_LOOK);
 }
 
-/* A write was refused: a row of zebra's that is not the wished one must not stay */
+/*
+ * A write was refused: a row of zebra's that is not the wished one must not stay, but for
+ * one that has the word of a host which nobody has read yet
+ */
 static enum zfdb_dev_msg op_refused(struct zneigh_operation *op)
 {
+	if (row_has_unread_word(&op->found, &op->wish))
+		return op_end(op, ZFDB_DEV_NOT_KNOWN, op->refused);
 	if (row_zebras(&op->found))
 		return op_send(op, ZNEIGH_PHASE_DELETE_REFUSED, ZFDB_DEV_MSG_DELETE);
 	return op_end(op, ZFDB_DEV_REFUSED, op->refused);
