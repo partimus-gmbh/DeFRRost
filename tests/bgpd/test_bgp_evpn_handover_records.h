@@ -12,6 +12,8 @@
 #ifndef _FRR_TEST_BGP_EVPN_HANDOVER_RECORDS_H
 #define _FRR_TEST_BGP_EVPN_HANDOVER_RECORDS_H
 
+#include "lib/frrevent.h"
+
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_nht.h"
@@ -20,6 +22,12 @@
 
 extern int __real_clock_gettime(clockid_t clock, struct timespec *ts);
 extern int __wrap_clock_gettime(clockid_t clock, struct timespec *ts);
+extern void __real__event_add_timer_msec(const struct xref_eventsched *xref,
+					 struct event_loop *loop, void (*func)(struct event *event),
+					 void *arg, long ms, struct event **ref);
+extern void __wrap__event_add_timer_msec(const struct xref_eventsched *xref,
+					 struct event_loop *loop, void (*func)(struct event *event),
+					 void *arg, long ms, struct event **ref);
 extern enum evpn_first_routes __wrap_bgp_evpn_first_routes(void);
 extern bool __wrap_bgp_evpn_lease_may_open(bool is_open);
 extern bool __wrap_bgp_nht_peer_ask(struct peer *asking);

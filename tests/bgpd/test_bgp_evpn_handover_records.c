@@ -23,9 +23,12 @@
 #include <zebra.h>
 
 #include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
 
 #include "buffer.h"
 #include "darr.h"
+#include "frratomic.h"
 #include "frrevent.h"
 #include "jhash.h"
 #include "json.h"
@@ -65,6 +68,11 @@
 #define US   "192.0.2.1"
 #define ESI  "03:00:00:5e:00:53:00:00:00:01"
 #define MANY 4000
+/* the events in an order of what the next zebra tells. One more takes four times as long */
+#define ORDER_MOST 5
+#ifndef ORDERS_OF_A_REPLAY
+#define ORDERS_OF_A_REPLAY 0
+#endif
 
 static const char *const neighbors[2] = { "192.0.2.2", "192.0.2.3" };
 /* the other nodes of the segment */
@@ -139,12 +147,13 @@ struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi)
 
 /* The seconds that passed for bgpd: no more than a case says, however slow this machine is. */
 static time_t clock_now = 1000;
+static long clock_ms;
 
 int __wrap_clock_gettime(clockid_t clock, struct timespec *ts)
 {
 	if (clock != CLOCK_MONOTONIC)
 		return __real_clock_gettime(clock, ts);
-	*ts = (struct timespec){ .tv_sec = clock_now };
+	*ts = (struct timespec){ .tv_sec = clock_now, .tv_nsec = clock_ms * 1000000 };
 	return 0;
 }
 
@@ -226,6 +235,9 @@ static bool is_per_evi(const struct bgp_dest *dest)
 static unsigned int own_sent;
 static uint32_t own_had[MANY];
 
+/* An own route on its way, for the orders of what the next zebra tells. */
+static void next_look_at(const struct bgp_path_info *pi);
+
 static void own_look_at(const struct bgp_path_info *pi)
 {
 	const struct ecommunity *ecom = bgp_attr_get_ecommunity(pi->attr);
@@ -246,8 +258,10 @@ void __wrap_bgp_process(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_
 			afi_t afi, safi_t safi)
 {
 	if (safi == SAFI_EVPN && pi && pi->peer == bgp->peer_self && is_per_evi(dest) &&
-	    bgp_table_rd_child(bgp_dest_table(dest)))
+	    bgp_table_rd_child(bgp_dest_table(dest))) {
 		own_look_at(pi);
+		next_look_at(pi);
+	}
 	__real_bgp_process(bgp, dest, pi, afi, safi);
 }
 
@@ -1723,6 +1737,556 @@ static void goodbye_cases(void)
 	start_over();
 }
 
+/* ---- every order of what the next zebra tells ---- */
+
+/*
+ * zebra ends, and the next one tells what it has: in every order, each word of it also missing. It
+ * can end too, at any place, and one more tells. Beside that a second passes, and the operator
+ * disables or enables the segment, at each place. The routes of two EVIs are looked at each time
+ * they go out, so nothing between two events is missed:
+ * - a route that says nothing of a goodbye comes for what this zebra is known to have at an open
+ *   port of an enabled segment, and in place of a goodbye for that alone too
+ * - a goodbye begins when it is known that the EVI is given up
+ * - a goodbye that nothing takes back goes behind its second, and has a timer
+ * - when all is told and every wait is over, each EVI that is wanted has its route, and no other
+ */
+enum next_event {
+	ZEBRA_IS_THERE,
+	/* the segment, its port is down or up */
+	NAMED_DOWN,
+	NAMED_UP,
+	/* the first EVI is at the port, or has left it and was closed */
+	FIRST_NAMED,
+	FIRST_LEFT,
+	SECOND_NAMED,
+	/* what this zebra was told to close is */
+	SEEN_CLOSED,
+	/* that is all it has */
+	ALL_TOLD,
+	A_SECOND_PASSES,
+	SETTING_TURNS,
+	/* this zebra too: one more tells from the beginning */
+	ZEBRA_IS_GONE,
+	NEXT_EVENTS,
+	REST = NEXT_EVENTS,
+	ALL_NEXT_EVENTS,
+};
+
+static const char *const next_names[ALL_NEXT_EVENTS] = {
+	[ZEBRA_IS_THERE] = "zebra",	 [NAMED_DOWN] = "port down",
+	[NAMED_UP] = "port up",		 [FIRST_NAMED] = "first EVI",
+	[FIRST_LEFT] = "first EVI left", [SECOND_NAMED] = "second EVI",
+	[SEEN_CLOSED] = "seen closed",	 [ALL_TOLD] = "that is all",
+	[A_SECOND_PASSES] = "a second",	 [SETTING_TURNS] = "disable or enable",
+	[ZEBRA_IS_GONE] = "zebra ends",	 [REST] = "all waits end",
+};
+
+/* What the routes of the EVIs say when zebra ends. */
+enum before {
+	BOTH_OPEN,
+	/* the port went down, the second EVI is not seen closed */
+	GOODBYE_OUT,
+	/* the same, a second later */
+	HELD_BACK,
+	/* the first EVI left the port */
+	GOODBYE_OF_ONE_THAT_LEFT,
+	/* the segment was disabled, the second EVI is not seen closed */
+	GOODBYE_OF_DISABLED,
+	BEFORES,
+};
+
+static const char *const before_names[BEFORES] = {
+	[BOTH_OPEN] = "each order behind open EVIs",
+	[GOODBYE_OUT] = "each order behind the goodbye of a port",
+	[HELD_BACK] = "each order behind a route that is held back",
+	[GOODBYE_OF_ONE_THAT_LEFT] = "each order behind the goodbye of an EVI that left",
+	[GOODBYE_OF_DISABLED] = "each order behind the goodbye of a disabled segment",
+};
+
+enum rule {
+	NOTHING_BROKE,
+	COMES_UNKNOWN,
+	GOODBYE_UNKNOWN,
+	GOODBYE_STAYS,
+	GOODBYE_WITHOUT_TIMER,
+	NOT_WHAT_IS_WANTED,
+	RULES,
+};
+
+static const char *const rule_names[RULES] = {
+	[COMES_UNKNOWN] = "a route came for an EVI that this zebra is not known to have",
+	[GOODBYE_UNKNOWN] = "a goodbye began and nobody knew that the EVI is given up",
+	[GOODBYE_STAYS] = "a goodbye is out for longer than its second",
+	[GOODBYE_WITHOUT_TIMER] = "a goodbye has no timer",
+	[NOT_WHAT_IS_WANTED] = "the routes are not those that are wanted",
+};
+
+enum says { SAYS_NOTHING, SAYS_GOODBYE, SAYS_ROUTE };
+
+/* What the zebra that is there told, in words of this program alone. */
+static struct {
+	bool on;
+	bool segment;
+	bool all;
+	bool named[2];
+	bool left[2];
+	enum says says[2];
+	/* the goodbye had its second */
+	bool late[2];
+	enum rule broken;
+	/* each word that goes out is printed */
+	bool prints;
+	enum next_event order[16];
+	unsigned int events;
+} next;
+
+/* of all processes */
+static struct {
+	_Atomic unsigned int orders;
+	_Atomic unsigned int broken[RULES];
+} *shared;
+
+/* the timer of the farewells */
+static struct event **t_farewells;
+
+void __wrap__event_add_timer_msec(const struct xref_eventsched *xref, struct event_loop *loop,
+				  void (*func)(struct event *event), void *arg, long ms,
+				  struct event **ref)
+{
+	if (strmatch(xref->funcname, "over_event"))
+		t_farewells = ref;
+	__real__event_add_timer_msec(xref, loop, func, arg, ms, ref);
+}
+
+static bool next_known(void)
+{
+	return zebra_is_there && next.segment && next.all;
+}
+
+static bool next_kept(unsigned int i)
+{
+	return next_known() && next.named[i] && here.up && here.mode != DISABLED;
+}
+
+static bool next_given_up(unsigned int i)
+{
+	return next_known() && (next.left[i] || (next.named[i] && !next_kept(i)));
+}
+
+static void next_breaks(enum rule rule)
+{
+	if (!next.broken)
+		next.broken = rule;
+}
+
+static void next_look_at(const struct bgp_path_info *pi)
+{
+	const struct ecommunity *ecom = bgp_attr_get_ecommunity(pi->attr);
+	enum says says;
+	bool ignored;
+
+	for (unsigned int i = 0; next.on && i < 2; i++) {
+		if (!has_target(ecom, vni_of(i)))
+			continue;
+		says = CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) ? SAYS_NOTHING
+		       : evpn_ho_wire_decode(ecom->val, ecom->size * ECOMMUNITY_SIZE, &ignored).bye
+			       ? SAYS_GOODBYE
+			       : SAYS_ROUTE;
+		if (says == next.says[i])
+			continue;
+		if (next.prints)
+			printf("  EVI %u: %d\n", i, says);
+		if (says == SAYS_ROUTE && !next_kept(i))
+			next_breaks(COMES_UNKNOWN);
+		if (says == SAYS_GOODBYE && !next_given_up(i))
+			next_breaks(GOODBYE_UNKNOWN);
+		next.says[i] = says;
+		next.late[i] = false;
+	}
+}
+
+/* The timer of the farewells rings, if there is one: time has passed that it was set for. */
+static void next_rings(void)
+{
+	void (*func)(struct event *event);
+
+	if (!t_farewells || !*t_farewells)
+		return;
+	func = (*t_farewells)->func;
+	event_cancel(t_farewells);
+	event_add_event(bm->master, func, NULL, 0, t_farewells);
+	settled();
+}
+
+static enum says says_now(unsigned int i)
+{
+	const struct own own = own_of(i);
+
+	return !own.routes ? SAYS_NOTHING : own.wire.bye ? SAYS_GOODBYE : SAYS_ROUTE;
+}
+
+static void next_check(void)
+{
+	for (unsigned int i = 0; i < 2; i++) {
+		given("each word of an own route was looked at", next.says[i] == says_now(i));
+		if (next.says[i] != SAYS_GOODBYE || next_kept(i))
+			continue;
+		if (next.late[i])
+			next_breaks(GOODBYE_STAYS);
+		if (!t_farewells || !*t_farewells)
+			next_breaks(GOODBYE_WITHOUT_TIMER);
+	}
+}
+
+static bool next_has_segment(void)
+{
+	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+
+	return es && bgp_evpn_is_es_local(es);
+}
+
+/* An event that cannot be, or that changes nothing, is none. */
+static bool next_can(enum next_event event)
+{
+	switch (event) {
+	case ZEBRA_IS_THERE:
+		return !zebra_is_there;
+	case ZEBRA_IS_GONE:
+	case NAMED_DOWN:
+	case NAMED_UP:
+		return zebra_is_there;
+	case FIRST_NAMED:
+	case FIRST_LEFT:
+	case SECOND_NAMED:
+		return zebra_is_there && next_has_segment();
+	case SEEN_CLOSED:
+		return zebra_is_there && darr_len(seen_closed);
+	case ALL_TOLD:
+		return zebra_is_there && !next.all;
+	case A_SECOND_PASSES:
+	case SETTING_TURNS:
+	case REST:
+		return true;
+	case ALL_NEXT_EVENTS:
+		break;
+	}
+	return false;
+}
+
+static void next_names_evi(unsigned int i)
+{
+	next.named[i] = true;
+	next.left[i] = false;
+	attach(i);
+}
+
+static void next_reports(void)
+{
+	zebra_reports = true;
+	settled();
+	zebra_reports = false;
+}
+
+/* What this zebra did not tell of is gone with its last word. */
+static void next_ends_replay(void)
+{
+	given("its DONE is that of the last request",
+	      bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, asked_for_all));
+	bgp_evpn_zebra_replay_done(base, true);
+	next.all = true;
+	next.named[0] &= next.segment;
+	next.named[1] &= next.segment;
+	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+}
+
+static void next_happens(enum next_event event)
+{
+	next.order[next.events++ % array_size(next.order)] = event;
+	switch (event) {
+	case ZEBRA_IS_THERE:
+		next.segment = next.all = false;
+		memset(next.named, 0, sizeof(next.named));
+		memset(next.left, 0, sizeof(next.left));
+		zebra_starts();
+		for (unsigned int i = 0; i < here.evis; i++)
+			vni_comes(i);
+		break;
+	case ZEBRA_IS_GONE:
+		zebra_ends();
+		break;
+	case NAMED_DOWN:
+	case NAMED_UP:
+		next.segment = true;
+		here.up = event == NAMED_UP;
+		port();
+		break;
+	case FIRST_NAMED:
+		next_names_evi(0);
+		break;
+	case SECOND_NAMED:
+		next_names_evi(1);
+		break;
+	case FIRST_LEFT:
+		next.named[0] = false;
+		next.left[0] = true;
+		bgp_evpn_local_es_evi_left(base, &segment, vni_of(0));
+		break;
+	case SEEN_CLOSED:
+		next_reports();
+		break;
+	case ALL_TOLD:
+		next_ends_replay();
+		break;
+	case A_SECOND_PASSES:
+		for (unsigned int i = 0; i < 2; i++)
+			next.late[i] = next.says[i] == SAYS_GOODBYE;
+		clock_now++;
+		next_rings();
+		break;
+	case SETTING_TURNS:
+		here.mode = here.mode == DISABLED ? SINGLE_ACTIVE : DISABLED;
+		configured();
+		break;
+	case REST:
+		if (zebra_is_there && !next.all)
+			next_ends_replay();
+		settled();
+		for (int i = 0; i < 3; i++) {
+			if (zebra_is_there)
+				next_reports();
+			waits_end();
+			clock_now++;
+			next_rings();
+		}
+		next.late[0] = next.late[1] = true;
+		break;
+	case ALL_NEXT_EVENTS:
+		break;
+	}
+	/* the route that takes the place of a goodbye says closed two passes behind it */
+	settled();
+	settled();
+	next_check();
+	for (unsigned int i = 0; event == REST && next_known() && i < 2; i++)
+		if (next.says[i] != (next_kept(i) ? SAYS_ROUTE : SAYS_NOTHING))
+			next_breaks(NOT_WHAT_IS_WANTED);
+	/* a segment that this zebra did not name is there no more, and nor is what was at it */
+	for (unsigned int i = 0; event == REST && zebra_is_there && !next.segment && i < 2; i++)
+		if (next.says[i] != SAYS_NOTHING)
+			next_breaks(NOT_WHAT_IS_WANTED);
+}
+
+static void next_print(const char *before)
+{
+	const unsigned int room = array_size(next.order);
+
+	printf("%s: %s, first EVI %d, second EVI %d, behind", before, rule_names[next.broken],
+	       next.says[0], next.says[1]);
+	for (unsigned int n = next.events > room ? next.events - room : 0; n < next.events; n++)
+		printf(" [%s]", next_names[next.order[n % room]]);
+	printf("\n");
+}
+
+/* True: this order broke a rule, and it is counted. */
+static bool next_broke(const char *before)
+{
+	if (!next.broken)
+		return false;
+	if (atomic_fetch_add_explicit(&shared->broken[next.broken], 1, memory_order_relaxed) < 3)
+		next_print(before);
+	return true;
+}
+
+static void processes_wait(void)
+{
+	int status;
+
+	while (wait(&status) > 0)
+		given("a process of an order ends well", WIFEXITED(status) && !WEXITSTATUS(status));
+}
+
+/* What came, with event. The words of a zebra that ended can come again, and it ends once. */
+static unsigned int next_came(unsigned int came, enum next_event event)
+{
+	if (event == ZEBRA_IS_GONE)
+		came &= 1U << A_SECOND_PASSES | 1U << SETTING_TURNS;
+	return came | 1U << event;
+}
+
+/*
+ * Each event that did not come yet is the next one, in a process of its own that has all that came
+ * before. In the first two places these run beside each other. When all that can follow is done the
+ * process lets all waits end, so an order also stands for all that is missing in it.
+ */
+static void next_orders(const char *before, unsigned int came, unsigned int depth,
+			unsigned int most)
+{
+	pid_t child;
+
+	for (enum next_event event = 0; event < NEXT_EVENTS; event++) {
+		if (came & 1U << event || !next_can(event))
+			continue;
+		fflush(stdout);
+		child = fork();
+		given("a process for an order", child >= 0);
+		if (child) {
+			if (depth > 1)
+				processes_wait();
+			continue;
+		}
+		next_happens(event);
+		atomic_fetch_add_explicit(&shared->orders, 1, memory_order_relaxed);
+		if (!next_broke(before)) {
+			if (depth + 1 < most)
+				next_orders(before, next_came(came, event), depth + 1, most);
+			next_happens(REST);
+			(void)next_broke(before);
+		}
+		fflush(stdout);
+		_exit(0);
+	}
+	processes_wait();
+}
+
+static void next_begins(enum before before)
+{
+	here.evis = 2;
+	configured();
+	settled();
+	open_here();
+	if (before == GOODBYE_OF_ONE_THAT_LEFT) {
+		bgp_evpn_local_es_evi_left(base, &segment, vni_of(0));
+		settled();
+	} else if (before != BOTH_OPEN) {
+		stays_open = vni_of(1);
+		other_event(before == GOODBYE_OF_DISABLED ? IS_DISABLED : PORT_DOWN);
+	}
+	if (before == HELD_BACK)
+		seconds_pass(1);
+	given("the first EVI is as it is to be",
+	      says_now(0) == (before == BOTH_OPEN   ? SAYS_ROUTE
+			      : before == HELD_BACK ? SAYS_NOTHING
+						    : SAYS_GOODBYE));
+	given("the second EVI is open", own_of(1).wire.said.p);
+	stays_open = 0;
+	zebra_reports = false;
+	zebra_ends();
+	memset(&next, 0, sizeof(next));
+	next.on = true;
+	for (unsigned int i = 0; i < 2; i++)
+		next.says[i] = says_now(i);
+}
+
+/*
+ * The first EVI is back before its goodbye had a second, and waits for the word that it is closed.
+ * The timer rang for the second one meanwhile. Then zebra ends: the goodbye goes behind its second.
+ */
+static void next_timer_case(void)
+{
+	open_here();
+	zebra_reports = false;
+	bgp_evpn_local_es_evi_left(base, &segment, vni_of(1));
+	settled();
+	clock_ms = 500;
+	bgp_evpn_local_es_evi_left(base, &segment, vni_of(0));
+	attach(0);
+	settled();
+	clock_ms = 0;
+	clock_now++;
+	next_rings();
+	given("one goodbye is over, the other one waits", is_gone(1) && own_of(0).wire.bye);
+	zebra_ends();
+	check("a goodbye that waited for its EVI has a timer again", t_farewells && *t_farewells);
+	clock_ms = 500;
+	next_rings();
+	check("and goes behind its second", is_gone(0));
+	clock_ms = 0;
+	clock_now++;
+	zebra_reports = true;
+	zebra_starts();
+	zebra_tells(true);
+	zebra_has_told();
+	start_over();
+}
+
+/* The orders behind a start, each of no more events than most. What they broke is in shared. */
+static void next_walk(enum before before, unsigned int most)
+{
+	pid_t child;
+
+	fflush(stdout);
+	child = fork();
+	given("a process for a start", child >= 0);
+	if (!child) {
+		next_begins(before);
+		next_orders(before_names[before], 0, 0, most);
+		_exit(0);
+	}
+	processes_wait();
+}
+
+/* The same for one bgpd that goes on, where each event comes again and again. */
+static void next_random(void)
+{
+	struct prng *prng = prng_new(43);
+	enum next_event event;
+
+	memset(shared, 0, sizeof(*shared));
+	fflush(stdout);
+	if (!fork()) {
+		next_begins(GOODBYE_OUT);
+		for (int i = 0; !next.broken && i < 6000; i++) {
+			event = prng_rand(prng) % ALL_NEXT_EVENTS;
+			/* the waits seldom end, and so does a zebra */
+			if (event >= ZEBRA_IS_GONE && prng_rand(prng) % 4)
+				continue;
+			if (next_can(event))
+				next_happens(event);
+		}
+		(void)next_broke("at random");
+		fflush(stdout);
+		_exit(0);
+	}
+	processes_wait();
+	prng_free(prng);
+	for (enum rule rule = 0; rule < RULES; rule++)
+		shared->broken[NOTHING_BROKE] += shared->broken[rule];
+	check("a long order of zebras that come and go", !shared->broken[NOTHING_BROKE]);
+}
+
+static void next_alone(int count, char **numbers)
+{
+	next_begins(atoi(numbers[0]));
+	next.prints = true;
+	for (int i = 1; i < count; i++) {
+		const enum next_event event = atoi(numbers[i]);
+
+		given("this can happen now", event < ALL_NEXT_EVENTS && next_can(event));
+		next_happens(event);
+		printf("%s: first EVI %d, second EVI %d, %s\n", next_names[event], next.says[0],
+		       next.says[1], next.broken ? rule_names[next.broken] : "no rule is broken");
+	}
+	_exit(next.broken);
+}
+
+static void next_cases(unsigned int most)
+{
+	shared = mmap(NULL, sizeof(*shared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS,
+		      -1, 0);
+	given("memory for all processes", shared != MAP_FAILED);
+	next_timer_case();
+	for (enum before before = 0; before < BEFORES; before++) {
+		memset(shared, 0, sizeof(*shared));
+		next_walk(before, most);
+		for (enum rule rule = 0; rule < RULES; rule++)
+			shared->broken[NOTHING_BROKE] += shared->broken[rule];
+		printf("(%u orders)\n", shared->orders);
+		check(before_names[before], !shared->broken[NOTHING_BROKE]);
+	}
+	next_random();
+	munmap(shared, sizeof(*shared));
+}
+
 /* A node that said goodbye is not waited for, and one that can be back is. */
 static void left_case(void)
 {
@@ -1879,9 +2443,10 @@ static void process_start(void)
 
 static void replay_ends(void)
 {
-	bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, asked_for_all);
-	if (base->evpn_info->zebra_sync_id)
-		bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	if (!bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, asked_for_all))
+		return;
+	bgp_evpn_zebra_replay_done(base, true);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
 }
 
 static void process_stop(void)
@@ -1897,15 +2462,8 @@ static void process_stop(void)
 	bgp_zclient->sock = -1;
 }
 
-int main(int argc, char **argv)
+static void all_cases(void)
 {
-	setvbuf(stdout, NULL, _IOLBF, 0);
-	model_process_startup();
-	capture.prio_min = LOG_NOTICE;
-	capture.logfn = capture_log;
-	zlog_target_replace(NULL, &capture);
-	process_start();
-	check("the start", all_right());
 	invalid_path_case();
 	addresses_case();
 	counter_case();
@@ -1932,6 +2490,29 @@ int main(int argc, char **argv)
 	pairs();
 	long_order();
 	many_case();
+}
+
+/*
+ * Without ORDERS_OF_A_REPLAY all cases but the orders of what the next zebra tells, with it these
+ * alone. Then one argument is how many events an order has. Several are the number of a start and
+ * those of events (enum before, enum next_event): that order alone, with what the routes say
+ * behind each.
+ */
+int main(int argc, char **argv)
+{
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	model_process_startup();
+	capture.prio_min = LOG_NOTICE;
+	capture.logfn = capture_log;
+	zlog_target_replace(NULL, &capture);
+	process_start();
+	check("the start", all_right());
+	if (ORDERS_OF_A_REPLAY && argc > 2)
+		next_alone(argc - 1, argv + 1);
+	else if (ORDERS_OF_A_REPLAY)
+		next_cases(argc > 1 ? atoi(argv[1]) : ORDER_MOST);
+	else
+		all_cases();
 	process_stop();
 	zlog_target_replace(&capture, NULL);
 	printf("end.\n");
