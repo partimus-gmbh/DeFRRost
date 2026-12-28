@@ -1328,20 +1328,28 @@ static bool tc_look_str(const struct rtattr *rta, const char *word)
 _Static_assert(TCA_ACT_MAX <= TC_LOOK_ACT_MAX && TCA_MAX <= TC_LOOK_MAX,
 	       "attributes nobody has looked at");
 
+/* TCA_STATS_PKT64, for a header that is older: only where 32 bits are too few */
+#define TC_LOOK_STATS_PKT64 8
+
 /* the kernel tells the octets and the packets without the hole behind them */
 #define TC_LOOK_BASIC_LEN (offsetof(struct gnet_stats_basic, packets) + sizeof(uint32_t))
 
 /* The frames the action counted, 0 where that is not told. */
 static uint64_t tc_look_frames(const struct rtattr *rta)
 {
-	struct rtattr *a[TC_LOOK_ACT_MAX + 1], *s[TCA_STATS_MAX + 1];
+	struct rtattr *a[TC_LOOK_ACT_MAX + 1], *s[TC_LOOK_STATS_PKT64 + 1];
 	struct gnet_stats_basic basic;
+	uint64_t frames;
 	bool unknown;
 
 	if (!tc_look_nested(a, TC_LOOK_ACT_MAX, rta, &unknown) || !a[TCA_ACT_STATS] ||
-	    !tc_look_nested(s, TCA_STATS_MAX, a[TCA_ACT_STATS], &unknown) || !s[TCA_STATS_BASIC] ||
-	    RTA_PAYLOAD(s[TCA_STATS_BASIC]) < TC_LOOK_BASIC_LEN)
+	    !tc_look_nested(s, TC_LOOK_STATS_PKT64, a[TCA_ACT_STATS], &unknown) ||
+	    !s[TCA_STATS_BASIC] || RTA_PAYLOAD(s[TCA_STATS_BASIC]) < TC_LOOK_BASIC_LEN)
 		return 0;
+	if (s[TC_LOOK_STATS_PKT64] && RTA_PAYLOAD(s[TC_LOOK_STATS_PKT64]) >= sizeof(frames)) {
+		memcpy(&frames, RTA_DATA(s[TC_LOOK_STATS_PKT64]), sizeof(frames));
+		return frames;
+	}
 	memset(&basic, 0, sizeof(basic));
 	memcpy(&basic, RTA_DATA(s[TCA_STATS_BASIC]), TC_LOOK_BASIC_LEN);
 	return basic.packets;
