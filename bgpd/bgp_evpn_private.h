@@ -1343,9 +1343,11 @@ extern bool evpn_vrf_takes(const struct bgp *bgp_vrf, const struct prefix_evpn *
 extern void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 				struct bgp_path_info *parent_pi, const struct ethaddr *rmac);
 extern void evpn_vrf_copy_end(struct bgp *bgp_vrf, struct bgp_path_info *pi);
-extern void evpn_type5_vpn_update(struct bgp *bgp, const struct prefix_evpn *evp,
-				  struct bgp_path_info *pi);
-extern void evpn_type5_vpn_end(const struct prefix_evpn *evp, struct bgp_path_info *pi);
+/* The labels of a copy and of its route, for the copies above and those of bgp_evpn_vpn_table.c. */
+extern bool evpn_copy_labels_same(const struct bgp_path_info *copy,
+				  const struct bgp_path_info *route);
+extern void evpn_copy_labels_set(struct bgp_dest *dest, struct bgp_path_info *copy,
+				 const struct bgp_path_info *route);
 extern void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn,
 					      struct bgp_dest *rn, struct bgp_path_info *local_pi,
 					      const char *caller);

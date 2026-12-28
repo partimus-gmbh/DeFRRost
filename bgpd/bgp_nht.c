@@ -35,6 +35,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_evpn_vpn_table.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_path_nht.h"
 #include "bgpd/bgp_ra_pass.h"
@@ -571,6 +572,8 @@ static const struct bgp_path_info *bgp_path_igp_source(const struct bgp_path_inf
 {
 	if (path->nexthop || !path->extra)
 		return NULL;
+	if (vpn_path_is_evpn_projection(path))
+		return evpn_vpn_copy_route(path);
 	return path->extra->vrfleak ? path->extra->vrfleak->parent : NULL;
 }
 

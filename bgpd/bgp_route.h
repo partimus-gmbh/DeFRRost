@@ -237,8 +237,11 @@ struct bgp_path_info_extra_evpn {
 	/* Destination Ethernet Segment links for EVPN MH */
 	struct bgp_path_mh_info *mh_info;
 
-	/* a VPN path projected from an IP prefix route: that route */
-	struct bgp_path_info *type5_originator;
+	/*
+	 * the copy of a received IP prefix route in the VPN table (else NULL):
+	 * its link on the record of that route (bgp_evpn_vpn_table.h)
+	 */
+	struct bgp_copy_link *projection;
 	/* an IP prefix route of a tenant (else NULL): what it was made from */
 	struct bgp_path_info_extra_type5 *type5;
 	/*
@@ -1089,6 +1092,8 @@ extern struct bgp_path_info_extra *
 bgp_path_info_extra_get(struct bgp_path_info *path);
 extern struct bgp_path_info_extra *bgp_evpn_path_info_extra_get(struct bgp_path_info *path);
 /* path, which has no EVPN extra yet, is an IP prefix route of a tenant. */
+/* path becomes the copy of an IP prefix route in the VPN table, its link is on no record yet. */
+extern struct bgp_copy_link *bgp_path_info_projection_new(struct bgp_path_info *path);
 extern struct bgp_path_info_extra_type5 *bgp_path_info_type5_new(struct bgp_path_info *path,
 								 bool from_path);
 extern bool bgp_path_info_has_valid_label(const struct bgp_path_info *path);

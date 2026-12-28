@@ -407,6 +407,12 @@ static bool tenant_as_due(const char *what, struct bgp *tenant)
 	return ok;
 }
 
+/* A neighbor sent pi in the family of its table: no route of this node and no copy of one. */
+static bool hash_due(const struct bgp_path_info *pi)
+{
+	return pi->peer != pi->peer->bgp->peer_self && pi->sub_type != BGP_ROUTE_IMPORTED;
+}
+
 /*
  * The hash of paths is for what a neighbor says again or withdraws: it finds
  * each path of a neighbor and has no other, as routes that bgpd makes can have
@@ -424,8 +430,8 @@ static bool hashed(const char *what, struct bgp_table *table)
 			struct bgp_path_info *found =
 				bgp_pi_hash_find(&bgp_dest_table(dest)->pi_hash, pi);
 
-			own += pi->peer == pi->peer->bgp->peer_self && found;
-			if (pi->peer != pi->peer->bgp->peer_self && !found)
+			own += !hash_due(pi) && found;
+			if (hash_due(pi) && !found)
 				return say(what, "a path that the hash does not find", red,
 					   bgp_dest_get_prefix(dest));
 		}

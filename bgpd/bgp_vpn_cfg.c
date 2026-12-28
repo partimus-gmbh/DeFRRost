@@ -480,6 +480,8 @@ static void bgp_vpn_retain_rt_all_apply(struct bgp *bgp, afi_t afi, bool yes,
 		 */
 		return;
 	}
+	/* the EVPN routes with a label are here, no neighbor of the VPN has them */
+	vpn_leak_interest_grows(afi);
 	/* trigger a flush to re-sync with ADJ-RIB-in: what was refused comes again */
 	bgp_clear_afi_soft_in(bgp, afi, SAFI_MPLS_VPN, out);
 }

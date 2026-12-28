@@ -150,6 +150,7 @@ static bool bgp_attr_nexthop_same(const struct attr *attr1, const struct attr *a
 DEFINE_MTYPE_STATIC(BGPD, BGP_EOIU_MARKER_INFO, "BGP EOIU Marker info");
 DEFINE_MTYPE_STATIC(BGPD, BGP_METAQ, "BGP MetaQ");
 DEFINE_MTYPE_STATIC(BGPD, BGP_ROUTE_EXTRA_TYPE5, "BGP source of an IP prefix route");
+DEFINE_MTYPE_STATIC(BGPD, BGP_ROUTE_EXTRA_PROJECTION, "BGP VPN copy of an IP prefix route");
 /* Memory for batched clearing of peers from the RIB */
 DEFINE_MTYPE(BGPD, CLEARING_BATCH, "Clearing batch");
 
@@ -440,6 +441,10 @@ void bgp_path_info_extra_free(struct bgp_path_info_extra **extra)
 		bgp_copy_unlink(&e->evpn->type5->link);
 		XFREE(MTYPE_BGP_ROUTE_EXTRA_TYPE5, e->evpn->type5);
 	}
+	if (e->evpn && e->evpn->projection) {
+		bgp_copy_unlink(e->evpn->projection);
+		XFREE(MTYPE_BGP_ROUTE_EXTRA_PROJECTION, e->evpn->projection);
+	}
 
 	/* it ended when the path left its table */
 	assert(!e->damp_info);
@@ -520,6 +525,15 @@ struct bgp_path_info_extra_type5 *bgp_path_info_type5_new(struct bgp_path_info *
 	evpn->type5 = XCALLOC(MTYPE_BGP_ROUTE_EXTRA_TYPE5, sizeof(*evpn->type5));
 	evpn->type5->from_path = from_path;
 	return evpn->type5;
+}
+
+struct bgp_copy_link *bgp_path_info_projection_new(struct bgp_path_info *pi)
+{
+	struct bgp_path_info_extra_evpn *evpn = bgp_evpn_path_info_extra_get(pi)->evpn;
+
+	assert(!evpn->projection);
+	evpn->projection = XCALLOC(MTYPE_BGP_ROUTE_EXTRA_PROJECTION, sizeof(*evpn->projection));
+	return evpn->projection;
 }
 
 /* Get the effective SR-TE color for a path: prefer a value set locally on
@@ -6647,10 +6661,8 @@ static bool bgp_accept_own(struct peer *peer, afi_t afi, safi_t safi, struct att
  * was stored decides what a cleanup removes, never the decision of now.
  */
 /*
- * The path stored under exactly this subtype, removed or not. A projection
- * of an EVPN route (vpn_path_is_evpn_projection()) has the peer, type and
- * subtype of an accept-own route, and is none: no receipt or withdrawal of
- * the peer in this family acts on it.
+ * The path stored under exactly this subtype, removed or not. The table's hash
+ * has the received paths alone (bgp_path_is_hashed()).
  */
 static struct bgp_path_info *bgp_received_path_get(struct bgp_dest *dest, struct peer *peer,
 						   int type, int sub_type, uint32_t addpath_id)
@@ -6661,11 +6673,8 @@ static struct bgp_path_info *bgp_received_path_get(struct bgp_dest *dest, struct
 					.type = type,
 					.sub_type = sub_type,
 					.addpath_rx_id = addpath_id };
-	struct bgp_path_info *pi = bgp_pi_hash_find(&table->pi_hash, &lookup);
 
-	if (pi && vpn_path_is_evpn_projection(pi))
-		return NULL;
-	return pi;
+	return bgp_pi_hash_find(&table->pi_hash, &lookup);
 }
 
 /*

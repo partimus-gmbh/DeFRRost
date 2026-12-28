@@ -24,6 +24,11 @@
  * of the route or of the source, whichever comes first
  * (bgp_evpn_type5_source_reap()).
  *
+ * The sixth kind holds nothing either: the copy of a received IP prefix route
+ * in the VPN table (bgp_evpn_vpn_table.h). Its link is in its
+ * extra->evpn->projection. It goes on the record before the copy's add and leaves
+ * it at the reap of the copy or of the route, whichever comes first.
+ *
  * The copy and record pointers of a link and the source pointer of a
  * record hold nothing. They stay valid because each writer runs at a reap
  * or a free: the unlink at the reap of the copy or the free of its extra,
@@ -56,15 +61,17 @@ enum bgp_copy_kind {
 	BGP_COPY_ES_IMPORT,
 	/* the IP prefix route (type 5) of a path of a tenant's unicast table */
 	BGP_COPY_TYPE5_EXPORT,
+	/* a received IP prefix route in the VPN table of the default instance */
+	BGP_COPY_VPN_PROJECTION,
 };
-#define BGP_COPY_KINDS (BGP_COPY_TYPE5_EXPORT + 1)
+#define BGP_COPY_KINDS (BGP_COPY_VPN_PROJECTION + 1)
 
 PREDECL_DLIST(bgp_copy_links);
 PREDECL_DLIST(bgp_copy_sources);
 
 /*
- * The link of one copy, in the copy's extra->vrfleak or extra->evpn->type5. It is on a record
- * exactly while record is set. All zero is on no record.
+ * The link of one copy, in the copy's extra->vrfleak, extra->evpn->type5 or
+ * extra->evpn->projection. It is on a record exactly while record is set. All zero is on no record.
  */
 struct bgp_copy_link {
 	struct bgp_copy_links_item item;
@@ -167,8 +174,9 @@ extern struct bgp_copy_sources_head *bgp_copy_sources(void);
  * value. It reads a copy's destination through the copy: a linked copy is
  * in its table. It writes only the marks of the records and links, never 0.
  * Then the question which IP prefix routes each instance should have is
- * asked again (bgp_evpn_type5_not_as_due()), which makes the attributes to
- * compare with and gives them back.
+ * asked again (bgp_evpn_type5_not_as_due()), and which received ones have a
+ * copy in the VPN table (evpn_vpn_copies_compare()). Both make the attributes to
+ * compare with and give them back.
  */
 struct bgp_copy_audit {
 	/* errors of the current state, each due zero */
@@ -183,6 +191,8 @@ struct bgp_copy_audit {
 	uint32_t type5_twice;	    /* A: a second live IP prefix route of a source */
 	uint32_t type5_instance;    /* A: one whose publisher does not own the source's table */
 	uint32_t type5_rd;	    /* A: a live one under an RD the tenant does not have */
+	uint32_t projection_twice;  /* A: a second live copy in the VPN table of a route */
+	uint32_t projection_place;  /* A: a live one that is not where its route's belongs */
 	uint32_t numbers;	    /* A: the process-wide numbers are not the walked */
 	uint32_t copy_link_copy;    /* B: the link of a copy names another path */
 	uint32_t copy_unwalked;	    /* B: the link or its record not walked by A */
@@ -195,6 +205,11 @@ struct bgp_copy_audit {
 	uint32_t type5_sourceless;  /* B: a live IP prefix route whose source is gone */
 	uint32_t type5_unsourced;   /* B: a live one without a path that nothing publishes */
 	uint32_t type5_not_as_due;  /* a source whose IP prefix route is not the due one */
+	uint32_t projection_sourceless; /* B: a live copy in the VPN table whose route is gone */
+	/* received IP prefix routes, by their copy in the VPN table: */
+	uint32_t projection_missing; /* it should be there and is not */
+	uint32_t projection_not_due; /* it is there and should not be */
+	uint32_t projection_differs; /* it is not what the route gives now */
 	/* events since start, each due zero */
 	uint32_t relinks;
 	uint32_t sources_freed;

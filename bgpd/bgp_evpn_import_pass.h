@@ -31,6 +31,8 @@ struct evpn_import_scope {
 		EVPN_IMPORT_BDS_WALKED,
 		/* the bridge domain or segment at target */
 		EVPN_IMPORT_ONE,
+		/* the copy in the VPN table, and no target */
+		EVPN_IMPORT_VPN_TABLE,
 	} kind;
 	const void *target;
 };

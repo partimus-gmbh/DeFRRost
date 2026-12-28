@@ -5037,6 +5037,11 @@ int bgp_get(struct bgp **bgp_val, as_t *as, const char *name,
 	 */
 	bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, true);
 	bgp_master_add(bgp);
+	/* a VPN table comes, and there can be EVPN routes for it */
+	if (inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
+		vpn_leak_interest_grows(AFI_IP);
+		vpn_leak_interest_grows(AFI_IP6);
+	}
 
 	if (IS_BGP_INST_KNOWN_TO_ZEBRA(bgp)) {
 		if (BGP_DEBUG(zebra, ZEBRA))
@@ -10193,6 +10198,7 @@ void bgp_terminate(void)
 	event_cancel(&bm->t_rmap_update);
 	event_cancel(&bm->t_bgp_sync_label_manager);
 	event_cancel(&bm->t_bgp_zebra_route);
+	event_cancel(&bm->t_vpn_leak_due);
 
 	bgp_mac_finish();
 }
