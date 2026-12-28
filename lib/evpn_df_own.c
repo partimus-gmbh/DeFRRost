@@ -130,6 +130,22 @@ static struct evpn_df_own waits(const struct evpn_df_own *was, const struct evpn
 	return (struct evpn_df_own){};
 }
 
+/* It is back, or its wait goes on. */
+static struct evpn_df_own returns(const struct evpn_df_own *was,
+				  const struct evpn_df_own_conf *conf,
+				  const struct evpn_df_own_facts *facts)
+{
+	if (facts->knows_others || (!conf->non_revertive && !conf->single_active))
+		return comes_back(conf, facts);
+	/*
+	 * Without an election by the preference any route takes a role. That is no matter where
+	 * the wait is for a preference alone
+	 */
+	if (preference_counts(conf, facts))
+		return waits(was, conf, facts);
+	return conf->single_active ? (struct evpn_df_own){} : comes_back(conf, facts);
+}
+
 struct evpn_df_own evpn_df_own_step(const struct evpn_df_own *own,
 				    const struct evpn_df_own_conf *conf,
 				    const struct evpn_df_own_facts *facts)
@@ -140,16 +156,16 @@ struct evpn_df_own evpn_df_own_step(const struct evpn_df_own *own,
 	if (!facts->may_be_out)
 		return away;
 
+	if (conf->single_active && facts->cut && own->state != EVPN_DF_OWN_AWAY)
+		return returns(own, conf, facts);
+
 	switch (own->state) {
 	case EVPN_DF_OWN_AWAY:
 		if (conf->non_revertive && facts->old_stands)
 			return away;
 		fallthrough;
 	case EVPN_DF_OWN_WAITS:
-		/* without an election by the preference there is no role to leave to another one */
-		if (conf->non_revertive && !facts->knows_others && preference_counts(conf, facts))
-			return waits(own, conf, facts);
-		return comes_back(conf, facts);
+		return returns(own, conf, facts);
 	case EVPN_DF_OWN_CONFIGURED:
 		return configured;
 	case EVPN_DF_OWN_TAKEN:

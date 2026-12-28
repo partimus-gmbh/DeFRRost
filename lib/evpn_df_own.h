@@ -14,6 +14,10 @@
  * preference it took would let the next one that comes back take the role, so
  * it says its own then.
  *
+ * A segment with one forwarder has it without that setting too: another node can go
+ * by the election alone, and closes as soon as this one is elected. So a node that is
+ * back, or that nobody heard for a time, is elected only when its ports may open.
+ *
  * The state belongs to a local segment. Nothing here reads a table, sends or
  * sets a timer.
  *
@@ -57,6 +61,11 @@ struct evpn_df_own_conf {
 	bool non_revertive;
 	/* the lowest preference forwards for some EVIs, though alg is the highest */
 	bool both_ends;
+	/*
+	 * One node forwards. Another one may go by the election alone, and closes as soon as
+	 * this one is elected: it takes a role only when its ports may open
+	 */
+	bool single_active;
 };
 
 /* What a step stands on beside the settings. */
@@ -65,11 +74,14 @@ struct evpn_df_own_facts {
 	bool may_be_out;
 	/*
 	 * the ES routes that the others sent before this one came back are here: a time
-	 * went by since, and the first routes of the sessions are in. Counts for
-	 * EVPN_DF_OWN_AWAY and EVPN_DF_OWN_WAITS with non_revertive alone, so that no commit
-	 * takes a route back
+	 * went by since, and the first routes of the sessions are in. With single_active:
+	 * all that a port has to wait for beside the time in which the others hear of it.
+	 * Counts for EVPN_DF_OWN_AWAY and EVPN_DF_OWN_WAITS with non_revertive or
+	 * single_active alone, so that no commit takes a route back
 	 */
 	bool knows_others;
+	/* no session is there: another node has the role by now. For single_active alone */
+	bool cut;
 	/*
 	 * bgpd restarts gracefully: the others go by the ES route from before, and zebra by
 	 * the roles of that time. A new route in between would move the role to another node
