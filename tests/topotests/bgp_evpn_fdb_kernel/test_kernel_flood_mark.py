@@ -45,13 +45,14 @@ for round in $(seq 20); do
     cat fixed
 done > again
 bridge -batch fixed || exit 1
-bridge -batch adds & writer=$!
+{ bridge -batch adds; echo $? > written; } &
 rounds=0
-while kill -0 $writer 2> /dev/null; do
+until [ -s written ]; do
     bridge -force -batch again || exit 1
     rounds=$((rounds + 1))
 done
-wait $writer || exit 1
+wait
+[ "$(cat written)" = 0 ] || exit 1
 echo $rounds
 """
 
