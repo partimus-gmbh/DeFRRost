@@ -427,10 +427,24 @@ static void dp_write_debug(const struct zevpn_dp_write *w)
 		   ops[w->op], w->ifindex, w->own.key.pref, w->own.key.handle, w->own.key.chain);
 }
 
+static struct zevpn_dp_view dp_view(void)
+{
+	return (struct zevpn_dp_view){
+		.facts = dp_facts(),
+		.evidence = &dp.evidence,
+		.indexes = &dp.indexes,
+		.pass = &dp.pass,
+		.loop = &dp.loop,
+	};
+}
+
 /* What the plan has left, up to a part that has to be answered first. */
 static void dp_send(void)
 {
+	struct zevpn_dp_view view = dp_view();
 	struct zevpn_dp_send_next next;
+
+	zevpn_dp_sending_ask(&dp.sending, &view, dp.now);
 
 	/* the last answer to a plan can end in the next pass, and in its plan */
 	for (;;) {
@@ -470,17 +484,6 @@ static void dp_accepts_answered(ifindex_t ifindex, const struct zebra_tc_vlans_r
 			   safe_strerror(result->lost_error));
 	zevpn_dp_sending_answered(&dp.sending, error);
 	dp_send();
-}
-
-static struct zevpn_dp_view dp_view(void)
-{
-	return (struct zevpn_dp_view){
-		.facts = dp_facts(),
-		.evidence = &dp.evidence,
-		.indexes = &dp.indexes,
-		.pass = &dp.pass,
-		.loop = &dp.loop,
-	};
 }
 
 /*

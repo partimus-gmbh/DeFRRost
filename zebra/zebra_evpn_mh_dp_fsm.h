@@ -134,8 +134,9 @@ extern bool zevpn_es_port_step(struct zevpn_es_port *told, const struct zevpn_ro
  *   Each answer: the evidence event LOOK, then the loop event LOOKED.
  *   zevpn_dp_loop_step() says DECIDE: zevpn_dp_index_step(),
  *   zevpn_dp_decide(), the evidence event PUT for each put, the loop event
- *   DECIDED, then zevpn_dp_sending_next() until it has nothing more: what it
- *   says goes out. Each answer: the loop event WRITTEN, once for each write.
+ *   DECIDED, then zevpn_dp_sending_ask() and zevpn_dp_sending_next() until
+ *   that has nothing more: what it says goes out. Each answer: the loop event
+ *   WRITTEN, once for each write.
  *
  * Times are monotonic and in microseconds, 0 is none. Arrays of devices are
  * sorted by ifindex, each device once.
@@ -496,16 +497,22 @@ struct zevpn_dp_stand {
 	uint64_t es_newest;
 };
 
+struct zevpn_dp_view;
+
 /*
  * A plan on its way out, in its order. Its accepts go in parts, each behind the
  * answer to the one before it, and what comes behind them in the plan waits. A
- * write that opens is not sent any more when what it was decided from changed. It
- * was no try then: only the answer to a write counts one.
+ * write that opens is not sent any more when what it was decided from changed, and
+ * one that puts something not when it is not wanted any more: at a port that has
+ * left its segment a drop stops what nobody asked it to. It was no try then: only
+ * the answer to a write counts one. The next pass decides anew what is not sent.
  */
 struct zevpn_dp_sending {
 	struct zevpn_dp_plan plan;
 	/* a darr as plan.writes */
 	struct zevpn_dp_stand *stands;
+	/* a darr as plan.writes: zevpn_dp_sending_ask() found that nobody wants it */
+	bool *unwanted;
 	unsigned int at;
 	/* of the accepts at `at': a part is out, one was sent, and the first error */
 	bool out;
@@ -537,6 +544,12 @@ struct zevpn_dp_send_next {
 /* The sending is empty, or its plan is done. It takes *plan over. */
 extern void zevpn_dp_sending_begin(struct zevpn_dp_sending *sending, struct zevpn_dp_plan *plan,
 				   const struct zevpn_dp_facts *facts);
+/*
+ * In front of the first zevpn_dp_sending_next() of a handler: each write that is left and
+ * puts something is asked for again, against what the ports want by the view of now.
+ */
+extern void zevpn_dp_sending_ask(struct zevpn_dp_sending *sending,
+				 const struct zevpn_dp_view *view, int64_t now);
 /* Asked until it says NONE, and again behind the answer to a part. facts are those of now. */
 extern void zevpn_dp_sending_next(struct zevpn_dp_sending *sending,
 				  const struct zevpn_dp_facts *facts, unsigned int max,

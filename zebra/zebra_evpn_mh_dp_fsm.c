@@ -2446,6 +2446,8 @@ void zevpn_dp_sending_begin(struct zevpn_dp_sending *sending, struct zevpn_dp_pl
 	memset(plan, 0, sizeof(*plan));
 	for (unsigned int i = 0; i < darr_len(sending->plan.writes); i++)
 		darr_push(sending->stands, stand_of(facts, sending->plan.writes[i].ifindex));
+	if (darr_len(sending->plan.writes))
+		darr_append_nz(sending->unwanted, darr_len(sending->plan.writes));
 }
 
 /* Takes out of the write what must not be sent any more. false: nothing is left of it. */
@@ -2470,6 +2472,54 @@ static bool sending_keeps(struct zevpn_dp_write *write, const struct zevpn_dp_st
 	return zebra_tc_vlans_count(write->vlans);
 }
 
+/* The accept puts that are wanted now stay in the write. false: that took the last of it. */
+static bool ask_accepts(const struct dp_ctx *ctx, struct zevpn_dp_write *write)
+{
+	const struct dp_port *port = ctx_port(ctx, write->ifindex);
+
+	if (!zebra_tc_vlans_count(write->vlans))
+		return true;
+	for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES; p++)
+		for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++)
+			write->vlans[p].put.w[i] &= port ? port->rows.want[p].accept.w[i] : 0;
+	return zebra_tc_vlans_count(write->vlans);
+}
+
+/* A write that puts something is wanted now. One that takes something away is not asked. */
+static bool ask_wanted(const struct dp_ctx *ctx, struct zevpn_dp_write *write)
+{
+	const struct zebra_tc_seen seen = { .key = write->own.key };
+	const struct zebra_tc_own *want;
+
+	switch (write->op) {
+	case ZEVPN_DP_PUT:
+		want = want_find(ctx, write->ifindex, &seen);
+		return want && own_same(want, &write->own);
+	case ZEVPN_DP_CLSACT:
+		return dev_wants(ctx, write->ifindex);
+	case ZEVPN_DP_VLANS:
+		return ask_accepts(ctx, write);
+	case ZEVPN_DP_DELETE:
+		break;
+	}
+	return true;
+}
+
+void zevpn_dp_sending_ask(struct zevpn_dp_sending *sending, const struct zevpn_dp_view *view,
+			  int64_t now)
+{
+	const unsigned int count = darr_len(sending->plan.writes);
+	struct dp_ctx ctx;
+
+	if (sending->out || sending->at >= count)
+		return;
+	ctx_init(&ctx, view, now);
+	for (unsigned int i = sending->at; i < count; i++)
+		if (!ask_wanted(&ctx, &sending->plan.writes[i]))
+			sending->unwanted[i] = true;
+	ctx_fini(&ctx);
+}
+
 void zevpn_dp_sending_next(struct zevpn_dp_sending *sending, const struct zevpn_dp_facts *facts,
 			   unsigned int max, struct zevpn_dp_send_next *next)
 {
@@ -2482,8 +2532,9 @@ void zevpn_dp_sending_next(struct zevpn_dp_sending *sending, const struct zevpn_
 	write = &sending->plan.writes[sending->at];
 	vlans = write->op == ZEVPN_DP_VLANS;
 	/* all of it was sent */
-	left = !vlans || zebra_tc_vlans_count(write->vlans);
-	if (left && !sending_keeps(write, &sending->stands[sending->at], facts)) {
+	left = !vlans || zebra_tc_vlans_count(write->vlans) || sending->unwanted[sending->at];
+	if (left && (sending->unwanted[sending->at] ||
+		     !sending_keeps(write, &sending->stands[sending->at], facts))) {
 		left = false;
 		next->withdrawn = !sending->sent;
 		if (!sending->error)
@@ -2515,6 +2566,7 @@ void zevpn_dp_sending_fini(struct zevpn_dp_sending *sending)
 {
 	zevpn_dp_plan_fini(&sending->plan);
 	darr_free(sending->stands);
+	darr_free(sending->unwanted);
 	memset(sending, 0, sizeof(*sending));
 }
 

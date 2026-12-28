@@ -517,7 +517,10 @@ static void request_port(const struct world *w, struct request *r)
 /* What goes out is on its way at once, in its order. */
 static void send_plan(struct world *w)
 {
+	struct zevpn_dp_view view = view_of(w);
 	struct zevpn_dp_send_next next;
+
+	zevpn_dp_sending_ask(&w->sending, &view, w->now);
 
 	for (;;) {
 		struct request r = {};
