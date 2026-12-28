@@ -3912,6 +3912,43 @@ missing: ``look``, ``hosts``, ``rows``, or ``read`` when the rows of the bridge 
 read yet, which is tried again each 30 seconds. ``rowsRefused`` counts the rows that were
 not taken for hosts since the VLAN came to the port.
 
+.. _evpn-single-active-switch:
+
+What the switch below a single-active segment is told
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+When a VLAN moves to another node no link of the switch goes down. The switch has the
+gateway and the hosts behind the network at its port to the node before, and would send
+there until its entries age, 300 s for a Linux bridge. So a node that has opened a VLAN
+sends one short frame out of the port for each of these MACs, with the MAC as its source,
+and the switch learns from it.
+
+- The gateways of all VLANs come first, then the hosts, up to 10,000 frames a second for the
+  node. A second later all of them come once more, for a frame that was lost.
+- The frames have 60 bytes and the EtherType 0x88b5. The first one of each round is a
+  broadcast, so a host sees two of them. All others go to the MAC that the switch has just
+  learned from that one, and it drops them.
+- A MAC on the segment itself is never sent, nor one that is kept out as a duplicate.
+- Where the bridge of the node does not filter VLANs the frames have no tag.
+- **A switch that limits how often a MAC moves, or shuts a port for it, must not do so at
+  these ports.** A static entry of the switch stays where it is.
+
+An all-active segment needs none of this: its bundle is one port for the switch.
+
+SR OS sends nothing when it takes a VLAN over from FRR. The switch learns again from the
+next frame of the other side then, or when its entries age.
+
+The frames go through the port's own filters, so none leaves in a VLAN that is closed. For
+that zebra makes **a pair of virtual devices**, ``frr-teach`` and ``frr-teach-out``, one for
+the node, while it has a single-active segment. They have no address and are in no bridge.
+Leave them alone, and keep other tools that manage interfaces from them. If somebody removes
+or changes one zebra makes them anew.
+
+zebra knows them by the number of their device group, 1179800148, and touches no device
+without it. If another device has one of the names zebra makes none: the VLANs open all the
+same, and ``show evpn es`` says at ``Switch below`` why the switch is not told
+(``switchBelow`` with ``reason`` in the JSON). Remove or rename the device then.
+
 .. _evpn-port-active-segments:
 
 Port-active segments
