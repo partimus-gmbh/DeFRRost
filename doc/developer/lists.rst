@@ -570,8 +570,9 @@ sorted containers can be searched for a value.
 .. c:function:: const itemtype *Z_const_find_gteq(const struct Z_head *, const itemtype *ref)
 .. c:function:: itemtype *Z_find_gteq(struct Z_head *, const itemtype *ref)
 
-   Search the container for an item that compares greater or equal to
-   ``ref``.  See :c:func:`Z_find()` above.
+   Search the container for the first item that compares greater or equal to
+   ``ref``.  With non-unique items, :c:func:`Z_next()` reaches all others that
+   compare as equal from there.  See :c:func:`Z_find()` above.
 
 .. c:function:: const itemtype *Z_const_find_lt(const struct Z_head *, const itemtype *ref)
 .. c:function:: itemtype *Z_find_lt(struct Z_head *, const itemtype *ref)

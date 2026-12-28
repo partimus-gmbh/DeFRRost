@@ -313,11 +313,9 @@ static const char *show_srv6_sid_seg6_context(char *str, size_t size, const stru
 	case ZEBRA_SEG6_LOCAL_ACTION_END_X:
 	case ZEBRA_SEG6_LOCAL_ACTION_END_DX6:
 	case ZEBRA_SEG6_LOCAL_ACTION_END_DX4:
-		RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
-			ifp = if_lookup_by_index(ctx->ifindex, vrf->vrf_id);
-			if (ifp)
-				snprintf(str, size, "Interface '%s'", ifp->name);
-		}
+		ifp = if_lookup_by_index(ctx->ifindex, VRF_UNKNOWN);
+		if (ifp)
+			snprintf(str, size, "Interface '%s'", ifp->name);
 		break;
 	case ZEBRA_SEG6_LOCAL_ACTION_END_T:
 	case ZEBRA_SEG6_LOCAL_ACTION_END_DT6:
@@ -470,12 +468,9 @@ static void do_show_srv6_sid_json(struct vty *vty, json_object **json, struct sr
 		}
 		if (sid_ctx->ctx.ifindex) {
 			json_object_int_add(json_sid_ctx, "interfaceIndex", sid_ctx->ctx.ifindex);
-			RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
-				ifp = if_lookup_by_index(sid_ctx->ctx.ifindex, vrf->vrf_id);
-				if (ifp)
-					json_object_string_add(json_sid_ctx, "interfaceName",
-							       ifp->name);
-			}
+			ifp = if_lookup_by_index(sid_ctx->ctx.ifindex, VRF_UNKNOWN);
+			if (ifp)
+				json_object_string_add(json_sid_ctx, "interfaceName", ifp->name);
 		}
 		if (memcmp(&sid_ctx->ctx.nh6, &in6addr_any, sizeof(struct in6_addr)) != 0) {
 			json_object_string_addf(json_sid_ctx, "nexthopIpv6Address", "%pI6",

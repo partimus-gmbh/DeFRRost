@@ -355,8 +355,7 @@ const struct sskip_item *typesafe_skiplist_find_gteq(
 			prev = next;
 			continue;
 		}
-		if (cmpval == 0)
-			return next;
+		/* of several that are equal the first: the levels below can have one before this */
 		level--;
 	}
 	return next;

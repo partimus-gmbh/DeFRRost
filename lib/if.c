@@ -340,6 +340,41 @@ static void if_name_leave(struct vrf *vrf, struct interface *ifp)
 	if_names_del(&if_names, ifp);
 }
 
+/*
+ * The interfaces of all VRFs by their number. Two can have the same one while
+ * the end of the first is still on its way. The number of the VRF is no part of
+ * the order: it can change while the interfaces are in the VRF.
+ */
+DECLARE_RBTREE_NONUNIQ(if_numbers, struct interface, numbers_item, if_cmp_index_func);
+static struct if_numbers_head if_numbers = INIT_RBTREE_NONUNIQ(if_numbers);
+
+/*
+ * ifp has its number in vrf: it is among the numbers of the VRF and of all. False:
+ * another one of the VRF has the number, ifp is found by it in neither.
+ */
+static bool if_index_enter(struct vrf *vrf, struct interface *ifp)
+{
+	if (RB_INSERT(if_index_head, &vrf->ifaces_by_index, ifp)) {
+		flog_err(EC_LIB_INTERFACE,
+			 "%s(%u): corruption detected -- interface with this ifindex exists already in VRF %s!",
+			 __func__, ifp->ifindex, vrf->name);
+		return false;
+	}
+	if_numbers_add(&if_numbers, ifp);
+	return true;
+}
+
+static void if_index_leave(struct vrf *vrf, struct interface *ifp)
+{
+	if (!RB_REMOVE_MEMBER(if_index_head, &vrf->ifaces_by_index, ifp)) {
+		flog_err(EC_LIB_INTERFACE,
+			 "%s(%u): corruption detected -- interface with this ifindex doesn't exist in VRF %s!",
+			 __func__, ifp->ifindex, vrf->name);
+		return;
+	}
+	if_numbers_del(&if_numbers, ifp);
+}
+
 static struct interface *if_create_name(const char *name, struct vrf *vrf)
 {
 	struct interface *ifp;
@@ -370,7 +405,7 @@ void if_update_to_new_vrf(struct interface *ifp, vrf_id_t vrf_id)
 	}
 
 	if (ifp->ifindex != IFINDEX_INTERNAL)
-		IFINDEX_RB_REMOVE(old_vrf, ifp);
+		if_index_leave(old_vrf, ifp);
 
 	vrf = vrf_get(vrf_id, NULL);
 	ifp->vrf = vrf;
@@ -382,7 +417,7 @@ void if_update_to_new_vrf(struct interface *ifp, vrf_id_t vrf_id)
 	}
 
 	if (ifp->ifindex != IFINDEX_INTERNAL)
-		IFINDEX_RB_INSERT(vrf, ifp);
+		if_index_enter(vrf, ifp);
 }
 
 
@@ -410,7 +445,7 @@ void if_delete(struct interface **ifp)
 
 	if_name_leave(vrf, ptr);
 	if (ptr->ifindex != IFINDEX_INTERNAL)
-		IFINDEX_RB_REMOVE(vrf, ptr);
+		if_index_leave(vrf, ptr);
 
 	if_delete_retain(ptr);
 
@@ -543,19 +578,19 @@ struct interface *if_lookup_by_name_all_vrf(const char *name)
 
 static struct interface *if_lookup_by_index_all_vrf(ifindex_t ifindex)
 {
-	struct vrf *vrf;
-	struct interface *ifp;
+	struct interface key, *ifp, *first = NULL;
 
 	if (ifindex == IFINDEX_INTERNAL)
 		return NULL;
 
-	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
-		ifp = if_lookup_by_ifindex(ifindex, vrf->vrf_id);
-		if (ifp)
-			return ifp;
-	}
-
-	return NULL;
+	key.ifindex = ifindex;
+	/* of several with the number that of the first VRF by number, none of a VRF without one */
+	for (ifp = if_numbers_find_gteq(&if_numbers, &key); ifp && ifp->ifindex == ifindex;
+	     ifp = if_numbers_next(&if_numbers, ifp))
+		if ((!first || ifp->vrf->vrf_id < first->vrf->vrf_id) &&
+		    vrf_lookup_by_id(ifp->vrf->vrf_id) == ifp->vrf)
+			first = ifp;
+	return first;
 }
 
 /* Lookup interface by IP address.
@@ -738,7 +773,7 @@ int if_set_index(struct interface *ifp, ifindex_t ifindex)
 		return -1;
 
 	if (ifp->ifindex != IFINDEX_INTERNAL)
-		IFINDEX_RB_REMOVE(ifp->vrf, ifp);
+		if_index_leave(ifp->vrf, ifp);
 
 	ifp->ifindex = ifindex;
 
@@ -751,7 +786,7 @@ int if_set_index(struct interface *ifp, ifindex_t ifindex)
 		 * already an interface with the desired ifindex at the top of
 		 * the function. Nevertheless.
 		 */
-		if (IFINDEX_RB_INSERT(ifp->vrf, ifp))
+		if (!if_index_enter(ifp->vrf, ifp))
 			return -1;
 	}
 
