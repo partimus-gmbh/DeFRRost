@@ -2770,6 +2770,9 @@ DECLARE_QOBJ_TYPE(peer);
 			(peer)->attr = NULL;                                   \
 	} while (0)
 
+/* bgp_gr_kept.h */
+extern bool bgp_gr_kept_awaited(const struct peer *peer);
+
 /* Check if suppress start/restart of sessions to peer. */
 #define BGP_PEER_START_SUPPRESSED(P)                                                              \
 	(CHECK_FLAG((P)->flags, PEER_FLAG_SHUTDOWN) ||                                            \
@@ -2777,7 +2780,8 @@ DECLARE_QOBJ_TYPE(peer);
 	 CHECK_FLAG((P)->sflags, PEER_STATUS_RTT_SHUTDOWN) ||                                     \
 	 CHECK_FLAG((P)->bgp->flags, BGP_FLAG_SHUTDOWN) || (P)->shut_during_cfg ||                \
 	 (bgp_in_graceful_restart() &&                                                            \
-	  !CHECK_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER)))
+	  !CHECK_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER)) ||                   \
+	 bgp_gr_kept_awaited(P))
 
 #define PEER_ROUTE_ADV_DELAY(peer)					       \
 	(CHECK_FLAG(peer->thread_flags, PEER_THREAD_SUBGRP_ADV_DELAY))
@@ -4079,34 +4083,6 @@ static inline bool bgp_is_graceful_restart_complete(void)
 	 */
 	return (CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART) &&
 		CHECK_FLAG(bm->flags, BM_FLAG_GR_COMPLETE));
-}
-
-static inline bool bgp_gr_is_forwarding_preserved(struct bgp *bgp)
-{
-	/*
-	 * F-bit should only be set when a graceful restart is actually
-	 * in progress (t_startup running or GR not yet complete).
-	 * If there is no restart (e.g. port flap), F-bit must be 0
-	 * regardless of preserve-fw-state config or -K flag.
-	 * This aligns F-bit logic with R-bit logic per RFC 4724.
-	 */
-	if (!(bgp->t_startup || bgp_in_graceful_restart()))
-		return false;
-
-	return (CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART) ||
-		CHECK_FLAG(bgp->flags, BGP_FLAG_GR_PRESERVE_FWD));
-}
-
-static inline bool bgp_gr_is_forwarding_preserved_for_safi(struct bgp *bgp, afi_t afi, safi_t safi)
-{
-	/* SAFI_UNREACH has no forwarding state (purely control-plane UI-RIB).
-	 * Per RFC 4724, F-bit indicates forwarding state preservation.
-	 * Since there's no forwarding state, F=0.
-	 */
-	if (safi == SAFI_UNREACH)
-		return false;
-
-	return bgp_gr_is_forwarding_preserved(bgp);
 }
 
 static inline bool bgp_gr_supported_for_afi_safi(afi_t afi, safi_t safi)

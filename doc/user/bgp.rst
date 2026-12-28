@@ -1029,6 +1029,18 @@ forwarding state has been preserved.
 The remaining bits are reserved and MUST be set to zero by the sender and
 ignored by the receiver.
 
+With ``preserve-forwarding-state``, or when bgpd was started with ``-K``, a bgpd that
+restarts sets the bit for the address families of which *zebra* still has the state of the
+bgpd before. When zebra is new too it has none: a machine boots, or zebra was restarted
+without ``-K``. The bit is not set then, whatever the configuration says, and the neighbors
+remove the routes of before at once.
+
+A node that only passes the routes of an address family on forwards nothing by them, so
+nothing of it is lost with zebra. There the configuration alone decides: for a family with
+route reflector or route server clients, for L2VPN EVPN on a node without an EVPN domain,
+and for a bgpd that installs no routes (``-n``). A PE that is a route reflector too counts
+as one of these.
+
 .. _bgp-end-of-rib-message:
 
 End-of-RIB (EOR) message
@@ -1075,6 +1087,10 @@ A neighbor counts if it is configured and enabled, with the address family and
 graceful restart. One whose session does not come up, or goes down again before
 its End-of-RIB, is waited for until the timer ends. A commit that disables or
 deletes it ends that. An address family that no neighbor has waits for none.
+
+The wait protects the routes that zebra kept over the restart. Where it kept none, as on a
+machine that boots, the address family waits for no neighbor, see
+:ref:`bgp-GR-preserve-forwarding-state`; ``show bgp vrfs [VRFNAME] [json]`` says so.
 
 *Zebra* keeps the routes of a VRF for a restart of bgpd if graceful restart is in
 effect at one of its neighbors, or, while the VRF has no neighbor, if its own mode
@@ -3052,19 +3068,20 @@ It ends with the first of these:
 
 With graceful restart in mode ``restarter`` bgpd selects no EVPN route before all
 configured EVPN neighbors have sent their End-of-RIB, or ``select-defer-time`` is over,
-120 seconds unless set. This is so on a PE that boots too. While a neighbor that is
-configured is gone, the ports of such a PE open after that time, and the startup delay is
-the limit above it. ``show bgp l2vpn evpn es ESI`` says so, how long it still takes, and in
-``awaitedNeighbors`` which neighbors are waited for.
+120 seconds unless set. A PE that boots does not wait for that, unless it is a route
+reflector too (:ref:`bgp-GR-preserve-forwarding-state`). While a neighbor that is
+configured is gone, the ports of a PE that waits open after that time, and the startup delay
+is the limit above it. ``show bgp l2vpn evpn es ESI`` says so, how long it still takes, and
+in ``awaitedNeighbors`` which neighbors are waited for.
 To have the ports sooner, set a shorter ``select-defer-time`` or startup delay, or shut
 down the neighbor that is gone. In the default mode, ``helper``, no table waits, and the
 10 seconds above are all. A tenant VRF that waits for a neighbor of its own does not hold
 the ports: its routes come when that wait is over.
 
-Do not set ``preserve-forwarding-state`` on a PE of a segment that is not all-active, unless none
-of its neighbors is ever gone. By it a PE that boots says that it went on forwarding, so the others
-keep its last routes, and those say that it serves. While its ports are held it says nothing else,
-and nobody serves the segment until the wait for the neighbors is over.
+Do not set ``preserve-forwarding-state`` on a PE that is a route reflector too and serves a
+segment that is not all-active. When it boots it says that it went on forwarding, so the others
+keep its last routes, and those say that it serves. While its ports are held it says nothing
+else, and nobody serves the segment until the wait for the neighbors is over.
 
 What happens later begins no new wait, also when bgpd ends or loses all its neighbors.
 The segments that are held are not announced. Between the boot and the start of zebra

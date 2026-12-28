@@ -37,6 +37,7 @@
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_kept.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_instance_cfg.h"
 /* bgp_interface_name_flags() */
@@ -3809,6 +3810,7 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 
 	/* zebra forgets the route notifications of this connection */
 	bm->route_notify_requested = false;
+	bgp_gr_kept_zebra_lost();
 	/* nothing can be opened or closed: the other nodes of the segments are not asked */
 	bgp_evpn_df_mark_all();
 	bgp_ra_zebra_lost();
@@ -5042,6 +5044,8 @@ static zclient_handler *const bgp_handlers[] = {
 	[ZEBRA_LOCAL_ES_EVI_ADD] = bgp_zebra_process_local_es_evi,
 	[ZEBRA_LOCAL_ES_EVI_DEL] = bgp_zebra_process_local_es_evi,
 	[ZEBRA_EVPN_ES_CLOSED] = bgp_zebra_process_es_closed,
+	[ZEBRA_GR_KEPT] = bgp_gr_kept_message,
+	[ZEBRA_VRF_INVENTORY_DONE] = bgp_gr_kept_inventory_over,
 	[ZEBRA_VNI_DEL] = bgp_zebra_process_local_vni,
 	[ZEBRA_MACIP_ADD] = bgp_zebra_process_local_macip,
 	[ZEBRA_MACIP_DEL] = bgp_zebra_process_local_macip,
@@ -5148,6 +5152,8 @@ void bgp_zebra_init(struct event_loop *master)
 	hook_register_prio(if_down, 0, bgp_ifp_down);
 	hook_register_prio(if_unreal, 0, bgp_ifp_destroy);
 
+	bgp_gr_kept_start();
+
 	/* Set default values. */
 	bgp_zclient = zclient_new(master, &zclient_options_vrf_state, bgp_handlers,
 				  array_size(bgp_handlers));
@@ -5197,6 +5203,7 @@ void bgp_zebra_sessions_end(void)
 
 void bgp_zebra_destroy(void)
 {
+	bgp_gr_kept_finish();
 	if (bgp_zclient == NULL)
 		return;
 	zclient_stop(bgp_zclient);

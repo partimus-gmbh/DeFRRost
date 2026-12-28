@@ -413,7 +413,20 @@ typedef enum {
 	 * each connect and with each change. The routes come in front of it.
 	 */
 	ZEBRA_EVPN_FIRST_ROUTES,
+	/*
+	 * zebra's word at the hello which families of a VRF it still has of an earlier
+	 * session of the client, for a restart of it (body: one octet of ZAPI_GR_KEPT_*,
+	 * header VRF: that VRF). One for VRF_DEFAULT, whatever it says, and one or more
+	 * for each VRF with something kept. All come in front of
+	 * ZEBRA_VRF_INVENTORY_DONE, which ends the word: without one zebra does not know it.
+	 */
+	ZEBRA_GR_KEPT,
 } zebra_message_types_t;
+
+/* The families of ZEBRA_GR_KEPT. The EVPN state is one for all VRFs, that of the EVPN VRF. */
+#define ZAPI_GR_KEPT_IPV4 (1U << 0)
+#define ZAPI_GR_KEPT_IPV6 (1U << 1)
+#define ZAPI_GR_KEPT_EVPN (1U << 2)
 
 /*
  * ZEBRA_EVPN_REPLAY and ZEBRA_EVPN_REPLAY_DONE (struct
@@ -1689,6 +1702,9 @@ extern enum zclient_send_status
 zclient_capabilities_send(uint32_t cmd, struct zclient *zclient,
 			  struct zapi_cap *api);
 extern int32_t zapi_capabilities_decode(struct stream *s, struct zapi_cap *api);
+/* ZEBRA_GR_KEPT, the whole message and its body */
+extern void zapi_gr_kept_encode(struct stream *s, vrf_id_t vrf_id, uint8_t families);
+extern bool zapi_gr_kept_decode(struct stream *s, uint8_t *families);
 
 static inline void zapi_route_set_blackhole(struct zapi_route *api,
 					    enum blackhole_type bh_type)

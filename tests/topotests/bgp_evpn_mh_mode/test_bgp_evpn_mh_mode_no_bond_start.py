@@ -45,8 +45,9 @@ def test_start_waits_for_first_routes(tgen, driver, owed):
     cases.start_waits_for_first_routes(tgen, driver, owed)
 
 
-def test_graceful_restart_waits_for_the_table(tgen, driver):
-    cases.graceful_restart_waits_for_the_table(tgen, driver)
+@pytest.mark.parametrize("daemons", (["bgpd"], ["zebra", "bgpd"]), ids="+".join)
+def test_graceful_restart_waits_for_the_table(tgen, driver, daemons):
+    cases.graceful_restart_waits_for_the_table(tgen, driver, daemons)
 
 
 def test_forwarder_is_forgotten(tgen, driver):

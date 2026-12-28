@@ -21,7 +21,9 @@ End-of-RIB of an instance where the test needs to order the ends of the
 waits, and sends it when the test says.
 
 r1's default instance has a second neighbor for L2VPN EVPN alone, whose
-address nobody has: it owes its End-of-RIB for good.
+address nobody has: it owes its End-of-RIB for good. Both are clients of the
+route reflector r1: zebra kept nothing for an instance that was a helper, and
+the tables of a node that only passes routes on wait all the same.
 
 Each test restarts r1's bgpd with its default instance a shut down helper.
 RED's own selection deferral opens and r2's NET_RED is deferred. The
@@ -121,13 +123,17 @@ DEFAULT_BGP = {
                 "address": PEER_DEFAULT,
                 "remote-as": 65000,
                 "admin-state": "disable",
+                "address-family": {"ipv4-unicast": {"route-reflector-client": True}},
             },
             {
                 "address": PEER_ABSENT,
                 "remote-as": 65000,
                 "address-family": {
                     "ipv4-unicast": {"admin-state": "disable"},
-                    "l2vpn-evpn": {"admin-state": "enable"},
+                    "l2vpn-evpn": {
+                        "admin-state": "enable",
+                        "route-reflector-client": True,
+                    },
                 },
             },
         ],

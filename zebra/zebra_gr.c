@@ -725,6 +725,109 @@ bool zebra_gr_keeps_evpn_state(struct zserv *client)
 	return zebra_gr_is_kept(client, GR_KEPT_BY_EVPN_VRF, VRF_UNKNOWN);
 }
 
+static void zebra_gr_kept_tell(struct zserv *client, vrf_id_t vrf_id, uint8_t families)
+{
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+
+	LOG_GR("%s: Client %s vrf %u, kept of an earlier session:%s%s%s%s", __func__,
+	       zebra_route_string(client->proto), vrf_id,
+	       CHECK_FLAG(families, ZAPI_GR_KEPT_IPV4) ? " IPv4" : "",
+	       CHECK_FLAG(families, ZAPI_GR_KEPT_IPV6) ? " IPv6" : "",
+	       CHECK_FLAG(families, ZAPI_GR_KEPT_EVPN) ? " EVPN" : "", families ? "" : " nothing");
+	zapi_gr_kept_encode(s, vrf_id, families);
+	zserv_send_message(client, s);
+}
+
+/* What the records of a session keep for client, which is that session or a later one. */
+static void zebra_gr_kept_of_session(struct zserv *client, struct zserv *session)
+{
+	struct zebra_vrf *evpn = zebra_gr_evpn_vrf();
+	const struct client_gr_info *info;
+	uint8_t families;
+
+	TAILQ_FOREACH (info, &session->gr_info_queue, gr_info) {
+		families = ZAPI_GR_KEPT_IPV4 | ZAPI_GR_KEPT_IPV6;
+		if (evpn && info->vrf_id == zvrf_id(evpn) &&
+		    zebra_evpn_owner(session->proto, session->instance))
+			SET_FLAG(families, ZAPI_GR_KEPT_EVPN);
+		zebra_gr_kept_tell(client, info->vrf_id, families);
+	}
+}
+
+/* Whether the table has a route that a zebra before this one installed for the client. */
+static bool zebra_gr_kernel_has(struct route_table *table, const struct zserv *client)
+{
+	struct route_entry *re;
+	struct route_node *rn;
+
+	if (!table)
+		return false;
+	for (rn = route_top(table); rn; rn = srcdest_route_next(rn))
+		RNODE_FOREACH_RE (rn, re)
+			if (re->type == client->proto && re->instance == client->instance &&
+			    CHECK_FLAG(re->flags, ZEBRA_FLAG_SELFROUTE) &&
+			    !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) &&
+			    rib_session_is_stale(re->session, RIB_CUT_ZEBRA_START)) {
+				route_unlock_node(rn);
+				return true;
+			}
+	return false;
+}
+
+/*
+ * zebra was started to go on with the routes that the kernel had, and has not
+ * swept them yet. The kernel of a machine that boots has none, however zebra was
+ * started. What was read can still wait in the queue, then nobody knows yet: it counts
+ * as kept. So does the EVPN state, no row of which says whose it is.
+ */
+static void zebra_gr_kept_by_kernel(struct zserv *client)
+{
+	const struct zebra_vrf *evpn = zebra_gr_evpn_vrf();
+	const bool unread = zrouter.mq && zrouter.mq->size;
+	const struct zebra_vrf *zvrf;
+	const struct vrf *vrf;
+	uint8_t families;
+
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
+		zvrf = vrf->info;
+		if (!zvrf)
+			continue;
+		families = 0;
+		if (unread || zebra_gr_kernel_has(zvrf->table[AFI_IP][SAFI_UNICAST], client))
+			SET_FLAG(families, ZAPI_GR_KEPT_IPV4);
+		if (unread || zebra_gr_kernel_has(zvrf->table[AFI_IP6][SAFI_UNICAST], client))
+			SET_FLAG(families, ZAPI_GR_KEPT_IPV6);
+		if (zvrf == evpn && zebra_evpn_owner(client->proto, client->instance))
+			SET_FLAG(families, ZAPI_GR_KEPT_EVPN);
+		if (families)
+			zebra_gr_kept_tell(client, vrf->vrf_id, families);
+	}
+}
+
+/*
+ * The hello can be read in front of the end of the session before it. That one
+ * still has its records then, and they go on for this one when its end is seen
+ * (zebra_gr_records_go_to()).
+ */
+void zebra_gr_kept_send(struct zserv *client)
+{
+	struct zserv *session;
+
+	zebra_gr_kept_tell(client, VRF_DEFAULT, 0);
+	if (client->proto <= ZEBRA_ROUTE_LOCAL)
+		return;
+
+	zebra_gr_kept_of_session(client, client);
+	frr_each (zserv_client_list, &zrouter.client_list, session)
+		if (session->proto == client->proto && session->instance == client->instance &&
+		    !session->synchronous && session->session_id == client->session_id &&
+		    zserv_client_number(session) < zserv_client_number(client))
+			zebra_gr_kept_of_session(client, session);
+
+	if (zrouter.graceful_restart && !zrouter.rib_sweep_time)
+		zebra_gr_kept_by_kernel(client);
+}
+
 /* the kind and the client of a session that ends */
 struct zebra_gr_end {
 	const struct zebra_gr_kind *kind;

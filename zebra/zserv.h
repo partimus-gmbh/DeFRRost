@@ -556,6 +556,8 @@ extern bool zebra_gr_keeps_vrf_state(struct zserv *client, vrf_id_t vrf_id);
 /* Whether the EVPN state that the session said stays for a restart, asked before that as well. */
 extern bool zebra_gr_keeps_evpn_state(struct zserv *client);
 extern void zebra_gr_client_reconnect(struct zserv *client);
+/* The hello of a client is answered, behind that: what is there of its earlier sessions. */
+extern void zebra_gr_kept_send(struct zserv *client);
 /* zebra ends: no client that is away and no sweep outlives it. */
 extern void zebra_gr_stale_client_cleanup(void);
 /* Whether zebra keeps the state of a session of the client that connected behind this one. */

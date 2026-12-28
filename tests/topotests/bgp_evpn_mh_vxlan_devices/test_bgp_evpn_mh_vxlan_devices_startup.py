@@ -90,6 +90,8 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 FLOW_LOST_MS = 500
 # an election waits for 3 s, and the first frame behind it is up to a second late
 DARK_MS = 4000
+# in s, how long a neighbor is waited for that is configured and has no session
+NO_SESSION = 10
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 NEIGHBOR = BGP + "/neighbor[address='%s']"
 
@@ -447,14 +449,24 @@ def test_no_word_until_the_limit(mode, leaf):
 
 
 @pytest.mark.parametrize(
-    "delay, defer", [(LONG, 25), (SHORT, 60)], ids=["the-table", "the-delay"]
+    "delay, defer, reflects",
+    [(LONG, 25, True), (SHORT, 60, True), (LONG, 60, False)],
+    ids=["the-table", "the-delay", "no-table"],
 )
-def test_an_evpn_neighbor_is_gone(mode, leaf, delay, defer, record_property):
+def test_an_evpn_neighbor_is_gone(
+    mode, leaf, delay, defer, reflects, record_property
+):  # pylint: disable=too-many-arguments,too-many-positional-arguments
     """leaf2 restarts gracefully by its configuration, and one of its neighbors never
-    comes. Its table holds all routes back until that wait is over: the port opens
-    then, or when the delay is over."""
+    comes. As a route reflector it has a table that holds all routes back until that
+    wait is over: the port opens then, or when the delay is over. One that reflects
+    nothing has a zebra that kept nothing, so no table waits, and the port opens when
+    the time for a neighbor without a session is over."""
     restart = {"mode": "restarter", "select-defer-time": defer}
-    gone = {"address": "192.0.2.9", "remote-as": 65000}
+    gone = {
+        "address": "192.0.2.9",
+        "remote-as": 65000,
+        "address-family": {"l2vpn-evpn": {"route-reflector-client": reflects}},
+    }
     set_delay(leaf, delay)
     edit_ok(leaf, "merge", BGP, {"frr-bgp:bgp": {"graceful-restart": restart}})
     edit_ok(leaf, "merge", BGP, {"frr-bgp:bgp": {"neighbor": [gone]}})
@@ -465,16 +477,20 @@ def test_an_evpn_neighbor_is_gone(mode, leaf, delay, defer, record_property):
         is_now(leaf, HELD, 60)
         topotest.expect_within(
             lambda: evpn_bgp_es(leaf, ESI).get("election", {}).get("tableWaits"),
-            True,
+            reflects,
             10,
-            "bgpd says that its table waits",
+            "bgpd says whether its table waits",
         )
-        # a neighbor without a session has 10 s where no table waits
-        stays(leaf, HELD, 12 - (time.monotonic() - begin))
+        # a neighbor without a session has NO_SESSION where no table waits
+        held = NO_SESSION + 2 if reflects else NO_SESSION - 2
+        stays(leaf, HELD, held - (time.monotonic() - begin))
         is_now(leaf, OPEN, 60)
         opened = time.monotonic() - begin
         record_property("the port opens, s", opened)
-        if delay == LONG:
+        if not reflects:
+            assert opened < NO_SESSION + 10
+            assert says(leaf) == (False, "in")
+        elif delay == LONG:
             assert defer - 5 < opened < defer + 10
             assert says(leaf) == (False, "in")
             assert _knows_flood(leaf)

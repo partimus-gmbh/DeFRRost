@@ -587,15 +587,19 @@ def graceful_restart_of_the_forwarder(tgen, driver, late):
     assert dark < up + 3, "dark for %.1f s" % dark
 
 
-def graceful_restart_waits_for_the_table(tgen, driver):
-    """zebra and bgpd of the standby start again, bgpd gracefully, and leaf3 owes
-    its End-of-RIB: until then bgpd has the ES route of the forwarder and not what
-    it serves. The standby stays closed, and opens when the forwarder goes."""
+def graceful_restart_waits_for_the_table(tgen, driver, daemons):
+    """bgpd of the standby starts again gracefully, alone or with zebra, and leaf3 owes
+    its End-of-RIB. With the zebra of before, the table of bgpd waits for it: until then
+    bgpd has the ES route of the forwarder and not what it serves. A new zebra kept
+    nothing a table could wait for, but the first routes of the neighbors are not in. The
+    standby stays closed, and opens when the forwarder goes."""
     leaf2, leaf3 = tgen.gears["leaf2"], tgen.gears["leaf3"]
+    want = {"tableWaits": "zebra" not in daemons, "firstRoutesIn": False}
 
     def waits():
-        waiting = bgp_segment(leaf2).get("election", {}).get("tableWaits")
-        return None if waiting is True else "tableWaits is %s" % waiting
+        election = bgp_segment(leaf2).get("election", {})
+        got = {key: election.get(key) for key in want}
+        return None if got == want else "leaf2 says %s" % got
 
     for name in ("leaf1", "leaf3"):
         start_is_over(tgen.gears[name])
@@ -610,8 +614,8 @@ def graceful_restart_waits_for_the_table(tgen, driver):
             # the mode resets the sessions
             within(60, sessions(tgen, "leaf2"), "the sessions of leaf2")
             within(30, one_forwarder(tgen, "leaf1"), "leaf1 has the higher preference")
-            end_daemons(tgen, "leaf2", ["zebra", "bgpd"])
-            start_daemons(tgen, "leaf2", ["zebra", "bgpd"])
+            end_daemons(tgen, "leaf2", daemons)
+            start_daemons(tgen, "leaf2", daemons)
             within(60, sessions(tgen, "leaf2"), "the sessions of leaf2 again")
             within(10, waits, "leaf2 waits for leaf3")
             began = time.monotonic()

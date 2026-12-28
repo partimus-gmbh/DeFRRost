@@ -9,7 +9,7 @@
 bgpd must stop the tier-2 selection deferral timer of a BGP instance that it
 deletes.
 
-r1 starts with graceful restart and defers its path selection. It has a
+bgpd of r1 restarts gracefully and defers its path selection. It has a
 directly connected peer, r2, and a multihop peer, so it does this in two
 stages: once r2 is done, it starts the tier-2 selection deferral timer and
 waits for the End-of-RIB of the multihop peer.
@@ -70,6 +70,21 @@ def setup_module(mod):
         router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
 
     tgen.start_router()
+    _restart_bgpd(tgen.gears["r1"])
+
+
+def _restart_bgpd(router):
+    "Behind the start of a router nothing is deferred: zebra has nothing of a bgpd before."
+
+    def _is_up():
+        peer = router.vtysh_cmd("show bgp neighbors %s json" % R2_IP, isjson=True)
+        return peer.get(R2_IP, {}).get("bgpState")
+
+    _, state = topotest.run_and_expect(_is_up, "Established", count=60, wait=1)
+    assert state == "Established", "no session to r2: %s" % state
+    router.net.killRouterDaemons(["bgpd"])
+    error = router.net.startRouterDaemons(["bgpd"])
+    assert not error, "starting bgpd: %s" % error
 
 
 def teardown_module(mod):

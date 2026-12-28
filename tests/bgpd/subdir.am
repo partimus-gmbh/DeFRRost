@@ -398,6 +398,7 @@ check_PROGRAMS += tests/bgpd/test_capability
 endif
 tests_bgpd_test_capability_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_capability_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_capability_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=bgp_gr_says_forwarding_long
 tests_bgpd_test_capability_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_capability_SOURCES = \
 	tests/bgpd/test_capability.c \
@@ -2189,6 +2190,16 @@ tests_bgpd_test_bgp_zebra_assoc_model_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_zebra_assoc_model_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_zebra_assoc_model_SOURCES = tests/bgpd/test_bgp_zebra_assoc_model.c
 EXTRA_DIST += tests/bgpd/test_bgp_zebra_assoc_model.py
+
+# what bgpd makes of the word of zebra whether it kept anything
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_gr_kept
+endif
+tests_bgpd_test_bgp_gr_kept_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_gr_kept_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_gr_kept_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_gr_kept_SOURCES = tests/bgpd/test_bgp_gr_kept.c
+EXTRA_DIST += tests/bgpd/test_bgp_gr_kept.py
 
 # whose routes zebra keeps over a restart of bgpd
 if BGPD
