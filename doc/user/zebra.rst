@@ -398,6 +398,20 @@ parameters, the same that can be configured per group under
 ``nexthop-group NAME``. A nexthop group that an upper level protocol has
 already requested to be resilient keeps its own parameters.
 
+The neighbor that zebra writes for a remote VTEP on a single VXLAN device stays
+for the keep-time and 10 seconds more when no route of a tenant uses it any
+more. The kernel may still have a route through it, one that it did not replace
+or delete when zebra asked for that, and such a route ends with its nexthop
+group. A VTEP that comes back within the time finds its neighbor in place. The
+neighbor of a VTEP that left before a restart of zebra stays as long from the
+start on, and at least until zebra has given the routing daemons their time to
+announce their routes again. All of them go with their device, also when that is
+set down. ``show evpn next-hops svd ip ADDRESS json`` says in
+``unusedStaysForSeconds`` how long a neighbor without a route still stays.
+Without nexthop groups of zebra in the kernel (``nexthop-group kernel-install
+false`` or ``nexthop-group protocol-only true``) a route that the kernel did
+not let go does not end by itself. It loses its neighbor after that time.
+
 .. clicmd:: show ip nht [vrf NAME] [A.B.C.D|X:X::X:X] [mrib] [json]
 
    Show nexthop tracking status for address resolution.  If vrf is not specified
