@@ -513,7 +513,10 @@ extern void rib_update(enum rib_update_event event, int type);
  */
 extern void rib_look_for_lost(const struct interface *ifp, enum rib_update_event event);
 
-/* For the tests: how much was looked at. on: a walk over all routes says what each look misses. */
+/*
+ * For the tests: how much was looked at. on: a walk over all routes says what each look
+ * misses, and a look at the same prefixes which route it leaves out of the kernel.
+ */
 struct rib_lost_check {
 	bool on;
 	uint64_t looks, nodes, missed;
