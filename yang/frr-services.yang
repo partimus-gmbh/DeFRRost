@@ -79,6 +79,12 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-28 {
+    description
+      "ethernet-segment/mode port-active, and ethernet-segment/
+       df-election/port-mode-capability: one node serves the whole port
+       of a segment and the others tell the host so.";
+  }
   revision 2026-12-26 {
     description
       "endpoint/router-mac: the router MAC beside the address of a VXLAN
@@ -1565,6 +1571,19 @@ module frr-services {
                device or a network below with a separate port to each
                node, and never for a bundle.";
           }
+          enum port-active {
+            value 2;
+            description
+              "One node forwards for all VLANs of the port, the others
+               drop every frame and tell the host to send nothing there
+               (RFC 9786). For a host below with one bond to all nodes,
+               with LACP or in active-backup mode. A node that does not
+               forward says out of sync in LACP and keeps its links up.
+               Without LACP, or if nobody answers for 10 s, its links are
+               down until it forwards. While a node of the segment does
+               not say the port-mode capability the nodes share the VLANs
+               as with single-active, and the host is told nothing.";
+          }
         }
         default "all-active";
         description
@@ -1583,7 +1602,8 @@ module frr-services {
           "disable: the port is closed for every VLAN in both directions
            and no route of the segment is sent, so the other nodes serve
            it. The link stays up: a device below with a bundle goes on
-           sending a part of its frames into the closed port. enable is
+           sending a part of its frames into the closed port, but for
+           mode port-active, which tells it to use another node. enable is
            a new start of the segment, for which an all-active port
            needs an EVPN session too.";
       }
@@ -1688,6 +1708,23 @@ module frr-services {
              per EVI, or was told that the others send none, does not say
              it.";
         }
+        leaf port-mode-capability {
+          type boolean;
+          default "true";
+          must ". = 'true' or ../../mode = 'port-active'" {
+            error-message
+              "port-mode-capability belongs to mode port-active";
+          }
+          description
+            "This node says that one node is elected for the whole port,
+             without regard to the VLAN (RFC 9786 section 3.1), and asks
+             the others to say it too. false: it does neither, for a node
+             of another make that cannot say it. The host is told to use
+             another node whenever no VLAN is open here, and the settings
+             of all nodes have to elect one node for all VLANs, as the
+             algorithm preference without ranges does. It has an effect
+             with mode port-active alone.";
+        }
         leaf non-revertive {
           type boolean;
           default "false";
@@ -1713,6 +1750,10 @@ module frr-services {
           must "../algorithm = 'preference'" {
             error-message
               "ranges belong to algorithm preference";
+          }
+          must "../../mode != 'port-active'" {
+            error-message
+              "a range divides the EVIs, which mode port-active does not";
           }
           must "not(../evi-range[start > current()/start]"
              + "[start <= current()/end])" {

@@ -25,6 +25,7 @@
 #include "zebra_nb.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
+#include "zebra/zebra_evpn_mh_signal_if.h"
 #include "zebra/zebra_evpn_es_vtep_said.h"
 #include "zebra/zebra_evpn_mh_hosts_wire.h"
 #include "zebra/zebra_evpn_nhg_wire.h"
@@ -59,6 +60,12 @@ struct zebra_evpn_es {
  * when the associated host bond goes into LACP bypass
  */
 #define ZEBRA_EVPNES_BYPASS (1 << 7)
+/*
+ * This node can serve the port: it has a link, or only the sign to the host holds its
+ * links down (zebra_evpn_mh_signal.h). bgpd announces the segment by that. Whoever puts a
+ * frame or a row on the port asks for ZEBRA_EVPNES_OPER_UP.
+ */
+#define ZEBRA_EVPNES_SERVES (1 << 8)
 
 	/* memory used for adding the es to zmh_info->es_rb_tree */
 	RB_ENTRY(zebra_evpn_es) rb_node;
@@ -146,6 +153,8 @@ struct zebra_evpn_es {
 	enum zebra_evpn_es_covered covered;
 	/* [EVPNES_LOCAL] what the dataplane was told of the bridge port */
 	struct zevpn_es_port port_told;
+	/* [EVPNES_LOCAL] the sign to the host, written by zebra_evpn_mh_signal_if.c alone */
+	struct zebra_evpn_es_signal signal;
 };
 RB_HEAD(zebra_es_rb_head, zebra_evpn_es);
 RB_PROTOTYPE(zebra_es_rb_head, zebra_evpn_es, rb_node, zebra_es_rb_cmp);
@@ -552,6 +561,10 @@ extern bool zebra_evpn_is_es_bond_member(const struct interface *ifp);
  * its segment up? The bond can have no word of its own for it.
  */
 extern void zebra_evpn_mh_bond_look(struct zebra_if *bond_zif);
+/* What else holds the link beside the sign to the host has begun, or is over. */
+extern void zebra_evpn_mh_member_held(struct interface *ifp);
+/* What holds the links of the bond down by its segment is another reason now, or none. */
+extern void zebra_evpn_mh_members_hold(struct zebra_if *bond_zif);
 /* a member of a segment's bond, and nobody knows yet whether its link can be up */
 extern bool zebra_evpn_mh_member_unjudged(const struct interface *ifp);
 extern void zebra_evpn_mh_es_covered(struct zebra_evpn_es *es, enum zebra_evpn_es_covered now);

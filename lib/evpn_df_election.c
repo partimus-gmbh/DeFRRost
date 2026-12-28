@@ -57,15 +57,38 @@ static uint32_t crc32_octet(uint32_t crc, uint8_t octet)
 	return rest[(crc ^ octet >> 4) & 0xf] ^ crc >> 4;
 }
 
+static uint32_t digest_end(uint32_t crc, const esi_t *esi)
+{
+	for (unsigned int i = 0; i < sizeof(esi->val); i++)
+		crc = crc32_octet(crc, esi->val[i]);
+	return ~crc & LOW_31_BITS;
+}
+
 uint32_t evpn_df_digest(const esi_t *esi, uint32_t v)
 {
 	uint32_t crc = UINT32_MAX;
 
 	for (int shift = 24; shift >= 0; shift -= 8)
 		crc = crc32_octet(crc, v >> shift & 0xff);
-	for (unsigned int i = 0; i < sizeof(esi->val); i++)
-		crc = crc32_octet(crc, esi->val[i]);
-	return ~crc & LOW_31_BITS;
+	return digest_end(crc, esi);
+}
+
+/* What modulo and HRW divide the segments or the EVIs by. */
+struct divide_by {
+	uint32_t number;
+	uint32_t digest;
+};
+
+/* In port mode the segment alone: octets 3 to 6 of the ESI, and a digest without a tag. */
+static struct divide_by divide_by(const struct evpn_df_answer *answer, const esi_t *esi, uint32_t v)
+{
+	if (!answer->port_mode)
+		return (struct divide_by){ .number = v, .digest = evpn_df_digest(esi, v) };
+	return (struct divide_by){
+		.number = (uint32_t)esi->val[3] << 24 | esi->val[4] << 16 | esi->val[5] << 8 |
+			  esi->val[6],
+		.digest = digest_end(UINT32_MAX, esi),
+	};
 }
 
 /* The generator of RFC 8584 section 3.2, modulo 2^31. */
@@ -92,11 +115,14 @@ static void agree(const struct evpn_df_member *members, unsigned int count,
 	const struct evpn_df_say *first = &members[0].say;
 	bool algs_differ = false;
 
+	answer->port_mode = true;
 	for (unsigned int i = 0; i < count; i++) {
 		algs_differ |= members[i].say.alg != first->alg;
 		answer->caps_differ |= members[i].say.caps ^ first->caps;
 		answer->ac_df |= !!CHECK_FLAG(members[i].say.caps, EVPN_DF_CAP_AC_INFLUENCED);
+		answer->port_mode &= !!CHECK_FLAG(members[i].say.caps, EVPN_DF_CAP_PORT_MODE);
 	}
+	answer->ac_df &= !answer->port_mode;
 
 	if (algs_differ)
 		answer->reason = EVPN_DF_ALGS_DIFFER;
@@ -158,11 +184,10 @@ static void elect_modulo(const struct evpn_df_member *members, unsigned int coun
 }
 
 /* The highest rank wins, of equal ones the lower address, and the next one is the backup. */
-static void elect_ranked(const struct evpn_df_member *members, unsigned int count,
-			 const esi_t *esi, uint32_t v, bool lowest, struct evpn_df_answer *answer)
+static void elect_ranked(const struct evpn_df_member *members, unsigned int count, uint32_t digest,
+			 bool lowest, struct evpn_df_answer *answer)
 {
 	const bool hrw = answer->alg == EVPN_DF_ALG_HRW;
-	const uint32_t digest = hrw ? evpn_df_digest(esi, v) : 0;
 	uint32_t rank, first = 0, second = 0;
 
 	for (unsigned int i = 0; i < count; i++) {
@@ -196,6 +221,8 @@ static void elect_ranked(const struct evpn_df_member *members, unsigned int coun
 void evpn_df_elect(const struct evpn_df_member *members, unsigned int count, const esi_t *esi,
 		   uint32_t v, bool lowest_here, struct evpn_df_answer *answer)
 {
+	struct divide_by by;
+
 	*answer = (struct evpn_df_answer){
 		.alg = EVPN_DF_ALG_MODULO,
 		.reason = EVPN_DF_NO_MEMBER,
@@ -206,11 +233,14 @@ void evpn_df_elect(const struct evpn_df_member *members, unsigned int count, con
 		return;
 
 	agree(members, count, answer);
+	by = divide_by(answer, esi, v);
 	if (answer->alg == EVPN_DF_ALG_MODULO)
-		elect_modulo(members, count, v, answer);
+		elect_modulo(members, count, by.number, answer);
 	else
-		elect_ranked(members, count, esi, v,
-			     answer->alg == EVPN_DF_ALG_LOWEST || lowest_here, answer);
+		elect_ranked(members, count, by.digest,
+			     answer->alg == EVPN_DF_ALG_LOWEST ||
+				     (lowest_here && !answer->port_mode),
+			     answer);
 }
 
 bool evpn_df_modes_differ(const struct evpn_df_member *members, unsigned int count,

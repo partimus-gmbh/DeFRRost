@@ -165,6 +165,8 @@ static bool walk(const struct hooks *h, enum tc_filter_parent hook, struct frame
 			frame->mark = (frame->mark & ~order[i]->content.mark_mask) |
 				      order[i]->content.mark;
 			break;
+		/* a byte of LACP, which none of these frames is */
+		case ZEBRA_TC_ACT_EDIT:
 		case ZEBRA_TC_ACT_OTHER:
 			break;
 		}

@@ -47,6 +47,10 @@ struct bgp_evpn_df_conf {
 	bool ac_influenced;
 	/* whoever comes back leaves the role to the node in charge (lib/evpn_df_own.h) */
 	bool non_revertive;
+	/* one node for the whole port (RFC 9786), a form of single-active */
+	bool port_active;
+	/* and the others are to say so too */
+	bool port_mode;
 	/* darr, in the order of their starts, no two overlap */
 	struct bgp_evpn_df_range *ranges;
 	enum evpn_es_entry entry;

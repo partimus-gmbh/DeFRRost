@@ -45,6 +45,10 @@ enum fault {
 	FALLBACK_LEFT,
 	OWN_ROUTES,
 	NONE_STANDS,
+	PORT_NUMBER,
+	PORT_OF_SOME,
+	PORT_ROUTES,
+	PORT_RANGE,
 	FAULTS,
 };
 
@@ -70,6 +74,10 @@ static const char *const planted[FAULTS] = {
 	[FALLBACK_LEFT] = "one that does not stand has no part in the algorithm",
 	[OWN_ROUTES] = "the one that computes takes its own routes for granted",
 	[NONE_STANDS] = "where nobody stands all of them do",
+	[PORT_NUMBER] = "the number of the EVI counts in port mode",
+	[PORT_OF_SOME] = "one that says port mode is enough",
+	[PORT_ROUTES] = "the routes count in port mode",
+	[PORT_RANGE] = "a range counts in port mode",
 };
 
 static enum fault fault;
@@ -83,14 +91,14 @@ static void check(const char *name, bool ok)
 
 /* The election by the text. */
 
-/* The CRC of Ethernet, bit by bit. */
-static uint32_t text_digest(const esi_t *esi, uint32_t v)
+/* The CRC of Ethernet, bit by bit. Port mode: over the ESI alone. */
+static uint32_t text_digest(const esi_t *esi, uint32_t v, bool port)
 {
 	uint8_t octets[4 + ESI_BYTES] = { v >> 24, v >> 16, v >> 8, v };
 	uint32_t rest = UINT32_MAX;
 
 	memcpy(octets + 4, esi->val, ESI_BYTES);
-	for (size_t i = 0; i < sizeof(octets); i++) {
+	for (size_t i = port ? 4 : 0; i < sizeof(octets); i++) {
 		rest ^= octets[i];
 		for (int bit = 0; bit < 8; bit++)
 			rest = rest >> 1 ^ (rest & 1 ? 0xedb88320 : 0);
@@ -163,6 +171,25 @@ static bool text_ac_df(const struct evpn_df_member *members, unsigned int count)
 	return fault == BIT_OF_ALL ? say == count : say;
 }
 
+/* One forwards for the whole port: each of them says so. */
+static bool text_port_mode(const struct evpn_df_member *members, unsigned int count)
+{
+	unsigned int say = 0;
+
+	for (unsigned int i = 0; i < count; i++)
+		say += !!(members[i].say.caps & EVPN_DF_CAP_PORT_MODE);
+	return fault == PORT_OF_SOME ? say : count && say == count;
+}
+
+/* What stands in the place of V then: the octets 3 to 6 of the ESI. */
+static uint32_t port_number(const esi_t *esi)
+{
+	uint32_t number;
+
+	memcpy(&number, &esi->val[3], sizeof(number));
+	return ntohl(number);
+}
+
 /* a wins over b. */
 static bool text_wins(const struct evpn_df_member *a, const struct evpn_df_member *b, uint8_t alg,
 		      bool lowest, uint32_t digest)
@@ -194,12 +221,17 @@ static void text_order(const struct evpn_df_member *members, unsigned int count,
 {
 	unsigned int order[8], place, at;
 	uint32_t digest;
+	const bool port = answer->port_mode && fault != PORT_NUMBER;
 	bool lowest, before;
 
+	if (port)
+		v = port_number(esi);
+	if (answer->port_mode && fault != PORT_RANGE)
+		lowest_here = false;
 	lowest = answer->alg == EVPN_DF_ALG_LOWEST;
 	if (lowest_here && (answer->alg == EVPN_DF_ALG_HIGHEST || fault == RANGE_LOWEST))
 		lowest = !lowest;
-	digest = text_digest(esi, v + (fault == WEIGHT_N ? count : 0));
+	digest = text_digest(esi, v + (fault == WEIGHT_N ? count : 0), port);
 
 	/* sorted: the winner first, or the order of the addresses */
 	for (unsigned int i = 0; i < count; i++) {
@@ -262,7 +294,8 @@ static void by_the_text(const struct evpn_df_member *asked, unsigned int count, 
 	if (fault == OWN_ROUTES)
 		members[0].routes = true;
 
-	answer->ac_df = text_ac_df(members, count);
+	answer->port_mode = text_port_mode(members, count);
+	answer->ac_df = text_ac_df(members, count) && (!answer->port_mode || fault == PORT_ROUTES);
 	for (unsigned int i = 0; i < count; i++)
 		if (!answer->ac_df || members[i].routes) {
 			places[standing] = i;
@@ -302,7 +335,7 @@ static bool same_answer(const struct evpn_df_member *a, const struct evpn_df_ans
 			const struct evpn_df_member *b, const struct evpn_df_answer *to_b)
 {
 	return to_a->alg == to_b->alg && to_a->reason == to_b->reason &&
-	       to_a->ac_df == to_b->ac_df &&
+	       to_a->ac_df == to_b->ac_df && to_a->port_mode == to_b->port_mode &&
 	       same_address(a, to_a->forwarder, b, to_b->forwarder) &&
 	       same_address(a, to_a->backup, b, to_b->backup);
 }
@@ -355,10 +388,13 @@ static unsigned int standing(const struct evpn_df_member *members, unsigned int 
 			     unsigned int *who)
 {
 	unsigned int n = 0;
-	bool counts = false;
+	bool counts = false, port = true;
 
-	for (unsigned int i = 0; i < count; i++)
+	for (unsigned int i = 0; i < count; i++) {
 		counts |= !!(members[i].say.caps & EVPN_DF_CAP_AC_INFLUENCED);
+		port &= !!(members[i].say.caps & EVPN_DF_CAP_PORT_MODE);
+	}
+	counts &= !port;
 	for (unsigned int i = 0; i < count; i++)
 		if (members[i].routes || !counts)
 			who[n++] = i;
@@ -420,7 +456,8 @@ static bool leaving_right(elect_fn elect, const struct evpn_df_member *members, 
 		memcpy(list + gone, members + gone + 1, (count - gone - 1) * sizeof(*list));
 		elect(list, count - 1, &segment, v, range, &without);
 		expected = gone == answer->forwarder ? answer->backup : answer->forwarder;
-		if (count > 1 && (without.alg != answer->alg || without.ac_df != answer->ac_df))
+		if (count > 1 && (without.alg != answer->alg || without.ac_df != answer->ac_df ||
+				  without.port_mode != answer->port_mode))
 			continue;
 		if (!same_address(members, expected, list, without.forwarder))
 			return false;
@@ -460,11 +497,12 @@ static bool winner_right(const struct evpn_df_member *members, unsigned int coun
 			 const struct evpn_df_answer *answer)
 {
 	const struct evpn_df_say *wins = &members[answer->forwarder].say;
-	const bool lowest = answer->alg == 3 || range;
+	const bool lowest = answer->alg == 3 || (range && !answer->port_mode);
 	bool stays, other_stays;
 
 	if (!answer->alg)
-		return answer->forwarder == who[v % n];
+		return answer->forwarder ==
+		       who[(answer->port_mode ? port_number(&segment) : v) % n];
 	if (answer->alg == 1)
 		return true;
 	stays = wins->caps & EVPN_DF_CAP_DONT_PREEMPT;
@@ -528,7 +566,7 @@ struct says {
 };
 
 /* Every algorithm with every bitmap, and with every preference if it has one. */
-static void says_fill(struct says *says, size_t bitmaps, const uint16_t *prefs, size_t n)
+static void says_fill(struct says *says, bool port, size_t bitmaps, const uint16_t *prefs, size_t n)
 {
 	static const uint8_t algs[] = { 0, 1, 2, 3, 31 };
 	static const uint16_t caps[] = {
@@ -537,6 +575,12 @@ static void says_fill(struct says *says, size_t bitmaps, const uint16_t *prefs, 
 		EVPN_DF_CAP_DONT_PREEMPT,
 		EVPN_DF_CAP_AC_INFLUENCED | EVPN_DF_CAP_DONT_PREEMPT,
 	};
+	static const uint16_t port_caps[] = {
+		EVPN_DF_CAP_PORT_MODE,
+		EVPN_DF_CAP_PORT_MODE | EVPN_DF_CAP_AC_INFLUENCED,
+		EVPN_DF_CAP_AC_INFLUENCED,
+		EVPN_DF_CAP_PORT_MODE | EVPN_DF_CAP_DONT_PREEMPT,
+	};
 
 	for (size_t a = 0; a < array_size(algs); a++)
 		for (size_t c = 0; c < bitmaps; c++)
@@ -544,7 +588,7 @@ static void says_fill(struct says *says, size_t bitmaps, const uint16_t *prefs, 
 				assert(says->count < SAYS_MAX);
 				says->say[says->count++] = (struct evpn_df_say){
 					.alg = algs[a],
-					.caps = caps[c],
+					.caps = port ? port_caps[c] : caps[c],
 					.pref = algs[a] == 2 || algs[a] == 3 ? prefs[p] : 0,
 				};
 			}
@@ -1460,7 +1504,7 @@ static bool few_members(void)
 int main(int argc, char **argv)
 {
 	static const uint16_t prefs[] = { 0, 32767, 65535 }, two_prefs[] = { 0, 65535 };
-	struct says every = {}, some = {};
+	struct says every = {}, some = {}, port = {}, port_some = {};
 	const char *path = getenv("EVPN_DF_ELECTION_TBL");
 	FILE *table;
 	bool found;
@@ -1470,8 +1514,10 @@ int main(int argc, char **argv)
 	str_to_esi("03:44:38:39:ff:ff:01:00:00:01", &segment);
 	for (int i = 0; i < ADDRESSES; i++)
 		str2ipaddr(names[i], &addresses[i]);
-	says_fill(&every, 4, prefs, array_size(prefs));
-	says_fill(&some, 3, two_prefs, array_size(two_prefs));
+	says_fill(&every, false, 4, prefs, array_size(prefs));
+	says_fill(&some, false, 3, two_prefs, array_size(two_prefs));
+	says_fill(&port, true, 4, two_prefs, array_size(two_prefs));
+	says_fill(&port_some, true, 3, two_prefs, array_size(two_prefs));
 
 	check("table elect", table_right(table, "elect", elect_row, evpn_df_elect));
 	check("table weight", table_right(table, "weight", weight_row, NULL));
@@ -1487,6 +1533,10 @@ int main(int argc, char **argv)
 	      every_segment(evpn_df_elect, 1, &every, EVERY_PATTERN) &&
 		      every_segment(evpn_df_elect, 2, &every, EVERY_PATTERN) &&
 		      every_segment(evpn_df_elect, 3, &some, EVERY_PATTERN));
+	check("one to three members, some or all of which say port mode",
+	      every_segment(evpn_df_elect, 1, &port, EVERY_PATTERN) &&
+		      every_segment(evpn_df_elect, 2, &port, EVERY_PATTERN) &&
+		      every_segment(evpn_df_elect, 3, &port_some, EVERY_PATTERN));
 	check("four members", every_segment(evpn_df_elect, 4, &some, IN_TURN));
 	check("two lists give two forwarders with modulo and three members only",
 	      two_lists_right());
@@ -1505,9 +1555,11 @@ int main(int argc, char **argv)
 	/* the text itself is right, and wrong with each fault */
 	given("the text", every_segment(by_the_text, 2, &every, EVERY_PATTERN) &&
 				  every_segment(by_the_text, 3, &some, EVERY_PATTERN) &&
+				  every_segment(by_the_text, 2, &port, EVERY_PATTERN) &&
 				  table_right(table, "elect", elect_row, by_the_text));
 	for (fault = NO_FAULT + 1; fault < FAULTS; fault++) {
 		found = !every_segment(by_the_text, 2, &every, EVERY_PATTERN) ||
+			!every_segment(by_the_text, 2, &port, EVERY_PATTERN) ||
 			!every_segment(by_the_text, 3, &every, ALL_ROUTES);
 		if (!found && !table_right(table, "elect", elect_row, by_the_text)) {
 			printf("(by the table alone) ");

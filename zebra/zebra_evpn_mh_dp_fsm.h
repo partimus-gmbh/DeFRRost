@@ -160,12 +160,19 @@ struct zevpn_dp_dev {
 	/* the number of the record: another one is another device. Never 0 */
 	int64_t record;
 	enum zevpn_dp_kind kind;
-	/* false: nobody can say in which bridge the device is, or whether */
+	/* false: nobody can say in which bridge the device is, or whether. No more of the bond */
 	bool bridge_known;
 	/* IFINDEX_INTERNAL: in none. Else a device of kind bridge */
 	ifindex_t bridge;
+	/* the bond it is a member of, IFINDEX_INTERNAL: of none */
+	ifindex_t bond;
 	/* a VLAN or MACVLAN device: the one beneath, whose frames it takes. Else IFINDEX_INTERNAL */
 	ifindex_t lower;
+	/* a member of a segment's bond: the rows for LACP it needs (struct zevpn_signal_wish) */
+	bool out_of_sync;
+	bool short_timeout;
+	/* and no others: nothing that is still to be heard of in the start can want one */
+	bool sign_known;
 };
 
 /* The VLANs of a segment's port, as in struct zevpn_rows_facts. */
@@ -263,6 +270,8 @@ struct zevpn_dp_evidence_dev {
 	bool drop;
 	/* clear the mark's byte */
 	bool clear;
+	/* change what LACP sends or receives */
+	bool lacp;
 	/* write the mark of an index or drop by it: bit index % 32 of index / 32 */
 	uint32_t use[(ZEBRA_TC_INDEX_MAX + 1) / 32];
 };
@@ -346,8 +355,8 @@ extern bool zevpn_dp_was_closed(const struct zevpn_dp_evidence *evidence, ifinde
 
 /*
  * The devices a pass asks, a darr the caller frees: every port of a segment,
- * its bridge and the VXLAN devices there, every device that could do something
- * and the bridge it is in.
+ * its bridge and the VXLAN devices there, every member of a bond that needs rows
+ * for LACP, every device that could do something and the bridge it is in.
  */
 extern ifindex_t *zevpn_dp_list(const struct zevpn_dp_facts *facts,
 				const struct zevpn_dp_evidence *evidence);
@@ -972,6 +981,8 @@ extern void zevpn_dp_picture_fini(struct zevpn_dp_picture *picture);
  * of such a port there. False as long as nobody can say.
  */
 extern bool zevpn_dp_shut(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t now);
+/* The same of a port, and the links of its bond have the rows for LACP that they need. */
+extern bool zevpn_dp_sign_seen(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t now);
 
 extern enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind);
 

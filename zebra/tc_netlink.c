@@ -11,6 +11,7 @@
 #include <linux/pkt_cls.h>
 #include <linux/pkt_sched.h>
 #include <linux/tc_act/tc_gact.h>
+#include <linux/tc_act/tc_pedit.h>
 #include <linux/tc_act/tc_skbedit.h>
 #include <netinet/if_ether.h>
 #include <sys/socket.h>
@@ -1079,6 +1080,51 @@ static bool tc_own_req(const struct zebra_tc_own *own, struct tc_req *req, size_
 	       nl_attr_put32(&req->n, datalen, TCA_CHAIN, own->key.chain);
 }
 
+/* The action pedit with one key, which is what the kernel tells again */
+struct tc_edit_parms {
+	struct tc_pedit_sel sel;
+	struct tc_pedit_key key;
+};
+_Static_assert(offsetof(struct tc_edit_parms, key) == sizeof(struct tc_pedit_sel),
+	       "the key stands behind the selector");
+
+/* pedit writes words of four bytes, in the order of the frame: (word & mask) ^ val */
+static struct tc_edit_parms tc_edit_make(const struct zebra_tc_content *c)
+{
+	struct tc_edit_parms parms = { .sel = { .action = TC_ACT_UNSPEC, .nkeys = 1 },
+				       .key = { .mask = UINT32_MAX, .off = c->edit_at & ~3u } };
+
+	((uint8_t *)&parms.key.mask)[c->edit_at & 3] = ~c->edit_mask;
+	((uint8_t *)&parms.key.val)[c->edit_at & 3] = c->edit;
+	return parms;
+}
+
+/* Into *c if the action writes one byte as zebra does. More keys, or a place of them, do more */
+static void tc_edit_read(struct zebra_tc_content *c, const struct tc_edit_parms *parms)
+{
+	const uint8_t *mask = (const uint8_t *)&parms->key.mask;
+	struct zebra_tc_content one = { .act = ZEBRA_TC_ACT_EDIT };
+	struct tc_edit_parms same;
+	unsigned int at = 0;
+
+	while (at < 3 && mask[at] == UINT8_MAX)
+		at++;
+	if (parms->sel.nkeys != 1 || parms->sel.action != TC_ACT_UNSPEC || parms->sel.flags ||
+	    parms->key.off > UINT8_MAX - 3)
+		return;
+	one.edit_at = parms->key.off + at;
+	one.edit = ((const uint8_t *)&parms->key.val)[at];
+	one.edit_mask = ~mask[at];
+	same = tc_edit_make(&one);
+	if (!one.edit_mask || (one.edit & ~one.edit_mask) ||
+	    memcmp(&same.key, &parms->key, sizeof(same.key)))
+		return;
+	c->act = one.act;
+	c->edit_at = one.edit_at;
+	c->edit = one.edit;
+	c->edit_mask = one.edit_mask;
+}
+
 static bool tc_own_put_action(struct nlmsghdr *n, size_t datalen, int type,
 			      const struct zebra_tc_content *c)
 {
@@ -1086,7 +1132,8 @@ static bool tc_own_put_action(struct nlmsghdr *n, size_t datalen, int type,
 	const struct nla_bitfield32 flags = { .value = TCA_ACT_FLAGS_NO_PERCPU_STATS,
 					      .selector = TCA_ACT_FLAGS_NO_PERCPU_STATS };
 	const bool mark = c->act == ZEBRA_TC_ACT_MARK;
-	const char *kind = mark ? "skbedit" : "gact";
+	const bool edit = c->act == ZEBRA_TC_ACT_EDIT;
+	const char *kind = mark ? "skbedit" : edit ? "pedit" : "gact";
 	struct rtattr *acts, *act, *opts;
 
 	acts = nl_attr_nest(n, datalen, type);
@@ -1103,6 +1150,11 @@ static bool tc_own_put_action(struct nlmsghdr *n, size_t datalen, int type,
 		if (!nl_attr_put(n, datalen, TCA_SKBEDIT_PARMS, &parms, sizeof(parms)) ||
 		    !nl_attr_put32(n, datalen, TCA_SKBEDIT_MARK, c->mark) ||
 		    !nl_attr_put32(n, datalen, TCA_SKBEDIT_MASK, c->mark_mask))
+			return false;
+	} else if (edit) {
+		const struct tc_edit_parms parms = tc_edit_make(c);
+
+		if (!nl_attr_put(n, datalen, TCA_PEDIT_PARMS, &parms, sizeof(parms)))
 			return false;
 	} else {
 		const struct tc_gact parms = {
@@ -1271,7 +1323,9 @@ static bool tc_look_action(struct zebra_tc_content *c, const struct rtattr *rta,
 			   enum zebra_tc_marks *marks, bool *unknown)
 {
 	/* the actions that leave the mark as it is, whatever they hold */
-	static const char *const quiet[] = { "gact", "mirred", "police", "vlan", "tunnel_key" };
+	static const char *const quiet[] = {
+		"gact", "mirred", "police", "vlan", "tunnel_key", "pedit",
+	};
 	struct rtattr *a[TC_LOOK_ACT_MAX + 1];
 
 	*marks = ZEBRA_TC_MARKS_UNREADABLE;
@@ -1302,6 +1356,19 @@ static bool tc_look_action(struct zebra_tc_content *c, const struct rtattr *rta,
 			c->act = ZEBRA_TC_ACT_JUMP;
 			c->chain = parms.action & TC_ACT_EXT_VAL_MASK;
 		}
+		return true;
+	}
+	if (tc_look_str(a[TCA_ACT_KIND], "pedit")) {
+		struct rtattr *p[TCA_PEDIT_MAX + 1];
+		struct tc_edit_parms parms;
+
+		if (!tc_look_nested(p, TCA_PEDIT_MAX, a[TCA_ACT_OPTIONS], unknown))
+			return false;
+		/* the other form of the parameters has keys that zebra does not write */
+		if (!p[TCA_PEDIT_PARMS] || RTA_PAYLOAD(p[TCA_PEDIT_PARMS]) < sizeof(parms))
+			return !!p[TCA_PEDIT_PARMS_EX];
+		memcpy(&parms, RTA_DATA(p[TCA_PEDIT_PARMS]), sizeof(parms));
+		tc_edit_read(c, &parms);
 		return true;
 	}
 	if (tc_look_str(a[TCA_ACT_KIND], "skbedit")) {
@@ -1360,9 +1427,13 @@ static void tc_look_actions(struct zebra_tc_seen *seen, const struct rtattr *rta
 		if (++count == 1 && read) {
 			c->act = one.act;
 			c->chain = one.chain;
+			c->edit_at = one.edit_at;
+			c->edit = one.edit;
+			c->edit_mask = one.edit_mask;
 		} else {
 			c->act = ZEBRA_TC_ACT_OTHER;
 			c->chain = 0;
+			c->edit_at = c->edit = c->edit_mask = 0;
 		}
 
 		if (marks == ZEBRA_TC_MARKS_NOT && !one.mark_mask)

@@ -15,9 +15,9 @@
 #define AT_EGRESS  (1 << TC_FILTER_PARENT_CLSACT_EGRESS)
 
 /*
- * One entry for each row, two for the peer marker's families. A row is for
- * TC_PROTOCOL_ALL, but for those that take only frames with a tag. With an
- * index or a VLAN ID the handle is first + number * step.
+ * One entry for each row, two for the peer marker's families. A row without a
+ * protocol is for TC_PROTOCOL_ALL. With an index or a VLAN ID the handle is
+ * first + number * step.
  */
 static const struct tc_row {
 	enum zebra_tc_row row;
@@ -28,7 +28,7 @@ static const struct tc_row {
 	uint32_t step;
 	enum zebra_tc_kind kind;
 	enum ipaddr_type_t family;
-	bool tagged;
+	uint16_t protocol;
 } rows[] = {
 	{ ZEBRA_TC_ROW_MARKER, AT_INGRESS, 0, 17, 0x60000001, 0, ZEBRA_TC_KIND_FLOWER },
 	{ ZEBRA_TC_ROW_PEER_MARKER, AT_INGRESS, 0, 18, 0x60010000, 1, ZEBRA_TC_KIND_FLOWER,
@@ -39,19 +39,28 @@ static const struct tc_row {
 	{ ZEBRA_TC_ROW_BIAS_DROP, AT_EGRESS, ZEBRA_TC_CHAIN_DROP, 20, ZEBRA_TC_MARK_OVERLAY,
 	  1u << ZEBRA_TC_MARK_SHIFT, ZEBRA_TC_KIND_FW },
 	{ ZEBRA_TC_ROW_OVERLAY_ACCEPT, AT_EGRESS, ZEBRA_TC_CHAIN_DROP, 21, 0x60030001, 1,
-	  ZEBRA_TC_KIND_FLOWER, .tagged = true },
+	  ZEBRA_TC_KIND_FLOWER, .protocol = ETH_P_8021Q },
 	{ ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP, AT_EGRESS, ZEBRA_TC_CHAIN_DROP, 22,
-	  ZEBRA_TC_MARK_OVERLAY, 0, ZEBRA_TC_KIND_FW, .tagged = true },
+	  ZEBRA_TC_MARK_OVERLAY, 0, ZEBRA_TC_KIND_FW, .protocol = ETH_P_8021Q },
 	{ ZEBRA_TC_ROW_NON_DF_DROP, AT_EGRESS, ZEBRA_TC_CHAIN_DROP, 23, ZEBRA_TC_MARK_OVERLAY, 0,
 	  ZEBRA_TC_KIND_FW },
 	{ ZEBRA_TC_ROW_ACCEPT, AT_INGRESS | AT_EGRESS, 0, 17, 0x60030001, 1, ZEBRA_TC_KIND_FLOWER,
-	  .tagged = true },
+	  .protocol = ETH_P_8021Q },
 	{ ZEBRA_TC_ROW_TAGGED_DROP, AT_INGRESS | AT_EGRESS, 0, 18, 0x60030001, 0,
-	  ZEBRA_TC_KIND_FLOWER, .tagged = true },
+	  ZEBRA_TC_KIND_FLOWER, .protocol = ETH_P_8021Q },
 	{ ZEBRA_TC_ROW_ALL_DROP, AT_INGRESS | AT_EGRESS, 0, 19, 0x60030001, 0,
 	  ZEBRA_TC_KIND_FLOWER },
 	{ ZEBRA_TC_ROW_CLEAR, AT_INGRESS | AT_EGRESS, 0, 22, 0x60040001, 0, ZEBRA_TC_KIND_FLOWER },
+	{ ZEBRA_TC_ROW_LACP_OUT_OF_SYNC, AT_EGRESS, 0, 24, 0x60050001, 0, ZEBRA_TC_KIND_FLOWER,
+	  .protocol = ZEBRA_TC_PROTOCOL_SLOW },
+	{ ZEBRA_TC_ROW_LACP_SHORT_TIMEOUT, AT_INGRESS, 0, 25, 0x60050002, 0, ZEBRA_TC_KIND_FLOWER,
+	  .protocol = ZEBRA_TC_PROTOCOL_SLOW },
 };
+
+static uint16_t row_protocol(const struct tc_row *r)
+{
+	return r->protocol ? r->protocol : TC_PROTOCOL_ALL;
+}
 
 const char *zebra_tc_row2str(enum zebra_tc_row row)
 {
@@ -82,6 +91,10 @@ const char *zebra_tc_row2str(enum zebra_tc_row row)
 		return "all-drop";
 	case ZEBRA_TC_ROW_CLEAR:
 		return "clear";
+	case ZEBRA_TC_ROW_LACP_OUT_OF_SYNC:
+		return "lacp-out-of-sync";
+	case ZEBRA_TC_ROW_LACP_SHORT_TIMEOUT:
+		return "lacp-short-timeout";
 	}
 	return "none";
 }
@@ -105,7 +118,7 @@ static bool own_fill(struct zebra_tc_own *own, const struct tc_row *r, enum tc_f
 	own->key.parent = hook;
 	own->key.chain = r->chain;
 	own->key.pref = r->pref;
-	own->key.protocol = r->tagged ? ETH_P_8021Q : TC_PROTOCOL_ALL;
+	own->key.protocol = row_protocol(r);
 	own->key.handle = r->first + number * r->step;
 	own->kind = r->kind;
 
@@ -157,6 +170,17 @@ static bool own_fill(struct zebra_tc_own *own, const struct tc_row *r, enum tc_f
 		c->match = ZEBRA_TC_MATCH_ALL;
 		c->act = ZEBRA_TC_ACT_MARK;
 		c->mark_mask = ZEBRA_TC_MARK_FIELD;
+		break;
+	case ZEBRA_TC_ROW_LACP_OUT_OF_SYNC:
+	case ZEBRA_TC_ROW_LACP_SHORT_TIMEOUT:
+		c->match = ZEBRA_TC_MATCH_ALL;
+		c->act = ZEBRA_TC_ACT_EDIT;
+		c->edit_at = ZEBRA_TC_LACP_STATE_AT;
+		c->edit = r->row == ZEBRA_TC_ROW_LACP_SHORT_TIMEOUT ? ZEBRA_TC_LACP_SHORT : 0;
+		c->edit_mask = r->row == ZEBRA_TC_ROW_LACP_SHORT_TIMEOUT
+				       ? ZEBRA_TC_LACP_SHORT
+				       : ZEBRA_TC_LACP_SYNC | ZEBRA_TC_LACP_COLLECTS |
+						 ZEBRA_TC_LACP_DISTRIBUTES;
 		break;
 	}
 	return true;
@@ -224,8 +248,7 @@ struct zebra_tc_row_id zebra_tc_row_of(const struct zebra_tc_key *key, enum zebr
 
 		if ((!one_hook && !CHECK_FLAG(r->hooks, 1u << key->parent)) ||
 		    key->chain != r->chain || key->pref != r->pref || kind != r->kind ||
-		    key->protocol != (r->tagged ? ETH_P_8021Q : TC_PROTOCOL_ALL) ||
-		    !row_number(r, key->handle, &number))
+		    key->protocol != row_protocol(r) || !row_number(r, key->handle, &number))
 			continue;
 		id.row = r->row;
 		if (row_of_vlan(r->row))
@@ -267,7 +290,8 @@ enum zebra_tc_fit zebra_tc_fits(const struct zebra_tc_own *own, const struct zeb
 	if (!ipaddr_is_same(&w->tunnel_src, &s->tunnel_src) || w->vid != s->vid ||
 	    memcmp(&w->mac, &s->mac, sizeof(w->mac)) || w->fw_mask != s->fw_mask)
 		return ZEBRA_TC_FIT_OTHER;
-	if (w->chain != s->chain || w->mark != s->mark || w->mark_mask != s->mark_mask)
+	if (w->chain != s->chain || w->mark != s->mark || w->mark_mask != s->mark_mask ||
+	    w->edit_at != s->edit_at || w->edit != s->edit || w->edit_mask != s->edit_mask)
 		return ZEBRA_TC_FIT_OTHER;
 	return fit_known(seen);
 }
@@ -291,7 +315,8 @@ bool zebra_tc_mh_reserved(const struct tc_filter *f, bool delete)
 	if (!delete)
 		return pref || handle;
 	return (pref || !f->priority) && (handle || !f->handle) &&
-	       (f->protocol == TC_PROTOCOL_ALL || f->protocol == ETH_P_8021Q || !f->protocol);
+	       (f->protocol == TC_PROTOCOL_ALL || f->protocol == ETH_P_8021Q ||
+		f->protocol == ZEBRA_TC_PROTOCOL_SLOW || !f->protocol);
 }
 
 bool zebra_tc_look_same_place(const struct zebra_tc_look *a, const struct zebra_tc_look *b)

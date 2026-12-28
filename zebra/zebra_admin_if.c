@@ -8,6 +8,7 @@
 #include <zebra.h>
 
 #include <linux/if.h>
+#include <linux/if_bonding.h>
 #include <linux/if_link.h>
 #include <linux/rtnetlink.h>
 
@@ -32,6 +33,8 @@ static bool admin_started;
 struct admin_link {
 	const struct interface *ifp;
 	struct zebra_admin_reading reading;
+	bool partner; /* it is in a bond with LACP and hears one */
+	bool carrier;
 };
 
 struct admin_msg {
@@ -150,6 +153,20 @@ static enum zebra_admin_loss admin_read_loss(struct rtattr *const *info)
 	return ZEBRA_ADMIN_LOSS_SEEN;
 }
 
+/* The bonding driver speaks for itself while it hears nobody, and says so with these. */
+static bool admin_read_partner(struct rtattr *const *info)
+{
+	struct rtattr *slave[IFLA_BOND_SLAVE_MAX + 1] = {};
+	const struct rtattr *state;
+
+	if (!admin_is_kind(info[IFLA_INFO_SLAVE_KIND], "bond") || !info[IFLA_INFO_SLAVE_DATA])
+		return false;
+	netlink_parse_rtattr_nested(slave, IFLA_BOND_SLAVE_MAX, info[IFLA_INFO_SLAVE_DATA]);
+	state = slave[IFLA_BOND_SLAVE_AD_ACTOR_OPER_PORT_STATE];
+	return state && RTA_PAYLOAD(state) >= sizeof(uint8_t) &&
+	       !CHECK_FLAG(*(uint8_t *)RTA_DATA(state), LACP_STATE_DEFAULTED | LACP_STATE_EXPIRED);
+}
+
 static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct admin_link *link = arg;
@@ -167,22 +184,25 @@ static int admin_look_answer(struct nlmsghdr *h, int startup, void *arg)
 	link->reading.mark = tb[IFLA_PROP_LIST] && admin_read_mark(link->ifp, tb[IFLA_PROP_LIST]);
 	link->reading.placed = admin_read_placed(link->ifp, tb, info);
 	link->reading.loss = admin_read_loss(info);
+	link->carrier = CHECK_FLAG(ifi->ifi_flags, IFF_LOWER_UP);
+	link->partner = link->carrier && admin_read_partner(info);
 	return 0;
 }
 
-static struct zebra_admin_reading admin_look(const struct interface *ifp)
+static struct admin_link admin_look(const struct interface *ifp)
 {
 	struct admin_link link = { .ifp = ifp };
 	struct admin_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
 
 	if (admin_talk(ifp, &msg, RTM_GETLINK, admin_look_answer, &link))
-		link.reading.ok = false;
-	return link.reading;
+		return (struct admin_link){ .ifp = ifp };
+	return link;
 }
 
 struct admin_bond {
 	bool carrier;
 	bool monitors; /* it looks at the links of its members, by itself or with ARP */
+	bool lacp;
 };
 
 static int admin_bond_answer(struct nlmsghdr *h, int startup, void *arg)
@@ -203,6 +223,9 @@ static int admin_bond_answer(struct nlmsghdr *h, int startup, void *arg)
 		return 0;
 	netlink_parse_rtattr_nested(data, IFLA_BOND_MAX, info[IFLA_INFO_DATA]);
 	bond->carrier = CHECK_FLAG(ifi->ifi_flags, IFF_LOWER_UP);
+	bond->lacp = data[IFLA_BOND_MODE] &&
+		     RTA_PAYLOAD(data[IFLA_BOND_MODE]) >= sizeof(uint8_t) &&
+		     *(uint8_t *)RTA_DATA(data[IFLA_BOND_MODE]) == BOND_MODE_8023AD;
 	if (admin_read_u32(data[IFLA_BOND_MIIMON], &miimon) &&
 	    admin_read_u32(data[IFLA_BOND_ARP_INTERVAL], &arp_interval))
 		bond->monitors = miimon || arp_interval;
@@ -216,6 +239,39 @@ bool zebra_if_bond_can_pass(const struct interface *ifp, bool members)
 
 	(void)admin_talk(ifp, &msg, RTM_GETLINK, admin_bond_answer, &bond);
 	return members ? bond.monitors : bond.carrier;
+}
+
+void zebra_if_bond_lacp(const struct interface *ifp, const struct list *members, bool *lacp,
+			bool *partner)
+{
+	struct admin_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
+	const struct listnode *node;
+	const struct zebra_if *member;
+	struct admin_bond bond = {};
+
+	*lacp = *partner = false;
+	if (admin_talk(ifp, &msg, RTM_GETLINK, admin_bond_answer, &bond) || !bond.lacp)
+		return;
+	*lacp = true;
+	if (members)
+		for (ALL_LIST_ELEMENTS_RO(members, node, member))
+			*partner |= admin_look(member->ifp).partner;
+}
+
+void zebra_if_links_down(const struct list *members, bool *down, bool *no_link)
+{
+	const struct listnode *node;
+	const struct zebra_if *member;
+	struct admin_link link;
+
+	*down = *no_link = true;
+	if (!members)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(members, node, member)) {
+		link = admin_look(member->ifp);
+		*down &= link.reading.ok && !link.reading.up;
+		*no_link &= link.reading.ok && !(link.reading.up && link.carrier);
+	}
 }
 
 static int admin_write_mark(const struct interface *ifp, bool on, const char *name)
@@ -316,6 +372,7 @@ static void admin_event(struct interface *ifp, const struct zebra_admin_event *e
 		.open_question = admin_open_question(ifp, event->type),
 		.starts_or_ends = admin_starts_or_ends(),
 	};
+	const bool beside = zebra_admin_holds_beside(&zif->admin, ZEBRA_ADMIN_SIGNAL);
 	struct zebra_admin_event ev = *event;
 	enum zebra_admin_op op;
 	int64_t now;
@@ -323,7 +380,7 @@ static void admin_event(struct interface *ifp, const struct zebra_admin_event *e
 	while ((op = zebra_admin_step(&zif->admin, &ev, &env, admin_now())) != ZEBRA_ADMIN_NOTHING) {
 		if (op == ZEBRA_ADMIN_LOOK) {
 			ev = (struct zebra_admin_event){ .type = ZEBRA_ADMIN_EV_READING,
-							 .reading = admin_look(ifp) };
+							 .reading = admin_look(ifp).reading };
 		} else {
 			ev = (struct zebra_admin_event){ .type = ZEBRA_ADMIN_EV_DONE,
 							 .error = admin_write(ifp, op) };
@@ -335,6 +392,9 @@ static void admin_event(struct interface *ifp, const struct zebra_admin_event *e
 	if (zif->admin.timer_at)
 		event_add_timer_msec(zrouter.master, admin_timer, ifp,
 				     MAX(zif->admin.timer_at - now, 0), &zif->admin_timer);
+	/* whether its segment can serve the port stands on that */
+	if (beside != zebra_admin_holds_beside(&zif->admin, ZEBRA_ADMIN_SIGNAL))
+		zebra_evpn_mh_member_held(ifp);
 }
 
 void zebra_if_admin_event(struct interface *ifp, enum zebra_admin_event_type type)
@@ -342,8 +402,11 @@ void zebra_if_admin_event(struct interface *ifp, enum zebra_admin_event_type typ
 	const struct zebra_admin_event ev = { .type = type };
 
 	/* its bond says nothing of it if it does not look at links */
-	if (type == ZEBRA_ADMIN_EV_LINK)
+	if (type == ZEBRA_ADMIN_EV_LINK) {
 		zebra_l2_bond_member_told(ifp);
+		/* protodown can have begun or ended */
+		zebra_evpn_mh_member_held(ifp);
+	}
 	/* every link is looked at when the start is over */
 	if (type != ZEBRA_ADMIN_EV_FOUND || admin_started)
 		admin_event(ifp, &ev);
@@ -362,6 +425,8 @@ static const char *admin_reason_str(enum zebra_admin_reason reason)
 		return "startup-delay";
 	case ZEBRA_ADMIN_UPLINKS:
 		return "uplinks-down";
+	case ZEBRA_ADMIN_SIGNAL:
+		return "other-node-serves";
 	case ZEBRA_ADMIN_REASONS:
 		break;
 	}
