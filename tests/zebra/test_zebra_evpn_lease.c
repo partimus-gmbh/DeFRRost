@@ -521,6 +521,11 @@ static void text_cases(void)
 	check("and puts its own process into it",
 	      zevpn_closing_next(&found) == ZEVPN_CLOSING_WRITE);
 	darr_free(text);
+
+	text = zevpn_closing_text(&closing, 4711, 0);
+	check("a process is named with the time it began alone, or not at all",
+	      strstr(text, FILE_HEAD "# port 7 bond1.7\n") == text);
+	darr_free(text);
 	zevpn_closing_fini(&closing);
 	zevpn_closing_fini(&found);
 

@@ -21,8 +21,7 @@ SCRIPT = os.path.join(HERE, "..", "..", "tools", "frrcommon.sh.in")
 
 # the file of zebra, for one port
 CLOSING = """# zebra: closes the ports of single-active Ethernet segments
-# process %d %d
-# port 7 bond1
+%s# port 7 bond1
 qdisc add dev bond1 clsact
 filter replace dev bond1 ingress chain 0 protocol 802.1Q pref 18 handle 0x60030001 flower action drop
 filter replace dev bond1 ingress chain 0 protocol all pref 19 handle 0x60030001 flower action drop
@@ -61,6 +60,7 @@ class Daemon:
         self.process = None
         (path / "daemons").write_text("bgpd=yes\n")
         (path / "bin").mkdir()
+        self.links = {"lo": 1}
         self.put_tc()
         self.put_ip()
         with open(SCRIPT) as script:
@@ -78,10 +78,36 @@ class Daemon:
         tool.write_text("#!/bin/bash\ncd %s\n%s" % (self.path, text))
         tool.chmod(0o755)
 
+    def common(self, old, new):
+        "The script with another text at one place"
+        script = self.path / "frrcommon.sh"
+        text = script.read_text()
+        assert old in text
+        script.write_text(text.replace(old, new))
+
+    def put_dump(self):
+        "What the kernel says of all devices. One on top of another has that one in it."
+        (self.path / "links").write_text(
+            "".join(
+                "%d: %s%s: <BROADCAST,UP> mtu 1500 \\    link/ether 02:00:00:00:00:01\n"
+                % (ifindex, name, "@if5" if ifindex > 9 else "")
+                for name, ifindex in self.links.items()
+            )
+        )
+
     def rename_link(self, name, to):
         (self.path / "net" / name).rename(self.path / "net" / to)
+        self.links[to] = self.links.pop(name)
+        self.put_dump()
+
+    def end_link(self, name):
+        shutil.rmtree(self.path / "net" / name)
+        del self.links[name]
+        self.put_dump()
 
     def put_link(self, name, ifindex, members=()):
+        self.links[name] = ifindex
+        self.put_dump()
         link = self.path / "net" / name
         link.mkdir(parents=True)
         (link / "ifindex").write_text("%d\n" % ifindex)
@@ -121,12 +147,15 @@ class Daemon:
         )
         (self.path / ("rows.%s" % name)).write_text(text)
 
-    def put_ip(self, works=True):
-        "It writes down what it was called with. A link that it sets down is down."
+    def put_ip(self, works=True, dumps="cat links; exit"):
+        """
+        It writes down what it was called with, but for the dumps. A link that it sets down
+        is down.
+        """
         down = 'for link in net/*; do [ "$link" = "net/$4" ] && echo 0x1002 > "$link/flags"; done\n'
         self.put_tool(
             "ip",
-            'echo "$@" >> ip.log\n'
+            'if [ "$*" = "-o link" ]; then %s; fi\n' % dumps + 'echo "$@" >> ip.log\n'
             '[ "$1 $2 $5" = "link set down" ] || exit 0\n%s'
             % (down if works else "exit 2\n"),
         )
@@ -156,9 +185,10 @@ class Daemon:
             return int(stat.read().rpartition(")")[2].split()[19])
 
     def port_open(self, began=None):
-        "The file of a zebra with the number of the process, that began then."
+        "The file of a zebra with the number of the process, that began then. False: it has no time"
         began = self.began() if began is None else began
-        (self.path / "evpn-closed.tc").write_text(CLOSING % (self.process.pid, began))
+        process = "# process %d %d\n" % (self.process.pid, began) if began else ""
+        (self.path / "evpn-closed.tc").write_text(CLOSING % process)
 
     def stop(self, *args):
         "The exit code of the script, what it said, and how long it took."
@@ -383,14 +413,7 @@ def test_the_stop_of_all_fails_with_an_open_port(daemon, closes, told):
         daemon.put_tc((OPEN, OPEN))
         daemon.put_ip(works=False)
         dead_with_an_open_port(daemon)
-    done = subprocess.run(
-        ["bash", "-c", ". ./frrcommon.sh; all_stop --reallyall; exit %s" % told],
-        cwd=daemon.path,
-        env={"PATH": os.environ["PATH"], "FRR_NO_ROOT": "yes"},
-        timeout=60,
-        check=False,
-    )
-    assert done.returncode == (0 if closes else 1)
+    assert stop_all(daemon, told) == (0 if closes else 1)
 
 
 def test_a_port_with_another_name(daemon):
@@ -428,7 +451,7 @@ def test_the_name_of_a_port_is_that_of_another_device(daemon):
 def test_a_port_is_gone_and_another_device_has_its_name(daemon):
     daemon.put_tc((OPEN, OPEN))
     dead_with_an_open_port(daemon)
-    shutil.rmtree(daemon.path / "net" / "bond1")
+    daemon.end_link("bond1")
     daemon.put_link("bond1", 9)
     daemon.stop("zebra")
     assert daemon.tc_ports() == set()
@@ -477,10 +500,132 @@ def test_another_process_gets_the_number_while_the_script_waits(daemon):
     assert seconds < 2
 
 
+def stop_all(daemon, told):
+    "The exit code of a script that stops all daemons and ends with told"
+    return subprocess.run(
+        ["bash", "-c", ". ./frrcommon.sh; all_stop --reallyall; exit %s" % told],
+        cwd=daemon.path,
+        env={"PATH": os.environ["PATH"], "FRR_NO_ROOT": "yes"},
+        timeout=60,
+        check=False,
+    ).returncode
+
+
+def test_the_name_of_a_port_cannot_be_read_from_its_files(daemon):
+    "As while somebody renames it: its directory is another one from one moment to the next."
+    dead_with_an_open_port(daemon)
+    (daemon.path / "net" / "bond1" / "ifindex").unlink()
+    _, said, _ = daemon.stop("zebra")
+    assert daemon.tc_ports() == {"bond1"}
+    assert "they are closed now" in said
+
+
+def test_a_port_on_top_of_another_device(daemon):
+    "The kernel's name of it is told with the device below."
+    daemon.end_link("bond1")
+    daemon.put_link("bond1", 17)
+    daemon.start("zebra", STANDS)
+    daemon.port_open()
+    closing = daemon.path / "evpn-closed.tc"
+    closing.write_text(closing.read_text().replace("# port 7 ", "# port 17 "))
+    daemon.kill()
+    _, said, _ = daemon.stop("zebra")
+    assert daemon.tc_ports() == {"bond1"}
+    assert "they are closed now" in said
+
+
+INTERRUPTED = "echo 'Dump was interrupted and may be inconsistent.' >&2; grep -v bond1 links; exit"
+
+
+@pytest.mark.parametrize(
+    "dumps", ["exit 1", "exit 0", INTERRUPTED], ids=["fails", "empty", "interrupted"]
+)
+def test_the_kernel_does_not_say_which_ports_there_are(daemon, dumps):
+    "A port without a name is gone only when the kernel has told of all devices."
+    daemon.put_ip(dumps=dumps)
+    dead_with_an_open_port(daemon)
+    code, said, _ = daemon.stop("zebra")
+    assert "they are closed now" not in said
+    assert (
+        "port with index 7 of a single-active Ethernet segment may still be OPEN"
+        in said
+    )
+    assert code == 3
+
+
+def test_the_kernel_says_it_when_it_is_asked_again(daemon):
+    once = "if [ ! -e asked ]; then touch asked; %s; fi; cat links; exit" % INTERRUPTED
+    daemon.put_ip(dumps=once)
+    dead_with_an_open_port(daemon)
+    _, said, _ = daemon.stop("zebra")
+    assert daemon.tc_ports() == {"bond1"}
+    assert "they are closed now" in said
+
+
+@pytest.mark.parametrize("told", ["$?", "${still_running:-0}"], ids=["status", "word"])
+def test_the_state_of_a_link_cannot_be_read(daemon, told):
+    "It is not taken for down, and the stop goes on to its end."
+    daemon.put_tc((OPEN, OPEN))
+    dead_with_an_open_port(daemon)
+    flags = daemon.path / "net" / "bond1" / "flags"
+    flags.unlink()
+    flags.mkdir()
+    assert stop_all(daemon, told) == 1
+
+
+@pytest.mark.parametrize("unknown", ["file", "kernel"])
+def test_nobody_knows_when_zebra_began(daemon, unknown):
+    "Then its number alone says who it is: it gets its signal, and the script waits for its end."
+    if unknown == "kernel":
+        daemon.common("/proc/$1/stat", "%s/none" % daemon.path)
+    daemon.start("zebra", CLOSES.replace("rm", "sleep 1; rm"))
+    daemon.port_open(began=False if unknown == "file" else None)
+    code, said, _ = daemon.stop("zebra")
+    assert "another process" not in said
+    assert not daemon.lives()
+    assert daemon.tc_calls() == []
+    assert code == 0
+
+
+def outlives_the_stop(daemon):
+    "A zebra that hangs in the kernel does not even end when it is killed."
+    daemon.common("kill -KILL", "true")
+    daemon.common("cnt=1200", "cnt=25")
+    daemon.start("zebra", STANDS)
+    daemon.port_open()
+
+
+def test_zebra_still_runs_with_an_open_port(daemon):
+    outlives_the_stop(daemon)
+    code, said, _ = daemon.stop("zebra")
+    assert daemon.lives()
+    assert daemon.tc_calls() == []
+    assert "still running" in said
+    assert "a port of a single-active Ethernet segment may still be OPEN" in said
+    assert code == 3
+
+
+@pytest.mark.parametrize("told", ["$?", "${still_running:-0}"], ids=["status", "word"])
+def test_the_stop_of_all_fails_when_zebra_still_runs_with_an_open_port(daemon, told):
+    outlives_the_stop(daemon)
+    assert stop_all(daemon, told) == 1
+
+
+def test_zebra_still_runs_and_its_ports_are_closed(daemon):
+    "Its core takes longer than the script waits."
+    outlives_the_stop(daemon)
+    (daemon.path / "status").write_text("Name:\tzebra\nCoreDumping:\t1\n")
+    code, said, _ = daemon.stop("zebra")
+    assert daemon.lives()
+    assert "they are closed now" in said
+    assert "may still be OPEN" not in said
+    assert code == 1
+
+
 def test_a_port_that_is_gone(daemon):
     daemon.put_tc((OPEN, OPEN))
     dead_with_an_open_port(daemon)
-    shutil.rmtree(daemon.path / "net" / "bond1")
+    daemon.end_link("bond1")
     _, said, _ = daemon.stop("zebra")
     assert daemon.calls("ip") == []
     assert "they are closed now" in said
