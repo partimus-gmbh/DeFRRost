@@ -174,18 +174,10 @@ static void l2_local_mac_take(struct hash_bucket *bucket, void *arg)
  */
 static void l2_hosts_end(struct zebra_evpn *zevpn, bool with_macs)
 {
-	struct ipaddr *ips = NULL, *ip;
 	struct ethaddr *macs = NULL, *macaddr;
-	struct zebra_neigh *n;
 	struct zebra_mac *mac;
 
-	frr_each (zebra_neigh_db, zevpn->neigh_table, n)
-		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) &&
-		    !CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
-			*darr_append(ips) = n->ip;
-	darr_foreach_p (ips, ip)
-		zebra_evpn_neigh_del_ip(zevpn, ip);
-	darr_free(ips);
+	zebra_evpn_neigh_hosts_end(zevpn, 0);
 	if (!with_macs)
 		return;
 

@@ -567,51 +567,71 @@ void zevpn_hosts_end(struct zebra_evpn_es_evi *es_evi)
 
 /* ---- the form of the port ---- */
 
+/* A MAC here, by name: an address that ends can take it along */
+struct hosts_name {
+	struct zebra_evpn *zevpn;
+	struct ethaddr mac;
+};
+
+static struct zebra_mac *hosts_mac_here(const struct hosts_name *name)
+{
+	struct zebra_mac *mac = zebra_evpn_mac_lookup(name->zevpn, &name->mac);
+
+	return mac && zevpn_mac_is_here(&mac->own) ? mac : NULL;
+}
+
 /*
  * What the peers of the segment have a part in ends at once and nothing is held for them:
  * the ordinary end of a peer's route waits minutes for the host to speak, and a host that
  * nobody has heard here would be announced from a closed port meanwhile. An address that
  * the host has not said here goes, with bgpd's route of it.
  */
-static void hosts_peers_end(struct zebra_mac *mac)
+static void hosts_peers_end(const struct hosts_name *name)
 {
-	struct listnode *node, *nnode;
+	struct zebra_mac *mac = hosts_mac_here(name);
+	struct ipaddr *addresses = NULL, *ip;
+	struct listnode *node;
 	struct zebra_neigh *n;
 
-	for (ALL_LIST_ELEMENTS(mac->neigh_list, node, nnode, n)) {
-		if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL))
+	if (!mac)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(mac->neigh_list, node, n)) {
+		if (!zaddr_is_judged(n))
 			continue;
-		/* the end of a peer's route in front of this can have taken its mark already */
-		if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE)) {
-			zebra_evpn_neigh_clear_sync_info(n);
-			zaddr_look(n);
-			continue;
-		}
-		zebra_evpn_neigh_clear_sync_info(n);
-		zebra_evpn_neigh_del(mac->zevpn, n);
+		zaddr_hold_ends(n);
+		*darr_append(addresses) = n->ip;
 	}
-	zebra_evpn_mac_peers_end(mac);
+	darr_foreach_p (addresses, ip)
+		zaddr_look(name->zevpn, ip);
+	mac = hosts_mac_here(name);
+	if (mac)
+		zebra_evpn_mac_peers_end(mac);
+	/* bgpd loses those of a MAC that has ended in front of the word on the form */
+	darr_foreach_p (addresses, ip)
+		zaddr_take_turn(name->zevpn, ip);
+	darr_free(addresses);
 }
 
 void zevpn_hosts_form_changed(struct zebra_evpn_es *es)
 {
 	const bool closed = zebra_evpn_es_dp_closed(es);
-	struct zebra_mac **macs = NULL, **i, *mac;
+	struct hosts_name *names = NULL, *name;
+	const struct zebra_mac *mac;
 	struct listnode *node;
 
 	if (es->hosts_closed == closed)
 		return;
 	es->hosts_closed = closed;
 	/* each VLAN has made its step: no turn ends what comes here, and no look of before counts */
-	zebra_evpn_rcv_segment_changed(es);
+	zebra_evpn_rcv_segment_changed(&es->esi);
 	if (!closed)
 		return;
 	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
 		if (zevpn_mac_is_here(&mac->own))
-			*darr_append(macs) = mac;
-	darr_foreach_p (macs, i)
-		hosts_peers_end(*i);
-	darr_free(macs);
+			*darr_append(names) = (struct hosts_name){ mac->zevpn, mac->macaddr };
+	darr_foreach_p (names, name)
+		hosts_peers_end(name);
+	darr_free(names);
 }
 
 /* ---- the rows of the bridge ---- */

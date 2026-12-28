@@ -57,7 +57,7 @@ struct zaddr_place {
 	bool heard;
 	/* a number of the segment that has it, 0 for none */
 	uint32_t segment;
-	/* bgpd has the segment: a peer's word on it is taken */
+	/* a peer's word on it is taken: bgpd has the segment, and the port shares its hosts */
 	bool segment_ready;
 };
 

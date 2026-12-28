@@ -17,6 +17,7 @@
 #include "zebra/debug.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_addr_look.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
@@ -221,6 +222,12 @@ static struct zebra_evpn_rcv_route *zebra_evpn_rcv_route_find(struct zebra_evpn 
 	return zebra_evpn_rcv_routes_find(&zevpn->rcv.routes, &ref);
 }
 
+const struct zebra_evpn_rcv_route *zebra_evpn_rcv_of_address(struct zebra_evpn *zevpn,
+							     const struct ipaddr *ip)
+{
+	return zebra_evpn_rcv_route_find(zevpn, NULL, ip);
+}
+
 static void zebra_evpn_rcv_route_free(struct zebra_evpn *zevpn, struct zebra_evpn_rcv_route *r)
 {
 	zebra_evpn_rcv_routes_del(&zevpn->rcv.routes, r);
@@ -264,24 +271,40 @@ static uint8_t zebra_evpn_rcv_outcome(const struct zebra_evpn *zevpn,
  * Bring what is installed for r in line with what zebra makes of it now.
  * old is r as it was installed when r changed, NULL if only the rules did.
  * A changed outcome, or a sync entry of another MAC, goes before the new
- * one comes: a remote entry moves to its new MAC by itself.
+ * one comes: a remote entry moves to its new MAC by itself. The entry of an
+ * address with a sync route is made by the look at the end.
  */
 static void zebra_evpn_rcv_route_apply(struct zebra_evpn *zevpn, struct zebra_evpn_rcv_route *r,
 				       const struct zebra_evpn_rcv_route *old)
 {
 	uint8_t now = zebra_evpn_rcv_outcome(zevpn, r);
 	bool moved = old && memcmp(&old->mac, &r->mac, ETH_ALEN);
+	const bool of_address = !IS_IPADDR_NONE(&r->ip);
 
+	/* a segment that bgpd does not have takes no word, that is not the peer's doing */
+	if (of_address && (now != ZEBRA_EVPN_RCV_NONE || r->refused) &&
+	    (now != ZEBRA_EVPN_RCV_SYNC || CHECK_FLAG(r->flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT)))
+		zaddr_peer_ends(zevpn, old ? old : r);
 	if (r->applied != ZEBRA_EVPN_RCV_NONE &&
 	    (r->applied != now || (moved && now == ZEBRA_EVPN_RCV_SYNC)))
 		zebra_evpn_rcv_route_uninstall(zevpn, old ? old : r);
 	r->applied = now;
 	if (now != ZEBRA_EVPN_RCV_NONE)
 		zebra_evpn_rcv_route_install(zevpn, r);
+	if (of_address)
+		zaddr_look(zevpn, &r->ip);
+}
+
+void zebra_evpn_rcv_in_force(struct zebra_evpn *zevpn, const struct zebra_evpn_rcv_route *r)
+{
+	if (r->applied == ZEBRA_EVPN_RCV_REMOTE)
+		zebra_evpn_rcv_route_install(zevpn, r);
 }
 
 struct rcv_segment {
-	const struct zebra_evpn_es *es;
+	const esi_t *esi;
+	/* its port shares no hosts with the peers */
+	bool closed;
 	/* a darr */
 	struct zebra_evpn_rcv_route **routes;
 };
@@ -290,19 +313,33 @@ static void zebra_evpn_rcv_segment_evpn(struct zebra_evpn *zevpn, void *arg)
 {
 	struct rcv_segment *segment = arg;
 	struct zebra_evpn_rcv_route *r, **i;
+	uint8_t now;
 
-	frr_each (zebra_evpn_rcv_routes, &zevpn->rcv.routes, r)
-		if (CHECK_FLAG(r->flags, ZEBRA_MACIP_TYPE_SYNC_PATH) &&
-		    !memcmp(&r->esi, &segment->es->esi, sizeof(r->esi)))
-			*darr_append(segment->routes) = r;
+	/* that of a MAC in front of those of its addresses */
+	frr_each (zebra_evpn_rcv_bymac, &zevpn->rcv.bymac, r) {
+		if (!CHECK_FLAG(r->flags, ZEBRA_MACIP_TYPE_SYNC_PATH) ||
+		    memcmp(&r->esi, segment->esi, sizeof(r->esi)))
+			continue;
+		now = zebra_evpn_rcv_outcome(zevpn, r);
+		if (now == r->applied)
+			continue;
+		/*
+		 * A segment that bgpd has lost alone still reaches the MACs of its peers: bgpd
+		 * says anew where they are, or that they end
+		 */
+		if (now == ZEBRA_EVPN_RCV_NONE && IS_IPADDR_NONE(&r->ip) && !segment->closed)
+			continue;
+		*darr_append(segment->routes) = r;
+	}
 	darr_foreach_p (segment->routes, i)
 		zebra_evpn_rcv_route_apply(zevpn, *i, NULL);
 	darr_reset(segment->routes);
 }
 
-void zebra_evpn_rcv_segment_changed(const struct zebra_evpn_es *es)
+void zebra_evpn_rcv_segment_changed(const esi_t *esi)
 {
-	struct rcv_segment segment = { .es = es };
+	const struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
+	struct rcv_segment segment = { .esi = esi, .closed = es && zebra_evpn_es_dp_closed(es) };
 
 	zevpn_l2_walk(zebra_evpn_rcv_segment_evpn, &segment);
 	darr_free(segment.routes);
@@ -330,6 +367,8 @@ void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *m
 	const char *ifname;
 	bool quiet, had;
 
+	if (ip)
+		zaddr_take_turn(zevpn, ip);
 	r = zebra_evpn_rcv_route_find(zevpn, mac, ip);
 	had = !!r;
 	if (r && session < r->session)
@@ -401,8 +440,12 @@ static bool zebra_evpn_rcv_entry_is_of(struct zebra_evpn *zevpn, const struct et
 void zebra_evpn_rcv_remote_del(struct zebra_evpn *zevpn, const struct ethaddr *mac,
 			       const struct ipaddr *ip, const struct ipaddr *vtep, uint32_t session)
 {
-	struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_route_find(zevpn, mac, ip);
 	uint16_t ipa_len = ip ? zebra_evpn_rcv_ipa_len(ip) : 0;
+	struct zebra_evpn_rcv_route *r;
+
+	if (ip)
+		zaddr_take_turn(zevpn, ip);
+	r = zebra_evpn_rcv_route_find(zevpn, mac, ip);
 
 	/* nothing kept (an entry from before a graceful restart): take it out */
 	if (!r) {
@@ -416,9 +459,13 @@ void zebra_evpn_rcv_remote_del(struct zebra_evpn *zevpn, const struct ethaddr *m
 		return;
 	/* BGP has no path for the prefix any more: the kept route goes */
 	if (!memcmp(&r->mac, mac, ETH_ALEN)) {
+		if (ip)
+			zaddr_peer_ends(zevpn, r);
 		if (r->applied != ZEBRA_EVPN_RCV_NONE)
 			zebra_evpn_rcv_route_uninstall(zevpn, r);
 		zebra_evpn_rcv_route_free(zevpn, r);
+		if (ip)
+			zaddr_look(zevpn, ip);
 		return;
 	}
 	/*
@@ -428,6 +475,8 @@ void zebra_evpn_rcv_remote_del(struct zebra_evpn *zevpn, const struct ethaddr *m
 	zebra_evpn_rem_macip_uninstall(zevpn, mac, ipa_len, ip, vtep);
 	if (r->applied != ZEBRA_EVPN_RCV_NONE)
 		zebra_evpn_rcv_route_install(zevpn, r);
+	if (ip)
+		zaddr_look(zevpn, ip);
 }
 
 /* The routes kept for mac (ip NULL) or ip, MAC-only first. */
@@ -490,8 +539,23 @@ void zebra_evpn_rcv_owner_taking(struct zebra_evpn *zevpn, const struct ethaddr 
 	darr_foreach_p (rs, rp) {
 		(*rp)->refused = true;
 		(*rp)->applied = ZEBRA_EVPN_RCV_NONE;
+		if (!IS_IPADDR_NONE(&(*rp)->ip))
+			zaddr_note(zevpn, &(*rp)->ip);
 	}
 	darr_free(rs);
+}
+
+void zebra_evpn_rcv_note_addresses(struct zebra_evpn *zevpn, const struct ethaddr *mac)
+{
+	struct zebra_evpn_rcv_route ref = { .mac = *mac, .ip.ipa_type = IPADDR_NONE }, *r, *from;
+
+	from = zebra_evpn_rcv_bymac_find_gteq(&zevpn->rcv.bymac, &ref);
+	frr_each_from (zebra_evpn_rcv_bymac, &zevpn->rcv.bymac, r, from) {
+		if (memcmp(&r->mac, mac, ETH_ALEN))
+			break;
+		if (!IS_IPADDR_NONE(&r->ip) && r->applied == ZEBRA_EVPN_RCV_SYNC)
+			zaddr_note(zevpn, &r->ip);
+	}
 }
 
 /* Judge the routes anew, and free the darr of them */
@@ -553,14 +617,6 @@ void zebra_evpn_rcv_owners_changed(struct zebra_evpn *zevpn, const struct zown_n
 				*darr_append(noted.rs) = r;
 	}
 	zebra_evpn_rcv_judge(zevpn, noted.rs);
-}
-
-void zebra_evpn_rcv_address_let_go(struct zebra_evpn *zevpn, const struct ipaddr *ip)
-{
-	struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_route_find(zevpn, NULL, ip);
-
-	if (r && r->applied != ZEBRA_EVPN_RCV_NONE && !zebra_evpn_neigh_lookup(zevpn, ip))
-		zebra_evpn_rcv_route_install(zevpn, r);
 }
 
 bool zebra_evpn_rcv_neigh_claimed(struct zebra_evpn *zevpn, const struct zebra_neigh *n)
@@ -658,8 +714,12 @@ bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct zebra_n
 	 * which makes the neighbor its own again.
 	 */
 	zebra_evpn_rcv_refuse(zevpn, reason, mac, ip, NULL, NULL);
-	if (owner && !(n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)))
-		zebra_evpn_rcv_route_install(zevpn, owner);
+	if (owner && !(n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE))) {
+		/* the row that the host spoke in names another MAC now */
+		if (n && zaddr_is_judged(n))
+			n->host = ZADDR_HOST_NONE;
+		zaddr_look(zevpn, ip);
+	}
 	zneigh_refused(zevpn->binding, ip, mac);
 	return true;
 }
@@ -907,7 +967,15 @@ static void zebra_evpn_rcv_empty(struct zebra_evpn *zevpn)
 void zebra_evpn_rcv_flush(struct zebra_evpn *zevpn)
 {
 	bool had = zebra_evpn_rcv_macs_count(&zevpn->rcv.macs);
+	struct zebra_evpn_rcv_route *r;
 
+	/* as if each peer had taken its word back */
+	frr_each (zebra_evpn_rcv_bymac, &zevpn->rcv.bymac, r) {
+		if (IS_IPADDR_NONE(&r->ip) || r->applied != ZEBRA_EVPN_RCV_SYNC)
+			continue;
+		zaddr_peer_ends(zevpn, r);
+		zaddr_note(zevpn, &r->ip);
+	}
 	zebra_evpn_rcv_empty(zevpn);
 	zebra_evpn_rcv_macs_init(&zevpn->rcv.macs);
 	zebra_evpn_rcv_routes_init(&zevpn->rcv.routes);

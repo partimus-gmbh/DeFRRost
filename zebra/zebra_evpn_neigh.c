@@ -8,6 +8,7 @@
 
 #include <linux/neighbour.h>
 
+#include "darr.h"
 #include "hash.h"
 #include "interface.h"
 #include "jhash.h"
@@ -225,7 +226,7 @@ static void zebra_evpn_neigh_dad_settle(struct zebra_evpn *zevpn, struct zebra_n
 			n->loc_seq = 0;
 		}
 	}
-	zaddr_look(n);
+	zaddr_tell(n);
 }
 
 void zebra_evpn_neigh_dad_release(struct zebra_evpn *zevpn, struct zebra_neigh *n)
@@ -279,52 +280,21 @@ void zebra_evpn_sync_neigh_static_chg(struct zebra_neigh *n, bool old_n_static, 
 			new_mac_static ? " new_mac_static" : "", caller);
 }
 
-/* Neigh hold timer is used to age out peer-active flag.
- *
- * During this wait time we expect the dataplane component or an
- * external neighmgr daemon to probe existing hosts to independently
- * establish their presence on the ES.
+/*
+ * The words on the address of n end but for the kept route: another one has it now, or its
+ * MAC is another one. While n is linked the count at its MAC goes along
  */
-static void zebra_evpn_neigh_hold_exp_cb(struct event *t)
+static void zebra_evpn_neigh_words_end(struct zebra_neigh *n)
 {
-	struct zebra_neigh *n;
-	bool old_n_static;
-	bool new_n_static;
+	const bool was_static = zebra_evpn_neigh_is_static(n);
 
-	n = EVENT_ARG(t);
-	/* the purpose of the hold timer is to age out the peer-active
-	 * flag
-	 */
-	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE))
-		return;
-
-	old_n_static = zebra_evpn_neigh_is_static(n);
-	UNSET_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE);
-	new_n_static = zebra_evpn_neigh_is_static(n);
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
-		zlog_debug("sync-neigh vni %u ip %pIA mac %pEA 0x%x hold expired",
-			   n->zevpn ? n->zevpn->vni : 0, &n->ip, &n->emac, n->flags);
-
-	/* re-program the local neigh in the dataplane if the neigh is no
-	 * longer static
-	 */
-	if (old_n_static != new_n_static)
-		zebra_evpn_sync_neigh_static_chg(n, old_n_static, new_n_static, __func__);
-
-	zaddr_look(n);
-}
-
-static inline void zebra_evpn_neigh_start_hold_timer(struct zebra_neigh *n)
-{
-	if (event_is_scheduled(n->hold_timer))
-		return;
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH && n->zevpn)
-		zlog_debug("sync-neigh vni %u ip %pIA mac %pEA 0x%x hold start",
-			   n->zevpn->vni, &n->ip, &n->emac, n->flags);
-	event_add_timer(zrouter.master, zebra_evpn_neigh_hold_exp_cb, n,
-			zmh_info->neigh_hold_time, &n->hold_timer);
+	n->host = ZADDR_HOST_NONE;
+	n->host_router = false;
+	n->said = false;
+	zaddr_hold_ends(n);
+	UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS | ZEBRA_NEIGH_ES_PEER_ROUTER |
+				     ZEBRA_NEIGH_LOCAL_INACTIVE);
+	zebra_evpn_sync_neigh_static_chg(n, was_static, false, __func__);
 }
 
 /* Unlink the neighbor from its MAC: sync-ref accounting and neigh_list
@@ -363,31 +333,6 @@ static void zebra_evpn_local_neigh_deref_mac(struct zebra_neigh *n)
 	zebra_evpn_local_neigh_unlink_mac(n);
 	if (mac)
 		zebra_evpn_deref_ip2mac(zevpn, mac);
-}
-
-bool zebra_evpn_neigh_is_bgp_seq_ok(struct zebra_evpn *zevpn, struct zebra_neigh *n,
-				    const struct ethaddr *macaddr, uint32_t seq, uint8_t arp_nd,
-				    bool sync)
-{
-	bool is_local = CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL);
-	uint32_t tmp_seq = is_local ? n->loc_seq : n->rem_seq;
-	bool told = is_local && zebra_evpn_neigh_is_ready_for_bgp(n);
-	bool takes;
-
-	/* the numbers are of one MAC's moves, the address is bound to the other */
-	if (memcmp(&n->emac, macaddr, ETH_ALEN) && zebra_evpn_rcv_immutable(&n->ip, arp_nd))
-		return true;
-
-	takes = zneigh_route_may_take(n, told, macaddr, seq);
-	if (seq < tmp_seq && (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH || IS_ZEBRA_DEBUG_VXLAN))
-		zlog_debug("%s-macip %s vni %u %s mac %pEA IP %pIA lower seq %u f 0x%x",
-			   sync ? "sync" : "remote",
-			   !takes     ? "ignore"
-			   : is_local ? "not ready"
-				      : "accept",
-			   zevpn->vni, is_local ? "local" : "remote", macaddr, &n->ip, tmp_seq,
-			   n->flags);
-	return takes;
 }
 
 /*
@@ -442,8 +387,7 @@ int zebra_evpn_neigh_del(struct zebra_evpn *zevpn, struct zebra_neigh *n)
 	/* Cancel auto recovery */
 	event_cancel(&n->dad_ip_auto_recovery_timer);
 
-	/* Cancel proxy hold timer */
-	zebra_evpn_neigh_stop_hold_timer(n);
+	zaddr_hold_ends(n);
 
 	/* Free the VNI hash entry and allocated memory. */
 	zebra_neigh_db_del(zevpn->neigh_table, n);
@@ -453,217 +397,29 @@ int zebra_evpn_neigh_del(struct zebra_evpn *zevpn, struct zebra_neigh *n)
 	return 0;
 }
 
-void zebra_evpn_sync_neigh_del(struct zebra_neigh *n)
+struct zebra_neigh *zebra_evpn_neigh_of_peer(struct zebra_evpn *zevpn, struct zebra_neigh *n,
+					     const struct zebra_evpn_rcv_route *r)
 {
-	bool old_n_static;
-	bool new_n_static;
+	const struct interface *svi = zebra_evpn_svi(zevpn);
+	struct zebra_mac *mac;
 
-	if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH && n->zevpn)
-		zlog_debug("sync-neigh del vni %u ip %pIA mac %pEA f 0x%x",
-			   n->zevpn->vni, &n->ip, &n->emac, n->flags);
-
-	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE)) {
-		struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), n->ifindex);
-
-		/* Only start the hold timer if the local interface is operative.
-		 * If the interface is down, ES_PEER_ACTIVE will stay until
-		 * the interface comes up and BGP provides a new update.
-		 */
-
-		if (ifp && if_is_operative(ifp)) {
-			zebra_evpn_neigh_start_hold_timer(n);
-		} else {
-			if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH) {
-				char if_name_buf[64] = "unknown";
-
-				if (ifp)
-					strlcpy(if_name_buf, ifp->name, sizeof(if_name_buf));
-				else if (n->ifindex != 0)
-					snprintf(if_name_buf, sizeof(if_name_buf), "ifindex %d",
-						 n->ifindex);
-
-				zlog_debug("sync-neigh vni %u ip %pIA DEL: ifp %s (idx %d) is not operative, not starting hold_timer for ES_PEER_ACTIVE flag 0x%x",
-					   n->zevpn ? n->zevpn->vni : 0, &n->ip, if_name_buf,
-					   n->ifindex, n->flags);
-			}
-		}
-	}
-
-	old_n_static = zebra_evpn_neigh_is_static(n);
-	UNSET_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_PROXY);
-	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE))
-		zebra_evpn_neigh_start_hold_timer(n);
-	new_n_static = zebra_evpn_neigh_is_static(n);
-
-	if (old_n_static != new_n_static && n->zevpn)
-		zebra_evpn_sync_neigh_static_chg(n, old_n_static, new_n_static, __func__);
-}
-
-/*
- * The R of a local neighbor (RFC 9047 3.1), from the two sources it has:
- * host_router, the host's own as the kernel learnt it from its neighbor
- * advertisements, counts while the host is locally active. A neighbor this
- * node has only from its ES peer's route (sync, local inactive) takes the
- * peer's R, as it sends the host's route as a proxy then.
- */
-static bool zebra_evpn_local_neigh_router(const struct zebra_neigh *n, bool local_inactive,
-					  bool host_router)
-{
-	if (local_inactive && CHECK_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS))
-		return !!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ROUTER);
-	return host_router;
-}
-
-struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
-						      struct zebra_neigh *n, uint16_t ipa_len,
-						      const struct ipaddr *ipaddr, uint8_t flags,
-						      uint8_t arp_nd, uint32_t seq,
-						      const esi_t *esi, struct zebra_mac *mac)
-{
-	struct interface *ifp = NULL;
-	bool is_router;
-	bool old_router = false;
-	bool new_router;
-	bool old_mac_static;
-	bool new_mac_static;
-	bool created;
-	ifindex_t ifindex = 0;
-
-	/* locate l3-svi */
-	ifp = zebra_evpn_svi(zevpn);
-	if (ifp)
-		ifindex = ifp->ifindex;
-
-	is_router = zebra_evpn_rcv_router(zevpn, ipaddr, flags, arp_nd);
-	old_mac_static = zebra_evpn_mac_is_static(mac);
-
-	if (!n) {
-		uint32_t n_flags = 0;
-
-		/* New neighbor - create */
-		SET_FLAG(n_flags, ZEBRA_NEIGH_LOCAL);
-		if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT))
-			SET_FLAG(n_flags, ZEBRA_NEIGH_ES_PEER_PROXY);
-		else
-			SET_FLAG(n_flags, ZEBRA_NEIGH_ES_PEER_ACTIVE);
-		SET_FLAG(n_flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
-
-		n = zebra_evpn_neigh_add(zevpn, ipaddr, &mac->macaddr, mac,
-					 n_flags);
-		n->ifindex = ifindex;
-		ZEBRA_NEIGH_SET_ACTIVE(n);
-
-		created = true;
-	} else {
-		bool mac_change;
-		uint32_t old_flags = n->flags;
-		bool old_n_static;
-		bool new_n_static;
-
-		created = false;
-		old_n_static = zebra_evpn_neigh_is_static(n);
-		old_router = !!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
-
-		mac_change = !!memcmp(&n->emac, &mac->macaddr, ETH_ALEN);
-
-		/* deref and clear old info */
-		if (mac_change) {
-			zebra_evpn_local_neigh_deref_mac(n);
-			/* the moves of the host that had the address */
-			n->loc_seq = 0;
-		}
-		/* clear old fwd info */
-		n->rem_seq = 0;
-		memset(&n->r_vtep_ip.ip.addr, 0, sizeof(n->r_vtep_ip.ip));
-
-		/* setup new flags */
-		n->flags = 0;
-		SET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL);
-		/* retain activity flag if the neigh was
-		 * previously local
-		 */
-		if (old_flags & ZEBRA_NEIGH_LOCAL)
-			n->flags |= (old_flags & ZEBRA_NEIGH_LOCAL_INACTIVE);
-		else
-			n->flags |= ZEBRA_NEIGH_LOCAL_INACTIVE;
-
-		if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT)) {
-			SET_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_PROXY);
-			/* if the neigh was peer-active previously we
-			 * need to keep the flag and start the
-			 * holdtimer on it. the peer-active flag is
-			 * cleared on holdtimer expiry.
-			 */
-			if (CHECK_FLAG(old_flags, ZEBRA_NEIGH_ES_PEER_ACTIVE)) {
-				SET_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE);
-				zebra_evpn_neigh_start_hold_timer(n);
-			}
-		} else {
-			SET_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ACTIVE);
-			/* the peer has heard the host */
-			n->announced = false;
-			/* stop hold timer if a peer has verified
-			 * reachability
-			 */
-			zebra_evpn_neigh_stop_hold_timer(n);
-		}
-		ZEBRA_NEIGH_SET_ACTIVE(n);
-
-		if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH && (old_flags != n->flags))
-			zlog_debug(
-				"sync-neigh vni %u ip %pIA mac %pEA old_f 0x%x new_f 0x%x",
-				n->zevpn->vni, &n->ip, &n->emac,
-				old_flags, n->flags);
-
-		new_n_static = zebra_evpn_neigh_is_static(n);
-		if (mac_change) {
-			n->flags |= ZEBRA_NEIGH_LOCAL_INACTIVE;
-			zebra_evpn_local_neigh_ref_mac(n, &mac->macaddr, mac);
-		} else if (old_n_static != new_n_static) {
-			/* if static flags have changed without a mac change
-			 * we need to create the correct sync-refs against
-			 * the existing mac
-			 */
-			zebra_evpn_sync_neigh_static_chg(n, old_n_static, new_n_static, __func__);
-		}
-
-		/* Update the forwarding info. */
-		n->ifindex = ifindex;
-
+	if (n && !memcmp(&n->emac, &r->mac, ETH_ALEN))
+		return n;
+	mac = zebra_evpn_mac_lookup(zevpn, &r->mac);
+	if (n) {
+		zebra_evpn_neigh_words_end(n);
+		zebra_evpn_local_neigh_deref_mac(n);
+		zebra_evpn_local_neigh_ref_mac(n, &mac->macaddr, mac);
+		/* the moves were those of the host that had the address */
+		n->loc_seq = 0;
 		n->uptime = monotime(NULL);
+	} else {
+		n = zebra_evpn_neigh_add(zevpn, &r->ip, &mac->macaddr, mac, ZEBRA_NEIGH_LOCAL);
 	}
-
-	/* update the neigh seq. we don't bother with the mac seq as
-	 * sync_mac_update already took care of that
-	 */
-	n->loc_seq = MAX(n->loc_seq, seq);
-
-	/* the peer's R, and the R of the neighbor: a locally active host keeps its own */
-	n->rem_arp_nd = arp_nd;
-	if (is_router)
-		SET_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ROUTER);
-	else
-		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ROUTER);
-	new_router =
-		zebra_evpn_local_neigh_router(n, !!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE),
-					      old_router);
-	if (new_router)
-		SET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
-	else
-		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
-
-	new_mac_static = zebra_evpn_mac_is_static(mac);
-	if (old_mac_static != new_mac_static)
-		zebra_evpn_mac_fwd_changed(mac);
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
-		zlog_debug("sync-neigh %s vni %u ip %pIA mac %pEA if %s(%d) seq %d f 0x%x",
-			   created ? "created" : "updated", n->zevpn->vni, &n->ip, &n->emac,
-			   ifp ? ifp->name : "", ifindex, n->loc_seq, n->flags);
-
+	n->host = ZADDR_HOST_WRITTEN;
+	n->ifindex = svi ? svi->ifindex : 0;
+	ZEBRA_NEIGH_SET_ACTIVE(n);
 	zebra_evpn_neigh_row_changed(n);
-
-	zaddr_look(n);
 	return n;
 }
 
@@ -745,19 +501,15 @@ void zebra_evpn_process_neigh_on_local_mac_change(struct zebra_evpn *zevpn,
 	for (ALL_LIST_ELEMENTS_RO(zmac->neigh_list, node, n)) {
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
 			if (IS_ZEBRA_NEIGH_INACTIVE(n) || seq_change || es_change) {
-				/* the MAC can have come to a segment, or left one */
-				if (es_change || IS_ZEBRA_NEIGH_INACTIVE(n)) {
-					COND_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE,
-						  !zneigh_host_active(n));
-					/* a host that has only said the address is asked there */
+				/* a host that has only said the address is asked at a segment */
+				if (es_change || IS_ZEBRA_NEIGH_INACTIVE(n))
 					zebra_evpn_neigh_row_changed(n);
-				}
 				ZEBRA_NEIGH_SET_ACTIVE(n);
 				n->loc_seq = zmac->own.seq;
-				zaddr_look(n);
 			}
 		}
 	}
+	zaddr_mac_changed(zmac);
 }
 
 /*
@@ -785,10 +537,10 @@ void zebra_evpn_process_neigh_on_local_mac_del(struct zebra_evpn *zevpn,
 			if (IS_ZEBRA_NEIGH_ACTIVE(n)) {
 				ZEBRA_NEIGH_SET_INACTIVE(n);
 				n->loc_seq = 0;
-				zaddr_look(n);
 			}
 		}
 	}
+	zaddr_mac_changed(zmac);
 }
 
 /*
@@ -813,10 +565,10 @@ void zebra_evpn_process_neigh_on_remote_mac_add(struct zebra_evpn *zevpn,
 			if (IS_ZEBRA_NEIGH_ACTIVE(n)) {
 				ZEBRA_NEIGH_SET_INACTIVE(n);
 				n->loc_seq = 0;
-				zaddr_look(n);
 			}
 		}
 	}
+	zaddr_mac_changed(zmac);
 }
 
 /*
@@ -829,16 +581,12 @@ void zebra_evpn_process_neigh_on_remote_mac_del(struct zebra_evpn *zevpn,
 	/* NOTE: Currently a NO-OP. */
 }
 
-static inline void zebra_evpn_local_neigh_update_log(const char *pfx, struct zebra_neigh *n,
-						     bool is_router, bool local_inactive,
-						     bool inform_bgp, const char *sfx)
+static inline void zebra_evpn_local_neigh_update_log(const struct zebra_neigh *n, const char *sfx)
 {
-	if (!IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
-		return;
-
-	zlog_debug("%s neigh vni %u ip %pIA mac %pEA f 0x%x%s%s%s %s", pfx, n->zevpn->vni, &n->ip,
-		   &n->emac, n->flags, is_router ? " router" : "",
-		   local_inactive ? " local-inactive" : "", inform_bgp ? " inform_bgp" : "", sfx);
+	if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
+		zlog_debug("local neigh vni %u ip %pIA mac %pEA f 0x%x host %u%s %s",
+			   n->zevpn->vni, &n->ip, &n->emac, n->flags, n->host,
+			   n->host_router ? " router" : "", sfx);
 }
 
 /* As part Duplicate Address Detection (DAD) for IP mobility
@@ -1029,13 +777,21 @@ static void zebra_evpn_dup_addr_detect_for_neigh(struct zebra_neigh *nbr, struct
 	}
 }
 
-static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interface *ifp,
-					const struct ipaddr *ip, const struct ethaddr *macaddr,
-					bool is_router, bool local_inactive)
+/* The number of a host behind the one that had seq. The last one that there is does not wrap */
+static uint32_t zebra_evpn_neigh_seq_above(uint32_t seq)
+{
+	return seq == UINT32_MAX ? seq : seq + 1;
+}
+
+static void zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interface *ifp,
+					 const struct ipaddr *ip, const struct ethaddr *macaddr,
+					 bool is_router, enum zaddr_host host)
 {
 	struct zebra_neigh *n = NULL;
 	struct zebra_mac *zmac = NULL, *old_zmac = NULL;
 	uint32_t old_mac_seq = 0, mac_new_seq = 0;
+	/* the number that the address has so far, and that of the host's word is above it */
+	uint32_t address_seq = 0;
 	bool upd_mac_seq = false;
 	bool neigh_mac_change = false;
 	bool neigh_on_hold = false;
@@ -1044,7 +800,6 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
 	bool created = false;
 	bool is_old_mac_dup = false;
-	bool router;
 
 	/*
 	 * An IRB address belongs to its configured set and a peer's static
@@ -1053,7 +808,7 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 	 */
 	n = zebra_evpn_neigh_lookup(zevpn, ip);
 	if (zebra_evpn_rcv_local_neigh_refused(zevpn, n, ip, macaddr))
-		return 0;
+		return;
 
 	/* Check if the MAC exists. */
 	zmac = zebra_evpn_mac_lookup(zevpn, macaddr);
@@ -1067,7 +822,7 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 		if (!zmac) {
 			zlog_debug("Failed to add MAC %pEA VNI %u", macaddr,
 				   zevpn->vni);
-			return -1;
+			return;
 		}
 	} else {
 		if (zmac->own.remote != ZEVPN_MAC_REMOTE_NONE) {
@@ -1094,53 +849,24 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 		created = true;
 	} else {
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
-			bool mac_different;
-			bool cur_is_router;
-			bool old_local_inactive;
-
-			old_local_inactive = !!CHECK_FLAG(
-				n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
-
-			/* Note any changes and see if of interest to BGP. */
-			mac_different = !!memcmp(&n->emac, macaddr, ETH_ALEN);
-			cur_is_router =
-				!!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
-			router = zebra_evpn_local_neigh_router(n, local_inactive, is_router);
-			if (!mac_different && router == cur_is_router &&
-			    old_local_inactive == local_inactive) {
-				if (IS_ZEBRA_DEBUG_VXLAN)
-					zlog_debug(
-						"        Ignoring entry mac is the same and is_router == cur_is_router");
+			/* the word alone can be new */
+			if (!memcmp(&n->emac, macaddr, ETH_ALEN)) {
 				n->ifindex = ifp->ifindex;
-				return 0;
+				n->host = host;
+				n->host_router = is_router;
+				zebra_evpn_local_neigh_update_log(n, "heard");
+				zaddr_look(zevpn, ip);
+				return;
 			}
 
 			old_zmac = n->mac;
-			if (!mac_different) {
-				/* Only the router flag has changed. */
-				if (router)
-					SET_FLAG(n->flags,
-						 ZEBRA_NEIGH_ROUTER_FLAG);
-				else
-					UNSET_FLAG(n->flags,
-						   ZEBRA_NEIGH_ROUTER_FLAG);
-
-				if (local_inactive)
-					SET_FLAG(n->flags,
-						 ZEBRA_NEIGH_LOCAL_INACTIVE);
-				else
-					UNSET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
-				zebra_evpn_local_neigh_update_log("local", n, router,
-								  local_inactive, false,
-								  "flag-update");
-				zaddr_look(n);
-				return 0;
-			}
-
 			/* The MAC has changed, need to do some unlinking/relinking.
 			 * We also need to update the MAC's sequence number
-			 * in different situations.
+			 * in different situations. What was said of the old one
+			 * says nothing of the new one.
 			 */
+			address_seq = zebra_evpn_neigh_seq_above(n->loc_seq);
+			zebra_evpn_neigh_words_end(n);
 			if (old_zmac) {
 				is_old_mac_dup = old_zmac->dad_duplicate;
 				old_mac_seq = old_zmac->own.remote != ZEVPN_MAC_REMOTE_NONE
@@ -1150,8 +876,6 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 				zebra_evpn_local_neigh_deref_mac(n);
 			}
 
-			/* if mac changes abandon peer flags */
-			zebra_evpn_neigh_clear_sync_info(n);
 			/* Update the forwarding info. */
 			n->ifindex = ifp->ifindex;
 
@@ -1183,6 +907,8 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 			 */
 			neigh_was_remote = true;
 			vtep_ip = n->r_vtep_ip;
+			address_seq = zebra_evpn_neigh_seq_above(n->rem_seq);
+			upd_mac_seq = true;
 			/* Mark appropriately */
 			UNSET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
 			memset(&n->r_vtep_ip.ip.addr, 0, sizeof(n->r_vtep_ip.ip));
@@ -1197,23 +923,16 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 	if (upd_mac_seq) {
 		uint32_t seq1, seq2;
 
-		seq1 = zmac->own.remote != ZEVPN_MAC_REMOTE_NONE ? zmac->own.remote_seq + 1
-								 : zmac->own.seq;
-		seq2 = neigh_mac_change ? old_mac_seq + 1 : 0;
+		seq1 = zmac->own.remote != ZEVPN_MAC_REMOTE_NONE
+			       ? zebra_evpn_neigh_seq_above(zmac->own.remote_seq)
+			       : zmac->own.seq;
+		seq2 = MAX(neigh_mac_change ? zebra_evpn_neigh_seq_above(old_mac_seq) : 0,
+			   address_seq);
 		mac_new_seq = zmac->own.seq < MAX(seq1, seq2) ? MAX(seq1, seq2) : zmac->own.seq;
 	}
 
-	if (local_inactive)
-		SET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
-	else
-		UNSET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
-
-	/* Mark Router flag (R-bit) */
-	router = zebra_evpn_local_neigh_router(n, local_inactive, is_router);
-	if (router)
-		SET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
-	else
-		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
+	n->host = host;
+	n->host_router = is_router;
 
 	/* Check old and/or new MAC detected as duplicate mark
 	 * the neigh as duplicate
@@ -1239,17 +958,15 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 	 * learnt. If not, force neighbor to be inactive and reset its seq.
 	 */
 	if (!zevpn_mac_at_node(&zmac->own)) {
-		zebra_evpn_local_neigh_update_log("local", n, is_router, local_inactive, false,
-						  "auto-mac");
+		zebra_evpn_local_neigh_update_log(n, "auto-mac");
 		ZEBRA_NEIGH_SET_INACTIVE(n);
 		n->loc_seq = 0;
 		zebra_evpn_mac_seq_set(zmac, mac_new_seq);
-		zaddr_look(n);
-		return 0;
+		zaddr_look(zevpn, ip);
+		return;
 	}
 
-	zebra_evpn_local_neigh_update_log("local", n, is_router, local_inactive, true,
-					  created ? "created" : "updated");
+	zebra_evpn_local_neigh_update_log(n, created ? "created" : "updated");
 
 	/* If the MAC's sequence number has changed, inform the MAC and all
 	 * neighbors associated with the MAC to BGP, else just inform this
@@ -1260,19 +977,15 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 			zlog_debug("Seq changed for MAC %pEA VNI %u - old %u new %u", macaddr,
 				   zevpn->vni, zmac->own.seq, mac_new_seq);
 		zebra_evpn_mac_seq_set(zmac, mac_new_seq);
-		if (zebra_evpn_mac_send_add_to_client(zmac))
-			return -1;
-		zebra_evpn_process_neigh_on_local_mac_change(zevpn, zmac, 1,
-							     0 /*es_change*/);
-		return 0;
+		zebra_evpn_mac_send_add_to_client(zmac);
+		zebra_evpn_process_neigh_on_local_mac_change(zevpn, zmac, 1, 0 /*es_change*/);
 	}
 
 	n->loc_seq = zmac->own.seq;
 
 	if (!neigh_on_hold)
 		ZEBRA_NEIGH_SET_ACTIVE(n);
-	zaddr_look(n);
-	return 0;
+	zaddr_look(zevpn, ip);
 }
 
 /*
@@ -1282,13 +995,13 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
  */
 void zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn, struct interface *ifp,
 				   const struct ipaddr *ip, const struct ethaddr *macaddr,
-				   bool is_router, bool local_inactive)
+				   bool is_router, enum zaddr_host host)
 {
 	const struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, ip);
 	struct ethaddr old_mac = n ? n->emac : (struct ethaddr){};
 	uint32_t old_flags = n ? n->flags : 0;
 
-	zebra_evpn_local_neigh_learn(zevpn, ifp, ip, macaddr, is_router, local_inactive);
+	zebra_evpn_local_neigh_learn(zevpn, ifp, ip, macaddr, is_router, host);
 
 	n = zebra_evpn_neigh_lookup(zevpn, ip);
 	if (n && !CHECK_FLAG(old_flags ^ n->flags, ~ZEBRA_NEIGH_LOCAL_INACTIVE) &&
@@ -1693,23 +1406,16 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 			bool remote_immutable = memcmp(&n->emac, &mac->macaddr, ETH_ALEN) &&
 						zebra_evpn_rcv_immutable(ipaddr, arp_nd);
 
-			/*
-			 * A peer's static address beats a local host whatever
-			 * the sequence, as in BGP's best path (RFC 7432
-			 * section 15.2).
-			 */
-			if (!(remote_static && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) &&
-			    !zebra_evpn_neigh_is_bgp_seq_ok(zevpn, n, &mac->macaddr, seq, arp_nd,
-							    false))
-				return;
 			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
+				if (!zaddr_is_judged(n) || !zaddr_remote_takes(n))
+					return;
 				host_mac = n->emac;
 				if (remote_static)
 					zebra_evpn_rcv_local_claim(zevpn, &n->emac, ipaddr);
 				if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
 					zlog_debug("sync->remote neigh vni %u ip %pIA mac %pEA seq %d f0x%x",
 						   n->zevpn->vni, &n->ip, &n->emac, seq, n->flags);
-				zebra_evpn_neigh_clear_sync_info(n);
+				zebra_evpn_neigh_words_end(n);
 			}
 			if (memcmp(&n->emac, &mac->macaddr,
 				   sizeof(struct ethaddr))
@@ -1748,7 +1454,7 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_LOCAL_FLAGS);
 		n->r_vtep_ip = *vtep_ip;
 		SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
-		zaddr_look(n);
+		zaddr_tell(n);
 
 		/* Set router flag (R-bit) to this Neighbor entry */
 		if (is_router)
@@ -1794,8 +1500,7 @@ static void zebra_evpn_neigh_local_release(struct zebra_neigh *n)
 {
 	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) || CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
 		return;
-	zebra_evpn_neigh_clear_sync_info(n);
-	UNSET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
+	zebra_evpn_neigh_words_end(n);
 }
 
 /*
@@ -1858,8 +1563,9 @@ struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const str
 	ZEBRA_NEIGH_SET_ACTIVE(n);
 	n->ifindex = ifindex;
 	n->loc_seq = 0;
+	n->said = true;
 	zebra_evpn_neigh_row_changed(n);
-	zaddr_look(n);
+	zaddr_tell(n);
 	return n;
 }
 
@@ -1871,7 +1577,7 @@ static void zebra_evpn_neigh_arp_nd_resend(struct zebra_evpn *zevpn)
 	frr_each (zebra_neigh_db, zevpn->neigh_table, n) {
 		/* a set's follows through its own replay */
 		if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
-			zaddr_look(n);
+			zaddr_tell(n);
 	}
 }
 
@@ -1919,9 +1625,8 @@ void zebra_evpn_neigh_remote_uninstall(struct zebra_evpn *zevpn, struct zebra_ne
 	 * Do the delete only if the MAC matches.
 	 */
 	if (!memcmp(n->emac.octet, mac->macaddr.octet, ETH_ALEN)) {
-		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
-			zebra_evpn_sync_neigh_del(n);
-		} else if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)) {
+		/* that a peer of a segment says a host here no more is the look's matter */
+		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)) {
 			zebra_evpn_neigh_del(zevpn, n);
 			zebra_evpn_deref_ip2mac(zevpn, mac);
 		}
@@ -1934,69 +1639,37 @@ void zebra_evpn_neigh_remote_uninstall(struct zebra_evpn *zevpn, struct zebra_ne
 	}
 }
 
-int zebra_evpn_neigh_del_ip(struct zebra_evpn *zevpn, const struct ipaddr *ip)
+void zebra_evpn_neigh_del_ip(struct zebra_evpn *zevpn, const struct ipaddr *ip)
 {
-	struct zebra_neigh *n;
-	struct zebra_mac *zmac;
-
-	/* If entry doesn't exist, nothing to do. */
-	n = zebra_evpn_neigh_lookup(zevpn, ip);
-	if (!n)
-		return 0;
+	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, ip);
 
 	/*
 	 * An IRB address is no kernel neighbor: a delete for it is the kernel
 	 * dropping a remote entry this node had installed before its IRB set
-	 * took the address over.
+	 * took the address over. A remote entry is a route's: whoever deleted
+	 * its row, the row comes back.
 	 */
-	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
+	if (n && !zaddr_is_judged(n)) {
+		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB) && IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("VNI %u: ignoring kernel neigh delete of IRB address %pIA",
 				   zevpn->vni, ip);
-		return 0;
+		return;
 	}
+	if (n)
+		n->host = ZADDR_HOST_NONE;
+	zaddr_look(zevpn, ip);
+}
 
-	zmac = zebra_evpn_mac_lookup(zevpn, &n->emac);
-	if (!zmac) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"Trying to del a neigh %pIA without a mac %pEA on VNI %u",
-				ip, &n->emac,
-				zevpn->vni);
+void zebra_evpn_neigh_hosts_end(struct zebra_evpn *zevpn, ifindex_t ifindex)
+{
+	struct ipaddr *ips = NULL, *ip;
+	const struct zebra_neigh *n;
 
-		return 0;
-	}
-
-	/* a remote entry is a route's: whoever deleted its row, the row comes back */
-	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE))
-		return 0;
-
-	/* a sync entry is a route's too, only the host has not answered here */
-	if (zebra_evpn_neigh_is_static(n)) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
-			zlog_debug("sync neigh vni %u ip %pIA mac %pEA 0x%x has no row",
-				   n->zevpn->vni, &n->ip, &n->emac, n->flags);
-
-		if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE))
-			SET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
-		/* the node has the host only from the ES peer's route now, so its R */
-		if (zebra_evpn_local_neigh_router(n, true,
-						  !!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG)))
-			SET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
-		else
-			UNSET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
-		zaddr_look(n);
-		return 0;
-	}
-
-	if (zebra_evpn_neigh_frozen(n))
-		zaddr_ask_for_route(n);
-
-	/* Delete this neighbor entry. */
-	zebra_evpn_neigh_del(zevpn, n);
-
-	/* a MAC held for its neighbors alone goes with the last, and its rows with it */
-	zebra_evpn_deref_ip2mac(zevpn, zmac);
-
-	return 0;
+	/* an entry that ends can let a remote one come in its place */
+	frr_each (zebra_neigh_db, zevpn->neigh_table, n)
+		if (zaddr_is_judged(n) && (!ifindex || n->ifindex == ifindex))
+			*darr_append(ips) = n->ip;
+	darr_foreach_p (ips, ip)
+		zebra_evpn_neigh_del_ip(zevpn, ip);
+	darr_free(ips);
 }

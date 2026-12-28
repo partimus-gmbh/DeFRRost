@@ -93,17 +93,6 @@ extern void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip,
 			     const struct zneigh_row *row);
 
 /*
- * Whether a local host is active by what the kernel said of it last. Its MAC has got
- * or lost a segment: zneigh_news() asks more of a host there or less, and the kernel
- * says nothing of a row that stays as it is.
- */
-extern bool zneigh_host_active(const struct zebra_neigh *n);
-
-/* zneigh_route_takes(), for a route that comes. told: BGP has the entry n */
-extern bool zneigh_route_may_take(const struct zebra_neigh *n, bool told,
-				  const struct ethaddr *mac, uint32_t seq);
-
-/*
  * The kernel has deleted the device, that still has all it had: the hosts here
  * lose the addresses that zebra has from its rows, as if the end of each row
  * had been told.

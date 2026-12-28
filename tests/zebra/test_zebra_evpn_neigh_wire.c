@@ -195,11 +195,15 @@ static uint32_t sequence;
 /* The peer of the segment says that a host with the MAC has the address */
 static void peer_says(const struct ethaddr *mac, uint8_t flags)
 {
+	const struct zebra_if *zif = bond->info;
+	struct ipaddr peer = vtep(7), none = {};
+
+	SET_FLAG(zif->es_info.es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
 	SET_FLAG(flags, ZEBRA_MACIP_TYPE_SYNC_PATH);
-	zebra_evpn_proc_sync_mac_update(evpn, mac, 0, NULL, flags, ++sequence, &own);
-	zebra_evpn_proc_sync_neigh_update(evpn, zebra_evpn_neigh_lookup(evpn, &ip), IPADDRSZ(&ip),
-					  &ip, flags, 0, ++sequence, &own,
-					  zebra_evpn_mac_lookup(evpn, mac));
+	zebra_evpn_rem_macip_add(evpn->vni, mac, 0, NULL, flags, 0, ++sequence, &none, &own, &peer,
+				 1);
+	zebra_evpn_rem_macip_add(evpn->vni, mac, IPADDRSZ(&ip), &ip, flags, 0, ++sequence, &none,
+				 &own, &peer, 1);
 }
 
 /* and speaks there */
@@ -208,14 +212,23 @@ static void peer_route(const struct ethaddr *mac)
 	peer_says(mac, 0);
 }
 
+/* and takes back that it has the address */
+static void peer_lets_go(const struct ethaddr *mac)
+{
+	struct ipaddr none = {};
+
+	zebra_evpn_rem_macip_del(evpn->vni, mac, IPADDRSZ(&ip), &ip, &none, 1);
+}
+
 /* A node that is not on the segment says that a host with the MAC has the address */
 static void route(const struct ethaddr *mac)
 {
 	struct ipaddr node = vtep(8);
 
-	zebra_evpn_mac_remote_macip_add(evpn, mac, &node, &node, 0, ++sequence, zero_esi);
-	zebra_evpn_neigh_remote_macip_add(evpn, &ip, zebra_evpn_mac_lookup(evpn, mac), &node, 0, 0,
-					  ++sequence);
+	zebra_evpn_rem_macip_add(evpn->vni, mac, 0, NULL, 0, 0, ++sequence, &node, zero_esi, &node,
+				 1);
+	zebra_evpn_rem_macip_add(evpn->vni, mac, IPADDRSZ(&ip), &ip, 0, 0, ++sequence, &node,
+				 zero_esi, &node, 1);
 }
 
 /* ---- the kernel's rows ---- */
@@ -546,9 +559,11 @@ static void check(const char *name, const char *want)
 static void clean(void)
 {
 	const struct ethaddr *macs[] = { &mac_a, &mac_b, &mac_c };
-	struct zebra_neigh *n = zebra_evpn_neigh_lookup(evpn, &ip);
+	struct zebra_neigh *n;
 	struct zebra_mac *mac;
 
+	zebra_evpn_rcv_flush(evpn);
+	n = zebra_evpn_neigh_lookup(evpn, &ip);
 	if (n)
 		zebra_evpn_neigh_del(evpn, n);
 	for (unsigned int i = 0; i < array_size(macs); i++) {
@@ -725,8 +740,10 @@ static void states_of_a_host(enum where where, bool synchronized)
 				row_told(br, &ip, &row, true);
 			row.state = states[now];
 			row_told(br, &ip, &row, true);
-			here = !segment || state_answers(states[now]) ||
-			       (state_asks(states[now]) && state_answers(states[before]));
+			/* where the MAC has no port nobody can be heard */
+			here = where != NOWHERE &&
+			       (!segment || state_answers(states[now]) ||
+				(state_asks(states[now]) && state_answers(states[before])));
 			asked_alone = !segment && !synchronized && states[now] == NUD_PROBE &&
 				      (!states[before] || states[before] == NUD_PROBE);
 			snprintfrr(name, sizeof(name), "%s%s, %s behind %s", where_names[where],
@@ -878,6 +895,17 @@ static void peer_has(uint8_t last, const struct ethaddr *mac)
 {
 	ip = host(last);
 	peer_route(mac);
+}
+
+/* The port of the segment is in the VLAN of the VNI */
+static void segment_in_vlan(void)
+{
+	struct zebra_if *zif = bond->info;
+
+	if (zebra_evpn_es_evi_find(zif->es_info.es, evpn))
+		return;
+	zebra_evpn_acc_bd_follow(evpn, br, 10);
+	zebra_evpn_vl_mbr_ref(10, zif);
 }
 
 /* The kernel has a row that zebra did not ask for, and tells of it */
@@ -1122,6 +1150,7 @@ static void shared_svi(void)
 	route_ends(evpn, 1, &mac_a);
 	settle();
 	rows("the host goes, the next hop stays", "svi10 1 remote c");
+	mac_learned(plain_port(), &mac_b);
 	kernel_has(svi10, 2, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
 	ip = host(2);
 	check("a host is heard on a shared SVI", "local b");
@@ -1137,6 +1166,7 @@ static void gateway_takes(bool lets_go_first)
 	rows(lets_go_first ? "two hosts have a MAC again" : "two hosts have a MAC",
 	     "svi10 1 host a, svi10 2 sync a");
 	mac = zebra_evpn_mac_lookup(evpn, &mac_a);
+	zebra_evpn_rcv_owner_taking(evpn, &mac_a, NULL);
 	zebra_evpn_neigh_release_mac(evpn, mac);
 	mac->own.gateway = true;
 	if (lets_go_first) {
@@ -1483,6 +1513,8 @@ static void old_row_and_route(void)
 static void row_of_an_earlier_zebra(void)
 {
 	/* the row was there before this zebra has started */
+	mac_learned(bond, &mac_a);
+	mac_learned(bond, &mac_c);
 	peer_has(1, &mac_b);
 	kernel_has(svi10, 1, ZNEIGH_SYNC, &mac_a, NUD_STALE);
 	check("an earlier zebra's row, read behind the peer's word",
@@ -1602,6 +1634,7 @@ static void one_entry(void)
 	zebra_evpn_neigh_dad_release(evpn, n);
 	settle();
 	rows("it is let go", "svi10 1 remote a");
+	mac_learned(plain_port(), &mac_c);
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
 	settle();
 	check("a host here has the address", "local c");
@@ -1638,15 +1671,13 @@ static void router_not_heard(void)
 /* A peer that knew the host from others alone lets go: the row is the kernel's own again */
 static void proxy_lets_go(void)
 {
-	const struct ipaddr addr = host(1);
-
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
 	settle();
-	ip = addr;
+	ip = host(1);
 	peer_says(&mac_a, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
 	settle();
 	rows("a peer has a host of this node by proxy", "svi10 1 sync a");
-	zebra_evpn_sync_neigh_del(zebra_evpn_neigh_lookup(evpn, &addr));
+	peer_lets_go(&mac_a);
 	settle();
 	rows("the peer lets go", "svi10 1 host a");
 }
@@ -1851,6 +1882,8 @@ static void rows_of_the_second(const char *devices)
 	settle();
 	snprintfrr(name, sizeof(name), "the first VNI of a VLAN has gone, %s", devices);
 	rows(name, "svi10 1 remote a");
+	zebra_evpn_add_update_local_mac(evpn2, plain_port(), &mac_b, 10, false, false, false,
+					zebra_evpn_mac_lookup(evpn2, &mac_b));
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
 	kernel_has(svi10, 2, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
 	settle();
@@ -1997,7 +2030,7 @@ static void told_is(const char *name, uint8_t last, bool want)
 {
 	const struct ipaddr addr = host(last);
 	struct zebra_neigh *n = zebra_evpn_neigh_lookup(evpn, &addr);
-	bool told = n && zebra_evpn_neigh_is_ready_for_bgp(n);
+	bool told = n && n->said;
 
 	printf("%s, %s, bgpd %s: %s\n", ipv6 ? "IPv6" : "IPv4", name,
 	       want ? "has it" : "does not have it", told == want ? "OK" : "failed");
@@ -2126,17 +2159,6 @@ static void segment_peer_ends(const struct ipaddr *addr, const struct ethaddr *m
 	struct ipaddr none = {};
 
 	zebra_evpn_rem_macip_del(evpn->vni, mac, addr ? IPADDRSZ(addr) : 0, addr, &none, 1);
-}
-
-/* The port of the segment is in the VLAN of the VNI */
-static void segment_in_vlan(void)
-{
-	struct zebra_if *zif = bond->info;
-
-	if (zebra_evpn_es_evi_find(zif->es_info.es, evpn))
-		return;
-	zebra_evpn_acc_bd_follow(evpn, br, 10);
-	zebra_evpn_vl_mbr_ref(10, zif);
 }
 
 /* It says a host with this address, and is believed for no time when it has ended */
@@ -2373,6 +2395,7 @@ static void permanent_row_goes(void)
 	struct zebra_if *zif = svi10->info;
 	uint64_t before;
 
+	mac_learned(plain_port(), &mac_a);
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_PERMANENT);
 	settle();
 	host_is("a host with a permanent row", 1, "local a");
@@ -2472,10 +2495,12 @@ static void moves_and_returns(void)
 	route_in(evpn, 1, &mac_a, 0);
 	settle();
 	rows("a host of another node", "svi10 1 remote a");
+	mac_learned(plain_port(), &mac_a);
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
 	settle();
 	rows("it moves here", "svi10 1 host a");
 	shown("a host that has moved here", 1, "none");
+	mac_route_in(evpn, &mac_a);
 	route_in(evpn, 1, &mac_a, 0);
 	settle();
 	rows("it moves back", "svi10 1 remote a");
@@ -2911,6 +2936,7 @@ static void static_mac_takes_a_host(void)
 		settle();
 		check("the static route has ended", "none");
 		rows("the row has gone with it", "");
+		mac_heard_here();
 		kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
 		settle();
 		check("the next request of the host", "local a");
@@ -3062,7 +3088,8 @@ static void claims_the_address(enum where place)
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
 	settle();
 	snprintfrr(name, sizeof(name), "%s, a host that had answered is silent", where);
-	check(name, segment ? "local b not active" : "local b");
+	/* a peer of the segment can hear it now, and here nobody does: the route is what is left */
+	check(name, segment ? "remote a" : "local b");
 }
 
 static void claims_with_a_segment(void)
@@ -3272,7 +3299,7 @@ static void unknown_row_ends(void)
 /*
  * A peer told of the host and has let go: zebra has taken its mark off the row, and no
  * message has told of the row at all. What the kernel's timer says of it then is no word
- * of the host, which is asked.
+ * of the host: another one's route that has come meanwhile stands.
  */
 static void row_that_was_a_peers(void)
 {
@@ -3280,17 +3307,17 @@ static void row_that_was_a_peers(void)
 	clean();
 	zrouter.zav.neigh_mark = true;
 	zneigh_start_ends();
+	segment_in_vlan();
 	mac_learned(bond, &mac_a);
 	peer_says(&mac_a, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
 	settle();
-	zebra_evpn_sync_neigh_del(zebra_evpn_neigh_lookup(evpn, &ip));
+	peer_lets_go(&mac_a);
 	settle();
 	rows("the peer has let go of its host", "svi10 1 host a");
 	route_in(evpn, 1, &mac_b, 0);
 	mac_route_in(evpn, &mac_b);
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
-	check("a host of a peer that has let go, the kernel's timer tells of it",
-	      "local a not active");
+	check("a host of a peer that has let go, the kernel's timer tells of it", "remote b");
 }
 
 static void wrote(const char *name, unsigned int before, unsigned int want)
@@ -3347,8 +3374,9 @@ static void claimed_over(enum zneigh_whose over)
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
 	settle();
 	snprintfrr(name, sizeof(name), "announced %s, and silent later", overs[over]);
-	check(name, "local b not active");
-	wrote(name, writes, 1);
+	/* a peer that still says the host before is believed again */
+	check(name, over == ZNEIGH_SYNC ? "local a by the peer not active" : "local b not active");
+	wrote(name, writes, over == ZNEIGH_SYNC ? 2 : 1);
 }
 
 static void announced_first(void)
@@ -3537,21 +3565,18 @@ static void announced_and_gone(void)
 /* The peer has the answer already, and when its word has gone the host is only silent */
 static void announced_and_heard_by_a_peer(void)
 {
-	struct zebra_neigh *n;
-
 	ip = host(1);
 	clean();
 	zneigh_start_ends();
+	zmh_info->neigh_hold_time = 0;
 	bond_macs_learned();
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
 	peer_has(1, &mac_b);
 	settle();
 	check("announced, a peer has heard it", "local b by the peer not active");
 	state_is("announced, a peer has heard it, nobody asks", NUD_STALE);
-	n = zebra_evpn_neigh_lookup(evpn, &ip);
-	zebra_evpn_neigh_clear_sync_info(n);
-	zneigh_kick(evpn->binding, &ip);
-	settle();
+	peer_lets_go(&mac_b);
+	pause_over();
 	check("the word of the peer is over", "local b not active");
 	state_is("the word of the peer is over, nobody asks", NUD_STALE);
 }

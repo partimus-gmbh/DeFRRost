@@ -2,9 +2,16 @@
 /*
  * The look at the IP address of a host: what the entry is now, and what bgpd is told.
  *
- * Who changes something that an entry follows from writes that and calls the look. It
- * compares what bgpd is to have with what bgpd has, and sends the difference. Nothing
- * else sends an address to bgpd, so no writer has to know what was told before.
+ * The words on an address are the kernel's row (zebra_neigh.host), the route that is kept
+ * for it while it is applied (zebra_evpn_rcv.h), and the word of an active peer that has
+ * ended and is held (zebra_neigh.held). Who hears one writes it and calls the look. That
+ * asks zebra_evpn_addr_owner.h who has the address now, and makes the entry of it: the
+ * flags LOCAL_INACTIVE, ES_PEER_ACTIVE and ES_PEER_PROXY, the hold timer and what bgpd
+ * has are written here alone. An entry ends with the last word on it.
+ *
+ * So a look can free the entry, and the MAC that was there for it alone. Inside a walk
+ * over the entries of a MAC or an instance an address is only noted, by name: its turn
+ * comes behind the walk. An event of one address that is noted takes its turn first.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -16,13 +23,30 @@
 #include <stdint.h>
 
 #include "prefix.h"
+#include "typesafe.h"
+
+#include "zebra/zebra_evpn_addr_owner.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+struct event;
 struct zebra_evpn;
+struct zebra_evpn_es;
+struct zebra_evpn_rcv_route;
+struct zebra_mac;
 struct zebra_neigh;
+
+PREDECL_RBTREE_UNIQ(zaddr_noted);
+
+/* Of an instance: the addresses that wait for their turn */
+struct zaddr_notes {
+	struct zaddr_noted_head addresses;
+	struct event *turn;
+	/* the instance ends, no address of it gets a turn any more */
+	bool over;
+};
 
 /* What bgpd has of an address of this node */
 struct zaddr_told {
@@ -38,8 +62,44 @@ struct zaddr_told {
 	uint32_t seq;
 };
 
-/* Something that n follows from has changed */
-extern void zaddr_look(struct zebra_neigh *n);
+extern void zaddr_notes_init(struct zaddr_notes *notes);
+extern void zaddr_notes_fini(struct zaddr_notes *notes);
+
+/* A word on the address is another one now. The entry can be freed by this, or made */
+extern void zaddr_look(struct zebra_evpn *zevpn, const struct ipaddr *ip);
+
+/* The same inside of a walk: later */
+extern void zaddr_note(struct zebra_evpn *zevpn, const struct ipaddr *ip);
+
+/* In front of an event of the address: what is noted for it is done */
+extern void zaddr_take_turn(struct zebra_evpn *zevpn, const struct ipaddr *ip);
+
+/* The MAC is at another place, or is said with another number: all its addresses are noted */
+extern void zaddr_mac_changed(const struct zebra_mac *mac);
+
+/* bgpd has the segment now, or has lost it: the routes that are kept for it are applied anew */
+extern void zaddr_segment_changed(const struct zebra_evpn_es *es);
+
+/* Nothing is looked at any more, zebra ends */
+extern void zaddr_terminate(void);
+
+/*
+ * The route that was applied for the address says it no more, or by proxy alone. If it was
+ * an active peer's and counted, its word is held. In front of the look
+ */
+extern void zaddr_peer_ends(struct zebra_evpn *zevpn, const struct zebra_evpn_rcv_route *was);
+
+/* No peer is believed any more for the address of n */
+extern void zaddr_hold_ends(struct zebra_neigh *n);
+
+/* A local neighbor that is no set's: the words on it say what it is */
+extern bool zaddr_is_judged(const struct zebra_neigh *n);
+
+/* Whether the route from another node that is kept for n, a local neighbor, takes the address */
+extern bool zaddr_remote_takes(const struct zebra_neigh *n);
+
+/* What was told to bgpd of n is brought in line with n->said and with what goes with it */
+extern void zaddr_tell(struct zebra_neigh *n);
 
 /* The entry goes: bgpd loses the address, if it has it. In front of all else */
 extern void zaddr_ends(struct zebra_neigh *n);
