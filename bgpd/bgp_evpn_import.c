@@ -97,6 +97,15 @@ void evpn_import_end(struct evpn_import *import)
 	import->walking = false;
 }
 
+uint32_t evpn_import_pause_ms(uint64_t took_us, uint64_t since_us)
+{
+	const uint64_t gather_us = 10 * 1000, most_us = 1000 * 1000;
+	const uint64_t pause_us = MIN(4 * took_us, most_us);
+	const uint64_t left_us = pause_us > since_us ? pause_us - since_us : 0;
+
+	return MAX(left_us, gather_us) / 1000;
+}
+
 size_t evpn_import_open(const struct evpn_import *import)
 {
 	return evpn_import_list_count(&import->waits) + evpn_import_list_count(&import->walked);

@@ -85,6 +85,16 @@ extern enum evpn_import_next evpn_import_next(const struct evpn_import *import);
 extern void evpn_import_begin(struct evpn_import *import);
 extern void evpn_import_end(struct evpn_import *import);
 
+/*
+ * In how many milliseconds a walk that is due begins: the last one took took_us of
+ * the time of bgpd and was over since_us ago. A commit and a start of zebra bring
+ * members one behind the other, so the first walk waits a moment for them. Where they
+ * come for longer than a walk takes, the walks have a fifth of the time, and the
+ * members that come between two of them share one. With a table that takes long to
+ * read no member waits more than a second for that.
+ */
+extern uint32_t evpn_import_pause_ms(uint64_t took_us, uint64_t since_us);
+
 /* How many members do not have all routes yet. */
 extern size_t evpn_import_open(const struct evpn_import *import);
 

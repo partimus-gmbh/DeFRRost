@@ -5140,8 +5140,10 @@ static void evpn_members_import_walk(struct bgp *bgp, struct event *e)
 	struct bgp_dest *dest = NULL;
 	struct bgp_path_info *pi;
 	struct bgp_path_walk walk;
+	struct timeval begin;
 	struct bgp_rib_iter it;
 
+	monotime(&begin);
 	switch (evpn_import_next(&info->import)) {
 	case EVPN_IMPORT_REST:
 		return;
@@ -5150,6 +5152,7 @@ static void evpn_members_import_walk(struct bgp *bgp, struct event *e)
 			zlog_debug("A walk over the EVPN table for %zu bridge domains and tenants begins",
 				   evpn_import_open(&info->import));
 		evpn_import_begin(&info->import);
+		info->import_took_us = 0;
 		dest = bgp_rib_first(&it, rib);
 		break;
 	case EVPN_IMPORT_GO_ON:
@@ -5174,10 +5177,9 @@ static void evpn_members_import_walk(struct bgp *bgp, struct event *e)
 		bgp_evpn_df_ask();
 	}
 	bgp_path_dest_selections_check();
+	info->import_took_us += monotime_since(&begin, NULL);
+	monotime(&info->import_step);
 }
-
-/* a commit or a start of zebra brings bridge domains and L3VNIs one behind the other */
-#define EVPN_IMPORT_GATHER_MS 10
 
 static void evpn_import_event(struct event *e);
 
@@ -5190,7 +5192,9 @@ static void evpn_import_schedule(struct bgp *bgp)
 		event_cancel(&info->t_import);
 		break;
 	case EVPN_IMPORT_BEGIN:
-		event_add_timer_msec(bm->master, evpn_import_event, bgp, EVPN_IMPORT_GATHER_MS,
+		event_add_timer_msec(bm->master, evpn_import_event, bgp,
+				     evpn_import_pause_ms(info->import_took_us,
+							  monotime_since(&info->import_step, NULL)),
 				     &info->t_import);
 		break;
 	case EVPN_IMPORT_GO_ON:

@@ -539,6 +539,9 @@ struct bgp_evpn_info {
 	/* the next step of the walk that brings them, and where it goes on */
 	struct event *t_import;
 	struct bgp_rib_key import_key;
+	/* what its steps took so far, else those of the last one, and when the last step was */
+	uint64_t import_took_us;
+	struct timeval import_step;
 
 	/* zebra's replay read the kernel's tables completely */
 	bool zebra_reads_complete;
