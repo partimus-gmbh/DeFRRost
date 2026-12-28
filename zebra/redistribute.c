@@ -117,17 +117,6 @@ static bool redist_told_any(const struct zebra_redist_told *told)
 	return told->type != ZEBRA_ROUTE_SYSTEM;
 }
 
-/* The entry of rn that the clients have been told of, NULL: they have none, or it is gone */
-static const struct route_entry *redist_told_entry(const struct route_node *rn)
-{
-	const struct route_entry *re;
-
-	RNODE_FOREACH_RE (rn, re)
-		if (re->redist_told && !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
-			return re;
-	return NULL;
-}
-
 /* The entry of rn that the kernel took last, NULL: that is not known, or it is gone */
 static const struct route_entry *redist_kernel_last(const struct route_node *rn)
 {
@@ -137,6 +126,32 @@ static const struct route_entry *redist_kernel_last(const struct route_node *rn)
 		if (re->kernel_last && !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
 			return re;
 	return NULL;
+}
+
+/*
+ * Whether the kernel has a route of the kind that the clients were told of, whose
+ * entry is gone, while fib is a newer one of that kind.
+ */
+static bool redist_told_renewed(const struct route_node *rn, const struct route_entry *fib)
+{
+	return fib && rib_dest_from_rnode(rn)->kernel_as_told && !redist_kernel_last(rn) &&
+	       zebra_redistribute_is_as_told(rn, fib->type, fib->instance, fib->vrf_id);
+}
+
+/*
+ * What a client is given that asks now for what the others were told of, NULL: they
+ * have none. Where the entry of that is gone it is the one that renewed it: a client
+ * knows a route by its type, instance and VRF.
+ */
+static const struct route_entry *redist_told_entry(const struct route_node *rn)
+{
+	const rib_dest_t *dest = rib_dest_from_rnode(rn);
+	const struct route_entry *re;
+
+	RNODE_FOREACH_RE (rn, re)
+		if (re->redist_told && !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			return re;
+	return dest && redist_told_renewed(rn, dest->selected_fib) ? dest->selected_fib : NULL;
 }
 
 static bool zebra_redistribute_check(const struct route_node *rn,
@@ -364,16 +379,6 @@ static const struct route_entry *redist_kernel_entry(const struct route_node *rn
 	return redist_entry_usable(re) ? re : NULL;
 }
 
-/*
- * Whether the kernel has a route of the kind that the clients were told of, whose
- * entry is gone, while fib is a newer one of that kind.
- */
-static bool redist_told_renewed(const struct route_node *rn, const struct route_entry *fib)
-{
-	return fib && rib_dest_from_rnode(rn)->kernel_as_told && !redist_kernel_last(rn) &&
-	       zebra_redistribute_is_as_told(rn, fib->type, fib->instance, fib->vrf_id);
-}
-
 void zebra_redistribute_route(const struct route_node *rn, enum zebra_redist_event event,
 			      const struct route_entry *fib)
 {
@@ -436,6 +441,7 @@ void zebra_redistribute_table_withdraw(struct route_table *table)
 /* The table's owner changed: every registration that takes its routes gets them. */
 void zebra_redistribute_table_announce(struct route_table *table)
 {
+	const struct route_entry *re;
 	struct route_node *rn;
 
 	for (rn = route_top(table); rn; rn = srcdest_route_next(rn)) {
@@ -443,9 +449,10 @@ void zebra_redistribute_table_announce(struct route_table *table)
 
 		if (!dest || !redist_told_any(&dest->redist_told))
 			continue;
-		/* it was taken back */
+		re = redist_told_entry(rn);
+		/* it was taken back, so re is what all of them are told of now */
 		dest->redist_told = (struct zebra_redist_told){};
-		redist_tell(rn, redist_told_entry(rn));
+		redist_tell(rn, re);
 	}
 }
 
