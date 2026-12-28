@@ -214,7 +214,7 @@ static void tenants(unsigned int n)
 static void routes_walked(unsigned int n)
 {
 	rib_update_handle_vrf_all(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
-	rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+	rib_look_for_lost(NULL, RIB_UPDATE_INTERFACE_DOWN);
 }
 
 static void bridge_updated(unsigned int n)

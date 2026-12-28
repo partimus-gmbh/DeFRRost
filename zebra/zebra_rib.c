@@ -28,6 +28,7 @@
 #include "printfrr.h"
 #include "frrscript.h"
 #include "frrdistance.h"
+#include "lib/darr.h"
 #include "lib/termtable.h"
 
 #include "zebra/zebra_router.h"
@@ -3066,7 +3067,11 @@ static void rib_re_nhg_free(struct route_entry *re)
 	}
 }
 
+PREDECL_DLIST(early_kernels);
+
 struct zebra_early_route {
+	/* in the list of the kernel's own routes in the queue, up to when it is worked on */
+	struct early_kernels_item kernels_item;
 	afi_t afi;
 	safi_t safi;
 	struct prefix p;
@@ -3086,8 +3091,18 @@ struct zebra_early_route {
 	struct nexthop *leaf;
 };
 
+DECLARE_DLIST(early_kernels, struct zebra_early_route, kernels_item);
+static struct early_kernels_head early_kernels = INIT_DLIST(early_kernels);
+
+static void early_route_leaves_queue(struct zebra_early_route *ere)
+{
+	if (early_kernels_anywhere(ere))
+		early_kernels_del(&early_kernels, ere);
+}
+
 static void early_route_memory_free(struct zebra_early_route *ere)
 {
+	early_route_leaves_queue(ere);
 	if (ere->re_nhe)
 		zebra_nhg_free(ere->re_nhe);
 	if (ere->leaf)
@@ -3615,6 +3630,7 @@ static void process_subq_early_route(struct listnode *lnode)
 {
 	struct zebra_early_route *ere = listgetdata(lnode);
 
+	early_route_leaves_queue(ere);
 	if (ere->deletion)
 		process_subq_early_route_delete(ere);
 	else
@@ -5278,6 +5294,8 @@ static int rib_meta_queue_early_route_add(struct meta_queue *mq, void *data)
 	uint64_t curr, high;
 
 	listnode_add(mq->subq[META_QUEUE_EARLY_ROUTE], data);
+	if (!ere->deletion && rib_route_is_kernels(ere->re))
+		early_kernels_add_tail(&early_kernels, ere);
 	mq->size++;
 	atomic_fetch_add_explicit(&mq->total_metaq, 1, memory_order_relaxed);
 	atomic_fetch_add_explicit(&mq->total_subq[META_QUEUE_EARLY_ROUTE], 1, memory_order_relaxed);
@@ -5691,8 +5709,8 @@ static bool rib_route_is_kernels(const struct route_entry *re)
 /*
  * We now keep kernel routes, but we don't have any
  * trigger events for them when they are implicitly
- * deleted. Since we are already walking the
- * entire table on a down event let's look at
+ * deleted. Since we are already looking at the routes
+ * over the device on a down event let's look at
  * the few kernel routes we may have
  */
 static void rib_update_handle_kernel_route_down_possibility(struct nhg_walk *walk,
@@ -5890,8 +5908,6 @@ static void rib_update_table_types(struct nhg_walk *walk, struct route_table *ta
 		 * again that the processing would not look at.
 		 */
 		switch (event) {
-		case RIB_UPDATE_INTERFACE_DOWN:
-		case RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED:
 		case RIB_UPDATE_KERNEL:
 			rib_update_route_node(walk, rn, rib_update_types_of(ZEBRA_ROUTE_KERNEL),
 					      event);
@@ -5900,6 +5916,9 @@ static void rib_update_table_types(struct nhg_walk *walk, struct route_table *ta
 		case RIB_UPDATE_OTHER:
 			rib_update_route_node(walk, rn, types, event);
 			break;
+		/* rib_look_for_lost() */
+		case RIB_UPDATE_INTERFACE_DOWN:
+		case RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED:
 		case RIB_UPDATE_MAX:
 			break;
 		}
@@ -5917,25 +5936,22 @@ void rib_update_table(struct route_table *table, enum rib_update_event event, in
 
 /*
  * The kernel drops its own routes with a device, and with the last IPv4 address
- * of one, and says nothing. The walk over the tables finds those that are in
- * one. For a route that still waits in the queue the delete the kernel did not
+ * of one, and says nothing. rib_look_for_lost() finds those that are in a table.
+ * For a route that still waits in the queue the delete the kernel did not
  * send is queued behind it, so what comes later is not touched.
  */
-static void rib_early_routes_dropped(struct nhg_walk *walk, enum rib_update_event event)
+static void rib_early_routes_dropped(struct nhg_walk *walk)
 {
 	struct zebra_early_route *ere;
 	const struct nhg_hash_entry *nhe;
-	struct listnode *node;
 
-	if ((event != RIB_UPDATE_INTERFACE_DOWN &&
-	     event != RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED) ||
-	    zebra_router_in_shutdown())
+	if (zebra_router_in_shutdown())
 		return;
 
-	for (ALL_LIST_ELEMENTS_RO(zrouter.mq->subq[META_QUEUE_EARLY_ROUTE], node, ere)) {
+	frr_each (early_kernels, &early_kernels, ere) {
 		const struct route_entry *re = ere->re;
 
-		if (ere->deletion || ere->dropped || !rib_route_is_kernels(re))
+		if (ere->dropped)
 			continue;
 		nhe = re->nhe_id ? zebra_nhg_lookup_id(re->nhe_id) : ere->re_nhe;
 		if (!nhe ||
@@ -5947,8 +5963,51 @@ static void rib_early_routes_dropped(struct nhg_walk *walk, enum rib_update_even
 	}
 }
 
-/* The last walk that looked for the kernel's own routes that it dropped in silence. */
-static uint64_t own_routes_walked_at;
+/* The prefixes that one loss concerns, each once */
+struct rib_look {
+	struct route_node **nodes; /* darr */
+};
+
+static void rib_look_at_node(struct rib_look *look, struct route_node *rn)
+{
+	rib_dest_t *dest = rib_dest_from_rnode(rn);
+
+	if (CHECK_FLAG(dest->flags, RIB_DEST_LOOKED_AT))
+		return;
+	SET_FLAG(dest->flags, RIB_DEST_LOOKED_AT);
+	*darr_append(look->nodes) = rn;
+}
+
+static void rib_look_at_users(struct nhg_hash_entry *nhe, void *arg)
+{
+	struct rib_look *look = arg;
+	struct route_entry *re;
+	rib_dest_t *dest;
+
+	frr_each (nhg_entries, &nhe->entries, re)
+		rib_look_at_node(look, re->rn);
+	frr_each (nhg_prefixes, &nhe->prefixes, dest)
+		rib_look_at_node(look, dest->rnode);
+}
+
+void rib_look_for_lost(const struct interface *ifp, enum rib_update_event event)
+{
+	const ifindex_t ifindex = ifp ? ifp->ifindex : IFINDEX_INTERNAL;
+	struct rib_look look = {};
+	struct nhg_walk walk;
+
+	zebra_nhg_walk_start(&walk);
+	rib_early_routes_dropped(&walk);
+	/* first all of them, the lists change with what is done about a loss */
+	zebra_nhg_concerned(ifindex, event == RIB_UPDATE_INTERFACE_DOWN, rib_look_at_users, &look);
+	for (uint32_t i = 0; i < darr_len(look.nodes); i++) {
+		UNSET_FLAG(rib_dest_from_rnode(look.nodes[i])->flags, RIB_DEST_LOOKED_AT);
+		rib_update_route_node(&walk, look.nodes[i],
+				      rib_update_types_of(ZEBRA_ROUTE_KERNEL), event);
+	}
+	darr_free(look.nodes);
+	zebra_nhg_walk_end(&walk);
+}
 
 static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_update_types_t types)
 {
@@ -5960,7 +6019,6 @@ static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_upd
 			   rib_update_event2str(event));
 
 	zebra_nhg_walk_start(&walk);
-	rib_early_routes_dropped(&walk, event);
 	/*
 	 * The routes of every VRF, not of the device's alone: a nexthop can be
 	 * over a device of another VRF than its route.
@@ -5969,9 +6027,6 @@ static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_upd
 		rib_update_table_types(&walk, info->table, event, types);
 	zebra_nhg_walk_end(&walk);
 
-	if (event == RIB_UPDATE_INTERFACE_DOWN ||
-	    event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED)
-		own_routes_walked_at = zebra_router_get_next_sequence();
 	if (event == RIB_UPDATE_KERNEL)
 		ways_walked_at = zebra_router_get_next_sequence();
 }
@@ -5991,23 +6046,13 @@ static struct rib_update_pending rib_update_pending[RIB_UPDATE_MAX];
 static void rib_update_handler(struct event *thread)
 {
 	enum rib_update_event event = EVENT_VAL(thread);
+	rib_update_types_t types = rib_update_run(&rib_update_pending[event]);
 
-	rib_update_handle_vrf_all_types(event, rib_update_run(&rib_update_pending[event]));
-}
-
-/*
- * Look at once for the kernel's own routes that went with an IPv4 address, when
- * that is still to be done. until: what is to be seen was so up to then, a walk
- * since has seen it.
- */
-void rib_update_ipv4_lost_now(uint64_t until)
-{
-	const enum rib_update_event event = RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED;
-
-	if (!rib_update_pending[event].scheduled || until < own_routes_walked_at)
-		return;
-	event_cancel(&t_rib_update_threads[event]);
-	rib_update_handle_vrf_all_types(event, rib_update_run(&rib_update_pending[event]));
+	/* the kernel dropped a group, and no device went */
+	if (event == RIB_UPDATE_INTERFACE_DOWN)
+		rib_look_for_lost(NULL, event);
+	else
+		rib_update_handle_vrf_all_types(event, types);
 }
 
 void rib_update_finish(void)

@@ -32,9 +32,11 @@ PREDECL_RBTREE_UNIQ(nhg_named);
 PREDECL_DLIST(nhg_keepers);
 PREDECL_DLIST(nhg_entries);
 PREDECL_DLIST(nhg_prefixes);
+PREDECL_DLIST(nhg_lost);
 
 struct route_entry;
 struct rib_dest_t_;
+struct nhg_over;
 
 /* What the kernel has of a group beside the members of the entry */
 struct nhg_kept {
@@ -145,6 +147,11 @@ struct nhg_hash_entry {
 	 */
 	struct nhg_entries_head entries;
 	struct nhg_prefixes_head prefixes;
+	/* the devices that nhg names, each once */
+	struct nhg_over *over;
+	uint32_t over_count;
+	/* in the list of those that the kernel dropped and whose routes were not looked at since */
+	struct nhg_lost_item lost_item;
 
 	struct event *timer;
 
@@ -552,6 +559,14 @@ struct nhg_walk {
 	struct nhg_walk_devices_head devices;
 	const struct nhg_walk_device *last;
 };
+
+/*
+ * The entries whose routes can have gone with the device of this index, each may be
+ * told more than once: those with a nexthop over it, and with lost also those that the
+ * kernel dropped since the last call with lost, whatever the reason.
+ */
+extern void zebra_nhg_concerned(ifindex_t ifindex, bool lost,
+				void (*tell)(struct nhg_hash_entry *nhe, void *arg), void *arg);
 
 extern void zebra_nhg_walk_start(struct nhg_walk *walk);
 extern void zebra_nhg_walk_end(struct nhg_walk *walk);

@@ -1290,7 +1290,7 @@ void if_down(struct interface *ifp)
 	if (!if_is_up(ifp))
 		connected_ipv4_dead(ifp, true);
 
-	rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+	rib_look_for_lost(ifp, RIB_UPDATE_INTERFACE_DOWN);
 }
 
 void if_refresh(struct interface *ifp)

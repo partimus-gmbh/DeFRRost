@@ -337,6 +337,9 @@ DECLARE_DLIST(nhg_prefixes, struct rib_dest_t_, kernel_nhe_item);
 
 #define RIB_DEST_UPDATE_LSPS   (1 << (ZEBRA_MAX_QINDEX + 3))
 
+/* rib_look_for_lost() has the prefix among those it is about to work on. */
+#define RIB_DEST_LOOKED_AT (1 << (ZEBRA_MAX_QINDEX + 4))
+
 /*
  * Macro to iterate over each route for a destination (prefix).
  */
@@ -504,7 +507,12 @@ extern struct route_entry *rib_match(afi_t afi, safi_t safi, vrf_id_t vrf_id,
 				     const union g_addr *addr, struct route_node **rn_out);
 
 extern void rib_update(enum rib_update_event event, int type);
-extern void rib_update_ipv4_lost_now(uint64_t until);
+/*
+ * The kernel drops routes in silence: with the link of ifp (RIB_UPDATE_INTERFACE_DOWN),
+ * or its own ones with the last IPv4 address there (the event of that). Those that are
+ * concerned are looked at now, and no others. NULL: it dropped a group, and no device went.
+ */
+extern void rib_look_for_lost(const struct interface *ifp, enum rib_update_event event);
 extern void rib_update_table(struct route_table *table,
 			     enum rib_update_event event, int rtype);
 extern void rib_sweep_route(struct event *t);

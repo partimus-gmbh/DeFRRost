@@ -268,7 +268,7 @@ static void device_changes(enum device device, uint64_t flags)
 	if (!if_is_operative(ifp)) {
 		frr_each (nhg_connected_tree, &zifs[device].nhg_dependents, dep)
 			zebra_nhg_check_valid(dep->nhe);
-		rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+		rib_look_for_lost(ifp, RIB_UPDATE_INTERFACE_DOWN);
 	} else {
 		zebra_interface_nhg_reinstall(ifp);
 		rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
@@ -464,7 +464,10 @@ static unsigned int lookups_of_walk(enum rib_update_event event)
 	unsigned int most = 0;
 
 	memset(lookups, 0, sizeof(lookups));
-	rib_update_handle_vrf_all(event, ZEBRA_ROUTE_KERNEL);
+	if (event == RIB_UPDATE_KERNEL)
+		rib_update_handle_vrf_all(event, ZEBRA_ROUTE_KERNEL);
+	else
+		rib_look_for_lost(devices[DEVICE_A], event);
 	for (device = 0; device < DEVICES; device++)
 		most = MAX(most, lookups[device]);
 	return most;
