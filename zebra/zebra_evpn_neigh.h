@@ -169,6 +169,11 @@ struct zebra_neigh {
 	 */
 	enum zaddr_host host;
 	bool host_router;
+	/* the number of its last word, and of the question to it, see struct zaddr_stay */
+	uint64_t spoken;
+	uint64_t asked;
+	/* the row is an operator's word: it holds at each place, and nobody is asked for it */
+	bool host_permanent;
 	/* an active peer of the segment said this MAC, and is believed until the timer ends */
 	bool held;
 	esi_t held_esi;
@@ -315,7 +320,7 @@ void zebra_evpn_process_neigh_on_remote_mac_del(struct zebra_evpn *zevpn,
 						struct zebra_mac *zmac);
 void zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn, struct interface *ifp,
 				   const struct ipaddr *ip, const struct ethaddr *macaddr,
-				   bool is_router, enum zaddr_host host);
+				   bool is_router, enum zaddr_host host, enum zaddr_spoke spoke);
 void zebra_evpn_clear_dup_neigh_hash(struct zebra_evpn *zevpn, struct zebra_neigh *n);
 void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object *json);
 void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *ctx, const struct zebra_neigh *n,

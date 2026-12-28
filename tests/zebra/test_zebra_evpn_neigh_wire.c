@@ -1660,6 +1660,7 @@ static void router_not_heard(void)
 {
 	const struct ipaddr addr = host(1);
 
+	mac_learned(bond, &mac_a);
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
 	settle();
 	peer_has(1, &mac_a);
@@ -2072,6 +2073,8 @@ static void segment_comes_and_goes(void)
 	bond_macs_learned();
 	host_is("the first segment comes, it does not", 1, "local a not active");
 	told_is("the first segment comes", 1, false);
+	kernel_has(svi10, 2, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	settle();
 	host_is("one that answers does", 2, "local b");
 	told_is("one that answers", 2, true);
 	host_is("one at another port does", 3, "local c");
@@ -2102,6 +2105,8 @@ static void moves_to_the_segment(void)
 	bond_macs_learned();
 	host_is("it moves to the segment", 1, "local a not active");
 	told_is("it moves to the segment", 1, false);
+	kernel_has(svi10, 2, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	settle();
 	told_is("a host that answers moves with it", 2, true);
 	mac_learned(plain_port(), &mac_a);
 	mac_learned(plain_port(), &mac_b);
@@ -3993,9 +3998,10 @@ int main(int argc, char **argv)
 		host_of_the_segment();
 		old_row_told_late();
 		host_answers_here();
+		/* what is left here is one more in each of the cases below */
+		clean();
+		settle();
 	}
-	clean();
-	settle();
 	memset(kernel, 0, sizeof(kernel));
 
 	for (unsigned int i = 0; i < 2; i++) {

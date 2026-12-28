@@ -126,10 +126,12 @@ static struct zneigh_wish wish_of_entry(const struct zneigh_facts *facts)
 		wish.mac = facts->mac;
 		wish.router = facts->router;
 		wish.router_stays = facts->active;
+		wish.stale = facts->unheard;
 	} else if (facts->kind == ZNEIGH_KIND_LOCAL ||
 		   (facts->kind == ZNEIGH_KIND_NONE && !facts->known)) {
 		wish.want = ZNEIGH_WANT_KERNEL;
-		wish.ask_once = !facts->claimed && claim_stands(facts);
+		wish.moved = facts->asks;
+		wish.ask_once = !facts->claimed && (claim_stands(facts) || facts->asks);
 		wish.ask = facts->kind == ZNEIGH_KIND_NONE || facts->claimed || wish.ask_once;
 		if (facts->kind == ZNEIGH_KIND_LOCAL)
 			wish.mac = facts->mac;
@@ -211,9 +213,9 @@ void zneigh_wish_seen(struct zneigh_wish *wish, const struct zneigh_facts *facts
 bool zneigh_wish_same(const struct zneigh_wish *a, const struct zneigh_wish *b)
 {
 	return a->want == b->want && a->ask == b->ask && a->ask_once == b->ask_once &&
-	       a->router == b->router && a->router_stays == b->router_stays &&
-	       a->heard == b->heard && mac_same(&a->mac, &b->mac) &&
-	       mac_same(&a->refused, &b->refused);
+	       a->stale == b->stale && a->moved == b->moved && a->router == b->router &&
+	       a->router_stays == b->router_stays && a->heard == b->heard &&
+	       mac_same(&a->mac, &b->mac) && mac_same(&a->refused, &b->refused);
 }
 
 /*
@@ -254,7 +256,7 @@ static bool row_loses_mark(const struct zneigh_row *row, const struct zneigh_wis
  */
 static bool row_to_ask(const struct zneigh_row *row, const struct zneigh_wish *wish)
 {
-	uint16_t states = wish->ask_once ? NUD_STALE : NUD_STALE | NUD_REACHABLE;
+	uint16_t states = wish->ask_once && !wish->moved ? NUD_STALE : NUD_STALE | NUD_REACHABLE;
 
 	return row->whose == ZNEIGH_HOSTS && CHECK_FLAG(row->state, states) &&
 	       wish->want == ZNEIGH_WANT_KERNEL && wish->ask && !is_zero_mac(&wish->mac) &&
@@ -281,7 +283,8 @@ bool zneigh_as_wished(const struct zneigh_row *row, const struct zneigh_wish *wi
 		       row->router == wish->router;
 	case ZNEIGH_WANT_SYNC:
 		return row->whose == ZNEIGH_SYNC && CHECK_FLAG(row->state, STATES_KEPT) &&
-		       same_mac && (wish->router_stays || row->router == wish->router);
+		       !(wish->stale && CHECK_FLAG(row->state, NUD_REACHABLE)) && same_mac &&
+		       (wish->router_stays || row->router == wish->router);
 	case ZNEIGH_WANT_NONE:
 	case ZNEIGH_WANT_KERNEL:
 	case ZNEIGH_WANT_EMPTY:
@@ -532,17 +535,28 @@ bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row 
 	return facts->announced && mac_same(&row->mac, &facts->mac);
 }
 
+bool zneigh_row_answers(const struct zneigh_row *row)
+{
+	return CHECK_FLAG(row->state, NUD_REACHABLE | NUD_NOARP | NUD_PERMANENT);
+}
+
+enum zaddr_spoke zneigh_row_spoke(const struct zneigh_row *row)
+{
+	if (CHECK_FLAG(row->state, NUD_NOARP | NUD_PERMANENT))
+		return ZADDR_SPOKE_PERMANENT;
+	return zneigh_row_answers(row) ? ZADDR_SPOKE : ZADDR_SPOKE_NOT;
+}
+
 enum zaddr_host zneigh_host_word(const struct zneigh_facts *facts, const struct zneigh_row *row,
 				 const struct zneigh_obj *obj, enum zneigh_news what,
 				 enum zaddr_host was)
 {
 	const bool same = mac_same(&row->mac, &facts->mac);
-	const bool heard = CHECK_FLAG(row->state, NUD_REACHABLE | NUD_NOARP | NUD_PERMANENT);
 
 	if (what != ZNEIGH_NEWS_ANSWERED && what != ZNEIGH_NEWS_NOT_ACTIVE)
 		return was;
 	/* what the timer of the kernel can have said is asked for */
-	if (what == ZNEIGH_NEWS_ANSWERED && heard)
+	if (what == ZNEIGH_NEWS_ANSWERED && zneigh_row_answers(row))
 		return ZADDR_HOST_ANSWERED;
 	/* the kernel asks the host, and until then it is what it was */
 	if (CHECK_FLAG(row->state, NUD_DELAY | NUD_PROBE) && facts->kind == ZNEIGH_KIND_LOCAL &&
@@ -608,7 +622,8 @@ static enum zfdb_dev_msg op_end(struct zneigh_operation *op, enum zfdb_dev_outco
 static uint16_t op_state(const struct zneigh_operation *op, const struct ethaddr *mac)
 {
 	bool stays = op->found.whose != ZNEIGH_NOBODYS && mac_same(&op->found.mac, mac) &&
-		     (op->found.state == NUD_REACHABLE || op->found.state == NUD_PROBE);
+		     ((op->found.state == NUD_REACHABLE && !op->wish.stale) ||
+		      op->found.state == NUD_PROBE);
 
 	return stays ? op->found.state : NUD_STALE;
 }
@@ -641,7 +656,7 @@ static enum zfdb_dev_msg op_unmark(struct zneigh_operation *op)
 {
 	bool to_host = row_is_for_host(&op->found, &op->wish);
 	const struct ethaddr *mac = to_host ? &op->wish.mac : &op->found.mac;
-	bool answered = op->wish.ask_once && op->found.state == NUD_REACHABLE;
+	bool answered = op->wish.ask_once && !op->wish.moved && op->found.state == NUD_REACHABLE;
 	bool asks = to_host || (op->wish.ask && !answered);
 
 	op->result.asked = asks || op->found.state == NUD_PROBE;
@@ -847,7 +862,9 @@ static bool obj_asleep(const struct zneigh_obj *obj, const struct zneigh_event *
 {
 	bool unwanted = ev->wish.want == ZNEIGH_WANT_NONE || ev->wish.want == ZNEIGH_WANT_KERNEL;
 
-	return !ev->start_over && unwanted && !obj->sent_one && is_zero_mac(&obj->noted);
+	/* the host of a question has spoken since zebra started: its row is no leftover */
+	return !ev->start_over && unwanted && !ev->wish.moved && !obj->sent_one &&
+	       is_zero_mac(&obj->noted);
 }
 
 struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev)

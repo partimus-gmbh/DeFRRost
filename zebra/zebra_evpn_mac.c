@@ -262,6 +262,7 @@ void zebra_evpn_mac_fwd_changed(struct zebra_mac *mac)
 {
 	bool was = mac->by_device, was_by_bridge = mac->by_bridge;
 
+	zaddr_mac_placed(mac);
 	/* whether a port here has the MAC: whose the neighbor rows are follows from that */
 	zebra_evpn_neigh_of_mac_changed(mac);
 	zebra_evpn_mac_reached_by(mac);
@@ -270,6 +271,18 @@ void zebra_evpn_mac_fwd_changed(struct zebra_mac *mac)
 	if (was || mac->by_device)
 		zfdb_dev_kick(mac->zevpn->binding->vxlan_if, mac->zevpn->vni, &mac->macaddr);
 	zfdb_br_kick_mac(mac->zevpn->binding, &mac->macaddr, 0, was_by_bridge || mac->by_bridge);
+}
+
+void zebra_evpn_macs_of_port_changed(const struct interface *port)
+{
+	const struct zebra_if *zif = port->info;
+	struct listnode *node;
+	struct zebra_mac *mac;
+
+	if (!zif->mac_list)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(zif->mac_list, node, mac))
+		zaddr_mac_placed(mac);
 }
 
 /* The same, and the port has a row that no table names any more */
@@ -330,6 +343,7 @@ static void zebra_evpn_mac_owners_set(struct zebra_mac *mac, const struct zevpn_
 		zebra_evpn_mac_start_hold_timer(mac);
 	if (CHECK_FLAG(todo, ZEVPN_MAC_UNHOLD))
 		zebra_evpn_mac_stop_hold_timer(mac);
+	zaddr_mac_placed(mac);
 }
 
 /*
@@ -1818,6 +1832,7 @@ static bool zebra_evpn_local_mac_update_fwd_info(struct zebra_mac *mac,
 		mac->fwd_info.local.vid = vid;
 		zebra_evpn_mac_ifp_link(mac, ifp);
 	}
+	zaddr_mac_placed(mac);
 
 	return es_change;
 }
@@ -2093,6 +2108,9 @@ int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *
 	was_silent = mac->own.host == ZEVPN_MAC_HOST_SILENT;
 	zebra_evpn_mac_owners_set(mac, &own, todo);
 	es_change = zebra_evpn_local_mac_update_fwd_info(mac, ifp, vid);
+	/* a row that is written says nothing of a host */
+	if (!sticky && !dp_static && !local_inactive)
+		zaddr_mac_heard(mac);
 	if (was_here && !new_marks && old_ifp == ifp && old_vid == vid &&
 	    was_silent == local_inactive && dp_static == old_static && !es_change) {
 		if (IS_ZEBRA_DEBUG_VXLAN)

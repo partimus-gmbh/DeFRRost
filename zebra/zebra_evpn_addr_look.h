@@ -24,6 +24,7 @@
 
 #include "prefix.h"
 #include "typesafe.h"
+#include "vlan.h"
 
 #include "zebra/zebra_evpn_addr_owner.h"
 
@@ -37,6 +38,33 @@ struct zebra_evpn_es;
 struct zebra_evpn_rcv_route;
 struct zebra_mac;
 struct zebra_neigh;
+
+/* Where a MAC is */
+enum zaddr_at {
+	/* nobody has it, or it is on its way */
+	ZADDR_AT_NOWHERE = 0,
+	ZADDR_AT_ANOTHER_NODE,
+	ZADDR_AT_A_SET,
+	ZADDR_AT_SEGMENT,
+	/* an ordinary one, without a segment */
+	ZADDR_AT_PORT,
+};
+
+/*
+ * Of a MAC: its stay at one place. What was said before it began was said elsewhere, so
+ * the stays and the words on addresses have their numbers of one counter.
+ */
+struct zaddr_stay {
+	enum zaddr_at at;
+	esi_t esi;
+	ifindex_t ifindex;
+	vlanid_t vid;
+	/* a host can be heard there */
+	bool port_up;
+	/* and at an ordinary port a frame of it was */
+	bool heard;
+	uint64_t since;
+};
 
 PREDECL_RBTREE_UNIQ(zaddr_noted);
 
@@ -74,7 +102,25 @@ extern void zaddr_note(struct zebra_evpn *zevpn, const struct ipaddr *ip);
 /* In front of an event of the address: what is noted for it is done */
 extern void zaddr_take_turn(struct zebra_evpn *zevpn, const struct ipaddr *ip);
 
-/* The MAC is at another place, or is said with another number: all its addresses are noted */
+/*
+ * The MAC can be at another place now, or its port can have come or gone. A place that is
+ * the one of before changes nothing. Inside of walks as well: its addresses are noted
+ */
+extern void zaddr_mac_placed(struct zebra_mac *mac);
+
+/* The port has learned the MAC: behind zaddr_mac_placed(), at its final place */
+extern void zaddr_mac_heard(struct zebra_mac *mac);
+
+/* The host of n has said something in its row now, it did not only grow old there */
+extern void zaddr_host_spoke(struct zebra_neigh *n);
+
+/*
+ * The kernel is to ask the host of n: it has spoken, but not where its MAC is now, and
+ * nobody else speaks for it there
+ */
+extern bool zaddr_host_unheard(const struct zebra_neigh *n);
+
+/* The MAC is said with another number, or its segment is another one for bgpd */
 extern void zaddr_mac_changed(const struct zebra_mac *mac);
 
 /* bgpd has the segment now, or has lost it: the routes that are kept for it are applied anew */

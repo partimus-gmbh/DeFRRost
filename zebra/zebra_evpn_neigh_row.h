@@ -136,6 +136,10 @@ struct zneigh_facts {
 	 * in the row, and no answer of it was heard since, here or by a peer
 	 */
 	bool announced;
+	/* local, no peer has it: it has said so at another place, and is asked where it is */
+	bool asks;
+	/* local, a peer has it: its row says that it answers, and that was at another place */
+	bool unheard;
 	bool router;
 	/*
 	 * the host is at a segment of this node. A peer can hear it instead, so it is
@@ -221,11 +225,15 @@ struct zneigh_wish {
 	 * With a MAC: so is the host of a row of the kernel's own that is stale
 	 */
 	bool ask;
+	/* sync: a row in NUD_REACHABLE is written as stale, the kernel tells of the next answer */
+	bool stale;
 	/*
 	 * with ask: a row of the kernel's own in NUD_REACHABLE is not asked. The host has
 	 * answered the question for its claim, and that is told
 	 */
 	bool ask_once;
+	/* with ask_once: it is asked in any state, what it has answered was at another place */
+	bool moved;
 	/*
 	 * sync: the MAC that the row has as far as the tables know, zero if that is not
 	 * sure. A row with a third one has the word of a host that was not read yet
@@ -431,6 +439,9 @@ extern bool zneigh_is_old(const struct zneigh_facts *facts, const struct zneigh_
 /* zneigh_facts.announced from this message on, for the entry with the MAC of the row */
 extern bool zneigh_announced(const struct zneigh_facts *facts, const struct zneigh_row *row,
 			     const struct zneigh_obj *obj);
+/* The kernel says that the host of the row answers, or is told so by an operator */
+extern bool zneigh_row_answers(const struct zneigh_row *row);
+extern enum zaddr_spoke zneigh_row_spoke(const struct zneigh_row *row);
 /*
  * What the news of the row say of the host in it, for the entry with that MAC. was: what
  * the entry had of its host before, of whichever MAC

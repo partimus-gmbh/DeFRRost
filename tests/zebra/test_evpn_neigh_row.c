@@ -3637,6 +3637,71 @@ static bool words_right(void)
 	return right;
 }
 
+/*
+ * What a host has answered at another place is no answer where it is now: its own row is
+ * asked, and one that a peer has too is written as stale, so that the next answer is told
+ */
+static bool places_right(void)
+{
+	static const struct {
+		uint16_t state;
+		bool peer, asks, unheard;
+		/* in which it is written, 0 for a row that stays as it is */
+		uint16_t want;
+	} list[] = {
+		{ NUD_REACHABLE, false, true, false, NUD_PROBE },
+		{ NUD_STALE, false, true, false, NUD_PROBE },
+		{ NUD_REACHABLE, false, false, false, 0 },
+		{ NUD_STALE, false, false, false, 0 },
+		{ NUD_REACHABLE, true, false, true, NUD_STALE },
+		{ NUD_STALE, true, false, true, 0 },
+		{ NUD_PROBE, true, false, true, 0 },
+		{ NUD_REACHABLE, true, false, false, 0 },
+	};
+	const struct ethaddr mac = { { 2, 0, 0, 0, 0, 1 } };
+	bool right = true;
+
+	for (unsigned int i = 0; i < array_size(list); i++) {
+		const struct zneigh_facts facts = {
+			.has_l2 = true,
+			.known = true,
+			.kind = ZNEIGH_KIND_LOCAL,
+			.mac = mac,
+			.at_segment = true,
+			.peer_active = list[i].peer,
+			.asks = list[i].asks,
+			.unheard = list[i].unheard,
+		};
+		const struct zneigh_answer taken = { .kind = ZFDB_DEV_ANSWER_TAKEN };
+		const struct zneigh_answer row = {
+			.kind = ZFDB_DEV_ANSWER_ROW,
+			.row = { .there = true,
+				 .whose = list[i].peer ? ZNEIGH_SYNC : ZNEIGH_HOSTS,
+				 .state = list[i].state,
+				 .mac = mac },
+		};
+		const struct zneigh_answer exists = { .kind = ZFDB_DEV_ANSWER_ERROR,
+						      .err = EEXIST };
+		struct zneigh_operation op = { .wish = zneigh_wish(&facts) };
+		const bool stands = zneigh_as_wished(&row.row, &op.wish);
+		enum zfdb_dev_msg msg = zneigh_next(&op, NULL);
+		uint16_t written = 0;
+
+		for (unsigned int n = 0; msg != ZFDB_DEV_MSG_END && n < 8; n++) {
+			if (msg == ZFDB_DEV_MSG_PUT)
+				written = op.write.state;
+			msg = zneigh_next(&op, msg == ZFDB_DEV_MSG_LOOK	    ? &row
+					       : msg == ZFDB_DEV_MSG_CREATE ? &exists
+									    : &taken);
+		}
+		if (written != list[i].want || stands == !!list[i].want) {
+			printf("  place %u: written 0x%x, stands %d\n", i, written, stands);
+			right = false;
+		}
+	}
+	return right;
+}
+
 /* ---- the checks and the faults ---- */
 
 /*
@@ -3722,6 +3787,7 @@ static const struct {
 	{ "object: a new one hears a claim in front of its first result",
 	  new_object_hears_a_claim },
 	{ "news: each message has the word of the host that the list has", words_right },
+	{ "operation: what a host has answered at another place is no answer", places_right },
 	{ "news: every order of a host, the peer, the row and a restart", sayings_right },
 	{ "news: every order of a host that comes, the peers' route and the row", claims_right },
 	{ "news: every order of a host that comes back with its MAC, the route and the row",

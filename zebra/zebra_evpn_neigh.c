@@ -290,6 +290,9 @@ static void zebra_evpn_neigh_words_end(struct zebra_neigh *n)
 
 	n->host = ZADDR_HOST_NONE;
 	n->host_router = false;
+	n->host_permanent = false;
+	n->spoken = 0;
+	n->asked = 0;
 	n->said = false;
 	zaddr_hold_ends(n);
 	UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS | ZEBRA_NEIGH_ES_PEER_ROUTER |
@@ -785,7 +788,8 @@ static uint32_t zebra_evpn_neigh_seq_above(uint32_t seq)
 
 static void zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interface *ifp,
 					 const struct ipaddr *ip, const struct ethaddr *macaddr,
-					 bool is_router, enum zaddr_host host)
+					 bool is_router, enum zaddr_host host,
+					 enum zaddr_spoke spoke)
 {
 	struct zebra_neigh *n = NULL;
 	struct zebra_mac *zmac = NULL, *old_zmac = NULL;
@@ -852,6 +856,10 @@ static void zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interf
 			/* the word alone can be new */
 			if (!memcmp(&n->emac, macaddr, ETH_ALEN)) {
 				n->ifindex = ifp->ifindex;
+				if (spoke != ZADDR_SPOKE_NOT || n->host == ZADDR_HOST_NONE ||
+				    n->host == ZADDR_HOST_WRITTEN)
+					zaddr_host_spoke(n);
+				n->host_permanent = spoke == ZADDR_SPOKE_PERMANENT;
 				n->host = host;
 				n->host_router = is_router;
 				zebra_evpn_local_neigh_update_log(n, "heard");
@@ -933,6 +941,8 @@ static void zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interf
 
 	n->host = host;
 	n->host_router = is_router;
+	n->host_permanent = spoke == ZADDR_SPOKE_PERMANENT;
+	zaddr_host_spoke(n);
 
 	/* Check old and/or new MAC detected as duplicate mark
 	 * the neigh as duplicate
@@ -995,13 +1005,13 @@ static void zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interf
  */
 void zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn, struct interface *ifp,
 				   const struct ipaddr *ip, const struct ethaddr *macaddr,
-				   bool is_router, enum zaddr_host host)
+				   bool is_router, enum zaddr_host host, enum zaddr_spoke spoke)
 {
 	const struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, ip);
 	struct ethaddr old_mac = n ? n->emac : (struct ethaddr){};
 	uint32_t old_flags = n ? n->flags : 0;
 
-	zebra_evpn_local_neigh_learn(zevpn, ifp, ip, macaddr, is_router, host);
+	zebra_evpn_local_neigh_learn(zevpn, ifp, ip, macaddr, is_router, host, spoke);
 
 	n = zebra_evpn_neigh_lookup(zevpn, ip);
 	if (n && !CHECK_FLAG(old_flags ^ n->flags, ~ZEBRA_NEIGH_LOCAL_INACTIVE) &&

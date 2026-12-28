@@ -19,6 +19,7 @@
 #include "lib/prefix.h" /* esi_t, ethaddr */
 #include "lib/if.h"
 
+#include "zebra/zebra_evpn_addr_look.h"
 #include "zebra/zebra_evpn_fdb.h"
 #include "zebra/zebra_evpn_mac_owner.h"
 #include "zebra/zebra_evpn_mh_hosts_wire.h"
@@ -89,6 +90,9 @@ struct zebra_mac {
 
 	/* Who has it: zevpn_mac_step(). zebra_evpn_mac.c alone writes it */
 	struct zevpn_mac_owners own;
+
+	/* where it is since when: zaddr_mac_placed() and zaddr_mac_heard() alone write it */
+	struct zaddr_stay stay;
 
 	/* Local or remote info.
 	 * Note: fwd_info is only relevant if mac->es is NULL.
@@ -200,6 +204,8 @@ void zebra_evpn_mac_stop_hold_timer(struct zebra_mac *mac);
  * row follows if the MAC was or is reached by that device.
  */
 void zebra_evpn_mac_fwd_changed(struct zebra_mac *mac);
+/* The port, one without a segment, has come or gone: its hosts are heard there, or not any more */
+void zebra_evpn_macs_of_port_changed(const struct interface *port);
 
 static inline bool zebra_evpn_mac_in_use(struct zebra_mac *mac)
 {

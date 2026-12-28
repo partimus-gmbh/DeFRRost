@@ -250,6 +250,9 @@ static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const
 	facts->bound = zebra_evpn_rcv_neigh_bound(zevpn, n);
 	facts->claimed = zebra_evpn_rcv_neigh_claimed(zevpn, n);
 	facts->at_segment = n->mac && zebra_evpn_mac_is_es_local(n->mac);
+	facts->asks = !zebra_evpn_neigh_is_static(n) && zaddr_host_unheard(n);
+	facts->unheard = zebra_evpn_neigh_is_static(n) && n->host == ZADDR_HOST_ANSWERED &&
+			 CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
 	facts->announced = n->host == ZADDR_HOST_CLAIMED || n->host == ZADDR_HOST_CONTESTS;
 }
 
@@ -515,7 +518,8 @@ static void news(struct zebra_evpn *zevpn, struct interface *ifp, const struct i
 		break;
 	case ZNEIGH_NEWS_ANSWERED:
 	case ZNEIGH_NEWS_NOT_ACTIVE:
-		zebra_evpn_local_neigh_update(zevpn, ifp, ip, &row->mac, row->router, host);
+		zebra_evpn_local_neigh_update(zevpn, ifp, ip, &row->mac, row->router, host,
+					      zneigh_row_spoke(row));
 		break;
 	case ZNEIGH_NEWS_GONE:
 		zebra_evpn_neigh_del_ip(zevpn, ip);

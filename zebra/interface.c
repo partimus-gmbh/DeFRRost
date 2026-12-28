@@ -1221,6 +1221,7 @@ static void if_up_users(struct interface *ifp, bool install_connected)
 		zebra_vxlan_if_up(ifp);
 	else if (IS_ZEBRA_IF_BRIDGE(ifp) || (IS_ZEBRA_IF_VLAN(ifp) && zif->link))
 		zebra_vxlan_svi_up(ifp);
+	zebra_evpn_macs_of_port_changed(ifp);
 	zebra_evpn_adv_schedule_if(ifp);
 
 	if (zif->es_info.es)
@@ -1259,6 +1260,7 @@ static void if_down_users(struct interface *ifp)
 	rtadv_stop_ra(ifp, true);
 
 	zevpn_touched(ifp->ifindex);
+	zebra_evpn_macs_of_port_changed(ifp);
 	zebra_evpn_adv_schedule_if(ifp);
 
 	if (zif->es_info.es)

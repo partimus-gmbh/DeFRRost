@@ -981,7 +981,8 @@ static void kept_by_a_neighbor(void)
 	struct ipaddr near_ip = host(1), far_ip = host(2), ip = vtep(7);
 
 	route(7, 0, zero_esi);
-	zebra_evpn_local_neigh_update(evpn, br, &near_ip, &addr, false, ZADDR_HOST_ANSWERED);
+	zebra_evpn_local_neigh_update(evpn, br, &near_ip, &addr, false, ZADDR_HOST_ANSWERED,
+				      ZADDR_SPOKE);
 	check("a neighbor here has the MAC of a VTEP", "dev .7, br net", ".7", "settled");
 	route_goes();
 	check("its route goes, the MAC stays", "br none, dev none", "none", "none");
@@ -3356,7 +3357,8 @@ static void br_router_mac(void)
 	l2_on_vxlan(evpn, vx);
 	check_br("the L2 instance has one again", "br host p1", "p1", "settled");
 	near_ip = host(1);
-	zebra_evpn_local_neigh_update(evpn, br, &near_ip, &addr, false, ZADDR_HOST_ANSWERED);
+	zebra_evpn_local_neigh_update(evpn, br, &near_ip, &addr, false, ZADDR_HOST_ANSWERED,
+				      ZADDR_SPOKE);
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	check_br("a neighbor alone keeps its MAC", "br net", "auto", "settled");
 	zebra_evpn_neigh_del(evpn, neighbor(1));

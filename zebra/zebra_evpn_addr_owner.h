@@ -37,6 +37,16 @@ enum zaddr_host {
 	ZADDR_HOST_ANSWERED,
 };
 
+/* What the news of a host's row are for its last word */
+enum zaddr_spoke {
+	/* it is the one of before, and may have grown old */
+	ZADDR_SPOKE_NOT = 0,
+	/* the host has answered now */
+	ZADDR_SPOKE,
+	/* an operator has written the row, the kernel asks nobody there */
+	ZADDR_SPOKE_PERMANENT,
+};
+
 /* The route that is kept for the address, while it is applied */
 enum zaddr_route {
 	ZADDR_ROUTE_NONE,
