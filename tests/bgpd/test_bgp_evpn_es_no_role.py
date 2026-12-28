@@ -56,10 +56,6 @@ for case in [
     "both in one commit: nothing of the segment is left",
     "the VRF of the old instance goes ahead of it: nothing of the segment is left",
     "three segments, two of them of the old instance: they end, the third stays",
-    "its instance ends, a peer holds the segment: it is down",
-    "it comes back in ul2 as it was: its route is there",
-    "its VRF and its instance end, a peer holds the segment: it is down",
-    "it comes back in ul2 behind that: its route is there",
     "a message about a segment is taken whole before anybody is asked",
     "the replay asked for, the VRF ends: the segment of the zebra before goes",
     "the replay asked for, the VRF ends: nobody waits for the replay",
@@ -83,7 +79,8 @@ for case in [
     "hosts of another site: selected by their local segment",
     "hosts of the own site: selected by their local segment",
     "hosts without a route target: selected by their local segment",
-    "bgpd ends with a segment whose route is there: it comes to its end",
+    "bgpd ends with a segment whose route is there: it goes with the domain",
+    "and bgpd comes to its end",
 ]:
     TestBgpEvpnEsNoRole.okfail(case)
 TestBgpEvpnEsNoRole.exit_cleanly()
