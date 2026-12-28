@@ -2128,6 +2128,17 @@ static void segment_peer_ends(const struct ipaddr *addr, const struct ethaddr *m
 	zebra_evpn_rem_macip_del(evpn->vni, mac, addr ? IPADDRSZ(addr) : 0, addr, &none, 1);
 }
 
+/* The port of the segment is in the VLAN of the VNI */
+static void segment_in_vlan(void)
+{
+	struct zebra_if *zif = bond->info;
+
+	if (zebra_evpn_es_evi_find(zif->es_info.es, evpn))
+		return;
+	zebra_evpn_acc_bd_follow(evpn, br, 10);
+	zebra_evpn_vl_mbr_ref(10, zif);
+}
+
 /* It says a host with this address, and is believed for no time when it has ended */
 static void segment_peer_has(uint8_t last, const struct ethaddr *mac)
 {
@@ -2136,11 +2147,7 @@ static void segment_peer_has(uint8_t last, const struct ethaddr *mac)
 	struct zebra_if *zif = bond->info;
 
 	SET_FLAG(zif->es_info.es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
-	/* the segment's port is in the VLAN of the VNI */
-	if (!zebra_evpn_es_evi_find(zif->es_info.es, evpn)) {
-		zebra_evpn_acc_bd_follow(evpn, br, 10);
-		zebra_evpn_vl_mbr_ref(10, zif);
-	}
+	segment_in_vlan();
 	zmh_info->neigh_hold_time = 0;
 	zmh_info->mac_hold_time = 0;
 	segment_peer(NULL, mac, 0, ++sequence);
@@ -2205,6 +2212,43 @@ static void believed_for_another_mac(void)
 	host_is("the peer says another MAC, for somebody else", 4,
 		"local b by the peer not active");
 	told_is("nobody is active with it", 4, false);
+}
+
+static void bgpd_has_the_segment(bool has)
+{
+	((struct zevpn_binding *)evpn->binding)->held.place.has = has;
+	((struct zevpn_binding *)evpn2->binding)->held.place.has = has;
+	zebra_evpn_es_base_settle();
+	settle();
+}
+
+/* This node takes a peer's word on a segment that bgpd has from it. It hears it all the time */
+static void waits_for_the_segment(void)
+{
+	const struct ipaddr addr = host(4), held = host(5);
+
+	segment_in_vlan();
+	zmh_info->neigh_hold_time = 1000;
+	zmh_info->mac_hold_time = 1000;
+	bgpd_has_the_segment(true);
+	bgpd_has_the_segment(false);
+	segment_peer(NULL, &mac_a, 0, ++sequence);
+	segment_peer(&addr, &mac_a, 0, sequence);
+	settle();
+	host_is("a peer's address on a segment that bgpd does not have", 4, "none");
+	bgpd_has_the_segment(true);
+	told_is("bgpd has the segment", 4, true);
+	segment_peer(&held, &mac_a, 0, sequence);
+	segment_peer_ends(&held, &mac_a);
+	settle();
+	told_is("an address that the peer has taken back", 5, true);
+	bgpd_has_the_segment(false);
+	told_is("bgpd loses the segment", 4, false);
+	host_is("bgpd loses the segment", 4, "none");
+	told_is("bgpd loses the segment, the address that is held", 5, false);
+	bgpd_has_the_segment(true);
+	told_is("bgpd has the segment again", 4, true);
+	told_is("bgpd has the segment again, the address that is held", 5, true);
 }
 
 /* A host is heard where its port is up */
@@ -3980,6 +4024,7 @@ int main(int argc, char **argv)
 		alone(word_behind_the_move);
 		alone(believed_for_another_mac);
 		alone(port_goes_and_comes);
+		alone(waits_for_the_segment);
 		alone(route_behind_a_belief);
 		alone(route_behind_a_held_one);
 		alone(move_in_front);
