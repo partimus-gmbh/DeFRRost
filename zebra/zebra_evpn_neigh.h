@@ -256,9 +256,10 @@ static inline bool zebra_evpn_neigh_is_silent(const struct zebra_neigh *n)
 	return zebra_evpn_neigh_is_local(n) && n->now.who != ZADDR_GATEWAY && !n->now.active;
 }
 
-static inline bool zebra_evpn_neigh_is_static(struct zebra_neigh *neigh)
+/* A peer of its segment has it too */
+static inline bool zebra_evpn_neigh_is_static(const struct zebra_neigh *n)
 {
-	return !!(neigh->flags & ZEBRA_NEIGH_ALL_PEER_FLAGS);
+	return n->now.peer_active || n->now.peer_proxy;
 }
 
 void zebra_evpn_sync_neigh_static_chg(struct zebra_neigh *n, bool old_n_static, bool new_n_static,

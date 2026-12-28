@@ -228,6 +228,13 @@ const struct zebra_evpn_rcv_route *zebra_evpn_rcv_of_address(struct zebra_evpn *
 	return zebra_evpn_rcv_route_find(zevpn, NULL, ip);
 }
 
+const struct zebra_evpn_rcv_route *zebra_evpn_rcv_of_neigh(const struct zebra_neigh *n)
+{
+	const struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_of_address(n->zevpn, &n->ip);
+
+	return r && !memcmp(&r->mac, &n->emac, ETH_ALEN) ? r : NULL;
+}
+
 static void zebra_evpn_rcv_route_free(struct zebra_evpn *zevpn, struct zebra_evpn_rcv_route *r)
 {
 	zebra_evpn_rcv_routes_del(&zevpn->rcv.routes, r);
@@ -626,9 +633,8 @@ bool zebra_evpn_rcv_neigh_claimed(struct zebra_evpn *zevpn, const struct zebra_n
 {
 	const struct zebra_evpn_rcv_route *r;
 
-	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) ||
-	    !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE) || zaddr_host_answers(n) ||
-	    CHECK_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS))
+	if (!zebra_evpn_neigh_is_silent(n) || zaddr_host_answers(n) ||
+	    zebra_evpn_neigh_is_static(n))
 		return false;
 	r = zebra_evpn_rcv_route_find(zevpn, NULL, &n->ip);
 	return r && r->applied == ZEBRA_EVPN_RCV_REMOTE && memcmp(&r->mac, &n->emac, ETH_ALEN);
@@ -665,7 +671,7 @@ bool zebra_evpn_rcv_neigh_static(struct zebra_evpn *zevpn, const struct zebra_ne
 {
 	const struct zebra_evpn_rcv_route *r;
 
-	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE))
+	if (!zebra_evpn_neigh_is_remote(n))
 		return false;
 	if (n->mac && zebra_evpn_rcv_mac_is_remote_static(zevpn, n->mac))
 		return true;
@@ -769,9 +775,14 @@ bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
 
 bool zebra_evpn_rcv_neigh_bound(struct zebra_evpn *zevpn, const struct zebra_neigh *n)
 {
-	return zebra_evpn_rcv_neigh_static(zevpn, n) ||
-	       (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) &&
-		zebra_evpn_rcv_immutable(&n->ip, n->rem_arp_nd));
+	const struct zebra_evpn_rcv_route *r;
+
+	if (!zebra_evpn_neigh_is_remote(n))
+		return false;
+	if (zebra_evpn_rcv_neigh_static(zevpn, n))
+		return true;
+	r = zebra_evpn_rcv_of_neigh(n);
+	return r && zebra_evpn_rcv_immutable(&n->ip, r->arp_nd);
 }
 
 static void zebra_evpn_rcv_gateway_mac(struct hash_bucket *bucket, void *arg)
