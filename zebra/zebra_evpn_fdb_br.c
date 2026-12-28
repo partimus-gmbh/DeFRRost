@@ -260,12 +260,24 @@ static bool put_inactive(const struct zfdb_br_operation *op)
 	return op->wish.inactive && !(op->wish.unread && op->found_active);
 }
 
+/*
+ * The kernel does not age a static row. It tells once that its host is silent,
+ * and marks the row with it. A host that zebra has as active needs a row
+ * without that mark, else its end would never be told. A frame takes the mark
+ * away, and so does a put without the watch, no other put does.
+ */
+static bool put_is_bare(const struct zfdb_br_operation *op)
+{
+	return op->wish.want == ZFDB_BR_ACCESS && !op->wish.unread && !op->wish.inactive &&
+	       op->result.inactive;
+}
+
 /* Write the wish, or for a release the row on its port so that it ages */
 static enum zfdb_br_msg op_put(struct zfdb_br_operation *op)
 {
-	bool net = op->wish.want == ZFDB_BR_NET;
+	bool net = op->wish.want == ZFDB_BR_NET, bare = put_is_bare(op);
 
-	op->phase = ZFDB_BR_PHASE_PUT;
+	op->phase = bare ? ZFDB_BR_PHASE_PUT_BARE : ZFDB_BR_PHASE_PUT;
 	op->port = op->wish.want == ZFDB_BR_RELEASE ? op->ages : op->wish.port;
 	op->put = (struct zfdb_br_row){
 		.port = op->port,
@@ -275,7 +287,7 @@ static enum zfdb_br_msg op_put(struct zfdb_br_operation *op)
 		.sticky = net && op->wish.sticky,
 		.extern_learn = net && !op->wish.sticky,
 		/* so that a host's own row, which has none, can be told from it */
-		.watched = !net,
+		.watched = !net && !bare,
 		.inactive = put_inactive(op),
 	};
 	return ZFDB_BR_MSG_PUT;
@@ -331,9 +343,8 @@ bool zfdb_br_row_as_wished(const struct zfdb_br_row *row, const struct zfdb_br_w
 	if (wish->want == ZFDB_BR_NET)
 		return (row->state == ZFDB_BR_ROW_STATIC) == wish->sticky &&
 		       row->sticky == wish->sticky && row->extern_learn == !wish->sticky;
-	/* a put cannot make it active, only the host does */
 	return row->state == ZFDB_BR_ROW_STATIC && row->watched && !row->extern_learn &&
-	       (row->inactive || !wish->inactive || wish->unread);
+	       (row->inactive == wish->inactive || wish->unread);
 }
 
 static enum zfdb_br_msg op_found_local(struct zfdb_br_operation *op, const struct zfdb_br_row *row)
@@ -453,6 +464,19 @@ static enum zfdb_br_msg op_looked(struct zfdb_br_operation *op, const struct zfd
 	return ZFDB_BR_MSG_KIND;
 }
 
+static enum zfdb_br_msg op_put_refused(struct zfdb_br_operation *op,
+				       const struct zfdb_br_answer *answer)
+{
+	if (answer->kind != ZFDB_DEV_ANSWER_ERROR)
+		return op_not_known(op, answer);
+	op->refused = answer->err;
+	op->result.inactive = false;
+	/* zebra's old row would still take frames to its old place */
+	if (op->found)
+		return op_delete(op, ZFDB_BR_PHASE_DELETE_REFUSED, op->found);
+	return op_end_refused(op);
+}
+
 enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op, const struct zfdb_br_answer *answer)
 {
 	switch (op->phase) {
@@ -526,13 +550,22 @@ enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op, const struct zfdb_br
 			break;
 		return op_found_none(op);
 
+	case ZFDB_BR_PHASE_PUT_BARE:
+		if (answer->kind == ZFDB_DEV_ANSWER_TAKEN) {
+			/* it is zebra's still, and on the wished port now */
+			op->result.inactive = false;
+			op->found = op->wish.port;
+			return op_put(op);
+		}
+		return op_put_refused(op, answer);
+
 	case ZFDB_BR_PHASE_PUT:
 		if (answer->kind == ZFDB_DEV_ANSWER_TAKEN && op->kept_err && !op->put_looked) {
 			op->put_looked = true;
 			return op_look(op);
 		}
 		if (answer->kind == ZFDB_DEV_ANSWER_TAKEN) {
-			/* a put takes "inactive" from no row */
+			/* a put with the watch takes "inactive" from no row */
 			op->result.inactive = op->put.watched &&
 					      (op->put.inactive || op->result.inactive);
 			return op_end(op,
@@ -540,14 +573,7 @@ enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op, const struct zfdb_br
 								       : ZFDB_BR_STANDS,
 				      0);
 		}
-		if (answer->kind != ZFDB_DEV_ANSWER_ERROR)
-			break;
-		op->refused = answer->err;
-		op->result.inactive = false;
-		/* zebra's old row would still take frames to its old place */
-		if (op->found)
-			return op_delete(op, ZFDB_BR_PHASE_DELETE_REFUSED, op->found);
-		return op_end_refused(op);
+		return op_put_refused(op, answer);
 
 	case ZFDB_BR_PHASE_DELETE_REFUSED:
 		/* of a wished row nothing is said but that it is refused */
@@ -593,13 +619,23 @@ static bool word_may_be_puts(const struct zfdb_br_word *word, const struct zfdb_
 	       word->is_static == (out->want == ZFDB_BR_ACCESS);
 }
 
+/* The put of a static row that takes "inactive" away, or somebody else's: nobody can tell */
+static bool word_is_bare_put(const struct zfdb_br_word *word, const struct zfdb_br_wish *out)
+{
+	return out && out->want == ZFDB_BR_ACCESS && !out->inactive && !word->watched &&
+	       word->is_static && word->port == out->port;
+}
+
 enum zfdb_br_heard zfdb_br_heard(const struct zfdb_br_word *word,
 				 const struct zfdb_br_known *known, const struct zfdb_br_has *has)
 {
 	/* a read's rows are in front of the answers to what was written before */
 	if (word->read && (key_open(known) || known->unsettled))
 		return ZFDB_BR_HEARD_AGAIN;
-	/* no put of zebra leaves such a row */
+	if (!word->read &&
+	    (word_is_bare_put(word, known->out) || word_is_bare_put(word, known->out_vlan0)))
+		return ZFDB_BR_HEARD_AGAIN;
+	/* no other put of zebra leaves such a row */
 	if (!word->watched)
 		return ZFDB_BR_HEARD_HOST;
 	/* behind a restart these rows are how zebra finds its hosts again */
