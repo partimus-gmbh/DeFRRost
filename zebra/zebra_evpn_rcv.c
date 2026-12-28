@@ -280,10 +280,13 @@ static void zebra_evpn_rcv_route_apply(struct zebra_evpn *zevpn, struct zebra_ev
 	uint8_t now = zebra_evpn_rcv_outcome(zevpn, r);
 	bool moved = old && memcmp(&old->mac, &r->mac, ETH_ALEN);
 	const bool of_address = !IS_IPADDR_NONE(&r->ip);
+	/* the peer hears the host at another segment, where its MAC can come later */
+	const bool elsewhere = old && memcmp(&old->esi, &r->esi, sizeof(r->esi));
 
 	/* a segment that bgpd does not have takes no word, that is not the peer's doing */
 	if (of_address && (now != ZEBRA_EVPN_RCV_NONE || r->refused) &&
-	    (now != ZEBRA_EVPN_RCV_SYNC || CHECK_FLAG(r->flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT)))
+	    (now != ZEBRA_EVPN_RCV_SYNC || elsewhere ||
+	     CHECK_FLAG(r->flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT)))
 		zaddr_peer_ends(zevpn, old ? old : r);
 	if (r->applied != ZEBRA_EVPN_RCV_NONE &&
 	    (r->applied != now || (moved && now == ZEBRA_EVPN_RCV_SYNC)))

@@ -382,12 +382,15 @@ static void mac_placed(uint8_t mac, uint8_t place, bool learned)
 		noted();
 }
 
-/* an address gives a place to a MAC that has none, and any other word ends the held one */
+/*
+ * An address gives a place to a MAC that has none. A word for the same host by proxy or at
+ * another segment leaves the held one, any other word ends it
+ */
 static void route_applied(void)
 {
 	w.applied = 1;
-	if (w.route != ZADDR_ROUTE_PEER || !w.proxy || w.route_mac != w.t_held_mac ||
-	    w.route_seg != w.t_held_seg)
+	if (w.route != ZADDR_ROUTE_PEER || w.route_mac != w.t_held_mac ||
+	    (!w.proxy && w.route_seg == w.t_held_seg))
 		w.t_held = 0;
 	if (w.route == ZADDR_ROUTE_PEER && w.place[w.route_mac] == NOWHERE)
 		mac_placed(w.route_mac, w.route_seg == 1 ? SEG_1 : SEG_2, false);
@@ -461,7 +464,7 @@ static void settle(void)
 	}
 }
 
-/* follows: a proxy's word for the same host comes in its place, or none */
+/* follows: a word that leaves the held one comes in its place, or none */
 static void route_ends(bool follows)
 {
 	const bool active = w.route == ZADDR_ROUTE_PEER && w.applied && !w.proxy;
@@ -487,9 +490,9 @@ static void route_comes(enum zaddr_route route, uint8_t mac, uint8_t segment, bo
 			bool wins, bool refused)
 {
 	const bool same = route == ZADDR_ROUTE_PEER && w.route == ZADDR_ROUTE_PEER &&
-			  w.route_mac == mac && w.route_seg == segment;
+			  w.route_mac == mac;
 
-	route_ends(refused || (same && proxy));
+	route_ends(refused || (same && (proxy || w.route_seg != segment)));
 	w.route = route;
 	w.route_mac = mac;
 	w.route_seg = segment;

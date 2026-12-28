@@ -88,7 +88,8 @@ static bool held_stands(const struct zaddr_facts *facts, bool host)
 	case ZADDR_ROUTE_NONE:
 		return true;
 	case ZADDR_ROUTE_PEER:
-		return facts->route_helds_mac && facts->route_segment == facts->held_segment;
+		/* for another segment it counts when the MAC is there, and that ends the hold */
+		return facts->route_helds_mac;
 	case ZADDR_ROUTE_REMOTE:
 		return false;
 	}
