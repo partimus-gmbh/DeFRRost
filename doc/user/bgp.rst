@@ -2402,7 +2402,8 @@ A gateway IP comes from the first of these that is there:
    ``set-evpn-gateway-ip-ipv6``, whatever ``gateway-ip`` says. The one of the other
    family does nothing. A link-local or an unspecified address gives the route
    none,
-2. with ``gateway-ip enable`` the next hop that the map sets,
+2. with ``gateway-ip enable`` the next hop that the map sets, where 0.0.0.0 and
+   ``::`` give the route none,
 3. with ``gateway-ip enable`` the next hop of the route. A default route of
    ``originate-default-route`` and a subnet have none.
 

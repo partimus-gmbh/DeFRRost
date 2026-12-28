@@ -70,7 +70,7 @@ struct bgp_evpn_type5_changes {
 /* Whether the route has a gateway IP, or why it goes to this VTEP */
 enum bgp_evpn_type5_gateway {
 	BGP_EVPN_TYPE5_HAS_GATEWAY = 0,
-	/* the source goes to a device, a VRF for example */
+	/* the source goes to a device, a VRF for example, or the map gave a zero address */
 	BGP_EVPN_TYPE5_NO_NEXT_HOP,
 	/* it has a link-local address alone, which means nothing on another router */
 	BGP_EVPN_TYPE5_ON_A_LINK,
@@ -95,8 +95,8 @@ struct bgp_evpn_type5_hops {
 	bool next_hop_wanted;
 	/*
 	 * The next hop that the export map gave, where the packets of the source go,
-	 * and the global address it has beside a link-local one: each AF_UNSPEC for
-	 * none, an IPv4 one never in its mapped form
+	 * and the global address it has beside a link-local one: each AF_UNSPEC or
+	 * 0.0.0.0 or :: for none, an IPv4 one never in its mapped form
 	 */
 	struct prefix map, way, global;
 };
